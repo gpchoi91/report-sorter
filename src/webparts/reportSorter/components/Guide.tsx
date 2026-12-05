@@ -34,7 +34,11 @@ export function useHelp(): [boolean, (on: boolean) => void] {
 
 export function HelpToggle(): React.ReactElement {
   const [on, set] = useHelp();
-  return <Link onClick={() => set(!on)}>{on ? '설명 숨기기' : '❔ 설명 보기'}</Link>;
+  return (
+    <button type="button" className={styles.navBtn} onClick={() => set(!on)} title={on ? '안내 상자를 숨깁니다' : '안내 상자를 다시 보여 줍니다'}>
+      {on ? '🙈' : '💡'} <span className={styles.navText}>{on ? '설명 숨기기' : '설명 보기'}</span>
+    </button>
+  );
 }
 
 /** 단계마다 보여 주는 안내 상자 */

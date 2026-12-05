@@ -135,11 +135,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 ← 처음 화면
               </button>
             )}
-            {data && (
-              <span className={styles.navHelp}>
-                <HelpToggle />
-              </span>
-            )}
+            {data && <HelpToggle />}
             {data && (
               <FeedbackButton
                 graph={props.graph}
