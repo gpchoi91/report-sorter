@@ -115,6 +115,14 @@ export function EnrollmentView(props: IProps): React.ReactElement {
     props.onSettings(next);
   };
 
+  const switchSheet = async (name: string): Promise<void> => {
+    const b = await store.switchSheet(name);
+    setBook(b);
+    setRows(b.rows.slice());
+    setEditing(undefined);
+    setPending([]);
+  };
+
   const refreshRows = (): void => setRows(store.book ? store.book.rows.slice() : []);
 
   const toggleNeis = async (r: IEnrollRow): Promise<void> => {
@@ -162,6 +170,12 @@ export function EnrollmentView(props: IProps): React.ReactElement {
             <li>
               <b>학적변동 입력</b>(담당 선생님만 보임): 한 명씩 입력하면 학적변동 엑셀의 입력표에 바로 기록됩니다. 다 입력한 뒤 <b>채널에 알리기</b>를
               누르면 정해 둔 Teams 채널에 날짜와 건수만 올라가고, 학생 이름은 앱에서만 보입니다.
+            </li>
+          )}
+          {manager && (
+            <li>
+              새 학년도가 되면 엑셀에서 지금 시트를 복사해 <b>2027학년도 학적변동</b>처럼 새 시트를 만들고(입력 줄은 비우기), 입력 탭의 <b>기록하는 시트</b>에서
+              새 시트로 바꾸세요. 엑셀 현황 시트도 함께 바뀝니다.
             </li>
           )}
           {manager && <li>목록의 ✏️ 버튼으로 잘못 입력한 줄을 고치거나 지울 수 있고, 나이스 칸을 누르면 ‘완료’ 표시가 바뀝니다.</li>}
@@ -212,6 +226,7 @@ export function EnrollmentView(props: IProps): React.ReactElement {
                 onChanged={refreshRows}
                 confirm={confirm}
                 saveHead={(head) => saveEnroll({ head })}
+                onSwitch={switchSheet}
               />
             )}
           </div>
@@ -322,7 +337,7 @@ function StatusTab(props: {
         </div>
         <span className={styles.spacer} />
         <span className={styles.muted} style={{ alignSelf: 'flex-end' }}>
-          {shown.length}건
+          {book.sheet} · {shown.length}건
         </span>
         <DefaultButton text="🔄 새로 읽기" onClick={props.onReload} styles={{ root: { alignSelf: 'flex-end' } }} />
       </div>
@@ -463,6 +478,7 @@ function InputTab(
     onChanged: () => void;
     confirm: (message: string, okText?: string) => Promise<boolean>;
     saveHead: (head: string) => Promise<void>;
+    onSwitch: (sheet: string) => Promise<void>;
   }
 ): React.ReactElement {
   const { data, graph, book, store, editing, pending, channel, confirm } = props;
@@ -475,6 +491,30 @@ function InputTab(
   const [posting, setPosting] = React.useState(false);
   const [postMsg, setPostMsg] = React.useState<{ type: MessageBarType; text: string } | undefined>();
   const [picked, setPicked] = React.useState<boolean[]>([]);
+  const [sheetPick, setSheetPick] = React.useState(book.sheet);
+  const [switching, setSwitching] = React.useState(false);
+  const [sheetMsg, setSheetMsg] = React.useState<{ type: MessageBarType; text: string } | undefined>();
+  React.useEffect(() => setSheetPick(book.sheet), [book.sheet]);
+
+  const doSwitch = async (): Promise<void> => {
+    if (sheetPick === book.sheet) return;
+    if (
+      !(await confirm(
+        `기록하는 시트를 '${book.sheet}'에서 '${sheetPick}'(으)로 바꿀까요?\n\n엑셀 '학적변동 현황' 시트의 조회 시트도 함께 바뀌어, 앱 현황과 엑셀 집계가 모두 새 시트를 보게 됩니다. 새 시트는 지금 시트를 복사해 만든 같은 모양이어야 합니다.`,
+        '바꾸기'
+      ))
+    )
+      return;
+    setSwitching(true);
+    setSheetMsg(undefined);
+    try {
+      await props.onSwitch(sheetPick);
+      setSheetMsg({ type: MessageBarType.success, text: `이제 '${sheetPick}' 시트에 기록합니다.` });
+    } catch (err) {
+      setSheetMsg({ type: MessageBarType.error, text: `시트를 바꾸지 못했습니다: ${(err as Error).message}` });
+    }
+    setSwitching(false);
+  };
 
   React.useEffect(() => {
     if (editing) setE({ ...editing });
@@ -609,10 +649,21 @@ function InputTab(
         <a className={styles.folderBtn} href={book.webUrl} target="_blank" rel="noreferrer">
           📄 학적변동 엑셀 열기
         </a>
-        <span className={styles.muted}>
-          기록하는 시트: <b>{book.sheet}</b>
-        </span>
+        <span className={styles.muted}>기록하는 시트:</span>
+        <Dropdown
+          selectedKey={sheetPick}
+          options={book.sheets.map((n) => ({ key: n, text: n === book.sheet ? `${n} (지금)` : n }))}
+          onChange={(_, o) => o && setSheetPick(String(o.key))}
+          styles={{ root: { minWidth: 200 } }}
+          disabled={switching}
+        />
+        {sheetPick !== book.sheet && <PrimaryButton text={switching ? '바꾸는 중...' : '이 시트로 바꾸기'} disabled={switching} onClick={doSwitch} />}
       </div>
+      {sheetMsg && (
+        <MessageBar messageBarType={sheetMsg.type} isMultiline styles={{ root: { marginBottom: 8 } }}>
+          {sheetMsg.text}
+        </MessageBar>
+      )}
       <div className={styles.chatSplit}>
         <div className={styles.pickPanel}>
           <div className={styles.panelTitle}>

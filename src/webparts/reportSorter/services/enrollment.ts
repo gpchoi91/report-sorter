@@ -68,6 +68,10 @@ export interface IEnrollBook {
   /** 데이터를 쓸 수 있는 마지막 행(수식 이름 범위가 B3:B300) */
   lastRow: number;
   rows: IEnrollRow[];
+  /** 고를 수 있는 입력 시트(현황 시트를 뺀 시트들) */
+  sheets: string[];
+  /** 현황 시트의 '조회 시트' 칸 주소(예: J3). 이 칸을 바꾸면 현황 시트 수식이 그 시트를 본다 */
+  pickCell?: string;
   /** 현황 시트의 집계 표들(읽지 못하면 빈 배열) */
   tables: ISummaryTable[];
   check?: string;
@@ -335,7 +339,7 @@ export class EnrollmentStore {
     return this.graph.call<IUsedRange>('GET', `${this.ws(b, sheet)}/usedRange(valuesOnly=true)?$select=address,values,text`);
   }
 
-  public async load(): Promise<IEnrollBook> {
+  public async load(want?: string): Promise<IEnrollBook> {
     const it = await this.graph.resolveShare(this.shareUrl);
     const b = { driveId: it.driveId, itemId: it.id };
     const sheets = await this.graph.call<{ value: { name: string }[] }>('GET', `${this.base(b)}/worksheets?$select=name`);
@@ -343,6 +347,7 @@ export class EnrollmentStore {
 
     // 조회 시트 이름: 현황 시트 '조회 시트' 아래 칸, 없으면 'NNNN학년도 학적변동' 중 가장 최근
     let sheet = '';
+    let pickCell: string | undefined;
     let status: IUsedRange | undefined;
     if (names.indexOf(STATUS_SHEET) >= 0) {
       status = await this.used(b, STATUS_SHEET).catch(() => undefined);
@@ -350,13 +355,17 @@ export class EnrollmentStore {
         const t = status.text;
         for (let r = 0; r < Math.min(t.length - 1, 10) && !sheet; r++)
           for (let c = 0; c < t[r].length; c++)
-            if ((t[r][c] || '').indexOf('조회 시트') >= 0) {
+            if ((t[r][c] || '').trim().indexOf('조회 시트') === 0) {
+              const st0 = rangeStart(status.address);
+              pickCell = `${colName(st0.col + c)}${st0.row + r + 1}`;
               const v = (t[r + 1][c] || '').trim();
               if (v && names.indexOf(v) >= 0) sheet = v;
+              r = 99;
               break;
             }
       }
     }
+    if (want && names.indexOf(want) >= 0) sheet = want;
     if (!sheet) {
       const cand = names.filter((n) => /^\d{4}학년도.*학적변동/.test(n)).sort();
       sheet = cand[cand.length - 1] || names.find((n) => n !== STATUS_SHEET) || names[0];
@@ -385,10 +394,23 @@ export class EnrollmentStore {
       firstCol: p.firstCol,
       lastRow: p.headRow + 298,
       rows: p.rows,
+      sheets: names.filter((n) => n !== STATUS_SHEET),
+      pickCell,
       tables: summary.tables,
       check: summary.check
     };
     return this.book;
+  }
+
+  /**
+   * 기록할 시트 바꾸기: 현황 시트의 '조회 시트' 칸을 그 시트 이름으로 바꿔 엑셀 집계도 함께 따라가게 하고 다시 읽는다.
+   */
+  public async switchSheet(name: string): Promise<IEnrollBook> {
+    const b = this.book!;
+    if (b.pickCell) {
+      await this.graph.call('PATCH', `${this.ws(b, STATUS_SHEET)}/range(address='${b.pickCell}')`, { values: [[name]] });
+    }
+    return this.load(name);
   }
 
   private address(row: number): string {
