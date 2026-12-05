@@ -556,3 +556,14 @@
   display: inline-flex; align-items: center; justify-content: center;
   background: var(--rs-accent); color: #fff; font-size: 18px; font-weight: 700;
 }
+
+.reqLine { margin-top: 6px; font-size: 13px; }
+.reqBox { margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: var(--rs-card); border: 1px solid var(--rs-border); }
+.reqChips {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px;
+  button {
+    border: 1px solid var(--rs-border); background: var(--rs-sub); color: var(--rs-text);
+    border-radius: 999px; padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer;
+    &:hover:not(:disabled) { border-color: var(--rs-accent); color: var(--rs-accent); }
+  }
+}

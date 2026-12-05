@@ -833,17 +833,28 @@ function ActivityBlock({
 
 // ---------- 활동 설명·생기부 영역·비고 ----------
 
-function copilotPrompt(b: IActBlock): string {
+const REQ_KEY = 'reportSorter.copilotRequest';
+/** 자주 쓰는 요청 사항(누르면 요청 칸에 덧붙음) */
+const REQ_CHIPS = ['생기부 문체(~함, ~임)로', '3문장 이내로 짧게', '자세하게 5문장 정도', '개조식으로', '탐구 과정을 강조해서', '학생 역량(협업·창의성 등) 중심으로'];
+
+function copilotPrompt(b: IActBlock, request: string): string {
   const names = b.files.slice(0, 40).map((f) => pathOf(f));
+  const draft = (b.description || '').trim();
+  const req = request.trim();
   return [
     '다음은 고등학교 교사가 학생들의 활동 보고서를 걷은 활동입니다.',
     `활동명: ${b.name.trim() || '(없음)'}`,
     b.areas && b.areas.length ? `생활기록부 영역: ${b.areas.join(', ')}` : '',
-    `제출 파일 ${b.files.length}개의 이름 예시:`,
+    b.files.length ? `제출 파일 ${b.files.length}개의 이름 예시:` : '',
     ...names.map((n) => `- ${n}`),
     '',
-    '이 활동을 담임 교사에게 소개하는 "활동 설명"을 한국어로 2~3문장, 200자 안팎으로 써 주세요.',
+    draft ? `\n지금 적어 둔 활동 설명(이것을 바탕으로 다듬어 주세요):\n${draft}` : '',
+    '',
+    '이 활동을 담임 교사에게 소개하는 "활동 설명"을 한국어로 써 주세요.',
+    req ? '' : '분량은 2~3문장, 200자 안팎으로 해 주세요.',
     '활동의 목적과 학생들이 한 일을 중심으로 쓰고, 학생 이름이나 학번은 쓰지 마세요.',
+    req ? `\n반드시 지킬 교사의 요청 사항:\n${req}` : '',
+    '',
     '설명 문장만 답하고 다른 말은 덧붙이지 마세요.'
   ]
     .filter((x) => x !== '')
@@ -874,12 +885,28 @@ function ActivityMeta({
   const [asking, setAsking] = React.useState(false);
   const [err, setErr] = React.useState<string | undefined>();
   const areas = block.areas || [];
+  const [request, setRequest] = React.useState<string>(() => {
+    try {
+      return localStorage.getItem(REQ_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [showReq, setShowReq] = React.useState(false);
+  const saveRequest = (v: string): void => {
+    setRequest(v);
+    try {
+      localStorage.setItem(REQ_KEY, v);
+    } catch {
+      /* 무시 */
+    }
+  };
 
   const ask = async (): Promise<void> => {
     setErr(undefined);
     setAsking(true);
     try {
-      const a = cleanCopilot(await graph.askCopilot(copilotPrompt(block)));
+      const a = cleanCopilot(await graph.askCopilot(copilotPrompt(block, request)));
       if (!a) throw new Error('Copilot이 빈 답을 보냈습니다.');
       onMeta({ description: a });
     } catch (e) {
@@ -924,12 +951,49 @@ function ActivityMeta({
         />
         <DefaultButton
           className={styles.copilotBtn}
-          text={asking ? 'Copilot이 쓰는 중...' : '✨ Copilot으로 채우기'}
+          text={asking ? 'Copilot이 쓰는 중...' : block.description && block.description.trim() ? '✨ Copilot으로 다듬기' : '✨ Copilot으로 채우기'}
           disabled={disabled || asking || (!block.name.trim() && !block.files.length)}
           title="활동명과 파일 이름을 Copilot에 보내 설명 초안을 받습니다"
           onClick={ask}
         />
       </div>
+      <div className={styles.reqLine}>
+        <Link onClick={() => setShowReq(!showReq)}>
+          {showReq ? '▾' : '▸'} Copilot에게 요청 사항 {request.trim() ? `(적용 중: ${request.trim().slice(0, 30)}${request.trim().length > 30 ? '…' : ''})` : '(선택)'}
+        </Link>
+      </div>
+      {showReq && (
+        <div className={styles.reqBox}>
+          <TextField
+            placeholder="예: 생기부 진로 영역에 쓸 수 있게 ~함 체로, 3문장, 탐구 과정과 발표 활동을 강조"
+            multiline
+            autoAdjustHeight
+            value={request}
+            onChange={(_, v) => saveRequest(v || '')}
+            disabled={disabled || asking}
+          />
+          <div className={styles.reqChips}>
+            {REQ_CHIPS.map((c) => (
+              <button
+                key={c}
+                type="button"
+                disabled={disabled || asking}
+                onClick={() => saveRequest(request.trim() ? `${request.trim()}, ${c}` : c)}
+              >
+                ＋ {c}
+              </button>
+            ))}
+            {request && (
+              <Link onClick={() => saveRequest('')} disabled={disabled || asking}>
+                비우기
+              </Link>
+            )}
+          </div>
+          <p className={styles.muted} style={{ margin: '4px 0 0' }}>
+            요청 사항은 이 브라우저에 기억해 두고 다음에도 씁니다. 설명이 이미 적혀 있으면 그 글을 바탕으로 다듬습니다.
+          </p>
+        </div>
+      )}
       {asking && <Spinner size={SpinnerSize.small} label="Copilot에게 묻는 중..." labelPosition="right" />}
       {err && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline onDismiss={() => setErr(undefined)}>
