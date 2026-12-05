@@ -917,7 +917,7 @@ function ActivityMeta({
       const m = (e as Error).message || String(e);
       setErr(
         /403|Forbidden|license|licen/i.test(m)
-          ? `Copilot을 쓸 수 없습니다(Microsoft 365 Copilot 라이선스나 권한 승인이 필요합니다): ${m}`
+          ? `Copilot을 쓸 수 없습니다. Copilot으로 채우기 기능은 부장 선생님만 가능합니다. (Microsoft 365 Copilot 라이선스가 있는 계정만 쓸 수 있습니다): ${m}`
           : `Copilot 요청 실패: ${m}`
       );
     } finally {
@@ -931,7 +931,7 @@ function ActivityMeta({
         <span className={styles.metaOpenIcon}>📝</span>
         <span>
           <b>활동 설명 · 생기부 영역 · 비고 적기</b> <span className={styles.metaOpenTag}>선택</span>
-          <span className={styles.metaOpenSub}>적으면 담임 선생님 알림과 참여기록에 함께 남아요. ✨ Copilot이 설명 초안을 써 줄 수도 있어요.</span>
+          <span className={styles.metaOpenSub}>적으면 담임 선생님 알림과 참여기록에 함께 남아요. ✨ Copilot이 설명 초안을 써 줄 수도 있어요(부장 선생님만).</span>
         </span>
         <span className={styles.metaOpenPlus}>＋</span>
       </button>
@@ -961,6 +961,7 @@ function ActivityMeta({
           onClick={() => setShowReq(true)}
         />
       </div>
+      <p className={styles.copilotNote}>※ Copilot으로 채우기 기능은 부장 선생님만 가능합니다.</p>
       <Dialog
         hidden={!showReq}
         onDismiss={() => setShowReq(false)}
@@ -969,7 +970,7 @@ function ActivityMeta({
         dialogContentProps={{
           type: DialogType.normal,
           title: block.description && block.description.trim() ? '✨ Copilot으로 다듬기' : '✨ Copilot으로 채우기',
-          subText: '요청 사항(선택): 원하는 문체나 분량, 강조할 점을 적어 주세요. 비워 두면 2~3문장으로 씁니다.'
+          subText: '※ Copilot으로 채우기 기능은 부장 선생님만 가능합니다. 요청 사항(선택): 원하는 문체나 분량, 강조할 점을 적어 주세요. 비워 두면 2~3문장으로 씁니다.'
         }}
       >
         <div className={styles.reqDialog}>
