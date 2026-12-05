@@ -61,6 +61,16 @@ export function addHistory(user: string, year: number, activity: string, results
   return list;
 }
 
+export function removeHistory(user: string, at: string, activity: string): IUploadHistory[] {
+  const list = loadHistory(user).filter((h) => !(h.at === at && h.activity === activity));
+  try {
+    localStorage.setItem(keyFor(user), JSON.stringify(list));
+  } catch {
+    /* 무시 */
+  }
+  return list;
+}
+
 export function clearHistory(user: string): void {
   try {
     localStorage.removeItem(keyFor(user));

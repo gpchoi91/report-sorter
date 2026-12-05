@@ -35,9 +35,10 @@ import {
   runPlan
 } from '../services/processor';
 import { listActivityNames } from '../services/activities';
-import { IUploadHistory, addHistory, clearHistory, loadHistory, normalizeName, similarNames } from '../services/history';
+import { IUploadHistory, addHistory, clearHistory, loadHistory, normalizeName, removeHistory, similarNames } from '../services/history';
 import { Steps } from './Steps';
 import { Guide } from './Guide';
+import { useConfirm } from './Confirm';
 import { filesFromDrop, filesFromInput, pathOf } from './folderPick';
 
 interface IProps {
@@ -97,6 +98,7 @@ export function UploadView(props: IProps): React.ReactElement {
   const user = props.data.me.mail || props.data.me.userPrincipalName || props.data.me.id;
   const [tab, setTab] = React.useState<'upload' | 'history'>('upload');
   const [history, setHistory] = React.useState<IUploadHistory[]>(() => loadHistory(user));
+  const [confirm, confirmEl] = useConfirm();
 
   return (
     <>
@@ -110,14 +112,16 @@ export function UploadView(props: IProps): React.ReactElement {
         ) : (
           <HistoryList
             list={history}
-            onClear={() => {
-              if (!window.confirm('이 브라우저에 남은 기록을 지울까요? (SharePoint에 저장된 파일은 그대로입니다)')) return;
+            onClear={async () => {
+              if (!(await confirm('이 브라우저에 남은 기록을 모두 지울까요? SharePoint에 저장된 파일은 그대로 남습니다.', '모두 지우기'))) return;
               clearHistory(user);
               setHistory([]);
             }}
+            onRemove={(h) => setHistory(removeHistory(user, h.at, h.activity))}
           />
         )}
       </div>
+      {confirmEl}
     </>
   );
 }
@@ -144,6 +148,7 @@ function UploadFlow({
   const [error, setError] = React.useState<string | undefined>();
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
   const [bulkTarget, setBulkTarget] = React.useState<string | undefined>();
+  const [confirm, confirmEl] = useConfirm();
 
   // 활동명 자동완성: 그 학년도에 이미 있는 활동 폴더 이름
   React.useEffect(() => {
@@ -269,7 +274,7 @@ function UploadFlow({
     const ready = todo.map((b) => ({ b, items: b.plan!.items.filter((i) => i.grade && i.cls) }));
     const total = ready.reduce((n, r) => n + r.items.length + r.b.files.length, 0);
     const skipped = allItems.length - total;
-    if (skipped > 0 && !window.confirm(`반을 정하지 않은 파일 ${skipped}개는 저장하지 않습니다. 계속할까요?`)) return;
+    if (skipped > 0 && !(await confirm(`반을 정하지 않은 파일 ${skipped}개는 저장하지 않습니다. 계속할까요?`, '계속 저장'))) return;
     setLog([]);
     setBusy('저장하는 중...');
     const onLog = (t: string, l: string = 'info'): void => setLog((prev) => [...prev, { t, l }]);
@@ -622,6 +627,7 @@ function UploadFlow({
       )}
 
       {log.length > 0 && <LogBox log={log} />}
+      {confirmEl}
     </>
   );
 }
@@ -1255,7 +1261,15 @@ function ChatPreview({
 
 // ---------- 내가 올린 기록 ----------
 
-function HistoryList({ list, onClear }: { list: IUploadHistory[]; onClear: () => void }): React.ReactElement {
+function HistoryList({
+  list,
+  onClear,
+  onRemove
+}: {
+  list: IUploadHistory[];
+  onClear: () => void;
+  onRemove: (h: IUploadHistory) => void;
+}): React.ReactElement {
   if (!list.length)
     return (
       <div className={styles.empty}>
@@ -1274,6 +1288,19 @@ function HistoryList({ list, onClear }: { list: IUploadHistory[]; onClear: () =>
               {fmtWhen(h.at)} · {h.year}학년도 · {h.classes.length}개 반 · 파일 {h.fileCount}개
               {h.classes.some((c) => c.errors) && ' · ⚠ 문제 있음'}
             </span>
+            <button
+              type="button"
+              className={styles.chipX}
+              style={{ marginLeft: 'auto' }}
+              title="이 기록 지우기"
+              aria-label={`${h.activity} 기록 지우기`}
+              onClick={(e) => {
+                e.preventDefault();
+                onRemove(h);
+              }}
+            >
+              ✕
+            </button>
           </summary>
           <div className={styles.tableWrap}>
             <table className={styles.table}>
@@ -1314,7 +1341,7 @@ function HistoryList({ list, onClear }: { list: IUploadHistory[]; onClear: () =>
         </details>
       ))}
       <p className={styles.muted}>
-        기록은 이 브라우저(기기)에만 남습니다. <Link onClick={onClear}>기록 지우기</Link>
+        기록은 이 브라우저(기기)에만 남습니다. 하나씩 지우려면 오른쪽 ✕, 전부 지우려면 <Link onClick={onClear}>기록 모두 지우기</Link>
       </p>
     </>
   );

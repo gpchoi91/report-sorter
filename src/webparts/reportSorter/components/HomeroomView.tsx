@@ -17,6 +17,7 @@ import { Graph, IDriveItem } from '../services/graph';
 import { IHomeroom, IStudent, classFolderName, currentSchoolYear, toClassCode, toStudentId, yearFolderName } from '../services/classify';
 import { ILogRow, readLog } from '../services/activities';
 import { Guide } from './Guide';
+import { copyText, useCopyFallback } from './Confirm';
 import { buildZip } from '../services/zip';
 
 interface IProps {
@@ -72,6 +73,7 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
   const [busy, setBusy] = React.useState<string | undefined>();
   const [msg, setMsg] = React.useState<{ type: MessageBarType; text: string } | undefined>();
   const [tab, setTab] = React.useState<'list' | 'matrix'>('list');
+  const [showCopy, copyEl] = useCopyFallback();
 
   const load = React.useCallback(async () => {
     if (!hr) return;
@@ -139,12 +141,8 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
   };
 
   const copyLink = async (url: string): Promise<void> => {
-    try {
-      await navigator.clipboard.writeText(url);
-      setMsg({ type: MessageBarType.success, text: '폴더 링크를 복사했습니다.' });
-    } catch {
-      window.prompt('아래 링크를 복사하세요', url);
-    }
+    if (await copyText(url)) setMsg({ type: MessageBarType.success, text: '폴더 링크를 복사했습니다.' });
+    else showCopy('폴더 링크', url);
   };
 
   return (
@@ -249,6 +247,7 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
       <p className={styles.muted}>
         보고서는 SharePoint 문서 › {config.rootFolder} › {yearFolderName(year)} › {classFolderName(hr)} 에 저장되어 있습니다.
       </p>
+      {copyEl}
     </>
   );
 }
@@ -276,6 +275,8 @@ function SubmissionMatrix({
   const [err, setErr] = React.useState<string | undefined>();
   const [show, setShow] = React.useState<'all' | 'done' | 'missing'>('all');
   const [pick, setPick] = React.useState<string>(ALL);
+  const [showCopy, copyEl] = useCopyFallback();
+  const [copied, setCopied] = React.useState(false);
 
   React.useEffect(() => {
     let alive = true;
@@ -326,11 +327,10 @@ function SubmissionMatrix({
       .filter((s) => !isDone(s))
       .map((s) => `${s.num} ${s.name}`)
       .join(', ');
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      window.prompt('아래 명단을 복사하세요', text);
-    }
+    if (await copyText(text)) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2500);
+    } else showCopy('안 낸 학생 명단', text);
   };
 
   return (
@@ -360,7 +360,7 @@ function SubmissionMatrix({
           ))}
         </div>
         {show === 'missing' && students.length - doneCount > 0 && (
-          <Link onClick={copyMissing}>안 낸 학생 명단 복사</Link>
+          <Link onClick={copyMissing}>{copied ? '✓ 복사했습니다' : '안 낸 학생 명단 복사'}</Link>
         )}
       </div>
       {info && (
@@ -438,6 +438,7 @@ function SubmissionMatrix({
       </div>
       )}
       {unknown > 0 && <p className={styles.muted}>학생을 확인하지 못한 기록 {unknown}건은 표에서 빠졌습니다(참여기록 엑셀에서 확인).</p>}
+      {copyEl}
     </div>
   );
 }
