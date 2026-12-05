@@ -408,7 +408,10 @@ export class EnrollmentStore {
   public async switchSheet(name: string): Promise<IEnrollBook> {
     const b = this.book!;
     if (b.pickCell) {
-      await this.graph.call('PATCH', `${this.ws(b, STATUS_SHEET)}/range(address='${b.pickCell}')`, { values: [[name]] });
+      const cell = b.pickCell;
+      await this.withUnprotected(STATUS_SHEET, () =>
+        this.graph.call('PATCH', `${this.ws(b, STATUS_SHEET)}/range(address='${cell}')`, { values: [[name]] })
+      );
     }
     return this.load(name);
   }
@@ -427,10 +430,39 @@ export class EnrollmentStore {
     return e.kind || e.id || e.name ? e : undefined;
   }
 
+  /**
+   * 시트 보호(암호 없음)가 걸려 있으면 잠깐 풀고 쓴 뒤 같은 옵션으로 다시 건다.
+   * 입력 칸이 잠긴 채 보호된 시트는 엑셀 온라인 API로도 쓸 수 없기 때문이다.
+   */
+  private async withUnprotected<T>(sheet: string, fn: () => Promise<T>): Promise<T> {
+    const b = this.book!;
+    const prot = await this.graph
+      .call<{ protected: boolean; options?: Record<string, unknown> }>('GET', `${this.ws(b, sheet)}/protection`)
+      .catch(() => undefined);
+    if (!prot || !prot.protected) return fn();
+    try {
+      await this.graph.call('POST', `${this.ws(b, sheet)}/protection/unprotect`, {});
+    } catch (e) {
+      throw new Error(
+        `'${sheet}' 시트가 보호되어 있어 쓸 수 없습니다. 보호에 암호가 걸려 있으면 엑셀에서 보호를 풀거나 입력 칸(B3:L300)의 잠금을 해제해 주세요. (${(e as Error).message})`
+      );
+    }
+    try {
+      return await fn();
+    } finally {
+      const options = { ...(prot.options || {}) };
+      await this.graph.call('POST', `${this.ws(b, sheet)}/protection/protect`, { options }).catch(() =>
+        this.graph.call('POST', `${this.ws(b, sheet)}/protection/protect`, {}).catch(() => undefined)
+      );
+    }
+  }
+
   private async write(row: number, e: IEnrollEntry | undefined): Promise<void> {
     const b = this.book!;
     const values = e ? [entryToCells(e, this.cols, b.firstCol, this.width)] : [new Array(this.width).fill('')];
-    await this.graph.call('PATCH', `${this.ws(b, b.sheet)}/range(address='${this.address(row)}')`, { values });
+    await this.withUnprotected(b.sheet, () =>
+      this.graph.call('PATCH', `${this.ws(b, b.sheet)}/range(address='${this.address(row)}')`, { values })
+    );
   }
 
   /** 다음 빈 줄에 추가하고 그 행 번호를 돌려준다 */
