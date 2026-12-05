@@ -890,11 +890,14 @@ function ActivityMeta({
 
   if (!open)
     return (
-      <p style={{ margin: '4px 0 0' }}>
-        <Link onClick={() => setOpen(true)} disabled={disabled}>
-          ＋ 활동 설명 · 생기부 영역 · 비고 적기 (선택)
-        </Link>
-      </p>
+      <button type="button" className={styles.metaOpen} onClick={() => setOpen(true)} disabled={disabled}>
+        <span className={styles.metaOpenIcon}>📝</span>
+        <span>
+          <b>활동 설명 · 생기부 영역 · 비고 적기</b> <span className={styles.metaOpenTag}>선택</span>
+          <span className={styles.metaOpenSub}>적으면 담임 선생님 알림과 참여기록에 함께 남아요. ✨ Copilot이 설명 초안을 써 줄 수도 있어요.</span>
+        </span>
+        <span className={styles.metaOpenPlus}>＋</span>
+      </button>
     );
   return (
     <div className={styles.metaBox}>
