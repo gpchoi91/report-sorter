@@ -85,8 +85,9 @@ async function loadSettings(graph: Graph, driveId: string, cfg: IAppConfig): Pro
   try {
     const item = await graph.getItemByPath(driveId, settingsPath(cfg));
     if (!item) return {};
-    const buf = await graph.download(driveId, settingsPath(cfg));
-    const v = JSON.parse(new TextDecoder('utf-8').decode(buf));
+    const buf: unknown = await graph.download(driveId, settingsPath(cfg));
+    // 예전 방식(내용이 JSON이면 이미 객체로 옴)도 받아 준다
+    const v = buf instanceof ArrayBuffer ? JSON.parse(new TextDecoder('utf-8').decode(buf)) : buf;
     return v && typeof v === 'object' ? v : {};
   } catch {
     return {};

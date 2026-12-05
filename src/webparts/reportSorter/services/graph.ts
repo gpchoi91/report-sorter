@@ -83,7 +83,9 @@ export class Graph {
     path: string,
     body?: unknown,
     headers?: Record<string, string>,
-    scopes?: string[]
+    scopes?: string[],
+    /** 파일 내용처럼 JSON이어도 그대로(ArrayBuffer) 받기 */
+    raw?: boolean
   ): Promise<T> {
     const url = path.indexOf('https://') === 0 ? path : GRAPH + path;
     const init: RequestInit = {
@@ -120,7 +122,7 @@ export class Graph {
       }
       if (res.status === 204) return undefined as unknown as T;
       const ct = res.headers.get('Content-Type') || '';
-      return (ct.indexOf('json') >= 0 ? await res.json() : await res.arrayBuffer()) as T;
+      return (!raw && ct.indexOf('json') >= 0 ? await res.json() : await res.arrayBuffer()) as T;
     }
   }
 
@@ -163,7 +165,7 @@ export class Graph {
   }
 
   public async download(driveId: string, path: string): Promise<ArrayBuffer> {
-    return this.call<ArrayBuffer>('GET', `/drives/${driveId}/root:${encodePath('/' + path)}:/content`);
+    return this.call<ArrayBuffer>('GET', `/drives/${driveId}/root:${encodePath('/' + path)}:/content`, undefined, undefined, undefined, true);
   }
 
   public async downloadItem(item: IDriveItem, driveId: string): Promise<ArrayBuffer> {
@@ -172,7 +174,7 @@ export class Graph {
       const res = await fetch(url);
       if (res.ok) return res.arrayBuffer();
     }
-    return this.call<ArrayBuffer>('GET', `/drives/${driveId}/items/${item.id}/content`);
+    return this.call<ArrayBuffer>('GET', `/drives/${driveId}/items/${item.id}/content`, undefined, undefined, undefined, true);
   }
 
   /**
