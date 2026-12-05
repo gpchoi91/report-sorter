@@ -489,7 +489,7 @@ function InputTab(
   const savedHead = (data.settings.enrollment && data.settings.enrollment.head) || '';
   const [head, setHead] = React.useState(() => (savedHead ? savedHead.replace(/\{날짜\}/g, koDate(new Date())) : defaultHead()));
   const [extra, setExtra] = React.useState('');
-  const [subject, setSubject] = React.useState(`📋 학적변동 안내 (${koDate(new Date())})`);
+  const [subject, setSubject] = React.useState(`학적변동 안내 (${koDate(new Date())})`);
   const [posting, setPosting] = React.useState(false);
   const [postMsg, setPostMsg] = React.useState<{ type: MessageBarType; text: string } | undefined>();
   const [picked, setPicked] = React.useState<boolean[]>([]);
@@ -621,8 +621,13 @@ function InputTab(
     setPosting(true);
     setPostMsg(undefined);
     try {
-      await postToChannel(graph, channel, html, { subject: subject.trim() || undefined });
-      setPostMsg({ type: MessageBarType.success, text: `${channel.teamName} › ${channel.channelName} 채널에 올렸습니다.` });
+      const r = await postToChannel(graph, channel, html, { title: subject.trim() || undefined });
+      setPostMsg({
+        type: MessageBarType.success,
+        text: r.announcement
+          ? `${channel.teamName} › ${channel.channelName} 채널에 알림으로 올렸습니다.`
+          : `${channel.teamName} › ${channel.channelName} 채널에 올렸습니다(알림 형식이 거절되어 일반 게시로 올렸습니다).`
+      });
       props.setPending(pending.filter((_, i) => picked[i] === false));
       // 머리말을 바꿨으면 날짜 부분을 {날짜}로 바꿔 저장해 다음에도 쓴다
       const tmpl = head.replace(koDate(new Date()), '{날짜}');
@@ -772,14 +777,18 @@ function InputTab(
               </div>
             </>
           )}
-          <TextField label="글 제목" value={subject} onChange={(_, v) => setSubject(v || '')} />
+          <TextField label="알림 제목(배너)" value={subject} onChange={(_, v) => setSubject(v || '')} />
           <TextField label="첫 줄" value={head} onChange={(_, v) => setHead(v || '')} />
           <TextField label="덧붙일 말(선택)" multiline autoAdjustHeight value={extra} onChange={(_, v) => setExtra(v || '')} />
           <div className={styles.muted} style={{ marginTop: 12 }}>
             미리보기
           </div>
           <div className={styles.chatBubble}>
-            {subject.trim() && <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 4 }}>{subject}</div>}
+            {subject.trim() && (
+              <div style={{ background: 'linear-gradient(135deg,#7f85f5,#5b5fc7)', color: '#fff', borderRadius: 6, padding: '18px 14px', fontWeight: 700, fontSize: 18, marginBottom: 8 }}>
+                {subject}
+              </div>
+            )}
             <div dangerouslySetInnerHTML={{ __html: html }} />
           </div>
           {postMsg && (
@@ -789,7 +798,7 @@ function InputTab(
           )}
           <div className={styles.composeSend} style={{ marginTop: 12 }}>
             <PrimaryButton
-              text={posting ? '올리는 중...' : '📢 채널에 올리기'}
+              text={posting ? '올리는 중...' : '📢 채널에 알림 올리기'}
               disabled={!channel || posting || !head.trim() || chosen.length === 0}
               onClick={post}
             />

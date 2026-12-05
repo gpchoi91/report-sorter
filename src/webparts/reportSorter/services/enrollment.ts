@@ -1,4 +1,4 @@
-import { Graph } from './graph';
+import { Graph, isStatus } from './graph';
 import { IHomeroom, IStudent } from './classify';
 
 /**
@@ -526,39 +526,50 @@ export async function listChannels(graph: Graph, teamId: string): Promise<{ id: 
 }
 
 /**
- * 채널에 글 올리기. subject는 글 제목, mentionChannel이면 맨 앞에 @채널 멘션을 넣어 구성원에게 알림이 가게 한다.
+ * 채널에 Teams '알림'(배너 공지) 형식으로 올린다. title이 배너 큰 제목이 된다.
+ * 배너 형식이 거절되면(400) 제목이 있는 일반 게시로 다시 올리고 announcement=false를 돌려준다.
  */
 export async function postToChannel(
   graph: Graph,
   ch: IChannelRef,
   html: string,
-  opts?: { subject?: string; mentionChannel?: boolean }
-): Promise<string | undefined> {
+  opts?: { title?: string; subheading?: string }
+): Promise<{ announcement: boolean }> {
   const o = opts || {};
-  const mention = o.mentionChannel
-    ? {
-        content: `<p><at id="0">${esc(ch.channelName)}</at></p>${html}`,
-        mentions: [
-          {
-            id: 0,
-            mentionText: ch.channelName,
-            mentioned: { conversation: { id: ch.channelId, displayName: ch.channelName, conversationIdentityType: 'channel' } }
-          }
-        ]
-      }
-    : undefined;
-  const r = await graph.call<{ id: string; webUrl?: string }>(
+  const url = `/teams/${ch.teamId}/channels/${encodeURIComponent(ch.channelId)}/messages`;
+  if (o.title) {
+    const id = `ann${Date.now()}`;
+    try {
+      await graph.call(
+        'POST',
+        url,
+        {
+          ...(o.subheading ? { subject: o.subheading } : {}),
+          body: { contentType: 'html', content: `<attachment id="${id}"></attachment>${html}` },
+          attachments: [
+            {
+              id,
+              contentType: 'application/vnd.microsoft.teams.messaging-announcementBanner',
+              content: JSON.stringify({ title: o.title, cardImageType: 'colorTheme', cardImageDetails: { colorTheme: 'periwinkle' } })
+            }
+          ]
+        },
+        undefined,
+        CHANNEL_SCOPES
+      );
+      return { announcement: true };
+    } catch (e) {
+      if (!isStatus(e, 400)) throw e;
+    }
+  }
+  await graph.call(
     'POST',
-    `/teams/${ch.teamId}/channels/${encodeURIComponent(ch.channelId)}/messages`,
-    {
-      ...(o.subject ? { subject: o.subject } : {}),
-      body: { contentType: 'html', content: mention ? mention.content : html },
-      ...(mention ? { mentions: mention.mentions } : {})
-    },
+    url,
+    { ...(o.title ? { subject: o.title } : {}), body: { contentType: 'html', content: html } },
     undefined,
     CHANNEL_SCOPES
   );
-  return r && r.webUrl;
+  return { announcement: false };
 }
 
 /** 구분별 건수 '전입 1명, 전출 2명' */
