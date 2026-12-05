@@ -567,3 +567,9 @@
     &:hover:not(:disabled) { border-color: var(--rs-accent); color: var(--rs-accent); }
   }
 }
+
+// 대화상자는 앱 바깥 층에 그려져 색 변수를 따로 둔다
+.reqDialog {
+  --rs-text: #242424; --rs-muted: #616161; --rs-sub: #f5f5f5; --rs-border: #d6d6d6; --rs-accent: #5b5fc7;
+  .reqChips button { background: #f3f2f9; border-color: #d6d6e8; color: #333; }
+}

@@ -3,6 +3,9 @@ import {
   Checkbox,
   ComboBox,
   DefaultButton,
+  Dialog,
+  DialogFooter,
+  DialogType,
   Dropdown,
   IComboBoxOption,
   IDropdownOption,
@@ -892,7 +895,7 @@ function ActivityMeta({
       return '';
     }
   });
-  const [showReq, setShowReq] = React.useState(false);
+  const [showReq, setShowReq] = React.useState(false); // 요청 사항 창
   const saveRequest = (v: string): void => {
     setRequest(v);
     try {
@@ -903,6 +906,7 @@ function ActivityMeta({
   };
 
   const ask = async (): Promise<void> => {
+    setShowReq(false);
     setErr(undefined);
     setAsking(true);
     try {
@@ -954,16 +958,21 @@ function ActivityMeta({
           text={asking ? 'Copilot이 쓰는 중...' : block.description && block.description.trim() ? '✨ Copilot으로 다듬기' : '✨ Copilot으로 채우기'}
           disabled={disabled || asking || (!block.name.trim() && !block.files.length)}
           title="활동명과 파일 이름을 Copilot에 보내 설명 초안을 받습니다"
-          onClick={ask}
+          onClick={() => setShowReq(true)}
         />
       </div>
-      <div className={styles.reqLine}>
-        <Link onClick={() => setShowReq(!showReq)}>
-          {showReq ? '▾' : '▸'} Copilot에게 요청 사항 {request.trim() ? `(적용 중: ${request.trim().slice(0, 30)}${request.trim().length > 30 ? '…' : ''})` : '(선택)'}
-        </Link>
-      </div>
-      {showReq && (
-        <div className={styles.reqBox}>
+      <Dialog
+        hidden={!showReq}
+        onDismiss={() => setShowReq(false)}
+        minWidth={360}
+        maxWidth={560}
+        dialogContentProps={{
+          type: DialogType.normal,
+          title: block.description && block.description.trim() ? '✨ Copilot으로 다듬기' : '✨ Copilot으로 채우기',
+          subText: '요청 사항(선택): 원하는 문체나 분량, 강조할 점을 적어 주세요. 비워 두면 2~3문장으로 씁니다.'
+        }}
+      >
+        <div className={styles.reqDialog}>
           <TextField
             placeholder="예: 생기부 진로 영역에 쓸 수 있게 ~함 체로, 3문장, 탐구 과정과 발표 활동을 강조"
             multiline
@@ -989,11 +998,16 @@ function ActivityMeta({
               </Link>
             )}
           </div>
-          <p className={styles.muted} style={{ margin: '4px 0 0' }}>
-            요청 사항은 이 브라우저에 기억해 두고 다음에도 씁니다. 설명이 이미 적혀 있으면 그 글을 바탕으로 다듬습니다.
+          <p className={styles.muted} style={{ margin: '8px 0 0' }}>
+            요청 사항은 이 브라우저에 기억해 두고 다음에도 씁니다.
+            {block.description && block.description.trim() ? ' 지금 적힌 설명을 바탕으로 다듬습니다.' : ''}
           </p>
         </div>
-      )}
+        <DialogFooter>
+          <PrimaryButton text="✨ Copilot으로 쓰기" onClick={ask} />
+          <DefaultButton text="취소" onClick={() => setShowReq(false)} />
+        </DialogFooter>
+      </Dialog>
       {asking && <Spinner size={SpinnerSize.small} label="Copilot에게 묻는 중..." labelPosition="right" />}
       {err && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline onDismiss={() => setErr(undefined)}>
