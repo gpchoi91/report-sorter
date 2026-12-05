@@ -91,7 +91,39 @@ export function AdminGuide({ data, graph, config }: { data: IAppData; graph: Gra
           <li>학년도 폴더와 반 폴더는 첫 보고서를 올릴 때 자동으로 생깁니다.</li>
         </ol>
 
-        <h4>4. 설정과 소스</h4>
+        <h4>4. 수업 변경 당일 알림 흐름(Workflows) 만들기 — 한 번만</h4>
+        <p>
+          수업 변경 안내에서 &apos;당일 알림&apos;을 켜고 보내면 앱이 사이트의 <b>&apos;{config.remindListName || '수업변경 알림'}&apos; 목록</b>(없으면 자동으로 만듦)에
+          날짜·받는 사람·메시지를 적어 둡니다. 아래 흐름이 평일 아침마다 그날 줄을 읽어 1:1 채팅을 보냅니다. 수업 변경 안내 타일은
+          config.ts의 classChangeManagers({(config.classChangeManagers || []).join(', ')})에게만 보입니다.
+        </p>
+        <ol>
+          <li>
+            Teams 왼쪽 <b>…(앱 더 보기) › Workflows</b> 또는 <code>make.powerautomate.com</code> › <b>만들기 › 예약된 클라우드 흐름</b>. 이름
+            &apos;수업 변경 당일 알림&apos;, 반복 <b>1주</b>, 요일 <b>월~금</b>, 시간 <b>7시 30분</b>, 표준 시간대 <b>(UTC+09:00) 서울</b>.
+          </li>
+          <li>
+            <b>SharePoint › 항목 가져오기</b>: 사이트 주소 {config.siteUrl}, 목록 이름 &apos;{config.remindListName || '수업변경 알림'}&apos;, 필터 쿼리
+            <br />
+            <code>{"NotifyDate eq '@{formatDateTime(convertFromUtc(utcNow(),'Korea Standard Time'),'yyyy-MM-dd')}' and Sent eq 0"}</code>
+          </li>
+          <li>
+            <b>각각에 적용</b>(value) 안에 <b>Microsoft Teams › 채팅 또는 채널에서 메시지 게시</b>: 게시자 <b>흐름 봇(Flow bot)</b>, 게시 위치{' '}
+            <b>흐름 봇과 채팅</b>, 받는 사람 = 동적 콘텐츠 <b>받는 사람 이메일</b>, 메시지 = <b>메시지</b>.
+          </li>
+          <li>
+            같은 &apos;각각에 적용&apos; 안에 <b>SharePoint › 항목 업데이트</b>: 같은 사이트·목록, ID = <b>ID</b>, 보냄 = <b>예</b>. (두 번 보내지
+            않게 하는 표시)
+          </li>
+          <li>저장 후 &apos;테스트&apos;로 한 번 돌려 보세요. 알림은 &apos;Workflows&apos; 이름으로 도착합니다.</li>
+        </ol>
+        <p className={styles.muted}>
+          목록을 직접 만들 때는 열을 <code>NotifyDate</code>(한 줄 텍스트), <code>ToEmail</code>(한 줄 텍스트), <code>Message</code>(여러 줄
+          텍스트, 일반 텍스트), <code>Sent</code>(예/아니요, 기본 아니요), <code>Sender</code>(한 줄 텍스트) 이름으로 먼저 만든 뒤 표시 이름을 바꾸세요.
+          흐름을 만든 계정이 이 목록을 읽고 고칠 수 있어야 합니다.
+        </p>
+
+        <h4>5. 설정과 소스</h4>
         <ul>
           <li>
             사이트 주소, 최상위 폴더, 명단 파일 경로는 소스의 <code>src/webparts/reportSorter/services/config.ts</code>(DEFAULT_CONFIG)에 있습니다. 위쪽 &apos;📮 오류·개선 요청&apos;을 받을 사람도 같은 곳(feedbackEmail, feedbackName)에서 바꿉니다.

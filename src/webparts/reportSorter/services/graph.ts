@@ -341,6 +341,34 @@ export class Graph {
     return out;
   }
 
+  // ---------- SharePoint 목록(수업 변경 당일 알림) ----------
+
+  /** 이름(또는 id)으로 목록 찾기, 없으면 undefined */
+  public async getList(siteId: string, name: string): Promise<{ id: string; webUrl: string } | undefined> {
+    try {
+      return await this.call<{ id: string; webUrl: string }>('GET', `/sites/${siteId}/lists/${encodeURIComponent(name)}?$select=id,webUrl`);
+    } catch (e) {
+      if (isStatus(e, 404)) return undefined;
+      throw e;
+    }
+  }
+
+  public async createList(
+    siteId: string,
+    name: string,
+    columns: Record<string, unknown>[]
+  ): Promise<{ id: string; webUrl: string }> {
+    return this.call<{ id: string; webUrl: string }>('POST', `/sites/${siteId}/lists`, {
+      displayName: name,
+      columns,
+      list: { template: 'genericList' }
+    });
+  }
+
+  public async addListItem(siteId: string, listId: string, fields: Record<string, unknown>): Promise<void> {
+    await this.call('POST', `/sites/${siteId}/lists/${listId}/items`, { fields });
+  }
+
   public async myDriveId(): Promise<string> {
     const d = await this.call<{ id: string }>('GET', '/me/drive?$select=id');
     return d.id;

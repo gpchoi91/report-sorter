@@ -1,0 +1,588 @@
+import * as React from 'react';
+import {
+  Checkbox,
+  DefaultButton,
+  Link,
+  MessageBar,
+  MessageBarType,
+  PrimaryButton,
+  ProgressIndicator,
+  Spinner,
+  SpinnerSize,
+  TextField
+} from '@fluentui/react';
+import styles from './ReportSorter.module.scss';
+import { DEFAULT_CONFIG, IAppConfig, IAppData, scheduleFilePath } from '../services/config';
+import { Graph, IChatAttachment, isStatus } from '../services/graph';
+import { shortName } from '../services/classify';
+import { loadWorkbook, sheetToRows } from '../services/excelSplit';
+import { IScheduleGrid, parseSchedule } from '../services/schedule';
+import { ITeacher, attachmentId, matchHomeroom, pickTeachers } from '../services/teachers';
+import {
+  IChangeSet,
+  INotice,
+  REMIND_COLUMNS,
+  REMIND_LIST,
+  buildNotices,
+  changeDates,
+  dateKey,
+  dateLabel,
+  noticeHtml,
+  parseChangeWorkbook,
+  remapDates,
+  remindFields
+} from '../services/classChange';
+import { Guide } from './Guide';
+import { useConfirm } from './Confirm';
+
+interface IProps {
+  data: IAppData;
+  graph: Graph;
+  config: IAppConfig;
+  appName: string;
+}
+
+type Status = { state: 'wait' | 'sending' | 'ok' | 'fail' | 'skip'; error?: string };
+
+const CHAT_FOLDER = 'Microsoft Teams 채팅 파일';
+const TEXT_KEY = 'reportSorter.classChange.texts';
+
+function defaultTexts(myName: string): { head: string; foot: string } {
+  return {
+    head: '{이름} 선생님, 안녕하세요. 수업 변경 내용을 알려 드립니다.',
+    foot: `자세한 내용은 첨부한 엑셀 파일을 확인해 주세요.\n문의: ${myName} 선생님`
+  };
+}
+
+function loadTexts(myName: string): { head: string; foot: string } {
+  try {
+    const v = JSON.parse(localStorage.getItem(TEXT_KEY) || 'null');
+    if (v && typeof v.head === 'string' && typeof v.foot === 'string') return v;
+  } catch {
+    /* 무시 */
+  }
+  return defaultTexts(myName);
+}
+
+interface IRecipient {
+  notice: INotice;
+  teacher?: ITeacher;
+  /** 같은 이름이 여럿이면 경고 */
+  note?: string;
+}
+
+export function ClassChangeView(props: IProps): React.ReactElement {
+  const { data, graph, config } = props;
+  const myId = data.me.id;
+  const myName = shortName(data.me.displayName);
+
+  const [teachers, setTeachers] = React.useState<ITeacher[] | undefined>();
+  const [base, setBase] = React.useState<IScheduleGrid | undefined>();
+  const [baseErr, setBaseErr] = React.useState<string | undefined>();
+  const [loadErr, setLoadErr] = React.useState<string | undefined>();
+
+  const [file, setFile] = React.useState<File | undefined>();
+  const [parsing, setParsing] = React.useState(false);
+  const [parseErr, setParseErr] = React.useState<string | undefined>();
+  const [set, setSet] = React.useState<IChangeSet | undefined>();
+  const [dateMap, setDateMap] = React.useState<{ [from: string]: string }>({});
+  const [off, setOff] = React.useState<{ [name: string]: boolean }>({});
+  const [focus, setFocus] = React.useState<string | undefined>();
+  const [dragOver, setDragOver] = React.useState(false);
+  const inputRef = React.useRef<HTMLInputElement>(null);
+
+  const [texts, setTexts] = React.useState(() => loadTexts(myName));
+  const [attach, setAttach] = React.useState(true);
+  const [remind, setRemind] = React.useState(true);
+
+  const [phase, setPhase] = React.useState<'edit' | 'sending' | 'done'>('edit');
+  const [status, setStatus] = React.useState<{ [name: string]: Status }>({});
+  const [stepText, setStepText] = React.useState('');
+  const [sendErr, setSendErr] = React.useState<string | undefined>();
+  const [remindResult, setRemindResult] = React.useState<{ ok: number; error?: string; url?: string } | undefined>();
+  const [ask, confirmEl] = useConfirm();
+
+  // 선생님 계정 + 학기 시간표
+  const load = React.useCallback(() => {
+    setLoadErr(undefined);
+    setTeachers(undefined);
+    const upn = data.me.userPrincipalName || data.me.mail || '';
+    const group = config.teacherGroupMail !== undefined ? config.teacherGroupMail : DEFAULT_CONFIG.teacherGroupMail;
+    (group ? graph.listGroupUsers(group) : graph.listUsers())
+      .then((u) => setTeachers(pickTeachers(u, upn.slice(upn.lastIndexOf('@') + 1))))
+      .catch((e) =>
+        setLoadErr(isStatus(e, 403) ? '선생님 목록을 읽을 권한이 없습니다. 관리자 권한 승인을 확인해 주세요.' : (e as Error).message)
+      );
+    (async () => {
+      const buf = await graph.download(data.rosterDriveId, scheduleFilePath(config));
+      const wb = await loadWorkbook('schedule.xlsx', buf);
+      const s = parseSchedule(wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w) })));
+      if (!s.teacher) throw new Error('교사시간표를 찾지 못했습니다.');
+      setBase(s.teacher);
+    })().catch((e) => setBaseErr((e as Error).message));
+  }, [graph, data.me, data.rosterDriveId, config]);
+  React.useEffect(load, [load]);
+
+  React.useEffect(() => {
+    try {
+      localStorage.setItem(TEXT_KEY, JSON.stringify(texts));
+    } catch {
+      /* 무시 */
+    }
+  }, [texts]);
+
+  const readFile = async (f: File): Promise<void> => {
+    setFile(f);
+    setSet(undefined);
+    setParseErr(undefined);
+    setDateMap({});
+    setOff({});
+    setFocus(undefined);
+    setStatus({});
+    setPhase('edit');
+    setRemindResult(undefined);
+    setParsing(true);
+    try {
+      const wb = await loadWorkbook(f.name, await f.arrayBuffer());
+      const r = parseChangeWorkbook(
+        wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w) })),
+        base
+      );
+      if (!r.changes.length) throw new Error(r.warnings.join(' ') || '바뀐 수업을 찾지 못했습니다.');
+      setSet(r);
+    } catch (e) {
+      setParseErr((e as Error).message);
+    } finally {
+      setParsing(false);
+    }
+  };
+
+  const todayKey = dateKey(new Date());
+  const changes = React.useMemo(() => (set ? remapDates(set.changes, dateMap) : []), [set, dateMap]);
+
+  const recipients: IRecipient[] = React.useMemo(() => {
+    if (!set || !teachers) return [];
+    const hrName = (g: number, c: number): string | undefined => {
+      const h = data.homerooms.find((x) => x.grade === g && x.cls === c);
+      return h ? h.teacherName.trim() : undefined;
+    };
+    return buildNotices(changes, hrName).map((notice) => {
+      const h = data.homerooms.find((x) => x.teacherName.trim() === notice.name);
+      const byHr = h ? matchHomeroom(h, teachers) : undefined;
+      const same = teachers.filter((t) => t.name === notice.name);
+      const teacher = byHr || same[0];
+      return {
+        notice,
+        teacher,
+        note: !teacher ? '계정을 찾지 못함' : !byHr && same.length > 1 ? `같은 이름 ${same.length}명 중 ${teacher.email}` : undefined
+      };
+    });
+  }, [set, teachers, changes, data.homerooms]);
+
+  if (loadErr)
+    return (
+      <MessageBar messageBarType={MessageBarType.error} isMultiline>
+        {loadErr} <Link onClick={load}>다시 시도</Link>
+      </MessageBar>
+    );
+  if (!teachers || (!base && !baseErr)) return <Spinner size={SpinnerSize.large} label="선생님 목록과 시간표를 불러오는 중..." />;
+
+  const busy = phase === 'sending';
+  const isMe = (r: IRecipient): boolean => !!r.teacher && r.teacher.id === myId;
+  const chosen = recipients.filter((r) => !off[r.notice.name] && r.teacher);
+  const chatTargets = chosen.filter((r) => !isMe(r));
+  const focused = recipients.find((r) => r.notice.name === focus) || chosen[0] || recipients[0];
+  const dates = set ? changeDates(set.changes) : [];
+  const remindDates = (n: INotice): string[] => Object.keys(n.byDate).filter((d) => d >= todayKey);
+
+  /** 엑셀을 내 OneDrive에 올리고 받는 선생님들께만 공유 */
+  const prepareAttachment = async (targets: ITeacher[]): Promise<IChatAttachment[]> => {
+    if (!attach || !file) return [];
+    setStepText('엑셀 파일 올리는 중...');
+    const driveId = await graph.myDriveId();
+    const item = await graph.upload(driveId, `${CHAT_FOLDER}/${file.name}`, await file.arrayBuffer(), 'rename');
+    const id = attachmentId(item.eTag);
+    if (!id) throw new Error('첨부 정보를 만들지 못했습니다.');
+    setStepText('받는 선생님들께 파일 공유하는 중...');
+    await graph.shareWith(driveId, item.id, targets.map((t) => t.email));
+    return [{ id, url: item.webUrl, name: item.name }];
+  };
+
+  /** 당일 알림: SharePoint 목록에 적어 두면 Power Automate 흐름이 그날 아침 보낸다 */
+  const saveReminders = async (list: IRecipient[]): Promise<void> => {
+    const items = list.filter((r) => r.teacher && remindDates(r.notice).length);
+    if (!items.length) return;
+    setStepText('당일 알림 예약하는 중...');
+    try {
+      const siteId = await graph.getSiteId(config.siteUrl);
+      const name = config.remindListName || DEFAULT_CONFIG.remindListName || REMIND_LIST;
+      let l = await graph.getList(siteId, name);
+      if (!l) l = await graph.createList(siteId, name, REMIND_COLUMNS);
+      let ok = 0;
+      for (const r of items)
+        for (const d of remindDates(r.notice)) {
+          await graph.addListItem(siteId, l.id, remindFields(r.notice, r.teacher!.email, d, myName));
+          ok++;
+        }
+      setRemindResult({ ok, url: l.webUrl });
+    } catch (e) {
+      setRemindResult({
+        ok: 0,
+        error: isStatus(e, 403)
+          ? `'${REMIND_LIST}' 목록을 만들거나 쓸 권한이 없습니다. 관리자에게 목록을 먼저 만들어 달라고 해 주세요.`
+          : (e as Error).message
+      });
+    }
+  };
+
+  const send = async (names?: string[]): Promise<void> => {
+    const retry = !!names;
+    const list = names ? chosen.filter((r) => names.indexOf(r.notice.name) >= 0) : chosen;
+    const targets = list.filter((r) => !isMe(r));
+    if (!list.length) return;
+    const n = targets.length;
+    const remindCount = remind && !retry ? list.filter((r) => remindDates(r.notice).length).length : 0;
+    const ok = await ask(
+      `${n}명의 선생님께 각각 1:1 채팅으로 수업 변경을 안내합니다.` +
+        (attach && file && n ? ` 엑셀 파일을 함께 보냅니다.` : '') +
+        (remindCount ? ` 변경 당일 아침 7시 30분에 ${remindCount}명에게 다시 알림이 갑니다.` : '') +
+        ' 보낸 채팅은 되돌릴 수 없습니다.',
+      n ? `${n}명에게 보내기` : '알림만 예약하기'
+    );
+    if (!ok) return;
+    setPhase('sending');
+    setSendErr(undefined);
+    setStatus((s) => {
+      const next = { ...s };
+      list.forEach((r) => (next[r.notice.name] = { state: isMe(r) ? 'skip' : 'wait' }));
+      return next;
+    });
+    let att: IChatAttachment[] = [];
+    if (n) {
+      try {
+        att = await prepareAttachment(targets.map((r) => r.teacher!));
+      } catch (e) {
+        setSendErr(`엑셀 파일을 올리지 못해 보내지 않았습니다: ${(e as Error).message}`);
+        setPhase('edit');
+        setStatus({});
+        return;
+      }
+    }
+    for (let i = 0; i < targets.length; i++) {
+      const r = targets[i];
+      const nm = r.notice.name;
+      setStepText(`보내는 중 (${i + 1}/${n}) ${nm} 선생님`);
+      setStatus((s) => ({ ...s, [nm]: { state: 'sending' } }));
+      try {
+        await graph.sendOneOnOne(myId, r.teacher!.id, noticeHtml(r.notice, texts.head, texts.foot, props.appName), att);
+        setStatus((s) => ({ ...s, [nm]: { state: 'ok' } }));
+      } catch (e) {
+        setStatus((s) => ({ ...s, [nm]: { state: 'fail', error: (e as Error).message } }));
+      }
+    }
+    if (remind && !retry) await saveReminders(list);
+    setStepText('');
+    setPhase('done');
+  };
+
+  const names = Object.keys(status);
+  const okNames = names.filter((k) => status[k].state === 'ok');
+  const failNames = names.filter((k) => status[k].state === 'fail');
+  const sentCount = names.filter((k) => status[k].state !== 'skip').length;
+  const doneCount = okNames.length + failNames.length;
+
+  const reset = (): void => {
+    setFile(undefined);
+    setSet(undefined);
+    setStatus({});
+    setPhase('edit');
+    setRemindResult(undefined);
+  };
+
+  const statusIcon = (nm: string): string => {
+    const st = status[nm];
+    if (!st) return '';
+    return { ok: '✅ 보냄', fail: '❌ 실패', sending: '⏳ 보내는 중', wait: '…', skip: '나(채팅 없음)' }[st.state];
+  };
+
+  return (
+    <div>
+      <h2 className={styles.sectionTitle}>📅 수업 변경 안내</h2>
+      <Guide title="이렇게 쓰세요">
+        <ul>
+          <li>
+            수업 변경 엑셀(<b>보강수업 현황</b> 또는 <b>수업변경 시간표</b>)을 올리면, 시간표가 바뀌는 선생님과 그 반 담임 선생님을 찾아 안내문을
+            만듭니다.
+          </li>
+          <li>수업변경 시간표는 학기 시간표와 비교해 달라진 칸만 골라 냅니다.</li>
+          <li>날짜가 잘못 읽혔으면(예: 12.1 → 12월 10일) 날짜 칸에서 바로 고치세요.</li>
+          <li>받지 않을 선생님은 체크를 끄고, 머리말·맺음말을 고친 뒤 보내기를 누르면 선생님마다 1:1 채팅이 갑니다.</li>
+          <li>
+            <b>당일 알림</b>을 켜 두면 변경 당일 아침 7시 30분에 Workflows(Power Automate)가 한 번 더 알려 드립니다.
+          </li>
+        </ul>
+      </Guide>
+
+      {baseErr && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          학기 시간표를 읽지 못했습니다({baseErr}). 보강수업 현황은 그대로 쓸 수 있지만, 수업변경 시간표는 비교할 수 없습니다.
+        </MessageBar>
+      )}
+
+      <div className={styles.chatSplit}>
+        {/* ---------------- 왼쪽: 엑셀과 받는 사람 ---------------- */}
+        <div className={styles.pickPanel}>
+          <div className={styles.panelTitle}>
+            <span className={styles.badge}>1</span> 수업 변경 엑셀 올리기
+          </div>
+          <div
+            className={`${styles.drop} ${styles.dropSmall} ${dragOver ? styles.active : ''}`}
+            role="button"
+            tabIndex={0}
+            onClick={() => !busy && inputRef.current?.click()}
+            onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && !busy && inputRef.current?.click()}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragOver(true);
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragOver(false);
+              const f = e.dataTransfer.files[0];
+              if (f && !busy) readFile(f).catch(() => undefined);
+            }}
+          >
+            {file ? `📄 ${file.name} (다른 파일로 바꾸려면 누르세요)` : '📊 엑셀 파일을 끌어다 놓거나 눌러서 고르세요'}
+            <input
+              ref={inputRef}
+              type="file"
+              accept=".xlsx"
+              hidden
+              onChange={(e) => {
+                const f = e.target.files && e.target.files[0];
+                e.target.value = '';
+                if (f) readFile(f).catch(() => undefined);
+              }}
+            />
+          </div>
+          {parsing && <Spinner label="엑셀을 읽는 중..." styles={{ root: { marginTop: 10 } }} />}
+          {parseErr && (
+            <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 10 } }}>
+              {parseErr}
+            </MessageBar>
+          )}
+
+          {set && (
+            <>
+              <div className={styles.ccSummary}>
+                <span className={styles.roleTag}>{set.format === 'cover' ? '보강수업 현황' : '수업변경 시간표'}</span>
+                {set.absent && <span>결강: <b>{set.absent}</b> 선생님</span>}
+                <span className={styles.muted}>바뀐 수업 {set.changes.filter((c) => c.kind !== 'out' || !c.other).length}건</span>
+              </div>
+              {set.warnings.length > 0 && (
+                <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+                  {set.warnings.map((w) => (
+                    <div key={w}>{w}</div>
+                  ))}
+                </MessageBar>
+              )}
+
+              <div className={styles.panelTitle} style={{ marginTop: 12 }}>
+                <span className={styles.badge}>2</span> 날짜 확인
+              </div>
+              <div className={styles.ccDates}>
+                {dates.map((d) => {
+                  const now = dateMap[d] || d;
+                  return (
+                    <label key={d} className={`${styles.ccDate} ${now < todayKey ? styles.ccPast : ''}`} title={now < todayKey ? '지난 날짜입니다' : ''}>
+                      {dateLabel(now)}
+                      <input
+                        type="date"
+                        value={now}
+                        disabled={busy || phase === 'done'}
+                        onChange={(e) => e.target.value && setDateMap({ ...dateMap, [d]: e.target.value })}
+                        aria-label={`${dateLabel(d)} 날짜 고치기`}
+                      />
+                    </label>
+                  );
+                })}
+              </div>
+
+              {dates.some((d) => (dateMap[d] || d) < todayKey) && (
+                <p className={styles.muted} style={{ margin: '0 0 4px' }}>
+                  노란 날짜는 이미 지난 날입니다. 지난 날은 당일 알림이 가지 않습니다.
+                </p>
+              )}
+              <div className={styles.panelTitle} style={{ marginTop: 12 }}>
+                <span className={styles.badge}>3</span> 받는 선생님 <b>{chosen.length}명</b>
+                <span className={styles.spacer} />
+                {phase === 'edit' && (
+                  <>
+                    <Link onClick={() => setOff({})}>모두 고르기</Link>
+                    <Link onClick={() => setOff(Object.assign({}, ...recipients.map((r) => ({ [r.notice.name]: true }))))}>모두 끄기</Link>
+                  </>
+                )}
+              </div>
+              <div className={styles.ccCards}>
+                {recipients.map((r) => {
+                  const nm = r.notice.name;
+                  const on = !off[nm] && !!r.teacher;
+                  return (
+                    <div
+                      key={nm}
+                      className={`${styles.ccCard} ${on ? styles.ccOn : styles.ccOff} ${focused === r ? styles.ccFocus : ''}`}
+                      onClick={() => setFocus(nm)}
+                    >
+                      <div className={styles.ccHead}>
+                        <Checkbox
+                          checked={on}
+                          disabled={!r.teacher || phase !== 'edit'}
+                          onChange={(_, c) => setOff({ ...off, [nm]: !c })}
+                          ariaLabel={`${nm} 선생님 받기`}
+                        />
+                        <b>{nm}</b>
+                        {isMe(r) && <span className={styles.muted}>(나)</span>}
+                        {r.notice.roles.indexOf('teacher') >= 0 && <span className={`${styles.roleTag} ${styles.roleTeacher}`}>시간표 변경</span>}
+                        {r.notice.roles.indexOf('homeroom') >= 0 && <span className={`${styles.roleTag} ${styles.roleHomeroom}`}>담임</span>}
+                        {r.note && <span className={styles.roleTag}>⚠️ {r.note}</span>}
+                        <span className={styles.ccStatus} title={status[nm]?.error}>
+                          {statusIcon(nm)}
+                        </span>
+                      </div>
+                      <div className={styles.ccLines}>
+                        {Object.keys(r.notice.byDate)
+                          .sort()
+                          .map((d) => (
+                            <div key={d}>
+                              <b>{dateLabel(d)}</b> {r.notice.byDate[d].join(' / ')}
+                            </div>
+                          ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* ---------------- 오른쪽: 안내 문구 ---------------- */}
+        <div className={styles.composePanel}>
+          <div className={styles.panelTitle}>
+            <span className={styles.badge}>4</span> 안내 문구
+            <span className={styles.spacer} />
+            {phase === 'edit' && <Link onClick={() => setTexts(defaultTexts(myName))}>처음 문구로 되돌리기</Link>}
+          </div>
+          <TextField
+            label="머리말"
+            multiline
+            autoAdjustHeight
+            rows={2}
+            value={texts.head}
+            onChange={(_, v) => setTexts({ ...texts, head: v || '' })}
+            disabled={phase !== 'edit'}
+          />
+          <p className={styles.muted} style={{ margin: '6px 0' }}>
+            머리말과 맺음말 사이에 날짜별 바뀐 수업이 들어갑니다. <b>{'{이름}'}</b>은 받는 선생님 이름으로 바뀝니다.
+          </p>
+          <TextField
+            label="맺음말"
+            multiline
+            autoAdjustHeight
+            rows={2}
+            value={texts.foot}
+            onChange={(_, v) => setTexts({ ...texts, foot: v || '' })}
+            disabled={phase !== 'edit'}
+          />
+          <div className={styles.ccOpts}>
+            <Checkbox
+              label={file ? `엑셀 파일(${file.name}) 함께 보내기` : '엑셀 파일 함께 보내기'}
+              checked={attach}
+              disabled={phase !== 'edit'}
+              onChange={(_, c) => setAttach(!!c)}
+            />
+            <Checkbox
+              label="변경 당일 아침 7:30에 다시 알림 (Workflows)"
+              checked={remind}
+              disabled={phase !== 'edit'}
+              onChange={(_, c) => setRemind(!!c)}
+            />
+          </div>
+
+          {focused && (
+            <>
+              <div className={styles.muted} style={{ marginTop: 12 }}>
+                미리보기 ({focused.notice.name} 선생님이 받는 모습, 왼쪽 카드를 누르면 바뀝니다)
+              </div>
+              <div className={styles.chatBubble}>
+                <div className={styles.chatFrom}>
+                  <span className={styles.avatar}>{myName.slice(0, 1)}</span>
+                  {myName} → {focused.notice.name}
+                </div>
+                <div dangerouslySetInnerHTML={{ __html: noticeHtml(focused.notice, texts.head, texts.foot, props.appName) }} />
+                {attach && file && <div className={styles.attPreview}>📄 {file.name}</div>}
+              </div>
+            </>
+          )}
+          {!set && <p className={styles.muted}>왼쪽에 엑셀을 올리면 미리보기가 나타납니다.</p>}
+
+          {sendErr && (
+            <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 10 } }}>
+              {sendErr}
+            </MessageBar>
+          )}
+          {phase === 'sending' && (
+            <ProgressIndicator
+              label={stepText || '준비 중...'}
+              percentComplete={sentCount ? doneCount / sentCount : undefined}
+              styles={{ root: { marginTop: 12 } }}
+            />
+          )}
+          {phase === 'done' && (
+            <MessageBar messageBarType={failNames.length ? MessageBarType.warning : MessageBarType.success} isMultiline styles={{ root: { marginTop: 12 } }}>
+              {okNames.length}명에게 보냈습니다.
+              {failNames.length > 0 && ` ${failNames.length}명은 보내지 못했습니다: ${failNames.map((k) => `${k}(${status[k].error})`).join(', ')}`}
+            </MessageBar>
+          )}
+          {remindResult && (
+            <MessageBar
+              messageBarType={remindResult.error ? MessageBarType.error : MessageBarType.info}
+              isMultiline
+              styles={{ root: { marginTop: 8 } }}
+            >
+              {remindResult.error ? (
+                <>당일 알림을 예약하지 못했습니다: {remindResult.error}</>
+              ) : (
+                <>
+                  당일 알림 {remindResult.ok}건을 예약했습니다.{' '}
+                  {remindResult.url && (
+                    <Link href={remindResult.url} target="_blank">
+                      예약 목록 열기
+                    </Link>
+                  )}
+                </>
+              )}
+            </MessageBar>
+          )}
+
+          <div className={styles.composeSend}>
+            {phase === 'edit' && (
+              <PrimaryButton
+                iconProps={{ iconName: 'Send' }}
+                text={chatTargets.length ? `${chatTargets.length}명에게 보내기` : '보내기'}
+                disabled={!chosen.length || parsing}
+                onClick={() => send()}
+              />
+            )}
+            {phase === 'done' && failNames.length > 0 && (
+              <PrimaryButton iconProps={{ iconName: 'Refresh' }} text={`실패한 ${failNames.length}명에게 다시 보내기`} onClick={() => send(failNames)} />
+            )}
+            {phase === 'done' && <DefaultButton text="새 엑셀 올리기" onClick={reset} />}
+          </div>
+        </div>
+      </div>
+      {confirmEl}
+    </div>
+  );
+}

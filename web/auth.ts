@@ -43,8 +43,10 @@ export async function initTeams(): Promise<app.Context | undefined> {
 export class MsalTokenProvider implements ITokenProvider {
   private account: AccountInfo | undefined;
 
-  private constructor(private pca: IPublicClientApplication, private loginHint?: string) {
-    this.account = pca.getActiveAccount() || pca.getAllAccounts()[0] || undefined;
+  private constructor(private pca: IPublicClientApplication, private loginHint?: string, private inTeams = false) {
+    // NAA(특히 모바일 Teams)에서는 Teams가 아는 계정을 loginHint로 찾아야 조용한 로그인이 된다
+    this.account =
+      (loginHint ? pca.getAccount({ loginHint }) || undefined : undefined) || pca.getActiveAccount() || pca.getAllAccounts()[0] || undefined;
   }
 
   public static async create(cfg: IWebConfig, teams?: app.Context): Promise<MsalTokenProvider> {
@@ -59,7 +61,7 @@ export class MsalTokenProvider implements ITokenProvider {
     };
     // Teams 안에서는 NAA(중첩 앱 인증)로 Teams가 로그인을 대신 처리한다
     const pca = teams ? await createNestablePublicClientApplication(conf) : await createStandardPublicClientApplication(conf);
-    return new MsalTokenProvider(pca, teams?.user?.loginHint || teams?.user?.userPrincipalName);
+    return new MsalTokenProvider(pca, teams?.user?.loginHint || teams?.user?.userPrincipalName, !!teams);
   }
 
   public get signedIn(): boolean {
@@ -68,7 +70,10 @@ export class MsalTokenProvider implements ITokenProvider {
 
   /** 버튼 클릭 등 사용자 동작에서 호출 (팝업 차단 방지) */
   public async login(): Promise<void> {
-    const r = await this.pca.loginPopup({ scopes: GRAPH_SCOPES, loginHint: this.loginHint, prompt: 'select_account' });
+    // Teams(NAA)에서는 계정 고르기(prompt)를 쓰지 않는다: 모바일 Teams가 이를 '취소'로 돌려보내는 경우가 있다
+    const r = this.inTeams
+      ? await this.pca.acquireTokenPopup({ scopes: GRAPH_SCOPES, loginHint: this.loginHint })
+      : await this.pca.loginPopup({ scopes: GRAPH_SCOPES, loginHint: this.loginHint, prompt: 'select_account' });
     this.account = r.account || undefined;
     if (this.account) this.pca.setActiveAccount(this.account);
   }
@@ -90,26 +95,46 @@ export class MsalTokenProvider implements ITokenProvider {
       if (!this.account) throw new InteractionRequiredAuthError('no_account');
       return (await this.pca.acquireTokenSilent({ ...req, account: this.account })).accessToken;
     } catch {
-      return (await this.pca.acquireTokenPopup(req)).accessToken;
+      const r = await this.pca.acquireTokenPopup(req);
+      this.remember(r.account);
+      return r.accessToken;
     }
   }
 
   public async getToken(_resource?: string): Promise<string> {
-    const req = { scopes: GRAPH_SCOPES, account: this.account, loginHint: this.loginHint };
-    try {
-      if (this.account) return (await this.pca.acquireTokenSilent({ ...req, account: this.account })).accessToken;
-      const r = await this.pca.ssoSilent(req);
-      this.account = r.account || undefined;
-      if (this.account) this.pca.setActiveAccount(this.account);
-      return r.accessToken;
-    } catch (e) {
-      if (e instanceof InteractionRequiredAuthError || !this.account) {
-        const r = await this.pca.acquireTokenPopup(req);
-        this.account = r.account || undefined;
-        if (this.account) this.pca.setActiveAccount(this.account);
-        return r.accessToken;
+    const req = { scopes: GRAPH_SCOPES, loginHint: this.loginHint };
+    if (this.account) {
+      try {
+        return (await this.pca.acquireTokenSilent({ ...req, account: this.account })).accessToken;
+      } catch {
+        /* 아래에서 다시 시도 */
       }
-      throw e;
+    }
+    try {
+      const r = await this.pca.ssoSilent(req);
+      this.remember(r.account);
+      return r.accessToken;
+    } catch {
+      const r = await this.pca.acquireTokenPopup(req);
+      this.remember(r.account);
+      return r.accessToken;
     }
   }
+
+  private remember(a: AccountInfo | null | undefined): void {
+    if (!a) return;
+    this.account = a;
+    this.pca.setActiveAccount(a);
+  }
+}
+
+/** 로그인 오류를 선생님이 이해할 수 있는 말로 */
+export function loginErrorText(e: unknown): string {
+  const err = e as { errorCode?: string; subError?: string; message?: string };
+  const code = err.errorCode || '';
+  const raw = err.message || String(e);
+  if (code === 'user_cancelled' || /user_cancelled/.test(raw))
+    return '로그인 창이 닫혔습니다. 아래 [다시 로그인]을 눌러 주세요. 계속 같으면 Teams 앱을 최신으로 업데이트하거나 [브라우저에서 열기]로 들어가 주세요.';
+  if (/consent|AADSTS65001|AADSTS90094/.test(raw)) return '관리자 동의가 필요한 권한이 있습니다. 관리 담당자에게 알려 주세요. (' + raw + ')';
+  return raw;
 }

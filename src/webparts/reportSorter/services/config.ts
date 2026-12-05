@@ -26,6 +26,10 @@ export interface IAppConfig {
   /** '오류·개선 요청'을 받을 관리 담당자 */
   feedbackEmail?: string;
   feedbackName?: string;
+  /** 수업 변경 안내 타일이 보이는 선생님(이름 또는 이메일) */
+  classChangeManagers?: string[];
+  /** 수업 변경 당일 알림을 적을 SharePoint 목록 이름(siteUrl 사이트) */
+  remindListName?: string;
 }
 
 export const DEFAULT_CONFIG: IAppConfig = {
@@ -39,7 +43,9 @@ export const DEFAULT_CONFIG: IAppConfig = {
   enrollSheetPrefix: '학생편성현황(',
   teacherGroupMail: 'd001@daejin.sen.hs.kr',
   feedbackEmail: 't077@daejin.sen.hs.kr',
-  feedbackName: '최기쁨'
+  feedbackName: '최기쁨',
+  classChangeManagers: ['김태완', '최기쁨', 't077@daejin.sen.hs.kr'],
+  remindListName: '수업변경 알림'
 };
 
 export interface IAppData {
@@ -99,4 +105,14 @@ export function scheduleFilePath(cfg: IAppConfig): string {
   const p = cfg.rosterFilePath;
   const dir = p.lastIndexOf('/') >= 0 ? p.slice(0, p.lastIndexOf('/') + 1) : '';
   return `${dir}시간표(담임, 반별).xlsx`;
+}
+
+/** 수업 변경 안내를 쓸 수 있는 선생님인지 */
+export function isClassChangeManager(cfg: IAppConfig, me: IAppData['me'], myName: string): boolean {
+  const list = cfg.classChangeManagers || DEFAULT_CONFIG.classChangeManagers || [];
+  const mail = (me.mail || me.userPrincipalName || '').toLowerCase();
+  return list.some((x) => {
+    const v = x.trim().toLowerCase();
+    return !!v && (v === mail || v === myName.toLowerCase());
+  });
 }
