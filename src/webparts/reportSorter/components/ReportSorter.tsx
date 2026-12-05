@@ -16,7 +16,7 @@ import { Guide, HelpToggle } from './Guide';
 
 type Role = 'chat' | 'upload' | 'homeroom' | 'lookup' | 'schedule';
 
-export const APP_NAME = '대진고 편리기능';
+export const APP_NAME = '대진고 편의 기능';
 
 /** 기능 메뉴. 새 기능은 여기에 한 줄 추가하고 아래 화면 분기만 붙이면 된다 */
 const FEATURES: { key: Role; icon: string; title: string; who: string; desc: string; color: string }[] = [
