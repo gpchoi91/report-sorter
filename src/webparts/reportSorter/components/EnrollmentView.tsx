@@ -489,6 +489,8 @@ function InputTab(
   const savedHead = (data.settings.enrollment && data.settings.enrollment.head) || '';
   const [head, setHead] = React.useState(() => (savedHead ? savedHead.replace(/\{날짜\}/g, koDate(new Date())) : defaultHead()));
   const [extra, setExtra] = React.useState('');
+  const [subject, setSubject] = React.useState(`📋 학적변동 안내 (${koDate(new Date())})`);
+  const [mention, setMention] = React.useState(true);
   const [posting, setPosting] = React.useState(false);
   const [postMsg, setPostMsg] = React.useState<{ type: MessageBarType; text: string } | undefined>();
   const [picked, setPicked] = React.useState<boolean[]>([]);
@@ -620,7 +622,7 @@ function InputTab(
     setPosting(true);
     setPostMsg(undefined);
     try {
-      await postToChannel(graph, channel, html);
+      await postToChannel(graph, channel, html, { subject: subject.trim() || undefined, mentionChannel: mention });
       setPostMsg({ type: MessageBarType.success, text: `${channel.teamName} › ${channel.channelName} 채널에 올렸습니다.` });
       props.setPending(pending.filter((_, i) => picked[i] === false));
       // 머리말을 바꿨으면 날짜 부분을 {날짜}로 바꿔 저장해 다음에도 쓴다
@@ -771,12 +773,20 @@ function InputTab(
               </div>
             </>
           )}
-          <TextField label="제목 줄" value={head} onChange={(_, v) => setHead(v || '')} />
+          <TextField label="글 제목" value={subject} onChange={(_, v) => setSubject(v || '')} />
+          <label className={styles.enCheck} style={{ margin: '8px 0 4px' }}>
+            <input type="checkbox" checked={mention} onChange={(ev) => setMention(ev.target.checked)} /> @{channel ? channel.channelName : '채널'} 멘션으로 채널 구성원에게 알림 보내기
+          </label>
+          <TextField label="첫 줄" value={head} onChange={(_, v) => setHead(v || '')} />
           <TextField label="덧붙일 말(선택)" multiline autoAdjustHeight value={extra} onChange={(_, v) => setExtra(v || '')} />
           <div className={styles.muted} style={{ marginTop: 12 }}>
             미리보기
           </div>
-          <div className={styles.chatBubble} dangerouslySetInnerHTML={{ __html: html }} />
+          <div className={styles.chatBubble}>
+            {subject.trim() && <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 4 }}>{subject}</div>}
+            {mention && <div style={{ color: '#5b5fc7', fontWeight: 600 }}>@{channel ? channel.channelName : '채널'}</div>}
+            <div dangerouslySetInnerHTML={{ __html: html }} />
+          </div>
           {postMsg && (
             <MessageBar messageBarType={postMsg.type} isMultiline styles={{ root: { marginTop: 8 } }}>
               {postMsg.text}

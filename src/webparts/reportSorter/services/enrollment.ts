@@ -525,11 +525,36 @@ export async function listChannels(graph: Graph, teamId: string): Promise<{ id: 
   return r.value;
 }
 
-export async function postToChannel(graph: Graph, ch: IChannelRef, html: string, subject?: string): Promise<string | undefined> {
+/**
+ * 채널에 글 올리기. subject는 글 제목, mentionChannel이면 맨 앞에 @채널 멘션을 넣어 구성원에게 알림이 가게 한다.
+ */
+export async function postToChannel(
+  graph: Graph,
+  ch: IChannelRef,
+  html: string,
+  opts?: { subject?: string; mentionChannel?: boolean }
+): Promise<string | undefined> {
+  const o = opts || {};
+  const mention = o.mentionChannel
+    ? {
+        content: `<p><at id="0">${esc(ch.channelName)}</at></p>${html}`,
+        mentions: [
+          {
+            id: 0,
+            mentionText: ch.channelName,
+            mentioned: { conversation: { id: ch.channelId, displayName: ch.channelName, conversationIdentityType: 'channel' } }
+          }
+        ]
+      }
+    : undefined;
   const r = await graph.call<{ id: string; webUrl?: string }>(
     'POST',
     `/teams/${ch.teamId}/channels/${encodeURIComponent(ch.channelId)}/messages`,
-    { ...(subject ? { subject } : {}), body: { contentType: 'html', content: html } },
+    {
+      ...(o.subject ? { subject: o.subject } : {}),
+      body: { contentType: 'html', content: mention ? mention.content : html },
+      ...(mention ? { mentions: mention.mentions } : {})
+    },
     undefined,
     CHANNEL_SCOPES
   );
