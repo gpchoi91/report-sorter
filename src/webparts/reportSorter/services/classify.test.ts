@@ -119,3 +119,15 @@ describe('GraphError', () => {
     expect(isStatus(new Error('x'), 404)).toBe(false);
   });
 });
+
+import { isBinary, toArrayBuffer } from './graph';
+describe('이진 데이터 판별 (엑셀 업로드가 JSON으로 바뀌던 버그)', () => {
+  it('Uint8Array/Buffer도 이진으로 보고 ArrayBuffer로 바꾼다', () => {
+    const u = new Uint8Array([1, 2, 3, 4]).subarray(1, 3);
+    expect(isBinary(u)).toBe(true);
+    expect(isBinary(new ArrayBuffer(2))).toBe(true);
+    expect(isBinary({ a: 1 })).toBe(false);
+    const ab = toArrayBuffer(u);
+    expect(Array.from(new Uint8Array(ab))).toEqual([2, 3]);
+  });
+});

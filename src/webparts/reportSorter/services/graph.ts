@@ -50,14 +50,14 @@ export class Graph {
       method,
       headers: {
         Authorization: `Bearer ${await this.token()}`,
-        ...(body !== undefined && !(body instanceof ArrayBuffer) && !(body instanceof Blob)
+        ...(body !== undefined && !isBinary(body)
           ? { 'Content-Type': 'application/json' }
           : {}),
         ...(headers || {})
       }
     };
     if (body !== undefined) {
-      init.body = body instanceof ArrayBuffer || body instanceof Blob ? body : JSON.stringify(body);
+      init.body = isBinary(body) ? toBlob(body) : JSON.stringify(body);
     }
     for (let attempt = 0; ; attempt++) {
       const res = await fetch(url, init);
@@ -240,6 +240,25 @@ export class Graph {
     });
     await this.call('POST', `/chats/${chat.id}/messages`, { body: { contentType: 'html', content: html } });
   }
+}
+
+/** ArrayBuffer, Uint8Array(Buffer 포함), Blob 모두 이진 데이터로 본다 */
+export function isBinary(x: unknown): x is ArrayBuffer | ArrayBufferView | Blob {
+  return (
+    x instanceof ArrayBuffer ||
+    ArrayBuffer.isView(x) ||
+    (typeof Blob !== 'undefined' && x instanceof Blob) ||
+    Object.prototype.toString.call(x) === '[object ArrayBuffer]'
+  );
+}
+
+export function toArrayBuffer(x: ArrayBuffer | ArrayBufferView): ArrayBuffer {
+  if (ArrayBuffer.isView(x)) return x.buffer.slice(x.byteOffset, x.byteOffset + x.byteLength) as ArrayBuffer;
+  return x;
+}
+
+function toBlob(x: ArrayBuffer | ArrayBufferView | Blob): Blob | ArrayBuffer {
+  return typeof Blob !== 'undefined' && x instanceof Blob ? x : toArrayBuffer(x as ArrayBuffer | ArrayBufferView);
 }
 
 export function encodePath(path: string): string {

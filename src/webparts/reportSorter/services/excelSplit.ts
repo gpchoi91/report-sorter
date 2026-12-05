@@ -7,6 +7,7 @@ import {
   findStudentByName,
   findStudentRefs
 } from './classify';
+import { toArrayBuffer } from './graph';
 
 type Workbook = ExcelJSType.Workbook;
 type Worksheet = ExcelJSType.Worksheet;
@@ -358,7 +359,7 @@ export async function splitWorkbook(
   const base = fileName.replace(/\.(xlsx|xlsm|xls)$/i, '');
   const outputs: ISplitOutput[] = [];
   for (const b of Array.from(byClass.values())) {
-    const buf = (await b.wb.xlsx.writeBuffer()) as ArrayBuffer;
+    const buf = toArrayBuffer((await b.wb.xlsx.writeBuffer()) as unknown as ArrayBufferView);
     outputs.push({
       grade: b.grade,
       cls: b.cls,
@@ -391,5 +392,5 @@ export async function createLogWorkbook(title: string, rows: (string | number)[]
   [10, 10, 24, 18, 12, 36, 50].forEach((w, i) => (ws.getColumn(i + 1).width = w));
   ws.views = [{ state: 'frozen', ySplit: 1 }];
   wb.title = title;
-  return (await wb.xlsx.writeBuffer()) as ArrayBuffer;
+  return toArrayBuffer((await wb.xlsx.writeBuffer()) as unknown as ArrayBufferView);
 }
