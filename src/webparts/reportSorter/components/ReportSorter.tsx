@@ -2,7 +2,7 @@ import * as React from 'react';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, createTheme, Theme } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IReportSorterProps } from './IReportSorterProps';
-import { IAppData, isClassChangeManager, loadAppData } from '../services/config';
+import { IAppData, isAdmin, isClassChangeManager, loadAppData } from '../services/config';
 import { IDriveItem } from '../services/graph';
 import { AdminGuide } from './AdminGuide';
 import { shortName } from '../services/classify';
@@ -244,7 +244,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 <p>필요한 기능이 있으면 교육정보부에 알려주세요.</p>
               </div>
             </div>
-            <AdminGuide data={data} graph={props.graph} config={props.config} onSettings={(settings) => setData({ ...data, settings })} />
+            {isAdmin(props.config, data) && <AdminGuide data={data} graph={props.graph} config={props.config} onSettings={(settings) => setData({ ...data, settings })} />}
           </>
         )}
 

@@ -58,17 +58,13 @@ export function AdminGuide({
 
   return (
     <details className={styles.admin} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
-      <summary>🔧 관리 담당자 전용 안내 <span className={styles.muted}>(일반 선생님은 열지 않으셔도 됩니다)</span></summary>
+      <summary>🔧 관리 담당자 전용 안내 <span className={styles.muted}>(관리 담당자에게만 보입니다)</span></summary>
       <div className={styles.adminBody}>
         <h4>👤 관리 담당자</h4>
         <p>
           지금 관리 담당자: <b>{admins.map((p) => `${p.name} 선생님`).join(', ')}</b>. &apos;📮 오류·개선 요청&apos;을 받고, 수업 변경 담당자와 관리
           담당자를 바꿀 수 있습니다.{' '}
-          {amAdmin ? (
-            <DefaultButton text="관리 담당자 바꾸기" onClick={() => setAdminEdit(admins.slice())} />
-          ) : (
-            <span className={styles.muted}>(관리 담당자만 바꿀 수 있습니다)</span>
-          )}
+          {amAdmin && <DefaultButton text="관리 담당자 바꾸기" onClick={() => setAdminEdit(admins.slice())} />}
         </p>
         {adminEdit && (
           <PersonPicker
