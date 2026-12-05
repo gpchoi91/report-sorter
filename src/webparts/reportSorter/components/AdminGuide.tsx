@@ -3,7 +3,7 @@ import { DefaultButton, Link, MessageBar, MessageBarType } from '@fluentui/react
 import { REMIND_COLUMNS, REMIND_LIST } from '../services/classChange';
 import { isStatus } from '../services/graph';
 import styles from './ReportSorter.module.scss';
-import { IAppConfig, IAppData, IAppSettings, IPerson, adminList, isAdmin, saveSettings } from '../services/config';
+import { IAppConfig, IAppData, IAppSettings, IPerson, adminList, isAdmin, saveSettings, scheduleFilePath } from '../services/config';
 import { shortName } from '../services/classify';
 import { PersonPicker } from './PersonPicker';
 import { Graph, IDriveItem } from '../services/graph';
@@ -23,12 +23,17 @@ export function AdminGuide({
 }): React.ReactElement {
   const [open, setOpen] = React.useState(false);
   const [roster, setRoster] = React.useState<IDriveItem | undefined>();
+  const [schedFile, setSchedFile] = React.useState<IDriveItem | undefined>();
 
   React.useEffect(() => {
     if (!open || roster) return;
     graph
       .getItemByPath(data.rosterDriveId, config.rosterFilePath)
       .then(setRoster)
+      .catch(() => undefined);
+    graph
+      .getItemByPath(data.rosterDriveId, scheduleFilePath(config))
+      .then(setSchedFile)
       .catch(() => undefined);
   }, [open, roster, graph, data.rosterDriveId, config.rosterFilePath]);
 
@@ -128,7 +133,15 @@ export function AdminGuide({
             {data.timetableError && <span className={styles.badText}> 읽기 오류: {data.timetableError}</span>}
           </li>
           <li>
-            <b>시간표 확인</b>은 명단 엑셀과 같은 폴더의 <code>시간표(담임, 반별).xlsx</code>에서 첫 칸이 &apos;교사&apos;·&apos;학급&apos;인 격자
+            <b>시간표 확인</b>은 명단 엑셀과 같은 폴더의 <code>시간표(담임, 반별).xlsx</code>{' '}
+            {schedFile ? (
+              <Link href={schedFile.webUrl} target="_blank">
+                (파일 열기)
+              </Link>
+            ) : (
+              <span className={styles.muted}>(링크를 찾는 중…)</span>
+            )}
+            에서 첫 칸이 &apos;교사&apos;·&apos;학급&apos;인 격자
             (요일 줄 + 교시 줄) 시트를 읽습니다. 학기가 바뀌면 같은 모양으로 내용만 바꾸면 됩니다.
           </li>
           <li>
