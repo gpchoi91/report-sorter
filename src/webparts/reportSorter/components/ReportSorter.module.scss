@@ -790,3 +790,4 @@ button.slotRoom, button.slotTeacher { color: var(--rs-accent); cursor: pointer; 
   &.ccGroup_homeroom { border-left-color: #13a10e; }
 }
 .ccGroupHead { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 14px; padding: 2px 2px 4px; span { font-size: 12px; } }
+.adminLine { margin-top: 10px !important; padding-top: 10px; border-top: 1px dashed var(--rs-border); font-size: 13px; }

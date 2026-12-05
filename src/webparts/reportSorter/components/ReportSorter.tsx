@@ -2,7 +2,7 @@ import * as React from 'react';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, createTheme, Theme } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IReportSorterProps } from './IReportSorterProps';
-import { IAppData, isAdmin, isClassChangeManager, loadAppData } from '../services/config';
+import { IAppData, adminList, isAdmin, isClassChangeManager, loadAppData } from '../services/config';
 import { IDriveItem } from '../services/graph';
 import { AdminGuide } from './AdminGuide';
 import { shortName } from '../services/classify';
@@ -245,6 +245,11 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                   <b>다음 기능 업데이트</b>: 경건반 안내, 중식지도 안내, 등교 지도 안내
                 </p>
                 <p>필요한 기능이 있으면 교육정보부에 알려주세요.</p>
+                <p className={styles.adminLine}>
+                  👤 관리 담당자: <b>{adminList(props.config, data.settings).map((p) => `${p.name} 선생님`).join(', ')}</b>
+                  <br />
+                  <span className={styles.muted}>오류나 바라는 점은 오른쪽 위 📮 버튼으로 보내 주세요.</span>
+                </p>
               </div>
             </div>
             {isAdmin(props.config, data) && <AdminGuide data={data} graph={props.graph} config={props.config} onSettings={(settings) => setData({ ...data, settings })} />}
