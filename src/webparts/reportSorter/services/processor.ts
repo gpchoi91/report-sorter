@@ -8,6 +8,7 @@ import {
   classKey,
   classifyPath,
   sanitizeName,
+  shortName,
   toClassCode,
   toStudentId,
   yearFolderName
@@ -161,6 +162,8 @@ export interface IRunOptions {
   notify: boolean;
   /** 채팅에 덧붙일 교사 메모(선택) */
   note?: string;
+  /** 채팅에 넣을 앱 바로가기 주소(선택) */
+  appLink?: string;
   onLog: (line: string, level?: 'info' | 'ok' | 'warn' | 'error') => void;
   /** 파일 하나를 처리할 때마다 (처리한 수, 전체 수) */
   onProgress?: (done: number, total: number) => void;
@@ -200,6 +203,7 @@ export interface IChatInfo {
   students: string[];
   folderUrl?: string;
   note?: string;
+  appLink?: string;
 }
 
 /** 담임에게 보낼 채팅 본문(HTML). 미리보기에서도 같은 함수를 쓴다 */
@@ -208,11 +212,13 @@ export function buildChatHtml(c: IChatInfo): string {
   const note = (c.note || '').trim();
   return (
     `<p>📄 <b>[${esc(c.activity)}]</b> 보고서가 ${esc(c.classLabel)}에 제출되었습니다.</p>` +
-    `<p>담당: ${esc(c.uploader)} 선생님 · 파일 ${c.fileCount}개 · 학생 ${c.students.length}명</p>` +
+    `<p>담당: ${esc(shortName(c.uploader))} 선생님 · 파일 ${c.fileCount}개 · 학생 ${c.students.length}명</p>` +
     `<p>${names}</p>` +
     (note ? `<p>💬 ${esc(note).replace(/\n/g, '<br>')}</p>` : '') +
     (c.folderUrl ? `<p><a href="${esc(c.folderUrl)}">보고서 폴더 열기</a></p>` : '') +
-    `<p style="color:#666">학생보고서 앱에서 zip으로 내려받을 수 있습니다.</p>`
+    (c.appLink
+      ? `<p>👉 <a href="${esc(c.appLink)}">학생보고서 앱 열기</a>에서 우리 반 보고서를 zip으로 내려받을 수 있습니다.</p>`
+      : `<p style="color:#666">학생보고서 앱에서 zip으로 내려받을 수 있습니다.</p>`)
   );
 }
 
@@ -300,7 +306,7 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
             s ? (s as IStudent).name || '' : '(학생 미확인)',
             o.activity,
             when,
-            o.me.displayName,
+            shortName(o.me.displayName),
             up.name,
             up.webUrl
           ]);
@@ -337,7 +343,8 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
             fileCount: res.uploaded,
             students: res.students,
             folderUrl: res.folderUrl,
-            note: o.note
+            note: o.note,
+            appLink: o.appLink
           });
           await o.graph.sendOneOnOne(o.me.id, user.id, html);
           // eslint-disable-next-line require-atomic-updates

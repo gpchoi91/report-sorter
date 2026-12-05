@@ -316,3 +316,20 @@
   &:hover:not(:disabled), &:focus-visible { color: var(--rs-bad); background: var(--rs-bad-soft); outline: none; }
   &:disabled { cursor: default; opacity: .4; }
 }
+
+// ---------- 안내 ----------
+.guide {
+  border-left: 4px solid var(--rs-accent);
+  background: var(--rs-accent-soft);
+  border-radius: 6px;
+  padding: 10px 14px;
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.guideHead { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.guideBody {
+  ol, ul { margin: 4px 0; padding-left: 20px; }
+  p { margin: 4px 0; }
+  b { font-weight: 600; }
+}

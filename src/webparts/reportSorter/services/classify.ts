@@ -173,3 +173,9 @@ export function classFolderName(h: IHomeroom): string {
 export function yearFolderName(year: number): string {
   return `${year}학년도`;
 }
+
+/** Teams 표시 이름 뒤에 붙은 부서·계정 표기를 뗀다: "최기쁨(교육정보부/홈페이지, 3501)" → "최기쁨" */
+export function shortName(displayName: string): string {
+  const n = (displayName || '').replace(/\s*[([{（].*$/, '').trim();
+  return n || (displayName || '').trim();
+}

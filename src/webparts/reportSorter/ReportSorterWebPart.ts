@@ -25,11 +25,29 @@ export default class ReportSorterWebPart extends BaseClientSideWebPart<IReportSo
   private _root: Root | undefined;
   private _graph: Graph | undefined;
   private _tenantOverride: Partial<IAppConfig> = {};
+  private _appLink: string | undefined;
 
   protected async onInit(): Promise<void> {
     const provider = await this.context.aadTokenProviderFactory.getTokenProvider();
     this._graph = new Graph(provider);
     this._tenantOverride = await loadTenantOverride(this.context.spHttpClient, this.context.pageContext.web.absoluteUrl);
+    this._appLink = await this._findAppLink();
+  }
+
+  /** Teams 안에서 열렸으면 이 앱으로 바로 가는 링크, 아니면 지금 페이지 주소 */
+  private async _findAppLink(): Promise<string | undefined> {
+    try {
+      const teams = this.context.sdks.microsoftTeams;
+      if (teams) {
+        const ctx = await teams.teamsJs.app.getContext();
+        const appId = ctx.app.appId ? ctx.app.appId.toString() : '';
+        if (appId && ctx.page.id) return `https://teams.microsoft.com/l/entity/${appId}/${encodeURIComponent(ctx.page.id)}`;
+        return undefined;
+      }
+    } catch {
+      /* 무시 */
+    }
+    return window.location.href.split('#')[0];
   }
 
   /** 우선순위: 웹파트 속성(SharePoint 페이지에서 설정) > 테넌트 속성 > 기본값 */
@@ -51,7 +69,8 @@ export default class ReportSorterWebPart extends BaseClientSideWebPart<IReportSo
     const element: React.ReactElement<IReportSorterProps> = React.createElement(ReportSorter, {
       graph: this._graph as Graph,
       config: this.config,
-      isDarkTheme: this._isDarkTheme
+      isDarkTheme: this._isDarkTheme,
+      appLink: this._appLink
     });
     if (!this._root) this._root = createRoot(this.domElement);
     this._root.render(element);

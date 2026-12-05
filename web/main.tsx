@@ -13,6 +13,10 @@ function App(): React.ReactElement {
   const [provider, setProvider] = React.useState<MsalTokenProvider>();
   const [ready, setReady] = React.useState(false);
   const [error, setError] = React.useState<string>();
+  const [appLink, setAppLink] = React.useState<string>(
+    // Teams 밖에서 열면 개인 앱(테스트용 zip)의 바로가기를 쓴다
+    'https://teams.microsoft.com/l/entity/92f5d9ee-09a7-4bf6-8dc9-db72b1b07c45/reportSorterWeb'
+  );
   const [dark, setDark] = React.useState<boolean>(
     () => !!window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
   );
@@ -30,6 +34,8 @@ function App(): React.ReactElement {
       const teams = await initTeams();
       if (teams) {
         setDark(teams.app.theme !== 'default');
+        const appId = teams.app.appId ? teams.app.appId.toString() : '';
+        if (appId && teams.page.id) setAppLink(`https://teams.microsoft.com/l/entity/${appId}/${encodeURIComponent(teams.page.id)}`);
         try {
           app.registerOnThemeChangeHandler((t) => setDark(t !== 'default'));
         } catch {
@@ -68,7 +74,7 @@ function App(): React.ReactElement {
         <PrimaryButton text="로그인" onClick={login} />
       </div>
     );
-  return <ReportSorter graph={graph!} config={DEFAULT_CONFIG} isDarkTheme={dark} />;
+  return <ReportSorter graph={graph!} config={DEFAULT_CONFIG} isDarkTheme={dark} appLink={appLink} />;
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

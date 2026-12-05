@@ -20,17 +20,19 @@ import {
 import styles from './ReportSorter.module.scss';
 import { IAppData, IAppConfig } from '../services/config';
 import { Graph } from '../services/graph';
-import { IHomeroom, IStudent, IStudentRef, classKey, currentSchoolYear, toStudentId } from '../services/classify';
+import { IHomeroom, IStudent, IStudentRef, classKey, currentSchoolYear, shortName, toStudentId } from '../services/classify';
 import { IClassResult, IPlan, IPlanItem, buildChatHtml, buildPlan, resplitExcel, runPlan } from '../services/processor';
 import { listActivityNames } from '../services/activities';
 import { IUploadHistory, addHistory, clearHistory, loadHistory, similarNames } from '../services/history';
 import { Steps } from './Steps';
+import { Guide } from './Guide';
 import { filesFromDrop, filesFromInput, pathOf } from './folderPick';
 
 interface IProps {
   data: IAppData;
   graph: Graph;
   config: IAppConfig;
+  appLink?: string;
 }
 
 const ACCEPT = '.hwp,.hwpx,.xlsx,.xls,.xlsm,.zip,.pdf,.doc,.docx,.ppt,.pptx,.jpg,.jpeg,.png,.txt';
@@ -94,6 +96,7 @@ function UploadFlow({
   data,
   graph,
   config,
+  appLink,
   onSaved
 }: IProps & { onSaved: (year: number, activity: string, r: IClassResult[]) => void }): React.ReactElement {
   const thisYear = currentSchoolYear();
@@ -229,6 +232,7 @@ function UploadFlow({
         me: data.me,
         notify,
         note,
+        appLink,
         onLog: (t, l = 'info') => setLog((prev) => [...prev, { t, l }]),
         onProgress: (done, total) => setProgress({ done, total })
       });
@@ -260,6 +264,14 @@ function UploadFlow({
     return (
       <>
         <Steps steps={STEPS} current={4} />
+        <Guide title="④ 완료: 저장이 끝났습니다">
+          <ul>
+            <li>파일은 반마다 <b>학년반(담임) › 활동명</b> 폴더에 저장되었고, 반 폴더의 <b>참여기록 엑셀</b>에 학생별로 한 줄씩 적혔습니다.</li>
+            <li>알림 칸이 &apos;보냄&apos;이면 그 반 담임 선생님께 Teams 채팅이 갔습니다. 선생님 본인 반은 알림을 보내지 않습니다.</li>
+            <li>&apos;열기&apos;를 누르면 SharePoint 폴더를 바로 확인할 수 있습니다. 붉은 줄은 문제가 있던 반이니 아래 내용을 확인해 주세요.</li>
+            <li>같은 활동의 파일이 더 있으면 &apos;같은 활동으로 더 올리기&apos;를 누르세요. 같은 이름의 파일은 덮어쓰지 않고 (2)를 붙여 따로 보관합니다.</li>
+          </ul>
+        </Guide>
         <MessageBar messageBarType={ok === results.length ? MessageBarType.success : MessageBarType.warning}>
           파일 {files}개를 {results.length}개 반에 저장했습니다.
           {ok < results.length && ` 문제가 있는 반이 ${results.length - ok}개 있습니다. 아래 붉은 줄을 확인해 주세요.`}
@@ -330,6 +342,35 @@ function UploadFlow({
   return (
     <>
       <Steps steps={STEPS} current={step} />
+      {step === 0 && (
+        <Guide title="① 활동 정보: 어떤 활동의 보고서인지 적어 주세요">
+          <ul>
+            <li><b>학년도</b>는 보통 그대로 두면 됩니다(3월부터 새 학년도).</li>
+            <li><b>활동명</b>은 담임 선생님이 보는 폴더 이름이 됩니다. 예: &apos;과학 탐구 보고서&apos;, &apos;1학기 독서 감상문&apos;.</li>
+            <li>다른 반에 이미 올린 활동이면 목록에서 <b>같은 이름을 골라</b> 주세요. 이름이 조금이라도 다르면 폴더가 따로 생깁니다.</li>
+          </ul>
+        </Guide>
+      )}
+      {step === 1 && (
+        <Guide title="② 파일 선택: 학생 보고서를 한꺼번에 넣으세요">
+          <ul>
+            <li>파일 이름에 <b>학번(10415)</b>, <b>1-4-15</b>, <b>1학년4반15번</b> 중 하나가 있으면 반을 자동으로 찾습니다. 학생 이름만 있어도 명단에서 찾아봅니다.</li>
+            <li>hwp, hwpx, 엑셀, pdf는 물론 <b>zip 파일</b>과 <b>폴더</b>도 그대로 넣으면 안을 풀어 나눕니다. &apos;1학년 4반&apos;처럼 반 이름이 붙은 폴더도 알아봅니다.</li>
+            <li>여러 학생이 한 <b>엑셀</b>에 모여 있으면(한 줄에 한 학생, 또는 한 시트에 한 학생) 반별 엑셀로 나눠 줍니다.</li>
+            <li>잘못 넣은 파일은 ✕로 빼고, 다 넣었으면 <b>분류 미리보기</b>를 누르세요. 아직 아무것도 저장되지 않습니다.</li>
+          </ul>
+        </Guide>
+      )}
+      {step === 2 && (
+        <Guide title="③ 분류 확인: 반이 맞는지 보고 저장하세요">
+          <ul>
+            <li>카드 하나가 한 반입니다. 파일 아래 회색 글씨는 누구의 보고서로 보았는지와 그 근거입니다.</li>
+            <li><b>빨간 카드</b>는 반을 찾지 못한 파일입니다. 오른쪽에서 반을 고르거나 ✕로 빼세요. 고르지 않으면 저장하지 않습니다.</li>
+            <li>여러 파일을 체크하면 위에 막대가 나타나 <b>한 번에 다른 반으로 옮길</b> 수 있습니다.</li>
+            <li>아래에서 담임 선생님께 갈 <b>채팅을 미리 보고</b>, 필요하면 함께 보낼 말을 적은 뒤 &apos;저장하고 알림 보내기&apos;를 누르세요.</li>
+          </ul>
+        </Guide>
+      )}
       {error && (
         <MessageBar messageBarType={MessageBarType.error} onDismiss={() => setError(undefined)} isMultiline>
           {error}
@@ -546,6 +587,7 @@ function UploadFlow({
             setNotify={setNotify}
             note={note}
             setNote={setNote}
+            appLink={appLink}
           />
 
           {/* ④ 저장 */}
@@ -715,7 +757,8 @@ function ChatPreview({
   notify,
   setNotify,
   note,
-  setNote
+  setNote,
+  appLink
 }: {
   groups: IGroup[];
   activity: string;
@@ -725,6 +768,7 @@ function ChatPreview({
   setNotify: (b: boolean) => void;
   note: string;
   setNote: (s: string) => void;
+  appLink?: string;
 }): React.ReactElement {
   const [pick, setPick] = React.useState<string | undefined>();
   const isSelf = (x: IGroup): boolean => !!myClass && !!x.hr && x.hr.grade === myClass.grade && x.hr.cls === myClass.cls;
@@ -762,7 +806,7 @@ function ChatPreview({
           {g && (
             <div className={styles.chatBubble}>
               <div className={styles.chatFrom}>
-                {uploader} → {g.hr ? `${g.hr.teacherName} 선생님` : g.title}
+                {shortName(uploader)} → {g.hr ? `${g.hr.teacherName} 선생님` : g.title}
                 {isSelf(g) && <span className={styles.tag}>보내지 않음</span>}
               </div>
               <div
@@ -775,7 +819,8 @@ function ChatPreview({
                     fileCount: g.items.length,
                     students: g.students,
                     folderUrl: '#',
-                    note
+                    note,
+                    appLink: appLink ? '#' : undefined
                   })
                 }}
               />

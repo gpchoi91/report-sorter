@@ -3,8 +3,10 @@ import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, 
 import styles from './ReportSorter.module.scss';
 import { IReportSorterProps } from './IReportSorterProps';
 import { IAppData, loadAppData } from '../services/config';
+import { shortName } from '../services/classify';
 import { UploadView } from './UploadView';
 import { HomeroomView } from './HomeroomView';
+import { Guide, HelpToggle } from './Guide';
 
 type Role = 'upload' | 'homeroom';
 
@@ -77,7 +79,10 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     <div className={`${styles.app} ${props.isDarkTheme ? styles.dark : ''}`}>
       <div className={styles.topBar}>
         <h1>{title}</h1>
-        {role && <Link onClick={() => choose(undefined)}>역할 바꾸기</Link>}
+        <span style={{ display: 'flex', gap: 16 }}>
+          {data && <HelpToggle />}
+          {role && <Link onClick={() => choose(undefined)}>역할 바꾸기</Link>}
+        </span>
       </div>
 
       {error && (
@@ -92,7 +97,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
       {data && !role && (
         <>
           <p>
-            {data.me.displayName} 선생님, 어떤 일을 하시겠어요?
+            {shortName(data.me.displayName)} 선생님, 어떤 일을 하시겠어요?
             {data.myClass && (
               <span className={styles.muted}>
                 {' '}
@@ -100,6 +105,14 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               </span>
             )}
           </p>
+          <Guide title="처음 쓰시나요?">
+            <p>이 앱은 학생 보고서를 반별로 나눠 SharePoint에 저장하고, 담임 선생님께 Teams로 알려 줍니다.</p>
+            <ul>
+              <li>활동을 진행하고 학생 보고서를 걷은 선생님은 <b>보고서 올리기</b>를 고르세요.</li>
+              <li>우리 반 학생이 낸 보고서를 받아 보려는 담임 선생님은 <b>보고서 확인하기</b>를 고르세요.</li>
+              <li>고른 역할은 기억해 두며, 오른쪽 위 &apos;역할 바꾸기&apos;로 언제든 바꿀 수 있습니다.</li>
+            </ul>
+          </Guide>
           <div className={styles.roleGrid}>
             <button className={styles.roleCard} onClick={() => choose('upload')}>
               <div className={styles.icon}>📤</div>
@@ -115,7 +128,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
         </>
       )}
 
-      {data && role === 'upload' && <UploadView data={data} graph={props.graph} config={props.config} />}
+      {data && role === 'upload' && <UploadView data={data} graph={props.graph} config={props.config} appLink={props.appLink} />}
       {data && role === 'homeroom' && <HomeroomView data={data} graph={props.graph} config={props.config} />}
     </div>
     </ThemeProvider>

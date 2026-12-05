@@ -16,6 +16,7 @@ import { IAppConfig, IAppData } from '../services/config';
 import { Graph, IDriveItem } from '../services/graph';
 import { IHomeroom, IStudent, classFolderName, currentSchoolYear, toClassCode, toStudentId, yearFolderName } from '../services/classify';
 import { ILogRow, readLog } from '../services/activities';
+import { Guide } from './Guide';
 import { buildZip } from '../services/zip';
 
 interface IProps {
@@ -172,6 +173,15 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
           )}
         </div>
       </div>
+
+      <Guide title="우리 반 보고서 보는 법">
+        <ul>
+          <li>다른 선생님이 우리 반 학생 보고서를 올리면 Teams 채팅으로 알림이 오고, 여기에 활동별로 모입니다.</li>
+          <li><b>활동별 보고서</b>: 활동마다 <b>zip 다운로드</b>로 한 번에 내려받거나 <b>링크 복사</b>로 폴더 주소를 공유할 수 있습니다. &apos;전체 zip 다운로드&apos;는 모든 활동을 한 파일로 받습니다.</li>
+          <li><b>학생별 제출 현황</b>: 학생마다 어떤 활동을 냈는지 ✔로 보여 줍니다. &apos;빠진 학생만 보기&apos;로 안 낸 학생을 바로 찾을 수 있습니다.</li>
+          <li><b>참여기록 엑셀</b>에는 학생·활동·제출 일시·담당 교사가 쌓여 있어 생활기록부 작성에 참고할 수 있습니다.</li>
+        </ul>
+      </Guide>
 
       <Pivot selectedKey={tab} onLinkClick={(i) => i && setTab(i.props.itemKey as 'list' | 'matrix')}>
         <PivotItem headerText="활동별 보고서" itemKey="list" itemIcon="FolderList" />

@@ -166,3 +166,20 @@ describe('buildChatHtml', () => {
     expect(h).not.toContain('보고서 폴더 열기');
   });
 });
+
+import { shortName, classifyPath as cp2 } from './classify';
+describe('shortName / 폴더 경로', () => {
+  it('부서 표기를 뗀다', () => {
+    expect(shortName('최기쁨(교육정보부/홈페이지, 구글계정/3501)')).toBe('최기쁨');
+    expect(shortName('김선생')).toBe('김선생');
+  });
+  it('폴더 이름의 반 표기로 반을 찾는다', () => {
+    const r = cp2('보고서/1학년 4반/아무개.hwp', []);
+    expect([r.grade, r.cls, r.reason]).toEqual([1, 4, 'class']);
+  });
+  it('앱 링크를 채팅에 넣는다', () => {
+    const h = buildChatHtml({ activity: 'a', classLabel: 'b', uploader: '최기쁨(교육정보부)', fileCount: 1, students: [], appLink: 'https://x/y' });
+    expect(h).toContain('href="https://x/y"');
+    expect(h).toContain('담당: 최기쁨 선생님');
+  });
+});
