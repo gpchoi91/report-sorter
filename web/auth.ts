@@ -31,9 +31,12 @@ export async function loadWebConfig(): Promise<IWebConfig> {
 
 /** Teams 안에서 열렸는지 확인 (밖이면 3초 안에 포기) */
 export async function initTeams(): Promise<app.Context | undefined> {
-  if (window.parent === window && !window.opener) return undefined;
+  // 데스크톱·웹 Teams는 iframe, 모바일 Teams는 iframe이 아닌 앱 안 웹뷰라 따로 확인한다
+  const w = window as unknown as { nativeInterface?: unknown; webkit?: { messageHandlers?: unknown } };
+  const mobileHost = !!w.nativeInterface || !!(w.webkit && w.webkit.messageHandlers) || /Teams/i.test(navigator.userAgent);
+  if (window.parent === window && !window.opener && !mobileHost) return undefined;
   try {
-    await Promise.race([app.initialize(), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 3000))]);
+    await Promise.race([app.initialize(), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), mobileHost && window.parent === window ? 6000 : 3000))]);
     return await app.getContext();
   } catch {
     return undefined;
