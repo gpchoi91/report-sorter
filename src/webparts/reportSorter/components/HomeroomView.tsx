@@ -223,20 +223,23 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
                   </td>
                   <td>{a.folder.folder?.childCount ?? '-'}</td>
                   <td>{fmtDate(a.folder.lastModifiedDateTime)}</td>
-                  <td style={{ whiteSpace: 'nowrap' }}>
-                    <DefaultButton
-                      text="zip 다운로드"
-                      disabled={!!busy}
-                      onClick={() => downloadZip([a.folder], `${code}_${a.folder.name}.zip`)}
-                    />{' '}
-                    <DefaultButton
-                      text="열기"
-                      iconProps={{ iconName: 'OpenInNewWindow' }}
-                      href={a.folder.webUrl}
-                      target="_blank"
-                      title="SharePoint 폴더를 새 창으로 엽니다"
-                    />{' '}
-                    <DefaultButton text="링크 복사" iconProps={{ iconName: 'Link' }} onClick={() => copyLink(a.folder.webUrl)} />
+                  <td>
+                    <div className={styles.actBtns}>
+                      <DefaultButton
+                        text="zip 다운로드"
+                        iconProps={{ iconName: 'Download' }}
+                        disabled={!!busy}
+                        onClick={() => downloadZip([a.folder], `${code}_${a.folder.name}.zip`)}
+                      />
+                      <DefaultButton
+                        text="열기"
+                        iconProps={{ iconName: 'OpenInNewWindow' }}
+                        href={a.folder.webUrl}
+                        target="_blank"
+                        title="SharePoint 폴더를 새 창으로 엽니다"
+                      />
+                      <DefaultButton text="링크 복사" iconProps={{ iconName: 'Link' }} onClick={() => copyLink(a.folder.webUrl)} />
+                    </div>
                   </td>
                 </tr>
               ))}
