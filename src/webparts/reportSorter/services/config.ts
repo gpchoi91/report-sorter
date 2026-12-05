@@ -19,6 +19,8 @@ export interface IAppConfig {
   courseSheet?: string;
   /** 수업·분반 조회: 학생 수강 시트 이름의 앞부분 */
   enrollSheetPrefix?: string;
+  /** 시간표 확인: 교사·학급 시간표 엑셀('문서' 기준 경로, 비우면 명단 엑셀과 같은 폴더의 '시간표(담임, 반별).xlsx') */
+  scheduleFilePath?: string;
   /** '오류·개선 요청'을 받을 관리 담당자 */
   feedbackEmail?: string;
   feedbackName?: string;
@@ -86,4 +88,12 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
   }
 
   return { driveId, rosterDriveId, homerooms, students, me, myClass, timetable, timetableError };
+}
+
+/** 시간표 엑셀 경로 */
+export function scheduleFilePath(cfg: IAppConfig): string {
+  if (cfg.scheduleFilePath) return cfg.scheduleFilePath;
+  const p = cfg.rosterFilePath;
+  const dir = p.lastIndexOf('/') >= 0 ? p.slice(0, p.lastIndexOf('/') + 1) : '';
+  return `${dir}시간표(담임, 반별).xlsx`;
 }

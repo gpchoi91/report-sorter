@@ -58,6 +58,13 @@ export function AdminGuide({ data, graph, config }: { data: IAppData; graph: Gra
               }${data.timetable.emptyRows ? `, 수강 정보 없는 줄 ${data.timetable.emptyRows}개` : ''})`}
             {data.timetableError && <span className={styles.badText}> 읽기 오류: {data.timetableError}</span>}
           </li>
+          <li>
+            <b>시간표 확인</b>은 명단 엑셀과 같은 폴더의 <code>시간표(담임, 반별).xlsx</code>에서 첫 칸이 &apos;교사&apos;·&apos;학급&apos;인 격자
+            (요일 줄 + 교시 줄) 시트를 읽습니다. 학기가 바뀌면 같은 모양으로 내용만 바꾸면 됩니다.
+          </li>
+          <li>
+            <b>선생님께 채팅 보내기</b>는 Entra 계정의 부서(department)로 묶고, 직함(jobTitle)에 &apos;부장&apos;이 들어간 선생님을 부장 묶음에 넣습니다.
+          </li>
           <li>열 이름(첫 줄)은 바꾸지 마세요. 줄 순서나 다른 열은 자유롭게 바꿔도 됩니다. 고치면 앱을 새로 고침할 때 바로 반영됩니다.</li>
         </ul>
         <p className={styles.muted}>

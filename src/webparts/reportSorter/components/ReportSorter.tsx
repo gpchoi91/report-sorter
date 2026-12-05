@@ -10,10 +10,11 @@ import { UploadView } from './UploadView';
 import { HomeroomView } from './HomeroomView';
 import { LookupView } from './LookupView';
 import { SendChatView } from './SendChatView';
+import { ScheduleView } from './ScheduleView';
 import { FeedbackButton } from './Feedback';
 import { Guide, HelpToggle } from './Guide';
 
-type Role = 'chat' | 'upload' | 'homeroom' | 'lookup';
+type Role = 'chat' | 'upload' | 'homeroom' | 'lookup' | 'schedule';
 
 export const APP_NAME = '대진고 편리기능';
 
@@ -50,6 +51,14 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     who: '모든 선생님',
     desc: '학생별 시간표, 반별 수업, 분반(이동반) 명단을 찾아보고 학생 이름·계정을 한 번에 복사합니다.',
     color: '#d97706'
+  },
+  {
+    key: 'schedule',
+    icon: '🗓️',
+    title: '시간표 확인',
+    who: '모든 선생님',
+    desc: '선생님별·반별 주간 시간표를 봅니다. 강의실이나 선생님 이름을 누르면 그 시간표로 넘어갑니다.',
+    color: '#be185d'
   }
 ];
 
@@ -183,11 +192,12 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               )}
             </div>
             <Guide title="처음 쓰시나요?">
-              <p>{APP_NAME}은 선생님 업무를 돕는 기능을 모아 둔 앱입니다. 지금은 채팅 보내기, 학생 보고서 기능 두 가지, 수업·분반 조회가 있습니다.</p>
+              <p>{APP_NAME}은 선생님 업무를 돕는 기능을 모아 둔 앱입니다. 지금은 채팅 보내기, 학생 보고서 기능 두 가지, 수업·분반 조회, 시간표 확인이 있습니다.</p>
               <ul>
                 <li>여러 선생님께 같은 내용을 한 분씩 1:1 채팅으로 보내려면 <b>선생님께 채팅 보내기</b>를 고르세요.</li>
                 <li>활동을 진행하고 학생 보고서를 걷은 선생님은 <b>보고서 올리기</b>를 고르세요.</li>
                 <li>우리 반 학생이 낸 보고서를 받아 보려는 담임 선생님은 <b>보고서 확인하기</b>를 고르세요.</li>
+                <li>선생님이나 반의 주간 시간표를 보려면 <b>시간표 확인</b>을 고르세요.</li>
                 <li>학생 시간표, 반별 수업, 이동반 명단을 찾으려면 <b>수업·분반 조회</b>를 고르세요.</li>
                 <li>기능 안에서는 오른쪽 위 <b>← 처음 화면</b>이나 왼쪽 위 학교 이름을 누르면 이 화면으로 돌아옵니다.</li>
               </ul>
@@ -222,6 +232,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
         {data && role === 'homeroom' && <HomeroomView data={data} graph={props.graph} config={props.config} />}
         {data && role === 'lookup' && <LookupView data={data} />}
         {data && role === 'chat' && <SendChatView data={data} graph={props.graph} />}
+        {data && role === 'schedule' && <ScheduleView data={data} graph={props.graph} config={props.config} />}
       </div>
     </ThemeProvider>
   );

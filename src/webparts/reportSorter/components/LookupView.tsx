@@ -35,7 +35,7 @@ const BLOCK_COLORS: { [b: string]: string } = {
   H: '#4d7c0f'
 };
 
-function BlockBadge(props: { block: string }): React.ReactElement {
+export function BlockBadge(props: { block: string }): React.ReactElement {
   const color = BLOCK_COLORS[props.block] || '#8a8886';
   return (
     <span className={styles.blockBadge} style={{ background: `${color}22`, color, borderColor: `${color}55` }}>
@@ -48,7 +48,7 @@ function Teacher(props: { name: string }): React.ReactElement {
   return props.name ? <>{props.name}</> : <span className={styles.muted}>(미입력)</span>;
 }
 
-function Segment<T extends string | number>(props: {
+export function Segment<T extends string | number>(props: {
   items: { key: T; text: string }[];
   value: T;
   onChange: (v: T) => void;
@@ -73,7 +73,7 @@ function classesOf(data: IAppData, tt: ITimetable, grade: number): number[] {
     .sort((a, b) => a - b);
 }
 
-const GRADES = [1, 2, 3].map((g) => ({ key: g, text: `${g}학년` }));
+export const GRADES = [1, 2, 3].map((g) => ({ key: g, text: `${g}학년` }));
 
 export function LookupView(props: IProps): React.ReactElement {
   const { data } = props;
