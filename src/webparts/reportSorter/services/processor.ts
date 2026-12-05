@@ -12,7 +12,7 @@ import {
   toStudentId,
   yearFolderName
 } from './classify';
-import { IInputFile, expandZip } from './zip';
+import { IInputFile, expandZip, isJunk } from './zip';
 import {
   IWorkbookAnalysis,
   LOG_TABLE,
@@ -86,10 +86,17 @@ async function excelItems(src: IExcelSource): Promise<IPlanItem[]> {
 export async function buildPlan(files: File[], roster: IStudent[], onStatus?: (s: string) => void): Promise<IPlan> {
   const inputs: IInputFile[] = [];
   for (const f of files) {
-    onStatus?.(`읽는 중: ${f.name}`);
+    // 폴더째 올리면 폴더 안 경로가 붙어 있다("1학년 4반/홍길동.hwp") → 반 찾기에 함께 쓴다
+    const path =
+      (f as File & { relPath?: string }).relPath || (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
+    if (isJunk(path)) continue;
+    onStatus?.(`읽는 중: ${path}`);
     const data = await f.arrayBuffer();
-    if (/\.zip$/i.test(f.name)) inputs.push(...(await expandZip(f.name, data)));
-    else inputs.push({ path: f.name, name: f.name, data });
+    if (/\.zip$/i.test(f.name)) {
+      const inner = await expandZip(f.name, data);
+      const dir = path.indexOf('/') >= 0 ? path.slice(0, path.lastIndexOf('/') + 1) : '';
+      inputs.push(...inner.map((x) => ({ ...x, path: dir + x.path })));
+    } else inputs.push({ path, name: f.name, data });
   }
 
   const plan: IPlan = { items: [], excels: [] };

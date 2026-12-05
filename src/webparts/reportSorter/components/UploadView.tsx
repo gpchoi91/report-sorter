@@ -25,6 +25,7 @@ import { IClassResult, IPlan, IPlanItem, buildChatHtml, buildPlan, resplitExcel,
 import { listActivityNames } from '../services/activities';
 import { IUploadHistory, addHistory, clearHistory, loadHistory, similarNames } from '../services/history';
 import { Steps } from './Steps';
+import { filesFromDrop, filesFromInput, pathOf } from './folderPick';
 
 interface IProps {
   data: IAppData;
@@ -112,6 +113,16 @@ function UploadFlow({
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
   const [bulkTarget, setBulkTarget] = React.useState<string | undefined>();
   const inputRef = React.useRef<HTMLInputElement>(null);
+  const folderRef = React.useRef<HTMLInputElement>(null);
+
+  // React 타입에 없는 webkitdirectory 속성은 직접 붙인다
+  React.useEffect(() => {
+    const el = folderRef.current;
+    if (el) {
+      el.setAttribute('webkitdirectory', '');
+      el.setAttribute('directory', '');
+    }
+  }, []);
 
   // 활동명 자동완성: 그 학년도에 이미 있는 활동 폴더 이름
   React.useEffect(() => {
@@ -140,10 +151,14 @@ function UploadFlow({
 
   const step = results ? 3 : plan ? 2 : activity.trim() ? 1 : 0;
 
-  const addFiles = (list: FileList | null): void => {
+  const addFiles = (list: FileList | File[] | null): void => {
     if (!list || !list.length) return;
-    const picked = Array.from(list); // input 값을 비우기 전에 복사해 둔다
-    setFiles((prev) => [...prev, ...picked]);
+    // input 값을 비우기 전에 복사해 둔다. 폴더 안 경로도 함께 기억한다
+    const picked = Array.isArray(list) ? list : filesFromInput(list);
+    setFiles((prev) => {
+      const seen = new Set(prev.map((f) => `${pathOf(f)}|${f.size}`));
+      return [...prev, ...picked.filter((f) => !seen.has(`${pathOf(f)}|${f.size}`))];
+    });
     setPlan(undefined);
   };
 
@@ -375,13 +390,37 @@ function UploadFlow({
           onDrop={(e) => {
             e.preventDefault();
             setDragOver(false);
-            if (!running) addFiles(e.dataTransfer.files);
+            if (running) return;
+            setBusy('폴더를 읽는 중...');
+            filesFromDrop(e.dataTransfer)
+              .then((list) => addFiles(list))
+              .catch((err: Error) => setError(`폴더를 읽지 못했습니다: ${err.message}`))
+              .finally(() => setBusy(undefined));
           }}
         >
           <div className={styles.dropIcon}>📂</div>
-          파일을 여기로 끌어 놓거나 눌러서 고르세요
-          <div className={styles.muted}>hwp, hwpx, 엑셀, zip 등 여러 개를 한 번에 올릴 수 있습니다</div>
+          파일이나 폴더를 여기로 끌어 놓거나 눌러서 파일을 고르세요
+          <div className={styles.muted}>hwp, hwpx, 엑셀, zip, 폴더(안의 하위 폴더까지) 모두 한 번에 올릴 수 있습니다</div>
         </div>
+        <div className={styles.row} style={{ marginBottom: 8 }}>
+          <DefaultButton text="파일 고르기" iconProps={{ iconName: 'Page' }} disabled={running} onClick={() => inputRef.current?.click()} />
+          <DefaultButton
+            text="폴더 고르기"
+            iconProps={{ iconName: 'FabricFolder' }}
+            disabled={running}
+            onClick={() => folderRef.current?.click()}
+          />
+        </div>
+        <input
+          ref={folderRef}
+          type="file"
+          multiple
+          style={{ display: 'none' }}
+          onChange={(e) => {
+            addFiles(e.target.files);
+            e.target.value = '';
+          }}
+        />
         <input
           ref={inputRef}
           type="file"
@@ -395,8 +434,23 @@ function UploadFlow({
         />
         {files.length > 0 && (
           <p className={styles.chips}>
-            {files.map((f, i) => (
-              <span key={i}>{f.name}</span>
+            {fileChips(files).map((t, i) => (
+              <span key={i} title={t.title} className={styles.chip}>
+                {t.text}
+                <button
+                  type="button"
+                  className={styles.chipX}
+                  aria-label={`${t.title} 빼기`}
+                  title="목록에서 빼기"
+                  disabled={running}
+                  onClick={() => {
+                    setFiles((prev) => prev.filter((f) => !t.remove.has(f)));
+                    setPlan(undefined);
+                  }}
+                >
+                  ✕
+                </button>
+              </span>
             ))}{' '}
             <Link onClick={() => reset(true)} disabled={running}>
               모두 지우기
@@ -474,6 +528,10 @@ function UploadFlow({
                 onToggleAll={(on) => g.items.forEach((i) => toggle(i.id, on))}
                 classOptions={classOptions}
                 onMove={(id, key) => moveItems([id], key)}
+                onRemove={(id) => {
+                  setPlan({ ...plan, items: plan.items.filter((x) => x.id !== id) });
+                  toggle(id, false);
+                }}
                 isMine={!!g.hr && !!data.myClass && g.hr.grade === data.myClass.grade && g.hr.cls === data.myClass.cls}
               />
             ))}
@@ -518,6 +576,22 @@ function UploadFlow({
       {log.length > 0 && <LogBox log={log} />}
     </>
   );
+}
+
+/** 올릴 목록 표시: 폴더에서 온 파일은 폴더별로 묶어 '📁 이름 (n개)'로. remove는 지울 파일들 */
+function fileChips(files: File[]): { text: string; title: string; remove: Set<File> }[] {
+  const folders = new Map<string, Set<File>>();
+  const out: { text: string; title: string; remove: Set<File> }[] = [];
+  files.forEach((f) => {
+    const p = pathOf(f);
+    const i = p.indexOf('/');
+    if (i > 0) {
+      const k = p.slice(0, i);
+      folders.set(k, (folders.get(k) || new Set<File>()).add(f));
+    } else out.push({ text: f.name, title: f.name, remove: new Set([f]) });
+  });
+  folders.forEach((set, name) => out.unshift({ text: `📁 ${name} (파일 ${set.size}개)`, title: name, remove: set }));
+  return out;
 }
 
 function notifyText(n: boolean | 'self', notify: boolean): string {
@@ -569,6 +643,7 @@ function ClassCard({
   onToggleAll,
   classOptions,
   onMove,
+  onRemove,
   isMine
 }: {
   group: IGroup;
@@ -577,6 +652,7 @@ function ClassCard({
   onToggleAll: (on: boolean) => void;
   classOptions: IDropdownOption[];
   onMove: (id: string, key: string) => void;
+  onRemove: (id: string) => void;
   isMine: boolean;
 }): React.ReactElement {
   const bad = group.key === UNASSIGNED;
@@ -620,6 +696,9 @@ function ClassCard({
                 styles={{ root: { width: 170 } }}
               />
             )}
+            <button type="button" className={styles.chipX} title="이번에 올리지 않기" aria-label={`${i.fileName} 빼기`} onClick={() => onRemove(i.id)}>
+              ✕
+            </button>
           </div>
         ))}
     </div>

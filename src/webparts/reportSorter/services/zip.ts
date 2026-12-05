@@ -36,7 +36,7 @@ function baseName(p: string): string {
   return parts[parts.length - 1];
 }
 
-function isJunk(p: string): boolean {
+export function isJunk(p: string): boolean {
   const b = baseName(p);
   return p.indexOf('__MACOSX/') >= 0 || b === '.DS_Store' || b === 'Thumbs.db' || b.indexOf('~$') === 0 || b === '';
 }
