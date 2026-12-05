@@ -1,0 +1,134 @@
+import * as React from 'react';
+import { DefaultButton, Dialog, DialogFooter, DialogType, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
+import styles from './ReportSorter.module.scss';
+import { Graph } from '../services/graph';
+import { IAppConfig, IAppData, DEFAULT_CONFIG } from '../services/config';
+import { shortName } from '../services/classify';
+
+const KINDS = [
+  { key: 'bug', text: '🐞 오류' },
+  { key: 'idea', text: '💡 개선·새 기능' },
+  { key: 'etc', text: '💬 기타' }
+];
+
+function esc(s: string): string {
+  return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c] as string);
+}
+
+/** 관리 담당자에게 보낼 채팅 내용 */
+export function buildFeedbackHtml(o: { appName: string; kind: string; from: string; feature: string; text: string; when: string }): string {
+  return [
+    `<b>📮 ${esc(o.appName)} ${esc(o.kind)} 요청</b><br>`,
+    `보낸 사람: ${esc(o.from)}<br>`,
+    `보던 화면: ${esc(o.feature)}<br>`,
+    `보낸 때: ${esc(o.when)}<br><br>`,
+    esc(o.text).replace(/\r?\n/g, '<br>'),
+    `<br><br><i>※ ${esc(o.appName)} 앱의 '오류·개선 요청' 버튼으로 보낸 메시지입니다.</i>`
+  ].join('');
+}
+
+/** 배너의 '오류·개선 요청' 버튼과 작성 창 */
+export function FeedbackButton(props: { graph: Graph; config: IAppConfig; data: IAppData; appName: string; feature: string }): React.ReactElement {
+  const [open, setOpen] = React.useState(false);
+  const [kind, setKind] = React.useState('bug');
+  const [text, setText] = React.useState('');
+  const [busy, setBusy] = React.useState(false);
+  const [result, setResult] = React.useState<{ ok: boolean; text: string } | undefined>();
+
+  const toEmail = props.config.feedbackEmail || DEFAULT_CONFIG.feedbackEmail;
+  const toName = props.config.feedbackName || DEFAULT_CONFIG.feedbackName || '관리 담당자';
+
+  const close = (): void => {
+    setOpen(false);
+    if (result && result.ok) {
+      setText('');
+      setResult(undefined);
+    }
+  };
+
+  const send = async (): Promise<void> => {
+    setBusy(true);
+    setResult(undefined);
+    try {
+      const to = await props.graph.findUser(toEmail, toName);
+      if (!to) throw new Error(`받는 사람(${toName})을 학교 계정에서 찾지 못했습니다.`);
+      if (to.id === props.data.me.id) throw new Error('관리 담당자 본인 계정이라 자기 자신에게는 채팅을 보낼 수 없습니다. 다른 선생님 계정으로 시험해 주세요.');
+      const d = new Date();
+      const p = (n: number): string => (n < 10 ? `0${n}` : String(n));
+      const html = buildFeedbackHtml({
+        appName: props.appName,
+        kind: (KINDS.find((k) => k.key === kind) || KINDS[0]).text,
+        from: shortName(props.data.me.displayName),
+        feature: props.feature,
+        text: text.trim(),
+        when: `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+      });
+      await props.graph.sendOneOnOne(props.data.me.id, to.id, html);
+      setResult({ ok: true, text: `${toName} 선생님께 Teams 채팅으로 보냈습니다. 고맙습니다!` });
+    } catch (e) {
+      setResult({ ok: false, text: `보내지 못했습니다: ${(e as Error).message}` });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <button type="button" className={styles.navBtn} onClick={() => setOpen(true)} title="오류나 바라는 점을 관리 담당자에게 보냅니다">
+        📮 <span className={styles.navText}>오류·개선 요청</span>
+      </button>
+      <Dialog
+        hidden={!open}
+        onDismiss={busy ? undefined : close}
+        minWidth={360}
+        maxWidth={560}
+        dialogContentProps={{
+          type: DialogType.normal,
+          title: '오류·개선 요청',
+          subText: `적어서 보내면 ${toName} 선생님께 Teams 채팅으로 바로 전달됩니다. 보던 화면 이름이 함께 갑니다.`
+        }}
+      >
+        <div className={styles.reqDialog}>
+          <div className={styles.reqChips} style={{ marginBottom: 8 }}>
+            {KINDS.map((k) => (
+              <button
+                key={k.key}
+                type="button"
+                disabled={busy}
+                className={kind === k.key ? styles.kindOn : ''}
+                onClick={() => setKind(k.key)}
+              >
+                {k.text}
+              </button>
+            ))}
+          </div>
+          <TextField
+            multiline
+            rows={6}
+            placeholder={
+              kind === 'bug'
+                ? '어떤 화면에서 무엇을 눌렀더니 어떻게 되었는지 적어 주세요.\n예: 보고서 올리기에서 zip을 넣었더니 "읽지 못했습니다"가 나와요.'
+                : '있으면 좋겠는 기능이나 바뀌었으면 하는 점을 적어 주세요.'
+            }
+            value={text}
+            onChange={(_, v) => setText(v || '')}
+            disabled={busy || (result && result.ok)}
+          />
+          <p className={styles.muted} style={{ margin: '6px 0 0' }}>
+            보던 화면: {props.feature}
+          </p>
+          {result && (
+            <MessageBar messageBarType={result.ok ? MessageBarType.success : MessageBarType.error} isMultiline styles={{ root: { marginTop: 8 } }}>
+              {result.text}
+            </MessageBar>
+          )}
+        </div>
+        <DialogFooter>
+          {busy && <Spinner size={SpinnerSize.small} label="보내는 중..." labelPosition="right" styles={{ root: { display: 'inline-flex', marginRight: 8 } }} />}
+          {!(result && result.ok) && <PrimaryButton text="보내기" disabled={busy || !text.trim()} onClick={send} />}
+          <DefaultButton text={result && result.ok ? '닫기' : '취소'} disabled={busy} onClick={close} />
+        </DialogFooter>
+      </Dialog>
+    </>
+  );
+}

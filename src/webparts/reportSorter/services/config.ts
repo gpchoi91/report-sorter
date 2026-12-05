@@ -2,6 +2,7 @@ import { Graph } from './graph';
 import { IHomeroom, IStudent } from './classify';
 import { parseHomerooms, parseStudents } from './roster';
 import { loadWorkbook, sheetToRows } from './excelSplit';
+import { buildTimetable, ITimetable } from './timetable';
 
 export interface IAppConfig {
   /** 보고서를 저장할 사이트 */
@@ -14,6 +15,13 @@ export interface IAppConfig {
   rosterFilePath: string;
   homeroomSheet: string;
   studentSheet: string;
+  /** 수업·분반 조회: 교사 이동반 편성 시트 */
+  courseSheet?: string;
+  /** 수업·분반 조회: 학생 수강 시트 이름의 앞부분 */
+  enrollSheetPrefix?: string;
+  /** '오류·개선 요청'을 받을 관리 담당자 */
+  feedbackEmail?: string;
+  feedbackName?: string;
 }
 
 export const DEFAULT_CONFIG: IAppConfig = {
@@ -22,7 +30,11 @@ export const DEFAULT_CONFIG: IAppConfig = {
   rosterFilePath:
     '00. DJ, Home/01. DJ/10. 교육정보부/학생계정/구글 및 MS 학생 계정(구글, MS 계정 동일함)/대진고 학생 계정 정리 및 선택과목 분반 정리(구글, MS).xlsx',
   homeroomSheet: '담임 명단',
-  studentSheet: '계정'
+  studentSheet: '계정',
+  courseSheet: '이동반 편성(입력)',
+  enrollSheetPrefix: '학생편성현황(',
+  feedbackEmail: 't077@daejin.sen.hs.kr',
+  feedbackName: '최기쁨'
 };
 
 export interface IAppData {
@@ -32,6 +44,9 @@ export interface IAppData {
   students: IStudent[];
   me: { id: string; displayName: string; mail?: string; userPrincipalName: string };
   myClass?: IHomeroom;
+  /** 수업·분반 조회 데이터(읽지 못하면 오류 문구만 담는다) */
+  timetable?: ITimetable;
+  timetableError?: string;
 }
 
 export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppData> {
@@ -57,5 +72,18 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
     homerooms.find((h) => h.teacherEmail && h.teacherEmail.toLowerCase() === myMail) ||
     homerooms.find((h) => !h.teacherEmail && h.teacherName === me.displayName);
 
-  return { driveId, rosterDriveId, homerooms, students, me, myClass };
+  // 수업·분반 조회: 실패해도 보고서 기능은 그대로 쓰도록 따로 잡는다
+  let timetable: ITimetable | undefined;
+  let timetableError: string | undefined;
+  try {
+    const courseSheet = cfg.courseSheet || DEFAULT_CONFIG.courseSheet!;
+    const prefix = cfg.enrollSheetPrefix || DEFAULT_CONFIG.enrollSheetPrefix!;
+    const enrollWs = wb.worksheets.find((w) => w.name.indexOf(prefix) === 0 && w.name.indexOf('보관') < 0);
+    if (!enrollWs) throw new Error(`명단 엑셀에 '${prefix}…' 시트가 없습니다.`);
+    timetable = buildTimetable(rowsOf(courseSheet), sheetToRows(enrollWs), students);
+  } catch (e) {
+    timetableError = (e as Error).message;
+  }
+
+  return { driveId, rosterDriveId, homerooms, students, me, myClass, timetable, timetableError };
 }

@@ -48,6 +48,16 @@ export function AdminGuide({ data, graph, config }: { data: IAppData; graph: Gra
             <b>&apos;{config.studentSheet}&apos; 시트(숨김)</b>: 열 이름 <code>학년 · 반 · 번호 · 이름 · 계정</code>. 전체 학생 명단입니다. 엑셀에서
             시트 탭을 오른쪽 클릭 › &apos;숨기기 취소&apos;로 열어 고친 뒤 다시 숨기면 됩니다.
           </li>
+          <li>
+            <b>수업·분반 조회</b>는 &apos;{config.courseSheet}&apos; 시트(열 <code>학년 · 블록 · 이동반 · 과목명 · 교사 · 개설강의실 · 개설과목</code>)와
+            숨김 시트 &apos;{config.enrollSheetPrefix}…)&apos;(나이스 학생편성현황: <code>반 · 번호 · 성명 · 개설과목(학점) · 개설강의실</code>)를 읽어
+            앱에서 계산합니다. 분반 명단·학생별 시간표 같은 수식 시트는 읽지 않으므로 마음대로 고쳐도 됩니다. 학기가 바뀌면 두 시트만 새로 채우면 됩니다.
+            {data.timetable &&
+              ` (지금: 수업 ${data.timetable.courses.length}개, 학생 ${data.timetable.students.length}명${
+                data.timetable.unmatchedRows ? `, 편성표에 없는 수업 줄 ${data.timetable.unmatchedRows}개` : ''
+              }${data.timetable.emptyRows ? `, 수강 정보 없는 줄 ${data.timetable.emptyRows}개` : ''})`}
+            {data.timetableError && <span className={styles.badText}> 읽기 오류: {data.timetableError}</span>}
+          </li>
           <li>열 이름(첫 줄)은 바꾸지 마세요. 줄 순서나 다른 열은 자유롭게 바꿔도 됩니다. 고치면 앱을 새로 고침할 때 바로 반영됩니다.</li>
         </ul>
         <p className={styles.muted}>
@@ -70,13 +80,14 @@ export function AdminGuide({ data, graph, config }: { data: IAppData; graph: Gra
         <ol>
           <li>&apos;{config.homeroomSheet}&apos; 시트의 담임·이메일을 새 학년도로 고칩니다.</li>
           <li>숨김 시트 &apos;{config.studentSheet}&apos;에 새 학생 명단을 넣습니다.</li>
+          <li>학기마다 &apos;{config.courseSheet}&apos;와 &apos;{config.enrollSheetPrefix}…)&apos; 시트를 새 학기 자료로 바꿉니다.</li>
           <li>학년도 폴더와 반 폴더는 첫 보고서를 올릴 때 자동으로 생깁니다.</li>
         </ol>
 
         <h4>4. 설정과 소스</h4>
         <ul>
           <li>
-            사이트 주소, 최상위 폴더, 명단 파일 경로는 소스의 <code>src/webparts/reportSorter/services/config.ts</code>(DEFAULT_CONFIG)에 있습니다.
+            사이트 주소, 최상위 폴더, 명단 파일 경로는 소스의 <code>src/webparts/reportSorter/services/config.ts</code>(DEFAULT_CONFIG)에 있습니다. 위쪽 &apos;📮 오류·개선 요청&apos;을 받을 사람도 같은 곳(feedbackEmail, feedbackName)에서 바꿉니다.
             SharePoint 앱(sppkg) 버전은 테넌트 속성 <code>ReportSorterConfig</code>로 덮어쓸 수 있습니다.
           </li>
           <li>

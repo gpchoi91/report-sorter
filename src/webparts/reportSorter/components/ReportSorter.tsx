@@ -8,9 +8,11 @@ import { AdminGuide } from './AdminGuide';
 import { shortName } from '../services/classify';
 import { UploadView } from './UploadView';
 import { HomeroomView } from './HomeroomView';
+import { LookupView } from './LookupView';
+import { FeedbackButton } from './Feedback';
 import { Guide, HelpToggle } from './Guide';
 
-type Role = 'upload' | 'homeroom';
+type Role = 'upload' | 'homeroom' | 'lookup';
 
 export const APP_NAME = '대진고 편리기능';
 
@@ -31,6 +33,14 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     who: '담임 선생님',
     desc: '우리 반 학생이 낸 보고서를 활동별로 보고, 누가 냈는지 확인하고, zip으로 내려받습니다.',
     color: '#0f9d58'
+  },
+  {
+    key: 'lookup',
+    icon: '📚',
+    title: '수업·분반 조회',
+    who: '모든 선생님',
+    desc: '학생별 시간표, 반별 수업, 분반(이동반) 명단을 찾아보고 학생 이름·계정을 한 번에 복사합니다.',
+    color: '#d97706'
   }
 ];
 
@@ -130,6 +140,15 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 <HelpToggle />
               </span>
             )}
+            {data && (
+              <FeedbackButton
+                graph={props.graph}
+                config={props.config}
+                data={data}
+                appName={APP_NAME}
+                feature={feature ? feature.title : '처음 화면'}
+              />
+            )}
           </nav>
         </header>
 
@@ -159,10 +178,11 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               )}
             </div>
             <Guide title="처음 쓰시나요?">
-              <p>{APP_NAME}은 선생님 업무를 돕는 기능을 모아 둔 앱입니다. 지금은 학생 보고서 기능 두 가지가 있습니다.</p>
+              <p>{APP_NAME}은 선생님 업무를 돕는 기능을 모아 둔 앱입니다. 지금은 학생 보고서 기능 두 가지와 수업·분반 조회가 있습니다.</p>
               <ul>
                 <li>활동을 진행하고 학생 보고서를 걷은 선생님은 <b>보고서 올리기</b>를 고르세요.</li>
                 <li>우리 반 학생이 낸 보고서를 받아 보려는 담임 선생님은 <b>보고서 확인하기</b>를 고르세요.</li>
+                <li>학생 시간표, 반별 수업, 이동반 명단을 찾으려면 <b>수업·분반 조회</b>를 고르세요.</li>
                 <li>기능 안에서는 오른쪽 위 <b>← 처음 화면</b>이나 왼쪽 위 학교 이름을 누르면 이 화면으로 돌아옵니다.</li>
               </ul>
             </Guide>
@@ -194,6 +214,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
 
         {data && role === 'upload' && <UploadView data={data} graph={props.graph} config={props.config} appLink={props.appLink} />}
         {data && role === 'homeroom' && <HomeroomView data={data} graph={props.graph} config={props.config} />}
+        {data && role === 'lookup' && <LookupView data={data} />}
       </div>
     </ThemeProvider>
   );

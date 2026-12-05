@@ -68,10 +68,12 @@ export async function loadWorkbook(fileName: string, data: ArrayBuffer): Promise
 /** 시트를 셀 텍스트 2차원 배열로 (0-based) */
 export function sheetToRows(ws: Worksheet): string[][] {
   const rows: string[][] = [];
+  // columnCount는 부를 때마다 모든 줄을 훑으므로 한 번만 읽는다(8천 줄 시트에서 수십 초 걸림)
+  const colCount = ws.columnCount;
   for (let r = 1; r <= ws.rowCount; r++) {
     const row = ws.getRow(r);
     const out: string[] = [];
-    for (let c = 1; c <= Math.max(row.cellCount, ws.columnCount); c++) out.push(cellText(row.getCell(c).value).trim());
+    for (let c = 1; c <= Math.max(row.cellCount, colCount); c++) out.push(cellText(row.getCell(c).value).trim());
     rows.push(out);
   }
   return rows;
