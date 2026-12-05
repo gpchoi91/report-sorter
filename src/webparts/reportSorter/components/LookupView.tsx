@@ -90,7 +90,7 @@ export function LookupView(props: IProps): React.ReactElement {
   // 반별 조회
   const [cGrade, setCGrade] = React.useState<number>(data.myClass?.grade || 2);
   const [cCls, setCCls] = React.useState<number>(data.myClass?.cls || 1);
-  const [cView, setCView] = React.useState<'courses' | 'grid'>('courses');
+  const [cView, setCView] = React.useState<'courses' | 'grid'>('grid');
   // 분반 명단
   const myCourses = React.useMemo(() => (tt ? tt.courses.filter((c) => sameTeacher(c.teacher, myName)) : []), [tt, myName]);
   const [mine, setMine] = React.useState<boolean>(myCourses.length > 0);
@@ -452,8 +452,8 @@ function ClassTab(props: {
 
       <Segment
         items={[
-          { key: 'courses', text: '📖 듣는 수업' },
-          { key: 'grid', text: '🗓️ 학생별 블록 표' }
+          { key: 'grid', text: '🗓️ 학생별 블록 표' },
+          { key: 'courses', text: '📖 듣는 수업' }
         ]}
         value={props.view}
         onChange={props.setView}
