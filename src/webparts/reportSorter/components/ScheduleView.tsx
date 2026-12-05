@@ -186,6 +186,7 @@ function TeacherTab(props: {
   const row = grid.rows.find((r) => r.name === props.name);
   const hasMe = names.indexOf(props.myName) >= 0;
   const days = row ? perDay(row) : [];
+  const [showAll, setShowAll] = React.useState(false);
   return (
     <>
       <div className={styles.filterRow}>
@@ -199,10 +200,33 @@ function TeacherTab(props: {
             const n = o ? String(o.key) : (v || '').trim();
             if (names.indexOf(n) >= 0) props.setName(n);
           }}
-          styles={{ root: { width: 220 } }}
+          useComboBoxAsMenuWidth
+          styles={{ root: { width: 220 }, optionsContainerWrapper: { maxHeight: 360 } }}
         />
         {hasMe && props.name !== props.myName && <DefaultButton text="내 시간표" onClick={() => props.setName(props.myName)} />}
+        <DefaultButton
+          iconProps={{ iconName: showAll ? 'ChevronUp' : 'People' }}
+          text={showAll ? '목록 접기' : `전체 선생님 (${names.length})`}
+          onClick={() => setShowAll(!showAll)}
+        />
       </div>
+      {showAll && (
+        <div className={styles.nameGrid}>
+          {names.map((n) => (
+            <button
+              key={n}
+              type="button"
+              className={n === props.name ? styles.pickOn : ''}
+              onClick={() => {
+                props.setName(n);
+                setShowAll(false);
+              }}
+            >
+              {n}
+            </button>
+          ))}
+        </div>
+      )}
       {!row ? (
         <p className={styles.muted}>{props.name ? `'${props.name}' 선생님은 시간표에 없습니다. 이름을 골라 주세요.` : '선생님을 골라 주세요.'}</p>
       ) : (

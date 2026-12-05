@@ -743,3 +743,13 @@
 }
 button.slotRoom, button.slotTeacher { color: var(--rs-accent); cursor: pointer; &:hover { text-decoration: underline; } }
 .slotRoom { font-weight: 700; }
+.nameGrid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 6px; margin-bottom: 12px;
+  padding: 10px; border-radius: 10px; background: var(--rs-card); box-shadow: var(--rs-shadow);
+  button {
+    border: 1px solid var(--rs-border); background: var(--rs-sub); color: var(--rs-text); border-radius: 8px;
+    padding: 7px 4px; font: inherit; font-size: 14px; cursor: pointer; white-space: nowrap;
+    &:hover { border-color: var(--rs-accent); }
+    &.pickOn { background: var(--rs-accent); border-color: var(--rs-accent); color: #fff; font-weight: 600; }
+  }
+}
