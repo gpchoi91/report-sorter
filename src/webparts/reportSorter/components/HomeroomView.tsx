@@ -276,7 +276,7 @@ function SubmissionMatrix({
   const [show, setShow] = React.useState<'all' | 'done' | 'missing'>('all');
   const [pick, setPick] = React.useState<string>(ALL);
   const [showCopy, copyEl] = useCopyFallback();
-  const [copied, setCopied] = React.useState(false);
+  const [copied, setCopied] = React.useState<'done' | 'missing' | undefined>();
 
   React.useEffect(() => {
     let alive = true;
@@ -322,15 +322,16 @@ function SubmissionMatrix({
   const info = shown.length === 1 ? rows.find((r) => r.activity === shown[0] && (r.description || r.areas || r.remark)) : undefined;
   const one = shown.length === 1;
 
-  const copyMissing = async (): Promise<void> => {
+  const copyList = async (which: 'done' | 'missing'): Promise<void> => {
     const text = students
-      .filter((s) => !isDone(s))
+      .filter((s) => (which === 'done' ? isDone(s) : !isDone(s)))
       .map((s) => `${s.num} ${s.name}`)
       .join(', ');
+    const title = which === 'done' ? '낸 학생 명단' : '안 낸 학생 명단';
     if (await copyText(text)) {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2500);
-    } else showCopy('안 낸 학생 명단', text);
+      setCopied(which);
+      setTimeout(() => setCopied(undefined), 2500);
+    } else showCopy(title, text);
   };
 
   return (
@@ -359,8 +360,13 @@ function SubmissionMatrix({
             </button>
           ))}
         </div>
-        {show === 'missing' && students.length - doneCount > 0 && (
-          <Link onClick={copyMissing}>{copied ? '✓ 복사했습니다' : '안 낸 학생 명단 복사'}</Link>
+        {doneCount > 0 && (
+          <Link onClick={() => copyList('done')}>{copied === 'done' ? '✓ 복사했습니다' : `📋 ${one ? '낸' : '모두 낸'} 학생 명단 복사`}</Link>
+        )}
+        {students.length - doneCount > 0 && (
+          <Link onClick={() => copyList('missing')}>
+            {copied === 'missing' ? '✓ 복사했습니다' : `📋 ${one ? '안 낸' : '빠진 것이 있는'} 학생 명단 복사`}
+          </Link>
         )}
       </div>
       {info && (
