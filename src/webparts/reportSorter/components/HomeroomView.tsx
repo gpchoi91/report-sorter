@@ -177,8 +177,8 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
       <Guide title="우리 반 보고서 보는 법">
         <ul>
           <li>다른 선생님이 우리 반 학생 보고서를 올리면 Teams 채팅으로 알림이 오고, 여기에 활동별로 모입니다.</li>
-          <li><b>활동별 보고서</b>: 활동마다 <b>zip 다운로드</b>로 한 번에 내려받거나 <b>링크 복사</b>로 폴더 주소를 공유할 수 있습니다. &apos;전체 zip 다운로드&apos;는 모든 활동을 한 파일로 받습니다.</li>
-          <li><b>학생별 제출 현황</b>: 학생마다 어떤 활동을 냈는지 ✔로 보여 줍니다. &apos;빠진 학생만 보기&apos;로 안 낸 학생을 바로 찾을 수 있습니다.</li>
+          <li><b>활동별 보고서</b>: 활동마다 <b>zip 다운로드</b>로 한 번에 내려받거나, <b>열기</b>로 폴더에 바로 들어가거나, <b>링크 복사</b>로 폴더 주소를 공유할 수 있습니다. &apos;전체 zip 다운로드&apos;는 모든 활동을 한 파일로 받습니다.</li>
+          <li><b>학생별 제출 현황</b>: 학생마다 어떤 활동을 냈는지 ✔로 보여 줍니다. 보고서를 하나 고르면 그 보고서를 <b>낸 학생</b>과 <b>안 낸 학생</b>만 따로 볼 수 있습니다.</li>
           <li><b>참여기록 엑셀</b>에는 학생·활동·제출 일시·담당 교사가 쌓여 있어 생활기록부 작성에 참고할 수 있습니다.</li>
         </ul>
       </Guide>
@@ -231,7 +231,14 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
                       disabled={!!busy}
                       onClick={() => downloadZip([a.folder], `${code}_${a.folder.name}.zip`)}
                     />{' '}
-                    <DefaultButton text="링크 복사" onClick={() => copyLink(a.folder.webUrl)} />
+                    <DefaultButton
+                      text="열기"
+                      iconProps={{ iconName: 'OpenInNewWindow' }}
+                      href={a.folder.webUrl}
+                      target="_blank"
+                      title="SharePoint 폴더를 새 창으로 엽니다"
+                    />{' '}
+                    <DefaultButton text="링크 복사" iconProps={{ iconName: 'Link' }} onClick={() => copyLink(a.folder.webUrl)} />
                   </td>
                 </tr>
               ))}
@@ -247,6 +254,8 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
 }
 
 // ---------- 학생 × 활동 제출 현황 ----------
+
+const ALL = '__all__';
 
 function SubmissionMatrix({
   graph,
@@ -265,7 +274,8 @@ function SubmissionMatrix({
 }): React.ReactElement {
   const [rows, setRows] = React.useState<ILogRow[] | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
-  const [onlyMissing, setOnlyMissing] = React.useState(false);
+  const [show, setShow] = React.useState<'all' | 'done' | 'missing'>('all');
+  const [pick, setPick] = React.useState<string>(ALL);
 
   React.useEffect(() => {
     let alive = true;
@@ -302,23 +312,77 @@ function SubmissionMatrix({
   });
   const done = (s: IStudent, a: string): ILogRow[] | undefined => map.get(toStudentId(s))?.get(a);
   const perAct = acts.map((a) => students.filter((s) => done(s, a)).length);
-  const visible = onlyMissing ? students.filter((s) => acts.some((a) => !done(s, a))) : students;
+  // 보고서 하나를 고르면 그 열만, '전체'면 모든 보고서 기준(제출 = 모두 냄, 빠짐 = 하나라도 안 냄)
+  const shown = pick !== ALL && acts.indexOf(pick) >= 0 ? [pick] : acts;
+  const isDone = (s: IStudent): boolean => shown.every((a) => !!done(s, a));
+  const doneCount = students.filter(isDone).length;
+  const visible = students.filter((s) => (show === 'all' ? true : show === 'done' ? isDone(s) : !isDone(s)));
   const unknown = rows.filter((r) => !r.studentId).length;
+  const info = shown.length === 1 ? rows.find((r) => r.activity === shown[0] && (r.description || r.areas || r.remark)) : undefined;
+  const one = shown.length === 1;
+
+  const copyMissing = async (): Promise<void> => {
+    const text = students
+      .filter((s) => !isDone(s))
+      .map((s) => `${s.num} ${s.name}`)
+      .join(', ');
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      window.prompt('아래 명단을 복사하세요', text);
+    }
+  };
 
   return (
     <div className={styles.section}>
-      <div className={styles.row} style={{ alignItems: 'center', marginBottom: 8 }}>
-        <span>
-          학생 {students.length}명 · 활동 {acts.length}개
-        </span>
-        <Link onClick={() => setOnlyMissing(!onlyMissing)}>{onlyMissing ? '전체 학생 보기' : '빠진 학생만 보기'}</Link>
+      <div className={styles.row} style={{ alignItems: 'flex-end', marginBottom: 8 }}>
+        <Dropdown
+          label="보고서"
+          selectedKey={one ? shown[0] : ALL}
+          onChange={(_, o) => o && setPick(String(o.key))}
+          options={[
+            { key: ALL, text: `전체 보고서 (${acts.length}개)` },
+            ...acts.map((a, i) => ({ key: a, text: `${a} (${perAct[i]}/${students.length})` }))
+          ]}
+          styles={{ root: { minWidth: 240 } }}
+        />
+        <div className={styles.segment} role="group" aria-label="학생 거르기">
+          {(
+            [
+              ['all', `전체 학생 ${students.length}`],
+              ['done', `${one ? '낸' : '모두 낸'} 학생 ${doneCount}`],
+              ['missing', `${one ? '안 낸' : '빠진 것이 있는'} 학생 ${students.length - doneCount}`]
+            ] as ['all' | 'done' | 'missing', string][]
+          ).map(([k, t]) => (
+            <button key={k} type="button" className={show === k ? styles.segOn : undefined} onClick={() => setShow(k)}>
+              {t}
+            </button>
+          ))}
+        </div>
+        {show === 'missing' && students.length - doneCount > 0 && (
+          <Link onClick={copyMissing}>안 낸 학생 명단 복사</Link>
+        )}
       </div>
+      {info && (
+        <div className={styles.actInfo}>
+          {info.description && <div>📝 {info.description}</div>}
+          {info.areas && <div>📌 생기부 영역: {info.areas}</div>}
+          {info.remark && <div>💬 비고: {info.remark}</div>}
+          {info.teacher && <div className={styles.muted}>담당: {info.teacher} 선생님</div>}
+        </div>
+      )}
+      {visible.length === 0 && (
+        <MessageBar messageBarType={MessageBarType.success}>
+          {show === 'missing' ? '모든 학생이 제출했습니다. 🎉' : '아직 해당하는 학생이 없습니다.'}
+        </MessageBar>
+      )}
+      {visible.length > 0 && (
       <div className={styles.tableWrap}>
         <table className={`${styles.table} ${styles.matrix}`}>
           <thead>
             <tr>
               <th className={styles.sticky}>번호 이름</th>
-              {acts.map((a) => (
+              {shown.map((a) => (
                 <th key={a} title={a}>
                   {a}
                 </th>
@@ -328,13 +392,13 @@ function SubmissionMatrix({
           </thead>
           <tbody>
             {visible.map((s) => {
-              const n = acts.filter((a) => done(s, a)).length;
+              const n = shown.filter((a) => done(s, a)).length;
               return (
                 <tr key={toStudentId(s)}>
                   <td className={styles.sticky}>
                     {s.num} {s.name}
                   </td>
-                  {acts.map((a) => {
+                  {shown.map((a) => {
                     const d = done(s, a);
                     return (
                       <td key={a} className={d ? styles.yes : styles.no}>
@@ -353,7 +417,7 @@ function SubmissionMatrix({
                     );
                   })}
                   <td>
-                    {n}/{acts.length}
+                    {n}/{shown.length}
                   </td>
                 </tr>
               );
@@ -362,9 +426,9 @@ function SubmissionMatrix({
           <tfoot>
             <tr>
               <td className={styles.sticky}>제출 인원</td>
-              {perAct.map((n, i) => (
-                <td key={acts[i]}>
-                  {n}/{students.length}
+              {shown.map((a) => (
+                <td key={a}>
+                  {perAct[acts.indexOf(a)]}/{students.length}
                 </td>
               ))}
               <td />
@@ -372,6 +436,7 @@ function SubmissionMatrix({
           </tfoot>
         </table>
       </div>
+      )}
       {unknown > 0 && <p className={styles.muted}>학생을 확인하지 못한 기록 {unknown}건은 표에서 빠졌습니다(참여기록 엑셀에서 확인).</p>}
     </div>
   );

@@ -33,6 +33,9 @@ export interface ILogRow {
   teacher: string;
   fileName: string;
   url: string;
+  description: string;
+  areas: string;
+  remark: string;
 }
 
 /** 학년반 폴더의 참여기록 엑셀을 읽는다(없으면 빈 배열) */
@@ -61,7 +64,10 @@ export async function readLog(graph: Graph, driveId: string, root: string, year:
       when: get(col[3]),
       teacher: get(col[4]),
       fileName: get(col[5]),
-      url: get(col[6])
+      url: get(col[6]),
+      description: get(col[7]),
+      areas: get(col[8]),
+      remark: get(col[9])
     });
   }
   return rows;

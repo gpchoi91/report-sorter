@@ -21,9 +21,21 @@ import styles from './ReportSorter.module.scss';
 import { IAppData, IAppConfig } from '../services/config';
 import { Graph } from '../services/graph';
 import { IHomeroom, IStudent, IStudentRef, classKey, currentSchoolYear, shortName, toStudentId } from '../services/classify';
-import { IClassResult, IPlan, IPlanItem, buildChatHtml, buildPlan, resplitExcel, runPlan } from '../services/processor';
+import {
+  IClassResult,
+  IPlan,
+  IPlanItem,
+  buildChatHtml,
+  backupOriginals,
+  buildPlan,
+  IActivityMeta,
+  notifyTeachers,
+  RECORD_AREAS,
+  resplitExcel,
+  runPlan
+} from '../services/processor';
 import { listActivityNames } from '../services/activities';
-import { IUploadHistory, addHistory, clearHistory, loadHistory, similarNames } from '../services/history';
+import { IUploadHistory, addHistory, clearHistory, loadHistory, normalizeName, similarNames } from '../services/history';
 import { Steps } from './Steps';
 import { Guide } from './Guide';
 import { filesFromDrop, filesFromInput, pathOf } from './folderPick';
@@ -38,6 +50,8 @@ interface IProps {
 const ACCEPT = '.hwp,.hwpx,.xlsx,.xls,.xlsm,.zip,.pdf,.doc,.docx,.ppt,.pptx,.jpg,.jpeg,.png,.txt';
 const UNASSIGNED = '-';
 const STEPS = ['활동 정보', '파일 선택', '분류 확인', '완료'];
+/** 활동 묶음마다 다른 색 */
+const ACT_COLORS = ['#5b5fc7', '#0f9d58', '#e8710a', '#c239b3', '#0078d4', '#b4009e'];
 
 function studentText(s: IStudent | IStudentRef): string {
   const n = (s as IStudent).name;
@@ -61,6 +75,24 @@ function fmtWhen(iso: string): string {
 
 type LogLine = { t: string; l: string };
 
+interface IActBlock extends IActivityMeta {
+  id: number;
+  name: string;
+  files: File[];
+  plan?: IPlan;
+}
+
+interface IActResult {
+  activity: string;
+  color: string;
+  results: IClassResult[];
+  backup?: { saved: number; folderUrl?: string; errors: string[] };
+  meta?: IActivityMeta;
+}
+
+let blockSeq = 0;
+const newBlock = (name = ''): IActBlock => ({ id: ++blockSeq, name, files: [] });
+
 export function UploadView(props: IProps): React.ReactElement {
   const user = props.data.me.mail || props.data.me.userPrincipalName || props.data.me.id;
   const [tab, setTab] = React.useState<'upload' | 'history'>('upload');
@@ -69,7 +101,7 @@ export function UploadView(props: IProps): React.ReactElement {
   return (
     <>
       <Pivot selectedKey={tab} onLinkClick={(i) => i && setTab(i.props.itemKey as 'upload' | 'history')}>
-        <PivotItem headerText="보고서 올리기" itemKey="upload" itemIcon="Upload" />
+        <PivotItem headerText="보고서 올리기" itemKey="upload" itemIcon="CloudUpload" />
         <PivotItem headerText={`내가 올린 기록 (${history.length})`} itemKey="history" itemIcon="History" />
       </Pivot>
       <div style={{ marginTop: 12 }}>
@@ -101,31 +133,17 @@ function UploadFlow({
 }: IProps & { onSaved: (year: number, activity: string, r: IClassResult[]) => void }): React.ReactElement {
   const thisYear = currentSchoolYear();
   const [year, setYear] = React.useState<number>(thisYear);
-  const [activity, setActivity] = React.useState('');
+  const [blocks, setBlocks] = React.useState<IActBlock[]>(() => [newBlock()]);
   const [known, setKnown] = React.useState<string[]>([]);
-  const [files, setFiles] = React.useState<File[]>([]);
-  const [plan, setPlan] = React.useState<IPlan | undefined>();
   const [busy, setBusy] = React.useState<string | undefined>();
   const [progress, setProgress] = React.useState<{ done: number; total: number } | undefined>();
   const [notify, setNotify] = React.useState(true);
   const [note, setNote] = React.useState('');
   const [log, setLog] = React.useState<LogLine[]>([]);
-  const [results, setResults] = React.useState<IClassResult[] | undefined>();
-  const [dragOver, setDragOver] = React.useState(false);
+  const [results, setResults] = React.useState<IActResult[] | undefined>();
   const [error, setError] = React.useState<string | undefined>();
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
   const [bulkTarget, setBulkTarget] = React.useState<string | undefined>();
-  const inputRef = React.useRef<HTMLInputElement>(null);
-  const folderRef = React.useRef<HTMLInputElement>(null);
-
-  // React 타입에 없는 webkitdirectory 속성은 직접 붙인다
-  React.useEffect(() => {
-    const el = folderRef.current;
-    if (el) {
-      el.setAttribute('webkitdirectory', '');
-      el.setAttribute('directory', '');
-    }
-  }, []);
 
   // 활동명 자동완성: 그 학년도에 이미 있는 활동 폴더 이름
   React.useEffect(() => {
@@ -138,9 +156,6 @@ function UploadFlow({
     };
   }, [graph, data.driveId, config.rootFolder, year]);
 
-  const actOptions: IComboBoxOption[] = React.useMemo(() => known.map((k) => ({ key: k, text: k })), [known]);
-  const similar = React.useMemo(() => similarNames(activity, known), [activity, known]);
-
   const classOptions: IDropdownOption[] = React.useMemo(
     () => [
       { key: UNASSIGNED, text: '반 미지정 (저장 안 함)' },
@@ -152,25 +167,43 @@ function UploadFlow({
     [data.homerooms]
   );
 
-  const step = results ? 3 : plan ? 2 : activity.trim() ? 1 : 0;
+  const update = (id: number, fn: (b: IActBlock) => IActBlock): void =>
+    setBlocks((prev) => prev.map((b) => (b.id === id ? fn(b) : b)));
 
-  const addFiles = (list: FileList | File[] | null): void => {
-    if (!list || !list.length) return;
-    // input 값을 비우기 전에 복사해 둔다. 폴더 안 경로도 함께 기억한다
-    const picked = Array.isArray(list) ? list : filesFromInput(list);
-    setFiles((prev) => {
-      const seen = new Set(prev.map((f) => `${pathOf(f)}|${f.size}`));
-      return [...prev, ...picked.filter((f) => !seen.has(`${pathOf(f)}|${f.size}`))];
+  const filled = blocks.filter((b) => b.files.length > 0);
+  const planned = filled.length > 0 && filled.every((b) => b.plan);
+  const allItems = filled.reduce<IPlanItem[]>((a, b) => a.concat(b.plan ? b.plan.items : []), []);
+  const namesOk = filled.length > 0 && filled.every((b) => b.name.trim());
+  const dupNames = (() => {
+    const seen = new Map<string, number>();
+    blocks.forEach((b) => b.name.trim() && seen.set(normalizeName(b.name), (seen.get(normalizeName(b.name)) || 0) + 1));
+    return Array.from(seen.values()).some((n) => n > 1);
+  })();
+  const step = results ? 3 : planned ? 2 : blocks.some((b) => b.name.trim()) ? 1 : 0;
+  const running = !!progress;
+
+  const addFiles = (id: number, list: File[]): void => {
+    if (!list.length) return;
+    update(id, (b) => {
+      const seen = new Set(b.files.map((f) => `${pathOf(f)}|${f.size}`));
+      return { ...b, files: [...b.files, ...list.filter((f) => !seen.has(`${pathOf(f)}|${f.size}`))], plan: undefined };
     });
-    setPlan(undefined);
   };
 
   const analyze = async (): Promise<void> => {
     setError(undefined);
-    setBusy('파일을 살펴보는 중...');
     setSelected(new Set());
     try {
-      setPlan(await buildPlan(files, data.students, (s) => setBusy(s)));
+      const next: IActBlock[] = [];
+      for (const b of blocks) {
+        if (!b.files.length) {
+          next.push(b);
+          continue;
+        }
+        setBusy(`${b.name.trim() || '활동'}: 파일을 살펴보는 중...`);
+        next.push({ ...b, plan: await buildPlan(b.files, data.students, (s) => setBusy(`${b.name.trim() || '활동'}: ${s}`)) });
+      }
+      setBlocks(next);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -178,18 +211,27 @@ function UploadFlow({
     }
   };
 
+  /** 어느 활동 묶음에 있든 id로 찾아 반을 바꾼다 */
   const moveItems = (ids: string[], key: string): void => {
-    if (!plan) return;
     const set = new Set(ids);
-    setPlan({
-      ...plan,
-      items: plan.items.map((i) => {
-        if (!set.has(i.id)) return i;
-        if (key === UNASSIGNED) return { ...i, grade: undefined, cls: undefined };
-        const [g, c] = key.split('-').map(Number);
-        return { ...i, grade: g, cls: c };
-      })
-    });
+    setBlocks((prev) =>
+      prev.map((b) =>
+        b.plan && b.plan.items.some((i) => set.has(i.id))
+          ? {
+              ...b,
+              plan: {
+                ...b.plan,
+                items: b.plan.items.map((i) => {
+                  if (!set.has(i.id)) return i;
+                  if (key === UNASSIGNED) return { ...i, grade: undefined, cls: undefined };
+                  const [g, c] = key.split('-').map(Number);
+                  return { ...i, grade: g, cls: c };
+                })
+              }
+            }
+          : b
+      )
+    );
   };
 
   const toggle = (id: string, on: boolean): void => {
@@ -201,11 +243,20 @@ function UploadFlow({
     });
   };
 
-  const chooseColumn = async (excelKey: string, sheet: string, col: number): Promise<void> => {
-    if (!plan) return;
+  const removeItem = (id: string): void => {
+    setBlocks((prev) =>
+      prev.map((b) => (b.plan ? { ...b, plan: { ...b.plan, items: b.plan.items.filter((i) => i.id !== id) } } : b))
+    );
+    toggle(id, false);
+  };
+
+  const chooseColumn = async (blockId: number, excelKey: string, sheet: string, col: number): Promise<void> => {
+    const b = blocks.find((x) => x.id === blockId);
+    if (!b || !b.plan) return;
     setBusy('엑셀을 다시 나누는 중...');
     try {
-      setPlan(await resplitExcel(plan, excelKey, sheet, col, data.students));
+      const plan = await resplitExcel(b.plan, excelKey, sheet, col, data.students);
+      update(blockId, (x) => ({ ...x, plan }));
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -214,32 +265,61 @@ function UploadFlow({
   };
 
   const run = async (): Promise<void> => {
-    if (!plan) return;
-    const ready = plan.items.filter((i) => i.grade && i.cls);
-    const skipped = plan.items.length - ready.length;
+    const todo = filled.filter((b) => b.plan);
+    const ready = todo.map((b) => ({ b, items: b.plan!.items.filter((i) => i.grade && i.cls) }));
+    const total = ready.reduce((n, r) => n + r.items.length + r.b.files.length, 0);
+    const skipped = allItems.length - total;
     if (skipped > 0 && !window.confirm(`반을 정하지 않은 파일 ${skipped}개는 저장하지 않습니다. 계속할까요?`)) return;
     setLog([]);
     setBusy('저장하는 중...');
+    const onLog = (t: string, l: string = 'info'): void => setLog((prev) => [...prev, { t, l }]);
+    const out: IActResult[] = [];
+    let offset = 0;
     try {
-      const act = activity.trim();
-      const r = await runPlan(ready, {
-        graph,
-        driveId: data.driveId,
-        rootFolder: config.rootFolder,
-        year,
-        activity: act,
-        homerooms: data.homerooms,
-        me: data.me,
-        notify,
-        note,
-        appLink,
-        onLog: (t, l = 'info') => setLog((prev) => [...prev, { t, l }]),
-        onProgress: (done, total) => setProgress({ done, total })
-      });
-      setResults(r);
-      onSaved(year, act, r);
+      for (let k = 0; k < ready.length; k++) {
+        const { b, items } = ready[k];
+        const act = b.name.trim();
+        if (!items.length) continue;
+        setBusy(`저장하는 중: ${act}`);
+        const base = offset;
+        const meta: IActivityMeta = { description: b.description, areas: b.areas, remark: b.remark };
+        const r = await runPlan(items, {
+          graph,
+          driveId: data.driveId,
+          rootFolder: config.rootFolder,
+          year,
+          activity: act,
+          homerooms: data.homerooms,
+          me: data.me,
+          meta,
+          onLog: (t, l) => onLog(`[${act}] ${t}`, l),
+          onProgress: (done) => setProgress({ done: base + done, total })
+        });
+        offset += items.length;
+        // 올린 원본을 그대로 백업
+        setBusy(`원본 백업 중: ${act}`);
+        const backup = await backupOriginals(
+          { graph, driveId: data.driveId, rootFolder: config.rootFolder, year, activity: act, me: data.me, onLog: (t, l) => onLog(`[${act}] ${t}`, l) },
+          b.files.map((f) => ({ path: pathOf(f), data: () => f.arrayBuffer() })),
+          () => {
+            offset++;
+            setProgress({ done: offset, total });
+          }
+        );
+        out.push({ activity: act, color: ACT_COLORS[blocks.indexOf(b) % ACT_COLORS.length], results: r, backup, meta });
+      }
+      if (notify) {
+        setBusy('담임 선생님께 알림을 보내는 중...');
+        await notifyTeachers(
+          { graph, homerooms: data.homerooms, me: data.me, note, appLink, onLog },
+          out.map((x) => ({ activity: x.activity, meta: x.meta, results: x.results }))
+        );
+      }
+      out.forEach((x) => onSaved(year, x.activity, x.results));
+      setResults(out);
     } catch (e) {
       setError((e as Error).message);
+      if (out.length) setResults(out);
     } finally {
       setBusy(undefined);
       setProgress(undefined);
@@ -247,97 +327,81 @@ function UploadFlow({
   };
 
   const reset = (keepActivity = false): void => {
-    setFiles([]);
-    setPlan(undefined);
+    setBlocks((prev) =>
+      keepActivity
+        ? prev.map((b) => ({ ...newBlock(b.name), id: b.id, description: b.description, areas: b.areas, remark: b.remark }))
+        : [newBlock()]
+    );
     setResults(undefined);
     setLog([]);
     setError(undefined);
     setSelected(new Set());
     setNote('');
-    if (!keepActivity) setActivity('');
   };
 
   // ---------- 결과 화면 ----------
   if (results) {
-    const ok = results.filter((r) => r.errors.length === 0).length;
-    const files = results.reduce((n, r) => n + r.uploaded, 0);
+    const flat = results.reduce<IClassResult[]>((a, x) => a.concat(x.results), []);
+    const ok = flat.filter((r) => r.errors.length === 0).length;
+    const fileCount = flat.reduce((n, r) => n + r.uploaded, 0);
+    const classCount = new Set(flat.map((r) => classKey(r.grade, r.cls))).size;
+    const sent = new Set(flat.filter((r) => r.notified === true).map((r) => classKey(r.grade, r.cls))).size;
     return (
       <>
         <Steps steps={STEPS} current={4} />
+        <div className={styles.hero}>
+          <div className={styles.heroIcon}>{ok === flat.length ? '🎉' : '⚠️'}</div>
+          <div>
+            <h2>{ok === flat.length ? '저장을 마쳤습니다!' : '저장은 했지만 확인할 것이 있습니다'}</h2>
+            <p>
+              {ok === flat.length
+                ? '담임 선생님들이 앱과 채팅에서 바로 확인할 수 있습니다.'
+                : '아래 붉은 줄의 반을 확인해 주세요.'}
+            </p>
+          </div>
+        </div>
+        <div className={styles.stats}>
+          <Stat icon="🗂️" label="활동" value={results.length} />
+          <Stat icon="📄" label="저장한 파일" value={fileCount} />
+          <Stat icon="🏫" label="반" value={classCount} />
+          <Stat icon="💬" label="보낸 알림" value={sent} />
+        </div>
         <Guide title="④ 완료: 저장이 끝났습니다">
           <ul>
-            <li>파일은 반마다 <b>학년반(담임) › 활동명</b> 폴더에 저장되었고, 반 폴더의 <b>참여기록 엑셀</b>에 학생별로 한 줄씩 적혔습니다.</li>
-            <li>알림 칸이 &apos;보냄&apos;이면 그 반 담임 선생님께 Teams 채팅이 갔습니다. 선생님 본인 반은 알림을 보내지 않습니다.</li>
-            <li>&apos;열기&apos;를 누르면 SharePoint 폴더를 바로 확인할 수 있습니다. 붉은 줄은 문제가 있던 반이니 아래 내용을 확인해 주세요.</li>
+            <li>파일은 반마다 <b>학년반(담임) › 활동명</b> 폴더에 저장되었고, 반 폴더의 <b>참여기록 엑셀</b>에 학생별로 한 줄씩(활동 설명·생기부 영역·비고 포함) 적혔습니다.</li>
+            <li>올린 원본 파일은 학년도 폴더의 <b>00. 원본 백업</b>에 그대로 한 벌 더 보관했습니다.</li>
+            <li>알림 칸이 &apos;보냄&apos;이면 그 반 담임 선생님께 Teams 채팅이 갔습니다. 여러 활동은 반마다 한 통으로 모아 보냅니다. 선생님 본인 반은 알림을 보내지 않습니다.</li>
+            <li>&apos;열기&apos;를 누르면 SharePoint 폴더를 바로 확인할 수 있습니다.</li>
             <li>같은 활동의 파일이 더 있으면 &apos;같은 활동으로 더 올리기&apos;를 누르세요. 같은 이름의 파일은 덮어쓰지 않고 (2)를 붙여 따로 보관합니다.</li>
           </ul>
         </Guide>
-        <MessageBar messageBarType={ok === results.length ? MessageBarType.success : MessageBarType.warning}>
-          파일 {files}개를 {results.length}개 반에 저장했습니다.
-          {ok < results.length && ` 문제가 있는 반이 ${results.length - ok}개 있습니다. 아래 붉은 줄을 확인해 주세요.`}
-        </MessageBar>
-        <div className={styles.section}>
-          <div className={styles.tableWrap}>
-            <table className={styles.table}>
-              <thead>
-                <tr>
-                  <th>반</th>
-                  <th>담임</th>
-                  <th>파일</th>
-                  <th>학생</th>
-                  <th>알림</th>
-                  <th>폴더</th>
-                </tr>
-              </thead>
-              <tbody>
-                {results.map((r) => (
-                  <tr key={`${r.grade}-${r.cls}`} className={r.errors.length ? styles.bad : undefined}>
-                    <td>
-                      {r.grade}학년 {r.cls}반
-                    </td>
-                    <td>{r.teacher || '-'}</td>
-                    <td>{r.uploaded}개</td>
-                    <td>{r.students.length}명</td>
-                    <td>{notifyText(r.notified, notify)}</td>
-                    <td>
-                      {r.folderUrl ? (
-                        <Link href={r.folderUrl} target="_blank">
-                          열기
-                        </Link>
-                      ) : (
-                        '-'
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        {results.map((x) => (
+          <div key={x.activity} className={styles.section} style={{ borderTop: `4px solid ${x.color}` }}>
+            <h3 className={styles.h3}>
+              <span className={styles.actDot} style={{ background: x.color }} />
+              {x.activity}
+            </h3>
+            <ResultTable results={x.results} notify={notify} />
+            {x.backup && (
+              <p className={styles.muted}>
+                🗄️ 원본 {x.backup.saved}개를 백업 폴더에 보관했습니다.{' '}
+                {x.backup.folderUrl && (
+                  <Link href={x.backup.folderUrl} target="_blank">
+                    백업 폴더 열기
+                  </Link>
+                )}
+              </p>
+            )}
           </div>
-          {results.some((r) => r.errors.length) && (
-            <ul className={styles.errText}>
-              {results.flatMap((r) => r.errors.map((e, i) => <li key={`${r.grade}-${r.cls}-${i}`}>{`${r.grade}학년 ${r.cls}반: ${e}`}</li>))}
-            </ul>
-          )}
-        </div>
+        ))}
         <LogBox log={log} />
         <div className={styles.row}>
-          <PrimaryButton text="같은 활동으로 더 올리기" onClick={() => reset(true)} />
-          <DefaultButton text="새 활동 올리기" onClick={() => reset(false)} />
+          <PrimaryButton text="같은 활동으로 더 올리기" iconProps={{ iconName: 'Add' }} onClick={() => reset(true)} />
+          <DefaultButton text="새 활동 올리기" iconProps={{ iconName: 'Refresh' }} onClick={() => reset(false)} />
         </div>
       </>
     );
   }
-
-  const unassignedItems = plan ? plan.items.filter((i) => !i.grade || !i.cls) : [];
-  const groups = plan ? groupByClass(plan.items, data.homerooms) : [];
-  const excelWarnings = plan
-    ? plan.excels.flatMap((e) =>
-        e.analysis.sheets
-          .filter((s) => s.mode === 'unknown' || s.unassignedRows.length > 0)
-          .map((s) => ({ excel: e, sheet: s }))
-      )
-    : [];
-  const running = !!progress;
 
   return (
     <>
@@ -348,11 +412,13 @@ function UploadFlow({
             <li><b>학년도</b>는 보통 그대로 두면 됩니다(3월부터 새 학년도).</li>
             <li><b>활동명</b>은 담임 선생님이 보는 폴더 이름이 됩니다. 예: &apos;과학 탐구 보고서&apos;, &apos;1학기 독서 감상문&apos;.</li>
             <li>다른 반에 이미 올린 활동이면 목록에서 <b>같은 이름을 골라</b> 주세요. 이름이 조금이라도 다르면 폴더가 따로 생깁니다.</li>
+            <li><b>활동 설명·생기부 영역·비고</b>는 적지 않아도 됩니다. 적으면 담임 선생님께 가는 알림과 참여기록 엑셀에 함께 남습니다. ✨ Copilot 버튼으로 설명 초안을 받을 수도 있습니다.</li>
+            <li>여러 활동의 보고서를 한 번에 올리려면 아래 <b>+ 다른 활동 추가</b>를 누르세요. 활동마다 이름과 파일을 따로 넣습니다.</li>
           </ul>
         </Guide>
       )}
       {step === 1 && (
-        <Guide title="② 파일 선택: 학생 보고서를 한꺼번에 넣으세요">
+        <Guide title="② 파일 선택: 활동마다 학생 보고서를 넣으세요">
           <ul>
             <li>파일 이름에 <b>학번(10415)</b>, <b>1-4-15</b>, <b>1학년4반15번</b> 중 하나가 있으면 반을 자동으로 찾습니다. 학생 이름만 있어도 명단에서 찾아봅니다.</li>
             <li>hwp, hwpx, 엑셀, pdf는 물론 <b>zip 파일</b>과 <b>폴더</b>도 그대로 넣으면 안을 풀어 나눕니다. &apos;1학년 4반&apos;처럼 반 이름이 붙은 폴더도 알아봅니다.</li>
@@ -364,10 +430,10 @@ function UploadFlow({
       {step === 2 && (
         <Guide title="③ 분류 확인: 반이 맞는지 보고 저장하세요">
           <ul>
-            <li>카드 하나가 한 반입니다. 파일 아래 회색 글씨는 누구의 보고서로 보았는지와 그 근거입니다.</li>
+            <li>활동마다 카드가 반별로 나옵니다. 파일 아래 회색 글씨는 누구의 보고서로 보았는지와 그 근거입니다.</li>
             <li><b>빨간 카드</b>는 반을 찾지 못한 파일입니다. 오른쪽에서 반을 고르거나 ✕로 빼세요. 고르지 않으면 저장하지 않습니다.</li>
             <li>여러 파일을 체크하면 위에 막대가 나타나 <b>한 번에 다른 반으로 옮길</b> 수 있습니다.</li>
-            <li>아래에서 담임 선생님께 갈 <b>채팅을 미리 보고</b>, 필요하면 함께 보낼 말을 적은 뒤 &apos;저장하고 알림 보내기&apos;를 누르세요.</li>
+            <li>맨 아래에서 담임 선생님께 갈 <b>채팅을 미리 보고</b>, 필요하면 함께 보낼 말을 적은 뒤 &apos;저장하고 알림 보내기&apos;를 누르세요.</li>
           </ul>
         </Guide>
       )}
@@ -379,163 +445,70 @@ function UploadFlow({
 
       {/* ① 활동 정보 + ② 파일 선택 */}
       <div className={styles.section}>
-        <div className={styles.row}>
+        <div className={styles.sectionTitle}>
+          <span className={styles.badge}>1</span> 활동과 파일
           <Dropdown
-            label="학년도"
+            ariaLabel="학년도"
             selectedKey={year}
             onChange={(_, o) => o && setYear(Number(o.key))}
             options={[thisYear - 1, thisYear, thisYear + 1].map((y) => ({ key: y, text: `${y}학년도` }))}
-            styles={{ root: { width: 130 } }}
-            disabled={running}
-          />
-          <ComboBox
-            label="활동명"
-            required
-            allowFreeform
-            autoComplete="on"
-            placeholder={known.length ? '새로 입력하거나 이미 있는 활동에서 고르세요' : '예: 과학 탐구 보고서'}
-            options={actOptions}
-            text={activity}
-            onChange={(_, o, __, v) => setActivity(o ? String(o.text) : v || '')}
-            onInputValueChange={(v) => setActivity(v)}
-            styles={{ root: { flex: 1, minWidth: 220 }, container: { flex: 1, minWidth: 220 } }}
+            styles={{ root: { width: 130, marginLeft: 'auto' } }}
             disabled={running}
           />
         </div>
-        {activity.trim() && known.includes(activity.trim()) && (
-          <p className={styles.muted}>이미 있는 활동입니다. 같은 활동 폴더에 이어서 저장합니다.</p>
-        )}
-        {similar.length > 0 && (
-          <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-            비슷한 활동명이 이미 있습니다. 같은 활동이면 그 이름을 눌러 맞춰 주세요(다르면 반마다 폴더가 따로 생깁니다):{' '}
-            {similar.slice(0, 5).map((s, i) => (
-              <React.Fragment key={s}>
-                {i > 0 && ', '}
-                <Link onClick={() => setActivity(s)}>{s}</Link>
-              </React.Fragment>
-            ))}
-          </MessageBar>
-        )}
-
-        <div
-          className={`${styles.drop} ${dragOver ? styles.active : ''}`}
-          role="button"
-          tabIndex={0}
-          onClick={() => !running && inputRef.current?.click()}
-          onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && inputRef.current?.click()}
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDragOver(true);
-          }}
-          onDragLeave={() => setDragOver(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDragOver(false);
-            if (running) return;
-            setBusy('폴더를 읽는 중...');
-            filesFromDrop(e.dataTransfer)
-              .then((list) => addFiles(list))
-              .catch((err: Error) => setError(`폴더를 읽지 못했습니다: ${err.message}`))
-              .finally(() => setBusy(undefined));
-          }}
-        >
-          <div className={styles.dropIcon}>📂</div>
-          파일이나 폴더를 여기로 끌어 놓거나 눌러서 파일을 고르세요
-          <div className={styles.muted}>hwp, hwpx, 엑셀, zip, 폴더(안의 하위 폴더까지) 모두 한 번에 올릴 수 있습니다</div>
-        </div>
-        <div className={styles.row} style={{ marginBottom: 8 }}>
-          <DefaultButton text="파일 고르기" iconProps={{ iconName: 'Page' }} disabled={running} onClick={() => inputRef.current?.click()} />
+        {blocks.map((b, idx) => (
+          <ActivityBlock
+            key={b.id}
+            index={idx}
+            block={b}
+            color={ACT_COLORS[idx % ACT_COLORS.length]}
+            known={known}
+            others={blocks.filter((x) => x.id !== b.id).map((x) => x.name.trim())}
+            disabled={running}
+            canRemove={blocks.length > 1}
+            onName={(name) => update(b.id, (x) => ({ ...x, name }))}
+            onMeta={(m) => update(b.id, (x) => ({ ...x, ...m }))}
+            graph={graph}
+            onFiles={(list) => addFiles(b.id, list)}
+            onRemoveFiles={(rm) => update(b.id, (x) => ({ ...x, files: x.files.filter((f) => !rm.has(f)), plan: undefined }))}
+            onClear={() => update(b.id, (x) => ({ ...x, files: [], plan: undefined }))}
+            onRemove={() => setBlocks((prev) => prev.filter((x) => x.id !== b.id))}
+            onBusy={setBusy}
+            onError={setError}
+          />
+        ))}
+        <div className={styles.row} style={{ alignItems: 'center' }}>
           <DefaultButton
-            text="폴더 고르기"
-            iconProps={{ iconName: 'FabricFolder' }}
+            text="다른 활동 추가"
+            iconProps={{ iconName: 'Add' }}
             disabled={running}
-            onClick={() => folderRef.current?.click()}
+            onClick={() => setBlocks((prev) => [...prev, newBlock()])}
           />
-        </div>
-        <input
-          ref={folderRef}
-          type="file"
-          multiple
-          style={{ display: 'none' }}
-          onChange={(e) => {
-            addFiles(e.target.files);
-            e.target.value = '';
-          }}
-        />
-        <input
-          ref={inputRef}
-          type="file"
-          multiple
-          accept={ACCEPT}
-          style={{ display: 'none' }}
-          onChange={(e) => {
-            addFiles(e.target.files);
-            e.target.value = '';
-          }}
-        />
-        {files.length > 0 && (
-          <p className={styles.chips}>
-            {fileChips(files).map((t, i) => (
-              <span key={i} title={t.title} className={styles.chip}>
-                {t.text}
-                <button
-                  type="button"
-                  className={styles.chipX}
-                  aria-label={`${t.title} 빼기`}
-                  title="목록에서 빼기"
-                  disabled={running}
-                  onClick={() => {
-                    setFiles((prev) => prev.filter((f) => !t.remove.has(f)));
-                    setPlan(undefined);
-                  }}
-                >
-                  ✕
-                </button>
-              </span>
-            ))}{' '}
-            <Link onClick={() => reset(true)} disabled={running}>
-              모두 지우기
-            </Link>
-          </p>
-        )}
-        <div className={styles.row}>
           <PrimaryButton
-            text={plan ? '다시 분류하기' : '분류 미리보기'}
+            text={planned ? '다시 분류하기' : '분류 미리보기'}
             iconProps={{ iconName: 'BulletedList' }}
-            disabled={!files.length || !!busy}
+            disabled={!filled.length || !!busy}
             onClick={analyze}
           />
-          {!activity.trim() && files.length > 0 && <span className={styles.muted}>활동명을 먼저 입력해 주세요.</span>}
+          {filled.length > 0 && !namesOk && <span className={styles.badText}>파일을 넣은 활동의 이름을 모두 적어 주세요.</span>}
+          {dupNames && <span className={styles.badText}>같은 활동명이 두 번 있습니다. 하나로 합치거나 이름을 바꿔 주세요.</span>}
         </div>
       </div>
 
       {busy && !running && <Spinner size={SpinnerSize.medium} label={busy} />}
 
       {/* ③ 분류 확인 */}
-      {plan && (
+      {planned && (
         <div className={styles.section}>
-          <h3 className={styles.h3}>
-            분류 결과: 파일 {plan.items.length}개 · {groups.filter((g) => g.key !== UNASSIGNED).length}개 반
-            {unassignedItems.length > 0 && <span className={styles.badText}> · 반 미지정 {unassignedItems.length}개</span>}
-          </h3>
-
-          {excelWarnings.map(({ excel, sheet }) => (
-            <MessageBar key={excel.key + sheet.name} messageBarType={MessageBarType.warning} isMultiline>
-              <b>{excel.fileName}</b> › 시트 <b>{sheet.name}</b>:{' '}
-              {sheet.mode === 'unknown'
-                ? '학생을 구분할 열을 찾지 못했습니다.'
-                : `${sheet.unassignedRows.length}개 행의 반을 찾지 못해 빠졌습니다(행 ${sheet.unassignedRows.slice(0, 8).join(', ')}${sheet.unassignedRows.length > 8 ? ' …' : ''}).`}
-              {sheet.columns.length > 0 && (
-                <Dropdown
-                  placeholder="학번(또는 이름)이 있는 열 고르기"
-                  options={sheet.columns.map((c) => ({ key: c.index, text: c.title }))}
-                  selectedKey={sheet.chosenCol || undefined}
-                  onChange={(_, o) => o && chooseColumn(excel.key, sheet.name, Number(o.key))}
-                  styles={{ root: { maxWidth: 320, marginTop: 4 } }}
-                />
+          <div className={styles.sectionTitle}>
+            <span className={styles.badge}>2</span> 분류 결과
+            <span className={styles.muted} style={{ fontWeight: 400 }}>
+              활동 {filled.length}개 · 파일 {allItems.length}개
+              {allItems.some((i) => !i.grade) && (
+                <span className={styles.badText}> · 반 미지정 {allItems.filter((i) => !i.grade).length}개</span>
               )}
-            </MessageBar>
-          ))}
+            </span>
+          </div>
 
           {selected.size > 0 && (
             <div className={styles.bulkBar}>
@@ -559,28 +532,64 @@ function UploadFlow({
             </div>
           )}
 
-          <div className={styles.cardGrid}>
-            {groups.map((g) => (
-              <ClassCard
-                key={g.key}
-                group={g}
-                selected={selected}
-                onToggle={toggle}
-                onToggleAll={(on) => g.items.forEach((i) => toggle(i.id, on))}
-                classOptions={classOptions}
-                onMove={(id, key) => moveItems([id], key)}
-                onRemove={(id) => {
-                  setPlan({ ...plan, items: plan.items.filter((x) => x.id !== id) });
-                  toggle(id, false);
-                }}
-                isMine={!!g.hr && !!data.myClass && g.hr.grade === data.myClass.grade && g.hr.cls === data.myClass.cls}
-              />
-            ))}
-          </div>
+          {filled.map((b) => {
+            const plan = b.plan as IPlan;
+            const groups = groupByClass(plan.items, data.homerooms);
+            const color = ACT_COLORS[blocks.indexOf(b) % ACT_COLORS.length];
+            const excelWarnings = plan.excels.flatMap((e) =>
+              e.analysis.sheets
+                .filter((s) => s.mode === 'unknown' || s.unassignedRows.length > 0)
+                .map((s) => ({ excel: e, sheet: s }))
+            );
+            return (
+              <div key={b.id} className={styles.actPlan} style={{ borderColor: color }}>
+                <h3 className={styles.h3}>
+                  <span className={styles.actDot} style={{ background: color }} />
+                  {b.name.trim() || <span className={styles.badText}>(활동명 없음)</span>}
+                  <span className={styles.muted} style={{ fontWeight: 400 }}>
+                    {' '}
+                    · 파일 {plan.items.length}개 · {groups.filter((g) => g.key !== UNASSIGNED).length}개 반
+                  </span>
+                </h3>
+                {excelWarnings.map(({ excel, sheet }) => (
+                  <MessageBar key={excel.key + sheet.name} messageBarType={MessageBarType.warning} isMultiline>
+                    <b>{excel.fileName}</b> › 시트 <b>{sheet.name}</b>:{' '}
+                    {sheet.mode === 'unknown'
+                      ? '학생을 구분할 열을 찾지 못했습니다.'
+                      : `${sheet.unassignedRows.length}개 행의 반을 찾지 못해 빠졌습니다(행 ${sheet.unassignedRows.slice(0, 8).join(', ')}${sheet.unassignedRows.length > 8 ? ' …' : ''}).`}
+                    {sheet.columns.length > 0 && (
+                      <Dropdown
+                        placeholder="학번(또는 이름)이 있는 열 고르기"
+                        options={sheet.columns.map((c) => ({ key: c.index, text: c.title }))}
+                        selectedKey={sheet.chosenCol || undefined}
+                        onChange={(_, o) => o && chooseColumn(b.id, excel.key, sheet.name, Number(o.key))}
+                        styles={{ root: { maxWidth: 320, marginTop: 4 } }}
+                      />
+                    )}
+                  </MessageBar>
+                ))}
+                <div className={styles.cardGrid}>
+                  {groups.map((g) => (
+                    <ClassCard
+                      key={g.key}
+                      group={g}
+                      selected={selected}
+                      onToggle={toggle}
+                      onToggleAll={(on) => g.items.forEach((i) => toggle(i.id, on))}
+                      classOptions={classOptions}
+                      onMove={(id, key) => moveItems([id], key)}
+                      onRemove={removeItem}
+                      isMine={!!g.hr && !!data.myClass && g.hr.grade === data.myClass.grade && g.hr.cls === data.myClass.cls}
+                    />
+                  ))}
+                </div>
+              </div>
+            );
+          })}
 
           <ChatPreview
-            groups={groups.filter((g) => g.key !== UNASSIGNED)}
-            activity={activity.trim()}
+            blocks={filled}
+            homerooms={data.homerooms}
             uploader={data.me.displayName}
             myClass={data.myClass}
             notify={notify}
@@ -602,21 +611,342 @@ function UploadFlow({
               <PrimaryButton
                 text={notify ? '저장하고 알림 보내기' : '저장하기'}
                 iconProps={{ iconName: 'CloudUpload' }}
-                disabled={!!busy || !activity.trim() || plan.items.length === unassignedItems.length}
+                disabled={!!busy || !namesOk || dupNames || !allItems.some((i) => i.grade && i.cls)}
                 onClick={run}
               />
               <DefaultButton text="처음부터" onClick={() => reset(false)} disabled={!!busy} />
-              {!activity.trim() && <span className={styles.badText}>활동명을 입력해 주세요.</span>}
             </div>
           )}
-          <p className={styles.muted}>
-            저장 위치: 문서 › {config.rootFolder} › {year}학년도 › 학년반(담임) › {activity.trim() || '(활동명)'}
-          </p>
+          <p className={styles.muted}>저장 위치: 문서 › {config.rootFolder} › {year}학년도 › 학년반(담임) › 활동명</p>
         </div>
       )}
 
       {log.length > 0 && <LogBox log={log} />}
     </>
+  );
+}
+
+function Stat({ icon, label, value }: { icon: string; label: string; value: number }): React.ReactElement {
+  return (
+    <div className={styles.stat}>
+      <span className={styles.statIcon}>{icon}</span>
+      <div>
+        <div className={styles.statValue}>{value}</div>
+        <div className={styles.muted}>{label}</div>
+      </div>
+    </div>
+  );
+}
+
+// ---------- 활동 묶음(이름 + 파일) ----------
+
+function ActivityBlock({
+  index,
+  block,
+  color,
+  known,
+  others,
+  disabled,
+  canRemove,
+  onName,
+  onMeta,
+  graph,
+  onFiles,
+  onRemoveFiles,
+  onClear,
+  onRemove,
+  onBusy,
+  onError
+}: {
+  index: number;
+  block: IActBlock;
+  color: string;
+  known: string[];
+  others: string[];
+  disabled: boolean;
+  canRemove: boolean;
+  onName: (s: string) => void;
+  onMeta: (m: IActivityMeta) => void;
+  graph: Graph;
+  onFiles: (f: File[]) => void;
+  onRemoveFiles: (rm: Set<File>) => void;
+  onClear: () => void;
+  onRemove: () => void;
+  onBusy: (s: string | undefined) => void;
+  onError: (s: string) => void;
+}): React.ReactElement {
+  const [dragOver, setDragOver] = React.useState(false);
+  const inputRef = React.useRef<HTMLInputElement>(null);
+  const folderRef = React.useRef<HTMLInputElement>(null);
+  const name = block.name;
+
+  // React 타입에 없는 webkitdirectory 속성은 직접 붙인다
+  React.useEffect(() => {
+    const el = folderRef.current;
+    if (el) {
+      el.setAttribute('webkitdirectory', '');
+      el.setAttribute('directory', '');
+    }
+  }, []);
+
+  const options: IComboBoxOption[] = React.useMemo(
+    () => known.filter((k) => others.indexOf(k) < 0).map((k) => ({ key: k, text: k })),
+    [known, others]
+  );
+  const similar = React.useMemo(() => similarNames(name, known), [name, known]);
+
+  const fromInput = (list: FileList | null): void => {
+    if (list && list.length) onFiles(filesFromInput(list));
+  };
+
+  return (
+    <div className={styles.actBlock} style={{ borderLeftColor: color }}>
+      <div className={styles.actHead}>
+        <span className={styles.actNum} style={{ background: color }}>
+          {index + 1}
+        </span>
+        <ComboBox
+          ariaLabel={`활동 ${index + 1} 이름`}
+          allowFreeform
+          autoComplete="on"
+          placeholder={known.length ? '활동명을 새로 쓰거나 이미 있는 활동에서 고르세요' : '활동명 (예: 과학 탐구 보고서)'}
+          options={options}
+          text={name}
+          onChange={(_, o, __, v) => onName(o ? String(o.text) : v || '')}
+          onInputValueChange={(v) => onName(v)}
+          styles={{ root: { flex: 1, minWidth: 200 }, container: { flex: 1, minWidth: 200 } }}
+          disabled={disabled}
+        />
+        {canRemove && (
+          <button type="button" className={styles.chipX} title="이 활동 빼기" aria-label="이 활동 빼기" disabled={disabled} onClick={onRemove}>
+            ✕
+          </button>
+        )}
+      </div>
+      {name.trim() && known.indexOf(name.trim()) >= 0 && (
+        <p className={styles.okText}>✓ 이미 있는 활동입니다. 같은 활동 폴더에 이어서 저장합니다.</p>
+      )}
+      {similar.length > 0 && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          비슷한 활동명이 이미 있습니다. 같은 활동이면 그 이름을 눌러 맞춰 주세요(다르면 반마다 폴더가 따로 생깁니다):{' '}
+          {similar.slice(0, 5).map((s, i) => (
+            <React.Fragment key={s}>
+              {i > 0 && ', '}
+              <Link onClick={() => onName(s)}>{s}</Link>
+            </React.Fragment>
+          ))}
+        </MessageBar>
+      )}
+
+      <ActivityMeta block={block} onMeta={onMeta} graph={graph} disabled={disabled} />
+
+      <div
+        className={`${styles.drop} ${dragOver ? styles.active : ''}`}
+        role="button"
+        tabIndex={0}
+        onClick={() => !disabled && inputRef.current?.click()}
+        onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && inputRef.current?.click()}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragOver(true);
+        }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragOver(false);
+          if (disabled) return;
+          onBusy('폴더를 읽는 중...');
+          filesFromDrop(e.dataTransfer)
+            .then((list) => onFiles(list))
+            .catch((err: Error) => onError(`폴더를 읽지 못했습니다: ${err.message}`))
+            .finally(() => onBusy(undefined));
+        }}
+      >
+        <div className={styles.dropIcon}>{dragOver ? '📥' : '📂'}</div>
+        <div>
+          <b>파일이나 폴더를 여기로 끌어 놓으세요</b>
+        </div>
+        <div className={styles.muted}>또는 눌러서 파일 고르기 · hwp, hwpx, 엑셀, pdf, zip, 폴더(하위 폴더까지)</div>
+      </div>
+      <div className={styles.row} style={{ alignItems: 'center' }}>
+        <DefaultButton text="파일 고르기" iconProps={{ iconName: 'Page' }} disabled={disabled} onClick={() => inputRef.current?.click()} />
+        <DefaultButton
+          text="폴더 고르기"
+          iconProps={{ iconName: 'FabricFolder' }}
+          disabled={disabled}
+          onClick={() => folderRef.current?.click()}
+        />
+        {block.files.length > 0 && <span className={styles.muted}>파일 {block.files.length}개</span>}
+      </div>
+      <input
+        ref={inputRef}
+        type="file"
+        multiple
+        accept={ACCEPT}
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          fromInput(e.target.files);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={folderRef}
+        type="file"
+        multiple
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          fromInput(e.target.files);
+          e.target.value = '';
+        }}
+      />
+      {block.files.length > 0 && (
+        <p className={styles.chips}>
+          {fileChips(block.files).map((t, i) => (
+            <span key={i} title={t.title} className={styles.chip}>
+              {t.text}
+              <button
+                type="button"
+                className={styles.chipX}
+                aria-label={`${t.title} 빼기`}
+                title="목록에서 빼기"
+                disabled={disabled}
+                onClick={() => onRemoveFiles(t.remove)}
+              >
+                ✕
+              </button>
+            </span>
+          ))}{' '}
+          <Link onClick={onClear} disabled={disabled}>
+            모두 지우기
+          </Link>
+        </p>
+      )}
+    </div>
+  );
+}
+
+// ---------- 활동 설명·생기부 영역·비고 ----------
+
+function copilotPrompt(b: IActBlock): string {
+  const names = b.files.slice(0, 40).map((f) => pathOf(f));
+  return [
+    '다음은 고등학교 교사가 학생들의 활동 보고서를 걷은 활동입니다.',
+    `활동명: ${b.name.trim() || '(없음)'}`,
+    b.areas && b.areas.length ? `생활기록부 영역: ${b.areas.join(', ')}` : '',
+    `제출 파일 ${b.files.length}개의 이름 예시:`,
+    ...names.map((n) => `- ${n}`),
+    '',
+    '이 활동을 담임 교사에게 소개하는 "활동 설명"을 한국어로 2~3문장, 200자 안팎으로 써 주세요.',
+    '활동의 목적과 학생들이 한 일을 중심으로 쓰고, 학생 이름이나 학번은 쓰지 마세요.',
+    '설명 문장만 답하고 다른 말은 덧붙이지 마세요.'
+  ]
+    .filter((x) => x !== '')
+    .join('\n');
+}
+
+function cleanCopilot(text: string): string {
+  return text
+    .replace(/\[\^?\d+\^?\]/g, '') // 인용 표시 제거
+    .replace(/\*\*/g, '')
+    .replace(/^["“]|["”]$/g, '')
+    .trim();
+}
+
+function ActivityMeta({
+  block,
+  onMeta,
+  graph,
+  disabled
+}: {
+  block: IActBlock;
+  onMeta: (m: IActivityMeta) => void;
+  graph: Graph;
+  disabled: boolean;
+}): React.ReactElement {
+  const has = !!(block.description || (block.areas && block.areas.length) || block.remark);
+  const [open, setOpen] = React.useState(has);
+  const [asking, setAsking] = React.useState(false);
+  const [err, setErr] = React.useState<string | undefined>();
+  const areas = block.areas || [];
+
+  const ask = async (): Promise<void> => {
+    setErr(undefined);
+    setAsking(true);
+    try {
+      const a = cleanCopilot(await graph.askCopilot(copilotPrompt(block)));
+      if (!a) throw new Error('Copilot이 빈 답을 보냈습니다.');
+      onMeta({ description: a });
+    } catch (e) {
+      const m = (e as Error).message || String(e);
+      setErr(
+        /403|Forbidden|license|licen/i.test(m)
+          ? `Copilot을 쓸 수 없습니다(Microsoft 365 Copilot 라이선스나 권한 승인이 필요합니다): ${m}`
+          : `Copilot 요청 실패: ${m}`
+      );
+    } finally {
+      setAsking(false);
+    }
+  };
+
+  if (!open)
+    return (
+      <p style={{ margin: '4px 0 0' }}>
+        <Link onClick={() => setOpen(true)} disabled={disabled}>
+          ＋ 활동 설명 · 생기부 영역 · 비고 적기 (선택)
+        </Link>
+      </p>
+    );
+  return (
+    <div className={styles.metaBox}>
+      <div className={styles.metaHead}>
+        <span>📝 활동 정보 (모두 선택 사항, 참여기록과 알림에 함께 남습니다)</span>
+        {!has && <Link onClick={() => setOpen(false)}>접기</Link>}
+      </div>
+      <div className={styles.metaDesc}>
+        <TextField
+          label="활동 설명"
+          placeholder="예: 생명과학 실험 결과를 바탕으로 탐구 보고서를 작성함"
+          multiline
+          autoAdjustHeight
+          value={block.description || ''}
+          onChange={(_, v) => onMeta({ description: v || '' })}
+          disabled={disabled || asking}
+          styles={{ root: { flex: 1 } }}
+        />
+        <DefaultButton
+          className={styles.copilotBtn}
+          text={asking ? 'Copilot이 쓰는 중...' : '✨ Copilot으로 채우기'}
+          disabled={disabled || asking || (!block.name.trim() && !block.files.length)}
+          title="활동명과 파일 이름을 Copilot에 보내 설명 초안을 받습니다"
+          onClick={ask}
+        />
+      </div>
+      {asking && <Spinner size={SpinnerSize.small} label="Copilot에게 묻는 중..." labelPosition="right" />}
+      {err && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline onDismiss={() => setErr(undefined)}>
+          {err}
+        </MessageBar>
+      )}
+      <div className={styles.metaRow}>
+        <span className={styles.metaLabel}>생기부 영역</span>
+        {RECORD_AREAS.map((a) => (
+          <Checkbox
+            key={a}
+            label={a}
+            checked={areas.indexOf(a) >= 0}
+            disabled={disabled}
+            onChange={(_, c) => onMeta({ areas: c ? [...areas, a] : areas.filter((x) => x !== a) })}
+          />
+        ))}
+      </div>
+      <TextField
+        label="비고"
+        placeholder="예: 우수 사례 3명 따로 표시함"
+        value={block.remark || ''}
+        onChange={(_, v) => onMeta({ remark: v || '' })}
+        disabled={disabled}
+      />
+    </div>
   );
 }
 
@@ -640,6 +970,56 @@ function notifyText(n: boolean | 'self', notify: boolean): string {
   if (n === 'self') return '본인 반(보내지 않음)';
   if (n) return '보냄';
   return notify ? '실패' : '끔';
+}
+
+function ResultTable({ results, notify }: { results: IClassResult[]; notify: boolean }): React.ReactElement {
+  return (
+    <>
+      <div className={styles.tableWrap}>
+        <table className={styles.table}>
+          <thead>
+            <tr>
+              <th>반</th>
+              <th>담임</th>
+              <th>파일</th>
+              <th>학생</th>
+              <th>알림</th>
+              <th>폴더</th>
+            </tr>
+          </thead>
+          <tbody>
+            {results.map((r) => (
+              <tr key={`${r.grade}-${r.cls}`} className={r.errors.length ? styles.bad : undefined}>
+                <td>
+                  {r.grade}학년 {r.cls}반
+                </td>
+                <td>{r.teacher || '-'}</td>
+                <td>{r.uploaded}개</td>
+                <td>{r.students.length}명</td>
+                <td>{notifyText(r.notified, notify)}</td>
+                <td>
+                  {r.folderUrl ? (
+                    <Link href={r.folderUrl} target="_blank">
+                      열기
+                    </Link>
+                  ) : (
+                    '-'
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {results.some((r) => r.errors.length) && (
+        <ul className={styles.errText}>
+          {results.flatMap((r) =>
+            r.errors.map((e, i) => <li key={`${r.grade}-${r.cls}-${i}`}>{`${r.grade}학년 ${r.cls}반: ${e}`}</li>)
+          )}
+        </ul>
+      )}
+    </>
+  );
 }
 
 // ---------- 반별 카드 ----------
@@ -678,6 +1058,8 @@ function groupByClass(items: IPlanItem[], homerooms: IHomeroom[]): IGroup[] {
   });
 }
 
+const GRADE_CLASS = ['', 'g1', 'g2', 'g3'];
+
 function ClassCard({
   group,
   selected,
@@ -700,12 +1082,13 @@ function ClassCard({
   const bad = group.key === UNASSIGNED;
   const [open, setOpen] = React.useState(bad || group.items.length <= 4);
   const allOn = group.items.every((i) => selected.has(i.id));
+  const gradeCls = group.hr ? (styles as unknown as Record<string, string>)[GRADE_CLASS[group.hr.grade]] || '' : '';
   return (
-    <div className={`${styles.classCard} ${bad ? styles.cardBad : ''}`}>
+    <div className={`${styles.classCard} ${bad ? styles.cardBad : gradeCls}`}>
       <div className={styles.cardHead}>
         <Checkbox checked={allOn} onChange={(_, c) => onToggleAll(!!c)} ariaLabel={`${group.title} 전체 선택`} />
         <div style={{ flex: 1, minWidth: 0 }}>
-          <strong>{group.title}</strong> {group.hr && <span className={styles.muted}>{group.hr.teacherName}</span>}
+          <strong>{bad ? '⚠️ ' : ''}{group.title}</strong> {group.hr && <span className={styles.muted}>{group.hr.teacherName}</span>}
           {isMine && <span className={styles.tag}>내 반</span>}
           <div className={styles.muted}>
             파일 {group.items.length}개{group.students.length > 0 && ` · 학생 ${group.students.length}명`}
@@ -749,9 +1132,41 @@ function ClassCard({
 
 // ---------- 채팅 미리보기 ----------
 
+interface IPreviewClass {
+  key: string;
+  title: string;
+  hr?: IHomeroom;
+  sections: { activity: string; description?: string; areas?: string[]; fileCount: number; students: string[] }[];
+}
+
+function previewClasses(blocks: IActBlock[], homerooms: IHomeroom[]): IPreviewClass[] {
+  const map = new Map<string, IPreviewClass>();
+  blocks.forEach((b) => {
+    if (!b.plan) return;
+    groupByClass(b.plan.items, homerooms)
+      .filter((g) => g.key !== UNASSIGNED)
+      .forEach((g) => {
+        const pc = map.get(g.key) || { key: g.key, title: g.title, hr: g.hr, sections: [] };
+        pc.sections.push({
+          activity: b.name.trim() || '(활동명)',
+          description: b.description,
+          areas: b.areas,
+          fileCount: g.items.length,
+          students: g.students
+        });
+        map.set(g.key, pc);
+      });
+  });
+  return Array.from(map.values()).sort((a, b) => {
+    const [ag, ac] = a.key.split('-').map(Number);
+    const [bg, bc] = b.key.split('-').map(Number);
+    return ag - bg || ac - bc;
+  });
+}
+
 function ChatPreview({
-  groups,
-  activity,
+  blocks,
+  homerooms,
   uploader,
   myClass,
   notify,
@@ -760,8 +1175,8 @@ function ChatPreview({
   setNote,
   appLink
 }: {
-  groups: IGroup[];
-  activity: string;
+  blocks: IActBlock[];
+  homerooms: IHomeroom[];
   uploader: string;
   myClass?: IHomeroom;
   notify: boolean;
@@ -771,41 +1186,47 @@ function ChatPreview({
   appLink?: string;
 }): React.ReactElement {
   const [pick, setPick] = React.useState<string | undefined>();
-  const isSelf = (x: IGroup): boolean => !!myClass && !!x.hr && x.hr.grade === myClass.grade && x.hr.cls === myClass.cls;
-  const g = groups.find((x) => x.key === pick) || groups.find((x) => !isSelf(x)) || groups[0];
-  const targets = groups.filter((x) => !isSelf(x));
+  const classes = previewClasses(blocks, homerooms);
+  const isSelf = (x: IPreviewClass): boolean =>
+    !!myClass && !!x.hr && x.hr.grade === myClass.grade && x.hr.cls === myClass.cls;
+  const targets = classes.filter((x) => !isSelf(x));
+  const g = classes.find((x) => x.key === pick) || targets[0] || classes[0];
   return (
     <div className={styles.chatBox}>
+      <div className={styles.sectionTitle}>
+        <span className={styles.badge}>3</span> 담임 선생님께 알림
+      </div>
       <Checkbox
-        label={`담임 선생님께 Teams 채팅으로 알리기 (${targets.length}명)`}
+        label={`Teams 채팅으로 알리기 (담임 ${targets.length}명, 반마다 한 통)`}
         checked={notify}
         onChange={(_, c) => setNotify(!!c)}
       />
-      {notify && groups.length > 0 && (
-        <>
-          {groups.some(isSelf) && (
-            <p className={styles.muted}>선생님 본인 반은 자기 자신에게 채팅을 보낼 수 없어 알림을 보내지 않습니다.</p>
-          )}
-          <TextField
-            label="함께 보낼 말 (선택)"
-            placeholder="예: 생기부 기재 참고 부탁드립니다."
-            multiline
-            autoAdjustHeight
-            value={note}
-            onChange={(_, v) => setNote(v || '')}
-          />
-          <div className={styles.row} style={{ alignItems: 'center', marginTop: 8 }}>
-            <span className={styles.muted}>미리보기:</span>
+      {notify && classes.length > 0 && (
+        <div className={styles.chatGrid}>
+          <div>
+            {classes.some(isSelf) && (
+              <p className={styles.muted}>선생님 본인 반은 자기 자신에게 채팅을 보낼 수 없어 알림을 보내지 않습니다.</p>
+            )}
+            <TextField
+              label="함께 보낼 말 (선택)"
+              placeholder="예: 생기부 기재 참고 부탁드립니다."
+              multiline
+              autoAdjustHeight
+              value={note}
+              onChange={(_, v) => setNote(v || '')}
+            />
             <Dropdown
-              options={groups.map((x) => ({ key: x.key, text: `${x.title} ${x.hr ? `(${x.hr.teacherName})` : ''}` }))}
+              label="미리 볼 반"
+              options={classes.map((x) => ({ key: x.key, text: `${x.title} ${x.hr ? `(${x.hr.teacherName})` : ''}` }))}
               selectedKey={g?.key}
               onChange={(_, o) => o && setPick(String(o.key))}
-              styles={{ root: { width: 220 } }}
+              styles={{ root: { marginTop: 8 } }}
             />
           </div>
           {g && (
             <div className={styles.chatBubble}>
               <div className={styles.chatFrom}>
+                <span className={styles.avatar}>{shortName(uploader).slice(0, 1)}</span>
                 {shortName(uploader)} → {g.hr ? `${g.hr.teacherName} 선생님` : g.title}
                 {isSelf(g) && <span className={styles.tag}>보내지 않음</span>}
               </div>
@@ -813,12 +1234,9 @@ function ChatPreview({
                 // buildChatHtml은 모든 입력을 이스케이프한다
                 dangerouslySetInnerHTML={{
                   __html: buildChatHtml({
-                    activity: activity || '(활동명)',
                     classLabel: g.title,
                     uploader,
-                    fileCount: g.items.length,
-                    students: g.students,
-                    folderUrl: '#',
+                    sections: g.sections.map((s) => ({ ...s, folderUrl: '#' })),
                     note,
                     appLink: appLink ? '#' : undefined
                   })
@@ -826,7 +1244,7 @@ function ChatPreview({
               />
             </div>
           )}
-        </>
+        </div>
       )}
     </div>
   );
@@ -837,16 +1255,18 @@ function ChatPreview({
 function HistoryList({ list, onClear }: { list: IUploadHistory[]; onClear: () => void }): React.ReactElement {
   if (!list.length)
     return (
-      <MessageBar>
-        아직 이 브라우저에서 올린 기록이 없습니다. 보고서를 올리면 여기에 활동별로 남습니다.
-      </MessageBar>
+      <div className={styles.empty}>
+        <div className={styles.emptyIcon}>🗒️</div>
+        <p>아직 이 브라우저에서 올린 기록이 없습니다.</p>
+        <p className={styles.muted}>보고서를 올리면 여기에 활동별로 남습니다.</p>
+      </div>
     );
   return (
     <>
       {list.map((h) => (
-        <details key={h.at} className={styles.section}>
+        <details key={h.at + h.activity} className={styles.section}>
           <summary className={styles.histHead}>
-            <strong>{h.activity}</strong>
+            <strong>📄 {h.activity}</strong>
             <span className={styles.muted}>
               {fmtWhen(h.at)} · {h.year}학년도 · {h.classes.length}개 반 · 파일 {h.fileCount}개
               {h.classes.some((c) => c.errors) && ' · ⚠ 문제 있음'}

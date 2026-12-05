@@ -373,7 +373,7 @@ export async function splitWorkbook(
 
 /** 참여기록 엑셀(처음 만들 때) */
 export const LOG_TABLE = 'ParticipationLog';
-export const LOG_COLUMNS = ['학번', '이름', '활동명', '제출일시', '담당 교사', '파일 이름', '파일 링크'];
+export const LOG_COLUMNS = ['학번', '이름', '활동명', '제출일시', '담당 교사', '파일 이름', '파일 링크', '활동 설명', '생기부 영역', '비고'];
 
 /** 첫 기록과 함께 참여기록 통합 문서를 만든다(빈 표는 엑셀에서 손상으로 보일 수 있어 첫 행들을 같이 넣음) */
 export async function createLogWorkbook(title: string, rows: (string | number)[][]): Promise<ArrayBuffer> {
@@ -389,7 +389,7 @@ export async function createLogWorkbook(title: string, rows: (string | number)[]
     columns: LOG_COLUMNS.map((n) => ({ name: n, filterButton: true })),
     rows
   });
-  [10, 10, 24, 18, 12, 36, 50].forEach((w, i) => (ws.getColumn(i + 1).width = w));
+  [10, 10, 24, 18, 12, 36, 50, 40, 20, 30].forEach((w, i) => (ws.getColumn(i + 1).width = w));
   ws.views = [{ state: 'frozen', ySplit: 1 }];
   wb.title = title;
   return toArrayBuffer((await wb.xlsx.writeBuffer()) as unknown as ArrayBufferView);

@@ -18,7 +18,7 @@
   "preconfiguredEntries": [{
     "groupId": "5c03119e-3074-46fd-976b-c60198311f70", // Advanced
     "group": { "default": "Advanced" },
-    "title": { "default": "학생 보고서 분류" },
+    "title": { "default": "대진고 편리기능" },
     "description": { "default": "학생 보고서 자동 분류" },
     "officeFabricIconFontName": "DocumentManagement",
     "properties": {}

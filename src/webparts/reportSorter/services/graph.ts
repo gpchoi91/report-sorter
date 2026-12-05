@@ -1,6 +1,8 @@
 /** SPFx의 AadTokenProvider, 웹 버전의 MSAL 래퍼 모두 이 모양을 따른다 */
 export interface ITokenProvider {
   getToken(resource: string): Promise<string>;
+  /** 추가 권한(scopes)이 필요한 호출용. 없으면 getToken을 쓴다 */
+  getTokenFor?(scopes: string[]): Promise<string>;
 }
 
 const GRAPH = 'https://graph.microsoft.com/v1.0';
@@ -37,19 +39,39 @@ export function isStatus(e: unknown, status: number): boolean {
 }
 
 /** Microsoft Graph 호출 래퍼 (로그인한 교사의 위임 권한으로 동작) */
+const GRAPH_BETA = 'https://graph.microsoft.com/beta';
+
+/** Copilot Chat API에 필요한 위임 권한(모두 있어야 함) */
+export const COPILOT_SCOPES = [
+  'Sites.Read.All',
+  'Mail.Read',
+  'People.Read.All',
+  'OnlineMeetingTranscript.Read.All',
+  'Chat.Read',
+  'ChannelMessage.Read.All',
+  'ExternalItem.Read.All'
+];
+
 export class Graph {
   constructor(private tokenProvider: ITokenProvider) {}
 
-  private async token(): Promise<string> {
+  private async token(scopes?: string[]): Promise<string> {
+    if (scopes && this.tokenProvider.getTokenFor) return this.tokenProvider.getTokenFor(scopes);
     return this.tokenProvider.getToken('https://graph.microsoft.com');
   }
 
-  public async call<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<T> {
+  public async call<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    headers?: Record<string, string>,
+    scopes?: string[]
+  ): Promise<T> {
     const url = path.indexOf('https://') === 0 ? path : GRAPH + path;
     const init: RequestInit = {
       method,
       headers: {
-        Authorization: `Bearer ${await this.token()}`,
+        Authorization: `Bearer ${await this.token(scopes)}`,
         ...(body !== undefined && !isBinary(body)
           ? { 'Content-Type': 'application/json' }
           : {}),
@@ -202,6 +224,47 @@ export class Graph {
       index: null,
       values: rows
     });
+  }
+
+  /** 표의 열 이름들(순서대로) */
+  public async tableColumns(driveId: string, itemId: string, table: string): Promise<string[]> {
+    const r = await this.call<{ value: { name: string }[] }>(
+      'GET',
+      `/drives/${driveId}/items/${itemId}/workbook/tables/${encodeURIComponent(table)}/columns?$select=name`
+    );
+    return r.value.map((c) => c.name);
+  }
+
+  /** 표 맨 오른쪽에 열을 하나 붙인다(기존 행은 빈칸) */
+  public async addTableColumn(driveId: string, itemId: string, table: string, name: string): Promise<void> {
+    const base = `/drives/${driveId}/items/${itemId}/workbook/tables/${encodeURIComponent(table)}`;
+    const range = await this.call<{ rowCount: number }>('GET', `${base}/range?$select=rowCount`);
+    const values: string[][] = [[name]];
+    for (let i = 1; i < range.rowCount; i++) values.push(['']);
+    await this.call('POST', `${base}/columns/add`, { index: null, values });
+  }
+
+  // ---------- Copilot (베타) ----------
+
+  /** Microsoft 365 Copilot Chat API로 한 번 묻고 답을 받는다 */
+  public async askCopilot(text: string, extra?: string): Promise<string> {
+    const scopes = COPILOT_SCOPES.map((s) => `https://graph.microsoft.com/${s}`);
+    const conv = await this.call<{ id: string }>('POST', `${GRAPH_BETA}/copilot/conversations`, {}, undefined, scopes);
+    const tz = (Intl.DateTimeFormat().resolvedOptions().timeZone as string) || 'Asia/Seoul';
+    const r = await this.call<{ messages: { text: string }[] }>(
+      'POST',
+      `${GRAPH_BETA}/copilot/conversations/${conv.id}/chat`,
+      {
+        message: { text },
+        locationHint: { timeZone: tz },
+        contextualResources: { webContext: { isWebEnabled: false } },
+        ...(extra ? { additionalContext: [{ text: extra }] } : {})
+      },
+      undefined,
+      scopes
+    );
+    const last = r.messages && r.messages[r.messages.length - 1];
+    return last ? last.text : '';
   }
 
   // ---------- 사용자·채팅 ----------

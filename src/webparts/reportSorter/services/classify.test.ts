@@ -154,11 +154,9 @@ describe('similarNames', () => {
 describe('buildChatHtml', () => {
   it('입력을 이스케이프하고 메모를 넣는다', () => {
     const h = buildChatHtml({
-      activity: '<b>x</b>',
       classLabel: '1학년 4반',
       uploader: '김',
-      fileCount: 2,
-      students: ['10415 홍길동'],
+      sections: [{ activity: '<b>x</b>', fileCount: 2, students: ['10415 홍길동'] }],
       note: '참고\n부탁'
     });
     expect(h).toContain('&lt;b&gt;x&lt;/b&gt;');
@@ -178,8 +176,24 @@ describe('shortName / 폴더 경로', () => {
     expect([r.grade, r.cls, r.reason]).toEqual([1, 4, 'class']);
   });
   it('앱 링크를 채팅에 넣는다', () => {
-    const h = buildChatHtml({ activity: 'a', classLabel: 'b', uploader: '최기쁨(교육정보부)', fileCount: 1, students: [], appLink: 'https://x/y' });
+    const h = buildChatHtml({ classLabel: 'b', uploader: '최기쁨(교육정보부)', sections: [{ activity: 'a', fileCount: 1, students: [] }], appLink: 'https://x/y' });
     expect(h).toContain('href="https://x/y"');
     expect(h).toContain('담당: 최기쁨 선생님');
+  });
+});
+
+describe('여러 활동 채팅', () => {
+  it('활동 두 개를 한 메시지에 모은다', () => {
+    const h = buildChatHtml({
+      classLabel: '1학년 4반',
+      uploader: '김',
+      sections: [
+        { activity: '독서', fileCount: 1, students: ['10401 홍길동'], folderUrl: 'https://f/1' },
+        { activity: '과학', fileCount: 2, students: [] }
+      ]
+    });
+    expect(h).toContain('2건');
+    expect(h).toContain('1. <b>[독서]</b>');
+    expect(h).toContain('2. <b>[과학]</b>');
   });
 });

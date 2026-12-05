@@ -3,12 +3,36 @@ import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, 
 import styles from './ReportSorter.module.scss';
 import { IReportSorterProps } from './IReportSorterProps';
 import { IAppData, loadAppData } from '../services/config';
+import { IDriveItem } from '../services/graph';
+import { AdminGuide } from './AdminGuide';
 import { shortName } from '../services/classify';
 import { UploadView } from './UploadView';
 import { HomeroomView } from './HomeroomView';
 import { Guide, HelpToggle } from './Guide';
 
 type Role = 'upload' | 'homeroom';
+
+export const APP_NAME = '대진고 편리기능';
+
+/** 기능 메뉴. 새 기능은 여기에 한 줄 추가하고 아래 화면 분기만 붙이면 된다 */
+const FEATURES: { key: Role; icon: string; title: string; who: string; desc: string; color: string }[] = [
+  {
+    key: 'upload',
+    icon: '📤',
+    title: '보고서 올리기',
+    who: '활동을 진행한 선생님',
+    desc: '학생 보고서(hwp, hwpx, 엑셀, zip, 폴더)를 올리면 반별로 나눠 저장하고 담임 선생님께 알려 줍니다.',
+    color: '#5b5fc7'
+  },
+  {
+    key: 'homeroom',
+    icon: '📥',
+    title: '보고서 확인하기',
+    who: '담임 선생님',
+    desc: '우리 반 학생이 낸 보고서를 활동별로 보고, 누가 냈는지 확인하고, zip으로 내려받습니다.',
+    color: '#0f9d58'
+  }
+];
 
 // Teams 다크 테마에 맞춘 Fluent UI 색
 const darkTheme: Theme = createTheme({
@@ -46,11 +70,12 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const [error, setError] = React.useState<string | undefined>();
   const [role, setRole] = React.useState<Role | undefined>(() => {
     try {
-      return (localStorage.getItem(ROLE_KEY) as Role) || undefined;
+      return (sessionStorage.getItem(ROLE_KEY) as Role) || undefined;
     } catch {
       return undefined;
     }
   });
+  const [rootItem, setRootItem] = React.useState<IDriveItem | undefined>();
 
   const load = React.useCallback(() => {
     setError(undefined);
@@ -62,75 +87,120 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
 
   React.useEffect(load, [load]);
 
+  // 17. 학생보고서 폴더 바로가기
+  React.useEffect(() => {
+    if (!data) return;
+    props.graph
+      .getItemByPath(data.driveId, props.config.rootFolder)
+      .then(setRootItem)
+      .catch(() => undefined);
+  }, [data, props.graph, props.config.rootFolder]);
+
   const choose = (r: Role | undefined): void => {
     setRole(r);
     try {
-      if (r) localStorage.setItem(ROLE_KEY, r);
-      else localStorage.removeItem(ROLE_KEY);
+      if (r) sessionStorage.setItem(ROLE_KEY, r);
+      else sessionStorage.removeItem(ROLE_KEY);
     } catch {
       /* 무시 */
     }
   };
 
-  const title = role === 'upload' ? '보고서 올리기' : role === 'homeroom' ? '우리 반 보고서' : '학생 보고서 분류';
+  const feature = FEATURES.find((f) => f.key === role);
 
   return (
     <ThemeProvider theme={props.isDarkTheme ? darkTheme : lightTheme} style={{ background: 'transparent' }}>
-    <div className={`${styles.app} ${props.isDarkTheme ? styles.dark : ''}`}>
-      <div className={styles.topBar}>
-        <h1>{title}</h1>
-        <span style={{ display: 'flex', gap: 16 }}>
-          {data && <HelpToggle />}
-          {role && <Link onClick={() => choose(undefined)}>역할 바꾸기</Link>}
-        </span>
-      </div>
-
-      {error && (
-        <MessageBar messageBarType={MessageBarType.error} isMultiline>
-          앱 준비 중 오류가 났습니다: {error}
-          <br />
-          명단 엑셀 위치나 권한(관리자 승인)을 확인해 주세요. <Link onClick={load}>다시 시도</Link>
-        </MessageBar>
-      )}
-      {!data && !error && <Spinner size={SpinnerSize.large} label="명단과 저장 위치를 불러오는 중..." />}
-
-      {data && !role && (
-        <>
-          <p>
-            {shortName(data.me.displayName)} 선생님, 어떤 일을 하시겠어요?
-            {data.myClass && (
-              <span className={styles.muted}>
-                {' '}
-                ({data.myClass.grade}학년 {data.myClass.cls}반 담임으로 확인되었습니다)
+      <div className={`${styles.app} ${props.isDarkTheme ? styles.dark : ''}`}>
+        <header className={styles.banner}>
+          <button type="button" className={styles.brand} onClick={() => choose(undefined)} title="처음 화면으로">
+            <span className={styles.logo}>🏫</span>
+            <span>
+              <span className={styles.brandName}>{APP_NAME}</span>
+              <span className={styles.brandSub}>{feature ? `${feature.icon} ${feature.title}` : '선생님 업무를 조금 더 편하게'}</span>
+            </span>
+          </button>
+          <nav className={styles.nav}>
+            {data &&
+              FEATURES.map((f) => (
+                <button
+                  key={f.key}
+                  type="button"
+                  className={`${styles.navBtn} ${role === f.key ? styles.navOn : ''}`}
+                  onClick={() => choose(f.key)}
+                >
+                  {f.icon} <span className={styles.navText}>{f.title}</span>
+                </button>
+              ))}
+            {data && (
+              <span className={styles.navHelp}>
+                <HelpToggle />
               </span>
             )}
-          </p>
-          <Guide title="처음 쓰시나요?">
-            <p>이 앱은 학생 보고서를 반별로 나눠 SharePoint에 저장하고, 담임 선생님께 Teams로 알려 줍니다.</p>
-            <ul>
-              <li>활동을 진행하고 학생 보고서를 걷은 선생님은 <b>보고서 올리기</b>를 고르세요.</li>
-              <li>우리 반 학생이 낸 보고서를 받아 보려는 담임 선생님은 <b>보고서 확인하기</b>를 고르세요.</li>
-              <li>고른 역할은 기억해 두며, 오른쪽 위 &apos;역할 바꾸기&apos;로 언제든 바꿀 수 있습니다.</li>
-            </ul>
-          </Guide>
-          <div className={styles.roleGrid}>
-            <button className={styles.roleCard} onClick={() => choose('upload')}>
-              <div className={styles.icon}>📤</div>
-              <h2>보고서 올리기</h2>
-              <p>활동을 진행한 선생님: 학생 보고서(hwp, hwpx, 엑셀, zip)를 올리면 반별로 나눠 저장하고 담임 선생님께 알려 줍니다.</p>
-            </button>
-            <button className={styles.roleCard} onClick={() => choose('homeroom')}>
-              <div className={styles.icon}>📥</div>
-              <h2>보고서 확인하기</h2>
-              <p>담임 선생님: 우리 반 학생이 낸 보고서를 활동별로 보고 zip으로 내려받거나 폴더 링크를 엽니다.</p>
-            </button>
-          </div>
-        </>
-      )}
+          </nav>
+        </header>
 
-      {data && role === 'upload' && <UploadView data={data} graph={props.graph} config={props.config} appLink={props.appLink} />}
-      {data && role === 'homeroom' && <HomeroomView data={data} graph={props.graph} config={props.config} />}
-    </div>
+        {error && (
+          <MessageBar messageBarType={MessageBarType.error} isMultiline>
+            앱 준비 중 오류가 났습니다: {error}
+            <br />
+            명단 엑셀 위치나 권한(관리자 승인)을 확인해 주세요. <Link onClick={load}>다시 시도</Link>
+          </MessageBar>
+        )}
+        {!data && !error && <Spinner size={SpinnerSize.large} label="명단과 저장 위치를 불러오는 중..." />}
+
+        {data && !role && (
+          <>
+            <div className={styles.welcome}>
+              <div>
+                <h2>안녕하세요, {shortName(data.me.displayName)} 선생님 👋</h2>
+                <p className={styles.muted}>
+                  무엇을 하시겠어요?
+                  {data.myClass && ` (${data.myClass.grade}학년 ${data.myClass.cls}반 담임으로 확인되었습니다)`}
+                </p>
+              </div>
+              {rootItem && (
+                <a className={styles.folderBtn} href={rootItem.webUrl} target="_blank" rel="noreferrer">
+                  📁 {props.config.rootFolder} 폴더 열기
+                </a>
+              )}
+            </div>
+            <Guide title="처음 쓰시나요?">
+              <p>{APP_NAME}은 선생님 업무를 돕는 기능을 모아 둔 앱입니다. 지금은 학생 보고서 기능 두 가지가 있습니다.</p>
+              <ul>
+                <li>활동을 진행하고 학생 보고서를 걷은 선생님은 <b>보고서 올리기</b>를 고르세요.</li>
+                <li>우리 반 학생이 낸 보고서를 받아 보려는 담임 선생님은 <b>보고서 확인하기</b>를 고르세요.</li>
+                <li>위쪽 메뉴로 언제든 다른 기능으로 옮겨 갈 수 있고, 왼쪽 위 학교 이름을 누르면 이 화면으로 돌아옵니다.</li>
+              </ul>
+            </Guide>
+            <div className={styles.roleGrid}>
+              {FEATURES.map((f) => (
+                <button key={f.key} className={styles.roleCard} style={{ borderTopColor: f.color }} onClick={() => choose(f.key)}>
+                  <div className={styles.icon} style={{ background: `${f.color}22` }}>
+                    {f.icon}
+                  </div>
+                  <h2>{f.title}</h2>
+                  <div className={styles.who} style={{ color: f.color }}>
+                    {f.who}
+                  </div>
+                  <p>{f.desc}</p>
+                  <span className={styles.go} style={{ color: f.color }}>
+                    시작하기 →
+                  </span>
+                </button>
+              ))}
+              <div className={`${styles.roleCard} ${styles.soon}`}>
+                <div className={styles.icon}>🧩</div>
+                <h2>새 기능 준비 중</h2>
+                <p>필요한 기능이 있으면 교육정보부에 알려 주세요.</p>
+              </div>
+            </div>
+            <AdminGuide data={data} graph={props.graph} config={props.config} />
+          </>
+        )}
+
+        {data && role === 'upload' && <UploadView data={data} graph={props.graph} config={props.config} appLink={props.appLink} />}
+        {data && role === 'homeroom' && <HomeroomView data={data} graph={props.graph} config={props.config} />}
+      </div>
     </ThemeProvider>
   );
 }

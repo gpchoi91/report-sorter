@@ -16,6 +16,7 @@ import {
 import { IInputFile, expandZip, isJunk } from './zip';
 import {
   IWorkbookAnalysis,
+  LOG_COLUMNS,
   LOG_TABLE,
   analyzeSheet,
   analyzeWorkbook,
@@ -151,6 +152,14 @@ export async function resplitExcel(
 
 // ---------------- 저장·기록·알림 ----------------
 
+export interface IActivityMeta {
+  description?: string;
+  areas?: string[];
+  remark?: string;
+}
+
+export const RECORD_AREAS = ['자율', '진로', '행동특성 및 특이사항'];
+
 export interface IRunOptions {
   graph: Graph;
   driveId: string;
@@ -159,12 +168,9 @@ export interface IRunOptions {
   activity: string;
   homerooms: IHomeroom[];
   me: { id: string; displayName: string; mail?: string; userPrincipalName: string };
-  notify: boolean;
-  /** 채팅에 덧붙일 교사 메모(선택) */
-  note?: string;
-  /** 채팅에 넣을 앱 바로가기 주소(선택) */
-  appLink?: string;
   onLog: (line: string, level?: 'info' | 'ok' | 'warn' | 'error') => void;
+  /** 활동 설명·생기부 영역·비고(모두 선택) */
+  meta?: IActivityMeta;
   /** 파일 하나를 처리할 때마다 (처리한 수, 전체 수) */
   onProgress?: (done: number, total: number) => void;
 }
@@ -195,34 +201,130 @@ function nowText(): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-export interface IChatInfo {
+export interface IChatSection {
   activity: string;
-  classLabel: string;
-  uploader: string;
+  description?: string;
+  areas?: string[];
   fileCount: number;
   students: string[];
   folderUrl?: string;
+}
+
+export interface IChatInfo {
+  classLabel: string;
+  uploader: string;
+  sections: IChatSection[];
   note?: string;
   appLink?: string;
 }
 
-/** 담임에게 보낼 채팅 본문(HTML). 미리보기에서도 같은 함수를 쓴다 */
+function metaHtml(s: IChatSection): string {
+  const parts: string[] = [];
+  if (s.description && s.description.trim()) parts.push(`📝 ${esc(s.description.trim()).replace(/\n/g, '<br>')}`);
+  if (s.areas && s.areas.length) parts.push(`📌 생기부 영역: ${esc(s.areas.join(', '))}`);
+  return parts.join('<br>');
+}
+
+function namesHtml(students: string[]): string {
+  return students.length ? students.map(esc).join(', ') : '(파일 이름에서 학생을 확인하지 못함)';
+}
+
+/** 담임에게 보낼 채팅 본문(HTML). 활동이 여러 개면 한 메시지에 모아 보낸다. 미리보기에서도 같은 함수를 쓴다 */
 export function buildChatHtml(c: IChatInfo): string {
-  const names = c.students.length ? c.students.map(esc).join(', ') : '(파일 이름에서 학생을 확인하지 못함)';
   const note = (c.note || '').trim();
+  const who = `담당: ${esc(shortName(c.uploader))} 선생님`;
+  const link = (u?: string): string => (u ? ` · <a href="${esc(u)}">폴더 열기</a>` : '');
+  let body: string;
+  if (c.sections.length === 1) {
+    const s = c.sections[0];
+    body =
+      `<p>📄 <b>[${esc(s.activity)}]</b> 보고서가 ${esc(c.classLabel)}에 제출되었습니다.</p>` +
+      `<p>${who} · 파일 ${s.fileCount}개 · 학생 ${s.students.length}명</p>` +
+      `<p>${namesHtml(s.students)}</p>` +
+      (metaHtml(s) ? `<p>${metaHtml(s)}</p>` : '') +
+      (s.folderUrl ? `<p><a href="${esc(s.folderUrl)}">보고서 폴더 열기</a></p>` : '');
+  } else {
+    body =
+      `<p>📄 ${esc(c.classLabel)}에 활동 보고서 <b>${c.sections.length}건</b>이 제출되었습니다. (${who})</p>` +
+      c.sections
+        .map(
+          (s, i) =>
+            `<p>${i + 1}. <b>[${esc(s.activity)}]</b> 파일 ${s.fileCount}개 · 학생 ${s.students.length}명${link(s.folderUrl)}<br>` +
+            `${namesHtml(s.students)}${metaHtml(s) ? `<br>${metaHtml(s)}` : ''}</p>`
+        )
+        .join('');
+  }
   return (
-    `<p>📄 <b>[${esc(c.activity)}]</b> 보고서가 ${esc(c.classLabel)}에 제출되었습니다.</p>` +
-    `<p>담당: ${esc(shortName(c.uploader))} 선생님 · 파일 ${c.fileCount}개 · 학생 ${c.students.length}명</p>` +
-    `<p>${names}</p>` +
+    body +
     (note ? `<p>💬 ${esc(note).replace(/\n/g, '<br>')}</p>` : '') +
-    (c.folderUrl ? `<p><a href="${esc(c.folderUrl)}">보고서 폴더 열기</a></p>` : '') +
     (c.appLink
       ? `<p>👉 <a href="${esc(c.appLink)}">학생보고서 앱 열기</a>에서 우리 반 보고서를 zip으로 내려받을 수 있습니다.</p>`
-      : `<p style="color:#666">학생보고서 앱에서 zip으로 내려받을 수 있습니다.</p>`)
+      : `<p>학생보고서 앱에서 zip으로 내려받을 수 있습니다.</p>`) +
+    `<p style="color:#888;font-size:12px">※ 이 메시지는 대진고 편리기능 앱에서 자동으로 보낸 알림입니다. 답장하지 않으셔도 됩니다.</p>`
   );
 }
 
-/** 참여기록 파일이 없으면 이번 행들로 새로 만들고, 있으면 표에 행을 추가한다 */
+export interface INotifyOptions {
+  graph: Graph;
+  homerooms: IHomeroom[];
+  me: { id: string; displayName: string; mail?: string; userPrincipalName: string };
+  note?: string;
+  appLink?: string;
+  onLog: (line: string, level?: 'info' | 'ok' | 'warn' | 'error') => void;
+}
+
+/** 활동별 저장 결과를 반별로 모아 담임마다 채팅 한 통씩 보낸다. 결과의 notified를 채운다 */
+export async function notifyTeachers(
+  o: INotifyOptions,
+  runs: { activity: string; meta?: IActivityMeta; results: IClassResult[] }[]
+): Promise<void> {
+  const byClass = new Map<string, { activity: string; meta?: IActivityMeta; r: IClassResult }[]>();
+  runs.forEach((run) =>
+    run.results.forEach((r) => {
+      if (r.uploaded <= 0) return;
+      const k = classKey(r.grade, r.cls);
+      byClass.set(k, [...(byClass.get(k) || []), { activity: run.activity, meta: run.meta, r }]);
+    })
+  );
+  const myMail = (o.me.mail || o.me.userPrincipalName || '').toLowerCase();
+  for (const list of Array.from(byClass.values())) {
+    const { grade, cls } = list[0].r;
+    const label = `${grade}학년 ${cls}반`;
+    const hr = o.homerooms.find((h) => h.grade === grade && h.cls === cls);
+    if (!hr) continue;
+    if (hr.teacherEmail && hr.teacherEmail.toLowerCase() === myMail) {
+      list.forEach((x) => (x.r.notified = 'self'));
+      continue;
+    }
+    try {
+      const user = await o.graph.findUser(hr.teacherEmail, hr.teacherName);
+      if (!user) throw new Error('담임 계정을 찾지 못함');
+      const html = buildChatHtml({
+        classLabel: label,
+        uploader: o.me.displayName,
+        sections: list.map((x) => ({
+          activity: x.activity,
+          description: x.meta?.description,
+          areas: x.meta?.areas,
+          fileCount: x.r.uploaded,
+          students: x.r.students,
+          folderUrl: x.r.folderUrl
+        })),
+        note: o.note,
+        appLink: o.appLink
+      });
+      await o.graph.sendOneOnOne(o.me.id, user.id, html);
+      list.forEach((x) => (x.r.notified = true));
+      o.onLog(`${label}: ${hr.teacherName} 선생님께 채팅 알림 보냄`, 'ok');
+    } catch (e) {
+      list.forEach((x) => x.r.errors.push(`알림 실패: ${(e as Error).message}`));
+      o.onLog(`${label}: 채팅 알림 실패 (${(e as Error).message})`, 'warn');
+    }
+  }
+}
+
+/** 참여기록 파일이 없으면 이번 행들로 새로 만들고, 있으면 표에 행을 추가한다.
+ *  예전 참여기록(열이 적은 표)이면 빠진 열을 오른쪽에 붙인 뒤 열 이름에 맞춰 넣는다 */
 async function appendLog(o: IRunOptions, classPath: string, code: string, rows: (string | number)[][]): Promise<void> {
   const path = `${classPath}/${code} 참여기록.xlsx`;
   let existing = await o.graph.getItemByPath(o.driveId, path);
@@ -237,7 +339,59 @@ async function appendLog(o: IRunOptions, classPath: string, code: string, rows: 
       if (!existing) throw e;
     }
   }
-  await o.graph.addTableRows(o.driveId, existing.id, LOG_TABLE, rows);
+  let cols = await o.graph.tableColumns(o.driveId, existing.id, LOG_TABLE);
+  const missing = LOG_COLUMNS.filter((c) => cols.indexOf(c) < 0);
+  for (const m of missing) await o.graph.addTableColumn(o.driveId, existing.id, LOG_TABLE, m);
+  if (missing.length) cols = await o.graph.tableColumns(o.driveId, existing.id, LOG_TABLE);
+  const mapped = rows.map((r) =>
+    cols.map((c) => {
+      const i = LOG_COLUMNS.indexOf(c);
+      return i >= 0 && r[i] !== undefined ? r[i] : '';
+    })
+  );
+  await o.graph.addTableRows(o.driveId, existing.id, LOG_TABLE, mapped);
+}
+
+function nowStamp(): string {
+  const d = new Date();
+  const p = (n: number): string => (n < 10 ? `0${n}` : String(n));
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}${p(d.getMinutes())}`;
+}
+
+export const BACKUP_FOLDER = '00. 원본 백업';
+
+/** 담당 교사가 올린 원본 파일을 학년도 › 00. 원본 백업 › 활동명 › 일시 이름 › (원래 폴더 구조) 로 그대로 보관한다 */
+export async function backupOriginals(
+  o: Pick<IRunOptions, 'graph' | 'driveId' | 'rootFolder' | 'year' | 'activity' | 'me' | 'onLog'>,
+  files: { path: string; data: () => Promise<ArrayBuffer> }[],
+  onEach?: () => void
+): Promise<{ saved: number; folderUrl?: string; errors: string[] }> {
+  const base = `${o.rootFolder}/${yearFolderName(o.year)}/${BACKUP_FOLDER}/${sanitizeName(o.activity)}/${nowStamp()} ${sanitizeName(shortName(o.me.displayName))}`;
+  const out: { saved: number; folderUrl?: string; errors: string[] } = { saved: 0, errors: [] };
+  try {
+    const folder = await o.graph.ensureFolder(o.driveId, base);
+    out.folderUrl = folder.webUrl;
+  } catch (e) {
+    out.errors.push(`백업 폴더를 만들지 못함: ${(e as Error).message}`);
+    o.onLog(`원본 백업 폴더를 만들지 못했습니다 (${(e as Error).message})`, 'warn');
+    return out;
+  }
+  for (const f of files) {
+    const rel = f.path
+      .split('/')
+      .map((x) => sanitizeName(x) || '_')
+      .join('/');
+    try {
+      await o.graph.upload(o.driveId, `${base}/${rel}`, await f.data(), 'rename');
+      out.saved++;
+    } catch (e) {
+      out.errors.push(`${f.path}: ${(e as Error).message}`);
+      o.onLog(`원본 백업 실패: ${f.path} (${(e as Error).message})`, 'warn');
+    }
+    if (onEach) onEach();
+  }
+  o.onLog(`원본 ${out.saved}개를 '${BACKUP_FOLDER}' 폴더에 보관했습니다`, out.errors.length ? 'warn' : 'ok');
+  return out;
 }
 
 export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClassResult[]> {
@@ -257,7 +411,6 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
     if (o.onProgress) o.onProgress(Math.min(done, total), total);
   };
   if (o.onProgress) o.onProgress(0, total);
-  const myMail = (o.me.mail || o.me.userPrincipalName || '').toLowerCase();
 
   for (const group of Array.from(groups.values())) {
     const { grade, cls } = group[0] as { grade: number; cls: number };
@@ -308,7 +461,10 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
             when,
             shortName(o.me.displayName),
             up.name,
-            up.webUrl
+            up.webUrl,
+            (o.meta?.description || '').trim(),
+            (o.meta?.areas || []).join(', '),
+            (o.meta?.remark || '').trim()
           ]);
         });
       } catch (e) {
@@ -326,34 +482,6 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
       } catch (e) {
         res.errors.push(`참여기록 실패: ${(e as Error).message}`);
         o.onLog(`${label}: 참여기록에 쓰지 못했습니다 (${(e as Error).message})`, 'warn');
-      }
-    }
-
-    if (o.notify && res.uploaded > 0) {
-      if (hr.teacherEmail && hr.teacherEmail.toLowerCase() === myMail) {
-        res.notified = 'self';
-      } else {
-        try {
-          const user = await o.graph.findUser(hr.teacherEmail, hr.teacherName);
-          if (!user) throw new Error('담임 계정을 찾지 못함');
-          const html = buildChatHtml({
-            activity: o.activity,
-            classLabel: label,
-            uploader: o.me.displayName,
-            fileCount: res.uploaded,
-            students: res.students,
-            folderUrl: res.folderUrl,
-            note: o.note,
-            appLink: o.appLink
-          });
-          await o.graph.sendOneOnOne(o.me.id, user.id, html);
-          // eslint-disable-next-line require-atomic-updates
-          res.notified = true;
-          o.onLog(`${label}: ${hr.teacherName} 선생님께 채팅 알림 보냄`, 'ok');
-        } catch (e) {
-          res.errors.push(`알림 실패: ${(e as Error).message}`);
-          o.onLog(`${label}: 채팅 알림 실패 (${(e as Error).message})`, 'warn');
-        }
       }
     }
   }

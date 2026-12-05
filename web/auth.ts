@@ -80,6 +80,17 @@ export class MsalTokenProvider implements ITokenProvider {
     }
   }
 
+  /** Copilot처럼 추가 권한이 필요할 때: 조용히 시도하고 안 되면 동의 창을 띄운다 */
+  public async getTokenFor(scopes: string[]): Promise<string> {
+    const req = { scopes, account: this.account, loginHint: this.loginHint };
+    try {
+      if (!this.account) throw new InteractionRequiredAuthError('no_account');
+      return (await this.pca.acquireTokenSilent({ ...req, account: this.account })).accessToken;
+    } catch {
+      return (await this.pca.acquireTokenPopup(req)).accessToken;
+    }
+  }
+
   public async getToken(_resource?: string): Promise<string> {
     const req = { scopes: GRAPH_SCOPES, account: this.account, loginHint: this.loginHint };
     try {
