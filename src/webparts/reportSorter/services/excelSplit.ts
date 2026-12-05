@@ -1,0 +1,395 @@
+import type * as ExcelJSType from 'exceljs';
+import {
+  IStudent,
+  IStudentRef,
+  classKey,
+  findClassOnly,
+  findStudentByName,
+  findStudentRefs
+} from './classify';
+
+type Workbook = ExcelJSType.Workbook;
+type Worksheet = ExcelJSType.Worksheet;
+
+export interface IRowHit {
+  row: number;
+  grade: number;
+  cls: number;
+  student?: IStudent | IStudentRef;
+}
+
+export interface ISheetAnalysis {
+  name: string;
+  /** rows: 한 행에 한 학생, sheet: 시트 전체가 한 학생(반), unknown: 판별 실패 */
+  mode: 'rows' | 'sheet' | 'unknown';
+  headerRow: number; // 1-based, 0이면 머리글 없음
+  columns: { index: number; title: string }[];
+  /** 사용자가 고른 학번 열(1-based). 0이면 자동 */
+  chosenCol: number;
+  hits: IRowHit[];
+  unassignedRows: number[];
+  sheetClass?: { grade: number; cls: number; student?: IStudent | IStudentRef };
+}
+
+export interface IWorkbookAnalysis {
+  fileName: string;
+  sheets: ISheetAnalysis[];
+}
+
+export interface ISplitOutput {
+  grade: number;
+  cls: number;
+  fileName: string;
+  data: ArrayBuffer;
+  students: (IStudent | IStudentRef)[];
+}
+
+let excelPromise: Promise<typeof ExcelJSType> | undefined;
+async function loadExcelJS(): Promise<typeof ExcelJSType> {
+  if (!excelPromise) {
+    excelPromise = import(/* webpackChunkName: 'exceljs' */ 'exceljs').then(
+      (m) => ((m as unknown as { default?: typeof ExcelJSType }).default || m) as typeof ExcelJSType
+    );
+  }
+  return excelPromise;
+}
+
+export async function loadWorkbook(fileName: string, data: ArrayBuffer): Promise<Workbook> {
+  if (/\.xls$/i.test(fileName)) {
+    throw new Error('예전 엑셀 형식(.xls)은 나눌 수 없습니다. 엑셀에서 .xlsx로 다시 저장해 올려 주세요.');
+  }
+  const ExcelJS = await loadExcelJS();
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(data);
+  return wb;
+}
+
+/** 시트를 셀 텍스트 2차원 배열로 (0-based) */
+export function sheetToRows(ws: Worksheet): string[][] {
+  const rows: string[][] = [];
+  for (let r = 1; r <= ws.rowCount; r++) {
+    const row = ws.getRow(r);
+    const out: string[] = [];
+    for (let c = 1; c <= Math.max(row.cellCount, ws.columnCount); c++) out.push(cellText(row.getCell(c).value).trim());
+    rows.push(out);
+  }
+  return rows;
+}
+
+export function cellText(v: ExcelJSType.CellValue): string {
+  if (v === null || v === undefined) return '';
+  if (typeof v === 'object') {
+    if (v instanceof Date) return v.toISOString();
+    const o = v as unknown as Record<string, unknown>;
+    if (Array.isArray(o.richText)) return (o.richText as { text: string }[]).map((t) => t.text).join('');
+    if (o.text !== undefined) return String(o.text);
+    if (o.result !== undefined) return String(o.result);
+    if (o.hyperlink !== undefined) return String(o.hyperlink);
+    return '';
+  }
+  return String(v);
+}
+
+const HEADER_HINT = /학번|학년|^반$|번호|이름|성명|이메일|메일|계정|응답자/;
+
+function findHeader(ws: Worksheet): number {
+  const max = Math.min(ws.rowCount, 15);
+  for (let r = 1; r <= max; r++) {
+    const row = ws.getRow(r);
+    let hits = 0;
+    row.eachCell((c) => {
+      if (HEADER_HINT.test(cellText(c.value).replace(/\s/g, ''))) hits++;
+    });
+    if (hits >= 1) return r;
+  }
+  return 0;
+}
+
+function headerCols(ws: Worksheet, headerRow: number): { index: number; title: string }[] {
+  if (!headerRow) return [];
+  const out: { index: number; title: string }[] = [];
+  ws.getRow(headerRow).eachCell((c, col) => {
+    const t = cellText(c.value).trim();
+    if (t) out.push({ index: col, title: t });
+  });
+  return out;
+}
+
+function lookup(roster: IStudent[], r: IStudentRef): IStudent | IStudentRef {
+  return roster.find((s) => s.grade === r.grade && s.cls === r.cls && s.num === r.num) || r;
+}
+
+/** 한 행에서 학생을 찾는다 */
+function rowStudent(
+  ws: Worksheet,
+  r: number,
+  cols: { index: number; title: string }[],
+  chosenCol: number,
+  roster: IStudent[]
+): IRowHit | undefined {
+  const row = ws.getRow(r);
+  const get = (c: number): string => cellText(row.getCell(c).value).trim();
+
+  if (chosenCol > 0) {
+    const t = get(chosenCol);
+    const refs = findStudentRefs(t);
+    if (refs.length) return { row: r, grade: refs[0].grade, cls: refs[0].cls, student: lookup(roster, refs[0]) };
+    const byName = findStudentByName(t, roster);
+    if (byName) return { row: r, grade: byName.grade, cls: byName.cls, student: byName };
+    return undefined;
+  }
+
+  const col = (re: RegExp): number => {
+    const c = cols.find((x) => re.test(x.title.replace(/\s/g, '')));
+    return c ? c.index : 0;
+  };
+  // 1) 학번 열
+  const idCol = col(/학번/);
+  if (idCol) {
+    const refs = findStudentRefs(get(idCol));
+    if (refs.length) return { row: r, grade: refs[0].grade, cls: refs[0].cls, student: lookup(roster, refs[0]) };
+  }
+  // 2) 학년·반(·번호) 열
+  const gCol = col(/^학년$/);
+  const cCol = col(/^반$/);
+  if (gCol && cCol) {
+    const g = parseInt(get(gCol), 10);
+    const c = parseInt(get(cCol), 10);
+    const nCol = col(/^번호$|^번$/);
+    const n = nCol ? parseInt(get(nCol), 10) : NaN;
+    if (g >= 1 && g <= 3 && c >= 1) {
+      const ref: IStudentRef | undefined = n >= 1 ? { grade: g, cls: c, num: n } : undefined;
+      return { row: r, grade: g, cls: c, student: ref ? lookup(roster, ref) : undefined };
+    }
+  }
+  // 3) 행 전체 텍스트(이메일 26_10415@..., "[1학년 4반 15번]홍길동" 등)
+  const texts: string[] = [];
+  row.eachCell((c) => {
+    texts.push(cellText(c.value));
+  });
+  const all = texts.join(' | ');
+  const refs = findStudentRefs(all);
+  const classes = new Set(refs.map((x) => classKey(x.grade, x.cls)));
+  if (refs.length && classes.size === 1) {
+    return { row: r, grade: refs[0].grade, cls: refs[0].cls, student: lookup(roster, refs[0]) };
+  }
+  // 4) 이름 열로 명단 대조
+  const nameCol = col(/이름|성명/);
+  if (nameCol) {
+    const byName = findStudentByName(get(nameCol), roster);
+    if (byName) return { row: r, grade: byName.grade, cls: byName.cls, student: byName };
+  }
+  return undefined;
+}
+
+function isBlankRow(ws: Worksheet, r: number): boolean {
+  let blank = true;
+  ws.getRow(r).eachCell((c) => {
+    if (cellText(c.value).trim()) blank = false;
+  });
+  return blank;
+}
+
+export function analyzeSheet(ws: Worksheet, roster: IStudent[], chosenCol: number = 0): ISheetAnalysis {
+  const headerRow = findHeader(ws);
+  const cols = headerCols(ws, headerRow);
+  const hits: IRowHit[] = [];
+  const unassigned: number[] = [];
+  for (let r = headerRow + 1; r <= ws.rowCount; r++) {
+    if (isBlankRow(ws, r)) continue;
+    const h = rowStudent(ws, r, cols, chosenCol, roster);
+    if (h) hits.push(h);
+    else unassigned.push(r);
+  }
+  const distinct = new Set(hits.map((h) => (h.student ? `${h.grade}-${h.cls}-${(h.student as IStudentRef).num}` : `${h.row}`)));
+
+  if (hits.length >= 2 && distinct.size >= 2) {
+    return { name: ws.name, mode: 'rows', headerRow, columns: cols, chosenCol, hits, unassignedRows: unassigned };
+  }
+
+  // 시트 전체가 한 학생(또는 한 반)
+  const sheetCls = sheetClass(ws, roster);
+  if (sheetCls) {
+    return { name: ws.name, mode: 'sheet', headerRow, columns: cols, chosenCol, hits: [], unassignedRows: [], sheetClass: sheetCls };
+  }
+  return { name: ws.name, mode: 'unknown', headerRow, columns: cols, chosenCol, hits, unassignedRows: unassigned };
+}
+
+function sheetClass(ws: Worksheet, roster: IStudent[]): ISheetAnalysis['sheetClass'] {
+  const byNameRef = findStudentRefs(ws.name);
+  if (byNameRef.length === 1) return { ...byNameRef[0], student: lookup(roster, byNameRef[0]) };
+  const texts: string[] = [];
+  const max = Math.min(ws.rowCount, 40);
+  for (let r = 1; r <= max; r++) {
+    ws.getRow(r).eachCell((c) => {
+      texts.push(cellText(c.value));
+    });
+  }
+  const all = `${ws.name} | ${texts.join(' | ')}`;
+  const refs = findStudentRefs(all);
+  const classes = new Set(refs.map((x) => classKey(x.grade, x.cls)));
+  if (refs.length && classes.size === 1) return { ...refs[0], student: lookup(roster, refs[0]) };
+  const byName = findStudentByName(ws.name, roster);
+  if (byName) return { grade: byName.grade, cls: byName.cls, student: byName };
+  const co = findClassOnly(all);
+  return co ? { ...co } : undefined;
+}
+
+export async function analyzeWorkbook(fileName: string, data: ArrayBuffer, roster: IStudent[]): Promise<IWorkbookAnalysis> {
+  const wb = await loadWorkbook(fileName, data);
+  return {
+    fileName,
+    sheets: wb.worksheets.filter((ws) => ws.state !== 'hidden' && ws.rowCount > 0).map((ws) => analyzeSheet(ws, roster))
+  };
+}
+
+// ---------------- 분리해서 새 통합 문서 만들기 ----------------
+
+function copySheetFrame(src: Worksheet, dst: Worksheet): void {
+  src.columns.forEach((c, i) => {
+    const d = dst.getColumn(i + 1);
+    if (c.width) d.width = c.width;
+    if (c.hidden) d.hidden = c.hidden;
+  });
+  if (src.views && src.views.length) dst.views = src.views.map((v) => ({ ...v }));
+}
+
+function copyRow(src: Worksheet, dst: Worksheet, from: number, to: number): void {
+  const s = src.getRow(from);
+  const d = dst.getRow(to);
+  if (s.height) d.height = s.height;
+  s.eachCell({ includeEmpty: true }, (cell, col) => {
+    const t = d.getCell(col);
+    const v = cell.value as unknown as Record<string, unknown> | null;
+    // 수식은 다른 행을 가리킬 수 있어 계산된 값으로 복사
+    t.value =
+      v && typeof v === 'object' && 'formula' in v
+        ? ((v.result as ExcelJSType.CellValue) ?? null)
+        : (cell.value as ExcelJSType.CellValue);
+    t.style = { ...cell.style };
+  });
+}
+
+function copyMergesWithin(src: Worksheet, dst: Worksheet, maxRow: number): void {
+  const merges: string[] = ((src.model as unknown as { merges?: string[] }).merges || []).slice();
+  merges.forEach((rng) => {
+    const m = /^([A-Z]+)(\d+):([A-Z]+)(\d+)$/.exec(rng);
+    if (m && Number(m[4]) <= maxRow) {
+      try {
+        dst.mergeCells(rng);
+      } catch {
+        /* 무시 */
+      }
+    }
+  });
+}
+
+function copyWholeSheet(src: Worksheet, dst: Worksheet): void {
+  copySheetFrame(src, dst);
+  for (let r = 1; r <= src.rowCount; r++) copyRow(src, dst, r, r);
+  copyMergesWithin(src, dst, Number.MAX_SAFE_INTEGER);
+}
+
+function safeSheetName(name: string, used: Set<string>): string {
+  let base = name.replace(/[\\/?*[\]:]/g, ' ').slice(0, 31) || 'Sheet';
+  let n = 2;
+  let candidate = base;
+  while (used.has(candidate)) {
+    const suffix = ` (${n++})`;
+    candidate = base.slice(0, 31 - suffix.length) + suffix;
+  }
+  used.add(candidate);
+  base = candidate;
+  return base;
+}
+
+/**
+ * 분석 결과대로 반별 통합 문서를 만든다.
+ * 판별 못한 행/시트는 결과에서 빠지고 analysis에 남는다(미리보기에서 경고).
+ */
+export async function splitWorkbook(
+  fileName: string,
+  data: ArrayBuffer,
+  analysis: IWorkbookAnalysis,
+  classCode: (grade: number, cls: number) => string
+): Promise<ISplitOutput[]> {
+  const ExcelJS = await loadExcelJS();
+  const src = await loadWorkbook(fileName, data);
+  const byClass = new Map<string, { grade: number; cls: number; wb: Workbook; used: Set<string>; students: (IStudent | IStudentRef)[] }>();
+  const bucket = (g: number, c: number): { grade: number; cls: number; wb: Workbook; used: Set<string>; students: (IStudent | IStudentRef)[] } => {
+    const k = classKey(g, c);
+    let b = byClass.get(k);
+    if (!b) {
+      b = { grade: g, cls: c, wb: new ExcelJS.Workbook(), used: new Set(), students: [] };
+      byClass.set(k, b);
+    }
+    return b;
+  };
+
+  for (const sa of analysis.sheets) {
+    const ws = src.getWorksheet(sa.name);
+    if (!ws) continue;
+    if (sa.mode === 'sheet' && sa.sheetClass) {
+      const b = bucket(sa.sheetClass.grade, sa.sheetClass.cls);
+      const dst = b.wb.addWorksheet(safeSheetName(sa.name, b.used));
+      copyWholeSheet(ws, dst);
+      if (sa.sheetClass.student) b.students.push(sa.sheetClass.student);
+    } else if (sa.mode === 'rows') {
+      const groups = new Map<string, IRowHit[]>();
+      sa.hits.forEach((h) => {
+        const k = classKey(h.grade, h.cls);
+        groups.set(k, [...(groups.get(k) || []), h]);
+      });
+      groups.forEach((hits) => {
+        const b = bucket(hits[0].grade, hits[0].cls);
+        const dst = b.wb.addWorksheet(safeSheetName(sa.name, b.used));
+        copySheetFrame(ws, dst);
+        for (let r = 1; r <= sa.headerRow; r++) copyRow(ws, dst, r, r);
+        copyMergesWithin(ws, dst, sa.headerRow);
+        let to = sa.headerRow + 1;
+        hits.forEach((h) => {
+          copyRow(ws, dst, h.row, to++);
+          if (h.student) b.students.push(h.student);
+        });
+      });
+    }
+  }
+
+  const base = fileName.replace(/\.(xlsx|xlsm|xls)$/i, '');
+  const outputs: ISplitOutput[] = [];
+  for (const b of Array.from(byClass.values())) {
+    const buf = (await b.wb.xlsx.writeBuffer()) as ArrayBuffer;
+    outputs.push({
+      grade: b.grade,
+      cls: b.cls,
+      fileName: `${base}_${classCode(b.grade, b.cls)}.xlsx`,
+      data: buf,
+      students: b.students
+    });
+  }
+  return outputs.sort((a, b) => a.grade - b.grade || a.cls - b.cls);
+}
+
+/** 참여기록 엑셀(처음 만들 때) */
+export const LOG_TABLE = 'ParticipationLog';
+export const LOG_COLUMNS = ['학번', '이름', '활동명', '제출일시', '담당 교사', '파일 이름', '파일 링크'];
+
+/** 첫 기록과 함께 참여기록 통합 문서를 만든다(빈 표는 엑셀에서 손상으로 보일 수 있어 첫 행들을 같이 넣음) */
+export async function createLogWorkbook(title: string, rows: (string | number)[][]): Promise<ArrayBuffer> {
+  const ExcelJS = await loadExcelJS();
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('참여기록');
+  ws.addTable({
+    name: LOG_TABLE,
+    ref: 'A1',
+    headerRow: true,
+    totalsRow: false,
+    style: { theme: 'TableStyleMedium2', showRowStripes: true },
+    columns: LOG_COLUMNS.map((n) => ({ name: n, filterButton: true })),
+    rows
+  });
+  [10, 10, 24, 18, 12, 36, 50].forEach((w, i) => (ws.getColumn(i + 1).width = w));
+  ws.views = [{ state: 'frozen', ySplit: 1 }];
+  wb.title = title;
+  return (await wb.xlsx.writeBuffer()) as ArrayBuffer;
+}

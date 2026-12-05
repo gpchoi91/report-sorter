@@ -1,0 +1,57 @@
+import * as React from 'react';
+import { createRoot } from 'react-dom/client';
+import { initializeIcons, MessageBar, MessageBarType, PrimaryButton, Spinner } from '@fluentui/react';
+import ReportSorter from '../src/webparts/reportSorter/components/ReportSorter';
+import { Graph } from '../src/webparts/reportSorter/services/graph';
+import { DEFAULT_CONFIG } from '../src/webparts/reportSorter/services/config';
+import { MsalTokenProvider, initTeams, loadWebConfig } from './auth';
+
+initializeIcons();
+
+function App(): React.ReactElement {
+  const [provider, setProvider] = React.useState<MsalTokenProvider>();
+  const [ready, setReady] = React.useState(false);
+  const [error, setError] = React.useState<string>();
+  const graph = React.useMemo(() => (provider ? new Graph(provider) : undefined), [provider]);
+
+  React.useEffect(() => {
+    (async () => {
+      const cfg = await loadWebConfig();
+      if (!cfg.clientId) throw new Error('app-config.json에 Entra 앱(클라이언트) ID가 아직 없습니다.');
+      const teams = await initTeams();
+      const p = await MsalTokenProvider.create(cfg, teams);
+      setProvider(p);
+      setReady(await p.trySilent());
+    })().catch((e: Error) => setError(e.message));
+  }, []);
+
+  const login = async (): Promise<void> => {
+    try {
+      await provider!.login();
+      setReady(true);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  if (error)
+    return (
+      <div style={{ padding: 24 }}>
+        <MessageBar messageBarType={MessageBarType.error} isMultiline>
+          로그인 준비 중 오류: {error}
+        </MessageBar>
+        {provider && <PrimaryButton style={{ marginTop: 12 }} text="다시 로그인" onClick={login} />}
+      </div>
+    );
+  if (!provider) return <Spinner style={{ marginTop: 48 }} label="준비 중..." />;
+  if (!ready)
+    return (
+      <div style={{ padding: 48, textAlign: 'center' }}>
+        <p>학교 Microsoft 계정으로 로그인해 주세요.</p>
+        <PrimaryButton text="로그인" onClick={login} />
+      </div>
+    );
+  return <ReportSorter graph={graph!} config={DEFAULT_CONFIG} isDarkTheme={false} />;
+}
+
+createRoot(document.getElementById('root')!).render(<App />);

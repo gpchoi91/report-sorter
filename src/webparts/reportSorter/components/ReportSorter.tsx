@@ -1,0 +1,91 @@
+import * as React from 'react';
+import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link } from '@fluentui/react';
+import styles from './ReportSorter.module.scss';
+import { IReportSorterProps } from './IReportSorterProps';
+import { IAppData, loadAppData } from '../services/config';
+import { UploadView } from './UploadView';
+import { HomeroomView } from './HomeroomView';
+
+type Role = 'upload' | 'homeroom';
+const ROLE_KEY = 'reportSorter.role';
+
+export default function ReportSorter(props: IReportSorterProps): React.ReactElement {
+  const [data, setData] = React.useState<IAppData | undefined>();
+  const [error, setError] = React.useState<string | undefined>();
+  const [role, setRole] = React.useState<Role | undefined>(() => {
+    try {
+      return (localStorage.getItem(ROLE_KEY) as Role) || undefined;
+    } catch {
+      return undefined;
+    }
+  });
+
+  const load = React.useCallback(() => {
+    setError(undefined);
+    setData(undefined);
+    loadAppData(props.graph, props.config)
+      .then(setData)
+      .catch((e: Error) => setError(e.message));
+  }, [props.graph, props.config]);
+
+  React.useEffect(load, [load]);
+
+  const choose = (r: Role | undefined): void => {
+    setRole(r);
+    try {
+      if (r) localStorage.setItem(ROLE_KEY, r);
+      else localStorage.removeItem(ROLE_KEY);
+    } catch {
+      /* 무시 */
+    }
+  };
+
+  const title = role === 'upload' ? '보고서 올리기' : role === 'homeroom' ? '우리 반 보고서' : '학생 보고서 분류';
+
+  return (
+    <div className={styles.app}>
+      <div className={styles.topBar}>
+        <h1>{title}</h1>
+        {role && <Link onClick={() => choose(undefined)}>역할 바꾸기</Link>}
+      </div>
+
+      {error && (
+        <MessageBar messageBarType={MessageBarType.error} isMultiline>
+          앱 준비 중 오류가 났습니다: {error}
+          <br />
+          명단 엑셀 위치나 권한(관리자 승인)을 확인해 주세요. <Link onClick={load}>다시 시도</Link>
+        </MessageBar>
+      )}
+      {!data && !error && <Spinner size={SpinnerSize.large} label="명단과 저장 위치를 불러오는 중..." />}
+
+      {data && !role && (
+        <>
+          <p>
+            {data.me.displayName} 선생님, 어떤 일을 하시겠어요?
+            {data.myClass && (
+              <span className={styles.muted}>
+                {' '}
+                ({data.myClass.grade}학년 {data.myClass.cls}반 담임으로 확인되었습니다)
+              </span>
+            )}
+          </p>
+          <div className={styles.roleGrid}>
+            <button className={styles.roleCard} onClick={() => choose('upload')}>
+              <div className={styles.icon}>📤</div>
+              <h2>보고서 올리기</h2>
+              <p>활동을 진행한 선생님: 학생 보고서(hwp, hwpx, 엑셀, zip)를 올리면 반별로 나눠 저장하고 담임 선생님께 알려 줍니다.</p>
+            </button>
+            <button className={styles.roleCard} onClick={() => choose('homeroom')}>
+              <div className={styles.icon}>📥</div>
+              <h2>보고서 확인하기</h2>
+              <p>담임 선생님: 우리 반 학생이 낸 보고서를 활동별로 보고 zip으로 내려받거나 폴더 링크를 엽니다.</p>
+            </button>
+          </div>
+        </>
+      )}
+
+      {data && role === 'upload' && <UploadView data={data} graph={props.graph} config={props.config} />}
+      {data && role === 'homeroom' && <HomeroomView data={data} graph={props.graph} config={props.config} />}
+    </div>
+  );
+}

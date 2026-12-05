@@ -1,0 +1,254 @@
+/** SPFx의 AadTokenProvider, 웹 버전의 MSAL 래퍼 모두 이 모양을 따른다 */
+export interface ITokenProvider {
+  getToken(resource: string): Promise<string>;
+}
+
+const GRAPH = 'https://graph.microsoft.com/v1.0';
+const SIMPLE_UPLOAD_LIMIT = 4 * 1024 * 1024;
+const CHUNK = 5 * 320 * 1024; // 320KiB 배수
+
+export interface IDriveItem {
+  id: string;
+  name: string;
+  webUrl: string;
+  size?: number;
+  lastModifiedDateTime?: string;
+  folder?: { childCount: number };
+  file?: { mimeType: string };
+  '@microsoft.graph.downloadUrl'?: string;
+}
+
+export class GraphError extends Error {
+  public status: number;
+  public code?: string;
+  constructor(status: number, message: string, code?: string) {
+    super(message);
+    // TypeScript가 ES5로 컴파일하면 Error 상속 시 instanceof가 깨지므로 프로토타입을 바로잡는다
+    Object.setPrototypeOf(this, GraphError.prototype);
+    this.name = 'GraphError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+/** instanceof에 기대지 않고 상태 코드로 판별 */
+export function isStatus(e: unknown, status: number): boolean {
+  return !!e && typeof e === 'object' && (e as { status?: number }).status === status;
+}
+
+/** Microsoft Graph 호출 래퍼 (로그인한 교사의 위임 권한으로 동작) */
+export class Graph {
+  constructor(private tokenProvider: ITokenProvider) {}
+
+  private async token(): Promise<string> {
+    return this.tokenProvider.getToken('https://graph.microsoft.com');
+  }
+
+  public async call<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<T> {
+    const url = path.indexOf('https://') === 0 ? path : GRAPH + path;
+    const init: RequestInit = {
+      method,
+      headers: {
+        Authorization: `Bearer ${await this.token()}`,
+        ...(body !== undefined && !(body instanceof ArrayBuffer) && !(body instanceof Blob)
+          ? { 'Content-Type': 'application/json' }
+          : {}),
+        ...(headers || {})
+      }
+    };
+    if (body !== undefined) {
+      init.body = body instanceof ArrayBuffer || body instanceof Blob ? body : JSON.stringify(body);
+    }
+    for (let attempt = 0; ; attempt++) {
+      const res = await fetch(url, init);
+      if ((res.status === 429 || res.status === 503 || res.status === 504) && attempt < 4) {
+        const wait = Number(res.headers.get('Retry-After')) || 2 ** attempt;
+        await sleep(wait * 1000);
+        continue;
+      }
+      if (!res.ok) {
+        let msg = `${res.status} ${res.statusText}`;
+        let code: string | undefined;
+        try {
+          const j = await res.json();
+          code = j?.error?.code;
+          msg = j?.error?.message || msg;
+        } catch {
+          /* 본문 없음 */
+        }
+        throw new GraphError(res.status, msg, code);
+      }
+      if (res.status === 204) return undefined as unknown as T;
+      const ct = res.headers.get('Content-Type') || '';
+      return (ct.indexOf('json') >= 0 ? await res.json() : await res.arrayBuffer()) as T;
+    }
+  }
+
+  // ---------- 사이트·드라이브 ----------
+
+  /** https://tenant.sharepoint.com/sites/xxx → siteId */
+  public async getSiteId(siteUrl: string): Promise<string> {
+    const u = new URL(siteUrl);
+    const path = u.pathname.replace(/\/$/, '');
+    const site = await this.call<{ id: string }>('GET', `/sites/${u.hostname}:${encodePath(path)}`);
+    return site.id;
+  }
+
+  /** 사이트의 기본 문서 라이브러리('문서' / Shared Documents) */
+  public async getDefaultDriveId(siteId: string): Promise<string> {
+    const d = await this.call<{ id: string }>('GET', `/sites/${siteId}/drive?$select=id`);
+    return d.id;
+  }
+
+  public async getItemByPath(driveId: string, path: string): Promise<IDriveItem | undefined> {
+    try {
+      return await this.call<IDriveItem>('GET', `/drives/${driveId}/root:${encodePath('/' + path)}`);
+    } catch (e) {
+      if (isStatus(e, 404)) return undefined;
+      throw e;
+    }
+  }
+
+  public async listChildren(driveId: string, itemId: string): Promise<IDriveItem[]> {
+    const out: IDriveItem[] = [];
+    let next: string | undefined =
+      `/drives/${driveId}/items/${itemId}/children?$top=200` +
+      '&$select=id,name,webUrl,size,lastModifiedDateTime,folder,file,@microsoft.graph.downloadUrl';
+    while (next) {
+      const page: { value: IDriveItem[]; '@odata.nextLink'?: string } = await this.call('GET', next);
+      out.push(...page.value);
+      next = page['@odata.nextLink'];
+    }
+    return out;
+  }
+
+  public async download(driveId: string, path: string): Promise<ArrayBuffer> {
+    return this.call<ArrayBuffer>('GET', `/drives/${driveId}/root:${encodePath('/' + path)}:/content`);
+  }
+
+  public async downloadItem(item: IDriveItem, driveId: string): Promise<ArrayBuffer> {
+    const url = item['@microsoft.graph.downloadUrl'];
+    if (url) {
+      const res = await fetch(url);
+      if (res.ok) return res.arrayBuffer();
+    }
+    return this.call<ArrayBuffer>('GET', `/drives/${driveId}/items/${item.id}/content`);
+  }
+
+  /**
+   * 경로에 파일 업로드. 상위 폴더가 없으면 자동 생성된다.
+   * conflict: 'rename' → 같은 이름이 있으면 "이름 1.hwp"처럼 새 이름으로 둘 다 보관.
+   */
+  public async upload(
+    driveId: string,
+    path: string,
+    data: ArrayBuffer,
+    conflict: 'rename' | 'replace' | 'fail' = 'rename'
+  ): Promise<IDriveItem> {
+    const p = encodePath('/' + path);
+    if (data.byteLength <= SIMPLE_UPLOAD_LIMIT) {
+      return this.call<IDriveItem>(
+        'PUT',
+        `/drives/${driveId}/root:${p}:/content?@microsoft.graph.conflictBehavior=${conflict}`,
+        data
+      );
+    }
+    const session = await this.call<{ uploadUrl: string }>('POST', `/drives/${driveId}/root:${p}:/createUploadSession`, {
+      item: { '@microsoft.graph.conflictBehavior': conflict }
+    });
+    let result: IDriveItem | undefined;
+    for (let start = 0; start < data.byteLength; start += CHUNK) {
+      const end = Math.min(start + CHUNK, data.byteLength);
+      const res = await fetch(session.uploadUrl, {
+        method: 'PUT',
+        headers: { 'Content-Range': `bytes ${start}-${end - 1}/${data.byteLength}` },
+        body: data.slice(start, end)
+      });
+      if (!res.ok) throw new GraphError(res.status, `대용량 업로드 실패 (${res.status})`);
+      if (res.status === 200 || res.status === 201) result = await res.json();
+    }
+    if (!result) throw new GraphError(500, '업로드 결과를 받지 못했습니다');
+    return result;
+  }
+
+  /** 폴더 경로를 (없으면) 만든다 */
+  public async ensureFolder(driveId: string, path: string): Promise<IDriveItem> {
+    const existing = await this.getItemByPath(driveId, path);
+    if (existing) return existing;
+    const parts = path.split('/').filter(Boolean);
+    const name = parts.pop() as string;
+    const parent = parts.length ? await this.ensureFolder(driveId, parts.join('/')) : undefined;
+    const parentRef = parent ? `/drives/${driveId}/items/${parent.id}` : `/drives/${driveId}/root`;
+    try {
+      return await this.call<IDriveItem>('POST', `${parentRef}/children`, {
+        name,
+        folder: {},
+        '@microsoft.graph.conflictBehavior': 'fail'
+      });
+    } catch (e) {
+      // 동시에 다른 교사가 만든 경우
+      if (isStatus(e, 409)) {
+        const again = await this.getItemByPath(driveId, path);
+        if (again) return again;
+      }
+      throw e;
+    }
+  }
+
+  // ---------- 엑셀(Workbook) ----------
+
+  public async addTableRows(driveId: string, itemId: string, table: string, rows: (string | number)[][]): Promise<void> {
+    await this.call('POST', `/drives/${driveId}/items/${itemId}/workbook/tables/${encodeURIComponent(table)}/rows/add`, {
+      index: null,
+      values: rows
+    });
+  }
+
+  // ---------- 사용자·채팅 ----------
+
+  public async me(): Promise<{ id: string; displayName: string; mail?: string; userPrincipalName: string }> {
+    return this.call('GET', '/me?$select=id,displayName,mail,userPrincipalName');
+  }
+
+  public async findUser(email?: string, displayName?: string): Promise<{ id: string; displayName: string } | undefined> {
+    if (email) {
+      try {
+        return await this.call('GET', `/users/${encodeURIComponent(email)}?$select=id,displayName`);
+      } catch (e) {
+        if (!isStatus(e, 404)) throw e;
+      }
+    }
+    if (displayName) {
+      const r = await this.call<{ value: { id: string; displayName: string }[] }>(
+        'GET',
+        `/users?$select=id,displayName&$filter=displayName eq '${displayName.replace(/'/g, "''")}'`
+      );
+      if (r.value.length === 1) return r.value[0];
+    }
+    return undefined;
+  }
+
+  /** 1:1 채팅을 만들거나(이미 있으면 그 채팅을 돌려받음) 메시지를 보낸다 */
+  public async sendOneOnOne(myId: string, otherId: string, html: string): Promise<void> {
+    const chat = await this.call<{ id: string }>('POST', '/chats', {
+      chatType: 'oneOnOne',
+      members: [myId, otherId].map((id) => ({
+        '@odata.type': '#microsoft.graph.aadUserConversationMember',
+        roles: ['owner'],
+        'user@odata.bind': `https://graph.microsoft.com/v1.0/users('${id}')`
+      }))
+    });
+    await this.call('POST', `/chats/${chat.id}/messages`, { body: { contentType: 'html', content: html } });
+  }
+}
+
+export function encodePath(path: string): string {
+  return path
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}

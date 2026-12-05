@@ -1,0 +1,57 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/spfx-build/package-solution.schema.json",
+  "solution": {
+    "name": "학생 보고서 분류",
+    "id": "7d3ab1d7-c3d2-463d-92a7-9959484d97f8",
+    "version": "1.0.1.0",
+    "includeClientSideAssets": true,
+    "skipFeatureDeployment": true,
+    "developer": {
+      "name": "대진고등학교",
+      "websiteUrl": "https://sen1098.sharepoint.com",
+      "privacyUrl": "",
+      "termsOfUseUrl": "",
+      "mpnId": "Undefined-1.24.2"
+    },
+    "metadata": {
+      "shortDescription": {
+        "default": "학생 보고서를 반별로 분류해 저장하고 담임에게 알립니다"
+      },
+      "longDescription": {
+        "default": "활동 담당 교사가 올린 학생 보고서(hwp, hwpx, 엑셀, zip)를 학번으로 반별 분류해 SharePoint에 저장하고, 참여기록 엑셀을 갱신하며, 담임 교사에게 Teams 채팅으로 알립니다."
+      },
+      "screenshotPaths": [],
+      "videoUrl": "",
+      "categories": []
+    },
+    "features": [
+      {
+        "title": "학생 보고서 분류",
+        "description": "학생 보고서 분류 웹파트",
+        "id": "1e10cdd0-77bc-4de7-ae58-ef305991f7bc",
+        "version": "1.0.0.0"
+      }
+    ],
+    "webApiPermissionRequests": [
+      {
+        "resource": "Microsoft Graph",
+        "scope": "Sites.ReadWrite.All"
+      },
+      {
+        "resource": "Microsoft Graph",
+        "scope": "User.ReadBasic.All"
+      },
+      {
+        "resource": "Microsoft Graph",
+        "scope": "Chat.Create"
+      },
+      {
+        "resource": "Microsoft Graph",
+        "scope": "ChatMessage.Send"
+      }
+    ]
+  },
+  "paths": {
+    "zippedPackage": "solution/report-sorter.sppkg"
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "@microsoft/generator-sharepoint": {
+    "whichFolder": "subdir",
+    "solutionName": "report-sorter",
+    "environment": "spo",
+    "packageManager": "npm",
+    "skipFeatureDeployment": true,
+    "useGulp": false,
+    "componentType": "webpart",
+    "template": "react",
+    "componentName": "ReportSorter",
+    "componentDescription": "학생 보고서 자동 분류",
+    "plusBeta": false,
+    "isCreatingSolution": true,
+    "nodeVersion": "22.23.5",
+    "sdksVersions": {},
+    "version": "1.24.2",
+    "libraryName": "report-sorter",
+    "libraryId": "7d3ab1d7-c3d2-463d-92a7-9959484d97f8",
+    "solutionShortDescription": "report-sorter description"
+  }
+}
