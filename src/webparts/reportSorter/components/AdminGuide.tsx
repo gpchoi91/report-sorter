@@ -3,12 +3,24 @@ import { DefaultButton, Link, MessageBar, MessageBarType } from '@fluentui/react
 import { REMIND_COLUMNS, REMIND_LIST } from '../services/classChange';
 import { isStatus } from '../services/graph';
 import styles from './ReportSorter.module.scss';
-import { IAppConfig, IAppData } from '../services/config';
+import { IAppConfig, IAppData, IAppSettings, IPerson, adminList, isAdmin, saveSettings } from '../services/config';
+import { shortName } from '../services/classify';
+import { PersonPicker } from './PersonPicker';
 import { Graph, IDriveItem } from '../services/graph';
 import { BACKUP_FOLDER } from '../services/processor';
 
 /** 관리 담당자용 안내. 접혀 있고, 열 때만 명단 파일 링크를 찾는다 */
-export function AdminGuide({ data, graph, config }: { data: IAppData; graph: Graph; config: IAppConfig }): React.ReactElement {
+export function AdminGuide({
+  data,
+  graph,
+  config,
+  onSettings
+}: {
+  data: IAppData;
+  graph: Graph;
+  config: IAppConfig;
+  onSettings: (s: IAppSettings) => void;
+}): React.ReactElement {
   const [open, setOpen] = React.useState(false);
   const [roster, setRoster] = React.useState<IDriveItem | undefined>();
 
@@ -20,6 +32,10 @@ export function AdminGuide({ data, graph, config }: { data: IAppData; graph: Gra
       .catch(() => undefined);
   }, [open, roster, graph, data.rosterDriveId, config.rosterFilePath]);
 
+  const admins = adminList(config, data.settings);
+  const amAdmin = isAdmin(config, data);
+  const myMail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
+  const [adminEdit, setAdminEdit] = React.useState<IPerson[] | undefined>();
   const [listState, setListState] = React.useState<{ busy?: boolean; url?: string; made?: boolean; error?: string }>({});
   const listName = config.remindListName || REMIND_LIST;
   const makeList = async (): Promise<void> => {
@@ -44,6 +60,45 @@ export function AdminGuide({ data, graph, config }: { data: IAppData; graph: Gra
     <details className={styles.admin} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
       <summary>🔧 관리 담당자 전용 안내 <span className={styles.muted}>(일반 선생님은 열지 않으셔도 됩니다)</span></summary>
       <div className={styles.adminBody}>
+        <h4>👤 관리 담당자</h4>
+        <p>
+          지금 관리 담당자: <b>{admins.map((p) => `${p.name} 선생님`).join(', ')}</b>. &apos;📮 오류·개선 요청&apos;을 받고, 수업 변경 담당자와 관리
+          담당자를 바꿀 수 있습니다.{' '}
+          {amAdmin ? (
+            <DefaultButton text="관리 담당자 바꾸기" onClick={() => setAdminEdit(admins.slice())} />
+          ) : (
+            <span className={styles.muted}>(관리 담당자만 바꿀 수 있습니다)</span>
+          )}
+        </p>
+        {adminEdit && (
+          <PersonPicker
+            graph={graph}
+            data={data}
+            config={config}
+            title="관리 담당자 바꾸기"
+            subText="오류·개선 요청을 받고 담당자를 바꿀 수 있는 선생님입니다. 여러 명이면 요청이 모두에게 갑니다."
+            initial={adminEdit}
+            minCount={1}
+            warn={(list) =>
+              list.some((p) => (p.email || '').toLowerCase() === myMail)
+                ? undefined
+                : '선생님 자신이 빠져 있어 저장하면 더는 관리 담당자 기능을 쓸 수 없습니다.'
+            }
+            onSave={async (list) => {
+              const next: IAppSettings = {
+                ...data.settings,
+                admins: list,
+                updatedBy: shortName(data.me.displayName),
+                updatedAt: new Date().toISOString()
+              };
+              await saveSettings(graph, data.driveId, config, next);
+              onSettings(next);
+              setAdminEdit(undefined);
+            }}
+            onDismiss={() => setAdminEdit(undefined)}
+          />
+        )}
+
         <h4>1. 학생·담임 명단은 이 엑셀 하나에서 읽습니다</h4>
         <p>
           <b>{fileName}</b>{' '}
@@ -163,7 +218,7 @@ export function AdminGuide({ data, graph, config }: { data: IAppData; graph: Gra
         <h4>5. 설정과 소스</h4>
         <ul>
           <li>
-            사이트 주소, 최상위 폴더, 명단 파일 경로는 소스의 <code>src/webparts/reportSorter/services/config.ts</code>(DEFAULT_CONFIG)에 있습니다. 위쪽 &apos;📮 오류·개선 요청&apos;을 받을 사람도 같은 곳(feedbackEmail, feedbackName)에서 바꿉니다.
+            사이트 주소, 최상위 폴더, 명단 파일 경로는 소스의 <code>src/webparts/reportSorter/services/config.ts</code>(DEFAULT_CONFIG)에 있습니다. 관리 담당자는 위 [관리 담당자 바꾸기]로 바꾸며 &apos;{config.rootFolder} › 00. 앱 설정 › 편의 기능 설정.json&apos;에 저장됩니다. 이 파일을 지우면 config.ts의 feedbackEmail({config.feedbackEmail})이 다시 관리 담당자가 됩니다(잠김 대비).
             SharePoint 앱(sppkg) 버전은 테넌트 속성 <code>ReportSorterConfig</code>로 덮어쓸 수 있습니다.
           </li>
           <li>

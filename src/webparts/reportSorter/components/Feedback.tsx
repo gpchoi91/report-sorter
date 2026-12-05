@@ -2,7 +2,7 @@ import * as React from 'react';
 import { DefaultButton, Dialog, DialogFooter, DialogType, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { Graph } from '../services/graph';
-import { IAppConfig, IAppData, DEFAULT_CONFIG } from '../services/config';
+import { IAppConfig, IAppData, adminList } from '../services/config';
 import { shortName } from '../services/classify';
 
 const KINDS = [
@@ -35,8 +35,8 @@ export function FeedbackButton(props: { graph: Graph; config: IAppConfig; data: 
   const [busy, setBusy] = React.useState(false);
   const [result, setResult] = React.useState<{ ok: boolean; text: string } | undefined>();
 
-  const toEmail = props.config.feedbackEmail || DEFAULT_CONFIG.feedbackEmail;
-  const toName = props.config.feedbackName || DEFAULT_CONFIG.feedbackName || '관리 담당자';
+  const admins = adminList(props.config, props.data.settings);
+  const toName = admins.map((p) => p.name).join(', ') || '관리 담당자';
 
   const close = (): void => {
     setOpen(false);
@@ -50,9 +50,14 @@ export function FeedbackButton(props: { graph: Graph; config: IAppConfig; data: 
     setBusy(true);
     setResult(undefined);
     try {
-      const to = await props.graph.findUser(toEmail, toName);
-      if (!to) throw new Error(`받는 사람(${toName})을 학교 계정에서 찾지 못했습니다.`);
-      if (to.id === props.data.me.id) throw new Error('관리 담당자 본인 계정이라 자기 자신에게는 채팅을 보낼 수 없습니다. 다른 선생님 계정으로 시험해 주세요.');
+      const found = await Promise.all(admins.map((p) => props.graph.findUser(p.email, p.name)));
+      const targets = found.filter((u): u is { id: string; displayName: string } => !!u && u.id !== props.data.me.id);
+      if (!targets.length)
+        throw new Error(
+          found.some((u) => u && u.id === props.data.me.id)
+            ? '관리 담당자 본인 계정이라 자기 자신에게는 채팅을 보낼 수 없습니다. 다른 선생님 계정으로 시험해 주세요.'
+            : `받는 사람(${toName})을 학교 계정에서 찾지 못했습니다.`
+        );
       const d = new Date();
       const p = (n: number): string => (n < 10 ? `0${n}` : String(n));
       const html = buildFeedbackHtml({
@@ -63,7 +68,7 @@ export function FeedbackButton(props: { graph: Graph; config: IAppConfig; data: 
         text: text.trim(),
         when: `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
       });
-      await props.graph.sendOneOnOne(props.data.me.id, to.id, html);
+      for (const t of targets) await props.graph.sendOneOnOne(props.data.me.id, t.id, html);
       setResult({ ok: true, text: `${toName} 선생님께 Teams 채팅으로 보냈습니다. 고맙습니다!` });
     } catch (e) {
       setResult({ ok: false, text: `보내지 못했습니다: ${(e as Error).message}` });

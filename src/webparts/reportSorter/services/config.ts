@@ -71,6 +71,8 @@ export interface IPerson {
 export interface IAppSettings {
   /** 수업 변경 안내 담당자(비어 있으면 config 기본값) */
   classChangeManagers?: IPerson[];
+  /** 관리 담당자(오류·개선 요청을 받고 담당자를 바꿀 수 있는 사람). 비어 있으면 config의 feedbackEmail */
+  admins?: IPerson[];
   updatedBy?: string;
   updatedAt?: string;
 }
@@ -145,11 +147,17 @@ export function scheduleFilePath(cfg: IAppConfig): string {
   return `${dir}시간표(담임, 반별).xlsx`;
 }
 
-/** 관리 담당자(오류·개선 요청을 받는 사람)인지 */
-export function isAdmin(cfg: IAppConfig, me: IAppData['me']): boolean {
-  const admin = (cfg.feedbackEmail || DEFAULT_CONFIG.feedbackEmail || '').toLowerCase();
-  const mail = (me.mail || me.userPrincipalName || '').toLowerCase();
-  return !!admin && admin === mail;
+/** 지금 관리 담당자 */
+export function adminList(cfg: IAppConfig, settings: IAppSettings): IPerson[] {
+  if (settings.admins && settings.admins.length) return settings.admins;
+  const email = cfg.feedbackEmail || DEFAULT_CONFIG.feedbackEmail;
+  return email ? [{ name: cfg.feedbackName || DEFAULT_CONFIG.feedbackName || '관리 담당자', email }] : [];
+}
+
+/** 관리 담당자인지 */
+export function isAdmin(cfg: IAppConfig, data: Pick<IAppData, 'me' | 'settings'>): boolean {
+  const mail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
+  return !!mail && adminList(cfg, data.settings).some((p) => (p.email || '').trim().toLowerCase() === mail);
 }
 
 /** 지금 수업 변경 안내 담당자 */
@@ -160,7 +168,7 @@ export function classChangeManagers(cfg: IAppConfig, settings: IAppSettings): IP
 
 /** 수업 변경 안내를 쓸 수 있는 선생님인지(관리 담당자는 언제나) */
 export function isClassChangeManager(cfg: IAppConfig, data: Pick<IAppData, 'me' | 'settings'>, myName: string): boolean {
-  if (isAdmin(cfg, data.me)) return true;
+  if (isAdmin(cfg, data)) return true;
   const mail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
   return classChangeManagers(cfg, data.settings).some((p) =>
     p.email ? p.email.trim().toLowerCase() === mail : p.name.trim() === myName

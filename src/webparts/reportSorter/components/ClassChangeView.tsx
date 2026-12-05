@@ -2,10 +2,6 @@ import * as React from 'react';
 import {
   Checkbox,
   DefaultButton,
-  Dialog,
-  DialogFooter,
-  DialogType,
-  SearchBox,
   Link,
   MessageBar,
   MessageBarType,
@@ -31,7 +27,7 @@ import { Graph, IChatAttachment, isStatus } from '../services/graph';
 import { shortName } from '../services/classify';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { IScheduleGrid, parseSchedule } from '../services/schedule';
-import { ITeacher, attachmentId, matchHomeroom, pickTeachers, searchTeachers } from '../services/teachers';
+import { ITeacher, attachmentId, matchHomeroom, pickTeachers } from '../services/teachers';
 import {
   IChangeSet,
   INotice,
@@ -49,6 +45,7 @@ import {
   remindFields
 } from '../services/classChange';
 import { Guide } from './Guide';
+import { PersonPicker } from './PersonPicker';
 import { useConfirm } from './Confirm';
 
 interface IProps {
@@ -126,14 +123,11 @@ export function ClassChangeView(props: IProps): React.ReactElement {
   const [sendErr, setSendErr] = React.useState<string | undefined>();
   const [remindResult, setRemindResult] = React.useState<{ ok: number; error?: string; url?: string } | undefined>();
   const [ask, confirmEl] = useConfirm();
-  const admin = isAdmin(config, data.me);
+  const admin = isAdmin(config, data);
   const managers = classChangeManagers(config, data.settings);
   const managerNames = managers.map((p) => p.name).join(', ') || myName;
   const withManager = (t: string): string => t.replace(/\{\s*담당자\s*\}/g, managerNames);
   const [mgrEdit, setMgrEdit] = React.useState<IPerson[] | undefined>();
-  const [mgrQuery, setMgrQuery] = React.useState('');
-  const [mgrSaving, setMgrSaving] = React.useState(false);
-  const [mgrErr, setMgrErr] = React.useState<string | undefined>();
 
   // 선생님 계정 + 학기 시간표
   const load = React.useCallback(() => {
@@ -384,23 +378,6 @@ export function ClassChangeView(props: IProps): React.ReactElement {
     );
   };
 
-  const saveManagers = async (): Promise<void> => {
-    if (!mgrEdit) return;
-    setMgrSaving(true);
-    setMgrErr(undefined);
-    try {
-      const next: IAppSettings = { ...data.settings, classChangeManagers: mgrEdit, updatedBy: myName, updatedAt: new Date().toISOString() };
-      await saveSettings(graph, data.driveId, config, next);
-      props.onSettings(next);
-      setMgrEdit(undefined);
-    } catch (e) {
-      setMgrErr((e as Error).message);
-    } finally {
-      setMgrSaving(false);
-    }
-  };
-  const mgrFound = mgrEdit && mgrQuery.trim() ? searchTeachers(teachers, mgrQuery.trim()).slice(0, 8) : [];
-
   return (
     <div>
       <h2 className={styles.sectionTitle}>📅 수업 변경 안내</h2>
@@ -416,8 +393,6 @@ export function ClassChangeView(props: IProps): React.ReactElement {
             text="👤 담당자 바꾸기"
             onClick={() => {
               setMgrEdit(managers.slice());
-              setMgrQuery('');
-              setMgrErr(undefined);
             }}
           />
         )}
@@ -684,60 +659,23 @@ export function ClassChangeView(props: IProps): React.ReactElement {
           </div>
         </div>
       </div>
-      <Dialog
-        hidden={!mgrEdit}
-        onDismiss={() => !mgrSaving && setMgrEdit(undefined)}
-        dialogContentProps={{
-          type: DialogType.normal,
-          title: '수업 변경 담당자 바꾸기',
-          subText: '이 기능(타일)이 보일 선생님을 고릅니다. 관리 담당자에게는 언제나 보입니다.'
-        }}
-        modalProps={{ isBlocking: true, className: styles.reqDialog }}
-        minWidth={360}
-      >
-        <div className={styles.selChips} style={{ marginBottom: 10 }}>
-          {(mgrEdit || []).length === 0 && <span className={styles.muted}>담당자가 없습니다. 아래에서 찾아 넣어 주세요.</span>}
-          {(mgrEdit || []).map((p) => (
-            <span key={p.email || p.name} className={styles.selChip}>
-              {p.name}
-              <button type="button" onClick={() => setMgrEdit((mgrEdit || []).filter((x) => x !== p))} aria-label={`${p.name} 빼기`}>
-                ✕
-              </button>
-            </span>
-          ))}
-        </div>
-        <SearchBox placeholder="선생님 이름으로 찾기" value={mgrQuery} onChange={(_, v) => setMgrQuery(v || '')} />
-        <div className={styles.tList}>
-          {mgrFound.map((t) => {
-            const has = (mgrEdit || []).some((p) => (p.email || '').toLowerCase() === t.email.toLowerCase());
-            return (
-              <button
-                key={t.id}
-                type="button"
-                className={styles.tRow}
-                disabled={has}
-                style={{ border: 0, background: 'none', textAlign: 'left', color: 'inherit', font: 'inherit' }}
-                onClick={() => {
-                  setMgrEdit((mgrEdit || []).concat({ name: t.name, email: t.email }));
-                  setMgrQuery('');
-                }}
-              >
-                <span className={styles.tName}>{has ? '✓ ' : '＋ '}{t.name}</span>
-                <span className={styles.tMeta}>{[t.dept, t.title].filter(Boolean).join(' · ')}</span>
-              </button>
-            );
-          })}
-        </div>
-        {mgrErr && (
-          <MessageBar messageBarType={MessageBarType.error} isMultiline>
-            저장하지 못했습니다: {mgrErr}
-          </MessageBar>
-        )}
-        <DialogFooter>
-          <PrimaryButton text={mgrSaving ? '저장 중...' : '저장'} disabled={mgrSaving} onClick={saveManagers} />
-          <DefaultButton text="취소" disabled={mgrSaving} onClick={() => setMgrEdit(undefined)} />
-        </DialogFooter>
-      </Dialog>
+      {mgrEdit && (
+        <PersonPicker
+          graph={graph}
+          data={data}
+          config={config}
+          title="수업 변경 담당자 바꾸기"
+          subText="이 기능(타일)이 보일 선생님을 고릅니다. 관리 담당자에게는 언제나 보입니다."
+          initial={mgrEdit}
+          onSave={async (list) => {
+            const next: IAppSettings = { ...data.settings, classChangeManagers: list, updatedBy: myName, updatedAt: new Date().toISOString() };
+            await saveSettings(graph, data.driveId, config, next);
+            props.onSettings(next);
+            setMgrEdit(undefined);
+          }}
+          onDismiss={() => setMgrEdit(undefined)}
+        />
+      )}
       {confirmEl}
     </div>
   );

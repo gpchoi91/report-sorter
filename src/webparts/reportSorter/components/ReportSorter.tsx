@@ -244,7 +244,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 <p>필요한 기능이 있으면 교육정보부에 알려주세요.</p>
               </div>
             </div>
-            <AdminGuide data={data} graph={props.graph} config={props.config} />
+            <AdminGuide data={data} graph={props.graph} config={props.config} onSettings={(settings) => setData({ ...data, settings })} />
           </>
         )}
 
