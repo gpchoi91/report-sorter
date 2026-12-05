@@ -21,6 +21,8 @@ import {
   analyzeSheet,
   analyzeWorkbook,
   createLogWorkbook,
+  LOG_LINK_COL,
+  hyperlinkFormula,
   loadWorkbook,
   splitWorkbook
 } from './excelSplit';
@@ -346,7 +348,9 @@ async function appendLog(o: IRunOptions, classPath: string, code: string, rows: 
   const mapped = rows.map((r) =>
     cols.map((c) => {
       const i = LOG_COLUMNS.indexOf(c);
-      return i >= 0 && r[i] !== undefined ? r[i] : '';
+      const v = i >= 0 && r[i] !== undefined ? r[i] : '';
+      // 표에 글자로 넣은 주소는 엑셀이 링크로 바꾸지 않으므로 HYPERLINK 수식으로 넣는다
+      return i === LOG_LINK_COL ? hyperlinkFormula(String(v)) || v : v;
     })
   );
   await o.graph.addTableRows(o.driveId, existing.id, LOG_TABLE, mapped);

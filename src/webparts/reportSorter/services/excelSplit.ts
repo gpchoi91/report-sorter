@@ -375,6 +375,38 @@ export async function splitWorkbook(
 
 /** 참여기록 엑셀(처음 만들 때) */
 export const LOG_TABLE = 'ParticipationLog';
+/** 참여기록 '파일 링크' 열 위치(0부터) */
+export const LOG_LINK_COL = 6;
+export const LINK_TEXT = '파일 열기';
+
+/** 엑셀 HYPERLINK 수식은 주소가 255자를 넘으면 오류가 나므로 한글을 풀어 짧게 쓴다 */
+export function hyperlinkFormula(url: string): string | undefined {
+  if (!/^https?:\/\//.test(url)) return undefined;
+  let u = url;
+  try {
+    u = decodeURI(url).replace(/ /g, '%20');
+  } catch {
+    /* 그대로 */
+  }
+  if (u.length > 255) u = url;
+  if (u.length > 255) return undefined;
+  return `=HYPERLINK("${u.replace(/"/g, '""')}","${LINK_TEXT}")`;
+}
+
+/** 셀에서 링크 주소를 꺼낸다(하이퍼링크, HYPERLINK 수식, 글자 주소 모두) */
+export function cellLink(v: ExcelJSType.CellValue): string {
+  if (v && typeof v === 'object' && !(v instanceof Date)) {
+    const o = v as unknown as Record<string, unknown>;
+    if (typeof o.hyperlink === 'string') return o.hyperlink;
+    if (typeof o.formula === 'string') {
+      const m = /HYPERLINK\(\s*"((?:[^"]|"")+)"/i.exec(o.formula);
+      if (m) return m[1].replace(/""/g, '"');
+    }
+  }
+  const t = cellText(v).trim();
+  return /^https?:\/\//.test(t) ? t : '';
+}
+
 export const LOG_COLUMNS = ['학번', '이름', '활동명', '제출일시', '담당 교사', '파일 이름', '파일 링크', '활동 설명', '생기부 영역', '비고'];
 
 /** 첫 기록과 함께 참여기록 통합 문서를 만든다(빈 표는 엑셀에서 손상으로 보일 수 있어 첫 행들을 같이 넣음) */
@@ -390,6 +422,15 @@ export async function createLogWorkbook(title: string, rows: (string | number)[]
     style: { theme: 'TableStyleMedium2', showRowStripes: true },
     columns: LOG_COLUMNS.map((n) => ({ name: n, filterButton: true })),
     rows
+  });
+  // 링크를 진짜 하이퍼링크로(글자로만 넣으면 셀을 한 번 고쳐야 링크가 됨)
+  rows.forEach((r, i) => {
+    const url = String(r[LOG_LINK_COL] || '');
+    if (/^https?:\/\//.test(url)) {
+      const cell = ws.getCell(i + 2, LOG_LINK_COL + 1);
+      cell.value = { text: LINK_TEXT, hyperlink: url };
+      cell.font = { color: { argb: 'FF0563C1' }, underline: true };
+    }
   });
   [10, 10, 24, 18, 12, 36, 50, 40, 20, 30].forEach((w, i) => (ws.getColumn(i + 1).width = w));
   ws.views = [{ state: 'frozen', ySplit: 1 }];

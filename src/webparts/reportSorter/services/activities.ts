@@ -1,6 +1,6 @@
 import { Graph, IDriveItem } from './graph';
 import { IHomeroom, classFolderName, toClassCode, yearFolderName } from './classify';
-import { LOG_COLUMNS, cellText, loadWorkbook } from './excelSplit';
+import { LOG_COLUMNS, cellLink, cellText, loadWorkbook } from './excelSplit';
 
 /** 학년도 폴더 아래 모든 반의 활동 폴더 이름을 모은다(활동명 자동완성용) */
 export async function listActivityNames(graph: Graph, driveId: string, root: string, year: number): Promise<string[]> {
@@ -64,7 +64,7 @@ export async function readLog(graph: Graph, driveId: string, root: string, year:
       when: get(col[3]),
       teacher: get(col[4]),
       fileName: get(col[5]),
-      url: get(col[6]),
+      url: col[6] > 0 ? cellLink(row.getCell(col[6]).value) : '',
       description: get(col[7]),
       areas: get(col[8]),
       remark: get(col[9])
