@@ -120,17 +120,11 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             </span>
           </button>
           <nav className={styles.nav}>
-            {data &&
-              FEATURES.map((f) => (
-                <button
-                  key={f.key}
-                  type="button"
-                  className={`${styles.navBtn} ${role === f.key ? styles.navOn : ''}`}
-                  onClick={() => choose(f.key)}
-                >
-                  {f.icon} <span className={styles.navText}>{f.title}</span>
-                </button>
-              ))}
+            {feature && (
+              <button type="button" className={styles.navBtn} onClick={() => choose(undefined)} title="처음 화면으로">
+                ← 처음 화면
+              </button>
+            )}
             {data && (
               <span className={styles.navHelp}>
                 <HelpToggle />
@@ -169,7 +163,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               <ul>
                 <li>활동을 진행하고 학생 보고서를 걷은 선생님은 <b>보고서 올리기</b>를 고르세요.</li>
                 <li>우리 반 학생이 낸 보고서를 받아 보려는 담임 선생님은 <b>보고서 확인하기</b>를 고르세요.</li>
-                <li>위쪽 메뉴로 언제든 다른 기능으로 옮겨 갈 수 있고, 왼쪽 위 학교 이름을 누르면 이 화면으로 돌아옵니다.</li>
+                <li>기능 안에서는 오른쪽 위 <b>← 처음 화면</b>이나 왼쪽 위 학교 이름을 누르면 이 화면으로 돌아옵니다.</li>
               </ul>
             </Guide>
             <div className={styles.roleGrid}>
