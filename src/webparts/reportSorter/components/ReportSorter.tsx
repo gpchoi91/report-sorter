@@ -13,6 +13,7 @@ import { SendChatView } from './SendChatView';
 import { ScheduleView } from './ScheduleView';
 import { ClassChangeView } from './ClassChangeView';
 import { FeedbackButton } from './Feedback';
+import { LOGO_URI } from './logo';
 import { Guide, HelpToggle } from './Guide';
 
 type Role = 'chat' | 'classChange' | 'upload' | 'homeroom' | 'lookup' | 'schedule';
@@ -157,7 +158,9 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
       <div className={`${styles.app} ${props.isDarkTheme ? styles.dark : ''}`}>
         <header className={styles.banner}>
           <button type="button" className={styles.brand} onClick={() => choose(undefined)} title="처음 화면으로">
-            <span className={styles.logo}>🏫</span>
+            <span className={styles.logo}>
+              <img src={LOGO_URI} alt="" />
+            </span>
             <span>
               <span className={styles.brandName}>{APP_NAME}</span>
               <span className={styles.brandSub}>{feature ? `${feature.icon} ${feature.title}` : '선생님 업무를 조금 더 편하게'}</span>

@@ -3,7 +3,7 @@
   "solution": {
     "name": "학생 보고서 분류",
     "id": "7d3ab1d7-c3d2-463d-92a7-9959484d97f8",
-    "version": "1.6.3.0",
+    "version": "1.6.4.0",
     "includeClientSideAssets": true,
     "skipFeatureDeployment": true,
     "developer": {
