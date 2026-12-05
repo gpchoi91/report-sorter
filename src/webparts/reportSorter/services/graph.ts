@@ -18,6 +18,24 @@ export interface IDriveItem {
   folder?: { childCount: number };
   file?: { mimeType: string };
   '@microsoft.graph.downloadUrl'?: string;
+  eTag?: string;
+}
+
+export interface IDirUser {
+  id: string;
+  displayName: string;
+  mail?: string;
+  userPrincipalName: string;
+  department?: string;
+  jobTitle?: string;
+  accountEnabled?: boolean;
+}
+
+/** Teams 채팅 첨부(OneDrive 파일 참조) */
+export interface IChatAttachment {
+  id: string;
+  url: string;
+  name: string;
 }
 
 export class GraphError extends Error {
@@ -291,8 +309,38 @@ export class Graph {
     return undefined;
   }
 
+  /** 학교 계정 전체(부서·직함 포함, User.Read.All 필요) */
+  public async listUsers(): Promise<IDirUser[]> {
+    const out: IDirUser[] = [];
+    let next: string | undefined =
+      '/users?$select=id,displayName,mail,userPrincipalName,department,jobTitle,accountEnabled&$top=999';
+    while (next) {
+      const page: { value: IDirUser[]; '@odata.nextLink'?: string } = await this.call('GET', next);
+      out.push(...page.value);
+      next = page['@odata.nextLink'];
+    }
+    return out;
+  }
+
+  public async myDriveId(): Promise<string> {
+    const d = await this.call<{ id: string }>('GET', '/me/drive?$select=id');
+    return d.id;
+  }
+
+  /** 파일을 지정한 사람들만 볼 수 있게 공유(알림 메일은 보내지 않음) */
+  public async shareWith(driveId: string, itemId: string, emails: string[]): Promise<void> {
+    for (let i = 0; i < emails.length; i += 50) {
+      await this.call('POST', `/drives/${driveId}/items/${itemId}/invite`, {
+        recipients: emails.slice(i, i + 50).map((email) => ({ email })),
+        requireSignIn: true,
+        sendInvitation: false,
+        roles: ['read']
+      });
+    }
+  }
+
   /** 1:1 채팅을 만들거나(이미 있으면 그 채팅을 돌려받음) 메시지를 보낸다 */
-  public async sendOneOnOne(myId: string, otherId: string, html: string): Promise<void> {
+  public async sendOneOnOne(myId: string, otherId: string, html: string, attachments?: IChatAttachment[]): Promise<void> {
     const chat = await this.call<{ id: string }>('POST', '/chats', {
       chatType: 'oneOnOne',
       members: [myId, otherId].map((id) => ({
@@ -301,7 +349,13 @@ export class Graph {
         'user@odata.bind': `https://graph.microsoft.com/v1.0/users('${id}')`
       }))
     });
-    await this.call('POST', `/chats/${chat.id}/messages`, { body: { contentType: 'html', content: html } });
+    const tags = (attachments || []).map((a) => `<attachment id="${a.id}"></attachment>`).join('');
+    await this.call('POST', `/chats/${chat.id}/messages`, {
+      body: { contentType: 'html', content: html + tags },
+      ...(attachments && attachments.length
+        ? { attachments: attachments.map((a) => ({ id: a.id, contentType: 'reference', contentUrl: a.url, name: a.name })) }
+        : {})
+    });
   }
 }
 

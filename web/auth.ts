@@ -13,7 +13,9 @@ export const GRAPH_SCOPES = [
   'https://graph.microsoft.com/User.ReadBasic.All',
   'https://graph.microsoft.com/Sites.ReadWrite.All',
   'https://graph.microsoft.com/Chat.Create',
-  'https://graph.microsoft.com/ChatMessage.Send'
+  'https://graph.microsoft.com/ChatMessage.Send',
+  'https://graph.microsoft.com/User.Read.All',
+  'https://graph.microsoft.com/Files.ReadWrite'
 ];
 
 export interface IWebConfig {

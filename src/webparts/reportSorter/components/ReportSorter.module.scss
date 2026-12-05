@@ -669,3 +669,55 @@
 .hrName { font-size: 17px; font-weight: 700; margin: 2px 0; }
 .hrBtns { display: flex; gap: 10px; margin-top: 6px; font-size: 12px; }
 .copilotNote { margin: 4px 0 0; font-size: 12px; color: var(--rs-warn); font-weight: 600; }
+
+// ---------- 선생님께 채팅 보내기 ----------
+.chatSplit {
+  display: grid; grid-template-columns: minmax(280px, 400px) 1fr; gap: 16px; align-items: start; margin-top: 12px;
+  @media (max-width: 760px) { grid-template-columns: 1fr; }
+}
+.pickPanel, .composePanel { background: var(--rs-card); border-radius: 12px; box-shadow: var(--rs-shadow); padding: 14px; min-width: 0; }
+.panelTitle { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 600; margin-bottom: 10px; font-size: 14px; }
+.spacer { flex: 1; }
+.groupRow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
+.groupChip {
+  display: inline-flex; align-items: center; border: 1px solid var(--rs-border); border-radius: 999px; background: var(--rs-sub); overflow: hidden;
+  button { border: 0; background: none; color: var(--rs-text); font: inherit; font-size: 13px; padding: 5px 10px; cursor: pointer; b { margin-left: 2px; } }
+  button:disabled { opacity: .5; cursor: default; }
+  &:hover { border-color: var(--rs-accent); }
+  &.groupOn { background: var(--rs-accent); border-color: var(--rs-accent); button { color: #fff; } }
+}
+.groupX { padding: 5px 8px 5px 2px !important; font-size: 11px !important; opacity: .7; }
+.pickSearch { margin: 4px 0 8px; }
+.deptList { max-height: 60vh; overflow-y: auto; margin: 0 -4px; padding: 0 4px; }
+.dept { border-bottom: 1px solid var(--rs-line); }
+.deptHead { display: flex; align-items: center; gap: 2px; padding: 4px 0; }
+.deptName {
+  flex: 1; display: flex; align-items: center; gap: 8px; border: 0; background: none; color: var(--rs-text);
+  font: inherit; font-size: 14px; font-weight: 600; padding: 6px 4px; cursor: pointer; text-align: left;
+  &:hover { color: var(--rs-accent); }
+}
+.deptArrow { margin-left: auto; color: var(--rs-muted); }
+.tList { display: flex; flex-direction: column; padding: 0 0 6px 4px; max-height: 60vh; overflow-y: auto; }
+.tRow {
+  display: flex; align-items: center; gap: 4px; padding: 5px 6px; border-radius: 6px; cursor: pointer; font-size: 13px;
+  &:hover { background: var(--rs-sub); }
+  &.tOn { background: var(--rs-accent-soft); }
+  &.tMe { opacity: .6; cursor: default; }
+}
+.tName { font-weight: 600; white-space: nowrap; }
+.tMeta { margin-left: auto; color: var(--rs-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.selChips, .fileChips { display: flex; flex-wrap: wrap; gap: 6px; max-height: 160px; overflow-y: auto; }
+.fileChips { margin-top: 6px; }
+.selChip {
+  display: inline-flex; align-items: center; gap: 4px; padding: 3px 4px 3px 10px; border-radius: 999px;
+  background: var(--rs-accent-soft); font-size: 12px;
+  button { border: 0; background: none; color: var(--rs-muted); cursor: pointer; font-size: 11px; padding: 2px 6px; border-radius: 50%; &:hover { background: var(--rs-card); color: var(--rs-bad); } }
+  &.st_ok { background: #dff6dd; color: #0e5c0e; }
+  &.st_fail { background: var(--rs-bad-soft); color: var(--rs-bad); }
+  &.st_sending { outline: 2px solid var(--rs-accent); }
+}
+.dark .selChip.st_ok { background: #1f3b2b; color: #92c353; }
+.composeTools { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+.dropSmall { padding: 14px 10px; margin: 10px 0 0; font-size: 13px; }
+.attPreview { margin-top: 8px; padding: 6px 10px; border-radius: 6px; background: var(--rs-card); border: 1px solid var(--rs-border); font-size: 12px; }
+.composeSend { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
