@@ -41,6 +41,8 @@ import {
   missingFields,
   parseId,
   postToChannel,
+  prepareBannerImage,
+  IBannerImage,
   CHANNEL_SCOPES
 } from '../services/enrollment';
 import { Guide } from './Guide';
@@ -489,6 +491,7 @@ function InputTab(
   const savedHead = (data.settings.enrollment && data.settings.enrollment.head) || '';
   const [head, setHead] = React.useState(() => (savedHead ? savedHead.replace(/\{날짜\}/g, koDate(new Date())) : defaultHead()));
   const [extra, setExtra] = React.useState('');
+  const [image, setImage] = React.useState<(IBannerImage & { dataUrl: string; name: string }) | undefined>();
   const [subject, setSubject] = React.useState(`학적변동 안내 (${koDate(new Date())})`);
   const [posting, setPosting] = React.useState(false);
   const [postMsg, setPostMsg] = React.useState<{ type: MessageBarType; text: string } | undefined>();
@@ -621,13 +624,15 @@ function InputTab(
     setPosting(true);
     setPostMsg(undefined);
     try {
-      const r = await postToChannel(graph, channel, html, { title: subject.trim() || undefined });
-      setPostMsg({
-        type: MessageBarType.success,
-        text: r.announcement
-          ? `${channel.teamName} › ${channel.channelName} 채널에 알림으로 올렸습니다.`
-          : `${channel.teamName} › ${channel.channelName} 채널에 올렸습니다(알림 형식이 거절되어 일반 게시로 올렸습니다).`
-      });
+      const r = await postToChannel(graph, channel, html, { title: subject.trim() || undefined, image });
+      const where = `${channel.teamName} › ${channel.channelName}`;
+      const text: Record<string, string> = {
+        bannerImage: `${where} 채널에 배경 이미지 알림으로 올렸습니다.`,
+        banner: `${where} 채널에 알림으로 올렸습니다.`,
+        bannerInlineImage: `${where} 채널에 알림으로 올렸습니다. 배경 이미지는 Teams가 받아 주지 않아 글 안에 그림으로 넣었습니다.`,
+        plain: `${where} 채널에 올렸습니다(알림 형식이 거절되어 일반 게시로 올렸습니다).`
+      };
+      setPostMsg({ type: MessageBarType.success, text: text[r] });
       props.setPending(pending.filter((_, i) => picked[i] === false));
       // 머리말을 바꿨으면 날짜 부분을 {날짜}로 바꿔 저장해 다음에도 쓴다
       const tmpl = head.replace(koDate(new Date()), '{날짜}');
@@ -778,6 +783,36 @@ function InputTab(
             </>
           )}
           <TextField label="알림 제목(배너)" value={subject} onChange={(_, v) => setSubject(v || '')} />
+          <div className={styles.enCheck} style={{ margin: '8px 0 4px', flexWrap: 'wrap' }}>
+            <span style={{ fontWeight: 600 }}>배경 이미지(선택)</span>
+            <label className={styles.enBtn}>
+              🖼️ {image ? '다른 그림 고르기' : '그림 고르기'}
+              <input
+                type="file"
+                accept="image/*"
+                style={{ display: 'none' }}
+                onChange={async (ev) => {
+                  const f = ev.target.files && ev.target.files[0];
+                  ev.target.value = '';
+                  if (!f) return;
+                  try {
+                    const im = await prepareBannerImage(f);
+                    setImage({ ...im, name: f.name });
+                  } catch (err) {
+                    setPostMsg({ type: MessageBarType.error, text: (err as Error).message });
+                  }
+                }}
+              />
+            </label>
+            {image && (
+              <>
+                <span className={styles.muted}>{image.name}</span>
+                <button type="button" className={styles.enBtn} onClick={() => setImage(undefined)}>
+                  ✕ 빼기
+                </button>
+              </>
+            )}
+          </div>
           <TextField label="첫 줄" value={head} onChange={(_, v) => setHead(v || '')} />
           <TextField label="덧붙일 말(선택)" multiline autoAdjustHeight value={extra} onChange={(_, v) => setExtra(v || '')} />
           <div className={styles.muted} style={{ marginTop: 12 }}>
@@ -785,7 +820,18 @@ function InputTab(
           </div>
           <div className={styles.chatBubble}>
             {subject.trim() && (
-              <div style={{ background: 'linear-gradient(135deg,#7f85f5,#5b5fc7)', color: '#fff', borderRadius: 6, padding: '18px 14px', fontWeight: 700, fontSize: 18, marginBottom: 8 }}>
+              <div
+                style={{
+                  background: image ? `center / cover no-repeat url(${image.dataUrl})` : 'linear-gradient(135deg,#7f85f5,#5b5fc7)',
+                  color: '#fff',
+                  textShadow: image ? '0 1px 4px rgba(0,0,0,.7)' : undefined,
+                  borderRadius: 6,
+                  padding: '28px 14px',
+                  fontWeight: 700,
+                  fontSize: 18,
+                  marginBottom: 8
+                }}
+              >
                 {subject}
               </div>
             )}

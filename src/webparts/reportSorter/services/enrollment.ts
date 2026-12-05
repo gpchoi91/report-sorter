@@ -525,51 +525,119 @@ export async function listChannels(graph: Graph, teamId: string): Promise<{ id: 
   return r.value;
 }
 
+export interface IBannerImage {
+  /** base64(머리 'data:' 없이) */
+  base64: string;
+  contentType: string;
+  width: number;
+  height: number;
+}
+
+export type PostResult = 'bannerImage' | 'banner' | 'bannerInlineImage' | 'plain';
+
 /**
  * 채널에 Teams '알림'(배너 공지) 형식으로 올린다. title이 배너 큰 제목이 된다.
- * 배너 형식이 거절되면(400) 제목이 있는 일반 게시로 다시 올리고 announcement=false를 돌려준다.
+ * 배너 형식은 공식 문서에 없는 방식이라, 거절(400)되면 차례로 더 단순한 형식으로 다시 올린다:
+ *  배경 이미지 배너 → 색 배너(+이미지는 본문에) → 제목 있는 일반 게시
  */
 export async function postToChannel(
   graph: Graph,
   ch: IChannelRef,
   html: string,
-  opts?: { title?: string; subheading?: string }
-): Promise<{ announcement: boolean }> {
+  opts?: { title?: string; image?: IBannerImage }
+): Promise<PostResult> {
   const o = opts || {};
   const url = `/teams/${ch.teamId}/channels/${encodeURIComponent(ch.channelId)}/messages`;
-  if (o.title) {
-    const id = `ann${Date.now()}`;
+  const post = (body: unknown): Promise<unknown> => graph.call('POST', url, body, undefined, CHANNEL_SCOPES);
+  const id = `ann${Date.now()}`;
+  const banner = (details: unknown, type: string, content: string, hosted?: unknown[]): unknown => ({
+    body: { contentType: 'html', content: `<attachment id="${id}"></attachment>${content}` },
+    attachments: [
+      {
+        id,
+        contentType: 'application/vnd.microsoft.teams.messaging-announcementBanner',
+        content: JSON.stringify({ title: o.title, cardImageType: type, cardImageDetails: details })
+      }
+    ],
+    ...(hosted ? { hostedContents: hosted } : {})
+  });
+  const hosted = (n: string): unknown => ({
+    '@microsoft.graph.temporaryId': n,
+    contentBytes: o.image!.base64,
+    contentType: o.image!.contentType
+  });
+  const tryPost = async (body: unknown): Promise<boolean> => {
     try {
-      await graph.call(
-        'POST',
-        url,
-        {
-          ...(o.subheading ? { subject: o.subheading } : {}),
-          body: { contentType: 'html', content: `<attachment id="${id}"></attachment>${html}` },
-          attachments: [
-            {
-              id,
-              contentType: 'application/vnd.microsoft.teams.messaging-announcementBanner',
-              content: JSON.stringify({ title: o.title, cardImageType: 'colorTheme', cardImageDetails: { colorTheme: 'periwinkle' } })
-            }
-          ]
-        },
-        undefined,
-        CHANNEL_SCOPES
-      );
-      return { announcement: true };
+      await post(body);
+      return true;
     } catch (e) {
-      if (!isStatus(e, 400)) throw e;
+      if (isStatus(e, 400)) return false;
+      throw e;
     }
+  };
+
+  if (o.title && o.image) {
+    const img = o.image;
+    const ok = await tryPost(
+      banner(
+        {
+          uploadedImageDetail: {
+            originalImage: {
+              source: '../hostedContents/1/$value',
+              width: img.width,
+              height: img.height,
+              croppedWidth: img.width,
+              croppedHeight: img.height,
+              leftMargin: 0,
+              topMargin: 0,
+              imageContentType: img.contentType
+            },
+            croppedImage: { source: '../hostedContents/2/$value' }
+          }
+        },
+        'uploadedImage',
+        html,
+        [hosted('1'), hosted('2')]
+      )
+    );
+    if (ok) return 'bannerImage';
+    const ok2 = await tryPost(
+      banner({ colorTheme: 'periwinkle' }, 'colorTheme', `<p><img src="../hostedContents/1/$value" style="max-width:100%"></p>${html}`, [hosted('1')])
+    );
+    if (ok2) return 'bannerInlineImage';
   }
-  await graph.call(
-    'POST',
-    url,
-    { ...(o.title ? { subject: o.title } : {}), body: { contentType: 'html', content: html } },
-    undefined,
-    CHANNEL_SCOPES
-  );
-  return { announcement: false };
+  if (o.title && !o.image) {
+    if (await tryPost(banner({ colorTheme: 'periwinkle' }, 'colorTheme', html))) return 'banner';
+  }
+  await post({ ...(o.title ? { subject: o.title } : {}), body: { contentType: 'html', content: html } });
+  return 'plain';
+}
+
+/** 그림 파일을 배너 크기(가로 최대 1600px) JPEG로 줄인다 */
+export async function prepareBannerImage(file: File): Promise<IBannerImage & { dataUrl: string }> {
+  const url = URL.createObjectURL(file);
+  try {
+    const im = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const x = new Image();
+      x.onload = () => resolve(x);
+      x.onerror = () => reject(new Error('그림을 읽지 못했습니다.'));
+      x.src = url;
+    });
+    const scale = Math.min(1, 1600 / im.naturalWidth);
+    const w = Math.round(im.naturalWidth * scale);
+    const h = Math.round(im.naturalHeight * scale);
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const g = c.getContext('2d')!;
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, w, h);
+    g.drawImage(im, 0, 0, w, h);
+    const dataUrl = c.toDataURL('image/jpeg', 0.85);
+    return { dataUrl, base64: dataUrl.slice(dataUrl.indexOf(',') + 1), contentType: 'image/jpeg', width: w, height: h };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
 /** 구분별 건수 '전입 1명, 전출 2명' */
