@@ -243,6 +243,28 @@ export interface INotice {
   roles: Role[];
   /** 날짜 → 줄들 */
   byDate: { [date: string]: string[] };
+  /** 날짜 → 바뀌는 반(학년*100+반) */
+  classes?: { [date: string]: number[] };
+}
+
+/** 반 목록을 '1학년 2반·5반, 2학년 3반'처럼 */
+export function classSummary(codes: number[]): string {
+  const sorted = codes.slice().sort((a, b) => a - b);
+  const byGrade: { [g: number]: number[] } = {};
+  sorted.forEach((c) => (byGrade[Math.floor(c / 100)] = byGrade[Math.floor(c / 100)] || []).push(c % 100));
+  return Object.keys(byGrade)
+    .map((g) => `${g}학년 ${byGrade[Number(g)].map((c) => `${c}반`).join('·')}`)
+    .join(', ');
+}
+
+/** '12월 7일(월) 2학년 1반·2반, 12월 8일(화) 2학년 3반' 줄들 */
+export function summaryLines(n: INotice, only?: string): string[] {
+  const cl = n.classes || {};
+  return Object.keys(cl)
+    .filter((d) => !only || d === only)
+    .sort()
+    .filter((d) => cl[d].length)
+    .map((d) => `${dateLabel(d)} ${classSummary(cl[d])}`);
 }
 
 const clsLabel = (c: IChange): string => (c.grade ? `${c.grade}학년 ${c.cls}반` : '');
@@ -297,7 +319,7 @@ export function homeroomEntries(c: IChange): { grade: number; cls: number; line:
 export function buildNotices(changes: IChange[], homeroomOf: (g: number, c: number) => string | undefined): INotice[] {
   const map: { [name: string]: INotice } = {};
   const get = (name: string, role: Role): INotice => {
-    const n = (map[name] = map[name] || { name, roles: [], byDate: {} });
+    const n = (map[name] = map[name] || { name, roles: [], byDate: {}, classes: {} });
     if (n.roles.indexOf(role) < 0) n.roles.push(role);
     return n;
   };
@@ -305,12 +327,27 @@ export function buildNotices(changes: IChange[], homeroomOf: (g: number, c: numb
     const l = (n.byDate[date] = n.byDate[date] || []);
     if (l.indexOf(line) < 0) l.push(line);
   };
+  const addClass = (n: INotice, date: string, gc?: { grade: number; cls: number }): void => {
+    if (!gc) return;
+    const l = (n.classes![date] = n.classes![date] || []);
+    const code = gc.grade * 100 + gc.cls;
+    if (l.indexOf(code) < 0) l.push(code);
+  };
   const sorted = changes.slice().sort((a, b) => a.date.localeCompare(b.date) || a.period - b.period);
   for (const c of sorted) {
-    add(get(c.teacher, c.kind === 'out' ? 'original' : 'changed'), c.date, teacherLine(c));
+    const t = get(c.teacher, c.kind === 'out' ? 'original' : 'changed');
+    add(t, c.date, teacherLine(c));
+    if (c.grade) addClass(t, c.date, { grade: c.grade, cls: c.cls! });
+    else {
+      addClass(t, c.date, slotClass(c.before));
+      addClass(t, c.date, slotClass(c.after));
+    }
     for (const e of homeroomEntries(c)) {
       const hr = homeroomOf(e.grade, e.cls);
-      if (hr) add(get(hr, 'homeroom'), c.date, `${e.grade}학년 ${e.cls}반 ${e.line}`);
+      if (!hr) continue;
+      const h = get(hr, 'homeroom');
+      add(h, c.date, `${e.grade}학년 ${e.cls}반 ${e.line}`);
+      addClass(h, c.date, e);
     }
   }
   return Object.keys(map)
@@ -330,6 +367,11 @@ export function fill(template: string, name: string): string {
 export function noticeHtml(n: INotice, head: string, foot: string, appName: string): string {
   const parts: string[] = ['<b>📅 수업 변경 안내</b><br>'];
   if (head.trim()) parts.push(esc(fill(head.trim(), n.name)).replace(/\r?\n/g, '<br>') + '<br>');
+  const sum = summaryLines(n);
+  if (sum.length) {
+    parts.push('<br><b>📌 수업이 바뀌는 날과 반</b><br>');
+    sum.forEach((l) => parts.push(`· ${esc(l)}<br>`));
+  }
   Object.keys(n.byDate)
     .sort()
     .forEach((d) => {
@@ -344,7 +386,7 @@ export function noticeHtml(n: INotice, head: string, foot: string, appName: stri
 /** 당일 아침 알림 HTML */
 export function reminderHtml(n: INotice, date: string, sender: string): string {
   return [
-    `<b>⏰ 오늘(${esc(dateLabel(date))}) 수업 변경이 있습니다</b><br>`,
+    `<b>⏰ 오늘(${esc(dateLabel(date))}) ${esc(classSummary((n.classes || {})[date] || []) || '수업')} 수업 변경이 있습니다</b><br>`,
     ...n.byDate[date].map((l) => `· ${esc(l)}<br>`),
     `<br><i style="color:#888">※ ${esc(sender)} 선생님이 보낸 수업 변경 안내의 당일 알림으로, 앱에서 자동으로 보낸 메시지입니다. 답장하지 않으셔도 됩니다.</i>`
   ].join('');

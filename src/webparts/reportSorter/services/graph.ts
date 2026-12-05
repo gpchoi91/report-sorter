@@ -358,11 +358,14 @@ export class Graph {
     name: string,
     columns: Record<string, unknown>[]
   ): Promise<{ id: string; webUrl: string }> {
-    return this.call<{ id: string; webUrl: string }>('POST', `/sites/${siteId}/lists`, {
-      displayName: name,
-      columns,
-      list: { template: 'genericList' }
-    });
+    // 목록 만들기는 Sites.Manage.All이 필요하다(관리 담당자만, 처음 한 번 동의 창이 뜰 수 있음)
+    return this.call<{ id: string; webUrl: string }>(
+      'POST',
+      `/sites/${siteId}/lists`,
+      { displayName: name, columns, list: { template: 'genericList' } },
+      undefined,
+      ['https://graph.microsoft.com/Sites.Manage.All']
+    );
   }
 
   public async addListItem(siteId: string, listId: string, fields: Record<string, unknown>): Promise<void> {

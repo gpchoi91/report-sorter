@@ -1,4 +1,4 @@
-import { buildNotices, noticeGroup, changeDates, nearestDate, noticeHtml, parseCover, parseDiff, remapDates, reminderHtml, remindFields, slotClass } from './classChange';
+import { buildNotices, classSummary, noticeGroup, changeDates, nearestDate, noticeHtml, parseCover, parseDiff, remapDates, reminderHtml, remindFields, slotClass } from './classChange';
 import { IScheduleGrid } from './schedule';
 
 const today = new Date(2026, 11, 5); // 2026-12-05(토)
@@ -66,11 +66,18 @@ describe('classChange', () => {
     expect(moved[0].date).toBe('2026-12-08');
   });
 
+  it('반 요약', () => {
+    expect(classSummary([205, 102, 201, 105])).toBe('1학년 2반·5반, 2학년 1반·5반');
+  });
+
   it('안내 문구에 앱 자동 발송·답장 불필요 안내', () => {
     const ns = buildNotices([{ date: '2026-12-07', period: 2, kind: 'cover', teacher: '김철수', other: '임지예', grade: 1, cls: 2 }], () => undefined);
     const html = noticeHtml(ns[0], '{이름} 선생님, 안녕하세요.', '문의: 김태완 선생님', '대진고 편의 기능');
     expect(html).toContain('김철수 선생님, 안녕하세요.');
     expect(html).toContain('12월 7일(월)');
+    expect(html).toContain('📌 수업이 바뀌는 날과 반');
+    expect(html).toContain('12월 7일(월) 1학년 2반');
+    expect(reminderHtml(ns[0], '2026-12-07', '김태완')).toContain('1학년 2반 수업 변경이 있습니다');
     expect(html).toContain('대진고 편의 기능 앱에서 자동으로 보낸 안내');
     expect(html).toContain('답장하지 않으셔도 됩니다');
     expect(reminderHtml(ns[0], '2026-12-07', '김태완')).toContain('답장하지 않으셔도 됩니다');

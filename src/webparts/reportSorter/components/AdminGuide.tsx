@@ -1,5 +1,7 @@
 import * as React from 'react';
-import { Link } from '@fluentui/react';
+import { DefaultButton, Link, MessageBar, MessageBarType } from '@fluentui/react';
+import { REMIND_COLUMNS, REMIND_LIST } from '../services/classChange';
+import { isStatus } from '../services/graph';
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph, IDriveItem } from '../services/graph';
@@ -17,6 +19,22 @@ export function AdminGuide({ data, graph, config }: { data: IAppData; graph: Gra
       .then(setRoster)
       .catch(() => undefined);
   }, [open, roster, graph, data.rosterDriveId, config.rosterFilePath]);
+
+  const [listState, setListState] = React.useState<{ busy?: boolean; url?: string; made?: boolean; error?: string }>({});
+  const listName = config.remindListName || REMIND_LIST;
+  const makeList = async (): Promise<void> => {
+    setListState({ busy: true });
+    try {
+      const siteId = await graph.getSiteId(config.siteUrl);
+      const found = await graph.getList(siteId, listName);
+      const l = found || (await graph.createList(siteId, listName, REMIND_COLUMNS));
+      setListState({ url: l.webUrl, made: !found });
+    } catch (e) {
+      setListState({
+        error: isStatus(e, 403) ? '목록을 만들 권한이 없습니다. 사이트 소유자 계정으로 시도하거나 아래처럼 직접 만들어 주세요.' : (e as Error).message
+      });
+    }
+  };
 
   const noEmail = data.homerooms.filter((h) => !h.teacherEmail);
   const fileName = config.rosterFilePath.split('/').pop();
@@ -98,9 +116,27 @@ export function AdminGuide({ data, graph, config }: { data: IAppData; graph: Gra
           담당 선생님과 관리 담당자에게만 보입니다. 담당자는 수업 변경 안내 화면 위쪽의 <b>[담당자 바꾸기]</b>로 관리 담당자만 바꿀 수 있고, 사이트 문서 ›{' '}
           {config.rootFolder} › 00. 앱 설정 › 편의 기능 설정.json에 저장됩니다.
         </p>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', margin: '6px 0' }}>
+          <DefaultButton text={listState.busy ? '만드는 중...' : `📋 '${listName}' 목록 만들기(확인)`} disabled={listState.busy} onClick={makeList} />
+          {listState.url && (
+            <Link href={listState.url} target="_blank">
+              목록 열기
+            </Link>
+          )}
+        </div>
+        {listState.url && (
+          <MessageBar messageBarType={MessageBarType.success}>
+            {listState.made ? '목록을 만들었습니다.' : '목록이 이미 있습니다.'} 이제 흐름의 List Name에서 &apos;{listName}&apos;을(를) 고를 수 있습니다.
+          </MessageBar>
+        )}
+        {listState.error && (
+          <MessageBar messageBarType={MessageBarType.error} isMultiline>
+            {listState.error}
+          </MessageBar>
+        )}
         <ol>
           <li>
-            Teams 왼쪽 <b>…(앱 더 보기) › Workflows</b> 또는 <code>make.powerautomate.com</code> › <b>만들기 › 예약된 클라우드 흐름</b>. 이름
+            먼저 위 버튼으로 목록을 만듭니다(처음 한 번). 그다음 Teams 왼쪽 <b>…(앱 더 보기) › Workflows</b> 또는 <code>make.powerautomate.com</code> › <b>만들기 › 예약된 클라우드 흐름</b>. 이름
             &apos;수업 변경 당일 알림&apos;, 반복 <b>1주</b>, 요일 <b>월~금</b>, 시간 <b>7시 30분</b>, 표준 시간대 <b>(UTC+09:00) 서울</b>.
           </li>
           <li>
