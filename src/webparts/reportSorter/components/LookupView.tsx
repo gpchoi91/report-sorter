@@ -22,7 +22,7 @@ interface IProps {
   data: IAppData;
 }
 
-type Tab = 'student' | 'class' | 'course';
+type Tab = 'student' | 'class' | 'course' | 'homeroom';
 
 const BLOCK_COLORS: { [b: string]: string } = {
   A: '#5b5fc7',
@@ -157,6 +157,9 @@ export function LookupView(props: IProps): React.ReactElement {
           <li>
             <b>분반 명단</b>: 수업을 고르면 수강 학생 명단이 나오고, 이름이나 계정을 한 번에 복사할 수 있습니다. <b>내 수업만</b>을 누르면 선생님 수업만 보입니다.
           </li>
+          <li>
+            <b>담임 명단</b>: 학년별 담임 선생님과 반 학생 수를 한눈에 봅니다. 이메일을 학년 단위로 한 번에 복사할 수 있습니다.
+          </li>
           <li>이름이나 수업을 누르면 해당 화면으로 바로 넘어갑니다. 자료는 교육정보부 명단 엑셀에서 읽어 오며, 앱에서는 고칠 수 없습니다.</li>
         </ul>
       </Guide>
@@ -171,6 +174,7 @@ export function LookupView(props: IProps): React.ReactElement {
         <PivotItem headerText="학생 찾기" itemKey="student" itemIcon="Search" />
         <PivotItem headerText="반별 조회" itemKey="class" itemIcon="Group" />
         <PivotItem headerText="분반 명단" itemKey="course" itemIcon="BulletedList" />
+        <PivotItem headerText="담임 명단" itemKey="homeroom" itemIcon="ContactList" />
       </Pivot>
 
       <div className={styles.lookupBody}>
@@ -227,6 +231,7 @@ export function LookupView(props: IProps): React.ReactElement {
             copy={copy}
           />
         )}
+        {tab === 'homeroom' && <HomeroomTab data={data} tt={tt} openClass={openClass} copy={copy} />}
       </div>
       {copyEl}
     </div>
@@ -746,5 +751,97 @@ function CourseDetail(props: {
         </table>
       </div>
     </div>
+  );
+}
+
+// ---------------------------------------------------------------- 담임 명단
+
+function HomeroomTab(props: {
+  data: IAppData;
+  tt: ITimetable;
+  openClass: (g: number, c: number) => void;
+  copy: (title: string, text: string, done: string) => Promise<void>;
+}): React.ReactElement {
+  const { data, tt } = props;
+  const [filter, setFilter] = React.useState('');
+  const f = filter.replace(/\s/g, '');
+  const my = data.myClass;
+  const count: { [k: string]: number } = {};
+  tt.students.forEach((s) => (count[`${s.grade}-${s.cls}`] = (count[`${s.grade}-${s.cls}`] || 0) + 1));
+  const all = data.homerooms
+    .slice()
+    .sort((a, b) => a.grade - b.grade || a.cls - b.cls)
+    .filter((h) => !f || h.teacherName.indexOf(f) >= 0 || `${h.grade}-${h.cls}` === f || `${h.grade}${h.cls < 10 ? '0' : ''}${h.cls}` === f);
+
+  return (
+    <>
+      <div className={styles.filterRow}>
+        <SearchBox
+          placeholder="선생님 이름이나 반(2-3)으로 거르기"
+          value={filter}
+          onChange={(_, v) => setFilter(v || '')}
+          className={styles.lookupFilter}
+        />
+        <DefaultButton
+          iconProps={{ iconName: 'Mail' }}
+          text="전체 담임 이메일 복사"
+          onClick={() => {
+            const emails = data.homerooms.filter((h) => h.teacherEmail).map((h) => h.teacherEmail!);
+            return props.copy('전체 담임 이메일', emails.join('; '), `담임 ${emails.length}명 이메일을 복사했습니다.`);
+          }}
+        />
+      </div>
+      {all.length === 0 && <p className={styles.muted}>맞는 담임 선생님이 없습니다.</p>}
+      {[1, 2, 3].map((g) => {
+        const list = all.filter((h) => h.grade === g);
+        if (!list.length) return null;
+        const emails = list.filter((h) => h.teacherEmail).map((h) => h.teacherEmail!);
+        const total = list.reduce((n, h) => n + (count[`${h.grade}-${h.cls}`] || 0), 0);
+        return (
+          <div key={g} className={styles.hrGrade}>
+            <div className={styles.hrGradeHead}>
+              <h3 className={styles.h3}>
+                {g}학년 <span className={styles.muted}>{list.length}개 반 · 학생 {total}명</span>
+              </h3>
+              <DefaultButton
+                iconProps={{ iconName: 'Copy' }}
+                text={`${g}학년 담임 이메일 복사`}
+                disabled={!emails.length}
+                onClick={() => props.copy(`${g}학년 담임 이메일`, emails.join('; '), `${g}학년 담임 ${emails.length}명 이메일을 복사했습니다.`)}
+              />
+            </div>
+            <div className={styles.hrGrid}>
+              {list.map((h) => {
+                const mine = my && my.grade === h.grade && my.cls === h.cls;
+                return (
+                  <div key={`${h.grade}-${h.cls}`} className={`${styles.hrCard} ${mine ? styles.hrMine : ''}`}>
+                    <div className={styles.hrClass}>
+                      {h.cls}반{mine && <span className={styles.tag}>우리 반</span>}
+                    </div>
+                    <div className={styles.hrName}>{h.teacherName}</div>
+                    <div className={styles.muted}>학생 {count[`${h.grade}-${h.cls}`] || 0}명</div>
+                    <div className={styles.hrBtns}>
+                      <button type="button" className={styles.linkBtn} onClick={() => props.openClass(h.grade, h.cls)}>
+                        반 보기
+                      </button>
+                      {h.teacherEmail && (
+                        <button
+                          type="button"
+                          className={styles.linkBtn}
+                          title={h.teacherEmail}
+                          onClick={() => props.copy(`${h.teacherName} 선생님 이메일`, h.teacherEmail!, `${h.teacherName} 선생님 이메일을 복사했습니다.`)}
+                        >
+                          이메일 복사
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
+    </>
   );
 }

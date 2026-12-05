@@ -658,3 +658,13 @@
 }
 .hideSm { @media (max-width: 600px) { display: none; } }
 .reqDialog .reqChips button.kindOn { background: #5b5fc7; border-color: #5b5fc7; color: #fff; font-weight: 600; }
+.hrGrade { margin-bottom: 18px; }
+.hrGradeHead { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; .h3 { margin: 0; } .muted { font-weight: 400; margin-left: 6px; } }
+.hrGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.hrCard {
+  background: var(--rs-card); border-radius: 10px; box-shadow: var(--rs-shadow); padding: 10px 12px; border-top: 3px solid var(--rs-accent-soft);
+  &.hrMine { border-top-color: var(--rs-accent); background: var(--rs-accent-soft); }
+}
+.hrClass { font-size: 12px; font-weight: 700; color: var(--rs-accent); }
+.hrName { font-size: 17px; font-weight: 700; margin: 2px 0; }
+.hrBtns { display: flex; gap: 10px; margin-top: 6px; font-size: 12px; }
