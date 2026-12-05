@@ -231,7 +231,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
         {data && role === 'upload' && <UploadView data={data} graph={props.graph} config={props.config} appLink={props.appLink} />}
         {data && role === 'homeroom' && <HomeroomView data={data} graph={props.graph} config={props.config} />}
         {data && role === 'lookup' && <LookupView data={data} />}
-        {data && role === 'chat' && <SendChatView data={data} graph={props.graph} />}
+        {data && role === 'chat' && <SendChatView data={data} graph={props.graph} config={props.config} />}
         {data && role === 'schedule' && <ScheduleView data={data} graph={props.graph} config={props.config} />}
       </div>
     </ThemeProvider>

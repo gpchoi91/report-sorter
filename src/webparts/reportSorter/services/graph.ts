@@ -322,6 +322,25 @@ export class Graph {
     return out;
   }
 
+  /** 메일 주소로 그룹을 찾아 구성원(하위 그룹 포함) 계정만 (GroupMember.Read.All 필요) */
+  public async listGroupUsers(groupMail: string): Promise<IDirUser[]> {
+    const g = await this.call<{ value: { id: string }[] }>(
+      'GET',
+      `/groups?$select=id&$filter=mail eq '${groupMail.replace(/'/g, "''")}'`
+    );
+    if (!g.value.length) throw new GraphError(404, `'${groupMail}' 그룹을 찾지 못했습니다.`);
+    const out: IDirUser[] = [];
+    let next: string | undefined =
+      `/groups/${g.value[0].id}/transitiveMembers/microsoft.graph.user` +
+      '?$select=id,displayName,mail,userPrincipalName,department,jobTitle,accountEnabled&$top=999';
+    while (next) {
+      const page: { value: IDirUser[]; '@odata.nextLink'?: string } = await this.call('GET', next);
+      out.push(...page.value);
+      next = page['@odata.nextLink'];
+    }
+    return out;
+  }
+
   public async myDriveId(): Promise<string> {
     const d = await this.call<{ id: string }>('GET', '/me/drive?$select=id');
     return d.id;

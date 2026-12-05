@@ -21,6 +21,8 @@ export interface IAppConfig {
   enrollSheetPrefix?: string;
   /** 시간표 확인: 교사·학급 시간표 엑셀('문서' 기준 경로, 비우면 명단 엑셀과 같은 폴더의 '시간표(담임, 반별).xlsx') */
   scheduleFilePath?: string;
+  /** 선생님께 채팅 보내기: 이 그룹(메일 주소) 구성원만 목록에 보인다. 비우면 학교 계정 전체 */
+  teacherGroupMail?: string;
   /** '오류·개선 요청'을 받을 관리 담당자 */
   feedbackEmail?: string;
   feedbackName?: string;
@@ -35,6 +37,7 @@ export const DEFAULT_CONFIG: IAppConfig = {
   studentSheet: '계정',
   courseSheet: '이동반 편성(입력)',
   enrollSheetPrefix: '학생편성현황(',
+  teacherGroupMail: 'd001@daejin.sen.hs.kr',
   feedbackEmail: 't077@daejin.sen.hs.kr',
   feedbackName: '최기쁨'
 };

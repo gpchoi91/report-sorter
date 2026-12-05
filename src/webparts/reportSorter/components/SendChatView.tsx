@@ -16,7 +16,7 @@ import {
   TextField
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { IAppData } from '../services/config';
+import { DEFAULT_CONFIG, IAppConfig, IAppData } from '../services/config';
 import { Graph, IChatAttachment, isStatus } from '../services/graph';
 import { shortName } from '../services/classify';
 import {
@@ -39,6 +39,7 @@ import { useConfirm } from './Confirm';
 interface IProps {
   data: IAppData;
   graph: Graph;
+  config: IAppConfig;
 }
 
 type Status = { state: 'wait' | 'sending' | 'ok' | 'fail'; error?: string };
@@ -77,17 +78,17 @@ export function SendChatView(props: IProps): React.ReactElement {
     setLoadErr(undefined);
     setTeachers(undefined);
     const upn = data.me.userPrincipalName || data.me.mail || '';
-    graph
-      .listUsers()
+    const group = props.config.teacherGroupMail !== undefined ? props.config.teacherGroupMail : DEFAULT_CONFIG.teacherGroupMail;
+    (group ? graph.listGroupUsers(group) : graph.listUsers())
       .then((u) => setTeachers(pickTeachers(u, upn.slice(upn.lastIndexOf('@') + 1))))
       .catch((e) =>
         setLoadErr(
           isStatus(e, 403)
-            ? '선생님 목록을 읽을 권한이 없습니다. 관리자가 앱 권한(User.Read.All)을 승인했는지 확인해 주세요.'
+            ? `선생님 목록을 읽을 권한이 없습니다. 관리자가 앱 권한(User.Read.All, GroupMember.Read.All)을 승인했는지 확인해 주세요.`
             : (e as Error).message
         )
       );
-  }, [graph, data.me]);
+  }, [graph, data.me, props.config.teacherGroupMail]);
   React.useEffect(load, [load]);
 
   if (loadErr)
