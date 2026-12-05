@@ -238,7 +238,10 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               <div className={`${styles.roleCard} ${styles.soon}`}>
                 <div className={styles.icon}>🧩</div>
                 <h2>새 기능 준비 중</h2>
-                <p>필요한 기능이 있으면 교육정보부에 알려 주세요.</p>
+                <p>
+                  <b>다음 기능 업데이트</b>: 경건반 안내, 중식지도 안내, 등교 지도 안내
+                </p>
+                <p>필요한 기능이 있으면 교육정보부에 알려주세요.</p>
               </div>
             </div>
             <AdminGuide data={data} graph={props.graph} config={props.config} />
