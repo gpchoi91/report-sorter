@@ -1,0 +1,524 @@
+import { Graph } from './graph';
+import { IHomeroom, IStudent } from './classify';
+
+/**
+ * 학적변동(전입·전출·자퇴 등) 엑셀.
+ *  - 입력 시트('2026학년도 학적변동'): B2 머리글, B3:L300 한 줄에 한 학생. 날짜 칸은 날짜 값(표시 2026.03.03.)
+ *  - '학적변동 현황' 시트: 입력 시트를 수식으로 모아 보여 준다(J3 = 조회할 입력 시트 이름). 앱은 여기에 쓰지 않는다.
+ * 엑셀 온라인(Workbook API)으로 읽고 써서 서식·수식을 그대로 둔다.
+ */
+
+export const KINDS = ['전입', '편입', '재입학', '전출', '자퇴', '휴학'] as const;
+export type Kind = (typeof KINDS)[number];
+export const IN_KINDS: string[] = ['전입', '편입', '재입학'];
+export const OUT_KINDS: string[] = ['전출', '자퇴', '휴학'];
+export const SCHOOL = '대진고';
+
+export const FIELDS = ['kind', 'id', 'name', 'birth', 'from', 'to', 'outDate', 'inDate', 'reason', 'neis', 'teacher'] as const;
+export type Field = (typeof FIELDS)[number];
+export const FIELD_LABEL: Record<Field, string> = {
+  kind: '구분',
+  id: '학번',
+  name: '성명',
+  birth: '생년월일',
+  from: '전',
+  to: '현',
+  outDate: '전출일자(자퇴일자)',
+  inDate: '전입일자',
+  reason: '세부사유',
+  neis: '나이스 처리여부',
+  teacher: '담임교사'
+};
+/** 날짜 칸 */
+export const DATE_FIELDS: Field[] = ['birth', 'outDate', 'inDate'];
+
+export interface IEnrollRow {
+  /** 엑셀 행 번호(1부터) */
+  row: number;
+  kind: string;
+  id: string;
+  name: string;
+  /** 날짜는 'YYYY-MM-DD'(비면 '') */
+  birth: string;
+  from: string;
+  to: string;
+  outDate: string;
+  inDate: string;
+  reason: string;
+  neis: string;
+  teacher: string;
+}
+
+export type IEnrollEntry = Omit<IEnrollRow, 'row'>;
+
+export interface ISummaryTable {
+  title: string;
+  head: string[];
+  rows: string[][];
+}
+
+export interface IEnrollBook {
+  driveId: string;
+  itemId: string;
+  webUrl: string;
+  sheet: string;
+  /** 머리글 행, 첫 열(0=A) */
+  headRow: number;
+  firstCol: number;
+  /** 데이터를 쓸 수 있는 마지막 행(수식 이름 범위가 B3:B300) */
+  lastRow: number;
+  rows: IEnrollRow[];
+  /** 현황 시트의 집계 표들(읽지 못하면 빈 배열) */
+  tables: ISummaryTable[];
+  check?: string;
+}
+
+// ---------------------------------------------------------------- 날짜
+
+/** 엑셀 날짜 일련번호 → 'YYYY-MM-DD' */
+export function serialToIso(n: number): string {
+  const d = new Date(Date.UTC(1899, 11, 30) + Math.round(n) * 86400000);
+  return d.toISOString().slice(0, 10);
+}
+
+export function isoToSerial(iso: string): number {
+  const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(iso);
+  if (!m) return NaN;
+  return (Date.UTC(+m[1], +m[2] - 1, +m[3]) - Date.UTC(1899, 11, 30)) / 86400000;
+}
+
+/** 칸 값(일련번호, '2026.03.03.', '2026-3-3' 등) → 'YYYY-MM-DD' */
+export function toIso(v: unknown): string {
+  if (v === null || v === undefined || v === '') return '';
+  if (typeof v === 'number') return v > 1000 ? serialToIso(v) : '';
+  const s = String(v).trim();
+  const m = /^(\d{4})\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})/.exec(s);
+  if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  if (/^\d{5}(\.\d+)?$/.test(s)) return serialToIso(Number(s));
+  return s;
+}
+
+/** 'YYYY-MM-DD' → '2026.03.03.' */
+export function dotDate(iso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  return m ? `${m[1]}.${m[2]}.${m[3]}.` : iso;
+}
+
+/** 알림 제목용 '2026. 11. 6.' */
+export function koDate(d: Date): string {
+  return `${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}.`;
+}
+
+/** 줄의 기준 날짜(정렬용): 전입이면 전입일자, 아니면 전출일자 */
+export function rowDate(r: IEnrollEntry): string {
+  return IN_KINDS.indexOf(r.kind) >= 0 ? r.inDate || r.outDate : r.outDate || r.inDate;
+}
+
+// ---------------------------------------------------------------- 학번
+
+export function parseId(id: string): { grade: number; cls: number; num: number } | undefined {
+  const m = /^([1-3])(\d{2})(\d{2})$/.exec(String(id).trim());
+  if (!m) return undefined;
+  const cls = +m[2];
+  const num = +m[3];
+  if (cls < 1 || num < 1) return undefined;
+  return { grade: +m[1], cls, num };
+}
+
+export function classLabel(id: string): string {
+  const p = parseId(id);
+  return p ? `${p.grade}학년 ${p.cls}반` : '';
+}
+
+export function findStudent(students: IStudent[], id: string): IStudent | undefined {
+  const p = parseId(id);
+  return p ? students.find((s) => s.grade === p.grade && s.cls === p.cls && s.num === p.num) : undefined;
+}
+
+export function findHomeroom(homerooms: IHomeroom[], id: string): IHomeroom | undefined {
+  const p = parseId(id);
+  return p ? homerooms.find((h) => h.grade === p.grade && h.cls === p.cls) : undefined;
+}
+
+/** 엑셀 입력표가 분홍색으로 표시하는 '빠진 필수 항목' */
+export function missingFields(e: IEnrollEntry): Field[] {
+  const out: Field[] = [];
+  if (!e.id) out.push('id');
+  if (!e.name) out.push('name');
+  if (e.kind === '전출') {
+    if (!e.to) out.push('to');
+    if (!e.outDate) out.push('outDate');
+  } else if (e.kind === '자퇴' || e.kind === '휴학') {
+    if (!e.outDate) out.push('outDate');
+  } else if (IN_KINDS.indexOf(e.kind) >= 0) {
+    if (!e.inDate) out.push('inDate');
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- 시트 읽기(순수 함수, 시험용)
+
+type Cell = string | number | boolean | null;
+
+function str(v: Cell | undefined): string {
+  if (v === null || v === undefined) return '';
+  return String(v).trim();
+}
+
+/** '시트'!B1:V34 → 시작 행(1부터)과 열(0=A) */
+export function rangeStart(address: string): { row: number; col: number } {
+  const a = address.slice(address.lastIndexOf('!') + 1);
+  const m = /^\$?([A-Z]+)\$?(\d+)/.exec(a);
+  if (!m) return { row: 1, col: 0 };
+  let col = 0;
+  for (const ch of m[1]) col = col * 26 + (ch.charCodeAt(0) - 64);
+  return { row: +m[2], col: col - 1 };
+}
+
+export function colName(col: number): string {
+  let s = '';
+  let n = col + 1;
+  while (n > 0) {
+    const r = (n - 1) % 26;
+    s = String.fromCharCode(65 + r) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
+}
+
+/** 머리글 이름 → 필드 */
+function headerField(h: string): Field | undefined {
+  const t = h.replace(/\s/g, '');
+  if (t === '구분') return 'kind';
+  if (t === '학번') return 'id';
+  if (t === '성명' || t === '이름') return 'name';
+  if (t.indexOf('생년월일') >= 0) return 'birth';
+  if (t === '전' || t === '전학교' || t === '전(학교)') return 'from';
+  if (t === '현' || t === '현학교' || t === '현(학교)') return 'to';
+  if (t.indexOf('전출일') >= 0 || t.indexOf('자퇴일') >= 0) return 'outDate';
+  if (t.indexOf('전입일') >= 0) return 'inDate';
+  if (t.indexOf('사유') >= 0) return 'reason';
+  if (t.indexOf('나이스') >= 0) return 'neis';
+  if (t.indexOf('담임') >= 0) return 'teacher';
+  return undefined;
+}
+
+/**
+ * 입력 시트의 usedRange 값(values) → 행 목록.
+ * startRow/startCol은 usedRange의 왼쪽 위.
+ */
+export function parseInputSheet(
+  values: Cell[][],
+  startRow: number,
+  startCol: number
+): { headRow: number; firstCol: number; cols: Partial<Record<Field, number>>; rows: IEnrollRow[] } {
+  let hr = -1;
+  let cols: Partial<Record<Field, number>> = {};
+  for (let r = 0; r < Math.min(values.length, 15) && hr < 0; r++) {
+    const row = values[r] || [];
+    const c0 = row.findIndex((v) => str(v) === '구분');
+    if (c0 < 0) continue;
+    const found: Partial<Record<Field, number>> = {};
+    for (let c = c0; c < Math.min(row.length, c0 + 14); c++) {
+      const f = headerField(str(row[c]));
+      if (f && found[f] === undefined) found[f] = c;
+      if (!str(row[c]) && c > c0 + 2) break;
+    }
+    if (found.id !== undefined && found.name !== undefined) {
+      hr = r;
+      cols = found;
+    }
+  }
+  if (hr < 0) throw new Error("학적변동 시트에서 '구분·학번·성명' 머리글을 찾지 못했습니다.");
+  const rows: IEnrollRow[] = [];
+  for (let r = hr + 1; r < values.length; r++) {
+    const row = values[r] || [];
+    const get = (f: Field): Cell | undefined => (cols[f] !== undefined ? row[cols[f]!] : undefined);
+    const e: IEnrollRow = {
+      row: startRow + r,
+      kind: str(get('kind')),
+      id: str(get('id')),
+      name: str(get('name')),
+      birth: toIso(get('birth')),
+      from: str(get('from')),
+      to: str(get('to')),
+      outDate: toIso(get('outDate')),
+      inDate: toIso(get('inDate')),
+      reason: str(get('reason')),
+      neis: str(get('neis')),
+      teacher: str(get('teacher'))
+    };
+    if (!e.kind && !e.id && !e.name) continue;
+    rows.push(e);
+  }
+  return { headRow: startRow + hr, firstCol: startCol + (cols.kind !== undefined ? cols.kind : 0), cols, rows };
+}
+
+/** 현황 시트에서 집계 표(학년·계열 표, 학급별 현재인원 표)와 검증 문구를 찾는다 */
+export function parseSummary(text: string[][]): { tables: ISummaryTable[]; check?: string } {
+  const tables: ISummaryTable[] = [];
+  let check: string | undefined;
+  const find = (pred: (s: string, row: string[], c: number) => boolean): { r: number; c: number } | undefined => {
+    for (let r = 0; r < text.length; r++) {
+      const row = text[r] || [];
+      for (let c = 0; c < row.length; c++) if (pred((row[c] || '').trim(), row, c)) return { r, c };
+    }
+    return undefined;
+  };
+  const grab = (title: string, at: { r: number; c: number } | undefined): void => {
+    if (!at) return;
+    const headRow = text[at.r];
+    const head: string[] = [];
+    for (let c = at.c; c < headRow.length && (headRow[c] || '').trim(); c++) head.push(headRow[c].trim());
+    const rows: string[][] = [];
+    for (let r = at.r + 1; r < text.length; r++) {
+      const cells = head.map((_, i) => ((text[r] || [])[at.c + i] || '').trim());
+      if (!cells.some((x) => x)) {
+        if (rows.length) break;
+        continue;
+      }
+      rows.push(cells);
+      if (cells[0] === '계') break;
+    }
+    if (rows.length) tables.push({ title, head, rows });
+  };
+  grab('학년별 전출입 현황', find((s, row, c) => s === '학년' && (row[c + 1] || '').trim() === '계열'));
+  grab('학급별 현재 인원', find((s) => s === '학급/학년'));
+  const ck = find((s) => s.indexOf('검증') >= 0 && (s.indexOf('✔') >= 0 || s.indexOf('⚠') >= 0));
+  if (ck) check = text[ck.r][ck.c].trim();
+  return { tables, check };
+}
+
+/** 한 줄을 엑셀 칸 값(B~L 순서)으로. 날짜는 일련번호, 학번은 숫자 */
+export function entryToCells(e: IEnrollEntry, cols: Partial<Record<Field, number>>, firstCol: number, width: number): (string | number)[] {
+  const out: (string | number)[] = [];
+  for (let i = 0; i < width; i++) out.push('');
+  for (const f of FIELDS) {
+    const c = cols[f];
+    if (c === undefined) continue;
+    let v: string | number = (e as unknown as Record<string, string>)[f] || '';
+    if (DATE_FIELDS.indexOf(f) >= 0 && v) {
+      const n = isoToSerial(String(v));
+      v = isNaN(n) ? String(v) : n;
+    } else if (f === 'id' && /^\d{5}$/.test(String(v))) v = Number(v);
+    out[c - firstCol] = v;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- Graph(엑셀 온라인)
+
+interface IUsedRange {
+  address: string;
+  values: Cell[][];
+  text: string[][];
+}
+
+const STATUS_SHEET = '학적변동 현황';
+
+export class EnrollmentStore {
+  private cols: Partial<Record<Field, number>> = {};
+  private width = 11;
+  public book: IEnrollBook | undefined;
+
+  constructor(private graph: Graph, private shareUrl: string) {}
+
+  private base(b: { driveId: string; itemId: string }): string {
+    return `/drives/${b.driveId}/items/${b.itemId}/workbook`;
+  }
+
+  private ws(b: { driveId: string; itemId: string }, sheet: string): string {
+    return `${this.base(b)}/worksheets/${encodeURIComponent(sheet.replace(/'/g, "''"))}`;
+  }
+
+  private async used(b: { driveId: string; itemId: string }, sheet: string): Promise<IUsedRange> {
+    return this.graph.call<IUsedRange>('GET', `${this.ws(b, sheet)}/usedRange(valuesOnly=true)?$select=address,values,text`);
+  }
+
+  public async load(): Promise<IEnrollBook> {
+    const it = await this.graph.resolveShare(this.shareUrl);
+    const b = { driveId: it.driveId, itemId: it.id };
+    const sheets = await this.graph.call<{ value: { name: string }[] }>('GET', `${this.base(b)}/worksheets?$select=name`);
+    const names = sheets.value.map((s) => s.name);
+
+    // 조회 시트 이름: 현황 시트 '조회 시트' 아래 칸, 없으면 'NNNN학년도 학적변동' 중 가장 최근
+    let sheet = '';
+    let status: IUsedRange | undefined;
+    if (names.indexOf(STATUS_SHEET) >= 0) {
+      status = await this.used(b, STATUS_SHEET).catch(() => undefined);
+      if (status) {
+        const t = status.text;
+        for (let r = 0; r < Math.min(t.length - 1, 10) && !sheet; r++)
+          for (let c = 0; c < t[r].length; c++)
+            if ((t[r][c] || '').indexOf('조회 시트') >= 0) {
+              const v = (t[r + 1][c] || '').trim();
+              if (v && names.indexOf(v) >= 0) sheet = v;
+              break;
+            }
+      }
+    }
+    if (!sheet) {
+      const cand = names.filter((n) => /^\d{4}학년도.*학적변동/.test(n)).sort();
+      sheet = cand[cand.length - 1] || names.find((n) => n !== STATUS_SHEET) || names[0];
+    }
+
+    const u = await this.used(b, sheet);
+    const st = rangeStart(u.address);
+    const p = parseInputSheet(u.values, st.row, st.col);
+    // 사람이 볼 표시 값(생년월일 등)이 날짜가 아니라 글자로 들어간 칸도 있어서 values 기준으로 읽었다
+    this.cols = {};
+    for (const f of FIELDS) if (p.cols[f] !== undefined) this.cols[f] = st.col + p.cols[f]!;
+    const lastCol = Math.max(...FIELDS.map((f) => (this.cols[f] !== undefined ? this.cols[f]! : 0)));
+    this.width = lastCol - p.firstCol + 1;
+
+    const summary = status ? parseSummary(status.text.map((r) => r.map((x) => String(x === null || x === undefined ? '' : x)))) : { tables: [] };
+    const webUrl = await this.graph
+      .call<{ webUrl: string }>('GET', `/drives/${b.driveId}/items/${b.itemId}?$select=webUrl`)
+      .then((x) => x.webUrl)
+      .catch(() => it.webUrl);
+    this.book = {
+      driveId: b.driveId,
+      itemId: b.itemId,
+      webUrl,
+      sheet,
+      headRow: p.headRow,
+      firstCol: p.firstCol,
+      lastRow: p.headRow + 298,
+      rows: p.rows,
+      tables: summary.tables,
+      check: summary.check
+    };
+    return this.book;
+  }
+
+  private address(row: number): string {
+    const b = this.book!;
+    return `${colName(b.firstCol)}${row}:${colName(b.firstCol + this.width - 1)}${row}`;
+  }
+
+  private async readRow(row: number): Promise<{ kind: string; id: string; name: string } | undefined> {
+    const b = this.book!;
+    const r = await this.graph.call<{ values: Cell[][] }>('GET', `${this.ws(b, b.sheet)}/range(address='${this.address(row)}')?$select=values`);
+    const vals = (r.values && r.values[0]) || [];
+    const at = (f: Field): string => (this.cols[f] !== undefined ? str(vals[this.cols[f]! - b.firstCol]) : '');
+    const e = { kind: at('kind'), id: at('id'), name: at('name') };
+    return e.kind || e.id || e.name ? e : undefined;
+  }
+
+  private async write(row: number, e: IEnrollEntry | undefined): Promise<void> {
+    const b = this.book!;
+    const values = e ? [entryToCells(e, this.cols, b.firstCol, this.width)] : [new Array(this.width).fill('')];
+    await this.graph.call('PATCH', `${this.ws(b, b.sheet)}/range(address='${this.address(row)}')`, { values });
+  }
+
+  /** 다음 빈 줄에 추가하고 그 행 번호를 돌려준다 */
+  public async add(e: IEnrollEntry): Promise<number> {
+    const b = this.book!;
+    const used = new Set(b.rows.map((r) => r.row));
+    let row = b.headRow + 1;
+    while (used.has(row) && row <= b.lastRow) row++;
+    if (row > b.lastRow) throw new Error(`입력표가 가득 찼습니다(${b.lastRow}행까지).`);
+    // 그사이 다른 사람이 같은 줄에 썼는지 한 번 더 본다
+    for (let tries = 0; tries < 20; tries++) {
+      const cur = await this.readRow(row);
+      if (!cur) break;
+      used.add(row);
+      while (used.has(row) && row <= b.lastRow) row++;
+      if (row > b.lastRow) throw new Error(`입력표가 가득 찼습니다(${b.lastRow}행까지).`);
+    }
+    await this.write(row, e);
+    b.rows.push({ ...e, row });
+    return row;
+  }
+
+  /** 기존 줄 고치기. 그 줄이 그사이 바뀌었으면 오류 */
+  public async update(old: IEnrollRow, e: IEnrollEntry | undefined): Promise<void> {
+    const b = this.book!;
+    const cur = await this.readRow(old.row);
+    if (!cur || cur.id !== old.id || cur.name !== old.name)
+      throw new Error('그사이 엑셀의 이 줄이 바뀌었습니다. 새로 고친 뒤 다시 해 주세요.');
+    await this.write(old.row, e);
+    b.rows = e ? b.rows.map((r) => (r.row === old.row ? { ...e, row: old.row } : r)) : b.rows.filter((r) => r.row !== old.row);
+  }
+}
+
+// ---------------------------------------------------------------- Teams 채널 알림
+
+export const CHANNEL_SCOPES = ['ChannelMessage.Send', 'Team.ReadBasic.All', 'Channel.ReadBasic.All'].map(
+  (s) => `https://graph.microsoft.com/${s}`
+);
+
+export interface IChannelRef {
+  teamId: string;
+  channelId: string;
+  teamName: string;
+  channelName: string;
+}
+
+export async function listMyTeams(graph: Graph): Promise<{ id: string; displayName: string }[]> {
+  const r = await graph.call<{ value: { id: string; displayName: string }[] }>('GET', '/me/joinedTeams?$select=id,displayName', undefined, undefined, CHANNEL_SCOPES);
+  return r.value.sort((a, b) => a.displayName.localeCompare(b.displayName, 'ko'));
+}
+
+export async function listChannels(graph: Graph, teamId: string): Promise<{ id: string; displayName: string }[]> {
+  const r = await graph.call<{ value: { id: string; displayName: string }[] }>(
+    'GET',
+    `/teams/${teamId}/channels?$select=id,displayName`,
+    undefined,
+    undefined,
+    CHANNEL_SCOPES
+  );
+  return r.value;
+}
+
+export async function postToChannel(graph: Graph, ch: IChannelRef, html: string, subject?: string): Promise<string | undefined> {
+  const r = await graph.call<{ id: string; webUrl?: string }>(
+    'POST',
+    `/teams/${ch.teamId}/channels/${encodeURIComponent(ch.channelId)}/messages`,
+    { ...(subject ? { subject } : {}), body: { contentType: 'html', content: html } },
+    undefined,
+    CHANNEL_SCOPES
+  );
+  return r && r.webUrl;
+}
+
+/** 구분별 건수 '전입 1명, 전출 2명' */
+export function countLine(entries: IEnrollEntry[]): string {
+  const n: Record<string, number> = {};
+  for (const e of entries) n[e.kind || '기타'] = (n[e.kind || '기타'] || 0) + 1;
+  const order = [...KINDS, '기타'];
+  return order
+    .filter((k) => n[k])
+    .map((k) => `${k} ${n[k]}명`)
+    .join(', ');
+}
+
+function esc(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+/** 채널 글(날짜·건수만, 학생 이름·반은 넣지 않음) */
+export function channelHtml(o: { head: string; entries: IEnrollEntry[]; extra?: string; appLink?: string; appName: string }): string {
+  const parts = [`<p><b>📋 ${esc(o.head)}</b></p>`];
+  const cnt = countLine(o.entries);
+  if (cnt) parts.push(`<p>변동 내용: ${esc(cnt)}</p>`);
+  if (o.extra && o.extra.trim()) parts.push(`<p>${esc(o.extra.trim()).replace(/\n/g, '<br>')}</p>`);
+  parts.push(
+    o.appLink
+      ? `<p>👉 학생과 반 등 자세한 내용은 <a href="${esc(o.appLink)}">${esc(o.appName)} › 학적변동</a>에서 확인할 수 있습니다.</p>`
+      : `<p>👉 학생과 반 등 자세한 내용은 Teams의 '${esc(o.appName)}' 앱 › 학적변동에서 확인할 수 있습니다.</p>`
+  );
+  parts.push(`<p><span style="color:#888888">이 글은 ${esc(o.appName)} 앱에서 올렸습니다.</span></p>`);
+  return parts.join('');
+}
+
+/** 앱 바로가기에 '학적변동' 화면을 열도록 표시를 붙인다(Teams 딥링크 subEntityId) */
+export function featureLink(appLink: string | undefined, feature: string): string | undefined {
+  if (!appLink) return undefined;
+  if (appLink.indexOf('teams.microsoft.com/l/entity/') >= 0) {
+    const ctx = encodeURIComponent(JSON.stringify({ subEntityId: feature }));
+    return `${appLink.split('?')[0]}?context=${ctx}`;
+  }
+  const u = appLink.split('#')[0];
+  return `${u}${u.indexOf('?') >= 0 ? '&' : '?'}feature=${encodeURIComponent(feature)}`;
+}

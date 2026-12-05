@@ -26,6 +26,7 @@ export default class ReportSorterWebPart extends BaseClientSideWebPart<IReportSo
   private _graph: Graph | undefined;
   private _tenantOverride: Partial<IAppConfig> = {};
   private _appLink: string | undefined;
+  private _initialFeature: string | undefined;
 
   protected async onInit(): Promise<void> {
     const provider = await this.context.aadTokenProviderFactory.getTokenProvider();
@@ -40,6 +41,7 @@ export default class ReportSorterWebPart extends BaseClientSideWebPart<IReportSo
       const teams = this.context.sdks.microsoftTeams;
       if (teams) {
         const ctx = await teams.teamsJs.app.getContext();
+        if (ctx.page.subPageId) this._initialFeature = ctx.page.subPageId;
         const appId = ctx.app.appId ? ctx.app.appId.toString() : '';
         if (appId && ctx.page.id) return `https://teams.microsoft.com/l/entity/${appId}/${encodeURIComponent(ctx.page.id)}`;
         return undefined;
@@ -70,7 +72,8 @@ export default class ReportSorterWebPart extends BaseClientSideWebPart<IReportSo
       graph: this._graph as Graph,
       config: this.config,
       isDarkTheme: this._isDarkTheme,
-      appLink: this._appLink
+      appLink: this._appLink,
+      initialFeature: this._initialFeature
     });
     if (!this._root) this._root = createRoot(this.domElement);
     this._root.render(element);

@@ -33,6 +33,8 @@ export interface IAppConfig {
   remindListName?: string;
   /** 앱 설정 폴더('00. 앱 설정')를 둘 폴더의 SharePoint 공유 링크. 비우면 rootFolder 안 */
   settingsParentUrl?: string;
+  /** 학적변동 엑셀의 SharePoint 공유 링크 */
+  enrollFileUrl?: string;
 }
 
 export const DEFAULT_CONFIG: IAppConfig = {
@@ -49,7 +51,8 @@ export const DEFAULT_CONFIG: IAppConfig = {
   feedbackName: '최기쁨',
   classChangeManagers: ['김태완'],
   remindListName: '수업변경 알림',
-  settingsParentUrl: 'https://sen1098.sharepoint.com/:f:/s/2026_-wetab/IgBvuqtJ2CvBR6v6oKtOW5dUAYlLG7G0bQJgvQsaD65ZxjI?e=JM1y9t'
+  settingsParentUrl: 'https://sen1098.sharepoint.com/:f:/s/2026_-wetab/IgBvuqtJ2CvBR6v6oKtOW5dUAYlLG7G0bQJgvQsaD65ZxjI?e=JM1y9t',
+  enrollFileUrl: 'https://sen1098.sharepoint.com/:x:/s/2026_-wetab/IQBpOXxQLqJYRYyBr1UNEoDBAQxBHRaM2shZ49Hp7CvToDk'
 };
 
 export interface IAppData {
@@ -81,6 +84,12 @@ export interface IAppSettings {
   admins?: IPerson[];
   /** 수업 변경 안내 머리말·맺음말(담당자끼리 함께 씀) */
   classChangeTexts?: { head: string; foot: string };
+  /** 학적변동: 입력 담당자, 알림 채널, 알림 머리말 */
+  enrollment?: {
+    managers?: IPerson[];
+    channel?: { teamId: string; channelId: string; teamName: string; channelName: string };
+    head?: string;
+  };
   updatedBy?: string;
   updatedAt?: string;
 }
@@ -210,4 +219,16 @@ export function isClassChangeManager(cfg: IAppConfig, data: Pick<IAppData, 'me' 
   return classChangeManagers(cfg, data.settings).some((p) =>
     p.email ? p.email.trim().toLowerCase() === mail : p.name.trim() === myName
   );
+}
+
+/** 지금 학적변동 입력 담당자(지정 전이면 빈 목록 → 관리 담당자만) */
+export function enrollManagers(settings: IAppSettings): IPerson[] {
+  return (settings.enrollment && settings.enrollment.managers) || [];
+}
+
+/** 학적변동 입력 탭을 쓸 수 있는 선생님인지(관리 담당자는 언제나) */
+export function isEnrollManager(cfg: IAppConfig, data: Pick<IAppData, 'me' | 'settings'>, myName: string): boolean {
+  if (isAdmin(cfg, data)) return true;
+  const mail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
+  return enrollManagers(data.settings).some((p) => (p.email ? p.email.trim().toLowerCase() === mail : p.name.trim() === myName));
 }

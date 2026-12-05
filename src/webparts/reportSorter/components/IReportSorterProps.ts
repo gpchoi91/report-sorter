@@ -7,4 +7,6 @@ export interface IReportSorterProps {
   isDarkTheme: boolean;
   /** 담임 알림 채팅에 넣을 앱 바로가기 주소 */
   appLink?: string;
+  /** 처음에 열 기능(딥링크 subEntityId 또는 ?feature=) */
+  initialFeature?: string;
 }

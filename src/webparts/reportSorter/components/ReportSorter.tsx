@@ -12,11 +12,12 @@ import { LookupView } from './LookupView';
 import { SendChatView } from './SendChatView';
 import { ScheduleView } from './ScheduleView';
 import { ClassChangeView } from './ClassChangeView';
+import { EnrollmentView } from './EnrollmentView';
 import { FeedbackButton } from './Feedback';
 import { LOGO_URI } from './logo';
 import { Guide, HelpToggle } from './Guide';
 
-type Role = 'chat' | 'classChange' | 'upload' | 'homeroom' | 'lookup' | 'schedule';
+type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'lookup' | 'schedule';
 
 export const APP_NAME = '대진고 편의 기능';
 
@@ -38,6 +39,14 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     desc: '보강·수업변경 엑셀을 올리면 시간표가 바뀌는 선생님과 담임 선생님께 1:1 채팅으로 알리고, 당일 아침에 다시 알려 줍니다.',
     color: '#7c3aed',
     managersOnly: true
+  },
+  {
+    key: 'enrollment',
+    icon: '🗂️',
+    title: '학적변동',
+    who: '모든 선생님(입력은 담당 선생님)',
+    desc: '전입·전출·자퇴 등 학적변동 학생을 반·이름으로 찾아보고, 학년별·학급별 인원 변화를 확인합니다.',
+    color: '#0d9488'
   },
   {
     key: 'upload',
@@ -108,6 +117,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const [data, setData] = React.useState<IAppData | undefined>();
   const [error, setError] = React.useState<string | undefined>();
   const [role, setRole] = React.useState<Role | undefined>(() => {
+    // 채널 알림의 바로가기로 열면 그 기능으로 바로 간다
+    if (props.initialFeature && FEATURES.some((f) => f.key === props.initialFeature)) return props.initialFeature as Role;
     try {
       return (sessionStorage.getItem(ROLE_KEY) as Role) || undefined;
     } catch {
@@ -211,12 +222,13 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               )}
             </div>
             <Guide title="처음 쓰시나요?">
-              <p>{APP_NAME}은 선생님 업무를 돕는 기능을 모아 둔 앱입니다. 지금은 채팅 보내기, 학생 보고서 기능 두 가지, 수업·분반 조회, 시간표 확인이 있습니다.</p>
+              <p>{APP_NAME}은 선생님 업무를 돕는 기능을 모아 둔 앱입니다. 지금은 채팅 보내기, 학생 보고서 기능 두 가지, 학적변동, 수업·분반 조회, 시간표 확인이 있습니다.</p>
               <ul>
                 <li>여러 선생님께 같은 내용을 한 분씩 1:1 채팅으로 보내려면 <b>선생님께 채팅 보내기</b>를 고르세요.</li>
                 {manager && <li>보강·수업변경 엑셀로 해당 선생님께 알리려면 <b>수업 변경 안내</b>를 고르세요(담당 선생님께만 보입니다).</li>}
                 <li>활동을 진행하고 학생 보고서를 걷은 선생님은 <b>보고서 올리기</b>를 고르세요.</li>
                 <li>우리 반 학생이 낸 보고서를 받아 보려는 담임 선생님은 <b>보고서 확인하기</b>를 고르세요.</li>
+                <li>전입·전출·자퇴 학생을 확인하려면 <b>학적변동</b>을 고르세요.</li>
                 <li>선생님이나 반의 주간 시간표를 보려면 <b>시간표 확인</b>을 고르세요.</li>
                 <li>학생 시간표, 반별 수업, 이동반 명단을 찾으려면 <b>수업·분반 조회</b>를 고르세요.</li>
                 <li>기능 안에서는 오른쪽 위 <b>← 처음 화면</b>이나 왼쪽 위 학교 이름을 누르면 이 화면으로 돌아옵니다.</li>
@@ -266,6 +278,16 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             graph={props.graph}
             config={props.config}
             appName={APP_NAME}
+            onSettings={(settings) => setData({ ...data, settings })}
+          />
+        )}
+        {data && role === 'enrollment' && (
+          <EnrollmentView
+            data={data}
+            graph={props.graph}
+            config={props.config}
+            appName={APP_NAME}
+            appLink={props.appLink}
             onSettings={(settings) => setData({ ...data, settings })}
           />
         )}

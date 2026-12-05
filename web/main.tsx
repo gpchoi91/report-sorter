@@ -23,6 +23,9 @@ function App(): React.ReactElement {
   const [dark, setDark] = React.useState<boolean>(
     () => !!window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
   );
+  const [initialFeature, setInitialFeature] = React.useState<string | undefined>(
+    () => new URLSearchParams(window.location.search).get('feature') || undefined
+  );
   const graph = React.useMemo(() => (provider ? new Graph(provider) : undefined), [provider]);
 
   React.useEffect(() => {
@@ -44,6 +47,7 @@ function App(): React.ReactElement {
         }
         setDiag(`Teams ${teams.app.host.clientType} · 중첩 로그인(NAA) ${naa}`);
         setDark(teams.app.theme !== 'default');
+        if (teams.page.subPageId) setInitialFeature(teams.page.subPageId);
         const appId = teams.app.appId ? teams.app.appId.toString() : '';
         if (appId && teams.page.id) setAppLink(`https://teams.microsoft.com/l/entity/${appId}/${encodeURIComponent(teams.page.id)}`);
         try {
@@ -89,7 +93,7 @@ function App(): React.ReactElement {
         <PrimaryButton text="로그인" onClick={login} />
       </div>
     );
-  return <ReportSorter graph={graph!} config={DEFAULT_CONFIG} isDarkTheme={dark} appLink={appLink} />;
+  return <ReportSorter graph={graph!} config={DEFAULT_CONFIG} isDarkTheme={dark} appLink={appLink} initialFeature={initialFeature} />;
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

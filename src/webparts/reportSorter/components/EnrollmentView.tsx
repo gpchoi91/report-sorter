@@ -1,0 +1,824 @@
+import * as React from 'react';
+import {
+  DefaultButton,
+  Dialog,
+  DialogFooter,
+  DialogType,
+  Dropdown,
+  MessageBar,
+  MessageBarType,
+  Pivot,
+  PivotItem,
+  PrimaryButton,
+  SearchBox,
+  Spinner,
+  TextField
+} from '@fluentui/react';
+import styles from './ReportSorter.module.scss';
+import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, enrollManagers, isAdmin, isEnrollManager, saveSettings } from '../services/config';
+import { Graph } from '../services/graph';
+import { shortName } from '../services/classify';
+import {
+  EnrollmentStore,
+  FIELD_LABEL,
+  IChannelRef,
+  IEnrollBook,
+  IEnrollEntry,
+  IEnrollRow,
+  IN_KINDS,
+  KINDS,
+  OUT_KINDS,
+  SCHOOL,
+  channelHtml,
+  classLabel,
+  dotDate,
+  featureLink,
+  findHomeroom,
+  findStudent,
+  koDate,
+  listChannels,
+  listMyTeams,
+  missingFields,
+  parseId,
+  postToChannel
+} from '../services/enrollment';
+import { Guide } from './Guide';
+import { PersonPicker } from './PersonPicker';
+import { useConfirm } from './Confirm';
+
+interface IProps {
+  data: IAppData;
+  graph: Graph;
+  config: IAppConfig;
+  appName: string;
+  appLink?: string;
+  onSettings: (s: IAppSettings) => void;
+}
+
+type Tab = 'view' | 'input';
+
+const REASONS = ['거주지 이전', '과정 변경', '진로 변경', '과중 포기', '질병', '유학', '개인 사유'];
+const EMPTY: IEnrollEntry = { kind: '전입', id: '', name: '', birth: '', from: '', to: SCHOOL, outDate: '', inDate: '', reason: '', neis: '', teacher: '' };
+
+function today(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function defaultHead(): string {
+  return `${koDate(new Date())} 학적변동사항입니다. 업무에 참고 부탁드립니다.`;
+}
+
+export function EnrollmentView(props: IProps): React.ReactElement {
+  const { data, graph, config } = props;
+  const myName = shortName(data.me.displayName);
+  const admin = isAdmin(config, data);
+  const manager = isEnrollManager(config, data, myName);
+  const managers = enrollManagers(data.settings);
+  const channel = data.settings.enrollment && data.settings.enrollment.channel;
+
+  const store = React.useMemo(
+    () => new EnrollmentStore(graph, config.enrollFileUrl || DEFAULT_CONFIG.enrollFileUrl || ''),
+    [graph, config.enrollFileUrl]
+  );
+  const [book, setBook] = React.useState<IEnrollBook | undefined>();
+  const [rows, setRows] = React.useState<IEnrollRow[]>([]);
+  const [loadErr, setLoadErr] = React.useState<string | undefined>();
+  const [tab, setTab] = React.useState<Tab>('view');
+  const [editing, setEditing] = React.useState<IEnrollRow | undefined>();
+  const [pending, setPending] = React.useState<IEnrollEntry[]>([]);
+  const [mgrEdit, setMgrEdit] = React.useState(false);
+  const [chEdit, setChEdit] = React.useState(false);
+  const [confirm, confirmEl] = useConfirm();
+
+  const load = React.useCallback(() => {
+    setLoadErr(undefined);
+    setBook(undefined);
+    store
+      .load()
+      .then((b) => {
+        setBook(b);
+        setRows(b.rows.slice());
+      })
+      .catch((e: Error) => setLoadErr(e.message));
+  }, [store]);
+  React.useEffect(load, [load]);
+
+  const saveEnroll = async (patch: Partial<NonNullable<IAppSettings['enrollment']>>): Promise<void> => {
+    const next: IAppSettings = {
+      ...data.settings,
+      enrollment: { ...(data.settings.enrollment || {}), ...patch },
+      updatedBy: myName,
+      updatedAt: new Date().toISOString()
+    };
+    await saveSettings(graph, data, next);
+    props.onSettings(next);
+  };
+
+  const refreshRows = (): void => setRows(store.book ? store.book.rows.slice() : []);
+
+  const toggleNeis = async (r: IEnrollRow): Promise<void> => {
+    try {
+      await store.update(r, { ...r, neis: r.neis ? '' : '완료' });
+      refreshRows();
+    } catch (e) {
+      await confirm(`나이스 처리 표시를 바꾸지 못했습니다: ${(e as Error).message}`, '확인');
+    }
+  };
+
+  return (
+    <div>
+      <h2 className={styles.sectionTitle}>🗂️ 학적변동</h2>
+      <div className={styles.ccSummary} style={{ marginTop: 0 }}>
+        <span className={styles.muted}>입력 담당:</span>
+        {managers.length ? (
+          managers.map((p) => (
+            <span key={p.email || p.name} className={styles.roleTag}>
+              {p.name} 선생님
+            </span>
+          ))
+        ) : (
+          <span className={styles.muted}>아직 지정 안 됨(관리 담당자만 입력)</span>
+        )}
+        {admin && <DefaultButton text="👤 담당자 바꾸기" onClick={() => setMgrEdit(true)} />}
+        {manager && (
+          <>
+            <span className={styles.muted} style={{ marginLeft: 8 }}>
+              알림 채널:
+            </span>
+            <span className={styles.roleTag}>{channel ? `${channel.teamName} › ${channel.channelName}` : '아직 정하지 않음'}</span>
+            {admin && <DefaultButton text="📢 채널 정하기" onClick={() => setChEdit(true)} />}
+          </>
+        )}
+      </div>
+
+      <Guide title="이렇게 쓰세요">
+        <ul>
+          <li>
+            <b>학적변동 현황</b>: 전입·편입·재입학·전출·자퇴·휴학 학생을 구분, 학년, 반, 이름으로 찾아봅니다. 아래에 학년별 집계와 학급별 현재
+            인원이 나옵니다.
+          </li>
+          {manager && (
+            <li>
+              <b>학적변동 입력</b>(담당 선생님만 보임): 한 명씩 입력하면 학적변동 엑셀의 입력표에 바로 기록됩니다. 다 입력한 뒤 <b>채널에 알리기</b>를
+              누르면 정해 둔 Teams 채널에 날짜와 건수만 올라가고, 학생 이름은 앱에서만 보입니다.
+            </li>
+          )}
+          {manager && <li>목록의 ✏️ 버튼으로 잘못 입력한 줄을 고치거나 지울 수 있고, 나이스 칸을 누르면 ‘완료’ 표시가 바뀝니다.</li>}
+        </ul>
+      </Guide>
+
+      {loadErr && (
+        <MessageBar messageBarType={MessageBarType.error} isMultiline>
+          학적변동 엑셀을 읽지 못했습니다: {loadErr}
+          <br />
+          파일을 볼 수 있는 권한이 있는지 확인해 주세요. <a onClick={load} style={{ cursor: 'pointer', textDecoration: 'underline' }}>다시 시도</a>
+        </MessageBar>
+      )}
+      {!book && !loadErr && <Spinner label="학적변동 엑셀을 읽는 중..." />}
+
+      {book && (
+        <>
+          <Pivot selectedKey={tab} onLinkClick={(i) => i && setTab(i.props.itemKey as Tab)}>
+            <PivotItem headerText="학적변동 현황" itemKey="view" itemIcon="BulletedList" />
+            {manager && <PivotItem headerText="학적변동 입력" itemKey="input" itemIcon="EditNote" />}
+          </Pivot>
+          <div className={styles.lookupBody}>
+            {tab === 'view' && (
+              <StatusTab
+                book={book}
+                rows={rows}
+                manager={manager}
+                onReload={load}
+                onEdit={(r) => {
+                  setEditing(r);
+                  setTab('input');
+                }}
+                onNeis={toggleNeis}
+              />
+            )}
+            {tab === 'input' && manager && (
+              <InputTab
+                {...props}
+                book={book}
+                rows={rows}
+                store={store}
+                editing={editing}
+                setEditing={setEditing}
+                pending={pending}
+                setPending={setPending}
+                channel={channel}
+                admin={admin}
+                onChanged={refreshRows}
+                confirm={confirm}
+                saveHead={(head) => saveEnroll({ head })}
+              />
+            )}
+          </div>
+        </>
+      )}
+
+      {mgrEdit && (
+        <PersonPicker
+          graph={graph}
+          data={data}
+          config={config}
+          title="학적변동 입력 담당자 바꾸기"
+          subText="'학적변동 입력' 탭이 보일 선생님을 고릅니다. 관리 담당자에게는 언제나 보입니다."
+          initial={managers}
+          onSave={async (list) => {
+            await saveEnroll({ managers: list });
+            setMgrEdit(false);
+          }}
+          onDismiss={() => setMgrEdit(false)}
+        />
+      )}
+      {chEdit && (
+        <ChannelPicker
+          graph={graph}
+          initial={channel}
+          onSave={async (ch) => {
+            await saveEnroll({ channel: ch });
+            setChEdit(false);
+          }}
+          onDismiss={() => setChEdit(false)}
+        />
+      )}
+      {confirmEl}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- 현황 탭
+
+function StatusTab(props: {
+  book: IEnrollBook;
+  rows: IEnrollRow[];
+  manager: boolean;
+  onReload: () => void;
+  onEdit: (r: IEnrollRow) => void;
+  onNeis: (r: IEnrollRow) => Promise<void>;
+}): React.ReactElement {
+  const { book, rows } = props;
+  const [kind, setKind] = React.useState('전체');
+  const [grade, setGrade] = React.useState('전체');
+  const [cls, setCls] = React.useState('전체');
+  const [q, setQ] = React.useState('');
+  const [neis, setNeis] = React.useState('전체');
+  const [busy, setBusy] = React.useState<number | undefined>();
+
+  const count = (ks: string[]): number => rows.filter((r) => ks.indexOf(r.kind) >= 0).length;
+  const classes = Array.from(new Set(rows.map((r) => (parseId(r.id) ? parseId(r.id)!.cls : 0)).filter((c) => c > 0))).sort((a, b) => a - b);
+  const shown = rows.filter((r) => {
+    const p = parseId(r.id);
+    if (kind !== '전체' && r.kind !== kind) return false;
+    if (grade !== '전체' && (!p || String(p.grade) !== grade)) return false;
+    if (cls !== '전체' && (!p || String(p.cls) !== cls)) return false;
+    if (q.trim() && r.name.indexOf(q.trim()) < 0 && r.id.indexOf(q.trim()) < 0) return false;
+    if (neis === '처리' && !r.neis) return false;
+    if (neis === '미처리' && r.neis) return false;
+    return true;
+  });
+
+  return (
+    <div>
+      <div className={styles.stats}>
+        <Stat icon="📥" label="전입(편입·재입학)" value={count(IN_KINDS)} />
+        <Stat icon="📤" label="전출" value={count(['전출'])} />
+        <Stat icon="🚪" label="자퇴" value={count(['자퇴'])} />
+        <Stat icon="⏸️" label="휴학" value={count(['휴학'])} />
+      </div>
+      <div className={styles.filterRow}>
+        <Dropdown
+          label="구분"
+          selectedKey={kind}
+          options={['전체', ...KINDS].map((k) => ({ key: k, text: k }))}
+          onChange={(_, o) => o && setKind(String(o.key))}
+          styles={{ root: { minWidth: 100 } }}
+        />
+        <Dropdown
+          label="학년"
+          selectedKey={grade}
+          options={['전체', '1', '2', '3'].map((k) => ({ key: k, text: k === '전체' ? k : `${k}학년` }))}
+          onChange={(_, o) => o && setGrade(String(o.key))}
+          styles={{ root: { minWidth: 90 } }}
+        />
+        <Dropdown
+          label="반"
+          selectedKey={cls}
+          options={[{ key: '전체', text: '전체' }, ...classes.map((c) => ({ key: String(c), text: `${c}반` }))]}
+          onChange={(_, o) => o && setCls(String(o.key))}
+          styles={{ root: { minWidth: 80 } }}
+        />
+        <Dropdown
+          label="나이스 처리"
+          selectedKey={neis}
+          options={['전체', '처리', '미처리'].map((k) => ({ key: k, text: k }))}
+          onChange={(_, o) => o && setNeis(String(o.key))}
+          styles={{ root: { minWidth: 90 } }}
+        />
+        <div style={{ alignSelf: 'flex-end', minWidth: 160 }}>
+          <SearchBox placeholder="이름·학번 검색" value={q} onChange={(_, v) => setQ(v || '')} />
+        </div>
+        <span className={styles.spacer} />
+        <span className={styles.muted} style={{ alignSelf: 'flex-end' }}>
+          {shown.length}건
+        </span>
+        <DefaultButton text="🔄 새로 읽기" onClick={props.onReload} styles={{ root: { alignSelf: 'flex-end' } }} />
+      </div>
+      <div className={styles.tableWrap}>
+        <table className={styles.table}>
+          <thead>
+            <tr>
+              <th>구분</th>
+              <th>학번</th>
+              <th>성명</th>
+              <th>생년월일</th>
+              <th>전</th>
+              <th>현</th>
+              <th>{FIELD_LABEL.outDate}</th>
+              <th>{FIELD_LABEL.inDate}</th>
+              <th>세부사유</th>
+              <th>나이스</th>
+              <th>담임교사</th>
+              {props.manager && <th />}
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((r) => (
+              <tr key={r.row} className={missingFields(r).length ? styles.bad : ''}>
+                <td>
+                  <span className={`${styles.roleTag} ${IN_KINDS.indexOf(r.kind) >= 0 ? styles.roleChanged : OUT_KINDS.indexOf(r.kind) >= 0 ? styles.roleOriginal : ''}`}>
+                    {r.kind}
+                  </span>
+                </td>
+                <td title={classLabel(r.id)}>{r.id}</td>
+                <td>
+                  <b>{r.name}</b>
+                </td>
+                <td>{dotDate(r.birth)}</td>
+                <td>{r.from}</td>
+                <td>{r.to}</td>
+                <td>{dotDate(r.outDate)}</td>
+                <td>{dotDate(r.inDate)}</td>
+                <td>{r.reason}</td>
+                <td>
+                  {props.manager ? (
+                    <button
+                      type="button"
+                      className={styles.enBtn}
+                      disabled={busy === r.row}
+                      title="눌러서 완료 표시 바꾸기"
+                      onClick={async () => {
+                        setBusy(r.row);
+                        await props.onNeis(r);
+                        setBusy(undefined);
+                      }}
+                    >
+                      {busy === r.row ? '…' : r.neis ? '✅ 완료' : '□ 미처리'}
+                    </button>
+                  ) : r.neis ? (
+                    '✅ ' + r.neis
+                  ) : (
+                    ''
+                  )}
+                </td>
+                <td>{r.teacher}</td>
+                {props.manager && (
+                  <td>
+                    <button type="button" className={styles.enBtn} title="이 줄 고치기" onClick={() => props.onEdit(r)}>
+                      ✏️
+                    </button>
+                  </td>
+                )}
+              </tr>
+            ))}
+            {!shown.length && (
+              <tr>
+                <td colSpan={props.manager ? 12 : 11} className={styles.muted}>
+                  조건에 맞는 학생이 없습니다.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      {props.manager && <p className={styles.muted}>분홍 줄은 엑셀 기준 필수 항목이 빠진 줄입니다.</p>}
+
+      {book.tables.map((t) => (
+        <div key={t.title} style={{ marginTop: 18 }}>
+          <div className={styles.panelTitle}>📊 {t.title}</div>
+          <div className={styles.tableWrap}>
+            <table className={`${styles.table} ${styles.matrix}`}>
+              <thead>
+                <tr>
+                  {t.head.map((h, i) => (
+                    <th key={i}>{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {t.rows.map((r, i) => (
+                  <tr key={i} style={r[0] === '계' ? { fontWeight: 700 } : undefined}>
+                    {r.map((c, j) => (
+                      <td key={j}>{c}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ))}
+      {book.check && <p className={book.check.indexOf('✔') >= 0 ? styles.okText : styles.badText}>{book.check}</p>}
+    </div>
+  );
+}
+
+function Stat(p: { icon: string; label: string; value: number }): React.ReactElement {
+  return (
+    <div className={styles.stat}>
+      <span className={styles.statIcon}>{p.icon}</span>
+      <div>
+        <div className={styles.statValue}>{p.value}</div>
+        <div className={styles.muted}>{p.label}</div>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- 입력 탭
+
+function InputTab(
+  props: IProps & {
+    book: IEnrollBook;
+    rows: IEnrollRow[];
+    store: EnrollmentStore;
+    editing?: IEnrollRow;
+    setEditing: (r: IEnrollRow | undefined) => void;
+    pending: IEnrollEntry[];
+    setPending: (p: IEnrollEntry[]) => void;
+    channel?: IChannelRef;
+    admin: boolean;
+    onChanged: () => void;
+    confirm: (message: string, okText?: string) => Promise<boolean>;
+    saveHead: (head: string) => Promise<void>;
+  }
+): React.ReactElement {
+  const { data, graph, book, store, editing, pending, channel, confirm } = props;
+  const [e, setE] = React.useState<IEnrollEntry>(() => (editing ? { ...editing } : { ...EMPTY, inDate: today() }));
+  const [saving, setSaving] = React.useState(false);
+  const [msg, setMsg] = React.useState<{ type: MessageBarType; text: string } | undefined>();
+  const savedHead = (data.settings.enrollment && data.settings.enrollment.head) || '';
+  const [head, setHead] = React.useState(() => (savedHead ? savedHead.replace(/\{날짜\}/g, koDate(new Date())) : defaultHead()));
+  const [extra, setExtra] = React.useState('');
+  const [posting, setPosting] = React.useState(false);
+  const [postMsg, setPostMsg] = React.useState<{ type: MessageBarType; text: string } | undefined>();
+  const [picked, setPicked] = React.useState<boolean[]>([]);
+
+  React.useEffect(() => {
+    if (editing) setE({ ...editing });
+  }, [editing]);
+  React.useEffect(() => setPicked(pending.map(() => true)), [pending.length]);
+
+  const set = (patch: Partial<IEnrollEntry>): void => setE((x) => ({ ...x, ...patch }));
+
+  const setKind = (k: string): void => {
+    const isIn = IN_KINDS.indexOf(k) >= 0;
+    setE((x) => {
+      const wasIn = IN_KINDS.indexOf(x.kind) >= 0;
+      const next = { ...x, kind: k };
+      if (isIn !== wasIn) {
+        // 전·현 학교와 날짜 칸을 구분에 맞게 바꿔 준다
+        next.from = isIn ? (x.to === SCHOOL ? '' : x.to) : SCHOOL;
+        next.to = isIn ? SCHOOL : x.from === SCHOOL ? '' : x.from;
+        if (isIn && !x.inDate) next.inDate = x.outDate || today();
+        if (!isIn && !x.outDate) next.outDate = x.inDate || today();
+        if (isIn) next.outDate = x.outDate && x.inDate ? x.outDate : '';
+        else next.inDate = '';
+      }
+      if (k === '자퇴' || k === '휴학') next.to = '';
+      return next;
+    });
+  };
+
+  const setId = (id: string): void => {
+    const v = id.replace(/\D/g, '').slice(0, 5);
+    setE((x) => {
+      const next = { ...x, id: v };
+      if (parseId(v)) {
+        const hr = findHomeroom(data.homerooms, v);
+        if (hr) next.teacher = hr.teacherName;
+        // 재학생(전출·자퇴·휴학)은 명단에서 이름을 채운다
+        const st = findStudent(data.students, v);
+        if (st && (!x.name || OUT_KINDS.indexOf(x.kind) >= 0)) next.name = st.name;
+      }
+      return next;
+    });
+  };
+
+  const dup = e.id ? props.rows.filter((r) => r.id === e.id && (!editing || r.row !== editing.row)) : [];
+  const miss = missingFields(e);
+  const idBad = !!e.id && !parseId(e.id);
+
+  const reset = (): void => {
+    props.setEditing(undefined);
+    setE({ ...EMPTY, inDate: today() });
+  };
+
+  const save = async (): Promise<void> => {
+    setMsg(undefined);
+    if (!e.id || !e.name) {
+      setMsg({ type: MessageBarType.error, text: '학번과 성명은 꼭 입력해 주세요.' });
+      return;
+    }
+    const warns: string[] = [];
+    if (idBad) warns.push('학번이 5자리(학년1+반2+번호2) 모양이 아닙니다.');
+    if (miss.length) warns.push(`빠진 항목: ${miss.map((f) => FIELD_LABEL[f]).join(', ')}`);
+    if (dup.length) warns.push(`같은 학번이 이미 ${dup.length}줄 있습니다(${dup.map((d) => `${d.kind} ${d.name}`).join(', ')}).`);
+    if (warns.length && !(await confirm(`${warns.join('\n')}\n\n그래도 저장할까요?`, '저장'))) return;
+    setSaving(true);
+    try {
+      if (editing) {
+        await store.update(editing, e);
+        setMsg({ type: MessageBarType.success, text: `${editing.row}행을 고쳤습니다.` });
+      } else {
+        const row = await store.add(e);
+        props.setPending([...pending, { ...e }]);
+        setMsg({ type: MessageBarType.success, text: `${e.name} 학생(${e.kind})을 엑셀 ${row}행에 기록했습니다.` });
+      }
+      props.onChanged();
+      reset();
+    } catch (err) {
+      setMsg({ type: MessageBarType.error, text: `엑셀에 쓰지 못했습니다: ${(err as Error).message}` });
+    }
+    setSaving(false);
+  };
+
+  const remove = async (): Promise<void> => {
+    if (!editing) return;
+    if (!(await confirm(`${editing.row}행(${editing.kind} ${editing.name})을 엑셀에서 지울까요? 이 줄의 내용이 비워집니다.`, '지우기'))) return;
+    setSaving(true);
+    try {
+      await store.update(editing, undefined);
+      setMsg({ type: MessageBarType.success, text: `${editing.row}행을 지웠습니다.` });
+      props.onChanged();
+      reset();
+    } catch (err) {
+      setMsg({ type: MessageBarType.error, text: `지우지 못했습니다: ${(err as Error).message}` });
+    }
+    setSaving(false);
+  };
+
+  const chosen = pending.filter((_, i) => picked[i] !== false);
+  const link = featureLink(props.appLink, 'enrollment');
+  const html = channelHtml({ head, entries: chosen, extra, appLink: link, appName: props.appName });
+
+  const post = async (): Promise<void> => {
+    if (!channel) return;
+    setPosting(true);
+    setPostMsg(undefined);
+    try {
+      await postToChannel(graph, channel, html);
+      setPostMsg({ type: MessageBarType.success, text: `${channel.teamName} › ${channel.channelName} 채널에 올렸습니다.` });
+      props.setPending(pending.filter((_, i) => picked[i] === false));
+      // 머리말을 바꿨으면 날짜 부분을 {날짜}로 바꿔 저장해 다음에도 쓴다
+      const tmpl = head.replace(koDate(new Date()), '{날짜}');
+      if (tmpl !== (savedHead || defaultHead().replace(koDate(new Date()), '{날짜}'))) props.saveHead(tmpl).catch(() => undefined);
+    } catch (err) {
+      const m = (err as Error).message;
+      setPostMsg({
+        type: MessageBarType.error,
+        text: `채널에 올리지 못했습니다: ${m}${/403|Forbidden|denied|consent/i.test(m) ? ' (그 팀의 구성원인지, 채널 글쓰기 권한이 승인됐는지 확인해 주세요)' : ''}`
+      });
+    }
+    setPosting(false);
+  };
+
+  const dateInput = (f: 'birth' | 'outDate' | 'inDate', label: string): React.ReactElement => (
+    <label className={styles.enField}>
+      <span>{label}</span>
+      <input type="date" value={e[f]} onChange={(ev) => set({ [f]: ev.target.value } as Partial<IEnrollEntry>)} />
+    </label>
+  );
+  const isIn = IN_KINDS.indexOf(e.kind) >= 0;
+
+  return (
+    <div>
+      <div className={styles.ccSummary} style={{ marginTop: 0 }}>
+        <a className={styles.folderBtn} href={book.webUrl} target="_blank" rel="noreferrer">
+          📄 학적변동 엑셀 열기
+        </a>
+        <span className={styles.muted}>
+          기록하는 시트: <b>{book.sheet}</b>
+        </span>
+      </div>
+      <div className={styles.chatSplit}>
+        <div className={styles.pickPanel}>
+          <div className={styles.panelTitle}>
+            <span className={styles.badge}>1</span> {editing ? `${editing.row}행 고치기` : '학생 입력'}
+          </div>
+          <div className={styles.segment} style={{ marginBottom: 10 }}>
+            {KINDS.map((k) => (
+              <button key={k} type="button" className={e.kind === k ? styles.segOn : ''} onClick={() => setKind(k)}>
+                {k}
+              </button>
+            ))}
+          </div>
+          <div className={styles.enForm}>
+            <label className={styles.enField}>
+              <span>학번 *</span>
+              <input inputMode="numeric" placeholder="예: 10307" value={e.id} onChange={(ev) => setId(ev.target.value)} />
+              {parseId(e.id) && <em>{classLabel(e.id)}</em>}
+              {idBad && <em className={styles.badText}>5자리로 입력</em>}
+            </label>
+            <label className={styles.enField}>
+              <span>성명 *</span>
+              <input value={e.name} onChange={(ev) => set({ name: ev.target.value })} />
+            </label>
+            {dateInput('birth', '생년월일')}
+            <label className={styles.enField}>
+              <span>전(학교)</span>
+              <input value={e.from} placeholder={isIn ? '예: 동화고' : ''} onChange={(ev) => set({ from: ev.target.value })} />
+            </label>
+            <label className={styles.enField}>
+              <span>현(학교){e.kind === '전출' ? ' *' : ''}</span>
+              <input value={e.to} placeholder={e.kind === '전출' ? '예: 상문고' : ''} onChange={(ev) => set({ to: ev.target.value })} />
+            </label>
+            {dateInput('outDate', `전출일자(자퇴일자)${OUT_KINDS.indexOf(e.kind) >= 0 ? ' *' : ''}`)}
+            {dateInput('inDate', `전입일자${isIn ? ' *' : ''}`)}
+            <label className={styles.enField}>
+              <span>세부사유</span>
+              <input list="enReasons" value={e.reason} onChange={(ev) => set({ reason: ev.target.value })} />
+              <datalist id="enReasons">
+                {REASONS.map((r) => (
+                  <option key={r} value={r} />
+                ))}
+              </datalist>
+            </label>
+            <label className={styles.enField}>
+              <span>담임교사</span>
+              <input value={e.teacher} onChange={(ev) => set({ teacher: ev.target.value })} />
+            </label>
+            <label className={styles.enCheck}>
+              <input type="checkbox" checked={!!e.neis} onChange={(ev) => set({ neis: ev.target.checked ? '완료' : '' })} /> 나이스 처리 완료
+            </label>
+          </div>
+          {(miss.length > 0 || dup.length > 0) && (e.id || e.name) && (
+            <p className={styles.muted} style={{ margin: '8px 0 0' }}>
+              {miss.length > 0 && <>⚠️ 엑셀 기준 빠진 항목: {miss.map((f) => FIELD_LABEL[f]).join(', ')}. </>}
+              {dup.length > 0 && <>⚠️ 같은 학번이 이미 있습니다.</>}
+            </p>
+          )}
+          {msg && (
+            <MessageBar messageBarType={msg.type} isMultiline styles={{ root: { marginTop: 8 } }}>
+              {msg.text}
+            </MessageBar>
+          )}
+          <div className={styles.composeSend} style={{ marginTop: 12 }}>
+            <PrimaryButton text={saving ? '엑셀에 쓰는 중...' : editing ? '고친 내용 저장' : '엑셀에 기록'} disabled={saving} onClick={save} />
+            {editing && <DefaultButton text="고치기 그만" disabled={saving} onClick={reset} />}
+            {editing && <DefaultButton text="🗑️ 이 줄 지우기" disabled={saving} onClick={remove} />}
+          </div>
+        </div>
+
+        <div className={styles.composePanel}>
+          <div className={styles.panelTitle}>
+            <span className={styles.badge}>2</span> 채널에 알리기
+            <span className={styles.spacer} />
+            {channel && <span className={styles.roleTag}>📢 {channel.teamName} › {channel.channelName}</span>}
+          </div>
+          {!channel && (
+            <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+              알림을 올릴 채널이 아직 없습니다. {props.admin ? "위의 '📢 채널 정하기'로 채널을 골라 주세요." : '관리 담당자에게 채널을 정해 달라고 해 주세요.'}
+            </MessageBar>
+          )}
+          {pending.length === 0 ? (
+            <p className={styles.muted}>왼쪽에서 학생을 기록하면 여기에 모입니다. 다 입력한 뒤 한 번에 알리세요.</p>
+          ) : (
+            <>
+              <p className={styles.muted} style={{ margin: '0 0 6px' }}>
+                이번에 기록한 학생(채널에는 이름 없이 건수만 올라갑니다)
+              </p>
+              <div className={styles.enPending}>
+                {pending.map((p, i) => (
+                  <label key={i} className={styles.enCheck}>
+                    <input
+                      type="checkbox"
+                      checked={picked[i] !== false}
+                      onChange={(ev) => setPicked(pending.map((_, j) => (j === i ? ev.target.checked : picked[j] !== false)))}
+                    />
+                    {p.kind} · {classLabel(p.id) || p.id} {p.name}
+                  </label>
+                ))}
+              </div>
+            </>
+          )}
+          <TextField label="제목 줄" value={head} onChange={(_, v) => setHead(v || '')} />
+          <TextField label="덧붙일 말(선택)" multiline autoAdjustHeight value={extra} onChange={(_, v) => setExtra(v || '')} />
+          <div className={styles.muted} style={{ marginTop: 12 }}>
+            미리보기
+          </div>
+          <div className={styles.chatBubble} dangerouslySetInnerHTML={{ __html: html }} />
+          {postMsg && (
+            <MessageBar messageBarType={postMsg.type} isMultiline styles={{ root: { marginTop: 8 } }}>
+              {postMsg.text}
+            </MessageBar>
+          )}
+          <div className={styles.composeSend} style={{ marginTop: 12 }}>
+            <PrimaryButton
+              text={posting ? '올리는 중...' : '📢 채널에 올리기'}
+              disabled={!channel || posting || !head.trim() || chosen.length === 0}
+              onClick={post}
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- 채널 고르기
+
+function ChannelPicker(props: {
+  graph: Graph;
+  initial?: IChannelRef;
+  onSave: (ch: IChannelRef) => Promise<void>;
+  onDismiss: () => void;
+}): React.ReactElement {
+  const [teams, setTeams] = React.useState<{ id: string; displayName: string }[] | undefined>();
+  const [teamId, setTeamId] = React.useState(props.initial ? props.initial.teamId : '');
+  const [channels, setChannels] = React.useState<{ id: string; displayName: string }[] | undefined>();
+  const [channelId, setChannelId] = React.useState(props.initial ? props.initial.channelId : '');
+  const [err, setErr] = React.useState<string | undefined>();
+  const [saving, setSaving] = React.useState(false);
+
+  React.useEffect(() => {
+    listMyTeams(props.graph)
+      .then(setTeams)
+      .catch((e) => setErr(`팀 목록을 읽지 못했습니다: ${(e as Error).message}`));
+  }, [props.graph]);
+  React.useEffect(() => {
+    setChannels(undefined);
+    if (!teamId) return;
+    listChannels(props.graph, teamId)
+      .then(setChannels)
+      .catch((e) => setErr(`채널 목록을 읽지 못했습니다: ${(e as Error).message}`));
+  }, [props.graph, teamId]);
+
+  const team = teams && teams.find((t) => t.id === teamId);
+  const ch = channels && channels.find((c) => c.id === channelId);
+
+  return (
+    <Dialog
+      hidden={false}
+      onDismiss={props.onDismiss}
+      dialogContentProps={{ type: DialogType.normal, title: '알림 채널 정하기', subText: '학적변동 알림을 올릴 Teams 팀과 채널을 고릅니다. 입력 담당 선생님이 그 팀의 구성원이어야 글을 올릴 수 있습니다.' }}
+      modalProps={{ isBlocking: true, className: styles.reqDialog }}
+      minWidth={360}
+    >
+      {err && <MessageBar messageBarType={MessageBarType.error} isMultiline>{err}</MessageBar>}
+      {!teams && !err && <Spinner label="내 팀 목록을 읽는 중..." />}
+      {teams && (
+        <Dropdown
+          label="팀"
+          selectedKey={teamId || undefined}
+          placeholder="팀 고르기"
+          options={teams.map((t) => ({ key: t.id, text: t.displayName }))}
+          onChange={(_, o) => {
+            if (!o) return;
+            setTeamId(String(o.key));
+            setChannelId('');
+          }}
+        />
+      )}
+      {teamId && !channels && !err && <Spinner label="채널 목록을 읽는 중..." />}
+      {channels && (
+        <Dropdown
+          label="채널"
+          selectedKey={channelId || undefined}
+          placeholder="채널 고르기"
+          options={channels.map((c) => ({ key: c.id, text: c.displayName }))}
+          onChange={(_, o) => o && setChannelId(String(o.key))}
+        />
+      )}
+      <DialogFooter>
+        <PrimaryButton
+          text={saving ? '저장 중...' : '저장'}
+          disabled={!team || !ch || saving}
+          onClick={async () => {
+            if (!team || !ch) return;
+            setSaving(true);
+            try {
+              await props.onSave({ teamId: team.id, teamName: team.displayName, channelId: ch.id, channelName: ch.displayName });
+            } catch (e) {
+              setErr(`저장하지 못했습니다: ${(e as Error).message}`);
+              setSaving(false);
+            }
+          }}
+        />
+        <DefaultButton text="취소" onClick={props.onDismiss} />
+      </DialogFooter>
+    </Dialog>
+  );
+}

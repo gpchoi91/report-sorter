@@ -791,3 +791,23 @@ button.slotRoom, button.slotTeacher { color: var(--rs-accent); cursor: pointer; 
 }
 .ccGroupHead { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 14px; padding: 2px 2px 4px; span { font-size: 12px; } }
 .adminLine { margin-top: 10px !important; padding-top: 10px; border-top: 1px dashed var(--rs-border); font-size: 13px; }
+
+// 학적변동 입력
+.enForm { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 12px; }
+.enField {
+  display: flex; flex-direction: column; gap: 3px; font-size: 13px; min-width: 0;
+  span { font-weight: 600; }
+  em { font-style: normal; font-size: 12px; color: var(--rs-muted); }
+  input {
+    font: inherit; font-size: 14px; border: 1px solid var(--rs-border); border-radius: 6px; padding: 5px 8px;
+    background: var(--rs-card); color: var(--rs-text); min-width: 0;
+    &:focus { outline: 2px solid var(--rs-accent); outline-offset: -1px; }
+  }
+}
+.enCheck { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.enPending { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; margin-bottom: 8px; border-radius: 8px; background: var(--rs-sub); }
+.enBtn {
+  border: 1px solid var(--rs-border); background: var(--rs-card); color: var(--rs-text); border-radius: 6px;
+  font: inherit; font-size: 12px; padding: 2px 8px; cursor: pointer; white-space: nowrap;
+  &:hover:not(:disabled) { border-color: var(--rs-accent); }
+}
