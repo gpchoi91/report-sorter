@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link } from '@fluentui/react';
+import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, createTheme, Theme } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IReportSorterProps } from './IReportSorterProps';
 import { IAppData, loadAppData } from '../services/config';
@@ -7,6 +7,36 @@ import { UploadView } from './UploadView';
 import { HomeroomView } from './HomeroomView';
 
 type Role = 'upload' | 'homeroom';
+
+// Teams 다크 테마에 맞춘 Fluent UI 색
+const darkTheme: Theme = createTheme({
+  isInverted: true,
+  palette: {
+    themePrimary: '#7f85f5',
+    themeLighterAlt: '#05050a',
+    themeLighter: '#141527',
+    themeLight: '#262849',
+    themeTertiary: '#4c5093',
+    themeSecondary: '#7075d8',
+    themeDarkAlt: '#8c91f6',
+    themeDark: '#9da1f7',
+    themeDarker: '#b6b9f9',
+    neutralLighterAlt: '#2e2e2e',
+    neutralLighter: '#363636',
+    neutralLight: '#444444',
+    neutralQuaternaryAlt: '#4d4d4d',
+    neutralQuaternary: '#545454',
+    neutralTertiaryAlt: '#727272',
+    neutralTertiary: '#c8c8c8',
+    neutralSecondary: '#d0d0d0',
+    neutralPrimaryAlt: '#dadada',
+    neutralPrimary: '#ffffff',
+    neutralDark: '#f4f4f4',
+    black: '#f8f8f8',
+    white: '#292929'
+  }
+});
+const lightTheme: Theme = createTheme({ palette: { themePrimary: '#5b5fc7', themeDarkAlt: '#4f52b2', themeDark: '#444791' } });
 const ROLE_KEY = 'reportSorter.role';
 
 export default function ReportSorter(props: IReportSorterProps): React.ReactElement {
@@ -43,7 +73,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const title = role === 'upload' ? '보고서 올리기' : role === 'homeroom' ? '우리 반 보고서' : '학생 보고서 분류';
 
   return (
-    <div className={styles.app}>
+    <ThemeProvider theme={props.isDarkTheme ? darkTheme : lightTheme} style={{ background: 'transparent' }}>
+    <div className={`${styles.app} ${props.isDarkTheme ? styles.dark : ''}`}>
       <div className={styles.topBar}>
         <h1>{title}</h1>
         {role && <Link onClick={() => choose(undefined)}>역할 바꾸기</Link>}
@@ -87,5 +118,6 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
       {data && role === 'upload' && <UploadView data={data} graph={props.graph} config={props.config} />}
       {data && role === 'homeroom' && <HomeroomView data={data} graph={props.graph} config={props.config} />}
     </div>
+    </ThemeProvider>
   );
 }

@@ -152,7 +152,11 @@ export interface IRunOptions {
   homerooms: IHomeroom[];
   me: { id: string; displayName: string; mail?: string; userPrincipalName: string };
   notify: boolean;
+  /** 채팅에 덧붙일 교사 메모(선택) */
+  note?: string;
   onLog: (line: string, level?: 'info' | 'ok' | 'warn' | 'error') => void;
+  /** 파일 하나를 처리할 때마다 (처리한 수, 전체 수) */
+  onProgress?: (done: number, total: number) => void;
 }
 
 export interface IClassResult {
@@ -179,6 +183,30 @@ function nowText(): string {
   const d = new Date();
   const p = (n: number): string => (n < 10 ? `0${n}` : String(n));
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+export interface IChatInfo {
+  activity: string;
+  classLabel: string;
+  uploader: string;
+  fileCount: number;
+  students: string[];
+  folderUrl?: string;
+  note?: string;
+}
+
+/** 담임에게 보낼 채팅 본문(HTML). 미리보기에서도 같은 함수를 쓴다 */
+export function buildChatHtml(c: IChatInfo): string {
+  const names = c.students.length ? c.students.map(esc).join(', ') : '(파일 이름에서 학생을 확인하지 못함)';
+  const note = (c.note || '').trim();
+  return (
+    `<p>📄 <b>[${esc(c.activity)}]</b> 보고서가 ${esc(c.classLabel)}에 제출되었습니다.</p>` +
+    `<p>담당: ${esc(c.uploader)} 선생님 · 파일 ${c.fileCount}개 · 학생 ${c.students.length}명</p>` +
+    `<p>${names}</p>` +
+    (note ? `<p>💬 ${esc(note).replace(/\n/g, '<br>')}</p>` : '') +
+    (c.folderUrl ? `<p><a href="${esc(c.folderUrl)}">보고서 폴더 열기</a></p>` : '') +
+    `<p style="color:#666">학생보고서 앱에서 zip으로 내려받을 수 있습니다.</p>`
+  );
 }
 
 /** 참여기록 파일이 없으면 이번 행들로 새로 만들고, 있으면 표에 행을 추가한다 */
@@ -209,6 +237,13 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
   });
 
   const results: IClassResult[] = [];
+  const total = items.filter((i) => i.grade && i.cls).length;
+  let done = 0;
+  const tick = (n = 1): void => {
+    done += n;
+    if (o.onProgress) o.onProgress(Math.min(done, total), total);
+  };
+  if (o.onProgress) o.onProgress(0, total);
   const myMail = (o.me.mail || o.me.userPrincipalName || '').toLowerCase();
 
   for (const group of Array.from(groups.values())) {
@@ -220,6 +255,7 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
     if (!hr) {
       res.errors.push('담임 명단에 없는 반');
       o.onLog(`${label}: 담임 명단에 없는 반이라 건너뜁니다.`, 'error');
+      tick(group.length);
       continue;
     }
     res.teacher = hr.teacherName;
@@ -234,6 +270,7 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
     } catch (e) {
       res.errors.push(`폴더 만들기 실패: ${(e as Error).message}`);
       o.onLog(`${label}: 폴더를 만들지 못했습니다 (${(e as Error).message})`, 'error');
+      tick(group.length);
       continue;
     }
 
@@ -265,6 +302,7 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
         res.errors.push(`${item.fileName}: ${(e as Error).message}`);
         o.onLog(`${label}: ${item.fileName} 저장 실패 (${(e as Error).message})`, 'error');
       }
+      tick();
     }
     res.students = Array.from(new Set(res.students)).sort();
 
@@ -285,13 +323,15 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
         try {
           const user = await o.graph.findUser(hr.teacherEmail, hr.teacherName);
           if (!user) throw new Error('담임 계정을 찾지 못함');
-          const names = res.students.length ? res.students.map(esc).join(', ') : '(파일 이름에서 학생을 확인하지 못함)';
-          const html =
-            `<p>📄 <b>[${esc(o.activity)}]</b> 보고서가 ${esc(label)}에 제출되었습니다.</p>` +
-            `<p>담당: ${esc(o.me.displayName)} 선생님 · 파일 ${res.uploaded}개 · 학생 ${res.students.length}명</p>` +
-            `<p>${names}</p>` +
-            (res.folderUrl ? `<p><a href="${esc(res.folderUrl)}">보고서 폴더 열기</a></p>` : '') +
-            `<p style="color:#666">학생보고서 앱에서 zip으로 내려받을 수 있습니다.</p>`;
+          const html = buildChatHtml({
+            activity: o.activity,
+            classLabel: label,
+            uploader: o.me.displayName,
+            fileCount: res.uploaded,
+            students: res.students,
+            folderUrl: res.folderUrl,
+            note: o.note
+          });
           await o.graph.sendOneOnOne(o.me.id, user.id, html);
           // eslint-disable-next-line require-atomic-updates
           res.notified = true;

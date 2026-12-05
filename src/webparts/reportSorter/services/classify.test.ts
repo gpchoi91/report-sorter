@@ -131,3 +131,38 @@ describe('이진 데이터 판별 (엑셀 업로드가 JSON으로 바뀌던 버�
     expect(Array.from(new Uint8Array(ab))).toEqual([2, 3]);
   });
 });
+
+import { similarNames } from './history';
+import { buildChatHtml } from './processor';
+
+describe('similarNames', () => {
+  const known = ['과학 탐구 보고서', '독서 감상문', '진로 활동'];
+  it('띄어쓰기만 다른 이름을 찾는다', () => {
+    expect(similarNames('과학탐구보고서', known)).toEqual(['과학 탐구 보고서']);
+  });
+  it('똑같은 이름은 경고하지 않는다', () => {
+    expect(similarNames('독서 감상문', known)).toEqual([]);
+  });
+  it('한두 글자 다른 이름을 찾는다', () => {
+    expect(similarNames('독서 감상글', known)).toEqual(['독서 감상문']);
+  });
+  it('관계없는 이름은 무시한다', () => {
+    expect(similarNames('수학 과제', known)).toEqual([]);
+  });
+});
+
+describe('buildChatHtml', () => {
+  it('입력을 이스케이프하고 메모를 넣는다', () => {
+    const h = buildChatHtml({
+      activity: '<b>x</b>',
+      classLabel: '1학년 4반',
+      uploader: '김',
+      fileCount: 2,
+      students: ['10415 홍길동'],
+      note: '참고\n부탁'
+    });
+    expect(h).toContain('&lt;b&gt;x&lt;/b&gt;');
+    expect(h).toContain('참고<br>부탁');
+    expect(h).not.toContain('보고서 폴더 열기');
+  });
+});

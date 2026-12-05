@@ -5,6 +5,8 @@ import {
   Link,
   MessageBar,
   MessageBarType,
+  Pivot,
+  PivotItem,
   PrimaryButton,
   Spinner,
   SpinnerSize
@@ -12,7 +14,8 @@ import {
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph, IDriveItem } from '../services/graph';
-import { classFolderName, currentSchoolYear, toClassCode, yearFolderName } from '../services/classify';
+import { IHomeroom, IStudent, classFolderName, currentSchoolYear, toClassCode, toStudentId, yearFolderName } from '../services/classify';
+import { ILogRow, readLog } from '../services/activities';
 import { buildZip } from '../services/zip';
 
 interface IProps {
@@ -67,6 +70,7 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
   const [logFile, setLogFile] = React.useState<IDriveItem | undefined>();
   const [busy, setBusy] = React.useState<string | undefined>();
   const [msg, setMsg] = React.useState<{ type: MessageBarType; text: string } | undefined>();
+  const [tab, setTab] = React.useState<'list' | 'matrix'>('list');
 
   const load = React.useCallback(async () => {
     if (!hr) return;
@@ -169,6 +173,11 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
         </div>
       </div>
 
+      <Pivot selectedKey={tab} onLinkClick={(i) => i && setTab(i.props.itemKey as 'list' | 'matrix')}>
+        <PivotItem headerText="활동별 보고서" itemKey="list" itemIcon="FolderList" />
+        <PivotItem headerText="학생별 제출 현황" itemKey="matrix" itemIcon="GridViewMedium" />
+      </Pivot>
+
       {msg && (
         <MessageBar messageBarType={msg.type} onDismiss={() => setMsg(undefined)}>
           {msg.text}
@@ -177,12 +186,16 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
       {busy && <Spinner size={SpinnerSize.medium} label={busy} />}
       {!activities && <Spinner label="불러오는 중..." />}
 
-      {activities && activities.length === 0 && !msg && (
+      {tab === 'matrix' && (
+        <SubmissionMatrix graph={graph} data={data} config={config} year={year} hr={hr} reloadKey={activities} />
+      )}
+
+      {tab === 'list' && activities && activities.length === 0 && !msg && (
         <MessageBar>아직 {year}학년도에 제출된 보고서가 없습니다.</MessageBar>
       )}
 
-      {activities && activities.length > 0 && (
-        <div className={styles.section}>
+      {tab === 'list' && activities && activities.length > 0 && (
+        <div className={`${styles.section} ${styles.tableWrap}`}>
           <table className={styles.table}>
             <thead>
               <tr>
@@ -220,5 +233,136 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
         보고서는 SharePoint 문서 › {config.rootFolder} › {yearFolderName(year)} › {classFolderName(hr)} 에 저장되어 있습니다.
       </p>
     </>
+  );
+}
+
+// ---------- 학생 × 활동 제출 현황 ----------
+
+function SubmissionMatrix({
+  graph,
+  data,
+  config,
+  year,
+  hr,
+  reloadKey
+}: {
+  graph: Graph;
+  data: IAppData;
+  config: IAppConfig;
+  year: number;
+  hr: IHomeroom;
+  reloadKey: unknown;
+}): React.ReactElement {
+  const [rows, setRows] = React.useState<ILogRow[] | undefined>();
+  const [err, setErr] = React.useState<string | undefined>();
+  const [onlyMissing, setOnlyMissing] = React.useState(false);
+
+  React.useEffect(() => {
+    let alive = true;
+    setRows(undefined);
+    setErr(undefined);
+    readLog(graph, data.driveId, config.rootFolder, year, hr)
+      .then((r) => alive && setRows(r))
+      .catch((e: Error) => alive && setErr(e.message));
+    return () => {
+      alive = false;
+    };
+  }, [graph, data.driveId, config.rootFolder, year, hr, reloadKey]);
+
+  if (err) return <MessageBar messageBarType={MessageBarType.error}>참여기록을 읽지 못했습니다: {err}</MessageBar>;
+  if (!rows) return <Spinner label="참여기록을 읽는 중..." />;
+
+  const students: IStudent[] = data.students
+    .filter((s) => s.grade === hr.grade && s.cls === hr.cls)
+    .sort((a, b) => a.num - b.num);
+  const acts: string[] = [];
+  rows.forEach((r) => {
+    if (acts.indexOf(r.activity) < 0) acts.push(r.activity);
+  });
+  if (!acts.length) return <MessageBar>아직 {year}학년도 참여기록이 없습니다.</MessageBar>;
+
+  // 학번 → 활동 → 파일 링크들
+  const map = new Map<string, Map<string, ILogRow[]>>();
+  rows.forEach((r) => {
+    if (!r.studentId) return;
+    const id = r.studentId.replace(/\D/g, '');
+    const m = map.get(id) || new Map<string, ILogRow[]>();
+    m.set(r.activity, [...(m.get(r.activity) || []), r]);
+    map.set(id, m);
+  });
+  const done = (s: IStudent, a: string): ILogRow[] | undefined => map.get(toStudentId(s))?.get(a);
+  const perAct = acts.map((a) => students.filter((s) => done(s, a)).length);
+  const visible = onlyMissing ? students.filter((s) => acts.some((a) => !done(s, a))) : students;
+  const unknown = rows.filter((r) => !r.studentId).length;
+
+  return (
+    <div className={styles.section}>
+      <div className={styles.row} style={{ alignItems: 'center', marginBottom: 8 }}>
+        <span>
+          학생 {students.length}명 · 활동 {acts.length}개
+        </span>
+        <Link onClick={() => setOnlyMissing(!onlyMissing)}>{onlyMissing ? '전체 학생 보기' : '빠진 학생만 보기'}</Link>
+      </div>
+      <div className={styles.tableWrap}>
+        <table className={`${styles.table} ${styles.matrix}`}>
+          <thead>
+            <tr>
+              <th className={styles.sticky}>번호 이름</th>
+              {acts.map((a) => (
+                <th key={a} title={a}>
+                  {a}
+                </th>
+              ))}
+              <th>합계</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visible.map((s) => {
+              const n = acts.filter((a) => done(s, a)).length;
+              return (
+                <tr key={toStudentId(s)}>
+                  <td className={styles.sticky}>
+                    {s.num} {s.name}
+                  </td>
+                  {acts.map((a) => {
+                    const d = done(s, a);
+                    return (
+                      <td key={a} className={d ? styles.yes : styles.no}>
+                        {d ? (
+                          d[0].url ? (
+                            <Link href={d[0].url} target="_blank" title={d.map((x) => x.fileName).join(', ')}>
+                              ✔
+                            </Link>
+                          ) : (
+                            '✔'
+                          )
+                        ) : (
+                          '·'
+                        )}
+                      </td>
+                    );
+                  })}
+                  <td>
+                    {n}/{acts.length}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+          <tfoot>
+            <tr>
+              <td className={styles.sticky}>제출 인원</td>
+              {perAct.map((n, i) => (
+                <td key={acts[i]}>
+                  {n}/{students.length}
+                </td>
+              ))}
+              <td />
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+      {unknown > 0 && <p className={styles.muted}>학생을 확인하지 못한 기록 {unknown}건은 표에서 빠졌습니다(참여기록 엑셀에서 확인).</p>}
+    </div>
   );
 }

@@ -1,96 +1,302 @@
+// 색은 모두 CSS 변수로: .dark 가 붙으면 Teams 다크 테마 색으로 바뀐다
 .app {
+  --rs-text: #242424;
+  --rs-muted: #616161;
+  --rs-bg: transparent;
+  --rs-card: #ffffff;
+  --rs-sub: #f5f5f5;
+  --rs-border: #e0e0e0;
+  --rs-line: #edebe9;
+  --rs-accent: #5b5fc7;
+  --rs-accent-soft: #e8ebfa;
+  --rs-bad: #c4314b;
+  --rs-bad-soft: #fdf3f4;
+  --rs-warn-soft: #fff4ce;
+  --rs-ok: #107c10;
+  --rs-warn: #8a6d00;
+
   padding: 16px 20px 32px;
   max-width: 1100px;
   margin: 0 auto;
-  color: "[theme:bodyText, default: #323130]";
+  color: var(--rs-text);
+  background: var(--rs-bg);
   font-family: 'Segoe UI', 'Malgun Gothic', sans-serif;
+  box-sizing: border-box;
+  *, *::before, *::after { box-sizing: inherit; }
+
+  &.dark {
+    --rs-text: #ffffff;
+    --rs-muted: #adadad;
+    --rs-bg: #1f1f1f;
+    --rs-card: #292929;
+    --rs-sub: #333333;
+    --rs-border: #3d3d3d;
+    --rs-line: #3d3d3d;
+    --rs-accent: #7f85f5;
+    --rs-accent-soft: #3d3e66;
+    --rs-bad: #f9526b;
+    --rs-bad-soft: #3e1f25;
+    --rs-warn-soft: #463100;
+    --rs-ok: #92c353;
+    --rs-warn: #f8d22a;
+  }
+
+  @media (max-width: 600px) {
+    padding: 10px 10px 24px;
+  }
 }
 
 .topBar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 16px;
+  gap: 8px;
+  margin-bottom: 12px;
   h1 { font-size: 22px; font-weight: 600; margin: 0; }
+  @media (max-width: 600px) { h1 { font-size: 18px; } }
 }
 
 .roleGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   gap: 16px;
   margin-top: 12px;
 }
 
 .roleCard {
-  border: 1px solid #d1d1d1;
+  border: 1px solid var(--rs-border);
   border-radius: 8px;
   padding: 24px;
   cursor: pointer;
-  background: #fff;
+  background: var(--rs-card);
+  color: var(--rs-text);
   text-align: left;
   font: inherit;
   transition: box-shadow .15s, border-color .15s;
-  &:hover, &:focus { border-color: #5b5fc7; box-shadow: 0 2px 8px rgba(0,0,0,.12); outline: none; }
+  &:hover, &:focus-visible { border-color: var(--rs-accent); box-shadow: 0 2px 8px rgba(0,0,0,.18); outline: none; }
   .icon { font-size: 32px; }
   h2 { font-size: 18px; margin: 8px 0 4px; }
-  p { margin: 0; color: #605e5c; }
+  p { margin: 0; color: var(--rs-muted); }
 }
 
 .section {
-  background: #fff;
-  border: 1px solid #e1dfdd;
+  background: var(--rs-card);
+  border: 1px solid var(--rs-border);
   border-radius: 8px;
   padding: 16px;
-  margin-bottom: 16px;
+  margin: 12px 0;
+  @media (max-width: 600px) { padding: 10px; }
+  > summary { cursor: pointer; }
 }
+
+.h3 { margin: 0 0 8px; font-size: 16px; }
 
 .row {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
   align-items: flex-end;
+  @media (max-width: 600px) {
+    gap: 8px;
+    > * { flex: 1 1 100%; }
+  }
 }
 
-.drop {
-  border: 2px dashed #a19f9d;
-  border-radius: 8px;
-  padding: 24px;
-  text-align: center;
-  color: #605e5c;
-  cursor: pointer;
-  margin-top: 12px;
-  &.active { border-color: #5b5fc7; background: #f3f2f1; }
+// ---------- 단계 표시 ----------
+.steps {
+  display: flex;
+  list-style: none;
+  padding: 0;
+  margin: 0 0 12px;
+  gap: 4px;
+  li {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: var(--rs-sub);
+    color: var(--rs-muted);
+    font-size: 13px;
+    min-width: 0;
+  }
+  li.stepNow { background: var(--rs-accent-soft); color: var(--rs-text); font-weight: 600; }
+  li.stepDone { color: var(--rs-text); }
+  .stepNum {
+    flex: none;
+    width: 22px; height: 22px;
+    border-radius: 50%;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: var(--rs-border);
+    color: var(--rs-text);
+    font-size: 12px;
+  }
+  li.stepNow .stepNum, li.stepDone .stepNum { background: var(--rs-accent); color: #fff; }
+  .stepLabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  @media (max-width: 600px) {
+    li { justify-content: center; padding: 6px 4px; }
+    li:not(.stepNow) .stepLabel { display: none; }
+  }
 }
+
+// ---------- 파일 놓는 곳 ----------
+.drop {
+  border: 2px dashed var(--rs-border);
+  border-radius: 8px;
+  padding: 24px 12px;
+  text-align: center;
+  color: var(--rs-text);
+  cursor: pointer;
+  margin: 12px 0;
+  transition: background .15s, border-color .15s;
+  &:hover, &:focus-visible { border-color: var(--rs-accent); outline: none; }
+  &.active { border-color: var(--rs-accent); background: var(--rs-accent-soft); }
+}
+.dropIcon { font-size: 28px; margin-bottom: 4px; }
+
+// ---------- 표 ----------
+.tableWrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 
 .table {
   width: 100%;
   border-collapse: collapse;
   font-size: 13px;
-  th, td { border-bottom: 1px solid #edebe9; padding: 6px 8px; text-align: left; vertical-align: middle; }
-  th { background: #faf9f8; font-weight: 600; }
-  tr.bad td { background: #fff4ce; }
+  th, td { border-bottom: 1px solid var(--rs-line); padding: 6px 8px; text-align: left; vertical-align: middle; }
+  th { background: var(--rs-sub); font-weight: 600; white-space: nowrap; }
+  tr.bad td { background: var(--rs-bad-soft); }
 }
 
-.muted { color: #605e5c; font-size: 12px; }
+.matrix {
+  th:not(:first-child), td:not(:first-child) { text-align: center; }
+  th:not(:first-child) { max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+  td.yes { color: var(--rs-ok); font-weight: 600; }
+  td.no { color: var(--rs-muted); background: var(--rs-bad-soft); }
+  tfoot td { font-weight: 600; background: var(--rs-sub); }
+  .sticky { position: sticky; left: 0; background: var(--rs-card); white-space: nowrap; z-index: 1; }
+  th.sticky, tfoot .sticky { background: var(--rs-sub); }
+}
+
+.muted { color: var(--rs-muted); font-size: 12px; }
+.badText { color: var(--rs-bad); font-size: 13px; }
+.errText { color: var(--rs-bad); font-size: 13px; margin: 8px 0 0; padding-left: 18px; }
+.tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--rs-accent-soft);
+  color: var(--rs-text);
+  font-size: 11px;
+  font-weight: 600;
+  vertical-align: middle;
+}
+
+// ---------- 반별 카드 ----------
+.bulkBar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  margin: 8px 0;
+  border-radius: 6px;
+  background: var(--rs-accent-soft);
+}
+
+.cardGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
+  margin-top: 8px;
+  @media (max-width: 600px) { grid-template-columns: 1fr; }
+}
+
+.classCard {
+  border: 1px solid var(--rs-border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--rs-card);
+  min-width: 0;
+  &.cardBad {
+    border-color: var(--rs-bad);
+    background: var(--rs-bad-soft);
+    grid-column: 1 / -1;
+  }
+}
+
+.cardHead {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.fileRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-top: 1px solid var(--rs-line);
+  margin-top: 6px;
+  @media (max-width: 600px) { flex-wrap: wrap; }
+}
+.fileMain { flex: 1; min-width: 0; }
+.fileName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+
+// ---------- 채팅 미리보기 ----------
+.chatBox {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--rs-line);
+}
+.chatBubble {
+  margin-top: 8px;
+  max-width: 560px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--rs-accent-soft);
+  font-size: 13px;
+  p { margin: 4px 0; }
+  a { color: var(--rs-accent); }
+}
+.chatFrom { font-size: 12px; color: var(--rs-muted); margin-bottom: 4px; }
+
+// ---------- 기록 ----------
+.histHead {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: baseline;
+  list-style-position: outside;
+}
 
 .log {
   font-family: Consolas, monospace;
   font-size: 12px;
   max-height: 220px;
   overflow: auto;
-  background: #faf9f8;
+  background: var(--rs-sub);
   padding: 8px;
+  margin-top: 8px;
   border-radius: 4px;
-  div.ok { color: #107c10; }
-  div.warn { color: #8a6d00; }
-  div.error { color: #a4262c; }
+  div.ok { color: var(--rs-ok); }
+  div.warn { color: var(--rs-warn); }
+  div.error { color: var(--rs-bad); }
 }
 
 .chips span {
   display: inline-block;
-  background: #f3f2f1;
+  background: var(--rs-sub);
   border-radius: 10px;
   padding: 1px 8px;
   margin: 2px 4px 2px 0;
   font-size: 12px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
 }

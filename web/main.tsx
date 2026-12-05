@@ -4,6 +4,7 @@ import { initializeIcons, MessageBar, MessageBarType, PrimaryButton, Spinner } f
 import ReportSorter from '../src/webparts/reportSorter/components/ReportSorter';
 import { Graph } from '../src/webparts/reportSorter/services/graph';
 import { DEFAULT_CONFIG } from '../src/webparts/reportSorter/services/config';
+import { app } from '@microsoft/teams-js';
 import { MsalTokenProvider, initTeams, loadWebConfig } from './auth';
 
 initializeIcons();
@@ -12,13 +13,29 @@ function App(): React.ReactElement {
   const [provider, setProvider] = React.useState<MsalTokenProvider>();
   const [ready, setReady] = React.useState(false);
   const [error, setError] = React.useState<string>();
+  const [dark, setDark] = React.useState<boolean>(
+    () => !!window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+  );
   const graph = React.useMemo(() => (provider ? new Graph(provider) : undefined), [provider]);
+
+  React.useEffect(() => {
+    document.body.style.background = dark ? '#1f1f1f' : '#f5f5f5';
+    document.body.style.color = dark ? '#ffffff' : '#242424';
+  }, [dark]);
 
   React.useEffect(() => {
     (async () => {
       const cfg = await loadWebConfig();
       if (!cfg.clientId) throw new Error('app-config.json에 Entra 앱(클라이언트) ID가 아직 없습니다.');
       const teams = await initTeams();
+      if (teams) {
+        setDark(teams.app.theme !== 'default');
+        try {
+          app.registerOnThemeChangeHandler((t) => setDark(t !== 'default'));
+        } catch {
+          /* 무시 */
+        }
+      }
       const p = await MsalTokenProvider.create(cfg, teams);
       setProvider(p);
       setReady(await p.trySilent());
@@ -51,7 +68,7 @@ function App(): React.ReactElement {
         <PrimaryButton text="로그인" onClick={login} />
       </div>
     );
-  return <ReportSorter graph={graph!} config={DEFAULT_CONFIG} isDarkTheme={false} />;
+  return <ReportSorter graph={graph!} config={DEFAULT_CONFIG} isDarkTheme={dark} />;
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

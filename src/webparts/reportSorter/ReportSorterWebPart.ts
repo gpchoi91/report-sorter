@@ -59,7 +59,11 @@ export default class ReportSorterWebPart extends BaseClientSideWebPart<IReportSo
 
   protected onThemeChanged(currentTheme: IReadonlyTheme | undefined): void {
     if (!currentTheme) return;
-    this._isDarkTheme = !!currentTheme.isInverted;
+    const dark = !!currentTheme.isInverted;
+    if (dark !== this._isDarkTheme) {
+      this._isDarkTheme = dark;
+      if (this._root) this.render();
+    }
   }
 
   protected onDispose(): void {

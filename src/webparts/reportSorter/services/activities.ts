@@ -1,0 +1,68 @@
+import { Graph, IDriveItem } from './graph';
+import { IHomeroom, classFolderName, toClassCode, yearFolderName } from './classify';
+import { LOG_COLUMNS, cellText, loadWorkbook } from './excelSplit';
+
+/** 학년도 폴더 아래 모든 반의 활동 폴더 이름을 모은다(활동명 자동완성용) */
+export async function listActivityNames(graph: Graph, driveId: string, root: string, year: number): Promise<string[]> {
+  const yearFolder = await graph.getItemByPath(driveId, `${root}/${yearFolderName(year)}`);
+  if (!yearFolder) return [];
+  const classes = (await graph.listChildren(driveId, yearFolder.id)).filter((c) => c.folder);
+  const counts = new Map<string, { n: number; last: string }>();
+  // 동시에 너무 많이 부르지 않도록 6개씩
+  for (let i = 0; i < classes.length; i += 6) {
+    const batch = await Promise.all(
+      classes.slice(i, i + 6).map((c) => graph.listChildren(driveId, c.id).catch(() => [] as IDriveItem[]))
+    );
+    batch.flat().forEach((a) => {
+      if (!a.folder) return;
+      const prev = counts.get(a.name);
+      const last = a.lastModifiedDateTime || '';
+      counts.set(a.name, { n: (prev?.n || 0) + 1, last: prev && prev.last > last ? prev.last : last });
+    });
+  }
+  return Array.from(counts.entries())
+    .sort((a, b) => b[1].last.localeCompare(a[1].last))
+    .map(([name]) => name);
+}
+
+export interface ILogRow {
+  studentId: string;
+  name: string;
+  activity: string;
+  when: string;
+  teacher: string;
+  fileName: string;
+  url: string;
+}
+
+/** 학년반 폴더의 참여기록 엑셀을 읽는다(없으면 빈 배열) */
+export async function readLog(graph: Graph, driveId: string, root: string, year: number, hr: IHomeroom): Promise<ILogRow[]> {
+  const code = toClassCode(hr.grade, hr.cls);
+  const path = `${root}/${yearFolderName(year)}/${classFolderName(hr)}/${code} 참여기록.xlsx`;
+  const item = await graph.getItemByPath(driveId, path);
+  if (!item) return [];
+  const buf = await graph.downloadItem(item, driveId);
+  const wb = await loadWorkbook(`${code}.xlsx`, buf);
+  const ws = wb.worksheets[0];
+  if (!ws) return [];
+  const header = (ws.getRow(1).values as unknown[]).map((v) => cellText(v as never).trim());
+  const idx = (name: string): number => header.indexOf(name);
+  const col = LOG_COLUMNS.map(idx);
+  const rows: ILogRow[] = [];
+  for (let r = 2; r <= ws.rowCount; r++) {
+    const row = ws.getRow(r);
+    const get = (i: number): string => (i > 0 ? cellText(row.getCell(i).value).trim() : '');
+    const activity = get(col[2]);
+    if (!activity) continue;
+    rows.push({
+      studentId: get(col[0]),
+      name: get(col[1]),
+      activity,
+      when: get(col[3]),
+      teacher: get(col[4]),
+      fileName: get(col[5]),
+      url: get(col[6])
+    });
+  }
+  return rows;
+}
