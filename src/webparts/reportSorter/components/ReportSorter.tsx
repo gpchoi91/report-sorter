@@ -41,14 +41,6 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     managersOnly: true
   },
   {
-    key: 'enrollment',
-    icon: '🗂️',
-    title: '학적변동',
-    who: '모든 선생님(입력은 담당 선생님)',
-    desc: '전입·전출·자퇴 등 학적변동 학생을 반·이름으로 찾아보고, 학년별·학급별 인원 변화를 확인합니다.',
-    color: '#0d9488'
-  },
-  {
     key: 'upload',
     icon: '📤',
     title: '보고서 올리기',
@@ -79,6 +71,14 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     who: '모든 선생님',
     desc: '선생님별·반별 주간 시간표를 봅니다. 강의실이나 선생님 이름을 누르면 그 시간표로 넘어갑니다.',
     color: '#be185d'
+  },
+  {
+    key: 'enrollment',
+    icon: '🗂️',
+    title: '학적변동',
+    who: '모든 선생님(입력은 담당 선생님)',
+    desc: '전입·전출·자퇴 등 학적변동 학생을 반·이름으로 찾아보고, 학년별·학급별 인원 변화를 확인합니다.',
+    color: '#0d9488'
   }
 ];
 
@@ -228,8 +228,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 {manager && <li>보강·수업변경 엑셀로 해당 선생님께 알리려면 <b>수업 변경 안내</b>를 고르세요(담당 선생님께만 보입니다).</li>}
                 <li>활동을 진행하고 학생 보고서를 걷은 선생님은 <b>보고서 올리기</b>를 고르세요.</li>
                 <li>우리 반 학생이 낸 보고서를 받아 보려는 담임 선생님은 <b>보고서 확인하기</b>를 고르세요.</li>
-                <li>전입·전출·자퇴 학생을 확인하려면 <b>학적변동</b>을 고르세요.</li>
                 <li>선생님이나 반의 주간 시간표를 보려면 <b>시간표 확인</b>을 고르세요.</li>
+                <li>전입·전출·자퇴 학생을 확인하려면 <b>학적변동</b>을 고르세요.</li>
                 <li>학생 시간표, 반별 수업, 이동반 명단을 찾으려면 <b>수업·분반 조회</b>를 고르세요.</li>
                 <li>기능 안에서는 오른쪽 위 <b>← 처음 화면</b>이나 왼쪽 위 학교 이름을 누르면 이 화면으로 돌아옵니다.</li>
               </ul>
