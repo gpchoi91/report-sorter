@@ -78,6 +78,20 @@ export class Graph {
     return this.tokenProvider.getToken('https://graph.microsoft.com');
   }
 
+  /** 진단용: 토큰에 들어 있는 위임 권한(scp) 목록 */
+  public async grantedScopes(scopes?: string[]): Promise<string[]> {
+    try {
+      const t = await this.token(scopes);
+      const part = t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+      const json = decodeURIComponent(
+        Array.prototype.map.call(atob(part), (c: string) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2)).join('')
+      );
+      return String(JSON.parse(json).scp || '').split(' ').filter((x) => x);
+    } catch {
+      return [];
+    }
+  }
+
   public async call<T>(
     method: string,
     path: string,

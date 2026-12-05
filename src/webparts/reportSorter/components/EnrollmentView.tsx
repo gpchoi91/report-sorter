@@ -40,7 +40,8 @@ import {
   listMyTeams,
   missingFields,
   parseId,
-  postToChannel
+  postToChannel,
+  CHANNEL_SCOPES
 } from '../services/enrollment';
 import { Guide } from './Guide';
 import { PersonPicker } from './PersonPicker';
@@ -627,10 +628,15 @@ function InputTab(
       if (tmpl !== (savedHead || defaultHead().replace(koDate(new Date()), '{날짜}'))) props.saveHead(tmpl).catch(() => undefined);
     } catch (err) {
       const m = (err as Error).message;
-      setPostMsg({
-        type: MessageBarType.error,
-        text: `채널에 올리지 못했습니다: ${m}${/403|Forbidden|denied|consent/i.test(m) ? ' (그 팀의 구성원인지, 채널 글쓰기 권한이 승인됐는지 확인해 주세요)' : ''}`
-      });
+      let hint = '';
+      if (/403|Forbidden|denied|consent|Privilege/i.test(m)) {
+        const scp = await graph.grantedScopes(CHANNEL_SCOPES);
+        const has = scp.some((x) => x.toLowerCase() === 'channelmessage.send');
+        hint = has
+          ? ' 앱 권한(ChannelMessage.Send)은 있습니다. 이 팀의 구성원인지, 채널이 관리(모더레이션) 중이거나 소유자만 글을 쓸 수 있게 되어 있지 않은지 확인해 주세요.'
+          : ` 로그인 토큰에 채널 글쓰기 권한(ChannelMessage.Send)이 없습니다. Entra 앱에 이 위임 권한을 추가하고 관리자 동의를 누른 뒤, 앱을 완전히 닫았다 다시 열어 주세요.${scp.length ? ` (지금 권한: ${scp.join(', ')})` : ''}`;
+      }
+      setPostMsg({ type: MessageBarType.error, text: `채널에 올리지 못했습니다: ${m}.${hint}` });
     }
     setPosting(false);
   };
