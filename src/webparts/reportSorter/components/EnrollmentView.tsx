@@ -492,6 +492,32 @@ function InputTab(
   const [head, setHead] = React.useState(() => (savedHead ? savedHead.replace(/\{날짜\}/g, koDate(new Date())) : defaultHead()));
   const [extra, setExtra] = React.useState('');
   const [image, setImage] = React.useState<(IBannerImage & { dataUrl: string; name: string }) | undefined>();
+  const [imgOver, setImgOver] = React.useState(false);
+  const loadImage = async (f: File | undefined): Promise<void> => {
+    if (!f) return;
+    if (f.type && f.type.indexOf('image/') !== 0) {
+      setPostMsg({ type: MessageBarType.error, text: '그림 파일(jpg, png 등)만 배경 이미지로 쓸 수 있습니다.' });
+      return;
+    }
+    try {
+      const im = await prepareBannerImage(f);
+      setImage({ ...im, name: f.name });
+    } catch (err) {
+      setPostMsg({ type: MessageBarType.error, text: (err as Error).message });
+    }
+  };
+  const dropProps = {
+    onDragOver: (ev: React.DragEvent) => {
+      ev.preventDefault();
+      setImgOver(true);
+    },
+    onDragLeave: () => setImgOver(false),
+    onDrop: (ev: React.DragEvent) => {
+      ev.preventDefault();
+      setImgOver(false);
+      loadImage(ev.dataTransfer.files && ev.dataTransfer.files[0]).catch(() => undefined);
+    }
+  };
   const [subject, setSubject] = React.useState(`학적변동 안내 (${koDate(new Date())})`);
   const [posting, setPosting] = React.useState(false);
   const [postMsg, setPostMsg] = React.useState<{ type: MessageBarType; text: string } | undefined>();
@@ -783,24 +809,23 @@ function InputTab(
             </>
           )}
           <TextField label="알림 제목(배너)" value={subject} onChange={(_, v) => setSubject(v || '')} />
-          <div className={styles.enCheck} style={{ margin: '8px 0 4px', flexWrap: 'wrap' }}>
-            <span style={{ fontWeight: 600 }}>배경 이미지(선택)</span>
+          <div
+            {...dropProps}
+            className={`${styles.drop} ${styles.dropSmall} ${imgOver ? styles.active : ''}`}
+            style={{ margin: '8px 0 4px', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-start' }}
+          >
+            <span style={{ fontWeight: 600 }}>🖼️ 배경 이미지(선택)</span>
+            <span className={styles.muted}>그림을 여기로 끌어다 놓거나</span>
             <label className={styles.enBtn}>
-              🖼️ {image ? '다른 그림 고르기' : '그림 고르기'}
+              {image ? '다른 그림 고르기' : '그림 고르기'}
               <input
                 type="file"
                 accept="image/*"
                 style={{ display: 'none' }}
-                onChange={async (ev) => {
+                onChange={(ev) => {
                   const f = ev.target.files && ev.target.files[0];
                   ev.target.value = '';
-                  if (!f) return;
-                  try {
-                    const im = await prepareBannerImage(f);
-                    setImage({ ...im, name: f.name });
-                  } catch (err) {
-                    setPostMsg({ type: MessageBarType.error, text: (err as Error).message });
-                  }
+                  loadImage(f || undefined).catch(() => undefined);
                 }}
               />
             </label>
@@ -821,7 +846,10 @@ function InputTab(
           <div className={styles.chatBubble}>
             {subject.trim() && (
               <div
+                {...dropProps}
+                title="그림을 끌어다 놓으면 배경 이미지가 됩니다"
                 style={{
+                  outline: imgOver ? '2px dashed #5b5fc7' : undefined,
                   background: image ? `center / cover no-repeat url(${image.dataUrl})` : 'linear-gradient(135deg,#7f85f5,#5b5fc7)',
                   color: '#fff',
                   textShadow: image ? '0 1px 4px rgba(0,0,0,.7)' : undefined,
