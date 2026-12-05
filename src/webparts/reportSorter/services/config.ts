@@ -26,7 +26,7 @@ export interface IAppConfig {
   /** '오류·개선 요청'을 받을 관리 담당자 */
   feedbackEmail?: string;
   feedbackName?: string;
-  /** 수업 변경 안내 타일이 보이는 선생님(이름 또는 이메일) */
+  /** 수업 변경 안내 담당 기본값(이름 또는 이메일). 앱 설정 파일에 담당자가 저장되면 그것을 쓴다 */
   classChangeManagers?: string[];
   /** 수업 변경 당일 알림을 적을 SharePoint 목록 이름(siteUrl 사이트) */
   remindListName?: string;
@@ -44,7 +44,7 @@ export const DEFAULT_CONFIG: IAppConfig = {
   teacherGroupMail: 'd001@daejin.sen.hs.kr',
   feedbackEmail: 't077@daejin.sen.hs.kr',
   feedbackName: '최기쁨',
-  classChangeManagers: ['김태완', '최기쁨', 't077@daejin.sen.hs.kr'],
+  classChangeManagers: ['김태완'],
   remindListName: '수업변경 알림'
 };
 
@@ -58,6 +58,43 @@ export interface IAppData {
   /** 수업·분반 조회 데이터(읽지 못하면 오류 문구만 담는다) */
   timetable?: ITimetable;
   timetableError?: string;
+  /** 앱 안에서 바꾸는 설정(담당자 등) */
+  settings: IAppSettings;
+}
+
+export interface IPerson {
+  name: string;
+  email?: string;
+}
+
+/** 관리 담당자가 앱 화면에서 바꾸는 설정. 사이트 문서에 JSON 파일로 저장한다 */
+export interface IAppSettings {
+  /** 수업 변경 안내 담당자(비어 있으면 config 기본값) */
+  classChangeManagers?: IPerson[];
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+export const SETTINGS_FOLDER = '00. 앱 설정';
+export const SETTINGS_FILE = '편의 기능 설정.json';
+export const settingsPath = (cfg: IAppConfig): string => `${cfg.rootFolder}/${SETTINGS_FOLDER}/${SETTINGS_FILE}`;
+
+async function loadSettings(graph: Graph, driveId: string, cfg: IAppConfig): Promise<IAppSettings> {
+  try {
+    const item = await graph.getItemByPath(driveId, settingsPath(cfg));
+    if (!item) return {};
+    const buf = await graph.download(driveId, settingsPath(cfg));
+    const v = JSON.parse(new TextDecoder('utf-8').decode(buf));
+    return v && typeof v === 'object' ? v : {};
+  } catch {
+    return {};
+  }
+}
+
+export async function saveSettings(graph: Graph, driveId: string, cfg: IAppConfig, settings: IAppSettings): Promise<void> {
+  await graph.ensureFolder(driveId, `${cfg.rootFolder}/${SETTINGS_FOLDER}`);
+  const bytes = new TextEncoder().encode(JSON.stringify(settings, undefined, 2));
+  await graph.upload(driveId, settingsPath(cfg), bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer, 'replace');
 }
 
 export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppData> {
@@ -96,7 +133,8 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
     timetableError = (e as Error).message;
   }
 
-  return { driveId, rosterDriveId, homerooms, students, me, myClass, timetable, timetableError };
+  const settings = await loadSettings(graph, driveId, cfg);
+  return { driveId, rosterDriveId, homerooms, students, me, myClass, timetable, timetableError, settings };
 }
 
 /** 시간표 엑셀 경로 */
@@ -107,12 +145,24 @@ export function scheduleFilePath(cfg: IAppConfig): string {
   return `${dir}시간표(담임, 반별).xlsx`;
 }
 
-/** 수업 변경 안내를 쓸 수 있는 선생님인지 */
-export function isClassChangeManager(cfg: IAppConfig, me: IAppData['me'], myName: string): boolean {
-  const list = cfg.classChangeManagers || DEFAULT_CONFIG.classChangeManagers || [];
+/** 관리 담당자(오류·개선 요청을 받는 사람)인지 */
+export function isAdmin(cfg: IAppConfig, me: IAppData['me']): boolean {
+  const admin = (cfg.feedbackEmail || DEFAULT_CONFIG.feedbackEmail || '').toLowerCase();
   const mail = (me.mail || me.userPrincipalName || '').toLowerCase();
-  return list.some((x) => {
-    const v = x.trim().toLowerCase();
-    return !!v && (v === mail || v === myName.toLowerCase());
-  });
+  return !!admin && admin === mail;
+}
+
+/** 지금 수업 변경 안내 담당자 */
+export function classChangeManagers(cfg: IAppConfig, settings: IAppSettings): IPerson[] {
+  if (settings.classChangeManagers && settings.classChangeManagers.length) return settings.classChangeManagers;
+  return (cfg.classChangeManagers || DEFAULT_CONFIG.classChangeManagers || []).map((x) => (x.indexOf('@') > 0 ? { name: x, email: x } : { name: x }));
+}
+
+/** 수업 변경 안내를 쓸 수 있는 선생님인지(관리 담당자는 언제나) */
+export function isClassChangeManager(cfg: IAppConfig, data: Pick<IAppData, 'me' | 'settings'>, myName: string): boolean {
+  if (isAdmin(cfg, data.me)) return true;
+  const mail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
+  return classChangeManagers(cfg, data.settings).some((p) =>
+    p.email ? p.email.trim().toLowerCase() === mail : p.name.trim() === myName
+  );
 }

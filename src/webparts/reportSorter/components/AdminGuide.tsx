@@ -95,7 +95,8 @@ export function AdminGuide({ data, graph, config }: { data: IAppData; graph: Gra
         <p>
           수업 변경 안내에서 &apos;당일 알림&apos;을 켜고 보내면 앱이 사이트의 <b>&apos;{config.remindListName || '수업변경 알림'}&apos; 목록</b>(없으면 자동으로 만듦)에
           날짜·받는 사람·메시지를 적어 둡니다. 아래 흐름이 평일 아침마다 그날 줄을 읽어 1:1 채팅을 보냅니다. 수업 변경 안내 타일은
-          config.ts의 classChangeManagers({(config.classChangeManagers || []).join(', ')})에게만 보입니다.
+          담당 선생님과 관리 담당자에게만 보입니다. 담당자는 수업 변경 안내 화면 위쪽의 <b>[담당자 바꾸기]</b>로 관리 담당자만 바꿀 수 있고, 사이트 문서 ›{' '}
+          {config.rootFolder} › 00. 앱 설정 › 편의 기능 설정.json에 저장됩니다.
         </p>
         <ol>
           <li>

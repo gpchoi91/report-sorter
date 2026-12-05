@@ -2,6 +2,10 @@ import * as React from 'react';
 import {
   Checkbox,
   DefaultButton,
+  Dialog,
+  DialogFooter,
+  DialogType,
+  SearchBox,
   Link,
   MessageBar,
   MessageBarType,
@@ -12,12 +16,22 @@ import {
   TextField
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { DEFAULT_CONFIG, IAppConfig, IAppData, scheduleFilePath } from '../services/config';
+import {
+  DEFAULT_CONFIG,
+  IAppConfig,
+  IAppData,
+  IAppSettings,
+  IPerson,
+  classChangeManagers,
+  isAdmin,
+  saveSettings,
+  scheduleFilePath
+} from '../services/config';
 import { Graph, IChatAttachment, isStatus } from '../services/graph';
 import { shortName } from '../services/classify';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { IScheduleGrid, parseSchedule } from '../services/schedule';
-import { ITeacher, attachmentId, matchHomeroom, pickTeachers } from '../services/teachers';
+import { ITeacher, attachmentId, matchHomeroom, pickTeachers, searchTeachers } from '../services/teachers';
 import {
   IChangeSet,
   INotice,
@@ -40,6 +54,7 @@ interface IProps {
   graph: Graph;
   config: IAppConfig;
   appName: string;
+  onSettings: (s: IAppSettings) => void;
 }
 
 type Status = { state: 'wait' | 'sending' | 'ok' | 'fail' | 'skip'; error?: string };
@@ -50,14 +65,16 @@ const TEXT_KEY = 'reportSorter.classChange.texts';
 function defaultTexts(myName: string): { head: string; foot: string } {
   return {
     head: '{이름} 선생님, 안녕하세요. 수업 변경 내용을 알려 드립니다.',
-    foot: `자세한 내용은 첨부한 엑셀 파일을 확인해 주세요.\n문의: ${myName} 선생님`
+    foot: '자세한 내용은 첨부한 엑셀 파일을 확인해 주세요.\n문의: {담당자} 선생님'
   };
 }
 
 function loadTexts(myName: string): { head: string; foot: string } {
   try {
     const v = JSON.parse(localStorage.getItem(TEXT_KEY) || 'null');
-    if (v && typeof v.head === 'string' && typeof v.foot === 'string') return v;
+    // 예전 기본 문구(보낸 사람 이름)는 담당자 이름으로 바꾼다
+    if (v && typeof v.head === 'string' && typeof v.foot === 'string')
+      return { head: v.head, foot: v.foot.split(`문의: ${myName} 선생님`).join('문의: {담당자} 선생님') };
   } catch {
     /* 무시 */
   }
@@ -101,6 +118,14 @@ export function ClassChangeView(props: IProps): React.ReactElement {
   const [sendErr, setSendErr] = React.useState<string | undefined>();
   const [remindResult, setRemindResult] = React.useState<{ ok: number; error?: string; url?: string } | undefined>();
   const [ask, confirmEl] = useConfirm();
+  const admin = isAdmin(config, data.me);
+  const managers = classChangeManagers(config, data.settings);
+  const managerNames = managers.map((p) => p.name).join(', ') || myName;
+  const withManager = (t: string): string => t.replace(/\{\s*담당자\s*\}/g, managerNames);
+  const [mgrEdit, setMgrEdit] = React.useState<IPerson[] | undefined>();
+  const [mgrQuery, setMgrQuery] = React.useState('');
+  const [mgrSaving, setMgrSaving] = React.useState(false);
+  const [mgrErr, setMgrErr] = React.useState<string | undefined>();
 
   // 선생님 계정 + 학기 시간표
   const load = React.useCallback(() => {
@@ -274,7 +299,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       setStepText(`보내는 중 (${i + 1}/${n}) ${nm} 선생님`);
       setStatus((s) => ({ ...s, [nm]: { state: 'sending' } }));
       try {
-        await graph.sendOneOnOne(myId, r.teacher!.id, noticeHtml(r.notice, texts.head, texts.foot, props.appName), att);
+        await graph.sendOneOnOne(myId, r.teacher!.id, noticeHtml(r.notice, withManager(texts.head), withManager(texts.foot), props.appName), att);
         setStatus((s) => ({ ...s, [nm]: { state: 'ok' } }));
       } catch (e) {
         setStatus((s) => ({ ...s, [nm]: { state: 'fail', error: (e as Error).message } }));
@@ -305,9 +330,44 @@ export function ClassChangeView(props: IProps): React.ReactElement {
     return { ok: '✅ 보냄', fail: '❌ 실패', sending: '⏳ 보내는 중', wait: '…', skip: '나(채팅 없음)' }[st.state];
   };
 
+  const saveManagers = async (): Promise<void> => {
+    if (!mgrEdit) return;
+    setMgrSaving(true);
+    setMgrErr(undefined);
+    try {
+      const next: IAppSettings = { ...data.settings, classChangeManagers: mgrEdit, updatedBy: myName, updatedAt: new Date().toISOString() };
+      await saveSettings(graph, data.driveId, config, next);
+      props.onSettings(next);
+      setMgrEdit(undefined);
+    } catch (e) {
+      setMgrErr((e as Error).message);
+    } finally {
+      setMgrSaving(false);
+    }
+  };
+  const mgrFound = mgrEdit && mgrQuery.trim() ? searchTeachers(teachers, mgrQuery.trim()).slice(0, 8) : [];
+
   return (
     <div>
       <h2 className={styles.sectionTitle}>📅 수업 변경 안내</h2>
+      <div className={styles.ccSummary} style={{ marginTop: 0 }}>
+        <span className={styles.muted}>담당:</span>
+        {managers.map((p) => (
+          <span key={p.email || p.name} className={styles.roleTag}>
+            {p.name} 선생님
+          </span>
+        ))}
+        {admin && (
+          <DefaultButton
+            text="👤 담당자 바꾸기"
+            onClick={() => {
+              setMgrEdit(managers.slice());
+              setMgrQuery('');
+              setMgrErr(undefined);
+            }}
+          />
+        )}
+      </div>
       <Guide title="이렇게 쓰세요">
         <ul>
           <li>
@@ -484,7 +544,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
             disabled={phase !== 'edit'}
           />
           <p className={styles.muted} style={{ margin: '6px 0' }}>
-            머리말과 맺음말 사이에 날짜별 바뀐 수업이 들어갑니다. <b>{'{이름}'}</b>은 받는 선생님 이름으로 바뀝니다.
+            머리말과 맺음말 사이에 날짜별 바뀐 수업이 들어갑니다. <b>{'{이름}'}</b>은 받는 선생님 이름, <b>{'{담당자}'}</b>는 담당 선생님 이름(
+            {managerNames})으로 바뀝니다.
           </p>
           <TextField
             label="맺음말"
@@ -520,7 +581,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
                   <span className={styles.avatar}>{myName.slice(0, 1)}</span>
                   {myName} → {focused.notice.name}
                 </div>
-                <div dangerouslySetInnerHTML={{ __html: noticeHtml(focused.notice, texts.head, texts.foot, props.appName) }} />
+                <div dangerouslySetInnerHTML={{ __html: noticeHtml(focused.notice, withManager(texts.head), withManager(texts.foot), props.appName) }} />
                 {attach && file && <div className={styles.attPreview}>📄 {file.name}</div>}
               </div>
             </>
@@ -582,6 +643,60 @@ export function ClassChangeView(props: IProps): React.ReactElement {
           </div>
         </div>
       </div>
+      <Dialog
+        hidden={!mgrEdit}
+        onDismiss={() => !mgrSaving && setMgrEdit(undefined)}
+        dialogContentProps={{
+          type: DialogType.normal,
+          title: '수업 변경 담당자 바꾸기',
+          subText: '이 기능(타일)이 보일 선생님을 고릅니다. 관리 담당자에게는 언제나 보입니다.'
+        }}
+        modalProps={{ isBlocking: true, className: styles.reqDialog }}
+        minWidth={360}
+      >
+        <div className={styles.selChips} style={{ marginBottom: 10 }}>
+          {(mgrEdit || []).length === 0 && <span className={styles.muted}>담당자가 없습니다. 아래에서 찾아 넣어 주세요.</span>}
+          {(mgrEdit || []).map((p) => (
+            <span key={p.email || p.name} className={styles.selChip}>
+              {p.name}
+              <button type="button" onClick={() => setMgrEdit((mgrEdit || []).filter((x) => x !== p))} aria-label={`${p.name} 빼기`}>
+                ✕
+              </button>
+            </span>
+          ))}
+        </div>
+        <SearchBox placeholder="선생님 이름으로 찾기" value={mgrQuery} onChange={(_, v) => setMgrQuery(v || '')} />
+        <div className={styles.tList}>
+          {mgrFound.map((t) => {
+            const has = (mgrEdit || []).some((p) => (p.email || '').toLowerCase() === t.email.toLowerCase());
+            return (
+              <button
+                key={t.id}
+                type="button"
+                className={styles.tRow}
+                disabled={has}
+                style={{ border: 0, background: 'none', textAlign: 'left', color: 'inherit', font: 'inherit' }}
+                onClick={() => {
+                  setMgrEdit((mgrEdit || []).concat({ name: t.name, email: t.email }));
+                  setMgrQuery('');
+                }}
+              >
+                <span className={styles.tName}>{has ? '✓ ' : '＋ '}{t.name}</span>
+                <span className={styles.tMeta}>{[t.dept, t.title].filter(Boolean).join(' · ')}</span>
+              </button>
+            );
+          })}
+        </div>
+        {mgrErr && (
+          <MessageBar messageBarType={MessageBarType.error} isMultiline>
+            저장하지 못했습니다: {mgrErr}
+          </MessageBar>
+        )}
+        <DialogFooter>
+          <PrimaryButton text={mgrSaving ? '저장 중...' : '저장'} disabled={mgrSaving} onClick={saveManagers} />
+          <DefaultButton text="취소" disabled={mgrSaving} onClick={() => setMgrEdit(undefined)} />
+        </DialogFooter>
+      </Dialog>
       {confirmEl}
     </div>
   );

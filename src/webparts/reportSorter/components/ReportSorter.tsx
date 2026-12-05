@@ -33,7 +33,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     key: 'classChange',
     icon: '📅',
     title: '수업 변경 안내',
-    who: '수업 변경 담당 선생님',
+    who: '수업 변경 담당 선생님(관리자가 지정)',
     desc: '보강·수업변경 엑셀을 올리면 시간표가 바뀌는 선생님과 담임 선생님께 1:1 채팅으로 알리고, 당일 아침에 다시 알려 줍니다.',
     color: '#7c3aed',
     managersOnly: true
@@ -144,9 +144,13 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     }
   };
 
-  const manager = !!data && isClassChangeManager(props.config, data.me, shortName(data.me.displayName));
+  const manager = !!data && isClassChangeManager(props.config, data, shortName(data.me.displayName));
   const features = FEATURES.filter((f) => !f.managersOnly || manager);
   const feature = features.find((f) => f.key === role);
+  // 담당자가 바뀌어 더는 쓸 수 없는 기능이 저장돼 있으면 처음 화면으로
+  React.useEffect(() => {
+    if (data && role && !feature) choose(undefined);
+  }, [data, role, feature]);
 
   return (
     <ThemeProvider theme={props.isDarkTheme ? darkTheme : lightTheme} style={{ background: 'transparent' }}>
@@ -246,7 +250,13 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
         {data && role === 'lookup' && <LookupView data={data} />}
         {data && role === 'chat' && <SendChatView data={data} graph={props.graph} config={props.config} />}
         {data && role === 'classChange' && manager && (
-          <ClassChangeView data={data} graph={props.graph} config={props.config} appName={APP_NAME} />
+          <ClassChangeView
+            data={data}
+            graph={props.graph}
+            config={props.config}
+            appName={APP_NAME}
+            onSettings={(settings) => setData({ ...data, settings })}
+          />
         )}
         {data && role === 'schedule' && <ScheduleView data={data} graph={props.graph} config={props.config} />}
       </div>
