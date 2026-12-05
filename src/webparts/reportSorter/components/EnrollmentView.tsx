@@ -492,6 +492,7 @@ function InputTab(
   const [head, setHead] = React.useState(() => (savedHead ? savedHead.replace(/\{날짜\}/g, koDate(new Date())) : defaultHead()));
   const [extra, setExtra] = React.useState('');
   const [image, setImage] = React.useState<(IBannerImage & { dataUrl: string; name: string }) | undefined>();
+  const [postMsg, setPostMsg] = React.useState<{ type: MessageBarType; text: string } | undefined>();
   const [imgOver, setImgOver] = React.useState(false);
   const loadImage = async (f: File | undefined): Promise<void> => {
     if (!f) return;
@@ -520,7 +521,6 @@ function InputTab(
   };
   const [subject, setSubject] = React.useState(`학적변동 안내 (${koDate(new Date())})`);
   const [posting, setPosting] = React.useState(false);
-  const [postMsg, setPostMsg] = React.useState<{ type: MessageBarType; text: string } | undefined>();
   const [picked, setPicked] = React.useState<boolean[]>([]);
   const [sheetPick, setSheetPick] = React.useState(book.sheet);
   const [switching, setSwitching] = React.useState(false);
