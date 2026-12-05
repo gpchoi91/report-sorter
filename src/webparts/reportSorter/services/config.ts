@@ -3,6 +3,7 @@ import { IHomeroom, IStudent } from './classify';
 import { parseHomerooms, parseStudents } from './roster';
 import { loadWorkbook, sheetToRows } from './excelSplit';
 import { buildTimetable, ITimetable } from './timetable';
+import { IStoreLocation, initUserData, readJson, writeJson } from './store';
 
 export interface IAppConfig {
   /** 보고서를 저장할 사이트 */
@@ -30,6 +31,8 @@ export interface IAppConfig {
   classChangeManagers?: string[];
   /** 수업 변경 당일 알림을 적을 SharePoint 목록 이름(siteUrl 사이트) */
   remindListName?: string;
+  /** 앱 설정 폴더('00. 앱 설정')를 둘 폴더의 SharePoint 공유 링크. 비우면 rootFolder 안 */
+  settingsParentUrl?: string;
 }
 
 export const DEFAULT_CONFIG: IAppConfig = {
@@ -45,7 +48,8 @@ export const DEFAULT_CONFIG: IAppConfig = {
   feedbackEmail: 't077@daejin.sen.hs.kr',
   feedbackName: '최기쁨',
   classChangeManagers: ['김태완'],
-  remindListName: '수업변경 알림'
+  remindListName: '수업변경 알림',
+  settingsParentUrl: 'https://sen1098.sharepoint.com/:f:/s/2026_-wetab/IgBvuqtJ2CvBR6v6oKtOW5dUAYlLG7G0bQJgvQsaD65ZxjI?e=JM1y9t'
 };
 
 export interface IAppData {
@@ -60,6 +64,8 @@ export interface IAppData {
   timetableError?: string;
   /** 앱 안에서 바꾸는 설정(담당자 등) */
   settings: IAppSettings;
+  /** 설정을 저장하는 폴더 */
+  settingsLoc: IStoreLocation;
 }
 
 export interface IPerson {
@@ -73,31 +79,57 @@ export interface IAppSettings {
   classChangeManagers?: IPerson[];
   /** 관리 담당자(오류·개선 요청을 받고 담당자를 바꿀 수 있는 사람). 비어 있으면 config의 feedbackEmail */
   admins?: IPerson[];
+  /** 수업 변경 안내 머리말·맺음말(담당자끼리 함께 씀) */
+  classChangeTexts?: { head: string; foot: string };
   updatedBy?: string;
   updatedAt?: string;
 }
 
 export const SETTINGS_FOLDER = '00. 앱 설정';
 export const SETTINGS_FILE = '편의 기능 설정.json';
-export const settingsPath = (cfg: IAppConfig): string => `${cfg.rootFolder}/${SETTINGS_FOLDER}/${SETTINGS_FILE}`;
 
-async function loadSettings(graph: Graph, driveId: string, cfg: IAppConfig): Promise<IAppSettings> {
+/** 앱 설정 폴더 찾기: 공유 링크 폴더 안 '00. 앱 설정'(없으면 예전 위치에서 옮기거나 새로 만듦). 실패하면 예전 위치 */
+async function findSettingsFolder(graph: Graph, cfg: IAppConfig, driveId: string): Promise<IStoreLocation> {
+  const oldPath = `${cfg.rootFolder}/${SETTINGS_FOLDER}`;
+  const shareUrl = cfg.settingsParentUrl !== undefined ? cfg.settingsParentUrl : DEFAULT_CONFIG.settingsParentUrl;
+  if (shareUrl) {
+    try {
+      const parent = await graph.resolveShare(shareUrl);
+      let f = await graph.childAt(parent.driveId, parent.id, SETTINGS_FOLDER);
+      if (!f) {
+        const old = await graph.getItemByPath(driveId, oldPath).catch(() => undefined);
+        if (old) {
+          try {
+            f = await graph.moveItem(driveId, old.id, parent.driveId, parent.id);
+          } catch {
+            /* 다른 드라이브면 옮기지 못한다: 아래에서 새로 만들고 설정 내용만 옮긴다 */
+          }
+        }
+        if (!f) {
+          f = await graph.createFolderIn(parent.driveId, parent.id, SETTINGS_FOLDER);
+          const prev = old ? await readJson<IAppSettings>(graph, { driveId, path: oldPath }, SETTINGS_FILE).catch(() => undefined) : undefined;
+          if (prev) await writeJson(graph, { driveId: parent.driveId, folderId: f.id }, SETTINGS_FILE, prev);
+        }
+      }
+      return { driveId: parent.driveId, folderId: f.id, webUrl: f.webUrl };
+    } catch {
+      /* 링크를 못 열면 예전 위치 */
+    }
+  }
+  return { driveId, path: oldPath };
+}
+
+async function loadSettings(graph: Graph, loc: IStoreLocation): Promise<IAppSettings> {
   try {
-    const item = await graph.getItemByPath(driveId, settingsPath(cfg));
-    if (!item) return {};
-    const buf: unknown = await graph.download(driveId, settingsPath(cfg));
-    // 예전 방식(내용이 JSON이면 이미 객체로 옴)도 받아 준다
-    const v = buf instanceof ArrayBuffer ? JSON.parse(new TextDecoder('utf-8').decode(buf)) : buf;
+    const v = await readJson<IAppSettings>(graph, loc, SETTINGS_FILE);
     return v && typeof v === 'object' ? v : {};
   } catch {
     return {};
   }
 }
 
-export async function saveSettings(graph: Graph, driveId: string, cfg: IAppConfig, settings: IAppSettings): Promise<void> {
-  await graph.ensureFolder(driveId, `${cfg.rootFolder}/${SETTINGS_FOLDER}`);
-  const bytes = new TextEncoder().encode(JSON.stringify(settings, undefined, 2));
-  await graph.upload(driveId, settingsPath(cfg), bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer, 'replace');
+export async function saveSettings(graph: Graph, data: Pick<IAppData, 'settingsLoc'>, settings: IAppSettings): Promise<void> {
+  await writeJson(graph, data.settingsLoc, SETTINGS_FILE, settings);
 }
 
 export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppData> {
@@ -136,8 +168,12 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
     timetableError = (e as Error).message;
   }
 
-  const settings = await loadSettings(graph, driveId, cfg);
-  return { driveId, rosterDriveId, homerooms, students, me, myClass, timetable, timetableError, settings };
+  const settingsLoc = await findSettingsFolder(graph, cfg, driveId);
+  const [settings] = await Promise.all([
+    loadSettings(graph, settingsLoc),
+    initUserData(graph, settingsLoc, me.mail || me.userPrincipalName || me.id, me.id)
+  ]);
+  return { driveId, rosterDriveId, homerooms, students, me, myClass, timetable, timetableError, settings, settingsLoc };
 }
 
 /** 시간표 엑셀 경로 */

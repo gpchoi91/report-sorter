@@ -74,7 +74,8 @@ function defaultTexts(myName: string): { head: string; foot: string } {
   };
 }
 
-function loadTexts(myName: string): { head: string; foot: string } {
+function loadTexts(myName: string, shared?: { head: string; foot: string }): { head: string; foot: string } {
+  if (shared && typeof shared.head === 'string' && typeof shared.foot === 'string') return shared;
   try {
     const v = JSON.parse(localStorage.getItem(TEXT_KEY) || 'null');
     // 예전 기본 문구(보낸 사람 이름)는 담당자 이름으로 바꾼다
@@ -113,7 +114,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
   const [dragOver, setDragOver] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
 
-  const [texts, setTexts] = React.useState(() => loadTexts(myName));
+  const [texts, setTexts] = React.useState(() => loadTexts(myName, data.settings.classChangeTexts));
   const [attach, setAttach] = React.useState(true);
   const [remind, setRemind] = React.useState(true);
 
@@ -150,13 +151,6 @@ export function ClassChangeView(props: IProps): React.ReactElement {
   }, [graph, data.me, data.rosterDriveId, config]);
   React.useEffect(load, [load]);
 
-  React.useEffect(() => {
-    try {
-      localStorage.setItem(TEXT_KEY, JSON.stringify(texts));
-    } catch {
-      /* 무시 */
-    }
-  }, [texts]);
 
   const readFile = async (f: File): Promise<void> => {
     setFile(f);
@@ -310,6 +304,14 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       }
     }
     if (remind && !retry) await saveReminders(list);
+    // 고친 머리말·맺음말은 앱 설정 폴더에 저장해 다른 담당자·다른 컴퓨터에서도 그대로 쓴다
+    const prev = data.settings.classChangeTexts;
+    if (!prev || prev.head !== texts.head || prev.foot !== texts.foot) {
+      const next: IAppSettings = { ...data.settings, classChangeTexts: texts };
+      saveSettings(graph, data, next)
+        .then(() => props.onSettings(next))
+        .catch(() => undefined);
+    }
     setStepText('');
     setPhase('done');
   };
@@ -669,7 +671,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
           initial={mgrEdit}
           onSave={async (list) => {
             const next: IAppSettings = { ...data.settings, classChangeManagers: list, updatedBy: myName, updatedAt: new Date().toISOString() };
-            await saveSettings(graph, data.driveId, config, next);
+            await saveSettings(graph, data, next);
             props.onSettings(next);
             setMgrEdit(undefined);
           }}

@@ -38,6 +38,7 @@ import {
   runPlan
 } from '../services/processor';
 import { listActivityNames } from '../services/activities';
+import { userGet, userSet } from '../services/store';
 import { IUploadHistory, addHistory, clearHistory, loadHistory, normalizeName, removeHistory, similarNames } from '../services/history';
 import { Steps } from './Steps';
 import { Guide } from './Guide';
@@ -836,7 +837,6 @@ function ActivityBlock({
 
 // ---------- 활동 설명·생기부 영역·비고 ----------
 
-const REQ_KEY = 'reportSorter.copilotRequest';
 /** 자주 쓰는 요청 사항(누르면 요청 칸에 덧붙음) */
 const REQ_CHIPS = ['생기부 문체(~함, ~임)로', '3문장 이내로 짧게', '자세하게 5문장 정도', '개조식으로', '탐구 과정을 강조해서', '학생 역량(협업·창의성 등) 중심으로'];
 
@@ -888,21 +888,11 @@ function ActivityMeta({
   const [asking, setAsking] = React.useState(false);
   const [err, setErr] = React.useState<string | undefined>();
   const areas = block.areas || [];
-  const [request, setRequest] = React.useState<string>(() => {
-    try {
-      return localStorage.getItem(REQ_KEY) || '';
-    } catch {
-      return '';
-    }
-  });
+  const [request, setRequest] = React.useState<string>(() => userGet('copilotRequest') || '');
   const [showReq, setShowReq] = React.useState(false); // 요청 사항 창
   const saveRequest = (v: string): void => {
     setRequest(v);
-    try {
-      localStorage.setItem(REQ_KEY, v);
-    } catch {
-      /* 무시 */
-    }
+    userSet('copilotRequest', v);
   };
 
   const ask = async (): Promise<void> => {

@@ -65,6 +65,19 @@ export function AdminGuide({
     <details className={styles.admin} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
       <summary>🔧 관리 담당자 전용 안내 <span className={styles.muted}>(관리 담당자에게만 보입니다)</span></summary>
       <div className={styles.adminBody}>
+        <h4>📁 앱 설정 폴더</h4>
+        <p>
+          관리 담당자·수업 변경 담당자·수업 변경 문구는 <b>편의 기능 설정.json</b>에, 선생님마다의 채팅 묶음·올린 기록·설명 보기 여부는{' '}
+          <b>사용자 설정/계정.json</b>에 저장됩니다(이 컴퓨터가 아니라 학교 SharePoint라 어느 기기에서 열어도 같습니다).{' '}
+          {data.settingsLoc.webUrl ? (
+            <Link href={data.settingsLoc.webUrl} target="_blank">
+              (앱 설정 폴더 열기)
+            </Link>
+          ) : (
+            <span className={styles.badText}>공유 링크 폴더를 열지 못해 예전 위치({data.settingsLoc.path})를 쓰고 있습니다.</span>
+          )}
+        </p>
+
         <h4>👤 관리 담당자</h4>
         <p>
           지금 관리 담당자: <b>{admins.map((p) => `${p.name} 선생님`).join(', ')}</b>. &apos;📮 오류·개선 요청&apos;을 받고, 수업 변경 담당자와 관리
@@ -92,7 +105,7 @@ export function AdminGuide({
                 updatedBy: shortName(data.me.displayName),
                 updatedAt: new Date().toISOString()
               };
-              await saveSettings(graph, data.driveId, config, next);
+              await saveSettings(graph, data, next);
               onSettings(next);
               setAdminEdit(undefined);
             }}
@@ -177,8 +190,7 @@ export function AdminGuide({
         <p>
           수업 변경 안내에서 &apos;당일 알림&apos;을 켜고 보내면 앱이 사이트의 <b>&apos;{config.remindListName || '수업변경 알림'}&apos; 목록</b>(없으면 자동으로 만듦)에
           날짜·받는 사람·메시지를 적어 둡니다. 아래 흐름이 평일 아침마다 그날 줄을 읽어 1:1 채팅을 보냅니다. 수업 변경 안내 타일은
-          담당 선생님과 관리 담당자에게만 보입니다. 담당자는 수업 변경 안내 화면 위쪽의 <b>[담당자 바꾸기]</b>로 관리 담당자만 바꿀 수 있고, 사이트 문서 ›{' '}
-          {config.rootFolder} › 00. 앱 설정 › 편의 기능 설정.json에 저장됩니다.
+          담당 선생님과 관리 담당자에게만 보입니다. 담당자는 수업 변경 안내 화면 위쪽의 <b>[담당자 바꾸기]</b>로 관리 담당자만 바꿀 수 있고, 앱 설정 폴더의 편의 기능 설정.json에 저장됩니다.
         </p>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', margin: '6px 0' }}>
           <DefaultButton text={listState.busy ? '만드는 중...' : `📋 '${listName}' 목록 만들기(확인)`} disabled={listState.busy} onClick={makeList} />
@@ -227,7 +239,7 @@ export function AdminGuide({
         <h4>5. 설정과 소스</h4>
         <ul>
           <li>
-            사이트 주소, 최상위 폴더, 명단 파일 경로는 소스의 <code>src/webparts/reportSorter/services/config.ts</code>(DEFAULT_CONFIG)에 있습니다. 관리 담당자는 위 [관리 담당자 바꾸기]로 바꾸며 &apos;{config.rootFolder} › 00. 앱 설정 › 편의 기능 설정.json&apos;에 저장됩니다. 이 파일을 지우면 config.ts의 feedbackEmail({config.feedbackEmail})이 다시 관리 담당자가 됩니다(잠김 대비).
+            사이트 주소, 최상위 폴더, 명단 파일 경로는 소스의 <code>src/webparts/reportSorter/services/config.ts</code>(DEFAULT_CONFIG)에 있습니다. 관리 담당자는 위 [관리 담당자 바꾸기]로 바꾸며 앱 설정 폴더의 &apos;편의 기능 설정.json&apos;에 저장됩니다. 이 파일을 지우면 config.ts의 feedbackEmail({config.feedbackEmail})이 다시 관리 담당자가 됩니다(잠김 대비).
             SharePoint 앱(sppkg) 버전은 테넌트 속성 <code>ReportSorterConfig</code>로 덮어쓸 수 있습니다.
           </li>
           <li>

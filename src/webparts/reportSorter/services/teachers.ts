@@ -1,3 +1,4 @@
+import { userGet, userSet } from './store';
 import { IDirUser } from './graph';
 import { IHomeroom, shortName } from './classify';
 
@@ -106,30 +107,19 @@ export function attachmentId(eTag?: string): string | undefined {
   return m ? m[1] : undefined;
 }
 
-// ---- 저장해 둔 받는 사람 묶음(브라우저에 저장) ----
+// ---- 저장해 둔 받는 사람 묶음(앱 설정 폴더의 내 설정 파일) ----
 
 export interface ISavedGroup {
   name: string;
   ids: string[];
 }
 
-const SAVED_KEY = 'reportSorter.chatGroups';
-
-export function loadSavedGroups(userId: string): ISavedGroup[] {
-  try {
-    const all = JSON.parse(localStorage.getItem(SAVED_KEY) || '{}');
-    return Array.isArray(all[userId]) ? all[userId] : [];
-  } catch {
-    return [];
-  }
+/** 앱 설정 폴더의 내 설정 파일에 저장(예전에는 브라우저) */
+export function loadSavedGroups(_userId: string): ISavedGroup[] {
+  const g = userGet('chatGroups');
+  return Array.isArray(g) ? g : [];
 }
 
-export function storeSavedGroups(userId: string, groups: ISavedGroup[]): void {
-  try {
-    const all = JSON.parse(localStorage.getItem(SAVED_KEY) || '{}');
-    all[userId] = groups;
-    localStorage.setItem(SAVED_KEY, JSON.stringify(all));
-  } catch {
-    /* 저장 못 해도 기능은 그대로 */
-  }
+export function storeSavedGroups(_userId: string, groups: ISavedGroup[]): void {
+  userSet('chatGroups', groups);
 }

@@ -343,6 +343,56 @@ export class Graph {
     return out;
   }
 
+  // ---------- 공유 링크로 폴더 찾기, 폴더 기준 파일 읽고 쓰기 ----------
+
+  /** SharePoint 공유 링크 → 그 항목(드라이브 id, 항목 id) */
+  public async resolveShare(url: string): Promise<{ id: string; driveId: string; webUrl: string }> {
+    const b64 = btoa(unescape(encodeURIComponent(url))).replace(/=+$/, '').replace(/\//g, '_').replace(/\+/g, '-');
+    const it = await this.call<{ id: string; webUrl: string; parentReference: { driveId: string } }>(
+      'GET',
+      `/shares/u!${b64}/driveItem?$select=id,webUrl,parentReference`
+    );
+    return { id: it.id, driveId: it.parentReference.driveId, webUrl: it.webUrl };
+  }
+
+  /** 폴더 안 상대 경로의 항목(없으면 undefined) */
+  public async childAt(driveId: string, folderId: string, rel: string): Promise<IDriveItem | undefined> {
+    try {
+      return await this.call<IDriveItem>('GET', `/drives/${driveId}/items/${folderId}:${encodePath('/' + rel)}`);
+    } catch (e) {
+      if (isStatus(e, 404)) return undefined;
+      throw e;
+    }
+  }
+
+  public async downloadAt(driveId: string, folderId: string, rel: string): Promise<ArrayBuffer> {
+    return this.call<ArrayBuffer>('GET', `/drives/${driveId}/items/${folderId}:${encodePath('/' + rel)}:/content`, undefined, undefined, undefined, true);
+  }
+
+  /** 폴더 안 상대 경로에 저장(중간 폴더는 자동 생성) */
+  public async uploadAt(driveId: string, folderId: string, rel: string, data: ArrayBuffer): Promise<IDriveItem> {
+    return this.call<IDriveItem>(
+      'PUT',
+      `/drives/${driveId}/items/${folderId}:${encodePath('/' + rel)}:/content?@microsoft.graph.conflictBehavior=replace`,
+      data
+    );
+  }
+
+  public async createFolderIn(driveId: string, parentId: string, name: string): Promise<IDriveItem> {
+    return this.call<IDriveItem>('POST', `/drives/${driveId}/items/${parentId}/children`, {
+      name,
+      folder: {},
+      '@microsoft.graph.conflictBehavior': 'fail'
+    });
+  }
+
+  /** 항목을 다른 폴더로 옮기기 */
+  public async moveItem(driveId: string, itemId: string, toDriveId: string, toParentId: string): Promise<IDriveItem> {
+    return this.call<IDriveItem>('PATCH', `/drives/${driveId}/items/${itemId}`, {
+      parentReference: { driveId: toDriveId, id: toParentId }
+    });
+  }
+
   // ---------- SharePoint 목록(수업 변경 당일 알림) ----------
 
   /** 이름(또는 id)으로 목록 찾기, 없으면 undefined */

@@ -1,18 +1,13 @@
 import * as React from 'react';
 import { Link } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-
-const KEY = 'reportSorter.help';
+import { userGet, userSet } from '../services/store';
 
 function readOn(): boolean {
-  try {
-    return localStorage.getItem(KEY) !== 'off';
-  } catch {
-    return true;
-  }
+  return userGet('help') !== false;
 }
 
-/** 설명 켜고 끄기(브라우저에 기억). 처음에는 켜져 있다 */
+/** 설명 켜고 끄기(내 설정 파일에 기억). 처음에는 켜져 있다 */
 export function useHelp(): [boolean, (on: boolean) => void] {
   const [on, setOn] = React.useState(readOn);
   React.useEffect(() => {
@@ -21,11 +16,7 @@ export function useHelp(): [boolean, (on: boolean) => void] {
     return () => window.removeEventListener('reportSorter.help', h);
   }, []);
   const set = (v: boolean): void => {
-    try {
-      localStorage.setItem(KEY, v ? 'on' : 'off');
-    } catch {
-      /* 무시 */
-    }
+    userSet('help', v);
     setOn(v);
     window.dispatchEvent(new Event('reportSorter.help'));
   };

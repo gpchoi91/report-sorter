@@ -1,6 +1,7 @@
 import { IClassResult } from './processor';
+import { userGet, userSet } from './store';
 
-/** 이 브라우저(이 교사)가 올린 기록. 서버가 아닌 브라우저에만 저장한다 */
+/** 이 선생님이 올린 기록. 앱 설정 폴더의 내 설정 파일에 저장한다(예전에는 브라우저) */
 export interface IUploadHistory {
   at: string; // ISO
   year: number;
@@ -18,21 +19,15 @@ export interface IUploadHistory {
   }[];
 }
 
-const KEY = 'reportSorter.history';
 const MAX = 50;
 
-function keyFor(user: string): string {
-  return `${KEY}.${user.toLowerCase()}`;
+export function loadHistory(_user: string): IUploadHistory[] {
+  const list = userGet('history');
+  return Array.isArray(list) ? (list as IUploadHistory[]) : [];
 }
 
-export function loadHistory(user: string): IUploadHistory[] {
-  try {
-    const raw = localStorage.getItem(keyFor(user));
-    const list = raw ? (JSON.parse(raw) as IUploadHistory[]) : [];
-    return Array.isArray(list) ? list : [];
-  } catch {
-    return [];
-  }
+function store(list: IUploadHistory[]): void {
+  userSet('history', list);
 }
 
 export function addHistory(user: string, year: number, activity: string, results: IClassResult[]): IUploadHistory[] {
@@ -53,30 +48,18 @@ export function addHistory(user: string, year: number, activity: string, results
     }))
   };
   const list = [entry, ...loadHistory(user)].slice(0, MAX);
-  try {
-    localStorage.setItem(keyFor(user), JSON.stringify(list));
-  } catch {
-    /* 저장 공간이 없거나 막힌 경우 무시 */
-  }
+  store(list);
   return list;
 }
 
 export function removeHistory(user: string, at: string, activity: string): IUploadHistory[] {
   const list = loadHistory(user).filter((h) => !(h.at === at && h.activity === activity));
-  try {
-    localStorage.setItem(keyFor(user), JSON.stringify(list));
-  } catch {
-    /* 무시 */
-  }
+  store(list);
   return list;
 }
 
-export function clearHistory(user: string): void {
-  try {
-    localStorage.removeItem(keyFor(user));
-  } catch {
-    /* 무시 */
-  }
+export function clearHistory(_user: string): void {
+  store([]);
 }
 
 /** 두 활동명이 비슷한지(띄어쓰기·대소문자·기호 무시 후 포함 관계 또는 편집거리 1~2) */
