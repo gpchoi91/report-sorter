@@ -1,4 +1,4 @@
-import { buildNotices, changeDates, nearestDate, noticeHtml, parseCover, parseDiff, remapDates, reminderHtml, remindFields, slotClass } from './classChange';
+import { buildNotices, noticeGroup, changeDates, nearestDate, noticeHtml, parseCover, parseDiff, remapDates, reminderHtml, remindFields, slotClass } from './classChange';
 import { IScheduleGrid } from './schedule';
 
 const today = new Date(2026, 11, 5); // 2026-12-05(토)
@@ -33,6 +33,9 @@ describe('classChange', () => {
     const names = ns.map((n) => n.name);
     expect(names).toEqual(expect.arrayContaining(['김철수', '박영희', '임지예', '담임12', '담임15']));
     const absent = ns.find((n) => n.name === '임지예')!;
+    expect(noticeGroup(absent)).toBe('original');
+    expect(noticeGroup(ns.find((n) => n.name === '김철수')!)).toBe('changed');
+    expect(noticeGroup(ns.find((n) => n.name === '담임12')!)).toBe('homeroom');
     expect(absent.byDate['2026-12-07']).toHaveLength(2);
     // 담임에게는 결강 쪽(out)이 겹치지 않는다
     expect(ns.find((n) => n.name === '담임12')!.byDate['2026-12-07']).toEqual(['1학년 2반 2교시 · 임지예 선생님 → 김철수 선생님 보강']);

@@ -228,7 +228,15 @@ export function parseChangeWorkbook(sheets: { name: string; rows: Cell[][] }[], 
 
 // ---------------------------------------------------------------- 받는 사람별 안내
 
-export type Role = 'teacher' | 'homeroom';
+/** original: 수업을 비우는(원래) 선생님, changed: 수업이 새로 생기거나 바뀌는 선생님, homeroom: 그 반 담임 */
+export type Role = 'original' | 'changed' | 'homeroom';
+
+export const ROLE_LABEL: { [r in Role]: string } = { original: '원래 선생님', changed: '변경된 선생님', homeroom: '담임 선생님' };
+
+/** 받는 선생님 목록에서 어느 칸에 넣을지: 원래 > 변경 > 담임 */
+export function noticeGroup(n: INotice): Role {
+  return n.roles.indexOf('original') >= 0 ? 'original' : n.roles.indexOf('changed') >= 0 ? 'changed' : 'homeroom';
+}
 
 export interface INotice {
   name: string;
@@ -299,7 +307,7 @@ export function buildNotices(changes: IChange[], homeroomOf: (g: number, c: numb
   };
   const sorted = changes.slice().sort((a, b) => a.date.localeCompare(b.date) || a.period - b.period);
   for (const c of sorted) {
-    add(get(c.teacher, 'teacher'), c.date, teacherLine(c));
+    add(get(c.teacher, c.kind === 'out' ? 'original' : 'changed'), c.date, teacherLine(c));
     for (const e of homeroomEntries(c)) {
       const hr = homeroomOf(e.grade, e.cls);
       if (hr) add(get(hr, 'homeroom'), c.date, `${e.grade}학년 ${e.cls}반 ${e.line}`);

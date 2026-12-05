@@ -35,6 +35,8 @@ import { ITeacher, attachmentId, matchHomeroom, pickTeachers, searchTeachers } f
 import {
   IChangeSet,
   INotice,
+  Role,
+  noticeGroup,
   REMIND_COLUMNS,
   REMIND_LIST,
   buildNotices,
@@ -60,6 +62,12 @@ interface IProps {
 type Status = { state: 'wait' | 'sending' | 'ok' | 'fail' | 'skip'; error?: string };
 
 const CHAT_FOLDER = 'Microsoft Teams 채팅 파일';
+
+const GROUPS: { key: Role; label: string; desc: string }[] = [
+  { key: 'original', label: '🔴 원래 선생님', desc: '출장·결강 등으로 수업이 빠지는 선생님' },
+  { key: 'changed', label: '🔵 변경된 선생님', desc: '보강하거나 수업이 새로 들어가는 선생님' },
+  { key: 'homeroom', label: '🟢 담임 선생님', desc: '수업이 바뀌는 반의 담임' }
+];
 const TEXT_KEY = 'reportSorter.classChange.texts';
 
 function defaultTexts(myName: string): { head: string; foot: string } {
@@ -218,7 +226,9 @@ export function ClassChangeView(props: IProps): React.ReactElement {
   const chatTargets = chosen.filter((r) => !isMe(r));
   const focused = recipients.find((r) => r.notice.name === focus) || chosen[0] || recipients[0];
   const dates = set ? changeDates(set.changes) : [];
-  const remindDates = (n: INotice): string[] => Object.keys(n.byDate).filter((d) => d >= todayKey);
+  /** 당일 알림은 변경된 선생님과 담임만(수업이 빠지기만 하는 원래 선생님은 제외) */
+  const remindDates = (n: INotice): string[] =>
+    n.roles.indexOf('changed') >= 0 || n.roles.indexOf('homeroom') >= 0 ? Object.keys(n.byDate).filter((d) => d >= todayKey) : [];
 
   /** 엑셀을 내 OneDrive에 올리고 받는 선생님들께만 공유 */
   const prepareAttachment = async (targets: ITeacher[]): Promise<IChatAttachment[]> => {
@@ -330,6 +340,50 @@ export function ClassChangeView(props: IProps): React.ReactElement {
     return { ok: '✅ 보냄', fail: '❌ 실패', sending: '⏳ 보내는 중', wait: '…', skip: '나(채팅 없음)' }[st.state];
   };
 
+  const tagClass: { [r in Role]: string } = { original: styles.roleOriginal, changed: styles.roleChanged, homeroom: styles.roleHomeroom };
+  const card = (r: IRecipient): React.ReactElement => {
+    const nm = r.notice.name;
+    const on = !off[nm] && !!r.teacher;
+    return (
+      <div
+        key={nm}
+        className={`${styles.ccCard} ${on ? styles.ccOn : styles.ccOff} ${focused === r ? styles.ccFocus : ''}`}
+        onClick={() => setFocus(nm)}
+      >
+        <div className={styles.ccHead}>
+          <Checkbox
+            checked={on}
+            disabled={!r.teacher || phase !== 'edit'}
+            onChange={(_, c) => setOff({ ...off, [nm]: !c })}
+            ariaLabel={`${nm} 선생님 받기`}
+          />
+          <b>{nm}</b>
+          {isMe(r) && <span className={styles.muted}>(나)</span>}
+          {(['original', 'changed', 'homeroom'] as Role[])
+            .filter((x) => r.notice.roles.indexOf(x) >= 0)
+            .map((x) => (
+              <span key={x} className={`${styles.roleTag} ${tagClass[x]}`}>
+                {({ original: '원래', changed: '변경', homeroom: '담임' } as { [k in Role]: string })[x]}
+              </span>
+            ))}
+          {r.note && <span className={styles.roleTag}>⚠️ {r.note}</span>}
+          <span className={styles.ccStatus} title={status[nm]?.error}>
+            {statusIcon(nm)}
+          </span>
+        </div>
+        <div className={styles.ccLines}>
+          {Object.keys(r.notice.byDate)
+            .sort()
+            .map((d) => (
+              <div key={d}>
+                <b>{dateLabel(d)}</b> {r.notice.byDate[d].join(' / ')}
+              </div>
+            ))}
+        </div>
+      </div>
+    );
+  };
+
   const saveManagers = async (): Promise<void> => {
     if (!mgrEdit) return;
     setMgrSaving(true);
@@ -378,7 +432,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
           <li>날짜가 잘못 읽혔으면(예: 12.1 → 12월 10일) 날짜 칸에서 바로 고치세요.</li>
           <li>받지 않을 선생님은 체크를 끄고, 머리말·맺음말을 고친 뒤 보내기를 누르면 선생님마다 1:1 채팅이 갑니다.</li>
           <li>
-            <b>당일 알림</b>을 켜 두면 변경 당일 아침 7시 30분에 Workflows(Power Automate)가 한 번 더 알려 드립니다.
+            <b>당일 알림</b>을 켜 두면 변경 당일 아침 7시 30분에 Workflows(Power Automate)가 변경된 선생님과 담임 선생님께 한 번 더 알려 드립니다(원래 선생님은 제외).
           </li>
         </ul>
       </Guide>
@@ -485,40 +539,27 @@ export function ClassChangeView(props: IProps): React.ReactElement {
                 )}
               </div>
               <div className={styles.ccCards}>
-                {recipients.map((r) => {
-                  const nm = r.notice.name;
-                  const on = !off[nm] && !!r.teacher;
+                {GROUPS.map((g) => {
+                  const list = recipients.filter((r) => noticeGroup(r.notice) === g.key);
+                  if (!list.length) return null;
+                  const able = list.filter((r) => r.teacher);
+                  const onCount = able.filter((r) => !off[r.notice.name]).length;
                   return (
-                    <div
-                      key={nm}
-                      className={`${styles.ccCard} ${on ? styles.ccOn : styles.ccOff} ${focused === r ? styles.ccFocus : ''}`}
-                      onClick={() => setFocus(nm)}
-                    >
-                      <div className={styles.ccHead}>
+                    <div key={g.key} className={`${styles.ccGroup} ${styles[`ccGroup_${g.key}`]}`}>
+                      <div className={styles.ccGroupHead}>
                         <Checkbox
-                          checked={on}
-                          disabled={!r.teacher || phase !== 'edit'}
-                          onChange={(_, c) => setOff({ ...off, [nm]: !c })}
-                          ariaLabel={`${nm} 선생님 받기`}
+                          checked={able.length > 0 && onCount === able.length}
+                          indeterminate={onCount > 0 && onCount < able.length}
+                          disabled={!able.length || phase !== 'edit'}
+                          onChange={(_, c) => setOff({ ...off, ...Object.assign({}, ...able.map((r) => ({ [r.notice.name]: !c }))) })}
+                          ariaLabel={`${g.label} 모두 받기`}
                         />
-                        <b>{nm}</b>
-                        {isMe(r) && <span className={styles.muted}>(나)</span>}
-                        {r.notice.roles.indexOf('teacher') >= 0 && <span className={`${styles.roleTag} ${styles.roleTeacher}`}>시간표 변경</span>}
-                        {r.notice.roles.indexOf('homeroom') >= 0 && <span className={`${styles.roleTag} ${styles.roleHomeroom}`}>담임</span>}
-                        {r.note && <span className={styles.roleTag}>⚠️ {r.note}</span>}
-                        <span className={styles.ccStatus} title={status[nm]?.error}>
-                          {statusIcon(nm)}
+                        <b>{g.label}</b>
+                        <span className={styles.muted}>
+                          {onCount}/{list.length}명 · {g.desc}
                         </span>
                       </div>
-                      <div className={styles.ccLines}>
-                        {Object.keys(r.notice.byDate)
-                          .sort()
-                          .map((d) => (
-                            <div key={d}>
-                              <b>{dateLabel(d)}</b> {r.notice.byDate[d].join(' / ')}
-                            </div>
-                          ))}
-                      </div>
+                      {list.map((r) => card(r))}
                     </div>
                   );
                 })}
@@ -564,7 +605,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
               onChange={(_, c) => setAttach(!!c)}
             />
             <Checkbox
-              label="변경 당일 아침 7:30에 다시 알림 (Workflows)"
+              label="변경 당일 아침 7:30에 다시 알림 (변경된 선생님·담임만, Workflows)"
               checked={remind}
               disabled={phase !== 'edit'}
               onChange={(_, c) => setRemind(!!c)}
