@@ -87,6 +87,8 @@ export interface IAppSettings {
   classChangeTexts?: { head: string; foot: string };
   /** 기능별 켜기·끄기(없으면 모두 사용) */
   features?: { [key: string]: IFeatureState };
+  /** 처음 화면 타일 순서(기능 key). 없거나 빠진 기능은 기본 순서대로 뒤에 */
+  featureOrder?: string[];
   /** 선생님 명단 출처(채팅 보내기·담당자 고르기). 없으면 config.teacherGroupMail */
   teacherSource?: ITeacherSource;
   /** 파일 위치(공유 링크). 비우면 config 기본 경로 */
@@ -305,6 +307,16 @@ export const DEFAULT_FEATURE: { [key: string]: IFeatureState } = {
   rooms: { mode: 'admin', hide: true },
   survey: { mode: 'admin', hide: true }
 };
+
+/** 관리자가 정한 순서대로(정하지 않은 기능은 기본 순서로 뒤에) */
+export function orderFeatures<T extends { key: string }>(list: T[], order?: string[]): T[] {
+  if (!order || !order.length) return list.slice();
+  const rank = (k: string): number => {
+    const i = order.indexOf(k);
+    return i < 0 ? order.length + list.findIndex((x) => x.key === k) : i;
+  };
+  return list.slice().sort((a, b) => rank(a.key) - rank(b.key));
+}
 
 export function featureState(settings: IAppSettings, key: string): IFeatureState {
   const st = (settings.features && settings.features[key]) || DEFAULT_FEATURE[key] || { mode: 'all' };

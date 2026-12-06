@@ -2,7 +2,7 @@ import * as React from 'react';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, createTheme, Theme } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IReportSorterProps } from './IReportSorterProps';
-import { IAppData, adminList, featureState, isAdmin, isClassChangeManager, loadAppData } from '../services/config';
+import { IAppData, adminList, featureState, isAdmin, isClassChangeManager, loadAppData, orderFeatures } from '../services/config';
 import { IDriveItem } from '../services/graph';
 import { AdminView, DEFAULT_SOON } from './AdminView';
 import { shortName } from '../services/classify';
@@ -234,7 +234,9 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     const f = FEATURES.find((x) => x.key === key);
     return !!f && (tileState(f) === 'open' || adminCanOpen(key));
   };
-  const features = FEATURES.filter((f) => tileState(f) !== 'hidden');
+  /** 관리자가 정한 타일 순서(⚙️ 관리는 늘 맨 끝) */
+  const ordered = [...orderFeatures(FEATURES.filter((f) => f.key !== 'admin'), data && data.settings.featureOrder), ...FEATURES.filter((f) => f.key === 'admin')];
+  const features = ordered.filter((f) => tileState(f) !== 'hidden');
   const feature = FEATURES.find((f) => f.key === role && (tileState(f) === 'open' || adminCanOpen(f.key)));
   const notice = data && data.settings.notice && data.settings.notice.text.trim() && (!data.settings.notice.until || data.settings.notice.until >= isoDate()) ? data.settings.notice : undefined;
   const soon = { ...DEFAULT_SOON, ...((data && data.settings.soon) || {}) };
@@ -394,7 +396,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             config={props.config}
             appName={APP_NAME}
             appLink={props.appLink}
-            features={FEATURES.filter((f) => f.key !== 'admin').map((f) => ({ key: f.key, icon: f.icon, title: f.title, managed: f.key === 'classChange' || f.key === 'duty' }))}
+            features={ordered.filter((f) => f.key !== 'admin').map((f) => ({ key: f.key, icon: f.icon, title: f.title, managed: f.key === 'classChange' || f.key === 'duty' }))}
+            defaultOrder={FEATURES.filter((f) => f.key !== 'admin').map((f) => f.key)}
             onOpen={(key) => adminCanOpen(key) && choose(key as Role)}
             onSettings={(settings) => setData({ ...data, settings })}
           />

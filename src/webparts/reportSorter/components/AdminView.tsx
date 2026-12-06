@@ -65,7 +65,10 @@ interface IProps {
   config: IAppConfig;
   appName: string;
   appLink?: string;
+  /** 지금 처음 화면 순서대로 */
   features: IFeatureInfo[];
+  /** 기본 순서(되돌리기용) */
+  defaultOrder?: string[];
   /** '관리자만' 기능 열기 */
   onOpen?: (key: string) => void;
   onSettings: (s: IAppSettings) => void;
@@ -289,31 +292,71 @@ function FeaturesTab(props: IProps): React.ReactElement {
     return d;
   });
   const [save, st] = useSaver(props);
-  const dirty = props.features.some((f) => {
-    const a = featureState(data.settings, f.key);
-    const b = draft[f.key];
-    return a.mode !== b.mode || choiceOf(a) !== choiceOf(b) || (a.note || '') !== (b.note || '');
-  });
+  const [order, setOrder] = React.useState<string[]>(() => props.features.map((f) => f.key));
+  const byKey = (k: string): IFeatureInfo => props.features.find((f) => f.key === k)!;
+  const rows = order.filter((k) => props.features.some((f) => f.key === k)).map(byKey);
+  const orderDirty = rows.map((f) => f.key).join() !== props.features.map((f) => f.key).join();
+  const move = (i: number, d: number): void => {
+    const j = i + d;
+    if (j < 0 || j >= order.length) return;
+    const next = order.slice();
+    [next[i], next[j]] = [next[j], next[i]];
+    setOrder(next);
+  };
+  const dirty =
+    orderDirty ||
+    props.features.some((f) => {
+      const a = featureState(data.settings, f.key);
+      const b = draft[f.key];
+      return a.mode !== b.mode || choiceOf(a) !== choiceOf(b) || (a.note || '') !== (b.note || '');
+    });
   return (
     <div>
       <p className={styles.muted} style={{ marginTop: 0 }}>
         <b>관리자·담당자</b>(수업 변경 안내·지도 당번처럼 담당자가 있는 기능)는 관리자와 담당자에게만 타일이 보입니다. <b>점검 중</b>·<b>숨김</b>은 관리자만 쓸 수 있고, 선생님들께는 &apos;점검 중&apos; 회색 타일로 보이거나(점검 중) 아예 보이지 않습니다(숨김). 새 기능을 먼저 시험하거나
         잠시 멈출 때 씁니다. 관리자는 회색 타일의 <b>관리자로 열기</b>나 아래 <b>열기 →</b>로 들어갑니다. 적은 안내 문구는 회색 타일에 나옵니다.
       </p>
+      <p className={styles.muted}>
+        <b>▲ ▼</b>로 처음 화면 타일 순서를 바꿉니다(위에 있을수록 앞). 모든 선생님 화면에 같은 순서로 보이고, ⚙️ 관리 타일은 늘 맨 끝입니다.
+        {props.defaultOrder && (
+          <Link style={{ marginLeft: 8 }} onClick={() => setOrder(props.defaultOrder!.filter((k) => props.features.some((f) => f.key === k)))}>
+            기본 순서로
+          </Link>
+        )}
+      </p>
       <div className={styles.tableWrap}>
         <table className={styles.table}>
           <thead>
             <tr>
+              <th>순서</th>
               <th>기능</th>
               <th>상태</th>
               <th>점검 중 안내 문구(선택)</th>
             </tr>
           </thead>
           <tbody>
-            {props.features.map((f) => {
+            {rows.map((f, i) => {
               const v = draft[f.key];
               return (
                 <tr key={f.key}>
+                  <td style={{ whiteSpace: 'nowrap' }}>
+                    <span className={styles.muted} style={{ display: 'inline-block', width: 18 }}>
+                      {i + 1}
+                    </span>
+                    <button type="button" className={styles.orderBtn} title="앞으로" aria-label={`${f.title} 앞으로`} disabled={i === 0} onClick={() => move(i, -1)}>
+                      ▲
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.orderBtn}
+                      title="뒤로"
+                      aria-label={`${f.title} 뒤로`}
+                      disabled={i === rows.length - 1}
+                      onClick={() => move(i, 1)}
+                    >
+                      ▼
+                    </button>
+                  </td>
                   <td style={{ whiteSpace: 'nowrap' }}>
                     {f.icon} <b>{f.title}</b>
                     {props.onOpen && featureState(data.settings, f.key).mode === 'admin' && (
@@ -371,7 +414,8 @@ function FeaturesTab(props: IProps): React.ReactElement {
                 return choiceOf(a) !== choiceOf(draft[f.key]);
               })
               .map((f) => `features.${f.key}`);
-            save({ ...data.settings, features }, changed[0] || 'features', '기능 켜기·끄기').catch(() => undefined);
+            const featureOrder = rows.map((f) => f.key);
+            save({ ...data.settings, features, featureOrder }, changed[0] || (orderDirty ? 'featureOrder' : 'features'), orderDirty && !changed.length ? '기능 순서' : '기능 켜기·끄기').catch(() => undefined);
           }}
         />
       </div>
