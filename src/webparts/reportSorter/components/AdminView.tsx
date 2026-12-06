@@ -84,6 +84,7 @@ const FEATURE_NAME: { [k: string]: string } = {
   duty: '지도 당번',
   circular: '회람 확인',
   rooms: '특별실 예약',
+  survey: '설문 결과 모으기',
   admin: '관리'
 };
 

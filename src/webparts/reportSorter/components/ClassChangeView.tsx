@@ -48,6 +48,7 @@ import { Guide } from './Guide';
 import { ManagerPicker } from './ManagerPicker';
 import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
+import { RemindQueueView } from './RemindQueueView';
 
 interface IProps {
   data: IAppData;
@@ -408,6 +409,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
           </li>
         </ul>
       </Guide>
+
+      {canManage && <RemindQueueView graph={graph} config={config} refreshKey={remindResult ? remindResult.ok : 0} />}
 
       {baseErr && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>

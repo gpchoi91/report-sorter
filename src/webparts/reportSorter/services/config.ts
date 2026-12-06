@@ -302,7 +302,8 @@ export const DEFAULT_FEATURE: { [key: string]: IFeatureState } = {
   // 새로 만든 기능은 시험이 끝날 때까지 숨김(관리자만)
   duty: { mode: 'admin', hide: true },
   circular: { mode: 'admin', hide: true },
-  rooms: { mode: 'admin', hide: true }
+  rooms: { mode: 'admin', hide: true },
+  survey: { mode: 'admin', hide: true }
 };
 
 export function featureState(settings: IAppSettings, key: string): IFeatureState {
