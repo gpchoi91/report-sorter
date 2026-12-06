@@ -508,9 +508,8 @@ export class Graph {
     }
   }
 
-  /** 1:1 채팅을 만들거나(이미 있으면 그 채팅을 돌려받음) 메시지를 보낸다 */
-  /** 1:1 채팅으로 보낸다. 긴급이 거절되면 중요로 다시 보내고, 실제로 붙은 중요도를 돌려준다 */
-  public async sendOneOnOne(myId: string, otherId: string, html: string, attachments?: IChatAttachment[], importance: ChatImportance = 'normal'): Promise<ChatImportance> {
+  /** 1:1 채팅 번호(없으면 만들고, 이미 있으면 그 채팅을 돌려받음) */
+  public async oneOnOneChat(myId: string, otherId: string): Promise<string> {
     const chat = await this.call<{ id: string }>('POST', '/chats', {
       chatType: 'oneOnOne',
       members: [myId, otherId].map((id) => ({
@@ -519,7 +518,43 @@ export class Graph {
         'user@odata.bind': `https://graph.microsoft.com/v1.0/users('${id}')`
       }))
     });
-    return postChatMessage(this, chat.id, html, attachments || [], importance);
+    return chat.id;
+  }
+
+  /** 1:1 채팅으로 보낸다. 긴급이 거절되면 중요로 다시 보내고, 실제로 붙은 중요도를 돌려준다 */
+  public async sendOneOnOne(myId: string, otherId: string, html: string, attachments?: IChatAttachment[], importance: ChatImportance = 'normal'): Promise<ChatImportance> {
+    return postChatMessage(this, await this.oneOnOneChat(myId, otherId), html, attachments || [], importance);
+  }
+}
+
+/** 카드 첨부 번호(32자리 16진수) */
+export function cardAttachmentId(): string {
+  let s = '';
+  for (let i = 0; i < 32; i++) s += Math.floor(Math.random() * 16).toString(16);
+  return s;
+}
+
+/**
+ * 적응형 카드 한 통 보내기. 카드를 받지 않으면(400) 같은 내용의 글로 보낸다.
+ * 무엇으로 보냈는지 돌려준다.
+ */
+export async function postCardMessage(
+  graph: Pick<Graph, 'call'>,
+  chatId: string,
+  card: Record<string, unknown>,
+  fallbackHtml: string
+): Promise<'card' | 'html'> {
+  const id = cardAttachmentId();
+  try {
+    await graph.call('POST', `/chats/${chatId}/messages`, {
+      body: { contentType: 'html', content: `<attachment id="${id}"></attachment>` },
+      attachments: [{ id, contentType: 'application/vnd.microsoft.card.adaptive', contentUrl: null, content: JSON.stringify(card) }]
+    });
+    return 'card';
+  } catch (e) {
+    if (!isStatus(e, 400)) throw e;
+    await postChatMessage(graph, chatId, fallbackHtml, []);
+    return 'html';
   }
 }
 

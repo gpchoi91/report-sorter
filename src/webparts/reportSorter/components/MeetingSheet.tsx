@@ -1,0 +1,409 @@
+import * as React from 'react';
+import { Checkbox, DefaultButton, Dropdown, Link, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
+import styles from './ReportSorter.module.scss';
+import { Sheet } from './Sheet';
+import { IAppConfig, IAppData } from '../services/config';
+import { Graph } from '../services/graph';
+import { ITeacher } from '../services/teachers';
+import { shortName } from '../services/classify';
+import { isoDate } from '../services/dates';
+import { loadSchedule } from '../services/scheduleSource';
+import { DAYS, IScheduleGrid } from '../services/schedule';
+import { myRow, slotsOn } from '../services/today';
+import { audit } from '../services/audit';
+import {
+  Avail,
+  DAY_START,
+  IMeetingDraft,
+  STEP,
+  busyAt,
+  calendarErr,
+  createMeeting,
+  draftProblem,
+  firstFree,
+  fromMin,
+  loadAvailability,
+  meetingHtml,
+  meetingWhen,
+  slotCount,
+  slotsOf,
+  toMin,
+  weekdayIndex
+} from '../services/meeting';
+
+export interface INotifyResult {
+  ok: number;
+  fail: string[];
+}
+
+interface IProps {
+  graph: Graph;
+  data: IAppData;
+  config: IAppConfig;
+  attendees: ITeacher[];
+  /** 채팅으로 알리기: 선생님 이름을 받아 글을 만드는 함수를 받아 보낸다 */
+  notify: (html: (name: string) => string, onStep: (s: string) => void) => Promise<INotifyResult>;
+  onClose: () => void;
+}
+
+const LENGTHS = [10, 20, 30, 40, 50, 60, 90, 120];
+const lenText = (m: number): string => (m < 60 ? `${m}분` : m % 60 ? `${Math.floor(m / 60)}시간 ${m % 60}분` : `${m / 60}시간`);
+/** 한 사람씩 줄로 보여 줄 최대 인원(넘으면 합계 한 줄) */
+const ROWS_MAX = 12;
+
+/** 처음 고를 날짜·시각: 지금부터 30분 뒤(정시·반), 저녁·주말이면 다음 평일 15:00 */
+function firstSlot(now: Date = new Date()): { date: string; start: string } {
+  const t = now.getHours() * 60 + now.getMinutes();
+  const next = Math.ceil((t + 30) / STEP) * STEP;
+  const w = now.getDay();
+  if (w >= 1 && w <= 5 && next <= 17 * 60) return { date: isoDate(now), start: fromMin(Math.max(next, 8 * 60)) };
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  while (d.getDay() === 0 || d.getDay() === 6) d.setDate(d.getDate() + 1);
+  return { date: isoDate(d), start: '15:00' };
+}
+
+const AVAIL_TEXT: { [k: string]: string } = { '0': '비어 있음', '1': '미정', '2': '바쁨', '3': '부재중', '4': '다른 곳 근무', '?': '알 수 없음' };
+
+export function MeetingSheet(props: IProps): React.ReactElement {
+  const { graph, data, attendees } = props;
+  const me = data.me;
+  const myEmail = (me.mail || me.userPrincipalName || '').toLowerCase();
+  const myName = shortName(me.displayName);
+  const first = React.useMemo(() => firstSlot(), []);
+  const [d, setD] = React.useState<IMeetingDraft>(() => ({
+    title: attendees.length === 1 ? `${attendees[0].name} 선생님과 협의` : '협의회',
+    date: first.date,
+    start: first.start,
+    minutes: 30,
+    online: true,
+    location: '',
+    note: ''
+  }));
+  const [chat, setChat] = React.useState(true);
+  const [grid, setGrid] = React.useState<IScheduleGrid | null>();
+  const [availOn, setAvailOn] = React.useState(false);
+  const [avail, setAvail] = React.useState<{ [email: string]: Avail[] }>();
+  const [availErr, setAvailErr] = React.useState<string>();
+  const [availBusy, setAvailBusy] = React.useState(false);
+  const [phase, setPhase] = React.useState<'edit' | 'saving' | 'done'>('edit');
+  const [step, setStep] = React.useState('');
+  const [err, setErr] = React.useState<string>();
+  const [result, setResult] = React.useState<{ joinUrl?: string; webLink?: string; sent?: INotifyResult }>();
+
+  // 부모가 다시 그려질 때마다 새 배열이 와도 같은 사람이면 다시 읽지 않는다
+  const who = attendees.map((t) => `${t.name}|${t.email.toLowerCase()}`).join(',');
+  const people = React.useMemo(
+    () => [{ name: myName, email: myEmail, me: true }].concat(attendees.map((t) => ({ name: t.name, email: t.email.toLowerCase(), me: false }))),
+    [who, myName, myEmail]
+  );
+  const set = (patch: Partial<IMeetingDraft>): void => setD((x) => ({ ...x, ...patch }));
+
+  // 시간표(교사 시간표)
+  React.useEffect(() => {
+    loadSchedule(graph, props.config, data)
+      .then((s) => setGrid(s.teacher || null))
+      .catch(() => setGrid(null));
+  }, [graph]);
+
+  // Outlook 바쁜 시간: 한 번 켜면 날짜가 바뀔 때마다 다시 읽는다
+  React.useEffect(() => {
+    if (!availOn || !/^\d{4}-\d{2}-\d{2}$/.test(d.date)) return;
+    let live = true;
+    setAvailBusy(true);
+    setAvailErr(undefined);
+    loadAvailability(
+      graph,
+      people.map((p) => p.email),
+      d.date
+    )
+      .then((a) => live && setAvail(a))
+      .catch((e) => {
+        if (!live) return;
+        setAvail(undefined);
+        setAvailErr(calendarErr(e));
+        setAvailOn(false);
+      })
+      .then(() => live && setAvailBusy(false))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [availOn, d.date, people]);
+
+  const problem = draftProblem(d);
+  const day = weekdayIndex(d.date);
+  const busyNow = avail ? busyAt(avail, d.start, d.minutes) : [];
+  const nameOf = (email: string): string => (people.find((p) => p.email === email) || { name: email }).name;
+  // 고른 시각 뒤로 가장 가까운 빈 시간, 없으면 아침 8시부터
+  const suggest = avail && busyNow.length ? firstFree(avail, d.minutes, toMin(d.start)) || firstFree(avail, d.minutes, 8 * 60) : undefined;
+
+  const create = async (): Promise<void> => {
+    if (problem || phase !== 'edit') return;
+    setErr(undefined);
+    setPhase('saving');
+    setStep('모임을 만드는 중... (처음 한 번 권한 확인 창이 뜰 수 있습니다)');
+    try {
+      const r = await createMeeting(
+        graph,
+        d,
+        attendees.map((t) => ({ name: t.displayName || t.name, email: t.email }))
+      );
+      let sent: INotifyResult | undefined;
+      if (chat) {
+        setStep('채팅으로 알리는 중...');
+        sent = await props.notify((name) => meetingHtml({ d, joinUrl: r.joinUrl, name, count: attendees.length + 1 }), setStep);
+      }
+      audit('chat', '모임 예약', attendees.length, `${d.title} ${meetingWhen(d)}`);
+      setResult({ joinUrl: r.joinUrl, webLink: r.webLink, sent });
+      setPhase('done');
+    } catch (e) {
+      setErr(calendarErr(e));
+      setPhase('edit');
+    } finally {
+      setStep('');
+    }
+  };
+
+  const many = people.length > ROWS_MAX;
+  const shown = many ? [] : people;
+
+  // ---------------- 시간표(교시별 수업)
+  const periods = grid ? grid.periods : 0;
+  const classes = (name: string): { [p: number]: string } => {
+    const out: { [p: number]: string } = {};
+    if (!grid || day < 0) return out;
+    slotsOn(myRow(grid, name), day).forEach((s) => (out[s.period] = s.text));
+    return out;
+  };
+  const table = grid && day >= 0 ? people.map((p) => ({ ...p, has: !!myRow(grid, p.name), cls: classes(p.name) })) : [];
+  const freeAll = Array.from({ length: periods }, (_, i) => i + 1).filter((per) => table.every((r) => !r.cls[per]));
+
+  // ---------------- Outlook 일정 칸
+  const sel = slotsOf(d.start, d.minutes);
+  const cols = Array.from({ length: slotCount() }, (_, i) => i);
+  const cell = (a: Avail | undefined, i: number, key: string): React.ReactElement => (
+    <td
+      key={key}
+      className={`${styles.mtSlot} ${styles[`mtA${a === '?' || !a ? 'x' : a}`] || ''} ${sel.indexOf(i) >= 0 ? styles.mtSel : ''}`}
+      title={`${fromMin(DAY_START + i * STEP)} ${AVAIL_TEXT[a || '?']}`}
+      onClick={() => phase === 'edit' && set({ start: fromMin(DAY_START + i * STEP) })}
+    />
+  );
+
+  const footer =
+    phase === 'done' ? (
+      <PrimaryButton text="닫기" onClick={props.onClose} />
+    ) : (
+      <>
+        <PrimaryButton text={phase === 'saving' ? '만드는 중...' : '📅 모임 만들기'} disabled={!!problem || phase !== 'edit'} onClick={() => create()} />
+        <DefaultButton text="취소" disabled={phase === 'saving'} onClick={props.onClose} />
+      </>
+    );
+
+  return (
+    <Sheet title="📅 모임 예약" onClose={props.onClose} busy={phase === 'saving'} width={760} footer={footer}>
+      {phase === 'done' && result ? (
+        <div>
+          <MessageBar messageBarType={result.sent && result.sent.fail.length ? MessageBarType.warning : MessageBarType.success} isMultiline>
+            <b>{d.title}</b> 모임을 만들었습니다 ({meetingWhen(d)}). {attendees.length}명에게 Outlook 초대가 갔습니다.
+            {result.sent && ` 채팅 알림 ${result.sent.ok}명.`}
+            {result.sent && result.sent.fail.length > 0 && ` 채팅을 못 보낸 분: ${result.sent.fail.join(', ')}`}
+          </MessageBar>
+          <p>
+            {result.joinUrl && (
+              <Link href={result.joinUrl} target="_blank">
+                🎥 Teams 모임 참가 링크
+              </Link>
+            )}
+            {result.joinUrl && result.webLink && ' · '}
+            {result.webLink && (
+              <Link href={result.webLink} target="_blank">
+                📆 Outlook에서 일정 보기·고치기
+              </Link>
+            )}
+          </p>
+          <p className={styles.muted}>시간을 바꾸거나 취소하려면 Outlook(또는 Teams 일정)에서 이 모임을 여세요. 바꾸면 참석자에게 다시 알림이 갑니다.</p>
+        </div>
+      ) : (
+        <div>
+          <p className={styles.muted} style={{ marginTop: 0 }}>
+            받는 분: <b>{attendees.map((t) => t.name).join(', ')}</b> ({attendees.length}명) · 내 Outlook 일정에 모임이 생기고 받는 분께 초대가 갑니다.
+          </p>
+          <TextField label="모임 제목" value={d.title} onChange={(_, v) => set({ title: v || '' })} disabled={phase !== 'edit'} />
+          <div className={styles.mtRow}>
+            <TextField label="날짜" type="date" value={d.date} onChange={(_, v) => set({ date: v || '' })} disabled={phase !== 'edit'} styles={{ root: { width: 160 } }} />
+            <TextField label="시작" type="time" step={600} value={d.start} onChange={(_, v) => set({ start: v || '' })} disabled={phase !== 'edit'} styles={{ root: { width: 120 } }} />
+            <Dropdown
+              label="길이"
+              selectedKey={d.minutes}
+              options={LENGTHS.map((m) => ({ key: m, text: lenText(m) }))}
+              onChange={(_, o) => o && set({ minutes: Number(o.key) })}
+              disabled={phase !== 'edit'}
+              styles={{ root: { width: 120 } }}
+            />
+            <TextField label="장소 (선택)" placeholder="예: 2층 협의실" value={d.location} onChange={(_, v) => set({ location: v || '' })} disabled={phase !== 'edit'} styles={{ root: { flex: '1 1 160px' } }} />
+          </div>
+          {!problem && <div className={styles.mtWhen}>🕒 {meetingWhen(d)}</div>}
+
+          {/* ---------------- 시간표 ---------------- */}
+          <div className={styles.mtSection}>
+            <div className={styles.mtSecTitle}>
+              🏫 그날 수업 {day >= 0 ? `(${DAYS[day]}요일, 교사 시간표)` : ''}
+              {grid && day >= 0 && freeAll.length > 0 && (
+                <span className={styles.mtHint}>
+                  모두 수업 없는 교시: <b>{freeAll.map((p) => `${p}교시`).join(', ')}</b>
+                </span>
+              )}
+            </div>
+            {grid === undefined && <Spinner size={SpinnerSize.small} label="시간표를 읽는 중..." />}
+            {grid === null && <p className={styles.muted}>시간표를 읽지 못했습니다. 시간 고르기에는 지장이 없습니다.</p>}
+            {grid && day < 0 && <p className={styles.muted}>주말에는 수업이 없습니다.</p>}
+            {grid && day >= 0 && (
+              <div className={styles.tableWrap}>
+                <table className={`${styles.table} ${styles.mtTable}`}>
+                  <thead>
+                    <tr>
+                      <th>선생님</th>
+                      {Array.from({ length: periods }, (_, i) => (
+                        <th key={i} className={freeAll.indexOf(i + 1) >= 0 ? styles.mtFreeHead : ''}>
+                          {i + 1}교시
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {many ? (
+                      <tr>
+                        <td>수업 있는 분</td>
+                        {Array.from({ length: periods }, (_, i) => {
+                          const who = table.filter((r) => r.cls[i + 1]).map((r) => r.name);
+                          return (
+                            <td key={i} title={who.join(', ')} className={who.length ? styles.mtBusyCell : styles.mtFreeCell}>
+                              {who.length ? `${who.length}명` : '—'}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ) : (
+                      table.map((r) => (
+                        <tr key={r.email}>
+                          <td>
+                            {r.me ? '나' : r.name}
+                            {!r.has && <span className={styles.muted}> (시간표에 없음)</span>}
+                          </td>
+                          {Array.from({ length: periods }, (_, i) => (
+                            <td key={i} className={r.cls[i + 1] ? styles.mtBusyCell : styles.mtFreeCell}>
+                              {r.cls[i + 1] || ''}
+                            </td>
+                          ))}
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* ---------------- Outlook 일정 ---------------- */}
+          <div className={styles.mtSection}>
+            <div className={styles.mtSecTitle}>
+              📆 Outlook 일정 (07:00~19:00)
+              {!availOn && !avail && (
+                <button type="button" className={styles.pillBtn} disabled={phase !== 'edit'} onClick={() => setAvailOn(true)}>
+                  바쁜 시간 보기
+                </button>
+              )}
+              {availBusy && <Spinner size={SpinnerSize.xSmall} />}
+            </div>
+            {availErr && (
+              <MessageBar messageBarType={MessageBarType.warning} isMultiline onDismiss={() => setAvailErr(undefined)}>
+                {availErr}
+              </MessageBar>
+            )}
+            {!avail && !availErr && !availOn && <p className={styles.muted}>누르면 선생님들의 Outlook 일정에서 바쁜 시간을 보여 줍니다(일정 내용은 보이지 않음).</p>}
+            {avail && (
+              <>
+                <div className={styles.tableWrap}>
+                  <table className={styles.mtTimeline}>
+                    <thead>
+                      <tr>
+                        <th />
+                        {cols.map((i) =>
+                          i % 2 === 0 ? (
+                            <th key={i} colSpan={2}>
+                              {(DAY_START + i * STEP) / 60}시
+                            </th>
+                          ) : null
+                        )}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {many ? (
+                        <tr>
+                          <td className={styles.mtWho}>바쁜 분</td>
+                          {cols.map((i) => {
+                            const n = people.filter((p) => avail[p.email] && ['1', '2', '3'].indexOf(avail[p.email][i]) >= 0).length;
+                            return (
+                              <td
+                                key={i}
+                                className={`${styles.mtSlot} ${n ? styles.mtA2 : styles.mtA0} ${sel.indexOf(i) >= 0 ? styles.mtSel : ''}`}
+                                title={`${fromMin(DAY_START + i * STEP)} 바쁜 분 ${n}명`}
+                                onClick={() => phase === 'edit' && set({ start: fromMin(DAY_START + i * STEP) })}
+                              >
+                                {n || ''}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ) : (
+                        shown.map((p) => (
+                          <tr key={p.email}>
+                            <td className={styles.mtWho}>{p.me ? '나' : p.name}</td>
+                            {cols.map((i) => cell(avail[p.email] ? avail[p.email][i] : '?', i, `${p.email}${i}`))}
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                <div className={styles.mtLegend}>
+                  <span className={`${styles.mtKey} ${styles.mtA2}`} /> 바쁨 <span className={`${styles.mtKey} ${styles.mtA1}`} /> 미정 <span className={`${styles.mtKey} ${styles.mtA3}`} /> 부재중{' '}
+                  <span className={`${styles.mtKey} ${styles.mtAx}`} /> 알 수 없음 <span className={`${styles.mtKey} ${styles.mtSel}`} /> 고른 시간 · 칸을 누르면 그 시각으로 바뀝니다.
+                </div>
+                {!problem &&
+                  (busyNow.length ? (
+                    <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+                      이 시간에 일정이 있는 분: {busyNow.map(nameOf).join(', ')}
+                      {suggest && (
+                        <>
+                          {' '}
+                          · 모두 비는 시간 <b>{suggest}</b> <Link onClick={() => set({ start: suggest })}>이 시간으로</Link>
+                        </>
+                      )}
+                    </MessageBar>
+                  ) : (
+                    <p className={styles.okText}>✅ 고른 시간에 모두 Outlook 일정이 비어 있습니다.</p>
+                  ))}
+              </>
+            )}
+          </div>
+
+          <TextField label="내용 (선택)" multiline rows={3} placeholder="예: 2학기 평가 계획 협의, 자료를 미리 봐 주세요." value={d.note} onChange={(_, v) => set({ note: v || '' })} disabled={phase !== 'edit'} />
+          <div className={styles.mtRow} style={{ marginTop: 10 }}>
+            <Checkbox label="Teams 온라인 모임으로 (참가 링크 만들기)" checked={d.online} onChange={(_, v) => set({ online: !!v })} disabled={phase !== 'edit'} />
+            <Checkbox label={attendees.length > 1 ? '선생님마다 1:1 채팅으로도 알리기' : '채팅으로도 알리기'} checked={chat} onChange={(_, v) => setChat(!!v)} disabled={phase !== 'edit'} />
+          </div>
+          {problem && d.title.trim() && <p className={styles.badText}>{problem}</p>}
+          {err && (
+            <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 10 } }}>
+              {err}
+            </MessageBar>
+          )}
+          {step && <Spinner size={SpinnerSize.small} label={step} styles={{ root: { marginTop: 10, justifyContent: 'flex-start' } }} labelPosition="right" />}
+          <p className={styles.muted}>처음 쓸 때 일정 권한(Calendars.ReadWrite)을 묻는 창이 뜰 수 있습니다. &lsquo;관리자 승인 필요&rsquo;가 보이면 관리자에게 알려 주세요.</p>
+        </div>
+      )}
+    </Sheet>
+  );
+}

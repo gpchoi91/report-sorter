@@ -1,6 +1,6 @@
-import { mergeMsgs, msgTime, plain, toMsg, toRecent } from './directChat';
+import { cardOf, mergeMsgs, msgTime, plain, previewText, toMsg, toRecent } from './directChat';
 import { editorHtml, personalizeHtml, safeChatHtml } from '../components/safeHtml';
-import { postChatMessage } from './graph';
+import { postCardMessage, postChatMessage } from './graph';
 
 describe('1:1 대화', () => {
   it('메시지 모양 바꾸기', () => {
@@ -91,5 +91,56 @@ describe('1:1 대화', () => {
     expect(calls.map((c) => c.importance)).toEqual(['urgent', 'high']);
     expect(toMsg({ id: '9', createdDateTime: 'x', messageType: 'message', importance: 'urgent' }).importance).toBe('urgent');
     expect(toMsg({ id: '9', createdDateTime: 'x', messageType: 'message', importance: 'normal' }).importance).toBeUndefined();
+  });
+
+  it('카드를 보내고, 카드를 안 받으면 글로 보낸다', async () => {
+    const calls: { body: { content: string }; attachments?: { id: string; contentType: string; content: string }[] }[] = [];
+    const ok = {
+      call: async (_m: string, _p: string, b: unknown) => {
+        calls.push(b as never);
+      }
+    };
+    expect(await postCardMessage(ok as never, 'c', { type: 'AdaptiveCard' }, '<p>글</p>')).toBe('card');
+    const a = calls[0].attachments![0];
+    expect(a.contentType).toBe('application/vnd.microsoft.card.adaptive');
+    expect(calls[0].body.content).toBe(`<attachment id="${a.id}"></attachment>`);
+    expect(JSON.parse(a.content)).toEqual({ type: 'AdaptiveCard' });
+    calls.length = 0;
+    const noCard = {
+      call: async (_m: string, _p: string, b: { attachments?: unknown[] }) => {
+        calls.push(b as never);
+        if (b.attachments) throw Object.assign(new Error('Bad Request'), { status: 400 });
+      }
+    };
+    expect(await postCardMessage(noCard as never, 'c', { type: 'AdaptiveCard' }, '<p>글</p>')).toBe('html');
+    expect(calls[1].body.content).toBe('<p>글</p>');
+  });
+
+  it('받은 카드에서 글과 링크를 뽑는다', () => {
+    const card = {
+      type: 'AdaptiveCard',
+      body: [
+        { type: 'TextBlock', text: '📊 투표' },
+        { type: 'TextBlock', text: '질문' },
+        { type: 'Container', items: [{ type: 'TextBlock', text: '1. 월' }] }
+      ],
+      actions: [
+        { type: 'Action.OpenUrl', title: '투표하기', url: 'https://l' },
+        { type: 'Action.OpenUrl', title: '나쁜', url: 'ftp://x' },
+        { type: 'Action.Submit', title: '보내기' }
+      ]
+    };
+    const m = toMsg({
+      id: '1',
+      createdDateTime: 'x',
+      messageType: 'message',
+      body: { contentType: 'html', content: '<attachment id="a"></attachment>' },
+      attachments: [{ id: 'a', contentType: 'application/vnd.microsoft.card.adaptive', content: JSON.stringify(card) }]
+    });
+    expect(m.cards).toEqual([{ lines: ['📊 투표', '질문', '1. 월'], links: [{ title: '투표하기', url: 'https://l' }] }]);
+    expect(cardOf('{깨진')).toBeUndefined();
+    expect(previewText('<attachment id="a"></attachment>')).toBe('📎 첨부·카드');
+    expect(previewText('<p>안녕</p><attachment id="a"></attachment>')).toBe('안녕');
+    expect(toMsg({ id: '2', createdDateTime: 'x' }).cards).toBeUndefined();
   });
 });

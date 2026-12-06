@@ -10,6 +10,7 @@ import { UploadView } from './UploadView';
 import { HomeroomView } from './HomeroomView';
 import { LookupView } from './LookupView';
 import { SendChatView } from './SendChatView';
+import { pollIdFromArg } from '../services/poll';
 import { ScheduleView } from './ScheduleView';
 import { ClassChangeView } from './ClassChangeView';
 import { EnrollmentView } from './EnrollmentView';
@@ -171,7 +172,11 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const [data, setData] = React.useState<IAppData | undefined>();
   const [error, setError] = React.useState<string | undefined>();
   // 바로가기: 'circular:회람번호'처럼 기능 뒤에 열 항목이 붙을 수 있다
-  const [linkFeature, linkArg] = (props.initialFeature || '').split(':');
+  // 'chat:poll:번호'처럼 뒤에 ':'가 더 있을 수 있어 첫 ':'에서만 나눈다
+  const linkRaw = props.initialFeature || '';
+  const linkCut = linkRaw.indexOf(':');
+  const linkFeature = linkCut >= 0 ? linkRaw.slice(0, linkCut) : linkRaw;
+  const linkArg = linkCut >= 0 ? linkRaw.slice(linkCut + 1) : '';
   const [role, setRole] = React.useState<Role | undefined>(() => {
     // 채널 알림의 바로가기로 열면 그 기능으로 바로 간다
     if (linkFeature && FEATURES.some((f) => f.key === linkFeature)) return linkFeature as Role;
@@ -411,7 +416,9 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
         {data && feature && role === 'upload' && <UploadView data={data} graph={props.graph} config={props.config} appLink={props.appLink} />}
         {data && feature && role === 'homeroom' && <HomeroomView data={data} graph={props.graph} config={props.config} />}
         {data && feature && role === 'lookup' && <LookupView data={data} />}
-        {data && feature && role === 'chat' && <SendChatView data={data} graph={props.graph} config={props.config} />}
+        {data && feature && role === 'chat' && (
+          <SendChatView data={data} graph={props.graph} config={props.config} appLink={props.appLink} openPoll={linkFeature === 'chat' ? pollIdFromArg(linkArg) : undefined} />
+        )}
         {data && feature && role === 'classChange' && (
           <ClassChangeView
             data={data}

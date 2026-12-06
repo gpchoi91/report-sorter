@@ -1,0 +1,212 @@
+import * as React from 'react';
+import { Checkbox, DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
+import styles from './ReportSorter.module.scss';
+import { Sheet } from './Sheet';
+import { INotifyResult } from './MeetingSheet';
+import { IAppData } from '../services/config';
+import { Graph } from '../services/graph';
+import { ITeacher } from '../services/teachers';
+import { shortName } from '../services/classify';
+import { isoDate } from '../services/dates';
+import { featureLink } from '../services/enrollment';
+import { audit } from '../services/audit';
+import { IPoll, IPollDraft, MAX_OPTIONS, PollStore, cleanOptions, draftProblem, makePoll, pollCard, pollHtml } from '../services/poll';
+
+interface IProps {
+  graph: Graph;
+  data: IAppData;
+  appLink?: string;
+  targets: ITeacher[];
+  /** 카드(안 되면 글)를 받는 분들께 보낸다 */
+  deliver: (card: Record<string, unknown>, html: string, onStep: (s: string) => void) => Promise<INotifyResult>;
+  onClose: () => void;
+  /** 보낸 뒤 '결과 보기' */
+  onShow?: (id: string) => void;
+}
+
+export function PollSheet(props: IProps): React.ReactElement {
+  const { data, targets } = props;
+  const myEmail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
+  const [d, setD] = React.useState<IPollDraft>({
+    question: '',
+    options: ['', ''],
+    multi: false,
+    anonymous: false,
+    showResults: true,
+    includeMe: true
+  });
+  const [useDue, setUseDue] = React.useState(false);
+  const [phase, setPhase] = React.useState<'edit' | 'sending' | 'done'>('edit');
+  const [step, setStep] = React.useState('');
+  const [err, setErr] = React.useState<string>();
+  const [done, setDone] = React.useState<{ poll: IPoll; sent: INotifyResult }>();
+  const boxRef = React.useRef<HTMLDivElement>(null);
+  const focusNext = React.useRef<number>();
+  const focusOpt = (i: number): void => {
+    const el = boxRef.current && (boxRef.current.querySelector(`input[aria-label="항목 ${i + 1}"]`) as HTMLInputElement | null);
+    if (el) el.focus();
+  };
+
+  React.useEffect(() => {
+    if (focusNext.current === undefined) return;
+    const i = focusNext.current;
+    focusNext.current = undefined;
+    focusOpt(i);
+  });
+
+  const set = (patch: Partial<IPollDraft>): void => setD((x) => ({ ...x, ...patch }));
+  const setOpt = (i: number, v: string): void => setD((x) => ({ ...x, options: x.options.map((o, k) => (k === i ? v : o)) }));
+  const addOpt = (): void => {
+    if (d.options.length >= MAX_OPTIONS) return;
+    focusNext.current = d.options.length;
+    setD((x) => ({ ...x, options: x.options.concat('') }));
+  };
+  const delOpt = (i: number): void => setD((x) => ({ ...x, options: x.options.filter((_, k) => k !== i) }));
+
+  const dueDefault = (): string => {
+    const t = new Date();
+    t.setDate(t.getDate() + 2);
+    return isoDate(t);
+  };
+  const draft: IPollDraft = { ...d, due: useDue ? d.due || dueDefault() : undefined };
+  const problem = draftProblem(draft) || (useDue && draft.due && draft.due < isoDate() ? '마감일이 이미 지났습니다.' : undefined);
+
+  const send = async (): Promise<void> => {
+    if (problem || phase !== 'edit') return;
+    setErr(undefined);
+    setPhase('sending');
+    try {
+      setStep('투표를 저장하는 중...');
+      const poll = makePoll(
+        draft,
+        { id: data.me.id, name: shortName(data.me.displayName), email: myEmail },
+        targets.map((t) => ({ id: t.id, name: t.name, email: t.email }))
+      );
+      await new PollStore(props.graph, data.settingsLoc).save(poll);
+      const link = featureLink(props.appLink, `chat:poll:${poll.id}`);
+      setStep('채팅으로 보내는 중...');
+      const sent = await props.deliver(pollCard(poll, link), pollHtml(poll, link), setStep);
+      audit('chat', '투표 보냄', sent.ok, poll.question.slice(0, 40));
+      setDone({ poll, sent });
+      setPhase('done');
+    } catch (e) {
+      setErr(`보내지 못했습니다: ${(e as Error).message}`);
+      setPhase('edit');
+    } finally {
+      setStep('');
+    }
+  };
+
+  const opts = cleanOptions(d.options);
+  const footer =
+    phase === 'done' && done ? (
+      <>
+        {props.onShow && <PrimaryButton text="📊 결과 보기" onClick={() => props.onShow && props.onShow(done.poll.id)} />}
+        <DefaultButton text="닫기" onClick={props.onClose} />
+      </>
+    ) : (
+      <>
+        <PrimaryButton
+          text={phase === 'sending' ? '보내는 중...' : targets.length > 1 ? `📊 ${targets.length}명에게 보내기` : '📊 보내기'}
+          disabled={!!problem || phase !== 'edit'}
+          onClick={() => send()}
+        />
+        <DefaultButton text="취소" disabled={phase === 'sending'} onClick={props.onClose} />
+      </>
+    );
+
+  return (
+    <Sheet title="📊 투표 만들기" onClose={props.onClose} busy={phase === 'sending'} width={620} footer={footer}>
+      {phase === 'done' && done ? (
+        <MessageBar messageBarType={done.sent.fail.length ? MessageBarType.warning : MessageBarType.success} isMultiline>
+          &lsquo;{done.poll.question}&rsquo; 투표를 {done.sent.ok}명에게 보냈습니다.
+          {done.sent.fail.length > 0 && ` 보내지 못한 분: ${done.sent.fail.join(', ')}`} 결과는 <b>투표</b> 탭에서 봅니다.
+        </MessageBar>
+      ) : (
+        <div>
+          <p className={styles.muted} style={{ marginTop: 0 }}>
+            받는 분: <b>{targets.map((t) => t.name).join(', ')}</b> ({targets.length}명) · 채팅의 <b>투표하기</b> 단추를 누르면 이 앱이 열려 투표합니다.
+          </p>
+          <TextField label="질문" placeholder="예: 다음 협의회는 언제가 좋을까요?" value={d.question} onChange={(_, v) => set({ question: v || '' })} disabled={phase !== 'edit'} autoFocus />
+          <div className={styles.pollOpts} ref={boxRef}>
+            <div className={styles.txLabel}>항목 ({opts.length}/{MAX_OPTIONS})</div>
+            {d.options.map((o, i) => (
+              <div key={i} className={styles.pollOptRow}>
+                <span className={styles.pollNo}>{i + 1}</span>
+                <TextField
+                  placeholder={`항목 ${i + 1}`}
+                  value={o}
+                  onChange={(_, v) => setOpt(i, v || '')}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      if (i === d.options.length - 1) addOpt();
+                      else focusOpt(i + 1);
+                    }
+                  }}
+                  disabled={phase !== 'edit'}
+                  styles={{ root: { flex: 1 } }}
+                  ariaLabel={`항목 ${i + 1}`}
+                />
+                <button
+                  type="button"
+                  className={styles.ceBtn}
+                  aria-label={`항목 ${i + 1} 빼기`}
+                  title="빼기"
+                  disabled={phase !== 'edit' || d.options.length <= 2}
+                  onClick={() => delOpt(i)}
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+            {d.options.length < MAX_OPTIONS && (
+              <button type="button" className={styles.pillBtn} disabled={phase !== 'edit'} onClick={addOpt}>
+                ＋ 항목 더하기
+              </button>
+            )}
+          </div>
+          <div className={styles.pollChecks}>
+            <Checkbox label="여러 개 고를 수 있게" checked={d.multi} onChange={(_, v) => set({ multi: !!v })} disabled={phase !== 'edit'} />
+            <Checkbox label="익명 (누가 무엇을 골랐는지 앱에 보이지 않음)" checked={d.anonymous} onChange={(_, v) => set({ anonymous: !!v })} disabled={phase !== 'edit'} />
+            <Checkbox label="투표한 분께도 결과 보이기" checked={d.showResults} onChange={(_, v) => set({ showResults: !!v })} disabled={phase !== 'edit'} />
+            <Checkbox label="나도 투표하기" checked={d.includeMe} onChange={(_, v) => set({ includeMe: !!v })} disabled={phase !== 'edit'} />
+            <div className={styles.pollDue}>
+              <Checkbox label="마감일" checked={useDue} onChange={(_, v) => setUseDue(!!v)} disabled={phase !== 'edit'} />
+              {useDue && (
+                <TextField type="date" value={draft.due} onChange={(_, v) => set({ due: v || '' })} disabled={phase !== 'edit'} styles={{ root: { width: 160 } }} ariaLabel="마감일" />
+              )}
+              {useDue && <span className={styles.muted}>그날까지 투표를 받습니다.</span>}
+            </div>
+          </div>
+          {problem && (d.question.trim() || opts.length > 0) && <p className={styles.badText}>{problem}</p>}
+          {err && (
+            <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 10 } }}>
+              {err}
+            </MessageBar>
+          )}
+          {step && <Spinner size={SpinnerSize.small} label={step} labelPosition="right" styles={{ root: { marginTop: 10, justifyContent: 'flex-start' } }} />}
+          {d.question.trim() && opts.length > 0 && (
+            <div className={styles.pollPreview}>
+              <div className={styles.muted}>채팅에 보이는 모습</div>
+              <div className={styles.pollCard}>
+                <div className={styles.pollCardKind}>📊 투표</div>
+                <b>{d.question.trim()}</b>
+                <div className={styles.muted}>
+                  {shortName(data.me.displayName)} 선생님 · {d.multi ? '여러 개 고르기' : '하나 고르기'}
+                  {d.anonymous ? ' · 익명' : ''}
+                </div>
+                {opts.map((o, i) => (
+                  <div key={i}>
+                    {i + 1}. {o}
+                  </div>
+                ))}
+                <span className={styles.pollCardBtn}>🗳️ 투표하기</span>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </Sheet>
+  );
+}

@@ -22,6 +22,13 @@ export interface IChatMsg {
   files: { name: string; url: string }[];
   /** 중요(high)·긴급(urgent)이면 */
   importance?: 'high' | 'urgent';
+  /** 카드(투표 등): 글 줄과 링크 단추 */
+  cards?: IChatCard[];
+}
+
+export interface IChatCard {
+  lines: string[];
+  links: { title: string; url: string }[];
 }
 
 export interface IRecent {
@@ -41,7 +48,7 @@ interface IRawMsg {
   importance?: string;
   from?: { user?: { id?: string; displayName?: string }; application?: { displayName?: string } };
   body?: { contentType?: string; content?: string };
-  attachments?: { id?: string; contentType?: string; contentUrl?: string; name?: string }[];
+  attachments?: { id?: string; contentType?: string; contentUrl?: string; name?: string; content?: string }[];
 }
 
 interface IRawChat {
@@ -59,6 +66,40 @@ interface IRawChat {
 
 const esc = (s: string): string => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c] as string);
 
+interface ICardNode {
+  type?: string;
+  text?: string;
+  title?: string;
+  url?: string;
+  items?: ICardNode[];
+  columns?: ICardNode[];
+  body?: ICardNode[];
+  actions?: ICardNode[];
+  facts?: { title?: string; value?: string }[];
+}
+
+/** 적응형 카드에서 글 줄과 링크 단추만 뽑는다(그 밖의 것은 무시) */
+export function cardOf(content: string | undefined): IChatCard | undefined {
+  let root: ICardNode;
+  try {
+    root = JSON.parse(content || '') as ICardNode;
+  } catch {
+    return undefined;
+  }
+  if (!root || typeof root !== 'object') return undefined;
+  const lines: string[] = [];
+  const links: { title: string; url: string }[] = [];
+  const walk = (n: ICardNode | undefined, depth: number): void => {
+    if (!n || typeof n !== 'object' || depth > 8) return;
+    if (n.type === 'TextBlock' && n.text) lines.push(String(n.text));
+    if (n.type === 'FactSet' && Array.isArray(n.facts)) n.facts.forEach((f) => lines.push(`${f.title || ''} ${f.value || ''}`.trim()));
+    if (n.type === 'Action.OpenUrl' && n.url && /^https?:/i.test(n.url)) links.push({ title: n.title || '열기', url: n.url });
+    [n.body, n.items, n.columns, n.actions].forEach((list) => Array.isArray(list) && list.forEach((x) => walk(x, depth + 1)));
+  };
+  walk(root, 0);
+  return lines.length || links.length ? { lines: lines.slice(0, 20), links: links.slice(0, 6) } : undefined;
+}
+
 export function toMsg(m: IRawMsg): IChatMsg {
   const content = (m.body && m.body.content) || '';
   const html = m.body && m.body.contentType === 'html' ? content : esc(content).replace(/\r?\n/g, '<br>');
@@ -75,8 +116,17 @@ export function toMsg(m: IRawMsg): IChatMsg {
     files: (m.attachments || [])
       .filter((a) => a.contentType === 'reference' && a.contentUrl)
       .map((a) => ({ name: a.name || '파일', url: a.contentUrl as string })),
-    ...(m.importance === 'high' || m.importance === 'urgent' ? { importance: m.importance } : {})
+    ...(m.importance === 'high' || m.importance === 'urgent' ? { importance: m.importance } : {}),
+    ...cardsOf(m)
   };
+}
+
+function cardsOf(m: IRawMsg): { cards?: IChatCard[] } {
+  const cards = (m.attachments || [])
+    .filter((a) => a.contentType === 'application/vnd.microsoft.card.adaptive')
+    .map((a) => cardOf(a.content))
+    .filter((c): c is IChatCard => !!c);
+  return cards.length ? { cards } : {};
 }
 
 /** 미리보기 글(HTML 태그 빼기) */
@@ -94,6 +144,12 @@ export function plain(html: string): string {
     .trim();
 }
 
+/** 최근 대화 미리보기: 글이 없고 첨부(카드·파일)만 있으면 그렇게 적는다 */
+export function previewText(html: string): string {
+  const t = plain(html);
+  return t || (/<attachment/i.test(html) ? '📎 첨부·카드' : '');
+}
+
 export function toRecent(c: IRawChat, myId: string): IRecent | undefined {
   if (c.chatType && c.chatType !== 'oneOnOne') return undefined;
   const other = (c.members || []).find((m) => m.userId && m.userId !== myId);
@@ -106,7 +162,7 @@ export function toRecent(c: IRawChat, myId: string): IRecent | undefined {
     chatId: c.id,
     userId: other.userId,
     at: at || undefined,
-    preview: p ? (p.isDeleted ? '삭제된 메시지' : plain((p.body && p.body.content) || '')) : '',
+    preview: p ? (p.isDeleted ? '삭제된 메시지' : previewText((p.body && p.body.content) || '')) : '',
     fromMe,
     unread: !!at && !fromMe && (!read || read < at)
   };

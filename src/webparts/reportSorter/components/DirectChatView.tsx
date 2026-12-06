@@ -2,17 +2,24 @@ import * as React from 'react';
 import { DefaultButton, Link, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import { ChatEditor, IChatEditorHandle } from './ChatEditor';
 import styles from './ReportSorter.module.scss';
-import { IAppData } from '../services/config';
-import { ChatImportance, Graph, isStatus } from '../services/graph';
+import { IAppConfig, IAppData } from '../services/config';
+import { ChatImportance, Graph, isStatus, postCardMessage } from '../services/graph';
 import { ITeacher } from '../services/teachers';
-import { DirectChat, IChatMsg, IRecent, mergeMsgs, msgTime, plain } from '../services/directChat';
+import { DirectChat, IChatCard, IChatMsg, IRecent, mergeMsgs, msgTime, plain } from '../services/directChat';
+import { pollIdFromUrl } from '../services/poll';
+import { INotifyResult, MeetingSheet } from './MeetingSheet';
+import { PollSheet } from './PollSheet';
 import { safeChatHtml } from './safeHtml';
 import { audit } from '../services/audit';
 
 interface IProps {
   graph: Graph;
   data: IAppData;
+  config: IAppConfig;
+  appLink?: string;
   teachers: ITeacher[];
+  /** 채팅 속 투표 카드의 '투표하기'를 앱 안에서 열기 */
+  onOpenPoll?: (id: string) => void;
 }
 
 const POLL_MS = 15000;
@@ -68,6 +75,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
   const fileRef = React.useRef<HTMLInputElement>(null);
   const images = React.useRef<{ [url: string]: Promise<string> }>({});
   const stick = React.useRef(true);
+  const [sheet, setSheet] = React.useState<'meet' | 'poll'>();
 
   // 최근 대화(안 읽은 것 표시)
   const loadRecents = React.useCallback(() => {
@@ -220,6 +228,45 @@ export function DirectChatView(props: IProps): React.ReactElement {
     }
   };
 
+  /** 모임 안내·투표 카드를 보낸 뒤 대화 다시 읽기 */
+  const refresh = async (): Promise<void> => {
+    if (!chatId) return;
+    stick.current = true;
+    const r = await dc.messages(chatId);
+    setMsgs((m) => mergeMsgs(m, r.items));
+  };
+  const notifyOne = async (make: (name: string) => string): Promise<INotifyResult> => {
+    if (!sel || !chatId) return { ok: 0, fail: [] };
+    await dc.send(chatId, make(sel.name));
+    audit('chat', '1:1 대화 보냄', 1, sel.name);
+    await refresh().catch(() => undefined);
+    return { ok: 1, fail: [] };
+  };
+  const deliverOne = async (card: Record<string, unknown>, cardHtml: string): Promise<INotifyResult> => {
+    if (!sel || !chatId) return { ok: 0, fail: [] };
+    await postCardMessage(graph, chatId, card, cardHtml);
+    await refresh().catch(() => undefined);
+    return { ok: 1, fail: [] };
+  };
+
+  const cardEl = (c: IChatCard, key: string): React.ReactElement => (
+    <div key={key} className={styles.pollCard}>
+      {c.lines.map((l, i) => (i === 0 && (l.indexOf('📊') === 0 || l.indexOf('⏰') === 0) ? <div key={i} className={styles.pollCardKind}>{l}</div> : i === 1 ? <b key={i}>{l}</b> : <div key={i}>{l}</div>))}
+      {c.links.map((a) => {
+        const pid = pollIdFromUrl(a.url);
+        return pid && props.onOpenPoll ? (
+          <button key={a.url} type="button" className={styles.pollCardBtn} onClick={() => props.onOpenPoll && props.onOpenPoll(pid)}>
+            {a.title}
+          </button>
+        ) : (
+          <a key={a.url} className={styles.pollCardBtn} href={a.url} target="_blank" rel="noreferrer">
+            {a.title}
+          </a>
+        );
+      })}
+    </div>
+  );
+
   const addFiles = (list: FileList | File[] | null): void => {
     if (!list) return;
     const arr = Array.prototype.slice.call(list) as File[];
@@ -355,6 +402,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
                         ) : (
                           <div className={styles.dmBody} dangerouslySetInnerHTML={{ __html: safeChatHtml(m.html) }} />
                         )}
+                        {!m.deleted && m.cards && m.cards.map((c, i) => cardEl(c, `${m.id}c${i}`))}
                         {!m.deleted &&
                           m.files.map((f) => (
                             <a key={f.url} className={styles.dmFile} href={f.url} target="_blank" rel="noreferrer">
@@ -405,9 +453,17 @@ export function DirectChatView(props: IProps): React.ReactElement {
                 importance={importance}
                 onImportance={setImportance}
                 tools={
-                  <button type="button" className={styles.ceBtn} title="파일 붙이기" aria-label="파일 붙이기" disabled={!!step} onClick={() => fileRef.current?.click()}>
-                    📎
-                  </button>
+                  <>
+                    <button type="button" className={styles.ceBtn} title="파일 붙이기" aria-label="파일 붙이기" disabled={!!step} onClick={() => fileRef.current?.click()}>
+                      📎
+                    </button>
+                    <button type="button" className={styles.ceBtn} title="모임 예약" aria-label="모임 예약" disabled={!!step || !chatId} onClick={() => setSheet('meet')}>
+                      📅
+                    </button>
+                    <button type="button" className={styles.ceBtn} title="투표 만들기" aria-label="투표 만들기" disabled={!!step || !chatId} onClick={() => setSheet('poll')}>
+                      📊
+                    </button>
+                  </>
                 }
                 right={<PrimaryButton text="보내기" iconProps={{ iconName: 'Send' }} disabled={!!step || !chatId || (!hasText && !files.length)} onClick={() => send()} />}
               />
@@ -435,6 +491,20 @@ export function DirectChatView(props: IProps): React.ReactElement {
           </>
         )}
       </div>
+      {sel && sheet === 'meet' && (
+        <MeetingSheet graph={graph} data={data} config={props.config} attendees={[sel]} notify={(make) => notifyOne(make)} onClose={() => setSheet(undefined)} />
+      )}
+      {sel && sheet === 'poll' && (
+        <PollSheet
+          graph={graph}
+          data={data}
+          appLink={props.appLink}
+          targets={[sel]}
+          deliver={(card, h) => deliverOne(card, h)}
+          onClose={() => setSheet(undefined)}
+          onShow={props.onOpenPoll}
+        />
+      )}
     </div>
   );
 }

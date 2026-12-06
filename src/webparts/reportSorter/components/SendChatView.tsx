@@ -15,7 +15,7 @@ import {
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { DEFAULT_CONFIG, IAppConfig, IAppData } from '../services/config';
-import { ChatImportance, Graph, IChatAttachment, isStatus } from '../services/graph';
+import { ChatImportance, Graph, IChatAttachment, isStatus, postCardMessage } from '../services/graph';
 import { shortName } from '../services/classify';
 import {
   ISavedGroup,
@@ -33,12 +33,20 @@ import { useConfirm } from './Confirm';
 import { DirectChatView } from './DirectChatView';
 import { ChatEditor, IChatEditorHandle } from './ChatEditor';
 import { personalizeHtml, safeChatHtml } from './safeHtml';
+import { INotifyResult, MeetingSheet } from './MeetingSheet';
+import { PollSheet } from './PollSheet';
+import { PollView } from './PollView';
 
 interface IProps {
   data: IAppData;
   graph: Graph;
   config: IAppConfig;
+  appLink?: string;
+  /** 채팅의 '투표하기'로 열었을 때 그 투표 번호 */
+  openPoll?: string;
 }
+
+type Mode = 'bulk' | 'direct' | 'poll';
 
 type Status = { state: 'wait' | 'sending' | 'ok' | 'fail'; error?: string };
 
@@ -71,8 +79,10 @@ export function SendChatView(props: IProps): React.ReactElement {
   const [sendErr, setSendErr] = React.useState<string | undefined>();
   const uploaded = React.useRef<{ key: string; att: IChatAttachment[] } | undefined>();
   const [ask, confirmEl] = useConfirm();
-  const firstMode = useFirstTab('chat') as 'bulk' | 'direct';
-  const [mode, setMode] = React.useState<'bulk' | 'direct'>(firstMode);
+  const firstMode = useFirstTab('chat') as Mode;
+  const [mode, setMode] = React.useState<Mode>(props.openPoll ? 'poll' : firstMode);
+  const [pollOpen, setPollOpen] = React.useState<string | undefined>(props.openPoll);
+  const [sheet, setSheet] = React.useState<'meet' | 'poll'>();
 
   const load = React.useCallback(() => {
     setLoadErr(undefined);
@@ -234,9 +244,44 @@ export function SendChatView(props: IProps): React.ReactElement {
   };
 
   const preview = sel.length ? byId[sel[0]] : undefined;
+  const targetsOf = (): ITeacher[] => sel.map((id) => byId[id]).filter((t) => !!t);
+
+  /** 고른 선생님마다 1:1 채팅으로(모임 안내) */
+  const notifyEach = async (make: (name: string) => string, onStep: (s: string) => void): Promise<INotifyResult> => {
+    const list = targetsOf();
+    const fail: string[] = [];
+    for (let i = 0; i < list.length; i++) {
+      onStep(`채팅으로 알리는 중 (${i + 1}/${list.length}) ${list[i].name}`);
+      try {
+        await graph.sendOneOnOne(myId, list[i].id, make(list[i].name));
+      } catch (e) {
+        fail.push(`${list[i].name}(${(e as Error).message})`);
+      }
+    }
+    return { ok: list.length - fail.length, fail };
+  };
+  /** 고른 선생님마다 1:1 채팅으로(투표 카드) */
+  const deliverEach = async (card: Record<string, unknown>, cardHtml: string, onStep: (s: string) => void): Promise<INotifyResult> => {
+    const list = targetsOf();
+    const fail: string[] = [];
+    for (let i = 0; i < list.length; i++) {
+      onStep(`투표 보내는 중 (${i + 1}/${list.length}) ${list[i].name}`);
+      try {
+        await postCardMessage(graph, await graph.oneOnOneChat(myId, list[i].id), card, cardHtml);
+      } catch (e) {
+        fail.push(`${list[i].name}(${(e as Error).message})`);
+      }
+    }
+    return { ok: list.length - fail.length, fail };
+  };
+  const showPoll = (id: string): void => {
+    setSheet(undefined);
+    setPollOpen(id);
+    setMode('poll');
+  };
 
   const tabs = (
-    <FeaturePivot feature="chat" selected={mode} onSelect={(k) => setMode(k as 'bulk' | 'direct')} icons={{ bulk: 'Group', direct: 'Chat' }} headersOnly />
+    <FeaturePivot feature="chat" selected={mode} onSelect={(k) => setMode(k as Mode)} icons={{ bulk: 'Group', direct: 'Chat', poll: 'PollResults' }} headersOnly />
   );
 
   if (mode === 'direct')
@@ -246,7 +291,18 @@ export function SendChatView(props: IProps): React.ReactElement {
         <FeatureIntro feature="chat" />
         {tabs}
         <Guide id="chatDirect" />
-        <DirectChatView graph={graph} data={data} teachers={teachers} />
+        <DirectChatView graph={graph} data={data} config={props.config} appLink={props.appLink} teachers={teachers} onOpenPoll={showPoll} />
+      </div>
+    );
+
+  if (mode === 'poll')
+    return (
+      <div>
+        <h2 className={styles.sectionTitle}>💬 선생님께 채팅 보내기</h2>
+        <FeatureIntro feature="chat" />
+        {tabs}
+        <Guide id="chatPoll" />
+        <PollView graph={graph} data={data} config={props.config} appLink={props.appLink} openId={pollOpen} />
       </div>
     );
 
@@ -327,17 +383,39 @@ export function SendChatView(props: IProps): React.ReactElement {
             importance={importance}
             onImportance={setImportance}
             tools={
-              <button
-                type="button"
-                className={styles.ceBtn}
-                style={{ width: 'auto', padding: '0 8px', fontSize: 13 }}
-                title="받는 선생님 이름으로 바뀝니다"
-                disabled={phase !== 'edit'}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={insertName}
-              >
-                ＋ {'{이름}'} 넣기
-              </button>
+              <>
+                <button
+                  type="button"
+                  className={styles.ceBtn}
+                  title="고른 선생님들과 Teams 모임 예약"
+                  aria-label="모임 예약"
+                  disabled={phase !== 'edit' || !sel.length}
+                  onClick={() => setSheet('meet')}
+                >
+                  📅
+                </button>
+                <button
+                  type="button"
+                  className={styles.ceBtn}
+                  title="고른 선생님들께 투표 보내기"
+                  aria-label="투표 만들기"
+                  disabled={phase !== 'edit' || !sel.length}
+                  onClick={() => setSheet('poll')}
+                >
+                  📊
+                </button>
+                <button
+                  type="button"
+                  className={styles.ceBtn}
+                  style={{ width: 'auto', padding: '0 8px', fontSize: 13 }}
+                  title="받는 선생님 이름으로 바뀝니다"
+                  disabled={phase !== 'edit'}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={insertName}
+                >
+                  ＋ {'{이름}'} 넣기
+                </button>
+              </>
             }
           />
 
@@ -479,6 +557,10 @@ export function SendChatView(props: IProps): React.ReactElement {
           <DefaultButton text="취소" onClick={() => setSaveName(undefined)} />
         </DialogFooter>
       </Dialog>
+      {sheet === 'meet' && <MeetingSheet graph={graph} data={data} config={props.config} attendees={targetsOf()} notify={notifyEach} onClose={() => setSheet(undefined)} />}
+      {sheet === 'poll' && (
+        <PollSheet graph={graph} data={data} appLink={props.appLink} targets={targetsOf()} deliver={deliverEach} onClose={() => setSheet(undefined)} onShow={showPoll} />
+      )}
       {confirmEl}
     </div>
   );

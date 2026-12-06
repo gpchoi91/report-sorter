@@ -1,0 +1,87 @@
+import { Avail, busyAt, calendarErr, draftProblem, eventBody, firstFree, loadAvailability, localStamp, meetingHtml, meetingWhen, parseAvailability, slotCount, slotsOf, weekdayIndex } from './meeting';
+import { GraphError } from './graph';
+
+const d = { title: ' 협의 ', date: '2026-12-08', start: '15:00', minutes: 30, online: true, location: '협의실', note: '자료 <확인>\n둘째 줄' };
+
+describe('모임 예약', () => {
+  it('시각을 만든다', () => {
+    expect(localStamp('2026-12-08', 15 * 60 + 30)).toBe('2026-12-08T15:30:00');
+    expect(localStamp('2026-12-31', 24 * 60 + 10)).toBe('2027-01-01T00:10:00');
+    expect(meetingWhen(d)).toBe('12월 8일(화) 15:00~15:30');
+    expect(weekdayIndex('2026-12-08')).toBe(1);
+    expect(weekdayIndex('2026-12-06')).toBe(-1);
+  });
+
+  it('입력 확인', () => {
+    const now = new Date(2026, 11, 7, 8, 0);
+    expect(draftProblem(d, now)).toBeUndefined();
+    expect(draftProblem({ ...d, title: ' ' }, now)).toMatch(/제목/);
+    expect(draftProblem({ ...d, start: '' }, now)).toMatch(/시작/);
+    expect(draftProblem({ ...d, date: '2026-12-06' }, now)).toMatch(/지난/);
+  });
+
+  it('일정 본문', () => {
+    const b = eventBody(d, [{ name: '김철수', email: 'a@x.kr' }]) as Record<string, unknown> & { start: { dateTime: string; timeZone: string }; end: { dateTime: string }; body: { content: string } };
+    expect(b.subject).toBe('협의');
+    expect(b.start).toEqual({ dateTime: '2026-12-08T15:00:00', timeZone: 'Korea Standard Time' });
+    expect(b.end.dateTime).toBe('2026-12-08T15:30:00');
+    expect(b.isOnlineMeeting).toBe(true);
+    expect(b.onlineMeetingProvider).toBe('teamsForBusiness');
+    expect(b.location).toEqual({ displayName: '협의실' });
+    expect(b.body.content).toBe('자료 &lt;확인&gt;<br>둘째 줄');
+    expect(b.attendees).toEqual([{ emailAddress: { address: 'a@x.kr', name: '김철수' }, type: 'required' }]);
+    const off = eventBody({ ...d, online: false, location: ' ' }, []);
+    expect(off.isOnlineMeeting).toBeUndefined();
+    expect(off.location).toBeUndefined();
+  });
+
+  it('채팅 안내', () => {
+    const h = meetingHtml({ d, joinUrl: 'https://teams/join', name: '김철수', count: 3 });
+    expect(h).toContain('김철수 선생님, 모임에 초대합니다.');
+    expect(h).toContain('12월 8일(화) 15:00~15:30');
+    expect(h).toContain('href="https://teams/join"');
+    expect(h).toContain('👥 3명');
+    expect(meetingHtml({ d, count: 2 })).not.toContain('👥');
+    expect(meetingHtml({ d: { ...d, note: '' } })).not.toContain('blockquote');
+  });
+
+  it('바쁜 시간 칸', () => {
+    expect(slotCount()).toBe(24);
+    const view = '0000000000000000222200000';
+    const a = parseAvailability(view);
+    expect(a.length).toBe(24);
+    expect(a[16]).toBe('2');
+    expect(parseAvailability('01')[5]).toBe('?');
+    expect(slotsOf('15:00', 30)).toEqual([16]);
+    expect(slotsOf('15:10', 60)).toEqual([16, 17, 18]);
+    const avail: { [e: string]: Avail[] } = { 'a@x': a, 'b@x': parseAvailability('0'.repeat(24)) };
+    expect(busyAt(avail, '15:00', 30)).toEqual(['a@x']);
+    expect(busyAt(avail, '14:00', 30)).toEqual([]);
+    expect(firstFree({ 'a@x': parseAvailability('2'.repeat(10) + '0'.repeat(14)) }, 60)).toBe('12:00');
+  });
+
+  it('바쁜 시간을 20명씩 묻는다', async () => {
+    const calls: { body: { schedules: string[] }; scopes?: string[] }[] = [];
+    const graph = {
+      call: async (_m: string, _p: string, body?: unknown, _h?: Record<string, string>, scopes?: string[]): Promise<unknown> => {
+        const b = body as { schedules: string[] };
+        calls.push({ body: b, scopes });
+        return { value: b.schedules.map((s, i) => (i === 0 ? { scheduleId: s.toUpperCase(), error: { message: 'x' } } : { scheduleId: s, availabilityView: '2'.repeat(24) })) };
+      }
+    };
+    const emails = Array.from({ length: 25 }, (_, i) => `t${i}@x`).concat('T1@x');
+    const r = await loadAvailability(graph as never, emails, '2026-12-08');
+    expect(calls.length).toBe(2);
+    expect(calls[0].body.schedules.length).toBe(20);
+    expect(calls[0].scopes).toEqual(['https://graph.microsoft.com/Calendars.ReadWrite']);
+    expect(Object.keys(r).length).toBe(25);
+    expect(r['t0@x'][0]).toBe('?');
+    expect(r['t1@x'][0]).toBe('2');
+  });
+
+  it('권한 오류 안내', () => {
+    expect(calendarErr(new GraphError(403, 'Access is denied'))).toMatch(/Calendars\.ReadWrite/);
+    expect(calendarErr(new Error('AADSTS65001: consent'))).toMatch(/관리자 동의/);
+    expect(calendarErr(new Error('그냥'))).toBe('그냥');
+  });
+});
