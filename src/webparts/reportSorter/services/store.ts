@@ -52,51 +52,15 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 
 export const userFileName = (account: string): string => `사용자 설정/${account.toLowerCase().replace(/[\\/:*?"<>|#%]/g, '_')}.json`;
 
-/** 앱을 열 때 한 번: 폴더의 내 설정 파일을 읽어 둔다. 없으면 이 컴퓨터(브라우저)에 있던 설정을 옮긴다 */
-export async function initUserData(graph: Graph, loc: IStoreLocation, account: string, userId: string): Promise<void> {
+/** 앱을 열 때 한 번: 폴더의 내 설정 파일을 읽어 둔다(없으면 빈 설정) */
+export async function initUserData(graph: Graph, loc: IStoreLocation, account: string): Promise<void> {
   const rel = userFileName(account);
   saver = (d) => writeJson(graph, loc, rel, d);
-  let d: IUserData | undefined;
   try {
-    d = await readJson<IUserData>(graph, loc, rel);
+    cache = (await readJson<IUserData>(graph, loc, rel)) || {};
   } catch {
-    d = undefined;
+    cache = {};
   }
-  if (d) {
-    cache = d;
-    return;
-  }
-  cache = fromBrowser(account, userId);
-  if (Object.keys(cache).length) saver(cache).catch(() => undefined);
-}
-
-function local(key: string): string | null {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-/** 예전 버전이 브라우저에 저장한 값 */
-function fromBrowser(account: string, userId: string): IUserData {
-  const out: IUserData = {};
-  try {
-    const groups = JSON.parse(local('reportSorter.chatGroups') || '{}')[userId];
-    if (Array.isArray(groups) && groups.length) out.chatGroups = groups;
-  } catch {
-    /* 무시 */
-  }
-  try {
-    const h = JSON.parse(local(`reportSorter.history.${account.toLowerCase()}`) || '[]');
-    if (Array.isArray(h) && h.length) out.history = h;
-  } catch {
-    /* 무시 */
-  }
-  if (local('reportSorter.help') === 'off') out.help = false;
-  const req = local('reportSorter.copilotRequest');
-  if (req) out.copilotRequest = req;
-  return out;
 }
 
 export function userGet<K extends keyof IUserData>(key: K): IUserData[K] {

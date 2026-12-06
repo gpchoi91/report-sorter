@@ -16,6 +16,7 @@ import { EnrollmentView } from './EnrollmentView';
 import { FeedbackButton } from './Feedback';
 import { LOGO_URI } from './logo';
 import { Guide, HelpToggle } from './Guide';
+import { isoDate } from '../services/dates';
 
 type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'lookup' | 'schedule' | 'admin';
 
@@ -91,11 +92,6 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
   }
 ];
 
-/** 오늘(YYYY-MM-DD) */
-function todayIso(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
 
 // Teams 다크 테마에 맞춘 Fluent UI 색
 const darkTheme: Theme = createTheme({
@@ -191,7 +187,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   };
   const features = FEATURES.filter((f) => tileState(f) !== 'hidden');
   const feature = FEATURES.find((f) => f.key === role && (tileState(f) === 'open' || adminCanOpen(f.key)));
-  const notice = data && data.settings.notice && data.settings.notice.text.trim() && (!data.settings.notice.until || data.settings.notice.until >= todayIso()) ? data.settings.notice : undefined;
+  const notice = data && data.settings.notice && data.settings.notice.text.trim() && (!data.settings.notice.until || data.settings.notice.until >= isoDate()) ? data.settings.notice : undefined;
   const soon = { ...DEFAULT_SOON, ...((data && data.settings.soon) || {}) };
   // 담당자가 바뀌어 더는 쓸 수 없는 기능이 저장돼 있으면 처음 화면으로
   React.useEffect(() => {

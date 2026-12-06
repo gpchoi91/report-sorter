@@ -143,3 +143,41 @@ export function todayIndex(d: Date = new Date()): number {
   const w = d.getDay();
   return w >= 1 && w <= 5 ? w - 1 : -1;
 }
+
+/** 빈 시간 찾기: 고른 선생님들의 요일·교시별 '수업 있는 사람' 목록 */
+export function busyBySlot(grid: IScheduleGrid, names: string[]): { day: number; period: number; busy: string[] }[] {
+  const rows = names.map((n) => grid.rows.find((r) => r.name === n)).filter((r): r is IScheduleRow => !!r);
+  const out: { day: number; period: number; busy: string[] }[] = [];
+  for (let d = 0; d < DAYS.length; d++) {
+    for (let p = 1; p <= grid.periods; p++) {
+      out.push({ day: d, period: p, busy: rows.filter((r) => r.slots.some((s) => s.day === d && s.period === p)).map((r) => r.name) });
+    }
+  }
+  return out;
+}
+
+export interface IFreeTeacher {
+  name: string;
+  /** 그날 수업 수 */
+  dayCount: number;
+  /** 주당 수업 수 */
+  weekCount: number;
+  /** 바로 앞·뒤 교시에 수업이 있는지 */
+  before: boolean;
+  after: boolean;
+}
+
+/** 보강 가능한 선생님: 그 시간에 수업이 없는 선생님(주당 수업이 없는 분은 뺌), 그날 수업 적은 순 */
+export function freeTeachers(grid: IScheduleGrid, day: number, period: number): IFreeTeacher[] {
+  const has = (r: IScheduleRow, p: number): boolean => r.slots.some((s) => s.day === day && s.period === p);
+  return grid.rows
+    .filter((r) => r.slots.length > 0 && !has(r, period))
+    .map((r) => ({
+      name: r.name,
+      dayCount: r.slots.filter((s) => s.day === day).length,
+      weekCount: r.slots.length,
+      before: period > 1 && has(r, period - 1),
+      after: period < grid.periods && has(r, period + 1)
+    }))
+    .sort((a, b) => a.dayCount - b.dayCount || a.weekCount - b.weekCount || a.name.localeCompare(b.name, 'ko'));
+}

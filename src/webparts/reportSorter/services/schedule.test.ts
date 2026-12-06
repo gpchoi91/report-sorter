@@ -1,4 +1,4 @@
-import { parseClassSlot, parseGrid, parseTeacherSlot, roomToClass } from './schedule';
+import { busyBySlot, freeTeachers, parseClassSlot, parseGrid, parseTeacherSlot, roomToClass } from './schedule';
 
 const rows = [
   ['2026학년도 2학기 교사시간표 (확정) — 교사별 주간 시간표'],
@@ -33,5 +33,23 @@ describe('schedule', () => {
   it('강의실 → 반', () => {
     expect(roomToClass('209', ['2학년 9반'])).toBe('2학년 9반');
     expect(roomToClass('311', ['2학년 9반'])).toBeUndefined();
+  });
+  it('빈 시간 찾기', () => {
+    const g = parseGrid('t', rows)!;
+    const b = busyBySlot(g, ['김곤선', '인선희']);
+    expect(b.length).toBe(10); // 5일 × 2교시
+    expect(b.find((x) => x.day === 0 && x.period === 1)!.busy).toEqual(['김곤선']);
+    expect(b.find((x) => x.day === 2 && x.period === 1)!.busy).toEqual([]);
+  });
+  it('보강 가능한 선생님', () => {
+    const g = parseGrid('t', rows)!;
+    // 월 2교시: 김곤선은 비고 인선희는 수업
+    const f = freeTeachers(g, 0, 2);
+    expect(f.map((t) => t.name)).toEqual(['김곤선']);
+    expect(f[0]).toEqual({ name: '김곤선', dayCount: 1, weekCount: 2, before: true, after: false });
+    // 화 1교시: 인선희 수업, 김곤선 빔
+    expect(freeTeachers(g, 1, 1).map((t) => t.name)).toEqual(['김곤선']);
+    // 수 1교시: 둘 다 빔, 그날 수업 수가 같으면 주당 수업 적은 순
+    expect(freeTeachers(g, 2, 1).map((t) => t.name)).toEqual(['김곤선', '인선희']);
   });
 });

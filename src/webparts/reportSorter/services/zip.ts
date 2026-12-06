@@ -26,7 +26,7 @@ export function decodeZipName(bytes: Uint8Array): string {
   }
 }
 
-async function loadJSZip(): Promise<typeof JSZipType> {
+export async function loadJSZip(): Promise<typeof JSZipType> {
   const mod = await import(/* webpackChunkName: 'jszip' */ 'jszip');
   return (mod as unknown as { default: typeof JSZipType }).default || (mod as unknown as typeof JSZipType);
 }

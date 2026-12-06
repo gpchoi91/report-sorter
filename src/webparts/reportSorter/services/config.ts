@@ -174,26 +174,31 @@ export async function saveSettings(graph: Graph, data: Pick<IAppData, 'settingsL
 }
 
 export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppData> {
+  // 서로 기다릴 필요 없는 요청은 함께 보낸다
+  const mePromise = graph.me();
+  mePromise.catch(() => undefined); // 실패는 아래 Promise.all에서 받는다
   const siteId = await graph.getSiteId(cfg.siteUrl);
   const driveId = await graph.getDefaultDriveId(siteId);
-  const rosterDriveId =
-    cfg.rosterSiteUrl && cfg.rosterSiteUrl !== cfg.siteUrl
-      ? await graph.getDefaultDriveId(await graph.getSiteId(cfg.rosterSiteUrl))
-      : driveId;
-
-  // 설정을 먼저 읽는다(관리자가 명단 파일 위치를 바꿨을 수 있음)
-  const me = await graph.me();
-  const settingsLoc = await findSettingsFolder(graph, cfg, driveId);
+  const otherSite = !!cfg.rosterSiteUrl && cfg.rosterSiteUrl !== cfg.siteUrl;
+  const [rosterDriveId, settingsLoc, me] = await Promise.all([
+    otherSite ? graph.getSiteId(cfg.rosterSiteUrl!).then((id) => graph.getDefaultDriveId(id)) : Promise.resolve(driveId),
+    // 설정을 먼저 읽는다(관리자가 명단 파일 위치를 바꿨을 수 있음)
+    findSettingsFolder(graph, cfg, driveId),
+    mePromise
+  ]);
   const [settings] = await Promise.all([
     loadSettings(graph, settingsLoc),
-    initUserData(graph, settingsLoc, me.mail || me.userPrincipalName || me.id, me.id)
+    initUserData(graph, settingsLoc, me.mail || me.userPrincipalName || me.id)
   ]);
 
   initAudit(graph, settingsLoc, shortName(me.displayName), me.mail || me.userPrincipalName || me.id);
 
   const rf = await openConfiguredFile(graph, cfg, { rosterDriveId, settings }, 'roster');
   const buf = rf.buf;
-  const wb = await loadWorkbook('roster.xlsx', buf);
+  const enrollPrefix = cfg.enrollSheetPrefix || DEFAULT_CONFIG.enrollSheetPrefix!;
+  const needed = [cfg.homeroomSheet, cfg.studentSheet, cfg.courseSheet || DEFAULT_CONFIG.courseSheet!];
+  // 앱이 쓰는 시트만 해석한다(보관·계산용 시트는 건너뜀)
+  const wb = await loadWorkbook('roster.xlsx', buf, (n) => needed.indexOf(n) >= 0 || (n.indexOf(enrollPrefix) === 0 && n.indexOf('보관') < 0));
   const rowsOf = (sheet: string): string[][] => {
     const ws = wb.getWorksheet(sheet);
     if (!ws) throw new Error(`명단 엑셀에 '${sheet}' 시트가 없습니다.`);
@@ -212,9 +217,8 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
   let timetableError: string | undefined;
   try {
     const courseSheet = cfg.courseSheet || DEFAULT_CONFIG.courseSheet!;
-    const prefix = cfg.enrollSheetPrefix || DEFAULT_CONFIG.enrollSheetPrefix!;
-    const enrollWs = wb.worksheets.find((w) => w.name.indexOf(prefix) === 0 && w.name.indexOf('보관') < 0);
-    if (!enrollWs) throw new Error(`명단 엑셀에 '${prefix}…' 시트가 없습니다.`);
+    const enrollWs = wb.worksheets.find((w) => w.name.indexOf(enrollPrefix) === 0 && w.name.indexOf('보관') < 0);
+    if (!enrollWs) throw new Error(`명단 엑셀에 '${enrollPrefix}…' 시트가 없습니다.`);
     timetable = buildTimetable(rowsOf(courseSheet), sheetToRows(enrollWs), students);
   } catch (e) {
     timetableError = (e as Error).message;

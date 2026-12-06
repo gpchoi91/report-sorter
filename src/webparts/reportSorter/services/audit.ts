@@ -1,5 +1,6 @@
 import { Graph } from './graph';
 import { IStoreLocation, readJson, writeJson } from './store';
+import { isoMonth } from './dates';
 
 /**
  * 사용 기록: 앱 설정 폴더 '사용 기록/YYYY-MM/{계정}.json'에 한 줄씩 쌓는다.
@@ -30,9 +31,7 @@ export function initAudit(graph: Graph, loc: IStoreLocation, by: string, email: 
   ctx = { graph, loc, by, email };
 }
 
-function monthKey(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-}
+const monthKey = (d: Date): string => isoMonth(d);
 
 function fileOf(email: string, d: Date): string {
   return `${AUDIT_FOLDER}/${monthKey(d)}/${email.toLowerCase().replace(/[\\/:*?"<>|#%]/g, '_')}.json`;

@@ -48,6 +48,7 @@ import { ManagerPicker } from './ManagerPicker';
 import { ChannelPicker } from './EnrollmentView';
 import { AdminAutomation, AdminFilesHelp } from './AdminGuide';
 import { useConfirm } from './Confirm';
+import { isoDate, shortStamp } from '../services/dates';
 
 export interface IFeatureInfo {
   key: string;
@@ -85,7 +86,7 @@ const FEATURE_NAME: { [k: string]: string } = {
 function when(iso?: string): string {
   if (!iso) return '';
   const d = new Date(iso);
-  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return shortStamp(d);
 }
 
 export function AdminView(props: IProps): React.ReactElement {
@@ -712,8 +713,7 @@ function AutoTab(props: IProps): React.ReactElement {
       const siteId = await graph.getSiteId(config.siteUrl);
       const l = await graph.getList(siteId, config.remindListName || REMIND_LIST);
       if (!l) return '목록이 아직 없습니다';
-      const d = new Date();
-      const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const iso = isoDate();
       const r = await graph.call<{ value: { fields: { Sent?: boolean } }[] }>(
         'GET',
         `/sites/${siteId}/lists/${l.id}/items?$expand=fields($select=Sent,NotifyDate)&$filter=fields/NotifyDate eq '${iso}'&$top=500`,

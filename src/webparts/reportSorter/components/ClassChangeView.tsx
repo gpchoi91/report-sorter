@@ -20,13 +20,13 @@ import {
   IPerson,
   classChangeManagers,
   isClassChangeManager,
-  saveSettings,
-  openConfiguredFile
+  saveSettingsAs
 } from '../services/config';
 import { Graph, IChatAttachment, isStatus } from '../services/graph';
 import { shortName } from '../services/classify';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
-import { IScheduleGrid, parseSchedule } from '../services/schedule';
+import { IScheduleGrid } from '../services/schedule';
+import { loadSchedule } from '../services/scheduleSource';
 import { ITeacher, attachmentId, matchHomeroom, loadTeacherList, teacherSource } from '../services/teachers';
 import {
   IChangeSet,
@@ -67,7 +67,6 @@ const GROUPS: { key: Role; label: string; desc: string }[] = [
   { key: 'changed', label: '🔵 변경된 선생님', desc: '보강하거나 수업이 새로 들어가는 선생님' },
   { key: 'homeroom', label: '🟢 담임 선생님', desc: '수업이 바뀌는 반의 담임' }
 ];
-const TEXT_KEY = 'reportSorter.classChange.texts';
 
 function defaultTexts(myName: string): { head: string; foot: string } {
   return {
@@ -78,14 +77,6 @@ function defaultTexts(myName: string): { head: string; foot: string } {
 
 function loadTexts(myName: string, shared?: { head: string; foot: string }): { head: string; foot: string } {
   if (shared && typeof shared.head === 'string' && typeof shared.foot === 'string') return shared;
-  try {
-    const v = JSON.parse(localStorage.getItem(TEXT_KEY) || 'null');
-    // 예전 기본 문구(보낸 사람 이름)는 담당자 이름으로 바꾼다
-    if (v && typeof v.head === 'string' && typeof v.foot === 'string')
-      return { head: v.head, foot: v.foot.split(`문의: ${myName} 선생님`).join('문의: {담당자} 선생님') };
-  } catch {
-    /* 무시 */
-  }
   return defaultTexts(myName);
 }
 
@@ -145,9 +136,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         setLoadErr(isStatus(e, 403) ? '선생님 목록을 읽을 권한이 없습니다. 관리자 권한 승인을 확인해 주세요.' : (e as Error).message)
       );
     (async () => {
-      const f = await openConfiguredFile(graph, config, data, 'schedule');
-      const wb = await loadWorkbook('schedule.xlsx', f.buf);
-      const s = parseSchedule(wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w) })));
+      const s = await loadSchedule(graph, config, data);
       if (!s.teacher) throw new Error('교사시간표를 찾지 못했습니다.');
       setBase(s.teacher);
     })().catch((e) => setBaseErr((e as Error).message));
@@ -314,8 +303,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
     const prev = data.settings.classChangeTexts;
     if (!prev || prev.head !== texts.head || prev.foot !== texts.foot) {
       const next: IAppSettings = { ...data.settings, classChangeTexts: texts };
-      saveSettings(graph, data, next)
-        .then(() => props.onSettings(next))
+      saveSettingsAs(graph, data, next, 'classChangeTexts', myName)
+        .then((saved) => props.onSettings(saved))
         .catch(() => undefined);
     }
     setStepText('');

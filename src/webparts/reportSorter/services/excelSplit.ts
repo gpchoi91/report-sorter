@@ -8,6 +8,7 @@ import {
   findStudentRefs
 } from './classify';
 import { toArrayBuffer } from './graph';
+import { loadJSZip } from './zip';
 
 type Workbook = ExcelJSType.Workbook;
 type Worksheet = ExcelJSType.Worksheet;
@@ -55,14 +56,78 @@ async function loadExcelJS(): Promise<typeof ExcelJSType> {
   return excelPromise;
 }
 
-export async function loadWorkbook(fileName: string, data: ArrayBuffer): Promise<Workbook> {
+export async function loadWorkbook(fileName: string, data: ArrayBuffer, keep?: (sheetName: string) => boolean): Promise<Workbook> {
   if (/\.xls$/i.test(fileName)) {
     throw new Error('예전 엑셀 형식(.xls)은 나눌 수 없습니다. 엑셀에서 .xlsx로 다시 저장해 올려 주세요.');
   }
   const ExcelJS = await loadExcelJS();
+  if (keep) {
+    // 필요한 시트만 남겨 해석 시간을 줄인다(실패하면 통째로 읽는다)
+    try {
+      const small = await keepSheets(data, keep);
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(small);
+      return wb;
+    } catch {
+      /* 아래에서 통째로 */
+    }
+  }
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(data);
   return wb;
+}
+
+const unxml = (v: string): string =>
+  v.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+const attr = (tag: string, name: string): string | undefined => {
+  const m = tag.match(/\s([A-Za-z:]+)="([^"]*)"/g) || [];
+  for (const a of m) {
+    const eq = a.indexOf('=');
+    if (a.slice(1, eq) === name) return a.slice(eq + 2, -1);
+  }
+  return undefined;
+};
+
+/** xlsx(zip)에서 keep이 거절한 시트를 빼고 다시 묶는다(압축 없이 묶어 다시 풀 때 빠름) */
+export async function keepSheets(data: ArrayBuffer, keep: (sheetName: string) => boolean): Promise<ArrayBuffer> {
+  const JSZip = await loadJSZip();
+  const zip = await JSZip.loadAsync(data);
+  const wbFile = zip.file('xl/workbook.xml');
+  const relFile = zip.file('xl/_rels/workbook.xml.rels');
+  const ctFile = zip.file('[Content_Types].xml');
+  if (!wbFile || !relFile || !ctFile) return data;
+  let wb = await wbFile.async('string');
+  let rels = await relFile.async('string');
+  let ct = await ctFile.async('string');
+  let removed = 0;
+  for (const tag of wb.match(/<sheet\b[^>]*\/>/g) || []) {
+    const name = attr(tag, 'name');
+    const rid = attr(tag, 'r:id');
+    if (name === undefined || !rid || keep(unxml(name))) continue;
+    const rel = (rels.match(/<Relationship\b[^>]*\/>/g) || []).find((t) => attr(t, 'Id') === rid);
+    if (!rel) continue;
+    const target = attr(rel, 'Target') || '';
+    const path = target.charAt(0) === '/' ? target.slice(1) : `xl/${target}`;
+    wb = wb.replace(tag, '');
+    rels = rels.replace(rel, '');
+    zip.remove(path);
+    zip.remove(path.replace(/worksheets\/([^/]+)$/, 'worksheets/_rels/$1.rels'));
+    const ov = (ct.match(/<Override\b[^>]*\/>/g) || []).find((t) => attr(t, 'PartName') === `/${path}`);
+    if (ov) ct = ct.replace(ov, '');
+    removed++;
+  }
+  if (!removed) return data;
+  // 이름 정의·계산 순서는 지운 시트를 가리킬 수 있어 뺀다(앱은 쓰지 않음)
+  wb = wb.replace(/<definedNames>[\s\S]*?<\/definedNames>/, '');
+  if (zip.file('xl/calcChain.xml')) {
+    zip.remove('xl/calcChain.xml');
+    rels = rels.replace(/<Relationship\b[^>]*Target="[^"]*calcChain\.xml"[^>]*\/>/, '');
+    ct = ct.replace(/<Override\b[^>]*PartName="\/xl\/calcChain\.xml"[^>]*\/>/, '');
+  }
+  zip.file('xl/workbook.xml', wb);
+  zip.file('xl/_rels/workbook.xml.rels', rels);
+  zip.file('[Content_Types].xml', ct);
+  return zip.generateAsync({ type: 'arraybuffer', compression: 'STORE' });
 }
 
 /** 시트를 셀 텍스트 2차원 배열로 (0-based) */

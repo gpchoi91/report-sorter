@@ -142,11 +142,24 @@ export function teacherSource(
 }
 
 /** 그룹 여러 개를 합쳐 선생님 목록을 만든다(그룹이 없으면 학교 계정 전체) */
-export async function loadTeacherList(
-  graph: Graph,
-  src: { groups: { mail: string }[]; include: { name: string; email?: string }[]; exclude: string[] },
-  myUpn: string
-): Promise<ITeacher[]> {
+type TeacherSrc = { groups: { mail: string }[]; include: { name: string; email?: string }[]; exclude: string[] };
+
+/** 앱이 켜져 있는 동안 같은 명단은 한 번만 읽는다(메모리에만, 실패하면 다음에 다시) */
+const listCache: { [key: string]: Promise<ITeacher[]> } = {};
+
+export function loadTeacherList(graph: Graph, src: TeacherSrc, myUpn: string): Promise<ITeacher[]> {
+  const key = JSON.stringify([src.groups.map((g) => lower(g.mail)), src.include.map((p) => lower(p.email)), src.exclude.map(lower), lower(myUpn)]);
+  if (!listCache[key]) {
+    const p = fetchTeacherList(graph, src, myUpn);
+    listCache[key] = p;
+    p.catch(() => {
+      if (listCache[key] === p) delete listCache[key];
+    });
+  }
+  return listCache[key];
+}
+
+async function fetchTeacherList(graph: Graph, src: TeacherSrc, myUpn: string): Promise<ITeacher[]> {
   const domain = myUpn.slice(myUpn.lastIndexOf('@') + 1);
   let users: IDirUser[] = [];
   if (src.groups.length) {

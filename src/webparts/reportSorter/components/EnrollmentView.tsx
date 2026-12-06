@@ -49,6 +49,7 @@ import {
 } from '../services/enrollment';
 import { Guide } from './Guide';
 import { useConfirm } from './Confirm';
+import { isoDate } from '../services/dates';
 
 interface IProps {
   data: IAppData;
@@ -64,10 +65,7 @@ type Tab = 'view' | 'input';
 const REASONS = ['거주지 이전', '과정 변경', '진로 변경', '과중 포기', '질병', '유학', '개인 사유'];
 const EMPTY: IEnrollEntry = { kind: '전입', id: '', name: '', birth: '', from: '', to: SCHOOL, outDate: '', inDate: '', reason: '', neis: '', teacher: '' };
 
-function today(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
+const today = (): string => isoDate();
 
 function defaultHead(): string {
   return `${koDate(new Date())} 학적변동사항입니다. 업무에 참고 부탁드립니다.`;

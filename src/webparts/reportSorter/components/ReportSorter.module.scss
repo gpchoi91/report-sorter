@@ -833,3 +833,9 @@ button.slotRoom, button.slotTeacher { color: var(--rs-accent); cursor: pointer; 
   font: inherit; font-size: 13px; font-weight: 500; padding: 4px 12px; cursor: pointer;
   &:hover { border-color: var(--rs-accent); color: var(--rs-accent); }
 }
+
+/* 빈 시간 찾기 */
+.weekTable td.freeAll { background: rgba(16, 185, 129, .16); border: 1px solid rgba(16, 185, 129, .55); opacity: 1; }
+.freeMark { font-weight: 700; color: #047857; font-size: 13px; }
+.dark .freeMark { color: #6ee7b7; }
+.freeBusy { display: block; font-size: 11px; color: var(--rs-muted); }
