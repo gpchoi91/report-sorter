@@ -63,6 +63,8 @@ interface IProps {
   appName: string;
   appLink?: string;
   features: IFeatureInfo[];
+  /** '관리자만' 기능 열기 */
+  onOpen?: (key: string) => void;
   onSettings: (s: IAppSettings) => void;
 }
 
@@ -273,8 +275,9 @@ function FeaturesTab(props: IProps): React.ReactElement {
   return (
     <div>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        <b>관리자만</b>: 관리자만 쓸 수 있습니다(타일에 🔒 관리자만 표시). 새 기능을 먼저 시험할 때 씁니다. <b>끔</b>: 관리자도 열 수 없습니다(관리자에게는 회색 타일).
-        두 경우 모두 <b>일반 선생님께</b> &apos;점검 중&apos; 회색 타일로 보일지, 아예 숨길지 고를 수 있습니다. 적은 안내 문구는 회색 타일에 나옵니다.
+        <b>관리자만</b>: 관리자만 쓸 수 있습니다. 새 기능을 먼저 시험할 때 씁니다. <b>끔</b>: 관리자도 열 수 없습니다. 두 경우 모두 선생님들께 &apos;점검 중&apos; 회색 타일로
+        보일지, 아예 숨길지 고릅니다. 처음 화면은 관리자에게도 선생님들과 똑같이 보이므로 저장하고 처음 화면에서 바로 확인할 수 있습니다. &apos;관리자만&apos; 기능은 회색
+        타일의 <b>관리자로 열기</b>나 아래 <b>열기</b>로 들어갑니다.
       </p>
       <div className={styles.tableWrap}>
         <table className={styles.table}>
@@ -293,6 +296,11 @@ function FeaturesTab(props: IProps): React.ReactElement {
                 <tr key={f.key}>
                   <td style={{ whiteSpace: 'nowrap' }}>
                     {f.icon} <b>{f.title}</b>
+                    {props.onOpen && featureState(data.settings, f.key).mode === 'admin' && (
+                      <Link style={{ marginLeft: 8 }} onClick={() => props.onOpen && props.onOpen(f.key)}>
+                        열기 →
+                      </Link>
+                    )}
                     <div>
                       <LastChange settings={data.settings} k={`features.${f.key}`} />
                     </div>

@@ -823,3 +823,7 @@ button.slotRoom, button.slotTeacher { color: var(--rs-accent); cursor: pointer; 
 }
 
 .segment button:disabled { opacity: .4; cursor: default; }
+.roleCard.paused .adminOpen {
+  margin-top: auto; align-self: flex-start; cursor: pointer; border: 1px solid #f59e0b; background: #fffbeb; color: #92400e;
+  border-radius: 6px; padding: 4px 10px; font-size: 12px; font-weight: 600;
+}

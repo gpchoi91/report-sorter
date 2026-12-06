@@ -172,28 +172,29 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   };
 
   const myName = data ? shortName(data.me.displayName) : '';
-  const realAdmin = !!data && isAdmin(props.config, data);
-  // 관리자가 '일반 선생님 화면으로 보기'를 켜면 관리자가 아닌 것처럼 타일을 보여 준다
-  const [preview, setPreview] = React.useState(false);
-  const admin = realAdmin && !preview;
-  const manager =
-    !!data &&
-    (admin ||
-      (!realAdmin && isClassChangeManager(props.config, data, myName)) ||
-      classChangeManagers(props.config, data.settings).some((p) => (p.email || '').trim().toLowerCase() === (data.me.mail || data.me.userPrincipalName || '').toLowerCase()));
+  const admin = !!data && isAdmin(props.config, data);
+  const manager = !!data && isClassChangeManager(props.config, data, myName);
+  // 처음 화면은 관리자에게도 일반 선생님과 똑같이 보인다(수업 변경 타일은 담당자에게만)
+  const myMail = data ? (data.me.mail || data.me.userPrincipalName || '').toLowerCase() : '';
+  const listedManager = !!data && classChangeManagers(props.config, data.settings).some((p) => (p.email ? p.email.trim().toLowerCase() === myMail : p.name.trim() === myName));
   /** 타일 상태: open = 쓸 수 있음, paused = '점검 중' 회색 타일, hidden = 안 보임 */
   const tileState = (f: (typeof FEATURES)[number]): 'open' | 'paused' | 'hidden' => {
     if (!data) return 'hidden';
     if (f.key === 'admin') return admin ? 'open' : 'hidden';
-    if (f.key === 'classChange' && !manager) return 'hidden';
+    if (f.key === 'classChange' && !listedManager) return 'hidden';
     const st = featureState(data.settings, f.key);
     if (st.mode === 'all') return 'open';
-    if (admin) return st.mode === 'admin' ? 'open' : 'paused';
-    // 일반 선생님: 관리자가 고른 대로 '점검 중' 회색 타일 또는 숨김
+    // 관리자가 고른 대로 '점검 중' 회색 타일 또는 숨김(관리자에게도 같은 모습)
     return st.hide ? 'hidden' : 'paused';
   };
+  /** 관리자는 '관리자만' 기능을 열 수 있다(회색 타일의 단추나 ⚙️ 관리 › 기능 켜기·끄기에서) */
+  const adminCanOpen = (key: string): boolean => {
+    if (!data || !admin || key === 'admin') return false;
+    if (key === 'classChange' && !manager) return false;
+    return featureState(data.settings, key).mode !== 'off';
+  };
   const features = FEATURES.filter((f) => tileState(f) !== 'hidden');
-  const feature = features.find((f) => f.key === role && tileState(f) === 'open');
+  const feature = FEATURES.find((f) => f.key === role && (tileState(f) === 'open' || adminCanOpen(f.key)));
   const notice = data && data.settings.notice && data.settings.notice.text.trim() && (!data.settings.notice.until || data.settings.notice.until >= todayIso()) ? data.settings.notice : undefined;
   const soon = { ...DEFAULT_SOON, ...((data && data.settings.soon) || {}) };
   // 담당자가 바뀌어 더는 쓸 수 없는 기능이 저장돼 있으면 처음 화면으로
@@ -258,21 +259,6 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 </a>
               )}
             </div>
-            {realAdmin && (
-              <MessageBar
-                messageBarType={preview ? MessageBarType.warning : MessageBarType.info}
-                isMultiline={false}
-                actions={
-                  <button type="button" className={styles.navBtn} onClick={() => setPreview(!preview)}>
-                    {preview ? '✕ 미리보기 끄기' : '👀 일반 선생님 화면으로 보기'}
-                  </button>
-                }
-              >
-                {preview
-                  ? '지금은 일반 선생님 화면 미리보기입니다. 관리자만·끔 기능이 선생님들께 보이는 모습(점검 중 또는 숨김) 그대로 보입니다.'
-                  : '관리자 화면입니다. 기능 켜기·끄기 설정이 선생님들께 어떻게 보이는지 미리 볼 수 있습니다.'}
-              </MessageBar>
-            )}
             {notice && (
               <MessageBar messageBarType={notice.tone === 'warning' ? MessageBarType.warning : MessageBarType.info} isMultiline>
                 <span style={{ whiteSpace: 'pre-wrap' }}>📢 {notice.text}</span>
@@ -288,7 +274,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 <li>선생님이나 반의 주간 시간표를 보려면 <b>시간표 확인</b>을 고르세요.</li>
                 <li>전입·전출·자퇴 학생을 확인하려면 <b>학적변동</b>을 고르세요.</li>
                 <li>학생 시간표, 반별 수업, 이동반 명단을 찾으려면 <b>수업·분반 조회</b>를 고르세요.</li>
-                {admin && <li>담당자·기능 켜기·끄기·선생님 명단 같은 설정은 맨 끝 <b>⚙️ 관리</b>에서 바꿉니다(관리자에게만 보입니다).</li>}
+                {admin && <li>담당자·기능 켜기·끄기·선생님 명단 같은 설정은 맨 끝 <b>⚙️ 관리</b>에서 바꿉니다(관리자에게만 보입니다). 이 화면은 관리자에게도 일반 선생님과 같은 모습으로 보이고, &apos;관리자만&apos; 기능은 회색 타일의 <b>관리자로 열기</b>나 ⚙️ 관리 › 기능 켜기·끄기의 <b>열기</b>로 들어갑니다.</li>}
                 <li>회색 <b>점검 중</b> 타일은 관리자가 잠시 멈춘 기능입니다.</li>
                 <li>기능 안에서는 오른쪽 위 <b>← 처음 화면</b>이나 왼쪽 위 학교 이름을 누르면 이 화면으로 돌아옵니다.</li>
               </ul>
@@ -303,6 +289,11 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                       <h2>{f.title}</h2>
                       <div className={styles.who}>🔧 점검 중</div>
                       <p>{st.note || '관리자가 잠시 이 기능을 멈췄습니다. 곧 다시 열립니다.'}</p>
+                      {adminCanOpen(f.key) && (
+                        <button type="button" className={styles.adminOpen} onClick={() => choose(f.key)}>
+                          🔒 관리자로 열기 →
+                        </button>
+                      )}
                     </div>
                   );
                 }
@@ -313,7 +304,6 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                   </div>
                   <h2>
                     {f.title}
-                    {f.key !== 'admin' && featureState(data.settings, f.key).mode === 'admin' && <span className={styles.adminOnly}>🔒 관리자만</span>}
                   </h2>
                   <div className={styles.who} style={{ color: f.color }}>
                     {f.who}
@@ -350,6 +340,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             appName={APP_NAME}
             appLink={props.appLink}
             features={FEATURES.filter((f) => f.key !== 'admin').map((f) => ({ key: f.key, icon: f.icon, title: f.title }))}
+            onOpen={(key) => adminCanOpen(key) && choose(key as Role)}
             onSettings={(settings) => setData({ ...data, settings })}
           />
         )}
