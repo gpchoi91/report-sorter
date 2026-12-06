@@ -16,7 +16,6 @@ import styles from './ReportSorter.module.scss';
 import {
   DEFAULT_CONFIG,
   FILE_LABEL,
-  FeatureMode,
   FileKind,
   IAppConfig,
   IAppData,
@@ -253,31 +252,34 @@ function PeopleTab(props: IProps): React.ReactElement {
 
 // ---------------------------------------------------------------- 기능 켜기·끄기
 
-const MODES: { key: FeatureMode; text: string }[] = [
-  { key: 'all', text: '모두 사용' },
-  { key: 'admin', text: '관리자만' },
-  { key: 'off', text: '끔' }
+type Choice = 'all' | 'paused' | 'hidden';
+const CHOICES: { key: Choice; text: string; tip: string }[] = [
+  { key: 'all', text: '모두 사용', tip: '모든 선생님이 씁니다' },
+  { key: 'paused', text: '점검 중', tip: '관리자만 쓰고, 선생님께는 회색 점검 중 타일로 보입니다' },
+  { key: 'hidden', text: '숨김', tip: '관리자만 쓰고, 선생님께는 타일이 보이지 않습니다' }
 ];
+const choiceOf = (v: IFeatureState): Choice => (v.mode === 'all' ? 'all' : v.hide ? 'hidden' : 'paused');
+const fromChoice = (v: IFeatureState, c: Choice): IFeatureState =>
+  c === 'all' ? { mode: 'all', note: v.note } : { mode: 'admin', note: v.note, hide: c === 'hidden' };
 
 function FeaturesTab(props: IProps): React.ReactElement {
   const { data } = props;
   const [draft, setDraft] = React.useState<{ [k: string]: IFeatureState }>(() => {
     const d: { [k: string]: IFeatureState } = {};
-    props.features.forEach((f) => (d[f.key] = { ...featureState(data.settings, f.key) }));
+    props.features.forEach((f) => (d[f.key] = fromChoice(featureState(data.settings, f.key), choiceOf(featureState(data.settings, f.key)))));
     return d;
   });
   const [save, st] = useSaver(props);
   const dirty = props.features.some((f) => {
     const a = featureState(data.settings, f.key);
     const b = draft[f.key];
-    return a.mode !== b.mode || (a.note || '') !== (b.note || '') || !!a.hide !== !!b.hide;
+    return a.mode !== b.mode || choiceOf(a) !== choiceOf(b) || (a.note || '') !== (b.note || '');
   });
   return (
     <div>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        <b>관리자만</b>: 관리자만 쓸 수 있습니다. 새 기능을 먼저 시험할 때 씁니다. <b>끔</b>: 관리자도 열 수 없습니다. 두 경우 모두 선생님들께 &apos;점검 중&apos; 회색 타일로
-        보일지, 아예 숨길지 고릅니다. 처음 화면은 관리자에게도 선생님들과 똑같이 보이므로 저장하고 처음 화면에서 바로 확인할 수 있습니다. &apos;관리자만&apos; 기능은 회색
-        타일의 <b>관리자로 열기</b>나 아래 <b>열기</b>로 들어갑니다.
+        <b>점검 중</b>·<b>숨김</b>은 관리자만 쓸 수 있고, 선생님들께는 &apos;점검 중&apos; 회색 타일로 보이거나(점검 중) 아예 보이지 않습니다(숨김). 새 기능을 먼저 시험하거나
+        잠시 멈출 때 씁니다. 관리자는 회색 타일의 <b>관리자로 열기</b>나 아래 <b>열기 →</b>로 들어갑니다. 적은 안내 문구는 회색 타일에 나옵니다.
       </p>
       <div className={styles.tableWrap}>
         <table className={styles.table}>
@@ -285,7 +287,6 @@ function FeaturesTab(props: IProps): React.ReactElement {
             <tr>
               <th>기능</th>
               <th>상태</th>
-              <th>일반 선생님께</th>
               <th>점검 중 안내 문구(선택)</th>
             </tr>
           </thead>
@@ -296,7 +297,7 @@ function FeaturesTab(props: IProps): React.ReactElement {
                 <tr key={f.key}>
                   <td style={{ whiteSpace: 'nowrap' }}>
                     {f.icon} <b>{f.title}</b>
-                    {props.onOpen && featureState(data.settings, f.key).mode === 'admin' && (
+                    {props.onOpen && featureState(data.settings, f.key).mode !== 'all' && (
                       <Link style={{ marginLeft: 8 }} onClick={() => props.onOpen && props.onOpen(f.key)}>
                         열기 →
                       </Link>
@@ -307,32 +308,15 @@ function FeaturesTab(props: IProps): React.ReactElement {
                   </td>
                   <td>
                     <div className={styles.segment}>
-                      {MODES.map((m) => (
+                      {CHOICES.map((c) => (
                         <button
-                          key={m.key}
+                          key={c.key}
                           type="button"
-                          className={v.mode === m.key ? styles.segOn : ''}
-                          onClick={() => setDraft({ ...draft, [f.key]: { ...v, mode: m.key } })}
+                          title={c.tip}
+                          className={choiceOf(v) === c.key ? styles.segOn : ''}
+                          onClick={() => setDraft({ ...draft, [f.key]: fromChoice(v, c.key) })}
                         >
-                          {m.text}
-                        </button>
-                      ))}
-                    </div>
-                  </td>
-                  <td>
-                    <div className={styles.segment}>
-                      {[
-                        { hide: false, text: '점검 중' },
-                        { hide: true, text: '숨김' }
-                      ].map((o) => (
-                        <button
-                          key={o.text}
-                          type="button"
-                          disabled={v.mode === 'all'}
-                          className={v.mode !== 'all' && !!v.hide === o.hide ? styles.segOn : ''}
-                          onClick={() => setDraft({ ...draft, [f.key]: { ...v, hide: o.hide } })}
-                        >
-                          {o.text}
+                          {c.text}
                         </button>
                       ))}
                     </div>
@@ -341,7 +325,7 @@ function FeaturesTab(props: IProps): React.ReactElement {
                     <TextField
                       value={v.note || ''}
                       placeholder="예: 12월 10일까지 점검합니다"
-                      disabled={v.mode === 'all' || (!!v.hide && v.mode === 'admin')}
+                      disabled={choiceOf(v) !== 'paused'}
                       onChange={(_, t) => setDraft({ ...draft, [f.key]: { ...v, note: t || '' } })}
                     />
                   </td>
@@ -365,7 +349,7 @@ function FeaturesTab(props: IProps): React.ReactElement {
             const changed = props.features
               .filter((f) => {
                 const a = featureState(data.settings, f.key);
-                return a.mode !== draft[f.key].mode || !!a.hide !== !!draft[f.key].hide;
+                return choiceOf(a) !== choiceOf(draft[f.key]);
               })
               .map((f) => `features.${f.key}`);
             save({ ...data.settings, features }, changed[0] || 'features', '기능 켜기·끄기').catch(() => undefined);

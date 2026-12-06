@@ -2,7 +2,7 @@ import * as React from 'react';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, createTheme, Theme } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IReportSorterProps } from './IReportSorterProps';
-import { IAppData, adminList, featureState, isAdmin, isClassChangeManager, classChangeManagers, loadAppData } from '../services/config';
+import { IAppData, adminList, featureState, isAdmin, isClassChangeManager, loadAppData } from '../services/config';
 import { IDriveItem } from '../services/graph';
 import { AdminView, DEFAULT_SOON } from './AdminView';
 import { shortName } from '../services/classify';
@@ -174,14 +174,11 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const myName = data ? shortName(data.me.displayName) : '';
   const admin = !!data && isAdmin(props.config, data);
   const manager = !!data && isClassChangeManager(props.config, data, myName);
-  // 처음 화면은 관리자에게도 일반 선생님과 똑같이 보인다(수업 변경 타일은 담당자에게만)
-  const myMail = data ? (data.me.mail || data.me.userPrincipalName || '').toLowerCase() : '';
-  const listedManager = !!data && classChangeManagers(props.config, data.settings).some((p) => (p.email ? p.email.trim().toLowerCase() === myMail : p.name.trim() === myName));
   /** 타일 상태: open = 쓸 수 있음, paused = '점검 중' 회색 타일, hidden = 안 보임 */
   const tileState = (f: (typeof FEATURES)[number]): 'open' | 'paused' | 'hidden' => {
     if (!data) return 'hidden';
     if (f.key === 'admin') return admin ? 'open' : 'hidden';
-    if (f.key === 'classChange' && !listedManager) return 'hidden';
+    if (f.key === 'classChange' && !manager) return 'hidden';
     const st = featureState(data.settings, f.key);
     if (st.mode === 'all') return 'open';
     // 관리자가 고른 대로 '점검 중' 회색 타일 또는 숨김(관리자에게도 같은 모습)
@@ -191,7 +188,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const adminCanOpen = (key: string): boolean => {
     if (!data || !admin || key === 'admin') return false;
     if (key === 'classChange' && !manager) return false;
-    return featureState(data.settings, key).mode !== 'off';
+    return featureState(data.settings, key).mode === 'admin';
   };
   const features = FEATURES.filter((f) => tileState(f) !== 'hidden');
   const feature = FEATURES.find((f) => f.key === role && (tileState(f) === 'open' || adminCanOpen(f.key)));
@@ -274,7 +271,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 <li>선생님이나 반의 주간 시간표를 보려면 <b>시간표 확인</b>을 고르세요.</li>
                 <li>전입·전출·자퇴 학생을 확인하려면 <b>학적변동</b>을 고르세요.</li>
                 <li>학생 시간표, 반별 수업, 이동반 명단을 찾으려면 <b>수업·분반 조회</b>를 고르세요.</li>
-                {admin && <li>담당자·기능 켜기·끄기·선생님 명단 같은 설정은 맨 끝 <b>⚙️ 관리</b>에서 바꿉니다(관리자에게만 보입니다). 이 화면은 관리자에게도 일반 선생님과 같은 모습으로 보이고, &apos;관리자만&apos; 기능은 회색 타일의 <b>관리자로 열기</b>나 ⚙️ 관리 › 기능 켜기·끄기의 <b>열기</b>로 들어갑니다.</li>}
+                {admin && <li>담당자·기능 켜기·끄기·선생님 명단 같은 설정은 맨 끝 <b>⚙️ 관리</b>에서 바꿉니다(관리자에게만 보입니다). 이 화면은 관리자에게도 일반 선생님과 같은 모습으로 보이고, 점검 중·숨김으로 둔 기능은 회색 타일의 <b>관리자로 열기</b>나 ⚙️ 관리 › 기능 켜기·끄기의 <b>열기</b>로 들어갑니다.</li>}
                 <li>회색 <b>점검 중</b> 타일은 관리자가 잠시 멈춘 기능입니다.</li>
                 <li>기능 안에서는 오른쪽 위 <b>← 처음 화면</b>이나 왼쪽 위 학교 이름을 누르면 이 화면으로 돌아옵니다.</li>
               </ul>

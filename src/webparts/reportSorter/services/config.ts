@@ -282,7 +282,9 @@ export async function configuredFileUrl(
 
 /** 기능 상태 */
 export function featureState(settings: IAppSettings, key: string): IFeatureState {
-  return (settings.features && settings.features[key]) || { mode: 'all' };
+  const st = (settings.features && settings.features[key]) || { mode: 'all' };
+  // 예전 '끔'은 '관리자만'으로 본다(끔 선택지는 1.9.3에서 뺌)
+  return st.mode === 'off' ? { ...st, mode: 'admin' } : st;
 }
 
 /** 설정 저장 + 바뀐 항목 기록 */
