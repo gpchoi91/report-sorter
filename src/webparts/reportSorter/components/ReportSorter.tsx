@@ -2,7 +2,7 @@ import * as React from 'react';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, createTheme, Theme } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IReportSorterProps } from './IReportSorterProps';
-import { IAppData, adminList, featureState, isAdmin, isClassChangeManager, loadAppData } from '../services/config';
+import { IAppData, adminList, featureState, isAdmin, isClassChangeManager, classChangeManagers, loadAppData } from '../services/config';
 import { IDriveItem } from '../services/graph';
 import { AdminView, DEFAULT_SOON } from './AdminView';
 import { shortName } from '../services/classify';
@@ -172,8 +172,15 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   };
 
   const myName = data ? shortName(data.me.displayName) : '';
-  const admin = !!data && isAdmin(props.config, data);
-  const manager = !!data && isClassChangeManager(props.config, data, myName);
+  const realAdmin = !!data && isAdmin(props.config, data);
+  // 관리자가 '일반 선생님 화면으로 보기'를 켜면 관리자가 아닌 것처럼 타일을 보여 준다
+  const [preview, setPreview] = React.useState(false);
+  const admin = realAdmin && !preview;
+  const manager =
+    !!data &&
+    (admin ||
+      (!realAdmin && isClassChangeManager(props.config, data, myName)) ||
+      classChangeManagers(props.config, data.settings).some((p) => (p.email || '').trim().toLowerCase() === (data.me.mail || data.me.userPrincipalName || '').toLowerCase()));
   /** 타일 상태: open = 쓸 수 있음, paused = '점검 중' 회색 타일, hidden = 안 보임 */
   const tileState = (f: (typeof FEATURES)[number]): 'open' | 'paused' | 'hidden' => {
     if (!data) return 'hidden';
@@ -251,6 +258,21 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 </a>
               )}
             </div>
+            {realAdmin && (
+              <MessageBar
+                messageBarType={preview ? MessageBarType.warning : MessageBarType.info}
+                isMultiline={false}
+                actions={
+                  <button type="button" className={styles.navBtn} onClick={() => setPreview(!preview)}>
+                    {preview ? '✕ 미리보기 끄기' : '👀 일반 선생님 화면으로 보기'}
+                  </button>
+                }
+              >
+                {preview
+                  ? '지금은 일반 선생님 화면 미리보기입니다. 관리자만·끔 기능이 선생님들께 보이는 모습(점검 중 또는 숨김) 그대로 보입니다.'
+                  : '관리자 화면입니다. 기능 켜기·끄기 설정이 선생님들께 어떻게 보이는지 미리 볼 수 있습니다.'}
+              </MessageBar>
+            )}
             {notice && (
               <MessageBar messageBarType={notice.tone === 'warning' ? MessageBarType.warning : MessageBarType.info} isMultiline>
                 <span style={{ whiteSpace: 'pre-wrap' }}>📢 {notice.text}</span>
