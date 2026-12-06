@@ -1,0 +1,238 @@
+import { Graph, IDriveItem } from './graph';
+import { IStoreLocation, writeJson } from './store';
+import { isoDate } from './dates';
+
+/**
+ * 회람 확인.
+ * 앱 설정 폴더 '회람/{번호}/' 아래에
+ *  - 회람.json: 제목·본문·받는 사람·첨부 링크
+ *  - 첨부/: 첨부 파일
+ *  - 확인 {이메일}.json: 받은 선생님이 '확인했습니다'를 누르면 생기는 파일(한 분에 하나라 서로 덮어쓰지 않음)
+ */
+
+export const CIRCULAR_DIR = '회람';
+const META = '회람.json';
+const RECEIPT_PREFIX = '확인 ';
+
+export interface ICircularPerson {
+  id: string;
+  name: string;
+  email: string;
+}
+
+export interface ICircularFile {
+  name: string;
+  url: string;
+  size: number;
+}
+
+export interface ICircular {
+  id: string;
+  title: string;
+  body: string;
+  by: string;
+  byEmail: string;
+  byId: string;
+  /** 보낸 때(ISO) */
+  at: string;
+  /** 확인 기한(YYYY-MM-DD) */
+  due?: string;
+  to: ICircularPerson[];
+  files: ICircularFile[];
+  /** 마감: 더는 확인을 받지 않음 */
+  closed?: boolean;
+  /** 다시 알린 때(ISO) */
+  reminded?: string[];
+}
+
+export interface IReceipt {
+  email: string;
+  name?: string;
+  at: string;
+}
+
+export interface ICircularState {
+  c: ICircular;
+  receipts: IReceipt[];
+  /** 이 회람 폴더 주소(관리용) */
+  webUrl?: string;
+}
+
+const lower = (s?: string): string => (s || '').trim().toLowerCase();
+
+/** 파일 이름에 쓸 수 없는 글자를 바꾼다 */
+export function safeName(s: string): string {
+  return s.replace(/[\\/:*?"<>|#%]/g, '_').replace(/\s+$/g, '');
+}
+
+/** 회람 번호: 보낸 시각 + 계정 앞부분(이름순 = 시간순) */
+export function newCircularId(email: string, now: Date = new Date()): string {
+  const p = (n: number): string => String(n).padStart(2, '0');
+  const t = `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}`;
+  const who = safeName(lower(email).split('@')[0] || 'x').slice(0, 20);
+  return `${t}-${who}`;
+}
+
+export const receiptFile = (email: string): string => `${RECEIPT_PREFIX}${safeName(lower(email))}.json`;
+
+/** '확인 t077@daejin.sen.hs.kr.json' → 이메일 */
+export function receiptEmail(fileName: string): string | undefined {
+  if (fileName.indexOf(RECEIPT_PREFIX) !== 0 || !/\.json$/i.test(fileName)) return undefined;
+  return lower(fileName.slice(RECEIPT_PREFIX.length).replace(/\.json$/i, ''));
+}
+
+export function isRecipient(c: ICircular, email: string): boolean {
+  const m = lower(email);
+  return c.to.some((p) => lower(p.email) === m);
+}
+
+export function hasConfirmed(s: ICircularState, email: string): boolean {
+  const m = safeName(lower(email));
+  return s.receipts.some((r) => r.email === m);
+}
+
+/** 확인한 분 / 아직인 분 */
+export function progressOf(s: ICircularState): { done: (ICircularPerson & { at: string })[]; waiting: ICircularPerson[] } {
+  const at: { [email: string]: string } = {};
+  s.receipts.forEach((r) => (at[r.email] = r.at));
+  const done: (ICircularPerson & { at: string })[] = [];
+  const waiting: ICircularPerson[] = [];
+  for (const p of s.c.to) {
+    const t = at[safeName(lower(p.email))];
+    if (t) done.push({ ...p, at: t });
+    else waiting.push(p);
+  }
+  done.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  return { done, waiting };
+}
+
+/** 기한이 지났는지(마감한 회람은 아님) */
+export function isOverdue(c: ICircular, today: string = isoDate()): boolean {
+  return !c.closed && !!c.due && c.due < today;
+}
+
+// ---------------------------------------------------------------- 채팅 문구
+
+function esc(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+const DOW = ['일', '월', '화', '수', '목', '금', '토'];
+export function dueLabel(due: string): string {
+  const [y, m, d] = due.split('-').map(Number);
+  return `${m}월 ${d}일(${DOW[new Date(y, m - 1, d).getDay()]})`;
+}
+
+/** 본문 앞부분(채팅에 미리 보이는 만큼) */
+export function excerpt(body: string, max: number = 180): string {
+  const t = body.trim();
+  return t.length > max ? `${t.slice(0, max).trimEnd()}…` : t;
+}
+
+export function circularHtml(o: { c: ICircular; name?: string; appName: string; link?: string; remind?: boolean }): string {
+  const { c } = o;
+  const head = o.remind
+    ? `⏰ <b>[회람 확인 요청] ${esc(c.title)}</b>`
+    : `📢 <b>[회람] ${esc(c.title)}</b>`;
+  const who = o.name ? `${esc(o.name)} 선생님, ` : '';
+  const ask = o.remind
+    ? `${who}${esc(c.by)} 선생님이 보낸 회람을 아직 확인하지 않으셨습니다.`
+    : `${who}${esc(c.by)} 선생님이 보낸 회람입니다.`;
+  const due = c.due ? ` <b>${dueLabel(c.due)}까지</b> 읽고 앱에서 <b>확인</b>을 눌러 주세요.` : ' 읽고 앱에서 <b>확인</b>을 눌러 주세요.';
+  const body = esc(excerpt(c.body)).replace(/\n/g, '<br>');
+  const files = c.files.map((f) => `📎 <a href="${esc(f.url)}">${esc(f.name)}</a>`).join('<br>');
+  return [
+    `<p>${head}</p>`,
+    `<p>${ask}${due}</p>`,
+    body ? `<blockquote>${body}</blockquote>` : '',
+    files ? `<p>${files}</p>` : '',
+    o.link ? `<p><a href="${esc(o.link)}">👉 회람 열고 확인하기</a></p>` : '<p>앱의 <b>회람 확인</b>에서 확인을 눌러 주세요.</p>',
+    `<p style="color:#888;font-size:12px">이 메시지는 ${esc(o.appName)}에서 자동으로 보냈습니다. 답장 대신 앱에서 확인을 눌러 주세요.</p>`
+  ].join('');
+}
+
+// ---------------------------------------------------------------- 저장소
+
+/** 여러 일을 동시에 n개씩만 */
+export async function pool<T, R>(items: T[], n: number, fn: (x: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let i = 0;
+  const run = async (): Promise<void> => {
+    while (i < items.length) {
+      const k = i++;
+      out[k] = await fn(items[k]);
+    }
+  };
+  await Promise.all(new Array(Math.min(n, items.length)).fill(0).map(run));
+  return out;
+}
+
+export class CircularStore {
+  constructor(private graph: Graph, private loc: IStoreLocation) {}
+
+  private async item(rel: string): Promise<IDriveItem | undefined> {
+    if (this.loc.folderId) return this.graph.childAt(this.loc.driveId, this.loc.folderId, rel);
+    return this.graph.getItemByPath(this.loc.driveId, `${this.loc.path}/${rel}`);
+  }
+
+  /** 회람 폴더들(최근 것부터). 아직 회람이 없으면 [] */
+  public async folders(): Promise<IDriveItem[]> {
+    const root = await this.item(CIRCULAR_DIR);
+    if (!root) return [];
+    const list = await this.graph.listChildren(this.loc.driveId, root.id);
+    return list.filter((x) => !!x.folder).sort((a, b) => (a.name < b.name ? 1 : a.name > b.name ? -1 : 0));
+  }
+
+  /** 회람 하나(본문 + 확인한 분) */
+  public async read(folder: IDriveItem): Promise<ICircularState | undefined> {
+    const kids = await this.graph.listChildren(this.loc.driveId, folder.id);
+    const meta = kids.find((k) => k.name === META);
+    if (!meta) return undefined;
+    const buf = await this.graph.downloadItem(meta, this.loc.driveId);
+    const c = (buf instanceof ArrayBuffer ? JSON.parse(new TextDecoder('utf-8').decode(buf)) : buf) as ICircular;
+    if (!c || !c.id || !Array.isArray(c.to)) return undefined;
+    const receipts: IReceipt[] = [];
+    for (const k of kids) {
+      const email = receiptEmail(k.name);
+      if (email) receipts.push({ email, at: k.lastModifiedDateTime || '' });
+    }
+    return { c: { ...c, files: c.files || [] }, receipts, webUrl: folder.webUrl };
+  }
+
+  /** 최근 회람 limit개 읽기 */
+  public async list(limit: number): Promise<{ items: ICircularState[]; more: boolean }> {
+    const fs = await this.folders();
+    const pick = fs.slice(0, limit);
+    const read = await pool(pick, 6, (f) => this.read(f).catch(() => undefined));
+    return { items: read.filter((x): x is ICircularState => !!x), more: fs.length > limit };
+  }
+
+  public async reload(id: string): Promise<ICircularState | undefined> {
+    const f = await this.item(`${CIRCULAR_DIR}/${id}`);
+    return f ? this.read(f) : undefined;
+  }
+
+  public async save(c: ICircular): Promise<void> {
+    await writeJson(this.graph, this.loc, `${CIRCULAR_DIR}/${c.id}/${META}`, c);
+  }
+
+  /** 첨부 올리기(같은 이름이면 새 이름으로) */
+  public async upload(id: string, name: string, data: ArrayBuffer): Promise<ICircularFile> {
+    const rel = `${CIRCULAR_DIR}/${id}/첨부/${safeName(name)}`;
+    const it = this.loc.folderId
+      ? await this.graph.uploadIn(this.loc.driveId, this.loc.folderId, rel, data, 'rename')
+      : await this.graph.upload(this.loc.driveId, `${this.loc.path}/${rel}`, data, 'rename');
+    return { name: it.name, url: it.webUrl, size: data.byteLength };
+  }
+
+  /** 확인했습니다 */
+  public async confirm(id: string, me: { name: string; email: string }): Promise<void> {
+    await writeJson(this.graph, this.loc, `${CIRCULAR_DIR}/${id}/${receiptFile(me.email)}`, { name: me.name, email: lower(me.email), at: new Date().toISOString() });
+  }
+
+  /** 회람 지우기(폴더째) */
+  public async remove(id: string): Promise<void> {
+    const f = await this.item(`${CIRCULAR_DIR}/${id}`);
+    if (f) await this.graph.call('DELETE', `/drives/${this.loc.driveId}/items/${f.id}`);
+  }
+}

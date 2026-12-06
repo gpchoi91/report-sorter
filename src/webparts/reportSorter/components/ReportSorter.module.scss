@@ -865,3 +865,17 @@ button.slotRoom, button.slotTeacher { color: var(--rs-accent); cursor: pointer; 
 }
 .dutySlotHead { font-weight: 600; }
 .dutySlotDesc { font-size: 11px; font-weight: 400; color: var(--rs-muted); white-space: normal; max-width: 160px; margin: 2px auto 0; }
+
+/* ---------------- 회람 확인 ---------------- */
+.circBody {
+  white-space: pre-wrap; line-height: 1.65; padding: 12px 14px; border-radius: 10px;
+  background: var(--rs-sub); margin: 8px 0 12px; font-size: 14px; word-break: break-word;
+}
+.circBar {
+  height: 6px; border-radius: 3px; background: var(--rs-sub); overflow: hidden; margin-top: 4px; min-width: 80px;
+  > span { display: block; height: 100%; background: var(--rs-ok); }
+}
+.circNew { width: 8px; height: 8px; border-radius: 50%; background: var(--rs-bad); flex: none; }
+.circFiles { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; a { font-size: 13px; } }
+.circPeople { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 12px; }
+.circDone { background: var(--rs-accent-soft); color: var(--rs-text); }

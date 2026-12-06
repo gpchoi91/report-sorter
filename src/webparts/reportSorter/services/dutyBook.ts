@@ -18,7 +18,7 @@ import {
 import { colName } from './enrollment';
 
 let excelPromise: Promise<typeof ExcelJSType> | undefined;
-function loadExcelJS(): Promise<typeof ExcelJSType> {
+export function loadExcelJS(): Promise<typeof ExcelJSType> {
   if (!excelPromise) {
     excelPromise = import(/* webpackChunkName: 'exceljs' */ 'exceljs').then(
       (m) => ((m as unknown as { default?: typeof ExcelJSType }).default || m) as typeof ExcelJSType

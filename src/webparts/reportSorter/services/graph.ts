@@ -212,10 +212,15 @@ export class Graph {
     const session = await this.call<{ uploadUrl: string }>('POST', `/drives/${driveId}/root:${p}:/createUploadSession`, {
       item: { '@microsoft.graph.conflictBehavior': conflict }
     });
+    return this.uploadChunks(session.uploadUrl, data);
+  }
+
+  /** 업로드 세션으로 큰 파일을 나눠 올린다 */
+  private async uploadChunks(uploadUrl: string, data: ArrayBuffer): Promise<IDriveItem> {
     let result: IDriveItem | undefined;
     for (let start = 0; start < data.byteLength; start += CHUNK) {
       const end = Math.min(start + CHUNK, data.byteLength);
-      const res = await fetch(session.uploadUrl, {
+      const res = await fetch(uploadUrl, {
         method: 'PUT',
         headers: { 'Content-Range': `bytes ${start}-${end - 1}/${data.byteLength}` },
         body: data.slice(start, end)
@@ -422,6 +427,22 @@ export class Graph {
       `/drives/${driveId}/items/${folderId}:${encodePath('/' + rel)}:/content?@microsoft.graph.conflictBehavior=replace`,
       data
     );
+  }
+
+  /** 폴더 안 상대 경로에 파일 올리기(4MB가 넘으면 나눠 올림, 중간 폴더는 자동 생성) */
+  public async uploadIn(
+    driveId: string,
+    folderId: string,
+    rel: string,
+    data: ArrayBuffer,
+    conflict: 'rename' | 'replace' | 'fail' = 'rename'
+  ): Promise<IDriveItem> {
+    const p = `/drives/${driveId}/items/${folderId}:${encodePath('/' + rel)}`;
+    if (data.byteLength <= SIMPLE_UPLOAD_LIMIT) return this.call<IDriveItem>('PUT', `${p}:/content?@microsoft.graph.conflictBehavior=${conflict}`, data);
+    const session = await this.call<{ uploadUrl: string }>('POST', `${p}:/createUploadSession`, {
+      item: { '@microsoft.graph.conflictBehavior': conflict }
+    });
+    return this.uploadChunks(session.uploadUrl, data);
   }
 
   public async createFolderIn(driveId: string, parentId: string, name: string): Promise<IDriveItem> {
