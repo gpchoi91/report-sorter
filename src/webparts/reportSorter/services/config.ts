@@ -107,7 +107,8 @@ export interface IAppSettings {
   updatedAt?: string;
 }
 
-export type FeatureMode = 'all' | 'admin' | 'off';
+/** all = 모두, managers = 관리자·담당자만(담당자가 있는 기능), admin = 관리자만(점검 중·숨김), off = 예전 값 */
+export type FeatureMode = 'all' | 'managers' | 'admin' | 'off';
 export interface IFeatureState {
   mode: FeatureMode;
   /** 일반 선생님께 보일 '점검 중' 이유 */
@@ -282,7 +283,8 @@ export async function configuredFileUrl(
 
 /** 기능 상태 */
 export function featureState(settings: IAppSettings, key: string): IFeatureState {
-  const st = (settings.features && settings.features[key]) || { mode: 'all' };
+  // 수업 변경 안내는 따로 정하지 않으면 관리자·담당자만
+  const st = (settings.features && settings.features[key]) || { mode: key === 'classChange' ? 'managers' : 'all' };
   // 예전 '끔'은 '관리자만'으로 본다(끔 선택지는 1.9.3에서 뺌)
   return st.mode === 'off' ? { ...st, mode: 'admin' } : st;
 }

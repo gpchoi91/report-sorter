@@ -351,8 +351,12 @@ export function SendChatView(props: IProps): React.ReactElement {
             <span className={styles.spacer} />
             {sel.length > 0 && phase === 'edit' && (
               <>
-                <Link onClick={() => setSaveName('')}>📌 묶음으로 저장</Link>
-                <Link onClick={() => setSelected([])}>모두 비우기</Link>
+                <button type="button" className={styles.pillBtn} onClick={() => setSaveName('')}>
+                  📌 묶음으로 저장
+                </button>
+                <button type="button" className={styles.pillBtn} onClick={() => setSelected([])}>
+                  ✕ 모두 비우기
+                </button>
               </>
             )}
           </div>

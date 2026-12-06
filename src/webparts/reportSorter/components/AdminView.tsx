@@ -53,6 +53,8 @@ export interface IFeatureInfo {
   key: string;
   icon: string;
   title: string;
+  /** 담당자가 있는 기능이면 '관리자·담당자' 선택지를 보여 준다 */
+  managed?: boolean;
 }
 
 interface IProps {
@@ -252,15 +254,16 @@ function PeopleTab(props: IProps): React.ReactElement {
 
 // ---------------------------------------------------------------- 기능 켜기·끄기
 
-type Choice = 'all' | 'paused' | 'hidden';
+type Choice = 'all' | 'managers' | 'paused' | 'hidden';
 const CHOICES: { key: Choice; text: string; tip: string }[] = [
   { key: 'all', text: '모두 사용', tip: '모든 선생님이 씁니다' },
+  { key: 'managers', text: '관리자·담당자', tip: '관리자와 이 기능 담당자에게만 보이고, 다른 선생님께는 보이지 않습니다' },
   { key: 'paused', text: '점검 중', tip: '관리자만 쓰고, 선생님께는 회색 점검 중 타일로 보입니다' },
   { key: 'hidden', text: '숨김', tip: '관리자만 쓰고, 선생님께는 타일이 보이지 않습니다' }
 ];
-const choiceOf = (v: IFeatureState): Choice => (v.mode === 'all' ? 'all' : v.hide ? 'hidden' : 'paused');
+const choiceOf = (v: IFeatureState): Choice => (v.mode === 'all' ? 'all' : v.mode === 'managers' ? 'managers' : v.hide ? 'hidden' : 'paused');
 const fromChoice = (v: IFeatureState, c: Choice): IFeatureState =>
-  c === 'all' ? { mode: 'all', note: v.note } : { mode: 'admin', note: v.note, hide: c === 'hidden' };
+  c === 'all' || c === 'managers' ? { mode: c, note: v.note } : { mode: 'admin', note: v.note, hide: c === 'hidden' };
 
 function FeaturesTab(props: IProps): React.ReactElement {
   const { data } = props;
@@ -278,7 +281,7 @@ function FeaturesTab(props: IProps): React.ReactElement {
   return (
     <div>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        <b>점검 중</b>·<b>숨김</b>은 관리자만 쓸 수 있고, 선생님들께는 &apos;점검 중&apos; 회색 타일로 보이거나(점검 중) 아예 보이지 않습니다(숨김). 새 기능을 먼저 시험하거나
+        <b>관리자·담당자</b>(수업 변경 안내처럼 담당자가 있는 기능)는 관리자와 담당자에게만 타일이 보입니다. <b>점검 중</b>·<b>숨김</b>은 관리자만 쓸 수 있고, 선생님들께는 &apos;점검 중&apos; 회색 타일로 보이거나(점검 중) 아예 보이지 않습니다(숨김). 새 기능을 먼저 시험하거나
         잠시 멈출 때 씁니다. 관리자는 회색 타일의 <b>관리자로 열기</b>나 아래 <b>열기 →</b>로 들어갑니다. 적은 안내 문구는 회색 타일에 나옵니다.
       </p>
       <div className={styles.tableWrap}>
@@ -297,7 +300,7 @@ function FeaturesTab(props: IProps): React.ReactElement {
                 <tr key={f.key}>
                   <td style={{ whiteSpace: 'nowrap' }}>
                     {f.icon} <b>{f.title}</b>
-                    {props.onOpen && featureState(data.settings, f.key).mode !== 'all' && (
+                    {props.onOpen && featureState(data.settings, f.key).mode === 'admin' && (
                       <Link style={{ marginLeft: 8 }} onClick={() => props.onOpen && props.onOpen(f.key)}>
                         열기 →
                       </Link>
@@ -308,7 +311,7 @@ function FeaturesTab(props: IProps): React.ReactElement {
                   </td>
                   <td>
                     <div className={styles.segment}>
-                      {CHOICES.map((c) => (
+                      {CHOICES.filter((c) => c.key !== 'managers' || f.managed).map((c) => (
                         <button
                           key={c.key}
                           type="button"
@@ -343,8 +346,8 @@ function FeaturesTab(props: IProps): React.ReactElement {
             const features: { [k: string]: IFeatureState } = {};
             props.features.forEach((f) => {
               const v = draft[f.key];
-              if (v.mode !== 'all' || v.note)
-                features[f.key] = { mode: v.mode, ...(v.note ? { note: v.note } : {}), ...(v.mode !== 'all' && v.hide ? { hide: true } : {}) };
+              // 기본값이 기능마다 달라(수업 변경 = 관리자·담당자) 모두 적어 둔다
+              features[f.key] = { mode: v.mode, ...(v.note ? { note: v.note } : {}), ...(v.mode === 'admin' && v.hide ? { hide: true } : {}) };
             });
             const changed = props.features
               .filter((f) => {

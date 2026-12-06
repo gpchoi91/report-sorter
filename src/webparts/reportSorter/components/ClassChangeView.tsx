@@ -19,6 +19,7 @@ import {
   IAppSettings,
   IPerson,
   classChangeManagers,
+  isClassChangeManager,
   saveSettings,
   openConfiguredFile
 } from '../services/config';
@@ -126,6 +127,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
   const [remindResult, setRemindResult] = React.useState<{ ok: number; error?: string; url?: string } | undefined>();
   const [ask, confirmEl] = useConfirm();
   const managers = classChangeManagers(config, data.settings);
+  // 담당자 바꾸기는 관리자와 담당자만(모두 사용으로 열어 둔 때도)
+  const canManage = isClassChangeManager(config, data, myName);
   const managerNames = managers.map((p) => p.name).join(', ') || myName;
   const withManager = (t: string): string => t.replace(/\{\s*담당자\s*\}/g, managerNames);
   const [mgrEdit, setMgrEdit] = React.useState<IPerson[] | undefined>();
@@ -394,12 +397,12 @@ export function ClassChangeView(props: IProps): React.ReactElement {
           </span>
         ))}
         {managers.length === 0 && <span className={styles.muted}>담당자 없음(관리자만 사용)</span>}
-        <DefaultButton
+        {canManage && <DefaultButton
           text="👤 담당자 바꾸기"
           onClick={() => {
             setMgrEdit(managers.slice());
           }}
-        />
+        />}
         {handover && <span className={styles.muted}>{handover}</span>}
       </div>
       <Guide title="이렇게 쓰세요">

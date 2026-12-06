@@ -827,3 +827,9 @@ button.slotRoom, button.slotTeacher { color: var(--rs-accent); cursor: pointer; 
   margin-top: auto; align-self: flex-start; cursor: pointer; border: 1px solid #f59e0b; background: #fffbeb; color: #92400e;
   border-radius: 6px; padding: 4px 10px; font-size: 12px; font-weight: 600;
 }
+.pillBtn {
+  display: inline-flex; align-items: center; gap: 4px; margin-left: 6px;
+  border: 1px solid var(--rs-border); border-radius: 999px; background: var(--rs-sub); color: var(--rs-text);
+  font: inherit; font-size: 13px; font-weight: 500; padding: 4px 12px; cursor: pointer;
+  &:hover { border-color: var(--rs-accent); color: var(--rs-accent); }
+}
