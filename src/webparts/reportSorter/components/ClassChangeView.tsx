@@ -395,20 +395,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         />}
         {handover && <span className={styles.muted}>{handover}</span>}
       </div>
-      <Guide title="이렇게 쓰세요">
-        <ul>
-          <li>
-            수업 변경 엑셀(<b>보강수업 현황</b> 또는 <b>수업변경 시간표</b>)을 올리면, 시간표가 바뀌는 선생님과 그 반 담임 선생님을 찾아 안내문을
-            만듭니다.
-          </li>
-          <li>수업변경 시간표는 학기 시간표와 비교해 달라진 칸만 골라 냅니다.</li>
-          <li>날짜가 잘못 읽혔으면(예: 12.1 → 12월 10일) 날짜 칸에서 바로 고치세요.</li>
-          <li>받지 않을 선생님은 체크를 끄고, 머리말·맺음말을 고친 뒤 보내기를 누르면 선생님마다 1:1 채팅이 갑니다.</li>
-          <li>
-            <b>당일 알림</b>을 켜 두면 변경 당일 아침 7시 30분에 Workflows(Power Automate)가 변경된 선생님과 담임 선생님께 한 번 더 알려 드립니다(원래 선생님은 제외).
-          </li>
-        </ul>
-      </Guide>
+      <Guide id="classChange" manager={canManage} />
 
       {canManage && <RemindQueueView graph={graph} config={config} refreshKey={remindResult ? remindResult.ok : 0} />}
 

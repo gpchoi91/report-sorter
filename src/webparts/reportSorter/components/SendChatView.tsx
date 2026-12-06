@@ -7,6 +7,8 @@ import {
   Link,
   MessageBar,
   MessageBarType,
+  Pivot,
+  PivotItem,
   PrimaryButton,
   ProgressIndicator,
   Spinner,
@@ -32,6 +34,7 @@ import { RecipientPicker } from './RecipientPicker';
 import { Guide } from './Guide';
 import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
+import { DirectChatView } from './DirectChatView';
 
 interface IProps {
   data: IAppData;
@@ -68,6 +71,7 @@ export function SendChatView(props: IProps): React.ReactElement {
   const [sendErr, setSendErr] = React.useState<string | undefined>();
   const uploaded = React.useRef<{ key: string; att: IChatAttachment[] } | undefined>();
   const [ask, confirmEl] = useConfirm();
+  const [mode, setMode] = React.useState<'bulk' | 'direct'>('bulk');
 
   const load = React.useCallback(() => {
     setLoadErr(undefined);
@@ -223,20 +227,28 @@ export function SendChatView(props: IProps): React.ReactElement {
 
   const preview = sel.length ? byId[sel[0]] : undefined;
 
+  const tabs = (
+    <Pivot selectedKey={mode} onLinkClick={(i) => i && setMode(i.props.itemKey as 'bulk' | 'direct')} headersOnly>
+      <PivotItem itemKey="bulk" headerText="여러 선생님께 보내기" itemIcon="Group" />
+      <PivotItem itemKey="direct" headerText="1:1 대화" itemIcon="Chat" />
+    </Pivot>
+  );
+
+  if (mode === 'direct')
+    return (
+      <div>
+        <h2 className={styles.sectionTitle}>💬 선생님께 채팅 보내기</h2>
+        {tabs}
+        <Guide id="chatDirect" />
+        <DirectChatView graph={graph} data={data} teachers={teachers} />
+      </div>
+    );
+
   return (
     <div>
       <h2 className={styles.sectionTitle}>💬 선생님께 채팅 보내기</h2>
-      <Guide title="이렇게 쓰세요">
-        <ul>
-          <li>왼쪽에서 받는 선생님을 고르세요. 담임·부장 묶음이나 부서 이름 옆 체크박스로 한꺼번에 고를 수 있습니다.</li>
-          <li>
-            오른쪽에 메시지를 쓰고 필요하면 파일을 붙입니다. <b>{'{이름}'}</b>을 넣으면 받는 선생님 이름으로 바뀝니다(예: {'{이름}'} 선생님 →
-            홍길동 선생님).
-          </li>
-          <li>보내기를 누르면 선생님마다 따로 1:1 채팅이 갑니다. 단체방은 생기지 않고 답장도 각자 1:1로 옵니다.</li>
-          <li>파일은 선생님 OneDrive의 &apos;{CHAT_FOLDER}&apos; 폴더에 올라가고, 받는 선생님만 열 수 있게 공유됩니다.</li>
-        </ul>
-      </Guide>
+      {tabs}
+      <Guide id="chat" />
 
       <div className={styles.chatSplit}>
         {/* ---------------- 받는 사람 ---------------- */}

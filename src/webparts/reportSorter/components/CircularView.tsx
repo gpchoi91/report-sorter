@@ -168,20 +168,7 @@ export function CircularView(props: IProps): React.ReactElement {
           </button>
         </div>
       </div>
-      <Guide title="회람 확인은 이렇게 씁니다">
-        <ul>
-          <li>
-            <b>받은 회람</b>에서 내용을 읽고 <b>확인했습니다</b>를 누르세요. 확인하지 않은 회람에는 빨간 점이 붙습니다.
-          </li>
-          <li>
-            <b>새 회람</b>에서 받는 선생님을 고르고 제목·내용·첨부 파일·확인 기한을 적어 보내면, 선생님마다 1:1 채팅으로 알림이 갑니다.
-          </li>
-          <li>
-            <b>보낸 회람</b>에서 누가 확인했는지 보고, 아직 확인하지 않은 선생님께만 다시 알리거나 확인 현황을 엑셀로 내려받습니다.
-          </li>
-          <li>회람과 첨부 파일은 앱 설정 폴더의 &apos;회람&apos; 폴더에 저장됩니다.</li>
-        </ul>
-      </Guide>
+      <Guide id="circular" />
       <Pivot selectedKey={tab} onLinkClick={(it) => it && setTab(it.props.itemKey as Tab)} headersOnly>
         <PivotItem itemKey="inbox" headerText={`받은 회람${waiting ? ` (${waiting})` : ''}`} />
         <PivotItem itemKey="sent" headerText={`보낸 회람${sentCount ? ` (${sentCount})` : ''}`} />

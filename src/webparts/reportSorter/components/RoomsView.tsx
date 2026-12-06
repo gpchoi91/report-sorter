@@ -62,16 +62,7 @@ export function RoomsView(props: IProps): React.ReactElement {
   return (
     <div>
       <h2 className={styles.sectionTitle}>🔬 특별실 예약</h2>
-      <Guide title="특별실 예약은 이렇게 씁니다">
-        <ul>
-          <li>
-            특별실을 고르고 주를 넘기며 빈 칸(<b>+ 예약</b>)을 누르면 예약됩니다. 같은 날 이어지는 교시와 매주 반복도 한 번에 잡을 수 있습니다.
-          </li>
-          <li>다른 선생님이 먼저 잡은 칸은 예약되지 않습니다. 두 분이 동시에 눌러도 한 분만 들어갑니다.</li>
-          <li>내 예약은 칸의 ✕ 또는 <b>내 예약</b> 탭에서 취소합니다.</li>
-          {admin && <li>특별실 이름·설명과 하루 교시 수는 관리자가 <b>특별실 설정</b> 탭에서 정합니다.</li>}
-        </ul>
-      </Guide>
+      <Guide id="rooms" />
       <Pivot selectedKey={tab} onLinkClick={(it) => it && setTab(it.props.itemKey as Tab)} headersOnly>
         <PivotItem itemKey="book" headerText="예약하기" />
         <PivotItem itemKey="mine" headerText="내 예약" />

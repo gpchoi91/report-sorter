@@ -50,11 +50,17 @@ import { ChannelPicker } from './EnrollmentView';
 import { AdminAutomation, AdminFilesHelp } from './AdminGuide';
 import { useConfirm } from './Confirm';
 import { isoDate, shortStamp } from '../services/dates';
+import { GUIDES, GuideWho, IGuideDef, IGuideDraft, IGuideLine, ITileText, buildTexts, diffGuide, guideDraft, visibleLines } from '../services/guides';
+import { GuideText, Rich } from './Guide';
 
 export interface IFeatureInfo {
   key: string;
   icon: string;
   title: string;
+  /** 처음 화면 타일의 쓰는 사람·설명·색(관리자가 고친 것 포함) */
+  who?: string;
+  desc?: string;
+  color?: string;
   /** 담당자가 있는 기능이면 '관리자·담당자' 선택지를 보여 준다 */
   managed?: boolean;
 }
@@ -69,12 +75,14 @@ interface IProps {
   features: IFeatureInfo[];
   /** 기본 순서(되돌리기용) */
   defaultOrder?: string[];
+  /** 타일 글 기본값(설명 고치기의 '기본으로') */
+  tileDefaults?: { [key: string]: { who: string; desc: string } };
   /** '관리자만' 기능 열기 */
   onOpen?: (key: string) => void;
   onSettings: (s: IAppSettings) => void;
 }
 
-type Tab = 'people' | 'features' | 'teachers' | 'files' | 'auto' | 'log' | 'home' | 'check';
+type Tab = 'people' | 'features' | 'texts' | 'teachers' | 'files' | 'auto' | 'log' | 'home' | 'check';
 
 const FEATURE_NAME: { [k: string]: string } = {
   chat: '채팅 보내기',
@@ -108,6 +116,7 @@ export function AdminView(props: IProps): React.ReactElement {
       <Pivot selectedKey={tab} onLinkClick={(i) => i && setTab(i.props.itemKey as Tab)} overflowBehavior="menu">
         <PivotItem headerText="담당자·권한" itemKey="people" itemIcon="People" />
         <PivotItem headerText="기능 켜기·끄기" itemKey="features" itemIcon="Switch" />
+        <PivotItem headerText="설명 고치기" itemKey="texts" itemIcon="Edit" />
         <PivotItem headerText="선생님 명단" itemKey="teachers" itemIcon="Group" />
         <PivotItem headerText="파일·연결" itemKey="files" itemIcon="Link" />
         <PivotItem headerText="알림·자동화" itemKey="auto" itemIcon="Ringer" />
@@ -118,6 +127,7 @@ export function AdminView(props: IProps): React.ReactElement {
       <div className={styles.lookupBody}>
         {tab === 'people' && <PeopleTab {...props} />}
         {tab === 'features' && <FeaturesTab {...props} />}
+        {tab === 'texts' && <TextsTab {...props} />}
         {tab === 'teachers' && <TeachersTab {...props} />}
         {tab === 'files' && <FilesTab {...props} />}
         {tab === 'auto' && <AutoTab {...props} />}
@@ -420,6 +430,297 @@ function FeaturesTab(props: IProps): React.ReactElement {
         />
       </div>
       <SaveMsg msg={st.msg} />
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- 설명 고치기
+
+const WHO_OPTIONS: { key: GuideWho; text: string }[] = [
+  { key: 'all', text: '모두에게' },
+  { key: 'managers', text: '관리자·담당자만' },
+  { key: 'admin', text: '관리자만' }
+];
+/** 담당자가 있어 '관리자·담당자만' 줄이 뜻이 있는 기능 */
+const MANAGED_GUIDES = ['classChange', 'enrollment', 'duty'];
+type Viewer = 'teacher' | 'manager' | 'admin';
+const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+function TextsTab(props: IProps): React.ReactElement {
+  const { data } = props;
+  const defaults = props.tileDefaults || {};
+  const texts = data.settings.texts;
+  const init = React.useMemo(() => {
+    const tiles: { [k: string]: ITileText } = {};
+    props.features.forEach((f) => {
+      const d = defaults[f.key];
+      if (!d) return;
+      const o = (texts && texts.tiles && texts.tiles[f.key]) || {};
+      tiles[f.key] = { who: o.who !== undefined ? o.who : d.who, desc: o.desc !== undefined ? o.desc : d.desc };
+    });
+    const guides: { [id: string]: IGuideDraft } = {};
+    GUIDES.forEach((g) => (guides[g.id] = guideDraft(g.id, texts)));
+    return { tiles, guides };
+  }, [texts]);
+  const [tiles, setTiles] = React.useState(init.tiles);
+  const [guides, setGuides] = React.useState(init.guides);
+  const [sel, setSel] = React.useState('home');
+  const [viewer, setViewer] = React.useState<Viewer>('teacher');
+  const [save, st] = useSaver(props);
+
+  const sections = [{ key: 'home', icon: '🏠', title: '처음 화면 안내' }, ...props.features].filter(
+    (f) => f.key === 'home' || !!defaults[f.key] || GUIDES.some((g) => g.feature === f.key)
+  );
+  const guidesOf = (key: string): IGuideDef[] => GUIDES.filter((g) => g.feature === key);
+  const built = buildTexts(tiles, defaults, guides);
+  const dirty = !same(built || {}, buildTexts(init.tiles, defaults, init.guides) || {});
+  const unsaved = (key: string): boolean => !same(tiles[key], init.tiles[key]) || guidesOf(key).some((g) => !same(guides[g.id], init.guides[g.id]));
+  const customized = (key: string): boolean => !!built && (!!(built.tiles && built.tiles[key]) || guidesOf(key).some((g) => !!(built.guides && built.guides[g.id])));
+  const tileChanged = (key: string): boolean => !!(built && built.tiles && built.tiles[key]);
+  const visibleFor = (key: string): boolean => {
+    const s = featureState(data.settings, key);
+    if (s.mode === 'all') return true;
+    if (s.mode === 'managers') return viewer !== 'teacher';
+    return !s.hide;
+  };
+  const cur = sections.find((f) => f.key === sel) || sections[0];
+  const info = props.features.find((f) => f.key === cur.key);
+  const tile = tiles[cur.key];
+
+  return (
+    <div>
+      <p className={styles.muted} style={{ marginTop: 0 }}>
+        처음 화면 타일의 설명과, 기능을 열면 위에 나오는 💡 안내 상자의 글을 고칩니다. 필요 없는 줄은 🗑로 지우고, 필요한 줄은 <b>+ 줄 추가</b>로 넣으세요. 줄마다 <b>보일 사람</b>을 정하면 관리자나
+        담당자에게만 보이게 할 수 있습니다. 글 속에서 <b>**이렇게**</b> 별표 두 개로 감싸면 굵게 보입니다. 고치지 않은 글은 앱이 업데이트될 때 새 기본 글로 바뀝니다.
+      </p>
+      <div className={styles.chatSplit}>
+        <div className={styles.pickPanel}>
+          <div className={styles.panelTitle}>기능 고르기</div>
+          {sections.map((f) => (
+            <button key={f.key} type="button" className={`${styles.dmItem} ${f.key === cur.key ? styles.dmOn : ''}`} onClick={() => setSel(f.key)}>
+              <span style={{ width: 24, textAlign: 'center' }}>{f.icon}</span>
+              <span className={styles.dmWho}>{f.title}</span>
+              {unsaved(f.key) ? (
+                <span className={styles.txDirty} title="저장하지 않은 고침">
+                  ● 저장 전
+                </span>
+              ) : (
+                customized(f.key) && <span className={styles.txMine}>고침</span>
+              )}
+            </button>
+          ))}
+          <div className={styles.composeSend} style={{ marginTop: 12 }}>
+            <PrimaryButton
+              text={st.busy ? '저장 중...' : '설명 저장'}
+              disabled={!dirty || st.busy}
+              onClick={() => save({ ...data.settings, texts: built }, 'texts', '설명').catch(() => undefined)}
+            />
+          </div>
+          <div style={{ marginTop: 6 }}>
+            <LastChange settings={data.settings} k="texts" />
+          </div>
+          {dirty && <p className={styles.muted}>저장하지 않은 고침이 있습니다. 모든 기능의 고침을 한 번에 저장합니다.</p>}
+          <SaveMsg msg={st.msg} />
+        </div>
+
+        <div className={styles.composePanel}>
+          <div className={styles.panelTitle}>
+            {cur.icon} {cur.title}
+            <span className={styles.spacer} />
+            <span className={styles.muted} style={{ fontWeight: 400, fontSize: 12 }}>
+              미리 보기:
+            </span>
+            <div className={styles.segment}>
+              {(
+                [
+                  ['teacher', '일반 선생님'],
+                  ['manager', '담당자'],
+                  ['admin', '관리자']
+                ] as [Viewer, string][]
+              ).map(([k, t]) => (
+                <button key={k} type="button" className={viewer === k ? styles.segOn : ''} onClick={() => setViewer(k)}>
+                  {t}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {tile && (
+            <div className={styles.txBox}>
+              <div className={styles.panelTitle}>
+                🧱 처음 화면 타일
+                <span className={styles.spacer} />
+                {tileChanged(cur.key) && (
+                  <Link onClick={() => setTiles({ ...tiles, [cur.key]: { ...defaults[cur.key] } })} style={{ fontWeight: 400 }}>
+                    기본으로 되돌리기
+                  </Link>
+                )}
+              </div>
+              <div className={styles.txTile}>
+                <div style={{ flex: '1 1 260px', minWidth: 0 }}>
+                  <TextField
+                    label="쓰는 사람(타일 위 색 글씨, 비우면 안 보임)"
+                    value={tile.who || ''}
+                    placeholder="(비어 있음: 타일에 안 보임)"
+                    onChange={(_, v) => setTiles({ ...tiles, [cur.key]: { ...tile, who: v || '' } })}
+                  />
+                  <TextField
+                    label="설명"
+                    multiline
+                    autoAdjustHeight
+                    value={tile.desc || ''}
+                    placeholder={defaults[cur.key].desc}
+                    onChange={(_, v) => setTiles({ ...tiles, [cur.key]: { ...tile, desc: v || '' } })}
+                  />
+                </div>
+                <div className={`${styles.roleCard} ${styles.txTilePreview}`} style={{ borderTopColor: info && info.color }} aria-hidden="true">
+                  <div className={styles.icon} style={{ background: info && info.color ? `${info.color}22` : undefined }}>
+                    {cur.icon}
+                  </div>
+                  <h2>{cur.title}</h2>
+                  {tile.who && tile.who.trim() && (
+                    <div className={styles.who} style={{ color: info && info.color }}>
+                      {tile.who}
+                    </div>
+                  )}
+                  {tile.desc && tile.desc.trim() && (
+                    <p>
+                      <Rich text={tile.desc} />
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {guidesOf(cur.key).map((g) => (
+            <GuideEditor
+              key={g.id}
+              def={g}
+              draft={guides[g.id]}
+              onChange={(d) => setGuides({ ...guides, [g.id]: d })}
+              features={props.features}
+              managed={MANAGED_GUIDES.indexOf(cur.key) >= 0}
+              viewer={viewer}
+              visible={visibleFor}
+            />
+          ))}
+          {!tile && !guidesOf(cur.key).length && <p className={styles.muted}>이 기능에는 고칠 설명이 없습니다.</p>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function GuideEditor(p: {
+  def: IGuideDef;
+  draft: IGuideDraft;
+  onChange: (d: IGuideDraft) => void;
+  features: IFeatureInfo[];
+  managed: boolean;
+  viewer: Viewer;
+  visible: (key: string) => boolean;
+}): React.ReactElement {
+  const { def, draft } = p;
+  const set = (patch: Partial<IGuideDraft>): void => p.onChange({ ...draft, ...patch });
+  const setLine = (i: number, patch: Partial<IGuideLine>): void => set({ lines: draft.lines.map((l, j) => (j === i ? { ...l, ...patch } : l)) });
+  const move = (i: number, d: number): void => {
+    const j = i + d;
+    if (j < 0 || j >= draft.lines.length) return;
+    const next = draft.lines.slice();
+    [next[i], next[j]] = [next[j], next[i]];
+    set({ lines: next });
+  };
+  const isHome = def.feature === 'home';
+  const changed = !!diffGuide(def.id, draft);
+  const shown = visibleLines(draft.lines, { admin: p.viewer === 'admin', manager: p.viewer !== 'teacher', visible: isHome ? p.visible : undefined });
+  const featureName = (k: string): string => {
+    const f = p.features.find((x) => x.key === k);
+    return f ? `${f.icon} ${f.title}` : k;
+  };
+  return (
+    <div className={styles.txBox}>
+      <div className={styles.panelTitle}>
+        💡 안내 상자
+        <span className={styles.spacer} />
+        {changed && (
+          <Link onClick={() => p.onChange(guideDraft(def.id))} style={{ fontWeight: 400 }}>
+            기본으로 되돌리기
+          </Link>
+        )}
+      </div>
+      <TextField label="제목" value={draft.title} placeholder={def.title} onChange={(_, v) => set({ title: v || '' })} />
+      <TextField label="첫 문단(선택)" multiline autoAdjustHeight value={draft.intro} onChange={(_, v) => set({ intro: v || '' })} />
+      <div className={styles.txLabel}>줄 {draft.lines.length}개</div>
+      {draft.lines.map((l, i) => (
+        <div key={i} className={styles.txLine}>
+          <span className={styles.txNo}>{i + 1}</span>
+          <TextField
+            multiline
+            autoAdjustHeight
+            value={l.text}
+            placeholder="안내할 내용을 적으세요"
+            ariaLabel={`${i + 1}번째 줄`}
+            onChange={(_, v) => setLine(i, { text: v || '' })}
+            styles={{ root: { flex: 1, minWidth: 0 } }}
+          />
+          <div className={styles.txSide}>
+            <Dropdown
+              ariaLabel="보일 사람"
+              selectedKey={l.who || 'all'}
+              options={WHO_OPTIONS.filter((o) => o.key !== 'managers' || p.managed || l.who === 'managers')}
+              onChange={(_, o) => o && setLine(i, { who: o.key === 'all' ? undefined : (o.key as GuideWho) })}
+              styles={{ root: { width: 150 } }}
+            />
+            {isHome && (
+              <Dropdown
+                ariaLabel="보일 때"
+                selectedKey={l.feature || ''}
+                options={[{ key: '', text: '늘 보임' }, ...p.features.map((f) => ({ key: f.key, text: `${f.icon} ${f.title} 타일이 있을 때` }))]}
+                onChange={(_, o) => o && setLine(i, { feature: o.key ? String(o.key) : undefined })}
+                styles={{ root: { width: 150 } }}
+                title={l.feature ? `${featureName(l.feature)} 타일이 처음 화면에 보일 때만 이 줄이 보입니다` : undefined}
+              />
+            )}
+            <div>
+              <button type="button" className={styles.orderBtn} title="위로" aria-label={`${i + 1}번째 줄 위로`} disabled={i === 0} onClick={() => move(i, -1)}>
+                ▲
+              </button>
+              <button
+                type="button"
+                className={styles.orderBtn}
+                title="아래로"
+                aria-label={`${i + 1}번째 줄 아래로`}
+                disabled={i === draft.lines.length - 1}
+                onClick={() => move(i, 1)}
+              >
+                ▼
+              </button>
+              <button
+                type="button"
+                className={styles.orderBtn}
+                title="이 줄 지우기"
+                aria-label={`${i + 1}번째 줄 지우기`}
+                onClick={() => set({ lines: draft.lines.filter((_, j) => j !== i) })}
+              >
+                🗑
+              </button>
+            </div>
+          </div>
+        </div>
+      ))}
+      <DefaultButton text="+ 줄 추가" onClick={() => set({ lines: [...draft.lines, { text: '' }] })} styles={{ root: { marginTop: 4 } }} />
+      <TextField label="끝 글(선택, 회색 작은 글씨)" multiline autoAdjustHeight value={draft.foot} onChange={(_, v) => set({ foot: v || '' })} />
+      <div className={styles.txLabel}>미리 보기</div>
+      <div className={styles.guide} role="note">
+        <div className={styles.guideHead}>
+          <strong>💡 {draft.title.trim() || def.title}</strong>
+        </div>
+        <div className={styles.guideBody}>
+          <GuideText intro={draft.intro} lines={shown} foot={draft.foot} ordered={def.ordered} />
+          {!shown.length && !draft.intro.trim() && !draft.foot.trim() && <p className={styles.muted}>이 사람에게는 안내 상자가 보이지 않습니다.</p>}
+        </div>
+      </div>
     </div>
   );
 }

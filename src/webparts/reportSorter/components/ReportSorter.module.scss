@@ -958,3 +958,70 @@ button.slotRoom, button.slotTeacher { color: var(--rs-accent); cursor: pointer; 
   &:hover:not(:disabled) { border-color: var(--rs-accent); color: var(--rs-accent); }
   &:disabled { opacity: .3; cursor: default; }
 }
+
+/* ---------------- 채팅 보내기 › 1:1 대화 ---------------- */
+.dmListPanel { display: flex; flex-direction: column; gap: 8px; }
+.dmList { max-height: 62vh; overflow-y: auto; margin: 0 -6px; padding: 0 6px; }
+.dmGroup { font-size: 12px; font-weight: 600; color: var(--rs-muted); margin: 10px 0 4px; }
+.dmItem {
+  display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; cursor: pointer;
+  border: 0; border-radius: 8px; background: none; color: var(--rs-text); font: inherit; font-size: 13px; padding: 7px 8px;
+  &:hover { background: var(--rs-sub); }
+  .avatar { width: 28px; height: 28px; font-size: 12px; }
+}
+.dmOn, .dmOn:hover { background: var(--rs-accent-soft); }
+.dmWho { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.dmPreview { color: var(--rs-muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dmWhen { color: var(--rs-muted); font-size: 11px; white-space: nowrap; align-self: flex-start; }
+.dmPane { display: flex; flex-direction: column; min-height: 420px; }
+.dmHead {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-bottom: 10px; border-bottom: 1px solid var(--rs-line);
+  .avatar { width: 30px; height: 30px; font-size: 13px; }
+}
+.dmBack { display: none; margin-left: 0; }
+.dmMsgs { flex: 1; height: 58vh; min-height: 300px; overflow-y: auto; padding: 10px 4px; display: flex; flex-direction: column; gap: 6px; }
+.dmDay { align-self: center; font-size: 11.5px; color: var(--rs-muted); background: var(--rs-sub); border-radius: 999px; padding: 2px 10px; margin: 8px 0 2px; }
+.dmSystem { align-self: center; font-size: 12px; color: var(--rs-muted); }
+.dmRow { display: flex; flex-direction: column; align-items: flex-start; max-width: 78%; }
+.dmMine { align-self: flex-end; align-items: flex-end; }
+.dmBubble {
+  background: var(--rs-sub); border-radius: 4px 14px 14px 14px; padding: 8px 12px; font-size: 13.5px; line-height: 1.55;
+  word-break: break-word; overflow-wrap: anywhere; max-width: 100%;
+  .dmMine & { background: var(--rs-accent-soft); border-radius: 14px 4px 14px 14px; }
+}
+.dmBody {
+  p { margin: 0; }
+  img { max-width: 100%; max-height: 320px; border-radius: 6px; display: block; margin: 4px 0; }
+  a { color: var(--rs-accent); }
+  table { border-collapse: collapse; td, th { border: 1px solid var(--rs-border); padding: 2px 6px; } }
+  blockquote { margin: 4px 0; padding-left: 8px; border-left: 3px solid var(--rs-border); color: var(--rs-muted); }
+}
+.dmFile { display: block; margin-top: 6px; padding: 5px 9px; border-radius: 6px; background: var(--rs-card); border: 1px solid var(--rs-border); font-size: 12.5px; text-decoration: none; color: var(--rs-text); }
+.dmTime { font-size: 11px; color: var(--rs-muted); margin: 2px 4px 0; }
+.dmCompose {
+  border-top: 1px solid var(--rs-line); padding-top: 10px; border-radius: 8px;
+  &.active { background: var(--rs-accent-soft); }
+}
+.dmInputRow { display: flex; align-items: flex-end; gap: 6px; }
+@media (max-width: 760px) {
+  .dmPicked .dmListPanel { display: none; }
+  .dmBack { display: inline-flex; }
+  .dmMsgs { height: 55vh; }
+  .dmRow { max-width: 90%; }
+}
+
+/* ---------------- 관리 › 설명 고치기 ---------------- */
+.txBox { border: 1px solid var(--rs-line); border-radius: 10px; padding: 12px 14px; margin-top: 12px; }
+.txTile { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+.txTilePreview { width: 280px; max-width: 100%; cursor: default; padding: 18px; }
+.roleCard.txTilePreview:hover { transform: none; }
+.txLabel { font-size: 13px; font-weight: 600; margin: 12px 0 6px; }
+.txLine { display: flex; gap: 8px; align-items: flex-start; padding: 6px 0; border-top: 1px dashed var(--rs-line); }
+.txNo { width: 20px; padding-top: 7px; text-align: right; color: var(--rs-muted); font-size: 12px; }
+.txSide { display: flex; flex-direction: column; gap: 4px; }
+.txDirty { font-size: 11px; color: #b45309; white-space: nowrap; }
+.txMine { font-size: 11px; padding: 1px 7px; border-radius: 10px; background: var(--rs-accent-soft); color: var(--rs-accent); white-space: nowrap; }
+@media (max-width: 760px) {
+  .txLine { flex-wrap: wrap; }
+  .txSide { flex-direction: row; flex-wrap: wrap; width: 100%; padding-left: 28px; }
+}

@@ -305,22 +305,7 @@ export function DutyView(props: IProps): React.ReactElement {
           {note}
         </MessageBar>
       )}
-      <Guide title="지도 당번은 이렇게 씁니다">
-        <ul>
-          <li>
-            <b>내 당번</b>에서 앞으로 설 날을 보고, 사정이 생기면 <b>변경 요청</b>을 보냅니다. 요청은 그 지도의 담당 선생님께 채팅으로 가고, 담당자가 수락하면 당번표가 바뀌고 거절하면 그대로입니다.
-          </li>
-          <li>
-            <b>당번표</b>에서 달별 전체 당번을 봅니다. 노란 줄이 오늘, 파란 칸이 선생님 당번입니다.
-          </li>
-          {myKinds.length > 0 && (
-            <li>
-              담당자는 <b>변경 요청 처리</b>, <b>당번 정하기</b>(위쪽 표에서 자리·인원을 정하고, 순번대로 한 번에 채우기), <b>안내 보내기</b>(지금 보내기·며칠 전 예약 알림) 탭을 씁니다. 이 세 탭은
-              관리자와 담당자에게만 보이고, 담당자는 맡은 지도({myKinds.map((k) => k.short).join('·')})만 봅니다. 당번표는 앱 설정 폴더의 <b>{DUTY_FILE}</b>입니다.
-            </li>
-          )}
-        </ul>
-      </Guide>
+      <Guide id="duty" manager={myKinds.length > 0} />
       {myKinds.length > 0 && (
         <div className={styles.ccSummary}>
           {myKinds.map((k) => (

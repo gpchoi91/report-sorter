@@ -78,23 +78,7 @@ export function ScheduleView(props: IProps): React.ReactElement {
           <p className={styles.muted}>{(sched.teacher || sched.cls)!.title.replace(/\s*—.*$/, '').replace(/교사시간표|학급시간표/, '시간표')}</p>
         </div>
       </div>
-      <Guide title="이렇게 쓰세요">
-        <ul>
-          <li>
-            <b>교사 시간표</b>: 선생님 이름을 고르면 요일·교시별 수업과 강의실이 나옵니다. 처음에는 선생님 본인 시간표가 보입니다.
-          </li>
-          <li>
-            <b>반 시간표</b>: 학년과 반을 고르면 그 반의 주간 시간표가 나옵니다. 담임 선생님은 처음에 우리 반이 보입니다.
-          </li>
-          <li>
-            <b>빈 시간 찾기</b>: 선생님 여러 분을 고르면 모두 수업이 없는 요일·교시를 초록색으로 보여 줍니다. 회의·협의회 시간을 잡을 때 쓰세요.
-          </li>
-          <li>
-            <b>보강 가능한 선생님</b>: 요일과 교시를 고르면 그 시간에 수업이 없는 선생님을 그날 수업이 적은 순으로 보여 줍니다.
-          </li>
-          <li>강의실 번호(예: 209)나 선생님 이름을 누르면 그 반·선생님 시간표로 넘어갑니다. 오늘 요일은 색으로 표시됩니다.</li>
-        </ul>
-      </Guide>
+      <Guide id="schedule" />
 
       <Pivot selectedKey={tab} onLinkClick={(i) => i && setTab(i.props.itemKey as Tab)}>
         <PivotItem headerText="교사 시간표" itemKey="teacher" itemIcon="Contact" />

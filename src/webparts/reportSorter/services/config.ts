@@ -5,6 +5,7 @@ import { loadWorkbook, sheetToRows } from './excelSplit';
 import { buildTimetable, ITimetable } from './timetable';
 import { IStoreLocation, initUserData, readJson, writeJson } from './store';
 import { initAudit } from './audit';
+import { ITexts } from './guides';
 
 export interface IAppConfig {
   /** 보고서를 저장할 사이트 */
@@ -114,6 +115,8 @@ export interface IAppSettings {
   };
   /** 특별실 예약: 특별실 목록(번호·이름·설명), 하루 교시 수 */
   rooms?: { list: { id: string; name: string; desc?: string }[]; periods?: number };
+  /** 관리자가 고친 설명(처음 화면 타일·기능 안 안내 상자). 기본값과 다른 것만 */
+  texts?: ITexts;
   updatedBy?: string;
   updatedAt?: string;
 }

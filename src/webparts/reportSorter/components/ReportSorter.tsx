@@ -21,7 +21,7 @@ import { SurveyView } from './SurveyView';
 import { isDutyManager } from '../services/duty';
 import { FeedbackButton } from './Feedback';
 import { LOGO_URI } from './logo';
-import { Guide, HelpToggle } from './Guide';
+import { Guide, GuideContext, HelpToggle, Rich } from './Guide';
 import { isoDate } from '../services/dates';
 
 type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'lookup' | 'schedule' | 'duty' | 'circular' | 'rooms' | 'survey' | 'admin';
@@ -35,7 +35,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     icon: '💬',
     title: '선생님께 채팅 보내기',
     who: '모든 선생님',
-    desc: '부서·담임·부장 묶음으로 선생님을 골라, 메시지와 파일을 한 분씩 1:1 Teams 채팅으로 보냅니다.',
+    desc: '부서·담임·부장 묶음으로 선생님을 골라 메시지와 파일을 한 분씩 1:1 Teams 채팅으로 보냅니다. 한 선생님과 주고받은 대화를 보며 바로 답할 수도 있습니다.',
     color: '#0891b2'
   },
   {
@@ -130,6 +130,10 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     managersOnly: true
   }
 ];
+
+/** 타일 글 기본값(⚙️ 관리 › 설명 고치기의 '기본으로') */
+const TILE_DEFAULTS: { [key: string]: { who: string; desc: string } } = {};
+FEATURES.forEach((f) => (TILE_DEFAULTS[f.key] = { who: f.who, desc: f.desc }));
 
 
 // Teams 다크 테마에 맞춘 Fluent UI 색
@@ -235,7 +239,14 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     return !!f && (tileState(f) === 'open' || adminCanOpen(key));
   };
   /** 관리자가 정한 타일 순서(⚙️ 관리는 늘 맨 끝) */
-  const ordered = [...orderFeatures(FEATURES.filter((f) => f.key !== 'admin'), data && data.settings.featureOrder), ...FEATURES.filter((f) => f.key === 'admin')];
+  const tileTexts = (data && data.settings.texts && data.settings.texts.tiles) || {};
+  /** 관리자가 고친 타일 글(쓰는 사람·설명)을 얹는다 */
+  const withText = (f: (typeof FEATURES)[number]): (typeof FEATURES)[number] => {
+    const t = tileTexts[f.key];
+    if (!t) return f;
+    return { ...f, who: t.who !== undefined ? t.who : f.who, desc: t.desc !== undefined ? t.desc : f.desc };
+  };
+  const ordered = [...orderFeatures(FEATURES.filter((f) => f.key !== 'admin'), data && data.settings.featureOrder), ...FEATURES.filter((f) => f.key === 'admin')].map(withText);
   const features = ordered.filter((f) => tileState(f) !== 'hidden');
   const feature = FEATURES.find((f) => f.key === role && (tileState(f) === 'open' || adminCanOpen(f.key)));
   const notice = data && data.settings.notice && data.settings.notice.text.trim() && (!data.settings.notice.until || data.settings.notice.until >= isoDate()) ? data.settings.notice : undefined;
@@ -245,8 +256,15 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     if (data && role && !feature) choose(undefined);
   }, [data, role, feature]);
 
+  const guideCtx = {
+    texts: data && data.settings.texts,
+    admin,
+    visible: (key: string): boolean => features.some((f) => f.key === key)
+  };
+
   return (
     <ThemeProvider theme={props.isDarkTheme ? darkTheme : lightTheme} style={{ background: 'transparent' }}>
+      <GuideContext.Provider value={guideCtx}>
       <div className={`${styles.app} ${props.isDarkTheme ? styles.dark : ''}`}>
         <header className={styles.banner}>
           <button type="button" className={styles.brand} onClick={() => choose(undefined)} title="처음 화면으로">
@@ -316,26 +334,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               canOpen={canUse}
               onOpen={(key) => choose(key as Role)}
             />
-            <Guide title="처음 쓰시나요?">
-              <p>{APP_NAME}은 선생님 업무를 돕는 기능을 모아 둔 앱입니다. 지금은 채팅 보내기, 학생 보고서 기능 두 가지, 학적변동, 수업·분반 조회, 시간표 확인이 있습니다.</p>
-              <ul>
-                <li>여러 선생님께 같은 내용을 한 분씩 1:1 채팅으로 보내려면 <b>선생님께 채팅 보내기</b>를 고르세요.</li>
-                {features.some((f) => f.key === 'classChange') && <li>보강·수업변경 엑셀로 해당 선생님께 알리려면 <b>수업 변경 안내</b>를 고르세요.</li>}
-                <li>활동을 진행하고 학생 보고서를 걷은 선생님은 <b>보고서 올리기</b>를 고르세요.</li>
-                <li>우리 반 학생이 낸 보고서를 받아 보려는 담임 선생님은 <b>보고서 확인하기</b>를 고르세요.</li>
-                <li>선생님이나 반의 주간 시간표를 보려면 <b>시간표 확인</b>을 고르세요.</li>
-                <li>전입·전출·자퇴 학생을 확인하려면 <b>학적변동</b>을 고르세요.</li>
-                <li>학생 시간표, 반별 수업, 이동반 명단을 찾으려면 <b>수업·분반 조회</b>를 고르세요.</li>
-                {features.some((f) => f.key === 'duty') && <li>경건반·중식지도·정문지도 당번을 보거나 바꾸려면 <b>지도 당번</b>을 고르세요.</li>}
-                {features.some((f) => f.key === 'circular') && <li>공문·안내를 돌리고 누가 확인했는지 보려면 <b>회람 확인</b>을 고르세요.</li>}
-                {features.some((f) => f.key === 'rooms') && <li>과학실·컴퓨터실 같은 특별실을 쓰려면 <b>특별실 예약</b>을 고르세요.</li>}
-                {features.some((f) => f.key === 'survey') && <li>Forms 설문 응답을 반별로 나눠 담임 선생님께 보내려면 <b>설문 결과 모으기</b>를 고르세요.</li>}
-                {admin && <li>담당자·기능 켜기·끄기·선생님 명단 같은 설정은 맨 끝 <b>⚙️ 관리</b>에서 바꿉니다(관리자에게만 보입니다). 이 화면은 관리자에게도 일반 선생님과 같은 모습으로 보이고, 점검 중·숨김으로 둔 기능은 회색 타일의 <b>관리자로 열기</b>나 ⚙️ 관리 › 기능 켜기·끄기의 <b>열기</b>로 들어갑니다.</li>}
-                <li>맨 위 <b>오늘 한눈에</b>에는 오늘 내 수업과 바뀐 수업{features.some((f) => f.key === 'duty') ? ', 내 당번' : ''}이 보입니다(주말에는 월요일 미리 보기). 필요 없으면 <b>접기</b>를 누르세요.</li>
-                <li>회색 <b>점검 중</b> 타일은 관리자가 잠시 멈춘 기능입니다.</li>
-                <li>기능 안에서는 오른쪽 위 <b>← 처음 화면</b>이나 왼쪽 위 학교 이름을 누르면 이 화면으로 돌아옵니다.</li>
-              </ul>
-            </Guide>
+            <Guide id="home" />
             <div className={styles.roleGrid}>
               {features.map((f) => {
                 if (tileState(f) === 'paused') {
@@ -362,10 +361,16 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                   <h2>
                     {f.title}
                   </h2>
-                  <div className={styles.who} style={{ color: f.color }}>
-                    {f.who}
-                  </div>
-                  <p>{f.desc}</p>
+                  {f.who.trim() && (
+                    <div className={styles.who} style={{ color: f.color }}>
+                      {f.who}
+                    </div>
+                  )}
+                  {f.desc.trim() && (
+                    <p>
+                      <Rich text={f.desc} />
+                    </p>
+                  )}
                   <span className={styles.go} style={{ color: f.color }}>
                     시작하기 →
                   </span>
@@ -396,7 +401,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             config={props.config}
             appName={APP_NAME}
             appLink={props.appLink}
-            features={ordered.filter((f) => f.key !== 'admin').map((f) => ({ key: f.key, icon: f.icon, title: f.title, managed: f.key === 'classChange' || f.key === 'duty' }))}
+            features={ordered.filter((f) => f.key !== 'admin').map((f) => ({ key: f.key, icon: f.icon, title: f.title, who: f.who, desc: f.desc, color: f.color, managed: f.key === 'classChange' || f.key === 'duty' }))}
+            tileDefaults={TILE_DEFAULTS}
             defaultOrder={FEATURES.filter((f) => f.key !== 'admin').map((f) => f.key)}
             onOpen={(key) => adminCanOpen(key) && choose(key as Role)}
             onSettings={(settings) => setData({ ...data, settings })}
@@ -452,6 +458,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
           />
         )}
       </div>
+      </GuideContext.Provider>
     </ThemeProvider>
   );
 }

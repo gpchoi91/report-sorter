@@ -1,0 +1,361 @@
+/**
+ * 기능 안 💡 안내 상자의 글. 관리자가 ⚙️ 관리 › 설명 고치기에서 바꾸면 settings.texts.guides에 저장되고, 여기 글은 기본값이 된다.
+ * 글 속 **글자**는 굵게 보인다.
+ */
+
+export type GuideWho = 'all' | 'managers' | 'admin';
+
+export interface IGuideLine {
+  text: string;
+  /** 누구에게 보일지(없으면 모두) */
+  who?: GuideWho;
+  /** 처음 화면 안내: 이 기능 타일이 보일 때만 */
+  feature?: string;
+}
+
+export interface IGuideText {
+  title?: string;
+  intro?: string;
+  lines?: IGuideLine[];
+  foot?: string;
+}
+
+export interface IGuideDef extends IGuideText {
+  id: string;
+  /** 설명 고치기에서 묶어 보여 줄 기능(home = 처음 화면) */
+  feature: string;
+  title: string;
+  lines: IGuideLine[];
+  ordered?: boolean;
+}
+
+export interface ITileText {
+  who?: string;
+  desc?: string;
+}
+
+export interface ITexts {
+  tiles?: { [feature: string]: ITileText };
+  guides?: { [id: string]: IGuideText };
+}
+
+const L = (text: string, who?: GuideWho, feature?: string): IGuideLine => ({ text, ...(who && who !== 'all' ? { who } : {}), ...(feature ? { feature } : {}) });
+
+export const GUIDES: IGuideDef[] = [
+  {
+    id: 'home',
+    feature: 'home',
+    title: '처음 쓰시나요?',
+    intro: '대진고 편의 기능은 선생님 업무를 돕는 기능을 모아 둔 앱입니다.',
+    lines: [
+      L('여러 선생님께 같은 내용을 한 분씩 1:1 채팅으로 보내려면 **선생님께 채팅 보내기**를 고르세요. **1:1 대화** 탭에서는 한 선생님과 주고받은 대화를 보고 바로 답할 수 있습니다.', 'all', 'chat'),
+      L('보강·수업변경 엑셀로 해당 선생님께 알리려면 **수업 변경 안내**를 고르세요.', 'all', 'classChange'),
+      L('활동을 진행하고 학생 보고서를 걷은 선생님은 **보고서 올리기**를 고르세요.', 'all', 'upload'),
+      L('우리 반 학생이 낸 보고서를 받아 보려는 담임 선생님은 **보고서 확인하기**를 고르세요.', 'all', 'homeroom'),
+      L('선생님이나 반의 주간 시간표를 보려면 **시간표 확인**을 고르세요.', 'all', 'schedule'),
+      L('전입·전출·자퇴 학생을 확인하려면 **학적변동**을 고르세요.', 'all', 'enrollment'),
+      L('학생 시간표, 반별 수업, 이동반 명단을 찾으려면 **수업·분반 조회**를 고르세요.', 'all', 'lookup'),
+      L('경건반·중식지도·정문지도 당번을 보거나 바꾸려면 **지도 당번**을 고르세요.', 'all', 'duty'),
+      L('공문·안내를 돌리고 누가 확인했는지 보려면 **회람 확인**을 고르세요.', 'all', 'circular'),
+      L('과학실·컴퓨터실 같은 특별실을 쓰려면 **특별실 예약**을 고르세요.', 'all', 'rooms'),
+      L('Forms 설문 응답을 반별로 나눠 담임 선생님께 보내려면 **설문 결과 모으기**를 고르세요.', 'all', 'survey'),
+      L(
+        '담당자·기능 켜기·끄기·선생님 명단·설명 같은 설정은 맨 끝 **⚙️ 관리**에서 바꿉니다(관리자에게만 보입니다). 점검 중·숨김으로 둔 기능은 회색 타일의 **관리자로 열기**나 ⚙️ 관리 › 기능 켜기·끄기의 **열기**로 들어갑니다.',
+        'admin'
+      ),
+      L('맨 위 **오늘 한눈에**에는 오늘 내 수업과 바뀐 수업(지도 당번을 쓰면 내 당번도)이 보입니다. 주말에는 월요일을 미리 보여 주고, 필요 없으면 **접기**를 누르세요.'),
+      L('회색 **점검 중** 타일은 관리자가 잠시 멈춘 기능입니다.'),
+      L('기능 안에서는 오른쪽 위 **← 처음 화면**이나 왼쪽 위 학교 이름을 누르면 이 화면으로 돌아옵니다.')
+    ]
+  },
+  {
+    id: 'chat',
+    feature: 'chat',
+    title: '이렇게 쓰세요',
+    lines: [
+      L('왼쪽에서 받는 선생님을 고르세요. 담임·부장 묶음이나 부서 이름 옆 체크박스로 한꺼번에 고를 수 있습니다.'),
+      L('오른쪽에 메시지를 쓰고 필요하면 파일을 붙입니다. **{이름}**을 넣으면 받는 선생님 이름으로 바뀝니다(예: {이름} 선생님 → 홍길동 선생님).'),
+      L('보내기를 누르면 선생님마다 따로 1:1 채팅이 갑니다. 단체방은 생기지 않고 답장도 각자 1:1로 옵니다.'),
+      L("파일은 선생님 OneDrive의 'Microsoft Teams 채팅 파일' 폴더에 올라가고, 받는 선생님만 열 수 있게 공유됩니다.")
+    ]
+  },
+  {
+    id: 'chatDirect',
+    feature: 'chat',
+    title: '1:1 대화는 이렇게 씁니다',
+    lines: [
+      L('왼쪽에서 선생님을 고르면 Teams에서 그 선생님과 주고받은 1:1 대화가 보이고, 아래 칸에서 바로 답하거나 파일을 붙여 보낼 수 있습니다.'),
+      L('다른 선생님을 고르면 그 선생님과의 대화로 바뀝니다. 새 메시지는 15초마다 확인합니다. 최근 대화의 빨간 점은 Teams에서 아직 읽지 않은 대화입니다.'),
+      L('보낸 메시지는 Teams 채팅에 그대로 남습니다(Teams에서 보낸 것과 같음).')
+    ]
+  },
+  {
+    id: 'classChange',
+    feature: 'classChange',
+    title: '이렇게 쓰세요',
+    lines: [
+      L('수업 변경 엑셀(**보강수업 현황** 또는 **수업변경 시간표**)을 올리면, 시간표가 바뀌는 선생님과 그 반 담임 선생님을 찾아 안내문을 만듭니다.'),
+      L('수업변경 시간표는 학기 시간표와 비교해 달라진 칸만 골라 냅니다.'),
+      L('날짜가 잘못 읽혔으면(예: 12.1 → 12월 10일) 날짜 칸에서 바로 고치세요.'),
+      L('받지 않을 선생님은 체크를 끄고, 머리말·맺음말을 고친 뒤 보내기를 누르면 선생님마다 1:1 채팅이 갑니다.'),
+      L('**당일 알림**을 켜 두면 변경 당일 아침 7시 30분에 Workflows(Power Automate)가 변경된 선생님과 담임 선생님께 한 번 더 알려 드립니다(원래 선생님은 제외).'),
+      L('잘못 보냈거나 시험으로 보낸 안내는 **📬 예약된 당일 알림**에서 지우면 아침에 가지 않습니다.', 'managers')
+    ]
+  },
+  {
+    id: 'upload1',
+    feature: 'upload',
+    title: '① 활동 정보: 어떤 활동의 보고서인지 적어 주세요',
+    lines: [
+      L('**학년도**는 보통 그대로 두면 됩니다(3월부터 새 학년도).'),
+      L("**활동명**은 담임 선생님이 보는 폴더 이름이 됩니다. 예: '과학 탐구 보고서', '1학기 독서 감상문'."),
+      L('다른 반에 이미 올린 활동이면 목록에서 **같은 이름을 골라** 주세요. 이름이 조금이라도 다르면 폴더가 따로 생깁니다.'),
+      L('**활동 설명·생기부 영역·비고**는 적지 않아도 됩니다. 적으면 담임 선생님께 가는 알림과 참여기록 엑셀에 함께 남습니다. ✨ Copilot 버튼으로 설명 초안을 받을 수도 있습니다.'),
+      L('여러 활동의 보고서를 한 번에 올리려면 아래 **+ 다른 활동 추가**를 누르세요. 활동마다 이름과 파일을 따로 넣습니다.')
+    ]
+  },
+  {
+    id: 'upload2',
+    feature: 'upload',
+    title: '② 파일 선택: 활동마다 학생 보고서를 넣으세요',
+    lines: [
+      L('파일 이름에 **학번(10415)**, **1-4-15**, **1학년4반15번** 중 하나가 있으면 반을 자동으로 찾습니다. 학생 이름만 있어도 명단에서 찾아봅니다.'),
+      L("hwp, hwpx, 엑셀, pdf는 물론 **zip 파일**과 **폴더**도 그대로 넣으면 안을 풀어 나눕니다. '1학년 4반'처럼 반 이름이 붙은 폴더도 알아봅니다."),
+      L('여러 학생이 한 **엑셀**에 모여 있으면(한 줄에 한 학생, 또는 한 시트에 한 학생) 반별 엑셀로 나눠 줍니다.'),
+      L('잘못 넣은 파일은 ✕로 빼고, 다 넣었으면 **분류 미리보기**를 누르세요. 아직 아무것도 저장되지 않습니다.')
+    ]
+  },
+  {
+    id: 'upload3',
+    feature: 'upload',
+    title: '③ 분류 확인: 반이 맞는지 보고 저장하세요',
+    lines: [
+      L('활동마다 카드가 반별로 나옵니다. 파일 아래 회색 글씨는 누구의 보고서로 보았는지와 그 근거입니다.'),
+      L('**빨간 카드**는 반을 찾지 못한 파일입니다. 오른쪽에서 반을 고르거나 ✕로 빼세요. 고르지 않으면 저장하지 않습니다.'),
+      L('여러 파일을 체크하면 위에 막대가 나타나 **한 번에 다른 반으로 옮길** 수 있습니다.'),
+      L("맨 아래에서 담임 선생님께 갈 **채팅을 미리 보고**, 필요하면 함께 보낼 말을 적은 뒤 '저장하고 알림 보내기'를 누르세요.")
+    ]
+  },
+  {
+    id: 'upload4',
+    feature: 'upload',
+    title: '④ 완료: 저장이 끝났습니다',
+    lines: [
+      L('파일은 반마다 **학년반(담임) › 활동명** 폴더에 저장되었고, 반 폴더의 **참여기록 엑셀**에 학생별로 한 줄씩(활동 설명·생기부 영역·비고 포함) 적혔습니다.'),
+      L('올린 원본 파일은 학년도 폴더의 **00. 원본 백업**에 그대로 한 벌 더 보관했습니다.'),
+      L("알림 칸이 '보냄'이면 그 반 담임 선생님께 Teams 채팅이 갔습니다. 여러 활동은 반마다 한 통으로 모아 보냅니다. 선생님 본인 반은 알림을 보내지 않습니다."),
+      L("'열기'를 누르면 SharePoint 폴더를 바로 확인할 수 있습니다."),
+      L("같은 활동의 파일이 더 있으면 '같은 활동으로 더 올리기'를 누르세요. 같은 이름의 파일은 덮어쓰지 않고 (2)를 붙여 따로 보관합니다.")
+    ]
+  },
+  {
+    id: 'homeroom',
+    feature: 'homeroom',
+    title: '우리 반 보고서 보는 법',
+    lines: [
+      L('다른 선생님이 우리 반 학생 보고서를 올리면 Teams 채팅으로 알림이 오고, 여기에 활동별로 모입니다.'),
+      L("**활동별 보고서**: 활동마다 **열기**로 폴더에 바로 들어가거나, **링크 복사**로 폴더 주소를 공유하거나, **zip 다운로드**로 한 번에 내려받을 수 있습니다. '전체 zip 다운로드'는 모든 활동을 한 파일로 받습니다."),
+      L('**학생별 제출 현황**: 학생마다 어떤 활동을 냈는지 ✔로 보여 줍니다. 보고서를 하나 고르면 그 보고서를 **낸 학생**과 **안 낸 학생**만 따로 볼 수 있습니다.'),
+      L('**참여기록 엑셀**에는 학생·활동·제출 일시·담당 교사가 쌓여 있어 생활기록부 작성에 참고할 수 있습니다.')
+    ]
+  },
+  {
+    id: 'lookup',
+    feature: 'lookup',
+    title: '이렇게 쓰세요',
+    lines: [
+      L('**학생 찾기**: 학번(20103), 학년-반-번호(2-1-3), 이름 중 하나를 넣으면 그 학생의 블록별 수업과 선생님이 나옵니다.'),
+      L('**반별 조회**: 학년과 반을 고르면 그 반 학생들이 듣는 수업 전체와, 학생마다 블록별로 무엇을 듣는지 한 표로 볼 수 있습니다.'),
+      L('**분반 명단**: 수업을 고르면 수강 학생 명단이 나오고, 이름이나 계정을 한 번에 복사할 수 있습니다. **내 수업만**을 누르면 선생님 수업만 보입니다.'),
+      L('**이동반 편성표**: 학년의 블록 × 이동반 표로 어느 반에 무슨 수업·선생님·강의실이 있는지 봅니다. 엑셀로 내려받아 인쇄할 수 있습니다.'),
+      L('**분반 현황**: 수업마다 인원과 어느 반 학생이 몇 명 오는지 봅니다. 블록 평균보다 너무 적거나 많은 수업에 색이 붙습니다.'),
+      L('**한눈에 보기**: 학년 전체의 블록별·과목별 요약과, 반 학생들이 블록마다 몇 개 수업으로 흩어지는지 봅니다.'),
+      L('**담임 명단**: 학년별 담임 선생님과 반 학생 수를 한눈에 봅니다. 이메일을 학년 단위로 한 번에 복사할 수 있습니다.'),
+      L('반별 조회와 분반 명단의 **명렬표 엑셀**을 누르면 번호·이름과 빈 체크 칸이 있는 명렬표(수행평가·제출 확인용)를 내려받습니다.'),
+      L('이름이나 수업을 누르면 해당 화면으로 바로 넘어갑니다. 자료는 교육정보부 명단 엑셀에서 읽어 오며, 앱에서는 고칠 수 없습니다.')
+    ]
+  },
+  {
+    id: 'schedule',
+    feature: 'schedule',
+    title: '이렇게 쓰세요',
+    lines: [
+      L('**교사 시간표**: 선생님 이름을 고르면 요일·교시별 수업과 강의실이 나옵니다. 처음에는 선생님 본인 시간표가 보입니다.'),
+      L('**반 시간표**: 학년과 반을 고르면 그 반의 주간 시간표가 나옵니다. 담임 선생님은 처음에 우리 반이 보입니다.'),
+      L('**빈 시간 찾기**: 선생님 여러 분을 고르면 모두 수업이 없는 요일·교시를 초록색으로 보여 줍니다. 회의·협의회 시간을 잡을 때 쓰세요.'),
+      L('**보강 가능한 선생님**: 요일과 교시를 고르면 그 시간에 수업이 없는 선생님을 그날 수업이 적은 순으로 보여 줍니다.'),
+      L('강의실 번호(예: 209)나 선생님 이름을 누르면 그 반·선생님 시간표로 넘어갑니다. 오늘 요일은 색으로 표시됩니다.')
+    ]
+  },
+  {
+    id: 'enrollment',
+    feature: 'enrollment',
+    title: '이렇게 쓰세요',
+    lines: [
+      L('**학적변동 현황**: 전입·편입·재입학·전출·자퇴·휴학 학생을 구분, 학년, 반, 이름으로 찾아봅니다. 아래에 학년별 집계와 학급별 현재 인원이 나옵니다.'),
+      L(
+        '**학적변동 입력**(담당 선생님만 보임): 한 명씩 입력하면 학적변동 엑셀의 입력표에 바로 기록됩니다. 다 입력한 뒤 **채널에 알리기**를 누르면 정해 둔 Teams 채널에 날짜와 건수만 올라가고, 학생 이름은 앱에서만 보입니다.',
+        'managers'
+      ),
+      L(
+        '새 학년도가 되면 엑셀에서 지금 시트를 복사해 **2027학년도 학적변동**처럼 새 시트를 만들고(입력 줄은 비우기), 입력 탭의 **기록하는 시트**에서 새 시트로 바꾸세요. 엑셀 현황 시트도 함께 바뀝니다.',
+        'managers'
+      ),
+      L("목록의 ✏️ 버튼으로 잘못 입력한 줄을 고치거나 지울 수 있고, 나이스 칸을 누르면 '완료' 표시가 바뀝니다.", 'managers')
+    ]
+  },
+  {
+    id: 'duty',
+    feature: 'duty',
+    title: '지도 당번은 이렇게 씁니다',
+    lines: [
+      L('**내 당번**에서 앞으로 설 날을 보고, 사정이 생기면 **변경 요청**을 보냅니다. 요청은 그 지도의 담당 선생님께 채팅으로 가고, 담당자가 수락하면 당번표가 바뀌고 거절하면 그대로입니다.'),
+      L('**당번표**에서 달별 전체 당번을 봅니다. 노란 줄이 오늘, 파란 칸이 선생님 당번입니다.'),
+      L(
+        '담당자는 **변경 요청 처리**, **당번 정하기**(위쪽 표에서 자리·인원을 정하고, 순번대로 한 번에 채우기), **안내 보내기**(지금 보내기·며칠 전 예약 알림) 탭을 씁니다. 이 세 탭은 관리자와 담당자에게만 보이고, 담당자는 맡은 지도만 봅니다. 당번표는 앱 설정 폴더의 **지도 당번표.xlsx**입니다.',
+        'managers'
+      )
+    ]
+  },
+  {
+    id: 'circular',
+    feature: 'circular',
+    title: '회람 확인은 이렇게 씁니다',
+    lines: [
+      L('**받은 회람**에서 내용을 읽고 **확인했습니다**를 누르세요. 확인하지 않은 회람에는 빨간 점이 붙습니다.'),
+      L('**새 회람**에서 받는 선생님을 고르고 제목·내용·첨부 파일·확인 기한을 적어 보내면, 선생님마다 1:1 채팅으로 알림이 갑니다.'),
+      L('**보낸 회람**에서 누가 확인했는지 보고, 아직 확인하지 않은 선생님께만 다시 알리거나 확인 현황을 엑셀로 내려받습니다.'),
+      L("회람과 첨부 파일은 앱 설정 폴더의 '회람' 폴더에 저장됩니다.")
+    ]
+  },
+  {
+    id: 'rooms',
+    feature: 'rooms',
+    title: '특별실 예약은 이렇게 씁니다',
+    lines: [
+      L('특별실을 고르고 주를 넘기며 빈 칸(**+ 예약**)을 누르면 예약됩니다. 같은 날 이어지는 교시와 매주 반복도 한 번에 잡을 수 있습니다.'),
+      L('다른 선생님이 먼저 잡은 칸은 예약되지 않습니다. 두 분이 동시에 눌러도 한 분만 들어갑니다.'),
+      L('내 예약은 칸의 ✕ 또는 **내 예약** 탭에서 취소합니다.'),
+      L('특별실 이름·설명과 하루 교시 수는 관리자가 **특별실 설정** 탭에서 정합니다.', 'admin')
+    ]
+  },
+  {
+    id: 'survey',
+    feature: 'survey',
+    title: '이렇게 씁니다',
+    ordered: true,
+    lines: [
+      L('Forms의 **응답** 탭에서 **Excel에서 열기**로 응답 엑셀을 받습니다. 엑셀이 웹에서 열리면 **파일 › 다른 이름으로 저장 › 복사본 다운로드**로 내려받으세요.'),
+      L("받은 엑셀을 아래에 올리면 학생 계정 메일(또는 '학번' 질문, 이름)로 학생을 찾아 반별로 나누고, 반마다 응답하지 않은 학생을 셉니다."),
+      L(
+        '**저장하고 보내기**를 누르면 반 폴더(17. 학생보고서 › 학년도 › 반 › 설문 이름)에 우리 반 응답 엑셀을 저장하고 담임 선생님께 1:1 채팅으로 알립니다. 담임 선생님은 **보고서 확인하기**에서도 받을 수 있습니다.'
+      ),
+      L('설문이 진행 중이면 나중에 새 응답 엑셀로 다시 보내세요. 같은 설문 이름이면 반 파일이 새것으로 바뀝니다.')
+    ],
+    foot: "학생이 학교 계정으로 로그인해 응답하는 설문('조직 내 사용자만 응답')이면 가장 정확합니다. 같은 학생이 여러 번 냈으면 마지막 응답만 셉니다."
+  }
+];
+
+export function guideDef(id: string): IGuideDef | undefined {
+  return GUIDES.find((g) => g.id === id);
+}
+
+/** 기본값 위에 관리자가 고친 것을 얹는다(고친 칸만 바뀜) */
+export function resolveGuide(id: string, texts?: ITexts): IGuideDef | undefined {
+  const d = guideDef(id);
+  if (!d) return undefined;
+  const o = (texts && texts.guides && texts.guides[id]) || {};
+  return {
+    ...d,
+    title: o.title !== undefined && o.title.trim() ? o.title : d.title,
+    intro: o.intro !== undefined ? o.intro : d.intro,
+    foot: o.foot !== undefined ? o.foot : d.foot,
+    lines: o.lines !== undefined ? o.lines : d.lines
+  };
+}
+
+/** 이 사람에게 보일 줄 */
+export function visibleLines(lines: IGuideLine[], ctx: { admin: boolean; manager: boolean; visible?: (feature: string) => boolean }): IGuideLine[] {
+  return lines.filter((l) => {
+    if (!l.text.trim()) return false;
+    if (l.who === 'admin' && !ctx.admin) return false;
+    if (l.who === 'managers' && !(ctx.admin || ctx.manager)) return false;
+    if (l.feature && ctx.visible && !ctx.visible(l.feature)) return false;
+    return true;
+  });
+}
+
+/** '**굵게** 보통' → [{t:'굵게', b:true}, {t:' 보통'}] */
+export function richParts(text: string): { t: string; b?: boolean }[] {
+  const out: { t: string; b?: boolean }[] = [];
+  const re = /\*\*(.+?)\*\*/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) out.push({ t: text.slice(last, m.index) });
+    out.push({ t: m[1], b: true });
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push({ t: text.slice(last) });
+  return out;
+}
+
+const sameLines = (a: IGuideLine[], b: IGuideLine[]): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+/** 기본값과 같은 칸은 빼고 저장한다(나중에 기본 글이 바뀌면 따라가도록) */
+export function diffGuide(id: string, edited: IGuideText): IGuideText | undefined {
+  const d = guideDef(id);
+  if (!d) return undefined;
+  const out: IGuideText = {};
+  const title = (edited.title || '').trim();
+  if (title && title !== d.title) out.title = title;
+  if (edited.intro !== undefined && edited.intro.trim() !== (d.intro || '')) out.intro = edited.intro.trim();
+  if (edited.foot !== undefined && edited.foot.trim() !== (d.foot || '')) out.foot = edited.foot.trim();
+  if (edited.lines !== undefined) {
+    const clean = edited.lines.filter((l) => l.text.trim()).map((l) => L(l.text.trim(), l.who, l.feature));
+    if (!sameLines(clean, d.lines)) out.lines = clean;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** 설명 고치기 화면에서 고치는 안내 상자 한 개 */
+export interface IGuideDraft {
+  title: string;
+  intro: string;
+  foot: string;
+  lines: IGuideLine[];
+}
+
+export function guideDraft(id: string, texts?: ITexts): IGuideDraft {
+  const g = resolveGuide(id, texts);
+  if (!g) return { title: '', intro: '', foot: '', lines: [] };
+  return { title: g.title, intro: g.intro || '', foot: g.foot || '', lines: g.lines.map((l) => ({ ...l })) };
+}
+
+/** 설명 고치기 화면의 글 → 저장할 settings.texts(기본값과 다른 것만, 없으면 undefined) */
+export function buildTexts(
+  tiles: { [key: string]: ITileText },
+  tileDefaults: { [key: string]: { who: string; desc: string } },
+  guides: { [id: string]: IGuideDraft }
+): ITexts | undefined {
+  const outTiles: { [key: string]: ITileText } = {};
+  Object.keys(tiles).forEach((k) => {
+    const d = tileDefaults[k];
+    if (!d) return;
+    const t = tiles[k];
+    const o: ITileText = {};
+    if (t.who !== undefined && t.who.trim() !== d.who) o.who = t.who.trim();
+    if (t.desc !== undefined && t.desc.trim() !== d.desc) o.desc = t.desc.trim();
+    if (Object.keys(o).length) outTiles[k] = o;
+  });
+  const outGuides: { [id: string]: IGuideText } = {};
+  GUIDES.forEach((g) => {
+    if (!guides[g.id]) return;
+    const x = diffGuide(g.id, guides[g.id]);
+    if (x) outGuides[g.id] = x;
+  });
+  const out: ITexts = {};
+  if (Object.keys(outTiles).length) out.tiles = outTiles;
+  if (Object.keys(outGuides).length) out.guides = outGuides;
+  return Object.keys(out).length ? out : undefined;
+}

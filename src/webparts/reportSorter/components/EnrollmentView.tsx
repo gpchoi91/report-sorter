@@ -166,27 +166,7 @@ export function EnrollmentView(props: IProps): React.ReactElement {
         )}
       </div>
 
-      <Guide title="이렇게 쓰세요">
-        <ul>
-          <li>
-            <b>학적변동 현황</b>: 전입·편입·재입학·전출·자퇴·휴학 학생을 구분, 학년, 반, 이름으로 찾아봅니다. 아래에 학년별 집계와 학급별 현재
-            인원이 나옵니다.
-          </li>
-          {manager && (
-            <li>
-              <b>학적변동 입력</b>(담당 선생님만 보임): 한 명씩 입력하면 학적변동 엑셀의 입력표에 바로 기록됩니다. 다 입력한 뒤 <b>채널에 알리기</b>를
-              누르면 정해 둔 Teams 채널에 날짜와 건수만 올라가고, 학생 이름은 앱에서만 보입니다.
-            </li>
-          )}
-          {manager && (
-            <li>
-              새 학년도가 되면 엑셀에서 지금 시트를 복사해 <b>2027학년도 학적변동</b>처럼 새 시트를 만들고(입력 줄은 비우기), 입력 탭의 <b>기록하는 시트</b>에서
-              새 시트로 바꾸세요. 엑셀 현황 시트도 함께 바뀝니다.
-            </li>
-          )}
-          {manager && <li>목록의 ✏️ 버튼으로 잘못 입력한 줄을 고치거나 지울 수 있고, 나이스 칸을 누르면 ‘완료’ 표시가 바뀝니다.</li>}
-        </ul>
-      </Guide>
+      <Guide id="enrollment" manager={manager} />
 
       {loadErr && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline>

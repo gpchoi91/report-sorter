@@ -377,15 +377,7 @@ function UploadFlow({
           <Stat icon="🏫" label="반" value={classCount} />
           <Stat icon="💬" label="보낸 알림" value={sent} />
         </div>
-        <Guide title="④ 완료: 저장이 끝났습니다">
-          <ul>
-            <li>파일은 반마다 <b>학년반(담임) › 활동명</b> 폴더에 저장되었고, 반 폴더의 <b>참여기록 엑셀</b>에 학생별로 한 줄씩(활동 설명·생기부 영역·비고 포함) 적혔습니다.</li>
-            <li>올린 원본 파일은 학년도 폴더의 <b>00. 원본 백업</b>에 그대로 한 벌 더 보관했습니다.</li>
-            <li>알림 칸이 &apos;보냄&apos;이면 그 반 담임 선생님께 Teams 채팅이 갔습니다. 여러 활동은 반마다 한 통으로 모아 보냅니다. 선생님 본인 반은 알림을 보내지 않습니다.</li>
-            <li>&apos;열기&apos;를 누르면 SharePoint 폴더를 바로 확인할 수 있습니다.</li>
-            <li>같은 활동의 파일이 더 있으면 &apos;같은 활동으로 더 올리기&apos;를 누르세요. 같은 이름의 파일은 덮어쓰지 않고 (2)를 붙여 따로 보관합니다.</li>
-          </ul>
-        </Guide>
+        <Guide id="upload4" />
         {results.map((x) => (
           <div key={x.activity} className={styles.section} style={{ borderTop: `4px solid ${x.color}` }}>
             <h3 className={styles.h3}>
@@ -418,35 +410,13 @@ function UploadFlow({
     <>
       <Steps steps={STEPS} current={step} />
       {step === 0 && (
-        <Guide title="① 활동 정보: 어떤 활동의 보고서인지 적어 주세요">
-          <ul>
-            <li><b>학년도</b>는 보통 그대로 두면 됩니다(3월부터 새 학년도).</li>
-            <li><b>활동명</b>은 담임 선생님이 보는 폴더 이름이 됩니다. 예: &apos;과학 탐구 보고서&apos;, &apos;1학기 독서 감상문&apos;.</li>
-            <li>다른 반에 이미 올린 활동이면 목록에서 <b>같은 이름을 골라</b> 주세요. 이름이 조금이라도 다르면 폴더가 따로 생깁니다.</li>
-            <li><b>활동 설명·생기부 영역·비고</b>는 적지 않아도 됩니다. 적으면 담임 선생님께 가는 알림과 참여기록 엑셀에 함께 남습니다. ✨ Copilot 버튼으로 설명 초안을 받을 수도 있습니다.</li>
-            <li>여러 활동의 보고서를 한 번에 올리려면 아래 <b>+ 다른 활동 추가</b>를 누르세요. 활동마다 이름과 파일을 따로 넣습니다.</li>
-          </ul>
-        </Guide>
+        <Guide id="upload1" />
       )}
       {step === 1 && (
-        <Guide title="② 파일 선택: 활동마다 학생 보고서를 넣으세요">
-          <ul>
-            <li>파일 이름에 <b>학번(10415)</b>, <b>1-4-15</b>, <b>1학년4반15번</b> 중 하나가 있으면 반을 자동으로 찾습니다. 학생 이름만 있어도 명단에서 찾아봅니다.</li>
-            <li>hwp, hwpx, 엑셀, pdf는 물론 <b>zip 파일</b>과 <b>폴더</b>도 그대로 넣으면 안을 풀어 나눕니다. &apos;1학년 4반&apos;처럼 반 이름이 붙은 폴더도 알아봅니다.</li>
-            <li>여러 학생이 한 <b>엑셀</b>에 모여 있으면(한 줄에 한 학생, 또는 한 시트에 한 학생) 반별 엑셀로 나눠 줍니다.</li>
-            <li>잘못 넣은 파일은 ✕로 빼고, 다 넣었으면 <b>분류 미리보기</b>를 누르세요. 아직 아무것도 저장되지 않습니다.</li>
-          </ul>
-        </Guide>
+        <Guide id="upload2" />
       )}
       {step === 2 && (
-        <Guide title="③ 분류 확인: 반이 맞는지 보고 저장하세요">
-          <ul>
-            <li>활동마다 카드가 반별로 나옵니다. 파일 아래 회색 글씨는 누구의 보고서로 보았는지와 그 근거입니다.</li>
-            <li><b>빨간 카드</b>는 반을 찾지 못한 파일입니다. 오른쪽에서 반을 고르거나 ✕로 빼세요. 고르지 않으면 저장하지 않습니다.</li>
-            <li>여러 파일을 체크하면 위에 막대가 나타나 <b>한 번에 다른 반으로 옮길</b> 수 있습니다.</li>
-            <li>맨 아래에서 담임 선생님께 갈 <b>채팅을 미리 보고</b>, 필요하면 함께 보낼 말을 적은 뒤 &apos;저장하고 알림 보내기&apos;를 누르세요.</li>
-          </ul>
-        </Guide>
+        <Guide id="upload3" />
       )}
       {error && (
         <MessageBar messageBarType={MessageBarType.error} onDismiss={() => setError(undefined)} isMultiline>

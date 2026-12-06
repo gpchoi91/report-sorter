@@ -187,20 +187,7 @@ export function SurveyView(props: IProps): React.ReactElement {
   return (
     <div>
       <h2 className={styles.sectionTitle}>📊 설문 결과 모으기</h2>
-      <Guide title="이렇게 씁니다">
-        <ol>
-          <li>
-            Forms의 <b>응답</b> 탭에서 <b>Excel에서 열기</b>로 응답 엑셀을 받습니다. 엑셀이 웹에서 열리면 <b>파일 › 다른 이름으로 저장 › 복사본 다운로드</b>로 내려받으세요.
-          </li>
-          <li>받은 엑셀을 아래에 올리면 학생 계정 메일(또는 &lsquo;학번&rsquo; 질문, 이름)로 학생을 찾아 반별로 나누고, 반마다 응답하지 않은 학생을 셉니다.</li>
-          <li>
-            <b>저장하고 보내기</b>를 누르면 반 폴더(17. 학생보고서 › 학년도 › 반 › 설문 이름)에 우리 반 응답 엑셀을 저장하고 담임 선생님께 1:1 채팅으로 알립니다. 담임 선생님은
-            <b> 보고서 확인하기</b>에서도 받을 수 있습니다.
-          </li>
-          <li>설문이 진행 중이면 나중에 새 응답 엑셀로 다시 보내세요. 같은 설문 이름이면 반 파일이 새것으로 바뀝니다.</li>
-        </ol>
-        <p className={styles.muted}>학생이 학교 계정으로 로그인해 응답하는 설문(&lsquo;조직 내 사용자만 응답&rsquo;)이면 가장 정확합니다. 같은 학생이 여러 번 냈으면 마지막 응답만 셉니다.</p>
-      </Guide>
+      <Guide id="survey" />
 
       {error && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setError(undefined)}>
