@@ -15,15 +15,13 @@ import {
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { DEFAULT_CONFIG, IAppConfig, IAppData } from '../services/config';
-import { Graph, IChatAttachment, isStatus } from '../services/graph';
+import { ChatImportance, Graph, IChatAttachment, isStatus } from '../services/graph';
 import { shortName } from '../services/classify';
 import {
   ISavedGroup,
   ITeacher,
   attachmentId,
   loadSavedGroups,
-  messageHtml,
-  personalize,
   loadTeacherList,
   teacherSource,
   storeSavedGroups
@@ -33,6 +31,8 @@ import { FeatureIntro, FeaturePivot, Guide, useFirstTab } from './Guide';
 import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
 import { DirectChatView } from './DirectChatView';
+import { ChatEditor, IChatEditorHandle } from './ChatEditor';
+import { personalizeHtml, safeChatHtml } from './safeHtml';
 
 interface IProps {
   data: IAppData;
@@ -58,10 +58,12 @@ export function SendChatView(props: IProps): React.ReactElement {
   const [saveName, setSaveName] = React.useState<string | undefined>();
 
   const [text, setText] = React.useState('');
+  const [html, setHtml] = React.useState('');
+  const [importance, setImportance] = React.useState<ChatImportance>('normal');
+  const editor = React.useRef<IChatEditorHandle>(null);
   const [files, setFiles] = React.useState<File[]>([]);
   const [dragOver, setDragOver] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
-  const textRef = React.useRef<HTMLTextAreaElement | null>(null);
 
   const [status, setStatus] = React.useState<{ [id: string]: Status }>({});
   const [phase, setPhase] = React.useState<'edit' | 'sending' | 'done'>('edit');
@@ -120,9 +122,7 @@ export function SendChatView(props: IProps): React.ReactElement {
   };
 
   const insertName = (): void => {
-    const el = textRef.current;
-    const pos = el ? el.selectionStart : text.length;
-    setText(text.slice(0, pos) + '{이름}' + text.slice(pos));
+    if (editor.current) editor.current.insertText('{이름}');
   };
 
   const saveGroup = (): void => {
@@ -171,9 +171,12 @@ export function SendChatView(props: IProps): React.ReactElement {
 
   const send = async (ids: string[]): Promise<void> => {
     const targets = ids.map((id) => byId[id]).filter((t) => t && t.id !== myId);
-    if (!targets.length || !text.trim()) return;
+    const body = editor.current ? editor.current.getHtml() : html;
+    if (!targets.length || !body) return;
     const ok = await ask(
-      `${targets.length}명의 선생님께 각각 1:1 채팅으로 보냅니다.${files.length ? ` 파일 ${files.length}개를 함께 보냅니다.` : ''} 보낸 채팅은 되돌릴 수 없습니다.`,
+      `${targets.length}명의 선생님께 각각 1:1 채팅으로 보냅니다.${files.length ? ` 파일 ${files.length}개를 함께 보냅니다.` : ''}${
+        importance === 'urgent' ? ' 긴급 메시지라 받는 선생님께 20분 동안 2분마다 다시 알림이 갑니다.' : importance === 'high' ? ' 중요 메시지로 보냅니다.' : ''
+      } 보낸 채팅은 되돌릴 수 없습니다.`,
       `${targets.length}명에게 보내기`
     );
     if (!ok) return;
@@ -194,12 +197,14 @@ export function SendChatView(props: IProps): React.ReactElement {
       return;
     }
     let okCount = 0;
+    let downgraded = false;
     for (let i = 0; i < targets.length; i++) {
       const t = targets[i];
       setStepText(`보내는 중 (${i + 1}/${targets.length}) ${t.name} 선생님`);
       setStatus((s) => ({ ...s, [t.id]: { state: 'sending' } }));
       try {
-        await graph.sendOneOnOne(myId, t.id, messageHtml(personalize(text.trim(), t)), att);
+        const sentAs = await graph.sendOneOnOne(myId, t.id, personalizeHtml(body, t.name), att, importance);
+        if (sentAs !== importance) downgraded = true;
         okCount++;
         setStatus((s) => ({ ...s, [t.id]: { state: 'ok' } }));
       } catch (e) {
@@ -207,6 +212,7 @@ export function SendChatView(props: IProps): React.ReactElement {
       }
     }
     audit('chat', '채팅 보냄', okCount, text.trim().slice(0, 40));
+    if (downgraded) setSendErr('긴급으로는 보낼 수 없어 중요 메시지로 보냈습니다.');
     setStepText('');
     setPhase('done');
   };
@@ -220,6 +226,9 @@ export function SendChatView(props: IProps): React.ReactElement {
     setPhase('edit');
     setStatus({});
     setText('');
+    setHtml('');
+    setImportance('normal');
+    if (editor.current) editor.current.clear();
     setFiles([]);
     uploaded.current = undefined;
   };
@@ -306,23 +315,31 @@ export function SendChatView(props: IProps): React.ReactElement {
           <div className={styles.panelTitle} style={{ marginTop: 14 }}>
             <span className={styles.badge}>3</span> 보낼 내용
           </div>
-          <TextField
-            multiline
-            rows={6}
-            autoAdjustHeight
+          <ChatEditor
+            ref={editor}
+            minHeight={130}
             placeholder={'예: {이름} 선생님, 내일 협의회 자료 보내 드립니다. 미리 읽어 봐 주세요.'}
-            value={text}
-            onChange={(_, v) => setText(v || '')}
             disabled={phase !== 'edit'}
-            componentRef={(c) => {
-              const el = c as unknown as { _textElement?: { current: HTMLTextAreaElement | null } } | null;
-              textRef.current = (el && el._textElement && el._textElement.current) || null;
+            onChange={(x) => {
+              setText(x.text);
+              setHtml(x.html);
             }}
+            importance={importance}
+            onImportance={setImportance}
+            tools={
+              <button
+                type="button"
+                className={styles.ceBtn}
+                style={{ width: 'auto', padding: '0 8px', fontSize: 13 }}
+                title="받는 선생님 이름으로 바뀝니다"
+                disabled={phase !== 'edit'}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={insertName}
+              >
+                ＋ {'{이름}'} 넣기
+              </button>
+            }
           />
-          <div className={styles.composeTools}>
-            <DefaultButton text="＋ {이름} 넣기" onClick={insertName} disabled={phase !== 'edit'} />
-            <span className={styles.muted}>받는 선생님 이름으로 바뀝니다.</span>
-          </div>
 
           <div
             className={`${styles.drop} ${styles.dropSmall} ${dragOver ? styles.active : ''}`}
@@ -376,7 +393,7 @@ export function SendChatView(props: IProps): React.ReactElement {
             </div>
           )}
 
-          {preview && text.trim() && (
+          {preview && html && (
             <>
               <div className={styles.muted} style={{ marginTop: 12 }}>
                 미리보기 ({preview.name} 선생님이 받는 모습)
@@ -386,7 +403,8 @@ export function SendChatView(props: IProps): React.ReactElement {
                   <span className={styles.avatar}>{shortName(data.me.displayName).slice(0, 1)}</span>
                   {shortName(data.me.displayName)} → {preview.name}
                 </div>
-                <div dangerouslySetInnerHTML={{ __html: messageHtml(personalize(text.trim(), preview)) }} />
+                {importance !== 'normal' && <div className={styles.ceImpTag}>{importance === 'urgent' ? '🔔 긴급!' : '❗ 중요!'}</div>}
+                <div className={styles.chatPreviewBody} dangerouslySetInnerHTML={{ __html: safeChatHtml(personalizeHtml(html, preview.name)) }} />
                 {files.map((f) => (
                   <div key={f.name} className={styles.attPreview}>
                     📄 {f.name}
@@ -431,7 +449,7 @@ export function SendChatView(props: IProps): React.ReactElement {
               <PrimaryButton
                 iconProps={{ iconName: 'Send' }}
                 text={sel.length ? `${sel.length}명에게 보내기` : '보내기'}
-                disabled={!sel.length || !text.trim()}
+                disabled={!sel.length || !html}
                 onClick={() => send(sel)}
               />
             )}

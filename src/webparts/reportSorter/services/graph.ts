@@ -509,7 +509,8 @@ export class Graph {
   }
 
   /** 1:1 채팅을 만들거나(이미 있으면 그 채팅을 돌려받음) 메시지를 보낸다 */
-  public async sendOneOnOne(myId: string, otherId: string, html: string, attachments?: IChatAttachment[]): Promise<void> {
+  /** 1:1 채팅으로 보낸다. 긴급이 거절되면 중요로 다시 보내고, 실제로 붙은 중요도를 돌려준다 */
+  public async sendOneOnOne(myId: string, otherId: string, html: string, attachments?: IChatAttachment[], importance: ChatImportance = 'normal'): Promise<ChatImportance> {
     const chat = await this.call<{ id: string }>('POST', '/chats', {
       chatType: 'oneOnOne',
       members: [myId, otherId].map((id) => ({
@@ -518,13 +519,33 @@ export class Graph {
         'user@odata.bind': `https://graph.microsoft.com/v1.0/users('${id}')`
       }))
     });
-    const tags = (attachments || []).map((a) => `<attachment id="${a.id}"></attachment>`).join('');
-    await this.call('POST', `/chats/${chat.id}/messages`, {
-      body: { contentType: 'html', content: html + tags },
-      ...(attachments && attachments.length
-        ? { attachments: attachments.map((a) => ({ id: a.id, contentType: 'reference', contentUrl: a.url, name: a.name })) }
-        : {})
-    });
+    return postChatMessage(this, chat.id, html, attachments || [], importance);
+  }
+}
+
+export type ChatImportance = 'normal' | 'high' | 'urgent';
+
+/** 채팅 한 통 보내기(첨부·중요도). 긴급이 거절되면(400) 중요로 다시 보낸다 */
+export async function postChatMessage(
+  graph: Pick<Graph, 'call'>,
+  chatId: string,
+  html: string,
+  attachments: IChatAttachment[],
+  importance: ChatImportance = 'normal'
+): Promise<ChatImportance> {
+  const tags = attachments.map((a) => `<attachment id="${a.id}"></attachment>`).join('');
+  const body = (imp: ChatImportance): unknown => ({
+    body: { contentType: 'html', content: html + tags },
+    ...(imp !== 'normal' ? { importance: imp } : {}),
+    ...(attachments.length ? { attachments: attachments.map((a) => ({ id: a.id, contentType: 'reference', contentUrl: a.url, name: a.name })) } : {})
+  });
+  try {
+    await graph.call('POST', `/chats/${chatId}/messages`, body(importance));
+    return importance;
+  } catch (e) {
+    if (importance !== 'urgent' || !isStatus(e, 400)) throw e;
+    await graph.call('POST', `/chats/${chatId}/messages`, body('high'));
+    return 'high';
   }
 }
 

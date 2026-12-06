@@ -66,3 +66,72 @@ export function safeChatHtml(html: string): string {
   clean(root, doc);
   return root.innerHTML;
 }
+
+// ---------------------------------------------------------------- 보낼 글(입력 칸 → Teams)
+
+const EDIT_KEEP = ['B', 'STRONG', 'I', 'EM', 'U', 'S', 'STRIKE', 'DEL', 'UL', 'OL', 'LI', 'A', 'BR', 'P', 'DIV', 'BLOCKQUOTE', 'PRE', 'CODE'];
+
+function cleanEdit(el: Element): void {
+  for (const node of Array.prototype.slice.call(el.childNodes) as Node[]) {
+    if (node.nodeType === 3) continue;
+    if (node.nodeType !== 1) {
+      el.removeChild(node);
+      continue;
+    }
+    const c = node as Element;
+    const tag = c.tagName.toUpperCase();
+    if (DROP.indexOf(tag) >= 0 || tag === 'IMG') {
+      el.removeChild(c);
+      continue;
+    }
+    cleanEdit(c);
+    if (EDIT_KEEP.indexOf(tag) < 0) {
+      while (c.firstChild) el.insertBefore(c.firstChild, c);
+      el.removeChild(c);
+      continue;
+    }
+    const href = tag === 'A' ? (c.getAttribute('href') || '').trim() : '';
+    for (const a of Array.prototype.slice.call(c.attributes) as Attr[]) c.removeAttribute(a.name);
+    if (tag === 'A') {
+      if (/^(https?:|mailto:)/i.test(href)) c.setAttribute('href', href);
+      else {
+        while (c.firstChild) el.insertBefore(c.firstChild, c);
+        el.removeChild(c);
+      }
+    }
+  }
+}
+
+const blank = (n: Node | null): boolean =>
+  !!n &&
+  ((n.nodeType === 3 && !(n.textContent || '').replace(/\u00a0/g, ' ').trim()) ||
+    (n.nodeType === 1 && ((n as Element).tagName === 'BR' || (/^(DIV|P)$/.test((n as Element).tagName) && !(n as Element).textContent!.replace(/\u00a0/g, ' ').trim() && !(n as Element).querySelector('img')))));
+
+/** 입력 칸(contenteditable)의 HTML → Teams로 보낼 HTML. 허용한 서식만 남기고 앞뒤 빈 줄을 뗀다. 글이 없으면 '' */
+export function editorHtml(html: string): string {
+  const doc = new DOMParser().parseFromString(`<div>${html}</div>`, 'text/html');
+  const root = doc.body.firstElementChild;
+  if (!root) return '';
+  cleanEdit(root);
+  // 빈 목록 줄·빈 목록은 뺀다
+  Array.prototype.slice.call(root.querySelectorAll('li')).forEach((li: Element) => {
+    if (!(li.textContent || '').replace(/\u00a0/g, ' ').trim() && li.parentNode) li.parentNode.removeChild(li);
+  });
+  Array.prototype.slice.call(root.querySelectorAll('ul, ol')).forEach((l: Element) => {
+    if (!l.querySelector('li') && l.parentNode) l.parentNode.removeChild(l);
+  });
+  while (blank(root.firstChild)) root.removeChild(root.firstChild!);
+  while (blank(root.lastChild)) root.removeChild(root.lastChild!);
+  if (!(root.textContent || '').replace(/\u00a0/g, ' ').trim()) return '';
+  return root.innerHTML;
+}
+
+/** 글 → HTML(특수 문자만 바꿈) */
+export function textToHtml(s: string): string {
+  return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c] as string);
+}
+
+/** 보낼 HTML 속 {이름}을 받는 선생님 이름으로 */
+export function personalizeHtml(html: string, name: string): string {
+  return html.replace(/\{\s*이름\s*\}/g, textToHtml(name));
+}

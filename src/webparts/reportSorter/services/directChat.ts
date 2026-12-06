@@ -1,4 +1,4 @@
-import { Graph, IChatAttachment } from './graph';
+import { ChatImportance, Graph, IChatAttachment, postChatMessage } from './graph';
 import { attachmentId } from './teachers';
 
 /**
@@ -20,6 +20,8 @@ export interface IChatMsg {
   /** 사람이 쓴 메시지가 아닌 것(참가자 추가 등) */
   system: boolean;
   files: { name: string; url: string }[];
+  /** 중요(high)·긴급(urgent)이면 */
+  importance?: 'high' | 'urgent';
 }
 
 export interface IRecent {
@@ -36,6 +38,7 @@ interface IRawMsg {
   createdDateTime: string;
   deletedDateTime?: string;
   messageType?: string;
+  importance?: string;
   from?: { user?: { id?: string; displayName?: string }; application?: { displayName?: string } };
   body?: { contentType?: string; content?: string };
   attachments?: { id?: string; contentType?: string; contentUrl?: string; name?: string }[];
@@ -71,7 +74,8 @@ export function toMsg(m: IRawMsg): IChatMsg {
     system: !!m.messageType && m.messageType !== 'message',
     files: (m.attachments || [])
       .filter((a) => a.contentType === 'reference' && a.contentUrl)
-      .map((a) => ({ name: a.name || '파일', url: a.contentUrl as string }))
+      .map((a) => ({ name: a.name || '파일', url: a.contentUrl as string })),
+    ...(m.importance === 'high' || m.importance === 'urgent' ? { importance: m.importance } : {})
   };
 }
 
@@ -204,11 +208,7 @@ export class DirectChat {
     return out;
   }
 
-  public async send(chatId: string, html: string, attachments: IChatAttachment[] = []): Promise<void> {
-    const tags = attachments.map((a) => `<attachment id="${a.id}"></attachment>`).join('');
-    await this.graph.call('POST', `/chats/${chatId}/messages`, {
-      body: { contentType: 'html', content: html + tags },
-      ...(attachments.length ? { attachments: attachments.map((a) => ({ id: a.id, contentType: 'reference', contentUrl: a.url, name: a.name })) } : {})
-    });
+  public async send(chatId: string, html: string, attachments: IChatAttachment[] = [], importance: ChatImportance = 'normal'): Promise<ChatImportance> {
+    return postChatMessage(this.graph, chatId, html, attachments, importance);
   }
 }

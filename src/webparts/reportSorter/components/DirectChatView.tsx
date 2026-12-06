@@ -1,9 +1,10 @@
 import * as React from 'react';
 import { DefaultButton, Link, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
+import { ChatEditor, IChatEditorHandle } from './ChatEditor';
 import styles from './ReportSorter.module.scss';
 import { IAppData } from '../services/config';
-import { Graph, isStatus } from '../services/graph';
-import { ITeacher, messageHtml } from '../services/teachers';
+import { ChatImportance, Graph, isStatus } from '../services/graph';
+import { ITeacher } from '../services/teachers';
 import { DirectChat, IChatMsg, IRecent, mergeMsgs, msgTime, plain } from '../services/directChat';
 import { safeChatHtml } from './safeHtml';
 import { audit } from '../services/audit';
@@ -53,12 +54,17 @@ export function DirectChatView(props: IProps): React.ReactElement {
   const [next, setNext] = React.useState<string>();
   const [loading, setLoading] = React.useState(false);
   const [err, setErr] = React.useState<string>();
-  const [text, setText] = React.useState('');
+  const [hasText, setHasText] = React.useState(false);
+  const [importance, setImportance] = React.useState<ChatImportance>('normal');
+  const editor = React.useRef<IChatEditorHandle>(null);
   const [files, setFiles] = React.useState<File[]>([]);
   const [step, setStep] = React.useState<string>();
   const [sendErr, setSendErr] = React.useState<string>();
   const [dragOver, setDragOver] = React.useState(false);
   const boxRef = React.useRef<HTMLDivElement>(null);
+  const paneRef = React.useRef<HTMLDivElement>(null);
+  const composeRef = React.useRef<HTMLDivElement>(null);
+  const [msgH, setMsgH] = React.useState<number>();
   const fileRef = React.useRef<HTMLInputElement>(null);
   const images = React.useRef<{ [url: string]: Promise<string> }>({});
   const stick = React.useRef(true);
@@ -116,6 +122,47 @@ export function DirectChatView(props: IProps): React.ReactElement {
     };
   }, [chatId, dc, loadRecents]);
 
+  // 대화 칸 높이를 화면에 맞춘다(제목 줄 + 대화 + 입력 칸이 한 화면에 들어오게)
+  const fit = React.useCallback(() => {
+    const pane = paneRef.current;
+    const box = boxRef.current;
+    if (!pane || !box) return;
+    const others = Array.prototype.slice
+      .call(pane.children)
+      .filter((c: HTMLElement) => c !== box)
+      .reduce((sum: number, c: HTMLElement) => sum + c.offsetHeight, 0) as number;
+    const cs = window.getComputedStyle(pane);
+    const pad = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+    const h = Math.max(220, Math.floor(window.innerHeight - others - pad - 24));
+    setMsgH((old) => (old === h ? old : h));
+  }, []);
+  React.useLayoutEffect(fit, [fit, sel, err, files.length, step, sendErr]);
+  React.useEffect(() => {
+    window.addEventListener('resize', fit);
+    const RO = (window as unknown as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
+    const ro = RO && composeRef.current ? new RO(() => fit()) : undefined;
+    if (ro && composeRef.current) ro.observe(composeRef.current);
+    return () => {
+      window.removeEventListener('resize', fit);
+      if (ro) ro.disconnect();
+    };
+  }, [fit, sel]);
+  // 선생님을 고르면(대화를 다 불러온 뒤) 대화 칸 전체가 화면에 보이게 내린다
+  const wantScroll = React.useRef(false);
+  React.useEffect(() => {
+    wantScroll.current = !!sel;
+  }, [sel]);
+  React.useEffect(() => {
+    const pane = paneRef.current;
+    if (!wantScroll.current || loading || !pane || !msgH) return undefined;
+    const t = window.setTimeout(() => {
+      wantScroll.current = false;
+      const r = pane.getBoundingClientRect();
+      if (r.top < 0 || r.bottom > window.innerHeight + 2) pane.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    }, 60);
+    return () => window.clearTimeout(t);
+  }, [sel, loading, msgH]);
+
   // 아래쪽을 보고 있었으면 새 메시지가 오면 맨 아래로
   React.useLayoutEffect(() => {
     const el = boxRef.current;
@@ -151,15 +198,18 @@ export function DirectChatView(props: IProps): React.ReactElement {
   };
 
   const send = async (): Promise<void> => {
-    if (!sel || !chatId || (!text.trim() && !files.length) || step) return;
+    const html = editor.current ? editor.current.getHtml() : '';
+    if (!sel || !chatId || (!html && !files.length) || step) return;
     setSendErr(undefined);
     try {
       const att = await dc.attach(files, sel.email, setStep);
       setStep('보내는 중...');
-      await dc.send(chatId, text.trim() ? messageHtml(text.trim()) : '', att);
+      const sentAs = await dc.send(chatId, html, att, importance);
       audit('chat', '1:1 대화 보냄', 1, sel.name);
-      setText('');
+      if (editor.current) editor.current.clear();
       setFiles([]);
+      setImportance('normal');
+      if (importance === 'urgent' && sentAs !== 'urgent') setSendErr('긴급으로는 보낼 수 없어 중요 메시지로 보냈습니다.');
       stick.current = true;
       const r = await dc.messages(chatId);
       setMsgs((m) => mergeMsgs(m, r.items));
@@ -178,7 +228,8 @@ export function DirectChatView(props: IProps): React.ReactElement {
 
   const pick = (t: ITeacher): void => {
     if (sel && sel.id === t.id) return;
-    setText('');
+    if (editor.current) editor.current.clear();
+    setImportance('normal');
     setFiles([]);
     setSendErr(undefined);
     setSel(t);
@@ -237,7 +288,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
         </div>
       </div>
 
-      <div className={`${styles.composePanel} ${styles.dmPane}`}>
+      <div className={`${styles.composePanel} ${styles.dmPane}`} ref={paneRef}>
         {!sel && (
           <div className={styles.empty}>
             <div className={styles.emptyIcon}>💬</div>
@@ -268,6 +319,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
             <div
               className={styles.dmMsgs}
               ref={boxRef}
+              style={msgH ? { height: msgH, flex: 'none' } : undefined}
               onScroll={(e) => {
                 const el = e.currentTarget;
                 stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
@@ -297,6 +349,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
                     {sep}
                     <div className={`${styles.dmRow} ${mine ? styles.dmMine : ''}`}>
                       <div className={styles.dmBubble}>
+                        {!m.deleted && m.importance && <div className={styles.ceImpTag}>{m.importance === 'urgent' ? '🔔 긴급!' : '❗ 중요!'}</div>}
                         {m.deleted ? (
                           <i className={styles.muted}>삭제된 메시지입니다.</i>
                         ) : (
@@ -318,6 +371,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
 
             <div
               className={`${styles.dmCompose} ${dragOver ? styles.active : ''}`}
+              ref={composeRef}
               onDragOver={(e) => {
                 e.preventDefault();
                 setDragOver(true);
@@ -341,39 +395,33 @@ export function DirectChatView(props: IProps): React.ReactElement {
                   ))}
                 </div>
               )}
-              <div className={styles.dmInputRow}>
-                <DefaultButton text="📎" title="파일 붙이기" ariaLabel="파일 붙이기" disabled={!!step} onClick={() => fileRef.current?.click()} styles={{ root: { minWidth: 40, padding: 0 } }} />
-                <TextField
-                  multiline
-                  autoAdjustHeight
-                  rows={1}
-                  resizable={false}
-                  placeholder={`${sel.name} 선생님께 메시지 (Enter 보내기, Shift+Enter 줄바꿈)`}
-                  value={text}
-                  disabled={!!step || !chatId}
-                  onChange={(_, v) => setText(v || '')}
-                  onKeyDown={(e) => {
-                    // 한글 입력 중(조합 중)의 Enter는 보내지 않는다
-                    if (e.key === 'Enter' && !e.shiftKey && !(e.nativeEvent as KeyboardEvent).isComposing) {
-                      e.preventDefault();
-                      send().catch(() => undefined);
-                    }
-                  }}
-                  styles={{ root: { flex: 1 }, field: { maxHeight: 160 } }}
-                />
-                <PrimaryButton text="보내기" iconProps={{ iconName: 'Send' }} disabled={!!step || !chatId || (!text.trim() && !files.length)} onClick={() => send()} />
-                <input
-                  ref={fileRef}
-                  type="file"
-                  multiple
-                  hidden
-                  onChange={(e) => {
-                    const list = e.target.files ? (Array.prototype.slice.call(e.target.files) as File[]) : [];
-                    e.target.value = '';
-                    addFiles(list);
-                  }}
-                />
-              </div>
+              <ChatEditor
+                ref={editor}
+                placeholder={`${sel.name} 선생님께 메시지 (Enter 보내기, Shift+Enter 줄바꿈)`}
+                disabled={!!step || !chatId}
+                enterToSend
+                onSend={() => send().catch(() => undefined)}
+                onChange={(x) => setHasText(!!x.html)}
+                importance={importance}
+                onImportance={setImportance}
+                tools={
+                  <button type="button" className={styles.ceBtn} title="파일 붙이기" aria-label="파일 붙이기" disabled={!!step} onClick={() => fileRef.current?.click()}>
+                    📎
+                  </button>
+                }
+                right={<PrimaryButton text="보내기" iconProps={{ iconName: 'Send' }} disabled={!!step || !chatId || (!hasText && !files.length)} onClick={() => send()} />}
+              />
+              <input
+                ref={fileRef}
+                type="file"
+                multiple
+                hidden
+                onChange={(e) => {
+                  const list = e.target.files ? (Array.prototype.slice.call(e.target.files) as File[]) : [];
+                  e.target.value = '';
+                  addFiles(list);
+                }}
+              />
               {step && <div className={styles.muted}>{step}</div>}
               {sendErr && (
                 <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setSendErr(undefined)}>
