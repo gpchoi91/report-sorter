@@ -19,6 +19,7 @@ import { Guide } from './Guide';
 import { copyText, useCopyFallback } from './Confirm';
 import { IRollRow, buildRollbook } from '../services/rollbook';
 import { XLSX_TYPE, safeFileName, saveBlob } from '../services/download';
+import { GridTab, OverviewTab, StatusTab } from './LookupOverview';
 
 /** 명렬표 엑셀 내려받기 단추 */
 function RollbookButton(props: { title: string; rows: IRollRow[] }): React.ReactElement {
@@ -45,7 +46,7 @@ interface IProps {
   data: IAppData;
 }
 
-type Tab = 'student' | 'class' | 'course' | 'homeroom';
+type Tab = 'student' | 'class' | 'course' | 'grid' | 'status' | 'overview' | 'homeroom';
 
 const BLOCK_COLORS: { [b: string]: string } = {
   A: '#5b5fc7',
@@ -121,6 +122,8 @@ export function LookupView(props: IProps): React.ReactElement {
   const [kBlock, setKBlock] = React.useState<string>('');
   const [kFilter, setKFilter] = React.useState('');
   const [courseKey, setCourseKey] = React.useState<string | undefined>();
+  // 편성표·분반 현황·한눈에 보기(함께 쓰는 학년)
+  const [oGrade, setOGrade] = React.useState<number>(data.myClass?.grade || 2);
 
   if (!tt) {
     return (
@@ -181,6 +184,15 @@ export function LookupView(props: IProps): React.ReactElement {
             <b>분반 명단</b>: 수업을 고르면 수강 학생 명단이 나오고, 이름이나 계정을 한 번에 복사할 수 있습니다. <b>내 수업만</b>을 누르면 선생님 수업만 보입니다.
           </li>
           <li>
+            <b>이동반 편성표</b>: 학년의 블록 × 이동반 표로 어느 반에 무슨 수업·선생님·강의실이 있는지 봅니다. 엑셀로 내려받아 인쇄할 수 있습니다.
+          </li>
+          <li>
+            <b>분반 현황</b>: 수업마다 인원과 어느 반 학생이 몇 명 오는지 봅니다. 블록 평균보다 너무 적거나 많은 수업에 색이 붙습니다.
+          </li>
+          <li>
+            <b>한눈에 보기</b>: 학년 전체의 블록별·과목별 요약과, 반 학생들이 블록마다 몇 개 수업으로 흩어지는지 봅니다.
+          </li>
+          <li>
             <b>담임 명단</b>: 학년별 담임 선생님과 반 학생 수를 한눈에 봅니다. 이메일을 학년 단위로 한 번에 복사할 수 있습니다.
           </li>
           <li>
@@ -196,10 +208,13 @@ export function LookupView(props: IProps): React.ReactElement {
         </MessageBar>
       )}
 
-      <Pivot selectedKey={tab} onLinkClick={(i) => i && setTab(i.props.itemKey as Tab)}>
+      <Pivot selectedKey={tab} onLinkClick={(i) => i && setTab(i.props.itemKey as Tab)} overflowBehavior="menu">
         <PivotItem headerText="학생 찾기" itemKey="student" itemIcon="Search" />
         <PivotItem headerText="반별 조회" itemKey="class" itemIcon="Group" />
         <PivotItem headerText="분반 명단" itemKey="course" itemIcon="BulletedList" />
+        <PivotItem headerText="이동반 편성표" itemKey="grid" itemIcon="Table" />
+        <PivotItem headerText="분반 현황" itemKey="status" itemIcon="BarChartVertical" />
+        <PivotItem headerText="한눈에 보기" itemKey="overview" itemIcon="ViewDashboard" />
         <PivotItem headerText="담임 명단" itemKey="homeroom" itemIcon="ContactList" />
       </Pivot>
 
@@ -257,6 +272,9 @@ export function LookupView(props: IProps): React.ReactElement {
             copy={copy}
           />
         )}
+        {tab === 'grid' && <GridTab tt={tt} grade={oGrade} setGrade={setOGrade} openCourse={openCourse} openClass={openClass} />}
+        {tab === 'status' && <StatusTab tt={tt} grade={oGrade} setGrade={setOGrade} openCourse={openCourse} openClass={openClass} />}
+        {tab === 'overview' && <OverviewTab tt={tt} grade={oGrade} setGrade={setOGrade} openCourse={openCourse} openClass={openClass} />}
         {tab === 'homeroom' && <HomeroomTab data={data} tt={tt} openClass={openClass} copy={copy} />}
       </div>
       {copyEl}
