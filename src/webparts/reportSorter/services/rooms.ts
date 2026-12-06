@@ -124,7 +124,7 @@ export class RoomStore {
       } catch (e) {
         // 409: 그사이 다른 분이 파일을 만듦, 412: 그사이 다른 분이 고침 → 다시
         if (isStatus(e, 409) || isStatus(e, 412)) {
-          await new Promise((r) => setTimeout(r, 200 + Math.random() * 400));
+          await new Promise((resolve) => setTimeout(resolve, 200 + Math.random() * 400));
           continue;
         }
         throw e;
