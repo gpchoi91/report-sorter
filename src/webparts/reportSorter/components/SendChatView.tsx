@@ -296,22 +296,7 @@ export function SendChatView(props: IProps): React.ReactElement {
           <div className={styles.panelTitle}>
             <span className={styles.badge}>1</span> 받는 선생님 고르기
           </div>
-          {(() => {
-            const everyone = teachers.map((t) => t.id).filter((id) => id !== myId);
-            const all = allIn(everyone);
-            return (
-              <div className={styles.groupRow}>
-                <Checkbox
-                  label={`전체 선생님 모두 고르기 (${everyone.length}명)`}
-                  checked={all}
-                  indeterminate={!all && someIn(everyone)}
-                  disabled={busy || everyone.length === 0}
-                  onChange={(_, c) => setMany(everyone, !!c)}
-                />
-              </div>
-            );
-          })()}
-          <div className={styles.groupRow}>{groups.map((g) => groupChip(g))}</div>
+          <div className={styles.groupRow}>{[{ key: 'all', label: '전체 선생님', icon: '🏫', ids: teachers.map((t) => t.id) }, ...groups].map((g) => groupChip(g))}</div>
           {saved.length > 0 && (
             <div className={styles.groupRow}>
               <span className={styles.muted}>저장한 묶음</span>
