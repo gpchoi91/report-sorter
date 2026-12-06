@@ -1,0 +1,76 @@
+import * as React from 'react';
+import { IAppConfig, IAppData, IAppSettings, IPerson, isAdmin, saveSettingsAs } from '../services/config';
+import { Graph } from '../services/graph';
+import { shortName } from '../services/classify';
+import { addedPeople, notifyNewManagers } from '../services/handover';
+import { audit } from '../services/audit';
+import { PersonPicker } from './PersonPicker';
+
+/**
+ * 담당자(관리자 포함) 바꾸기 창. 관리자와 그 기능의 담당자 본인이 쓸 수 있다(인수인계).
+ * 저장하면 앱 설정 파일에 쓰고, 고르면 새로 들어온 사람에게 1:1 채팅으로 알린다.
+ */
+export function ManagerPicker(props: {
+  graph: Graph;
+  data: IAppData;
+  config: IAppConfig;
+  appName: string;
+  appLink?: string;
+  /** 설정 항목 이름(변경 기록용) */
+  settingsKey: string;
+  /** 알림에 쓸 역할 이름(예: '수업 변경 안내 담당자') */
+  role: string;
+  current: IPerson[];
+  apply: (s: IAppSettings, list: IPerson[]) => IAppSettings;
+  onSettings: (s: IAppSettings) => void;
+  onDismiss: () => void;
+  onNotified?: (r: { sent: number; failed: string[] }) => void;
+}): React.ReactElement {
+  const { graph, data, config } = props;
+  const myMail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
+  const myName = shortName(data.me.displayName);
+  const admin = isAdmin(config, data);
+  const isMe = (p: IPerson): boolean => (p.email ? p.email.toLowerCase() === myMail : p.name === myName);
+  const adminRole = props.settingsKey === 'admins';
+  return (
+    <PersonPicker
+      graph={graph}
+      data={data}
+      config={config}
+      title={`${props.role} 바꾸기`}
+      subText={
+        adminRole
+          ? '관리자는 ⚙️ 관리 화면을 쓰고, 오류·개선 요청을 받습니다. 여러 명이면 요청이 모두에게 갑니다.'
+          : `선생님을 넣거나 빼서 인수인계할 수 있습니다. 담당자가 없어도 관리자는 언제나 이 기능을 쓰고 담당자를 정할 수 있습니다.`
+      }
+      initial={props.current.slice()}
+      minCount={adminRole ? 1 : 0}
+      notifyLabel="새로 들어온 선생님께 채팅으로 알리기"
+      warn={(list) =>
+        props.current.some(isMe) && !list.some(isMe) && (adminRole || !admin)
+          ? `선생님 자신이 빠져 있어 저장하면 더는 ${adminRole ? '관리 화면을' : '이 기능을'} 쓸 수 없습니다.`
+          : undefined
+      }
+      onSave={async (list, notify) => {
+        const next = await saveSettingsAs(graph, data, props.apply(data.settings, list), props.settingsKey, myName);
+        props.onSettings(next);
+        const added = addedPeople(props.current, list);
+        const removed = addedPeople(list, props.current);
+        audit(
+          'admin',
+          `${props.role} 바꿈`,
+          list.length,
+          [added.length ? `넣음: ${added.map((p) => p.name).join(', ')}` : '', removed.length ? `뺌: ${removed.map((p) => p.name).join(', ')}` : '']
+            .filter(Boolean)
+            .join(' / ')
+        );
+        if (notify && added.length) {
+          const r = await notifyNewManagers(graph, data.me, added, { role: props.role, appName: props.appName, appLink: props.appLink, byName: myName });
+          if (props.onNotified) props.onNotified(r);
+        }
+        props.onDismiss();
+      }}
+      onDismiss={props.onDismiss}
+    />
+  );
+}

@@ -19,15 +19,14 @@ import {
   IAppSettings,
   IPerson,
   classChangeManagers,
-  isAdmin,
   saveSettings,
-  scheduleFilePath
+  openConfiguredFile
 } from '../services/config';
 import { Graph, IChatAttachment, isStatus } from '../services/graph';
 import { shortName } from '../services/classify';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { IScheduleGrid, parseSchedule } from '../services/schedule';
-import { ITeacher, attachmentId, matchHomeroom, pickTeachers } from '../services/teachers';
+import { ITeacher, attachmentId, matchHomeroom, loadTeacherList, teacherSource } from '../services/teachers';
 import {
   IChangeSet,
   INotice,
@@ -45,7 +44,8 @@ import {
   remindFields
 } from '../services/classChange';
 import { Guide } from './Guide';
-import { PersonPicker } from './PersonPicker';
+import { ManagerPicker } from './ManagerPicker';
+import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
 
 interface IProps {
@@ -53,6 +53,7 @@ interface IProps {
   graph: Graph;
   config: IAppConfig;
   appName: string;
+  appLink?: string;
   onSettings: (s: IAppSettings) => void;
 }
 
@@ -124,26 +125,25 @@ export function ClassChangeView(props: IProps): React.ReactElement {
   const [sendErr, setSendErr] = React.useState<string | undefined>();
   const [remindResult, setRemindResult] = React.useState<{ ok: number; error?: string; url?: string } | undefined>();
   const [ask, confirmEl] = useConfirm();
-  const admin = isAdmin(config, data);
   const managers = classChangeManagers(config, data.settings);
   const managerNames = managers.map((p) => p.name).join(', ') || myName;
   const withManager = (t: string): string => t.replace(/\{\s*담당자\s*\}/g, managerNames);
   const [mgrEdit, setMgrEdit] = React.useState<IPerson[] | undefined>();
+  const [handover, setHandover] = React.useState<string | undefined>();
 
   // 선생님 계정 + 학기 시간표
   const load = React.useCallback(() => {
     setLoadErr(undefined);
     setTeachers(undefined);
     const upn = data.me.userPrincipalName || data.me.mail || '';
-    const group = config.teacherGroupMail !== undefined ? config.teacherGroupMail : DEFAULT_CONFIG.teacherGroupMail;
-    (group ? graph.listGroupUsers(group) : graph.listUsers())
-      .then((u) => setTeachers(pickTeachers(u, upn.slice(upn.lastIndexOf('@') + 1))))
+    loadTeacherList(graph, teacherSource(config, data.settings, DEFAULT_CONFIG.teacherGroupMail), upn)
+    .then(setTeachers)
       .catch((e) =>
         setLoadErr(isStatus(e, 403) ? '선생님 목록을 읽을 권한이 없습니다. 관리자 권한 승인을 확인해 주세요.' : (e as Error).message)
       );
     (async () => {
-      const buf = await graph.download(data.rosterDriveId, scheduleFilePath(config));
-      const wb = await loadWorkbook('schedule.xlsx', buf);
+      const f = await openConfiguredFile(graph, config, data, 'schedule');
+      const wb = await loadWorkbook('schedule.xlsx', f.buf);
       const s = parseSchedule(wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w) })));
       if (!s.teacher) throw new Error('교사시간표를 찾지 못했습니다.');
       setBase(s.teacher);
@@ -291,6 +291,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         return;
       }
     }
+    let okCount = 0;
     for (let i = 0; i < targets.length; i++) {
       const r = targets[i];
       const nm = r.notice.name;
@@ -298,11 +299,13 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       setStatus((s) => ({ ...s, [nm]: { state: 'sending' } }));
       try {
         await graph.sendOneOnOne(myId, r.teacher!.id, noticeHtml(r.notice, withManager(texts.head), withManager(texts.foot), props.appName), att);
+        okCount++;
         setStatus((s) => ({ ...s, [nm]: { state: 'ok' } }));
       } catch (e) {
         setStatus((s) => ({ ...s, [nm]: { state: 'fail', error: (e as Error).message } }));
       }
     }
+    audit('classChange', retry ? '수업 변경 안내 다시 보냄' : '수업 변경 안내 보냄', okCount, file ? file.name : undefined);
     if (remind && !retry) await saveReminders(list);
     // 고친 머리말·맺음말은 앱 설정 폴더에 저장해 다른 담당자·다른 컴퓨터에서도 그대로 쓴다
     const prev = data.settings.classChangeTexts;
@@ -390,14 +393,14 @@ export function ClassChangeView(props: IProps): React.ReactElement {
             {p.name} 선생님
           </span>
         ))}
-        {admin && (
-          <DefaultButton
-            text="👤 담당자 바꾸기"
-            onClick={() => {
-              setMgrEdit(managers.slice());
-            }}
-          />
-        )}
+        {managers.length === 0 && <span className={styles.muted}>담당자 없음(관리자만 사용)</span>}
+        <DefaultButton
+          text="👤 담당자 바꾸기"
+          onClick={() => {
+            setMgrEdit(managers.slice());
+          }}
+        />
+        {handover && <span className={styles.muted}>{handover}</span>}
       </div>
       <Guide title="이렇게 쓰세요">
         <ul>
@@ -662,19 +665,18 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         </div>
       </div>
       {mgrEdit && (
-        <PersonPicker
+        <ManagerPicker
           graph={graph}
           data={data}
           config={config}
-          title="수업 변경 담당자 바꾸기"
-          subText="이 기능(타일)이 보일 선생님을 고릅니다. 관리 담당자에게는 언제나 보입니다."
-          initial={mgrEdit}
-          onSave={async (list) => {
-            const next: IAppSettings = { ...data.settings, classChangeManagers: list, updatedBy: myName, updatedAt: new Date().toISOString() };
-            await saveSettings(graph, data, next);
-            props.onSettings(next);
-            setMgrEdit(undefined);
-          }}
+          appName={props.appName}
+          appLink={props.appLink}
+          settingsKey="classChangeManagers"
+          role="수업 변경 안내 담당자"
+          current={mgrEdit}
+          apply={(st, list) => ({ ...st, classChangeManagers: list })}
+          onSettings={props.onSettings}
+          onNotified={(r) => setHandover(`새 담당자 ${r.sent}명에게 알렸습니다.${r.failed.length ? ` (못 보냄: ${r.failed.join(', ')})` : ''}`)}
           onDismiss={() => setMgrEdit(undefined)}
         />
       )}

@@ -15,7 +15,7 @@ function esc(s: string): string {
   return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c] as string);
 }
 
-/** 관리 담당자에게 보낼 채팅 내용 */
+/** 관리자에게 보낼 채팅 내용 */
 export function buildFeedbackHtml(o: { appName: string; kind: string; from: string; feature: string; text: string; when: string }): string {
   return [
     `<b>📮 ${esc(o.appName)} ${esc(o.kind)} 요청</b><br>`,
@@ -36,7 +36,7 @@ export function FeedbackButton(props: { graph: Graph; config: IAppConfig; data: 
   const [result, setResult] = React.useState<{ ok: boolean; text: string } | undefined>();
 
   const admins = adminList(props.config, props.data.settings);
-  const toName = admins.map((p) => p.name).join(', ') || '관리 담당자';
+  const toName = admins.map((p) => p.name).join(', ') || '관리자';
 
   const close = (): void => {
     setOpen(false);
@@ -55,7 +55,7 @@ export function FeedbackButton(props: { graph: Graph; config: IAppConfig; data: 
       if (!targets.length)
         throw new Error(
           found.some((u) => u && u.id === props.data.me.id)
-            ? '관리 담당자 본인 계정이라 자기 자신에게는 채팅을 보낼 수 없습니다. 다른 선생님 계정으로 시험해 주세요.'
+            ? '관리자 본인 계정이라 자기 자신에게는 채팅을 보낼 수 없습니다. 다른 선생님 계정으로 시험해 주세요.'
             : `받는 사람(${toName})을 학교 계정에서 찾지 못했습니다.`
         );
       const d = new Date();
@@ -79,7 +79,7 @@ export function FeedbackButton(props: { graph: Graph; config: IAppConfig; data: 
 
   return (
     <>
-      <button type="button" className={styles.navBtn} onClick={() => setOpen(true)} title="오류나 바라는 점을 관리 담당자에게 보냅니다">
+      <button type="button" className={styles.navBtn} onClick={() => setOpen(true)} title="오류나 바라는 점을 관리자에게 보냅니다">
         📮 <span className={styles.navText}>오류·개선 요청</span>
       </button>
       <Dialog

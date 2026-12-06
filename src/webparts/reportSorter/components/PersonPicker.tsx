@@ -3,7 +3,7 @@ import { DefaultButton, Dialog, DialogFooter, DialogType, MessageBar, MessageBar
 import styles from './ReportSorter.module.scss';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, IPerson } from '../services/config';
 import { Graph } from '../services/graph';
-import { ITeacher, pickTeachers, searchTeachers } from '../services/teachers';
+import { ITeacher, loadTeacherList, teacherSource, searchTeachers } from '../services/teachers';
 
 interface IProps {
   graph: Graph;
@@ -16,7 +16,9 @@ interface IProps {
   minCount?: number;
   /** 저장 전에 한 번 더 알릴 말(없으면 바로 저장) */
   warn?: (list: IPerson[]) => string | undefined;
-  onSave: (list: IPerson[]) => Promise<void>;
+  /** 있으면 '새로 들어온 사람에게 채팅으로 알리기' 체크박스를 보인다(기본 켬) */
+  notifyLabel?: string;
+  onSave: (list: IPerson[], notify: boolean) => Promise<void>;
   onDismiss: () => void;
 }
 
@@ -29,14 +31,14 @@ export function PersonPicker(props: IProps): React.ReactElement {
   const [saving, setSaving] = React.useState(false);
   const [err, setErr] = React.useState<string | undefined>();
   const [warning, setWarning] = React.useState<string | undefined>();
+  const [notify, setNotify] = React.useState(true);
 
   React.useEffect(() => {
     const upn = data.me.userPrincipalName || data.me.mail || '';
-    const group = config.teacherGroupMail !== undefined ? config.teacherGroupMail : DEFAULT_CONFIG.teacherGroupMail;
-    (group ? graph.listGroupUsers(group) : graph.listUsers())
-      .then((u) => setTeachers(pickTeachers(u, upn.slice(upn.lastIndexOf('@') + 1))))
+    loadTeacherList(graph, teacherSource(config, data.settings, DEFAULT_CONFIG.teacherGroupMail), upn)
+    .then(setTeachers)
       .catch((e) => setErr(`선생님 목록을 읽지 못했습니다: ${(e as Error).message}`));
-  }, [graph, data.me, config.teacherGroupMail]);
+  }, [graph, data.me, config.teacherGroupMail, data.settings.teacherSource]);
 
   const min = props.minCount || 0;
   const same = (p: IPerson, t: ITeacher): boolean => (p.email ? p.email.toLowerCase() === t.email.toLowerCase() : p.name === t.name);
@@ -51,7 +53,7 @@ export function PersonPicker(props: IProps): React.ReactElement {
     setSaving(true);
     setErr(undefined);
     try {
-      await props.onSave(list);
+      await props.onSave(list, !!props.notifyLabel && notify);
     } catch (e) {
       setErr(`저장하지 못했습니다: ${(e as Error).message}`);
       setSaving(false);
@@ -113,6 +115,11 @@ export function PersonPicker(props: IProps): React.ReactElement {
         })}
       </div>
       {list.length < min && <p className={styles.muted}>적어도 {min}명은 있어야 합니다.</p>}
+      {props.notifyLabel && (
+        <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, margin: '10px 0 4px', cursor: 'pointer' }}>
+          <input type="checkbox" checked={notify} disabled={saving} onChange={(e) => setNotify(e.target.checked)} /> {props.notifyLabel}
+        </label>
+      )}
       {warning && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
           {warning} 그래도 저장하려면 한 번 더 [저장]을 누르세요.

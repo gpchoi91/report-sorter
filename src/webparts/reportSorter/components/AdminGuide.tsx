@@ -3,128 +3,43 @@ import { DefaultButton, Link, MessageBar, MessageBarType } from '@fluentui/react
 import { REMIND_COLUMNS, REMIND_LIST } from '../services/classChange';
 import { isStatus } from '../services/graph';
 import styles from './ReportSorter.module.scss';
-import { IAppConfig, IAppData, IAppSettings, IPerson, adminList, isAdmin, saveSettings, scheduleFilePath } from '../services/config';
-import { shortName } from '../services/classify';
-import { PersonPicker } from './PersonPicker';
-import { Graph, IDriveItem } from '../services/graph';
+import { IAppConfig, IAppData, configuredFileUrl } from '../services/config';
+import { Graph } from '../services/graph';
 import { BACKUP_FOLDER } from '../services/processor';
 
-/** 관리 담당자용 안내. 접혀 있고, 열 때만 명단 파일 링크를 찾는다 */
-export function AdminGuide({
-  data,
-  graph,
-  config,
-  onSettings
-}: {
+interface IProps {
   data: IAppData;
   graph: Graph;
   config: IAppConfig;
-  onSettings: (s: IAppSettings) => void;
-}): React.ReactElement {
-  const [open, setOpen] = React.useState(false);
-  const [roster, setRoster] = React.useState<IDriveItem | undefined>();
-  const [schedFile, setSchedFile] = React.useState<IDriveItem | undefined>();
+}
 
+/** 관리 › 파일·연결 탭 아래 도움말: 명단 엑셀 모양, 저장 위치, 새 학년도 할 일, 설정과 소스 */
+export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElement {
+  const [roster, setRoster] = React.useState<string | undefined>();
+  const [schedFile, setSchedFile] = React.useState<string | undefined>();
   React.useEffect(() => {
-    if (!open || roster) return;
-    graph
-      .getItemByPath(data.rosterDriveId, config.rosterFilePath)
-      .then(setRoster)
-      .catch(() => undefined);
-    graph
-      .getItemByPath(data.rosterDriveId, scheduleFilePath(config))
-      .then(setSchedFile)
-      .catch(() => undefined);
-  }, [open, roster, graph, data.rosterDriveId, config.rosterFilePath]);
-
-  const admins = adminList(config, data.settings);
-  const amAdmin = isAdmin(config, data);
-  const myMail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
-  const [adminEdit, setAdminEdit] = React.useState<IPerson[] | undefined>();
-  const [listState, setListState] = React.useState<{ busy?: boolean; url?: string; made?: boolean; error?: string }>({});
-  const listName = config.remindListName || REMIND_LIST;
-  const makeList = async (): Promise<void> => {
-    setListState({ busy: true });
-    try {
-      const siteId = await graph.getSiteId(config.siteUrl);
-      const found = await graph.getList(siteId, listName);
-      const l = found || (await graph.createList(siteId, listName, REMIND_COLUMNS));
-      setListState({ url: l.webUrl, made: !found });
-    } catch (e) {
-      setListState({
-        error: isStatus(e, 403) ? '목록을 만들 권한이 없습니다. 사이트 소유자 계정으로 시도하거나 아래처럼 직접 만들어 주세요.' : (e as Error).message
-      });
-    }
-  };
-
+    configuredFileUrl(graph, config, data, 'roster').then(setRoster).catch(() => undefined);
+    configuredFileUrl(graph, config, data, 'schedule').then(setSchedFile).catch(() => undefined);
+  }, [graph, config, data.rosterDriveId, data.settings.files]);
   const noEmail = data.homerooms.filter((h) => !h.teacherEmail);
-  const fileName = config.rosterFilePath.split('/').pop();
-  const folder = config.rosterFilePath.split('/').slice(0, -1).join(' › ');
-
+  const fileName = '학생·담임 명단 엑셀';
+  const folder = data.settings.files && data.settings.files.roster ? '관리에서 정한 공유 링크' : config.rosterFilePath.split('/').slice(0, -1).join(' › ');
   return (
-    <details className={styles.admin} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
-      <summary>🔧 관리 담당자 전용 안내 <span className={styles.muted}>(관리 담당자에게만 보입니다)</span></summary>
+    <details className={styles.admin}>
+      <summary>📖 명단·시간표 엑셀 모양과 새 학년도 할 일</summary>
       <div className={styles.adminBody}>
-        <h4>📁 앱 설정 폴더</h4>
-        <p>
-          관리 담당자·수업 변경 담당자·수업 변경 문구는 <b>편의 기능 설정.json</b>에, 선생님마다의 채팅 묶음·올린 기록·설명 보기 여부는{' '}
-          <b>사용자 설정/계정.json</b>에 저장됩니다(이 컴퓨터가 아니라 학교 SharePoint라 어느 기기에서 열어도 같습니다).{' '}
-          {data.settingsLoc.webUrl ? (
-            <Link href={data.settingsLoc.webUrl} target="_blank">
-              (앱 설정 폴더 열기)
-            </Link>
-          ) : (
-            <span className={styles.badText}>공유 링크 폴더를 열지 못해 예전 위치({data.settingsLoc.path})를 쓰고 있습니다.</span>
-          )}
-        </p>
-
-        <h4>👤 관리 담당자</h4>
-        <p>
-          지금 관리 담당자: <b>{admins.map((p) => `${p.name} 선생님`).join(', ')}</b>. &apos;📮 오류·개선 요청&apos;을 받고, 수업 변경 담당자와 관리
-          담당자를 바꿀 수 있습니다.{' '}
-          {amAdmin && <DefaultButton text="관리 담당자 바꾸기" onClick={() => setAdminEdit(admins.slice())} />}
-        </p>
-        {adminEdit && (
-          <PersonPicker
-            graph={graph}
-            data={data}
-            config={config}
-            title="관리 담당자 바꾸기"
-            subText="오류·개선 요청을 받고 담당자를 바꿀 수 있는 선생님입니다. 여러 명이면 요청이 모두에게 갑니다."
-            initial={adminEdit}
-            minCount={1}
-            warn={(list) =>
-              list.some((p) => (p.email || '').toLowerCase() === myMail)
-                ? undefined
-                : '선생님 자신이 빠져 있어 저장하면 더는 관리 담당자 기능을 쓸 수 없습니다.'
-            }
-            onSave={async (list) => {
-              const next: IAppSettings = {
-                ...data.settings,
-                admins: list,
-                updatedBy: shortName(data.me.displayName),
-                updatedAt: new Date().toISOString()
-              };
-              await saveSettings(graph, data, next);
-              onSettings(next);
-              setAdminEdit(undefined);
-            }}
-            onDismiss={() => setAdminEdit(undefined)}
-          />
-        )}
-
         <h4>1. 학생·담임 명단은 이 엑셀 하나에서 읽습니다</h4>
         <p>
           <b>{fileName}</b>{' '}
           {roster ? (
-            <Link href={roster.webUrl} target="_blank">
+            <Link href={roster} target="_blank">
               (파일 열기)
             </Link>
           ) : (
             <span className={styles.muted}>(링크를 찾는 중…)</span>
           )}
           <br />
-          <span className={styles.muted}>위치: 사이트 문서 › {folder}</span>
+          <span className={styles.muted}>위치: {folder}</span>
         </p>
         <ul>
           <li>
@@ -146,9 +61,9 @@ export function AdminGuide({
             {data.timetableError && <span className={styles.badText}> 읽기 오류: {data.timetableError}</span>}
           </li>
           <li>
-            <b>시간표 확인</b>은 명단 엑셀과 같은 폴더의 <code>시간표(담임, 반별).xlsx</code>{' '}
+            <b>시간표 확인</b>은 시간표 엑셀{' '}
             {schedFile ? (
-              <Link href={schedFile.webUrl} target="_blank">
+              <Link href={schedFile} target="_blank">
                 (파일 열기)
               </Link>
             ) : (
@@ -158,7 +73,7 @@ export function AdminGuide({
             (요일 줄 + 교시 줄) 시트를 읽습니다. 학기가 바뀌면 같은 모양으로 내용만 바꾸면 됩니다.
           </li>
           <li>
-            <b>선생님께 채팅 보내기</b>는 {config.teacherGroupMail || '학교 계정 전체'} 그룹 구성원만 보여 주며(config.ts의 teacherGroupMail), Entra 계정의 부서(department)로 묶고, 직함(jobTitle)에 &apos;부장&apos;이 들어간 선생님을 부장 묶음에 넣습니다.
+            <b>선생님께 채팅 보내기</b>는 &apos;선생님 명단&apos; 탭에서 정한 그룹 구성원을 보여 주며, Entra 계정의 부서(department)로 묶고, 직함(jobTitle)에 &apos;부장&apos;이 들어간 선생님을 부장 묶음에 넣습니다.
           </li>
           <li>열 이름(첫 줄)은 바꾸지 마세요. 줄 순서나 다른 열은 자유롭게 바꿔도 됩니다. 고치면 앱을 새로 고침할 때 바로 반영됩니다.</li>
         </ul>
@@ -186,11 +101,49 @@ export function AdminGuide({
           <li>학년도 폴더와 반 폴더는 첫 보고서를 올릴 때 자동으로 생깁니다.</li>
         </ol>
 
-        <h4>4. 수업 변경 당일 알림 흐름(Workflows) 만들기 — 한 번만</h4>
+        <h4>5. 설정과 소스</h4>
+        <ul>
+          <li>
+            사이트 주소와 보고서 최상위 폴더는 소스의 <code>src/webparts/reportSorter/services/config.ts</code>(DEFAULT_CONFIG)에 있습니다. 파일 위치·관리자·담당자·기능 켜기/끄기는 이 관리 화면에서 바꾸며 앱 설정 폴더의 &apos;편의 기능 설정.json&apos;에 저장됩니다. 이 파일을 지우면 config.ts의 feedbackEmail({config.feedbackEmail})이 다시 관리자가 됩니다(잠김 대비).
+            SharePoint 앱(sppkg) 버전은 테넌트 속성 <code>ReportSorterConfig</code>로 덮어쓸 수 있습니다.
+          </li>
+          <li>
+            웹 버전의 로그인 앱(Entra) ID는 <code>web/public/app-config.json</code>에 있습니다. 소스: GitHub 저장소 <code>gpchoi91/report-sorter</code>.
+          </li>
+          <li>
+            ✨ Copilot 버튼은 Microsoft 365 Copilot 라이선스가 있는 교사만 쓸 수 있고, Entra 앱에 Copilot 권한 7가지(Sites.Read.All, Mail.Read,
+            People.Read.All, OnlineMeetingTranscript.Read.All, Chat.Read, ChannelMessage.Read.All, ExternalItem.Read.All)와 관리자 동의가 필요합니다.
+          </li>
+        </ul>
+      </div>
+    </details>
+  );
+}
+
+/** 관리 › 알림·자동화 탭: 수업 변경 당일 알림 목록과 Workflows 흐름 안내 */
+export function AdminAutomation({ graph, config }: IProps): React.ReactElement {
+  const [listState, setListState] = React.useState<{ busy?: boolean; url?: string; made?: boolean; error?: string }>({});
+  const listName = config.remindListName || REMIND_LIST;
+  const makeList = async (): Promise<void> => {
+    setListState({ busy: true });
+    try {
+      const siteId = await graph.getSiteId(config.siteUrl);
+      const found = await graph.getList(siteId, listName);
+      const l = found || (await graph.createList(siteId, listName, REMIND_COLUMNS));
+      setListState({ url: l.webUrl, made: !found });
+    } catch (e) {
+      setListState({
+        error: isStatus(e, 403) ? '목록을 만들 권한이 없습니다. 사이트 소유자 계정으로 시도하거나 아래처럼 직접 만들어 주세요.' : (e as Error).message
+      });
+    }
+  };
+  return (
+    <div>
+        <h4>수업 변경 당일 알림 흐름(Workflows) 만들기 — 한 번만</h4>
         <p>
           수업 변경 안내에서 &apos;당일 알림&apos;을 켜고 보내면 앱이 사이트의 <b>&apos;{config.remindListName || '수업변경 알림'}&apos; 목록</b>(없으면 자동으로 만듦)에
           날짜·받는 사람·메시지를 적어 둡니다. 아래 흐름이 평일 아침마다 그날 줄을 읽어 1:1 채팅을 보냅니다. 수업 변경 안내 타일은
-          담당 선생님과 관리 담당자에게만 보입니다. 담당자는 수업 변경 안내 화면 위쪽의 <b>[담당자 바꾸기]</b>로 관리 담당자만 바꿀 수 있고, 앱 설정 폴더의 편의 기능 설정.json에 저장됩니다.
+          담당 선생님과 관리자에게만 보입니다.
         </p>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', margin: '6px 0' }}>
           <DefaultButton text={listState.busy ? '만드는 중...' : `📋 '${listName}' 목록 만들기(확인)`} disabled={listState.busy} onClick={makeList} />
@@ -236,21 +189,6 @@ export function AdminGuide({
           흐름을 만든 계정이 이 목록을 읽고 고칠 수 있어야 합니다.
         </p>
 
-        <h4>5. 설정과 소스</h4>
-        <ul>
-          <li>
-            사이트 주소, 최상위 폴더, 명단 파일 경로는 소스의 <code>src/webparts/reportSorter/services/config.ts</code>(DEFAULT_CONFIG)에 있습니다. 관리 담당자는 위 [관리 담당자 바꾸기]로 바꾸며 앱 설정 폴더의 &apos;편의 기능 설정.json&apos;에 저장됩니다. 이 파일을 지우면 config.ts의 feedbackEmail({config.feedbackEmail})이 다시 관리 담당자가 됩니다(잠김 대비).
-            SharePoint 앱(sppkg) 버전은 테넌트 속성 <code>ReportSorterConfig</code>로 덮어쓸 수 있습니다.
-          </li>
-          <li>
-            웹 버전의 로그인 앱(Entra) ID는 <code>web/public/app-config.json</code>에 있습니다. 소스: GitHub 저장소 <code>gpchoi91/report-sorter</code>.
-          </li>
-          <li>
-            ✨ Copilot 버튼은 Microsoft 365 Copilot 라이선스가 있는 교사만 쓸 수 있고, Entra 앱에 Copilot 권한 7가지(Sites.Read.All, Mail.Read,
-            People.Read.All, OnlineMeetingTranscript.Read.All, Chat.Read, ChannelMessage.Read.All, ExternalItem.Read.All)와 관리자 동의가 필요합니다.
-          </li>
-        </ul>
-      </div>
-    </details>
+    </div>
   );
 }

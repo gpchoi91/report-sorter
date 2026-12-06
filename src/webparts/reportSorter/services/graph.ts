@@ -357,6 +357,38 @@ export class Graph {
     return out;
   }
 
+  /** 그룹 찾기(메일 주소 또는 이름 앞부분) */
+  public async searchGroups(q: string): Promise<{ id: string; displayName: string; mail?: string }[]> {
+    const v = q.trim().replace(/'/g, "''");
+    if (!v) return [];
+    const filter = v.indexOf('@') > 0 ? `mail eq '${v}'` : `startswith(displayName,'${v}') or startswith(mail,'${v}')`;
+    const r = await this.call<{ value: { id: string; displayName: string; mail?: string }[] }>(
+      'GET',
+      `/groups?$select=id,displayName,mail&$top=20&$filter=${encodeURIComponent(filter)}`
+    );
+    return r.value.filter((g) => !!g.mail);
+  }
+
+  /** 학교 계정 찾기(이름·메일 앞부분) */
+  public async searchUsers(q: string): Promise<IDirUser[]> {
+    const v = q.trim().replace(/'/g, "''");
+    if (!v) return [];
+    const filter = `startswith(displayName,'${v}') or startswith(mail,'${v}') or startswith(userPrincipalName,'${v}')`;
+    const r = await this.call<{ value: IDirUser[] }>(
+      'GET',
+      `/users?$select=id,displayName,mail,userPrincipalName,department,jobTitle,accountEnabled&$top=20&$filter=${encodeURIComponent(filter)}`
+    );
+    return r.value;
+  }
+
+  /** 폴더 안 상대 경로의 항목 지우기(없으면 false) */
+  public async deleteAt(driveId: string, folderId: string, rel: string): Promise<boolean> {
+    const it = await this.childAt(driveId, folderId, rel);
+    if (!it) return false;
+    await this.call('DELETE', `/drives/${driveId}/items/${it.id}`);
+    return true;
+  }
+
   // ---------- 공유 링크로 폴더 찾기, 폴더 기준 파일 읽고 쓰기 ----------
 
   /** SharePoint 공유 링크 → 그 항목(드라이브 id, 항목 id) */
@@ -424,7 +456,7 @@ export class Graph {
     name: string,
     columns: Record<string, unknown>[]
   ): Promise<{ id: string; webUrl: string }> {
-    // 목록 만들기는 Sites.Manage.All이 필요하다(관리 담당자만, 처음 한 번 동의 창이 뜰 수 있음)
+    // 목록 만들기는 Sites.Manage.All이 필요하다(관리자만, 처음 한 번 동의 창이 뜰 수 있음)
     return this.call<{ id: string; webUrl: string }>(
       'POST',
       `/sites/${siteId}/lists`,

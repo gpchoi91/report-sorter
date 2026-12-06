@@ -1,9 +1,10 @@
 import { Graph } from './graph';
-import { IHomeroom, IStudent } from './classify';
+import { IHomeroom, IStudent, shortName } from './classify';
 import { parseHomerooms, parseStudents } from './roster';
 import { loadWorkbook, sheetToRows } from './excelSplit';
 import { buildTimetable, ITimetable } from './timetable';
 import { IStoreLocation, initUserData, readJson, writeJson } from './store';
+import { initAudit } from './audit';
 
 export interface IAppConfig {
   /** 보고서를 저장할 사이트 */
@@ -24,7 +25,7 @@ export interface IAppConfig {
   scheduleFilePath?: string;
   /** 선생님께 채팅 보내기: 이 그룹(메일 주소) 구성원만 목록에 보인다. 비우면 학교 계정 전체 */
   teacherGroupMail?: string;
-  /** '오류·개선 요청'을 받을 관리 담당자 */
+  /** '오류·개선 요청'을 받을 관리자 */
   feedbackEmail?: string;
   feedbackName?: string;
   /** 수업 변경 안내 담당 기본값(이름 또는 이메일). 앱 설정 파일에 담당자가 저장되면 그것을 쓴다 */
@@ -76,14 +77,26 @@ export interface IPerson {
   email?: string;
 }
 
-/** 관리 담당자가 앱 화면에서 바꾸는 설정. 사이트 문서에 JSON 파일로 저장한다 */
+/** 관리자가 앱 화면에서 바꾸는 설정. 사이트 문서에 JSON 파일로 저장한다 */
 export interface IAppSettings {
   /** 수업 변경 안내 담당자(비어 있으면 config 기본값) */
   classChangeManagers?: IPerson[];
-  /** 관리 담당자(오류·개선 요청을 받고 담당자를 바꿀 수 있는 사람). 비어 있으면 config의 feedbackEmail */
+  /** 관리자(오류·개선 요청을 받고 담당자를 바꿀 수 있는 사람). 비어 있으면 config의 feedbackEmail */
   admins?: IPerson[];
   /** 수업 변경 안내 머리말·맺음말(담당자끼리 함께 씀) */
   classChangeTexts?: { head: string; foot: string };
+  /** 기능별 켜기·끄기(없으면 모두 사용) */
+  features?: { [key: string]: IFeatureState };
+  /** 선생님 명단 출처(채팅 보내기·담당자 고르기). 없으면 config.teacherGroupMail */
+  teacherSource?: ITeacherSource;
+  /** 파일 위치(공유 링크). 비우면 config 기본 경로 */
+  files?: { roster?: string; schedule?: string; enroll?: string };
+  /** 처음 화면 공지 */
+  notice?: { text: string; tone?: 'info' | 'warning'; until?: string };
+  /** '새 기능 준비 중' 카드 문구 */
+  soon?: { next?: string; ask?: string };
+  /** 항목별 마지막 변경(누가, 언제) */
+  changes?: { [key: string]: { by: string; at: string } };
   /** 학적변동: 입력 담당자, 알림 채널, 알림 머리말 */
   enrollment?: {
     managers?: IPerson[];
@@ -92,6 +105,24 @@ export interface IAppSettings {
   };
   updatedBy?: string;
   updatedAt?: string;
+}
+
+export type FeatureMode = 'all' | 'admin' | 'off';
+export interface IFeatureState {
+  mode: FeatureMode;
+  /** 일반 선생님께 보일 '점검 중' 이유 */
+  note?: string;
+  /** 관리자만·끔일 때 일반 선생님 화면에서 타일을 아예 숨김(기본: '점검 중' 회색 타일) */
+  hide?: boolean;
+}
+
+export interface ITeacherSource {
+  /** 그룹 메일 주소들(구성원을 합침) */
+  groups: { mail: string; name?: string }[];
+  /** 그룹 밖에서 더할 선생님 */
+  include?: IPerson[];
+  /** 뺄 계정(이메일, 소문자) */
+  exclude?: string[];
 }
 
 export const SETTINGS_FOLDER = '00. 앱 설정';
@@ -149,8 +180,19 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
       ? await graph.getDefaultDriveId(await graph.getSiteId(cfg.rosterSiteUrl))
       : driveId;
 
-  const [me, buf] = await Promise.all([graph.me(), graph.download(rosterDriveId, cfg.rosterFilePath)]);
-  const wb = await loadWorkbook(cfg.rosterFilePath, buf);
+  // 설정을 먼저 읽는다(관리자가 명단 파일 위치를 바꿨을 수 있음)
+  const me = await graph.me();
+  const settingsLoc = await findSettingsFolder(graph, cfg, driveId);
+  const [settings] = await Promise.all([
+    loadSettings(graph, settingsLoc),
+    initUserData(graph, settingsLoc, me.mail || me.userPrincipalName || me.id, me.id)
+  ]);
+
+  initAudit(graph, settingsLoc, shortName(me.displayName), me.mail || me.userPrincipalName || me.id);
+
+  const rf = await openConfiguredFile(graph, cfg, { rosterDriveId, settings }, 'roster');
+  const buf = rf.buf;
+  const wb = await loadWorkbook('roster.xlsx', buf);
   const rowsOf = (sheet: string): string[][] => {
     const ws = wb.getWorksheet(sheet);
     if (!ws) throw new Error(`명단 엑셀에 '${sheet}' 시트가 없습니다.`);
@@ -177,12 +219,89 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
     timetableError = (e as Error).message;
   }
 
-  const settingsLoc = await findSettingsFolder(graph, cfg, driveId);
-  const [settings] = await Promise.all([
-    loadSettings(graph, settingsLoc),
-    initUserData(graph, settingsLoc, me.mail || me.userPrincipalName || me.id, me.id)
-  ]);
   return { driveId, rosterDriveId, homerooms, students, me, myClass, timetable, timetableError, settings, settingsLoc };
+}
+
+export type FileKind = 'roster' | 'schedule' | 'enroll';
+export const FILE_LABEL: Record<FileKind, string> = {
+  roster: '학생·담임 명단 엑셀',
+  schedule: '시간표 엑셀',
+  enroll: '학적변동 엑셀'
+};
+
+/** 관리자가 정한 공유 링크(없으면 config 기본) */
+export function fileLink(cfg: IAppConfig, settings: IAppSettings, kind: FileKind): string | undefined {
+  const f = settings.files || {};
+  if (kind === 'roster') return f.roster;
+  if (kind === 'schedule') return f.schedule;
+  return f.enroll || cfg.enrollFileUrl || DEFAULT_CONFIG.enrollFileUrl;
+}
+
+/** 설정된 파일 내려받기: 공유 링크가 있으면 링크로, 없으면 기본 경로로 */
+export async function openConfiguredFile(
+  graph: Graph,
+  cfg: IAppConfig,
+  data: Pick<IAppData, 'rosterDriveId' | 'settings'>,
+  kind: FileKind,
+  linkOverride?: string
+): Promise<{ buf: ArrayBuffer; webUrl?: string; name?: string }> {
+  const link = linkOverride !== undefined ? linkOverride : fileLink(cfg, data.settings, kind);
+  if (link) {
+    const it = await graph.resolveShare(link);
+    const buf = await graph.call<ArrayBuffer>('GET', `/drives/${it.driveId}/items/${it.id}/content`, undefined, undefined, undefined, true);
+    return { buf, webUrl: it.webUrl };
+  }
+  const path = kind === 'roster' ? cfg.rosterFilePath : scheduleFilePath(cfg);
+  const buf = await graph.download(data.rosterDriveId, path);
+  const item = await graph.getItemByPath(data.rosterDriveId, path).catch(() => undefined);
+  return { buf, webUrl: item && item.webUrl };
+}
+
+/** 파일 웹 주소만(열기 링크용) */
+export async function configuredFileUrl(
+  graph: Graph,
+  cfg: IAppConfig,
+  data: Pick<IAppData, 'rosterDriveId' | 'settings'>,
+  kind: FileKind
+): Promise<string | undefined> {
+  const link = fileLink(cfg, data.settings, kind);
+  if (link) {
+    const it = await graph.resolveShare(link).catch(() => undefined);
+    if (!it) return undefined;
+    const full = await graph
+      .call<{ webUrl: string }>('GET', `/drives/${it.driveId}/items/${it.id}?$select=webUrl`)
+      .catch(() => undefined);
+    return full ? full.webUrl : it.webUrl;
+  }
+  if (kind === 'enroll') return undefined;
+  const item = await graph
+    .getItemByPath(data.rosterDriveId, kind === 'roster' ? cfg.rosterFilePath : scheduleFilePath(cfg))
+    .catch(() => undefined);
+  return item && item.webUrl;
+}
+
+/** 기능 상태 */
+export function featureState(settings: IAppSettings, key: string): IFeatureState {
+  return (settings.features && settings.features[key]) || { mode: 'all' };
+}
+
+/** 설정 저장 + 바뀐 항목 기록 */
+export async function saveSettingsAs(
+  graph: Graph,
+  data: Pick<IAppData, 'settingsLoc' | 'me'>,
+  settings: IAppSettings,
+  changedKey: string,
+  byName: string
+): Promise<IAppSettings> {
+  const at = new Date().toISOString();
+  const next: IAppSettings = {
+    ...settings,
+    changes: { ...(settings.changes || {}), [changedKey]: { by: byName, at } },
+    updatedBy: byName,
+    updatedAt: at
+  };
+  await saveSettings(graph, data, next);
+  return next;
 }
 
 /** 시간표 엑셀 경로 */
@@ -193,14 +312,14 @@ export function scheduleFilePath(cfg: IAppConfig): string {
   return `${dir}시간표(담임, 반별).xlsx`;
 }
 
-/** 지금 관리 담당자 */
+/** 지금 관리자 */
 export function adminList(cfg: IAppConfig, settings: IAppSettings): IPerson[] {
   if (settings.admins && settings.admins.length) return settings.admins;
   const email = cfg.feedbackEmail || DEFAULT_CONFIG.feedbackEmail;
-  return email ? [{ name: cfg.feedbackName || DEFAULT_CONFIG.feedbackName || '관리 담당자', email }] : [];
+  return email ? [{ name: cfg.feedbackName || DEFAULT_CONFIG.feedbackName || '관리자', email }] : [];
 }
 
-/** 관리 담당자인지 */
+/** 관리자인지 */
 export function isAdmin(cfg: IAppConfig, data: Pick<IAppData, 'me' | 'settings'>): boolean {
   const mail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
   return !!mail && adminList(cfg, data.settings).some((p) => (p.email || '').trim().toLowerCase() === mail);
@@ -208,11 +327,12 @@ export function isAdmin(cfg: IAppConfig, data: Pick<IAppData, 'me' | 'settings'>
 
 /** 지금 수업 변경 안내 담당자 */
 export function classChangeManagers(cfg: IAppConfig, settings: IAppSettings): IPerson[] {
-  if (settings.classChangeManagers && settings.classChangeManagers.length) return settings.classChangeManagers;
+  // 한 번이라도 앱에서 정했으면(빈 목록 포함) 그것을 쓴다
+  if (settings.classChangeManagers) return settings.classChangeManagers;
   return (cfg.classChangeManagers || DEFAULT_CONFIG.classChangeManagers || []).map((x) => (x.indexOf('@') > 0 ? { name: x, email: x } : { name: x }));
 }
 
-/** 수업 변경 안내를 쓸 수 있는 선생님인지(관리 담당자는 언제나) */
+/** 수업 변경 안내를 쓸 수 있는 선생님인지(관리자는 언제나) */
 export function isClassChangeManager(cfg: IAppConfig, data: Pick<IAppData, 'me' | 'settings'>, myName: string): boolean {
   if (isAdmin(cfg, data)) return true;
   const mail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
@@ -221,12 +341,12 @@ export function isClassChangeManager(cfg: IAppConfig, data: Pick<IAppData, 'me' 
   );
 }
 
-/** 지금 학적변동 입력 담당자(지정 전이면 빈 목록 → 관리 담당자만) */
+/** 지금 학적변동 입력 담당자(지정 전이면 빈 목록 → 관리자만) */
 export function enrollManagers(settings: IAppSettings): IPerson[] {
   return (settings.enrollment && settings.enrollment.managers) || [];
 }
 
-/** 학적변동 입력 탭을 쓸 수 있는 선생님인지(관리 담당자는 언제나) */
+/** 학적변동 입력 탭을 쓸 수 있는 선생님인지(관리자는 언제나) */
 export function isEnrollManager(cfg: IAppConfig, data: Pick<IAppData, 'me' | 'settings'>, myName: string): boolean {
   if (isAdmin(cfg, data)) return true;
   const mail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();

@@ -1,5 +1,5 @@
 import { userGet, userSet } from './store';
-import { IDirUser } from './graph';
+import { Graph, IDirUser } from './graph';
 import { IHomeroom, shortName } from './classify';
 
 /** 선생님께 채팅 보내기: 받는 사람 목록과 묶음 */
@@ -122,4 +122,61 @@ export function loadSavedGroups(_userId: string): ISavedGroup[] {
 
 export function storeSavedGroups(_userId: string, groups: ISavedGroup[]): void {
   userSet('chatGroups', groups);
+}
+
+/** 지금 설정의 선생님 명단 출처(그룹들 + 더한 사람 − 뺀 사람) */
+export function teacherSource(
+  cfg: { teacherGroupMail?: string },
+  settings: { teacherSource?: { groups: { mail: string; name?: string }[]; include?: { name: string; email?: string }[]; exclude?: string[] } },
+  defaultGroup?: string
+): { groups: { mail: string; name?: string }[]; include: { name: string; email?: string }[]; exclude: string[] } {
+  if (settings.teacherSource) {
+    return {
+      groups: settings.teacherSource.groups || [],
+      include: settings.teacherSource.include || [],
+      exclude: (settings.teacherSource.exclude || []).map((x) => x.toLowerCase())
+    };
+  }
+  const g = cfg.teacherGroupMail !== undefined ? cfg.teacherGroupMail : defaultGroup;
+  return { groups: g ? [{ mail: g }] : [], include: [], exclude: [] };
+}
+
+/** 그룹 여러 개를 합쳐 선생님 목록을 만든다(그룹이 없으면 학교 계정 전체) */
+export async function loadTeacherList(
+  graph: Graph,
+  src: { groups: { mail: string }[]; include: { name: string; email?: string }[]; exclude: string[] },
+  myUpn: string
+): Promise<ITeacher[]> {
+  const domain = myUpn.slice(myUpn.lastIndexOf('@') + 1);
+  let users: IDirUser[] = [];
+  if (src.groups.length) {
+    const lists = await Promise.all(src.groups.map((g) => graph.listGroupUsers(g.mail)));
+    users = ([] as IDirUser[]).concat(...lists);
+  } else {
+    users = await graph.listUsers();
+  }
+  const seen: { [id: string]: boolean } = {};
+  users = users.filter((u) => (seen[u.id] ? false : (seen[u.id] = true)));
+  const wanted = src.include.filter((p) => p.email && !users.some((u) => lower(u.mail || u.userPrincipalName) === lower(p.email)));
+  for (const p of wanted) {
+    const u = await graph
+      .call<IDirUser>('GET', `/users/${encodeURIComponent(p.email!)}?$select=id,displayName,mail,userPrincipalName,department,jobTitle,accountEnabled`)
+      .catch(() => undefined);
+    if (u) users.push(u);
+  }
+  const ex = src.exclude.map(lower);
+  const extra = src.include.map((p) => lower(p.email));
+  // 더한 사람은 도메인·학생 계정 거르기와 상관없이 넣는다
+  const base = pickTeachers(users, domain);
+  const forced = users
+    .filter((u) => extra.indexOf(lower(u.mail || u.userPrincipalName)) >= 0 && !base.some((t) => t.id === u.id))
+    .map((u) => ({
+      id: u.id,
+      name: shortName(u.displayName),
+      displayName: u.displayName,
+      email: u.mail || u.userPrincipalName,
+      dept: (u.department || '').trim() || NO_DEPT,
+      title: (u.jobTitle || '').trim()
+    }));
+  return base.concat(forced).filter((t) => ex.indexOf(lower(t.email)) < 0);
 }

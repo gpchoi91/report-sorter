@@ -15,7 +15,9 @@ import {
   TextField
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, enrollManagers, isAdmin, isEnrollManager, saveSettings } from '../services/config';
+import { IAppConfig, IAppData, IAppSettings, enrollManagers, fileLink, isAdmin, isEnrollManager, saveSettingsAs } from '../services/config';
+import { audit } from '../services/audit';
+import { ManagerPicker } from './ManagerPicker';
 import { Graph } from '../services/graph';
 import { shortName } from '../services/classify';
 import {
@@ -46,7 +48,6 @@ import {
   CHANNEL_SCOPES
 } from '../services/enrollment';
 import { Guide } from './Guide';
-import { PersonPicker } from './PersonPicker';
 import { useConfirm } from './Confirm';
 
 interface IProps {
@@ -80,10 +81,8 @@ export function EnrollmentView(props: IProps): React.ReactElement {
   const managers = enrollManagers(data.settings);
   const channel = data.settings.enrollment && data.settings.enrollment.channel;
 
-  const store = React.useMemo(
-    () => new EnrollmentStore(graph, config.enrollFileUrl || DEFAULT_CONFIG.enrollFileUrl || ''),
-    [graph, config.enrollFileUrl]
-  );
+  const enrollLink = fileLink(config, data.settings, 'enroll') || '';
+  const store = React.useMemo(() => new EnrollmentStore(graph, enrollLink), [graph, enrollLink]);
   const [book, setBook] = React.useState<IEnrollBook | undefined>();
   const [rows, setRows] = React.useState<IEnrollRow[]>([]);
   const [loadErr, setLoadErr] = React.useState<string | undefined>();
@@ -91,6 +90,7 @@ export function EnrollmentView(props: IProps): React.ReactElement {
   const [editing, setEditing] = React.useState<IEnrollRow | undefined>();
   const [pending, setPending] = React.useState<IEnrollEntry[]>([]);
   const [mgrEdit, setMgrEdit] = React.useState(false);
+  const [handover, setHandover] = React.useState<string | undefined>();
   const [chEdit, setChEdit] = React.useState(false);
   const [confirm, confirmEl] = useConfirm();
 
@@ -108,13 +108,13 @@ export function EnrollmentView(props: IProps): React.ReactElement {
   React.useEffect(load, [load]);
 
   const saveEnroll = async (patch: Partial<NonNullable<IAppSettings['enrollment']>>): Promise<void> => {
-    const next: IAppSettings = {
-      ...data.settings,
-      enrollment: { ...(data.settings.enrollment || {}), ...patch },
-      updatedBy: myName,
-      updatedAt: new Date().toISOString()
-    };
-    await saveSettings(graph, data, next);
+    const next = await saveSettingsAs(
+      graph,
+      data,
+      { ...data.settings, enrollment: { ...(data.settings.enrollment || {}), ...patch } },
+      `enrollment.${Object.keys(patch).join(',')}`,
+      myName
+    );
     props.onSettings(next);
   };
 
@@ -149,9 +149,10 @@ export function EnrollmentView(props: IProps): React.ReactElement {
             </span>
           ))
         ) : (
-          <span className={styles.muted}>아직 지정 안 됨(관리 담당자만 입력)</span>
+          <span className={styles.muted}>담당자 없음(관리자만 입력)</span>
         )}
-        {admin && <DefaultButton text="👤 담당자 바꾸기" onClick={() => setMgrEdit(true)} />}
+        {manager && <DefaultButton text="👤 담당자 바꾸기" onClick={() => setMgrEdit(true)} />}
+        {handover && <span className={styles.muted}>{handover}</span>}
         {manager && (
           <>
             <span className={styles.muted} style={{ marginLeft: 8 }}>
@@ -237,17 +238,18 @@ export function EnrollmentView(props: IProps): React.ReactElement {
       )}
 
       {mgrEdit && (
-        <PersonPicker
+        <ManagerPicker
           graph={graph}
           data={data}
           config={config}
-          title="학적변동 입력 담당자 바꾸기"
-          subText="'학적변동 입력' 탭이 보일 선생님을 고릅니다. 관리 담당자에게는 언제나 보입니다."
-          initial={managers}
-          onSave={async (list) => {
-            await saveEnroll({ managers: list });
-            setMgrEdit(false);
-          }}
+          appName={props.appName}
+          appLink={props.appLink}
+          settingsKey="enrollment.managers"
+          role="학적변동 입력 담당자"
+          current={managers}
+          apply={(st, list) => ({ ...st, enrollment: { ...(st.enrollment || {}), managers: list } })}
+          onSettings={props.onSettings}
+          onNotified={(r) => setHandover(`새 담당자 ${r.sent}명에게 알렸습니다.${r.failed.length ? ` (못 보냄: ${r.failed.join(', ')})` : ''}`)}
           onDismiss={() => setMgrEdit(false)}
         />
       )}
@@ -612,9 +614,11 @@ function InputTab(
     try {
       if (editing) {
         await store.update(editing, e);
+        audit('enrollment', '학적변동 고침', 1, `${editing.row}행 ${e.id} ${e.name}`);
         setMsg({ type: MessageBarType.success, text: `${editing.row}행을 고쳤습니다.` });
       } else {
         const row = await store.add(e);
+        audit('enrollment', `학적변동 입력(${e.kind})`, 1, `${e.id} ${e.name}`);
         props.setPending([...pending, { ...e }]);
         setMsg({ type: MessageBarType.success, text: `${e.name} 학생(${e.kind})을 엑셀 ${row}행에 기록했습니다.` });
       }
@@ -632,6 +636,7 @@ function InputTab(
     setSaving(true);
     try {
       await store.update(editing, undefined);
+      audit('enrollment', '학적변동 지움', 1, `${editing.row}행 ${editing.id} ${editing.name}`);
       setMsg({ type: MessageBarType.success, text: `${editing.row}행을 지웠습니다.` });
       props.onChanged();
       reset();
@@ -651,6 +656,7 @@ function InputTab(
     setPostMsg(undefined);
     try {
       const r = await postToChannel(graph, channel, html, { title: subject.trim() || undefined, image });
+      audit('enrollment', '채널 알림 올림', chosen.length, `${channel.teamName} › ${channel.channelName}`);
       const where = `${channel.teamName} › ${channel.channelName}`;
       const text: Record<string, string> = {
         bannerImage: `${where} 채널에 배경 이미지 알림으로 올렸습니다.`,
@@ -784,7 +790,7 @@ function InputTab(
           </div>
           {!channel && (
             <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-              알림을 올릴 채널이 아직 없습니다. {props.admin ? "위의 '📢 채널 정하기'로 채널을 골라 주세요." : '관리 담당자에게 채널을 정해 달라고 해 주세요.'}
+              알림을 올릴 채널이 아직 없습니다. {props.admin ? "위의 '📢 채널 정하기'로 채널을 골라 주세요." : '관리자에게 채널을 정해 달라고 해 주세요.'}
             </MessageBar>
           )}
           {pending.length === 0 ? (
@@ -885,7 +891,7 @@ function InputTab(
 
 // ---------------------------------------------------------------- 채널 고르기
 
-function ChannelPicker(props: {
+export function ChannelPicker(props: {
   graph: Graph;
   initial?: IChannelRef;
   onSave: (ch: IChannelRef) => Promise<void>;

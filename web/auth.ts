@@ -138,6 +138,6 @@ export function loginErrorText(e: unknown): string {
   const raw = err.message || String(e);
   if (code === 'user_cancelled' || /user_cancelled/.test(raw))
     return '로그인 창이 닫혔습니다. 아래 [다시 로그인]을 눌러 주세요. 계속 같으면 Teams 앱을 최신으로 업데이트하거나 [브라우저에서 열기]로 들어가 주세요.';
-  if (/consent|AADSTS65001|AADSTS90094/.test(raw)) return '관리자 동의가 필요한 권한이 있습니다. 관리 담당자에게 알려 주세요. (' + raw + ')';
+  if (/consent|AADSTS65001|AADSTS90094/.test(raw)) return '관리자 동의가 필요한 권한이 있습니다. 관리자에게 알려 주세요. (' + raw + ')';
   return raw;
 }

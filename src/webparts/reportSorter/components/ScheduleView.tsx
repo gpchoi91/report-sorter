@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { ComboBox, DefaultButton, IComboBox, IComboBoxOption, Link, MessageBar, MessageBarType, Pivot, PivotItem, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { IAppConfig, IAppData, scheduleFilePath } from '../services/config';
+import { IAppConfig, IAppData, openConfiguredFile } from '../services/config';
 import { Graph } from '../services/graph';
 import { shortName } from '../services/classify';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
@@ -30,7 +30,6 @@ type Tab = 'teacher' | 'class';
 
 export function ScheduleView(props: IProps): React.ReactElement {
   const { data, graph, config } = props;
-  const path = scheduleFilePath(config);
   const [sched, setSched] = React.useState<ISchedule | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
   const [fileUrl, setFileUrl] = React.useState<string | undefined>();
@@ -43,17 +42,14 @@ export function ScheduleView(props: IProps): React.ReactElement {
     setErr(undefined);
     setSched(undefined);
     (async () => {
-      const buf = await graph.download(data.rosterDriveId, path);
-      const wb = await loadWorkbook('schedule.xlsx', buf);
+      const f = await openConfiguredFile(graph, config, data, 'schedule');
+      setFileUrl(f.webUrl);
+      const wb = await loadWorkbook('schedule.xlsx', f.buf);
       const s = parseSchedule(wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w) })));
       if (!s.teacher && !s.cls) throw new Error('교사시간표·학급시간표 표를 찾지 못했습니다.');
       setSched(s);
     })().catch((e) => setErr((e as Error).message));
-    graph
-      .getItemByPath(data.rosterDriveId, path)
-      .then((i) => setFileUrl(i?.webUrl))
-      .catch(() => undefined);
-  }, [graph, data.rosterDriveId, path]);
+  }, [graph, config, data.rosterDriveId, data.settings.files]);
   React.useEffect(load, [load]);
 
   if (err)
@@ -61,7 +57,7 @@ export function ScheduleView(props: IProps): React.ReactElement {
       <MessageBar messageBarType={MessageBarType.error} isMultiline>
         시간표를 읽지 못했습니다: {err}
         <br />
-        파일 위치: {path} <Link onClick={load}>다시 시도</Link>
+        관리자에게 시간표 파일 위치(⚙️ 관리 › 파일·연결)를 확인해 달라고 해 주세요. <Link onClick={load}>다시 시도</Link>
       </MessageBar>
     );
   if (!sched) return <Spinner size={SpinnerSize.large} label="시간표를 불러오는 중..." />;

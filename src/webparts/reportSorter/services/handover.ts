@@ -1,0 +1,46 @@
+import { Graph } from './graph';
+import { IPerson } from './config';
+
+function esc(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+const key = (p: IPerson): string => (p.email || p.name).trim().toLowerCase();
+
+/** 새로 들어온 사람만 */
+export function addedPeople(before: IPerson[], after: IPerson[]): IPerson[] {
+  const had = before.map(key);
+  return after.filter((p) => had.indexOf(key(p)) < 0);
+}
+
+/**
+ * 새 담당자에게 1:1 채팅으로 알린다. 자기 자신은 건너뛴다.
+ * 돌려주는 값: 보낸 사람 수와 실패한 이름
+ */
+export async function notifyNewManagers(
+  graph: Graph,
+  me: { id: string; displayName: string },
+  added: IPerson[],
+  o: { role: string; appName: string; appLink?: string; byName: string }
+): Promise<{ sent: number; failed: string[] }> {
+  let sent = 0;
+  const failed: string[] = [];
+  for (const p of added) {
+    try {
+      const u = await graph.findUser(p.email, p.name);
+      if (!u) throw new Error('not found');
+      if (u.id === me.id) continue;
+      const html = [
+        `<b>👋 ${esc(p.name)} 선생님, ${esc(o.role)}로 지정되셨습니다.</b><br>`,
+        `${esc(o.byName)} 선생님이 ${esc(o.appName)} 앱에서 지정했습니다.<br>`,
+        o.appLink ? `👉 <a href="${esc(o.appLink)}">${esc(o.appName)} 열기</a><br>` : '',
+        `<br><i>※ ${esc(o.appName)} 앱에서 자동으로 보낸 메시지입니다. 답장하지 않으셔도 됩니다.</i>`
+      ].join('');
+      await graph.sendOneOnOne(me.id, u.id, html);
+      sent++;
+    } catch {
+      failed.push(p.name);
+    }
+  }
+  return { sent, failed };
+}

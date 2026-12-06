@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { audit } from '../services/audit';
 import {
   Checkbox,
   ComboBox,
@@ -325,6 +326,7 @@ function UploadFlow({
         );
       }
       out.forEach((x) => onSaved(year, x.activity, x.results));
+      out.forEach((x) => audit('upload', '보고서 올림', x.results.length, `${x.activity} (${x.results.length}개 반)`));
       setResults(out);
     } catch (e) {
       setError((e as Error).message);

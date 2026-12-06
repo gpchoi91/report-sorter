@@ -2,9 +2,9 @@ import * as React from 'react';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, createTheme, Theme } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IReportSorterProps } from './IReportSorterProps';
-import { IAppData, adminList, isAdmin, isClassChangeManager, loadAppData } from '../services/config';
+import { IAppData, adminList, featureState, isAdmin, isClassChangeManager, loadAppData } from '../services/config';
 import { IDriveItem } from '../services/graph';
-import { AdminGuide } from './AdminGuide';
+import { AdminView, DEFAULT_SOON } from './AdminView';
 import { shortName } from '../services/classify';
 import { UploadView } from './UploadView';
 import { HomeroomView } from './HomeroomView';
@@ -17,7 +17,7 @@ import { FeedbackButton } from './Feedback';
 import { LOGO_URI } from './logo';
 import { Guide, HelpToggle } from './Guide';
 
-type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'lookup' | 'schedule';
+type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'lookup' | 'schedule' | 'admin';
 
 export const APP_NAME = '대진고 편의 기능';
 
@@ -79,8 +79,23 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     who: '모든 선생님(입력은 담당 선생님)',
     desc: '전입·전출·자퇴 등 학적변동 학생을 반·이름으로 찾아보고, 학년별·학급별 인원 변화를 확인합니다.',
     color: '#0d9488'
+  },
+  {
+    key: 'admin',
+    icon: '⚙️',
+    title: '관리',
+    who: '관리자',
+    desc: '담당자·권한, 기능 켜기·끄기, 선생님 명단, 파일 연결, 사용 기록, 처음 화면 공지를 한곳에서 관리합니다.',
+    color: '#475569',
+    managersOnly: true
   }
 ];
+
+/** 오늘(YYYY-MM-DD) */
+function todayIso(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
 
 // Teams 다크 테마에 맞춘 Fluent UI 색
 const darkTheme: Theme = createTheme({
@@ -156,9 +171,24 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     }
   };
 
-  const manager = !!data && isClassChangeManager(props.config, data, shortName(data.me.displayName));
-  const features = FEATURES.filter((f) => !f.managersOnly || manager);
-  const feature = features.find((f) => f.key === role);
+  const myName = data ? shortName(data.me.displayName) : '';
+  const admin = !!data && isAdmin(props.config, data);
+  const manager = !!data && isClassChangeManager(props.config, data, myName);
+  /** 타일 상태: open = 쓸 수 있음, paused = '점검 중' 회색 타일, hidden = 안 보임 */
+  const tileState = (f: (typeof FEATURES)[number]): 'open' | 'paused' | 'hidden' => {
+    if (!data) return 'hidden';
+    if (f.key === 'admin') return admin ? 'open' : 'hidden';
+    if (f.key === 'classChange' && !manager) return 'hidden';
+    const st = featureState(data.settings, f.key);
+    if (st.mode === 'all') return 'open';
+    if (admin) return st.mode === 'admin' ? 'open' : 'paused';
+    // 일반 선생님: 관리자가 고른 대로 '점검 중' 회색 타일 또는 숨김
+    return st.hide ? 'hidden' : 'paused';
+  };
+  const features = FEATURES.filter((f) => tileState(f) !== 'hidden');
+  const feature = features.find((f) => f.key === role && tileState(f) === 'open');
+  const notice = data && data.settings.notice && data.settings.notice.text.trim() && (!data.settings.notice.until || data.settings.notice.until >= todayIso()) ? data.settings.notice : undefined;
+  const soon = { ...DEFAULT_SOON, ...((data && data.settings.soon) || {}) };
   // 담당자가 바뀌어 더는 쓸 수 없는 기능이 저장돼 있으면 처음 화면으로
   React.useEffect(() => {
     if (data && role && !feature) choose(undefined);
@@ -221,6 +251,11 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 </a>
               )}
             </div>
+            {notice && (
+              <MessageBar messageBarType={notice.tone === 'warning' ? MessageBarType.warning : MessageBarType.info} isMultiline>
+                <span style={{ whiteSpace: 'pre-wrap' }}>📢 {notice.text}</span>
+              </MessageBar>
+            )}
             <Guide title="처음 쓰시나요?">
               <p>{APP_NAME}은 선생님 업무를 돕는 기능을 모아 둔 앱입니다. 지금은 채팅 보내기, 학생 보고서 기능 두 가지, 학적변동, 수업·분반 조회, 시간표 확인이 있습니다.</p>
               <ul>
@@ -231,16 +266,33 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 <li>선생님이나 반의 주간 시간표를 보려면 <b>시간표 확인</b>을 고르세요.</li>
                 <li>전입·전출·자퇴 학생을 확인하려면 <b>학적변동</b>을 고르세요.</li>
                 <li>학생 시간표, 반별 수업, 이동반 명단을 찾으려면 <b>수업·분반 조회</b>를 고르세요.</li>
+                {admin && <li>담당자·기능 켜기·끄기·선생님 명단 같은 설정은 맨 끝 <b>⚙️ 관리</b>에서 바꿉니다(관리자에게만 보입니다).</li>}
+                <li>회색 <b>점검 중</b> 타일은 관리자가 잠시 멈춘 기능입니다.</li>
                 <li>기능 안에서는 오른쪽 위 <b>← 처음 화면</b>이나 왼쪽 위 학교 이름을 누르면 이 화면으로 돌아옵니다.</li>
               </ul>
             </Guide>
             <div className={styles.roleGrid}>
-              {features.map((f) => (
+              {features.map((f) => {
+                if (tileState(f) === 'paused') {
+                  const st = featureState(data.settings, f.key);
+                  return (
+                    <div key={f.key} className={`${styles.roleCard} ${styles.paused}`} aria-disabled="true">
+                      <div className={styles.icon}>{f.icon}</div>
+                      <h2>{f.title}</h2>
+                      <div className={styles.who}>🔧 점검 중</div>
+                      <p>{st.note || '관리자가 잠시 이 기능을 멈췄습니다. 곧 다시 열립니다.'}</p>
+                    </div>
+                  );
+                }
+                return (
                 <button key={f.key} className={styles.roleCard} style={{ borderTopColor: f.color }} onClick={() => choose(f.key)}>
                   <div className={styles.icon} style={{ background: `${f.color}22` }}>
                     {f.icon}
                   </div>
-                  <h2>{f.title}</h2>
+                  <h2>
+                    {f.title}
+                    {f.key !== 'admin' && featureState(data.settings, f.key).mode === 'admin' && <span className={styles.adminOnly}>🔒 관리자만</span>}
+                  </h2>
                   <div className={styles.who} style={{ color: f.color }}>
                     {f.who}
                   </div>
@@ -249,39 +301,51 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                     시작하기 →
                   </span>
                 </button>
-              ))}
+                );
+              })}
               <div className={`${styles.roleCard} ${styles.soon}`}>
                 <div className={styles.icon}>🧩</div>
                 <h2>새 기능 준비 중</h2>
                 <p>
-                  <b>다음 기능 업데이트</b>: 경건반 안내, 중식지도 안내, 등교 지도 안내
+                  <b>다음 기능 업데이트</b>: {soon.next}
                 </p>
-                <p>필요한 기능이 있으면 교육정보부에 알려주세요.</p>
+                {soon.ask && <p>{soon.ask}</p>}
                 <p className={styles.adminLine}>
-                  👤 관리 담당자: <b>{adminList(props.config, data.settings).map((p) => `${p.name} 선생님`).join(', ')}</b>
+                  👤 관리자: <b>{adminList(props.config, data.settings).map((p) => `${p.name} 선생님`).join(', ')}</b>
                   <br />
                   <span className={styles.muted}>오류나 바라는 점은 오른쪽 위 📮 버튼으로 보내 주세요.</span>
                 </p>
               </div>
             </div>
-            {isAdmin(props.config, data) && <AdminGuide data={data} graph={props.graph} config={props.config} onSettings={(settings) => setData({ ...data, settings })} />}
           </>
         )}
 
-        {data && role === 'upload' && <UploadView data={data} graph={props.graph} config={props.config} appLink={props.appLink} />}
-        {data && role === 'homeroom' && <HomeroomView data={data} graph={props.graph} config={props.config} />}
-        {data && role === 'lookup' && <LookupView data={data} />}
-        {data && role === 'chat' && <SendChatView data={data} graph={props.graph} config={props.config} />}
-        {data && role === 'classChange' && manager && (
+        {data && feature && role === 'admin' && (
+          <AdminView
+            data={data}
+            graph={props.graph}
+            config={props.config}
+            appName={APP_NAME}
+            appLink={props.appLink}
+            features={FEATURES.filter((f) => f.key !== 'admin').map((f) => ({ key: f.key, icon: f.icon, title: f.title }))}
+            onSettings={(settings) => setData({ ...data, settings })}
+          />
+        )}
+        {data && feature && role === 'upload' && <UploadView data={data} graph={props.graph} config={props.config} appLink={props.appLink} />}
+        {data && feature && role === 'homeroom' && <HomeroomView data={data} graph={props.graph} config={props.config} />}
+        {data && feature && role === 'lookup' && <LookupView data={data} />}
+        {data && feature && role === 'chat' && <SendChatView data={data} graph={props.graph} config={props.config} />}
+        {data && feature && role === 'classChange' && manager && (
           <ClassChangeView
             data={data}
             graph={props.graph}
             config={props.config}
             appName={APP_NAME}
+            appLink={props.appLink}
             onSettings={(settings) => setData({ ...data, settings })}
           />
         )}
-        {data && role === 'enrollment' && (
+        {data && feature && role === 'enrollment' && (
           <EnrollmentView
             data={data}
             graph={props.graph}
@@ -291,7 +355,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             onSettings={(settings) => setData({ ...data, settings })}
           />
         )}
-        {data && role === 'schedule' && <ScheduleView data={data} graph={props.graph} config={props.config} />}
+        {data && feature && role === 'schedule' && <ScheduleView data={data} graph={props.graph} config={props.config} />}
       </div>
     </ThemeProvider>
   );

@@ -104,7 +104,7 @@ export function LookupView(props: IProps): React.ReactElement {
       <MessageBar messageBarType={MessageBarType.error} isMultiline>
         수업·분반 정보를 읽지 못했습니다: {data.timetableError || '알 수 없는 오류'}
         <br />
-        명단 엑셀의 &apos;이동반 편성(입력)&apos; 시트와 숨김 시트 &apos;학생편성현황(…)&apos;이 있는지 관리 담당자에게 확인해 주세요.
+        명단 엑셀의 &apos;이동반 편성(입력)&apos; 시트와 숨김 시트 &apos;학생편성현황(…)&apos;이 있는지 관리자에게 확인해 주세요.
       </MessageBar>
     );
   }

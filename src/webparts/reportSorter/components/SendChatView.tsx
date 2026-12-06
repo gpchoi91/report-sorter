@@ -28,12 +28,13 @@ import {
   loadSavedGroups,
   messageHtml,
   personalize,
-  pickTeachers,
+  loadTeacherList, teacherSource,
   quickGroups,
   searchTeachers,
   storeSavedGroups
 } from '../services/teachers';
 import { Guide } from './Guide';
+import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
 
 interface IProps {
@@ -78,9 +79,8 @@ export function SendChatView(props: IProps): React.ReactElement {
     setLoadErr(undefined);
     setTeachers(undefined);
     const upn = data.me.userPrincipalName || data.me.mail || '';
-    const group = props.config.teacherGroupMail !== undefined ? props.config.teacherGroupMail : DEFAULT_CONFIG.teacherGroupMail;
-    (group ? graph.listGroupUsers(group) : graph.listUsers())
-      .then((u) => setTeachers(pickTeachers(u, upn.slice(upn.lastIndexOf('@') + 1))))
+    loadTeacherList(graph, teacherSource(props.config, data.settings, DEFAULT_CONFIG.teacherGroupMail), upn)
+    .then(setTeachers)
       .catch((e) =>
         setLoadErr(
           isStatus(e, 403)
@@ -88,7 +88,7 @@ export function SendChatView(props: IProps): React.ReactElement {
             : (e as Error).message
         )
       );
-  }, [graph, data.me, props.config.teacherGroupMail]);
+  }, [graph, data.me, props.config.teacherGroupMail, data.settings.teacherSource]);
   React.useEffect(load, [load]);
 
   if (loadErr)
@@ -240,17 +240,20 @@ export function SendChatView(props: IProps): React.ReactElement {
       setStatus({});
       return;
     }
+    let okCount = 0;
     for (let i = 0; i < targets.length; i++) {
       const t = targets[i];
       setStepText(`보내는 중 (${i + 1}/${targets.length}) ${t.name} 선생님`);
       setStatus((s) => ({ ...s, [t.id]: { state: 'sending' } }));
       try {
         await graph.sendOneOnOne(myId, t.id, messageHtml(personalize(text.trim(), t)), att);
+        okCount++;
         setStatus((s) => ({ ...s, [t.id]: { state: 'ok' } }));
       } catch (e) {
         setStatus((s) => ({ ...s, [t.id]: { state: 'fail', error: (e as Error).message } }));
       }
     }
+    audit('chat', '채팅 보냄', okCount, text.trim().slice(0, 40));
     setStepText('');
     setPhase('done');
   };
