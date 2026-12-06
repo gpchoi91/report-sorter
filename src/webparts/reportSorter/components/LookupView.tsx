@@ -17,6 +17,29 @@ import {
 } from '../services/timetable';
 import { Guide } from './Guide';
 import { copyText, useCopyFallback } from './Confirm';
+import { IRollRow, buildRollbook } from '../services/rollbook';
+import { XLSX_TYPE, safeFileName, saveBlob } from '../services/download';
+
+/** 명렬표 엑셀 내려받기 단추 */
+function RollbookButton(props: { title: string; rows: IRollRow[] }): React.ReactElement {
+  const [busy, setBusy] = React.useState(false);
+  return (
+    <DefaultButton
+      iconProps={{ iconName: 'ExcelDocument' }}
+      text={busy ? '만드는 중...' : '명렬표 엑셀'}
+      title="번호·이름과 빈 체크 칸(수행평가·제출 확인용)이 있는 명렬표를 엑셀로 내려받습니다"
+      disabled={busy || !props.rows.length}
+      onClick={() => {
+        setBusy(true);
+        buildRollbook(props.title, props.rows)
+          .then((buf) => saveBlob(new Blob([buf], { type: XLSX_TYPE }), `${safeFileName(props.title)}.xlsx`))
+          .catch(() => undefined)
+          .then(() => setBusy(false))
+          .catch(() => undefined);
+      }}
+    />
+  );
+}
 
 interface IProps {
   data: IAppData;
@@ -159,6 +182,9 @@ export function LookupView(props: IProps): React.ReactElement {
           </li>
           <li>
             <b>담임 명단</b>: 학년별 담임 선생님과 반 학생 수를 한눈에 봅니다. 이메일을 학년 단위로 한 번에 복사할 수 있습니다.
+          </li>
+          <li>
+            반별 조회와 분반 명단의 <b>명렬표 엑셀</b>을 누르면 번호·이름과 빈 체크 칸이 있는 명렬표(수행평가·제출 확인용)를 내려받습니다.
           </li>
           <li>이름이나 수업을 누르면 해당 화면으로 바로 넘어갑니다. 자료는 교육정보부 명단 엑셀에서 읽어 오며, 앱에서는 고칠 수 없습니다.</li>
         </ul>
@@ -450,14 +476,17 @@ function ClassTab(props: {
         </div>
       </div>
 
-      <Segment
-        items={[
-          { key: 'grid', text: '🗓️ 학생별 블록 표' },
-          { key: 'courses', text: '📖 듣는 수업' }
-        ]}
-        value={props.view}
-        onChange={props.setView}
-      />
+      <div className={styles.filterRow}>
+        <Segment
+          items={[
+            { key: 'grid', text: '🗓️ 학생별 블록 표' },
+            { key: 'courses', text: '📖 듣는 수업' }
+          ]}
+          value={props.view}
+          onChange={props.setView}
+        />
+        <RollbookButton title={`${grade}학년 ${cls}반 명렬표`} rows={students.map((s) => ({ id: s.id, name: s.name, email: s.email }))} />
+      </div>
 
       {students.length === 0 && <p className={styles.muted}>이 반의 학생 정보가 없습니다.</p>}
 
@@ -698,6 +727,7 @@ function CourseDetail(props: {
               )
             }
           />
+          <RollbookButton title={`${c.subject} ${courseLabel(c)} 명렬표`} rows={c.students.map((s) => ({ id: s.id, name: s.name, email: s.email }))} />
           <DefaultButton
             iconProps={{ iconName: 'Mail' }}
             text="계정 복사"

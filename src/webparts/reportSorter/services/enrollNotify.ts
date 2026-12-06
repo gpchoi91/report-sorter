@@ -1,0 +1,70 @@
+import { IHomeroom } from './classify';
+import { IEnrollEntry, classLabel, dotDate, parseId, rowDate } from './enrollment';
+import { ITimetable, courseLabel, sameTeacher } from './timetable';
+
+/** 학적변동을 1:1 채팅으로 알릴 선생님 한 분 */
+export interface IEnrollRecipient {
+  name: string;
+  email?: string;
+  /** 학생별로 왜 받는지('담임', '화작 2학년 B블록 3반') */
+  items: { entry: IEnrollEntry; why: string }[];
+}
+
+const keyOf = (name: string, email?: string): string => (email || name).trim().toLowerCase();
+
+/**
+ * 받는 선생님: 그 반 담임 + (학생이 지금 듣는 수업이 있으면) 그 수업 선생님.
+ * 전입처럼 아직 수업 명단에 없는 학생은 담임만.
+ */
+export function enrollRecipients(entries: IEnrollEntry[], homerooms: IHomeroom[], tt?: ITimetable): IEnrollRecipient[] {
+  const out: IEnrollRecipient[] = [];
+  const byKey: { [k: string]: IEnrollRecipient } = {};
+  const add = (name: string, email: string | undefined, entry: IEnrollEntry, why: string): void => {
+    const n = name.replace(/\(.*\)/g, '').trim();
+    if (!n) return;
+    const k = keyOf(n, email);
+    if (!byKey[k]) out.push((byKey[k] = { name: n, email, items: [] }));
+    if (!byKey[k].items.some((x) => x.entry === entry && x.why === why)) byKey[k].items.push({ entry, why });
+  };
+  for (const e of entries) {
+    const p = parseId(e.id);
+    if (p) {
+      const h = homerooms.find((x) => x.grade === p.grade && x.cls === p.cls);
+      if (h && h.teacherName) add(h.teacherName, h.teacherEmail, e, '담임');
+    }
+    const s = tt && tt.byId[e.id];
+    if (s) {
+      for (const c of s.courses) {
+        if (!c.teacher) continue;
+        // '김OO, 이OO'처럼 여러 분이면 각각
+        for (const t of c.teacher.split(/[,/·]/)) {
+          const name = t.trim();
+          if (!name) continue;
+          if (out.some((r) => sameTeacher(name, r.name) && r.items.some((x) => x.entry === e && x.why === '담임'))) continue;
+          add(name, undefined, e, `${c.subject} ${courseLabel(c)}`);
+        }
+      }
+    }
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+}
+
+function esc(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+/** 받는 선생님 한 분께 보낼 채팅 */
+export function enrollChatHtml(r: IEnrollRecipient, o: { appName: string; appLink?: string; byName: string; extra?: string }): string {
+  const lines = r.items.map(({ entry: e, why }) => {
+    const d = rowDate(e);
+    return `• <b>${esc(e.kind)}</b> ${esc(classLabel(e.id) || e.id)} ${esc(e.name)}${d ? ` (${esc(dotDate(d))})` : ''} <span style="color:#777">— ${esc(why)}</span>`;
+  });
+  return [
+    `<b>🗂️ ${esc(r.name)} 선생님, 학적변동 안내입니다.</b><br>`,
+    lines.join('<br>'),
+    '<br>',
+    o.extra && o.extra.trim() ? `<br>${esc(o.extra.trim()).replace(/\n/g, '<br>')}<br>` : '',
+    o.appLink ? `<br>👉 <a href="${esc(o.appLink)}">${esc(o.appName)}에서 학적변동 보기</a><br>` : '',
+    `<br><i>※ ${esc(o.byName)} 선생님이 ${esc(o.appName)} 앱으로 보낸 메시지입니다.</i>`
+  ].join('');
+}

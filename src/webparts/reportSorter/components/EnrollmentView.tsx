@@ -12,10 +12,11 @@ import {
   PrimaryButton,
   SearchBox,
   Spinner,
+  SpinnerSize,
   TextField
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { IAppConfig, IAppData, IAppSettings, enrollManagers, fileLink, isAdmin, isEnrollManager, saveSettingsAs } from '../services/config';
+import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, enrollManagers, fileLink, isAdmin, isEnrollManager, saveSettingsAs } from '../services/config';
 import { audit } from '../services/audit';
 import { ManagerPicker } from './ManagerPicker';
 import { Graph } from '../services/graph';
@@ -50,6 +51,9 @@ import {
 import { Guide } from './Guide';
 import { useConfirm } from './Confirm';
 import { isoDate } from '../services/dates';
+import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
+import { IEnrollRecipient, enrollChatHtml, enrollRecipients } from '../services/enrollNotify';
+import { sameTeacher } from '../services/timetable';
 
 interface IProps {
   data: IAppData;
@@ -881,8 +885,110 @@ function InputTab(
               onClick={post}
             />
           </div>
+          {chosen.length > 0 && <EnrollChatNotify {...props} entries={chosen} />}
         </div>
       </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- 담임·교과 선생님께 1:1 알림
+
+function EnrollChatNotify(props: IProps & { entries: IEnrollEntry[] }): React.ReactElement {
+  const { data, graph, config, entries } = props;
+  const [open, setOpen] = React.useState(false);
+  const [teachers, setTeachers] = React.useState<ITeacher[] | undefined>();
+  const [off, setOff] = React.useState<{ [k: string]: boolean }>({});
+  const [extra, setExtra] = React.useState('');
+  const [sending, setSending] = React.useState(false);
+  const [result, setResult] = React.useState<{ type: MessageBarType; text: string } | undefined>();
+  const myName = shortName(data.me.displayName);
+  const myMail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
+  React.useEffect(() => {
+    if (!open || teachers) return;
+    loadTeacherList(graph, teacherSource(config, data.settings, DEFAULT_CONFIG.teacherGroupMail), data.me.userPrincipalName)
+      .then(setTeachers)
+      .catch(() => setTeachers([]));
+  }, [open]);
+  const list = enrollRecipients(entries, data.homerooms, data.timetable);
+  /** 이름(·이메일)으로 학교 계정 찾기: 이메일이 있으면 그것, 없으면 이름이 한 분만 맞을 때 */
+  const resolve = (r: IEnrollRecipient): ITeacher | undefined => {
+    if (!teachers) return undefined;
+    if (r.email) {
+      const t = teachers.find((x) => x.email.toLowerCase() === r.email!.toLowerCase());
+      if (t) return t;
+    }
+    const same = teachers.filter((x) => sameTeacher(r.name, x.name));
+    return same.length === 1 ? same[0] : undefined;
+  };
+  const k = (r: IEnrollRecipient): string => (r.email || r.name).toLowerCase();
+  const send = async (): Promise<void> => {
+    setSending(true);
+    setResult(undefined);
+    let ok = 0;
+    const failed: string[] = [];
+    for (const r of list) {
+      if (off[k(r)]) continue;
+      const t = resolve(r);
+      if (!t) {
+        failed.push(`${r.name}(계정 못 찾음)`);
+        continue;
+      }
+      if (t.email.toLowerCase() === myMail) continue;
+      try {
+        await graph.sendOneOnOne(data.me.id, t.id, enrollChatHtml(r, { appName: props.appName, appLink: featureLink(props.appLink, 'enrollment'), byName: myName, extra }));
+        ok++;
+      } catch (e) {
+        failed.push(`${r.name}(${(e as Error).message})`);
+      }
+    }
+    audit('enrollment', '담임·교과 선생님께 알림', ok, entries.map((e) => `${e.id} ${e.name}`).join(', '));
+    setResult(
+      failed.length
+        ? { type: MessageBarType.warning, text: `${ok}분께 보냈습니다. 보내지 못한 분: ${failed.join(', ')}` }
+        : { type: MessageBarType.success, text: `${ok}분께 1:1 채팅으로 보냈습니다.` }
+    );
+    setSending(false);
+  };
+  return (
+    <div style={{ marginTop: 16, paddingTop: 12, borderTop: '1px dashed var(--rs-border)' }}>
+      {!open ? (
+        <button type="button" className={styles.pillBtn} style={{ marginLeft: 0 }} onClick={() => setOpen(true)}>
+          👥 담임·교과 선생님께 1:1로도 알리기
+        </button>
+      ) : (
+        <>
+          <div style={{ fontWeight: 700, marginBottom: 4 }}>👥 담임·교과 선생님께 1:1 알림</div>
+          <p className={styles.muted} style={{ margin: '0 0 6px' }}>
+            고른 학생의 반 담임과, 그 학생이 듣는 수업의 선생님께 학생 이름이 들어간 안내를 한 분씩 보냅니다(채널 알림과 따로).
+          </p>
+          {!teachers && <Spinner size={SpinnerSize.small} label="선생님 계정을 찾는 중..." />}
+          {teachers && (
+            <div className={styles.enPending}>
+              {list.length === 0 && <span className={styles.muted}>알릴 선생님을 찾지 못했습니다(담임 명단·수업 명단에 없음).</span>}
+              {list.map((r) => {
+                const t = resolve(r);
+                return (
+                  <label key={k(r)} className={styles.enCheck} title={r.items.map((x) => `${x.entry.name}: ${x.why}`).join('\n')}>
+                    <input type="checkbox" checked={!off[k(r)] && !!t} disabled={!t} onChange={(ev) => setOff({ ...off, [k(r)]: !ev.target.checked })} />
+                    {r.name} <span className={styles.muted}>· {Array.from(new Set(r.items.map((x) => (x.why === '담임' ? '담임' : '교과')))).join('·')}</span>
+                    {!t && <span className={styles.muted}> (계정 못 찾음)</span>}
+                  </label>
+                );
+              })}
+            </div>
+          )}
+          <TextField label="덧붙일 말(선택)" multiline autoAdjustHeight value={extra} onChange={(_, v) => setExtra(v || '')} />
+          {result && (
+            <MessageBar messageBarType={result.type} isMultiline styles={{ root: { marginTop: 8 } }}>
+              {result.text}
+            </MessageBar>
+          )}
+          <div className={styles.composeSend} style={{ marginTop: 8 }}>
+            <PrimaryButton text={sending ? '보내는 중...' : '👥 1:1 채팅 보내기'} disabled={sending || !teachers || !list.some((r) => !off[k(r)] && !!resolve(r))} onClick={send} />
+          </div>
+        </>
+      )}
     </div>
   );
 }
