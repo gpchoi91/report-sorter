@@ -15,13 +15,14 @@ import { ClassChangeView } from './ClassChangeView';
 import { EnrollmentView } from './EnrollmentView';
 import { DutyView } from './DutyView';
 import { CircularView } from './CircularView';
+import { RoomsView } from './RoomsView';
 import { isDutyManager } from '../services/duty';
 import { FeedbackButton } from './Feedback';
 import { LOGO_URI } from './logo';
 import { Guide, HelpToggle } from './Guide';
 import { isoDate } from '../services/dates';
 
-type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'lookup' | 'schedule' | 'duty' | 'circular' | 'admin';
+type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'lookup' | 'schedule' | 'duty' | 'circular' | 'rooms' | 'admin';
 
 export const APP_NAME = '대진고 편의 기능';
 
@@ -100,6 +101,14 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     who: '모든 선생님',
     desc: '공문·안내를 회람으로 돌리고 누가 읽고 확인했는지 한눈에 봅니다. 확인하지 않은 선생님께만 다시 알립니다.',
     color: '#2563eb'
+  },
+  {
+    key: 'rooms',
+    icon: '🔬',
+    title: '특별실 예약',
+    who: '모든 선생님',
+    desc: '과학실·컴퓨터실 같은 특별실을 요일·교시로 예약합니다. 먼저 잡은 칸은 다른 선생님이 잡을 수 없습니다.',
+    color: '#059669'
   },
   {
     key: 'admin',
@@ -293,6 +302,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 <li>학생 시간표, 반별 수업, 이동반 명단을 찾으려면 <b>수업·분반 조회</b>를 고르세요.</li>
                 {features.some((f) => f.key === 'duty') && <li>경건반·중식지도·정문지도 당번을 보거나 바꾸려면 <b>지도 당번</b>을 고르세요.</li>}
                 {features.some((f) => f.key === 'circular') && <li>공문·안내를 돌리고 누가 확인했는지 보려면 <b>회람 확인</b>을 고르세요.</li>}
+                {features.some((f) => f.key === 'rooms') && <li>과학실·컴퓨터실 같은 특별실을 쓰려면 <b>특별실 예약</b>을 고르세요.</li>}
                 {admin && <li>담당자·기능 켜기·끄기·선생님 명단 같은 설정은 맨 끝 <b>⚙️ 관리</b>에서 바꿉니다(관리자에게만 보입니다). 이 화면은 관리자에게도 일반 선생님과 같은 모습으로 보이고, 점검 중·숨김으로 둔 기능은 회색 타일의 <b>관리자로 열기</b>나 ⚙️ 관리 › 기능 켜기·끄기의 <b>열기</b>로 들어갑니다.</li>}
                 <li>회색 <b>점검 중</b> 타일은 관리자가 잠시 멈춘 기능입니다.</li>
                 <li>기능 안에서는 오른쪽 위 <b>← 처음 화면</b>이나 왼쪽 위 학교 이름을 누르면 이 화면으로 돌아옵니다.</li>
@@ -397,6 +407,9 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             appLink={props.appLink}
             openId={linkFeature === 'circular' ? linkArg || undefined : undefined}
           />
+        )}
+        {data && feature && role === 'rooms' && (
+          <RoomsView data={data} graph={props.graph} config={props.config} onSettings={(settings) => setData({ ...data, settings })} />
         )}
         {data && feature && role === 'duty' && (
           <DutyView

@@ -110,6 +110,8 @@ export interface IAppSettings {
     slots?: { [kind: string]: { name: string; desc?: string }[] };
     remind?: { [kind: string]: { days: number[]; cc: boolean } };
   };
+  /** 특별실 예약: 특별실 목록(번호·이름·설명), 하루 교시 수 */
+  rooms?: { list: { id: string; name: string; desc?: string }[]; periods?: number };
   updatedBy?: string;
   updatedAt?: string;
 }
@@ -299,7 +301,8 @@ export const DEFAULT_FEATURE: { [key: string]: IFeatureState } = {
   classChange: { mode: 'managers' },
   // 새로 만든 기능은 시험이 끝날 때까지 숨김(관리자만)
   duty: { mode: 'admin', hide: true },
-  circular: { mode: 'admin', hide: true }
+  circular: { mode: 'admin', hide: true },
+  rooms: { mode: 'admin', hide: true }
 };
 
 export function featureState(settings: IAppSettings, key: string): IFeatureState {

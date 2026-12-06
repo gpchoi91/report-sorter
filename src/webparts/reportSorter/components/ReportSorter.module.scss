@@ -879,3 +879,15 @@ button.slotRoom, button.slotTeacher { color: var(--rs-accent); cursor: pointer; 
 .circFiles { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; a { font-size: 13px; } }
 .circPeople { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 12px; }
 .circDone { background: var(--rs-accent-soft); color: var(--rs-text); }
+
+/* ---------------- 특별실 예약 ---------------- */
+.weekTable td.roomFree { opacity: 1; background: transparent; border: 1px dashed var(--rs-border); padding: 0; }
+.weekTable td.roomTaken { opacity: 1; background: var(--rs-card); border: 1px solid var(--rs-border); }
+.weekTable td.roomMine { opacity: 1; background: var(--rs-accent-soft); border: 1px solid var(--rs-accent); }
+.roomAddBtn {
+  width: 100%; height: 100%; min-height: 48px; border: 0; background: none; color: var(--rs-muted); font: inherit; font-size: 12px; cursor: pointer; border-radius: 8px;
+  &:hover { background: var(--rs-accent-soft); color: var(--rs-text); }
+}
+.roomWho { display: block; font-size: 13px; font-weight: 700; }
+.roomWhat { display: block; font-size: 11px; color: var(--rs-muted); word-break: keep-all; line-height: 1.25; }
+.roomX { border: 0; background: none; color: var(--rs-bad); cursor: pointer; font-size: 11px; padding: 0; margin-top: 2px; }
