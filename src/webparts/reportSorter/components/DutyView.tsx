@@ -315,8 +315,8 @@ export function DutyView(props: IProps): React.ReactElement {
           </li>
           {myKinds.length > 0 && (
             <li>
-              담당자는 <b>당번 정하기</b>(위쪽 표에서 자리·인원을 정하고, 순번대로 한 번에 채우기), <b>변경 요청 처리</b>, <b>안내 보내기</b>(지금 보내기·며칠 전 예약 알림) 탭을 씁니다. 당번표는 앱 설정 폴더의{' '}
-              <b>{DUTY_FILE}</b>입니다.
+              담당자는 <b>변경 요청 처리</b>, <b>당번 정하기</b>(위쪽 표에서 자리·인원을 정하고, 순번대로 한 번에 채우기), <b>안내 보내기</b>(지금 보내기·며칠 전 예약 알림) 탭을 씁니다. 이 세 탭은
+              관리자와 담당자에게만 보이고, 담당자는 맡은 지도({myKinds.map((k) => k.short).join('·')})만 봅니다. 당번표는 앱 설정 폴더의 <b>{DUTY_FILE}</b>입니다.
             </li>
           )}
         </ul>
@@ -333,15 +333,15 @@ export function DutyView(props: IProps): React.ReactElement {
       <Pivot selectedKey={tab} onLinkClick={(i) => i && setTab(i.props.itemKey as Tab)} headersOnly>
         <PivotItem itemKey="mine" headerText="내 당번" />
         <PivotItem itemKey="table" headerText="당번표" />
-        {myKinds.length > 0 && <PivotItem itemKey="plan" headerText="당번 정하기" />}
         {myKinds.length > 0 && <PivotItem itemKey="requests" headerText="변경 요청 처리" itemCount={pending.length || undefined} />}
+        {myKinds.length > 0 && <PivotItem itemKey="plan" headerText="당번 정하기" />}
         {myKinds.length > 0 && <PivotItem itemKey="notice" headerText="안내 보내기" />}
       </Pivot>
       <div style={{ marginTop: 12 }}>
         {tab === 'mine' && <MineTab {...ctx} />}
         {tab === 'table' && <TableTab {...ctx} />}
-        {tab === 'plan' && myKinds.length > 0 && <PlanTab {...ctx} />}
         {tab === 'requests' && myKinds.length > 0 && <RequestsTab {...ctx} />}
+        {tab === 'plan' && myKinds.length > 0 && <PlanTab {...ctx} />}
         {tab === 'notice' && myKinds.length > 0 && <NoticeTab {...ctx} />}
       </div>
       {editKind && (
@@ -779,7 +779,11 @@ function TableTab(ctx: ICtx): React.ReactElement {
 
 function RequestsTab(ctx: ICtx): React.ReactElement {
   const { book, myKinds } = ctx;
-  const all = book.requests.filter((r) => myKinds.some((k) => kindOf(r.kind) === k));
+  const waiting = (k: IDutyKind): number => book.requests.filter((r) => r.status === '대기' && kindOf(r.kind) === k).length;
+  // 지도마다 따로 본다(처리할 요청이 있는 지도부터)
+  const [kindKey, setKindKey] = React.useState(() => (myKinds.find((k) => waiting(k) > 0) || myKinds[0]).key);
+  const kind = myKinds.find((k) => k.key === kindKey) || myKinds[0];
+  const all = book.requests.filter((r) => kindOf(r.kind) === kind);
   const pending = all.filter((r) => r.status === '대기').sort((a, b) => (a.date < b.date ? -1 : 1));
   const done = all
     .filter((r) => r.status !== '대기')
@@ -789,14 +793,23 @@ function RequestsTab(ctx: ICtx): React.ReactElement {
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   return (
     <div>
+      {myKinds.length > 1 && (
+        <div style={{ marginBottom: 10 }}>
+          <Segment
+            items={myKinds.map((k) => ({ key: k.key, text: `${k.icon} ${k.short}${waiting(k) ? ` (${waiting(k)})` : ''}` }))}
+            value={kind.key}
+            onChange={setKindKey}
+          />
+        </div>
+      )}
       {msg && (
         <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.warning} onDismiss={() => setMsg(undefined)} isMultiline>
           {msg.text}
         </MessageBar>
       )}
       <div className={styles.section}>
-        <h3 className={styles.h3}>처리할 요청 {pending.length > 0 && <span className={styles.countPill}>{pending.length}</span>}</h3>
-        {!pending.length && <p className={styles.muted}>처리할 변경 요청이 없습니다.</p>}
+        <h3 className={styles.h3}>{kind.icon} {kind.name} 처리할 요청 {pending.length > 0 && <span className={styles.countPill}>{pending.length}</span>}</h3>
+        {!pending.length && <p className={styles.muted}>{kind.short} 처리할 변경 요청이 없습니다.</p>}
         <div className={styles.ccCards} style={{ maxHeight: 'none' }}>
           {pending.map((r) => {
             const k = kindOf(r.kind);
@@ -835,7 +848,7 @@ function RequestsTab(ctx: ICtx): React.ReactElement {
       </div>
       {done.length > 0 && (
         <div className={styles.section}>
-          <h3 className={styles.h3}>처리한 요청(최근 30건)</h3>
+          <h3 className={styles.h3}>{kind.short} 처리한 요청(최근 30건)</h3>
           <div className={styles.tableWrap}>
             <table className={styles.table}>
               <thead>
