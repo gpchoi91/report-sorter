@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ComboBox, DefaultButton, IComboBox, IComboBoxOption, Link, MessageBar, MessageBarType, Pivot, PivotItem, Spinner, SpinnerSize } from '@fluentui/react';
+import { ComboBox, DefaultButton, IComboBox, IComboBoxOption, Link, MessageBar, MessageBarType, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph } from '../services/graph';
@@ -19,7 +19,7 @@ import {
   todayIndex
 } from '../services/schedule';
 import { BlockBadge, GRADES, Segment } from './LookupView';
-import { Guide } from './Guide';
+import { FeatureIntro, FeaturePivot, Guide, useFirstTab } from './Guide';
 import { copyText } from './Confirm';
 
 interface IProps {
@@ -34,7 +34,8 @@ export function ScheduleView(props: IProps): React.ReactElement {
   const { data, graph, config } = props;
   const [sched, setSched] = React.useState<ISchedule | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
-  const [tab, setTab] = React.useState<Tab>('teacher');
+  const firstTab = useFirstTab('schedule') as Tab;
+  const [tab, setTab] = React.useState<Tab>(firstTab);
   const myName = shortName(data.me.displayName);
   const [teacher, setTeacher] = React.useState<string>(myName);
   const [klass, setKlass] = React.useState<string>(data.myClass ? `${data.myClass.grade}학년 ${data.myClass.cls}반` : '');
@@ -75,17 +76,13 @@ export function ScheduleView(props: IProps): React.ReactElement {
       <div className={styles.lookupHead}>
         <div>
           <h2 className={styles.sectionTitle}>🗓️ 시간표 확인</h2>
+          <FeatureIntro feature="schedule" />
           <p className={styles.muted}>{(sched.teacher || sched.cls)!.title.replace(/\s*—.*$/, '').replace(/교사시간표|학급시간표/, '시간표')}</p>
         </div>
       </div>
       <Guide id="schedule" />
 
-      <Pivot selectedKey={tab} onLinkClick={(i) => i && setTab(i.props.itemKey as Tab)}>
-        <PivotItem headerText="교사 시간표" itemKey="teacher" itemIcon="Contact" />
-        <PivotItem headerText="반 시간표" itemKey="class" itemIcon="Group" />
-        <PivotItem headerText="빈 시간 찾기" itemKey="free" itemIcon="Search" />
-        <PivotItem headerText="보강 가능한 선생님" itemKey="cover" itemIcon="AddFriend" />
-      </Pivot>
+      <FeaturePivot feature="schedule" selected={tab} onSelect={(k) => setTab(k as Tab)} icons={{ teacher: 'Contact', class: 'Group', free: 'Search', cover: 'AddFriend' }} />
       <div className={styles.lookupBody}>
         {tab === 'teacher' &&
           (sched.teacher ? (

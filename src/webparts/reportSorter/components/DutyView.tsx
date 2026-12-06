@@ -12,8 +12,6 @@ import {
   Link,
   MessageBar,
   MessageBarType,
-  Pivot,
-  PivotItem,
   PrimaryButton,
   Spinner,
   SpinnerSize,
@@ -70,7 +68,7 @@ import { buildDutyTemplate, buildMonthSheet } from '../services/dutyBook';
 import { BEFORE_CHOICES, DutyReminders, IRemindEntry, IRemindItem, beforeLabel, notifyWindow, planReminders } from '../services/dutyRemind';
 import { ManagerPicker } from './ManagerPicker';
 import { Segment } from './LookupView';
-import { Guide } from './Guide';
+import { FeatureIntro, FeaturePivot, Guide, useFirstTab } from './Guide';
 import { useConfirm } from './Confirm';
 
 interface IProps {
@@ -134,7 +132,9 @@ export function DutyView(props: IProps): React.ReactElement {
   const [book, setBook] = React.useState<IDutyBook | null | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
   const [teachers, setTeachers] = React.useState<ITeacher[] | undefined>();
-  const [tab, setTab] = React.useState<Tab>('mine');
+  const isMgr = DUTY_KINDS.some((k) => isDutyManager(config, data, shortName(data.me.displayName), k.key));
+  const firstTab = useFirstTab('duty', { requests: isMgr, plan: isMgr, notice: isMgr }) as Tab;
+  const [tab, setTab] = React.useState<Tab>(firstTab);
   const [editKind, setEditKind] = React.useState<IDutyKind | undefined>();
   const [note, setNote] = React.useState<string | undefined>();
   const myName = shortName(data.me.displayName);
@@ -249,6 +249,7 @@ export function DutyView(props: IProps): React.ReactElement {
     <div className={styles.lookupHead}>
       <div>
         <h2 className={styles.sectionTitle}>🦺 지도 당번</h2>
+        <FeatureIntro feature="duty" />
         <p className={styles.muted}>
           {DUTY_KINDS.map((k) => {
             const m = dutyManagers(data.settings, k.key);
@@ -315,13 +316,14 @@ export function DutyView(props: IProps): React.ReactElement {
           ))}
         </div>
       )}
-      <Pivot selectedKey={tab} onLinkClick={(i) => i && setTab(i.props.itemKey as Tab)} headersOnly>
-        <PivotItem itemKey="mine" headerText="내 당번" />
-        <PivotItem itemKey="table" headerText="당번표" />
-        {myKinds.length > 0 && <PivotItem itemKey="requests" headerText="변경 요청 처리" itemCount={pending.length || undefined} />}
-        {myKinds.length > 0 && <PivotItem itemKey="plan" headerText="당번 정하기" />}
-        {myKinds.length > 0 && <PivotItem itemKey="notice" headerText="안내 보내기" />}
-      </Pivot>
+      <FeaturePivot
+        feature="duty"
+        selected={tab}
+        onSelect={(k) => setTab(k as Tab)}
+        show={{ requests: myKinds.length > 0, plan: myKinds.length > 0, notice: myKinds.length > 0 }}
+        counts={{ requests: pending.length || undefined }}
+        headersOnly
+      />
       <div style={{ marginTop: 12 }}>
         {tab === 'mine' && <MineTab {...ctx} />}
         {tab === 'table' && <TableTab {...ctx} />}

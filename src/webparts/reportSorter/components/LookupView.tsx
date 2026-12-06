@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { DefaultButton, IconButton, MessageBar, MessageBarType, Pivot, PivotItem, SearchBox } from '@fluentui/react';
+import { DefaultButton, IconButton, MessageBar, MessageBarType, SearchBox } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IAppData } from '../services/config';
 import { shortName } from '../services/classify';
@@ -15,7 +15,7 @@ import {
   sameTeacher,
   searchStudents
 } from '../services/timetable';
-import { Guide } from './Guide';
+import { FeatureIntro, FeaturePivot, Guide, useFirstTab } from './Guide';
 import { copyText, useCopyFallback } from './Confirm';
 import { IRollRow, buildRollbook } from '../services/rollbook';
 import { XLSX_TYPE, safeFileName, saveBlob } from '../services/download';
@@ -104,7 +104,8 @@ export function LookupView(props: IProps): React.ReactElement {
   const tt = data.timetable;
   const myName = shortName(data.me.displayName);
 
-  const [tab, setTab] = React.useState<Tab>('student');
+  const firstTab = useFirstTab('lookup') as Tab;
+  const [tab, setTab] = React.useState<Tab>(firstTab);
   const [msg, setMsg] = React.useState<string | undefined>();
   const [showCopy, copyEl] = useCopyFallback();
 
@@ -166,6 +167,7 @@ export function LookupView(props: IProps): React.ReactElement {
       <div className={styles.lookupHead}>
         <div>
           <h2 className={styles.sectionTitle}>📚 수업·분반 조회</h2>
+          <FeatureIntro feature="lookup" />
           <p className={styles.muted}>
             {title && `${title} 기준 · `}학생 {tt.students.length.toLocaleString()}명 · 수업 {tt.courses.length.toLocaleString()}개
             {myCourses.length > 0 && ` · ${myName} 선생님 수업 ${myCourses.length}개`}
@@ -180,15 +182,13 @@ export function LookupView(props: IProps): React.ReactElement {
         </MessageBar>
       )}
 
-      <Pivot selectedKey={tab} onLinkClick={(i) => i && setTab(i.props.itemKey as Tab)} overflowBehavior="menu">
-        <PivotItem headerText="학생 찾기" itemKey="student" itemIcon="Search" />
-        <PivotItem headerText="반별 조회" itemKey="class" itemIcon="Group" />
-        <PivotItem headerText="분반 명단" itemKey="course" itemIcon="BulletedList" />
-        <PivotItem headerText="이동반 편성표" itemKey="grid" itemIcon="Table" />
-        <PivotItem headerText="분반 현황" itemKey="status" itemIcon="BarChartVertical" />
-        <PivotItem headerText="한눈에 보기" itemKey="overview" itemIcon="ViewDashboard" />
-        <PivotItem headerText="담임 명단" itemKey="homeroom" itemIcon="ContactList" />
-      </Pivot>
+      <FeaturePivot
+        feature="lookup"
+        selected={tab}
+        onSelect={(k) => setTab(k as Tab)}
+        icons={{ student: 'Search', class: 'Group', course: 'BulletedList', grid: 'Table', status: 'BarChartVertical', overview: 'ViewDashboard', homeroom: 'ContactList' }}
+        overflow
+      />
 
       <div className={styles.lookupBody}>
         {tab === 'student' && (

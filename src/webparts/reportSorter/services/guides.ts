@@ -34,10 +34,24 @@ export interface ITileText {
   desc?: string;
 }
 
+/** 기능 안 탭: 순서(탭 key)와 바꾼 이름 */
+export interface ITabText {
+  order?: string[];
+  names?: { [key: string]: string };
+}
+
 export interface ITexts {
   tiles?: { [feature: string]: ITileText };
   guides?: { [id: string]: IGuideText };
+  tabs?: { [feature: string]: ITabText };
+  /** 기능 화면 맨 위 소개 글 */
+  intros?: { [feature: string]: string };
 }
+
+/** 기능 화면 맨 위 소개 글 기본값(없으면 비어 있음) */
+export const FEATURE_INTROS: { [feature: string]: string } = {
+  circular: '공문·안내를 회람으로 돌리고, 누가 읽고 확인했는지 봅니다.'
+};
 
 const L = (text: string, who?: GuideWho, feature?: string): IGuideLine => ({ text, ...(who && who !== 'all' ? { who } : {}), ...(feature ? { feature } : {}) });
 
@@ -336,7 +350,8 @@ export function guideDraft(id: string, texts?: ITexts): IGuideDraft {
 export function buildTexts(
   tiles: { [key: string]: ITileText },
   tileDefaults: { [key: string]: { who: string; desc: string } },
-  guides: { [id: string]: IGuideDraft }
+  guides: { [id: string]: IGuideDraft },
+  more: { tabs?: { [feature: string]: { key: string; name: string }[] }; intros?: { [feature: string]: string } } = {}
 ): ITexts | undefined {
   const outTiles: { [key: string]: ITileText } = {};
   Object.keys(tiles).forEach((k) => {
@@ -354,8 +369,133 @@ export function buildTexts(
     const x = diffGuide(g.id, guides[g.id]);
     if (x) outGuides[g.id] = x;
   });
+  const outTabs: { [feature: string]: ITabText } = {};
+  Object.keys(more.tabs || {}).forEach((f) => {
+    const x = diffTabs(f, more.tabs![f]);
+    if (x) outTabs[f] = x;
+  });
+  const outIntros: { [feature: string]: string } = {};
+  Object.keys(more.intros || {}).forEach((f) => {
+    const v = more.intros![f].trim();
+    if (v !== (FEATURE_INTROS[f] || '')) outIntros[f] = v;
+  });
   const out: ITexts = {};
   if (Object.keys(outTiles).length) out.tiles = outTiles;
   if (Object.keys(outGuides).length) out.guides = outGuides;
+  if (Object.keys(outTabs).length) out.tabs = outTabs;
+  if (Object.keys(outIntros).length) out.intros = outIntros;
   return Object.keys(out).length ? out : undefined;
+}
+
+// ---------------------------------------------------------------- 기능 안 탭
+
+export interface ITabDef {
+  key: string;
+  name: string;
+  /** 설명 고치기에서 보여 줄 참고(누구에게 보이는지) */
+  note?: string;
+}
+
+/** 기능마다 탭 기본 이름·순서. 화면 코드는 key로 탭을 찾으므로 key는 바꾸면 안 된다 */
+export const FEATURE_TABS: { [feature: string]: ITabDef[] } = {
+  chat: [
+    { key: 'bulk', name: '여러 선생님께 보내기' },
+    { key: 'direct', name: '1:1 대화' }
+  ],
+  upload: [
+    { key: 'upload', name: '보고서 올리기' },
+    { key: 'history', name: '내가 올린 기록', note: '뒤에 (건수)가 붙음' }
+  ],
+  homeroom: [
+    { key: 'list', name: '활동별 보고서' },
+    { key: 'matrix', name: '학생별 제출 현황' }
+  ],
+  lookup: [
+    { key: 'student', name: '학생 찾기' },
+    { key: 'class', name: '반별 조회' },
+    { key: 'course', name: '분반 명단' },
+    { key: 'grid', name: '이동반 편성표' },
+    { key: 'status', name: '분반 현황' },
+    { key: 'overview', name: '한눈에 보기' },
+    { key: 'homeroom', name: '담임 명단' }
+  ],
+  schedule: [
+    { key: 'teacher', name: '교사 시간표' },
+    { key: 'class', name: '반 시간표' },
+    { key: 'free', name: '빈 시간 찾기' },
+    { key: 'cover', name: '보강 가능한 선생님' }
+  ],
+  enrollment: [
+    { key: 'view', name: '학적변동 현황' },
+    { key: 'input', name: '학적변동 입력', note: '입력 담당자에게만 보임' }
+  ],
+  duty: [
+    { key: 'mine', name: '내 당번' },
+    { key: 'table', name: '당번표' },
+    { key: 'requests', name: '변경 요청 처리', note: '관리자·담당자에게만 보임' },
+    { key: 'plan', name: '당번 정하기', note: '관리자·담당자에게만 보임' },
+    { key: 'notice', name: '안내 보내기', note: '관리자·담당자에게만 보임' }
+  ],
+  circular: [
+    { key: 'inbox', name: '받은 회람', note: '뒤에 (확인할 건수)가 붙음' },
+    { key: 'sent', name: '보낸 회람', note: '뒤에 (건수)가 붙음' },
+    { key: 'new', name: '✏️ 새 회람' }
+  ],
+  rooms: [
+    { key: 'book', name: '예약하기' },
+    { key: 'mine', name: '내 예약' },
+    { key: 'setup', name: '⚙️ 특별실 설정', note: '관리자에게만 보임' }
+  ],
+  admin: [
+    { key: 'people', name: '담당자·권한' },
+    { key: 'features', name: '기능 켜기·끄기' },
+    { key: 'texts', name: '설명 고치기' },
+    { key: 'teachers', name: '선생님 명단' },
+    { key: 'files', name: '파일·연결' },
+    { key: 'auto', name: '알림·자동화' },
+    { key: 'log', name: '사용 기록' },
+    { key: 'home', name: '처음 화면 공지' },
+    { key: 'check', name: '점검·정보' }
+  ]
+};
+
+/** 관리자가 정한 순서·이름을 얹은 탭 목록(모르는 key는 버리고, 빠진 탭은 기본 순서대로 뒤에) */
+export function featureTabs(feature: string, texts?: ITexts): { key: string; name: string }[] {
+  const defs = FEATURE_TABS[feature] || [];
+  const t = (texts && texts.tabs && texts.tabs[feature]) || {};
+  const order = (t.order || []).filter((k, i, a) => defs.some((d) => d.key === k) && a.indexOf(k) === i);
+  const keys = [...order, ...defs.map((d) => d.key).filter((k) => order.indexOf(k) < 0)];
+  return keys.map((k) => {
+    const d = defs.find((x) => x.key === k)!;
+    const n = t.names && t.names[k];
+    return { key: k, name: n && n.trim() ? n.trim() : d.name };
+  });
+}
+
+/** 처음 열릴 탭 = 보이는 탭 중 맨 앞 */
+export function firstTab(feature: string, texts?: ITexts, show?: { [key: string]: boolean }): string {
+  const list = featureTabs(feature, texts).filter((t) => !show || show[t.key] !== false);
+  return list.length ? list[0].key : (FEATURE_TABS[feature] || [{ key: '' }])[0].key;
+}
+
+/** 설명 고치기 화면의 탭 목록 → 저장할 값(기본과 같으면 undefined) */
+export function diffTabs(feature: string, draft: { key: string; name: string }[]): ITabText | undefined {
+  const defs = FEATURE_TABS[feature] || [];
+  const out: ITabText = {};
+  const order = draft.map((t) => t.key);
+  if (order.join() !== defs.map((d) => d.key).join()) out.order = order;
+  const names: { [key: string]: string } = {};
+  draft.forEach((t) => {
+    const d = defs.find((x) => x.key === t.key);
+    if (d && t.name.trim() && t.name.trim() !== d.name) names[t.key] = t.name.trim();
+  });
+  if (Object.keys(names).length) out.names = names;
+  return Object.keys(out).length ? out : undefined;
+}
+
+// ---------------------------------------------------------------- 기능 화면 맨 위 소개 글
+
+export function featureIntro(feature: string, texts?: ITexts): string {
+  const o = texts && texts.intros && texts.intros[feature];
+  return o !== undefined ? o : FEATURE_INTROS[feature] || '';
 }

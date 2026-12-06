@@ -5,8 +5,6 @@ import {
   Link,
   MessageBar,
   MessageBarType,
-  Pivot,
-  PivotItem,
   PrimaryButton,
   Spinner,
   SpinnerSize
@@ -16,7 +14,7 @@ import { IAppConfig, IAppData } from '../services/config';
 import { Graph, IDriveItem } from '../services/graph';
 import { IHomeroom, IStudent, classFolderName, currentSchoolYear, toClassCode, toStudentId, yearFolderName } from '../services/classify';
 import { ILogRow, readLog } from '../services/activities';
-import { Guide } from './Guide';
+import { FeatureIntro, FeaturePivot, Guide, useFirstTab } from './Guide';
 import { copyText, useCopyFallback } from './Confirm';
 import { buildZip } from '../services/zip';
 
@@ -72,7 +70,8 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
   const [logFile, setLogFile] = React.useState<IDriveItem | undefined>();
   const [busy, setBusy] = React.useState<string | undefined>();
   const [msg, setMsg] = React.useState<{ type: MessageBarType; text: string } | undefined>();
-  const [tab, setTab] = React.useState<'list' | 'matrix'>('list');
+  const firstTab = useFirstTab('homeroom') as 'list' | 'matrix';
+  const [tab, setTab] = React.useState<'list' | 'matrix'>(firstTab);
   const [showCopy, copyEl] = useCopyFallback();
 
   const load = React.useCallback(async () => {
@@ -147,6 +146,7 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
 
   return (
     <>
+      <FeatureIntro feature="homeroom" />
       <div className={styles.section}>
         <div className={styles.row} style={{ alignItems: 'center' }}>
           <strong style={{ fontSize: 16 }}>
@@ -174,10 +174,7 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
 
       <Guide id="homeroom" />
 
-      <Pivot selectedKey={tab} onLinkClick={(i) => i && setTab(i.props.itemKey as 'list' | 'matrix')}>
-        <PivotItem headerText="활동별 보고서" itemKey="list" itemIcon="FolderList" />
-        <PivotItem headerText="학생별 제출 현황" itemKey="matrix" itemIcon="GridViewMedium" />
-      </Pivot>
+      <FeaturePivot feature="homeroom" selected={tab} onSelect={(k) => setTab(k as 'list' | 'matrix')} icons={{ list: 'FolderList', matrix: 'GridViewMedium' }} />
 
       {msg && (
         <MessageBar messageBarType={msg.type} onDismiss={() => setMsg(undefined)}>

@@ -5,8 +5,6 @@ import {
   Link,
   MessageBar,
   MessageBarType,
-  Pivot,
-  PivotItem,
   PrimaryButton,
   SearchBox,
   Spinner,
@@ -50,8 +48,25 @@ import { ChannelPicker } from './EnrollmentView';
 import { AdminAutomation, AdminFilesHelp } from './AdminGuide';
 import { useConfirm } from './Confirm';
 import { isoDate, shortStamp } from '../services/dates';
-import { GUIDES, GuideWho, IGuideDef, IGuideDraft, IGuideLine, ITileText, buildTexts, diffGuide, guideDraft, visibleLines } from '../services/guides';
-import { GuideText, Rich } from './Guide';
+import {
+  FEATURE_INTROS,
+  FEATURE_TABS,
+  GUIDES,
+  GuideWho,
+  IGuideDef,
+  IGuideDraft,
+  IGuideLine,
+  ITabDef,
+  ITileText,
+  buildTexts,
+  diffGuide,
+  diffTabs,
+  featureIntro,
+  featureTabs,
+  guideDraft,
+  visibleLines
+} from '../services/guides';
+import { FeaturePivot, GuideText, Rich, useFirstTab } from './Guide';
 
 export interface IFeatureInfo {
   key: string;
@@ -106,24 +121,21 @@ function when(iso?: string): string {
 }
 
 export function AdminView(props: IProps): React.ReactElement {
-  const [tab, setTab] = React.useState<Tab>('people');
+  const firstTab = useFirstTab('admin') as Tab;
+  const [tab, setTab] = React.useState<Tab>(firstTab);
   return (
     <div>
       <h2 className={styles.sectionTitle}>⚙️ 관리</h2>
       <p className={styles.muted} style={{ marginTop: 0 }}>
         관리자에게만 보이는 화면입니다. 여기서 바꾼 설정은 앱 설정 폴더의 &apos;편의 기능 설정.json&apos;에 저장되어 모든 선생님께 바로 적용됩니다.
       </p>
-      <Pivot selectedKey={tab} onLinkClick={(i) => i && setTab(i.props.itemKey as Tab)} overflowBehavior="menu">
-        <PivotItem headerText="담당자·권한" itemKey="people" itemIcon="People" />
-        <PivotItem headerText="기능 켜기·끄기" itemKey="features" itemIcon="Switch" />
-        <PivotItem headerText="설명 고치기" itemKey="texts" itemIcon="Edit" />
-        <PivotItem headerText="선생님 명단" itemKey="teachers" itemIcon="Group" />
-        <PivotItem headerText="파일·연결" itemKey="files" itemIcon="Link" />
-        <PivotItem headerText="알림·자동화" itemKey="auto" itemIcon="Ringer" />
-        <PivotItem headerText="사용 기록" itemKey="log" itemIcon="History" />
-        <PivotItem headerText="처음 화면 공지" itemKey="home" itemIcon="Megaphone" />
-        <PivotItem headerText="점검·정보" itemKey="check" itemIcon="Health" />
-      </Pivot>
+      <FeaturePivot
+        feature="admin"
+        selected={tab}
+        onSelect={(k) => setTab(k as Tab)}
+        icons={{ people: 'People', features: 'Switch', texts: 'Edit', teachers: 'Group', files: 'Link', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
+        overflow
+      />
       <div className={styles.lookupBody}>
         {tab === 'people' && <PeopleTab {...props} />}
         {tab === 'features' && <FeaturesTab {...props} />}
@@ -460,22 +472,37 @@ function TextsTab(props: IProps): React.ReactElement {
     });
     const guides: { [id: string]: IGuideDraft } = {};
     GUIDES.forEach((g) => (guides[g.id] = guideDraft(g.id, texts)));
-    return { tiles, guides };
+    const tabs: { [f: string]: { key: string; name: string }[] } = {};
+    Object.keys(FEATURE_TABS).forEach((f) => (tabs[f] = featureTabs(f, texts)));
+    const intros: { [f: string]: string } = {};
+    props.features.forEach((f) => (intros[f.key] = featureIntro(f.key, texts)));
+    return { tiles, guides, tabs, intros };
   }, [texts]);
   const [tiles, setTiles] = React.useState(init.tiles);
   const [guides, setGuides] = React.useState(init.guides);
+  const [tabs, setTabs] = React.useState(init.tabs);
+  const [intros, setIntros] = React.useState(init.intros);
   const [sel, setSel] = React.useState('home');
   const [viewer, setViewer] = React.useState<Viewer>('teacher');
   const [save, st] = useSaver(props);
 
-  const sections = [{ key: 'home', icon: '🏠', title: '처음 화면 안내' }, ...props.features].filter(
-    (f) => f.key === 'home' || !!defaults[f.key] || GUIDES.some((g) => g.feature === f.key)
+  const sections = [{ key: 'home', icon: '🏠', title: '처음 화면 안내' }, ...props.features, { key: 'admin', icon: '⚙️', title: '관리' }].filter(
+    (f) => f.key === 'home' || !!defaults[f.key] || GUIDES.some((g) => g.feature === f.key) || !!FEATURE_TABS[f.key]
   );
   const guidesOf = (key: string): IGuideDef[] => GUIDES.filter((g) => g.feature === key);
-  const built = buildTexts(tiles, defaults, guides);
-  const dirty = !same(built || {}, buildTexts(init.tiles, defaults, init.guides) || {});
-  const unsaved = (key: string): boolean => !same(tiles[key], init.tiles[key]) || guidesOf(key).some((g) => !same(guides[g.id], init.guides[g.id]));
-  const customized = (key: string): boolean => !!built && (!!(built.tiles && built.tiles[key]) || guidesOf(key).some((g) => !!(built.guides && built.guides[g.id])));
+  const built = buildTexts(tiles, defaults, guides, { tabs, intros });
+  const dirty = !same(built || {}, buildTexts(init.tiles, defaults, init.guides, { tabs: init.tabs, intros: init.intros }) || {});
+  const unsaved = (key: string): boolean =>
+    !same(tiles[key], init.tiles[key]) ||
+    !same(tabs[key], init.tabs[key]) ||
+    (intros[key] || '') !== (init.intros[key] || '') ||
+    guidesOf(key).some((g) => !same(guides[g.id], init.guides[g.id]));
+  const customized = (key: string): boolean =>
+    !!built &&
+    (!!(built.tiles && built.tiles[key]) ||
+      !!(built.tabs && built.tabs[key]) ||
+      !!(built.intros && built.intros[key] !== undefined) ||
+      guidesOf(key).some((g) => !!(built.guides && built.guides[g.id])));
   const tileChanged = (key: string): boolean => !!(built && built.tiles && built.tiles[key]);
   const visibleFor = (key: string): boolean => {
     const s = featureState(data.settings, key);
@@ -490,7 +517,7 @@ function TextsTab(props: IProps): React.ReactElement {
   return (
     <div>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        처음 화면 타일의 설명과, 기능을 열면 위에 나오는 💡 안내 상자의 글을 고칩니다. 필요 없는 줄은 🗑로 지우고, 필요한 줄은 <b>+ 줄 추가</b>로 넣으세요. 줄마다 <b>보일 사람</b>을 정하면 관리자나
+        처음 화면 타일의 설명, 기능 화면 맨 위 소개 글, 기능 안 탭의 이름·순서, 기능을 열면 위에 나오는 💡 안내 상자의 글을 고칩니다. 필요 없는 줄은 🗑로 지우고, 필요한 줄은 <b>+ 줄 추가</b>로 넣으세요. 줄마다 <b>보일 사람</b>을 정하면 관리자나
         담당자에게만 보이게 할 수 있습니다. 글 속에서 <b>**이렇게**</b> 별표 두 개로 감싸면 굵게 보입니다. 고치지 않은 글은 앱이 업데이트될 때 새 기본 글로 바뀝니다.
       </p>
       <div className={styles.chatSplit}>
@@ -593,6 +620,32 @@ function TextsTab(props: IProps): React.ReactElement {
             </div>
           )}
 
+          {cur.key !== 'home' && cur.key !== 'admin' && (
+            <div className={styles.txBox}>
+              <div className={styles.panelTitle}>
+                🔝 기능 화면 맨 위 소개 글
+                <span className={styles.spacer} />
+                {(intros[cur.key] || '').trim() !== (FEATURE_INTROS[cur.key] || '') && (
+                  <Link onClick={() => setIntros({ ...intros, [cur.key]: FEATURE_INTROS[cur.key] || '' })} style={{ fontWeight: 400 }}>
+                    기본으로 되돌리기
+                  </Link>
+                )}
+              </div>
+              <TextField
+                ariaLabel="기능 화면 맨 위 소개 글"
+                multiline
+                autoAdjustHeight
+                value={intros[cur.key] || ''}
+                placeholder="기능 이름 바로 아래에 회색 글씨로 보입니다(비우면 안 보임)"
+                onChange={(_, v) => setIntros({ ...intros, [cur.key]: v || '' })}
+              />
+            </div>
+          )}
+
+          {tabs[cur.key] && (
+            <TabsEditor feature={cur.key} list={tabs[cur.key]} onChange={(list) => setTabs({ ...tabs, [cur.key]: list })} />
+          )}
+
           {guidesOf(cur.key).map((g) => (
             <GuideEditor
               key={g.id}
@@ -605,8 +658,77 @@ function TextsTab(props: IProps): React.ReactElement {
               visible={visibleFor}
             />
           ))}
-          {!tile && !guidesOf(cur.key).length && <p className={styles.muted}>이 기능에는 고칠 설명이 없습니다.</p>}
+          {!tile && !tabs[cur.key] && !guidesOf(cur.key).length && <p className={styles.muted}>이 기능에는 고칠 설명이 없습니다.</p>}
         </div>
+      </div>
+    </div>
+  );
+}
+
+function TabsEditor(p: { feature: string; list: { key: string; name: string }[]; onChange: (list: { key: string; name: string }[]) => void }): React.ReactElement {
+  const defs = FEATURE_TABS[p.feature] || [];
+  const def = (k: string): ITabDef => defs.find((d) => d.key === k) || { key: k, name: k };
+  const move = (i: number, d: number): void => {
+    const j = i + d;
+    if (j < 0 || j >= p.list.length) return;
+    const next = p.list.slice();
+    [next[i], next[j]] = [next[j], next[i]];
+    p.onChange(next);
+  };
+  const changed = !!diffTabs(p.feature, p.list);
+  return (
+    <div className={styles.txBox}>
+      <div className={styles.panelTitle}>
+        🗂️ 기능 안 탭
+        <span className={styles.spacer} />
+        {changed && (
+          <Link onClick={() => p.onChange(defs.map((d) => ({ key: d.key, name: d.name })))} style={{ fontWeight: 400 }}>
+            기본으로 되돌리기
+          </Link>
+        )}
+      </div>
+      <p className={styles.muted} style={{ marginTop: 0 }}>
+        ▲▼로 순서를 바꾸면 그 순서대로 보이고, 맨 위 탭이 기능을 열 때 처음 보이는 탭이 됩니다. 이름을 비우면 기본 이름으로 돌아갑니다.
+      </p>
+      {p.list.map((t, i) => (
+        <div key={t.key} className={styles.txLine}>
+          <span className={styles.txNo}>{i + 1}</span>
+          <div style={{ whiteSpace: 'nowrap', paddingTop: 3 }}>
+            <button type="button" className={styles.orderBtn} title="앞으로" aria-label={`${def(t.key).name} 탭 앞으로`} disabled={i === 0} onClick={() => move(i, -1)}>
+              ▲
+            </button>
+            <button
+              type="button"
+              className={styles.orderBtn}
+              title="뒤로"
+              aria-label={`${def(t.key).name} 탭 뒤로`}
+              disabled={i === p.list.length - 1}
+              onClick={() => move(i, 1)}
+            >
+              ▼
+            </button>
+          </div>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <TextField
+              ariaLabel={`${def(t.key).name} 탭 이름`}
+              value={t.name}
+              placeholder={def(t.key).name}
+              onChange={(_, v) => p.onChange(p.list.map((x) => (x.key === t.key ? { ...x, name: v || '' } : x)))}
+            />
+            <div className={styles.muted} style={{ fontSize: 12, marginTop: 2 }}>
+              기본 이름: {def(t.key).name}
+              {def(t.key).note ? ` · ${def(t.key).note}` : ''}
+            </div>
+          </div>
+        </div>
+      ))}
+      <div className={styles.txLabel}>미리 보기</div>
+      <div className={styles.segment}>
+        {p.list.map((t, i) => (
+          <button key={t.key} type="button" className={i === 0 ? styles.segOn : ''} tabIndex={-1}>
+            {t.name.trim() || def(t.key).name}
+          </button>
+        ))}
       </div>
     </div>
   );

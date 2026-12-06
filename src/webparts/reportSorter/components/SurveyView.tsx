@@ -20,7 +20,7 @@ import {
 import { XLSX_TYPE, safeFileName, saveBlob } from '../services/download';
 import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
-import { Guide } from './Guide';
+import { FeatureIntro, Guide } from './Guide';
 
 interface IProps {
   graph: Graph;
@@ -187,6 +187,7 @@ export function SurveyView(props: IProps): React.ReactElement {
   return (
     <div>
       <h2 className={styles.sectionTitle}>📊 설문 결과 모으기</h2>
+      <FeatureIntro feature="survey" />
       <Guide id="survey" />
 
       {error && (

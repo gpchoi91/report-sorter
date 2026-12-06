@@ -44,7 +44,7 @@ import {
   remapDates,
   remindFields
 } from '../services/classChange';
-import { Guide } from './Guide';
+import { FeatureIntro, Guide } from './Guide';
 import { ManagerPicker } from './ManagerPicker';
 import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
@@ -379,6 +379,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
   return (
     <div>
       <h2 className={styles.sectionTitle}>📅 수업 변경 안내</h2>
+      <FeatureIntro feature="classChange" />
       <div className={styles.ccSummary} style={{ marginTop: 0 }}>
         <span className={styles.muted}>담당:</span>
         {managers.map((p) => (

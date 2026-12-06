@@ -9,8 +9,6 @@ import {
   Link,
   MessageBar,
   MessageBarType,
-  Pivot,
-  PivotItem,
   PrimaryButton,
   Spinner,
   SpinnerSize,
@@ -37,7 +35,7 @@ import {
   splitSlot
 } from '../services/rooms';
 import { Segment } from './LookupView';
-import { Guide } from './Guide';
+import { FeatureIntro, FeaturePivot, Guide, useFirstTab } from './Guide';
 import { useConfirm } from './Confirm';
 
 interface IProps {
@@ -56,18 +54,16 @@ export function RoomsView(props: IProps): React.ReactElement {
   const store = React.useMemo(() => new RoomStore(graph, data.settingsLoc), [graph, data.settingsLoc]);
   const admin = isAdmin(config, data);
   const rooms = (data.settings.rooms && data.settings.rooms.list) || [];
-  const [tab, setTab] = React.useState<Tab>(rooms.length ? 'book' : admin ? 'setup' : 'book');
+  const firstTab = useFirstTab('rooms', { setup: admin }) as Tab;
+  const [tab, setTab] = React.useState<Tab>(rooms.length || !admin ? firstTab : 'setup');
   const me = { name: shortName(data.me.displayName), email: (data.me.mail || data.me.userPrincipalName || '').toLowerCase() };
 
   return (
     <div>
       <h2 className={styles.sectionTitle}>🔬 특별실 예약</h2>
+      <FeatureIntro feature="rooms" />
       <Guide id="rooms" />
-      <Pivot selectedKey={tab} onLinkClick={(it) => it && setTab(it.props.itemKey as Tab)} headersOnly>
-        <PivotItem itemKey="book" headerText="예약하기" />
-        <PivotItem itemKey="mine" headerText="내 예약" />
-        {admin && <PivotItem itemKey="setup" headerText="⚙️ 특별실 설정" />}
-      </Pivot>
+      <FeaturePivot feature="rooms" selected={tab} onSelect={(k) => setTab(k as Tab)} show={{ setup: admin }} headersOnly />
       <div style={{ marginTop: 12 }}>
         {tab !== 'setup' && !rooms.length && (
           <MessageBar messageBarType={MessageBarType.info}>아직 등록된 특별실이 없습니다. {admin ? '특별실 설정 탭에서 더해 주세요.' : '관리자에게 알려 주세요.'}</MessageBar>

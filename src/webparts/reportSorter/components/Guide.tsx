@@ -1,8 +1,8 @@
 import * as React from 'react';
-import { Link } from '@fluentui/react';
+import { Link, Pivot, PivotItem } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { userGet, userSet } from '../services/store';
-import { IGuideLine, ITexts, resolveGuide, richParts, visibleLines } from '../services/guides';
+import { IGuideLine, ITexts, featureIntro, featureTabs, firstTab, resolveGuide, richParts, visibleLines } from '../services/guides';
 
 /** 안내 상자가 알아야 할 것: 관리자가 고친 설명, 관리자인지, 처음 화면에 보이는 기능 */
 export interface IGuideContext {
@@ -105,5 +105,59 @@ export function Guide({ id, manager, title, children }: IGuideProps): React.Reac
       </div>
       <div className={styles.guideBody}>{g ? <GuideText intro={g.intro} lines={lines} foot={g.foot} ordered={g.ordered} /> : children}</div>
     </div>
+  );
+}
+
+/** 처음 열릴 탭(관리자가 정한 순서에서 보이는 탭 중 맨 앞) */
+export function useFirstTab(feature: string, show?: { [key: string]: boolean }): string {
+  const ctx = React.useContext(GuideContext);
+  return firstTab(feature, ctx.texts, show);
+}
+
+/** 기능 안 탭 줄. 이름·순서는 관리자가 ⚙️ 관리 › 설명 고치기에서 바꾼다 */
+export function FeaturePivot(p: {
+  feature: string;
+  selected: string;
+  onSelect: (key: string) => void;
+  /** false인 탭은 숨김 */
+  show?: { [key: string]: boolean };
+  /** 이름 뒤에 붙일 글(예: ' (3)') */
+  suffix?: { [key: string]: string };
+  icons?: { [key: string]: string };
+  counts?: { [key: string]: number | undefined };
+  headersOnly?: boolean;
+  overflow?: boolean;
+}): React.ReactElement {
+  const ctx = React.useContext(GuideContext);
+  const tabs = featureTabs(p.feature, ctx.texts).filter((t) => !p.show || p.show[t.key] !== false);
+  return (
+    <Pivot
+      selectedKey={p.selected}
+      onLinkClick={(i) => i && p.onSelect(String(i.props.itemKey))}
+      headersOnly={p.headersOnly}
+      overflowBehavior={p.overflow ? 'menu' : undefined}
+    >
+      {tabs.map((t) => (
+        <PivotItem
+          key={t.key}
+          itemKey={t.key}
+          headerText={`${t.name}${(p.suffix && p.suffix[t.key]) || ''}`}
+          itemIcon={p.icons && p.icons[t.key]}
+          itemCount={p.counts && p.counts[t.key]}
+        />
+      ))}
+    </Pivot>
+  );
+}
+
+/** 기능 화면 맨 위 소개 글(비어 있으면 안 보임) */
+export function FeatureIntro({ feature }: { feature: string }): React.ReactElement | null {
+  const ctx = React.useContext(GuideContext);
+  const text = featureIntro(feature, ctx.texts);
+  if (!text.trim()) return null;
+  return (
+    <p className={styles.muted} style={{ marginTop: 2 }}>
+      <Rich text={text} />
+    </p>
   );
 }

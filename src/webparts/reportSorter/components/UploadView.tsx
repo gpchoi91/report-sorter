@@ -13,8 +13,6 @@ import {
   Link,
   MessageBar,
   MessageBarType,
-  Pivot,
-  PivotItem,
   PrimaryButton,
   ProgressIndicator,
   Spinner,
@@ -42,7 +40,7 @@ import { listActivityNames } from '../services/activities';
 import { userGet, userSet } from '../services/store';
 import { IUploadHistory, addHistory, clearHistory, loadHistory, normalizeName, removeHistory, similarNames } from '../services/history';
 import { Steps } from './Steps';
-import { Guide } from './Guide';
+import { FeatureIntro, FeaturePivot, Guide, useFirstTab } from './Guide';
 import { useConfirm } from './Confirm';
 import { filesFromDrop, filesFromInput, pathOf } from './folderPick';
 
@@ -101,16 +99,21 @@ const newBlock = (name = ''): IActBlock => ({ id: ++blockSeq, name, files: [] })
 
 export function UploadView(props: IProps): React.ReactElement {
   const user = props.data.me.mail || props.data.me.userPrincipalName || props.data.me.id;
-  const [tab, setTab] = React.useState<'upload' | 'history'>('upload');
+  const first = useFirstTab('upload') as 'upload' | 'history';
+  const [tab, setTab] = React.useState<'upload' | 'history'>(first);
   const [history, setHistory] = React.useState<IUploadHistory[]>(() => loadHistory(user));
   const [confirm, confirmEl] = useConfirm();
 
   return (
     <>
-      <Pivot selectedKey={tab} onLinkClick={(i) => i && setTab(i.props.itemKey as 'upload' | 'history')}>
-        <PivotItem headerText="보고서 올리기" itemKey="upload" itemIcon="CloudUpload" />
-        <PivotItem headerText={`내가 올린 기록 (${history.length})`} itemKey="history" itemIcon="History" />
-      </Pivot>
+      <FeatureIntro feature="upload" />
+      <FeaturePivot
+        feature="upload"
+        selected={tab}
+        onSelect={(k) => setTab(k as 'upload' | 'history')}
+        icons={{ upload: 'CloudUpload', history: 'History' }}
+        suffix={{ history: ` (${history.length})` }}
+      />
       <div style={{ marginTop: 12 }}>
         {tab === 'upload' ? (
           <UploadFlow {...props} onSaved={(year, act, r) => setHistory(addHistory(user, year, act, r))} />

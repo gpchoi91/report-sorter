@@ -7,8 +7,6 @@ import {
   Dropdown,
   MessageBar,
   MessageBarType,
-  Pivot,
-  PivotItem,
   PrimaryButton,
   SearchBox,
   Spinner,
@@ -48,7 +46,7 @@ import {
   IBannerImage,
   CHANNEL_SCOPES
 } from '../services/enrollment';
-import { Guide } from './Guide';
+import { FeatureIntro, FeaturePivot, Guide, useFirstTab } from './Guide';
 import { useConfirm } from './Confirm';
 import { isoDate } from '../services/dates';
 import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
@@ -88,7 +86,8 @@ export function EnrollmentView(props: IProps): React.ReactElement {
   const [book, setBook] = React.useState<IEnrollBook | undefined>();
   const [rows, setRows] = React.useState<IEnrollRow[]>([]);
   const [loadErr, setLoadErr] = React.useState<string | undefined>();
-  const [tab, setTab] = React.useState<Tab>('view');
+  const firstTab = useFirstTab('enrollment', { input: manager }) as Tab;
+  const [tab, setTab] = React.useState<Tab>(firstTab);
   const [editing, setEditing] = React.useState<IEnrollRow | undefined>();
   const [pending, setPending] = React.useState<IEnrollEntry[]>([]);
   const [mgrEdit, setMgrEdit] = React.useState(false);
@@ -142,6 +141,7 @@ export function EnrollmentView(props: IProps): React.ReactElement {
   return (
     <div>
       <h2 className={styles.sectionTitle}>🗂️ 학적변동</h2>
+      <FeatureIntro feature="enrollment" />
       <div className={styles.ccSummary} style={{ marginTop: 0 }}>
         <span className={styles.muted}>입력 담당:</span>
         {managers.length ? (
@@ -179,10 +179,7 @@ export function EnrollmentView(props: IProps): React.ReactElement {
 
       {book && (
         <>
-          <Pivot selectedKey={tab} onLinkClick={(i) => i && setTab(i.props.itemKey as Tab)}>
-            <PivotItem headerText="학적변동 현황" itemKey="view" itemIcon="BulletedList" />
-            {manager && <PivotItem headerText="학적변동 입력" itemKey="input" itemIcon="EditNote" />}
-          </Pivot>
+          <FeaturePivot feature="enrollment" selected={tab} onSelect={(k) => setTab(k as Tab)} show={{ input: manager }} icons={{ view: 'BulletedList', input: 'EditNote' }} />
           <div className={styles.lookupBody}>
             {tab === 'view' && (
               <StatusTab

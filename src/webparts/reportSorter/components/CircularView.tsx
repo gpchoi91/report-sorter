@@ -5,8 +5,6 @@ import {
   Link,
   MessageBar,
   MessageBarType,
-  Pivot,
-  PivotItem,
   PrimaryButton,
   ProgressIndicator,
   Spinner,
@@ -38,7 +36,7 @@ import {
   progressOf
 } from '../services/circular';
 import { RecipientPicker } from './RecipientPicker';
-import { Guide } from './Guide';
+import { FeatureIntro, FeaturePivot, Guide, useFirstTab } from './Guide';
 import { useConfirm } from './Confirm';
 
 interface IProps {
@@ -98,7 +96,8 @@ export function CircularView(props: IProps): React.ReactElement {
   const [more, setMore] = React.useState(false);
   const [limit, setLimit] = React.useState(PAGE);
   const [err, setErr] = React.useState<string | undefined>();
-  const [tab, setTab] = React.useState<Tab>('inbox');
+  const firstTab = useFirstTab('circular') as Tab;
+  const [tab, setTab] = React.useState<Tab>(firstTab);
   const [openId, setOpenId] = React.useState<string | undefined>(props.openId);
   const [teachers, setTeachers] = React.useState<ITeacher[] | undefined>();
   const linked = React.useRef(false);
@@ -160,7 +159,7 @@ export function CircularView(props: IProps): React.ReactElement {
       <div className={styles.lookupHead}>
         <div>
           <h2 className={styles.sectionTitle}>📢 회람 확인</h2>
-          <p className={styles.muted}>공문·안내를 회람으로 돌리고, 누가 읽고 확인했는지 봅니다.</p>
+          <FeatureIntro feature="circular" />
         </div>
         <div className={styles.detailBtns}>
           <button type="button" className={styles.pillBtn} onClick={load}>
@@ -169,11 +168,13 @@ export function CircularView(props: IProps): React.ReactElement {
         </div>
       </div>
       <Guide id="circular" />
-      <Pivot selectedKey={tab} onLinkClick={(it) => it && setTab(it.props.itemKey as Tab)} headersOnly>
-        <PivotItem itemKey="inbox" headerText={`받은 회람${waiting ? ` (${waiting})` : ''}`} />
-        <PivotItem itemKey="sent" headerText={`보낸 회람${sentCount ? ` (${sentCount})` : ''}`} />
-        <PivotItem itemKey="new" headerText="✏️ 새 회람" />
-      </Pivot>
+      <FeaturePivot
+        feature="circular"
+        selected={tab}
+        onSelect={(k) => setTab(k as Tab)}
+        suffix={{ inbox: waiting ? ` (${waiting})` : '', sent: sentCount ? ` (${sentCount})` : '' }}
+        headersOnly
+      />
       <div style={{ marginTop: 12 }}>
         {tab === 'inbox' && <InboxTab ctx={ctx} />}
         {tab === 'sent' && <SentTab ctx={ctx} />}

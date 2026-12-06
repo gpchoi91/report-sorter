@@ -7,8 +7,6 @@ import {
   Link,
   MessageBar,
   MessageBarType,
-  Pivot,
-  PivotItem,
   PrimaryButton,
   ProgressIndicator,
   Spinner,
@@ -31,7 +29,7 @@ import {
   storeSavedGroups
 } from '../services/teachers';
 import { RecipientPicker } from './RecipientPicker';
-import { Guide } from './Guide';
+import { FeatureIntro, FeaturePivot, Guide, useFirstTab } from './Guide';
 import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
 import { DirectChatView } from './DirectChatView';
@@ -71,7 +69,8 @@ export function SendChatView(props: IProps): React.ReactElement {
   const [sendErr, setSendErr] = React.useState<string | undefined>();
   const uploaded = React.useRef<{ key: string; att: IChatAttachment[] } | undefined>();
   const [ask, confirmEl] = useConfirm();
-  const [mode, setMode] = React.useState<'bulk' | 'direct'>('bulk');
+  const firstMode = useFirstTab('chat') as 'bulk' | 'direct';
+  const [mode, setMode] = React.useState<'bulk' | 'direct'>(firstMode);
 
   const load = React.useCallback(() => {
     setLoadErr(undefined);
@@ -228,16 +227,14 @@ export function SendChatView(props: IProps): React.ReactElement {
   const preview = sel.length ? byId[sel[0]] : undefined;
 
   const tabs = (
-    <Pivot selectedKey={mode} onLinkClick={(i) => i && setMode(i.props.itemKey as 'bulk' | 'direct')} headersOnly>
-      <PivotItem itemKey="bulk" headerText="여러 선생님께 보내기" itemIcon="Group" />
-      <PivotItem itemKey="direct" headerText="1:1 대화" itemIcon="Chat" />
-    </Pivot>
+    <FeaturePivot feature="chat" selected={mode} onSelect={(k) => setMode(k as 'bulk' | 'direct')} icons={{ bulk: 'Group', direct: 'Chat' }} headersOnly />
   );
 
   if (mode === 'direct')
     return (
       <div>
         <h2 className={styles.sectionTitle}>💬 선생님께 채팅 보내기</h2>
+        <FeatureIntro feature="chat" />
         {tabs}
         <Guide id="chatDirect" />
         <DirectChatView graph={graph} data={data} teachers={teachers} />
@@ -247,6 +244,7 @@ export function SendChatView(props: IProps): React.ReactElement {
   return (
     <div>
       <h2 className={styles.sectionTitle}>💬 선생님께 채팅 보내기</h2>
+        <FeatureIntro feature="chat" />
       {tabs}
       <Guide id="chat" />
 
