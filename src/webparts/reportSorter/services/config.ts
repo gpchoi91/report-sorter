@@ -103,8 +103,13 @@ export interface IAppSettings {
     channel?: { teamId: string; channelId: string; teamName: string; channelName: string };
     head?: string;
   };
-  /** 지도 당번: 지도별 담당자, 당번 안내 문구 */
-  duty?: { managers?: { [kind: string]: IPerson[] }; notices?: { [kind: string]: string } };
+  /** 지도 당번: 지도별 담당자, 안내 문구, 자리(인원), 예약 알림 기본값 */
+  duty?: {
+    managers?: { [kind: string]: IPerson[] };
+    notices?: { [kind: string]: string };
+    slots?: { [kind: string]: { name: string; desc?: string }[] };
+    remind?: { [kind: string]: { days: number[]; cc: boolean } };
+  };
   updatedBy?: string;
   updatedAt?: string;
 }

@@ -20,7 +20,7 @@ import {
   TextField
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, adminList, isAdmin, saveSettingsAs, IPerson } from '../services/config';
+import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, IPerson, adminList, isAdmin, saveSettingsAs } from '../services/config';
 import { Graph } from '../services/graph';
 import { shortName } from '../services/classify';
 import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
@@ -37,6 +37,7 @@ import {
   IDutyDay,
   IDutyKind,
   IDutyRequest,
+  IDutySlot,
   IDutyTeacher,
   IMyDuty,
   addDays,
@@ -46,22 +47,27 @@ import {
   dutiesOf,
   dutyManagers,
   emailOf,
+  entriesOf,
   isDutyManager,
   kindOf,
-  kindOfSlot,
   lastBefore,
   monthRange,
   newRequestId,
   nextWeek,
   noticeHtml,
+  copyHtml,
   requestHtml,
   rotate,
+  schoolDaysBefore,
   shiftMonth,
+  shortDay,
+  sk,
+  slotsOf,
   splitNames,
   weekdays
 } from '../services/duty';
-import { buildDutyTemplate } from '../services/dutyBook';
-import { REMIND_COLUMNS, REMIND_LIST } from '../services/classChange';
+import { buildDutyTemplate, buildMonthSheet } from '../services/dutyBook';
+import { BEFORE_CHOICES, DutyReminders, IRemindEntry, IRemindItem, beforeLabel, notifyWindow, planReminders } from '../services/dutyRemind';
 import { ManagerPicker } from './ManagerPicker';
 import { Segment } from './LookupView';
 import { Guide } from './Guide';
@@ -81,6 +87,7 @@ type Tab = 'mine' | 'table' | 'requests' | 'plan' | 'notice';
 /** 이 화면에서 함께 쓰는 값 */
 interface ICtx extends IProps {
   store: DutyStore;
+  reminders: DutyReminders;
   book: IDutyBook;
   teachers: ITeacher[] | undefined;
   myName: string;
@@ -89,10 +96,14 @@ interface ICtx extends IProps {
   myKinds: IDutyKind[];
   today: string;
   refresh: () => void;
+  /** 지도의 자리(담당자가 정한 것) */
+  slots: (k: IDutyKind) => IDutySlot[];
   /** 이름(·이메일) → 앱 선생님 명단의 선생님 */
   findTeacher: (name: string, email?: string) => ITeacher | undefined;
   /** 1:1 채팅(나 자신이면 건너뜀). 보냈으면 true */
   chat: (name: string, email: string | undefined, html: string) => Promise<boolean>;
+  /** 당번이 바뀐 날의 예약 알림을 지금 당번표대로 다시 건다. 다시 건 수 */
+  reschedule: (kind: IDutyKind, dates: string[]) => Promise<number>;
   link?: string;
 }
 
@@ -102,9 +113,24 @@ const now = (): string => {
   return `${isoDate(d)} ${p(d.getHours())}:${p(d.getMinutes())}`;
 };
 
+/**
+ * 예약 알림을 걸 수 있는 첫날. 알림 흐름이 평일 아침 7시 30분에 한 번 돌므로
+ * 7시 20분이 지나면 오늘 가는 알림은 다음 흐름까지 기다리지 않고 건너뛴다.
+ */
+const firstNotifyDay = (today: string): string => {
+  const d = new Date();
+  return d.getHours() * 60 + d.getMinutes() < 7 * 60 + 20 ? today : addDays(today, 1);
+};
+
+const descOf = (slots: IDutySlot[], name: string): string => {
+  const s = slots.find((x) => x.name === name);
+  return (s && s.desc) || '';
+};
+
 export function DutyView(props: IProps): React.ReactElement {
   const { data, graph, config } = props;
   const store = React.useMemo(() => new DutyStore(graph, data.settingsLoc), [graph, data.settingsLoc]);
+  const reminders = React.useMemo(() => new DutyReminders(graph, config), [graph, config]);
   const [book, setBook] = React.useState<IDutyBook | null | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
   const [teachers, setTeachers] = React.useState<ITeacher[] | undefined>();
@@ -147,7 +173,70 @@ export function DutyView(props: IProps): React.ReactElement {
     await graph.sendOneOnOne(data.me.id, t.id, html);
     return true;
   };
+  const slots = (k: IDutyKind): IDutySlot[] => slotsOf(data.settings, k);
+  const link = featureLink(props.appLink, 'duty');
+  const notice = (k: IDutyKind): string => (data.settings.duty && data.settings.duty.notices && data.settings.duty.notices[k.key]) || '';
 
+  /** 예약 알림 줄 만들기(지금 당번표·안내 문구·자리 설명으로) */
+  const planFor = (
+    kind: IDutyKind,
+    dates: string[],
+    befores: number[],
+    cc: { name: string; email: string }[]
+  ): ReturnType<typeof planReminders> => {
+    const b = store.book!;
+    const ss = slots(kind);
+    const days = dates.map((date) => ({
+      date,
+      entries: entriesOf(
+        b.days.find((d) => d.date === date),
+        kind,
+        ss
+      ).map((e) => {
+        const t = findTeacher(e.name);
+        return { ...e, email: t ? t.email : undefined, desc: descOf(ss, e.slot) };
+      })
+    }));
+    return planReminders({
+      kind,
+      days,
+      befores,
+      cc,
+      today: firstNotifyDay(today),
+      sender: myName,
+      html: (e, date, before) =>
+        noticeHtml({ kind, name: e.name, duties: [{ date, slot: e.slot, desc: e.desc }], notice: notice(kind), by: myName, appName: props.appName, appLink: link, before }),
+      ccHtml: (date, before, entries) => copyHtml({ kind, date, entries, notice: notice(kind), before, appName: props.appName, appLink: link })
+    });
+  };
+
+  /** 예약 알림 다시 걸기(당번이 바뀐 뒤) */
+  const reschedule = async (kind: IDutyKind, dates: string[]): Promise<number> => {
+    const b = store.book;
+    if (!b) return 0;
+    const items = (await reminders.itemsOn(notifyWindow(dates, today))).filter(
+      (x) => x.kind === kind.key && dates.indexOf(x.date) >= 0 && !x.sent
+    );
+    if (!items.length) return 0;
+    let n = 0;
+    for (const date of dates) {
+      const mine = items.filter((x) => x.date === date);
+      if (!mine.length) continue;
+      const befores = mine.map((x) => x.before).filter((v, i, a) => a.indexOf(v) === i);
+      const cc = mine
+        .filter((x) => x.cc)
+        .map((x) => x.rest)
+        .filter((v, i, a) => a.indexOf(v) === i)
+        .map((email) => ({ name: email, email }));
+      for (const x of mine) await reminders.remove(x.id);
+      const plan = planFor(kind, [date], befores, cc);
+      for (const f of plan.items) {
+        await reminders.add(f);
+        n++;
+      }
+    }
+    return n;
+  };
   if (err)
     return (
       <MessageBar messageBarType={MessageBarType.error} isMultiline>
@@ -163,8 +252,8 @@ export function DutyView(props: IProps): React.ReactElement {
         <p className={styles.muted}>
           {DUTY_KINDS.map((k) => {
             const m = dutyManagers(data.settings, k.key);
-            return `${k.icon} ${k.name} 담당: ${m.length ? m.map((p) => p.name).join(', ') : '관리자'}`;
-          }).join('  ·  ')}
+            return `${k.icon} ${k.name} ${slots(k).length}명 · 담당 ${m.length ? m.map((p) => p.name).join(', ') : '관리자'}`;
+          }).join('   ')}
         </p>
       </div>
       <div className={styles.detailBtns}>
@@ -191,6 +280,7 @@ export function DutyView(props: IProps): React.ReactElement {
   const ctx: ICtx = {
     ...props,
     store,
+    reminders,
     book,
     teachers,
     myName,
@@ -199,11 +289,13 @@ export function DutyView(props: IProps): React.ReactElement {
     today,
     // 엑셀에 쓴 뒤 저장소가 가진 최신 내용으로 다시 그린다
     refresh: () => setBook(store.book ? { ...store.book } : null),
+    slots,
     findTeacher,
     chat,
-    link: featureLink(props.appLink, 'duty')
+    reschedule,
+    link
   };
-  const pending = book.requests.filter((r) => r.status === '대기' && myKinds.some((k) => kindOf(r.kind) === k || kindOfSlot(r.slot) === k));
+  const pending = book.requests.filter((r) => r.status === '대기' && myKinds.some((k) => kindOf(r.kind) === k));
 
   return (
     <div>
@@ -223,7 +315,8 @@ export function DutyView(props: IProps): React.ReactElement {
           </li>
           {myKinds.length > 0 && (
             <li>
-              담당자는 <b>변경 요청 처리</b>, <b>당번 정하기</b>(순번대로 한 번에 채우기), <b>안내 보내기</b>(당번 선생님께 1:1 채팅) 탭을 씁니다. 당번표는 앱 설정 폴더의 <b>{DUTY_FILE}</b>이고 엑셀에서 직접 고쳐도 됩니다.
+              담당자는 <b>당번 정하기</b>(위쪽 표에서 자리·인원을 정하고, 순번대로 한 번에 채우기), <b>변경 요청 처리</b>, <b>안내 보내기</b>(지금 보내기·며칠 전 예약 알림) 탭을 씁니다. 당번표는 앱 설정 폴더의{' '}
+              <b>{DUTY_FILE}</b>입니다.
             </li>
           )}
         </ul>
@@ -240,15 +333,15 @@ export function DutyView(props: IProps): React.ReactElement {
       <Pivot selectedKey={tab} onLinkClick={(i) => i && setTab(i.props.itemKey as Tab)} headersOnly>
         <PivotItem itemKey="mine" headerText="내 당번" />
         <PivotItem itemKey="table" headerText="당번표" />
-        {myKinds.length > 0 && <PivotItem itemKey="requests" headerText="변경 요청 처리" itemCount={pending.length || undefined} />}
         {myKinds.length > 0 && <PivotItem itemKey="plan" headerText="당번 정하기" />}
+        {myKinds.length > 0 && <PivotItem itemKey="requests" headerText="변경 요청 처리" itemCount={pending.length || undefined} />}
         {myKinds.length > 0 && <PivotItem itemKey="notice" headerText="안내 보내기" />}
       </Pivot>
       <div style={{ marginTop: 12 }}>
         {tab === 'mine' && <MineTab {...ctx} />}
         {tab === 'table' && <TableTab {...ctx} />}
-        {tab === 'requests' && myKinds.length > 0 && <RequestsTab {...ctx} />}
         {tab === 'plan' && myKinds.length > 0 && <PlanTab {...ctx} />}
+        {tab === 'requests' && myKinds.length > 0 && <RequestsTab {...ctx} />}
         {tab === 'notice' && myKinds.length > 0 && <NoticeTab {...ctx} />}
       </div>
       {editKind && (
@@ -291,17 +384,15 @@ function NoBook(props: IProps & { store: DutyStore; teachers: ITeacher[] | undef
     }
   };
   if (!props.canCreate)
-    return (
-      <MessageBar messageBarType={MessageBarType.info}>아직 당번표가 준비되지 않았습니다. 담당 선생님이 당번을 정하면 여기에 보입니다.</MessageBar>
-    );
+    return <MessageBar messageBarType={MessageBarType.info}>아직 당번표가 준비되지 않았습니다. 담당 선생님이 당번을 정하면 여기에 보입니다.</MessageBar>;
   return (
     <div className={styles.section}>
       <h3 className={styles.h3}>당번표 엑셀이 아직 없습니다</h3>
       <p>
-        앱 설정 폴더에 <b>{DUTY_FILE}</b>을 만듭니다. 평일 날짜가 미리 들어 있고(이번 달부터 다음 학년도 2월까지), 자리 칸에서 선생님 이름을 고를 수 있으며, 선생님별 당번 횟수를 자동으로 셉니다.
+        앱 설정 폴더에 <b>{DUTY_FILE}</b>을 만듭니다. 한 줄이 한 선생님의 당번(날짜·지도·자리·선생님)이라 자리 수를 바꿔도 엑셀 열을 고칠 필요가 없고, 선생님별 당번 횟수를 자동으로 셉니다.
       </p>
       <ul className={styles.muted} style={{ fontSize: 13 }}>
-        <li>당번표: 날짜 · 요일 · 경건반 1~3 · 중식지도 1~2 · 정문 · 상생문 · 비고</li>
+        <li>당번표: 날짜 · 요일 · 지도 · 자리 · 선생님 · 비고 (지도·선생님은 목록에서 고르기)</li>
         <li>선생님: 이름 · 이메일 · 지도별 횟수(지금 선생님 명단 {props.teachers ? `${props.teachers.length}명` : '불러오는 중'}으로 채움)</li>
         <li>변경 요청: 앱이 요청과 수락·거절을 기록</li>
       </ul>
@@ -342,7 +433,7 @@ function MineTab(ctx: ICtx): React.ReactElement {
     .filter((r) => (r.fromEmail ? r.fromEmail.toLowerCase() === mail : sameTeacher(r.from, myName)))
     .slice()
     .reverse();
-  const pendingOf = (d: IMyDuty): IDutyRequest | undefined => myReqs.find((r) => r.status === '대기' && r.date === d.date && r.slot === d.slot);
+  const pendingOf = (d: IMyDuty): IDutyRequest | undefined => myReqs.find((r) => r.status === '대기' && r.date === d.date && r.slot === d.slot && kindOf(r.kind) === d.kind);
 
   const cancel = async (r: IDutyRequest): Promise<void> => {
     if (!(await ask(`${dayLabel(r.date)} ${r.kind} 변경 요청을 취소할까요?`, '요청 취소'))) return;
@@ -370,8 +461,9 @@ function MineTab(ctx: ICtx): React.ReactElement {
         <div className={styles.ccCards} style={{ maxHeight: 'none' }}>
           {mine.map((d) => {
             const p = pendingOf(d);
+            const desc = descOf(ctx.slots(d.kind), d.slot);
             return (
-              <div key={`${d.date}-${d.slot}`} className={styles.ccCard} style={{ cursor: 'default', borderLeft: `4px solid ${d.kind.color}` }}>
+              <div key={`${d.date}-${d.kind.key}-${d.slot}`} className={styles.ccCard} style={{ cursor: 'default', borderLeft: `4px solid ${d.kind.color}` }}>
                 <div className={styles.ccHead}>
                   <b>{dayLabel(d.date)}</b>
                   {d.date === today && <span className={`${styles.roleTag} ${styles.roleChanged}`}>오늘</span>}
@@ -379,6 +471,7 @@ function MineTab(ctx: ICtx): React.ReactElement {
                     {d.kind.icon} {d.kind.name}
                   </span>
                   <span className={styles.roleTag}>{d.slot}</span>
+                  {desc && <span className={styles.muted}>{desc}</span>}
                   <span className={styles.ccStatus}>
                     {p ? (
                       <>
@@ -422,7 +515,11 @@ function MineTab(ctx: ICtx): React.ReactElement {
                     <td>{howText(r)}</td>
                     <td>
                       {statusTag(r.status)}
-                      {r.by && r.status !== '대기' && <div className={styles.muted}>{r.by} 선생님 · {r.byAt}</div>}
+                      {r.by && r.status !== '대기' && (
+                        <div className={styles.muted}>
+                          {r.by} 선생님 · {r.byAt}
+                        </div>
+                      )}
                     </td>
                     <td>{r.answer}</td>
                   </tr>
@@ -551,14 +648,15 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
             <Dropdown
               label="맞바꿀 날짜"
               selectedKey={swap}
-              options={[
-                { key: '', text: '맞바꾸지 않음(대신 서 주심)' },
-                ...theirs.map((d) => ({ key: d.date, text: `${dayLabel(d.date)} ${d.slot}` }))
-              ]}
+              options={[{ key: '', text: '맞바꾸지 않음(대신 서 주심)' }, ...theirs.map((d) => ({ key: d.date, text: `${dayLabel(d.date)} ${d.slot}` }))]}
               onChange={(_, o) => setSwap(o ? String(o.key) : '')}
             />
           )}
-          {to && !theirs.length && <p className={styles.muted}>{to} 선생님은 앞으로 잡힌 {duty.kind.name} 당번이 없어 대신 서기만 고를 수 있습니다.</p>}
+          {to && !theirs.length && (
+            <p className={styles.muted}>
+              {to} 선생님은 앞으로 잡힌 {duty.kind.name} 당번이 없어 대신 서기만 고를 수 있습니다.
+            </p>
+          )}
           <p className={styles.muted}>바꿀 선생님과 먼저 이야기해 두시면 담당자가 빨리 처리할 수 있습니다.</p>
         </>
       )}
@@ -599,47 +697,72 @@ function TableTab(ctx: ICtx): React.ReactElement {
   const { book, myName, today } = ctx;
   const [month, setMonth] = React.useState(isoMonth());
   const [kind, setKind] = React.useState<string>('all');
-  const kinds = kind === 'all' ? DUTY_KINDS : DUTY_KINDS.filter((k) => k.key === kind);
+  const kinds = (kind === 'all' ? DUTY_KINDS : DUTY_KINDS.filter((k) => k.key === kind)).map((k) => ({ kind: k, slots: ctx.slots(k) }));
   const { from, to } = monthRange(month);
   const days = book.days.filter((d) => d.date >= from && d.date <= to);
+  const download = async (): Promise<void> => {
+    const [y, m] = month.split('-');
+    const title = `${y}년 ${Number(m)}월 ${kind === 'all' ? '지도 당번표' : `${kinds[0].kind.name} 당번표`}`;
+    saveBlob(new Blob([await buildMonthSheet(title, kinds, days)], { type: XLSX_TYPE }), `${title}.xlsx`);
+    audit('duty', '인쇄용 당번표 내려받기');
+  };
   return (
     <div>
       <div className={styles.filterRow}>
         <MonthNav month={month} onChange={setMonth} />
         <Segment items={[{ key: 'all', text: '전체' }, ...DUTY_KINDS.map((k) => ({ key: k.key, text: k.short }))]} value={kind} onChange={setKind} />
+        <button type="button" className={styles.pillBtn} onClick={download} disabled={!days.length}>
+          📥 인쇄용 엑셀
+        </button>
       </div>
       {!days.length ? (
-        <p className={styles.muted}>이 달에는 당번표에 날짜가 없습니다.</p>
+        <p className={styles.muted}>이 달에는 당번이 아직 없습니다.</p>
       ) : (
         <div className={styles.tableWrap}>
           <table className={`${styles.table} ${styles.dutyTable}`}>
             <thead>
               <tr>
-                <th>날짜</th>
+                <th rowSpan={2}>날짜</th>
+                {kinds.map((k) => (
+                  <th key={k.kind.key} colSpan={Math.max(1, k.slots.length)} style={{ borderTop: `3px solid ${k.kind.color}` }}>
+                    {k.kind.icon} {k.kind.name}
+                  </th>
+                ))}
+                <th rowSpan={2}>비고</th>
+              </tr>
+              <tr>
                 {kinds.map((k) =>
-                  k.slots.map((s, i) => (
-                    <th key={s} style={{ borderTop: `3px solid ${k.color}` }}>
-                      {i === 0 && <span className={styles.muted}>{k.icon} </span>}
-                      {s}
+                  k.slots.length ? (
+                    k.slots.map((s) => (
+                      <th key={`${k.kind.key}/${s.name}`} title={s.desc} className={styles.dutySlotHead}>
+                        {s.name}
+                      </th>
+                    ))
+                  ) : (
+                    <th key={k.kind.key} className={styles.muted}>
+                      자리 없음
                     </th>
-                  ))
+                  )
                 )}
-                <th>비고</th>
               </tr>
             </thead>
             <tbody>
               {days.map((d) => (
                 <tr key={d.date} className={`${d.date === today ? styles.dutyToday : ''} ${dowOf(d.date) === '월' ? styles.dutyMon : ''} ${d.date < today ? styles.dutyPast : ''}`}>
-                  <td style={{ whiteSpace: 'nowrap' }}>{dayLabel(d.date).replace(/^\d+월 /, `${Number(d.date.slice(5, 7))}/`).replace('일', '')}</td>
+                  <td>{shortDay(d.date)}</td>
                   {kinds.map((k) =>
-                    k.slots.map((s) => {
-                      const v = d.cells[s];
-                      return (
-                        <td key={s} className={v && sameTeacher(v, myName) ? styles.dutyMine : ''}>
-                          {v || <span className={styles.muted}>·</span>}
-                        </td>
-                      );
-                    })
+                    k.slots.length ? (
+                      k.slots.map((s) => {
+                        const v = d.cells[sk(k.kind.key, s.name)];
+                        return (
+                          <td key={s.name} className={v && sameTeacher(v, myName) ? styles.dutyMine : ''}>
+                            {v || <span className={styles.muted}>·</span>}
+                          </td>
+                        );
+                      })
+                    ) : (
+                      <td key={k.kind.key} />
+                    )
                   )}
                   <td className={styles.muted}>{d.note}</td>
                 </tr>
@@ -656,10 +779,12 @@ function TableTab(ctx: ICtx): React.ReactElement {
 
 function RequestsTab(ctx: ICtx): React.ReactElement {
   const { book, myKinds } = ctx;
-  const mineKind = (r: IDutyRequest): boolean => myKinds.some((k) => kindOf(r.kind) === k || kindOfSlot(r.slot) === k);
-  const all = book.requests.filter(mineKind);
+  const all = book.requests.filter((r) => myKinds.some((k) => kindOf(r.kind) === k));
   const pending = all.filter((r) => r.status === '대기').sort((a, b) => (a.date < b.date ? -1 : 1));
-  const done = all.filter((r) => r.status !== '대기').reverse().slice(0, 30);
+  const done = all
+    .filter((r) => r.status !== '대기')
+    .reverse()
+    .slice(0, 30);
   const [act, setAct] = React.useState<{ r: IDutyRequest; accept: boolean } | undefined>();
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   return (
@@ -674,7 +799,7 @@ function RequestsTab(ctx: ICtx): React.ReactElement {
         {!pending.length && <p className={styles.muted}>처리할 변경 요청이 없습니다.</p>}
         <div className={styles.ccCards} style={{ maxHeight: 'none' }}>
           {pending.map((r) => {
-            const k = kindOf(r.kind) || kindOfSlot(r.slot);
+            const k = kindOf(r.kind);
             const past = r.date < ctx.today;
             return (
               <div key={r.id} className={styles.ccCard} style={{ cursor: 'default', borderLeft: `4px solid ${k ? k.color : '#999'}` }}>
@@ -731,7 +856,10 @@ function RequestsTab(ctx: ICtx): React.ReactElement {
                     <td>{r.from}</td>
                     <td>{howText(r)}</td>
                     <td>
-                      {statusTag(r.status)} <span className={styles.muted}>{r.by} · {r.byAt}</span>
+                      {statusTag(r.status)}{' '}
+                      <span className={styles.muted}>
+                        {r.by} · {r.byAt}
+                      </span>
                     </td>
                     <td>{r.answer}</td>
                   </tr>
@@ -758,13 +886,7 @@ function RequestsTab(ctx: ICtx): React.ReactElement {
   );
 }
 
-function DecideDialog(p: {
-  ctx: ICtx;
-  r: IDutyRequest;
-  accept: boolean;
-  onDismiss: () => void;
-  onDone: (m: { ok: boolean; text: string }) => void;
-}): React.ReactElement {
+function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismiss: () => void; onDone: (m: { ok: boolean; text: string }) => void }): React.ReactElement {
   const { ctx, r, accept } = p;
   const [to, setTo] = React.useState(r.to);
   const [answer, setAnswer] = React.useState('');
@@ -788,6 +910,17 @@ function DecideDialog(p: {
         done = await ctx.store.reject(r, ctx.myName, now(), answer.trim());
       }
       audit('duty', accept ? '변경 수락' : '변경 거절');
+      // 예약 알림이 걸려 있으면 바뀐 당번대로 다시 건다
+      let re = '';
+      const kind = kindOf(done.kind);
+      if (accept && kind) {
+        try {
+          const n = await ctx.reschedule(kind, done.swapDate ? [done.date, done.swapDate] : [done.date]);
+          if (n) re = ` 예약 알림 ${n}건도 바뀐 당번대로 다시 걸었습니다.`;
+        } catch (e) {
+          re = ` 예약 알림을 다시 걸지 못했습니다(${(e as Error).message}). 안내 보내기 탭에서 다시 예약해 주세요.`;
+        }
+      }
       const failed: string[] = [];
       if (notify) {
         const o = { accept, by: ctx.myName, answer: answer.trim(), appName: ctx.appName, appLink: ctx.link };
@@ -805,6 +938,7 @@ function DecideDialog(p: {
         ok: !failed.length,
         text:
           (accept ? `수락했습니다. 당번표를 바꿨습니다(${dayLabel(done.date)} ${done.slot}: ${done.from} → ${done.to}).` : '거절했습니다. 당번은 그대로입니다.') +
+          re +
           (notify ? (failed.length ? ` 채팅을 못 보낸 분: ${failed.join(', ')}` : ' 결과를 채팅으로 알렸습니다.') : '')
       });
     } catch (e) {
@@ -865,13 +999,139 @@ function DecideDialog(p: {
 
 // ---------------------------------------------------------------- 당번 정하기
 
-type Draft = { [date: string]: { [slot: string]: string } };
+type Draft = { [date: string]: { [key: string]: string } };
+
+/** 위쪽 자리 설정 표: 인원(자리 수)과 자리 이름·위치를 담당자가 정한다 */
+function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: () => void }): React.ReactElement {
+  const { ctx, kind } = p;
+  const [ask, askEl] = useConfirm();
+  const saved = ctx.slots(kind);
+  const init = (): { name: string; desc: string; orig?: string }[] => saved.map((s) => ({ name: s.name, desc: s.desc || '', orig: s.name }));
+  const [rows, setRows] = React.useState(init);
+  const [busy, setBusy] = React.useState(false);
+  const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
+  React.useEffect(() => setRows(init()), [kind.key, ctx.data.settings.duty]);
+  const dirty = JSON.stringify(rows.map((r) => [r.name.trim(), r.desc.trim()])) !== JSON.stringify(saved.map((s) => [s.name, s.desc || '']));
+  const set = (i: number, patch: Partial<{ name: string; desc: string }>): void => setRows((x) => x.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const move = (i: number, d: number): void =>
+    setRows((x) => {
+      const y = x.slice();
+      const [it] = y.splice(i, 1);
+      y.splice(i + d, 0, it);
+      return y;
+    });
+  const futureCount = (slot: string): number => ctx.book.days.filter((d) => d.date >= ctx.today && d.cells[sk(kind.key, slot)]).length;
+
+  const save = async (): Promise<void> => {
+    const list = rows.map((r) => ({ ...r, name: r.name.trim(), desc: r.desc.trim() }));
+    if (list.some((r) => !r.name)) return setMsg({ ok: false, text: '자리 이름을 모두 적어 주세요.' });
+    if (list.some((r, i) => list.findIndex((x) => x.name === r.name) !== i)) return setMsg({ ok: false, text: '같은 자리 이름이 두 번 있습니다.' });
+    if (list.some((r) => r.name.indexOf('/') >= 0)) return setMsg({ ok: false, text: "자리 이름에는 '/'를 쓸 수 없습니다." });
+    const removed = saved.filter((s) => !list.some((r) => r.orig === s.name));
+    const busyRemoved = removed.map((s) => ({ s, n: futureCount(s.name) })).filter((x) => x.n > 0);
+    if (
+      busyRemoved.length &&
+      !(await ask(
+        `${busyRemoved.map((x) => `'${x.s.name}'(앞으로 ${x.n}일 배정)`).join(', ')} 자리를 빼면 당번표 화면과 알림에서 빠집니다. 엑셀 기록은 남습니다. 뺄까요?`,
+        '빼기'
+      ))
+    )
+      return;
+    setBusy(true);
+    setMsg(undefined);
+    try {
+      const s = ctx.data.settings;
+      const duty = {
+        ...(s.duty || {}),
+        slots: { ...((s.duty && s.duty.slots) || {}), [kind.key]: list.map((r) => (r.desc ? { name: r.name, desc: r.desc } : { name: r.name })) }
+      };
+      const next = await saveSettingsAs(ctx.graph, ctx.data, { ...s, duty }, 'duty.slots', ctx.myName);
+      ctx.onSettings(next);
+      // 이름을 바꾼 자리는 엑셀 기록도 새 이름으로
+      let renamed = 0;
+      for (const r of list) if (r.orig && r.orig !== r.name) renamed += await ctx.store.renameSlot(kind, r.orig, r.name);
+      audit('duty', '자리 설정', list.length);
+      setMsg({ ok: true, text: `${kind.name} 자리를 ${list.length}개로 저장했습니다.${renamed ? ` 엑셀의 자리 이름 ${renamed}칸도 바꿨습니다.` : ''}` });
+      p.onSaved();
+    } catch (e) {
+      setMsg({ ok: false, text: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className={styles.section} style={{ marginTop: 0 }}>
+      {askEl}
+      <h3 className={styles.h3}>
+        {kind.icon} {kind.name} 자리 <span className={styles.countPill}>하루 {rows.length}명</span>
+      </h3>
+      <p className={styles.muted} style={{ marginTop: 0 }}>
+        자리를 더하거나 빼서 인원을 바꾸고, 자리마다 어디를 맡는지 적어 두세요. 위치·할 일은 안내와 예약 알림에 함께 나갑니다.
+      </p>
+      <div className={styles.tableWrap}>
+        <table className={styles.table} style={{ width: 'auto', minWidth: 520 }}>
+          <thead>
+            <tr>
+              <th style={{ width: 70 }}>순서</th>
+              <th>자리 이름</th>
+              <th>위치·시간·할 일</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r, i) => (
+              <tr key={i}>
+                <td>
+                  <button type="button" className={styles.tinyBtn} disabled={i === 0} onClick={() => move(i, -1)} aria-label="위로">
+                    ▲
+                  </button>
+                  <button type="button" className={styles.tinyBtn} disabled={i === rows.length - 1} onClick={() => move(i, 1)} aria-label="아래로">
+                    ▼
+                  </button>
+                </td>
+                <td>
+                  <input className={styles.dutyInput} style={{ width: 130 }} value={r.name} placeholder="예: 정문, 감독 1" onChange={(e) => set(i, { name: e.target.value })} />
+                  {r.orig && r.orig !== r.name.trim() && <div className={styles.muted}>원래 &lsquo;{r.orig}&rsquo;</div>}
+                </td>
+                <td>
+                  <input
+                    className={styles.dutyInput}
+                    style={{ width: 300 }}
+                    value={r.desc}
+                    placeholder="예: 본관 1층 복도, 07:50~08:20"
+                    onChange={(e) => set(i, { desc: e.target.value })}
+                  />
+                </td>
+                <td>
+                  <button type="button" className={styles.dutyBtn} onClick={() => setRows((x) => x.filter((_, j) => j !== i))}>
+                    빼기
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className={styles.ccSummary}>
+        <button type="button" className={styles.pillBtn} style={{ marginLeft: 0 }} onClick={() => setRows((x) => x.concat({ name: `${kind.short === '정문지도' ? '자리' : kind.defaults[0].replace(/\s*\d+$/, '')} ${x.length + 1}`, desc: '' }))}>
+          ＋ 자리 더하기
+        </button>
+        <PrimaryButton text={busy ? '저장 중...' : '자리 저장'} disabled={busy || !dirty} onClick={save} />
+        <DefaultButton text="되돌리기" disabled={busy || !dirty} onClick={() => setRows(init())} />
+        {msg && <span className={msg.ok ? styles.okText : styles.badText}>{msg.text}</span>}
+      </div>
+    </div>
+  );
+}
 
 function PlanTab(ctx: ICtx): React.ReactElement {
   const { book, myKinds } = ctx;
   const [ask, askEl] = useConfirm();
   const [kindKey, setKindKey] = React.useState(myKinds[0].key);
   const kind = myKinds.find((k) => k.key === kindKey) || myKinds[0];
+  const slots = ctx.slots(kind);
+  const keys = slots.map((s) => sk(kind.key, s.name));
   const [month, setMonth] = React.useState(isoMonth());
   const [draft, setDraft] = React.useState<Draft>({});
   const [busy, setBusy] = React.useState(false);
@@ -884,23 +1144,19 @@ function PlanTab(ctx: ICtx): React.ReactElement {
   book.days.forEach((d) => d.date >= from && d.date <= to && dates.indexOf(d.date) < 0 && dates.push(d.date));
   dates.sort();
   const known = nameOptions(ctx).map((o) => String(o.key));
-  const cur = (d: string, s: string): string => (dayMap[d] && dayMap[d].cells[s]) || '';
-  const val = (d: string, s: string): string => (draft[d] && draft[d][s] !== undefined ? draft[d][s] : cur(d, s));
-  const changed = (): Draft => {
-    const out: Draft = {};
-    for (const d of Object.keys(draft))
-      for (const s of Object.keys(draft[d])) {
-        const v = draft[d][s].trim();
-        if (v !== cur(d, s)) {
-          out[d] = out[d] || {};
-          out[d][s] = v;
-        }
+  const cur = (d: string, k: string): string => (dayMap[d] && dayMap[d].cells[k]) || '';
+  const val = (d: string, k: string): string => (draft[d] && draft[d][k] !== undefined ? draft[d][k] : cur(d, k));
+  const changes: Draft = {};
+  for (const d of Object.keys(draft))
+    for (const k of Object.keys(draft[d])) {
+      const v = draft[d][k].trim();
+      if (v !== cur(d, k)) {
+        changes[d] = changes[d] || {};
+        changes[d][k] = v;
       }
-    return out;
-  };
-  const changes = changed();
+    }
   const nChanged = Object.keys(changes).reduce((n, d) => n + Object.keys(changes[d]).length, 0);
-  const set = (d: string, s: string, v: string): void => setDraft((x) => ({ ...x, [d]: { ...(x[d] || {}), [s]: v } }));
+  const set = (d: string, k: string, v: string): void => setDraft((x) => ({ ...x, [d]: { ...(x[d] || {}), [k]: v } }));
   const unknown = (v: string): boolean => !!v.trim() && !known.some((n) => sameTeacher(v.trim(), n));
 
   const switchTo = async (fn: () => void): Promise<void> => {
@@ -911,15 +1167,25 @@ function PlanTab(ctx: ICtx): React.ReactElement {
 
   const save = async (): Promise<void> => {
     const bad: string[] = [];
-    for (const d of Object.keys(changes)) for (const s of Object.keys(changes[d])) if (unknown(changes[d][s]) && bad.indexOf(changes[d][s]) < 0) bad.push(changes[d][s]);
+    for (const d of Object.keys(changes)) for (const k of Object.keys(changes[d])) if (unknown(changes[d][k]) && bad.indexOf(changes[d][k]) < 0) bad.push(changes[d][k]);
     if (bad.length && !(await ask(`선생님 명단에 없는 이름이 있습니다: ${bad.join(', ')}\n그대로 저장할까요?`, '그대로 저장'))) return;
     setBusy(true);
     setMsg(undefined);
     try {
       const n = await ctx.store.setCells(changes);
       audit('duty', '당번 저장', n);
+      // 예약 알림이 걸린 날이면 바뀐 당번대로 다시 건다
+      let re = 0;
+      try {
+        re = await ctx.reschedule(
+          kind,
+          Object.keys(changes).filter((d) => d >= ctx.today)
+        );
+      } catch {
+        /* 알림 목록을 못 읽어도 저장은 끝났다 */
+      }
       setDraft({});
-      setMsg({ ok: true, text: `${n}칸을 당번표 엑셀에 저장했습니다.` });
+      setMsg({ ok: true, text: `${n}칸을 당번표 엑셀에 저장했습니다.${re ? ` 예약 알림 ${re}건도 바뀐 당번대로 다시 걸었습니다.` : ''}` });
       ctx.refresh();
     } catch (e) {
       setMsg({ ok: false, text: (e as Error).message });
@@ -936,10 +1202,13 @@ function PlanTab(ctx: ICtx): React.ReactElement {
           <option key={n} value={n} />
         ))}
       </datalist>
+      {myKinds.length > 1 && (
+        <div className={styles.filterRow}>
+          <Segment items={myKinds.map((k) => ({ key: k.key, text: `${k.icon} ${k.name}` }))} value={kindKey} onChange={(v) => switchTo(() => setKindKey(v))} />
+        </div>
+      )}
+      <SlotEditor ctx={ctx} kind={kind} onSaved={() => setDraft({})} />
       <div className={styles.filterRow}>
-        {myKinds.length > 1 && (
-          <Segment items={myKinds.map((k) => ({ key: k.key, text: `${k.icon} ${k.short}` }))} value={kindKey} onChange={(v) => switchTo(() => setKindKey(v))} />
-        )}
         <MonthNav month={month} onChange={(m) => switchTo(() => setMonth(m))} />
       </div>
       {msg && (
@@ -950,7 +1219,7 @@ function PlanTab(ctx: ICtx): React.ReactElement {
       <div className={styles.ccSummary}>
         <PrimaryButton text={busy ? '저장 중...' : nChanged ? `저장 (${nChanged}칸)` : '저장'} disabled={busy || !nChanged} onClick={save} />
         <DefaultButton text="되돌리기" disabled={busy || !nChanged} onClick={() => setDraft({})} />
-        <DefaultButton text={showRotate ? '순번 채우기 닫기' : '🔁 순번대로 채우기'} onClick={() => setShowRotate(!showRotate)} />
+        <DefaultButton text={showRotate ? '순번 채우기 닫기' : '🔁 순번대로 채우기'} disabled={!slots.length} onClick={() => setShowRotate(!showRotate)} />
         {ctx.admin && <TeacherSheetButton ctx={ctx} />}
         <span className={styles.muted}>쉬는 날은 비워 두세요. 칸에 이름을 적거나 목록에서 고릅니다.</span>
       </div>
@@ -958,6 +1227,7 @@ function PlanTab(ctx: ICtx): React.ReactElement {
         <RotatePanel
           ctx={ctx}
           kind={kind}
+          slots={slots}
           from={from}
           to={to}
           value={val}
@@ -971,47 +1241,49 @@ function PlanTab(ctx: ICtx): React.ReactElement {
           }}
         />
       )}
-      <div className={styles.tableWrap}>
-        <table className={`${styles.table} ${styles.dutyTable}`} style={{ width: 'auto', minWidth: 420 }}>
-          <thead>
-            <tr>
-              <th>날짜</th>
-              {kind.slots.map((s) => (
-                <th key={s} style={{ borderTop: `3px solid ${kind.color}` }}>
-                  {s}
-                </th>
-              ))}
-              <th>비고</th>
-            </tr>
-          </thead>
-          <tbody>
-            {dates.map((d) => (
-              <tr key={d} className={`${d === ctx.today ? styles.dutyToday : ''} ${dowOf(d) === '월' ? styles.dutyMon : ''}`}>
-                <td style={{ whiteSpace: 'nowrap' }}>
-                  {dayLabel(d)}
-                  {!dayMap[d] && <span className={styles.muted}> 새 줄</span>}
-                </td>
-                {kind.slots.map((s) => {
-                  const v = val(d, s);
-                  const dirty = v.trim() !== cur(d, s);
-                  return (
-                    <td key={s}>
-                      <input
-                        className={`${styles.dutyInput} ${dirty ? styles.dutyDirty : ''} ${unknown(v) ? styles.dutyUnknown : ''}`}
-                        list="duty-names"
-                        value={v}
-                        onChange={(e) => set(d, s, e.target.value)}
-                        aria-label={`${dayLabel(d)} ${s}`}
-                      />
-                    </td>
-                  );
-                })}
-                <td className={styles.muted}>{dayMap[d] ? dayMap[d].note : ''}</td>
+      {!slots.length ? (
+        <p className={styles.muted}>위 표에서 자리를 하나 이상 더해 주세요.</p>
+      ) : (
+        <div className={styles.tableWrap}>
+          <table className={`${styles.table} ${styles.dutyTable}`} style={{ width: 'auto', minWidth: 420 }}>
+            <thead>
+              <tr>
+                <th>날짜</th>
+                {slots.map((s) => (
+                  <th key={s.name} style={{ borderTop: `3px solid ${kind.color}` }} title={s.desc}>
+                    {s.name}
+                    {s.desc && <div className={styles.dutySlotDesc}>{s.desc}</div>}
+                  </th>
+                ))}
+                <th>비고</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody>
+              {dates.map((d) => (
+                <tr key={d} className={`${d === ctx.today ? styles.dutyToday : ''} ${dowOf(d) === '월' ? styles.dutyMon : ''}`}>
+                  <td style={{ whiteSpace: 'nowrap' }}>{dayLabel(d)}</td>
+                  {keys.map((k, i) => {
+                    const v = val(d, k);
+                    const dirty = v.trim() !== cur(d, k);
+                    return (
+                      <td key={k}>
+                        <input
+                          className={`${styles.dutyInput} ${dirty ? styles.dutyDirty : ''} ${unknown(v) ? styles.dutyUnknown : ''}`}
+                          list="duty-names"
+                          value={v}
+                          onChange={(e) => set(d, k, e.target.value)}
+                          aria-label={`${dayLabel(d)} ${slots[i].name}`}
+                        />
+                      </td>
+                    );
+                  })}
+                  <td className={styles.muted}>{dayMap[d] ? dayMap[d].note : ''}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }
@@ -1019,32 +1291,34 @@ function PlanTab(ctx: ICtx): React.ReactElement {
 function RotatePanel(p: {
   ctx: ICtx;
   kind: IDutyKind;
+  slots: IDutySlot[];
   from: string;
   to: string;
-  value: (d: string, s: string) => string;
+  value: (d: string, k: string) => string;
   onApply: (fill: Draft) => void;
 }): React.ReactElement {
-  const { ctx, kind } = p;
+  const { ctx, kind, slots } = p;
+  const keys = slots.map((s) => sk(kind.key, s.name));
   // 지금까지 이 지도에 선 순서대로 이름을 미리 채운다
   const used: string[] = [];
-  ctx.book.days.forEach((d) => kind.slots.forEach((s) => d.cells[s] && used.indexOf(d.cells[s]) < 0 && used.push(d.cells[s])));
+  ctx.book.days.forEach((d) => entriesOf(d, kind, slots).forEach((e) => used.indexOf(e.name) < 0 && used.push(e.name)));
   const [names, setNames] = React.useState(used.join(', '));
   const [days, setDays] = React.useState<number[]>([1, 2, 3, 4, 5]);
   const [onlyEmpty, setOnlyEmpty] = React.useState(true);
   const [cont, setCont] = React.useState(true);
-  const last = lastBefore(ctx.book.days, kind, p.from);
+  const last = lastBefore(ctx.book.days, kind, slots, p.from);
   const list = splitNames(names);
   const apply = (): void => {
     const dates = weekdays(p.from, p.to, days);
     const current: Draft = {};
     dates.forEach((d) => {
       current[d] = {};
-      kind.slots.forEach((s) => {
-        const v = p.value(d, s);
-        if (v) current[d][s] = v;
+      keys.forEach((k) => {
+        const v = p.value(d, k);
+        if (v) current[d][k] = v;
       });
     });
-    p.onApply(rotate(dates, kind.slots, list, current, onlyEmpty, cont ? last : undefined));
+    p.onApply(rotate(dates, keys, list, current, onlyEmpty, cont ? last : undefined));
   };
   return (
     <div className={styles.section}>
@@ -1052,31 +1326,15 @@ function RotatePanel(p: {
         {kind.icon} {kind.name} 순번대로 채우기
       </h3>
       <p className={styles.muted}>
-        하루에 {kind.slots.length}명({kind.slots.join(', ')})씩, 적은 순서대로 돌아가며 이 달의 고른 요일을 채웁니다. 채운 뒤 표에서 고치고 <b>저장</b>을 누르세요.
+        하루에 {slots.length}명({slots.map((s) => s.name).join(', ')})씩, 적은 순서대로 돌아가며 이 달의 고른 요일을 채웁니다. 채운 뒤 표에서 고치고 <b>저장</b>을 누르세요.
       </p>
-      <TextField
-        label={`순서(이름을 쉼표나 줄바꿈으로) · ${list.length}명`}
-        multiline
-        rows={3}
-        value={names}
-        onChange={(_, v) => setNames(v || '')}
-      />
+      <TextField label={`순서(이름을 쉼표나 줄바꿈으로) · ${list.length}명`} multiline rows={3} value={names} onChange={(_, v) => setNames(v || '')} />
       <div className={styles.ccSummary}>
-        <button
-          type="button"
-          className={styles.pillBtn}
-          style={{ marginLeft: 0 }}
-          onClick={() => setNames(nameOptions(ctx).map((o) => o.text).join(', '))}
-        >
+        <button type="button" className={styles.pillBtn} style={{ marginLeft: 0 }} onClick={() => setNames(nameOptions(ctx).map((o) => o.text).join(', '))}>
           선생님 명단 전체(가나다순)
         </button>
         {['월', '화', '수', '목', '금'].map((t, i) => (
-          <Checkbox
-            key={t}
-            label={t}
-            checked={days.indexOf(i + 1) >= 0}
-            onChange={(_, c) => setDays((x) => (c ? x.concat(i + 1).sort() : x.filter((y) => y !== i + 1)))}
-          />
+          <Checkbox key={t} label={t} checked={days.indexOf(i + 1) >= 0} onChange={(_, c) => setDays((x) => (c ? x.concat(i + 1).sort() : x.filter((y) => y !== i + 1)))} />
         ))}
       </div>
       <Checkbox label="빈 칸만 채우기(이미 적힌 칸은 그대로)" checked={onlyEmpty} onChange={(_, c) => setOnlyEmpty(!!c)} />
@@ -1113,47 +1371,74 @@ function TeacherSheetButton(p: { ctx: ICtx }): React.ReactElement {
   return (
     <>
       {askEl}
-      <DefaultButton text={busy ? '넣는 중...' : '선생님 명단 새로 넣기'} disabled={busy || !ctx.teachers} onClick={go} title="엑셀 '선생님' 시트(고르기 목록)를 앱 선생님 명단으로 다시 채웁니다" />
+      <DefaultButton
+        text={busy ? '넣는 중...' : '선생님 명단 새로 넣기'}
+        disabled={busy || !ctx.teachers}
+        onClick={go}
+        title="엑셀 '선생님' 시트(고르기 목록)를 앱 선생님 명단으로 다시 채웁니다"
+      />
     </>
   );
 }
 
-// ---------------------------------------------------------------- 안내 보내기
+// ---------------------------------------------------------------- 안내 보내기·예약 알림
 
 function NoticeTab(ctx: ICtx): React.ReactElement {
   const { book, myKinds, data, graph } = ctx;
   const [ask, askEl] = useConfirm();
   const [kindKey, setKindKey] = React.useState(myKinds[0].key);
   const kind = myKinds.find((k) => k.key === kindKey) || myKinds[0];
+  const slots = ctx.slots(kind);
   const wk = nextWeek(ctx.today);
   const [from, setFrom] = React.useState(wk.from);
   const [to, setTo] = React.useState(wk.to);
   const saved = (data.settings.duty && data.settings.duty.notices && data.settings.duty.notices[kind.key]) || '';
   const [text, setText] = React.useState<string | undefined>();
   const notice = text !== undefined ? text : saved;
-  const [now1, setNow1] = React.useState(true);
-  const [remind, setRemind] = React.useState(false);
+  const remindSaved = (data.settings.duty && data.settings.duty.remind && data.settings.duty.remind[kind.key]) || { days: [1], cc: true };
+  const [befores, setBefores] = React.useState<number[]>(remindSaved.days);
+  const [cc, setCc] = React.useState<boolean>(remindSaved.cc);
   const [off, setOff] = React.useState<string[]>([]);
   const [busy, setBusy] = React.useState(false);
-  const [result, setResult] = React.useState<{ ok: string[]; failed: string[]; remind?: number; remindErr?: string } | undefined>();
+  const [result, setResult] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [saveMsg, setSaveMsg] = React.useState<string | undefined>();
+  const [items, setItems] = React.useState<IRemindItem[] | string | undefined>();
+  React.useEffect(() => {
+    setText(undefined);
+    setOff([]);
+    setBefores(remindSaved.days);
+    setCc(remindSaved.cc);
+  }, [kind.key]);
 
+  const rangeDays = book.days.filter((d) => d.date >= from && d.date <= to);
   // 기간 안 이 지도 당번 선생님별 날짜
-  const people: { name: string; duties: IMyDuty[] }[] = [];
-  for (const d of book.days) {
-    if (d.date < from || d.date > to) continue;
-    for (const s of kind.slots) {
-      const n = d.cells[s];
-      if (!n) continue;
-      let p = people.find((x) => sameTeacher(n, x.name));
-      if (!p) people.push((p = { name: n, duties: [] }));
-      p.duties.push({ date: d.date, kind, slot: s });
+  const people: { name: string; duties: { date: string; slot: string; desc: string }[] }[] = [];
+  for (const d of rangeDays)
+    for (const e of entriesOf(d, kind, slots)) {
+      let p = people.find((x) => sameTeacher(e.name, x.name));
+      if (!p) people.push((p = { name: e.name, duties: [] }));
+      p.duties.push({ date: d.date, slot: e.slot, desc: descOf(slots, e.slot) });
     }
-  }
-  people.sort((a, b) => (a.duties[0].date < b.duties[0].date ? -1 : a.duties[0].date > b.duties[0].date ? 1 : a.name.localeCompare(b.name, 'ko')));
   const chosen = people.filter((p) => off.indexOf(p.name) < 0);
-  const html = (p: { name: string; duties: IMyDuty[] }, today?: boolean): string =>
-    noticeHtml({ kind, name: p.name, duties: p.duties, notice, by: ctx.myName, appName: ctx.appName, appLink: ctx.link, today });
+  const managers = dutyManagers(data.settings, kind.key);
+  const ccPeople: { name: string; email: string }[] = (managers.length ? managers : [{ name: ctx.myName, email: data.me.mail || data.me.userPrincipalName }])
+    .map((m) => {
+      const t = ctx.findTeacher(m.name, m.email);
+      return { name: m.name, email: (m.email || (t ? t.email : '')).toLowerCase() };
+    })
+    .filter((m) => !!m.email);
+  const html = (p: { name: string; duties: { date: string; slot: string; desc: string }[] }): string =>
+    noticeHtml({ kind, name: p.name, duties: p.duties, notice, by: ctx.myName, appName: ctx.appName, appLink: ctx.link });
+
+  const loadItems = React.useCallback(() => {
+    setItems(undefined);
+    const dates = weekdays(from, to);
+    ctx.reminders
+      .itemsOn(notifyWindow(dates, ctx.today))
+      .then((list) => setItems(list.filter((x) => x.kind === kind.key && x.date >= from && x.date <= to)))
+      .catch((e: Error) => setItems(e.message));
+  }, [from, to, kind.key]);
+  React.useEffect(loadItems, [loadItems]);
 
   const saveText = async (): Promise<void> => {
     const duty = { ...(data.settings.duty || {}), notices: { ...((data.settings.duty && data.settings.duty.notices) || {}), [kind.key]: notice } };
@@ -1167,73 +1452,128 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
     }
   };
 
-  const send = async (): Promise<void> => {
-    if (!chosen.length || (!now1 && !remind)) return;
-    const what = [now1 ? '지금 1:1 채팅' : '', remind ? '당번 날 아침 알림 예약' : ''].filter((x) => x).join(' + ');
-    if (!(await ask(`${kind.name} 당번 ${chosen.length}명께 ${what}을(를) 할까요?`, '보내기'))) return;
+  const sendNow = async (): Promise<void> => {
+    if (!chosen.length) return;
+    if (!(await ask(`${kind.name} 당번 ${chosen.length}명께 지금 1:1 채팅으로 안내를 보낼까요?`, '보내기'))) return;
     setBusy(true);
     setResult(undefined);
     const ok: string[] = [];
     const failed: string[] = [];
-    if (now1)
-      for (const p of chosen) {
-        try {
-          await ctx.chat(p.name, undefined, html(p));
-          ok.push(p.name);
-        } catch {
-          failed.push(p.name);
-        }
-      }
-    let remindN: number | undefined;
-    let remindErr: string | undefined;
-    if (remind) {
+    for (const p of chosen) {
       try {
-        const siteId = await graph.getSiteId(ctx.config.siteUrl);
-        const name = ctx.config.remindListName || DEFAULT_CONFIG.remindListName || REMIND_LIST;
-        let l = await graph.getList(siteId, name);
-        if (!l) l = await graph.createList(siteId, name, REMIND_COLUMNS);
-        remindN = 0;
-        for (const p of chosen) {
-          const t = ctx.findTeacher(p.name);
-          if (!t) {
-            if (failed.indexOf(p.name) < 0) failed.push(p.name);
-            continue;
-          }
-          for (const d of p.duties) {
-            await graph.addListItem(siteId, l.id, {
-              Title: `${kind.short} 당번 ${d.date} ${p.name}`,
-              NotifyDate: d.date,
-              ToEmail: t.email,
-              Message: html({ name: p.name, duties: [d] }, true),
-              Sent: false,
-              Sender: ctx.myName
-            });
-            remindN++;
-          }
-        }
-      } catch (e) {
-        remindErr = (e as Error).message;
+        await ctx.chat(p.name, undefined, html(p));
+        ok.push(p.name);
+      } catch {
+        failed.push(p.name);
       }
     }
     audit('duty', '당번 안내 보내기', ok.length);
-    setResult({ ok, failed, remind: remindN, remindErr });
+    setResult({ ok: !failed.length, text: `채팅 ${ok.length}명 보냄.${failed.length ? ` 못 보낸 분: ${failed.join(', ')}(계정을 찾지 못함)` : ''}` });
     setBusy(false);
   };
+
+  const planWith = (dates: string[]): ReturnType<typeof planReminders> => {
+    const days = dates.map((date) => ({
+      date,
+      entries: entriesOf(
+        book.days.find((d) => d.date === date),
+        kind,
+        slots
+      )
+        .filter((e) => off.indexOf(e.name) < 0)
+        .map((e): IRemindEntry => {
+          const t = ctx.findTeacher(e.name);
+          return { ...e, email: t ? t.email : undefined, desc: descOf(slots, e.slot) };
+        })
+    }));
+    return planReminders({
+      kind,
+      days,
+      befores,
+      cc: cc ? ccPeople : [],
+      today: firstNotifyDay(ctx.today),
+      sender: ctx.myName,
+      html: (e, date, before) =>
+        noticeHtml({ kind, name: e.name, duties: [{ date, slot: e.slot, desc: e.desc }], notice, by: ctx.myName, appName: ctx.appName, appLink: ctx.link, before }),
+      ccHtml: (date, before, entries) => copyHtml({ kind, date, entries, notice, before, appName: ctx.appName, appLink: ctx.link })
+    });
+  };
+  const schedule = async (): Promise<void> => {
+    if (!befores.length) return;
+    const dates = rangeDays.map((d) => d.date);
+    const plan = planWith(dates);
+    if (!plan.items.length) {
+      setResult({ ok: false, text: plan.past ? '고른 알림 날이 모두 지났습니다. 기간이나 며칠 전을 바꿔 주세요.' : '이 기간에 예약할 당번이 없습니다.' });
+      return;
+    }
+    const nTeacher = plan.items.filter((x) => x.Title.indexOf('당번|') === 0).length;
+    const nCopy = plan.items.length - nTeacher;
+    if (
+      !(await ask(
+        `${dayLabel(from)}~${dayLabel(to)} ${kind.name} 당번 알림 ${nTeacher}건${nCopy ? `과 담당자 사본 ${nCopy}건` : ''}을 예약할까요? (${befores
+          .slice()
+          .sort((a, b) => b - a)
+          .map(beforeLabel)
+          .join(', ')} · 평일 아침 알림 시간에 갑니다)`,
+        '예약하기'
+      ))
+    )
+      return;
+    setBusy(true);
+    setResult(undefined);
+    try {
+      // 같은 알림이 이미 있으면(보내기 전) 지우고 새로
+      const existing = await ctx.reminders.itemsOn(plan.items.map((x) => x.NotifyDate).filter((v, i, a) => a.indexOf(v) === i));
+      const titles = plan.items.map((x) => x.Title);
+      for (const x of existing) if (!x.sent && titles.indexOf(x.title) >= 0) await ctx.reminders.remove(x.id);
+      for (const f of plan.items) await ctx.reminders.add(f);
+      const duty = { ...(data.settings.duty || {}), remind: { ...((data.settings.duty && data.settings.duty.remind) || {}), [kind.key]: { days: befores, cc } } };
+      saveSettingsAs(graph, data, { ...data.settings, duty }, 'duty.remind', ctx.myName)
+        .then(ctx.onSettings)
+        .catch(() => undefined);
+      audit('duty', '예약 알림', plan.items.length);
+      setResult({
+        ok: !plan.missing.length,
+        text:
+          `예약했습니다: 당번 알림 ${nTeacher}건${nCopy ? `, 담당자 사본 ${nCopy}건` : ''}.` +
+          (plan.past ? ` 이미 지난 알림 ${plan.past}건은 건너뛰었습니다.` : '') +
+          (plan.missing.length ? ` 계정을 찾지 못해 빠진 분: ${plan.missing.join(', ')}` : '')
+      });
+      loadItems();
+    } catch (e) {
+      setResult({ ok: false, text: `예약하지 못했습니다: ${(e as Error).message}` });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const cancelAll = async (): Promise<void> => {
+    if (!Array.isArray(items)) return;
+    const waiting = items.filter((x) => !x.sent);
+    if (!waiting.length) return;
+    if (!(await ask(`이 기간 ${kind.name} 예약 알림 ${waiting.length}건(보내기 전)을 모두 취소할까요?`, '예약 취소'))) return;
+    setBusy(true);
+    try {
+      for (const x of waiting) await ctx.reminders.remove(x.id);
+      audit('duty', '예약 알림 취소', waiting.length);
+      setResult({ ok: true, text: `예약 알림 ${waiting.length}건을 취소했습니다.` });
+      loadItems();
+    } catch (e) {
+      setResult({ ok: false, text: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // 예약 현황: 당번 날 → 알림 날·받는 사람
+  const byDate: { [d: string]: IRemindItem[] } = {};
+  if (Array.isArray(items)) items.forEach((x) => (byDate[x.date] = (byDate[x.date] || []).concat(x)));
 
   return (
     <div>
       {askEl}
       <div className={styles.filterRow}>
         {myKinds.length > 1 && (
-          <Segment
-            items={myKinds.map((k) => ({ key: k.key, text: `${k.icon} ${k.short}` }))}
-            value={kindKey}
-            onChange={(v) => {
-              setKindKey(v);
-              setText(undefined);
-              setOff([]);
-            }}
-          />
+          <Segment items={myKinds.map((k) => ({ key: k.key, text: `${k.icon} ${k.short}` }))} value={kindKey} onChange={setKindKey} />
         )}
         <span className={styles.ccDate}>
           <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="시작 날짜" /> ~
@@ -1271,6 +1611,11 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
           다음 달
         </button>
       </div>
+      {result && (
+        <MessageBar messageBarType={result.ok ? MessageBarType.success : MessageBarType.warning} onDismiss={() => setResult(undefined)} isMultiline>
+          {result.text}
+        </MessageBar>
+      )}
       <div className={styles.chatSplit}>
         <div className={styles.section} style={{ marginTop: 0 }}>
           <h3 className={styles.h3}>
@@ -1281,14 +1626,10 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
             const t = ctx.findTeacher(p.name);
             return (
               <div key={p.name} style={{ display: 'flex', gap: 8, alignItems: 'flex-start', marginBottom: 6 }}>
-                <Checkbox
-                  checked={off.indexOf(p.name) < 0}
-                  onChange={(_, c) => setOff((x) => (c ? x.filter((y) => y !== p.name) : x.concat(p.name)))}
-                  ariaLabel={p.name}
-                />
+                <Checkbox checked={off.indexOf(p.name) < 0} onChange={(_, c) => setOff((x) => (c ? x.filter((y) => y !== p.name) : x.concat(p.name)))} ariaLabel={p.name} />
                 <div style={{ fontSize: 13 }}>
                   <b>{p.name}</b> {!t && ctx.teachers && <span className={`${styles.roleTag} ${styles.roleOriginal}`}>계정 못 찾음</span>}
-                  <div className={styles.muted}>{p.duties.map((d) => `${dayLabel(d.date)} ${d.slot}`).join(' · ')}</div>
+                  <div className={styles.muted}>{p.duties.map((d) => `${shortDay(d.date)} ${d.slot}`).join(' · ')}</div>
                 </div>
               </div>
             );
@@ -1298,9 +1639,9 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
           <h3 className={styles.h3}>안내 문구</h3>
           <TextField
             multiline
-            rows={5}
+            rows={4}
             value={notice}
-            placeholder="당번 선생님께 드릴 안내(위치, 시간, 할 일 등)를 적어 주세요. 비워 두면 날짜와 자리만 보냅니다."
+            placeholder="당번 선생님께 드릴 안내(시간, 할 일 등)를 적어 주세요. 비워 두면 날짜와 자리(위치)만 보냅니다."
             onChange={(_, v) => setText(v || '')}
           />
           <div className={styles.ccSummary}>
@@ -1315,26 +1656,92 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
               </div>
             </>
           )}
-          <div className={styles.ccOpts}>
-            <Checkbox label="지금 1:1 채팅으로 보내기" checked={now1} onChange={(_, c) => setNow1(!!c)} />
-            <Checkbox
-              label="당번 날 아침에 한 번 더 알리기(수업 변경 당일 알림과 같은 흐름)"
-              checked={remind}
-              onChange={(_, c) => setRemind(!!c)}
-            />
-          </div>
           <div className={styles.ccSummary}>
-            <PrimaryButton text={busy ? '보내는 중...' : `${chosen.length}명께 보내기`} disabled={busy || !chosen.length || (!now1 && !remind)} onClick={send} />
+            <PrimaryButton text={busy ? '보내는 중...' : `지금 ${chosen.length}명께 보내기`} disabled={busy || !chosen.length} onClick={sendNow} />
           </div>
-          {result && (
-            <MessageBar messageBarType={result.failed.length || result.remindErr ? MessageBarType.warning : MessageBarType.success} isMultiline>
-              {now1 && `채팅 ${result.ok.length}명 보냄. `}
-              {result.remind !== undefined && `아침 알림 ${result.remind}건 예약. `}
-              {result.failed.length > 0 && `못 보낸 분: ${result.failed.join(', ')}(계정을 찾지 못했거나 본인). `}
-              {result.remindErr && `아침 알림 예약 실패: ${result.remindErr}`}
-            </MessageBar>
-          )}
         </div>
+      </div>
+
+      <div className={styles.section}>
+        <h3 className={styles.h3}>⏰ 예약 알림</h3>
+        <p className={styles.muted} style={{ marginTop: 0 }}>
+          당번 날 며칠 전 아침에 그날 당번 선생님께 1:1 채팅으로 안내가 갑니다(수업 변경 당일 알림과 같은 흐름, 평일 아침). 주말은 세지 않습니다(월요일 당번의 1일 전 = 금요일). 아침 7시 20분이 지나면 그날 갈 알림은 걸리지 않습니다.
+        </p>
+        <div className={styles.ccSummary}>
+          <b style={{ fontSize: 13 }}>언제</b>
+          {BEFORE_CHOICES.map((c) => (
+            <Checkbox
+              key={c.days}
+              label={c.label}
+              checked={befores.indexOf(c.days) >= 0}
+              onChange={(_, on) => setBefores((x) => (on ? x.concat(c.days) : x.filter((y) => y !== c.days)))}
+            />
+          ))}
+        </div>
+        <Checkbox
+          label={`담당자에게도 같은 안내 사본 보내기(${ccPeople.map((m) => m.name).join(', ') || '받을 사람 없음'}, 그날 당번 명단과 함께 한 통)`}
+          checked={cc}
+          onChange={(_, c) => setCc(!!c)}
+        />
+        <div className={styles.ccSummary}>
+          <PrimaryButton text={busy ? '예약 중...' : `${shortDay(from)}~${shortDay(to)} 예약하기`} disabled={busy || !befores.length || !chosen.length} onClick={schedule} />
+          <DefaultButton text="이 기간 예약 취소" disabled={busy || !Array.isArray(items) || !items.some((x) => !x.sent)} onClick={cancelAll} />
+        </div>
+        <h4 style={{ margin: '12px 0 6px' }}>이 기간 예약 현황</h4>
+        {items === undefined && <Spinner size={SpinnerSize.small} label="예약 알림을 읽는 중..." />}
+        {typeof items === 'string' && <MessageBar messageBarType={MessageBarType.warning}>예약 알림을 읽지 못했습니다: {items}</MessageBar>}
+        {Array.isArray(items) && !items.length && <p className={styles.muted}>예약된 알림이 없습니다.</p>}
+        {Array.isArray(items) && items.length > 0 && (
+          <div className={styles.tableWrap}>
+            <table className={styles.table}>
+              <thead>
+                <tr>
+                  <th>당번 날</th>
+                  <th>알림</th>
+                  <th>받는 선생님</th>
+                  <th>담당자 사본</th>
+                </tr>
+              </thead>
+              <tbody>
+                {Object.keys(byDate)
+                  .sort()
+                  .map((d) =>
+                    byDate[d]
+                      .map((x) => x.before)
+                      .filter((v, i, a) => a.indexOf(v) === i)
+                      .sort((a, b) => b - a)
+                      .map((b) => {
+                        const list = byDate[d].filter((x) => x.before === b);
+                        const teach = list.filter((x) => !x.cc);
+                        const copies = list.filter((x) => x.cc);
+                        // 실제로 받는 사람(계정) 이름으로 보여 준다
+                        const nameOf = (x: IRemindItem): string => {
+                          const t = (ctx.teachers || []).find((y) => y.email.toLowerCase() === x.to.toLowerCase());
+                          return t ? shortName(t.name) : x.to;
+                        };
+                        return (
+                          <tr key={`${d}-${b}`}>
+                            <td>{dayLabel(d)}</td>
+                            <td>
+                              {beforeLabel(b)} <span className={styles.muted}>({shortDay(schoolDaysBefore(d, b))} 아침)</span>
+                            </td>
+                            <td>
+                              {teach.map((x) => (
+                                <span key={x.id} className={`${styles.roleTag} ${x.sent ? styles.roleHomeroom : ''}`} style={{ marginRight: 4 }}>
+                                  {x.rest} {nameOf(x)}
+                                  {x.sent ? ' ✓' : ''}
+                                </span>
+                              ))}
+                            </td>
+                            <td className={styles.muted}>{copies.map((x) => `${nameOf(x)}${x.sent ? ' ✓' : ''}`).join(', ')}</td>
+                          </tr>
+                        );
+                      })
+                  )}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -8,30 +8,39 @@ import { IAppConfig, IAppData, IAppSettings, IPerson, isAdmin } from './config';
  * 지도 당번(경건반 감독·중식지도·아침 정문지도).
  *
  * 당번표는 앱 설정 폴더의 '지도 당번표.xlsx' 하나에 둔다.
- *  - '당번표' 시트: 한 줄 = 하루(날짜·요일·자리별 선생님·비고). 엑셀에서 바로 고쳐도 되고 앱에서 고쳐도 된다.
- *  - '선생님' 시트: 이름·이메일(당번표 칸의 고르기 목록) + 선생님별 당번 횟수(수식)
+ *  - '당번표' 시트: 한 줄 = 한 사람의 당번(날짜·요일·지도·자리·선생님·비고).
+ *    자리(인원)는 담당자가 앱에서 늘리고 줄이므로 열을 바꿀 필요가 없도록 줄로 쌓는다.
+ *    달별로 한눈에 보는 표는 앱에서 보고, 인쇄용 엑셀로 내려받는다.
+ *  - '선생님' 시트: 이름·이메일(이름 고르기 목록) + 지도별 당번 횟수(수식)
  *  - '변경 요청' 시트: 선생님이 낸 변경 요청과 담당자의 수락·거절 기록
  */
 
+export interface IDutySlot {
+  name: string;
+  /** 위치·시간·할 일(안내에 함께 나감) */
+  desc?: string;
+}
+
 export interface IDutyKind {
   key: string;
-  /** 화면에 쓰는 이름 */
+  /** 화면·엑셀 '지도' 칸에 쓰는 이름 */
   name: string;
   short: string;
   icon: string;
-  /** 당번표 머리글(자리) */
-  slots: string[];
   color: string;
+  /** 담당자가 정하기 전 자리 */
+  defaults: string[];
 }
 
 export const DUTY_KINDS: IDutyKind[] = [
-  { key: 'chapel', name: '경건반 감독', short: '경건반', icon: '🙏', slots: ['경건반 1', '경건반 2', '경건반 3'], color: '#7c3aed' },
-  { key: 'lunch', name: '중식지도', short: '중식지도', icon: '🍱', slots: ['중식지도 1', '중식지도 2'], color: '#d97706' },
-  { key: 'gate', name: '아침 정문지도', short: '정문지도', icon: '🚪', slots: ['정문', '상생문'], color: '#0891b2' }
+  { key: 'chapel', name: '경건반 감독', short: '경건반', icon: '🙏', color: '#7c3aed', defaults: ['감독 1', '감독 2', '감독 3'] },
+  { key: 'lunch', name: '중식지도', short: '중식지도', icon: '🍱', color: '#d97706', defaults: ['지도 1', '지도 2'] },
+  { key: 'gate', name: '아침 정문지도', short: '정문지도', icon: '🚪', color: '#0891b2', defaults: ['정문', '상생문'] }
 ];
 
 export const DUTY_FILE = '지도 당번표.xlsx';
 export const ROSTER_SHEET = '당번표';
+export const ROSTER_HEADERS = ['날짜', '요일', '지도', '자리', '선생님', '비고'];
 export const TEACHER_SHEET = '선생님';
 export const REQUEST_SHEET = '변경 요청';
 export const REQUEST_HEADERS = [
@@ -53,14 +62,32 @@ export const REQUEST_HEADERS = [
 ];
 
 export function kindOf(keyOrName: string): IDutyKind | undefined {
-  return DUTY_KINDS.find((k) => k.key === keyOrName || k.name === keyOrName || k.short === keyOrName);
+  const t = (keyOrName || '').trim();
+  return DUTY_KINDS.find((k) => k.key === t || k.name === t || k.short === t);
 }
 
-export function kindOfSlot(slot: string): IDutyKind | undefined {
-  return DUTY_KINDS.find((k) => k.slots.indexOf(slot) >= 0);
+/** 당번 칸 열쇠: '지도/자리' */
+export function sk(kindKey: string, slot: string): string {
+  return `${kindKey}/${slot}`;
+}
+
+export function splitKey(key: string): { kind: IDutyKind | undefined; slot: string } {
+  const i = key.indexOf('/');
+  return { kind: kindOf(key.slice(0, i)), slot: key.slice(i + 1) };
 }
 
 // ---------------------------------------------------------------- 설정·권한
+
+/** 이 지도의 자리(담당자가 정한 것, 없으면 기본) */
+export function slotsOf(settings: IAppSettings, kind: IDutyKind): IDutySlot[] {
+  const s = settings.duty && settings.duty.slots && settings.duty.slots[kind.key];
+  return s ? s : kind.defaults.map((name) => ({ name }));
+}
+
+export function slotDesc(settings: IAppSettings, kind: IDutyKind, slot: string): string {
+  const s = slotsOf(settings, kind).find((x) => x.name === slot);
+  return (s && s.desc) || '';
+}
 
 /** 지도별 담당자(없으면 빈 목록 → 관리자만) */
 export function dutyManagers(settings: IAppSettings, kind: string): IPerson[] {
@@ -102,6 +129,12 @@ export function dayLabel(isoDate: string): string {
   return `${d.getMonth() + 1}월 ${d.getDate()}일(${DOW[d.getDay()]})`;
 }
 
+/** '12/10(수)' */
+export function shortDay(isoDate: string): string {
+  const d = parseIso(isoDate);
+  return `${d.getMonth() + 1}/${d.getDate()}(${DOW[d.getDay()]})`;
+}
+
 export function addDays(isoDate: string, n: number): string {
   const d = parseIso(isoDate);
   d.setDate(d.getDate() + n);
@@ -131,9 +164,21 @@ export function shiftMonth(month: string, n: number): string {
 /** 다음 주 월~금(오늘이 주말이면 바로 다음 월요일부터) */
 export function nextWeek(today: string): { from: string; to: string } {
   const d = parseIso(today);
-  const add = ((8 - d.getDay()) % 7) || 7;
+  const add = (8 - d.getDay()) % 7 || 7;
   const from = addDays(today, add);
   return { from, to: addDays(from, 4) };
+}
+
+/** 당번 날의 n일 전(주말은 세지 않음: 월요일의 1일 전 = 금요일). 0이면 그날 */
+export function schoolDaysBefore(date: string, n: number): string {
+  let d = date;
+  let left = n;
+  while (left > 0) {
+    d = addDays(d, -1);
+    const w = parseIso(d).getDay();
+    if (w !== 0 && w !== 6) left--;
+  }
+  return d;
 }
 
 // ---------------------------------------------------------------- 엑셀 읽기
@@ -142,23 +187,25 @@ type Cell = string | number | boolean | null;
 
 export interface IDutyDay {
   date: string;
-  /** 엑셀 행 번호(1부터). 아직 엑셀에 없는 날이면 없음 */
-  row?: number;
-  /** 자리 → 선생님 이름 */
-  cells: { [slot: string]: string };
+  /** '지도/자리' → 선생님 이름 */
+  cells: { [key: string]: string };
+  /** '지도/자리' → 엑셀 행 번호(1부터) */
+  rows: { [key: string]: number };
   note: string;
 }
 
 export interface IRosterLayout {
   headRow: number;
-  /** 0부터 센 열 번호 */
-  dateCol: number;
-  dowCol?: number;
-  noteCol?: number;
-  slotCols: { [slot: string]: number };
   firstCol: number;
   lastCol: number;
   lastRow: number;
+  /** 0부터 센 열 번호 */
+  date: number;
+  dow?: number;
+  kind: number;
+  slot: number;
+  teacher: number;
+  note?: number;
 }
 
 const str = (v: Cell | undefined): string => (v === null || v === undefined ? '' : String(v)).trim();
@@ -167,39 +214,55 @@ const str = (v: Cell | undefined): string => (v === null || v === undefined ? ''
 export function parseRoster(values: Cell[][], address: string): { days: IDutyDay[]; layout: IRosterLayout } {
   const st = rangeStart(address);
   let h = -1;
-  for (let r = 0; r < Math.min(values.length, 6) && h < 0; r++) if (values[r].some((v) => str(v) === '날짜')) h = r;
-  if (h < 0) throw new Error(`'${ROSTER_SHEET}' 시트에서 '날짜' 머리글을 찾지 못했습니다.`);
+  for (let r = 0; r < Math.min(values.length, 6) && h < 0; r++) {
+    const row = values[r].map((v) => str(v));
+    if (row.indexOf('날짜') >= 0 && row.indexOf('선생님') >= 0) h = r;
+  }
+  if (h < 0) throw new Error(`'${ROSTER_SHEET}' 시트에서 '날짜'·'선생님' 머리글을 찾지 못했습니다.`);
   const head = values[h].map((v) => str(v));
   const at = (name: string): number | undefined => {
     const i = head.indexOf(name);
     return i >= 0 ? st.col + i : undefined;
   };
-  const slotCols: { [slot: string]: number } = {};
-  for (const k of DUTY_KINDS) for (const s of k.slots) if (at(s) !== undefined) slotCols[s] = at(s)!;
-  const layout: IRosterLayout = {
+  for (const need of ['날짜', '지도', '자리', '선생님'])
+    if (at(need) === undefined) throw new Error(`'${ROSTER_SHEET}' 시트에 '${need}' 머리글이 없습니다.`);
+  const L: IRosterLayout = {
     headRow: st.row + h,
-    dateCol: at('날짜')!,
-    dowCol: at('요일'),
-    noteCol: at('비고'),
-    slotCols,
     firstCol: st.col,
     lastCol: st.col + head.length - 1,
-    lastRow: st.row + values.length - 1
+    lastRow: st.row + values.length - 1,
+    date: at('날짜')!,
+    dow: at('요일'),
+    kind: at('지도')!,
+    slot: at('자리')!,
+    teacher: at('선생님')!,
+    note: at('비고')
   };
-  const days: IDutyDay[] = [];
+  const byDate: { [d: string]: IDutyDay } = {};
   for (let r = h + 1; r < values.length; r++) {
     const row = values[r];
-    const date = toIso(row[layout.dateCol - st.col]);
+    const cell = (c: number | undefined): Cell | undefined => (c === undefined ? undefined : row[c - st.col]);
+    const date = toIso(cell(L.date));
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
-    const cells: { [slot: string]: string } = {};
-    for (const s of Object.keys(slotCols)) {
-      const v = str(row[slotCols[s] - st.col]);
-      if (v) cells[s] = v;
+    const day = byDate[date] || (byDate[date] = { date, cells: {}, rows: {}, note: '' });
+    const note = str(cell(L.note));
+    if (note && !day.note) day.note = note;
+    const kind = kindOf(str(cell(L.kind)));
+    const slot = str(cell(L.slot));
+    if (!kind || !slot) continue;
+    const key = sk(kind.key, slot);
+    const name = str(cell(L.teacher));
+    // 같은 자리가 두 줄이면 먼저 이름이 있는 줄
+    if (day.rows[key] === undefined || (!day.cells[key] && name)) {
+      day.rows[key] = st.row + r;
+      if (name) day.cells[key] = name;
+      else delete day.cells[key];
     }
-    days.push({ date, row: st.row + r, cells, note: layout.noteCol !== undefined ? str(row[layout.noteCol - st.col]) : '' });
   }
-  days.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
-  return { days, layout };
+  const days = Object.keys(byDate)
+    .sort()
+    .map((d) => byDate[d]);
+  return { days, layout: L };
 }
 
 export interface IDutyTeacher {
@@ -320,16 +383,36 @@ export interface IMyDuty {
   slot: string;
 }
 
-/** 이 선생님의 당번(날짜순) */
+const kindIndex = (k: IDutyKind | undefined): number => (k ? DUTY_KINDS.indexOf(k) : 99);
+
+/** 이 선생님의 당번(날짜·지도순) */
 export function dutiesOf(days: IDutyDay[], name: string, from?: string): IMyDuty[] {
   const out: IMyDuty[] = [];
   for (const d of days) {
     if (from && d.date < from) continue;
-    for (const k of DUTY_KINDS)
-      for (const s of k.slots) {
-        const v = d.cells[s];
-        if (v && sameTeacher(v, name)) out.push({ date: d.date, kind: k, slot: s });
-      }
+    const mine: IMyDuty[] = [];
+    for (const key of Object.keys(d.cells)) {
+      if (!sameTeacher(d.cells[key], name)) continue;
+      const { kind, slot } = splitKey(key);
+      if (kind) mine.push({ date: d.date, kind, slot });
+    }
+    mine.sort((a, b) => kindIndex(a.kind) - kindIndex(b.kind));
+    out.push(...mine);
+  }
+  return out;
+}
+
+/** 그날 이 지도의 당번(자리·이름), 담당자가 정한 자리 순서대로 + 정하지 않은 자리 */
+export function entriesOf(day: IDutyDay | undefined, kind: IDutyKind, slots: IDutySlot[]): { slot: string; name: string }[] {
+  if (!day) return [];
+  const out: { slot: string; name: string }[] = [];
+  for (const s of slots) {
+    const v = day.cells[sk(kind.key, s.name)];
+    if (v) out.push({ slot: s.name, name: v });
+  }
+  for (const key of Object.keys(day.cells)) {
+    const x = splitKey(key);
+    if (x.kind === kind && !slots.some((s) => s.name === x.slot)) out.push({ slot: x.slot, name: day.cells[key] });
   }
   return out;
 }
@@ -337,7 +420,11 @@ export function dutiesOf(days: IDutyDay[], name: string, from?: string): IMyDuty
 /** 이 이름이 그날 이 지도에 서는 자리(없으면 undefined) */
 export function slotOf(day: IDutyDay | undefined, kind: IDutyKind, name: string): string | undefined {
   if (!day) return undefined;
-  return kind.slots.find((s) => !!day.cells[s] && sameTeacher(day.cells[s], name));
+  for (const key of Object.keys(day.cells)) {
+    const x = splitKey(key);
+    if (x.kind === kind && sameTeacher(day.cells[key], name)) return x.slot;
+  }
+  return undefined;
 }
 
 /** 이름 목록(쉼표·줄바꿈) → 배열 */
@@ -349,19 +436,19 @@ export function splitNames(text: string): string[] {
 }
 
 /**
- * 순번 돌리기: dates마다 slots 수만큼 names를 차례로 넣는다.
+ * 순번 돌리기: dates마다 keys(자리) 수만큼 names를 차례로 넣는다.
  * onlyEmpty면 이미 찬 칸은 두고(순번도 넘기지 않음) 빈 칸만 채운다.
  * startAfter = 이 이름 다음 사람부터(지난번에 이어서)
  */
 export function rotate(
   dates: string[],
-  slots: string[],
+  keys: string[],
   names: string[],
-  current: { [date: string]: { [slot: string]: string } },
+  current: { [date: string]: { [key: string]: string } },
   onlyEmpty: boolean,
   startAfter?: string
-): { [date: string]: { [slot: string]: string } } {
-  const out: { [date: string]: { [slot: string]: string } } = {};
+): { [date: string]: { [key: string]: string } } {
+  const out: { [date: string]: { [key: string]: string } } = {};
   if (!names.length) return out;
   let i = 0;
   if (startAfter) {
@@ -370,7 +457,7 @@ export function rotate(
   }
   for (const d of dates) {
     const cur = current[d] || {};
-    for (const s of slots) {
+    for (const s of keys) {
       if (onlyEmpty && cur[s]) continue;
       out[d] = out[d] || {};
       out[d][s] = names[i % names.length];
@@ -381,11 +468,12 @@ export function rotate(
 }
 
 /** 이 날짜 전에 이 지도에 마지막으로 선 사람(순번 이어 가기용) */
-export function lastBefore(days: IDutyDay[], kind: IDutyKind, before: string): string | undefined {
+export function lastBefore(days: IDutyDay[], kind: IDutyKind, slots: IDutySlot[], before: string): string | undefined {
   for (let i = days.length - 1; i >= 0; i--) {
     const d = days[i];
     if (d.date >= before) continue;
-    for (let j = kind.slots.length - 1; j >= 0; j--) if (d.cells[kind.slots[j]]) return d.cells[kind.slots[j]];
+    const e = entriesOf(d, kind, slots);
+    if (e.length) return e[e.length - 1].name;
   }
   return undefined;
 }
@@ -414,6 +502,10 @@ function linkLine(appName: string, link?: string, text?: string): string {
 
 const FOOT = '<p style="color:#888">이 메시지는 자동으로 보냈습니다.</p>';
 
+function slotText(slot: string, desc?: string): string {
+  return `${esc(slot)}${desc ? ` <span style="color:#666">— ${esc(desc)}</span>` : ''}`;
+}
+
 /** 변경 요청 → 담당자에게 */
 export function requestHtml(r: Pick<IDutyRequest, 'kind' | 'date' | 'slot' | 'from' | 'to' | 'swapDate' | 'reason'>, o: { appName: string; appLink?: string }): string {
   const what = r.to
@@ -437,16 +529,17 @@ export function decisionHtml(
   o: { accept: boolean; by: string; answer?: string; forTo?: boolean; appName: string; appLink?: string }
 ): string {
   const title = o.accept ? '✅ <b>[지도 당번 변경 수락]</b>' : '↩️ <b>[지도 당번 변경 거절]</b>';
+  const duty = `${esc(dayLabel(r.date))} ${esc(r.kind)} (${esc(r.slot)})`;
   let body: string;
-  if (!o.accept) body = `${esc(dayLabel(r.date))} ${esc(r.kind)} (${esc(r.slot)}) 변경 요청이 받아들여지지 않아 당번은 그대로입니다.`;
+  if (!o.accept) body = `${duty} 변경 요청이 받아들여지지 않아 당번은 그대로입니다.`;
   else if (o.forTo)
     body = r.swapDate
-      ? `${esc(r.from)} 선생님과 당번을 맞바꿨습니다. 이제 <b>${esc(dayLabel(r.date))} ${esc(r.kind)} (${esc(r.slot)})</b>에 서 주시고, ${esc(dayLabel(r.swapDate))} 당번은 ${esc(r.from)} 선생님이 섭니다.`
-      : `${esc(r.from)} 선생님 대신 <b>${esc(dayLabel(r.date))} ${esc(r.kind)} (${esc(r.slot)})</b>에 서 주시게 되었습니다.`;
+      ? `${esc(r.from)} 선생님과 당번을 맞바꿨습니다. 이제 <b>${duty}</b>에 서 주시고, ${esc(dayLabel(r.swapDate))} 당번은 ${esc(r.from)} 선생님이 섭니다.`
+      : `${esc(r.from)} 선생님 대신 <b>${duty}</b>에 서 주시게 되었습니다.`;
   else
     body = r.swapDate
-      ? `${esc(dayLabel(r.date))} ${esc(r.kind)} (${esc(r.slot)}) 당번을 ${esc(r.to)} 선생님과 맞바꿨습니다. 대신 <b>${esc(dayLabel(r.swapDate))}</b>에 서 주세요.`
-      : `${esc(dayLabel(r.date))} ${esc(r.kind)} (${esc(r.slot)}) 당번을 ${esc(r.to)} 선생님이 대신 섭니다.`;
+      ? `${duty} 당번을 ${esc(r.to)} 선생님과 맞바꿨습니다. 대신 <b>${esc(dayLabel(r.swapDate))}</b>에 서 주세요.`
+      : `${duty} 당번을 ${esc(r.to)} 선생님이 대신 섭니다.`;
   return (
     `<p>${title}</p><p>${body}</p>` +
     (o.answer ? `<p>담당 ${esc(o.by)} 선생님: ${nl(o.answer)}</p>` : `<p>처리: ${esc(o.by)} 선생님</p>`) +
@@ -455,24 +548,59 @@ export function decisionHtml(
   );
 }
 
-/** 당번 안내 → 그 기간 당번 선생님에게 */
+export interface INoticeLine {
+  date: string;
+  slot: string;
+  desc?: string;
+}
+
+/** 당번 안내 → 당번 선생님에게(지금 보내기·예약 알림) */
 export function noticeHtml(o: {
   kind: IDutyKind;
   name: string;
-  duties: IMyDuty[];
+  duties: INoticeLine[];
   notice: string;
   by: string;
   appName: string;
   appLink?: string;
-  today?: boolean;
+  /** 예약 알림: 당번 날까지 남은 평일 수(0 = 당일 아침) */
+  before?: number;
 }): string {
-  const lines = o.duties.map((d) => `• <b>${esc(dayLabel(d.date))}</b> ${esc(d.slot)}`).join('<br>');
+  const lines = o.duties.map((d) => `• <b>${esc(dayLabel(d.date))}</b> ${slotText(d.slot, d.desc)}`).join('<br>');
+  const head =
+    o.before === undefined
+      ? `${esc(o.name)} 선생님, ${esc(o.kind.name)} 당번 일정입니다.`
+      : o.before === 0
+        ? `${esc(o.name)} 선생님, 오늘 ${esc(o.kind.name)} 당번입니다.`
+        : `${esc(o.name)} 선생님, ${esc(dayLabel(o.duties[0].date))} ${esc(o.kind.name)} 당번입니다.`;
+  const tag = o.before === 0 ? '오늘 당번' : o.before !== undefined ? '당번 미리 알림' : '당번 안내';
   return (
-    `<p>${o.kind.icon} <b>[${esc(o.kind.name)} ${o.today ? '오늘 당번' : '당번 안내'}]</b> ${esc(o.name)} 선생님, ${o.today ? '오늘' : ''} ${esc(o.kind.name)} 당번 일정입니다.</p>` +
+    `<p>${o.kind.icon} <b>[${esc(o.kind.name)} ${tag}]</b> ${head}</p>` +
     `<p>${lines}</p>` +
     (o.notice.trim() ? `<p>${nl(o.notice.trim())}</p>` : '') +
     `<p style="color:#666">문의: ${esc(o.by)} 선생님</p>` +
     linkLine(o.appName, o.appLink, '내 당번 보기·변경 요청') +
+    FOOT
+  );
+}
+
+/** 예약 알림 사본 → 담당자에게(그날 그 지도 당번 전체) */
+export function copyHtml(o: {
+  kind: IDutyKind;
+  date: string;
+  entries: { slot: string; name: string; desc?: string }[];
+  notice: string;
+  before: number;
+  appName: string;
+  appLink?: string;
+}): string {
+  const when = o.before === 0 ? '오늘' : dayLabel(o.date);
+  const lines = o.entries.map((e) => `• ${slotText(e.slot, e.desc)}: <b>${esc(e.name)}</b>`).join('<br>');
+  return (
+    `<p>${o.kind.icon} <b>[담당자 사본]</b> ${esc(when)} ${esc(o.kind.name)} 당번 선생님들께 안내를 보냈습니다.</p>` +
+    `<p>${lines || '(당번 없음)'}</p>` +
+    (o.notice.trim() ? `<p style="color:#666">보낸 안내: ${nl(o.notice.trim())}</p>` : '') +
+    linkLine(o.appName, o.appLink, '당번표 보기') +
     FOOT
   );
 }
@@ -495,12 +623,23 @@ export interface IDutyBook {
   reqLayout?: IRequestLayout;
 }
 
+/** 이어진 행끼리 묶기(한 번에 쓰려고) */
+export function runs(items: { row: number; value: string }[]): { row: number; values: string[] }[] {
+  const sorted = items.slice().sort((a, b) => a.row - b.row);
+  const out: { row: number; values: string[] }[] = [];
+  for (const it of sorted) {
+    const last = out[out.length - 1];
+    if (last && last.row + last.values.length === it.row) last.values.push(it.value);
+    else out.push({ row: it.row, values: [it.value] });
+  }
+  return out;
+}
+
 export class DutyStore {
   public book: IDutyBook | undefined;
+  private ids: { driveId: string; itemId: string } | undefined;
 
   constructor(private graph: Graph, private loc: IStoreLocation) {}
-
-  private ids: { driveId: string; itemId: string } | undefined;
 
   private base(): string {
     const b = this.ids!;
@@ -568,55 +707,62 @@ export class DutyStore {
     await this.graph.call('PATCH', `${this.ws(sheet)}/range(address='${addr}')`, numberFormat ? { values, numberFormat } : { values });
   }
 
+  /** 한 열의 여러 칸 쓰기(이어진 행은 한 번에) */
+  private async writeColumn(col: number, items: { row: number; value: string }[]): Promise<void> {
+    for (const run of runs(items))
+      await this.writeCells(
+        ROSTER_SHEET,
+        run.row,
+        col,
+        run.values.map((v) => [v])
+      );
+  }
+
   /**
-   * 당번 칸 바꾸기. changes[날짜][자리] = 이름('' = 비움).
-   * 엑셀에 있는 날은 바뀐 칸만 쓰고, 없는 날은 맨 아래에 줄을 더한 뒤 날짜순으로 다시 정렬한다.
+   * 당번 칸 바꾸기. changes[날짜]['지도/자리'] = 이름('' = 비움).
+   * 엑셀에 있는 칸은 선생님 칸만 고치고, 없는 칸은 맨 아래에 줄을 더한 뒤 날짜순으로 다시 정렬한다.
    */
-  public async setCells(changes: { [date: string]: { [slot: string]: string } }): Promise<number> {
+  public async setCells(changes: { [date: string]: { [key: string]: string } }): Promise<number> {
     const b = this.book!;
     const L = b.layout;
-    let n = 0;
-    const newDays: string[] = [];
+    const edits: { row: number; value: string }[] = [];
+    const add: { date: string; key: string; name: string }[] = [];
     for (const date of Object.keys(changes)) {
       const day = b.days.find((d) => d.date === date);
-      if (!day || !day.row) {
-        newDays.push(date);
-        continue;
-      }
-      // 바뀐 칸을 이어진 열끼리 묶어 쓴다
-      const cols = Object.keys(changes[date])
-        .filter((s) => L.slotCols[s] !== undefined && (day.cells[s] || '') !== changes[date][s])
-        .map((s) => ({ s, c: L.slotCols[s] }))
-        .sort((x, y) => x.c - y.c);
-      let i = 0;
-      while (i < cols.length) {
-        let j = i;
-        while (j + 1 < cols.length && cols[j + 1].c === cols[j].c + 1) j++;
-        const vals = cols.slice(i, j + 1).map((x) => changes[date][x.s]);
-        await this.writeCells(ROSTER_SHEET, day.row, cols[i].c, [vals]);
-        cols.slice(i, j + 1).forEach((x) => {
-          if (changes[date][x.s]) day.cells[x.s] = changes[date][x.s];
-          else delete day.cells[x.s];
-        });
-        n += j - i + 1;
-        i = j + 1;
+      for (const key of Object.keys(changes[date])) {
+        const v = changes[date][key];
+        if (day && day.rows[key] !== undefined) {
+          if ((day.cells[key] || '') !== v) edits.push({ row: day.rows[key], value: v });
+        } else if (v) add.push({ date, key, name: v });
       }
     }
-    if (newDays.length) {
-      newDays.sort();
+    await this.writeColumn(L.teacher, edits);
+    for (const date of Object.keys(changes)) {
+      const day = b.days.find((d) => d.date === date);
+      if (!day) continue;
+      for (const key of Object.keys(changes[date]))
+        if (day.rows[key] !== undefined) {
+          if (changes[date][key]) day.cells[key] = changes[date][key];
+          else delete day.cells[key];
+        }
+    }
+    if (add.length) {
+      add.sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0));
       const width = L.lastCol - L.firstCol + 1;
       const rows: (string | number)[][] = [];
       const fmt: string[][] = [];
-      for (const date of newDays) {
+      for (const a of add) {
+        const { kind, slot } = splitKey(a.key);
         const row: (string | number)[] = new Array(width).fill('');
         const f: string[] = new Array(width).fill('General');
-        row[L.dateCol - L.firstCol] = isoToSerial(date);
-        f[L.dateCol - L.firstCol] = 'yyyy-mm-dd';
-        if (L.dowCol !== undefined) row[L.dowCol - L.firstCol] = dowOf(date);
-        for (const s of Object.keys(changes[date])) if (L.slotCols[s] !== undefined) row[L.slotCols[s] - L.firstCol] = changes[date][s];
+        row[L.date - L.firstCol] = isoToSerial(a.date);
+        f[L.date - L.firstCol] = 'yyyy-mm-dd';
+        if (L.dow !== undefined) row[L.dow - L.firstCol] = dowOf(a.date);
+        row[L.kind - L.firstCol] = kind ? kind.name : '';
+        row[L.slot - L.firstCol] = slot;
+        row[L.teacher - L.firstCol] = a.name;
         rows.push(row);
         fmt.push(f);
-        n += Object.keys(changes[date]).filter((s) => !!changes[date][s]).length;
       }
       // 그사이 다른 사람이 줄을 더했을 수 있어 마지막 줄을 다시 본다
       const fresh = await this.used(ROSTER_SHEET);
@@ -625,18 +771,37 @@ export class DutyStore {
       await this.writeCells(ROSTER_SHEET, start, L.firstCol, rows, fmt);
       const last = start + rows.length - 1;
       const maxOld = b.days.length ? b.days[b.days.length - 1].date : '';
-      if (maxOld && newDays[0] < maxOld) {
-        // 날짜순 정렬(머리글 아래 전체)
+      if (maxOld && add[0].date <= maxOld) {
+        // 날짜순 정렬(머리글 아래 전체, 같은 날은 지도순. 같은 지도 안에서는 원래 순서 그대로)
         const addr = `${colName(L.firstCol)}${L.headRow + 1}:${colName(L.lastCol)}${last}`;
         await this.graph
           .call('POST', `${this.ws(ROSTER_SHEET)}/range(address='${addr}')/sort/apply`, {
-            fields: [{ key: L.dateCol - L.firstCol, ascending: true }]
+            fields: [
+              { key: L.date - L.firstCol, ascending: true },
+              { key: L.kind - L.firstCol, ascending: true }
+            ]
           })
           .catch(() => undefined);
       }
       await this.load();
     }
-    return n;
+    return edits.length + add.length;
+  }
+
+  /** 자리 이름 바꾸기: 엑셀의 그 지도·자리 줄의 '자리' 칸을 모두 새 이름으로 */
+  public async renameSlot(kind: IDutyKind, from: string, to: string): Promise<number> {
+    const fresh = await this.used(ROSTER_SHEET);
+    const p = parseRoster(fresh.values, fresh.address);
+    const st = rangeStart(fresh.address);
+    const L = p.layout;
+    const items: { row: number; value: string }[] = [];
+    for (let r = L.headRow - st.row + 1; r < fresh.values.length; r++) {
+      const row = fresh.values[r];
+      if (kindOf(str(row[L.kind - st.col])) === kind && str(row[L.slot - st.col]) === from) items.push({ row: st.row + r, value: to });
+    }
+    await this.writeColumn(L.slot, items);
+    await this.load();
+    return items.length;
   }
 
   /** '선생님' 시트 이름·이메일 다시 넣기(수식 열은 그대로) */
@@ -719,28 +884,30 @@ export class DutyStore {
 
   /**
    * 수락: 당번표 칸이 아직 요청한 대로인지 확인하고 바꾼 뒤 요청 줄을 '수락'으로.
-   * to/toEmail을 넘기면(담당자가 정한 경우) 그 선생님으로.
+   * to를 넘기면(담당자가 정한 경우) 그 선생님으로.
    */
   public async accept(r: IDutyRequest, byName: string, at: string, answer: string, to?: IDutyTeacher): Promise<IDutyRequest> {
     const b = this.book!;
     const L = b.layout;
-    const kind = kindOf(r.kind) || kindOfSlot(r.slot);
+    const kind = kindOf(r.kind);
     const toName = to ? to.name : r.to;
     if (!toName) throw new Error('대신 설 선생님을 골라 주세요.');
-    if (!kind || L.slotCols[r.slot] === undefined) throw new Error(`당번표에서 '${r.slot}' 자리를 찾지 못했습니다.`);
+    if (!kind) throw new Error(`'${r.kind}' 지도를 찾지 못했습니다.`);
+    const key = sk(kind.key, r.slot);
     const day = b.days.find((d) => d.date === r.date);
-    if (!day || !day.row) throw new Error(`당번표에 ${dayLabel(r.date)} 줄이 없습니다.`);
-    const cur = await this.readCell(day.row, L.slotCols[r.slot]);
+    if (!day || day.rows[key] === undefined) throw new Error(`당번표에 ${dayLabel(r.date)} ${r.kind} ${r.slot} 줄이 없습니다.`);
+    const cur = await this.readCell(day.rows[key], L.teacher);
     if (!cur || !sameTeacher(cur, r.from))
       throw new Error(`당번표의 ${dayLabel(r.date)} ${r.slot} 칸이 그사이 '${cur || '빈 칸'}'(으)로 바뀌어 처리할 수 없습니다.`);
-    const changes: { [date: string]: { [slot: string]: string } } = { [r.date]: { [r.slot]: toName } };
+    const changes: { [date: string]: { [key: string]: string } } = { [r.date]: { [key]: toName } };
     if (r.swapDate) {
       const sd = b.days.find((d) => d.date === r.swapDate);
       const swapSlot = slotOf(sd, kind, toName);
-      if (!sd || !sd.row || !swapSlot) throw new Error(`${dayLabel(r.swapDate)}에 ${toName} 선생님의 ${kind.name} 당번이 없어 맞바꿀 수 없습니다.`);
-      const cur2 = await this.readCell(sd.row, L.slotCols[swapSlot]);
+      if (!sd || !swapSlot) throw new Error(`${dayLabel(r.swapDate)}에 ${toName} 선생님의 ${kind.name} 당번이 없어 맞바꿀 수 없습니다.`);
+      const k2 = sk(kind.key, swapSlot);
+      const cur2 = await this.readCell(sd.rows[k2], L.teacher);
       if (!sameTeacher(cur2, toName)) throw new Error(`당번표의 ${dayLabel(r.swapDate)} ${swapSlot} 칸이 그사이 바뀌었습니다.`);
-      changes[r.swapDate] = { ...(changes[r.swapDate] || {}), [swapSlot]: r.from };
+      changes[r.swapDate] = { ...(changes[r.swapDate] || {}), [k2]: r.from };
     }
     // 요청 줄을 먼저 확인(이미 처리됐으면 당번표를 건드리지 않음)
     const fresh = await this.readRequest(r.row);

@@ -1,29 +1,52 @@
-import { dutiesOf, lastBefore, nextWeek, parseRequests, parseRoster, rotate, splitNames, weekdays, DUTY_KINDS, dayLabel } from './duty';
+import {
+  DUTY_KINDS,
+  dayLabel,
+  dutiesOf,
+  entriesOf,
+  lastBefore,
+  nextWeek,
+  parseRequests,
+  parseRoster,
+  rotate,
+  runs,
+  schoolDaysBefore,
+  sk,
+  splitNames,
+  weekdays
+} from './duty';
+import { notifyWindow, parseRemindTitle, planReminders, remindTitle } from './dutyRemind';
 import { isoToSerial } from './enrollment';
 
-const HEAD = ['날짜', '요일', '경건반 1', '경건반 2', '경건반 3', '중식지도 1', '중식지도 2', '정문', '상생문', '비고'];
+const HEAD = ['날짜', '요일', '지도', '자리', '선생님', '비고'];
+const [chapel, , gate] = DUTY_KINDS;
 
-describe('당번표 읽기', () => {
+describe('당번표 읽기(한 줄 = 한 사람)', () => {
   const values = [
     HEAD,
-    [isoToSerial('2026-12-08'), '화', '김가', '이나', '', '박다', '', '최라', '정마', ''],
-    ['2026-12-07', '월', '', '', '', '', '', '홍길동', '김가', '연수'],
-    ['', '', '', '', '', '', '', '', '', '']
+    [isoToSerial('2026-12-08'), '화', '경건반 감독', '감독 1', '김가', ''],
+    [isoToSerial('2026-12-08'), '화', '아침 정문지도', '정문', '최라', ''],
+    ['2026-12-07', '월', '아침 정문지도', '상생문', '김가', '연수'],
+    ['2026-12-07', '월', '아침 정문지도', '정문', '', ''],
+    ['', '', '', '', '', '']
   ];
-  const r = parseRoster(values, "'당번표'!A1:J4");
-  it('날짜순, 일련번호·글자 날짜 모두', () => {
+  const r = parseRoster(values, "'당번표'!A1:F6");
+  it('날짜별로 묶고 행 번호를 기억', () => {
     expect(r.days.map((d) => d.date)).toEqual(['2026-12-07', '2026-12-08']);
-    expect(r.days[0].row).toBe(3);
     expect(r.days[0].note).toBe('연수');
-    expect(r.layout.slotCols['정문']).toBe(7);
+    expect(r.days[0].rows[sk('gate', '정문')]).toBe(5);
+    expect(r.days[0].cells[sk('gate', '정문')]).toBeUndefined();
+    expect(r.layout.teacher).toBe(4);
   });
   it('내 당번', () => {
-    const mine = dutiesOf(r.days, '김가');
-    expect(mine.map((d) => `${d.date} ${d.slot}`)).toEqual(['2026-12-07 상생문', '2026-12-08 경건반 1']);
-    expect(dutiesOf(r.days, '김가', '2026-12-08')).toHaveLength(1);
+    expect(dutiesOf(r.days, '김가').map((d) => `${d.date} ${d.kind.key} ${d.slot}`)).toEqual(['2026-12-07 gate 상생문', '2026-12-08 chapel 감독 1']);
+  });
+  it('자리 순서대로, 정하지 않은 자리도', () => {
+    const e = entriesOf(r.days[1], gate, [{ name: '상생문' }, { name: '정문' }]);
+    expect(e).toEqual([{ slot: '정문', name: '최라' }]);
+    expect(entriesOf(r.days[1], chapel, [{ name: '감독 2' }])).toEqual([{ slot: '감독 1', name: '김가' }]);
   });
   it('지난번 마지막', () => {
-    expect(lastBefore(r.days, DUTY_KINDS[2], '2026-12-09')).toBe('정마');
+    expect(lastBefore(r.days, gate, [{ name: '정문' }, { name: '상생문' }], '2026-12-09')).toBe('최라');
   });
 });
 
@@ -44,6 +67,12 @@ describe('순번 돌리기', () => {
   it('이름 나누기', () => {
     expect(splitNames('가, 나\n다;라')).toEqual(['가', '나', '다', '라']);
   });
+  it('이어진 행 묶기', () => {
+    expect(runs([{ row: 5, value: 'a' }, { row: 3, value: 'b' }, { row: 4, value: 'c' }, { row: 9, value: 'd' }])).toEqual([
+      { row: 3, values: ['b', 'c', 'a'] },
+      { row: 9, values: ['d'] }
+    ]);
+  });
 });
 
 describe('날짜', () => {
@@ -56,5 +85,48 @@ describe('날짜', () => {
   });
   it('요일 표시', () => {
     expect(dayLabel('2026-12-07')).toBe('12월 7일(월)');
+  });
+  it('며칠 전은 주말을 세지 않음', () => {
+    expect(schoolDaysBefore('2026-12-07', 1)).toBe('2026-12-04');
+    expect(schoolDaysBefore('2026-12-09', 2)).toBe('2026-12-07');
+    expect(schoolDaysBefore('2026-12-09', 0)).toBe('2026-12-09');
+    expect(schoolDaysBefore('2026-12-14', 5)).toBe('2026-12-07');
+  });
+});
+
+describe('예약 알림', () => {
+  it('제목으로 알림 구분', () => {
+    const t = remindTitle({ cc: false, kind: 'gate', date: '2026-12-08', before: 1, rest: '정문 1' });
+    expect(t).toBe('당번|gate|2026-12-08|1|정문 1');
+    expect(parseRemindTitle(t)).toEqual({ cc: false, kind: 'gate', date: '2026-12-08', before: 1, rest: '정문 1' });
+    expect(parseRemindTitle('당번사본|gate|2026-12-08|0|a@x')).toMatchObject({ cc: true, rest: 'a@x' });
+    expect(parseRemindTitle('2학년 3반 12-08')).toBeUndefined();
+  });
+  it('알림 날·사본·지난 알림·계정 없음', () => {
+    const p = planReminders({
+      kind: gate,
+      days: [
+        {
+          date: '2026-12-08',
+          entries: [
+            { slot: '정문', name: '최라', email: 'c@x' },
+            { slot: '상생문', name: '없음' }
+          ]
+        }
+      ],
+      befores: [0, 1, 3],
+      cc: [{ name: '담당', email: 'm@x' }],
+      today: '2026-12-04',
+      sender: '나',
+      html: () => 'h',
+      ccHtml: () => 'c'
+    });
+    // 3일 전(12/3)은 지남 → 0일 전(12/8)·1일 전(12/7)만, 각각 당번 1 + 사본 1
+    expect(p.past).toBe(1);
+    expect(p.missing).toEqual(['없음']);
+    expect(p.items.map((x) => `${x.NotifyDate} ${x.ToEmail}`)).toEqual(['2026-12-08 c@x', '2026-12-08 m@x', '2026-12-07 c@x', '2026-12-07 m@x']);
+  });
+  it('알림이 걸려 있을 수 있는 날', () => {
+    expect(notifyWindow(['2026-12-08'], '2026-12-04', 2)).toEqual(['2026-12-04', '2026-12-07', '2026-12-08']);
   });
 });

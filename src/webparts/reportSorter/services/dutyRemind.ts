@@ -1,0 +1,188 @@
+import { Graph } from './graph';
+import { DEFAULT_CONFIG, IAppConfig } from './config';
+import { REMIND_COLUMNS, REMIND_LIST } from './classChange';
+import { IDutyKind, schoolDaysBefore } from './duty';
+
+/**
+ * 지도 당번 예약 알림.
+ * 수업 변경 당일 알림과 같은 SharePoint 목록에 적어 두면, 평일 아침 Power Automate 흐름이 그날 것을 1:1 채팅으로 보낸다.
+ * 제목으로 어떤 알림인지 구분한다:
+ *  - 당번 선생님: '당번|지도|날짜|며칠 전|자리'
+ *  - 담당자 사본: '당번사본|지도|날짜|며칠 전|이메일'
+ */
+
+export const BEFORE_CHOICES: { days: number; label: string }[] = [
+  { days: 0, label: '당일 아침' },
+  { days: 1, label: '1일 전' },
+  { days: 2, label: '2일 전' },
+  { days: 3, label: '3일 전' },
+  { days: 5, label: '1주 전' }
+];
+
+export function beforeLabel(n: number): string {
+  const c = BEFORE_CHOICES.find((x) => x.days === n);
+  return c ? c.label : `${n}일 전`;
+}
+
+export interface IRemindKey {
+  cc: boolean;
+  kind: string;
+  date: string;
+  before: number;
+  /** 당번 선생님 알림이면 자리, 사본이면 받는 이메일 */
+  rest: string;
+}
+
+export function remindTitle(k: IRemindKey): string {
+  return `${k.cc ? '당번사본' : '당번'}|${k.kind}|${k.date}|${k.before}|${k.rest}`;
+}
+
+export function parseRemindTitle(t: string): IRemindKey | undefined {
+  const m = /^(당번|당번사본)\|([^|]+)\|(\d{4}-\d{2}-\d{2})\|(\d+)\|(.*)$/.exec(t || '');
+  if (!m) return undefined;
+  return { cc: m[1] === '당번사본', kind: m[2], date: m[3], before: Number(m[4]), rest: m[5] };
+}
+
+export interface IRemindItem extends IRemindKey {
+  id: string;
+  title: string;
+  notifyDate: string;
+  to: string;
+  sent: boolean;
+}
+
+export interface IRemindFields {
+  Title: string;
+  NotifyDate: string;
+  ToEmail: string;
+  Message: string;
+  Sent: boolean;
+  Sender: string;
+}
+
+export interface IRemindEntry {
+  slot: string;
+  name: string;
+  email?: string;
+  desc?: string;
+}
+
+/**
+ * 예약할 목록 줄 만들기.
+ * 알림 날이 오늘보다 앞이면 건너뛴다(past로 셈). 이메일을 못 찾은 선생님은 missing.
+ */
+export function planReminders(o: {
+  kind: IDutyKind;
+  days: { date: string; entries: IRemindEntry[] }[];
+  befores: number[];
+  cc: { name: string; email: string }[];
+  today: string;
+  sender: string;
+  html: (e: IRemindEntry, date: string, before: number) => string;
+  ccHtml: (date: string, before: number, entries: IRemindEntry[]) => string;
+}): { items: IRemindFields[]; missing: string[]; past: number } {
+  const items: IRemindFields[] = [];
+  const missing: string[] = [];
+  let past = 0;
+  for (const d of o.days) {
+    if (!d.entries.length) continue;
+    for (const before of o.befores) {
+      const notify = schoolDaysBefore(d.date, before);
+      if (notify < o.today) {
+        past++;
+        continue;
+      }
+      for (const e of d.entries) {
+        if (!e.email) {
+          if (missing.indexOf(e.name) < 0) missing.push(e.name);
+          continue;
+        }
+        items.push({
+          Title: remindTitle({ cc: false, kind: o.kind.key, date: d.date, before, rest: e.slot }),
+          NotifyDate: notify,
+          ToEmail: e.email,
+          Message: o.html(e, d.date, before),
+          Sent: false,
+          Sender: o.sender
+        });
+      }
+      for (const m of o.cc)
+        items.push({
+          Title: remindTitle({ cc: true, kind: o.kind.key, date: d.date, before, rest: m.email.toLowerCase() }),
+          NotifyDate: notify,
+          ToEmail: m.email,
+          Message: o.ccHtml(d.date, before, d.entries),
+          Sent: false,
+          Sender: o.sender
+        });
+    }
+  }
+  return { items, missing, past };
+}
+
+/** 이 당번 날들의 알림이 걸려 있을 수 있는 날(오늘부터, 당번 날에서 maxBefore 평일 전까지) */
+export function notifyWindow(dates: string[], today: string, maxBefore: number = 5): string[] {
+  const out: string[] = [];
+  for (const d of dates)
+    for (let n = 0; n <= maxBefore; n++) {
+      const x = schoolDaysBefore(d, n);
+      if (x >= today && out.indexOf(x) < 0) out.push(x);
+    }
+  return out.sort();
+}
+
+export class DutyReminders {
+  private ref: Promise<{ siteId: string; listId: string; webUrl: string }> | undefined;
+
+  constructor(private graph: Graph, private cfg: IAppConfig) {}
+
+  public list(): Promise<{ siteId: string; listId: string; webUrl: string }> {
+    if (!this.ref) {
+      const p = (async () => {
+        const siteId = await this.graph.getSiteId(this.cfg.siteUrl);
+        const name = this.cfg.remindListName || DEFAULT_CONFIG.remindListName || REMIND_LIST;
+        let l = await this.graph.getList(siteId, name);
+        if (!l) l = await this.graph.createList(siteId, name, REMIND_COLUMNS);
+        return { siteId, listId: l.id, webUrl: l.webUrl };
+      })();
+      this.ref = p;
+      p.catch(() => {
+        if (this.ref === p) this.ref = undefined;
+      });
+    }
+    return this.ref;
+  }
+
+  /** 이 알림 날들에 걸린 당번 알림 */
+  public async itemsOn(dates: string[]): Promise<IRemindItem[]> {
+    const { siteId, listId } = await this.list();
+    const lists = await Promise.all(
+      dates.map((d) =>
+        this.graph.call<{ value: { id: string; fields: { Title?: string; NotifyDate?: string; ToEmail?: string; Sent?: boolean } }[] }>(
+          'GET',
+          `/sites/${siteId}/lists/${listId}/items?$expand=fields($select=Title,NotifyDate,ToEmail,Sent)&$filter=fields/NotifyDate eq '${d}'&$top=999`,
+          undefined,
+          { Prefer: 'HonorNonIndexedQueriesWarningMayFailRandomly' }
+        )
+      )
+    );
+    const out: IRemindItem[] = [];
+    for (const l of lists)
+      for (const it of l.value) {
+        const k = parseRemindTitle(it.fields.Title || '');
+        if (!k) continue;
+        out.push({ ...k, id: it.id, title: it.fields.Title || '', notifyDate: it.fields.NotifyDate || '', to: it.fields.ToEmail || '', sent: !!it.fields.Sent });
+      }
+    return out;
+  }
+
+  public async add(fields: IRemindFields): Promise<void> {
+    const { siteId, listId } = await this.list();
+    await this.graph.addListItem(siteId, listId, fields as unknown as Record<string, unknown>);
+  }
+
+  public async remove(id: string): Promise<void> {
+    const { siteId, listId } = await this.list();
+    await this.graph.call('DELETE', `/sites/${siteId}/lists/${listId}/items/${id}`);
+  }
+}
