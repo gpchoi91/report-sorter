@@ -32,7 +32,6 @@ export function ScheduleView(props: IProps): React.ReactElement {
   const { data, graph, config } = props;
   const [sched, setSched] = React.useState<ISchedule | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
-  const [fileUrl, setFileUrl] = React.useState<string | undefined>();
   const [tab, setTab] = React.useState<Tab>('teacher');
   const myName = shortName(data.me.displayName);
   const [teacher, setTeacher] = React.useState<string>(myName);
@@ -43,7 +42,6 @@ export function ScheduleView(props: IProps): React.ReactElement {
     setSched(undefined);
     (async () => {
       const f = await openConfiguredFile(graph, config, data, 'schedule');
-      setFileUrl(f.webUrl);
       const wb = await loadWorkbook('schedule.xlsx', f.buf);
       const s = parseSchedule(wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w) })));
       if (!s.teacher && !s.cls) throw new Error('교사시간표·학급시간표 표를 찾지 못했습니다.');
@@ -79,9 +77,6 @@ export function ScheduleView(props: IProps): React.ReactElement {
           <h2 className={styles.sectionTitle}>🗓️ 시간표 확인</h2>
           <p className={styles.muted}>{(sched.teacher || sched.cls)!.title.replace(/\s*—.*$/, '').replace(/교사시간표|학급시간표/, '시간표')}</p>
         </div>
-        {fileUrl && (
-          <DefaultButton iconProps={{ iconName: 'ExcelDocument' }} text="원본 엑셀 열기" href={fileUrl} target="_blank" styles={{ root: { whiteSpace: 'nowrap', flex: 'none' } }} />
-        )}
       </div>
       <Guide title="이렇게 쓰세요">
         <ul>
