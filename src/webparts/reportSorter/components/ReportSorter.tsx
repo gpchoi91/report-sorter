@@ -13,12 +13,14 @@ import { SendChatView } from './SendChatView';
 import { ScheduleView } from './ScheduleView';
 import { ClassChangeView } from './ClassChangeView';
 import { EnrollmentView } from './EnrollmentView';
+import { DutyView } from './DutyView';
+import { isDutyManager } from '../services/duty';
 import { FeedbackButton } from './Feedback';
 import { LOGO_URI } from './logo';
 import { Guide, HelpToggle } from './Guide';
 import { isoDate } from '../services/dates';
 
-type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'lookup' | 'schedule' | 'admin';
+type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'lookup' | 'schedule' | 'duty' | 'admin';
 
 export const APP_NAME = '대진고 편의 기능';
 
@@ -80,6 +82,15 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     who: '모든 선생님(입력은 담당 선생님)',
     desc: '전입·전출·자퇴 등 학적변동 학생을 반·이름으로 찾아보고, 학년별·학급별 인원 변화를 확인합니다.',
     color: '#0d9488'
+  },
+  {
+    key: 'duty',
+    icon: '🦺',
+    title: '지도 당번',
+    who: '모든 선생님(정하기·처리는 담당 선생님)',
+    desc: '경건반 감독·중식지도·아침 정문지도 당번을 확인하고, 사정이 생기면 변경을 요청합니다. 담당자가 수락하면 당번표가 바뀝니다.',
+    color: '#ea580c',
+    managersOnly: true
   },
   {
     key: 'admin',
@@ -170,13 +181,16 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const myName = data ? shortName(data.me.displayName) : '';
   const admin = !!data && isAdmin(props.config, data);
   const manager = !!data && isClassChangeManager(props.config, data, myName);
+  const dutyManager = !!data && isDutyManager(props.config, data, myName);
+  /** 담당자가 있는 기능: 그 기능의 담당자인지 */
+  const managerOf = (key: Role): boolean => (key === 'classChange' ? manager : key === 'duty' ? dutyManager : false);
   /** 타일 상태: open = 쓸 수 있음, paused = '점검 중' 회색 타일, hidden = 안 보임 */
   const tileState = (f: (typeof FEATURES)[number]): 'open' | 'paused' | 'hidden' => {
     if (!data) return 'hidden';
     if (f.key === 'admin') return admin ? 'open' : 'hidden';
     const st = featureState(data.settings, f.key);
     if (st.mode === 'all') return 'open';
-    if (st.mode === 'managers') return admin || (f.key === 'classChange' && manager) ? 'open' : 'hidden';
+    if (st.mode === 'managers') return admin || managerOf(f.key) ? 'open' : 'hidden';
     // 관리자가 고른 대로 '점검 중' 회색 타일 또는 숨김(관리자에게도 같은 모습)
     return st.hide ? 'hidden' : 'paused';
   };
@@ -266,6 +280,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 <li>선생님이나 반의 주간 시간표를 보려면 <b>시간표 확인</b>을 고르세요.</li>
                 <li>전입·전출·자퇴 학생을 확인하려면 <b>학적변동</b>을 고르세요.</li>
                 <li>학생 시간표, 반별 수업, 이동반 명단을 찾으려면 <b>수업·분반 조회</b>를 고르세요.</li>
+                {features.some((f) => f.key === 'duty') && <li>경건반·중식지도·정문지도 당번을 보거나 바꾸려면 <b>지도 당번</b>을 고르세요.</li>}
                 {admin && <li>담당자·기능 켜기·끄기·선생님 명단 같은 설정은 맨 끝 <b>⚙️ 관리</b>에서 바꿉니다(관리자에게만 보입니다). 이 화면은 관리자에게도 일반 선생님과 같은 모습으로 보이고, 점검 중·숨김으로 둔 기능은 회색 타일의 <b>관리자로 열기</b>나 ⚙️ 관리 › 기능 켜기·끄기의 <b>열기</b>로 들어갑니다.</li>}
                 <li>회색 <b>점검 중</b> 타일은 관리자가 잠시 멈춘 기능입니다.</li>
                 <li>기능 안에서는 오른쪽 위 <b>← 처음 화면</b>이나 왼쪽 위 학교 이름을 누르면 이 화면으로 돌아옵니다.</li>
@@ -331,7 +346,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             config={props.config}
             appName={APP_NAME}
             appLink={props.appLink}
-            features={FEATURES.filter((f) => f.key !== 'admin').map((f) => ({ key: f.key, icon: f.icon, title: f.title, managed: f.key === 'classChange' }))}
+            features={FEATURES.filter((f) => f.key !== 'admin').map((f) => ({ key: f.key, icon: f.icon, title: f.title, managed: f.key === 'classChange' || f.key === 'duty' }))}
             onOpen={(key) => adminCanOpen(key) && choose(key as Role)}
             onSettings={(settings) => setData({ ...data, settings })}
           />
@@ -361,6 +376,16 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
           />
         )}
         {data && feature && role === 'schedule' && <ScheduleView data={data} graph={props.graph} config={props.config} />}
+        {data && feature && role === 'duty' && (
+          <DutyView
+            data={data}
+            graph={props.graph}
+            config={props.config}
+            appName={APP_NAME}
+            appLink={props.appLink}
+            onSettings={(settings) => setData({ ...data, settings })}
+          />
+        )}
       </div>
     </ThemeProvider>
   );

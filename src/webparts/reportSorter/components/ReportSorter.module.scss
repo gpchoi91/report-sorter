@@ -839,3 +839,27 @@ button.slotRoom, button.slotTeacher { color: var(--rs-accent); cursor: pointer; 
 .freeMark { font-weight: 700; color: #047857; font-size: 13px; }
 .dark .freeMark { color: #6ee7b7; }
 .freeBusy { display: block; font-size: 11px; color: var(--rs-muted); }
+
+/* 지도 당번 */
+.dutyTable {
+  th, td { text-align: center; white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  tr.dutyMon td { border-top: 2px solid var(--rs-border); }
+  tr.dutyToday td { background: #fff7d6; font-weight: 600; }
+  tr.dutyPast td { color: var(--rs-muted); }
+  td.dutyMine { background: var(--rs-accent-soft); color: var(--rs-accent); font-weight: 700; border-radius: 4px; }
+}
+.dark .dutyTable tr.dutyToday td { background: #3b3410; }
+.dutyInput {
+  width: 96px; font: inherit; font-size: 13px; padding: 3px 6px; border-radius: 6px;
+  border: 1px solid var(--rs-border); background: var(--rs-card); color: var(--rs-text);
+  &:focus { outline: none; border-color: var(--rs-accent); }
+  &.dutyDirty { background: var(--rs-accent-soft); border-color: var(--rs-accent); }
+  &.dutyUnknown { border-color: var(--rs-bad); }
+  @media (max-width: 600px) { width: 70px; }
+}
+.dutyBtn {
+  border: 1px solid var(--rs-border); background: var(--rs-card); color: var(--rs-text); border-radius: 6px;
+  font: inherit; font-size: 12px; padding: 3px 9px; cursor: pointer; white-space: nowrap;
+  &:hover { border-color: var(--rs-accent); color: var(--rs-accent); }
+}

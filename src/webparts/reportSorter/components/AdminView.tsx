@@ -45,6 +45,7 @@ import { REQUIRED_SCOPES, APP_VERSION } from '../services/version';
 import { CHANNEL_SCOPES } from '../services/enrollment';
 import { REMIND_LIST } from '../services/classChange';
 import { ManagerPicker } from './ManagerPicker';
+import { DUTY_KINDS, dutyManagers } from '../services/duty';
 import { ChannelPicker } from './EnrollmentView';
 import { AdminAutomation, AdminFilesHelp } from './AdminGuide';
 import { useConfirm } from './Confirm';
@@ -80,6 +81,9 @@ const FEATURE_NAME: { [k: string]: string } = {
   lookup: '수업·분반 조회',
   schedule: '시간표 확인',
   enrollment: '학적변동',
+  duty: '지도 당번',
+  circular: '회람 확인',
+  rooms: '특별실 예약',
   admin: '관리'
 };
 
@@ -183,7 +187,17 @@ function PeopleTab(props: IProps): React.ReactElement {
       desc: '학적변동 입력 탭이 보이고 엑셀에 기록·채널 알림을 할 수 있는 선생님입니다.',
       list: enrollManagers(data.settings),
       apply: (s, l) => ({ ...s, enrollment: { ...(s.enrollment || {}), managers: l } })
-    }
+    },
+    ...DUTY_KINDS.map((k) => ({
+      key: `duty.managers.${k.key}`,
+      role: `${k.name} 담당자`,
+      desc: `지도 당번에서 ${k.name} 당번을 정하고, 변경 요청을 수락·거절하고, 당번 안내를 보냅니다.`,
+      list: dutyManagers(data.settings, k.key),
+      apply: (s: IAppSettings, l: IPerson[]): IAppSettings => ({
+        ...s,
+        duty: { ...(s.duty || {}), managers: { ...((s.duty && s.duty.managers) || {}), [k.key]: l } }
+      })
+    }))
   ];
   const cur = rows.find((r) => r.key === edit);
   return (
@@ -282,7 +296,7 @@ function FeaturesTab(props: IProps): React.ReactElement {
   return (
     <div>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        <b>관리자·담당자</b>(수업 변경 안내처럼 담당자가 있는 기능)는 관리자와 담당자에게만 타일이 보입니다. <b>점검 중</b>·<b>숨김</b>은 관리자만 쓸 수 있고, 선생님들께는 &apos;점검 중&apos; 회색 타일로 보이거나(점검 중) 아예 보이지 않습니다(숨김). 새 기능을 먼저 시험하거나
+        <b>관리자·담당자</b>(수업 변경 안내·지도 당번처럼 담당자가 있는 기능)는 관리자와 담당자에게만 타일이 보입니다. <b>점검 중</b>·<b>숨김</b>은 관리자만 쓸 수 있고, 선생님들께는 &apos;점검 중&apos; 회색 타일로 보이거나(점검 중) 아예 보이지 않습니다(숨김). 새 기능을 먼저 시험하거나
         잠시 멈출 때 씁니다. 관리자는 회색 타일의 <b>관리자로 열기</b>나 아래 <b>열기 →</b>로 들어갑니다. 적은 안내 문구는 회색 타일에 나옵니다.
       </p>
       <div className={styles.tableWrap}>

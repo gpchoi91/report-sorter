@@ -103,6 +103,8 @@ export interface IAppSettings {
     channel?: { teamId: string; channelId: string; teamName: string; channelName: string };
     head?: string;
   };
+  /** 지도 당번: 지도별 담당자, 당번 안내 문구 */
+  duty?: { managers?: { [kind: string]: IPerson[] }; notices?: { [kind: string]: string } };
   updatedBy?: string;
   updatedAt?: string;
 }
@@ -286,9 +288,17 @@ export async function configuredFileUrl(
 }
 
 /** 기능 상태 */
+/** 따로 정하지 않았을 때의 기능 상태 */
+export const DEFAULT_FEATURE: { [key: string]: IFeatureState } = {
+  // 수업 변경 안내는 관리자·담당자만
+  classChange: { mode: 'managers' },
+  // 새로 만든 기능은 시험이 끝날 때까지 숨김(관리자만)
+  duty: { mode: 'admin', hide: true },
+  circular: { mode: 'admin', hide: true }
+};
+
 export function featureState(settings: IAppSettings, key: string): IFeatureState {
-  // 수업 변경 안내는 따로 정하지 않으면 관리자·담당자만
-  const st = (settings.features && settings.features[key]) || { mode: key === 'classChange' ? 'managers' : 'all' };
+  const st = (settings.features && settings.features[key]) || DEFAULT_FEATURE[key] || { mode: 'all' };
   // 예전 '끔'은 '관리자만'으로 본다(끔 선택지는 1.9.3에서 뺌)
   return st.mode === 'off' ? { ...st, mode: 'admin' } : st;
 }
