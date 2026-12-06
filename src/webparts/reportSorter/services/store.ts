@@ -44,6 +44,8 @@ export interface IUserData {
   history?: unknown[];
   help?: boolean;
   copilotRequest?: string;
+  /** 처음 화면 '오늘 한눈에' 접기 */
+  todayFolded?: boolean;
 }
 
 let cache: IUserData = {};

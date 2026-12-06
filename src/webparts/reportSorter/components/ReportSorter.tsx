@@ -16,6 +16,7 @@ import { EnrollmentView } from './EnrollmentView';
 import { DutyView } from './DutyView';
 import { CircularView } from './CircularView';
 import { RoomsView } from './RoomsView';
+import { TodayCard } from './TodayCard';
 import { isDutyManager } from '../services/duty';
 import { FeedbackButton } from './Feedback';
 import { LOGO_URI } from './logo';
@@ -219,6 +220,11 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     if (!data || !admin || key === 'admin') return false;
     return featureState(data.settings, key).mode === 'admin';
   };
+  /** 처음 화면에서 바로 들어갈 수 있는 기능인지 */
+  const canUse = (key: string): boolean => {
+    const f = FEATURES.find((x) => x.key === key);
+    return !!f && (tileState(f) === 'open' || adminCanOpen(key));
+  };
   const features = FEATURES.filter((f) => tileState(f) !== 'hidden');
   const feature = FEATURES.find((f) => f.key === role && (tileState(f) === 'open' || adminCanOpen(f.key)));
   const notice = data && data.settings.notice && data.settings.notice.text.trim() && (!data.settings.notice.until || data.settings.notice.until >= isoDate()) ? data.settings.notice : undefined;
@@ -290,6 +296,15 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 <span style={{ whiteSpace: 'pre-wrap' }}>📢 {notice.text}</span>
               </MessageBar>
             )}
+            <TodayCard
+              graph={props.graph}
+              config={props.config}
+              data={data}
+              myName={myName}
+              showDuty={canUse('duty')}
+              canOpen={canUse}
+              onOpen={(key) => choose(key as Role)}
+            />
             <Guide title="처음 쓰시나요?">
               <p>{APP_NAME}은 선생님 업무를 돕는 기능을 모아 둔 앱입니다. 지금은 채팅 보내기, 학생 보고서 기능 두 가지, 학적변동, 수업·분반 조회, 시간표 확인이 있습니다.</p>
               <ul>
@@ -304,6 +319,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 {features.some((f) => f.key === 'circular') && <li>공문·안내를 돌리고 누가 확인했는지 보려면 <b>회람 확인</b>을 고르세요.</li>}
                 {features.some((f) => f.key === 'rooms') && <li>과학실·컴퓨터실 같은 특별실을 쓰려면 <b>특별실 예약</b>을 고르세요.</li>}
                 {admin && <li>담당자·기능 켜기·끄기·선생님 명단 같은 설정은 맨 끝 <b>⚙️ 관리</b>에서 바꿉니다(관리자에게만 보입니다). 이 화면은 관리자에게도 일반 선생님과 같은 모습으로 보이고, 점검 중·숨김으로 둔 기능은 회색 타일의 <b>관리자로 열기</b>나 ⚙️ 관리 › 기능 켜기·끄기의 <b>열기</b>로 들어갑니다.</li>}
+                <li>맨 위 <b>오늘 한눈에</b>에는 오늘 내 수업과 바뀐 수업{features.some((f) => f.key === 'duty') ? ', 내 당번' : ''}이 보입니다(주말에는 월요일 미리 보기). 필요 없으면 <b>접기</b>를 누르세요.</li>
                 <li>회색 <b>점검 중</b> 타일은 관리자가 잠시 멈춘 기능입니다.</li>
                 <li>기능 안에서는 오른쪽 위 <b>← 처음 화면</b>이나 왼쪽 위 학교 이름을 누르면 이 화면으로 돌아옵니다.</li>
               </ul>
