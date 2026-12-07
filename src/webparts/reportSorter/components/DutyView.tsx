@@ -1137,6 +1137,24 @@ function PlanTab(ctx: ICtx): React.ReactElement {
   const [kindKey, setKindKey] = React.useState(myKinds[0].key);
   const kind = myKinds.find((k) => k.key === kindKey) || myKinds[0];
   const slots = ctx.slots(kind);
+  // '지도 당번 선생님' 탭에서 정한 명단(그룹 + 더한 분 − 뺀 분). 정하지 않았으면 앱 선생님 명단
+  const src = ctx.data.settings.duty && ctx.data.settings.duty.pool && ctx.data.settings.duty.pool[kind.key];
+  const [poolList, setPoolList] = React.useState<{ name: string; email: string }[] | undefined>();
+  React.useEffect(() => {
+    setPoolList(undefined);
+    if (!src || (!src.groups.length && !(src.include || []).length)) return;
+    let live = true;
+    loadTeacherList(
+      ctx.graph,
+      { groups: src.groups, include: src.include || [], exclude: (src.exclude || []).map((x) => x.toLowerCase()) },
+      ctx.data.me.userPrincipalName || ctx.data.me.mail || ''
+    )
+      .then((l) => live && setPoolList(dutyPool(l).map((t) => ({ name: t.name, email: t.email }))))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [kind.key, JSON.stringify(src || null)]);
   const keys = slots.map((s) => sk(kind.key, s.name));
   const [month, setMonth] = React.useState(isoMonth());
   const [draft, setDraft] = React.useState<Draft>({});
@@ -1267,7 +1285,8 @@ function PlanTab(ctx: ICtx): React.ReactElement {
         <DefaultButton text={showRotate ? '순번 채우기 닫기' : '🔁 순번대로 채우기'} disabled={!slots.length} onClick={() => setShowRotate(!showRotate)} />
         <KindTeachersButton
           kind={kind}
-          pool={dutyPool(ctx.teachers || []).map((t) => ({ name: t.name, email: t.email }))}
+          pool={poolList || dutyPool(ctx.teachers || []).map((t) => ({ name: t.name, email: t.email }))}
+          poolOnly={!!poolList}
           current={book.kindTeachers[kind.key]}
           onSave={async (list) => {
             await ctx.store.writeKindTeachers(kind, list);

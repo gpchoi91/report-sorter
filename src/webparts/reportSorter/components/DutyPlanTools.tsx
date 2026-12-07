@@ -277,6 +277,8 @@ export function KindTeachersButton(p: {
   kind: IDutyKind;
   pool: { name: string; email: string }[];
   current: { name: string; email: string }[] | undefined;
+  /** true = pool(지도 당번 선생님 명단)에 있는 분만 고르기 목록에 보임(뺀 분은 안 보임) */
+  poolOnly?: boolean;
   onSave: (list: { name: string; email: string }[]) => Promise<void>;
 }): React.ReactElement {
   const [open, setOpen] = React.useState(false);
@@ -286,10 +288,10 @@ export function KindTeachersButton(p: {
   const [q, setQ] = React.useState('');
   // 앱 명단 + 지금 시트(명단에 없는 분도 남김)
   const all: { name: string; email: string }[] = [];
-  p.pool.concat(p.current || []).forEach((t) => !all.some((x) => x.name === t.name) && all.push(t));
+  p.pool.concat(p.poolOnly ? [] : p.current || []).forEach((t) => !all.some((x) => x.name === t.name) && all.push(t));
   all.sort((a, b) => a.name.localeCompare(b.name, 'ko'));
   const show = (): void => {
-    setPicked((p.current && p.current.length ? p.current : p.pool).map((t) => t.name));
+    setPicked((p.current && p.current.length ? p.current : p.pool).map((t) => t.name).filter((n) => !p.poolOnly || p.pool.some((t) => t.name === n)));
     setMsg(undefined);
     setOpen(!open);
   };
