@@ -313,6 +313,24 @@ export function ExamView(props: IProps): React.ReactElement {
             }}
           />
         </div>
+        {file && (
+          <div style={{ marginTop: 8 }}>
+            <DefaultButton
+              text="✕ 올린 엑셀 빼기"
+              disabled={busy}
+              onClick={() => {
+                setFile(undefined);
+                setPlan(undefined);
+                setParseErr(undefined);
+                setResult(undefined);
+                setPreview(undefined);
+                setDate('');
+                setExamName('');
+                setSubject('');
+              }}
+            />
+          </div>
+        )}
         {!teachers && <Spinner size={SpinnerSize.small} label="선생님 명단을 읽는 중..." />}
         {parseErr && <MessageBar messageBarType={MessageBarType.error}>{parseErr}</MessageBar>}
       </div>
@@ -322,10 +340,10 @@ export function ExamView(props: IProps): React.ReactElement {
           <h3 className={styles.h3}>
             2. 확인하기 · {file.name}
           </h3>
-          <div className={styles.ccSummary}>
+          <div className={styles.ccSummary} style={{ alignItems: 'flex-end' }}>
             <TextField label="시험 날" type="date" value={date} onChange={(_, v) => setDate(v || '')} styles={{ root: { width: 170 } }} />
             <TextField label="시험 이름" value={examName} onChange={(_, v) => setExamName(v || '')} styles={{ root: { width: 200 } }} />
-            <span className={styles.muted}>
+            <span className={styles.muted} style={{ paddingBottom: 8 }}>
               {plan.kind === 'mock' ? '모의고사 양식' : '중간·기말고사 양식'}으로 읽음 · 감독 {plan.people.length}명
             </span>
           </div>
@@ -565,7 +583,7 @@ function ReservedList(p: {
   return (
     <div className={styles.section}>
       <h3 className={styles.h3}>⏰ 예약 확인·취소</h3>
-      <div className={styles.ccSummary}>
+      <div className={styles.ccSummary} style={{ alignItems: 'flex-end' }}>
         <TextField label="시험 날" type="date" value={p.date} onChange={(_, v) => p.setDate(v || '')} styles={{ root: { width: 170 } }} />
         <DefaultButton text="🔄 새로 고침" onClick={load} />
         <DefaultButton text={picked.length ? `고른 ${picked.length}건 취소` : '고른 것 취소'} disabled={busy || !picked.length} onClick={() => cancel(picked)} />
