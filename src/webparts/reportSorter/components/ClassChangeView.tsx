@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { refreshDigests } from '../services/todayDigest';
 import {
   Checkbox,
   DefaultButton,
@@ -244,6 +245,14 @@ export function ClassChangeView(props: IProps): React.ReactElement {
           ok++;
         }
       setRemindResult({ ok, url: l.webUrl });
+      // 오늘 한눈에 아침 채팅을 신청한 분은 그날 것에 바뀐 수업을 다시 넣는다
+      const emails: string[] = [];
+      const days: string[] = [];
+      items.forEach((r) => {
+        emails.push(r.teacher!.email);
+        remindDates(r.notice).forEach((d) => days.indexOf(d) < 0 && days.push(d));
+      });
+      refreshDigests({ graph, config, data, link: ccLink }, { emails, dates: days }).catch(() => undefined);
     } catch (e) {
       setRemindResult({
         ok: 0,

@@ -22,7 +22,7 @@ interface IRaw {
 /** 목록 줄 → 알림(당번 알림·이미 보낸 것은 뺌). 받는 사람 이름은 Title '김철수 2026-12-07'에서 */
 export function toQueued(items: IRaw[]): IQueued[] {
   return items
-    .filter((x) => !x.fields.Sent && (x.fields.Title || '').indexOf('당번') !== 0)
+    .filter((x) => !x.fields.Sent && (x.fields.Title || '').indexOf('당번') !== 0 && (x.fields.Title || '').indexOf('한눈에|') !== 0)
     .map((x) => {
       const date = x.fields.NotifyDate || '';
       const title = (x.fields.Title || '').trim();

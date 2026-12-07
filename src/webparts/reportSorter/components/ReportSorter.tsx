@@ -1,4 +1,7 @@
 import * as React from 'react';
+import { DigestButton } from './DigestButton';
+import { featureLink } from '../services/enrollment';
+import { dailyDigestRefresh } from '../services/todayDigest';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, createTheme, Theme } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IReportSorterProps } from './IReportSorterProps';
@@ -212,6 +215,13 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
       .catch(() => undefined);
   }, [data, props.graph, props.config.rootFolder]);
 
+  // 오늘 한눈에 아침 채팅: 하루 처음 앱을 연 사람이 신청한 분들 것을 앞으로 평일 5일치 맞춰 둔다
+  const dataReady = !!data;
+  React.useEffect(() => {
+    if (!data) return;
+    dailyDigestRefresh({ graph: props.graph, config: props.config, data, link: featureLink(props.appLink, 'today') }).catch(() => undefined);
+  }, [dataReady]);
+
   const choose = (r: Role | undefined): void => {
     setRole(r);
     try {
@@ -325,11 +335,14 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                   {data.myClass && ` (${data.myClass.grade}학년 ${data.myClass.cls}반 담임으로 확인되었습니다)`}
                 </p>
               </div>
-              {rootItem && (
-                <a className={styles.folderBtn} href={rootItem.webUrl} target="_blank" rel="noreferrer">
-                  📁 {props.config.rootFolder} 폴더 열기
-                </a>
-              )}
+              <div className={styles.welcomeBtns}>
+                {rootItem && (
+                  <a className={styles.folderBtn} href={rootItem.webUrl} target="_blank" rel="noreferrer">
+                    📁 {props.config.rootFolder} 폴더 열기
+                  </a>
+                )}
+                <DigestButton graph={props.graph} config={props.config} data={data} myName={myName} showDuty={canUse('duty')} link={featureLink(props.appLink, 'today')} />
+              </div>
             </div>
             {notice && (
               <MessageBar messageBarType={notice.tone === 'warning' ? MessageBarType.warning : MessageBarType.info} isMultiline>

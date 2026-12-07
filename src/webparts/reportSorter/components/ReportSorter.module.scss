@@ -937,7 +937,7 @@ button.slotRoom, button.slotTeacher { color: var(--rs-accent); cursor: pointer; 
   &:hover { border-color: var(--rs-accent); }
 }
 .todayGrid {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-top: 10px;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 8px; margin-top: 10px;
 }
 .todayBox {
   background: var(--rs-sub); border-radius: 10px; padding: 10px 12px;
@@ -1320,4 +1320,9 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .todayNow {
   font-weight: 600;
   color: var(--rs-accent, #4f46e5);
+}
+
+.welcomeBtns {
+  display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: flex-end;
+  button.folderBtn { cursor: pointer; font-family: inherit; font-size: inherit; }
 }

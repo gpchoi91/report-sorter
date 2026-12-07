@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { refreshDigests } from '../services/todayDigest';
 import {
   Checkbox,
   ChoiceGroup,
@@ -1258,6 +1259,8 @@ function PlanTab(ctx: ICtx): React.ReactElement {
       } catch {
         /* 알림 목록을 못 읽어도 저장은 끝났다 */
       }
+      // 오늘 한눈에 아침 채팅(신청한 분)의 당번 줄도 맞춘다
+      refreshDigests({ graph: ctx.graph, config: ctx.config, data: ctx.data, link: featureLink(ctx.appLink, 'today') }, { dates: Object.keys(changes) }).catch(() => undefined);
       setDraft({});
       setMsg({ ok: true, text: `${n}칸을 당번표 엑셀에 저장했습니다.${re ? ` 예약 알림 ${re}건도 바뀐 당번대로 다시 걸었습니다.` : ''}` });
       ctx.refresh();
