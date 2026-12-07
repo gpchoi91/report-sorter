@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Checkbox, ChoiceGroup, DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
+import { Checkbox, ChoiceGroup, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, isAdmin, saveSettingsAs } from '../services/config';
 import { Graph } from '../services/graph';
@@ -41,13 +41,23 @@ interface IProps {
 type When = 'morning' | 'now' | 'none';
 /** 목록 메시지 칸에 담을 수 있는 글자 수(여러 줄 텍스트 칸 한도 안쪽) */
 const MESSAGE_MAX = 60000;
+const DEFAULT_TIME = '07:30';
 
-/** 흐름이 아침 7시 30분에 돌므로 7시 20분이 지나면 오늘 아침 예약은 못 건다 */
-function canReserve(date: string, today: string): boolean {
+/** 고를 수 있는 예약 시간(흐름이 10분마다 돈다) */
+const TIMES: string[] = [];
+for (let h = 6; h <= 18; h++) for (let m = 0; m < 60; m += 10) TIMES.push(`${h < 10 ? '0' : ''}${h}:${m ? m : '00'}`);
+const timeLabel = (t: string): string => {
+  const [h, m] = t.split(':').map(Number);
+  return `${h < 12 ? '오전' : '오후'} ${h > 12 ? h - 12 : h}:${m < 10 ? '0' : ''}${m}`;
+};
+
+/** 그 시각 10분 전까지만 예약을 걸 수 있다(흐름이 놓치지 않게) */
+function canReserve(date: string, time: string, today: string): boolean {
   if (date > today) return true;
   if (date < today) return false;
   const d = new Date();
-  return d.getHours() * 60 + d.getMinutes() < 7 * 60 + 20;
+  const [h, m] = time.split(':').map(Number);
+  return d.getHours() * 60 + d.getMinutes() < h * 60 + m - 10;
 }
 
 export function ExamView(props: IProps): React.ReactElement {
@@ -67,6 +77,8 @@ export function ExamView(props: IProps): React.ReactElement {
   const [examName, setExamName] = React.useState('');
   const [personal, setPersonal] = React.useState<When>('morning');
   const [chWhen, setChWhen] = React.useState<When>('morning');
+  const [personalTime, setPersonalTime] = React.useState(DEFAULT_TIME);
+  const [chTime, setChTime] = React.useState(DEFAULT_TIME);
   const [attachPersonal, setAttachPersonal] = React.useState(true);
   const [readOnly, setReadOnly] = React.useState(true);
   const [dragOver, setDragOver] = React.useState(false);
@@ -121,6 +133,17 @@ export function ExamView(props: IProps): React.ReactElement {
     }
   };
 
+  const clearFile = (): void => {
+    setFile(undefined);
+    setPlan(undefined);
+    setParseErr(undefined);
+    setResult(undefined);
+    setPreview(undefined);
+    setDate('');
+    setExamName('');
+    setSubject('');
+  };
+
   const htmlFor = (p: IExamPerson, when: When, fileUrl?: string): string =>
     examMessageHtml({
       appName: props.appName,
@@ -159,16 +182,16 @@ export function ExamView(props: IProps): React.ReactElement {
 
   const run = async (): Promise<void> => {
     if (!plan || !file || !date) return;
-    if ((personal === 'morning' || chWhen === 'morning') && !canReserve(date, today))
-      return setResult({ ok: false, text: `${examDayLabel(date)} 아침 예약은 걸 수 없습니다(이미 지났거나 오늘 아침 7시 20분이 지났습니다). '지금 보내기'를 골라 주세요.` });
+    if ((personal === 'morning' && !canReserve(date, personalTime, today)) || (chWhen === 'morning' && !canReserve(date, chTime, today)))
+      return setResult({ ok: false, text: `${examDayLabel(date)} 예약은 걸 수 없습니다(이미 지났거나 예약 시각 10분 전이 지났습니다). 시간을 늦추거나 '지금 보내기'를 골라 주세요.` });
     const needFile = chWhen !== 'none' || (personal !== 'none' && attachPersonal);
     if (needFile && !channel) return setResult({ ok: false, text: '감독배정표를 올릴 채널을 먼저 정해 주세요(개인 채팅에 붙이는 파일도 채널 파일에 올립니다).' });
     const targets = plan.people.map((p) => ({ p, t: teacherOf(p.name) }));
     const missing = targets.filter((x) => !x.t).map((x) => x.p.name);
     const old = (await sender.itemsOn(date).catch(() => [] as IExamItem[])).filter((x) => !x.sent);
     const what = [
-      personal !== 'none' ? `개인 채팅 ${targets.length - missing.length}명(${personal === 'morning' ? '시험 날 아침 7:30 예약' : '지금 보내기'})` : '',
-      chWhen !== 'none' ? `채널 게시(${chWhen === 'morning' ? '시험 날 아침 7:30 예약' : '지금 올리기'})` : ''
+      personal !== 'none' ? `개인 채팅 ${targets.length - missing.length}명(${personal === 'morning' ? `시험 날 ${timeLabel(personalTime)} 예약` : '지금 보내기'})` : '',
+      chWhen !== 'none' ? `채널 게시(${chWhen === 'morning' ? `시험 날 ${timeLabel(chTime)} 예약` : '지금 올리기'})` : ''
     ]
       .filter(Boolean)
       .join(', ');
@@ -183,6 +206,7 @@ export function ExamView(props: IProps): React.ReactElement {
     setBusy(true);
     setResult(undefined);
     try {
+      if (personal === 'morning' || chWhen === 'morning') await sender.ensureTimeColumn();
       for (const x of old) await sender.remove(x.id);
       let uploaded: Awaited<ReturnType<ExamSender['uploadToChannel']>> | undefined;
       const warn: string[] = [];
@@ -211,7 +235,8 @@ export function ExamView(props: IProps): React.ReactElement {
           if (!t) continue;
           const html = htmlFor(p, personal, fileUrl);
           try {
-            if (personal === 'morning') await sender.add({ Title: examTitle(date, t.email), NotifyDate: date, ToEmail: t.email, Message: html, Sent: false, Sender: myName });
+            if (personal === 'morning')
+              await sender.add({ Title: examTitle(date, t.email), NotifyDate: date, ToEmail: t.email, Message: html, Sent: false, Sender: myName }, personalTime);
             else if (t.id !== data.me.id) await graph.sendOneOnOne(data.me.id, t.id, html);
             n++;
           } catch {
@@ -237,7 +262,7 @@ export function ExamView(props: IProps): React.ReactElement {
             Message: examChannelHtml({ ...base, title, imagesHtml }),
             Sent: false,
             Sender: myName
-          });
+          }, chTime);
         } else {
           const r = await sender.postNow(channel, examChannelHtml(base), uploaded, { title: subject.trim() || undefined, image });
           if (image && r !== 'bannerImage') warn.push('Teams가 배경 이미지 배너를 받아 주지 않아 그림을 글 안에 넣었습니다.');
@@ -286,8 +311,9 @@ export function ExamView(props: IProps): React.ReactElement {
           className={`${styles.drop} ${styles.dropSmall} ${dragOver ? styles.active : ''}`}
           role="button"
           tabIndex={0}
-          onClick={() => !busy && inputRef.current?.click()}
-          onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && !busy && inputRef.current?.click()}
+          style={file ? { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-start', cursor: 'default' } : undefined}
+          onClick={() => !busy && !file && inputRef.current?.click()}
+          onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && !busy && !file && inputRef.current?.click()}
           onDragOver={(e) => {
             e.preventDefault();
             setDragOver(true);
@@ -300,7 +326,36 @@ export function ExamView(props: IProps): React.ReactElement {
             if (f && !busy) pick(f).catch(() => undefined);
           }}
         >
-          {file ? `📄 ${file.name} (다른 파일로 바꾸려면 누르거나 끌어다 놓으세요)` : '📊 감독배정표 엑셀을 끌어다 놓거나 눌러서 고르세요'}
+          {file ? (
+            <React.Fragment>
+              <span style={{ fontWeight: 600 }}>📄 {file.name}</span>
+              <button
+                type="button"
+                className={styles.enBtn}
+                disabled={busy}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  inputRef.current?.click();
+                }}
+              >
+                다른 파일 고르기
+              </button>
+              <button
+                type="button"
+                className={styles.enBtn}
+                disabled={busy}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  clearFile();
+                }}
+              >
+                ✕ 빼기
+              </button>
+              <span className={styles.muted}>다른 파일을 끌어다 놓아도 바뀝니다</span>
+            </React.Fragment>
+          ) : (
+            '📊 감독배정표 엑셀을 끌어다 놓거나 눌러서 고르세요'
+          )}
           <input
             ref={inputRef}
             type="file"
@@ -313,24 +368,6 @@ export function ExamView(props: IProps): React.ReactElement {
             }}
           />
         </div>
-        {file && (
-          <div style={{ marginTop: 8 }}>
-            <DefaultButton
-              text="✕ 올린 엑셀 빼기"
-              disabled={busy}
-              onClick={() => {
-                setFile(undefined);
-                setPlan(undefined);
-                setParseErr(undefined);
-                setResult(undefined);
-                setPreview(undefined);
-                setDate('');
-                setExamName('');
-                setSubject('');
-              }}
-            />
-          </div>
-        )}
         {!teachers && <Spinner size={SpinnerSize.small} label="선생님 명단을 읽는 중..." />}
         {parseErr && <MessageBar messageBarType={MessageBarType.error}>{parseErr}</MessageBar>}
       </div>
@@ -403,26 +440,48 @@ export function ExamView(props: IProps): React.ReactElement {
         <div className={styles.section}>
           <h3 className={styles.h3}>3. 보내기</h3>
           <div className={styles.ccSummary} style={{ alignItems: 'flex-start' }}>
-            <ChoiceGroup
-              label="선생님 개인 채팅"
-              selectedKey={personal}
-              onChange={(_, o) => o && setPersonal(o.key as When)}
-              options={[
-                { key: 'morning', text: '시험 날 아침 7:30 예약(기본)' },
-                { key: 'now', text: '지금 바로 보내기' },
-                { key: 'none', text: '보내지 않기' }
-              ]}
-            />
-            <ChoiceGroup
-              label="채널에 감독배정표 올리기"
-              selectedKey={chWhen}
-              onChange={(_, o) => o && setChWhen(o.key as When)}
-              options={[
-                { key: 'morning', text: '시험 날 아침 7:30 예약(기본, 파일 링크)' },
-                { key: 'now', text: '지금 바로 올리기(첨부파일)' },
-                { key: 'none', text: '올리지 않기' }
-              ]}
-            />
+            <div>
+              <ChoiceGroup
+                label="선생님 개인 채팅"
+                selectedKey={personal}
+                onChange={(_, o) => o && setPersonal(o.key as When)}
+                options={[
+                  { key: 'morning', text: '시험 날 예약(기본 아침 7:30)' },
+                  { key: 'now', text: '지금 바로 보내기' },
+                  { key: 'none', text: '보내지 않기' }
+                ]}
+              />
+              {personal === 'morning' && (
+                <Dropdown
+                  label="개인 채팅 예약 시간"
+                  selectedKey={personalTime}
+                  options={TIMES.map((t) => ({ key: t, text: timeLabel(t) }))}
+                  onChange={(_, o) => o && setPersonalTime(String(o.key))}
+                  styles={{ root: { width: 150, marginTop: 6 } }}
+                />
+              )}
+            </div>
+            <div>
+              <ChoiceGroup
+                label="채널에 감독배정표 올리기"
+                selectedKey={chWhen}
+                onChange={(_, o) => o && setChWhen(o.key as When)}
+                options={[
+                  { key: 'morning', text: '시험 날 예약(기본 아침 7:30, 파일 링크)' },
+                  { key: 'now', text: '지금 바로 올리기(첨부파일)' },
+                  { key: 'none', text: '올리지 않기' }
+                ]}
+              />
+              {chWhen === 'morning' && (
+                <Dropdown
+                  label="채널 게시 예약 시간"
+                  selectedKey={chTime}
+                  options={TIMES.map((t) => ({ key: t, text: timeLabel(t) }))}
+                  onChange={(_, o) => o && setChTime(String(o.key))}
+                  styles={{ root: { width: 150, marginTop: 6 } }}
+                />
+              )}
+            </div>
           </div>
           <div className={styles.ccSummary} style={{ alignItems: 'flex-start' }}>
             <div>
@@ -501,6 +560,11 @@ export function ExamView(props: IProps): React.ReactElement {
                 </p>
               )}
             </div>
+          )}
+          {((personal === 'morning' && personalTime !== DEFAULT_TIME) || (chWhen === 'morning' && chTime !== DEFAULT_TIME)) && (
+            <MessageBar messageBarType={MessageBarType.info} isMultiline>
+              아침 7:30이 아닌 시간은 아침 알림 흐름이 10분마다 돌도록 바뀌어 있어야 그 시간에 갑니다(⚙️ 관리 › 알림·자동화 › &lsquo;예약 시간 바꾸기&rsquo;). 바꾸기 전에는 7:30에 함께 갑니다.
+            </MessageBar>
           )}
           {chWhen === 'morning' && (
             <p className={styles.muted}>
@@ -624,7 +688,8 @@ function ReservedList(p: {
                     </td>
                     <td style={{ whiteSpace: 'nowrap' }}>{nameOf(x)}</td>
                     <td>
-                      <span className={`${styles.roleTag} ${x.sent ? styles.roleHomeroom : ''}`}>{x.sent ? '보냄' : '보내기 전'}</span>
+                      <span className={`${styles.roleTag} ${x.sent ? styles.roleHomeroom : ''}`}>{x.sent ? '보냄' : '보내기 전'}</span>{' '}
+                      <span className={styles.muted}>{timeLabel(x.time || DEFAULT_TIME)}</span>
                     </td>
                     <td>
                       <button type="button" className={styles.dutyBtn} onClick={() => setOpen(open === x.id ? undefined : x.id)}>

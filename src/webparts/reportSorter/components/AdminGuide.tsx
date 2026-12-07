@@ -204,8 +204,23 @@ export function AdminAutomation({ graph, config }: IProps): React.ReactElement {
             <b>아니요</b> 쪽: 원래 있던 &apos;흐름 봇과 채팅&apos; 메시지 게시를 옮겨 둡니다. &apos;항목 업데이트(보냄 = 예)&apos;는 조건 밖(아래)에 그대로 둡니다.
           </li>
         </ol>
+        <h4>시험 감독 알림의 예약 시간 바꾸기를 쓰려면 — 위 흐름을 이렇게 바꾸기</h4>
         <p className={styles.muted}>
-          목록을 직접 만들 때는 열을 <code>NotifyDate</code>(한 줄 텍스트), <code>ToEmail</code>(한 줄 텍스트), <code>Message</code>(여러 줄
+          시험 감독 알림에서 아침 7:30이 아닌 시간을 고르면 목록의 <code>NotifyTime</code>(알림 시간, 예: 09:00)에 적어 둡니다. 비어 있는 줄(다른 기능)은 그대로 7:30에 갑니다.
+        </p>
+        <ol>
+          <li>
+            흐름의 <b>반복</b>(Recurrence): 간격 <b>1주</b>, 요일 <b>월~금</b>, 시간(At these hours) <b>6~18</b>을 모두, 분(At these minutes) <b>0, 10, 20, 30, 40, 50</b>.
+          </li>
+          <li>
+            &apos;각각에 적용&apos; 맨 위에 <b>조건</b>을 넣고 식{' '}
+            <code>{"lessOrEquals(coalesce(items('각각에_적용')?['NotifyTime'], '07:30'), formatDateTime(convertFromUtc(utcNow(),'Korea Standard Time'),'HH:mm'))"}</code>{' '}
+            이 <b>true</b>와 같음. 원래 있던 단계(채널 조건·메시지 게시·항목 업데이트)를 모두 <b>예</b> 쪽으로 옮기고, 아니요 쪽은 비워 둡니다.
+          </li>
+          <li>이렇게 하면 7:30 줄은 7:30에, 9:00 줄은 9:00에 한 번만 갑니다(보낸 줄은 &apos;보냄&apos;이 되어 다시 안 감).</li>
+        </ol>
+        <p className={styles.muted}>
+          목록을 직접 만들 때는 열을 <code>NotifyDate</code>(한 줄 텍스트), <code>NotifyTime</code>(한 줄 텍스트, 비워 둠), <code>ToEmail</code>(한 줄 텍스트), <code>Message</code>(여러 줄
           텍스트, 일반 텍스트), <code>Sent</code>(예/아니요, 기본 아니요), <code>Sender</code>(한 줄 텍스트) 이름으로 먼저 만든 뒤 표시 이름을 바꾸세요.
           흐름을 만든 계정이 이 목록을 읽고 고칠 수 있어야 합니다.
         </p>

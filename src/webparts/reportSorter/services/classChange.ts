@@ -413,6 +413,8 @@ export const REMIND_LIST = '수업변경 알림';
 /** 목록 열: 내부 이름은 영어(흐름에서 쓰기 쉽게), 보이는 이름은 한글 */
 export const REMIND_COLUMNS: Record<string, unknown>[] = [
   { name: 'NotifyDate', displayName: '알림 날짜', text: { maxLength: 10 }, indexed: true },
+  /** 'HH:mm'. 비면 아침 7:30(흐름이 10분마다 돌 때 이 시각 이후에 보냄) */
+  { name: 'NotifyTime', displayName: '알림 시간', text: { maxLength: 5 } },
   { name: 'ToEmail', displayName: '받는 사람 이메일', text: {} },
   { name: 'Message', displayName: '메시지', text: { allowMultipleLines: true, textType: 'plain', linesForEditing: 6 } },
   { name: 'Sent', displayName: '보냄', boolean: {} },

@@ -18,6 +18,8 @@ export interface IExamItem {
   sent: boolean;
   channel: boolean;
   message: string;
+  /** 'HH:mm', 비면 07:30 */
+  time?: string;
 }
 
 /**
@@ -35,9 +37,11 @@ export class ExamSender {
   /** 이 알림 날에 걸린 시험 감독 줄 */
   public async itemsOn(date: string): Promise<IExamItem[]> {
     const { siteId, listId } = await this.list.list();
-    const r = await this.graph.call<{ value: { id: string; fields: { Title?: string; NotifyDate?: string; ToEmail?: string; Sent?: boolean; Message?: string } }[] }>(
+    const r = await this.graph.call<{
+      value: { id: string; fields: { Title?: string; NotifyDate?: string; NotifyTime?: string; ToEmail?: string; Sent?: boolean; Message?: string } }[];
+    }>(
       'GET',
-      `/sites/${siteId}/lists/${listId}/items?$expand=fields($select=Title,NotifyDate,ToEmail,Sent,Message)&$filter=fields/NotifyDate eq '${date}'&$top=999`,
+      `/sites/${siteId}/lists/${listId}/items?$expand=fields($select=Title,NotifyDate,NotifyTime,ToEmail,Sent,Message)&$filter=fields/NotifyDate eq '${date}'&$top=999`,
       undefined,
       { Prefer: 'HonorNonIndexedQueriesWarningMayFailRandomly' }
     );
@@ -50,12 +54,24 @@ export class ExamSender {
         to: it.fields.ToEmail || '',
         sent: !!it.fields.Sent,
         channel: (it.fields.Title || '').indexOf('감독채널|') === 0,
-        message: it.fields.Message || ''
+        message: it.fields.Message || '',
+        time: it.fields.NotifyTime || undefined
       }));
   }
 
-  public add(f: IRemindFields): Promise<void> {
-    return this.list.add(f);
+  /** time = 'HH:mm'(흐름이 그 시각 이후 첫 회차에 보냄). 07:30이면 적지 않는다 */
+  public async add(f: IRemindFields, time?: string): Promise<void> {
+    if (!time || time === '07:30') return this.list.add(f);
+    const { siteId, listId } = await this.list.list();
+    await this.graph.addListItem(siteId, listId, { ...(f as unknown as Record<string, unknown>), NotifyTime: time });
+  }
+
+  /** 예전 목록에 '알림 시간'(NotifyTime) 열이 없으면 더한다 */
+  public async ensureTimeColumn(): Promise<void> {
+    const { siteId, listId } = await this.list.list();
+    const cols = await this.graph.call<{ value: { name: string }[] }>('GET', `/sites/${siteId}/lists/${listId}/columns?$select=name`);
+    if (cols.value.some((c) => c.name === 'NotifyTime')) return;
+    await this.graph.call('POST', `/sites/${siteId}/lists/${listId}/columns`, { name: 'NotifyTime', displayName: '알림 시간', text: { maxLength: 5 } });
   }
 
   public remove(id: string): Promise<void> {
