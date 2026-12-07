@@ -22,11 +22,13 @@ import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
 import { FeatureIntro, Guide, FeatureTitle } from './Guide';
 
+import { featureLink } from '../services/enrollment';
 interface IProps {
   graph: Graph;
   config: IAppConfig;
   data: IAppData;
   appName: string;
+  appLink?: string;
 }
 
 interface ISent {
@@ -163,7 +165,7 @@ export function SurveyView(props: IProps): React.ReactElement {
           await graph.sendOneOnOne(
             data.me.id,
             user.id,
-            surveyChatHtml({ title: name, s, sender: shortName(data.me.displayName), fileUrl: r.fileUrl, folderUrl: r.folderUrl, withMissing, note, appName: props.appName })
+            surveyChatHtml({ title: name, s, sender: shortName(data.me.displayName), fileUrl: r.fileUrl, folderUrl: r.folderUrl, withMissing, note, appName: props.appName, appLink: featureLink(props.appLink, 'homeroom') })
           );
           r.chat = 'ok';
           chats++;

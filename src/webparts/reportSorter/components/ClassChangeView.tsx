@@ -50,6 +50,7 @@ import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
 import { RemindQueueView } from './RemindQueueView';
 
+import { featureLink } from '../services/enrollment';
 interface IProps {
   data: IAppData;
   graph: Graph;
@@ -92,6 +93,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
   const { data, graph, config } = props;
   const myId = data.me.id;
   const myName = shortName(data.me.displayName);
+  // 받는 선생님은 수업 변경 안내 기능을 못 여니, 처음 화면의 '오늘 한눈에'(당일 바뀐 수업)로 보낸다
+  const ccLink = featureLink(props.appLink, 'today');
 
   const [teachers, setTeachers] = React.useState<ITeacher[] | undefined>();
   const [base, setBase] = React.useState<IScheduleGrid | undefined>();
@@ -237,7 +240,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       let ok = 0;
       for (const r of items)
         for (const d of remindDates(r.notice)) {
-          await graph.addListItem(siteId, l.id, remindFields(r.notice, r.teacher!.email, d, myName));
+          await graph.addListItem(siteId, l.id, remindFields(r.notice, r.teacher!.email, d, myName, ccLink));
           ok++;
         }
       setRemindResult({ ok, url: l.webUrl });
@@ -291,7 +294,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       setStepText(`보내는 중 (${i + 1}/${n}) ${nm} 선생님`);
       setStatus((s) => ({ ...s, [nm]: { state: 'sending' } }));
       try {
-        await graph.sendOneOnOne(myId, r.teacher!.id, noticeHtml(r.notice, withManager(texts.head), withManager(texts.foot), props.appName), att);
+        await graph.sendOneOnOne(myId, r.teacher!.id, noticeHtml(r.notice, withManager(texts.head), withManager(texts.foot), props.appName, ccLink), att);
         okCount++;
         setStatus((s) => ({ ...s, [nm]: { state: 'ok' } }));
       } catch (e) {
@@ -585,7 +588,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
                   <span className={styles.avatar}>{myName.slice(0, 1)}</span>
                   {myName} → {focused.notice.name}
                 </div>
-                <div dangerouslySetInnerHTML={{ __html: noticeHtml(focused.notice, withManager(texts.head), withManager(texts.foot), props.appName) }} />
+                <div dangerouslySetInnerHTML={{ __html: noticeHtml(focused.notice, withManager(texts.head), withManager(texts.foot), props.appName, ccLink) }} />
                 {attach && file && <div className={styles.attPreview}>📄 {file.name}</div>}
               </div>
             </>

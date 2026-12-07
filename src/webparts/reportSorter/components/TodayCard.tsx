@@ -22,11 +22,13 @@ export interface ITodayCardProps {
   /** 쓸 수 있는 기능이면 '전체 보기' 단추 */
   canOpen: (key: string) => boolean;
   onOpen: (key: string) => void;
+  /** 채팅 링크(today)로 열었으면 접혀 있어도 펼쳐서 보여 준다 */
+  forceOpen?: boolean;
 }
 
 export function TodayCard(props: ITodayCardProps): React.ReactElement {
   const { graph, config, data, myName, showDuty } = props;
-  const [folded, setFolded] = React.useState<boolean>(!!userGet('todayFolded'));
+  const [folded, setFolded] = React.useState<boolean>(!props.forceOpen && !!userGet('todayFolded'));
   const target = React.useMemo(() => targetDay(), []);
   const [classes, setClasses] = React.useState<Part<{ slots: ISlot[] }>>({ st: 'loading' });
   const [changes, setChanges] = React.useState<Part<string[]>>({ st: 'loading' });

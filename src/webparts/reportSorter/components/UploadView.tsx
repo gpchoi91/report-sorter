@@ -26,6 +26,7 @@ import { Steps } from './Steps';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab } from './Guide';
 import { useConfirm } from './Confirm';
 import { filesFromDrop, filesFromInput, pathOf } from './folderPick';
+import { featureLink } from '../services/enrollment';
 
 interface IProps {
   data: IAppData;
@@ -307,7 +308,7 @@ function UploadFlow({
       if (notify) {
         setBusy('담임 선생님께 알림을 보내는 중...');
         await notifyTeachers(
-          { graph, homerooms: data.homerooms, me: data.me, note, appLink, onLog },
+          { graph, homerooms: data.homerooms, me: data.me, note, appLink: featureLink(appLink, 'homeroom'), onLog },
           out.map((x) => ({ activity: x.activity, meta: x.meta, results: x.results }))
         );
       }

@@ -262,6 +262,7 @@ export function surveyChatHtml(o: {
   withMissing: boolean;
   note?: string;
   appName: string;
+  appLink?: string;
 }): string {
   const { s } = o;
   const n = s.responses.length;
@@ -282,6 +283,7 @@ export function surveyChatHtml(o: {
     .filter(Boolean)
     .join(' · ');
   if (links) lines.push(`<p>📎 ${links}</p>`);
+  if (o.appLink) lines.push(`<p>👉 <a href="${esc(o.appLink)}">${esc(o.appName)} › 보고서 확인하기</a>에서도 볼 수 있습니다.</p>`);
   lines.push(`<p style="color:#888;font-size:12px">※ ${esc(o.appName)} 앱의 '설문 결과 모으기'로 보낸 알림입니다. 엑셀의 '미응답' 시트에 응답하지 않은 학생이 있습니다.</p>`);
   return lines.join('');
 }

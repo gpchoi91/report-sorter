@@ -2,7 +2,8 @@ import * as React from 'react';
 import { IAppConfig, IAppData, IAppSettings, IPerson, isAdmin, saveSettingsAs } from '../services/config';
 import { Graph } from '../services/graph';
 import { shortName } from '../services/classify';
-import { addedPeople, notifyNewManagers } from '../services/handover';
+import { addedPeople, notifyNewManagers, managerFeature } from '../services/handover';
+import { featureLink } from '../services/enrollment';
 import { audit } from '../services/audit';
 import { PersonPicker } from './PersonPicker';
 
@@ -65,7 +66,7 @@ export function ManagerPicker(props: {
             .join(' / ')
         );
         if (notify && added.length) {
-          const r = await notifyNewManagers(graph, data.me, added, { role: props.role, appName: props.appName, appLink: props.appLink, byName: myName });
+          const r = await notifyNewManagers(graph, data.me, added, { role: props.role, appName: props.appName, appLink: featureLink(props.appLink, managerFeature(props.settingsKey)), byName: myName });
           if (props.onNotified) props.onNotified(r);
         }
         props.onDismiss();

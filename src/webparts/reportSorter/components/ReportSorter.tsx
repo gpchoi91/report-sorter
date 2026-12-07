@@ -183,6 +183,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const [role, setRole] = React.useState<Role | undefined>(() => {
     // 채널 알림의 바로가기로 열면 그 기능으로 바로 간다
     if (linkFeature && FEATURES.some((f) => f.key === linkFeature)) return linkFeature as Role;
+    // 'today' = 처음 화면의 오늘 한눈에
+    if (linkFeature === 'today') return undefined;
     try {
       return (sessionStorage.getItem(ROLE_KEY) as Role) || undefined;
     } catch {
@@ -342,6 +344,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               showDuty={canUse('duty')}
               canOpen={canUse}
               onOpen={(key) => choose(key as Role)}
+              forceOpen={linkFeature === 'today'}
             />
             <Guide id="home" />
             <div className={styles.roleGrid}>
@@ -455,7 +458,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             openId={linkFeature === 'circular' ? linkArg || undefined : undefined}
           />
         )}
-        {data && feature && role === 'survey' && <SurveyView data={data} graph={props.graph} config={props.config} appName={APP_NAME} />}
+        {data && feature && role === 'survey' && <SurveyView data={data} graph={props.graph} config={props.config} appName={APP_NAME} appLink={props.appLink} />}
         {data && feature && role === 'rooms' && (
           <RoomsView data={data} graph={props.graph} config={props.config} onSettings={(settings) => setData({ ...data, settings })} />
         )}

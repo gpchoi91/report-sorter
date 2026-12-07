@@ -364,7 +364,7 @@ export function fill(template: string, name: string): string {
 }
 
 /** 안내 채팅 HTML */
-export function noticeHtml(n: INotice, head: string, foot: string, appName: string): string {
+export function noticeHtml(n: INotice, head: string, foot: string, appName: string, link?: string): string {
   const parts: string[] = ['<b>📅 수업 변경 안내</b><br>'];
   if (head.trim()) parts.push(esc(fill(head.trim(), n.name)).replace(/\r?\n/g, '<br>') + '<br>');
   const sum = summaryLines(n);
@@ -379,15 +379,17 @@ export function noticeHtml(n: INotice, head: string, foot: string, appName: stri
       n.byDate[d].forEach((l) => parts.push(`· ${esc(l)}<br>`));
     });
   if (foot.trim()) parts.push('<br>' + esc(fill(foot.trim(), n.name)).replace(/\r?\n/g, '<br>') + '<br>');
+  if (link) parts.push(`<br>👉 수업 당일에는 <a href="${esc(link)}">${esc(appName)} › 오늘 한눈에</a>에서 바뀐 수업을 다시 볼 수 있습니다.<br>`);
   parts.push(`<br><i style="color:#888">※ 이 메시지는 ${esc(appName)} 앱에서 자동으로 보낸 안내입니다. 답장하지 않으셔도 됩니다.</i>`);
   return parts.join('');
 }
 
 /** 당일 아침 알림 HTML */
-export function reminderHtml(n: INotice, date: string, sender: string): string {
+export function reminderHtml(n: INotice, date: string, sender: string, link?: string): string {
   return [
     `<b>⏰ 오늘(${esc(dateLabel(date))}) ${esc(classSummary((n.classes || {})[date] || []) || '수업')} 수업 변경이 있습니다</b><br>`,
     ...n.byDate[date].map((l) => `· ${esc(l)}<br>`),
+    link ? `<br>👉 <a href="${esc(link)}">오늘 한눈에서 내 수업·바뀐 수업 보기</a><br>` : '',
     `<br><i style="color:#888">※ ${esc(sender)} 선생님이 보낸 수업 변경 안내의 당일 알림으로, 앱에서 자동으로 보낸 메시지입니다. 답장하지 않으셔도 됩니다.</i>`
   ].join('');
 }
@@ -418,12 +420,12 @@ export const REMIND_COLUMNS: Record<string, unknown>[] = [
 ];
 
 /** 목록 한 줄 */
-export function remindFields(n: INotice, email: string, date: string, sender: string): Record<string, unknown> {
+export function remindFields(n: INotice, email: string, date: string, sender: string, link?: string): Record<string, unknown> {
   return {
     Title: `${n.name} ${date}`,
     NotifyDate: date,
     ToEmail: email,
-    Message: reminderHtml(n, date, sender),
+    Message: reminderHtml(n, date, sender, link),
     Sent: false,
     Sender: sender
   };

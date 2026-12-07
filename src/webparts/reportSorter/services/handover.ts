@@ -33,7 +33,7 @@ export async function notifyNewManagers(
       const html = [
         `<b>👋 ${esc(p.name)} 선생님, ${esc(o.role)}로 지정되셨습니다.</b><br>`,
         `${esc(o.byName)} 선생님이 ${esc(o.appName)} 앱에서 지정했습니다.<br>`,
-        o.appLink ? `👉 <a href="${esc(o.appLink)}">${esc(o.appName)} 열기</a><br>` : '',
+        o.appLink ? `👉 <a href="${esc(o.appLink)}">${esc(o.appName)}에서 맡은 기능 열기</a><br>` : '',
         `<br><i>※ ${esc(o.appName)} 앱에서 자동으로 보낸 메시지입니다. 답장하지 않으셔도 됩니다.</i>`
       ].join('');
       await graph.sendOneOnOne(me.id, u.id, html);
@@ -43,4 +43,13 @@ export async function notifyNewManagers(
     }
   }
   return { sent, failed };
+}
+
+/** 담당자 설정 키 → 알림 링크로 열 기능 */
+export function managerFeature(settingsKey: string): string {
+  if (settingsKey === 'admins') return 'admin';
+  if (settingsKey === 'classChangeManagers') return 'classChange';
+  if (settingsKey.indexOf('enrollment') === 0) return 'enrollment';
+  if (settingsKey.indexOf('duty') === 0) return 'duty';
+  return settingsKey.split('.')[0];
 }
