@@ -43,6 +43,7 @@ import { REQUIRED_SCOPES, APP_VERSION } from '../services/version';
 import { CHANNEL_SCOPES } from '../services/enrollment';
 import { REMIND_LIST } from '../services/classChange';
 import { ManagerPicker } from './ManagerPicker';
+import { SubjectsTab } from './AdminSubjects';
 import { DUTY_KINDS, dutyManagers } from '../services/duty';
 import { ChannelPicker } from './EnrollmentView';
 import { AdminAutomation, AdminFilesHelp } from './AdminGuide';
@@ -99,7 +100,7 @@ interface IProps {
   onSettings: (s: IAppSettings) => void;
 }
 
-type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'files' | 'auto' | 'log' | 'home' | 'check';
+type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'subjects' | 'files' | 'auto' | 'log' | 'home' | 'check';
 
 const FEATURE_NAME: { [k: string]: string } = {
   chat: '채팅 보내기',
@@ -135,7 +136,7 @@ export function AdminView(props: IProps): React.ReactElement {
         feature="admin"
         selected={tab}
         onSelect={(k) => setTab(k as Tab)}
-        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', files: 'Link', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
+        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', subjects: 'BulletedTreeList', files: 'Link', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
         overflow
       />
       <div className={styles.lookupBody}>
@@ -144,6 +145,7 @@ export function AdminView(props: IProps): React.ReactElement {
         {tab === 'texts' && <TextsTab {...props} />}
         {tab === 'tabs' && <TabOrderTab {...props} />}
         {tab === 'teachers' && <TeachersTab {...props} />}
+        {tab === 'subjects' && <SubjectsTab {...props} />}
         {tab === 'files' && <FilesTab {...props} />}
         {tab === 'auto' && <AutoTab {...props} />}
         {tab === 'log' && <LogTab {...props} />}

@@ -1238,3 +1238,17 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .fwdQuote { border-left: 3px solid var(--rs-border); background: var(--rs-sub); border-radius: 6px; padding: 6px 10px; margin-bottom: 8px; }
 .fwdText { font-size: 13px; white-space: pre-wrap; word-break: break-word; }
 .fwdList { max-height: 240px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; margin: 8px 0; padding: 4px; border: 1px solid var(--rs-line); border-radius: 8px; }
+
+/* ---------- 받는 선생님 고르기: 부서별·교과별 ---------- */
+.viewSwitch {
+  display: inline-flex; margin: 8px 0 4px; border: 1px solid var(--rs-border); border-radius: 8px; overflow: hidden;
+  button { border: 0; background: var(--rs-card); color: var(--rs-text); font: inherit; font-size: 13px; padding: 5px 14px; cursor: pointer; }
+  button + button { border-left: 1px solid var(--rs-border); }
+  button.on { background: var(--rs-accent); color: #fff; font-weight: 600; }
+}
+.subCourses { margin-left: 22px; border-left: 2px solid var(--rs-line); padding-left: 6px; }
+.subCourseHead { font-size: 13px; }
+.subCourseList { margin-left: 26px; }
+.sbHead { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.sbCourse { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 8px 0 0 30px; padding-top: 8px; border-top: 1px dashed var(--rs-line); }
+.sbPeople { flex: 1 1 120px; min-width: 0; font-size: 12.5px; color: var(--rs-text); }

@@ -78,6 +78,11 @@ export interface IPerson {
   email?: string;
 }
 
+export interface ISubjectSetting {
+  name: string;
+  courses: { name: string; people: IPerson[] }[];
+}
+
 /** 관리자가 앱 화면에서 바꾸는 설정. 사이트 문서에 JSON 파일로 저장한다 */
 export interface IAppSettings {
   /** 수업 변경 안내 담당자(비어 있으면 config 기본값) */
@@ -90,6 +95,8 @@ export interface IAppSettings {
   features?: { [key: string]: IFeatureState };
   /** 처음 화면 타일 순서(기능 key). 없거나 빠진 기능은 기본 순서대로 뒤에 */
   featureOrder?: string[];
+  /** 받는 선생님 고르기 › 교과별: 관리자가 정한 교과 › 세부 교과 › 선생님. 없으면 교사 시간표로 자동 */
+  subjectGroups?: ISubjectSetting[];
   /** 선생님 명단 출처(채팅 보내기·담당자 고르기). 없으면 config.teacherGroupMail */
   teacherSource?: ITeacherSource;
   /** 파일 위치(공유 링크). 비우면 config 기본 경로 */

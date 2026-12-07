@@ -27,6 +27,9 @@ import {
   storeSavedGroups
 } from '../services/teachers';
 import { RecipientPicker } from './RecipientPicker';
+import { loadSchedule } from '../services/scheduleSource';
+import { ISubjectGroup, subjectTree, subjectTreeFromSetting } from '../services/subjects';
+import { IScheduleGrid } from '../services/schedule';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab } from './Guide';
 import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
@@ -63,6 +66,26 @@ export function SendChatView(props: IProps): React.ReactElement {
   const [teachers, setTeachers] = React.useState<ITeacher[] | undefined>();
   const [loadErr, setLoadErr] = React.useState<string | undefined>();
   const [selected, setSelected] = React.useState<string[]>([]);
+  // 교과별 고르기: 교사 시간표를 읽어(한 번) 교과 › 과목 › 선생님으로
+  const [grid, setGrid] = React.useState<IScheduleGrid | null>();
+  React.useEffect(() => {
+    let live = true;
+    loadSchedule(graph, props.config, data)
+      .then((x) => live && setGrid(x.teacher || null))
+      .catch(() => live && setGrid(null));
+    return () => {
+      live = false;
+    };
+  }, [graph]);
+  const subjects = React.useMemo<{ groups: ISubjectGroup[]; missing: string[]; admin?: boolean } | null | undefined>(
+    () => {
+      if (!teachers) return undefined;
+      const set = data.settings.subjectGroups;
+      if (set && set.length) return subjectTreeFromSetting(set, teachers);
+      return grid === undefined ? undefined : grid === null ? null : subjectTree(grid, teachers);
+    },
+    [grid, teachers, data.settings.subjectGroups]
+  );
   const [saved, setSaved] = React.useState<ISavedGroup[]>(() => loadSavedGroups(myId));
   const [saveName, setSaveName] = React.useState<string | undefined>();
 
@@ -339,6 +362,8 @@ export function SendChatView(props: IProps): React.ReactElement {
           busy={busy}
           saved={saved}
           onRemoveSaved={removeSaved}
+          showSubjects
+          subjects={subjects}
           title={
             <>
               <span className={styles.badge}>1</span> 받는 선생님 고르기
