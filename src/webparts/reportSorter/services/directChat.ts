@@ -1,4 +1,4 @@
-import { ChatImportance, Graph, IChatAttachment, postChatMessage } from './graph';
+import { ChatImportance, Graph, IChatAttachment, IChatImageBytes, postChatMessage } from './graph';
 import { attachmentId } from './teachers';
 
 /**
@@ -264,7 +264,7 @@ export class DirectChat {
     return out;
   }
 
-  public async send(chatId: string, html: string, attachments: IChatAttachment[] = [], importance: ChatImportance = 'normal'): Promise<ChatImportance> {
-    return postChatMessage(this.graph, chatId, html, attachments, importance);
+  public async send(chatId: string, html: string, attachments: IChatAttachment[] = [], importance: ChatImportance = 'normal', images: IChatImageBytes[] = []): Promise<ChatImportance> {
+    return postChatMessage(this.graph, chatId, html, attachments, importance, images);
   }
 }

@@ -3,6 +3,7 @@ import { DefaultButton, PrimaryButton, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { ChatImportance } from '../services/graph';
 import { editorHtml, textToHtml } from './safeHtml';
+import { pastedImages } from '../services/chatImage';
 
 /** 입력 칸을 밖에서 다룰 때 */
 export interface IChatEditorHandle {
@@ -29,6 +30,11 @@ interface IProps {
   tools?: React.ReactNode;
   /** 도구 줄 오른쪽(보내기 단추 등) */
   right?: React.ReactNode;
+  /** 붙여 넣은 그림(입력 칸 안에 작게 보임) */
+  images?: { key: string; url: string; name: string }[];
+  /** 그림을 붙여 넣거나 끌어다 놓았을 때. 없으면 그림 붙여넣기를 막는다 */
+  onImages?: (files: File[]) => void;
+  onRemoveImage?: (key: string) => void;
 }
 
 const EMOJIS = [
@@ -232,12 +238,34 @@ export const ChatEditor = React.forwardRef<IChatEditorHandle, IProps>(function C
             report();
           }}
           onKeyUp={keep}
+          onDrop={(e) => {
+            const files = Array.prototype.slice.call(e.dataTransfer.files || []) as File[];
+            if (!files.length) return;
+            // 파일이 입력 칸 안에 그대로 들어가지 않게. 그림은 그림으로, 다른 파일은 바깥(첨부)으로 넘긴다
+            e.preventDefault();
+            const imgs = files.filter((f) => /^image\//.test(f.type));
+            if (imgs.length === files.length && p.onImages) {
+              e.stopPropagation();
+              p.onImages(imgs);
+            }
+          }}
           onMouseUp={keep}
           onBlur={keep}
           onPaste={(e) => {
+            // 그림만 붙여 넣으면 입력 칸 아래에 작은 그림으로(Teams처럼)
+            const imgs = pastedImages(e.clipboardData);
+            if (imgs.length) {
+              e.preventDefault();
+              if (p.onImages) p.onImages(imgs);
+              return;
+            }
             // 웹·한글·워드에서 붙여 넣은 서식은 버리고 글만(줄바꿈은 살림)
             const t = e.clipboardData.getData('text/plain');
-            if (!t) return;
+            if (!t) {
+              // 글도 그림도 아닌 것(서식만 있는 조각 등)이 그대로 들어가지 않게
+              e.preventDefault();
+              return;
+            }
             e.preventDefault();
             document.execCommand('insertText', false, t);
             report();
@@ -321,6 +349,20 @@ export const ChatEditor = React.forwardRef<IChatEditorHandle, IProps>(function C
         </div>
       )}
 
+      {p.images && p.images.length > 0 && (
+        <div className={styles.ceImages}>
+          {p.images.map((im) => (
+            <span key={im.key} className={styles.ceImage} title={im.name}>
+              <img src={im.url} alt={im.name} />
+              {p.onRemoveImage && !p.disabled && (
+                <button type="button" aria-label={`${im.name} 빼기`} title="빼기" onClick={() => p.onRemoveImage && p.onRemoveImage(im.key)}>
+                  ✕
+                </button>
+              )}
+            </span>
+          ))}
+        </div>
+      )}
       <div className={styles.ceTools}>
         {btn(<span className={styles.ceFmtIcon}>가</span>, showFormat ? '서식 닫기' : '서식', () => setShowFormat(!showFormat), showFormat)}
         {btn('😊', '이모지', () => setPop(pop === 'emoji' ? undefined : 'emoji'), pop === 'emoji')}

@@ -7,6 +7,7 @@ import { ChatImportance, Graph, isStatus, postCardMessage } from '../services/gr
 import { ITeacher } from '../services/teachers';
 import { DirectChat, IChatCard, IChatMsg, IRecent, mergeMsgs, msgTime, plain } from '../services/directChat';
 import { pollIdFromUrl } from '../services/poll';
+import { IChatImage, prepareImage } from '../services/chatImage';
 import { INotifyResult, MeetingSheet } from './MeetingSheet';
 import { PollSheet } from './PollSheet';
 import { safeChatHtml } from './safeHtml';
@@ -62,11 +63,17 @@ export function DirectChatView(props: IProps): React.ReactElement {
   const [loading, setLoading] = React.useState(false);
   const [err, setErr] = React.useState<string>();
   const [hasText, setHasText] = React.useState(false);
+  const [pasted, setPasted] = React.useState<IChatImage[]>([]);
   const [importance, setImportance] = React.useState<ChatImportance>('normal');
   const editor = React.useRef<IChatEditorHandle>(null);
   const [files, setFiles] = React.useState<File[]>([]);
   const [step, setStep] = React.useState<string>();
   const [sendErr, setSendErr] = React.useState<string>();
+  const addImages = (list: File[]): void => {
+    Promise.all(list.map((f, i) => prepareImage(f, pasted.length + i + 1)))
+      .then((x) => setPasted((cur) => cur.concat(x)))
+      .catch((e) => setSendErr(`그림을 붙이지 못했습니다: ${(e as Error).message}`));
+  };
   const [dragOver, setDragOver] = React.useState(false);
   const boxRef = React.useRef<HTMLDivElement>(null);
   const paneRef = React.useRef<HTMLDivElement>(null);
@@ -209,15 +216,16 @@ export function DirectChatView(props: IProps): React.ReactElement {
 
   const send = async (): Promise<void> => {
     const html = editor.current ? editor.current.getHtml() : '';
-    if (!sel || !chatId || (!html && !files.length) || step) return;
+    if (!sel || !chatId || (!html && !files.length && !pasted.length) || step) return;
     setSendErr(undefined);
     try {
       const att = await dc.attach(files, sel.email, setStep);
       setStep('보내는 중...');
-      const sentAs = await dc.send(chatId, html, att, importance);
+      const sentAs = await dc.send(chatId, html, att, importance, pasted);
       audit('chat', '1:1 대화 보냄', 1, sel.name);
       if (editor.current) editor.current.clear();
       setFiles([]);
+      setPasted([]);
       setImportance('normal');
       if (importance === 'urgent' && sentAs !== 'urgent') setSendErr('긴급으로는 보낼 수 없어 중요 메시지로 보냈습니다.');
       stick.current = true;
@@ -250,13 +258,14 @@ export function DirectChatView(props: IProps): React.ReactElement {
       // 입력 칸의 메시지·파일을 먼저 보내고 칸을 비운다
       const html = editor.current ? editor.current.getHtml() : '';
       const att = await dc.attach(files, sel.email, onStep);
-      if (html || att.length) {
+      if (html || att.length || pasted.length) {
         onStep('메시지 보내는 중...');
-        await dc.send(chatId, html, att, importance);
+        await dc.send(chatId, html, att, importance, pasted);
         audit('chat', '1:1 대화 보냄', 1, sel.name);
       }
       if (editor.current) editor.current.clear();
       setFiles([]);
+      setPasted([]);
       setImportance('normal');
     }
     onStep('투표 보내는 중...');
@@ -294,6 +303,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
     if (editor.current) editor.current.clear();
     setImportance('normal');
     setFiles([]);
+    setPasted([]);
     setSendErr(undefined);
     setSel(t);
     // 고른 선생님의 안 읽음 표시는 바로 지운다(Teams의 읽음 상태는 바뀌지 않음)
@@ -468,6 +478,9 @@ export function DirectChatView(props: IProps): React.ReactElement {
                 onChange={(x) => setHasText(!!x.html)}
                 importance={importance}
                 onImportance={setImportance}
+                images={pasted}
+                onImages={addImages}
+                onRemoveImage={(k) => setPasted((x) => x.filter((im) => im.key !== k))}
                 tools={
                   <>
                     <button type="button" className={styles.ceBtn} title="파일 붙이기" aria-label="파일 붙이기" disabled={!!step} onClick={() => fileRef.current?.click()}>
@@ -486,7 +499,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
                     </button>
                   </>
                 }
-                right={<PrimaryButton text="보내기" iconProps={{ iconName: 'Send' }} disabled={!!step || !chatId || (!hasText && !files.length)} onClick={() => send()} />}
+                right={<PrimaryButton text="보내기" iconProps={{ iconName: 'Send' }} disabled={!!step || !chatId || (!hasText && !files.length && !pasted.length)} onClick={() => send()} />}
               />
               <input
                 ref={fileRef}
@@ -522,7 +535,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
           appLink={props.appLink}
           targets={[sel]}
           message={pollMsg}
-          fileCount={files.length}
+          fileCount={files.length + pasted.length}
           deliver={deliverOne}
           onClose={() => setSheet(undefined)}
           onShow={props.onOpenPoll}

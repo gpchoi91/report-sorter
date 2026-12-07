@@ -36,6 +36,7 @@ import { personalizeHtml, safeChatHtml } from './safeHtml';
 import { INotifyResult, MeetingSheet } from './MeetingSheet';
 import { PollSheet } from './PollSheet';
 import { PollView } from './PollView';
+import { IChatImage, prepareImage } from '../services/chatImage';
 
 interface IProps {
   data: IAppData;
@@ -70,6 +71,7 @@ export function SendChatView(props: IProps): React.ReactElement {
   const [importance, setImportance] = React.useState<ChatImportance>('normal');
   const editor = React.useRef<IChatEditorHandle>(null);
   const [files, setFiles] = React.useState<File[]>([]);
+  const [images, setImages] = React.useState<IChatImage[]>([]);
   const [dragOver, setDragOver] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
 
@@ -182,7 +184,7 @@ export function SendChatView(props: IProps): React.ReactElement {
   const send = async (ids: string[]): Promise<void> => {
     const targets = ids.map((id) => byId[id]).filter((t) => t && t.id !== myId);
     const body = editor.current ? editor.current.getHtml() : html;
-    if (!targets.length || !body) return;
+    if (!targets.length || (!body && !images.length)) return;
     const ok = await ask(
       `${targets.length}명의 선생님께 각각 1:1 채팅으로 보냅니다.${files.length ? ` 파일 ${files.length}개를 함께 보냅니다.` : ''}${
         importance === 'urgent' ? ' 긴급 메시지라 받는 선생님께 20분 동안 2분마다 다시 알림이 갑니다.' : importance === 'high' ? ' 중요 메시지로 보냅니다.' : ''
@@ -213,7 +215,7 @@ export function SendChatView(props: IProps): React.ReactElement {
       setStepText(`보내는 중 (${i + 1}/${targets.length}) ${t.name} 선생님`);
       setStatus((s) => ({ ...s, [t.id]: { state: 'sending' } }));
       try {
-        const sentAs = await graph.sendOneOnOne(myId, t.id, personalizeHtml(body, t.name), att, importance);
+        const sentAs = await graph.sendOneOnOne(myId, t.id, personalizeHtml(body, t.name), att, importance, images);
         if (sentAs !== importance) downgraded = true;
         okCount++;
         setStatus((s) => ({ ...s, [t.id]: { state: 'ok' } }));
@@ -240,6 +242,7 @@ export function SendChatView(props: IProps): React.ReactElement {
     setImportance('normal');
     if (editor.current) editor.current.clear();
     setFiles([]);
+    setImages([]);
     uploaded.current = undefined;
   };
 
@@ -270,12 +273,12 @@ export function SendChatView(props: IProps): React.ReactElement {
       onStep('파일 올리는 중...');
       att = await prepareFiles(list);
     }
-    const withMsg = !!body || att.length > 0;
+    const withMsg = !!body || att.length > 0 || (withMessage && images.length > 0);
     for (let i = 0; i < list.length; i++) {
       onStep(`${withMsg ? '메시지와 ' : ''}투표 보내는 중 (${i + 1}/${list.length}) ${list[i].name}`);
       try {
         const chatId = await graph.oneOnOneChat(myId, list[i].id);
-        if (withMsg) await postChatMessage(graph, chatId, personalizeHtml(body, list[i].name), att, importance);
+        if (withMsg) await postChatMessage(graph, chatId, personalizeHtml(body, list[i].name), att, importance, images);
         await postCardMessage(graph, chatId, card, cardHtml);
       } catch (e) {
         fail.push(`${list[i].name}(${(e as Error).message})`);
@@ -289,6 +292,7 @@ export function SendChatView(props: IProps): React.ReactElement {
       setHtml('');
       setImportance('normal');
       setFiles([]);
+      setImages([]);
       uploaded.current = undefined;
     }
     return { ok: list.length - fail.length, fail };
@@ -401,6 +405,13 @@ export function SendChatView(props: IProps): React.ReactElement {
             }}
             importance={importance}
             onImportance={setImportance}
+            images={images}
+            onImages={(list) =>
+              Promise.all(list.map((f, i) => prepareImage(f, images.length + i + 1)))
+                .then((x) => setImages((cur) => cur.concat(x)))
+                .catch((e) => setSendErr(`그림을 붙이지 못했습니다: ${(e as Error).message}`))
+            }
+            onRemoveImage={(k) => setImages((x) => x.filter((im) => im.key !== k))}
             tools={
               <>
                 <button
@@ -490,7 +501,7 @@ export function SendChatView(props: IProps): React.ReactElement {
             </div>
           )}
 
-          {preview && html && (
+          {preview && (html || images.length > 0) && (
             <>
               <div className={styles.muted} style={{ marginTop: 12 }}>
                 미리보기 ({preview.name} 선생님이 받는 모습)
@@ -502,6 +513,9 @@ export function SendChatView(props: IProps): React.ReactElement {
                 </div>
                 {importance !== 'normal' && <div className={styles.ceImpTag}>{importance === 'urgent' ? '🔔 긴급!' : '❗ 중요!'}</div>}
                 <div className={styles.chatPreviewBody} dangerouslySetInnerHTML={{ __html: safeChatHtml(personalizeHtml(html, preview.name)) }} />
+                {images.map((im) => (
+                  <img key={im.key} src={im.url} alt={im.name} className={styles.chatPreviewImg} />
+                ))}
                 {files.map((f) => (
                   <div key={f.name} className={styles.attPreview}>
                     📄 {f.name}
@@ -546,7 +560,7 @@ export function SendChatView(props: IProps): React.ReactElement {
               <PrimaryButton
                 iconProps={{ iconName: 'Send' }}
                 text={sel.length ? `${sel.length}명에게 보내기` : '보내기'}
-                disabled={!sel.length || !html}
+                disabled={!sel.length || (!html && !images.length)}
                 onClick={() => send(sel)}
               />
             )}
@@ -584,7 +598,7 @@ export function SendChatView(props: IProps): React.ReactElement {
           appLink={props.appLink}
           targets={targetsOf()}
           message={html}
-          fileCount={files.length}
+          fileCount={files.length + images.length}
           deliver={deliverEach}
           onClose={() => setSheet(undefined)}
           onShow={showPoll}

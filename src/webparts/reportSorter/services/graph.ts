@@ -1,3 +1,4 @@
+import { IChatImage, hostedContents, imageTags } from './chatImage';
 /** SPFx의 AadTokenProvider, 웹 버전의 MSAL 래퍼 모두 이 모양을 따른다 */
 export interface ITokenProvider {
   getToken(resource: string): Promise<string>;
@@ -522,8 +523,15 @@ export class Graph {
   }
 
   /** 1:1 채팅으로 보낸다. 긴급이 거절되면 중요로 다시 보내고, 실제로 붙은 중요도를 돌려준다 */
-  public async sendOneOnOne(myId: string, otherId: string, html: string, attachments?: IChatAttachment[], importance: ChatImportance = 'normal'): Promise<ChatImportance> {
-    return postChatMessage(this, await this.oneOnOneChat(myId, otherId), html, attachments || [], importance);
+  public async sendOneOnOne(
+    myId: string,
+    otherId: string,
+    html: string,
+    attachments?: IChatAttachment[],
+    importance: ChatImportance = 'normal',
+    images: IChatImageBytes[] = []
+  ): Promise<ChatImportance> {
+    return postChatMessage(this, await this.oneOnOneChat(myId, otherId), html, attachments || [], importance, images);
   }
 }
 
@@ -560,17 +568,22 @@ export async function postCardMessage(
 
 export type ChatImportance = 'normal' | 'high' | 'urgent';
 
+/** 메시지 안에 넣어 보낼 그림 */
+export type IChatImageBytes = Pick<IChatImage, 'base64' | 'type' | 'width' | 'height'>;
+
 /** 채팅 한 통 보내기(첨부·중요도). 긴급이 거절되면(400) 중요로 다시 보낸다 */
 export async function postChatMessage(
   graph: Pick<Graph, 'call'>,
   chatId: string,
   html: string,
   attachments: IChatAttachment[],
-  importance: ChatImportance = 'normal'
+  importance: ChatImportance = 'normal',
+  images: IChatImageBytes[] = []
 ): Promise<ChatImportance> {
   const tags = attachments.map((a) => `<attachment id="${a.id}"></attachment>`).join('');
   const body = (imp: ChatImportance): unknown => ({
-    body: { contentType: 'html', content: html + tags },
+    body: { contentType: 'html', content: html + imageTags(images) + tags },
+    ...(images.length ? { hostedContents: hostedContents(images) } : {}),
     ...(imp !== 'normal' ? { importance: imp } : {}),
     ...(attachments.length ? { attachments: attachments.map((a) => ({ id: a.id, contentType: 'reference', contentUrl: a.url, name: a.name })) } : {})
   });

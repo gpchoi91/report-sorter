@@ -93,6 +93,30 @@ describe('1:1 대화', () => {
     expect(toMsg({ id: '9', createdDateTime: 'x', messageType: 'message', importance: 'normal' }).importance).toBeUndefined();
   });
 
+  it('붙여 넣은 그림은 메시지 안에 작게 넣어 보낸다', async () => {
+    const calls: { body: { content: string }; hostedContents?: { '@microsoft.graph.temporaryId': string; contentBytes: string; contentType: string }[] }[] = [];
+    const ok = {
+      call: async (_m: string, _p: string, b: unknown) => {
+        calls.push(b as never);
+      }
+    };
+    await postChatMessage(ok as never, 'c', '<p>보세요</p>', [], 'normal', [
+      { base64: 'AAA', type: 'image/png', width: 1200, height: 600 },
+      { base64: 'BBB', type: 'image/jpeg', width: 100, height: 50 }
+    ]);
+    expect(calls[0].body.content).toBe(
+      '<p>보세요</p><p><img src="../hostedContents/1/$value" alt="그림" width="360" height="180" style="width:360px;height:180px"></p>' +
+        '<p><img src="../hostedContents/2/$value" alt="그림" width="100" height="50" style="width:100px;height:50px"></p>'
+    );
+    expect(calls[0].hostedContents).toEqual([
+      { '@microsoft.graph.temporaryId': '1', contentBytes: 'AAA', contentType: 'image/png' },
+      { '@microsoft.graph.temporaryId': '2', contentBytes: 'BBB', contentType: 'image/jpeg' }
+    ]);
+    calls.length = 0;
+    await postChatMessage(ok as never, 'c', 'x', []);
+    expect(calls[0].hostedContents).toBeUndefined();
+  });
+
   it('카드를 보내고, 카드를 안 받으면 글로 보낸다', async () => {
     const calls: { body: { content: string }; attachments?: { id: string; contentType: string; content: string }[] }[] = [];
     const ok = {

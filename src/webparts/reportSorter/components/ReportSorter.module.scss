@@ -1165,3 +1165,14 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   div { height: 100%; background: var(--rs-accent); border-radius: 5px; transition: width .3s; }
 }
 .pollMsg { margin: 6px 0 0 28px; padding: 6px 10px; border-left: 3px solid var(--rs-border); background: var(--rs-sub); border-radius: 6px; font-size: 13px; max-height: 120px; overflow-y: auto; }
+/* 입력 칸에 붙여 넣은 그림(작게) */
+.ceImages { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 10px 8px; }
+.ceImage {
+  position: relative; display: inline-flex; border: 1px solid var(--rs-border); border-radius: 6px; overflow: hidden; background: var(--rs-card);
+  img { display: block; max-height: 90px; max-width: 160px; object-fit: contain; }
+  button {
+    position: absolute; top: 2px; right: 2px; width: 20px; height: 20px; border: 0; border-radius: 50%; padding: 0;
+    background: rgba(0, 0, 0, .6); color: #fff; font-size: 11px; line-height: 20px; cursor: pointer;
+  }
+}
+.chatPreviewImg { display: block; max-width: 240px; max-height: 240px; margin-top: 6px; border-radius: 6px; border: 1px solid var(--rs-border); }
