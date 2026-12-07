@@ -75,7 +75,7 @@ export function MeetingSheet(props: IProps): React.ReactElement {
     date: first.date,
     start: first.start,
     minutes: 30,
-    online: true,
+    online: false,
     location: '',
     note: ''
   }));

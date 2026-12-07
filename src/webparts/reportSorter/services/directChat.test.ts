@@ -1,4 +1,5 @@
 import { cardOf, mergeMsgs, msgTime, plain, previewText, toMsg, toRecent } from './directChat';
+import * as dc from './directChat';
 import { editorHtml, personalizeHtml, safeChatHtml } from '../components/safeHtml';
 import { postCardMessage, postChatMessage } from './graph';
 
@@ -166,5 +167,73 @@ describe('1:1 대화', () => {
     expect(previewText('<attachment id="a"></attachment>')).toBe('📎 첨부·카드');
     expect(previewText('<p>안녕</p><attachment id="a"></attachment>')).toBe('안녕');
     expect(toMsg({ id: '2', createdDateTime: 'x' }).cards).toBeUndefined();
+  });
+});
+
+describe('메시지 메뉴', () => {
+  const base = { id: 'm1', createdDateTime: '2026-12-07T01:00:00Z', messageType: 'message', from: { user: { id: 'u2', displayName: '김선생' } }, body: { contentType: 'html', content: '<p>안녕 <img src="x"></p>' } };
+  it('반응을 이모지별로 묶고 내 것을 표시', () => {
+    const m = dc.toMsg(
+      {
+        ...base,
+        reactions: [
+          { reactionType: 'like', user: { user: { id: 'me', displayName: '나' } } },
+          { reactionType: '👍', user: { user: { id: 'u2', displayName: '김선생' } } },
+          { reactionType: '😮', user: { user: { id: 'u2' } } }
+        ]
+      },
+      'me'
+    );
+    expect(m.reactions).toEqual([
+      { emoji: '👍', count: 2, mine: true, names: ['나', '김선생'] },
+      { emoji: '😮', count: 1, mine: false, names: [] }
+    ]);
+    expect(dc.toMsg(base).reactions).toBeUndefined();
+  });
+  it('내 반응 켜고 끄기', () => {
+    const on = dc.toggleReaction(undefined, '❤️', '나');
+    expect(on).toEqual([{ emoji: '❤️', count: 1, mine: true, names: ['나'] }]);
+    expect(dc.toggleReaction(on, '❤️', '나')).toEqual([]);
+    const two = dc.toggleReaction([{ emoji: '👍', count: 1, mine: false, names: ['김'] }], '👍', '나');
+    expect(two[0]).toEqual({ emoji: '👍', count: 2, mine: true, names: ['김', '나'] });
+  });
+  it('따옴표 회신 첨부를 읽는다', () => {
+    const m = dc.toMsg({
+      ...base,
+      attachments: [{ id: 'q', contentType: 'messageReference', content: JSON.stringify({ messageId: 'old', messagePreview: '원래 <b>글</b>', messageSender: { user: { displayName: '이선생' } } }) }]
+    });
+    expect(m.quotes).toEqual([{ from: '이선생', text: '원래 글', id: 'old' }]);
+  });
+  it('링크·전달·저장', () => {
+    expect(dc.messageLink('19:a@unq.gbl.spaces', '123')).toBe('https://teams.microsoft.com/l/message/19%3Aa%40unq.gbl.spaces/123?context=%7B%22contextType%22%3A%22chat%22%7D');
+    const m = dc.toMsg(base);
+    const f = dc.forwardHtml({ ...m, files: [{ name: 'a<b>.hwp', url: 'https://x/a' }] }, '참고 <하세요>', '오전 10:00');
+    expect(f).toContain('<p>참고 &lt;하세요&gt;</p>');
+    expect(f).toContain('전달된 메시지</b> · 김선생 · 오전 10:00');
+    expect(f).toContain('[그림]');
+    expect(f).not.toContain('<img');
+    expect(f).toContain('📄 <a href="https://x/a">a&lt;b&gt;.hwp</a>');
+    const s = dc.savedOf(m, 'c1', 'u2', '김선생');
+    expect(s).toMatchObject({ chatId: 'c1', msgId: 'm1', withId: 'u2', withName: '김선생', fromName: '김선생', text: '안녕' });
+  });
+  it('따옴표 회신: 되면 replyWithQuote, 400이면 인용 넣은 보통 메시지', async () => {
+    const calls: { path: string; body: unknown }[] = [];
+    let fail = false;
+    const g = {
+      call: async (_m: string, path: string, body: unknown) => {
+        calls.push({ path, body });
+        if (fail && path.indexOf('replyWithQuote') > 0) throw Object.assign(new Error('bad'), { status: 400 });
+        return {};
+      }
+    };
+    const chat = new dc.DirectChat(g as never, 'me');
+    const q = dc.toMsg(base);
+    expect(await chat.replyQuote('c1', q, '<p>네</p>')).toBe('quote');
+    expect(calls[0]).toEqual({ path: '/chats/c1/messages/replyWithQuote', body: { messageIds: ['m1'], replyMessage: { body: { contentType: 'html', content: '<p>네</p>' } } } });
+    fail = true;
+    calls.length = 0;
+    expect(await chat.replyQuote('c1', q, '<p>네</p>')).toBe('plain');
+    expect(calls[1].path).toBe('/chats/c1/messages');
+    expect(JSON.stringify(calls[1].body)).toContain('<blockquote><b>김선생</b>');
   });
 });

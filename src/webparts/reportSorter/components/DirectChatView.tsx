@@ -5,7 +5,11 @@ import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData } from '../services/config';
 import { ChatImportance, Graph, isStatus, postCardMessage } from '../services/graph';
 import { ITeacher } from '../services/teachers';
-import { DirectChat, IChatCard, IChatMsg, IRecent, mergeMsgs, msgTime, plain } from '../services/directChat';
+import { DirectChat, forwardHtml, IChatCard, IChatMsg, IRecent, ISavedMsg, mergeMsgs, messageLink, msgTime, plain, savedOf, toggleReaction } from '../services/directChat';
+import { ForwardSheet, MsgAction, MsgActions, SavedList } from './ChatMsgMenu';
+import { Sheet } from './Sheet';
+import { copyText, useCopyFallback } from './Confirm';
+import { userGet, userSet } from '../services/store';
 import { pollIdFromUrl } from '../services/poll';
 import { IChatImage, prepareImage } from '../services/chatImage';
 import { INotifyResult, MeetingSheet } from './MeetingSheet';
@@ -36,6 +40,16 @@ function errText(e: unknown): string {
     return `대화 내용을 읽을 권한이 없습니다. 관리자가 웹 버전 Entra 앱에 Microsoft Graph 위임 권한 Chat.Read를 추가하고 '관리자 동의'를 눌러 주세요. 그 뒤 앱을 완전히 닫았다 다시 여세요. (${m})`;
   return m;
 }
+
+/** 삭제 권한 문제면 관리자가 할 일을 알려 준다 */
+function deleteErr(e: unknown): string {
+  const m = (e as Error).message || String(e);
+  if (isStatus(e, 403) || /consent|AADSTS65001|interaction_required|Forbidden|InsufficientPrivileges/i.test(m))
+    return `삭제할 권한이 없습니다. 관리자가 웹 버전 Entra 앱에 Microsoft Graph 위임 권한 Chat.ReadWrite를 추가하고 '관리자 동의'를 눌러 주세요. (${m})`;
+  return `삭제하지 못했습니다: ${m}`;
+}
+
+const SAVED_MAX = 200;
 
 const dayKey = (iso: string): string => new Date(iso).toDateString();
 function dayText(iso: string): string {
@@ -85,6 +99,28 @@ export function DirectChatView(props: IProps): React.ReactElement {
   const [sheet, setSheet] = React.useState<'meet' | 'poll'>();
   /** 투표 창을 열 때 입력 칸에 있던 메시지 */
   const [pollMsg, setPollMsg] = React.useState('');
+  // 메시지 메뉴
+  const [actFor, setActFor] = React.useState<string>();
+  const [menuFor, setMenuFor] = React.useState<string>();
+  const [quote, setQuote] = React.useState<IChatMsg>();
+  const [fwd, setFwd] = React.useState<IChatMsg>();
+  const [del, setDel] = React.useState<IChatMsg>();
+  const [deleting, setDeleting] = React.useState(false);
+  const [saved, setSaved] = React.useState<ISavedMsg[]>(() => userGet('savedMsgs') || []);
+  const [showSaved, setShowSaved] = React.useState(false);
+  const [jumpTo, setJumpTo] = React.useState<{ chatId: string; msgId: string }>();
+  const [toast, setToast] = React.useState<string>();
+  const [showCopy, copyEl] = useCopyFallback();
+  const toastTimer = React.useRef<number>();
+  const say = (t: string): void => {
+    setToast(t);
+    window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(undefined), 3500);
+  };
+  React.useEffect(() => () => window.clearTimeout(toastTimer.current), []);
+  const closeMenu = React.useCallback((open: boolean) => {
+    if (!open) setMenuFor(undefined);
+  }, []);
 
   // 최근 대화(안 읽은 것 표시)
   const loadRecents = React.useCallback(() => {
@@ -221,8 +257,11 @@ export function DirectChatView(props: IProps): React.ReactElement {
     try {
       const att = await dc.attach(files, sel.email, setStep);
       setStep('보내는 중...');
-      const sentAs = await dc.send(chatId, html, att, importance, pasted);
+      let sentAs: ChatImportance = importance;
+      if (quote) await dc.replyQuote(chatId, quote, html, att, importance, pasted);
+      else sentAs = await dc.send(chatId, html, att, importance, pasted);
       audit('chat', '1:1 대화 보냄', 1, sel.name);
+      setQuote(undefined);
       if (editor.current) editor.current.clear();
       setFiles([]);
       setPasted([]);
@@ -292,6 +331,109 @@ export function DirectChatView(props: IProps): React.ReactElement {
     </div>
   );
 
+  const isSaved = (m: IChatMsg): boolean => !!chatId && saved.some((x) => x.chatId === chatId && x.msgId === m.id);
+  const storeSaved = (list: ISavedMsg[]): void => {
+    setSaved(list);
+    userSet('savedMsgs', list);
+  };
+  const removeSaved = (s: ISavedMsg): void => storeSaved(saved.filter((x) => !(x.chatId === s.chatId && x.msgId === s.msgId)));
+
+  const react = (m: IChatMsg, emoji: string): void => {
+    if (!chatId) return;
+    const before = m.reactions;
+    const mine = !!(before && before.some((r) => r.emoji === emoji && r.mine));
+    const after = toggleReaction(before, emoji, data.me.displayName || '나');
+    const put = (r: typeof before): void => setMsgs((list) => list.map((x) => (x.id === m.id ? { ...x, reactions: r && r.length ? r : undefined } : x)));
+    put(after);
+    setActFor(undefined);
+    dc.react(chatId, m.id, emoji, !mine).catch((e) => {
+      put(before);
+      setSendErr(`반응을 ${mine ? '떼지' : '달지'} 못했습니다: ${(e as Error).message}`);
+    });
+  };
+
+  const onAction = (m: IChatMsg, a: MsgAction): void => {
+    if (!chatId || !sel) return;
+    setActFor(undefined);
+    if (a === 'quote') {
+      setQuote(m);
+      if (editor.current) editor.current.focus();
+    } else if (a === 'forward') setFwd(m);
+    else if (a === 'delete') setDel(m);
+    else if (a === 'link') {
+      const url = messageLink(chatId, m.id);
+      copyText(url)
+        .then((ok) => (ok ? say('🔗 링크를 복사했습니다. Teams에 붙여 넣으면 이 메시지로 바로 갑니다.') : showCopy('메시지 링크', url)))
+        .catch(() => showCopy('메시지 링크', url));
+    } else if (a === 'save') {
+      if (isSaved(m)) {
+        storeSaved(saved.filter((x) => !(x.chatId === chatId && x.msgId === m.id)));
+        say('저장을 취소했습니다.');
+      } else {
+        storeSaved([savedOf(m, chatId, sel.id, sel.name)].concat(saved).slice(0, SAVED_MAX));
+        say('🔖 저장했습니다. 왼쪽 위 ‘저장한 메시지’에서 다시 볼 수 있습니다.');
+      }
+    }
+  };
+
+  const doDelete = async (): Promise<void> => {
+    if (!del || !chatId) return;
+    setDeleting(true);
+    try {
+      await dc.remove(chatId, del.id);
+      setMsgs((list) => list.map((x) => (x.id === del.id ? { ...x, deleted: true } : x)));
+      audit('chat', '1:1 대화 메시지 삭제', 1, sel ? sel.name : '');
+      setDel(undefined);
+      say('메시지를 삭제했습니다.');
+    } catch (e) {
+      setDel(undefined);
+      setSendErr(deleteErr(e));
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const forward = async (to: ITeacher[], note: string, onStep: (s: string) => void): Promise<{ ok: number; fail: string[] }> => {
+    if (!fwd) return { ok: 0, fail: [] };
+    const html = forwardHtml(fwd, note, msgTime(fwd.at));
+    let ok = 0;
+    const fail: string[] = [];
+    for (let i = 0; i < to.length; i++) {
+      const t = to[i];
+      onStep(`보내는 중 (${i + 1}/${to.length}) ${t.name}`);
+      try {
+        const known = recents && recents.find((r) => r.userId === t.id);
+        const id = await dc.chatWith(t.id, known && known.chatId);
+        await dc.send(id, html);
+        ok++;
+      } catch (e) {
+        fail.push(`${t.name}(${(e as Error).message})`);
+      }
+    }
+    if (ok) audit('chat', '1:1 대화 메시지 전달', ok, to.map((t) => t.name).join(', '));
+    if (chatId && to.some((t) => sel && t.id === sel.id)) await refresh().catch(() => undefined);
+    return { ok, fail };
+  };
+
+  // 저장한 메시지에서 연 대화: 그 메시지로 내려가 잠깐 표시
+  React.useEffect(() => {
+    if (!jumpTo || loading || chatId !== jumpTo.chatId || !boxRef.current) return undefined;
+    const el = boxRef.current.querySelector(`[data-mid="${jumpTo.msgId.replace(/"/g, '')}"]`) as HTMLElement | null;
+    if (!el) {
+      if (msgs.length) {
+        setJumpTo(undefined);
+        say('저장한 메시지가 앞쪽 대화에 있습니다. ‘이전 대화 더 보기’를 눌러 찾아 주세요.');
+      }
+      return undefined;
+    }
+    stick.current = false;
+    el.scrollIntoView({ block: 'center' });
+    el.classList.add(styles.dmFlash);
+    window.setTimeout(() => el.classList.remove(styles.dmFlash), 2400);
+    setJumpTo(undefined);
+    return undefined;
+  }, [jumpTo, loading, msgs, chatId]);
+
   const addFiles = (list: FileList | File[] | null): void => {
     if (!list) return;
     const arr = Array.prototype.slice.call(list) as File[];
@@ -305,6 +447,9 @@ export function DirectChatView(props: IProps): React.ReactElement {
     setFiles([]);
     setPasted([]);
     setSendErr(undefined);
+    setQuote(undefined);
+    setMenuFor(undefined);
+    setActFor(undefined);
     setSel(t);
     // 고른 선생님의 안 읽음 표시는 바로 지운다(Teams의 읽음 상태는 바뀌지 않음)
     setRecents((r) => r && r.map((x) => (x.userId === t.id ? { ...x, unread: false } : x)));
@@ -346,8 +491,28 @@ export function DirectChatView(props: IProps): React.ReactElement {
     <div className={`${styles.chatSplit} ${sel ? styles.dmPicked : ''}`}>
       <div className={`${styles.pickPanel} ${styles.dmListPanel}`}>
         <TextField placeholder="이름·부서로 찾기" value={q} onChange={(_, v) => setQ(v || '')} iconProps={{ iconName: 'Search' }} />
+        <button type="button" className={`${styles.pillBtn} ${styles.savedToggle} ${showSaved ? styles.on : ''}`} onClick={() => setShowSaved(!showSaved)}>
+          🔖 저장한 메시지 ({saved.length})
+        </button>
         <div className={styles.dmList}>
-          {!term && (
+          {showSaved && (
+            <SavedList
+              items={saved}
+              linkOf={(x) => messageLink(x.chatId, x.msgId)}
+              onRemove={removeSaved}
+              onOpen={(x) => {
+                const t = byId[x.withId];
+                if (!t) {
+                  window.open(messageLink(x.chatId, x.msgId), '_blank');
+                  return;
+                }
+                setShowSaved(false);
+                if (!sel || sel.id !== t.id) pick(t);
+                setJumpTo({ chatId: x.chatId, msgId: x.msgId });
+              }}
+            />
+          )}
+          {!showSaved && !term && (
             <>
               <div className={styles.dmGroup}>최근 대화</div>
               {!recents && <Spinner size={SpinnerSize.small} />}
@@ -356,8 +521,8 @@ export function DirectChatView(props: IProps): React.ReactElement {
               <div className={styles.dmGroup}>모든 선생님 ({people.length}명)</div>
             </>
           )}
-          {found.map((t) => row(t, term ? (recents || []).find((r) => r.userId === t.id) : undefined))}
-          {term && !found.length && <p className={styles.muted}>찾는 선생님이 없습니다.</p>}
+          {!showSaved && found.map((t) => row(t, term ? (recents || []).find((r) => r.userId === t.id) : undefined))}
+          {!showSaved && term && !found.length && <p className={styles.muted}>찾는 선생님이 없습니다.</p>}
         </div>
       </div>
 
@@ -417,12 +582,40 @@ export function DirectChatView(props: IProps): React.ReactElement {
                     </React.Fragment>
                   );
                 const mine = m.fromId === myId;
+                const keep = isSaved(m);
                 return (
                   <React.Fragment key={m.id}>
                     {sep}
-                    <div className={`${styles.dmRow} ${mine ? styles.dmMine : ''}`}>
-                      <div className={styles.dmBubble}>
+                    <div className={`${styles.dmRow} ${mine ? styles.dmMine : ''}`} data-mid={m.id}>
+                      {!m.deleted && chatId && (
+                        <MsgActions
+                          mine={mine}
+                          saved={keep}
+                          open={actFor === m.id}
+                          menuOpen={menuFor === m.id}
+                          onMenu={(o) => (o ? setMenuFor(m.id) : closeMenu(false))}
+                          onReact={(e) => react(m, e)}
+                          onAction={(a) => onAction(m, a)}
+                        />
+                      )}
+                      <div
+                        className={styles.dmBubble}
+                        onClick={(e) => {
+                          // 터치 화면: 메시지를 누르면 반응·메뉴가 보인다(링크·단추를 누른 것은 빼고)
+                          if ((e.target as HTMLElement).closest('a,button,img')) return;
+                          setActFor(actFor === m.id ? undefined : m.id);
+                        }}
+                      >
+                        {keep && <span className={styles.dmSavedMark} title="저장한 메시지">🔖</span>}
                         {!m.deleted && m.importance && <div className={styles.ceImpTag}>{m.importance === 'urgent' ? '🔔 긴급!' : '❗ 중요!'}</div>}
+                        {!m.deleted &&
+                          m.quotes &&
+                          m.quotes.map((qq, i) => (
+                            <div key={`q${i}`} className={styles.dmQuoted}>
+                              <b>{qq.from}</b>
+                              <div>{qq.text}</div>
+                            </div>
+                          ))}
                         {m.deleted ? (
                           <i className={styles.muted}>삭제된 메시지입니다.</i>
                         ) : (
@@ -436,6 +629,21 @@ export function DirectChatView(props: IProps): React.ReactElement {
                             </a>
                           ))}
                       </div>
+                      {!m.deleted && m.reactions && m.reactions.length > 0 && (
+                        <div className={styles.dmReacts}>
+                          {m.reactions.map((r) => (
+                            <button
+                              key={r.emoji}
+                              type="button"
+                              className={`${styles.dmReactChip} ${r.mine ? styles.on : ''}`}
+                              title={r.names.length ? r.names.join(', ') : `${r.count}명`}
+                              onClick={() => react(m, r.emoji)}
+                            >
+                              {r.emoji} {r.count}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                       <div className={styles.dmTime}>{msgTime(m.at)}</div>
                     </div>
                   </React.Fragment>
@@ -469,9 +677,19 @@ export function DirectChatView(props: IProps): React.ReactElement {
                   ))}
                 </div>
               )}
+              {quote && (
+                <div className={styles.dmQuoteBox}>
+                  <span className={styles.dmQuoteText}>
+                    ❝ <b>{quote.fromName}</b> · {msgTime(quote.at)} — {(plain(quote.html) || (quote.files[0] ? `📄 ${quote.files[0].name}` : '(카드·그림)')).slice(0, 120)}
+                  </span>
+                  <button type="button" className={styles.ceBtn} aria-label="회신 취소" title="회신 취소" onClick={() => setQuote(undefined)}>
+                    ✕
+                  </button>
+                </div>
+              )}
               <ChatEditor
                 ref={editor}
-                placeholder={`${sel.name} 선생님께 메시지 (Enter 보내기, Shift+Enter 줄바꿈)`}
+                placeholder={quote ? '회신 쓰기 (Enter 보내기)' : `${sel.name} 선생님께 메시지 (Enter 보내기, Shift+Enter 줄바꿈)`}
                 disabled={!!step || !chatId}
                 enterToSend
                 onSend={() => send().catch(() => undefined)}
@@ -525,6 +743,28 @@ export function DirectChatView(props: IProps): React.ReactElement {
           </>
         )}
       </div>
+      {toast && <div className={styles.dmToast} role="status">{toast}</div>}
+      {copyEl}
+      {fwd && <ForwardSheet msg={fwd} teachers={people} send={forward} onClose={() => setFwd(undefined)} />}
+      {del && (
+        <Sheet
+          title="메시지 삭제"
+          onClose={() => setDel(undefined)}
+          busy={deleting}
+          width={440}
+          footer={
+            <>
+              <DefaultButton text="취소" disabled={deleting} onClick={() => setDel(undefined)} />
+              <PrimaryButton text={deleting ? '삭제하는 중...' : '삭제'} disabled={deleting} onClick={() => doDelete()} />
+            </>
+          }
+        >
+          <p>이 메시지를 삭제할까요? {sel ? sel.name : ''} 선생님 화면에서도 &lsquo;삭제된 메시지&rsquo;로 바뀝니다.</p>
+          <div className={styles.fwdQuote}>
+            <div className={styles.fwdText}>{(plain(del.html) || '(파일·카드·그림)').slice(0, 200)}</div>
+          </div>
+        </Sheet>
+      )}
       {sel && sheet === 'meet' && (
         <MeetingSheet graph={graph} data={data} config={props.config} attendees={[sel]} notify={(make) => notifyOne(make)} onClose={() => setSheet(undefined)} />
       )}

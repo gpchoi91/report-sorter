@@ -1176,3 +1176,65 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   }
 }
 .chatPreviewImg { display: block; max-width: 240px; max-height: 240px; margin-top: 6px; border-radius: 6px; border: 1px solid var(--rs-border); }
+
+/* ---------- 1:1 대화 메시지 메뉴(반응·회신·전달·링크·저장·삭제) ---------- */
+.dmRow { position: relative; }
+.dmMsgs { padding-top: 24px; }
+.dmActs {
+  position: absolute; top: -20px; left: 8px; z-index: 5; display: none; align-items: center; gap: 1px;
+  background: var(--rs-card); border: 1px solid var(--rs-border); border-radius: 8px; padding: 2px 3px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .14);
+  .dmMine > & { left: auto; right: 8px; }
+}
+.dmRow:hover > .dmActs, .dmActsOn { display: flex; }
+.dmReactBtn {
+  border: 0; background: transparent; font-size: 16px; line-height: 1; padding: 4px 5px; border-radius: 6px; cursor: pointer; color: var(--rs-text);
+  &:hover { background: var(--rs-sub); transform: scale(1.15); }
+}
+.dmMenu {
+  position: absolute; top: calc(100% + 4px); left: 0; min-width: 170px; z-index: 6; display: flex; flex-direction: column;
+  background: var(--rs-card); border: 1px solid var(--rs-border); border-radius: 8px; padding: 4px; box-shadow: 0 4px 16px rgba(0, 0, 0, .18);
+  .dmMine & { left: auto; right: 0; }
+}
+.dmMenuItem {
+  display: flex; align-items: center; gap: 8px; border: 0; background: transparent; color: var(--rs-text); font: inherit; font-size: 13px;
+  padding: 7px 10px; border-radius: 6px; cursor: pointer; text-align: left;
+  &:hover { background: var(--rs-sub); }
+}
+.dmMenuIcon { width: 18px; text-align: center; }
+.dmMenuDanger { color: #c4314b; }
+.dmReacts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+.dmReactChip {
+  border: 1px solid var(--rs-border); background: var(--rs-card); color: var(--rs-text); border-radius: 999px; font: inherit; font-size: 12px;
+  padding: 1px 8px; cursor: pointer;
+  &.on { border-color: var(--rs-accent); background: var(--rs-accent-soft); }
+}
+.dmQuoted {
+  border-left: 3px solid var(--rs-accent); background: var(--rs-card); border-radius: 4px; padding: 4px 8px; margin-bottom: 4px; font-size: 12.5px;
+  color: var(--rs-muted); b { color: var(--rs-text); font-weight: 600; }
+  div { overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+}
+.dmQuoteBox {
+  display: flex; align-items: center; gap: 6px; border-left: 3px solid var(--rs-accent); background: var(--rs-sub); border-radius: 6px;
+  padding: 4px 6px 4px 10px; margin-bottom: 6px; font-size: 12.5px;
+}
+.dmQuoteText { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dmSavedMark { float: right; font-size: 11px; margin: -2px -4px 0 6px; }
+.dmFlash > .dmBubble { animation: dmFlash 2.4s ease-out; }
+@keyframes dmFlash { 0%, 40% { box-shadow: 0 0 0 3px var(--rs-accent); } 100% { box-shadow: 0 0 0 0 transparent; } }
+.dmToast {
+  position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 1100; background: #323140; color: #fff;
+  padding: 9px 16px; border-radius: 8px; font-size: 13px; box-shadow: 0 4px 14px rgba(0, 0, 0, .25); max-width: 90vw;
+}
+.savedToggle { margin: 8px 0 0; align-self: flex-start; &.on { background: var(--rs-accent-soft); border-color: var(--rs-accent); } }
+.savedItem { display: flex; gap: 4px; align-items: flex-start; border-bottom: 1px solid var(--rs-line); padding: 6px 2px; }
+.savedOpen {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; border: 0; background: transparent; color: var(--rs-text);
+  font: inherit; font-size: 13px; text-align: left; cursor: pointer; padding: 2px 4px; border-radius: 6px;
+  &:hover { background: var(--rs-sub); }
+}
+.savedText { font-size: 12.5px; color: var(--rs-muted); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+.savedBtns { display: flex; align-items: center; gap: 2px; font-size: 12px; padding-top: 2px; }
+.fwdQuote { border-left: 3px solid var(--rs-border); background: var(--rs-sub); border-radius: 6px; padding: 6px 10px; margin-bottom: 8px; }
+.fwdText { font-size: 13px; white-space: pre-wrap; word-break: break-word; }
+.fwdList { max-height: 240px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; margin: 8px 0; padding: 4px; border: 1px solid var(--rs-line); border-radius: 8px; }

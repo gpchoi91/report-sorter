@@ -1,4 +1,4 @@
-import { ChatImportance, Graph, IChatAttachment, IChatImageBytes, postChatMessage } from './graph';
+import { ChatImportance, Graph, IChatAttachment, IChatImageBytes, isStatus, postChatMessage } from './graph';
 import { attachmentId } from './teachers';
 
 /**
@@ -8,6 +8,19 @@ import { attachmentId } from './teachers';
 
 export const CHAT_READ_SCOPES = ['https://graph.microsoft.com/Chat.Read'];
 export const CHAT_FILES_FOLDER = 'Microsoft Teams 채팅 파일';
+/** 내 메시지 삭제에만 필요(쓸 때만 동의 요청) */
+export const CHAT_WRITE_SCOPES = ['https://graph.microsoft.com/Chat.ReadWrite'];
+/** 메시지 위에 올리면 보이는 빠른 반응 */
+export const QUICK_REACTIONS = ['👍', '❤️', '😆', '😮', '😢', '😡'];
+/** 예전 Teams 반응 이름 → 이모지 */
+const REACTION_NAMES: { [k: string]: string } = { like: '👍', heart: '❤️', laugh: '😆', surprised: '😮', sad: '😢', angry: '😡' };
+
+export interface IReaction {
+  emoji: string;
+  count: number;
+  mine: boolean;
+  names: string[];
+}
 
 export interface IChatMsg {
   id: string;
@@ -24,6 +37,10 @@ export interface IChatMsg {
   importance?: 'high' | 'urgent';
   /** 카드(투표 등): 글 줄과 링크 단추 */
   cards?: IChatCard[];
+  /** 반응(이모지별로 묶음) */
+  reactions?: IReaction[];
+  /** 따옴표로 회신한 원래 메시지 */
+  quotes?: { from: string; text: string; id?: string }[];
 }
 
 export interface IChatCard {
@@ -49,6 +66,7 @@ interface IRawMsg {
   from?: { user?: { id?: string; displayName?: string }; application?: { displayName?: string } };
   body?: { contentType?: string; content?: string };
   attachments?: { id?: string; contentType?: string; contentUrl?: string; name?: string; content?: string }[];
+  reactions?: { reactionType?: string; displayName?: string; user?: { user?: { id?: string; displayName?: string } } }[];
 }
 
 interface IRawChat {
@@ -100,7 +118,82 @@ export function cardOf(content: string | undefined): IChatCard | undefined {
   return lines.length || links.length ? { lines: lines.slice(0, 20), links: links.slice(0, 6) } : undefined;
 }
 
-export function toMsg(m: IRawMsg): IChatMsg {
+export const reactionEmoji = (t: string): string => REACTION_NAMES[t] || t;
+
+/** 반응을 이모지별로 묶는다(myId가 단 것은 mine) */
+export function reactionsOf(raw: IRawMsg['reactions'], myId?: string): IReaction[] {
+  const out: IReaction[] = [];
+  (raw || []).forEach((r) => {
+    if (!r || !r.reactionType) return;
+    const emoji = reactionEmoji(r.reactionType);
+    const u = r.user && r.user.user;
+    let x = out.find((o) => o.emoji === emoji);
+    if (!x) out.push((x = { emoji, count: 0, mine: false, names: [] }));
+    x.count++;
+    if (u && u.id && u.id === myId) x.mine = true;
+    if (u && u.displayName) x.names.push(u.displayName);
+  });
+  return out;
+}
+
+/** 내 반응을 켜거나 끈 결과(서버 응답을 기다리지 않고 바로 보이게) */
+export function toggleReaction(list: IReaction[] | undefined, emoji: string, myName: string): IReaction[] {
+  const cur = (list || []).map((r) => ({ ...r, names: r.names.slice() }));
+  const x = cur.find((r) => r.emoji === emoji);
+  if (x && x.mine) {
+    x.mine = false;
+    x.count--;
+    x.names = x.names.filter((n) => n !== myName);
+    return cur.filter((r) => r.count > 0);
+  }
+  if (x) {
+    x.mine = true;
+    x.count++;
+    x.names.push(myName);
+    return cur;
+  }
+  return cur.concat({ emoji, count: 1, mine: true, names: [myName] });
+}
+
+/** Teams에서 이 메시지로 바로 가는 링크 */
+export function messageLink(chatId: string, msgId: string): string {
+  return `https://teams.microsoft.com/l/message/${encodeURIComponent(chatId)}/${encodeURIComponent(msgId)}?context=${encodeURIComponent('{"contextType":"chat"}')}`;
+}
+
+/** 본문 속 그림은 다른 채팅으로 옮길 수 없으니 [그림]으로 바꾼다 */
+export function withoutImages(html: string): string {
+  return html.replace(/<img\b[^>]*>/gi, '[그림]');
+}
+
+/** 전달할 메시지(누가·언제 쓴 글인지 위에 적고 인용으로 감쌈) */
+export function forwardHtml(m: IChatMsg, note: string, when: string): string {
+  const files = m.files.map((f) => `<br>📄 <a href="${esc(f.url)}">${esc(f.name)}</a>`).join('');
+  const cards = (m.cards || []).map((c) => `<br>${c.lines.map(esc).join('<br>')}`).join('');
+  const head = `<p>↪ <b>전달된 메시지</b> · ${esc(m.fromName || '')} · ${esc(when)}</p>`;
+  return `${note ? `<p>${esc(note).replace(/\r?\n/g, '<br>')}</p>` : ''}${head}<blockquote>${withoutImages(m.html) || ''}${files}${cards}</blockquote>`;
+}
+
+/** 저장한 메시지(사용자 설정에 둠) */
+export interface ISavedMsg {
+  chatId: string;
+  msgId: string;
+  /** 대화 상대 */
+  withId: string;
+  withName: string;
+  fromName: string;
+  at: string;
+  text: string;
+  savedAt: string;
+}
+
+export function savedOf(m: IChatMsg, chatId: string, withId: string, withName: string): ISavedMsg {
+  const files = m.files.map((f) => `📄 ${f.name}`).join(' ');
+  const cards = (m.cards || []).map((c) => c.lines.join(' ')).join(' ');
+  const text = [plain(m.html), files, cards].filter((x) => x).join(' ').trim();
+  return { chatId, msgId: m.id, withId, withName, fromName: m.fromName, at: m.at, text: text.length > 400 ? `${text.slice(0, 400)}…` : text || '(내용 없음)', savedAt: new Date().toISOString() };
+}
+
+export function toMsg(m: IRawMsg, myId?: string): IChatMsg {
   const content = (m.body && m.body.content) || '';
   const html = m.body && m.body.contentType === 'html' ? content : esc(content).replace(/\r?\n/g, '<br>');
   const user = m.from && m.from.user;
@@ -117,8 +210,27 @@ export function toMsg(m: IRawMsg): IChatMsg {
       .filter((a) => a.contentType === 'reference' && a.contentUrl)
       .map((a) => ({ name: a.name || '파일', url: a.contentUrl as string })),
     ...(m.importance === 'high' || m.importance === 'urgent' ? { importance: m.importance } : {}),
-    ...cardsOf(m)
+    ...cardsOf(m),
+    ...quotesOf(m),
+    ...(m.reactions && m.reactions.length ? { reactions: reactionsOf(m.reactions, myId) } : {})
   };
+}
+
+/** 따옴표 회신(messageReference 첨부)에서 원래 메시지를 뽑는다 */
+function quotesOf(m: IRawMsg): { quotes?: { from: string; text: string; id?: string }[] } {
+  const quotes = (m.attachments || [])
+    .filter((a) => a.contentType === 'messageReference' && a.content)
+    .map((a) => {
+      try {
+        const c = JSON.parse(a.content as string) as { messageId?: string; messagePreview?: string; messageSender?: { user?: { displayName?: string }; application?: { displayName?: string } } };
+        const snd = c.messageSender || {};
+        return { from: (snd.user && snd.user.displayName) || (snd.application && snd.application.displayName) || '', text: plain(c.messagePreview || ''), ...(c.messageId ? { id: c.messageId } : {}) };
+      } catch {
+        return undefined;
+      }
+    })
+    .filter((q): q is { from: string; text: string; id?: string } => !!q);
+  return quotes.length ? { quotes } : {};
 }
 
 function cardsOf(m: IRawMsg): { cards?: IChatCard[] } {
@@ -218,7 +330,7 @@ export class DirectChat {
       undefined,
       CHAT_READ_SCOPES
     );
-    return { items: r.value.map(toMsg), next: r['@odata.nextLink'] };
+    return { items: r.value.map((x) => toMsg(x, this.myId)), next: r['@odata.nextLink'] };
   }
 
   /** 최근 1:1 대화(안 읽은 것 표시). 실패하면 [] */
@@ -262,6 +374,34 @@ export class DirectChat {
       out.push({ id, url: item.webUrl, name: item.name });
     }
     return out;
+  }
+
+  /** 반응 달기·떼기(unicode 이모지) */
+  public async react(chatId: string, msgId: string, emoji: string, on: boolean): Promise<void> {
+    await this.graph.call('POST', `/chats/${chatId}/messages/${msgId}/${on ? 'setReaction' : 'unsetReaction'}`, { reactionType: emoji });
+  }
+
+  /** 따옴표로 회신. 안 되면(400·404) 인용을 본문에 넣어 보통 메시지로 보낸다 */
+  public async replyQuote(chatId: string, quoted: IChatMsg, html: string, attachments: IChatAttachment[] = [], importance: ChatImportance = 'normal', images: IChatImageBytes[] = []): Promise<'quote' | 'plain'> {
+    if (!attachments.length && !images.length && importance === 'normal') {
+      try {
+        await this.graph.call('POST', `/chats/${chatId}/messages/replyWithQuote`, {
+          messageIds: [quoted.id],
+          replyMessage: { body: { contentType: 'html', content: html } }
+        });
+        return 'quote';
+      } catch (e) {
+        if (!isStatus(e, 400) && !isStatus(e, 404) && !isStatus(e, 405)) throw e;
+      }
+    }
+    const q = `<blockquote><b>${esc(quoted.fromName || '')}</b> · ${esc(msgTime(quoted.at))}<br>${withoutImages(quoted.html)}</blockquote>`;
+    await postChatMessage(this.graph, chatId, q + html, attachments, importance, images);
+    return 'plain';
+  }
+
+  /** 내 메시지 삭제(Chat.ReadWrite 필요) */
+  public async remove(chatId: string, msgId: string): Promise<void> {
+    await this.graph.call('POST', `/users/${this.myId}/chats/${chatId}/messages/${msgId}/softDelete`, undefined, undefined, CHAT_WRITE_SCOPES);
   }
 
   public async send(chatId: string, html: string, attachments: IChatAttachment[] = [], importance: ChatImportance = 'normal', images: IChatImageBytes[] = []): Promise<ChatImportance> {

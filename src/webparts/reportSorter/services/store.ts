@@ -1,4 +1,5 @@
 import { Graph, isStatus } from './graph';
+import type { ISavedMsg } from './directChat';
 
 /**
  * 앱 설정 폴더(공유 링크로 지정한 폴더 안 '00. 앱 설정')에 JSON으로 저장하는 정보.
@@ -46,6 +47,8 @@ export interface IUserData {
   copilotRequest?: string;
   /** 처음 화면 '오늘 한눈에' 접기 */
   todayFolded?: boolean;
+  /** 1:1 대화에서 저장한 메시지(최근 것이 앞) */
+  savedMsgs?: ISavedMsg[];
 }
 
 let cache: IUserData = {};
