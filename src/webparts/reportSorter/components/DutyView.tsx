@@ -182,7 +182,10 @@ export function DutyView(props: IProps): React.ReactElement {
   };
   const slots = (k: IDutyKind): IDutySlot[] => slotsOf(data.settings, k);
   const link = featureLink(props.appLink, 'duty');
-  const notice = (k: IDutyKind): string => (data.settings.duty && data.settings.duty.notices && data.settings.duty.notices[k.key]) || '';
+  const notice = (k: IDutyKind): string =>
+    (data.settings.duty && data.settings.duty.remindNotices && data.settings.duty.remindNotices[k.key]) ||
+    (data.settings.duty && data.settings.duty.notices && data.settings.duty.notices[k.key]) ||
+    '';
 
   /** 예약 알림 줄 만들기(지금 당번표·안내 문구·자리 설명으로) */
   const planFor = (
@@ -1471,6 +1474,23 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
   const saved = (data.settings.duty && data.settings.duty.notices && data.settings.duty.notices[kind.key]) || '';
   const [text, setText] = React.useState<string | undefined>();
   const notice = text !== undefined ? text : saved;
+  // 예약 알림 안내 문구(비우면 위 안내 문구)
+  const rSaved = (data.settings.duty && data.settings.duty.remindNotices && data.settings.duty.remindNotices[kind.key]) || '';
+  const [rText, setRText] = React.useState<string | undefined>();
+  const rNotice = rText !== undefined ? rText : rSaved;
+  const remindNotice = rNotice.trim() ? rNotice : notice;
+  const [rMsg, setRMsg] = React.useState<string | undefined>();
+  const saveRText = async (): Promise<void> => {
+    const d = data.settings.duty || {};
+    const duty = { ...d, remindNotices: { ...(d.remindNotices || {}), [kind.key]: rNotice } };
+    try {
+      ctx.onSettings(await saveSettingsAs(graph, data, { ...data.settings, duty }, 'duty.remindNotices', ctx.myName));
+      setRText(undefined);
+      setRMsg('예약 알림 안내 문구를 저장했습니다. 이미 걸어 둔 예약은 그대로이니, 바꾼 문구로 보내려면 예약을 취소하고 다시 거세요.');
+    } catch (e) {
+      setRMsg(`저장하지 못했습니다: ${(e as Error).message}`);
+    }
+  };
   const remindSaved = (data.settings.duty && data.settings.duty.remind && data.settings.duty.remind[kind.key]) || { days: [1], cc: true };
   const [befores, setBefores] = React.useState<number[]>(remindSaved.days);
   const [cc, setCc] = React.useState<boolean>(remindSaved.cc);
@@ -1481,6 +1501,8 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
   const [items, setItems] = React.useState<IRemindItem[] | string | undefined>();
   React.useEffect(() => {
     setText(undefined);
+    setRText(undefined);
+    setRMsg(undefined);
     setOff([]);
     setBefores(remindSaved.days);
     setCc(remindSaved.cc);
@@ -1570,8 +1592,8 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
       today: firstNotifyDay(ctx.today),
       sender: ctx.myName,
       html: (e, date, before) =>
-        noticeHtml({ kind, name: e.name, duties: [{ date, slot: e.slot, desc: e.desc }], notice, by: ctx.myName, appName: ctx.appName, appLink: ctx.link, before }),
-      ccHtml: (date, before, entries) => copyHtml({ kind, date, entries, notice, before, appName: ctx.appName, appLink: ctx.link })
+        noticeHtml({ kind, name: e.name, duties: [{ date, slot: e.slot, desc: e.desc }], notice: remindNotice, by: ctx.myName, appName: ctx.appName, appLink: ctx.link, before }),
+      ccHtml: (date, before, entries) => copyHtml({ kind, date, entries, notice: remindNotice, before, appName: ctx.appName, appLink: ctx.link })
     });
   };
   const schedule = async (): Promise<void> => {
@@ -1771,6 +1793,18 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
         <p className={styles.muted} style={{ marginTop: 0 }}>
           당번 날 며칠 전 아침에 그날 당번 선생님께 1:1 채팅으로 안내가 갑니다(수업 변경 당일 알림과 같은 흐름, 평일 아침). 주말은 세지 않습니다(월요일 당번의 1일 전 = 금요일). 아침 7시 20분이 지나면 그날 갈 알림은 걸리지 않습니다.
         </p>
+        <TextField
+          label="예약 알림 안내 문구"
+          multiline
+          rows={3}
+          value={rNotice}
+          placeholder="예약 알림에만 넣을 안내를 적어 주세요. 비워 두면 위의 안내 문구가 그대로 갑니다."
+          onChange={(_, v) => setRText(v || '')}
+        />
+        <div className={styles.ccSummary}>
+          <DefaultButton text="예약 알림 문구 저장" disabled={rText === undefined || rText === rSaved} onClick={saveRText} />
+          {rMsg && <span className={styles.muted}>{rMsg}</span>}
+        </div>
         <div className={styles.ccSummary}>
           <b style={{ fontSize: 13 }}>언제</b>
           {BEFORE_CHOICES.map((c) => (

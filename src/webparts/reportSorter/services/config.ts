@@ -129,6 +129,8 @@ export interface IAppSettings {
   duty?: {
     managers?: { [kind: string]: IPerson[] };
     notices?: { [kind: string]: string };
+    /** 예약 알림에만 쓰는 안내 문구(비우면 notices를 씀) */
+    remindNotices?: { [kind: string]: string };
     slots?: { [kind: string]: { name: string; desc?: string }[] };
     remind?: { [kind: string]: { days: number[]; cc: boolean } };
     /** 당번 없는 날(개교기념일 등, 공휴일 말고): 날짜 → 메모. 모든 지도에 적용 */
