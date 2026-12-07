@@ -1164,3 +1164,4 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   height: 10px; border-radius: 5px; background: var(--rs-sub); overflow: hidden; margin: 3px 0;
   div { height: 100%; background: var(--rs-accent); border-radius: 5px; transition: width .3s; }
 }
+.pollMsg { margin: 6px 0 0 28px; padding: 6px 10px; border-left: 3px solid var(--rs-border); background: var(--rs-sub); border-radius: 6px; font-size: 13px; max-height: 120px; overflow-y: auto; }

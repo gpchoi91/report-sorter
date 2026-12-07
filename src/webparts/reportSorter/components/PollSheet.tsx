@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Checkbox, DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { Sheet } from './Sheet';
+import { safeChatHtml } from './safeHtml';
 import { INotifyResult } from './MeetingSheet';
 import { IAppData } from '../services/config';
 import { Graph } from '../services/graph';
@@ -17,8 +18,12 @@ interface IProps {
   data: IAppData;
   appLink?: string;
   targets: ITeacher[];
-  /** 카드(안 되면 글)를 받는 분들께 보낸다 */
-  deliver: (card: Record<string, unknown>, html: string, onStep: (s: string) => void) => Promise<INotifyResult>;
+  /** 카드(안 되면 글)를 받는 분들께 보낸다. withMessage면 입력 칸의 메시지(·파일)를 먼저 보낸다 */
+  deliver: (card: Record<string, unknown>, html: string, onStep: (s: string) => void, withMessage: boolean) => Promise<INotifyResult>;
+  /** 입력 칸에 써 둔 메시지(HTML). 있으면 '함께 보내기'를 고를 수 있다 */
+  message?: string;
+  /** 입력 칸에 붙인 파일 수 */
+  fileCount?: number;
   onClose: () => void;
   /** 보낸 뒤 '결과 보기' */
   onShow?: (id: string) => void;
@@ -36,6 +41,8 @@ export function PollSheet(props: IProps): React.ReactElement {
     includeMe: true
   });
   const [useDue, setUseDue] = React.useState(false);
+  const hasMessage = !!props.message || !!props.fileCount;
+  const [withMessage, setWithMessage] = React.useState(true);
   const [phase, setPhase] = React.useState<'edit' | 'sending' | 'done'>('edit');
   const [step, setStep] = React.useState('');
   const [err, setErr] = React.useState<string>();
@@ -85,7 +92,7 @@ export function PollSheet(props: IProps): React.ReactElement {
       await new PollStore(props.graph, data.settingsLoc).save(poll);
       const link = featureLink(props.appLink, `chat:poll:${poll.id}`);
       setStep('채팅으로 보내는 중...');
-      const sent = await props.deliver(pollCard(poll, link), pollHtml(poll, link), setStep);
+      const sent = await props.deliver(pollCard(poll, link), pollHtml(poll, link), setStep, hasMessage && withMessage);
       audit('chat', '투표 보냄', sent.ok, poll.question.slice(0, 40));
       setDone({ poll, sent });
       setPhase('done');
@@ -121,7 +128,7 @@ export function PollSheet(props: IProps): React.ReactElement {
     <Sheet title="📊 투표 만들기" onClose={props.onClose} busy={phase === 'sending'} width={620} footer={footer}>
       {phase === 'done' && done ? (
         <MessageBar messageBarType={done.sent.fail.length ? MessageBarType.warning : MessageBarType.success} isMultiline>
-          &lsquo;{done.poll.question}&rsquo; 투표를 {done.sent.ok}명에게 보냈습니다.
+          &lsquo;{done.poll.question}&rsquo; 투표를{hasMessage && withMessage ? ' 메시지와 함께' : ''} {done.sent.ok}명에게 보냈습니다.
           {done.poll.to.some((x) => x.email.toLowerCase() === myEmail) && ' 선생님 투표는 아래 「내 투표·결과 보기」에서 하세요.'}
           {done.sent.fail.length > 0 && ` 보내지 못한 분: ${done.sent.fail.join(', ')}`} 결과는 <b>투표</b> 탭에서 봅니다.
         </MessageBar>
@@ -180,6 +187,19 @@ export function PollSheet(props: IProps): React.ReactElement {
               <Checkbox label="나도 투표하기" checked={d.includeMe} onChange={(_, v) => set({ includeMe: !!v })} disabled={phase !== 'edit'} />
               {d.includeMe && <div className={styles.muted} style={{ marginLeft: 28 }}>나에게는 채팅이 가지 않습니다. 보낸 뒤 투표 탭 › 받은 투표에서 투표하세요.</div>}
             </div>
+            {hasMessage && (
+              <div>
+                <Checkbox
+                  label={`입력 칸에 쓴 메시지${props.fileCount ? `·파일 ${props.fileCount}개` : ''}도 함께 보내기 (메시지 다음에 투표가 갑니다)`}
+                  checked={withMessage}
+                  onChange={(_, v) => setWithMessage(!!v)}
+                  disabled={phase !== 'edit'}
+                />
+                {withMessage && props.message && (
+                  <div className={`${styles.chatPreviewBody} ${styles.pollMsg}`} dangerouslySetInnerHTML={{ __html: safeChatHtml(props.message) }} />
+                )}
+              </div>
+            )}
             <div className={styles.pollDue}>
               <Checkbox label="마감일" checked={useDue} onChange={(_, v) => setUseDue(!!v)} disabled={phase !== 'edit'} />
               {useDue && (

@@ -76,6 +76,8 @@ export function DirectChatView(props: IProps): React.ReactElement {
   const images = React.useRef<{ [url: string]: Promise<string> }>({});
   const stick = React.useRef(true);
   const [sheet, setSheet] = React.useState<'meet' | 'poll'>();
+  /** 투표 창을 열 때 입력 칸에 있던 메시지 */
+  const [pollMsg, setPollMsg] = React.useState('');
 
   // 최근 대화(안 읽은 것 표시)
   const loadRecents = React.useCallback(() => {
@@ -242,8 +244,22 @@ export function DirectChatView(props: IProps): React.ReactElement {
     await refresh().catch(() => undefined);
     return { ok: 1, fail: [] };
   };
-  const deliverOne = async (card: Record<string, unknown>, cardHtml: string): Promise<INotifyResult> => {
+  const deliverOne = async (card: Record<string, unknown>, cardHtml: string, onStep: (s: string) => void, withMessage: boolean): Promise<INotifyResult> => {
     if (!sel || !chatId) return { ok: 0, fail: [] };
+    if (withMessage) {
+      // 입력 칸의 메시지·파일을 먼저 보내고 칸을 비운다
+      const html = editor.current ? editor.current.getHtml() : '';
+      const att = await dc.attach(files, sel.email, onStep);
+      if (html || att.length) {
+        onStep('메시지 보내는 중...');
+        await dc.send(chatId, html, att, importance);
+        audit('chat', '1:1 대화 보냄', 1, sel.name);
+      }
+      if (editor.current) editor.current.clear();
+      setFiles([]);
+      setImportance('normal');
+    }
+    onStep('투표 보내는 중...');
     await postCardMessage(graph, chatId, card, cardHtml);
     await refresh().catch(() => undefined);
     return { ok: 1, fail: [] };
@@ -460,7 +476,12 @@ export function DirectChatView(props: IProps): React.ReactElement {
                     <button type="button" className={styles.ceBtn} title="모임 예약" aria-label="모임 예약" disabled={!!step || !chatId} onClick={() => setSheet('meet')}>
                       📅
                     </button>
-                    <button type="button" className={styles.ceBtn} title="투표 만들기" aria-label="투표 만들기" disabled={!!step || !chatId} onClick={() => setSheet('poll')}>
+                    <button type="button" className={styles.ceBtn} title="투표 만들기" aria-label="투표 만들기" disabled={!!step || !chatId}
+                      onClick={() => {
+                        setPollMsg(editor.current ? editor.current.getHtml() : '');
+                        setSheet('poll');
+                      }}
+                    >
                       📊
                     </button>
                   </>
@@ -500,7 +521,9 @@ export function DirectChatView(props: IProps): React.ReactElement {
           data={data}
           appLink={props.appLink}
           targets={[sel]}
-          deliver={(card, h) => deliverOne(card, h)}
+          message={pollMsg}
+          fileCount={files.length}
+          deliver={deliverOne}
           onClose={() => setSheet(undefined)}
           onShow={props.onOpenPoll}
         />

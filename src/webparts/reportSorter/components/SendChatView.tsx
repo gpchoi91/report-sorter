@@ -15,7 +15,7 @@ import {
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { DEFAULT_CONFIG, IAppConfig, IAppData } from '../services/config';
-import { ChatImportance, Graph, IChatAttachment, isStatus, postCardMessage } from '../services/graph';
+import { ChatImportance, Graph, IChatAttachment, isStatus, postCardMessage, postChatMessage } from '../services/graph';
 import { shortName } from '../services/classify';
 import {
   ISavedGroup,
@@ -260,17 +260,36 @@ export function SendChatView(props: IProps): React.ReactElement {
     }
     return { ok: list.length - fail.length, fail };
   };
-  /** 고른 선생님마다 1:1 채팅으로(투표 카드) */
-  const deliverEach = async (card: Record<string, unknown>, cardHtml: string, onStep: (s: string) => void): Promise<INotifyResult> => {
+  /** 고른 선생님마다 1:1 채팅으로(투표 카드). withMessage면 입력 칸의 메시지·파일을 먼저 보낸다 */
+  const deliverEach = async (card: Record<string, unknown>, cardHtml: string, onStep: (s: string) => void, withMessage: boolean): Promise<INotifyResult> => {
     const list = targetsOf();
     const fail: string[] = [];
+    const body = withMessage && editor.current ? editor.current.getHtml() : '';
+    let att: IChatAttachment[] = [];
+    if (withMessage && files.length) {
+      onStep('파일 올리는 중...');
+      att = await prepareFiles(list);
+    }
+    const withMsg = !!body || att.length > 0;
     for (let i = 0; i < list.length; i++) {
-      onStep(`투표 보내는 중 (${i + 1}/${list.length}) ${list[i].name}`);
+      onStep(`${withMsg ? '메시지와 ' : ''}투표 보내는 중 (${i + 1}/${list.length}) ${list[i].name}`);
       try {
-        await postCardMessage(graph, await graph.oneOnOneChat(myId, list[i].id), card, cardHtml);
+        const chatId = await graph.oneOnOneChat(myId, list[i].id);
+        if (withMsg) await postChatMessage(graph, chatId, personalizeHtml(body, list[i].name), att, importance);
+        await postCardMessage(graph, chatId, card, cardHtml);
       } catch (e) {
         fail.push(`${list[i].name}(${(e as Error).message})`);
       }
+    }
+    if (withMsg) {
+      audit('chat', '채팅 보냄', list.length - fail.length, text.trim().slice(0, 40));
+      // 보낸 메시지는 입력 칸에서 지운다(받는 선생님 고른 것은 그대로)
+      if (editor.current) editor.current.clear();
+      setText('');
+      setHtml('');
+      setImportance('normal');
+      setFiles([]);
+      uploaded.current = undefined;
     }
     return { ok: list.length - fail.length, fail };
   };
@@ -559,7 +578,17 @@ export function SendChatView(props: IProps): React.ReactElement {
       </Dialog>
       {sheet === 'meet' && <MeetingSheet graph={graph} data={data} config={props.config} attendees={targetsOf()} notify={notifyEach} onClose={() => setSheet(undefined)} />}
       {sheet === 'poll' && (
-        <PollSheet graph={graph} data={data} appLink={props.appLink} targets={targetsOf()} deliver={deliverEach} onClose={() => setSheet(undefined)} onShow={showPoll} />
+        <PollSheet
+          graph={graph}
+          data={data}
+          appLink={props.appLink}
+          targets={targetsOf()}
+          message={html}
+          fileCount={files.length}
+          deliver={deliverEach}
+          onClose={() => setSheet(undefined)}
+          onShow={showPoll}
+        />
       )}
       {confirmEl}
     </div>
