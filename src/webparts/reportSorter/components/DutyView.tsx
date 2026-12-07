@@ -1185,7 +1185,7 @@ function PlanTab(ctx: ICtx): React.ReactElement {
   dates.sort();
   // 공휴일·당번 없는 날(빗금, 순번 채우기·엑셀에서 빠짐)
   const offDays = (ctx.data.settings.duty && ctx.data.settings.duty.offDays) || {};
-  const neis = useNeisEvents(ctx.data.settings.neis, from, to);
+  const neis = useNeisEvents(ctx.data.settings.neis, ctx.data.settings.schoolCal, from, to);
   const offOf = (d: string): ReturnType<typeof offDayOf> => offDayOf(d, offDays, neis.ev);
   const workDates = dates.filter((d) => !offOf(d));
   const known = nameOptions(ctx).map((o) => String(o.key));

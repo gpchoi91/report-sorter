@@ -11,19 +11,20 @@ import { REMIND_COLUMNS, REMIND_LIST } from './classChange';
 import { htmlToText, myRow, noticeLines, slotsOn } from './today';
 import { loadSchedule } from './scheduleSource';
 import { DutyStore, dayLabel, dutiesOf, slotDesc } from './duty';
-import { hasNeis, loadMeals, loadSchoolEvents } from './neis';
+import { hasNeis, loadMeals } from './neis';
+import { hasCalendar, loadCalendarEvents } from './schoolCal';
 import { offDayOf } from './holidays';
 import { isoDate } from './dates';
 import { pool } from './circular';
 
 export type DigestPart = 'classes' | 'changes' | 'meal' | 'duty' | 'events';
 
-export const DIGEST_PARTS: { key: DigestPart; label: string; need?: 'neis' | 'duty' }[] = [
+export const DIGEST_PARTS: { key: DigestPart; label: string; need?: 'neis' | 'duty' | 'cal' }[] = [
   { key: 'classes', label: '📚 오늘 내 수업' },
   { key: 'changes', label: '📅 바뀐 수업' },
   { key: 'meal', label: '🍚 오늘 급식(중식·석식)', need: 'neis' },
   { key: 'duty', label: '🧹 내 당번', need: 'duty' },
-  { key: 'events', label: '🏫 그날 학사일정', need: 'neis' }
+  { key: 'events', label: '🏫 그날 학사일정', need: 'cal' }
 ];
 
 export interface IDigestSub {
@@ -178,7 +179,12 @@ export async function refreshDigests(env: IDigestEnv, opt: { emails?: string[]; 
   const useNeis = hasNeis(neis);
   const schedule = need('classes') ? await loadSchedule(graph, config, data).catch(() => undefined) : undefined;
   const book = need('duty') ? await new DutyStore(graph, loc).load().catch(() => undefined) : undefined;
-  const events = useNeis && need('events') ? await loadSchoolEvents(neis!, dates[0], dates[dates.length - 1]).catch(() => undefined) : undefined;
+  const events =
+    hasCalendar(neis, data.settings.schoolCal) && (need('events') || useNeis)
+      ? await loadCalendarEvents(neis, data.settings.schoolCal, dates[0], dates[dates.length - 1])
+          .then((r) => r.ev)
+          .catch(() => undefined)
+      : undefined;
   const { siteId, listId } = await remindList(env);
 
   for (const date of dates) {

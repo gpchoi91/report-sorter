@@ -7,6 +7,7 @@ import { IStoreLocation, initUserData, readJson, writeJson } from './store';
 import { initAudit } from './audit';
 import { ITexts } from './guides';
 import { INeisSettings } from './neis';
+import { ISchoolCalSettings } from './schoolCal';
 
 export interface IAppConfig {
   /** 보고서를 저장할 사이트 */
@@ -137,6 +138,8 @@ export interface IAppSettings {
   rooms?: { list: { id: string; name: string; desc?: string }[]; periods?: number };
   /** NEIS 교육정보 개방 포털(학사일정·급식). 인증키는 관리자만 넣음 */
   neis?: INeisSettings;
+  /** 학교 학사력(Outlook 게시 일정 ICS 주소). 이번 주 학사일정에 NEIS와 함께 보임 */
+  schoolCal?: ISchoolCalSettings;
   /** 관리자가 고친 설명(처음 화면 타일·기능 안 안내 상자). 기본값과 다른 것만 */
   texts?: ITexts;
   updatedBy?: string;

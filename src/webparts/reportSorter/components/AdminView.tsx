@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { NEIS_DEFAULT, checkNeis, hasNeis } from '../services/neis';
+import { checkSchoolCal } from '../services/schoolCal';
 import {
   DefaultButton,
   Dropdown,
@@ -1292,6 +1293,7 @@ function FilesTab(props: IProps): React.ReactElement {
       </div>
       <SaveMsg msg={st.msg} />
       <NeisBox {...props} />
+      <SchoolCalBox {...props} />
       <AdminFilesHelp data={data} graph={graph} config={config} />
     </div>
   );
@@ -1336,6 +1338,52 @@ function NeisBox(props: IProps): React.ReactElement {
         <DefaultButton text="연결 확인" disabled={(check && check.busy) || (!key.trim() && !has)} onClick={runCheck} />
         <PrimaryButton text="저장" disabled={!key.trim() || st.busy} onClick={() => put(key.trim())} />
         {has && <DefaultButton text="키 지우기" disabled={st.busy} onClick={() => put(undefined)} />}
+      </div>
+      {check && <div className={check.busy ? styles.muted : check.ok ? styles.okText : styles.badText}>{check.busy ? '확인 중…' : check.text}</div>}
+      <SaveMsg msg={st.msg} />
+    </div>
+  );
+}
+
+/** 학교 학사력: Outlook에서 게시한 일정의 ICS 주소 → 이번 주 학사일정·당번 정하기 비고·아침 채팅 */
+function SchoolCalBox(props: IProps): React.ReactElement {
+  const { data } = props;
+  const cur = (data.settings.schoolCal && data.settings.schoolCal.url) || '';
+  const [url, setUrl] = React.useState('');
+  const [check, setCheck] = React.useState<{ busy?: boolean; ok?: boolean; text?: string } | undefined>();
+  const [save, st] = useSaver(props);
+  const runCheck = async (): Promise<void> => {
+    setCheck({ busy: true });
+    try {
+      setCheck({ ok: true, text: await checkSchoolCal(url.trim() || cur) });
+    } catch (e) {
+      setCheck({ ok: false, text: (e as Error).message });
+    }
+  };
+  const put = (v: string | undefined): void => {
+    const next = { ...data.settings };
+    if (v) next.schoolCal = { url: v };
+    else delete next.schoolCal;
+    save(next, 'schoolCal', '학교 학사력 주소')
+      .then(() => setUrl(''))
+      .catch(() => undefined);
+  };
+  const bad = !!url.trim() && !/^https:\/\/.+\.ics(\?.*)?$/i.test(url.trim());
+  return (
+    <div className={styles.personCard} style={{ marginTop: 12 }}>
+      <h4 style={{ marginTop: 0 }}>📆 학교 학사력(Outlook 일정)</h4>
+      <p className={styles.muted} style={{ marginTop: 0 }}>
+        Outlook에서 게시한 학사력의 ICS 주소(…/calendar.ics)를 넣으면 오늘 한눈에 &lsquo;이번 주 학사일정&rsquo;, 당번 정하기 비고, 아침 채팅에 NEIS 학사일정과 함께 나옵니다. HTML 주소가 아니라 ICS 주소를
+        넣으세요.
+      </p>
+      <div>
+        지금: {cur ? <b>저장됨(…{cur.slice(-30)})</b> : <span className={styles.badText}>없음</span>} <LastChange settings={data.settings} k="schoolCal" />
+      </div>
+      <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+        <TextField placeholder="https://outlook.office365.com/owa/calendar/…/calendar.ics" value={url} onChange={(_, v) => setUrl(v || '')} styles={{ root: { minWidth: 320, flex: 1 } }} errorMessage={bad ? '…/calendar.ics 로 끝나는 주소를 넣어 주세요.' : undefined} />
+        <DefaultButton text="연결 확인" disabled={(check && check.busy) || (!url.trim() && !cur) || bad} onClick={runCheck} />
+        <PrimaryButton text="저장" disabled={!url.trim() || bad || st.busy} onClick={() => put(url.trim())} />
+        {cur && <DefaultButton text="주소 지우기" disabled={st.busy} onClick={() => put(undefined)} />}
       </div>
       {check && <div className={check.busy ? styles.muted : check.ok ? styles.okText : styles.badText}>{check.busy ? '확인 중…' : check.text}</div>}
       <SaveMsg msg={st.msg} />

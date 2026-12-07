@@ -6,6 +6,7 @@ import { Graph } from '../services/graph';
 import { IAppConfig, IAppData } from '../services/config';
 import { DIGEST_PARTS, DigestPart, IDigestSub, readSub, refreshDigests, removeSub, saveSub } from '../services/todayDigest';
 import { hasNeis } from '../services/neis';
+import { hasCalendar } from '../services/schoolCal';
 import { audit } from '../services/audit';
 
 /** 처음 화면 '📁 폴더 열기' 옆: 오늘 한눈에를 아침마다 개인 채팅으로 받기(신청·고치기·그만두기) */
@@ -18,7 +19,8 @@ export function DigestButton(props: { graph: Graph; config: IAppConfig; data: IA
   const [busy, setBusy] = React.useState(false);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const neis = hasNeis(data.settings.neis);
-  const offered = DIGEST_PARTS.filter((p) => (p.need === 'neis' ? neis : p.need === 'duty' ? props.showDuty : true));
+  const cal = hasCalendar(data.settings.neis, data.settings.schoolCal);
+  const offered = DIGEST_PARTS.filter((p) => (p.need === 'neis' ? neis : p.need === 'cal' ? cal : p.need === 'duty' ? props.showDuty : true));
 
   React.useEffect(() => {
     readSub(graph, data.settingsLoc, email)
@@ -98,7 +100,7 @@ export function DigestButton(props: { graph: Graph; config: IAppConfig; data: IA
               <Checkbox key={p.key} label={p.label} checked={parts.indexOf(p.key) >= 0} disabled={busy} onChange={(_, v) => toggle(p.key, !!v)} />
             ))}
           </div>
-          {!neis && <p className={styles.muted}>급식·학사일정은 관리자가 NEIS 연결을 해 두면 고를 수 있습니다.</p>}
+          {!neis && <p className={styles.muted}>급식은 관리자가 NEIS 연결을 해 두면 고를 수 있습니다.</p>}
           {on && <p className={styles.muted}>지금 받는 내용: {(sub as IDigestSub).parts.map((k) => (DIGEST_PARTS.find((p) => p.key === k) || { label: k }).label).join(', ')}</p>}
           {msg && <div className={msg.ok ? styles.okText : styles.badText}>{msg.text}</div>}
         </Sheet>

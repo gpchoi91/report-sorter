@@ -6,22 +6,23 @@ import { buildPlanSheet, readPlanRows } from '../services/dutyBook';
 import { saveBlob, XLSX_TYPE } from '../services/download';
 import { audit } from '../services/audit';
 import { Segment } from './LookupView';
-import { INeisEvent, INeisSettings, hasNeis, loadSchoolEvents } from '../services/neis';
+import { INeisEvent, INeisSettings } from '../services/neis';
+import { ISchoolCalSettings, hasCalendar, loadCalendarEvents } from '../services/schoolCal';
 import { OffKind, WORK_DAY } from '../services/holidays';
 
 /** 그 달 NEIS 학사일정(인증키가 있을 때만). 하루 동안 이 기기에 캐시 */
-export function useNeisEvents(neis: INeisSettings | undefined, from: string, to: string): { ev: { [date: string]: INeisEvent }; msg?: string } {
+export function useNeisEvents(neis: INeisSettings | undefined, cal: ISchoolCalSettings | undefined, from: string, to: string): { ev: { [date: string]: INeisEvent }; msg?: string } {
   const [st, setSt] = React.useState<{ ev: { [date: string]: INeisEvent }; msg?: string }>({ ev: {} });
-  const key = neis && neis.key;
+  const key = `${neis && neis.key}|${cal && cal.url}`;
   React.useEffect(() => {
-    if (!hasNeis(neis)) {
+    if (!hasCalendar(neis, cal)) {
       setSt({ ev: {} });
       return undefined;
     }
     let alive = true;
     setSt({ ev: {}, msg: '학사일정 불러오는 중…' });
-    loadSchoolEvents(neis as INeisSettings, from, to)
-      .then((ev) => alive && setSt({ ev }))
+    loadCalendarEvents(neis, cal, from, to)
+      .then((r) => alive && setSt({ ev: r.ev, msg: r.warn.length ? `학사일정 일부를 불러오지 못했습니다: ${r.warn.join(' ')}` : undefined }))
       .catch((e) => alive && setSt({ ev: {}, msg: `학사일정을 불러오지 못했습니다: ${(e as Error).message}` }));
     return () => {
       alive = false;
@@ -240,7 +241,7 @@ export function OffDayCell(p: {
           {tag}
         </span>
       )}
-      {!p.off && p.event && <span className={styles.muted} title="NEIS 학사일정">🏫 {p.event.name}</span>}
+      {!p.off && p.event && <span className={styles.muted} title="학사일정">🏫 {p.event.name}</span>}
       {p.forcedWork && <span className={styles.muted}>(당번 서는 날로 정함)</span>}
       {p.note && <span className={styles.muted}>{p.note}</span>}
       {!p.off && !p.forcedWork && (

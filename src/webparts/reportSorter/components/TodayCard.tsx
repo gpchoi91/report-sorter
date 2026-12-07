@@ -7,7 +7,8 @@ import { ISlot } from '../services/schedule';
 import { myChangeNotices, myRow, slotsOn, targetDay } from '../services/today';
 import { DutyStore, IMyDuty, dayLabel, dutiesOf, slotDesc } from '../services/duty';
 import { userGet, userSet } from '../services/store';
-import { IMeal, INeisEvent, hasNeis, loadMeals, loadSchoolEvents } from '../services/neis';
+import { IMeal, INeisEvent, hasNeis, loadMeals } from '../services/neis';
+import { hasCalendar, loadCalendarEvents } from '../services/schoolCal';
 
 /** 처음 화면 맨 위 카드: 오늘(주말이면 다음 월요일) 내 수업·바뀐 수업·내 당번 */
 
@@ -49,6 +50,7 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
   const [week, setWeek] = React.useState<Part<INeisEvent[]> & { msg?: string }>({ st: 'loading' });
   const neis = data.settings.neis;
   const showMeal = hasNeis(neis);
+  const showWeek = hasCalendar(neis, data.settings.schoolCal);
 
   React.useEffect(() => {
     if (folded) return undefined;
@@ -69,9 +71,14 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
       loadMeals(neis, target.date)
         .then((v) => put(setMeals)({ st: 'ok', v: v.filter((m) => m.kind !== '조식') }))
         .catch((e) => alive && setMeals({ st: 'error', msg: (e as Error).message }));
+    }
+    if (showWeek) {
       const w = weekOf(target.date);
-      loadSchoolEvents(neis, w.from, w.to)
-        .then((ev) => put(setWeek)({ st: 'ok', v: Object.keys(ev).sort().map((d) => ev[d]) }))
+      loadCalendarEvents(neis, data.settings.schoolCal, w.from, w.to)
+        .then((r) => {
+          const v = Object.keys(r.ev).sort().map((d) => r.ev[d]);
+          if (alive) setWeek(!v.length && r.warn.length ? { st: 'error', msg: r.warn.join(' ') } : { st: 'ok', v, msg: r.warn.join(' ') || undefined });
+        })
         .catch((e) => alive && setWeek({ st: 'error', msg: (e as Error).message }));
     }
     if (showDuty) {
@@ -83,7 +90,7 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
     return () => {
       alive = false;
     };
-  }, [folded, graph, config, data, myName, showDuty, showMeal, target]);
+  }, [folded, graph, config, data, myName, showDuty, showMeal, showWeek, target]);
 
   const fold = (v: boolean): void => {
     setFolded(v);
@@ -177,7 +184,7 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
               ))}
           </div>
         )}
-        {showMeal && (
+        {showWeek && (
           <div className={styles.todayBox}>
             <h4>🏫 이번 주 학사일정</h4>
             {week.st === 'loading' && wait}
@@ -195,6 +202,7 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
               ) : (
                 <span className={styles.muted}>이번 주 학사일정이 없습니다.</span>
               ))}
+            {week.st === 'ok' && week.msg && <div className={styles.muted}>⚠️ {week.msg}</div>}
           </div>
         )}
         {showDuty && (

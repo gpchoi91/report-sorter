@@ -1,0 +1,177 @@
+/**
+ * 학교 학사력(Outlook에 게시한 일정 .ics 주소)과 NEIS 학사일정을 합쳐 날짜별 일정으로 만든다.
+ * 학사력 주소는 링크만 알면 누구나 볼 수 있으므로 코드에 두지 않고 관리 › 파일·연결에서 넣는다(settings.schoolCal.url).
+ */
+import { INeisEvent, INeisSettings, hasNeis, loadSchoolEvents } from './neis';
+
+export interface ISchoolCalSettings {
+  /** Outlook 게시 일정 ICS 주소 */
+  url?: string;
+}
+
+export interface ICalEvent {
+  /** 시작일(YYYY-MM-DD) */
+  start: string;
+  /** 마지막 날(포함) */
+  end: string;
+  name: string;
+}
+
+const iso = (y: string): string => `${y.slice(0, 4)}-${y.slice(4, 6)}-${y.slice(6, 8)}`;
+
+function addDays(d: string, n: number): string {
+  const x = new Date(`${d}T00:00:00`);
+  x.setDate(x.getDate() + n);
+  return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
+}
+
+function unescapeText(s: string): string {
+  return s
+    .replace(/\\n/gi, ' ')
+    .replace(/\\([,;\\])/g, '$1')
+    .trim();
+}
+
+/** ICS 글 → 일정. 하루 종일(VALUE=DATE)은 DTEND가 다음 날이라 하루 뺀다. 반복(RRULE)은 첫날만 */
+export function parseIcs(text: string): ICalEvent[] {
+  const lines = text.replace(/\r\n/g, '\n').replace(/\n[ \t]/g, '').split('\n');
+  const out: ICalEvent[] = [];
+  let cur: { start?: string; end?: string; allDay?: boolean; name?: string; cancelled?: boolean } | undefined;
+  for (const line of lines) {
+    if (line === 'BEGIN:VEVENT') cur = {};
+    else if (line === 'END:VEVENT') {
+      if (cur && cur.start && cur.name && !cur.cancelled) {
+        let end = cur.end || cur.start;
+        if (cur.end && cur.allDay && cur.end > cur.start) end = addDays(cur.end, -1);
+        out.push({ start: cur.start, end: end < cur.start ? cur.start : end, name: cur.name });
+      }
+      cur = undefined;
+    } else if (cur) {
+      const i = line.indexOf(':');
+      if (i < 0) continue;
+      const head = line.slice(0, i).toUpperCase();
+      const val = line.slice(i + 1);
+      const key = head.split(';')[0];
+      const m = /^(\d{8})/.exec(val);
+      if (key === 'DTSTART' && m) {
+        cur.start = iso(m[1]);
+        cur.allDay = head.indexOf('VALUE=DATE') >= 0 || /^\d{8}$/.test(val.trim());
+      } else if (key === 'DTEND' && m) cur.end = iso(m[1]);
+      else if (key === 'SUMMARY') cur.name = unescapeText(val);
+      else if (key === 'STATUS' && /CANCELLED/i.test(val)) cur.cancelled = true;
+    }
+  }
+  return out;
+}
+
+/** from~to 안의 날짜별 일정 이름 */
+export function eventsInRange(events: ICalEvent[], from: string, to: string): { [date: string]: string[] } {
+  const out: { [date: string]: string[] } = {};
+  for (const e of events) {
+    if (e.end < from || e.start > to) continue;
+    let d = e.start < from ? from : e.start;
+    const last = e.end > to ? to : e.end;
+    for (let n = 0; d <= last && n < 400; n++, d = addDays(d, 1)) {
+      const a = (out[d] = out[d] || []);
+      if (a.indexOf(e.name) < 0) a.push(e.name);
+    }
+  }
+  return out;
+}
+
+const today = (): string => addDays(new Date().toISOString().slice(0, 10), 0);
+
+/** ICS를 받아 하루 동안 이 기기에 보관(날짜·이름만) */
+async function loadIcs(url: string): Promise<ICalEvent[]> {
+  const key = `rs.cal.${url.slice(-24)}`;
+  try {
+    const hit = window.localStorage.getItem(key);
+    if (hit) {
+      const c = JSON.parse(hit) as { day: string; v: ICalEvent[] };
+      if (c.day === today()) return c.v;
+    }
+  } catch {
+    // 캐시를 못 쓰면 그냥 받는다
+  }
+  let res: Response;
+  try {
+    res = await fetch(url);
+  } catch {
+    throw new Error('학사력 주소를 브라우저에서 읽지 못했습니다(Outlook이 다른 사이트에서 읽기를 막았을 수 있습니다).');
+  }
+  if (!res.ok) throw new Error(`학사력을 읽지 못했습니다(${res.status}). 게시 주소가 바뀌었는지 확인해 주세요.`);
+  const v = parseIcs(await res.text());
+  try {
+    window.localStorage.setItem(key, JSON.stringify({ day: today(), v }));
+  } catch {
+    // 저장 공간이 없으면 넘어간다
+  }
+  return v;
+}
+
+/** 관리 › 연결 확인 */
+export async function checkSchoolCal(url: string): Promise<string> {
+  let res: Response;
+  try {
+    res = await fetch(url);
+  } catch {
+    throw new Error('브라우저에서 읽지 못했습니다(Outlook이 다른 사이트에서 읽기를 막았을 수 있습니다).');
+  }
+  if (!res.ok) throw new Error(`읽지 못했습니다(${res.status})`);
+  const ev = parseIcs(await res.text());
+  if (!ev.length) throw new Error('일정이 하나도 없습니다. ICS 주소(…/calendar.ics)가 맞는지 확인해 주세요.');
+  const ds = ev.map((e) => e.start).sort();
+  return `정상: 일정 ${ev.length}개 (${ds[0]} ~ ${ds[ds.length - 1]})`;
+}
+
+/**
+ * NEIS 학사일정 + 학교 학사력을 합친 날짜별 일정. off(휴업일)는 NEIS 것만.
+ * 하나가 안 되면 되는 것만 돌려주고 warn에 이유를 남긴다.
+ */
+export async function loadCalendarEvents(
+  neis: INeisSettings | undefined,
+  cal: ISchoolCalSettings | undefined,
+  from: string,
+  to: string
+): Promise<{ ev: { [date: string]: INeisEvent }; warn: string[] }> {
+  const warn: string[] = [];
+  const ev: { [date: string]: INeisEvent } = {};
+  const add = (date: string, name: string, off: boolean): void => {
+    const cur = ev[date];
+    if (!cur) ev[date] = { date, name, off };
+    else {
+      if (cur.name.split(', ').indexOf(name) < 0) cur.name += `, ${name}`;
+      cur.off = cur.off || off;
+    }
+  };
+  const jobs: Promise<void>[] = [];
+  if (cal && cal.url && cal.url.trim())
+    jobs.push(
+      loadIcs(cal.url.trim())
+        .then((list) => {
+          const m = eventsInRange(list, from, to);
+          Object.keys(m).forEach((d) => m[d].forEach((n) => add(d, n, false)));
+        })
+        .catch((e) => {
+          warn.push((e as Error).message);
+        })
+    );
+  let neisEv: { [date: string]: INeisEvent } | undefined;
+  if (hasNeis(neis))
+    jobs.push(
+      loadSchoolEvents(neis as INeisSettings, from, to)
+        .then((m) => {
+          neisEv = m;
+        })
+        .catch((e) => {
+          warn.push((e as Error).message);
+        })
+    );
+  await Promise.all(jobs);
+  if (neisEv) Object.keys(neisEv).forEach((d) => add(d, neisEv![d].name, neisEv![d].off));
+  return { ev, warn };
+}
+
+export function hasCalendar(neis: INeisSettings | undefined, cal: ISchoolCalSettings | undefined): boolean {
+  return hasNeis(neis) || !!(cal && cal.url && cal.url.trim());
+}
