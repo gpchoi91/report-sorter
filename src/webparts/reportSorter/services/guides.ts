@@ -465,7 +465,8 @@ export const FEATURE_TABS: { [feature: string]: ITabDef[] } = {
     { key: 'table', name: '당번표' },
     { key: 'requests', name: '변경 요청 처리', note: '관리자·담당자에게만 보임' },
     { key: 'plan', name: '당번 정하기', note: '관리자·담당자에게만 보임' },
-    { key: 'notice', name: '안내 보내기', note: '관리자·담당자에게만 보임' }
+    { key: 'notice', name: '안내 보내기', note: '관리자·담당자에게만 보임' },
+    { key: 'pool', name: '지도 당번 선생님', note: '관리자·담당자에게만 보임(담당자는 맡은 지도만)' }
   ],
   circular: [
     { key: 'inbox', name: '받은 회람', note: '뒤에 (확인할 건수)가 붙음' },
