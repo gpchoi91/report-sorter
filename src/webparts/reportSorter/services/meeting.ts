@@ -9,13 +9,13 @@ import { Graph, isStatus } from './graph';
 export const CALENDAR_SCOPES = ['https://graph.microsoft.com/Calendars.ReadWrite'];
 export const KST = 'Korea Standard Time';
 
-/** 일정 도우미가 보여 주는 시간: 08:00~16:00(사용자 요청), 30분 칸 */
+/** 일정 도우미가 보여 주는 시간: 08:00~17:00(사용자 요청, 방과후 포함), 30분 칸 */
 export const DAY_START = 8 * 60;
-export const DAY_END = 16 * 60;
+export const DAY_END = 17 * 60;
 
 /**
  * 교시와 시각을 위아래로 맞춘 칸(30분 단위, 대략). 사용자(2026-12-07): 4교시 뒤 점심, 점심은 대략 12:30~13:00.
- * 아침 08:00~08:30, 1~4교시 08:30부터 한 시간씩, 점심 12:30~13:00, 5~7교시 13:00부터 한 시간씩(16:00까지).
+ * 아침 08:00~08:30, 1~4교시 08:30부터 한 시간씩, 점심 12:30~13:00, 5~7교시 13:00부터 한 시간씩, 방과후 16:00~17:00.
  */
 export interface IDayColumn {
   /** 교시(아침·점심은 없음) */
@@ -33,7 +33,8 @@ export const DAY_COLUMNS: IDayColumn[] = [
   { label: '점심', from: 12 * 60 + 30, to: 13 * 60 },
   { period: 5, label: '5교시', from: 13 * 60, to: 14 * 60 },
   { period: 6, label: '6교시', from: 14 * 60, to: 15 * 60 },
-  { period: 7, label: '7교시', from: 15 * 60, to: 16 * 60 }
+  { period: 7, label: '7교시', from: 15 * 60, to: 16 * 60 },
+  { label: '방과후', from: 16 * 60, to: 17 * 60 }
 ];
 export const STEP = 30;
 

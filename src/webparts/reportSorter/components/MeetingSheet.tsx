@@ -339,7 +339,7 @@ export function MeetingSheet(props: IProps): React.ReactElement {
           {/* ---------------- Outlook 일정 ---------------- */}
           <div className={styles.mtSection}>
             <div className={styles.mtSecTitle}>
-              📆 Outlook 일정 (08:00~16:00)
+              📆 Outlook 일정 (08:00~17:00)
               {!availOn && !avail && (
                 <button type="button" className={styles.pillBtn} disabled={phase !== 'edit'} onClick={() => setAvailOn(true)}>
                   바쁜 시간 보기

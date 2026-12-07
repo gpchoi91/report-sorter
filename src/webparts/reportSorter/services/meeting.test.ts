@@ -45,16 +45,16 @@ describe('모임 예약', () => {
     expect(meetingHtml({ d: { ...d, note: '' } })).not.toContain('blockquote');
   });
 
-  it('바쁜 시간 칸(08:00~16:00, 30분)', () => {
-    expect(slotCount()).toBe(16);
+  it('바쁜 시간 칸(08:00~17:00, 30분)', () => {
+    expect(slotCount()).toBe(18);
     const view = '00000000000000222200';
     const a = parseAvailability(view);
-    expect(a.length).toBe(16);
+    expect(a.length).toBe(18);
     expect(a[14]).toBe('2');
     expect(parseAvailability('01')[5]).toBe('?');
     expect(slotsOf('15:00', 30)).toEqual([14]);
     expect(slotsOf('14:10', 60)).toEqual([12, 13, 14]);
-    const avail: { [e: string]: Avail[] } = { 'a@x': a, 'b@x': parseAvailability('0'.repeat(16)) };
+    const avail: { [e: string]: Avail[] } = { 'a@x': a, 'b@x': parseAvailability('0'.repeat(18)) };
     expect(busyAt(avail, '15:00', 30)).toEqual(['a@x']);
     expect(busyAt(avail, '14:00', 30)).toEqual([]);
     expect(firstFree({ 'a@x': parseAvailability('2'.repeat(6) + '0'.repeat(10)) }, 60)).toBe('11:00');
