@@ -554,17 +554,28 @@ function InputTab(
     });
   };
 
+  // 학번으로 자동으로 채운 성명·담임(학번을 바꾸면 이 값은 새 학번 것으로 바꾸거나 비운다. 직접 고친 값은 그대로)
+  const auto = React.useRef<{ name: string; teacher: string }>({ name: '', teacher: '' });
   const setId = (id: string): void => {
     const v = id.replace(/\D/g, '').slice(0, 5);
     setE((x) => {
       const next = { ...x, id: v };
+      const a = auto.current;
+      const nameAuto = !x.name || x.name === a.name;
+      const teacherAuto = !x.teacher || x.teacher === a.teacher;
+      let name = '';
+      let teacher = '';
       if (parseId(v)) {
         const hr = findHomeroom(data.homerooms, v);
-        if (hr) next.teacher = hr.teacherName;
+        if (hr) teacher = hr.teacherName;
         // 재학생(전출·자퇴·휴학)은 명단에서 이름을 채운다
         const st = findStudent(data.students, v);
-        if (st && (!x.name || OUT_KINDS.indexOf(x.kind) >= 0)) next.name = st.name;
+        if (st && (nameAuto || OUT_KINDS.indexOf(x.kind) >= 0)) name = st.name;
       }
+      if (name || nameAuto) next.name = name || (nameAuto ? '' : x.name);
+      if (teacherAuto) next.teacher = teacher;
+      else if (teacher) next.teacher = teacher;
+      auto.current = { name: name || (nameAuto ? '' : a.name), teacher };
       return next;
     });
   };
@@ -575,6 +586,7 @@ function InputTab(
 
   const reset = (): void => {
     props.setEditing(undefined);
+    auto.current = { name: '', teacher: '' };
     setE({ ...EMPTY, inDate: today() });
   };
 
