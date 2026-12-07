@@ -248,20 +248,32 @@ export function examDayLabel(iso: string): string {
 
 const esc = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-export function examMessageHtml(o: { appName: string; name: string; date: string; examName: string; duties: IExamDuty[]; channelName?: string; today?: boolean }): string {
+export function examMessageHtml(o: {
+  appName: string;
+  name: string;
+  date: string;
+  examName: string;
+  duties: IExamDuty[];
+  channelName?: string;
+  today?: boolean;
+  /** 개인 채팅에도 붙일 감독배정표(눌러서 여는 링크) */
+  file?: { name: string; url: string };
+}): string {
   const lines = o.duties.map((d) => `· ${esc(d.text)}`).join('<br>');
   const where = o.channelName ? `Teams <b>${esc(o.channelName)}</b> 채널` : 'Teams 채널';
   return (
     `<p><b>[${esc(o.appName)}에서 보내는 알림]</b></p>` +
     `<p>${esc(o.name)} 선생님, ${o.today === false ? '' : '오늘 '}${examDayLabel(o.date)} ${esc(o.examName)} 감독 안내입니다.</p>` +
     `<p>${lines}</p>` +
-    `<p>자세한 사항은 ${where}에 올라간 감독배정표 첨부파일을 꼭 확인해 주세요.</p>`
+    `<p>자세한 사항은 ${where}에 올라간 감독배정표 첨부파일을 꼭 확인해 주세요.</p>` +
+    (o.file ? `<p>📎 첨부: <a href="${esc(o.file.url)}">${esc(o.file.name)}</a></p>` : '')
   );
 }
 
-export function examChannelHtml(o: { appName: string; date: string; examName: string; fileName: string; fileUrl: string; count: number }): string {
+export function examChannelHtml(o: { appName: string; date: string; examName: string; fileName: string; fileUrl: string; count: number; imagesHtml?: string }): string {
   return (
     `<p><b>${examDayLabel(o.date)} ${esc(o.examName)} 감독배정표</b></p>` +
+    (o.imagesHtml || '') +
     `<p>감독 선생님 ${o.count}분께는 개인 채팅으로도 안내했습니다. 자세한 배정은 첨부파일을 확인해 주세요.</p>` +
     `<p>📎 <a href="${esc(o.fileUrl)}">${esc(o.fileName)}</a></p>` +
     `<p style="color:#6b7280">${esc(o.appName)}에서 올림</p>`

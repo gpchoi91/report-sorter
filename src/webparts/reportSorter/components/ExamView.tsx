@@ -22,6 +22,7 @@ import {
   parseExamSheets
 } from '../services/examProctor';
 import { ExamSender, IExamItem } from '../services/examSend';
+import { IChatImage, dataImageTag, fitDataUrl, prepareImage } from '../services/chatImage';
 import { ChannelPicker } from './EnrollmentView';
 import { Guide } from './Guide';
 import { useConfirm } from './Confirm';
@@ -37,6 +38,11 @@ interface IProps {
 }
 
 type When = 'morning' | 'now' | 'none';
+/** 채널에 올린 감독배정표를 누가 열 수 있나 */
+type Access = 'view' | 'edit' | 'keep';
+/** 목록 메시지 칸에 담을 수 있는 글자 수(여러 줄 텍스트 칸 한도 안쪽) */
+const MESSAGE_MAX = 60000;
+const MAX_IMAGES = 4;
 
 /** 흐름이 아침 7시 30분에 돌므로 7시 20분이 지나면 오늘 아침 예약은 못 건다 */
 function canReserve(date: string, today: string): boolean {
@@ -63,6 +69,10 @@ export function ExamView(props: IProps): React.ReactElement {
   const [examName, setExamName] = React.useState('');
   const [personal, setPersonal] = React.useState<When>('morning');
   const [chWhen, setChWhen] = React.useState<When>('morning');
+  const [attachPersonal, setAttachPersonal] = React.useState(true);
+  const [access, setAccess] = React.useState<Access>('view');
+  const [images, setImages] = React.useState<IChatImage[]>([]);
+  const [imgErr, setImgErr] = React.useState<string | undefined>();
   const [preview, setPreview] = React.useState<string | undefined>();
   const [busy, setBusy] = React.useState(false);
   const [result, setResult] = React.useState<{ ok: boolean; text: string } | undefined>();
@@ -108,14 +118,40 @@ export function ExamView(props: IProps): React.ReactElement {
     }
   };
 
-  const htmlFor = (p: IExamPerson, when: When): string =>
-    examMessageHtml({ appName: props.appName, name: p.name, date, examName, duties: p.duties, channelName: channel && channel.channelName, today: when === 'morning' || date === today });
+  const htmlFor = (p: IExamPerson, when: When, fileUrl?: string): string =>
+    examMessageHtml({
+      appName: props.appName,
+      name: p.name,
+      date,
+      examName,
+      duties: p.duties,
+      channelName: channel && channel.channelName,
+      today: when === 'morning' || date === today,
+      file: attachPersonal && file ? { name: file.name, url: fileUrl || '#' } : undefined
+    });
+
+  const addImages = async (list: FileList | null): Promise<void> => {
+    setImgErr(undefined);
+    const files = Array.from(list || []).filter((f) => /^image\//.test(f.type));
+    const room = MAX_IMAGES - images.length;
+    if (files.length > room) setImgErr(`그림은 ${MAX_IMAGES}장까지 넣을 수 있습니다.`);
+    const out: IChatImage[] = [];
+    for (let i = 0; i < Math.min(room, files.length); i++) {
+      try {
+        out.push(await prepareImage(files[i], images.length + i + 1));
+      } catch (e) {
+        setImgErr((e as Error).message);
+      }
+    }
+    if (out.length) setImages((cur) => cur.concat(out));
+  };
 
   const run = async (): Promise<void> => {
     if (!plan || !file || !date) return;
     if ((personal === 'morning' || chWhen === 'morning') && !canReserve(date, today))
       return setResult({ ok: false, text: `${examDayLabel(date)} 아침 예약은 걸 수 없습니다(이미 지났거나 오늘 아침 7시 20분이 지났습니다). '지금 보내기'를 골라 주세요.` });
-    if (chWhen !== 'none' && !channel) return setResult({ ok: false, text: '감독배정표를 올릴 채널을 먼저 정해 주세요.' });
+    const needFile = chWhen !== 'none' || (personal !== 'none' && attachPersonal);
+    if (needFile && !channel) return setResult({ ok: false, text: '감독배정표를 올릴 채널을 먼저 정해 주세요(개인 채팅에 붙이는 파일도 채널 파일에 올립니다).' });
     const targets = plan.people.map((p) => ({ p, t: teacherOf(p.name) }));
     const missing = targets.filter((x) => !x.t).map((x) => x.p.name);
     const old = (await sender.itemsOn(date).catch(() => [] as IExamItem[])).filter((x) => !x.sent);
@@ -138,13 +174,23 @@ export function ExamView(props: IProps): React.ReactElement {
     try {
       for (const x of old) await sender.remove(x.id);
       let uploaded: Awaited<ReturnType<ExamSender['uploadToChannel']>> | undefined;
-      if (chWhen !== 'none' && channel) uploaded = await sender.uploadToChannel(channel, file.name, file.data);
+      const warn: string[] = [];
+      if (needFile && channel) uploaded = await sender.uploadToChannel(channel, file.name, file.data);
+      // 학교 구성원이 여는 링크(채널 구성원이 아닌 선생님도 개인 채팅에서 열 수 있게)
+      let fileUrl = uploaded ? uploaded.webUrl : undefined;
+      if (uploaded && access !== 'keep') {
+        try {
+          fileUrl = await sender.orgLink(uploaded, access);
+        } catch (e) {
+          warn.push(`학교 구성원 공유 링크를 만들지 못해 채널 구성원만 열 수 있습니다(${(e as Error).message}).`);
+        }
+      }
       let n = 0;
       const failed: string[] = [];
       if (personal !== 'none')
         for (const { p, t } of targets) {
           if (!t) continue;
-          const html = htmlFor(p, personal);
+          const html = htmlFor(p, personal, fileUrl);
           try {
             if (personal === 'morning') await sender.add({ Title: examTitle(date, t.email), NotifyDate: date, ToEmail: t.email, Message: html, Sent: false, Sender: myName });
             else if (t.id !== data.me.id) await graph.sendOneOnOne(data.me.id, t.id, html);
@@ -154,20 +200,40 @@ export function ExamView(props: IProps): React.ReactElement {
           }
         }
       if (chWhen !== 'none' && channel && uploaded) {
-        const html = examChannelHtml({ appName: props.appName, date, examName, fileName: uploaded.name, fileUrl: uploaded.webUrl, count: n });
-        if (chWhen === 'morning')
-          await sender.add({ Title: examChannelTitle(date), NotifyDate: date, ToEmail: channelTarget(channel.teamId, channel.channelId), Message: html, Sent: false, Sender: myName });
-        else await sender.postNow(channel, html, uploaded);
+        const base = { appName: props.appName, date, examName, fileName: uploaded.name, fileUrl: fileUrl || uploaded.webUrl, count: n };
+        if (chWhen === 'morning') {
+          // 흐름이 목록 칸의 글을 그대로 올리므로, 그림은 줄여서 글 안에 넣는다
+          let imagesHtml = '';
+          if (images.length) {
+            const each = Math.floor((MESSAGE_MAX - examChannelHtml(base).length - 400 * images.length) / images.length);
+            let skipped = 0;
+            for (const im of images) {
+              const fit = each > 2000 ? await fitDataUrl(im, each) : undefined;
+              if (fit) imagesHtml += dataImageTag(fit);
+              else skipped++;
+            }
+            if (skipped) warn.push(`그림 ${skipped}장은 너무 커서 예약 게시에 넣지 못했습니다(지금 바로 올리기는 그대로 들어갑니다).`);
+          }
+          await sender.add({
+            Title: examChannelTitle(date),
+            NotifyDate: date,
+            ToEmail: channelTarget(channel.teamId, channel.channelId),
+            Message: examChannelHtml({ ...base, imagesHtml }),
+            Sent: false,
+            Sender: myName
+          });
+        } else await sender.postNow(channel, examChannelHtml(base), uploaded, images);
       }
       audit('exam', personal === 'morning' ? '감독 안내 예약' : '감독 안내 보냄', n, `${date} ${examName}`);
       setResult({
-        ok: !failed.length && !missing.length,
+        ok: !failed.length && !missing.length && !warn.length,
         text:
           `${personal === 'morning' ? '예약했습니다' : '보냈습니다'}: 개인 ${n}명` +
           (chWhen === 'none' ? '' : `, 채널 ${chWhen === 'morning' ? '게시 예약' : '게시'}(파일은 채널 파일 › 감독배정표 폴더에 올림)`) +
           '.' +
           (missing.length ? ` 계정을 못 찾은 분: ${missing.join(', ')}.` : '') +
-          (failed.length ? ` 실패: ${failed.join(', ')}.` : '')
+          (failed.length ? ` 실패: ${failed.join(', ')}.` : '') +
+          (warn.length ? ` ${warn.join(' ')}` : '')
       });
       setListDate(date);
       setListVer((v) => v + 1);
@@ -299,6 +365,73 @@ export function ExamView(props: IProps): React.ReactElement {
               ]}
             />
           </div>
+          <div className={styles.ccSummary} style={{ alignItems: 'flex-start' }}>
+            <div>
+              <Checkbox
+                label="개인 채팅에도 감독배정표 파일 붙이기"
+                checked={attachPersonal}
+                disabled={personal === 'none'}
+                onChange={(_, v) => setAttachPersonal(!!v)}
+              />
+              <p className={styles.muted} style={{ margin: '4px 0 0 26px' }}>
+                예약 채팅은 흐름이 보내서 파일 카드 대신 눌러서 여는 📎 링크로 붙습니다.
+              </p>
+            </div>
+            <ChoiceGroup
+              label="올린 파일 열람 권한"
+              selectedKey={access}
+              onChange={(_, o) => o && setAccess(o.key as Access)}
+              options={[
+                { key: 'view', text: '학교 구성원 누구나 보기 가능(기본)' },
+                { key: 'edit', text: '학교 구성원 누구나 편집 가능' },
+                { key: 'keep', text: '채널 구성원만(지금 권한 그대로)' }
+              ]}
+            />
+          </div>
+          {access === 'keep' && personal !== 'none' && attachPersonal && (
+            <MessageBar messageBarType={MessageBarType.warning}>채널 구성원이 아닌 선생님은 개인 채팅의 파일 링크를 열지 못합니다.</MessageBar>
+          )}
+          {chWhen !== 'none' && (
+            <div className={styles.section} style={{ margin: '8px 0' }}>
+              <b>🖼 채널 알림에 그림 넣기</b> <span className={styles.muted}>(선택, {MAX_IMAGES}장까지)</span>
+              <div style={{ marginTop: 6 }}>
+                <input
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  disabled={busy || images.length >= MAX_IMAGES}
+                  onChange={(e) => {
+                    addImages(e.target.files).catch(() => undefined);
+                    e.target.value = '';
+                  }}
+                />
+              </div>
+              {images.length > 0 && (
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
+                  {images.map((im) => (
+                    <div key={im.key} style={{ position: 'relative' }}>
+                      <img src={im.url} alt={im.name} style={{ maxWidth: 140, maxHeight: 100, borderRadius: 6, display: 'block' }} />
+                      <button
+                        type="button"
+                        className={styles.ceBtn}
+                        style={{ position: 'absolute', top: 2, right: 2 }}
+                        title="빼기"
+                        aria-label="빼기"
+                        disabled={busy}
+                        onClick={() => setImages((cur) => cur.filter((x) => x.key !== im.key))}
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {imgErr && <div className={styles.badText}>{imgErr}</div>}
+              {chWhen === 'morning' && images.length > 0 && (
+                <p className={styles.muted}>예약 게시는 그림을 줄여 글 안에 넣습니다. 휴대폰(특히 iPhone) Teams에서는 그림이 안 보일 수 있습니다.</p>
+              )}
+            </div>
+          )}
           {chWhen === 'morning' && (
             <p className={styles.muted}>
               채널 예약 게시는 아침 알림 흐름에 &lsquo;채널로 보내기&rsquo; 단계가 있어야 갑니다(⚙️ 관리 › 알림·자동화 안내). 파일은 지금 채널 파일 › 감독배정표 폴더에 올라가고, 아침에 그 링크가 게시됩니다.

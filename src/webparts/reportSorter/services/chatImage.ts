@@ -52,6 +52,40 @@ export async function prepareImage(file: File, n: number): Promise<IChatImage> {
   return { key: `img${Date.now()}${n}`, name: file.name || `그림 ${n}`, type, base64: out.split(',')[1], url: out, width: w, height: h };
 }
 
+/**
+ * 그림을 글자 수 안에 들어가는 data: 주소로(예약 게시처럼 목록 칸에 글로 담아 흐름이 보낼 때).
+ * 크기와 화질을 낮춰 가며 맞추고, 끝내 넘으면 undefined.
+ */
+export async function fitDataUrl(im: Pick<IChatImage, 'url' | 'width' | 'height'>, maxChars: number): Promise<{ url: string; width: number; height: number } | undefined> {
+  if (im.url.length <= maxChars) return { url: im.url, width: im.width, height: im.height };
+  const img = await loadImage(im.url);
+  for (const side of [1200, 1000, 800, 640, 480, 360]) {
+    const r = Math.min(1, side / Math.max(im.width, im.height));
+    const w = Math.max(1, Math.round(im.width * r));
+    const h = Math.max(1, Math.round(im.height * r));
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+    for (const q of [0.8, 0.65, 0.5]) {
+      const out = c.toDataURL('image/jpeg', q);
+      if (out.length <= maxChars) return { url: out, width: w, height: h };
+    }
+  }
+  return undefined;
+}
+
+/** data: 주소 그림을 메시지 안에 작게 보이게 */
+export function dataImageTag(im: { url: string; width: number; height: number }): string {
+  const r = Math.min(1, SHOW_MAX / Math.max(1, im.width), SHOW_MAX / Math.max(1, im.height));
+  const w = Math.max(1, Math.round(im.width * r));
+  const h = Math.max(1, Math.round(im.height * r));
+  return `<p><img src="${im.url}" alt="그림" width="${w}" height="${h}" style="width:${w}px;height:${h}px"></p>`;
+}
+
 /** 메시지에 넣을 그림 태그(작게 보이게 크기를 줄여 적음) */
 export function imageTags(images: Pick<IChatImage, 'width' | 'height'>[]): string {
   return images
