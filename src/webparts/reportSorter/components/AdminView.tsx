@@ -1329,7 +1329,11 @@ function NeisBox(props: IProps): React.ReactElement {
       <h4 style={{ marginTop: 0 }}>🏫 NEIS 학사일정·급식 연결</h4>
       <p className={styles.muted} style={{ marginTop: 0 }}>
         교육정보 개방 포털 인증키를 넣으면 지도 당번 정하기에 학사일정 휴업일이 &lsquo;당번 없음&rsquo;으로 들어가고, 처음 화면 오늘 한눈에 급식이 보입니다. 학교 코드: 서울({cur.office || NEIS_DEFAULT.office})
-        · 대진고({cur.school || NEIS_DEFAULT.school}). 키는 앱 설정 파일에 저장되어 학교 계정으로는 볼 수 있으니, 다른 곳에 쓰는 키는 넣지 마세요.
+        · 대진고({cur.school || NEIS_DEFAULT.school}). 키는 앱 설정 파일에 저장되어 학교 계정으로는 볼 수 있으니, 다른 곳에 쓰는 키는 넣지 마세요. 인증키는{' '}
+        <Link href="https://open.neis.go.kr/portal/mainPage.do" target="_blank">
+          교육정보 개방 포털
+        </Link>
+        에서 로그인한 뒤 &lsquo;인증키 신청&rsquo;으로 받습니다.
       </p>
       <div>
         지금: {has ? <b>저장됨(끝자리 …{(cur.key || '').trim().slice(-4)})</b> : <span className={styles.badText}>없음</span>} <LastChange settings={data.settings} k="neis" />
