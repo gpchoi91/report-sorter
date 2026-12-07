@@ -23,8 +23,7 @@ import {
 } from '../services/examProctor';
 import { ExamSender, IExamItem } from '../services/examSend';
 import { dataImageTag, fitDataUrl } from '../services/chatImage';
-import { IBannerImage, announcementBody, prepareBannerImage } from '../services/enrollment';
-import { attachmentId } from '../services/teachers';
+import { IBannerImage, prepareBannerImage } from '../services/enrollment';
 import { ChannelPicker } from './EnrollmentView';
 import { Guide } from './Guide';
 import { useConfirm } from './Confirm';
@@ -155,8 +154,7 @@ export function ExamView(props: IProps): React.ReactElement {
         fileName: file.name,
         fileUrl: '#',
         count: personal === 'none' || !plan ? 0 : plan.people.filter((p) => !!teacherOf(p.name)).length,
-        extra: chExtra,
-        by: myName
+        extra: chExtra
       })
     : '';
 
@@ -261,7 +259,7 @@ export function ExamView(props: IProps): React.ReactElement {
           }
         }
       if (chWhen !== 'none' && channel && uploaded) {
-        const base = { appName: props.appName, date, examName, fileName: uploaded.name, fileUrl: fileUrl || uploaded.webUrl, count: n, extra: chExtra, by: myName };
+        const base = { appName: props.appName, date, examName, fileName: uploaded.name, fileUrl: fileUrl || uploaded.webUrl, count: n, extra: chExtra };
         if (chWhen === 'morning') {
           // 흐름은 알림 배너를 못 올리므로, 배너 제목은 큰 글씨로·배경 이미지는 줄여서 글 안에 넣는다
           const title = subject.trim() || undefined;
@@ -272,36 +270,14 @@ export function ExamView(props: IProps): React.ReactElement {
             if (fit) imagesHtml = dataImageTag(fit);
             else warn.push('배경 이미지가 너무 커서 예약 게시에 넣지 못했습니다.');
           }
-          // 흐름의 'Graph HTTP 요청'으로 보낼 알림(배너) 본문. 흐름에 그 단계가 없거나 실패하면 위 글(Message)이 올라간다
-          let body: string | undefined;
-          if (title) {
-            const fid = attachmentId(uploaded.eTag);
-            const files = fid ? [{ id: fid, url: uploaded.webUrl, name: uploaded.name }] : [];
-            const html0 = examChannelHtml(base);
-            let img: IBannerImage | undefined;
-            if (image) {
-              // 같은 그림이 두 번(원본·잘라낸 것) 들어가므로 칸 크기의 반씩
-              const each = Math.floor((MESSAGE_MAX - JSON.stringify(announcementBody(html0, { title, files })).length - 800) / 2);
-              const fit = each > 4000 ? await fitDataUrl({ url: image.dataUrl, width: image.width, height: image.height }, each) : undefined;
-              if (fit) {
-                const head = fit.url.slice(0, fit.url.indexOf(','));
-                img = { base64: fit.url.slice(fit.url.indexOf(',') + 1), contentType: head.slice(5, head.indexOf(';')) || 'image/jpeg', width: fit.width, height: fit.height };
-              } else warn.push('배경 이미지가 너무 커서 예약 배너에 넣지 못했습니다(색 배너로 갑니다).');
-            }
-            body = JSON.stringify(announcementBody(html0, { title, image: img, files }));
-          }
-          await sender.add(
-            {
-              Title: examChannelTitle(date),
-              NotifyDate: date,
-              ToEmail: channelTarget(channel.teamId, channel.channelId),
-              Message: examChannelHtml({ ...base, title, imagesHtml }),
-              Sent: false,
-              Sender: myName
-            },
-            chTime,
-            body
-          );
+          await sender.add({
+            Title: examChannelTitle(date),
+            NotifyDate: date,
+            ToEmail: channelTarget(channel.teamId, channel.channelId),
+            Message: examChannelHtml({ ...base, title, imagesHtml }),
+            Sent: false,
+            Sender: myName
+          }, chTime);
         } else {
           const r = await sender.postNow(channel, examChannelHtml(base), uploaded, { title: subject.trim() || undefined, image });
           if (image && r !== 'bannerImage') warn.push('Teams가 배경 이미지 배너를 받아 주지 않아 그림을 글 안에 넣었습니다.');
@@ -613,7 +589,7 @@ export function ExamView(props: IProps): React.ReactElement {
               </div>
               {chWhen === 'morning' && (
                 <p className={styles.muted}>
-                  예약 게시도 알림 배너(제목 띠·배경 이미지)로 갑니다. 아침 알림 흐름에 &lsquo;Graph HTTP 요청&rsquo; 단계가 있어야 하고(⚙️ 관리 › 알림·자동화), 없거나 Teams가 거절하면 제목을 큰 글씨로·배경 이미지는 줄여서 글로 올립니다. 예약 배너의 배경 이미지는 목록 칸 크기 때문에 조금 줄여서 담습니다.
+                  알림 배너(제목 띠·배경 이미지)는 &lsquo;지금 바로 올리기&rsquo;에서만 됩니다. 아침 예약은 흐름이 올려서 배너 대신 제목을 큰 글씨로, 배경 이미지는 줄여서 글 안에 넣습니다(iPhone Teams에선 그림이 안 보일 수 있음).
                 </p>
               )}
             </div>

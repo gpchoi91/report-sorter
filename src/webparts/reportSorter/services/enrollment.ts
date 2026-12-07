@@ -547,51 +547,6 @@ export interface IBannerImage {
 export type PostResult = 'bannerImage' | 'banner' | 'bannerInlineImage' | 'plain';
 
 /**
- * Teams '알림'(배너) 게시 본문. 배경 이미지가 있으면 uploadedImage(그림 두 장: 원본·잘라낸 것), 없으면 색 배너.
- * 예약 게시는 이 JSON을 목록에 적어 두고 흐름의 'Graph HTTP 요청'이 그대로 보낸다.
- */
-export function announcementBody(
-  html: string,
-  o: { title: string; image?: IBannerImage; files?: { id: string; url: string; name: string }[] }
-): Record<string, unknown> {
-  const id = `ann${Date.now()}`;
-  const files = o.files || [];
-  const fileTags = files.map((f) => `<attachment id="${f.id}"></attachment>`).join('');
-  const fileAtts = files.map((f) => ({ id: f.id, contentType: 'reference', contentUrl: f.url, name: f.name }));
-  const img = o.image;
-  const details = img
-    ? {
-        uploadedImageDetail: {
-          originalImage: {
-            source: '../hostedContents/1/$value',
-            width: img.width,
-            height: img.height,
-            croppedWidth: img.width,
-            croppedHeight: img.height,
-            leftMargin: 0,
-            topMargin: 0,
-            imageContentType: img.contentType
-          },
-          croppedImage: { source: '../hostedContents/2/$value' }
-        }
-      }
-    : { colorTheme: 'periwinkle' };
-  const hosted = (n: string): unknown => ({ '@microsoft.graph.temporaryId': n, contentBytes: img!.base64, contentType: img!.contentType });
-  return {
-    body: { contentType: 'html', content: `<attachment id="${id}"></attachment>${html}${fileTags}` },
-    attachments: [
-      {
-        id,
-        contentType: 'application/vnd.microsoft.teams.messaging-announcementBanner',
-        content: JSON.stringify({ title: o.title, cardImageType: img ? 'uploadedImage' : 'colorTheme', cardImageDetails: details })
-      },
-      ...fileAtts
-    ],
-    ...(img ? { hostedContents: [hosted('1'), hosted('2')] } : {})
-  };
-}
-
-/**
  * 채널에 Teams '알림'(배너 공지) 형식으로 올린다. title이 배너 큰 제목이 된다.
  * 배너 형식은 공식 문서에 없는 방식이라, 거절(400)되면 차례로 더 단순한 형식으로 다시 올린다:
  *  배경 이미지 배너 → 색 배너(+이미지는 본문에) → 제목 있는 일반 게시
