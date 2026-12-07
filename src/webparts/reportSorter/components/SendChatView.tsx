@@ -249,22 +249,8 @@ export function SendChatView(props: IProps): React.ReactElement {
   const preview = sel.length ? byId[sel[0]] : undefined;
   const targetsOf = (): ITeacher[] => sel.map((id) => byId[id]).filter((t) => !!t);
 
-  /** 고른 선생님마다 1:1 채팅으로(모임 안내) */
-  const notifyEach = async (make: (name: string) => string, onStep: (s: string) => void): Promise<INotifyResult> => {
-    const list = targetsOf();
-    const fail: string[] = [];
-    for (let i = 0; i < list.length; i++) {
-      onStep(`채팅으로 알리는 중 (${i + 1}/${list.length}) ${list[i].name}`);
-      try {
-        await graph.sendOneOnOne(myId, list[i].id, make(list[i].name));
-      } catch (e) {
-        fail.push(`${list[i].name}(${(e as Error).message})`);
-      }
-    }
-    return { ok: list.length - fail.length, fail };
-  };
-  /** 고른 선생님마다 1:1 채팅으로(투표 카드). withMessage면 입력 칸의 메시지·파일을 먼저 보낸다 */
-  const deliverEach = async (card: Record<string, unknown>, cardHtml: string, onStep: (s: string) => void, withMessage: boolean): Promise<INotifyResult> => {
+  /** 고른 선생님마다 1:1 채팅으로 post를 보낸다. withMessage면 입력 칸의 메시지·파일을 먼저 보내고 칸을 비운다 */
+  const sendEach = async (post: (chatId: string, name: string) => Promise<void>, what: string, onStep: (s: string) => void, withMessage: boolean): Promise<INotifyResult> => {
     const list = targetsOf();
     const fail: string[] = [];
     const body = withMessage && editor.current ? editor.current.getHtml() : '';
@@ -275,11 +261,11 @@ export function SendChatView(props: IProps): React.ReactElement {
     }
     const withMsg = !!body || att.length > 0 || (withMessage && images.length > 0);
     for (let i = 0; i < list.length; i++) {
-      onStep(`${withMsg ? '메시지와 ' : ''}투표 보내는 중 (${i + 1}/${list.length}) ${list[i].name}`);
+      onStep(`${withMsg ? '메시지와 ' : ''}${what} 보내는 중 (${i + 1}/${list.length}) ${list[i].name}`);
       try {
         const chatId = await graph.oneOnOneChat(myId, list[i].id);
         if (withMsg) await postChatMessage(graph, chatId, personalizeHtml(body, list[i].name), att, importance, images);
-        await postCardMessage(graph, chatId, card, cardHtml);
+        await post(chatId, list[i].name);
       } catch (e) {
         fail.push(`${list[i].name}(${(e as Error).message})`);
       }
@@ -297,6 +283,12 @@ export function SendChatView(props: IProps): React.ReactElement {
     }
     return { ok: list.length - fail.length, fail };
   };
+  /** 모임 안내: 고른 선생님마다 1:1 채팅으로. withMessage면 입력 칸의 메시지·파일을 먼저 보낸다 */
+  const notifyEach = (make: (name: string) => string, onStep: (s: string) => void, withMessage: boolean): Promise<INotifyResult> =>
+    sendEach((chatId, name) => postChatMessage(graph, chatId, make(name), []).then(() => undefined), '모임 안내', onStep, withMessage);
+  /** 투표 카드: 고른 선생님마다 1:1 채팅으로. withMessage면 입력 칸의 메시지·파일을 먼저 보낸다 */
+  const deliverEach = (card: Record<string, unknown>, cardHtml: string, onStep: (s: string) => void, withMessage: boolean): Promise<INotifyResult> =>
+    sendEach((chatId) => postCardMessage(graph, chatId, card, cardHtml).then(() => undefined), '투표', onStep, withMessage);
   const showPoll = (id: string): void => {
     setSheet(undefined);
     setPollOpen(id);
@@ -590,7 +582,18 @@ export function SendChatView(props: IProps): React.ReactElement {
           <DefaultButton text="취소" onClick={() => setSaveName(undefined)} />
         </DialogFooter>
       </Dialog>
-      {sheet === 'meet' && <MeetingSheet graph={graph} data={data} config={props.config} attendees={targetsOf()} notify={notifyEach} onClose={() => setSheet(undefined)} />}
+      {sheet === 'meet' && (
+        <MeetingSheet
+          graph={graph}
+          data={data}
+          config={props.config}
+          attendees={targetsOf()}
+          message={html}
+          fileCount={files.length + images.length}
+          notify={notifyEach}
+          onClose={() => setSheet(undefined)}
+        />
+      )}
       {sheet === 'poll' && (
         <PollSheet
           graph={graph}

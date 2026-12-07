@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Checkbox, DefaultButton, Dropdown, Link, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { safeChatHtml } from './safeHtml';
 import { Sheet } from './Sheet';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph } from '../services/graph';
@@ -42,7 +43,10 @@ interface IProps {
   config: IAppConfig;
   attendees: ITeacher[];
   /** 채팅으로 알리기: 선생님 이름을 받아 글을 만드는 함수를 받아 보낸다 */
-  notify: (html: (name: string) => string, onStep: (s: string) => void) => Promise<INotifyResult>;
+  notify: (html: (name: string) => string, onStep: (s: string) => void, withMessage: boolean) => Promise<INotifyResult>;
+  /** 입력 칸에 써 둔 메시지(HTML)·파일 수: 있으면 '함께 보내기'를 보여 준다 */
+  message?: string;
+  fileCount?: number;
   onClose: () => void;
 }
 
@@ -80,6 +84,8 @@ export function MeetingSheet(props: IProps): React.ReactElement {
     note: ''
   }));
   const [chat, setChat] = React.useState(true);
+  const hasMessage = !!props.message || !!props.fileCount;
+  const [withMessage, setWithMessage] = React.useState(true);
   const [grid, setGrid] = React.useState<IScheduleGrid | null>();
   const [availOn, setAvailOn] = React.useState(false);
   const [avail, setAvail] = React.useState<{ [email: string]: Avail[] }>();
@@ -151,7 +157,7 @@ export function MeetingSheet(props: IProps): React.ReactElement {
       let sent: INotifyResult | undefined;
       if (chat) {
         setStep('채팅으로 알리는 중...');
-        sent = await props.notify((name) => meetingHtml({ d, joinUrl: r.joinUrl, name, count: attendees.length + 1 }), setStep);
+        sent = await props.notify((name) => meetingHtml({ d, joinUrl: r.joinUrl, name, count: attendees.length + 1 }), setStep, hasMessage && withMessage);
       }
       audit('chat', '모임 예약', attendees.length, `${d.title} ${meetingWhen(d)}`);
       setResult({ joinUrl: r.joinUrl, webLink: r.webLink, sent });
@@ -206,7 +212,7 @@ export function MeetingSheet(props: IProps): React.ReactElement {
         <div>
           <MessageBar messageBarType={result.sent && result.sent.fail.length ? MessageBarType.warning : MessageBarType.success} isMultiline>
             <b>{d.title}</b> 모임을 만들었습니다 ({meetingWhen(d)}). {attendees.length}명에게 Outlook 초대가 갔습니다.
-            {result.sent && ` 채팅 알림 ${result.sent.ok}명.`}
+            {result.sent && ` 채팅 알림${hasMessage && withMessage ? '(입력 칸 메시지와 함께)' : ''} ${result.sent.ok}명.`}
             {result.sent && result.sent.fail.length > 0 && ` 채팅을 못 보낸 분: ${result.sent.fail.join(', ')}`}
           </MessageBar>
           <p>
@@ -394,6 +400,19 @@ export function MeetingSheet(props: IProps): React.ReactElement {
             <Checkbox label="Teams 온라인 모임으로 (참가 링크 만들기)" checked={d.online} onChange={(_, v) => set({ online: !!v })} disabled={phase !== 'edit'} />
             <Checkbox label={attendees.length > 1 ? '선생님마다 1:1 채팅으로도 알리기' : '채팅으로도 알리기'} checked={chat} onChange={(_, v) => setChat(!!v)} disabled={phase !== 'edit'} />
           </div>
+          {chat && hasMessage && (
+            <div style={{ marginTop: 10 }}>
+              <Checkbox
+                label={`입력 칸에 쓴 메시지${props.fileCount ? `·파일 ${props.fileCount}개` : ''}도 함께 보내기 (메시지 다음에 모임 안내가 갑니다)`}
+                checked={withMessage}
+                onChange={(_, v) => setWithMessage(!!v)}
+                disabled={phase !== 'edit'}
+              />
+              {withMessage && props.message && (
+                <div className={`${styles.chatPreviewBody} ${styles.pollMsg}`} dangerouslySetInnerHTML={{ __html: safeChatHtml(props.message) }} />
+              )}
+            </div>
+          )}
           {problem && d.title.trim() && <p className={styles.badText}>{problem}</p>}
           {err && (
             <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 10 } }}>

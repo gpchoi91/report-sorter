@@ -284,14 +284,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
     const r = await dc.messages(chatId);
     setMsgs((m) => mergeMsgs(m, r.items));
   };
-  const notifyOne = async (make: (name: string) => string): Promise<INotifyResult> => {
-    if (!sel || !chatId) return { ok: 0, fail: [] };
-    await dc.send(chatId, make(sel.name));
-    audit('chat', '1:1 대화 보냄', 1, sel.name);
-    await refresh().catch(() => undefined);
-    return { ok: 1, fail: [] };
-  };
-  const deliverOne = async (card: Record<string, unknown>, cardHtml: string, onStep: (s: string) => void, withMessage: boolean): Promise<INotifyResult> => {
+  const sendOne = async (post: (chatId: string, name: string) => Promise<void>, what: string, onStep: (s: string) => void, withMessage: boolean): Promise<INotifyResult> => {
     if (!sel || !chatId) return { ok: 0, fail: [] };
     if (withMessage) {
       // 입력 칸의 메시지·파일을 먼저 보내고 칸을 비운다
@@ -306,12 +299,20 @@ export function DirectChatView(props: IProps): React.ReactElement {
       setFiles([]);
       setPasted([]);
       setImportance('normal');
+      setQuote(undefined);
     }
-    onStep('투표 보내는 중...');
-    await postCardMessage(graph, chatId, card, cardHtml);
+    onStep(`${what} 보내는 중...`);
+    await post(chatId, sel.name);
     await refresh().catch(() => undefined);
     return { ok: 1, fail: [] };
   };
+  const notifyOne = (make: (name: string) => string, onStep: (s: string) => void, withMessage: boolean): Promise<INotifyResult> =>
+    sendOne(async (id, name) => {
+      await dc.send(id, make(name));
+      audit('chat', '1:1 대화 보냄', 1, name);
+    }, '모임 안내', onStep, withMessage);
+  const deliverOne = (card: Record<string, unknown>, cardHtml: string, onStep: (s: string) => void, withMessage: boolean): Promise<INotifyResult> =>
+    sendOne((id) => postCardMessage(graph, id, card, cardHtml).then(() => undefined), '투표', onStep, withMessage);
 
   const cardEl = (c: IChatCard, key: string): React.ReactElement => (
     <div key={key} className={styles.pollCard}>
@@ -704,7 +705,10 @@ export function DirectChatView(props: IProps): React.ReactElement {
                     <button type="button" className={styles.ceBtn} title="파일 붙이기" aria-label="파일 붙이기" disabled={!!step} onClick={() => fileRef.current?.click()}>
                       📎
                     </button>
-                    <button type="button" className={styles.ceBtn} title="모임 예약" aria-label="모임 예약" disabled={!!step || !chatId} onClick={() => setSheet('meet')}>
+                    <button type="button" className={styles.ceBtn} title="모임 예약" aria-label="모임 예약" disabled={!!step || !chatId} onClick={() => {
+                        setPollMsg(editor.current ? editor.current.getHtml() : '');
+                        setSheet('meet');
+                      }}>
                       📅
                     </button>
                     <button type="button" className={styles.ceBtn} title="투표 만들기" aria-label="투표 만들기" disabled={!!step || !chatId}
@@ -766,7 +770,16 @@ export function DirectChatView(props: IProps): React.ReactElement {
         </Sheet>
       )}
       {sel && sheet === 'meet' && (
-        <MeetingSheet graph={graph} data={data} config={props.config} attendees={[sel]} notify={(make) => notifyOne(make)} onClose={() => setSheet(undefined)} />
+        <MeetingSheet
+          graph={graph}
+          data={data}
+          config={props.config}
+          attendees={[sel]}
+          message={pollMsg}
+          fileCount={files.length + pasted.length}
+          notify={notifyOne}
+          onClose={() => setSheet(undefined)}
+        />
       )}
       {sel && sheet === 'poll' && (
         <PollSheet
