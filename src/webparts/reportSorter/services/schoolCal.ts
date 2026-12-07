@@ -7,6 +7,16 @@ import { INeisEvent, INeisSettings, hasNeis, loadSchoolEvents } from './neis';
 export interface ISchoolCalSettings {
   /** Outlook 게시 일정 ICS 주소 */
   url?: string;
+  /** 관리자가 올린 ICS 파일을 설정 폴더 '학사력.json'에 저장한 때(주소를 못 읽으면 이것을 씀) */
+  file?: string;
+}
+
+export const CAL_FILE = '학사력.json';
+
+export interface IStoredCal {
+  at: string;
+  by: string;
+  events: ICalEvent[];
 }
 
 export interface ICalEvent {
@@ -132,7 +142,9 @@ export async function loadCalendarEvents(
   neis: INeisSettings | undefined,
   cal: ISchoolCalSettings | undefined,
   from: string,
-  to: string
+  to: string,
+  /** 설정 폴더에 저장한 학사력(관리자가 ICS 파일을 올렸을 때) */
+  stored?: () => Promise<ICalEvent[] | undefined>
 ): Promise<{ ev: { [date: string]: INeisEvent }; warn: string[] }> {
   const warn: string[] = [];
   const ev: { [date: string]: INeisEvent } = {};
@@ -145,17 +157,22 @@ export async function loadCalendarEvents(
     }
   };
   const jobs: Promise<void>[] = [];
+  const put = (list: ICalEvent[]): void => {
+    const m = eventsInRange(list, from, to);
+    Object.keys(m).forEach((d) => m[d].forEach((n) => add(d, n, false)));
+  };
+  const fromFile = async (why?: string): Promise<void> => {
+    const list = cal && cal.file && stored ? await stored().catch(() => undefined) : undefined;
+    if (list) put(list);
+    else if (why) warn.push(why);
+  };
   if (cal && cal.url && cal.url.trim())
     jobs.push(
       loadIcs(cal.url.trim())
-        .then((list) => {
-          const m = eventsInRange(list, from, to);
-          Object.keys(m).forEach((d) => m[d].forEach((n) => add(d, n, false)));
-        })
-        .catch((e) => {
-          warn.push((e as Error).message);
-        })
+        .then(put)
+        .catch((e) => fromFile((e as Error).message))
     );
+  else if (cal && cal.file) jobs.push(fromFile('올린 학사력 파일을 읽지 못했습니다.'));
   let neisEv: { [date: string]: INeisEvent } | undefined;
   if (hasNeis(neis))
     jobs.push(
@@ -173,5 +190,22 @@ export async function loadCalendarEvents(
 }
 
 export function hasCalendar(neis: INeisSettings | undefined, cal: ISchoolCalSettings | undefined): boolean {
-  return hasNeis(neis) || !!(cal && cal.url && cal.url.trim());
+  return hasNeis(neis) || !!(cal && ((cal.url && cal.url.trim()) || cal.file));
+}
+
+let storedCache: { key: string; p: Promise<ICalEvent[] | undefined> } | undefined;
+
+/** 설정 폴더 '학사력.json'을 읽는 함수(한 번 읽으면 앱을 닫을 때까지 재사용) */
+export function storedCalLoader(read: (rel: string) => Promise<IStoredCal | undefined>, version: string | undefined): () => Promise<ICalEvent[] | undefined> {
+  return () => {
+    const key = version || '';
+    if (!storedCache || storedCache.key !== key) {
+      const p = read(CAL_FILE).then((x) => (x && Array.isArray(x.events) ? x.events : undefined));
+      storedCache = { key, p };
+      p.catch(() => {
+        storedCache = undefined;
+      });
+    }
+    return storedCache.p;
+  };
 }

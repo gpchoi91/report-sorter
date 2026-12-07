@@ -8,7 +8,8 @@ import { myChangeNotices, myRow, slotsOn, targetDay } from '../services/today';
 import { DutyStore, IMyDuty, dayLabel, dutiesOf, slotDesc } from '../services/duty';
 import { userGet, userSet } from '../services/store';
 import { IMeal, INeisEvent, hasNeis, loadMeals } from '../services/neis';
-import { hasCalendar, loadCalendarEvents } from '../services/schoolCal';
+import { IStoredCal, hasCalendar, loadCalendarEvents, storedCalLoader } from '../services/schoolCal';
+import { readJson } from '../services/store';
 
 /** 처음 화면 맨 위 카드: 오늘(주말이면 다음 월요일) 내 수업·바뀐 수업·내 당번 */
 
@@ -74,7 +75,7 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
     }
     if (showWeek) {
       const w = weekOf(target.date);
-      loadCalendarEvents(neis, data.settings.schoolCal, w.from, w.to)
+      loadCalendarEvents(neis, data.settings.schoolCal, w.from, w.to, storedCalLoader((rel) => readJson<IStoredCal>(graph, data.settingsLoc, rel), data.settings.schoolCal && data.settings.schoolCal.file))
         .then((r) => {
           const v = Object.keys(r.ev).sort().map((d) => r.ev[d]);
           if (alive) setWeek(!v.length && r.warn.length ? { st: 'error', msg: r.warn.join(' ') } : { st: 'ok', v, msg: r.warn.join(' ') || undefined });

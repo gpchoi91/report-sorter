@@ -12,7 +12,7 @@ import { htmlToText, myRow, noticeLines, slotsOn } from './today';
 import { loadSchedule } from './scheduleSource';
 import { DutyStore, dayLabel, dutiesOf, slotDesc } from './duty';
 import { hasNeis, loadMeals } from './neis';
-import { hasCalendar, loadCalendarEvents } from './schoolCal';
+import { IStoredCal, hasCalendar, loadCalendarEvents, storedCalLoader } from './schoolCal';
 import { offDayOf } from './holidays';
 import { isoDate } from './dates';
 import { pool } from './circular';
@@ -181,7 +181,7 @@ export async function refreshDigests(env: IDigestEnv, opt: { emails?: string[]; 
   const book = need('duty') ? await new DutyStore(graph, loc).load().catch(() => undefined) : undefined;
   const events =
     hasCalendar(neis, data.settings.schoolCal) && (need('events') || useNeis)
-      ? await loadCalendarEvents(neis, data.settings.schoolCal, dates[0], dates[dates.length - 1])
+      ? await loadCalendarEvents(neis, data.settings.schoolCal, dates[0], dates[dates.length - 1], storedCalLoader((rel) => readJson<IStoredCal>(graph, loc, rel), data.settings.schoolCal && data.settings.schoolCal.file))
           .then((r) => r.ev)
           .catch(() => undefined)
       : undefined;

@@ -7,13 +7,19 @@ import { saveBlob, XLSX_TYPE } from '../services/download';
 import { audit } from '../services/audit';
 import { Segment } from './LookupView';
 import { INeisEvent, INeisSettings } from '../services/neis';
-import { ISchoolCalSettings, hasCalendar, loadCalendarEvents } from '../services/schoolCal';
+import { ICalEvent, ISchoolCalSettings, hasCalendar, loadCalendarEvents } from '../services/schoolCal';
 import { OffKind, WORK_DAY } from '../services/holidays';
 
 /** 그 달 NEIS 학사일정(인증키가 있을 때만). 하루 동안 이 기기에 캐시 */
-export function useNeisEvents(neis: INeisSettings | undefined, cal: ISchoolCalSettings | undefined, from: string, to: string): { ev: { [date: string]: INeisEvent }; msg?: string } {
+export function useNeisEvents(
+  neis: INeisSettings | undefined,
+  cal: ISchoolCalSettings | undefined,
+  from: string,
+  to: string,
+  stored?: () => Promise<ICalEvent[] | undefined>
+): { ev: { [date: string]: INeisEvent }; msg?: string } {
   const [st, setSt] = React.useState<{ ev: { [date: string]: INeisEvent }; msg?: string }>({ ev: {} });
-  const key = `${neis && neis.key}|${cal && cal.url}`;
+  const key = `${neis && neis.key}|${cal && cal.url}|${cal && cal.file}`;
   React.useEffect(() => {
     if (!hasCalendar(neis, cal)) {
       setSt({ ev: {} });
@@ -21,7 +27,7 @@ export function useNeisEvents(neis: INeisSettings | undefined, cal: ISchoolCalSe
     }
     let alive = true;
     setSt({ ev: {}, msg: '학사일정 불러오는 중…' });
-    loadCalendarEvents(neis, cal, from, to)
+    loadCalendarEvents(neis, cal, from, to, stored)
       .then((r) => alive && setSt({ ev: r.ev, msg: r.warn.length ? `학사일정 일부를 불러오지 못했습니다: ${r.warn.join(' ')}` : undefined }))
       .catch((e) => alive && setSt({ ev: {}, msg: `학사일정을 불러오지 못했습니다: ${(e as Error).message}` }));
     return () => {

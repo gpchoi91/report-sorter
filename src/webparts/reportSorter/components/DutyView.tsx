@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { refreshDigests } from '../services/todayDigest';
+import { IStoredCal, storedCalLoader } from '../services/schoolCal';
+import { readJson } from '../services/store';
 import {
   Checkbox,
   ChoiceGroup,
@@ -1185,7 +1187,8 @@ function PlanTab(ctx: ICtx): React.ReactElement {
   dates.sort();
   // 공휴일·당번 없는 날(빗금, 순번 채우기·엑셀에서 빠짐)
   const offDays = (ctx.data.settings.duty && ctx.data.settings.duty.offDays) || {};
-  const neis = useNeisEvents(ctx.data.settings.neis, ctx.data.settings.schoolCal, from, to);
+  const calSet = ctx.data.settings.schoolCal;
+  const neis = useNeisEvents(ctx.data.settings.neis, calSet, from, to, storedCalLoader((rel) => readJson<IStoredCal>(ctx.graph, ctx.data.settingsLoc, rel), calSet && calSet.file));
   const offOf = (d: string): ReturnType<typeof offDayOf> => offDayOf(d, offDays, neis.ev);
   const workDates = dates.filter((d) => !offOf(d));
   const known = nameOptions(ctx).map((o) => String(o.key));

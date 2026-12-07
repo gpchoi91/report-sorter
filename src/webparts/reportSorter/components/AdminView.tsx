@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { NEIS_DEFAULT, checkNeis, hasNeis } from '../services/neis';
-import { checkSchoolCal } from '../services/schoolCal';
+import { writeJson } from '../services/store';
+import { CAL_FILE, IStoredCal, checkSchoolCal, parseIcs } from '../services/schoolCal';
 import {
   DefaultButton,
   Dropdown,
@@ -1362,12 +1363,31 @@ function SchoolCalBox(props: IProps): React.ReactElement {
   };
   const put = (v: string | undefined): void => {
     const next = { ...data.settings };
-    if (v) next.schoolCal = { url: v };
+    const file = data.settings.schoolCal && data.settings.schoolCal.file;
+    if (v) next.schoolCal = { url: v, file };
+    else if (file) next.schoolCal = { file };
     else delete next.schoolCal;
     save(next, 'schoolCal', '학교 학사력 주소')
       .then(() => setUrl(''))
       .catch(() => undefined);
   };
+  const fileRef = React.useRef<HTMLInputElement>(null);
+  const upload = async (f: File): Promise<void> => {
+    setCheck({ busy: true });
+    try {
+      const events = parseIcs(await f.text());
+      if (!events.length) throw new Error('파일에서 일정을 찾지 못했습니다. Outlook 학사력의 .ics 파일인지 확인해 주세요.');
+      const at = new Date().toISOString();
+      const stored: IStoredCal = { at, by: data.me.displayName || '', events };
+      await writeJson(props.graph, data.settingsLoc, CAL_FILE, stored);
+      await save({ ...data.settings, schoolCal: { ...(data.settings.schoolCal || {}), file: at } }, 'schoolCal', '학교 학사력 파일');
+      const ds = events.map((e) => e.start).sort();
+      setCheck({ ok: true, text: `올렸습니다: 일정 ${events.length}개 (${ds[0]} ~ ${ds[ds.length - 1]})` });
+    } catch (e) {
+      setCheck({ ok: false, text: (e as Error).message });
+    }
+  };
+  const fileAt = data.settings.schoolCal && data.settings.schoolCal.file;
   const bad = !!url.trim() && !/^https:\/\/.+\.ics(\?.*)?$/i.test(url.trim());
   return (
     <div className={styles.personCard} style={{ marginTop: 12 }}>
@@ -1384,6 +1404,23 @@ function SchoolCalBox(props: IProps): React.ReactElement {
         <DefaultButton text="연결 확인" disabled={(check && check.busy) || (!url.trim() && !cur) || bad} onClick={runCheck} />
         <PrimaryButton text="저장" disabled={!url.trim() || bad || st.busy} onClick={() => put(url.trim())} />
         {cur && <DefaultButton text="주소 지우기" disabled={st.busy} onClick={() => put(undefined)} />}
+      </div>
+      <div style={{ display: 'flex', gap: 6, marginTop: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+        <input
+          ref={fileRef}
+          type="file"
+          accept=".ics,text/calendar"
+          style={{ display: 'none' }}
+          onChange={(e) => {
+            const f = e.target.files && e.target.files[0];
+            e.target.value = '';
+            if (f) upload(f).catch(() => undefined);
+          }}
+        />
+        <DefaultButton text="📤 ICS 파일 올리기" disabled={st.busy || (check && check.busy)} onClick={() => fileRef.current && fileRef.current.click()} />
+        <span className={styles.muted}>
+          {fileAt ? `올린 파일: ${fileAt.slice(0, 10)} 기준. ` : ''}주소로 읽지 못할 때 이 파일을 씁니다. 학사력이 바뀌면 Outlook에서 다시 받아 올려 주세요.
+        </span>
       </div>
       {check && <div className={check.busy ? styles.muted : check.ok ? styles.okText : styles.badText}>{check.busy ? '확인 중…' : check.text}</div>}
       <SaveMsg msg={st.msg} />
