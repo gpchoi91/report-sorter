@@ -72,7 +72,6 @@ import {
 } from '../services/duty';
 import { buildMonthSheet } from '../services/dutyBook';
 import { DutyFilesMaker, DutyOpenLink } from './DutyFiles';
-import { DutyPoolPanel } from './DutyPool';
 import { BEFORE_CHOICES, DutyReminders, IRemindEntry, IRemindItem, beforeLabel, notifyWindow, planReminders } from '../services/dutyRemind';
 import { ManagerPicker } from './ManagerPicker';
 import { Segment } from './LookupView';
@@ -88,7 +87,7 @@ interface IProps {
   onSettings: (s: IAppSettings) => void;
 }
 
-type Tab = 'mine' | 'table' | 'requests' | 'plan' | 'notice' | 'pool';
+type Tab = 'mine' | 'table' | 'requests' | 'plan' | 'notice';
 
 /** 이 화면에서 함께 쓰는 값 */
 interface ICtx extends IProps {
@@ -141,7 +140,7 @@ export function DutyView(props: IProps): React.ReactElement {
   const [err, setErr] = React.useState<string | undefined>();
   const [teachers, setTeachers] = React.useState<ITeacher[] | undefined>();
   const isMgr = DUTY_KINDS.some((k) => isDutyManager(config, data, shortName(data.me.displayName), k.key));
-  const firstTab = useFirstTab('duty', { requests: isMgr, plan: isMgr, notice: isMgr, pool: isMgr }) as Tab;
+  const firstTab = useFirstTab('duty', { requests: isMgr, plan: isMgr, notice: isMgr }) as Tab;
   const [tab, setTab] = React.useState<Tab>(firstTab);
   const [editKind, setEditKind] = React.useState<IDutyKind | undefined>();
   const [note, setNote] = React.useState<string | undefined>();
@@ -332,7 +331,7 @@ export function DutyView(props: IProps): React.ReactElement {
         feature="duty"
         selected={tab}
         onSelect={(k) => setTab(k as Tab)}
-        show={{ requests: myKinds.length > 0, plan: myKinds.length > 0, notice: myKinds.length > 0, pool: myKinds.length > 0 }}
+        show={{ requests: myKinds.length > 0, plan: myKinds.length > 0, notice: myKinds.length > 0 }}
         counts={{ requests: pending.length || undefined }}
         headersOnly
       />
@@ -342,7 +341,6 @@ export function DutyView(props: IProps): React.ReactElement {
         {tab === 'requests' && myKinds.length > 0 && <RequestsTab {...ctx} />}
         {tab === 'plan' && myKinds.length > 0 && <PlanTab {...ctx} />}
         {tab === 'notice' && myKinds.length > 0 && <NoticeTab {...ctx} />}
-        {tab === 'pool' && myKinds.length > 0 && <DutyPoolPanel data={data} graph={graph} onSettings={props.onSettings} kinds={myKinds} onSheet={load} hideOpen />}
       </div>
       {editKind && (
         <ManagerPicker

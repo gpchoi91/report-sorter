@@ -1,5 +1,5 @@
 /** 앱 버전(package.json과 같이 올린다) */
-export const APP_VERSION = '1.43.2';
+export const APP_VERSION = '1.43.3';
 
 /** 앱이 쓰는 Microsoft Graph 위임 권한 */
 export const REQUIRED_SCOPES: { scope: string; why: string }[] = [

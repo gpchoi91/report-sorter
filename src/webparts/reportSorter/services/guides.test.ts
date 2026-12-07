@@ -48,7 +48,7 @@ describe('guides', () => {
   it('탭 순서·이름을 얹고, 모르는 탭은 버리고 빠진 탭은 뒤에 붙인다', () => {
     const texts = { tabs: { duty: { order: ['table', 'zzz', 'notice', 'table'], names: { table: ' 전체 당번표 ', mine: '' } } } };
     const list = featureTabs('duty', texts);
-    expect(list.map((t) => t.key)).toEqual(['table', 'notice', 'mine', 'requests', 'plan', 'pool']);
+    expect(list.map((t) => t.key)).toEqual(['table', 'notice', 'mine', 'requests', 'plan']);
     expect(list[0].name).toBe('전체 당번표');
     expect(list[2].name).toBe('내 당번');
     expect(firstTab('duty', texts)).toBe('table');
