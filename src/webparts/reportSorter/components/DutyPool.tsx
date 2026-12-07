@@ -234,7 +234,7 @@ export function SourceEditor(p: {
 // ---------------------------------------------------------------- 지도 당번 선생님
 
 /** 지도마다 들어가는 선생님: 그룹을 고르고 그 안에서 뺄 분을 빼서, 그 지도 당번표 엑셀 '선생님' 시트에 넣는다 */
-export function DutyPoolPanel(props: IBase & { onSettings: (s: IAppSettings) => void; kinds: IDutyKind[]; onSheet?: () => void }): React.ReactElement {
+export function DutyPoolPanel(props: IBase & { onSettings: (s: IAppSettings) => void; kinds: IDutyKind[]; onSheet?: () => void; hideOpen?: boolean }): React.ReactElement {
   const { data, graph } = props;
   const [kind, setKind] = React.useState<IDutyKind>(props.kinds[0] || DUTY_KINDS[0]);
   const [st, setSt] = React.useState<{ busy: boolean; msg?: { ok: boolean; text: string } }>({ busy: false });
@@ -286,6 +286,7 @@ export function DutyPoolPanel(props: IBase & { onSettings: (s: IAppSettings) => 
   };
   return (
     <div>
+      {!props.hideOpen && (
       <div className={styles.dutyKindChips} style={{ alignItems: 'center' }}>
         <span className={styles.muted}>당번표 엑셀:</span>
         {files === undefined && <span className={styles.muted}>확인하는 중…</span>}
@@ -300,6 +301,7 @@ export function DutyPoolPanel(props: IBase & { onSettings: (s: IAppSettings) => 
             )
           )}
       </div>
+      )}
       <div className={styles.dutyKindChips} style={{ marginBottom: 8 }}>
         {props.kinds.map((k) => (
           <button

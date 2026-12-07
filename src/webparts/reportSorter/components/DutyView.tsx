@@ -36,7 +36,6 @@ import {
   DUTY_KINDS,
   DutyStore,
   IDutyBook,
-  IDutyTeacher,
   IDutyDay,
   IDutyKind,
   IDutyRequest,
@@ -343,7 +342,7 @@ export function DutyView(props: IProps): React.ReactElement {
         {tab === 'requests' && myKinds.length > 0 && <RequestsTab {...ctx} />}
         {tab === 'plan' && myKinds.length > 0 && <PlanTab {...ctx} />}
         {tab === 'notice' && myKinds.length > 0 && <NoticeTab {...ctx} />}
-        {tab === 'pool' && myKinds.length > 0 && <DutyPoolPanel data={data} graph={graph} onSettings={props.onSettings} kinds={myKinds} onSheet={load} />}
+        {tab === 'pool' && myKinds.length > 0 && <DutyPoolPanel data={data} graph={graph} onSettings={props.onSettings} kinds={myKinds} onSheet={load} hideOpen />}
       </div>
       {editKind && (
         <ManagerPicker
@@ -1276,7 +1275,6 @@ function PlanTab(ctx: ICtx): React.ReactElement {
             ctx.refresh();
           }}
         />
-        {ctx.admin && <TeacherSheetButton ctx={ctx} />}
       </div>
       <div className={styles.muted}>한 자리만 쉬는 날은 그 칸에 &lsquo;없음&rsquo;을 적으세요(알림·횟수·순번 채우기에서 빠집니다). 하루 전체가 쉬면 비고의 &lsquo;없음&rsquo;을 누르세요.</div>
       {neis.msg && <div className={styles.muted}>{neis.msg}</div>}
@@ -1441,46 +1439,6 @@ function RotatePanel(p: {
   );
 }
 
-function TeacherSheetButton(p: { ctx: ICtx }): React.ReactElement {
-  const { ctx } = p;
-  const [ask, askEl] = useConfirm();
-  const [busy, setBusy] = React.useState(false);
-  const go = async (): Promise<void> => {
-    const list = dutyPool(ctx.teachers || []).map((t) => ({ name: t.name, email: t.email })).sort((a, b) => a.name.localeCompare(b.name, 'ko'));
-    if (!list.length) return;
-    if (!(await ask(`선생님 명단이 바뀌었을 때 하는 일입니다.\n지도별 당번표 엑셀 '선생님' 시트를 다시 넣을까요? '지도 당번 선생님' 탭에서 정한 지도는 그 명단(뺀 분 제외)으로, 정하지 않은 지도는 지금 명단(교사 계정 t000@ ${list.length}명)에 맞춥니다. (횟수 수식은 그대로)`, '바꾸기'))) return;
-    setBusy(true);
-    try {
-      // '지도 당번 선생님' 탭에서 정한 지도는 그 명단(뺀 분 제외)으로
-      const pools = (ctx.data.settings.duty && ctx.data.settings.duty.pool) || {};
-      const upn = ctx.data.me.userPrincipalName || ctx.data.me.mail || '';
-      const fixed: { [kind: string]: IDutyTeacher[] } = {};
-      for (const k of DUTY_KINDS) {
-        const src = pools[k.key];
-        if (!src || (!src.groups.length && !(src.include || []).length)) continue;
-        const got = await loadTeacherList(ctx.graph, { groups: src.groups, include: src.include || [], exclude: (src.exclude || []).map((x) => x.toLowerCase()) }, upn);
-        fixed[k.key] = dutyPool(got).map((t) => ({ name: t.name, email: t.email }));
-      }
-      await ctx.store.writeTeachers(list, fixed);
-      audit('duty', '선생님 시트 새로 넣기', list.length);
-      ctx.refresh();
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <span className={styles.sheetBtnWrap}>
-      {askEl}
-      <DefaultButton
-        text={busy ? '넣는 중...' : '선생님 명단 새로 넣기'}
-        disabled={busy || !ctx.teachers}
-        onClick={go}
-        title="지도별 엑셀 '선생님' 시트를 앱 선생님 명단의 교사 계정(t000@)에 맞춥니다"
-      />
-      <span className={styles.muted}>(선생님 명단이 바뀌었을 때 해 주세요)</span>
-    </span>
-  );
-}
 
 // ---------------------------------------------------------------- 안내 보내기·예약 알림
 
