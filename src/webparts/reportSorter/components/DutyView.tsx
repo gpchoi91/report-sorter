@@ -49,6 +49,8 @@ import {
   dutyPool,
   emailOf,
   entriesOf,
+  isNoDuty,
+  NO_DUTY,
   isDutyManager,
   kindOf,
   lastBefore,
@@ -1199,7 +1201,7 @@ function PlanTab(ctx: ICtx): React.ReactElement {
     }
   const nChanged = Object.keys(changes).reduce((n, d) => n + Object.keys(changes[d]).length, 0);
   const set = (d: string, k: string, v: string): void => setDraft((x) => ({ ...x, [d]: { ...(x[d] || {}), [k]: v } }));
-  const unknown = (v: string): boolean => !!v.trim() && !known.some((n) => sameTeacher(v.trim(), n));
+  const unknown = (v: string): boolean => !!v.trim() && !isNoDuty(v) && !known.some((n) => sameTeacher(v.trim(), n));
   const [showCounts, setShowCounts] = React.useState(true);
   const fillDraft = (fill: Draft): void =>
     setDraft((x) => {
@@ -1270,6 +1272,7 @@ function PlanTab(ctx: ICtx): React.ReactElement {
     <div>
       {askEl}
       <datalist id="duty-names">
+        <option value={NO_DUTY} />
         {known.map((n) => (
           <option key={n} value={n} />
         ))}
@@ -1294,6 +1297,7 @@ function PlanTab(ctx: ICtx): React.ReactElement {
         <DefaultButton text={showRotate ? '순번 채우기 닫기' : '🔁 순번대로 채우기'} disabled={!slots.length} onClick={() => setShowRotate(!showRotate)} />
         {ctx.admin && <TeacherSheetButton ctx={ctx} />}
       </div>
+      <div className={styles.muted}>한 자리만 쉬는 날은 그 칸에 &lsquo;없음&rsquo;을 적으세요(알림·횟수·순번 채우기에서 빠집니다). 하루 전체가 쉬면 비고의 &lsquo;없음&rsquo;을 누르세요.</div>
       {neis.msg && <div className={styles.muted}>{neis.msg}</div>}
       <PlanExcelTools
         kind={kind}
@@ -1355,7 +1359,7 @@ function PlanTab(ctx: ICtx): React.ReactElement {
                     return (
                       <td key={k}>
                         <input
-                          className={`${styles.dutyInput} ${dirty ? styles.dutyDirty : ''} ${unknown(v) ? styles.dutyUnknown : ''}`}
+                          className={`${styles.dutyInput} ${dirty ? styles.dutyDirty : ''} ${unknown(v) ? styles.dutyUnknown : ''} ${isNoDuty(v) ? styles.dutyNone : ''}`}
                           list="duty-names"
                           value={v}
                           disabled={off && !v}

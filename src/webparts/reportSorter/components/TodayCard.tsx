@@ -7,7 +7,7 @@ import { ISlot } from '../services/schedule';
 import { myChangeNotices, myRow, slotsOn, targetDay } from '../services/today';
 import { DutyStore, IMyDuty, dayLabel, dutiesOf, slotDesc } from '../services/duty';
 import { userGet, userSet } from '../services/store';
-import { IMeal, hasNeis, loadMeals } from '../services/neis';
+import { IMeal, INeisEvent, hasNeis, loadMeals, loadSchoolEvents } from '../services/neis';
 
 /** 처음 화면 맨 위 카드: 오늘(주말이면 다음 월요일) 내 수업·바뀐 수업·내 당번 */
 
@@ -27,6 +27,17 @@ export interface ITodayCardProps {
   forceOpen?: boolean;
 }
 
+/** 그날이 든 주 월~금 */
+function weekOf(date: string): { from: string; to: string } {
+  const d = new Date(`${date}T00:00:00`);
+  const mon = new Date(d);
+  mon.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  const fri = new Date(mon);
+  fri.setDate(mon.getDate() + 4);
+  const f = (x: Date): string => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
+  return { from: f(mon), to: f(fri) };
+}
+
 export function TodayCard(props: ITodayCardProps): React.ReactElement {
   const { graph, config, data, myName, showDuty } = props;
   const [folded, setFolded] = React.useState<boolean>(!props.forceOpen && !!userGet('todayFolded'));
@@ -35,6 +46,7 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
   const [changes, setChanges] = React.useState<Part<string[]>>({ st: 'loading' });
   const [duties, setDuties] = React.useState<Part<IMyDuty[]>>({ st: 'loading' });
   const [meals, setMeals] = React.useState<Part<IMeal[]> & { msg?: string }>({ st: 'loading' });
+  const [week, setWeek] = React.useState<Part<INeisEvent[]> & { msg?: string }>({ st: 'loading' });
   const neis = data.settings.neis;
   const showMeal = hasNeis(neis);
 
@@ -55,8 +67,12 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
       .catch(() => put(setChanges)({ st: 'error' }));
     if (showMeal && neis) {
       loadMeals(neis, target.date)
-        .then((v) => put(setMeals)({ st: 'ok', v }))
+        .then((v) => put(setMeals)({ st: 'ok', v: v.filter((m) => m.kind !== '조식') }))
         .catch((e) => alive && setMeals({ st: 'error', msg: (e as Error).message }));
+      const w = weekOf(target.date);
+      loadSchoolEvents(neis, w.from, w.to)
+        .then((ev) => put(setWeek)({ st: 'ok', v: Object.keys(ev).sort().map((d) => ev[d]) }))
+        .catch((e) => alive && setWeek({ st: 'error', msg: (e as Error).message }));
     }
     if (showDuty) {
       new DutyStore(graph, data.settingsLoc)
@@ -151,13 +167,33 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
               (meals.v.length ? (
                 meals.v.map((m) => (
                   <div key={m.kind} className={styles.todayMeal}>
-                    {meals.v.length > 1 && <b>{m.kind}</b>}
+                    <b>{m.kind}</b>
                     <div>{m.dishes.join(' · ')}</div>
                     {m.kcal && <div className={styles.muted}>{m.kcal}</div>}
                   </div>
                 ))
               ) : (
                 <span className={styles.muted}>급식 정보가 없습니다.</span>
+              ))}
+          </div>
+        )}
+        {showMeal && (
+          <div className={styles.todayBox}>
+            <h4>🏫 이번 주 학사일정</h4>
+            {week.st === 'loading' && wait}
+            {week.st === 'error' && <span className={styles.muted}>{week.msg || '불러오지 못했습니다.'}</span>}
+            {week.st === 'ok' &&
+              (week.v.length ? (
+                <ul className={styles.todayList}>
+                  {week.v.map((e) => (
+                    <li key={e.date} className={e.date === target.date ? styles.todayNow : undefined}>
+                      <b>{dayLabel(e.date)}</b> {e.name}
+                      {e.off && <span className={styles.muted}> · 쉬는 날</span>}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <span className={styles.muted}>이번 주 학사일정이 없습니다.</span>
               ))}
           </div>
         )}

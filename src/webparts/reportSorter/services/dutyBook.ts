@@ -6,6 +6,7 @@ import {
   IDutyKind,
   IDutySlot,
   IDutyTeacher,
+  NO_DUTY,
   REQUEST_HEADERS,
   REQUEST_SHEET,
   ROSTER_HEADERS,
@@ -286,7 +287,7 @@ export async function buildMonthSheet(title: string, kinds: { kind: IDutyKind; s
     let x = 2;
     for (const k of kinds) {
       const n = Math.max(1, k.slots.length);
-      const e = entriesOf(d, k.kind, k.slots);
+      const e = entriesOf(d, k.kind, k.slots, true);
       for (let i = 0; i < n; i++) {
         const s = k.slots[i];
         const hit = s ? e.find((z) => z.slot === s.name) : undefined;
@@ -334,10 +335,10 @@ export async function buildPlanSheet(o: {
   wb.creator = '대진고 편의 기능';
   const ws = wb.addWorksheet('당번 입력');
   const list = wb.addWorksheet('선생님', { state: 'hidden' });
-  o.names.forEach((n, i) => (list.getCell(i + 1, 1).value = n));
+  [NO_DUTY, ...o.names].forEach((n, i) => (list.getCell(i + 1, 1).value = n));
   const last = 2 + o.slots.length + 1;
   ws.mergeCells(1, 1, 1, last);
-  ws.getCell(1, 1).value = `${o.title} · 이름 칸만 채우고 앱의 '엑셀 올리기'로 올리세요 (날짜·머리글은 고치지 마세요, 쉬는 날은 비워 두기)`;
+  ws.getCell(1, 1).value = `${o.title} · 이름 칸만 채우고 앱의 '엑셀 올리기'로 올리세요 (날짜·머리글은 고치지 마세요, 쉬는 날은 비워 두기, 한 자리만 쉬면 '없음')`;
   ws.getCell(1, 1).font = { bold: true, size: 12 };
   ws.getCell(1, 1).alignment = { wrapText: true, vertical: 'middle' };
   ws.getRow(1).height = 36;
@@ -370,7 +371,7 @@ export async function buildPlanSheet(o: {
     v.dataValidations.add(`${colName(2)}3:${colName(1 + o.slots.length)}${2 + o.dates.length}`, {
       type: 'list',
       allowBlank: true,
-      formulae: [`선생님!$A$1:$A$${o.names.length}`],
+      formulae: [`선생님!$A$1:$A$${o.names.length + 1}`],
       showErrorMessage: true,
       errorStyle: 'warning',
       errorTitle: '선생님 명단에 없는 이름',

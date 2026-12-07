@@ -413,18 +413,25 @@ export function dutiesOf(days: IDutyDay[], name: string, from?: string): IMyDuty
 }
 
 /** 그날 이 지도의 당번(자리·이름), 담당자가 정한 자리 순서대로 + 정하지 않은 자리 */
-export function entriesOf(day: IDutyDay | undefined, kind: IDutyKind, slots: IDutySlot[]): { slot: string; name: string }[] {
+export function entriesOf(day: IDutyDay | undefined, kind: IDutyKind, slots: IDutySlot[], withNone?: boolean): { slot: string; name: string }[] {
   if (!day) return [];
   const out: { slot: string; name: string }[] = [];
+  const ok = (v: string | undefined): boolean => !!v && (withNone || !isNoDuty(v));
   for (const s of slots) {
     const v = day.cells[sk(kind.key, s.name)];
-    if (v) out.push({ slot: s.name, name: v });
+    if (ok(v)) out.push({ slot: s.name, name: v });
   }
   for (const key of Object.keys(day.cells)) {
     const x = splitKey(key);
-    if (x.kind === kind && !slots.some((s) => s.name === x.slot)) out.push({ slot: x.slot, name: day.cells[key] });
+    if (x.kind === kind && !slots.some((s) => s.name === x.slot) && ok(day.cells[key])) out.push({ slot: x.slot, name: day.cells[key] });
   }
   return out;
+}
+
+/** 칸에 '없음'을 적으면 그날 그 자리만 당번이 없다(알림·횟수·순번에서 빠짐) */
+export const NO_DUTY = '없음';
+export function isNoDuty(v: string | undefined): boolean {
+  return !!v && v.trim() === NO_DUTY;
 }
 
 /** 이 이름이 그날 이 지도에 서는 자리(없으면 undefined) */
@@ -468,7 +475,7 @@ export function rotate(
   for (const d of dates) {
     const cur = current[d] || {};
     for (const s of keys) {
-      if (onlyEmpty && cur[s]) continue;
+      if (isNoDuty(cur[s]) || (onlyEmpty && cur[s])) continue;
       out[d] = out[d] || {};
       out[d][s] = names[i % names.length];
       i++;
@@ -981,7 +988,7 @@ export function dutyCounts(cells: { date: string; name: string }[], known: strin
   known.forEach((n) => (by[n] = by[n] || { name: n, month: 0, year: 0 }));
   for (const c of cells) {
     const v = c.name.trim();
-    if (!v) continue;
+    if (!v || isNoDuty(v)) continue;
     const name = known.find((k) => k === v) || known.find((k) => sameTeacher(v, k)) || v;
     const o = (by[name] = by[name] || { name, month: 0, year: 0 });
     o.year++;

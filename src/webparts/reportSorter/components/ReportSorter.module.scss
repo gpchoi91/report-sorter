@@ -1311,3 +1311,13 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   line-height: 1.5;
   word-break: keep-all;
 }
+
+.dutyNone {
+  color: var(--rs-muted, #6b7280);
+  background: repeating-linear-gradient(135deg, transparent 0 6px, rgba(127, 127, 127, 0.12) 6px 8px);
+}
+
+.todayNow {
+  font-weight: 600;
+  color: var(--rs-accent, #4f46e5);
+}
