@@ -261,6 +261,18 @@ function BookDialog(
     return b && b.byEmail !== me.email ? b : undefined;
   };
 
+  /** 자동 안내 문구 + 덧붙일 말 */
+  const noticeFor = (slots: { date: string; period: number }[]): string =>
+    bookingNoticeHtml({
+      room: room.name,
+      by: me.name,
+      what,
+      slots,
+      dayLabel,
+      note: notify.note,
+      appName: p.appName || '대진고 편의 기능',
+      link: featureLink(p.appLink, 'rooms')
+    });
   const go = async (): Promise<void> => {
     setBusy(true);
     setErr(undefined);
@@ -276,17 +288,7 @@ function BookDialog(
       // 안내 채팅(켰을 때만, 실제로 잡은 칸만 알린다)
       let sent = '';
       if (notify.on && notify.ids.length && r.ok.length) {
-        const okSlots = r.ok.map((k) => splitSlot(k));
-        const html = bookingNoticeHtml({
-          room: room.name,
-          by: me.name,
-          what,
-          slots: okSlots,
-          dayLabel,
-          note: notify.note,
-          appName: p.appName || '대진고 편의 기능',
-          link: featureLink(p.appLink, 'rooms')
-        });
+        const html = noticeFor(r.ok.map((k) => splitSlot(k)));
         const failed: string[] = [];
         let n = 0;
         for (const id of notify.ids) {
@@ -354,7 +356,10 @@ function BookDialog(
         onChange={(_, o) => o && setWeeks(Number(o.key))}
         styles={{ root: { marginTop: 10 } }}
       />
-      <RoomNotify graph={p.graph} config={p.config} data={p.data} value={notify} onChange={setNotify} onTeachers={(t) => (teachersRef.current = t)} busy={busy} />
+      <RoomNotify graph={p.graph} config={p.config} data={p.data} value={notify} onChange={setNotify} onTeachers={(t) => (teachersRef.current = t)}
+        busy={busy}
+        preview={noticeFor(repeatDates(at.date, weeks).reduce<{ date: string; period: number }[]>((a, d) => a.concat(pers.map((per) => ({ date: d, period: per }))), []))}
+      />
       {err && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 10 } }}>
           {err}

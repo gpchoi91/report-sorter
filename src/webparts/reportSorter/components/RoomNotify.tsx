@@ -5,6 +5,7 @@ import { DEFAULT_CONFIG, IAppConfig, IAppData } from '../services/config';
 import { Graph } from '../services/graph';
 import { ITeacher, loadSavedGroups, loadTeacherList, teacherSource } from '../services/teachers';
 import { RecipientPicker } from './RecipientPicker';
+import { useSubjects } from './useSubjects';
 
 export interface IRoomNotify {
   on: boolean;
@@ -21,10 +22,13 @@ export function RoomNotify(p: {
   onChange: (v: IRoomNotify) => void;
   onTeachers: (t: ITeacher[]) => void;
   busy: boolean;
+  /** 자동으로 만든 안내 문구(덧붙일 말 포함) 미리 보기 */
+  preview: string;
 }): React.ReactElement {
   const { graph, config, data, value } = p;
   const [teachers, setTeachers] = React.useState<ITeacher[] | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
+  const subjects = useSubjects(graph, config, data, teachers, value.on);
   React.useEffect(() => {
     if (!value.on || teachers) return;
     loadTeacherList(graph, teacherSource(config, data.settings, DEFAULT_CONFIG.teacherGroupMail), data.me.userPrincipalName)
@@ -51,10 +55,24 @@ export function RoomNotify(p: {
               busy={p.busy}
               saved={loadSavedGroups(data.me.id)}
               deptGroups={data.settings.deptGroups}
+              showSubjects
+              subjects={subjects}
               title={<>받는 선생님 {value.ids.length ? `${value.ids.length}명` : ''}</>}
             />
           )}
-          <TextField label="덧붙일 말(선택)" multiline rows={2} value={value.note} disabled={p.busy} onChange={(_, v) => p.onChange({ ...value, note: v || '' })} />
+          <TextField
+            label="덧붙일 말(선택)"
+            placeholder="자동 안내 문구 아래에 붙습니다. 예: 실험 준비물은 제가 챙기겠습니다."
+            multiline
+            rows={2}
+            value={value.note}
+            disabled={p.busy}
+            onChange={(_, v) => p.onChange({ ...value, note: v || '' })}
+          />
+          <div className={styles.muted} style={{ margin: '8px 0 4px', fontSize: 12 }}>
+            보낼 안내 미리 보기(특별실·날짜·교시·용도는 자동으로 들어갑니다)
+          </div>
+          <div className={styles.roomPreview} dangerouslySetInnerHTML={{ __html: p.preview }} />
         </div>
       )}
     </div>
