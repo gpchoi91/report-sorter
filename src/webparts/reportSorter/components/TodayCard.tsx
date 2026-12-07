@@ -27,6 +27,8 @@ export interface ITodayCardProps {
   onOpen: (key: string) => void;
   /** 채팅 링크(today)로 열었으면 접혀 있어도 펼쳐서 보여 준다 */
   forceOpen?: boolean;
+  /** 머리줄 오른쪽(접기 앞)에 둘 단추: 아침 채팅 신청 */
+  headExtra?: React.ReactNode;
 }
 
 /** 그날이 든 주 월~금 */
@@ -123,9 +125,12 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
         <h3>
           {title} <span className={styles.todayDate}>{dayLabel(target.date)}</span>
         </h3>
-        <button type="button" className={styles.todayFold} onClick={() => fold(true)} title="접어 두면 다음에도 접힌 채로 보입니다">
-          접기 ▴
-        </button>
+        <span className={styles.todayHeadBtns}>
+          {props.headExtra}
+          <button type="button" className={styles.todayFold} onClick={() => fold(true)} title="접어 두면 다음에도 접힌 채로 보입니다">
+            접기 ▴
+          </button>
+        </span>
       </div>
       <div className={styles.todayGrid}>
         <div className={styles.todayBox}>

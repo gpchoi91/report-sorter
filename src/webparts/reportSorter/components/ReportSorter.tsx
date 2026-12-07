@@ -341,7 +341,6 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                     📁 {props.config.rootFolder} 폴더 열기
                   </a>
                 )}
-                <DigestButton graph={props.graph} config={props.config} data={data} myName={myName} showDuty={canUse('duty')} link={featureLink(props.appLink, 'today')} />
               </div>
             </div>
             {notice && (
@@ -356,6 +355,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               myName={myName}
               showDuty={canUse('duty')}
               canOpen={canUse}
+              headExtra={<DigestButton compact graph={props.graph} config={props.config} data={data} myName={myName} showDuty={canUse('duty')} link={featureLink(props.appLink, 'today')} />}
               onOpen={(key) => choose(key as Role)}
               forceOpen={linkFeature === 'today'}
             />

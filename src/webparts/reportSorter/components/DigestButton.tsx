@@ -10,7 +10,7 @@ import { hasCalendar } from '../services/schoolCal';
 import { audit } from '../services/audit';
 
 /** 처음 화면 '📁 폴더 열기' 옆: 오늘 한눈에를 아침마다 개인 채팅으로 받기(신청·고치기·그만두기) */
-export function DigestButton(props: { graph: Graph; config: IAppConfig; data: IAppData; myName: string; showDuty: boolean; link?: string }): React.ReactElement {
+export function DigestButton(props: { graph: Graph; config: IAppConfig; data: IAppData; myName: string; showDuty: boolean; link?: string; compact?: boolean }): React.ReactElement {
   const { graph, data } = props;
   const email = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
   const [sub, setSub] = React.useState<IDigestSub | undefined | 'loading'>('loading');
@@ -74,8 +74,8 @@ export function DigestButton(props: { graph: Graph; config: IAppConfig; data: IA
   const on = !!sub && sub !== 'loading';
   return (
     <>
-      <button type="button" className={styles.folderBtn} onClick={show} disabled={sub === 'loading'} title="오늘 한눈에를 평일 아침마다 개인 채팅으로 받습니다">
-        💬 {on ? '오늘 한눈에 채팅 받는 중 · 바꾸기' : "'오늘 한눈에' 채팅으로 받기"}
+      <button type="button" className={props.compact ? styles.todayDigestBtn : styles.folderBtn} onClick={show} disabled={sub === 'loading'} title="오늘 한눈에를 평일 아침마다 개인 채팅으로 받습니다">
+        💬 {on ? '아침 채팅 받는 중 · 바꾸기' : '아침마다 채팅으로 받기'}
       </button>
       {open && (
         <Sheet

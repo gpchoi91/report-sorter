@@ -1326,3 +1326,11 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: flex-end;
   button.folderBtn { cursor: pointer; font-family: inherit; font-size: inherit; }
 }
+
+.todayHeadBtns { display: inline-flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: flex-end; }
+.todayDigestBtn {
+  border: 1px solid var(--rs-border); background: var(--rs-sub); color: var(--rs-text); cursor: pointer;
+  font: inherit; font-size: 13px; padding: 4px 10px; border-radius: 999px;
+  &:hover { border-color: var(--rs-accent); }
+  &:disabled { opacity: 0.6; cursor: default; }
+}
