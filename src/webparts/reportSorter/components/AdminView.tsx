@@ -83,6 +83,7 @@ export interface IFeatureInfo {
   managed?: boolean;
 }
 
+import { PollView } from './PollView';
 interface IProps {
   data: IAppData;
   graph: Graph;
@@ -102,7 +103,7 @@ interface IProps {
   onSettings: (s: IAppSettings) => void;
 }
 
-type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'subjects' | 'files' | 'auto' | 'log' | 'home' | 'check';
+type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'subjects' | 'polls' | 'files' | 'auto' | 'log' | 'home' | 'check';
 
 const FEATURE_NAME: { [k: string]: string } = {
   chat: '채팅 보내기',
@@ -138,7 +139,7 @@ export function AdminView(props: IProps): React.ReactElement {
         feature="admin"
         selected={tab}
         onSelect={(k) => setTab(k as Tab)}
-        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', subjects: 'BulletedTreeList', files: 'Link', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
+        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', subjects: 'BulletedTreeList', polls: 'BarChartVertical', files: 'Link', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
         wrap
       />
       <div className={styles.lookupBody}>
@@ -148,6 +149,7 @@ export function AdminView(props: IProps): React.ReactElement {
         {tab === 'tabs' && <TabOrderTab {...props} />}
         {tab === 'teachers' && <TeachersTab {...props} />}
         {tab === 'subjects' && <SubjectsTab {...props} />}
+        {tab === 'polls' && <PollView graph={props.graph} data={props.data} config={props.config} appLink={props.appLink} allMode />}
         {tab === 'files' && <FilesTab {...props} />}
         {tab === 'auto' && <AutoTab {...props} />}
         {tab === 'log' && <LogTab {...props} />}

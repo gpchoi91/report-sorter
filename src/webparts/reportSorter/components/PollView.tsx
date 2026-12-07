@@ -31,6 +31,8 @@ interface IProps {
   appLink?: string;
   /** 채팅의 '투표하기'로 열었을 때 그 투표 번호 */
   openId?: string;
+  /** ⚙️ 관리 › 모든 투표: 모든 선생님의 투표를 본다(관리자) */
+  allMode?: boolean;
 }
 
 type Filter = 'inbox' | 'mine' | 'all';
@@ -83,9 +85,10 @@ export function PollView(props: IProps): React.ReactElement {
   const todo = (s: IPollState): boolean => isVoter(s.p, myEmail) && isOpen(s.p, today) && !myVote(s, myEmail);
   // 처음 보일 목록: 바로가기로 연 투표가 있는 곳 → 아직 안 한 투표 → 내가 만든 투표
   const linked = openId ? list.find((s) => s.p.id === openId) : undefined;
-  const cur: Filter =
-    filter ||
-    (linked ? (isVoter(linked.p, myEmail) ? 'inbox' : isOwner(linked.p, myEmail) ? 'mine' : admin ? 'all' : 'inbox') : inbox.some(todo) || !mine.length ? 'inbox' : 'mine');
+  const cur: Filter = props.allMode
+    ? 'all'
+    : filter ||
+    (linked ? (isVoter(linked.p, myEmail) ? 'inbox' : isOwner(linked.p, myEmail) ? 'mine' : 'inbox') : inbox.some(todo) || !mine.length ? 'inbox' : 'mine');
   const shown = (cur === 'inbox' ? inbox : cur === 'mine' ? mine : list).slice().sort((a, b) => {
     if (cur === 'inbox' && todo(a) !== todo(b)) return todo(a) ? -1 : 1;
     return a.p.id < b.p.id ? 1 : -1;
@@ -102,19 +105,22 @@ export function PollView(props: IProps): React.ReactElement {
   return (
     <div>
       <div className={styles.pollTop}>
-        <div className={styles.segment}>
-          {(
-            [
-              ['inbox', `받은 투표${waiting ? ` (${waiting})` : ''}`],
-              ['mine', `내가 만든 투표${mine.length ? ` (${mine.length})` : ''}`],
-              ...(admin ? [['all', '모든 투표(관리자)']] : [])
-            ] as [Filter, string][]
-          ).map(([k, t]) => (
-            <button key={k} type="button" className={cur === k ? styles.segOn : ''} onClick={() => setFilter(k)}>
-              {t}
-            </button>
-          ))}
-        </div>
+        {props.allMode ? (
+          <span className={styles.muted}>모든 선생님이 만든 투표 {list.length}개{more ? '(최근 것부터)' : ''} · 결과를 보고 마감하거나 지울 수 있습니다.</span>
+        ) : (
+          <div className={styles.segment}>
+            {(
+              [
+                ['inbox', `받은 투표${waiting ? ` (${waiting})` : ''}`],
+                ['mine', `내가 만든 투표${mine.length ? ` (${mine.length})` : ''}`]
+              ] as [Filter, string][]
+            ).map(([k, t]) => (
+              <button key={k} type="button" className={cur === k ? styles.segOn : ''} onClick={() => setFilter(k)}>
+                {t}
+              </button>
+            ))}
+          </div>
+        )}
         <span className={styles.spacer} />
         <button type="button" className={styles.pillBtn} onClick={load}>
           🔄 새로 고침
