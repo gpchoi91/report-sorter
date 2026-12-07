@@ -468,6 +468,7 @@ export const FEATURE_TABS: { [feature: string]: ITabDef[] } = {
     { key: 'people', name: '담당자·권한' },
     { key: 'features', name: '기능 켜기·끄기' },
     { key: 'texts', name: '설명 고치기' },
+    { key: 'tabs', name: '탭 순서·이름' },
     { key: 'teachers', name: '선생님 명단' },
     { key: 'files', name: '파일·연결' },
     { key: 'auto', name: '알림·자동화' },

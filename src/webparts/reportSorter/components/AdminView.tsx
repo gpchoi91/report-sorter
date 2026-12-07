@@ -57,6 +57,8 @@ import {
   IGuideDraft,
   IGuideLine,
   ITabDef,
+  ITabText,
+  ITexts,
   ITileText,
   buildTexts,
   diffGuide,
@@ -97,7 +99,7 @@ interface IProps {
   onSettings: (s: IAppSettings) => void;
 }
 
-type Tab = 'people' | 'features' | 'texts' | 'teachers' | 'files' | 'auto' | 'log' | 'home' | 'check';
+type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'files' | 'auto' | 'log' | 'home' | 'check';
 
 const FEATURE_NAME: { [k: string]: string } = {
   chat: '채팅 보내기',
@@ -133,13 +135,14 @@ export function AdminView(props: IProps): React.ReactElement {
         feature="admin"
         selected={tab}
         onSelect={(k) => setTab(k as Tab)}
-        icons={{ people: 'People', features: 'Switch', texts: 'Edit', teachers: 'Group', files: 'Link', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
+        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', files: 'Link', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
         overflow
       />
       <div className={styles.lookupBody}>
         {tab === 'people' && <PeopleTab {...props} />}
         {tab === 'features' && <FeaturesTab {...props} />}
         {tab === 'texts' && <TextsTab {...props} />}
+        {tab === 'tabs' && <TabOrderTab {...props} />}
         {tab === 'teachers' && <TeachersTab {...props} />}
         {tab === 'files' && <FilesTab {...props} />}
         {tab === 'auto' && <AutoTab {...props} />}
@@ -480,27 +483,25 @@ function TextsTab(props: IProps): React.ReactElement {
   }, [texts]);
   const [tiles, setTiles] = React.useState(init.tiles);
   const [guides, setGuides] = React.useState(init.guides);
-  const [tabs, setTabs] = React.useState(init.tabs);
   const [intros, setIntros] = React.useState(init.intros);
   const [sel, setSel] = React.useState('home');
   const [viewer, setViewer] = React.useState<Viewer>('teacher');
   const [save, st] = useSaver(props);
 
   const sections = [{ key: 'home', icon: '🏠', title: '처음 화면 안내' }, ...props.features, { key: 'admin', icon: '⚙️', title: '관리' }].filter(
-    (f) => f.key === 'home' || !!defaults[f.key] || GUIDES.some((g) => g.feature === f.key) || !!FEATURE_TABS[f.key]
+    (f) => f.key === 'home' || !!defaults[f.key] || GUIDES.some((g) => g.feature === f.key)
   );
   const guidesOf = (key: string): IGuideDef[] => GUIDES.filter((g) => g.feature === key);
-  const built = buildTexts(tiles, defaults, guides, { tabs, intros });
+  // 탭 이름·순서는 '탭 순서·이름' 탭에서 고친다. 여기서는 저장된 것을 그대로 둔다
+  const built = buildTexts(tiles, defaults, guides, { tabs: init.tabs, intros });
   const dirty = !same(built || {}, buildTexts(init.tiles, defaults, init.guides, { tabs: init.tabs, intros: init.intros }) || {});
   const unsaved = (key: string): boolean =>
     !same(tiles[key], init.tiles[key]) ||
-    !same(tabs[key], init.tabs[key]) ||
     (intros[key] || '') !== (init.intros[key] || '') ||
     guidesOf(key).some((g) => !same(guides[g.id], init.guides[g.id]));
   const customized = (key: string): boolean =>
     !!built &&
     (!!(built.tiles && built.tiles[key]) ||
-      !!(built.tabs && built.tabs[key]) ||
       !!(built.intros && built.intros[key] !== undefined) ||
       guidesOf(key).some((g) => !!(built.guides && built.guides[g.id])));
   const tileChanged = (key: string): boolean => !!(built && built.tiles && built.tiles[key]);
@@ -517,7 +518,7 @@ function TextsTab(props: IProps): React.ReactElement {
   return (
     <div>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        처음 화면 타일의 설명, 기능 화면 맨 위 소개 글, 기능 안 탭의 이름·순서, 기능을 열면 위에 나오는 💡 안내 상자의 글을 고칩니다. 필요 없는 줄은 🗑로 지우고, 필요한 줄은 <b>+ 줄 추가</b>로 넣으세요. 줄마다 <b>보일 사람</b>을 정하면 관리자나
+        처음 화면 타일의 설명, 기능 화면 맨 위 소개 글, 기능을 열면 위에 나오는 💡 안내 상자의 글을 고칩니다(기능 안 탭의 이름·순서는 옆 <b>탭 순서·이름</b>에서 바꿉니다). 필요 없는 줄은 🗑로 지우고, 필요한 줄은 <b>+ 줄 추가</b>로 넣으세요. 줄마다 <b>보일 사람</b>을 정하면 관리자나
         담당자에게만 보이게 할 수 있습니다. 글 속에서 <b>**이렇게**</b> 별표 두 개로 감싸면 굵게 보입니다. 고치지 않은 글은 앱이 업데이트될 때 새 기본 글로 바뀝니다.
       </p>
       <div className={styles.chatSplit}>
@@ -642,10 +643,6 @@ function TextsTab(props: IProps): React.ReactElement {
             </div>
           )}
 
-          {tabs[cur.key] && (
-            <TabsEditor feature={cur.key} list={tabs[cur.key]} onChange={(list) => setTabs({ ...tabs, [cur.key]: list })} />
-          )}
-
           {guidesOf(cur.key).map((g) => (
             <GuideEditor
               key={g.id}
@@ -658,7 +655,80 @@ function TextsTab(props: IProps): React.ReactElement {
               visible={visibleFor}
             />
           ))}
-          {!tile && !tabs[cur.key] && !guidesOf(cur.key).length && <p className={styles.muted}>이 기능에는 고칠 설명이 없습니다.</p>}
+          {!tile && !guidesOf(cur.key).length && <p className={styles.muted}>이 기능에는 고칠 설명이 없습니다.</p>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 관리 › 탭 순서·이름: 기능 안 탭의 순서와 이름 */
+function TabOrderTab(props: IProps): React.ReactElement {
+  const { data } = props;
+  const texts = data.settings.texts;
+  const init = React.useMemo(() => {
+    const tabs: { [f: string]: { key: string; name: string }[] } = {};
+    Object.keys(FEATURE_TABS).forEach((f) => (tabs[f] = featureTabs(f, texts)));
+    return tabs;
+  }, [texts]);
+  const [tabs, setTabs] = React.useState(init);
+  const [save, st] = useSaver(props);
+  const sections = [...props.features, { key: 'admin', icon: '⚙️', title: '관리' }].filter((f) => !!FEATURE_TABS[f.key] && FEATURE_TABS[f.key].length > 1);
+  const [sel, setSel] = React.useState(sections.length ? sections[0].key : '');
+  const cur = sections.find((f) => f.key === sel) || sections[0];
+
+  const builtTabs: { [f: string]: ITabText } = {};
+  Object.keys(tabs).forEach((f) => {
+    const x = diffTabs(f, tabs[f]);
+    if (x) builtTabs[f] = x;
+  });
+  const next: ITexts = { ...(texts || {}) };
+  if (Object.keys(builtTabs).length) next.tabs = builtTabs;
+  else delete next.tabs;
+  const dirty = !same(builtTabs, (texts && texts.tabs) || {}) && !same(tabs, init);
+  const unsaved = (key: string): boolean => !same(tabs[key], init[key]);
+  const changed = (key: string): boolean => !!builtTabs[key];
+
+  if (!cur) return <p className={styles.muted}>탭이 여러 개인 기능이 없습니다.</p>;
+  return (
+    <div>
+      <p className={styles.muted} style={{ marginTop: 0 }}>
+        기능 안에 있는 탭의 <b>순서</b>와 <b>이름</b>을 바꿉니다. 왼쪽에서 기능을 고르고 ▲▼로 순서를, 글 칸에서 이름을 바꾼 뒤 <b>탭 저장</b>을 누르세요. 맨 위 탭이 기능을 열 때 처음 보이는 탭입니다.
+      </p>
+      <div className={styles.chatSplit}>
+        <div className={styles.pickPanel}>
+          <div className={styles.panelTitle}>기능 고르기</div>
+          {sections.map((f) => (
+            <button key={f.key} type="button" className={`${styles.dmItem} ${f.key === cur.key ? styles.dmOn : ''}`} onClick={() => setSel(f.key)}>
+              <span style={{ width: 24, textAlign: 'center' }}>{f.icon}</span>
+              <span className={styles.dmWho}>{f.title}</span>
+              {unsaved(f.key) ? (
+                <span className={styles.txDirty} title="저장하지 않은 고침">
+                  ● 저장 전
+                </span>
+              ) : (
+                changed(f.key) && <span className={styles.txMine}>고침</span>
+              )}
+            </button>
+          ))}
+          <div className={styles.composeSend} style={{ marginTop: 12 }}>
+            <PrimaryButton
+              text={st.busy ? '저장 중...' : '탭 저장'}
+              disabled={!dirty || st.busy}
+              onClick={() => save({ ...data.settings, texts: Object.keys(next).length ? next : undefined }, 'tabs', '탭 순서·이름').catch(() => undefined)}
+            />
+          </div>
+          <div style={{ marginTop: 6 }}>
+            <LastChange settings={data.settings} k="tabs" />
+          </div>
+          {dirty && <p className={styles.muted}>저장하지 않은 고침이 있습니다. 모든 기능의 고침을 한 번에 저장합니다.</p>}
+          <SaveMsg msg={st.msg} />
+        </div>
+        <div className={styles.composePanel}>
+          <div className={styles.panelTitle}>
+            {cur.icon} {cur.title}
+          </div>
+          <TabsEditor feature={cur.key} list={tabs[cur.key]} onChange={(list) => setTabs({ ...tabs, [cur.key]: list })} />
         </div>
       </div>
     </div>
