@@ -18,7 +18,6 @@ import { ScheduleView } from './ScheduleView';
 import { ClassChangeView } from './ClassChangeView';
 import { EnrollmentView } from './EnrollmentView';
 import { DutyView } from './DutyView';
-import { ExamView, isExamManager } from './ExamView';
 import { CircularView } from './CircularView';
 import { RoomsView } from './RoomsView';
 import { TodayCard, TODAY_BOXES } from './TodayCard';
@@ -31,7 +30,7 @@ import { Guide, GuideContext, HelpToggle, Rich } from './Guide';
 import { isoDate } from '../services/dates';
 import { featureName } from '../services/guides';
 
-type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'lookup' | 'schedule' | 'duty' | 'exam' | 'circular' | 'rooms' | 'survey' | 'admin';
+type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'lookup' | 'schedule' | 'duty' | 'circular' | 'rooms' | 'survey' | 'admin';
 
 export const APP_NAME = '대진고 편의 기능';
 
@@ -49,8 +48,8 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     key: 'classChange',
     icon: '📅',
     title: '수업 변경 안내',
-    who: '수업 변경 담당 선생님(관리자가 지정)',
-    desc: '보강·수업변경 엑셀을 올리면 시간표가 바뀌는 선생님과 담임 선생님께 1:1 채팅으로 알리고, 당일 아침에 다시 알려 줍니다.',
+    who: '수업 변경·시험 감독 담당 선생님(관리자가 지정)',
+    desc: '보강·수업변경 엑셀을 올리면 시간표가 바뀌는 선생님과 담임 선생님께 1:1 채팅으로 알리고, 당일 아침에 다시 알려 줍니다. 시험 감독 알림 탭에서는 감독배정표로 시험 날 아침 감독 채팅을 보냅니다.',
     color: '#7c3aed',
     managersOnly: true
   },
@@ -101,15 +100,6 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     who: '모든 선생님(정하기·처리는 담당 선생님)',
     desc: '경건반 감독·중식지도·아침 정문지도 당번을 확인하고, 사정이 생기면 변경을 요청합니다. 담당자가 수락하면 당번표가 바뀝니다.',
     color: '#ea580c',
-    managersOnly: true
-  },
-  {
-    key: 'exam',
-    icon: '📝',
-    title: '시험 감독 알림',
-    who: '시험 담당 선생님(관리자가 지정)',
-    desc: '중간·기말고사와 모의고사 감독배정 엑셀을 올리면 선생님마다 시험 날 아침 감독(교시·과목·학년반·정/부, 복도·본부·대기)을 채팅으로 알리고, 채널에 배정표를 올립니다.',
-    color: '#9333ea',
     managersOnly: true
   },
   {
@@ -258,8 +248,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const manager = !!data && isClassChangeManager(props.config, data, myName);
   const dutyManager = !!data && isDutyManager(props.config, data, myName);
   /** 담당자가 있는 기능: 그 기능의 담당자인지 */
-  const examManager = !!data && isExamManager(props.config, data);
-  const managerOf = (key: Role): boolean => (key === 'classChange' ? manager : key === 'duty' ? dutyManager : key === 'exam' ? examManager : false);
+  const managerOf = (key: Role): boolean => (key === 'classChange' ? manager : key === 'duty' ? dutyManager : false);
   /** 타일 상태: open = 쓸 수 있음, paused = '점검 중' 회색 타일, hidden = 안 보임 */
   const tileState = (f: (typeof FEATURES)[number]): 'open' | 'paused' | 'hidden' => {
     if (!data) return 'hidden';
@@ -523,9 +512,6 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
         {data && feature && role === 'survey' && <SurveyView data={data} graph={props.graph} config={props.config} appName={APP_NAME} appLink={props.appLink} />}
         {data && feature && role === 'rooms' && (
           <RoomsView data={data} graph={props.graph} config={props.config} appName={APP_NAME} appLink={props.appLink} onSettings={(settings) => setData({ ...data, settings })} />
-        )}
-        {data && feature && role === 'exam' && (
-          <ExamView data={data} graph={props.graph} config={props.config} appName={APP_NAME} appLink={props.appLink} onSettings={(settings) => setData({ ...data, settings })} />
         )}
         {data && feature && role === 'duty' && (
           <DutyView

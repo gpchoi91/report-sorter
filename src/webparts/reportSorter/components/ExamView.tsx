@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Checkbox, ChoiceGroup, DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, IPerson, isAdmin, saveSettingsAs } from '../services/config';
+import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, isAdmin, saveSettingsAs } from '../services/config';
 import { Graph } from '../services/graph';
 import { shortName } from '../services/classify';
 import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
@@ -23,8 +23,7 @@ import {
 } from '../services/examProctor';
 import { ExamSender, IExamItem } from '../services/examSend';
 import { ChannelPicker } from './EnrollmentView';
-import { ManagerPicker } from './ManagerPicker';
-import { FeatureIntro, FeatureTitle, Guide } from './Guide';
+import { Guide } from './Guide';
 import { useConfirm } from './Confirm';
 import { safeChatHtml } from './safeHtml';
 
@@ -38,17 +37,6 @@ interface IProps {
 }
 
 type When = 'morning' | 'now' | 'none';
-
-export function examManagers(settings: IAppSettings): IPerson[] {
-  return (settings.exam && settings.exam.managers) || [];
-}
-
-export function isExamManager(cfg: IAppConfig, data: Pick<IAppData, 'me' | 'settings'>): boolean {
-  if (isAdmin(cfg, data as IAppData)) return true;
-  const mail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
-  const name = shortName(data.me.displayName);
-  return examManagers(data.settings).some((p) => (p.email ? p.email.toLowerCase() === mail : p.name === name));
-}
 
 /** 흐름이 아침 7시 30분에 돌므로 7시 20분이 지나면 오늘 아침 예약은 못 건다 */
 function canReserve(date: string, today: string): boolean {
@@ -66,7 +54,6 @@ export function ExamView(props: IProps): React.ReactElement {
   const [ask, askEl] = useConfirm();
   const channel = data.settings.exam && data.settings.exam.channel;
   const [chEdit, setChEdit] = React.useState(false);
-  const [mgrEdit, setMgrEdit] = React.useState(false);
   const [note, setNote] = React.useState<string | undefined>();
   const [teachers, setTeachers] = React.useState<ITeacher[] | undefined>();
   const [file, setFile] = React.useState<{ name: string; data: ArrayBuffer } | undefined>();
@@ -196,19 +183,8 @@ export function ExamView(props: IProps): React.ReactElement {
   return (
     <div>
       {askEl}
-      <div className={styles.lookupHead}>
-        <div>
-          <FeatureTitle feature="exam" icon="📝" name="시험 감독 알림" />
-          <FeatureIntro feature="exam" />
-        </div>
-      </div>
       <div className={styles.ccSummary}>
-        <span className={styles.muted}>담당자:</span>
-        <span className={styles.roleTag}>{examManagers(data.settings).map((p) => p.name).join(', ') || '관리자'}</span>
-        <DefaultButton text="👤 담당자 바꾸기" onClick={() => setMgrEdit(true)} />
-        <span className={styles.muted} style={{ marginLeft: 8 }}>
-          감독배정표 채널:
-        </span>
+        <span className={styles.muted}>감독배정표 채널:</span>
         <span className={styles.roleTag}>{channel ? `${channel.teamName} › ${channel.channelName}` : '아직 정하지 않음'}</span>
         {admin && <DefaultButton text="📢 채널 정하기" onClick={() => setChEdit(true)} />}
       </div>
@@ -353,22 +329,6 @@ export function ExamView(props: IProps): React.ReactElement {
             setChEdit(false);
           }}
           onDismiss={() => setChEdit(false)}
-        />
-      )}
-      {mgrEdit && (
-        <ManagerPicker
-          graph={graph}
-          data={data}
-          config={config}
-          appName={props.appName}
-          appLink={props.appLink}
-          settingsKey="exam.managers"
-          role="시험 감독 알림 담당자"
-          current={examManagers(data.settings)}
-          apply={(s, l) => ({ ...s, exam: { ...(s.exam || {}), managers: l } })}
-          onSettings={props.onSettings}
-          onNotified={(r) => setNote(`새 담당자 ${r.sent}명에게 알렸습니다.${r.failed.length ? ` (못 보냄: ${r.failed.join(', ')})` : ''}`)}
-          onDismiss={() => setMgrEdit(false)}
         />
       )}
     </div>

@@ -125,9 +125,8 @@ export interface IAppSettings {
     channel?: { teamId: string; channelId: string; teamName: string; channelName: string };
     head?: string;
   };
-  /** 시험 감독 알림: 담당자, 감독배정표를 올릴 채널 */
+  /** 시험 감독 알림(수업 변경 안내 안 탭, 담당자 같음): 감독배정표를 올릴 채널 */
   exam?: {
-    managers?: IPerson[];
     channel?: { teamId: string; channelId: string; teamName: string; channelName: string };
   };
   /** 지도 당번: 지도별 담당자, 안내 문구, 자리(인원), 예약 알림 기본값 */
@@ -339,7 +338,6 @@ export const DEFAULT_FEATURE: { [key: string]: IFeatureState } = {
   // 수업 변경 안내는 관리자·담당자만
   classChange: { mode: 'managers' },
   // 시험 감독 알림은 관리자·담당자만
-  exam: { mode: 'managers' },
   // 새로 만든 기능은 시험이 끝날 때까지 숨김(관리자만)
   duty: { mode: 'admin', hide: true },
   circular: { mode: 'admin', hide: true },

@@ -228,7 +228,7 @@ function PeopleTab(props: IProps): React.ReactElement {
     {
       key: 'classChangeManagers',
       role: '수업 변경 안내 담당자',
-      desc: '수업 변경 안내 타일이 보이는 선생님입니다. 담당자도 기능 화면에서 스스로 인수인계할 수 있습니다.',
+      desc: '수업 변경 안내 타일이 보이는 선생님입니다(안의 시험 감독 알림 탭도 같은 담당자). 담당자도 기능 화면에서 스스로 인수인계할 수 있습니다.',
       list: classChangeManagers(config, data.settings),
       apply: (s, l) => ({ ...s, classChangeManagers: l })
     },
@@ -238,13 +238,6 @@ function PeopleTab(props: IProps): React.ReactElement {
       desc: '학적변동 입력 탭이 보이고 엑셀에 기록·채널 알림을 할 수 있는 선생님입니다.',
       list: enrollManagers(data.settings),
       apply: (s, l) => ({ ...s, enrollment: { ...(s.enrollment || {}), managers: l } })
-    },
-    {
-      key: 'exam.managers',
-      role: '시험 감독 알림 담당자',
-      desc: '시험 감독 알림 타일이 보이고, 감독배정표를 올려 감독 선생님께 예약 채팅과 채널 게시를 합니다.',
-      list: (data.settings.exam && data.settings.exam.managers) || [],
-      apply: (s: IAppSettings, l: IPerson[]): IAppSettings => ({ ...s, exam: { ...(s.exam || {}), managers: l } })
     },
     ...DUTY_KINDS.map((k) => ({
       key: `duty.managers.${k.key}`,
@@ -523,7 +516,7 @@ const WHO_OPTIONS: { key: GuideWho; text: string }[] = [
   { key: 'admin', text: '관리자만' }
 ];
 /** 담당자가 있어 '관리자·담당자만' 줄이 뜻이 있는 기능 */
-const MANAGED_GUIDES = ['classChange', 'enrollment', 'duty', 'exam'];
+const MANAGED_GUIDES = ['classChange', 'enrollment', 'duty'];
 type Viewer = 'teacher' | 'manager' | 'admin';
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 

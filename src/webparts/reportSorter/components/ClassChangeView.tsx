@@ -45,7 +45,8 @@ import {
   remapDates,
   remindFields
 } from '../services/classChange';
-import { FeatureIntro, Guide, FeatureTitle } from './Guide';
+import { FeatureIntro, FeaturePivot, Guide, FeatureTitle, useFirstTab } from './Guide';
+import { ExamView } from './ExamView';
 import { ManagerPicker } from './ManagerPicker';
 import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
@@ -128,6 +129,9 @@ export function ClassChangeView(props: IProps): React.ReactElement {
   const managerNames = managers.map((p) => p.name).join(', ') || myName;
   const withManager = (t: string): string => t.replace(/\{\s*담당자\s*\}/g, managerNames);
   const [mgrEdit, setMgrEdit] = React.useState<IPerson[] | undefined>();
+  // 탭: 수업 변경 안내 / 시험 감독 알림(담당자 같음, 관리자·담당자에게만)
+  const firstTab = useFirstTab('classChange', { exam: canManage });
+  const [tab, setTab] = React.useState<string>(firstTab);
   const [handover, setHandover] = React.useState<string | undefined>();
 
   // 선생님 계정 + 학기 시간표
@@ -408,6 +412,12 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         />}
         {handover && <span className={styles.muted}>{handover}</span>}
       </div>
+      <FeaturePivot feature="classChange" selected={tab} onSelect={setTab} show={{ exam: canManage }} icons={{ change: 'Calendar', exam: 'EditNote' }} />
+      {tab === 'exam' && canManage && (
+        <ExamView data={data} graph={graph} config={config} appName={props.appName} appLink={props.appLink} onSettings={props.onSettings} />
+      )}
+      {(tab !== 'exam' || !canManage) && (
+      <React.Fragment>
       <Guide id="classChange" manager={canManage} />
 
       {canManage && <RemindQueueView graph={graph} config={config} refreshKey={remindResult ? remindResult.ok : 0} />}
@@ -659,6 +669,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
           </div>
         </div>
       </div>
+      </React.Fragment>
+      )}
       {mgrEdit && (
         <ManagerPicker
           graph={graph}

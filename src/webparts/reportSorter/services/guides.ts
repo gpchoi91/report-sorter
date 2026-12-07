@@ -260,7 +260,7 @@ export const GUIDES: IGuideDef[] = [
   },
   {
     id: 'exam',
-    feature: 'exam',
+    feature: 'classChange',
     title: '시험 감독 알림은 이렇게 씁니다',
     ordered: true,
     lines: [
@@ -468,6 +468,10 @@ export const FEATURE_TABS: { [feature: string]: ITabDef[] } = {
     { key: 'class', name: '반 시간표' },
     { key: 'free', name: '빈 시간 찾기' },
     { key: 'cover', name: '보강 가능한 선생님' }
+  ],
+  classChange: [
+    { key: 'change', name: '수업 변경 안내' },
+    { key: 'exam', name: '시험 감독 알림', note: '관리자·담당자에게만 보임' }
   ],
   enrollment: [
     { key: 'view', name: '학적변동 현황' },
