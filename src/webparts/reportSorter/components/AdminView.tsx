@@ -137,7 +137,7 @@ export function AdminView(props: IProps): React.ReactElement {
         selected={tab}
         onSelect={(k) => setTab(k as Tab)}
         icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', subjects: 'BulletedTreeList', files: 'Link', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
-        overflow
+        wrap
       />
       <div className={styles.lookupBody}>
         {tab === 'people' && <PeopleTab {...props} />}

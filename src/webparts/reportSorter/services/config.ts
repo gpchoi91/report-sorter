@@ -78,9 +78,17 @@ export interface IPerson {
   email?: string;
 }
 
+export interface IDeptSetting {
+  name: string;
+  people: IPerson[];
+}
+
 export interface ISubjectSetting {
   name: string;
   courses: { name: string; people: IPerson[] }[];
+  /** true면 세부 교과 없이 교과 아래에 선생님을 바로 둔다(people) */
+  direct?: boolean;
+  people?: IPerson[];
 }
 
 /** 관리자가 앱 화면에서 바꾸는 설정. 사이트 문서에 JSON 파일로 저장한다 */
@@ -97,6 +105,8 @@ export interface IAppSettings {
   featureOrder?: string[];
   /** 받는 선생님 고르기 › 교과별: 관리자가 정한 교과 › 세부 교과 › 선생님. 없으면 교사 시간표로 자동 */
   subjectGroups?: ISubjectSetting[];
+  /** 받는 선생님 고르기 › 부서별: 관리자가 정한 부서 › 선생님. 없으면 계정의 부서 */
+  deptGroups?: IDeptSetting[];
   /** 선생님 명단 출처(채팅 보내기·담당자 고르기). 없으면 config.teacherGroupMail */
   teacherSource?: ITeacherSource;
   /** 파일 위치(공유 링크). 비우면 config 기본 경로 */

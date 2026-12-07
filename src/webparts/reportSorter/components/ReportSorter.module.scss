@@ -1252,3 +1252,5 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .sbHead { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .sbCourse { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 8px 0 0 30px; padding-top: 8px; border-top: 1px dashed var(--rs-line); }
 .sbPeople { flex: 1 1 120px; min-width: 0; font-size: 12.5px; color: var(--rs-text); }
+.sbDept { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; padding: 8px 12px; }
+.sbMode { display: inline-flex; gap: 12px; font-size: 13px; label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; } }

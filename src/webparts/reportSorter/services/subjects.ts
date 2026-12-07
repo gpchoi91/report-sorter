@@ -102,6 +102,8 @@ export interface ISubjectCourse {
 
 export interface ISubjectGroup {
   subject: string;
+  /** 세부 교과 없이 선생님을 바로 보이기 */
+  direct?: boolean;
   /** 이 교과 과목을 하나라도 맡은 선생님 */
   ids: string[];
   courses: ISubjectCourse[];
@@ -156,19 +158,24 @@ export function subjectTreeFromSetting(setting: ISubjectSetting[], teachers: ITe
     .filter((g) => g && g.name)
     .map((g) => {
       const ids: string[] = [];
-      const courses = (g.courses || []).map((c) => {
-        const cids: string[] = [];
-        (c.people || []).forEach((p) => {
+      const idsOf = (people: IPerson[] | undefined): string[] => {
+        const out: string[] = [];
+        (people || []).forEach((p) => {
           const t = (p.email && byMail[p.email.toLowerCase()]) || teachers.find((x) => x.name === p.name);
           if (!t) {
             if (missing.indexOf(p.name) < 0) missing.push(p.name);
             return;
           }
-          if (cids.indexOf(t.id) < 0) cids.push(t.id);
+          if (out.indexOf(t.id) < 0) out.push(t.id);
           if (ids.indexOf(t.id) < 0) ids.push(t.id);
         });
-        return { short: c.name, label: c.name, ids: cids };
-      });
+        return out;
+      };
+      if (g.direct) {
+        idsOf(g.people);
+        return { subject: g.name, ids, courses: [], direct: true };
+      }
+      const courses = (g.courses || []).map((c) => ({ short: c.name, label: c.name, ids: idsOf(c.people) }));
       return { subject: g.name, ids, courses };
     });
   return { groups, missing, admin: true };

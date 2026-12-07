@@ -127,6 +127,8 @@ export function FeaturePivot(p: {
   counts?: { [key: string]: number | undefined };
   headersOnly?: boolean;
   overflow?: boolean;
+  /** 탭이 많으면 줄을 바꿔 모두 보이기(… 메뉴로 숨기지 않음) */
+  wrap?: boolean;
 }): React.ReactElement {
   const ctx = React.useContext(GuideContext);
   const tabs = featureTabs(p.feature, ctx.texts).filter((t) => !p.show || p.show[t.key] !== false);
@@ -135,7 +137,8 @@ export function FeaturePivot(p: {
       selectedKey={p.selected}
       onLinkClick={(i) => i && p.onSelect(String(i.props.itemKey))}
       headersOnly={p.headersOnly}
-      overflowBehavior={p.overflow ? 'menu' : undefined}
+      overflowBehavior={p.overflow && !p.wrap ? 'menu' : undefined}
+      styles={p.wrap ? { root: { display: 'flex', flexWrap: 'wrap', whiteSpace: 'normal' } } : undefined}
     >
       {tabs.map((t) => (
         <PivotItem

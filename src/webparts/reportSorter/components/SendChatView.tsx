@@ -364,6 +364,7 @@ export function SendChatView(props: IProps): React.ReactElement {
           onRemoveSaved={removeSaved}
           showSubjects
           subjects={subjects}
+          deptGroups={data.settings.deptGroups}
           title={
             <>
               <span className={styles.badge}>1</span> 받는 선생님 고르기

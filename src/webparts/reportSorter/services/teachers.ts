@@ -193,3 +193,30 @@ async function fetchTeacherList(graph: Graph, src: TeacherSrc, myUpn: string): P
     }));
   return base.concat(forced).filter((t) => ex.indexOf(lower(t.email)) < 0);
 }
+
+export const OTHER_DEPT = '그 밖의 선생님';
+
+/** 부서별 목록: 관리자가 정한 묶음이 있으면 그것(이메일로 맞춤, 어느 부서에도 없는 선생님은 맨 끝 '그 밖의 선생님'), 없으면 계정의 부서 */
+export function deptTree(teachers: ITeacher[], setting?: { name: string; people: { name: string; email?: string }[] }[]): { dept: string; teachers: ITeacher[] }[] {
+  if (!setting || !setting.length) return byDepartment(teachers);
+  const byMail: { [m: string]: ITeacher } = {};
+  teachers.forEach((t) => t.email && (byMail[lower(t.email)] = t));
+  const used: { [id: string]: boolean } = {};
+  const out = setting
+    .filter((d) => d && d.name)
+    .map((d) => {
+      const list: ITeacher[] = [];
+      (d.people || []).forEach((p) => {
+        const t = (p.email && byMail[lower(p.email)]) || teachers.find((x) => x.name === p.name);
+        if (t && list.indexOf(t) < 0) {
+          list.push(t);
+          used[t.id] = true;
+        }
+      });
+      return { dept: d.name, teachers: list };
+    })
+    .filter((d) => d.teachers.length > 0);
+  const rest = teachers.filter((t) => !used[t.id]);
+  if (rest.length) out.push({ dept: OTHER_DEPT, teachers: rest });
+  return out;
+}

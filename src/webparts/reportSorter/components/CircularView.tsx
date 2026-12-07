@@ -695,6 +695,7 @@ function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }
         onChange={setSelected}
         busy={phase !== 'edit'}
         saved={saved}
+        deptGroups={data.settings.deptGroups}
         title={
           <>
             <span className={styles.badge}>1</span> 받는 선생님 고르기

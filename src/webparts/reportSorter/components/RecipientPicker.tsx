@@ -2,7 +2,8 @@ import * as React from 'react';
 import { Checkbox, SearchBox } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IHomeroom } from '../services/classify';
-import { IGroup, ISavedGroup, ITeacher, byDepartment, quickGroups, searchTeachers } from '../services/teachers';
+import { IGroup, ISavedGroup, ITeacher, deptTree, quickGroups, searchTeachers } from '../services/teachers';
+import { IDeptSetting } from '../services/config';
 import { ISubjectGroup } from '../services/subjects';
 
 interface IProps {
@@ -19,6 +20,8 @@ interface IProps {
   /** 교과별 보기(교사 시간표로 만든 것). undefined = 읽는 중, null = 못 읽음. 넘기지 않으면 교과별 단추가 없다 */
   subjects?: { groups: ISubjectGroup[]; missing: string[]; admin?: boolean } | null;
   showSubjects?: boolean;
+  /** 관리자가 정한 부서 묶음(없으면 계정의 부서) */
+  deptGroups?: IDeptSetting[];
 }
 
 /** 받는 선생님 고르기: 전체·담임·부장 묶음, 저장한 묶음, 찾기, 부서별 목록 */
@@ -30,7 +33,7 @@ export function RecipientPicker(p: IProps): React.ReactElement {
   const byId: { [id: string]: ITeacher } = {};
   teachers.forEach((t) => (byId[t.id] = t));
   const groups = quickGroups(teachers, p.homerooms);
-  const depts = byDepartment(teachers);
+  const depts = React.useMemo(() => deptTree(teachers, p.deptGroups), [teachers, p.deptGroups]);
   const isSel = (id: string): boolean => selected.indexOf(id) >= 0;
 
   const toggle = (id: string, on?: boolean): void => {
@@ -115,7 +118,8 @@ export function RecipientPicker(p: IProps): React.ReactElement {
           return (
             <div key={key} className={styles.dept}>
               {foldHead(key, <b>{g.subject}</b>, ids, g.subject)}
-              {open[key] && (
+              {open[key] && g.direct && <div className={`${styles.tList} ${styles.subCourseList}`}>{ids.map((id) => teacherRow(byId[id], true))}</div>}
+              {open[key] && !g.direct && (
                 <div className={styles.subCourses}>
                   {g.courses.map((c) => {
                     const cids = c.ids.filter((id) => byId[id]);

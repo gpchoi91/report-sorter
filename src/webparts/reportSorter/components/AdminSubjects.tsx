@@ -1,10 +1,10 @@
 import * as React from 'react';
 import { DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, IPerson, ISubjectSetting, saveSettingsAs } from '../services/config';
+import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, IDeptSetting, IPerson, ISubjectSetting, saveSettingsAs } from '../services/config';
 import { Graph } from '../services/graph';
 import { shortName } from '../services/classify';
-import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
+import { ITeacher, NO_DEPT, byDepartment, loadTeacherList, teacherSource } from '../services/teachers';
 import { loadSchedule } from '../services/scheduleSource';
 import { settingFromTree, subjectTree } from '../services/subjects';
 import { PersonPicker } from './PersonPicker';
@@ -19,7 +19,24 @@ interface IProps {
 }
 
 const clone = (x: ISubjectSetting[]): ISubjectSetting[] =>
-  x.map((g) => ({ name: g.name, courses: (g.courses || []).map((c) => ({ name: c.name, people: (c.people || []).map((p) => ({ ...p })) })) }));
+  x.map((g) => ({
+    name: g.name,
+    courses: (g.courses || []).map((c) => ({ name: c.name, people: (c.people || []).map((p) => ({ ...p })) })),
+    ...(g.direct ? { direct: true, people: (g.people || []).map((p) => ({ ...p })) } : {})
+  }));
+
+/** 세부 교과의 선생님을 모아 교과 아래에 바로(같은 사람은 한 번) */
+function toDirect(g: ISubjectSetting): Partial<ISubjectSetting> {
+  const people: IPerson[] = (g.people || []).slice();
+  g.courses.forEach((c) => c.people.forEach((p) => !people.some((x) => (x.email && x.email === p.email) || x.name === p.name) && people.push(p)));
+  return { direct: true, people };
+}
+
+/** 바로 넣은 선생님을 세부 교과 하나로(이미 세부 교과가 있으면 그대로) */
+function toCourses(g: ISubjectSetting): Partial<ISubjectSetting> {
+  const courses = g.courses.length ? g.courses : [{ name: '', people: (g.people || []).slice() }];
+  return { direct: false, courses };
+}
 
 function move<T>(list: T[], i: number, d: number): T[] {
   const j = i + d;
@@ -31,11 +48,29 @@ function move<T>(list: T[], i: number, d: number): T[] {
   return out;
 }
 
+/** 관리 › 교과·부서 묶음: 받는 선생님 고르기의 교과별·부서별 목록을 관리자가 묶는다 */
+export function SubjectsTab(props: IProps): React.ReactElement {
+  const [kind, setKind] = React.useState<'subject' | 'dept'>('subject');
+  return (
+    <div>
+      <div className={styles.viewSwitch} role="tablist" aria-label="묶음 종류" style={{ marginTop: 0, marginBottom: 10 }}>
+        <button type="button" role="tab" aria-selected={kind === 'subject'} className={kind === 'subject' ? styles.on : ''} onClick={() => setKind('subject')}>
+          교과 묶음
+        </button>
+        <button type="button" role="tab" aria-selected={kind === 'dept'} className={kind === 'dept' ? styles.on : ''} onClick={() => setKind('dept')}>
+          부서 묶음
+        </button>
+      </div>
+      {kind === 'subject' ? <SubjectEditor {...props} /> : <DeptEditor {...props} />}
+    </div>
+  );
+}
+
 /**
  * 관리 › 교과 묶음: 채팅 보내기의 '교과별' 목록(교과 › 세부 교과 › 선생님)을 관리자가 직접 묶는다.
  * 저장하면 시간표 자동 묶음 대신 이것을 쓴다. 지우면 다시 시간표로.
  */
-export function SubjectsTab(props: IProps): React.ReactElement {
+function SubjectEditor(props: IProps): React.ReactElement {
   const { graph, data, config } = props;
   const saved = data.settings.subjectGroups;
   const [draft, setDraft] = React.useState<ISubjectSetting[] | undefined>(() => (saved && saved.length ? clone(saved) : undefined));
@@ -99,7 +134,11 @@ export function SubjectsTab(props: IProps): React.ReactElement {
 
   const saveDraft = (): void => {
     const clean = (draft || [])
-      .map((g) => ({ name: g.name.trim(), courses: g.courses.map((c) => ({ name: c.name.trim(), people: c.people })).filter((c) => c.name || c.people.length) }))
+      .map((g) =>
+        g.direct
+          ? { name: g.name.trim(), courses: [], direct: true, people: g.people || [] }
+          : { name: g.name.trim(), courses: g.courses.map((c) => ({ name: c.name.trim(), people: c.people })).filter((c) => c.name || c.people.length) }
+      )
       .filter((g) => g.name);
     save({ ...data.settings, subjectGroups: clean }, '교과 묶음').catch(() => undefined);
   };
@@ -126,13 +165,14 @@ export function SubjectsTab(props: IProps): React.ReactElement {
   };
 
   const using = saved && saved.length ? '관리자가 정한 묶음' : '교사 시간표에서 자동으로 묶음';
-  const cur = pick && draft ? draft[pick.g].courses[pick.c] : undefined;
+  const cur: { name: string; people: IPerson[] } | undefined =
+    pick && draft ? (pick.c < 0 ? { name: '', people: draft[pick.g].people || [] } : draft[pick.g].courses[pick.c]) : undefined;
 
   return (
     <div>
       <p className={styles.muted} style={{ marginTop: 0 }}>
         &lsquo;선생님께 채팅 보내기&rsquo;의 받는 선생님 고르기 › <b>교과별</b> 목록을 직접 묶습니다. 교과 아래 세부 교과를 두고, 세부 교과마다 선생님을 넣습니다. 한 선생님을 여러 곳에 넣어도 됩니다.
-        저장하면 시간표 자동 묶음 대신 이 묶음이 모든 선생님께 보입니다.
+        교과마다 <b>세부 교과로 나누기</b>(예: 국어 › 화언·언매 › 선생님) 또는 <b>선생님 바로 넣기</b>(국어 › 선생님)를 고릅니다. 저장하면 시간표 자동 묶음 대신 이 묶음이 모든 선생님께 보입니다.
       </p>
       <div className={styles.groupRow}>
         <span>
@@ -154,7 +194,15 @@ export function SubjectsTab(props: IProps): React.ReactElement {
                 ▼
               </button>
               <TextField ariaLabel="교과 이름" placeholder="교과 이름(예: 과학)" value={g.name} onChange={(_, v) => setGroup(gi, { name: v || '' })} styles={{ root: { width: 200 } }} />
-              <span className={styles.muted}>세부 교과 {g.courses.length}개</span>
+              <span className={styles.sbMode} role="radiogroup" aria-label={`${g.name} 묶는 방법`}>
+                <label>
+                  <input type="radio" checked={!g.direct} onChange={() => setGroup(gi, toCourses(g))} /> 세부 교과로 나누기
+                </label>
+                <label>
+                  <input type="radio" checked={!!g.direct} onChange={() => setGroup(gi, toDirect(g))} /> 선생님 바로 넣기
+                </label>
+              </span>
+              <span className={styles.muted}>{g.direct ? `선생님 ${(g.people || []).length}명` : `세부 교과 ${g.courses.length}개`}</span>
               <span className={styles.spacer} />
               <button
                 type="button"
@@ -168,7 +216,13 @@ export function SubjectsTab(props: IProps): React.ReactElement {
                 🗑
               </button>
             </div>
-            {g.courses.map((c, ci) => (
+            {g.direct && (
+              <div className={styles.sbCourse}>
+                <div className={styles.sbPeople}>{(g.people || []).length ? (g.people || []).map((p) => p.name).join(', ') : <span className={styles.muted}>선생님 없음</span>}</div>
+                <DefaultButton text={`선생님 ${(g.people || []).length}명 고르기`} onClick={() => setPick({ g: gi, c: -1 })} />
+              </div>
+            )}
+            {!g.direct && g.courses.map((c, ci) => (
               <div key={ci} className={styles.sbCourse}>
                 <button type="button" className={styles.orderBtn} title="위로" aria-label={`${c.name} 위로`} disabled={ci === 0} onClick={() => setCourses(gi, move(g.courses, ci, -1))}>
                   ▲
@@ -198,9 +252,11 @@ export function SubjectsTab(props: IProps): React.ReactElement {
                 </button>
               </div>
             ))}
-            <button type="button" className={styles.pillBtn} style={{ marginLeft: 0, marginTop: 8 }} onClick={() => setCourses(gi, g.courses.concat({ name: '', people: [] }))}>
-              ＋ 세부 교과 더하기
-            </button>
+            {!g.direct && (
+              <button type="button" className={styles.pillBtn} style={{ marginLeft: 0, marginTop: 8 }} onClick={() => setCourses(gi, g.courses.concat({ name: '', people: [] }))}>
+                ＋ 세부 교과 더하기
+              </button>
+            )}
           </div>
         ))}
       {draft && (
@@ -221,11 +277,167 @@ export function SubjectsTab(props: IProps): React.ReactElement {
           graph={graph}
           data={data}
           config={config}
-          title={`${draft[pick.g].name || '교과'} › ${cur.name || '세부 교과'} 선생님`}
+          title={pick.c < 0 ? `${draft[pick.g].name || '교과'} 선생님` : `${draft[pick.g].name || '교과'} › ${cur.name || '세부 교과'} 선생님`}
           subText="이름으로 찾아 넣고 ✕로 뺍니다. 여기서 '저장'을 누른 뒤 아래 '교과 묶음 저장'까지 눌러야 모든 선생님께 적용됩니다."
           initial={cur.people.slice()}
           onSave={async (list: IPerson[]) => {
-            setCourses(pick.g, draft[pick.g].courses.map((x, i) => (i === pick.c ? { ...x, people: list } : x)));
+            if (pick.c < 0) setGroup(pick.g, { people: list });
+            else setCourses(pick.g, draft[pick.g].courses.map((x, i) => (i === pick.c ? { ...x, people: list } : x)));
+            setPick(undefined);
+          }}
+          onDismiss={() => setPick(undefined)}
+        />
+      )}
+      {confirmEl}
+    </div>
+  );
+}
+
+/**
+ * 관리 › 부서 묶음: 받는 선생님 고르기 › 부서별 목록(부서 › 선생님)을 관리자가 직접 묶는다.
+ * 처음엔 계정의 부서로 채운다. 어느 부서에도 넣지 않은 선생님은 목록 맨 끝 '그 밖의 선생님'에 나온다.
+ */
+function DeptEditor(props: IProps): React.ReactElement {
+  const { graph, data, config } = props;
+  const saved = data.settings.deptGroups;
+  const [draft, setDraft] = React.useState<IDeptSetting[] | undefined>(() => (saved && saved.length ? saved.map((d) => ({ name: d.name, people: d.people.slice() })) : undefined));
+  const [teachers, setTeachers] = React.useState<ITeacher[]>();
+  const [pick, setPick] = React.useState<number>();
+  const [busy, setBusy] = React.useState(false);
+  const [msg, setMsg] = React.useState<{ ok: boolean; text: string }>();
+  const [dirty, setDirty] = React.useState(false);
+  const [ask, confirmEl] = useConfirm();
+
+  const fromAccounts = (list: ITeacher[]): IDeptSetting[] =>
+    byDepartment(list)
+      .filter((d) => d.dept !== NO_DEPT)
+      .map((d) => ({ name: d.dept, people: d.teachers.map((t) => ({ name: t.name, email: t.email })) }));
+
+  React.useEffect(() => {
+    const upn = data.me.userPrincipalName || data.me.mail || '';
+    loadTeacherList(graph, teacherSource(config, data.settings, DEFAULT_CONFIG.teacherGroupMail), upn)
+      .then((list) => {
+        setTeachers(list);
+        setDraft((d) => d || fromAccounts(list));
+      })
+      .catch((e) => {
+        setMsg({ ok: false, text: `선생님 명단을 읽지 못했습니다: ${(e as Error).message}` });
+        setDraft((d) => d || []);
+      });
+  }, [graph]);
+
+  const change = (next: IDeptSetting[]): void => {
+    setDraft(next);
+    setDirty(true);
+    setMsg(undefined);
+  };
+  const setDept = (i: number, patch: Partial<IDeptSetting>): void => change((draft || []).map((d, j) => (j === i ? { ...d, ...patch } : d)));
+
+  const save = async (next: IAppSettings, what: string): Promise<void> => {
+    setBusy(true);
+    try {
+      const r = await saveSettingsAs(graph, data, next, 'deptGroups', shortName(data.me.displayName));
+      props.onSettings(r);
+      audit('admin', `${what} 바꿈`);
+      setDirty(false);
+      setMsg({ ok: true, text: `${what}을(를) 저장했습니다. 선생님들이 앱을 새로 열면 적용됩니다.` });
+    } catch (e) {
+      setMsg({ ok: false, text: `저장하지 못했습니다: ${(e as Error).message}` });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const saveDraft = (): void => {
+    const clean = (draft || []).map((d) => ({ name: d.name.trim(), people: d.people })).filter((d) => d.name);
+    save({ ...data.settings, deptGroups: clean }, '부서 묶음').catch(() => undefined);
+  };
+  const reset = async (): Promise<void> => {
+    if (!(await ask('관리자가 정한 부서 묶음을 지우고, 계정에 적힌 부서로 되돌릴까요?', '자동으로 되돌리기'))) return;
+    const next = { ...data.settings };
+    delete next.deptGroups;
+    await save(next, '부서 묶음(자동으로 되돌림)');
+    if (teachers) setDraft(fromAccounts(teachers));
+  };
+  const reload = async (): Promise<void> => {
+    if (!teachers) return;
+    if (dirty && !(await ask('지금 고친 내용을 버리고 계정의 부서로 다시 불러올까요?', '다시 불러오기'))) return;
+    change(fromAccounts(teachers));
+  };
+
+  const inAny: { [mail: string]: boolean } = {};
+  (draft || []).forEach((d) => d.people.forEach((p) => p.email && (inAny[p.email.toLowerCase()] = true)));
+  const rest = (teachers || []).filter((t) => !t.email || !inAny[t.email.toLowerCase()]);
+  const using = saved && saved.length ? '관리자가 정한 묶음' : '계정에 적힌 부서(자동)';
+  const cur = pick !== undefined && draft ? draft[pick] : undefined;
+
+  return (
+    <div>
+      <p className={styles.muted} style={{ marginTop: 0 }}>
+        받는 선생님 고르기 › <b>부서별</b> 목록을 직접 묶습니다(채팅 보내기·회람 확인). 부서 이름·순서를 바꾸고 선생님을 넣고 뺍니다. 한 선생님을 여러 부서에 넣어도 되고,
+        어느 부서에도 넣지 않은 선생님은 목록 맨 끝 &lsquo;그 밖의 선생님&rsquo;에 나옵니다.
+      </p>
+      <div className={styles.groupRow}>
+        <span>
+          지금 쓰는 것: <b>{using}</b>
+        </span>
+        <span className={styles.spacer} />
+        <DefaultButton text="계정의 부서로 다시 불러오기" iconProps={{ iconName: 'Refresh' }} disabled={busy || !teachers} onClick={() => reload()} />
+        {saved && saved.length > 0 && <DefaultButton text="자동으로 되돌리기" disabled={busy} onClick={() => reset()} />}
+      </div>
+      {!draft && <Spinner size={SpinnerSize.small} label="선생님 명단을 읽는 중..." labelPosition="right" styles={{ root: { justifyContent: 'flex-start', margin: '8px 0' } }} />}
+      {draft &&
+        draft.map((d, i) => (
+          <div key={i} className={`${styles.txBox} ${styles.sbDept}`}>
+            <button type="button" className={styles.orderBtn} title="위로" aria-label={`${d.name} 위로`} disabled={i === 0} onClick={() => change(move(draft, i, -1))}>
+              ▲
+            </button>
+            <button type="button" className={styles.orderBtn} title="아래로" aria-label={`${d.name} 아래로`} disabled={i === draft.length - 1} onClick={() => change(move(draft, i, 1))}>
+              ▼
+            </button>
+            <TextField ariaLabel="부서 이름" placeholder="부서 이름(예: 교육정보부)" value={d.name} onChange={(_, v) => setDept(i, { name: v || '' })} styles={{ root: { width: 190 } }} />
+            <div className={styles.sbPeople}>{d.people.length ? d.people.map((p) => p.name).join(', ') : <span className={styles.muted}>선생님 없음</span>}</div>
+            <DefaultButton text={`선생님 ${d.people.length}명 고르기`} onClick={() => setPick(i)} />
+            <button
+              type="button"
+              className={styles.ceBtn}
+              title="부서 지우기"
+              aria-label={`${d.name} 부서 지우기`}
+              onClick={async () => {
+                if (await ask(`'${d.name || '(이름 없음)'}' 부서를 지울까요?`, '지우기')) change(draft.filter((_, j) => j !== i));
+              }}
+            >
+              🗑
+            </button>
+          </div>
+        ))}
+      {draft && teachers && (
+        <p className={styles.muted}>
+          그 밖의 선생님(어느 부서에도 없음) {rest.length}명{rest.length ? `: ${rest.map((t) => t.name).join(', ')}` : ''}
+        </p>
+      )}
+      {draft && (
+        <div className={styles.groupRow} style={{ marginTop: 12 }}>
+          <DefaultButton text="＋ 부서 더하기" onClick={() => change(draft.concat({ name: '', people: [] }))} />
+          <span className={styles.spacer} />
+          {dirty && <span className={styles.muted}>저장하지 않은 변경이 있습니다.</span>}
+          <PrimaryButton text={busy ? '저장하는 중...' : '부서 묶음 저장'} disabled={busy || !dirty} onClick={saveDraft} />
+        </div>
+      )}
+      {msg && (
+        <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.error} isMultiline styles={{ root: { marginTop: 8 } }}>
+          {msg.text}
+        </MessageBar>
+      )}
+      {cur && pick !== undefined && draft && (
+        <PersonPicker
+          graph={graph}
+          data={data}
+          config={config}
+          title={`${cur.name || '부서'} 선생님`}
+          subText="이름으로 찾아 넣고 ✕로 뺍니다. 여기서 '저장'을 누른 뒤 아래 '부서 묶음 저장'까지 눌러야 모든 선생님께 적용됩니다."
+          initial={cur.people.slice()}
+          onSave={async (list: IPerson[]) => {
+            setDept(pick, { people: list });
             setPick(undefined);
           }}
           onDismiss={() => setPick(undefined)}

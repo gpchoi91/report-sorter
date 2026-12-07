@@ -1,4 +1,4 @@
-import { NO_DEPT, attachmentId, byDepartment, personalize, pickTeachers, quickGroups, messageHtml } from './teachers';
+import { ITeacher, NO_DEPT, attachmentId, byDepartment, deptTree, personalize, pickTeachers, quickGroups, messageHtml } from './teachers';
 
 const users = [
   { id: '1', displayName: '김영연(사회)', userPrincipalName: 't001@daejin.sen.hs.kr', department: '교무기획부', jobTitle: '교무기획부장' },
@@ -35,5 +35,23 @@ describe('teachers', () => {
   it('첨부 id', () => {
     expect(attachmentId('"{1A2B3C4D-1111-2222-3333-444455556666},3"')).toBe('1A2B3C4D-1111-2222-3333-444455556666');
     expect(attachmentId(undefined)).toBeUndefined();
+  });
+});
+
+describe('관리자 부서 묶음', () => {
+  const tt = (id: string, name: string, email: string, dept: string): ITeacher => ({ id, name, displayName: name, email, dept, title: '' });
+  const list = [tt('a', '김가', 'A@x', '교무부'), tt('b', '이나', 'b@x', '연구부'), tt('c', '박다', 'c@x', '연구부')];
+  it('묶음이 없으면 계정 부서', () => {
+    expect(deptTree(list).map((d) => d.dept)).toEqual(['교무부', '연구부']);
+  });
+  it('묶음이 있으면 그 순서, 빠진 선생님은 그 밖의 선생님', () => {
+    const r = deptTree(list, [
+      { name: '정보부', people: [{ name: '김가', email: 'a@x' }, { name: '박다' }] },
+      { name: '빈 부서', people: [] }
+    ]);
+    expect(r.map((d) => [d.dept, d.teachers.map((t) => t.id)])).toEqual([
+      ['정보부', ['a', 'c']],
+      ['그 밖의 선생님', ['b']]
+    ]);
   });
 });

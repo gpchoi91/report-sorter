@@ -1,4 +1,4 @@
-import { courseLabel, subjectOf, subjectTree } from './subjects';
+import { courseLabel, subjectOf, subjectTree, subjectTreeFromSetting } from './subjects';
 import { IScheduleGrid } from './schedule';
 import { ITeacher } from './teachers';
 
@@ -31,5 +31,14 @@ describe('교과별 묶기', () => {
     const common = r.groups[2];
     expect(common.courses.find((c) => c.short === '논술')!.ids).toEqual(['a', 'b']);
     expect(r.missing).toEqual(['홍길동']);
+  });
+});
+
+describe('관리자 교과 묶음: 바로 넣기', () => {
+  it('direct면 세부 교과 없이 선생님', () => {
+    const tt: ITeacher[] = [{ id: 'a', name: '김가', displayName: '김가', email: 'a@x', dept: '', title: '' }];
+    const r = subjectTreeFromSetting([{ name: '국어', courses: [], direct: true, people: [{ name: '김가', email: 'A@x' }, { name: '없음' }] }], tt);
+    expect(r.groups[0]).toEqual({ subject: '국어', ids: ['a'], courses: [], direct: true });
+    expect(r.missing).toEqual(['없음']);
   });
 });
