@@ -121,12 +121,13 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
 
   return (
     <section className={styles.today} aria-label={title}>
-      <div className={styles.todayHead}>
+      <div className={styles.todayHead} onClick={() => fold(true)} title="누르면 접힙니다">
         <h3>
           {title} <span className={styles.todayDate}>{dayLabel(target.date)}</span>
         </h3>
         <span className={styles.todayHeadBtns}>
-          {props.headExtra}
+          {/* 아침 채팅 단추·창을 눌러도 접히지 않게 */}
+          <span onClick={(e) => e.stopPropagation()}>{props.headExtra}</span>
           <button type="button" className={styles.todayFold} onClick={() => fold(true)} title="접어 두면 다음에도 접힌 채로 보입니다">
             접기 ▴
           </button>
