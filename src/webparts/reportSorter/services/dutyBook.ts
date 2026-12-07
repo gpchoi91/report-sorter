@@ -16,6 +16,7 @@ import {
   shortDay
 } from './duty';
 import { colName } from './enrollment';
+import { cellText } from './excelSplit';
 
 let excelPromise: Promise<typeof ExcelJSType> | undefined;
 export function loadExcelJS(): Promise<typeof ExcelJSType> {
@@ -314,4 +315,87 @@ export async function buildMonthSheet(title: string, kinds: { kind: IDutyKind; s
   };
   const out = await wb.xlsx.writeBuffer();
   return toArrayBuffer(out as ArrayBuffer);
+}
+
+/**
+ * 당번 정하기 '엑셀 입력 양식'(한 지도·한 달). 날짜 줄마다 자리 열에 이름을 적어 다시 올린다.
+ * 지금 당번표에 적힌 이름은 미리 채워 두고(비었으면 빈 양식), 이름 칸은 숨은 '선생님' 시트 목록에서 고를 수 있다.
+ */
+export async function buildPlanSheet(o: {
+  title: string;
+  kind: IDutyKind;
+  slots: IDutySlot[];
+  dates: string[];
+  value: (date: string, slot: string) => string;
+  names: string[];
+}): Promise<ArrayBuffer> {
+  const ExcelJS = await loadExcelJS();
+  const wb = new ExcelJS.Workbook();
+  wb.creator = '대진고 편의 기능';
+  const ws = wb.addWorksheet('당번 입력');
+  const list = wb.addWorksheet('선생님', { state: 'hidden' });
+  o.names.forEach((n, i) => (list.getCell(i + 1, 1).value = n));
+  const last = 2 + o.slots.length + 1;
+  ws.mergeCells(1, 1, 1, last);
+  ws.getCell(1, 1).value = `${o.title} · 이름 칸만 채우고 앱의 '엑셀 올리기'로 올리세요 (날짜·머리글은 고치지 마세요, 쉬는 날은 비워 두기)`;
+  ws.getCell(1, 1).font = { bold: true, size: 12 };
+  ws.getCell(1, 1).alignment = { wrapText: true, vertical: 'middle' };
+  ws.getRow(1).height = 36;
+  const head = ['날짜', '요일', ...o.slots.map((s) => s.name), '비고'];
+  head.forEach((h, i) => {
+    const c = ws.getCell(2, i + 1);
+    c.value = h;
+    c.font = { bold: true, color: { argb: i >= 2 && i < last - 1 ? 'FFFFFFFF' : 'FF111827' } };
+    c.fill = fill(i >= 2 && i < last - 1 ? argb(o.kind.color) : 'FFE5E7EB');
+    c.alignment = { horizontal: 'center', vertical: 'middle' };
+    c.border = { top: thin, left: thin, right: thin, bottom: thin };
+  });
+  ws.getColumn(1).width = 13;
+  ws.getColumn(2).width = 6;
+  for (let i = 0; i < o.slots.length; i++) ws.getColumn(3 + i).width = Math.max(14, o.slots[i].name.length * 2 + 4);
+  ws.getColumn(last).width = 20;
+  const v = ws as unknown as Validations;
+  o.dates.forEach((d, r) => {
+    const row = ws.getRow(3 + r);
+    row.getCell(1).value = d;
+    row.getCell(2).value = dowOf(d);
+    o.slots.forEach((s, i) => (row.getCell(3 + i).value = o.value(d, s.name) || null));
+    for (let c = 1; c <= last; c++) {
+      row.getCell(c).border = { top: dowOf(d) === '월' ? { style: 'medium', color: { argb: 'FF6B7280' } } : thin, left: thin, right: thin, bottom: thin };
+      row.getCell(c).alignment = { horizontal: c === last ? 'left' : 'center', vertical: 'middle' };
+      if (c <= 2) row.getCell(c).fill = fill('FFF3F4F6');
+    }
+  });
+  if (o.slots.length && o.dates.length && o.names.length) {
+    v.dataValidations.add(`${colName(2)}3:${colName(1 + o.slots.length)}${2 + o.dates.length}`, {
+      type: 'list',
+      allowBlank: true,
+      formulae: [`선생님!$A$1:$A$${o.names.length}`],
+      showErrorMessage: true,
+      errorStyle: 'warning',
+      errorTitle: '선생님 명단에 없는 이름',
+      error: '명단에 없는 이름입니다. 그래도 넣을까요?'
+    });
+  }
+  ws.views = [{ state: 'frozen', ySplit: 2, xSplit: 2 }];
+  const out = await wb.xlsx.writeBuffer();
+  return toArrayBuffer(out as ArrayBuffer);
+}
+
+/** 올린 엑셀의 첫 시트(또는 '당번 입력' 시트)를 글자 표로 */
+export async function readPlanRows(buf: ArrayBuffer): Promise<string[][]> {
+  const ExcelJS = await loadExcelJS();
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(buf);
+  const ws = wb.getWorksheet('당번 입력') || wb.worksheets.find((w) => w.state !== 'hidden') || wb.worksheets[0];
+  if (!ws) return [];
+  const rows: string[][] = [];
+  const width = Math.max(ws.columnCount, 1);
+  for (let r = 1; r <= ws.rowCount; r++) {
+    const row = ws.getRow(r);
+    const out: string[] = [];
+    for (let c = 1; c <= width; c++) out.push(cellText(row.getCell(c).value).trim());
+    rows.push(out);
+  }
+  return rows;
 }

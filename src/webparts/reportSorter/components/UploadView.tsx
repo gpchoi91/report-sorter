@@ -1,25 +1,8 @@
 import * as React from 'react';
 import { audit } from '../services/audit';
-import {
-  Checkbox,
-  ComboBox,
-  DefaultButton,
-  Dialog,
-  DialogFooter,
-  DialogType,
-  Dropdown,
-  IComboBoxOption,
-  IDropdownOption,
-  Link,
-  MessageBar,
-  MessageBarType,
-  PrimaryButton,
-  ProgressIndicator,
-  Spinner,
-  SpinnerSize,
-  TextField
-} from '@fluentui/react';
+import { Checkbox, DefaultButton, Dialog, DialogFooter, DialogType, Dropdown, IComboBoxOption, IDropdownOption, Link, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { AppComboBox } from './Combo';
 import { IAppData, IAppConfig } from '../services/config';
 import { Graph } from '../services/graph';
 import { IHomeroom, IStudent, IStudentRef, classKey, currentSchoolYear, shortName, toStudentId } from '../services/classify';
@@ -690,7 +673,7 @@ function ActivityBlock({
         <span className={styles.actNum} style={{ background: color }}>
           {index + 1}
         </span>
-        <ComboBox
+        <AppComboBox
           ariaLabel={`활동 ${index + 1} 이름`}
           allowFreeform
           autoComplete="on"

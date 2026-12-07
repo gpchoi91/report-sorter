@@ -2,7 +2,6 @@ import * as React from 'react';
 import {
   Checkbox,
   ChoiceGroup,
-  ComboBox,
   DefaultButton,
   Dialog,
   DialogFooter,
@@ -18,7 +17,9 @@ import {
   TextField
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, IPerson, adminList, isAdmin, saveSettingsAs } from '../services/config';
+import { AppComboBox } from './Combo';
+import { CountPanel, Draft, PlanExcelTools } from './DutyPlanTools';
+import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, IPerson, isAdmin, saveSettingsAs } from '../services/config';
 import { Graph } from '../services/graph';
 import { shortName } from '../services/classify';
 import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
@@ -552,8 +553,8 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState<string | undefined>();
   const theirs = to ? dutiesOf(ctx.book.days, to, ctx.today).filter((d) => d.kind === duty.kind && d.date !== duty.date) : [];
-  const managers = dutyManagers(ctx.data.settings, duty.kind.key);
-  const receivers: IPerson[] = managers.length ? managers : adminList(ctx.config, ctx.data.settings);
+  // 요청 채팅은 이 지도 담당자에게만(관리자에게는 보내지 않음). 담당자가 없으면 채팅 없이 기록만
+  const receivers: IPerson[] = dutyManagers(ctx.data.settings, duty.kind.key);
 
   const submit = async (): Promise<void> => {
     if (mode === 'pick' && !to) {
@@ -592,7 +593,9 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
         }
       }
       p.onDone(
-        `변경 요청을 보냈습니다. ${receivers.map((m) => m.name).join(', ')} 선생님이 확인하면 결과를 채팅으로 알려 드립니다.` +
+        (receivers.length
+          ? `변경 요청을 보냈습니다. ${receivers.map((m) => m.name).join(', ')} 선생님이 확인하면 결과를 채팅으로 알려 드립니다.`
+          : `변경 요청을 기록했습니다. ${duty.kind.name} 담당자가 아직 정해지지 않아 채팅은 보내지 않았습니다. 처리되면 결과를 채팅으로 알려 드립니다.`) +
           (failed.length ? ` (채팅을 못 보낸 분: ${failed.join(', ')}. 직접 알려 주세요)` : '')
       );
     } catch (e) {
@@ -619,7 +622,7 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
       />
       {mode === 'pick' && (
         <>
-          <ComboBox
+          <AppComboBox
             label="대신 서거나 맞바꿀 선생님"
             allowFreeform
             autoComplete="on"
@@ -648,7 +651,15 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
         </>
       )}
       <TextField label="사유(선택)" multiline rows={2} value={reason} onChange={(_, v) => setReason(v || '')} />
-      <p className={styles.muted}>요청은 {receivers.map((m) => m.name).join(', ') || '관리자'} 선생님께 1:1 채팅으로 갑니다.</p>
+      {receivers.length ? (
+        <p className={styles.muted}>
+          요청은 {duty.kind.name} 담당자 {receivers.map((m) => m.name).join(', ')} 선생님께만 1:1 채팅으로 갑니다.
+        </p>
+      ) : (
+        <MessageBar messageBarType={MessageBarType.warning}>
+          {duty.kind.name} 담당자가 아직 정해지지 않았습니다. 요청은 앱에 기록되고 채팅은 가지 않습니다. 관리자께 담당자 지정을 부탁해 주세요(⚙️ 관리 › 담당자·권한).
+        </MessageBar>
+      )}
       {err && <MessageBar messageBarType={MessageBarType.error}>{err}</MessageBar>}
       <DialogFooter>
         <PrimaryButton text={busy ? '보내는 중...' : '요청 보내기'} disabled={busy} onClick={submit} />
@@ -961,7 +972,7 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
       {accept && (
         <>
           {needPick ? (
-            <ComboBox
+            <AppComboBox
               label="대신 설 선생님"
               allowFreeform
               autoComplete="on"
@@ -999,7 +1010,6 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
 
 // ---------------------------------------------------------------- 당번 정하기
 
-type Draft = { [date: string]: { [key: string]: string } };
 
 /** 위쪽 자리 설정 표: 인원(자리 수)과 자리 이름·위치를 담당자가 정한다 */
 function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: () => void }): React.ReactElement {
@@ -1158,6 +1168,13 @@ function PlanTab(ctx: ICtx): React.ReactElement {
   const nChanged = Object.keys(changes).reduce((n, d) => n + Object.keys(changes[d]).length, 0);
   const set = (d: string, k: string, v: string): void => setDraft((x) => ({ ...x, [d]: { ...(x[d] || {}), [k]: v } }));
   const unknown = (v: string): boolean => !!v.trim() && !known.some((n) => sameTeacher(v.trim(), n));
+  const [showCounts, setShowCounts] = React.useState(true);
+  const fillDraft = (fill: Draft): void =>
+    setDraft((x) => {
+      const next = { ...x };
+      for (const d of Object.keys(fill)) next[d] = { ...(next[d] || {}), ...fill[d] };
+      return next;
+    });
 
   const switchTo = async (fn: () => void): Promise<void> => {
     if (nChanged && !(await ask(`저장하지 않은 ${nChanged}칸이 있습니다. 버리고 넘어갈까요?`, '버리기'))) return;
@@ -1221,8 +1238,23 @@ function PlanTab(ctx: ICtx): React.ReactElement {
         <DefaultButton text="되돌리기" disabled={busy || !nChanged} onClick={() => setDraft({})} />
         <DefaultButton text={showRotate ? '순번 채우기 닫기' : '🔁 순번대로 채우기'} disabled={!slots.length} onClick={() => setShowRotate(!showRotate)} />
         {ctx.admin && <TeacherSheetButton ctx={ctx} />}
-        <span className={styles.muted}>쉬는 날은 비워 두세요. 칸에 이름을 적거나 목록에서 고릅니다.</span>
       </div>
+      <PlanExcelTools
+        kind={kind}
+        slots={slots}
+        month={month}
+        dates={dates}
+        val={val}
+        cur={cur}
+        unknown={unknown}
+        known={known}
+        busy={busy}
+        ask={ask}
+        onFill={fillDraft}
+        onMsg={setMsg}
+        showCounts={showCounts}
+        onToggleCounts={() => setShowCounts(!showCounts)}
+      />
       {showRotate && (
         <RotatePanel
           ctx={ctx}
@@ -1232,11 +1264,7 @@ function PlanTab(ctx: ICtx): React.ReactElement {
           to={to}
           value={val}
           onApply={(fill) => {
-            setDraft((x) => {
-              const next = { ...x };
-              for (const d of Object.keys(fill)) next[d] = { ...(next[d] || {}), ...fill[d] };
-              return next;
-            });
+            fillDraft(fill);
             setShowRotate(false);
           }}
         />
@@ -1244,7 +1272,8 @@ function PlanTab(ctx: ICtx): React.ReactElement {
       {!slots.length ? (
         <p className={styles.muted}>위 표에서 자리를 하나 이상 더해 주세요.</p>
       ) : (
-        <div className={styles.tableWrap}>
+        <div className={styles.planSplit}>
+          <div className={styles.tableWrap}>
           <table className={`${styles.table} ${styles.dutyTable}`} style={{ width: 'auto', minWidth: 420 }}>
             <thead>
               <tr>
@@ -1282,6 +1311,10 @@ function PlanTab(ctx: ICtx): React.ReactElement {
               ))}
             </tbody>
           </table>
+          </div>
+          {showCounts && (
+            <CountPanel kind={kind} slots={slots} month={month} allDates={book.days.map((d) => d.date).concat(Object.keys(draft))} val={val} known={known} dirty={nChanged > 0} />
+          )}
         </div>
       )}
     </div>

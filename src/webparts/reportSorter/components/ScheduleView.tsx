@@ -1,6 +1,7 @@
 import * as React from 'react';
-import { ComboBox, DefaultButton, IComboBox, IComboBoxOption, Link, MessageBar, MessageBarType, Spinner, SpinnerSize } from '@fluentui/react';
+import { DefaultButton, IComboBox, IComboBoxOption, Link, MessageBar, MessageBarType, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { AppComboBox } from './Combo';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph } from '../services/graph';
 import { shortName } from '../services/classify';
@@ -173,7 +174,7 @@ function TeacherTab(props: {
   return (
     <>
       <div className={styles.filterRow}>
-        <ComboBox
+        <AppComboBox
           placeholder="선생님 이름 (입력해서 찾기)"
           options={options}
           selectedKey={row ? row.name : null}
@@ -359,7 +360,7 @@ function FreeTab(props: { grid: IScheduleGrid; myName: string; openTeacher: (n: 
   return (
     <>
       <div className={styles.filterRow}>
-        <ComboBox
+        <AppComboBox
           placeholder="선생님 더하기 (이름 입력)"
           options={options}
           selectedKey={box || null}

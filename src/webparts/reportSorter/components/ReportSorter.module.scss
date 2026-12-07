@@ -1267,3 +1267,13 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 }
 .savedGroupRow { display: flex; align-items: center; gap: 4px; > :first-child { flex: 1; min-width: 0; } }
 .featName { display: flex; align-items: center; gap: 6px; }
+
+/* 당번 정하기: 선생님별 횟수(이름은 잘리지 않게 줄바꿈) */
+.planSplit { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+.dutyCountPanel { flex: 1 1 340px; min-width: 300px; margin-top: 0; position: sticky; top: 8px; max-height: calc(100vh - 32px); overflow: auto; }
+.dutyCountGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
+.dutyCount { position: relative; display: flex; flex-direction: column; gap: 2px; padding: 6px 8px 8px; border: 1px solid var(--rs-line); border-radius: 8px; background: var(--rs-card); overflow: hidden; }
+.dutyCountZero { border-color: #f59e0b; }
+.dutyCountName { font-weight: 600; white-space: normal; word-break: keep-all; overflow-wrap: anywhere; }
+.dutyCountNum { font-size: 12px; color: var(--rs-muted); }
+.dutyCountBar { position: absolute; left: 0; bottom: 0; height: 3px; opacity: 0.8; }

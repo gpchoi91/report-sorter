@@ -1,6 +1,9 @@
 import {
   DUTY_KINDS,
   dayLabel,
+  dutyCounts,
+  planFromRows,
+  schoolYearRange,
   dutiesOf,
   entriesOf,
   lastBefore,
@@ -128,5 +131,47 @@ describe('예약 알림', () => {
   });
   it('알림이 걸려 있을 수 있는 날', () => {
     expect(notifyWindow(['2026-12-08'], '2026-12-04', 2)).toEqual(['2026-12-04', '2026-12-07', '2026-12-08']);
+  });
+});
+
+describe('당번 정하기: 횟수·엑셀 입력', () => {
+  it('학년도는 3월부터 다음 해 2월까지', () => {
+    expect(schoolYearRange('2026-12').from).toBe('2026-03-01');
+    expect(schoolYearRange('2027-02').label).toBe('2026학년도');
+  });
+  it('선생님별 횟수: 명단 이름으로 맞추고 0번도 보이며 적은 순', () => {
+    const c = dutyCounts(
+      [
+        { date: '2026-12-01', name: '김영연' },
+        { date: '2026-11-03', name: '김영연(사회)' },
+        { date: '2026-12-02', name: '박가' },
+        { date: '2026-12-03', name: '' }
+      ],
+      ['김영연(사회)', '최기쁨', '박가'],
+      { from: '2026-12-01', to: '2026-12-31' }
+    );
+    expect(c.map((x) => [x.name, x.month, x.year])).toEqual([
+      ['최기쁨', 0, 0],
+      ['박가', 1, 1],
+      ['김영연(사회)', 1, 2]
+    ]);
+  });
+  it('입력 양식 읽기: 자리 열만, 빈 칸은 지우기, 날짜는 여러 꼴', () => {
+    const rows = [
+      ['🍱 중식지도 12월 당번 입력 양식'],
+      ['날짜', '요일', '1층', '2 층', '3층', '비고'],
+      ['2026-12-01', '화', '김가', '', '박나', ''],
+      [String(isoToSerial('2026-12-02')), '수', '최다', '이라', '', ''],
+      ['2026-12-03T00:00:00.000Z', '목', '', '', '', ''],
+      ['', '', '누구', '', '', ''],
+      ['아무거나', '', '김가', '', '', '']
+    ];
+    const r = planFromRows(rows, ['1층', '2층', '4층']);
+    expect(r.cells['2026-12-01']).toEqual({ '1층': '김가', '2층': '' });
+    expect(r.cells['2026-12-02']).toEqual({ '1층': '최다', '2층': '이라' });
+    expect(r.cells['2026-12-03']).toEqual({ '1층': '', '2층': '' });
+    expect(r.extra).toEqual(['3층']);
+    expect(r.missing).toEqual(['4층']);
+    expect(r.badDates).toBe(2);
   });
 });
