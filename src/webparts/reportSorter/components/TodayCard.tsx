@@ -45,6 +45,15 @@ function weekOf(date: string): { from: string; to: string } {
 export function TodayCard(props: ITodayCardProps): React.ReactElement {
   const { graph, config, data, myName, showDuty } = props;
   const [folded, setFolded] = React.useState<boolean>(!props.forceOpen && !!userGet('todayFolded'));
+  // 선생님마다 보고 싶은 칸만(사용자 설정에 저장)
+  const [hidden, setHidden] = React.useState<string[]>(() => userGet('todayHidden') || []);
+  const [picking, setPicking] = React.useState(false);
+  const shows = (k: string): boolean => hidden.indexOf(k) < 0;
+  const toggleBox = (k: string): void => {
+    const next = shows(k) ? hidden.concat(k) : hidden.filter((x) => x !== k);
+    setHidden(next);
+    userSet('todayHidden', next);
+  };
   const target = React.useMemo(() => targetDay(), []);
   const [classes, setClasses] = React.useState<Part<{ slots: ISlot[] }>>({ st: 'loading' });
   const [changes, setChanges] = React.useState<Part<string[]>>({ st: 'loading' });
@@ -61,21 +70,21 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
     const put = <T,>(set: (p: Part<T>) => void): ((p: Part<T>) => void) => (p: Part<T>): void => {
       if (alive) set(p);
     };
-    loadSchedule(graph, config, data)
+    if (shows('classes')) loadSchedule(graph, config, data)
       .then((s) => {
         const row = myRow(s.teacher, myName);
         put(setClasses)(row ? { st: 'ok', v: { slots: slotsOn(row, target.day) } } : { st: 'none' });
       })
       .catch(() => put(setClasses)({ st: 'error' }));
-    myChangeNotices(graph, config, target.date, [data.me.mail || '', data.me.userPrincipalName])
+    if (shows('changes')) myChangeNotices(graph, config, target.date, [data.me.mail || '', data.me.userPrincipalName])
       .then((v) => put(setChanges)({ st: 'ok', v }))
       .catch(() => put(setChanges)({ st: 'error' }));
-    if (showMeal && neis) {
+    if (showMeal && neis && shows('meal')) {
       loadMeals(neis, target.date)
         .then((v) => put(setMeals)({ st: 'ok', v: v.filter((m) => m.kind !== '조식') }))
         .catch((e) => alive && setMeals({ st: 'error', msg: (e as Error).message }));
     }
-    if (showWeek) {
+    if (showWeek && shows('week')) {
       const w = weekOf(target.date);
       loadCalendarEvents(neis, data.settings.schoolCal, w.from, w.to, storedCalLoader((rel) => readJson<IStoredCal>(graph, data.settingsLoc, rel), data.settings.schoolCal && data.settings.schoolCal.file))
         .then((r) => {
@@ -84,7 +93,7 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
         })
         .catch((e) => alive && setWeek({ st: 'error', msg: (e as Error).message }));
     }
-    if (showDuty) {
+    if (showDuty && shows('duty')) {
       new DutyStore(graph, data.settingsLoc)
         .load()
         .then((b) => put(setDuties)(b ? { st: 'ok', v: dutiesOf(b.days, myName, target.date).filter((d) => d.date === target.date) } : { st: 'none' }))
@@ -93,7 +102,7 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
     return () => {
       alive = false;
     };
-  }, [folded, graph, config, data, myName, showDuty, showMeal, showWeek, target]);
+  }, [folded, graph, config, data, myName, showDuty, showMeal, showWeek, target, hidden.join(',')]);
 
   const fold = (v: boolean): void => {
     setFolded(v);
@@ -128,12 +137,37 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
         <span className={styles.todayHeadBtns}>
           {/* 아침 채팅 단추·창을 눌러도 접히지 않게 */}
           <span onClick={(e) => e.stopPropagation()}>{props.headExtra}</span>
+          <button
+            type="button"
+            className={styles.todayFold}
+            onClick={(e) => {
+              e.stopPropagation();
+              setPicking(!picking);
+            }}
+            title="오늘 한눈에에 보일 칸을 고릅니다(나에게만 적용)"
+          >
+            ⚙️ 보일 칸
+          </button>
           <button type="button" className={styles.todayFold} onClick={() => fold(true)} title="접어 두면 다음에도 접힌 채로 보입니다">
             접기 ▴
           </button>
         </span>
       </div>
+      {picking && (
+        <div className={styles.todayPick}>
+          <span className={styles.muted}>보일 칸(나에게만):</span>
+          {[{ k: 'classes', t: '📚 내 수업', on: true }, { k: 'changes', t: '📅 바뀐 수업', on: true }, { k: 'duty', t: '🧹 내 당번', on: showDuty }, { k: 'week', t: '🏫 이번 주 학사일정', on: showWeek }, { k: 'meal', t: '🍚 급식', on: showMeal }].filter((b) => b.on).map((b) => (
+            <label key={b.k} className={styles.todayPickItem}>
+              <input type="checkbox" checked={shows(b.k)} onChange={() => toggleBox(b.k)} /> {b.t}
+            </label>
+          ))}
+          <button type="button" className={styles.todayFold} onClick={() => setPicking(false)}>
+            닫기
+          </button>
+        </div>
+      )}
       <div className={styles.todayGrid}>
+        {shows('classes') && (
         <div className={styles.todayBox}>
           <h4>📚 {target.ahead ? '월요일' : '오늘'} 내 수업</h4>
           {classes.st === 'loading' && wait}
@@ -157,6 +191,8 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
             </div>
           )}
         </div>
+        )}
+        {shows('changes') && (
         <div className={styles.todayBox}>
           <h4>📅 바뀐 수업</h4>
           {changes.st === 'loading' && wait}
@@ -172,7 +208,8 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
               <span className={styles.muted}>{target.ahead ? '월요일' : '오늘'} 선생님께 갈 수업 변경 당일 알림이 없습니다.</span>
             ))}
         </div>
-        {showDuty && (
+        )}
+        {showDuty && shows('duty') && (
           <div className={styles.todayBox}>
             <h4>🧹 내 당번</h4>
             {duties.st === 'loading' && wait}
@@ -197,7 +234,7 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
             <div className={styles.todayFoot}>{more('duty', '지도 당번')}</div>
           </div>
         )}
-        {showWeek && (
+        {showWeek && shows('week') && (
           <div className={styles.todayBox}>
             <h4>🏫 이번 주 학사일정</h4>
             {week.st === 'loading' && wait}
@@ -218,7 +255,7 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
             {week.st === 'ok' && week.msg && <div className={styles.muted}>⚠️ {week.msg}</div>}
           </div>
         )}
-        {showMeal && (
+        {showMeal && shows('meal') && (
           <div className={styles.todayBox}>
             <h4>🍚 {target.ahead ? '월요일' : '오늘'} 급식</h4>
             {meals.st === 'loading' && wait}

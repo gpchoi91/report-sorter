@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { DigestButton } from './DigestButton';
+import { userGet, userSet } from '../services/store';
 import { featureLink } from '../services/enrollment';
 import { dailyDigestRefresh } from '../services/todayDigest';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, createTheme, Theme } from '@fluentui/react';
@@ -222,6 +223,18 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     dailyDigestRefresh({ graph: props.graph, config: props.config, data, link: featureLink(props.appLink, 'today') }).catch(() => undefined);
   }, [dataReady]);
 
+  // 선생님마다 처음 화면에서 닫아 둔 기능(사용자 설정에 저장)
+  const [myHidden, setMyHidden] = React.useState<string[]>([]);
+  const [pickTiles, setPickTiles] = React.useState(false);
+  React.useEffect(() => {
+    if (data) setMyHidden(userGet('myHiddenTiles') || []);
+  }, [data]);
+  const toggleTile = (k: string): void => {
+    const next = myHidden.indexOf(k) >= 0 ? myHidden.filter((x) => x !== k) : myHidden.concat(k);
+    setMyHidden(next);
+    userSet('myHiddenTiles', next);
+  };
+
   const choose = (r: Role | undefined): void => {
     setRole(r);
     try {
@@ -360,8 +373,28 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               forceOpen={linkFeature === 'today'}
             />
             <Guide id="home" />
+            <div className={styles.myTilesBar}>
+              <button type="button" className={styles.todayDigestBtn} onClick={() => setPickTiles(!pickTiles)} title="처음 화면에 보일 기능을 고릅니다(나에게만 적용)">
+                ⚙️ 내 화면 기능 고르기{myHidden.length ? ` · 닫아 둔 기능 ${myHidden.length}개` : ''}
+              </button>
+            </div>
+            {pickTiles && (
+              <div className={styles.todayPick}>
+                <span className={styles.muted}>처음 화면에 보일 기능(나에게만, 다시 켜면 돌아옵니다):</span>
+                {features
+                  .filter((f) => f.key !== 'admin')
+                  .map((f) => (
+                    <label key={f.key} className={styles.todayPickItem}>
+                      <input type="checkbox" checked={myHidden.indexOf(f.key) < 0} onChange={() => toggleTile(f.key)} /> {f.icon} {f.title}
+                    </label>
+                  ))}
+                <button type="button" className={styles.todayFold} onClick={() => setPickTiles(false)}>
+                  닫기
+                </button>
+              </div>
+            )}
             <div className={styles.roleGrid}>
-              {features.map((f) => {
+              {features.filter((f) => myHidden.indexOf(f.key) < 0).map((f) => {
                 if (tileState(f) === 'paused') {
                   const st = featureState(data.settings, f.key);
                   return (

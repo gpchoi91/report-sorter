@@ -1356,3 +1356,11 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   &:disabled { opacity: 0.35; cursor: default; }
 }
 .roomPickOn { background: var(--rs-accent); border-style: solid; border-color: var(--rs-accent); }
+
+.todayPick {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 8px;
+  padding: 8px 12px; border-radius: 10px; background: var(--rs-sub); font-size: 13px;
+}
+.todayPickItem { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; white-space: nowrap; }
+
+.myTilesBar { display: flex; justify-content: flex-end; margin: 4px 0 -4px; }

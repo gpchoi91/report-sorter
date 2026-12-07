@@ -47,6 +47,10 @@ export interface IUserData {
   copilotRequest?: string;
   /** 처음 화면 '오늘 한눈에' 접기 */
   todayFolded?: boolean;
+  /** 오늘 한눈에에서 숨긴 칸(classes·changes·duty·week·meal) */
+  todayHidden?: string[];
+  /** 처음 화면에서 내가 닫아 둔 기능 타일 */
+  myHiddenTiles?: string[];
   /** 1:1 대화에서 저장한 메시지(최근 것이 앞) */
   savedMsgs?: ISavedMsg[];
 }
