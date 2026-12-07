@@ -593,7 +593,7 @@ export function SendChatView(props: IProps): React.ReactElement {
       <Dialog
         hidden={saveName === undefined}
         onDismiss={() => setSaveName(undefined)}
-        dialogContentProps={{ type: DialogType.normal, title: '받는 사람 묶음 저장', subText: `지금 고른 ${sel.length}명을 묶음으로 저장합니다. 이 브라우저에만 저장됩니다.` }}
+        dialogContentProps={{ type: DialogType.normal, title: '받는 사람 묶음 저장', subText: `지금 고른 ${sel.length}명을 묶음으로 저장합니다. 받는 선생님 고르기 › 저장한 묶음 탭에 나옵니다(나에게만 보임).` }}
       >
         <TextField
           label="묶음 이름"

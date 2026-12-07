@@ -34,7 +34,6 @@ import {
   slotKey,
   splitSlot
 } from '../services/rooms';
-import { Segment } from './LookupView';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab } from './Guide';
 import { useConfirm } from './Confirm';
 
@@ -128,8 +127,15 @@ function BookTab(p: ITabProps & { admin: boolean }): React.ReactElement {
   return (
     <div>
       {askEl}
+      {/* 특별실이 많아도 주 이동 단추가 밀리지 않게: 특별실은 한 줄(넘치면 여러 줄)로 따로 */}
+      <div className={styles.roomPick} role="tablist" aria-label="특별실">
+        {rooms.map((r) => (
+          <button key={r.id} type="button" role="tab" aria-selected={r.id === room.id} className={r.id === room.id ? styles.on : ''} onClick={() => setRoomId(r.id)} title={r.desc || r.name}>
+            {r.name}
+          </button>
+        ))}
+      </div>
       <div className={styles.filterRow}>
-        <Segment items={rooms.map((r) => ({ key: r.id, text: r.name }))} value={room.id} onChange={(v) => setRoomId(v)} />
         <button type="button" className={styles.tinyBtn} onClick={() => setWeek(addDays(week, -7))} aria-label="지난주">
           ◀
         </button>

@@ -1254,3 +1254,15 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .sbPeople { flex: 1 1 120px; min-width: 0; font-size: 12.5px; color: var(--rs-text); }
 .sbDept { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; padding: 8px 12px; }
 .sbMode { display: inline-flex; gap: 12px; font-size: 13px; label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; } }
+
+/* 특별실 고르기: 많으면 여러 줄 */
+.roomPick {
+  display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px;
+  button {
+    border: 1px solid var(--rs-border); background: var(--rs-card); color: var(--rs-text); border-radius: 999px;
+    font: inherit; font-size: 13px; padding: 5px 13px; cursor: pointer; white-space: nowrap;
+    &:hover { background: var(--rs-sub); }
+    &.on { background: var(--rs-accent); border-color: var(--rs-accent); color: #fff; font-weight: 600; }
+  }
+}
+.savedGroupRow { display: flex; align-items: center; gap: 4px; > :first-child { flex: 1; min-width: 0; } }

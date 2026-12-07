@@ -29,7 +29,7 @@ export function RecipientPicker(p: IProps): React.ReactElement {
   const { teachers, myId, selected, busy } = p;
   const [query, setQuery] = React.useState('');
   const [open, setOpen] = React.useState<{ [dept: string]: boolean }>({});
-  const [view, setView] = React.useState<'dept' | 'subject'>('dept');
+  const [view, setView] = React.useState<'dept' | 'subject' | 'saved'>('dept');
   const byId: { [id: string]: ITeacher } = {};
   teachers.forEach((t) => (byId[t.id] = t));
   const groups = quickGroups(teachers, p.homerooms);
@@ -144,6 +144,34 @@ export function RecipientPicker(p: IProps): React.ReactElement {
     );
   };
 
+  /** 저장한 묶음: 부서별처럼 펼쳐 보고, 체크박스로 한꺼번에 고르고, ✕로 지운다 */
+  const savedList = (): React.ReactElement => {
+    const list = p.saved || [];
+    if (!list.length)
+      return <p className={styles.muted}>저장한 묶음이 없습니다. 선생님을 고른 뒤 오른쪽의 &lsquo;📌 묶음으로 저장&rsquo;을 누르면 여기에 생깁니다.</p>;
+    return (
+      <div className={styles.deptList}>
+        {list.map((g) => {
+          const ids = g.ids.filter((id) => byId[id]);
+          const key = `saved:${g.name}`;
+          return (
+            <div key={key} className={styles.dept}>
+              <div className={styles.savedGroupRow}>
+                {foldHead(key, <b>📌 {g.name}</b>, ids, g.name)}
+                {p.onRemoveSaved && (
+                  <button type="button" className={styles.ceBtn} title="저장한 묶음 지우기" aria-label={`${g.name} 묶음 지우기`} onClick={() => p.onRemoveSaved!(g.name)}>
+                    ✕
+                  </button>
+                )}
+              </div>
+              {open[key] && <div className={styles.tList}>{ids.map((id) => teacherRow(byId[id], true))}</div>}
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
   const q = query.trim();
   const found = q ? searchTeachers(teachers, q) : [];
   const saved = p.saved || [];
@@ -152,23 +180,22 @@ export function RecipientPicker(p: IProps): React.ReactElement {
     <div className={styles.pickPanel}>
       <div className={styles.panelTitle}>{p.title || '받는 선생님 고르기'}</div>
       <div className={styles.groupRow}>{[{ key: 'all', label: '전체 선생님', icon: '🏫', ids: teachers.map((t) => t.id) }, ...groups].map((g) => groupChip(g))}</div>
-      {saved.length > 0 && (
-        <div className={styles.groupRow}>
-          <span className={styles.muted}>저장한 묶음</span>
-          {saved.map((g) =>
-            groupChip({ ...g, key: `s:${g.name}`, icon: '📌', label: g.name }, p.onRemoveSaved ? () => p.onRemoveSaved!(g.name) : undefined)
-          )}
-        </div>
-      )}
       <SearchBox placeholder="이름·부서·직함으로 찾기" value={query} onChange={(_, v) => setQuery(v || '')} className={styles.pickSearch} />
-      {p.showSubjects && !q && (
+      {(p.showSubjects || p.saved) && !q && (
         <div className={styles.viewSwitch} role="tablist" aria-label="목록 보기">
           <button type="button" role="tab" aria-selected={view === 'dept'} className={view === 'dept' ? styles.on : ''} onClick={() => setView('dept')}>
             부서별
           </button>
-          <button type="button" role="tab" aria-selected={view === 'subject'} className={view === 'subject' ? styles.on : ''} onClick={() => setView('subject')}>
-            교과별
-          </button>
+          {p.showSubjects && (
+            <button type="button" role="tab" aria-selected={view === 'subject'} className={view === 'subject' ? styles.on : ''} onClick={() => setView('subject')}>
+              교과별
+            </button>
+          )}
+          {p.saved && (
+            <button type="button" role="tab" aria-selected={view === 'saved'} className={view === 'saved' ? styles.on : ''} onClick={() => setView('saved')}>
+              저장한 묶음{saved.length ? ` ${saved.length}` : ''}
+            </button>
+          )}
         </div>
       )}
 
@@ -179,6 +206,8 @@ export function RecipientPicker(p: IProps): React.ReactElement {
         </div>
       ) : p.showSubjects && view === 'subject' ? (
         subjectList()
+      ) : p.saved && view === 'saved' ? (
+        savedList()
       ) : (
         <div className={styles.deptList}>
           {depts.map((d) => {
