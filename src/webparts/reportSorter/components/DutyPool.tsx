@@ -8,6 +8,7 @@ import { ITeacher, loadTeacherList } from '../services/teachers';
 import { DUTY_KINDS, DutyStore, IDutyKind, dutyFileOf, dutyPool } from '../services/duty';
 import { audit } from '../services/audit';
 import { DutyOpenLink } from './DutyFiles';
+import { Sheet } from './Sheet';
 import { shortStamp } from '../services/dates';
 
 interface IBase {
@@ -234,7 +235,7 @@ export function SourceEditor(p: {
 // ---------------------------------------------------------------- 지도 당번 선생님
 
 /** 지도마다 들어가는 선생님: 그룹을 고르고 그 안에서 뺄 분을 빼서, 그 지도 당번표 엑셀 '선생님' 시트에 넣는다 */
-export function DutyPoolPanel(props: IBase & { onSettings: (s: IAppSettings) => void; kinds: IDutyKind[]; onSheet?: () => void; hideOpen?: boolean }): React.ReactElement {
+export function DutyPoolPanel(props: IBase & { onSettings: (s: IAppSettings) => void; kinds: IDutyKind[]; onSheet?: () => void; hideOpen?: boolean; syncAll?: boolean }): React.ReactElement {
   const { data, graph } = props;
   const [kind, setKind] = React.useState<IDutyKind>(props.kinds[0] || DUTY_KINDS[0]);
   const [st, setSt] = React.useState<{ busy: boolean; msg?: { ok: boolean; text: string } }>({ busy: false });
@@ -259,23 +260,85 @@ export function DutyPoolPanel(props: IBase & { onSettings: (s: IAppSettings) => 
       .then((b) => setFiles(b ? b.files : {}))
       .catch(() => setFiles({}));
   }, [store]);
-  const apply = async (src: ITeacherSource, list: ITeacher[]): Promise<void> => {
+  const [syncOpen, setSyncOpen] = React.useState(false);
+  const [syncFrom, setSyncFrom] = React.useState<IDutyKind>(DUTY_KINDS[0]);
+  const [ver, setVer] = React.useState(0);
+  /** 동기화: 고른 지도의 '선생님' 시트 명단(과 그룹 설정)을 다른 두 지도에 똑같이 */
+  const sync = async (from: IDutyKind): Promise<void> => {
+    setBusy(true);
+    setSheet(undefined);
+    try {
+      await store.load();
+      const fb = store.parts[from.key].book;
+      const list = fb ? fb.teachers : [];
+      if (!fb) throw new Error(`${dutyFileOf(from)}이(가) 아직 없습니다.`);
+      if (!list.length) throw new Error(`${from.name} 엑셀 '선생님' 시트가 비어 있습니다.`);
+      const others = DUTY_KINDS.filter((k) => k !== from);
+      const d = data.settings.duty || {};
+      const pool = { ...(d.pool || {}) };
+      const srcPool = pool[from.key];
+      others.forEach((k) => {
+        if (srcPool) pool[k.key] = { groups: srcPool.groups.slice(), include: (srcPool.include || []).slice(), exclude: (srcPool.exclude || []).slice() };
+        else delete pool[k.key];
+      });
+      await save({ ...data.settings, duty: { ...d, pool } }, 'duty.pool', '지도 당번 선생님 동기화');
+      const done: string[] = [];
+      const missing: string[] = [];
+      for (const k of others) {
+        if (!store.parts[k.key].book) {
+          missing.push(dutyFileOf(k));
+          continue;
+        }
+        await store.writeKindTeachers(k, list);
+        done.push(k.name);
+      }
+      audit('duty', `지도 당번 선생님 동기화(${from.short} 기준)`, list.length);
+      setSheet({
+        ok: !missing.length,
+        text:
+          `${from.name} 기준으로 맞췄습니다: ${done.join(', ')}에 ${list.length}명.` +
+          (missing.length ? ` ${missing.join(', ')}이(가) 아직 없어 넣지 못했습니다.` : '')
+      });
+      setSyncOpen(false);
+      setVer((v) => v + 1);
+      if (props.onSheet) props.onSheet();
+    } catch (e) {
+      setSheet({ ok: false, text: `동기화하지 못했습니다: ${(e as Error).message}` });
+      setSyncOpen(false);
+    } finally {
+      setBusy(false);
+    }
+  };
+  /** targets: 이 명단을 넣을 지도(보통 지금 지도 하나, '세 지도 맞추기'면 모두) */
+  const apply = async (src: ITeacherSource, list: ITeacher[], targets: IDutyKind[] = [kind]): Promise<void> => {
     setBusy(true);
     setSheet(undefined);
     try {
       const d = data.settings.duty || {};
-      await save({ ...data.settings, duty: { ...d, pool: { ...(d.pool || {}), [kind.key]: src } } }, `duty.pool.${kind.key}`, `${kind.short} 선생님`);
+      const pool = { ...(d.pool || {}) };
+      targets.forEach((k) => (pool[k.key] = { groups: src.groups.slice(), include: (src.include || []).slice(), exclude: (src.exclude || []).slice() }));
+      await save({ ...data.settings, duty: { ...d, pool } }, targets.length > 1 ? 'duty.pool' : `duty.pool.${kind.key}`, targets.length > 1 ? '지도 당번 선생님(세 지도)' : `${kind.short} 선생님`);
       const people = dutyPool(list)
         .map((t) => ({ name: t.name, email: t.email }))
         .sort((a, b) => a.name.localeCompare(b.name, 'ko'));
       await store.load();
-      if (!store.parts[kind.key].book) {
-        setSheet({ ok: false, text: `${dutyFileOf(kind)}이(가) 아직 없어 엑셀에는 넣지 못했습니다. 지도 당번 화면에서 엑셀을 만든 뒤 여기서 다시 저장해 주세요.` });
-        return;
+      const done: string[] = [];
+      const missing: string[] = [];
+      for (const k of targets) {
+        if (!store.parts[k.key].book) {
+          missing.push(dutyFileOf(k));
+          continue;
+        }
+        await store.writeKindTeachers(k, people);
+        done.push(k.short);
       }
-      await store.writeKindTeachers(kind, people);
-      audit('duty', `${kind.short} 선생님 시트 반영`, people.length);
-      setSheet({ ok: true, text: `${dutyFileOf(kind)} '선생님' 시트에 ${people.length}명을 넣었습니다.` });
+      audit('duty', `${done.join('·')} 선생님 시트 반영`, people.length);
+      setSheet({
+        ok: !missing.length,
+        text:
+          (done.length ? `${done.join(', ')} 당번표 '선생님' 시트에 ${people.length}명을 넣었습니다.` : '') +
+          (missing.length ? ` ${missing.join(', ')}이(가) 아직 없어 넣지 못했습니다. 지도 당번 화면에서 엑셀을 만든 뒤 다시 저장해 주세요.` : '')
+      });
       setFiles(store.book ? store.book.files : files);
       if (props.onSheet) props.onSheet();
     } catch (e) {
@@ -286,6 +349,43 @@ export function DutyPoolPanel(props: IBase & { onSettings: (s: IAppSettings) => 
   };
   return (
     <div>
+      {props.syncAll && (
+        <div className={styles.ccSummary} style={{ marginTop: 0 }}>
+          <DefaultButton
+            text="🔗 지도 당번 선생님 동기화"
+            disabled={busy || st.busy}
+            title="한 지도의 당번 선생님 명단을 나머지 두 지도에 똑같이 넣습니다"
+            onClick={() => setSyncOpen(true)}
+          />
+          <span className={styles.muted}>세 지도 선생님이 같을 때, 한 지도 명단을 나머지 두 지도에 똑같이 넣습니다.</span>
+        </div>
+      )}
+      {syncOpen && (
+        <Sheet
+          title="🔗 지도 당번 선생님 동기화"
+          onClose={() => setSyncOpen(false)}
+          busy={busy}
+          footer={
+            <React.Fragment>
+              <PrimaryButton text={busy ? '맞추는 중...' : `${syncFrom.name} 기준으로 맞추기`} disabled={busy} onClick={() => sync(syncFrom)} />
+              <DefaultButton text="닫기" disabled={busy} onClick={() => setSyncOpen(false)} />
+            </React.Fragment>
+          }
+        >
+          <p style={{ marginTop: 0 }}>어느 지도의 선생님 명단으로 맞출까요? 고른 지도의 엑셀 &lsquo;선생님&rsquo; 명단(과 그룹·뺀 분 설정)이 나머지 두 지도에 그대로 들어갑니다.</p>
+          {DUTY_KINDS.map((k) => (
+            <label key={k.key} className={styles.tRow} style={{ cursor: 'pointer', borderLeft: `4px solid ${k.color}`, paddingLeft: 8, marginBottom: 6 }}>
+              <input type="radio" name="dutySyncFrom" checked={syncFrom === k} onChange={() => setSyncFrom(k)} />
+              <b>
+                {k.icon} {k.name}
+              </b>
+              <span className={styles.muted}>
+                {pools[k.key] ? `그룹 ${pools[k.key].groups.length}개 · 뺀 분 ${(pools[k.key].exclude || []).length}명` : '그룹 설정 없음'}
+              </span>
+            </label>
+          ))}
+        </Sheet>
+      )}
       {!props.hideOpen && (
       <div className={styles.dutyKindChips} style={{ alignItems: 'center' }}>
         <span className={styles.muted}>당번표 엑셀:</span>
@@ -322,7 +422,7 @@ export function DutyPoolPanel(props: IBase & { onSettings: (s: IAppSettings) => 
         ))}
       </div>
       <SourceEditor
-        key={kind.key}
+        key={`${kind.key}-${ver}`}
         props={props}
         initial={pools[kind.key] || { groups: [], include: [], exclude: [] }}
         intro={
