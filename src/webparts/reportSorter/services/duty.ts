@@ -38,7 +38,10 @@ export const DUTY_KINDS: IDutyKind[] = [
   { key: 'gate', name: '아침 정문지도', short: '정문지도', icon: '🚪', color: '#0891b2', defaults: ['정문', '상생문'] }
 ];
 
+/** 1.40까지 쓰던 하나로 합친 당번표(나눠 옮길 때만 읽음) */
 export const DUTY_FILE = '지도 당번표.xlsx';
+/** 1.41부터 지도마다 따로: '경건반 당번표.xlsx'·'중식지도 당번표.xlsx'·'정문지도 당번표.xlsx' */
+export const dutyFileOf = (k: IDutyKind): string => `${k.short} 당번표.xlsx`;
 export const ROSTER_SHEET = '당번표';
 export const ROSTER_HEADERS = ['날짜', '요일', '지도', '자리', '선생님', '비고'];
 export const TEACHER_SHEET = '선생님';
@@ -315,7 +318,7 @@ export interface IRequestLayout {
   lastRow: number;
 }
 
-const REQ_FIELDS: { [head: string]: keyof IDutyRequest } = {
+export const REQ_FIELDS: { [head: string]: keyof IDutyRequest } = {
   번호: 'id',
   '요청 일시': 'at',
   지도: 'kind',
@@ -636,6 +639,8 @@ export interface IDutyBook {
   driveId: string;
   itemId: string;
   webUrl: string;
+  /** 지도별 엑셀(없으면 undefined) */
+  files: { [kind: string]: { webUrl: string } | undefined };
   days: IDutyDay[];
   layout: IRosterLayout;
   teachers: IDutyTeacher[];
@@ -657,11 +662,12 @@ export function runs(items: { row: number; value: string }[]): { row: number; va
   return out;
 }
 
-export class DutyStore {
+/** 당번표 엑셀 한 개 */
+export class DutyFile {
   public book: IDutyBook | undefined;
   private ids: { driveId: string; itemId: string } | undefined;
 
-  constructor(private graph: Graph, private loc: IStoreLocation) {}
+  constructor(private graph: Graph, private loc: IStoreLocation, public readonly file: string) {}
 
   private base(): string {
     const b = this.ids!;
@@ -679,8 +685,8 @@ export class DutyStore {
   /** 당번표 파일(없으면 undefined) */
   public async findFile(): Promise<{ id: string; driveId: string; webUrl: string } | undefined> {
     const it = this.loc.folderId
-      ? await this.graph.childAt(this.loc.driveId, this.loc.folderId, DUTY_FILE)
-      : await this.graph.getItemByPath(this.loc.driveId, `${this.loc.path}/${DUTY_FILE}`).catch(() => undefined);
+      ? await this.graph.childAt(this.loc.driveId, this.loc.folderId, this.file)
+      : await this.graph.getItemByPath(this.loc.driveId, `${this.loc.path}/${this.file}`).catch(() => undefined);
     return it ? { id: it.id, driveId: this.loc.driveId, webUrl: it.webUrl } : undefined;
   }
 
@@ -688,8 +694,8 @@ export class DutyStore {
   public async create(file: ArrayBuffer): Promise<void> {
     const exists = await this.findFile();
     if (exists) return;
-    if (this.loc.folderId) await this.graph.uploadAt(this.loc.driveId, this.loc.folderId, DUTY_FILE, file);
-    else await this.graph.upload(this.loc.driveId, `${this.loc.path}/${DUTY_FILE}`, file, 'fail');
+    if (this.loc.folderId) await this.graph.uploadAt(this.loc.driveId, this.loc.folderId, this.file, file);
+    else await this.graph.upload(this.loc.driveId, `${this.loc.path}/${this.file}`, file, 'fail');
   }
 
   public async load(): Promise<IDutyBook | undefined> {
@@ -703,7 +709,8 @@ export class DutyStore {
       this.used(ROSTER_SHEET),
       this.used(TEACHER_SHEET).catch(() => undefined),
       this.used(REQUEST_SHEET).catch(() => undefined),
-      ...DUTY_KINDS.map((k) => this.used(kindSheet(k)).catch(() => undefined))
+      // 지도별 선생님 시트는 1.40의 합친 파일에만 있다
+      ...(this.file === DUTY_FILE ? DUTY_KINDS.map((k) => this.used(kindSheet(k)).catch(() => undefined)) : [])
     ]);
     const kindTeachers: { [kind: string]: IDutyTeacher[] | undefined } = {};
     DUTY_KINDS.forEach((k, i) => {
@@ -716,6 +723,7 @@ export class DutyStore {
       driveId: f.driveId,
       itemId: f.id,
       webUrl: f.webUrl,
+      files: {},
       days: r.days,
       layout: r.layout,
       teachers: teachers ? parseTeacherSheet(teachers.values) : [],
@@ -985,6 +993,185 @@ export class DutyStore {
       toEmail: to ? to.email : r.toEmail
     });
   }
+}
+
+/**
+ * 지도 당번 저장소: 지도마다 엑셀 한 개(경건반·중식지도·정문지도 당번표).
+ * 화면에는 세 파일을 합친 book을 주고, 쓰기는 그 지도 파일로 보낸다.
+ */
+export class DutyStore {
+  public book: IDutyBook | undefined;
+  public readonly parts: { [kind: string]: DutyFile } = {};
+  public readonly legacy: DutyFile;
+
+  constructor(graph: Graph, loc: IStoreLocation) {
+    DUTY_KINDS.forEach((k) => (this.parts[k.key] = new DutyFile(graph, loc, dutyFileOf(k))));
+    this.legacy = new DutyFile(graph, loc, DUTY_FILE);
+  }
+
+  private part(kind: IDutyKind | string | undefined): DutyFile {
+    const k = typeof kind === 'string' ? kindOf(kind) : kind;
+    const p = k && this.parts[k.key];
+    if (!k || !p) throw new Error(`'${String(kind)}' 지도를 찾지 못했습니다.`);
+    if (!p.book) throw new Error(`${p.file}이(가) 없습니다. 지도 당번 화면 위쪽에서 먼저 만들어 주세요.`);
+    return p;
+  }
+
+  /** 지도 파일이 없는 지도 */
+  public missing(): IDutyKind[] {
+    return DUTY_KINDS.filter((k) => !this.parts[k.key].book);
+  }
+
+  /** 세 파일을 합친 화면용 book 다시 만들기 */
+  private merge(): IDutyBook | undefined {
+    const have = DUTY_KINDS.filter((k) => this.parts[k.key].book);
+    if (!have.length) return (this.book = undefined);
+    const first = this.parts[have[0].key].book!;
+    const byDate: { [d: string]: IDutyDay } = {};
+    const teachers: IDutyTeacher[] = [];
+    const kindTeachers: { [kind: string]: IDutyTeacher[] | undefined } = {};
+    const files: { [kind: string]: { webUrl: string } | undefined } = {};
+    let requests: IDutyRequest[] = [];
+    for (const k of DUTY_KINDS) {
+      const b = this.parts[k.key].book;
+      if (!b) continue;
+      files[k.key] = { webUrl: b.webUrl };
+      kindTeachers[k.key] = b.teachers.length ? b.teachers.slice() : undefined;
+      b.teachers.forEach((t) => !teachers.some((x) => x.name === t.name) && teachers.push(t));
+      requests = requests.concat(b.requests);
+      for (const d of b.days) {
+        const m = byDate[d.date] || (byDate[d.date] = { date: d.date, cells: {}, rows: {}, note: '' });
+        // 다른 지도 줄은 이 지도 파일에 있어도 무시(지도마다 자기 파일만 믿는다)
+        for (const key of Object.keys(d.cells)) if (key.indexOf(`${k.key}/`) === 0) m.cells[key] = d.cells[key];
+        for (const key of Object.keys(d.rows)) if (key.indexOf(`${k.key}/`) === 0) m.rows[key] = d.rows[key];
+        if (d.note) m.note = m.note ? `${m.note} · ${d.note}` : d.note;
+      }
+    }
+    this.book = {
+      driveId: first.driveId,
+      itemId: first.itemId,
+      webUrl: first.webUrl,
+      files,
+      days: Object.keys(byDate)
+        .sort()
+        .map((d) => byDate[d]),
+      layout: first.layout,
+      teachers,
+      kindTeachers,
+      requests: requests.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)),
+      reqLayout: first.reqLayout
+    };
+    return this.book;
+  }
+
+  public async load(): Promise<IDutyBook | undefined> {
+    await Promise.all(DUTY_KINDS.map((k) => this.parts[k.key].load()));
+    return this.merge();
+  }
+
+  /** 1.40까지의 합친 파일이 있으면 그 내용(나눠 옮기기용) */
+  public loadLegacy(): Promise<IDutyBook | undefined> {
+    return this.legacy.load();
+  }
+
+  /** 지도 파일 만들기(이미 있으면 그대로) */
+  public async create(kind: IDutyKind, file: ArrayBuffer): Promise<void> {
+    await this.parts[kind.key].create(file);
+    await this.parts[kind.key].load();
+    this.merge();
+  }
+
+  public async setCells(changes: { [date: string]: { [key: string]: string } }): Promise<number> {
+    const byKind: { [kind: string]: { [date: string]: { [key: string]: string } } } = {};
+    for (const date of Object.keys(changes))
+      for (const key of Object.keys(changes[date])) {
+        const k = splitKey(key).kind;
+        if (!k) continue;
+        const c = byKind[k.key] || (byKind[k.key] = {});
+        (c[date] || (c[date] = {}))[key] = changes[date][key];
+      }
+    let n = 0;
+    try {
+      for (const kk of Object.keys(byKind)) n += await this.part(kk).setCells(byKind[kk]);
+    } finally {
+      this.merge();
+    }
+    return n;
+  }
+
+  public async renameSlot(kind: IDutyKind, from: string, to: string): Promise<number> {
+    const p = this.parts[kind.key];
+    if (!p.book) return 0;
+    const n = await p.renameSlot(kind, from, to);
+    this.merge();
+    return n;
+  }
+
+  /**
+   * 선생님 명단이 바뀌었을 때: 각 지도 파일의 '선생님' 시트에서 명단에 없는 분은 빼고 이메일을 고친다.
+   * 어느 지도에도 없던 새 선생님은 모든 지도에 넣는다.
+   */
+  public async writeTeachers(list: IDutyTeacher[]): Promise<void> {
+    const known = (this.book ? this.book.teachers : []).map((t) => t.name);
+    const fresh = list.filter((t) => known.indexOf(t.name) < 0);
+    for (const k of DUTY_KINDS) {
+      const p = this.parts[k.key];
+      if (!p.book) continue;
+      const keep = p.book.teachers.length ? list.filter((t) => p.book!.teachers.some((x) => x.name === t.name)).concat(fresh) : list;
+      await p.writeTeachers(keep.sort((a, b) => a.name.localeCompare(b.name, 'ko')));
+    }
+    this.merge();
+  }
+
+  /** 이 지도에 들어가는 선생님(그 지도 파일의 '선생님' 시트) */
+  public async writeKindTeachers(kind: IDutyKind, list: IDutyTeacher[]): Promise<void> {
+    await this.part(kind).writeTeachers(list.slice(0, KIND_SHEET_ROWS));
+    this.merge();
+  }
+
+  private async after<T>(p: Promise<T>): Promise<T> {
+    try {
+      return await p;
+    } finally {
+      this.merge();
+    }
+  }
+
+  public addRequest(r: Omit<IDutyRequest, 'row'>): Promise<IDutyRequest> {
+    return this.after(this.part(r.kind).addRequest(r));
+  }
+
+  public removeRequest(r: IDutyRequest): Promise<void> {
+    return this.after(this.part(r.kind).removeRequest(r));
+  }
+
+  public cancel(r: IDutyRequest, byName: string, at: string): Promise<IDutyRequest> {
+    return this.after(this.part(r.kind).cancel(r, byName, at));
+  }
+
+  public reject(r: IDutyRequest, byName: string, at: string, answer: string): Promise<IDutyRequest> {
+    return this.after(this.part(r.kind).reject(r, byName, at, answer));
+  }
+
+  public accept(r: IDutyRequest, byName: string, at: string, answer: string, to?: IDutyTeacher): Promise<IDutyRequest> {
+    return this.after(this.part(r.kind).accept(r, byName, at, answer, to));
+  }
+}
+
+/** 합친 파일(1.40까지)의 한 지도 줄·요청 → 새 지도 파일에 넣을 내용 */
+export function legacyPart(old: IDutyBook, kind: IDutyKind): { teachers: IDutyTeacher[]; rows: { date: string; slot: string; name: string }[]; requests: IDutyRequest[] } {
+  const rows: { date: string; slot: string; name: string }[] = [];
+  for (const d of old.days)
+    for (const key of Object.keys(d.cells)) {
+      const s = splitKey(key);
+      if (s.kind === kind && d.cells[key]) rows.push({ date: d.date, slot: s.slot, name: d.cells[key] });
+    }
+  const own = old.kindTeachers[kind.key];
+  return {
+    teachers: own && own.length ? own : old.teachers,
+    rows,
+    requests: old.requests.filter((r) => kindOf(r.kind) === kind)
+  };
 }
 
 // ---------------------------------------------------------------- 당번을 서는 선생님

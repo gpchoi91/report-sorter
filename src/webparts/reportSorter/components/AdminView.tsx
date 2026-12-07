@@ -47,7 +47,7 @@ import { CHANNEL_SCOPES } from '../services/enrollment';
 import { REMIND_LIST } from '../services/classChange';
 import { ManagerPicker } from './ManagerPicker';
 import { SubjectsTab } from './AdminSubjects';
-import { DUTY_KINDS, dutyManagers } from '../services/duty';
+import { DUTY_KINDS, DutyStore, IDutyKind, dutyFileOf, dutyManagers, dutyPool } from '../services/duty';
 import { ChannelPicker } from './EnrollmentView';
 import { AdminAutomation, AdminFilesHelp } from './AdminGuide';
 import { useConfirm } from './Confirm';
@@ -117,7 +117,7 @@ interface IProps {
   onSettings: (s: IAppSettings) => void;
 }
 
-type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'subjects' | 'polls' | 'files' | 'auto' | 'log' | 'home' | 'check';
+type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'dutyPool' | 'subjects' | 'polls' | 'files' | 'auto' | 'log' | 'home' | 'check';
 
 const FEATURE_NAME: { [k: string]: string } = {
   chat: '채팅 보내기',
@@ -153,7 +153,7 @@ export function AdminView(props: IProps): React.ReactElement {
         feature="admin"
         selected={tab}
         onSelect={(k) => setTab(k as Tab)}
-        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', subjects: 'BulletedTreeList', polls: 'BarChartVertical', files: 'Link', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
+        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', dutyPool: 'Contact', subjects: 'BulletedTreeList', polls: 'BarChartVertical', files: 'Link', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
         wrap
       />
       <div className={styles.lookupBody}>
@@ -162,6 +162,7 @@ export function AdminView(props: IProps): React.ReactElement {
         {tab === 'texts' && <TextsTab {...props} />}
         {tab === 'tabs' && <TabOrderTab {...props} />}
         {tab === 'teachers' && <TeachersTab {...props} />}
+        {tab === 'dutyPool' && <DutyPoolTab {...props} />}
         {tab === 'subjects' && <SubjectsTab {...props} />}
         {tab === 'polls' && <PollView graph={props.graph} data={props.data} config={props.config} appLink={props.appLink} allMode />}
         {tab === 'files' && <FilesTab {...props} />}
@@ -982,11 +983,48 @@ function GuideEditor(p: {
 // ---------------------------------------------------------------- 선생님 명단
 
 function TeachersTab(props: IProps): React.ReactElement {
-  const { data, graph, config } = props;
-  const [src, setSrc] = React.useState<ITeacherSource>(() => {
+  const { data, config } = props;
+  const [save, st] = useSaver(props);
+  const init = React.useMemo(() => {
     const s = teacherSource(config, data.settings, DEFAULT_CONFIG.teacherGroupMail);
     return { groups: s.groups.slice(), include: s.include.slice(), exclude: s.exclude.slice() };
-  });
+  }, []);
+  return (
+    <SourceEditor
+      props={props}
+      initial={init}
+      intro={
+        <React.Fragment>
+          &apos;선생님께 채팅 보내기&apos;와 담당자 고르기에 나오는 선생님 명단입니다. 그룹 구성원을 합치고(같은 사람은 한 번), 아래에서 더하거나 뺄 수
+          있습니다. 그룹이 하나도 없으면 학교 계정 전체(학생 계정 제외)를 씁니다.
+        </React.Fragment>
+      }
+      footer={(src) => (
+        <React.Fragment>
+          <div className={styles.composeSend} style={{ marginTop: 12 }}>
+            <PrimaryButton
+              text={st.busy ? '저장 중...' : '이 명단으로 저장'}
+              disabled={st.busy}
+              onClick={() => save({ ...data.settings, teacherSource: src }, 'teacherSource', '선생님 명단').catch(() => undefined)}
+            />
+            <LastChange settings={data.settings} k="teacherSource" />
+          </div>
+          <SaveMsg msg={st.msg} />
+        </React.Fragment>
+      )}
+    />
+  );
+}
+
+/** 그룹 + 더한 분 − 뺀 분으로 명단 만들기(선생님 명단·지도 당번 선생님이 함께 씀) */
+function SourceEditor(p: {
+  props: IProps;
+  initial: ITeacherSource;
+  intro: React.ReactNode;
+  footer: (src: ITeacherSource, preview: ITeacher[] | undefined) => React.ReactNode;
+}): React.ReactElement {
+  const { data, graph } = p.props;
+  const [src, setSrc] = React.useState<ITeacherSource>(p.initial);
   const [counts, setCounts] = React.useState<{ [mail: string]: number | string }>({});
   const [gq, setGq] = React.useState('');
   const [gFound, setGFound] = React.useState<{ id: string; displayName: string; mail?: string }[] | undefined>();
@@ -995,7 +1033,6 @@ function TeachersTab(props: IProps): React.ReactElement {
   const [preview, setPreview] = React.useState<ITeacher[] | undefined>();
   const [pq, setPq] = React.useState('');
   const [err, setErr] = React.useState<string | undefined>();
-  const [save, st] = useSaver(props);
   const upn = data.me.userPrincipalName || data.me.mail || '';
 
   React.useEffect(() => {
@@ -1038,8 +1075,7 @@ function TeachersTab(props: IProps): React.ReactElement {
   return (
     <div>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        &apos;선생님께 채팅 보내기&apos;와 담당자 고르기에 나오는 선생님 명단입니다. 그룹 구성원을 합치고(같은 사람은 한 번), 아래에서 더하거나 뺄 수
-        있습니다. 그룹이 하나도 없으면 학교 계정 전체(학생 계정 제외)를 씁니다.
+        {p.intro}
       </p>
       {err && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setErr(undefined)}>
@@ -1170,17 +1206,93 @@ function TeachersTab(props: IProps): React.ReactElement {
               </div>
             ))}
           </div>
-          <div className={styles.composeSend} style={{ marginTop: 12 }}>
-            <PrimaryButton
-              text={st.busy ? '저장 중...' : '이 명단으로 저장'}
-              disabled={st.busy}
-              onClick={() => save({ ...data.settings, teacherSource: src }, 'teacherSource', '선생님 명단').catch(() => undefined)}
-            />
-            <LastChange settings={data.settings} k="teacherSource" />
-          </div>
-          <SaveMsg msg={st.msg} />
+          {p.footer(src, preview)}
         </div>
       </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- 지도 당번 선생님
+
+/** 지도마다 들어가는 선생님: 그룹을 고르고 그 안에서 뺄 분을 빼서, 그 지도 당번표 엑셀 '선생님' 시트에 넣는다 */
+function DutyPoolTab(props: IProps): React.ReactElement {
+  const { data, graph } = props;
+  const [kind, setKind] = React.useState<IDutyKind>(DUTY_KINDS[0]);
+  const [save, st] = useSaver(props);
+  const [sheet, setSheet] = React.useState<{ ok: boolean; text: string } | undefined>();
+  const [busy, setBusy] = React.useState(false);
+  const pools = (data.settings.duty && data.settings.duty.pool) || {};
+  const store = React.useMemo(() => new DutyStore(graph, data.settingsLoc), [graph, data.settingsLoc]);
+  const apply = async (src: ITeacherSource, list: ITeacher[]): Promise<void> => {
+    setBusy(true);
+    setSheet(undefined);
+    try {
+      const d = data.settings.duty || {};
+      await save({ ...data.settings, duty: { ...d, pool: { ...(d.pool || {}), [kind.key]: src } } }, `duty.pool.${kind.key}`, `${kind.short} 선생님`);
+      const people = dutyPool(list)
+        .map((t) => ({ name: t.name, email: t.email }))
+        .sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+      await store.load();
+      if (!store.parts[kind.key].book) {
+        setSheet({ ok: false, text: `${dutyFileOf(kind)}이(가) 아직 없어 엑셀에는 넣지 못했습니다. 지도 당번 화면에서 엑셀을 만든 뒤 여기서 다시 저장해 주세요.` });
+        return;
+      }
+      await store.writeKindTeachers(kind, people);
+      audit('duty', `${kind.short} 선생님 시트 반영`, people.length);
+      setSheet({ ok: true, text: `${dutyFileOf(kind)} '선생님' 시트에 ${people.length}명을 넣었습니다.` });
+    } catch (e) {
+      setSheet({ ok: false, text: `엑셀에 넣지 못했습니다: ${(e as Error).message}` });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div>
+      <div className={styles.dutyKindChips} style={{ marginBottom: 8 }}>
+        {DUTY_KINDS.map((k) => (
+          <button
+            key={k.key}
+            type="button"
+            className={`${styles.dutyKindChip} ${k === kind ? styles.dutyKindOn : ''}`}
+            style={{ borderLeftColor: k.color, cursor: 'pointer', color: 'inherit', font: 'inherit' }}
+            onClick={() => {
+              setKind(k);
+              setSheet(undefined);
+            }}
+          >
+            <b>
+              {k.icon} {k.name}
+            </b>
+            <span className={styles.muted}>{pools[k.key] ? `그룹 ${pools[k.key].groups.length}개 · 뺀 분 ${(pools[k.key].exclude || []).length}명` : '아직 정하지 않음'}</span>
+          </button>
+        ))}
+      </div>
+      <SourceEditor
+        key={kind.key}
+        props={props}
+        initial={pools[kind.key] || { groups: [], include: [], exclude: [] }}
+        intro={
+          <React.Fragment>
+            <b>{kind.name}</b>에 들어가는 선생님을 정합니다. 그룹을 고르면 그 구성원이 모두 들어가고, 오른쪽 명단에서 ✕로 뺄 분을 뺍니다. 저장하면{' '}
+            <b>{dutyFileOf(kind)}</b>의 &lsquo;선생님&rsquo; 시트(당번 고르기 목록·횟수)에 반영됩니다. 교사 계정(t000@)만 넣습니다.
+          </React.Fragment>
+        }
+        footer={(src, preview) => (
+          <React.Fragment>
+            <div className={styles.composeSend} style={{ marginTop: 12 }}>
+              <PrimaryButton
+                text={busy || st.busy ? '저장 중...' : `저장하고 ${kind.short} 엑셀에 반영`}
+                disabled={busy || st.busy || !preview || (!src.groups.length && !(src.include || []).length)}
+                onClick={() => preview && apply(src, preview)}
+              />
+              <LastChange settings={data.settings} k={`duty.pool.${kind.key}`} />
+            </div>
+            {!src.groups.length && !(src.include || []).length && <p className={styles.muted}>그룹을 하나 이상 고르거나 선생님을 더해 주세요(학교 계정 전체가 들어가지 않도록).</p>}
+            <SaveMsg msg={sheet || st.msg} />
+          </React.Fragment>
+        )}
+      />
     </div>
   );
 }

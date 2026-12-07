@@ -270,8 +270,8 @@ export function OffDayCell(p: {
 }
 
 /**
- * 당번 정하기 › 이 지도 선생님: 지도마다 들어가는 선생님이 다르므로 엑셀 '○○ 선생님' 시트를 고친다.
- * 시트가 아직 없으면(예전 파일) 저장할 때 만든다. 고르기 목록·횟수·순번 채우기·엑셀 양식이 이 명단을 쓴다.
+ * 당번 정하기 › 이 지도 선생님: 지도마다 들어가는 선생님이 다르므로 그 지도 당번표 엑셀의 '선생님' 시트를 고친다.
+ * 고르기 목록·횟수·순번 채우기·엑셀 양식이 이 명단을 쓴다.
  */
 export function KindTeachersButton(p: {
   kind: IDutyKind;
@@ -300,7 +300,7 @@ export function KindTeachersButton(p: {
     try {
       const list = all.filter((t) => picked.indexOf(t.name) >= 0);
       await p.onSave(list);
-      setMsg({ ok: true, text: `${p.kind.short} 선생님 ${list.length}명을 저장했습니다(엑셀 '${p.kind.short} 선생님' 시트).` });
+      setMsg({ ok: true, text: `${p.kind.short} 선생님 ${list.length}명을 저장했습니다(${p.kind.short} 당번표 엑셀 '선생님' 시트).` });
     } catch (e) {
       setMsg({ ok: false, text: (e as Error).message });
     } finally {
@@ -330,7 +330,7 @@ export function KindTeachersButton(p: {
               모두 빼기
             </button>
           </div>
-          {n === undefined && <div className={styles.muted}>아직 이 지도 선생님 시트가 없어 모든 선생님이 들어가 있습니다. 저장하면 엑셀에 &lsquo;{p.kind.short} 선생님&rsquo; 시트가 생깁니다.</div>}
+          {n === undefined && <div className={styles.muted}>아직 이 지도 선생님 명단이 비어 있어 모든 선생님이 들어가 있습니다. 저장하면 {p.kind.short} 당번표 엑셀 &lsquo;선생님&rsquo; 시트에 적힙니다.</div>}
           <div className={styles.kindTeachersGrid}>
             {shown.map((t) => (
               <label key={t.name} className={styles.todayPickItem}>

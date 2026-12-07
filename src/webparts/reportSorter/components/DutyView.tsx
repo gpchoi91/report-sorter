@@ -33,7 +33,6 @@ import { isoDate, isoMonth } from '../services/dates';
 import { audit } from '../services/audit';
 import { saveBlob, XLSX_TYPE } from '../services/download';
 import {
-  DUTY_FILE,
   DUTY_KINDS,
   DutyStore,
   IDutyBook,
@@ -41,7 +40,6 @@ import {
   IDutyKind,
   IDutyRequest,
   IDutySlot,
-  IDutyTeacher,
   IMyDuty,
   addDays,
   dayLabel,
@@ -72,7 +70,8 @@ import {
   splitNames,
   weekdays
 } from '../services/duty';
-import { buildDutyTemplate, buildMonthSheet } from '../services/dutyBook';
+import { buildMonthSheet } from '../services/dutyBook';
+import { DutyFilesMaker, DutyOpenLink } from './DutyFiles';
 import { BEFORE_CHOICES, DutyReminders, IRemindEntry, IRemindItem, beforeLabel, notifyWindow, planReminders } from '../services/dutyRemind';
 import { ManagerPicker } from './ManagerPicker';
 import { Segment } from './LookupView';
@@ -268,17 +267,13 @@ export function DutyView(props: IProps): React.ReactElement {
                 </b>
                 <span className={styles.muted}> {slots(k).length}명</span>
                 <span className={styles.dutyKindMgr}>담당 {m.length ? m.map((p) => p.name).join(', ') : '관리자'}</span>
+                {book && myKinds.length > 0 && <DutyOpenLink kind={k} url={book.files[k.key] && book.files[k.key]!.webUrl} />}
               </span>
             );
           })}
         </div>
       </div>
       <div className={styles.detailBtns}>
-        {book && myKinds.length > 0 && (
-          <a className={styles.pillBtn} href={book.webUrl} target="_blank" rel="noreferrer">
-            📗 당번표 엑셀 열기
-          </a>
-        )}
         <button type="button" className={styles.pillBtn} onClick={load}>
           🔄 새로 고침
         </button>
@@ -290,7 +285,7 @@ export function DutyView(props: IProps): React.ReactElement {
     return (
       <div>
         {head}
-        <NoBook {...props} store={store} teachers={teachers} canCreate={myKinds.length > 0} onCreated={load} />
+        <DutyFilesMaker store={store} teachers={teachers} missing={DUTY_KINDS} canMake={myKinds} full onCreated={load} />
       </div>
     );
 
@@ -322,6 +317,7 @@ export function DutyView(props: IProps): React.ReactElement {
           {note}
         </MessageBar>
       )}
+      <DutyFilesMaker store={store} teachers={teachers} missing={store.missing()} canMake={myKinds} full={false} onCreated={load} />
       <Guide id="duty" manager={myKinds.length > 0} />
       {myKinds.length > 0 && (
         <div className={styles.ccSummary}>
@@ -363,52 +359,6 @@ export function DutyView(props: IProps): React.ReactElement {
           onDismiss={() => setEditKind(undefined)}
         />
       )}
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------- 파일이 없을 때
-
-function NoBook(props: IProps & { store: DutyStore; teachers: ITeacher[] | undefined; canCreate: boolean; onCreated: () => void }): React.ReactElement {
-  const [busy, setBusy] = React.useState(false);
-  const [err, setErr] = React.useState<string | undefined>();
-  const list = (): IDutyTeacher[] => dutyPool(props.teachers || []).map((t) => ({ name: t.name, email: t.email }));
-  const create = async (): Promise<void> => {
-    setBusy(true);
-    setErr(undefined);
-    try {
-      await props.store.create(await buildDutyTemplate(list()));
-      audit('duty', '당번표 엑셀 만들기');
-      props.onCreated();
-    } catch (e) {
-      setErr((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-  if (!props.canCreate)
-    return <MessageBar messageBarType={MessageBarType.info}>아직 당번표가 준비되지 않았습니다. 담당 선생님이 당번을 정하면 여기에 보입니다.</MessageBar>;
-  return (
-    <div className={styles.section}>
-      <h3 className={styles.h3}>당번표 엑셀이 아직 없습니다</h3>
-      <p>
-        앱 설정 폴더에 <b>{DUTY_FILE}</b>을 만듭니다. 한 줄이 한 선생님의 당번(날짜·지도·자리·선생님)이라 자리 수를 바꿔도 엑셀 열을 고칠 필요가 없고, 선생님별 당번 횟수를 자동으로 셉니다.
-      </p>
-      <ul className={styles.muted} style={{ fontSize: 13 }}>
-        <li>당번표: 날짜 · 요일 · 지도 · 자리 · 선생님 · 비고 (지도·선생님은 목록에서 고르기)</li>
-        <li>선생님: 이름 · 이메일 · 지도별 횟수(지금 선생님 명단 중 교사 계정 t000@ {props.teachers ? `${dutyPool(props.teachers).length}명` : '불러오는 중'}으로 채움)</li>
-        <li>경건반 선생님 · 중식지도 선생님 · 정문지도 선생님: 지도마다 들어가는 선생님(처음엔 모두, 당번 정하기 › 👥 이 지도 선생님에서 고침)</li>
-        <li>변경 요청: 앱이 요청과 수락·거절을 기록</li>
-      </ul>
-      {err && <MessageBar messageBarType={MessageBarType.error}>{err}</MessageBar>}
-      <div className={styles.ccSummary}>
-        <PrimaryButton text={busy ? '만드는 중...' : '당번표 엑셀 만들기'} disabled={busy || !props.teachers} onClick={create} />
-        <DefaultButton
-          text="서식만 내려받기"
-          disabled={!props.teachers}
-          onClick={async () => saveBlob(new Blob([await buildDutyTemplate(list())], { type: XLSX_TYPE }), DUTY_FILE)}
-        />
-      </div>
     </div>
   );
 }
@@ -1496,7 +1446,7 @@ function TeacherSheetButton(p: { ctx: ICtx }): React.ReactElement {
   const go = async (): Promise<void> => {
     const list = dutyPool(ctx.teachers || []).map((t) => ({ name: t.name, email: t.email })).sort((a, b) => a.name.localeCompare(b.name, 'ko'));
     if (!list.length) return;
-    if (!(await ask(`선생님 명단이 바뀌었을 때 하는 일입니다.\n당번표 엑셀 '선생님' 시트의 이름·이메일을 지금 선생님 명단의 교사 계정(t000@) ${list.length}명으로 바꿀까요? (횟수 수식은 그대로)`, '바꾸기'))) return;
+    if (!(await ask(`선생님 명단이 바뀌었을 때 하는 일입니다.\n지도별 당번표 엑셀 '선생님' 시트에서 지금 명단(교사 계정 t000@ ${list.length}명)에 없는 분은 빼고 이메일을 고칠까요? 새로 오신 분은 모든 지도에 넣습니다. (횟수 수식은 그대로)`, '바꾸기'))) return;
     setBusy(true);
     try {
       await ctx.store.writeTeachers(list);
@@ -1513,7 +1463,7 @@ function TeacherSheetButton(p: { ctx: ICtx }): React.ReactElement {
         text={busy ? '넣는 중...' : '선생님 명단 새로 넣기'}
         disabled={busy || !ctx.teachers}
         onClick={go}
-        title="엑셀 '선생님' 시트(고르기 목록)를 앱 선생님 명단의 교사 계정(t000@)으로 다시 채웁니다"
+        title="지도별 엑셀 '선생님' 시트를 앱 선생님 명단의 교사 계정(t000@)에 맞춥니다"
       />
       <span className={styles.muted}>(선생님 명단이 바뀌었을 때 해 주세요)</span>
     </span>
@@ -1774,6 +1724,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
             );
           })}
         </div>
+        <div>
         <div className={styles.section} style={{ marginTop: 0 }}>
           <h3 className={styles.h3}>안내 문구</h3>
           <TextField
@@ -1799,9 +1750,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
             <PrimaryButton text={busy ? '보내는 중...' : `지금 ${chosen.length}명께 보내기`} disabled={busy || !chosen.length} onClick={sendNow} />
           </div>
         </div>
-      </div>
-
-      <div className={styles.section}>
+      <div className={styles.section} style={{ marginTop: 12 }}>
         <h3 className={styles.h3}>⏰ 예약 알림</h3>
         <p className={styles.muted} style={{ marginTop: 0 }}>
           당번 날 며칠 전 아침에 그날 당번 선생님께 1:1 채팅으로 안내가 갑니다(수업 변경 당일 알림과 같은 흐름, 평일 아침). 주말은 세지 않습니다(월요일 당번의 1일 전 = 금요일). 아침 7시 20분이 지나면 그날 갈 알림은 걸리지 않습니다.
@@ -1881,6 +1830,8 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
             </table>
           </div>
         )}
+      </div>
+        </div>
       </div>
     </div>
   );

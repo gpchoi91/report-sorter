@@ -133,6 +133,8 @@ export interface IAppSettings {
     remind?: { [kind: string]: { days: number[]; cc: boolean } };
     /** 당번 없는 날(개교기념일 등, 공휴일 말고): 날짜 → 메모. 모든 지도에 적용 */
     offDays?: { [date: string]: string };
+    /** 지도마다 들어가는 선생님(관리 › 지도 당번 선생님): 그룹 + 더한 분 − 뺀 분. 저장하면 그 지도 당번표 엑셀 '선생님' 시트에 반영 */
+    pool?: { [kind: string]: ITeacherSource };
   };
   /** 특별실 예약: 특별실 목록(번호·이름·설명), 하루 교시 수 */
   rooms?: { list: { id: string; name: string; desc?: string }[]; periods?: number };

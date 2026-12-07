@@ -1,7 +1,6 @@
 import type * as ExcelJSType from 'exceljs';
 import { toArrayBuffer } from './graph';
 import {
-  DUTY_KINDS,
   IDutyDay,
   IDutyKind,
   IDutySlot,
@@ -12,8 +11,8 @@ import {
   ROSTER_HEADERS,
   ROSTER_SHEET,
   TEACHER_SHEET,
-  KIND_SHEET_ROWS,
-  kindSheet,
+  IDutyRequest,
+  REQ_FIELDS,
   dowOf,
   entriesOf,
   shortDay
@@ -55,7 +54,12 @@ type Validations = { dataValidations: { add: (address: string, v: ExcelJSType.Da
  *  - 변경 요청: 앱이 쓰는 기록(상태별 색)
  *  - 사용 안내
  */
-export async function buildDutyTemplate(teachers: IDutyTeacher[]): Promise<ArrayBuffer> {
+export async function buildDutyTemplate(
+  teachers: IDutyTeacher[],
+  kind: IDutyKind,
+  init?: { rows: { date: string; slot: string; name: string }[]; requests: IDutyRequest[] }
+): Promise<ArrayBuffer> {
+  const KINDS = [kind];
   const ExcelJS = await loadExcelJS();
   const wb = new ExcelJS.Workbook();
   wb.creator = '대진고 편의 기능';
@@ -81,10 +85,10 @@ export async function buildDutyTemplate(teachers: IDutyTeacher[]): Promise<Array
   v.dataValidations.add(`${col('지도')}2:${col('지도')}${ROWS}`, {
     type: 'list',
     allowBlank: true,
-    formulae: [`"${DUTY_KINDS.map((k) => k.name).join(',')}"`],
+    formulae: [`"${KINDS.map((k) => k.name).join(',')}"`],
     showErrorMessage: true,
     errorTitle: '지도 이름',
-    error: `${DUTY_KINDS.map((k) => k.name).join(', ')} 중에서 골라 주세요.`
+    error: `${KINDS.map((k) => k.name).join(', ')} 중에서 골라 주세요.`
   });
   v.dataValidations.add(`${col('선생님')}2:${col('선생님')}${ROWS}`, {
     type: 'list',
@@ -111,7 +115,7 @@ export async function buildDutyTemplate(teachers: IDutyTeacher[]): Promise<Array
   });
   ws.addConditionalFormatting({
     ref: `${kc}2:${kc}${ROWS}`,
-    rules: DUTY_KINDS.map((k, i) => ({
+    rules: KINDS.map((k, i) => ({
       type: 'expression' as const,
       priority: 3 + i,
       formulae: [`$${kc}2="${k.name}"`],
@@ -124,8 +128,7 @@ export async function buildDutyTemplate(teachers: IDutyTeacher[]): Promise<Array
   ts.columns = [
     { header: '이름', key: 'name', width: 12 },
     { header: '이메일', key: 'email', width: 30 },
-    ...DUTY_KINDS.map((k, i) => ({ header: `${k.short} 횟수`, key: `k${i}`, width: 12 })),
-    { header: '합계', key: 'total', width: 8 }
+    ...KINDS.map((k, i) => ({ header: `${k.short} 횟수`, key: `k${i}`, width: 12 }))
   ];
   ts.getRow(1).eachCell((c) => {
     c.font = { bold: true };
@@ -142,43 +145,28 @@ export async function buildDutyTemplate(teachers: IDutyTeacher[]): Promise<Array
       row.getCell(1).value = t.name;
       row.getCell(2).value = t.email;
     }
-    DUTY_KINDS.forEach((k, i) => {
+    KINDS.forEach((k, i) => {
       row.getCell(3 + i).value = { formula: `IF($A${r}="","",COUNTIFS(${R},"${k.name}",${T},$A${r}))` } as ExcelJSType.CellFormulaValue;
     });
-    row.getCell(3 + DUTY_KINDS.length).value = {
-      formula: `IF($A${r}="","",SUM(${colName(2)}${r}:${colName(1 + DUTY_KINDS.length)}${r}))`
-    } as ExcelJSType.CellFormulaValue;
   }
-  const noteCell = ts.getCell(`${colName(4 + DUTY_KINDS.length)}1`);
-  noteCell.value = '※ 횟수는 당번표 전체 기간 기준입니다. 이름은 앱의 [당번 정하기 › 선생님 명단 새로 넣기]로 다시 채울 수 있습니다.';
+  const noteCell = ts.getCell(`${colName(3 + KINDS.length)}1`);
+  noteCell.value = `※ ${kind.name}에 들어가는 선생님만 적습니다(앱의 당번 정하기 › 👥 이 지도 선생님). 횟수는 당번표 전체 기간 기준입니다.`;
   noteCell.font = { color: { argb: 'FF6B7280' }, italic: true };
   wb.definedNames.add(`'${TEACHER_SHEET}'!$A$2:$A$301`, '선생님명단');
 
-  // ---------------- 지도별 선생님(처음엔 모두, 담당자가 앱에서 빼고 넣음)
-  for (const k of DUTY_KINDS) {
-    const ks = wb.addWorksheet(kindSheet(k), { views: [{ state: 'frozen', ySplit: 1 }] });
-    ks.columns = [
-      { header: '이름', key: 'name', width: 12 },
-      { header: '이메일', key: 'email', width: 30 },
-      { header: `${k.short} 횟수`, key: 'n', width: 12 }
-    ];
-    ks.getRow(1).eachCell((c) => {
-      c.font = { bold: true };
-      c.fill = fill('FFE5E7EB');
-      c.alignment = { horizontal: 'center' };
-    });
-    for (let r = 2; r <= KIND_SHEET_ROWS + 1; r++) {
-      const t = sorted[r - 2];
-      const row = ks.getRow(r);
-      if (t) {
-        row.getCell(1).value = t.name;
-        row.getCell(2).value = t.email;
-      }
-      row.getCell(3).value = { formula: `IF($A${r}="","",COUNTIFS(${R},"${k.name}",${T},$A${r}))` } as ExcelJSType.CellFormulaValue;
-    }
-    ks.getCell('D1').value = '※ 이 지도에 들어가는 선생님만 적습니다. 앱의 당번 정하기 › 이 지도 선생님에서 고칠 수 있습니다.';
-    ks.getCell('D1').font = { color: { argb: 'FF6B7280' }, italic: true };
-  }
+  // 처음 내용(합친 파일에서 나눠 옮길 때)
+  if (init)
+    init.rows
+      .slice()
+      .sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0))
+      .forEach((r, i) => {
+        const row = ws.getRow(i + 2);
+        row.getCell(1).value = new Date(`${r.date}T00:00:00Z`);
+        row.getCell(2).value = dowOf(r.date);
+        row.getCell(3).value = kind.name;
+        row.getCell(4).value = r.slot;
+        row.getCell(5).value = r.name;
+      });
 
   // ---------------- 변경 요청
   const rs = wb.addWorksheet(REQUEST_SHEET, { views: [{ state: 'frozen', ySplit: 1 }] });
@@ -201,6 +189,15 @@ export async function buildDutyTemplate(teachers: IDutyTeacher[]): Promise<Array
     c.alignment = { horizontal: 'center' };
   });
   rs.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: REQUEST_HEADERS.length } };
+  if (init)
+    init.requests.forEach((r) =>
+      rs.addRow(
+        REQUEST_HEADERS.map((h) => {
+          const v = r[REQ_FIELDS[h]];
+          return v === undefined || v === null ? '' : String(v);
+        })
+      )
+    );
   const stCol = colName(REQUEST_HEADERS.indexOf('상태'));
   const rLast = colName(REQUEST_HEADERS.length - 1);
   const tone: [string, string][] = [
@@ -223,10 +220,11 @@ export async function buildDutyTemplate(teachers: IDutyTeacher[]): Promise<Array
   const gs = wb.addWorksheet('사용 안내');
   gs.getColumn(1).width = 110;
   const guide = [
-    '지도 당번표 사용 안내',
+    `${kind.name} 당번표 사용 안내`,
     '',
     '■ 당번표 시트',
-    ' · 한 줄이 한 선생님의 당번입니다(날짜 · 요일 · 지도 · 자리 · 선생님 · 비고). 하루에 경건반 감독이 3명이면 그날 경건반 줄이 3개입니다.',
+    ` · 이 파일에는 ${kind.name} 당번만 적습니다. 다른 지도는 각자의 당번표 엑셀에 있습니다.`,
+    ' · 한 줄이 한 선생님의 당번입니다(날짜 · 요일 · 지도 · 자리 · 선생님 · 비고). 하루에 자리가 3개면 그날 줄이 3개입니다.',
     ' · 자리(인원과 이름, 위치)는 앱의 [지도 당번 › 당번 정하기] 위쪽 표에서 담당자가 정합니다. 자리 수가 바뀌어도 이 시트의 열은 그대로입니다.',
     ' · 당번은 앱에서 달별 표로 넣는 것이 가장 편합니다(순번대로 한 번에 채우기). 이 시트에서 직접 줄을 더하거나 고쳐도 됩니다.',
     ' · 지도 칸은 목록에서 고르고, 자리 칸은 앱에서 정한 자리 이름과 똑같이 적어 주세요.',
