@@ -12,6 +12,8 @@ import {
   ROSTER_HEADERS,
   ROSTER_SHEET,
   TEACHER_SHEET,
+  KIND_SHEET_ROWS,
+  kindSheet,
   dowOf,
   entriesOf,
   shortDay
@@ -151,6 +153,32 @@ export async function buildDutyTemplate(teachers: IDutyTeacher[]): Promise<Array
   noteCell.value = '※ 횟수는 당번표 전체 기간 기준입니다. 이름은 앱의 [당번 정하기 › 선생님 명단 새로 넣기]로 다시 채울 수 있습니다.';
   noteCell.font = { color: { argb: 'FF6B7280' }, italic: true };
   wb.definedNames.add(`'${TEACHER_SHEET}'!$A$2:$A$301`, '선생님명단');
+
+  // ---------------- 지도별 선생님(처음엔 모두, 담당자가 앱에서 빼고 넣음)
+  for (const k of DUTY_KINDS) {
+    const ks = wb.addWorksheet(kindSheet(k), { views: [{ state: 'frozen', ySplit: 1 }] });
+    ks.columns = [
+      { header: '이름', key: 'name', width: 12 },
+      { header: '이메일', key: 'email', width: 30 },
+      { header: `${k.short} 횟수`, key: 'n', width: 12 }
+    ];
+    ks.getRow(1).eachCell((c) => {
+      c.font = { bold: true };
+      c.fill = fill('FFE5E7EB');
+      c.alignment = { horizontal: 'center' };
+    });
+    for (let r = 2; r <= KIND_SHEET_ROWS + 1; r++) {
+      const t = sorted[r - 2];
+      const row = ks.getRow(r);
+      if (t) {
+        row.getCell(1).value = t.name;
+        row.getCell(2).value = t.email;
+      }
+      row.getCell(3).value = { formula: `IF($A${r}="","",COUNTIFS(${R},"${k.name}",${T},$A${r}))` } as ExcelJSType.CellFormulaValue;
+    }
+    ks.getCell('D1').value = '※ 이 지도에 들어가는 선생님만 적습니다. 앱의 당번 정하기 › 이 지도 선생님에서 고칠 수 있습니다.';
+    ks.getCell('D1').font = { color: { argb: 'FF6B7280' }, italic: true };
+  }
 
   // ---------------- 변경 요청
   const rs = wb.addWorksheet(REQUEST_SHEET, { views: [{ state: 'frozen', ySplit: 1 }] });

@@ -1364,3 +1364,7 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .todayPickItem { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; white-space: nowrap; }
 
 .myTilesBar { display: flex; justify-content: flex-end; margin: 4px 0 -4px; }
+
+.kindTeachers { flex-basis: 100%; margin-top: 8px; padding: 10px 12px; border: 1px solid var(--rs-border); border-radius: 10px; background: var(--rs-card); }
+.kindTeachersHead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; }
+.kindTeachersGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, max-content)); gap: 4px 14px; max-height: 260px; overflow: auto; }

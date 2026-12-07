@@ -21,7 +21,7 @@ import {
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { AppComboBox } from './Combo';
-import { CountPanel, Draft, OffDayCell, PlanExcelTools, useNeisEvents } from './DutyPlanTools';
+import { CountPanel, Draft, KindTeachersButton, OffDayCell, PlanExcelTools, useNeisEvents } from './DutyPlanTools';
 import { offDayOf, WORK_DAY } from '../services/holidays';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, IPerson, isAdmin, saveSettingsAs } from '../services/config';
 import { Graph } from '../services/graph';
@@ -397,6 +397,7 @@ function NoBook(props: IProps & { store: DutyStore; teachers: ITeacher[] | undef
       <ul className={styles.muted} style={{ fontSize: 13 }}>
         <li>당번표: 날짜 · 요일 · 지도 · 자리 · 선생님 · 비고 (지도·선생님은 목록에서 고르기)</li>
         <li>선생님: 이름 · 이메일 · 지도별 횟수(지금 선생님 명단 중 교사 계정 t000@ {props.teachers ? `${dutyPool(props.teachers).length}명` : '불러오는 중'}으로 채움)</li>
+        <li>경건반 선생님 · 중식지도 선생님 · 정문지도 선생님: 지도마다 들어가는 선생님(처음엔 모두, 당번 정하기 › 👥 이 지도 선생님에서 고침)</li>
         <li>변경 요청: 앱이 요청과 수락·거절을 기록</li>
       </ul>
       {err && <MessageBar messageBarType={MessageBarType.error}>{err}</MessageBar>}
@@ -573,11 +574,15 @@ function MineTab(ctx: ICtx): React.ReactElement {
   );
 }
 
-/** 이름 고르기 목록(앱 선생님 명단 + 엑셀 '선생님' 시트) */
-function nameOptions(ctx: ICtx, except?: string): IComboBoxOption[] {
+/** 이름 고르기 목록. 지도를 주면 그 지도 선생님 시트(있으면)만, 없으면 앱 선생님 명단 + 엑셀 '선생님' 시트 */
+function nameOptions(ctx: ICtx, except?: string, kind?: IDutyKind): IComboBoxOption[] {
   const names: string[] = [];
-  dutyPool(ctx.teachers || []).forEach((t) => names.indexOf(t.name) < 0 && names.push(t.name));
-  dutyPool(ctx.book.teachers).forEach((t) => names.indexOf(t.name) < 0 && names.push(t.name));
+  const own = kind ? ctx.book.kindTeachers[kind.key] : undefined;
+  if (own && own.length) own.forEach((t) => names.indexOf(t.name) < 0 && names.push(t.name));
+  else {
+    dutyPool(ctx.teachers || []).forEach((t) => names.indexOf(t.name) < 0 && names.push(t.name));
+    dutyPool(ctx.book.teachers).forEach((t) => names.indexOf(t.name) < 0 && names.push(t.name));
+  }
   return names
     .filter((n) => !except || !sameTeacher(n, except))
     .sort((a, b) => a.localeCompare(b, 'ko'))
@@ -666,7 +671,7 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
             label="대신 서거나 맞바꿀 선생님"
             allowFreeform
             autoComplete="on"
-            options={nameOptions(ctx, ctx.myName)}
+            options={nameOptions(ctx, ctx.myName, duty.kind)}
             selectedKey={to || null}
             text={to}
             onChange={(_, o, __, v) => {
@@ -1016,7 +1021,7 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
               label="대신 설 선생님"
               allowFreeform
               autoComplete="on"
-              options={nameOptions(ctx, r.from)}
+              options={nameOptions(ctx, r.from, kindOf(r.kind))}
               selectedKey={to || null}
               text={to}
               onChange={(_, o, __, v) => setTo(o ? String(o.key) : (v || '').trim())}
@@ -1199,7 +1204,7 @@ function PlanTab(ctx: ICtx): React.ReactElement {
   const neis = useNeisEvents(ctx.data.settings.neis, calSet, from, to, storedCalLoader((rel) => readJson<IStoredCal>(ctx.graph, ctx.data.settingsLoc, rel), calSet && calSet.file));
   const offOf = (d: string): ReturnType<typeof offDayOf> => offDayOf(d, offDays, neis.ev);
   const workDates = dates.filter((d) => !offOf(d));
-  const known = nameOptions(ctx).map((o) => String(o.key));
+  const known = nameOptions(ctx, undefined, kind).map((o) => String(o.key));
   const cur = (d: string, k: string): string => (dayMap[d] && dayMap[d].cells[k]) || '';
   const val = (d: string, k: string): string => (draft[d] && draft[d][k] !== undefined ? draft[d][k] : cur(d, k));
   const changes: Draft = {};
@@ -1309,6 +1314,16 @@ function PlanTab(ctx: ICtx): React.ReactElement {
         <PrimaryButton text={busy ? '저장 중...' : nChanged ? `저장 (${nChanged}칸)` : '저장'} disabled={busy || !nChanged} onClick={save} />
         <DefaultButton text="되돌리기" disabled={busy || !nChanged} onClick={() => setDraft({})} />
         <DefaultButton text={showRotate ? '순번 채우기 닫기' : '🔁 순번대로 채우기'} disabled={!slots.length} onClick={() => setShowRotate(!showRotate)} />
+        <KindTeachersButton
+          kind={kind}
+          pool={dutyPool(ctx.teachers || []).map((t) => ({ name: t.name, email: t.email }))}
+          current={book.kindTeachers[kind.key]}
+          onSave={async (list) => {
+            await ctx.store.writeKindTeachers(kind, list);
+            audit('duty', `${kind.short} 선생님 명단`, list.length);
+            ctx.refresh();
+          }}
+        />
         {ctx.admin && <TeacherSheetButton ctx={ctx} />}
       </div>
       <div className={styles.muted}>한 자리만 쉬는 날은 그 칸에 &lsquo;없음&rsquo;을 적으세요(알림·횟수·순번 채우기에서 빠집니다). 하루 전체가 쉬면 비고의 &lsquo;없음&rsquo;을 누르세요.</div>
@@ -1453,8 +1468,8 @@ function RotatePanel(p: {
       </p>
       <TextField label={`순서(이름을 쉼표나 줄바꿈으로) · ${list.length}명`} multiline rows={3} value={names} onChange={(_, v) => setNames(v || '')} />
       <div className={styles.ccSummary}>
-        <button type="button" className={styles.pillBtn} style={{ marginLeft: 0 }} onClick={() => setNames(nameOptions(ctx).map((o) => o.text).join(', '))}>
-          선생님 명단 전체(가나다순)
+        <button type="button" className={styles.pillBtn} style={{ marginLeft: 0 }} onClick={() => setNames(nameOptions(ctx, undefined, kind).map((o) => o.text).join(', '))}>
+          이 지도 선생님 전체(가나다순)
         </button>
         {['월', '화', '수', '목', '금'].map((t, i) => (
           <Checkbox key={t} label={t} checked={days.indexOf(i + 1) >= 0} onChange={(_, c) => setDays((x) => (c ? x.concat(i + 1).sort() : x.filter((y) => y !== i + 1)))} />

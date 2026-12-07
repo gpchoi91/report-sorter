@@ -268,3 +268,83 @@ export function OffDayCell(p: {
     </span>
   );
 }
+
+/**
+ * 당번 정하기 › 이 지도 선생님: 지도마다 들어가는 선생님이 다르므로 엑셀 '○○ 선생님' 시트를 고친다.
+ * 시트가 아직 없으면(예전 파일) 저장할 때 만든다. 고르기 목록·횟수·순번 채우기·엑셀 양식이 이 명단을 쓴다.
+ */
+export function KindTeachersButton(p: {
+  kind: IDutyKind;
+  pool: { name: string; email: string }[];
+  current: { name: string; email: string }[] | undefined;
+  onSave: (list: { name: string; email: string }[]) => Promise<void>;
+}): React.ReactElement {
+  const [open, setOpen] = React.useState(false);
+  const [picked, setPicked] = React.useState<string[]>([]);
+  const [busy, setBusy] = React.useState(false);
+  const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
+  const [q, setQ] = React.useState('');
+  // 앱 명단 + 지금 시트(명단에 없는 분도 남김)
+  const all: { name: string; email: string }[] = [];
+  p.pool.concat(p.current || []).forEach((t) => !all.some((x) => x.name === t.name) && all.push(t));
+  all.sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+  const show = (): void => {
+    setPicked((p.current && p.current.length ? p.current : p.pool).map((t) => t.name));
+    setMsg(undefined);
+    setOpen(!open);
+  };
+  const toggle = (n: string): void => setPicked((x) => (x.indexOf(n) >= 0 ? x.filter((y) => y !== n) : x.concat(n)));
+  const save = async (): Promise<void> => {
+    setBusy(true);
+    setMsg(undefined);
+    try {
+      const list = all.filter((t) => picked.indexOf(t.name) >= 0);
+      await p.onSave(list);
+      setMsg({ ok: true, text: `${p.kind.short} 선생님 ${list.length}명을 저장했습니다(엑셀 '${p.kind.short} 선생님' 시트).` });
+    } catch (e) {
+      setMsg({ ok: false, text: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const n = p.current ? p.current.length : undefined;
+  const shown = all.filter((t) => !q.trim() || t.name.indexOf(q.trim()) >= 0);
+  return (
+    <>
+      <DefaultButton
+        text={`👥 ${p.kind.short} 선생님${n !== undefined ? ` ${n}명` : ' (모두)'}`}
+        onClick={show}
+        title="이 지도에 들어가는 선생님만 고릅니다. 이름 고르기·횟수·순번 채우기·엑셀 양식에 이 명단이 쓰입니다"
+      />
+      {open && (
+        <div className={styles.kindTeachers}>
+          <div className={styles.kindTeachersHead}>
+            <b>
+              {p.kind.icon} {p.kind.name}에 들어가는 선생님 ({picked.length}명)
+            </b>
+            <input className={styles.dutyInput} placeholder="이름 찾기" value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 120 }} />
+            <button type="button" className={styles.pillBtn} onClick={() => setPicked(all.map((t) => t.name))}>
+              모두 고르기
+            </button>
+            <button type="button" className={styles.pillBtn} onClick={() => setPicked([])}>
+              모두 빼기
+            </button>
+          </div>
+          {n === undefined && <div className={styles.muted}>아직 이 지도 선생님 시트가 없어 모든 선생님이 들어가 있습니다. 저장하면 엑셀에 &lsquo;{p.kind.short} 선생님&rsquo; 시트가 생깁니다.</div>}
+          <div className={styles.kindTeachersGrid}>
+            {shown.map((t) => (
+              <label key={t.name} className={styles.todayPickItem}>
+                <input type="checkbox" checked={picked.indexOf(t.name) >= 0} onChange={() => toggle(t.name)} /> {t.name}
+              </label>
+            ))}
+          </div>
+          <div style={{ display: 'flex', gap: 8, marginTop: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <DefaultButton text={busy ? '저장 중...' : '저장'} disabled={busy} onClick={save} primary />
+            <DefaultButton text="닫기" disabled={busy} onClick={() => setOpen(false)} />
+            {msg && <span className={msg.ok ? styles.okText : styles.badText}>{msg.text}</span>}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

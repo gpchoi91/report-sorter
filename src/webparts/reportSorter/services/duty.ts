@@ -42,6 +42,9 @@ export const DUTY_FILE = '지도 당번표.xlsx';
 export const ROSTER_SHEET = '당번표';
 export const ROSTER_HEADERS = ['날짜', '요일', '지도', '자리', '선생님', '비고'];
 export const TEACHER_SHEET = '선생님';
+/** 지도마다 들어가는 선생님 시트: '경건반 선생님'·'중식지도 선생님'·'정문지도 선생님' */
+export const kindSheet = (k: IDutyKind): string => `${k.short} 선생님`;
+export const KIND_SHEET_ROWS = 300;
 export const REQUEST_SHEET = '변경 요청';
 export const REQUEST_HEADERS = [
   '번호',
@@ -636,6 +639,8 @@ export interface IDutyBook {
   days: IDutyDay[];
   layout: IRosterLayout;
   teachers: IDutyTeacher[];
+  /** 지도별 선생님(시트가 없으면 undefined = 전체 선생님) */
+  kindTeachers: { [kind: string]: IDutyTeacher[] | undefined };
   requests: IDutyRequest[];
   reqLayout?: IRequestLayout;
 }
@@ -694,11 +699,17 @@ export class DutyStore {
       return undefined;
     }
     this.ids = { driveId: f.driveId, itemId: f.id };
-    const [roster, teachers, requests] = await Promise.all([
+    const [roster, teachers, requests, ...kinds] = await Promise.all([
       this.used(ROSTER_SHEET),
       this.used(TEACHER_SHEET).catch(() => undefined),
-      this.used(REQUEST_SHEET).catch(() => undefined)
+      this.used(REQUEST_SHEET).catch(() => undefined),
+      ...DUTY_KINDS.map((k) => this.used(kindSheet(k)).catch(() => undefined))
     ]);
+    const kindTeachers: { [kind: string]: IDutyTeacher[] | undefined } = {};
+    DUTY_KINDS.forEach((k, i) => {
+      const u = kinds[i];
+      kindTeachers[k.key] = u ? parseTeacherSheet(u.values) : undefined;
+    });
     const r = parseRoster(roster.values, roster.address);
     const q = requests ? parseRequests(requests.values, requests.address) : undefined;
     this.book = {
@@ -708,6 +719,7 @@ export class DutyStore {
       days: r.days,
       layout: r.layout,
       teachers: teachers ? parseTeacherSheet(teachers.values) : [],
+      kindTeachers,
       requests: q ? q.requests : [],
       reqLayout: q && Object.keys(q.layout.cols).length ? q.layout : undefined
     };
@@ -830,6 +842,31 @@ export class DutyStore {
     if (!rows.length) return;
     await this.writeCells(TEACHER_SHEET, 2, 0, rows);
     b.teachers = list.slice();
+  }
+
+  /**
+   * 지도별 선생님 시트에 이름·이메일을 넣는다. 시트가 없으면 만들고(머리글·이 지도 횟수 수식), 남는 줄은 비운다.
+   */
+  public async writeKindTeachers(kind: IDutyKind, list: IDutyTeacher[]): Promise<void> {
+    const b = this.book!;
+    const name = kindSheet(kind);
+    const had = b.kindTeachers[kind.key];
+    if (!had) {
+      await this.graph.call('POST', `${this.base()}/worksheets/add`, { name });
+      const L = b.layout;
+      const K = `${ROSTER_SHEET}!$${colName(L.kind)}:$${colName(L.kind)}`;
+      const T = `${ROSTER_SHEET}!$${colName(L.teacher)}:$${colName(L.teacher)}`;
+      await this.writeCells(name, 1, 0, [['이름', '이메일', `${kind.short} 횟수`, '※ 이 지도에 들어가는 선생님만 적습니다. 앱의 당번 정하기 › 이 지도 선생님에서 고칠 수 있습니다.']]);
+      const formulas: string[][] = [];
+      for (let r = 2; r <= KIND_SHEET_ROWS + 1; r++) formulas.push([`=IF($A${r}="","",COUNTIFS(${K},"${kind.name}",${T},$A${r}))`]);
+      await this.writeCells(name, 2, 2, formulas);
+      await this.graph.call('PATCH', `${this.ws(name)}/range(address='A1:D1')/format/font`, { bold: true }).catch(() => undefined);
+    }
+    const old = had ? had.length : 0;
+    const rows: string[][] = list.slice(0, KIND_SHEET_ROWS).map((t) => [t.name, t.email]);
+    for (let i = rows.length; i < old; i++) rows.push(['', '']);
+    if (rows.length) await this.writeCells(name, 2, 0, rows);
+    b.kindTeachers[kind.key] = list.slice();
   }
 
   private async nextRequestRow(): Promise<{ row: number; layout: IRequestLayout }> {
