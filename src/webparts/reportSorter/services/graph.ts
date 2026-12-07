@@ -79,6 +79,34 @@ export class Graph {
     return this.tokenProvider.getToken('https://graph.microsoft.com');
   }
 
+  /**
+   * SharePoint REST 호출(파일 권한 바꾸기처럼 Graph에 없는 것).
+   * 웹 버전은 Entra 앱에 SharePoint 위임 권한 AllSites.FullControl(관리자 동의)이 있어야 한다.
+   */
+  public async sp<T>(siteUrl: string, method: string, path: string): Promise<T> {
+    const origin = new URL(siteUrl).origin;
+    const token = this.tokenProvider.getTokenFor
+      ? await this.tokenProvider.getTokenFor([`${origin}/AllSites.FullControl`])
+      : await this.tokenProvider.getToken(origin);
+    const res = await fetch(`${siteUrl.replace(/\/$/, '')}/_api/${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json;odata=nometadata' }
+    });
+    if (!res.ok) {
+      let msg = `${res.status} ${res.statusText}`;
+      try {
+        const j = await res.json();
+        const e = j['odata.error'] || j.error;
+        msg = (e && e.message && (e.message.value || e.message)) || msg;
+      } catch {
+        /* 본문 없음 */
+      }
+      throw new GraphError(res.status, String(msg));
+    }
+    const ct = res.headers.get('Content-Type') || '';
+    return (res.status !== 204 && ct.indexOf('json') >= 0 ? await res.json() : undefined) as T;
+  }
+
   /** 진단용: 토큰에 들어 있는 위임 권한(scp) 목록 */
   public async grantedScopes(scopes?: string[]): Promise<string[]> {
     try {

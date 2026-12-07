@@ -394,7 +394,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
 
   return (
     <div>
-      <FeatureTitle feature="classChange" icon="📅" name="수업 변경 안내" />
+      <FeatureTitle feature="classChange" icon="📅" name="수업 변경·시험 감독 안내" />
       <FeatureIntro feature="classChange" />
       <div className={styles.ccSummary} style={{ marginTop: 0 }}>
         <span className={styles.muted}>담당:</span>
@@ -679,7 +679,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
           appName={props.appName}
           appLink={props.appLink}
           settingsKey="classChangeManagers"
-          role="수업 변경 안내 담당자"
+          role="수업 변경·시험 감독 안내 담당자"
           current={mgrEdit}
           apply={(st, list) => ({ ...st, classChangeManagers: list })}
           onSettings={props.onSettings}

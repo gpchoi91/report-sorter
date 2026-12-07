@@ -77,9 +77,31 @@ export class ExamSender {
    * 학교 구성원 누구나 여는 공유 링크(보기 또는 편집). 채널 구성원이 아닌 선생님도 개인 채팅의 링크로 열 수 있다.
    * 학교 정책으로 막히면 예외를 던진다.
    */
-  public async orgLink(file: IExamFile, type: 'view' | 'edit'): Promise<string> {
-    const r = await this.graph.call<{ link: { webUrl: string } }>('POST', `/drives/${file.driveId}/items/${file.id}/createLink`, { type, scope: 'organization' });
+  public async orgLink(file: IExamFile): Promise<string> {
+    const r = await this.graph.call<{ link: { webUrl: string } }>('POST', `/drives/${file.driveId}/items/${file.id}/createLink`, { type: 'view', scope: 'organization' });
     return r.link.webUrl;
+  }
+
+  /**
+   * 이 파일만 팀(사이트) 구성원 그룹을 '편집 가능' → '보기 가능'으로.
+   * 상속을 끊고(지금 권한은 복사) 구성원 그룹의 권한을 읽기로 바꾼다. 소유자·방문자는 그대로.
+   */
+  public async membersReadOnly(file: IExamFile): Promise<void> {
+    const it = await this.graph.call<{ sharepointIds: { listId: string; listItemId: string; siteUrl: string } }>(
+      'GET',
+      `/drives/${file.driveId}/items/${file.id}?$select=sharepointIds`
+    );
+    const { siteUrl, listId, listItemId } = it.sharepointIds;
+    const item = `web/lists(guid'${listId}')/items(${listItemId})`;
+    const group = await this.graph.sp<{ Id: number }>(siteUrl, 'GET', 'web/associatedmembergroup?$select=Id');
+    const reader = await this.graph.sp<{ Id: number }>(siteUrl, 'GET', 'web/roledefinitions/getbytype(2)?$select=Id');
+    await this.graph.sp(siteUrl, 'POST', `${item}/breakroleinheritance(copyRoleAssignments=true,clearSubscopes=true)`);
+    try {
+      await this.graph.sp(siteUrl, 'DELETE', `${item}/roleassignments/getbyprincipalid(${group.Id})`);
+    } catch (e) {
+      if ((e as { status?: number }).status !== 404) throw e;
+    }
+    await this.graph.sp(siteUrl, 'POST', `${item}/roleassignments/addroleassignment(principalid=${group.Id},roledefid=${reader.Id})`);
   }
 
   /** 지금 채널에 올리기: 알림(배너 제목·배경 이미지) + 감독배정표 파일 카드 */

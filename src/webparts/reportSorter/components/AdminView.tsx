@@ -121,7 +121,7 @@ type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'dutyPool' | 
 
 const FEATURE_NAME: { [k: string]: string } = {
   chat: '채팅 보내기',
-  classChange: '수업 변경 안내',
+  classChange: '수업 변경·시험 감독 안내',
   upload: '보고서 올리기',
   homeroom: '보고서 확인하기',
   lookup: '수업·분반 조회',
@@ -227,8 +227,8 @@ function PeopleTab(props: IProps): React.ReactElement {
     },
     {
       key: 'classChangeManagers',
-      role: '수업 변경 안내 담당자',
-      desc: '수업 변경 안내 타일이 보이는 선생님입니다(안의 시험 감독 알림 탭도 같은 담당자). 담당자도 기능 화면에서 스스로 인수인계할 수 있습니다.',
+      role: '수업 변경·시험 감독 안내 담당자',
+      desc: '수업 변경·시험 감독 안내 타일이 보이는 선생님입니다(수업 변경 안내·시험 감독 알림 두 탭). 담당자도 기능 화면에서 스스로 인수인계할 수 있습니다.',
       list: classChangeManagers(config, data.settings),
       apply: (s, l) => ({ ...s, classChangeManagers: l })
     },

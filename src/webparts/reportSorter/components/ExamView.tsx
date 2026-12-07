@@ -39,8 +39,6 @@ interface IProps {
 }
 
 type When = 'morning' | 'now' | 'none';
-/** 채널에 올린 감독배정표를 누가 열 수 있나 */
-type Access = 'view' | 'edit' | 'keep';
 /** 목록 메시지 칸에 담을 수 있는 글자 수(여러 줄 텍스트 칸 한도 안쪽) */
 const MESSAGE_MAX = 60000;
 
@@ -70,7 +68,9 @@ export function ExamView(props: IProps): React.ReactElement {
   const [personal, setPersonal] = React.useState<When>('morning');
   const [chWhen, setChWhen] = React.useState<When>('morning');
   const [attachPersonal, setAttachPersonal] = React.useState(true);
-  const [access, setAccess] = React.useState<Access>('view');
+  const [readOnly, setReadOnly] = React.useState(true);
+  const [dragOver, setDragOver] = React.useState(false);
+  const inputRef = React.useRef<HTMLInputElement>(null);
   const [subject, setSubject] = React.useState('');
   const [image, setImage] = React.useState<(IBannerImage & { dataUrl: string; name: string }) | undefined>();
   const [imgErr, setImgErr] = React.useState<string | undefined>();
@@ -189,12 +189,20 @@ export function ExamView(props: IProps): React.ReactElement {
       if (needFile && channel) uploaded = await sender.uploadToChannel(channel, file.name, file.data);
       // 학교 구성원이 여는 링크(채널 구성원이 아닌 선생님도 개인 채팅에서 열 수 있게)
       let fileUrl = uploaded ? uploaded.webUrl : undefined;
-      if (uploaded && access !== 'keep') {
+      if (uploaded) {
         try {
-          fileUrl = await sender.orgLink(uploaded, access);
+          fileUrl = await sender.orgLink(uploaded);
         } catch (e) {
-          warn.push(`학교 구성원 공유 링크를 만들지 못해 채널 구성원만 열 수 있습니다(${(e as Error).message}).`);
+          warn.push(`학교 구성원 보기 링크를 만들지 못해 채널 구성원만 열 수 있습니다(${(e as Error).message}).`);
         }
+        if (readOnly)
+          try {
+            await sender.membersReadOnly(uploaded);
+          } catch (e) {
+            warn.push(
+              `채널 구성원 권한을 '보기 가능'으로 바꾸지 못했습니다(${(e as Error).message}). 관리자가 Entra 앱에 SharePoint 위임 권한 AllSites.FullControl을 더하고 동의해야 합니다. 그 전에는 채널 파일 › 감독배정표 › 파일의 '액세스 관리'에서 구성원을 보기 가능으로 바꿔 주세요.`
+            );
+          }
       }
       let n = 0;
       const failed: string[] = [];
@@ -274,15 +282,37 @@ export function ExamView(props: IProps): React.ReactElement {
 
       <div className={styles.section}>
         <h3 className={styles.h3}>1. 감독배정표 엑셀 올리기</h3>
-        <input
-          type="file"
-          accept=".xlsx"
-          onChange={(e) => {
-            const f = e.target.files && e.target.files[0];
-            if (f) pick(f).catch(() => undefined);
-            e.target.value = '';
+        <div
+          className={`${styles.drop} ${styles.dropSmall} ${dragOver ? styles.active : ''}`}
+          role="button"
+          tabIndex={0}
+          onClick={() => !busy && inputRef.current?.click()}
+          onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && !busy && inputRef.current?.click()}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragOver(true);
           }}
-        />
+          onDragLeave={() => setDragOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragOver(false);
+            const f = e.dataTransfer.files[0];
+            if (f && !busy) pick(f).catch(() => undefined);
+          }}
+        >
+          {file ? `📄 ${file.name} (다른 파일로 바꾸려면 누르거나 끌어다 놓으세요)` : '📊 감독배정표 엑셀을 끌어다 놓거나 눌러서 고르세요'}
+          <input
+            ref={inputRef}
+            type="file"
+            accept=".xlsx"
+            hidden
+            onChange={(e) => {
+              const f = e.target.files && e.target.files[0];
+              if (f) pick(f).catch(() => undefined);
+              e.target.value = '';
+            }}
+          />
+        </div>
         {!teachers && <Spinner size={SpinnerSize.small} label="선생님 명단을 읽는 중..." />}
         {parseErr && <MessageBar messageBarType={MessageBarType.error}>{parseErr}</MessageBar>}
       </div>
@@ -388,20 +418,13 @@ export function ExamView(props: IProps): React.ReactElement {
                 예약 채팅은 흐름이 보내서 파일 카드 대신 눌러서 여는 📎 링크로 붙습니다.
               </p>
             </div>
-            <ChoiceGroup
-              label="올린 파일 열람 권한"
-              selectedKey={access}
-              onChange={(_, o) => o && setAccess(o.key as Access)}
-              options={[
-                { key: 'view', text: '학교 구성원 누구나 보기 가능(기본)' },
-                { key: 'edit', text: '학교 구성원 누구나 편집 가능' },
-                { key: 'keep', text: '채널 구성원만(지금 권한 그대로)' }
-              ]}
-            />
+            <div>
+              <Checkbox label="채널 구성원도 보기만 가능(편집 못 함)" checked={readOnly} onChange={(_, v) => setReadOnly(!!v)} />
+              <p className={styles.muted} style={{ margin: '4px 0 0 26px' }}>
+                올린 파일은 학교 구성원 누구나 링크로 열 수 있고(보기 가능), 켜 두면 팀 구성원 그룹도 이 파일만 보기 가능으로 바꿉니다. 소유자는 그대로 편집할 수 있습니다.
+              </p>
+            </div>
           </div>
-          {access === 'keep' && personal !== 'none' && attachPersonal && (
-            <MessageBar messageBarType={MessageBarType.warning}>채널 구성원이 아닌 선생님은 개인 채팅의 파일 링크를 열지 못합니다.</MessageBar>
-          )}
           {chWhen !== 'none' && (
             <div style={{ margin: '8px 0' }}>
               <TextField label="알림 제목(배너)" value={subject} onChange={(_, v) => setSubject(v || '')} />

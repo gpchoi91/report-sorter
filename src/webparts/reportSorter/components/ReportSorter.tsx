@@ -47,7 +47,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
   {
     key: 'classChange',
     icon: '📅',
-    title: '수업 변경 안내',
+    title: '수업 변경·시험 감독 안내',
     who: '수업 변경·시험 감독 담당 선생님(관리자가 지정)',
     desc: '보강·수업변경 엑셀을 올리면 시간표가 바뀌는 선생님과 담임 선생님께 1:1 채팅으로 알리고, 당일 아침에 다시 알려 줍니다. 시험 감독 알림 탭에서는 감독배정표로 시험 날 아침 감독 채팅을 보냅니다.',
     color: '#7c3aed',
