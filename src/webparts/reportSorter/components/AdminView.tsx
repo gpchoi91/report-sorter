@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { NEIS_DEFAULT, checkNeis, hasNeis } from '../services/neis';
-import { writeJson } from '../services/store';
-import { CAL_FILE, IStoredCal, checkSchoolCal, parseIcs } from '../services/schoolCal';
+import { readJson, writeJson } from '../services/store';
+import { CAL_FILE, IStoredCal, checkSchoolCal, parseIcs, storedEvents } from '../services/schoolCal';
 import {
   DefaultButton,
   Dropdown,
@@ -1388,6 +1388,19 @@ function SchoolCalBox(props: IProps): React.ReactElement {
     }
   };
   const fileAt = data.settings.schoolCal && data.settings.schoolCal.file;
+  /** Power Automate 흐름이 설정 폴더에 저장한 '학사력.json'을 확인하고 쓰기 시작 */
+  const useFlowFile = async (): Promise<void> => {
+    setCheck({ busy: true });
+    try {
+      const events = storedEvents(await readJson<unknown>(props.graph, data.settingsLoc, CAL_FILE));
+      if (!events || !events.length) throw new Error(`앱 설정 폴더에 '${CAL_FILE}'이 없거나 일정이 없습니다. 흐름을 한 번 실행했는지 확인해 주세요.`);
+      await save({ ...data.settings, schoolCal: { ...(data.settings.schoolCal || {}), file: new Date().toISOString() } }, 'schoolCal', '학교 학사력 파일');
+      const ds = events.map((e) => e.start).sort();
+      setCheck({ ok: true, text: `흐름이 저장한 학사력을 씁니다: 일정 ${events.length}개 (${ds[0]} ~ ${ds[ds.length - 1]})` });
+    } catch (e) {
+      setCheck({ ok: false, text: (e as Error).message });
+    }
+  };
   const bad = !!url.trim() && !/^https:\/\/.+\.ics(\?.*)?$/i.test(url.trim());
   return (
     <div className={styles.personCard} style={{ marginTop: 12 }}>
@@ -1418,8 +1431,9 @@ function SchoolCalBox(props: IProps): React.ReactElement {
           }}
         />
         <DefaultButton text="📤 ICS 파일 올리기" disabled={st.busy || (check && check.busy)} onClick={() => fileRef.current && fileRef.current.click()} />
+        <DefaultButton text="🔄 흐름이 저장한 파일 확인·쓰기" disabled={st.busy || (check && check.busy)} onClick={useFlowFile} />
         <span className={styles.muted}>
-          {fileAt ? `올린 파일: ${fileAt.slice(0, 10)} 기준. ` : ''}주소로 읽지 못할 때 이 파일을 씁니다. 학사력이 바뀌면 Outlook에서 다시 받아 올려 주세요.
+          {fileAt ? `올린 파일: ${fileAt.slice(0, 10)} 기준. ` : ''}주소로 읽지 못할 때 설정 폴더의 &lsquo;학사력.json&rsquo;을 씁니다. Power Automate 흐름이 매일 이 파일을 새로 쓰면 학사력이 자동으로 따라갑니다.
         </span>
       </div>
       {check && <div className={check.busy ? styles.muted : check.ok ? styles.okText : styles.badText}>{check.busy ? '확인 중…' : check.text}</div>}

@@ -13,6 +13,41 @@ export interface ISchoolCalSettings {
 
 export const CAL_FILE = '학사력.json';
 
+/** Outlook 커넥터 '일정 보기 가져오기(V3)' 결과 한 건 */
+interface IOutlookEvent {
+  subject?: string;
+  start?: string;
+  end?: string;
+  isAllDay?: boolean;
+  showAs?: string;
+  isCancelled?: boolean;
+}
+
+/**
+ * '학사력.json'은 두 모양을 받는다.
+ *  - 앱에서 ICS 파일을 올린 것: { at, by, events: [{start,end,name}] }
+ *  - Power Automate 흐름이 Outlook 일정 보기 결과를 그대로 저장한 것: { value: [{subject,start,end,isAllDay}] } 또는 그 배열
+ */
+export function storedEvents(x: unknown): ICalEvent[] | undefined {
+  if (!x) return undefined;
+  const o = x as { events?: ICalEvent[]; value?: IOutlookEvent[]; body?: { value?: IOutlookEvent[] } };
+  if (Array.isArray(o.events)) return o.events;
+  const list: IOutlookEvent[] | undefined = Array.isArray(x) ? (x as IOutlookEvent[]) : o.value || (o.body && o.body.value);
+  if (!Array.isArray(list)) return undefined;
+  const out: ICalEvent[] = [];
+  for (const e of list) {
+    if (!e || !e.subject || !e.start || e.isCancelled) continue;
+    // 시간 일정은 UTC로 오므로 한국 시간(+9)으로 날짜를 잡는다
+    const day = (t: string): string => (e.isAllDay ? t.slice(0, 10) : new Date(Date.parse(`${t.slice(0, 19)}Z`) + 9 * 3600000).toISOString().slice(0, 10));
+    const start = day(e.start);
+    let end = day(e.end || e.start);
+    // 하루 종일 일정은 끝이 다음 날 0시
+    if (e.isAllDay && end > start) end = addDays(end, -1);
+    out.push({ start, end: end < start ? start : end, name: e.subject.trim() });
+  }
+  return out;
+}
+
 export interface IStoredCal {
   at: string;
   by: string;
@@ -200,7 +235,7 @@ export function storedCalLoader(read: (rel: string) => Promise<IStoredCal | unde
   return () => {
     const key = version || '';
     if (!storedCache || storedCache.key !== key) {
-      const p = read(CAL_FILE).then((x) => (x && Array.isArray(x.events) ? x.events : undefined));
+      const p = read(CAL_FILE).then((x) => storedEvents(x));
       storedCache = { key, p };
       p.catch(() => {
         storedCache = undefined;

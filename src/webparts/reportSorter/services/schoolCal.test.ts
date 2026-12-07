@@ -1,4 +1,4 @@
-import { eventsInRange, parseIcs } from './schoolCal';
+import { eventsInRange, parseIcs, storedEvents } from './schoolCal';
 
 const ICS = [
   'BEGIN:VCALENDAR',
@@ -33,5 +33,12 @@ describe('schoolCal', () => {
     const m = eventsInRange(parseIcs(ICS), '2026-12-07', '2026-12-11');
     expect(Object.keys(m).sort()).toEqual(['2026-12-07', '2026-12-08', '2026-12-09']);
     expect(m['2026-12-09']).toEqual(['2학기 기말고사', '교직원 회의']);
+  });
+  it('Power Automate가 저장한 Outlook 일정', () => {
+    const ev = storedEvents({ value: [{ subject: '기말고사(1,2)', start: '2026-12-10T00:00:00.0000000', end: '2026-12-11T00:00:00.0000000', isAllDay: true }] });
+    expect(ev).toEqual([{ start: '2026-12-10', end: '2026-12-10', name: '기말고사(1,2)' }]);
+    expect(storedEvents({ value: [{ subject: '아침 회의', start: '2026-12-08T23:30:00.0000000', end: '2026-12-09T00:30:00.0000000', isAllDay: false }] })).toEqual([
+      { start: '2026-12-09', end: '2026-12-09', name: '아침 회의' }
+    ]);
   });
 });
