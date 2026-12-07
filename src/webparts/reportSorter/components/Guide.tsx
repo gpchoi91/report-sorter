@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Link, Pivot, PivotItem } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { userGet, userSet } from '../services/store';
-import { IGuideLine, ITexts, featureIntro, featureTabs, firstTab, resolveGuide, richParts, visibleLines } from '../services/guides';
+import { IGuideLine, ITexts, featureIntro, featureName, featureTabs, firstTab, resolveGuide, richParts, visibleLines } from '../services/guides';
 
 /** 안내 상자가 알아야 할 것: 관리자가 고친 설명, 관리자인지, 처음 화면에 보이는 기능 */
 export interface IGuideContext {
@@ -150,6 +150,16 @@ export function FeaturePivot(p: {
         />
       ))}
     </Pivot>
+  );
+}
+
+/** 기능 화면 제목(관리자가 바꾼 이름이 있으면 그것) */
+export function FeatureTitle({ feature, icon, name }: { feature: string; icon: string; name: string }): React.ReactElement {
+  const ctx = React.useContext(GuideContext);
+  return (
+    <h2 className={styles.sectionTitle}>
+      {icon} {featureName(feature, name, ctx.texts)}
+    </h2>
   );
 }
 

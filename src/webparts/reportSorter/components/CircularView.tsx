@@ -36,7 +36,7 @@ import {
   progressOf
 } from '../services/circular';
 import { RecipientPicker } from './RecipientPicker';
-import { FeatureIntro, FeaturePivot, Guide, useFirstTab } from './Guide';
+import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
 import { useConfirm } from './Confirm';
 
 interface IProps {
@@ -158,7 +158,7 @@ export function CircularView(props: IProps): React.ReactElement {
     <div>
       <div className={styles.lookupHead}>
         <div>
-          <h2 className={styles.sectionTitle}>📢 회람 확인</h2>
+          <FeatureTitle feature="circular" icon="📢" name="회람 확인" />
           <FeatureIntro feature="circular" />
         </div>
         <div className={styles.detailBtns}>

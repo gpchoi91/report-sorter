@@ -69,7 +69,7 @@ import {
   guideDraft,
   visibleLines
 } from '../services/guides';
-import { FeaturePivot, GuideText, Rich, useFirstTab } from './Guide';
+import { FeaturePivot, GuideText, Rich, useFirstTab, FeatureTitle } from './Guide';
 
 export interface IFeatureInfo {
   key: string;
@@ -95,6 +95,8 @@ interface IProps {
   defaultOrder?: string[];
   /** 타일 글 기본값(설명 고치기의 '기본으로') */
   tileDefaults?: { [key: string]: { who: string; desc: string } };
+  /** 기능 기본 이름(기능 켜기·끄기에서 이름 바꾸기) */
+  nameDefaults?: { [key: string]: string };
   /** '관리자만' 기능 열기 */
   onOpen?: (key: string) => void;
   onSettings: (s: IAppSettings) => void;
@@ -128,7 +130,7 @@ export function AdminView(props: IProps): React.ReactElement {
   const [tab, setTab] = React.useState<Tab>(firstTab);
   return (
     <div>
-      <h2 className={styles.sectionTitle}>⚙️ 관리</h2>
+      <FeatureTitle feature="admin" icon="⚙️" name="관리" />
       <p className={styles.muted} style={{ marginTop: 0 }}>
         관리자에게만 보이는 화면입니다. 여기서 바꾼 설정은 앱 설정 폴더의 &apos;편의 기능 설정.json&apos;에 저장되어 모든 선생님께 바로 적용됩니다.
       </p>
@@ -322,6 +324,23 @@ function FeaturesTab(props: IProps): React.ReactElement {
   const [order, setOrder] = React.useState<string[]>(() => props.features.map((f) => f.key));
   const byKey = (k: string): IFeatureInfo => props.features.find((f) => f.key === k)!;
   const rows = order.filter((k) => props.features.some((f) => f.key === k)).map(byKey);
+  const defName = (k: string): string => (props.nameDefaults && props.nameDefaults[k]) || byKey(k).title;
+  const savedNames = (data.settings.texts && data.settings.texts.names) || {};
+  const [names, setNames] = React.useState<{ [k: string]: string }>(() => {
+    const d: { [k: string]: string } = {};
+    props.features.forEach((f) => (d[f.key] = savedNames[f.key] || defName(f.key)));
+    return d;
+  });
+  /** 저장할 이름: 비었거나 기본과 같으면 뺀다 */
+  const cleanNames = (): { [k: string]: string } => {
+    const out: { [k: string]: string } = {};
+    props.features.forEach((f) => {
+      const v = (names[f.key] || '').trim();
+      if (v && v !== defName(f.key)) out[f.key] = v;
+    });
+    return out;
+  };
+  const namesDirty = JSON.stringify(cleanNames()) !== JSON.stringify(savedNames);
   const orderDirty = rows.map((f) => f.key).join() !== props.features.map((f) => f.key).join();
   const move = (i: number, d: number): void => {
     const j = i + d;
@@ -332,6 +351,7 @@ function FeaturesTab(props: IProps): React.ReactElement {
   };
   const dirty =
     orderDirty ||
+    namesDirty ||
     props.features.some((f) => {
       const a = featureState(data.settings, f.key);
       const b = draft[f.key];
@@ -344,7 +364,7 @@ function FeaturesTab(props: IProps): React.ReactElement {
         잠시 멈출 때 씁니다. 관리자는 회색 타일의 <b>관리자로 열기</b>나 아래 <b>열기 →</b>로 들어갑니다. 적은 안내 문구는 회색 타일에 나옵니다.
       </p>
       <p className={styles.muted}>
-        <b>▲ ▼</b>로 처음 화면 타일 순서를 바꿉니다(위에 있을수록 앞). 모든 선생님 화면에 같은 순서로 보이고, ⚙️ 관리 타일은 늘 맨 끝입니다.
+        <b>▲ ▼</b>로 처음 화면 타일 순서를 바꿉니다(위에 있을수록 앞). 모든 선생님 화면에 같은 순서로 보이고, ⚙️ 관리 타일은 늘 맨 끝입니다. 기능 <b>이름</b>을 바꾸면 처음 화면 타일과 기능 화면 제목이 바뀝니다(비우면 기본 이름).
         {props.defaultOrder && (
           <Link style={{ marginLeft: 8 }} onClick={() => setOrder(props.defaultOrder!.filter((k) => props.features.some((f) => f.key === k)))}>
             기본 순서로
@@ -384,8 +404,18 @@ function FeaturesTab(props: IProps): React.ReactElement {
                       ▼
                     </button>
                   </td>
-                  <td style={{ whiteSpace: 'nowrap' }}>
-                    {f.icon} <b>{f.title}</b>
+                  <td style={{ minWidth: 230 }}>
+                    <div className={styles.featName}>
+                      <span>{f.icon}</span>
+                      <TextField
+                        ariaLabel={`${defName(f.key)} 이름`}
+                        value={names[f.key] || ''}
+                        placeholder={defName(f.key)}
+                        onChange={(_, t) => setNames({ ...names, [f.key]: t || '' })}
+                        styles={{ root: { flex: 1, minWidth: 150 }, field: { fontWeight: 600 } }}
+                      />
+                    </div>
+                    {(names[f.key] || '').trim() && names[f.key].trim() !== defName(f.key) && <div className={styles.muted} style={{ fontSize: 12 }}>기본 이름: {defName(f.key)}</div>}
                     {props.onOpen && featureState(data.settings, f.key).mode === 'admin' && (
                       <Link style={{ marginLeft: 8 }} onClick={() => props.onOpen && props.onOpen(f.key)}>
                         열기 →
@@ -442,7 +472,15 @@ function FeaturesTab(props: IProps): React.ReactElement {
               })
               .map((f) => `features.${f.key}`);
             const featureOrder = rows.map((f) => f.key);
-            save({ ...data.settings, features, featureOrder }, changed[0] || (orderDirty ? 'featureOrder' : 'features'), orderDirty && !changed.length ? '기능 순서' : '기능 켜기·끄기').catch(() => undefined);
+            const nm = cleanNames();
+            const texts = { ...(data.settings.texts || {}) };
+            if (Object.keys(nm).length) texts.names = nm;
+            else delete texts.names;
+            save(
+              { ...data.settings, features, featureOrder, texts: Object.keys(texts).length ? texts : undefined },
+              changed[0] || (orderDirty ? 'featureOrder' : namesDirty ? 'names' : 'features'),
+              orderDirty && !changed.length ? '기능 순서' : namesDirty && !changed.length ? '기능 이름' : '기능 켜기·끄기'
+            ).catch(() => undefined);
           }}
         />
       </div>
@@ -495,8 +533,9 @@ function TextsTab(props: IProps): React.ReactElement {
   );
   const guidesOf = (key: string): IGuideDef[] => GUIDES.filter((g) => g.feature === key);
   // 탭 이름·순서는 '탭 순서·이름' 탭에서 고친다. 여기서는 저장된 것을 그대로 둔다
-  const built = buildTexts(tiles, defaults, guides, { tabs: init.tabs, intros });
-  const dirty = !same(built || {}, buildTexts(init.tiles, defaults, init.guides, { tabs: init.tabs, intros: init.intros }) || {});
+  const names = texts && texts.names;
+  const built = buildTexts(tiles, defaults, guides, { tabs: init.tabs, intros, names });
+  const dirty = !same(built || {}, buildTexts(init.tiles, defaults, init.guides, { tabs: init.tabs, intros: init.intros, names }) || {});
   const unsaved = (key: string): boolean =>
     !same(tiles[key], init.tiles[key]) ||
     (intros[key] || '') !== (init.intros[key] || '') ||

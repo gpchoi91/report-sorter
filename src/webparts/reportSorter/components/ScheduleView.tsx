@@ -19,7 +19,7 @@ import {
   todayIndex
 } from '../services/schedule';
 import { BlockBadge, GRADES, Segment } from './LookupView';
-import { FeatureIntro, FeaturePivot, Guide, useFirstTab } from './Guide';
+import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
 import { copyText } from './Confirm';
 
 interface IProps {
@@ -75,7 +75,7 @@ export function ScheduleView(props: IProps): React.ReactElement {
     <div>
       <div className={styles.lookupHead}>
         <div>
-          <h2 className={styles.sectionTitle}>🗓️ 시간표 확인</h2>
+          <FeatureTitle feature="schedule" icon="🗓️" name="시간표 확인" />
           <FeatureIntro feature="schedule" />
           <p className={styles.muted}>{(sched.teacher || sched.cls)!.title.replace(/\s*—.*$/, '').replace(/교사시간표|학급시간표/, '시간표')}</p>
         </div>

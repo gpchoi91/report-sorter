@@ -68,7 +68,7 @@ import { buildDutyTemplate, buildMonthSheet } from '../services/dutyBook';
 import { BEFORE_CHOICES, DutyReminders, IRemindEntry, IRemindItem, beforeLabel, notifyWindow, planReminders } from '../services/dutyRemind';
 import { ManagerPicker } from './ManagerPicker';
 import { Segment } from './LookupView';
-import { FeatureIntro, FeaturePivot, Guide, useFirstTab } from './Guide';
+import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
 import { useConfirm } from './Confirm';
 
 interface IProps {
@@ -248,7 +248,7 @@ export function DutyView(props: IProps): React.ReactElement {
   const head = (
     <div className={styles.lookupHead}>
       <div>
-        <h2 className={styles.sectionTitle}>🦺 지도 당번</h2>
+        <FeatureTitle feature="duty" icon="🦺" name="지도 당번" />
         <FeatureIntro feature="duty" />
         <p className={styles.muted}>
           {DUTY_KINDS.map((k) => {

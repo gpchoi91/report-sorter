@@ -46,7 +46,7 @@ import {
   IBannerImage,
   CHANNEL_SCOPES
 } from '../services/enrollment';
-import { FeatureIntro, FeaturePivot, Guide, useFirstTab } from './Guide';
+import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
 import { useConfirm } from './Confirm';
 import { isoDate } from '../services/dates';
 import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
@@ -140,7 +140,7 @@ export function EnrollmentView(props: IProps): React.ReactElement {
 
   return (
     <div>
-      <h2 className={styles.sectionTitle}>🗂️ 학적변동</h2>
+      <FeatureTitle feature="enrollment" icon="🗂️" name="학적변동" />
       <FeatureIntro feature="enrollment" />
       <div className={styles.ccSummary} style={{ marginTop: 0 }}>
         <span className={styles.muted}>입력 담당:</span>

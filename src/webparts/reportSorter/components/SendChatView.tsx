@@ -30,7 +30,7 @@ import { RecipientPicker } from './RecipientPicker';
 import { loadSchedule } from '../services/scheduleSource';
 import { ISubjectGroup, subjectTree, subjectTreeFromSetting } from '../services/subjects';
 import { IScheduleGrid } from '../services/schedule';
-import { FeatureIntro, FeaturePivot, Guide, useFirstTab } from './Guide';
+import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
 import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
 import { DirectChatView } from './DirectChatView';
@@ -325,7 +325,7 @@ export function SendChatView(props: IProps): React.ReactElement {
   if (mode === 'direct')
     return (
       <div>
-        <h2 className={styles.sectionTitle}>💬 선생님께 채팅 보내기</h2>
+        <FeatureTitle feature="chat" icon="💬" name="선생님께 채팅 보내기" />
         <FeatureIntro feature="chat" />
         {tabs}
         <Guide id="chatDirect" />
@@ -336,7 +336,7 @@ export function SendChatView(props: IProps): React.ReactElement {
   if (mode === 'poll')
     return (
       <div>
-        <h2 className={styles.sectionTitle}>💬 선생님께 채팅 보내기</h2>
+        <FeatureTitle feature="chat" icon="💬" name="선생님께 채팅 보내기" />
         <FeatureIntro feature="chat" />
         {tabs}
         <Guide id="chatPoll" />
@@ -346,7 +346,7 @@ export function SendChatView(props: IProps): React.ReactElement {
 
   return (
     <div>
-      <h2 className={styles.sectionTitle}>💬 선생님께 채팅 보내기</h2>
+      <FeatureTitle feature="chat" icon="💬" name="선생님께 채팅 보내기" />
         <FeatureIntro feature="chat" />
       {tabs}
       <Guide id="chat" />

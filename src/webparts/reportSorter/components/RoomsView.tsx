@@ -34,7 +34,7 @@ import {
   slotKey,
   splitSlot
 } from '../services/rooms';
-import { FeatureIntro, FeaturePivot, Guide, useFirstTab } from './Guide';
+import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
 import { useConfirm } from './Confirm';
 
 interface IProps {
@@ -59,7 +59,7 @@ export function RoomsView(props: IProps): React.ReactElement {
 
   return (
     <div>
-      <h2 className={styles.sectionTitle}>🔬 특별실 예약</h2>
+      <FeatureTitle feature="rooms" icon="🔬" name="특별실 예약" />
       <FeatureIntro feature="rooms" />
       <Guide id="rooms" />
       <FeaturePivot feature="rooms" selected={tab} onSelect={(k) => setTab(k as Tab)} show={{ setup: admin }} headersOnly />

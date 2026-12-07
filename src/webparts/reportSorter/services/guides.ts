@@ -46,6 +46,8 @@ export interface ITexts {
   tabs?: { [feature: string]: ITabText };
   /** 기능 화면 맨 위 소개 글 */
   intros?: { [feature: string]: string };
+  /** 기능 이름(처음 화면 타일·기능 화면 제목). 기본과 다른 것만 */
+  names?: { [feature: string]: string };
 }
 
 /** 기능 화면 맨 위 소개 글 기본값(없으면 비어 있음) */
@@ -375,7 +377,7 @@ export function buildTexts(
   tiles: { [key: string]: ITileText },
   tileDefaults: { [key: string]: { who: string; desc: string } },
   guides: { [id: string]: IGuideDraft },
-  more: { tabs?: { [feature: string]: { key: string; name: string }[] }; intros?: { [feature: string]: string } } = {}
+  more: { tabs?: { [feature: string]: { key: string; name: string }[] }; intros?: { [feature: string]: string }; names?: { [feature: string]: string } } = {}
 ): ITexts | undefined {
   const outTiles: { [key: string]: ITileText } = {};
   Object.keys(tiles).forEach((k) => {
@@ -408,6 +410,8 @@ export function buildTexts(
   if (Object.keys(outGuides).length) out.guides = outGuides;
   if (Object.keys(outTabs).length) out.tabs = outTabs;
   if (Object.keys(outIntros).length) out.intros = outIntros;
+  // 기능 이름은 '기능 켜기·끄기'에서 고친다: 그대로 넘긴다
+  if (more.names && Object.keys(more.names).length) out.names = more.names;
   return Object.keys(out).length ? out : undefined;
 }
 
@@ -521,6 +525,12 @@ export function diffTabs(feature: string, draft: { key: string; name: string }[]
 }
 
 // ---------------------------------------------------------------- 기능 화면 맨 위 소개 글
+
+/** 관리자가 바꾼 기능 이름(없으면 기본 이름) */
+export function featureName(feature: string, fallback: string, texts?: ITexts): string {
+  const o = texts && texts.names && texts.names[feature];
+  return o && o.trim() ? o.trim() : fallback;
+}
 
 export function featureIntro(feature: string, texts?: ITexts): string {
   const o = texts && texts.intros && texts.intros[feature];

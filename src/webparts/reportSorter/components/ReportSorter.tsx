@@ -24,6 +24,7 @@ import { FeedbackButton } from './Feedback';
 import { LOGO_URI } from './logo';
 import { Guide, GuideContext, HelpToggle, Rich } from './Guide';
 import { isoDate } from '../services/dates';
+import { featureName } from '../services/guides';
 
 type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'lookup' | 'schedule' | 'duty' | 'circular' | 'rooms' | 'survey' | 'admin';
 
@@ -135,6 +136,8 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
 /** 타일 글 기본값(⚙️ 관리 › 설명 고치기의 '기본으로') */
 const TILE_DEFAULTS: { [key: string]: { who: string; desc: string } } = {};
 FEATURES.forEach((f) => (TILE_DEFAULTS[f.key] = { who: f.who, desc: f.desc }));
+const FEATURE_TITLES: { [key: string]: string } = {};
+FEATURES.forEach((f) => (FEATURE_TITLES[f.key] = f.title));
 
 
 // Teams 다크 테마에 맞춘 Fluent UI 색
@@ -248,12 +251,13 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   /** 관리자가 고친 타일 글(쓰는 사람·설명)을 얹는다 */
   const withText = (f: (typeof FEATURES)[number]): (typeof FEATURES)[number] => {
     const t = tileTexts[f.key];
-    if (!t) return f;
-    return { ...f, who: t.who !== undefined ? t.who : f.who, desc: t.desc !== undefined ? t.desc : f.desc };
+    const title = featureName(f.key, f.title, data && data.settings.texts);
+    if (!t) return title === f.title ? f : { ...f, title };
+    return { ...f, title, who: t.who !== undefined ? t.who : f.who, desc: t.desc !== undefined ? t.desc : f.desc };
   };
   const ordered = [...orderFeatures(FEATURES.filter((f) => f.key !== 'admin'), data && data.settings.featureOrder), ...FEATURES.filter((f) => f.key === 'admin')].map(withText);
   const features = ordered.filter((f) => tileState(f) !== 'hidden');
-  const feature = FEATURES.find((f) => f.key === role && (tileState(f) === 'open' || adminCanOpen(f.key)));
+  const feature = ordered.find((f) => f.key === role && (tileState(f) === 'open' || adminCanOpen(f.key)));
   const notice = data && data.settings.notice && data.settings.notice.text.trim() && (!data.settings.notice.until || data.settings.notice.until >= isoDate()) ? data.settings.notice : undefined;
   const soon = { ...DEFAULT_SOON, ...((data && data.settings.soon) || {}) };
   // 담당자가 바뀌어 더는 쓸 수 없는 기능이 저장돼 있으면 처음 화면으로
@@ -408,6 +412,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             appLink={props.appLink}
             features={ordered.filter((f) => f.key !== 'admin').map((f) => ({ key: f.key, icon: f.icon, title: f.title, who: f.who, desc: f.desc, color: f.color, managed: f.key === 'classChange' || f.key === 'duty' }))}
             tileDefaults={TILE_DEFAULTS}
+            nameDefaults={FEATURE_TITLES}
             defaultOrder={FEATURES.filter((f) => f.key !== 'admin').map((f) => f.key)}
             onOpen={(key) => adminCanOpen(key) && choose(key as Role)}
             onSettings={(settings) => setData({ ...data, settings })}

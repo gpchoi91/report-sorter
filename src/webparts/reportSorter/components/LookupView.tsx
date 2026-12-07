@@ -15,7 +15,7 @@ import {
   sameTeacher,
   searchStudents
 } from '../services/timetable';
-import { FeatureIntro, FeaturePivot, Guide, useFirstTab } from './Guide';
+import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
 import { copyText, useCopyFallback } from './Confirm';
 import { IRollRow, buildRollbook } from '../services/rollbook';
 import { XLSX_TYPE, safeFileName, saveBlob } from '../services/download';
@@ -166,7 +166,7 @@ export function LookupView(props: IProps): React.ReactElement {
     <div>
       <div className={styles.lookupHead}>
         <div>
-          <h2 className={styles.sectionTitle}>📚 수업·분반 조회</h2>
+          <FeatureTitle feature="lookup" icon="📚" name="수업·분반 조회" />
           <FeatureIntro feature="lookup" />
           <p className={styles.muted}>
             {title && `${title} 기준 · `}학생 {tt.students.length.toLocaleString()}명 · 수업 {tt.courses.length.toLocaleString()}개
