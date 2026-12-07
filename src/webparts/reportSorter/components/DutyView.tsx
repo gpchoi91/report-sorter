@@ -36,6 +36,7 @@ import {
   DUTY_KINDS,
   DutyStore,
   IDutyBook,
+  IDutyTeacher,
   IDutyDay,
   IDutyKind,
   IDutyRequest,
@@ -1447,10 +1448,20 @@ function TeacherSheetButton(p: { ctx: ICtx }): React.ReactElement {
   const go = async (): Promise<void> => {
     const list = dutyPool(ctx.teachers || []).map((t) => ({ name: t.name, email: t.email })).sort((a, b) => a.name.localeCompare(b.name, 'ko'));
     if (!list.length) return;
-    if (!(await ask(`선생님 명단이 바뀌었을 때 하는 일입니다.\n지도별 당번표 엑셀 '선생님' 시트에서 지금 명단(교사 계정 t000@ ${list.length}명)에 없는 분은 빼고 이메일을 고칠까요? 새로 오신 분은 모든 지도에 넣습니다. (횟수 수식은 그대로)`, '바꾸기'))) return;
+    if (!(await ask(`선생님 명단이 바뀌었을 때 하는 일입니다.\n지도별 당번표 엑셀 '선생님' 시트를 다시 넣을까요? '지도 당번 선생님' 탭에서 정한 지도는 그 명단(뺀 분 제외)으로, 정하지 않은 지도는 지금 명단(교사 계정 t000@ ${list.length}명)에 맞춥니다. (횟수 수식은 그대로)`, '바꾸기'))) return;
     setBusy(true);
     try {
-      await ctx.store.writeTeachers(list);
+      // '지도 당번 선생님' 탭에서 정한 지도는 그 명단(뺀 분 제외)으로
+      const pools = (ctx.data.settings.duty && ctx.data.settings.duty.pool) || {};
+      const upn = ctx.data.me.userPrincipalName || ctx.data.me.mail || '';
+      const fixed: { [kind: string]: IDutyTeacher[] } = {};
+      for (const k of DUTY_KINDS) {
+        const src = pools[k.key];
+        if (!src || (!src.groups.length && !(src.include || []).length)) continue;
+        const got = await loadTeacherList(ctx.graph, { groups: src.groups, include: src.include || [], exclude: (src.exclude || []).map((x) => x.toLowerCase()) }, upn);
+        fixed[k.key] = dutyPool(got).map((t) => ({ name: t.name, email: t.email }));
+      }
+      await ctx.store.writeTeachers(list, fixed);
       audit('duty', '선생님 시트 새로 넣기', list.length);
       ctx.refresh();
     } finally {

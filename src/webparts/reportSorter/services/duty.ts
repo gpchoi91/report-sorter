@@ -1110,13 +1110,18 @@ export class DutyStore {
   /**
    * 선생님 명단이 바뀌었을 때: 각 지도 파일의 '선생님' 시트에서 명단에 없는 분은 빼고 이메일을 고친다.
    * 어느 지도에도 없던 새 선생님은 모든 지도에 넣는다.
+   * fixed[지도] = 관리자·담당자가 '지도 당번 선생님'에서 정한 명단(그룹 − 뺀 분)이 있으면 그 지도는 그 명단으로.
    */
-  public async writeTeachers(list: IDutyTeacher[]): Promise<void> {
+  public async writeTeachers(list: IDutyTeacher[], fixed: { [kind: string]: IDutyTeacher[] } = {}): Promise<void> {
     const known = (this.book ? this.book.teachers : []).map((t) => t.name);
     const fresh = list.filter((t) => known.indexOf(t.name) < 0);
     for (const k of DUTY_KINDS) {
       const p = this.parts[k.key];
       if (!p.book) continue;
+      if (fixed[k.key]) {
+        await p.writeTeachers(fixed[k.key].slice().sort((a, b) => a.name.localeCompare(b.name, 'ko')));
+        continue;
+      }
       const keep = p.book.teachers.length ? list.filter((t) => p.book!.teachers.some((x) => x.name === t.name)).concat(fresh) : list;
       await p.writeTeachers(keep.sort((a, b) => a.name.localeCompare(b.name, 'ko')));
     }
