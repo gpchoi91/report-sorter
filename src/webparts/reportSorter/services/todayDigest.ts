@@ -22,9 +22,9 @@ export type DigestPart = 'classes' | 'changes' | 'meal' | 'duty' | 'events';
 export const DIGEST_PARTS: { key: DigestPart; label: string; need?: 'neis' | 'duty' | 'cal' }[] = [
   { key: 'classes', label: '📚 오늘 내 수업' },
   { key: 'changes', label: '📅 바뀐 수업' },
-  { key: 'meal', label: '🍚 오늘 급식(중식·석식)', need: 'neis' },
   { key: 'duty', label: '🧹 내 당번', need: 'duty' },
-  { key: 'events', label: '🏫 그날 학사일정', need: 'cal' }
+  { key: 'events', label: '🏫 그날 학사일정', need: 'cal' },
+  { key: 'meal', label: '🍚 오늘 급식(중식·석식)', need: 'neis' }
 ];
 
 export interface IDigestSub {
@@ -119,9 +119,9 @@ export function digestHtml(date: string, parts: DigestPart[], v: IDigestDay, lin
   const out: string[] = [`<b>📌 오늘 한눈에 · ${esc(dayLabel(date))}</b><br><br>`];
   if (has('classes')) out.push(block('📚 내 수업', v.classes, '수업이 없습니다.'));
   if (has('changes')) out.push(block('📅 바뀐 수업', v.changes, '아직 알려진 변경이 없습니다(나중에 생기면 따로 알림이 갑니다).'));
-  if (has('meal')) out.push(block('🍚 급식', v.meal, '급식 정보가 없습니다.'));
   if (has('duty')) out.push(block('🧹 내 당번', v.duty, '당번이 없습니다.'));
   if (has('events')) out.push(block('🏫 학사일정', v.events, '학사일정이 없습니다.'));
+  if (has('meal')) out.push(block('🍚 급식', v.meal, '급식 정보가 없습니다.'));
   if (link) out.push(`<br>👉 <a href="${esc(link)}">편의 기능에서 오늘 한눈에 보기</a><br>`);
   out.push('<br><i style="color:#888">※ 신청하신 오늘 한눈에 아침 채팅입니다. 그만 받거나 받을 내용을 바꾸려면 편의 기능 처음 화면의 ‘오늘 한눈에 채팅’ 단추를 누르세요.</i>');
   return out.join('');

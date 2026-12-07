@@ -165,46 +165,6 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
               <span className={styles.muted}>{target.ahead ? '월요일' : '오늘'} 선생님께 갈 수업 변경 당일 알림이 없습니다.</span>
             ))}
         </div>
-        {showMeal && (
-          <div className={styles.todayBox}>
-            <h4>🍚 {target.ahead ? '월요일' : '오늘'} 급식</h4>
-            {meals.st === 'loading' && wait}
-            {meals.st === 'error' && <span className={styles.muted}>{meals.msg || '불러오지 못했습니다.'}</span>}
-            {meals.st === 'ok' &&
-              (meals.v.length ? (
-                meals.v.map((m) => (
-                  <div key={m.kind} className={styles.todayMeal}>
-                    <b>{m.kind}</b>
-                    <div>{m.dishes.join(' · ')}</div>
-                    {m.kcal && <div className={styles.muted}>{m.kcal}</div>}
-                  </div>
-                ))
-              ) : (
-                <span className={styles.muted}>급식 정보가 없습니다.</span>
-              ))}
-          </div>
-        )}
-        {showWeek && (
-          <div className={styles.todayBox}>
-            <h4>🏫 이번 주 학사일정</h4>
-            {week.st === 'loading' && wait}
-            {week.st === 'error' && <span className={styles.muted}>{week.msg || '불러오지 못했습니다.'}</span>}
-            {week.st === 'ok' &&
-              (week.v.length ? (
-                <ul className={styles.todayList}>
-                  {week.v.map((e) => (
-                    <li key={e.date} className={e.date === target.date ? styles.todayNow : undefined}>
-                      <b>{dayLabel(e.date)}</b> {e.name}
-                      {e.off && <span className={styles.muted}> · 쉬는 날</span>}
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <span className={styles.muted}>이번 주 학사일정이 없습니다.</span>
-              ))}
-            {week.st === 'ok' && week.msg && <div className={styles.muted}>⚠️ {week.msg}</div>}
-          </div>
-        )}
         {showDuty && (
           <div className={styles.todayBox}>
             <h4>🧹 내 당번</h4>
@@ -228,6 +188,46 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
                 <span className={styles.muted}>당번이 없습니다.</span>
               ))}
             <div className={styles.todayFoot}>{more('duty', '지도 당번')}</div>
+          </div>
+        )}
+        {showWeek && (
+          <div className={styles.todayBox}>
+            <h4>🏫 이번 주 학사일정</h4>
+            {week.st === 'loading' && wait}
+            {week.st === 'error' && <span className={styles.muted}>{week.msg || '불러오지 못했습니다.'}</span>}
+            {week.st === 'ok' &&
+              (week.v.length ? (
+                <ul className={styles.todayList}>
+                  {week.v.map((e) => (
+                    <li key={e.date} className={e.date === target.date ? styles.todayNow : undefined}>
+                      <b>{dayLabel(e.date)}</b> {e.name}
+                      {e.off && <span className={styles.muted}> · 쉬는 날</span>}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <span className={styles.muted}>이번 주 학사일정이 없습니다.</span>
+              ))}
+            {week.st === 'ok' && week.msg && <div className={styles.muted}>⚠️ {week.msg}</div>}
+          </div>
+        )}
+        {showMeal && (
+          <div className={styles.todayBox}>
+            <h4>🍚 {target.ahead ? '월요일' : '오늘'} 급식</h4>
+            {meals.st === 'loading' && wait}
+            {meals.st === 'error' && <span className={styles.muted}>{meals.msg || '불러오지 못했습니다.'}</span>}
+            {meals.st === 'ok' &&
+              (meals.v.length ? (
+                meals.v.map((m) => (
+                  <div key={m.kind} className={styles.todayMeal}>
+                    <b>{m.kind}</b>
+                    <div>{m.dishes.join(' · ')}</div>
+                    {m.kcal && <div className={styles.muted}>{m.kcal}</div>}
+                  </div>
+                ))
+              ) : (
+                <span className={styles.muted}>급식 정보가 없습니다.</span>
+              ))}
           </div>
         )}
       </div>
