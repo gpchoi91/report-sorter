@@ -924,6 +924,17 @@ export class DutyStore {
   }
 }
 
+// ---------------------------------------------------------------- 당번을 서는 선생님
+
+/** 지도 당번은 교사 계정(t000@…)만 선다. s000@… 등 다른 계정은 뺀다(사용자 2026-12-07). 이메일이 없으면 그대로 둔다 */
+export function isDutyAccount(email?: string): boolean {
+  return !email || /^t\d+@/i.test(email.trim());
+}
+
+export function dutyPool<T extends { email?: string }>(list: T[]): T[] {
+  return list.filter((t) => isDutyAccount(t.email));
+}
+
 // ---------------------------------------------------------------- 당번 정하기: 횟수·엑셀 입력
 
 /** 그 달이 든 학년도(3월 ~ 다음 해 2월) */

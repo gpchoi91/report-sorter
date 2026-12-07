@@ -2,6 +2,7 @@ import {
   DUTY_KINDS,
   dayLabel,
   dutyCounts,
+  dutyPool,
   planFromRows,
   schoolYearRange,
   dutiesOf,
@@ -173,5 +174,11 @@ describe('당번 정하기: 횟수·엑셀 입력', () => {
     expect(r.extra).toEqual(['3층']);
     expect(r.missing).toEqual(['4층']);
     expect(r.badDates).toBe(2);
+  });
+});
+
+describe('당번 서는 계정', () => {
+  it('t000@ 계정만(이메일 없으면 그대로)', () => {
+    expect(dutyPool([{ name: '가', email: 't012@daejin.sen.hs.kr' }, { name: '나', email: 's003@daejin.sen.hs.kr' }, { name: '다', email: '' }]).map((x: { name: string }) => x.name)).toEqual(['가', '다']);
   });
 });

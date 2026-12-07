@@ -45,6 +45,7 @@ import {
   dowOf,
   dutiesOf,
   dutyManagers,
+  dutyPool,
   emailOf,
   entriesOf,
   isDutyManager,
@@ -357,7 +358,7 @@ export function DutyView(props: IProps): React.ReactElement {
 function NoBook(props: IProps & { store: DutyStore; teachers: ITeacher[] | undefined; canCreate: boolean; onCreated: () => void }): React.ReactElement {
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState<string | undefined>();
-  const list = (): IDutyTeacher[] => (props.teachers || []).map((t) => ({ name: t.name, email: t.email }));
+  const list = (): IDutyTeacher[] => dutyPool(props.teachers || []).map((t) => ({ name: t.name, email: t.email }));
   const create = async (): Promise<void> => {
     setBusy(true);
     setErr(undefined);
@@ -381,7 +382,7 @@ function NoBook(props: IProps & { store: DutyStore; teachers: ITeacher[] | undef
       </p>
       <ul className={styles.muted} style={{ fontSize: 13 }}>
         <li>당번표: 날짜 · 요일 · 지도 · 자리 · 선생님 · 비고 (지도·선생님은 목록에서 고르기)</li>
-        <li>선생님: 이름 · 이메일 · 지도별 횟수(지금 선생님 명단 {props.teachers ? `${props.teachers.length}명` : '불러오는 중'}으로 채움)</li>
+        <li>선생님: 이름 · 이메일 · 지도별 횟수(지금 선생님 명단 중 교사 계정 t000@ {props.teachers ? `${dutyPool(props.teachers).length}명` : '불러오는 중'}으로 채움)</li>
         <li>변경 요청: 앱이 요청과 수락·거절을 기록</li>
       </ul>
       {err && <MessageBar messageBarType={MessageBarType.error}>{err}</MessageBar>}
@@ -536,8 +537,8 @@ function MineTab(ctx: ICtx): React.ReactElement {
 /** 이름 고르기 목록(앱 선생님 명단 + 엑셀 '선생님' 시트) */
 function nameOptions(ctx: ICtx, except?: string): IComboBoxOption[] {
   const names: string[] = [];
-  (ctx.teachers || []).forEach((t) => names.indexOf(t.name) < 0 && names.push(t.name));
-  ctx.book.teachers.forEach((t) => names.indexOf(t.name) < 0 && names.push(t.name));
+  dutyPool(ctx.teachers || []).forEach((t) => names.indexOf(t.name) < 0 && names.push(t.name));
+  dutyPool(ctx.book.teachers).forEach((t) => names.indexOf(t.name) < 0 && names.push(t.name));
   return names
     .filter((n) => !except || !sameTeacher(n, except))
     .sort((a, b) => a.localeCompare(b, 'ko'))
@@ -1389,9 +1390,9 @@ function TeacherSheetButton(p: { ctx: ICtx }): React.ReactElement {
   const [ask, askEl] = useConfirm();
   const [busy, setBusy] = React.useState(false);
   const go = async (): Promise<void> => {
-    const list = (ctx.teachers || []).map((t) => ({ name: t.name, email: t.email })).sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+    const list = dutyPool(ctx.teachers || []).map((t) => ({ name: t.name, email: t.email })).sort((a, b) => a.name.localeCompare(b.name, 'ko'));
     if (!list.length) return;
-    if (!(await ask(`당번표 엑셀 '선생님' 시트의 이름·이메일을 지금 선생님 명단 ${list.length}명으로 바꿀까요? (횟수 수식은 그대로)`, '바꾸기'))) return;
+    if (!(await ask(`선생님 명단이 바뀌었을 때 하는 일입니다.\n당번표 엑셀 '선생님' 시트의 이름·이메일을 지금 선생님 명단의 교사 계정(t000@) ${list.length}명으로 바꿀까요? (횟수 수식은 그대로)`, '바꾸기'))) return;
     setBusy(true);
     try {
       await ctx.store.writeTeachers(list);
@@ -1402,15 +1403,16 @@ function TeacherSheetButton(p: { ctx: ICtx }): React.ReactElement {
     }
   };
   return (
-    <>
+    <span className={styles.sheetBtnWrap}>
       {askEl}
       <DefaultButton
         text={busy ? '넣는 중...' : '선생님 명단 새로 넣기'}
         disabled={busy || !ctx.teachers}
         onClick={go}
-        title="엑셀 '선생님' 시트(고르기 목록)를 앱 선생님 명단으로 다시 채웁니다"
+        title="엑셀 '선생님' 시트(고르기 목록)를 앱 선생님 명단의 교사 계정(t000@)으로 다시 채웁니다"
       />
-    </>
+      <span className={styles.muted}>(선생님 명단이 바뀌었을 때 해 주세요)</span>
+    </span>
   );
 }
 
