@@ -146,18 +146,6 @@ export function ExamView(props: IProps): React.ReactElement {
     setSubject('');
   };
 
-  const channelPreview = file
-    ? examChannelHtml({
-        appName: props.appName,
-        date,
-        examName,
-        fileName: file.name,
-        fileUrl: '#',
-        count: personal === 'none' || !plan ? 0 : plan.people.filter((p) => !!teacherOf(p.name)).length,
-        extra: chExtra
-      })
-    : '';
-
   const htmlFor = (p: IExamPerson, when: When, fileUrl?: string): string =>
     examMessageHtml({
       appName: props.appName,
@@ -389,15 +377,83 @@ export function ExamView(props: IProps): React.ReactElement {
 
       {plan && file && (
         <div className={styles.section}>
-          <h3 className={styles.h3}>2. 확인하고 보내기 · {file.name}</h3>
-          <div className={styles.ccSummary} style={{ alignItems: 'flex-start', gap: '12px 28px' }}>
-            <div>
-              <TextField label="시험 날" type="date" value={date} onChange={(_, v) => setDate(v || '')} styles={{ root: { width: 170 } }} />
-              <TextField label="시험 이름" value={examName} onChange={(_, v) => setExamName(v || '')} styles={{ root: { width: 200 } }} />
-              <div className={styles.muted} style={{ marginTop: 6 }}>
-                {plan.kind === 'mock' ? '모의고사 양식' : '중간·기말고사 양식'}으로 읽음 · 감독 {plan.people.length}명
-              </div>
+          <h3 className={styles.h3}>
+            2. 확인하기 · {file.name}
+          </h3>
+          <div className={styles.ccSummary} style={{ alignItems: 'flex-end' }}>
+            <TextField label="시험 날" type="date" value={date} onChange={(_, v) => setDate(v || '')} styles={{ root: { width: 170 } }} />
+            <TextField label="시험 이름" value={examName} onChange={(_, v) => setExamName(v || '')} styles={{ root: { width: 200 } }} />
+            <span className={styles.muted} style={{ paddingBottom: 8 }}>
+              {plan.kind === 'mock' ? '모의고사 양식' : '중간·기말고사 양식'}으로 읽음 · 감독 {plan.people.length}명
+            </span>
+          </div>
+          {!date && <MessageBar messageBarType={MessageBarType.warning}>제목에서 시험 날을 찾지 못했습니다. 시험 날을 골라 주세요.</MessageBar>}
+          {plan.warnings.map((w) => (
+            <MessageBar key={w} messageBarType={MessageBarType.warning}>
+              {w}
+            </MessageBar>
+          ))}
+          {plan.unknownNumbers.length > 0 && (
+            <MessageBar messageBarType={MessageBarType.warning}>&lsquo;넘버&rsquo; 시트에 없는 번호: {plan.unknownNumbers.join(', ')} (이 칸은 보내지 않습니다)</MessageBar>
+          )}
+          <div className={styles.chatSplit}>
+            <div className={styles.tableWrap} style={{ maxHeight: 460, overflowY: 'auto' }}>
+              <table className={styles.table}>
+                <thead>
+                  <tr>
+                    <th>선생님</th>
+                    <th>감독</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {plan.people.map((p) => {
+                    const t = teachers ? teacherOf(p.name) : undefined;
+                    return (
+                      <tr key={p.name} onClick={() => setPreview(p.name)} style={{ cursor: 'pointer', background: p.name === preview ? 'var(--rs-sub)' : undefined }}>
+                        <td style={{ whiteSpace: 'nowrap' }}>
+                          <b>{p.name}</b>
+                          {teachers && !t && <div className={`${styles.roleTag} ${styles.roleOriginal}`}>계정 못 찾음</div>}
+                        </td>
+                        <td style={{ fontSize: 13 }}>
+                          {p.duties.map((d) => (
+                            <div key={d.text}>{d.text}</div>
+                          ))}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
+            <div>
+              {personal !== 'none' && (
+                <TextField
+                  label="개인 채팅에 덧붙일 말(선택)"
+                  multiline
+                  autoAdjustHeight
+                  value={extra}
+                  onChange={(_, v) => setExtra(v || '')}
+                  placeholder="예: 감독 전 8시 10분까지 고사본부에 모여 주세요."
+                  styles={{ root: { marginBottom: 8 } }}
+                />
+              )}
+              {cur && (
+                <React.Fragment>
+                  <div className={styles.muted}>미리 보기({cur.name} 선생님께 가는 채팅)</div>
+                  <div className={styles.chatBubble}>
+                    <div dangerouslySetInnerHTML={{ __html: safeChatHtml(htmlFor(cur, personal)) }} />
+                  </div>
+                </React.Fragment>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {plan && file && (
+        <div className={styles.section}>
+          <h3 className={styles.h3}>3. 보내기</h3>
+          <div className={styles.ccSummary} style={{ alignItems: 'flex-start' }}>
             <div>
               <ChoiceGroup
                 label="선생님 개인 채팅"
@@ -441,54 +497,28 @@ export function ExamView(props: IProps): React.ReactElement {
               )}
             </div>
           </div>
-          {!date && <MessageBar messageBarType={MessageBarType.warning}>제목에서 시험 날을 찾지 못했습니다. 시험 날을 골라 주세요.</MessageBar>}
-          {plan.warnings.map((w) => (
-            <MessageBar key={w} messageBarType={MessageBarType.warning}>
-              {w}
-            </MessageBar>
-          ))}
-          {plan.unknownNumbers.length > 0 && (
-            <MessageBar messageBarType={MessageBarType.warning}>&lsquo;넘버&rsquo; 시트에 없는 번호: {plan.unknownNumbers.join(', ')} (이 칸은 보내지 않습니다)</MessageBar>
-          )}
-
-          <div className={styles.examSplit}>
-            {/* 왼쪽: 개인 채팅 */}
-            <div style={{ opacity: personal === 'none' ? 0.5 : 1 }}>
-              <h4 style={{ margin: '0 0 6px' }}>💬 개인 채팅</h4>
-              <TextField
-                label="덧붙일 말(선택)"
-                multiline
-                autoAdjustHeight
-                value={extra}
-                disabled={personal === 'none'}
-                onChange={(_, v) => setExtra(v || '')}
-                placeholder="예: 감독 전 8시 10분까지 고사본부에 모여 주세요."
-              />
+          <div className={styles.ccSummary} style={{ alignItems: 'flex-start' }}>
+            <div>
               <Checkbox
                 label="개인 채팅에도 감독배정표 파일 붙이기"
                 checked={attachPersonal}
                 disabled={personal === 'none'}
                 onChange={(_, v) => setAttachPersonal(!!v)}
-                styles={{ root: { marginTop: 8 } }}
               />
               <p className={styles.muted} style={{ margin: '4px 0 0 26px' }}>
                 예약 채팅은 흐름이 보내서 파일 카드 대신 눌러서 여는 📎 링크로 붙습니다.
               </p>
-              {cur && (
-                <React.Fragment>
-                  <div className={styles.muted} style={{ marginTop: 10 }}>
-                    미리 보기({cur.name} 선생님께 가는 채팅 · 아래 표에서 선생님을 누르면 바뀝니다)
-                  </div>
-                  <div className={styles.chatBubble}>
-                    <div dangerouslySetInnerHTML={{ __html: safeChatHtml(htmlFor(cur, personal)) }} />
-                  </div>
-                </React.Fragment>
-              )}
             </div>
-            {/* 오른쪽: 채널 알림 */}
-            <div style={{ opacity: chWhen === 'none' ? 0.5 : 1 }}>
-              <h4 style={{ margin: '0 0 6px' }}>📢 채널 알림</h4>
-              <TextField label="알림 제목(배너)" value={subject} disabled={chWhen === 'none'} onChange={(_, v) => setSubject(v || '')} />
+            <div>
+              <Checkbox label="채널 구성원도 보기만 가능(편집 못 함)" checked={readOnly} onChange={(_, v) => setReadOnly(!!v)} />
+              <p className={styles.muted} style={{ margin: '4px 0 0 26px' }}>
+                올린 파일은 학교 구성원 누구나 링크로 열 수 있고(보기 가능), 켜 두면 팀 구성원 그룹도 이 파일만 보기 가능으로 바꿉니다. 소유자는 그대로 편집할 수 있습니다.
+              </p>
+            </div>
+          </div>
+          {chWhen !== 'none' && (
+            <div style={{ margin: '8px 0' }}>
+              <TextField label="알림 제목(배너)" value={subject} onChange={(_, v) => setSubject(v || '')} />
               <div
                 {...dropProps}
                 className={`${styles.drop} ${styles.dropSmall} ${imgOver ? styles.active : ''}`}
@@ -519,6 +549,7 @@ export function ExamView(props: IProps): React.ReactElement {
                 )}
               </div>
               {imgErr && <div className={styles.badText}>{imgErr}</div>}
+              <TextField label="채널 알림에 덧붙일 말(선택)" multiline autoAdjustHeight value={chExtra} onChange={(_, v) => setChExtra(v || '')} />
               {subject.trim() && (
                 <div
                   {...dropProps}
@@ -538,66 +569,13 @@ export function ExamView(props: IProps): React.ReactElement {
                   {subject}
                 </div>
               )}
-              <TextField
-                label="덧붙일 말(선택)"
-                multiline
-                autoAdjustHeight
-                value={chExtra}
-                disabled={chWhen === 'none'}
-                onChange={(_, v) => setChExtra(v || '')}
-              />
-              <Checkbox
-                label="채널 구성원도 보기만 가능(편집 못 함)"
-                checked={readOnly}
-                onChange={(_, v) => setReadOnly(!!v)}
-                styles={{ root: { marginTop: 8 } }}
-              />
-              <p className={styles.muted} style={{ margin: '4px 0 0 26px' }}>
-                올린 파일은 학교 구성원 누구나 링크로 열 수 있고(보기 가능), 켜 두면 팀 구성원 그룹도 이 파일만 보기 가능으로 바꿉니다. 소유자는 그대로 편집할 수 있습니다.
-              </p>
-              <div className={styles.muted} style={{ marginTop: 10 }}>
-                미리 보기(채널에 올라갈 알림)
-              </div>
-              <div className={styles.chatBubble}>
-                <div dangerouslySetInnerHTML={{ __html: safeChatHtml(channelPreview) }} />
-              </div>
               {chWhen === 'morning' && (
                 <p className={styles.muted}>
                   알림 배너(제목 띠·배경 이미지)는 &lsquo;지금 바로 올리기&rsquo;에서만 됩니다. 아침 예약은 흐름이 올려서 배너 대신 제목을 큰 글씨로, 배경 이미지는 줄여서 글 안에 넣습니다(iPhone Teams에선 그림이 안 보일 수 있음).
                 </p>
               )}
             </div>
-          </div>
-
-          <h4 style={{ margin: '16px 0 6px' }}>선생님별 감독</h4>
-          <div className={styles.tableWrap} style={{ maxHeight: 460, overflowY: 'auto' }}>
-            <table className={styles.table}>
-              <thead>
-                <tr>
-                  <th>선생님</th>
-                  <th>감독</th>
-                </tr>
-              </thead>
-              <tbody>
-                {plan.people.map((p) => {
-                  const t = teachers ? teacherOf(p.name) : undefined;
-                  return (
-                    <tr key={p.name} onClick={() => setPreview(p.name)} style={{ cursor: 'pointer', background: p.name === preview ? 'var(--rs-sub)' : undefined }}>
-                      <td style={{ whiteSpace: 'nowrap' }}>
-                        <b>{p.name}</b>
-                        {teachers && !t && <div className={`${styles.roleTag} ${styles.roleOriginal}`}>계정 못 찾음</div>}
-                      </td>
-                      <td style={{ fontSize: 13 }}>
-                        {p.duties.map((d) => (
-                          <div key={d.text}>{d.text}</div>
-                        ))}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          )}
           {((personal === 'morning' && personalTime !== DEFAULT_TIME) || (chWhen === 'morning' && chTime !== DEFAULT_TIME)) && (
             <MessageBar messageBarType={MessageBarType.info} isMultiline>
               아침 7:30이 아닌 시간은 아침 알림 흐름이 10분마다 돌도록 바뀌어 있어야 그 시간에 갑니다(⚙️ 관리 › 알림·자동화 › &lsquo;예약 시간 바꾸기&rsquo;). 바꾸기 전에는 7:30에 함께 갑니다.
