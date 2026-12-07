@@ -59,19 +59,32 @@ export class ExamSender {
       }));
   }
 
-  /** time = 'HH:mm'(흐름이 그 시각 이후 첫 회차에 보냄). 07:30이면 적지 않는다 */
-  public async add(f: IRemindFields, time?: string): Promise<void> {
-    if (!time || time === '07:30') return this.list.add(f);
+  /**
+   * time = 'HH:mm'(흐름이 그 시각 이후 첫 회차에 보냄, 07:30이면 적지 않음).
+   * body = 채널 알림(배너) 요청 본문 JSON. 흐름의 'Graph HTTP 요청'이 보내고, 실패하면 Message(글)로 올린다.
+   */
+  public async add(f: IRemindFields, time?: string, body?: string): Promise<void> {
+    const more: Record<string, unknown> = {};
+    if (time && time !== '07:30') more.NotifyTime = time;
+    if (body) more.Body = body;
+    if (!Object.keys(more).length) return this.list.add(f);
     const { siteId, listId } = await this.list.list();
-    await this.graph.addListItem(siteId, listId, { ...(f as unknown as Record<string, unknown>), NotifyTime: time });
+    await this.graph.addListItem(siteId, listId, { ...(f as unknown as Record<string, unknown>), ...more });
   }
 
-  /** 예전 목록에 '알림 시간'(NotifyTime) 열이 없으면 더한다 */
+  /** 예전 목록에 '알림 시간'(NotifyTime)·'게시 본문'(Body) 열이 없으면 더한다 */
   public async ensureTimeColumn(): Promise<void> {
     const { siteId, listId } = await this.list.list();
     const cols = await this.graph.call<{ value: { name: string }[] }>('GET', `/sites/${siteId}/lists/${listId}/columns?$select=name`);
-    if (cols.value.some((c) => c.name === 'NotifyTime')) return;
-    await this.graph.call('POST', `/sites/${siteId}/lists/${listId}/columns`, { name: 'NotifyTime', displayName: '알림 시간', text: { maxLength: 5 } });
+    const has = (n: string): boolean => cols.value.some((c) => c.name === n);
+    if (!has('NotifyTime'))
+      await this.graph.call('POST', `/sites/${siteId}/lists/${listId}/columns`, { name: 'NotifyTime', displayName: '알림 시간', text: { maxLength: 5 } });
+    if (!has('Body'))
+      await this.graph.call('POST', `/sites/${siteId}/lists/${listId}/columns`, {
+        name: 'Body',
+        displayName: '게시 본문(JSON)',
+        text: { allowMultipleLines: true, textType: 'plain', linesForEditing: 6 }
+      });
   }
 
   public remove(id: string): Promise<void> {

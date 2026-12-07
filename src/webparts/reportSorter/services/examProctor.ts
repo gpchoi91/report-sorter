@@ -290,6 +290,8 @@ export function examChannelHtml(o: {
   title?: string;
   imagesHtml?: string;
   extra?: string;
+  /** 실제로 올린(예약한) 선생님 */
+  by?: string;
 }): string {
   return (
     (o.title ? `<h2>${esc(o.title)}</h2>` : '') +
@@ -298,7 +300,7 @@ export function examChannelHtml(o: {
     `<p>감독 선생님 ${o.count}분께는 개인 채팅으로도 안내했습니다. 자세한 배정은 첨부파일을 확인해 주세요.</p>` +
     extraHtml(o.extra) +
     `<p>📎 <a href="${esc(o.fileUrl)}">${esc(o.fileName)}</a></p>` +
-    `<p style="color:#6b7280">${esc(o.appName)}에서 올림</p>`
+    `<p style="color:#6b7280">${esc(o.appName)}에서 ${o.by ? `${esc(o.by)} 선생님이 ` : ''}올림</p>`
   );
 }
 
