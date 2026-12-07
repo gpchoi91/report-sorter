@@ -1334,3 +1334,11 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   &:hover { border-color: var(--rs-accent); }
   &:disabled { opacity: 0.6; cursor: default; }
 }
+
+.dutyKindChips { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 4px; }
+.dutyKindChip {
+  display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px;
+  padding: 6px 12px; border-radius: 8px; border: 1px solid var(--rs-border); border-left: 4px solid var(--rs-accent);
+  background: var(--rs-card); font-size: 13px;
+}
+.dutyKindMgr { color: var(--rs-text); padding-left: 8px; border-left: 1px solid var(--rs-border); }

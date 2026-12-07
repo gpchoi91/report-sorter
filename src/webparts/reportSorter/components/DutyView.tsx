@@ -258,12 +258,20 @@ export function DutyView(props: IProps): React.ReactElement {
       <div>
         <FeatureTitle feature="duty" icon="🦺" name="지도 당번" />
         <FeatureIntro feature="duty" />
-        <p className={styles.muted}>
+        <div className={styles.dutyKindChips}>
           {DUTY_KINDS.map((k) => {
             const m = dutyManagers(data.settings, k.key);
-            return `${k.icon} ${k.name} ${slots(k).length}명 · 담당 ${m.length ? m.map((p) => p.name).join(', ') : '관리자'}`;
-          }).join('   ')}
-        </p>
+            return (
+              <span key={k.key} className={styles.dutyKindChip} style={{ borderLeftColor: k.color }}>
+                <b>
+                  {k.icon} {k.name}
+                </b>
+                <span className={styles.muted}> {slots(k).length}명</span>
+                <span className={styles.dutyKindMgr}>담당 {m.length ? m.map((p) => p.name).join(', ') : '관리자'}</span>
+              </span>
+            );
+          })}
+        </div>
       </div>
       <div className={styles.detailBtns}>
         {book && myKinds.length > 0 && (
