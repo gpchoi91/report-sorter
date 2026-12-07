@@ -555,20 +555,25 @@ export async function postToChannel(
   graph: Graph,
   ch: IChannelRef,
   html: string,
-  opts?: { title?: string; image?: IBannerImage }
+  opts?: { title?: string; image?: IBannerImage; files?: { id: string; url: string; name: string }[] }
 ): Promise<PostResult> {
   const o = opts || {};
   const url = `/teams/${ch.teamId}/channels/${encodeURIComponent(ch.channelId)}/messages`;
   const post = (body: unknown): Promise<unknown> => graph.call('POST', url, body, undefined, CHANNEL_SCOPES);
   const id = `ann${Date.now()}`;
+  // 함께 붙일 파일(채널 파일 카드)
+  const files = o.files || [];
+  const fileTags = files.map((f) => `<attachment id="${f.id}"></attachment>`).join('');
+  const fileAtts = files.map((f) => ({ id: f.id, contentType: 'reference', contentUrl: f.url, name: f.name }));
   const banner = (details: unknown, type: string, content: string, hosted?: unknown[]): unknown => ({
-    body: { contentType: 'html', content: `<attachment id="${id}"></attachment>${content}` },
+    body: { contentType: 'html', content: `<attachment id="${id}"></attachment>${content}${fileTags}` },
     attachments: [
       {
         id,
         contentType: 'application/vnd.microsoft.teams.messaging-announcementBanner',
         content: JSON.stringify({ title: o.title, cardImageType: type, cardImageDetails: details })
-      }
+      },
+      ...fileAtts
     ],
     ...(hosted ? { hostedContents: hosted } : {})
   });
@@ -620,7 +625,11 @@ export async function postToChannel(
   if (o.title && !o.image) {
     if (await tryPost(banner({ colorTheme: 'periwinkle' }, 'colorTheme', html))) return 'banner';
   }
-  await post({ ...(o.title ? { subject: o.title } : {}), body: { contentType: 'html', content: html } });
+  await post({
+    ...(o.title ? { subject: o.title } : {}),
+    body: { contentType: 'html', content: html + fileTags },
+    ...(fileAtts.length ? { attachments: fileAtts } : {})
+  });
   return 'plain';
 }
 

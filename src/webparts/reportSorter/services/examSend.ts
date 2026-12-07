@@ -1,8 +1,7 @@
 import { Graph, IDriveItem } from './graph';
-import { IChatImage, hostedContents, imageTags } from './chatImage';
 import { IAppConfig } from './config';
 import { DutyReminders, IRemindFields } from './dutyRemind';
-import { CHANNEL_SCOPES, IChannelRef } from './enrollment';
+import { IBannerImage, IChannelRef, PostResult, postToChannel } from './enrollment';
 import { attachmentId } from './teachers';
 import { isExamTitle } from './examProctor';
 
@@ -83,18 +82,9 @@ export class ExamSender {
     return r.link.webUrl;
   }
 
-  /** 지금 채널에 올리기(파일을 진짜 첨부로) */
-  public async postNow(ch: IChannelRef, html: string, file: IExamFile, images: IChatImage[] = []): Promise<void> {
+  /** 지금 채널에 올리기: 알림(배너 제목·배경 이미지) + 감독배정표 파일 카드 */
+  public postNow(ch: IChannelRef, html: string, file: IExamFile, opts: { title?: string; image?: IBannerImage }): Promise<PostResult> {
     const id = attachmentId(file.eTag);
-    const content = html + imageTags(images);
-    const pics = images.length ? { hostedContents: hostedContents(images) } : {};
-    const body = id
-      ? {
-          body: { contentType: 'html', content: `${content}<attachment id="${id}"></attachment>` },
-          attachments: [{ id, contentType: 'reference', contentUrl: file.webUrl, name: file.name }],
-          ...pics
-        }
-      : { body: { contentType: 'html', content }, ...pics };
-    await this.graph.call('POST', `/teams/${ch.teamId}/channels/${encodeURIComponent(ch.channelId)}/messages`, body, undefined, CHANNEL_SCOPES);
+    return postToChannel(this.graph, ch, html, { ...opts, files: id ? [{ id, url: file.webUrl, name: file.name }] : [] });
   }
 }

@@ -22,7 +22,8 @@ import {
   parseExamSheets
 } from '../services/examProctor';
 import { ExamSender, IExamItem } from '../services/examSend';
-import { IChatImage, dataImageTag, fitDataUrl, prepareImage } from '../services/chatImage';
+import { dataImageTag, fitDataUrl } from '../services/chatImage';
+import { IBannerImage, prepareBannerImage } from '../services/enrollment';
 import { ChannelPicker } from './EnrollmentView';
 import { Guide } from './Guide';
 import { useConfirm } from './Confirm';
@@ -42,7 +43,6 @@ type When = 'morning' | 'now' | 'none';
 type Access = 'view' | 'edit' | 'keep';
 /** 목록 메시지 칸에 담을 수 있는 글자 수(여러 줄 텍스트 칸 한도 안쪽) */
 const MESSAGE_MAX = 60000;
-const MAX_IMAGES = 4;
 
 /** 흐름이 아침 7시 30분에 돌므로 7시 20분이 지나면 오늘 아침 예약은 못 건다 */
 function canReserve(date: string, today: string): boolean {
@@ -71,8 +71,10 @@ export function ExamView(props: IProps): React.ReactElement {
   const [chWhen, setChWhen] = React.useState<When>('morning');
   const [attachPersonal, setAttachPersonal] = React.useState(true);
   const [access, setAccess] = React.useState<Access>('view');
-  const [images, setImages] = React.useState<IChatImage[]>([]);
+  const [subject, setSubject] = React.useState('');
+  const [image, setImage] = React.useState<(IBannerImage & { dataUrl: string; name: string }) | undefined>();
   const [imgErr, setImgErr] = React.useState<string | undefined>();
+  const [imgOver, setImgOver] = React.useState(false);
   const [preview, setPreview] = React.useState<string | undefined>();
   const [busy, setBusy] = React.useState(false);
   const [result, setResult] = React.useState<{ ok: boolean; text: string } | undefined>();
@@ -112,6 +114,7 @@ export function ExamView(props: IProps): React.ReactElement {
       setPlan(p);
       setDate(p.date);
       setExamName(p.examName);
+      setSubject(`${examDayLabel(p.date)} ${p.examName} 감독배정표`);
       setPreview(p.people[0].name);
     } catch (e) {
       setParseErr((e as Error).message);
@@ -130,20 +133,28 @@ export function ExamView(props: IProps): React.ReactElement {
       file: attachPersonal && file ? { name: file.name, url: fileUrl || '#' } : undefined
     });
 
-  const addImages = async (list: FileList | null): Promise<void> => {
+  const loadImage = async (f: File | undefined): Promise<void> => {
     setImgErr(undefined);
-    const files = Array.from(list || []).filter((f) => /^image\//.test(f.type));
-    const room = MAX_IMAGES - images.length;
-    if (files.length > room) setImgErr(`그림은 ${MAX_IMAGES}장까지 넣을 수 있습니다.`);
-    const out: IChatImage[] = [];
-    for (let i = 0; i < Math.min(room, files.length); i++) {
-      try {
-        out.push(await prepareImage(files[i], images.length + i + 1));
-      } catch (e) {
-        setImgErr((e as Error).message);
-      }
+    if (!f) return;
+    if (f.type && f.type.indexOf('image/') !== 0) return setImgErr('그림 파일(jpg, png 등)만 배경 이미지로 쓸 수 있습니다.');
+    try {
+      const im = await prepareBannerImage(f);
+      setImage({ ...im, name: f.name });
+    } catch (e) {
+      setImgErr((e as Error).message);
     }
-    if (out.length) setImages((cur) => cur.concat(out));
+  };
+  const dropProps = {
+    onDragOver: (ev: React.DragEvent) => {
+      ev.preventDefault();
+      setImgOver(true);
+    },
+    onDragLeave: () => setImgOver(false),
+    onDrop: (ev: React.DragEvent) => {
+      ev.preventDefault();
+      setImgOver(false);
+      loadImage(ev.dataTransfer.files && ev.dataTransfer.files[0]).catch(() => undefined);
+    }
   };
 
   const run = async (): Promise<void> => {
@@ -202,27 +213,27 @@ export function ExamView(props: IProps): React.ReactElement {
       if (chWhen !== 'none' && channel && uploaded) {
         const base = { appName: props.appName, date, examName, fileName: uploaded.name, fileUrl: fileUrl || uploaded.webUrl, count: n };
         if (chWhen === 'morning') {
-          // 흐름이 목록 칸의 글을 그대로 올리므로, 그림은 줄여서 글 안에 넣는다
+          // 흐름은 알림 배너를 못 올리므로, 배너 제목은 큰 글씨로·배경 이미지는 줄여서 글 안에 넣는다
+          const title = subject.trim() || undefined;
           let imagesHtml = '';
-          if (images.length) {
-            const each = Math.floor((MESSAGE_MAX - examChannelHtml(base).length - 400 * images.length) / images.length);
-            let skipped = 0;
-            for (const im of images) {
-              const fit = each > 2000 ? await fitDataUrl(im, each) : undefined;
-              if (fit) imagesHtml += dataImageTag(fit);
-              else skipped++;
-            }
-            if (skipped) warn.push(`그림 ${skipped}장은 너무 커서 예약 게시에 넣지 못했습니다(지금 바로 올리기는 그대로 들어갑니다).`);
+          if (image) {
+            const room = MESSAGE_MAX - examChannelHtml({ ...base, title }).length - 400;
+            const fit = room > 2000 ? await fitDataUrl({ url: image.dataUrl, width: image.width, height: image.height }, room) : undefined;
+            if (fit) imagesHtml = dataImageTag(fit);
+            else warn.push('배경 이미지가 너무 커서 예약 게시에 넣지 못했습니다.');
           }
           await sender.add({
             Title: examChannelTitle(date),
             NotifyDate: date,
             ToEmail: channelTarget(channel.teamId, channel.channelId),
-            Message: examChannelHtml({ ...base, imagesHtml }),
+            Message: examChannelHtml({ ...base, title, imagesHtml }),
             Sent: false,
             Sender: myName
           });
-        } else await sender.postNow(channel, examChannelHtml(base), uploaded, images);
+        } else {
+          const r = await sender.postNow(channel, examChannelHtml(base), uploaded, { title: subject.trim() || undefined, image });
+          if (image && r !== 'bannerImage') warn.push('Teams가 배경 이미지 배너를 받아 주지 않아 그림을 글 안에 넣었습니다.');
+        }
       }
       audit('exam', personal === 'morning' ? '감독 안내 예약' : '감독 안내 보냄', n, `${date} ${examName}`);
       setResult({
@@ -392,43 +403,61 @@ export function ExamView(props: IProps): React.ReactElement {
             <MessageBar messageBarType={MessageBarType.warning}>채널 구성원이 아닌 선생님은 개인 채팅의 파일 링크를 열지 못합니다.</MessageBar>
           )}
           {chWhen !== 'none' && (
-            <div className={styles.section} style={{ margin: '8px 0' }}>
-              <b>🖼 채널 알림에 그림 넣기</b> <span className={styles.muted}>(선택, {MAX_IMAGES}장까지)</span>
-              <div style={{ marginTop: 6 }}>
-                <input
-                  type="file"
-                  accept="image/*"
-                  multiple
-                  disabled={busy || images.length >= MAX_IMAGES}
-                  onChange={(e) => {
-                    addImages(e.target.files).catch(() => undefined);
-                    e.target.value = '';
-                  }}
-                />
+            <div style={{ margin: '8px 0' }}>
+              <TextField label="알림 제목(배너)" value={subject} onChange={(_, v) => setSubject(v || '')} />
+              <div
+                {...dropProps}
+                className={`${styles.drop} ${styles.dropSmall} ${imgOver ? styles.active : ''}`}
+                style={{ margin: '8px 0 4px', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-start' }}
+              >
+                <span style={{ fontWeight: 600 }}>🖼️ 배경 이미지(선택)</span>
+                <span className={styles.muted}>그림을 여기로 끌어다 놓거나</span>
+                <label className={styles.enBtn}>
+                  {image ? '다른 그림 고르기' : '그림 고르기'}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    style={{ display: 'none' }}
+                    onChange={(ev) => {
+                      const f = ev.target.files && ev.target.files[0];
+                      ev.target.value = '';
+                      loadImage(f || undefined).catch(() => undefined);
+                    }}
+                  />
+                </label>
+                {image && (
+                  <React.Fragment>
+                    <span className={styles.muted}>{image.name}</span>
+                    <button type="button" className={styles.enBtn} onClick={() => setImage(undefined)}>
+                      ✕ 빼기
+                    </button>
+                  </React.Fragment>
+                )}
               </div>
-              {images.length > 0 && (
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
-                  {images.map((im) => (
-                    <div key={im.key} style={{ position: 'relative' }}>
-                      <img src={im.url} alt={im.name} style={{ maxWidth: 140, maxHeight: 100, borderRadius: 6, display: 'block' }} />
-                      <button
-                        type="button"
-                        className={styles.ceBtn}
-                        style={{ position: 'absolute', top: 2, right: 2 }}
-                        title="빼기"
-                        aria-label="빼기"
-                        disabled={busy}
-                        onClick={() => setImages((cur) => cur.filter((x) => x.key !== im.key))}
-                      >
-                        ✕
-                      </button>
-                    </div>
-                  ))}
+              {imgErr && <div className={styles.badText}>{imgErr}</div>}
+              {subject.trim() && (
+                <div
+                  {...dropProps}
+                  title="그림을 끌어다 놓으면 배경 이미지가 됩니다"
+                  style={{
+                    outline: imgOver ? '2px dashed #5b5fc7' : undefined,
+                    background: image ? `center / cover no-repeat url(${image.dataUrl})` : 'linear-gradient(135deg,#7f85f5,#5b5fc7)',
+                    color: '#fff',
+                    textShadow: image ? '0 1px 4px rgba(0,0,0,.7)' : undefined,
+                    borderRadius: 6,
+                    padding: '28px 14px',
+                    fontWeight: 700,
+                    fontSize: 18,
+                    margin: '8px 0'
+                  }}
+                >
+                  {subject}
                 </div>
               )}
-              {imgErr && <div className={styles.badText}>{imgErr}</div>}
-              {chWhen === 'morning' && images.length > 0 && (
-                <p className={styles.muted}>예약 게시는 그림을 줄여 글 안에 넣습니다. 휴대폰(특히 iPhone) Teams에서는 그림이 안 보일 수 있습니다.</p>
+              {chWhen === 'morning' && (
+                <p className={styles.muted}>
+                  알림 배너(제목 띠·배경 이미지)는 &lsquo;지금 바로 올리기&rsquo;에서만 됩니다. 아침 예약은 흐름이 올려서 배너 대신 제목을 큰 글씨로, 배경 이미지는 줄여서 글 안에 넣습니다(iPhone Teams에선 그림이 안 보일 수 있음).
+                </p>
               )}
             </div>
           )}

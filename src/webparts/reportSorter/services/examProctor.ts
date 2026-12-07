@@ -270,10 +270,21 @@ export function examMessageHtml(o: {
   );
 }
 
-export function examChannelHtml(o: { appName: string; date: string; examName: string; fileName: string; fileUrl: string; count: number; imagesHtml?: string }): string {
+export function examChannelHtml(o: {
+  appName: string;
+  date: string;
+  examName: string;
+  fileName: string;
+  fileUrl: string;
+  count: number;
+  /** 예약 게시(흐름)는 배너를 못 쓰므로 제목·그림을 글 안에 넣는다 */
+  title?: string;
+  imagesHtml?: string;
+}): string {
   return (
-    `<p><b>${examDayLabel(o.date)} ${esc(o.examName)} 감독배정표</b></p>` +
+    (o.title ? `<h2>${esc(o.title)}</h2>` : '') +
     (o.imagesHtml || '') +
+    `<p><b>${examDayLabel(o.date)} ${esc(o.examName)} 감독배정표</b></p>` +
     `<p>감독 선생님 ${o.count}분께는 개인 채팅으로도 안내했습니다. 자세한 배정은 첨부파일을 확인해 주세요.</p>` +
     `<p>📎 <a href="${esc(o.fileUrl)}">${esc(o.fileName)}</a></p>` +
     `<p style="color:#6b7280">${esc(o.appName)}에서 올림</p>`
