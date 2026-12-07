@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { NEIS_DEFAULT, checkNeis, hasNeis } from '../services/neis';
 import {
   DefaultButton,
   Dropdown,
@@ -1290,7 +1291,54 @@ function FilesTab(props: IProps): React.ReactElement {
         </table>
       </div>
       <SaveMsg msg={st.msg} />
+      <NeisBox {...props} />
       <AdminFilesHelp data={data} graph={graph} config={config} />
+    </div>
+  );
+}
+
+/** NEIS 교육정보 개방 포털 인증키: 학사일정(당번 없는 날)·급식(오늘 한눈에) */
+function NeisBox(props: IProps): React.ReactElement {
+  const { data } = props;
+  const cur = data.settings.neis || {};
+  const [key, setKey] = React.useState('');
+  const [check, setCheck] = React.useState<{ busy?: boolean; ok?: boolean; text?: string } | undefined>();
+  const [save, st] = useSaver(props);
+  const has = hasNeis(cur);
+  const runCheck = async (): Promise<void> => {
+    setCheck({ busy: true });
+    try {
+      setCheck({ ok: true, text: await checkNeis({ ...cur, key: key.trim() || cur.key }) });
+    } catch (e) {
+      setCheck({ ok: false, text: (e as Error).message });
+    }
+  };
+  const put = (k: string | undefined): void => {
+    const neis = { ...cur };
+    if (k) neis.key = k;
+    else delete neis.key;
+    save({ ...data.settings, neis }, 'neis', 'NEIS 인증키')
+      .then(() => setKey(''))
+      .catch(() => undefined);
+  };
+  return (
+    <div className={styles.personCard} style={{ marginTop: 12 }}>
+      <h4 style={{ marginTop: 0 }}>🏫 NEIS 학사일정·급식 연결</h4>
+      <p className={styles.muted} style={{ marginTop: 0 }}>
+        교육정보 개방 포털 인증키를 넣으면 지도 당번 정하기에 학사일정 휴업일이 &lsquo;당번 없음&rsquo;으로 들어가고, 처음 화면 오늘 한눈에 급식이 보입니다. 학교 코드: 서울({cur.office || NEIS_DEFAULT.office})
+        · 대진고({cur.school || NEIS_DEFAULT.school}). 키는 앱 설정 파일에 저장되어 학교 계정으로는 볼 수 있으니, 다른 곳에 쓰는 키는 넣지 마세요.
+      </p>
+      <div>
+        지금: {has ? <b>저장됨(끝자리 …{(cur.key || '').trim().slice(-4)})</b> : <span className={styles.badText}>없음</span>} <LastChange settings={data.settings} k="neis" />
+      </div>
+      <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+        <TextField type="password" canRevealPassword placeholder="새 인증키" value={key} onChange={(_, v) => setKey(v || '')} styles={{ root: { minWidth: 280 } }} />
+        <DefaultButton text="연결 확인" disabled={(check && check.busy) || (!key.trim() && !has)} onClick={runCheck} />
+        <PrimaryButton text="저장" disabled={!key.trim() || st.busy} onClick={() => put(key.trim())} />
+        {has && <DefaultButton text="키 지우기" disabled={st.busy} onClick={() => put(undefined)} />}
+      </div>
+      {check && <div className={check.busy ? styles.muted : check.ok ? styles.okText : styles.badText}>{check.busy ? '확인 중…' : check.text}</div>}
+      <SaveMsg msg={st.msg} />
     </div>
   );
 }

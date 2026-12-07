@@ -18,7 +18,8 @@ import {
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { AppComboBox } from './Combo';
-import { CountPanel, Draft, PlanExcelTools } from './DutyPlanTools';
+import { CountPanel, Draft, OffDayCell, PlanExcelTools, useNeisEvents } from './DutyPlanTools';
+import { offDayOf, WORK_DAY } from '../services/holidays';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, IPerson, isAdmin, saveSettingsAs } from '../services/config';
 import { Graph } from '../services/graph';
 import { shortName } from '../services/classify';
@@ -436,6 +437,25 @@ function MineTab(ctx: ICtx): React.ReactElement {
     }
   };
 
+  const removeReq = async (r: IDutyRequest): Promise<void> => {
+    const pending = r.status === '대기';
+    if (
+      !(await ask(
+        `${dayLabel(r.date)} ${r.kind} 변경 요청을 지울까요?\n${pending ? '아직 처리되지 않은 요청이라 담당자 목록에서도 사라집니다.' : '당번표 엑셀의 변경 요청 기록에서도 지워집니다.'}`,
+        '지우기'
+      ))
+    )
+      return;
+    try {
+      await ctx.store.removeRequest(r);
+      audit('duty', '변경 요청 지움');
+      setMsg({ ok: true, text: '요청을 지웠습니다.' });
+      ctx.refresh();
+    } catch (e) {
+      setMsg({ ok: false, text: (e as Error).message });
+    }
+  };
+
   return (
     <div>
       {askEl}
@@ -493,6 +513,7 @@ function MineTab(ctx: ICtx): React.ReactElement {
                   <th>바꾸는 방법</th>
                   <th>상태</th>
                   <th>답변</th>
+                  <th />
                 </tr>
               </thead>
               <tbody>
@@ -511,6 +532,11 @@ function MineTab(ctx: ICtx): React.ReactElement {
                       )}
                     </td>
                     <td>{r.answer}</td>
+                    <td>
+                      <button type="button" className={styles.dutyBtn} onClick={() => removeReq(r)} title="이 요청 기록을 지웁니다">
+                        지우기
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -1154,6 +1180,11 @@ function PlanTab(ctx: ICtx): React.ReactElement {
   const dates = weekdays(from, to);
   book.days.forEach((d) => d.date >= from && d.date <= to && dates.indexOf(d.date) < 0 && dates.push(d.date));
   dates.sort();
+  // 공휴일·당번 없는 날(빗금, 순번 채우기·엑셀에서 빠짐)
+  const offDays = (ctx.data.settings.duty && ctx.data.settings.duty.offDays) || {};
+  const neis = useNeisEvents(ctx.data.settings.neis, from, to);
+  const offOf = (d: string): ReturnType<typeof offDayOf> => offDayOf(d, offDays, neis.ev);
+  const workDates = dates.filter((d) => !offOf(d));
   const known = nameOptions(ctx).map((o) => String(o.key));
   const cur = (d: string, k: string): string => (dayMap[d] && dayMap[d].cells[k]) || '';
   const val = (d: string, k: string): string => (draft[d] && draft[d][k] !== undefined ? draft[d][k] : cur(d, k));
@@ -1177,6 +1208,29 @@ function PlanTab(ctx: ICtx): React.ReactElement {
       return next;
     });
 
+  const setOff = async (date: string, note: string | undefined): Promise<void> => {
+    const s = ctx.data.settings;
+    const next = { ...((s.duty && s.duty.offDays) || {}) };
+    if (note === undefined) delete next[date];
+    else next[date] = note;
+    try {
+      const saved = await saveSettingsAs(ctx.graph, ctx.data, { ...s, duty: { ...(s.duty || {}), offDays: next } }, 'duty.offDays', ctx.myName);
+      ctx.onSettings(saved);
+      audit('duty', note === undefined ? '당번 없는 날 되돌림' : note === WORK_DAY ? '쉬는 날 당번 서기' : '당번 없는 날', 1, date);
+      const has = keys.filter((k) => !!val(date, k).trim()).length;
+      setMsg({
+        ok: true,
+        text:
+          note === WORK_DAY
+            ? `${dayLabel(date)}은 쉬는 날이지만 당번 서는 날로 정했습니다.`
+            : note === undefined
+            ? `${dayLabel(date)}을 처음 상태로 되돌렸습니다.`
+            : `${dayLabel(date)}을 당번 없는 날(${note})로 정했습니다.${has ? ` 이미 적힌 ${has}칸은 직접 비우고 저장해 주세요.` : ''}`
+      });
+    } catch (e) {
+      setMsg({ ok: false, text: (e as Error).message });
+    }
+  };
   const switchTo = async (fn: () => void): Promise<void> => {
     if (nChanged && !(await ask(`저장하지 않은 ${nChanged}칸이 있습니다. 버리고 넘어갈까요?`, '버리기'))) return;
     setDraft({});
@@ -1240,11 +1294,12 @@ function PlanTab(ctx: ICtx): React.ReactElement {
         <DefaultButton text={showRotate ? '순번 채우기 닫기' : '🔁 순번대로 채우기'} disabled={!slots.length} onClick={() => setShowRotate(!showRotate)} />
         {ctx.admin && <TeacherSheetButton ctx={ctx} />}
       </div>
+      {neis.msg && <div className={styles.muted}>{neis.msg}</div>}
       <PlanExcelTools
         kind={kind}
         slots={slots}
         month={month}
-        dates={dates}
+        dates={workDates}
         val={val}
         cur={cur}
         unknown={unknown}
@@ -1264,6 +1319,7 @@ function PlanTab(ctx: ICtx): React.ReactElement {
           from={from}
           to={to}
           value={val}
+          skip={(d) => !!offOf(d)}
           onApply={(fill) => {
             fillDraft(fill);
             setShowRotate(false);
@@ -1290,24 +1346,37 @@ function PlanTab(ctx: ICtx): React.ReactElement {
             </thead>
             <tbody>
               {dates.map((d) => (
-                <tr key={d} className={`${d === ctx.today ? styles.dutyToday : ''} ${dowOf(d) === '월' ? styles.dutyMon : ''}`}>
+                <tr key={d} className={`${d === ctx.today ? styles.dutyToday : ''} ${dowOf(d) === '월' ? styles.dutyMon : ''} ${offOf(d) ? styles.dutyOffRow : ''}`}>
                   <td style={{ whiteSpace: 'nowrap' }}>{dayLabel(d)}</td>
                   {keys.map((k, i) => {
                     const v = val(d, k);
                     const dirty = v.trim() !== cur(d, k);
+                    const off = !!offOf(d);
                     return (
                       <td key={k}>
                         <input
                           className={`${styles.dutyInput} ${dirty ? styles.dutyDirty : ''} ${unknown(v) ? styles.dutyUnknown : ''}`}
                           list="duty-names"
                           value={v}
+                          disabled={off && !v}
+                          placeholder={off ? '없음' : ''}
                           onChange={(e) => set(d, k, e.target.value)}
                           aria-label={`${dayLabel(d)} ${slots[i].name}`}
                         />
                       </td>
                     );
                   })}
-                  <td className={styles.muted}>{dayMap[d] ? dayMap[d].note : ''}</td>
+                  <td>
+                    <OffDayCell
+                      date={d}
+                      off={offOf(d)}
+                      event={neis.ev[d]}
+                      forcedWork={offDays[d] === WORK_DAY}
+                      note={dayMap[d] ? dayMap[d].note : ''}
+                      busy={busy}
+                      onSet={setOff}
+                    />
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -1329,6 +1398,8 @@ function RotatePanel(p: {
   from: string;
   to: string;
   value: (d: string, k: string) => string;
+  /** 공휴일·당번 없는 날(건너뜀) */
+  skip: (d: string) => boolean;
   onApply: (fill: Draft) => void;
 }): React.ReactElement {
   const { ctx, kind, slots } = p;
@@ -1343,7 +1414,7 @@ function RotatePanel(p: {
   const last = lastBefore(ctx.book.days, kind, slots, p.from);
   const list = splitNames(names);
   const apply = (): void => {
-    const dates = weekdays(p.from, p.to, days);
+    const dates = weekdays(p.from, p.to, days).filter((d) => !p.skip(d));
     const current: Draft = {};
     dates.forEach((d) => {
       current[d] = {};

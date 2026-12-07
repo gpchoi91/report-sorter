@@ -330,6 +330,16 @@ const REQ_FIELDS: { [head: string]: keyof IDutyRequest } = {
   답변: 'answer'
 };
 
+/** 엑셀이 날짜 숫자(46364.565…)로 바꿔 둔 일시 → 'YYYY-MM-DD HH:MM'. 글자면 그대로 */
+export function stampOf(v: Cell): string {
+  const n = typeof v === 'number' ? v : /^\d{5}(\.\d+)?$/.test(str(v)) ? Number(str(v)) : NaN;
+  if (isNaN(n) || n < 1000) return str(v);
+  const ms = Math.round((n - 25569) * 86400000);
+  const d = new Date(ms);
+  const p = (x: number): string => String(x).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
+}
+
 export function parseRequests(values: Cell[][], address: string): { requests: IDutyRequest[]; layout: IRequestLayout } {
   const st = rangeStart(address);
   let h = 0;
@@ -350,7 +360,7 @@ export function parseRequests(values: Cell[][], address: string): { requests: ID
     for (const x of Object.keys(cols)) {
       const v = values[r][cols[x] - st.col];
       const f = REQ_FIELDS[x];
-      o[f] = f === 'date' || f === 'swapDate' ? toIso(v) : str(v);
+      o[f] = f === 'date' || f === 'swapDate' ? toIso(v) : f === 'at' || f === 'byAt' ? stampOf(v) : str(v);
     }
     if (!o.id) continue;
     requests.push({
@@ -872,6 +882,15 @@ export class DutyStore {
     await this.writeCells(REQUEST_SHEET, r.row, v.first, [v.values]);
     this.book!.requests = this.book!.requests.map((x) => (x.row === r.row ? next : x));
     return next;
+  }
+
+  /** 내가 보낸 변경 요청 지우기(엑셀 '변경 요청' 시트의 그 줄을 지운다) */
+  public async removeRequest(r: IDutyRequest): Promise<void> {
+    const cur = await this.readRequest(r.row);
+    if (!cur || cur.id !== r.id) throw new Error('그사이 엑셀의 변경 요청 줄이 바뀌었습니다. 새로 고친 뒤 다시 해 주세요.');
+    await this.graph.call('POST', `${this.ws(REQUEST_SHEET)}/range(address='${r.row}:${r.row}')/delete`, { shift: 'Up' });
+    this.book!.requests = this.book!.requests.filter((x) => x.id !== r.id).map((x) => (x.row > r.row ? { ...x, row: x.row - 1 } : x));
+    if (this.book!.reqLayout) this.book!.reqLayout = { ...this.book!.reqLayout, lastRow: this.book!.reqLayout.lastRow - 1 };
   }
 
   public cancel(r: IDutyRequest, byName: string, at: string): Promise<IDutyRequest> {

@@ -6,6 +6,29 @@ import { buildPlanSheet, readPlanRows } from '../services/dutyBook';
 import { saveBlob, XLSX_TYPE } from '../services/download';
 import { audit } from '../services/audit';
 import { Segment } from './LookupView';
+import { INeisEvent, INeisSettings, hasNeis, loadSchoolEvents } from '../services/neis';
+import { OffKind, WORK_DAY } from '../services/holidays';
+
+/** 그 달 NEIS 학사일정(인증키가 있을 때만). 하루 동안 이 기기에 캐시 */
+export function useNeisEvents(neis: INeisSettings | undefined, from: string, to: string): { ev: { [date: string]: INeisEvent }; msg?: string } {
+  const [st, setSt] = React.useState<{ ev: { [date: string]: INeisEvent }; msg?: string }>({ ev: {} });
+  const key = neis && neis.key;
+  React.useEffect(() => {
+    if (!hasNeis(neis)) {
+      setSt({ ev: {} });
+      return undefined;
+    }
+    let alive = true;
+    setSt({ ev: {}, msg: '학사일정 불러오는 중…' });
+    loadSchoolEvents(neis as INeisSettings, from, to)
+      .then((ev) => alive && setSt({ ev }))
+      .catch((e) => alive && setSt({ ev: {}, msg: `학사일정을 불러오지 못했습니다: ${(e as Error).message}` }));
+    return () => {
+      alive = false;
+    };
+  }, [key, from, to]);
+  return st;
+}
 
 /** 날짜 → '지도/자리' → 이름('' = 비움) */
 export type Draft = { [date: string]: { [key: string]: string } };
@@ -167,5 +190,74 @@ export function CountPanel(p: { kind: IDutyKind; slots: IDutySlot[]; month: stri
         ))}
       </div>
     </div>
+  );
+}
+
+/**
+ * 당번 정하기 표의 비고 칸: 공휴일 이름, 담당자가 정한 '당번 없음' 날(개교기념일 등) 표시·고르기.
+ * 공휴일은 고칠 수 없고, 다른 날은 '없음'으로 정하거나 되돌린다(settings.duty.offDays, 모든 지도에 적용).
+ */
+export function OffDayCell(p: {
+  date: string;
+  off: { kind: OffKind; note: string } | undefined;
+  note: string;
+  /** NEIS 학사일정 행사(당번 서는 날이어도 보여 줌) */
+  event?: INeisEvent;
+  /** 담당자가 '당번 서기'로 고른 날 */
+  forcedWork?: boolean;
+  busy: boolean;
+  onSet: (date: string, note: string | undefined) => Promise<void>;
+}): React.ReactElement {
+  const [edit, setEdit] = React.useState<string | undefined>();
+  const [saving, setSaving] = React.useState(false);
+  const save = async (note: string | undefined): Promise<void> => {
+    setSaving(true);
+    try {
+      await p.onSet(p.date, note);
+      setEdit(undefined);
+    } finally {
+      setSaving(false);
+    }
+  };
+  if (edit !== undefined)
+    return (
+      <span className={styles.offEdit}>
+        <input className={styles.dutyInput} value={edit} placeholder="예: 개교기념일" autoFocus onChange={(e) => setEdit(e.target.value)} />
+        <button type="button" className={styles.dutyBtn} disabled={saving} onClick={() => save(edit.trim() || '당번 없음')}>
+          {saving ? '저장 중' : '없음으로'}
+        </button>
+        <button type="button" className={styles.dutyBtn} disabled={saving} onClick={() => setEdit(undefined)}>
+          취소
+        </button>
+      </span>
+    );
+  const tag = !p.off ? '' : p.off.kind === 'holiday' ? `🎌 ${p.off.note}` : p.off.kind === 'neis' ? `🏫 ${p.off.note}` : `없음 · ${p.off.note}`;
+  const tagClass = p.off && p.off.kind === 'school' ? styles.offSchool : styles.offHoliday;
+  return (
+    <span className={styles.offEdit}>
+      {p.off && (
+        <span className={`${styles.roleTag} ${tagClass}`} title={p.off.kind === 'neis' ? 'NEIS 학사일정 휴업일·공휴일' : undefined}>
+          {tag}
+        </span>
+      )}
+      {!p.off && p.event && <span className={styles.muted} title="NEIS 학사일정">🏫 {p.event.name}</span>}
+      {p.forcedWork && <span className={styles.muted}>(당번 서는 날로 정함)</span>}
+      {p.note && <span className={styles.muted}>{p.note}</span>}
+      {!p.off && !p.forcedWork && (
+        <button type="button" className={styles.offBtn} disabled={p.busy} onClick={() => setEdit('')} title="개교기념일·재량휴업일처럼 당번이 없는 날로 정합니다(모든 지도)">
+          없음
+        </button>
+      )}
+      {p.off && p.off.kind !== 'school' && (
+        <button type="button" className={styles.offBtn} disabled={p.busy || saving} onClick={() => save(WORK_DAY)} title="쉬는 날이지만 당번을 서는 날로 정합니다(모든 지도)">
+          당번 서기
+        </button>
+      )}
+      {((p.off && p.off.kind === 'school') || p.forcedWork) && (
+        <button type="button" className={styles.offBtn} disabled={p.busy || saving} onClick={() => save(undefined)} title="담당자가 정한 것을 지웁니다">
+          되돌리기
+        </button>
+      )}
+    </span>
   );
 }

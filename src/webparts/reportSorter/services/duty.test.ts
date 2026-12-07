@@ -3,6 +3,7 @@ import {
   dayLabel,
   dutyCounts,
   dutyPool,
+  stampOf,
   planFromRows,
   schoolYearRange,
   dutiesOf,
@@ -180,5 +181,12 @@ describe('당번 정하기: 횟수·엑셀 입력', () => {
 describe('당번 서는 계정', () => {
   it('t000@ 계정만(이메일 없으면 그대로)', () => {
     expect(dutyPool([{ name: '가', email: 't012@daejin.sen.hs.kr' }, { name: '나', email: 's003@daejin.sen.hs.kr' }, { name: '다', email: '' }]).map((x: { name: string }) => x.name)).toEqual(['가', '다']);
+  });
+});
+
+describe('엑셀 날짜 숫자 일시', () => {
+  it('46364.565… → 날짜 시각', () => {
+    expect(stampOf(46363.565277777778)).toBe('2026-12-07 13:34');
+    expect(stampOf('2026-12-07 09:10')).toBe('2026-12-07 09:10');
   });
 });

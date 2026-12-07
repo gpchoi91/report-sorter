@@ -7,6 +7,7 @@ import { ISlot } from '../services/schedule';
 import { myChangeNotices, myRow, slotsOn, targetDay } from '../services/today';
 import { DutyStore, IMyDuty, dayLabel, dutiesOf, slotDesc } from '../services/duty';
 import { userGet, userSet } from '../services/store';
+import { IMeal, hasNeis, loadMeals } from '../services/neis';
 
 /** 처음 화면 맨 위 카드: 오늘(주말이면 다음 월요일) 내 수업·바뀐 수업·내 당번 */
 
@@ -33,6 +34,9 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
   const [classes, setClasses] = React.useState<Part<{ slots: ISlot[] }>>({ st: 'loading' });
   const [changes, setChanges] = React.useState<Part<string[]>>({ st: 'loading' });
   const [duties, setDuties] = React.useState<Part<IMyDuty[]>>({ st: 'loading' });
+  const [meals, setMeals] = React.useState<Part<IMeal[]> & { msg?: string }>({ st: 'loading' });
+  const neis = data.settings.neis;
+  const showMeal = hasNeis(neis);
 
   React.useEffect(() => {
     if (folded) return undefined;
@@ -49,6 +53,11 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
     myChangeNotices(graph, config, target.date, [data.me.mail || '', data.me.userPrincipalName])
       .then((v) => put(setChanges)({ st: 'ok', v }))
       .catch(() => put(setChanges)({ st: 'error' }));
+    if (showMeal && neis) {
+      loadMeals(neis, target.date)
+        .then((v) => put(setMeals)({ st: 'ok', v }))
+        .catch((e) => alive && setMeals({ st: 'error', msg: (e as Error).message }));
+    }
     if (showDuty) {
       new DutyStore(graph, data.settingsLoc)
         .load()
@@ -58,7 +67,7 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
     return () => {
       alive = false;
     };
-  }, [folded, graph, config, data, myName, showDuty, target]);
+  }, [folded, graph, config, data, myName, showDuty, showMeal, target]);
 
   const fold = (v: boolean): void => {
     setFolded(v);
@@ -133,6 +142,25 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
               <span className={styles.muted}>{target.ahead ? '월요일' : '오늘'} 선생님께 갈 수업 변경 당일 알림이 없습니다.</span>
             ))}
         </div>
+        {showMeal && (
+          <div className={styles.todayBox}>
+            <h4>🍚 {target.ahead ? '월요일' : '오늘'} 급식</h4>
+            {meals.st === 'loading' && wait}
+            {meals.st === 'error' && <span className={styles.muted}>{meals.msg || '불러오지 못했습니다.'}</span>}
+            {meals.st === 'ok' &&
+              (meals.v.length ? (
+                meals.v.map((m) => (
+                  <div key={m.kind} className={styles.todayMeal}>
+                    {meals.v.length > 1 && <b>{m.kind}</b>}
+                    <div>{m.dishes.join(' · ')}</div>
+                    {m.kcal && <div className={styles.muted}>{m.kcal}</div>}
+                  </div>
+                ))
+              ) : (
+                <span className={styles.muted}>급식 정보가 없습니다.</span>
+              ))}
+          </div>
+        )}
         {showDuty && (
           <div className={styles.todayBox}>
             <h4>🧹 내 당번</h4>
