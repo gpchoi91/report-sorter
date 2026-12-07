@@ -918,7 +918,7 @@ function GuideEditor(p: {
             <Dropdown
               ariaLabel="보일 사람"
               selectedKey={l.who || 'all'}
-              options={WHO_OPTIONS.filter((o) => o.key !== 'admin' || l.who === 'admin')}
+              options={WHO_OPTIONS.filter((o) => p.managed || o.key === 'all' || o.key === 'admin' || l.who === o.key)}
               onChange={(_, o) => o && setLine(i, { who: o.key === 'all' ? undefined : (o.key as GuideWho) })}
               styles={WRAP_DROPDOWN}
             />
