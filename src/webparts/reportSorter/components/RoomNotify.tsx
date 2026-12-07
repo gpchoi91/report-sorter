@@ -1,0 +1,62 @@
+import * as React from 'react';
+import { Checkbox, Spinner, SpinnerSize, TextField } from '@fluentui/react';
+import styles from './ReportSorter.module.scss';
+import { DEFAULT_CONFIG, IAppConfig, IAppData } from '../services/config';
+import { Graph } from '../services/graph';
+import { ITeacher, loadSavedGroups, loadTeacherList, teacherSource } from '../services/teachers';
+import { RecipientPicker } from './RecipientPicker';
+
+export interface IRoomNotify {
+  on: boolean;
+  ids: string[];
+  note: string;
+}
+
+/** 특별실 예약 창의 '선생님께 안내 채팅 보내기'(기본 끔). 켜면 받는 선생님 고르기가 펼쳐진다 */
+export function RoomNotify(p: {
+  graph: Graph;
+  config: IAppConfig;
+  data: IAppData;
+  value: IRoomNotify;
+  onChange: (v: IRoomNotify) => void;
+  onTeachers: (t: ITeacher[]) => void;
+  busy: boolean;
+}): React.ReactElement {
+  const { graph, config, data, value } = p;
+  const [teachers, setTeachers] = React.useState<ITeacher[] | undefined>();
+  const [err, setErr] = React.useState<string | undefined>();
+  React.useEffect(() => {
+    if (!value.on || teachers) return;
+    loadTeacherList(graph, teacherSource(config, data.settings, DEFAULT_CONFIG.teacherGroupMail), data.me.userPrincipalName)
+      .then((t) => {
+        setTeachers(t);
+        p.onTeachers(t);
+      })
+      .catch((e: Error) => setErr(e.message));
+  }, [value.on]);
+  return (
+    <div style={{ marginTop: 12 }}>
+      <Checkbox label="선생님들께 예약 안내 채팅 보내기" checked={value.on} disabled={p.busy} onChange={(_, c) => p.onChange({ ...value, on: !!c })} />
+      {value.on && (
+        <div style={{ marginTop: 8 }}>
+          {err && <p className={styles.badText}>선생님 명단을 읽지 못했습니다: {err}</p>}
+          {!teachers && !err && <Spinner size={SpinnerSize.small} label="선생님 명단 읽는 중..." />}
+          {teachers && (
+            <RecipientPicker
+              teachers={teachers}
+              homerooms={data.homerooms}
+              myId={data.me.id}
+              selected={value.ids}
+              onChange={(ids) => p.onChange({ ...value, ids })}
+              busy={p.busy}
+              saved={loadSavedGroups(data.me.id)}
+              deptGroups={data.settings.deptGroups}
+              title={<>받는 선생님 {value.ids.length ? `${value.ids.length}명` : ''}</>}
+            />
+          )}
+          <TextField label="덧붙일 말(선택)" multiline rows={2} value={value.note} disabled={p.busy} onChange={(_, v) => p.onChange({ ...value, note: v || '' })} />
+        </div>
+      )}
+    </div>
+  );
+}

@@ -139,6 +139,17 @@ export function findStudent(students: IStudent[], id: string): IStudent | undefi
   return p ? students.find((s) => s.grade === p.grade && s.cls === p.cls && s.num === p.num) : undefined;
 }
 
+/** 성명이 같은 학생(앞뒤 빈칸·가운데 빈칸 무시) */
+export function studentsByName(students: IStudent[], name: string): IStudent[] {
+  const n = name.replace(/\s/g, '');
+  return n ? students.filter((s) => s.name.replace(/\s/g, '') === n) : [];
+}
+
+/** 학생 → 5자리 학번 */
+export function studentId(s: { grade: number; cls: number; num: number }): string {
+  return `${s.grade}${String(s.cls).padStart(2, '0')}${String(s.num).padStart(2, '0')}`;
+}
+
 export function findHomeroom(homerooms: IHomeroom[], id: string): IHomeroom | undefined {
   const p = parseId(id);
   return p ? homerooms.find((h) => h.grade === p.grade && h.cls === p.cls) : undefined;

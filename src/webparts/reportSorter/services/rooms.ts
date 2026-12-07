@@ -205,3 +205,32 @@ export function repeatDates(date: string, weeks: number): string[] {
   for (let i = 0; i < Math.max(1, weeks); i++) out.push(addDays(date, i * 7));
   return out;
 }
+
+const escHtml = (s: string): string => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c] as string);
+
+/** 특별실 예약 안내 채팅(예약한 선생님이 고른 선생님께) */
+export function bookingNoticeHtml(o: {
+  room: string;
+  by: string;
+  what: string;
+  slots: { date: string; period: number }[];
+  dayLabel: (d: string) => string;
+  note?: string;
+  appName: string;
+  link?: string;
+}): string {
+  const byDate: { [d: string]: number[] } = {};
+  o.slots.forEach((s) => (byDate[s.date] = (byDate[s.date] || []).concat(s.period)));
+  const lines = Object.keys(byDate)
+    .sort()
+    .map((d) => `· ${escHtml(o.dayLabel(d))} ${byDate[d].sort((a, b) => a - b).join('·')}교시<br>`);
+  const note = (o.note || '').trim();
+  return [
+    `<b>📍 ${escHtml(o.room)} 예약 안내</b><br>`,
+    `${escHtml(o.by)} 선생님이 ${escHtml(o.room)}을(를) 예약했습니다.${o.what.trim() ? ` (${escHtml(o.what.trim())})` : ''}<br>`,
+    ...lines,
+    note ? `<br>💬 ${escHtml(note).replace(/\r?\n/g, '<br>')}<br>` : '',
+    o.link ? `<br>👉 <a href="${escHtml(o.link)}">${escHtml(o.appName)} › 특별실 예약 보기</a><br>` : '',
+    `<br><i style="color:#888">※ ${escHtml(o.appName)} 앱으로 보낸 메시지입니다.</i>`
+  ].join('');
+}

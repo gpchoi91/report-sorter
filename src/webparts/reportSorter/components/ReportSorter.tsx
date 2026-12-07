@@ -460,7 +460,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
         )}
         {data && feature && role === 'survey' && <SurveyView data={data} graph={props.graph} config={props.config} appName={APP_NAME} appLink={props.appLink} />}
         {data && feature && role === 'rooms' && (
-          <RoomsView data={data} graph={props.graph} config={props.config} onSettings={(settings) => setData({ ...data, settings })} />
+          <RoomsView data={data} graph={props.graph} config={props.config} appName={APP_NAME} appLink={props.appLink} onSettings={(settings) => setData({ ...data, settings })} />
         )}
         {data && feature && role === 'duty' && (
           <DutyView

@@ -2,9 +2,6 @@ import * as React from 'react';
 import {
   Checkbox,
   DefaultButton,
-  Dialog,
-  DialogFooter,
-  DialogType,
   Dropdown,
   Link,
   MessageBar,
@@ -30,18 +27,25 @@ import {
   mondayOf,
   newRoomId,
   periodsOf,
+  bookingNoticeHtml,
   repeatDates,
   slotKey,
   splitSlot
 } from '../services/rooms';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
 import { useConfirm } from './Confirm';
+import { Sheet } from './Sheet';
+import { IRoomNotify, RoomNotify } from './RoomNotify';
+import { ITeacher } from '../services/teachers';
+import { featureLink } from '../services/enrollment';
 
 interface IProps {
   data: IAppData;
   graph: Graph;
   config: IAppConfig;
   onSettings: (s: IAppSettings) => void;
+  appName?: string;
+  appLink?: string;
 }
 
 type Tab = 'book' | 'mine' | 'setup';
@@ -250,6 +254,8 @@ function BookDialog(
   const [weeks, setWeeks] = React.useState(1);
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState<string | undefined>();
+  const [notify, setNotify] = React.useState<IRoomNotify>({ on: false, ids: [], note: '' });
+  const teachersRef = React.useRef<ITeacher[]>([]);
   const taken = (per: number): IBooking | undefined => {
     const b = p.week.slots[slotKey(at.date, per)];
     return b && b.byEmail !== me.email ? b : undefined;
@@ -267,10 +273,39 @@ function BookDialog(
         const s = splitSlot(c.key);
         return `${shortDay(s.date)} ${s.period}교시(${c.booking.by})`;
       });
+      // 안내 채팅(켰을 때만, 실제로 잡은 칸만 알린다)
+      let sent = '';
+      if (notify.on && notify.ids.length && r.ok.length) {
+        const okSlots = r.ok.map((k) => splitSlot(k));
+        const html = bookingNoticeHtml({
+          room: room.name,
+          by: me.name,
+          what,
+          slots: okSlots,
+          dayLabel,
+          note: notify.note,
+          appName: p.appName || '대진고 편의 기능',
+          link: featureLink(p.appLink, 'rooms')
+        });
+        const failed: string[] = [];
+        let n = 0;
+        for (const id of notify.ids) {
+          if (id === p.data.me.id) continue;
+          const t = teachersRef.current.find((x) => x.id === id);
+          try {
+            await p.graph.sendOneOnOne(p.data.me.id, id, html);
+            n++;
+          } catch {
+            failed.push(t ? t.name : id);
+          }
+        }
+        audit('rooms', '특별실 예약 안내', n);
+        sent = ` 안내 채팅을 ${n}분께 보냈습니다.${failed.length ? ` (못 보낸 분: ${failed.join(', ')})` : ''}`;
+      }
       const w = weeks === 1 ? await store.week(room.id, p.week.week).catch(() => undefined) : undefined;
       p.onDone(
         w,
-        `${room.name} ${r.ok.length}칸을 예약했습니다.${clash.length ? ` 이미 예약돼 있어 못 잡은 칸: ${clash.join(', ')}` : ''}`,
+        `${room.name} ${r.ok.length}칸을 예약했습니다.${clash.length ? ` 이미 예약돼 있어 못 잡은 칸: ${clash.join(', ')}` : ''}${sent}`,
         !clash.length
       );
     } catch (e) {
@@ -280,11 +315,21 @@ function BookDialog(
   };
 
   return (
-    <Dialog
-      hidden={false}
-      onDismiss={p.onDismiss}
-      dialogContentProps={{ type: DialogType.normal, title: `${room.name} 예약`, subText: `${dayLabel(at.date)}` }}
-      minWidth={420}
+    <Sheet
+      title={`${room.name} 예약 · ${dayLabel(at.date)}`}
+      onClose={p.onDismiss}
+      busy={busy}
+      width={notify.on ? 760 : 480}
+      footer={
+        <>
+          <PrimaryButton
+            text={busy ? '예약 중...' : `${pers.length * weeks}칸 예약${notify.on && notify.ids.length ? ` + ${notify.ids.length}분께 안내` : ''}`}
+            disabled={busy || !pers.length || (notify.on && !notify.ids.length)}
+            onClick={go}
+          />
+          <DefaultButton text="닫기" onClick={p.onDismiss} />
+        </>
+      }
     >
       <TextField label="무엇에 쓰나요" placeholder="예: 2-3 과학 실험, 동아리" value={what} onChange={(_, v) => setWhat(v || '')} autoFocus />
       <div style={{ marginTop: 10, fontWeight: 600, fontSize: 14 }}>교시</div>
@@ -309,16 +354,13 @@ function BookDialog(
         onChange={(_, o) => o && setWeeks(Number(o.key))}
         styles={{ root: { marginTop: 10 } }}
       />
+      <RoomNotify graph={p.graph} config={p.config} data={p.data} value={notify} onChange={setNotify} onTeachers={(t) => (teachersRef.current = t)} busy={busy} />
       {err && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 10 } }}>
           {err}
         </MessageBar>
       )}
-      <DialogFooter>
-        <PrimaryButton text={busy ? '예약 중...' : `${pers.length * weeks}칸 예약`} disabled={busy || !pers.length} onClick={go} />
-        <DefaultButton text="닫기" onClick={p.onDismiss} />
-      </DialogFooter>
-    </Dialog>
+    </Sheet>
   );
 }
 

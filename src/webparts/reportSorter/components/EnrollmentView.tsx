@@ -36,6 +36,8 @@ import {
   featureLink,
   findHomeroom,
   findStudent,
+  studentId,
+  studentsByName,
   koDate,
   listChannels,
   listMyTeams,
@@ -580,6 +582,34 @@ function InputTab(
     });
   };
 
+  // 성명으로 학번 찾기: 학번이 비었거나 성명으로 채운 학번일 때만 바꾼다
+  const autoId = React.useRef('');
+  const setName = (name: string): void => {
+    const found = studentsByName(data.students, name);
+    const idAuto = !e.id || e.id === autoId.current;
+    if (idAuto && found.length === 1) {
+      const id = studentId(found[0]);
+      const hr = findHomeroom(data.homerooms, id);
+      autoId.current = id;
+      auto.current = { name, teacher: hr ? hr.teacherName : '' };
+      setE((x) => ({ ...x, name, id, teacher: hr ? hr.teacherName : x.teacher }));
+      return;
+    }
+    if (idAuto && e.id && found.length !== 1) {
+      autoId.current = '';
+      setE((x) => ({ ...x, name, id: '', teacher: x.teacher === auto.current.teacher ? '' : x.teacher }));
+      return;
+    }
+    set({ name });
+  };
+  const sameName = studentsByName(data.students, e.name);
+  const pickStudent = (id: string): void => {
+    autoId.current = id;
+    const hr = findHomeroom(data.homerooms, id);
+    auto.current = { name: e.name, teacher: hr ? hr.teacherName : '' };
+    setE((x) => ({ ...x, id, teacher: hr ? hr.teacherName : x.teacher }));
+  };
+
   const dup = e.id ? props.rows.filter((r) => r.id === e.id && (!editing || r.row !== editing.row)) : [];
   const miss = missingFields(e);
   const idBad = !!e.id && !parseId(e.id);
@@ -587,6 +617,7 @@ function InputTab(
   const reset = (): void => {
     props.setEditing(undefined);
     auto.current = { name: '', teacher: '' };
+    autoId.current = '';
     setE({ ...EMPTY, inDate: today() });
   };
 
@@ -725,7 +756,20 @@ function InputTab(
             </label>
             <label className={styles.enField}>
               <span>성명 *</span>
-              <input value={e.name} onChange={(ev) => set({ name: ev.target.value })} />
+              <input value={e.name} onChange={(ev) => setName(ev.target.value)} />
+              {sameName.length > 1 && (
+                <span className={styles.enPick}>
+                  같은 이름 {sameName.length}명:{' '}
+                  {sameName.map((st) => {
+                    const id = studentId(st);
+                    return (
+                      <button key={id} type="button" className={`${styles.pillBtn} ${e.id === id ? styles.pillOn : ''}`} onClick={() => pickStudent(id)}>
+                        {id}
+                      </button>
+                    );
+                  })}
+                </span>
+              )}
             </label>
             {dateInput('birth', '생년월일')}
             <label className={styles.enField}>

@@ -1279,3 +1279,6 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .dutyCountBar { position: absolute; left: 0; bottom: 0; height: 3px; opacity: 0.8; }
 
 .sheetBtnWrap { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.enPick { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 12px; color: var(--rs-muted); margin-top: 4px; }
+.enPick .pillBtn { margin-left: 0; }
+.pillOn { background: var(--rs-accent, #5b5fc7) !important; color: #fff !important; border-color: transparent !important; }
