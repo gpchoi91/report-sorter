@@ -1,4 +1,4 @@
-import { Avail, busyAt, calendarErr, draftProblem, eventBody, firstFree, loadAvailability, localStamp, meetingHtml, meetingWhen, parseAvailability, slotCount, slotsOf, weekdayIndex } from './meeting';
+import { Avail, DAY_COLUMNS, DAY_START, DAY_END, STEP, busyAt, calendarErr, draftProblem, eventBody, firstFree, loadAvailability, localStamp, meetingHtml, meetingWhen, parseAvailability, slotCount, slotsOf, weekdayIndex } from './meeting';
 import { GraphError } from './graph';
 
 const d = { title: ' 협의 ', date: '2026-12-08', start: '15:00', minutes: 30, online: true, location: '협의실', note: '자료 <확인>\n둘째 줄' };
@@ -83,5 +83,16 @@ describe('모임 예약', () => {
     expect(calendarErr(new GraphError(403, 'Access is denied'))).toMatch(/Calendars\.ReadWrite/);
     expect(calendarErr(new Error('AADSTS65001: consent'))).toMatch(/관리자 동의/);
     expect(calendarErr(new Error('그냥'))).toBe('그냥');
+  });
+
+  it('교시 칸이 Outlook 30분 칸과 빈틈없이 맞는다', () => {
+    let t = DAY_START;
+    DAY_COLUMNS.forEach((c) => {
+      expect(c.from).toBe(t);
+      expect((c.to - c.from) % STEP).toBe(0);
+      t = c.to;
+    });
+    expect(t).toBe(DAY_END);
+    expect(DAY_COLUMNS.find((c) => c.label === '점심')!.from).toBe(12 * 60 + 30);
   });
 });

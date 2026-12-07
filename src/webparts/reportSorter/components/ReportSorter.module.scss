@@ -1291,3 +1291,7 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .mtWhoCol { width: 84px; }
 .mtHourText { display: block; font-size: 10px; font-weight: 400; color: var(--rs-muted); }
 .mtTimeline.mtAligned th { text-align: center; }
+.mtGapHead { color: var(--rs-muted); font-weight: 400; }
+.mtGapCell { background: repeating-linear-gradient(45deg, transparent, transparent 4px, var(--rs-line) 4px, var(--rs-line) 6px); }
+.mtAligned .mtHourText { white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
+.mtAligned th { padding-left: 1px; padding-right: 1px; }
