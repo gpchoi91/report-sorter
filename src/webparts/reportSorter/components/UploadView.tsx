@@ -864,10 +864,11 @@ function ActivityMeta({
       onMeta({ description: a });
     } catch (e) {
       const m = (e as Error).message || String(e);
+      // 서버가 보낸 긴 응답(JSON)은 보여 주지 않는다
       setErr(
-        /403|Forbidden|license|licen/i.test(m)
-          ? `Copilot을 쓸 수 없습니다. Copilot으로 채우기 기능은 부장 선생님만 가능합니다. (Microsoft 365 Copilot 라이선스가 있는 계정만 쓸 수 있습니다): ${m}`
-          : `Copilot 요청 실패: ${m}`
+        /403|Forbidden|licen/i.test(m)
+          ? 'Copilot을 쓸 수 없습니다. Copilot으로 채우기 기능은 부장 선생님만 가능합니다(Microsoft 365 Copilot 라이선스가 있는 계정만 쓸 수 있습니다).'
+          : `Copilot 요청에 실패했습니다.${m && m.charAt(0) !== '{' && m.length < 120 ? ` (${m})` : ''} 잠시 뒤 다시 해 보세요.`
       );
     } finally {
       setAsking(false);

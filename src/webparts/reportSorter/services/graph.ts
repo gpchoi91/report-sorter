@@ -304,7 +304,10 @@ export class Graph {
       scopes
     );
     const last = r.messages && r.messages[r.messages.length - 1];
-    return last ? last.text : '';
+    const answer = last ? last.text : '';
+    // 라이선스가 없으면 오류 대신 '라이선스가 없다'는 답이 온다
+    if (/valid license|라이선스가 없|check with your administrator/i.test(answer)) throw new Error('Copilot license required');
+    return answer;
   }
 
   // ---------- 사용자·채팅 ----------
