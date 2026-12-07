@@ -14,6 +14,7 @@ import { myRow, slotsOn } from '../services/today';
 import { audit } from '../services/audit';
 import {
   Avail,
+  DAY_END,
   DAY_START,
   IMeetingDraft,
   STEP,
@@ -182,6 +183,15 @@ export function MeetingSheet(props: IProps): React.ReactElement {
     return out;
   };
   const table = grid && day >= 0 ? people.map((p) => ({ ...p, has: !!myRow(grid, p.name), cls: classes(p.name) })) : [];
+  // 교시 칸과 Outlook 시간 칸을 위아래로 맞춘다: n교시 = (8+n-1):00~(8+n):00, 한 시간 = Outlook 30분 칸 두 개
+  const hours = Array.from({ length: (DAY_END - DAY_START) / 60 }, (_, i) => DAY_START / 60 + i);
+  const hourText = (h: number): string => `${h}:00~${h + 1}:00`;
+  const colGroup = (sub: number): React.ReactElement => (
+    <colgroup>
+      <col className={styles.mtWhoCol} />
+      {hours.map((h) => Array.from({ length: sub }, (_, k) => <col key={`${h}-${k}`} />))}
+    </colgroup>
+  );
   const freeAll = Array.from({ length: periods }, (_, i) => i + 1).filter((per) => table.every((r) => !r.cls[per]));
 
   // ---------------- Outlook 일정 칸
@@ -266,13 +276,15 @@ export function MeetingSheet(props: IProps): React.ReactElement {
             {grid && day < 0 && <p className={styles.muted}>주말에는 수업이 없습니다.</p>}
             {grid && day >= 0 && (
               <div className={styles.tableWrap}>
-                <table className={`${styles.table} ${styles.mtTable}`}>
+                <table className={`${styles.table} ${styles.mtTable} ${styles.mtAligned}`}>
+                  {colGroup(1)}
                   <thead>
                     <tr>
                       <th>선생님</th>
-                      {Array.from({ length: periods }, (_, i) => (
-                        <th key={i} className={freeAll.indexOf(i + 1) >= 0 ? styles.mtFreeHead : ''}>
-                          {i + 1}교시
+                      {hours.map((h, i) => (
+                        <th key={h} className={i < periods && freeAll.indexOf(i + 1) >= 0 ? styles.mtFreeHead : ''}>
+                          {i < periods ? `${i + 1}교시` : '방과후'}
+                          <div className={styles.mtHourText}>{hourText(h)}</div>
                         </th>
                       ))}
                     </tr>
@@ -281,8 +293,8 @@ export function MeetingSheet(props: IProps): React.ReactElement {
                     {many ? (
                       <tr>
                         <td>수업 있는 분</td>
-                        {Array.from({ length: periods }, (_, i) => {
-                          const who = table.filter((r) => r.cls[i + 1]).map((r) => r.name);
+                        {hours.map((_h, i) => {
+                          const who = i < periods ? table.filter((r) => r.cls[i + 1]).map((r) => r.name) : [];
                           return (
                             <td key={i} title={who.join(', ')} className={who.length ? styles.mtBusyCell : styles.mtFreeCell}>
                               {who.length ? `${who.length}명` : '—'}
@@ -297,7 +309,7 @@ export function MeetingSheet(props: IProps): React.ReactElement {
                             {r.me ? '나' : r.name}
                             {!r.has && <span className={styles.muted}> (시간표에 없음)</span>}
                           </td>
-                          {Array.from({ length: periods }, (_, i) => (
+                          {hours.map((_h, i) => (
                             <td key={i} className={r.cls[i + 1] ? styles.mtBusyCell : styles.mtFreeCell}>
                               {r.cls[i + 1] || ''}
                             </td>
@@ -331,17 +343,17 @@ export function MeetingSheet(props: IProps): React.ReactElement {
             {avail && (
               <>
                 <div className={styles.tableWrap}>
-                  <table className={styles.mtTimeline}>
+                  <table className={`${styles.mtTimeline} ${styles.mtAligned}`}>
+                    {colGroup(60 / STEP)}
                     <thead>
                       <tr>
                         <th />
-                        {cols.map((i) =>
-                          i % 2 === 0 ? (
-                            <th key={i} colSpan={2}>
-                              {(DAY_START + i * STEP) / 60}시
-                            </th>
-                          ) : null
-                        )}
+                        {hours.map((h, i) => (
+                          <th key={h} colSpan={60 / STEP}>
+                            {grid && i < periods ? `${i + 1}교시 ` : ''}
+                            <span className={styles.mtHourText}>{hourText(h)}</span>
+                          </th>
+                        ))}
                       </tr>
                     </thead>
                     <tbody>

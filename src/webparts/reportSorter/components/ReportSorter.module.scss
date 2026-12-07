@@ -1126,7 +1126,7 @@ button.slotRoom, button.slotTeacher { color: var(--rs-accent); cursor: pointer; 
   th { font-weight: 400; color: var(--rs-muted); text-align: left; padding: 2px 0 2px 2px; border-left: 1px solid var(--rs-line); }
   th:first-child { border-left: 0; }
 }
-.mtWho { padding: 3px 8px 3px 4px; white-space: nowrap; font-size: 12px; max-width: 90px; overflow: hidden; text-overflow: ellipsis; }
+.mtWho { padding: 3px 8px 3px 4px; white-space: normal; word-break: keep-all; font-size: 12px; }
 .mtSlot { min-width: 16px; height: 22px; border-left: 1px solid var(--rs-card); border-bottom: 2px solid var(--rs-card); cursor: pointer; text-align: center; font-size: 11px; }
 .mtA0 { background: #e6f4e6; }
 .mtA1 { background: repeating-linear-gradient(45deg, #9fa3e6, #9fa3e6 3px, #d7d9f5 3px, #d7d9f5 6px); }
@@ -1284,3 +1284,10 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .pillOn { background: var(--rs-accent, #5b5fc7) !important; color: #fff !important; border-color: transparent !important; }
 
 .roomPreview { border: 1px solid var(--rs-line); border-radius: 8px; padding: 10px 12px; background: var(--rs-sub); font-size: 13px; line-height: 1.6; }
+
+/* 모임 예약: 그날 수업 표와 Outlook 일정 표의 칸을 위아래로 맞춘다(같은 열 너비) */
+.mtAligned { table-layout: fixed; width: 100%; min-width: 640px; }
+.mtAligned th, .mtAligned td { white-space: normal; word-break: keep-all; }
+.mtWhoCol { width: 84px; }
+.mtHourText { display: block; font-size: 10px; font-weight: 400; color: var(--rs-muted); }
+.mtTimeline.mtAligned th { text-align: center; }
