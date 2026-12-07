@@ -1624,6 +1624,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
       setBusy(false);
     }
   };
+  const [pickedRows, setPickedRows] = React.useState<string[]>([]);
   const cancelAll = async (): Promise<void> => {
     if (!Array.isArray(items)) return;
     const waiting = items.filter((x) => !x.sent);
@@ -1645,6 +1646,34 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
   // 예약 현황: 당번 날 → 알림 날·받는 사람
   const byDate: { [d: string]: IRemindItem[] } = {};
   if (Array.isArray(items)) items.forEach((x) => (byDate[x.date] = (byDate[x.date] || []).concat(x)));
+  /** 한 줄(당번 날·며칠 전)의 아직 안 보낸 알림 */
+  const rowItems = (key: string): IRemindItem[] => {
+    const [d, b] = key.split('|');
+    return (byDate[d] || []).filter((x) => String(x.before) === b && !x.sent);
+  };
+  const rowKeys = Object.keys(byDate).reduce(
+    (acc: string[], d) => acc.concat(byDate[d].map((x) => `${d}|${x.before}`).filter((v, i, a) => a.indexOf(v) === i)),
+    []
+  );
+  const openRows = rowKeys.filter((k) => rowItems(k).length > 0);
+  const pickedNow = pickedRows.filter((k) => openRows.indexOf(k) >= 0);
+  const cancelPicked = async (): Promise<void> => {
+    const list = pickedNow.reduce((acc: IRemindItem[], k) => acc.concat(rowItems(k)), []);
+    if (!list.length) return;
+    if (!(await ask(`고른 ${pickedNow.length}줄의 ${kind.name} 예약 알림 ${list.length}건(보내기 전)을 취소할까요?`, '고른 것 취소'))) return;
+    setBusy(true);
+    try {
+      for (const x of list) await ctx.reminders.remove(x.id);
+      audit('duty', '예약 알림 골라 취소', list.length);
+      setResult({ ok: true, text: `예약 알림 ${list.length}건을 취소했습니다.` });
+      setPickedRows([]);
+      loadItems();
+    } catch (e) {
+      setResult({ ok: false, text: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <div>
@@ -1762,7 +1791,13 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
         />
         <div className={styles.ccSummary}>
           <PrimaryButton text={busy ? '예약 중...' : `${shortDay(from)}~${shortDay(to)} 예약하기`} disabled={busy || !befores.length || !chosen.length} onClick={schedule} />
-          <DefaultButton text="이 기간 예약 취소" disabled={busy || !Array.isArray(items) || !items.some((x) => !x.sent)} onClick={cancelAll} />
+          <DefaultButton
+            text={pickedNow.length ? `고른 ${pickedNow.length}줄 취소` : '고른 것 취소'}
+            disabled={busy || !pickedNow.length}
+            onClick={cancelPicked}
+            title="아래 예약 현황에서 체크한 줄만 취소합니다"
+          />
+          <DefaultButton text="이 기간 예약 모두 취소" disabled={busy || !Array.isArray(items) || !items.some((x) => !x.sent)} onClick={cancelAll} />
         </div>
         <h4 style={{ margin: '12px 0 6px' }}>이 기간 예약 현황</h4>
         {items === undefined && <Spinner size={SpinnerSize.small} label="예약 알림을 읽는 중..." />}
@@ -1773,6 +1808,14 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
             <table className={styles.table}>
               <thead>
                 <tr>
+                  <th style={{ width: 32 }}>
+                    <Checkbox
+                      ariaLabel="모두 고르기"
+                      disabled={!openRows.length}
+                      checked={openRows.length > 0 && pickedNow.length === openRows.length}
+                      onChange={(_, c) => setPickedRows(c ? openRows.slice() : [])}
+                    />
+                  </th>
                   <th>당번 날</th>
                   <th>알림</th>
                   <th>받는 선생님</th>
@@ -1798,6 +1841,17 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
                         };
                         return (
                           <tr key={`${d}-${b}`}>
+                            <td>
+                              <Checkbox
+                                ariaLabel={`${dayLabel(d)} ${beforeLabel(b)} 고르기`}
+                                disabled={!rowItems(`${d}|${b}`).length}
+                                title={rowItems(`${d}|${b}`).length ? undefined : '이미 보낸 알림입니다'}
+                                checked={pickedNow.indexOf(`${d}|${b}`) >= 0}
+                                onChange={(_, c) =>
+                                  setPickedRows((x) => (c ? x.filter((y) => y !== `${d}|${b}`).concat(`${d}|${b}`) : x.filter((y) => y !== `${d}|${b}`)))
+                                }
+                              />
+                            </td>
                             <td>{dayLabel(d)}</td>
                             <td>
                               {beforeLabel(b)} <span className={styles.muted}>({shortDay(schoolDaysBefore(d, b))} 아침)</span>
