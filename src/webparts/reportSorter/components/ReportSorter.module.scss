@@ -1374,3 +1374,15 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   &:hover { text-decoration: underline; }
 }
 .dutyKindOn { box-shadow: 0 0 0 2px var(--rs-accent); }
+.dutyKindCards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin: 8px 0 4px; }
+.dutyKindCard {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
+  padding: 10px 12px; border-radius: 10px; border: 1px solid var(--rs-border); border-top: 4px solid var(--rs-accent);
+  background: var(--rs-card); font-size: 13px;
+  .dutyKindOpen { margin-left: 0; }
+}
+.dutyKindMgrBtn {
+  border: 1px solid; border-radius: 8px; background: var(--rs-sub); color: var(--rs-text); font: inherit; font-weight: 600;
+  padding: 5px 10px; cursor: pointer; text-align: left;
+  &:hover { background: var(--rs-card); }
+}

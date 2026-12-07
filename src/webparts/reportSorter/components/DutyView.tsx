@@ -254,21 +254,29 @@ export function DutyView(props: IProps): React.ReactElement {
 
   const head = (
     <div className={styles.lookupHead}>
-      <div>
+      <div style={{ flex: 1, minWidth: 0 }}>
         <FeatureTitle feature="duty" icon="🦺" name="지도 당번" />
         <FeatureIntro feature="duty" />
-        <div className={styles.dutyKindChips}>
+        <div className={styles.dutyKindCards}>
           {DUTY_KINDS.map((k) => {
             const m = dutyManagers(data.settings, k.key);
             return (
-              <span key={k.key} className={styles.dutyKindChip} style={{ borderLeftColor: k.color }}>
-                <b>
-                  {k.icon} {k.name}
-                </b>
-                <span className={styles.muted}> {slots(k).length}명</span>
-                <span className={styles.dutyKindMgr}>담당 {m.length ? m.map((p) => p.name).join(', ') : '관리자'}</span>
+              <div key={k.key} className={styles.dutyKindCard} style={{ borderTopColor: k.color }}>
+                {myKinds.indexOf(k) >= 0 ? (
+                  <button type="button" className={styles.dutyKindMgrBtn} style={{ borderColor: k.color }} onClick={() => setEditKind(k)}>
+                    {k.icon} {k.name} 담당자 바꾸기
+                  </button>
+                ) : (
+                  <b>
+                    {k.icon} {k.name}
+                  </b>
+                )}
+                <div>
+                  담당 <b>{m.length ? m.map((p) => p.name).join(', ') : '관리자'}</b>
+                  <span className={styles.muted}> · 자리 {slots(k).length}명</span>
+                </div>
                 {book && myKinds.length > 0 && <DutyOpenLink kind={k} url={book.files[k.key] && book.files[k.key]!.webUrl} />}
-              </span>
+              </div>
             );
           })}
         </div>
@@ -319,15 +327,6 @@ export function DutyView(props: IProps): React.ReactElement {
       )}
       <DutyFilesMaker store={store} teachers={teachers} missing={store.missing()} canMake={myKinds} full={false} onCreated={load} />
       <Guide id="duty" manager={myKinds.length > 0} />
-      {myKinds.length > 0 && (
-        <div className={styles.ccSummary}>
-          {myKinds.map((k) => (
-            <button key={k.key} type="button" className={styles.pillBtn} style={{ marginLeft: 0 }} onClick={() => setEditKind(k)}>
-              {k.icon} {k.name} 담당자 바꾸기
-            </button>
-          ))}
-        </div>
-      )}
       <FeaturePivot
         feature="duty"
         selected={tab}
