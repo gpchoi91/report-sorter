@@ -1342,3 +1342,17 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   background: var(--rs-card); font-size: 13px;
 }
 .dutyKindMgr { color: var(--rs-text); padding-left: 8px; border-left: 1px solid var(--rs-border); }
+
+.roomPickGrid {
+  border-collapse: collapse; font-size: 13px;
+  th, td { border: 1px solid var(--rs-border); padding: 3px 6px; text-align: center; white-space: nowrap; }
+  thead th { background: var(--rs-sub); }
+  tbody th { background: var(--rs-sub); font-weight: 600; }
+}
+.roomPickCell {
+  width: 44px; height: 26px; border: 1px dashed var(--rs-border); border-radius: 6px; background: transparent;
+  cursor: pointer; color: #fff; font-weight: 700;
+  &:hover:not(:disabled) { border-color: var(--rs-accent); }
+  &:disabled { opacity: 0.35; cursor: default; }
+}
+.roomPickOn { background: var(--rs-accent); border-style: solid; border-color: var(--rs-accent); }

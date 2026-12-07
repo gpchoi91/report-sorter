@@ -1,6 +1,5 @@
 import * as React from 'react';
 import {
-  Checkbox,
   DefaultButton,
   Dropdown,
   Link,
@@ -251,35 +250,34 @@ function BookDialog(
 ): React.ReactElement {
   const { store, room, me, at } = p;
   const [what, setWhat] = React.useState('');
-  const [pers, setPers] = React.useState<number[]>([at.period]);
   const [weeks, setWeeks] = React.useState(1);
-  // 요일(월=0 … 금=4): 누른 칸의 요일이 기본, 월·수·금처럼 여러 요일을 한 번에
+  // 요일(월=0 … 금=4)×교시 칸을 골라 한 번에 예약(예: 월 7교시, 수 6·7교시). 누른 칸이 처음 골라져 있다
   const mon = mondayOf(at.date);
   const atDay = Math.round((Date.parse(`${at.date}T00:00:00`) - Date.parse(`${mon}T00:00:00`)) / 86400000);
-  const [days, setDays] = React.useState<number[]>([atDay]);
+  const cellKey = (d: number, per: number): string => `${d}|${per}`;
+  const [cells, setCells] = React.useState<string[]>([cellKey(atDay, at.period)]);
   const todayIso = isoDate(new Date());
-  /** 고른 요일·반복 주의 날짜(지난 날은 뺌) */
-  const bookDates = (): string[] => {
-    const out: string[] = [];
-    for (let w = 0; w < Math.max(1, weeks); w++) for (const d of days) out.push(addDays(mon, d + w * 7));
-    return out.filter((d) => d >= todayIso).sort();
-  };
+  const toggleCell = (k: string, on: boolean): void => setCells((x) => (on ? x.filter((y) => y !== k).concat(k) : x.filter((y) => y !== k)));
+  /** 고른 칸 × 반복 주(지난 날은 뺌) */
   const slotsOf = (): { date: string; period: number }[] => {
     const out: { date: string; period: number }[] = [];
-    for (const d of bookDates()) for (const per of pers) out.push({ date: d, period: per });
-    return out;
+    for (let w = 0; w < Math.max(1, weeks); w++)
+      for (const k of cells) {
+        const [d, per] = k.split('|').map(Number);
+        const date = addDays(mon, d + w * 7);
+        if (date >= todayIso) out.push({ date, period: per });
+      }
+    return out.sort((a, b) => (a.date !== b.date ? (a.date < b.date ? -1 : 1) : a.period - b.period));
   };
+  const pickedDays = Array.from(new Set(cells.map((k) => Number(k.split('|')[0])))).sort((a, b) => a - b);
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState<string | undefined>();
   const [notify, setNotify] = React.useState<IRoomNotify>({ on: false, ids: [], note: '' });
   const teachersRef = React.useRef<ITeacher[]>([]);
-  /** 이번 주 고른 요일 중 다른 분이 잡은 칸(요일이 하나면 고를 수 없게, 여럿이면 이름만 보여 줌) */
-  const taken = (per: number): IBooking | undefined => {
-    for (const d of days) {
-      const b = p.week.slots[slotKey(addDays(mon, d), per)];
-      if (b && b.byEmail !== me.email) return b;
-    }
-    return undefined;
+  /** 이번 주 그 칸을 다른 분이 잡았으면 */
+  const taken = (d: number, per: number): IBooking | undefined => {
+    const b = p.week.slots[slotKey(addDays(mon, d), per)];
+    return b && b.byEmail !== me.email ? b : undefined;
   };
 
   /** 자동 안내 문구 + 덧붙일 말 */
@@ -338,7 +336,7 @@ function BookDialog(
 
   return (
     <Sheet
-      title={days.length > 1 ? `${room.name} 예약 · ${days.map((d) => WEEKDAYS[d]).join('·')}요일` : `${room.name} 예약 · ${dayLabel(addDays(mon, days[0] === undefined ? atDay : days[0]))}`}
+      title={pickedDays.length === 1 ? `${room.name} 예약 · ${dayLabel(addDays(mon, pickedDays[0]))}` : `${room.name} 예약${pickedDays.length ? ` · ${pickedDays.map((d) => WEEKDAYS[d]).join('·')}요일` : ''}`}
       onClose={p.onDismiss}
       busy={busy}
       width={notify.on ? 760 : 480}
@@ -346,7 +344,7 @@ function BookDialog(
         <>
           <PrimaryButton
             text={busy ? '예약 중...' : `${slotsOf().length}칸 예약${notify.on && notify.ids.length ? ` + ${notify.ids.length}분께 안내` : ''}`}
-            disabled={busy || !pers.length || !slotsOf().length || (notify.on && !notify.ids.length)}
+            disabled={busy || !slotsOf().length || (notify.on && !notify.ids.length)}
             onClick={go}
           />
           <DefaultButton text="닫기" onClick={p.onDismiss} />
@@ -354,35 +352,56 @@ function BookDialog(
       }
     >
       <TextField label="무엇에 쓰나요" placeholder="예: 2-3 과학 실험, 동아리" value={what} onChange={(_, v) => setWhat(v || '')} autoFocus />
-      <div style={{ marginTop: 10, fontWeight: 600, fontSize: 14 }}>요일</div>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 4 }}>
-        {WEEKDAYS.map((w, d) => {
-          const past = addDays(mon, d + (weeks - 1) * 7) < todayIso;
-          return (
-            <Checkbox
-              key={w}
-              label={`${w}(${shortDay(addDays(mon, d)).replace(/\(.\)$/, '')})`}
-              disabled={past}
-              checked={days.indexOf(d) >= 0}
-              onChange={(_, c) => setDays((x) => (c ? x.concat(d).sort((a, b) => a - b) : x.filter((y) => y !== d)))}
-            />
-          );
-        })}
+      <div style={{ marginTop: 10, fontWeight: 600, fontSize: 14 }}>요일·교시 고르기</div>
+      <div className={styles.muted} style={{ fontSize: 12 }}>
+        예약할 칸을 모두 누르세요(예: 월 7교시, 수 6·7교시). 이름이 적힌 칸은 다른 선생님이 이미 잡은 칸입니다.
       </div>
-      <div style={{ marginTop: 10, fontWeight: 600, fontSize: 14 }}>교시</div>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 4 }}>
-        {Array.from({ length: p.periods }, (_, i) => i + 1).map((per) => {
-          const t = taken(per);
-          return (
-            <Checkbox
-              key={per}
-              label={`${per}교시${t ? `(${t.by})` : ''}`}
-              disabled={!!t && days.length <= 1}
-              checked={pers.indexOf(per) >= 0}
-              onChange={(_, c) => setPers((x) => (c ? x.concat(per).sort((a, b) => a - b) : x.filter((y) => y !== per)))}
-            />
-          );
-        })}
+      <div className={styles.tableWrap} style={{ marginTop: 4 }}>
+        <table className={styles.roomPickGrid}>
+          <thead>
+            <tr>
+              <th />
+              {WEEKDAYS.map((w, d) => (
+                <th key={w}>
+                  {w} <span className={styles.muted}>{shortDay(addDays(mon, d)).replace(/\(.\)$/, '')}</span>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {Array.from({ length: p.periods }, (_, i) => i + 1).map((per) => (
+              <tr key={per}>
+                <th>{per}교시</th>
+                {WEEKDAYS.map((w, d) => {
+                  const k = cellKey(d, per);
+                  const t = taken(d, per);
+                  const past = addDays(mon, d + (weeks - 1) * 7) < todayIso;
+                  const on = cells.indexOf(k) >= 0;
+                  return (
+                    <td key={w}>
+                      {t ? (
+                        <span className={styles.muted} title={t.what}>
+                          {t.by}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className={`${styles.roomPickCell} ${on ? styles.roomPickOn : ''}`}
+                          disabled={past}
+                          aria-pressed={on}
+                          aria-label={`${w} ${per}교시`}
+                          onClick={() => toggleCell(k, !on)}
+                        >
+                          {on ? '✓' : ''}
+                        </button>
+                      )}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
       <Dropdown
         label="반복"
