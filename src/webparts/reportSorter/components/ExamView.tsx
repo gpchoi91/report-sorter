@@ -451,7 +451,7 @@ export function ExamView(props: IProps): React.ReactElement {
             <MessageBar messageBarType={MessageBarType.warning}>&lsquo;넘버&rsquo; 시트에 없는 번호: {plan.unknownNumbers.join(', ')} (이 칸은 보내지 않습니다)</MessageBar>
           )}
 
-          <div className={styles.chatSplit} style={{ marginTop: 12 }}>
+          <div className={styles.examSplit}>
             {/* 왼쪽: 개인 채팅 */}
             <div style={{ opacity: personal === 'none' ? 0.5 : 1 }}>
               <h4 style={{ margin: '0 0 6px' }}>💬 개인 채팅</h4>
