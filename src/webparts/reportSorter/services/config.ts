@@ -136,7 +136,7 @@ export interface IAppSettings {
   };
   /** 특별실 예약: 특별실 목록(번호·이름·설명), 하루 교시 수 */
   rooms?: { list: { id: string; name: string; desc?: string }[]; periods?: number };
-  /** NEIS 교육정보 개방 포털(학사일정·급식). 인증키는 관리자만 넣음 */
+  /** NEIS 개방 포털(학사일정·급식). 인증키는 관리자만 넣음 */
   neis?: INeisSettings;
   /** 학교 학사력(Outlook 게시 일정 ICS 주소). 이번 주 학사일정에 NEIS와 함께 보임 */
   schoolCal?: ISchoolCalSettings;

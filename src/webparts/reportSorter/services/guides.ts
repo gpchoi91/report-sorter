@@ -3,7 +3,8 @@
  * 글 속 **글자**는 굵게 보인다.
  */
 
-export type GuideWho = 'all' | 'managers' | 'admin';
+/** all = 모두, managers = 관리자·담당자만, managerOnly = 담당자만, admin = 관리자만(예전 값) */
+export type GuideWho = 'all' | 'managers' | 'managerOnly' | 'admin';
 
 export interface IGuideLine {
   text: string;
@@ -320,6 +321,7 @@ export function visibleLines(lines: IGuideLine[], ctx: { admin: boolean; manager
     if (!l.text.trim()) return false;
     if (l.who === 'admin' && !ctx.admin) return false;
     if (l.who === 'managers' && !(ctx.admin || ctx.manager)) return false;
+    if (l.who === 'managerOnly' && !ctx.manager) return false;
     if (l.feature && ctx.visible && !ctx.visible(l.feature)) return false;
     return true;
   });

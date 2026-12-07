@@ -87,6 +87,17 @@ export interface IFeatureInfo {
 }
 
 import { PollView } from './PollView';
+/** 선택 칸 글자가 잘리지 않게(줄바꿈) */
+const WRAP_DROPDOWN = {
+  root: { width: 190 },
+  title: { whiteSpace: 'normal', height: 'auto', minHeight: 32, lineHeight: 18, paddingTop: 6, paddingBottom: 6 },
+  dropdownItem: { whiteSpace: 'normal', height: 'auto', minHeight: 36, lineHeight: 18, paddingTop: 6, paddingBottom: 6 },
+  dropdownItemSelected: { whiteSpace: 'normal', height: 'auto', minHeight: 36, lineHeight: 18, paddingTop: 6, paddingBottom: 6 },
+  dropdownOptionText: { whiteSpace: 'normal', overflow: 'visible' },
+  caretDownWrapper: { height: '100%', display: 'flex', alignItems: 'center' },
+  callout: { maxWidth: 320 }
+} as const;
+
 interface IProps {
   data: IAppData;
   graph: Graph;
@@ -499,6 +510,7 @@ function FeaturesTab(props: IProps): React.ReactElement {
 const WHO_OPTIONS: { key: GuideWho; text: string }[] = [
   { key: 'all', text: '모두에게' },
   { key: 'managers', text: '관리자·담당자만' },
+  { key: 'managerOnly', text: '담당자만' },
   { key: 'admin', text: '관리자만' }
 ];
 /** 담당자가 있어 '관리자·담당자만' 줄이 뜻이 있는 기능 */
@@ -906,18 +918,22 @@ function GuideEditor(p: {
             <Dropdown
               ariaLabel="보일 사람"
               selectedKey={l.who || 'all'}
-              options={WHO_OPTIONS.filter((o) => o.key !== 'managers' || p.managed || l.who === 'managers')}
+              options={WHO_OPTIONS.filter((o) => o.key !== 'admin' || l.who === 'admin')}
               onChange={(_, o) => o && setLine(i, { who: o.key === 'all' ? undefined : (o.key as GuideWho) })}
-              styles={{ root: { width: 150 } }}
+              styles={WRAP_DROPDOWN}
             />
             {isHome && (
               <Dropdown
-                ariaLabel="보일 때"
+                ariaLabel="이 줄이 보이는 조건"
                 selectedKey={l.feature || ''}
-                options={[{ key: '', text: '늘 보임' }, ...p.features.map((f) => ({ key: f.key, text: `${f.icon} ${f.title} 타일이 있을 때` }))]}
+                options={[{ key: '', text: '늘 보임' }, ...p.features.map((f) => ({ key: f.key, text: `${f.icon} ${f.title} 기능을 쓸 수 있는 분께만` }))]}
                 onChange={(_, o) => o && setLine(i, { feature: o.key ? String(o.key) : undefined })}
-                styles={{ root: { width: 150 } }}
-                title={l.feature ? `${featureName(l.feature)} 타일이 처음 화면에 보일 때만 이 줄이 보입니다` : undefined}
+                styles={WRAP_DROPDOWN}
+                title={
+                  l.feature
+                    ? `'${featureName(l.feature)}' 기능 타일이 처음 화면에 있는(쓸 수 있는) 선생님께만 이 줄이 보입니다. 그 기능을 끄거나 숨기면 이 줄도 함께 사라집니다.`
+                    : '모든 선생님께 늘 보입니다.'
+                }
               />
             )}
             <div>
@@ -1300,7 +1316,7 @@ function FilesTab(props: IProps): React.ReactElement {
   );
 }
 
-/** NEIS 교육정보 개방 포털 인증키: 학사일정(당번 없는 날)·급식(오늘 한눈에) */
+/** NEIS 개방 포털 인증키: 학사일정(당번 없는 날)·급식(오늘 한눈에) */
 function NeisBox(props: IProps): React.ReactElement {
   const { data } = props;
   const cur = data.settings.neis || {};
@@ -1328,10 +1344,10 @@ function NeisBox(props: IProps): React.ReactElement {
     <div className={styles.personCard} style={{ marginTop: 12 }}>
       <h4 style={{ marginTop: 0 }}>🏫 NEIS 학사일정·급식 연결</h4>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        교육정보 개방 포털 인증키를 넣으면 지도 당번 정하기에 학사일정 휴업일이 &lsquo;당번 없음&rsquo;으로 들어가고, 처음 화면 오늘 한눈에 급식이 보입니다. 학교 코드: 서울({cur.office || NEIS_DEFAULT.office})
+        개방 포털 인증키를 넣으면 지도 당번 정하기에 학사일정 휴업일이 &lsquo;당번 없음&rsquo;으로 들어가고, 처음 화면 오늘 한눈에 급식이 보입니다. 학교 코드: 서울({cur.office || NEIS_DEFAULT.office})
         · 대진고({cur.school || NEIS_DEFAULT.school}). 키는 앱 설정 파일에 저장되어 학교 계정으로는 볼 수 있으니, 다른 곳에 쓰는 키는 넣지 마세요. 인증키는{' '}
         <Link href="https://open.neis.go.kr/portal/mainPage.do" target="_blank">
-          교육정보 개방 포털
+          개방 포털
         </Link>
         에서 로그인한 뒤 &lsquo;인증키 신청&rsquo;으로 받습니다.
       </p>
