@@ -59,6 +59,8 @@ interface IPlanProps {
   onMsg: (m: { ok: boolean; text: string }) => void;
   showCounts: boolean;
   onToggleCounts: () => void;
+  /** '엑셀 올리기' 바로 오른쪽에 둘 단추(이 달 표 엑셀로 받기) */
+  afterUpload?: React.ReactNode;
 }
 
 /** 당번 정하기: 엑셀 양식 받기·올리기·이 달 모두 지우기·횟수 보기 단추 */
@@ -151,6 +153,7 @@ export function PlanExcelTools(p: IPlanProps): React.ReactElement {
             if (f) upload(f).catch(() => undefined);
           }}
         />
+        {p.afterUpload}
         <DefaultButton iconProps={{ iconName: 'EraseTool' }} text={`이 달 모두 지우기${filled ? ` (${filled}칸)` : ''}`} disabled={!filled || p.busy} onClick={clearAll} />
         <DefaultButton iconProps={{ iconName: 'BarChartVertical' }} text={p.showCounts ? '선생님별 횟수 닫기' : '선생님별 횟수'} onClick={p.onToggleCounts} />
       </div>
