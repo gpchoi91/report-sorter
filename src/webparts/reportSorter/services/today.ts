@@ -80,7 +80,7 @@ export async function myChangeNotices(graph: Graph, cfg: IAppConfig, date: strin
   const me = emails.filter(Boolean).map((e) => e.toLowerCase());
   const out: string[] = [];
   r.value
-    .filter((x) => me.indexOf((x.fields.ToEmail || '').toLowerCase()) >= 0 && (x.fields.Title || '').indexOf('당번') !== 0 && (x.fields.Title || '').indexOf('한눈에|') !== 0)
+    .filter((x) => me.indexOf((x.fields.ToEmail || '').toLowerCase()) >= 0 && (x.fields.Title || '').indexOf('당번') !== 0 && (x.fields.Title || '').indexOf('한눈에|') !== 0 && (x.fields.Title || '').indexOf('감독') !== 0)
     .forEach((x) => noticeLines(htmlToText(x.fields.Message || '')).forEach((l) => out.indexOf(l) < 0 && out.push(l)));
   return out;
 }

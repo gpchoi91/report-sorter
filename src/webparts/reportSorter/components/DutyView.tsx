@@ -1284,6 +1284,19 @@ function PlanTab(ctx: ICtx): React.ReactElement {
         <PrimaryButton text={busy ? '저장 중...' : nChanged ? `저장 (${nChanged}칸)` : '저장'} disabled={busy || !nChanged} onClick={save} />
         <DefaultButton text="되돌리기" disabled={busy || !nChanged} onClick={() => setDraft({})} />
         <DefaultButton text={showRotate ? '순번 채우기 닫기' : '🔁 순번대로 채우기'} disabled={!slots.length} onClick={() => setShowRotate(!showRotate)} />
+        <DefaultButton
+          text="📥 이 달 표 엑셀로 받기"
+          disabled={busy || nChanged > 0}
+          title={nChanged > 0 ? '저장한 뒤 받을 수 있습니다' : '저장된 이 달 당번표를 지금 보이는 표 모양 그대로 엑셀로 받습니다'}
+          onClick={async () => {
+            const [y, m] = month.split('-');
+            const title = `${y}년 ${Number(m)}월 ${kind.name} 당번표`;
+            // 당번 정하기 표처럼 이 달 평일을 모두(빈 날도)
+            const days = weekdays(from, to).map((date) => book.days.find((d) => d.date === date) || { date, cells: {}, rows: {}, note: '' });
+            saveBlob(new Blob([await buildMonthSheet(title, [{ kind, slots }], days)], { type: XLSX_TYPE }), `${title}.xlsx`);
+            audit('duty', '당번 정하기 표 엑셀 받기');
+          }}
+        />
         <KindTeachersButton
           kind={kind}
           pool={poolList || dutyPool(ctx.teachers || []).map((t) => ({ name: t.name, email: t.email }))}

@@ -1,0 +1,276 @@
+/**
+ * 시험 감독 배정표(엑셀) 읽기.
+ *  - 모의고사(학력평가): 학년(병합) / 반 줄, 영역·교시 줄마다 반별 감독 번호, 오른쪽에 교시 시각(1~2 시작·끝, 3 시작·끝).
+ *    반 아래 이름 줄(담임)은 감독이 아니다. 아래쪽에 운영진·방송실 대기 등 이름표 + 이름.
+ *  - 중간·기말고사: 교시·과목·학년·정/부 줄마다 반별 감독 번호. 아래쪽에 고사본부, n교시 대기교사, 복도감독(층 × 교시) 표.
+ * 번호는 같은 파일의 '넘버' 시트(번호 → 이름, 파일마다 다름)로 바꾼다.
+ * ExcelJS는 병합 칸의 값을 병합된 모든 칸에 똑같이 돌려주므로, 병합된 학년·교시·과목·이름표는 칸마다 채워져 있다고 본다.
+ */
+
+export type ExamKind = 'mock' | 'school';
+
+export interface IExamDuty {
+  /** 교시(없으면 0 = 하루 내내) */
+  period: number;
+  text: string;
+}
+
+export interface IExamPerson {
+  name: string;
+  duties: IExamDuty[];
+}
+
+export interface IExamPlan {
+  kind: ExamKind;
+  /** '중간고사'·'기말고사'·'모의고사(학력평가)' 등 */
+  examName: string;
+  /** YYYY-MM-DD(못 찾으면 '') */
+  date: string;
+  people: IExamPerson[];
+  /** 넘버 시트에 없는 번호 */
+  unknownNumbers: number[];
+  warnings: string[];
+}
+
+const clean = (s: string | undefined): string => (s || '').replace(/[　\s]+/g, ' ').trim();
+const flat = (s: string | undefined): string => (s || '').replace(/[　\s]/g, '');
+
+/** '넘버' 시트: 번호 칸 바로 오른쪽이 이름 */
+export function numberMap(rows: string[][]): { [n: number]: string } {
+  const m: { [n: number]: string } = {};
+  for (const row of rows)
+    for (let c = 0; c + 1 < row.length; c++) {
+      const n = clean(row[c]);
+      const name = clean(row[c + 1]);
+      if (/^\d+$/.test(n) && name && !/^\d+$/.test(name)) m[Number(n)] = name;
+    }
+  return m;
+}
+
+/** 엑셀 시각(1899-12-30T08:40:00.000Z 또는 08:40) → '08:40' */
+function hhmm(v: string): string {
+  const m = /T(\d{2}):(\d{2})/.exec(v) || /^(\d{1,2}):(\d{2})/.exec(clean(v));
+  if (!m) return '';
+  return `${m[1].length === 1 ? '0' : ''}${m[1]}:${m[2]}`;
+}
+
+const LABEL_WORDS = /(본부|교시|대기|감독|운영|방송|층|학년|반$|시작|끝|영역)/;
+
+/** 시험 날짜: 위쪽 몇 줄에서 'n월 n일'과 연도(2026 또는 '2026.2학기') */
+export function examDate(rows: string[][], fallbackYear: number): string {
+  const top = rows.slice(0, 4).map((r) => r.map(clean).join(' ')).join(' ');
+  const md = /(\d{1,2})\s*월\s*(\d{1,2})\s*일/.exec(top);
+  if (!md) return '';
+  const y = /(20\d{2})/.exec(top);
+  let year = y ? Number(y[1]) : fallbackYear;
+  const month = Number(md[1]);
+  // 2학기 표에 1·2월 날짜면 다음 해
+  if (/2\s*학기/.test(top) && month <= 2) year++;
+  return `${year}-${String(month).padStart(2, '0')}-${String(Number(md[2])).padStart(2, '0')}`;
+}
+
+export function parseExamSheets(assign: string[][], numbers: string[][], o: { fallbackYear: number; knownNames?: string[] }): IExamPlan {
+  const nm = numberMap(numbers);
+  const known: { [n: string]: boolean } = {};
+  Object.keys(nm).forEach((k) => (known[nm[Number(k)]] = true));
+  (o.knownNames || []).forEach((n) => (known[n] = true));
+  const isName = (t: string): boolean => !!t && (known[t] || (/^[가-힣]{2,4}$/.test(t) && !LABEL_WORDS.test(t)));
+  const cell = (r: number, c: number): string => clean((assign[r] || [])[c]);
+
+  const top = assign
+    .slice(0, 3)
+    .map((r) => r.map(flat).join(''))
+    .join('');
+  const kind: ExamKind = /학력평가|모의/.test(top) ? 'mock' : 'school';
+  const examName = kind === 'mock' ? '모의고사(학력평가)' : /기말/.test(top) ? '기말고사' : /중간/.test(top) ? '중간고사' : '정기고사';
+
+  const people: IExamPerson[] = [];
+  const unknownNumbers: number[] = [];
+  const warnings: string[] = [];
+  const add = (name: string, period: number, text: string): void => {
+    let p = people.find((x) => x.name === name);
+    if (!p) people.push((p = { name, duties: [] }));
+    if (!p.duties.some((d) => d.text === text)) p.duties.push({ period, text });
+  };
+  /** 칸 값 → 이름(번호면 넘버 시트로) */
+  const who = (v: string): string | undefined => {
+    if (/^\d+$/.test(v)) {
+      const n = Number(v);
+      if (nm[n]) return nm[n];
+      if (unknownNumbers.indexOf(n) < 0) unknownNumbers.push(n);
+      return undefined;
+    }
+    return isName(v) ? v : undefined;
+  };
+
+  let gridEnd = 0;
+  if (kind === 'mock') {
+    const classRow = assign.findIndex((r) => r.filter((v) => /^\d+반$/.test(flat(v))).length >= 3);
+    if (classRow < 0) warnings.push('반(1반, 2반 …) 줄을 찾지 못했습니다.');
+    else {
+      const places: { c: number; grade: number; place: string }[] = [];
+      const times: { grades: number[]; start: number; end: number }[] = [];
+      const row = assign[classRow];
+      for (let c = 0; c < row.length; c++) {
+        const lab = flat(row[c]);
+        if (!lab) continue;
+        const tm = /^([\d~]+)(시작|끝)$/.exec(lab);
+        if (tm) {
+          const g = tm[1].split('~').map(Number);
+          const grades: number[] = [];
+          for (let x = g[0]; x <= g[g.length - 1]; x++) grades.push(x);
+          let t = times.find((x) => x.grades.join() === grades.join());
+          if (!t) times.push((t = { grades, start: -1, end: -1 }));
+          if (tm[2] === '시작') t.start = c;
+          else t.end = c;
+          continue;
+        }
+        const gm = /(\d)학년/.exec(flat(cell(classRow - 1, c)));
+        places.push({ c, grade: gm ? Number(gm[1]) : 0, place: `${gm ? `${gm[1]}학년 ` : ''}${clean(row[c])}` });
+      }
+      let subject = '';
+      for (let r = classRow + 1; r < assign.length; r++) {
+        const pm = /^(\d+)교시$/.exec(flat(cell(r, 1)));
+        if (flat(cell(r, 0)) && !/^\d+$/.test(flat(cell(r, 0)))) subject = cell(r, 0);
+        if (!pm) continue;
+        gridEnd = r;
+        const period = Number(pm[1]);
+        for (const pl of places) {
+          const v = cell(r, pl.c);
+          if (!/^\d+$/.test(v)) continue;
+          const name = who(v);
+          if (!name) continue;
+          const t = times.find((x) => x.grades.indexOf(pl.grade) >= 0) || times[0];
+          const s = t && t.start >= 0 ? hhmm(cell(r, t.start)) : '';
+          const e = t && t.end >= 0 ? hhmm(cell(r, t.end)) : '';
+          add(name, period, `${period}교시 ${subject ? `${subject} ` : ''}${pl.place} 감독${s ? ` (${s}${e ? `~${e}` : ''})` : ''}`);
+        }
+      }
+      // 교시 줄 바로 아래 이름 줄(담임)은 건너뛴다
+      while (gridEnd + 1 < assign.length && assign[gridEnd + 1].some((v) => isName(clean(v))) && !assign[gridEnd + 1].some((v) => LABEL_WORDS.test(flat(v)) && !isName(clean(v)))) gridEnd++;
+    }
+  } else {
+    const head = assign.findIndex((r) => r.some((v) => flat(v) === '교시') && r.some((v) => flat(v) === '과목'));
+    if (head < 0) warnings.push("'교시'·'과목' 머리글을 찾지 못했습니다.");
+    else {
+      const h = assign[head].map(flat);
+      const cP = h.indexOf('교시');
+      const cS = h.indexOf('과목');
+      const cG = h.indexOf('학년');
+      const classes = h.map((v, c) => ({ c, v })).filter((x) => /^\d+반$/.test(x.v));
+      for (let r = head + 1; r < assign.length; r++) {
+        const row = assign[r].map(flat);
+        const cR = row.findIndex((v) => v === '정' || v === '부');
+        if (cR < 0) continue;
+        gridEnd = r;
+        const period = Number(row[cP]) || Number((/(\d+)/.exec(row[cP]) || [])[1]) || 0;
+        const subject = cell(r, cS);
+        const grade = cG >= 0 ? cell(r, cG) : '';
+        const role = row[cR] === '정' ? '정감독' : '부감독';
+        for (const k of classes) {
+          const v = cell(r, k.c);
+          if (!/^\d+$/.test(v)) continue;
+          const name = who(v);
+          if (name) add(name, period, `${period}교시 ${subject} ${grade} ${k.v} ${role}`.replace(/\s+/g, ' '));
+        }
+      }
+    }
+  }
+
+  // ---------------- 아래쪽: 복도감독 표
+  const below = gridEnd + 1;
+  const skip: { r0: number; c0: number } | undefined = (() => {
+    for (let r = below; r < assign.length; r++) {
+      const c = assign[r].findIndex((v) => flat(v) === '복도감독');
+      if (c >= 0) return { r0: r, c0: c };
+    }
+    return undefined;
+  })();
+  if (skip) {
+    let floorRow = -1;
+    const floors: { c: number; floor: string }[] = [];
+    for (let r = skip.r0 + 1; r < assign.length && floorRow < 0; r++) {
+      assign[r].forEach((v, c) => c >= skip.c0 && /^\d+층$/.test(flat(v)) && floors.push({ c, floor: flat(v) }));
+      if (floors.length) floorRow = r;
+    }
+    if (floorRow >= 0)
+      for (let r = floorRow + 1; r < assign.length; r++) {
+        let period = 0;
+        for (let c = skip.c0; c < floors[0].c; c++) {
+          const m = /^(\d+)교시$/.exec(flat(cell(r, c)));
+          if (m) period = Number(m[1]);
+        }
+        if (!period) continue;
+        for (const f of floors) {
+          const name = who(cell(r, f.c));
+          if (name) add(name, period, `${period}교시 복도감독 ${f.floor}`);
+        }
+      }
+  }
+
+  // ---------------- 아래쪽: 이름표 + 이름(운영진·방송실·고사본부·n교시 대기교사 …)
+  for (let r = below; r < assign.length; r++) {
+    let label = '';
+    let lastRaw = '';
+    for (let c = 0; c < assign[r].length; c++) {
+      if (skip && r >= skip.r0 && c >= skip.c0) break;
+      const v = cell(r, c);
+      if (!v) continue;
+      if (v === lastRaw) continue; // 병합 칸 되풀이
+      lastRaw = v;
+      const name = /^\d+$/.test(v) ? who(v) : isName(v) ? v : undefined;
+      if (name) {
+        if (label) {
+          const pm = /^(\d+)교시\s*(.*)$/.exec(label);
+          if (pm) add(name, Number(pm[1]), `${pm[1]}교시 ${pm[2] || '대기'}`);
+          else add(name, 0, /방송/.test(label) && !/대기/.test(label) ? `${label} 대기` : label);
+        }
+        continue;
+      }
+      if (/[가-힣]/.test(v)) label = v;
+    }
+  }
+
+  people.forEach((p) => p.duties.sort((a, b) => (a.period || 99) - (b.period || 99)));
+  // 하루 내내(운영진·고사본부·방송실)는 맨 앞
+  people.forEach((p) => p.duties.sort((a, b) => (a.period === 0 ? -1 : 0) - (b.period === 0 ? -1 : 0)));
+  people.sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+  return { kind, examName, date: examDate(assign, o.fallbackYear), people, unknownNumbers: unknownNumbers.sort((a, b) => a - b), warnings };
+}
+
+// ---------------------------------------------------------------- 메시지
+
+const DOW = ['일', '월', '화', '수', '목', '금', '토'];
+export function examDayLabel(iso: string): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  return `${m}/${d}(${DOW[new Date(y, m - 1, d).getDay()]})`;
+}
+
+const esc = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+export function examMessageHtml(o: { appName: string; name: string; date: string; examName: string; duties: IExamDuty[]; channelName?: string; today?: boolean }): string {
+  const lines = o.duties.map((d) => `· ${esc(d.text)}`).join('<br>');
+  const where = o.channelName ? `Teams <b>${esc(o.channelName)}</b> 채널` : 'Teams 채널';
+  return (
+    `<p><b>[${esc(o.appName)}에서 보내는 알림]</b></p>` +
+    `<p>${esc(o.name)} 선생님, ${o.today === false ? '' : '오늘 '}${examDayLabel(o.date)} ${esc(o.examName)} 감독 안내입니다.</p>` +
+    `<p>${lines}</p>` +
+    `<p>자세한 사항은 ${where}에 올라간 감독배정표 첨부파일을 꼭 확인해 주세요.</p>`
+  );
+}
+
+export function examChannelHtml(o: { appName: string; date: string; examName: string; fileName: string; fileUrl: string; count: number }): string {
+  return (
+    `<p><b>${examDayLabel(o.date)} ${esc(o.examName)} 감독배정표</b></p>` +
+    `<p>감독 선생님 ${o.count}분께는 개인 채팅으로도 안내했습니다. 자세한 배정은 첨부파일을 확인해 주세요.</p>` +
+    `<p>📎 <a href="${esc(o.fileUrl)}">${esc(o.fileName)}</a></p>` +
+    `<p style="color:#6b7280">${esc(o.appName)}에서 올림</p>`
+  );
+}
+
+/** 예약 목록 제목: '감독|날짜|이메일' / 채널 게시: '감독채널|날짜' */
+export const examTitle = (date: string, email: string): string => `감독|${date}|${email.toLowerCase()}`;
+export const examChannelTitle = (date: string): string => `감독채널|${date}`;
+/** 흐름이 채널로 보내는 줄의 받는 사람: 'channel|팀 id|채널 id' */
+export const channelTarget = (teamId: string, channelId: string): string => `channel|${teamId}|${channelId}`;
+export const isExamTitle = (t: string | undefined): boolean => /^감독(채널)?\|/.test(t || '');

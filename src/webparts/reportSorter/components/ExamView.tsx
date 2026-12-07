@@ -1,0 +1,490 @@
+import * as React from 'react';
+import { Checkbox, ChoiceGroup, DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
+import styles from './ReportSorter.module.scss';
+import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, IPerson, isAdmin, saveSettingsAs } from '../services/config';
+import { Graph } from '../services/graph';
+import { shortName } from '../services/classify';
+import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
+import { sameTeacher } from '../services/timetable';
+import { isoDate } from '../services/dates';
+import { audit } from '../services/audit';
+import { loadWorkbook, sheetToRows } from '../services/excelSplit';
+import { IChannelRef } from '../services/enrollment';
+import {
+  IExamPerson,
+  IExamPlan,
+  channelTarget,
+  examChannelHtml,
+  examChannelTitle,
+  examDayLabel,
+  examMessageHtml,
+  examTitle,
+  parseExamSheets
+} from '../services/examProctor';
+import { ExamSender, IExamItem } from '../services/examSend';
+import { ChannelPicker } from './EnrollmentView';
+import { ManagerPicker } from './ManagerPicker';
+import { FeatureIntro, FeatureTitle, Guide } from './Guide';
+import { useConfirm } from './Confirm';
+import { safeChatHtml } from './safeHtml';
+
+interface IProps {
+  data: IAppData;
+  graph: Graph;
+  config: IAppConfig;
+  appName: string;
+  appLink?: string;
+  onSettings: (s: IAppSettings) => void;
+}
+
+type When = 'morning' | 'now' | 'none';
+
+export function examManagers(settings: IAppSettings): IPerson[] {
+  return (settings.exam && settings.exam.managers) || [];
+}
+
+export function isExamManager(cfg: IAppConfig, data: Pick<IAppData, 'me' | 'settings'>): boolean {
+  if (isAdmin(cfg, data as IAppData)) return true;
+  const mail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
+  const name = shortName(data.me.displayName);
+  return examManagers(data.settings).some((p) => (p.email ? p.email.toLowerCase() === mail : p.name === name));
+}
+
+/** 흐름이 아침 7시 30분에 돌므로 7시 20분이 지나면 오늘 아침 예약은 못 건다 */
+function canReserve(date: string, today: string): boolean {
+  if (date > today) return true;
+  if (date < today) return false;
+  const d = new Date();
+  return d.getHours() * 60 + d.getMinutes() < 7 * 60 + 20;
+}
+
+export function ExamView(props: IProps): React.ReactElement {
+  const { data, graph, config } = props;
+  const admin = isAdmin(config, data);
+  const myName = shortName(data.me.displayName);
+  const sender = React.useMemo(() => new ExamSender(graph, config), [graph, config]);
+  const [ask, askEl] = useConfirm();
+  const channel = data.settings.exam && data.settings.exam.channel;
+  const [chEdit, setChEdit] = React.useState(false);
+  const [mgrEdit, setMgrEdit] = React.useState(false);
+  const [note, setNote] = React.useState<string | undefined>();
+  const [teachers, setTeachers] = React.useState<ITeacher[] | undefined>();
+  const [file, setFile] = React.useState<{ name: string; data: ArrayBuffer } | undefined>();
+  const [plan, setPlan] = React.useState<IExamPlan | undefined>();
+  const [parseErr, setParseErr] = React.useState<string | undefined>();
+  const [date, setDate] = React.useState('');
+  const [examName, setExamName] = React.useState('');
+  const [personal, setPersonal] = React.useState<When>('morning');
+  const [chWhen, setChWhen] = React.useState<When>('morning');
+  const [preview, setPreview] = React.useState<string | undefined>();
+  const [busy, setBusy] = React.useState(false);
+  const [result, setResult] = React.useState<{ ok: boolean; text: string } | undefined>();
+  const today = isoDate();
+  const [listDate, setListDate] = React.useState(today);
+  const [listVer, setListVer] = React.useState(0);
+
+  React.useEffect(() => {
+    loadTeacherList(graph, teacherSource(config, data.settings, DEFAULT_CONFIG.teacherGroupMail), data.me.userPrincipalName)
+      .then(setTeachers)
+      .catch(() => setTeachers([]));
+  }, [graph, config, data.settings.teacherSource]);
+
+  const teacherOf = (name: string): ITeacher | undefined => {
+    const same = (teachers || []).filter((t) => sameTeacher(name, t.name));
+    return same.length === 1 ? same[0] : undefined;
+  };
+
+  const pick = async (f: File): Promise<void> => {
+    setParseErr(undefined);
+    setPlan(undefined);
+    setResult(undefined);
+    try {
+      const buf = await f.arrayBuffer();
+      const wb = await loadWorkbook(f.name, buf);
+      const sheets = wb.worksheets;
+      const num = sheets.find((s) => s.name.replace(/\s/g, '') === '넘버');
+      const main = sheets.find((s) => s.name.replace(/\s/g, '') === '배정') || sheets.find((s) => s !== num);
+      if (!main) throw new Error("'배정' 시트를 찾지 못했습니다.");
+      if (!num) throw new Error("감독 번호를 이름으로 바꿀 '넘버' 시트가 없습니다.");
+      const p = parseExamSheets(sheetToRows(main), sheetToRows(num), {
+        fallbackYear: Number(today.slice(0, 4)),
+        knownNames: (teachers || []).map((t) => t.name)
+      });
+      if (!p.people.length) throw new Error('감독 배정을 하나도 찾지 못했습니다. 양식이 맞는지 확인해 주세요.');
+      setFile({ name: f.name, data: buf });
+      setPlan(p);
+      setDate(p.date);
+      setExamName(p.examName);
+      setPreview(p.people[0].name);
+    } catch (e) {
+      setParseErr((e as Error).message);
+    }
+  };
+
+  const htmlFor = (p: IExamPerson, when: When): string =>
+    examMessageHtml({ appName: props.appName, name: p.name, date, examName, duties: p.duties, channelName: channel && channel.channelName, today: when === 'morning' || date === today });
+
+  const run = async (): Promise<void> => {
+    if (!plan || !file || !date) return;
+    if ((personal === 'morning' || chWhen === 'morning') && !canReserve(date, today))
+      return setResult({ ok: false, text: `${examDayLabel(date)} 아침 예약은 걸 수 없습니다(이미 지났거나 오늘 아침 7시 20분이 지났습니다). '지금 보내기'를 골라 주세요.` });
+    if (chWhen !== 'none' && !channel) return setResult({ ok: false, text: '감독배정표를 올릴 채널을 먼저 정해 주세요.' });
+    const targets = plan.people.map((p) => ({ p, t: teacherOf(p.name) }));
+    const missing = targets.filter((x) => !x.t).map((x) => x.p.name);
+    const old = (await sender.itemsOn(date).catch(() => [] as IExamItem[])).filter((x) => !x.sent);
+    const what = [
+      personal !== 'none' ? `개인 채팅 ${targets.length - missing.length}명(${personal === 'morning' ? '시험 날 아침 7:30 예약' : '지금 보내기'})` : '',
+      chWhen !== 'none' ? `채널 게시(${chWhen === 'morning' ? '시험 날 아침 7:30 예약' : '지금 올리기'})` : ''
+    ]
+      .filter(Boolean)
+      .join(', ');
+    if (!what) return;
+    const ok = await ask(
+      `${examDayLabel(date)} ${examName} 감독 안내: ${what}.` +
+        (missing.length ? `\n계정을 찾지 못해 못 보내는 분: ${missing.join(', ')}` : '') +
+        (old.length ? `\n이 날 이미 걸어 둔 감독 예약 ${old.length}건(보내기 전)은 지우고 새로 겁니다.` : ''),
+      '진행'
+    );
+    if (!ok) return;
+    setBusy(true);
+    setResult(undefined);
+    try {
+      for (const x of old) await sender.remove(x.id);
+      let uploaded: Awaited<ReturnType<ExamSender['uploadToChannel']>> | undefined;
+      if (chWhen !== 'none' && channel) uploaded = await sender.uploadToChannel(channel, file.name, file.data);
+      let n = 0;
+      const failed: string[] = [];
+      if (personal !== 'none')
+        for (const { p, t } of targets) {
+          if (!t) continue;
+          const html = htmlFor(p, personal);
+          try {
+            if (personal === 'morning') await sender.add({ Title: examTitle(date, t.email), NotifyDate: date, ToEmail: t.email, Message: html, Sent: false, Sender: myName });
+            else if (t.id !== data.me.id) await graph.sendOneOnOne(data.me.id, t.id, html);
+            n++;
+          } catch {
+            failed.push(p.name);
+          }
+        }
+      if (chWhen !== 'none' && channel && uploaded) {
+        const html = examChannelHtml({ appName: props.appName, date, examName, fileName: uploaded.name, fileUrl: uploaded.webUrl, count: n });
+        if (chWhen === 'morning')
+          await sender.add({ Title: examChannelTitle(date), NotifyDate: date, ToEmail: channelTarget(channel.teamId, channel.channelId), Message: html, Sent: false, Sender: myName });
+        else await sender.postNow(channel, html, uploaded);
+      }
+      audit('exam', personal === 'morning' ? '감독 안내 예약' : '감독 안내 보냄', n, `${date} ${examName}`);
+      setResult({
+        ok: !failed.length && !missing.length,
+        text:
+          `${personal === 'morning' ? '예약했습니다' : '보냈습니다'}: 개인 ${n}명` +
+          (chWhen === 'none' ? '' : `, 채널 ${chWhen === 'morning' ? '게시 예약' : '게시'}(파일은 채널 파일 › 감독배정표 폴더에 올림)`) +
+          '.' +
+          (missing.length ? ` 계정을 못 찾은 분: ${missing.join(', ')}.` : '') +
+          (failed.length ? ` 실패: ${failed.join(', ')}.` : '')
+      });
+      setListDate(date);
+      setListVer((v) => v + 1);
+    } catch (e) {
+      setResult({ ok: false, text: `하지 못했습니다: ${(e as Error).message}` });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+
+  const cur = plan && plan.people.find((p) => p.name === preview);
+  return (
+    <div>
+      {askEl}
+      <div className={styles.lookupHead}>
+        <div>
+          <FeatureTitle feature="exam" icon="📝" name="시험 감독 알림" />
+          <FeatureIntro feature="exam" />
+        </div>
+      </div>
+      <div className={styles.ccSummary}>
+        <span className={styles.muted}>담당자:</span>
+        <span className={styles.roleTag}>{examManagers(data.settings).map((p) => p.name).join(', ') || '관리자'}</span>
+        <DefaultButton text="👤 담당자 바꾸기" onClick={() => setMgrEdit(true)} />
+        <span className={styles.muted} style={{ marginLeft: 8 }}>
+          감독배정표 채널:
+        </span>
+        <span className={styles.roleTag}>{channel ? `${channel.teamName} › ${channel.channelName}` : '아직 정하지 않음'}</span>
+        {admin && <DefaultButton text="📢 채널 정하기" onClick={() => setChEdit(true)} />}
+      </div>
+      {note && (
+        <MessageBar messageBarType={MessageBarType.info} onDismiss={() => setNote(undefined)}>
+          {note}
+        </MessageBar>
+      )}
+      <Guide id="exam" manager />
+
+      <div className={styles.section}>
+        <h3 className={styles.h3}>1. 감독배정표 엑셀 올리기</h3>
+        <input
+          type="file"
+          accept=".xlsx"
+          onChange={(e) => {
+            const f = e.target.files && e.target.files[0];
+            if (f) pick(f).catch(() => undefined);
+            e.target.value = '';
+          }}
+        />
+        {!teachers && <Spinner size={SpinnerSize.small} label="선생님 명단을 읽는 중..." />}
+        {parseErr && <MessageBar messageBarType={MessageBarType.error}>{parseErr}</MessageBar>}
+      </div>
+
+      {plan && file && (
+        <div className={styles.section}>
+          <h3 className={styles.h3}>
+            2. 확인하기 · {file.name}
+          </h3>
+          <div className={styles.ccSummary}>
+            <TextField label="시험 날" type="date" value={date} onChange={(_, v) => setDate(v || '')} styles={{ root: { width: 170 } }} />
+            <TextField label="시험 이름" value={examName} onChange={(_, v) => setExamName(v || '')} styles={{ root: { width: 200 } }} />
+            <span className={styles.muted}>
+              {plan.kind === 'mock' ? '모의고사 양식' : '중간·기말고사 양식'}으로 읽음 · 감독 {plan.people.length}명
+            </span>
+          </div>
+          {!date && <MessageBar messageBarType={MessageBarType.warning}>제목에서 시험 날을 찾지 못했습니다. 시험 날을 골라 주세요.</MessageBar>}
+          {plan.warnings.map((w) => (
+            <MessageBar key={w} messageBarType={MessageBarType.warning}>
+              {w}
+            </MessageBar>
+          ))}
+          {plan.unknownNumbers.length > 0 && (
+            <MessageBar messageBarType={MessageBarType.warning}>&lsquo;넘버&rsquo; 시트에 없는 번호: {plan.unknownNumbers.join(', ')} (이 칸은 보내지 않습니다)</MessageBar>
+          )}
+          <div className={styles.chatSplit}>
+            <div className={styles.tableWrap} style={{ maxHeight: 460, overflowY: 'auto' }}>
+              <table className={styles.table}>
+                <thead>
+                  <tr>
+                    <th>선생님</th>
+                    <th>감독</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {plan.people.map((p) => {
+                    const t = teachers ? teacherOf(p.name) : undefined;
+                    return (
+                      <tr key={p.name} onClick={() => setPreview(p.name)} style={{ cursor: 'pointer', background: p.name === preview ? 'var(--rs-sub)' : undefined }}>
+                        <td style={{ whiteSpace: 'nowrap' }}>
+                          <b>{p.name}</b>
+                          {teachers && !t && <div className={`${styles.roleTag} ${styles.roleOriginal}`}>계정 못 찾음</div>}
+                        </td>
+                        <td style={{ fontSize: 13 }}>
+                          {p.duties.map((d) => (
+                            <div key={d.text}>{d.text}</div>
+                          ))}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <div>
+              {cur && (
+                <React.Fragment>
+                  <div className={styles.muted}>미리 보기({cur.name} 선생님께 가는 채팅)</div>
+                  <div className={styles.chatBubble}>
+                    <div dangerouslySetInnerHTML={{ __html: safeChatHtml(htmlFor(cur, personal)) }} />
+                  </div>
+                </React.Fragment>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {plan && file && (
+        <div className={styles.section}>
+          <h3 className={styles.h3}>3. 보내기</h3>
+          <div className={styles.ccSummary} style={{ alignItems: 'flex-start' }}>
+            <ChoiceGroup
+              label="선생님 개인 채팅"
+              selectedKey={personal}
+              onChange={(_, o) => o && setPersonal(o.key as When)}
+              options={[
+                { key: 'morning', text: '시험 날 아침 7:30 예약(기본)' },
+                { key: 'now', text: '지금 바로 보내기' },
+                { key: 'none', text: '보내지 않기' }
+              ]}
+            />
+            <ChoiceGroup
+              label="채널에 감독배정표 올리기"
+              selectedKey={chWhen}
+              onChange={(_, o) => o && setChWhen(o.key as When)}
+              options={[
+                { key: 'morning', text: '시험 날 아침 7:30 예약(기본, 파일 링크)' },
+                { key: 'now', text: '지금 바로 올리기(첨부파일)' },
+                { key: 'none', text: '올리지 않기' }
+              ]}
+            />
+          </div>
+          {chWhen === 'morning' && (
+            <p className={styles.muted}>
+              채널 예약 게시는 아침 알림 흐름에 &lsquo;채널로 보내기&rsquo; 단계가 있어야 갑니다(⚙️ 관리 › 알림·자동화 안내). 파일은 지금 채널 파일 › 감독배정표 폴더에 올라가고, 아침에 그 링크가 게시됩니다.
+            </p>
+          )}
+          {result && (
+            <MessageBar messageBarType={result.ok ? MessageBarType.success : MessageBarType.warning} isMultiline onDismiss={() => setResult(undefined)}>
+              {result.text}
+            </MessageBar>
+          )}
+          <PrimaryButton
+            text={busy ? '진행 중...' : personal === 'morning' || chWhen === 'morning' ? '예약하기' : '보내기'}
+            disabled={busy || !date || !teachers || (personal === 'none' && chWhen === 'none')}
+            onClick={() => run().catch(() => undefined)}
+          />
+        </div>
+      )}
+
+      <ReservedList sender={sender} date={listDate} setDate={setListDate} ver={listVer} teachers={teachers} ask={ask} />
+
+      {chEdit && (
+        <ChannelPicker
+          graph={graph}
+          initial={channel}
+          onSave={async (ch: IChannelRef) => {
+            const next = await saveSettingsAs(graph, data, { ...data.settings, exam: { ...(data.settings.exam || {}), channel: ch } }, 'exam.channel', myName);
+            props.onSettings(next);
+            setChEdit(false);
+          }}
+          onDismiss={() => setChEdit(false)}
+        />
+      )}
+      {mgrEdit && (
+        <ManagerPicker
+          graph={graph}
+          data={data}
+          config={config}
+          appName={props.appName}
+          appLink={props.appLink}
+          settingsKey="exam.managers"
+          role="시험 감독 알림 담당자"
+          current={examManagers(data.settings)}
+          apply={(s, l) => ({ ...s, exam: { ...(s.exam || {}), managers: l } })}
+          onSettings={props.onSettings}
+          onNotified={(r) => setNote(`새 담당자 ${r.sent}명에게 알렸습니다.${r.failed.length ? ` (못 보냄: ${r.failed.join(', ')})` : ''}`)}
+          onDismiss={() => setMgrEdit(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+/** 이 날 걸어 둔 감독 예약: 내용 보기, 골라 취소 */
+function ReservedList(p: {
+  sender: ExamSender;
+  date: string;
+  setDate: (d: string) => void;
+  ver: number;
+  teachers: ITeacher[] | undefined;
+  ask: (m: string, ok?: string) => Promise<boolean>;
+}): React.ReactElement {
+  const [items, setItems] = React.useState<IExamItem[] | string | undefined>();
+  const [picked, setPicked] = React.useState<string[]>([]);
+  const [open, setOpen] = React.useState<string | undefined>();
+  const [busy, setBusy] = React.useState(false);
+  const load = React.useCallback(() => {
+    setItems(undefined);
+    setPicked([]);
+    if (!p.date) return setItems([]);
+    p.sender
+      .itemsOn(p.date)
+      .then(setItems)
+      .catch((e: Error) => setItems(e.message));
+  }, [p.sender, p.date, p.ver]);
+  React.useEffect(load, [load]);
+  const list = Array.isArray(items) ? items.slice().sort((a, b) => (a.channel === b.channel ? 0 : a.channel ? -1 : 1)) : [];
+  const nameOf = (x: IExamItem): string => {
+    if (x.channel) return '📢 채널 게시';
+    const t = (p.teachers || []).find((y) => y.email.toLowerCase() === x.to.toLowerCase());
+    return t ? shortName(t.name) : x.to;
+  };
+  const openIds = list.filter((x) => !x.sent).map((x) => x.id);
+  const cancel = async (ids: string[]): Promise<void> => {
+    if (!ids.length) return;
+    if (!(await p.ask(`고른 감독 예약 ${ids.length}건을 취소할까요?`, '예약 취소'))) return;
+    setBusy(true);
+    try {
+      for (const id of ids) await p.sender.remove(id);
+      audit('exam', '감독 예약 취소', ids.length, p.date);
+      load();
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className={styles.section}>
+      <h3 className={styles.h3}>⏰ 예약 확인·취소</h3>
+      <div className={styles.ccSummary}>
+        <TextField label="시험 날" type="date" value={p.date} onChange={(_, v) => p.setDate(v || '')} styles={{ root: { width: 170 } }} />
+        <DefaultButton text="🔄 새로 고침" onClick={load} />
+        <DefaultButton text={picked.length ? `고른 ${picked.length}건 취소` : '고른 것 취소'} disabled={busy || !picked.length} onClick={() => cancel(picked)} />
+        <DefaultButton text="이 날 예약 모두 취소" disabled={busy || !openIds.length} onClick={() => cancel(openIds)} />
+      </div>
+      {items === undefined && <Spinner size={SpinnerSize.small} label="예약을 읽는 중..." />}
+      {typeof items === 'string' && <MessageBar messageBarType={MessageBarType.warning}>예약을 읽지 못했습니다: {items}</MessageBar>}
+      {Array.isArray(items) && !items.length && <p className={styles.muted}>이 날 걸어 둔 감독 예약이 없습니다.</p>}
+      {list.length > 0 && (
+        <div className={styles.tableWrap}>
+          <table className={styles.table}>
+            <thead>
+              <tr>
+                <th style={{ width: 32 }}>
+                  <Checkbox
+                    ariaLabel="모두 고르기"
+                    disabled={!openIds.length}
+                    checked={openIds.length > 0 && picked.length === openIds.length}
+                    onChange={(_, c) => setPicked(c ? openIds.slice() : [])}
+                  />
+                </th>
+                <th>받는 곳</th>
+                <th>상태</th>
+                <th>내용</th>
+              </tr>
+            </thead>
+            <tbody>
+              {list.map((x) => (
+                <React.Fragment key={x.id}>
+                  <tr>
+                    <td>
+                      <Checkbox
+                        ariaLabel={`${nameOf(x)} 고르기`}
+                        disabled={x.sent}
+                        checked={picked.indexOf(x.id) >= 0}
+                        onChange={(_, c) => setPicked((v) => (c ? v.concat(x.id) : v.filter((y) => y !== x.id)))}
+                      />
+                    </td>
+                    <td style={{ whiteSpace: 'nowrap' }}>{nameOf(x)}</td>
+                    <td>
+                      <span className={`${styles.roleTag} ${x.sent ? styles.roleHomeroom : ''}`}>{x.sent ? '보냄' : '보내기 전'}</span>
+                    </td>
+                    <td>
+                      <button type="button" className={styles.dutyBtn} onClick={() => setOpen(open === x.id ? undefined : x.id)}>
+                        {open === x.id ? '접기' : '메시지 보기'}
+                      </button>
+                    </td>
+                  </tr>
+                  {open === x.id && (
+                    <tr>
+                      <td />
+                      <td colSpan={3}>
+                        <div className={styles.chatBubble}>
+                          <div dangerouslySetInnerHTML={{ __html: safeChatHtml(x.message) }} />
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </React.Fragment>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}

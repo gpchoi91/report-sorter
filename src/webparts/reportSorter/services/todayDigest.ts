@@ -198,7 +198,7 @@ export async function refreshDigests(env: IDigestEnv, opt: { emails?: string[]; 
     const changesFor = (email: string): string[] => {
       const out: string[] = [];
       items
-        .filter((x) => (x.fields.ToEmail || '').toLowerCase() === email && !isDigestTitle(x.fields.Title) && (x.fields.Title || '').indexOf('당번') !== 0)
+        .filter((x) => (x.fields.ToEmail || '').toLowerCase() === email && !isDigestTitle(x.fields.Title) && (x.fields.Title || '').indexOf('당번') !== 0 && (x.fields.Title || '').indexOf('감독') !== 0)
         .forEach((x) => noticeLines(htmlToText(x.fields.Message || '')).forEach((l) => out.indexOf(l) < 0 && out.push(l)));
       return out;
     };

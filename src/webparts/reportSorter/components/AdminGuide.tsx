@@ -187,6 +187,23 @@ export function AdminAutomation({ graph, config }: IProps): React.ReactElement {
           </li>
           <li>저장 후 &apos;테스트&apos;로 한 번 돌려 보세요. 알림은 &apos;Workflows&apos; 이름으로 도착합니다.</li>
         </ol>
+        <h4>시험 감독 알림의 채널 예약 게시를 쓰려면 — 위 흐름에 한 번만 더하기</h4>
+        <p className={styles.muted}>
+          시험 감독 알림은 채널에 올릴 줄의 받는 사람을 <code>channel|팀 id|채널 id</code>로 적어 둡니다. 위 흐름의 &apos;각각에 적용&apos; 안을 이렇게 바꿉니다.
+        </p>
+        <ol>
+          <li>
+            &apos;메시지 게시&apos; 앞에 <b>조건</b>을 넣습니다: <code>{"startsWith(items('각각에_적용')?['ToEmail'], 'channel|')"}</code> 이 <b>true</b>와 같음.
+          </li>
+          <li>
+            <b>예</b> 쪽: <b>Microsoft Teams › 채팅 또는 채널에서 메시지 게시</b>, 게시자 <b>흐름 봇</b>, 게시 위치 <b>Channel</b>, 팀 = 사용자 지정 값{' '}
+            <code>{"split(items('각각에_적용')?['ToEmail'], '|')[1]"}</code>, 채널 = 사용자 지정 값 <code>{"split(items('각각에_적용')?['ToEmail'], '|')[2]"}</code>, 메시지 ={' '}
+            <b>메시지</b>.
+          </li>
+          <li>
+            <b>아니요</b> 쪽: 원래 있던 &apos;흐름 봇과 채팅&apos; 메시지 게시를 옮겨 둡니다. &apos;항목 업데이트(보냄 = 예)&apos;는 조건 밖(아래)에 그대로 둡니다.
+          </li>
+        </ol>
         <p className={styles.muted}>
           목록을 직접 만들 때는 열을 <code>NotifyDate</code>(한 줄 텍스트), <code>ToEmail</code>(한 줄 텍스트), <code>Message</code>(여러 줄
           텍스트, 일반 텍스트), <code>Sent</code>(예/아니요, 기본 아니요), <code>Sender</code>(한 줄 텍스트) 이름으로 먼저 만든 뒤 표시 이름을 바꾸세요.

@@ -128,6 +128,7 @@ const FEATURE_NAME: { [k: string]: string } = {
   schedule: '시간표 확인',
   enrollment: '학적변동',
   duty: '지도 당번',
+  exam: '시험 감독 알림',
   circular: '회람 확인',
   rooms: '특별실 예약',
   survey: '설문 결과 모으기',
@@ -237,6 +238,13 @@ function PeopleTab(props: IProps): React.ReactElement {
       desc: '학적변동 입력 탭이 보이고 엑셀에 기록·채널 알림을 할 수 있는 선생님입니다.',
       list: enrollManagers(data.settings),
       apply: (s, l) => ({ ...s, enrollment: { ...(s.enrollment || {}), managers: l } })
+    },
+    {
+      key: 'exam.managers',
+      role: '시험 감독 알림 담당자',
+      desc: '시험 감독 알림 타일이 보이고, 감독배정표를 올려 감독 선생님께 예약 채팅과 채널 게시를 합니다.',
+      list: (data.settings.exam && data.settings.exam.managers) || [],
+      apply: (s: IAppSettings, l: IPerson[]): IAppSettings => ({ ...s, exam: { ...(s.exam || {}), managers: l } })
     },
     ...DUTY_KINDS.map((k) => ({
       key: `duty.managers.${k.key}`,
@@ -515,7 +523,7 @@ const WHO_OPTIONS: { key: GuideWho; text: string }[] = [
   { key: 'admin', text: '관리자만' }
 ];
 /** 담당자가 있어 '관리자·담당자만' 줄이 뜻이 있는 기능 */
-const MANAGED_GUIDES = ['classChange', 'enrollment', 'duty'];
+const MANAGED_GUIDES = ['classChange', 'enrollment', 'duty', 'exam'];
 type Viewer = 'teacher' | 'manager' | 'admin';
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 

@@ -7,7 +7,6 @@ import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, 
 import styles from './ReportSorter.module.scss';
 import { IReportSorterProps } from './IReportSorterProps';
 import { IAppData, adminList, featureState, isAdmin, isClassChangeManager, loadAppData, orderFeatures } from '../services/config';
-import { IDriveItem } from '../services/graph';
 import { AdminView, DEFAULT_SOON } from './AdminView';
 import { shortName } from '../services/classify';
 import { UploadView } from './UploadView';
@@ -19,9 +18,11 @@ import { ScheduleView } from './ScheduleView';
 import { ClassChangeView } from './ClassChangeView';
 import { EnrollmentView } from './EnrollmentView';
 import { DutyView } from './DutyView';
+import { ExamView, isExamManager } from './ExamView';
 import { CircularView } from './CircularView';
 import { RoomsView } from './RoomsView';
-import { TodayCard } from './TodayCard';
+import { TodayCard, TODAY_BOXES } from './TodayCard';
+import { Sheet } from './Sheet';
 import { SurveyView } from './SurveyView';
 import { isDutyManager } from '../services/duty';
 import { FeedbackButton } from './Feedback';
@@ -30,7 +31,7 @@ import { Guide, GuideContext, HelpToggle, Rich } from './Guide';
 import { isoDate } from '../services/dates';
 import { featureName } from '../services/guides';
 
-type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'lookup' | 'schedule' | 'duty' | 'circular' | 'rooms' | 'survey' | 'admin';
+type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'lookup' | 'schedule' | 'duty' | 'exam' | 'circular' | 'rooms' | 'survey' | 'admin';
 
 export const APP_NAME = '대진고 편의 기능';
 
@@ -100,6 +101,15 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     who: '모든 선생님(정하기·처리는 담당 선생님)',
     desc: '경건반 감독·중식지도·아침 정문지도 당번을 확인하고, 사정이 생기면 변경을 요청합니다. 담당자가 수락하면 당번표가 바뀝니다.',
     color: '#ea580c',
+    managersOnly: true
+  },
+  {
+    key: 'exam',
+    icon: '📝',
+    title: '시험 감독 알림',
+    who: '시험 담당 선생님(관리자가 지정)',
+    desc: '중간·기말고사와 모의고사 감독배정 엑셀을 올리면 선생님마다 시험 날 아침 감독(교시·과목·학년반·정/부, 복도·본부·대기)을 채팅으로 알리고, 채널에 배정표를 올립니다.',
+    color: '#9333ea',
     managersOnly: true
   },
   {
@@ -195,7 +205,6 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
       return undefined;
     }
   });
-  const [rootItem, setRootItem] = React.useState<IDriveItem | undefined>();
 
   const load = React.useCallback(() => {
     setError(undefined);
@@ -207,15 +216,6 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
 
   React.useEffect(load, [load]);
 
-  // 17. 학생보고서 폴더 바로가기
-  React.useEffect(() => {
-    if (!data) return;
-    props.graph
-      .getItemByPath(data.driveId, props.config.rootFolder)
-      .then(setRootItem)
-      .catch(() => undefined);
-  }, [data, props.graph, props.config.rootFolder]);
-
   // 오늘 한눈에 아침 채팅: 하루 처음 앱을 연 사람이 신청한 분들 것을 앞으로 평일 5일치 맞춰 둔다
   const dataReady = !!data;
   React.useEffect(() => {
@@ -225,10 +225,18 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
 
   // 선생님마다 처음 화면에서 닫아 둔 기능(사용자 설정에 저장)
   const [myHidden, setMyHidden] = React.useState<string[]>([]);
-  const [pickTiles, setPickTiles] = React.useState(false);
+  const [todayHidden, setTodayHidden] = React.useState<string[]>([]);
+  const [mySettings, setMySettings] = React.useState(false);
   React.useEffect(() => {
-    if (data) setMyHidden(userGet('myHiddenTiles') || []);
+    if (!data) return;
+    setMyHidden(userGet('myHiddenTiles') || []);
+    setTodayHidden(userGet('todayHidden') || []);
   }, [data]);
+  const toggleBox = (k: string): void => {
+    const next = todayHidden.indexOf(k) >= 0 ? todayHidden.filter((x) => x !== k) : todayHidden.concat(k);
+    setTodayHidden(next);
+    userSet('todayHidden', next);
+  };
   const toggleTile = (k: string): void => {
     const next = myHidden.indexOf(k) >= 0 ? myHidden.filter((x) => x !== k) : myHidden.concat(k);
     setMyHidden(next);
@@ -250,7 +258,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const manager = !!data && isClassChangeManager(props.config, data, myName);
   const dutyManager = !!data && isDutyManager(props.config, data, myName);
   /** 담당자가 있는 기능: 그 기능의 담당자인지 */
-  const managerOf = (key: Role): boolean => (key === 'classChange' ? manager : key === 'duty' ? dutyManager : false);
+  const examManager = !!data && isExamManager(props.config, data);
+  const managerOf = (key: Role): boolean => (key === 'classChange' ? manager : key === 'duty' ? dutyManager : key === 'exam' ? examManager : false);
   /** 타일 상태: open = 쓸 수 있음, paused = '점검 중' 회색 타일, hidden = 안 보임 */
   const tileState = (f: (typeof FEATURES)[number]): 'open' | 'paused' | 'hidden' => {
     if (!data) return 'hidden';
@@ -349,11 +358,9 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 </p>
               </div>
               <div className={styles.welcomeBtns}>
-                {rootItem && (
-                  <a className={styles.folderBtn} href={rootItem.webUrl} target="_blank" rel="noreferrer">
-                    📁 {props.config.rootFolder} 폴더 열기
-                  </a>
-                )}
+                <button type="button" className={styles.folderBtn} onClick={() => setMySettings(true)} title="처음 화면에 보일 기능, 오늘 한눈에 보일 칸, 아침 채팅을 정합니다(나에게만 적용)">
+                  ⚙️ 내 설정
+                </button>
               </div>
             </div>
             {notice && (
@@ -368,30 +375,39 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               myName={myName}
               showDuty={canUse('duty')}
               canOpen={canUse}
-              headExtra={<DigestButton compact graph={props.graph} config={props.config} data={data} myName={myName} showDuty={canUse('duty')} link={featureLink(props.appLink, 'today')} />}
+              hidden={todayHidden}
               onOpen={(key) => choose(key as Role)}
               forceOpen={linkFeature === 'today'}
             />
             <Guide id="home" />
-            <div className={styles.myTilesBar}>
-              <button type="button" className={styles.todayDigestBtn} onClick={() => setPickTiles(!pickTiles)} title="처음 화면에 보일 기능을 고릅니다(나에게만 적용)">
-                ⚙️ 내 화면 기능 고르기{myHidden.length ? ` · 닫아 둔 기능 ${myHidden.length}개` : ''}
-              </button>
-            </div>
-            {pickTiles && (
-              <div className={styles.todayPick}>
-                <span className={styles.muted}>처음 화면에 보일 기능(나에게만, 다시 켜면 돌아옵니다):</span>
-                {features
-                  .filter((f) => f.key !== 'admin')
-                  .map((f) => (
-                    <label key={f.key} className={styles.todayPickItem}>
-                      <input type="checkbox" checked={myHidden.indexOf(f.key) < 0} onChange={() => toggleTile(f.key)} /> {f.icon} {f.title}
+            {mySettings && (
+              <Sheet title="⚙️ 내 설정" onClose={() => setMySettings(false)} width={560}>
+                <p className={styles.muted} style={{ marginTop: 0 }}>
+                  나에게만 적용됩니다. 고르면 바로 저장됩니다.
+                </p>
+                <h4 className={styles.mySetHead}>🧩 처음 화면에 보일 기능</h4>
+                <div className={styles.todayPick}>
+                  {features
+                    .filter((f) => f.key !== 'admin')
+                    .map((f) => (
+                      <label key={f.key} className={styles.todayPickItem}>
+                        <input type="checkbox" checked={myHidden.indexOf(f.key) < 0} onChange={() => toggleTile(f.key)} /> {f.icon} {f.title}
+                      </label>
+                    ))}
+                </div>
+                <h4 className={styles.mySetHead}>📋 오늘 한눈에 보일 칸</h4>
+                <div className={styles.todayPick}>
+                  {TODAY_BOXES.filter((b) => b.k !== 'duty' || canUse('duty')).map((b) => (
+                    <label key={b.k} className={styles.todayPickItem}>
+                      <input type="checkbox" checked={todayHidden.indexOf(b.k) < 0} onChange={() => toggleBox(b.k)} /> {b.t}
                     </label>
                   ))}
-                <button type="button" className={styles.todayFold} onClick={() => setPickTiles(false)}>
-                  닫기
-                </button>
-              </div>
+                </div>
+                <h4 className={styles.mySetHead}>💬 오늘 한눈에 아침 채팅</h4>
+                <div>
+                  <DigestButton graph={props.graph} config={props.config} data={data} myName={myName} showDuty={canUse('duty')} link={featureLink(props.appLink, 'today')} />
+                </div>
+              </Sheet>
             )}
             <div className={styles.roleGrid}>
               {features.filter((f) => myHidden.indexOf(f.key) < 0).map((f) => {
@@ -507,6 +523,9 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
         {data && feature && role === 'survey' && <SurveyView data={data} graph={props.graph} config={props.config} appName={APP_NAME} appLink={props.appLink} />}
         {data && feature && role === 'rooms' && (
           <RoomsView data={data} graph={props.graph} config={props.config} appName={APP_NAME} appLink={props.appLink} onSettings={(settings) => setData({ ...data, settings })} />
+        )}
+        {data && feature && role === 'exam' && (
+          <ExamView data={data} graph={props.graph} config={props.config} appName={APP_NAME} appLink={props.appLink} onSettings={(settings) => setData({ ...data, settings })} />
         )}
         {data && feature && role === 'duty' && (
           <DutyView

@@ -27,9 +27,18 @@ export interface ITodayCardProps {
   onOpen: (key: string) => void;
   /** 채팅 링크(today)로 열었으면 접혀 있어도 펼쳐서 보여 준다 */
   forceOpen?: boolean;
-  /** 머리줄 오른쪽(접기 앞)에 둘 단추: 아침 채팅 신청 */
-  headExtra?: React.ReactNode;
+  /** 선생님이 닫아 둔 칸(처음 화면 ⚙️ 내 설정에서 고름) */
+  hidden: string[];
 }
+
+/** 오늘 한눈에 칸(⚙️ 내 설정에서 켜고 끔) */
+export const TODAY_BOXES: { k: string; t: string }[] = [
+  { k: 'classes', t: '📚 내 수업' },
+  { k: 'changes', t: '📅 바뀐 수업' },
+  { k: 'duty', t: '🧹 내 당번' },
+  { k: 'week', t: '🏫 이번 주 학사일정' },
+  { k: 'meal', t: '🍚 급식' }
+];
 
 /** 그날이 든 주 월~금 */
 function weekOf(date: string): { from: string; to: string } {
@@ -45,15 +54,9 @@ function weekOf(date: string): { from: string; to: string } {
 export function TodayCard(props: ITodayCardProps): React.ReactElement {
   const { graph, config, data, myName, showDuty } = props;
   const [folded, setFolded] = React.useState<boolean>(!props.forceOpen && !!userGet('todayFolded'));
-  // 선생님마다 보고 싶은 칸만(사용자 설정에 저장)
-  const [hidden, setHidden] = React.useState<string[]>(() => userGet('todayHidden') || []);
-  const [picking, setPicking] = React.useState(false);
+  // 선생님마다 보고 싶은 칸만(처음 화면 ⚙️ 내 설정, 사용자 설정에 저장)
+  const hidden = props.hidden;
   const shows = (k: string): boolean => hidden.indexOf(k) < 0;
-  const toggleBox = (k: string): void => {
-    const next = shows(k) ? hidden.concat(k) : hidden.filter((x) => x !== k);
-    setHidden(next);
-    userSet('todayHidden', next);
-  };
   const target = React.useMemo(() => targetDay(), []);
   const [classes, setClasses] = React.useState<Part<{ slots: ISlot[] }>>({ st: 'loading' });
   const [changes, setChanges] = React.useState<Part<string[]>>({ st: 'loading' });
@@ -135,37 +138,11 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
           {title} <span className={styles.todayDate}>{dayLabel(target.date)}</span>
         </h3>
         <span className={styles.todayHeadBtns}>
-          {/* 아침 채팅 단추·창을 눌러도 접히지 않게 */}
-          <span onClick={(e) => e.stopPropagation()}>{props.headExtra}</span>
-          <button
-            type="button"
-            className={styles.todayFold}
-            onClick={(e) => {
-              e.stopPropagation();
-              setPicking(!picking);
-            }}
-            title="오늘 한눈에에 보일 칸을 고릅니다(나에게만 적용)"
-          >
-            ⚙️ 보일 칸
-          </button>
           <button type="button" className={styles.todayFold} onClick={() => fold(true)} title="접어 두면 다음에도 접힌 채로 보입니다">
             접기 ▴
           </button>
         </span>
       </div>
-      {picking && (
-        <div className={styles.todayPick}>
-          <span className={styles.muted}>보일 칸(나에게만):</span>
-          {[{ k: 'classes', t: '📚 내 수업', on: true }, { k: 'changes', t: '📅 바뀐 수업', on: true }, { k: 'duty', t: '🧹 내 당번', on: showDuty }, { k: 'week', t: '🏫 이번 주 학사일정', on: showWeek }, { k: 'meal', t: '🍚 급식', on: showMeal }].filter((b) => b.on).map((b) => (
-            <label key={b.k} className={styles.todayPickItem}>
-              <input type="checkbox" checked={shows(b.k)} onChange={() => toggleBox(b.k)} /> {b.t}
-            </label>
-          ))}
-          <button type="button" className={styles.todayFold} onClick={() => setPicking(false)}>
-            닫기
-          </button>
-        </div>
-      )}
       <div className={styles.todayGrid}>
         {shows('classes') && (
         <div className={styles.todayBox}>
