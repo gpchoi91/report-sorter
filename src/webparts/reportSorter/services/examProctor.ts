@@ -258,6 +258,8 @@ export function examMessageHtml(o: {
   today?: boolean;
   /** 개인 채팅에도 붙일 감독배정표(눌러서 여는 링크) */
   file?: { name: string; url: string };
+  /** 담당자가 덧붙이는 말 */
+  extra?: string;
 }): string {
   const lines = o.duties.map((d) => `· ${esc(d.text)}`).join('<br>');
   const where = o.channelName ? `Teams <b>${esc(o.channelName)}</b> 채널` : 'Teams 채널';
@@ -265,9 +267,16 @@ export function examMessageHtml(o: {
     `<p><b>[${esc(o.appName)}에서 보내는 알림]</b></p>` +
     `<p>${esc(o.name)} 선생님, ${o.today === false ? '' : '오늘 '}${examDayLabel(o.date)} ${esc(o.examName)} 감독 안내입니다.</p>` +
     `<p>${lines}</p>` +
+    extraHtml(o.extra) +
     `<p>자세한 사항은 ${where}에 올라간 감독배정표 첨부파일을 꼭 확인해 주세요.</p>` +
     (o.file ? `<p>📎 첨부: <a href="${esc(o.file.url)}">${esc(o.file.name)}</a></p>` : '')
   );
+}
+
+/** 덧붙이는 말(줄바꿈 유지) */
+function extraHtml(t?: string): string {
+  const v = (t || '').trim();
+  return v ? `<p>${esc(v).replace(/\n/g, '<br>')}</p>` : '';
 }
 
 export function examChannelHtml(o: {
@@ -280,12 +289,14 @@ export function examChannelHtml(o: {
   /** 예약 게시(흐름)는 배너를 못 쓰므로 제목·그림을 글 안에 넣는다 */
   title?: string;
   imagesHtml?: string;
+  extra?: string;
 }): string {
   return (
     (o.title ? `<h2>${esc(o.title)}</h2>` : '') +
     (o.imagesHtml || '') +
     `<p><b>${examDayLabel(o.date)} ${esc(o.examName)} 감독배정표</b></p>` +
     `<p>감독 선생님 ${o.count}분께는 개인 채팅으로도 안내했습니다. 자세한 배정은 첨부파일을 확인해 주세요.</p>` +
+    extraHtml(o.extra) +
     `<p>📎 <a href="${esc(o.fileUrl)}">${esc(o.fileName)}</a></p>` +
     `<p style="color:#6b7280">${esc(o.appName)}에서 올림</p>`
   );

@@ -78,6 +78,8 @@ export function ExamView(props: IProps): React.ReactElement {
   const [personal, setPersonal] = React.useState<When>('morning');
   const [chWhen, setChWhen] = React.useState<When>('morning');
   const [personalTime, setPersonalTime] = React.useState(DEFAULT_TIME);
+  const [extra, setExtra] = React.useState('');
+  const [chExtra, setChExtra] = React.useState('');
   const [chTime, setChTime] = React.useState(DEFAULT_TIME);
   const [attachPersonal, setAttachPersonal] = React.useState(true);
   const [readOnly, setReadOnly] = React.useState(true);
@@ -153,7 +155,8 @@ export function ExamView(props: IProps): React.ReactElement {
       duties: p.duties,
       channelName: channel && channel.channelName,
       today: when === 'morning' || date === today,
-      file: attachPersonal && file ? { name: file.name, url: fileUrl || '#' } : undefined
+      file: attachPersonal && file ? { name: file.name, url: fileUrl || '#' } : undefined,
+      extra
     });
 
   const loadImage = async (f: File | undefined): Promise<void> => {
@@ -244,7 +247,7 @@ export function ExamView(props: IProps): React.ReactElement {
           }
         }
       if (chWhen !== 'none' && channel && uploaded) {
-        const base = { appName: props.appName, date, examName, fileName: uploaded.name, fileUrl: fileUrl || uploaded.webUrl, count: n };
+        const base = { appName: props.appName, date, examName, fileName: uploaded.name, fileUrl: fileUrl || uploaded.webUrl, count: n, extra: chExtra };
         if (chWhen === 'morning') {
           // 흐름은 알림 배너를 못 올리므로, 배너 제목은 큰 글씨로·배경 이미지는 줄여서 글 안에 넣는다
           const title = subject.trim() || undefined;
@@ -451,6 +454,17 @@ export function ExamView(props: IProps): React.ReactElement {
                   { key: 'none', text: '보내지 않기' }
                 ]}
               />
+              {personal !== 'none' && (
+                <TextField
+                  label="개인 채팅에 덧붙일 말(선택)"
+                  multiline
+                  autoAdjustHeight
+                  value={extra}
+                  onChange={(_, v) => setExtra(v || '')}
+                  placeholder="예: 감독 전 8시 10분까지 고사본부에 모여 주세요."
+                  styles={{ root: { width: 320, marginTop: 6 } }}
+                />
+              )}
               {personal === 'morning' && (
                 <Dropdown
                   label="개인 채팅 예약 시간"
@@ -472,6 +486,16 @@ export function ExamView(props: IProps): React.ReactElement {
                   { key: 'none', text: '올리지 않기' }
                 ]}
               />
+              {chWhen !== 'none' && (
+                <TextField
+                  label="채널 알림에 덧붙일 말(선택)"
+                  multiline
+                  autoAdjustHeight
+                  value={chExtra}
+                  onChange={(_, v) => setChExtra(v || '')}
+                  styles={{ root: { width: 320, marginTop: 6 } }}
+                />
+              )}
               {chWhen === 'morning' && (
                 <Dropdown
                   label="채널 게시 예약 시간"
