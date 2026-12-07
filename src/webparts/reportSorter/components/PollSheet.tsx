@@ -101,7 +101,9 @@ export function PollSheet(props: IProps): React.ReactElement {
   const footer =
     phase === 'done' && done ? (
       <>
-        {props.onShow && <PrimaryButton text="📊 결과 보기" onClick={() => props.onShow && props.onShow(done.poll.id)} />}
+        {props.onShow && (
+          <PrimaryButton text={done.poll.to.some((x) => x.email.toLowerCase() === myEmail) ? '🗳️ 내 투표·결과 보기' : '📊 결과 보기'} onClick={() => props.onShow && props.onShow(done.poll.id)} />
+        )}
         <DefaultButton text="닫기" onClick={props.onClose} />
       </>
     ) : (
@@ -120,12 +122,16 @@ export function PollSheet(props: IProps): React.ReactElement {
       {phase === 'done' && done ? (
         <MessageBar messageBarType={done.sent.fail.length ? MessageBarType.warning : MessageBarType.success} isMultiline>
           &lsquo;{done.poll.question}&rsquo; 투표를 {done.sent.ok}명에게 보냈습니다.
+          {done.poll.to.some((x) => x.email.toLowerCase() === myEmail) && ' 선생님 투표는 아래 「내 투표·결과 보기」에서 하세요.'}
           {done.sent.fail.length > 0 && ` 보내지 못한 분: ${done.sent.fail.join(', ')}`} 결과는 <b>투표</b> 탭에서 봅니다.
         </MessageBar>
       ) : (
         <div>
           <p className={styles.muted} style={{ marginTop: 0 }}>
-            받는 분: <b>{targets.map((t) => t.name).join(', ')}</b> ({targets.length}명) · 채팅의 <b>투표하기</b> 단추를 누르면 이 앱이 열려 투표합니다.
+            받는 분: <b>{targets.map((t) => t.name).join(', ')}</b> ({targets.length}명) · 투표하는 분{' '}
+            <b>{d.includeMe ? `${targets.length + 1}명(나 포함)` : `${targets.length}명`}</b>
+            <br />
+            받는 분은 채팅의 <b>투표하기</b> 단추를 누르면 이 앱이 열려 투표합니다.
           </p>
           <TextField label="질문" placeholder="예: 다음 협의회는 언제가 좋을까요?" value={d.question} onChange={(_, v) => set({ question: v || '' })} disabled={phase !== 'edit'} autoFocus />
           <div className={styles.pollOpts} ref={boxRef}>
@@ -170,7 +176,10 @@ export function PollSheet(props: IProps): React.ReactElement {
             <Checkbox label="여러 개 고를 수 있게" checked={d.multi} onChange={(_, v) => set({ multi: !!v })} disabled={phase !== 'edit'} />
             <Checkbox label="익명 (누가 무엇을 골랐는지 앱에 보이지 않음)" checked={d.anonymous} onChange={(_, v) => set({ anonymous: !!v })} disabled={phase !== 'edit'} />
             <Checkbox label="투표한 분께도 결과 보이기" checked={d.showResults} onChange={(_, v) => set({ showResults: !!v })} disabled={phase !== 'edit'} />
-            <Checkbox label="나도 투표하기" checked={d.includeMe} onChange={(_, v) => set({ includeMe: !!v })} disabled={phase !== 'edit'} />
+            <div>
+              <Checkbox label="나도 투표하기" checked={d.includeMe} onChange={(_, v) => set({ includeMe: !!v })} disabled={phase !== 'edit'} />
+              {d.includeMe && <div className={styles.muted} style={{ marginLeft: 28 }}>나에게는 채팅이 가지 않습니다. 보낸 뒤 투표 탭 › 받은 투표에서 투표하세요.</div>}
+            </div>
             <div className={styles.pollDue}>
               <Checkbox label="마감일" checked={useDue} onChange={(_, v) => setUseDue(!!v)} disabled={phase !== 'edit'} />
               {useDue && (
