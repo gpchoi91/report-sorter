@@ -272,6 +272,32 @@ function BookDialog(
   const pickedDays = Array.from(new Set(cells.map((k) => Number(k.split('|')[0])))).sort((a, b) => a - b);
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState<string | undefined>();
+  /** 고른 칸 중 이미 다른 분이 잡은 칸(고를 때마다 먼저 확인) */
+  const [clashes, setClashes] = React.useState<string[] | undefined>();
+  const clashText = (c: { key: string; booking: IBooking }): string => {
+    const x = splitSlot(c.key);
+    return `${shortDay(x.date)} ${x.period}교시(${c.booking.by})`;
+  };
+  const slotSig = JSON.stringify(slotsOf());
+  React.useEffect(() => {
+    const list = JSON.parse(slotSig) as { date: string; period: number }[];
+    if (!list.length) {
+      setClashes([]);
+      return undefined;
+    }
+    let alive = true;
+    setClashes(undefined);
+    const t = setTimeout(() => {
+      store
+        .findClashes(room.id, list, me.email)
+        .then((c) => alive && setClashes(c.map(clashText)))
+        .catch(() => alive && setClashes([]));
+    }, 250);
+    return () => {
+      alive = false;
+      clearTimeout(t);
+    };
+  }, [slotSig]);
   const [notify, setNotify] = React.useState<IRoomNotify>({ on: false, ids: [], note: '' });
   const teachersRef = React.useRef<ITeacher[]>([]);
   /** 이번 주 그 칸을 다른 분이 잡았으면 */
@@ -297,12 +323,15 @@ function BookDialog(
     setErr(undefined);
     const slots = slotsOf();
     try {
-      const r = await store.bookMany(room.id, slots, { by: me.name, byEmail: me.email, what: what.trim(), at: new Date().toISOString() });
+      // 겹치는 칸이 하나라도 있으면 예약도 안내도 하지 않는다
+      const r = await store.bookAll(room.id, slots, { by: me.name, byEmail: me.email, what: what.trim(), at: new Date().toISOString() });
+      if (r.clashes.length) {
+        setClashes(r.clashes.map(clashText));
+        setErr('이미 다른 선생님이 예약한 칸이 있어 예약하지 않았습니다. 겹치는 칸을 빼고 다시 눌러 주세요.');
+        setBusy(false);
+        return;
+      }
       audit('rooms', '특별실 예약', r.ok.length, `${room.name} ${at.date}`);
-      const clash = r.clashes.map((c) => {
-        const s = splitSlot(c.key);
-        return `${shortDay(s.date)} ${s.period}교시(${c.booking.by})`;
-      });
       // 안내 채팅(켰을 때만, 실제로 잡은 칸만 알린다)
       let sent = '';
       if (notify.on && notify.ids.length && r.ok.length) {
@@ -325,8 +354,8 @@ function BookDialog(
       const w = weeks === 1 ? await store.week(room.id, p.week.week).catch(() => undefined) : undefined;
       p.onDone(
         w,
-        `${room.name} ${r.ok.length}칸을 예약했습니다.${clash.length ? ` 이미 예약돼 있어 못 잡은 칸: ${clash.join(', ')}` : ''}${sent}`,
-        !clash.length
+        `${room.name} ${r.ok.length}칸을 예약했습니다.${sent}`,
+        true
       );
     } catch (e) {
       setErr((e as Error).message);
@@ -344,7 +373,7 @@ function BookDialog(
         <>
           <PrimaryButton
             text={busy ? '예약 중...' : `${slotsOf().length}칸 예약${notify.on && notify.ids.length ? ` + ${notify.ids.length}분께 안내` : ''}`}
-            disabled={busy || !slotsOf().length || (notify.on && !notify.ids.length)}
+            disabled={busy || !slotsOf().length || clashes === undefined || clashes.length > 0 || (notify.on && !notify.ids.length)}
             onClick={go}
           />
           <DefaultButton text="닫기" onClick={p.onDismiss} />
@@ -414,6 +443,14 @@ function BookDialog(
         busy={busy}
         preview={noticeFor(slotsOf())}
       />
+      {clashes === undefined && slotsOf().length > 0 && <div className={styles.muted} style={{ marginTop: 8 }}>겹치는 예약이 있는지 확인하는 중…</div>}
+      {clashes && clashes.length > 0 && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 10 } }}>
+          이미 예약된 칸이 있어 예약할 수 없습니다: {clashes.join(', ')}
+          <br />
+          겹치는 칸을 빼거나 반복 주 수를 줄이면 예약 단추가 켜집니다. 안내 채팅도 예약이 되어야 갑니다.
+        </MessageBar>
+      )}
       {err && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 10 } }}>
           {err}

@@ -187,6 +187,62 @@ export class RoomStore {
     return { ok, clashes };
   }
 
+  /** 이 칸들 가운데 다른 분이 이미 잡은 칸(예약 전에 먼저 확인) */
+  public async findClashes(roomId: string, slots: { date: string; period: number }[], byEmail: string): Promise<{ key: string; booking: IBooking }[]> {
+    const weeks: string[] = [];
+    slots.forEach((x) => weeks.indexOf(mondayOf(x.date)) < 0 && weeks.push(mondayOf(x.date)));
+    const got = await Promise.all(weeks.map((w) => this.week(roomId, w)));
+    const out: { key: string; booking: IBooking }[] = [];
+    for (const x of slots) {
+      const w = got[weeks.indexOf(mondayOf(x.date))];
+      const key = slotKey(x.date, x.period);
+      const cur = w.slots[key];
+      if (cur && cur.byEmail !== byEmail) out.push({ key, booking: cur });
+    }
+    return out;
+  }
+
+  /**
+   * 모두 잡거나 하나도 잡지 않는다. 겹치는 칸이 하나라도 있으면 아무것도 저장하지 않고 clashes로 알려 준다
+   * (주를 나눠 저장하다 그사이 다른 분이 잡았으면 앞서 잡은 칸을 되돌린다).
+   */
+  public async bookAll(roomId: string, slots: { date: string; period: number }[], b: IBooking): Promise<{ ok: string[]; clashes: { key: string; booking: IBooking }[] }> {
+    const first = await this.findClashes(roomId, slots, b.byEmail);
+    if (first.length) return { ok: [], clashes: first };
+    const byWeek: { [week: string]: string[] } = {};
+    for (const x of slots) (byWeek[mondayOf(x.date)] = byWeek[mondayOf(x.date)] || []).push(slotKey(x.date, x.period));
+    const done: { week: string; keys: string[] }[] = [];
+    for (const week of Object.keys(byWeek).sort()) {
+      let bad: { key: string; booking: IBooking }[] = [];
+      await this.modify(roomId, week, (x) => {
+        bad = [];
+        for (const key of byWeek[week]) {
+          const cur = x.slots[key];
+          if (cur && cur.byEmail !== b.byEmail) bad.push({ key, booking: cur });
+        }
+        if (bad.length) return false;
+        for (const key of byWeek[week]) x.slots[key] = b;
+        return true;
+      });
+      if (bad.length) {
+        // 앞서 잡은 주를 되돌린다(이번에 넣은 것만)
+        for (const d of done)
+          await this.modify(roomId, d.week, (x) => {
+            let any = false;
+            for (const key of d.keys)
+              if (x.slots[key] && x.slots[key].at === b.at && x.slots[key].byEmail === b.byEmail) {
+                delete x.slots[key];
+                any = true;
+              }
+            return any;
+          }).catch(() => undefined);
+        return { ok: [], clashes: bad };
+      }
+      done.push({ week, keys: byWeek[week] });
+    }
+    return { ok: slots.map((x) => slotKey(x.date, x.period)), clashes: [] };
+  }
+
   /** 예약 취소. who가 있으면 그분 예약일 때만 */
   public async cancel(roomId: string, date: string, period: number, who?: string): Promise<IRoomWeek> {
     const key = slotKey(date, period);
