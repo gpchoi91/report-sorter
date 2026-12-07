@@ -9,9 +9,9 @@ import { Graph, isStatus } from './graph';
 export const CALENDAR_SCOPES = ['https://graph.microsoft.com/Calendars.ReadWrite'];
 export const KST = 'Korea Standard Time';
 
-/** 일정 도우미가 보여 주는 시간: 07:00~19:00, 30분 칸 */
-export const DAY_START = 7 * 60;
-export const DAY_END = 19 * 60;
+/** 일정 도우미가 보여 주는 시간: 08:00~16:00(사용자 요청), 30분 칸 */
+export const DAY_START = 8 * 60;
+export const DAY_END = 16 * 60;
 export const STEP = 30;
 
 export interface IMeetingDraft {

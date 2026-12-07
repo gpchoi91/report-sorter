@@ -45,19 +45,19 @@ describe('모임 예약', () => {
     expect(meetingHtml({ d: { ...d, note: '' } })).not.toContain('blockquote');
   });
 
-  it('바쁜 시간 칸', () => {
-    expect(slotCount()).toBe(24);
-    const view = '0000000000000000222200000';
+  it('바쁜 시간 칸(08:00~16:00, 30분)', () => {
+    expect(slotCount()).toBe(16);
+    const view = '00000000000000222200';
     const a = parseAvailability(view);
-    expect(a.length).toBe(24);
-    expect(a[16]).toBe('2');
+    expect(a.length).toBe(16);
+    expect(a[14]).toBe('2');
     expect(parseAvailability('01')[5]).toBe('?');
-    expect(slotsOf('15:00', 30)).toEqual([16]);
-    expect(slotsOf('15:10', 60)).toEqual([16, 17, 18]);
-    const avail: { [e: string]: Avail[] } = { 'a@x': a, 'b@x': parseAvailability('0'.repeat(24)) };
+    expect(slotsOf('15:00', 30)).toEqual([14]);
+    expect(slotsOf('14:10', 60)).toEqual([12, 13, 14]);
+    const avail: { [e: string]: Avail[] } = { 'a@x': a, 'b@x': parseAvailability('0'.repeat(16)) };
     expect(busyAt(avail, '15:00', 30)).toEqual(['a@x']);
     expect(busyAt(avail, '14:00', 30)).toEqual([]);
-    expect(firstFree({ 'a@x': parseAvailability('2'.repeat(10) + '0'.repeat(14)) }, 60)).toBe('12:00');
+    expect(firstFree({ 'a@x': parseAvailability('2'.repeat(6) + '0'.repeat(10)) }, 60)).toBe('11:00');
   });
 
   it('바쁜 시간을 20명씩 묻는다', async () => {
@@ -66,7 +66,7 @@ describe('모임 예약', () => {
       call: async (_m: string, _p: string, body?: unknown, _h?: Record<string, string>, scopes?: string[]): Promise<unknown> => {
         const b = body as { schedules: string[] };
         calls.push({ body: b, scopes });
-        return { value: b.schedules.map((s, i) => (i === 0 ? { scheduleId: s.toUpperCase(), error: { message: 'x' } } : { scheduleId: s, availabilityView: '2'.repeat(24) })) };
+        return { value: b.schedules.map((s, i) => (i === 0 ? { scheduleId: s.toUpperCase(), error: { message: 'x' } } : { scheduleId: s, availabilityView: '2'.repeat(16) })) };
       }
     };
     const emails = Array.from({ length: 25 }, (_, i) => `t${i}@x`).concat('T1@x');
