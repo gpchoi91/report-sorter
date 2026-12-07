@@ -146,6 +146,18 @@ export function ExamView(props: IProps): React.ReactElement {
     setSubject('');
   };
 
+  const channelPreview = file
+    ? examChannelHtml({
+        appName: props.appName,
+        date,
+        examName,
+        fileName: file.name,
+        fileUrl: '#',
+        count: personal === 'none' || !plan ? 0 : plan.people.filter((p) => !!teacherOf(p.name)).length,
+        extra: chExtra
+      })
+    : '';
+
   const htmlFor = (p: IExamPerson, when: When, fileUrl?: string): string =>
     examMessageHtml({
       appName: props.appName,
@@ -550,6 +562,10 @@ export function ExamView(props: IProps): React.ReactElement {
               </div>
               {imgErr && <div className={styles.badText}>{imgErr}</div>}
               <TextField label="채널 알림에 덧붙일 말(선택)" multiline autoAdjustHeight value={chExtra} onChange={(_, v) => setChExtra(v || '')} />
+              <div className={styles.muted} style={{ marginTop: 12 }}>
+                미리 보기(채널에 올라갈 알림)
+              </div>
+              <div className={styles.chatBubble}>
               {subject.trim() && (
                 <div
                   {...dropProps}
@@ -563,12 +579,14 @@ export function ExamView(props: IProps): React.ReactElement {
                     padding: '28px 14px',
                     fontWeight: 700,
                     fontSize: 18,
-                    margin: '8px 0'
+                    marginBottom: 8
                   }}
                 >
                   {subject}
                 </div>
               )}
+                <div dangerouslySetInnerHTML={{ __html: safeChatHtml(channelPreview) }} />
+              </div>
               {chWhen === 'morning' && (
                 <p className={styles.muted}>
                   알림 배너(제목 띠·배경 이미지)는 &lsquo;지금 바로 올리기&rsquo;에서만 됩니다. 아침 예약은 흐름이 올려서 배너 대신 제목을 큰 글씨로, 배경 이미지는 줄여서 글 안에 넣습니다(iPhone Teams에선 그림이 안 보일 수 있음).
