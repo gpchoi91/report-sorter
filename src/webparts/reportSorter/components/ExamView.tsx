@@ -446,7 +446,7 @@ export function ExamView(props: IProps): React.ReactElement {
                 selectedKey={personal}
                 onChange={(_, o) => o && setPersonal(o.key as When)}
                 options={[
-                  { key: 'morning', text: '시험 날 예약(기본 아침 7:30)' },
+                  { key: 'morning', text: '시험 날 예약' },
                   { key: 'now', text: '지금 바로 보내기' },
                   { key: 'none', text: '보내지 않기' }
                 ]}
@@ -467,7 +467,7 @@ export function ExamView(props: IProps): React.ReactElement {
                 selectedKey={chWhen}
                 onChange={(_, o) => o && setChWhen(o.key as When)}
                 options={[
-                  { key: 'morning', text: '시험 날 예약(기본 아침 7:30, 파일 링크)' },
+                  { key: 'morning', text: '시험 날 예약(파일 링크)' },
                   { key: 'now', text: '지금 바로 올리기(첨부파일)' },
                   { key: 'none', text: '올리지 않기' }
                 ]}
