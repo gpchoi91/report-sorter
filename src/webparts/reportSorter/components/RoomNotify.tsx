@@ -43,6 +43,20 @@ export function RoomNotify(p: {
       <Checkbox label="선생님들께 예약 안내 채팅 보내기" checked={value.on} disabled={p.busy} onChange={(_, c) => p.onChange({ ...value, on: !!c })} />
       {value.on && (
         <div style={{ marginTop: 8 }}>
+          <TextField
+            label="덧붙일 말(선택)"
+            placeholder="자동 안내 문구 아래에 붙습니다. 예: 실험 준비물은 제가 챙기겠습니다."
+            multiline
+            rows={2}
+            value={value.note}
+            disabled={p.busy}
+            onChange={(_, v) => p.onChange({ ...value, note: v || '' })}
+          />
+          <div className={styles.muted} style={{ margin: '8px 0 4px', fontSize: 12 }}>
+            보낼 안내 미리 보기(특별실·날짜·교시·용도는 자동으로 들어갑니다)
+          </div>
+          <div className={styles.roomPreview} dangerouslySetInnerHTML={{ __html: p.preview }} />
+          <div style={{ marginTop: 12 }} />
           {err && <p className={styles.badText}>선생님 명단을 읽지 못했습니다: {err}</p>}
           {!teachers && !err && <Spinner size={SpinnerSize.small} label="선생님 명단 읽는 중..." />}
           {teachers && (
@@ -60,19 +74,6 @@ export function RoomNotify(p: {
               title={<>받는 선생님 {value.ids.length ? `${value.ids.length}명` : ''}</>}
             />
           )}
-          <TextField
-            label="덧붙일 말(선택)"
-            placeholder="자동 안내 문구 아래에 붙습니다. 예: 실험 준비물은 제가 챙기겠습니다."
-            multiline
-            rows={2}
-            value={value.note}
-            disabled={p.busy}
-            onChange={(_, v) => p.onChange({ ...value, note: v || '' })}
-          />
-          <div className={styles.muted} style={{ margin: '8px 0 4px', fontSize: 12 }}>
-            보낼 안내 미리 보기(특별실·날짜·교시·용도는 자동으로 들어갑니다)
-          </div>
-          <div className={styles.roomPreview} dangerouslySetInnerHTML={{ __html: p.preview }} />
         </div>
       )}
     </div>
