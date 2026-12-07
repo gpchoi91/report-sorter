@@ -1298,9 +1298,10 @@ function SchoolCalBox(props: IProps): React.ReactElement {
 
 function AutoTab(props: IProps): React.ReactElement {
   const { data, graph, config } = props;
-  const [chEdit, setChEdit] = React.useState(false);
+  const [chEdit, setChEdit] = React.useState<'enrollment' | 'exam' | undefined>();
   const [today, setToday] = React.useState<{ total: number; sent: number } | string | undefined>();
   const channel = data.settings.enrollment && data.settings.enrollment.channel;
+  const examChannel = data.settings.exam && data.settings.exam.channel;
 
   React.useEffect(() => {
     (async () => {
@@ -1324,8 +1325,13 @@ function AutoTab(props: IProps): React.ReactElement {
     <div>
       <h4 style={{ marginTop: 0 }}>📢 학적변동 알림 채널</h4>
       <p>
-        지금: <b>{channel ? `${channel.teamName} › ${channel.channelName}` : '정하지 않음'}</b> <DefaultButton text="채널 정하기" onClick={() => setChEdit(true)} />{' '}
+        지금: <b>{channel ? `${channel.teamName} › ${channel.channelName}` : '정하지 않음'}</b> <DefaultButton text="채널 정하기" onClick={() => setChEdit('enrollment')} />{' '}
         <LastChange settings={data.settings} k="enrollment.channel" />
+      </p>
+      <h4>📢 시험 감독 알림 채널(감독배정표 올리는 곳)</h4>
+      <p>
+        지금: <b>{examChannel ? `${examChannel.teamName} › ${examChannel.channelName}` : '정하지 않음'}</b>{' '}
+        <DefaultButton text="채널 정하기" onClick={() => setChEdit('exam')} /> <LastChange settings={data.settings} k="exam.channel" />
       </p>
       <h4>⏰ 오늘 수업 변경 당일 알림</h4>
       <p>
@@ -1341,19 +1347,20 @@ function AutoTab(props: IProps): React.ReactElement {
       {chEdit && (
         <ChannelPicker
           graph={graph}
-          initial={channel}
+          initial={chEdit === 'exam' ? examChannel : channel}
           onSave={async (ch) => {
+            const s = data.settings;
             const next = await saveSettingsAs(
               graph,
               data,
-              { ...data.settings, enrollment: { ...(data.settings.enrollment || {}), channel: ch } },
-              'enrollment.channel',
+              chEdit === 'exam' ? { ...s, exam: { ...(s.exam || {}), channel: ch } } : { ...s, enrollment: { ...(s.enrollment || {}), channel: ch } },
+              chEdit === 'exam' ? 'exam.channel' : 'enrollment.channel',
               shortName(data.me.displayName)
             );
             props.onSettings(next);
-            setChEdit(false);
+            setChEdit(undefined);
           }}
-          onDismiss={() => setChEdit(false)}
+          onDismiss={() => setChEdit(undefined)}
         />
       )}
     </div>
