@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { DefaultButton, MessageBar, MessageBarType, PrimaryButton, SearchBox, Spinner } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { IAppData, IAppSettings, ITeacherSource, saveSettingsAs } from '../services/config';
+import { IAppConfig, IAppData, IAppSettings, ITeacherSource, saveSettingsAs } from '../services/config';
+import { IPoolSyncLog, changeText, dailyPoolSync, readPoolSyncLog } from '../services/dutyPoolSync';
 import { Graph, IDirUser } from '../services/graph';
 import { shortName } from '../services/classify';
 import { ITeacher, loadTeacherList } from '../services/teachers';
@@ -235,7 +236,63 @@ export function SourceEditor(p: {
 // ---------------------------------------------------------------- 지도 당번 선생님
 
 /** 지도마다 들어가는 선생님: 그룹을 고르고 그 안에서 뺄 분을 빼서, 그 지도 당번표 엑셀 '선생님' 시트에 넣는다 */
-export function DutyPoolPanel(props: IBase & { onSettings: (s: IAppSettings) => void; kinds: IDutyKind[]; onSheet?: () => void; hideOpen?: boolean; syncAll?: boolean }): React.ReactElement {
+/** 하루 한 번 자동 반영: 마지막 확인·최근 바뀐 기록, 지금 확인하기 */
+function AutoSyncBox(p: { graph: Graph; data: IAppData; config: IAppConfig; onDone: () => void }): React.ReactElement {
+  const [log, setLog] = React.useState<IPoolSyncLog | undefined>();
+  const [busy, setBusy] = React.useState(false);
+  const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
+  const load = (): void => {
+    readPoolSyncLog(p.graph, p.data)
+      .then(setLog)
+      .catch(() => undefined);
+  };
+  React.useEffect(load, []);
+  const runNow = async (): Promise<void> => {
+    setBusy(true);
+    setMsg(undefined);
+    try {
+      const r = await dailyPoolSync(p.graph, p.config, p.data, shortName(p.data.me.displayName), true);
+      if (!r) setMsg({ ok: true, text: '그룹을 정해 둔 지도가 없어 확인할 것이 없습니다.' });
+      else if (r.error) setMsg({ ok: false, text: `확인하지 못했습니다: ${r.error}` });
+      else if (!r.changes.length) setMsg({ ok: true, text: '세 지도 엑셀 명단이 모두 그룹과 같습니다. 바꾼 것이 없습니다.' });
+      else {
+        setMsg({ ok: true, text: `반영했습니다: ${r.changes.map(changeText).join(' / ')}` });
+        p.onDone();
+      }
+      load();
+    } finally {
+      setBusy(false);
+    }
+  };
+  const recent = log ? log.runs.slice(0, 5) : [];
+  return (
+    <div className={styles.section} style={{ marginTop: 0 }}>
+      <b>🔄 하루 한 번 자동 반영</b>{' '}
+      <span className={styles.muted}>
+        하루 중 관리자나 지도 당번 담당자가 처음 앱을 열 때, 아래에서 정한 그룹·더한 분·뺀 분으로 명단을 다시 만들어 각 지도 엑셀 &lsquo;선생님&rsquo; 시트와 다를 때만 고쳐 씁니다. 짜 둔 당번표는
+        바꾸지 않습니다.
+      </span>
+      <div className={styles.ccSummary} style={{ marginTop: 6 }}>
+        <span>
+          마지막 확인: <b>{log ? `${shortStamp(new Date(log.at))} (${log.by})` : '아직 없음'}</b>
+        </span>
+        <DefaultButton text={busy ? '확인하는 중...' : '지금 확인하기'} disabled={busy} onClick={runNow} />
+      </div>
+      {recent.length > 0 && (
+        <ul style={{ margin: '6px 0 0', paddingLeft: 20 }}>
+          {recent.map((r) => (
+            <li key={r.at}>
+              {shortStamp(new Date(r.at))} 자동 반영({r.by}): {r.error ? `실패 — ${r.error}` : r.changes.map(changeText).join(' / ')}
+            </li>
+          ))}
+        </ul>
+      )}
+      <SaveMsg msg={msg} />
+    </div>
+  );
+}
+
+export function DutyPoolPanel(props: IBase & { config?: IAppConfig; onSettings: (s: IAppSettings) => void; kinds: IDutyKind[]; onSheet?: () => void; hideOpen?: boolean; syncAll?: boolean }): React.ReactElement {
   const { data, graph } = props;
   const [kind, setKind] = React.useState<IDutyKind>(props.kinds[0] || DUTY_KINDS[0]);
   const [st, setSt] = React.useState<{ busy: boolean; msg?: { ok: boolean; text: string } }>({ busy: false });
@@ -349,6 +406,18 @@ export function DutyPoolPanel(props: IBase & { onSettings: (s: IAppSettings) => 
   };
   return (
     <div>
+      {props.config && (
+        <AutoSyncBox
+          graph={graph}
+          data={data}
+          config={props.config}
+          onDone={() => {
+            store.load().catch(() => undefined);
+            setVer((v) => v + 1);
+            if (props.onSheet) props.onSheet();
+          }}
+        />
+      )}
       {props.syncAll && (
         <div className={styles.ccSummary} style={{ marginTop: 0 }}>
           <DefaultButton

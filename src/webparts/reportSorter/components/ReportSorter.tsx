@@ -3,6 +3,7 @@ import { DigestButton } from './DigestButton';
 import { userGet, userSet } from '../services/store';
 import { featureLink } from '../services/enrollment';
 import { dailyDigestRefresh } from '../services/todayDigest';
+import { dailyPoolSync } from '../services/dutyPoolSync';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, createTheme, Theme } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IReportSorterProps } from './IReportSorterProps';
@@ -211,6 +212,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   React.useEffect(() => {
     if (!data) return;
     dailyDigestRefresh({ graph: props.graph, config: props.config, data, link: featureLink(props.appLink, 'today') }).catch(() => undefined);
+    // 지도 당번 선생님: 하루 처음 연 관리자·담당자가 그룹 명단을 각 지도 엑셀 '선생님' 시트에 맞춘다(다를 때만)
+    dailyPoolSync(props.graph, props.config, data, shortName(data.me.displayName)).catch(() => undefined);
   }, [dataReady]);
 
   // 선생님마다 처음 화면에서 닫아 둔 기능(사용자 설정에 저장)

@@ -164,7 +164,7 @@ export function AdminView(props: IProps): React.ReactElement {
         {tab === 'texts' && <TextsTab {...props} />}
         {tab === 'tabs' && <TabOrderTab {...props} />}
         {tab === 'teachers' && <TeachersTab {...props} />}
-        {tab === 'dutyPool' && <DutyPoolPanel data={props.data} graph={props.graph} onSettings={props.onSettings} kinds={DUTY_KINDS} syncAll />}
+        {tab === 'dutyPool' && <DutyPoolPanel data={props.data} graph={props.graph} config={props.config} onSettings={props.onSettings} kinds={DUTY_KINDS} syncAll />}
         {tab === 'subjects' && <SubjectsTab {...props} />}
         {tab === 'polls' && <PollView graph={props.graph} data={props.data} config={props.config} appLink={props.appLink} allMode />}
         {tab === 'files' && <FilesTab {...props} />}
