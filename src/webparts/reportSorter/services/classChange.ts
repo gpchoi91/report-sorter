@@ -420,6 +420,10 @@ export const REMIND_COLUMNS: Record<string, unknown>[] = [
   { name: 'ToEmail', displayName: '받는 사람 이메일', text: {} },
   { name: 'Message', displayName: '메시지', text: { allowMultipleLines: true, textType: 'plain', linesForEditing: 6 } },
   { name: 'Sent', displayName: '보냄', boolean: {} },
+  /** 흐름이 보내지 못했을 때 적는 표시(비면 잘 감). 앱 예약 목록에 '안 감'으로 보인다 */
+  { name: 'SendError', displayName: '못 보냄', text: {} },
+  /** 흐름이 실패할 때마다 1씩 늘림. 3번이면 보냄 = 예로 바꾸고 멈춤(그 전에는 10분 뒤 다시 시도) */
+  { name: 'Tries', displayName: '실패 횟수', number: {} },
   { name: 'Sender', displayName: '보낸 사람', text: {} }
 ];
 

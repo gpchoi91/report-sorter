@@ -756,7 +756,13 @@ function ReservedList(p: {
                     </td>
                     <td style={{ whiteSpace: 'nowrap' }}>{nameOf(x)}</td>
                     <td>
-                      <span className={`${styles.roleTag} ${x.sent ? styles.roleHomeroom : ''}`}>{x.sent ? '보냄' : '보내기 전'}</span>{' '}
+                      {x.failed ? (
+                        <span className={`${styles.roleTag} ${styles.roleFailed}`} title={`흐름이 보내지 못했습니다(${x.failed}). Power Automate 실행 기록에서 까닭을 볼 수 있습니다.`}>
+                          {x.sent ? `⚠ 안 감(${x.tries || 3}번 실패)` : `⚠ 다시 시도 중(${x.tries || 1}/3)`}
+                        </span>
+                      ) : (
+                        <span className={`${styles.roleTag} ${x.sent ? styles.roleHomeroom : ''}`}>{x.sent ? '보냄' : '보내기 전'}</span>
+                      )}{' '}
                       <span className={styles.muted}>{timeLabel(x.time || DEFAULT_TIME)}</span>
                     </td>
                     <td>

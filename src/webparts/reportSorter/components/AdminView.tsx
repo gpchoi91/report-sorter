@@ -44,6 +44,7 @@ import { userFileName } from '../services/store';
 import { REQUIRED_SCOPES, APP_VERSION } from '../services/version';
 import { CHANNEL_SCOPES } from '../services/enrollment';
 import { REMIND_LIST } from '../services/classChange';
+import { ensureRemindColumns } from '../services/dutyRemind';
 import { ManagerPicker } from './ManagerPicker';
 import { DutyPoolPanel, SourceEditor } from './DutyPool';
 import { SubjectsTab } from './AdminSubjects';
@@ -1299,7 +1300,7 @@ function SchoolCalBox(props: IProps): React.ReactElement {
 function AutoTab(props: IProps): React.ReactElement {
   const { data, graph, config } = props;
   const [chEdit, setChEdit] = React.useState<'enrollment' | 'exam' | undefined>();
-  const [today, setToday] = React.useState<{ total: number; sent: number } | string | undefined>();
+  const [today, setToday] = React.useState<{ total: number; sent: number; failed: number } | string | undefined>();
   const channel = data.settings.enrollment && data.settings.enrollment.channel;
   const examChannel = data.settings.exam && data.settings.exam.channel;
 
@@ -1308,14 +1309,16 @@ function AutoTab(props: IProps): React.ReactElement {
       const siteId = await graph.getSiteId(config.siteUrl);
       const l = await graph.getList(siteId, config.remindListName || REMIND_LIST);
       if (!l) return '목록이 아직 없습니다';
+      await ensureRemindColumns(graph, siteId, l.id).catch(() => undefined);
       const iso = isoDate();
-      const r = await graph.call<{ value: { fields: { Sent?: boolean } }[] }>(
+      const r = await graph.call<{ value: { fields: { Sent?: boolean; SendError?: string } }[] }>(
         'GET',
-        `/sites/${siteId}/lists/${l.id}/items?$expand=fields($select=Sent,NotifyDate)&$filter=fields/NotifyDate eq '${iso}'&$top=500`,
+        `/sites/${siteId}/lists/${l.id}/items?$expand=fields($select=Sent,NotifyDate,SendError)&$filter=fields/NotifyDate eq '${iso}'&$top=500`,
         undefined,
         { Prefer: 'HonorNonIndexedQueriesWarningMayFailRandomly' }
       );
-      return { total: r.value.length, sent: r.value.filter((x) => x.fields.Sent).length };
+      const failed = r.value.filter((x) => x.fields.Sent && (x.fields.SendError || '').trim()).length;
+      return { total: r.value.length, sent: r.value.filter((x) => x.fields.Sent).length - failed, failed };
     })()
       .then(setToday)
       .catch((e) => setToday(`읽지 못함: ${(e as Error).message}`));
@@ -1340,7 +1343,7 @@ function AutoTab(props: IProps): React.ReactElement {
           : typeof today === 'string'
             ? today
             : today.total
-              ? `오늘 보낼 알림 ${today.total}건 중 ${today.sent}건 보냄${today.sent < today.total ? ' (아침 7시 30분 전이면 아직 안 보낸 것이 정상입니다)' : ''}`
+              ? `오늘 보낼 알림 ${today.total}건 중 ${today.sent}건 보냄${today.failed ? `, ⚠ ${today.failed}건 안 감(3번 실패, 흐름 실행 기록 확인)` : ''}${today.sent + today.failed < today.total ? ' (예약 시간 전이면 아직 안 보낸 것이 정상입니다)' : ''}`
               : '오늘 보낼 알림이 없습니다.'}
       </p>
       <AdminAutomation data={data} graph={graph} config={config} />

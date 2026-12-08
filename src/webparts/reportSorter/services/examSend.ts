@@ -1,6 +1,6 @@
 import { Graph, IDriveItem } from './graph';
 import { IAppConfig } from './config';
-import { DutyReminders, IRemindFields } from './dutyRemind';
+import { DutyReminders, IRemindFields, ensureRemindColumns } from './dutyRemind';
 import { IBannerImage, IChannelRef, PostResult, postToChannel } from './enrollment';
 import { attachmentId } from './teachers';
 import { isExamTitle } from './examProctor';
@@ -20,6 +20,10 @@ export interface IExamItem {
   message: string;
   /** 'HH:mm', 비면 07:30 */
   time?: string;
+  /** 흐름이 보내지 못했으면 그 표시(SendError) */
+  failed?: string;
+  /** 실패 횟수(Tries) */
+  tries?: number;
 }
 
 /**
@@ -38,10 +42,10 @@ export class ExamSender {
   public async itemsOn(date: string): Promise<IExamItem[]> {
     const { siteId, listId } = await this.list.list();
     const r = await this.graph.call<{
-      value: { id: string; fields: { Title?: string; NotifyDate?: string; NotifyTime?: string; ToEmail?: string; Sent?: boolean; Message?: string } }[];
+      value: { id: string; fields: { Title?: string; NotifyDate?: string; NotifyTime?: string; ToEmail?: string; Sent?: boolean; Message?: string; SendError?: string; Tries?: number } }[];
     }>(
       'GET',
-      `/sites/${siteId}/lists/${listId}/items?$expand=fields($select=Title,NotifyDate,NotifyTime,ToEmail,Sent,Message)&$filter=fields/NotifyDate eq '${date}'&$top=999`,
+      `/sites/${siteId}/lists/${listId}/items?$expand=fields($select=Title,NotifyDate,NotifyTime,ToEmail,Sent,Message,SendError,Tries)&$filter=fields/NotifyDate eq '${date}'&$top=999`,
       undefined,
       { Prefer: 'HonorNonIndexedQueriesWarningMayFailRandomly' }
     );
@@ -55,7 +59,9 @@ export class ExamSender {
         sent: !!it.fields.Sent,
         channel: (it.fields.Title || '').indexOf('감독채널|') === 0,
         message: it.fields.Message || '',
-        time: it.fields.NotifyTime || undefined
+        time: it.fields.NotifyTime || undefined,
+        failed: (it.fields.SendError || '').trim() || undefined,
+        tries: Number(it.fields.Tries) || undefined
       }));
   }
 
@@ -72,19 +78,10 @@ export class ExamSender {
     await this.graph.addListItem(siteId, listId, { ...(f as unknown as Record<string, unknown>), ...more });
   }
 
-  /** 예전 목록에 '알림 시간'(NotifyTime)·'게시 본문'(Body) 열이 없으면 더한다 */
+  /** 예전 목록에 '알림 시간'(NotifyTime)·'게시 본문'(Body)·'못 보냄'(SendError) 열이 없으면 더한다 */
   public async ensureTimeColumn(): Promise<void> {
     const { siteId, listId } = await this.list.list();
-    const cols = await this.graph.call<{ value: { name: string }[] }>('GET', `/sites/${siteId}/lists/${listId}/columns?$select=name`);
-    const has = (n: string): boolean => cols.value.some((c) => c.name === n);
-    if (!has('NotifyTime'))
-      await this.graph.call('POST', `/sites/${siteId}/lists/${listId}/columns`, { name: 'NotifyTime', displayName: '알림 시간', text: { maxLength: 5 } });
-    if (!has('Body'))
-      await this.graph.call('POST', `/sites/${siteId}/lists/${listId}/columns`, {
-        name: 'Body',
-        displayName: '게시 본문(JSON)',
-        text: { allowMultipleLines: true, textType: 'plain', linesForEditing: 6 }
-      });
+    await ensureRemindColumns(this.graph, siteId, listId);
   }
 
   public remove(id: string): Promise<void> {

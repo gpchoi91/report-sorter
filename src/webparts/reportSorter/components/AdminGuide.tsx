@@ -223,8 +223,24 @@ export function AdminAutomation({ graph, config }: IProps): React.ReactElement {
             올림).
           </li>
           <li>
-            이 조건의 <b>아니요</b> 쪽에는 원래의 채널 메시지 게시를 둡니다. 조건 밖의 <b>항목 업데이트(보냄 = 예)</b>는 ⋯ › 실행 후 구성에서 <b>성공·실패함</b> 모두 체크합니다(두 번 가지 않게).
+            이 조건의 <b>아니요</b> 쪽에는 원래의 채널 메시지 게시를 둡니다. 조건 밖의 <b>항목 업데이트(보냄 = 예)</b>는 아래 &apos;못 보낸 알림을 앱에 표시하려면&apos;처럼 성공·실패를 나눕니다.
           </li>
+        </ol>
+        <h4>실패하면 3번까지 다시 보내고 앱에 &apos;⚠ 안 감&apos;으로 표시하려면 — 항목 업데이트를 둘로 나누기</h4>
+        <p className={styles.muted}>
+          실패하면 <code>Tries</code>(실패 횟수)를 1 늘리고 보냄은 그대로 두어 10분 뒤 다시 보냅니다. 3번째 실패에서 보냄 = 예로 바꾸어 멈춥니다. 앱 예약 목록에는 &apos;⚠ 다시 시도 중(n/3)&apos;, 멈추면
+          &apos;⚠ 안 감&apos;으로 보입니다(<code>SendError</code>·<code>Tries</code> 열은 관리 › 알림·자동화를 열면 앱이 만들어 둡니다).
+        </p>
+        <ol>
+          <li>
+            지금의 <b>항목 업데이트</b>(보냄 = 예): ⋯ › <b>실행 후 구성</b>에서 바로 위 조건(채널 조건)이 <b>성공</b>일 때만 체크합니다.
+          </li>
+          <li>
+            그 옆에 <b>병렬 분기 추가</b> › <b>SharePoint › 항목 업데이트</b>를 하나 더: 같은 사이트·목록, ID = <b>ID</b>, 실패 횟수(Tries) = 식{' '}
+            <code>{"add(coalesce(items('각각에_적용')?['Tries'],0),1)"}</code>, 보냄 = 식 <code>{"greaterOrEquals(add(coalesce(items('각각에_적용')?['Tries'],0),1),3)"}</code>, 못 보냄(SendError) ={' '}
+            <code>{"실패 @{formatDateTime(convertFromUtc(utcNow(),'Korea Standard Time'),'HH:mm')}"}</code>. ⋯ › 실행 후 구성에서 채널 조건이 <b>실패함·시간 초과됨</b>일 때만 체크합니다.
+          </li>
+          <li>배너가 실패해도 글로 대신 올라갔으면 &apos;보냄&apos;입니다. 배너와 글이 모두 실패했거나 1:1 채팅이 실패했을 때만 실패로 셉니다. 저녁 18:50 뒤에는 흐름이 돌지 않으니 그 전에 3번을 다 못 채우면 &apos;다시 시도 중&apos;으로 남습니다.</li>
         </ol>
         <h4>시험 감독 알림의 예약 시간 바꾸기를 쓰려면 — 위 흐름을 이렇게 바꾸기</h4>
         <p className={styles.muted}>
@@ -236,7 +252,7 @@ export function AdminAutomation({ graph, config }: IProps): React.ReactElement {
           </li>
           <li>
             &apos;각각에 적용&apos; 맨 위에 <b>조건</b>을 넣고 식{' '}
-            <code>{"lessOrEquals(coalesce(items('각각에_적용')?['NotifyTime'], '07:30'), formatDateTime(convertFromUtc(utcNow(),'Korea Standard Time'),'HH:mm'))"}</code>{' '}
+            <code>{"lessOrEquals(if(empty(items('각각에_적용')?['NotifyTime']),'07:30',items('각각에_적용')?['NotifyTime']), formatDateTime(convertFromUtc(utcNow(),'Korea Standard Time'),'HH:mm'))"}</code>{' '}
             이 <b>true</b>와 같음. 원래 있던 단계(채널 조건·메시지 게시·항목 업데이트)를 모두 <b>예</b> 쪽으로 옮기고, 아니요 쪽은 비워 둡니다.
           </li>
           <li>이렇게 하면 7:30 줄은 7:30에, 9:00 줄은 9:00에 한 번만 갑니다(보낸 줄은 &apos;보냄&apos;이 되어 다시 안 감).</li>

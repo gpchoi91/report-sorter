@@ -779,6 +779,8 @@ button.slotRoom, button.slotTeacher { color: var(--rs-accent); cursor: pointer; 
 .dark .roleOriginal { background: #3e1f25; color: #f9526b; }
 .dark .roleChanged { background: #3d3e66; color: #c5c8ff; }
 .dark .roleHomeroom { background: #1f3b2b; color: #92c353; }
+.roleFailed { background: #fde7e9; color: #a4262c; font-weight: 600; }
+.dark .roleFailed { background: #3e1f25; color: #f9526b; }
 .ccLines { margin: 4px 0 0 30px; font-size: 12px; color: var(--rs-muted); line-height: 1.5; b { color: var(--rs-text); } }
 .ccStatus { margin-left: auto; font-size: 12px; }
 .ccOpts { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }

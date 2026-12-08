@@ -1905,13 +1905,18 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
                             </td>
                             <td>
                               {teach.map((x) => (
-                                <span key={x.id} className={`${styles.roleTag} ${x.sent ? styles.roleHomeroom : ''}`} style={{ marginRight: 4 }}>
+                                <span
+                                  key={x.id}
+                                  className={`${styles.roleTag} ${x.failed ? styles.roleFailed : x.sent ? styles.roleHomeroom : ''}`}
+                                  style={{ marginRight: 4 }}
+                                  title={x.failed ? '흐름이 보내지 못했습니다. Power Automate 실행 기록에서 까닭을 볼 수 있습니다.' : undefined}
+                                >
                                   {x.rest} {nameOf(x)}
-                                  {x.sent ? ' ✓' : ''}
+                                  {x.failed ? (x.sent ? ' ⚠ 안 감' : ` ⚠ 다시 시도 중(${x.tries || 1}/3)`) : x.sent ? ' ✓' : ''}
                                 </span>
                               ))}
                             </td>
-                            <td className={styles.muted}>{copies.map((x) => `${nameOf(x)}${x.sent ? ' ✓' : ''}`).join(', ')}</td>
+                            <td className={styles.muted}>{copies.map((x) => `${nameOf(x)}${x.failed ? (x.sent ? ' ⚠ 안 감' : ' ⚠ 다시 시도 중') : x.sent ? ' ✓' : ''}`).join(', ')}</td>
                           </tr>
                         );
                       })

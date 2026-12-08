@@ -49,6 +49,9 @@ export interface IRemindItem extends IRemindKey {
   notifyDate: string;
   to: string;
   sent: boolean;
+  /** 흐름이 보내지 못했으면 그 표시(SendError) */
+  failed?: string;
+  tries?: number;
 }
 
 export interface IRemindFields {
@@ -131,6 +134,15 @@ export function notifyWindow(dates: string[], today: string, maxBefore: number =
   return out.sort();
 }
 
+/** 예전에 만든 알림 목록에 나중에 생긴 열(NotifyTime·Body·SendError)이 없으면 더한다 */
+export async function ensureRemindColumns(graph: Graph, siteId: string, listId: string): Promise<void> {
+  const cols = await graph.call<{ value: { name: string }[] }>('GET', `/sites/${siteId}/lists/${listId}/columns?$select=name`);
+  for (const c of REMIND_COLUMNS) {
+    const name = c.name as string;
+    if (!cols.value.some((x) => x.name === name)) await graph.call('POST', `/sites/${siteId}/lists/${listId}/columns`, c);
+  }
+}
+
 export class DutyReminders {
   private ref: Promise<{ siteId: string; listId: string; webUrl: string }> | undefined;
 
@@ -158,9 +170,9 @@ export class DutyReminders {
     const { siteId, listId } = await this.list();
     const lists = await Promise.all(
       dates.map((d) =>
-        this.graph.call<{ value: { id: string; fields: { Title?: string; NotifyDate?: string; ToEmail?: string; Sent?: boolean } }[] }>(
+        this.graph.call<{ value: { id: string; fields: { Title?: string; NotifyDate?: string; ToEmail?: string; Sent?: boolean; SendError?: string; Tries?: number } }[] }>(
           'GET',
-          `/sites/${siteId}/lists/${listId}/items?$expand=fields($select=Title,NotifyDate,ToEmail,Sent)&$filter=fields/NotifyDate eq '${d}'&$top=999`,
+          `/sites/${siteId}/lists/${listId}/items?$expand=fields($select=Title,NotifyDate,ToEmail,Sent,SendError,Tries)&$filter=fields/NotifyDate eq '${d}'&$top=999`,
           undefined,
           { Prefer: 'HonorNonIndexedQueriesWarningMayFailRandomly' }
         )
@@ -171,7 +183,7 @@ export class DutyReminders {
       for (const it of l.value) {
         const k = parseRemindTitle(it.fields.Title || '');
         if (!k) continue;
-        out.push({ ...k, id: it.id, title: it.fields.Title || '', notifyDate: it.fields.NotifyDate || '', to: it.fields.ToEmail || '', sent: !!it.fields.Sent });
+        out.push({ ...k, id: it.id, title: it.fields.Title || '', notifyDate: it.fields.NotifyDate || '', to: it.fields.ToEmail || '', sent: !!it.fields.Sent, failed: (it.fields.SendError || '').trim() || undefined, tries: Number(it.fields.Tries) || undefined });
       }
     return out;
   }
