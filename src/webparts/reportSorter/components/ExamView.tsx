@@ -600,11 +600,6 @@ export function ExamView(props: IProps): React.ReactElement {
               )}
             </div>
           )}
-          {((personal === 'morning' && personalTime !== DEFAULT_TIME) || (chWhen === 'morning' && chTime !== DEFAULT_TIME)) && (
-            <MessageBar messageBarType={MessageBarType.info} isMultiline>
-              아침 7:30이 아닌 시간은 아침 알림 흐름이 10분마다 돌도록 바뀌어 있어야 그 시간에 갑니다(⚙️ 관리 › 알림·자동화 › &lsquo;예약 시간 바꾸기&rsquo;). 바꾸기 전에는 7:30에 함께 갑니다.
-            </MessageBar>
-          )}
           {chWhen === 'morning' && (
             <p className={styles.muted}>
               채널 예약 게시는 아침 알림 흐름에 &lsquo;채널로 보내기&rsquo; 단계가 있어야 갑니다(⚙️ 관리 › 알림·자동화 안내). 파일은 지금 채널 파일 › 감독배정표 폴더에 올라가고, 아침에 그 링크가 게시됩니다.
