@@ -83,6 +83,8 @@ export function ExamView(props: IProps): React.ReactElement {
   const [chTime, setChTime] = React.useState(DEFAULT_TIME);
   const [attachPersonal, setAttachPersonal] = React.useState(true);
   const [readOnly, setReadOnly] = React.useState(true);
+  // 같은 날 이미 걸어 둔(보내기 전) 예약을 지울지. 기본은 그대로 두고 새로 더 건다
+  const [replaceOld, setReplaceOld] = React.useState(false);
   const [dragOver, setDragOver] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
   const [subject, setSubject] = React.useState('');
@@ -214,7 +216,11 @@ export function ExamView(props: IProps): React.ReactElement {
     const ok = await ask(
       `${examDayLabel(date)} ${examName} 감독 안내: ${what}.` +
         (missing.length ? `\n계정을 찾지 못해 못 보내는 분: ${missing.join(', ')}` : '') +
-        (old.length ? `\n이 날 이미 걸어 둔 감독 예약 ${old.length}건(보내기 전)은 지우고 새로 겁니다.` : ''),
+        (old.length
+          ? replaceOld
+            ? `\n이 날 이미 걸어 둔 감독 예약 ${old.length}건(보내기 전)은 지우고 새로 겁니다.`
+            : `\n이 날 이미 걸어 둔 감독 예약 ${old.length}건(보내기 전)은 그대로 두고 새로 더 겁니다.`
+          : ''),
       '진행'
     );
     if (!ok) return;
@@ -222,7 +228,7 @@ export function ExamView(props: IProps): React.ReactElement {
     setResult(undefined);
     try {
       if (personal === 'morning' || chWhen === 'morning') await sender.ensureTimeColumn();
-      for (const x of old) await sender.remove(x.id);
+      if (replaceOld) for (const x of old) await sender.remove(x.id);
       let uploaded: Awaited<ReturnType<ExamSender['uploadToChannel']>> | undefined;
       const warn: string[] = [];
       if (needFile && channel) uploaded = await sender.uploadToChannel(channel, file.name, file.data);
@@ -609,6 +615,12 @@ export function ExamView(props: IProps): React.ReactElement {
               {result.text}
             </MessageBar>
           )}
+          <Checkbox
+            label="이 날 이미 걸어 둔 감독 예약(보내기 전)은 지우고 새로 걸기"
+            checked={replaceOld}
+            onChange={(_, v) => setReplaceOld(!!v)}
+            styles={{ root: { margin: '8px 0' } }}
+          />
           <PrimaryButton
             text={busy ? '진행 중...' : personal === 'morning' || chWhen === 'morning' ? '예약하기' : '보내기'}
             disabled={busy || !date || !teachers || (personal === 'none' && chWhen === 'none')}
