@@ -23,7 +23,7 @@ import { listActivityNames } from '../services/activities';
 import { userGet, userSet } from '../services/store';
 import { IUploadHistory, addHistory, clearHistory, loadHistory, normalizeName, removeHistory, similarNames } from '../services/history';
 import { Steps } from './Steps';
-import { FeatureIntro, FeaturePivot, Guide, useFirstTab } from './Guide';
+import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab } from './Guide';
 import { useConfirm } from './Confirm';
 import { filesFromDrop, filesFromInput, pathOf } from './folderPick';
 import { featureLink } from '../services/enrollment';
@@ -90,6 +90,7 @@ export function UploadView(props: IProps): React.ReactElement {
 
   return (
     <>
+      <FeatureTitle feature="upload" icon="📤" name="보고서 올리기" />
       <FeatureIntro feature="upload" />
       <FeaturePivot
         feature="upload"

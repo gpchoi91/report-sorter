@@ -14,7 +14,7 @@ import { IAppConfig, IAppData } from '../services/config';
 import { Graph, IDriveItem } from '../services/graph';
 import { IHomeroom, IStudent, classFolderName, currentSchoolYear, toClassCode, toStudentId, yearFolderName } from '../services/classify';
 import { ILogRow, readLog } from '../services/activities';
-import { FeatureIntro, FeaturePivot, Guide, useFirstTab } from './Guide';
+import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab } from './Guide';
 import { copyText, useCopyFallback } from './Confirm';
 import { buildZip } from '../services/zip';
 
@@ -146,6 +146,7 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
 
   return (
     <>
+      <FeatureTitle feature="homeroom" icon="📥" name="보고서 확인하기" />
       <FeatureIntro feature="homeroom" />
       <div className={styles.section}>
         <div className={styles.row} style={{ alignItems: 'center' }}>
