@@ -84,7 +84,7 @@ export function ExamView(props: IProps): React.ReactElement {
   const [attachPersonal, setAttachPersonal] = React.useState(true);
   const [readOnly, setReadOnly] = React.useState(true);
   // 같은 날 이미 걸어 둔(보내기 전) 예약을 지울지. 기본은 그대로 두고 새로 더 건다
-  const [replaceOld, setReplaceOld] = React.useState(false);
+  const [replaceOld, setReplaceOld] = React.useState(true);
   const [dragOver, setDragOver] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
   const [subject, setSubject] = React.useState('');
@@ -615,10 +615,14 @@ export function ExamView(props: IProps): React.ReactElement {
               {result.text}
             </MessageBar>
           )}
-          <Checkbox
-            label="이 날 이미 걸어 둔 감독 예약(보내기 전)은 지우고 새로 걸기"
-            checked={replaceOld}
-            onChange={(_, v) => setReplaceOld(!!v)}
+          <ChoiceGroup
+            label="이 날 이미 걸어 둔 감독 예약(보내기 전)이 있으면"
+            selectedKey={replaceOld ? 'replace' : 'keep'}
+            onChange={(_, o) => o && setReplaceOld(o.key === 'replace')}
+            options={[
+              { key: 'replace', text: '지우고 새로 걸기(같은 안내가 두 번 가지 않게)' },
+              { key: 'keep', text: '그대로 두고 새로 더 걸기' }
+            ]}
             styles={{ root: { margin: '8px 0' } }}
           />
           <PrimaryButton
