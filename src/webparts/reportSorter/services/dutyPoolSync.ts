@@ -57,7 +57,7 @@ export async function dailyPoolSync(graph: Graph, cfg: IAppConfig, data: IAppDat
   await writeJson(graph, data.settingsLoc, POOL_SYNC_FILE, { day: today, at, by: myName, runs });
   const run: IPoolSyncRun = { day: today, at, by: myName, changes: [] };
   try {
-    const store = new DutyStore(graph, data.settingsLoc);
+    const store = new DutyStore(graph, data.settingsLoc, data.settings.files && data.settings.files.duty);
     const book = await store.load();
     if (!book) return run;
     const upn = data.me.userPrincipalName || data.me.mail || '';

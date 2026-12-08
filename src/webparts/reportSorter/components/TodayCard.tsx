@@ -97,7 +97,7 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
         .catch((e) => alive && setWeek({ st: 'error', msg: (e as Error).message }));
     }
     if (showDuty && shows('duty')) {
-      new DutyStore(graph, data.settingsLoc)
+      new DutyStore(graph, data.settingsLoc, data.settings.files && data.settings.files.duty)
         .load()
         .then((b) => put(setDuties)(b ? { st: 'ok', v: dutiesOf(b.days, myName, target.date).filter((d) => d.date === target.date) } : { st: 'none' }))
         .catch(() => put(setDuties)({ st: 'error' }));

@@ -176,7 +176,7 @@ export async function refreshDigests(env: IDigestEnv, opt: { emails?: string[]; 
   const neis = data.settings.neis;
   const useNeis = hasNeis(neis);
   const schedule = need('classes') ? await loadSchedule(graph, config, data).catch(() => undefined) : undefined;
-  const book = need('duty') ? await new DutyStore(graph, loc).load().catch(() => undefined) : undefined;
+  const book = need('duty') ? await new DutyStore(graph, loc, data.settings.files && data.settings.files.duty).load().catch(() => undefined) : undefined;
   const events =
     hasCalendar(neis, data.settings.schoolCal) && (need('events') || useNeis)
       ? await loadCalendarEvents(neis, data.settings.schoolCal, dates[0], dates[dates.length - 1], storedCalLoader((rel) => readJson<IStoredCal>(graph, loc, rel), data.settings.schoolCal && data.settings.schoolCal.file))

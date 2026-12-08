@@ -111,7 +111,8 @@ export interface IAppSettings {
   /** 선생님 명단 출처(채팅 보내기·담당자 고르기). 없으면 config.teacherGroupMail */
   teacherSource?: ITeacherSource;
   /** 파일 위치(공유 링크). 비우면 config 기본 경로 */
-  files?: { roster?: string; schedule?: string; enroll?: string };
+  /** duty = 지도별 당번표 엑셀 공유 링크(비우면 앱 설정 폴더의 '○○ 당번표.xlsx') */
+  files?: { roster?: string; schedule?: string; enroll?: string; duty?: { [kind: string]: string } };
   /** 처음 화면 공지 */
   notice?: { text: string; tone?: 'info' | 'warning'; until?: string };
   /** '새 기능 준비 중' 카드 문구 */

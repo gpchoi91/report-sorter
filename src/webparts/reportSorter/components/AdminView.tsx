@@ -48,7 +48,7 @@ import { ensureRemindColumns } from '../services/dutyRemind';
 import { ManagerPicker } from './ManagerPicker';
 import { DutyPoolPanel, SourceEditor } from './DutyPool';
 import { SubjectsTab } from './AdminSubjects';
-import { DUTY_KINDS, dutyManagers } from '../services/duty';
+import { DUTY_KINDS, DutyFile, dutyFileOf, dutyManagers } from '../services/duty';
 import { ChannelPicker } from './EnrollmentView';
 import { AdminAutomation, AdminFilesHelp } from './AdminGuide';
 import { useConfirm } from './Confirm';
@@ -1123,6 +1123,9 @@ function FilesTab(props: IProps): React.ReactElement {
                 </tr>
               );
             })}
+            {DUTY_KINDS.map((k) => (
+              <DutyFileRow key={k.key} {...props} kindKey={k.key} />
+            ))}
             <tr>
               <td>
                 <b>앱 설정 폴더</b>
@@ -1146,6 +1149,81 @@ function FilesTab(props: IProps): React.ReactElement {
       <SchoolCalBox {...props} />
       <AdminFilesHelp data={data} graph={graph} config={config} />
     </div>
+  );
+}
+
+/** 파일·연결: 지도별 당번표 엑셀(기본 = 앱 설정 폴더의 '○○ 당번표.xlsx', 공유 링크로 바꿀 수 있음) */
+function DutyFileRow(props: IProps & { kindKey: string }): React.ReactElement {
+  const { data, graph } = props;
+  const kind = DUTY_KINDS.filter((k) => k.key === props.kindKey)[0];
+  const links = (data.settings.files && data.settings.files.duty) || {};
+  const link = links[kind.key];
+  const [url, setUrl] = React.useState<string | null | undefined>();
+  const [draft, setDraft] = React.useState('');
+  const [check, setCheck] = React.useState<{ busy?: boolean; ok?: boolean; text?: string } | undefined>();
+  const [save, st] = useSaver(props);
+  React.useEffect(() => {
+    setUrl(undefined);
+    new DutyFile(graph, data.settingsLoc, dutyFileOf(kind), link)
+      .findFile()
+      .then((f) => setUrl(f ? f.webUrl : null))
+      .catch(() => setUrl(null));
+  }, [link]);
+  const runCheck = async (): Promise<void> => {
+    setCheck({ busy: true });
+    try {
+      const f = new DutyFile(graph, data.settingsLoc, dutyFileOf(kind), draft.trim() || link);
+      const b = await f.load();
+      if (!b) throw new Error(`앱 설정 폴더에 '${dutyFileOf(kind)}'이(가) 없습니다. 지도 당번 화면에서 만들 수 있습니다.`);
+      const n = b.days.reduce((s, d) => s + Object.keys(d.cells).filter((c) => d.cells[c]).length, 0);
+      setCheck({ ok: true, text: `정상: 당번 ${n}칸, 선생님 ${b.teachers.length}명` });
+    } catch (e) {
+      setCheck({ ok: false, text: `읽지 못했습니다: ${(e as Error).message}` });
+    }
+  };
+  const setLink = (v: string | undefined): void => {
+    const files = { ...(data.settings.files || {}) };
+    const duty = { ...(files.duty || {}) };
+    if (v) duty[kind.key] = v;
+    else delete duty[kind.key];
+    files.duty = duty;
+    save({ ...data.settings, files }, `files.duty.${kind.key}`, dutyFileOf(kind))
+      .then(() => setDraft(''))
+      .catch(() => undefined);
+  };
+  return (
+    <tr>
+      <td style={{ whiteSpace: 'nowrap' }}>
+        <b>
+          {kind.icon} {dutyFileOf(kind)}
+        </b>
+        <div>
+          <LastChange settings={data.settings} k={`files.duty.${kind.key}`} />
+        </div>
+      </td>
+      <td>
+        {url === undefined ? (
+          <span className={styles.muted}>찾는 중…</span>
+        ) : url ? (
+          <Link href={url} target="_blank">
+            파일 열기
+          </Link>
+        ) : (
+          <span className={styles.badText}>{link ? '링크로 파일을 찾지 못함' : '아직 없음(지도 당번 화면에서 만들기)'}</span>
+        )}{' '}
+        <span className={styles.muted}>({link ? '관리에서 정한 링크' : '기본 위치: 앱 설정 폴더'})</span>
+        {check && <div className={check.busy ? styles.muted : check.ok ? styles.okText : styles.badText}>{check.busy ? '읽는 중…' : check.text}</div>}
+        <SaveMsg msg={st.msg} />
+      </td>
+      <td style={{ minWidth: 280 }}>
+        <TextField placeholder="https://sen1098.sharepoint.com/:x:/…" value={draft} onChange={(_, v) => setDraft(v || '')} />
+        <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+          <DefaultButton text="연결 확인" disabled={check && check.busy} onClick={runCheck} />
+          <PrimaryButton text="저장" disabled={!draft.trim() || st.busy} onClick={() => setLink(draft.trim())} />
+          {link && <DefaultButton text="기본 위치로" disabled={st.busy} onClick={() => setLink(undefined)} />}
+        </div>
+      </td>
+    </tr>
   );
 }
 

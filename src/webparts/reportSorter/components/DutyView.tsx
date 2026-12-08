@@ -134,7 +134,7 @@ const descOf = (slots: IDutySlot[], name: string): string => {
 
 export function DutyView(props: IProps): React.ReactElement {
   const { data, graph, config } = props;
-  const store = React.useMemo(() => new DutyStore(graph, data.settingsLoc), [graph, data.settingsLoc]);
+  const store = React.useMemo(() => new DutyStore(graph, data.settingsLoc, data.settings.files && data.settings.files.duty), [graph, data.settingsLoc, data.settings.files && data.settings.files.duty]);
   const reminders = React.useMemo(() => new DutyReminders(graph, config), [graph, config]);
   const [book, setBook] = React.useState<IDutyBook | null | undefined>();
   const [err, setErr] = React.useState<string | undefined>();

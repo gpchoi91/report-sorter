@@ -667,7 +667,8 @@ export class DutyFile {
   public book: IDutyBook | undefined;
   private ids: { driveId: string; itemId: string } | undefined;
 
-  constructor(private graph: Graph, private loc: IStoreLocation, public readonly file: string) {}
+  /** link = 관리 › 파일·연결에서 정한 공유 링크(있으면 설정 폴더 대신 이 파일) */
+  constructor(private graph: Graph, private loc: IStoreLocation, public readonly file: string, public readonly link?: string) {}
 
   private base(): string {
     const b = this.ids!;
@@ -684,6 +685,11 @@ export class DutyFile {
 
   /** 당번표 파일(없으면 undefined) */
   public async findFile(): Promise<{ id: string; driveId: string; webUrl: string } | undefined> {
+    if (this.link) {
+      const s = await this.graph.resolveShare(this.link);
+      const full = await this.graph.call<{ webUrl: string }>('GET', `/drives/${s.driveId}/items/${s.id}?$select=webUrl`).catch(() => undefined);
+      return { id: s.id, driveId: s.driveId, webUrl: full ? full.webUrl : s.webUrl };
+    }
     const it = this.loc.folderId
       ? await this.graph.childAt(this.loc.driveId, this.loc.folderId, this.file)
       : await this.graph.getItemByPath(this.loc.driveId, `${this.loc.path}/${this.file}`).catch(() => undefined);
@@ -1004,8 +1010,9 @@ export class DutyStore {
   public readonly parts: { [kind: string]: DutyFile } = {};
   public readonly legacy: DutyFile;
 
-  constructor(graph: Graph, loc: IStoreLocation) {
-    DUTY_KINDS.forEach((k) => (this.parts[k.key] = new DutyFile(graph, loc, dutyFileOf(k))));
+  /** links = settings.files.duty(지도별 공유 링크, 없으면 설정 폴더의 기본 파일) */
+  constructor(graph: Graph, loc: IStoreLocation, links?: { [kind: string]: string }) {
+    DUTY_KINDS.forEach((k) => (this.parts[k.key] = new DutyFile(graph, loc, dutyFileOf(k), (links && links[k.key]) || undefined)));
     this.legacy = new DutyFile(graph, loc, DUTY_FILE);
   }
 
