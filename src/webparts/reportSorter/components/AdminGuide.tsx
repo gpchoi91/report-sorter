@@ -204,6 +204,28 @@ export function AdminAutomation({ graph, config }: IProps): React.ReactElement {
             <b>아니요</b> 쪽: 원래 있던 &apos;흐름 봇과 채팅&apos; 메시지 게시를 옮겨 둡니다. &apos;항목 업데이트(보냄 = 예)&apos;는 조건 밖(아래)에 그대로 둡니다.
           </li>
         </ol>
+        <h4>시험 감독 알림의 예약 채널 게시를 알림 배너(배경 이미지)로 보내려면 — 위 채널 조건의 &apos;예&apos; 쪽 바꾸기</h4>
+        <p className={styles.muted}>
+          앱이 배너 게시 내용(JSON)을 목록의 <code>Body</code>(게시 본문) 칸에 적어 둡니다. 흐름이 Teams 커넥터의 &apos;Graph HTTP 요청&apos;으로 그대로 올리고, 실패하면 지금처럼 글(메시지)로 올립니다. 배너는 흐름을 만든 분
+          이름으로 올라갑니다.
+        </p>
+        <ol>
+          <li>
+            채널 조건의 <b>예</b> 쪽 맨 위에 <b>조건</b>을 하나 더 넣습니다: <code>{"empty(items('각각에_적용')?['Body'])"}</code> 이 <b>false</b>와 같음.
+          </li>
+          <li>
+            그 <b>예</b> 쪽에 <b>Microsoft Teams › Microsoft Graph HTTP 요청 보내기</b>(Send a Microsoft Graph HTTP request): URI ={' '}
+            <code>{"https://graph.microsoft.com/v1.0/teams/@{split(items('각각에_적용')?['ToEmail'],'|')[1]}/channels/@{split(items('각각에_적용')?['ToEmail'],'|')[2]}/messages"}</code>
+            , 메서드 <b>POST</b>, 본문 = 식 <code>{"json(items('각각에_적용')?['Body'])"}</code>, 콘텐츠 형식 <code>application/json</code>.
+          </li>
+          <li>
+            바로 아래에 원래의 <b>채널 메시지 게시(흐름 봇, 메시지)</b>를 하나 더 넣고, ⋯ › <b>실행 후 구성</b>에서 &apos;Graph HTTP 요청&apos;이 <b>실패함·시간 초과</b>일 때만 돌게 합니다(배너가 거절되면 글로 대신
+            올림).
+          </li>
+          <li>
+            이 조건의 <b>아니요</b> 쪽에는 원래의 채널 메시지 게시를 둡니다. 조건 밖의 <b>항목 업데이트(보냄 = 예)</b>는 ⋯ › 실행 후 구성에서 <b>성공·실패함</b> 모두 체크합니다(두 번 가지 않게).
+          </li>
+        </ol>
         <h4>시험 감독 알림의 예약 시간 바꾸기를 쓰려면 — 위 흐름을 이렇게 바꾸기</h4>
         <p className={styles.muted}>
           시험 감독 알림에서 아침 7:30이 아닌 시간을 고르면 목록의 <code>NotifyTime</code>(알림 시간, 예: 09:00)에 적어 둡니다. 비어 있는 줄(다른 기능)은 그대로 7:30에 갑니다.
