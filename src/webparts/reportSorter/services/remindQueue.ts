@@ -1,9 +1,9 @@
-import { DEFAULT_CONFIG, IAppConfig } from './config';
+import { IAppConfig } from './config';
+import { findRemindList } from './remindList';
 import { Graph } from './graph';
-import { REMIND_LIST } from './classChange';
 import { htmlToText, noticeLines } from './today';
 
-/** '수업변경 알림' 목록에 걸려 있는(아직 안 간) 수업 변경 당일 알림. 당번 알림은 지도 당번 화면에서 다룬다 */
+/** '예약 알림' 목록에 걸려 있는(아직 안 간) 수업 변경 당일 알림. 당번 알림은 지도 당번 화면에서 다룬다 */
 
 export interface IQueued {
   id: string;
@@ -48,7 +48,7 @@ export class RemindQueue {
   private async list(): Promise<{ siteId: string; listId: string; webUrl: string } | undefined> {
     if (this.ref) return this.ref;
     const siteId = await this.graph.getSiteId(this.cfg.siteUrl);
-    const l = await this.graph.getList(siteId, this.cfg.remindListName || DEFAULT_CONFIG.remindListName || REMIND_LIST);
+    const l = await findRemindList(this.graph, siteId, this.cfg);
     if (!l) return undefined;
     this.ref = { siteId, listId: l.id, webUrl: l.webUrl };
     return this.ref;

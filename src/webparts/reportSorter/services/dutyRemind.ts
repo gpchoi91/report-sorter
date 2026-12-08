@@ -1,11 +1,12 @@
 import { Graph } from './graph';
-import { DEFAULT_CONFIG, IAppConfig } from './config';
-import { REMIND_COLUMNS, REMIND_LIST } from './classChange';
+import { openRemindList } from './remindList';
+import { IAppConfig } from './config';
+import { REMIND_COLUMNS } from './classChange';
 import { IDutyKind, schoolDaysBefore } from './duty';
 
 /**
  * 지도 당번 예약 알림.
- * 수업 변경 당일 알림과 같은 SharePoint 목록에 적어 두면, 평일 아침 Power Automate 흐름이 그날 것을 1:1 채팅으로 보낸다.
+ * '예약 알림' SharePoint 목록에 적어 두면, Power Automate 흐름 '예약 알림 보내기'가 그날 아침 1:1 채팅으로 보낸다.
  * 제목으로 어떤 알림인지 구분한다:
  *  - 당번 선생님: '당번|지도|날짜|며칠 전|자리'
  *  - 담당자 사본: '당번사본|지도|날짜|며칠 전|이메일'
@@ -152,9 +153,7 @@ export class DutyReminders {
     if (!this.ref) {
       const p = (async () => {
         const siteId = await this.graph.getSiteId(this.cfg.siteUrl);
-        const name = this.cfg.remindListName || DEFAULT_CONFIG.remindListName || REMIND_LIST;
-        let l = await this.graph.getList(siteId, name);
-        if (!l) l = await this.graph.createList(siteId, name, REMIND_COLUMNS);
+        const l = await openRemindList(this.graph, siteId, this.cfg);
         return { siteId, listId: l.id, webUrl: l.webUrl };
       })();
       this.ref = p;

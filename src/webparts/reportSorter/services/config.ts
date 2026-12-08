@@ -33,7 +33,7 @@ export interface IAppConfig {
   feedbackName?: string;
   /** 수업 변경 안내 담당 기본값(이름 또는 이메일). 앱 설정 파일에 담당자가 저장되면 그것을 쓴다 */
   classChangeManagers?: string[];
-  /** 수업 변경 당일 알림을 적을 SharePoint 목록 이름(siteUrl 사이트) */
+  /** 예약 알림 목록 이름(siteUrl 사이트). 비우면 '예약 알림'·예전 이름 '수업변경 알림' 순으로 찾음 */
   remindListName?: string;
   /** 앱 설정 폴더('00. 앱 설정')를 둘 폴더의 SharePoint 공유 링크. 비우면 rootFolder 안 */
   settingsParentUrl?: string;
@@ -54,7 +54,6 @@ export const DEFAULT_CONFIG: IAppConfig = {
   feedbackEmail: 't077@daejin.sen.hs.kr',
   feedbackName: '최기쁨',
   classChangeManagers: ['김태완'],
-  remindListName: '수업변경 알림',
   settingsParentUrl: 'https://sen1098.sharepoint.com/:f:/s/2026_-wetab/IgBvuqtJ2CvBR6v6oKtOW5dUAYlLG7G0bQJgvQsaD65ZxjI?e=JM1y9t',
   enrollFileUrl: 'https://sen1098.sharepoint.com/:x:/s/2026_-wetab/IQBpOXxQLqJYRYyBr1UNEoDBAQxBHRaM2shZ49Hp7CvToDk'
 };

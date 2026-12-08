@@ -43,7 +43,7 @@ import { IAuditEntry, audit, monthKey, readAuditMonth } from '../services/audit'
 import { userFileName } from '../services/store';
 import { REQUIRED_SCOPES, APP_VERSION } from '../services/version';
 import { CHANNEL_SCOPES } from '../services/enrollment';
-import { REMIND_LIST } from '../services/classChange';
+import { findRemindList } from '../services/remindList';
 import { ensureRemindColumns } from '../services/dutyRemind';
 import { ManagerPicker } from './ManagerPicker';
 import { DutyPoolPanel, SourceEditor } from './DutyPool';
@@ -1307,7 +1307,7 @@ function AutoTab(props: IProps): React.ReactElement {
   React.useEffect(() => {
     (async () => {
       const siteId = await graph.getSiteId(config.siteUrl);
-      const l = await graph.getList(siteId, config.remindListName || REMIND_LIST);
+      const l = await findRemindList(graph, siteId, config);
       if (!l) return '목록이 아직 없습니다';
       await ensureRemindColumns(graph, siteId, l.id).catch(() => undefined);
       const iso = isoDate();
@@ -1336,7 +1336,7 @@ function AutoTab(props: IProps): React.ReactElement {
         지금: <b>{examChannel ? `${examChannel.teamName} › ${examChannel.channelName}` : '정하지 않음'}</b>{' '}
         <DefaultButton text="채널 정하기" onClick={() => setChEdit('exam')} /> <LastChange settings={data.settings} k="exam.channel" />
       </p>
-      <h4>⏰ 오늘 수업 변경 당일 알림</h4>
+      <h4>⏰ 오늘 예약 알림(수업 변경·당번·오늘 한눈에·시험 감독)</h4>
       <p>
         {today === undefined
           ? '확인 중…'

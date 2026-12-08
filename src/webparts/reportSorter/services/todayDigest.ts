@@ -1,13 +1,13 @@
 /**
- * '오늘 한눈에' 아침 채팅: 신청한 선생님께 평일 아침(수업변경 알림 흐름, 07:30) 오늘 수업·바뀐 수업·급식·당번·학사일정을 보낸다.
+ * '오늘 한눈에' 아침 채팅: 신청한 선생님께 평일 아침(예약 알림 흐름, 07:30) 오늘 수업·바뀐 수업·급식·당번·학사일정을 보낸다.
  *  - 신청: 앱 설정 폴더 '오늘 한눈에 채팅/{이메일}.json' = { email, name, parts, at }
- *  - 보낼 글: '수업변경 알림' 목록에 Title '한눈에|이메일|날짜'로 미리 적어 둔다(앞으로 평일 5일치).
+ *  - 보낼 글: '예약 알림' 목록에 Title '한눈에|이메일|날짜'로 미리 적어 둔다(앞으로 평일 5일치).
  *    하루 처음 앱을 연 사람이 모두의 것을 새로 맞추고, 수업 변경 안내·당번 저장 때 그날 것을 다시 맞춘다.
  */
-import { DEFAULT_CONFIG, IAppConfig, IAppData } from './config';
+import { IAppConfig, IAppData } from './config';
 import { Graph, IDriveItem } from './graph';
 import { IStoreLocation, readJson, writeJson } from './store';
-import { REMIND_COLUMNS, REMIND_LIST } from './classChange';
+import { openRemindList } from './remindList';
 import { htmlToText, myRow, noticeLines, slotsOn } from './today';
 import { loadSchedule } from './scheduleSource';
 import { DutyStore, dayLabel, dutiesOf, slotDesc } from './duty';
@@ -145,9 +145,7 @@ export interface IDigestEnv {
 
 async function remindList(env: IDigestEnv): Promise<{ siteId: string; listId: string }> {
   const siteId = await env.graph.getSiteId(env.config.siteUrl);
-  const name = env.config.remindListName || DEFAULT_CONFIG.remindListName || REMIND_LIST;
-  let l = await env.graph.getList(siteId, name);
-  if (!l) l = await env.graph.createList(siteId, name, REMIND_COLUMNS);
+  const l = await openRemindList(env.graph, siteId, env.config);
   return { siteId, listId: l.id };
 }
 

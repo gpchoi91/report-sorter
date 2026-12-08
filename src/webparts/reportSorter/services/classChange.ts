@@ -407,8 +407,13 @@ export function changeDates(changes: IChange[]): string[] {
   return out.sort();
 }
 
-/** 당일 알림을 적을 SharePoint 목록(Power Automate 흐름이 매일 아침 읽는다) */
-export const REMIND_LIST = '수업변경 알림';
+/**
+ * 예약 알림을 적을 SharePoint 목록(수업 변경 당일 알림·지도 당번·오늘 한눈에·시험 감독이 함께 씀).
+ * Power Automate 흐름 '예약 알림 보내기'가 평일 10분마다 읽어 보낸다.
+ */
+export const REMIND_LIST = '예약 알림';
+/** 예전 목록 이름. 이름을 바꾸기 전의 목록도 찾는다 */
+export const OLD_REMIND_LISTS = ['수업변경 알림'];
 
 /** 목록 열: 내부 이름은 영어(흐름에서 쓰기 쉽게), 보이는 이름은 한글 */
 export const REMIND_COLUMNS: Record<string, unknown>[] = [

@@ -1806,7 +1806,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
       <div className={styles.section} style={{ marginTop: 12 }}>
         <h3 className={styles.h3}>⏰ 예약 알림</h3>
         <p className={styles.muted} style={{ marginTop: 0 }}>
-          당번 날 며칠 전 아침에 그날 당번 선생님께 1:1 채팅으로 안내가 갑니다(수업 변경 당일 알림과 같은 흐름, 평일 아침). 주말은 세지 않습니다(월요일 당번의 1일 전 = 금요일). 아침 7시 20분이 지나면 그날 갈 알림은 걸리지 않습니다.
+          당번 날 며칠 전 아침에 그날 당번 선생님께 1:1 채팅으로 안내가 갑니다(예약 알림 흐름, 평일 아침). 주말은 세지 않습니다(월요일 당번의 1일 전 = 금요일). 아침 7시 20분이 지나면 그날 갈 알림은 걸리지 않습니다.
         </p>
         <TextField
           label="예약 알림 안내 문구"

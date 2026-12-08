@@ -1,6 +1,6 @@
-import { DEFAULT_CONFIG, IAppConfig } from './config';
+import { IAppConfig } from './config';
+import { findRemindList } from './remindList';
 import { Graph } from './graph';
-import { REMIND_LIST } from './classChange';
 import { IScheduleGrid, IScheduleRow, ISlot } from './schedule';
 import { sameTeacher } from './timetable';
 import { isoDate } from './dates';
@@ -69,7 +69,7 @@ export function noticeLines(text: string): string[] {
 /** 그날 나에게 가는 수업 변경 알림 줄(당번 알림은 뺌, 같은 줄은 한 번). 목록이 없으면 [] */
 export async function myChangeNotices(graph: Graph, cfg: IAppConfig, date: string, emails: string[]): Promise<string[]> {
   const siteId = await graph.getSiteId(cfg.siteUrl);
-  const list = await graph.getList(siteId, cfg.remindListName || DEFAULT_CONFIG.remindListName || REMIND_LIST);
+  const list = await findRemindList(graph, siteId, cfg);
   if (!list) return [];
   const r = await graph.call<{ value: { fields: { Title?: string; ToEmail?: string; Message?: string } }[] }>(
     'GET',

@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { DefaultButton, Link, MessageBar, MessageBarType } from '@fluentui/react';
-import { REMIND_COLUMNS, REMIND_LIST } from '../services/classChange';
+import { REMIND_LIST } from '../services/classChange';
+import { findRemindList, openRemindList } from '../services/remindList';
+import { ensureRemindColumns } from '../services/dutyRemind';
 import { isStatus } from '../services/graph';
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData, configuredFileUrl } from '../services/config';
@@ -124,145 +126,198 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
   );
 }
 
-/** 관리 › 알림·자동화 탭: 수업 변경 당일 알림 목록과 Workflows 흐름 안내 */
+/** 흐름에 붙여 넣을 식(한 곳에서 관리) */
+const FLOW_EXPR: { k: string; where: string; v: string }[] = [
+  { k: '필터 쿼리', where: '② 항목 가져오기', v: "NotifyDate eq '@{formatDateTime(convertFromUtc(utcNow(),'Korea Standard Time'),'yyyy-MM-dd')}' and Sent eq 0" },
+  {
+    k: '시간 조건',
+    where: '③ 조건 A = true',
+    v: "lessOrEquals(if(empty(item()?['NotifyTime']),'07:30',item()?['NotifyTime']), formatDateTime(convertFromUtc(utcNow(),'Korea Standard Time'),'HH:mm'))"
+  },
+  { k: '채널 줄?', where: '조건 B = true', v: "startsWith(item()?['ToEmail'],'channel|')" },
+  { k: '배너 본문 있음?', where: '조건 C = false', v: "empty(item()?['Body'])" },
+  { k: '팀', where: '채널 게시·Graph URI', v: "split(item()?['ToEmail'],'|')[1]" },
+  { k: '채널', where: '채널 게시·Graph URI', v: "split(item()?['ToEmail'],'|')[2]" },
+  {
+    k: 'Graph URI',
+    where: 'Graph HTTP 요청',
+    v: "https://graph.microsoft.com/v1.0/teams/@{split(item()?['ToEmail'],'|')[1]}/channels/@{split(item()?['ToEmail'],'|')[2]}/messages"
+  },
+  { k: 'Graph 본문', where: 'Graph HTTP 요청', v: "json(item()?['Body'])" },
+  { k: '실패 횟수(Tries)', where: '항목 업데이트(실패)', v: "add(coalesce(item()?['Tries'],0),1)" },
+  { k: '보냄(Sent)', where: '항목 업데이트(실패)', v: "greaterOrEquals(add(coalesce(item()?['Tries'],0),1),3)" },
+  { k: '못 보냄(SendError)', where: '항목 업데이트(실패)', v: "concat('실패 ', formatDateTime(convertFromUtc(utcNow(),'Korea Standard Time'),'HH:mm'))" }
+];
+
+const FLOW_TREE = `예약 알림 보내기
+├ ① 반복: 1주, 월~금, 서울, 6~18시, 0·10·20·30·40·50분  (설정: 동시성 1)
+├ ② SharePoint 항목 가져오기: '예약 알림' 목록, 필터 = 오늘·안 보냄
+└ ③ 각각에 적용
+   └ 조건 A: 보낼 시간이 됐나?
+      └ 예
+         ├ 조건 B: 채널 줄인가?
+         │  ├ 예 → 조건 C: 배너 본문이 있나?
+         │  │     ├ 예 → Graph HTTP 요청(배너)
+         │  │     │      └ 실패하면 채널 메시지 게시(글)   ← 실행 후: 실패함·시간 초과됨
+         │  │     └ 아니요 → 채널 메시지 게시(글)
+         │  └ 아니요 → 흐름 봇과 1:1 채팅
+         ├ 항목 업데이트: 보냄 = 예                      ← 실행 후: 조건 B 성공
+         └ 항목 업데이트: 실패 +1, 3번째면 보냄 = 예      ← 실행 후: 조건 B 실패함·시간 초과됨 (병렬 분기)`;
+
+/** 관리 › 알림·자동화 탭: 예약 알림 목록과 Power Automate 흐름 안내 */
 export function AdminAutomation({ graph, config }: IProps): React.ReactElement {
-  const [listState, setListState] = React.useState<{ busy?: boolean; url?: string; made?: boolean; error?: string }>({});
-  const listName = config.remindListName || REMIND_LIST;
+  const [listState, setListState] = React.useState<{ busy?: boolean; url?: string; made?: boolean; name?: string; id?: string; error?: string; renamed?: boolean }>({});
+  const [copied, setCopied] = React.useState<string | undefined>();
   const makeList = async (): Promise<void> => {
     setListState({ busy: true });
     try {
       const siteId = await graph.getSiteId(config.siteUrl);
-      const found = await graph.getList(siteId, listName);
-      const l = found || (await graph.createList(siteId, listName, REMIND_COLUMNS));
-      setListState({ url: l.webUrl, made: !found });
+      const found = await findRemindList(graph, siteId, config);
+      const l = found || (await openRemindList(graph, siteId, config));
+      await ensureRemindColumns(graph, siteId, l.id).catch(() => undefined);
+      setListState({ url: l.webUrl, made: !found, name: l.name, id: l.id });
     } catch (e) {
       setListState({
-        error: isStatus(e, 403) ? '목록을 만들 권한이 없습니다. 사이트 소유자 계정으로 시도하거나 아래처럼 직접 만들어 주세요.' : (e as Error).message
+        error: isStatus(e, 403) ? '목록을 만들 권한이 없습니다. 사이트 소유자 계정으로 시도해 주세요.' : (e as Error).message
       });
     }
   };
+  React.useEffect(() => {
+    makeList().catch(() => undefined);
+  }, []);
+  const rename = async (): Promise<void> => {
+    if (!listState.id) return;
+    const st = listState;
+    setListState({ ...st, busy: true });
+    try {
+      await graph.sp(config.siteUrl, 'POST', `web/lists(guid'${st.id}')`, { Title: REMIND_LIST }, { 'IF-MATCH': '*', 'X-HTTP-Method': 'MERGE' });
+      setListState({ ...st, busy: false, name: REMIND_LIST, renamed: true });
+    } catch (e) {
+      setListState({ ...st, busy: false, error: `이름을 바꾸지 못했습니다(${(e as Error).message}). 목록 열기 › ⚙ › 목록 설정 › 목록 이름, 설명 및 탐색에서 바꿔 주세요.` });
+    }
+  };
+  const copy = (k: string, v: string): void => {
+    navigator.clipboard
+      .writeText(v)
+      .then(() => setCopied(k))
+      .catch(() => setCopied(undefined));
+  };
+  const oldName = listState.name && listState.name !== REMIND_LIST;
   return (
     <div>
-        <h4>수업 변경 당일 알림 흐름(Workflows) 만들기 — 한 번만</h4>
-        <p>
-          수업 변경 안내에서 &apos;당일 알림&apos;을 켜고 보내면 앱이 사이트의 <b>&apos;{config.remindListName || '수업변경 알림'}&apos; 목록</b>(없으면 자동으로 만듦)에
-          날짜·받는 사람·메시지를 적어 둡니다. 아래 흐름이 평일 아침마다 그날 줄을 읽어 1:1 채팅을 보냅니다. 수업 변경 안내 타일은
-          담당 선생님과 관리자에게만 보입니다.
-        </p>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', margin: '6px 0' }}>
-          <DefaultButton text={listState.busy ? '만드는 중...' : `📋 '${listName}' 목록 만들기(확인)`} disabled={listState.busy} onClick={makeList} />
-          {listState.url && (
-            <Link href={listState.url} target="_blank">
-              목록 열기
-            </Link>
-          )}
-        </div>
+      <h4>예약 알림 흐름(Power Automate) — 한 번만 만들기</h4>
+      <p>
+        수업 변경 당일 알림, 지도 당번 알림, 오늘 한눈에 아침 채팅, 시험 감독 알림은 모두 사이트의 <b>&apos;{REMIND_LIST}&apos; 목록</b>에 보낼 날짜·시간·받는 곳·메시지를 적어 둡니다. 흐름{' '}
+        <b>&apos;예약 알림 보내기&apos;</b> 하나가 평일 10분마다 보낼 시간이 된 줄을 1:1 채팅이나 채널로 보냅니다.
+      </p>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', margin: '6px 0' }}>
+        <span>
+          목록: <b>{listState.busy ? '확인 중…' : listState.name ? `'${listState.name}'` : '없음'}</b>
+        </span>
+        {!listState.name && <DefaultButton text={`📋 '${REMIND_LIST}' 목록 만들기`} disabled={listState.busy} onClick={makeList} />}
+        {oldName && <DefaultButton text={`이름을 '${REMIND_LIST}'(으)로 바꾸기`} disabled={listState.busy} onClick={rename} />}
         {listState.url && (
-          <MessageBar messageBarType={MessageBarType.success}>
-            {listState.made ? '목록을 만들었습니다.' : '목록이 이미 있습니다.'} 이제 흐름의 List Name에서 &apos;{listName}&apos;을(를) 고를 수 있습니다.
-          </MessageBar>
+          <Link href={listState.url} target="_blank">
+            목록 열기
+          </Link>
         )}
-        {listState.error && (
-          <MessageBar messageBarType={MessageBarType.error} isMultiline>
-            {listState.error}
-          </MessageBar>
-        )}
-        <ol>
-          <li>
-            먼저 위 버튼으로 목록을 만듭니다(처음 한 번). 그다음 Teams 왼쪽 <b>…(앱 더 보기) › Workflows</b> 또는 <code>make.powerautomate.com</code> › <b>만들기 › 예약된 클라우드 흐름</b>. 이름
-            &apos;수업 변경 당일 알림&apos;, 반복 <b>1주</b>, 요일 <b>월~금</b>, 시간 <b>7시 30분</b>, 표준 시간대 <b>(UTC+09:00) 서울</b>.
-          </li>
-          <li>
-            <b>SharePoint › 항목 가져오기</b>: 사이트 주소 {config.siteUrl}, 목록 이름 &apos;{config.remindListName || '수업변경 알림'}&apos;, 필터 쿼리
-            <br />
-            <code>{"NotifyDate eq '@{formatDateTime(convertFromUtc(utcNow(),'Korea Standard Time'),'yyyy-MM-dd')}' and Sent eq 0"}</code>
-          </li>
-          <li>
-            <b>각각에 적용</b>(value) 안에 <b>Microsoft Teams › 채팅 또는 채널에서 메시지 게시</b>: 게시자 <b>흐름 봇(Flow bot)</b>, 게시 위치{' '}
-            <b>흐름 봇과 채팅</b>, 받는 사람 = 동적 콘텐츠 <b>받는 사람 이메일</b>, 메시지 = <b>메시지</b>.
-          </li>
-          <li>
-            같은 &apos;각각에 적용&apos; 안에 <b>SharePoint › 항목 업데이트</b>: 같은 사이트·목록, ID = <b>ID</b>, 보냄 = <b>예</b>. (두 번 보내지
-            않게 하는 표시)
-          </li>
-          <li>저장 후 &apos;테스트&apos;로 한 번 돌려 보세요. 알림은 &apos;Workflows&apos; 이름으로 도착합니다.</li>
-        </ol>
-        <h4>시험 감독 알림의 채널 예약 게시를 쓰려면 — 위 흐름에 한 번만 더하기</h4>
+      </div>
+      {oldName && (
         <p className={styles.muted}>
-          시험 감독 알림은 채널에 올릴 줄의 받는 사람을 <code>channel|팀 id|채널 id</code>로 적어 둡니다. 위 흐름의 &apos;각각에 적용&apos; 안을 이렇게 바꿉니다.
+          예전 이름입니다. 이름만 바꾸면 되고, 흐름은 목록을 이름이 아닌 고유 번호로 기억해서 그대로 돌아갑니다. 앱은 두 이름을 모두 찾습니다.
         </p>
+      )}
+      {listState.made && <MessageBar messageBarType={MessageBarType.success}>목록을 만들었습니다. 흐름의 목록 이름에서 &apos;{listState.name}&apos;을(를) 고르세요.</MessageBar>}
+      {listState.renamed && <MessageBar messageBarType={MessageBarType.success}>목록 이름을 &apos;{REMIND_LIST}&apos;(으)로 바꿨습니다.</MessageBar>}
+      {listState.error && (
+        <MessageBar messageBarType={MessageBarType.error} isMultiline>
+          {listState.error}
+        </MessageBar>
+      )}
+
+      <h4>흐름 구조</h4>
+      <pre style={{ whiteSpace: 'pre', overflowX: 'auto', fontSize: 12, lineHeight: 1.5, padding: 10, background: 'var(--rs-sub)', borderRadius: 6 }}>{FLOW_TREE}</pre>
+
+      <h4>붙여 넣을 식</h4>
+      <p className={styles.muted}>
+        &apos;복사&apos;를 누른 뒤 흐름의 그 칸에서 <b>식(fx)</b>에 붙여 넣습니다. 필터 쿼리와 Graph URI는 식이 아니라 칸에 그대로 붙여 넣습니다.
+      </p>
+      <div className={styles.tableWrap}>
+        <table className={styles.table}>
+          <thead>
+            <tr>
+              <th>무엇</th>
+              <th>넣는 곳</th>
+              <th>값</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {FLOW_EXPR.map((x) => (
+              <tr key={x.k}>
+                <td style={{ whiteSpace: 'nowrap' }}>{x.k}</td>
+                <td style={{ whiteSpace: 'nowrap' }} className={styles.muted}>
+                  {x.where}
+                </td>
+                <td>
+                  <code style={{ wordBreak: 'break-all' }}>{x.v}</code>
+                </td>
+                <td>
+                  <DefaultButton text={copied === x.k ? '복사됨' : '복사'} onClick={() => copy(x.k, x.v)} />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <details style={{ marginTop: 10 }}>
+        <summary>
+          <b>자세히 보기</b> — 처음부터 만드는 순서
+        </summary>
         <ol>
           <li>
-            &apos;메시지 게시&apos; 앞에 <b>조건</b>을 넣습니다: <code>{"startsWith(items('각각에_적용')?['ToEmail'], 'channel|')"}</code> 이 <b>true</b>와 같음.
+            Teams <b>…(앱 더 보기) › Workflows</b> 또는 <code>make.powerautomate.com</code> › <b>만들기 › 예약된 클라우드 흐름</b>, 이름 <b>예약 알림 보내기</b>.
           </li>
           <li>
-            <b>예</b> 쪽: <b>Microsoft Teams › 채팅 또는 채널에서 메시지 게시</b>, 게시자 <b>흐름 봇</b>, 게시 위치 <b>Channel</b>, 팀 = 사용자 지정 값{' '}
-            <code>{"split(items('각각에_적용')?['ToEmail'], '|')[1]"}</code>, 채널 = 사용자 지정 값 <code>{"split(items('각각에_적용')?['ToEmail'], '|')[2]"}</code>, 메시지 ={' '}
+            <b>반복</b>: 간격 1주, 요일 월~금, 표준 시간대 <b>(UTC+09:00) 서울</b>, 시간 <b>6~18</b> 모두, 분 <b>0, 10, 20, 30, 40, 50</b>. ⋯ › 설정 › <b>동시성 제어 켜기, 1</b>.
+          </li>
+          <li>
+            <b>SharePoint › 항목 가져오기</b>: 사이트 {config.siteUrl}, 목록 &apos;{listState.name || REMIND_LIST}&apos;, 필터 쿼리 = 위 표의 필터 쿼리.
+          </li>
+          <li>
+            <b>각각에 적용</b>(value) 안에 <b>조건 A</b>(시간 조건 = true). 아래는 모두 조건 A의 <b>예</b> 쪽에 넣고, 아니요 쪽은 비워 둡니다.
+          </li>
+          <li>
+            <b>조건 B</b>(채널 줄?). <b>아니요</b> 쪽: <b>Teams › 채팅 또는 채널에서 메시지 게시</b>, 게시자 흐름 봇, 게시 위치 흐름 봇과 채팅, 받는 사람 = <b>받는 사람 이메일</b>, 메시지 ={' '}
             <b>메시지</b>.
           </li>
           <li>
-            <b>아니요</b> 쪽: 원래 있던 &apos;흐름 봇과 채팅&apos; 메시지 게시를 옮겨 둡니다. &apos;항목 업데이트(보냄 = 예)&apos;는 조건 밖(아래)에 그대로 둡니다.
-          </li>
-        </ol>
-        <h4>시험 감독 알림의 예약 채널 게시를 알림 배너(배경 이미지)로 보내려면 — 위 채널 조건의 &apos;예&apos; 쪽 바꾸기</h4>
-        <p className={styles.muted}>
-          앱이 배너 게시 내용(JSON)을 목록의 <code>Body</code>(게시 본문) 칸에 적어 둡니다. 흐름이 Teams 커넥터의 &apos;Graph HTTP 요청&apos;으로 그대로 올리고, 실패하면 지금처럼 글(메시지)로 올립니다. 배너는 흐름을 만든 분
-          이름으로 올라갑니다.
-        </p>
-        <ol>
-          <li>
-            채널 조건의 <b>예</b> 쪽 맨 위에 <b>조건</b>을 하나 더 넣습니다: <code>{"empty(items('각각에_적용')?['Body'])"}</code> 이 <b>false</b>와 같음.
-          </li>
-          <li>
-            그 <b>예</b> 쪽에 <b>Microsoft Teams › Microsoft Graph HTTP 요청 보내기</b>(Send a Microsoft Graph HTTP request): URI ={' '}
-            <code>{"https://graph.microsoft.com/v1.0/teams/@{split(items('각각에_적용')?['ToEmail'],'|')[1]}/channels/@{split(items('각각에_적용')?['ToEmail'],'|')[2]}/messages"}</code>
-            , 메서드 <b>POST</b>, 본문 = 식 <code>{"json(items('각각에_적용')?['Body'])"}</code>, 콘텐츠 형식 <code>application/json</code>.
+            조건 B <b>예</b> 쪽에 <b>조건 C</b>(배너 본문 있음? = false).
+            <ul>
+              <li>
+                C <b>예</b>: <b>Teams › Microsoft Graph HTTP 요청 보내기</b>, URI = Graph URI, 메서드 POST, 본문 = Graph 본문, 콘텐츠 형식 application/json. 그 아래 <b>채널 메시지 게시</b>(흐름 봇,
+                게시 위치 Channel, 팀·채널 = 위 표, 메시지 = 메시지), 실행 후 구성 = Graph 요청이 <b>실패함·시간 초과됨</b>일 때만.
+              </li>
+              <li>
+                C <b>아니요</b>: 같은 <b>채널 메시지 게시</b>.
+              </li>
+            </ul>
           </li>
           <li>
-            바로 아래에 원래의 <b>채널 메시지 게시(흐름 봇, 메시지)</b>를 하나 더 넣고, ⋯ › <b>실행 후 구성</b>에서 &apos;Graph HTTP 요청&apos;이 <b>실패함·시간 초과</b>일 때만 돌게 합니다(배너가 거절되면 글로 대신
-            올림).
+            조건 B 아래에 <b>SharePoint › 항목 업데이트</b>(ID = ID, 보냄 = 예), 실행 후 구성 = 조건 B <b>성공</b>만.
           </li>
           <li>
-            이 조건의 <b>아니요</b> 쪽에는 원래의 채널 메시지 게시를 둡니다. 조건 밖의 <b>항목 업데이트(보냄 = 예)</b>는 아래 &apos;못 보낸 알림을 앱에 표시하려면&apos;처럼 성공·실패를 나눕니다.
+            그 옆 <b>병렬 분기 추가</b> › <b>항목 업데이트</b>(ID = ID, 실패 횟수·보냄·못 보냄 = 위 표), 실행 후 구성 = 조건 B <b>실패함·시간 초과됨</b>만. 실패하면 10분 뒤 다시 보내고, 3번째
+            실패에서 멈춥니다. 앱 예약 목록에 &apos;⚠ 다시 시도 중&apos;·&apos;⚠ 안 감&apos;으로 보입니다.
           </li>
-        </ol>
-        <h4>실패하면 3번까지 다시 보내고 앱에 &apos;⚠ 안 감&apos;으로 표시하려면 — 항목 업데이트를 둘로 나누기</h4>
-        <p className={styles.muted}>
-          실패하면 <code>Tries</code>(실패 횟수)를 1 늘리고 보냄은 그대로 두어 10분 뒤 다시 보냅니다. 3번째 실패에서 보냄 = 예로 바꾸어 멈춥니다. 앱 예약 목록에는 &apos;⚠ 다시 시도 중(n/3)&apos;, 멈추면
-          &apos;⚠ 안 감&apos;으로 보입니다(<code>SendError</code>·<code>Tries</code> 열은 관리 › 알림·자동화를 열면 앱이 만들어 둡니다).
-        </p>
-        <ol>
-          <li>
-            지금의 <b>항목 업데이트</b>(보냄 = 예): ⋯ › <b>실행 후 구성</b>에서 바로 위 조건(채널 조건)이 <b>성공</b>일 때만 체크합니다.
-          </li>
-          <li>
-            그 옆에 <b>병렬 분기 추가</b> › <b>SharePoint › 항목 업데이트</b>를 하나 더: 같은 사이트·목록, ID = <b>ID</b>, 실패 횟수(Tries) = 식{' '}
-            <code>{"add(coalesce(items('각각에_적용')?['Tries'],0),1)"}</code>, 보냄 = 식 <code>{"greaterOrEquals(add(coalesce(items('각각에_적용')?['Tries'],0),1),3)"}</code>, 못 보냄(SendError) ={' '}
-            <code>{"실패 @{formatDateTime(convertFromUtc(utcNow(),'Korea Standard Time'),'HH:mm')}"}</code>. ⋯ › 실행 후 구성에서 채널 조건이 <b>실패함·시간 초과됨</b>일 때만 체크합니다.
-          </li>
-          <li>배너가 실패해도 글로 대신 올라갔으면 &apos;보냄&apos;입니다. 배너와 글이 모두 실패했거나 1:1 채팅이 실패했을 때만 실패로 셉니다. 저녁 18:50 뒤에는 흐름이 돌지 않으니 그 전에 3번을 다 못 채우면 &apos;다시 시도 중&apos;으로 남습니다.</li>
-        </ol>
-        <h4>시험 감독 알림의 예약 시간 바꾸기를 쓰려면 — 위 흐름을 이렇게 바꾸기</h4>
-        <p className={styles.muted}>
-          시험 감독 알림에서 아침 7:30이 아닌 시간을 고르면 목록의 <code>NotifyTime</code>(알림 시간, 예: 09:00)에 적어 둡니다. 비어 있는 줄(다른 기능)은 그대로 7:30에 갑니다.
-        </p>
-        <ol>
-          <li>
-            흐름의 <b>반복</b>(Recurrence): 간격 <b>1주</b>, 요일 <b>월~금</b>, 시간(At these hours) <b>6~18</b>을 모두, 분(At these minutes) <b>0, 10, 20, 30, 40, 50</b>.
-          </li>
-          <li>
-            &apos;각각에 적용&apos; 맨 위에 <b>조건</b>을 넣고 식{' '}
-            <code>{"lessOrEquals(if(empty(items('각각에_적용')?['NotifyTime']),'07:30',items('각각에_적용')?['NotifyTime']), formatDateTime(convertFromUtc(utcNow(),'Korea Standard Time'),'HH:mm'))"}</code>{' '}
-            이 <b>true</b>와 같음. 원래 있던 단계(채널 조건·메시지 게시·항목 업데이트)를 모두 <b>예</b> 쪽으로 옮기고, 아니요 쪽은 비워 둡니다.
-          </li>
-          <li>이렇게 하면 7:30 줄은 7:30에, 9:00 줄은 9:00에 한 번만 갑니다(보낸 줄은 &apos;보냄&apos;이 되어 다시 안 감).</li>
+          <li>저장 후 &apos;테스트&apos;로 한 번 돌려 봅니다. 1:1 채팅은 &apos;Workflows&apos; 이름으로, 배너는 흐름을 만든 분 이름으로 올라갑니다.</li>
         </ol>
         <p className={styles.muted}>
-          목록을 직접 만들 때는 열을 <code>NotifyDate</code>(한 줄 텍스트), <code>NotifyTime</code>(한 줄 텍스트, 비워 둠), <code>ToEmail</code>(한 줄 텍스트), <code>Message</code>(여러 줄
-          텍스트, 일반 텍스트), <code>Sent</code>(예/아니요, 기본 아니요), <code>Sender</code>(한 줄 텍스트) 이름으로 먼저 만든 뒤 표시 이름을 바꾸세요.
-          흐름을 만든 계정이 이 목록을 읽고 고칠 수 있어야 합니다.
+          흐름 단계 이름이 &apos;각각에 적용&apos; 밖에서 쓰이면 <code>item()</code> 대신 <code>items(&apos;각각에_적용&apos;)</code>를 씁니다. 흐름을 만든 계정이 이 목록을 읽고 고칠 수 있어야 합니다. 목록
+          열은 앱이 만듭니다(NotifyDate·NotifyTime·Body·ToEmail·Message·Sent·SendError·Tries·Sender).
         </p>
-
+      </details>
     </div>
   );
 }

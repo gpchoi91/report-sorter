@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { openRemindList } from '../services/remindList';
 import { refreshDigests } from '../services/todayDigest';
 import {
   Checkbox,
@@ -34,7 +35,6 @@ import {
   INotice,
   Role,
   noticeGroup,
-  REMIND_COLUMNS,
   REMIND_LIST,
   buildNotices,
   changeDates,
@@ -239,9 +239,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
     setStepText('당일 알림 예약하는 중...');
     try {
       const siteId = await graph.getSiteId(config.siteUrl);
-      const name = config.remindListName || DEFAULT_CONFIG.remindListName || REMIND_LIST;
-      let l = await graph.getList(siteId, name);
-      if (!l) l = await graph.createList(siteId, name, REMIND_COLUMNS);
+      const l = await openRemindList(graph, siteId, config);
       let ok = 0;
       for (const r of items)
         for (const d of remindDates(r.notice)) {

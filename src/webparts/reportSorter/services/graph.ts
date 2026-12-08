@@ -83,14 +83,20 @@ export class Graph {
    * SharePoint REST 호출(파일 권한 바꾸기처럼 Graph에 없는 것).
    * 웹 버전은 Entra 앱에 SharePoint 위임 권한 AllSites.FullControl(관리자 동의)이 있어야 한다.
    */
-  public async sp<T>(siteUrl: string, method: string, path: string): Promise<T> {
+  public async sp<T>(siteUrl: string, method: string, path: string, body?: unknown, extra?: Record<string, string>): Promise<T> {
     const origin = new URL(siteUrl).origin;
     const token = this.tokenProvider.getTokenFor
       ? await this.tokenProvider.getTokenFor([`${origin}/AllSites.FullControl`])
       : await this.tokenProvider.getToken(origin);
     const res = await fetch(`${siteUrl.replace(/\/$/, '')}/_api/${path}`, {
       method,
-      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json;odata=nometadata' }
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json;odata=nometadata',
+        ...(body !== undefined ? { 'Content-Type': 'application/json;odata=nometadata' } : {}),
+        ...(extra || {})
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined
     });
     if (!res.ok) {
       let msg = `${res.status} ${res.statusText}`;
@@ -492,7 +498,7 @@ export class Graph {
     });
   }
 
-  // ---------- SharePoint 목록(수업 변경 당일 알림) ----------
+  // ---------- SharePoint 목록(예약 알림) ----------
 
   /** 이름(또는 id)으로 목록 찾기, 없으면 undefined */
   public async getList(siteId: string, name: string): Promise<{ id: string; webUrl: string } | undefined> {
