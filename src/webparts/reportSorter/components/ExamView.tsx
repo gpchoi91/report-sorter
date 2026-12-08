@@ -131,7 +131,7 @@ export function ExamView(props: IProps): React.ReactElement {
       setPlan(p);
       setDate(p.date);
       setExamName(p.examName);
-      setSubject(`${examDayLabel(p.date)} ${p.examName} 감독배정표`);
+      setSubject(`${examDayLabel(p.date)} ${p.examName} 감독배정표 (${myName} 선생님)`);
       setPreview(p.people[0].name);
     } catch (e) {
       setParseErr((e as Error).message);
@@ -700,13 +700,24 @@ function ReservedList(p: {
     return t ? shortName(t.name) : x.to;
   };
   const openIds = list.filter((x) => !x.sent).map((x) => x.id);
+  const sentIds = list.filter((x) => x.sent).map((x) => x.id);
+  const allIds = list.map((x) => x.id);
+  const pickedSent = picked.filter((id) => sentIds.indexOf(id) >= 0).length;
+  const pickedOpen = picked.length - pickedSent;
   const cancel = async (ids: string[]): Promise<void> => {
     if (!ids.length) return;
-    if (!(await p.ask(`고른 감독 예약 ${ids.length}건을 취소할까요?`, '예약 취소'))) return;
+    const s = ids.filter((id) => sentIds.indexOf(id) >= 0).length;
+    const o = ids.length - s;
+    const msg =
+      (o ? `보내기 전 예약 ${o}건은 취소되어 가지 않습니다.` : '') +
+      (o && s ? ' ' : '') +
+      (s ? `보낸 기록 ${s}건은 목록에서 지웁니다(이미 간 채팅·채널 글은 Teams에 그대로 남습니다).` : '') +
+      ' 계속할까요?';
+    if (!(await p.ask(msg, o ? '예약 취소' : '기록 지우기'))) return;
     setBusy(true);
     try {
       for (const id of ids) await p.sender.remove(id);
-      audit('exam', '감독 예약 취소', ids.length, p.date);
+      audit('exam', s && !o ? '감독 보낸 기록 지우기' : '감독 예약 취소', ids.length, p.date);
       load();
     } finally {
       setBusy(false);
@@ -718,8 +729,21 @@ function ReservedList(p: {
       <div className={styles.ccSummary} style={{ alignItems: 'flex-end' }}>
         <TextField label="시험 날" type="date" value={p.date} onChange={(_, v) => p.setDate(v || '')} styles={{ root: { width: 170 } }} />
         <DefaultButton text="🔄 새로 고침" onClick={load} />
-        <DefaultButton text={picked.length ? `고른 ${picked.length}건 취소` : '고른 것 취소'} disabled={busy || !picked.length} onClick={() => cancel(picked)} />
+        <DefaultButton
+          text={
+            !picked.length
+              ? '고른 것 취소·지우기'
+              : pickedSent && pickedOpen
+                ? `고른 ${picked.length}건 취소·지우기`
+                : pickedSent
+                  ? `고른 보낸 기록 ${pickedSent}건 지우기`
+                  : `고른 ${pickedOpen}건 취소`
+          }
+          disabled={busy || !picked.length}
+          onClick={() => cancel(picked)}
+        />
         <DefaultButton text="이 날 예약 모두 취소" disabled={busy || !openIds.length} onClick={() => cancel(openIds)} />
+        <DefaultButton text={`보낸 기록 모두 지우기${sentIds.length ? `(${sentIds.length})` : ''}`} disabled={busy || !sentIds.length} onClick={() => cancel(sentIds)} />
       </div>
       {items === undefined && <Spinner size={SpinnerSize.small} label="예약을 읽는 중..." />}
       {typeof items === 'string' && <MessageBar messageBarType={MessageBarType.warning}>예약을 읽지 못했습니다: {items}</MessageBar>}
@@ -732,9 +756,9 @@ function ReservedList(p: {
                 <th style={{ width: 32 }}>
                   <Checkbox
                     ariaLabel="모두 고르기"
-                    disabled={!openIds.length}
-                    checked={openIds.length > 0 && picked.length === openIds.length}
-                    onChange={(_, c) => setPicked(c ? openIds.slice() : [])}
+                    disabled={!allIds.length}
+                    checked={allIds.length > 0 && picked.length === allIds.length}
+                    onChange={(_, c) => setPicked(c ? allIds.slice() : [])}
                   />
                 </th>
                 <th>받는 곳</th>
@@ -749,7 +773,6 @@ function ReservedList(p: {
                     <td>
                       <Checkbox
                         ariaLabel={`${nameOf(x)} 고르기`}
-                        disabled={x.sent}
                         checked={picked.indexOf(x.id) >= 0}
                         onChange={(_, c) => setPicked((v) => (c ? v.concat(x.id) : v.filter((y) => y !== x.id)))}
                       />
