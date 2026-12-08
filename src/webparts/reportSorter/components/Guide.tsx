@@ -9,6 +9,8 @@ export interface IGuideContext {
   texts?: ITexts;
   admin: boolean;
   visible?: (feature: string) => boolean;
+  /** 기능 바로가기 링크(앱 주소를 모르면 undefined) */
+  link?: (feature: string) => string | undefined;
 }
 
 export const GuideContext = React.createContext<IGuideContext>({ admin: false });
@@ -156,9 +158,44 @@ export function FeaturePivot(p: {
 /** 기능 화면 제목(관리자가 바꾼 이름이 있으면 그것) */
 export function FeatureTitle({ feature, icon, name }: { feature: string; icon: string; name: string }): React.ReactElement {
   const ctx = React.useContext(GuideContext);
+  const url = ctx.link ? ctx.link(feature) : undefined;
+  const [copied, setCopied] = React.useState<'ok' | 'fail' | undefined>();
+  const copy = (): void => {
+    if (!url) return;
+    const done = (r: 'ok' | 'fail'): void => {
+      setCopied(r);
+      window.setTimeout(() => setCopied(undefined), 2500);
+    };
+    const fallback = (): void => {
+      // Teams 안 등 clipboard가 막힌 곳
+      try {
+        const t = document.createElement('textarea');
+        t.value = url;
+        t.style.position = 'fixed';
+        t.style.opacity = '0';
+        document.body.appendChild(t);
+        t.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(t);
+        done(ok ? 'ok' : 'fail');
+      } catch {
+        done('fail');
+      }
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(url).then(() => done('ok'), fallback);
+    else fallback();
+  };
   return (
     <h2 className={styles.sectionTitle}>
-      {icon} {featureName(feature, name, ctx.texts)}
+      <span>
+        {icon} {featureName(feature, name, ctx.texts)}
+      </span>
+      {url && (
+        <button type="button" className={styles.dutyBtn} style={{ fontSize: 12, fontWeight: 400 }} title="이 기능으로 바로 들어오는 링크를 복사합니다(채팅·공지에 붙여 넣기)" onClick={copy}>
+          {copied === 'ok' ? '✓ 복사됨' : copied === 'fail' ? '복사하지 못함' : '🔗 링크 복사'}
+        </button>
+      )}
+      {copied === 'fail' && url && <input readOnly value={url} onFocus={(e) => e.target.select()} style={{ fontSize: 12, width: 280 }} aria-label="기능 링크" />}
     </h2>
   );
 }

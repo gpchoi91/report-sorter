@@ -294,7 +294,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const guideCtx = {
     texts: data && data.settings.texts,
     admin,
-    visible: (key: string): boolean => features.some((f) => f.key === key)
+    visible: (key: string): boolean => features.some((f) => f.key === key),
+    link: (key: string): string | undefined => (FEATURES.some((f) => f.key === key) ? featureLink(props.appLink, key) : undefined)
   };
 
   return (
