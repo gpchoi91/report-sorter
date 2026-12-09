@@ -401,3 +401,22 @@ describe('chat: 1회차 검토 반영(I1·I15·D2)', () => {
     expect(send).toContain("maybe.length ? '그래도 보내기' : '보내기'");
   });
 });
+
+describe('chat: 2회차 검토 반영(C15·D 낮음 말투)', () => {
+  /* eslint-disable @typescript-eslint/no-require-imports */
+  const fs = require('fs') as typeof import('fs');
+  const path = require('path') as typeof import('path');
+  /* eslint-enable @typescript-eslint/no-require-imports */
+  const comp = (f: string): string => fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components', f), 'utf8');
+  it('C15 "보내 보십시오" 대신 합니다체 "보내 주세요"', () => {
+    const d = comp('DirectChatView.tsx');
+    expect(d).not.toContain('보십시오');
+    expect(d).toContain('첫 메시지를 보내 주세요.');
+  });
+  it('보내기 단추·결과 문구의 사람 수는 "N명께"로 통일(에게 안 씀)', () => {
+    ['SendChatView.tsx', 'PollView.tsx', 'PollSheet.tsx', 'MeetingSheet.tsx'].forEach((f) => {
+      expect({ f, bad: /명에게/.test(comp(f)) }).toEqual({ f, bad: false });
+    });
+    expect(comp('SendChatView.tsx')).toContain('${sel.length}명께 보내기');
+  });
+});

@@ -56,7 +56,7 @@ type Status = { state: 'wait' | 'sending' | 'ok' | 'fail' | 'skip'; error?: stri
 
 /** 요청이 많다는 응답(429·503)이 이만큼 잇달아 오면 남은 분께는 보내지 않고 멈춘다 */
 const THROTTLE_STOP = 3;
-/** 한 분에게 보내는 데 걸리는 대략의 시간(초): 확인창 안내용 */
+/** 한 분께 보내는 데 걸리는 대략의 시간(초): 확인창 안내용 */
 const SEC_PER_PERSON = 1.5;
 
 const CHAT_FOLDER = 'Microsoft Teams 채팅 파일';
@@ -656,7 +656,7 @@ export function SendChatView(props: IProps): React.ReactElement {
               isMultiline
               styles={{ root: { marginTop: 12 } }}
             >
-              {okIds.length}명에게 보냈습니다.
+              {okIds.length}명께 보냈습니다.
               {/* 응답이 끊긴 분(갔을 수 있음)은 아래 ⚠ 한 문장으로만 알린다(같은 분을 두 번 다르게 말하지 않기) */}
               {failIds.length - maybeIds.length > 0 && (
                 <>
@@ -665,7 +665,7 @@ export function SendChatView(props: IProps): React.ReactElement {
                   {groupFails(failIds.filter((id) => !status[id].maybe).map((id) => ({ name: byId[id].name, error: status[id].error || '' })))}
                 </>
               )}
-              {skipIds.length > 0 && ` ${skipIds.length}명에게는 아직 보내지 않았습니다.`}
+              {skipIds.length > 0 && ` ${skipIds.length}명께는 아직 보내지 않았습니다.`}
               {maybeIds.length > 0 && (
                 <>
                   <br />⚠ {maybeIds.map((id) => byId[id].name).join(', ')} 선생님은 응답이 끊겨 이미 받았을 수 있습니다. Teams 채팅에서 확인한 뒤 보내 주세요.
@@ -678,16 +678,16 @@ export function SendChatView(props: IProps): React.ReactElement {
             {phase === 'edit' && (
               <PrimaryButton
                 iconProps={{ iconName: 'Send' }}
-                text={sel.length ? `${sel.length}명에게 보내기` : '보내기'}
+                text={sel.length ? `${sel.length}명께 보내기` : '보내기'}
                 disabled={!sel.length || (!html && !images.length)}
                 onClick={() => send(sel)}
               />
             )}
             {phase === 'done' && sureIds.length > 0 && (
-              <PrimaryButton iconProps={{ iconName: 'Refresh' }} text={`못 받은 ${sureIds.length}명에게 다시 보내기`} onClick={() => send(sureIds)} />
+              <PrimaryButton iconProps={{ iconName: 'Refresh' }} text={`못 받은 ${sureIds.length}명께 다시 보내기`} onClick={() => send(sureIds)} />
             )}
             {phase === 'done' && maybeIds.length > 0 && (
-              <DefaultButton iconProps={{ iconName: 'Refresh' }} text={`확인이 필요한 ${maybeIds.length}명에게 보내기`} onClick={() => send(maybeIds)} />
+              <DefaultButton iconProps={{ iconName: 'Refresh' }} text={`확인이 필요한 ${maybeIds.length}명께 보내기`} onClick={() => send(maybeIds)} />
             )}
             {phase === 'done' && <DefaultButton text="새 메시지 쓰기" onClick={reset} />}
           </div>

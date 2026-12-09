@@ -2,7 +2,7 @@ import * as React from 'react';
 import { DefaultButton, Dialog, DialogFooter, DialogType, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { Graph, friendlyError } from '../services/graph';
-import { IAppConfig, IAppData, adminList } from '../services/config';
+import { IAppConfig, IAppData, effectiveAdmins } from '../services/config';
 import { shortName } from '../services/classify';
 
 const KINDS = [
@@ -35,7 +35,7 @@ export function FeedbackButton(props: { graph: Graph; config: IAppConfig; data: 
   const [busy, setBusy] = React.useState(false);
   const [result, setResult] = React.useState<{ ok: boolean; text: string } | undefined>();
 
-  const admins = adminList(props.config, props.data.settings);
+  const admins = effectiveAdmins(props.config, props.data.settings);
   const toName = admins.map((p) => p.name).join(', ') || '관리자';
 
   const close = (): void => {
@@ -112,7 +112,7 @@ export function FeedbackButton(props: { graph: Graph; config: IAppConfig; data: 
             rows={6}
             placeholder={
               kind === 'bug'
-                ? '어떤 화면에서 무엇을 눌렀더니 어떻게 되었는지 적어 주세요.\n예: 보고서 올리기에서 zip을 넣었더니 "읽지 못했습니다"가 나와요.'
+                ? '어떤 화면에서 무엇을 눌렀더니 어떻게 되었는지 적어 주세요.\n예: 보고서 올리기에서 zip을 넣었더니 "읽지 못했습니다"가 나왔습니다.'
                 : '있으면 좋겠는 기능이나 바뀌었으면 하는 점을 적어 주세요.'
             }
             value={text}

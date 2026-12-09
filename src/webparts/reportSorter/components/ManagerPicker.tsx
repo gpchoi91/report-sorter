@@ -48,14 +48,15 @@ export function ManagerPicker(props: {
       minCount={adminRole ? 1 : 0}
       notifyLabel="새로 들어온 선생님께 채팅으로 알리기"
       warn={(list) => {
-        const self =
-          props.current.some(isMe) && !list.some(isMe) && (adminRole || !admin)
-            ? `선생님 자신이 빠져 있어 저장하면 더는 ${adminRole ? '관리 화면을' : '이 기능을'} 쓸 수 없습니다.`
-            : '';
-        // 이메일 없이 이름만 있는 관리자는 명단에서 그 이름이 한 분뿐일 때만 적용된다(동명이인 막기)
+        // 관리자 목록은 저장한 뒤의 실제 권한으로 판단한다(기본 관리자·이름만 항목 규칙 포함)
+        const lose = adminRole
+          ? admin && !isAdmin(config, { me: data.me, settings: props.apply(data.settings, list) })
+          : props.current.some(isMe) && !list.some(isMe) && !admin;
+        const self = lose ? `선생님 자신이 빠져 있어 저장하면 더는 ${adminRole ? '관리 화면을' : '이 기능을'} 쓸 수 없습니다.` : '';
+        // 이메일 없이 이름만 있는 관리자 항목은 적용되지 않는다(동명이인 권한 상승 막기)
         const bare = adminRole ? noEmailPeople(list) : [];
         const noMail = bare.length
-          ? `${bare.map((p) => p.name).join(', ')} 선생님은 이메일이 없어 같은 이름 선생님이 없을 때만 관리자로 적용됩니다. 목록에서 다시 골라 주세요.`
+          ? `${bare.map((p) => p.name).join(', ')} 선생님은 이메일이 없어 관리자로 적용되지 않습니다. 목록에서 다시 골라 주세요.`
           : '';
         return [self, noMail].filter(Boolean).join(' ') || undefined;
       }}

@@ -74,7 +74,7 @@ export function RetryFailed(props: { sent: INotifyResult; onDone: (r: INotifyRes
       )}
       <DefaultButton
         iconProps={{ iconName: 'Refresh' }}
-        text={busy ? '보내는 중...' : armed ? '그래도 다시 보내기' : `보내지 못한 ${sent.fail.length}명에게 다시 보내기`}
+        text={busy ? '보내는 중...' : armed ? '그래도 다시 보내기' : `보내지 못한 ${sent.fail.length}명께 다시 보내기`}
         disabled={busy}
         onClick={() => run()}
       />
@@ -291,7 +291,7 @@ export function MeetingSheet(props: IProps): React.ReactElement {
       {phase === 'done' && result ? (
         <div>
           <MessageBar messageBarType={(result.sent && result.sent.fail.length) || result.notifyErr ? MessageBarType.warning : MessageBarType.success} isMultiline>
-            <b>{d.title}</b> 모임을 만들었습니다 ({meetingWhen(d)}). {attendees.length}명에게 Outlook 초대가 갔습니다.
+            <b>{d.title}</b> 모임을 만들었습니다 ({meetingWhen(d)}). {attendees.length}명께 Outlook 초대가 갔습니다.
             {result.sent && ` 채팅 알림${hasMessage && withMessage ? '(입력 칸 메시지와 함께)' : ''} ${result.sent.ok}명.`}
             {result.sent && result.sent.fail.length > 0 && ` 채팅을 못 보낸 분: ${result.sent.fail.join(', ')}`}
             {result.notifyErr && ` 다만 채팅 알림은 보내지 못했습니다: ${result.notifyErr} 모임을 다시 만들지 말고, 필요하면 채팅으로 따로 알려 주세요.`}

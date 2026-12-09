@@ -99,7 +99,7 @@ export function toSelfMessage(body: unknown, target: string): unknown {
 }
 
 export class TestGuard {
-  private itemInfo: { [key: string]: { parent: string; name: string; isFolder: boolean } } = {};
+  private itemInfo: { [key: string]: { inMarked: boolean; name: string; isFolder: boolean } } = {};
   private listOk: { [key: string]: boolean } = {};
   private channelName: { [key: string]: string } = {};
   private myDrive: Promise<string> | undefined;
@@ -122,24 +122,57 @@ export class TestGuard {
     return (await this.myIds).indexOf(who.toLowerCase()) >= 0;
   }
 
-  /** 항목이 (테스트) 폴더 안에 있는지(asFolder면 그 항목 자신이 폴더로서 (테스트)로 끝나도 인정) */
+  /** parentReference.path(/drives/{id}/root:/폴더/폴더)에서 'root:' 뒤 폴더 경로 */
+  private static rootPath(path: string): string {
+    const p = decode(path);
+    const at = p.indexOf('root:');
+    return at >= 0 ? p.slice(at + 5) : p;
+  }
+
+  /**
+   * 항목이 (테스트) 폴더 안에 있는지(asFolder면 그 항목 자신이 폴더로서 (테스트)로 끝나도 인정).
+   * Graph가 parentReference.path를 주지 않으면(링크로 공유받은 파일 등) parentReference.id를 따라 한 단계씩 올라가며 폴더 이름을 본다.
+   */
   private async itemMarked(driveId: string, itemId: string, asFolder: boolean): Promise<boolean> {
     const key = `${driveId}/${itemId}`;
     if (this.itemInfo[key] === undefined) {
+      type Item = { name?: string; folder?: unknown; parentReference?: { path?: string; id?: string; driveId?: string } };
+      const read = (d: string, id: string): Promise<Item> => this.get<Item>(`/drives/${d}/items/${id}?$select=name,folder,parentReference`);
       try {
-        const it = await this.get<{ name?: string; folder?: unknown; parentReference?: { path?: string } }>(
-          `/drives/${driveId}/items/${itemId}?$select=name,folder,parentReference`
-        );
-        const parent = decode((it.parentReference && it.parentReference.path) || '');
-        // parentReference.path는 '/drives/{id}/root:/폴더/폴더' 꼴: 'root:' 뒤만 폴더 이름으로 본다
-        const at = parent.indexOf('root:');
-        this.itemInfo[key] = { parent: at >= 0 ? parent.slice(at + 5) : parent, name: it.name || '', isFolder: !!it.folder };
+        const it = await read(driveId, itemId);
+        let inMarked = false;
+        let ref = it.parentReference;
+        // 위로 올라가는 단계 상한(폴더가 돌고 도는 일 막기)
+        for (let depth = 0; ref && depth < 30; depth++) {
+          if (ref.path) {
+            inMarked = pathMarked(TestGuard.rootPath(ref.path), true);
+            break;
+          }
+          if (!ref.id) break;
+          const up = await read(ref.driveId || driveId, ref.id);
+          if (up.folder !== undefined && folderMarked(up.name)) {
+            inMarked = true;
+            break;
+          }
+          ref = up.parentReference;
+        }
+        this.itemInfo[key] = { inMarked, name: it.name || '', isFolder: !!it.folder };
       } catch {
         return false;
       }
     }
     const info = this.itemInfo[key];
-    return pathMarked(info.parent, true) || ((asFolder || info.isFolder) && folderMarked(info.name));
+    return info.inMarked || ((asFolder || info.isFolder) && folderMarked(info.name));
+  }
+
+  /** 이동·복사 요청의 도착 폴더(본문 parentReference)가 (테스트) 폴더 안인지. 도착 폴더가 없으면 undefined */
+  private async destMarked(driveId: string, body: Record<string, unknown>): Promise<boolean | undefined> {
+    const ref = body.parentReference as { id?: string; driveId?: string; path?: string } | undefined;
+    if (!ref || typeof ref !== 'object' || (!ref.id && !ref.path)) return undefined;
+    const d = ref.driveId || driveId;
+    if (await this.isMyDrive(d)) return true;
+    if (ref.path) return pathMarked(TestGuard.rootPath(ref.path), true);
+    return this.itemMarked(d, ref.id!, true);
   }
 
   private async listMarked(siteId: string, list: string): Promise<boolean> {
@@ -236,11 +269,19 @@ export class TestGuard {
     }
 
     // ---- 내 OneDrive ----
-    if (seg[0] === 'me' && seg[1] === 'drive') return pass;
+    if (seg[0] === 'me' && seg[1] === 'drive') {
+      // 내 OneDrive에서 공유 문서(운영 폴더)로 옮기거나 복사하는 것은 막는다
+      const ref = b.parentReference as { driveId?: string } | undefined;
+      if (ref && typeof ref === 'object' && ref.driveId && (await this.destMarked(ref.driveId, b)) === false) return this.block('운영 폴더로 옮기기·복사');
+      return pass;
+    }
 
     // ---- 파일·폴더·엑셀 ----
     if (seg[0] === 'drives') {
       const driveId = seg[1];
+      // 이동(PATCH)·복사(POST …/copy)는 도착 폴더도 (테스트) 폴더 안이어야 한다(운영 폴더로 옮겨 쓰는 길 막기)
+      const dest = await this.destMarked(driveId, b);
+      if (dest === false) return this.block('운영 폴더로 옮기기·복사');
       if (await this.isMyDrive(driveId)) return pass;
       // root:/경로: 또는 items/{id}:/경로: — 폴더 이름만 본다(':/children'이면 끝 이름도 폴더)
       const colon = decode(full.split('?')[0]).match(/:(\/[^:]*)(?::(\/[^?]*))?/);

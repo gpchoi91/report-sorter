@@ -151,7 +151,7 @@ function when(iso?: string): string {
 export function AdminView(props: IProps): React.ReactElement {
   const firstTab = useFirstTab('admin') as Tab;
   const [tab, setTab] = React.useState<Tab>(firstTab);
-  // 이메일 없이 이름만 적힌 관리자 중 누구인지 정할 수 없는 항목(같은 이름이 여럿이거나 명단에 없음)은 적용되지 않는다
+  // 이메일 없이 이름만 적힌 관리자 항목은 동명이인 권한 상승을 막으려고 적용하지 않는다
   const bareAdmins = unresolvedAdmins(props.config, props.data);
   return (
     <div>
@@ -161,7 +161,7 @@ export function AdminView(props: IProps): React.ReactElement {
       </p>
       {bareAdmins.length > 0 && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 } }}>
-          이메일 없는 관리자 항목 {bareAdmins.length}개({bareAdmins.map((p) => p.name).join(', ')})는 누구인지 정할 수 없어 적용되지 않습니다. 담당자·권한 탭의 관리자 &apos;바꾸기&apos;에서 목록으로 다시 지정해 주세요.
+          이메일 없는 관리자 항목 {bareAdmins.length}개({bareAdmins.map((p) => p.name).join(', ')})는 이메일이 없어 관리자로 적용되지 않습니다. 담당자·권한 탭의 관리자 &apos;바꾸기&apos;에서 목록으로 다시 지정해 주세요.
         </MessageBar>
       )}
       <FeaturePivot
@@ -324,7 +324,7 @@ function PeopleTab(props: IProps): React.ReactElement {
           current={cur.list}
           apply={cur.apply}
           onSettings={props.onSettings}
-          onNotified={(r) => setNote(`새로 들어온 ${r.sent}명에게 채팅으로 알렸습니다.${r.failed.length ? ` (못 보냄: ${r.failed.join(', ')})` : ''}`)}
+          onNotified={(r) => setNote(`새로 들어온 ${r.sent}명께 채팅으로 알렸습니다.${r.failed.length ? ` (못 보냄: ${r.failed.join(', ')})` : ''}`)}
           onDismiss={() => setEdit(undefined)}
         />
       )}

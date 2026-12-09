@@ -7,7 +7,7 @@ import { dailyPoolSync } from '../services/dutyPoolSync';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, createTheme, Theme } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IReportSorterProps } from './IReportSorterProps';
-import { IAppData, adminList, featureState, isAdmin, isClassChangeManager, loadAppData, orderFeatures, settingsUnavailable } from '../services/config';
+import { IAppData, effectiveAdmins, featureState, isAdmin, isClassChangeManager, loadAppData, nameOnlyAdminMatch, orderFeatures, settingsUnavailable } from '../services/config';
 import { friendlyError } from '../services/graph';
 import { AdminView, DEFAULT_SOON } from './AdminView';
 import { shortName } from '../services/classify';
@@ -447,6 +447,11 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 <Link onClick={load}>다시 불러오기</Link>
               </MessageBar>
             )}
+            {nameOnlyAdminMatch(props.config, data) && (
+              <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+                관리자 목록에 이름만 적혀 있어 관리 권한을 확인하지 못했습니다. 다른 관리자에게 이메일로 다시 지정해 달라고 해 주세요.
+              </MessageBar>
+            )}
             {linkNote && (
               <MessageBar messageBarType={MessageBarType.info} isMultiline onDismiss={() => setLinkNote(undefined)}>
                 {linkNote}
@@ -568,7 +573,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 </p>
                 {soon.ask && <p>{soon.ask}</p>}
                 <p className={styles.adminLine}>
-                  👤 관리자: <b>{adminList(props.config, data.settings).map((p) => `${p.name} 선생님`).join(', ')}</b>
+                  👤 관리자: <b>{effectiveAdmins(props.config, data.settings).map((p) => `${p.name} 선생님`).join(', ')}</b>
                   <br />
                   <span className={styles.muted}>오류나 바라는 점은 오른쪽 위 📮 버튼으로 보내 주세요.</span>
                 </p>

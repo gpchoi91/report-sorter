@@ -262,7 +262,7 @@ function PollDetail(
   const remind = async (): Promise<void> => {
     const targets = t.waiting.filter((w) => w.email.toLowerCase() !== myEmail && w.id);
     if (!targets.length) return;
-    if (!(await ask(`아직 투표하지 않은 ${targets.length}명에게 1:1 채팅으로 다시 알립니다.`, '보내기'))) return;
+    if (!(await ask(`아직 투표하지 않은 ${targets.length}명께 1:1 채팅으로 다시 알립니다.`, '보내기'))) return;
     const link = featureLink(props.appLink, `chat:poll:${p.id}`);
     const card = pollCard(p, link, true);
     const html = pollHtml(p, link, true);
@@ -280,7 +280,7 @@ function PollDetail(
     setS((x) => ({ ...x, p: np }));
     audit('chat', '투표 다시 알림', targets.length - fail.length, p.question.slice(0, 40));
     setBusy('');
-    setMsg(fail.length ? { ok: false, text: `${targets.length - fail.length}명에게 알렸습니다. 못 보낸 분: ${fail.join(', ')}` } : { ok: true, text: `${targets.length}명에게 다시 알렸습니다.` });
+    setMsg(fail.length ? { ok: false, text: `${targets.length - fail.length}명께 알렸습니다. 못 보낸 분: ${fail.join(', ')}` } : { ok: true, text: `${targets.length}명께 다시 알렸습니다.` });
   };
 
   const del = async (): Promise<void> => {

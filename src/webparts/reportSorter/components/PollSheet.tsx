@@ -129,7 +129,7 @@ export function PollSheet(props: IProps): React.ReactElement {
     ) : (
       <>
         <PrimaryButton
-          text={phase === 'sending' ? '보내는 중...' : targets.length > 1 ? `📊 ${targets.length}명에게 보내기` : '📊 보내기'}
+          text={phase === 'sending' ? '보내는 중...' : targets.length > 1 ? `📊 ${targets.length}명께 보내기` : '📊 보내기'}
           disabled={!!problem || phase !== 'edit'}
           onClick={() => send()}
         />
@@ -142,7 +142,7 @@ export function PollSheet(props: IProps): React.ReactElement {
       {phase === 'done' && done ? (
         <>
         <MessageBar messageBarType={done.sent.fail.length ? MessageBarType.warning : MessageBarType.success} isMultiline>
-          &lsquo;{done.poll.question}&rsquo; 투표를{hasMessage && withMessage ? ' 메시지와 함께' : ''} {done.sent.ok}명에게 보냈습니다.
+          &lsquo;{done.poll.question}&rsquo; 투표를{hasMessage && withMessage ? ' 메시지와 함께' : ''} {done.sent.ok}명께 보냈습니다.
           {done.poll.to.some((x) => x.email.toLowerCase() === myEmail) && ' 선생님 투표는 아래 「내 투표·결과 보기」에서 해 주세요.'}
           {done.sent.fail.length > 0 && ` 보내지 못한 분: ${done.sent.fail.join(', ')}`} 결과는 <b>투표</b> 탭에서 봅니다.
         </MessageBar>

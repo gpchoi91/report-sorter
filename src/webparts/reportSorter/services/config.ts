@@ -599,52 +599,46 @@ export function adminList(cfg: IAppConfig, settings: IAppSettings): IPerson[] {
   return email ? [{ name: cfg.feedbackName || DEFAULT_CONFIG.feedbackName || '관리자', email }] : [];
 }
 
-/** 앱이 아는 선생님 명단(담임 명단·학교 계정 등): 이름만 적힌 항목을 이메일로 바꿀 때 쓴다 */
-export interface IKnownPeople {
-  homerooms?: { teacherName: string; teacherEmail?: string }[];
-  teachers?: { name?: string; displayName?: string; email?: string }[];
-}
-
-/** 명단에서 그 이름(괄호 뗀 이름도 같게 봄)을 가진 선생님들의 이메일(중복 없이, 소문자) */
-export function emailsByName(name: string, known: IKnownPeople): string[] {
-  const key = (name || '').trim();
-  if (!key) return [];
-  const same = (n?: string): boolean => !!n && (n.trim() === key || shortName(n) === key);
-  const out = new Set<string>();
-  (known.homerooms || []).forEach((h) => {
-    if (h.teacherEmail && h.teacherEmail.trim() && same(h.teacherName)) out.add(h.teacherEmail.trim().toLowerCase());
-  });
-  (known.teachers || []).forEach((t) => {
-    if (t.email && t.email.trim() && (same(t.name) || same(t.displayName))) out.add(t.email.trim().toLowerCase());
-  });
-  return Array.from(out);
-}
-
-/** 이메일 없는 관리자 항목이 누구인지: 명단에서 그 이름이 한 분뿐이면 그분 이메일, 아니면 undefined */
-export function adminEntryEmail(p: IPerson, known: IKnownPeople): string | undefined {
-  if (p.email && p.email.trim()) return p.email.trim().toLowerCase();
-  const mails = emailsByName(p.name, known);
-  return mails.length === 1 ? mails[0] : undefined;
+/** 이메일이 적힌(누구인지 정해지는) 관리자 항목인지 */
+function hasMail(p: IPerson | undefined): p is IPerson {
+  return !!p && !!p.email && !!p.email.trim();
 }
 
 /**
- * 관리자인지.
- * - 이메일이 있는 항목은 이메일로만 비교한다.
- * - 이메일 없는(이름만 적은) 항목은 앱이 아는 명단(담임 명단·학교 계정)에서 그 이름이 한 분뿐일 때만
- *   그분 이메일로 비교한다. 같은 이름이 여럿이거나 명단에 없으면 인정하지 않는다(동명이인 권한 막기).
- * - 기본 관리자(config의 feedbackEmail)는 늘 관리자다(관리자가 모두 잠기는 일 막기).
+ * 지금 실제로 권한이 있는 관리자.
+ * - 이메일이 적힌 항목만 인정한다(이름만 적힌 항목은 동명이인 권한 상승을 막으려고 인정하지 않는다).
+ * - 관리자 목록이 비었거나(설정이 깨진 경우 포함) 모두 이름만이라 아무도 인정되지 않으면 기본 관리자(feedbackEmail)(잠김 방지).
  */
-export function isAdmin(cfg: IAppConfig, data: Pick<IAppData, 'me' | 'settings'> & IKnownPeople): boolean {
-  const mail = (data.me.mail || data.me.userPrincipalName || '').trim().toLowerCase();
-  if (!mail) return false;
-  const base = (cfg.feedbackEmail || DEFAULT_CONFIG.feedbackEmail || '').trim().toLowerCase();
-  if (base && base === mail) return true;
-  return adminList(cfg, data.settings).some((p) => !!p && adminEntryEmail(p, data) === mail);
+export function effectiveAdmins(cfg: IAppConfig, settings: IAppSettings): IPerson[] {
+  const withMail = adminList(cfg, settings).filter(hasMail);
+  return withMail.length ? withMail : adminList(cfg, {}).filter(hasMail);
 }
 
-/** 관리 화면 경고용: 이메일이 없어 누구인지 정할 수 없는(적용되지 않는) 관리자 항목 */
-export function unresolvedAdmins(cfg: IAppConfig, data: Pick<IAppData, 'settings'> & IKnownPeople): IPerson[] {
-  return adminList(cfg, data.settings).filter((p) => !!p && (!p.email || !p.email.trim()) && !adminEntryEmail(p, data));
+/** 관리자인지: 인정되는 관리자 항목(effectiveAdmins)의 이메일로만 비교한다 */
+export function isAdmin(cfg: IAppConfig, data: Pick<IAppData, 'me' | 'settings'>): boolean {
+  const mail = (data.me.mail || data.me.userPrincipalName || '').trim().toLowerCase();
+  if (!mail) return false;
+  return effectiveAdmins(cfg, data.settings).some((p) => p.email!.trim().toLowerCase() === mail);
+}
+
+/** 관리 화면 경고용: 이메일 없이 이름만 적혀 적용되지 않는 관리자 항목 */
+export function unresolvedAdmins(cfg: IAppConfig, data: Pick<IAppData, 'settings'>): IPerson[] {
+  return adminList(cfg, data.settings).filter((p) => !!p && !hasMail(p));
+}
+
+/**
+ * 처음 화면 안내용: 관리자가 아닌데 내 이름이 '이름만 적힌 관리자 항목'과 같은지
+ * (본인일 수 있으니 이메일로 다시 지정해 달라고 알린다)
+ */
+export function nameOnlyAdminMatch(cfg: IAppConfig, data: Pick<IAppData, 'me' | 'settings'>): boolean {
+  if (isAdmin(cfg, data)) return false;
+  const full = (data.me.displayName || '').trim();
+  if (!full) return false;
+  const mine = shortName(full);
+  return unresolvedAdmins(cfg, data).some((p) => {
+    const n = (p.name || '').trim();
+    return !!n && (n === full || n === mine || shortName(n) === mine);
+  });
 }
 
 /** 이메일이 없는(이름만 있는) 사람: 같은 이름 선생님이 있으면 헷갈릴 수 있어 저장할 때 알린다 */

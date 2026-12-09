@@ -2,7 +2,7 @@
  * 처음 화면·관리(admin) 오류 상황 회귀 테스트(1.61.0 점검에서 찾은 것).
  */
 import { TextDecoder as NodeTextDecoder, TextEncoder as NodeTextEncoder } from 'util';
-import { adminList, clampText, featureState, isAdmin, mergePeople, orderFeatures, salvageAdmins, unresolvedAdmins, IAppSettings, IAppConfig, DEFAULT_CONFIG, TILE_NAME_MAX } from './config';
+import { adminList, clampText, effectiveAdmins, featureState, isAdmin, nameOnlyAdminMatch, mergePeople, orderFeatures, salvageAdmins, unresolvedAdmins, IAppSettings, IAppConfig, DEFAULT_CONFIG, TILE_NAME_MAX } from './config';
 import * as fs from 'fs';
 import * as path from 'path';
 import { mergeChanged } from './store';
@@ -255,35 +255,38 @@ describe('admin 회귀: 관리자 목록 자기 삭제·0명·이메일 없음',
     // 기본 관리자는 settings에 없어도 모든 관리 권한을 얻는다
     expect(isAdmin(cfg, { settings: { admins: [] }, ...me(DEFAULT_CONFIG.feedbackEmail!) })).toBe(true);
   });
-  it('이메일 없이 이름만 있는 관리자 항목은 명단에서 그 이름이 한 분뿐일 때만 그분 이메일로 인정한다(I2·C3)', () => {
-    const s: IAppSettings = { admins: [{ name: '관' }] };
-    const one = [{ teacherName: '관', teacherEmail: 'Me@x' }];
-    expect(isAdmin(cfg, { settings: s, ...me('me@x'), homerooms: one })).toBe(true);
-    // 명단에 없으면(누구인지 모름) 인정하지 않는다
+  it('이메일 없이 이름만 있는 관리자 항목은 명단과 상관없이 인정하지 않는다(2회차 I2·C6: 동명이인 권한 상승 막기)', () => {
+    const s: IAppSettings = { admins: [{ name: '관' }, { name: 'a', email: 'a@x' }] };
     expect(isAdmin(cfg, { settings: s, ...me('me@x') })).toBe(false);
-    // 명단의 그 이름이 다른 분이면 이름이 같아도 아니다
-    expect(isAdmin(cfg, { settings: s, ...me('me@x'), homerooms: [{ teacherName: '관', teacherEmail: 'o@x' }] })).toBe(false);
-    expect(isAdmin(cfg, { settings: { admins: [{ name: '다른분' }] }, ...me('me@x'), homerooms: one })).toBe(false);
-    // 이메일이 있는 항목은 이름이 같아도 이메일로만
-    expect(isAdmin(cfg, { settings: { admins: [{ name: '관', email: 'o@x' }] }, ...me('me@x'), homerooms: one })).toBe(false);
+    // 담임 명단에 그 이름이 한 분뿐이어도(예전엔 인정) 이제 인정하지 않는다
+    const withRoster = { settings: s, ...me('me@x'), homerooms: [{ teacherName: '관', teacherEmail: 'me@x' }] };
+    expect(isAdmin(cfg, withRoster)).toBe(false);
+    expect(unresolvedAdmins(cfg, { settings: s }).map((p) => p.name)).toEqual(['관']);
+    // 이메일이 있는 항목은 이메일로만
+    expect(isAdmin(cfg, { settings: s, ...me('a@x') })).toBe(true);
+    expect(isAdmin(cfg, { settings: { admins: [{ name: '관', email: 'o@x' }] }, ...me('me@x') })).toBe(false);
   });
-  it('동명이인(김영연(국어)·김영연(사회))이면 이름만 적힌 관리자 항목은 누구에게도 적용되지 않고 경고 목록에 나온다', () => {
+  it('이름만 항목과 내 표시 이름이 같으면 처음 화면 안내 대상(괄호 뗀 이름도 같게 봄), 관리자거나 이름이 다르면 아님', () => {
     const s: IAppSettings = { admins: [{ name: '김영연' }, { name: 'a', email: 'a@x' }] };
-    const known = {
-      homerooms: [{ teacherName: '김영연(국어)', teacherEmail: 'k1@x' }],
-      teachers: [{ name: '김영연', displayName: '김영연(사회)', email: 'k2@x' }]
-    };
-    expect(isAdmin(cfg, { settings: s, ...me('k1@x'), ...known })).toBe(false);
-    expect(isAdmin(cfg, { settings: s, ...me('k2@x'), ...known })).toBe(false);
-    expect(unresolvedAdmins(cfg, { settings: s, ...known }).map((p) => p.name)).toEqual(['김영연']);
-    // 교사 명단(계정)에만 있는 비담임도 한 분뿐이면 인정
-    expect(isAdmin(cfg, { settings: { admins: [{ name: '박교무' }] }, ...me('p@x'), teachers: [{ name: '박교무', email: 'p@x' }] })).toBe(true);
-    expect(unresolvedAdmins(cfg, { settings: { admins: [{ name: '박교무' }] }, teachers: [{ name: '박교무', email: 'p@x' }] })).toEqual([]);
+    const who = (mail: string, displayName: string): ReturnType<typeof me> => ({ me: { id: mail, mail, displayName, userPrincipalName: mail } });
+    expect(nameOnlyAdminMatch(cfg, { settings: s, ...who('k1@x', '김영연(국어)') })).toBe(true);
+    expect(nameOnlyAdminMatch(cfg, { settings: s, ...who('k2@x', '김영연') })).toBe(true);
+    expect(nameOnlyAdminMatch(cfg, { settings: s, ...who('p@x', '박교무') })).toBe(false);
+    expect(nameOnlyAdminMatch(cfg, { settings: s, ...who('a@x', '김영연') })).toBe(false);
   });
-  it('기본 관리자(feedbackEmail)는 관리자 목록에 없어도 늘 관리자다(모두 잠기는 일 막기)', () => {
-    const s: IAppSettings = { admins: [{ name: '이름만' }] };
+  it('관리자 목록이 모두 이름만이라 아무도 인정되지 않으면 기본 관리자(feedbackEmail)가 관리자다(잠김 방지)', () => {
+    const s: IAppSettings = { admins: [{ name: '이름만' }, { name: '또이름' }] };
     expect(isAdmin(cfg, { settings: s, ...me(DEFAULT_CONFIG.feedbackEmail!) })).toBe(true);
     expect(isAdmin(cfg, { settings: s, ...me('other@x') })).toBe(false);
+    expect(effectiveAdmins(cfg, s).map((p) => p.email)).toEqual([DEFAULT_CONFIG.feedbackEmail]);
+  });
+  it('기본 관리자는 늘 관리자가 아니다: 이메일 있는 관리자가 한 명이라도 있으면 목록대로만(2회차 C7 되돌림)', () => {
+    const s: IAppSettings = { admins: [{ name: '새관리자', email: 'new@x' }] };
+    expect(isAdmin(cfg, { settings: s, ...me(DEFAULT_CONFIG.feedbackEmail!) })).toBe(false);
+    expect(isAdmin(cfg, { settings: s, ...me('new@x') })).toBe(true);
+    // 이름만 항목이 섞여 있어도 이메일 있는 항목이 있으면 기본 관리자는 빠진다
+    expect(isAdmin(cfg, { settings: { admins: [{ name: '이름만' }, { name: 'n', email: 'new@x' }] }, ...me(DEFAULT_CONFIG.feedbackEmail!) })).toBe(false);
+    expect(effectiveAdmins(cfg, s).map((p) => p.email)).toEqual(['new@x']);
   });
   it('깨진 설정 파일에서 관리자 이메일을 건진다', () => {
     expect(salvageAdmins('{"admins": [{"name": "가", "email": "a@x"}, {"name": "나", "email": "b@x"}], "notice": {"text": ')).toEqual([
@@ -686,6 +689,42 @@ describe('admin 회귀: 테스트 환경 안전장치(testGuard)', () => {
     expect(isTestEnv()).toBe(true);
     setAppEnv('production');
   });
+  it('parentReference.path가 없는 항목은 parentReference.id로 올라가며 (테스트) 폴더 안인지 본다(2회차 I8)', async () => {
+    const g4 = new TestGuard(async <T,>(p: string): Promise<T> => {
+      if (p.indexOf('/me/drive') === 0) return { id: 'MYDRIVE' } as unknown as T;
+      // 경로 없이 부모 id만 오는 파일 → 부모 → (테스트) 폴더
+      if (p.indexOf('/drives/D/items/NP1?') === 0) return { name: 'a.xlsx', file: {}, parentReference: { id: 'SUB' } } as unknown as T;
+      if (p.indexOf('/drives/D/items/SUB?') === 0) return { name: '2026학년도', folder: {}, parentReference: { id: 'TF' } } as unknown as T;
+      if (p.indexOf('/drives/D/items/TF?') === 0) return { name: '17. 학생보고서(테스트)', folder: {}, parentReference: { id: 'ROOT' } } as unknown as T;
+      // 운영 폴더 안 파일(경로 없음): 위로 올라가도 표시 없음
+      if (p.indexOf('/drives/D/items/NP2?') === 0) return { name: 'b(테스트).xlsx', file: {}, parentReference: { id: 'OPS' } } as unknown as T;
+      if (p.indexOf('/drives/D/items/OPS?') === 0) return { name: '00. DJ', folder: {}, parentReference: { id: 'ROOT' } } as unknown as T;
+      if (p.indexOf('/drives/D/items/ROOT?') === 0) return { name: 'root', folder: {} } as unknown as T;
+      throw status(404, 'nf');
+    });
+    expect((await g4.check('PATCH', `${G}/drives/D/items/NP1/workbook/worksheets('a')/range(address='A1')`, {})).kind).toBe('pass');
+    await expect(g4.check('PATCH', `${G}/drives/D/items/NP2/workbook/worksheets('a')/range(address='A1')`, {})).rejects.toBeInstanceOf(TestGuardError);
+  });
+  it('이동·복사는 도착 폴더도 (테스트) 폴더 안이어야 통과한다(2회차 I9)', async () => {
+    const g5 = new TestGuard(async <T,>(p: string): Promise<T> => {
+      if (p.indexOf('/me/drive') === 0) return { id: 'MYDRIVE' } as unknown as T;
+      if (p.indexOf('/drives/D/items/INT?') === 0) return { name: 'a.json', file: {}, parentReference: { path: '/drives/D/root:/00. 앱 설정(테스트)' } } as unknown as T;
+      if (p.indexOf('/drives/D/items/TDEST?') === 0) return { name: '보관(테스트)', folder: {}, parentReference: { path: '/drives/D/root:/공유' } } as unknown as T;
+      if (p.indexOf('/drives/D/items/PDEST?') === 0) return { name: '00. DJ', folder: {}, parentReference: { path: '/drives/D/root:' } } as unknown as T;
+      throw status(404, 'nf');
+    });
+    // (테스트) 폴더 안 파일을 운영 폴더로 옮기기는 막는다
+    await expect(g5.check('PATCH', `${G}/drives/D/items/INT`, { parentReference: { id: 'PDEST' } })).rejects.toBeInstanceOf(TestGuardError);
+    // 경로로 적은 운영 도착 폴더도 막는다
+    await expect(g5.check('PATCH', `${G}/drives/D/items/INT`, { parentReference: { path: '/drives/D/root:/00. DJ' } })).rejects.toBeInstanceOf(TestGuardError);
+    // 운영 폴더로 복사도 막는다
+    await expect(g5.check('POST', `${G}/drives/D/items/INT/copy`, { parentReference: { driveId: 'D', id: 'PDEST' } })).rejects.toBeInstanceOf(TestGuardError);
+    // 내 OneDrive 파일을 공유 문서 운영 폴더로 옮기기도 막는다
+    await expect(g5.check('PATCH', `${G}/me/drive/items/X`, { parentReference: { driveId: 'D', id: 'PDEST' } })).rejects.toBeInstanceOf(TestGuardError);
+    // (테스트) 폴더로 옮기기·이름만 바꾸기는 통과
+    expect((await g5.check('PATCH', `${G}/drives/D/items/INT`, { parentReference: { id: 'TDEST' } })).kind).toBe('pass');
+    expect((await g5.check('PATCH', `${G}/drives/D/items/INT`, { name: 'b.json' })).kind).toBe('pass');
+  });
 });
 
 describe('공용: 확인창(Confirm) 줄바꿈·닫는 단추(D1)', () => {
@@ -707,5 +746,26 @@ describe('admin 회귀: 버전·기타', () => {
   it('앱 버전이 package.json과 같다', () => {
     const pkg = require('../../../../package.json') as { version: string };
     expect(APP_VERSION).toBe(pkg.version);
+  });
+});
+
+describe('admin 회귀: 2회차 화면 문구(C7·I2·C6·C14)', () => {
+  const comp = (f: string): string => fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components', f), 'utf8');
+  it('처음 화면: 이름만 적힌 관리자 항목과 내 이름이 같으면 한 줄 안내, 관리자 줄은 실제 권한 있는 관리자', () => {
+    const home = comp('ReportSorter.tsx');
+    expect(home).toContain('nameOnlyAdminMatch(props.config, data)');
+    expect(home).toContain('관리자 목록에 이름만 적혀 있어 관리 권한을 확인하지 못했습니다. 다른 관리자에게 이메일로 다시 지정해 달라고 해 주세요.');
+    expect(home).toContain('effectiveAdmins(props.config, data.settings)');
+  });
+  it('관리자 바꾸기: 저장 뒤 실제 권한으로 자기 제외 경고, 이름만 항목은 "적용되지 않습니다"', () => {
+    const mp = comp('ManagerPicker.tsx');
+    expect(mp).toContain('isAdmin(config, { me: data.me, settings: props.apply(data.settings, list) })');
+    expect(mp).toContain('이메일이 없어 관리자로 적용되지 않습니다');
+    expect(mp).not.toContain('같은 이름 선생님이 없을 때만');
+  });
+  it('C14 README의 testGuard 설명은 "(테스트)로 끝나는 폴더 안"', () => {
+    const readme = fs.readFileSync(path.join(__dirname, '../../../../README.md'), 'utf8');
+    expect(readme).toContain('폴더 이름이 `(테스트)`로 끝나는 폴더 안');
+    expect(readme).not.toContain('경로·이름에 `(테스트)`가 있는 곳');
   });
 });

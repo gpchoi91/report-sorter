@@ -677,7 +677,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
                   <DefaultButton text="이전 대화 더 보기" onClick={() => older()} />
                 </div>
               )}
-              {!loading && !err && !msgs.length && <p className={styles.muted} style={{ textAlign: 'center' }}>아직 주고받은 대화가 없습니다. 첫 메시지를 보내 보십시오.</p>}
+              {!loading && !err && !msgs.length && <p className={styles.muted} style={{ textAlign: 'center' }}>아직 주고받은 대화가 없습니다. 첫 메시지를 보내 주세요.</p>}
               {msgs.map((m) => {
                 const day = dayKey(m.at);
                 const sep = day !== lastDay ? <div className={styles.dmDay}>{dayText(m.at)}</div> : null;
