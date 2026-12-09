@@ -1,16 +1,16 @@
 name: 운영 배포 / 되돌리기
 
 # GitHub › Actions › '운영 배포 / 되돌리기' › Run workflow
-#  - 버전 칸을 비우면: 지금 main(테스트 주소에서 확인한 버전, package.json 버전)을 운영에 올린다.
-#    처음 올리는 버전이면 v버전 태그를 만든다.
+#  - 버전 칸을 비우면: 지금 main(테스트 주소에서 확인한 버전)을 운영에 올린다.
 #  - 버전 칸에 예전 버전(예: v1.57.1)을 넣으면: 운영을 그 버전으로 되돌린다.
-# 실제 배포는 deploy/production-version 을 바꾼 뒤 pages.yml이 한다.
+#    (deploy/production-history 기록 → 없으면 '1.57.1: …'로 시작하는 버전 커밋에서 찾는다)
+# deploy/production-version 을 'v버전 커밋'으로 바꾸고 pages.yml을 다시 돌린다.
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: '운영에 올릴 버전(비우면 지금 main 버전, 되돌릴 때는 예: v1.57.1)'
+        description: '운영에 올릴 버전(비우면 지금 main, 되돌릴 때는 예: v1.57.1)'
         required: false
         default: ''
 
@@ -30,36 +30,35 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
-      - name: 버전 정하기·태그 만들기
+      - name: 올릴 버전 정하기
         id: v
         env:
           INPUT_VERSION: ${{ github.event.inputs.version }}
         run: |
           want="$(echo "$INPUT_VERSION" | tr -d '[:space:]')"
-          pkg="v$(node -p "require('./package.json').version")"
-          if [ -z "$want" ]; then want="$pkg"; fi
-          case "$want" in v*) ;; *) want="v$want" ;; esac
-          if git rev-parse --verify --quiet "refs/tags/$want" > /dev/null; then
-            echo "기존 태그 $want 사용"
-          elif [ "$want" = "$pkg" ]; then
-            git tag "$want" HEAD
-            git push origin "refs/tags/$want"
-            echo "새 태그 $want = $(git rev-parse --short HEAD)"
+          if [ -z "$want" ]; then
+            ver="v$(node -p "require('./package.json').version")"
+            sha="$(git rev-parse HEAD)"
           else
-            echo "::error::태그 $want 가 없습니다. 있는 버전: $(git tag -l 'v*' --sort=-v:refname | head -10 | tr '\n' ' ')"
-            exit 1
+            case "$want" in v*) ver="$want" ;; *) ver="v$want" ;; esac
+            sha="$(awk -v v="$ver" '$2 == v {s=$3} END {print s}' deploy/production-history)"
+            [ -n "$sha" ] || sha="$(git log HEAD --format='%H %s' | awk -v v="${ver#v}:" '$2 == v {print $1; exit}')"
+            [ -n "$sha" ] || { echo "::error::버전 $ver 을(를) 찾지 못했습니다"; exit 1; }
           fi
-          echo "version=$want" >> "$GITHUB_OUTPUT"
+          echo "ver=$ver" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "운영에 올릴 버전: $ver ($sha)"
       - name: 운영 버전 기록
         run: |
-          v="${{ steps.v.outputs.version }}"
-          if [ "$(tr -d '[:space:]' < deploy/production-version)" = "$v" ]; then
-            echo "이미 운영 버전이 $v 입니다. 다시 배포만 합니다."
+          line="${{ steps.v.outputs.ver }} ${{ steps.v.outputs.sha }}"
+          if [ "$(cat deploy/production-version)" = "$line" ]; then
+            echo "이미 운영 버전입니다. 다시 배포만 합니다."
           else
-            echo "$v" > deploy/production-version
+            echo "$line" > deploy/production-version
+            echo "$(TZ=Asia/Seoul date +%F) $line" >> deploy/production-history
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -am "운영 배포: $v"
+            git commit -am "운영 배포: ${{ steps.v.outputs.ver }}"
             git push origin HEAD:main
           fi
       - name: 배포 시작

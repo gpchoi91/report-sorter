@@ -22,7 +22,7 @@ SharePoint `문서/17. 학생보고서/{학년도}/{학년반(담임)}/{활동�
 | | 주소 | 무엇이 올라가나 | Teams 앱 |
 |---|---|---|---|
 | 테스트 | https://gpchoi91.github.io/report-sorter/staging/ | `main`의 최신 코드(올리면 몇 분 안에 바뀜) | 「대진고 편의 기능(테스트)」 관리자만 |
-| 운영 | https://gpchoi91.github.io/report-sorter/ | `deploy/production-version`에 적힌 버전 태그 | 「대진고 편의 기능」 전체 선생님 |
+| 운영 | https://gpchoi91.github.io/report-sorter/ | `deploy/production-version`에 적힌 버전(커밋) | 「대진고 편의 기능」 전체 선생님 |
 
 - 테스트 주소는 `VITE_APP_ENV=test`로 빌드되어 화면 위에 노란 🧪 띠가 보이고,
   `services/testGuard.ts`가 모든 쓰기 호출을 거릅니다.
@@ -30,6 +30,6 @@ SharePoint `문서/17. 학생보고서/{학년도}/{학년반(담임)}/{활동�
   - Outlook 모임 → 초대 없이 내 일정에만
   - 파일·폴더·엑셀·SharePoint 목록 → 경로·이름에 `(테스트)`가 있는 곳과 내 OneDrive만. 운영 파일은 읽기만
   - 보고서 폴더 `17. 학생보고서(테스트)`, 설정 폴더 `00. 앱 설정(테스트)`(처음 열 때 운영 설정을 한 번 복사), 예약 알림 목록 `예약 알림(테스트)`
-- **운영 배포**: GitHub › Actions › `운영 배포 / 되돌리기` › Run workflow(버전 칸 비움) → 지금 main 버전으로 태그 `v버전`을 만들고 운영에 올림.
+- **운영 배포**: GitHub › Actions › `운영 배포 / 되돌리기` › Run workflow(버전 칸 비움) → 지금 main을 운영에 올림(기록: `deploy/production-history`).
 - **되돌리기**: 같은 워크플로에 예전 버전(예: `v1.57.1`)을 넣어 실행.
 - 테스트용 Teams 앱 매니페스트: `teams/test-app/manifest.json`
