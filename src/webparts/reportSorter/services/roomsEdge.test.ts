@@ -1,7 +1,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, require-atomic-updates */
-import { RoomStore, RoomConflict, IBooking, bookingNoticeHtml, mondayOf, repeatDates, isPastSlot, periodEnd, bookableError, sameEmail } from './rooms';
+import { RoomStore, RoomConflict, IBooking, IRoom, adminCancelHtml, hiddenRooms, sendCancelNotice, visibleRooms, bookingNoticeHtml, mondayOf, repeatDates, isPastSlot, periodEnd, bookableError, sameEmail } from './rooms';
 import { shortStamp } from './dates';
 import { offDayOf } from './holidays';
+import { SELF_CHAT, TestGuard } from './testGuard';
 import { TextEncoder as TE, TextDecoder as TD } from 'util';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -400,5 +401,88 @@ describe('[3회차] 특별실 설정 모바일 이름 칸(D1)', () => {
     expect(block).toMatch(/background: transparent/);
     expect(view).toMatch(/className=\{styles\.roomActCell\}/);
     expect(view).toMatch(/className=\{styles\.roomHandleCell\}/);
+  });
+});
+
+describe('1.62.0 특별실 숨김 보관', () => {
+  const list: IRoom[] = [{ id: 'r1', name: '과학실' }, { id: 'r2', name: '음악실', hidden: true }, { id: 'r3', name: '미술실', hidden: false }];
+  it('옛 설정(hidden 없음)은 모두 보이고, 숨긴 특별실만 따로', () => {
+    expect(visibleRooms([{ id: 'a', name: 'A' }]).length).toBe(1);
+    expect(visibleRooms(undefined)).toEqual([]);
+    expect(visibleRooms(list).map((r) => r.id)).toEqual(['r1', 'r3']);
+    expect(hiddenRooms(list).map((r) => r.id)).toEqual(['r2']);
+  });
+  it('숨긴 특별실은 새 예약을 받지 않고, 이미 잡힌 예약은 읽고 취소할 수 있다', async () => {
+    const g = new FakeGraph();
+    const s = mk(g);
+    await s.book('r2', '2026-12-10', 1, A);
+    s.settings = { list };
+    await expect(s.book('r2', '2026-12-11', 1, A)).rejects.toThrow('숨긴 특별실');
+    await expect(s.bookAll('r2', [{ date: '2026-12-11', period: 2 }], A)).rejects.toThrow('새 예약을 받지 않습니다');
+    // 보이는 특별실은 그대로
+    await expect(s.book('r1', '2026-12-11', 1, A)).resolves.toBeDefined();
+    const w = await s.week('r2', '2026-12-07');
+    expect(Object.keys(w.slots)).toEqual(['2026-12-10|1']);
+    const c = await s.cancel('r2', '2026-12-10', 1, { byEmail: A.byEmail, at: A.at });
+    expect(c.removed).toBe(true);
+  });
+  it('설정 화면: 저장된 특별실은 지우지 않고 숨기기, 숨긴 특별실 묶음에 다시 보이기', () => {
+    const view = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/RoomsView.tsx'), 'utf8');
+    expect(view).toMatch(/'특별실 숨기기'/);
+    expect(view).not.toMatch(/'특별실 지우기'/);
+    expect(view).toMatch(/숨긴 특별실 \{hid\.length\}곳/);
+    expect(view).toMatch(/다시 보이기/);
+    // 내 예약 탭은 숨긴 특별실까지(이미 잡힌 예약 보이기·취소)
+    expect(view).toMatch(/<MineTab \{\.\.\.props\} store=\{store\} rooms=\{allRooms\}/);
+    expect(view).toMatch(/<BookTab \{\.\.\.props\} store=\{store\} rooms=\{rooms\}/);
+  });
+});
+
+describe('1.62.0 관리자가 남의 예약을 취소하면 채팅 알림', () => {
+  it('문구: ○월 ○일 ○교시 ○○실 예약을 관리자 ○○○ 선생님이 취소했습니다(사유), 이스케이프', () => {
+    const h = adminCancelHtml({ room: '과학실', date: '2026-12-10', period: 3, admin: '박관리', reason: '학교 <행사>', booking: A, appName: '앱' });
+    expect(h).toContain('12월 10일 3교시 과학실 예약을 관리자 박관리 선생님이 취소했습니다(학교 &lt;행사&gt;).');
+    expect(h).toContain('예약 내용: 과학');
+    const noReason = adminCancelHtml({ room: '과학실', date: '2026-12-10', period: 3, admin: '박관리', appName: '앱' });
+    expect(noReason).toContain('관리자 박관리 선생님이 취소했습니다.');
+    expect(noReason).not.toContain('()');
+  });
+  it('예약한 선생님 메일로 계정을 찾아 1:1로 보낸다, 못 찾으면 오류(취소는 화면에서 유지)', async () => {
+    const sent: string[] = [];
+    const g = {
+      findUser: async (email?: string) => (email === 'a@s.kr' ? { id: 'UA' } : undefined),
+      sendOneOnOne: async (_me: string, other: string) => {
+        sent.push(other);
+        return 'normal';
+      }
+    };
+    await sendCancelNotice(g, 'ME', A, '<b>x</b>');
+    expect(sent).toEqual(['UA']);
+    await expect(sendCancelNotice(g, 'ME', B('없는분', 'zz@s.kr'), 'x')).rejects.toThrow('계정을 찾지 못했습니다');
+    const failing = { ...g, sendOneOnOne: async () => Promise.reject(Object.assign(new Error('Forbidden'), { status: 403 })) };
+    await expect(sendCancelNotice(failing, 'ME', A, 'x')).rejects.toThrow();
+  });
+  it('테스트 환경(testGuard)에서는 채팅방 만들기·보내기가 나와의 채팅으로 바뀐다', async () => {
+    const G = 'https://graph.microsoft.com/v1.0';
+    const guard = new TestGuard(async <T,>(): Promise<T> => ({}) as T);
+    const urls: string[] = [];
+    const g = {
+      findUser: async () => ({ id: 'UA' }),
+      sendOneOnOne: async (_me: string, other: string, html: string) => {
+        const made = await guard.check('POST', `${G}/chats`, { chatType: 'oneOnOne', members: [other] });
+        const chatId = made.kind === 'fake' ? (made.value as { id: string }).id : 'REAL';
+        const r = await guard.check('POST', `${G}/chats/${encodeURIComponent(chatId)}/messages`, { body: { contentType: 'html', content: html } });
+        urls.push(r.kind === 'pass' ? r.url : 'fake');
+      }
+    };
+    await sendCancelNotice(g, 'ME', A, adminCancelHtml({ room: '과학실', date: '2026-12-10', period: 1, admin: '박', appName: '앱' }));
+    expect(urls).toEqual([`${G}/chats/${encodeURIComponent(SELF_CHAT)}/messages`]);
+  });
+  it('화면: 관리자가 남의 예약을 취소할 때 사유(선택) 칸이 있는 확인창, 채팅 실패해도 취소는 유지하고 안내', () => {
+    const view = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/RoomsView.tsx'), 'utf8');
+    expect(view).toMatch(/function AdminCancelDialog/);
+    expect(view).toMatch(/label="사유\(선택\)"/);
+    expect(view).toMatch(/예약은 취소했습니다\. 다만/);
+    expect(view).toMatch(/mine \? cancel\(d, per, b\) : setAdminAsk/);
   });
 });

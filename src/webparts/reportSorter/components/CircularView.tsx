@@ -27,7 +27,10 @@ import {
   ICircularFile,
   ICircularPerson,
   ICircularState,
+  activeRecipients,
   circularHtml,
+  excludeRecipient,
+  includeRecipient,
   dueLabel,
   hasConfirmed,
   isGone,
@@ -357,6 +360,7 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
   const [step, setStep] = React.useState('');
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [showBody, setShowBody] = React.useState(false);
+  const [manage, setManage] = React.useState(false);
   const [ask, askEl] = useConfirm();
   const detailRef = React.useRef<HTMLDivElement>(null);
   const mine = ctx.list.filter((s) => s.c.byEmail === ctx.myEmail || (ctx.admin && all)).sort((a, b) => (a.c.id < b.c.id ? 1 : -1));
@@ -375,8 +379,9 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
       </div>
     );
   const s = mine.find((x) => x.c.id === ctx.openId) || mine[0];
-  const { done, waiting } = progressOf(s);
-  const total = s.c.to.length;
+  const { done, waiting, excluded } = progressOf(s);
+  // 확인율 분모: 대상에서 제외된 분은 뺀다(1.62.0)
+  const total = activeRecipients(s.c).length;
   const pct = total ? Math.round((done.length / total) * 100) : 0;
   const canEdit = s.c.byEmail === ctx.myEmail || ctx.admin;
 
@@ -472,6 +477,41 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
     }
   };
 
+  /** 받는 사람 한 분을 대상에서 제외하거나 다시 대상으로(회람.json patch: 저장 직전 다시 읽어 합침) */
+  const setExcluded = async (p: ICircularPerson, exclude: boolean): Promise<void> => {
+    const ok = exclude
+      ? await ask(
+          `${p.name} 선생님을 '${s.c.title}' 회람 대상에서 제외할까요?\n• 확인율 계산에서 빠지고, 그 선생님의 받은 회람 목록·빨간 점에서도 사라집니다.\n• 누가 언제 제외했는지 기록이 남고, '다시 대상으로'로 되돌릴 수 있습니다.`,
+          '대상에서 제외'
+        )
+      : await ask(`${p.name} 선생님을 '${s.c.title}' 회람 대상으로 다시 넣을까요?\n• 그 선생님의 받은 회람 목록에 다시 보입니다.`, '다시 대상으로');
+    if (!ok) return;
+    setBusy(true);
+    setMsg(undefined);
+    try {
+      let already = false;
+      const fresh = await ctx.store.patch(s.c.id, (c) => {
+        const next = exclude ? excludeRecipient(c, p.email, ctx.myName) : includeRecipient(c, p.email);
+        if (!next) already = true;
+        return next;
+      });
+      ctx.update(fresh);
+      audit('circular', exclude ? '회람 대상에서 제외' : '회람 다시 대상으로', 1, `${s.c.title.slice(0, 30)} · ${p.name}`);
+      setMsg({
+        ok: true,
+        text: already
+          ? `그사이 다른 화면에서 이미 ${exclude ? '제외' : '다시 대상으로'} 했습니다.`
+          : exclude
+            ? `${p.name} 선생님을 대상에서 제외했습니다.`
+            : `${p.name} 선생님을 다시 대상으로 넣었습니다.`
+      });
+    } catch (e) {
+      onSaveError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const del = async (): Promise<void> => {
     if (!(await ask(`'${s.c.title}' 회람을 지울까요? 되돌릴 수 없습니다.\n• 첨부 파일과 확인 기록도 함께 지워집니다.`, '지우기'))) return;
     setBusy(true);
@@ -500,6 +540,7 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
     ];
     done.forEach((p) => ws.addRow({ name: p.name, email: p.email, ok: 'O', at: when(p.at) }));
     waiting.forEach((p) => ws.addRow({ name: p.name, email: p.email, ok: '', at: '' }));
+    excluded.forEach((p) => ws.addRow({ name: p.name, email: p.email, ok: '제외', at: `${p.by} 선생님 ${when(p.at)}` }));
     ws.getRow(1).font = { bold: true };
     ws.insertRow(1, [`${s.c.title} — 확인 ${done.length}/${total}명 (${isoDate()} 기준)`]);
     ws.getRow(1).font = { bold: true, size: 13 };
@@ -516,7 +557,7 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
         <div className={styles.courseList}>
           {mine.map((x) => {
             const pr = progressOf(x);
-            const n = x.c.to.length;
+            const n = activeRecipients(x.c).length;
             return (
               <button
                 key={x.c.id}
@@ -605,8 +646,35 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
             )}
             <DefaultButton text="📥 확인 현황 엑셀" onClick={download} />
             {canEdit && <DefaultButton text={s.c.closed ? '다시 열기' : '마감하기'} disabled={busy} onClick={toggleClose} />}
+            {canEdit && <DefaultButton text={manage ? '받는 사람 고치기 닫기' : '👥 받는 사람 고치기'} disabled={busy} onClick={() => setManage(!manage)} />}
             {canEdit && <DefaultButton text="회람 지우기" disabled={busy} onClick={del} />}
           </div>
+          {canEdit && manage && (
+            <div className={styles.tableWrap} style={{ marginBottom: 12 }}>
+              <table className={styles.table}>
+                <thead>
+                  <tr>
+                    <th>받는 사람</th>
+                    <th>확인</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {[...waiting.map((p) => ({ p, at: '' })), ...done.map((p) => ({ p, at: p.at }))].map(({ p, at }) => (
+                    <tr key={p.email}>
+                      <td>{p.name}</td>
+                      <td className={styles.muted}>{at ? `확인함 ${when(at)}` : '아직'}</td>
+                      <td>
+                        <button type="button" className={styles.enBtn} disabled={busy} onClick={() => setExcluded(p, true)}>
+                          대상에서 제외
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
           <h4 className={styles.h3}>⏳ 아직 확인 안 한 선생님 {waiting.length}명</h4>
           <div className={styles.circPeople}>
             {waiting.length ? (
@@ -627,6 +695,26 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
               </span>
             ))}
           </div>
+          {excluded.length > 0 && (
+            <>
+              <h4 className={styles.h3}>🚫 대상에서 제외 {excluded.length}명</h4>
+              <p className={styles.muted} style={{ margin: '0 0 6px' }}>
+                확인율 계산에 넣지 않습니다.
+              </p>
+              <div className={styles.circPeople}>
+                {excluded.map((p) => (
+                  <span key={p.email} className={styles.roleTag} style={{ whiteSpace: 'normal' }}>
+                    {p.name} <span className={styles.muted}>제외됨({p.by} 선생님 · {when(p.at)})</span>
+                    {canEdit && (
+                      <button type="button" className={styles.enBtn} style={{ marginLeft: 6 }} disabled={busy} onClick={() => setExcluded(p, false)}>
+                        다시 대상으로
+                      </button>
+                    )}
+                  </span>
+                ))}
+              </div>
+            </>
+          )}
         </div>
       </div>
     </div>

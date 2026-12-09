@@ -8,6 +8,9 @@ import { IHomeroom, toStudentId } from './classify';
 import { pickClassFolder, classFolderPath, sameClassFolders, folderTeacher, isYearBoundary, rosterMismatches } from './classFolder';
 import { activityKey, findLogHeader, normStudentId } from './activities';
 import { buildZip, loadJSZip } from './zip';
+import { myClasses } from './config';
+import * as fs from 'fs';
+import * as path from 'path';
 
 const hr: IHomeroom = { grade: 1, cls: 4, teacherName: '최기쁨' };
 
@@ -169,5 +172,43 @@ describe('3회차 검토 반영(B팀): 학년도 경계(1~2월) 명단·폴더 �
     expect(isYearBoundary(new Date(2027, 0, 5))).toBe(true);
     expect(isYearBoundary(new Date(2027, 1, 28))).toBe(true);
     expect(isYearBoundary(new Date(2027, 2, 1))).toBe(false);
+  });
+});
+
+describe('1.62.0 두 반 담임: 반 고르기', () => {
+  const me = { displayName: '최기쁨', mail: 'choi@x.kr', userPrincipalName: 'choi@x.kr' };
+  const rows: IHomeroom[] = [
+    { grade: 1, cls: 4, teacherName: '최기쁨', teacherEmail: 'CHOI@x.kr' },
+    { grade: 2, cls: 7, teacherName: '최기쁨', teacherEmail: 'choi@x.kr' },
+    { grade: 3, cls: 1, teacherName: '다른분', teacherEmail: 'other@x.kr' }
+  ];
+  it('이메일이 같은 반을 모두 주고, 첫 반은 기존 myClass와 같다', () => {
+    const list = myClasses(rows, me, rows[0]);
+    expect(list.map((h) => `${h.grade}-${h.cls}`)).toEqual(['1-4', '2-7']);
+    expect(list[0]).toBe(rows[0]);
+    // myClass를 안 줘도 같은 순서
+    expect(myClasses(rows, me).map((h) => `${h.grade}-${h.cls}`)).toEqual(['1-4', '2-7']);
+  });
+  it('한 반 담임·담임 아님은 예전과 같다', () => {
+    expect(myClasses([rows[0], rows[2]], me, rows[0])).toEqual([rows[0]]);
+    expect(myClasses([rows[2]], me)).toEqual([]);
+  });
+  it('이메일 없는 줄은 이름으로(공통 이름 비교), 다른 분 이메일이 적힌 같은 이름 줄은 넣지 않는다', () => {
+    const r2: IHomeroom[] = [rows[0], { grade: 2, cls: 2, teacherName: '최기쁨' }, { grade: 3, cls: 3, teacherName: '최기쁨', teacherEmail: 'choi2@x.kr' }];
+    expect(myClasses(r2, me, r2[0]).map((h) => `${h.grade}-${h.cls}`)).toEqual(['1-4', '2-2']);
+  });
+  it('고른 반 기준으로 반 폴더를 찾는다(미제출 표시·현황표·zip 모두 이 반 폴더)', async () => {
+    const root = 'R-2C';
+    const g = fakeGraph({ [`${root}/2026학년도`]: [] });
+    (g as unknown as { getItemByPath: unknown }).getItemByPath = async () => undefined;
+    const p = await classFolderPath(g, 'd', root, 2026, rows[1]);
+    expect(p.endsWith('207(최기쁨)')).toBe(true);
+  });
+  it('화면: 두 반 이상이면 위에 반 고르기, 고른 반(hr)을 현황표·폴더에 쓴다', () => {
+    const view = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/HomeroomView.tsx'), 'utf8');
+    expect(view).toMatch(/classes\.length > 1 &&/);
+    expect(view).toMatch(/const hr = classes\.find/);
+    expect(view).not.toMatch(/const hr = data\.myClass/);
+    expect(view).toMatch(/<SubmissionMatrix key=\{classKey\(hr\.grade, hr\.cls\)\}/);
   });
 });

@@ -333,6 +333,9 @@ export function SurveyView(props: IProps): React.ReactElement {
             <div className={styles.sectionTitle}>
               <span className={styles.badge}>1</span> 반별 응답
             </div>
+            <p className={styles.muted} style={{ margin: '0 0 8px' }}>
+              담임 폴더에 저장하는 반 파일에는 번호·이름과 답만 들어갑니다. 메일·학번·응답 시간은 넣지 않습니다.
+            </p>
             <div className={styles.row} style={{ alignItems: 'center', marginBottom: 8 }}>
               <span className={styles.muted}>대상 학년(응답이 없는 반도 미응답으로 셉니다):</span>
               <div style={{ display: 'flex', gap: 16 }}>

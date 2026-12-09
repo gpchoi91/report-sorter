@@ -43,6 +43,16 @@ export interface ICircular {
   closed?: boolean;
   /** 다시 알린 때(ISO) */
   reminded?: string[];
+  /** 작성자·관리자가 '대상에서 제외'한 분(1.62.0). 옛 회람.json에는 없음 */
+  excluded?: ICircularExcluded[];
+}
+
+/** 대상에서 제외한 기록: 누구를 · 누가 · 언제 */
+export interface ICircularExcluded {
+  email: string;
+  name: string;
+  by: string;
+  at: string;
 }
 
 export interface IReceipt {
@@ -95,9 +105,39 @@ export function receiptEmail(fileName: string): string | undefined {
   return lower(fileName.slice(RECEIPT_PREFIX.length).replace(/\.json$/i, ''));
 }
 
+/** 대상에서 제외된 분인지 */
+export function isExcluded(c: ICircular, email: string): boolean {
+  const m = lower(email);
+  return !!m && (c.excluded || []).some((x) => lower(x.email) === m);
+}
+
+/** 받는 분인지(대상에서 제외된 분은 아님: 받은 회람·빨간 점·배지에서 빠진다) */
 export function isRecipient(c: ICircular, email: string): boolean {
   const m = lower(email);
-  return c.to.some((p) => lower(p.email) === m);
+  return c.to.some((p) => lower(p.email) === m) && !isExcluded(c, m);
+}
+
+/** 확인율 분모: 제외된 분을 뺀 받는 사람 */
+export function activeRecipients(c: ICircular): ICircularPerson[] {
+  return c.to.filter((p) => !isExcluded(c, p.email));
+}
+
+/** 대상에서 제외(이미 제외됐거나 받는 분이 아니면 undefined: patch가 저장하지 않음) */
+export function excludeRecipient(c: ICircular, email: string, by: string, at: string = new Date().toISOString()): ICircular | undefined {
+  const m = lower(email);
+  const p = c.to.find((x) => lower(x.email) === m);
+  if (!p || isExcluded(c, m)) return undefined;
+  return { ...c, excluded: (c.excluded || []).concat({ email: m, name: p.name, by, at }) };
+}
+
+/** 다시 대상으로(제외 기록이 없으면 undefined) */
+export function includeRecipient(c: ICircular, email: string): ICircular | undefined {
+  if (!isExcluded(c, email)) return undefined;
+  const m = lower(email);
+  const rest = (c.excluded || []).filter((x) => lower(x.email) !== m);
+  const next: ICircular = { ...c, excluded: rest };
+  if (!rest.length) delete next.excluded;
+  return next;
 }
 
 export function hasConfirmed(s: ICircularState, email: string): boolean {
@@ -106,18 +146,29 @@ export function hasConfirmed(s: ICircularState, email: string): boolean {
 }
 
 /** 확인한 분 / 아직인 분 */
-export function progressOf(s: ICircularState): { done: (ICircularPerson & { at: string })[]; waiting: ICircularPerson[] } {
+export function progressOf(s: ICircularState): {
+  done: (ICircularPerson & { at: string })[];
+  waiting: ICircularPerson[];
+  /** 대상에서 제외된 분(확인율에 넣지 않음) */
+  excluded: (ICircularPerson & ICircularExcluded)[];
+} {
   const at: { [email: string]: string } = {};
   s.receipts.forEach((r) => (at[r.email] = r.at));
   const done: (ICircularPerson & { at: string })[] = [];
   const waiting: ICircularPerson[] = [];
+  const excluded: (ICircularPerson & ICircularExcluded)[] = [];
   for (const p of s.c.to) {
+    const ex = (s.c.excluded || []).find((x) => lower(x.email) === lower(p.email));
+    if (ex) {
+      excluded.push({ ...p, ...ex, email: p.email, name: p.name });
+      continue;
+    }
     const t = at[safeName(lower(p.email))];
     if (t) done.push({ ...p, at: t });
     else waiting.push(p);
   }
   done.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
-  return { done, waiting };
+  return { done, waiting, excluded };
 }
 
 /** 기한이 지났는지(마감한 회람은 아님) */
