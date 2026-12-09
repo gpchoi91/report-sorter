@@ -65,13 +65,27 @@ export function safeName(s: string): string {
   return s.replace(/[\\/:*?"<>|#%]/g, '_').replace(/\s+$/g, '');
 }
 
-/** 회람 번호: 보낸 시각 + 계정 앞부분(이름순 = 시간순) */
-export function newCircularId(email: string, now: Date = new Date()): string {
+/** 회람 번호: 보낸 시각 + 계정 앞부분(+ 임의 글자). 이름순 = 시간순 */
+export function newCircularId(email: string, now: Date = new Date(), tag?: string): string {
   const p = (n: number): string => String(n).padStart(2, '0');
   const t = `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}`;
   const who = safeName(lower(email).split('@')[0] || 'x').slice(0, 20);
-  return `${t}-${who}`;
+  return tag ? `${t}-${who}-${tag}` : `${t}-${who}`;
 }
+
+/** 회람 번호 끝에 붙일 임의 3글자(같은 초에 두 번 보내도 겹치지 않게) */
+export function randomTag(): string {
+  return Math.floor(Math.random() * 36 * 36 * 36)
+    .toString(36)
+    .padStart(3, '0');
+}
+
+/** 지워진 회람에 쓰려 할 때 */
+export const GONE_MSG = '보낸 선생님이 지운 회람입니다. 새로 고쳐 주세요.';
+export function isGone(e: unknown): boolean {
+  return !!e && (e as { gone?: boolean }).gone === true;
+}
+const goneError = (): Error => Object.assign(new Error(GONE_MSG), { gone: true });
 
 export const receiptFile = (email: string): string => `${RECEIPT_PREFIX}${safeName(lower(email))}.json`;
 
@@ -123,24 +137,31 @@ export function dueLabel(due: string): string {
   return `${m}월 ${d}일(${DOW[new Date(y, m - 1, d).getDay()]})`;
 }
 
-/** 본문 앞부분(채팅에 미리 보이는 만큼) */
+/** 본문 앞부분(채팅에 미리 보이는 만큼). 이모지 같은 글자를 반으로 자르지 않는다 */
 export function excerpt(body: string, max: number = 180): string {
   const t = body.trim();
-  return t.length > max ? `${t.slice(0, max).trimEnd()}…` : t;
+  const chars = Array.from(t);
+  return chars.length > max ? `${chars.slice(0, max).join('').trimEnd()}…` : t;
 }
+
+/** 제목 글자 수 한도(입력 칸·채팅 모두) */
+export const TITLE_MAX = 100;
+/** 채팅에 보이는 첨부 수(나머지는 '외 N개') */
+export const CHAT_FILES_MAX = 5;
 
 export function circularHtml(o: { c: ICircular; name?: string; appName: string; link?: string; remind?: boolean }): string {
   const { c } = o;
-  const head = o.remind
-    ? `⏰ <b>[회람 확인 요청] ${esc(c.title)}</b>`
-    : `📢 <b>[회람] ${esc(c.title)}</b>`;
+  const title = esc(excerpt(c.title, TITLE_MAX));
+  const head = o.remind ? `⏰ <b>[회람 확인 요청] ${title}</b>` : `📢 <b>[회람] ${title}</b>`;
   const who = o.name ? `${esc(o.name)} 선생님, ` : '';
   const ask = o.remind
     ? `${who}${esc(c.by)} 선생님이 보낸 회람을 아직 확인하지 않으셨습니다.`
     : `${who}${esc(c.by)} 선생님이 보낸 회람입니다.`;
   const due = c.due ? ` <b>${dueLabel(c.due)}까지</b> 읽고 앱에서 <b>확인</b>을 눌러 주세요.` : ' 읽고 앱에서 <b>확인</b>을 눌러 주세요.';
   const body = esc(excerpt(c.body)).replace(/\n/g, '<br>');
-  const files = c.files.map((f) => `📎 <a href="${esc(f.url)}">${esc(f.name)}</a>`).join('<br>');
+  const shown = c.files.slice(0, CHAT_FILES_MAX).map((f) => `📎 <a href="${esc(f.url)}">${esc(excerpt(f.name, 80))}</a>`);
+  if (c.files.length > CHAT_FILES_MAX) shown.push(`📎 외 ${c.files.length - CHAT_FILES_MAX}개(앱에서 보기)`);
+  const files = shown.join('<br>');
   return [
     `<p>${head}</p>`,
     `<p>${ask}${due}</p>`,
@@ -199,12 +220,18 @@ export class CircularStore {
     return { c: { ...c, files: c.files || [] }, receipts, webUrl: folder.webUrl };
   }
 
-  /** 최근 회람 limit개 읽기 */
-  public async list(limit: number): Promise<{ items: ICircularState[]; more: boolean }> {
+  /** 최근 회람 limit개 읽기. failed: 읽다가 오류가 난 회람 수(조용히 빠지지 않게 화면에 알린다) */
+  public async list(limit: number): Promise<{ items: ICircularState[]; more: boolean; failed: number }> {
     const fs = await this.folders();
     const pick = fs.slice(0, limit);
-    const read = await pool(pick, 6, (f) => this.read(f).catch(() => undefined));
-    return { items: read.filter((x): x is ICircularState => !!x), more: fs.length > limit };
+    let failed = 0;
+    const read = await pool(pick, 6, (f) =>
+      this.read(f).catch(() => {
+        failed++;
+        return undefined;
+      })
+    );
+    return { items: read.filter((x): x is ICircularState => !!x), more: fs.length > limit, failed };
   }
 
   public async reload(id: string): Promise<ICircularState | undefined> {
@@ -212,8 +239,29 @@ export class CircularStore {
     return f ? this.read(f) : undefined;
   }
 
-  public async save(c: ICircular): Promise<void> {
+  /** 새 회람 저장(같은 번호가 이미 있으면 덮어쓰지 않는다) */
+  public async create(c: ICircular): Promise<void> {
+    if (await this.item(`${CIRCULAR_DIR}/${c.id}/${META}`)) throw new Error('같은 번호의 회람이 이미 있습니다. 다시 보내 주세요.');
     await writeJson(this.graph, this.loc, `${CIRCULAR_DIR}/${c.id}/${META}`, c);
+  }
+
+  /** 있는 회람 고쳐 저장. 지워진 회람이면 다시 만들지 않고 오류 */
+  public async save(c: ICircular): Promise<void> {
+    if (!(await this.item(`${CIRCULAR_DIR}/${c.id}/${META}`))) throw goneError();
+    await writeJson(this.graph, this.loc, `${CIRCULAR_DIR}/${c.id}/${META}`, c);
+  }
+
+  /**
+   * 저장 직전 최신 회람을 다시 읽어 fn으로 바꾼 뒤 저장(그사이 다른 화면이 바꾼 것을 되돌리지 않게).
+   * fn이 undefined를 주면 저장하지 않고 최신 상태만 돌려준다.
+   */
+  public async patch(id: string, fn: (latest: ICircular) => ICircular | undefined): Promise<ICircularState> {
+    const cur = await this.reload(id);
+    if (!cur) throw goneError();
+    const next = fn(cur.c);
+    if (!next) return cur;
+    await writeJson(this.graph, this.loc, `${CIRCULAR_DIR}/${id}/${META}`, next);
+    return { ...cur, c: next };
   }
 
   /** 첨부 올리기(같은 이름이면 새 이름으로) */
@@ -225,9 +273,18 @@ export class CircularStore {
     return { name: it.name, url: it.webUrl, size: data.byteLength };
   }
 
-  /** 확인했습니다 */
-  public async confirm(id: string, me: { name: string; email: string }): Promise<void> {
+  /**
+   * 확인했습니다. 회람이 지워졌거나 받는 분이 아니면 오류.
+   * 이미 확인했으면 다시 쓰지 않는다(처음 확인 시각 유지). 저장 뒤 최신 상태를 돌려준다.
+   */
+  public async confirm(id: string, me: { name: string; email: string }): Promise<ICircularState> {
+    const cur = await this.reload(id);
+    if (!cur) throw goneError();
+    if (!isRecipient(cur.c, me.email)) throw new Error('이 회람을 받는 분이 아니라 확인을 남길 수 없습니다.');
+    if (hasConfirmed(cur, me.email)) return cur;
     await writeJson(this.graph, this.loc, `${CIRCULAR_DIR}/${id}/${receiptFile(me.email)}`, { name: me.name, email: lower(me.email), at: new Date().toISOString() });
+    const fresh = await this.reload(id).catch(() => undefined);
+    return fresh && hasConfirmed(fresh, me.email) ? fresh : { ...cur, receipts: cur.receipts.concat({ email: safeName(lower(me.email)), at: new Date().toISOString() }) };
   }
 
   /** 회람 지우기(폴더째) */
