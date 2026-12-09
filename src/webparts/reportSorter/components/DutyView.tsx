@@ -507,7 +507,7 @@ function MineTab(ctx: ICtx): React.ReactElement {
                       {statusTag(r.status)}
                       {r.by && r.status !== '대기' && (
                         <div className={styles.muted}>
-                          {r.by === AUTO_BY ? AUTO_BY : `${r.by} 선생님`} · {r.byAt}
+                          {r.by === AUTO_BY ? (r.status === '거절' ? '자동 거절' : AUTO_BY) : `${r.by} 선생님`} · {r.byAt}
                         </div>
                       )}
                     </td>
@@ -575,7 +575,16 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
       ? overlappingRequests({ kind: duty.kind.name, date: duty.date, slot: duty.slot, from: ctx.myName, to, swapDate: swap }, ctx.book.requests)
       : [];
   // 자동 허락은: 바꿀 선생님을 고르고, 미리 이야기했고, 오늘 당번이 아니고, 겹치는 대기 요청이 없을 때만
-  const autoWhyNot = !auto || !to ? '' : duty.date <= ctx.today ? '오늘 당번' : overlap.length ? '다른 요청과 겹침' : '';
+  const toKnown = !!to && !!ctx.findTeacher(to);
+  const autoWhyNot = !auto || !to
+    ? ''
+    : duty.date <= ctx.today || (!!swap && swap <= ctx.today)
+      ? '오늘 당번'
+      : !toKnown
+        ? '명단에 없는 이름'
+        : overlap.length
+          ? '다른 요청과 겹침'
+          : '';
   const canAuto = auto && !!to && agreed && !autoWhyNot;
   const busyDay = (date: string): boolean =>
     overlappingRequests({ kind: duty.kind.name, date, slot: '', from: '', to, swapDate: '' }, ctx.book.requests).length > 0;
@@ -611,10 +620,14 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
       let autoNote = '';
       if (canAuto) {
         const latest = await peekSettings(ctx.graph, ctx.data.settingsLoc);
+        // 창을 열어 둔 사이 들어온 요청도 보도록 한 번 더 읽는다
+        await ctx.store.load().catch(() => undefined);
         const cur = ctx.store.book || ctx.book;
         const dbl = doubleBooked(r, cur.days, r.to);
+        const lateOverlap = overlappingRequests(r, cur.requests);
         let done: IDutyRequest | undefined;
         if (latest && !autoAcceptOn(latest, duty.kind.key)) autoNote = ' 자동 허락이 그사이 꺼져 담당자 확인을 기다립니다.';
+        else if (lateOverlap.length) autoNote = ' 그사이 다른 요청과 겹쳐 담당자 확인을 기다립니다.';
         else if (dbl.length) autoNote = ` ${dbl.join(' ')} 그래서 담당자 확인을 기다립니다.`;
         else
           try {
@@ -628,12 +641,11 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
           const after = await afterAccept(ctx, done, AUTO_BY, managerName);
           const failed2 = after.failed.slice();
           const o = { accept: true, by: AUTO_BY, appName: ctx.appName, appLink: ctx.link };
+          const informed = receivers.filter((m) => !sameTeacher(m.name, ctx.myName) && !sameTeacher(m.name, done!.to));
           const sends: { name: string; email?: string; html: string }[] = [
             { name: done.to, email: done.toEmail, html: decisionHtml(done, { ...o, forTo: true }) },
             // 담당자께는 참고로(요청한 본인·바꿀 선생님이 담당자면 빼기)
-            ...receivers
-              .filter((m) => !sameTeacher(m.name, ctx.myName) && !sameTeacher(m.name, done!.to))
-              .map((m) => ({ name: m.name, email: m.email, html: autoInfoHtml(done!, o) }))
+            ...informed.map((m) => ({ name: m.name, email: m.email, html: autoInfoHtml(done!, o) }))
           ];
           for (const t of sends) {
             try {
@@ -643,7 +655,7 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
             }
           }
           p.onDone(
-            `자동 허락으로 당번표에 반영했습니다(${howText(done)}). ${done.to} 선생님${receivers.length ? '과 담당자' : ''}께 채팅으로 알렸습니다.` +
+            `자동 허락으로 당번표에 반영했습니다(${howText(done)}). ${done.to} 선생님${informed.length ? '과 담당자' : ''}께 채팅으로 알렸습니다.` +
               after.text +
               (failed2.length ? ` (채팅을 못 보낸 분: ${failed2.join(', ')}. 직접 알려 주세요)` : '')
           );
@@ -700,6 +712,7 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
             onChange={(_, o, __, v) => {
               setTo(o ? String(o.key) : (v || '').trim());
               setSwap('');
+              setAgreed(false);
             }}
           />
           {to && (
@@ -734,11 +747,12 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
         <MessageBar messageBarType={MessageBarType.info} isMultiline>
           {autoWhyNot ? (
             <>
-              <b>자동 허락</b>이 켜진 지도지만 {autoWhyNot === '오늘 당번' ? '오늘 당번은' : '다른 요청과 겹치는 요청은'} 담당자가 확인합니다.
+              <b>자동 허락</b>이 켜진 지도지만 {autoWhyNot === '오늘 당번' ? '오늘 당번이 걸린 요청은' : autoWhyNot === '명단에 없는 이름' ? '선생님 명단에 없는 이름은' : '다른 요청과 겹치는 요청은'}{' '}
+              담당자가 확인합니다.
             </>
           ) : (
             <>
-              <b>자동 허락</b>이 켜진 지도입니다. 바꿀 선생님과 미리 이야기했다면 보내자마자 당번표에 반영되고 바꿀 선생님께 채팅으로 알립니다.
+              <b>자동 허락</b>이 켜진 지도입니다. 바꿀 선생님과 미리 이야기했다고 체크하면 보내자마자 당번표에 반영되고 바꿀 선생님께 채팅으로 알립니다. 체크하지 않으면 담당자가 확인합니다.
             </>
           )}
         </MessageBar>
@@ -746,7 +760,7 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
       {auto && !!to && !autoWhyNot && (
         <Checkbox label={`${to} 선생님과 미리 이야기했습니다`} checked={agreed} onChange={(_, c) => setAgreed(!!c)} styles={{ root: { marginTop: 8 } }} />
       )}
-      {receivers.length ? (
+      {canAuto ? null : receivers.length ? (
         <p className={styles.muted}>
           요청은 {duty.kind.name} 담당자 {receivers.map((m) => m.name).join(', ')} 선생님께만 1:1 채팅으로 갑니다.
         </p>
