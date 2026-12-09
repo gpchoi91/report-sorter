@@ -5,7 +5,7 @@ if (!g0.TextDecoder) g0.TextDecoder = NodeTextDecoder;
 
 import { Graph, GraphError, IDriveItem, friendlyError } from './graph';
 import { IHomeroom, toStudentId } from './classify';
-import { pickClassFolder, classFolderPath, sameClassFolders } from './classFolder';
+import { pickClassFolder, classFolderPath, sameClassFolders, folderTeacher, isYearBoundary, rosterMismatches } from './classFolder';
 import { activityKey, findLogHeader, normStudentId } from './activities';
 import { buildZip, loadJSZip } from './zip';
 
@@ -146,5 +146,28 @@ describe('homeroom: 다운로드', () => {
     const JSZip = await loadJSZip();
     const z = await JSZip.loadAsync(await blobBuf(blob));
     expect(Object.keys(z.files).filter((k) => !z.files[k].dir).length).toBe(1);
+  });
+});
+
+describe('3회차 검토 반영(B팀): 학년도 경계(1~2월) 명단·폴더 담임', () => {
+  const hrs = [
+    { grade: 2, cls: 3, teacherName: '박새로' },
+    { grade: 1, cls: 4, teacherName: '최기쁨' },
+    { grade: 1, cls: 1, teacherName: '김그대로' }
+  ];
+  it('C4 명단 담임 이름의 폴더가 없고 같은 반의 다른 담임 폴더만 있으면 어긋남', () => {
+    const names = ['101(김그대로)', '104(이옛날)', '203(김옛날)', '205(한)'];
+    expect(rosterMismatches(names, hrs).map((m) => `${m.hr.grade}-${m.hr.cls} ${m.folder}`)).toEqual(['1-4 104(이옛날)', '2-3 203(김옛날)']);
+    // 명단 이름 폴더가 있으면(담임 교체 뒤 새 폴더) 어긋남 아님
+    expect(rosterMismatches(names.concat('203(박새로)'), hrs).map((m) => m.folder)).toEqual(['104(이옛날)']);
+    // 괄호 없는 옛 폴더 '104'는 담임을 알 수 없어 넣지 않음
+    expect(rosterMismatches(['104'], hrs)).toEqual([]);
+  });
+  it('C4 folderTeacher·isYearBoundary', () => {
+    expect(folderTeacher('203(김옛날)')).toBe('김옛날');
+    expect(folderTeacher('203')).toBe('');
+    expect(isYearBoundary(new Date(2027, 0, 5))).toBe(true);
+    expect(isYearBoundary(new Date(2027, 1, 28))).toBe(true);
+    expect(isYearBoundary(new Date(2027, 2, 1))).toBe(false);
   });
 });

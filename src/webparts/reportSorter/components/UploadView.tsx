@@ -22,6 +22,7 @@ import {
   runPlan
 } from '../services/processor';
 import { cancelNotSubmitted, listActivityNames } from '../services/activities';
+import { isYearBoundary, rosterMismatches } from '../services/classFolder';
 import { userGet, userSet } from '../services/store';
 import { IUploadHistory, addHistory, clearHistory, loadHistory, normalizeName, removeHistory, similarNames } from '../services/history';
 import { Steps } from './Steps';
@@ -154,6 +155,13 @@ function UploadFlow({
 }: IProps & { onSaved: (year: number, activity: string, r: IClassResult[]) => void }): React.ReactElement {
   const thisYear = currentSchoolYear();
   const [year, setYear] = React.useState<number>(thisYear);
+  /** 고른 학년도 폴더의 반 폴더 이름(활동명 자동완성 조회에서 함께 받음) */
+  const [yearFolders, setYearFolders] = React.useState<string[] | undefined>();
+  // 3회차 C4: 1~2월에 지난(지금) 학년도 폴더의 담임이 명단 담임과 다르면 명단이 새 학년도로 바뀌었을 수 있다
+  const mismatch = React.useMemo(
+    () => (yearFolders && year === thisYear && isYearBoundary() ? rosterMismatches(yearFolders, data.homerooms) : []),
+    [yearFolders, year, thisYear, data.homerooms]
+  );
   const [blocks, setBlocks] = React.useState<IActBlock[]>(() => [newBlock()]);
   const [known, setKnown] = React.useState<string[]>([]);
   const [busy, setBusy] = React.useState<string | undefined>();
@@ -184,7 +192,8 @@ function UploadFlow({
   // 활동명 자동완성: 그 학년도에 이미 있는 활동 폴더 이름
   React.useEffect(() => {
     let alive = true;
-    listActivityNames(graph, data.driveId, config.rootFolder, year)
+    setYearFolders(undefined);
+    listActivityNames(graph, data.driveId, config.rootFolder, year, (names) => alive && setYearFolders(names))
       .then((n) => alive && setKnown(n))
       .catch(() => alive && setKnown([]));
     return () => {
@@ -563,6 +572,16 @@ function UploadFlow({
             disabled={running}
           />
         </div>
+        {mismatch.length > 0 && (
+          <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+            명단이 새 학년도로 바뀌었을 수 있습니다. {year}학년도 폴더의 담임과 지금 명단의 담임이 다른 반이 있습니다. 반 나누기는 지금 명단으로 하니 반을 꼭 확인해 주세요.
+            {mismatch.map((m) => (
+              <div key={m.folder}>
+                • {m.hr.grade}학년 {m.hr.cls}반: 폴더 {m.folder} / 명단 {m.hr.teacherName}
+              </div>
+            ))}
+          </MessageBar>
+        )}
         {year !== thisYear && (
           <MessageBar messageBarType={MessageBarType.warning} isMultiline>
             {year}학년도를 골랐습니다. 반 나누기와 미제출 표시는 <b>지금 명단({thisYear}학년도)의 반·담임·학번</b>으로 하니, 학년이 바뀐 학생은 다른 반으로 갈 수 있습니다. 지난 학년도 보고서라면 반을 꼭 확인해 주세요.

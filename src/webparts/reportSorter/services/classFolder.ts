@@ -48,3 +48,31 @@ export async function classFolderPath(graph: Graph, driveId: string, root: strin
   // 같은 반 번호의 다른 폴더로 이어 쓰는 것은 올해만(지난 학년도의 같은 반은 다른 학생들)
   return `${root}/${yearFolderName(year)}/${pickClassFolder(names, hr, year === currentSchoolYear())}`;
 }
+
+/** 반 폴더 이름 '203(김옛날)'에서 담임 이름. 괄호가 없으면 '' */
+export function folderTeacher(name: string): string {
+  const m = /\(([^()]*)\)\s*$/.exec(name);
+  return m ? m[1].trim() : '';
+}
+
+/** 학년도 경계(1~2월): 학년도는 아직 지난 해인데 명단은 새 학년도로 고쳤을 수 있는 때(3회차 C4) */
+export function isYearBoundary(now: Date = new Date()): boolean {
+  return now.getMonth() + 1 <= 2;
+}
+
+/**
+ * 학년도 폴더의 반 폴더 담임과 명단의 지금 담임이 다른 반(3회차 C4).
+ * 명단 담임 이름의 폴더가 없고 같은 반 번호의 다른 담임 이름 폴더만 있는 반. 반 순서대로
+ */
+export function rosterMismatches(names: string[], homerooms: IHomeroom[]): { hr: IHomeroom; folder: string }[] {
+  const out: { hr: IHomeroom; folder: string }[] = [];
+  homerooms
+    .slice()
+    .sort((a, b) => a.grade - b.grade || a.cls - b.cls)
+    .forEach((hr) => {
+      if (names.indexOf(classFolderName(hr)) >= 0) return;
+      const same = sameClassFolders(names, hr).filter((n) => folderTeacher(n));
+      if (same.length) out.push({ hr, folder: same[same.length - 1] });
+    });
+  return out;
+}

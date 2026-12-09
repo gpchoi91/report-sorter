@@ -84,6 +84,16 @@ const COURSES: { [short: string]: [string, string] } = {
   창체: ['교양·창체', '창의적 체험활동']
 };
 
+/**
+ * 과목 이름인지(약칭·풀이·교과 이름). 시간표에서 수업 칸이 없는 이름 줄이 교사가 아닌 구분 줄('국어'·'수학')인지 볼 때(3회차 C8)
+ */
+export function isSubjectWord(word: string): boolean {
+  const t = (word || '').trim();
+  if (!t) return false;
+  if (Object.prototype.hasOwnProperty.call(COURSES, t) || SUBJECT_ORDER.indexOf(t) >= 0) return true;
+  return Object.keys(COURSES).some((k) => COURSES[k][1] === t);
+}
+
 export function subjectOf(short: string): string {
   const c = COURSES[short];
   if (c) return c[0];

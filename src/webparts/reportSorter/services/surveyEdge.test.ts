@@ -1,5 +1,5 @@
 import { IStudent, sanitizeName } from './classify';
-import { checkText, findTable, identify, missingText, outsideResponses, parseResponses, summarize, surveyChatHtml, tidyCell, timeValue, pct } from './survey';
+import { checkLines, checkText, findTable, identify, missingText, outsideResponses, parseResponses, summarize, surveyChatHtml, tidyCell, timeValue, pct } from './survey';
 import { cellText } from './excelSplit';
 
 const roster: IStudent[] = [
@@ -213,5 +213,20 @@ describe('2회차 검토 반영(B팀): 설문', () => {
     const h = surveyChatHtml({ title: 't', s: c, sender: '홍', withMissing: true, appName: 'A' });
     expect(h).toContain('학번 10101 김가람 — 이름 칸: 이나래');
     expect(h).toContain('다른 학생이 학번을 잘못 썼는지');
+  });
+});
+
+describe('3회차 검토 반영(B팀): 설문 확인 필요 줄', () => {
+  it('D 한 사람씩 한 줄, 번호 표기는 10102 한 가지', () => {
+    const p = parse([
+      ['1', '', '', 'anonymous', '이나래', '10101', 'x'],
+      ['2', '', '', 'anonymous', '박다온', '10102', 'x']
+    ]);
+    expect(p.mismatched.map((r) => r.mismatch)).toEqual(["학번 10101(김가람 학생)인데 이름 칸은 '이나래'입니다.", "학번 10102(이나래 학생)인데 이름 칸은 '박다온'입니다."]);
+    const c = summarize(p, roster, [], [1]).find((x) => x.grade === 1 && x.cls === 1)!;
+    expect(checkLines(c)).toEqual(['학번 10101 김가람 — 이름 칸: 이나래', '학번 10102 이나래 — 이름 칸: 박다온']);
+    const h = surveyChatHtml({ title: 't', s: c, sender: '홍', withMissing: true, appName: 'A' });
+    expect(h).toContain('· 학번 10101 김가람 — 이름 칸: 이나래<br>· 학번 10102 이나래 — 이름 칸: 박다온<br>');
+    expect(h).not.toMatch(/\d-\d-\d/);
   });
 });

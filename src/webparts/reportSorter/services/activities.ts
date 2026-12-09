@@ -5,10 +5,18 @@ import { LOG_COLUMNS, LOG_TABLE, cellLink, cellText, loadWorkbook } from './exce
 import { STATUS_CANCELED, logKind } from './participants';
 
 /** 학년도 폴더 아래 모든 반의 활동 폴더 이름을 모은다(활동명 자동완성용) */
-export async function listActivityNames(graph: Graph, driveId: string, root: string, year: number): Promise<string[]> {
+export async function listActivityNames(
+  graph: Graph,
+  driveId: string,
+  root: string,
+  year: number,
+  /** 학년도 폴더의 반 폴더 이름(같은 조회 결과를 다시 씀. 3회차 C4 명단·폴더 담임 비교) */
+  onClassFolders?: (names: string[]) => void
+): Promise<string[]> {
   const yearFolder = await graph.getItemByPath(driveId, `${root}/${yearFolderName(year)}`);
   if (!yearFolder) return [];
   const classes = (await graph.listChildren(driveId, yearFolder.id)).filter((c) => c.folder);
+  if (onClassFolders) onClassFolders(classes.map((c) => c.name));
   const counts = new Map<string, { n: number; last: string }>();
   // 동시에 너무 많이 부르지 않도록 6개씩
   for (let i = 0; i < classes.length; i += 6) {
