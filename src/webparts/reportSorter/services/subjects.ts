@@ -1,4 +1,4 @@
-import { IScheduleGrid, parseTeacherSlot } from './schedule';
+import { IScheduleGrid, parseTeacherSlot, slotTexts } from './schedule';
 import { ITeacher } from './teachers';
 import { sameTeacher } from './timetable';
 import type { IPerson, ISubjectSetting } from './config';
@@ -86,7 +86,11 @@ const COURSES: { [short: string]: [string, string] } = {
 
 export function subjectOf(short: string): string {
   const c = COURSES[short];
-  return c ? c[0] : '기타';
+  if (c) return c[0];
+  // 합반 표기 '화작/문학': 나눠서 처음으로 아는 약칭의 교과
+  const parts = short.split(/[/,·]/).map((x) => x.trim());
+  if (parts.length > 1) for (const p of parts) if (COURSES[p]) return COURSES[p][0];
+  return '기타';
 }
 
 export function courseLabel(short: string): string {
@@ -125,10 +129,12 @@ export function subjectTree(grid: IScheduleGrid, teachers: ITeacher[]): { groups
     }
     r.slots.forEach((s) => {
       if (!s.text) return;
-      const short = parseTeacherSlot(s.text).subject.trim();
-      if (!short) return;
-      const list = courses[short] || (courses[short] = []);
-      if (list.indexOf(t.id) < 0) list.push(t.id);
+      for (const line of slotTexts(s)) {
+        const short = parseTeacherSlot(line).subject.trim();
+        if (!short) continue;
+        const list = courses[short] || (courses[short] = []);
+        if (list.indexOf(t.id) < 0) list.push(t.id);
+      }
     });
   });
   const groups: { [subject: string]: ISubjectGroup } = {};

@@ -3,22 +3,27 @@ import { DefaultButton, IComboBox, IComboBoxOption, Link, MessageBar, MessageBar
 import styles from './ReportSorter.module.scss';
 import { AppComboBox } from './Combo';
 import { IAppConfig, IAppData } from '../services/config';
-import { Graph } from '../services/graph';
+import { Graph, friendlyError } from '../services/graph';
 import { shortName } from '../services/classify';
-import { loadSchedule } from '../services/scheduleSource';
+import { clearScheduleCache, loadSchedule } from '../services/scheduleSource';
 import {
-  DAYS,
   ISchedule,
   IScheduleGrid,
+  blockList,
   busyBySlot,
+  dayCount,
+  dayNames,
   freeTeachers,
   IScheduleRow,
   parseClassName,
   parseClassSlot,
   parseTeacherSlot,
   roomToClass,
+  slotTexts,
   todayIndex
 } from '../services/schedule';
+import { sameTeacher } from '../services/timetable';
+import { myRow } from '../services/today';
 import { BlockBadge, GRADES, Segment } from './LookupView';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
 import { copyText } from './Confirm';
@@ -31,6 +36,25 @@ interface IProps {
 
 type Tab = 'teacher' | 'class' | 'free' | 'cover';
 
+/** 이름 목록에서 같은 사람 찾기(완전히 같은 이름 먼저, 없으면 '최 기쁨(정보)'처럼 느슨하게) */
+function findName(names: string[], n: string): string | undefined {
+  const t = n.trim();
+  if (!t) return undefined;
+  return names.find((x) => x === t) || names.find((x) => sameTeacher(x, t));
+}
+
+/** 블록 배지(합반 'A/B'면 여러 개) */
+function Blocks(props: { block?: string }): React.ReactElement {
+  const list = blockList(props.block);
+  return (
+    <>
+      {list.map((b) => (
+        <BlockBadge key={b} block={b} />
+      ))}
+    </>
+  );
+}
+
 export function ScheduleView(props: IProps): React.ReactElement {
   const { data, graph, config } = props;
   const [sched, setSched] = React.useState<ISchedule | undefined>();
@@ -40,28 +64,49 @@ export function ScheduleView(props: IProps): React.ReactElement {
   const myName = shortName(data.me.displayName);
   const [teacher, setTeacher] = React.useState<string>(myName);
   const [klass, setKlass] = React.useState<string>(data.myClass ? `${data.myClass.grade}학년 ${data.myClass.cls}반` : '');
+  const [slow, setSlow] = React.useState(false);
 
   const load = React.useCallback(() => {
     setErr(undefined);
     setSched(undefined);
+    setSlow(false);
+    const timer = setTimeout(() => setSlow(true), 5000);
     (async () => {
       const s = await loadSchedule(graph, config, data);
       if (!s.teacher && !s.cls) throw new Error('교사시간표·학급시간표 표를 찾지 못했습니다.');
+      // 시간표에 내 이름이 '최 기쁨(정보)'처럼 다르게 적혀 있어도 내 줄로
+      const me = myRow(s.teacher, myName);
+      if (me) setTeacher((cur) => (cur === myName ? me.name : cur));
       setSched(s);
-    })().catch((e) => setErr((e as Error).message));
+    })()
+      .catch((e) => setErr(friendlyError(e)))
+      .then(() => clearTimeout(timer))
+      .catch(() => undefined);
   }, [graph, config, data.rosterDriveId, data.settings.files]);
   React.useEffect(load, [load]);
+  const reload = (): void => {
+    clearScheduleCache();
+    load();
+  };
 
   if (err)
     return (
       <MessageBar messageBarType={MessageBarType.error} isMultiline>
         시간표를 읽지 못했습니다: {err}
         <br />
-        관리자에게 시간표 파일 위치(⚙️ 관리 › 파일·연결)를 확인해 달라고 해 주세요. <Link onClick={load}>다시 시도</Link>
+        관리자에게 시간표 파일 위치(⚙️ 관리 › 파일·연결)를 확인해 달라고 해 주세요. <Link onClick={reload}>다시 시도</Link>
       </MessageBar>
     );
-  if (!sched) return <Spinner size={SpinnerSize.large} label="시간표를 불러오는 중..." />;
+  if (!sched)
+    return (
+      <>
+        <Spinner size={SpinnerSize.large} label="시간표를 불러오는 중..." />
+        {slow && <p className={styles.muted} style={{ textAlign: 'center' }}>시간이 좀 걸리고 있습니다. 서버가 바쁘면 다시 시도하는 중일 수 있으니 잠시만 기다려 주세요.</p>}
+      </>
+    );
 
+  const me = myRow(sched.teacher, myName);
+  const myInGrid = me ? me.name : myName;
   const classNames = sched.cls ? sched.cls.rows.map((r) => r.name) : [];
   const openTeacher = (n: string): void => {
     setTeacher(n);
@@ -78,16 +123,34 @@ export function ScheduleView(props: IProps): React.ReactElement {
         <div>
           <FeatureTitle feature="schedule" icon="🗓️" name="시간표 확인" />
           <FeatureIntro feature="schedule" />
-          <p className={styles.muted}>{(sched.teacher || sched.cls)!.title.replace(/\s*—.*$/, '').replace(/교사시간표|학급시간표/, '시간표')}</p>
+          <p className={styles.muted}>
+            {(sched.teacher || sched.cls)!.title.replace(/\s*—.*$/, '').replace(/교사시간표|학급시간표/, '시간표')}
+            {' · '}
+            <Link onClick={reload} title="관리자가 시간표 파일을 바꿨으면 눌러 새로 읽습니다">
+              다시 읽기
+            </Link>
+          </p>
         </div>
       </div>
       <Guide id="schedule" />
+      {sched.skipped && sched.skipped.length > 0 && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          시간표 파일에 같은 종류의 시트가 더 있습니다({sched.skipped.join(', ')}). 지금은 앞쪽 시트(
+          {[sched.teacher && sched.teacher.sheet, sched.cls && sched.cls.sheet].filter((x) => !!x).join(', ')})를 보여 줍니다. 지난 학기 시트라면 관리자에게 알려 주세요.
+        </MessageBar>
+      )}
 
-      <FeaturePivot feature="schedule" selected={tab} onSelect={(k) => setTab(k as Tab)} icons={{ teacher: 'Contact', class: 'Group', free: 'Search', cover: 'AddFriend' }} />
+      <FeaturePivot
+        feature="schedule"
+        selected={tab}
+        onSelect={(k) => setTab(k as Tab)}
+        icons={{ teacher: 'Contact', class: 'Group', free: 'Search', cover: 'AddFriend' }}
+        overflow
+      />
       <div className={styles.lookupBody}>
         {tab === 'teacher' &&
           (sched.teacher ? (
-            <TeacherTab grid={sched.teacher} name={teacher} setName={setTeacher} myName={myName} classNames={classNames} openClass={openClass} />
+            <TeacherTab grid={sched.teacher} name={teacher} setName={setTeacher} myName={myInGrid} classNames={classNames} openClass={openClass} />
           ) : (
             <p className={styles.muted}>파일에 교사 시간표가 없습니다.</p>
           ))}
@@ -98,7 +161,7 @@ export function ScheduleView(props: IProps): React.ReactElement {
             <p className={styles.muted}>파일에 학급 시간표가 없습니다.</p>
           ))}
         {(tab === 'free' || tab === 'cover') && !sched.teacher && <p className={styles.muted}>파일에 교사 시간표가 없습니다.</p>}
-        {tab === 'free' && sched.teacher && <FreeTab grid={sched.teacher} myName={myName} openTeacher={openTeacher} />}
+        {tab === 'free' && sched.teacher && <FreeTab grid={sched.teacher} myName={myInGrid} openTeacher={openTeacher} />}
         {tab === 'cover' && sched.teacher && <CoverTab grid={sched.teacher} openTeacher={openTeacher} />}
       </div>
     </div>
@@ -106,12 +169,13 @@ export function ScheduleView(props: IProps): React.ReactElement {
 }
 
 function WeekTable(props: { grid: IScheduleGrid; row: IScheduleRow; cell: (text: string) => React.ReactNode }): React.ReactElement {
-  const today = todayIndex();
+  const days = dayNames(props.grid);
+  const today = todayIndex(new Date(), days.length);
   const periods: number[] = [];
   for (let p = 1; p <= props.grid.periods; p++) periods.push(p);
-  const at = (d: number, p: number): string | undefined => {
+  const at = (d: number, p: number): string[] | undefined => {
     const s = props.row.slots.find((x) => x.day === d && x.period === p);
-    return s && s.text;
+    return s && slotTexts(s);
   };
   return (
     <div className={styles.tableWrap}>
@@ -119,7 +183,7 @@ function WeekTable(props: { grid: IScheduleGrid; row: IScheduleRow; cell: (text:
         <thead>
           <tr>
             <th />
-            {DAYS.map((d, i) => (
+            {days.map((d, i) => (
               <th key={d} className={i === today ? styles.today : ''}>
                 {d}
                 {i === today && <span className={styles.todayTag}>오늘</span>}
@@ -134,11 +198,11 @@ function WeekTable(props: { grid: IScheduleGrid; row: IScheduleRow; cell: (text:
                 {p}
                 <span className={styles.hideSm}>교시</span>
               </th>
-              {DAYS.map((d, i) => {
+              {days.map((d, i) => {
                 const t = at(i, p);
                 return (
                   <td key={d} className={`${i === today ? styles.today : ''} ${t ? styles.hasClass : ''}`}>
-                    {t ? props.cell(t) : ''}
+                    {t ? t.map((x, k) => <React.Fragment key={k}>{props.cell(x)}</React.Fragment>) : ''}
                   </td>
                 );
               })}
@@ -150,8 +214,8 @@ function WeekTable(props: { grid: IScheduleGrid; row: IScheduleRow; cell: (text:
   );
 }
 
-function perDay(row: IScheduleRow): number[] {
-  const n = DAYS.map(() => 0);
+function perDay(grid: IScheduleGrid, row: IScheduleRow): number[] {
+  const n = dayNames(grid).map(() => 0);
   row.slots.forEach((s) => n[s.day]++);
   return n;
 }
@@ -166,11 +230,13 @@ function TeacherTab(props: {
 }): React.ReactElement {
   const { grid } = props;
   const names = grid.rows.map((r) => r.name).sort((a, b) => a.localeCompare(b, 'ko'));
-  const options: IComboBoxOption[] = names.map((n) => ({ key: n, text: n }));
+  // 같은 이름이 둘이어도 고르는 칸에는 한 번만(동명이인 구분은 관리자 결정 대기)
+  const options: IComboBoxOption[] = names.filter((n, i) => names.indexOf(n) === i).map((n) => ({ key: n, text: n }));
   const row = grid.rows.find((r) => r.name === props.name);
   const hasMe = names.indexOf(props.myName) >= 0;
-  const days = row ? perDay(row) : [];
+  const days = row ? perDay(grid, row) : [];
   const [showAll, setShowAll] = React.useState(false);
+  const [unknown, setUnknown] = React.useState<string | undefined>();
   return (
     <>
       <div className={styles.filterRow}>
@@ -181,8 +247,10 @@ function TeacherTab(props: {
           allowFreeform
           autoComplete="on"
           onChange={(_: React.FormEvent<IComboBox>, o?: IComboBoxOption, __?: number, v?: string) => {
-            const n = o ? String(o.key) : (v || '').trim();
-            if (names.indexOf(n) >= 0) props.setName(n);
+            const typed = o ? String(o.key) : (v || '').trim();
+            const n = findName(names, typed);
+            if (n) props.setName(n);
+            setUnknown(n || !typed ? undefined : typed);
           }}
           useComboBoxAsMenuWidth
           styles={{ root: { width: 220 }, optionsContainerWrapper: { maxHeight: 360 } }}
@@ -194,11 +262,12 @@ function TeacherTab(props: {
           onClick={() => setShowAll(!showAll)}
         />
       </div>
+      {unknown && <p className={styles.muted}>&apos;{unknown}&apos; 선생님은 시간표에 없습니다. 이름을 확인해 주세요.</p>}
       {showAll && (
         <div className={styles.nameGrid}>
-          {names.map((n) => (
+          {names.map((n, i) => (
             <button
-              key={n}
+              key={`${n}-${i}`}
               type="button"
               className={n === props.name ? styles.pickOn : ''}
               onClick={() => {
@@ -219,7 +288,7 @@ function TeacherTab(props: {
             <div>
               <div className={styles.personName}>{row.name} 선생님</div>
               <div className={styles.personSub}>
-                주당 <b>{row.slots.length}</b>시간 · {DAYS.map((d, i) => `${d} ${days[i]}`).join(' · ')}
+                주당 <b>{row.slots.length}</b>시간 · {dayNames(grid).map((d, i) => `${d} ${days[i]}`).join(' · ')}
               </div>
             </div>
           </div>
@@ -240,7 +309,7 @@ function TeacherTab(props: {
                       <span className={styles.slotRoom}>{s.room}</span>
                     ))}
                   <span className={styles.slotSubj}>
-                    {s.block && <BlockBadge block={s.block} />} {s.subject}
+                    <Blocks block={s.block} /> {s.subject}
                   </span>
                 </div>
               );
@@ -262,10 +331,16 @@ function ClassTab(props: {
 }): React.ReactElement {
   const { grid, data } = props;
   const parsed = grid.rows.map((r) => ({ row: r, gc: parseClassName(r.name) }));
-  const cur = parsed.find((x) => x.row.name === props.name) || parsed[0];
+  const want = parseClassName(props.name);
+  const cur =
+    parsed.find((x) => x.row.name === props.name) ||
+    (want && parsed.find((x) => !!x.gc && x.gc.grade === want.grade && x.gc.cls === want.cls)) ||
+    parsed[0];
+  const hrName = cur && cur.gc ? data.homerooms.find((h) => h.grade === cur.gc!.grade && h.cls === cur.gc!.cls) : undefined;
+  const hrInGrid = hrName ? findName(props.teacherNames, hrName.teacherName) : undefined;
   const grade = cur && cur.gc ? cur.gc.grade : 1;
   const inGrade = parsed.filter((x) => x.gc && x.gc.grade === grade);
-  const hr = cur && cur.gc ? data.homerooms.find((h) => h.grade === cur.gc!.grade && h.cls === cur.gc!.cls) : undefined;
+  const hr = hrName;
   return (
     <>
       <div className={styles.filterRow}>
@@ -292,8 +367,8 @@ function ClassTab(props: {
                 {hr && (
                   <>
                     담임{' '}
-                    {props.teacherNames.indexOf(hr.teacherName) >= 0 ? (
-                      <button type="button" className={styles.linkBtn} onClick={() => props.openTeacher(hr.teacherName)}>
+                    {hrInGrid ? (
+                      <button type="button" className={styles.linkBtn} onClick={() => props.openTeacher(hrInGrid)}>
                         {hr.teacherName}
                       </button>
                     ) : (
@@ -310,15 +385,16 @@ function ClassTab(props: {
             grid={grid}
             row={cur.row}
             cell={(t) => {
-              const s = parseClassSlot(t);
+              const s = parseClassSlot(t, props.teacherNames);
+              const tn = s.teacher ? findName(props.teacherNames, s.teacher) : undefined;
               return (
                 <div className={styles.slot}>
                   <span className={styles.slotSubj}>
-                    {s.block && <BlockBadge block={s.block} />} {s.subject}
+                    <Blocks block={s.block} /> {s.subject}
                   </span>
                   {s.teacher &&
-                    (props.teacherNames.indexOf(s.teacher) >= 0 ? (
-                      <button type="button" className={styles.slotTeacher} onClick={() => props.openTeacher(s.teacher!)} title={`${s.teacher} 선생님 시간표 보기`}>
+                    (tn ? (
+                      <button type="button" className={styles.slotTeacher} onClick={() => props.openTeacher(tn)} title={`${s.teacher} 선생님 시간표 보기`}>
                         {s.teacher}
                       </button>
                     ) : (
@@ -346,17 +422,21 @@ function FreeTab(props: { grid: IScheduleGrid; myName: string; openTeacher: (n: 
   const names = grid.rows.map((r) => r.name).sort((a, b) => a.localeCompare(b, 'ko'));
   const [picked, setPicked] = React.useState<string[]>(() => (names.indexOf(props.myName) >= 0 ? [props.myName] : []));
   const [box, setBox] = React.useState<string | undefined>();
-  const add = (n: string): void => {
-    if (names.indexOf(n) >= 0 && picked.indexOf(n) < 0) setPicked(picked.concat(n));
+  const [unknown, setUnknown] = React.useState<string | undefined>();
+  const add = (typed: string): void => {
+    const n = findName(names, typed);
+    setUnknown(n || !typed ? undefined : typed);
+    if (n && picked.indexOf(n) < 0) setPicked(picked.concat(n));
   };
-  const today = todayIndex();
+  const days = dayNames(grid);
+  const today = todayIndex(new Date(), days.length);
   const cells = busyBySlot(grid, picked);
   const at = (d: number, p: number): string[] => {
     const c = cells.find((x) => x.day === d && x.period === p);
     return c ? c.busy : [];
   };
   const allFree = cells.filter((c) => c.busy.length === 0);
-  const options: IComboBoxOption[] = names.filter((n) => picked.indexOf(n) < 0).map((n) => ({ key: n, text: n }));
+  const options: IComboBoxOption[] = names.filter((n, i) => picked.indexOf(n) < 0 && names.indexOf(n) === i).map((n) => ({ key: n, text: n }));
   return (
     <>
       <div className={styles.filterRow}>
@@ -379,6 +459,7 @@ function FreeTab(props: { grid: IScheduleGrid; myName: string; openTeacher: (n: 
           </button>
         )}
       </div>
+      {unknown && <p className={styles.muted}>&apos;{unknown}&apos; 선생님은 시간표에 없습니다. 이름을 확인해 주세요.</p>}
       {picked.length > 0 && (
         <div className={styles.groupRow}>
           {picked.map((n) => (
@@ -398,7 +479,7 @@ function FreeTab(props: { grid: IScheduleGrid; myName: string; openTeacher: (n: 
       ) : (
         <p>
           {picked.length}분이 모두 비는 시간: <b>{allFree.length}칸</b>
-          {allFree.length > 0 && allFree.length <= 12 && ` (${allFree.map((c) => `${DAYS[c.day]} ${c.period}교시`).join(', ')})`}
+          {allFree.length > 0 && allFree.length <= 12 && ` (${allFree.map((c) => `${days[c.day]} ${c.period}교시`).join(', ')})`}
         </p>
       )}
       {picked.length > 0 && (
@@ -407,7 +488,7 @@ function FreeTab(props: { grid: IScheduleGrid; myName: string; openTeacher: (n: 
             <thead>
               <tr>
                 <th />
-                {DAYS.map((d, i) => (
+                {days.map((d, i) => (
                   <th key={d} className={i === today ? styles.today : ''}>
                     {d}
                     {i === today && <span className={styles.todayTag}>오늘</span>}
@@ -422,7 +503,7 @@ function FreeTab(props: { grid: IScheduleGrid; myName: string; openTeacher: (n: 
                     {p}
                     <span className={styles.hideSm}>교시</span>
                   </th>
-                  {DAYS.map((d, i) => {
+                  {days.map((d, i) => {
                     const busy = at(i, p);
                     const free = busy.length === 0;
                     return (
@@ -453,7 +534,8 @@ function FreeTab(props: { grid: IScheduleGrid; myName: string; openTeacher: (n: 
 /** 보강 가능한 선생님: 그 시간에 수업이 없는 선생님 */
 function CoverTab(props: { grid: IScheduleGrid; openTeacher: (n: string) => void }): React.ReactElement {
   const { grid } = props;
-  const t = todayIndex();
+  const days = dayNames(grid);
+  const t = todayIndex(new Date(), dayCount(grid));
   const [day, setDay] = React.useState<number>(t >= 0 ? t : 0);
   const [period, setPeriod] = React.useState<number>(1);
   const [copied, setCopied] = React.useState(false);
@@ -461,11 +543,11 @@ function CoverTab(props: { grid: IScheduleGrid; openTeacher: (n: string) => void
   return (
     <>
       <div className={styles.filterRow}>
-        <Segment items={DAYS.map((d, i) => ({ key: i, text: i === t ? `${d}(오늘)` : d }))} value={day} onChange={setDay} />
+        <Segment items={days.map((d, i) => ({ key: i, text: i === t ? `${d}(오늘)` : d }))} value={day} onChange={setDay} />
         <Segment items={periodList(grid).map((p) => ({ key: p, text: `${p}교시` }))} value={period} onChange={setPeriod} />
       </div>
       <p>
-        {DAYS[day]}요일 {period}교시에 수업이 없는 선생님 <b>{list.length}분</b>
+        {days[day]}요일 {period}교시에 수업이 없는 선생님 <b>{list.length}분</b>
         <span className={styles.muted}> · 그날 수업이 적은 순(같으면 주당 수업이 적은 순), 수업이 하나도 없는 분은 뺐습니다.</span>{' '}
         {list.length > 0 && (
           <button
@@ -492,8 +574,8 @@ function CoverTab(props: { grid: IScheduleGrid; openTeacher: (n: string) => void
             </tr>
           </thead>
           <tbody>
-            {list.map((x) => (
-              <tr key={x.name}>
+            {list.map((x, i) => (
+              <tr key={`${x.name}-${i}`}>
                 <td>
                   <button type="button" className={styles.linkBtn} onClick={() => props.openTeacher(x.name)} title="시간표 보기">
                     {x.name}

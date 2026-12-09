@@ -1,6 +1,6 @@
 import * as React from 'react';
 import styles from './ReportSorter.module.scss';
-import { COMMON_BLOCK, ICourse, ITimetable, blockOrder } from '../services/timetable';
+import { COMMON_BLOCK, ICourse, ITimetable, blockOrder, splitTeachers, teacherText } from '../services/timetable';
 import { blockSummary, blocksOf, classBlockMatrix, classSpread, courseGrid, electives, subjectSummary } from '../services/courseStats';
 import { loadExcelJS } from '../services/dutyBook';
 import { XLSX_TYPE, safeFileName, saveBlob } from '../services/download';
@@ -36,7 +36,7 @@ export function OverviewTab(p: IProps): React.ReactElement {
   const students = tt.students.filter((s) => s.grade === grade);
   const classes = students.map((s) => s.cls).filter((v, i, a) => a.indexOf(v) === i);
   const teachers = list
-    .reduce((a: string[], c) => a.concat(c.teacher.split(/[,/·]/).map((t) => t.trim())), [])
+    .reduce((a: string[], c) => a.concat(splitTeachers(c.teacher)), [])
     .filter((t, i, a) => !!t && a.indexOf(t) === i);
   const blocks = blockSummary(list);
   const subjects = subjectSummary(list);
@@ -252,7 +252,7 @@ export function GridTab(p: IProps): React.ReactElement {
                         <button key={c.key} type="button" className={styles.ttCell} onClick={() => p.openCourse(c)} title={`${c.subject} · ${c.room}`}>
                           <span className={styles.ttCount}>{c.students.length}</span>
                           <b>{c.short}</b>
-                          {c.teacher || <span className={styles.muted}>(미입력)</span>}
+                          {c.teacher || <span className={styles.muted}>{teacherText(c)}</span>}
                           <br />
                           <span className={styles.muted}>{c.room}</span>
                         </button>
@@ -265,7 +265,23 @@ export function GridTab(p: IProps): React.ReactElement {
           </table>
         </div>
       )}
-      <p className={styles.muted}>칸을 누르면 그 수업의 분반 명단으로 갑니다. 오른쪽 위 숫자는 수강 학생 수입니다.</p>
+      {g.outside.length > 0 && (
+        <div className={styles.ttOutside}>
+          <b>편성표에 없는 수업 {g.outside.length}개</b>
+          <span className={styles.muted}> · 학생편성현황에만 있어 이동반 번호가 없습니다. 관리자에게 확인해 주세요.</span>
+          <div className={styles.classMix}>
+            {g.outside.map((c) => (
+              <button key={c.key} type="button" className={styles.mixChip} onClick={() => p.openCourse(c)} title={`${c.subject} · ${c.room}`}>
+                <BlockBadge block={c.block} /> {c.short} <b>{c.students.length}명</b>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      <p className={styles.muted}>
+        칸을 누르면 그 수업의 분반 명단으로 갑니다. 오른쪽 위 숫자는 수강 학생 수입니다.
+        <span className={styles.showSm}> 표가 넓으면 옆으로 밀어 보세요.</span>
+      </p>
     </>
   );
 }
@@ -307,7 +323,7 @@ export function StatusTab(p: IProps): React.ReactElement {
     for (const c of all.slice().sort((a, b) => blockOrder(a.block) - blockOrder(b.block) || a.section - b.section))
       ws.addRow([
         blockName(c.block),
-        c.section,
+        c.section || '',
         c.subject,
         c.teacher,
         c.room,
@@ -378,11 +394,11 @@ export function StatusTab(p: IProps): React.ReactElement {
                     <td>
                       <BlockBadge block={c.block} />
                     </td>
-                    <td>{c.section}</td>
+                    <td>{c.section || '—'}</td>
                     <td>
                       <b>{c.subject}</b>
                     </td>
-                    <td>{c.teacher || <span className={styles.muted}>(미입력)</span>}</td>
+                    <td>{c.teacher || <span className={styles.muted}>{teacherText(c)}</span>}</td>
                     <td className={styles.muted}>{c.room}</td>
                     <td className={tone(c)}>{c.students.length}명</td>
                     <td>

@@ -21,3 +21,8 @@ export function loadSchedule(graph: Graph, config: IAppConfig, data: Pick<IAppDa
   });
   return p;
 }
+
+/** '다시 읽기': 관리자가 파일을 바꿨을 때 앱을 닫지 않고 새로 읽게 */
+export function clearScheduleCache(): void {
+  cache = undefined;
+}
