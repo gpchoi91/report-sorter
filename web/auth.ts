@@ -57,7 +57,8 @@ export class MsalTokenProvider implements ITokenProvider {
       auth: {
         clientId: cfg.clientId,
         authority: `https://login.microsoftonline.com/${cfg.tenantId || 'organizations'}`,
-        redirectUri: new URL('redirect.html', window.location.href).href,
+        // 테스트 주소(…/staging/)도 운영과 같은 출처의 운영 redirect.html을 쓴다(Entra 앱에 등록된 주소 하나로 둘 다 로그인)
+        redirectUri: new URL('redirect.html', window.location.href.split('?')[0].replace(/\/staging\/.*$/, '/')).href,
         supportsNestedAppAuth: true
       },
       cache: { cacheLocation: 'localStorage' as const }
