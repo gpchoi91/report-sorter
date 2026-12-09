@@ -13,7 +13,8 @@ import {
   courseLabel,
   homeroomOf,
   sameTeacher,
-  searchStudents
+  searchStudentsAll,
+  teacherText
 } from '../services/timetable';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
 import { copyText, useCopyFallback } from './Confirm';
@@ -48,28 +49,34 @@ interface IProps {
 
 type Tab = 'student' | 'class' | 'course' | 'grid' | 'status' | 'overview' | 'homeroom';
 
-const BLOCK_COLORS: { [b: string]: string } = {
-  A: '#5b5fc7',
-  B: '#0f9d58',
-  C: '#d97706',
-  D: '#c2410c',
-  E: '#0891b2',
-  F: '#9333ea',
-  G: '#be185d',
-  H: '#4d7c0f'
+/**
+ * 블록 색: [라이트 글자색, 다크 글자색, 바탕·테두리에 쓰는 원래 색].
+ * 글자는 옅은 바탕 위에서 4.5:1 이상(라이트는 한 단계 어둡게, 다크는 흰색과 섞어 밝게).
+ */
+const BLOCK_COLORS: { [b: string]: [string, string, string] } = {
+  A: ['#4a4eb5', '#bdbfe9', '#5b5fc7'],
+  B: ['#08693a', '#9fd8bc', '#0f9d58'],
+  C: ['#924600', '#f0c99b', '#d97706'],
+  D: ['#a03409', '#e7b39e', '#c2410c'],
+  E: ['#0c6580', '#9cd3e0', '#0891b2'],
+  F: ['#7e22ce', '#d4adf7', '#9333ea'],
+  G: ['#ab1553', '#e5a3be', '#be185d'],
+  H: ['#3d640b', '#b8cb9f', '#4d7c0f']
 };
+const BLOCK_GRAY: [string, string, string] = ['#5f5d5b', '#d0cfcf', '#8a8886'];
 
 export function BlockBadge(props: { block: string }): React.ReactElement {
-  const color = BLOCK_COLORS[props.block] || '#8a8886';
+  const [light, dark, base] = BLOCK_COLORS[props.block] || BLOCK_GRAY;
+  const vars = { '--bb': light, '--bb-dark': dark, '--bb-bg': `${base}1f`, '--bb-bg-dark': `${base}33`, '--bb-line': `${base}55` } as React.CSSProperties;
   return (
-    <span className={styles.blockBadge} style={{ background: `${color}22`, color, borderColor: `${color}55` }}>
+    <span className={styles.blockBadge} style={vars}>
       {props.block === COMMON_BLOCK ? '공통' : props.block}
     </span>
   );
 }
 
-function Teacher(props: { name: string }): React.ReactElement {
-  return props.name ? <>{props.name}</> : <span className={styles.muted}>(미입력)</span>;
+function Teacher(props: { c: ICourse }): React.ReactElement {
+  return props.c.teacher ? <>{props.c.teacher}</> : <span className={styles.muted}>{teacherText(props.c)}</span>;
 }
 
 export function Segment<T extends string | number>(props: {
@@ -176,6 +183,14 @@ export function LookupView(props: IProps): React.ReactElement {
       </div>
       <Guide id="lookup" />
 
+      {tt.warnings.length > 0 && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          {tt.warnings.map((w) => (
+            <div key={w}>{w}</div>
+          ))}
+        </MessageBar>
+      )}
+
       {msg && (
         <MessageBar messageBarType={MessageBarType.success} onDismiss={() => setMsg(undefined)}>
           {msg}
@@ -256,6 +271,9 @@ export function LookupView(props: IProps): React.ReactElement {
 
 // ---------------------------------------------------------------- 학생 찾기
 
+/** 검색 결과를 한 번에 보이는 수 */
+const LIMIT = 40;
+
 function StudentTab(props: {
   data: IAppData;
   tt: ITimetable;
@@ -268,7 +286,8 @@ function StudentTab(props: {
   copy: (title: string, text: string, done: string) => Promise<void>;
 }): React.ReactElement {
   const { tt, data } = props;
-  const results = React.useMemo(() => searchStudents(tt, props.query), [tt, props.query]);
+  const all = React.useMemo(() => searchStudentsAll(tt, props.query), [tt, props.query]);
+  const results = all.length > LIMIT ? all.slice(0, LIMIT) : all;
   const my = data.myClass;
   const myStudents = my ? tt.students.filter((s) => s.grade === my.grade && s.cls === my.cls) : [];
   const chips = props.query.trim() ? results : myStudents;
@@ -286,6 +305,16 @@ function StudentTab(props: {
         className={styles.lookupSearch}
       />
       {props.query.trim() && results.length === 0 && <p className={styles.muted}>찾는 학생이 없습니다. 학번이나 이름을 다시 확인해 주세요.</p>}
+      {props.query.trim() && all.length > LIMIT && (
+        <p className={styles.muted}>
+          {all.length}명 중 {LIMIT}명만 보입니다. 이름이나 학번을 더 넣어 주세요.
+        </p>
+      )}
+      {!props.query.trim() && my && myStudents.length === 0 && (
+        <p className={styles.muted}>
+          우리 반({my.grade}학년 {my.cls}반) 학생이 수업 명단에 없습니다. 학번이나 이름으로 찾아 주세요.
+        </p>
+      )}
       {chips.length > 0 && !(sel && results.length === 1) && (
         <>
           {!props.query.trim() && <p className={styles.muted}>우리 반 학생 ({my!.grade}학년 {my!.cls}반)</p>}
@@ -388,7 +417,7 @@ function StudentCard(props: {
                   </td>
                   <td>{c.section ? `${c.section}반` : ''}</td>
                   <td>
-                    <Teacher name={c.teacher} />
+                    <Teacher c={c} />
                   </td>
                   <td className={styles.hideSm}>{c.students.length}명</td>
                   <td className={`${styles.muted} ${styles.hideSm}`}>{c.room}</td>
@@ -504,7 +533,7 @@ function ClassTab(props: {
                   </td>
                   <td>{c.section ? `${c.section}반` : ''}</td>
                   <td>
-                    <Teacher name={c.teacher} />
+                    <Teacher c={c} />
                   </td>
                   <td>
                     <span className={styles.countPill}>{mine}명</span>
@@ -552,7 +581,7 @@ function ClassTab(props: {
                                 type="button"
                                 className={styles.cellBtn}
                                 onClick={() => props.openCourse(c)}
-                                title={`${c.subject} ${c.section}반 · ${c.teacher || '교사 미입력'}`}
+                                title={`${c.subject}${c.section ? ` ${c.section}반` : ''} · ${teacherText(c)}`}
                               >
                                 {c.short}
                                 <span>{c.teacher}</span>
@@ -656,7 +685,8 @@ function CourseTab(props: {
                 <b>{c.subject}</b>
                 <span className={styles.muted}>
                   {props.mine && `${c.grade}학년 · `}
-                  {c.section}반 · {c.teacher || '(미입력)'}
+                  {c.section ? `${c.section}반 · ` : ''}
+                  {teacherText(c)}
                 </span>
               </span>
               <span className={styles.countPill}>{c.students.length}명</span>
@@ -698,7 +728,7 @@ function CourseDetail(props: {
             <BlockBadge block={c.block} /> {c.subject}
           </div>
           <div className={styles.personSub}>
-            {courseLabel(c)} · 담당 <Teacher name={c.teacher} /> · {c.students.length}명
+            {courseLabel(c)} · 담당 <Teacher c={c} /> · {c.students.length}명
           </div>
           <div className={styles.muted}>
             강의실 {c.room}
@@ -709,6 +739,7 @@ function CourseDetail(props: {
           <DefaultButton
             iconProps={{ iconName: 'Copy' }}
             text="이름 복사"
+            disabled={!c.students.length}
             onClick={() =>
               props.copy(
                 `${name} 명단`,
@@ -744,6 +775,8 @@ function CourseDetail(props: {
             </button>
           ))}
       </div>
+      {c.students.length === 0 && <p className={styles.muted}>이 수업을 듣는 학생이 없습니다.</p>}
+      {c.students.length > 0 && (
       <div className={styles.tableWrap}>
         <table className={styles.table}>
           <thead>
@@ -770,6 +803,7 @@ function CourseDetail(props: {
           </tbody>
         </table>
       </div>
+      )}
     </div>
   );
 }
@@ -788,6 +822,7 @@ function HomeroomTab(props: {
   const my = data.myClass;
   const count: { [k: string]: number } = {};
   tt.students.forEach((s) => (count[`${s.grade}-${s.cls}`] = (count[`${s.grade}-${s.cls}`] || 0) + 1));
+  const allEmails = data.homerooms.filter((h) => h.teacherEmail).map((h) => h.teacherEmail!);
   const all = data.homerooms
     .slice()
     .sort((a, b) => a.grade - b.grade || a.cls - b.cls)
@@ -805,10 +840,8 @@ function HomeroomTab(props: {
         <DefaultButton
           iconProps={{ iconName: 'Mail' }}
           text="전체 담임 이메일 복사"
-          onClick={() => {
-            const emails = data.homerooms.filter((h) => h.teacherEmail).map((h) => h.teacherEmail!);
-            return props.copy('전체 담임 이메일', emails.join('; '), `담임 ${emails.length}명 이메일을 복사했습니다.`);
-          }}
+          disabled={!allEmails.length}
+          onClick={() => props.copy('전체 담임 이메일', allEmails.join('; '), `담임 ${allEmails.length}명 이메일을 복사했습니다.`)}
         />
       </div>
       {all.length === 0 && <p className={styles.muted}>맞는 담임 선생님이 없습니다.</p>}

@@ -629,7 +629,18 @@
 .blockBadge {
   display: inline-block; min-width: 26px; padding: 1px 7px; border-radius: 6px; border: 1px solid;
   font-size: 12px; font-weight: 700; text-align: center; line-height: 18px; vertical-align: middle; white-space: nowrap;
+  // 색은 BlockBadge가 변수로 넘김(글자 대비 4.5:1 이상)
+  color: var(--bb, var(--rs-muted)); background: var(--bb-bg, transparent); border-color: var(--bb-line, var(--rs-border));
 }
+.dark .blockBadge { color: var(--bb-dark, var(--rs-text)); background: var(--bb-bg-dark, transparent); }
+// 다크 모드 선택 단추·오늘 열: 밝은 보라 위 흰 글자는 대비가 낮아(2.4~3.2:1) 바탕을 진하게(흰 글자 5.4:1)
+.dark .segment button.segOn,
+.dark .pickChips button.pickOn,
+.dark .nameGrid button.pickOn,
+.dark .weekTable th.today { background: #5b5fc7; border-color: #5b5fc7; color: #fff; }
+.dark .weekTable td.today { box-shadow: inset 0 0 0 2px #8f94f0; }
+.ttOutside { margin: 12px 0 6px; padding: 10px 12px; border-radius: 10px; background: var(--rs-warn-soft); .classMix { margin: 8px 0 0; } }
+.showSm { display: none; @media (max-width: 600px) { display: inline; } }
 .pickChips {
   display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 14px;
   button {
@@ -1681,7 +1692,8 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 
 // ---------- 3회차: 휴대폰에서 제목 줄·버튼 깨짐, 버튼 모양 정리 ----------
 .pillBtn { white-space: nowrap; flex: none; }
-.detailBtns { flex: none; }
+// 휴대폰에서 단추가 카드 밖으로 넘치지 않게 줄바꿈
+.detailBtns { flex: 0 1 auto; max-width: 100%; }
 @media (max-width: 600px) {
   .lookupHead { flex-wrap: wrap; align-items: flex-start; > div:first-child { flex: 1 1 100% !important; } }
   .dutyKindCards { grid-template-columns: 1fr; }

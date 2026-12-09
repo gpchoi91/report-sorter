@@ -1,4 +1,4 @@
-import { COMMON_BLOCK, ICourse, ITimetable, blockOrder } from './timetable';
+import { COMMON_BLOCK, ICourse, ITimetable, blockOrder, splitTeachers } from './timetable';
 
 /**
  * 수업·분반 조회 2단계(한눈에 보기·이동반 편성표·분반 현황)에 쓰는 계산.
@@ -59,22 +59,29 @@ export function subjectSummary(courses: ICourse[]): ISubjectSummary[] {
     x.sections++;
     x.students += c.students.length;
     if (x.blocks.indexOf(c.block) < 0) x.blocks.push(c.block);
-    for (const t of c.teacher.split(/[,/·]/).map((v) => v.trim()).filter(Boolean)) if (x.teachers.indexOf(t) < 0) x.teachers.push(t);
+    for (const t of splitTeachers(c.teacher)) if (x.teachers.indexOf(t) < 0) x.teachers.push(t);
   }
   const out = Object.keys(by).map((k) => by[k]);
   out.forEach((x) => x.blocks.sort((a, b) => blockOrder(a) - blockOrder(b)));
   return out.sort((a, b) => b.students - a.students || a.subject.localeCompare(b.subject));
 }
 
-/** 편성표: 블록(줄) × 이동반 번호(칸) */
-export function courseGrid(courses: ICourse[]): { blocks: string[]; sections: number[]; cell: (block: string, section: number) => ICourse[] } {
+/** 편성표: 블록(줄) × 이동반 번호(칸). 이동반 번호가 없는 수업(편성표에 없는 수업)은 outside로 따로 */
+export function courseGrid(courses: ICourse[]): {
+  blocks: string[];
+  sections: number[];
+  cell: (block: string, section: number) => ICourse[];
+  outside: ICourse[];
+} {
+  const outside = courses.filter((c) => !c.section);
+  courses = courses.filter((c) => !!c.section);
   const blocks = blocksOf(courses);
   const secs: number[] = [];
   courses.forEach((c) => secs.indexOf(c.section) < 0 && secs.push(c.section));
   secs.sort((a, b) => a - b);
   const map: { [k: string]: ICourse[] } = {};
   for (const c of courses) (map[`${c.block}|${c.section}`] = map[`${c.block}|${c.section}`] || []).push(c);
-  return { blocks, sections: secs, cell: (b, s) => map[`${b}|${s}`] || [] };
+  return { blocks, sections: secs, cell: (b, s) => map[`${b}|${s}`] || [], outside };
 }
 
 /** 수업 학생이 어느 반에서 왔는지: [{grade, cls, n}] */

@@ -1,14 +1,21 @@
 /**
  * 시간표 확인: '시간표(담임, 반별).xlsx'의 교사시간표·학급시간표 격자를 읽는다.
  * 격자 모양: 머리글 두 줄(요일 '월'…'금' 병합 칸 + '1교시'…'7교시'), 그 아래 한 줄 = 교사 또는 학급.
+ * 토요일 열이 있고 수업이 들어 있으면 6일로 읽는다(grid.days). 0교시 칸은 읽지 않는다.
  */
 
+/** 월~금(다른 기능은 이 5일을 쓴다) */
 export const DAYS = ['월', '화', '수', '목', '금'];
+/** 시간표 격자가 쓸 수 있는 요일(토요일 포함) */
+export const ALL_DAYS = ['월', '화', '수', '목', '금', '토'];
 
 export interface ISlot {
   day: number;
   period: number;
+  /** 칸 글자(줄바꿈은 공백으로 합침) */
   text: string;
+  /** 칸에 줄이 여러 개였으면 줄마다(예: '209 화언', '304 문학') */
+  lines?: string[];
 }
 
 export interface IScheduleRow {
@@ -21,12 +28,16 @@ export interface IScheduleGrid {
   title: string;
   kind: 'teacher' | 'class';
   periods: number;
+  /** 요일 수(5 = 월~금, 6 = 토요일까지). 없으면 5 */
+  days?: number;
   rows: IScheduleRow[];
 }
 
 export interface ISchedule {
   teacher?: IScheduleGrid;
   cls?: IScheduleGrid;
+  /** 같은 종류 격자가 있는데 쓰지 않은 시트(앞 시트를 씀) */
+  skipped?: string[];
 }
 
 type Cell = string | number | undefined | null;
@@ -34,61 +45,120 @@ type Cell = string | number | undefined | null;
 function str(v: Cell): string {
   return v === undefined || v === null ? '' : String(v).replace(/\s+/g, ' ').trim();
 }
+/** 칸 글자를 줄 단위로(빈 줄 제외) */
+function lines(v: Cell): string[] {
+  if (v === undefined || v === null) return [];
+  return String(v)
+    .split(/\r?\n/)
+    .map((x) => x.replace(/\s+/g, ' ').trim())
+    .filter((x) => !!x);
+}
+
+/** '-', '공강', '·' 같은 빈 칸 표시 */
+export function isEmptyMark(t: string): boolean {
+  return /^[-–—·.\s]*$/.test(t) || /^(공강|없음)$/.test(t.replace(/\s/g, ''));
+}
+
+const HEAD_RE = /^(교사|학급)/;
+const DAY_RE = /^([월화수목금토])(요일)?$/;
+/** 격자 끝 표시(첫 칸) */
+const END_RE = /^(합계|총계|계|비고)$/;
+
+/** 요일 수(격자에 없으면 5) */
+export function dayCount(grid: IScheduleGrid | undefined): number {
+  return grid && grid.days ? grid.days : 5;
+}
+export function dayNames(grid: IScheduleGrid | undefined): string[] {
+  return ALL_DAYS.slice(0, dayCount(grid));
+}
 
 /** 한 시트에서 격자를 찾는다. 없으면 undefined */
 export function parseGrid(sheet: string, rows: Cell[][]): IScheduleGrid | undefined {
   for (let r = 0; r < Math.min(rows.length - 1, 30); r++) {
     const head = rows[r] || [];
     const first = str(head[0]);
-    if (first !== '교사' && first !== '학급') continue;
-    if (!head.some((c) => str(c) === '월')) continue;
-    const sub = rows[r + 1] || [];
+    const hm = HEAD_RE.exec(first);
+    if (!hm) continue;
+    if (!head.some((c) => DAY_RE.test(str(c)))) continue;
+    // 교시 줄: 바로 아래(사이에 빈 줄이 있어도 3줄까지)
+    let subAt = -1;
+    for (let k = r + 1; k <= Math.min(r + 3, rows.length - 1); k++) {
+      if ((rows[k] || []).some((c) => /^\d+\s*교시/.test(str(c)))) {
+        subAt = k;
+        break;
+      }
+    }
+    if (subAt < 0) continue;
+    const sub = rows[subAt] || [];
     // 열 → (요일, 교시)
     const map: { col: number; day: number; period: number }[] = [];
     let day = -1;
     let maxP = 0;
     for (let c = 1; c < Math.max(head.length, sub.length); c++) {
-      const d = DAYS.indexOf(str(head[c]));
-      if (d >= 0) day = d;
-      const m = /^(\d+)\s*교시$/.exec(str(sub[c]));
+      const h = str(head[c]);
+      const dm = DAY_RE.exec(h);
+      if (dm) day = ALL_DAYS.indexOf(dm[1]);
+      else if (h) day = -1; // 모르는 머리글(예: '일', '비고') 열은 건너뜀
+      const m = /^(\d+)\s*교시/.exec(str(sub[c]));
       if (day >= 0 && m) {
         const p = Number(m[1]);
+        if (p < 1) continue; // 0교시(조회 등)는 수업으로 세지 않음
         map.push({ col: c, day, period: p });
         if (p > maxP) maxP = p;
       }
     }
     if (!map.length) continue;
     const out: IScheduleRow[] = [];
-    for (let i = r + 2; i < rows.length; i++) {
+    for (let i = subAt + 1; i < rows.length; i++) {
       const row = rows[i] || [];
       const name = str(row[0]);
-      if (!name) {
-        if (out.length) break;
-        continue;
-      }
+      if (!name) continue; // 빈 줄(부서 구분 등)은 건너뛰고 계속 읽기
+      if (END_RE.test(name.replace(/\s/g, ''))) break;
+      // 같은 시트 아래에 다른 격자가 이어지면 거기서 끝
+      if (HEAD_RE.test(name) && row.some((c) => DAY_RE.test(str(c)))) break;
       const slots: ISlot[] = [];
       map.forEach((m) => {
-        const t = str(row[m.col]);
-        if (t) slots.push({ day: m.day, period: m.period, text: t });
+        const ls = lines(row[m.col]).filter((x) => !isEmptyMark(x));
+        if (!ls.length) return;
+        const slot: ISlot = { day: m.day, period: m.period, text: ls.join(' ') };
+        if (ls.length > 1) slot.lines = ls;
+        slots.push(slot);
       });
+      // 칸이 하나도 없는 긴 글·기호로 시작하는 줄(※ 안내 등)은 사람이 아님
+      if (!slots.length && (name.length > 12 || /^[^가-힣A-Za-z]/.test(name))) continue;
       out.push({ name, slots });
     }
+    const sat = out.some((x) => x.slots.some((s) => s.day === 5));
+    if (!sat) out.forEach((x) => (x.slots = x.slots.filter((s) => s.day < 5)));
     let title = '';
     for (let i = 0; i < r; i++) if (!title) title = str((rows[i] || [])[0]);
-    return { sheet, title, kind: first === '교사' ? 'teacher' : 'class', periods: maxP, rows: out };
+    return { sheet, title, kind: hm[1] === '교사' ? 'teacher' : 'class', periods: maxP, days: sat ? 6 : 5, rows: out };
   }
   return undefined;
 }
 
 export function parseSchedule(sheets: { name: string; rows: Cell[][] }[]): ISchedule {
   const out: ISchedule = {};
+  const skipped: string[] = [];
   for (const s of sheets) {
     const g = parseGrid(s.name, s.rows);
     if (!g) continue;
-    if (g.kind === 'teacher' && !out.teacher) out.teacher = g;
-    if (g.kind === 'class' && !out.cls) out.cls = g;
+    if (g.kind === 'teacher') {
+      if (!out.teacher) out.teacher = g;
+      else skipped.push(s.name);
+    }
+    if (g.kind === 'class') {
+      if (!out.cls) out.cls = g;
+      else skipped.push(s.name);
+    }
   }
+  if (skipped.length) out.skipped = skipped;
   return out;
+}
+
+/** 칸 글자를 수업 하나씩(줄이 여러 개면 줄마다) */
+export function slotTexts(s: ISlot): string[] {
+  return s.lines && s.lines.length ? s.lines : [s.text];
 }
 
 /** 칸 글자 나누기 */
@@ -102,31 +172,52 @@ export interface ISlotParts {
   teacher?: string;
 }
 
-/** 교사 시간표 칸: '209 화언', '304 E_화작' */
+/** 교사 시간표 칸: '209 화언', '304 E_화작'(줄이 여러 개면 첫 줄) */
 export function parseTeacherSlot(text: string): ISlotParts {
-  const m = /^(\S+)\s+(.+)$/.exec(text);
+  const t = (text.split(/\r?\n/).filter((x) => x.trim())[0] || '').replace(/\s+/g, ' ').trim();
+  const m = /^(\S+)\s+(.+)$/.exec(t);
   const room = m && /\d/.test(m[1]) ? m[1] : undefined;
-  return { room, ...splitBlock(room ? m![2] : text) };
+  return { room, ...splitBlock(room ? m![2] : t) };
 }
 
-/** 학급 시간표 칸: '체육 김황섭', 'D_한탐 남은님', '자율' */
-export function parseClassSlot(text: string): ISlotParts {
-  const parts = text.split(' ');
-  if (parts.length >= 2) {
-    const teacher = parts.pop()!;
-    return { teacher, ...splitBlock(parts.join(' ')) };
+/** 교사가 아닌 낱말(학급 칸 끝에 와도 교사로 보지 않음) */
+const NOT_TEACHER = ['활동', '시간', '자율', '동아리', '봉사', '진로', '창체', '조회', '종례', '자습', '체험', '탐구', '수업', '행사', '학급'];
+
+/**
+ * 학급 시간표 칸: '체육 김황섭', 'D_한탐 남은님', '자율', 'E_화작 홍 길동'
+ * @param teacherNames 교사 시간표의 이름 목록(있으면 이 목록과 맞는 끝 낱말만 교사로)
+ */
+export function parseClassSlot(text: string, teacherNames?: string[]): ISlotParts {
+  const parts = text.replace(/\s+/g, ' ').trim().split(' ');
+  if (parts.length < 2) return splitBlock(parts[0] || '');
+  const norm = (x: string): string => x.replace(/\s/g, '');
+  const known = teacherNames && teacherNames.length ? teacherNames.map(norm) : undefined;
+  const take = (n: number): ISlotParts => ({ teacher: parts.slice(-n).join(' '), ...splitBlock(parts.slice(0, -n).join(' ')) });
+  if (known) {
+    // 끝 두 낱말('홍 길동') → 끝 한 낱말 순서로 명단과 맞춰 본다
+    if (parts.length >= 3 && known.indexOf(norm(parts.slice(-2).join(''))) >= 0) return take(2);
+    if (known.indexOf(norm(parts[parts.length - 1])) >= 0) return take(1);
   }
-  return splitBlock(text);
+  const last = parts[parts.length - 1];
+  if (NOT_TEACHER.indexOf(last) >= 0) return splitBlock(parts.join(' '));
+  // '홍 길동'처럼 성(한 글자)과 이름을 띄어 쓴 경우
+  if (parts.length >= 3 && /^[가-힣]$/.test(parts[parts.length - 2]) && /^[가-힣]{1,3}$/.test(last)) return take(2);
+  return take(1);
 }
 
 function splitBlock(s: string): { block?: string; subject: string } {
-  const m = /^([A-H])_(.+)$/.exec(s);
+  const m = /^([A-H](?:[/·,][A-H])*)_(.+)$/.exec(s);
   return m ? { block: m[1], subject: m[2] } : { subject: s };
 }
 
-/** '1학년 4반' → {grade:1, cls:4} */
+/** 'A/B' 같은 합반 블록 → ['A', 'B'] */
+export function blockList(block: string | undefined): string[] {
+  return block ? block.split(/[/·,]/).filter((x) => !!x) : [];
+}
+
+/** '1학년 4반'·'1-4' → {grade:1, cls:4} */
 export function parseClassName(name: string): { grade: number; cls: number } | undefined {
-  const m = /(\d)\s*학년\s*(\d+)\s*반/.exec(name);
+  const m = /(\d)\s*학년\s*(\d+)\s*반/.exec(name) || /^\s*(\d)\s*-\s*(\d{1,2})\s*(반)?\s*$/.exec(name);
   return m ? { grade: Number(m[1]), cls: Number(m[2]) } : undefined;
 }
 
@@ -134,21 +225,25 @@ export function parseClassName(name: string): { grade: number; cls: number } | u
 export function roomToClass(room: string | undefined, classNames: string[]): string | undefined {
   const m = /^([123])(\d{2})$/.exec(room || '');
   if (!m) return undefined;
-  const name = `${m[1]}학년 ${Number(m[2])}반`;
-  return classNames.indexOf(name) >= 0 ? name : undefined;
+  const g = Number(m[1]);
+  const c = Number(m[2]);
+  return classNames.find((n) => {
+    const x = parseClassName(n);
+    return !!x && x.grade === g && x.cls === c;
+  });
 }
 
-/** 오늘 요일(월=0 … 금=4, 주말이면 -1) */
-export function todayIndex(d: Date = new Date()): number {
+/** 오늘 요일(월=0 … 금=4, 주말이면 -1). days가 6이면 토요일=5 */
+export function todayIndex(d: Date = new Date(), days: number = 5): number {
   const w = d.getDay();
-  return w >= 1 && w <= 5 ? w - 1 : -1;
+  return w >= 1 && w <= Math.min(days, 6) ? w - 1 : -1;
 }
 
 /** 빈 시간 찾기: 고른 선생님들의 요일·교시별 '수업 있는 사람' 목록 */
 export function busyBySlot(grid: IScheduleGrid, names: string[]): { day: number; period: number; busy: string[] }[] {
   const rows = names.map((n) => grid.rows.find((r) => r.name === n)).filter((r): r is IScheduleRow => !!r);
   const out: { day: number; period: number; busy: string[] }[] = [];
-  for (let d = 0; d < DAYS.length; d++) {
+  for (let d = 0; d < dayCount(grid); d++) {
     for (let p = 1; p <= grid.periods; p++) {
       out.push({ day: d, period: p, busy: rows.filter((r) => r.slots.some((s) => s.day === d && s.period === p)).map((r) => r.name) });
     }
