@@ -48,12 +48,23 @@ export function SourceEditor(p: {
   const [counts, setCounts] = React.useState<{ [mail: string]: number | string }>({});
   // 계정 → 이름(뺀 계정에 이름도 보이게). 그룹 구성원과 미리보기 명단에서 모은다
   const [names, setNames] = React.useState<{ [mail: string]: string }>({});
-  const addNames = (list: { name: string; mail: string }[]): void =>
+  const alive = React.useRef(true);
+  React.useEffect(
+    () => () => {
+      alive.current = false;
+    },
+    []
+  );
+  const addNames = (list: { name: string; mail: string }[]): void => {
+    if (!alive.current) return;
     setNames((n) => {
+      const add = list.filter((x) => x.mail && x.name && n[x.mail.toLowerCase()] !== x.name);
+      if (!add.length) return n;
       const next = { ...n };
-      list.forEach((x) => x.mail && x.name && (next[x.mail.toLowerCase()] = x.name));
+      add.forEach((x) => (next[x.mail.toLowerCase()] = x.name));
       return next;
     });
+  };
   const [gq, setGq] = React.useState('');
   const [gFound, setGFound] = React.useState<{ id: string; displayName: string; mail?: string }[] | undefined>();
   const [uq, setUq] = React.useState('');
@@ -226,7 +237,7 @@ export function SourceEditor(p: {
               <span key={m} className={styles.selChip}>
                 {names[m.toLowerCase()] ? (
                   <>
-                    <b>{names[m.toLowerCase()]}</b>&nbsp;{m}
+                    <b>{names[m.toLowerCase()]}</b> {m}
                   </>
                 ) : (
                   m

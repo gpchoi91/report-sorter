@@ -14,6 +14,7 @@ import {
   TextField
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { reorder, useDragSort } from './DragSort';
 import {
   DEFAULT_CONFIG,
   FILE_LABEL,
@@ -361,13 +362,8 @@ function FeaturesTab(props: IProps): React.ReactElement {
   };
   const namesDirty = JSON.stringify(cleanNames()) !== JSON.stringify(savedNames);
   const orderDirty = rows.map((f) => f.key).join() !== props.features.map((f) => f.key).join();
-  const move = (i: number, d: number): void => {
-    const j = i + d;
-    if (j < 0 || j >= order.length) return;
-    const next = order.slice();
-    [next[i], next[j]] = [next[j], next[i]];
-    setOrder(next);
-  };
+  const ds = useDragSort();
+  const moveTo = (a: number, b: number): void => setOrder(reorder(order, order.indexOf(rows[a].key), order.indexOf(rows[b].key)));
   const dirty =
     orderDirty ||
     namesDirty ||
@@ -383,7 +379,7 @@ function FeaturesTab(props: IProps): React.ReactElement {
         잠시 멈출 때 씁니다. 관리자는 회색 타일의 <b>관리자로 열기</b>나 아래 <b>열기 →</b>로 들어갑니다. 적은 안내 문구는 회색 타일에 나옵니다.
       </p>
       <p className={styles.muted}>
-        <b>▲ ▼</b>로 처음 화면 타일 순서를 바꿉니다(위에 있을수록 앞). 모든 선생님 화면에 같은 순서로 보이고, ⚙️ 관리 타일은 늘 맨 끝입니다. 기능 <b>이름</b>을 바꾸면 처음 화면 타일과 기능 화면 제목이 바뀝니다(비우면 기본 이름).
+        <b>⠿</b>를 끌어서 처음 화면 타일 순서를 바꿉니다(위에 있을수록 앞). 모든 선생님 화면에 같은 순서로 보이고, ⚙️ 관리 타일은 늘 맨 끝입니다. 기능 <b>이름</b>을 바꾸면 처음 화면 타일과 기능 화면 제목이 바뀝니다(비우면 기본 이름).
         {props.defaultOrder && (
           <Link style={{ marginLeft: 8 }} onClick={() => setOrder(props.defaultOrder!.filter((k) => props.features.some((f) => f.key === k)))}>
             기본 순서로
@@ -404,24 +400,12 @@ function FeaturesTab(props: IProps): React.ReactElement {
             {rows.map((f, i) => {
               const v = draft[f.key];
               return (
-                <tr key={f.key}>
+                <tr key={f.key} ref={ds.rowRef('feat', i)} className={ds.rowClass('feat', i)}>
                   <td style={{ whiteSpace: 'nowrap' }}>
                     <span className={styles.muted} style={{ display: 'inline-block', width: 18 }}>
                       {i + 1}
                     </span>
-                    <button type="button" className={styles.orderBtn} title="앞으로" aria-label={`${f.title} 앞으로`} disabled={i === 0} onClick={() => move(i, -1)}>
-                      ▲
-                    </button>
-                    <button
-                      type="button"
-                      className={styles.orderBtn}
-                      title="뒤로"
-                      aria-label={`${f.title} 뒤로`}
-                      disabled={i === rows.length - 1}
-                      onClick={() => move(i, 1)}
-                    >
-                      ▼
-                    </button>
+                    {ds.handle('feat', i, rows.length, f.title, moveTo)}
                   </td>
                   <td style={{ minWidth: 230 }}>
                     <div className={styles.featName}>
@@ -754,7 +738,7 @@ function TabOrderTab(props: IProps): React.ReactElement {
   return (
     <div>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        기능 안에 있는 탭의 <b>순서</b>와 <b>이름</b>을 바꿉니다. 왼쪽에서 기능을 고르고 ▲▼로 순서를, 글 칸에서 이름을 바꾼 뒤 <b>탭 저장</b>을 누르세요. 맨 위 탭이 기능을 열 때 처음 보이는 탭입니다.
+        기능 안에 있는 탭의 <b>순서</b>와 <b>이름</b>을 바꿉니다. 왼쪽에서 기능을 고르고 ⠿를 끌어서 순서를, 글 칸에서 이름을 바꾼 뒤 <b>탭 저장</b>을 누르세요. 맨 위 탭이 기능을 열 때 처음 보이는 탭입니다.
       </p>
       <div className={styles.chatSplit}>
         <div className={styles.pickPanel}>
@@ -799,13 +783,8 @@ function TabOrderTab(props: IProps): React.ReactElement {
 function TabsEditor(p: { feature: string; list: { key: string; name: string }[]; onChange: (list: { key: string; name: string }[]) => void }): React.ReactElement {
   const defs = FEATURE_TABS[p.feature] || [];
   const def = (k: string): ITabDef => defs.find((d) => d.key === k) || { key: k, name: k };
-  const move = (i: number, d: number): void => {
-    const j = i + d;
-    if (j < 0 || j >= p.list.length) return;
-    const next = p.list.slice();
-    [next[i], next[j]] = [next[j], next[i]];
-    p.onChange(next);
-  };
+  const ds = useDragSort();
+  const moveTo = (a: number, b: number): void => p.onChange(reorder(p.list, a, b));
   const changed = !!diffTabs(p.feature, p.list);
   return (
     <div className={styles.txBox}>
@@ -819,25 +798,13 @@ function TabsEditor(p: { feature: string; list: { key: string; name: string }[];
         )}
       </div>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        ▲▼로 순서를 바꾸면 그 순서대로 보이고, 맨 위 탭이 기능을 열 때 처음 보이는 탭이 됩니다. 이름을 비우면 기본 이름으로 돌아갑니다.
+        ⠿를 끌어서 순서를 바꾸면 그 순서대로 보이고, 맨 위 탭이 기능을 열 때 처음 보이는 탭이 됩니다. 이름을 비우면 기본 이름으로 돌아갑니다.
       </p>
       {p.list.map((t, i) => (
-        <div key={t.key} className={styles.txLine}>
+        <div key={t.key} ref={ds.rowRef('tabs', i)} className={`${styles.txLine} ${ds.rowClass('tabs', i)}`}>
           <span className={styles.txNo}>{i + 1}</span>
           <div style={{ whiteSpace: 'nowrap', paddingTop: 3 }}>
-            <button type="button" className={styles.orderBtn} title="앞으로" aria-label={`${def(t.key).name} 탭 앞으로`} disabled={i === 0} onClick={() => move(i, -1)}>
-              ▲
-            </button>
-            <button
-              type="button"
-              className={styles.orderBtn}
-              title="뒤로"
-              aria-label={`${def(t.key).name} 탭 뒤로`}
-              disabled={i === p.list.length - 1}
-              onClick={() => move(i, 1)}
-            >
-              ▼
-            </button>
+            {ds.handle('tabs', i, p.list.length, `${def(t.key).name} 탭`, moveTo)}
           </div>
           <div style={{ flex: 1, minWidth: 0 }}>
             <TextField
@@ -877,13 +844,8 @@ function GuideEditor(p: {
   const { def, draft } = p;
   const set = (patch: Partial<IGuideDraft>): void => p.onChange({ ...draft, ...patch });
   const setLine = (i: number, patch: Partial<IGuideLine>): void => set({ lines: draft.lines.map((l, j) => (j === i ? { ...l, ...patch } : l)) });
-  const move = (i: number, d: number): void => {
-    const j = i + d;
-    if (j < 0 || j >= draft.lines.length) return;
-    const next = draft.lines.slice();
-    [next[i], next[j]] = [next[j], next[i]];
-    set({ lines: next });
-  };
+  const ds = useDragSort();
+  const moveTo = (a: number, b: number): void => set({ lines: reorder(draft.lines, a, b) });
   const isHome = def.feature === 'home';
   const changed = !!diffGuide(def.id, draft);
   const shown = visibleLines(draft.lines, { admin: p.viewer === 'admin', manager: p.viewer !== 'teacher', visible: isHome ? p.visible : undefined });
@@ -906,7 +868,7 @@ function GuideEditor(p: {
       <TextField label="첫 문단(선택)" multiline autoAdjustHeight value={draft.intro} onChange={(_, v) => set({ intro: v || '' })} />
       <div className={styles.txLabel}>줄 {draft.lines.length}개</div>
       {draft.lines.map((l, i) => (
-        <div key={i} className={styles.txLine}>
+        <div key={i} ref={ds.rowRef('lines', i)} className={`${styles.txLine} ${ds.rowClass('lines', i)}`}>
           <span className={styles.txNo}>{i + 1}</span>
           <TextField
             multiline
@@ -940,19 +902,7 @@ function GuideEditor(p: {
               />
             )}
             <div>
-              <button type="button" className={styles.orderBtn} title="위로" aria-label={`${i + 1}번째 줄 위로`} disabled={i === 0} onClick={() => move(i, -1)}>
-                ▲
-              </button>
-              <button
-                type="button"
-                className={styles.orderBtn}
-                title="아래로"
-                aria-label={`${i + 1}번째 줄 아래로`}
-                disabled={i === draft.lines.length - 1}
-                onClick={() => move(i, 1)}
-              >
-                ▼
-              </button>
+              {ds.handle('lines', i, draft.lines.length, `${i + 1}번째 줄`, moveTo)}
               <button
                 type="button"
                 className={styles.orderBtn}

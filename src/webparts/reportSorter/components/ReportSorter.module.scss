@@ -1740,3 +1740,18 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 /* 1.59: 지도 당번 겹치는 요청 */
 .overlapList { margin: 4px 0; padding-left: 18px; }
 .overlapLine { display: block; margin-top: 2px; font-size: 12px; color: var(--rs-muted); line-height: 1.5; }
+
+/* 1.59: 뺀 계정 칩(이름 + 긴 계정)이 좁은 화면에서 넘치지 않게 */
+.selChip { max-width: 100%; overflow-wrap: anywhere; }
+
+/* 1.59: 끌어서 순서 바꾸기 */
+.dragHandle {
+  display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 30px; flex: none;
+  border-radius: 6px; color: var(--rs-muted); font-size: 18px; line-height: 1; cursor: grab; user-select: none;
+  touch-action: none;
+  &:hover, &:focus-visible { background: var(--rs-accent-soft); color: var(--rs-accent); outline: none; }
+  &:active { cursor: grabbing; }
+}
+.dragFrom { opacity: .45; }
+.dropAbove { box-shadow: inset 0 3px 0 var(--rs-accent); }
+.dropBelow { box-shadow: inset 0 -3px 0 var(--rs-accent); }

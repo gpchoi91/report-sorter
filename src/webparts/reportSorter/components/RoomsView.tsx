@@ -11,6 +11,7 @@ import {
   TextField
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { reorder, useDragSort } from './DragSort';
 import { IAppConfig, IAppData, IAppSettings, isAdmin, saveSettingsAs } from '../services/config';
 import { Graph } from '../services/graph';
 import { shortName } from '../services/classify';
@@ -565,13 +566,8 @@ function SetupTab(p: IProps): React.ReactElement {
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const dirty = JSON.stringify(rows) !== JSON.stringify(init()) || periods !== periodsOf(cur);
   const set = (i: number, patch: Partial<IRoom>): void => setRows((x) => x.map((r, j) => (j === i ? { ...r, ...patch } : r)));
-  const move = (i: number, d: number): void =>
-    setRows((x) => {
-      const y = x.slice();
-      const [r] = y.splice(i, 1);
-      y.splice(i + d, 0, r);
-      return y;
-    });
+  const ds = useDragSort();
+  const moveTo = (a: number, b: number): void => setRows((x) => reorder(x, a, b));
 
   const save = async (): Promise<void> => {
     const list = rows.map((r) => ({ ...r, name: r.name.trim(), desc: (r.desc || '').trim() || undefined })).filter((r) => r.name);
@@ -621,14 +617,9 @@ function SetupTab(p: IProps): React.ReactElement {
           </thead>
           <tbody>
             {rows.map((r, i) => (
-              <tr key={r.id}>
+              <tr key={r.id} ref={ds.rowRef('rooms', i)} className={ds.rowClass('rooms', i)}>
                 <td>
-                  <button type="button" className={styles.tinyBtn} disabled={i === 0} onClick={() => move(i, -1)} aria-label="위로">
-                    ▲
-                  </button>
-                  <button type="button" className={styles.tinyBtn} disabled={i === rows.length - 1} onClick={() => move(i, 1)} aria-label="아래로">
-                    ▼
-                  </button>
+                  {ds.handle('rooms', i, rows.length, r.name || `${i + 1}번째 특별실`, moveTo)}
                 </td>
                 <td>
                   <input className={styles.dutyInput} style={{ width: 140 }} value={r.name} placeholder="예: 과학실 1" onChange={(e) => set(i, { name: e.target.value })} />

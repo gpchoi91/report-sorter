@@ -22,6 +22,7 @@ import {
   TextField
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { reorder, useDragSort } from './DragSort';
 import { AppComboBox } from './Combo';
 import { CountPanel, Draft, KindTeachersButton, OffDayCell, PlanExcelTools, useNeisEvents } from './DutyPlanTools';
 import { offDayOf, WORK_DAY } from '../services/holidays';
@@ -1272,13 +1273,8 @@ function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: () => void }): Rea
   React.useEffect(() => setRows(init()), [kind.key, ctx.data.settings.duty]);
   const dirty = JSON.stringify(rows.map((r) => [r.name.trim(), r.desc.trim()])) !== JSON.stringify(saved.map((s) => [s.name, s.desc || '']));
   const set = (i: number, patch: Partial<{ name: string; desc: string }>): void => setRows((x) => x.map((r, j) => (j === i ? { ...r, ...patch } : r)));
-  const move = (i: number, d: number): void =>
-    setRows((x) => {
-      const y = x.slice();
-      const [it] = y.splice(i, 1);
-      y.splice(i + d, 0, it);
-      return y;
-    });
+  const ds = useDragSort();
+  const moveTo = (a: number, b: number): void => setRows((x) => reorder(x, a, b));
   const futureCount = (slot: string): number => ctx.book.days.filter((d) => d.date >= ctx.today && d.cells[sk(kind.key, slot)]).length;
 
   const save = async (): Promise<void> => {
@@ -1340,14 +1336,9 @@ function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: () => void }): Rea
           </thead>
           <tbody>
             {rows.map((r, i) => (
-              <tr key={i}>
+              <tr key={i} ref={ds.rowRef('slots', i)} className={ds.rowClass('slots', i)}>
                 <td>
-                  <button type="button" className={styles.tinyBtn} disabled={i === 0} onClick={() => move(i, -1)} aria-label="위로">
-                    ▲
-                  </button>
-                  <button type="button" className={styles.tinyBtn} disabled={i === rows.length - 1} onClick={() => move(i, 1)} aria-label="아래로">
-                    ▼
-                  </button>
+                  {ds.handle('slots', i, rows.length, r.name || `${i + 1}번째 자리`, moveTo)}
                 </td>
                 <td>
                   <input className={styles.dutyInput} style={{ width: 130 }} value={r.name} placeholder="예: 정문, 감독 1" onChange={(e) => set(i, { name: e.target.value })} />

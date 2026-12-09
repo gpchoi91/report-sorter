@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { reorder, useDragSort } from './DragSort';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, IDeptSetting, IPerson, ISubjectSetting, saveSettingsAs } from '../services/config';
 import { Graph } from '../services/graph';
 import { shortName } from '../services/classify';
@@ -38,15 +39,6 @@ function toCourses(g: ISubjectSetting): Partial<ISubjectSetting> {
   return { direct: false, courses };
 }
 
-function move<T>(list: T[], i: number, d: number): T[] {
-  const j = i + d;
-  if (j < 0 || j >= list.length) return list;
-  const out = list.slice();
-  const t = out[i];
-  out[i] = out[j];
-  out[j] = t;
-  return out;
-}
 
 /** 관리 › 교과·부서 묶음: 받는 선생님 고르기의 교과별·부서별 목록을 관리자가 묶는다 */
 export function SubjectsTab(props: IProps): React.ReactElement {
@@ -71,6 +63,7 @@ export function SubjectsTab(props: IProps): React.ReactElement {
  * 저장하면 시간표 자동 묶음 대신 이것을 쓴다. 지우면 다시 시간표로.
  */
 function SubjectEditor(props: IProps): React.ReactElement {
+  const ds = useDragSort();
   const { graph, data, config } = props;
   const saved = data.settings.subjectGroups;
   const [draft, setDraft] = React.useState<ISubjectSetting[] | undefined>(() => (saved && saved.length ? clone(saved) : undefined));
@@ -185,14 +178,9 @@ function SubjectEditor(props: IProps): React.ReactElement {
       {loadMsg && <Spinner size={SpinnerSize.small} label={loadMsg} labelPosition="right" styles={{ root: { justifyContent: 'flex-start', margin: '8px 0' } }} />}
       {draft &&
         draft.map((g, gi) => (
-          <div key={gi} className={styles.txBox}>
+          <div key={gi} ref={ds.rowRef('groups', gi)} className={`${styles.txBox} ${ds.rowClass('groups', gi)}`}>
             <div className={styles.sbHead}>
-              <button type="button" className={styles.orderBtn} title="위로" aria-label={`${g.name} 위로`} disabled={gi === 0} onClick={() => change(move(draft, gi, -1))}>
-                ▲
-              </button>
-              <button type="button" className={styles.orderBtn} title="아래로" aria-label={`${g.name} 아래로`} disabled={gi === draft.length - 1} onClick={() => change(move(draft, gi, 1))}>
-                ▼
-              </button>
+              {ds.handle('groups', gi, draft.length, g.name || '교과', (a, b) => change(reorder(draft, a, b)))}
               <TextField ariaLabel="교과 이름" placeholder="교과 이름(예: 과학)" value={g.name} onChange={(_, v) => setGroup(gi, { name: v || '' })} styles={{ root: { width: 200 } }} />
               <span className={styles.sbMode} role="radiogroup" aria-label={`${g.name} 묶는 방법`}>
                 <label>
@@ -223,13 +211,8 @@ function SubjectEditor(props: IProps): React.ReactElement {
               </div>
             )}
             {!g.direct && g.courses.map((c, ci) => (
-              <div key={ci} className={styles.sbCourse}>
-                <button type="button" className={styles.orderBtn} title="위로" aria-label={`${c.name} 위로`} disabled={ci === 0} onClick={() => setCourses(gi, move(g.courses, ci, -1))}>
-                  ▲
-                </button>
-                <button type="button" className={styles.orderBtn} title="아래로" aria-label={`${c.name} 아래로`} disabled={ci === g.courses.length - 1} onClick={() => setCourses(gi, move(g.courses, ci, 1))}>
-                  ▼
-                </button>
+              <div key={ci} ref={ds.rowRef(`courses${gi}`, ci)} className={`${styles.sbCourse} ${ds.rowClass(`courses${gi}`, ci)}`}>
+                {ds.handle(`courses${gi}`, ci, g.courses.length, c.name || '세부 교과', (a, b) => setCourses(gi, reorder(g.courses, a, b)))}
                 <TextField
                   ariaLabel="세부 교과 이름"
                   placeholder="세부 교과(예: 물리)"
@@ -298,6 +281,7 @@ function SubjectEditor(props: IProps): React.ReactElement {
  * 처음엔 계정의 부서로 채운다. 어느 부서에도 넣지 않은 선생님은 목록 맨 끝 '그 밖의 선생님'에 나온다.
  */
 function DeptEditor(props: IProps): React.ReactElement {
+  const ds = useDragSort();
   const { graph, data, config } = props;
   const saved = data.settings.deptGroups;
   const [draft, setDraft] = React.useState<IDeptSetting[] | undefined>(() => (saved && saved.length ? saved.map((d) => ({ name: d.name, people: d.people.slice() })) : undefined));
@@ -387,13 +371,8 @@ function DeptEditor(props: IProps): React.ReactElement {
       {!draft && <Spinner size={SpinnerSize.small} label="선생님 명단을 읽는 중..." labelPosition="right" styles={{ root: { justifyContent: 'flex-start', margin: '8px 0' } }} />}
       {draft &&
         draft.map((d, i) => (
-          <div key={i} className={`${styles.txBox} ${styles.sbDept}`}>
-            <button type="button" className={styles.orderBtn} title="위로" aria-label={`${d.name} 위로`} disabled={i === 0} onClick={() => change(move(draft, i, -1))}>
-              ▲
-            </button>
-            <button type="button" className={styles.orderBtn} title="아래로" aria-label={`${d.name} 아래로`} disabled={i === draft.length - 1} onClick={() => change(move(draft, i, 1))}>
-              ▼
-            </button>
+          <div key={i} ref={ds.rowRef('depts', i)} className={`${styles.txBox} ${styles.sbDept} ${ds.rowClass('depts', i)}`}>
+            {ds.handle('depts', i, draft.length, d.name || '부서', (a, b) => change(reorder(draft, a, b)))}
             <TextField ariaLabel="부서 이름" placeholder="부서 이름(예: 교육정보부)" value={d.name} onChange={(_, v) => setDept(i, { name: v || '' })} styles={{ root: { width: 190 } }} />
             <div className={styles.sbPeople}>{d.people.length ? d.people.map((p) => p.name).join(', ') : <span className={styles.muted}>선생님 없음</span>}</div>
             <DefaultButton text={`선생님 ${d.people.length}명 고르기`} onClick={() => setPick(i)} />
