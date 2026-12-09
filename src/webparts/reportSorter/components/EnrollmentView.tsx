@@ -60,7 +60,8 @@ import {
   CELL_MAX,
   dateWarnings,
   maskEnrollRow,
-  sameEntry
+  sameEntry,
+  hiddenFieldsNote
 } from '../services/enrollment';
 import { Segment } from './LookupView';
 import { useLeaveGuard } from './useLeaveGuard';
@@ -132,6 +133,9 @@ export function EnrollmentView(props: IProps): React.ReactElement {
   const [confirm, confirmEl] = useConfirm();
   /** 생년월일·세부사유 공개 범위(1.62.0): '담당자만'이면 일반 선생님 화면에서 그 칸을 숨긴다 */
   const hidden = enrollHiddenFields(data.settings, manager);
+  const hiddenKey = hidden.join(',');
+  // 숨기는 칸은 읽을 때부터 비운다(화면 상태에도 남지 않게, 1.62 I3). 담당자 판정이 바뀌면 다시 읽는다
+  store.hide = hidden;
 
   const load = React.useCallback(() => {
     setLoadErr(undefined);
@@ -143,7 +147,7 @@ export function EnrollmentView(props: IProps): React.ReactElement {
         setRows(b.rows.slice());
       })
       .catch((e: Error) => setLoadErr(friendlyError(e)));
-  }, [store]);
+  }, [store, hiddenKey]);
   React.useEffect(load, [load]);
 
   const saveEnroll = async (patch: Partial<NonNullable<IAppSettings['enrollment']>>): Promise<void> => {
@@ -468,6 +472,7 @@ function StatusTab(props: {
         </span>
         <DefaultButton text="🔄 새로 읽기" onClick={props.onReload} styles={{ root: { alignSelf: 'flex-end' } }} />
       </div>
+      {props.hidden.length > 0 && <p className={styles.muted}>🔒 {hiddenFieldsNote(props.hidden)}</p>}
       <div className={styles.tableWrap}>
         <table className={styles.table}>
           <thead>

@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, require-atomic-updates */
-import { RoomStore, RoomConflict, IBooking, IRoom, adminCancelHtml, hiddenRooms, sendCancelNotice, visibleRooms, bookingNoticeHtml, mondayOf, repeatDates, isPastSlot, periodEnd, bookableError, sameEmail } from './rooms';
+import { RoomStore, RoomConflict, IBooking, IRoom, adminCancelHtml, hiddenRooms, sendCancelNotice, HomonymNoticeError, visibleRooms, bookingNoticeHtml, mondayOf, repeatDates, isPastSlot, periodEnd, bookableError, sameEmail } from './rooms';
 import { shortStamp } from './dates';
 import { offDayOf } from './holidays';
 import { SELF_CHAT, TestGuard } from './testGuard';
@@ -484,5 +484,81 @@ describe('1.62.0 관리자가 남의 예약을 취소하면 채팅 알림', () =
     expect(view).toMatch(/label="사유\(선택\)"/);
     expect(view).toMatch(/예약은 취소했습니다\. 다만/);
     expect(view).toMatch(/mine \? cancel\(d, per, b\) : setAdminAsk/);
+  });
+});
+
+describe('1.62 검토 1회차 특별실(Y팀: D3·I5·숨김)', () => {
+  const list: IRoom[] = [{ id: 'r1', name: '과학실' }, { id: 'r2', name: '음악실' }];
+  it('화면을 열어 둔 사이 숨긴 특별실: 예약 직전 설정을 다시 읽어 저장소가 거부(친절한 안내)', async () => {
+    const g = new FakeGraph();
+    const s = mk(g);
+    s.settings = { list };
+    s.freshSettings = async () => ({ list: [list[0], { ...list[1], hidden: true }] });
+    await expect(s.book('r2', '2026-12-11', 1, A)).rejects.toThrow('관리자가 숨긴 특별실이라 새 예약을 받지 않습니다. 화면을 새로 고쳐');
+    await expect(s.bookAll('r2', [{ date: '2026-12-11', period: 2 }], A)).rejects.toThrow('숨긴 특별실');
+    expect(Object.keys((await s.week('r2', '2026-12-07')).slots)).toEqual([]);
+    // 다시 읽기가 실패하면 가진 설정으로 판정(예약은 막지 않음)
+    const s2 = mk(g);
+    s2.settings = { list };
+    s2.freshSettings = async () => Promise.reject(new Error('net'));
+    await expect(s2.book('r1', '2026-12-11', 1, A)).resolves.toBeDefined();
+  });
+  it('I5: 예약에 메일이 없고 이름으로 찾을 때 같은 이름이 둘 이상이면 보내지 않는다', async () => {
+    const sent: string[] = [];
+    const base = {
+      findUser: async (email?: string, name?: string) => (email === 'kim.k@s.kr' ? { id: 'UK' } : name ? { id: 'UN' } : undefined),
+      sendOneOnOne: async (_me: string, other: string) => {
+        sent.push(other);
+      }
+    };
+    const noMail = (by: string): IBooking => ({ by, byEmail: '', what: '', at: '2026-12-01T00:00:00Z' });
+    // 앱이 아는 같은 이름 묶음인데 기본 이름만
+    await expect(sendCancelNotice(base, 'ME', noMail('김영수'), 'x', { homonyms: ['김영수'] })).rejects.toThrow('같은 이름 선생님이 있어 알림을 보내지 못했습니다');
+    await expect(sendCancelNotice(base, 'ME', noMail('김영수'), 'x', { homonyms: ['김영수'] })).rejects.toBeInstanceOf(HomonymNoticeError);
+    // 괄호 이름이 연결표에 있으면 그 계정으로
+    await sendCancelNotice(base, 'ME', noMail('김영수(국어)'), 'x', { homonyms: ['김영수'], links: [{ name: '김영수(국어)', email: 'kim.k@s.kr' }] });
+    expect(sent).toEqual(['UK']);
+    // 괄호 이름이어도 계정을 모르면 보내지 않음
+    await expect(sendCancelNotice(base, 'ME', noMail('김영수(수학)'), 'x', { homonyms: ['김영수'] })).rejects.toBeInstanceOf(HomonymNoticeError);
+    // 학교 계정에 같은 표시 이름의 교직원 계정이 둘 이상(학생 계정은 세지 않음)
+    const dir = (n: string[]): typeof base & { call: <T>(m: string, u: string) => Promise<T> } => ({
+      ...base,
+      call: async <T,>(): Promise<T> => ({ value: n.map((upn, i) => ({ id: `U${i}`, userPrincipalName: upn })) }) as unknown as T
+    });
+    await expect(sendCancelNotice(dir(['a@s.kr', 'b@s.kr']), 'ME', noMail('박철수'), 'x', { homonyms: [] })).rejects.toBeInstanceOf(HomonymNoticeError);
+    sent.length = 0;
+    await sendCancelNotice(dir(['a@s.kr', '26_10101@s.kr']), 'ME', noMail('박철수'), 'x', { homonyms: [] });
+    expect(sent).toEqual(['UN']);
+    // 메일이 있으면 예전대로 메일로
+    sent.length = 0;
+    await sendCancelNotice(base, 'ME', { ...noMail('김영수'), byEmail: 'kim.k@s.kr' }, 'x', { homonyms: ['김영수'] });
+    expect(sent).toEqual(['UK']);
+  });
+  it('화면: 같은 이름이면 취소는 유지하고 보내지 못했다고 안내, 앱의 같은 이름 목록을 넘긴다', () => {
+    const view = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/RoomsView.tsx'), 'utf8');
+    expect(view).toMatch(/sendCancelNotice\(p\.graph, p\.data\.me\.id, b, html, \{ homonyms: appHomonyms\(p\.data\), \.\.\.homonymKnown\(p\.data\) \}\)/);
+    expect(view).toMatch(/e instanceof HomonymNoticeError/);
+    expect(view).toMatch(/store\.freshSettings = async/);
+  });
+  it('D3: 내 예약 표는 480px 이하에서 카드형, 숨긴 특별실 꼬리표 줄바꿈, 다시 보이기 단추 크게, 확인창 4달(17주)', () => {
+    const view = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/RoomsView.tsx'), 'utf8');
+    const css = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/ReportSorter.module.scss'), 'utf8');
+    expect(view).not.toMatch(/minWidth: 480/);
+    expect(view).toMatch(/styles\.roomMineTable/);
+    const block = css.slice(css.indexOf('.roomMineTable {'), css.indexOf('.roomHiddenList'));
+    expect(block).toMatch(/@media \(max-width: 480px\)/);
+    expect(block).toMatch(/min-width: 0/);
+    expect(block).toMatch(/thead \{ display: none; \}/);
+    expect(block).toMatch(/\.roomHiddenTag \{ display: inline-block; margin-left: 6px; white-space: normal; \}/);
+    expect(css).toMatch(/\.roomUnhideBtn \{[^}]*min-height: 32px/);
+    expect(view).toMatch(/className=\{styles\.roomUnhideBtn\}/);
+    expect(view).toMatch(/앞으로 \$\{aheadSpan\} 안에 잡힌 예약 \$\{n\}건/);
+    expect(view).toMatch(/Math\.round\(MINE_WEEKS \/ 4\.3\)/);
+  });
+  it('숨긴 특별실 묶음: 관리자가 남은 예약을 볼 수 있게 예약 N건 보기', () => {
+    const view = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/RoomsView.tsx'), 'utf8');
+    expect(view).toMatch(/function HiddenRoomRow/);
+    expect(view).toMatch(/`예약 \$\{list\.length\}건 보기`/);
+    expect(view).toMatch(/<HiddenRoomRow/);
   });
 });

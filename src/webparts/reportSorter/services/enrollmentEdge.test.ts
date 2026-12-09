@@ -1,3 +1,5 @@
+import * as fs from 'fs';
+import * as path from 'path';
 import { Graph, GraphError } from './graph';
 import {
   EnrollmentStore,
@@ -9,6 +11,8 @@ import {
   sameStoredEntry,
   isoToSerial,
   maskEnrollRow,
+  redactRows,
+  hiddenFieldsNote,
   missingFields,
   parseInputSheet,
   postToChannel,
@@ -834,5 +838,45 @@ describe('1.62.0 학적변동 생년월일·세부사유 공개 범위', () => {
     const out = mergeChanged(mine as never, start as never, latest as never) as typeof latest & typeof mine;
     expect(out.enrollment.channel).toBeDefined();
     expect(out.enrollment.privacy).toEqual({ birth: 'managers', reason: 'all' });
+  });
+});
+
+describe('1.62 검토 1회차 학적변동 공개 범위(I3·D)', () => {
+  it('일반 선생님(hide)이면 읽을 때부터 생년월일·세부사유를 비워 저장소 book에도 남지 않는다', async () => {
+    const b = new FakeBook();
+    const w = mk(b);
+    await w.load();
+    await w.add(ent({ birth: '2010-05-06', reason: '이사' }));
+    const viewer = mk(b);
+    viewer.hide = ['birth', 'reason'];
+    const got = await viewer.load();
+    const r = got.rows.find((x) => x.id === '10307')!;
+    expect(r.birth).toBe('');
+    expect(r.reason).toBe('');
+    expect(r.name).toBe('신입생');
+    expect(JSON.stringify(viewer.book)).not.toContain('이사');
+    // 담당자(hide 없음)는 그대로
+    const mgr = mk(b);
+    const r2 = (await mgr.load()).rows.find((x) => x.id === '10307')!;
+    expect(r2.reason).toBe('이사');
+    expect(r2.birth).toBe('2010-05-06');
+  });
+  it('redactRows: 숨길 칸이 없으면 같은 배열, 있으면 비운 사본', () => {
+    const rows = [{ ...ent({ reason: '가정 사정' }), row: 3 }];
+    expect(redactRows(rows, [])).toBe(rows);
+    expect(redactRows(rows, ['reason'])[0].reason).toBe('');
+    expect(rows[0].reason).toBe('가정 사정');
+  });
+  it('일반 선생님 화면 한 줄 안내', () => {
+    expect(hiddenFieldsNote(['birth', 'reason'])).toBe('생년월일·세부사유는 담당자만 볼 수 있게 설정되어 있습니다.');
+    expect(hiddenFieldsNote(['birth'])).toBe('생년월일은 담당자만 볼 수 있게 설정되어 있습니다.');
+    expect(hiddenFieldsNote(['reason'])).toBe('세부사유는 담당자만 볼 수 있게 설정되어 있습니다.');
+    expect(hiddenFieldsNote([])).toBe('');
+  });
+  it('화면: 숨기는 칸은 store.hide로 읽을 때부터 비우고, 공개 범위가 바뀌면 다시 읽는다', () => {
+    const view = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/EnrollmentView.tsx'), 'utf8');
+    expect(view).toMatch(/store\.hide = hidden;/);
+    expect(view).toMatch(/\[store, hiddenKey\]/);
+    expect(view).toMatch(/hiddenFieldsNote\(props\.hidden\)/);
   });
 });

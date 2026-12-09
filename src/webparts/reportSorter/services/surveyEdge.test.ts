@@ -262,6 +262,15 @@ describe('1.62.0: 설문 반 파일은 번호·이름과 답만', () => {
     expect(answerCols(['ID', '응답자 이름', '학생 학번', '하고 싶은 말'])).toEqual([3]);
   });
 
+  it('answerCols(1.62 I4): 메타 열은 제목 전체 일치로만, 이름·학번이 들어간 질문은 남긴다', () => {
+    // 이름 열이 없을 때 '이름'이 든 짧은 제목을 이름 열로 보는 대체 규칙으로 질문을 빼지 않는다
+    expect(answerCols(['ID', '전자 메일', '좋아하는 작가 이름', '하고 싶은 말'])).toEqual([2, 3]);
+    expect(answerCols(['ID', '이름', '학번', '학번을 쓰는 이유', '완료 시간에 대한 의견'])).toEqual([3, 4]);
+    // 공백·대소문자 무시, 전체 일치
+    expect(answerCols([' id ', 'START  TIME', 'completion time', 'Last Modified Time', 'EMAIL', 'name', '학번(5자리)', '마지막 수정 시간', '퀴즈 피드백', '총점', '질문'])).toEqual([10]);
+    expect(answerCols(['이메일 주소를 쓰는 까닭', '응답자 이메일'])).toEqual([0]);
+  });
+
   it('응답·미응답·확인 필요 시트 모두 메타 열과 계정이 없다', async () => {
     const p = parse([
       ['1', '2026-12-01 08:00', '2026-12-01 08:03', '26_10101@school.kr', '김가람', '10101', '예'],

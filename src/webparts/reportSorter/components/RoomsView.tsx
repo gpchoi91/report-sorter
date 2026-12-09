@@ -15,7 +15,7 @@ import {
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { reorder, useDragSort } from './DragSort';
-import { IAppConfig, IAppData, IAppSettings, isAdmin, saveSettingsAs } from '../services/config';
+import { IAppConfig, IAppData, IAppSettings, isAdmin, peekSettings, saveSettingsAs } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { shortName } from '../services/classify';
 import { isoDate, shortStamp } from '../services/dates';
@@ -35,6 +35,8 @@ import {
   adminCancelHtml,
   hiddenRooms,
   sendCancelNotice,
+  HomonymNoticeError,
+  HOMONYM_NOTICE_MSG,
   visibleRooms,
   isPastSlot,
   hasPeriodEnds,
@@ -49,6 +51,7 @@ import { Sheet } from './Sheet';
 import { IRoomNotify, RoomNotify } from './RoomNotify';
 import { ITeacher } from '../services/teachers';
 import { featureLink } from '../services/enrollment';
+import { appHomonyms, homonymKnown } from '../services/names';
 
 interface IProps {
   data: IAppData;
@@ -64,6 +67,9 @@ const DOW = ['월', '화', '수', '목', '금'];
 const REPEAT = [1, 2, 4, 8, 12, 16];
 /** 내 예약 탭·특별실 빼기 때 살펴보는 주 수(가장 긴 반복 + 1주) */
 const MINE_WEEKS = REPEAT[REPEAT.length - 1] + 1;
+/** '앞으로 4달(17주) 안에 잡힌 예약 N건'(1.62 D3: 주 수만으로는 얼마나 먼지 알기 어려움) */
+const aheadSpan = `${Math.round(MINE_WEEKS / 4.3)}달(${MINE_WEEKS}주)`;
+const aheadText = (n: number): string => `앞으로 ${aheadSpan} 안에 잡힌 예약 ${n}건`;
 
 /** 예약한 시각(저장은 UTC) → 이 기기 시각 'M/D HH:mm' */
 const stampOf = (at?: string): string => {
@@ -76,6 +82,11 @@ export function RoomsView(props: IProps): React.ReactElement {
   const store = React.useMemo(() => new RoomStore(graph, data.settingsLoc), [graph, data.settingsLoc]);
   // 저장소도 교시 끝 시각을 알아야 오늘 지난 교시를 거부한다
   store.settings = data.settings.rooms;
+  // 화면을 열어 둔 사이 관리자가 특별실을 숨겼으면 예약 직전에 다시 읽어 거부한다(1.62 검토 1회차)
+  store.freshSettings = async () => {
+    const s = await peekSettings(graph, data.settingsLoc);
+    return s && s.rooms ? s.rooms : undefined;
+  };
   const admin = isAdmin(config, data);
   /** 모든 특별실(숨긴 것 포함: 내 예약 탭에서 이미 잡힌 예약을 보이고 취소하게) */
   const allRooms = (data.settings.rooms && data.settings.rooms.list) || [];
@@ -186,10 +197,15 @@ function BookTab(p: ITabProps & { admin: boolean }): React.ReactElement {
         link: featureLink(p.appLink, 'rooms')
       });
       try {
-        await sendCancelNotice(p.graph, p.data.me.id, b, html);
+        await sendCancelNotice(p.graph, p.data.me.id, b, html, { homonyms: appHomonyms(p.data), ...homonymKnown(p.data) });
         audit('rooms', '특별실 취소 알림', 1);
         setMsg({ ok: true, text: `${dayLabel(date)} ${period}교시 예약을 취소하고 ${b.by} 선생님께 채팅으로 알렸습니다.` });
       } catch (e) {
+        // 같은 이름 선생님이 있어 누구인지 모르면 보내지 않음(1.62 I5)
+        if (e instanceof HomonymNoticeError) {
+          setMsg({ ok: false, text: `${dayLabel(date)} ${period}교시 예약은 취소했습니다. ${HOMONYM_NOTICE_MSG}. ${b.by} 선생님께 직접 알려 주세요.` });
+          return;
+        }
         setMsg({ ok: false, text: `${dayLabel(date)} ${period}교시 예약은 취소했습니다. 다만 ${b.by} 선생님께 채팅을 보내지 못했습니다(${friendlyError(e)}). 직접 알려 주세요.` });
       }
     } catch (e) {
@@ -652,11 +668,11 @@ function MineTab(p: ITabProps): React.ReactElement {
         {err} <Link onClick={load}>다시 시도</Link>
       </MessageBar>
     );
-  if (!list) return <Spinner size={SpinnerSize.medium} label={`앞으로 ${MINE_WEEKS}주 예약을 찾는 중...`} />;
+  if (!list) return <Spinner size={SpinnerSize.medium} label={`앞으로 ${aheadSpan} 예약을 찾는 중...`} />;
   return (
     <div>
       {askEl}
-      <p className={styles.muted}>오늘부터 {MINE_WEEKS}주 안의 내 예약입니다. 그 뒤 예약은 예약하기 탭에서 주를 넘겨 확인해 주세요.</p>
+      <p className={styles.muted}>오늘부터 {aheadSpan} 안의 내 예약입니다. 그 뒤 예약은 예약하기 탭에서 주를 넘겨 확인해 주세요.</p>
       {msg && (
         <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.warning} isMultiline onDismiss={() => setMsg(undefined)}>
           {msg.text}
@@ -669,7 +685,8 @@ function MineTab(p: ITabProps): React.ReactElement {
         </div>
       ) : (
         <div className={styles.tableWrap}>
-          <table className={styles.table} style={{ width: 'auto', minWidth: 480 }}>
+          {/* 휴대폰(480px 이하)에서는 줄마다 카드: 날짜·교시 / 특별실 / 무엇 · 취소(1.62 D3) */}
+          <table className={`${styles.table} ${styles.roomMineTable}`}>
             <thead>
               <tr>
                 <th>날짜</th>
@@ -682,15 +699,15 @@ function MineTab(p: ITabProps): React.ReactElement {
             <tbody>
               {list.map((x) => (
                 <tr key={`${x.room.id}|${x.date}|${x.period}`}>
-                  <td>{dayLabel(x.date)}</td>
-                  <td className={styles.roomPeriod}>{x.period}교시</td>
-                  <td>
+                  <td className={styles.roomMineDate}>{dayLabel(x.date)}</td>
+                  <td className={`${styles.roomPeriod} ${styles.roomMinePeriod}`}>{x.period}교시</td>
+                  <td className={styles.roomMineRoom}>
                     {x.room.name}
-                    {x.room.hidden && <span className={styles.roleTag} style={{ marginLeft: 6 }}>숨긴 특별실</span>}
+                    {x.room.hidden && <span className={`${styles.roleTag} ${styles.roomHiddenTag}`}>숨긴 특별실</span>}
                   </td>
-                  <td>{x.b.what}</td>
-                  <td>
-                    <button type="button" className={styles.dutyBtn} onClick={() => cancel(x)}>
+                  <td className={styles.roomMineWhat}>{x.b.what}</td>
+                  <td className={styles.roomMineAct}>
+                    <button type="button" className={styles.dutyBtn} aria-label={`${dayLabel(x.date)} ${x.period}교시 ${x.room.name} 예약 취소`} onClick={() => cancel(x)}>
                       취소
                     </button>
                   </td>
@@ -765,7 +782,7 @@ function SetupTab(p: IProps): React.ReactElement {
     const name = r.name.trim() || '이름 없는 특별실';
     const lines = [`'${name}' 특별실을 숨길까요?`, '• 예약 화면 목록에서 빠지고 새 예약을 받지 않습니다.'];
     if (n === undefined) lines.push('• 앞으로의 예약 수를 확인하지 못했습니다. 이미 잡힌 예약은 내 예약 탭에 그대로 보입니다.');
-    else if (n > 0) lines.push(`• 앞으로 ${MINE_WEEKS}주 안의 예약 ${n}건은 예약하신 분의 내 예약 탭에 그대로 보이고 취소할 수 있습니다.`);
+    else if (n > 0) lines.push(`• ${aheadText(n)}은 예약하신 분의 내 예약 탭에 그대로 보이고 취소할 수 있습니다.`);
     lines.push("• 아래 '숨긴 특별실'에서 다시 보이게 할 수 있습니다. 저장을 눌러야 반영됩니다.");
     if (!(await ask(lines.join('\n'), '특별실 숨기기'))) return;
     setRows((x) => x.filter((y) => y.id !== r.id));
@@ -880,14 +897,16 @@ function SetupTab(p: IProps): React.ReactElement {
           <p className={styles.muted} style={{ margin: '2px 0 4px' }}>
             예약 화면에 보이지 않고 새 예약을 받지 않습니다. 이미 잡힌 예약은 내 예약 탭에 그대로 있습니다.
           </p>
-          <div className={styles.circPeople}>
+          <div className={styles.roomHiddenList}>
             {hid.map((r) => (
-              <span key={r.id} className={styles.roleTag} style={{ whiteSpace: 'normal', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                {r.name || '이름 없는 특별실'}
-                <button type="button" className={styles.enBtn} disabled={busy} onClick={() => unhide(r.id)}>
-                  다시 보이기
-                </button>
-              </span>
+              <HiddenRoomRow
+                key={r.id}
+                room={r}
+                store={store}
+                saved={((cur && cur.list) || []).some((x) => x.id === r.id)}
+                busy={busy}
+                onUnhide={() => unhide(r.id)}
+              />
             ))}
           </div>
         </div>
@@ -952,6 +971,67 @@ function SetupTab(p: IProps): React.ReactElement {
         {dirty && !msg && <span className={styles.muted}>저장하지 않은 변경이 있습니다.</span>}
         {msg && <span className={msg.ok ? styles.okText : styles.badText}>{msg.text}</span>}
       </div>
+    </div>
+  );
+}
+
+/**
+ * 숨긴 특별실 한 줄(설정 탭): 이름 · 다시 보이기 · '예약 N건 보기'(1.62 검토 1회차).
+ * 숨긴 특별실에 남은 남의 예약을 관리자가 확인할 수 있게 앞으로의 예약을 세어 펼쳐 보인다
+ */
+function HiddenRoomRow(p: { room: IRoom; store: RoomStore; saved: boolean; busy: boolean; onUnhide: () => void }): React.ReactElement {
+  const { room, store, saved } = p;
+  const [list, setList] = React.useState<{ date: string; period: number; b: IBooking }[] | undefined>();
+  const [err, setErr] = React.useState<string | undefined>();
+  const [open, setOpen] = React.useState(false);
+  React.useEffect(() => {
+    if (!saved) return;
+    let alive = true;
+    const today = isoDate();
+    const start = mondayOf(today);
+    const weeks = Array.from({ length: MINE_WEEKS }, (_, k) => addDays(start, k * 7));
+    pool(weeks, 6, (w) => store.week(room.id, w))
+      .then((got) => {
+        const out: { date: string; period: number; b: IBooking }[] = [];
+        for (const w of got)
+          for (const key of Object.keys(w.slots)) {
+            const s = splitSlot(key);
+            if (s.date >= today) out.push({ ...s, b: w.slots[key] });
+          }
+        out.sort((a, b) => (a.date !== b.date ? (a.date < b.date ? -1 : 1) : a.period - b.period));
+        if (alive) setList(out);
+      })
+      .catch((e) => alive && setErr(friendlyError(e)));
+    return () => {
+      alive = false;
+    };
+  }, [store, room.id, saved]);
+  const name = room.name || '이름 없는 특별실';
+  return (
+    <div className={styles.roomHiddenRow}>
+      <div className={styles.roomHiddenHead}>
+        <b className={styles.roomHiddenName}>{name}</b>
+        <button type="button" className={styles.roomUnhideBtn} disabled={p.busy} aria-label={`${name} 다시 보이기`} onClick={p.onUnhide}>
+          다시 보이기
+        </button>
+        {saved && !list && !err && <span className={styles.muted}>예약 세는 중…</span>}
+        {err && <span className={styles.badText}>예약을 읽지 못했습니다({err})</span>}
+        {list && !list.length && <span className={styles.muted}>{aheadSpan} 안 예약 없음</span>}
+        {list && list.length > 0 && (
+          <button type="button" className={styles.roomUnhideBtn} aria-expanded={open} onClick={() => setOpen((x) => !x)}>
+            {open ? '예약 닫기' : `예약 ${list.length}건 보기`}
+          </button>
+        )}
+      </div>
+      {open && list && list.length > 0 && (
+        <ul className={styles.roomHiddenBookings}>
+          {list.map((x) => (
+            <li key={`${x.date}|${x.period}`}>
+              {dayLabel(x.date)} {x.period}교시 · {x.b.by} 선생님{x.b.what ? ` · ${x.b.what}` : ''}
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

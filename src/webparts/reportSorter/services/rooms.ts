@@ -1,4 +1,5 @@
-import { Graph, IDriveItem, isStatus } from './graph';
+import { Graph, IDriveItem, isStatus, isStudentAccount } from './graph';
+import { homonymEmail } from './names';
 import { IStoreLocation } from './store';
 import { addDays } from './duty';
 import { isoDate } from './dates';
@@ -133,6 +134,11 @@ export class RoomStore {
   public now: () => Date = () => new Date();
   /** 특별실 설정(교시 끝 시각). 있을 때만 오늘 이미 끝난 교시를 거부한다 */
   public settings: IRoomSettings | undefined;
+  /**
+   * 예약 직전에 지금 저장된 특별실 설정을 다시 읽는 함수(1.62 검토 1회차). 화면을 열어 둔 사이 관리자가 특별실을 숨겼어도
+   * 저장소가 새 예약을 거부한다. 못 읽으면(undefined) 가진 설정으로 판정
+   */
+  public freshSettings: (() => Promise<IRoomSettings | undefined>) | undefined;
 
   constructor(private graph: Graph, private loc: IStoreLocation) {}
 
@@ -225,10 +231,15 @@ export class RoomStore {
     throw new Error('다른 선생님이 같은 주를 동시에 고치고 있습니다. 잠시 뒤 다시 해 주세요.');
   }
 
-  /** 숨긴 특별실이면 새 예약 거부(취소는 됨) */
-  private checkRoom(roomId: string): void {
+  /** 숨긴 특별실이면 새 예약 거부(취소는 됨). 예약 직전 설정을 다시 읽어 판정한다 */
+  private async checkRoom(roomId: string): Promise<void> {
+    if (this.freshSettings) {
+      const latest = await this.freshSettings().catch(() => undefined);
+      if (latest) this.settings = latest;
+    }
     const r = ((this.settings && this.settings.list) || []).find((x) => x.id === roomId);
-    if (r && r.hidden) throw new Error(`'${r.name}'은(는) 숨긴 특별실이라 새 예약을 받지 않습니다. 이미 잡힌 예약은 내 예약 탭에서 취소할 수 있습니다.`);
+    if (r && r.hidden)
+      throw new Error(`'${r.name}'은(는) 관리자가 숨긴 특별실이라 새 예약을 받지 않습니다. 화면을 새로 고쳐 다른 특별실을 골라 주세요. 이미 잡힌 예약은 내 예약 탭에서 취소할 수 있습니다.`);
   }
 
   private checkDates(dates: string[]): void {
@@ -251,7 +262,7 @@ export class RoomStore {
 
   /** 예약. 이미 다른 분이 잡은 칸이면 RoomConflict. 주말·지난 날은 거부 */
   public async book(roomId: string, date: string, period: number, b: IBooking): Promise<IRoomWeek> {
-    this.checkRoom(roomId);
+    await this.checkRoom(roomId);
     this.checkDates([date]);
     this.checkPeriods([{ date, period }]);
     const key = slotKey(date, period);
@@ -289,7 +300,7 @@ export class RoomStore {
    * (주를 나눠 저장하다 그사이 다른 분이 잡았으면 앞서 잡은 칸을 원래대로 되돌린다).
    */
   public async bookAll(roomId: string, slots: { date: string; period: number }[], b: IBooking): Promise<{ ok: string[]; clashes: { key: string; booking: IBooking }[] }> {
-    this.checkRoom(roomId);
+    await this.checkRoom(roomId);
     this.checkDates(slots.map((x) => x.date));
     this.checkPeriods(slots);
     const first = await this.findClashes(roomId, slots, b.byEmail);
@@ -418,17 +429,52 @@ export function adminCancelHtml(o: {
   ].join('');
 }
 
+/** 같은 이름 선생님이 있어 1:1 알림을 보내지 않음(1.62 I5) */
+export const HOMONYM_NOTICE_MSG = '같은 이름 선생님이 있어 알림을 보내지 못했습니다';
+
+export class HomonymNoticeError extends Error {
+  constructor() {
+    super(`${HOMONYM_NOTICE_MSG}.`);
+    Object.setPrototypeOf(this, HomonymNoticeError.prototype);
+  }
+}
+
 /**
  * 예약한 선생님께 1:1 채팅 보내기(계정은 예약에 적힌 메일로 찾음). 못 찾거나 못 보내면 오류.
+ * 메일이 없어 이름으로 찾을 때 같은 이름 선생님이 둘 이상이면(앱이 아는 같은 이름 묶음, 또는 학교 계정에 같은 표시 이름이 둘 이상)
+ * 누구인지 모르므로 보내지 않고 HomonymNoticeError(1.62 I5). 괄호 이름은 담임 명단·연결표 이메일로 찾는다.
  * 채팅은 graph를 거치므로 테스트 환경에서는 나와의 채팅으로 바뀐다(testGuard).
  */
 export async function sendCancelNotice(
-  graph: { findUser: (email?: string, name?: string) => Promise<{ id: string } | undefined>; sendOneOnOne: (myId: string, otherId: string, html: string) => Promise<unknown> },
+  graph: {
+    findUser: (email?: string, name?: string) => Promise<{ id: string } | undefined>;
+    sendOneOnOne: (myId: string, otherId: string, html: string) => Promise<unknown>;
+    /** 이름으로 찾을 때 같은 표시 이름 계정 수를 세는 데 쓴다(없으면 findUser만) */
+    call?: <T>(method: string, url: string) => Promise<T>;
+  },
   myId: string,
   b: IBooking,
-  html: string
+  html: string,
+  known?: { homonyms: string[]; homerooms?: { teacherName: string; teacherEmail?: string }[]; links?: { name: string; email: string }[] }
 ): Promise<void> {
-  const u = await graph.findUser(b.byEmail || undefined, b.byEmail ? undefined : b.by);
+  let u: { id: string } | undefined;
+  if (b.byEmail) u = await graph.findUser(b.byEmail, undefined);
+  else {
+    const look = homonymEmail(b.by, (known && known.homonyms) || [], (known && known.homerooms) || [], (known && known.links) || []);
+    if (look.kind === 'unknown') throw new HomonymNoticeError();
+    if (look.kind === 'email') u = await graph.findUser(look.email, undefined);
+    else {
+      if (graph.call) {
+        const r = await graph.call<{ value: { id: string; userPrincipalName?: string }[] }>(
+          'GET',
+          `/users?$select=id,userPrincipalName&$filter=displayName eq '${b.by.replace(/'/g, "''")}'`
+        );
+        const staff = ((r && r.value) || []).filter((x) => !isStudentAccount(x.userPrincipalName));
+        if (staff.length >= 2) throw new HomonymNoticeError();
+      }
+      u = await graph.findUser(undefined, b.by);
+    }
+  }
   if (!u) throw new Error(`${b.by} 선생님 계정을 찾지 못했습니다.`);
   await graph.sendOneOnOne(myId, u.id, html);
 }
