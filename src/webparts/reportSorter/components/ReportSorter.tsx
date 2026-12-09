@@ -38,6 +38,17 @@ type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'loo
 export const APP_NAME = '대진고 편의 기능';
 
 /** 기능 메뉴. 새 기능은 여기에 한 줄 추가하고 아래 화면 분기만 붙이면 된다 */
+/** '담당 선생님(관리자가 지정)' → 본문과 괄호 설명을 나눠, 괄호 부분은 작게 한 덩어리로(글자가 중간에서 끊겨 내려가지 않게) */
+function WhoChip({ text }: { text: string }): JSX.Element {
+  const m = /^(.*?)\s*\(([^()]+)\)\s*$/.exec(text.trim());
+  return (
+    <div className={styles.who}>
+      {m ? m[1] : text}
+      {m && <span className={styles.whoNote}>{m[2]}</span>}
+    </div>
+  );
+}
+
 const FEATURES: { key: Role; icon: string; title: string; who: string; desc: string; color: string; managersOnly?: boolean }[] = [
   {
     key: 'chat',
@@ -498,7 +509,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                     {f.icon}
                   </div>
                   <h2>{f.title}</h2>
-                  {f.who.trim() && <div className={styles.who}>{f.who}</div>}
+                  {f.who.trim() && <WhoChip text={f.who} />}
                   {f.desc.trim() && (
                     <p>
                       <Rich text={f.desc} />
