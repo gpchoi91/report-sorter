@@ -37,7 +37,8 @@ export function addHistory(user: string, year: number, activity: string, results
     at: new Date().toISOString(),
     year,
     activity,
-    fileCount: results.reduce((n, r) => n + r.uploaded, 0),
+    // 다시 시도해 이미 저장돼 있던 파일도 이 활동의 파일로 센다
+    fileCount: results.reduce((n, r) => n + r.uploaded + (r.already || 0), 0),
     classes: results.map((r) => ({
       grade: r.grade,
       cls: r.cls,

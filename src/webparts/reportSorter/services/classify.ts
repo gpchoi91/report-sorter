@@ -57,7 +57,7 @@ function normalize(text: string): string {
  * 텍스트에서 학생 참조를 모두 찾는다. 순서대로 반환, 중복 제거.
  * 인식 형식:
  *  - 1학년 4반 15번 / 1학년4반15번 / 1학년 4반 15 (공백·생략 허용)
- *  - 1-4-15, 1_4_15, 1.4.15 (구분자 - _ . 공백)
+ *  - 1-4-15, 1_4_15, 1.4.15 (구분자 - _ . 공백. 점은 시각·버전 모양이면 제외)
  *  - 5자리 학번 10415 (앞뒤가 숫자가 아닐 때만. 26_10415@... 처럼 접두가 붙어도 인식)
  */
 export function findStudentRefs(raw: string): IStudentRef[] {
@@ -80,8 +80,11 @@ export function findStudentRefs(raw: string): IStudentRef[] {
   while ((m = kor.exec(text)) !== null) push(+m[1], +m[2], +m[3]);
 
   // 2) 구분자 표기: 1-4-15 (앞뒤 숫자 금지, 날짜 2026-12-05 같은 4자리 연도는 제외됨)
-  const sep = /(?<!\d)([1-3])[-_. ](\d{1,2})[-_. ](\d{1,2})(?!\d)/g;
+  const sep = /(?<!\d)([1-3])[-_ ](\d{1,2})[-_ ](\d{1,2})(?!\d)/g;
   while ((m = sep.exec(text)) !== null) push(+m[1], +m[2], +m[3]);
+  // 점 표기 1.4.15: 시각('오후 1.05.33')·버전('v1.2.3', '1.2.3.4')과 헷갈리므로 그런 모양은 뺀다
+  const dot = /(?<![\dA-Za-z.])(?<!(?:오전|오후|AM|PM|am|pm)\s?)([1-3])\.(\d{1,2})\.(\d{1,2})(?!\d)(?!\.\d)(?!\s?(?:AM|PM|am|pm))/g;
+  while ((m = dot.exec(text)) !== null) push(+m[1], +m[2], +m[3]);
 
   // 3) 5자리 학번
   const five = /(?<!\d)([1-3])(\d{2})(\d{2})(?!\d)/g;
@@ -113,23 +116,74 @@ function checkClass(g: number, c: number): { grade: number; cls: number } | unde
   return g >= 1 && g <= 3 && c >= 1 && c <= MAX_CLASS ? { grade: g, cls: c } : undefined;
 }
 
-/** 명단에서 이름이 텍스트에 포함된 학생을 찾는다(정확히 1명일 때만 반환). */
-export function findStudentByName(text: string, roster: IStudent[]): IStudent | undefined {
+const HANGUL = /[가-힣]/;
+
+/**
+ * 이름 일치 강도. 3글자 이상 이름이 들어 있거나 글 전체가 그 이름이면 'strong'.
+ * 2글자 이름('하늘', '이진')은 다른 낱말의 일부일 수 있어, 앞뒤가 한글이 아닐 때만 'weak'로 본다
+ * ('이진법'처럼 한글 낱말 속에 묻힌 것은 일치로 보지 않는다).
+ */
+function nameMatch(t: string, name: string): 'strong' | 'weak' | undefined {
+  if (!name || name.length < 2) return undefined;
+  if (t.trim() === name) return 'strong';
+  if (name.length >= 3) return t.indexOf(name) >= 0 ? 'strong' : undefined;
+  for (let i = t.indexOf(name); i >= 0; i = t.indexOf(name, i + 1)) {
+    const before = i > 0 ? t.charAt(i - 1) : '';
+    const after = t.charAt(i + name.length);
+    if (!HANGUL.test(before) && !HANGUL.test(after)) return 'weak';
+  }
+  return undefined;
+}
+
+/** 명단에서 이름이 텍스트에 들어 있는 학생을 찾는다(정확히 1명일 때만). weak: 2글자 이름이라 확인이 필요함 */
+export function matchStudentByName(text: string, roster: IStudent[]): { student: IStudent; weak: boolean } | undefined {
   const t = normalize(text);
-  // 긴 이름부터 비교해 '이진'이 '이진우'에 걸리는 문제를 줄인다
-  const hits = roster.filter((s) => s.name.length >= 2 && t.indexOf(s.name) >= 0);
+  const hits: { s: IStudent; k: 'strong' | 'weak' }[] = [];
+  roster.forEach((s) => {
+    const k = nameMatch(t, s.name);
+    if (k) hits.push({ s, k });
+  });
   if (hits.length === 0) return undefined;
-  const maxLen = Math.max(...hits.map((h) => h.name.length));
-  const best = hits.filter((h) => h.name.length === maxLen);
-  return best.length === 1 ? best[0] : undefined;
+  // 긴 이름부터 비교해 '이진'이 '이진우'에 걸리는 문제를 줄인다
+  const maxLen = Math.max(...hits.map((h) => h.s.name.length));
+  const best = hits.filter((h) => h.s.name.length === maxLen);
+  return best.length === 1 ? { student: best[0].s, weak: best[0].k === 'weak' } : undefined;
+}
+
+/** 명단에서 이름이 텍스트에 포함된 학생을 찾는다(정확히 1명이고 확실할 때만 반환). */
+export function findStudentByName(text: string, roster: IStudent[]): IStudent | undefined {
+  const m = matchStudentByName(text, roster);
+  return m && !m.weak ? m.student : undefined;
 }
 
 export interface IClassifyResult {
   grade?: number;
   cls?: number;
+  /** 첫 학생(예전 호환) */
   student?: IStudent | IStudentRef;
-  /** 어떤 근거로 판단했는지(미리보기 표시용) */
-  reason: 'id' | 'name' | 'class' | 'none' | 'ambiguous';
+  /** 파일에 적힌 학생 모두(모둠 보고서는 여럿) */
+  students?: (IStudent | IStudentRef)[];
+  /**
+   * 어떤 근거로 판단했는지(미리보기 표시용)
+   * - name-weak: 2글자 이름으로만 찾음(낱말일 수 있어 확인 필요)
+   * - id-unknown: 학번은 읽었지만 계정 명단에 없음(전학·오타)
+   * - id-dup: 계정 명단에 같은 학번이 둘 이상(전학생 행이 남음 등)
+   * - conflict: 학번과 이름이 서로 다른 학생을 가리킴(반을 정하지 않음)
+   */
+  reason: 'id' | 'name' | 'class' | 'none' | 'ambiguous' | 'name-weak' | 'id-unknown' | 'id-dup' | 'conflict';
+}
+
+/** 학번으로 명단을 찾는다. 같은 학번이 둘 이상이면 이름을 정하지 않는다(dup) */
+export function lookupStudent(roster: IStudent[], r: IStudentRef): { student: IStudent | IStudentRef; known: boolean; dup: boolean } {
+  const list = roster.filter((s) => s.grade === r.grade && s.cls === r.cls && s.num === r.num);
+  if (list.length === 1) return { student: list[0], known: true, dup: false };
+  if (list.length > 1) {
+    // 이름까지 같으면(같은 행이 두 번) 한 명으로 본다
+    const names = new Set(list.map((s) => s.name));
+    if (names.size === 1) return { student: list[0], known: true, dup: false };
+    return { student: { grade: r.grade, cls: r.cls, num: r.num }, known: true, dup: true };
+  }
+  return { student: { grade: r.grade, cls: r.cls, num: r.num }, known: false, dup: false };
 }
 
 /**
@@ -141,12 +195,26 @@ export function classifyPath(path: string, roster: IStudent[]): IClassifyResult 
   if (refs.length > 0) {
     const classes = new Set(refs.map((r) => classKey(r.grade, r.cls)));
     if (classes.size > 1) return { reason: 'ambiguous' };
+    const looked = refs.map((r) => lookupStudent(roster, r));
+    const students = looked.map((x) => x.student);
+    // 학번 학생의 이름이 경로에 없고, 다른 학생 이름이 경로에 있으면 어느 쪽인지 알 수 없다
+    const t = normalize(path);
+    const named = students.filter((s) => (s as IStudent).name);
+    const anyIdName = named.some((s) => nameMatch(t, (s as IStudent).name));
+    if (!anyIdName) {
+      const other = matchStudentByName(path, roster);
+      const ids = new Set(refs.map((r) => `${r.grade}-${r.cls}-${r.num}`));
+      if (other && !ids.has(`${other.student.grade}-${other.student.cls}-${other.student.num}`)) return { reason: 'conflict' };
+    }
     const r = refs[0];
-    const st = roster.find((s) => s.grade === r.grade && s.cls === r.cls && s.num === r.num);
-    return { grade: r.grade, cls: r.cls, student: st || r, reason: 'id' };
+    const reason: IClassifyResult['reason'] = looked.some((x) => x.dup) ? 'id-dup' : looked.some((x) => !x.known) ? 'id-unknown' : 'id';
+    return { grade: r.grade, cls: r.cls, student: students[0], students, reason };
   }
-  const byName = findStudentByName(path, roster);
-  if (byName) return { grade: byName.grade, cls: byName.cls, student: byName, reason: 'name' };
+  const byName = matchStudentByName(path, roster);
+  if (byName) {
+    const s = byName.student;
+    return { grade: s.grade, cls: s.cls, student: s, students: [s], reason: byName.weak ? 'name-weak' : 'name' };
+  }
   const c = findClassOnly(path);
   if (c) return { grade: c.grade, cls: c.cls, reason: 'class' };
   return { reason: 'none' };
@@ -158,18 +226,40 @@ export function currentSchoolYear(now: Date = new Date()): number {
   return now.getMonth() + 1 >= 3 ? y : y - 1;
 }
 
-/** SharePoint 폴더/파일 이름에 쓸 수 없는 문자 제거. 너무 길면 줄이되 확장자는 남긴다 */
+/** 앞 n칸(UTF-16)만 남기되 이모지 같은 서로게이트 쌍을 반으로 자르지 않는다 */
+export function cutText(s: string, n: number): string {
+  if (s.length <= n) return s;
+  let out = s.slice(0, Math.max(0, n));
+  const last = out.charCodeAt(out.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) out = out.slice(0, -1);
+  return out;
+}
+
+/** Windows·SharePoint에서 쓸 수 없는 이름(CON, NUL, COM1 …) */
+const RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i;
+
+/**
+ * SharePoint 폴더/파일 이름에 쓸 수 없는 문자 제거. 너무 길면 줄이되 확장자는 남긴다.
+ * 쓸 수 있는 글자가 하나도 없으면('???', '...') 빈 글자를 돌려준다 → 부르는 쪽에서 isUsableName 으로 검사할 것.
+ */
 export function sanitizeName(name: string, max: number = 120): string {
-  const clean = (name || '')
+  let clean = (name || '')
     .normalize('NFC')
     // eslint-disable-next-line no-control-regex
     .replace(/["*:<>?/\\|\u0000-\u001f]/g, ' ')
     .replace(/\s+/g, ' ')
-    .replace(/^[\s.~]+|[\s.]+$/g, '');
+    .replace(/^[\s.~]+|[\s.]+$/g, '')
+    .replace(/_vti_/gi, 'vti_');
+  if (RESERVED.test(clean)) clean = `${clean}_`;
   if (clean.length <= max) return clean;
   const dot = clean.lastIndexOf('.');
   const ext = dot > 0 && clean.length - dot <= 8 ? clean.slice(dot) : '';
-  return clean.slice(0, max - ext.length).replace(/[\s.]+$/, '') + ext;
+  return cutText(clean, max - ext.length).replace(/[\s.]+$/, '') + ext;
+}
+
+/** 폴더·파일 이름으로 쓸 글자가 남는지(금지 문자·점·공백뿐이면 false) */
+export function isUsableName(name: string): boolean {
+  return sanitizeName(name) !== '';
 }
 
 /** 학년반 폴더 이름: 104(최기쁨) */

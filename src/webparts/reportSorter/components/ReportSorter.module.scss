@@ -225,6 +225,8 @@
 
 .muted { color: var(--rs-muted); font-size: 12px; }
 .badText { color: var(--rs-bad); font-size: 13px; }
+/* 보고서 올리기: 저장은 되지만 확인이 필요한 파일(짧은 이름·명단에 없는 학번 등) */
+.checkText { color: var(--rs-warn); font-weight: 600; }
 .errText { color: var(--rs-bad); font-size: 13px; margin: 8px 0 0; padding-left: 18px; }
 .tag {
   display: inline-block;
@@ -290,6 +292,9 @@
   @media (max-width: 600px) { flex-wrap: wrap; }
 }
 .fileMain { flex: 1; min-width: 0; }
+/* 보고서 올리기: 좁은 화면에서 반 고르기 칸은 파일 이름 아래 줄로(이름이 세로로 찢어지지 않게) */
+.fileRow { flex-wrap: wrap; }
+.fileRow .fileMain { flex: 1 1 160px; }
 .fileName { overflow-wrap: anywhere; font-size: 13px; }
 
 // ---------- 채팅 미리보기 ----------

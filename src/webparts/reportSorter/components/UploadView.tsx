@@ -5,7 +5,7 @@ import styles from './ReportSorter.module.scss';
 import { AppComboBox } from './Combo';
 import { IAppData, IAppConfig } from '../services/config';
 import { Graph } from '../services/graph';
-import { IHomeroom, IStudent, IStudentRef, classKey, currentSchoolYear, shortName, toStudentId } from '../services/classify';
+import { IHomeroom, IStudent, IStudentRef, classKey, currentSchoolYear, isUsableName, sanitizeName, shortName, toStudentId } from '../services/classify';
 import {
   IClassResult,
   IPlan,
@@ -15,6 +15,7 @@ import {
   buildPlan,
   IActivityMeta,
   notifyTeachers,
+  nowStamp,
   RECORD_AREAS,
   resplitExcel,
   recordMissing,
@@ -55,8 +56,18 @@ const reasonText: Record<IPlanItem['reason'], string> = {
   class: '반 표기로 찾음',
   excel: '엑셀에서 나눔',
   none: '반을 못 찾음',
-  ambiguous: '여러 반이 적혀 있음'
+  ambiguous: '여러 반이 적혀 있음',
+  'name-weak': '짧은 이름으로 찾음, 학생이 맞는지 확인해 주세요',
+  'id-unknown': '명단에 없는 학번, 전학·오타인지 확인해 주세요',
+  'id-dup': '명단에 같은 학번이 둘, 학생 이름을 확인해 주세요',
+  conflict: '학번과 이름이 서로 다른 학생'
 };
+
+/** 저장은 되지만 한 번 확인이 필요한 근거(노란 글씨) */
+const CHECK_REASONS: IPlanItem['reason'][] = ['name-weak', 'id-unknown', 'id-dup'];
+
+/** 미리보기·저장에 다 합쳐 이만큼 넘으면 나눠 올리도록 알린다 */
+const BIG_TOTAL = 300 * 1024 * 1024;
 
 function fmtWhen(iso: string): string {
   const d = new Date(iso);
@@ -111,7 +122,7 @@ export function UploadView(props: IProps): React.ReactElement {
           <HistoryList
             list={history}
             onClear={async () => {
-              if (!(await confirm('이 브라우저에 남은 기록을 모두 지울까요? SharePoint에 저장된 파일은 그대로 남습니다.', '모두 지우기'))) return;
+              if (!(await confirm('올리기 기록을 모두 지울까요? SharePoint에 저장된 파일은 그대로 남습니다.', '모두 지우기'))) return;
               clearHistory(user);
               setHistory([]);
             }}
@@ -191,10 +202,14 @@ function UploadFlow({
   const anyMissing = filled.some((b) => missingOf(b).length > 0);
   const planned = filled.length > 0 && filled.every((b) => b.plan);
   const allItems = filled.reduce<IPlanItem[]>((a, b) => a.concat(b.plan ? b.plan.items : []), []);
-  const namesOk = filled.length > 0 && filled.every((b) => b.name.trim());
+  const badNames = filled.filter((b) => b.name.trim() && !isUsableName(b.name)).map((b) => b.name.trim());
+  const namesOk = filled.length > 0 && filled.every((b) => b.name.trim()) && !badNames.length;
+  const totalSize = filled.reduce((n, b) => n + b.files.reduce((m, f) => m + (f.size || 0), 0), 0);
+  // 폴더 이름이 같아지는 활동('독서/토론'과 '독서 토론')도 같은 활동으로 본다
+  const nameKey = (n: string): string => normalizeName(sanitizeName(n) || n);
   const dupNames = (() => {
     const seen = new Map<string, number>();
-    blocks.forEach((b) => b.name.trim() && seen.set(normalizeName(b.name), (seen.get(normalizeName(b.name)) || 0) + 1));
+    blocks.forEach((b) => b.name.trim() && seen.set(nameKey(b.name), (seen.get(nameKey(b.name)) || 0) + 1));
     return Array.from(seen.values()).some((n) => n > 1);
   })();
   const step = results ? 3 : planned ? 2 : blocks.some((b) => b.name.trim()) ? 1 : 0;
@@ -283,6 +298,9 @@ function UploadFlow({
     }
   };
 
+  /** 활동 묶음마다 원본 백업 폴더 일시(다시 시도해도 같은 폴더) */
+  const backupStamps = React.useRef(new Map<number, string>());
+
   const run = async (): Promise<void> => {
     const todo = filled.filter((b) => b.plan);
     const ready = todo
@@ -296,7 +314,11 @@ function UploadFlow({
       .filter((r) => r.items.length || r.missing.length);
     const total = ready.reduce((n, r) => n + r.items.length + r.b.files.length, 0);
     const skipped = allItems.filter((i) => !i.grade || !i.cls).length;
-    if (skipped > 0 && !(await confirm(`반을 정하지 않은 파일 ${skipped}개는 저장하지 않습니다. 계속할까요?`, '계속 저장'))) return;
+    const noHr = allItems.filter((i) => i.grade && i.cls && !data.homerooms.some((h) => h.grade === i.grade && h.cls === i.cls)).length;
+    if (skipped + noHr > 0) {
+      const why = [skipped ? `반을 정하지 않은 파일 ${skipped}개` : '', noHr ? `담임 명단에 없는 반의 파일 ${noHr}개` : ''].filter((x) => x).join(', ');
+      if (!(await confirm(`${why}는 저장하지 않습니다. 계속할까요?`, '계속 저장'))) return;
+    }
     setLog([]);
     setBusy('저장하는 중...');
     const onLog = (t: string, l: string = 'info'): void => setLog((prev) => [...prev, { t, l }]);
@@ -325,13 +347,17 @@ function UploadFlow({
         offset += items.length;
         // 올린 원본을 그대로 백업
         setBusy(`원본 백업 중: ${act}`);
+        // 다시 시도해도 같은 백업 폴더에 이어서 보관(같은 파일은 다시 만들지 않음)
+        const stamp = backupStamps.current.get(b.id) || nowStamp();
+        backupStamps.current.set(b.id, stamp);
         const backup = b.files.length === 0 ? undefined : await backupOriginals(
           { graph, driveId: data.driveId, rootFolder: config.rootFolder, year, activity: act, me: data.me, onLog: (t, l) => onLog(`[${act}] ${t}`, l) },
           b.files.map((f) => ({ path: pathOf(f), data: () => f.arrayBuffer() })),
           () => {
             offset++;
             setProgress({ done: offset, total });
-          }
+          },
+          stamp
         );
         out.push({ activity: act, color: ACT_COLORS[blocks.indexOf(b) % ACT_COLORS.length], results: r, backup, meta });
       }
@@ -426,6 +452,7 @@ function UploadFlow({
     setError(undefined);
     setSelected(new Set());
     setNote('');
+    backupStamps.current.clear();
   };
 
   // ---------- 결과 화면 ----------
@@ -562,10 +589,19 @@ function UploadFlow({
             disabled={!filled.length || !!busy}
             onClick={analyze}
           />
-          {filled.length > 0 && !namesOk && <span className={styles.badText}>파일을 넣은 활동의 이름을 모두 적어 주세요.</span>}
+          {filled.length > 0 && !namesOk && !badNames.length && <span className={styles.badText}>파일을 넣은 활동의 이름을 모두 적어 주세요.</span>}
+          {badNames.length > 0 && (
+            <span className={styles.badText}>활동명 &apos;{badNames.join("', '")}&apos;은(는) 폴더 이름으로 쓸 수 없어요. 글자나 숫자를 넣어 주세요.</span>
+          )}
           {dupNames && <span className={styles.badText}>같은 활동명이 두 번 있습니다. 하나로 합치거나 이름을 바꿔 주세요.</span>}
         </div>
       </div>
+
+      {totalSize > BIG_TOTAL && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          파일이 모두 {Math.round(totalSize / 1024 / 1024)}MB로 아주 큽니다. 브라우저가 멈출 수 있으니 반이나 활동별로 나눠서 올려 주세요.
+        </MessageBar>
+      )}
 
       {busy && !running && <Spinner size={SpinnerSize.medium} label={busy} />}
 
@@ -636,7 +672,9 @@ function UploadFlow({
                   <MessageBar key={excel.key + sheet.name} messageBarType={MessageBarType.warning} isMultiline>
                     <b>{excel.fileName}</b> › 시트 <b>{sheet.name}</b>:{' '}
                     {sheet.mode === 'unknown'
-                      ? '학생을 구분할 열을 찾지 못했습니다.'
+                      ? sheet.hits.length === 1
+                        ? '한 행에서만 학번을 읽어 여러 반이 섞였는지 알 수 없습니다. 학번(또는 이름)이 있는 열을 골라 주세요.'
+                        : '학생을 구분할 열을 찾지 못했습니다.'
                       : `${sheet.unassignedRows.length}개 행의 반을 찾지 못해 반별 파일에서 빠졌습니다(행 ${sheet.unassignedRows.slice(0, 8).join(', ')}${sheet.unassignedRows.length > 8 ? ' …' : ''}). 원본은 백업 폴더에 그대로 보관돼요.`}
                     {sheet.columns.length > 0 && (
                       <Dropdown
@@ -1340,7 +1378,10 @@ function ClassCard({
   onRemove: (id: string) => void;
   isMine: boolean;
 }): React.ReactElement {
-  const bad = group.key === UNASSIGNED;
+  const unassigned = group.key === UNASSIGNED;
+  // 담임 명단에 없는 반(졸업·삭제 반)은 저장되지 않으므로 반 미지정처럼 다시 고르게 한다
+  const noHr = !unassigned && !group.hr;
+  const bad = unassigned || noHr;
   const [open, setOpen] = React.useState(bad || group.items.length <= 4);
   const allOn = group.items.every((i) => selected.has(i.id));
   const gradeCls = group.hr ? (styles as unknown as Record<string, string>)[GRADE_CLASS[group.hr.grade]] || '' : '';
@@ -1357,7 +1398,8 @@ function ClassCard({
         </div>
         <Link onClick={() => setOpen(!open)}>{open ? '접기' : '펼치기'}</Link>
       </div>
-      {bad && <p className={styles.badText}>반을 찾지 못한 파일입니다. 반을 골라 주세요. 고르지 않으면 저장하지 않습니다.</p>}
+      {unassigned && <p className={styles.badText}>반을 찾지 못한 파일입니다. 반을 골라 주세요. 고르지 않으면 저장하지 않습니다.</p>}
+      {noHr && <p className={styles.badText}>담임 명단에 없는 반입니다. 반을 다시 골라 주세요. 그대로 두면 저장하지 않습니다.</p>}
       {open &&
         group.items.map((i) => (
           <div key={i.id} className={styles.fileRow}>
@@ -1370,16 +1412,21 @@ function ClassCard({
                 {i.students.length
                   ? i.students.slice(0, 3).map(studentText).join(', ') + (i.students.length > 3 ? ` 외 ${i.students.length - 3}명` : '')
                   : '학생 미확인'}{' '}
-                · {reasonText[i.reason]}
+                ·{' '}
+                {CHECK_REASONS.indexOf(i.reason) >= 0 ? (
+                  <span className={styles.checkText}>⚠️ {reasonText[i.reason]}</span>
+                ) : (
+                  reasonText[i.reason]
+                )}
               </div>
             </div>
             {bad && (
               <Dropdown
                 placeholder="반 고르기"
                 options={classOptions}
-                selectedKey={UNASSIGNED}
+                selectedKey={unassigned ? UNASSIGNED : undefined}
                 onChange={(_, o) => o && onMove(i.id, String(o.key))}
-                styles={{ root: { width: 170 } }}
+                styles={{ root: { width: 210, maxWidth: '100%' } }}
               />
             )}
             <button type="button" className={styles.chipX} title="이번에 올리지 않기" aria-label={`${i.fileName} 빼기`} onClick={() => onRemove(i.id)}>
@@ -1549,7 +1596,7 @@ function HistoryList({
     return (
       <div className={styles.empty}>
         <div className={styles.emptyIcon}>🗒️</div>
-        <p>아직 이 브라우저에서 올린 기록이 없습니다.</p>
+        <p>아직 올린 기록이 없습니다.</p>
         <p className={styles.muted}>보고서를 올리면 여기에 활동별로 남습니다.</p>
       </div>
     );
@@ -1616,7 +1663,7 @@ function HistoryList({
         </details>
       ))}
       <p className={styles.muted}>
-        기록은 이 브라우저(기기)에만 남습니다. 하나씩 지우려면 오른쪽 ✕, 전부 지우려면 <Link onClick={onClear}>기록 모두 지우기</Link>
+        기록은 내 설정에 저장되어 다른 기기에서도 보입니다(최근 50건). 하나씩 지우려면 오른쪽 ✕, 전부 지우려면 <Link onClick={onClear}>기록 모두 지우기</Link>
       </p>
     </>
   );
