@@ -230,6 +230,10 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const linkCut = linkRaw.indexOf(':');
   const linkFeature = linkCut >= 0 ? linkRaw.slice(0, linkCut) : linkRaw;
   const linkArg = linkCut >= 0 ? linkRaw.slice(linkCut + 1) : '';
+  // 링크로 열었는데 열 수 없는 기능일 때 처음 화면에 한 줄 안내
+  const [linkNote, setLinkNote] = React.useState<string | undefined>(() =>
+    linkFeature && linkFeature !== 'today' && !FEATURES.some((f) => f.key === linkFeature) ? '링크의 기능을 찾지 못해 처음 화면을 열었습니다.' : undefined
+  );
   const [role, setRole] = React.useState<Role | undefined>(() => {
     // 채널 알림의 바로가기로 열면 그 기능으로 바로 간다
     if (linkFeature && FEATURES.some((f) => f.key === linkFeature)) return linkFeature as Role;
@@ -329,11 +333,30 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const ordered = [...orderFeatures(FEATURES.filter((f) => f.key !== 'admin'), data && data.settings.featureOrder), ...FEATURES.filter((f) => f.key === 'admin')].map(withText);
   const features = ordered.filter((f) => tileState(f) !== 'hidden');
   const feature = ordered.find((f) => f.key === role && (tileState(f) === 'open' || adminCanOpen(f.key)));
-  const notice = data && data.settings.notice && data.settings.notice.text.trim() && (!data.settings.notice.until || data.settings.notice.until >= isoDate()) ? data.settings.notice : undefined;
+  // 설정 파일을 손으로 고쳐 text가 글자가 아니어도 화면이 멈추지 않게
+  const rawNotice = data && data.settings.notice;
+  const notice =
+    rawNotice && typeof rawNotice === 'object' && typeof rawNotice.text === 'string' && rawNotice.text.trim() && (!rawNotice.until || String(rawNotice.until) >= isoDate())
+      ? rawNotice
+      : undefined;
   const soon = { ...DEFAULT_SOON, ...((data && data.settings.soon) || {}) };
   // 담당자가 바뀌어 더는 쓸 수 없는 기능이 저장돼 있으면 처음 화면으로
   React.useEffect(() => {
-    if (data && role && !feature) choose(undefined);
+    if (!(data && role && !feature)) return;
+    // 왜 처음 화면으로 왔는지 알린다(점검 중·숨김·담당자만)
+    const f = FEATURES.find((x) => x.key === role);
+    if (f && role !== 'admin') {
+      const st = featureState(data.settings, role);
+      const name = withText(f).title;
+      setLinkNote(
+        st.mode === 'managers'
+          ? `‘${name}’은(는) 담당 선생님만 쓰는 기능이라 열 수 없습니다.`
+          : st.hide
+            ? `‘${name}’은(는) 지금 열 수 없는 기능입니다.`
+            : `‘${name}’은(는) 지금 점검 중이라 열 수 없습니다.${st.note ? ` ${st.note}` : ' 곧 다시 열립니다.'}`
+      );
+    } else if (role === 'admin') setLinkNote('관리 화면은 관리자만 열 수 있습니다.');
+    choose(undefined);
   }, [data, role, feature]);
 
   const guideCtx = {
@@ -424,9 +447,20 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 <Link onClick={load}>다시 불러오기</Link>
               </MessageBar>
             )}
+            {linkNote && (
+              <MessageBar messageBarType={MessageBarType.info} isMultiline onDismiss={() => setLinkNote(undefined)}>
+                {linkNote}
+              </MessageBar>
+            )}
             {admin && settingsUnavailable() && (
               <MessageBar messageBarType={MessageBarType.warning} isMultiline>
                 (관리자에게만 보임) 학교 설정 파일이 손상됐거나 설정 폴더 링크를 열지 못해 기본 설정으로 열었습니다. 설정 저장은 막아 두었어요. ⚙️ 관리 › 파일 연결에서 설정 폴더를 확인해 주세요.{' '}
+                <Link onClick={load}>다시 불러오기</Link>
+              </MessageBar>
+            )}
+            {!admin && settingsUnavailable() && (
+              <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+                학교 설정을 읽지 못해 기본 설정으로 열었습니다. 일부 기능이 평소와 다르게 보일 수 있어요. 관리자에게 알려 주세요.{' '}
                 <Link onClick={load}>다시 불러오기</Link>
               </MessageBar>
             )}
@@ -485,6 +519,13 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                   </>
                 )}
               </Sheet>
+            )}
+            {!features.some((f) => f.key !== 'admin' && myHidden.indexOf(f.key) < 0) && (
+              <MessageBar messageBarType={MessageBarType.info} isMultiline>
+                {features.some((f) => f.key !== 'admin')
+                  ? '처음 화면에 보일 기능을 모두 껐습니다. ⚙️ 내 설정에서 다시 켤 수 있습니다.'
+                  : '지금 쓸 수 있는 기능이 없습니다. 관리자가 기능을 다시 열면 여기에 보입니다.'}
+              </MessageBar>
             )}
             <div className={styles.roleGrid}>
               {features.filter((f) => myHidden.indexOf(f.key) < 0).map((f) => {

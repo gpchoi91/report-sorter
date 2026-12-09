@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { DefaultButton, Dialog, DialogFooter, DialogType, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { Graph } from '../services/graph';
+import { Graph, friendlyError } from '../services/graph';
 import { IAppConfig, IAppData, adminList } from '../services/config';
 import { shortName } from '../services/classify';
 
@@ -55,7 +55,7 @@ export function FeedbackButton(props: { graph: Graph; config: IAppConfig; data: 
       if (!targets.length)
         throw new Error(
           found.some((u) => u && u.id === props.data.me.id)
-            ? '관리자 본인 계정이라 자기 자신에게는 채팅을 보낼 수 없습니다. 다른 선생님 계정으로 시험해 주세요.'
+            ? '선생님이 관리자 본인이라 자기 자신에게는 보낼 수 없습니다. 다른 관리자가 있으면 그분께 갑니다(⚙️ 관리 › 담당자·권한).'
             : `받는 사람(${toName})을 학교 계정에서 찾지 못했습니다.`
         );
       const d = new Date();
@@ -71,7 +71,7 @@ export function FeedbackButton(props: { graph: Graph; config: IAppConfig; data: 
       for (const t of targets) await props.graph.sendOneOnOne(props.data.me.id, t.id, html);
       setResult({ ok: true, text: `${toName} 선생님께 Teams 채팅으로 보냈습니다. 고맙습니다!` });
     } catch (e) {
-      setResult({ ok: false, text: `보내지 못했습니다: ${(e as Error).message}` });
+      setResult({ ok: false, text: `보내지 못했습니다: ${friendlyError(e)}` });
     } finally {
       setBusy(false);
     }

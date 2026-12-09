@@ -4,7 +4,7 @@ import { IAppConfig, IAppData } from '../services/config';
 import { Graph } from '../services/graph';
 import { loadSchedule } from '../services/scheduleSource';
 import { ISlot } from '../services/schedule';
-import { myChangeNotices, myRow, slotsOn, targetDay } from '../services/today';
+import { dayName, myChangeNotices, myRow, slotsOn, targetDay } from '../services/today';
 import { DutyStore, IMyDuty, dayLabel, dutiesOf, slotDesc } from '../services/duty';
 import { userGet, userSet } from '../services/store';
 import { IMeal, INeisEvent, hasNeis, loadMeals } from '../services/neis';
@@ -112,7 +112,8 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
     userSet('todayFolded', v);
   };
 
-  const title = target.ahead ? '🗓️ 월요일 미리 보기' : '📌 오늘 한눈에';
+  const dn = dayName(target);
+  const title = target.ahead ? `🗓️ ${dn} 미리 보기` : '📌 오늘 한눈에';
   if (folded) {
     return (
       <button type="button" className={styles.todayFolded} onClick={() => fold(false)} title="펼치기">
@@ -143,10 +144,11 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
           </button>
         </span>
       </div>
+      {target.off && <div className={styles.muted} style={{ margin: '0 0 8px' }}>오늘은 쉬는 날({target.off})이라 다음 수업일을 보여 드립니다.</div>}
       <div className={styles.todayGrid}>
         {shows('classes') && (
         <div className={styles.todayBox}>
-          <h4>📚 {target.ahead ? '월요일' : '오늘'} 내 수업</h4>
+          <h4>📚 {target.ahead ? dn : '오늘'} 내 수업</h4>
           {classes.st === 'loading' && wait}
           {classes.st === 'error' && failed}
           {classes.st === 'none' && <span className={styles.muted}>교사 시간표에서 선생님 이름을 찾지 못했습니다.</span>}
@@ -182,7 +184,7 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
                 ))}
               </ul>
             ) : (
-              <span className={styles.muted}>{target.ahead ? '월요일' : '오늘'} 선생님께 갈 수업 변경 당일 알림이 없습니다.</span>
+              <span className={styles.muted}>{target.ahead ? dn : '오늘'} 선생님께 갈 수업 변경 당일 알림이 없습니다.</span>
             ))}
         </div>
         )}
@@ -234,7 +236,7 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
         )}
         {showMeal && shows('meal') && (
           <div className={styles.todayBox}>
-            <h4>🍚 {target.ahead ? '월요일' : '오늘'} 급식</h4>
+            <h4>🍚 {target.ahead ? dn : '오늘'} 급식</h4>
             {meals.st === 'loading' && wait}
             {meals.st === 'error' && <span className={styles.muted}>{meals.msg || '불러오지 못했습니다.'}</span>}
             {meals.st === 'ok' &&

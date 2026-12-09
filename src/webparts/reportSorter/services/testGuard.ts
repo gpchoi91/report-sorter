@@ -92,12 +92,23 @@ export class TestGuard {
   private listOk: { [key: string]: boolean } = {};
   private channelName: { [key: string]: string } = {};
   private myDrive: Promise<string> | undefined;
+  private myIds: Promise<string[]> | undefined;
 
   constructor(private get: GuardGet) {}
 
   private async isMyDrive(driveId: string): Promise<boolean> {
     if (!this.myDrive) this.myDrive = this.get<{ id: string }>('/me/drive?$select=id').then((d) => d.id).catch(() => '');
     return (await this.myDrive) === driveId;
+  }
+
+  /** 나를 가리키는 값(id·메일·UPN, 소문자) */
+  private async isMe(who: string): Promise<boolean> {
+    if (!this.myIds) {
+      this.myIds = this.get<{ id?: string; mail?: string; userPrincipalName?: string }>('/me?$select=id,mail,userPrincipalName')
+        .then((u) => [u.id, u.mail, u.userPrincipalName].filter((x): x is string => !!x).map((x) => x.toLowerCase()))
+        .catch(() => []);
+    }
+    return (await this.myIds).indexOf(who.toLowerCase()) >= 0;
   }
 
   private async itemMarked(driveId: string, itemId: string): Promise<boolean> {
@@ -148,6 +159,8 @@ export class TestGuard {
     const full = url.replace(GRAPH_ROOT, '');
     const path = full.split('?')[0];
     const seg = path.split('/').filter((x) => x);
+    // '(테스트)/../운영 폴더'처럼 경로를 거슬러 올라가는 요청은 표시와 상관없이 막는다
+    if (m !== 'GET' && decode(path).split('/').some((x) => x === '..' || x === '.')) return this.block('경로 거슬러 오르기(..)');
     const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
 
     // Copilot 대화, 일정 비어 있는 시간 묻기 같은 '읽기용 POST'
@@ -187,6 +200,8 @@ export class TestGuard {
 
     // ---- 일정(모임 초대) ----
     if ((seg[0] === 'me' || seg[0] === 'users') && path.indexOf('/events') >= 0) {
+      // 다른 선생님 일정은 건드리지 않는다(내 일정만)
+      if (seg[0] === 'users' && !(await this.isMe(decode(seg[1] || '')))) return this.block('다른 선생님 일정');
       if ((m === 'POST' || m === 'PATCH') && Array.isArray(b.attendees) && b.attendees.length) {
         addLog('redirect', `모임 초대 ${b.attendees.length}명 → 초대 없이 내 일정에만`);
         return { kind: 'pass', url, body: { ...b, attendees: [] } };

@@ -70,21 +70,39 @@ let saving: Promise<void> = Promise.resolve();
 
 export const userFileName = (account: string): string => `사용자 설정/${account.toLowerCase().replace(/[\\/:*?"<>|#%]/g, '_')}.json`;
 
+const isPlain = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
 /**
- * 바뀐 칸만 최신 내용에 얹는다. 다른 기기(휴대폰·PC)에서 바꾼 다른 칸은 그대로 둔다.
+ * 바뀐 칸만 최신 내용에 얹는다. 다른 기기(휴대폰·PC)나 다른 관리자가 바꾼 다른 칸은 그대로 둔다.
  * mine = 이 화면의 내용, start = 이 화면이 처음 읽은(또는 마지막 저장한) 내용, latest = 지금 파일 내용
+ * 객체 칸(features·texts 등)은 안쪽 키 단위로 한 번 더 들어가 합친다. 배열은 통째로 바꾼다.
  */
 export function mergeChanged<T extends object>(mine: T, start: T, latest: T): T {
-  const out = { ...(latest as object) } as Record<string, unknown>;
-  const m = mine as Record<string, unknown>;
-  const b = start as Record<string, unknown>;
+  const out = { ...((isPlain(latest) ? latest : {}) as object) } as Record<string, unknown>;
+  const m = (mine || {}) as Record<string, unknown>;
+  const b = (start || {}) as Record<string, unknown>;
   const keys = new Set([...Object.keys(m), ...Object.keys(b)]);
   keys.forEach((k) => {
     if (JSON.stringify(m[k]) === JSON.stringify(b[k])) return;
     if (m[k] === undefined) delete out[k];
+    else if (isPlain(m[k]) && isPlain(out[k]) && (isPlain(b[k]) || b[k] === undefined)) out[k] = mergeChanged(m[k] as object, (b[k] || {}) as object, out[k] as object);
     else out[k] = m[k];
   });
   return out as T;
+}
+
+/** 파일 내용을 글자 그대로 읽는다(없으면 undefined). 깨진 JSON을 살펴볼 때 */
+export async function readText(graph: Graph, loc: IStoreLocation, rel: string): Promise<string | undefined> {
+  try {
+    const buf: unknown = loc.folderId
+      ? await graph.downloadAt(loc.driveId, loc.folderId, rel)
+      : await graph.download(loc.driveId, `${loc.path}/${rel}`);
+    if (buf instanceof ArrayBuffer) return new TextDecoder('utf-8').decode(buf);
+    return typeof buf === 'string' ? buf : JSON.stringify(buf);
+  } catch (e) {
+    if (isStatus(e, 404)) return undefined;
+    throw e;
+  }
 }
 
 /** 앱을 열 때 한 번: 폴더의 내 설정 파일을 읽어 둔다(없으면 빈 설정). 읽기가 실패하면 저장하지 않는다(덮어쓰기 방지) */

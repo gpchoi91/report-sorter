@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { IAppConfig, IAppData, IAppSettings, IPerson, isAdmin, saveSettingsAs } from '../services/config';
+import { IAppConfig, IAppData, IAppSettings, IPerson, isAdmin, noEmailPeople, saveSettingsAs } from '../services/config';
 import { Graph } from '../services/graph';
 import { shortName } from '../services/classify';
 import { addedPeople, notifyNewManagers, managerFeature } from '../services/handover';
@@ -47,11 +47,16 @@ export function ManagerPicker(props: {
       initial={props.current.slice()}
       minCount={adminRole ? 1 : 0}
       notifyLabel="새로 들어온 선생님께 채팅으로 알리기"
-      warn={(list) =>
-        props.current.some(isMe) && !list.some(isMe) && (adminRole || !admin)
-          ? `선생님 자신이 빠져 있어 저장하면 더는 ${adminRole ? '관리 화면을' : '이 기능을'} 쓸 수 없습니다.`
-          : undefined
-      }
+      warn={(list) => {
+        const self =
+          props.current.some(isMe) && !list.some(isMe) && (adminRole || !admin)
+            ? `선생님 자신이 빠져 있어 저장하면 더는 ${adminRole ? '관리 화면을' : '이 기능을'} 쓸 수 없습니다.`
+            : '';
+        // 이메일 없이 이름만 있는 분은 이름으로만 확인해 같은 이름 선생님과 헷갈릴 수 있다
+        const bare = adminRole ? noEmailPeople(list) : [];
+        const noMail = bare.length ? `${bare.map((p) => p.name).join(', ')} 선생님은 이메일이 없어 이름으로만 확인합니다. 목록에서 다시 골라 주시면 더 정확합니다.` : '';
+        return [self, noMail].filter(Boolean).join(' ') || undefined;
+      }}
       onSave={async (list, notify) => {
         const next = await saveSettingsAs(graph, data, props.apply(data.settings, list), props.settingsKey, myName);
         props.onSettings(next);

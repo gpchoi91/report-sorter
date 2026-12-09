@@ -4,27 +4,39 @@ import { Graph, getAllPages } from './graph';
 import { IScheduleGrid, IScheduleRow, ISlot } from './schedule';
 import { sameTeacher } from './timetable';
 import { isoDate } from './dates';
+import { offDayOf } from './holidays';
 
 /**
- * 처음 화면 '오늘 한눈에': 오늘(주말이면 다음 월요일) 내 수업, 수업 변경 알림, 당번.
+ * 처음 화면 '오늘 한눈에': 오늘(주말·공휴일이면 다음 평일) 내 수업, 수업 변경 알림, 당번.
  */
 
 export interface ITarget {
   date: string;
   /** 월=0 … 금=4 */
   day: number;
-  /** 주말이라 다음 월요일을 보여 주는지 */
+  /** 오늘이 아니라 다음 수업일(주말·공휴일 다음)을 미리 보여 주는지 */
   ahead: boolean;
+  /** 오늘이 평일 공휴일이면 그 이름(예: 성탄절) */
+  off?: string;
 }
 
+const DAY_NAMES = ['월요일', '화요일', '수요일', '목요일', '금요일'];
+/** '월요일 미리 보기'처럼 쓰는 요일 이름 */
+export const dayName = (t: ITarget): string => DAY_NAMES[t.day] || '';
+
+/** 오늘(주말·공휴일이면 다음 평일, 공휴일 건너뜀) */
 export function targetDay(now: Date = new Date()): ITarget {
   const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const w = d.getDay();
-  if (w === 0 || w === 6) {
-    d.setDate(d.getDate() + (w === 6 ? 2 : 1));
-    return { date: isoDate(d), day: 0, ahead: true };
+  const w0 = d.getDay();
+  const todayOff = w0 !== 0 && w0 !== 6 ? offDayOf(isoDate(d)) : undefined;
+  if (w0 !== 0 && w0 !== 6 && !todayOff) return { date: isoDate(d), day: w0 - 1, ahead: false };
+  for (let i = 0; i < 30; i++) {
+    d.setDate(d.getDate() + 1);
+    const w = d.getDay();
+    if (w === 0 || w === 6 || offDayOf(isoDate(d))) continue;
+    return { date: isoDate(d), day: w - 1, ahead: true, ...(todayOff ? { off: todayOff.note } : {}) };
   }
-  return { date: isoDate(d), day: w - 1, ahead: false };
+  return { date: isoDate(d), day: Math.max(0, d.getDay() - 1), ahead: true };
 }
 
 /** 교사 시간표에서 내 줄(이름이 같거나 '김철수(국어)'처럼 붙은 것) */

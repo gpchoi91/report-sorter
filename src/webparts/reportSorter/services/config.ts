@@ -3,7 +3,7 @@ import { IHomeroom, IStudent, shortName } from './classify';
 import { parseHomerooms, parseStudents } from './roster';
 import { loadWorkbook, sheetToRows } from './excelSplit';
 import { buildTimetable, ITimetable } from './timetable';
-import { IStoreLocation, initUserData, mergeChanged, readJson, stopUserSave, writeJson } from './store';
+import { IStoreLocation, initUserData, mergeChanged, readJson, readText, stopUserSave, writeJson } from './store';
 import { initAudit, stopAudit } from './audit';
 import { ITexts } from './guides';
 import { INeisSettings } from './neis';
@@ -271,8 +271,75 @@ async function loadSettings(graph: Graph, loc: IStoreLocation): Promise<IAppSett
     if (!(e instanceof SyntaxError)) throw new Error(`학교 설정을 읽지 못했습니다. ${friendlyError(e)}`);
     settingsReadFailed = true;
     settingsBase = {};
-    return {};
+    // 저장은 막고, 관리자 목록만 깨진 글에서 최대한 건져 관리 화면·복구 안내를 볼 수 있게 한다(기본 관리자는 늘 포함)
+    const raw = await readText(graph, loc, SETTINGS_FILE).catch(() => undefined);
+    const saved = salvageAdmins(raw || '');
+    return saved.length ? { admins: saved } : {};
   }
+}
+
+/** 깨진 설정 파일 글에서 "admins": [ … ] 안의 이름·이메일만 건진다(못 찾으면 빈 목록) */
+export function salvageAdmins(raw: string): IPerson[] {
+  const at = raw.indexOf('"admins"');
+  if (at < 0) return [];
+  const open = raw.indexOf('[', at);
+  if (open < 0) return [];
+  const close = raw.indexOf(']', open);
+  const body = raw.slice(open, close < 0 ? undefined : close);
+  const out: IPerson[] = [];
+  (body.match(/\{[^{}]*\}?/g) || []).forEach((o) => {
+    const email = (o.match(/"email"\s*:\s*"([^"]+)"/) || [])[1];
+    const name = (o.match(/"name"\s*:\s*"([^"]+)"/) || [])[1];
+    if (email && email.indexOf('@') > 0) out.push({ name: name || email, email });
+  });
+  return out;
+}
+
+/** 저장 직전 다시 읽은 설정 파일이 깨져 있을 때 */
+export const SETTINGS_BROKEN_NOW_MSG =
+  '학교 설정 파일이 그사이 손상되어(누군가 직접 고치다 깨졌을 수 있음) 저장하지 않았습니다. 다른 설정이 지워질 수 있어서입니다. 설정 파일을 확인한 뒤 다시 저장해 주세요.';
+export const NO_ADMIN_MSG = '관리자를 한 명 이상 남겨 주세요. 관리자가 없으면 저장하지 않습니다.';
+
+const personKey = (p: IPerson): string => ((p && p.email) || '').trim().toLowerCase() || `name:${((p && p.name) || '').trim()}`;
+
+/**
+ * 사람 목록 3-way 병합: 내가 연 뒤 넣은 사람·뺀 사람만 최신 목록에 반영한다
+ * (두 관리자가 동시에 서로 다른 사람을 넣어도 둘 다 남는다)
+ */
+export function mergePeople(mine: IPerson[], start: IPerson[] | undefined, latest: IPerson[] | undefined): IPerson[] {
+  const base = (start || []).map(personKey);
+  const mineKeys = mine.map(personKey);
+  const removed = base.filter((k) => mineKeys.indexOf(k) < 0);
+  const out = (latest || []).filter((p) => removed.indexOf(personKey(p)) < 0);
+  mine.forEach((p) => {
+    const k = personKey(p);
+    if (base.indexOf(k) < 0 && !out.some((x) => personKey(x) === k)) out.push(p);
+  });
+  return out;
+}
+
+/** 사람 목록 칸(관리자·담당자): 칸 경로 */
+function peoplePaths(s: IAppSettings): string[][] {
+  const out: string[][] = [['admins'], ['classChangeManagers'], ['enrollment', 'managers']];
+  const kinds = Object.keys((s.duty && s.duty.managers) || {});
+  kinds.forEach((k) => out.push(['duty', 'managers', k]));
+  return out;
+}
+function getAt(o: unknown, path: string[]): unknown {
+  let cur = o as Record<string, unknown> | undefined;
+  for (const k of path) {
+    if (!cur || typeof cur !== 'object') return undefined;
+    cur = cur[k] as Record<string, unknown> | undefined;
+  }
+  return cur;
+}
+function setAt(o: Record<string, unknown>, path: string[], v: unknown): void {
+  let cur = o;
+  path.slice(0, -1).forEach((k) => {
+    if (!cur[k] || typeof cur[k] !== 'object') cur[k] = {};
+    cur = cur[k] as Record<string, unknown>;
+  });
+  cur[path[path.length - 1]] = v;
 }
 
 export const SETTINGS_READ_FAILED_MSG =
@@ -284,8 +351,26 @@ export const SETTINGS_READ_FAILED_MSG =
  */
 export async function saveSettings(graph: Graph, data: Pick<IAppData, 'settingsLoc'>, settings: IAppSettings): Promise<IAppSettings> {
   if (settingsUnavailable()) throw new Error(SETTINGS_READ_FAILED_MSG);
-  const latest = (await readJson<IAppSettings>(graph, data.settingsLoc, SETTINGS_FILE)) || {};
+  let latest: IAppSettings;
+  try {
+    const v = await readJson<IAppSettings>(graph, data.settingsLoc, SETTINGS_FILE);
+    latest = v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  } catch (e) {
+    if (e instanceof SyntaxError) throw new Error(SETTINGS_BROKEN_NOW_MSG);
+    throw Object.assign(new Error(`학교 설정을 읽지 못해 저장하지 않았습니다. ${friendlyError(e)}`), { status: (e as { status?: number }).status });
+  }
   const next = mergeChanged(settings, settingsBase, latest);
+  // 관리자·담당자 목록: 통째로 바꾸지 않고 내가 넣고 뺀 차이만 최신 목록에 반영
+  peoplePaths(settings).forEach((path) => {
+    const m = getAt(settings, path);
+    const b = getAt(settingsBase, path);
+    const l = getAt(latest, path);
+    if (!Array.isArray(m) || JSON.stringify(m) === JSON.stringify(b)) return;
+    if (!Array.isArray(l)) return;
+    setAt(next as Record<string, unknown>, path, mergePeople(m as IPerson[], Array.isArray(b) ? (b as IPerson[]) : undefined, l as IPerson[]));
+  });
+  // 관리자 목록을 바꾸는 저장이 관리자 0명이 되면 거절(기본 관리자로 몰래 되돌아가는 일 방지)
+  if (JSON.stringify(settings.admins) !== JSON.stringify(settingsBase.admins) && Array.isArray(next.admins) && !next.admins.length) throw new Error(NO_ADMIN_MSG);
   // 누가 언제 바꿨는지 기록은 칸별로 합친다
   if (latest.changes || settings.changes) {
     const mineCh = settings.changes || {};
@@ -296,7 +381,11 @@ export async function saveSettings(graph: Graph, data: Pick<IAppData, 'settingsL
     });
     next.changes = merged;
   }
-  await writeJson(graph, data.settingsLoc, SETTINGS_FILE, next);
+  try {
+    await writeJson(graph, data.settingsLoc, SETTINGS_FILE, next);
+  } catch (e) {
+    throw Object.assign(new Error(friendlyError(e)), { status: (e as { status?: number }).status });
+  }
   // 화면들은 돌려받은 병합본을 그대로 상태로 쓴다 → 기준도 병합본
   // eslint-disable-next-line require-atomic-updates
   settingsBase = next;
@@ -316,10 +405,18 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
     findSettingsFolder(graph, cfg, driveId),
     mePromise
   ]);
-  const [settings] = await Promise.all([
+  let [settings] = await Promise.all([
     loadSettings(graph, settingsLoc),
     initUserData(graph, settingsLoc, me.mail || me.userPrincipalName || me.id)
   ]);
+  if (settingsReadFailed) {
+    // 설정 파일이 깨졌을 때: 건진 관리자 + 기본 관리자(feedbackEmail)가 관리 타일과 복구 안내를 본다(저장은 막혀 있음)
+    const list = (settings.admins || []).slice();
+    adminList(cfg, {}).forEach((p) => {
+      if (!list.some((x) => personKey(x) === personKey(p))) list.push(p);
+    });
+    settings = { ...settings, admins: list };
+  }
 
   if (settingsUnavailable()) {
     // 설정 위치가 확실하지 않으면 개인 설정·사용 기록도 쓰지 않는다(두 곳으로 갈리는 일 방지)
@@ -451,8 +548,12 @@ export function orderFeatures<T extends { key: string }>(list: T[], order?: stri
   return list.slice().sort((a, b) => rank(a.key) - rank(b.key));
 }
 
+const MODES: FeatureMode[] = ['all', 'managers', 'admin', 'off'];
 export function featureState(settings: IAppSettings, key: string): IFeatureState {
-  const st = (settings.features && settings.features[key]) || DEFAULT_FEATURE[key] || { mode: 'all' };
+  const saved = settings.features && settings.features[key];
+  // 손으로 고치다 깨진 값({} 등, mode가 없거나 틀림)은 없는 것으로 본다
+  const ok = !!saved && typeof saved === 'object' && MODES.indexOf(saved.mode) >= 0;
+  const st = (ok ? saved : undefined) || DEFAULT_FEATURE[key] || { mode: 'all' };
   // 예전 '끔'은 '관리자만'으로 본다(끔 선택지는 1.9.3에서 뺌)
   return st.mode === 'off' ? { ...st, mode: 'admin' } : st;
 }
@@ -494,7 +595,26 @@ export function adminList(cfg: IAppConfig, settings: IAppSettings): IPerson[] {
 /** 관리자인지 */
 export function isAdmin(cfg: IAppConfig, data: Pick<IAppData, 'me' | 'settings'>): boolean {
   const mail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
-  return !!mail && adminList(cfg, data.settings).some((p) => (p.email || '').trim().toLowerCase() === mail);
+  const names = [shortName(data.me.displayName || ''), (data.me.displayName || '').trim()].filter(Boolean);
+  // 이메일이 있으면 이메일로, 없는 항목(손으로 적은 이름만)은 이름으로 비교한다(담당자와 같은 방식)
+  return adminList(cfg, data.settings).some((p) =>
+    p && p.email && p.email.trim() ? !!mail && p.email.trim().toLowerCase() === mail : !!p && !!p.name && names.indexOf(p.name.trim()) >= 0
+  );
+}
+
+/** 이메일이 없는(이름만 있는) 사람: 같은 이름 선생님이 있으면 헷갈릴 수 있어 저장할 때 알린다 */
+export function noEmailPeople(list: IPerson[]): IPerson[] {
+  return list.filter((p) => !p.email || !p.email.trim());
+}
+
+/** 처음 화면 타일 이름·설명 길이 상한 */
+export const TILE_NAME_MAX = 20;
+/** 기본 설명이 110자 안팎이라 그보다 조금 넉넉하게 */
+export const TILE_DESC_MAX = 120;
+export const TILE_WHO_MAX = 30;
+/** 저장할 때 상한을 넘는 글은 뒤를 덜어 낸다(입력 칸도 같은 상한) */
+export function clampText(s: string, max: number): string {
+  return Array.from(s).slice(0, max).join('');
 }
 
 /** 지금 수업 변경 안내 담당자 */

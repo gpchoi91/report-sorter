@@ -66,19 +66,27 @@ export async function removeSub(graph: Graph, loc: IStoreLocation, email: string
   }
 }
 
-async function allSubs(graph: Graph, loc: IStoreLocation): Promise<IDigestSub[]> {
+/** 신청 목록. failed = 읽다 일시 오류가 난 파일 수(이때는 '그만둔 분' 판단을 하지 않는다). 깨진 JSON은 그 신청만 건너뜀 */
+async function allSubs(graph: Graph, loc: IStoreLocation): Promise<{ subs: IDigestSub[]; failed: number }> {
   const dir: IDriveItem | undefined = loc.folderId ? await graph.childAt(loc.driveId, loc.folderId, DIR) : await graph.getItemByPath(loc.driveId, `${loc.path}/${DIR}`);
-  if (!dir) return [];
+  if (!dir) return { subs: [], failed: 0 };
   const kids = (await graph.listChildren(loc.driveId, dir.id)).filter((k) => !k.folder && /\.json$/.test(k.name) && k.name.charAt(0) !== '_');
+  let failed = 0;
   const subs = await pool(kids, 6, async (k) => {
+    let buf: unknown;
     try {
-      const buf = await graph.downloadItem(k, loc.driveId);
+      buf = await graph.downloadItem(k, loc.driveId);
+    } catch {
+      failed++;
+      return undefined;
+    }
+    try {
       return (buf instanceof ArrayBuffer ? JSON.parse(new TextDecoder('utf-8').decode(buf)) : buf) as IDigestSub;
     } catch {
       return undefined;
     }
   });
-  return subs.filter((s): s is IDigestSub => !!s && !!s.email && Array.isArray(s.parts));
+  return { subs: subs.filter((s): s is IDigestSub => !!s && !!s.email && Array.isArray(s.parts)), failed };
 }
 
 // ------------------------------------------------ 보낼 날
@@ -112,16 +120,21 @@ export interface IDigestDay {
   events?: string[];
 }
 
-export function digestHtml(date: string, parts: DigestPart[], v: IDigestDay, link?: string): string {
+/** failed = 이번에 읽지 못한 칸('없음'이 아니라 '불러오지 못함'으로 적는다) */
+export function digestHtml(date: string, parts: DigestPart[], v: IDigestDay, link?: string, failed: DigestPart[] = []): string {
   const has = (p: DigestPart): boolean => parts.indexOf(p) >= 0;
-  const block = (title: string, lines: string[] | undefined, empty: string): string =>
-    `<b>${title}</b><br>${lines && lines.length ? lines.map((l) => `· ${esc(l)}<br>`).join('') : `<span style="color:#888">${esc(empty)}</span><br>`}`;
+  const block = (p: DigestPart, title: string, lines: string[] | undefined, empty: string): string =>
+    `<b>${title}</b><br>${
+      lines && lines.length
+        ? lines.map((l) => `· ${esc(l)}<br>`).join('')
+        : `<span style="color:#888">${esc(failed.indexOf(p) >= 0 ? '불러오지 못했습니다. 앱의 오늘 한눈에서 확인해 주세요.' : empty)}</span><br>`
+    }`;
   const out: string[] = [`<b>📌 오늘 한눈에 · ${esc(dayLabel(date))}</b><br><br>`];
-  if (has('classes')) out.push(block('📚 내 수업', v.classes, '수업이 없습니다.'));
-  if (has('changes')) out.push(block('📅 바뀐 수업', v.changes, '아직 알려진 변경이 없습니다(나중에 생기면 따로 알림이 갑니다).'));
-  if (has('duty')) out.push(block('🧹 내 당번', v.duty, '당번이 없습니다.'));
-  if (has('events')) out.push(block('🏫 학사일정', v.events, '학사일정이 없습니다.'));
-  if (has('meal')) out.push(block('🍚 급식', v.meal, '급식 정보가 없습니다.'));
+  if (has('classes')) out.push(block('classes', '📚 내 수업', v.classes, '수업이 없습니다.'));
+  if (has('changes')) out.push(block('changes', '📅 바뀐 수업', v.changes, '아직 알려진 변경이 없습니다(나중에 생기면 따로 알림이 갑니다).'));
+  if (has('duty')) out.push(block('duty', '🧹 내 당번', v.duty, '당번이 없습니다.'));
+  if (has('events')) out.push(block('events', '🏫 학사일정', v.events, '학사일정이 없습니다.'));
+  if (has('meal')) out.push(block('meal', '🍚 급식', v.meal, '급식 정보가 없습니다.'));
   if (link) out.push(`<br>👉 <a href="${esc(link)}">편의 기능에서 오늘 한눈에 보기</a><br>`);
   out.push('<br><i style="color:#888">※ 신청하신 오늘 한눈에 아침 채팅입니다. 그만 받거나 받을 내용을 바꾸려면 편의 기능 처음 화면의 ‘오늘 한눈에 채팅’ 단추를 누르세요.</i>');
   return out.join('');
@@ -162,11 +175,40 @@ async function itemsOn(env: IDigestEnv, siteId: string, listId: string, date: st
  * 신청한 분들의 아침 채팅을 목록에 맞춘다(없으면 넣고, 바뀌었으면 고치고, 그만둔 분 것은 지움). 이미 보낸 것은 건드리지 않는다.
  * emails를 주면 그분들만, dates를 주면 그날들만.
  */
-export async function refreshDigests(env: IDigestEnv, opt: { emails?: string[]; dates?: string[] } = {}): Promise<{ added: number; updated: number; removed: number }> {
+/** 이 창 안에서 갱신이 겹치지 않게 차례로(신청 직후 갱신 + 하루 첫 갱신이 동시에 도는 일 방지) */
+let queue: Promise<unknown> = Promise.resolve();
+
+export function refreshDigests(env: IDigestEnv, opt: { emails?: string[]; dates?: string[] } = {}): Promise<{ added: number; updated: number; removed: number }> {
+  const run = queue.then(() => refreshNow(env, opt));
+  queue = run.catch(() => undefined);
+  return run;
+}
+
+/** 같은 Title(같은 사람·같은 날)이 둘 이상이면 하나만 남긴다(다른 기기에서 동시에 갱신한 경우). 이미 보낸 것이 있으면 그것을 남김 */
+async function dedupe(env: IDigestEnv, siteId: string, listId: string, date: string): Promise<number> {
+  const items = (await itemsOn(env, siteId, listId, date)).filter((x) => isDigestTitle(x.fields.Title));
+  const byTitle = new Map<string, IListItem[]>();
+  items.forEach((x) => byTitle.set(x.fields.Title as string, (byTitle.get(x.fields.Title as string) || []).concat(x)));
+  let n = 0;
+  for (const list of Array.from(byTitle.values())) {
+    if (list.length < 2) continue;
+    // 남길 것: 보낸 것 우선, 그다음 먼저 만든 것(id가 작은 것). 어느 기기에서 돌아도 같은 것을 고른다
+    const sorted = list.slice().sort((a, b) => (a.fields.Sent === b.fields.Sent ? Number(a.id) - Number(b.id) || (a.id < b.id ? -1 : 1) : a.fields.Sent ? -1 : 1));
+    for (const it of sorted.slice(1)) {
+      if (it.fields.Sent) continue;
+      // 다른 기기가 먼저 지웠으면(404) 그냥 넘어간다
+      await env.graph.call('DELETE', `/sites/${siteId}/lists/${listId}/items/${it.id}`).then(() => n++, () => undefined);
+    }
+  }
+  return n;
+}
+
+async function refreshNow(env: IDigestEnv, opt: { emails?: string[]; dates?: string[] }): Promise<{ added: number; updated: number; removed: number }> {
   const { graph, config, data } = env;
   const loc = data.settingsLoc;
   const only = opt.emails ? opt.emails.map((e) => e.toLowerCase()) : undefined;
-  const subs = (await allSubs(graph, loc)).filter((s) => !only || only.indexOf(s.email.toLowerCase()) >= 0);
+  const all = await allSubs(graph, loc);
+  const subs = all.subs.filter((s) => !only || only.indexOf(s.email.toLowerCase()) >= 0);
   const cut = digestDates(new Date(), 1)[0] || isoDate(new Date());
   const dates = (opt.dates || digestDates(new Date())).filter((d) => d >= cut);
   const res = { added: 0, updated: 0, removed: 0 };
@@ -174,13 +216,19 @@ export async function refreshDigests(env: IDigestEnv, opt: { emails?: string[]; 
   const need = (p: DigestPart): boolean => subs.some((s) => s.parts.indexOf(p) >= 0);
   const neis = data.settings.neis;
   const useNeis = hasNeis(neis);
-  const schedule = need('classes') ? await loadSchedule(graph, config, data).catch(() => undefined) : undefined;
-  const book = need('duty') ? await new DutyStore(graph, loc, data.settings.files && data.settings.files.duty).load().catch(() => undefined) : undefined;
+  // 읽지 못한 칸(일시 오류)은 '없음'과 구분한다: 이미 적어 둔 글은 그대로 두고, 새 글에는 '불러오지 못함'
+  const failed: DigestPart[] = [];
+  const fail = (p: DigestPart): undefined => {
+    if (failed.indexOf(p) < 0) failed.push(p);
+    return undefined;
+  };
+  const schedule = need('classes') ? await loadSchedule(graph, config, data).catch(() => fail('classes')) : undefined;
+  const book = need('duty') ? await new DutyStore(graph, loc, data.settings.files && data.settings.files.duty).load().catch(() => fail('duty')) : undefined;
   const events =
     hasCalendar(neis, data.settings.schoolCal) && (need('events') || useNeis)
       ? await loadCalendarEvents(neis, data.settings.schoolCal, dates[0], dates[dates.length - 1], storedCalLoader((rel) => readJson<IStoredCal>(graph, loc, rel), data.settings.schoolCal && data.settings.schoolCal.file))
           .then((r) => r.ev)
-          .catch(() => undefined)
+          .catch(() => fail('events'))
       : undefined;
   const { siteId, listId } = await remindList(env);
 
@@ -188,7 +236,14 @@ export async function refreshDigests(env: IDigestEnv, opt: { emails?: string[]; 
     // NEIS 휴업일이면 보내지 않는다
     if (events && events[date] && events[date].off) continue;
     const items = await itemsOn(env, siteId, listId, date);
-    const meals = useNeis && need('meal') ? await loadMeals(neis!, date).catch(() => undefined) : undefined;
+    const dayFailed = failed.slice();
+    const meals =
+      useNeis && need('meal')
+        ? await loadMeals(neis!, date).catch(() => {
+            dayFailed.push('meal');
+            return undefined;
+          })
+        : undefined;
     const day = new Date(`${date}T00:00:00`).getDay() - 1;
     const mine = new Map<string, IListItem>();
     items.filter((x) => isDigestTitle(x.fields.Title)).forEach((x) => mine.set(x.fields.Title as string, x));
@@ -200,6 +255,7 @@ export async function refreshDigests(env: IDigestEnv, opt: { emails?: string[]; 
       return out;
     };
     const keep: string[] = [];
+    const toAdd: { title: string; email: string; html: string }[] = [];
     for (const s of subs) {
       const email = s.email.toLowerCase();
       const title = digestTitle(email, date);
@@ -216,18 +272,30 @@ export async function refreshDigests(env: IDigestEnv, opt: { emails?: string[]; 
         return `${d.kind.short} ${d.slot}${desc ? ` (${desc})` : ''}`;
       });
       if (events && events[date]) v.events = events[date].name.split(', ');
-      const html = digestHtml(date, s.parts, v, env.link);
+      const myFailed = dayFailed.filter((p) => s.parts.indexOf(p) >= 0);
+      const html = digestHtml(date, s.parts, v, env.link, myFailed);
       const cur = mine.get(title);
       if (cur) {
-        if (!cur.fields.Sent && cur.fields.Message !== html) {
+        // 이번에 못 읽은 칸이 있으면 이미 맞게 적어 둔 글을 덮어쓰지 않는다
+        if (!cur.fields.Sent && cur.fields.Message !== html && !myFailed.length) {
           await graph.call('PATCH', `/sites/${siteId}/lists/${listId}/items/${cur.id}/fields`, { Message: html });
           res.updated++;
         }
-      } else {
-        await graph.addListItem(siteId, listId, { Title: title, NotifyDate: date, ToEmail: s.email, Message: html, Sent: false, Sender: '오늘 한눈에' });
+      } else toAdd.push({ title, email: s.email, html });
+    }
+    if (toAdd.length) {
+      // 넣기 직전에 한 번 더 본다(그사이 다른 기기가 넣었을 수 있음)
+      const now = new Set((await itemsOn(env, siteId, listId, date)).map((x) => x.fields.Title));
+      for (const a of toAdd) {
+        if (now.has(a.title)) continue;
+        await graph.addListItem(siteId, listId, { Title: a.title, NotifyDate: date, ToEmail: a.email, Message: a.html, Sent: false, Sender: '오늘 한눈에' });
         res.added++;
       }
+      // 그래도 동시에 넣어 같은 글이 둘이 되었으면 하나만 남긴다
+      await dedupe(env, siteId, listId, date).catch(() => 0);
     }
+    // 신청 파일을 다 읽지 못했으면 '그만둔 분' 판단이 틀릴 수 있어 지우지 않는다
+    if (all.failed) continue;
     // 그만둔 분(이번에 맞춘 범위 안)의 아직 안 간 것은 지운다
     for (const [title, it] of Array.from(mine.entries())) {
       if (keep.indexOf(title) >= 0 || it.fields.Sent) continue;
@@ -241,11 +309,30 @@ export async function refreshDigests(env: IDigestEnv, opt: { emails?: string[]; 
 }
 
 /** 앱을 열 때: 오늘 아직 아무도 맞추지 않았으면 모두의 것을 맞춘다(뒤에서 조용히) */
-export async function dailyDigestRefresh(env: IDigestEnv): Promise<void> {
+/** 잠금을 쓴 뒤 다시 읽기까지 기다리는 시간(다른 기기의 쓰기가 먼저 끝나도록) */
+let lockSettleMs = 700;
+/** 테스트용 */
+export function setLockSettle(ms: number): void {
+  lockSettleMs = ms;
+}
+let dailyRun: Promise<void> | undefined;
+
+export function dailyDigestRefresh(env: IDigestEnv): Promise<void> {
+  // 이 창 안에서 두 번 불려도 한 번만
+  if (!dailyRun) dailyRun = dailyNow(env).finally(() => (dailyRun = undefined));
+  return dailyRun;
+}
+
+async function dailyNow(env: IDigestEnv): Promise<void> {
   const loc = env.data.settingsLoc;
   const today = isoDate(new Date());
-  const lock = await readJson<{ day: string; at: string }>(env.graph, loc, LOCK).catch(() => undefined);
+  const lock = await readJson<{ day: string; at: string; by?: string }>(env.graph, loc, LOCK).catch(() => undefined);
   if (lock && lock.day === today) return;
-  await writeJson(env.graph, loc, LOCK, { day: today, at: new Date().toISOString() });
+  // 잠금에 내 표시를 적고 다시 읽어 내 것일 때만 돈다(여러 분이 동시에 열어도 대부분 한 명만)
+  const by = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  await writeJson(env.graph, loc, LOCK, { day: today, at: new Date().toISOString(), by });
+  if (lockSettleMs > 0) await new Promise((resolve) => setTimeout(resolve, lockSettleMs));
+  const back = await readJson<{ day: string; by?: string }>(env.graph, loc, LOCK).catch(() => undefined);
+  if (back && back.day === today && back.by && back.by !== by) return;
   await refreshDigests(env);
 }
