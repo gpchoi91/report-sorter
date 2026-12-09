@@ -1,3 +1,4 @@
+/* eslint-disable max-lines */
 import * as React from 'react';
 import { refreshDigests } from '../services/todayDigest';
 import { IStoredCal, storedCalLoader } from '../services/schoolCal';
@@ -560,6 +561,7 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
   const theirs = to ? dutiesOf(ctx.book.days, to, ctx.today).filter((d) => d.kind === duty.kind && d.date !== duty.date) : [];
   // 요청 채팅은 이 지도 담당자에게만(관리자에게는 보내지 않음). 담당자가 없으면 채팅 없이 기록만
   const receivers: IPerson[] = dutyManagers(ctx.data.settings, duty.kind.key);
+  useFreshRequests(ctx);
   // 같은 선생님·같은 날을 건드리는, 처리 기다리는 다른 요청(예: B→A 맞바꾸기 대기 중에 C도 A의 같은 날을 요청)
   const overlap =
     mode === 'pick' && to
@@ -650,7 +652,7 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
             <Dropdown
               label="맞바꿀 날짜"
               selectedKey={swap}
-              options={[{ key: '', text: '맞바꾸지 않음(대신 서 주심)' }, ...theirs.map((d) => ({ key: d.date, text: `${dayLabel(d.date)} ${d.slot}${busyDay(d.date) ? ' · ⏳ 다른 요청 대기 중' : ''}` }))]}
+              options={[{ key: '', text: '맞바꾸지 않음(대신 서 주심)' }, ...theirs.map((d) => ({ key: d.date, text: `${dayLabel(d.date)} ${d.slot}${busyDay(d.date) ? ' ⏳대기' : ''}` }))]}
               onChange={(_, o) => setSwap(o ? String(o.key) : '')}
             />
           )}
@@ -661,13 +663,13 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
           )}
           {overlap.length > 0 && (
             <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-              <b>처리를 기다리는 다른 요청과 겹칩니다.</b>
-              <ul style={{ margin: '4px 0', paddingLeft: 18 }}>
+              <b>먼저 온 다른 요청과 겹칩니다.</b>
+              <ul className={styles.overlapList}>
                 {overlap.map((x) => (
                   <li key={x.id}>{overlapText(x)}</li>
                 ))}
               </ul>
-              그래도 보낼 수 있지만, 담당자가 먼저 처리한 요청대로 당번표가 바뀝니다. 그 때문에 이 요청을 처리할 수 없게 되면 자동으로 거절되고 채팅으로 알려 드립니다.
+              보낼 수는 있지만, 담당자가 먼저 처리한 요청대로 당번표가 바뀝니다. 그러면 이 요청은 자동 거절되고 채팅으로 알려 드립니다.
             </MessageBar>
           )}
           <p className={styles.muted}>바꿀 선생님과 먼저 이야기해 두시면 담당자가 빨리 처리할 수 있습니다.</p>
@@ -834,6 +836,7 @@ function RequestsTab(ctx: ICtx): React.ReactElement {
         <div className={styles.ccCards} style={{ maxHeight: 'none' }}>
           {pending.map((r) => {
             const k = kindOf(r.kind);
+            const ov = overlappingRequests(r, pending);
             const past = r.date < ctx.today;
             return (
               <div key={r.id} className={styles.ccCard} style={{ cursor: 'default', borderLeft: `4px solid ${k ? k.color : '#999'}` }}>
@@ -844,9 +847,7 @@ function RequestsTab(ctx: ICtx): React.ReactElement {
                   </span>
                   <span className={styles.roleTag}>{r.slot}</span>
                   {past && <span className={`${styles.roleTag} ${styles.roleOriginal}`}>지난 날짜</span>}
-                  {overlappingRequests(r, pending).length > 0 && (
-                    <span className={`${styles.roleTag} ${styles.roleOriginal}`}>⚠️ 겹치는 요청 {overlappingRequests(r, pending).length}건</span>
-                  )}
+                  {ov.length > 0 && <span className={`${styles.roleTag} ${styles.roleChanged}`}>겹침 {ov.length}건</span>}
                   <span className={styles.ccStatus}>
                     <button type="button" className={styles.pillBtn} onClick={() => setAct({ r, accept: true })}>
                       ✅ 수락
@@ -858,11 +859,10 @@ function RequestsTab(ctx: ICtx): React.ReactElement {
                 </div>
                 <div className={styles.ccLines} style={{ marginLeft: 4 }}>
                   요청: <b>{r.from}</b> 선생님 ({r.at}) · 방법: <b>{howText(r)}</b>
-                  {overlappingRequests(r, pending).map((x) => (
-                    <React.Fragment key={x.id}>
-                      <br />
-                      <span className={styles.muted}>⚠️ 겹침: {overlapText(x)}</span>
-                    </React.Fragment>
+                  {ov.map((x) => (
+                    <span key={x.id} className={styles.overlapLine}>
+                      겹침: {overlapText(x)}
+                    </span>
                   ))}
                   {r.reason && (
                     <>
@@ -929,7 +929,21 @@ function RequestsTab(ctx: ICtx): React.ReactElement {
   );
 }
 
-const AUTO_REJECT = '먼저 처리된 다른 변경 요청 때문에 당번표가 바뀌어 이 요청은 처리할 수 없게 되었습니다. 필요하면 지금 당번표를 보고 다시 요청해 주세요.';
+const AUTO_REJECT = '당번표가 바뀌어(먼저 처리된 다른 요청 등) 이 요청은 처리할 수 없게 되었습니다. 필요하면 당번표를 확인하고 다시 요청해 주세요.';
+
+/** 요청 창·처리 창을 열 때 엑셀의 최신 요청·당번표를 다시 읽는다(화면을 오래 열어 둔 사이 들어온 요청도 겹침 안내에 넣기) */
+function useFreshRequests(ctx: ICtx): void {
+  React.useEffect(() => {
+    let live = true;
+    ctx.store
+      .load()
+      .then(() => live && ctx.refresh())
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
+}
 
 function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismiss: () => void; onDone: (m: { ok: boolean; text: string }) => void }): React.ReactElement {
   const { ctx, r, accept } = p;
@@ -941,7 +955,9 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
   const needPick = accept && !r.to;
   const stillValid = requestStillValid(r, ctx.book.days);
   const doubles = accept && to ? doubleBooked(r, ctx.book.days, to) : [];
-  const others = overlappingRequests(r, ctx.book.requests);
+  // 담당자에게 맡긴 요청은 담당자가 고른 선생님 기준으로 본다
+  const others = overlappingRequests({ ...r, to }, ctx.book.requests);
+  useFreshRequests(ctx);
   const go = async (): Promise<void> => {
     if (accept && !to) {
       setErr('대신 설 선생님을 골라 주세요.');
@@ -972,6 +988,7 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
       const failed: string[] = [];
       // 이번 수락으로 처리할 수 없게 된 겹치는 대기 요청은 자동으로 거절하고 요청한 분께 알린다
       let auto = '';
+      const autoFailed: string[] = [];
       if (accept) {
         const cur = ctx.store.book || ctx.book;
         const stale = overlappingRequests(done, cur.requests).filter((x) => !requestStillValid(x, cur.days));
@@ -986,10 +1003,12 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
               failed.push(y.from);
             }
           } catch {
-            /* 이미 처리됐거나 줄이 바뀜: 목록에 그대로 남아 담당자가 처리 */
+            // 이미 처리됐거나 연결 오류: 목록에 남아 있으니 담당자가 직접 거절
+            autoFailed.push(x.from);
           }
         }
-        if (n) auto = ` 겹치던 요청 ${n}건은 당번표가 바뀌어 처리할 수 없게 되어 자동으로 거절하고 알렸습니다.`;
+        if (n) auto = ` 겹치던 요청 ${n}건은 당번표가 바뀌어 처리할 수 없어 자동 거절했습니다.`;
+        if (autoFailed.length) auto += ` 자동 거절하지 못한 요청(${autoFailed.join(', ')} 선생님)은 목록에서 직접 거절해 주세요.`;
       }
       if (notify) {
         const o = { accept, by: ctx.myName, answer: answer.trim(), appName: ctx.appName, appLink: ctx.link };
@@ -1004,12 +1023,12 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
         }
       }
       p.onDone({
-        ok: !failed.length,
+        ok: !failed.length && !autoFailed.length,
         text:
           (accept ? `수락했습니다. 당번표를 바꿨습니다(${dayLabel(done.date)} ${done.slot}: ${done.from} → ${done.to}).` : '거절했습니다. 당번은 그대로입니다.') +
           re +
           auto +
-          (notify ? (failed.length ? ` 채팅을 못 보낸 분: ${failed.join(', ')}` : ' 결과를 채팅으로 알렸습니다.') : '')
+          (failed.length ? ` 채팅을 못 보낸 분: ${failed.join(', ')}(직접 알려 주세요)` : notify ? ' 결과를 채팅으로 알렸습니다.' : '')
       });
     } catch (e) {
       setErr((e as Error).message);
@@ -1057,7 +1076,7 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
       )}
       {accept && !stillValid && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline>
-          그사이 당번표가 바뀌어(다른 요청 처리 등) 이 요청대로 바꿀 수 없습니다. 거절해 주세요.
+          그사이 당번표가 바뀌어 이 요청대로 바꿀 수 없습니다. 거절해 주세요.
         </MessageBar>
       )}
       {accept && stillValid && doubles.map((d) => (
@@ -1067,7 +1086,7 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
       ))}
       {accept && stillValid && others.length > 0 && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-          같은 선생님·같은 날을 건드리는 대기 요청이 {others.length}건 있습니다. 수락 후 처리할 수 없게 되는 요청은 자동으로 거절하고 요청한 선생님께 알립니다.
+          같은 날을 건드리는 다른 요청이 {others.length}건 있습니다. 수락하면 처리할 수 없게 되는 요청은 자동 거절하고 알립니다.
         </MessageBar>
       )}
       {!accept && <p style={{ fontSize: 13 }}>당번표는 그대로 두고, 요청한 선생님께 거절했다고 알립니다.</p>}

@@ -241,3 +241,19 @@ describe('겹치는 당번 변경 요청', () => {
     expect(doubleBooked(req('3', 'B', '2026-12-15', 'D', ''), d, 'D')).toEqual([]);
   });
 });
+
+describe('겹침 판정 예외', () => {
+  const base = { kind: '아침 정문지도', date: '2026-12-15', slot: '정문', from: 'B', to: 'A', swapDate: '2026-12-17' };
+  const pend = (o: Partial<IDutyRequest>): IDutyRequest =>
+    ({ row: 0, id: 'x', at: '', fromEmail: '', toEmail: '', reason: '', status: '대기', by: '', byAt: '', answer: '', ...base, ...o } as IDutyRequest);
+  it('이름 표기가 달라도(괄호·선생님·과목) 같은 분으로 본다', () => {
+    expect(overlappingRequests({ ...base, from: 'C', date: '2026-12-16', to: 'A 선생님' }, [pend({ to: 'A(영어)' })])).toHaveLength(1);
+  });
+  it('지도 이름을 모르는 요청끼리는 겹침으로 보지 않는다', () => {
+    expect(overlappingRequests({ ...base, kind: '없는 지도' }, [pend({ kind: '없는 지도', id: 'y' })])).toEqual([]);
+  });
+  it('담당자에게 맡긴 요청(바꿀 선생님 없음)은 요청한 분의 그날만 본다', () => {
+    expect(overlappingRequests({ ...base, to: '', swapDate: '', from: 'A', date: '2026-12-17' }, [pend({})])).toHaveLength(1);
+    expect(overlappingRequests({ ...base, to: '', swapDate: '', from: 'D', date: '2026-12-18' }, [pend({})])).toEqual([]);
+  });
+});

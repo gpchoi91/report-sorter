@@ -456,7 +456,9 @@ type IReqDraft = Pick<IDutyRequest, 'kind' | 'date' | 'slot' | 'from' | 'to' | '
 function touched(r: IReqDraft): string[] {
   const out: string[] = [];
   const add = (name: string, date: string): void => {
-    if (name && date) out.push(`${name.replace(/\(.*\)|\s|선생님/g, '')}|${date}`);
+    // sameTeacher와 같은 기준: 괄호·'선생님'을 빼고 첫 낱말(예: '홍길동 영어' → 홍길동)
+    const n = name.replace(/\(.*\)|선생님/g, ' ').trim().split(/[\s,/·]+/)[0];
+    if (n && date) out.push(`${n}|${date}`);
   };
   add(r.from, r.date);
   add(r.to, r.date);
@@ -474,6 +476,7 @@ function touched(r: IReqDraft): string[] {
 export function overlappingRequests(r: IReqDraft, requests: IDutyRequest[]): IDutyRequest[] {
   const mine = touched(r);
   const k = kindOf(r.kind);
+  if (!k) return [];
   return requests.filter(
     (x) => x.status === '대기' && (!r.id || x.id !== r.id) && kindOf(x.kind) === k && touched(x).some((t) => mine.indexOf(t) >= 0)
   );
