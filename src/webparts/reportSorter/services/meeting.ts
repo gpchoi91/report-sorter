@@ -87,7 +87,8 @@ export function meetingWhen(d: Pick<IMeetingDraft, 'date' | 'start' | 'minutes'>
   const [y, m, day] = d.date.split('-').map(Number);
   const w = DOW[new Date(y, m - 1, day).getDay()];
   const s = toMin(d.start);
-  return `${m}월 ${day}일(${w}) ${fromMin(s)}~${fromMin((s + d.minutes) % (24 * 60))}`;
+  const end = s + d.minutes;
+  return `${m}월 ${day}일(${w}) ${fromMin(s)}~${end >= 24 * 60 ? '다음 날 ' : ''}${fromMin(end % (24 * 60))}`;
 }
 
 /** 월=0 … 금=4, 주말이면 -1 */
@@ -97,13 +98,18 @@ export function weekdayIndex(date: string): number {
   return w >= 1 && w <= 5 ? w - 1 : -1;
 }
 
+/** 모임 제목 한도(Outlook 제목 255자) */
+export const MAX_TITLE = 255;
+
 /** 입력을 확인해 문제를 돌려준다(없으면 undefined) */
 export function draftProblem(d: IMeetingDraft, now: Date = new Date()): string | undefined {
   if (!d.title.trim()) return '모임 제목을 적어 주세요.';
+  if (d.title.trim().length > MAX_TITLE) return `모임 제목이 너무 깁니다. ${MAX_TITLE}자까지 적어 주세요.`;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(d.date)) return '날짜를 골라 주세요.';
   const s = toMin(d.start);
   if (isNaN(s)) return '시작 시각을 골라 주세요.';
   if (!(d.minutes > 0)) return '모임 시간을 골라 주세요.';
+  if (d.minutes > 24 * 60) return '모임 시간은 하루(24시간)까지입니다.';
   const [y, m, day] = d.date.split('-').map(Number);
   if (new Date(y, m - 1, day, 0, s).getTime() < now.getTime() - 60000) return '이미 지난 시각입니다.';
   return undefined;

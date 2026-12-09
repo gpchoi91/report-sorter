@@ -757,6 +757,7 @@
   &.st_fail { background: var(--rs-bad-soft); color: var(--rs-bad); }
   &.st_sending { outline: 2px solid var(--rs-accent); }
   &.st_wait { opacity: .75; }
+  &.st_skip { opacity: .75; outline: 1px dashed var(--rs-muted); }
 }
 .dark .selChip.st_ok { background: #1f3b2b; color: #92c353; }
 .composeTools { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
