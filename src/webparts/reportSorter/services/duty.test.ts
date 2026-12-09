@@ -1,4 +1,9 @@
 import {
+  doubleBooked,
+  IDutyDay,
+  IDutyRequest,
+  overlappingRequests,
+  requestStillValid,
   DUTY_KINDS,
   dayLabel,
   dutyCounts,
@@ -193,5 +198,46 @@ describe('엑셀 날짜 숫자 일시', () => {
     const cur = { '2026-12-07': { a: '없음', b: '' } };
     expect(rotate(['2026-12-07'], ['a', 'b'], ['김가'], cur, false)).toEqual({ '2026-12-07': { b: '김가' } });
     expect(dutyCounts([{ date: '2026-12-07', name: '없음' }], ['김가'], { from: '2026-12-01', to: '2026-12-31' })).toEqual([{ name: '김가', month: 0, year: 0 }]);
+  });
+});
+
+
+describe('겹치는 당번 변경 요청', () => {
+  const day = (date: string, cells: Record<string, string>): IDutyDay => ({ date, cells, rows: {}, note: '' });
+  // A: 12/17 정문, B: 12/15 정문, C: 12/16 정문
+  const days = [
+    day('2026-12-15', { [sk('gate', '정문')]: 'B' }),
+    day('2026-12-16', { [sk('gate', '정문')]: 'C' }),
+    day('2026-12-17', { [sk('gate', '정문')]: 'A' })
+  ];
+  const req = (id: string, from: string, date: string, to: string, swapDate: string, status: IDutyRequest['status'] = '대기'): IDutyRequest => ({
+    row: 0, id, at: '', kind: '아침 정문지도', date, slot: '정문', from, fromEmail: '', to, toEmail: '', swapDate, reason: '', status, by: '', byAt: '', answer: ''
+  });
+  const bToA = req('1', 'B', '2026-12-15', 'A', '2026-12-17');
+
+  it('B→A 맞바꾸기가 대기 중일 때 C가 A의 같은 날로 요청하면 겹친다고 알려 준다', () => {
+    const cToA = { kind: '아침 정문지도', date: '2026-12-16', slot: '정문', from: 'C', to: 'A', swapDate: '2026-12-17' };
+    expect(overlappingRequests(cToA, [bToA]).map((x) => x.id)).toEqual(['1']);
+  });
+  it('처리 끝난 요청·다른 지도·관계없는 날은 겹침이 아니다', () => {
+    const other = { kind: '아침 정문지도', date: '2026-12-16', slot: '정문', from: 'C', to: 'D', swapDate: '' };
+    expect(overlappingRequests(other, [bToA])).toEqual([]);
+    expect(overlappingRequests({ ...other, to: 'A', swapDate: '2026-12-17' }, [{ ...bToA, status: '수락' }])).toEqual([]);
+    expect(overlappingRequests({ ...other, kind: '중식지도', to: 'A', swapDate: '2026-12-17' }, [bToA])).toEqual([]);
+  });
+  it('B→A를 먼저 수락해 당번표가 바뀌면 C→A(같은 날 맞바꾸기)는 처리할 수 없는 요청이 된다', () => {
+    const cToA = req('2', 'C', '2026-12-16', 'A', '2026-12-17');
+    expect(requestStillValid(cToA, days)).toBe(true);
+    const after = [
+      day('2026-12-15', { [sk('gate', '정문')]: 'A' }),
+      day('2026-12-16', { [sk('gate', '정문')]: 'C' }),
+      day('2026-12-17', { [sk('gate', '정문')]: 'B' })
+    ];
+    expect(requestStillValid(cToA, after)).toBe(false);
+  });
+  it('같은 날 같은 지도 두 자리를 서게 되면 경고한다', () => {
+    const d = [day('2026-12-15', { [sk('gate', '정문')]: 'B', [sk('gate', '상생문')]: 'A' })];
+    expect(doubleBooked(req('3', 'B', '2026-12-15', 'A', ''), d, 'A')[0]).toMatch(/이미 아침 정문지도 상생문/);
+    expect(doubleBooked(req('3', 'B', '2026-12-15', 'D', ''), d, 'D')).toEqual([]);
   });
 });

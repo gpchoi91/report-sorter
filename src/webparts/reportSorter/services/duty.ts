@@ -450,6 +450,64 @@ export function slotOf(day: IDutyDay | undefined, kind: IDutyKind, name: string)
   return undefined;
 }
 
+type IReqDraft = Pick<IDutyRequest, 'kind' | 'date' | 'slot' | 'from' | 'to' | 'swapDate'> & { id?: string };
+
+/** 요청이 건드리는 '선생님·날짜'(같은 지도 안): 요청한 분의 그날, 바꿀 분의 그날, 맞바꾸면 두 분의 맞바꿀 날 */
+function touched(r: IReqDraft): string[] {
+  const out: string[] = [];
+  const add = (name: string, date: string): void => {
+    if (name && date) out.push(`${name.replace(/\(.*\)|\s|선생님/g, '')}|${date}`);
+  };
+  add(r.from, r.date);
+  add(r.to, r.date);
+  if (r.swapDate) {
+    add(r.to, r.swapDate);
+    add(r.from, r.swapDate);
+  }
+  return out;
+}
+
+/**
+ * 처리 기다리는 다른 요청 중 이 요청과 겹치는 것(같은 지도에서 같은 선생님의 같은 날을 건드림).
+ * 예: B→A 맞바꾸기가 대기 중일 때 C가 A의 같은 날로 맞바꾸기를 요청하면 겹친다.
+ */
+export function overlappingRequests(r: IReqDraft, requests: IDutyRequest[]): IDutyRequest[] {
+  const mine = touched(r);
+  const k = kindOf(r.kind);
+  return requests.filter(
+    (x) => x.status === '대기' && (!r.id || x.id !== r.id) && kindOf(x.kind) === k && touched(x).some((t) => mine.indexOf(t) >= 0)
+  );
+}
+
+/** 지금 당번표로 이 요청을 아직 처리할 수 있나(요청한 분이 그 자리에 그대로 있고, 맞바꿀 날에 상대가 그대로 있음) */
+export function requestStillValid(r: IReqDraft, days: IDutyDay[]): boolean {
+  const kind = kindOf(r.kind);
+  if (!kind) return false;
+  const day = days.find((d) => d.date === r.date);
+  if (!day || !sameTeacher(day.cells[sk(kind.key, r.slot)] || '', r.from)) return false;
+  if (r.swapDate) {
+    const sd = days.find((d) => d.date === r.swapDate);
+    if (!slotOf(sd, kind, r.to)) return false;
+  }
+  return true;
+}
+
+/** 수락하면 한 선생님이 같은 날 같은 지도에 두 자리를 서게 되는지(경고용) */
+export function doubleBooked(r: IReqDraft, days: IDutyDay[], toName: string): string[] {
+  const kind = kindOf(r.kind);
+  if (!kind) return [];
+  const out: string[] = [];
+  const day = days.find((d) => d.date === r.date);
+  const has = slotOf(day, kind, toName);
+  if (has && has !== r.slot) out.push(`${toName} 선생님은 ${dayLabel(r.date)}에 이미 ${kind.name} ${has} 당번이 있습니다.`);
+  if (r.swapDate) {
+    const sd = days.find((d) => d.date === r.swapDate);
+    const mine = slotOf(sd, kind, r.from);
+    if (mine) out.push(`${r.from} 선생님은 ${dayLabel(r.swapDate)}에 이미 ${kind.name} ${mine} 당번이 있습니다.`);
+  }
+  return out;
+}
+
 /** 이름 목록(쉼표·줄바꿈) → 배열 */
 export function splitNames(text: string): string[] {
   return text
