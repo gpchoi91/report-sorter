@@ -251,6 +251,15 @@ async function findSettingsFolder(graph: Graph, cfg: IAppConfig, driveId: string
   return { driveId, path: oldPath };
 }
 
+/** 지금 저장된 학교 설정만 읽어 본다(저장 기준값은 건드리지 않음). 못 읽으면 undefined */
+export async function peekSettings(graph: Graph, loc: IStoreLocation): Promise<IAppSettings | undefined> {
+  try {
+    return (await readJson<IAppSettings>(graph, loc, SETTINGS_FILE)) || {};
+  } catch {
+    return undefined;
+  }
+}
+
 async function loadSettings(graph: Graph, loc: IStoreLocation): Promise<IAppSettings> {
   try {
     const v = await readJson<IAppSettings>(graph, loc, SETTINGS_FILE);

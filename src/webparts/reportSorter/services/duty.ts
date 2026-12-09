@@ -624,7 +624,7 @@ export function decisionHtml(
   r: Pick<IDutyRequest, 'kind' | 'date' | 'slot' | 'from' | 'to' | 'swapDate'>,
   o: { accept: boolean; by: string; answer?: string; forTo?: boolean; appName: string; appLink?: string }
 ): string {
-  const auto = o.by === AUTO_BY;
+  const auto = o.by === AUTO_BY && o.accept;
   const title = o.accept ? (auto ? '✅ <b>[지도 당번 변경 자동 허락]</b>' : '✅ <b>[지도 당번 변경 수락]</b>') : '↩️ <b>[지도 당번 변경 거절]</b>';
   const duty = `${esc(dayLabel(r.date))} ${esc(r.kind)} (${esc(r.slot)})`;
   let body: string;
@@ -640,8 +640,10 @@ export function decisionHtml(
   return (
     `<p>${title}</p><p>${body}</p>` +
     (auto
-      ? `<p>${o.answer ? `${nl(o.answer)}<br/>` : ''}처리: 자동 허락(담당자 확인 없이 바로 반영)</p>`
-      : o.answer
+      ? `<p>${o.answer ? `${nl(o.answer)}<br/>` : ''}처리: 자동 허락</p>`
+      : o.by === AUTO_BY
+        ? `<p>${o.answer ? nl(o.answer) : ''}</p>`
+        : o.answer
         ? `<p>담당 ${esc(o.by)} 선생님: ${nl(o.answer)}</p>`
         : `<p>처리: ${esc(o.by)} 선생님</p>`) +
     linkLine(o.appName, o.appLink, '내 당번 보기') +
@@ -654,7 +656,7 @@ export function autoInfoHtml(r: Pick<IDutyRequest, 'kind' | 'date' | 'slot' | 'f
   const what = r.swapDate
     ? `${esc(r.from)} 선생님 ${esc(dayLabel(r.date))} (${esc(r.slot)}) ↔ ${esc(r.to)} 선생님 ${esc(dayLabel(r.swapDate))} 맞바꾸기`
     : `${esc(dayLabel(r.date))} (${esc(r.slot)}) ${esc(r.from)} 선생님 대신 ${esc(r.to)} 선생님`;
-  return `<p>ℹ️ <b>[${esc(r.kind)} 변경 자동 허락]</b></p><p>${what}</p><p>자동 허락이 켜져 있어 담당자 확인 없이 당번표에 반영했습니다(참고용 안내).</p>${linkLine(o.appName, o.appLink, '변경 요청 보기')}${FOOT}`;
+  return `<p>ℹ️ <b>[${esc(r.kind)} 변경 자동 허락]</b></p><p>${what}</p><p>자동 허락이 켜져 있어 담당자 확인 없이 반영했습니다. 따로 처리할 일은 없습니다(참고용).</p>${linkLine(o.appName, o.appLink, '변경 요청 보기')}${FOOT}`;
 }
 
 export interface INoticeLine {
@@ -1020,7 +1022,7 @@ export class DutyFile {
     const L = this.book!.reqLayout!;
     const cur = await this.readRequest(r.row);
     if (!cur || cur.id !== r.id) throw new Error('그사이 엑셀의 변경 요청 줄이 바뀌었습니다. 새로 고친 뒤 다시 해 주세요.');
-    if (cur.status !== '대기') throw new Error(`이미 처리된 요청입니다(${cur.status}${cur.by ? `, ${cur.by} 선생님` : ''}).`);
+    if (cur.status !== '대기') throw new Error(`이미 처리된 요청입니다(${cur.status}${cur.by ? `, ${cur.by === AUTO_BY ? AUTO_BY : `${cur.by} 선생님`}` : ''}).`);
     const next = { ...cur, ...patch };
     const v = this.requestRow(next, L);
     await this.writeCells(REQUEST_SHEET, r.row, v.first, [v.values]);

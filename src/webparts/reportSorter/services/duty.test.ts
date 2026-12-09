@@ -272,9 +272,14 @@ describe('자동 허락', () => {
   it('자동 허락 채팅은 제목과 처리 줄이 다르다', () => {
     const h = decisionHtml(r, { accept: true, by: AUTO_BY, forTo: true, appName: '앱' });
     expect(h).toMatch(/자동 허락\]/);
-    expect(h).toMatch(/담당자 확인 없이/);
+    expect(h).toMatch(/처리: 자동 허락/);
     expect(h).not.toMatch(/자동 허락 선생님/);
     expect(autoInfoHtml(r, { appName: '앱' })).toMatch(/맞바꾸기/);
+    // 자동 허락 때문에 밀려 자동 거절된 요청에는 '자동 허락' 처리 줄이 붙지 않는다
+    const rej = decisionHtml(r, { accept: false, by: AUTO_BY, answer: '먼저 처리된 다른 요청 때문에', appName: '앱' });
+    expect(rej).toMatch(/거절/);
+    expect(rej).not.toMatch(/처리: 자동 허락/);
+    expect(rej).not.toMatch(/자동 허락 선생님/);
   });
   it('띄어 쓴 이름과 붙여 쓴 이름도 같은 분으로 본다', () => {
     const pend = { row: 0, id: 'p', at: '', fromEmail: '', toEmail: '', reason: '', status: '대기', by: '', byAt: '', answer: '', ...r, to: '김철수' } as IDutyRequest;
