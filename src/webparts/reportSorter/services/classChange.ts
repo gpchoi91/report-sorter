@@ -1,4 +1,5 @@
 import { DAYS, IScheduleGrid } from './schedule';
+import { holidayTableCovers, offDayOf } from './holidays';
 
 /**
  * 수업 변경 안내: 김태완 선생님이 보내는 두 가지 엑셀을 읽어 '누가 언제 무엇이 바뀌는지'로 바꾼다.
@@ -66,9 +67,10 @@ export function nearestDate(month: number, day: number, today: Date = new Date()
   return best ? dateKey(best) : '';
 }
 
-/** '102' → 1학년 2반, '1110' → 1학년 10반 */
+/** '102' → 1학년 2반, '110' → 1학년 10반, '1-2'·'1-10'·'1학년 2반'도 읽는다 */
 export function parseRoomClass(s: string): { grade: number; cls: number } | undefined {
-  const m = /^([123])(\d{2})$/.exec(s.trim());
+  const t = s.trim();
+  const m = /^([123])(\d{2})$/.exec(t) || /^([123])\s*-\s*(\d{1,2})$/.exec(t) || /^([123])\s*학년\s*(\d{1,2})\s*반$/.exec(t);
   if (!m) return undefined;
   const c = Number(m[2]);
   return c >= 1 ? { grade: Number(m[1]), cls: c } : undefined;
@@ -88,6 +90,106 @@ function normSlot(v: Cell): string {
 
 // ---------------------------------------------------------------- ① 보강수업 현황
 
+/** 제목에서 결강 선생님 이름으로 보면 안 되는 말 */
+const NOT_NAME = /보강|수업|현황|학기|결강|변경|시간|교시|명단/;
+
+/** 제목 'OOOT 보강수업 현황'에서 결강 선생님 이름(한글 2~4자). 못 찾으면 '' */
+export function absentFromTitle(title: string): string {
+  const re = /(?:^|[\s(\[])([가-힣]{2,4}?)\s*(?:T|선생님|교사)?\s*(?:의\s*)?(?:보강|수업)/g;
+  for (let m = re.exec(title); m; m = re.exec(title)) {
+    if (!NOT_NAME.test(m[1])) return m[1];
+    re.lastIndex = m.index + 1;
+  }
+  return '';
+}
+
+/** 교시 칸: '3', '3교시' → [3], '3~4'·'3-4교시' → [3, 4], '3,4' → [3, 4]. 못 읽으면 [] */
+export function parsePeriods(v: string): number[] {
+  const t = v.replace(/교시/g, '').replace(/\s+/g, '');
+  if (/^\d{1,2}$/.test(t)) return Number(t) ? [Number(t)] : [];
+  const range = /^(\d{1,2})[~\-](\d{1,2})$/.exec(t);
+  if (range) {
+    const a = Number(range[1]);
+    const b = Number(range[2]);
+    if (a < 1 || b < a || b - a > 8) return [];
+    const out: number[] = [];
+    for (let p = a; p <= b; p++) out.push(p);
+    return out;
+  }
+  if (/^\d{1,2}([,·/]\d{1,2})+$/.test(t)) return t.split(/[,·/]/).map(Number).filter((n) => n >= 1);
+  return [];
+}
+
+const WEEKEND = ['일', '', '', '', '', '', '토'];
+
+/** 주말·공휴일·학교가 쉬는 날이면 그 까닭(아니면 undefined) */
+export function offDayNote(date: string, offDays?: { [date: string]: string }): string | undefined {
+  const w = parseKey(date).getDay();
+  if (w === 0 || w === 6) return `${WEEKEND[w]}요일`;
+  const o = offDayOf(date, offDays);
+  return o ? o.note : undefined;
+}
+
+/** 날짜마다 주말·공휴일 경고(평일에만 도는 당일 알림이 가지 않는다) */
+export function offDayWarnings(dates: string[], offDays?: { [date: string]: string }): string[] {
+  const out: string[] = [];
+  for (const d of dates) {
+    const note = offDayNote(d, offDays);
+    if (note) out.push(`${dateLabel(d)}은 ${note}입니다. 날짜가 맞는지 확인해 주세요(쉬는 날에는 당일 알림이 가지 않습니다).`);
+    else if (!holidayTableCovers(d)) out.push(`${dateLabel(d)}: 앱의 공휴일 표에 없는 해라 공휴일인지 확인하지 못했습니다.`);
+  }
+  return out;
+}
+
+const changeKey = (c: IChange): string => [c.date, c.period, c.kind, c.teacher, c.other || '', c.before || '', c.after || '', c.grade || '', c.cls || ''].join('|');
+
+/** 똑같은 변경(엑셀에 같은 줄이 두 번 등)은 하나로 */
+export function dedupeChanges(changes: IChange[]): IChange[] {
+  const seen: { [k: string]: boolean } = {};
+  return changes.filter((c) => {
+    const k = changeKey(c);
+    if (seen[k]) return false;
+    seen[k] = true;
+    return true;
+  });
+}
+
+/** 같은 선생님이 같은 날 같은 교시에 서로 다른 반·수업에 들어가면 경고 */
+export function overlapWarnings(changes: IChange[]): string[] {
+  const by: { [k: string]: string[] } = {};
+  for (const c of changes) {
+    if (c.kind === 'out') continue;
+    const k = `${c.date}|${c.period}|${c.teacher}`;
+    const what = c.grade ? `${c.grade}학년 ${c.cls}반` : c.after || '';
+    const l = (by[k] = by[k] || []);
+    if (l.indexOf(what) < 0) l.push(what);
+  }
+  return Object.keys(by)
+    .filter((k) => by[k].length > 1)
+    .sort()
+    .map((k) => {
+      const [date, period, teacher] = k.split('|');
+      return `${teacher} 선생님이 ${dateLabel(date)} ${period}교시에 두 곳(${by[k].join(', ')})으로 겹칩니다. 확인해 주세요.`;
+    });
+}
+
+/** 보강 선생님이 학기 시간표로는 그 시간에 자기 수업이 있으면 경고 */
+export function coverConflictWarnings(changes: IChange[], base: IScheduleGrid | undefined): string[] {
+  if (!base) return [];
+  const out: string[] = [];
+  for (const c of changes) {
+    if (c.kind !== 'cover') continue;
+    const w = parseKey(c.date).getDay();
+    if (w < 1 || w > 5) continue;
+    const row = base.rows.find((r) => r.name === c.teacher);
+    const slot = row && row.slots.find((s) => s.day === w - 1 && s.period === c.period && s.text);
+    if (!slot) continue;
+    const msg = `${c.teacher} 선생님은 ${dateLabel(c.date)} ${c.period}교시에 원래 수업(${slot.text})이 있습니다. 보강이 맞는지 확인해 주세요.`;
+    if (out.indexOf(msg) < 0) out.push(msg);
+  }
+  return out;
+}
+
 export function parseCover(rows: Cell[][], today?: Date): IChangeSet | undefined {
   let h = -1;
   for (let r = 0; r < Math.min(rows.length, 15); r++) {
@@ -106,34 +208,68 @@ export function parseCover(rows: Cell[][], today?: Date): IChangeSet | undefined
   const dateCol = di >= 0 ? di : 0;
 
   let absent = '';
+  let titled = false;
   for (let r = 0; r < h; r++) {
-    const m = /^(\S+?)\s*T?\s*(보강|수업)/.exec(str((rows[r] || [])[0]));
-    if (m) absent = m[1].replace(/T$/, '');
+    const t = str((rows[r] || [])[0]);
+    if (!/보강|수업/.test(t)) continue;
+    titled = true;
+    const a = absentFromTitle(t);
+    if (a) absent = a;
   }
 
   const warnings: string[] = [];
+  if (!absent)
+    warnings.push(
+      titled
+        ? '제목에서 결강 선생님 이름을 찾지 못했습니다(예: "홍길동T 보강수업 현황"). 원래 선생님께 가는 안내는 빠집니다.'
+        : '제목(예: "홍길동T 보강수업 현황")이 없어 결강 선생님을 알 수 없습니다. 원래 선생님께 가는 안내는 빠집니다.'
+    );
   const changes: IChange[] = [];
+  const ambiguous: string[] = [];
   let curDate = '';
   for (let r = h + 1; r < rows.length; r++) {
     const row = rows[r] || [];
     const dv = row[dateCol];
     if (dv !== undefined && dv !== null && str(dv)) {
-      const m = /^(\d{1,2})\s*[./월-]\s*(\d{1,2})/.exec(typeof dv === 'number' ? String(dv) : str(dv));
-      if (m) curDate = nearestDate(Number(m[1]), Number(m[2]), today);
+      const t = typeof dv === 'number' ? String(dv) : str(dv);
+      const full = /^(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})/.exec(t);
+      const m = /^(\d{1,2})\s*[./월-]\s*(\d{1,2})/.exec(t);
+      if (full) {
+        const d = new Date(Number(full[1]), Number(full[2]) - 1, Number(full[3]));
+        curDate = d.getMonth() === Number(full[2]) - 1 ? dateKey(d) : '';
+      } else if (m) {
+        curDate = nearestDate(Number(m[1]), Number(m[2]), today);
+        // 엑셀이 숫자로 저장하면 12.10이 12.1이 된다
+        if (/^\d{1,2}\.[1-3]$/.test(t) && curDate && ambiguous.indexOf(t) < 0) {
+          ambiguous.push(t);
+          warnings.push(`'${t}'은(는) ${dateLabel(curDate)}로 읽었습니다. ${m[1]}월 ${m[2]}0일이면 아래 '날짜 확인'에서 고쳐 주세요.`);
+        }
+      } else curDate = '';
     }
-    const period = Number(str(row[pi]).replace(/교시/, ''));
+    const pv = str(row[pi]);
     const sub = str(row[si]).replace(/\s*(선생님|T)$/, '');
     const room = str(row[ci]);
-    if (!period || !sub) continue;
+    if (!sub) continue;
+    const periods = parsePeriods(pv);
+    if (!periods.length) {
+      if (pv || room) warnings.push(`${r + 1}번째 줄(${sub} 선생님): 교시 '${pv}'를 읽지 못해 건너뜁니다.`);
+      continue;
+    }
+    if (periods.length > 1) warnings.push(`${r + 1}번째 줄: '${pv}'를 ${periods.map((p) => `${p}교시`).join('·')}로 나눠 읽었습니다.`);
     if (!curDate) {
       warnings.push(`${r + 1}번째 줄: 날짜를 알 수 없어 건너뜁니다.`);
       continue;
     }
     const gc = parseRoomClass(room);
-    changes.push({ date: curDate, period, kind: 'cover', teacher: sub, other: absent || undefined, ...(gc || {}) });
-    if (absent) changes.push({ date: curDate, period, kind: 'out', teacher: absent, other: sub, ...(gc || {}) });
+    if (!gc && room) warnings.push(`${r + 1}번째 줄: 반 '${room}'을(를) 읽지 못해 담임 선생님 안내가 빠집니다(예: 102, 1-2).`);
+    for (const period of periods) {
+      changes.push({ date: curDate, period, kind: 'cover', teacher: sub, other: absent || undefined, ...(gc || {}) });
+      if (absent) changes.push({ date: curDate, period, kind: 'out', teacher: absent, other: sub, ...(gc || {}) });
+    }
   }
-  return { format: 'cover', absent: absent || undefined, changes, warnings };
+  const uniq = dedupeChanges(changes);
+  warnings.push(...overlapWarnings(uniq), ...offDayWarnings(changeDates(uniq)));
+  return { format: 'cover', absent: absent || undefined, changes: uniq, warnings };
 }
 
 // ---------------------------------------------------------------- ② 수업변경(주간 시간표)
@@ -208,14 +344,19 @@ export function parseDiff(rows: Cell[][], base: IScheduleGrid | undefined, today
       }
     }
   }
-  return { format: 'diff', changes, warnings };
+  const uniq = dedupeChanges(changes);
+  warnings.push(...offDayWarnings(changeDates(uniq)));
+  return { format: 'diff', changes: uniq, warnings };
 }
 
 /** 엑셀의 모든 시트를 보고 형식을 알아낸다 */
 export function parseChangeWorkbook(sheets: { name: string; rows: Cell[][] }[], base: IScheduleGrid | undefined, today?: Date): IChangeSet {
   for (const s of sheets) {
     const c = parseCover(s.rows, today);
-    if (c && c.changes.length) return c;
+    if (c && c.changes.length) {
+      c.warnings.push(...coverConflictWarnings(c.changes, base));
+      return c;
+    }
   }
   const teacherSheet = sheets.find((s) => s.name.indexOf('교사') >= 0) || sheets[0];
   const ordered = teacherSheet ? [teacherSheet].concat(sheets.filter((s) => s !== teacherSheet)) : sheets;

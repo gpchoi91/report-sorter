@@ -2,7 +2,8 @@ import * as React from 'react';
 import { Checkbox, ChoiceGroup, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, isAdmin, saveSettingsAs } from '../services/config';
-import { Graph } from '../services/graph';
+import { Graph, friendlyError } from '../services/graph';
+import { offDayNote } from '../services/classChange';
 import { shortName } from '../services/classify';
 import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
 import { sameTeacher } from '../services/timetable';
@@ -109,6 +110,8 @@ export function ExamView(props: IProps): React.ReactElement {
     const same = (teachers || []).filter((t) => sameTeacher(name, t.name));
     return same.length === 1 ? same[0] : undefined;
   };
+  /** 명단에 같은 이름이 둘 이상이라 누구에게 보낼지 모름 */
+  const sameNameCount = (name: string): number => (teachers || []).filter((t) => sameTeacher(name, t.name)).length;
 
   const pick = async (f: File): Promise<void> => {
     setParseErr(undefined);
@@ -124,6 +127,7 @@ export function ExamView(props: IProps): React.ReactElement {
       if (!num) throw new Error("감독 번호를 이름으로 바꿀 '넘버' 시트가 없습니다.");
       const p = parseExamSheets(sheetToRows(main), sheetToRows(num), {
         fallbackYear: Number(today.slice(0, 4)),
+        todayMonth: Number(today.slice(5, 7)),
         knownNames: (teachers || []).map((t) => t.name)
       });
       if (!p.people.length) throw new Error('감독 배정을 하나도 찾지 못했습니다. 양식이 맞는지 확인해 주세요.');
@@ -131,7 +135,7 @@ export function ExamView(props: IProps): React.ReactElement {
       setPlan(p);
       setDate(p.date);
       setExamName(p.examName);
-      setSubject(`${examDayLabel(p.date)} ${p.examName} 감독배정표 (${myName} 선생님)`);
+      setSubject(`${p.date ? `${examDayLabel(p.date)} ` : ''}${p.examName} 감독배정표 (${myName} 선생님)`);
       setPreview(p.people[0].name);
     } catch (e) {
       setParseErr((e as Error).message);
@@ -200,13 +204,17 @@ export function ExamView(props: IProps): React.ReactElement {
   };
 
   const run = async (): Promise<void> => {
-    if (!plan || !file || !date) return;
+    if (!plan || !file) return;
+    if (!date) return setResult({ ok: false, text: '시험 날을 찾지 못했습니다. 위 \'시험 날\'에서 날짜를 골라 주세요.' });
     if ((personal === 'morning' && !canReserve(date, personalTime, today)) || (chWhen === 'morning' && !canReserve(date, chTime, today)))
       return setResult({ ok: false, text: `${examDayLabel(date)} 예약은 걸 수 없습니다(이미 지났거나 예약 시각 10분 전이 지났습니다). 시간을 늦추거나 '지금 보내기'를 골라 주세요.` });
     const needFile = chWhen !== 'none' || (personal !== 'none' && attachPersonal);
     if (needFile && !channel) return setResult({ ok: false, text: '감독배정표를 올릴 채널을 먼저 정해 주세요(개인 채팅에 붙이는 파일도 채널 파일에 올립니다).' });
     const targets = plan.people.map((p) => ({ p, t: teacherOf(p.name) }));
     const missing = targets.filter((x) => !x.t).map((x) => x.p.name);
+    const twins = missing.filter((n) => sameNameCount(n) > 1);
+    const noAccount = missing.filter((n) => twins.indexOf(n) < 0);
+    const off = offDayNote(date, data.settings.duty && data.settings.duty.offDays);
     const old = (await sender.itemsOn(date).catch(() => [] as IExamItem[])).filter((x) => !x.sent);
     const what = [
       personal !== 'none' ? `개인 채팅 ${targets.length - missing.length}명(${personal === 'morning' ? `시험 날 ${timeLabel(personalTime)} 예약` : '지금 보내기'})` : '',
@@ -217,10 +225,12 @@ export function ExamView(props: IProps): React.ReactElement {
     if (!what) return;
     const ok = await ask(
       `${examDayLabel(date)} ${examName} 감독 안내: ${what}.` +
-        (missing.length ? `\n계정을 찾지 못해 못 보내는 분: ${missing.join(', ')}` : '') +
+        (off ? `\n⚠ ${examDayLabel(date)}은 ${off}입니다. 시험 날이 맞는지 확인해 주세요(쉬는 날에는 예약 알림이 가지 않습니다).` : '') +
+        (noAccount.length ? `\n계정을 찾지 못해 못 보내는 분: ${noAccount.join(', ')}` : '') +
+        (twins.length ? `\n명단에 같은 이름이 여럿이라 못 보내는 분(직접 알려 주세요): ${twins.join(', ')}` : '') +
         (old.length
           ? replaceOld
-            ? `\n이 날 이미 걸어 둔 감독 예약 ${old.length}건(보내기 전)은 지우고 새로 겁니다.`
+            ? `\n이 날 이미 걸어 둔 감독 예약 ${old.length}건(보내기 전)은 새로 건 뒤에 지웁니다.`
             : `\n이 날 이미 걸어 둔 감독 예약 ${old.length}건(보내기 전)은 그대로 두고 새로 더 겁니다.`
           : ''),
       '진행'
@@ -230,7 +240,6 @@ export function ExamView(props: IProps): React.ReactElement {
     setResult(undefined);
     try {
       if (personal === 'morning' || chWhen === 'morning') await sender.ensureTimeColumn();
-      if (replaceOld) for (const x of old) await sender.remove(x.id);
       let uploaded: Awaited<ReturnType<ExamSender['uploadToChannel']>> | undefined;
       const warn: string[] = [];
       if (needFile && channel) uploaded = await sender.uploadToChannel(channel, file.name, file.data);
@@ -253,6 +262,9 @@ export function ExamView(props: IProps): React.ReactElement {
       }
       let n = 0;
       const failed: string[] = [];
+      /** 새로 보내지 못한 사람(이메일). 이분들의 이전 예약은 지우지 않는다 */
+      const failedEmails: string[] = [];
+      let channelDone = chWhen === 'none';
       if (personal !== 'none')
         for (const { p, t } of targets) {
           if (!t) continue;
@@ -264,6 +276,7 @@ export function ExamView(props: IProps): React.ReactElement {
             n++;
           } catch {
             failed.push(p.name);
+            failedEmails.push(t.email.toLowerCase());
           }
         }
       if (chWhen !== 'none' && channel && uploaded) {
@@ -312,6 +325,23 @@ export function ExamView(props: IProps): React.ReactElement {
           const r = await sender.postNow(channel, examChannelHtml(base), uploaded, { title: subject.trim() || undefined, image });
           if (image && r !== 'bannerImage') warn.push('Teams가 배경 이미지 배너를 받아 주지 않아 그림을 글 안에 넣었습니다.');
         }
+        channelDone = true;
+      }
+      // 이전 예약은 새 예약·보내기가 된 뒤에 지운다(중간에 실패해도 예약이 사라지지 않게).
+      // 새로 못 보낸 분·못 올린 채널 게시의 이전 예약은 그대로 둔다
+      if (replaceOld) {
+        const keep = old.filter((x) => (x.channel ? !channelDone : failedEmails.indexOf(x.to.toLowerCase()) >= 0));
+        const notRemoved: string[] = [];
+        for (const x of old) {
+          if (keep.indexOf(x) >= 0) continue;
+          try {
+            await sender.remove(x.id);
+          } catch {
+            notRemoved.push(x.channel ? '채널 게시' : x.to);
+          }
+        }
+        if (keep.length) warn.push(`새로 걸지 못한 ${keep.length}건은 이전 예약을 그대로 두었습니다.`);
+        if (notRemoved.length) warn.push(`이전 예약 ${notRemoved.length}건을 지우지 못했습니다. 아래 예약 목록에서 지워 주세요(두 번 갈 수 있음).`);
       }
       audit('exam', personal === 'morning' ? '감독 안내 예약' : '감독 안내 보냄', n, `${date} ${examName}`);
       setResult({
@@ -320,14 +350,18 @@ export function ExamView(props: IProps): React.ReactElement {
           `${personal === 'morning' ? '예약했습니다' : '보냈습니다'}: 개인 ${n}명` +
           (chWhen === 'none' ? '' : `, 채널 ${chWhen === 'morning' ? '게시 예약' : '게시'}(파일은 채널 파일 › 감독배정표 폴더에 올림)`) +
           '.' +
-          (missing.length ? ` 계정을 못 찾은 분: ${missing.join(', ')}.` : '') +
+          (noAccount.length ? ` 계정을 못 찾은 분: ${noAccount.join(', ')}.` : '') +
+          (twins.length ? ` 같은 이름이 여럿이라 못 보낸 분: ${twins.join(', ')}.` : '') +
           (failed.length ? ` 실패: ${failed.join(', ')}.` : '') +
           (warn.length ? ` ${warn.join(' ')}` : '')
       });
       setListDate(date);
       setListVer((v) => v + 1);
     } catch (e) {
-      setResult({ ok: false, text: `하지 못했습니다: ${(e as Error).message}` });
+      setResult({
+        ok: false,
+        text: `하지 못했습니다: ${friendlyError(e)}${replaceOld && old.length ? ' 이전 예약은 지우지 않았습니다.' : ''}`
+      });
     } finally {
       setBusy(false);
     }
@@ -454,7 +488,9 @@ export function ExamView(props: IProps): React.ReactElement {
                       <tr key={p.name} onClick={() => setPreview(p.name)} style={{ cursor: 'pointer', background: p.name === preview ? 'var(--rs-sub)' : undefined }}>
                         <td style={{ whiteSpace: 'nowrap' }}>
                           <b>{p.name}</b>
-                          {teachers && !t && <div className={`${styles.roleTag} ${styles.roleOriginal}`}>계정 못 찾음</div>}
+                          {teachers && !t && (
+                            <div className={`${styles.roleTag} ${styles.roleOriginal}`}>{sameNameCount(p.name) > 1 ? `같은 이름 ${sameNameCount(p.name)}명` : '계정 못 찾음'}</div>
+                          )}
                         </td>
                         <td style={{ fontSize: 13 }}>
                           {p.duties.map((d) => (

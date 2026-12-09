@@ -1,8 +1,9 @@
 import * as React from 'react';
 import { Checkbox, DefaultButton, Link, MessageBar, MessageBarType, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { IAppConfig } from '../services/config';
-import { Graph } from '../services/graph';
+import { IAppConfig, IAppData } from '../services/config';
+import { Graph, friendlyError } from '../services/graph';
+import { refreshDigests } from '../services/todayDigest';
 import { IQueued, RemindQueue } from '../services/remindQueue';
 import { isoDate } from '../services/dates';
 import { dayLabel } from '../services/duty';
@@ -10,7 +11,14 @@ import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
 
 /** 수업 변경 안내 › 예약된 당일 알림: 아직 안 간 알림을 보고 지운다(잘못 보낸 안내·시험용 알림 정리) */
-export function RemindQueueView(props: { graph: Graph; config: IAppConfig; refreshKey?: number }): React.ReactElement {
+export function RemindQueueView(props: {
+  graph: Graph;
+  config: IAppConfig;
+  /** 지운 뒤 '오늘 한눈에' 아침 채팅을 다시 맞출 때 */
+  data?: IAppData;
+  link?: string;
+  refreshKey?: number;
+}): React.ReactElement {
   const { graph, config } = props;
   const store = React.useMemo(() => new RemindQueue(graph, config), [graph, config]);
   const [items, setItems] = React.useState<IQueued[]>();
@@ -25,13 +33,14 @@ export function RemindQueueView(props: { graph: Graph; config: IAppConfig; refre
   const load = React.useCallback(() => {
     setErr(undefined);
     setBusy('예약된 알림을 읽는 중...');
-    Promise.all([store.pending(isoDate()), store.webUrl()])
+    // 지난 2주 안에 날짜가 지났는데 아직 안 간 알림도 함께 보여 준다
+    Promise.all([store.pending(isoDate(), 14), store.webUrl()])
       .then(([list, u]) => {
         setItems(list);
         setUrl(u);
         setPicked((p) => p.filter((id) => list.some((x) => x.id === id)));
       })
-      .catch((e: Error) => setErr(e.message))
+      .catch((e) => setErr(friendlyError(e)))
       .finally(() => setBusy(undefined));
   }, [store]);
   React.useEffect(load, [load, props.refreshKey]);
@@ -54,8 +63,15 @@ export function RemindQueueView(props: { graph: Graph; config: IAppConfig; refre
         await store.remove(t.id);
         n++;
       } catch (e) {
-        failed.push(`${t.name}(${(e as Error).message})`);
+        failed.push(`${t.name}(${friendlyError(e)})`);
       }
+    }
+    // 오늘 한눈에 아침 채팅을 신청한 분은 지운 알림이 빠지도록 다시 맞춘다
+    if (props.data && n) {
+      const emails = targets.map((x) => x.email).filter((v, i, a) => v && a.indexOf(v) === i);
+      const days = targets.map((x) => x.date).filter((v, i, a) => v >= isoDate() && a.indexOf(v) === i);
+      if (emails.length && days.length)
+        refreshDigests({ graph, config, data: props.data, link: props.link }, { emails, dates: days }).catch(() => undefined);
     }
     audit('classChange', '당일 알림 지움', n, people.slice(0, 5).join(', '));
     setPicked([]);
@@ -64,16 +80,20 @@ export function RemindQueueView(props: { graph: Graph; config: IAppConfig; refre
   };
 
   const count = items ? items.length : 0;
+  const missed = items ? items.filter((x) => x.missed).length : 0;
+  const stuck = items ? items.filter((x) => x.failed && !x.missed).length : 0;
   const dates = items ? items.map((x) => x.date).filter((v, i, a) => a.indexOf(v) === i) : [];
 
   return (
     <details className={styles.section} open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
       <summary>
         <b>📬 예약된 당일 알림</b>{' '}
-        <span className={styles.muted}>{items ? `아직 안 간 알림 ${count}건` : busy ? '읽는 중…' : ''}</span>
+        <span className={styles.muted}>{items ? `아직 안 간 알림 ${count - missed}건` : busy ? '읽는 중…' : ''}</span>
+        {missed > 0 && <span className={`${styles.roleTag} ${styles.roleFailed}`}>지난 날 안 간 알림 {missed}건</span>}
+        {stuck > 0 && <span className={`${styles.roleTag} ${styles.roleFailed}`}>흐름이 보내지 못한 알림 {stuck}건</span>}
       </summary>
       <p className={styles.muted} style={{ margin: '8px 0' }}>
-        수업 변경 안내를 보낼 때 예약한 당일 아침 알림입니다(오늘부터). 잘못 보냈거나 시험으로 보낸 안내는 여기서 지우면 아침에 가지 않습니다. 당번 알림은 지도 당번 화면에서 다룹니다.
+        수업 변경 안내를 보낼 때 예약한 당일 아침 알림입니다(오늘부터, 지난 2주 안에 가지 못한 알림 포함). 잘못 보냈거나 시험으로 보낸 안내는 여기서 지우면 아침에 가지 않습니다. 당번 알림은 지도 당번 화면에서 다룹니다.
       </p>
       {err && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline>
@@ -130,8 +150,23 @@ export function RemindQueueView(props: { graph: Graph; config: IAppConfig; refre
                       />
                     </td>
                     <td style={{ whiteSpace: 'nowrap' }}>{dayLabel(x.date)}</td>
-                    <td style={{ whiteSpace: 'nowrap' }} title={x.email}>
-                      {x.name}
+                    <td title={x.email}>
+                      <div style={{ whiteSpace: 'nowrap' }}>{x.name}</div>
+                      {x.missed && (
+                        <span className={`${styles.roleTag} ${styles.roleFailed}`} title="날짜가 지났는데 보내지 않은 알림입니다. 필요 없으면 지워 주세요.">
+                          ⚠ 지난 날 안 감
+                        </span>
+                      )}
+                      {!x.missed && x.failed && (
+                        <span className={`${styles.roleTag} ${styles.roleFailed}`} title={`흐름이 보내지 못했습니다(${x.failed}). Power Automate 실행 기록에서 까닭을 볼 수 있습니다.`}>
+                          {x.gaveUp ? `⚠ 안 감(${x.tries || 3}번 실패)` : `⚠ 다시 시도 중(${x.tries || 1}/3)`}
+                        </span>
+                      )}
+                      {x.dup && (
+                        <span className={`${styles.roleTag} ${styles.roleFailed}`} title="같은 선생님·같은 날 알림이 또 있습니다. 하나를 지우지 않으면 두 번 갑니다.">
+                          ⚠ 같은 알림 또 있음
+                        </span>
+                      )}
                     </td>
                     <td style={{ fontSize: 12.5 }}>{x.lines.join(' / ')}</td>
                     <td style={{ whiteSpace: 'nowrap' }}>{x.sender}</td>

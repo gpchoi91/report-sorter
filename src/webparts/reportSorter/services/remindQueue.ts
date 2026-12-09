@@ -2,6 +2,7 @@ import { IAppConfig } from './config';
 import { findRemindList } from './remindList';
 import { Graph } from './graph';
 import { htmlToText, noticeLines } from './today';
+import { isExamTitle } from './examProctor';
 
 /** '예약 알림' 목록에 걸려 있는(아직 안 간) 수업 변경 당일 알림. 당번 알림은 지도 당번 화면에서 다룬다 */
 
@@ -12,22 +13,55 @@ export interface IQueued {
   name: string;
   sender: string;
   lines: string[];
+  /** 흐름이 보내지 못했으면 그 표시(SendError) */
+  failed?: string;
+  /** 실패 횟수(Tries) */
+  tries?: number;
+  /** 흐름이 3번 실패해 멈춤(보냄=예로 바뀌었지만 실제로는 안 감) */
+  gaveUp?: boolean;
+  /** 날짜가 지났는데 아직 안 간 알림(놓친 알림) */
+  missed?: boolean;
+  /** 같은 사람·같은 날 알림이 앞에 또 있음(두 번 갈 수 있음) */
+  dup?: boolean;
 }
 
 interface IRaw {
   id: string;
-  fields: { Title?: string; NotifyDate?: string; ToEmail?: string; Message?: string; Sent?: boolean; Sender?: string };
+  fields: {
+    Title?: string;
+    NotifyDate?: string;
+    ToEmail?: string;
+    Message?: string;
+    Sent?: boolean;
+    Sender?: string;
+    SendError?: string;
+    Tries?: number;
+  };
 }
 
-/** 목록 줄 → 알림(당번 알림·이미 보낸 것은 뺌). 받는 사람 이름은 Title '김철수 2026-12-07'에서 */
-export function toQueued(items: IRaw[]): IQueued[] {
-  return items
-    .filter((x) => !x.fields.Sent && (x.fields.Title || '').indexOf('당번') !== 0 && (x.fields.Title || '').indexOf('한눈에|') !== 0 && (x.fields.Title || '').indexOf('감독') !== 0)
+/** 수업 변경 당일 알림이 아닌 줄(당번·당번사본·오늘 한눈에·시험 감독). 구분자 '|'까지 보고 가린다 */
+export function isOtherReminder(title: string | undefined): boolean {
+  const t = (title || '').trim();
+  return /^(당번|당번사본|한눈에)\|/.test(t) || isExamTitle(t);
+}
+
+/** NotifyDate가 '2026-12-10T00:00:00Z'처럼 와도 날짜만 */
+const dayOf = (v: string | undefined): string => (v || '').trim().slice(0, 10);
+
+/**
+ * 목록 줄 → 알림(다른 알림·이미 보낸 것은 뺌). 받는 사람 이름은 Title '김철수 2026-12-07'에서.
+ * today를 주면 그보다 앞 날짜는 missed로 표시한다.
+ */
+export function toQueued(items: IRaw[], today?: string): IQueued[] {
+  const out = items
+    // 보낸 것은 빼되, 흐름이 실패해 멈춘 것(보냄 = 예 + 못 보냄 표시)은 안 간 알림으로 보여 준다
+    .filter((x) => (!x.fields.Sent || !!(x.fields.SendError || '').trim()) && !isOtherReminder(x.fields.Title))
     .map((x) => {
-      const date = x.fields.NotifyDate || '';
+      const date = dayOf(x.fields.NotifyDate);
       const title = (x.fields.Title || '').trim();
-      const name = date && title.slice(-date.length) === date ? title.slice(0, -date.length).trim() : title;
-      return {
+      const name = title.replace(/\s*\d{4}-\d{2}-\d{2}(T[\d:.]+Z?)?$/, '').trim();
+      const failed = (x.fields.SendError || '').trim();
+      const q: IQueued = {
         id: x.id,
         date,
         email: x.fields.ToEmail || '',
@@ -35,8 +69,20 @@ export function toQueued(items: IRaw[]): IQueued[] {
         sender: x.fields.Sender || '',
         lines: noticeLines(htmlToText(x.fields.Message || ''))
       };
+      if (failed) q.failed = failed;
+      if (failed && x.fields.Sent) q.gaveUp = true;
+      if (Number(x.fields.Tries)) q.tries = Number(x.fields.Tries);
+      if (today && date && date < today && !q.gaveUp) q.missed = true;
+      return q;
     })
-    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : 1));
+  const seen: { [k: string]: boolean } = {};
+  out.forEach((q) => {
+    const k = `${q.email.toLowerCase()}|${q.date}`;
+    if (seen[k]) q.dup = true;
+    seen[k] = true;
+  });
+  return out;
 }
 
 export class RemindQueue {
@@ -72,24 +118,51 @@ export class RemindQueue {
     return out;
   }
 
-  /** from 날짜(포함)부터 아직 안 간 수업 변경 알림 */
-  public async pending(from: string): Promise<IQueued[]> {
+  /**
+   * from 날짜(포함)부터 아직 안 간 수업 변경 알림.
+   * pastDays를 주면 그만큼 지난 날의 안 간 알림도 missed 표시로 함께 돌려준다.
+   */
+  public async pending(from: string, pastDays = 0): Promise<IQueued[]> {
     const l = await this.list();
     if (!l) return [];
-    const base = `/sites/${l.siteId}/lists/${l.listId}/items?$expand=fields($select=Title,NotifyDate,ToEmail,Message,Sent,Sender)&$top=500`;
+    const since = pastDays > 0 ? shiftDay(from, -pastDays) : from;
+    const base = `/sites/${l.siteId}/lists/${l.listId}/items?$expand=fields($select=Title,NotifyDate,ToEmail,Message,Sent,Sender,SendError,Tries)&$top=500`;
     let raw: IRaw[];
     try {
-      raw = await this.all(`${base}&$filter=fields/NotifyDate ge '${from}'`);
+      raw = await this.all(`${base}&$filter=fields/NotifyDate ge '${since}'`);
     } catch {
       // 비교 거르기가 안 되는 목록이면 모두 읽어 앱에서 거른다(목록은 작다)
       raw = await this.all(base);
     }
-    return toQueued(raw.filter((x) => (x.fields.NotifyDate || '') >= from));
+    return toQueued(
+      raw.filter((x) => dayOf(x.fields.NotifyDate) >= since),
+      from
+    );
   }
 
+  /** 이미 걸린 알림의 내용 바꾸기(같은 사람·같은 날 알림을 다시 걸 때 새로 더하지 않고 고친다) */
+  public async update(id: string, fields: Record<string, unknown>): Promise<void> {
+    const l = await this.list();
+    if (!l) throw new Error('예약 알림 목록을 찾지 못했습니다.');
+    await this.graph.call('PATCH', `/sites/${l.siteId}/lists/${l.listId}/items/${id}/fields`, fields);
+  }
+
+  /** 지우기. 이미 없으면(흐름·다른 담당자가 먼저 지움) 지운 것으로 본다 */
   public async remove(id: string): Promise<void> {
     const l = await this.list();
     if (!l) return;
-    await this.graph.call('DELETE', `/sites/${l.siteId}/lists/${l.listId}/items/${id}`);
+    try {
+      await this.graph.call('DELETE', `/sites/${l.siteId}/lists/${l.listId}/items/${id}`);
+    } catch (e) {
+      if ((e as { status?: number }).status !== 404) throw e;
+    }
   }
+}
+
+/** 'YYYY-MM-DD'에서 n일 앞뒤 */
+function shiftDay(day: string, n: number): string {
+  const [y, m, d] = day.split('-').map(Number);
+  const t = new Date(y, m - 1, d + n);
+  const p = (v: number): string => (v < 10 ? `0${v}` : String(v));
+  return `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())}`;
 }
