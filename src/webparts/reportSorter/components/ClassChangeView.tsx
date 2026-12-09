@@ -21,7 +21,10 @@ import {
   IAppData,
   IAppSettings,
   IPerson,
+  classChangeManagerDenied,
+  classChangeManagerPending,
   classChangeManagers,
+  firstDenial,
   isClassChangeManager,
   managerWho,
   saveSettingsAs
@@ -29,8 +32,10 @@ import {
 import { Graph, IChatAttachment, friendlyError, isStatus } from '../services/graph';
 import { IQueued, RemindQueue } from '../services/remindQueue';
 import { shortName } from '../services/classify';
-import { HOMONYM_CELL_MSG, ambiguousName, appHomonyms, homonymEmail, homonymKnown, homonymMissingMsg, nameBase, nameKey, nameParen, sharedEmails } from '../services/names';
+import { ACCOUNTS_LOADING, ACCOUNTS_LOADING_MSG, accountsReady, denyMessage, managerDenyMsg, HOMONYM_CELL_MSG, ambiguousName, appHomonyms, homonymEmail, homonymKnown, homonymMissingMsg, nameBase, nameKey, nameParen, sharedEmails } from '../services/names';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
+import { useSchoolAccounts } from './useSchoolAccounts';
+import { homeroomLabeler } from '../services/classChange';
 import { IScheduleGrid } from '../services/schedule';
 import { loadSchedule } from '../services/scheduleSource';
 import { ITeacher, attachmentId, matchHomeroom, loadTeacherList, teacherSource } from '../services/teachers';
@@ -161,7 +166,20 @@ export function ClassChangeView(props: IProps): React.ReactElement {
   const [ask, confirmEl] = useConfirm();
   const managers = classChangeManagers(config, data.settings);
   // 담당자 바꾸기는 관리자와 담당자만(모두 사용으로 열어 둔 때도)
-  const canManage = isClassChangeManager(config, data, myName, managerWho(data, { accounts: teachers && teachers.length ? teachers : undefined }));
+  // 담당자 판정은 처음 화면이 앱 시작 때 읽은 학교 계정 목록과 같은 것으로(화면마다 달라지지 않게, I1·C2).
+  // 이 화면이 다시 읽는 동안(teachers 비움)에도 판정이 흔들리지 않는다. 읽는 중이면 이름만 적힌 담당자는 열지 않는다
+  const school = useSchoolAccounts();
+  const mgrWho = React.useMemo(
+    () => managerWho(data, { school: school || (teachers === undefined ? ACCOUNTS_LOADING : accountsReady(teachers)) }),
+    [data, school, teachers]
+  );
+  const canManage = isClassChangeManager(config, data, myName, mgrWho);
+  const mgrPending = !canManage && classChangeManagerPending(config, data, myName, mgrWho);
+  const mgrDenied = !canManage && classChangeManagerDenied(config, data, myName, mgrWho);
+  const mgrDenyText = (): string => {
+    const d = firstDenial(managers.filter((p) => !(p.email || '').trim()).map((p) => p.name), mgrWho!);
+    return d && d.check.why !== 'homonym' ? denyMessage(d.check, d.name, 'manager') : managerDenyMsg('수업 변경');
+  };
   const managerNames = managers.map((p) => p.name).join(', ') || myName;
   const withManager = (t: string): string => t.replace(/\{\s*담당자\s*\}/g, managerNames);
   const [mgrEdit, setMgrEdit] = React.useState<IPerson[] | undefined>();
@@ -223,27 +241,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
   const recipients: IRecipient[] = React.useMemo(() => {
     if (!set || !teachers) return [];
     // 담임 명단에 같은 글자('김영수')로 이메일이 다른 담임이 둘 이상이면(두 김영수 모두 담임) 담임 몫은 이메일로 따로 묶는다(C3: 이름으로 합치지 않기)
-    const hrMailsOf = (name: string): string[] => {
-      const out: string[] = [];
-      data.homerooms.forEach((x) => {
-        const m = (x.teacherEmail || '').trim().toLowerCase();
-        if (m && nameKey(x.teacherName) === nameKey(name) && out.indexOf(m) < 0) out.push(m);
-      });
-      return out;
-    };
-    const hrLabel: { [label: string]: { email: string; greet: string } } = {};
-    const dupBases: string[] = [];
-    const hrName = (g: number, c: number): string | undefined => {
-      const h = data.homerooms.find((x) => x.grade === g && x.cls === c);
-      if (!h) return undefined;
-      const name = h.teacherName.trim();
-      const m = (h.teacherEmail || '').trim().toLowerCase();
-      if (!m || nameParen(name) || hrMailsOf(name).length < 2) return name;
-      const label = `${name}(${m})`;
-      hrLabel[label] = { email: m, greet: name };
-      if (dupBases.indexOf(nameBase(name)) < 0) dupBases.push(nameBase(name));
-      return label;
-    };
+    const { hrName, hrLabel, dupBases } = homeroomLabeler(data.homerooms);
     let notices = buildNotices(changes, hrName).map((n) => (hrLabel[n.name] ? { ...n, ...hrLabel[n.name] } : n));
     // 같은 이름 선생님(괄호만 다름): 괄호 이름은 담임 명단 이메일·연결표로.
     // 기본 이름만 적힌 칸은 놓치지 않게 같은 이름 선생님 모두(학교 계정 목록의 같은 기본 이름 계정 + 아는 계정)에게 보낸다.
@@ -693,6 +691,11 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         />}
         {handover && <span className={styles.muted}>{handover}</span>}
       </div>
+      {(mgrPending || mgrDenied) && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          {mgrPending ? ACCOUNTS_LOADING_MSG : mgrDenyText()}
+        </MessageBar>
+      )}
       <FeaturePivot feature="classChange" selected={tab} onSelect={setTab} show={{ exam: canManage }} icons={{ change: 'Calendar', exam: 'EditNote' }} />
       {tab === 'exam' && canManage && (
         <ExamView data={data} graph={graph} config={config} appName={props.appName} appLink={props.appLink} onSettings={props.onSettings} />
@@ -1001,6 +1004,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
           settingsKey="classChangeManagers"
           role="수업 변경·시험 감독 안내 담당자"
           current={mgrEdit}
+          who={mgrWho}
           apply={(st, list) => ({ ...st, classChangeManagers: list })}
           onSettings={props.onSettings}
           onNotified={(r) => setHandover(`새 담당자 ${r.sent}명께 알렸습니다.${r.failed.length ? ` (못 보냄: ${r.failed.join(', ')})` : ''}`)}

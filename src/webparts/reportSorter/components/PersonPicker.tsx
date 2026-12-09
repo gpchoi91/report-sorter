@@ -24,6 +24,8 @@ interface IProps {
   single?: boolean;
   /** 후보 줄·칩에 이메일(계정)을 함께 보인다(같은 이름 계정 가리기) */
   showEmail?: boolean;
+  /** 후보 줄 꼬리표(예: 계정 연결 창의 '이미 연결: 김영수(국어)') */
+  tagOf?: (email: string) => string | undefined;
   onSave: (list: IPerson[], notify: boolean) => Promise<void>;
   onDismiss: () => void;
 }
@@ -128,6 +130,7 @@ export function PersonPicker(props: IProps): React.ReactElement {
               </span>
               <span className={styles.tMeta} style={props.showEmail ? { whiteSpace: 'normal', overflowWrap: 'anywhere' } : undefined}>
                 {[t.dept, t.title, props.showEmail ? t.email : ''].filter(Boolean).join(' · ')}
+                {props.tagOf && props.tagOf(t.email) && <span className={styles.roleTag} style={{ marginLeft: 6, whiteSpace: 'normal' }}>{props.tagOf(t.email)}</span>}
               </span>
             </button>
           );

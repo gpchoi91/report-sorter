@@ -22,7 +22,7 @@ import {
   examTitle,
   parseExamSheets
 } from '../services/examProctor';
-import { ExamSender, IExamItem, IExamTarget, mergeExamTargets } from '../services/examSend';
+import { ExamSender, IExamItem, examTargets } from '../services/examSend';
 import { dataImageTag, fitDataUrl } from '../services/chatImage';
 import { IBannerImage, announcementBody, prepareBannerImage } from '../services/enrollment';
 import { attachmentId } from '../services/teachers';
@@ -230,20 +230,12 @@ export function ExamView(props: IProps): React.ReactElement {
     // 기본 이름만 적힌 같은 이름 감독: 놓치지 않게 같은 이름 선생님 모두(학교 계정 목록의 같은 기본 이름 계정 + 아는 계정)에게 보낸다
     // (끝에 사람 수에 맞춘 한 줄, 과도기 안전). 같은 계정이 여러 이름으로 잡히면 이메일로 하나로(I3)
     const known = homonymKnown(data);
-    const raw: IExamTarget<ITeacher>[] = [];
-    let lost = 0;
-    for (const p of plan.people) {
-      const t = teacherOf(p.name);
-      const sh = !t && ambiguousName(p.name, hom) ? sharedEmails(p.name, hom, known.names.concat(plan.people.map((x) => x.name)), known.homerooms, known.links, [], accounts) : undefined;
-      const ts = sh ? sh.emails.map((m) => (teachers || []).find((x) => x.email.toLowerCase() === m)).filter((x): x is ITeacher => !!x) : [];
-      // 계정은 아는데 선생님 명단에 없는 분도 못 보내는 분으로 센다
-      const gone = sh ? sh.missing.length + sh.emails.length - ts.length : 0;
-      if (ts.length) lost += gone;
-      if (ts.length) ts.forEach((x) => raw.push({ p, t: x, shared: { sent: ts.length, missing: gone } }));
-      else raw.push({ p, t });
-    }
-    const targets = mergeExamTargets(raw);
-    const nShared = plan.people.filter((p) => raw.some((x) => x.p === p && x.shared)).length;
+    const { targets, lost, nShared } = examTargets<ITeacher>(
+      plan.people,
+      teacherOf,
+      (name) => (ambiguousName(name, hom) ? sharedEmails(name, hom, known.names.concat(plan.people.map((x) => x.name)), known.homerooms, known.links, [], accounts) : undefined),
+      (m) => (teachers || []).find((x) => x.email.toLowerCase() === m)
+    );
     const missing = targets.filter((x) => !x.t).map((x) => x.p.name);
     const twins = missing.filter((n) => sameNameCount(n) > 1);
     const noAccount = missing.filter((n) => twins.indexOf(n) < 0);

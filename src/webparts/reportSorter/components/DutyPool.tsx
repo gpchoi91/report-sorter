@@ -6,6 +6,7 @@ import { IPoolSyncLog, changeText, dailyPoolSync, dutyPoolNames, readPoolSyncLog
 import { Graph, IDirUser } from '../services/graph';
 import { shortName } from '../services/classify';
 import { ITeacher, loadTeacherList } from '../services/teachers';
+import { useSchoolAccounts } from './useSchoolAccounts';
 import { DUTY_KINDS, DutyStore, IDutyKind, dutyFileOf, dutyPool } from '../services/duty';
 import { appHomonyms, homonymLinks } from '../services/names';
 import { audit } from '../services/audit';
@@ -288,6 +289,8 @@ export function SourceEditor(p: {
 /** 지도마다 들어가는 선생님: 그룹을 고르고 그 안에서 뺄 분을 빼서, 그 지도 당번표 엑셀 '선생님' 시트에 넣는다 */
 /** 하루 한 번 자동 반영: 마지막 확인·최근 바뀐 기록, 지금 확인하기 */
 function AutoSyncBox(p: { graph: Graph; data: IAppData; config: IAppConfig; onDone: () => void }): React.ReactElement {
+  // 담당자 판정은 처음 화면과 같은 학교 계정 목록으로
+  const school = useSchoolAccounts();
   const [log, setLog] = React.useState<IPoolSyncLog | undefined>();
   const [busy, setBusy] = React.useState(false);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
@@ -303,7 +306,7 @@ function AutoSyncBox(p: { graph: Graph; data: IAppData; config: IAppConfig; onDo
     setBusy(true);
     setMsg(undefined);
     try {
-      const r = await dailyPoolSync(p.graph, p.config, p.data, shortName(p.data.me.displayName), true);
+      const r = await dailyPoolSync(p.graph, p.config, p.data, shortName(p.data.me.displayName), true, school);
       if (!r) setMsg({ ok: true, text: '그룹을 정해 둔 지도가 없어 확인할 것이 없습니다.' });
       else if (r.error) setMsg({ ok: false, text: `확인하지 못했습니다: ${r.error}` });
       else if (!r.changes.length) setMsg({ ok: true, text: '세 지도 엑셀 명단이 모두 그룹과 같습니다. 바꾼 것이 없습니다.' + unresolvedText(r.unresolved) });

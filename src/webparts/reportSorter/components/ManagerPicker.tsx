@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { IAppConfig, IAppData, IAppSettings, IPerson, isAdmin, managerWho, noEmailPeople, saveSettingsAs } from '../services/config';
-import { isMeStrict } from '../services/names';
+import { IMyName, isMeStrict } from '../services/names';
+import { useSchoolAccounts } from './useSchoolAccounts';
 import { Graph } from '../services/graph';
 import { shortName } from '../services/classify';
 import { addedPeople, notifyNewManagers, managerFeature } from '../services/handover';
@@ -27,13 +28,17 @@ export function ManagerPicker(props: {
   onSettings: (s: IAppSettings) => void;
   onDismiss: () => void;
   onNotified?: (r: { sent: number; failed: string[] }) => void;
+  /** 부모 화면이 권한 판정에 쓰는 나(같은 함수·같은 자료로 '나' 표시, C9). 없으면 처음 화면이 읽은 학교 계정 목록으로 */
+  who?: IMyName;
 }): React.ReactElement {
   const { graph, data, config } = props;
   const myMail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
   const myName = shortName(data.me.displayName);
   const admin = isAdmin(config, data);
   // 이메일 항목은 이메일로, 이름만 적힌 항목은 담당자 판정과 같은 규칙(같은 이름 선생님이면 엄격하게)
-  const who = React.useMemo(() => managerWho(data), [data]);
+  const school = useSchoolAccounts();
+  const own = React.useMemo(() => managerWho(data, school ? { school } : {}), [data, school]);
+  const who = props.who || own;
   const isMe = (p: IPerson): boolean => (p.email && p.email.trim() ? p.email.trim().toLowerCase() === myMail : who ? isMeStrict(p.name, who) : p.name === myName);
   const adminRole = props.settingsKey === 'admins';
   return (

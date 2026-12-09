@@ -170,3 +170,36 @@ export function mergeExamTargets<T extends { email: string }>(list: IExamTarget<
   }
   return out;
 }
+
+/**
+ * 감독 알림 받는 분 모으기(ExamView 보내기와 확인창이 같은 값을 쓰게).
+ * 칸에 적힌 분을 찾으면(find) 그분께, 못 찾았는데 기본 이름만 적힌 같은 이름 칸이면(shared) 같은 이름 선생님 모두에게.
+ * 같은 계정은 mergeExamTargets로 하나. lost = 같은 이름 칸에서 못 보내는 분 수: 이름(칸)마다 한 번만 센다
+ * (같은 '김영수' 칸이 여러 교시에 있어도 두 번 세지 않음). 계정은 아는데 선생님 명단에 없는 분도 못 보내는 분.
+ */
+export function examTargets<T extends { email: string }>(
+  people: IExamPerson[],
+  find: (name: string) => T | undefined,
+  shared: (name: string) => { emails: string[]; missing: string[] } | undefined,
+  byMail: (email: string) => T | undefined
+): { targets: IExamTarget<T>[]; lost: number; nShared: number } {
+  const raw: IExamTarget<T>[] = [];
+  const counted: string[] = [];
+  let lost = 0;
+  let nShared = 0;
+  for (const p of people) {
+    const t = find(p.name);
+    const sh = t ? undefined : shared(p.name);
+    const ts = sh ? sh.emails.map(byMail).filter((x): x is T => !!x) : [];
+    const gone = sh ? sh.missing.length + sh.emails.length - ts.length : 0;
+    if (ts.length) {
+      nShared++;
+      if (counted.indexOf(p.name) < 0) {
+        counted.push(p.name);
+        lost += gone;
+      }
+      ts.forEach((x) => raw.push({ p, t: x, shared: { sent: ts.length, missing: gone } }));
+    } else raw.push({ p, t });
+  }
+  return { targets: mergeExamTargets(raw), lost, nShared };
+}

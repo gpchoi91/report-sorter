@@ -7,6 +7,7 @@ import { ISlot } from '../services/schedule';
 import { dayName, myChangeNotices, myDutiesView, myRowView, slotsOn, targetDay } from '../services/today';
 import { DutyStore, IMyDuty, dayLabel, rosterNames, slotDesc } from '../services/duty';
 import { HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, myTeacherName } from '../services/names';
+import { cardHomonym } from '../services/access';
 import { userGet, userSet } from '../services/store';
 import { IMeal, INeisEvent, hasNeis, loadMeals } from '../services/neis';
 import { IStoredCal, hasCalendar, loadCalendarEvents, storedCalLoader } from '../services/schoolCal';
@@ -132,8 +133,10 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
     };
   }, [folded, graph, config, data, myName, showDuty, showMeal, showWeek, target, hidden.join(',')]);
 
-  const homUnknown = !folded && (classes.st === 'who' || duties.st === 'who');
-  const homShared = !folded && ((classes.st === 'ok' && !!classes.v.shared && classes.v.slots.length > 0) || (duties.st === 'ok' && duties.v.some((d) => d.shared)));
+  // 맨 위 안내 조건(C4)은 서비스 함수 하나로(처음 화면과 같은 규칙, 테스트: homonymEdge)
+  const hc = cardHomonym(folded, classes, duties);
+  const homUnknown = hc.unknown;
+  const homShared = hc.shared;
   const onHomonym = props.onHomonym;
   React.useEffect(() => {
     if (onHomonym) onHomonym({ unknown: homUnknown, shared: homShared });

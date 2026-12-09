@@ -1,4 +1,4 @@
-import { HOMONYM_SENT_BOTH, homonymSentNote } from './names';
+import { HOMONYM_SENT_BOTH, homonymSentNote, nameBase, nameKey, nameParen } from './names';
 import { DAYS, IScheduleGrid } from './schedule';
 import { holidayTableCovers, offDayOf } from './holidays';
 
@@ -424,6 +424,39 @@ export function sharedNote(n: INotice): string {
   if (!n.sharedMerged) return base;
   const inner = base.replace(/^\(|\)$/g, '').replace(/^같은 이름 선생님이 있어 /, '');
   return `(같은 이름 선생님 칸(기본 이름만 적힌 칸)의 안내가 함께 들어 있습니다${inner ? `. ${inner}` : ''})`;
+}
+
+/**
+ * 수업 변경 담임 몫 받는 분 이름표(C3). 담임 명단에 같은 글자('김영수')로 이메일이 다른 담임이 둘 이상이면(두 김영수 모두 담임)
+ * 담임 몫은 '김영수(이메일)'로 따로 묶어 이메일로 보낸다(이름으로 합치지 않기). 괄호 이름·이메일 없는 줄·한 분뿐이면 이름 그대로
+ */
+export function homeroomLabeler(homerooms: { grade: number; cls: number; teacherName: string; teacherEmail?: string }[]): {
+  hrName: (g: number, c: number) => string | undefined;
+  hrLabel: { [label: string]: { email: string; greet: string } };
+  dupBases: string[];
+} {
+  const hrMailsOf = (name: string): string[] => {
+    const out: string[] = [];
+    homerooms.forEach((x) => {
+      const m = (x.teacherEmail || '').trim().toLowerCase();
+      if (m && nameKey(x.teacherName) === nameKey(name) && out.indexOf(m) < 0) out.push(m);
+    });
+    return out;
+  };
+  const hrLabel: { [label: string]: { email: string; greet: string } } = {};
+  const dupBases: string[] = [];
+  const hrName = (g: number, c: number): string | undefined => {
+    const h = homerooms.find((x) => x.grade === g && x.cls === c);
+    if (!h) return undefined;
+    const name = h.teacherName.trim();
+    const m = (h.teacherEmail || '').trim().toLowerCase();
+    if (!m || nameParen(name) || hrMailsOf(name).length < 2) return name;
+    const label = `${name}(${m})`;
+    hrLabel[label] = { email: m, greet: name };
+    if (dupBases.indexOf(nameBase(name)) < 0) dupBases.push(nameBase(name));
+    return label;
+  };
+  return { hrName, hrLabel, dupBases };
 }
 
 /** 같은 이름 칸 안내를 나눌 받는 분: 괄호 이름(계정은 나중에 찾음) 또는 계정이 정해진 분 */

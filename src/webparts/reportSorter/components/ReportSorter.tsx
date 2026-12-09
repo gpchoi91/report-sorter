@@ -7,11 +7,14 @@ import { dailyPoolSync } from '../services/dutyPoolSync';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, createTheme, Theme } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IReportSorterProps } from './IReportSorterProps';
-import { IAppData, classChangeManagerDenied, effectiveAdmins, featureState, isAdmin, isClassChangeManager, loadAppData, myClasses, nameOnlyAdminMatch, orderFeatures, settingsUnavailable } from '../services/config';
+import { DEFAULT_CONFIG, IAppData, effectiveAdmins, featureState, loadAppData, nameOnlyAdminMatch, orderFeatures, settingsUnavailable } from '../services/config';
 import { friendlyError } from '../services/graph';
 import { AdminView, DEFAULT_SOON } from './AdminView';
 import { shortName } from '../services/classify';
-import { HOMONYM_DENY_MSG, HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, myTeacherName, permissionWho } from '../services/names';
+import { ACCOUNTS_LOADING, ACCOUNTS_LOADING_MSG, HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, ISchoolAccounts, accountsReady, myTeacherName } from '../services/names';
+import { homeAccess, homeHomonymLines } from '../services/access';
+import { loadTeacherList, teacherSource } from '../services/teachers';
+import { SchoolAccountsContext } from './useSchoolAccounts';
 import { UploadView } from './UploadView';
 import { HomeroomView } from './HomeroomView';
 import { LookupView } from './LookupView';
@@ -26,8 +29,6 @@ import { RoomsView } from './RoomsView';
 import { TodayCard, TODAY_BOXES } from './TodayCard';
 import { Sheet } from './Sheet';
 import { SurveyView } from './SurveyView';
-import { isDutyManager } from '../services/duty';
-import { dutyManagerDenied } from '../services/dutyPoolSync';
 import { FeedbackButton } from './Feedback';
 import { LOGO_URI } from './logo';
 import { tileVars } from './tint';
@@ -258,14 +259,33 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
 
   React.useEffect(load, [load]);
 
-  // 오늘 한눈에 아침 채팅: 하루 처음 앱을 연 사람이 신청한 분들 것을 앞으로 평일 5일치 맞춰 둔다
+  // 학교 계정 목록: 앱 시작 때 한 번 읽어 세션 동안 모든 권한 판정에 같게 쓴다(I1·I2·C2). 읽는 중에는 이름만 적힌 항목을 열지 않는다
+  const [school, setSchool] = React.useState<ISchoolAccounts>(ACCOUNTS_LOADING);
   const dataReady = !!data;
   React.useEffect(() => {
     if (!data) return;
-    dailyDigestRefresh({ graph: props.graph, config: props.config, data, link: featureLink(props.appLink, 'today') }).catch(() => undefined);
-    // 지도 당번 선생님: 하루 처음 연 관리자·담당자가 그룹 명단을 각 지도 엑셀 '선생님' 시트에 맞춘다(다를 때만)
-    dailyPoolSync(props.graph, props.config, data, shortName(data.me.displayName)).catch(() => undefined);
+    let alive = true;
+    setSchool(ACCOUNTS_LOADING);
+    loadTeacherList(props.graph, teacherSource(props.config, data.settings, DEFAULT_CONFIG.teacherGroupMail), data.me.userPrincipalName || data.me.mail || '')
+      .then((list) => alive && setSchool(accountsReady(list)))
+      .catch(() => alive && setSchool(accountsReady(undefined)));
+    return () => {
+      alive = false;
+    };
   }, [dataReady]);
+
+  // 오늘 한눈에 아침 채팅: 하루 처음 앱을 연 사람이 신청한 분들 것을 앞으로 평일 5일치 맞춰 둔다
+  React.useEffect(() => {
+    if (!data) return;
+    dailyDigestRefresh({ graph: props.graph, config: props.config, data, link: featureLink(props.appLink, 'today') }).catch(() => undefined);
+  }, [dataReady]);
+  // 지도 당번 선생님: 하루 처음 연 관리자·담당자가 그룹 명단을 각 지도 엑셀 '선생님' 시트에 맞춘다(다를 때만).
+  // 쓰기 경로라 계정 목록을 다 읽은 뒤 같은 목록으로 판정한다
+  const schoolDone = school.status !== 'loading';
+  React.useEffect(() => {
+    if (!data || !schoolDone) return;
+    dailyPoolSync(props.graph, props.config, data, shortName(data.me.displayName), false, school).catch(() => undefined);
+  }, [dataReady, schoolDone]);
 
   // 선생님마다 처음 화면에서 닫아 둔 기능(사용자 설정에 저장)
   const [myHidden, setMyHidden] = React.useState<string[]>([]);
@@ -298,27 +318,32 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   };
 
   const myName = data ? shortName(data.me.displayName) : '';
-  const admin = !!data && isAdmin(props.config, data);
-  const manager = !!data && isClassChangeManager(props.config, data, myName);
-  const dutyManager = !!data && isDutyManager(props.config, data, myName);
-  // 같은 이름 선생님: 내가 누구인지(처음 화면 맨 위 안내 한 번), 이름만 적힌 담당자 항목을 판정하지 못했는지
+  // 권한 판정(담당자 타일·내 반·맨 위 안내)은 기능 안과 같은 학교 계정 목록으로 한곳에서(services/access.ts)
+  const access = React.useMemo(() => (data ? homeAccess(props.config, data, myName, school) : undefined), [data, school, props.config, myName]);
+  const admin = !!access && access.admin;
+  const manager = !!access && access.classChange;
+  const dutyManager = !!access && access.duty;
+  // 같은 이름 선생님: 내가 누구인지(처음 화면 맨 위 안내 한 번)
   const myWho = React.useMemo(() => (data ? myTeacherName(data) : undefined), [data]);
-  const managerDenied = !!data && !admin && (classChangeManagerDenied(props.config, data, myName) || dutyManagerDenied(props.config, data, myName));
-  // 내 반(권한)은 엄격하게: 연결표 이름까지 같은 이름 근거로 보고, 괄호 이름 줄은 내 계정이 그 이름으로 확인됐을 때만(C2)
-  const permWho = React.useMemo(() => (data ? permissionWho(data) : undefined), [data]);
-  const myCls = React.useMemo(() => (data && permWho ? myClasses(data.homerooms, data.me, data.myClass, permWho) : []), [data, permWho]);
+  const myCls = access ? access.myClasses : [];
   // 오늘 한눈에 카드가 '⚠ 같은 이름'을 보이면 맨 위 안내도 반드시 보이게(C4: 조건 통일)
   const [cardHom, setCardHom] = React.useState<{ unknown: boolean; shared: boolean }>({ unknown: false, shared: false });
   const onCardHom = React.useCallback((h: { unknown: boolean; shared: boolean }) => setCardHom((p) => (p.unknown === h.unknown && p.shared === h.shared ? p : h)), []);
+  // 맨 위 같은 이름 안내(한 번만): 보기용 나·카드 상태·권한 안내(services/access.ts에서 정한 줄)
+  const homLines = data
+    ? homeHomonymLines({ meUnknown: !!myWho && myWho.unknown, card: cardHom, access: access ? access.notes : [], meMsg: HOMONYM_ME_MSG, sharedMsg: `${HOMONYM_TAG}: ${HOMONYM_SHARED_MSG}` })
+    : [];
   /** 담당자가 있는 기능: 그 기능의 담당자인지 */
   const managerOf = (key: Role): boolean => (key === 'classChange' ? manager : key === 'duty' ? dutyManager : false);
-  /** 타일 상태: open = 쓸 수 있음, paused = '점검 중' 회색 타일, hidden = 안 보임 */
-  const tileState = (f: (typeof FEATURES)[number]): 'open' | 'paused' | 'hidden' => {
+  /** 학교 계정 목록을 읽는 중이라 담당자인지 아직 모름(타일 '확인 중') */
+  const pendingOf = (key: Role): boolean => !!access && (key === 'classChange' ? access.pending.classChange : key === 'duty' ? access.pending.duty : false);
+  /** 타일 상태: open = 쓸 수 있음, paused = '점검 중' 회색 타일, checking = 담당자 확인 중, hidden = 안 보임 */
+  const tileState = (f: (typeof FEATURES)[number]): 'open' | 'paused' | 'checking' | 'hidden' => {
     if (!data) return 'hidden';
     if (f.key === 'admin') return admin ? 'open' : 'hidden';
     const st = featureState(data.settings, f.key);
     if (st.mode === 'all') return 'open';
-    if (st.mode === 'managers') return admin || managerOf(f.key) ? 'open' : 'hidden';
+    if (st.mode === 'managers') return admin || managerOf(f.key) ? 'open' : pendingOf(f.key) ? 'checking' : 'hidden';
     // 관리자가 고른 대로 '점검 중' 회색 타일 또는 숨김(관리자에게도 같은 모습)
     return st.hide ? 'hidden' : 'paused';
   };
@@ -356,6 +381,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     if (!(data && role && !feature)) return;
     // 왜 처음 화면으로 왔는지 알린다(점검 중·숨김·담당자만)
     const f = FEATURES.find((x) => x.key === role);
+    // 학교 계정 목록을 읽는 중이면 담당자 확인이 끝날 때까지 기다린다(확인 중에 쫓아내지 않게)
+    if (f && tileState(f) === 'checking') return;
     if (f && role !== 'admin') {
       const st = featureState(data.settings, role);
       const name = withText(f).title;
@@ -368,7 +395,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
       );
     } else if (role === 'admin') setLinkNote('관리 화면은 관리자만 열 수 있습니다.');
     choose(undefined);
-  }, [data, role, feature]);
+  }, [data, role, feature, school.status]);
 
   const guideCtx = {
     texts: data && data.settings.texts,
@@ -435,6 +462,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
           </div>
         )}
         {!data && !error && <Spinner size={SpinnerSize.large} label="명단과 저장 위치를 불러오는 중..." />}
+        {data && role && !feature && FEATURES.some((f) => f.key === role && tileState(f) === 'checking') && <Spinner size={SpinnerSize.large} label={ACCOUNTS_LOADING_MSG} />}
 
         {data && !role && (
           <ViewBoundary onHome={load}>
@@ -463,15 +491,11 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 관리자 목록에 이름만 적혀 있어 관리 권한을 확인하지 못했습니다. 다른 관리자에게 이메일로 다시 지정해 달라고 해 주세요.
               </MessageBar>
             )}
-            {(myWho!.unknown || managerDenied || cardHom.unknown || cardHom.shared) && (
+            {homLines.length > 0 && (
               <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-                {(myWho!.unknown || cardHom.unknown) && <div>{HOMONYM_ME_MSG}</div>}
-                {cardHom.shared && (
-                  <div>
-                    {HOMONYM_TAG}: {HOMONYM_SHARED_MSG}
-                  </div>
-                )}
-                {managerDenied && <div>{HOMONYM_DENY_MSG}(지도 당번·수업 변경 담당자 목록에 이름만 적혀 있습니다)</div>}
+                {homLines.map((t) => (
+                  <div key={t}>{t}</div>
+                ))}
               </MessageBar>
             )}
             {linkNote && (
@@ -557,6 +581,16 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             )}
             <div className={styles.roleGrid}>
               {features.filter((f) => myHidden.indexOf(f.key) < 0).map((f) => {
+                if (tileState(f) === 'checking') {
+                  return (
+                    <div key={f.key} className={`${styles.roleCard} ${styles.paused}`} aria-disabled="true" aria-busy="true">
+                      <div className={styles.icon}>{f.icon}</div>
+                      <h2>{f.title}</h2>
+                      <div className={styles.who}>⏳ 담당자 확인 중</div>
+                      <p>{ACCOUNTS_LOADING_MSG}</p>
+                    </div>
+                  );
+                }
                 if (tileState(f) === 'paused') {
                   const st = featureState(data.settings, f.key);
                   return (
@@ -625,6 +659,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
           </div>
         ) : (
           <ViewBoundary key={role || 'home'} onHome={() => choose(undefined)}>
+        <SchoolAccountsContext.Provider value={school}>
         {data && feature && role === 'admin' && (
           <AdminView
             data={data}
@@ -691,6 +726,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             onSettings={(settings) => setData({ ...data, settings })}
           />
         )}
+        </SchoolAccountsContext.Provider>
           </ViewBoundary>
         )}
       </div>

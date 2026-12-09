@@ -5,6 +5,7 @@ import styles from './ReportSorter.module.scss';
 import { AppComboBox } from './Combo';
 import { IAppData, IAppConfig, myClasses } from '../services/config';
 import { appHomonyms, homonymLinks, permissionWho } from '../services/names';
+import { useSchoolAccounts } from './useSchoolAccounts';
 import { Graph } from '../services/graph';
 import { IHomeroom, IStudent, IStudentRef, classKey, currentSchoolYear, isUsableName, sanitizeName, shortName, toStudentId } from '../services/classify';
 import {
@@ -158,7 +159,9 @@ function UploadFlow({
   const [year, setYear] = React.useState<number>(thisYear);
   // 두 반 담임이면 두 반 모두 '내 반'(담임 알림 미리보기에서 '보내지 않음')
   // 권한(내 반)이라 엄격하게: 연결표까지 보고 누구인지 모르면 이름 줄은 내 반이 아님
-  const mine = React.useMemo(() => myClasses(data.homerooms, data.me, data.myClass, permissionWho(data)), [data]);
+  // 학교 계정 목록은 처음 화면이 읽은 것과 같은 것(C1: 한 분만 괄호로 적힌 담임 줄이 다른 김영수의 '내 반'이 되어 진짜 담임 알림이 빠지지 않게)
+  const school = useSchoolAccounts();
+  const mine = React.useMemo(() => myClasses(data.homerooms, data.me, undefined, permissionWho(data, school ? { school } : {})), [data, school]);
   /** 실제 보내기도 미리보기와 같은 규칙(I4): 내 반은 'self', 이메일 없는 담임 줄은 같은 이름 규칙·연결표로 */
   const notifyKnown = { myClasses: mine, homonyms: appHomonyms(data), links: homonymLinks(data.settings) };
   /** 고른 학년도 폴더의 반 폴더 이름(활동명 자동완성 조회에서 함께 받음) */

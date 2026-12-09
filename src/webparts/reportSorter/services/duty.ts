@@ -111,8 +111,8 @@ export function dutyManagers(settings: IAppSettings, kind: string): IPerson[] {
 }
 
 /** 담당자 항목이 나인가(I6): 이메일 있으면 이메일, 이름만이면 같은 이름 규칙(권한: 기본 이름만·누구인지 모르면 불허) */
-function samePerson(p: IPerson, mail: string, myName: string, who?: IMyName): boolean {
-  if (p.email && p.email.trim()) return p.email.trim().toLowerCase() === mail;
+function samePerson(p: IPerson, mail: string, myName: string, who?: IMyName, upn?: string): boolean {
+  if (p.email && p.email.trim()) return p.email.trim().toLowerCase() === mail || (!!upn && p.email.trim().toLowerCase() === upn);
   if (who) return isMeStrict(p.name, who);
   return p.name.trim() === myName;
 }
@@ -122,7 +122,7 @@ export function isDutyManager(cfg: IAppConfig, data: ManagerData, myName: string
   if (isAdmin(cfg, data)) return true;
   const mail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
   const kinds = kind ? [kind] : DUTY_KINDS.map((k) => k.key);
-  return kinds.some((k) => dutyManagers(data.settings, k).some((p) => samePerson(p, mail, myName, who)));
+  return kinds.some((k) => dutyManagers(data.settings, k).some((p) => samePerson(p, mail, myName, who, (data.me.userPrincipalName || '').toLowerCase())));
 }
 
 // ---------------------------------------------------------------- 날짜

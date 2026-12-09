@@ -3,7 +3,7 @@ import { IHomeroom, IStudent, shortName } from './classify';
 import { parseHomerooms, parseStudents } from './roster';
 import { loadWorkbook, sheetToRows } from './excelSplit';
 import { buildTimetable, ITimetable } from './timetable';
-import { IAccount, IMyName, INamedMail, deniedByHomonym, isMeStrict, permissionWho, resolveMyName } from './names';
+import { IAccount, IMyName, INamedMail, ISchoolAccounts, deniedByHomonym, isMeStrict, permissionCheck, permissionWho, resolveMyName, waitsForAccounts } from './names';
 import { IStoreLocation, initUserData, mergeChanged, readJson, readText, stopUserSave, writeJson } from './store';
 import { initAudit, stopAudit } from './audit';
 import { ITexts } from './guides';
@@ -675,6 +675,8 @@ export interface IManagerExtra {
   names?: string[];
   people?: INamedMail[];
   accounts?: IAccount[];
+  /** 앱 시작 때 한 번 읽은 학교 계정 목록(읽는 중·실패 상태 포함). 주면 accounts 대신 이것을 쓴다 */
+  school?: ISchoolAccounts;
 }
 
 /**
@@ -682,7 +684,7 @@ export interface IManagerExtra {
  * 어느 근거로든 같은 이름이 둘 이상이면 같은 이름 묶음으로 판정한다(I1·C7). 앱 자료가 없으면 undefined(이름 글자 비교).
  */
 export function managerWho(data: ManagerData, extra: IManagerExtra = {}): IMyName | undefined {
-  if (!data.homerooms && !data.timetable && !extra.names && !extra.people && !extra.accounts) return undefined;
+  if (!data.homerooms && !data.timetable && !extra.names && !extra.people && !extra.accounts && !extra.school) return undefined;
   return permissionWho({ homerooms: data.homerooms || [], timetable: data.timetable, settings: data.settings, me: data.me }, extra);
 }
 
@@ -692,9 +694,10 @@ export function managerWho(data: ManagerData, extra: IManagerExtra = {}): IMyNam
  */
 export function isClassChangeManager(cfg: IAppConfig, data: ManagerData, myName: string, who: IMyName | undefined = managerWho(data)): boolean {
   if (isAdmin(cfg, data)) return true;
-  const mail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
+  // 내 메일·UPN 어느 쪽과 맞아도 나(I3)
+  const mails = [data.me.mail, data.me.userPrincipalName].map((x) => (x || '').trim().toLowerCase()).filter((x) => !!x);
   return classChangeManagers(cfg, data.settings).some((p) =>
-    p.email && p.email.trim() ? p.email.trim().toLowerCase() === mail : who ? isMeStrict(p.name, who) : p.name.trim() === myName
+    p.email && p.email.trim() ? mails.indexOf(p.email.trim().toLowerCase()) >= 0 : who ? isMeStrict(p.name, who) : p.name.trim() === myName
   );
 }
 
@@ -702,6 +705,21 @@ export function isClassChangeManager(cfg: IAppConfig, data: ManagerData, myName:
 export function classChangeManagerDenied(cfg: IAppConfig, data: ManagerData, myName: string, who: IMyName | undefined = managerWho(data)): boolean {
   if (!who || isClassChangeManager(cfg, data, myName, who)) return false;
   return classChangeManagers(cfg, data.settings).some((p) => !(p.email || '').trim() && deniedByHomonym(p.name, who));
+}
+
+/** 이름만 적힌 수업 변경 담당자 항목에 내 이름이 있는데 학교 계정 목록을 읽는 중이라 아직 판정하지 않음(타일 '확인 중') */
+export function classChangeManagerPending(cfg: IAppConfig, data: ManagerData, myName: string, who: IMyName | undefined): boolean {
+  if (!who || isClassChangeManager(cfg, data, myName, who)) return false;
+  return classChangeManagers(cfg, data.settings).some((p) => !(p.email || '').trim() && waitsForAccounts(p.name, who));
+}
+
+/** 이름만 적힌 항목들 가운데 판정 못 한 첫 까닭(안내 고르기용) */
+export function firstDenial(names: string[], who: IMyName): { check: ReturnType<typeof permissionCheck>; name: string } | undefined {
+  for (const n of names) {
+    const c = permissionCheck(n, who);
+    if (!c.ok && c.why && c.why !== 'other') return { check: c, name: n };
+  }
+  return undefined;
 }
 
 /** 지금 학적변동 입력 담당자(지정 전이면 빈 목록 → 관리자만) */
@@ -802,10 +820,11 @@ export function myClasses(
   myClass?: IHomeroom,
   who: IMyName = resolveMyName(me, [], homerooms)
 ): IHomeroom[] {
-  const mail = (me.mail || me.userPrincipalName || '').trim().toLowerCase();
+  // 담임 명단 이메일이 내 mail·UPN 어느 쪽과 맞아도 내 반(I3)
+  const mails = [me.mail, me.userPrincipalName].map((x) => (x || '').trim().toLowerCase()).filter((x) => !!x);
   const out: IHomeroom[] = myClass ? [myClass] : [];
   const has = (h: IHomeroom): boolean => out.some((x) => x.grade === h.grade && x.cls === h.cls);
-  const byMail = homerooms.filter((h) => !!mail && !!h.teacherEmail && h.teacherEmail.trim().toLowerCase() === mail);
+  const byMail = homerooms.filter((h) => !!h.teacherEmail && mails.indexOf(h.teacherEmail.trim().toLowerCase()) >= 0);
   const byName = homerooms.filter((h) => !(h.teacherEmail || '').trim() && isMeStrict(h.teacherName, who));
   [...byMail, ...byName].forEach((h) => {
     if (!has(h)) out.push(h);

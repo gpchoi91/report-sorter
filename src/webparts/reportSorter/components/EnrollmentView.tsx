@@ -69,8 +69,8 @@ import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './
 import { useConfirm } from './Confirm';
 import { isoDate } from '../services/dates';
 import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
-import { IEnrollRecipient, enrollChatHtml, enrollRecipients } from '../services/enrollNotify';
-import { HOMONYM_GUIDE, appHomonyms, homonymLinks, sameName } from '../services/names';
+import { IEnrollRecipient, enrollChatHtml, enrollRecipients, enrollSendConfirm } from '../services/enrollNotify';
+import { HOMONYM_GUIDE, HOMONYM_SHARED_MSG, HOMONYM_TAG, appHomonyms, homonymLinks, sameName } from '../services/names';
 
 interface IProps {
   data: IAppData;
@@ -1166,7 +1166,11 @@ function EnrollChatNotify(props: IProps & { entries: IEnrollEntry[] }): React.Re
     return same.length === 1 ? same[0] : undefined;
   };
   const k = (r: IEnrollRecipient): string => (r.email || r.name).toLowerCase();
+  const [ask, askEl] = useConfirm();
   const send = async (): Promise<void> => {
+    // 같은 이름 선생님께 함께 가는 줄이 있으면 보내기 전에 알린다(C3)
+    const q = enrollSendConfirm(list.filter((r) => !off[k(r)] && !sent[k(r)] && !!resolve(r)));
+    if (q && !(await ask(q, '보내기'))) return;
     setSending(true);
     setResult(undefined);
     let ok = 0;
@@ -1232,12 +1236,28 @@ function EnrollChatNotify(props: IProps & { entries: IEnrollEntry[] }): React.Re
                       onChange={(ev) => setOff({ ...off, [k(r)]: !ev.target.checked })}
                     />
                     {r.name} <span className={styles.muted}>· {Array.from(new Set(r.items.map((x) => (x.why === '담임' ? '담임' : '교과')))).join('·')}</span>
+                    {r.shared && t && (
+                      <>
+                        {' '}
+                        <span className={styles.roleTag} title={HOMONYM_SHARED_MSG}>
+                          {HOMONYM_TAG}
+                        </span>{' '}
+                        <span className={styles.muted} style={{ overflowWrap: 'anywhere' }}>
+                          {t.email}
+                        </span>
+                      </>
+                    )}
                     {!t && <span className={styles.muted}> ({r.unknown ? '같은 이름 선생님, 누구인지 모름' : '계정 못 찾음'})</span>}
                     {sent[k(r)] && <span className={styles.muted}> ✓ 보냄</span>}
                   </label>
                 );
               })}
             </div>
+          )}
+          {teachers && list.some((r) => !!r.shared) && (
+            <p className={styles.muted} style={{ margin: '6px 0 0' }}>
+              {HOMONYM_TAG}: 기본 이름만 적힌 수업은 같은 이름 선생님 모두에게 갑니다. 아닌 분은 끄고 보내 주세요.
+            </p>
           )}
           {teachers && list.some((r) => r.unknown) && (
             <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 8 } }}>
@@ -1251,6 +1271,7 @@ function EnrollChatNotify(props: IProps & { entries: IEnrollEntry[] }): React.Re
             </MessageBar>
           )}
           <div className={styles.composeSend} style={{ marginTop: 8 }}>
+            {askEl}
             <PrimaryButton text={sending ? '보내는 중...' : '👥 1:1 채팅 보내기'} disabled={sending || !teachers || !list.some((r) => !off[k(r)] && !sent[k(r)] && !!resolve(r))} onClick={send} />
           </div>
         </>

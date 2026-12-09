@@ -3,7 +3,7 @@ import { IAppConfig, IAppData, ManagerData, managerWho } from './config';
 import { readJson, writeJson } from './store';
 import { loadTeacherList } from './teachers';
 import { DUTY_KINDS, DutyStore, IDutyTeacher, dutyManagers, dutyPool, isDutyManager } from './duty';
-import { IHomonymLink, IMyName, appHomonyms, deniedByHomonym, homonymLinks, linkedName, nameBase, nameParen } from './names';
+import { IHomonymLink, IMyName, ISchoolAccounts, appHomonyms, deniedByHomonym, homonymLinks, linkedName, nameBase, nameParen, waitsForAccounts } from './names';
 import { isoDate } from './dates';
 import { audit } from './audit';
 
@@ -43,6 +43,17 @@ export function dutyManagerDenied(cfg: IAppConfig, data: ManagerData, myName: st
   return DUTY_KINDS.some((k) => dutyManagers(data.settings, k.key).some((p) => !(p.email || '').trim() && deniedByHomonym(p.name, who)));
 }
 
+/** 이름만 적힌 지도 담당자 항목에 내 이름이 있는데 학교 계정 목록을 읽는 중이라 아직 판정하지 않음(타일 '확인 중') */
+export function dutyManagerPending(cfg: IAppConfig, data: ManagerData, myName: string, who: IMyName | undefined): boolean {
+  if (!who || isDutyManager(cfg, data, myName, undefined, who)) return false;
+  return DUTY_KINDS.some((k) => dutyManagers(data.settings, k.key).some((p) => !(p.email || '').trim() && waitsForAccounts(p.name, who)));
+}
+
+/** 하루 한 번 당번 '선생님' 시트 맞추기를 이 계정이 해도 되는가(관리자·담당자, 판정은 학교 계정 목록까지 보고 엄격하게) */
+export function poolSyncAllowed(cfg: IAppConfig, data: ManagerData, myName: string, school?: ISchoolAccounts): boolean {
+  return isDutyManager(cfg, data, myName, undefined, managerWho(data, school ? { school } : {}));
+}
+
 /** 앱 설정 폴더: 하루 한 번 자동 반영한 기록(잠금 겸용) */
 export const POOL_SYNC_FILE = '지도 당번 자동 반영.json';
 
@@ -79,8 +90,16 @@ export function readPoolSyncLog(graph: Graph, data: IAppData): Promise<IPoolSync
  * 각 지도 엑셀 '선생님' 시트와 다르면 고쳐 쓴다('저장하고 엑셀에 반영'을 대신 누르는 것).
  * 하루 처음 앱을 연 관리자·지도 당번 담당자가 뒤에서 한 번 한다. force면 오늘 했어도 다시.
  */
-export async function dailyPoolSync(graph: Graph, cfg: IAppConfig, data: IAppData, myName: string, force = false): Promise<IPoolSyncRun | undefined> {
-  if (!isDutyManager(cfg, data, myName)) return undefined;
+export async function dailyPoolSync(
+  graph: Graph,
+  cfg: IAppConfig,
+  data: IAppData,
+  myName: string,
+  force = false,
+  school?: ISchoolAccounts
+): Promise<IPoolSyncRun | undefined> {
+  // 쓰기 경로라 담당자 판정은 처음 화면·당번 화면과 같은 학교 계정 목록으로(읽는 중이면 이름만 적힌 담당자는 아직 아님, C2)
+  if (!poolSyncAllowed(cfg, data, myName, school)) return undefined;
   const pools = (data.settings.duty && data.settings.duty.pool) || {};
   const kinds = DUTY_KINDS.filter((k) => {
     const p = pools[k.key];

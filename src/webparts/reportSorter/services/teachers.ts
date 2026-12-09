@@ -11,6 +11,8 @@ export interface ITeacher {
   name: string;
   displayName: string;
   email: string;
+  /** 로그인 주소(mail과 다를 수 있음: 담임 명단에 UPN이 적혀도 같은 계정으로 보려고) */
+  upn?: string;
   dept: string;
   title: string;
 }
@@ -43,6 +45,7 @@ export function pickTeachers(users: IDirUser[], domain: string): ITeacher[] {
       name: shortName(u.displayName),
       displayName: u.displayName,
       email: u.mail || u.userPrincipalName,
+      upn: u.userPrincipalName,
       dept: (u.department || '').trim() || NO_DEPT,
       title: (u.jobTitle || '').trim()
     }))
@@ -188,6 +191,7 @@ async function fetchTeacherList(graph: Graph, src: TeacherSrc, myUpn: string): P
       name: shortName(u.displayName),
       displayName: u.displayName,
       email: u.mail || u.userPrincipalName,
+      upn: u.userPrincipalName,
       dept: (u.department || '').trim() || NO_DEPT,
       title: (u.jobTitle || '').trim()
     }));

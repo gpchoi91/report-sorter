@@ -26,12 +26,13 @@ import { reorder, useDragSort } from './DragSort';
 import { AppComboBox } from './Combo';
 import { CountPanel, Draft, KindTeachersButton, OffDayCell, PlanExcelTools, useNeisEvents } from './DutyPlanTools';
 import { offDayOf, WORK_DAY } from '../services/holidays';
-import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, IPerson, isAdmin, managerWho, peekSettings, saveSettingsAs } from '../services/config';
+import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, IPerson, firstDenial, isAdmin, managerWho, peekSettings, saveSettingsAs } from '../services/config';
 import { Graph } from '../services/graph';
 import { shortName } from '../services/classify';
 import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
-import { dutyManagerDenied } from '../services/dutyPoolSync';
-import { HOMONYM_DENY_MSG, HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, IMyName, ISharedTo, ambiguousName, homonymMissingMsg, mineOf, sharedEmails, appTeacherNames, homonymKnown, myTeacherName, sameName } from '../services/names';
+import { dutyManagerDenied, dutyManagerPending } from '../services/dutyPoolSync';
+import { useSchoolAccounts } from './useSchoolAccounts';
+import { ACCOUNTS_LOADING, ACCOUNTS_LOADING_MSG, ISchoolAccounts, accountsReady, denyMessage, managerDenyMsg, HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, IMyName, ISharedTo, ambiguousName, homonymMissingMsg, mineOf, sharedEmails, appTeacherNames, homonymKnown, myTeacherName, sameName } from '../services/names';
 import { featureLink } from '../services/enrollment';
 import { isoDate, isoMonth } from '../services/dates';
 import { audit } from '../services/audit';
@@ -183,10 +184,15 @@ export function DutyView(props: IProps): React.ReactElement {
   // 당번 '선생님' 시트의 괄호 이름+이메일도 '나' 정하기에 쓴다(C7: 담임 명단 → 당번 시트 → 연결표 → 표시 이름)
   const dutyPeople = book ? book.teachers.concat(...Object.keys(book.kindTeachers).map((k) => book.kindTeachers[k] || [])) : [];
   const who = myTeacherName(data, dutyNames, dutyPeople);
-  /** 학교 계정 목록(읽었을 때만): 같은 이름 판정·함께 받을 분 찾기에 쓴다 */
-  const accounts = teachers && teachers.length ? teachers : undefined;
-  // 담당자 판정(권한)은 보기와 같은 자료(당번표 이름·당번 선생님 시트 이메일) + 연결표·학교 계정 목록까지 보고 엄격하게(I1·C7)
-  const mgrWho = managerWho(data, { names: dutyNames, people: dutyPeople, accounts });
+  // 학교 계정 목록: 처음 화면이 앱 시작 때 읽은 것과 같은 것(화면마다 판정이 달라지지 않게, I1·C2). 처음 화면 밖이면 이 화면이 읽은 것
+  const school = useSchoolAccounts();
+  const ownSchool: ISchoolAccounts = school || (teachers === undefined ? ACCOUNTS_LOADING : accountsReady(teachers));
+  /** 학교 계정 목록(읽었을 때만): 함께 받을 분 찾기에 쓴다 */
+  const accounts = ownSchool.status === 'ready' ? ownSchool.list : teachers && teachers.length ? teachers : undefined;
+  // 담당자 판정(권한)은 보기와 같은 자료(당번표 이름·당번 선생님 시트 이메일) + 연결표·학교 계정 목록까지 보고 엄격하게(I1·C7).
+  // 당번표·계정 목록을 읽는 중에는 이름만 적힌 담당자를 열지 않는다(잠깐 열렸다 닫히지 않게)
+  const judgeSchool: ISchoolAccounts = book === undefined && !err ? { status: 'loading', list: ownSchool.list } : ownSchool;
+  const mgrWho = managerWho(data, { names: dutyNames, people: dutyPeople, school: judgeSchool });
   const isMgr = DUTY_KINDS.some((k) => isDutyManager(config, data, shortName(data.me.displayName), k.key, mgrWho));
   const firstTab = useFirstTab('duty', { requests: isMgr, plan: isMgr, notice: isMgr }) as Tab;
   const [tab, setTab] = React.useState<Tab>(firstTab);
@@ -196,6 +202,14 @@ export function DutyView(props: IProps): React.ReactElement {
   const admin = isAdmin(config, data);
   const myKinds = DUTY_KINDS.filter((k) => isDutyManager(config, data, myName, k.key, mgrWho));
   const mgrDenied = !admin && !myKinds.length && dutyManagerDenied(config, data, myName, mgrWho);
+  const mgrPending = !admin && !myKinds.length && dutyManagerPending(config, data, myName, mgrWho);
+  /** 담당자 안내(까닭에 맞는 조치 하나, C8) */
+  const mgrDenyText = (): string => {
+    const names: string[] = [];
+    DUTY_KINDS.forEach((k) => dutyManagers(data.settings, k.key).forEach((p) => !(p.email || '').trim() && names.push(p.name)));
+    const d = firstDenial(names, mgrWho!);
+    return d && d.check.why !== 'homonym' ? denyMessage(d.check, d.name, 'manager') : managerDenyMsg('지도 당번');
+  };
   const today = isoDate();
   // 같은 이름 선생님인데 괄호 없이 기본 이름만 적힌 칸(오늘부터): 이름별로 묶고 날짜는 쉼표로
   const bareBy: { name: string; dates: string[] }[] = [];
@@ -410,10 +424,11 @@ export function DutyView(props: IProps): React.ReactElement {
           {note}
         </MessageBar>
       )}
-      {(who.unknown || bareBy.length > 0 || mgrDenied) && (
+      {(who.unknown || bareBy.length > 0 || mgrDenied || mgrPending) && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
           {who.unknown && <div>{HOMONYM_ME_MSG}</div>}
-          {mgrDenied && <div>{HOMONYM_DENY_MSG}(지도 당번 담당자 목록에 이름만 적혀 있습니다)</div>}
+          {mgrPending && <div>{ACCOUNTS_LOADING_MSG}</div>}
+          {mgrDenied && <div>{mgrDenyText()}</div>}
           {bareBy.length > 0 && (
             <div>
               기본 이름만 적힌 칸: {bareText}. {HOMONYM_SHARED_MSG}
@@ -448,6 +463,7 @@ export function DutyView(props: IProps): React.ReactElement {
           settingsKey={`duty.managers.${editKind.key}`}
           role={`${editKind.name} 담당자`}
           current={dutyManagers(data.settings, editKind.key)}
+          who={mgrWho}
           apply={(s, l) => ({ ...s, duty: { ...(s.duty || {}), managers: { ...((s.duty && s.duty.managers) || {}), [editKind.key]: l } } })}
           onSettings={props.onSettings}
           onNotified={(r) => setNote(`새로 들어온 ${r.sent}명께 채팅으로 알렸습니다.${r.failed.length ? ` (못 보냄: ${r.failed.join(', ')})` : ''}`)}
@@ -589,8 +605,8 @@ function MineTab(ctx: ICtx): React.ReactElement {
         <h3 className={styles.h3}>앞으로 설 당번 {mine.length > 0 && <span className={styles.countPill}>{mine.length}</span>}</h3>
         {!mine.length && <p className={styles.muted}>앞으로 잡힌 당번이 없습니다.</p>}
         {mine.some((d) => d.shared) && (
-          <p className={styles.muted} style={{ margin: '0 0 6px' }}>
-            {HOMONYM_TAG} 표시 칸은 기본 이름만 적혀 있습니다. 괄호로 과목을 적은 뒤 변경 요청할 수 있습니다.
+          <p className={styles.muted} style={{ margin: '4px 0 8px' }}>
+            {HOMONYM_TAG} 칸은 괄호로 과목을 적은 뒤 변경 요청할 수 있습니다.
           </p>
         )}
         <div className={styles.ccCards} style={{ maxHeight: 'none' }}>

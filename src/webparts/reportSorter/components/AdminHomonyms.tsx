@@ -7,7 +7,8 @@ import { Graph, friendlyError } from '../services/graph';
 import { shortName } from '../services/classify';
 import { loadSchedule } from '../services/scheduleSource';
 import { DutyStore, rosterNames } from '../services/duty';
-import { HOMONYM_GUIDE, IHomonymEdit, IHomonymLink, applyHomonymEdits, appTeacherNames, homonymBases, homonymGroups, homonymLinks, nameBase, nameKey, nameParen } from '../services/names';
+import { HOMONYM_GUIDE, IHomonymEdit, IHomonymLink, adminHomonymGroups, applyHomonymEdits, appTeacherNames, goneLinks, homonymBases, homonymLinks, nameBase, nameKey, nameParen } from '../services/names';
+import { useSchoolAccounts } from './useSchoolAccounts';
 import { PersonPicker } from './PersonPicker';
 import { useConfirm } from './Confirm';
 import { audit } from '../services/audit';
@@ -38,6 +39,9 @@ export function HomonymsTab(props: IProps): React.ReactElement {
   const [busy, setBusy] = React.useState(false);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [ask, confirmEl] = useConfirm();
+  // 학교 계정 목록(처음 화면이 앱 시작 때 읽은 것): 같은 기본 이름 계정 수·떠난 분 연결 찾기
+  const school = useSchoolAccounts();
+  const accounts = school && school.status === 'ready' ? school.list : undefined;
 
   React.useEffect(() => {
     let live = true;
@@ -136,8 +140,19 @@ export function HomonymsTab(props: IProps): React.ReactElement {
 
   if (!found) return <Spinner size={SpinnerSize.medium} label="시간표·명단·당번표에서 이름을 모으는 중..." />;
 
-  const groups = homonymGroups(found.names);
+  // 괄호 이름이 하나뿐이어도 같은 기본 이름 계정이 둘 이상이거나 이메일 없는 괄호 담임 줄이면 연결할 수 있게 보인다
+  const groups = adminHomonymGroups(found.names, data.homerooms, accounts);
   const hom = homonymBases(found.names);
+  // 연결된 계정이 학교 계정 목록에 없음(전출 등): 판정에는 쓰지 않고 '계정 없음 — 연결 지우기'(C4)
+  const gone = goneLinks(links, accounts);
+  const isGone = (l: IHomonymLink): boolean => gone.indexOf(l) >= 0;
+  /** 계정 연결 창 후보 꼬리표: 이미 다른 괄호 이름에 연결됐거나 담임 명단 이메일로 확인된 계정(D 낮음) */
+  const tagOf = (cur: string): ((email: string) => string | undefined) => (email: string): string | undefined => {
+    const m = (email || '').toLowerCase();
+    const names = links.filter((l) => l.email.toLowerCase() === m && nameKey(l.name) !== nameKey(cur)).map((l) => l.name);
+    data.homerooms.forEach((h) => (h.teacherEmail || '').trim().toLowerCase() === m && !!nameParen(h.teacherName) && nameKey(h.teacherName) !== nameKey(cur) && names.indexOf(h.teacherName) < 0 && names.push(h.teacherName));
+    return names.length ? `이미 연결: ${names.join(', ')}` : undefined;
+  };
   // 괄호 없이 기본 이름만 적힌 곳(같은 이름 묶음인데)
   const bare = hom.filter((b) => found.names.some((n) => !nameParen(n) && nameBase(n) === b));
   // 명단에 없는 괄호 이름에 걸린 연결(이름이 바뀌었거나 전출)
@@ -162,7 +177,7 @@ export function HomonymsTab(props: IProps): React.ReactElement {
       )}
       {bare.length > 0 && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-          괄호 없이 기본 이름만 적힌 곳이 있습니다: {bare.join(', ')}. 같은 이름 선생님이 있어 괄호로 과목을 적어 주세요(그 칸은 두 분 모두에게 보이고 알림도 함께 갑니다).
+          괄호 없이 기본 이름만 적힌 곳이 있습니다: {bare.join(', ')}. 같은 이름 선생님이 있어 괄호로 과목을 적어 주세요. 그 칸은 같은 이름 선생님 모두에게 보이고 알림도 함께 갑니다.
         </MessageBar>
       )}
       {!groups.length && <p>시간표·명단에 괄호만 다른 같은 이름 선생님이 없습니다. 따로 할 일이 없습니다.</p>}
@@ -170,8 +185,15 @@ export function HomonymsTab(props: IProps): React.ReactElement {
         {groups.map((g) => (
           <section key={g.base} style={{ border: '1px solid var(--rs-border)', borderRadius: 10, padding: '10px 12px' }} aria-label={`${g.base} 선생님 묶음`}>
             <div style={{ fontWeight: 700, marginBottom: 6 }}>
-              {g.base} <span className={styles.muted} style={{ fontWeight: 400 }}>· {g.names.length}분</span>
+              {g.base} <span className={styles.muted} style={{ fontWeight: 400 }}>· {g.why ? `괄호 이름 ${g.names.length}개` : `${g.names.length}분`}</span>
             </div>
+            {g.why && (
+              <p className={styles.muted} style={{ margin: '0 0 4px' }}>
+                {g.why === 'accounts'
+                  ? '학교 계정에 같은 이름 선생님이 둘 이상 있습니다. 괄호 이름마다 계정을 연결해야 담임 반·담당자 권한이 열립니다.'
+                  : '담임 명단에 이메일 없이 괄호 이름만 적힌 줄이 있습니다. 계정을 연결하거나 담임 명단에 이메일을 적어 주세요.'}
+              </p>
+            )}
             {g.names.map((n) => {
               const hr = hrOf(n);
               const l = byKey(n);
@@ -187,15 +209,16 @@ export function HomonymsTab(props: IProps): React.ReactElement {
                       <>
                         🔗 {accountOf(l)} <span className={styles.muted}>· {l.email}</span>
                         {sameAs(n, l).length > 0 && <span className={styles.muted}> · 같은 분: {sameAs(n, l).join(', ')}</span>}
+                        {isGone(l) && <b> · ⚠ 계정 없음 — 연결 지우기</b>}
                       </>
                     ) : (
-                      <span className={styles.muted}>연결 안 됨 · 연결하지 않으면 두 분 모두에게 보이고 알림도 함께 갑니다. 권한이 필요한 일은 할 수 없습니다</span>
+                      <span className={styles.muted}>연결 안 됨 · 연결하지 않으면 기본 이름만 적힌 칸은 같은 이름 선생님 모두에게 보이고 알림도 함께 갑니다. 권한이 필요한 일은 할 수 없습니다</span>
                     )}
                   </span>
                   {!hr && (
                     <span style={{ display: 'flex', gap: 6 }}>
                       <DefaultButton text={l ? '바꾸기' : '계정 연결'} disabled={busy} onClick={() => setPick(n)} />
-                      {l && <DefaultButton text="연결 풀기" disabled={busy} onClick={() => unlink(l)} />}
+                      {l && <DefaultButton text={isGone(l) ? '연결 지우기' : '연결 풀기'} disabled={busy} onClick={() => unlink(l)} />}
                     </span>
                   )}
                 </div>
@@ -208,7 +231,7 @@ export function HomonymsTab(props: IProps): React.ReactElement {
         <div style={{ marginTop: 14 }}>
           <div style={{ fontWeight: 700 }}>명단에 없는 연결</div>
           <p className={styles.muted} style={{ margin: '2px 0 6px' }}>
-            지금 시간표·명단에서 찾지 못한 이름의 연결입니다. 이 연결은 같은 이름 묶음을 만들지 않고 이름 → 계정 찾기에만 쓰입니다. 이름이 바뀌었거나 전출이면 풀어 주세요.
+            지금 시간표·명단에서 찾지 못한 이름의 연결입니다. 보기·알림에서는 이름 → 계정 찾기에만 쓰이지만, 담임 반·담당자 권한 판정에서는 같은 이름 근거로 아직 쓰입니다. 이름이 바뀌었거나 떠난 분이면 지워 주세요.
           </p>
           {stale.map((l) => (
             <div key={l.name} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px 10px', padding: '4px 0' }}>
@@ -216,7 +239,8 @@ export function HomonymsTab(props: IProps): React.ReactElement {
               <span className={styles.muted} style={{ overflowWrap: 'anywhere' }}>
                 {accountOf(l)} · {l.email}
               </span>
-              <DefaultButton text="연결 풀기" disabled={busy} onClick={() => unlink(l)} />
+              {isGone(l) && <b>⚠ 계정 없음 — 연결 지우기</b>}
+              <DefaultButton text={isGone(l) ? '연결 지우기' : '연결 풀기'} disabled={busy} onClick={() => unlink(l)} />
             </div>
           ))}
         </div>
@@ -232,6 +256,7 @@ export function HomonymsTab(props: IProps): React.ReactElement {
           minCount={1}
           single
           showEmail
+          tagOf={tagOf(cur)}
           onSave={async (list: IPerson[]) => {
             if (list.length !== 1) throw new Error('한 분만 넣어 주세요.');
             await link(cur, list[0]);
