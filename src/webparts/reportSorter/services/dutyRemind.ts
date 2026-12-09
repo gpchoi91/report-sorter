@@ -84,6 +84,8 @@ export function planReminders(o: {
   sender: string;
   html: (e: IRemindEntry, date: string, before: number) => string;
   ccHtml: (date: string, before: number, entries: IRemindEntry[]) => string;
+  /** 쉬는 날인지(알림 날을 셀 때 건너뜀). 없으면 공휴일 표만 */
+  off?: (date: string) => boolean;
 }): { items: IRemindFields[]; missing: string[]; past: number } {
   const items: IRemindFields[] = [];
   const missing: string[] = [];
@@ -91,7 +93,7 @@ export function planReminders(o: {
   for (const d of o.days) {
     if (!d.entries.length) continue;
     for (const before of o.befores) {
-      const notify = schoolDaysBefore(d.date, before);
+      const notify = schoolDaysBefore(d.date, before, o.off);
       if (notify < o.today) {
         past++;
         continue;
@@ -124,14 +126,16 @@ export function planReminders(o: {
   return { items, missing, past };
 }
 
-/** 이 당번 날들의 알림이 걸려 있을 수 있는 날(오늘부터, 당번 날에서 maxBefore 평일 전까지) */
-export function notifyWindow(dates: string[], today: string, maxBefore: number = 5): string[] {
+/**
+ * 이 당번 날들의 알림이 걸려 있을 수 있는 날(오늘부터, 당번 날에서 maxBefore 평일 전까지).
+ * 쉬는 날을 건너뛰기 전(1.60까지)에 건 알림도 찾도록 주말만 건너뛴 날도 함께 넣는다
+ */
+export function notifyWindow(dates: string[], today: string, maxBefore: number = 5, off?: (date: string) => boolean): string[] {
   const out: string[] = [];
+  const weekendOnly = (): boolean => false;
   for (const d of dates)
-    for (let n = 0; n <= maxBefore; n++) {
-      const x = schoolDaysBefore(d, n);
-      if (x >= today && out.indexOf(x) < 0) out.push(x);
-    }
+    for (let n = 0; n <= maxBefore; n++)
+      for (const x of [schoolDaysBefore(d, n, off), schoolDaysBefore(d, n, weekendOnly)]) if (x >= today && out.indexOf(x) < 0) out.push(x);
   return out.sort();
 }
 

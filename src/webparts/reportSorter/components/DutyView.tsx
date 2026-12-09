@@ -76,8 +76,12 @@ import {
   doubleBooked,
   AUTO_BY,
   autoAcceptOn,
-  autoInfoHtml
+  autoInfoHtml,
+  isOpenRequest,
+  shownAnswer,
+  claimStale
 } from '../services/duty';
+import { friendlyError } from '../services/graph';
 import { buildMonthSheet } from '../services/dutyBook';
 import { DutyFilesMaker, DutyOpenLink } from './DutyFiles';
 import { BEFORE_CHOICES, DutyReminders, IRemindEntry, IRemindItem, beforeLabel, notifyWindow, planReminders } from '../services/dutyRemind';
@@ -115,8 +119,10 @@ interface ICtx extends IProps {
   findTeacher: (name: string, email?: string) => ITeacher | undefined;
   /** 1:1 채팅(나 자신이면 건너뜀). 보냈으면 true */
   chat: (name: string, email: string | undefined, html: string) => Promise<boolean>;
-  /** 당번이 바뀐 날의 예약 알림을 지금 당번표대로 다시 건다. 다시 건 수 */
-  reschedule: (kind: IDutyKind, dates: string[], by?: string) => Promise<number>;
+  /** 당번이 바뀐 날의 예약 알림을 지금 당번표대로 다시 건다. 다시 건 수·계정을 못 찾아 알림을 못 건 분 */
+  reschedule: (kind: IDutyKind, dates: string[], by?: string) => Promise<{ n: number; missing: string[] }>;
+  /** 당번 없는 날(공휴일·담당자가 정한 쉬는 날)인지: 알림 날을 셀 때 건너뜀 */
+  offDay: (date: string) => boolean;
   link?: string;
 }
 
@@ -189,6 +195,7 @@ export function DutyView(props: IProps): React.ReactElement {
     return true;
   };
   const slots = (k: IDutyKind): IDutySlot[] => slotsOf(data.settings, k);
+  const offDay = (d: string): boolean => !!offDayOf(d, data.settings.duty && data.settings.duty.offDays);
   const link = featureLink(props.appLink, 'duty');
   const notice = (k: IDutyKind): string =>
     (data.settings.duty && data.settings.duty.remindNotices && data.settings.duty.remindNotices[k.key]) ||
@@ -222,6 +229,7 @@ export function DutyView(props: IProps): React.ReactElement {
       befores,
       cc,
       today: firstNotifyDay(today),
+      off: offDay,
       sender: by,
       html: (e, date, before) =>
         noticeHtml({ kind, name: e.name, duties: [{ date, slot: e.slot, desc: e.desc }], notice: notice(kind), by, appName: props.appName, appLink: link, before }),
@@ -229,14 +237,15 @@ export function DutyView(props: IProps): React.ReactElement {
     });
   };
 
-  /** 예약 알림 다시 걸기(당번이 바뀐 뒤) */
-  const reschedule = async (kind: IDutyKind, dates: string[], by?: string): Promise<number> => {
+  /** 예약 알림 다시 걸기(당번이 바뀐 뒤). 새 알림을 먼저 건 다음 옛 알림을 지운다(도중에 끊겨도 알림이 사라지지 않게) */
+  const reschedule = async (kind: IDutyKind, dates: string[], by?: string): Promise<{ n: number; missing: string[] }> => {
     const b = store.book;
-    if (!b) return 0;
-    const items = (await reminders.itemsOn(notifyWindow(dates, today))).filter(
+    const missing: string[] = [];
+    if (!b) return { n: 0, missing };
+    const items = (await reminders.itemsOn(notifyWindow(dates, today, 5, offDay))).filter(
       (x) => x.kind === kind.key && dates.indexOf(x.date) >= 0 && !x.sent
     );
-    if (!items.length) return 0;
+    if (!items.length) return { n: 0, missing };
     let n = 0;
     for (const date of dates) {
       const mine = items.filter((x) => x.date === date);
@@ -247,14 +256,15 @@ export function DutyView(props: IProps): React.ReactElement {
         .map((x) => x.rest)
         .filter((v, i, a) => a.indexOf(v) === i)
         .map((email) => ({ name: email, email }));
-      for (const x of mine) await reminders.remove(x.id);
       const plan = planFor(kind, [date], befores, cc, by || myName);
+      plan.missing.forEach((m) => missing.indexOf(m) < 0 && missing.push(m));
       for (const f of plan.items) {
         await reminders.add(f);
         n++;
       }
+      for (const x of mine) await reminders.remove(x.id);
     }
-    return n;
+    return { n, missing };
   };
   if (err)
     return (
@@ -325,9 +335,10 @@ export function DutyView(props: IProps): React.ReactElement {
     findTeacher,
     chat,
     reschedule,
+    offDay,
     link
   };
-  const pending = book.requests.filter((r) => r.status === '대기' && myKinds.some((k) => kindOf(r.kind) === k));
+  const pending = book.requests.filter((r) => isOpenRequest(r) && myKinds.some((k) => kindOf(r.kind) === k));
 
   return (
     <div>
@@ -377,8 +388,8 @@ export function DutyView(props: IProps): React.ReactElement {
 // ---------------------------------------------------------------- 내 당번
 
 function statusTag(s: string): React.ReactElement {
-  const c = s === '대기' ? styles.roleOriginal : s === '수락' ? styles.roleHomeroom : '';
-  return <span className={`${styles.roleTag} ${c}`}>{s === '대기' ? '처리 기다리는 중' : s}</span>;
+  const c = s === '대기' || s === '처리 중' ? styles.roleOriginal : s === '수락' ? styles.roleHomeroom : s === '확인 필요' ? styles.roleChanged : '';
+  return <span className={`${styles.roleTag} ${c}`}>{s === '대기' ? '처리 기다리는 중' : s === '처리 중' ? '처리하는 중' : s}</span>;
 }
 
 function howText(r: Pick<IDutyRequest, 'to' | 'swapDate'>): string {
@@ -403,7 +414,7 @@ function MineTab(ctx: ICtx): React.ReactElement {
     .filter((r) => (r.fromEmail ? r.fromEmail.toLowerCase() === mail : sameTeacher(r.from, myName)))
     .slice()
     .reverse();
-  const pendingOf = (d: IMyDuty): IDutyRequest | undefined => myReqs.find((r) => r.status === '대기' && r.date === d.date && r.slot === d.slot && kindOf(r.kind) === d.kind);
+  const pendingOf = (d: IMyDuty): IDutyRequest | undefined => myReqs.find((r) => isOpenRequest(r) && r.date === d.date && r.slot === d.slot && kindOf(r.kind) === d.kind);
 
   const cancel = async (r: IDutyRequest): Promise<void> => {
     if (!(await ask(`${dayLabel(r.date)} ${r.kind} 변경 요청을 취소할까요?`, '요청 취소'))) return;
@@ -413,26 +424,22 @@ function MineTab(ctx: ICtx): React.ReactElement {
       setMsg({ ok: true, text: '요청을 취소했습니다.' });
       ctx.refresh();
     } catch (e) {
-      setMsg({ ok: false, text: (e as Error).message });
+      setMsg({ ok: false, text: friendlyError(e) });
+      ctx.store.load().then(ctx.refresh, () => undefined);
     }
   };
 
+  // 처리를 기다리는 요청만 지울 수 있다(처리된 요청은 기록으로 남김). 지우기 직전에 저장소가 상태를 다시 확인한다
   const removeReq = async (r: IDutyRequest): Promise<void> => {
-    const pending = r.status === '대기';
-    if (
-      !(await ask(
-        `${dayLabel(r.date)} ${r.kind} 변경 요청을 지울까요?\n${pending ? '아직 처리되지 않은 요청이라 담당자 목록에서도 사라집니다.' : '당번표 엑셀의 변경 요청 기록에서도 지워집니다.'}`,
-        '지우기'
-      ))
-    )
-      return;
+    if (!(await ask(`${dayLabel(r.date)} ${r.kind} 변경 요청을 지울까요?\n아직 처리되지 않은 요청이라 담당자 목록에서도 사라집니다.`, '지우기'))) return;
     try {
       await ctx.store.removeRequest(r);
       audit('duty', '변경 요청 지움');
       setMsg({ ok: true, text: '요청을 지웠습니다.' });
       ctx.refresh();
     } catch (e) {
-      setMsg({ ok: false, text: (e as Error).message });
+      setMsg({ ok: false, text: friendlyError(e) });
+      ctx.store.load().then(ctx.refresh, () => undefined);
     }
   };
 
@@ -464,7 +471,7 @@ function MineTab(ctx: ICtx): React.ReactElement {
                   <span className={styles.ccStatus}>
                     {p ? (
                       <>
-                        {statusTag('대기')}{' '}
+                        {statusTag(p.status)}{' '}
                         <button type="button" className={styles.dutyBtn} onClick={() => cancel(p)}>
                           요청 취소
                         </button>
@@ -511,11 +518,13 @@ function MineTab(ctx: ICtx): React.ReactElement {
                         </div>
                       )}
                     </td>
-                    <td>{r.answer}</td>
+                    <td>{shownAnswer(r)}</td>
                     <td>
-                      <button type="button" className={styles.dutyBtn} onClick={() => removeReq(r)} title="이 요청 기록을 지웁니다">
-                        지우기
-                      </button>
+                      {r.status === '대기' && (
+                        <button type="button" className={styles.dutyBtn} onClick={() => removeReq(r)} title="처리를 기다리는 요청을 지웁니다">
+                          지우기
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -588,10 +597,16 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
   const canAuto = auto && !!to && agreed && !autoWhyNot;
   const busyDay = (date: string): boolean =>
     overlappingRequests({ kind: duty.kind.name, date, slot: '', from: '', to, swapDate: '' }, ctx.book.requests).length > 0;
+  // 공휴일·쉬는 날로 정해진 날(경고만, 요청은 보낼 수 있음)
+  const offNotes = offNotesOf(ctx, [duty.date, mode === 'pick' ? swap : '']);
 
   const submit = async (): Promise<void> => {
     if (mode === 'pick' && !to) {
       setErr('바꿀 선생님을 골라 주세요.');
+      return;
+    }
+    if (mode === 'pick' && sameTeacher(to, ctx.myName) && sameTeacher(ctx.myName, to)) {
+      setErr('본인과는 바꿀 수 없습니다. 다른 선생님을 골라 주세요.');
       return;
     }
     setBusy(true);
@@ -632,8 +647,12 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
         else
           try {
             done = await ctx.store.accept(r, AUTO_BY, now(), '');
-          } catch {
-            autoNote = ' 당번표가 그사이 바뀌어 자동으로 반영하지 못했습니다. 담당자 확인을 기다립니다.';
+          } catch (e) {
+            // 실패 이유를 그대로(그사이 담당자가 처리함·당번표가 바뀜·일부만 바뀜 등). 처리되지 않았으면 담당자가 확인한다
+            autoNote = ` 자동으로 반영하지 못했습니다: ${friendlyError(e)}`;
+            await ctx.store.load().catch(() => undefined);
+            const now2 = ctx.store.book && ctx.store.book.requests.find((x) => x.id === r.id);
+            if (!now2 || isOpenRequest(now2)) autoNote += ' 담당자 확인을 기다립니다.';
           }
         if (done) {
           audit('duty', '변경 자동 허락');
@@ -769,6 +788,11 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
           {duty.kind.name} 담당자가 아직 정해지지 않았습니다. 요청은 앱에 기록되고 채팅은 가지 않습니다. 관리자께 담당자 지정을 부탁해 주세요(⚙️ 관리 › 담당자·권한).
         </MessageBar>
       )}
+      {offNotes.length > 0 && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          {offNotes.join(' ')} 당번이 없는 날일 수 있으니 담당자께 확인해 주세요.
+        </MessageBar>
+      )}
       {err && <MessageBar messageBarType={MessageBarType.error}>{err}</MessageBar>}
       <DialogFooter>
         <PrimaryButton
@@ -890,14 +914,16 @@ function TableTab(ctx: ICtx): React.ReactElement {
 
 function RequestsTab(ctx: ICtx): React.ReactElement {
   const { book, myKinds } = ctx;
-  const waiting = (k: IDutyKind): number => book.requests.filter((r) => r.status === '대기' && kindOf(r.kind) === k).length;
+  const waiting = (k: IDutyKind): number => book.requests.filter((r) => isOpenRequest(r) && kindOf(r.kind) === k).length;
   // 지도마다 따로 본다(처리할 요청이 있는 지도부터)
   const [kindKey, setKindKey] = React.useState(() => (myKinds.find((k) => waiting(k) > 0) || myKinds[0]).key);
   const kind = myKinds.find((k) => k.key === kindKey) || myKinds[0];
   const all = book.requests.filter((r) => kindOf(r.kind) === kind);
-  const pending = all.filter((r) => r.status === '대기').sort((a, b) => (a.date < b.date ? -1 : 1));
+  const pending = all.filter(isOpenRequest).sort((a, b) => (a.date < b.date ? -1 : 1));
+  // 상태 칸에 앱이 모르는 글자가 적힌 요청(엑셀에서 직접 고친 경우)
+  const odd = all.filter((r) => r.status === '확인 필요');
   const done = all
-    .filter((r) => r.status !== '대기')
+    .filter((r) => !isOpenRequest(r) && r.status !== '확인 필요')
     .reverse()
     .slice(0, 30);
   const [act, setAct] = React.useState<{ r: IDutyRequest; accept: boolean } | undefined>();
@@ -919,6 +945,12 @@ function RequestsTab(ctx: ICtx): React.ReactElement {
         </MessageBar>
       )}
       <AutoAcceptToggle ctx={ctx} kind={kind} />
+      {odd.length > 0 && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          엑셀 &apos;변경 요청&apos; 시트의 상태 칸을 알아볼 수 없는 요청이 {odd.length}건 있습니다:{' '}
+          {odd.map((r) => `${dayLabel(r.date)} ${r.from} 선생님('${r.rawStatus}')`).join(', ')}. 엑셀에서 상태를 대기·수락·거절·취소 중 하나로 고쳐 주세요.
+        </MessageBar>
+      )}
       <div className={styles.section}>
         <h3 className={styles.h3}>{kind.icon} {kind.name} 처리할 요청 {pending.length > 0 && <span className={styles.countPill}>{pending.length}</span>}</h3>
         {!pending.length && <p className={styles.muted}>{kind.short} 처리할 변경 요청이 없습니다.</p>}
@@ -936,6 +968,12 @@ function RequestsTab(ctx: ICtx): React.ReactElement {
                   </span>
                   <span className={styles.roleTag}>{r.slot}</span>
                   {past && <span className={`${styles.roleTag} ${styles.roleOriginal}`}>지난 날짜</span>}
+                  {r.status === '처리 중' && (
+                    <span className={`${styles.roleTag} ${styles.roleChanged}`}>
+                      {claimStale(r) ? '처리가 멈춤(다시 처리 가능)' : `${r.by === AUTO_BY ? AUTO_BY : `${r.by} 선생님`} 처리 중`}
+                    </span>
+                  )}
+                  {r.status === '대기' && r.rawStatus === '' && <span className={styles.roleTag}>상태 칸 비어 있음</span>}
                   {ov.length > 0 && <span className={`${styles.roleTag} ${styles.roleChanged}`}>겹침 {ov.length}건</span>}
                   <span className={styles.ccStatus}>
                     <button type="button" className={styles.pillBtn} onClick={() => setAct({ r, accept: true })}>
@@ -993,7 +1031,7 @@ function RequestsTab(ctx: ICtx): React.ReactElement {
                         {r.by} · {r.byAt}
                       </span>
                     </td>
-                    <td>{r.answer}</td>
+                    <td>{shownAnswer(r)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -1016,6 +1054,18 @@ function RequestsTab(ctx: ICtx): React.ReactElement {
       )}
     </div>
   );
+}
+
+/** 공휴일·쉬는 날로 정해진 날 안내('12월 25일(금)은 성탄절입니다.') */
+function offNotesOf(ctx: ICtx, dates: string[]): string[] {
+  const offDays = ctx.data.settings.duty && ctx.data.settings.duty.offDays;
+  const out: string[] = [];
+  for (const d of dates) {
+    if (!d) continue;
+    const o = offDayOf(d, offDays);
+    if (o) out.push(`${dayLabel(d)}은(는) ${o.note}(쉬는 날)로 정해진 날입니다.`);
+  }
+  return out;
 }
 
 const AUTO_REJECT = '먼저 처리된 다른 요청 때문에 당번표가 바뀌어 이 요청은 처리할 수 없게 되었습니다. 필요하면 당번표를 확인하고 다시 요청해 주세요.';
@@ -1054,8 +1104,12 @@ async function afterAccept(
   const kind = kindOf(done.kind);
   if (kind) {
     try {
-      const n = await ctx.reschedule(kind, done.swapDate ? [done.date, done.swapDate] : [done.date], remindBy);
-      if (n) text += ` 예약 알림 ${n}건도 바뀐 당번대로 다시 걸었습니다.`;
+      const re = await ctx.reschedule(kind, done.swapDate ? [done.date, done.swapDate] : [done.date], remindBy);
+      if (re.n) text += ` 예약 알림 ${re.n}건도 바뀐 당번대로 다시 걸었습니다.`;
+      if (re.missing.length) {
+        text += ` ${re.missing.join(', ')} 선생님 계정을 찾지 못해 예약 알림을 걸지 못했습니다(직접 알려 주세요).`;
+        ok = false;
+      }
     } catch (e) {
       text +=
         byName === AUTO_BY
@@ -1145,11 +1199,25 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
   // 담당자에게 맡긴 요청은 담당자가 고른 선생님 기준으로 본다
   const others = overlappingRequests({ ...r, to }, ctx.book.requests);
   const fresh = useFreshRequests(ctx);
+  const [ask, askEl] = useConfirm();
+  const pastDay = [r.date, r.swapDate].filter((d) => !!d && d < ctx.today);
+  const offNotes = accept ? offNotesOf(ctx, [r.date, r.swapDate]) : [];
+  const unknownTo = accept && !!to && !ctx.findTeacher(to);
   const go = async (): Promise<void> => {
     if (accept && !to) {
       setErr('대신 설 선생님을 골라 주세요.');
       return;
     }
+    if (accept && sameTeacher(to, r.from) && sameTeacher(r.from, to)) {
+      setErr('요청한 선생님과 같은 분입니다. 다른 선생님을 골라 주세요.');
+      return;
+    }
+    if (
+      accept &&
+      pastDay.length > 0 &&
+      !(await ask(`${pastDay.map(dayLabel).join(', ')}은(는) 이미 지난 날짜입니다.\n수락하면 지난 당번 기록과 횟수가 바뀝니다. 그래도 수락할까요?`, '그래도 수락'))
+    )
+      return;
     setBusy(true);
     setErr(undefined);
     try {
@@ -1183,8 +1251,10 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
           (failed.length ? ` 채팅을 못 보낸 분: ${failed.join(', ')}(직접 알려 주세요)` : notify ? ' 결과를 채팅으로 알렸습니다.' : '')
       });
     } catch (e) {
-      setErr((e as Error).message);
+      setErr(friendlyError(e));
       setBusy(false);
+      // 그사이 바뀐 요청·당번표를 다시 읽어 목록을 맞춘다
+      ctx.store.load().then(ctx.refresh, () => undefined);
     }
   };
   return (
@@ -1199,6 +1269,7 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
       minWidth={420}
       modalProps={{ isBlocking: true }}
     >
+      {askEl}
       {accept && (
         <>
           {needPick ? (
@@ -1239,6 +1310,21 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
       {accept && stillValid && others.length > 0 && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
           같은 날짜가 겹치는 다른 요청이 {others.length}건 있습니다. 수락하면 처리할 수 없게 되는 요청은 자동 거절하고 알립니다.
+        </MessageBar>
+      )}
+      {accept && stillValid && pastDay.length > 0 && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          이미 지난 날짜({pastDay.map(dayLabel).join(', ')})입니다. 수락하면 지난 기록과 횟수가 바뀝니다.
+        </MessageBar>
+      )}
+      {accept && offNotes.length > 0 && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          {offNotes.join(' ')} 당번이 없는 날일 수 있습니다.
+        </MessageBar>
+      )}
+      {unknownTo && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          {to} 선생님은 앱 선생님 명단에 없는 이름이라 채팅·예약 알림이 가지 않습니다. 직접 알려 주세요.
         </MessageBar>
       )}
       {!accept && <p style={{ fontSize: 13 }}>당번표는 그대로 두고, 요청한 선생님께 거절했다고 알립니다.</p>}
@@ -1489,18 +1575,26 @@ function PlanTab(ctx: ICtx): React.ReactElement {
       audit('duty', '당번 저장', n);
       // 예약 알림이 걸린 날이면 바뀐 당번대로 다시 건다
       let re = 0;
+      let reMissing: string[] = [];
       try {
-        re = await ctx.reschedule(
+        const x = await ctx.reschedule(
           kind,
           Object.keys(changes).filter((d) => d >= ctx.today)
         );
+        re = x.n;
+        reMissing = x.missing;
       } catch {
         /* 알림 목록을 못 읽어도 저장은 끝났다 */
       }
       // 오늘 한눈에 아침 채팅(신청한 분)의 당번 줄도 맞춘다
       refreshDigests({ graph: ctx.graph, config: ctx.config, data: ctx.data, link: featureLink(ctx.appLink, 'today') }, { dates: Object.keys(changes) }).catch(() => undefined);
       setDraft({});
-      setMsg({ ok: true, text: `${n}칸을 당번표 엑셀에 저장했습니다.${re ? ` 예약 알림 ${re}건도 바뀐 당번대로 다시 걸었습니다.` : ''}` });
+      setMsg({
+        ok: true,
+        text:
+          `${n}칸을 당번표 엑셀에 저장했습니다.${re ? ` 예약 알림 ${re}건도 바뀐 당번대로 다시 걸었습니다.` : ''}` +
+          (reMissing.length ? ` ${reMissing.join(', ')} 선생님 계정을 찾지 못해 예약 알림을 걸지 못했습니다.` : '')
+      });
       ctx.refresh();
     } catch (e) {
       setMsg({ ok: false, text: (e as Error).message });
@@ -1799,7 +1893,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
     setItems(undefined);
     const dates = weekdays(from, to);
     ctx.reminders
-      .itemsOn(notifyWindow(dates, ctx.today))
+      .itemsOn(notifyWindow(dates, ctx.today, 5, ctx.offDay))
       .then((list) => setItems(list.filter((x) => x.kind === kind.key && x.date >= from && x.date <= to)))
       .catch((e: Error) => setItems(e.message));
   }, [from, to, kind.key]);
@@ -1857,6 +1951,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
       befores,
       cc: cc ? ccPeople : [],
       today: firstNotifyDay(ctx.today),
+      off: ctx.offDay,
       sender: ctx.myName,
       html: (e, date, before) =>
         noticeHtml({ kind, name: e.name, duties: [{ date, slot: e.slot, desc: e.desc }], notice: remindNotice, by: ctx.myName, appName: ctx.appName, appLink: ctx.link, before }),
@@ -2153,7 +2248,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
                             </td>
                             <td>{dayLabel(d)}</td>
                             <td>
-                              {beforeLabel(b)} <span className={styles.muted}>({shortDay(schoolDaysBefore(d, b))} 아침)</span>
+                              {beforeLabel(b)} <span className={styles.muted}>({shortDay(schoolDaysBefore(d, b, ctx.offDay))} 아침)</span>
                             </td>
                             <td>
                               {teach.map((x) => (
