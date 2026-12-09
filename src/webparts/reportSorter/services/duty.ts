@@ -1,4 +1,5 @@
-import { Graph } from './graph';
+import { Graph, friendlyError } from './graph';
+import { offDayOf } from './holidays';
 import { IStoreLocation } from './store';
 import { colName, isoToSerial, rangeStart, toIso } from './enrollment';
 import { sameTeacher } from './timetable';
@@ -183,14 +184,21 @@ export function nextWeek(today: string): { from: string; to: string } {
   return { from, to: addDays(from, 4) };
 }
 
-/** 당번 날의 n일 전(주말은 세지 않음: 월요일의 1일 전 = 금요일). 0이면 그날 */
-export function schoolDaysBefore(date: string, n: number): string {
+/** 공휴일 표(holidays.ts)의 쉬는 날 */
+const krOff = (d: string): boolean => !!offDayOf(d);
+
+/**
+ * 당번 날의 n일 전(주말·쉬는 날은 세지 않음: 월요일의 1일 전 = 금요일, 금요일이 공휴일이면 목요일). 0이면 그날.
+ * off = 쉬는 날인지(기본: 공휴일 표). 담당자가 정한 쉬는 날까지 보려면 offDayOf(d, offDays)를 넘긴다
+ */
+export function schoolDaysBefore(date: string, n: number, off: (d: string) => boolean = krOff): string {
   let d = date;
   let left = n;
-  while (left > 0) {
+  // 쉬는 날이 길게 이어져도 끝나도록(한 달 넘게는 거슬러 가지 않음)
+  for (let guard = 0; left > 0 && guard < 60; guard++) {
     d = addDays(d, -1);
     const w = parseIso(d).getDay();
-    if (w !== 0 && w !== 6) left--;
+    if (w !== 0 && w !== 6 && !off(d)) left--;
   }
   return d;
 }
@@ -296,7 +304,39 @@ export function parseTeacherSheet(values: Cell[][]): IDutyTeacher[] {
   return out;
 }
 
-export type RequestStatus = '대기' | '수락' | '거절' | '취소';
+/**
+ * 요청 상태. '처리 중' = 담당자(또는 자동 허락)가 수락하는 동안 잠깐 걸어 두는 표시(다른 분의 동시 처리 막기).
+ * '확인 필요' = 엑셀 상태 칸에 앱이 모르는 글자가 적혀 있음(원래 글자는 rawStatus)
+ */
+export type RequestStatus = '대기' | '수락' | '거절' | '취소' | '처리 중' | '확인 필요';
+
+const KNOWN_STATUS: string[] = ['대기', '수락', '거절', '취소', '처리 중'];
+
+/** 아직 끝나지 않은 요청(겹침·중복 검사 대상) */
+export function isOpenRequest(r: Pick<IDutyRequest, 'status'>): boolean {
+  return r.status === '대기' || r.status === '처리 중';
+}
+
+/** 수락 중 표시(처리 중)의 답변 칸에 잠깐 넣는 표: '#처리중:시각-임의값' */
+export const CLAIM_MARK = '#처리중:';
+/** 이보다 오래된 '처리 중'은 멈춘 것으로 보고 다른 분이 이어서 처리할 수 있다 */
+export const CLAIM_STALE_MS = 3 * 60 * 1000;
+
+function claimTime(r: Pick<IDutyRequest, 'answer'>): number {
+  if (r.answer.indexOf(CLAIM_MARK) !== 0) return 0;
+  return Number(r.answer.slice(CLAIM_MARK.length).split('-')[0]) || 0;
+}
+
+/** '처리 중' 표시가 멈춘 지 오래됐나(창을 닫는 등으로 끝나지 못함) */
+export function claimStale(r: Pick<IDutyRequest, 'answer'>, now: number = Date.now()): boolean {
+  const t = claimTime(r);
+  return !t || now - t > CLAIM_STALE_MS;
+}
+
+/** 화면에 보일 답변(처리 중 표는 숨김) */
+export function shownAnswer(r: Pick<IDutyRequest, 'answer'>): string {
+  return r.answer.indexOf(CLAIM_MARK) === 0 ? '' : r.answer;
+}
 
 export interface IDutyRequest {
   row: number;
@@ -313,6 +353,8 @@ export interface IDutyRequest {
   swapDate: string;
   reason: string;
   status: RequestStatus;
+  /** 상태 칸 원래 글자(비었으면 '', 모르는 글자면 그 글자) */
+  rawStatus?: string;
   by: string;
   byAt: string;
   answer: string;
@@ -377,6 +419,9 @@ export function parseRequests(values: Cell[][], address: string): { requests: ID
       o[f] = f === 'date' || f === 'swapDate' ? toIso(v) : f === 'at' || f === 'byAt' ? stampOf(v) : str(v);
     }
     if (!o.id) continue;
+    // 빈 상태는 대기로 읽되(예전 기록) 표시해 두고, 모르는 글자는 '확인 필요'로 따로 둔다
+    const raw = o.status || '';
+    const status: RequestStatus = !raw ? '대기' : KNOWN_STATUS.indexOf(raw) >= 0 ? (raw as RequestStatus) : '확인 필요';
     requests.push({
       row: st.row + r,
       id: o.id,
@@ -390,7 +435,8 @@ export function parseRequests(values: Cell[][], address: string): { requests: ID
       toEmail: o.toEmail || '',
       swapDate: o.swapDate || '',
       reason: o.reason || '',
-      status: (o.status || '대기') as RequestStatus,
+      status,
+      rawStatus: raw,
       by: o.by || '',
       byAt: o.byAt || '',
       answer: o.answer || ''
@@ -409,14 +455,53 @@ export interface IMyDuty {
 
 const kindIndex = (k: IDutyKind | undefined): number => (k ? DUTY_KINDS.indexOf(k) : 99);
 
+const parenOf = (n: string): string => {
+  const m = /\(([^)]*)\)/.exec(n || '');
+  return m ? m[1].replace(/\s/g, '') : '';
+};
+const baseOf = (n: string): string => (n || '').replace(/\(.*\)|선생님|\s/g, '');
+
+/** 명단에 괄호(과목 등)만 다른 이름이 둘 이상 있는 기본 이름(예: 김영연(국어)·김영연(사회) → '김영연') */
+export function homonymBases(names: string[]): string[] {
+  const by: { [base: string]: string[] } = {};
+  for (const n of names) {
+    const b = baseOf(n);
+    const p = parenOf(n);
+    if (!b || !p) continue;
+    const l = by[b] || (by[b] = []);
+    if (l.indexOf(p) < 0) l.push(p);
+  }
+  return Object.keys(by).filter((b) => by[b].length >= 2);
+}
+
+/** 당번표 칸에 적힌 이름 모두 */
+export function rosterNames(days: IDutyDay[]): string[] {
+  const out: string[] = [];
+  for (const d of days) for (const k of Object.keys(d.cells)) if (out.indexOf(d.cells[k]) < 0) out.push(d.cells[k]);
+  return out;
+}
+
+/**
+ * 당번에서 같은 선생님인지. 보통은 sameTeacher처럼 느슨하게(괄호·띄어쓰기 무시) 보되,
+ * 명단에 같은 기본 이름이 둘 이상 있으면(homonyms) 두 이름 모두 괄호가 있을 때 괄호까지 같아야 같은 분.
+ * 한쪽에 괄호가 없으면(예: 내 이름 '김영연') 누구인지 가릴 수 없어 예전처럼 같은 분으로 본다.
+ */
+export function dutySameTeacher(cell: string, name: string, homonyms?: string[]): boolean {
+  if (!sameTeacher(cell, name)) return false;
+  const pa = parenOf(cell);
+  const pb = parenOf(name);
+  if (!pa || !pb || pa === pb || !homonyms || !homonyms.length) return true;
+  return homonyms.indexOf(baseOf(cell)) < 0;
+}
+
 /** 이 선생님의 당번(날짜·지도순) */
-export function dutiesOf(days: IDutyDay[], name: string, from?: string): IMyDuty[] {
+export function dutiesOf(days: IDutyDay[], name: string, from?: string, homonyms: string[] = homonymBases(rosterNames(days))): IMyDuty[] {
   const out: IMyDuty[] = [];
   for (const d of days) {
     if (from && d.date < from) continue;
     const mine: IMyDuty[] = [];
     for (const key of Object.keys(d.cells)) {
-      if (!sameTeacher(d.cells[key], name)) continue;
+      if (!dutySameTeacher(d.cells[key], name, homonyms)) continue;
       const { kind, slot } = splitKey(key);
       if (kind) mine.push({ date: d.date, kind, slot });
     }
@@ -449,11 +534,11 @@ export function isNoDuty(v: string | undefined): boolean {
 }
 
 /** 이 이름이 그날 이 지도에 서는 자리(없으면 undefined) */
-export function slotOf(day: IDutyDay | undefined, kind: IDutyKind, name: string): string | undefined {
+export function slotOf(day: IDutyDay | undefined, kind: IDutyKind, name: string, homonyms?: string[]): string | undefined {
   if (!day) return undefined;
   for (const key of Object.keys(day.cells)) {
     const x = splitKey(key);
-    if (x.kind === kind && sameTeacher(day.cells[key], name)) return x.slot;
+    if (x.kind === kind && dutySameTeacher(day.cells[key], name, homonyms)) return x.slot;
   }
   return undefined;
 }
@@ -490,19 +575,25 @@ export function overlappingRequests(r: IReqDraft, requests: IDutyRequest[]): IDu
   const k = kindOf(r.kind);
   if (!k) return [];
   return requests.filter(
-    (x) => x.status === '대기' && (!r.id || x.id !== r.id) && kindOf(x.kind) === k && touched(x).some((t) => mine.indexOf(t) >= 0)
+    (x) => isOpenRequest(x) && (!r.id || x.id !== r.id) && kindOf(x.kind) === k && touched(x).some((t) => mine.indexOf(t) >= 0)
   );
 }
 
+/** 같은 분이 보낸 요청인지(둘 다 이메일이 있으면 이메일로) */
+function sameRequester(a: Pick<IDutyRequest, 'from' | 'fromEmail'>, b: Pick<IDutyRequest, 'from' | 'fromEmail'>): boolean {
+  if (a.fromEmail && b.fromEmail) return a.fromEmail.trim().toLowerCase() === b.fromEmail.trim().toLowerCase();
+  return sameTeacher(a.from, b.from) && sameTeacher(b.from, a.from);
+}
+
 /** 지금 당번표로 이 요청을 아직 처리할 수 있나(요청한 분이 그 자리에 그대로 있고, 맞바꿀 날에 상대가 그대로 있음) */
-export function requestStillValid(r: IReqDraft, days: IDutyDay[]): boolean {
+export function requestStillValid(r: IReqDraft, days: IDutyDay[], homonyms: string[] = homonymBases(rosterNames(days))): boolean {
   const kind = kindOf(r.kind);
   if (!kind) return false;
   const day = days.find((d) => d.date === r.date);
-  if (!day || !sameTeacher(day.cells[sk(kind.key, r.slot)] || '', r.from)) return false;
+  if (!day || !dutySameTeacher(day.cells[sk(kind.key, r.slot)] || '', r.from, homonyms)) return false;
   if (r.swapDate) {
     const sd = days.find((d) => d.date === r.swapDate);
-    if (!slotOf(sd, kind, r.to)) return false;
+    if (!slotOf(sd, kind, r.to, homonyms)) return false;
   }
   return true;
 }
@@ -511,13 +602,14 @@ export function requestStillValid(r: IReqDraft, days: IDutyDay[]): boolean {
 export function doubleBooked(r: IReqDraft, days: IDutyDay[], toName: string): string[] {
   const kind = kindOf(r.kind);
   if (!kind) return [];
+  const hom = homonymBases(rosterNames(days));
   const out: string[] = [];
   const day = days.find((d) => d.date === r.date);
-  const has = slotOf(day, kind, toName);
+  const has = slotOf(day, kind, toName, hom);
   if (has && has !== r.slot) out.push(`${toName} 선생님은 ${dayLabel(r.date)}에 이미 ${kind.name} ${has} 당번이 있습니다.`);
   if (r.swapDate) {
     const sd = days.find((d) => d.date === r.swapDate);
-    const mine = slotOf(sd, kind, r.from);
+    const mine = slotOf(sd, kind, r.from, hom);
     if (mine) out.push(`${r.from} 선생님은 ${dayLabel(r.swapDate)}에 이미 ${kind.name} ${mine} 당번이 있습니다.`);
   }
   return out;
@@ -828,11 +920,6 @@ export class DutyFile {
     return this.book;
   }
 
-  private async readCell(row: number, col: number): Promise<string> {
-    const r = await this.graph.call<{ values: Cell[][] }>('GET', `${this.ws(ROSTER_SHEET)}/range(address='${colName(col)}${row}')?$select=values`);
-    return str(r.values && r.values[0] && r.values[0][0]);
-  }
-
   private async writeCells(sheet: string, row: number, col: number, values: (string | number)[][], numberFormat?: string[][]): Promise<void> {
     const addr = `${colName(col)}${row}:${colName(col + values[0].length - 1)}${row + values.length - 1}`;
     await this.graph.call('PATCH', `${this.ws(sheet)}/range(address='${addr}')`, numberFormat ? { values, numberFormat } : { values });
@@ -971,11 +1058,11 @@ export class DutyFile {
     b.kindTeachers[kind.key] = list.slice();
   }
 
-  private async nextRequestRow(): Promise<{ row: number; layout: IRequestLayout }> {
+  private async nextRequestRow(): Promise<{ row: number; layout: IRequestLayout; requests: IDutyRequest[] }> {
     const u = await this.used(REQUEST_SHEET);
     const q = parseRequests(u.values, u.address);
     if (!Object.keys(q.layout.cols).length) throw new Error(`'${REQUEST_SHEET}' 시트의 머리글을 찾지 못했습니다.`);
-    return { row: Math.max(q.layout.lastRow, q.layout.headRow) + 1, layout: q.layout };
+    return { row: Math.max(q.layout.lastRow, q.layout.headRow) + 1, layout: q.layout, requests: q.requests };
   }
 
   private requestRow(r: Partial<IDutyRequest>, L: IRequestLayout): { values: (string | number)[]; first: number } {
@@ -991,15 +1078,56 @@ export class DutyFile {
     return { values, first };
   }
 
-  /** 변경 요청 한 줄 더하기 */
-  public async addRequest(r: Omit<IDutyRequest, 'row'>): Promise<IDutyRequest> {
-    const { row, layout } = await this.nextRequestRow();
-    const v = this.requestRow(r, layout);
+  /** 엑셀은 잠금이 없어, 쓴 뒤 잠깐 기다렸다가 다시 읽어 다른 분이 덮어쓰지 않았는지 본다(테스트에서는 줄임) */
+  public static settleMs: number = 300;
+  private settle(): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, DutyFile.settleMs));
+  }
+
+  private async writeRequest(row: number, r: Partial<IDutyRequest>): Promise<void> {
+    const v = this.requestRow(r, this.book!.reqLayout!);
     await this.writeCells(REQUEST_SHEET, row, v.first, [v.values]);
-    const out = { ...r, row };
-    this.book!.requests.push(out);
-    this.book!.reqLayout = layout;
-    return out;
+  }
+
+  /**
+   * 변경 요청 한 줄 더하기.
+   * 같은 순간 두 분이 쓰면 같은 줄에 겹쳐 쓸 수 있어, 쓴 뒤 다시 읽어 내 번호가 아니면 다음 줄에 다시 쓴다(최대 4번).
+   * 같은 분이 같은 당번에 처리를 기다리는 요청이 이미 있으면 받지 않는다(두 창·두 번 누름).
+   */
+  public async addRequest(r: Omit<IDutyRequest, 'row'>): Promise<IDutyRequest> {
+    const kind = kindOf(r.kind);
+    const sameDuty = (x: IDutyRequest): boolean =>
+      x.id !== r.id && isOpenRequest(x) && kindOf(x.kind) === kind && x.date === r.date && x.slot === r.slot && sameRequester(x, r);
+    const dupError = (): Error => new Error(`${dayLabel(r.date)} ${r.slot} 당번에는 이미 처리를 기다리는 요청이 있습니다. 새로 고쳐 확인해 주세요.`);
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const { row, layout, requests } = await this.nextRequestRow();
+      this.book!.reqLayout = layout;
+      const had = requests.find((x) => x.id === r.id);
+      if (had) {
+        // 앞서 쓴 것이 남아 있음(줄이 밀린 경우). 다른 요청과 번호만 겹쳤으면 다시 보내게
+        if (had.date !== r.date || had.slot !== r.slot || !sameRequester(had, r)) throw new Error('요청 번호가 다른 요청과 겹쳤습니다. 창을 닫고 다시 보내 주세요.');
+        this.book!.requests = requests;
+        return had;
+      }
+      if (requests.some(sameDuty)) throw dupError();
+      await this.writeRequest(row, r);
+      await this.settle();
+      const back = await this.readRequest(row);
+      if (!back || back.id !== r.id) continue; // 다른 분이 같은 줄에 썼다 → 다음 빈 줄에 다시
+      // 두 창이 거의 같이 보내 둘 다 들어갔으면 먼저 적힌 줄만 남기고 내 줄은 취소로
+      const after = await this.nextRequestRow();
+      const mine = after.requests.find((x) => x.id === r.id);
+      const at = mine ? mine.row : row;
+      if (after.requests.some((x) => sameDuty(x) && x.row < at)) {
+        await this.writeRequest(at, { ...r, status: '취소', answer: '같은 당번에 먼저 보낸 요청이 있어 취소됨' }).catch(() => undefined);
+        this.book!.requests = after.requests;
+        throw dupError();
+      }
+      const out = mine || { ...r, row };
+      this.book!.requests = after.requests.some((x) => x.id === r.id) ? after.requests : after.requests.concat([out]);
+      return out;
+    }
+    throw new Error('다른 분과 동시에 저장하느라 요청을 남기지 못했습니다. 잠시 뒤 다시 보내 주세요.');
   }
 
   private async readRequest(row: number): Promise<IDutyRequest | undefined> {
@@ -1018,74 +1146,236 @@ export class DutyFile {
     return q.requests[0];
   }
 
-  private async updateRequest(r: IDutyRequest, patch: Partial<IDutyRequest>): Promise<IDutyRequest> {
-    const L = this.book!.reqLayout!;
-    const cur = await this.readRequest(r.row);
+  /** 지금 처리할 수 있는 요청인지(대기, 또는 멈춘·내가 건 '처리 중'). 아니면 이유를 담은 오류 */
+  private checkOpen(cur: IDutyRequest | undefined, r: IDutyRequest, byName: string): IDutyRequest {
     if (!cur || cur.id !== r.id) throw new Error('그사이 엑셀의 변경 요청 줄이 바뀌었습니다. 새로 고친 뒤 다시 해 주세요.');
-    if (cur.status !== '대기') throw new Error(`이미 처리된 요청입니다(${cur.status}${cur.by ? `, ${cur.by === AUTO_BY ? AUTO_BY : `${cur.by} 선생님`}` : ''}).`);
-    const next = { ...cur, ...patch };
-    const v = this.requestRow(next, L);
-    await this.writeCells(REQUEST_SHEET, r.row, v.first, [v.values]);
+    if (cur.status === '처리 중' && cur.by !== byName && !claimStale(cur))
+      throw new Error(`${cur.by === AUTO_BY ? '자동 허락' : `${cur.by} 선생님`}이 지금 이 요청을 처리하고 있습니다. 잠시 뒤 새로 고쳐 확인해 주세요.`);
+    if (cur.status !== '대기' && cur.status !== '처리 중')
+      throw new Error(`이미 처리된 요청입니다(${cur.rawStatus || cur.status}${cur.by ? `, ${cur.by === AUTO_BY ? AUTO_BY : `${cur.by} 선생님`}` : ''}).`);
+    return cur;
+  }
+
+  private async updateRequest(r: IDutyRequest, patch: Partial<IDutyRequest>, byName: string): Promise<IDutyRequest> {
+    const cur = this.checkOpen(await this.readRequest(r.row), r, byName);
+    const next: IDutyRequest = { ...cur, ...patch, rawStatus: patch.status || cur.rawStatus };
+    await this.writeRequest(r.row, next);
+    // 같은 순간 다른 분(수락 등)이 덮어쓰지 않았는지 확인
+    await this.settle();
+    const back = await this.readRequest(r.row);
+    if (!back || back.id !== r.id || back.status !== next.status || back.by !== next.by)
+      throw new Error('그사이 다른 분이 이 요청을 처리했습니다. 새로 고쳐 확인해 주세요.');
     this.book!.requests = this.book!.requests.map((x) => (x.row === r.row ? next : x));
     return next;
   }
 
-  /** 내가 보낸 변경 요청 지우기(엑셀 '변경 요청' 시트의 그 줄을 지운다) */
+  /** 내가 보낸 변경 요청 지우기(엑셀 '변경 요청' 시트의 그 줄을 지운다). 처리를 기다리는 요청만 지울 수 있다 */
   public async removeRequest(r: IDutyRequest): Promise<void> {
     const cur = await this.readRequest(r.row);
     if (!cur || cur.id !== r.id) throw new Error('그사이 엑셀의 변경 요청 줄이 바뀌었습니다. 새로 고친 뒤 다시 해 주세요.');
+    if (cur.status !== '대기')
+      throw new Error(
+        cur.status === '처리 중'
+          ? '담당자가 지금 이 요청을 처리하고 있어 지울 수 없습니다. 잠시 뒤 새로 고쳐 확인해 주세요.'
+          : `이미 처리된 요청(${cur.rawStatus || cur.status})이라 지울 수 없습니다. 처리 기록은 남겨 둡니다.`
+      );
     await this.graph.call('POST', `${this.ws(REQUEST_SHEET)}/range(address='${r.row}:${r.row}')/delete`, { shift: 'Up' });
     this.book!.requests = this.book!.requests.filter((x) => x.id !== r.id).map((x) => (x.row > r.row ? { ...x, row: x.row - 1 } : x));
     if (this.book!.reqLayout) this.book!.reqLayout = { ...this.book!.reqLayout, lastRow: this.book!.reqLayout.lastRow - 1 };
   }
 
   public cancel(r: IDutyRequest, byName: string, at: string): Promise<IDutyRequest> {
-    return this.updateRequest(r, { status: '취소', by: byName, byAt: at });
+    return this.updateRequest(r, { status: '취소', by: byName, byAt: at }, byName);
   }
 
   public reject(r: IDutyRequest, byName: string, at: string, answer: string): Promise<IDutyRequest> {
-    return this.updateRequest(r, { status: '거절', by: byName, byAt: at, answer });
+    return this.updateRequest(r, { status: '거절', by: byName, byAt: at, answer }, byName);
+  }
+
+  /** 이 파일 명단(선생님 시트·지도 선생님·당번표 칸)에서 괄호만 다른 같은 이름 */
+  private homonyms(days: IDutyDay[]): string[] {
+    const b = this.book!;
+    const names = b.teachers.map((t) => t.name).concat(rosterNames(days));
+    for (const k of Object.keys(b.kindTeachers)) (b.kindTeachers[k] || []).forEach((t) => names.push(t.name));
+    return homonymBases(names);
+  }
+
+  /** 요청 줄을 '처리 중'(내 표)으로 걸고, 잠시 뒤 다시 읽어 내 표가 그대로인지 본다. 표를 돌려준다 */
+  private async claim(r: IDutyRequest, byName: string, at: string): Promise<{ token: string; cur: IDutyRequest }> {
+    const cur = this.checkOpen(await this.readRequest(r.row), r, byName);
+    const rand = Math.floor(Math.random() * 1679616)
+      .toString(36)
+      .padStart(4, '0');
+    const token = `${CLAIM_MARK}${Date.now()}-${rand}`;
+    const mark: IDutyRequest = { ...cur, status: '처리 중', rawStatus: '처리 중', by: byName, byAt: at, answer: token };
+    await this.writeRequest(r.row, mark);
+    await this.settle();
+    const back = await this.readRequest(r.row);
+    if (!back || back.id !== r.id || back.status !== '처리 중' || back.answer !== token)
+      throw new Error(back && back.id === r.id ? this.whoMsg(back) : '그사이 엑셀의 변경 요청 줄이 바뀌었습니다. 새로 고친 뒤 다시 해 주세요.');
+    return { token, cur };
+  }
+
+  private whoMsg(x: IDutyRequest): string {
+    const who = x.by ? (x.by === AUTO_BY ? '자동 허락' : `${x.by} 선생님`) : '다른 분';
+    return x.status === '처리 중' ? `${who}이 지금 이 요청을 처리하고 있습니다. 잠시 뒤 새로 고쳐 확인해 주세요.` : `그사이 이 요청이 처리되었습니다(${x.rawStatus || x.status}, ${who}). 새로 고쳐 확인해 주세요.`;
   }
 
   /**
-   * 수락: 당번표 칸이 아직 요청한 대로인지 확인하고 바꾼 뒤 요청 줄을 '수락'으로.
+   * 수락: 요청 줄을 먼저 '처리 중'으로 걸어 다른 분의 동시 처리를 막고, 당번표를 새로 읽어
+   * 그 날짜·지도·자리에 아직 요청한 분이 있는지 확인한 뒤 칸을 바꾸고, 다시 읽어 확인한 다음 요청 줄을 '수락'으로.
+   * 도중에 실패하면 바꾼 칸을 되돌리고 요청을 '대기'로 돌린다. 칸이 이미 요청대로 바뀌어 있으면 요청 줄만 마무리한다.
    * to를 넘기면(담당자가 정한 경우) 그 선생님으로.
    */
   public async accept(r: IDutyRequest, byName: string, at: string, answer: string, to?: IDutyTeacher): Promise<IDutyRequest> {
     const b = this.book!;
-    const L = b.layout;
     const kind = kindOf(r.kind);
     const toName = to ? to.name : r.to;
     if (!toName) throw new Error('대신 설 선생님을 골라 주세요.');
     if (!kind) throw new Error(`'${r.kind}' 지도를 찾지 못했습니다.`);
+    if (!b.reqLayout) throw new Error(`'${REQUEST_SHEET}' 시트의 머리글을 찾지 못했습니다.`);
     const key = sk(kind.key, r.slot);
-    const day = b.days.find((d) => d.date === r.date);
-    if (!day || day.rows[key] === undefined) throw new Error(`당번표에 ${dayLabel(r.date)} ${r.kind} ${r.slot} 줄이 없습니다.`);
-    const cur = await this.readCell(day.rows[key], L.teacher);
-    if (!cur || !sameTeacher(cur, r.from))
-      throw new Error(`당번표의 ${dayLabel(r.date)} ${r.slot} 칸이 그사이 '${cur || '빈 칸'}'(으)로 바뀌어 처리할 수 없습니다.`);
-    const changes: { [date: string]: { [key: string]: string } } = { [r.date]: { [key]: toName } };
-    if (r.swapDate) {
-      const sd = b.days.find((d) => d.date === r.swapDate);
-      const swapSlot = slotOf(sd, kind, toName);
-      if (!sd || !swapSlot) throw new Error(`${dayLabel(r.swapDate)}에 ${toName} 선생님의 ${kind.name} 당번이 없어 맞바꿀 수 없습니다.`);
-      const k2 = sk(kind.key, swapSlot);
-      const cur2 = await this.readCell(sd.rows[k2], L.teacher);
-      if (!sameTeacher(cur2, toName)) throw new Error(`당번표의 ${dayLabel(r.swapDate)} ${swapSlot} 칸이 그사이 바뀌었습니다.`);
-      changes[r.swapDate] = { ...(changes[r.swapDate] || {}), [k2]: r.from };
+    if (dutySameTeacher(toName, r.from, this.homonyms(b.days)) && dutySameTeacher(r.from, toName, this.homonyms(b.days)))
+      throw new Error('요청한 선생님과 바꿀 선생님이 같습니다. 다른 선생님을 골라 주세요.');
+
+    // 1) 요청 줄을 '처리 중'으로
+    const { token } = await this.claim(r, byName, at);
+    const mineClaim = (x: IDutyRequest | undefined): boolean => !!x && x.id === r.id && x.status === '처리 중' && x.answer === token;
+    const release = async (): Promise<void> => {
+      try {
+        const x = await this.readRequest(r.row);
+        if (x && mineClaim(x)) await this.writeRequest(r.row, { ...x, status: '대기', by: '', byAt: '', answer: '' });
+      } catch {
+        /* 못 돌려도 3분 뒤에는 다른 분이 이어서 처리할 수 있다 */
+      }
+    };
+
+    type Change = { date: string; key: string; row: number; value: string; old: string };
+    const changes: Change[] = [];
+    let L = b.layout;
+    try {
+      // 2) 같은 날·같은 분을 건드리는 다른 요청이 먼저 '처리 중'이면 양보
+      const reqs = (await this.nextRequestRow()).requests;
+      const rival = overlappingRequests({ ...r, to: toName }, reqs).find((x) => x.status === '처리 중' && !claimStale(x) && x.answer < token);
+      if (rival) throw new Error(`같은 날 당번을 건드리는 다른 요청(${rival.from} 선생님)을 ${rival.by === AUTO_BY ? '자동 허락' : `${rival.by} 선생님`}이 처리하고 있습니다. 잠시 뒤 새로 고쳐 다시 해 주세요.`);
+
+      // 3) 당번표를 새로 읽어 날짜·지도·자리·이름을 함께 확인(줄이 정렬·삽입돼도 맞는 줄을 찾는다)
+      const fresh = await this.used(ROSTER_SHEET);
+      const p = parseRoster(fresh.values, fresh.address);
+      L = p.layout;
+      const hom = this.homonyms(p.days);
+      const day = p.days.find((d) => d.date === r.date);
+      if (!day || day.rows[key] === undefined) throw new Error(`당번표에 ${dayLabel(r.date)} ${r.kind} ${r.slot} 줄이 없습니다. 새로 고쳐 확인해 주세요.`);
+      const cur = day.cells[key] || '';
+      // 칸이 이미 요청대로 바뀌어 있으면(앞서 칸만 쓰고 요청 줄 쓰기가 실패한 경우) 칸은 그대로 두고 마무리
+      const already = !!cur && dutySameTeacher(cur, toName, hom) && !dutySameTeacher(cur, r.from, hom);
+      if (!already && (!cur || !dutySameTeacher(cur, r.from, hom)))
+        throw new Error(`당번표의 ${dayLabel(r.date)} ${r.slot} 칸이 그사이 '${cur || '빈 칸'}'(으)로 바뀌어 처리할 수 없습니다.`);
+      if (!already) changes.push({ date: r.date, key, row: day.rows[key], value: toName, old: cur });
+      if (r.swapDate) {
+        const sd = p.days.find((d) => d.date === r.swapDate);
+        const s2 = slotOf(sd, kind, toName, hom);
+        if (sd && s2) {
+          const k2 = sk(kind.key, s2);
+          changes.push({ date: r.swapDate, key: k2, row: sd.rows[k2], value: r.from, old: sd.cells[k2] || '' });
+        } else if (!already || !slotOf(sd, kind, r.from, hom))
+          throw new Error(`${dayLabel(r.swapDate)}에 ${toName} 선생님의 ${kind.name} 당번이 없어 맞바꿀 수 없습니다.`);
+      }
+    } catch (e) {
+      await release();
+      throw e;
     }
-    // 요청 줄을 먼저 확인(이미 처리됐으면 당번표를 건드리지 않음)
-    const fresh = await this.readRequest(r.row);
-    if (!fresh || fresh.id !== r.id || fresh.status !== '대기') throw new Error('이미 처리된 요청입니다. 새로 고쳐 확인해 주세요.');
-    await this.setCells(changes);
-    return this.updateRequest(r, {
+
+    // 4) 칸 쓰기(칸마다). 중간에 실패하면 쓴 칸을 되돌린다
+    const label = (c: Change): string => `${dayLabel(c.date)} ${splitKey(c.key).slot}`;
+    const undo = async (list: Change[], onlyIfMine: boolean): Promise<Change[]> => {
+      const left: Change[] = [];
+      let now: IDutyDay[] | undefined;
+      if (onlyIfMine)
+        try {
+          const u = await this.used(ROSTER_SHEET);
+          now = parseRoster(u.values, u.address).days;
+        } catch {
+          now = undefined;
+        }
+      for (const c of list.slice().reverse()) {
+        if (onlyIfMine) {
+          const d = now ? now.find((x) => x.date === c.date) : undefined;
+          // 다른 분이 이미 다른 이름으로 바꾼 칸은 건드리지 않는다
+          if (!d || d.rows[c.key] !== c.row || (d.cells[c.key] || '') !== c.value) continue;
+        }
+        try {
+          await this.writeCells(ROSTER_SHEET, c.row, L.teacher, [[c.old]]);
+        } catch {
+          left.push(c);
+        }
+      }
+      return left;
+    };
+    const partial = (left: Change[]): string =>
+      `당번표가 일부만 바뀌었습니다(${left.map((c) => `${label(c)}: ${c.value}`).join(', ')}). 당번표를 열어 확인하고 바로잡아 주세요.`;
+    const written: Change[] = [];
+    try {
+      for (const c of changes) {
+        await this.writeCells(ROSTER_SHEET, c.row, L.teacher, [[c.value]]);
+        written.push(c);
+      }
+    } catch (e) {
+      const left = await undo(written, false);
+      if (!left.length) await release();
+      throw new Error(left.length ? `${partial(left)} (${friendlyError(e)})` : `당번표를 바꾸지 못했습니다. 바꾼 칸은 되돌렸습니다. 잠시 뒤 다시 해 주세요. (${friendlyError(e)})`);
+    }
+
+    // 5) 잠시 뒤 다시 읽어 칸과 요청 줄이 그대로인지 확인(같은 칸을 동시에 고친 분, 그사이 취소·거절)
+    let check: { days: IDutyDay[]; layout: IRosterLayout } | undefined;
+    let fail: string | undefined;
+    try {
+      if (changes.length) await this.settle();
+      const u = await this.used(ROSTER_SHEET);
+      check = parseRoster(u.values, u.address);
+      const days = check.days;
+      const lost = changes.filter((c) => {
+        const d = days.find((x) => x.date === c.date);
+        return !d || (d.cells[c.key] || '') !== c.value;
+      });
+      const req = await this.readRequest(r.row);
+      if (!mineClaim(req)) fail = req && req.id === r.id ? this.whoMsg(req) : '그사이 엑셀의 변경 요청 줄이 바뀌었습니다. 새로 고친 뒤 다시 해 주세요.';
+      else if (lost.length) fail = `그사이 다른 분이 당번표의 ${lost.map(label).join(', ')} 칸을 바꿨습니다. 새로 고쳐 확인해 주세요.`;
+    } catch (e) {
+      fail = `당번표를 다시 확인하지 못했습니다. (${friendlyError(e)})`;
+    }
+    if (fail) {
+      const left = await undo(changes, true);
+      await release();
+      throw new Error(left.length ? `${fail} ${partial(left)}` : `${fail}${changes.length ? ' 바꾼 칸은 되돌렸습니다.' : ''}`);
+    }
+
+    // 6) 요청 줄을 '수락'으로 마무리
+    const cur = (await this.readRequest(r.row).catch(() => undefined)) || { ...r };
+    const done: IDutyRequest = {
+      ...cur,
       status: '수락',
+      rawStatus: '수락',
       by: byName,
       byAt: at,
       answer,
       to: toName,
       toEmail: to ? to.email : r.toEmail
-    });
+    };
+    try {
+      if (!mineClaim(cur)) throw new Error(this.whoMsg(cur));
+      await this.writeRequest(r.row, done);
+    } catch (e) {
+      const left = await undo(changes, true);
+      await release();
+      throw new Error(left.length ? `${partial(left)} (${friendlyError(e)})` : `요청 기록을 마무리하지 못해 바꾼 칸을 되돌렸습니다. 다시 해 주세요. (${friendlyError(e)})`);
+    }
+    if (check) {
+      b.days = check.days;
+      b.layout = check.layout;
+    }
+    b.requests = b.requests.map((x) => (x.row === r.row && x.id === r.id ? done : x));
+    return done;
   }
 }
 
@@ -1382,5 +1672,9 @@ export function planFromRows(rows: string[][], slotNames: string[]): IPlanUpload
 /** 요청 번호(시간 기반, 사람이 읽을 수 있게) */
 export function newRequestId(now: Date = new Date()): string {
   const p = (n: number, w: number = 2): string => String(n).padStart(w, '0');
-  return `R${now.getFullYear() % 100}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}${p(now.getMilliseconds(), 3).slice(0, 1)}`;
+  // 끝의 임의 세 글자: 같은 0.1초에 두 분이 보내도 번호가 겹치지 않게
+  const rand = Math.floor(Math.random() * 46656)
+    .toString(36)
+    .padStart(3, '0');
+  return `R${now.getFullYear() % 100}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}${p(now.getMilliseconds(), 3).slice(0, 1)}-${rand}`;
 }
