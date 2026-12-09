@@ -11,9 +11,10 @@ import {
   SpinnerSize
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { IAppConfig, IAppData } from '../services/config';
+import { IAppConfig, IAppData, myClasses } from '../services/config';
+import { Segment } from './LookupView';
 import { Graph, IDriveItem, friendlyError, isStatus } from '../services/graph';
-import { IHomeroom, IStudent, allNames, classFolderName, currentSchoolYear, toClassCode, toStudentId, yearFolderName } from '../services/classify';
+import { IHomeroom, IStudent, allNames, classFolderName, classKey, currentSchoolYear, toClassCode, toStudentId, yearFolderName } from '../services/classify';
 import { ILogRow, activityKey, cancelNotSubmitted, normStudentId, readLog } from '../services/activities';
 import { logKind } from '../services/participants';
 import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab } from './Guide';
@@ -67,7 +68,10 @@ function fmtDate(iso?: string): string {
 }
 
 export function HomeroomView({ data, graph, config }: IProps): React.ReactElement {
-  const hr = data.myClass;
+  // 두 반 담임이면 화면 위에서 반을 고른다(1.62.0). 첫 반은 예전과 같은 myClass
+  const classes = React.useMemo(() => myClasses(data.homerooms, data.me, data.myClass), [data.homerooms, data.me, data.myClass]);
+  const [pickedClass, setPickedClass] = React.useState<string | undefined>();
+  const hr = classes.find((h) => classKey(h.grade, h.cls) === pickedClass) || classes[0];
   const thisYear = currentSchoolYear();
   const [year, setYear] = React.useState(thisYear);
   const [classFolder, setClassFolder] = React.useState<IDriveItem | undefined>();
@@ -206,6 +210,16 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
     <>
       <FeatureTitle feature="homeroom" icon="📥" name="보고서 확인하기" />
       <FeatureIntro feature="homeroom" />
+      {classes.length > 1 && (
+        <div className={styles.row} style={{ alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+          <span className={styles.muted}>담임인 반이 {classes.length}개입니다. 볼 반:</span>
+          <Segment
+            items={classes.map((h) => ({ key: classKey(h.grade, h.cls), text: `${h.grade}학년 ${h.cls}반` }))}
+            value={classKey(hr.grade, hr.cls)}
+            onChange={(k) => !busy && setPickedClass(k)}
+          />
+        </div>
+      )}
       <div className={styles.section}>
         <div className={styles.row} style={{ alignItems: 'center' }}>
           <strong style={{ fontSize: 16 }}>
@@ -266,7 +280,7 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
       {!activities && <Spinner label="불러오는 중..." />}
 
       {tab === 'matrix' && (
-        <SubmissionMatrix graph={graph} data={data} config={config} year={year} hr={hr} />
+        <SubmissionMatrix key={classKey(hr.grade, hr.cls)} graph={graph} data={data} config={config} year={year} hr={hr} />
       )}
 
       {tab === 'list' && activities && activities.length === 0 && !msg && (

@@ -1,6 +1,13 @@
+// exceljs 가 쓰는 uuid 는 ESM 이라 jest 에서 못 읽는다 → 가짜로 대체(1.62.0 반 파일 확인용)
+jest.mock('uuid', () => ({ v4: () => `u${Math.random().toString(16).slice(2)}` }));
+import { TextDecoder as NodeTextDecoder, TextEncoder as NodeTextEncoder } from 'util';
+const g0 = global as unknown as Record<string, unknown>;
+if (!g0.TextEncoder) g0.TextEncoder = NodeTextEncoder;
+if (!g0.TextDecoder) g0.TextDecoder = NodeTextDecoder;
+
 import { IStudent, sanitizeName } from './classify';
-import { checkLines, checkText, findTable, identify, missingText, outsideResponses, parseResponses, summarize, surveyChatHtml, tidyCell, timeValue, pct } from './survey';
-import { cellText } from './excelSplit';
+import { answerCols, checkLines, checkText, classWorkbook, findTable, identify, missingText, outsideResponses, parseResponses, summarize, surveyChatHtml, tidyCell, timeValue, pct } from './survey';
+import { cellText, loadExcelJS } from './excelSplit';
 
 const roster: IStudent[] = [
   { grade: 1, cls: 1, num: 1, name: '김가람', email: '26_10101@school.kr' },
@@ -228,5 +235,51 @@ describe('3회차 검토 반영(B팀): 설문 확인 필요 줄', () => {
     const h = surveyChatHtml({ title: 't', s: c, sender: '홍', withMissing: true, appName: 'A' });
     expect(h).toContain('· 학번 10101 김가람 — 이름 칸: 이나래<br>· 학번 10102 이나래 — 이름 칸: 박다온<br>');
     expect(h).not.toMatch(/\d-\d-\d/);
+  });
+});
+
+describe('1.62.0: 설문 반 파일은 번호·이름과 답만', () => {
+  const sheetRows = async (buf: ArrayBuffer): Promise<{ [name: string]: string[][] }> => {
+    const ExcelJS = await loadExcelJS();
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(buf);
+    const out: { [name: string]: string[][] } = {};
+    wb.worksheets.forEach((ws) => {
+      const rows: string[][] = [];
+      ws.eachRow((r) => {
+        const vals: string[] = [];
+        for (let i = 1; i <= ws.columnCount; i++) vals.push(cellText(r.getCell(i).value));
+        rows.push(vals);
+      });
+      out[ws.name] = rows;
+    });
+    return out;
+  };
+
+  it('answerCols: ID·시간·메일·이름·학번·퀴즈 채점 열은 빼고 질문 답 열만', () => {
+    expect(answerCols(HEAD)).toEqual([6]);
+    expect(answerCols(['ID', 'Start time', 'Completion time', 'Email', 'Name', 'Last modified time', 'Total points', '희망 진로', '포인트 - 희망 진로', '좋아하는 과목'])).toEqual([7, 9]);
+    expect(answerCols(['ID', '응답자 이름', '학생 학번', '하고 싶은 말'])).toEqual([3]);
+  });
+
+  it('응답·미응답·확인 필요 시트 모두 메타 열과 계정이 없다', async () => {
+    const p = parse([
+      ['1', '2026-12-01 08:00', '2026-12-01 08:03', '26_10101@school.kr', '김가람', '10101', '예'],
+      ['2', '', '', 'anonymous', '박다온', '10102', '아니오']
+    ]);
+    const c = summarize(p, roster, [], [1]).find((x) => x.grade === 1 && x.cls === 1)!;
+    const rows = await sheetRows(await classWorkbook('t', p.table.header, c));
+    expect(rows['응답'][0]).toEqual(['번호', '이름', '질문']);
+    expect(rows['응답'][1]).toEqual(['1', '김가람', '예']);
+    expect(rows['미응답'][0]).toEqual(['번호', '이름']);
+    expect(rows['미응답'][1]).toEqual(['3', '박다온']);
+    expect(rows['확인 필요'][0]).toEqual(['번호', '이름(명단)', '이름 칸에 적힌 글', '까닭', '질문']);
+    expect(rows['확인 필요'][1][0]).toBe('2');
+    expect(rows['확인 필요'][1][2]).toBe('박다온');
+    expect(rows['확인 필요'][1][4]).toBe('아니오');
+    const all = JSON.stringify(rows);
+    expect(all).not.toContain('@school.kr');
+    expect(all).not.toContain('10101');
+    expect(all).not.toContain('2026-12-01');
   });
 });

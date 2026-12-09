@@ -958,6 +958,14 @@ export async function prepareBannerImage(file: File): Promise<IBannerImage & { d
   }
 }
 
+/** 공개 범위로 숨기는 칸을 비운 줄(일반 선생님 화면용, 1.62.0). 원래 줄은 바꾸지 않는다 */
+export function maskEnrollRow<T extends IEnrollEntry>(r: T, hidden: readonly ('birth' | 'reason')[]): T {
+  if (!hidden.length) return r;
+  const out = { ...r };
+  hidden.forEach((f) => (out[f] = ''));
+  return out;
+}
+
 /** 구분별 건수 '전입 1명, 전출 2명' */
 export function countLine(entries: IEnrollEntry[]): string {
   const n: Record<string, number> = {};

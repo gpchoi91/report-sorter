@@ -1,7 +1,7 @@
 import { TextDecoder as TD, TextEncoder as TE } from 'util';
 import * as fs from 'fs';
 import * as path from 'path';
-import { CircularStore, ICircular, circularHtml, excerpt, hasConfirmed, isGone, isOverdue, newCircularId, progressOf, randomTag, receiptFile, dueLabel, safeName, TITLE_MAX } from './circular';
+import { CircularStore, ICircular, activeRecipients, circularHtml, excludeRecipient, includeRecipient, isRecipient, excerpt, hasConfirmed, isGone, isOverdue, newCircularId, progressOf, randomTag, receiptFile, dueLabel, safeName, TITLE_MAX } from './circular';
 import type { IDriveItem } from './graph';
 
 /** 메모리 드라이브 흉내(폴더 id = 경로). 실제 Graph처럼 PUT은 중간 폴더를 자동으로 만든다 */
@@ -357,5 +357,62 @@ describe('[2회차] 회람 받는 사람 칩(D 낮음)', () => {
   it("회람 화면의 받는 사람 표현은 '께'로 통일(명에게 없음)", () => {
     expect(view).not.toMatch(/명에게/);
     expect(view).toMatch(/명께 보내기/);
+  });
+});
+
+describe('1.62.0 회람 받는 사람 대상에서 제외', () => {
+  it('제외된 분은 확인율 분모·받은 회람에서 빠지고 누가·언제 기록이 남는다, 다시 대상으로 되돌림', async () => {
+    const { s } = setup();
+    const c = mk(3);
+    await s.create(c);
+    await s.confirm(c.id, { name: '교사0', email: 't0@x.kr' });
+    const st = await s.patch(c.id, (x) => excludeRecipient(x, 'T1@x.kr', '최', '2026-12-09T01:00:00Z'));
+    expect(st.c.excluded).toEqual([{ email: 't1@x.kr', name: '교사1', by: '최', at: '2026-12-09T01:00:00Z' }]);
+    const fresh = (await first(s))[0];
+    const p = progressOf(fresh);
+    expect(activeRecipients(fresh.c).length).toBe(2);
+    expect(p.done.map((x) => x.email)).toEqual(['t0@x.kr']);
+    expect(p.waiting.map((x) => x.email)).toEqual(['t2@x.kr']);
+    expect(p.excluded.map((x) => `${x.name}/${x.by}`)).toEqual(['교사1/최']);
+    expect(isRecipient(fresh.c, 't1@x.kr')).toBe(false);
+    // 제외된 분은 확인을 남길 수 없다
+    await expect(s.confirm(c.id, { name: '교사1', email: 't1@x.kr' })).rejects.toThrow('받는 분이 아니라');
+    // 이미 제외됐으면 저장하지 않음
+    expect(excludeRecipient(fresh.c, 't1@x.kr', '관리자')).toBeUndefined();
+    const back = await s.patch(c.id, (x) => includeRecipient(x, 't1@x.kr'));
+    expect(back.c.excluded).toBeUndefined();
+    expect(isRecipient(back.c, 't1@x.kr')).toBe(true);
+    expect(includeRecipient(back.c, 't1@x.kr')).toBeUndefined();
+  });
+
+  it('옛 회람.json(excluded 없음)은 그대로: 모두 대상', async () => {
+    const { g, s } = setup();
+    const c = mk(2);
+    await s.create(c);
+    expect(JSON.parse(g.files[`회람/${c.id}/회람.json`].data).excluded).toBeUndefined();
+    const st = (await first(s))[0];
+    expect(activeRecipients(st.c).length).toBe(2);
+    expect(progressOf(st).excluded).toEqual([]);
+  });
+
+  it('제외 저장은 다시 읽어 합친다: 그사이 다른 화면이 마감했어도 마감이 남는다', async () => {
+    const { s } = setup();
+    const c = mk(2);
+    await s.create(c);
+    await s.patch(c.id, (x) => ({ ...x, closed: true }));
+    const st = await s.patch(c.id, (x) => excludeRecipient(x, 't0@x.kr', '최'));
+    expect(st.c.closed).toBe(true);
+    expect(st.c.excluded!.length).toBe(1);
+  });
+
+  it('받는 사람이 아닌 이메일은 제외 기록을 만들지 않는다', () => {
+    expect(excludeRecipient(mk(2), 'zzz@x.kr', '최')).toBeUndefined();
+  });
+
+  it('화면: 작성자·관리자(canEdit)에게만 대상에서 제외·다시 대상으로, 확인창을 거친다', () => {
+    const view = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/CircularView.tsx'), 'utf8');
+    expect(view).toMatch(/canEdit && manage &&/);
+    expect(view).toMatch(/\{canEdit && \(\s*<button[^>]*onClick=\{\(\) => setExcluded\(p, false\)\}/);
+    expect(view).toMatch(/'대상에서 제외'\s*\)/);
   });
 });

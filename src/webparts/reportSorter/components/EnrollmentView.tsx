@@ -14,7 +14,16 @@ import {
   TextField
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, enrollManagerAmbiguous, enrollManagerUnchecked, enrollManagers, fileLink, isAdmin, isEnrollManager, saveSettingsAs } from '../services/config';
+import {
+  DEFAULT_CONFIG,
+  EnrollShow,
+  IAppConfig,
+  IAppData,
+  IAppSettings,
+  IEnrollPrivacy,
+  enrollHiddenFields,
+  enrollPrivacy,
+  enrollManagerAmbiguous, enrollManagerUnchecked, enrollManagers, fileLink, isAdmin, isEnrollManager, saveSettingsAs } from '../services/config';
 import { audit } from '../services/audit';
 import { ManagerPicker } from './ManagerPicker';
 import { Graph, friendlyError, isStatus } from '../services/graph';
@@ -50,8 +59,10 @@ import {
   CHANNEL_SCOPES,
   CELL_MAX,
   dateWarnings,
+  maskEnrollRow,
   sameEntry
 } from '../services/enrollment';
+import { Segment } from './LookupView';
 import { useLeaveGuard } from './useLeaveGuard';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
 import { useConfirm } from './Confirm';
@@ -117,7 +128,10 @@ export function EnrollmentView(props: IProps): React.ReactElement {
   const [mgrEdit, setMgrEdit] = React.useState(false);
   const [handover, setHandover] = React.useState<string | undefined>();
   const [chEdit, setChEdit] = React.useState(false);
+  const [privEdit, setPrivEdit] = React.useState(false);
   const [confirm, confirmEl] = useConfirm();
+  /** 생년월일·세부사유 공개 범위(1.62.0): '담당자만'이면 일반 선생님 화면에서 그 칸을 숨긴다 */
+  const hidden = enrollHiddenFields(data.settings, manager);
 
   const load = React.useCallback(() => {
     setLoadErr(undefined);
@@ -192,9 +206,20 @@ export function EnrollmentView(props: IProps): React.ReactElement {
             </span>
             <span className={styles.roleTag}>{channel ? `${channel.teamName} › ${channel.channelName}` : '아직 정하지 않음'}</span>
             {admin && <DefaultButton text="📢 채널 정하기" onClick={() => setChEdit(true)} />}
+            <DefaultButton text="🔒 공개 범위" onClick={() => setPrivEdit(!privEdit)} />
           </>
         )}
       </div>
+      {manager && privEdit && (
+        <PrivacyBox
+          settings={data.settings}
+          onSave={async (privacy) => {
+            await saveEnroll({ privacy });
+            setPrivEdit(false);
+          }}
+          onClose={() => setPrivEdit(false)}
+        />
+      )}
 
       <Guide id="enrollment" manager={manager} />
 
@@ -241,7 +266,8 @@ export function EnrollmentView(props: IProps): React.ReactElement {
             {tab === 'view' && (
               <StatusTab
                 book={book}
-                rows={rows}
+                rows={hidden.length ? rows.map((r) => maskEnrollRow(r, hidden)) : rows}
+                hidden={hidden}
                 manager={manager}
                 onReload={load}
                 onEdit={(r) => {
@@ -305,17 +331,77 @@ export function EnrollmentView(props: IProps): React.ReactElement {
   );
 }
 
+// ---------------------------------------------------------------- 공개 범위(1.62.0)
+
+const SHOW_ITEMS: { key: EnrollShow; text: string }[] = [
+  { key: 'all', text: '모든 선생님' },
+  { key: 'managers', text: '담당자만' }
+];
+
+/** 생년월일·세부사유를 누구에게 보일지 담당자·관리자가 고른다(설정 파일 enrollment.privacy) */
+function PrivacyBox(props: { settings: IAppSettings; onSave: (p: IEnrollPrivacy) => Promise<void>; onClose: () => void }): React.ReactElement {
+  const cur = enrollPrivacy(props.settings);
+  const [birth, setBirth] = React.useState<EnrollShow>(cur.birth);
+  const [reason, setReason] = React.useState<EnrollShow>(cur.reason);
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState<string | undefined>();
+  const changed = birth !== cur.birth || reason !== cur.reason;
+  const save = async (): Promise<void> => {
+    setBusy(true);
+    setErr(undefined);
+    try {
+      await props.onSave({ birth, reason });
+    } catch (e) {
+      setErr(`저장하지 못했습니다: ${friendlyError(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className={styles.section} style={{ marginTop: 8 }}>
+      <div className={styles.panelTitle}>🔒 현황 표 공개 범위</div>
+      <div className={styles.row} style={{ alignItems: 'center', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
+        <span style={{ minWidth: 110 }}>생년월일 보이기</span>
+        <Segment items={SHOW_ITEMS} value={birth} onChange={setBirth} />
+      </div>
+      <div className={styles.row} style={{ alignItems: 'center', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
+        <span style={{ minWidth: 110 }}>세부사유 보이기</span>
+        <Segment items={SHOW_ITEMS} value={reason} onChange={setReason} />
+      </div>
+      <p className={styles.muted} style={{ margin: '8px 0 0' }}>
+        &lsquo;담당자만&rsquo;을 고르면 일반 선생님의 학적변동 현황 표에서 그 칸을 숨깁니다. 담당자·관리자 화면에는 그대로 보입니다.
+        <br />
+        엑셀 파일을 직접 여는 것은 SharePoint 권한에 따릅니다.
+      </p>
+      {err && (
+        <MessageBar messageBarType={MessageBarType.error} isMultiline>
+          {err}
+        </MessageBar>
+      )}
+      <div className={styles.row} style={{ gap: 8, marginTop: 8 }}>
+        <PrimaryButton text={busy ? '저장하는 중...' : '저장'} disabled={busy || !changed} onClick={save} />
+        <DefaultButton text="닫기" disabled={busy} onClick={props.onClose} />
+      </div>
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------- 현황 탭
 
 function StatusTab(props: {
   book: IEnrollBook;
   rows: IEnrollRow[];
+  /** 공개 범위 때문에 숨기는 칸 */
+  hidden: ('birth' | 'reason')[];
   manager: boolean;
   onReload: () => void;
   onEdit: (r: IEnrollRow) => void;
   onNeis: (r: IEnrollRow) => Promise<void>;
 }): React.ReactElement {
   const { book, rows } = props;
+  const showBirth = props.hidden.indexOf('birth') < 0;
+  const showReason = props.hidden.indexOf('reason') < 0;
+  const colCount = 9 + (showBirth ? 1 : 0) + (showReason ? 1 : 0) + (props.manager ? 1 : 0);
   const [kind, setKind] = React.useState('전체');
   const [grade, setGrade] = React.useState('전체');
   const [cls, setCls] = React.useState('전체');
@@ -389,12 +475,12 @@ function StatusTab(props: {
               <th>구분</th>
               <th>학번</th>
               <th>성명</th>
-              <th>생년월일</th>
+              {showBirth && <th>생년월일</th>}
               <th>전</th>
               <th>현</th>
               <th>{FIELD_LABEL.outDate}</th>
               <th>{FIELD_LABEL.inDate}</th>
-              <th>세부사유</th>
+              {showReason && <th>세부사유</th>}
               <th>나이스</th>
               <th>담임교사</th>
               {props.manager && <th />}
@@ -412,12 +498,12 @@ function StatusTab(props: {
                 <td>
                   <b>{r.name}</b>
                 </td>
-                <td>{dotDate(r.birth)}</td>
+                {showBirth && <td>{dotDate(r.birth)}</td>}
                 <td>{r.from}</td>
                 <td>{r.to}</td>
                 <td>{dotDate(r.outDate)}</td>
                 <td>{dotDate(r.inDate)}</td>
-                <td>{r.reason}</td>
+                {showReason && <td>{r.reason}</td>}
                 <td>
                   {props.manager ? (
                     <button
@@ -451,7 +537,7 @@ function StatusTab(props: {
             ))}
             {!shown.length && (
               <tr>
-                <td colSpan={props.manager ? 12 : 11} className={styles.muted}>
+                <td colSpan={colCount} className={styles.muted}>
                   조건에 맞는 학생이 없습니다.
                 </td>
               </tr>

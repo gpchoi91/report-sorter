@@ -8,6 +8,7 @@ import {
   sameCell,
   sameStoredEntry,
   isoToSerial,
+  maskEnrollRow,
   missingFields,
   parseInputSheet,
   postToChannel,
@@ -16,7 +17,8 @@ import {
   tooLongFields
 } from './enrollment';
 import { enrollChatHtml, enrollRecipients } from './enrollNotify';
-import { DEFAULT_CONFIG, enrollManagerAmbiguous, enrollManagerUnchecked, isEnrollManager } from './config';
+import { DEFAULT_CONFIG, enrollHiddenFields, enrollManagerAmbiguous, enrollManagerUnchecked, enrollPrivacy, isEnrollManager } from './config';
+import { mergeChanged } from './store';
 
 /** 학적변동 오류 상황 회귀 테스트: 가짜 엑셀(Workbook API)을 메모리에 두고 EnrollmentStore를 돌린다 */
 
@@ -791,5 +793,46 @@ describe('[2회차] 학적변동 담당자: 교사 명단을 못 읽었을 때(I
     expect(enrollManagerUnchecked(DEFAULT_CONFIG, d as never, '박교무')).toBe(false);
     // 담당자 목록에 내 이름이 없으면 안내하지 않는다
     expect(enrollManagerUnchecked(DEFAULT_CONFIG, { me, settings: { enrollment: { managers: [{ name: '김다른' }] } } } as never, '박교무')).toBe(false);
+  });
+});
+
+describe('1.62.0 학적변동 생년월일·세부사유 공개 범위', () => {
+  const row: IEnrollEntry = { kind: '전출', id: '10101', name: '김가람', birth: '2010-03-04', from: '대진고', to: '다른고', outDate: '2026-12-01', inDate: '', reason: '가정 사정', neis: '', teacher: '김담임' };
+  it('옛 설정(privacy 없음)·이상한 값은 모두 보임(예전 동작 유지)', () => {
+    expect(enrollPrivacy(undefined)).toEqual({ birth: 'all', reason: 'all' });
+    expect(enrollPrivacy({ enrollment: { managers: [] } })).toEqual({ birth: 'all', reason: 'all' });
+    expect(enrollPrivacy({ enrollment: { privacy: { birth: 'x' as never } } })).toEqual({ birth: 'all', reason: 'all' });
+    expect(enrollHiddenFields({}, false)).toEqual([]);
+  });
+  it('따로 고르기: 생년월일만 담당자만이면 일반 선생님은 생년월일만 숨김, 담당자·관리자는 그대로', () => {
+    const st = { enrollment: { privacy: { birth: 'managers' as const, reason: 'all' as const } } };
+    expect(enrollHiddenFields(st, false)).toEqual(['birth']);
+    expect(enrollHiddenFields(st, true)).toEqual([]);
+    const both = { enrollment: { privacy: { birth: 'managers' as const, reason: 'managers' as const } } };
+    expect(enrollHiddenFields(both, false)).toEqual(['birth', 'reason']);
+  });
+  it('숨긴 칸은 비운 사본을 만들고 원래 줄은 그대로', () => {
+    const m = maskEnrollRow(row, ['birth', 'reason']);
+    expect(m.birth).toBe('');
+    expect(m.reason).toBe('');
+    expect(m.name).toBe('김가람');
+    expect(row.birth).toBe('2010-03-04');
+    expect(maskEnrollRow(row, [])).toBe(row);
+  });
+  it('채널·1:1 알림에는 생년월일·세부사유가 들어가지 않는다', () => {
+    const h1 = channelHtml({ head: '학적변동', entries: [row], appName: '앱' });
+    const h2 = enrollChatHtml({ name: '김담임', items: [{ entry: row, why: '담임' }] }, { appName: '앱', byName: '나' });
+    [h1, h2].forEach((h) => {
+      expect(h).not.toContain('2010');
+      expect(h).not.toContain('가정 사정');
+    });
+  });
+  it('저장은 mergeChanged: 그사이 다른 분이 바꾼 채널은 남고 공개 범위만 바뀐다', () => {
+    const start = { enrollment: { managers: [{ name: '박' }] } };
+    const latest = { enrollment: { managers: [{ name: '박' }], channel: { teamId: 't', channelId: 'c', teamName: 'T', channelName: 'C' } } };
+    const mine = { enrollment: { ...start.enrollment, privacy: { birth: 'managers' as const, reason: 'all' as const } } };
+    const out = mergeChanged(mine as never, start as never, latest as never) as typeof latest & typeof mine;
+    expect(out.enrollment.channel).toBeDefined();
+    expect(out.enrollment.privacy).toEqual({ birth: 'managers', reason: 'all' });
   });
 });

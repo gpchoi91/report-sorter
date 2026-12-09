@@ -2,7 +2,7 @@ import { Graph, friendlyError, isStatus } from './graph';
 import { IHomeroom, IStudent, shortName } from './classify';
 import { parseHomerooms, parseStudents } from './roster';
 import { loadWorkbook, sheetToRows } from './excelSplit';
-import { buildTimetable, ITimetable } from './timetable';
+import { buildTimetable, ITimetable, sameTeacher } from './timetable';
 import { IStoreLocation, initUserData, mergeChanged, readJson, readText, stopUserSave, writeJson } from './store';
 import { initAudit, stopAudit } from './audit';
 import { ITexts } from './guides';
@@ -127,6 +127,8 @@ export interface IAppSettings {
     managers?: IPerson[];
     channel?: { teamId: string; channelId: string; teamName: string; channelName: string };
     head?: string;
+    /** 생년월일·세부사유를 누구에게 보일지(1.62.0). 없으면 모든 선생님(예전 동작) */
+    privacy?: IEnrollPrivacy;
   };
   /** 시험 감독 알림(수업 변경 안내 안 탭, 담당자 같음): 감독배정표를 올릴 채널 */
   exam?: {
@@ -148,7 +150,7 @@ export interface IAppSettings {
     autoAccept?: { [kind: string]: boolean };
   };
   /** 특별실 예약: 특별실 목록(번호·이름·설명), 하루 교시 수 */
-  rooms?: { list: { id: string; name: string; desc?: string }[]; periods?: number; /** 교시 끝 시각('HH:mm', 1교시부터, 비면 지난 교시 막기 안 함) */ periodEnds?: string[] };
+  rooms?: { list: { id: string; name: string; desc?: string; /** 숨김(보관, 1.62.0) */ hidden?: boolean }[]; periods?: number; /** 교시 끝 시각('HH:mm', 1교시부터, 비면 지난 교시 막기 안 함) */ periodEnds?: string[] };
   /** NEIS 개방 포털(학사일정·급식). 인증키는 관리자만 넣음 */
   neis?: INeisSettings;
   /** 학교 학사력(Outlook 게시 일정 ICS 주소). 이번 주 학사일정에 NEIS와 함께 보임 */
@@ -736,4 +738,41 @@ export function enrollManagerAmbiguous(data: EnrollManagerData): string[] {
   return enrollManagers(data.settings)
     .filter((p) => !p.email && mailsOfName(data, p.name.trim()).length > 1)
     .map((p) => p.name.trim());
+}
+
+/** 학적변동 현황의 생년월일·세부사유 공개 범위: 'all' 모든 선생님(기본) · 'managers' 담당자·관리자만 */
+export type EnrollShow = 'all' | 'managers';
+export interface IEnrollPrivacy {
+  birth?: EnrollShow;
+  reason?: EnrollShow;
+}
+
+/** 설정의 공개 범위(옛 설정·값이 이상하면 'all' — 말없이 숨기지 않는다) */
+export function enrollPrivacy(settings: Pick<IAppSettings, 'enrollment'> | undefined): { birth: EnrollShow; reason: EnrollShow } {
+  const p = (settings && settings.enrollment && settings.enrollment.privacy) || {};
+  return { birth: p.birth === 'managers' ? 'managers' : 'all', reason: p.reason === 'managers' ? 'managers' : 'all' };
+}
+
+/** 이 사람 화면에서 숨길 칸(담당자·관리자는 모두 보임) */
+export function enrollHiddenFields(settings: Pick<IAppSettings, 'enrollment'> | undefined, manager: boolean): ('birth' | 'reason')[] {
+  if (manager) return [];
+  const p = enrollPrivacy(settings);
+  return (['birth', 'reason'] as ('birth' | 'reason')[]).filter((f) => p[f] === 'managers');
+}
+
+/**
+ * 내가 담임인 반 모두(1.62.0: 두 반 담임). 담임 명단의 이메일이 같은 반 + 이메일 없는 줄은 이름이 같은 반.
+ * 첫 반은 loadData의 myClass와 같다(기존 호출 호환). 이름 비교는 공통 함수(sameTeacher)를 쓴다.
+ */
+export function myClasses(homerooms: IHomeroom[], me: { displayName: string; mail?: string; userPrincipalName?: string }, myClass?: IHomeroom): IHomeroom[] {
+  const mail = (me.mail || me.userPrincipalName || '').toLowerCase();
+  const name = shortName(me.displayName || '');
+  const out: IHomeroom[] = myClass ? [myClass] : [];
+  const has = (h: IHomeroom): boolean => out.some((x) => x.grade === h.grade && x.cls === h.cls);
+  const byMail = homerooms.filter((h) => !!mail && !!h.teacherEmail && h.teacherEmail.toLowerCase() === mail);
+  const byName = homerooms.filter((h) => !h.teacherEmail && !!name && (h.teacherName === me.displayName || sameTeacher(h.teacherName, name)));
+  [...byMail, ...byName].forEach((h) => {
+    if (!has(h)) out.push(h);
+  });
+  return out;
 }

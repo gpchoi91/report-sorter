@@ -329,31 +329,56 @@ function styleHead(ws: Ws, widths: number[]): void {
 
 const colWidth = (header: string): number => Math.min(40, Math.max(10, header.length * 1.6 + 2));
 
-/** 한 반 파일: '응답'(번호·이름 + 설문 칸) · '미응답' */
+/** Forms가 붙이는 식별·메타 열(ID·시작/완료/마지막 수정 시간·메일·응답자 이름·학번·총점 등): 반 파일에는 넣지 않는다 */
+const META_RE =
+  /^(id|번호|시작\s*시간|완료\s*시간|마지막\s*(으로\s*)?수정(한|된)?\s*시간|start\s*time|completion\s*time|last\s*modified\s*time|전자\s*메일|이메일|메일|email|e-mail|응답자|respondent|이름|성명|성함|name|응답자\s*이름|학생\s*(이름|성명)|학번|총점|total\s*points|퀴즈\s*피드백|quiz\s*feedback)$/i;
+
+/**
+ * 반 파일에 넣을 질문 열 번호(1.62.0: 번호·이름만 남기기).
+ * 메일·이름·학번·완료 시간으로 쓴 열과 Forms 메타 열(ID·시작 시간 등)은 뺀다. 질문 답은 그대로.
+ */
+export function answerCols(header: string[]): number[] {
+  const cols = findCols(header);
+  const drop = new Set([cols.email, cols.name, cols.id, cols.time].filter((i) => i >= 0));
+  const out: number[] = [];
+  header.forEach((h, i) => {
+    const t = (h || '').replace(/\s+/g, ' ').trim();
+    if (drop.has(i) || META_RE.test(t) || /학번/.test(t)) return;
+    // '포인트 - 질문'·'피드백 - 질문'(퀴즈 채점 열)도 메타
+    if (/^(포인트|피드백|points|feedback)\s*[-–]/i.test(t)) return;
+    out.push(i);
+  });
+  return out;
+}
+
+/** 한 반 파일: '응답'(번호·이름 + 질문 답) · '미응답'(번호·이름) · '확인 필요'. Forms의 ID·시간·메일·학번 등은 넣지 않는다 */
 export async function classWorkbook(title: string, header: string[], s: IClassSummary): Promise<ArrayBuffer> {
   const ExcelJS = await loadExcelJS();
   const wb = new ExcelJS.Workbook();
+  const keep = answerCols(header);
+  const qHead = keep.map((i) => header[i]);
+  const answers = (row: string[]): string[] => keep.map((i) => row[i] || '');
   const a = wb.addWorksheet('응답');
-  a.addRow(['번호', '이름(명단)', ...header]);
-  s.responses.forEach((r) => a.addRow([(r.student as IStudentRef).num, nameOf(r.student), ...r.row]));
-  styleHead(a, [6, 10, ...header.map(colWidth)]);
+  a.addRow(['번호', '이름', ...qHead]);
+  s.responses.forEach((r) => a.addRow([(r.student as IStudentRef).num, nameOf(r.student), ...answers(r.row)]));
+  styleHead(a, [6, 10, ...qHead.map(colWidth)]);
   const m = wb.addWorksheet('미응답');
-  m.addRow(['번호', '이름', '계정']);
-  s.missing.forEach((x) => m.addRow([x.num, x.name, x.email || '']));
-  styleHead(m, [6, 12, 28]);
+  m.addRow(['번호', '이름']);
+  s.missing.forEach((x) => m.addRow([x.num, x.name]));
+  styleHead(m, [6, 12]);
   if ((s.check || []).length) {
     const c = wb.addWorksheet('확인 필요');
-    c.addRow(['번호', '이름(명단)', '이름 칸에 적힌 글', '까닭', ...header]);
+    c.addRow(['번호', '이름(명단)', '이름 칸에 적힌 글', '까닭', ...qHead]);
     s.check.forEach((x) =>
       c.addRow([
         x.num,
         x.name,
         (s.checkWritten || {})[studentKey(x)] || '',
         '학번은 맞는데 이름 칸이 달라 응답으로 세지 않음. 본인이 다르게 썼는지, 다른 학생이 학번을 잘못 썼는지 확인해 주세요.',
-        ...((s.checkRows || {})[studentKey(x)] || [])
+        ...answers((s.checkRows || {})[studentKey(x)] || [])
       ])
     );
-    styleHead(c, [6, 12, 16, 40, ...header.map(colWidth)]);
+    styleHead(c, [6, 12, 16, 40, ...qHead.map(colWidth)]);
   }
   wb.title = `${title} ${s.grade}학년 ${s.cls}반`;
   return toArrayBuffer((await wb.xlsx.writeBuffer()) as unknown as ArrayBufferView);

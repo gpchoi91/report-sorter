@@ -1,6 +1,9 @@
 import * as React from 'react';
 import {
   DefaultButton,
+  Dialog,
+  DialogFooter,
+  DialogType,
   Dropdown,
   Link,
   MessageBar,
@@ -29,6 +32,10 @@ import {
   newRoomId,
   periodsOf,
   bookingNoticeHtml,
+  adminCancelHtml,
+  hiddenRooms,
+  sendCancelNotice,
+  visibleRooms,
   isPastSlot,
   hasPeriodEnds,
   normTime,
@@ -70,9 +77,12 @@ export function RoomsView(props: IProps): React.ReactElement {
   // 저장소도 교시 끝 시각을 알아야 오늘 지난 교시를 거부한다
   store.settings = data.settings.rooms;
   const admin = isAdmin(config, data);
-  const rooms = (data.settings.rooms && data.settings.rooms.list) || [];
+  /** 모든 특별실(숨긴 것 포함: 내 예약 탭에서 이미 잡힌 예약을 보이고 취소하게) */
+  const allRooms = (data.settings.rooms && data.settings.rooms.list) || [];
+  /** 예약 화면에 보이는 특별실(숨긴 것 빼고) */
+  const rooms = visibleRooms(allRooms);
   const firstTab = useFirstTab('rooms', { setup: admin }) as Tab;
-  const [tab, setTab] = React.useState<Tab>(rooms.length || !admin ? firstTab : 'setup');
+  const [tab, setTab] = React.useState<Tab>(allRooms.length || !admin ? firstTab : 'setup');
   const me = { name: shortName(data.me.displayName), email: (data.me.mail || data.me.userPrincipalName || '').toLowerCase() };
 
   return (
@@ -82,11 +92,14 @@ export function RoomsView(props: IProps): React.ReactElement {
       <Guide id="rooms" />
       <FeaturePivot feature="rooms" selected={tab} onSelect={(k) => setTab(k as Tab)} show={{ setup: admin }} headersOnly />
       <div style={{ marginTop: 12 }}>
-        {tab !== 'setup' && !rooms.length && (
+        {tab === 'book' && !rooms.length && (
           <MessageBar messageBarType={MessageBarType.info}>아직 등록된 특별실이 없습니다. {admin ? '특별실 설정 탭에서 더해 주세요.' : '관리자에게 알려 주세요.'}</MessageBar>
         )}
         {tab === 'book' && rooms.length > 0 && <BookTab {...props} store={store} rooms={rooms} admin={admin} me={me} />}
-        {tab === 'mine' && rooms.length > 0 && <MineTab {...props} store={store} rooms={rooms} me={me} />}
+        {tab === 'mine' && !allRooms.length && (
+          <MessageBar messageBarType={MessageBarType.info}>아직 등록된 특별실이 없습니다. {admin ? '특별실 설정 탭에서 더해 주세요.' : '관리자에게 알려 주세요.'}</MessageBar>
+        )}
+        {tab === 'mine' && allRooms.length > 0 && <MineTab {...props} store={store} rooms={allRooms} me={me} />}
         {tab === 'setup' && admin && <SetupTab {...props} />}
       </div>
     </div>
@@ -143,9 +156,11 @@ function BookTab(p: ITabProps & { admin: boolean }): React.ReactElement {
   /** 교시 수를 줄였어도 이미 잡힌 뒤 교시 예약은 보이게 */
   const rowCount = Math.max(periods, ...Object.keys((shown && shown.slots) || {}).map((k) => splitSlot(k).period || 0));
 
-  const cancel = async (date: string, period: number, b: IBooking): Promise<void> => {
+  /** 관리자가 남의 예약을 취소할 때: 사유(선택)를 받는 확인창 */
+  const [adminAsk, setAdminAsk] = React.useState<{ date: string; period: number; b: IBooking } | undefined>();
+  const cancel = async (date: string, period: number, b: IBooking, reason?: string): Promise<void> => {
     const mine = sameEmail(b.byEmail, me.email);
-    if (!(await ask(`${room.name} ${dayLabel(date)} ${period}교시 예약${mine ? '' : `(${b.by} 선생님)`}을 취소할까요?`, '예약 취소하기', { cancelText: '닫기' }))) return;
+    if (mine && !(await ask(`${room.name} ${dayLabel(date)} ${period}교시 예약을 취소할까요?`, '예약 취소하기', { cancelText: '닫기' }))) return;
     try {
       // 화면에서 본 그 예약일 때만 지운다(그사이 다른 분이 새로 잡았으면 지우지 않음)
       const w = await store.cancel(room.id, date, period, { byEmail: b.byEmail, at: b.at });
@@ -155,7 +170,28 @@ function BookTab(p: ITabProps & { admin: boolean }): React.ReactElement {
         return;
       }
       audit('rooms', '특별실 예약 취소', 1, `${room.name} ${date} ${period}교시`);
-      setMsg({ ok: true, text: `${dayLabel(date)} ${period}교시 예약을 취소했습니다.` });
+      if (mine) {
+        setMsg({ ok: true, text: `${dayLabel(date)} ${period}교시 예약을 취소했습니다.` });
+        return;
+      }
+      // 관리자가 남의 예약을 취소: 예약한 선생님께 1:1 채팅(실패해도 취소는 그대로)
+      const html = adminCancelHtml({
+        room: room.name,
+        date,
+        period,
+        admin: me.name,
+        reason,
+        booking: b,
+        appName: p.appName || '대진고 편의 기능',
+        link: featureLink(p.appLink, 'rooms')
+      });
+      try {
+        await sendCancelNotice(p.graph, p.data.me.id, b, html);
+        audit('rooms', '특별실 취소 알림', 1);
+        setMsg({ ok: true, text: `${dayLabel(date)} ${period}교시 예약을 취소하고 ${b.by} 선생님께 채팅으로 알렸습니다.` });
+      } catch (e) {
+        setMsg({ ok: false, text: `${dayLabel(date)} ${period}교시 예약은 취소했습니다. 다만 ${b.by} 선생님께 채팅을 보내지 못했습니다(${friendlyError(e)}). 직접 알려 주세요.` });
+      }
     } catch (e) {
       setMsg({ ok: false, text: friendlyError(e) });
     }
@@ -164,6 +200,18 @@ function BookTab(p: ITabProps & { admin: boolean }): React.ReactElement {
   return (
     <div>
       {askEl}
+      {adminAsk && (
+        <AdminCancelDialog
+          text={`${room.name} ${dayLabel(adminAsk.date)} ${adminAsk.period}교시 ${adminAsk.b.by} 선생님 예약을 취소할까요?`}
+          who={adminAsk.b.by}
+          onClose={() => setAdminAsk(undefined)}
+          onOk={(reason) => {
+            const x = adminAsk;
+            setAdminAsk(undefined);
+            cancel(x.date, x.period, x.b, reason).catch(() => undefined);
+          }}
+        />
+      )}
       {/* 특별실이 많아도 주 이동 단추가 밀리지 않게: 특별실은 한 줄(넘치면 여러 줄)로 따로 */}
       <div className={styles.roomPick} role="tablist" aria-label="특별실">
         {rooms.map((r) => (
@@ -235,7 +283,7 @@ function BookTab(p: ITabProps & { admin: boolean }): React.ReactElement {
                           <span className={styles.roomWho}>{b.by}</span>
                           {b.what && <span className={styles.roomWhat}>{b.what}</span>}
                           {!past && (mine || p.admin) && (
-                            <button type="button" className={styles.roomX} onClick={() => cancel(d, per, b)}>
+                            <button type="button" className={styles.roomX} onClick={() => (mine ? cancel(d, per, b) : setAdminAsk({ date: d, period: per, b }))}>
                               ✕ 취소
                             </button>
                           )}
@@ -280,6 +328,34 @@ function BookTab(p: ITabProps & { admin: boolean }): React.ReactElement {
         />
       )}
     </div>
+  );
+}
+
+/** 관리자가 남의 예약을 취소하기 전 확인창(첫 줄 + '• ' 줄 + 사유 칸) */
+function AdminCancelDialog(p: { text: string; who: string; onOk: (reason: string) => void; onClose: () => void }): React.ReactElement {
+  const [reason, setReason] = React.useState('');
+  return (
+    <Dialog hidden={false} onDismiss={p.onClose} dialogContentProps={{ type: DialogType.normal, title: '확인' }} modalProps={{ isBlocking: true }}>
+      <div style={{ wordBreak: 'keep-all', overflowWrap: 'anywhere', lineHeight: 1.55 }}>
+        <div>{p.text}</div>
+        <div style={{ display: 'flex', gap: 6, paddingLeft: 4, marginTop: 4 }}>
+          <span aria-hidden="true" style={{ flex: '0 0 auto' }}>•</span>
+          <span style={{ flex: '1 1 auto', minWidth: 0 }}>{p.who} 선생님께 Teams 1:1 채팅으로 취소를 알립니다. 채팅을 못 보내도 취소는 그대로입니다.</span>
+        </div>
+      </div>
+      <TextField
+        label="사유(선택)"
+        placeholder="예: 학교 행사로 사용"
+        value={reason}
+        maxLength={200}
+        onChange={(_, v) => setReason(v || '')}
+        styles={{ root: { marginTop: 10 } }}
+      />
+      <DialogFooter>
+        <PrimaryButton text="예약 취소하기" onClick={() => p.onOk(reason.trim())} />
+        <DefaultButton text="닫기" onClick={p.onClose} />
+      </DialogFooter>
+    </Dialog>
   );
 }
 
@@ -608,7 +684,10 @@ function MineTab(p: ITabProps): React.ReactElement {
                 <tr key={`${x.room.id}|${x.date}|${x.period}`}>
                   <td>{dayLabel(x.date)}</td>
                   <td className={styles.roomPeriod}>{x.period}교시</td>
-                  <td>{x.room.name}</td>
+                  <td>
+                    {x.room.name}
+                    {x.room.hidden && <span className={styles.roleTag} style={{ marginLeft: 6 }}>숨긴 특별실</span>}
+                  </td>
                   <td>{x.b.what}</td>
                   <td>
                     <button type="button" className={styles.dutyBtn} onClick={() => cancel(x)}>
@@ -629,8 +708,11 @@ function MineTab(p: ITabProps): React.ReactElement {
 
 function SetupTab(p: IProps): React.ReactElement {
   const cur = p.data.settings.rooms;
-  const init = (): IRoom[] => ((cur && cur.list) || []).map((r) => ({ ...r }));
+  // 보이는 특별실(표, 순서 바꾸기)과 숨긴 특별실(보관)을 따로 둔다. 저장할 때 보이는 것 뒤에 숨긴 것을 붙인다
+  const init = (): IRoom[] => visibleRooms((cur && cur.list) || []).map((r) => ({ ...r }));
+  const initHidden = (): IRoom[] => hiddenRooms((cur && cur.list) || []).map((r) => ({ ...r }));
   const [rows, setRows] = React.useState<IRoom[]>(init);
+  const [hid, setHid] = React.useState<IRoom[]>(initHidden);
   const [periods, setPeriods] = React.useState(periodsOf(cur));
   const initEnds = (): string[] => ((cur && cur.periodEnds) || []).map((x) => normTime(x) || '');
   const [ends, setEnds] = React.useState<string[]>(initEnds);
@@ -647,13 +729,17 @@ function SetupTab(p: IProps): React.ReactElement {
   /** 빼기 전에 앞으로의 예약 수를 세는 중인 특별실 */
   const [counting, setCounting] = React.useState<string | undefined>();
   const dirty =
-    JSON.stringify(rows) !== JSON.stringify(init()) || periods !== periodsOf(cur) || JSON.stringify(endsToSave() || []) !== JSON.stringify((cur && cur.periodEnds) || []);
+    JSON.stringify(rows) !== JSON.stringify(init()) ||
+    JSON.stringify(hid) !== JSON.stringify(initHidden()) || periods !== periodsOf(cur) || JSON.stringify(endsToSave() || []) !== JSON.stringify((cur && cur.periodEnds) || []);
   const badEnds = Array.from({ length: periods }, (_, i) => i).filter((i) => !!(ends[i] || '').trim() && !normTime(ends[i]));
   const set = (i: number, patch: Partial<IRoom>): void => setRows((x) => x.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   const ds = useDragSort();
   const moveTo = (a: number, b: number): void => setRows((x) => reorder(x, a, b));
 
-  /** 특별실 지우기: 저장된 특별실이면 앞으로의 예약 수를 세어 확인받는다 */
+  /**
+   * 특별실 숨기기(1.62.0: 실제로 지우지 않고 보관). 저장된 특별실이면 앞으로의 예약 수를 세어 확인받는다.
+   * 아직 저장하지 않은 새 줄은 그냥 뺀다
+   */
   const remove = async (i: number): Promise<void> => {
     const r = rows[i];
     const saved = ((cur && cur.list) || []).some((x) => x.id === r.id);
@@ -672,17 +758,35 @@ function SetupTab(p: IProps): React.ReactElement {
         setCounting(undefined);
       }
     }
+    if (!saved) {
+      setRows((x) => x.filter((y) => y.id !== r.id));
+      return;
+    }
     const name = r.name.trim() || '이름 없는 특별실';
-    const lines = [`'${name}' 특별실을 지울까요?`];
-    if (n === undefined) lines.push('• 앞으로의 예약 수를 확인하지 못했습니다.');
-    else if (n > 0) lines.push(`• 앞으로 ${MINE_WEEKS}주 안에 예약 ${n}건이 있습니다. 예약하신 분들 화면에서도 보이지 않습니다(예약 파일은 남음).`);
-    lines.push('• 저장을 눌러야 반영됩니다.');
-    if (saved && !(await ask(lines.join('\n'), '특별실 지우기'))) return;
+    const lines = [`'${name}' 특별실을 숨길까요?`, '• 예약 화면 목록에서 빠지고 새 예약을 받지 않습니다.'];
+    if (n === undefined) lines.push('• 앞으로의 예약 수를 확인하지 못했습니다. 이미 잡힌 예약은 내 예약 탭에 그대로 보입니다.');
+    else if (n > 0) lines.push(`• 앞으로 ${MINE_WEEKS}주 안의 예약 ${n}건은 예약하신 분의 내 예약 탭에 그대로 보이고 취소할 수 있습니다.`);
+    lines.push("• 아래 '숨긴 특별실'에서 다시 보이게 할 수 있습니다. 저장을 눌러야 반영됩니다.");
+    if (!(await ask(lines.join('\n'), '특별실 숨기기'))) return;
     setRows((x) => x.filter((y) => y.id !== r.id));
+    setHid((x) => x.concat({ ...r, hidden: true }));
+  };
+
+  /** 숨긴 특별실을 다시 보이게(표 맨 아래로). 저장을 눌러야 반영 */
+  const unhide = (id: string): void => {
+    const r = hid.find((x) => x.id === id);
+    if (!r) return;
+    const back: IRoom = { ...r };
+    delete back.hidden;
+    setHid((x) => x.filter((y) => y.id !== id));
+    setRows((x) => x.concat(back));
   };
 
   const save = async (): Promise<void> => {
-    const list = rows.map((r) => ({ ...r, name: r.name.trim(), desc: (r.desc || '').trim() || undefined })).filter((r) => r.name);
+    const shownList = rows.map((r) => ({ ...r, name: r.name.trim(), desc: (r.desc || '').trim() || undefined })).filter((r) => r.name);
+    // 숨긴 특별실은 이름이 비어도 남긴다(예약 파일과 이어지는 번호를 잃지 않게)
+    const hiddenList = hid.map((r) => ({ ...r, name: r.name.trim() || '이름 없는 특별실', hidden: true }));
+    const list = [...shownList, ...hiddenList];
     const names = list.map((r) => r.name);
     if (names.some((n, i) => names.indexOf(n) !== i)) {
       setMsg({ ok: false, text: '같은 이름의 특별실이 있습니다.' });
@@ -692,7 +796,7 @@ function SetupTab(p: IProps): React.ReactElement {
       setMsg({ ok: false, text: `${badEnds.map((i) => `${i + 1}교시`).join(', ')} 끝 시각을 09:40처럼 적어 주세요.` });
       return;
     }
-    if (!list.length && !(await ask('특별실 목록을 저장할까요?\n• 특별실이 하나도 없어 예약 화면이 비게 됩니다.', '그래도 저장'))) return;
+    if (!shownList.length && !(await ask('특별실 목록을 저장할까요?\n• 특별실이 하나도 없어 예약 화면이 비게 됩니다.', '그래도 저장'))) return;
     setBusy(true);
     setMsg(undefined);
     try {
@@ -706,8 +810,9 @@ function SetupTab(p: IProps): React.ReactElement {
       );
       p.onSettings(next);
       audit('rooms', '특별실 설정', list.length);
-      setRows(list.map((r) => ({ ...r })));
-      setMsg({ ok: true, text: `특별실 ${list.length}곳, 하루 ${periods}교시로 저장했습니다.` });
+      setRows(shownList.map((r) => ({ ...r })));
+      setHid(hiddenList.map((r) => ({ ...r })));
+      setMsg({ ok: true, text: `특별실 ${shownList.length}곳${hiddenList.length ? `(숨긴 특별실 ${hiddenList.length}곳 따로)` : ''}, 하루 ${periods}교시로 저장했습니다.` });
     } catch (e) {
       setMsg({ ok: false, text: friendlyError(e) });
     } finally {
@@ -722,12 +827,12 @@ function SetupTab(p: IProps): React.ReactElement {
         특별실 목록 <span className={styles.countPill}>{rows.length}곳</span>
       </h3>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        이름을 바꿔도 예약은 그대로 남습니다. 특별실을 지우면 그 특별실은 예약 화면에서 사라집니다(예약 기록 파일은 앱 설정 폴더 &apos;특별실 예약&apos;에 남음). 순서는 줄 왼쪽 손잡이를 끌어서 바꿉니다.
+        이름을 바꿔도 예약은 그대로 남습니다. 특별실을 숨기면 예약 화면에서 빠지고 새 예약을 받지 않지만, 이미 잡힌 예약은 내 예약 탭에 그대로 보이고 취소할 수 있습니다. 순서는 줄 왼쪽 손잡이를 끌어서 바꿉니다.
       </p>
       {rows.length === 0 && (
         <div className={styles.empty}>
           <div className={styles.emptyIcon}>🔬</div>
-          <p>아직 등록한 특별실이 없습니다. 아래 단추로 과학실·음악실 같은 특별실을 더해 주세요.</p>
+          <p>{hid.length ? '예약 화면에 보이는 특별실이 없습니다. 아래 숨긴 특별실을 다시 보이게 하거나 새로 더해 주세요.' : '아직 등록한 특별실이 없습니다. 아래 단추로 과학실·음악실 같은 특별실을 더해 주세요.'}</p>
         </div>
       )}
       <div className={styles.tableWrap} style={rows.length === 0 ? { display: 'none' } : undefined}>
@@ -761,7 +866,7 @@ function SetupTab(p: IProps): React.ReactElement {
                 </td>
                 <td className={styles.roomActCell}>
                   <button type="button" className={styles.dutyBtn} disabled={!!counting || busy} onClick={() => remove(i)}>
-                    {counting === r.id ? '확인 중…' : '지우기'}
+                    {counting === r.id ? '확인 중…' : ((cur && cur.list) || []).some((x) => x.id === r.id) ? '숨기기' : '빼기'}
                   </button>
                 </td>
               </tr>
@@ -769,6 +874,24 @@ function SetupTab(p: IProps): React.ReactElement {
           </tbody>
         </table>
       </div>
+      {hid.length > 0 && (
+        <div style={{ marginTop: 12 }}>
+          <b style={{ fontSize: 13 }}>숨긴 특별실 {hid.length}곳</b>
+          <p className={styles.muted} style={{ margin: '2px 0 4px' }}>
+            예약 화면에 보이지 않고 새 예약을 받지 않습니다. 이미 잡힌 예약은 내 예약 탭에 그대로 있습니다.
+          </p>
+          <div className={styles.circPeople}>
+            {hid.map((r) => (
+              <span key={r.id} className={styles.roleTag} style={{ whiteSpace: 'normal', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                {r.name || '이름 없는 특별실'}
+                <button type="button" className={styles.enBtn} disabled={busy} onClick={() => unhide(r.id)}>
+                  다시 보이기
+                </button>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
       <div className={styles.filterRow} style={{ marginTop: 10 }}>
         <button type="button" className={styles.pillBtn} style={{ marginLeft: 0 }} onClick={() => setRows((x) => x.concat({ id: newRoomId(), name: '', desc: '' }))}>
           ＋ 특별실 더하기
@@ -821,6 +944,7 @@ function SetupTab(p: IProps): React.ReactElement {
           disabled={busy || !dirty}
           onClick={() => {
             setRows(init());
+            setHid(initHidden());
             setPeriods(periodsOf(cur));
             setEnds(initEnds());
           }}

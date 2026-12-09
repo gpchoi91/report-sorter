@@ -16,7 +16,17 @@ export interface IRoom {
   id: string;
   name: string;
   desc?: string;
+  /**
+   * 숨김(보관, 1.62.0): 설정에서 '숨기기'한 특별실. 예약 화면 목록에서 빠지고 새 예약을 받지 않는다.
+   * 이미 잡힌 예약은 내 예약 탭에 그대로 보이고 취소할 수 있다. 옛 설정에는 없음(= 보임)
+   */
+  hidden?: boolean;
 }
+
+/** 예약 화면에 보이는 특별실(숨긴 것 빼고) */
+export const visibleRooms = (list: IRoom[] | undefined): IRoom[] => (list || []).filter((r) => !r.hidden);
+/** 숨긴(보관한) 특별실 */
+export const hiddenRooms = (list: IRoom[] | undefined): IRoom[] => (list || []).filter((r) => !!r.hidden);
 
 export interface IRoomSettings {
   list: IRoom[];
@@ -215,6 +225,12 @@ export class RoomStore {
     throw new Error('다른 선생님이 같은 주를 동시에 고치고 있습니다. 잠시 뒤 다시 해 주세요.');
   }
 
+  /** 숨긴 특별실이면 새 예약 거부(취소는 됨) */
+  private checkRoom(roomId: string): void {
+    const r = ((this.settings && this.settings.list) || []).find((x) => x.id === roomId);
+    if (r && r.hidden) throw new Error(`'${r.name}'은(는) 숨긴 특별실이라 새 예약을 받지 않습니다. 이미 잡힌 예약은 내 예약 탭에서 취소할 수 있습니다.`);
+  }
+
   private checkDates(dates: string[]): void {
     const today = this.today();
     for (const d of dates) {
@@ -235,6 +251,7 @@ export class RoomStore {
 
   /** 예약. 이미 다른 분이 잡은 칸이면 RoomConflict. 주말·지난 날은 거부 */
   public async book(roomId: string, date: string, period: number, b: IBooking): Promise<IRoomWeek> {
+    this.checkRoom(roomId);
     this.checkDates([date]);
     this.checkPeriods([{ date, period }]);
     const key = slotKey(date, period);
@@ -272,6 +289,7 @@ export class RoomStore {
    * (주를 나눠 저장하다 그사이 다른 분이 잡았으면 앞서 잡은 칸을 원래대로 되돌린다).
    */
   public async bookAll(roomId: string, slots: { date: string; period: number }[], b: IBooking): Promise<{ ok: string[]; clashes: { key: string; booking: IBooking }[] }> {
+    this.checkRoom(roomId);
     this.checkDates(slots.map((x) => x.date));
     this.checkPeriods(slots);
     const first = await this.findClashes(roomId, slots, b.byEmail);
@@ -376,4 +394,41 @@ export function bookingNoticeHtml(o: {
     o.link ? `<br>👉 <a href="${escHtml(o.link)}">${escHtml(o.appName)} › 특별실 예약 보기</a><br>` : '',
     `<br><i style="color:#888">※ ${escHtml(o.appName)} 앱으로 보낸 메시지입니다.</i>`
   ].join('');
+}
+
+/** 관리자가 남의 예약을 취소했을 때 예약한 선생님께 보내는 채팅(1.62.0) */
+export function adminCancelHtml(o: {
+  room: string;
+  date: string;
+  period: number;
+  admin: string;
+  reason?: string;
+  booking?: IBooking;
+  appName: string;
+  link?: string;
+}): string {
+  const [, m, d] = o.date.split('-').map(Number);
+  const reason = (o.reason || '').trim().replace(/\s+/g, ' ');
+  const what = o.booking && o.booking.what ? ` (예약 내용: ${escHtml(o.booking.what)})` : '';
+  return [
+    `<b>📍 ${escHtml(o.room)} 예약 취소 안내</b><br>`,
+    `${m}월 ${d}일 ${o.period}교시 ${escHtml(o.room)} 예약을 관리자 ${escHtml(o.admin)} 선생님이 취소했습니다${reason ? `(${escHtml(reason)})` : ''}.${what}<br>`,
+    o.link ? `<br>👉 <a href="${escHtml(o.link)}">${escHtml(o.appName)} › 특별실 예약 보기</a><br>` : '',
+    `<br><i style="color:#888">※ ${escHtml(o.appName)} 앱으로 보낸 메시지입니다.</i>`
+  ].join('');
+}
+
+/**
+ * 예약한 선생님께 1:1 채팅 보내기(계정은 예약에 적힌 메일로 찾음). 못 찾거나 못 보내면 오류.
+ * 채팅은 graph를 거치므로 테스트 환경에서는 나와의 채팅으로 바뀐다(testGuard).
+ */
+export async function sendCancelNotice(
+  graph: { findUser: (email?: string, name?: string) => Promise<{ id: string } | undefined>; sendOneOnOne: (myId: string, otherId: string, html: string) => Promise<unknown> },
+  myId: string,
+  b: IBooking,
+  html: string
+): Promise<void> {
+  const u = await graph.findUser(b.byEmail || undefined, b.byEmail ? undefined : b.by);
+  if (!u) throw new Error(`${b.by} 선생님 계정을 찾지 못했습니다.`);
+  await graph.sendOneOnOne(myId, u.id, html);
 }
