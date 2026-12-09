@@ -62,6 +62,7 @@ function App(): React.ReactElement {
   const [error, setError] = React.useState<string>();
   const [diag, setDiag] = React.useState<string>('Teams 밖');
   const [inTeams, setInTeams] = React.useState(false);
+  const [notice, setNotice] = React.useState<string>();
   const [appLink, setAppLink] = React.useState<string>(
     // Teams 밖에서 열면 개인 앱(테스트용 zip)의 바로가기를 쓴다
     'https://teams.microsoft.com/l/entity/92f5d9ee-09a7-4bf6-8dc9-db72b1b07c45/reportSorterWeb'
@@ -107,7 +108,7 @@ function App(): React.ReactElement {
       setProvider(p);
       let signedOut = false;
       try {
-        signedOut = sessionStorage.getItem(SIGNED_OUT_KEY) === '1';
+        signedOut = localStorage.getItem(SIGNED_OUT_KEY) === '1';
       } catch {
         /* 무시 */
       }
@@ -120,7 +121,7 @@ function App(): React.ReactElement {
       setError(undefined);
       await provider!.login();
       try {
-        sessionStorage.removeItem(SIGNED_OUT_KEY);
+        localStorage.removeItem(SIGNED_OUT_KEY);
       } catch {
         /* 무시 */
       }
@@ -147,21 +148,30 @@ function App(): React.ReactElement {
   if (!ready)
     return (
       <div style={{ padding: 48, textAlign: 'center' }}>
+        {notice && (
+          <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { maxWidth: 520, margin: '0 auto 16px', textAlign: 'left' } }}>
+            {notice}
+          </MessageBar>
+        )}
         <p>학교 Microsoft 계정으로 로그인해 주세요.</p>
         <PrimaryButton text="로그인" onClick={login} />
       </div>
     );
   const signOut = async (): Promise<void> => {
-    await flushUserData().catch(() => undefined);
+    // 기다리던 개인 설정 저장은 함께 보내고, 로그아웃 창은 바로 연다(기다렸다 열면 팝업이 막힌다)
+    const flushing = flushUserData().catch(() => undefined);
     try {
       sessionStorage.removeItem(ROLE_KEY);
-      // 새로 고쳐도 앞 선생님 계정으로 조용히 다시 들어가지 않게(다음 로그인은 계정 고르기부터)
-      sessionStorage.setItem(SIGNED_OUT_KEY, '1');
+      // 새로 고치거나 새 탭에서 열어도 앞 선생님 계정으로 조용히 다시 들어가지 않게(다음 로그인은 계정 고르기부터)
+      localStorage.setItem(SIGNED_OUT_KEY, '1');
     } catch {
       /* 무시 */
     }
-    await provider.signOut();
+    const full = await provider.signOut();
+    await flushing;
     setReady(false);
+    if (!full)
+      setNotice('로그아웃 창이 막혀 이 브라우저의 로그인 정보만 지웠습니다. 공용 컴퓨터라면 브라우저 창을 모두 닫아 주세요.');
   };
   return (
     <ReportSorter

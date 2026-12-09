@@ -221,6 +221,8 @@ export interface IClassResult {
   already?: number;
   /** 참여기록에 이번에 새로 들어간 줄 수 */
   logAdded?: number;
+  /** 다시 올렸는데 새 파일·새 기록이 없어 알림을 보내지 않음(결과 화면에서 직접 보낼 수 있음) */
+  notifySkipped?: boolean;
 }
 
 function studentLabel(s: IStudent | IStudentRef): string {
@@ -308,6 +310,8 @@ export interface INotifyOptions {
   note?: string;
   appLink?: string;
   onLog: (line: string, level?: 'info' | 'ok' | 'warn' | 'error') => void;
+  /** 새 파일이 없어도 보낸다(결과 화면의 '알림 보내기' 단추) */
+  force?: boolean;
 }
 
 /** 활동별 저장 결과를 반별로 모아 담임마다 채팅 한 통씩 보낸다. 결과의 notified를 채운다 */
@@ -319,7 +323,10 @@ export async function notifyTeachers(
   runs.forEach((run) =>
     run.results.forEach((r) => {
       // 새 파일이 있거나, 지난번에 빠졌던 참여기록을 이번에 채운 반만 알린다(다시 올려도 같은 알림이 또 가지 않게)
-      if (r.uploaded <= 0 && !r.logAdded) return;
+      if (r.uploaded <= 0 && !r.logAdded && !o.force) {
+        r.notifySkipped = true;
+        return;
+      }
       const k = classKey(r.grade, r.cls);
       byClass.set(k, [...(byClass.get(k) || []), { activity: run.activity, meta: run.meta, r }]);
     })
@@ -417,14 +424,15 @@ export const BACKUP_FOLDER = '00. 원본 백업';
 export const MAX_PATH = 380;
 
 /** 폴더 경로 + 파일 이름이 너무 길면 파일 이름 본문을 줄인다(확장자는 남김) */
-export function fitPath(folder: string, fileName: string, max: number = MAX_PATH): string {
+export function fitPath(folder: string, fileName: string, max: number = MAX_PATH, tail: string = ''): string {
   const room = max - folder.length - 1;
-  if (fileName.length <= room) return `${folder}/${fileName}`;
   const dot = fileName.lastIndexOf('.');
   const ext = dot > 0 && fileName.length - dot <= 8 ? fileName.slice(dot) : '';
   const stem = fileName.slice(0, fileName.length - ext.length);
-  const keep = Math.max(8, room - ext.length);
-  return `${folder}/${stem.slice(0, keep).trim()}${ext}`;
+  // tail(예: '_10415')은 줄이더라도 꼭 남긴다
+  if (stem.length + tail.length + ext.length <= room) return `${folder}/${stem}${tail}${ext}`;
+  const keep = Math.max(8, room - ext.length - tail.length);
+  return `${folder}/${stem.slice(0, keep).trim()}${tail}${ext}`;
 }
 
 /** '보고서.hwp' + '10415' → '보고서_10415.hwp' */
@@ -517,10 +525,12 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
     }
     res.teacher = hr.teacherName;
     const code = toClassCode(grade, cls);
-    const classPath = await classFolderPath(o.graph, o.driveId, o.rootFolder, o.year, hr);
-    const actPath = `${classPath}/${activity}`;
-
+    let classPath = '';
+    let actPath = '';
     try {
+      // 폴더 목록을 못 읽으면(일시 장애) 이 반만 실패로 두고 다른 반은 계속
+      classPath = await classFolderPath(o.graph, o.driveId, o.rootFolder, o.year, hr);
+      actPath = `${classPath}/${activity}`;
       const folder = await o.graph.ensureFolder(o.driveId, actPath);
       // eslint-disable-next-line require-atomic-updates
       res.folderUrl = folder.webUrl;
@@ -534,14 +544,18 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
     const logRows: (string | number)[][] = [];
     const when = nowText();
     const usedPaths = new Set<string>();
+    const nameCount = new Map<string, number>();
+    group.forEach((g) => nameCount.set(g.fileName.toLowerCase(), (nameCount.get(g.fileName.toLowerCase()) || 0) + 1));
     for (const item of group) {
       try {
-        let path = fitPath(actPath, item.fileName);
-        // 이번에 함께 올린 다른 파일과 이름이 같으면(학생 둘이 같은 '보고서.hwp') 학번(없으면 순번)을 붙여 따로 보관.
+        // 한 반에 같은 이름 파일이 여럿이면(학생마다 '보고서.hwp') 모두 학번을 붙여 따로 보관한다.
         // 이름이 늘 같게 정해지므로 다시 올려도 '이름 1', '이름 2'처럼 쌓이지 않는다
+        const sid = item.students[0] ? toStudentId(item.students[0]) : '';
+        const dupName = (nameCount.get(item.fileName.toLowerCase()) || 0) > 1;
+        let path = fitPath(actPath, item.fileName, MAX_PATH, dupName && sid ? `_${sid}` : '');
         for (let k = 2; usedPaths.has(path.toLowerCase()); k++) {
-          const sid = item.students[0] ? toStudentId(item.students[0]) : '';
-          path = fitPath(actPath, withSuffix(item.fileName, k === 2 && sid ? sid : String(k)));
+          if (k > 200) throw new Error('같은 이름의 파일이 너무 많습니다. 파일 이름을 바꿔 다시 올려 주세요.');
+          path = fitPath(actPath, item.fileName, MAX_PATH, `_${sid ? `${sid}_` : ''}${k}`);
         }
         usedPaths.add(path.toLowerCase());
         const { item: up, existed } = await uploadOnce(o.graph, o.driveId, path, item.data);

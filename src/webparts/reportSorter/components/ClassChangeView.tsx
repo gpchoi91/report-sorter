@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useLeaveGuard } from './useLeaveGuard';
 import { openRemindList } from '../services/remindList';
 import { refreshDigests } from '../services/todayDigest';
 import {
@@ -89,6 +90,8 @@ interface IRecipient {
   teacher?: ITeacher;
   /** 같은 이름이 여럿이면 경고 */
   note?: string;
+  /** 같은 이름 선생님이 여럿(처음엔 꺼 둠) */
+  ambiguous?: boolean;
 }
 
 export function ClassChangeView(props: IProps): React.ReactElement {
@@ -118,6 +121,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
   const [remind, setRemind] = React.useState(true);
 
   const [phase, setPhase] = React.useState<'edit' | 'sending' | 'done'>('edit');
+  useLeaveGuard(phase === 'sending');
   const [status, setStatus] = React.useState<{ [name: string]: Status }>({});
   const [stepText, setStepText] = React.useState('');
   const [sendErr, setSendErr] = React.useState<string | undefined>();
@@ -193,13 +197,24 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       const byHr = h ? matchHomeroom(h, teachers) : undefined;
       const same = teachers.filter((t) => t.name === notice.name);
       const teacher = byHr || same[0];
+      const ambiguous = !!teacher && same.length > 1;
       return {
         notice,
         teacher,
-        note: !teacher ? '계정을 찾지 못함' : !byHr && same.length > 1 ? `같은 이름 ${same.length}명 중 ${teacher.email}` : undefined
+        ambiguous,
+        note: !teacher
+          ? '계정을 찾지 못함'
+          : ambiguous
+            ? `같은 이름 ${same.length}명 — ${teacher.email} 이 맞는지 확인한 뒤 켜 주세요`
+            : undefined
       };
     });
   }, [set, teachers, changes, data.homerooms]);
+  // 같은 이름 선생님이 여럿이면 엉뚱한 분께 가지 않도록 처음에는 꺼 둔다(확인 후 직접 켬)
+  React.useEffect(() => {
+    const amb = recipients.filter((r) => r.ambiguous && off[r.notice.name] === undefined);
+    if (amb.length) setOff((prev) => Object.assign({}, prev, ...amb.map((r) => ({ [r.notice.name]: true }))));
+  }, [recipients]);
 
   if (loadErr)
     return (

@@ -321,12 +321,25 @@ describe('보고서 저장 흐름(runPlan)', () => {
     reason: 'id' as const
   });
 
+  it('아주 긴 같은 이름 파일 여럿도 멈추지 않고 학번을 남겨 저장한다', async () => {
+    const f = fakeGraph({}, []);
+    const long = `${'가'.repeat(150)}.hwp`;
+    const items = [item('a', long, 'a', 1), item('b', long, 'b', 2), item('c', long, 'c', 2)];
+    const root = 'R'.repeat(200);
+    await runPlan(items, { graph: f.g, driveId: 'd', rootFolder: root, year: 2026, activity: '독서', homerooms: hr, me, onLog: () => undefined });
+    const names = Object.keys(f.files);
+    expect(names).toHaveLength(3);
+    names.forEach((n) => expect(n.length).toBeLessThanOrEqual(380));
+    expect(names.some((n) => n.endsWith('_10401.hwp'))).toBe(true);
+    expect(names.some((n) => n.endsWith('_10402_2.hwp'))).toBe(true);
+  });
+
   it('같은 이름의 두 학생 파일은 학번을 붙여 둘 다 저장하고, 다시 올려도 늘어나지 않는다', async () => {
     const f = fakeGraph({}, []);
     const items = [item('a', '보고서.hwp', 'aaa', 1), item('b', '보고서.hwp', 'bbbb', 2)];
     const o = { graph: f.g, driveId: 'd', rootFolder: 'R', year: 2026, activity: '독서', homerooms: hr, me, onLog: () => undefined };
     const r1 = await runPlan(items, o);
-    expect(Object.keys(f.files).sort()).toEqual(['R/2026학년도/104(담임)/독서/보고서.hwp', 'R/2026학년도/104(담임)/독서/보고서_10402.hwp']);
+    expect(Object.keys(f.files).sort()).toEqual(['R/2026학년도/104(담임)/독서/보고서_10401.hwp', 'R/2026학년도/104(담임)/독서/보고서_10402.hwp']);
     expect(r1[0].uploaded).toBe(2);
     // 다시 시도: 새 파일 없음
     const r2 = await runPlan(items, o);
@@ -350,6 +363,8 @@ describe('보고서 저장 흐름(runPlan)', () => {
 describe('채팅 크기 검사', () => {
   it('긴 메시지·큰 그림·큰 파일·빈 파일을 보내기 전에 막는다', () => {
     expect(chatSizeProblem('가'.repeat(30000))).toMatch(/너무 깁니다/);
+    // 한글은 한 글자 3바이트: 1만 자도 Teams 한도를 넘는다
+    expect(chatSizeProblem('가'.repeat(10000))).toMatch(/너무 깁니다/);
     expect(chatSizeProblem('hi', [{ key: 'k', name: 'a', type: 'image/png', base64: 'x'.repeat(4 * 1024 * 1024) } as never])).toMatch(/그림/);
     expect(chatSizeProblem('hi', [], [{ name: '큰.mp4', size: 300 * 1024 * 1024 }])).toMatch(/너무 커서/);
     expect(chatSizeProblem('hi', [], [{ name: '빈.txt', size: 0 }])).toMatch(/빈 파일/);

@@ -1716,3 +1716,14 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   .table :global(.ms-Button) { min-width: 52px; padding: 0 8px; }
 }
 .chips span { font-size: 13px; padding: 2px 9px; }
+
+// ---------- 4회차 전: 탭 끝 흐림(옆으로 밀 수 있다는 표시), 휴대폰 단추 폭, 다크 안내 상자 ----------
+@media (max-width: 600px) {
+  .app :global(.ms-Pivot) {
+    -webkit-mask-image: linear-gradient(to right, #000 88%, transparent);
+    mask-image: linear-gradient(to right, #000 88%, transparent);
+    padding-right: 24px;
+  }
+  .ccSummary > :global(.ms-Button) { flex: 1 1 100%; }
+}
+.dark .guide { background: var(--rs-sub); border-color: var(--rs-border); }

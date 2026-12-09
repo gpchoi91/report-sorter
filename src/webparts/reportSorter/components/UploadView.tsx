@@ -337,6 +337,18 @@ function UploadFlow({
     }
   };
 
+  /** 결과 화면에서 한 반에 알림을 (다시) 보낸다 */
+  const notifyOne = async (x: IActResult, r: IClassResult): Promise<void> => {
+    const onLog = (t: string, l: string = 'info'): void => setLog((prev) => [...prev, { t, l }]);
+    r.errors = r.errors.filter((e) => e.indexOf('알림 실패') !== 0);
+    r.notifySkipped = false;
+    await notifyTeachers(
+      { graph, homerooms: data.homerooms, me: data.me, note, appLink: featureLink(appLink, 'homeroom'), onLog, force: true },
+      [{ activity: x.activity, meta: x.meta, results: [r] }]
+    );
+    setResults((prev) => (prev ? prev.slice() : prev));
+  };
+
   const reset = (keepActivity = false): void => {
     setBlocks((prev) =>
       keepActivity
@@ -363,11 +375,17 @@ function UploadFlow({
         <div className={styles.hero}>
           <div className={styles.heroIcon}>{ok === flat.length ? '🎉' : '⚠️'}</div>
           <div>
-            <h2>{ok === flat.length ? '저장을 마쳤습니다!' : '저장은 했지만 확인할 것이 있습니다'}</h2>
+            <h2>
+              {ok !== flat.length
+                ? '저장은 했지만 확인할 것이 있습니다'
+                : fileCount === 0 && flat.some((r) => r.already)
+                  ? '새로 저장한 파일은 없어요(이미 모두 저장돼 있음)'
+                  : '저장을 마쳤습니다!'}
+            </h2>
             <p>
               {ok === flat.length
                 ? '담임 선생님들이 앱과 채팅에서 바로 확인할 수 있습니다.'
-                : '아래 붉은 줄의 반을 확인해 주세요. 같은 파일을 다시 올리면 이미 저장된 파일은 그대로 두고 빠진 참여기록·알림만 채웁니다.'}
+                : '아래 붉은 줄의 반을 확인해 주세요. 같은 파일을 다시 올리면 이미 저장된 파일은 그대로 두고 빠진 참여기록만 채웁니다. 알림이 안 간 반은 표의 「💬 알림 보내기」를 누르세요.'}
             </p>
           </div>
         </div>
@@ -384,7 +402,7 @@ function UploadFlow({
               <span className={styles.actDot} style={{ background: x.color }} />
               {x.activity}
             </h3>
-            <ResultTable results={x.results} notify={notify} />
+            <ResultTable results={x.results} notify={notify} onNotify={(r) => notifyOne(x, r)} />
             {x.backup && (
               <p className={styles.muted}>
                 🗄️ 원본 {x.backup.saved}개를 백업 폴더에 보관했습니다.{' '}
@@ -1031,13 +1049,24 @@ function fileChips(files: File[]): { text: string; title: string; remove: Set<Fi
   return out;
 }
 
-function notifyText(n: boolean | 'self', notify: boolean): string {
+function notifyText(n: boolean | 'self', notify: boolean, skipped?: boolean): string {
   if (n === 'self') return '본인 반(보내지 않음)';
   if (n) return '보냄';
+  if (skipped) return '새 파일 없어 안 보냄';
   return notify ? '실패' : '끔';
 }
 
-function ResultTable({ results, notify }: { results: IClassResult[]; notify: boolean }): React.ReactElement {
+function ResultTable({
+  results,
+  notify,
+  onNotify
+}: {
+  results: IClassResult[];
+  notify: boolean;
+  /** 알림이 안 간 반에 지금 보내기 */
+  onNotify?: (r: IClassResult) => Promise<void>;
+}): React.ReactElement {
+  const [sending, setSending] = React.useState<string | undefined>();
   return (
     <>
       <div className={styles.tableWrap}>
@@ -1060,10 +1089,30 @@ function ResultTable({ results, notify }: { results: IClassResult[]; notify: boo
                 </td>
                 <td>{r.teacher || '-'}</td>
                 <td>
-                  {r.uploaded}개{r.already ? ` (+ 이미 있던 ${r.already}개, 기록·알림만 다시)` : ''}
+                  {r.uploaded}개{r.already ? ` (+ 이미 있던 ${r.already}개)` : ''}
                 </td>
                 <td>{r.students.length}명</td>
-                <td>{notifyText(r.notified, notify)}</td>
+                <td>
+                  {notifyText(r.notified, notify, r.notifySkipped)}
+                  {onNotify && r.notified === false && r.uploaded + (r.already || 0) > 0 && (
+                    <>
+                      {' '}
+                      <button
+                        type="button"
+                        className={styles.pillBtn}
+                        disabled={!!sending}
+                        onClick={() => {
+                          setSending(`${r.grade}-${r.cls}`);
+                          onNotify(r)
+                            .catch(() => undefined)
+                            .finally(() => setSending(undefined));
+                        }}
+                      >
+                        {sending === `${r.grade}-${r.cls}` ? '보내는 중…' : '💬 알림 보내기'}
+                      </button>
+                    </>
+                  )}
+                </td>
                 <td>
                   {r.folderUrl ? (
                     <Link href={r.folderUrl} target="_blank">

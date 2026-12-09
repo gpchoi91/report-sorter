@@ -127,19 +127,22 @@ export class MsalTokenProvider implements ITokenProvider {
 
   /**
    * 로그아웃(공용 PC): Microsoft 계정에서도 로그아웃하는 창을 띄우고, 이 브라우저에 남은 로그인 정보를 지운다.
-   * 창이 막히면 로그인 정보만 지운다(다음에 열 때 계정을 고르는 창이 뜬다)
+   * 창이 막히면 로그인 정보만 지우고 false(다음에 열 때 계정을 고르는 창이 뜬다)
    */
-  public async signOut(): Promise<void> {
+  public async signOut(): Promise<boolean> {
     const account = this.account;
     this.account = undefined;
     try {
-      await this.pca.logoutPopup({ account, mainWindowRedirectUri: window.location.href.split('?')[0] });
+      // 로그아웃 뒤 이 창은 그대로 둔다(새로 고치지 않음)
+      await this.pca.logoutPopup({ account });
+      return true;
     } catch {
       try {
         await this.pca.clearCache();
       } catch {
         /* 무시 */
       }
+      return false;
     }
   }
 

@@ -603,8 +603,14 @@ function SetupTab(p: IProps): React.ReactElement {
       <p className={styles.muted} style={{ marginTop: 0 }}>
         이름을 바꿔도 예약은 그대로 남습니다. 특별실을 빼면 그 특별실은 예약 화면에서 사라집니다(예약 기록 파일은 앱 설정 폴더 &apos;특별실 예약&apos;에 남음).
       </p>
-      <div className={styles.tableWrap}>
-        <table className={styles.table} style={{ width: 'auto', minWidth: 520 }}>
+      {rows.length === 0 && (
+        <div className={styles.empty}>
+          <div className={styles.emptyIcon}>🔬</div>
+          <p>아직 등록한 특별실이 없어요. 아래 단추로 과학실·음악실 같은 특별실을 더해 주세요.</p>
+        </div>
+      )}
+      <div className={styles.tableWrap} style={rows.length === 0 ? { display: 'none' } : undefined}>
+        <table className={styles.table} style={{ width: '100%', minWidth: 520 }}>
           <thead>
             <tr>
               <th style={{ width: 70 }}>순서</th>
