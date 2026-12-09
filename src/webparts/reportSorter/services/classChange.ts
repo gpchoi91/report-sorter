@@ -1,4 +1,4 @@
-import { HOMONYM_SENT_BOTH } from './names';
+import { HOMONYM_SENT_BOTH, homonymSentNote } from './names';
 import { DAYS, IScheduleGrid } from './schedule';
 import { holidayTableCovers, offDayOf } from './holidays';
 
@@ -404,26 +404,58 @@ export interface INotice {
   byDate: { [date: string]: string[] };
   /** 날짜 → 바뀌는 반(학년*100+반) */
   classes?: { [date: string]: number[] };
-  /** 같은 이름 선생님인데 엑셀·명단에 기본 이름만 적혀 두 분께 함께 보내는 안내(끝에 HOMONYM_SENT_BOTH) */
+  /** 같은 이름 선생님인데 엑셀·명단에 기본 이름만 적혀 같은 이름 선생님께 함께 보내는 안내(끝에 sharedNote) */
   shared?: boolean;
+  /** 함께 받는 분 수·계정을 못 찾아 빠진 분 수(끝 문구를 사람 수에 맞게) */
+  sharedCount?: number;
+  sharedMissing?: number;
+  /** 이미 있던 괄호 이름 안내에 기본 이름 칸 몫을 합친 것(그분 몫만 있는 안내가 아님) */
+  sharedMerged?: boolean;
+  /** 받는 계정이 정해진 안내(같은 이름 담임 두 분을 이메일로 따로, 학교 계정 목록으로 찾은 분) */
+  email?: string;
+  /** 안내 첫머리 '{이름}'에 넣을 이름(없으면 name) */
+  greet?: string;
 }
+
+/** 같은 이름 칸을 함께 보낸 안내의 끝 한 줄(사람 수에 맞게, 합친 안내면 그 사실도). 붙일 말이 없으면 '' */
+export function sharedNote(n: INotice): string {
+  if (!n.shared) return '';
+  const base = n.sharedCount === undefined ? HOMONYM_SENT_BOTH : homonymSentNote(n.sharedCount, n.sharedMissing || 0);
+  if (!n.sharedMerged) return base;
+  const inner = base.replace(/^\(|\)$/g, '').replace(/^같은 이름 선생님이 있어 /, '');
+  return `(같은 이름 선생님 칸(기본 이름만 적힌 칸)의 안내가 함께 들어 있습니다${inner ? `. ${inner}` : ''})`;
+}
+
+/** 같은 이름 칸 안내를 나눌 받는 분: 괄호 이름(계정은 나중에 찾음) 또는 계정이 정해진 분 */
+export type SharedTarget = string | { name: string; email?: string; greet?: string };
 
 /**
  * 같은 이름 칸(기본 이름만) 안내를 괄호 이름별로 나눈다(두 분 모두에게, 과도기 안전).
  * 이미 그 괄호 이름의 안내가 있으면 줄·역할·반을 합친다. names = 받을 괄호 이름들
  */
-export function splitSharedNotice(list: INotice[], n: INotice, names: string[]): INotice[] {
+export function splitSharedNotice(list: INotice[], n: INotice, names: SharedTarget[], counts?: { sent: number; missing: number }): INotice[] {
   const out = list.filter((x) => x !== n);
-  for (const name of names) {
-    const i = out.findIndex((x) => x.name === name);
+  for (const target of names) {
+    const tg = typeof target === 'string' ? { name: target } : target;
+    const name = tg.name;
+    const mail = (tg.email || '').trim().toLowerCase();
+    const i = out.findIndex((x) => x.name === name || (!!mail && (x.email || '').toLowerCase() === mail));
     const old = i >= 0 ? out[i] : undefined;
     // 원래 안내는 고치지 않고 새로 만든다
     const t: INotice = old
       ? { ...old, roles: old.roles.slice(), byDate: Object.keys(old.byDate).reduce((a, d) => ({ ...a, [d]: old.byDate[d].slice() }), {} as INotice['byDate']), classes: { ...(old.classes || {}) } }
       : { name, roles: [], byDate: {}, classes: {} };
+    if (!old && mail) t.email = mail;
+    if (!old && tg.greet) t.greet = tg.greet;
     if (i >= 0) out[i] = t;
     else out.push(t);
+    // 이미 그분 몫 안내가 있으면(합침) 끝 문구에 '함께 들어 있음'을 적는다(그분 몫만 있는 안내처럼 보이지 않게)
+    if (old && !old.shared) t.sharedMerged = true;
     t.shared = true;
+    if (counts) {
+      t.sharedCount = counts.sent;
+      t.sharedMissing = counts.missing;
+    }
     n.roles.forEach((r) => t!.roles.indexOf(r) < 0 && t!.roles.push(r));
     Object.keys(n.byDate).forEach((d) => {
       const l = (t!.byDate[d] = t!.byDate[d] || []);
@@ -556,7 +588,7 @@ export function fill(template: string, name: string): string {
 /** 안내 채팅 HTML */
 export function noticeHtml(n: INotice, head: string, foot: string, appName: string, link?: string): string {
   const parts: string[] = ['<b>📅 수업 변경 안내</b><br>'];
-  if (head.trim()) parts.push(esc(fill(head.trim(), n.name)).replace(/\r?\n/g, '<br>') + '<br>');
+  if (head.trim()) parts.push(esc(fill(head.trim(), n.greet || n.name)).replace(/\r?\n/g, '<br>') + '<br>');
   const sum = summaryLines(n);
   if (sum.length) {
     parts.push('<br><b>📌 수업이 바뀌는 날과 반</b><br>');
@@ -568,10 +600,10 @@ export function noticeHtml(n: INotice, head: string, foot: string, appName: stri
       parts.push(`<br><b>${esc(dateLabel(d))}</b><br>`);
       n.byDate[d].forEach((l) => parts.push(`· ${esc(l)}<br>`));
     });
-  if (foot.trim()) parts.push('<br>' + esc(fill(foot.trim(), n.name)).replace(/\r?\n/g, '<br>') + '<br>');
+  if (foot.trim()) parts.push('<br>' + esc(fill(foot.trim(), n.greet || n.name)).replace(/\r?\n/g, '<br>') + '<br>');
   if (link) parts.push(`<br>👉 수업 당일에는 <a href="${esc(link)}">${esc(appName)} › 오늘 한눈에</a>에서 바뀐 수업을 다시 볼 수 있습니다.<br>`);
   parts.push(`<br><i style="color:#888">※ 이 메시지는 ${esc(appName)} 앱에서 자동으로 보낸 안내입니다. 답장하지 않으셔도 됩니다.</i>`);
-  if (n.shared) parts.push(`<br>${esc(HOMONYM_SENT_BOTH)}`);
+  if (sharedNote(n)) parts.push(`<br>${esc(sharedNote(n))}`);
   return parts.join('');
 }
 
@@ -582,7 +614,7 @@ export function reminderHtml(n: INotice, date: string, sender: string, link?: st
     ...n.byDate[date].map((l) => `· ${esc(l)}<br>`),
     link ? `<br>👉 <a href="${esc(link)}">오늘 한눈에서 내 수업·바뀐 수업 보기</a><br>` : '',
     `<br><i style="color:#888">※ ${esc(sender)} 선생님이 보낸 수업 변경 안내의 당일 알림으로, 앱에서 자동으로 보낸 메시지입니다. 답장하지 않으셔도 됩니다.</i>`,
-    n.shared ? `<br>${esc(HOMONYM_SENT_BOTH)}` : ''
+    sharedNote(n) ? `<br>${esc(sharedNote(n))}` : ''
   ].join('');
 }
 

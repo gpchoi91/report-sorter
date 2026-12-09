@@ -6,7 +6,7 @@ import { Graph, friendlyError } from '../services/graph';
 import { offDayNote } from '../services/classChange';
 import { shortName } from '../services/classify';
 import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
-import { HOMONYM_CELL_MSG, HOMONYM_SENT_BOTH, ambiguousName, appHomonyms, homonymEmail, homonymKnown, homonymLinks, sameName, sharedEmails } from '../services/names';
+import { HOMONYM_CELL_MSG, ambiguousName, appHomonyms, homonymEmail, homonymKnown, homonymLinks, homonymMissingMsg, homonymSentNote, sameName, sharedEmails } from '../services/names';
 import { isoDate } from '../services/dates';
 import { audit } from '../services/audit';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
@@ -22,7 +22,7 @@ import {
   examTitle,
   parseExamSheets
 } from '../services/examProctor';
-import { ExamSender, IExamItem } from '../services/examSend';
+import { ExamSender, IExamItem, IExamTarget, mergeExamTargets } from '../services/examSend';
 import { dataImageTag, fitDataUrl } from '../services/chatImage';
 import { IBannerImage, announcementBody, prepareBannerImage } from '../services/enrollment';
 import { attachmentId } from '../services/teachers';
@@ -109,6 +109,8 @@ export function ExamView(props: IProps): React.ReactElement {
 
   // 같은 이름 선생님(괄호만 다름): 괄호 이름은 담임 명단 이메일·연결표로, 기본 이름만이면 누구인지 모름
   const hom = appHomonyms(data, plan ? plan.people.map((p) => p.name) : []);
+  /** 학교 계정 목록(읽었을 때만): 기본 이름만 적힌 같은 이름 칸을 함께 받을 분 찾기 */
+  const accounts = teachers && teachers.length ? teachers : undefined;
   const homonymOf = (name: string): ReturnType<typeof homonymEmail> => homonymEmail(name, hom, data.homerooms, homonymLinks(data.settings));
   const teacherOf = (name: string): ITeacher | undefined => {
     const h = homonymOf(name);
@@ -121,6 +123,12 @@ export function ExamView(props: IProps): React.ReactElement {
   const sameNameCount = (name: string): number =>
     homonymOf(name).kind === 'unknown' ? 2 : (teachers || []).filter((t) => sameName(name, t.name, hom)).length;
   const bareNames = plan ? plan.people.map((p) => p.name).filter((n) => ambiguousName(n, hom)) : [];
+  /** 기본 이름만 적힌 감독 칸을 실제로 받을 분 수(계정 목록·연결표 등으로 찾은 분 중 선생님 명단에 있는 분) */
+  const sharedCount = (name: string): number => {
+    const known = homonymKnown(data);
+    const sh = sharedEmails(name, hom, known.names.concat(plan ? plan.people.map((x) => x.name) : []), known.homerooms, known.links, [], accounts);
+    return sh.emails.filter((m) => (teachers || []).some((x) => x.email.toLowerCase() === m)).length;
+  };
 
   const pick = async (f: File): Promise<void> => {
     setParseErr(undefined);
@@ -219,17 +227,23 @@ export function ExamView(props: IProps): React.ReactElement {
       return setResult({ ok: false, text: `${examDayLabel(date)} 예약은 걸 수 없습니다(이미 지났거나 예약 시각 10분 전이 지났습니다). 시간을 늦추거나 '지금 보내기'를 골라 주세요.` });
     const needFile = chWhen !== 'none' || (personal !== 'none' && attachPersonal);
     if (needFile && !channel) return setResult({ ok: false, text: '감독배정표를 올릴 채널을 먼저 정해 주세요(개인 채팅에 붙이는 파일도 채널 파일에 올립니다).' });
-    // 기본 이름만 적힌 같은 이름 감독: 놓치지 않게 두 분 모두에게 보낸다(끝에 안내 한 줄, 과도기 안전)
+    // 기본 이름만 적힌 같은 이름 감독: 놓치지 않게 같은 이름 선생님 모두(학교 계정 목록의 같은 기본 이름 계정 + 아는 계정)에게 보낸다
+    // (끝에 사람 수에 맞춘 한 줄, 과도기 안전). 같은 계정이 여러 이름으로 잡히면 이메일로 하나로(I3)
     const known = homonymKnown(data);
-    const targets: { p: (typeof plan.people)[number]; t: ITeacher | undefined; shared?: boolean }[] = [];
+    const raw: IExamTarget<ITeacher>[] = [];
+    let lost = 0;
     for (const p of plan.people) {
       const t = teacherOf(p.name);
-      const both = !t && ambiguousName(p.name, hom) ? sharedEmails(p.name, hom, known.names.concat(plan.people.map((x) => x.name)), known.homerooms, known.links).emails : [];
-      const ts = both.map((m) => (teachers || []).find((x) => x.email.toLowerCase() === m)).filter((x): x is ITeacher => !!x);
-      if (ts.length) ts.forEach((x) => targets.push({ p, t: x, shared: true }));
-      else targets.push({ p, t });
+      const sh = !t && ambiguousName(p.name, hom) ? sharedEmails(p.name, hom, known.names.concat(plan.people.map((x) => x.name)), known.homerooms, known.links, [], accounts) : undefined;
+      const ts = sh ? sh.emails.map((m) => (teachers || []).find((x) => x.email.toLowerCase() === m)).filter((x): x is ITeacher => !!x) : [];
+      // 계정은 아는데 선생님 명단에 없는 분도 못 보내는 분으로 센다
+      const gone = sh ? sh.missing.length + sh.emails.length - ts.length : 0;
+      if (ts.length) lost += gone;
+      if (ts.length) ts.forEach((x) => raw.push({ p, t: x, shared: { sent: ts.length, missing: gone } }));
+      else raw.push({ p, t });
     }
-    const nShared = plan.people.filter((p) => targets.some((x) => x.p === p && x.shared)).length;
+    const targets = mergeExamTargets(raw);
+    const nShared = plan.people.filter((p) => raw.some((x) => x.p === p && x.shared)).length;
     const missing = targets.filter((x) => !x.t).map((x) => x.p.name);
     const twins = missing.filter((n) => sameNameCount(n) > 1);
     const noAccount = missing.filter((n) => twins.indexOf(n) < 0);
@@ -247,7 +261,8 @@ export function ExamView(props: IProps): React.ReactElement {
         (off ? `\n• ${examDayLabel(date)}은 ${off}입니다. 쉬는 날에는 예약 알림이 가지 않으니 시험 날이 맞는지 확인해 주세요.` : '') +
         (noAccount.length ? `\n• 계정을 찾지 못해 못 보내는 분: ${noAccount.join(', ')}` : '') +
         (twins.length ? `\n• 같은 이름이 여럿이라 못 보내는 분(직접 알려 주세요): ${twins.join(', ')}` : '') +
-        (nShared ? `\n• 같은 이름 선생님 칸 ${nShared}곳은 기본 이름만 적혀 두 분께 함께 보냅니다(메시지 끝에 안내 한 줄).` : '') +
+        (nShared ? `\n• 같은 이름 선생님 칸 ${nShared}곳은 기본 이름만 적혀 같은 이름 선생님께 함께 보냅니다(메시지 끝에 안내 한 줄).` : '') +
+        (lost ? `\n• ${homonymMissingMsg(lost)}.` : '') +
         (old.length
           ? replaceOld
             ? `\n• 이 날 이미 걸어 둔 감독 예약 ${old.length}건(보내기 전)은 새로 건 뒤에 지웁니다.`
@@ -288,7 +303,8 @@ export function ExamView(props: IProps): React.ReactElement {
       if (personal !== 'none')
         for (const { p, t, shared } of targets) {
           if (!t) continue;
-          const html = shared ? `${htmlFor(p, personal, fileUrl)}<p>${HOMONYM_SENT_BOTH}</p>` : htmlFor(p, personal, fileUrl);
+          const note = shared ? homonymSentNote(shared.sent, shared.missing) : '';
+          const html = note ? `${htmlFor(p, personal, fileUrl)}<p>${note}</p>` : htmlFor(p, personal, fileUrl);
           try {
             if (personal === 'morning')
               await sender.add({ Title: examTitle(date, t.email), NotifyDate: date, ToEmail: t.email, Message: html, Sent: false, Sender: myName }, personalTime);
@@ -494,7 +510,7 @@ export function ExamView(props: IProps): React.ReactElement {
           )}
           {bareNames.length > 0 && (
             <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-              기본 이름만 적힌 감독: {bareNames.join(', ')}. 같은 이름 선생님이 있어 계정을 아는 두 분 모두에게 함께 보냅니다(메시지 끝에 안내 한 줄). {HOMONYM_CELL_MSG}
+              기본 이름만 적힌 감독: {bareNames.join(', ')}. 같은 이름 선생님이 있어 계정을 찾은 같은 이름 선생님 모두에게 함께 보냅니다(메시지 끝에 안내 한 줄). {HOMONYM_CELL_MSG}
             </MessageBar>
           )}
           <div className={styles.chatSplit}>
@@ -514,7 +530,7 @@ export function ExamView(props: IProps): React.ReactElement {
                         <td style={{ whiteSpace: 'nowrap' }}>
                           <b>{p.name}</b>
                           {teachers && !t && (
-                            <div className={`${styles.roleTag} ${styles.roleOriginal}`}>{ambiguousName(p.name, hom) ? '⚠ 같은 이름, 두 분께 함께' : homonymOf(p.name).kind === 'unknown' ? '같은 이름, 누구인지 모름' : sameNameCount(p.name) > 1 ? `같은 이름 ${sameNameCount(p.name)}명` : '계정 못 찾음'}</div>
+                            <div className={`${styles.roleTag} ${styles.roleOriginal}`}>{ambiguousName(p.name, hom) ? (sharedCount(p.name) > 0 ? `⚠ 같은 이름, ${sharedCount(p.name)}분께 함께` : '같은 이름, 누구인지 모름') : homonymOf(p.name).kind === 'unknown' ? '같은 이름, 누구인지 모름' : sameNameCount(p.name) > 1 ? `같은 이름 ${sameNameCount(p.name)}명` : '계정 못 찾음'}</div>
                           )}
                         </td>
                         <td style={{ fontSize: 13 }}>

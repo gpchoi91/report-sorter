@@ -3,7 +3,7 @@ import { IAppConfig } from './config';
 import { DutyReminders, IRemindFields, ensureRemindColumns } from './dutyRemind';
 import { IBannerImage, IChannelRef, PostResult, postToChannel } from './enrollment';
 import { attachmentId } from './teachers';
-import { isExamTitle } from './examProctor';
+import { IExamPerson, isExamTitle } from './examProctor';
 
 /** 감독배정표를 올릴 채널 파일 폴더 안 하위 폴더 */
 export const EXAM_FOLDER = '감독배정표';
@@ -135,4 +135,38 @@ export class ExamSender {
     const id = attachmentId(file.eTag);
     return postToChannel(this.graph, ch, html, { ...opts, files: id ? [{ id, url: file.webUrl, name: file.name }] : [] });
   }
+}
+
+/** 시험 감독 개인 알림 한 분(같은 계정은 하나로 합침) */
+export interface IExamTarget<T extends { email: string }> {
+  p: IExamPerson;
+  t?: T;
+  /** 기본 이름만 적힌 같은 이름 칸이라 같은 이름 선생님께 함께 보냄: 받는 분 수·못 찾은 분 수 */
+  shared?: { sent: number; missing: number };
+  /** 다른 이름 칸('김영수'와 '김영수(국어)' 등)에서 온 감독을 함께 넣음 */
+  merged?: boolean;
+}
+
+/**
+ * 같은 계정이 여러 이름으로 잡히면(기본 이름 '김영수' 칸을 함께 받는 분 + '김영수(국어)' 칸, 한 분을 다른 괄호로 적은 경우)
+ * 이메일로 하나로 합친다(중복 발송·예약 Title 중복 없음, I3). 감독 줄은 교시 순으로 합치고, 계정이 없는 줄은 그대로 둔다.
+ */
+export function mergeExamTargets<T extends { email: string }>(list: IExamTarget<T>[]): IExamTarget<T>[] {
+  const out: IExamTarget<T>[] = [];
+  for (const x of list) {
+    const mail = x.t ? x.t.email.trim().toLowerCase() : '';
+    const i = mail ? out.findIndex((y) => !!y.t && y.t.email.trim().toLowerCase() === mail) : -1;
+    if (i < 0) {
+      out.push({ ...x, p: { name: x.p.name, duties: x.p.duties.slice() } });
+      continue;
+    }
+    const y = out[i];
+    const duties = y.p.duties.slice();
+    x.p.duties.forEach((d) => !duties.some((e) => e.period === d.period && e.text === d.text) && duties.push(d));
+    duties.sort((a, b) => a.period - b.period);
+    // 이름은 괄호 이름(직접 적힌 칸)을 앞세운다
+    const name = y.shared && !x.shared ? x.p.name : y.p.name;
+    out[i] = { ...y, p: { name, duties }, shared: y.shared || x.shared, merged: true };
+  }
+  return out;
 }

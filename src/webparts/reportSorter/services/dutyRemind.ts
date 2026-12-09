@@ -1,5 +1,5 @@
 import { Graph, getAllPages } from './graph';
-import { HOMONYM_SENT_BOTH } from './names';
+import { homonymSentNote } from './names';
 import { openRemindList } from './remindList';
 import { IAppConfig } from './config';
 import { REMIND_COLUMNS } from './classChange';
@@ -71,15 +71,18 @@ export interface IRemindEntry {
   email?: string;
   desc?: string;
   /**
-   * 같은 이름 선생님인데 칸에 기본 이름만 적힌 경우: 놓치지 않게 두 분 모두에게 보낸다(과도기 안전).
-   * 메시지 끝에 HOMONYM_SENT_BOTH 한 줄이 붙는다
+   * 같은 이름 선생님인데 칸에 기본 이름만 적힌 경우: 놓치지 않게 같은 이름 선생님 모두에게 보낸다(과도기 안전).
+   * 메시지 끝에 사람 수에 맞춘 한 줄(homonymSentNote)이 붙는다
    */
   emails?: string[];
+  /** 같은 이름 선생님 중 계정을 찾지 못해 못 보내는 분(괄호 이름). 결과의 missing에 들어간다(말없이 빠지지 않게) */
+  sharedMissing?: string[];
 }
 
-/** 두 분께 함께 보내는 알림의 끝 한 줄 */
-export function withSentBoth(html: string): string {
-  return `${html}<p>${HOMONYM_SENT_BOTH}</p>`;
+/** 같은 이름 선생님께 함께 보내는 알림의 끝 한 줄(sent = 보낸 분 수, missing = 못 보낸 분 수). 붙일 말이 없으면 그대로 */
+export function withSentNote(html: string, sent: number, missing: number = 0): string {
+  const note = homonymSentNote(sent, missing);
+  return note ? `${html}<p>${note}</p>` : html;
 }
 
 /**
@@ -112,21 +115,24 @@ export function planReminders(o: {
         continue;
       }
       for (const e of d.entries) {
+        const lost = (!e.email && e.sharedMissing) || [];
+        lost.forEach((n) => missing.indexOf(n) < 0 && missing.push(n));
         if (!e.email && e.emails && e.emails.length) {
           if (sharedCells.indexOf(`${d.date}|${e.slot}`) < 0) sharedCells.push(`${d.date}|${e.slot}`);
+          const msg = withSentNote(o.html(e, d.date, before), e.emails.length, lost.length);
           for (const m of e.emails)
             items.push({
               Title: remindTitle({ cc: false, kind: o.kind.key, date: d.date, before, rest: e.slot }),
               NotifyDate: notify,
               ToEmail: m,
-              Message: withSentBoth(o.html(e, d.date, before)),
+              Message: msg,
               Sent: false,
               Sender: o.sender
             });
           continue;
         }
         if (!e.email) {
-          if (missing.indexOf(e.name) < 0) missing.push(e.name);
+          if (!lost.length && missing.indexOf(e.name) < 0) missing.push(e.name);
           continue;
         }
         items.push({

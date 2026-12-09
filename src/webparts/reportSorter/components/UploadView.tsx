@@ -4,7 +4,7 @@ import { Checkbox, DefaultButton, Dialog, DialogFooter, DialogType, Dropdown, IC
 import styles from './ReportSorter.module.scss';
 import { AppComboBox } from './Combo';
 import { IAppData, IAppConfig, myClasses } from '../services/config';
-import { myTeacherName } from '../services/names';
+import { appHomonyms, homonymLinks, permissionWho } from '../services/names';
 import { Graph } from '../services/graph';
 import { IHomeroom, IStudent, IStudentRef, classKey, currentSchoolYear, isUsableName, sanitizeName, shortName, toStudentId } from '../services/classify';
 import {
@@ -157,7 +157,10 @@ function UploadFlow({
   const thisYear = currentSchoolYear();
   const [year, setYear] = React.useState<number>(thisYear);
   // 두 반 담임이면 두 반 모두 '내 반'(담임 알림 미리보기에서 '보내지 않음')
-  const mine = React.useMemo(() => myClasses(data.homerooms, data.me, data.myClass, myTeacherName(data)), [data]);
+  // 권한(내 반)이라 엄격하게: 연결표까지 보고 누구인지 모르면 이름 줄은 내 반이 아님
+  const mine = React.useMemo(() => myClasses(data.homerooms, data.me, data.myClass, permissionWho(data)), [data]);
+  /** 실제 보내기도 미리보기와 같은 규칙(I4): 내 반은 'self', 이메일 없는 담임 줄은 같은 이름 규칙·연결표로 */
+  const notifyKnown = { myClasses: mine, homonyms: appHomonyms(data), links: homonymLinks(data.settings) };
   /** 고른 학년도 폴더의 반 폴더 이름(활동명 자동완성 조회에서 함께 받음) */
   const [yearFolders, setYearFolders] = React.useState<string[] | undefined>();
   // 3회차 C4: 1~2월에 지난(지금) 학년도 폴더의 담임이 명단 담임과 다르면 명단이 새 학년도로 바뀌었을 수 있다
@@ -386,7 +389,7 @@ function UploadFlow({
       if (notify) {
         setBusy('담임 선생님께 알림을 보내는 중...');
         await notifyTeachers(
-          { graph, homerooms: data.homerooms, me: data.me, note, appLink: featureLink(appLink, 'homeroom'), onLog },
+          { graph, homerooms: data.homerooms, me: data.me, note, appLink: featureLink(appLink, 'homeroom'), onLog, ...notifyKnown },
           out.map((x) => ({ activity: x.activity, meta: x.meta, results: x.results }))
         );
       }
@@ -408,7 +411,7 @@ function UploadFlow({
     r.errors = r.errors.filter((e) => e.indexOf('알림 실패') !== 0);
     r.notifySkipped = false;
     await notifyTeachers(
-      { graph, homerooms: data.homerooms, me: data.me, note, appLink: featureLink(appLink, 'homeroom'), onLog, force: true },
+      { graph, homerooms: data.homerooms, me: data.me, note, appLink: featureLink(appLink, 'homeroom'), onLog, force: true, ...notifyKnown },
       [{ activity: x.activity, meta: x.meta, results: [r] }]
     );
     setResults((prev) => (prev ? prev.slice() : prev));

@@ -20,6 +20,10 @@ interface IProps {
   notifyLabel?: string;
   /** 이메일 없이 이름만 있는 항목을 칩에서 '⚠ 이메일 없음'으로 구분(관리자 목록) */
   flagNoEmail?: boolean;
+  /** 한 분 고르기: 새로 고르면 이미 있는 칩을 바꿔 끼운다(계정 연결 '바꾸기') */
+  single?: boolean;
+  /** 후보 줄·칩에 이메일(계정)을 함께 보인다(같은 이름 계정 가리기) */
+  showEmail?: boolean;
   onSave: (list: IPerson[], notify: boolean) => Promise<void>;
   onDismiss: () => void;
 }
@@ -71,7 +75,7 @@ export function PersonPicker(props: IProps): React.ReactElement {
       minWidth={360}
     >
       <div className={styles.selChips} style={{ marginBottom: 10 }}>
-        {list.length === 0 && <span className={styles.muted}>아무도 없습니다. 아래에서 찾아 넣어 주세요.</span>}
+        {list.length === 0 && <span className={styles.muted}>{props.single ? '아직 고르지 않았습니다. 아래에서 찾아 골라 주세요.' : '아무도 없습니다. 아래에서 찾아 넣어 주세요.'}</span>}
         {list.map((p) => {
           const bare = !!props.flagNoEmail && !(p.email && p.email.trim());
           return (
@@ -80,7 +84,10 @@ export function PersonPicker(props: IProps): React.ReactElement {
               className={bare ? `${styles.selChip} ${styles.roleTagBare}` : styles.selChip}
               title={bare ? '이메일이 없어 관리자로 적용되지 않습니다' : undefined}
             >
-              {p.name}
+              <span style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+                {p.name}
+                {props.showEmail && p.email && <span className={styles.muted}> · {p.email}</span>}
+              </span>
               {bare && <span className={styles.bareMark}>⚠ 이메일 없음</span>}
               <button
                 type="button"
@@ -110,7 +117,7 @@ export function PersonPicker(props: IProps): React.ReactElement {
               disabled={has || saving}
               style={{ border: 0, background: 'none', textAlign: 'left', color: 'inherit', font: 'inherit' }}
               onClick={() => {
-                setList(list.concat({ name: t.name, email: t.email }));
+                setList(props.single ? [{ name: t.name, email: t.email }] : list.concat({ name: t.name, email: t.email }));
                 setQuery('');
                 setWarning(undefined);
               }}
@@ -119,7 +126,9 @@ export function PersonPicker(props: IProps): React.ReactElement {
                 {has ? '✓ ' : '＋ '}
                 {t.name}
               </span>
-              <span className={styles.tMeta}>{[t.dept, t.title].filter(Boolean).join(' · ')}</span>
+              <span className={styles.tMeta} style={props.showEmail ? { whiteSpace: 'normal', overflowWrap: 'anywhere' } : undefined}>
+                {[t.dept, t.title, props.showEmail ? t.email : ''].filter(Boolean).join(' · ')}
+              </span>
             </button>
           );
         })}

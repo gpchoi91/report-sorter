@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { IAppConfig, IAppData, IAppSettings, IPerson, isAdmin, noEmailPeople, saveSettingsAs } from '../services/config';
+import { IAppConfig, IAppData, IAppSettings, IPerson, isAdmin, managerWho, noEmailPeople, saveSettingsAs } from '../services/config';
+import { isMeStrict } from '../services/names';
 import { Graph } from '../services/graph';
 import { shortName } from '../services/classify';
 import { addedPeople, notifyNewManagers, managerFeature } from '../services/handover';
@@ -31,7 +32,9 @@ export function ManagerPicker(props: {
   const myMail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
   const myName = shortName(data.me.displayName);
   const admin = isAdmin(config, data);
-  const isMe = (p: IPerson): boolean => (p.email ? p.email.toLowerCase() === myMail : p.name === myName);
+  // 이메일 항목은 이메일로, 이름만 적힌 항목은 담당자 판정과 같은 규칙(같은 이름 선생님이면 엄격하게)
+  const who = React.useMemo(() => managerWho(data), [data]);
+  const isMe = (p: IPerson): boolean => (p.email && p.email.trim() ? p.email.trim().toLowerCase() === myMail : who ? isMeStrict(p.name, who) : p.name === myName);
   const adminRole = props.settingsKey === 'admins';
   return (
     <PersonPicker

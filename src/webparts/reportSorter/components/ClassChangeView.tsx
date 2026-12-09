@@ -23,12 +23,13 @@ import {
   IPerson,
   classChangeManagers,
   isClassChangeManager,
+  managerWho,
   saveSettingsAs
 } from '../services/config';
 import { Graph, IChatAttachment, friendlyError, isStatus } from '../services/graph';
 import { IQueued, RemindQueue } from '../services/remindQueue';
 import { shortName } from '../services/classify';
-import { HOMONYM_CELL_MSG, HOMONYM_SENT_BOTH, ambiguousName, appHomonyms, homonymEmail, homonymKnown, sharedEmails } from '../services/names';
+import { HOMONYM_CELL_MSG, ambiguousName, appHomonyms, homonymEmail, homonymKnown, homonymMissingMsg, nameBase, nameKey, nameParen, sharedEmails } from '../services/names';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { IScheduleGrid } from '../services/schedule';
 import { loadSchedule } from '../services/scheduleSource';
@@ -40,6 +41,8 @@ import {
   noticeGroup,
   REMIND_LIST,
   buildNotices,
+  SharedTarget,
+  sharedNote,
   splitSharedNotice,
   changeDates,
   dateKey,
@@ -158,7 +161,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
   const [ask, confirmEl] = useConfirm();
   const managers = classChangeManagers(config, data.settings);
   // 담당자 바꾸기는 관리자와 담당자만(모두 사용으로 열어 둔 때도)
-  const canManage = isClassChangeManager(config, data, myName);
+  const canManage = isClassChangeManager(config, data, myName, managerWho(data, { accounts: teachers && teachers.length ? teachers : undefined }));
   const managerNames = managers.map((p) => p.name).join(', ') || myName;
   const withManager = (t: string): string => t.replace(/\{\s*담당자\s*\}/g, managerNames);
   const [mgrEdit, setMgrEdit] = React.useState<IPerson[] | undefined>();
@@ -219,39 +222,74 @@ export function ClassChangeView(props: IProps): React.ReactElement {
 
   const recipients: IRecipient[] = React.useMemo(() => {
     if (!set || !teachers) return [];
+    // 담임 명단에 같은 글자('김영수')로 이메일이 다른 담임이 둘 이상이면(두 김영수 모두 담임) 담임 몫은 이메일로 따로 묶는다(C3: 이름으로 합치지 않기)
+    const hrMailsOf = (name: string): string[] => {
+      const out: string[] = [];
+      data.homerooms.forEach((x) => {
+        const m = (x.teacherEmail || '').trim().toLowerCase();
+        if (m && nameKey(x.teacherName) === nameKey(name) && out.indexOf(m) < 0) out.push(m);
+      });
+      return out;
+    };
+    const hrLabel: { [label: string]: { email: string; greet: string } } = {};
+    const dupBases: string[] = [];
     const hrName = (g: number, c: number): string | undefined => {
       const h = data.homerooms.find((x) => x.grade === g && x.cls === c);
-      return h ? h.teacherName.trim() : undefined;
+      if (!h) return undefined;
+      const name = h.teacherName.trim();
+      const m = (h.teacherEmail || '').trim().toLowerCase();
+      if (!m || nameParen(name) || hrMailsOf(name).length < 2) return name;
+      const label = `${name}(${m})`;
+      hrLabel[label] = { email: m, greet: name };
+      if (dupBases.indexOf(nameBase(name)) < 0) dupBases.push(nameBase(name));
+      return label;
     };
-    let notices = buildNotices(changes, hrName);
+    let notices = buildNotices(changes, hrName).map((n) => (hrLabel[n.name] ? { ...n, ...hrLabel[n.name] } : n));
     // 같은 이름 선생님(괄호만 다름): 괄호 이름은 담임 명단 이메일·연결표로.
-    // 기본 이름만 적힌 칸은 놓치지 않게 두 분 모두에게 보낸다(끝에 안내 한 줄, 과도기 안전). 계정을 모르는 분은 보내지 않음
-    const hom = appHomonyms(data, notices.map((n) => n.name));
+    // 기본 이름만 적힌 칸은 놓치지 않게 같은 이름 선생님 모두(학교 계정 목록의 같은 기본 이름 계정 + 아는 계정)에게 보낸다.
+    // 계정을 못 찾은 분은 받는 사람 표에 '계정 연결 필요'로 남긴다(말없이 빠지지 않게, C1)
+    const hom = appHomonyms(data, notices.filter((n) => !n.email).map((n) => n.name));
+    dupBases.forEach((b) => hom.indexOf(b) < 0 && hom.push(b));
     const known = homonymKnown(data);
     const links = known.links;
     /** 담임 몫 안내: 그 반 담임 줄의 이메일(이름 규칙과 상관없이, C6) */
     const hrMail = (n: INotice): string | undefined => {
       if (n.roles.indexOf('homeroom') < 0) return undefined;
+      if (n.email) return n.email;
       const h = data.homerooms.find((x) => x.teacherName.trim() === n.name && !!(x.teacherEmail || '').trim());
       return h ? h.teacherEmail!.trim().toLowerCase() : undefined;
     };
     for (const n of notices.slice()) {
-      if (!ambiguousName(n.name, hom) || hrMail(n)) continue;
-      const sh = sharedEmails(n.name, hom, known.names.concat(notices.map((x) => x.name)), data.homerooms, links);
-      if (sh.names.length) notices = splitSharedNotice(notices, n, sh.names);
+      if (n.email || !ambiguousName(n.name, hom) || hrMail(n)) continue;
+      const sh = sharedEmails(n.name, hom, known.names.concat(notices.filter((x) => !x.email).map((x) => x.name)), data.homerooms, links, [], teachers);
+      const targets: SharedTarget[] = sh.emails.map((m, i) =>
+        nameParen(sh.names[i]) ? { name: nameKey(sh.names[i]), email: m } : { name: `${nameBase(n.name)}(${m})`, email: m, greet: nameBase(n.name) }
+      );
+      sh.missing.forEach((k) => targets.push(k));
+      if (targets.length) notices = splitSharedNotice(notices, n, targets, { sent: sh.emails.length, missing: sh.missing.length });
     }
     return notices.map((notice): IRecipient => {
+      if (notice.email && !hrMail(notice)) {
+        const t = teachers.find((x) => x.email.toLowerCase() === notice.email);
+        return { notice, teacher: t, ambiguous: false, note: !t ? '계정을 찾지 못함' : sharedNote(notice) || undefined };
+      }
       const hm = hrMail(notice);
       const hk = homonymEmail(notice.name, hom, data.homerooms, links);
-      if (hm && hk.kind !== 'email') {
+      if (hm && (notice.email || hk.kind !== 'email')) {
         const t = teachers.find((x) => x.email.toLowerCase() === hm);
         // 담임 몫만이면 그 이메일로. 수업 변경 몫이 섞였으면(같은 이름 다른 분일 수 있음) 꺼 둔 채 확인 뒤 켜게
-        const mixed = hk.kind === 'unknown' && notice.roles.some((r) => r !== 'homeroom');
+        const mixed = !notice.email && hk.kind === 'unknown' && notice.roles.some((r) => r !== 'homeroom');
         return {
           notice,
           teacher: t,
           ambiguous: !!t && mixed,
-          note: !t ? '계정을 찾지 못함' : mixed ? `같은 이름 선생님 — 담임 명단 이메일 ${t.email}(으)로 찾았습니다. 수업 변경 몫도 이 분이 맞는지 확인한 뒤 켜 주세요` : undefined
+          note: !t
+            ? '계정을 찾지 못함'
+            : mixed
+              ? `같은 이름 선생님 — 담임 명단 이메일 ${t.email}(으)로 찾았습니다. 수업 변경 몫도 이 분이 맞는지 확인한 뒤 켜 주세요`
+              : notice.email
+                ? `같은 이름 담임 — 담임 명단 이메일 ${t.email}(으)로 반별로 따로 보냅니다`
+                : sharedNote(notice) || undefined
         };
       }
       if (hk.kind !== 'normal') {
@@ -261,14 +299,14 @@ export function ClassChangeView(props: IProps): React.ReactElement {
           teacher: t,
           ambiguous: false,
           note: t
-            ? notice.shared
-              ? HOMONYM_SENT_BOTH
-              : undefined
+            ? sharedNote(notice) || undefined
             : hk.kind === 'email'
               ? '계정을 찾지 못함'
               : ambiguousName(notice.name, hom)
                 ? HOMONYM_CELL_MSG
-                : '같은 이름 선생님, 관리 › 같은 이름 선생님에서 계정 연결 필요'
+                : notice.shared
+                  ? `${homonymMissingMsg(1)} — 관리 › 같은 이름 선생님에서 계정 연결 필요`
+                  : '같은 이름 선생님, 관리 › 같은 이름 선생님에서 계정 연결 필요'
         };
       }
       const h = data.homerooms.find((x) => x.teacherName.trim() === notice.name);

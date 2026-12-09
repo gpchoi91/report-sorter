@@ -31,6 +31,11 @@ export interface ITodayCardProps {
   forceOpen?: boolean;
   /** 선생님이 닫아 둔 칸(처음 화면 ⚙️ 내 설정에서 고름) */
   hidden: string[];
+  /**
+   * 카드에 '⚠ 같은 이름'이 보이는지 알린다(unknown = 누구인지 몰라 '위 안내를 확인해 주세요', shared = 기본 이름만 적힌 칸).
+   * 받으면 처음 화면 맨 위 안내에 그 문구를 띄운다(C4). 없으면 카드 아래에 직접 보인다
+   */
+  onHomonym?: (h: { unknown: boolean; shared: boolean }) => void;
 }
 
 /** 오늘 한눈에 칸(⚙️ 내 설정에서 켜고 끔) */
@@ -126,6 +131,13 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
       alive = false;
     };
   }, [folded, graph, config, data, myName, showDuty, showMeal, showWeek, target, hidden.join(',')]);
+
+  const homUnknown = !folded && (classes.st === 'who' || duties.st === 'who');
+  const homShared = !folded && ((classes.st === 'ok' && !!classes.v.shared && classes.v.slots.length > 0) || (duties.st === 'ok' && duties.v.some((d) => d.shared)));
+  const onHomonym = props.onHomonym;
+  React.useEffect(() => {
+    if (onHomonym) onHomonym({ unknown: homUnknown, shared: homShared });
+  }, [onHomonym, homUnknown, homShared]);
 
   const fold = (v: boolean): void => {
     setFolded(v);
@@ -278,7 +290,7 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
           </div>
         )}
       </div>
-      {((classes.st === 'ok' && classes.v.shared && classes.v.slots.length > 0) || (duties.st === 'ok' && duties.v.some((d) => d.shared))) && (
+      {homShared && !onHomonym && (
         <div className={styles.muted} style={{ marginTop: 6 }}>
           {HOMONYM_TAG}: {HOMONYM_SHARED_MSG}
         </div>

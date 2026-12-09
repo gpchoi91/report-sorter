@@ -1,3 +1,4 @@
+import { IHomonymLink, homonymEmail, knownMailOf } from './names';
 import { Graph, IDriveItem, getAllPages, isStatus } from './graph';
 import { classFolderPath } from './classFolder';
 import {
@@ -360,7 +361,15 @@ export interface INotifyOptions {
   onLog: (line: string, level?: 'info' | 'ok' | 'warn' | 'error') => void;
   /** 새 파일이 없어도 보낸다(결과 화면의 '알림 보내기' 단추) */
   force?: boolean;
+  /** 내가 담임인 반 모두(미리보기와 같은 규칙: config.ts myClasses). 이 반은 'self'(보내지 않음) */
+  myClasses?: { grade: number; cls: number }[];
+  /** 같은 이름 규칙: 이메일 없는 담임 줄은 연결표로 계정을 찾고, 누구인지 모르면 보내지 않는다 */
+  homonyms?: string[];
+  links?: IHomonymLink[];
 }
+
+/** 같은 이름 선생님이라 누구인지 몰라 담임 알림을 보내지 않을 때 */
+export const NOTIFY_HOMONYM_MSG = '같은 이름 선생님이 있어 누구인지 몰라 보내지 않았습니다(관리 › 같은 이름 선생님에서 계정 연결)';
 
 /** 활동별 저장 결과를 반별로 모아 담임마다 채팅 한 통씩 보낸다. 결과의 notified를 채운다 */
 export async function notifyTeachers(
@@ -385,12 +394,28 @@ export async function notifyTeachers(
     const label = `${grade}학년 ${cls}반`;
     const hr = o.homerooms.find((h) => h.grade === grade && h.cls === cls);
     if (!hr) continue;
-    if (hr.teacherEmail && hr.teacherEmail.toLowerCase() === myMail) {
+    const mine = (o.myClasses || []).some((h) => h.grade === grade && h.cls === cls);
+    if ((hr.teacherEmail && hr.teacherEmail.toLowerCase() === myMail) || mine) {
       list.forEach((x) => (x.r.notified = 'self'));
       continue;
     }
+    // 이메일 없는 담임 줄: 같은 이름 규칙(괄호 이름은 연결표로, 기본 이름만이면 누구인지 모름 → 보내지 않음)
+    let mail = (hr.teacherEmail || '').trim() || undefined;
+    if (!mail) {
+      const look = homonymEmail(hr.teacherName, o.homonyms || [], o.homerooms, o.links || []);
+      if (look.kind === 'unknown') {
+        list.forEach((x) => x.r.errors.push(`알림 실패: ${NOTIFY_HOMONYM_MSG}`));
+        o.onLog(`${label}: ${hr.teacherName} — ${NOTIFY_HOMONYM_MSG}`, 'warn');
+        continue;
+      }
+      mail = look.kind === 'email' ? look.email : knownMailOf(hr.teacherName, o.homerooms, o.links || []);
+      if (mail && mail.toLowerCase() === myMail) {
+        list.forEach((x) => (x.r.notified = 'self'));
+        continue;
+      }
+    }
     try {
-      const user = await o.graph.findUser(hr.teacherEmail, hr.teacherName);
+      const user = await o.graph.findUser(mail, hr.teacherEmail || !mail ? hr.teacherName : undefined);
       if (!user) throw new Error('담임 계정을 찾지 못함');
       const html = buildChatHtml({
         classLabel: label,

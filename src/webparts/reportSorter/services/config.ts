@@ -3,7 +3,7 @@ import { IHomeroom, IStudent, shortName } from './classify';
 import { parseHomerooms, parseStudents } from './roster';
 import { loadWorkbook, sheetToRows } from './excelSplit';
 import { buildTimetable, ITimetable } from './timetable';
-import { IMyName, deniedByHomonym, isMeStrict, myTeacherName, resolveMyName } from './names';
+import { IAccount, IMyName, INamedMail, deniedByHomonym, isMeStrict, permissionWho, resolveMyName } from './names';
 import { IStoreLocation, initUserData, mergeChanged, readJson, readText, stopUserSave, writeJson } from './store';
 import { initAudit, stopAudit } from './audit';
 import { ITexts } from './guides';
@@ -472,8 +472,8 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
     timetableError = (e as Error).message;
   }
 
-  // 내 반: 담임 명단 이메일 먼저, 이름만 적힌 줄은 같은 이름 규칙(누구인지 모르면 넣지 않음)
-  const myClass = myClasses(homerooms, me, undefined, myTeacherName({ homerooms, timetable, settings, me }))[0];
+  // 내 반: 담임 명단 이메일 먼저, 이름만 적힌 줄은 같은 이름 규칙(권한이라 엄격: 연결표까지 보고, 누구인지 모르면 넣지 않음)
+  const myClass = myClasses(homerooms, me, undefined, permissionWho({ homerooms, timetable, settings, me }))[0];
 
   return { driveId, rosterDriveId, homerooms, students, me, myClass, timetable, timetableError, rosterError, settings, settingsLoc };
 }
@@ -670,11 +670,20 @@ export function classChangeManagers(cfg: IAppConfig, settings: IAppSettings): IP
 /** 수업 변경 안내를 쓸 수 있는 선생님인지(관리자는 언제나) */
 export type ManagerData = Pick<IAppData, 'me' | 'settings'> & Partial<Pick<IAppData, 'homerooms' | 'timetable'>>;
 
-/** 담당자 판정용 나(앱 자료가 있고 같은 이름 선생님이 있을 때만) */
-export function managerWho(data: ManagerData): IMyName | undefined {
-  if (!data.homerooms && !data.timetable) return undefined;
-  const w = myTeacherName({ homerooms: data.homerooms || [], timetable: data.timetable, settings: data.settings, me: data.me });
-  return w.homonyms.length ? w : undefined;
+/** 담당자 판정에 더 쓸 자료(당번 화면: 당번표 이름·당번 선생님 시트 이메일, 계정 목록을 읽은 화면: 학교 계정) */
+export interface IManagerExtra {
+  names?: string[];
+  people?: INamedMail[];
+  accounts?: IAccount[];
+}
+
+/**
+ * 담당자 판정용 나(권한이라 엄격): 시간표·담임 명단·연결표 이름 + extra(당번표 이름·당번 선생님 시트 이메일·학교 계정 목록)까지 보고
+ * 어느 근거로든 같은 이름이 둘 이상이면 같은 이름 묶음으로 판정한다(I1·C7). 앱 자료가 없으면 undefined(이름 글자 비교).
+ */
+export function managerWho(data: ManagerData, extra: IManagerExtra = {}): IMyName | undefined {
+  if (!data.homerooms && !data.timetable && !extra.names && !extra.people && !extra.accounts) return undefined;
+  return permissionWho({ homerooms: data.homerooms || [], timetable: data.timetable, settings: data.settings, me: data.me }, extra);
 }
 
 /**

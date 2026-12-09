@@ -130,7 +130,7 @@ export function HomonymsTab(props: IProps): React.ReactElement {
   };
 
   const unlink = async (l: IHomonymLink): Promise<void> => {
-    if (!(await ask(`${l.name} 선생님 계정 연결을 풀까요?\n• 담임 명단에 이메일이 없으면 이 선생님은 누구인지 모르는 이름이 되어 채팅·알림이 가지 않습니다.`, '연결 풀기'))) return;
+    if (!(await ask(`${l.name} 선생님 계정 연결을 풀까요?\n• 담임 명단에 이메일이 없으면 이 선생님은 누구인지 모르는 이름이 됩니다. 기본 이름만 적힌 칸은 같은 이름 선생님 모두에게 보이고 알림도 함께 갑니다. 권한이 필요한 일(담당자·담임 반 등)은 할 수 없습니다.`, '연결 풀기'))) return;
     await save([{ name: l.name }], `${l.name} 연결 풀기를`);
   };
 
@@ -162,7 +162,7 @@ export function HomonymsTab(props: IProps): React.ReactElement {
       )}
       {bare.length > 0 && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-          괄호 없이 기본 이름만 적힌 곳이 있습니다: {bare.join(', ')}. 같은 이름 선생님이 있어 괄호로 과목을 적어 주세요(그 칸은 누구인지 몰라 알림이 가지 않습니다).
+          괄호 없이 기본 이름만 적힌 곳이 있습니다: {bare.join(', ')}. 같은 이름 선생님이 있어 괄호로 과목을 적어 주세요(그 칸은 두 분 모두에게 보이고 알림도 함께 갑니다).
         </MessageBar>
       )}
       {!groups.length && <p>시간표·명단에 괄호만 다른 같은 이름 선생님이 없습니다. 따로 할 일이 없습니다.</p>}
@@ -189,7 +189,7 @@ export function HomonymsTab(props: IProps): React.ReactElement {
                         {sameAs(n, l).length > 0 && <span className={styles.muted}> · 같은 분: {sameAs(n, l).join(', ')}</span>}
                       </>
                     ) : (
-                      <span className={styles.muted}>연결 안 됨 · 누구인지 몰라 채팅·알림이 가지 않습니다</span>
+                      <span className={styles.muted}>연결 안 됨 · 연결하지 않으면 두 분 모두에게 보이고 알림도 함께 갑니다. 권한이 필요한 일은 할 수 없습니다</span>
                     )}
                   </span>
                   {!hr && (
@@ -227,9 +227,11 @@ export function HomonymsTab(props: IProps): React.ReactElement {
           data={data}
           config={config}
           title={`${cur} 선생님 계정 연결`}
-          subText={`${cur} 선생님의 학교 계정을 이름으로 찾아 한 분만 넣어 주세요.`}
-          initial={byKey(cur) ? [{ name: shortName(cur), email: byKey(cur)!.email }] : []}
+          subText={`${cur} 선생님의 학교 계정을 이름으로 찾아 골라 주세요. 한 분만 고를 수 있어 새로 고르면 바뀝니다. 이메일로 계정을 확인해 주세요.`}
+          initial={byKey(cur) ? [{ name: accountOf(byKey(cur)!), email: byKey(cur)!.email }] : []}
           minCount={1}
+          single
+          showEmail
           onSave={async (list: IPerson[]) => {
             if (list.length !== 1) throw new Error('한 분만 넣어 주세요.');
             await link(cur, list[0]);

@@ -21,8 +21,24 @@ export const HOMONYM_GUIDE = "같은 이름 선생님은 시간표·명단에 '�
 export const HOMONYM_SHARED_MSG = '같은 이름 선생님이 있어 두 분 모두에게 보입니다(괄호로 과목을 적어 주세요).';
 /** 카드·표 안의 짧은 표시(긴 안내는 화면 맨 위 한 번만) */
 export const HOMONYM_TAG = '⚠ 같은 이름';
-/** 자동·일괄 알림: 기본 이름만 적힌 칸이라 두 분께 함께 보냈을 때 메시지 끝 한 줄 */
-export const HOMONYM_SENT_BOTH = '(같은 이름 선생님이 있어 두 분께 함께 보냈습니다)';
+/** 자동·일괄 알림: 기본 이름만 적힌 칸이라 같은 이름 선생님께 함께 보냈을 때 메시지 끝 한 줄(사람 수를 모를 때) */
+export const HOMONYM_SENT_BOTH = '(같은 이름 선생님이 있어 같은 이름 선생님께 함께 보냈습니다)';
+
+/**
+ * 기본 이름만 적힌 칸의 알림 끝 한 줄(사람 수에 맞게). sent = 실제로 보낸 분 수, missing = 계정을 찾지 못해 못 보낸 분 수.
+ * 한 분께만 가고 빠진 분도 없으면 붙이지 않는다('')
+ */
+export function homonymSentNote(sent: number, missing: number = 0): string {
+  const parts: string[] = [];
+  if (sent >= 2) parts.push(`같은 이름 선생님 ${sent}분께 함께 보냈습니다`);
+  if (missing > 0) parts.push(`같은 이름 선생님 중 ${missing}분께는 계정을 찾지 못해 보내지 못했습니다`);
+  return parts.length ? `(${parts.join('. ')})` : '';
+}
+
+/** 보내는 분이 보는 결과·확인창: 같은 이름 선생님 중 계정을 못 찾아 빠진 분 */
+export function homonymMissingMsg(missing: number): string {
+  return missing > 0 ? `같은 이름 선생님 중 ${missing}분께는 보내지 못했습니다(계정을 찾지 못함)` : '';
+}
 /** 권한(담당자·담임 반 등): 누구인지 몰라 허용하지 않을 때 */
 export const HOMONYM_DENY_MSG = '같은 이름 선생님이 있어 누구인지 확인하지 못해 이 권한을 쓸 수 없습니다. 관리자에게 계정 연결(또는 이메일로 지정)을 부탁해 주세요.';
 
@@ -123,7 +139,20 @@ function partsOf(cell: string): IPart[] {
     const t = chunk.trim();
     if (!t) continue;
     const words = t.replace(/\([^)]*\)|선생님/g, ' ').trim().split(/\s+/).filter((x) => !!x);
-    if (!/\(/.test(t) && words.length > 1 && words.every((w) => w.length >= 3)) words.forEach((w) => out.push({ base: w, paren: '' }));
+    if (!/\(/.test(t) && words.length > 1 && words.every((w) => w.length >= 3)) {
+      words.forEach((w) => out.push({ base: w, paren: '' }));
+      continue;
+    }
+    // '김영수 박철수(수학)': 괄호 앞 낱말이 여럿이고 모두 3글자 이상이면 앞 낱말은 따로(괄호는 마지막 낱말 것)
+    const m = /^([^()]*\S)\s+([^\s()]+\s*\(.*)$/.exec(t);
+    if (m && nameBase(m[2])) {
+      const pre = m[1].split(/\s+/).filter((w) => !!w && w !== '선생님');
+      if (pre.length && pre.every((w) => w.length >= 3) && nameBase(m[2]).length >= 3) {
+        pre.forEach((w) => out.push({ base: w, paren: '' }));
+        out.push({ base: nameBase(m[2]), paren: nameParen(m[2]) });
+        continue;
+      }
+    }
     const base = nameBase(t);
     if (base) out.push({ base, paren: nameParen(t) });
   }
@@ -270,10 +299,33 @@ export function homonymEmail(
   return mail ? { kind: 'email', email: mail } : { kind: 'unknown' };
 }
 
+/** 학교 계정 목록의 한 분(선생님 명단: 학생 계정은 이미 뺀 것) */
+export interface IAccount {
+  name: string;
+  displayName?: string;
+  email: string;
+}
+
+/** 괄호 이름 → 이메일(담임 명단 → 당번 선생님 시트 등 → 연결표). 같은 이름 묶음이 아니어도 괄호 이름이 연결돼 있으면 쓴다 */
+export function knownMailOf(name: string, homerooms: IHomeroomName[] = [], links: IHomonymLink[] = [], people: INamedMail[] = []): string | undefined {
+  return mailOfKey(nameKey(name), homerooms, links, people);
+}
+
+/** 기본 이름만 적힌 칸을 함께 받을 분들 */
+export interface ISharedTo {
+  emails: string[];
+  /** emails와 같은 순서의 이름(괄호 이름을 알면 괄호 이름, 계정 목록·명단으로만 찾은 분은 그 이름) */
+  names: string[];
+  /** 계정을 찾지 못해 못 보내는 분(괄호 이름) */
+  missing: string[];
+}
+
 /**
- * 기본 이름만 적힌 같은 이름 칸('김영수')을 받을 분들(자동·일괄 알림용: 두 분 모두에게 보내고 끝에 HOMONYM_SENT_BOTH).
- * 이름 목록(names)에서 그 기본 이름의 괄호 이름을 모두 찾아 계정이 정해진 분의 이메일만. 같은 이름 칸이 아니면 [].
- * missing = 계정을 몰라 못 보내는 괄호 이름
+ * 기본 이름만 적힌 같은 이름 칸('김영수')을 받을 분들(자동·일괄 알림용: 같은 이름 선생님 모두에게 보내고 끝에 homonymSentNote).
+ * 받는 분 = 같은 기본 이름의 학교 계정 모두(accounts: 표시 이름의 괄호를 뗀 이름이 같은 선생님 계정)
+ *  ∪ 괄호 이름을 담임 명단·당번 시트·연결표로 아는 계정 ∪ 명단에 기본 이름 + 이메일로 적힌 줄.
+ * missing = 괄호 이름은 아는데 계정을 못 찾은 분. 계정 목록(accounts)을 읽었으면 목록에서 더 찾은 계정 수만큼 빼고 센다.
+ * 같은 이름 칸이 아니면 모두 빈 목록.
  */
 export function sharedEmails(
   name: string,
@@ -281,23 +333,36 @@ export function sharedEmails(
   names: string[],
   homerooms: IHomeroomName[] = [],
   links: IHomonymLink[] = [],
-  people: INamedMail[] = []
-): { emails: string[]; names: string[]; missing: string[] } {
-  const out = { emails: [] as string[], names: [] as string[], missing: [] as string[] };
+  people: INamedMail[] = [],
+  accounts?: IAccount[]
+): ISharedTo {
+  const out: ISharedTo = { emails: [], names: [], missing: [] };
   const parts = partsOf(name);
   if (parts.length !== 1 || parts[0].paren || homonyms.indexOf(parts[0].base) < 0) return out;
   const base = parts[0].base;
   const keys: string[] = [];
   const all = names.concat(homerooms.map((h) => h.teacherName), people.map((x) => x.name));
   for (const n of all) for (const p of partsOf(n)) if (p.base === base && p.paren && keys.indexOf(`${base}(${p.paren})`) < 0) keys.push(`${base}(${p.paren})`);
+  const add = (m: string | undefined, n: string): boolean => {
+    const e = lower(m);
+    if (!e || out.emails.indexOf(e) >= 0) return false;
+    out.emails.push(e);
+    out.names.push(n);
+    return true;
+  };
+  const missingKeys: string[] = [];
   for (const k of keys.sort((a, b) => a.localeCompare(b, 'ko'))) {
     const m = mailOfKey(k, homerooms, links, people);
-    if (!m) out.missing.push(k);
-    else if (out.emails.indexOf(m) < 0) {
-      out.emails.push(m);
-      out.names.push(k);
-    }
+    if (!m) missingKeys.push(k);
+    else add(m, k);
   }
+  // 괄호 없이 기본 이름 + 이메일로 적힌 줄(담임 명단·당번 시트)과 학교 계정 목록의 같은 기본 이름 계정
+  let extra = 0;
+  homerooms.forEach((h) => !nameParen(h.teacherName) && nameBase(h.teacherName) === base && add(h.teacherEmail, base) && extra++);
+  people.forEach((x) => !nameParen(x.name) && nameBase(x.name) === base && add(x.email, base) && extra++);
+  (accounts || []).forEach((t) => nameBase(normName(t.displayName || t.name)) === base && add(t.email, normName(t.displayName || t.name).trim() || base) && extra++);
+  const short = Math.max(0, missingKeys.length - extra);
+  out.missing = missingKeys.slice(missingKeys.length - short);
   return out;
 }
 
@@ -337,6 +402,11 @@ export interface IMyName {
   homonyms: string[];
   /** 한 분을 파일마다 다른 괄호로 적은 경우: 내 계정에 연결된 괄호 이름 모두(첫 번째 = name) */
   aliases?: string[];
+  /**
+   * 내 계정으로 확인된 괄호 이름(담임 명단 이메일·당번 시트·연결표·계정 표시 이름의 괄호). 같은 이름 묶음이 아니어도 채운다.
+   * 권한 판정에서 괄호 이름만 적힌 항목('김영수(국어)')은 여기에 있을 때만 나(C2)
+   */
+  confirmed?: string[];
 }
 
 /**
@@ -351,21 +421,55 @@ export function resolveMyName(
   names: string[],
   homerooms: IHomeroomName[] = [],
   links: IHomonymLink[] = [],
-  people: INamedMail[] = []
+  people: INamedMail[] = [],
+  strict?: { accounts?: IAccount[] }
 ): IMyName {
   const short = shortName(normName(me.displayName));
   const all = names.concat(homerooms.map((h) => h.teacherName), people.map((x) => x.name));
-  const homonyms = homonymBases(all);
+  // 권한 판정(strict)은 연결표 이름·학교 계정 목록까지 같은 이름 근거로 본다
+  const homonyms = strict ? strictHomonyms(all, links, homerooms, people, strict.accounts) : homonymBases(all);
   const base = nameBase(short);
-  if (homonyms.indexOf(base) < 0) return { name: short, base: short, unknown: false, homonyms };
   const found = linkedName(me.mail || me.userPrincipalName || '', base, homerooms, links, people);
-  if (found) return { name: found.name, base: short, unknown: false, via: found.via, homonyms, aliases: found.aliases };
   const p = nameParen(me.displayName || '');
-  if (p && nameBase(me.displayName) === base) {
-    const key = `${base}(${p})`;
-    if (all.some((n) => splitNameCell(n).indexOf(key) >= 0)) return { name: key, base: short, unknown: false, via: 'display', homonyms };
+  const displayKey = p && nameBase(me.displayName) === base ? `${base}(${p})` : undefined;
+  const confirmed = ((found && found.aliases) || []).slice();
+  if (displayKey && confirmed.indexOf(displayKey) < 0) confirmed.push(displayKey);
+  if (homonyms.indexOf(base) < 0) return { name: short, base: short, unknown: false, homonyms, confirmed };
+  if (found) return { name: found.name, base: short, unknown: false, via: found.via, homonyms, aliases: found.aliases, confirmed };
+  if (displayKey) {
+    const known = strict ? all.concat(links.map((l) => l.name)) : all;
+    if (known.some((n) => splitNameCell(n).indexOf(displayKey) >= 0)) return { name: displayKey, base: short, unknown: false, via: 'display', homonyms, confirmed };
   }
-  return { name: short, base: short, unknown: true, homonyms };
+  return { name: short, base: short, unknown: true, homonyms, confirmed };
+}
+
+/**
+ * 권한 판정용 같은 이름 기본 이름: 어느 근거로든 둘 이상이면 같은 이름.
+ * 시간표·담임 명단·당번표·당번 선생님 시트·연결표 이름에 괄호만 다른 이름이 둘 이상,
+ * 또는 담임 명단·당번 시트·연결표·학교 계정 목록에서 그 기본 이름의 이메일이 둘 이상.
+ */
+export function strictHomonyms(
+  names: string[],
+  links: IHomonymLink[] = [],
+  homerooms: IHomeroomName[] = [],
+  people: INamedMail[] = [],
+  accounts?: IAccount[]
+): string[] {
+  const out = homonymBases(names.concat(links.map((l) => l.name)));
+  const mails: { [b: string]: string[] } = {};
+  const add = (n: string, m: string | undefined): void => {
+    const b = nameBase(n);
+    const e = lower(m);
+    if (!b || !e) return;
+    const l = mails[b] || (mails[b] = []);
+    if (l.indexOf(e) < 0) l.push(e);
+  };
+  homerooms.forEach((h) => add(h.teacherName, h.teacherEmail));
+  people.forEach((x) => add(x.name, x.email));
+  links.forEach((x) => add(x.name, x.email));
+  (accounts || []).forEach((t) => add(t.displayName || t.name, t.email));
+  Object.keys(mails).forEach((b) => mails[b].length >= 2 && out.indexOf(b) < 0 && out.push(b));
+  return out;
 }
 
 /** 내 이름들(연결된 괄호 이름이 여럿이면 모두) */
@@ -398,17 +502,29 @@ export function isMeStrict(entryName: string, me: IMyName, homonyms: string[] = 
   if (parts.length !== 1) return false;
   const base = parts[0].base;
   if (!base || base !== nameBase(me.base)) return false;
-  if (homonyms.indexOf(base) < 0) return true;
-  if (me.unknown || !parts[0].paren) return false;
-  const key = `${base}(${parts[0].paren})`;
-  return myNames(me).some((n) => nameKey(n) === key);
+  if (parts[0].paren) {
+    // 괄호 이름 항목은 내 계정이 그 괄호 이름으로 확인됐을 때만(C2: 한 분만 괄호로 적힌 담임 줄이 다른 김영수에게 열리지 않게)
+    const key = `${base}(${parts[0].paren})`;
+    if ((me.confirmed || []).indexOf(key) >= 0) return true;
+    return homonyms.indexOf(base) >= 0 && !me.unknown && myNames(me).some((n) => nameKey(n) === key);
+  }
+  return homonyms.indexOf(base) < 0;
 }
 
-/** 권한용: 이 이름만 적힌 항목이 같은 이름 때문에 판정할 수 없는가(기본 이름만이거나 내가 누구인지 모름) → HOMONYM_DENY_MSG 안내 */
+/** 내 계정이 같은 기본 이름의 어떤 괄호 이름으로든 확인됐는가 */
+function identified(me: IMyName): boolean {
+  return (me.confirmed || []).length > 0 || (!me.unknown && !!nameParen(me.name));
+}
+
+/**
+ * 권한용: 이 이름만 적힌 항목이 같은 이름 때문에 판정할 수 없는가 → HOMONYM_DENY_MSG 안내.
+ * 같은 이름 묶음인데 기본 이름만 적힌 항목, 또는 괄호 이름 항목인데 내 계정이 아직 어느 괄호 이름으로도 확인되지 않음
+ */
 export function deniedByHomonym(entryName: string, me: IMyName, homonyms: string[] = me.homonyms): boolean {
   const parts = partsOf(entryName);
-  if (parts.length !== 1 || parts[0].base !== nameBase(me.base) || homonyms.indexOf(parts[0].base) < 0) return false;
-  return me.unknown || !parts[0].paren;
+  if (parts.length !== 1 || parts[0].base !== nameBase(me.base)) return false;
+  if (parts[0].paren) return !identified(me);
+  return homonyms.indexOf(parts[0].base) >= 0;
 }
 
 type AppNameData = Pick<IAppData, 'homerooms' | 'timetable' | 'settings'>;
@@ -436,6 +552,19 @@ export function appHomonyms(data: AppNameData, extra: string[] = []): string[] {
 /** 내 이름(앱이 아는 이름 + 그 화면이 더 아는 이름 기준). people = 당번 '선생님' 시트처럼 이름+이메일 명단 */
 export function myTeacherName(data: AppNameData & Pick<IAppData, 'me'>, extra: string[] = [], people: INamedMail[] = []): IMyName {
   return resolveMyName(data.me, appTeacherNames(data).concat(extra), data.homerooms || [], homonymLinks(data.settings), people);
+}
+
+/**
+ * 권한 판정용 나(담당자·담임 반): 앱이 아는 이름 + 그 화면이 더 아는 이름(당번표 등) + 연결표 이름 + (있으면) 학교 계정 목록까지 보고
+ * 어느 근거로든 같은 이름이 둘 이상이면 같은 이름 묶음으로 본다.
+ */
+export function permissionWho(
+  data: AppNameData & Pick<IAppData, 'me'>,
+  extra: { names?: string[]; people?: INamedMail[]; accounts?: IAccount[] } = {}
+): IMyName {
+  return resolveMyName(data.me, appTeacherNames(data).concat(extra.names || []), data.homerooms || [], homonymLinks(data.settings), extra.people || [], {
+    accounts: extra.accounts
+  });
 }
 
 /** 이름 → 계정 찾기에 쓰는 앱 자료(담임 명단·연결표·앱이 아는 이름) */

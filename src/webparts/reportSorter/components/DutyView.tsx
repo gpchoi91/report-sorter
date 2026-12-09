@@ -26,11 +26,12 @@ import { reorder, useDragSort } from './DragSort';
 import { AppComboBox } from './Combo';
 import { CountPanel, Draft, KindTeachersButton, OffDayCell, PlanExcelTools, useNeisEvents } from './DutyPlanTools';
 import { offDayOf, WORK_DAY } from '../services/holidays';
-import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, IPerson, isAdmin, peekSettings, saveSettingsAs } from '../services/config';
+import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, IPerson, isAdmin, managerWho, peekSettings, saveSettingsAs } from '../services/config';
 import { Graph } from '../services/graph';
 import { shortName } from '../services/classify';
 import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
-import { HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, IMyName, ambiguousName, mineOf, sharedEmails, appTeacherNames, homonymKnown, myTeacherName, sameName } from '../services/names';
+import { dutyManagerDenied } from '../services/dutyPoolSync';
+import { HOMONYM_DENY_MSG, HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, IMyName, ISharedTo, ambiguousName, homonymMissingMsg, mineOf, sharedEmails, appTeacherNames, homonymKnown, myTeacherName, sameName } from '../services/names';
 import { featureLink } from '../services/enrollment';
 import { isoDate, isoMonth } from '../services/dates';
 import { audit } from '../services/audit';
@@ -94,7 +95,7 @@ import { friendlyError } from '../services/graph';
 import { buildMonthSheet } from '../services/dutyBook';
 import { DutyFilesMaker, DutyOpenLink } from './DutyFiles';
 import { myDutiesView } from '../services/today';
-import { BEFORE_CHOICES, DutyReminders, IRemindEntry, IRemindItem, beforeLabel, notifyWindow, planReminders, shownNotifyDays, withSentBoth } from '../services/dutyRemind';
+import { BEFORE_CHOICES, DutyReminders, IRemindEntry, IRemindItem, beforeLabel, notifyWindow, planReminders, shownNotifyDays, withSentNote } from '../services/dutyRemind';
 import { ManagerPicker } from './ManagerPicker';
 import { Segment } from './LookupView';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
@@ -133,8 +134,8 @@ interface ICtx extends IProps {
   slots: (k: IDutyKind) => IDutySlot[];
   /** 이름(·이메일) → 앱 선생님 명단의 선생님 */
   findTeacher: (name: string, email?: string) => ITeacher | undefined;
-  /** 기본 이름만 적힌 같은 이름 칸의 받는 분들(자동·일괄 알림: 두 분 모두에게, 계정을 아는 분만) */
-  sharedMails: (name: string) => string[];
+  /** 기본 이름만 적힌 같은 이름 칸의 받는 분들(자동·일괄 알림: 같은 이름 선생님 모두에게, 학교 계정 목록·연결표 등으로 찾은 분) + 못 찾은 분 */
+  sharedMails: (name: string) => ISharedTo;
   /** 1:1 채팅(나 자신이면 건너뜀). 보냈으면 true */
   chat: (name: string, email: string | undefined, html: string) => Promise<boolean>;
   /** 당번이 바뀐 날의 예약 알림을 지금 당번표대로 다시 건다. 다시 건 수·계정을 못 찾아 알림을 못 건 분 */
@@ -173,15 +174,6 @@ export function DutyView(props: IProps): React.ReactElement {
   const [book, setBook] = React.useState<IDutyBook | null | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
   const [teachers, setTeachers] = React.useState<ITeacher[] | undefined>();
-  const isMgr = DUTY_KINDS.some((k) => isDutyManager(config, data, shortName(data.me.displayName), k.key));
-  const firstTab = useFirstTab('duty', { requests: isMgr, plan: isMgr, notice: isMgr }) as Tab;
-  const [tab, setTab] = React.useState<Tab>(firstTab);
-  const [editKind, setEditKind] = React.useState<IDutyKind | undefined>();
-  const [note, setNote] = React.useState<string | undefined>();
-  const myName = shortName(data.me.displayName);
-  const admin = isAdmin(config, data);
-  const myKinds = DUTY_KINDS.filter((k) => isDutyManager(config, data, myName, k.key));
-  const today = isoDate();
   // 나는 누구인가(같은 이름 선생님이면 담임 명단 이메일·연결표로 괄호 이름을 정함), 당번 명단까지 본다
   const dutyNames: string[] = [];
   if (book) {
@@ -191,6 +183,20 @@ export function DutyView(props: IProps): React.ReactElement {
   // 당번 '선생님' 시트의 괄호 이름+이메일도 '나' 정하기에 쓴다(C7: 담임 명단 → 당번 시트 → 연결표 → 표시 이름)
   const dutyPeople = book ? book.teachers.concat(...Object.keys(book.kindTeachers).map((k) => book.kindTeachers[k] || [])) : [];
   const who = myTeacherName(data, dutyNames, dutyPeople);
+  /** 학교 계정 목록(읽었을 때만): 같은 이름 판정·함께 받을 분 찾기에 쓴다 */
+  const accounts = teachers && teachers.length ? teachers : undefined;
+  // 담당자 판정(권한)은 보기와 같은 자료(당번표 이름·당번 선생님 시트 이메일) + 연결표·학교 계정 목록까지 보고 엄격하게(I1·C7)
+  const mgrWho = managerWho(data, { names: dutyNames, people: dutyPeople, accounts });
+  const isMgr = DUTY_KINDS.some((k) => isDutyManager(config, data, shortName(data.me.displayName), k.key, mgrWho));
+  const firstTab = useFirstTab('duty', { requests: isMgr, plan: isMgr, notice: isMgr }) as Tab;
+  const [tab, setTab] = React.useState<Tab>(firstTab);
+  const [editKind, setEditKind] = React.useState<IDutyKind | undefined>();
+  const [note, setNote] = React.useState<string | undefined>();
+  const myName = shortName(data.me.displayName);
+  const admin = isAdmin(config, data);
+  const myKinds = DUTY_KINDS.filter((k) => isDutyManager(config, data, myName, k.key, mgrWho));
+  const mgrDenied = !admin && !myKinds.length && dutyManagerDenied(config, data, myName, mgrWho);
+  const today = isoDate();
   // 같은 이름 선생님인데 괄호 없이 기본 이름만 적힌 칸(오늘부터): 이름별로 묶고 날짜는 쉼표로
   const bareBy: { name: string; dates: string[] }[] = [];
   if (book)
@@ -234,10 +240,10 @@ export function DutyView(props: IProps): React.ReactElement {
     const same = list.filter((x) => sameName(name, x.name, hom));
     return same.length === 1 ? same[0] : undefined;
   };
-  const sharedMails = (name: string): string[] => {
-    if (!ambiguousName(name, who.homonyms)) return [];
+  const sharedMails = (name: string): ISharedTo => {
+    if (!ambiguousName(name, who.homonyms)) return { emails: [], names: [], missing: [] };
     const known = homonymKnown(data);
-    return sharedEmails(name, who.homonyms, known.names.concat(dutyNames), known.homerooms, known.links, dutyPeople).emails;
+    return sharedEmails(name, who.homonyms, known.names.concat(dutyNames), known.homerooms, known.links, dutyPeople, accounts);
   };
   const chat = async (name: string, email: string | undefined, html: string): Promise<boolean> => {
     const t = findTeacher(name, email);
@@ -272,7 +278,8 @@ export function DutyView(props: IProps): React.ReactElement {
         ss
       ).map((e) => {
         const t = findTeacher(e.name);
-        return { ...e, email: t ? t.email : undefined, emails: t ? undefined : sharedMails(e.name), desc: descOf(ss, e.slot) };
+        const sh = t ? undefined : sharedMails(e.name);
+        return { ...e, email: t ? t.email : undefined, emails: sh && sh.emails, sharedMissing: sh && sh.missing, desc: descOf(ss, e.slot) };
       })
     }));
     return planReminders({
@@ -403,9 +410,10 @@ export function DutyView(props: IProps): React.ReactElement {
           {note}
         </MessageBar>
       )}
-      {(who.unknown || bareBy.length > 0) && (
+      {(who.unknown || bareBy.length > 0 || mgrDenied) && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
           {who.unknown && <div>{HOMONYM_ME_MSG}</div>}
+          {mgrDenied && <div>{HOMONYM_DENY_MSG}(지도 당번 담당자 목록에 이름만 적혀 있습니다)</div>}
           {bareBy.length > 0 && (
             <div>
               기본 이름만 적힌 칸: {bareText}. {HOMONYM_SHARED_MSG}
@@ -580,6 +588,11 @@ function MineTab(ctx: ICtx): React.ReactElement {
       <div className={styles.section}>
         <h3 className={styles.h3}>앞으로 설 당번 {mine.length > 0 && <span className={styles.countPill}>{mine.length}</span>}</h3>
         {!mine.length && <p className={styles.muted}>앞으로 잡힌 당번이 없습니다.</p>}
+        {mine.some((d) => d.shared) && (
+          <p className={styles.muted} style={{ margin: '0 0 6px' }}>
+            {HOMONYM_TAG} 표시 칸은 기본 이름만 적혀 있습니다. 괄호로 과목을 적은 뒤 변경 요청할 수 있습니다.
+          </p>
+        )}
         <div className={styles.ccCards} style={{ maxHeight: 'none' }}>
           {mine.map((d) => {
             const p = pendingOf(d);
@@ -600,9 +613,7 @@ function MineTab(ctx: ICtx): React.ReactElement {
                     </span>
                   )}
                   <span className={styles.ccStatus}>
-                    {d.shared && !p ? (
-                      <span className={styles.muted}>괄호로 과목을 적은 뒤 변경 요청할 수 있습니다</span>
-                    ) : p ? (
+                    {d.shared && !p ? null : p ? (
                       <>
                         {statusTag(p.status, p, tick)}{' '}
                         {canFinish(p) && (
@@ -2172,12 +2183,14 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
 
   const sendNow = async (): Promise<void> => {
     if (!chosen.length) return;
-    // 같은 이름 선생님인데 기본 이름만 적힌 칸: 두 분 모두에게 보낸다(메시지 끝에 안내 한 줄)
-    const both = (p: { name: string }): string[] => (ctx.findTeacher(p.name) ? [] : ctx.sharedMails(p.name));
-    const nBoth = chosen.filter((p) => both(p).length > 0).length;
+    // 같은 이름 선생님인데 기본 이름만 적힌 칸: 같은 이름 선생님 모두에게 보낸다(메시지 끝에 사람 수에 맞춘 한 줄)
+    const none: ISharedTo = { emails: [], names: [], missing: [] };
+    const both = (p: { name: string }): ISharedTo => (ctx.findTeacher(p.name) ? none : ctx.sharedMails(p.name));
+    const nBoth = chosen.filter((p) => both(p).emails.length > 0).length;
+    const nLost = chosen.reduce((a, p) => a + both(p).missing.length, 0);
     if (
       !(await ask(
-        `${kind.name} 당번 ${chosen.length}명께 지금 1:1 채팅으로 안내를 보낼까요?${nBoth ? `\n• 같은 이름 선생님 칸 ${nBoth}곳은 기본 이름만 적혀 두 분께 함께 보냅니다.` : ''}`,
+        `${kind.name} 당번 ${chosen.length}명께 지금 1:1 채팅으로 안내를 보낼까요?${nBoth ? `\n• 같은 이름 선생님 칸 ${nBoth}곳은 기본 이름만 적혀 같은 이름 선생님께 함께 보냅니다.` : ''}${nLost ? `\n• ${homonymMissingMsg(nLost)}.` : ''}`,
         '보내기'
       ))
     )
@@ -2186,12 +2199,14 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
     setResult(undefined);
     const ok: string[] = [];
     const failed: string[] = [];
+    let lost = 0;
     for (const p of chosen) {
       try {
-        const mails = both(p);
-        if (mails.length) {
-          for (const m of mails) await ctx.chat(p.name, m, withSentBoth(html(p)));
-          ok.push(`${p.name}(두 분)`);
+        const sh = both(p);
+        if (sh.emails.length) {
+          lost += sh.missing.length;
+          for (const m of sh.emails) await ctx.chat(p.name, m, withSentNote(html(p), sh.emails.length, sh.missing.length));
+          ok.push(sh.emails.length > 1 ? `${p.name}(${sh.emails.length}분)` : p.name);
           continue;
         }
         await ctx.chat(p.name, undefined, html(p));
@@ -2201,7 +2216,10 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
       }
     }
     audit('duty', '당번 안내 보내기', ok.length);
-    setResult({ ok: !failed.length, text: `채팅 ${ok.length}명 보냄.${failed.length ? ` 못 보낸 분: ${failed.join(', ')}(계정을 찾지 못함)` : ''}` });
+    setResult({
+      ok: !failed.length && !lost,
+      text: `채팅 ${ok.length}명 보냄.${failed.length ? ` 못 보낸 분: ${failed.join(', ')}(계정을 찾지 못함)` : ''}${lost ? ` ${homonymMissingMsg(lost)}.` : ''}`
+    });
     setBusy(false);
   };
 
@@ -2216,7 +2234,8 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
         .filter((e) => off.indexOf(e.name) < 0)
         .map((e): IRemindEntry => {
           const t = ctx.findTeacher(e.name);
-          return { ...e, email: t ? t.email : undefined, emails: t ? undefined : ctx.sharedMails(e.name), desc: descOf(slots, e.slot) };
+          const sh = t ? undefined : ctx.sharedMails(e.name);
+          return { ...e, email: t ? t.email : undefined, emails: sh && sh.emails, sharedMissing: sh && sh.missing, desc: descOf(slots, e.slot) };
         })
     }));
     return planReminders({
@@ -2248,7 +2267,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
           .slice()
           .sort((a, b) => b - a)
           .map(beforeLabel)
-          .join(', ')} · 평일 아침 알림 시간에 갑니다.${plan.shared ? `\n• 같은 이름 선생님 칸 ${plan.shared}곳은 기본 이름만 적혀 두 분께 함께 보냅니다(메시지 끝에 안내 한 줄).` : ''}`,
+          .join(', ')} · 평일 아침 알림 시간에 갑니다.${plan.shared ? `\n• 같은 이름 선생님 칸 ${plan.shared}곳은 기본 이름만 적혀 같은 이름 선생님께 함께 보냅니다(메시지 끝에 안내 한 줄).` : ''}${plan.missing.length ? `\n• 계정을 찾지 못해 빠지는 분: ${plan.missing.join(', ')}` : ''}`,
         '예약하기'
       ))
     )
@@ -2271,7 +2290,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
         text:
           `예약했습니다: 당번 알림 ${nTeacher}건${nCopy ? `, 담당자 사본 ${nCopy}건` : ''}.` +
           (plan.past ? ` 이미 지난 알림 ${plan.past}건은 건너뛰었습니다.` : '') +
-          (plan.shared ? ` 같은 이름 선생님 칸 ${plan.shared}곳은 두 분께 함께 보냅니다.` : '') +
+          (plan.shared ? ` 같은 이름 선생님 칸 ${plan.shared}곳은 같은 이름 선생님께 함께 보냅니다.` : '') +
           (plan.missing.length ? ` 계정을 찾지 못해 빠진 분: ${plan.missing.join(', ')}` : '')
       });
       loadItems();

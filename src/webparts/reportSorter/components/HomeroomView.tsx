@@ -12,7 +12,7 @@ import {
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData, homonymDeniedClasses, myClasses } from '../services/config';
-import { HOMONYM_CELL_MSG, HOMONYM_ME_MSG, myTeacherName } from '../services/names';
+import { HOMONYM_CELL_MSG, HOMONYM_ME_MSG, permissionWho } from '../services/names';
 import { Segment } from './LookupView';
 import { Graph, IDriveItem, friendlyError, isStatus } from '../services/graph';
 import { IHomeroom, IStudent, allNames, classFolderName, classKey, currentSchoolYear, toClassCode, toStudentId, yearFolderName } from '../services/classify';
@@ -71,7 +71,8 @@ function fmtDate(iso?: string): string {
 export function HomeroomView({ data, graph, config }: IProps): React.ReactElement {
   // 두 반 담임이면 화면 위에서 반을 고른다(1.62.0). 첫 반은 예전과 같은 myClass
   // 이름만 적힌 줄은 같은 이름 규칙(권한: 누구인지 모르면 넣지 않고 안내)
-  const who = React.useMemo(() => myTeacherName(data), [data]);
+  // 담임 반 열기는 권한이라 엄격하게(연결표까지 보고, 괄호 이름 줄은 내 계정이 그 이름으로 확인됐을 때만)
+  const who = React.useMemo(() => permissionWho(data), [data]);
   const classes = React.useMemo(() => myClasses(data.homerooms, data.me, data.myClass, who), [data.homerooms, data.me, data.myClass, who]);
   const deniedClasses = React.useMemo(() => homonymDeniedClasses(data.homerooms, who).filter((h) => !classes.some((c) => c.grade === h.grade && c.cls === h.cls)), [data.homerooms, who, classes]);
   const [pickedClass, setPickedClass] = React.useState<string | undefined>();
@@ -146,7 +147,7 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
 
   const deniedEl = deniedClasses.length > 0 && (
     <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-      {who.unknown ? HOMONYM_ME_MSG : HOMONYM_CELL_MSG} 담임 명단에 이름만 적힌 반({deniedClasses.map((h) => `${h.grade}학년 ${h.cls}반 ${h.teacherName}`).join(', ')})은 누구 반인지 몰라 열지 않습니다. 담임 명단에 담임 이메일을 적어 달라고 관리자에게 알려 주세요.
+      {who.unknown || deniedClasses.some((h) => /[(（]/.test(h.teacherName)) ? HOMONYM_ME_MSG : HOMONYM_CELL_MSG} 담임 명단에 이름만 적힌 반({deniedClasses.map((h) => `${h.grade}학년 ${h.cls}반 ${h.teacherName}`).join(', ')})은 누구 반인지 몰라 열지 않습니다. 담임 명단에 담임 이메일을 적어 달라고 관리자에게 알려 주세요.
     </MessageBar>
   );
 

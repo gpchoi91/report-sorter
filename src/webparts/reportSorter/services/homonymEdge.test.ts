@@ -204,13 +204,13 @@ describe('같은 이름 선생님: 이름 → 계정(채팅·알림)', () => {
     const hrs = [{ grade: 2, cls: 3, teacherName: '김영수(국어)', teacherEmail: 'kor@x' }] as never;
     const tt = { byId: { '20301': { id: '20301', courses: [course('김영수(국어)'), course('김영수(수학)'), course('김영수')] } } } as never;
     const r = enrollRecipients([ent('20301')], hrs, tt, links);
+    // 2회차 I2: 기본 이름만 적힌 교과 '김영수'는 같은 이름 선생님 모두에게(알림 원칙) — 따로 '모름' 줄이 남지 않는다
     expect(r.map((x) => [x.name, x.email || '', !!x.unknown])).toEqual([
-      ['김영수', '', true],
       ['김영수(국어)', 'kor@x', false],
       ['김영수(수학)', 'math@x', false]
     ]);
     // 담임이 같은 과목 수업도 하면 한 분(담임)으로
-    expect(r[1].items.map((x) => x.why)).toEqual(['담임']);
+    expect(r[0].items.map((x) => x.why)).toEqual(['담임']);
   });
 
   it('학적변동 1:1 알림: 같은 이름이 없으면 예전처럼 괄호를 떼고 합친다', () => {
@@ -329,6 +329,7 @@ describe('같은 이름 선생님: 안내·관리 탭', () => {
 import {
   HOMONYM_SENT_BOTH,
   HOMONYM_SHARED_MSG,
+  homonymSentNote,
   applyHomonymEdits,
   deniedByHomonym,
   isMeStrict,
@@ -472,10 +473,12 @@ describe('1회차 X팀 핵심 원칙: 알림은 두 분 모두에게 + 끝에 �
     });
     expect(plan.shared).toBe(1);
     expect(plan.missing).toEqual([]);
-    const both = plan.items.filter((x) => x.Message.indexOf(HOMONYM_SENT_BOTH) >= 0);
+    // 2회차: 끝 문구는 사람 수에 맞게
+    const note = homonymSentNote(2);
+    expect(note).toBe('(같은 이름 선생님 2분께 함께 보냈습니다)');
+    const both = plan.items.filter((x) => x.Message.indexOf(note) >= 0);
     expect(both.map((x) => x.ToEmail).sort()).toEqual(['kor@x', 'kor@x', 'math@x', 'math@x']);
-    expect(plan.items.find((x) => x.ToEmail === 'p@x')!.Message.indexOf(HOMONYM_SENT_BOTH)).toBe(-1);
-    expect(HOMONYM_SENT_BOTH).toBe('(같은 이름 선생님이 있어 두 분께 함께 보냈습니다)');
+    expect(plan.items.find((x) => x.ToEmail === 'p@x')!.Message.indexOf('같은 이름')).toBe(-1);
   });
   it('수업 변경: 기본 이름 안내를 괄호 이름별로 나누고(있으면 합침) 안내·당일 알림 끝에 한 줄', () => {
     const list: INotice[] = [
@@ -487,7 +490,7 @@ describe('1회차 X팀 핵심 원칙: 알림은 두 분 모두에게 + 끝에 �
     expect(out[0]).toMatchObject({ shared: true, roles: ['original', 'changed'], byDate: { '2026-12-22': ['3교시'], '2026-12-21': ['2교시 1반'] } });
     expect(noticeHtml(out[1], '', '', '앱').indexOf(HOMONYM_SENT_BOTH)).toBeGreaterThan(0);
     expect(reminderHtml(out[1], '2026-12-21', '담당').indexOf(HOMONYM_SENT_BOTH)).toBeGreaterThan(0);
-    expect(noticeHtml(list[1], '', '', '앱').indexOf(HOMONYM_SENT_BOTH)).toBe(-1);
+    expect(noticeHtml(list[1], '', '', '앱').indexOf('같은 이름')).toBe(-1);
   });
 });
 
@@ -514,9 +517,14 @@ describe('1회차 X팀 핵심 원칙: 권한은 엄격하게(I1·C3·I6)', () =>
     const w2 = resolveMyName(meK, [], withMail, links);
     expect(myClasses(withMail, meK, undefined, w2).map((h) => `${h.grade}-${h.cls}`)).toEqual(['1-9', '2-2']);
   });
-  it('같은 이름이 없으면 괄호만 다른 이름 줄도 내 반(예전처럼), 다른 이름은 아님', () => {
+  it('괄호 이름만 적힌 담임 줄(이메일 없음)은 내가 그 괄호 이름으로 확인됐을 때만 내 반(2회차 C2), 다른 이름은 아님', () => {
     const me = { displayName: '홍길동', mail: 'h@x' };
-    expect(myClasses(rows, me).map((h) => h.cls)).toEqual([3]);
+    // 확인 안 됨: 열지 않고 안내
+    expect(myClasses(rows, me).map((h) => h.cls)).toEqual([]);
+    expect(homonymDeniedClasses(rows, resolveMyName(me, [], rows)).map((h) => h.cls)).toEqual([3]);
+    // 연결표·계정 표시 이름의 괄호로 확인되면 내 반
+    expect(myClasses(rows, me, undefined, resolveMyName(me, [], rows, [{ name: '홍길동(담임)', email: 'h@x' }])).map((h) => h.cls)).toEqual([3]);
+    expect(myClasses(rows, { displayName: '홍길동(담임)', mail: 'h@x' }).map((h) => h.cls)).toEqual([3]);
     expect(isMeStrict('홍길동 영어', resolveMyName(me, []))).toBe(false);
   });
   it('담당자 판정: 이메일은 이메일로, 이름만이면 같은 이름 규칙(모르면 불허 + 안내)', () => {
@@ -583,5 +591,209 @@ describe('1회차 X팀: 반 폴더 담임 비교는 괄호 뗀 이름(C 낮음)'
     expect(pickClassFolder(['103(김영수)', '104(이진)'], hr, false)).toBe('103(김영수)');
     expect(rosterMismatches(['103(김영수)'], [hr])).toEqual([]);
     expect(rosterMismatches(['103(박옛날)'], [hr]).length).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------- 1.62 검토 2회차 반영(X팀)
+import { homonymMissingMsg, permissionWho, strictHomonyms } from './names';
+import { managerWho } from './config';
+import { sharedNote } from './classChange';
+import { mergeExamTargets } from './examSend';
+import { NOTIFY_HOMONYM_MSG, IClassResult, notifyTeachers } from './processor';
+import { enrollChatHtml } from './enrollNotify';
+
+describe('2회차 X팀 원칙 보강: 같은 이름 칸은 같은 이름 선생님 모두에게, 못 찾은 분은 결과에(C1)', () => {
+  const hr = [{ teacherName: '김영수(국어)', teacherEmail: 'kor@x' }];
+  const names = ['김영수(국어)', '김영수(수학)'];
+  it('계정 목록을 못 읽었으면 아는 분께만 + 빠진 분(괄호 이름)', () => {
+    expect(sharedEmails('김영수', ['김영수'], names, hr)).toEqual({ emails: ['kor@x'], names: ['김영수(국어)'], missing: ['김영수(수학)'] });
+  });
+  it('계정 목록을 읽었으면 같은 기본 이름의 선생님 계정 모두(괄호 없는 표시 이름도), 빠진 분 없음', () => {
+    const accounts = [
+      { name: '김영수', displayName: '김영수', email: 'kor@x' },
+      { name: '김영수', displayName: '김영수', email: 'MATH@x' },
+      { name: '박철수', displayName: '박철수', email: 'p@x' }
+    ];
+    expect(sharedEmails('김영수', ['김영수'], names, hr, [], [], accounts)).toEqual({ emails: ['kor@x', 'math@x'], names: ['김영수(국어)', '김영수'], missing: [] });
+    // 세 분인데 계정은 두 개뿐: 한 분이 빠진 것으로 센다
+    expect(sharedEmails('김영수', ['김영수'], names.concat('김영수(과학)'), hr, [], [], accounts).missing.length).toBe(1);
+  });
+  it('아무도 연결되지 않은 첫 과도기: 명단에 기본 이름 + 이메일로 적힌 줄도 받는 분(C6)', () => {
+    const people = [{ name: '김영수', email: 'a@x' }, { name: '김영수', email: 'b@x' }];
+    expect(sharedEmails('김영수', ['김영수'], names, [], [], people).emails).toEqual(['a@x', 'b@x']);
+  });
+  it('끝 문구는 사람 수에 맞게, 한 분께만 가면 붙이지 않음, 빠진 분은 결과 문구로', () => {
+    expect(homonymSentNote(3)).toBe('(같은 이름 선생님 3분께 함께 보냈습니다)');
+    expect(homonymSentNote(1)).toBe('');
+    expect(homonymSentNote(1, 1)).toBe('(같은 이름 선생님 중 1분께는 계정을 찾지 못해 보내지 못했습니다)');
+    expect(homonymSentNote(2, 1)).toBe('(같은 이름 선생님 2분께 함께 보냈습니다. 같은 이름 선생님 중 1분께는 계정을 찾지 못해 보내지 못했습니다)');
+    expect(homonymMissingMsg(1)).toBe('같은 이름 선생님 중 1분께는 보내지 못했습니다(계정을 찾지 못함)');
+    expect(homonymMissingMsg(0)).toBe('');
+  });
+  it('당번 예약 알림: 못 찾은 분은 결과의 빠진 분에 들어가고 문구는 사람 수대로', () => {
+    const plan = planDutyReminders({
+      kind: DUTY_KINDS[0],
+      days: [{ date: '2026-12-21', entries: [{ slot: '감독 1', name: '김영수', emails: ['kor@x'], sharedMissing: ['김영수(수학)'] }] }],
+      befores: [1],
+      cc: [],
+      today: '2026-12-01',
+      sender: '담당',
+      html: (e) => `<p>${e.name}</p>`,
+      ccHtml: () => ''
+    });
+    expect(plan.items.map((x) => x.ToEmail)).toEqual(['kor@x']);
+    expect(plan.missing).toEqual(['김영수(수학)']);
+    expect(plan.items[0].Message).toContain('1분께는 계정을 찾지 못해');
+    expect(plan.items[0].Message).not.toContain('두 분');
+  });
+  it('수업 변경: 계정을 못 찾은 괄호 이름은 받는 사람 표에 남고(지우지 않음), 계정이 정해진 분은 이메일로', () => {
+    const base: INotice = { name: '김영수', roles: ['changed'], byDate: { '2026-12-21': ['2교시 1반'] }, classes: {} };
+    const out = splitSharedNotice([base], base, [{ name: '김영수(국어)', email: 'kor@x' }, { name: '김영수(m@x)', email: 'm@x', greet: '김영수' }, '김영수(과학)'], { sent: 2, missing: 1 });
+    expect(out.map((n) => [n.name, n.email || ''])).toEqual([
+      ['김영수(과학)', ''],
+      ['김영수(국어)', 'kor@x'],
+      ['김영수(m@x)', 'm@x']
+    ]);
+    expect(noticeHtml(out[2], '{이름} 선생님께', '', '앱')).toContain('김영수 선생님께');
+    expect(sharedNote(out[1])).toBe('(같은 이름 선생님 2분께 함께 보냈습니다. 같은 이름 선생님 중 1분께는 계정을 찾지 못해 보내지 못했습니다)');
+  });
+  it('수업 변경: 이미 있던 괄호 이름 안내에 합치면 문구가 그 사실을 말한다(중복 문구 정리)', () => {
+    const own: INotice = { name: '김영수(국어)', roles: ['original'], byDate: { '2026-12-22': ['3교시'] }, classes: {} };
+    const bare: INotice = { name: '김영수', roles: ['changed'], byDate: { '2026-12-21': ['2교시'] }, classes: {} };
+    const out = splitSharedNotice([own, bare], bare, ['김영수(국어)', '김영수(수학)'], { sent: 2, missing: 0 });
+    expect(sharedNote(out[0])).toBe('(같은 이름 선생님 칸(기본 이름만 적힌 칸)의 안내가 함께 들어 있습니다. 같은 이름 선생님 2분께 함께 보냈습니다)');
+    expect(sharedNote(out[1])).toBe('(같은 이름 선생님 2분께 함께 보냈습니다)');
+  });
+  it('시험 감독: 같은 계정은 이메일로 하나(중복 발송·예약 제목 중복 없음), 감독 줄은 합침(I3)', () => {
+    const t = (email: string): { email: string } => ({ email });
+    const r = mergeExamTargets([
+      { p: { name: '김영수', duties: [{ period: 1, text: '1교시 정감독' }] }, t: t('kor@x'), shared: { sent: 2, missing: 0 } },
+      { p: { name: '김영수', duties: [{ period: 1, text: '1교시 정감독' }] }, t: t('math@x'), shared: { sent: 2, missing: 0 } },
+      { p: { name: '김영수(국어)', duties: [{ period: 2, text: '2교시 부감독' }] }, t: t('KOR@x') },
+      { p: { name: '이진', duties: [] } }
+    ]);
+    expect(r.map((x) => [x.p.name, x.t ? x.t.email : '', x.p.duties.length])).toEqual([
+      ['김영수(국어)', 'kor@x', 2],
+      ['김영수', 'math@x', 1],
+      ['이진', '', 0]
+    ]);
+    expect(r[0].merged).toBe(true);
+    // 확인창 '개인 채팅 N명' = 계정 수
+    expect(r.filter((x) => !!x.t).length).toBe(2);
+  });
+});
+
+describe('2회차 X팀: 권한 판정은 어느 근거로든 같은 이름이면 엄격(I1·C7·C2)', () => {
+  const cfg: IAppConfig = { ...DEFAULT_CONFIG, feedbackEmail: 'admin@x' };
+  const meOf = (mail: string): { id: string; displayName: string; mail: string; userPrincipalName: string } => ({ id: mail, displayName: '김영수', mail, userPrincipalName: mail });
+  const bareMgr = { classChangeManagers: [{ name: '김영수' }], duty: { managers: { [DUTY_KINDS[0].key]: [{ name: '김영수' }] } } };
+  it('같은 이름 근거 모으기: 연결표 이름·이메일 수·학교 계정 목록', () => {
+    expect(strictHomonyms(['김영수(국어)'], [{ name: '김영수(수학)', email: 'm@x' }])).toEqual(['김영수']);
+    expect(strictHomonyms(['김영수'], [], [], [], [{ name: '김영수', email: 'a@x' }, { name: '김영수', email: 'b@x' }])).toEqual(['김영수']);
+    expect(strictHomonyms(['김영수'], [], [], [{ name: '김영수', email: 'a@x' }, { name: '김영수', email: 'A@x' }])).toEqual([]);
+  });
+  it('당번표에만 같은 이름이 있으면(괄호는 당번표) 이름만 적힌 담당자는 두 분 모두 불허 + 안내', () => {
+    const data = { homerooms: [] as IHomeroom[], timetable: undefined, settings: bareMgr, me: meOf('kor@x') };
+    const w = managerWho(data as never, { names: ['김영수(국어)', '김영수(수학)'] });
+    expect(isDutyManager(cfg, data as never, '김영수', undefined, w)).toBe(false);
+    expect(dutyManagerDenied(cfg, data as never, '김영수', w)).toBe(true);
+    // 당번 선생님 시트 이메일로 내가 정해지면 괄호 이름 담당자는 허용
+    const paren = { ...data, settings: { duty: { managers: { [DUTY_KINDS[0].key]: [{ name: '김영수(국어)' }] } } } };
+    const w2 = managerWho(paren as never, { names: ['김영수(국어)', '김영수(수학)'], people: [{ name: '김영수(국어)', email: 'kor@x' }] });
+    expect(isDutyManager(cfg, paren as never, '김영수', undefined, w2)).toBe(true);
+  });
+  it('연결표만 있고 파일은 모두 기본 이름: 이름만 적힌 담당자는 불허(D 시나리오)', () => {
+    const data = {
+      homerooms: [] as IHomeroom[],
+      timetable: undefined,
+      settings: { ...bareMgr, homonyms: [{ name: '김영수(국어)', email: 'kor@x' }, { name: '김영수(수학)', email: 'math@x' }] },
+      me: meOf('kor@x')
+    };
+    expect(isClassChangeManager(cfg, data as never, '김영수')).toBe(false);
+    expect(isDutyManager(cfg, data as never, '김영수')).toBe(false);
+    // 학교 계정 목록에 같은 표시 이름이 둘 이상이어도 불허
+    const plain = { homerooms: [] as IHomeroom[], timetable: undefined, settings: bareMgr, me: meOf('kor@x') };
+    const accounts = [{ name: '김영수', email: 'kor@x' }, { name: '김영수', email: 'math@x' }];
+    expect(isClassChangeManager(cfg, plain as never, '김영수', managerWho(plain as never, { accounts }))).toBe(false);
+    // 같은 이름 근거가 없으면 예전 그대로
+    expect(isClassChangeManager(cfg, plain as never, '김영수', managerWho(plain as never, { accounts: accounts.slice(0, 1) }))).toBe(true);
+  });
+  it('담임 명단에 한 분만 괄호로 적히고 이메일이 없으면 그 괄호 이름으로 확인된 분에게만 반이 열린다(C2)', () => {
+    const rows: IHomeroom[] = [{ grade: 1, cls: 3, teacherName: '김영수(국어)' }];
+    const tt = { courses: [{ teacher: '김영수' }] } as never;
+    const links = [{ name: '김영수(수학)', email: 'math@x' }];
+    const mathWho = permissionWho({ homerooms: rows, timetable: tt, settings: { homonyms: links } as never, me: meOf('math@x') });
+    expect(myClasses(rows, meOf('math@x'), undefined, mathWho)).toEqual([]);
+    // 연결 없는 김영수: 열지 않고 안내
+    const noneWho = permissionWho({ homerooms: rows, timetable: tt, settings: {} as never, me: meOf('x@x') });
+    expect(myClasses(rows, meOf('x@x'), undefined, noneWho)).toEqual([]);
+    expect(homonymDeniedClasses(rows, noneWho).map((h) => h.cls)).toEqual([3]);
+    // 국어 선생님이 연결표로 확인되면 열린다
+    const korWho = permissionWho({ homerooms: rows, timetable: tt, settings: { homonyms: [{ name: '김영수(국어)', email: 'kor@x' }] } as never, me: meOf('kor@x') });
+    expect(myClasses(rows, meOf('kor@x'), undefined, korWho).map((h) => h.cls)).toEqual([3]);
+  });
+});
+
+describe('2회차 X팀: 학적 알림·보고서 올리기 알림·이름 칸 나누기(C5·I2·I4·C 낮음)', () => {
+  const ent = (id: string): IEnrollEntry => ({ kind: '전출', id, name: '갑', birth: '', from: '', to: '', outDate: '2026-12-01', inDate: '', reason: '', neis: '', teacher: '' }) as IEnrollEntry;
+  const course = (teacher: string): object => ({ key: teacher, grade: 2, block: 'B', section: 1, subject: '화작', short: '화작', teacher, room: '', course: '', remark: '', students: [] });
+  it('학적 알림: 연결표 이름은 같은 이름 묶음을 만들지 않는다(C5)', () => {
+    const hrs = [{ grade: 2, cls: 3, teacherName: '김영수(국어)', teacherEmail: 'kor@x' }] as never;
+    const tt = { byId: { '20301': { id: '20301', courses: [course('김영수')] } } } as never;
+    const r = enrollRecipients([ent('20301')], hrs, tt, [{ name: '김영수(수학)', email: 'old@x' }]);
+    expect(r.every((x) => !x.unknown)).toBe(true);
+  });
+  it('학적 알림: 기본 이름만 적힌 교과 선생님은 같은 이름 선생님 모두에게 + 끝 문구, 못 찾은 분은 모름 줄(I2)', () => {
+    const hrs = [{ grade: 1, cls: 1, teacherName: '박철수', teacherEmail: 'p@x' }] as never;
+    const tt = { byId: { '20301': { id: '20301', courses: [course('김영수')] } }, courses: [course('김영수(국어)'), course('김영수(수학)'), course('김영수(과학)')] } as never;
+    const r = enrollRecipients([ent('20301')], hrs, tt, [{ name: '김영수(국어)', email: 'kor@x' }, { name: '김영수(수학)', email: 'math@x' }]);
+    expect(r.map((x) => [x.name, x.email || '', !!x.unknown])).toEqual([
+      ['김영수(과학)', '', true],
+      ['김영수(국어)', 'kor@x', false],
+      ['김영수(수학)', 'math@x', false]
+    ]);
+    expect(enrollChatHtml(r[1], { appName: '앱', byName: '담당' })).toContain('같은 이름 선생님 2분께 함께 보냈습니다');
+  });
+  it('이름 칸 나누기: 괄호 앞 낱말이 여럿(3글자 이상)이면 나누고, 괄호 없는 여러 낱말은 낱말마다만', () => {
+    expect(splitNameCell('김영수 박철수(수학)')).toEqual(['김영수', '박철수(수학)']);
+    expect(splitNameCell('김영연 박철수')).toEqual(['김영연', '박철수']);
+    expect(splitNameCell('김영수 (국어)')).toEqual(['김영수(국어)']);
+  });
+  it('보고서 올리기 담임 알림: 내 반(두 반 담임)은 보내지 않고, 이메일 없는 괄호 줄은 연결표로, 같은 이름이라 모르면 보내지 않음(I4·C 낮음)', async () => {
+    const found: string[] = [];
+    const sent: string[] = [];
+    const graph = {
+      findUser: async (email?: string, name?: string) => {
+        found.push(`${email || ''}|${name || ''}`);
+        return email || name ? { id: email || name || '', displayName: name || '' } : undefined;
+      },
+      sendOneOnOne: async (_me: string, other: string) => {
+        sent.push(other);
+      }
+    };
+    const homerooms: IHomeroom[] = [
+      { grade: 1, cls: 1, teacherName: '김영수', teacherEmail: 'me@x' },
+      { grade: 1, cls: 2, teacherName: '김영수' },
+      { grade: 1, cls: 3, teacherName: '이진(국어)' },
+      { grade: 1, cls: 4, teacherName: '박철수' }
+    ];
+    const res = (cls: number): IClassResult => ({ grade: 1, cls, uploaded: 1, students: ['a'], notified: false, errors: [] });
+    const results = [res(1), res(2), res(3), res(4)];
+    await notifyTeachers(
+      {
+        graph: graph as never,
+        homerooms,
+        me: { id: 'me', displayName: '김영수', mail: 'me@x', userPrincipalName: 'me@x' },
+        onLog: () => undefined,
+        myClasses: [{ grade: 1, cls: 1 }, { grade: 1, cls: 2 }],
+        homonyms: ['박철수'],
+        links: [{ name: '이진(국어)', email: 'jin@x' }]
+      },
+      [{ activity: '독서', results }]
+    );
+    expect(results.map((r) => r.notified)).toEqual(['self', 'self', true, false]);
+    expect(found).toEqual(['jin@x|']);
+    expect(sent).toEqual(['jin@x']);
+    expect(results[3].errors[0]).toContain(NOTIFY_HOMONYM_MSG);
   });
 });

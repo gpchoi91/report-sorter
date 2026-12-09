@@ -11,7 +11,7 @@ import { IAppData, classChangeManagerDenied, effectiveAdmins, featureState, isAd
 import { friendlyError } from '../services/graph';
 import { AdminView, DEFAULT_SOON } from './AdminView';
 import { shortName } from '../services/classify';
-import { HOMONYM_DENY_MSG, HOMONYM_ME_MSG, myTeacherName } from '../services/names';
+import { HOMONYM_DENY_MSG, HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, myTeacherName, permissionWho } from '../services/names';
 import { UploadView } from './UploadView';
 import { HomeroomView } from './HomeroomView';
 import { LookupView } from './LookupView';
@@ -304,7 +304,12 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   // 같은 이름 선생님: 내가 누구인지(처음 화면 맨 위 안내 한 번), 이름만 적힌 담당자 항목을 판정하지 못했는지
   const myWho = React.useMemo(() => (data ? myTeacherName(data) : undefined), [data]);
   const managerDenied = !!data && !admin && (classChangeManagerDenied(props.config, data, myName) || dutyManagerDenied(props.config, data, myName));
-  const myCls = React.useMemo(() => (data && myWho ? myClasses(data.homerooms, data.me, data.myClass, myWho) : []), [data, myWho]);
+  // 내 반(권한)은 엄격하게: 연결표 이름까지 같은 이름 근거로 보고, 괄호 이름 줄은 내 계정이 그 이름으로 확인됐을 때만(C2)
+  const permWho = React.useMemo(() => (data ? permissionWho(data) : undefined), [data]);
+  const myCls = React.useMemo(() => (data && permWho ? myClasses(data.homerooms, data.me, data.myClass, permWho) : []), [data, permWho]);
+  // 오늘 한눈에 카드가 '⚠ 같은 이름'을 보이면 맨 위 안내도 반드시 보이게(C4: 조건 통일)
+  const [cardHom, setCardHom] = React.useState<{ unknown: boolean; shared: boolean }>({ unknown: false, shared: false });
+  const onCardHom = React.useCallback((h: { unknown: boolean; shared: boolean }) => setCardHom((p) => (p.unknown === h.unknown && p.shared === h.shared ? p : h)), []);
   /** 담당자가 있는 기능: 그 기능의 담당자인지 */
   const managerOf = (key: Role): boolean => (key === 'classChange' ? manager : key === 'duty' ? dutyManager : false);
   /** 타일 상태: open = 쓸 수 있음, paused = '점검 중' 회색 타일, hidden = 안 보임 */
@@ -458,9 +463,14 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 관리자 목록에 이름만 적혀 있어 관리 권한을 확인하지 못했습니다. 다른 관리자에게 이메일로 다시 지정해 달라고 해 주세요.
               </MessageBar>
             )}
-            {(myWho!.unknown || managerDenied) && (
+            {(myWho!.unknown || managerDenied || cardHom.unknown || cardHom.shared) && (
               <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-                {myWho!.unknown && <div>{HOMONYM_ME_MSG}</div>}
+                {(myWho!.unknown || cardHom.unknown) && <div>{HOMONYM_ME_MSG}</div>}
+                {cardHom.shared && (
+                  <div>
+                    {HOMONYM_TAG}: {HOMONYM_SHARED_MSG}
+                  </div>
+                )}
                 {managerDenied && <div>{HOMONYM_DENY_MSG}(지도 당번·수업 변경 담당자 목록에 이름만 적혀 있습니다)</div>}
               </MessageBar>
             )}
@@ -496,6 +506,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               hidden={todayHidden}
               onOpen={(key) => choose(key as Role)}
               forceOpen={linkFeature === 'today'}
+              onHomonym={onCardHom}
             />
             {mySettings && (
               <Sheet title="⚙️ 내 설정" onClose={() => setMySettings(false)} width={560}>
