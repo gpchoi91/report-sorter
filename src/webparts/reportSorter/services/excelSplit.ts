@@ -6,7 +6,8 @@ import {
   classKey,
   findClassOnly,
   findStudentByName,
-  findStudentRefs
+  findStudentRefs,
+  lookupStudent
 } from './classify';
 import { toArrayBuffer } from './graph';
 import { loadJSZip } from './zip';
@@ -213,7 +214,8 @@ function headerCols(ws: Worksheet, headerRow: number): { index: number; title: s
 }
 
 function lookup(roster: IStudent[], r: IStudentRef): IStudent | IStudentRef {
-  return roster.find((s) => s.grade === r.grade && s.cls === r.cls && s.num === r.num) || r;
+  // 같은 학번이 명단에 둘 이상이면(전학생 행이 남음) 이름을 붙이지 않는다
+  return lookupStudent(roster, r).student;
 }
 
 /** 한 행에서 학생을 찾는다 */
@@ -302,6 +304,12 @@ export function analyzeSheet(ws: Worksheet, roster: IStudent[], chosenCol: numbe
 
   if (hits.length >= 2 && distinct.size >= 2) {
     return { name: ws.name, mode: 'rows', headerRow, columns: cols, chosenCol, hits, unassignedRows: unassigned };
+  }
+
+  // 머리글이 있는 표에서 한 행만 학번이 읽히고 못 읽은 행이 더 있으면, 여러 반이 섞였을 수 있다.
+  // 시트 이름에 반·학생이 적혀 있지 않으면 시트 전체를 한 반으로 보내지 않고 학번 열을 고르게 한다
+  if (!chosenCol && headerRow > 0 && hits.length === 1 && unassigned.length > 0 && !findStudentRefs(ws.name).length && !findClassOnly(ws.name)) {
+    return { name: ws.name, mode: 'unknown', headerRow, columns: cols, chosenCol, hits, unassignedRows: unassigned };
   }
 
   // 시트 전체가 한 학생(또는 한 반)

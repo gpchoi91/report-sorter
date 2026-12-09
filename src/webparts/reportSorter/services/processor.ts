@@ -7,6 +7,9 @@ import {
   IClassifyResult,
   classKey,
   classifyPath,
+  cutText,
+  findClassOnly,
+  isUsableName,
   sanitizeName,
   shortName,
   toClassCode,
@@ -61,7 +64,12 @@ let seq = 0;
 const newId = (): string => `i${++seq}`;
 
 function fromClassify(f: IInputFile, roster: IStudent[]): IPlanItem {
-  const c = classifyPath(f.path, roster);
+  let c = classifyPath(f.path, roster);
+  // zip 안 경로로 반을 못 찾으면 zip 파일 이름의 반 표기("1학년 1반.zip")를 쓴다(학생 학번은 보지 않음)
+  if (c.reason === 'none' && f.fromZip) {
+    const z = findClassOnly(f.fromZip.replace(/\.zip$/i, ''));
+    if (z) c = { grade: z.grade, cls: z.cls, reason: 'class' };
+  }
   return {
     id: newId(),
     source: f.fromZip ? `${f.fromZip} › ${f.path}` : f.path,
@@ -69,7 +77,7 @@ function fromClassify(f: IInputFile, roster: IStudent[]): IPlanItem {
     data: f.data,
     grade: c.grade,
     cls: c.cls,
-    students: c.student ? [c.student] : [],
+    students: c.students || (c.student ? [c.student] : []),
     reason: c.reason
   };
 }
@@ -110,6 +118,9 @@ export async function buildPlan(files: File[], roster: IStudent[], onStatus?: (s
       warnings.push(`${path}: 빈 파일(0바이트)이라 뺐습니다.`);
       continue;
     }
+    if (/\.(alz|egg|7z|rar|tar|gz|tgz|bz2|xz)$/i.test(f.name)) {
+      warnings.push(`${path}: zip이 아닌 압축 파일은 풀지 못합니다. zip으로 다시 압축해 올려 주세요.`);
+    }
     if (/\.zip$/i.test(f.name)) {
       let inner: IInputFile[];
       try {
@@ -121,6 +132,9 @@ export async function buildPlan(files: File[], roster: IStudent[], onStatus?: (s
         continue;
       }
       if (!inner.length) warnings.push(`${path}: 압축 파일 안에 파일이 없습니다.`);
+      inner
+        .filter((x) => /\.zip$/i.test(x.name))
+        .forEach((x) => warnings.push(`${path} › ${x.path}: zip 안의 zip이 너무 깊어 풀지 않았습니다. 풀어서 다시 올려 주세요.`));
       const dir = path.indexOf('/') >= 0 ? path.slice(0, path.lastIndexOf('/') + 1) : '';
       inputs.push(...inner.map((x) => ({ ...x, path: dir + x.path })));
     } else inputs.push({ path, name: f.name, data });
@@ -558,7 +572,7 @@ export async function recordMissing(
   return missLabels(students, r.added.map((x) => String(x[0])));
 }
 
-function nowStamp(): string {
+export function nowStamp(): string {
   const d = new Date();
   const p = (n: number): string => (n < 10 ? `0${n}` : String(n));
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}${p(d.getMinutes())}`;
@@ -578,7 +592,7 @@ export function fitPath(folder: string, fileName: string, max: number = MAX_PATH
   // tail(예: '_10415')은 줄이더라도 꼭 남긴다
   if (stem.length + tail.length + ext.length <= room) return `${folder}/${stem}${tail}${ext}`;
   const keep = Math.max(8, room - ext.length - tail.length);
-  return `${folder}/${stem.slice(0, keep).trim()}${tail}${ext}`;
+  return `${folder}/${cutText(stem, keep).trim()}${tail}${ext}`;
 }
 
 /** '보고서.hwp' + '10415' → '보고서_10415.hwp' */
@@ -589,6 +603,8 @@ export function withSuffix(fileName: string, suffix: string): string {
 
 /** 내용 비교는 이 크기까지만(넘으면 다른 파일로 보고 따로 보관) */
 const SAME_CHECK_MAX = 30 * 1024 * 1024;
+/** 'rename'으로 생긴 '이름 N' 파일을 몇 개까지 살펴볼지 */
+const SIBLING_CHECK_MAX = 30;
 
 function sameBytes(a: ArrayBuffer, b: ArrayBuffer): boolean {
   if (a.byteLength !== b.byteLength) return false;
@@ -612,15 +628,28 @@ export async function uploadOnce(
     return { item: await graph.upload(driveId, path, data, 'fail'), existed: false };
   } catch (e) {
     if (!isStatus(e, 409)) throw e;
-    const cur = await graph.getItemByPath(driveId, path);
-    if (cur && cur.size === data.byteLength && data.byteLength <= SAME_CHECK_MAX) {
-      let same = false;
+    const same = async (p: string): Promise<IDriveItem | undefined | false> => {
+      const cur = await graph.getItemByPath(driveId, p);
+      if (!cur) return false; // 그 이름의 파일이 없음
+      if (cur.size !== data.byteLength || data.byteLength > SAME_CHECK_MAX) return undefined;
       try {
-        same = sameBytes(await graph.downloadItem(cur, driveId), data);
+        return sameBytes(await graph.downloadItem(cur, driveId), data) ? cur : undefined;
       } catch {
-        same = false;
+        return undefined;
       }
-      if (same) return { item: cur, existed: true };
+    };
+    const first = await same(path);
+    if (first) return { item: first, existed: true };
+    // 예전에 'rename'으로 저장된 '이름 1.hwp', '이름 2.hwp' …도 살펴본다(다시 시도할 때마다 쌓이지 않게)
+    const dot = path.lastIndexOf('.');
+    const slash = path.lastIndexOf('/');
+    const hasExt = dot > slash + 1;
+    const stem = hasExt ? path.slice(0, dot) : path;
+    const ext = hasExt ? path.slice(dot) : '';
+    for (let k = 1; k <= SIBLING_CHECK_MAX; k++) {
+      const hit = await same(`${stem} ${k}${ext}`);
+      if (hit === false) break;
+      if (hit) return { item: hit, existed: true };
     }
     return { item: await graph.upload(driveId, path, data, 'rename'), existed: false };
   }
@@ -630,9 +659,11 @@ export async function uploadOnce(
 export async function backupOriginals(
   o: Pick<IRunOptions, 'graph' | 'driveId' | 'rootFolder' | 'year' | 'activity' | 'me' | 'onLog'>,
   files: { path: string; data: () => Promise<ArrayBuffer> }[],
-  onEach?: () => void
+  onEach?: () => void,
+  /** 백업 폴더 이름의 일시(다시 시도할 때 같은 값을 넘기면 같은 폴더에 이어서 보관) */
+  stamp?: string
 ): Promise<{ saved: number; folderUrl?: string; errors: string[] }> {
-  const base = `${o.rootFolder}/${yearFolderName(o.year)}/${BACKUP_FOLDER}/${sanitizeName(o.activity)}/${nowStamp()} ${sanitizeName(shortName(o.me.displayName))}`;
+  const base = `${o.rootFolder}/${yearFolderName(o.year)}/${BACKUP_FOLDER}/${sanitizeName(o.activity) || '활동'}/${stamp || nowStamp()} ${sanitizeName(shortName(o.me.displayName))}`;
   const out: { saved: number; folderUrl?: string; errors: string[] } = { saved: 0, errors: [] };
   try {
     const folder = await o.graph.ensureFolder(o.driveId, base);
@@ -662,6 +693,8 @@ export async function backupOriginals(
 }
 
 export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClassResult[]> {
+  // '???'처럼 쓸 수 있는 글자가 없으면 반 폴더 바로 아래에 저장되므로 아예 시작하지 않는다
+  if (!isUsableName(o.activity)) throw new Error(`활동명 '${o.activity}'에는 폴더 이름으로 쓸 수 있는 글자가 없습니다. 활동명을 바꿔 주세요.`);
   const activity = sanitizeName(o.activity);
   const groups = new Map<string, IPlanItem[]>();
   items.forEach((i) => {
