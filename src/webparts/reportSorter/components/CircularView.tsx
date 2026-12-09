@@ -770,6 +770,8 @@ function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }
 
   const preview = sel.length ? byId[sel[0]] : undefined;
   const SHOW = 40;
+  // 40명 넘으면 '외 N명'으로 줄이되 누르면 모두 펼친다
+  const [showAll, setShowAll] = React.useState(false);
 
   return (
     <div className={styles.chatSplit}>
@@ -803,7 +805,7 @@ function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }
           <p className={styles.muted}>왼쪽에서 선생님을 골라 주세요.</p>
         ) : (
           <div className={styles.selChips}>
-            {sel.slice(0, SHOW).map((id) => (
+            {(showAll ? sel : sel.slice(0, SHOW)).map((id) => (
               <span key={id} className={styles.selChip}>
                 {byId[id].name}
                 {phase === 'edit' && (
@@ -813,7 +815,16 @@ function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }
                 )}
               </span>
             ))}
-            {sel.length > SHOW && <span className={styles.muted}>외 {sel.length - SHOW}명</span>}
+            {sel.length > SHOW && !showAll && (
+              <button type="button" className={styles.linkBtn} onClick={() => setShowAll(true)} title="받는 사람을 모두 보여 줍니다">
+                외 {sel.length - SHOW}명 모두 보기
+              </button>
+            )}
+            {sel.length > SHOW && showAll && (
+              <button type="button" className={styles.linkBtn} onClick={() => setShowAll(false)}>
+                접기
+              </button>
+            )}
           </div>
         )}
 

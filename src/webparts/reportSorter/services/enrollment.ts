@@ -426,11 +426,16 @@ interface IUsedRange {
 
 const STATUS_SHEET = '학적변동 현황';
 
-const EMPTY_ENTRY: IEnrollEntry = { kind: '', id: '', name: '', birth: '', from: '', to: '', outDate: '', inDate: '', reason: '', neis: '', teacher: '' };
+/** Graph range의 formulas 칸이 수식인가('='로 시작) */
+export function isFormulaCell(f: Cell | undefined): boolean {
+  return typeof f === 'string' && f.trim().indexOf('=') === 0;
+}
 
 export class EnrollmentStore {
   private cols: Partial<Record<Field, number>> = {};
   private width = 11;
+  /** 줄 폭(firstCol부터) 안에서 '줄'로 보는 열(0부터): 앱이 아는 열 + 머리글이 적힌 모르는 열. 빈 머리글 열은 뺀다 */
+  private rowCols: number[] = [];
   public book: IEnrollBook | undefined;
   /** 한 창 안에서는 쓰기를 하나씩 차례로(저장 버튼 두 번 눌림 등) */
   private queue: Promise<unknown> = Promise.resolve();
@@ -504,13 +509,18 @@ export class EnrollmentStore {
     this.cols = {};
     for (const f of FIELDS) if (p.cols[f] !== undefined) this.cols[f] = st.col + p.cols[f]!;
     const knownLast = Math.max(...FIELDS.map((f) => (this.cols[f] !== undefined ? this.cols[f]! : 0)));
-    // 아는 칸 뒤에 머리글이 있는 모르는 열(비고 등)도 줄 폭에 넣는다(빈 줄 판정·줄 지우기에 함께)
+    // 아는 칸 뒤에 머리글이 있는 모르는 열(비고 등)도 줄 폭에 넣는다(빈 줄 판정·줄 지우기에 함께).
+    // 줄 범위는 머리글이 적힌 열까지만: 머리글이 빈 열은 폭 안에 있어도 판정·지우기에서 뺀다
     const head = u.values[p.headRow - st.row] || [];
+    const headed = (col: number): boolean => str(head[col - st.col]) !== '';
     let headLast = knownLast;
     head.forEach((v, i) => {
       if (str(v) && st.col + i > headLast && st.col + i - knownLast <= 5) headLast = st.col + i;
     });
     this.width = Math.max(knownLast, headLast) - p.firstCol + 1;
+    const known = FIELDS.map((f) => this.cols[f]).filter((c) => c !== undefined) as number[];
+    this.rowCols = [];
+    for (let i = 0; i < this.width; i++) if (known.indexOf(p.firstCol + i) >= 0 || headed(p.firstCol + i)) this.rowCols.push(i);
 
     const summary = status ? parseSummary(status.text.map((r) => r.map((x) => String(x === null || x === undefined ? '' : x)))) : { tables: [] };
     const webUrl = await this.graph
@@ -561,12 +571,20 @@ export class EnrollmentStore {
     return (await this.readRowFull(row)).e;
   }
 
-  /** 한 줄 읽기. any: 앱이 아는 칸·모르는 칸 가운데 하나라도 값이 있나(빈 줄 판정용) */
-  private async readRowFull(row: number): Promise<{ e: IEnrollEntry | undefined; any: boolean }> {
+  /**
+   * 한 줄 읽기. any: 줄 범위(아는 칸 + 머리글이 적힌 모르는 칸) 가운데 하나라도 값이 있나(빈 줄 판정용).
+   * 수식이 든 칸(연번 =ROW()-2 등)은 빈 줄에서도 값이 나오므로 판정에서 뺀다. formula: 열마다 수식 칸인지
+   */
+  private async readRowFull(row: number): Promise<{ e: IEnrollEntry | undefined; any: boolean; formula: boolean[] }> {
     const b = this.book!;
-    const r = await this.graph.call<{ values: Cell[][] }>('GET', `${this.ws(b, b.sheet)}/range(address='${this.address(row)}')?$select=values`);
+    const r = await this.graph.call<{ values: Cell[][]; formulas?: Cell[][] }>(
+      'GET',
+      `${this.ws(b, b.sheet)}/range(address='${this.address(row)}')?$select=values,formulas`
+    );
     const vals = (r.values && r.values[0]) || [];
-    const any = vals.some((v) => str(v) !== '');
+    const fs = (r.formulas && r.formulas[0]) || [];
+    const formula = vals.map((_, i) => isFormulaCell(fs[i]));
+    const any = this.rowCols.some((i) => !formula[i] && str(vals[i]) !== '');
     const at = (f: Field): Cell | undefined => (this.cols[f] !== undefined ? vals[this.cols[f]! - b.firstCol] : undefined);
     const e: IEnrollEntry = {
       kind: str(at('kind')),
@@ -581,7 +599,7 @@ export class EnrollmentStore {
       neis: str(at('neis')),
       teacher: str(at('teacher'))
     };
-    return { e: e.kind || e.id || e.name ? e : undefined, any };
+    return { e: e.kind || e.id || e.name ? e : undefined, any, formula };
   }
 
   /**
@@ -629,11 +647,18 @@ export class EnrollmentStore {
 
   /**
    * 앱이 아는 칸만 쓴다(모르는 열은 건드리지 않도록 이어진 칸끼리 나눠 쓴다).
-   * 지울 때(e 없음)는 그 줄 전체 폭(모르는 열 포함)을 비운다: 남은 비고가 다음 학생 줄에 붙지 않게.
+   * 지울 때(e 없음)는 그 줄 범위(아는 칸 + 머리글이 적힌 모르는 칸)를 비운다: 남은 비고가 다음 학생 줄에 붙지 않게.
+   * 머리글이 빈 열과 수식이 든 칸은 지우지 않는다.
    */
   private async write(row: number, e: IEnrollEntry | undefined): Promise<void> {
     const b = this.book!;
-    const cells = e ? entryToCells(e, this.cols, b.firstCol, this.width) : entryToCells(EMPTY_ENTRY, this.cols, b.firstCol, this.width).map(() => '');
+    let cells: (string | number | null)[];
+    if (e) cells = entryToCells(e, this.cols, b.firstCol, this.width);
+    else {
+      const { formula } = await this.readRowFull(row);
+      cells = [];
+      for (let i = 0; i < this.width; i++) cells.push(this.rowCols.indexOf(i) >= 0 && !formula[i] ? '' : null);
+    }
     const parts: { c0: number; vals: (string | number)[] }[] = [];
     cells.forEach((v, i) => {
       if (v === null) return;

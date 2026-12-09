@@ -1,4 +1,6 @@
 import { TextDecoder as TD, TextEncoder as TE } from 'util';
+import * as fs from 'fs';
+import * as path from 'path';
 import { CircularStore, ICircular, circularHtml, excerpt, hasConfirmed, isGone, isOverdue, newCircularId, progressOf, randomTag, receiptFile, dueLabel, safeName, TITLE_MAX } from './circular';
 import type { IDriveItem } from './graph';
 
@@ -332,5 +334,19 @@ describe('[1회차] 회람 저장 동시성·채팅 첨부 이름(I9·I13)', () 
     expect(long.length).toBeGreaterThan(80);
     expect(h).toContain(`>${long}</a>`);
     expect(h).not.toContain('…</a>');
+  });
+});
+
+describe('[2회차] 회람 받는 사람 칩(D 낮음)', () => {
+  const view = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/CircularView.tsx'), 'utf8');
+
+  it("40명 넘으면 '외 N명'으로 줄이되 눌러서 모두 펼칠 수 있다", () => {
+    expect(view).toMatch(/showAll \? sel : sel\.slice\(0, SHOW\)/);
+    expect(view).toMatch(/onClick=\{\(\) => setShowAll\(true\)\}/);
+  });
+
+  it("회람 화면의 받는 사람 표현은 '께'로 통일(명에게 없음)", () => {
+    expect(view).not.toMatch(/명에게/);
+    expect(view).toMatch(/명께 보내기/);
   });
 });

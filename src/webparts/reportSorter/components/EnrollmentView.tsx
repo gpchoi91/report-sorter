@@ -14,7 +14,7 @@ import {
   TextField
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, enrollManagerAmbiguous, enrollManagers, fileLink, isAdmin, isEnrollManager, saveSettingsAs } from '../services/config';
+import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, enrollManagerAmbiguous, enrollManagerUnchecked, enrollManagers, fileLink, isAdmin, isEnrollManager, saveSettingsAs } from '../services/config';
 import { audit } from '../services/audit';
 import { ManagerPicker } from './ManagerPicker';
 import { Graph, friendlyError, isStatus } from '../services/graph';
@@ -84,15 +84,21 @@ export function EnrollmentView(props: IProps): React.ReactElement {
   const { data, graph, config } = props;
   const myName = shortName(data.me.displayName);
   const admin = isAdmin(config, data);
-  // 이름만 적힌 담당자를 가리려고 교사 명단도 본다(읽기 전에는 담임 명단만)
+  // 이름만 적힌 담당자를 가리려고 교사 명단도 본다. 읽는 중·실패면 이름만 적힌 담당자는 통과시키지 않고 안내한다
   const [teacherList, setTeacherList] = React.useState<ITeacher[] | undefined>();
+  const [teacherErr, setTeacherErr] = React.useState(false);
   React.useEffect(() => {
+    setTeacherErr(false);
     loadTeacherList(graph, teacherSource(config, data.settings, DEFAULT_CONFIG.teacherGroupMail), data.me.userPrincipalName)
       .then(setTeacherList)
-      .catch(() => setTeacherList([]));
+      .catch(() => {
+        setTeacherList(undefined);
+        setTeacherErr(true);
+      });
   }, [graph, config, data.settings.teacherSource]);
   const mgrData = { ...data, teachers: teacherList };
   const manager = isEnrollManager(config, mgrData, myName);
+  const unchecked = enrollManagerUnchecked(config, mgrData, myName);
   const managers = enrollManagers(data.settings);
   const ambiguous = admin ? enrollManagerAmbiguous(mgrData) : [];
   /** 안내만 하는 알림(나이스 표시 경고·실패) */
@@ -192,6 +198,14 @@ export function EnrollmentView(props: IProps): React.ReactElement {
 
       <Guide id="enrollment" manager={manager} />
 
+      {unchecked && (
+        <MessageBar messageBarType={teacherErr ? MessageBarType.warning : MessageBarType.info} isMultiline>
+          {teacherErr
+            ? '교사 명단을 못 읽어 학적변동 담당자인지 확인하지 못했습니다. 담당자 목록에 이름만 적혀 있어 같은 이름 선생님과 가려야 합니다. 잠시 뒤 새로 고쳐 주세요.'
+            : '담당자 확인 중입니다. 교사 명단을 읽고 있습니다.'}
+        </MessageBar>
+      )}
+
       {ambiguous.length > 0 && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
           이름만 등록된 담당자({ambiguous.map((n) => `${n} 선생님`).join(', ')})는 같은 이름 선생님이 여러 분이라 적용되지 않습니다. 담당자 바꾸기에서 이메일로 다시
@@ -271,7 +285,7 @@ export function EnrollmentView(props: IProps): React.ReactElement {
           current={managers}
           apply={(st, list) => ({ ...st, enrollment: { ...(st.enrollment || {}), managers: list } })}
           onSettings={props.onSettings}
-          onNotified={(r) => setHandover(`새 담당자 ${r.sent}명에게 알렸습니다.${r.failed.length ? ` (못 보냄: ${r.failed.join(', ')})` : ''}`)}
+          onNotified={(r) => setHandover(`새 담당자 ${r.sent}명께 알렸습니다.${r.failed.length ? ` (못 보냄: ${r.failed.join(', ')})` : ''}`)}
           onDismiss={() => setMgrEdit(false)}
         />
       )}

@@ -16,7 +16,7 @@ import {
   tooLongFields
 } from './enrollment';
 import { enrollChatHtml, enrollRecipients } from './enrollNotify';
-import { DEFAULT_CONFIG, enrollManagerAmbiguous, isEnrollManager } from './config';
+import { DEFAULT_CONFIG, enrollManagerAmbiguous, enrollManagerUnchecked, isEnrollManager } from './config';
 
 /** 학적변동 오류 상황 회귀 테스트: 가짜 엑셀(Workbook API)을 메모리에 두고 EnrollmentStore를 돌린다 */
 
@@ -33,6 +33,8 @@ class FakeBook {
   public gate?: (op: string) => Promise<void>;
   public failOn: { [op: string]: Error | undefined } = {};
   public delay = 0;
+  /** 수식 칸: '시트!행:열(0부터)' → 수식 글자(값은 sheets에 따로) */
+  public formulas: { [cell: string]: string } = {};
 
   constructor(sheetName = '2026학년도 학적변동', headSheet = HEAD) {
     const g: Cell[][] = [];
@@ -96,9 +98,9 @@ class FakeBook {
       });
       const startRow = sh === '학적변동 현황' ? 1 : 2;
       const vals: Cell[][] = [];
-      for (let r = startRow; r <= last; r++) vals.push((g[r - 1] || []).slice(1, 13).map((c) => (c === undefined ? null : c)));
+      for (let r = startRow; r <= last; r++) vals.push((g[r - 1] || []).slice(1, 15).map((c) => (c === undefined ? null : c)));
       return {
-        address: `'${sh}'!B${startRow}:M${last}`,
+        address: `'${sh}'!B${startRow}:O${last}`,
         values: vals,
         text: vals.map((r) => r.map((c) => (c === null ? '' : String(c))))
       };
@@ -130,8 +132,13 @@ class FakeBook {
         await this.tick('readRow');
         const r = this.sheets[sh][row - 1] || [];
         const out: Cell[] = [];
-        for (let c = c0; c <= c1; c++) out.push(r[c] === undefined ? '' : r[c]);
-        return { values: [out] };
+        const fs: Cell[] = [];
+        for (let c = c0; c <= c1; c++) {
+          out.push(r[c] === undefined ? '' : r[c]);
+          const f = this.formulas[`${sh}!${row}:${c}`];
+          fs.push(f !== undefined ? f : r[c] === undefined ? '' : r[c]);
+        }
+        return /formulas/.test(path) ? { values: [out], formulas: [fs] } : { values: [out] };
       }
       await this.tick('write');
       if (this.prot[sh] && this.prot[sh].protected)
@@ -140,7 +147,10 @@ class FakeBook {
       while (g.length < row) g.push([]);
       const r = (g[row - 1] = g[row - 1] || []);
       const vals = (body && body.values && body.values[0]) || [];
-      for (let c = c0; c <= c1; c++) r[c] = vals[c - c0] as Cell;
+      for (let c = c0; c <= c1; c++) {
+        r[c] = vals[c - c0] as Cell;
+        delete this.formulas[`${sh}!${row}:${c}`];
+      }
       return undefined;
     }
     throw new Error('FakeBook: 모르는 요청 ' + method + ' ' + path);
@@ -597,7 +607,8 @@ describe('학적변동 오류 상황: 채널·1:1 알림', () => {
     const settings = { enrollment: { managers: [{ name: '김철수' }] } };
     const hr = [{ grade: 1, cls: 1, teacherName: '김철수', teacherEmail: 'kim@x.kr' }];
     expect(isEnrollManager(DEFAULT_CONFIG, { me, settings, homerooms: hr } as never, '김철수')).toBe(false);
-    expect(isEnrollManager(DEFAULT_CONFIG, { me: { ...me, mail: 'KIM@x.kr' }, settings, homerooms: hr } as never, '김철수')).toBe(true);
+    // (2회차 I3: 교사 명단을 읽은 뒤에만 이름만 적힌 담당자를 인정)
+    expect(isEnrollManager(DEFAULT_CONFIG, { me: { ...me, mail: 'KIM@x.kr' }, settings, homerooms: hr, teachers: [] } as never, '김철수')).toBe(true);
     // 같은 이름이 둘이면 누구인지 알 수 없어 통과시키지 않는다
     const two = [
       ...hr,
@@ -610,7 +621,7 @@ describe('학적변동 오류 상황: 채널·1:1 알림', () => {
     ];
     expect(isEnrollManager(DEFAULT_CONFIG, { me, settings, homerooms: two } as never, '김철수')).toBe(false);
     // 이메일을 알 수 없으면 이름으로(현재 동작): 관리자가 이메일로 지정하면 해결
-    expect(isEnrollManager(DEFAULT_CONFIG, { me, settings } as never, '김철수')).toBe(true);
+    expect(isEnrollManager(DEFAULT_CONFIG, { me, settings, teachers: [] } as never, '김철수')).toBe(true);
     expect(
       isEnrollManager(
         DEFAULT_CONFIG,
@@ -702,5 +713,83 @@ describe('[1회차] 학적변동 빈 줄·줄 지우기·담당자·비교(I5·C
     // 명단 어디에도 없으면 이름 비교
     expect(isEnrollManager(DEFAULT_CONFIG, { me, settings, homerooms: [], teachers: [] } as never, '박교무')).toBe(true);
     expect(enrollManagerAmbiguous({ me, settings, homerooms: [], teachers: [{ name: '박교무', email: 'park@x.kr' }] } as never)).toEqual([]);
+  });
+});
+
+describe('[2회차] 학적변동 줄 범위·수식 칸(C5)', () => {
+  // B~L 아는 칸, M 머리글 빈 열, N '연번'(수식 =ROW()-2 가 300행까지 채워진 열)
+  const head = [...HEAD, '', '연번'];
+  const withSerial = (b: FakeBook, rows: number[]): void => {
+    for (const row of rows) {
+      const g = b.sheets[SHEET];
+      while (g.length < row) g.push([]);
+      const r = (g[row - 1] = g[row - 1] || []);
+      r[13] = row - 2;
+      b.formulas[`${SHEET}!${row}:13`] = '=ROW()-2';
+    }
+  };
+
+  it('C5 수식만 든 줄(연번)과 머리글이 빈 열의 값은 빈 줄 판정에서 무시한다(입력표가 가득 찼다고 막히지 않음)', async () => {
+    const b = new FakeBook(SHEET, head);
+    withSerial(b, [3, 4, 5]);
+    // 4행: 머리글이 빈 M열에만 메모(줄 범위 밖)
+    b.put(SHEET, 4, [null, null, null, null, null, null, null, null, null, null, null, '줄 밖 메모']);
+    b.sheets[SHEET][3][13] = 2;
+    b.formulas[`${SHEET}!4:13`] = '=ROW()-2';
+    const s = mk(b);
+    await s.load();
+    const row = await s.add(ent({ name: '새학생' }));
+    expect(row).toBe(3);
+    // 수식 칸은 그대로
+    expect(b.formulas[`${SHEET}!3:13`]).toBe('=ROW()-2');
+    const row2 = await s.add(ent({ name: '둘째' }));
+    expect(row2).toBe(4);
+  });
+
+  it('C5 줄 지우기는 수식 칸과 머리글이 빈 열을 건드리지 않고 나머지 줄 범위만 비운다', async () => {
+    const b = new FakeBook(SHEET, head);
+    b.put(SHEET, 3, ['전출', 20102, '김규현', null, '대진고', '상문고', 46085, null, '거주지 이전', null, '남은님', '줄 밖 메모']);
+    withSerial(b, [3]);
+    const s = mk(b);
+    await s.load();
+    await s.update(s.book!.rows[0], undefined);
+    const r = b.sheets[SHEET][2];
+    expect(r.slice(1, 12).every((v) => v === '' || v === null || v === undefined)).toBe(true);
+    expect(r[12]).toBe('줄 밖 메모');
+    expect(r[13]).toBe(1);
+    expect(b.formulas[`${SHEET}!3:13`]).toBe('=ROW()-2');
+  });
+
+  it('C5 머리글이 적힌 모르는 열(비고)의 값은 여전히 빈 줄이 아니라고 본다', async () => {
+    const b = new FakeBook(SHEET, [...HEAD, '비고']);
+    b.put(SHEET, 3, [null, null, null, null, null, null, null, null, null, null, null, '비고만']);
+    const s = mk(b);
+    await s.load();
+    expect(await s.add(ent({ name: '새학생' }))).toBe(4);
+  });
+});
+
+describe('[2회차] 학적변동 담당자: 교사 명단을 못 읽었을 때(I3)', () => {
+  const me = { id: 'u', displayName: '박교무', mail: 'park@x.kr', userPrincipalName: 'park@x.kr' };
+  const nameOnly = { enrollment: { managers: [{ name: '박교무' }] } };
+  it('I3 교사 명단을 읽는 중·실패(teachers 없음)면 이름만 등록된 담당자는 통과시키지 않고 확인 못 함으로 본다', () => {
+    const d = { me, settings: nameOnly, homerooms: [] };
+    expect(isEnrollManager(DEFAULT_CONFIG, d as never, '박교무')).toBe(false);
+    expect(enrollManagerUnchecked(DEFAULT_CONFIG, d as never, '박교무')).toBe(true);
+    // 명단을 읽으면 그때 판정(명단에 한 분 → 이메일 비교)
+    const ok = { ...d, teachers: [{ name: '박교무', email: 'park@x.kr' }] };
+    expect(isEnrollManager(DEFAULT_CONFIG, ok as never, '박교무')).toBe(true);
+    expect(enrollManagerUnchecked(DEFAULT_CONFIG, ok as never, '박교무')).toBe(false);
+    // 동명이인 둘이면 읽은 뒤에도 통과 안 됨(읽기 실패 한 번으로 다시 열리지 않음)
+    const two = { ...d, teachers: [{ name: '박교무', email: 'park@x.kr' }, { name: '박교무(과학)', email: 'park2@x.kr' }] };
+    expect(isEnrollManager(DEFAULT_CONFIG, two as never, '박교무')).toBe(false);
+  });
+
+  it('I3 이메일로 등록된 담당자는 교사 명단을 못 읽어도 그대로 통과, 안내 대상도 아니다', () => {
+    const d = { me, settings: { enrollment: { managers: [{ name: '박교무', email: 'PARK@x.kr' }] } }, homerooms: [] };
+    expect(isEnrollManager(DEFAULT_CONFIG, d as never, '박교무')).toBe(true);
+    expect(enrollManagerUnchecked(DEFAULT_CONFIG, d as never, '박교무')).toBe(false);
+    // 담당자 목록에 내 이름이 없으면 안내하지 않는다
+    expect(enrollManagerUnchecked(DEFAULT_CONFIG, { me, settings: { enrollment: { managers: [{ name: '김다른' }] } } } as never, '박교무')).toBe(false);
   });
 });
