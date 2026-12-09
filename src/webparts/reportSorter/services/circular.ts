@@ -117,6 +117,18 @@ export function isRecipient(c: ICircular, email: string): boolean {
   return c.to.some((p) => lower(p.email) === m) && !isExcluded(c, m);
 }
 
+/**
+ * 채팅 바로가기로 연 회람이 받은 회람 목록에 없을 때 까닭(1.62 2회차 C13).
+ * 'excluded': 받는 분이었지만 대상에서 제외됨, 'missing': 지워졌거나 받는 분이 아님, undefined: 목록에 있음.
+ */
+export function linkedState(list: ICircularState[], id: string | undefined, email: string): 'excluded' | 'missing' | undefined {
+  if (!id) return undefined;
+  const s = list.find((x) => x.c.id === id);
+  if (s && isRecipient(s.c, email)) return undefined;
+  if (s && isExcluded(s.c, email)) return 'excluded';
+  return 'missing';
+}
+
 /** 확인율 분모: 제외된 분을 뺀 받는 사람 */
 export function activeRecipients(c: ICircular): ICircularPerson[] {
   return c.to.filter((p) => !isExcluded(c, p.email));

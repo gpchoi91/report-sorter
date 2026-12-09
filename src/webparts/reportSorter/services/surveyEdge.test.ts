@@ -260,6 +260,9 @@ describe('1.62.0: 설문 반 파일은 번호·이름과 답만', () => {
     expect(answerCols(HEAD)).toEqual([6]);
     expect(answerCols(['ID', 'Start time', 'Completion time', 'Email', 'Name', 'Last modified time', 'Total points', '희망 진로', '포인트 - 희망 진로', '좋아하는 과목'])).toEqual([7, 9]);
     expect(answerCols(['ID', '응답자 이름', '학생 학번', '하고 싶은 말'])).toEqual([3]);
+    // 2회차 C11: Forms·Google 설문 메타 열 6개
+    expect(answerCols(['Student ID', 'Full name', '타임스탬프', '이메일 주소', 'Timestamp', 'Email address', '하고 싶은 말'])).toEqual([6]);
+    expect(answerCols(['학생 ID를 쓰는 이유', '이메일 주소 확인 방법'])).toEqual([0, 1]);
   });
 
   it('answerCols(1.62 I4): 메타 열은 제목 전체 일치로만, 이름·학번이 들어간 질문은 남긴다', () => {
