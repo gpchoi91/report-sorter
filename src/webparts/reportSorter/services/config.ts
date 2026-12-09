@@ -639,8 +639,27 @@ export function enrollManagers(settings: IAppSettings): IPerson[] {
 }
 
 /** 학적변동 입력 탭을 쓸 수 있는 선생님인지(관리자는 언제나) */
-export function isEnrollManager(cfg: IAppConfig, data: Pick<IAppData, 'me' | 'settings'>, myName: string): boolean {
+export function isEnrollManager(
+  cfg: IAppConfig,
+  data: Pick<IAppData, 'me' | 'settings'> & { homerooms?: { teacherName: string; teacherEmail?: string }[] },
+  myName: string
+): boolean {
   if (isAdmin(cfg, data)) return true;
   const mail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
-  return enrollManagers(data.settings).some((p) => (p.email ? p.email.trim().toLowerCase() === mail : p.name.trim() === myName));
+  return enrollManagers(data.settings).some((p) => {
+    if (p.email) return p.email.trim().toLowerCase() === mail;
+    // 이름만 적힌 담당자: 담임 명단에서 그 이름의 이메일을 알면 이메일로 비교한다(동명이인 막기).
+    // 같은 이름이 여러 분이면 누구인지 알 수 없으므로 통과시키지 않는다(관리자가 이메일로 다시 지정)
+    const name = p.name.trim();
+    if (name !== myName) return false;
+    const mails = Array.from(
+      new Set(
+        (data.homerooms || [])
+          .filter((h) => h.teacherEmail && shortName(h.teacherName) === name)
+          .map((h) => h.teacherEmail!.trim().toLowerCase())
+      )
+    );
+    if (mails.length === 0) return true;
+    return mails.length === 1 && mails[0] === mail;
+  });
 }
