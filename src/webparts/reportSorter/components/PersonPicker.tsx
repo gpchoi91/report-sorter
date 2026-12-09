@@ -2,7 +2,7 @@ import * as React from 'react';
 import { DefaultButton, Dialog, DialogFooter, DialogType, MessageBar, MessageBarType, PrimaryButton, SearchBox, Spinner } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, IPerson } from '../services/config';
-import { Graph } from '../services/graph';
+import { Graph, friendlyError } from '../services/graph';
 import { ITeacher, loadTeacherList, teacherSource, searchTeachers } from '../services/teachers';
 
 interface IProps {
@@ -18,6 +18,8 @@ interface IProps {
   warn?: (list: IPerson[]) => string | undefined;
   /** 있으면 '새로 들어온 사람에게 채팅으로 알리기' 체크박스를 보인다(기본 켬) */
   notifyLabel?: string;
+  /** 이메일 없이 이름만 있는 항목을 칩에서 '⚠ 이메일 없음'으로 구분(관리자 목록) */
+  flagNoEmail?: boolean;
   onSave: (list: IPerson[], notify: boolean) => Promise<void>;
   onDismiss: () => void;
 }
@@ -37,7 +39,7 @@ export function PersonPicker(props: IProps): React.ReactElement {
     const upn = data.me.userPrincipalName || data.me.mail || '';
     loadTeacherList(graph, teacherSource(config, data.settings, DEFAULT_CONFIG.teacherGroupMail), upn)
     .then(setTeachers)
-      .catch((e) => setErr(`선생님 목록을 읽지 못했습니다: ${(e as Error).message}`));
+      .catch((e) => setErr(`선생님 목록을 읽지 못했습니다. ${friendlyError(e)}`));
   }, [graph, data.me, config.teacherGroupMail, data.settings.teacherSource]);
 
   const min = props.minCount || 0;
@@ -55,7 +57,7 @@ export function PersonPicker(props: IProps): React.ReactElement {
     try {
       await props.onSave(list, !!props.notifyLabel && notify);
     } catch (e) {
-      setErr(`저장하지 못했습니다: ${(e as Error).message}`);
+      setErr(`저장하지 못했습니다. ${friendlyError(e)}`);
       setSaving(false);
     }
   };
@@ -70,22 +72,30 @@ export function PersonPicker(props: IProps): React.ReactElement {
     >
       <div className={styles.selChips} style={{ marginBottom: 10 }}>
         {list.length === 0 && <span className={styles.muted}>아무도 없습니다. 아래에서 찾아 넣어 주세요.</span>}
-        {list.map((p) => (
-          <span key={p.email || p.name} className={styles.selChip}>
-            {p.name}
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => {
-                setList(list.filter((x) => x !== p));
-                setWarning(undefined);
-              }}
-              aria-label={`${p.name} 빼기`}
+        {list.map((p) => {
+          const bare = !!props.flagNoEmail && !(p.email && p.email.trim());
+          return (
+            <span
+              key={p.email || p.name}
+              className={bare ? `${styles.selChip} ${styles.roleTagBare}` : styles.selChip}
+              title={bare ? '이메일이 없어 관리자로 적용되지 않습니다' : undefined}
             >
-              ✕
-            </button>
-          </span>
-        ))}
+              {p.name}
+              {bare && <span className={styles.bareMark}>⚠ 이메일 없음</span>}
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => {
+                  setList(list.filter((x) => x !== p));
+                  setWarning(undefined);
+                }}
+                aria-label={`${p.name} 빼기`}
+              >
+                ✕
+              </button>
+            </span>
+          );
+        })}
       </div>
       <SearchBox placeholder="선생님 이름으로 찾기" value={query} onChange={(_, v) => setQuery(v || '')} disabled={!teachers || saving} />
       {!teachers && !err && <Spinner label="선생님 목록을 불러오는 중..." styles={{ root: { marginTop: 8 } }} />}
@@ -122,7 +132,7 @@ export function PersonPicker(props: IProps): React.ReactElement {
       )}
       {warning && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-          {warning} 그래도 저장하려면 한 번 더 [저장]을 누르세요.
+          {warning} 그래도 저장하려면 [그래도 저장]을 눌러 주세요.
         </MessageBar>
       )}
       {err && (
@@ -131,7 +141,7 @@ export function PersonPicker(props: IProps): React.ReactElement {
         </MessageBar>
       )}
       <DialogFooter>
-        <PrimaryButton text={saving ? '저장 중...' : '저장'} disabled={saving || list.length < min} onClick={save} />
+        <PrimaryButton text={saving ? '저장 중...' : warning ? '그래도 저장' : '저장'} disabled={saving || list.length < min} onClick={save} />
         <DefaultButton text="취소" disabled={saving} onClick={props.onDismiss} />
       </DialogFooter>
     </Dialog>

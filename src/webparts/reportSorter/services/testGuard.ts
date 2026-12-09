@@ -44,12 +44,22 @@ export function onGuardLog(fn: (l: IGuardLog[]) => void): () => void {
 export class TestGuardError extends Error {
   public status = 403;
   public code = 'testGuard';
-  constructor(what: string) {
-    super(`테스트 환경이라 운영 자료(${what})는 바꾸지 않았습니다. 이름이 ${TEST_MARK}로 끝나는 폴더 안, 이름에 ${TEST_MARK}가 붙은 목록·채널에서만 시험할 수 있습니다.`);
+  /** unknown: 폴더·목록을 읽지 못해(권한 없음·링크 공유·너무 깊음) 테스트 자료인지 확인하지 못하고 막음 */
+  public unknown: boolean;
+  constructor(what: string, unknown?: boolean) {
+    super(
+      unknown
+        ? `테스트 폴더인지 확인하지 못해 막았습니다(${what}). 폴더를 읽을 권한이 없거나 링크로만 공유된 항목일 수 있습니다.`
+        : `테스트 환경이라 운영 자료(${what})는 바꾸지 않았습니다. 이름이 ${TEST_MARK}로 끝나는 폴더 안, 이름에 ${TEST_MARK}가 붙은 목록·채널에서만 시험할 수 있습니다.`
+    );
+    this.unknown = !!unknown;
     Object.setPrototypeOf(this, TestGuardError.prototype);
     this.name = 'TestGuardError';
   }
 }
+
+/** (테스트) 폴더 안인지 판단 결과. unknown = 읽지 못해 모름(막는다) */
+type Marked = boolean | 'unknown';
 
 export type GuardResult = { kind: 'pass'; url: string; body?: unknown } | { kind: 'fake'; value: unknown };
 
@@ -98,9 +108,22 @@ export function toSelfMessage(body: unknown, target: string): unknown {
   return msg;
 }
 
+interface IGuardRef {
+  path?: string;
+  id?: string;
+  driveId?: string;
+}
+interface IGuardItem {
+  name?: string;
+  folder?: unknown;
+  parentReference?: IGuardRef;
+}
+
 export class TestGuard {
-  private itemInfo: { [key: string]: { inMarked: boolean; name: string; isFolder: boolean } } = {};
-  private listOk: { [key: string]: boolean } = {};
+  private itemInfo: { [key: string]: { inMarked: Marked; name: string; isFolder: boolean } } = {};
+  /** 폴더 id(드라이브/id)별: 그 폴더 자신이나 그 위 폴더가 (테스트)로 끝나는지. 읽기 실패·깊이 초과·순환은 'unknown'(세션 동안 다시 묻지 않음) */
+  private folderUnder: { [key: string]: Marked } = {};
+  private listOk: { [key: string]: Marked } = {};
   private channelName: { [key: string]: string } = {};
   private myDrive: Promise<string> | undefined;
   private myIds: Promise<string[]> | undefined;
@@ -133,40 +156,72 @@ export class TestGuard {
    * 항목이 (테스트) 폴더 안에 있는지(asFolder면 그 항목 자신이 폴더로서 (테스트)로 끝나도 인정).
    * Graph가 parentReference.path를 주지 않으면(링크로 공유받은 파일 등) parentReference.id를 따라 한 단계씩 올라가며 폴더 이름을 본다.
    */
-  private async itemMarked(driveId: string, itemId: string, asFolder: boolean): Promise<boolean> {
+  private async itemMarked(driveId: string, itemId: string, asFolder: boolean): Promise<Marked> {
     const key = `${driveId}/${itemId}`;
     if (this.itemInfo[key] === undefined) {
-      type Item = { name?: string; folder?: unknown; parentReference?: { path?: string; id?: string; driveId?: string } };
-      const read = (d: string, id: string): Promise<Item> => this.get<Item>(`/drives/${d}/items/${id}?$select=name,folder,parentReference`);
       try {
-        const it = await read(driveId, itemId);
-        let inMarked = false;
-        let ref = it.parentReference;
-        // 위로 올라가는 단계 상한(폴더가 돌고 도는 일 막기)
-        for (let depth = 0; ref && depth < 30; depth++) {
-          if (ref.path) {
-            inMarked = pathMarked(TestGuard.rootPath(ref.path), true);
-            break;
-          }
-          if (!ref.id) break;
-          const up = await read(ref.driveId || driveId, ref.id);
-          if (up.folder !== undefined && folderMarked(up.name)) {
-            inMarked = true;
-            break;
-          }
-          ref = up.parentReference;
-        }
+        const it = await this.readItem(driveId, itemId);
+        const inMarked = it.parentReference ? await this.underMarked(driveId, it.parentReference) : false;
         this.itemInfo[key] = { inMarked, name: it.name || '', isFolder: !!it.folder };
       } catch {
-        return false;
+        // 항목 자신을 읽지 못함: 세션 동안 같은 항목은 다시 묻지 않고 바로 막는다
+        this.itemInfo[key] = { inMarked: 'unknown', name: '', isFolder: false };
       }
     }
     const info = this.itemInfo[key];
-    return info.inMarked || ((asFolder || info.isFolder) && folderMarked(info.name));
+    if ((asFolder || info.isFolder) && folderMarked(info.name)) return true;
+    return info.inMarked;
+  }
+
+  private readItem(d: string, id: string): Promise<IGuardItem> {
+    return this.get<IGuardItem>(`/drives/${d}/items/${id}?$select=name,folder,parentReference`);
+  }
+
+  /**
+   * 부모 폴더(ref)부터 위로 올라가며 (테스트)로 끝나는 폴더가 있는지. 올라가며 본 폴더마다 결과를 캐시한다.
+   * 읽기 실패(403·404)·30단계 초과·순환이면 'unknown'.
+   */
+  private async underMarked(driveId: string, start: IGuardRef): Promise<Marked> {
+    const seen: string[] = [];
+    let ref: IGuardRef | undefined = start;
+    let result: Marked = false;
+    // 위로 올라가는 단계 상한(폴더가 돌고 도는 일 막기)
+    for (let depth = 0; ; depth++) {
+      if (!ref) break;
+      if (ref.path) {
+        result = pathMarked(TestGuard.rootPath(ref.path), true);
+        break;
+      }
+      if (!ref.id) break;
+      const k = `${ref.driveId || driveId}/${ref.id}`;
+      if (this.folderUnder[k] !== undefined) {
+        result = this.folderUnder[k];
+        break;
+      }
+      if (seen.indexOf(k) >= 0 || depth >= 30) {
+        result = 'unknown';
+        break;
+      }
+      seen.push(k);
+      let up: IGuardItem;
+      try {
+        up = await this.readItem(ref.driveId || driveId, ref.id);
+      } catch {
+        result = 'unknown';
+        break;
+      }
+      if (up.folder !== undefined && folderMarked(up.name)) {
+        result = true;
+        break;
+      }
+      ref = up.parentReference;
+    }
+    seen.forEach((k) => (this.folderUnder[k] = result));
+    return result;
   }
 
   /** 이동·복사 요청의 도착 폴더(본문 parentReference)가 (테스트) 폴더 안인지. 도착 폴더가 없으면 undefined */
-  private async destMarked(driveId: string, body: Record<string, unknown>): Promise<boolean | undefined> {
+  private async destMarked(driveId: string, body: Record<string, unknown>): Promise<Marked | undefined> {
     const ref = body.parentReference as { id?: string; driveId?: string; path?: string } | undefined;
     if (!ref || typeof ref !== 'object' || (!ref.id && !ref.path)) return undefined;
     const d = ref.driveId || driveId;
@@ -175,7 +230,7 @@ export class TestGuard {
     return this.itemMarked(d, ref.id!, true);
   }
 
-  private async listMarked(siteId: string, list: string): Promise<boolean> {
+  private async listMarked(siteId: string, list: string): Promise<Marked> {
     const key = `${siteId}/${list}`;
     if (this.listOk[key] === undefined) {
       if (hasMark(decode(list))) return (this.listOk[key] = true);
@@ -183,7 +238,7 @@ export class TestGuard {
         const l = await this.get<{ displayName?: string }>(`/sites/${siteId}/lists/${list}?$select=displayName`);
         this.listOk[key] = hasMark(l.displayName);
       } catch {
-        return false;
+        this.listOk[key] = 'unknown';
       }
     }
     return this.listOk[key];
@@ -194,9 +249,9 @@ export class TestGuard {
     return { kind: 'pass', url: `https://graph.microsoft.com/v1.0/chats/${encodeURIComponent(SELF_CHAT)}/messages`, body: toSelfMessage(body, target) };
   }
 
-  private block(what: string): never {
-    addLog('blocked', what);
-    throw new TestGuardError(what);
+  private block(what: string, unknown?: boolean): never {
+    addLog('blocked', unknown ? `${what} (테스트 폴더인지 확인하지 못함)` : what);
+    throw new TestGuardError(what, unknown);
   }
 
   /** Graph 쓰기 호출 하나를 판단한다(GET은 부르지 않는다) */
@@ -272,7 +327,10 @@ export class TestGuard {
     if (seg[0] === 'me' && seg[1] === 'drive') {
       // 내 OneDrive에서 공유 문서(운영 폴더)로 옮기거나 복사하는 것은 막는다
       const ref = b.parentReference as { driveId?: string } | undefined;
-      if (ref && typeof ref === 'object' && ref.driveId && (await this.destMarked(ref.driveId, b)) === false) return this.block('운영 폴더로 옮기기·복사');
+      if (ref && typeof ref === 'object' && ref.driveId) {
+        const d = await this.destMarked(ref.driveId, b);
+        if (d === false || d === 'unknown') return this.block('운영 폴더로 옮기기·복사', d === 'unknown');
+      }
       return pass;
     }
 
@@ -281,7 +339,7 @@ export class TestGuard {
       const driveId = seg[1];
       // 이동(PATCH)·복사(POST …/copy)는 도착 폴더도 (테스트) 폴더 안이어야 한다(운영 폴더로 옮겨 쓰는 길 막기)
       const dest = await this.destMarked(driveId, b);
-      if (dest === false) return this.block('운영 폴더로 옮기기·복사');
+      if (dest === false || dest === 'unknown') return this.block('운영 폴더로 옮기기·복사', dest === 'unknown');
       if (await this.isMyDrive(driveId)) return pass;
       // root:/경로: 또는 items/{id}:/경로: — 폴더 이름만 본다(':/children'이면 끝 이름도 폴더)
       const colon = decode(full.split('?')[0]).match(/:(\/[^:]*)(?::(\/[^?]*))?/);
@@ -293,7 +351,9 @@ export class TestGuard {
         const itemId = decode(seg[3]).split(':')[0];
         // items/{id}:/경로 꼴이거나 items/{id}/children이면 {id}는 폴더
         const asFolder = decode(seg[3]).indexOf(':') >= 0 || seg[4] === 'children';
-        if (await this.itemMarked(driveId, itemId, asFolder)) return pass;
+        const marked = await this.itemMarked(driveId, itemId, asFolder);
+        if (marked === true) return pass;
+        if (marked === 'unknown') return this.block(colon ? colon[1] : '공유 문서의 파일', true);
       }
       return this.block(colon ? colon[1] : '공유 문서의 파일');
     }
@@ -301,8 +361,9 @@ export class TestGuard {
     // ---- SharePoint 목록 ----
     if (seg[0] === 'sites' && seg[2] === 'lists') {
       if (seg.length === 3) return hasMark(typeof b.displayName === 'string' ? b.displayName : '') ? pass : this.block(`목록 만들기 '${b.displayName || ''}'`);
-      if (await this.listMarked(seg[1], seg[3])) return pass;
-      return this.block('SharePoint 목록');
+      const lm = await this.listMarked(seg[1], seg[3]);
+      if (lm === true) return pass;
+      return this.block('SharePoint 목록', lm === 'unknown');
     }
 
     return this.block(`${m} ${path}`);
@@ -315,13 +376,13 @@ export class TestGuard {
     if (item) {
       const r = await spGet<{ FileRef?: string }>(`web/lists(guid'${item[1]}')/items(${item[2]})?$select=FileRef`).catch(() => undefined);
       if (r && r.FileRef && pathMarked(r.FileRef, false)) return;
-      this.block((r && r.FileRef) || '공유 문서의 파일 권한');
+      this.block((r && r.FileRef) || '공유 문서의 파일 권한', !r);
     }
     const list = path.match(/^web\/lists\(guid'([^']+)'\)$/);
     if (list) {
       const r = await spGet<{ Title?: string }>(`web/lists(guid'${list[1]}')?$select=Title`).catch(() => undefined);
       if (r && hasMark(r.Title)) return;
-      this.block(`목록 '${(r && r.Title) || ''}'`);
+      this.block(`목록 '${(r && r.Title) || ''}'`, !r);
     }
     this.block(`SharePoint ${path}`);
   }

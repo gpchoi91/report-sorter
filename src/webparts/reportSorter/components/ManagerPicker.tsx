@@ -47,6 +47,7 @@ export function ManagerPicker(props: {
       initial={props.current.slice()}
       minCount={adminRole ? 1 : 0}
       notifyLabel="새로 들어온 선생님께 채팅으로 알리기"
+      flagNoEmail={adminRole}
       warn={(list) => {
         // 관리자 목록은 저장한 뒤의 실제 권한으로 판단한다(기본 관리자·이름만 항목 규칙 포함)
         const lose = adminRole

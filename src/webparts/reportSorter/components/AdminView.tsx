@@ -36,6 +36,7 @@ import {
   TILE_NAME_MAX,
   TILE_WHO_MAX,
   clampText,
+  noEmailPeople,
   unresolvedAdmins
 } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
@@ -273,7 +274,7 @@ function PeopleTab(props: IProps): React.ReactElement {
         </MessageBar>
       )}
       <div className={styles.tableWrap}>
-        <table className={styles.table}>
+        <table className={`${styles.table} ${styles.adminRoleTable}`}>
           <thead>
             <tr>
               <th>역할</th>
@@ -284,7 +285,7 @@ function PeopleTab(props: IProps): React.ReactElement {
           <tbody>
             {rows.map((r) => (
               <tr key={r.key}>
-                <td style={{ minWidth: 180 }}>
+                <td className={styles.adminRoleCol}>
                   <b>{r.role}</b>
                   <div className={styles.muted} style={{ fontSize: 12 }}>
                     {r.desc}
@@ -293,18 +294,27 @@ function PeopleTab(props: IProps): React.ReactElement {
                 <td>
                   <div className={styles.ccSummary} style={{ margin: 0 }}>
                     {r.list.length ? (
-                      r.list.map((p) => (
-                        <span key={p.email || p.name} className={styles.roleTag}>
-                          {p.name}
-                        </span>
-                      ))
+                      r.list.map((p) => {
+                        // 관리자 줄: 이메일 없이 이름만 적힌 항목은 적용되지 않으므로 칩으로 구분
+                        const bare = r.key === 'admins' && noEmailPeople([p]).length > 0;
+                        return (
+                          <span
+                            key={p.email || p.name}
+                            className={bare ? `${styles.roleTag} ${styles.roleTagBare}` : styles.roleTag}
+                            title={bare ? '이메일이 없어 관리자로 적용되지 않습니다' : undefined}
+                          >
+                            {p.name}
+                            {bare && <span className={styles.bareMark}>⚠ 이메일 없음</span>}
+                          </span>
+                        );
+                      })
                     ) : (
                       <span className={styles.muted}>없음(관리자만)</span>
                     )}
                   </div>
                   <LastChange settings={data.settings} k={r.key} />
                 </td>
-                <td>
+                <td className={styles.adminRoleAct}>
                   <DefaultButton text="바꾸기" onClick={() => setEdit(r.key)} />
                 </td>
               </tr>

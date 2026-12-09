@@ -727,6 +727,86 @@ describe('admin 회귀: 테스트 환경 안전장치(testGuard)', () => {
   });
 });
 
+describe('admin 회귀: testGuard 상위 폴더 조회 캐시·확인 못 함 문구(3회차 I)', () => {
+  const G = 'https://graph.microsoft.com/v1.0';
+  const PATCH_URL = (id: string): string => `${G}/drives/D/items/${id}/workbook/worksheets('a')/range(address='A1')`;
+  const make = (items: { [id: string]: unknown }, calls: string[]): TestGuard =>
+    new TestGuard(async <T,>(p: string): Promise<T> => {
+      calls.push(p);
+      if (p.indexOf('/me/drive') === 0) return { id: 'MYDRIVE' } as unknown as T;
+      const m = p.match(/^\/drives\/D\/items\/([^?]+)\?/);
+      if (m && items[m[1]] === 403) throw status(403, 'denied');
+      if (m && items[m[1]]) return items[m[1]] as T;
+      throw status(404, 'nf');
+    });
+  const reads = (calls: string[]): number => calls.filter((c) => c.indexOf('/drives/') === 0).length;
+  it('상위 폴더를 읽지 못하면(403) "확인하지 못해 막았습니다"로 막고, 같은 항목은 다시 묻지 않는다', async () => {
+    const calls: string[] = [];
+    const g = make({ F: { name: 'a.xlsx', file: {}, parentReference: { id: 'P' } }, P: 403 }, calls);
+    const e1 = await g.check('PATCH', PATCH_URL('F'), {}).catch((e) => e);
+    expect(e1).toBeInstanceOf(TestGuardError);
+    expect((e1 as TestGuardError).unknown).toBe(true);
+    expect((e1 as Error).message).toContain('테스트 폴더인지 확인하지 못해 막았습니다');
+    const n = reads(calls);
+    const e2 = await g.check('PATCH', PATCH_URL('F'), {}).catch((e) => e);
+    expect((e2 as TestGuardError).unknown).toBe(true);
+    expect(reads(calls)).toBe(n);
+  });
+  it('항목 자신을 읽지 못해도 확인 못 함으로 막고 캐시한다', async () => {
+    const calls: string[] = [];
+    const g = make({}, calls);
+    const e = await g.check('PATCH', PATCH_URL('GONE'), {}).catch((x) => x);
+    expect((e as TestGuardError).unknown).toBe(true);
+    const n = reads(calls);
+    await g.check('PATCH', PATCH_URL('GONE'), {}).catch(() => undefined);
+    expect(reads(calls)).toBe(n);
+  });
+  it('운영 폴더로 확인된 경우는 기존 "운영 자료" 문구(구분)', async () => {
+    const calls: string[] = [];
+    const g = make({ F: { name: 'a.xlsx', file: {}, parentReference: { id: 'OPS' } }, OPS: { name: '00. DJ', folder: {}, parentReference: { id: 'ROOT' } }, ROOT: { name: 'root', folder: {} } }, calls);
+    const e = await g.check('PATCH', PATCH_URL('F'), {}).catch((x) => x);
+    expect((e as TestGuardError).unknown).toBe(false);
+    expect((e as Error).message).toContain('운영 자료');
+  });
+  it('31단계 넘게 깊으면 확인 못 함으로 막는다', async () => {
+    const items: { [id: string]: unknown } = { F: { name: 'a.xlsx', file: {}, parentReference: { id: 'L0' } } };
+    for (let i = 0; i < 40; i++) items[`L${i}`] = { name: `층${i}`, folder: {}, parentReference: { id: `L${i + 1}` } };
+    const calls: string[] = [];
+    const e = await make(items, calls).check('PATCH', PATCH_URL('F'), {}).catch((x) => x);
+    expect((e as TestGuardError).unknown).toBe(true);
+    expect(reads(calls)).toBeLessThanOrEqual(31);
+  });
+  it('폴더가 돌고 돌면(순환) 확인 못 함으로 막는다', async () => {
+    const calls: string[] = [];
+    const g = make({ F: { name: 'a.xlsx', file: {}, parentReference: { id: 'A' } }, A: { name: 'A', folder: {}, parentReference: { id: 'B' } }, B: { name: 'B', folder: {}, parentReference: { id: 'A' } } }, calls);
+    const e = await g.check('PATCH', PATCH_URL('F'), {}).catch((x) => x);
+    expect((e as TestGuardError).unknown).toBe(true);
+    expect(reads(calls)).toBeLessThanOrEqual(4);
+  });
+  it('같은 폴더 아래 다른 파일은 올라가며 본 폴더 결과를 다시 쓴다(id별 캐시)', async () => {
+    const calls: string[] = [];
+    const g = make(
+      {
+        F1: { name: 'a.xlsx', file: {}, parentReference: { id: 'SUB' } },
+        F2: { name: 'b.xlsx', file: {}, parentReference: { id: 'SUB' } },
+        SUB: { name: '2026학년도', folder: {}, parentReference: { id: 'TF' } },
+        TF: { name: '17. 학생보고서(테스트)', folder: {}, parentReference: { id: 'ROOT' } }
+      },
+      calls
+    );
+    expect((await g.check('PATCH', PATCH_URL('F1'), {})).kind).toBe('pass');
+    const n = reads(calls);
+    expect((await g.check('PATCH', PATCH_URL('F2'), {})).kind).toBe('pass');
+    // F2 자신만 읽고, SUB·TF는 다시 읽지 않는다
+    expect(reads(calls)).toBe(n + 1);
+  });
+  it('목록 이름을 읽지 못하면 확인 못 함 문구로 막는다', async () => {
+    const calls: string[] = [];
+    const e = await make({}, calls).check('POST', `${G}/sites/S/lists/X/items`, { fields: {} }).catch((x) => x);
+    expect((e as TestGuardError).unknown).toBe(true);
+  });
+});
+
 describe('공용: 확인창(Confirm) 줄바꿈·닫는 단추(D1)', () => {
   const src = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/Confirm.tsx'), 'utf8');
   it('본문은 줄바꿈을 보여 주고(pre-line) • 줄은 글머리로 내어쓴다', () => {
@@ -767,5 +847,34 @@ describe('admin 회귀: 2회차 화면 문구(C7·I2·C6·C14)', () => {
     const readme = fs.readFileSync(path.join(__dirname, '../../../../README.md'), 'utf8');
     expect(readme).toContain('폴더 이름이 `(테스트)`로 끝나는 폴더 안');
     expect(readme).not.toContain('경로·이름에 `(테스트)`가 있는 곳');
+  });
+});
+
+describe('admin 회귀: 3회차 관리 화면(D3·D 이메일 없음 칩)', () => {
+  const comp = (f: string): string => fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components', f), 'utf8');
+  it('D3 역할 표는 휴대폰에서 줄마다 카드(머리줄 숨김, 칸을 세로로 쌓음)', () => {
+    const av = comp('AdminView.tsx');
+    expect(av).toContain('${styles.table} ${styles.adminRoleTable}');
+    expect(av).toContain('className={styles.adminRoleAct}');
+    const scss = comp('ReportSorter.module.scss');
+    const block = scss.slice(scss.indexOf('.table.adminRoleTable {'));
+    expect(block).toMatch(/@media \(max-width: 600px\)[\s\S]*thead \{ display: none; \}[\s\S]*tr \{ display: block;[\s\S]*td \{ display: block;/);
+  });
+  it('관리자 줄·관리자 바꾸기 창의 이메일 없는 칩은 경고색 테두리 + "⚠ 이메일 없음"', () => {
+    const av = comp('AdminView.tsx');
+    expect(av).toContain("r.key === 'admins' && noEmailPeople([p]).length > 0");
+    expect(av).toContain('⚠ 이메일 없음');
+    const pp = comp('PersonPicker.tsx');
+    expect(pp).toContain('⚠ 이메일 없음');
+    expect(pp).toContain('styles.roleTagBare');
+    expect(comp('ManagerPicker.tsx')).toContain('flagNoEmail={adminRole}');
+    const scss = comp('ReportSorter.module.scss');
+    expect(scss).toMatch(/\.roleTagBare \{ border: 1px dashed var\(--rs-warn\)/);
+  });
+  it('담당자 바꾸기 창: 경고 뒤 단추는 "그래도 저장", 오류는 friendlyError(영어 원문 안 보임)', () => {
+    const pp = comp('PersonPicker.tsx');
+    expect(pp).toContain("warning ? '그래도 저장' : '저장'");
+    expect(pp).not.toContain('(e as Error).message');
+    expect(pp).toContain('friendlyError(e)');
   });
 });
