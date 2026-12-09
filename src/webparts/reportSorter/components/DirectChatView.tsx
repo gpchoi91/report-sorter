@@ -39,7 +39,7 @@ function fmtSize(n: number): string {
 function errText(e: unknown): string {
   const m = (e as Error).message || String(e);
   if (isStatus(e, 403) || /consent|AADSTS65001|interaction_required|Forbidden|InsufficientPrivileges/i.test(m))
-    return `대화 내용을 읽을 권한이 없습니다. 관리자가 웹 버전 Entra 앱에 Microsoft Graph 위임 권한 Chat.Read를 추가하고 '관리자 동의'를 눌러 주세요. 그 뒤 앱을 완전히 닫았다 다시 여세요. (${m})`;
+    return `대화 내용을 읽을 권한이 없습니다. 관리자가 웹 버전 Entra 앱에 Microsoft Graph 위임 권한 Chat.Read를 추가하고 '관리자 동의'를 눌러 주세요. 그 뒤 앱을 완전히 닫았다 다시 열어 주세요. (${m})`;
   return m;
 }
 
@@ -334,7 +334,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
     } catch (e) {
       setSendErr(
         posting && mayHaveArrived(e)
-          ? `응답이 끊겨 갔는지 알 수 없습니다. 대화에 메시지가 보이는지 확인한 뒤, 없을 때만 다시 보내 주세요. (${friendlyError(e)})`
+          ? '응답이 끊겨 갔는지 알 수 없습니다. 대화에 메시지가 보이는지 확인한 뒤, 없을 때만 다시 보내 주세요.'
           : `보내지 못했습니다: ${friendlyError(e)}`
       );
       setStep(undefined);
@@ -362,7 +362,8 @@ export function DirectChatView(props: IProps): React.ReactElement {
   /** 입력 칸 메시지의 크기 문제(투표·모임을 만들기 전에 확인) */
   const messageProblem = (): string | undefined => chatSizeProblem(editor.current ? editor.current.getHtml() : '', pasted, files);
   /**
-   * 투표 카드·모임 안내 보내기. withMessage면 입력 칸의 메시지·파일을 먼저 보내고 칸을 비운다.
+   * 투표 카드·모임 안내 보내기. withMessage면 입력 칸의 메시지·파일을 먼저 보내고, 메시지가 간 뒤에만 칸을 비운다
+   * (메시지를 못 보냈으면 쓰던 글·첨부를 그대로 둔다).
    * 아무것도 보내기 전(크기·파일 올리기)에만 예외를 던지고, 보내다 실패하면 fail·retry로 돌려준다
    */
   const sendOne = async (post: (chatId: string, name: string) => Promise<void>, what: string, onStep: (s: string) => void, withMessage: boolean): Promise<INotifyResult> => {
@@ -372,6 +373,16 @@ export function DirectChatView(props: IProps): React.ReactElement {
     const html = withMessage && editor.current ? editor.current.getHtml() : '';
     const imgs = withMessage ? pasted : [];
     const imp = importance;
+    const files0 = files;
+    const pasted0 = pasted;
+    /** 메시지가 간 뒤: 입력 칸이 그때 보낸 그대로일 때만 비운다(다시 보내기 전 새로 쓴 글은 지키기) */
+    const clearSent = (): void => {
+      if (editor.current && editor.current.getHtml() === html) editor.current.clear();
+      setFiles((cur) => (cur === files0 ? [] : cur));
+      setPasted((cur) => (cur === pasted0 ? [] : cur));
+      setImportance('normal');
+      setQuote(undefined);
+    };
     let att: Awaited<ReturnType<typeof dc.attach>> = [];
     if (withMessage) {
       const tooBig = chatSizeProblem(html, imgs, files);
@@ -385,6 +396,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
           await dc.send(cid, html, att, imp, imgs);
           audit('chat', '1:1 대화 보냄', 1, who.name);
           needMsg = false;
+          clearSent();
         }
         onStep(`${what} 보내는 중...`);
         await post(cid, who.name);
@@ -396,15 +408,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
         return { ok: 0, fail: [`${who.name}(${chatFailText(e)})`], maybe: mayHaveArrived(e) ? [who.name] : [], retry: () => run(left) };
       }
     };
-    const r = await run(withMessage && !!(html || att.length || imgs.length));
-    if (withMessage) {
-      if (editor.current) editor.current.clear();
-      setFiles([]);
-      setPasted([]);
-      setImportance('normal');
-      setQuote(undefined);
-    }
-    return r;
+    return run(withMessage && !!(html || att.length || imgs.length));
   };
   const notifyOne = (make: (name: string) => string, onStep: (s: string) => void, withMessage: boolean): Promise<INotifyResult> =>
     sendOne(async (id, name) => {
@@ -673,7 +677,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
                   <DefaultButton text="이전 대화 더 보기" onClick={() => older()} />
                 </div>
               )}
-              {!loading && !err && !msgs.length && <p className={styles.muted} style={{ textAlign: 'center' }}>아직 주고받은 대화가 없습니다. 첫 메시지를 보내 보세요.</p>}
+              {!loading && !err && !msgs.length && <p className={styles.muted} style={{ textAlign: 'center' }}>아직 주고받은 대화가 없습니다. 첫 메시지를 보내 보십시오.</p>}
               {msgs.map((m) => {
                 const day = dayKey(m.at);
                 const sep = day !== lastDay ? <div className={styles.dmDay}>{dayText(m.at)}</div> : null;
@@ -855,18 +859,18 @@ export function DirectChatView(props: IProps): React.ReactElement {
       {fwd && <ForwardSheet msg={fwd} teachers={people} send={forward} onClose={() => setFwd(undefined)} />}
       {del && (
         <Sheet
-          title="메시지 삭제"
+          title="메시지 지우기"
           onClose={() => setDel(undefined)}
           busy={deleting}
           width={440}
           footer={
             <>
               <DefaultButton text="취소" disabled={deleting} onClick={() => setDel(undefined)} />
-              <PrimaryButton text={deleting ? '삭제하는 중...' : '삭제'} disabled={deleting} onClick={() => doDelete()} />
+              <PrimaryButton text={deleting ? '지우는 중...' : '지우기'} disabled={deleting} onClick={() => doDelete()} />
             </>
           }
         >
-          <p>이 메시지를 삭제할까요? {sel ? sel.name : ''} 선생님 화면에서도 &lsquo;삭제된 메시지&rsquo;로 바뀝니다.</p>
+          <p>이 메시지를 지웁니다. {sel ? sel.name : ''} 선생님 화면에서도 &lsquo;삭제된 메시지&rsquo;로 바뀝니다.</p>
           <div className={styles.fwdQuote}>
             <div className={styles.fwdText}>{(plain(del.html) || '(파일·카드·그림)').slice(0, 200)}</div>
           </div>

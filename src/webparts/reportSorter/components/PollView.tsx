@@ -262,7 +262,7 @@ function PollDetail(
   const remind = async (): Promise<void> => {
     const targets = t.waiting.filter((w) => w.email.toLowerCase() !== myEmail && w.id);
     if (!targets.length) return;
-    if (!(await ask(`아직 투표하지 않은 ${targets.length}명에게 1:1 채팅으로 다시 알립니다.`, `${targets.length}명에게 알리기`))) return;
+    if (!(await ask(`아직 투표하지 않은 ${targets.length}명에게 1:1 채팅으로 다시 알립니다.`, '보내기'))) return;
     const link = featureLink(props.appLink, `chat:poll:${p.id}`);
     const card = pollCard(p, link, true);
     const html = pollHtml(p, link, true);
@@ -284,7 +284,7 @@ function PollDetail(
   };
 
   const del = async (): Promise<void> => {
-    if (!(await ask(`'${p.question}' 투표와 응답을 모두 지웁니다. 되돌릴 수 없습니다. 이미 보낸 채팅은 남습니다.`, '지우기'))) return;
+    if (!(await ask(`'${p.question}' 투표와 응답을 모두 지웁니다. 되돌릴 수 없습니다.\n• 이미 보낸 채팅은 남습니다.`, '지우기'))) return;
     setBusy('지우는 중...');
     try {
       await store.remove(p.id);

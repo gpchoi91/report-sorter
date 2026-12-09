@@ -182,7 +182,7 @@ export function SendChatView(props: IProps): React.ReactElement {
     setSaveName(undefined);
   };
   const removeSaved = async (name: string): Promise<void> => {
-    if (!(await ask(`저장한 묶음 '${name}'을(를) 지울까요?`, '지우기'))) return;
+    if (!(await ask(`저장한 묶음 '${name}'을(를) 지웁니다.`, '지우기'))) return;
     const next = saved.filter((g) => g.name !== name);
     setSaved(next);
     storeSavedGroups(myId, next);
@@ -229,15 +229,18 @@ export function SendChatView(props: IProps): React.ReactElement {
     }
     const maybe = targets.filter((t) => status[t.id] && status[t.id].maybe);
     const mins = Math.round((targets.length * SEC_PER_PERSON) / 60);
+    // 첫 줄 = 무엇을 하는지(되돌릴 수 없음 포함), 다음 줄부터 참고·경고를 '• '로 한 줄씩
+    const askNotes = [
+      maybe.length
+        ? `⚠ ${maybe.map((t) => t.name).join(', ')} 선생님은 지난번에 응답이 끊겨 이미 받았을 수 있습니다. Teams 채팅에서 확인한 뒤 보내 주세요(두 번 갈 수 있음).`
+        : '',
+      files.length ? `파일 ${files.length}개를 함께 보냅니다.` : '',
+      importance === 'urgent' ? '긴급 메시지라 받는 선생님께 20분 동안 2분마다 다시 알림이 갑니다.' : importance === 'high' ? '중요 메시지로 보냅니다.' : '',
+      mins >= 1 ? `약 ${mins}분 걸립니다. 다 보낼 때까지 창을 닫지 말아 주세요.` : ''
+    ].filter(Boolean);
     const ok = await ask(
-      `${targets.length}명의 선생님께 각각 1:1 채팅으로 보냅니다.${files.length ? ` 파일 ${files.length}개를 함께 보냅니다.` : ''}${
-        importance === 'urgent' ? ' 긴급 메시지라 받는 선생님께 20분 동안 2분마다 다시 알림이 갑니다.' : importance === 'high' ? ' 중요 메시지로 보냅니다.' : ''
-      }${mins >= 1 ? ` 약 ${mins}분 걸립니다. 다 보낼 때까지 창을 닫지 마세요.` : ''} 보낸 채팅은 되돌릴 수 없습니다.${
-        maybe.length
-          ? ` ⚠ ${maybe.map((t) => t.name).join(', ')} 선생님은 지난번에 응답이 끊겨 이미 받았을 수 있습니다. Teams 채팅에서 확인한 뒤 보내세요(두 번 갈 수 있음).`
-          : ''
-      }`,
-      maybe.length ? `그래도 ${targets.length}명에게 보내기` : `${targets.length}명에게 보내기`
+      [`${targets.length}명의 선생님께 각각 1:1 채팅으로 보냅니다. 보낸 채팅은 되돌릴 수 없습니다.`, ...askNotes.map((n) => `• ${n}`)].join('\n'),
+      maybe.length ? '그래도 보내기' : '보내기'
     );
     if (!ok) return;
     stopRef.current = false;
@@ -569,7 +572,7 @@ export function SendChatView(props: IProps): React.ReactElement {
               if (phase === 'edit') addFiles(e.dataTransfer.files);
             }}
           >
-            📎 파일을 끌어다 놓거나 눌러서 고르세요 (선택)
+            📎 파일을 끌어다 놓거나 눌러서 골라 주세요(선택)
             <input
               ref={inputRef}
               type="file"
@@ -654,16 +657,18 @@ export function SendChatView(props: IProps): React.ReactElement {
               styles={{ root: { marginTop: 12 } }}
             >
               {okIds.length}명에게 보냈습니다.
-              {failIds.length > 0 && (
+              {/* 응답이 끊긴 분(갔을 수 있음)은 아래 ⚠ 한 문장으로만 알린다(같은 분을 두 번 다르게 말하지 않기) */}
+              {failIds.length - maybeIds.length > 0 && (
                 <>
                   {' '}
-                  {failIds.length}명은 보내지 못했습니다: {groupFails(failIds.map((id) => ({ name: byId[id].name, error: status[id].error || '' })))}
+                  {failIds.length - maybeIds.length}명은 보내지 못했습니다:{' '}
+                  {groupFails(failIds.filter((id) => !status[id].maybe).map((id) => ({ name: byId[id].name, error: status[id].error || '' })))}
                 </>
               )}
               {skipIds.length > 0 && ` ${skipIds.length}명에게는 아직 보내지 않았습니다.`}
               {maybeIds.length > 0 && (
                 <>
-                  <br />⚠ {maybeIds.map((id) => byId[id].name).join(', ')} 선생님은 응답이 끊겨 이미 받았을 수 있습니다. Teams 채팅에서 확인한 뒤 보내세요.
+                  <br />⚠ {maybeIds.map((id) => byId[id].name).join(', ')} 선생님은 응답이 끊겨 이미 받았을 수 있습니다. Teams 채팅에서 확인한 뒤 보내 주세요.
                 </>
               )}
             </MessageBar>

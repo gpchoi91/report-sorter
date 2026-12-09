@@ -1,27 +1,60 @@
 import * as React from 'react';
 import { DefaultButton, Dialog, DialogFooter, DialogType, PrimaryButton, TextField } from '@fluentui/react';
 
-/** Teams 안(iframe)에서는 window.confirm/prompt가 막혀 있어 앱 안 대화상자를 쓴다 */
-export function useConfirm(): [(message: string, okText?: string) => Promise<boolean>, React.ReactElement] {
-  const [state, setState] = React.useState<{ message: string; okText: string; resolve: (b: boolean) => void } | undefined>();
+/** 확인창 문구를 줄 단위로 나눈다. '• '로 시작하는 줄은 글머리 줄(내어쓰기) */
+export function confirmLines(message: string): { text: string; bullet: boolean }[] {
+  return String(message || '')
+    .split(/\r?\n/)
+    .filter((l) => l.trim() !== '')
+    .map((l) => {
+      const m = /^\s*[•·]\s?(.*)$/.exec(l);
+      return m ? { text: m[1], bullet: true } : { text: l, bullet: false };
+    });
+}
+
+export interface IConfirmOptions {
+  /** 닫는 단추 이름(기본 '취소'). 취소하는 동작의 확인창은 '닫기' */
+  cancelText?: string;
+}
+
+/** Teams 안(iframe)에서는 window.confirm/prompt가 막혀 있어 앱 안 대화상자를 쓴다.
+ *  문구의 줄바꿈(\n)은 그대로 보이고, '• '로 시작하는 줄은 글머리 목록으로 내어쓴다. */
+export function useConfirm(): [(message: string, okText?: string, opts?: IConfirmOptions) => Promise<boolean>, React.ReactElement] {
+  const [state, setState] = React.useState<
+    { message: string; okText: string; cancelText: string; resolve: (b: boolean) => void } | undefined
+  >();
   const ask = React.useCallback(
-    (message: string, okText = '확인') => new Promise<boolean>((resolve) => setState({ message, okText, resolve })),
+    (message: string, okText = '확인', opts?: IConfirmOptions) =>
+      new Promise<boolean>((resolve) => setState({ message, okText, cancelText: opts?.cancelText || '취소', resolve })),
     []
   );
   const close = (v: boolean): void => {
     if (state) state.resolve(v);
     setState(undefined);
   };
+  const lines = confirmLines(state?.message || '');
   const el = (
     <Dialog
       hidden={!state}
       onDismiss={() => close(false)}
-      dialogContentProps={{ type: DialogType.normal, title: '확인', subText: state?.message }}
+      dialogContentProps={{ type: DialogType.normal, title: '확인' }}
       modalProps={{ isBlocking: true }}
     >
+      <div style={{ whiteSpace: 'pre-line', wordBreak: 'keep-all', overflowWrap: 'anywhere', lineHeight: 1.55 }}>
+        {lines.map((l, i) =>
+          l.bullet ? (
+            <div key={i} style={{ display: 'flex', gap: 6, paddingLeft: 4, marginTop: 4 }}>
+              <span aria-hidden="true" style={{ flex: '0 0 auto' }}>•</span>
+              <span style={{ flex: '1 1 auto', minWidth: 0 }}>{l.text}</span>
+            </div>
+          ) : (
+            <div key={i} style={{ marginTop: i ? 6 : 0 }}>{l.text}</div>
+          )
+        )}
+      </div>
       <DialogFooter>
         <PrimaryButton text={state?.okText || '확인'} onClick={() => close(true)} />
-        <DefaultButton text="취소" onClick={() => close(false)} />
+        <DefaultButton text={state?.cancelText || '취소'} onClick={() => close(false)} />
       </DialogFooter>
     </Dialog>
   );
@@ -54,7 +87,7 @@ export async function copyText(text: string): Promise<boolean> {
 export function useCopyFallback(): [(title: string, text: string) => void, React.ReactElement] {
   const [s, setS] = React.useState<{ title: string; text: string } | undefined>();
   const el = (
-    <Dialog hidden={!s} onDismiss={() => setS(undefined)} dialogContentProps={{ title: s?.title, subText: 'Ctrl+C로 복사하세요.' }}>
+    <Dialog hidden={!s} onDismiss={() => setS(undefined)} dialogContentProps={{ title: s?.title, subText: 'Ctrl+C로 복사해 주세요.' }}>
       <TextField readOnly multiline autoAdjustHeight value={s?.text || ''} onFocus={(e) => (e.target as HTMLTextAreaElement).select()} />
       <DialogFooter>
         <PrimaryButton text="닫기" onClick={() => setS(undefined)} />

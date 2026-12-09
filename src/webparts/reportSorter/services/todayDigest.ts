@@ -136,7 +136,7 @@ export function digestHtml(date: string, parts: DigestPart[], v: IDigestDay, lin
   if (has('events')) out.push(block('events', '🏫 학사일정', v.events, '학사일정이 없습니다.'));
   if (has('meal')) out.push(block('meal', '🍚 급식', v.meal, '급식 정보가 없습니다.'));
   if (link) out.push(`<br>👉 <a href="${esc(link)}">편의 기능에서 오늘 한눈에 보기</a><br>`);
-  out.push('<br><i style="color:#888">※ 신청하신 오늘 한눈에 아침 채팅입니다. 그만 받거나 받을 내용을 바꾸려면 편의 기능 처음 화면의 ‘오늘 한눈에 채팅’ 단추를 누르세요.</i>');
+  out.push('<br><i style="color:#888">※ 신청하신 오늘 한눈에 아침 채팅입니다. 그만 받거나 받을 내용을 바꾸려면 편의 기능 처음 화면의 ‘오늘 한눈에 채팅’ 단추를 눌러 주세요.</i>');
   return out.join('');
 }
 
@@ -334,5 +334,14 @@ async function dailyNow(env: IDigestEnv): Promise<void> {
   if (lockSettleMs > 0) await new Promise((resolve) => setTimeout(resolve, lockSettleMs));
   const back = await readJson<{ day: string; by?: string }>(env.graph, loc, LOCK).catch(() => undefined);
   if (back && back.day === today && back.by && back.by !== by) return;
-  await refreshDigests(env);
+  try {
+    await refreshDigests(env);
+  } catch (e) {
+    // 갱신이 실패하면 그날 잠금을 푼다(다음에 여는 기기가 다시 시도). 그사이 다른 기기가 잠갔으면 건드리지 않는다
+    const now = await readJson<{ day: string; by?: string }>(env.graph, loc, LOCK).catch(() => undefined);
+    if (!now || now.by === by) {
+      await writeJson(env.graph, loc, LOCK, { day: '', at: new Date().toISOString(), by, failedAt: new Date().toISOString() }).catch(() => undefined);
+    }
+    throw e;
+  }
 }

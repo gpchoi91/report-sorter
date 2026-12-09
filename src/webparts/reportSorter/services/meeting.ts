@@ -198,7 +198,7 @@ export function firstFree(avail: { [email: string]: Avail[] }, minutes: number, 
 export function calendarErr(e: unknown): string {
   const m = (e as Error).message || String(e);
   if (isStatus(e, 403) || isStatus(e, 401) || /consent|AADSTS65001|AADSTS90094|interaction_required|Forbidden|InsufficientPrivileges|ErrorAccessDenied/i.test(m))
-    return `일정을 다룰 권한이 없습니다. 관리자가 Entra 관리 센터 › 앱 등록 › '대진고 편의 기능' › API 권한에 Microsoft Graph 위임 권한 Calendars.ReadWrite를 추가하고 '관리자 동의'를 눌러 주세요. 그 뒤 앱을 완전히 닫았다 다시 여세요. (${m})`;
+    return `일정을 다룰 권한이 없습니다. 관리자가 Entra 관리 센터 › 앱 등록 › '대진고 편의 기능' › API 권한에 Microsoft Graph 위임 권한 Calendars.ReadWrite를 추가하고 '관리자 동의'를 눌러 주세요. 그 뒤 앱을 완전히 닫았다 다시 열어 주세요. (${m})`;
   if (/user_cancelled|popup_window_error|BrowserAuthError/i.test(m)) return `권한 확인 창이 닫혀 진행하지 못했습니다. 다시 눌러 주세요. (${m})`;
   return m;
 }

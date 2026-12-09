@@ -93,7 +93,7 @@ export function DigestButton(props: { graph: Graph; config: IAppConfig; data: IA
           }
         >
           <p className={styles.muted} style={{ marginTop: 0 }}>
-            평일 아침 7시 30분쯤 그날의 내용을 개인 채팅으로 보내 드립니다(공휴일·휴업일은 쉼). 받을 내용을 고르세요. 나중에 언제든 바꾸거나 그만둘 수 있습니다.
+            평일 아침 7시 30분쯤 그날의 내용을 개인 채팅으로 보내 드립니다(공휴일·휴업일은 쉼). 받을 내용을 골라 주세요. 나중에 언제든 바꾸거나 그만둘 수 있습니다.
           </p>
           <div style={{ display: 'grid', gap: 8 }}>
             {offered.map((p) => (

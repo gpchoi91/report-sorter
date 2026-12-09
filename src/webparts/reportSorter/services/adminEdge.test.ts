@@ -2,7 +2,9 @@
  * 처음 화면·관리(admin) 오류 상황 회귀 테스트(1.61.0 점검에서 찾은 것).
  */
 import { TextDecoder as NodeTextDecoder, TextEncoder as NodeTextEncoder } from 'util';
-import { adminList, clampText, featureState, isAdmin, mergePeople, orderFeatures, salvageAdmins, IAppSettings, IAppConfig, DEFAULT_CONFIG, TILE_NAME_MAX } from './config';
+import { adminList, clampText, featureState, isAdmin, mergePeople, orderFeatures, salvageAdmins, unresolvedAdmins, IAppSettings, IAppConfig, DEFAULT_CONFIG, TILE_NAME_MAX } from './config';
+import * as fs from 'fs';
+import * as path from 'path';
 import { mergeChanged } from './store';
 import { featureName } from './guides';
 import { targetDay } from './today';
@@ -171,6 +173,33 @@ describe('admin 회귀: 설정 동시 저장(덮어쓰기)', () => {
     expect(mergeChanged({ a: { x: 1 } }, { a: { x: 1, y: 1 } }, { a: { x: 1, y: 1, z: 1 } })).toEqual({ a: { x: 1, z: 1 } });
   });
 
+  it('mergeChanged: 내가 객체 칸을 통째로 지웠으면 상대가 안쪽을 바꿨어도 지운 상태 유지(I14a)', () => {
+    const base = { notice: { text: '공지', at: '1' }, k: 1 };
+    const latest = { notice: { text: '상대가 고침', at: '2' }, k: 2 };
+    const mine = { k: 1 } as typeof base;
+    // 내가 안 바꾼 칸(k)은 상대 값
+    expect(mergeChanged(mine, base, latest)).toEqual({ k: 2 });
+  });
+  it('mergeChanged: 상대가 객체 칸을 지웠는데 내가 안쪽을 바꿨으면 내가 바꾼 칸만 살린다(I14a)', () => {
+    const base = { texts: { a: '가', b: '나' }, k: 1 };
+    const latest = { k: 1 } as typeof base;
+    const mine = { texts: { a: '내가 고침', b: '나' }, k: 1 };
+    expect(mergeChanged(mine, base, latest)).toEqual({ texts: { a: '내가 고침' }, k: 1 });
+    // 내가 안쪽을 안 바꿨으면 상대처럼 지운 상태
+    expect(mergeChanged({ texts: { a: '가', b: '나' }, k: 3 }, base, latest)).toEqual({ k: 3 });
+  });
+  it('mergePeople: 같은 이메일 선생님의 이름 변경을 반영한다(I14b)', () => {
+    const start = [{ name: '김가', email: 'k@x' }, { name: '이나', email: 'l@x' }];
+    const latest = [{ name: '김가', email: 'k@x' }, { name: '이나', email: 'l@x' }, { name: '박다', email: 'p@x' }];
+    const mine = [{ name: '김가(국어)', email: 'K@x' }, { name: '이나', email: 'l@x' }];
+    expect(mergePeople(mine, start, latest)).toEqual([{ name: '김가(국어)', email: 'K@x' }, { name: '이나', email: 'l@x' }, { name: '박다', email: 'p@x' }]);
+    // 내가 안 고친 사람은 상대가 바꾼 이름 그대로
+    expect(mergePeople(start, start, [{ name: '김가(수학)', email: 'k@x' }, { name: '이나', email: 'l@x' }])).toEqual([
+      { name: '김가(수학)', email: 'k@x' },
+      { name: '이나', email: 'l@x' }
+    ]);
+  });
+
   it('mergePeople: 이메일 없는 항목은 이름으로 구분', () => {
     expect(mergePeople([{ name: '가' }, { name: '나' }], [{ name: '가' }], [{ name: '가' }, { name: '다', email: 'd@x' }])).toEqual([
       { name: '가' },
@@ -226,12 +255,35 @@ describe('admin 회귀: 관리자 목록 자기 삭제·0명·이메일 없음',
     // 기본 관리자는 settings에 없어도 모든 관리 권한을 얻는다
     expect(isAdmin(cfg, { settings: { admins: [] }, ...me(DEFAULT_CONFIG.feedbackEmail!) })).toBe(true);
   });
-  it('이메일 없이 이름만 있는 관리자 항목은 이름으로 비교한다(잠기지 않음)', () => {
+  it('이메일 없이 이름만 있는 관리자 항목은 명단에서 그 이름이 한 분뿐일 때만 그분 이메일로 인정한다(I2·C3)', () => {
     const s: IAppSettings = { admins: [{ name: '관' }] };
-    expect(isAdmin(cfg, { settings: s, ...me('me@x') })).toBe(true);
-    expect(isAdmin(cfg, { settings: { admins: [{ name: '다른분' }] }, ...me('me@x') })).toBe(false);
+    const one = [{ teacherName: '관', teacherEmail: 'Me@x' }];
+    expect(isAdmin(cfg, { settings: s, ...me('me@x'), homerooms: one })).toBe(true);
+    // 명단에 없으면(누구인지 모름) 인정하지 않는다
+    expect(isAdmin(cfg, { settings: s, ...me('me@x') })).toBe(false);
+    // 명단의 그 이름이 다른 분이면 이름이 같아도 아니다
+    expect(isAdmin(cfg, { settings: s, ...me('me@x'), homerooms: [{ teacherName: '관', teacherEmail: 'o@x' }] })).toBe(false);
+    expect(isAdmin(cfg, { settings: { admins: [{ name: '다른분' }] }, ...me('me@x'), homerooms: one })).toBe(false);
     // 이메일이 있는 항목은 이름이 같아도 이메일로만
-    expect(isAdmin(cfg, { settings: { admins: [{ name: '관', email: 'o@x' }] }, ...me('me@x') })).toBe(false);
+    expect(isAdmin(cfg, { settings: { admins: [{ name: '관', email: 'o@x' }] }, ...me('me@x'), homerooms: one })).toBe(false);
+  });
+  it('동명이인(김영연(국어)·김영연(사회))이면 이름만 적힌 관리자 항목은 누구에게도 적용되지 않고 경고 목록에 나온다', () => {
+    const s: IAppSettings = { admins: [{ name: '김영연' }, { name: 'a', email: 'a@x' }] };
+    const known = {
+      homerooms: [{ teacherName: '김영연(국어)', teacherEmail: 'k1@x' }],
+      teachers: [{ name: '김영연', displayName: '김영연(사회)', email: 'k2@x' }]
+    };
+    expect(isAdmin(cfg, { settings: s, ...me('k1@x'), ...known })).toBe(false);
+    expect(isAdmin(cfg, { settings: s, ...me('k2@x'), ...known })).toBe(false);
+    expect(unresolvedAdmins(cfg, { settings: s, ...known }).map((p) => p.name)).toEqual(['김영연']);
+    // 교사 명단(계정)에만 있는 비담임도 한 분뿐이면 인정
+    expect(isAdmin(cfg, { settings: { admins: [{ name: '박교무' }] }, ...me('p@x'), teachers: [{ name: '박교무', email: 'p@x' }] })).toBe(true);
+    expect(unresolvedAdmins(cfg, { settings: { admins: [{ name: '박교무' }] }, teachers: [{ name: '박교무', email: 'p@x' }] })).toEqual([]);
+  });
+  it('기본 관리자(feedbackEmail)는 관리자 목록에 없어도 늘 관리자다(모두 잠기는 일 막기)', () => {
+    const s: IAppSettings = { admins: [{ name: '이름만' }] };
+    expect(isAdmin(cfg, { settings: s, ...me(DEFAULT_CONFIG.feedbackEmail!) })).toBe(true);
+    expect(isAdmin(cfg, { settings: s, ...me('other@x') })).toBe(false);
   });
   it('깨진 설정 파일에서 관리자 이메일을 건진다', () => {
     expect(salvageAdmins('{"admins": [{"name": "가", "email": "a@x"}, {"name": "나", "email": "b@x"}], "notice": {"text": ')).toEqual([
@@ -446,6 +498,32 @@ describe('admin 회귀: 아침 채팅(오늘 한눈에) 신청·갱신', () => {
     const titles = g.items.map((i) => i.fields.Title as string);
     expect(new Set(titles).size).toBe(titles.length);
   });
+  it('하루 한 번 갱신이 실패하면 그날 잠금을 풀어 다음 기기가 다시 시도한다(I10)', async () => {
+    const g = new FakeGraph();
+    g.files.set('오늘 한눈에 채팅/a@x.json', sub('a@x', ['changes']));
+    const D1 = digest();
+    const D2 = digest();
+    D1.setLockSettle(0);
+    D2.setLockSettle(0);
+    let lists = 0;
+    let broken = true;
+    const orig = g.call.bind(g);
+    g.call = (async (m: string, p: string, b?: unknown) => {
+      if (m === 'GET' && p.indexOf('/items?') > 0) {
+        lists++;
+        if (broken) throw status(503, 'unavailable');
+      }
+      return orig(m, p, b);
+    }) as typeof g.call;
+    await expect(D1.dailyDigestRefresh(env(g))).rejects.toBeDefined();
+    const lock = JSON.parse(g.files.get('오늘 한눈에 채팅/_새로 고침.json') || '{}') as { day?: string };
+    expect(lock.day).toBe('');
+    broken = false;
+    const before = lists;
+    await D2.dailyDigestRefresh(env(g));
+    expect(lists).toBeGreaterThan(before);
+    expect(g.items.length).toBeGreaterThan(0);
+  });
   it('신청 파일 하나를 읽다 일시 오류(429)가 나면 지우기 단계를 건너뛴다(이미 만든 글 유지)', async () => {
     const g = new FakeGraph();
     g.files.set('오늘 한눈에 채팅/a@x.json', sub('a@x', ['changes']));
@@ -536,9 +614,58 @@ describe('admin 회귀: 테스트 환경 안전장치(testGuard)', () => {
     await expect(guard().check('POST', `${G}/me/sendMail`, {})).rejects.toBeInstanceOf(TestGuardError);
     await expect(guard().check('POST', `${G}/$batch`, {})).rejects.toBeInstanceOf(TestGuardError);
   });
-  it('(테스트) 표시가 이름 중간에 우연히 들어간 운영 경로는 통과해 버린다(표시 위치 검사 없음) - 현재 동작', async () => {
-    const r = await guard().check('PUT', `${G}/drives/D/root:/17.%20학생보고서/보고서(테스트).xlsx:/content`);
-    expect(r.kind).toBe('pass');
+  it('(테스트) 표시가 파일 이름에만 있는 운영 경로는 막는다(폴더 이름이 (테스트)로 끝날 때만 통과, I3)', async () => {
+    await expect(guard().check('PUT', `${G}/drives/D/root:/17.%20학생보고서/보고서(테스트).xlsx:/content`)).rejects.toBeInstanceOf(TestGuardError);
+    // 폴더 이름 가운데에 있는 표시도 인정하지 않는다
+    await expect(guard().check('PUT', `${G}/drives/D/root:/${encodeURIComponent('(테스트)용 운영')}/a.xlsx:/content`)).rejects.toBeInstanceOf(TestGuardError);
+    // 운영 폴더 안 '(테스트)' 이름의 파일을 새로 만드는 POST children(폴더 아님)도 막는다
+    await expect(guard().check('POST', `${G}/drives/D/items/PROD/children`, { name: '보고서(테스트).xlsx', file: {} })).rejects.toBeInstanceOf(TestGuardError);
+    // 운영 폴더 안 파일 이름에만 (테스트)가 있는 항목(id)도 막는다
+    const g2 = new TestGuard(async <T,>(p: string): Promise<T> => {
+      if (p.indexOf('/me/drive') === 0) return { id: 'MYDRIVE' } as unknown as T;
+      if (p.indexOf('/drives/D/items/F1') === 0) return { name: '당번표(테스트).xlsx', file: {}, parentReference: { path: '/drives/D/root:/00. DJ' } } as unknown as T;
+      throw status(404, 'nf');
+    });
+    await expect(g2.check('PATCH', `${G}/drives/D/items/F1/workbook/worksheets('a')/range(address='A1')`, {})).rejects.toBeInstanceOf(TestGuardError);
+    // SharePoint 권한: 파일 이름에만 표시가 있으면 막는다
+    const spGet = async <T,>(): Promise<T> => ({ FileRef: '/sites/x/Shared Documents/시험/감독표(테스트).xlsx' }) as unknown as T;
+    await expect(guard().checkSp('POST', "web/lists(guid'L')/items(3)/breakroleinheritance(copyRoleAssignments=true)", spGet)).rejects.toBeInstanceOf(TestGuardError);
+  });
+  it('실제로 쓰는 테스트 폴더·목록·채널은 계속 통과한다(17. 학생보고서(테스트), 00. 앱 설정(테스트), 예약 알림(테스트), 기능별 파일)', async () => {
+    const g3 = new TestGuard(async <T,>(p: string): Promise<T> => {
+      if (p.indexOf('/me/drive') === 0) return { id: 'MYDRIVE' } as unknown as T;
+      // 설정 폴더 자신(폴더)
+      if (p.indexOf('/drives/D/items/SET') === 0) return { name: '00. 앱 설정(테스트)', folder: {}, parentReference: { path: '/drives/D/root:/공유' } } as unknown as T;
+      // 설정 폴더 안 당번표·특별실·투표 파일
+      if (p.indexOf('/drives/D/items/DUTY') === 0) return { name: '1학년 당번표.xlsx', file: {}, parentReference: { path: '/drives/D/root:/%EA%B3%B5%EC%9C%A0/00.%20%EC%95%B1%20%EC%84%A4%EC%A0%95(%ED%85%8C%EC%8A%A4%ED%8A%B8)' } } as unknown as T;
+      // 보고서 폴더 안 학년도·반 폴더
+      if (p.indexOf('/drives/D/items/CLS') === 0) return { name: '1학년 4반', folder: {}, parentReference: { path: '/drives/D/root:/17. 학생보고서(테스트)/2026학년도' } } as unknown as T;
+      if (p.indexOf('/sites/S/lists/RL') === 0) return { displayName: '예약 알림(테스트)' } as unknown as T;
+      if (p.indexOf('/teams/T/channels/TC') === 0) return { displayName: '학적변동(테스트)' } as unknown as T;
+      throw status(404, 'nf');
+    });
+    const pass = async (m: string, u: string, b?: unknown): Promise<void> => expect((await g3.check(m, `${G}${u}`, b)).kind).toBe('pass');
+    await pass('PUT', `/drives/D/root:/${encodeURIComponent('17. 학생보고서(테스트)')}/2026학년도/1학년%204반/a.hwp:/content`, new ArrayBuffer(1));
+    await pass('POST', `/drives/D/root:/${encodeURIComponent('17. 학생보고서(테스트)')}/big.zip:/createUploadSession`, {});
+    await pass('PUT', `/drives/D/items/SET:/${encodeURIComponent('편의 기능 설정.json')}:/content`, new ArrayBuffer(1));
+    await pass('PUT', `/drives/D/items/SET:/${encodeURIComponent('특별실 예약/2026-12-07.json')}:/content`, new ArrayBuffer(1));
+    await pass('DELETE', '/drives/D/items/SET');
+    await pass('PATCH', `/drives/D/items/DUTY/workbook/worksheets('a')/range(address='A1')`, {});
+    await pass('POST', '/drives/D/items/DUTY/workbook/tables/t/rows/add', {});
+    await pass('POST', '/drives/D/items/CLS/children', { name: '활동', folder: {} });
+    await pass('POST', '/drives/D/root/children', { name: '17. 학생보고서(테스트)', folder: {} });
+    await pass('POST', '/sites/S/lists/RL/items', { fields: {} });
+    await pass('POST', '/teams/T/channels/TC/messages', { body: { content: 'x' } });
+    const spGet = async <T,>(): Promise<T> => ({ FileRef: '/sites/x/Shared Documents/17. 학생보고서(테스트)/시험/감독표.xlsx' }) as unknown as T;
+    await expect(g3.checkSp('POST', "web/lists(guid'L')/items(3)/breakroleinheritance(copyRoleAssignments=true)", spGet)).resolves.toBeUndefined();
+  });
+  it('테스트 환경에서 다른 채팅의 읽음 표시는 하지 않고 조용히 성공 처리한다(나와의 채팅만 그대로, I12b)', async () => {
+    const r = await guard().check('POST', `${G}/chats/19:abc@thread.v2/markChatReadForUser`, { user: { id: 'u' } });
+    expect(r.kind).toBe('fake');
+    const r2 = await guard().check('POST', `${G}/users/u/chats/19:abc/markChatReadForUser`, {});
+    expect(r2.kind).toBe('fake');
+    const self = await guard().check('POST', `${G}/chats/48:notes/markChatReadForUser`, {});
+    expect(self.kind).toBe('pass');
   });
   it('경로 거슬러 오르기(../)로 운영 폴더에 쓰는 요청은 막는다', async () => {
     const url = `${G}/drives/D/root:/${encodeURIComponent('(테스트)')}/../${encodeURIComponent('17. 학생보고서')}/a.xlsx:/content`;
@@ -558,6 +685,21 @@ describe('admin 회귀: 테스트 환경 안전장치(testGuard)', () => {
     setAppEnv('test');
     expect(isTestEnv()).toBe(true);
     setAppEnv('production');
+  });
+});
+
+describe('공용: 확인창(Confirm) 줄바꿈·닫는 단추(D1)', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/Confirm.tsx'), 'utf8');
+  it('본문은 줄바꿈을 보여 주고(pre-line) • 줄은 글머리로 내어쓴다', () => {
+    expect(src).toContain("whiteSpace: 'pre-line'");
+    expect(src).toMatch(/\[•·\]/);
+    // Fluent subText(white-space: normal)에 문구를 넣지 않는다
+    expect(src).not.toMatch(/subText:\s*state/);
+  });
+  it('useConfirm()[0](message, okText?, opts?: { cancelText? }) 꼴이고 닫는 단추 이름을 바꿀 수 있다(기존 호출 호환)', () => {
+    expect(src).toMatch(/\(message: string, okText\?: string, opts\?: IConfirmOptions\) => Promise<boolean>/);
+    expect(src).toMatch(/cancelText\?: string/);
+    expect(src).toContain("opts?.cancelText || '취소'");
   });
 });
 

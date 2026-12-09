@@ -76,6 +76,9 @@ const isPlain = (v: unknown): v is Record<string, unknown> => !!v && typeof v ==
  * 바뀐 칸만 최신 내용에 얹는다. 다른 기기(휴대폰·PC)나 다른 관리자가 바꾼 다른 칸은 그대로 둔다.
  * mine = 이 화면의 내용, start = 이 화면이 처음 읽은(또는 마지막 저장한) 내용, latest = 지금 파일 내용
  * 객체 칸(features·texts 등)은 안쪽 키 단위로 한 번 더 들어가 합친다. 배열은 통째로 바꾼다.
+ * 한쪽이 객체 칸을 통째로 지운 경우:
+ *  - 내가 지웠으면 지운 상태를 지킨다(상대가 그 안쪽을 바꿨어도). 내가 손대지 않은 다른 칸만 상대 값.
+ *  - 상대가 지웠는데 내가 안쪽을 바꿨으면 내가 바꾼 안쪽 칸만 내 값으로 살린다(안 바꾼 칸은 상대처럼 지운 상태).
  */
 export function mergeChanged<T extends object>(mine: T, start: T, latest: T): T {
   const out = { ...((isPlain(latest) ? latest : {}) as object) } as Record<string, unknown>;
@@ -84,8 +87,12 @@ export function mergeChanged<T extends object>(mine: T, start: T, latest: T): T 
   const keys = new Set([...Object.keys(m), ...Object.keys(b)]);
   keys.forEach((k) => {
     if (JSON.stringify(m[k]) === JSON.stringify(b[k])) return;
+    // 내가 통째로 지운 칸: 상대가 안쪽을 바꿨어도 지운 상태 유지
     if (m[k] === undefined) delete out[k];
-    else if (isPlain(m[k]) && isPlain(out[k]) && (isPlain(b[k]) || b[k] === undefined)) out[k] = mergeChanged(m[k] as object, (b[k] || {}) as object, out[k] as object);
+    // 객체 칸: 안쪽 키 단위로. 상대가 통째로 지웠으면(out[k] 없음) 빈 객체에 내가 바꾼 안쪽 칸만 얹는다
+    else if (isPlain(m[k]) && (isPlain(out[k]) || out[k] === undefined) && (isPlain(b[k]) || b[k] === undefined))
+      out[k] = mergeChanged(m[k] as object, (b[k] || {}) as object, (out[k] || {}) as object);
+    // 객체가 아닌 칸(배열·글 등)이나 상대가 다른 꼴로 바꾼 칸: 내가 바꿨으면 내 값
     else out[k] = m[k];
   });
   return out as T;

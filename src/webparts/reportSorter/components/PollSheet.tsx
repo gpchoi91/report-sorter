@@ -143,7 +143,7 @@ export function PollSheet(props: IProps): React.ReactElement {
         <>
         <MessageBar messageBarType={done.sent.fail.length ? MessageBarType.warning : MessageBarType.success} isMultiline>
           &lsquo;{done.poll.question}&rsquo; 투표를{hasMessage && withMessage ? ' 메시지와 함께' : ''} {done.sent.ok}명에게 보냈습니다.
-          {done.poll.to.some((x) => x.email.toLowerCase() === myEmail) && ' 선생님 투표는 아래 「내 투표·결과 보기」에서 하세요.'}
+          {done.poll.to.some((x) => x.email.toLowerCase() === myEmail) && ' 선생님 투표는 아래 「내 투표·결과 보기」에서 해 주세요.'}
           {done.sent.fail.length > 0 && ` 보내지 못한 분: ${done.sent.fail.join(', ')}`} 결과는 <b>투표</b> 탭에서 봅니다.
         </MessageBar>
         <RetryFailed
@@ -208,7 +208,7 @@ export function PollSheet(props: IProps): React.ReactElement {
             <Checkbox label="투표한 분께도 결과 보이기" checked={d.showResults} onChange={(_, v) => set({ showResults: !!v })} disabled={phase !== 'edit'} />
             <div>
               <Checkbox label="나도 투표하기" checked={d.includeMe} onChange={(_, v) => set({ includeMe: !!v })} disabled={phase !== 'edit'} />
-              {d.includeMe && <div className={styles.muted} style={{ marginLeft: 28 }}>나에게는 채팅이 가지 않습니다. 보낸 뒤 투표 탭 › 받은 투표에서 투표하세요.</div>}
+              {d.includeMe && <div className={styles.muted} style={{ marginLeft: 28 }}>나에게는 채팅이 가지 않습니다. 보낸 뒤 투표 탭 › 받은 투표에서 투표해 주세요.</div>}
             </div>
             {hasMessage && (
               <div>

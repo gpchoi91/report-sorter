@@ -69,7 +69,7 @@ export function RetryFailed(props: { sent: INotifyResult; onDone: (r: INotifyRes
     <div style={{ marginTop: 10 }}>
       {armed && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 } }}>
-          {maybe.join(', ')} 선생님은 응답이 끊겨 이미 받았을 수 있습니다. Teams 채팅에서 확인한 뒤, 받지 못한 것이 맞으면 다시 누르세요.
+          {maybe.join(', ')} 선생님은 응답이 끊겨 이미 받았을 수 있습니다. Teams 채팅에서 확인한 뒤, 받지 못한 것이 맞으면 다시 눌러 주세요.
         </MessageBar>
       )}
       <DefaultButton
@@ -310,7 +310,7 @@ export function MeetingSheet(props: IProps): React.ReactElement {
               </Link>
             )}
           </p>
-          <p className={styles.muted}>시간을 바꾸거나 취소하려면 Outlook(또는 Teams 일정)에서 이 모임을 여세요. 바꾸면 참석자에게 다시 알림이 갑니다.</p>
+          <p className={styles.muted}>시간을 바꾸거나 취소하려면 Outlook(또는 Teams 일정)에서 이 모임을 열어 주세요. 바꾸면 참석자에게 다시 알림이 갑니다.</p>
         </div>
       ) : (
         <div>

@@ -52,9 +52,11 @@ export function ManagerPicker(props: {
           props.current.some(isMe) && !list.some(isMe) && (adminRole || !admin)
             ? `선생님 자신이 빠져 있어 저장하면 더는 ${adminRole ? '관리 화면을' : '이 기능을'} 쓸 수 없습니다.`
             : '';
-        // 이메일 없이 이름만 있는 분은 이름으로만 확인해 같은 이름 선생님과 헷갈릴 수 있다
+        // 이메일 없이 이름만 있는 관리자는 명단에서 그 이름이 한 분뿐일 때만 적용된다(동명이인 막기)
         const bare = adminRole ? noEmailPeople(list) : [];
-        const noMail = bare.length ? `${bare.map((p) => p.name).join(', ')} 선생님은 이메일이 없어 이름으로만 확인합니다. 목록에서 다시 골라 주시면 더 정확합니다.` : '';
+        const noMail = bare.length
+          ? `${bare.map((p) => p.name).join(', ')} 선생님은 이메일이 없어 같은 이름 선생님이 없을 때만 관리자로 적용됩니다. 목록에서 다시 골라 주세요.`
+          : '';
         return [self, noMail].filter(Boolean).join(' ') || undefined;
       }}
       onSave={async (list, notify) => {

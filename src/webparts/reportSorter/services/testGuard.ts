@@ -3,8 +3,9 @@
  * 테스트 주소(…/staging/)로 연 앱은 Graph·SharePoint에 '쓰는' 호출을 모두 여기서 거른다.
  *  - 채팅·채널 메시지: 받는 사람 대신 '나와의 채팅(48:notes)'으로 보낸다(이름에 (테스트)가 붙은 채널은 그대로)
  *  - Outlook 모임: 초대 받는 분을 빼고 내 일정에만 만든다
- *  - 파일·폴더·엑셀·목록: 경로나 이름에 (테스트)가 있는 곳, 내 OneDrive만 고친다. 나머지는 막는다(운영 파일 보호)
- *  - 반응·메시지 지우기처럼 실제 대화를 건드리는 것은 하지 않고 넘어간다
+ *  - 파일·폴더·엑셀: 경로의 '폴더 이름' 중 하나가 (테스트)로 끝나는 곳(파일 이름에만 붙은 표시는 인정하지 않음), 내 OneDrive만 고친다
+ *  - 목록: 이름에 (테스트)가 있는 목록만. 나머지는 막는다(운영 파일 보호)
+ *  - 반응·메시지 지우기·읽음 표시처럼 실제 대화를 건드리는 것은 하지 않고 넘어간다
  */
 import { TEST_MARK } from './env';
 
@@ -44,7 +45,7 @@ export class TestGuardError extends Error {
   public status = 403;
   public code = 'testGuard';
   constructor(what: string) {
-    super(`테스트 환경이라 운영 자료(${what})는 바꾸지 않았습니다. 이름에 ${TEST_MARK}가 붙은 폴더·목록·채널에서만 시험할 수 있어요.`);
+    super(`테스트 환경이라 운영 자료(${what})는 바꾸지 않았습니다. 이름이 ${TEST_MARK}로 끝나는 폴더 안, 이름에 ${TEST_MARK}가 붙은 목록·채널에서만 시험할 수 있습니다.`);
     Object.setPrototypeOf(this, TestGuardError.prototype);
     this.name = 'TestGuardError';
   }
@@ -56,6 +57,16 @@ export type GuardResult = { kind: 'pass'; url: string; body?: unknown } | { kind
 export type GuardGet = <T>(urlOrPath: string) => Promise<T>;
 
 const hasMark = (s: string | undefined): boolean => !!s && s.indexOf(TEST_MARK) >= 0;
+
+/** 폴더 이름이 (테스트)로 끝나는지 */
+const folderMarked = (name: string | undefined): boolean => !!name && name.trim().endsWith(TEST_MARK);
+
+/** 경로(이미 풀어 쓴 글)의 폴더 이름 중 하나라도 (테스트)로 끝나는지. lastIsFolder가 아니면 맨 끝 이름(파일)은 보지 않는다 */
+export function pathMarked(path: string, lastIsFolder: boolean): boolean {
+  const parts = (path || '').split('/').filter((x) => x);
+  const folders = lastIsFolder ? parts : parts.slice(0, -1);
+  return folders.some(folderMarked);
+}
 
 function decode(s: string): string {
   try {
@@ -88,7 +99,7 @@ export function toSelfMessage(body: unknown, target: string): unknown {
 }
 
 export class TestGuard {
-  private itemOk: { [key: string]: boolean } = {};
+  private itemInfo: { [key: string]: { parent: string; name: string; isFolder: boolean } } = {};
   private listOk: { [key: string]: boolean } = {};
   private channelName: { [key: string]: string } = {};
   private myDrive: Promise<string> | undefined;
@@ -111,19 +122,24 @@ export class TestGuard {
     return (await this.myIds).indexOf(who.toLowerCase()) >= 0;
   }
 
-  private async itemMarked(driveId: string, itemId: string): Promise<boolean> {
+  /** 항목이 (테스트) 폴더 안에 있는지(asFolder면 그 항목 자신이 폴더로서 (테스트)로 끝나도 인정) */
+  private async itemMarked(driveId: string, itemId: string, asFolder: boolean): Promise<boolean> {
     const key = `${driveId}/${itemId}`;
-    if (this.itemOk[key] === undefined) {
+    if (this.itemInfo[key] === undefined) {
       try {
-        const it = await this.get<{ name?: string; parentReference?: { path?: string } }>(
-          `/drives/${driveId}/items/${itemId}?$select=name,parentReference`
+        const it = await this.get<{ name?: string; folder?: unknown; parentReference?: { path?: string } }>(
+          `/drives/${driveId}/items/${itemId}?$select=name,folder,parentReference`
         );
-        this.itemOk[key] = hasMark(`${decode((it.parentReference && it.parentReference.path) || '')}/${it.name || ''}`);
+        const parent = decode((it.parentReference && it.parentReference.path) || '');
+        // parentReference.path는 '/drives/{id}/root:/폴더/폴더' 꼴: 'root:' 뒤만 폴더 이름으로 본다
+        const at = parent.indexOf('root:');
+        this.itemInfo[key] = { parent: at >= 0 ? parent.slice(at + 5) : parent, name: it.name || '', isFolder: !!it.folder };
       } catch {
         return false;
       }
     }
-    return this.itemOk[key];
+    const info = this.itemInfo[key];
+    return pathMarked(info.parent, true) || ((asFolder || info.isFolder) && folderMarked(info.name));
   }
 
   private async listMarked(siteId: string, list: string): Promise<boolean> {
@@ -176,8 +192,11 @@ export class TestGuard {
       const chatId = decode(seg[chatAt] || '');
       if (chatId === SELF_CHAT) return pass;
       const rest = seg.slice(chatAt + 1).join('/');
-      // 내 읽음 표시만 바꾸는 것(다른 분께 아무것도 가지 않음)은 그대로 한다
-      if (m === 'POST' && rest === 'markChatReadForUser') return pass;
+      // 실제 채팅의 읽음 표시는 상대 화면에 '읽음'으로 보일 수 있어 하지 않는다(조용히 성공 처리)
+      if (m === 'POST' && rest === 'markChatReadForUser') {
+        addLog('skipped', `실제 채팅 ${chatId} 읽음 표시는 하지 않음`);
+        return { kind: 'fake', value: undefined };
+      }
       if (m === 'POST' && (rest === 'messages' || rest === 'messages/replyWithQuote')) return this.selfMessage(body, `채팅 ${chatId}`);
       addLog('skipped', `실제 채팅의 ${rest || '설정'} 바꾸기는 하지 않음`);
       return { kind: 'fake', value: undefined };
@@ -223,14 +242,17 @@ export class TestGuard {
     if (seg[0] === 'drives') {
       const driveId = seg[1];
       if (await this.isMyDrive(driveId)) return pass;
-      // root:/경로: 또는 items/{id}:/경로:
-      const colon = decode(full.split('?')[0]).match(/:(\/[^:]*):?/);
-      if (colon && hasMark(colon[1])) return pass;
-      // 이름에 (테스트)를 붙인 새 폴더
-      if (m === 'POST' && /\/children$/.test(path) && hasMark(typeof b.name === 'string' ? b.name : '')) return pass;
+      // root:/경로: 또는 items/{id}:/경로: — 폴더 이름만 본다(':/children'이면 끝 이름도 폴더)
+      const colon = decode(full.split('?')[0]).match(/:(\/[^:]*)(?::(\/[^?]*))?/);
+      const colonTail = colon && colon[2] ? colon[2] : '';
+      if (colon && pathMarked(colon[1], /^\/children$/.test(colonTail))) return pass;
+      // 이름이 (테스트)로 끝나는 새 폴더
+      if (m === 'POST' && /\/children$/.test(path) && b.folder && folderMarked(typeof b.name === 'string' ? b.name : '')) return pass;
       if (seg[2] === 'items' && seg[3]) {
         const itemId = decode(seg[3]).split(':')[0];
-        if (await this.itemMarked(driveId, itemId)) return pass;
+        // items/{id}:/경로 꼴이거나 items/{id}/children이면 {id}는 폴더
+        const asFolder = decode(seg[3]).indexOf(':') >= 0 || seg[4] === 'children';
+        if (await this.itemMarked(driveId, itemId, asFolder)) return pass;
       }
       return this.block(colon ? colon[1] : '공유 문서의 파일');
     }
@@ -251,7 +273,7 @@ export class TestGuard {
     const item = path.match(/^web\/lists\(guid'([^']+)'\)\/items\((\d+)\)/);
     if (item) {
       const r = await spGet<{ FileRef?: string }>(`web/lists(guid'${item[1]}')/items(${item[2]})?$select=FileRef`).catch(() => undefined);
-      if (r && hasMark(r.FileRef)) return;
+      if (r && r.FileRef && pathMarked(r.FileRef, false)) return;
       this.block((r && r.FileRef) || '공유 문서의 파일 권한');
     }
     const list = path.match(/^web\/lists\(guid'([^']+)'\)$/);

@@ -205,7 +205,7 @@ class ViewBoundary extends React.Component<{ onHome: () => void; children?: Reac
     return (
       <div className={styles.emptyCard}>
         <div className={styles.emptyIcon}>🛠️</div>
-        <h3>화면을 보여 주다 문제가 생겼어요</h3>
+        <h3>화면을 보여 주다 문제가 생겼습니다</h3>
         <p>잠시 뒤 다시 열어 보시고, 계속되면 오른쪽 위 📮 오류·개선 요청으로 알려 주세요.</p>
         <p className={styles.muted}>오류 내용: {this.state.error}</p>
         <div className={styles.emptyBtns}>
@@ -409,7 +409,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
         {error && (
           <div className={styles.emptyCard}>
             <div className={styles.emptyIcon}>🔌</div>
-            <h3>앱을 준비하지 못했어요</h3>
+            <h3>앱을 준비하지 못했습니다</h3>
             <p>{error}</p>
             <div className={styles.emptyBtns}>
               <button type="button" className={styles.folderBtn} onClick={load}>
@@ -431,7 +431,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               <div>
                 <h2>안녕하세요, {shortName(data.me.displayName)} 선생님 👋</h2>
                 <p className={styles.muted}>
-                  무엇을 하시겠어요?
+                  무엇을 하시겠습니까?
                   {data.myClass && ` (${data.myClass.grade}학년 ${data.myClass.cls}반 담임으로 확인되었습니다)`}
                 </p>
               </div>
@@ -443,7 +443,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             </div>
             {data.rosterError && (
               <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-                {data.rosterError} 보고서 올리기·확인하기·설문 모으기와 수업·분반 조회는 명단이 있어야 해서 잠시 쓸 수 없어요. 채팅·당번·회람 등은 그대로 쓸 수 있습니다.{' '}
+                {data.rosterError} 보고서 올리기·확인하기·설문 모으기와 수업·분반 조회는 명단이 있어야 해서 잠시 쓸 수 없습니다. 채팅·당번·회람 등은 그대로 쓸 수 있습니다.{' '}
                 <Link onClick={load}>다시 불러오기</Link>
               </MessageBar>
             )}
@@ -454,13 +454,13 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             )}
             {admin && settingsUnavailable() && (
               <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-                (관리자에게만 보임) 학교 설정 파일이 손상됐거나 설정 폴더 링크를 열지 못해 기본 설정으로 열었습니다. 설정 저장은 막아 두었어요. ⚙️ 관리 › 파일 연결에서 설정 폴더를 확인해 주세요.{' '}
+                (관리자에게만 보임) 학교 설정 파일이 손상됐거나 설정 폴더 링크를 열지 못해 기본 설정으로 열었습니다. 설정 저장은 막아 두었습니다. ⚙️ 관리 › 파일 연결에서 설정 폴더를 확인해 주세요.{' '}
                 <Link onClick={load}>다시 불러오기</Link>
               </MessageBar>
             )}
             {!admin && settingsUnavailable() && (
               <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-                학교 설정을 읽지 못해 기본 설정으로 열었습니다. 일부 기능이 평소와 다르게 보일 수 있어요. 관리자에게 알려 주세요.{' '}
+                학교 설정을 읽지 못해 기본 설정으로 열었습니다. 일부 기능이 평소와 다르게 보일 수 있습니다. 관리자에게 알려 주세요.{' '}
                 <Link onClick={load}>다시 불러오기</Link>
               </MessageBar>
             )}
@@ -583,7 +583,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
         {data && feature && needsRoster && data.rosterError ? (
           <div className={styles.emptyCard}>
             <div className={styles.emptyIcon}>📋</div>
-            <h3>명단을 읽지 못해 이 기능을 열 수 없어요</h3>
+            <h3>명단을 읽지 못해 이 기능을 열 수 없습니다</h3>
             <p>{data.rosterError}</p>
             <p className={styles.muted}>명단 엑셀이 다른 곳으로 옮겨졌거나 이름이 바뀌었으면 관리자가 ⚙️ 관리 › 파일 연결에서 다시 이어 주세요.</p>
             <div className={styles.emptyBtns}>

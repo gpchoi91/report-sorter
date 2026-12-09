@@ -365,3 +365,39 @@ describe('chat: 모임 예약', () => {
     expect(h).not.toMatch(/href="https:\/\/t\/"x"/);
   });
 });
+
+describe('chat: 1회차 검토 반영(I1·I15·D2)', () => {
+  /* eslint-disable @typescript-eslint/no-require-imports */
+  const fs = require('fs') as typeof import('fs');
+  const path = require('path') as typeof import('path');
+  /* eslint-enable @typescript-eslint/no-require-imports */
+  const comp = (f: string): string => fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components', f), 'utf8');
+  const direct = comp('DirectChatView.tsx');
+  const sendOne = direct.slice(direct.indexOf('const sendOne = async'), direct.indexOf('const notifyOne ='));
+
+  it('I1 투표·모임과 함께 보내는 메시지가 실패하면 입력 칸·첨부를 비우지 않는다(메시지가 간 뒤에만 비움)', () => {
+    expect(sendOne.length).toBeGreaterThan(100);
+    // 메시지를 보낸 바로 뒤에서만 비운다
+    expect(sendOne).toMatch(/await dc\.send\(cid, html, att, imp, imgs\);[\s\S]*?needMsg = false;\s*clearSent\(\);/);
+    // 결과와 상관없이 비우던 꼴이 없어야 한다
+    expect(sendOne).not.toMatch(/if \(withMessage\) \{\s*if \(editor\.current\) editor\.current\.clear\(\);/);
+    // 다시 보내기 전에 새로 쓴 글은 지운다면 안 된다(보낸 글과 같을 때만 비움)
+    expect(sendOne).toContain('editor.current.getHtml() === html');
+  });
+
+  it('I15 응답이 끊긴 실패(504)는 "갔을 수 있음" 한 문장만 보이고 friendlyError 문구를 덧붙이지 않는다', () => {
+    const t = chatFailText({ status: 504, message: 'Gateway Timeout' });
+    expect(t).toBe('응답이 끊겼습니다. 이미 갔을 수 있습니다');
+    expect(t).not.toContain(friendlyError({ status: 504, message: 'Gateway Timeout' }));
+    expect(direct).not.toMatch(/다시 보내 주세요\. \(\$\{friendlyError\(e\)\}\)/);
+    // 여러 명 보내기 결과: 갔을 수 있는 분은 '보내지 못했습니다' 목록에 다시 넣지 않는다
+    const send = comp('SendChatView.tsx');
+    expect(send).toContain('failIds.filter((id) => !status[id].maybe).map(');
+  });
+
+  it('D2 여러 명 보내기 확인창: 첫 줄 한 문장 + 참고는 • 줄, 단추는 보내기/그래도 보내기', () => {
+    const send = comp('SendChatView.tsx');
+    expect(send).toContain("...askNotes.map((n) => `• ${n}`)].join('\\n')");
+    expect(send).toContain("maybe.length ? '그래도 보내기' : '보내기'");
+  });
+});

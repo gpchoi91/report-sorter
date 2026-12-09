@@ -35,7 +35,8 @@ import {
   TILE_DESC_MAX,
   TILE_NAME_MAX,
   TILE_WHO_MAX,
-  clampText
+  clampText,
+  unresolvedAdmins
 } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { shortName } from '../services/classify';
@@ -150,12 +151,19 @@ function when(iso?: string): string {
 export function AdminView(props: IProps): React.ReactElement {
   const firstTab = useFirstTab('admin') as Tab;
   const [tab, setTab] = React.useState<Tab>(firstTab);
+  // 이메일 없이 이름만 적힌 관리자 중 누구인지 정할 수 없는 항목(같은 이름이 여럿이거나 명단에 없음)은 적용되지 않는다
+  const bareAdmins = unresolvedAdmins(props.config, props.data);
   return (
     <div>
       <FeatureTitle feature="admin" icon="⚙️" name="관리" />
       <p className={styles.muted} style={{ marginTop: 0 }}>
         관리자에게만 보이는 화면입니다. 여기서 바꾼 설정은 앱 설정 폴더의 &apos;편의 기능 설정.json&apos;에 저장되어 모든 선생님께 바로 적용됩니다.
       </p>
+      {bareAdmins.length > 0 && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 } }}>
+          이메일 없는 관리자 항목 {bareAdmins.length}개({bareAdmins.map((p) => p.name).join(', ')})는 누구인지 정할 수 없어 적용되지 않습니다. 담당자·권한 탭의 관리자 &apos;바꾸기&apos;에서 목록으로 다시 지정해 주세요.
+        </MessageBar>
+      )}
       <FeaturePivot
         feature="admin"
         selected={tab}
@@ -581,7 +589,7 @@ function TextsTab(props: IProps): React.ReactElement {
   return (
     <div>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        처음 화면 타일의 설명, 기능 화면 맨 위 소개 글, 기능을 열면 위에 나오는 💡 안내 상자의 글을 고칩니다(기능 안 탭의 이름·순서는 옆 <b>탭 순서·이름</b>에서 바꿉니다). 필요 없는 줄은 🗑로 지우고, 필요한 줄은 <b>+ 줄 추가</b>로 넣으세요. 줄마다 <b>보일 사람</b>을 정하면 관리자나
+        처음 화면 타일의 설명, 기능 화면 맨 위 소개 글, 기능을 열면 위에 나오는 💡 안내 상자의 글을 고칩니다(기능 안 탭의 이름·순서는 옆 <b>탭 순서·이름</b>에서 바꿉니다). 필요 없는 줄은 🗑로 지우고, 필요한 줄은 <b>+ 줄 추가</b>로 넣어 주세요. 줄마다 <b>보일 사람</b>을 정하면 관리자나
         담당자에게만 보이게 할 수 있습니다. 글 속에서 <b>**이렇게**</b> 별표 두 개로 감싸면 굵게 보입니다. 고치지 않은 글은 앱이 업데이트될 때 새 기본 글로 바뀝니다.
       </p>
       <div className={styles.chatSplit}>
@@ -758,7 +766,7 @@ function TabOrderTab(props: IProps): React.ReactElement {
   return (
     <div>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        기능 안에 있는 탭의 <b>순서</b>와 <b>이름</b>을 바꿉니다. 왼쪽에서 기능을 고르고 손잡이를 끌어서 순서를, 글 칸에서 이름을 바꾼 뒤 <b>탭 저장</b>을 누르세요. 맨 위 탭이 기능을 열 때 처음 보이는 탭입니다.
+        기능 안에 있는 탭의 <b>순서</b>와 <b>이름</b>을 바꿉니다. 왼쪽에서 기능을 고르고 손잡이를 끌어서 순서를, 글 칸에서 이름을 바꾼 뒤 <b>탭 저장</b>을 눌러 주세요. 맨 위 탭이 기능을 열 때 처음 보이는 탭입니다.
       </p>
       <div className={styles.chatSplit}>
         <div className={styles.pickPanel}>
@@ -894,7 +902,7 @@ function GuideEditor(p: {
             multiline
             autoAdjustHeight
             value={l.text}
-            placeholder="안내할 내용을 적으세요"
+            placeholder="안내할 내용을 적어 주세요"
             ariaLabel={`${i + 1}번째 줄`}
             onChange={(_, v) => setLine(i, { text: v || '' })}
             styles={{ root: { flex: 1, minWidth: 0 } }}
@@ -1046,7 +1054,7 @@ function FilesTab(props: IProps): React.ReactElement {
   return (
     <div>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        새 학년도에 파일을 새로 만들었으면, SharePoint에서 파일의 <b>링크 복사</b>(조직 내 사용자)로 얻은 주소를 붙여 넣고 <b>연결 확인</b> 뒤 저장하세요.
+        새 학년도에 파일을 새로 만들었으면, SharePoint에서 파일의 <b>링크 복사</b>(조직 내 사용자)로 얻은 주소를 붙여 넣고 <b>연결 확인</b> 뒤 저장해 주세요.
       </p>
       <div className={styles.tableWrap}>
         <table className={styles.table}>
@@ -1226,7 +1234,7 @@ function NeisBox(props: IProps): React.ReactElement {
       <h4 style={{ marginTop: 0 }}>🏫 NEIS 학사일정·급식 연결</h4>
       <p className={styles.muted} style={{ marginTop: 0 }}>
         개방 포털 인증키를 넣으면 지도 당번 정하기에 학사일정 휴업일이 &lsquo;당번 없음&rsquo;으로 들어가고, 처음 화면 오늘 한눈에 급식이 보입니다. 학교 코드: 서울({cur.office || NEIS_DEFAULT.office})
-        · 대진고({cur.school || NEIS_DEFAULT.school}). 키는 앱 설정 파일에 저장되어 학교 계정으로는 볼 수 있으니, 다른 곳에 쓰는 키는 넣지 마세요. 인증키는{' '}
+        · 대진고({cur.school || NEIS_DEFAULT.school}). 키는 앱 설정 파일에 저장되어 학교 계정으로는 볼 수 있으니, 다른 곳에 쓰는 키는 넣지 말아 주세요. 인증키는{' '}
         <Link href="https://open.neis.go.kr/portal/mainPage.do" target="_blank">
           개방 포털
         </Link>
@@ -1308,7 +1316,7 @@ function SchoolCalBox(props: IProps): React.ReactElement {
       <h4 style={{ marginTop: 0 }}>📆 학교 학사력(Outlook 일정)</h4>
       <p className={styles.muted} style={{ marginTop: 0 }}>
         Outlook에서 게시한 학사력의 ICS 주소(…/calendar.ics)를 넣으면 오늘 한눈에 &lsquo;이번 주 학사일정&rsquo;, 당번 정하기 비고, 아침 채팅에 NEIS 학사일정과 함께 나옵니다. HTML 주소가 아니라 ICS 주소를
-        넣으세요.
+        넣어 주세요.
       </p>
       <div>
         지금: {cur ? <b>저장됨(…{cur.slice(-30)})</b> : <span className={styles.badText}>없음</span>} <LastChange settings={data.settings} k="schoolCal" />
@@ -1591,7 +1599,7 @@ function CheckTab(props: IProps): React.ReactElement {
   const reset = async (): Promise<void> => {
     const m = resetMail.trim().toLowerCase();
     if (!m) return;
-    if (!(await confirm(`${m} 선생님의 개인 설정(채팅 묶음, 올린 기록, 설명 보기 등)을 지울까요? 되돌릴 수 없습니다.`, '지우기'))) return;
+    if (!(await confirm(`${m} 선생님의 개인 설정을 지웁니다. 되돌릴 수 없습니다.\n• 채팅 묶음, 올린 기록, 설명 보기 등이 함께 지워집니다.`, '지우기'))) return;
     try {
       const loc = data.settingsLoc;
       let ok = false;
@@ -1643,7 +1651,7 @@ function CheckTab(props: IProps): React.ReactElement {
       )}
       <p className={styles.muted}>
         ❌ 없음이 있으면 Entra 관리 센터 › 앱 등록 › 이 앱 › API 사용 권한에서 위임 권한을 추가하고 &apos;관리자 동의 허용&apos;을 누른 뒤, Teams를 완전히 닫았다
-        다시 여세요. SharePoint 앱(sppkg)은 SharePoint 관리 센터 › API 액세스에서 승인합니다.
+        다시 열어 주세요. SharePoint 앱(sppkg)은 SharePoint 관리 센터 › API 액세스에서 승인합니다.
       </p>
       <h4>🧹 선생님 개인 설정 초기화</h4>
       <p className={styles.muted}>앱이 이상하게 동작한다는 선생님이 있으면 그 계정의 개인 설정 파일만 지웁니다(보고서·엑셀은 그대로).</p>
