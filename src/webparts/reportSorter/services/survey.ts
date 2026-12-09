@@ -1,5 +1,5 @@
 import type * as ExcelJSType from 'exceljs';
-import { IHomeroom, IStudent, IStudentRef, classKey, findStudentRefs, toClassCode } from './classify';
+import { IHomeroom, IStudent, IStudentRef, classKey, findStudentRefs, toClassCode, toStudentId } from './classify';
 import { loadExcelJS } from './dutyBook';
 import { toArrayBuffer } from './graph';
 
@@ -54,6 +54,9 @@ export interface IClassSummary {
   missing: IStudent[];
   /** 학번은 이 반 학생인데 이름 칸이 달라 셈에서 뺀 학생(미응답 명단에 넣지 않고 '확인 필요'로 따로) */
   check: IStudent[];
+  /** 확인 필요 학생의 응답에서 이름 칸에 적힌 글(학번 '1-1-1' → '이나래')·그 응답 줄(2회차 C10) */
+  checkWritten?: { [key: string]: string };
+  checkRows?: { [key: string]: string[] };
 }
 
 const HEAD_RE = /^(id|번호|시작\s*시간|완료\s*시간|start\s*time|completion\s*time|전자\s*메일|이메일|메일|email|e-mail|이름|성명|성함|name|학번)$/i;
@@ -251,6 +254,18 @@ export function summarize(p: ISurveyParse, roster: IStudent[], homerooms: IHomer
       (p.mismatched || []).filter((r) => r.student && r.grade === s.grade && r.cls === s.cls).map((r) => studentKey(r.student!))
     );
     s.check = members.filter((m) => !done.has(studentKey(m)) && checkKeys.has(studentKey(m))).sort((a, b) => a.num - b.num);
+    // 담임이 '본인이 이름을 다르게 쓴 것'인지 '다른 학생이 학번을 잘못 쓴 것'인지 가릴 수 있게 이름 칸 글을 함께(C10)
+    s.checkWritten = {};
+    s.checkRows = {};
+    (p.mismatched || []).forEach((r) => {
+      if (!r.student || r.grade !== s.grade || r.cls !== s.cls) return;
+      const k = studentKey(r.student);
+      if (!checkKeys.has(k) || done.has(k)) return;
+      const w = p.cols.name >= 0 ? (r.row[p.cols.name] || '').trim() : '';
+      const prev = s.checkWritten![k];
+      if (w && (!prev || prev.split(', ').indexOf(w) < 0)) s.checkWritten![k] = prev ? `${prev}, ${w}` : w;
+      s.checkRows![k] = r.row;
+    });
     s.missing = members.filter((m) => !done.has(studentKey(m)) && !checkKeys.has(studentKey(m))).sort((a, b) => a.num - b.num);
     s.total = members.length;
     s.responses.sort((a, b) => (a.student!.num || 0) - (b.student!.num || 0));
@@ -275,6 +290,18 @@ export const nameOf = (s: IStudent | IStudentRef | undefined): string => (s && (
 export function missingText(missing: IStudent[], max: number = 50): string {
   const shown = missing.slice(0, max).map((m) => `${m.num} ${m.name}`);
   return shown.join(', ') + (missing.length > max ? ` 외 ${missing.length - max}명` : '');
+}
+
+/** 확인 필요 학생 한 명: '학번 10101 김가람 — 이름 칸: 이나래'(C10) */
+export function checkLine(s: IClassSummary, x: IStudent): string {
+  const w = (s.checkWritten || {})[studentKey(x)];
+  return `학번 ${toStudentId(x)} ${x.name}${w ? ` — 이름 칸: ${w}` : ''}`;
+}
+
+/** 확인 필요 학생들(50명 넘을 때만 '외 N명') */
+export function checkText(s: IClassSummary, max: number = 50): string {
+  const list = s.check || [];
+  return list.slice(0, max).map((x) => checkLine(s, x)).join(', ') + (list.length > max ? ` 외 ${list.length - max}명` : '');
 }
 
 // ---------------------------------------------------------------- 엑셀 만들기
@@ -309,9 +336,17 @@ export async function classWorkbook(title: string, header: string[], s: IClassSu
   styleHead(m, [6, 12, 28]);
   if ((s.check || []).length) {
     const c = wb.addWorksheet('확인 필요');
-    c.addRow(['번호', '이름', '까닭']);
-    s.check.forEach((x) => c.addRow([x.num, x.name, '학번은 맞는데 이름 칸이 달라 응답으로 세지 않음']));
-    styleHead(c, [6, 12, 40]);
+    c.addRow(['번호', '이름(명단)', '이름 칸에 적힌 글', '까닭', ...header]);
+    s.check.forEach((x) =>
+      c.addRow([
+        x.num,
+        x.name,
+        (s.checkWritten || {})[studentKey(x)] || '',
+        '학번은 맞는데 이름 칸이 달라 응답으로 세지 않음. 본인이 다르게 썼는지, 다른 학생이 학번을 잘못 썼는지 확인해 주세요.',
+        ...((s.checkRows || {})[studentKey(x)] || [])
+      ])
+    );
+    styleHead(c, [6, 12, 16, 40, ...header.map(colWidth)]);
   }
   wb.title = `${title} ${s.grade}학년 ${s.cls}반`;
   return toArrayBuffer((await wb.xlsx.writeBuffer()) as unknown as ArrayBufferView);
@@ -333,7 +368,7 @@ export async function summaryWorkbook(title: string, p: ISurveyParse, list: ICla
       s.missing.length,
       pct(s.responses.length, s.total),
       missingText(s.missing, 999),
-      missingText(s.check || [], 999)
+      checkText(s, 999)
     ])
   );
   const tot = list.reduce((a, s) => a + s.total, 0);
@@ -399,7 +434,9 @@ export function surveyChatHtml(o: {
           : '<p>✅ 반 학생 모두 응답했습니다.</p>'
     );
     if ((s.check || []).length)
-      lines.push(`<p>🔎 확인 필요 ${s.check.length}명(학번은 맞는데 이름 칸이 다름, 응답 수에서 뺌): ${esc(missingText(s.check))}</p>`);
+      lines.push(
+        `<p>🔎 확인 필요 ${s.check.length}명(학번은 맞는데 이름 칸이 다름, 응답 수에서 뺌): ${esc(checkText(s))}<br>본인이 이름을 다르게 썼는지, 다른 학생이 학번을 잘못 썼는지 확인해 주세요.</p>`
+      );
   }
   const note = (o.note || '').trim();
   if (note) lines.push(`<p>💬 ${esc(note).replace(/\n/g, '<br>')}</p>`);
