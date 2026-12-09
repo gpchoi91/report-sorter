@@ -1,0 +1,359 @@
+/**
+ * 수업 변경·시험 감독 안내(classChange) 오류 상황 회귀 테스트(1.61.0 점검에서 찾은 것).
+ */
+import { buildNotices, changeDates, dateLabel, nearestDate, parseChangeWorkbook, parseCover, parseDiff, remindFields, reminderHtml, noticeHtml, parseRoomClass } from './classChange';
+import { examDate, examDayLabel, parseExamSheets, numberMap } from './examProctor';
+import { toQueued, RemindQueue, isOtherReminder } from './remindQueue';
+import { offDayOf, holidayTableCovers } from './holidays';
+import { IScheduleGrid } from './schedule';
+import { Graph } from './graph';
+
+const today = new Date(2026, 11, 5); // 2026-12-05(토)
+const cover = (rows: (string | number)[][]): (string | number)[][] => [['임지예T 보강수업 현황'], ['날짜', '교시', '학반', '과목', '보강수업선생님'], ...rows];
+
+describe('수업 변경 오류 상황', () => {
+  it('같은 시간 같은 선생님이 두 반 보강으로 겹치면 경고(막지는 않음)', () => {
+    const r = parseCover(cover([['12.7', '2', '102', '국어', '김철수'], [null as unknown as string, '2', '105', '국어', '김철수']]), today)!;
+    expect(r.warnings.join()).toMatch(/김철수 선생님이 12월 7일\(월\) 2교시에 두 곳/);
+    expect(r.changes.filter((c) => c.kind === 'cover')).toHaveLength(2); // 막지 않고 경고만
+  });
+
+  it('같은 줄을 엑셀에 두 번 적어도 바뀐 수업은 한 번만 셈', () => {
+    const row = ['12.7', '2', '102', '국어', '김철수'];
+    const r = parseCover(cover([row, row]), today)!;
+    expect(r.changes.filter((c) => c.kind === 'cover')).toHaveLength(1);
+  });
+
+  it('보강 선생님이 그 시간에 자기 수업이 있으면 경고(막지는 않음)', () => {
+    const base: IScheduleGrid = {
+      sheet: 't', title: '', kind: 'teacher', periods: 7,
+      rows: [{ name: '김철수', slots: [{ day: 0, period: 2, text: '201 수학' }] }] // 월 2교시 수업 있음
+    };
+    const r = parseChangeWorkbook([{ name: '보강', rows: cover([['12.7', '2', '102', '국어', '김철수']]) }], base, today);
+    expect(r.warnings.join()).toMatch(/김철수 선생님은 12월 7일\(월\) 2교시에 원래 수업\(201 수학\)/);
+    expect(r.changes.length).toBeGreaterThan(0);
+    // 그 시간이 비어 있으면 경고 없음
+    const free = parseChangeWorkbook([{ name: '보강', rows: cover([['12.7', '3', '102', '국어', '김철수']]) }], base, today);
+    expect(free.warnings.join()).not.toMatch(/원래 수업/);
+  });
+
+  it('엑셀 날짜 칸이 진짜 날짜("2026-12-07")·"2027.1.4"여도 읽음', () => {
+    const r = parseCover(cover([['2026-12-07', '2', '102', '국어', '김철수']]), today)!;
+    expect(r.changes[0].date).toBe('2026-12-07');
+    expect(parseCover(cover([['2027.1.4', '2', '102', '국어', '김철수']]), today)!.changes[0].date).toBe('2027-01-04');
+  });
+
+  it('날짜 칸이 12.1(엑셀이 12.10을 숫자로 저장)이면 12월 1일로 읽고 확인 경고', () => {
+    const r = parseCover(cover([[12.1, '2', '102', '국어', '김철수']]), today)!;
+    // 12.10 을 입력했다면 12월 10일이어야 하지만 구분 불가 → 최소한 경고
+    expect(r.changes[0].date).toBe('2026-12-01');
+    expect(r.warnings.join()).toMatch(/'12\.1'은\(는\) 12월 1일\(화\)로 읽었습니다\. 12월 10일이면/);
+    // 12.7처럼 헷갈리지 않는 날짜는 경고 없음
+    expect(parseCover(cover([['12.7', '2', '102', '국어', '김철수']]), today)!.warnings).toEqual([]);
+  });
+
+  it('변경 날짜가 토요일·공휴일(12/25)이면 경고(막지는 않음)', () => {
+    const r = parseCover(cover([['12.12', '2', '102', '국어', '김철수'], ['12.25', '3', '102', '국어', '김철수']]), today)!;
+    expect(r.changes.map((c) => c.date)).toEqual(expect.arrayContaining(['2026-12-12', '2026-12-25']));
+    expect(r.warnings.join()).toMatch(/12월 12일\(토\)은 토요일입니다/);
+    expect(r.warnings.join()).toMatch(/12월 25일\(금\)은 성탄절입니다/);
+  });
+
+  it('제목이 "보강수업 현황"처럼 이름이 없으면 결강 선생님 없음 + 경고', () => {
+    const rows = cover([['12.7', '2', '102', '국어', '김철수']]);
+    rows[0] = ['보강수업 현황'];
+    const r = parseCover(rows, today)!;
+    expect(r.absent).toBeUndefined();
+    expect(r.warnings.join()).toMatch(/결강 선생님 이름을 찾지 못했습니다/);
+    expect(r.changes.filter((c) => c.kind === 'out')).toHaveLength(0);
+  });
+
+  it('제목 앞말("2학기")은 이름으로 보지 않음', () => {
+    const rows = cover([['12.7', '2', '102', '국어', '김철수']]);
+    rows[0] = ['2학기 보강수업 현황'];
+    const r = parseCover(rows, today)!;
+    expect(r.absent).toBeUndefined();
+    rows[0] = ['2학기 임지예T 보강수업 현황'];
+    expect(parseCover(rows, today)!.absent).toBe('임지예');
+    rows[0] = ['김태완 선생님 보강수업 현황'];
+    expect(parseCover(rows, today)!.absent).toBe('김태완');
+  });
+
+  it('교시 "3~4"·"6,7"은 교시마다 나눠 읽고, 못 읽는 교시는 경고', () => {
+    const r = parseCover(cover([['12.7', '3~4', '102', '국어', '김철수'], ['12.7', '5', '102', '국어', '박영희'], ['12.7', '6,7', '102', '국어', '최수민']]), today)!;
+    expect(r.changes.filter((c) => c.kind === 'cover').map((c) => [c.teacher, c.period])).toEqual([
+      ['김철수', 3],
+      ['김철수', 4],
+      ['박영희', 5],
+      ['최수민', 6],
+      ['최수민', 7]
+    ]);
+    expect(r.warnings.join()).toMatch(/'3~4'를 3교시·4교시로 나눠 읽었습니다/);
+    // 못 읽는 교시는 말없이 빠지지 않고 경고
+    const bad = parseCover(cover([['12.7', '오후', '102', '국어', '김철수']]), today)!;
+    expect(bad.warnings.join()).toMatch(/교시 '오후'를 읽지 못해 건너뜁니다/);
+  });
+
+  it('학반 "1-2"·"2-10"·"1학년 2반"도 읽고, 못 읽는 반은 경고', () => {
+    expect(parseRoomClass('1-2')).toEqual({ grade: 1, cls: 2 });
+    expect(parseRoomClass('2-10')).toEqual({ grade: 2, cls: 10 });
+    expect(parseRoomClass('1학년 2반')).toEqual({ grade: 1, cls: 2 });
+    const r = parseCover(cover([['12.7', '2', '강당', '국어', '김철수']]), today)!;
+    expect(r.warnings.join()).toMatch(/반 '강당'을\(를\) 읽지 못해 담임 선생님 안내가 빠집니다/);
+  });
+
+  it('학반 "1110"(4자리)은 읽지 않음(3자리·1-10 꼴만)', () => {
+    expect(parseRoomClass('110')).toEqual({ grade: 1, cls: 10 });
+    expect(parseRoomClass('1110')).toBeUndefined();
+  });
+
+  it('주간 시간표: 12월 말~1월 초 걸친 주(월 28 … 금 1)는 해를 넘겨 올바른 날짜', () => {
+    const base: IScheduleGrid = { sheet: 't', title: '', kind: 'teacher', periods: 1, rows: [{ name: '김주은', slots: [{ day: 4, period: 1, text: '105 국어' }] }] };
+    const rows = [['김주은', '월(28)', '화(29)', '수(30)', '목(31)', '금(1)'], ['1교시', '', '', '', '', '']];
+    const r = parseDiff(rows, base, new Date(2026, 11, 29))!;
+    expect(r.changes.map((c) => c.date)).toEqual(['2027-01-01']);
+  });
+
+  it('주간 시간표: 학기 시간표에 없는(오타) 선생님은 경고', () => {
+    const base: IScheduleGrid = { sheet: 't', title: '', kind: 'teacher', periods: 1, rows: [{ name: '김주은', slots: [] }] };
+    const rows = [['김주운', '월(7)', '화(8)', '수(9)', '목(10)', '금(11)'], ['1교시', '105 국어', '', '', '', '']];
+    const r = parseDiff(rows, base, today)!;
+    expect(r.warnings.join()).toMatch(/김주운/);
+  });
+
+  it('주간 시간표: 같은 선생님 블록이 두 번 있어도 변경은 한 번', () => {
+    const base: IScheduleGrid = { sheet: 't', title: '', kind: 'teacher', periods: 1, rows: [{ name: '김주은', slots: [] }] };
+    const blk = [['김주은', '월(7)', '화(8)', '수(9)', '목(10)', '금(11)'], ['1교시', '105 국어', '', '', '', '']];
+    const r = parseDiff([...blk, ...blk], base, today)!;
+    expect(r.changes).toHaveLength(1);
+  });
+
+  it('동명이인 두 선생님이 같은 이름이면 안내 한 장으로 합쳐짐(현재 동작 기록, 화면은 계정 2명이면 꺼 둠)', () => {
+    // 엑셀에는 이름뿐이라 구분 불가 → buildNotices는 이름 하나로 묶음. UI는 계정 2명이면 끄고 확인 요구(ClassChangeView 128줄)
+    const ns = buildNotices(
+      [
+        { date: '2026-12-07', period: 1, kind: 'cover', teacher: '김철수', grade: 1, cls: 1 },
+        { date: '2026-12-07', period: 1, kind: 'cover', teacher: '김철수', grade: 2, cls: 3 }
+      ],
+      () => undefined
+    );
+    expect(ns).toHaveLength(1);
+    expect(ns[0].byDate['2026-12-07']).toHaveLength(2); // 같은 시간 1교시가 두 줄 — 겹침 경고 없음
+  });
+
+  it('안내 HTML: 선생님 이름·머리말의 < > & 는 이스케이프', () => {
+    const [n] = buildNotices([{ date: '2026-12-07', period: 1, kind: 'cover', teacher: '<b>김</b>', grade: 1, cls: 1 }], () => undefined);
+    expect(noticeHtml(n, '안녕 {이름}', '', '앱')).not.toContain('<b>김</b>');
+    expect(reminderHtml(n, '2026-12-07', '<i>', undefined)).not.toContain('<i>');
+  });
+
+  it('당일 알림 줄: 같은 엑셀을 두 번 올리면 제목·날짜가 똑같은 줄이 만들어짐', () => {
+    const [n] = buildNotices([{ date: '2026-12-08', period: 1, kind: 'cover', teacher: '김철수', grade: 1, cls: 1 }], () => undefined);
+    const a = remindFields(n, 'kim@x', '2026-12-08', '최');
+    const b = remindFields(n, 'kim@x', '2026-12-08', '최');
+    expect(a.Title).toBe(b.Title); // 중복 판별 가능한 키는 있음
+  });
+
+  it('예약 알림 목록에 같은 알림이 두 줄 있으면 두 번째 줄에 "같은 알림 또 있음" 표시(지울 수 있게 둘 다 보임)', () => {
+    const f = (id: string, email = 'kim@x'): Parameters<typeof toQueued>[0][0] => ({ id, fields: { Title: '김철수 2026-12-08', NotifyDate: '2026-12-08', ToEmail: email, Message: '· 1교시', Sender: '최' } });
+    const q = toQueued([f('1'), f('2', 'KIM@x')]);
+    expect(q.map((x) => [x.id, !!x.dup])).toEqual([
+      ['1', false],
+      ['2', true]
+    ]);
+  });
+
+  it('예약 알림 지우기: 이미 지워진 줄(404)은 지운 것으로 봄', async () => {
+    const calls: string[] = [];
+    const g = {
+      getSiteId: async () => 's',
+      getList: async () => ({ id: 'l', webUrl: 'u' }),
+      call: async (m: string, p: string): Promise<unknown> => {
+        calls.push(`${m} ${p}`);
+        if (m === 'DELETE') throw Object.assign(new Error('itemNotFound'), { status: 404 });
+        return { value: [] };
+      }
+    } as unknown as Graph;
+    const q = new RemindQueue(g, { siteUrl: 'x' } as never);
+    await expect(q.remove('9')).resolves.toBeUndefined(); // 이미 없으면 성공으로 봐야 함
+  });
+
+  it('예약 알림 읽기: 목록이 없으면 빈 배열', async () => {
+    const g = { getSiteId: async () => 's', getList: async () => undefined, call: async () => ({ value: [] }) } as unknown as Graph;
+    expect(await new RemindQueue(g, { siteUrl: 'x' } as never).pending('2026-12-07')).toEqual([]);
+  });
+
+  it('실패(SendError)한 알림은 실패 표시, 3번 실패해 멈춘(보냄=예) 알림도 안 간 것으로 보임', () => {
+    const it = { id: '1', fields: { Title: '김철수 2026-12-08', NotifyDate: '2026-12-08', ToEmail: 'kim@x', Message: '· 1교시', SendError: '채팅 못 만듦', Tries: 2 } };
+    const q = toQueued([it]);
+    expect([q[0].failed, q[0].tries, q[0].gaveUp]).toEqual(['채팅 못 만듦', 2, undefined]);
+    const stop = toQueued([{ id: '2', fields: { ...it.fields, Sent: true, Tries: 3 } }]);
+    expect(stop[0].gaveUp).toBe(true);
+    // 잘 보낸 것은 여전히 빠짐
+    expect(toQueued([{ id: '3', fields: { Title: '김철수 2026-12-08', NotifyDate: '2026-12-08', Sent: true } }])).toEqual([]);
+  });
+
+  it('지난 날인데 안 간 알림은 missed 표시(조용히 사라지지 않음)', () => {
+    const f = (id: string, d: string): Parameters<typeof toQueued>[0][0] => ({ id, fields: { Title: `김철수 ${d}`, NotifyDate: d, ToEmail: 'kim@x' } });
+    const q = toQueued([f('1', '2026-12-04'), f('2', '2026-12-08')], '2026-12-07');
+    expect(q.map((x) => [x.id, !!x.missed])).toEqual([
+      ['1', true],
+      ['2', false]
+    ]);
+  });
+
+  it('NotifyDate가 날짜+시각으로 와도 날짜만 쓰고 이름에 날짜가 붙지 않음', () => {
+    const q = toQueued([{ id: '1', fields: { Title: '김철수 2026-12-10', NotifyDate: '2026-12-10T00:00:00Z', ToEmail: 'kim@x' } }]);
+    expect([q[0].name, q[0].date]).toEqual(['김철수', '2026-12-10']);
+  });
+
+  it("다른 알림은 구분자 '|'까지 보고 뺌: '감독'으로 시작하는 이름은 수업 변경 알림으로 남음", () => {
+    expect(isOtherReminder('감독|2026-12-10|a@x')).toBe(true);
+    expect(isOtherReminder('감독채널|2026-12-10')).toBe(true);
+    expect(isOtherReminder('당번|lunch|2026-12-07|1|지도 1')).toBe(true);
+    expect(isOtherReminder('당번사본|lunch|2026-12-07|1|a@x')).toBe(true);
+    expect(isOtherReminder('한눈에|a@x|2026-12-07')).toBe(true);
+    const q = toQueued([{ id: '1', fields: { Title: '감독관 2026-12-10', NotifyDate: '2026-12-10', ToEmail: 'k@x' } }]);
+    expect(q.map((x) => x.name)).toEqual(['감독관']);
+  });
+
+  it('예약 알림 읽기: 지난 날짜 범위를 주면 그 날부터 읽고 missed 표시', async () => {
+    const urls: string[] = [];
+    const g = {
+      getSiteId: async () => 's',
+      getList: async () => ({ id: 'l', webUrl: 'u' }),
+      call: async (_m: string, p: string): Promise<unknown> => {
+        urls.push(p);
+        return { value: [{ id: '1', fields: { Title: '김 2026-11-30', NotifyDate: '2026-11-30', ToEmail: 'k@x' } }, { id: '2', fields: { Title: '김 2026-11-01', NotifyDate: '2026-11-01', ToEmail: 'k@x' } }] };
+      }
+    } as unknown as Graph;
+    const q = await new RemindQueue(g, { siteUrl: 'x' } as never).pending('2026-12-07', 14);
+    expect(urls[0]).toContain("ge '2026-11-23'");
+    expect(q.map((x) => [x.id, x.missed])).toEqual([['1', true]]);
+  });
+
+  it('예약 알림 고치기: 같은 줄을 PATCH(새로 더하지 않음)', async () => {
+    const calls: string[] = [];
+    const g = {
+      getSiteId: async () => 's',
+      getList: async () => ({ id: 'l', webUrl: 'u' }),
+      call: async (m: string, p: string): Promise<unknown> => {
+        calls.push(`${m} ${p}`);
+        return {};
+      }
+    } as unknown as Graph;
+    await new RemindQueue(g, { siteUrl: 'x' } as never).update('7', { Message: 'x' });
+    expect(calls).toEqual(['PATCH /sites/s/lists/l/items/7/fields']);
+  });
+
+  it('날짜 표기·가까운 해', () => {
+    expect(dateLabel('2026-12-12')).toBe('12월 12일(토)');
+    expect(nearestDate(1, 5, new Date(2026, 11, 31))).toBe('2027-01-05');
+    expect(nearestDate(12, 28, new Date(2027, 0, 3))).toBe('2026-12-28');
+    expect(changeDates([{ date: '2026-12-08', period: 1, kind: 'cover', teacher: 'a' }, { date: '2026-12-07', period: 1, kind: 'cover', teacher: 'a' }])).toEqual(['2026-12-07', '2026-12-08']);
+  });
+
+  it('공휴일 표: 2028년까지, 그 뒤 해는 "확인 못 함" 경고', () => {
+    expect(offDayOf('2028-01-01')).toBeDefined();
+    expect(offDayOf('2028-10-05')!.note).toMatch(/대체공휴일/);
+    expect(holidayTableCovers('2028-06-01')).toBe(true);
+    expect(holidayTableCovers('2029-03-05')).toBe(false);
+    const r = parseCover(cover([['2029-03-05', '2', '102', '국어', '김철수']]), today)!;
+    expect(r.warnings.join()).toMatch(/공휴일 표에 없는 해/);
+  });
+});
+
+// ---------------------------------------------------------------- 시험 감독
+
+const nums = [['번호', '이름'], ['1', '김철수'], ['2', '박영희'], ['3', '김철수'], ['4', '김 철수']];
+const school = (rows: string[][], top = '2026학년도 2학기 기말고사 12월 10일'): string[][] => [[top], [], ['교시', '과목', '학년', '', '1반', '2반'], ...rows];
+
+describe('시험 감독 배정표 오류 상황', () => {
+  it('빈 엑셀: 사람 0명 + 경고(화면은 오류 메시지)', () => {
+    const p = parseExamSheets([[]], [[]], { fallbackYear: 2026 });
+    expect(p.people).toHaveLength(0);
+    expect(p.warnings.length).toBeGreaterThan(0);
+  });
+
+  it('날짜 서식: "12월 10일"은 읽힘', () => {
+    expect(examDate([['12월 10일']], 2026)).toBe('2026-12-10');
+  });
+  it('날짜 서식: 날짜 셀(2026-12-10)', () => {
+    expect(examDate([['2026-12-10']], 2026)).toBe('2026-12-10');
+  });
+  it('날짜 서식: "12/10"', () => {
+    expect(examDate([['12/10']], 2026)).toBe('2026-12-10');
+  });
+  it('날짜 서식: "2026.12.10."', () => {
+    expect(examDate([['2026.12.10.']], 2026)).toBe('2026-12-10');
+  });
+
+  it('날짜를 못 읽으면 examDayLabel("")은 빈 글자', () => {
+    expect(examDayLabel('')).toBe('');
+    expect(examDayLabel('2026-12-10')).toBe('12/10(목)');
+  });
+
+  it('학년도 표의 1월 시험·연도 없는 1월 시험(가을 이후)은 다음 해', () => {
+    // 12월(오늘) 화면에서 "1월 12일 … 시험"은 다음 해여야 함
+    expect(examDate([['2026학년도 기말고사 1월 12일']], 2026)).toBe('2027-01-12');
+    // 연도가 전혀 없으면: 지금이 9월 이후면 1·2월 시험은 다음 해
+    expect(examDate([['기말고사 1월 12일']], 2026, 12)).toBe('2027-01-12');
+    expect(examDate([['기말고사 1월 12일']], 2027, 1)).toBe('2027-01-12');
+    // '2027년 1월'처럼 달력 연도면 그대로
+    expect(examDate([['2027년 1월 12일 기말고사']], 2026)).toBe('2027-01-12');
+  });
+
+  it('2학기 표의 1~2월 날짜는 다음 해', () => {
+    expect(examDate([['2026.2학기 기말 1월 8일']], 2026)).toBe('2027-01-08');
+  });
+
+  it('위쪽의 연도 아닌 20xx 숫자(예 2000)는 연도로 보지 않음', () => {
+    expect(examDate([['문의 2000 내선', '12월 10일']], 2026)).toBe('2026-12-10');
+  });
+
+  it('동명이인: 넘버 시트에 같은 이름이 두 번호(1·3)면 한 사람으로 합쳐짐(현재 동작 기록, 화면은 명단에 같은 이름이 여럿이면 따로 표시)', () => {
+    const p = parseExamSheets(school([['1', '국어', '1', '정', '1', '3']]), nums, { fallbackYear: 2026 });
+    expect(p.people.filter((x) => x.name === '김철수')).toHaveLength(1);
+    expect(p.people[0].duties).toHaveLength(2);
+  });
+
+  it('같은 선생님이 같은 교시에 두 반 감독이면 겹침 경고', () => {
+    const p = parseExamSheets(school([['1', '국어', '1', '정', '1', '1']]), nums, { fallbackYear: 2026 });
+    expect(p.people[0].duties).toHaveLength(2);
+    expect(p.warnings).toEqual(['김철수 선생님 1교시 감독이 두 곳 이상에 겹칩니다. 번호가 맞는지 확인해 주세요.']);
+  });
+
+  it('넘버 시트에 없는 번호는 unknownNumbers', () => {
+    const p = parseExamSheets(school([['1', '국어', '1', '정', '1', '9']]), nums, { fallbackYear: 2026 });
+    expect(p.unknownNumbers).toEqual([9]);
+  });
+
+  it('이름 오타: 넘버 시트 이름이 명단과 달라도 그대로 사람으로 만들어짐(화면에서 계정 못 찾음으로 표시)', () => {
+    const p = parseExamSheets(school([['1', '국어', '1', '정', '1', '']]), [['1', '김철스']], { fallbackYear: 2026 });
+    expect(p.people.map((x) => x.name)).toEqual(['김철스']);
+  });
+
+  it('아래쪽 이름표 줄의 띄어 쓴 이름("이 영수")도 사람으로 읽음', () => {
+    const rows = [...school([['1', '국어', '1', '정', '1', '2']]), [], ['운영진', '이 영수', '박영희']];
+    const p = parseExamSheets(rows, nums, { fallbackYear: 2026 });
+    const yh = p.people.find((x) => x.name === '박영희')!;
+    expect(yh.duties.map((d) => d.text)).toContain('운영진');
+    expect(yh.duties.map((d) => d.text)).not.toContain('이 영수');
+    expect(p.people.find((x) => x.name === '이 영수')!.duties.map((d) => d.text)).toEqual(['운영진']);
+  });
+
+  it('아래쪽 영문 이름(John Kim)도 사람으로 읽음', () => {
+    const rows = [...school([['1', '국어', '1', '정', '1', '2']]), [], ['운영진', 'John Kim']];
+    const p = parseExamSheets(rows, nums, { fallbackYear: 2026 });
+    expect(p.people.map((x) => x.name)).toContain('John Kim');
+  });
+
+  it('병합 셀 흉내: 학년 칸이 병합되어 모든 칸에 같은 값이 와도 사람 수는 그대로', () => {
+    const p = parseExamSheets(school([['1', '국어', '1', '정', '1', '2'], ['1', '국어', '1', '부', '2', '1']]), nums, { fallbackYear: 2026 });
+    expect(p.people.map((x) => x.name).sort()).toEqual(['김철수', '박영희']);
+  });
+
+  it('numberMap: 번호 칸 오른쪽 이름만', () => {
+    expect(numberMap(nums)[2]).toBe('박영희');
+  });
+});

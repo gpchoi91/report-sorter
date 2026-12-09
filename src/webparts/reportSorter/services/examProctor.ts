@@ -56,25 +56,47 @@ function hhmm(v: string): string {
 
 const LABEL_WORDS = /(본부|교시|대기|감독|운영|방송|층|학년|반$|시작|끝|영역)/;
 
-/** 시험 날짜: 위쪽 몇 줄에서 'n월 n일'과 연도(2026 또는 '2026.2학기') */
-export function examDate(rows: string[][], fallbackYear: number): string {
+const ymd = (y: number, m: number, d: number): string => {
+  const t = new Date(y, m - 1, d);
+  return t.getMonth() === m - 1 && t.getDate() === d ? `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}` : '';
+};
+
+/**
+ * 시험 날짜: 위쪽 몇 줄에서 '12월 10일'·'2026-12-10'(날짜 칸)·'2026.12.10.'·'12/10'과 연도.
+ * 연도가 '2026학년도'·'2026.2학기'처럼 학년도면 1·2월은 다음 해. 연도가 없으면 fallbackYear(올해)로 보되,
+ * todayMonth(1~12)를 주고 지금이 9월 이후인데 시험이 1·2월이면 다음 해로 본다.
+ */
+export function examDate(rows: string[][], fallbackYear: number, todayMonth?: number): string {
   const top = rows.slice(0, 4).map((r) => r.map(clean).join(' ')).join(' ');
-  const md = /(\d{1,2})\s*월\s*(\d{1,2})\s*일/.exec(top);
+  // 연도까지 붙은 날짜(날짜 칸 '2026-12-10', '2026.12.10.', '2026년 12월 10일')
+  const full = /(20[2-9]\d)\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})(?!\d)/.exec(top);
+  if (full) {
+    const v = ymd(Number(full[1]), Number(full[2]), Number(full[3]));
+    if (v) return v;
+  }
+  const md = /(\d{1,2})\s*월\s*(\d{1,2})\s*일/.exec(top) || /(?:^|[^\d./-])(\d{1,2})\s*\/\s*(\d{1,2})(?![\d/])/.exec(top);
   if (!md) return '';
-  const y = /(20\d{2})/.exec(top);
-  let year = y ? Number(y[1]) : fallbackYear;
   const month = Number(md[1]);
-  // 2학기 표에 1·2월 날짜면 다음 해
-  if (/2\s*학기/.test(top) && month <= 2) year++;
-  return `${year}-${String(month).padStart(2, '0')}-${String(Number(md[2])).padStart(2, '0')}`;
+  // 연도는 '학년도·학기·년·.'이 붙은 20xx만(내선 번호 '2000' 등은 연도가 아님)
+  const y = /(20[2-9]\d)\s*(학년도|\.?\s*\d?\s*학기|년|\.)/.exec(top);
+  let year = y ? Number(y[1]) : fallbackYear;
+  const schoolYear = !!y && /학년도|학기/.test(y[2]);
+  if (month <= 2 && (schoolYear || (/2\s*학기/.test(top) && !y) || (!y && todayMonth !== undefined && todayMonth >= 9))) year++;
+  return ymd(year, month, Number(md[2]));
 }
 
-export function parseExamSheets(assign: string[][], numbers: string[][], o: { fallbackYear: number; knownNames?: string[] }): IExamPlan {
+export function parseExamSheets(assign: string[][], numbers: string[][], o: { fallbackYear: number; knownNames?: string[]; todayMonth?: number }): IExamPlan {
   const nm = numberMap(numbers);
   const known: { [n: string]: boolean } = {};
   Object.keys(nm).forEach((k) => (known[nm[Number(k)]] = true));
   (o.knownNames || []).forEach((n) => (known[n] = true));
-  const isName = (t: string): boolean => !!t && (known[t] || (/^[가-힣]{2,4}$/.test(t) && !LABEL_WORDS.test(t)));
+  /** 사람 이름: 명단·넘버 시트에 있거나, 한글 2~4자(가운데 띄어 쓴 '이 영수'도), 영문 두 낱말 이상('John Kim') */
+  const isName = (t: string): boolean =>
+    !!t &&
+    (known[t] ||
+      (/^[가-힣]{2,4}$/.test(t) && !LABEL_WORDS.test(t)) ||
+      (/^[가-힣]{1,2} [가-힣]{1,3}$/.test(t) && /^[가-힣]{2,4}$/.test(t.replace(/ /g, '')) && !LABEL_WORDS.test(t.replace(/ /g, ''))) ||
+      /^[A-Za-z][A-Za-z.'-]*( [A-Za-z][A-Za-z.'-]*)+$/.test(t));
   const cell = (r: number, c: number): string => clean((assign[r] || [])[c]);
 
   const top = assign
@@ -90,7 +112,14 @@ export function parseExamSheets(assign: string[][], numbers: string[][], o: { fa
   const add = (name: string, period: number, text: string): void => {
     let p = people.find((x) => x.name === name);
     if (!p) people.push((p = { name, duties: [] }));
-    if (!p.duties.some((d) => d.text === text)) p.duties.push({ period, text });
+    if (p.duties.some((d) => d.text === text)) return;
+    // 같은 교시에 두 곳(대기는 빼고)이면 겹침 경고(넘버 시트 번호·동명이인 확인용)
+    const clash = period > 0 && !/대기/.test(text) && p.duties.some((d) => d.period === period && !/대기/.test(d.text));
+    if (clash) {
+      const w = `${name} 선생님 ${period}교시 감독이 두 곳 이상에 겹칩니다. 번호가 맞는지 확인해 주세요.`;
+      if (warnings.indexOf(w) < 0) warnings.push(w);
+    }
+    p.duties.push({ period, text });
   };
   /** 칸 값 → 이름(번호면 넘버 시트로) */
   const who = (v: string): string | undefined => {
@@ -235,13 +264,14 @@ export function parseExamSheets(assign: string[][], numbers: string[][], o: { fa
   // 하루 내내(운영진·고사본부·방송실)는 맨 앞
   people.forEach((p) => p.duties.sort((a, b) => (a.period === 0 ? -1 : 0) - (b.period === 0 ? -1 : 0)));
   people.sort((a, b) => a.name.localeCompare(b.name, 'ko'));
-  return { kind, examName, date: examDate(assign, o.fallbackYear), people, unknownNumbers: unknownNumbers.sort((a, b) => a - b), warnings };
+  return { kind, examName, date: examDate(assign, o.fallbackYear, o.todayMonth), people, unknownNumbers: unknownNumbers.sort((a, b) => a - b), warnings };
 }
 
 // ---------------------------------------------------------------- 메시지
 
 const DOW = ['일', '월', '화', '수', '목', '금', '토'];
 export function examDayLabel(iso: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso || '')) return '';
   const [y, m, d] = iso.split('-').map(Number);
   return `${m}/${d}(${DOW[new Date(y, m - 1, d).getDay()]})`;
 }
