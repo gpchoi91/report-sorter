@@ -106,12 +106,12 @@ export function useDragSort(): IDragSort {
     const n = counts.current[list] ?? 0;
     // 사라진 줄(null)은 아래에 있는 것으로(위 줄 수에 안 셈)
     const boxes = (rows.current[list] || []).slice(0, n).map((e) => (e ? e.getBoundingClientRect() : undefined));
-    const shown = boxes.filter((b): b is DOMRect => !!b);
+    const shown = boxes.filter((b): b is DOMRect => !!b && b.height > 0);
     if (shown.length) {
       // 목록 밖으로 한 줄 넘게 벗어나면(다른 목록 위 등) 옮기지 않는다
       const top = Math.min(...shown.map((b) => b.top));
       const bottom = Math.max(...shown.map((b) => b.bottom));
-      const h = shown[0].height || 30;
+      const h = 2 * (shown[0].height || 30);
       if (y < top - h || y > bottom + h) return from;
     }
     const mids = boxes.map((b) => (b ? b.top + b.height / 2 : Infinity));
@@ -207,7 +207,7 @@ export function useDragSort(): IDragSort {
           onPointerCancel={() => update(undefined)}
           onLostPointerCapture={() => live.current && update(undefined)}
           onKeyDown={(e) => {
-            if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+            if ((e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || e.altKey || e.ctrlKey || e.metaKey) return;
             e.preventDefault(); // 맨 끝에서도 페이지가 굴러가지 않게
             const to = e.key === 'ArrowUp' ? i - 1 : i + 1;
             if (to < 0 || to >= count) return;

@@ -1322,7 +1322,7 @@ function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: () => void }): Rea
         {kind.icon} {kind.name} 자리 <span className={styles.countPill}>하루 {rows.length}명</span>
       </h3>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        자리를 더하거나 빼서 인원을 바꾸고, 자리마다 어디를 맡는지 적어 두세요. 위치·할 일은 안내와 예약 알림에 함께 나갑니다.
+        자리를 더하거나 빼서 인원을 바꾸고, 자리마다 어디를 맡는지 적어 두세요. 위치·할 일은 안내와 예약 알림에 함께 나갑니다. 순서는 줄 왼쪽 손잡이를 끌어서 바꿉니다.
       </p>
       <div className={styles.tableWrap}>
         <table className={styles.table} style={{ width: 'auto', minWidth: 520 }}>

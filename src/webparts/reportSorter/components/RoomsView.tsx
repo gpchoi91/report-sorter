@@ -597,7 +597,7 @@ function SetupTab(p: IProps): React.ReactElement {
         특별실 목록 <span className={styles.countPill}>{rows.length}곳</span>
       </h3>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        이름을 바꿔도 예약은 그대로 남습니다. 특별실을 빼면 그 특별실은 예약 화면에서 사라집니다(예약 기록 파일은 앱 설정 폴더 &apos;특별실 예약&apos;에 남음).
+        이름을 바꿔도 예약은 그대로 남습니다. 특별실을 빼면 그 특별실은 예약 화면에서 사라집니다(예약 기록 파일은 앱 설정 폴더 &apos;특별실 예약&apos;에 남음). 순서는 줄 왼쪽 손잡이를 끌어서 바꿉니다.
       </p>
       {rows.length === 0 && (
         <div className={styles.empty}>

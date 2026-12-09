@@ -165,7 +165,7 @@ function SubjectEditor(props: IProps): React.ReactElement {
     <div>
       <p className={styles.muted} style={{ marginTop: 0 }}>
         &lsquo;선생님께 채팅 보내기&rsquo;의 받는 선생님 고르기 › <b>교과별</b> 목록을 직접 묶습니다. 교과 아래 세부 교과를 두고, 세부 교과마다 선생님을 넣습니다. 한 선생님을 여러 곳에 넣어도 됩니다.
-        교과마다 <b>세부 교과로 나누기</b>(예: 국어 › 화언·언매 › 선생님) 또는 <b>선생님 바로 넣기</b>(국어 › 선생님)를 고릅니다. 저장하면 시간표 자동 묶음 대신 이 묶음이 모든 선생님께 보입니다.
+        교과마다 <b>세부 교과로 나누기</b>(예: 국어 › 화언·언매 › 선생님) 또는 <b>선생님 바로 넣기</b>(국어 › 선생님)를 고릅니다. 저장하면 시간표 자동 묶음 대신 이 묶음이 모든 선생님께 보입니다. 교과·세부 교과 순서는 줄 왼쪽 손잡이를 끌어서 바꿉니다(세부 교과는 같은 교과 안에서만).
       </p>
       <div className={styles.groupRow}>
         <span>
@@ -357,7 +357,7 @@ function DeptEditor(props: IProps): React.ReactElement {
   return (
     <div>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        받는 선생님 고르기 › <b>부서별</b> 목록을 직접 묶습니다(채팅 보내기·회람 확인). 부서 이름·순서를 바꾸고 선생님을 넣고 뺍니다. 한 선생님을 여러 부서에 넣어도 되고,
+        받는 선생님 고르기 › <b>부서별</b> 목록을 직접 묶습니다(채팅 보내기·회람 확인). 부서 이름·순서(줄 왼쪽 손잡이를 끌어서)를 바꾸고 선생님을 넣고 뺍니다. 한 선생님을 여러 부서에 넣어도 되고,
         어느 부서에도 넣지 않은 선생님은 목록 맨 끝 &lsquo;그 밖의 선생님&rsquo;에 나옵니다.
       </p>
       <div className={styles.groupRow}>
