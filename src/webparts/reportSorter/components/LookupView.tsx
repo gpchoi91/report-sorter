@@ -2,7 +2,6 @@ import * as React from 'react';
 import { DefaultButton, IconButton, MessageBar, MessageBarType, SearchBox } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IAppData } from '../services/config';
-import { shortName } from '../services/classify';
 import {
   COMMON_BLOCK,
   ICourse,
@@ -12,11 +11,11 @@ import {
   countKinds,
   courseLabel,
   homeroomOf,
-  sameTeacher,
   searchStudentsAll,
   teacherText
 } from '../services/timetable';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
+import { HOMONYM_ME_MSG, myTeacherName, sameName } from '../services/names';
 import { copyText, useCopyFallback } from './Confirm';
 import { IRollRow, buildRollbook } from '../services/rollbook';
 import { XLSX_TYPE, safeFileName, saveBlob } from '../services/download';
@@ -109,7 +108,9 @@ export const GRADES = [1, 2, 3].map((g) => ({ key: g, text: `${g}학년` }));
 export function LookupView(props: IProps): React.ReactElement {
   const { data } = props;
   const tt = data.timetable;
-  const myName = shortName(data.me.displayName);
+  // 같은 이름 선생님이 있으면 내 이름은 괄호까지(담임 명단 이메일·연결표로 정함). 모르면 내 수업으로 단정하지 않는다
+  const me = React.useMemo(() => myTeacherName(data), [data]);
+  const myName = me.name;
 
   const firstTab = useFirstTab('lookup') as Tab;
   const [tab, setTab] = React.useState<Tab>(firstTab);
@@ -124,7 +125,7 @@ export function LookupView(props: IProps): React.ReactElement {
   const [cCls, setCCls] = React.useState<number>(data.myClass?.cls || 1);
   const [cView, setCView] = React.useState<'courses' | 'grid'>('grid');
   // 분반 명단
-  const myCourses = React.useMemo(() => (tt ? tt.courses.filter((c) => sameTeacher(c.teacher, myName)) : []), [tt, myName]);
+  const myCourses = React.useMemo(() => (tt ? tt.courses.filter((c) => !me.unknown && sameName(c.teacher, myName, me.homonyms)) : []), [tt, me]);
   const [mine, setMine] = React.useState<boolean>(myCourses.length > 0);
   const [kGrade, setKGrade] = React.useState<number>(myCourses.length ? myCourses[0].grade : data.myClass?.grade || 2);
   const [kBlock, setKBlock] = React.useState<string>('');
@@ -183,6 +184,11 @@ export function LookupView(props: IProps): React.ReactElement {
       </div>
       <Guide id="lookup" />
 
+      {me.unknown && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          {HOMONYM_ME_MSG}
+        </MessageBar>
+      )}
       {tt.warnings.length > 0 && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
           {tt.warnings.map((w) => (

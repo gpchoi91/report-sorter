@@ -22,7 +22,7 @@ import {
   slotTexts,
   todayIndex
 } from '../services/schedule';
-import { sameTeacher } from '../services/timetable';
+import { HOMONYM_ME_MSG, ambiguousName, findSameName, homonymBases, myTeacherName } from '../services/names';
 import { myRow } from '../services/today';
 import { BlockBadge, GRADES, Segment } from './LookupView';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
@@ -36,11 +36,19 @@ interface IProps {
 
 type Tab = 'teacher' | 'class' | 'free' | 'cover';
 
-/** 이름 목록에서 같은 사람 찾기(완전히 같은 이름 먼저, 없으면 '최 기쁨(정보)'처럼 느슨하게) */
+/**
+ * 이름 목록에서 같은 사람 찾기(완전히 같은 이름 먼저, 없으면 '최 기쁨(정보)'처럼 느슨하게).
+ * 같은 이름 선생님(괄호만 다름)이 있으면 괄호까지 같아야 한다(공통 규칙)
+ */
 function findName(names: string[], n: string): string | undefined {
-  const t = n.trim();
-  if (!t) return undefined;
-  return names.find((x) => x === t) || names.find((x) => sameTeacher(x, t));
+  return findSameName(names, n, homonymBases(names));
+}
+
+/** 찾지 못한 이름 안내(같은 이름 선생님이면 괄호까지 고르라고) */
+function unknownText(names: string[], typed: string): string {
+  return ambiguousName(typed, homonymBases(names))
+    ? `'${typed}' 선생님은 같은 이름 선생님이 있습니다. 목록에서 괄호(과목)까지 골라 주세요.`
+    : `'${typed}' 선생님은 시간표에 없습니다. 이름을 확인해 주세요.`;
 }
 
 /** 블록 배지(합반 'A/B'면 여러 개) */
@@ -74,8 +82,9 @@ export function ScheduleView(props: IProps): React.ReactElement {
     (async () => {
       const s = await loadSchedule(graph, config, data);
       if (!s.teacher && !s.cls) throw new Error('교사시간표·학급시간표 표를 찾지 못했습니다.');
-      // 시간표에 내 이름이 '최 기쁨(정보)'처럼 다르게 적혀 있어도 내 줄로
-      const me = myRow(s.teacher, myName);
+      // 시간표에 내 이름이 '최 기쁨(정보)'처럼 다르게 적혀 있어도 내 줄로(같은 이름 선생님이면 괄호까지, 모르면 고르지 않음)
+      const who = myTeacherName(data, s.teacher ? s.teacher.rows.map((r) => r.name) : []);
+      const me = who.unknown ? undefined : myRow(s.teacher, who.name, who.homonyms);
       if (me) setTeacher((cur) => (cur === myName ? me.name : cur));
       setSched(s);
     })()
@@ -105,8 +114,9 @@ export function ScheduleView(props: IProps): React.ReactElement {
       </>
     );
 
-  const me = myRow(sched.teacher, myName);
-  const myInGrid = me ? me.name : myName;
+  const who = myTeacherName(data, sched.teacher ? sched.teacher.rows.map((r) => r.name) : []);
+  const me = who.unknown ? undefined : myRow(sched.teacher, who.name, who.homonyms);
+  const myInGrid = me ? me.name : who.unknown ? '' : myName;
   const classNames = sched.cls ? sched.cls.rows.map((r) => r.name) : [];
   const openTeacher = (n: string): void => {
     setTeacher(n);
@@ -133,6 +143,11 @@ export function ScheduleView(props: IProps): React.ReactElement {
         </div>
       </div>
       <Guide id="schedule" />
+      {who.unknown && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          {HOMONYM_ME_MSG}
+        </MessageBar>
+      )}
       {sched.skipped && sched.skipped.length > 0 && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
           시간표 파일에 같은 종류의 시트가 더 있습니다({sched.skipped.join(', ')}). 지금은 앞쪽 시트(
@@ -262,7 +277,7 @@ function TeacherTab(props: {
           onClick={() => setShowAll(!showAll)}
         />
       </div>
-      {unknown && <p className={styles.muted}>&apos;{unknown}&apos; 선생님은 시간표에 없습니다. 이름을 확인해 주세요.</p>}
+      {unknown && <p className={styles.muted}>{unknownText(names, unknown)}</p>}
       {showAll && (
         <div className={styles.nameGrid}>
           {names.map((n, i) => (
@@ -459,7 +474,7 @@ function FreeTab(props: { grid: IScheduleGrid; myName: string; openTeacher: (n: 
           </button>
         )}
       </div>
-      {unknown && <p className={styles.muted}>&apos;{unknown}&apos; 선생님은 시간표에 없습니다. 이름을 확인해 주세요.</p>}
+      {unknown && <p className={styles.muted}>{unknownText(names, unknown)}</p>}
       {picked.length > 0 && (
         <div className={styles.groupRow}>
           {picked.map((n) => (

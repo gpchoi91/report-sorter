@@ -81,6 +81,7 @@ export const GUIDES: IGuideDef[] = [
         'admin'
       ),
       L('맨 위 **오늘 한눈에**에는 오늘 내 수업과 바뀐 수업(지도 당번을 쓰면 내 당번도)이 보입니다. 주말에는 월요일을 미리 보여 주고, 필요 없으면 **접기**를 누르세요.'),
+      L("같은 이름 선생님은 시간표·명단에 '김영수(국어)'처럼 괄호로 과목을 적어 주세요."),
       L('회색 **점검 중** 타일은 관리자가 잠시 멈춘 기능입니다.'),
       L('기능 안에서는 오른쪽 위 **← 처음 화면**이나 왼쪽 위 학교 이름을 누르면 이 화면으로 돌아옵니다.')
     ]
@@ -507,6 +508,7 @@ export const FEATURE_TABS: { [feature: string]: ITabDef[] } = {
     { key: 'teachers', name: '선생님 명단' },
     { key: 'dutyPool', name: '지도 당번 선생님' },
     { key: 'subjects', name: '교과·부서 묶음' },
+    { key: 'homonyms', name: '같은 이름 선생님' },
     { key: 'polls', name: '모든 투표' },
     { key: 'files', name: '파일·연결' },
     { key: 'auto', name: '알림·자동화' },

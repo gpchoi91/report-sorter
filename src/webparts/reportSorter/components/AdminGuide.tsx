@@ -8,6 +8,7 @@ import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData, configuredFileUrl } from '../services/config';
 import { Graph } from '../services/graph';
 import { BACKUP_FOLDER } from '../services/processor';
+import { HOMONYM_GUIDE } from '../services/names';
 
 interface IProps {
   data: IAppData;
@@ -76,6 +77,9 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
           </li>
           <li>
             <b>선생님께 채팅 보내기</b>는 &apos;선생님 명단&apos; 탭에서 정한 그룹 구성원을 보여 주며, Entra 계정의 부서(department)로 묶고, 직함(jobTitle)에 &apos;부장&apos;이 들어간 선생님을 부장 묶음에 넣습니다.
+          </li>
+          <li>
+            {HOMONYM_GUIDE} 괄호 이름마다 담임 명단 이메일이 없으면 &apos;같은 이름 선생님&apos; 탭에서 계정을 연결합니다.
           </li>
           <li>열 이름(첫 줄)은 바꾸지 마세요. 줄 순서나 다른 열은 자유롭게 바꿔도 됩니다. 고치면 앱을 새로 고침할 때 바로 반영됩니다.</li>
         </ul>

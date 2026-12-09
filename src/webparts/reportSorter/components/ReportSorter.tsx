@@ -11,6 +11,7 @@ import { IAppData, effectiveAdmins, featureState, isAdmin, isClassChangeManager,
 import { friendlyError } from '../services/graph';
 import { AdminView, DEFAULT_SOON } from './AdminView';
 import { shortName } from '../services/classify';
+import { HOMONYM_ME_MSG, myTeacherName } from '../services/names';
 import { UploadView } from './UploadView';
 import { HomeroomView } from './HomeroomView';
 import { LookupView } from './LookupView';
@@ -450,6 +451,11 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             {nameOnlyAdminMatch(props.config, data) && (
               <MessageBar messageBarType={MessageBarType.warning} isMultiline>
                 관리자 목록에 이름만 적혀 있어 관리 권한을 확인하지 못했습니다. 다른 관리자에게 이메일로 다시 지정해 달라고 해 주세요.
+              </MessageBar>
+            )}
+            {myTeacherName(data).unknown && (
+              <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+                {HOMONYM_ME_MSG}
               </MessageBar>
             )}
             {linkNote && (

@@ -1,4 +1,5 @@
 import { IHomeroom, IStudent, toStudentId } from './classify';
+import { homonymBases, sameName } from './names';
 
 /**
  * 수업·분반 조회용 데이터.
@@ -149,6 +150,8 @@ export function buildTimetable(courseRows: Cell[][], enrollRows: Cell[][], roste
   };
   if (ci.room < 0) throw new Error("'이동반 편성(입력)' 시트에 '개설강의실' 열이 없습니다.");
 
+  // 같은 이름 선생님(괄호만 다름)은 합칠 때 괄호까지 본다
+  const homonyms = homonymBases(courseRows.slice(h + 1).map((row) => str((row || [])[ci.teacher])));
   const courses: ICourse[] = [];
   const courseBy: { [k: string]: ICourse } = {};
   const roomBy: { [k: string]: ICourse[] } = {};
@@ -174,7 +177,7 @@ export function buildTimetable(courseRows: Cell[][], enrollRows: Cell[][], roste
     const dup = courseBy[c.key];
     if (dup) {
       // 같은 강의실·같은 과목 두 줄(공동 수업·합반): 교사만 합친다
-      if (c.teacher && !sameTeacher(dup.teacher, c.teacher)) dup.teacher = dup.teacher ? `${dup.teacher}, ${c.teacher}` : c.teacher;
+      if (c.teacher && !sameName(dup.teacher, c.teacher, homonyms)) dup.teacher = dup.teacher ? `${dup.teacher}, ${c.teacher}` : c.teacher;
       continue;
     }
     courses.push(c);
@@ -356,23 +359,8 @@ export function countKinds(courses: ICourse[]): { elective: number; common: numb
   return { elective: courses.length - common, common };
 }
 
-/**
- * 교사 이름이 같은지(‘김영연’ vs ‘김영연(국어)’ 등 느슨하게). 괄호 안 글자는 비교하지 않는다.
- * 교사 칸에 여러 명이면 쉼표·슬래시·가운뎃점, 또는 공백('김영연 박철수', 낱말마다 3글자 이상)으로 나눈다.
- */
-export function sameTeacher(courseTeacher: string, myName: string): boolean {
-  const noParen = courseTeacher.replace(/\([^)]*\)/g, ' ');
-  const a = noParen.replace(/\s/g, '');
-  const mine = myName.replace(/\([^)]*\)/g, ' ').trim();
-  const cands = [mine.replace(/\s/g, ''), mine.split(/\s+/)[0]].filter((x) => !!x);
-  const parts: string[] = [];
-  for (const chunk of noParen.split(/[,/·]/)) {
-    const words = chunk.trim().split(/\s+/).filter((x) => !!x);
-    if (words.length > 1 && words.every((w) => w.length >= 3)) parts.push(...words);
-    parts.push(words.join(''));
-  }
-  return !!a && cands.some((b) => a === b || parts.indexOf(b) >= 0);
-}
+/** 교사 이름 비교는 공통 규칙(names.ts)을 쓴다. 예전 가져오기 경로를 위해 다시 내보낸다 */
+export { sameTeacher } from './names';
 
 /** 교사 칸을 사람별로 나누기(과목 요약 등) */
 export function splitTeachers(courseTeacher: string): string[] {

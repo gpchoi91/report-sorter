@@ -5,7 +5,8 @@ import { Graph } from '../services/graph';
 import { loadSchedule } from '../services/scheduleSource';
 import { ISlot } from '../services/schedule';
 import { dayName, myChangeNotices, myRow, slotsOn, targetDay } from '../services/today';
-import { DutyStore, IMyDuty, dayLabel, dutiesOf, slotDesc } from '../services/duty';
+import { DutyStore, IMyDuty, dayLabel, dutiesOf, rosterNames, slotDesc } from '../services/duty';
+import { HOMONYM_ME_MSG, myTeacherName } from '../services/names';
 import { userGet, userSet } from '../services/store';
 import { IMeal, INeisEvent, hasNeis, loadMeals } from '../services/neis';
 import { IStoredCal, hasCalendar, loadCalendarEvents, storedCalLoader } from '../services/schoolCal';
@@ -13,7 +14,8 @@ import { readJson } from '../services/store';
 
 /** 처음 화면 맨 위 카드: 오늘(주말이면 다음 월요일) 내 수업·바뀐 수업·내 당번 */
 
-type Part<T> = { st: 'loading' } | { st: 'ok'; v: T } | { st: 'error' } | { st: 'none' };
+/** who = 같은 이름 선생님이 있어 누구인지 모름 */
+type Part<T> = { st: 'loading' } | { st: 'ok'; v: T } | { st: 'error' } | { st: 'none' } | { st: 'who' };
 
 export interface ITodayCardProps {
   graph: Graph;
@@ -75,8 +77,10 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
     };
     if (shows('classes')) loadSchedule(graph, config, data)
       .then((s) => {
-        const row = myRow(s.teacher, myName);
-        put(setClasses)(row ? { st: 'ok', v: { slots: slotsOn(row, target.day) } } : { st: 'none' });
+        // 같은 이름 선생님이 있으면 괄호까지 같은 줄만 내 줄(누구인지 모르면 고르지 않음)
+        const who = myTeacherName(data, s.teacher ? s.teacher.rows.map((r) => r.name) : []);
+        const row = who.unknown ? undefined : myRow(s.teacher, who.name, who.homonyms);
+        put(setClasses)(row ? { st: 'ok', v: { slots: slotsOn(row, target.day) } } : { st: who.unknown ? 'who' : 'none' });
       })
       .catch(() => put(setClasses)({ st: 'error' }));
     if (shows('changes')) myChangeNotices(graph, config, target.date, [data.me.mail || '', data.me.userPrincipalName])
@@ -99,7 +103,11 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
     if (showDuty && shows('duty')) {
       new DutyStore(graph, data.settingsLoc, data.settings.files && data.settings.files.duty)
         .load()
-        .then((b) => put(setDuties)(b ? { st: 'ok', v: dutiesOf(b.days, myName, target.date).filter((d) => d.date === target.date) } : { st: 'none' }))
+        .then((b) => {
+          if (!b) return put(setDuties)({ st: 'none' });
+          const who = myTeacherName(data, rosterNames(b.days).concat(b.teachers.map((t) => t.name)));
+          put(setDuties)(who.unknown ? { st: 'who' } : { st: 'ok', v: dutiesOf(b.days, who.name, target.date, who.homonyms).filter((d) => d.date === target.date) });
+        })
         .catch(() => put(setDuties)({ st: 'error' }));
     }
     return () => {
@@ -152,6 +160,7 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
           {classes.st === 'loading' && wait}
           {classes.st === 'error' && failed}
           {classes.st === 'none' && <span className={styles.muted}>교사 시간표에서 선생님 이름을 찾지 못했습니다.</span>}
+          {classes.st === 'who' && <span className={styles.muted}>{HOMONYM_ME_MSG}</span>}
           {classes.st === 'ok' &&
             (classes.v.slots.length ? (
               <ul className={styles.todayList}>
@@ -194,6 +203,7 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
             {duties.st === 'loading' && wait}
             {duties.st === 'error' && failed}
             {duties.st === 'none' && <span className={styles.muted}>아직 당번표가 없습니다.</span>}
+            {duties.st === 'who' && <span className={styles.muted}>{HOMONYM_ME_MSG}</span>}
             {duties.st === 'ok' &&
               (duties.v.length ? (
                 <ul className={styles.todayList}>

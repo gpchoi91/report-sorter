@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { homonymKnown } from '../services/names';
 import { DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { reorder, useDragSort } from './DragSort';
@@ -79,7 +80,7 @@ function SubjectEditor(props: IProps): React.ReactElement {
     async (list: ITeacher[]): Promise<ISubjectSetting[]> => {
       const s = await loadSchedule(graph, config, data);
       if (!s.teacher) throw new Error('교사 시간표 시트를 찾지 못했습니다.');
-      return settingFromTree(subjectTree(s.teacher, list).groups, list);
+      return settingFromTree(subjectTree(s.teacher, list, homonymKnown(data)).groups, list);
     },
     [graph, config, data]
   );

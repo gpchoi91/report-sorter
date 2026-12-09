@@ -30,7 +30,7 @@ import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, IPerson, isAdmin, p
 import { Graph } from '../services/graph';
 import { shortName } from '../services/classify';
 import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
-import { sameTeacher } from '../services/timetable';
+import { HOMONYM_CELL_MSG, HOMONYM_ME_MSG, ambiguousName, appTeacherNames, homonymKnown, myTeacherName, sameName } from '../services/names';
 import { featureLink } from '../services/enrollment';
 import { isoDate, isoMonth } from '../services/dates';
 import { audit } from '../services/audit';
@@ -88,7 +88,6 @@ import {
   autoFinishBlock,
   ApplyState,
   removableRequest,
-  homonymAmbiguous,
   rosterNames
 } from '../services/duty';
 import { friendlyError } from '../services/graph';
@@ -118,7 +117,10 @@ interface ICtx extends IProps {
   reminders: DutyReminders;
   book: IDutyBook;
   teachers: ITeacher[] | undefined;
+  /** 내 이름(같은 이름 선생님이 있으면 괄호까지. 누구인지 모르면 기본 이름이라 어느 칸과도 같지 않음) */
   myName: string;
+  /** 같은 이름 선생님 기본 이름(당번 명단 + 시간표·담임 명단·연결표): 이름 비교에 함께 넘긴다 */
+  hom: string[];
   admin: boolean;
   /** 내가 맡은 지도(관리자는 모두) */
   myKinds: IDutyKind[];
@@ -160,6 +162,8 @@ const descOf = (slots: IDutySlot[], name: string): string => {
 export function DutyView(props: IProps): React.ReactElement {
   const { data, graph, config } = props;
   const store = React.useMemo(() => new DutyStore(graph, data.settingsLoc, data.settings.files && data.settings.files.duty), [graph, data.settingsLoc, data.settings.files && data.settings.files.duty]);
+  // 같은 이름 선생님 판정에 시간표·담임 명단·연결표 이름도 쓴다
+  store.setExtraNames(appTeacherNames(data));
   const reminders = React.useMemo(() => new DutyReminders(graph, config), [graph, config]);
   const [book, setBook] = React.useState<IDutyBook | null | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
@@ -173,6 +177,21 @@ export function DutyView(props: IProps): React.ReactElement {
   const admin = isAdmin(config, data);
   const myKinds = DUTY_KINDS.filter((k) => isDutyManager(config, data, myName, k.key));
   const today = isoDate();
+  // 나는 누구인가(같은 이름 선생님이면 담임 명단 이메일·연결표로 괄호 이름을 정함), 당번 명단까지 본다
+  const dutyNames: string[] = [];
+  if (book) {
+    dutyNames.push(...rosterNames(book.days), ...book.teachers.map((t) => t.name));
+    for (const k of Object.keys(book.kindTeachers)) (book.kindTeachers[k] || []).forEach((t) => dutyNames.push(t.name));
+  }
+  const who = myTeacherName(data, dutyNames);
+  // 같은 이름 선생님인데 괄호 없이 기본 이름만 적힌 칸(오늘부터)
+  const bareAll: string[] = [];
+  if (book)
+    for (const d of book.days) {
+      if (d.date < today) continue;
+      for (const k of Object.keys(d.cells)) if (ambiguousName(d.cells[k], who.homonyms)) bareAll.push(`${dayLabel(d.date)} ${d.cells[k]}`);
+    }
+  const bareCells = bareAll.length > 5 ? bareAll.slice(0, 5).concat(`외 ${bareAll.length - 5}칸`) : bareAll;
 
   const load = React.useCallback(() => {
     setErr(undefined);
@@ -190,12 +209,16 @@ export function DutyView(props: IProps): React.ReactElement {
 
   const findTeacher = (name: string, email?: string): ITeacher | undefined => {
     const list = teachers || [];
-    const mail = (email || (book ? emailOf(name, book.teachers, list) : '') || '').toLowerCase();
+    const known = homonymKnown(data);
+    const hom = who.homonyms;
+    const mail = (email || (book ? emailOf(name, book.teachers, list, hom, known) : '') || '').toLowerCase();
     if (mail) {
       const t = list.find((x) => x.email.toLowerCase() === mail);
       if (t) return t;
     }
-    const same = list.filter((x) => sameTeacher(name, x.name));
+    // 같은 이름 선생님인데 기본 이름만이면 누구인지 모르므로 찾지 않는다
+    if (ambiguousName(name, hom)) return undefined;
+    const same = list.filter((x) => sameName(name, x.name, hom));
     return same.length === 1 ? same[0] : undefined;
   };
   const chat = async (name: string, email: string | undefined, html: string): Promise<boolean> => {
@@ -336,7 +359,8 @@ export function DutyView(props: IProps): React.ReactElement {
     reminders,
     book,
     teachers,
-    myName,
+    myName: who.name,
+    hom: who.homonyms,
     admin,
     myKinds,
     today,
@@ -359,9 +383,14 @@ export function DutyView(props: IProps): React.ReactElement {
           {note}
         </MessageBar>
       )}
-      {homonymAmbiguous(myName, rosterNames(book.days).concat(book.teachers.map((t) => t.name))) && (
-        <MessageBar messageBarType={MessageBarType.info} isMultiline>
-          같은 이름 선생님이 있어 다른 분 당번이 함께 보일 수 있습니다. 내 당번이 맞는지 당번표에서 확인해 주세요.
+      {who.unknown && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          {HOMONYM_ME_MSG}
+        </MessageBar>
+      )}
+      {bareCells.length > 0 && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          {HOMONYM_CELL_MSG} 누구인지 모르는 칸: {bareCells.join(', ')}
         </MessageBar>
       )}
       <DutyFilesMaker store={store} teachers={teachers} missing={store.missing()} canMake={myKinds} full={false} onCreated={load} />
@@ -425,11 +454,11 @@ function MineTab(ctx: ICtx): React.ReactElement {
   const [ask, askEl] = useConfirm();
   const [target, setTarget] = React.useState<IMyDuty | undefined>();
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
-  const mine = dutiesOf(book.days, myName, today);
-  const past = dutiesOf(book.days, myName).filter((d) => d.date < today);
+  const mine = dutiesOf(book.days, myName, today, ctx.hom);
+  const past = dutiesOf(book.days, myName, undefined, ctx.hom).filter((d) => d.date < today);
   const mail = (ctx.data.me.mail || ctx.data.me.userPrincipalName || '').toLowerCase();
   const myReqs = book.requests
-    .filter((r) => (r.fromEmail ? r.fromEmail.toLowerCase() === mail : sameTeacher(r.from, myName)))
+    .filter((r) => (r.fromEmail ? r.fromEmail.toLowerCase() === mail : sameName(r.from, myName, ctx.hom)))
     .slice()
     .reverse();
   const pendingOf = (d: IMyDuty): IDutyRequest | undefined => myReqs.find((r) => isOpenRequest(r) && r.date === d.date && r.slot === d.slot && kindOf(r.kind) === d.kind);
@@ -659,7 +688,7 @@ function nameOptions(ctx: ICtx, except?: string, kind?: IDutyKind): IComboBoxOpt
     dutyPool(ctx.book.teachers).forEach((t) => names.indexOf(t.name) < 0 && names.push(t.name));
   }
   return names
-    .filter((n) => !except || !sameTeacher(n, except))
+    .filter((n) => !except || !sameName(n, except, ctx.hom))
     .sort((a, b) => a.localeCompare(b, 'ko'))
     .map((n) => ({ key: n, text: n }));
 }
@@ -672,7 +701,7 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
   const [reason, setReason] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState<string | undefined>();
-  const theirs = to ? dutiesOf(ctx.book.days, to, ctx.today).filter((d) => d.kind === duty.kind && d.date !== duty.date) : [];
+  const theirs = to ? dutiesOf(ctx.book.days, to, ctx.today, ctx.hom).filter((d) => d.kind === duty.kind && d.date !== duty.date) : [];
   // 요청 채팅은 이 지도 담당자에게만(관리자에게는 보내지 않음). 담당자가 없으면 채팅 없이 기록만
   const receivers: IPerson[] = dutyManagers(ctx.data.settings, duty.kind.key);
   const fresh = useFreshRequests(ctx);
@@ -707,7 +736,7 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
       setErr('바꿀 선생님을 골라 주세요.');
       return;
     }
-    if (mode === 'pick' && sameTeacher(to, ctx.myName) && sameTeacher(ctx.myName, to)) {
+    if (mode === 'pick' && sameName(to, ctx.myName, ctx.hom) && sameName(ctx.myName, to, ctx.hom)) {
       setErr('본인과는 바꿀 수 없습니다. 다른 선생님을 골라 주세요.');
       return;
     }
@@ -971,7 +1000,7 @@ function TableTab(ctx: ICtx): React.ReactElement {
                       k.slots.map((s) => {
                         const v = d.cells[sk(k.kind.key, s.name)];
                         return (
-                          <td key={s.name} className={v && sameTeacher(v, myName) ? styles.dutyMine : ''}>
+                          <td key={s.name} className={v && sameName(v, myName, ctx.hom) ? styles.dutyMine : ''}>
                             {v || <span className={styles.muted}>·</span>}
                           </td>
                         );
@@ -1043,7 +1072,7 @@ function RequestsTab(ctx: ICtx): React.ReactElement {
             const past = r.date < ctx.today;
             const stuck = r.status === '처리 중' && claimStale(r, tick);
             // 멈춘 요청: 당번표가 요청대로 얼마나 바뀌었는지 칸별로 판정
-            const state: ApplyState = stuck ? requestProgress(r, book.days) : 'none';
+            const state: ApplyState = stuck ? requestProgress(r, book.days, ctx.hom) : 'none';
             const picked = claimInfo(r).to;
             // 칸 정보가 없어 맞바꿀 날 칸이 바뀌었는지 모름: 거절해도 칸은 되돌리지 않는다
             const unsure = stuck && hasUnknown(r, book.days);
@@ -1200,7 +1229,7 @@ async function notifyAutoDone(ctx: ICtx, done: IDutyRequest, receivers: IPerson[
   const after = await afterAccept(ctx, done, AUTO_BY, managerName);
   const failed2 = after.failed.slice();
   const o = { accept: true, by: AUTO_BY, appName: ctx.appName, appLink: ctx.link };
-  const informed = receivers.filter((m) => !sameTeacher(m.name, ctx.myName) && !sameTeacher(m.name, done.to));
+  const informed = receivers.filter((m) => !sameName(m.name, ctx.myName, ctx.hom) && !sameName(m.name, done.to, ctx.hom));
   const sends: { name: string; email?: string; html: string }[] = [
     { name: done.to, email: done.toEmail, html: decisionHtml(done, { ...o, forTo: true }) },
     // 담당자께는 참고로(요청한 본인·바꿀 선생님이 담당자면 빼기)
@@ -1351,7 +1380,7 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
   // 아직 멈추기 전의 '처리 중'(다른 분·자동 허락이 하고 있음): 기다려야 한다
   const working = r.status === '처리 중' && !stuck;
   // 수락 도중 멈춘 경우 칸별 판정: full = 모두 바뀜(수락은 기록·알림만), partial = 일부만(수락은 나머지 칸 쓰기), 거절은 바뀐 칸을 되돌린 뒤
-  const state: ApplyState = stuck ? requestProgress(r, ctx.book.days) : 'none';
+  const state: ApplyState = stuck ? requestProgress(r, ctx.book.days, ctx.hom) : 'none';
   const changed = state !== 'none';
   // 칸 정보가 없어 맞바꿀 날 칸이 바뀌었는지 모름: 거절은 칸을 되돌리지 않고 직접 확인 안내
   const unsure = stuck && hasUnknown(r, ctx.book.days);
@@ -1365,7 +1394,7 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
   const [err, setErr] = React.useState<string | undefined>();
   const needPick = accept && !r.to && !changed;
   const applied = state === 'full';
-  const stillValid = changed || requestStillValid(r, ctx.book.days);
+  const stillValid = changed || requestStillValid(r, ctx.book.days, ctx.hom);
   const doubles = accept && to ? doubleBooked(r, ctx.book.days, to) : [];
   // 담당자에게 맡긴 요청은 담당자가 고른 선생님 기준으로 본다
   const others = overlappingRequests({ ...r, to }, ctx.book.requests);
@@ -1381,7 +1410,7 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
       setErr('대신 설 선생님을 골라 주세요.');
       return;
     }
-    if (accept && sameTeacher(to, r.from) && sameTeacher(r.from, to)) {
+    if (accept && sameName(to, r.from, ctx.hom) && sameName(r.from, to, ctx.hom)) {
       setErr('요청한 선생님과 같은 분입니다. 다른 선생님을 골라 주세요.');
       return;
     }
@@ -1727,7 +1756,8 @@ function PlanTab(ctx: ICtx): React.ReactElement {
     }
   const nChanged = Object.keys(changes).reduce((n, d) => n + Object.keys(changes[d]).length, 0);
   const set = (d: string, k: string, v: string): void => setDraft((x) => ({ ...x, [d]: { ...(x[d] || {}), [k]: v } }));
-  const unknown = (v: string): boolean => !!v.trim() && !isNoDuty(v) && !known.some((n) => sameTeacher(v.trim(), n));
+  // 같은 이름 선생님인데 기본 이름만 적은 칸도 누구인지 모르는 칸
+  const unknown = (v: string): boolean => !!v.trim() && !isNoDuty(v) && (ambiguousName(v.trim(), ctx.hom) || !known.some((n) => sameName(v.trim(), n, ctx.hom)));
   const [showCounts, setShowCounts] = React.useState(true);
   const fillDraft = (fill: Draft): void =>
     setDraft((x) => {
@@ -2075,7 +2105,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
   const people: { name: string; duties: { date: string; slot: string; desc: string }[] }[] = [];
   for (const d of rangeDays)
     for (const e of entriesOf(d, kind, slots)) {
-      let p = people.find((x) => sameTeacher(e.name, x.name));
+      let p = people.find((x) => x.name === e.name || sameName(e.name, x.name, ctx.hom));
       if (!p) people.push((p = { name: e.name, duties: [] }));
       p.duties.push({ date: d.date, slot: e.slot, desc: descOf(slots, e.slot) });
     }

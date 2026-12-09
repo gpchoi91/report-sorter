@@ -6,7 +6,7 @@ import { Graph, friendlyError } from '../services/graph';
 import { offDayNote } from '../services/classChange';
 import { shortName } from '../services/classify';
 import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
-import { sameTeacher } from '../services/timetable';
+import { HOMONYM_CELL_MSG, ambiguousName, appHomonyms, homonymEmail, homonymLinks, sameName } from '../services/names';
 import { isoDate } from '../services/dates';
 import { audit } from '../services/audit';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
@@ -107,12 +107,20 @@ export function ExamView(props: IProps): React.ReactElement {
       .catch(() => setTeachers([]));
   }, [graph, config, data.settings.teacherSource]);
 
+  // 같은 이름 선생님(괄호만 다름): 괄호 이름은 담임 명단 이메일·연결표로, 기본 이름만이면 누구인지 모름
+  const hom = appHomonyms(data, plan ? plan.people.map((p) => p.name) : []);
+  const homonymOf = (name: string): ReturnType<typeof homonymEmail> => homonymEmail(name, hom, data.homerooms, homonymLinks(data.settings));
   const teacherOf = (name: string): ITeacher | undefined => {
-    const same = (teachers || []).filter((t) => sameTeacher(name, t.name));
+    const h = homonymOf(name);
+    if (h.kind === 'unknown') return undefined;
+    if (h.kind === 'email') return (teachers || []).find((t) => t.email.toLowerCase() === h.email);
+    const same = (teachers || []).filter((t) => sameName(name, t.name, hom));
     return same.length === 1 ? same[0] : undefined;
   };
-  /** 명단에 같은 이름이 둘 이상이라 누구에게 보낼지 모름 */
-  const sameNameCount = (name: string): number => (teachers || []).filter((t) => sameTeacher(name, t.name)).length;
+  /** 명단에 같은 이름이 둘 이상이라 누구에게 보낼지 모름(같은 이름 선생님인데 누구인지 모르면 2로 센다) */
+  const sameNameCount = (name: string): number =>
+    homonymOf(name).kind === 'unknown' ? 2 : (teachers || []).filter((t) => sameName(name, t.name, hom)).length;
+  const bareNames = plan ? plan.people.map((p) => p.name).filter((n) => ambiguousName(n, hom)) : [];
 
   const pick = async (f: File): Promise<void> => {
     setParseErr(undefined);
@@ -473,6 +481,11 @@ export function ExamView(props: IProps): React.ReactElement {
           {plan.unknownNumbers.length > 0 && (
             <MessageBar messageBarType={MessageBarType.warning}>&lsquo;넘버&rsquo; 시트에 없는 번호: {plan.unknownNumbers.join(', ')} (이 칸은 보내지 않습니다)</MessageBar>
           )}
+          {bareNames.length > 0 && (
+            <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+              {HOMONYM_CELL_MSG} 누구인지 모르는 감독: {bareNames.join(', ')} (이 분께는 보내지 않습니다)
+            </MessageBar>
+          )}
           <div className={styles.chatSplit}>
             <div className={styles.tableWrap} style={{ maxHeight: 460, overflowY: 'auto' }}>
               <table className={styles.table}>
@@ -490,7 +503,7 @@ export function ExamView(props: IProps): React.ReactElement {
                         <td style={{ whiteSpace: 'nowrap' }}>
                           <b>{p.name}</b>
                           {teachers && !t && (
-                            <div className={`${styles.roleTag} ${styles.roleOriginal}`}>{sameNameCount(p.name) > 1 ? `같은 이름 ${sameNameCount(p.name)}명` : '계정 못 찾음'}</div>
+                            <div className={`${styles.roleTag} ${styles.roleOriginal}`}>{homonymOf(p.name).kind === 'unknown' ? '같은 이름, 누구인지 모름' : sameNameCount(p.name) > 1 ? `같은 이름 ${sameNameCount(p.name)}명` : '계정 못 찾음'}</div>
                           )}
                         </td>
                         <td style={{ fontSize: 13 }}>

@@ -11,6 +11,7 @@ import { isoDate } from '../services/dates';
 import { loadSchedule } from '../services/scheduleSource';
 import { DAYS, IScheduleGrid } from '../services/schedule';
 import { myRow, slotsOn } from '../services/today';
+import { appTeacherNames, homonymLinks, resolveMyName } from '../services/names';
 import { audit } from '../services/audit';
 import {
   Avail,
@@ -235,13 +236,20 @@ export function MeetingSheet(props: IProps): React.ReactElement {
 
   // ---------------- 시간표(교시별 수업)
   const periods = grid ? grid.periods : 0;
-  const classes = (name: string): { [p: number]: string } => {
+  // 같은 이름 선생님이면 이메일(담임 명단·연결표)로 괄호 이름을 정해 그 줄을 쓴다(모르면 줄 없음)
+  const knownNames = grid ? appTeacherNames(data).concat(grid.rows.map((r) => r.name)) : [];
+  const rowOf = (p: { name: string; email: string }): ReturnType<typeof myRow> => {
+    if (!grid) return undefined;
+    const w = resolveMyName({ displayName: p.name, mail: p.email }, knownNames, data.homerooms, homonymLinks(data.settings));
+    return w.unknown ? undefined : myRow(grid, w.name, w.homonyms);
+  };
+  const classes = (p: { name: string; email: string }): { [p: number]: string } => {
     const out: { [p: number]: string } = {};
     if (!grid || day < 0) return out;
-    slotsOn(myRow(grid, name), day).forEach((s) => (out[s.period] = s.text));
+    slotsOn(rowOf(p), day).forEach((s) => (out[s.period] = s.text));
     return out;
   };
-  const table = grid && day >= 0 ? people.map((p) => ({ ...p, has: !!myRow(grid, p.name), cls: classes(p.name) })) : [];
+  const table = grid && day >= 0 ? people.map((p) => ({ ...p, has: !!rowOf(p), cls: classes(p) })) : [];
   // 교시 칸과 Outlook 시간 칸을 위아래로 맞춘다(DAY_COLUMNS: 아침·1~4교시·점심·5~7교시, 30분 칸 기준)
   const hm = (m: number): string => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
   const span = (c: IDayColumn): number => (c.to - c.from) / STEP;

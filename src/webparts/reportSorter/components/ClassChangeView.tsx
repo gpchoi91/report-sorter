@@ -28,6 +28,7 @@ import {
 import { Graph, IChatAttachment, friendlyError, isStatus } from '../services/graph';
 import { IQueued, RemindQueue } from '../services/remindQueue';
 import { shortName } from '../services/classify';
+import { HOMONYM_CELL_MSG, ambiguousName, appHomonyms, homonymEmail, homonymLinks } from '../services/names';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { IScheduleGrid } from '../services/schedule';
 import { loadSchedule } from '../services/scheduleSource';
@@ -221,7 +222,21 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       const h = data.homerooms.find((x) => x.grade === g && x.cls === c);
       return h ? h.teacherName.trim() : undefined;
     };
-    return buildNotices(changes, hrName).map((notice) => {
+    const notices = buildNotices(changes, hrName);
+    // 같은 이름 선생님(괄호만 다름): 괄호 이름은 담임 명단 이메일·연결표로, 기본 이름만이면 누구인지 모름(보내지 않음)
+    const hom = appHomonyms(data, notices.map((n) => n.name));
+    const links = homonymLinks(data.settings);
+    return notices.map((notice) => {
+      const hk = homonymEmail(notice.name, hom, data.homerooms, links);
+      if (hk.kind !== 'normal') {
+        const t = hk.kind === 'email' ? teachers.find((x) => x.email.toLowerCase() === hk.email) : undefined;
+        return {
+          notice,
+          teacher: t,
+          ambiguous: false,
+          note: t ? undefined : hk.kind === 'email' ? '계정을 찾지 못함' : ambiguousName(notice.name, hom) ? HOMONYM_CELL_MSG : '같은 이름 선생님, 관리 › 같은 이름 선생님에서 계정 연결 필요'
+        };
+      }
       const h = data.homerooms.find((x) => x.teacherName.trim() === notice.name);
       const byHr = h ? matchHomeroom(h, teachers) : undefined;
       const same = teachers.filter((t) => t.name === notice.name);

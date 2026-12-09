@@ -2,7 +2,7 @@ import { IAppConfig } from './config';
 import { findRemindList } from './remindList';
 import { Graph, getAllPages } from './graph';
 import { IScheduleGrid, IScheduleRow, ISlot } from './schedule';
-import { sameTeacher } from './timetable';
+import { findSameName, homonymBases } from './names';
 import { isoDate } from './dates';
 import { offDayOf } from './holidays';
 
@@ -39,10 +39,15 @@ export function targetDay(now: Date = new Date()): ITarget {
   return { date: isoDate(d), day: Math.max(0, d.getDay() - 1), ahead: true };
 }
 
-/** 교사 시간표에서 내 줄(이름이 같거나 '김철수(국어)'처럼 붙은 것) */
-export function myRow(grid: IScheduleGrid | undefined, myName: string): IScheduleRow | undefined {
+/**
+ * 교사 시간표에서 내 줄(이름이 같거나 '김철수(국어)'처럼 붙은 것).
+ * 같은 이름 선생님(괄호만 다름)이 있으면 괄호까지 같아야 내 줄(homonyms: 그 화면의 같은 이름 목록, 없으면 시간표 줄로 셈)
+ */
+export function myRow(grid: IScheduleGrid | undefined, myName: string, homonyms?: string[]): IScheduleRow | undefined {
   if (!grid) return undefined;
-  return grid.rows.find((r) => r.name === myName) || grid.rows.find((r) => sameTeacher(r.name, myName));
+  const names = grid.rows.map((r) => r.name);
+  const n = findSameName(names, myName, homonyms || homonymBases(names));
+  return n === undefined ? undefined : grid.rows.find((r) => r.name === n);
 }
 
 export function slotsOn(row: IScheduleRow | undefined, day: number): ISlot[] {

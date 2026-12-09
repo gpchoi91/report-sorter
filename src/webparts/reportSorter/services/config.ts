@@ -111,6 +111,8 @@ export interface IAppSettings {
   subjectGroups?: ISubjectSetting[];
   /** 받는 선생님 고르기 › 부서별: 관리자가 정한 부서 › 선생님. 없으면 계정의 부서 */
   deptGroups?: IDeptSetting[];
+  /** 같은 이름 선생님 연결표: 괄호 이름('김영수(국어)') → 계정. 담임 명단에 이메일이 없는 분을 관리자가 정한다 */
+  homonyms?: { name: string; email: string }[];
   /** 선생님 명단 출처(채팅 보내기·담당자 고르기). 없으면 config.teacherGroupMail */
   teacherSource?: ITeacherSource;
   /** 파일 위치(공유 링크). 비우면 config 기본 경로 */

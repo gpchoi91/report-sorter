@@ -1,6 +1,7 @@
 import { IHomeroom } from './classify';
 import { IEnrollEntry, classLabel, dotDate, parseId, rowDate } from './enrollment';
-import { ITimetable, courseLabel, sameTeacher } from './timetable';
+import { ITimetable, courseLabel } from './timetable';
+import { IHomonymLink, homonymBases, homonymEmail, nameKey, sameName, splitNameCell } from './names';
 
 /** 학적변동을 1:1 채팅으로 알릴 선생님 한 분 */
 export interface IEnrollRecipient {
@@ -8,6 +9,8 @@ export interface IEnrollRecipient {
   email?: string;
   /** 학생별로 왜 받는지('담임', '화작 2학년 B블록 3반') */
   items: { entry: IEnrollEntry; why: string }[];
+  /** 같은 이름 선생님인데 누구인지 모름(괄호 없음·연결 안 됨): 보내지 않고 안내 */
+  unknown?: boolean;
 }
 
 const keyOf = (name: string, email?: string): string => (email || name).trim().toLowerCase();
@@ -15,18 +18,29 @@ const keyOf = (name: string, email?: string): string => (email || name).trim().t
 /**
  * 받는 선생님: 그 반 담임 + (학생이 지금 듣는 수업이 있으면) 그 수업 선생님.
  * 전입처럼 아직 수업 명단에 없는 학생은 담임만.
+ * 같은 이름 선생님(괄호만 다름)은 괄호 이름 그대로 두고 담임 명단 이메일·연결표(links)로 계정을 정한다. 못 정하면 unknown.
  */
-export function enrollRecipients(entries: IEnrollEntry[], homerooms: IHomeroom[], tt?: ITimetable): IEnrollRecipient[] {
+export function enrollRecipients(entries: IEnrollEntry[], homerooms: IHomeroom[], tt?: ITimetable, links: IHomonymLink[] = []): IEnrollRecipient[] {
   const out: IEnrollRecipient[] = [];
   const byKey: { [k: string]: IEnrollRecipient } = {};
+  const names = homerooms.map((h) => h.teacherName).concat(links.map((l) => l.name));
+  if (tt && tt.courses) tt.courses.forEach((c) => names.push(...splitNameCell(c.teacher || '')));
+  for (const e of entries) {
+    const st = tt && tt.byId && tt.byId[e.id];
+    if (st) st.courses.forEach((c) => names.push(...splitNameCell(c.teacher || '')));
+  }
+  const hom = homonymBases(names);
   const add = (name: string, email: string | undefined, entry: IEnrollEntry, why: string): void => {
-    const n = name.replace(/\(.*\)/g, '').trim();
+    const h = homonymEmail(name, hom, homerooms, links);
+    const n = h.kind === 'normal' ? name.replace(/\(.*\)/g, '').trim() : nameKey(name);
     if (!n) return;
+    if (!email && h.kind === 'email') email = h.email;
+    const unknown = !email && h.kind === 'unknown';
     let k = keyOf(n, email);
     if (!byKey[k]) {
       // 같은 선생님이 담임(이메일)·교과(이름)로 따로 걸리면 한 분으로 합친다(이메일이 서로 다르면 동명이인이라 따로)
       const em = (email || '').trim().toLowerCase();
-      const same = out.filter((r) => sameTeacher(n, r.name) && (!em || !r.email || r.email.trim().toLowerCase() === em));
+      const same = out.filter((r) => sameName(n, r.name, hom) && (!em || !r.email || r.email.trim().toLowerCase() === em));
       if (same.length === 1) {
         const r = same[0];
         if (!r.email && email) r.email = email;
@@ -35,7 +49,7 @@ export function enrollRecipients(entries: IEnrollEntry[], homerooms: IHomeroom[]
         byKey[keyOf(n, email)] = r;
       }
     }
-    if (!byKey[k]) out.push((byKey[k] = { name: n, email, items: [] }));
+    if (!byKey[k]) out.push((byKey[k] = unknown ? { name: n, email, items: [], unknown } : { name: n, email, items: [] }));
     if (!byKey[k].items.some((x) => x.entry === entry && x.why === why)) byKey[k].items.push({ entry, why });
   };
   for (const e of entries) {
@@ -52,7 +66,7 @@ export function enrollRecipients(entries: IEnrollEntry[], homerooms: IHomeroom[]
         for (const t of c.teacher.split(/[,/·]/)) {
           const name = t.trim();
           if (!name) continue;
-          if (out.some((r) => sameTeacher(name, r.name) && r.items.some((x) => x.entry === e && x.why === '담임'))) continue;
+          if (out.some((r) => sameName(name, r.name, hom) && r.items.some((x) => x.entry === e && x.why === '담임'))) continue;
           add(name, undefined, e, `${c.subject} ${courseLabel(c)}`);
         }
       }

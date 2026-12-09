@@ -58,7 +58,7 @@ import { useConfirm } from './Confirm';
 import { isoDate } from '../services/dates';
 import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
 import { IEnrollRecipient, enrollChatHtml, enrollRecipients } from '../services/enrollNotify';
-import { sameTeacher } from '../services/timetable';
+import { HOMONYM_GUIDE, appHomonyms, homonymLinks, sameName } from '../services/names';
 
 interface IProps {
   data: IAppData;
@@ -1062,15 +1062,16 @@ function EnrollChatNotify(props: IProps & { entries: IEnrollEntry[] }): React.Re
       .then(setTeachers)
       .catch(() => setTeachers([]));
   }, [open]);
-  const list = enrollRecipients(entries, data.homerooms, data.timetable);
-  /** 이름(·이메일)으로 학교 계정 찾기: 이메일이 있으면 그것, 없으면 이름이 한 분만 맞을 때 */
+  const list = enrollRecipients(entries, data.homerooms, data.timetable, homonymLinks(data.settings));
+  const hom = appHomonyms(data);
+  /** 이름(·이메일)으로 학교 계정 찾기: 이메일이 있으면 그것, 없으면 이름이 한 분만 맞을 때(같은 이름 선생님인데 누구인지 모르면 찾지 않음) */
   const resolve = (r: IEnrollRecipient): ITeacher | undefined => {
-    if (!teachers) return undefined;
+    if (!teachers || r.unknown) return undefined;
     if (r.email) {
       const t = teachers.find((x) => x.email.toLowerCase() === r.email!.toLowerCase());
       if (t) return t;
     }
-    const same = teachers.filter((x) => sameTeacher(r.name, x.name));
+    const same = teachers.filter((x) => sameName(r.name, x.name, hom));
     return same.length === 1 ? same[0] : undefined;
   };
   const k = (r: IEnrollRecipient): string => (r.email || r.name).toLowerCase();
@@ -1085,7 +1086,7 @@ function EnrollChatNotify(props: IProps & { entries: IEnrollEntry[] }): React.Re
       if (off[k(r)] || nowSent[k(r)]) continue;
       const t = resolve(r);
       if (!t) {
-        failed.push(`${r.name}(계정 못 찾음)`);
+        failed.push(`${r.name}(${r.unknown ? '같은 이름 선생님, 누구인지 모름' : '계정 못 찾음'})`);
         continue;
       }
       if (t.email.toLowerCase() === myMail) {
@@ -1140,12 +1141,17 @@ function EnrollChatNotify(props: IProps & { entries: IEnrollEntry[] }): React.Re
                       onChange={(ev) => setOff({ ...off, [k(r)]: !ev.target.checked })}
                     />
                     {r.name} <span className={styles.muted}>· {Array.from(new Set(r.items.map((x) => (x.why === '담임' ? '담임' : '교과')))).join('·')}</span>
-                    {!t && <span className={styles.muted}> (계정 못 찾음)</span>}
+                    {!t && <span className={styles.muted}> ({r.unknown ? '같은 이름 선생님, 누구인지 모름' : '계정 못 찾음'})</span>}
                     {sent[k(r)] && <span className={styles.muted}> ✓ 보냄</span>}
                   </label>
                 );
               })}
             </div>
+          )}
+          {teachers && list.some((r) => r.unknown) && (
+            <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 8 } }}>
+              같은 이름 선생님이 있어 누구인지 모르는 분께는 보내지 않습니다. {HOMONYM_GUIDE} 담임 명단에 이메일이 없으면 관리자가 관리 › 같은 이름 선생님에서 계정을 연결합니다.
+            </MessageBar>
           )}
           <TextField label="덧붙일 말(선택)" multiline autoAdjustHeight value={extra} onChange={(_, v) => setExtra(v || '')} />
           {result && (

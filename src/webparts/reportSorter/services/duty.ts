@@ -2,7 +2,7 @@ import { Graph, friendlyError } from './graph';
 import { offDayOf } from './holidays';
 import { IStoreLocation } from './store';
 import { colName, isoToSerial, rangeStart, toIso } from './enrollment';
-import { sameTeacher } from './timetable';
+import { HomonymLookup, IHomonymLink, ambiguousName, homonymBases, homonymEmail, sameName } from './names';
 import { IAppConfig, IAppData, IAppSettings, IPerson, isAdmin } from './config';
 import { CLAIM_MARK, CLAIM_STALE_MS, CLAIM_STUCK_MS, IClaimCell, IClaimInfo, ITakenError, claimActive, claimAnswer, claimInfo, claimStale, claimTime, claimToken, claimWaitText } from './dutyClaim';
 
@@ -446,32 +446,15 @@ export interface IMyDuty {
 
 const kindIndex = (k: IDutyKind | undefined): number => (k ? DUTY_KINDS.indexOf(k) : 99);
 
-const parenOf = (n: string): string => {
-  const m = /\(([^)]*)\)/.exec(n || '');
-  return m ? m[1].replace(/\s/g, '') : '';
-};
-const baseOf = (n: string): string => (n || '').replace(/\(.*\)|선생님|\s/g, '');
-
-/** 명단에 괄호(과목 등)만 다른 이름이 둘 이상 있는 기본 이름(예: 김영연(국어)·김영연(사회) → '김영연') */
-export function homonymBases(names: string[]): string[] {
-  const by: { [base: string]: string[] } = {};
-  for (const n of names) {
-    const b = baseOf(n);
-    const p = parenOf(n);
-    if (!b || !p) continue;
-    const l = by[b] || (by[b] = []);
-    if (l.indexOf(p) < 0) l.push(p);
-  }
-  return Object.keys(by).filter((b) => by[b].length >= 2);
-}
+/** 명단에 괄호(과목 등)만 다른 이름이 둘 이상 있는 기본 이름: 공통 규칙(names.ts) */
+export { homonymBases };
 
 /**
  * 내 이름(괄호 없음)으로는 누구 당번인지 가릴 수 없는가: 명단에 같은 기본 이름이 괄호만 달리 둘 이상 있을 때.
- * (동명이인 정책이 정해질 때까지 동작은 그대로 두고 화면에 안내만 한다)
  */
 export function homonymAmbiguous(myName: string, names: string[]): boolean {
-  if (!myName || parenOf(myName)) return false;
-  return homonymBases(names).indexOf(baseOf(myName)) >= 0;
+  if (!myName) return false;
+  return ambiguousName(myName, homonymBases(names));
 }
 
 /** 당번표 칸에 적힌 이름 모두 */
@@ -482,16 +465,11 @@ export function rosterNames(days: IDutyDay[]): string[] {
 }
 
 /**
- * 당번에서 같은 선생님인지. 보통은 sameTeacher처럼 느슨하게(괄호·띄어쓰기 무시) 보되,
- * 명단에 같은 기본 이름이 둘 이상 있으면(homonyms) 두 이름 모두 괄호가 있을 때 괄호까지 같아야 같은 분.
- * 한쪽에 괄호가 없으면(예: 내 이름 '김영연') 누구인지 가릴 수 없어 예전처럼 같은 분으로 본다.
+ * 당번에서 같은 선생님인지: 공통 규칙(sameName). 명단에 같은 기본 이름이 둘 이상 있으면(homonyms) 괄호까지 같아야 같은 분이고,
+ * 한쪽이 기본 이름만이면(예: 내 이름 '김영연', 당번표 '김영연') 누구인지 모르므로 같은 분으로 보지 않는다.
  */
 export function dutySameTeacher(cell: string, name: string, homonyms?: string[]): boolean {
-  if (!sameTeacher(cell, name)) return false;
-  const pa = parenOf(cell);
-  const pb = parenOf(name);
-  if (!pa || !pb || pa === pb || !homonyms || !homonyms.length) return true;
-  return homonyms.indexOf(baseOf(cell)) < 0;
+  return sameName(cell, name, homonyms);
 }
 
 /** 이 선생님의 당번(날짜·지도순) */
@@ -582,7 +560,8 @@ export function overlappingRequests(r: IReqDraft, requests: IDutyRequest[]): IDu
 /** 같은 분이 보낸 요청인지(둘 다 이메일이 있으면 이메일로) */
 function sameRequester(a: Pick<IDutyRequest, 'from' | 'fromEmail'>, b: Pick<IDutyRequest, 'from' | 'fromEmail'>): boolean {
   if (a.fromEmail && b.fromEmail) return a.fromEmail.trim().toLowerCase() === b.fromEmail.trim().toLowerCase();
-  return sameTeacher(a.from, b.from) && sameTeacher(b.from, a.from);
+  const hom = homonymBases([a.from, b.from]);
+  return sameName(a.from, b.from, hom) && sameName(b.from, a.from, hom);
 }
 
 /** 지금 당번표로 이 요청을 아직 처리할 수 있나(요청한 분이 그 자리에 그대로 있고, 맞바꿀 날에 상대가 그대로 있음) */
@@ -739,7 +718,9 @@ export function rotate(
   if (!names.length) return out;
   let i = 0;
   if (startAfter) {
-    const j = names.findIndex((n) => sameTeacher(startAfter, n));
+    const hom = homonymBases(names.concat(startAfter));
+    const exact = names.indexOf(startAfter);
+    const j = exact >= 0 ? exact : names.findIndex((n) => sameName(startAfter, n, hom));
     if (j >= 0) i = j + 1;
   }
   for (const d of dates) {
@@ -765,11 +746,23 @@ export function lastBefore(days: IDutyDay[], kind: IDutyKind, slots: IDutySlot[]
   return undefined;
 }
 
-/** 이름 → 계정 이메일('선생님' 시트 → 앱 선생님 명단 순, 같은 이름이 여럿이면 찾지 않음) */
-export function emailOf(name: string, sheet: IDutyTeacher[], teachers: { name: string; email: string }[]): string | undefined {
-  const a = sheet.filter((t) => t.email && sameTeacher(name, t.name));
+/**
+ * 이름 → 계정 이메일('선생님' 시트 → 담임 명단·연결표(같은 이름 선생님) → 앱 선생님 명단 순, 같은 이름이 여럿이면 찾지 않음).
+ * 같은 이름 선생님인데 괄호 없이 기본 이름만이면 찾지 않는다(누구인지 모름).
+ */
+export function emailOf(
+  name: string,
+  sheet: IDutyTeacher[],
+  teachers: { name: string; email: string }[],
+  homonyms: string[] = homonymBases(sheet.map((t) => t.name).concat(name)),
+  known: { homerooms?: { teacherName: string; teacherEmail?: string }[]; links?: IHomonymLink[] } = {}
+): string | undefined {
+  const a = sheet.filter((t) => t.email && sameName(name, t.name, homonyms));
   if (a.length === 1) return a[0].email;
-  const b = teachers.filter((t) => sameTeacher(name, t.name));
+  const h: HomonymLookup = homonymEmail(name, homonyms, known.homerooms, known.links);
+  if (h.kind === 'email') return h.email;
+  if (h.kind === 'unknown') return undefined;
+  const b = teachers.filter((t) => sameName(name, t.name, homonyms));
   return b.length === 1 ? b[0].email : undefined;
 }
 
@@ -944,6 +937,8 @@ export function runs(items: { row: number; value: string }[]): { row: number; va
 /** 당번표 엑셀 한 개 */
 export class DutyFile {
   public book: IDutyBook | undefined;
+  /** 같은 이름 선생님 판정에 더 쓸 이름(시간표·담임 명단 등, 화면이 넣어 줌) */
+  public extraNames: string[] = [];
   private ids: { driveId: string; itemId: string } | undefined;
 
   /** link = 관리 › 파일·연결에서 정한 공유 링크(있으면 설정 폴더 대신 이 파일) */
@@ -1390,7 +1385,7 @@ export class DutyFile {
   /** 이 파일 명단(선생님 시트·지도 선생님·당번표 칸)에서 괄호만 다른 같은 이름 */
   private homonyms(days: IDutyDay[]): string[] {
     const b = this.book!;
-    const names = b.teachers.map((t) => t.name).concat(rosterNames(days));
+    const names = b.teachers.map((t) => t.name).concat(rosterNames(days), this.extraNames);
     for (const k of Object.keys(b.kindTeachers)) (b.kindTeachers[k] || []).forEach((t) => names.push(t.name));
     return homonymBases(names);
   }
@@ -1476,6 +1471,11 @@ export class DutyFile {
     const key = sk(kind.key, r.slot);
     if (dutySameTeacher(toName, r.from, this.homonyms(b.days)) && dutySameTeacher(r.from, toName, this.homonyms(b.days)))
       throw new Error('요청한 선생님과 바꿀 선생님이 같습니다. 다른 선생님을 골라 주세요.');
+    // 1.62 전에 괄호 없이 적힌 요청: 같은 이름 선생님이 있으면 누구 칸인지 알 수 없다
+    if (ambiguousName(r.from, this.homonyms(b.days)))
+      throw new Error(`요청한 분 이름이 '${r.from}'(으)로만 적혀 있는데 같은 이름 선생님이 있어 누구 당번인지 알 수 없습니다. 이 요청은 거절하고 다시 요청해 달라고 해 주세요.`);
+    if (ambiguousName(toName, this.homonyms(b.days)))
+      throw new Error(`'${toName}'은(는) 같은 이름 선생님이 있어 누구인지 알 수 없습니다. 괄호(과목)까지 있는 이름을 골라 주세요.`);
 
     // 1) 요청 줄을 '처리 중'으로(고른 선생님은 표에만)
     const { token, cur: orig } = await this.claim(r, byName, at, { to: toName, toEmail });
@@ -1696,6 +1696,11 @@ export class DutyStore {
     this.legacy = new DutyFile(graph, loc, DUTY_FILE);
   }
 
+  /** 같은 이름 선생님 판정에 더 쓸 이름(시간표·담임 명단·연결표) */
+  public setExtraNames(names: string[]): void {
+    DUTY_KINDS.forEach((k) => (this.parts[k.key].extraNames = names));
+  }
+
   private part(kind: IDutyKind | string | undefined): DutyFile {
     const k = typeof kind === 'string' ? kindOf(kind) : kind;
     const p = k && this.parts[k.key];
@@ -1906,10 +1911,12 @@ export interface IDutyCount {
 export function dutyCounts(cells: { date: string; name: string }[], known: string[], month: { from: string; to: string }): IDutyCount[] {
   const by: { [name: string]: IDutyCount } = {};
   known.forEach((n) => (by[n] = by[n] || { name: n, month: 0, year: 0 }));
+  // 같은 이름 선생님(괄호만 다름)은 괄호까지 같아야 같은 분, 기본 이름만 적힌 칸은 따로 센다
+  const hom = homonymBases(known.concat(cells.map((c) => c.name)));
   for (const c of cells) {
     const v = c.name.trim();
     if (!v || isNoDuty(v)) continue;
-    const name = known.find((k) => k === v) || known.find((k) => sameTeacher(v, k)) || v;
+    const name = known.find((k) => k === v) || known.find((k) => sameName(v, k, hom)) || v;
     const o = (by[name] = by[name] || { name, month: 0, year: 0 });
     o.year++;
     if (c.date >= month.from && c.date <= month.to) o.month++;

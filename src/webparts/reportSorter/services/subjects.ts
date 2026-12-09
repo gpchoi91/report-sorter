@@ -1,6 +1,6 @@
 import { IScheduleGrid, parseTeacherSlot, slotTexts } from './schedule';
 import { ITeacher } from './teachers';
-import { sameTeacher } from './timetable';
+import { IHomonymLink, homonymBases, homonymEmail, sameName } from './names';
 import type { IPerson, ISubjectSetting } from './config';
 
 /**
@@ -123,16 +123,30 @@ export interface ISubjectGroup {
   courses: ISubjectCourse[];
 }
 
-/** 교사 시간표 → 교과 › 과목 › 선생님(이름으로 명단과 맞춤, 명단에 없는 이름은 뺌) */
-export function subjectTree(grid: IScheduleGrid, teachers: ITeacher[]): { groups: ISubjectGroup[]; missing: string[] } {
+/**
+ * 교사 시간표 → 교과 › 과목 › 선생님(이름으로 명단과 맞춤, 명단에 없는 이름은 뺌).
+ * 같은 이름 선생님(괄호만 다름)은 담임 명단 이메일·연결표(known)로 계정을 정하고, 못 정하면 명단에 없는 이름으로 둔다.
+ */
+export function subjectTree(
+  grid: IScheduleGrid,
+  teachers: ITeacher[],
+  known: { homerooms?: { teacherName: string; teacherEmail?: string }[]; links?: IHomonymLink[]; names?: string[] } = {}
+): { groups: ISubjectGroup[]; missing: string[] } {
   const byName: { [name: string]: ITeacher } = {};
   teachers.forEach((t) => {
     if (!byName[t.name]) byName[t.name] = t;
   });
   const courses: { [short: string]: string[] } = {};
   const missing: string[] = [];
+  const hom = homonymBases(grid.rows.map((r) => r.name).concat(known.names || []));
   grid.rows.forEach((r) => {
-    const t = byName[r.name] || byName[r.name.replace(/\s+/g, '')] || teachers.find((x) => sameTeacher(r.name, x.name));
+    const h = homonymEmail(r.name, hom, known.homerooms, known.links);
+    const t =
+      h.kind === 'email'
+        ? teachers.find((x) => x.email.toLowerCase() === h.email)
+        : h.kind === 'unknown'
+          ? undefined
+          : byName[r.name] || byName[r.name.replace(/\s+/g, '')] || teachers.find((x) => sameName(r.name, x.name, hom));
     if (!t) {
       if (r.slots.some((s) => s.text) && missing.indexOf(r.name) < 0) missing.push(r.name);
       return;

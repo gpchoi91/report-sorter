@@ -10,7 +10,8 @@ import { IStoreLocation, readJson, writeJson } from './store';
 import { openRemindList } from './remindList';
 import { htmlToText, myRow, noticeLines, slotsOn } from './today';
 import { loadSchedule } from './scheduleSource';
-import { DutyStore, dayLabel, dutiesOf, slotDesc } from './duty';
+import { DutyStore, dayLabel, dutiesOf, rosterNames, slotDesc } from './duty';
+import { HOMONYM_ME_MSG, appTeacherNames, homonymLinks, resolveMyName } from './names';
 import { hasNeis, loadMeals } from './neis';
 import { IStoredCal, hasCalendar, loadCalendarEvents, storedCalLoader } from './schoolCal';
 import { offDayOf } from './holidays';
@@ -231,6 +232,13 @@ async function refreshNow(env: IDigestEnv, opt: { emails?: string[]; dates?: str
           .catch(() => fail('events'))
       : undefined;
   const { siteId, listId } = await remindList(env);
+  // 같은 이름 선생님: 신청한 분이 누구인지 이메일로 정한다(시간표 줄·당번 명단까지 보고, 모르면 단정하지 않음)
+  const knownNames = appTeacherNames(data).concat(
+    schedule && schedule.teacher ? schedule.teacher.rows.map((r) => r.name) : [],
+    book ? rosterNames(book.days).concat(book.teachers.map((t) => t.name)) : []
+  );
+  const whoOf = (s: IDigestSub): ReturnType<typeof resolveMyName> =>
+    resolveMyName({ displayName: s.name, mail: s.email }, knownNames, data.homerooms || [], homonymLinks(data.settings));
 
   for (const date of dates) {
     // NEIS 휴업일이면 보내지 않는다
@@ -261,13 +269,15 @@ async function refreshNow(env: IDigestEnv, opt: { emails?: string[]; dates?: str
       const title = digestTitle(email, date);
       keep.push(title);
       const v: IDigestDay = {};
+      const who = whoOf(s);
       if (schedule) {
-        const row = myRow(schedule.teacher, s.name);
-        v.classes = row ? slotsOn(row, day).map((x) => `${x.period}교시 ${x.text.replace(/\s*\n\s*/g, ' ')}`) : undefined;
+        const row = who.unknown ? undefined : myRow(schedule.teacher, who.name, who.homonyms);
+        v.classes = who.unknown ? [HOMONYM_ME_MSG] : row ? slotsOn(row, day).map((x) => `${x.period}교시 ${x.text.replace(/\s*\n\s*/g, ' ')}`) : undefined;
       }
       v.changes = changesFor(email);
       if (meals) v.meal = meals.filter((m) => m.kind !== '조식').map((m) => `${m.kind}: ${m.dishes.join(', ')}`);
-      if (book) v.duty = dutiesOf(book.days, s.name, date).filter((d) => d.date === date).map((d) => {
+      if (book && who.unknown) v.duty = [HOMONYM_ME_MSG];
+      else if (book) v.duty = dutiesOf(book.days, who.name, date, who.homonyms).filter((d) => d.date === date).map((d) => {
         const desc = slotDesc(data.settings, d.kind, d.slot);
         return `${d.kind.short} ${d.slot}${desc ? ` (${desc})` : ''}`;
       });

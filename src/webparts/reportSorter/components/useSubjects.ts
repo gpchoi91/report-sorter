@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { homonymKnown } from '../services/names';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph } from '../services/graph';
 import { ITeacher } from '../services/teachers';
@@ -30,6 +31,6 @@ export function useSubjects(graph: Graph, config: IAppConfig, data: IAppData, te
   return React.useMemo<SubjectView>(() => {
     if (!teachers) return undefined;
     if (set && set.length) return subjectTreeFromSetting(set, teachers);
-    return grid === undefined ? undefined : grid === null ? null : subjectTree(grid, teachers);
+    return grid === undefined ? undefined : grid === null ? null : subjectTree(grid, teachers, homonymKnown(data));
   }, [grid, teachers, set]);
 }
