@@ -185,16 +185,22 @@ export function DirectChatView(props: IProps): React.ReactElement {
   const [seenTick, setSeenTick] = React.useState(0);
   React.useEffect(() => {
     const bump = (): void => setSeenTick((n) => n + 1);
+    // 다른 창으로 옮기면 '방금 만짐'도 끝
+    const leave = (): void => {
+      lastTouch.current = 0;
+    };
     const touch = (): void => {
       const was = Date.now() - lastTouch.current < 60000;
       lastTouch.current = Date.now();
       if (!was) bump();
     };
     window.addEventListener('focus', bump);
+    window.addEventListener('blur', leave);
     document.addEventListener('visibilitychange', bump);
     ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach((t) => window.addEventListener(t, touch, { passive: true }));
     return () => {
       window.removeEventListener('focus', bump);
+      window.removeEventListener('blur', leave);
       document.removeEventListener('visibilitychange', bump);
       ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach((t) => window.removeEventListener(t, touch));
     };
@@ -205,26 +211,26 @@ export function DirectChatView(props: IProps): React.ReactElement {
     markFail.current = { n: 0, until: 0 };
   }, [chatId]);
   React.useEffect(() => {
-    if (!chatId || !msgs.length || Date.now() < markFail.current.until) return;
+    // 휴대폰에서 '← 목록'으로 나와 대화를 안 보고 있으면 하지 않는다
+    if (!sel || !chatId || !msgs.length || Date.now() < markFail.current.until) return;
     const last = msgs.filter((x) => !x.system && !x.deleted && x.fromId && x.fromId !== myId).pop();
     if (!last) return;
     const key = `${chatId}/${last.id}`;
     const looking = document.visibilityState === 'visible' && (document.hasFocus() || Date.now() - lastTouch.current < 60000);
     if (markedRef.current === key || !looking || !stick.current) return;
     markedRef.current = key;
-    dc.markRead(chatId)
-      .then((ok) => {
-        // 그사이 다른 대화로 바뀌었으면 아무것도 바꾸지 않는다
-        if (markedRef.current !== key) return;
-        if (ok) markFail.current = { n: 0, until: 0 };
-        else {
-          markedRef.current = '';
-          const n = markFail.current.n + 1;
-          markFail.current = n >= 3 ? { n: 0, until: Date.now() + 60000 } : { n, until: 0 };
-        }
-      })
-      .catch(() => undefined);
-  }, [chatId, msgs, dc, myId, seenTick]);
+    const done = (ok: boolean): void => {
+      // 그사이 다른 대화로 바뀌었으면 아무것도 바꾸지 않는다
+      if (markedRef.current !== key) return;
+      if (ok) markFail.current = { n: 0, until: 0 };
+      else {
+        markedRef.current = '';
+        const n = markFail.current.n + 1;
+        markFail.current = n >= 3 ? { n: 0, until: Date.now() + 60000 } : { n, until: 0 };
+      }
+    };
+    dc.markRead(chatId).then(done, () => done(false));
+  }, [sel, chatId, msgs, dc, myId, seenTick]);
 
   // 대화 칸 높이를 화면에 맞춘다(제목 줄 + 대화 + 입력 칸이 한 화면에 들어오게)
   const fit = React.useCallback(() => {
