@@ -116,13 +116,18 @@ export function enrollChatHtml(r: IEnrollRecipient, o: { appName: string; appLin
   ].join('');
 }
 
+/** 이 줄이 실제로 같은 이름 선생님 둘 이상께 함께 가는 줄인가('⚠ 같은 이름' 표시·확인창 조건, 한 분께만 가면 아님: 4회차 I4) */
+export function enrollSharedShown(r: IEnrollRecipient): boolean {
+  return !!r.shared && r.shared.sent >= 2;
+}
+
 /**
- * 학적 알림 보내기 전 확인창(C3). 고른 줄 가운데 기본 이름만 적힌 교과 칸이라 같은 이름 선생님께 함께 가는 줄이 있으면
- * 첫 줄 + "• 같은 이름 선생님 N분께 함께 갑니다" 한 줄. 없으면 undefined(확인 없이 보냄)
+ * 학적 알림 보내기 전 확인창(C3). 고른 줄 가운데 같은 이름 선생님 둘 이상께 함께 가는 줄(enrollSharedShown)이 있고
+ * 그 받는 분(이메일 기준, 사람 수)이 실제로 2분 이상이면 첫 줄 + "• 같은 이름 선생님 N분께 함께 갑니다" 한 줄(짧게, 4회차 I4·D).
+ * 없으면 undefined(확인 없이 보냄)
  */
 export function enrollSendConfirm(chosen: IEnrollRecipient[]): string | undefined {
-  const shared = chosen.filter((r) => !!r.shared);
-  if (!shared.length) return undefined;
-  const names = Array.from(new Set(shared.map((r) => nameBase(r.name))));
-  return `학적변동 안내를 ${chosen.length}분께 1:1 채팅으로 보냅니다.\n• 같은 이름 선생님 ${shared.length}분께 함께 갑니다(${names.join(', ')}: 수업 명단에 기본 이름만 적혀 있음). 그 학생을 가르치지 않는 분은 끄고 보내 주세요.`;
+  const people = new Set(chosen.filter(enrollSharedShown).map((r) => (r.email || r.name).trim().toLowerCase()));
+  if (people.size < 2) return undefined;
+  return `학적변동 안내를 ${chosen.length}분께 1:1 채팅으로 보냅니다.\n• 같은 이름 선생님 ${people.size}분께 함께 갑니다. 가르치지 않는 분은 끄고 보내 주세요.`;
 }

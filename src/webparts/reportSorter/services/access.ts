@@ -13,12 +13,55 @@ import {
 } from './config';
 import { DUTY_KINDS, dutyManagers, isDutyManager } from './duty';
 import { dutyManagerDenied, dutyManagerPending } from './dutyPoolSync';
-import { ACCOUNTS_FAILED_MSG, ACCOUNTS_LOADING_MSG, IMyName, ISchoolAccounts, denyMessage, managerDenyMsg, nameBase, permissionCheck } from './names';
+import { ACCOUNTS_FAILED_MSG, ACCOUNTS_LOADING_MSG, ACCOUNTS_LOADING, IAccount, IMyName, ISchoolAccounts, accountsReady, denyMessage, managerDenyMsg, nameBase, permissionCheck } from './names';
 
 /**
  * 권한 판정 한곳(처음 화면 타일·담임 반·담당자 안내). 학교 계정 목록(school)은 앱 시작 때 한 번 읽은 것을
  * 처음 화면·기능 화면이 같게 쓴다(화면마다 판정이 달라지지 않게, I1·I2·C2).
  */
+
+/** 학교 계정 목록 읽기 시간 제한(넘으면 읽기 실패로 보고 앱이 아는 자료로 판정, 4회차 I1·C4) */
+export const ACCOUNTS_TIMEOUT_MS = 20000;
+
+/**
+ * 학교 계정 목록 읽기(앱 시작 때 한 번). 성공 → ready, 거부·빈 목록·예외·시간 초과 → failed.
+ * 어떤 경우에도 'loading'으로 끝나지 않는다(영영 '확인 중'에 머물지 않게, 4회차 I1·I3·C4)
+ */
+export function readSchoolAccounts(load: () => Promise<IAccount[] | undefined>, timeoutMs: number = ACCOUNTS_TIMEOUT_MS): Promise<ISchoolAccounts> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<IAccount[] | undefined>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error('timeout')), timeoutMs);
+  });
+  const stop = (): void => {
+    if (timer !== undefined) clearTimeout(timer);
+  };
+  return Promise.race([Promise.resolve().then(load), timeout]).then(
+    (list) => {
+      stop();
+      return accountsReady(list);
+    },
+    () => {
+      stop();
+      return accountsReady(undefined);
+    }
+  );
+}
+
+/**
+ * 처음 화면 밖(Provider 없음)에서 화면이 직접 읽은 계정 목록의 상태: 읽는 중 → loading, 읽기 실패 → failed(영영 loading 아님, 4회차 I5)
+ */
+export function localAccounts(teachers: IAccount[] | undefined, failed: boolean): ISchoolAccounts {
+  if (teachers === undefined) return failed ? accountsReady(undefined) : ACCOUNTS_LOADING;
+  return accountsReady(teachers);
+}
+
+/**
+ * 담당자 확인(계정 목록 읽기)이 끝났을 때 처음 탭으로 옮길지(한 번만, 4회차 I2).
+ * waited = 처음 열 때 확인 중이었음, touched = 사용자가 탭을 눌렀음. 옮길 탭(없으면 undefined)
+ */
+export function tabAfterCheck(o: { waited: boolean; pending: boolean; touched: boolean; tab: string; first: string }): string | undefined {
+  return o.waited && !o.pending && !o.touched && o.first !== o.tab ? o.first : undefined;
+}
 
 /** 이메일 없는 담임 줄 가운데 판정 못 한 줄과 그 까닭별 안내(한 줄에 조치 하나, C8) */
 export function homeroomNotes(homerooms: IHomeroom[], who: IMyName, mine: IHomeroom[]): { pending: IHomeroom[]; denied: IHomeroom[]; notes: string[] } {
@@ -51,6 +94,8 @@ export interface IHomeAccess {
   duty: boolean;
   /** 계정 목록을 읽는 중이라 아직 판정하지 않은 담당자 기능(타일 '확인 중') */
   pending: { classChange: boolean; duty: boolean };
+  /** 같은 이름 등으로 판정하지 못해 맨 위 안내(notes)에 이미 적은 담당자 기능(열 수 없다는 안내를 또 띄우지 않게, 4회차 D 낮음) */
+  denied: { classChange: boolean; duty: boolean };
   myClasses: IHomeroom[];
   /** 처음 화면 맨 위 안내(권한) */
   notes: string[];
@@ -68,14 +113,17 @@ export function homeAccess(cfg: IAppConfig, data: IAppData, myName: string, scho
   };
   const mine = myClasses(data.homerooms, data.me, undefined, who);
   const notes: string[] = [];
+  const denied = { classChange: false, duty: false };
   if (!admin) {
     const lists: string[] = [];
     const names: string[] = [];
     if (!classChange && classChangeManagerDenied(cfg, data, myName, who)) {
+      denied.classChange = true;
       lists.push('수업 변경');
       classChangeManagers(cfg, data.settings).forEach((p) => !(p.email || '').trim() && names.push(p.name));
     }
     if (!duty && dutyManagerDenied(cfg, data, myName, who)) {
+      denied.duty = true;
       lists.unshift('지도 당번');
       DUTY_KINDS.forEach((k) => dutyManagers(data.settings, k.key).forEach((p) => !(p.email || '').trim() && names.push(p.name)));
     }
@@ -94,7 +142,7 @@ export function homeAccess(cfg: IAppConfig, data: IAppData, myName: string, scho
       .concat(data.homerooms.filter((h) => !(h.teacherEmail || '').trim()).map((h) => h.teacherName));
     if (entries.some((n) => nameBase(n) === base)) notes.push(ACCOUNTS_FAILED_MSG);
   }
-  return { who, admin, classChange, duty, pending, myClasses: mine, notes };
+  return { who, admin, classChange, duty, pending, denied, myClasses: mine, notes };
 }
 
 /**

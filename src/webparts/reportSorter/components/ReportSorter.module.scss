@@ -1965,3 +1965,12 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .bareMark { font-weight: 600; margin-left: 4px; white-space: nowrap; }
 /* 대화상자(앱 바깥 층, 라이트·다크 Fluent 테마)에는 --rs-warn이 없어 양쪽에서 보이는 중간 톤 테두리·옅은 바탕, 글자색은 테마 그대로 */
 .reqDialog .selChip.roleTagBare { border: 1px dashed #c98a00; background: rgba(201, 138, 0, .16); color: inherit; }
+/* 계정 연결 창 후보의 '이미 연결: …' 꼬리표(4회차 D1): 대화상자에는 --rs-* 토큰이 없어 라이트·다크 양쪽에서 보이는 옅은 보라 파스텔,
+   글자색은 테마 그대로. 꼬리표는 한 덩어리(nowrap)로 줄 끝에 안 맞으면 통째로 다음 줄로 */
+.linkedTag {
+  display: inline-block; max-width: 100%; margin-left: 6px; font-size: 11px; line-height: 1.5; padding: 0 7px; border-radius: 999px;
+  white-space: nowrap; vertical-align: baseline;
+  background: rgba(91, 95, 199, .14); border: 1px solid rgba(91, 95, 199, .35); color: inherit;
+}
+/* 관리 › 같은 이름 선생님 '⚠ 계정 없음' 꼬리표(4회차 D 낮음): 한 덩어리 */
+.goneTag { white-space: nowrap; font-weight: 600; color: var(--rs-warn); }

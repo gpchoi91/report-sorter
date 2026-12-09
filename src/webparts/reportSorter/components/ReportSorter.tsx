@@ -12,7 +12,7 @@ import { friendlyError } from '../services/graph';
 import { AdminView, DEFAULT_SOON } from './AdminView';
 import { shortName } from '../services/classify';
 import { ACCOUNTS_LOADING, ACCOUNTS_LOADING_MSG, HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, ISchoolAccounts, accountsReady, myTeacherName } from '../services/names';
-import { homeAccess, homeHomonymLines } from '../services/access';
+import { homeAccess, homeHomonymLines, readSchoolAccounts } from '../services/access';
 import { loadTeacherList, teacherSource } from '../services/teachers';
 import { SchoolAccountsContext } from './useSchoolAccounts';
 import { UploadView } from './UploadView';
@@ -266,8 +266,9 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     if (!data) return;
     let alive = true;
     setSchool(ACCOUNTS_LOADING);
-    loadTeacherList(props.graph, teacherSource(props.config, data.settings, DEFAULT_CONFIG.teacherGroupMail), data.me.userPrincipalName || data.me.mail || '')
-      .then((list) => alive && setSchool(accountsReady(list)))
+    // 시간 제한(20초)·거부·빈 목록은 모두 '읽기 실패'로(영영 '확인 중'에 머물지 않게, 4회차 I1·C4)
+    readSchoolAccounts(() => loadTeacherList(props.graph, teacherSource(props.config, data.settings, DEFAULT_CONFIG.teacherGroupMail), data.me.userPrincipalName || data.me.mail || ''))
+      .then((s) => alive && setSchool(s))
       .catch(() => alive && setSchool(accountsReady(undefined)));
     return () => {
       alive = false;
@@ -326,6 +327,11 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   // 같은 이름 선생님: 내가 누구인지(처음 화면 맨 위 안내 한 번)
   const myWho = React.useMemo(() => (data ? myTeacherName(data) : undefined), [data]);
   const myCls = access ? access.myClasses : [];
+  // 조회·시간표의 기본 반('우리 반')도 처음 화면과 같은 판정(학교 계정 목록 반영)으로(4회차 C5·I6). 읽는 중에는 앱 자료 그대로
+  const viewData = React.useMemo(
+    () => (data && access && school.status !== 'loading' ? { ...data, myClass: access.myClasses[0] } : data),
+    [data, access, school.status]
+  );
   // 오늘 한눈에 카드가 '⚠ 같은 이름'을 보이면 맨 위 안내도 반드시 보이게(C4: 조건 통일)
   const [cardHom, setCardHom] = React.useState<{ unknown: boolean; shared: boolean }>({ unknown: false, shared: false });
   const onCardHom = React.useCallback((h: { unknown: boolean; shared: boolean }) => setCardHom((p) => (p.unknown === h.unknown && p.shared === h.shared ? p : h)), []);
@@ -383,7 +389,11 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     const f = FEATURES.find((x) => x.key === role);
     // 학교 계정 목록을 읽는 중이면 담당자 확인이 끝날 때까지 기다린다(확인 중에 쫓아내지 않게)
     if (f && tileState(f) === 'checking') return;
-    if (f && role !== 'admin') {
+    // 담당자 판정을 못 한 까닭은 맨 위 노란 상자에 이미 있으니 '열 수 없습니다'를 또 띄우지 않는다(안내 한 번만, 4회차 D 낮음)
+    const told = !!access && ((role === 'classChange' && access.denied.classChange) || (role === 'duty' && access.denied.duty));
+    if (f && role !== 'admin' && told && featureState(data.settings, role).mode === 'managers') {
+      // 맨 위 안내로 충분
+    } else if (f && role !== 'admin') {
       const st = featureState(data.settings, role);
       const name = withText(f).title;
       setLinkNote(
@@ -677,7 +687,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
         )}
         {data && feature && role === 'upload' && <UploadView data={data} graph={props.graph} config={props.config} appLink={props.appLink} />}
         {data && feature && role === 'homeroom' && <HomeroomView data={data} graph={props.graph} config={props.config} />}
-        {data && feature && role === 'lookup' && <LookupView data={data} />}
+        {viewData && feature && role === 'lookup' && <LookupView data={viewData} />}
         {data && feature && role === 'chat' && (
           <SendChatView data={data} graph={props.graph} config={props.config} appLink={props.appLink} openPoll={linkFeature === 'chat' ? pollIdFromArg(linkArg) : undefined} />
         )}
@@ -701,7 +711,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             onSettings={(settings) => setData({ ...data, settings })}
           />
         )}
-        {data && feature && role === 'schedule' && <ScheduleView data={data} graph={props.graph} config={props.config} />}
+        {viewData && feature && role === 'schedule' && <ScheduleView data={viewData} graph={props.graph} config={props.config} />}
         {data && feature && role === 'circular' && (
           <CircularView
             data={data}

@@ -130,7 +130,7 @@ export function PersonPicker(props: IProps): React.ReactElement {
               </span>
               <span className={styles.tMeta} style={props.showEmail ? { whiteSpace: 'normal', overflowWrap: 'anywhere' } : undefined}>
                 {[t.dept, t.title, props.showEmail ? t.email : ''].filter(Boolean).join(' · ')}
-                {props.tagOf && props.tagOf(t.email) && <span className={styles.roleTag} style={{ marginLeft: 6, whiteSpace: 'normal' }}>{props.tagOf(t.email)}</span>}
+                {props.tagOf && props.tagOf(t.email) && <span className={styles.linkedTag}>{props.tagOf(t.email)}</span>}
               </span>
             </button>
           );

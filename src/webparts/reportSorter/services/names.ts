@@ -40,11 +40,14 @@ export function homonymMissingMsg(missing: number): string {
   return missing > 0 ? `같은 이름 선생님 중 ${missing}분께는 보내지 못했습니다(계정을 찾지 못함)` : '';
 }
 /** 권한(담당자·담임 반 등): 누구인지 몰라 허용하지 않을 때 */
-export const HOMONYM_DENY_MSG = '같은 이름 선생님이 있어 누구인지 확인하지 못해 이 권한을 쓸 수 없습니다. 관리자에게 담당자를 이메일로 다시 지정해 달라고 부탁해 주세요.';
+export const HOMONYM_DENY_MSG = '같은 이름 선생님이 있어 누구인지 확인하지 못했습니다. 담당자에 이메일을 적어 달라고 관리자에게 알려 주세요.';
 
-/** 담당자 목록 안내(어느 목록인지 앞에 문장으로, 괄호를 마침표 뒤에 붙이지 않게: D 낮음) */
+/** 담당자 판정을 못 했을 때 관리자에게 부탁할 일(하나, C2) */
+export const HOMONYM_FIX_MANAGER = '담당자에 이메일을 적어 달라고 관리자에게 알려 주세요.';
+
+/** 담당자 목록 안내(한 문장 + 할 일 하나, 짧게: C2·D 낮음) */
 export function managerDenyMsg(lists: string): string {
-  return `${lists} 담당자 목록에 이름만 적혀 있는데 ${HOMONYM_DENY_MSG}`;
+  return `${lists} 담당자 목록에 이름만 적혀 있어 누구인지 확인하지 못했습니다. ${HOMONYM_FIX_MANAGER}`;
 }
 
 /** 관리자가 정한 연결표 한 줄: 괄호 이름 → 계정 */
@@ -217,35 +220,75 @@ export function homonymGroups(names: string[]): { base: string; names: string[] 
   return out.sort((a, b) => a.base.localeCompare(b.base, 'ko'));
 }
 
+/** 관리 › 같은 이름 선생님 탭의 묶음 하나 */
+export interface IAdminHomonymGroup {
+  base: string;
+  /** 괄호 이름들(연결할 수 있는 이름) */
+  names: string[];
+  /**
+   * 괄호만 다른 이름이 둘 이상이 아닌데 보이는 까닭: accounts = 학교 계정에 같은 기본 이름 계정이 둘 이상,
+   * homeroom = 이메일 없는 괄호 담임 줄(계정 목록을 못 읽어 한 분뿐인지 모름), bare = 괄호 없이 기본 이름만 적혔는데 계정이 겹침(4회차 C2)
+   */
+  why?: 'accounts' | 'homeroom' | 'bare';
+  /** 기본 이름만 적힌 담임 줄·담당자가 있고 같은 기본 이름 계정이 둘 이상(이메일을 적어야 열림, 4회차 C2) */
+  bare?: boolean;
+  /** 같은 기본 이름 학교 계정(계정이 겹칠 때만, 관리자가 이메일을 보고 고르게) */
+  accounts?: { name: string; email: string }[];
+}
+
 /**
  * 관리 › 같은 이름 선생님 탭에 보일 묶음: 명단에 괄호만 다른 이름이 둘 이상인 묶음(homonymGroups)에 더해,
- * 괄호 이름이 하나뿐이어도 학교 계정 목록에 같은 기본 이름 교사 계정이 둘 이상이거나(계정 기준),
- * 담임 명단에 이메일 없는 괄호 담임 줄이 있으면 그 이름도 연결할 수 있게 보인다(권한 판정이 막는 이름을 관리자가 풀 수 있게).
+ * 괄호 이름이 하나뿐이어도 학교 계정 목록에 같은 기본 이름 교사 계정이 둘 이상이면(계정 기준) 연결할 수 있게 보인다.
+ * 이메일 없는 괄호 담임 줄은 계정 목록을 못 읽었을 때만 보인다(읽었고 계정이 하나뿐이면 그대로 열려 할 일이 없음, 4회차 C6).
+ * 괄호 없이 기본 이름만 적힌 이름(담임 줄·담당자 = others 포함)도 같은 기본 이름 계정이 둘 이상이면 '계정이 겹치는 이름'으로 보인다(4회차 C2).
  */
-export function adminHomonymGroups(names: string[], homerooms: IHomeroomName[] = [], accounts?: IAccount[]): { base: string; names: string[]; why?: 'accounts' | 'homeroom' }[] {
-  const out: { base: string; names: string[]; why?: 'accounts' | 'homeroom' }[] = homonymGroups(names);
+export function adminHomonymGroups(names: string[], homerooms: IHomeroomName[] = [], accounts?: IAccount[], others: string[] = []): IAdminHomonymGroup[] {
+  const out: IAdminHomonymGroup[] = homonymGroups(names);
+  const read = !!accounts && accounts.length > 0;
   const ident = accountIdentity(accounts);
-  const acctCount = (base: string): number => {
+  const acctsOf = (base: string): { name: string; email: string }[] => {
     const ids: string[] = [];
+    const list: { name: string; email: string }[] = [];
     (accounts || []).forEach((t) => {
-      if (nameBase(normName(t.displayName || t.name)) !== base) return;
+      const dn = normName(t.displayName || t.name);
+      if (nameBase(dn) !== base) return;
       const k = ident.of(t.email);
-      if (k && ids.indexOf(k) < 0) ids.push(k);
+      if (!k || ids.indexOf(k) >= 0) return;
+      ids.push(k);
+      list.push({ name: dn.trim() || base, email: lower(t.email) });
     });
-    return ids.length;
+    return list;
   };
+  const all = names.concat(homerooms.map((h) => h.teacherName), others);
   const singles: { [base: string]: string[] } = {};
-  for (const n of names.concat(homerooms.map((h) => h.teacherName)))
+  const bares: string[] = [];
+  for (const n of all)
     for (const p of partsOf(n || '')) {
-      if (!p.paren || out.some((g) => g.base === p.base)) continue;
+      if (!p.base) continue;
+      if (!p.paren) {
+        if (bares.indexOf(p.base) < 0) bares.push(p.base);
+        continue;
+      }
+      if (out.some((g) => g.base === p.base)) continue;
       const l = singles[p.base] || (singles[p.base] = []);
       const key = `${p.base}(${p.paren})`;
       if (l.indexOf(key) < 0) l.push(key);
     }
   Object.keys(singles).forEach((base) => {
     const hrNoMail = homerooms.some((h) => !(h.teacherEmail || '').trim() && nameBase(h.teacherName) === base && !!nameParen(h.teacherName));
-    const why = acctCount(base) >= 2 ? 'accounts' : hrNoMail ? 'homeroom' : undefined;
-    if (why) out.push({ base, names: singles[base].sort((a, b) => a.localeCompare(b, 'ko')), why });
+    const accts = acctsOf(base);
+    const why = accts.length >= 2 ? 'accounts' : hrNoMail && !read ? 'homeroom' : undefined;
+    if (why) out.push({ base, names: singles[base].sort((a, b) => a.localeCompare(b, 'ko')), why, ...(accts.length >= 2 ? { accounts: accts } : {}) });
+  });
+  // 괄호 없이 기본 이름만 적힌 이름: 계정이 겹치면 이메일을 적어야 담임 반·담당자 권한이 열린다
+  bares.forEach((base) => {
+    const accts = acctsOf(base);
+    if (accts.length < 2) return;
+    const g = out.find((x) => x.base === base);
+    if (g) {
+      g.bare = true;
+      if (!g.accounts) g.accounts = accts;
+    } else out.push({ base, names: [], why: 'bare', bare: true, accounts: accts });
   });
   return out.sort((a, b) => a.base.localeCompare(b.base, 'ko'));
 }
@@ -656,9 +699,10 @@ export function mineOf(cell: string, me: IMyName, homonyms: string[] = me.homony
  * 권한 판정을 못 한 까닭(안내 고르기용).
  * loading = 학교 계정 목록을 읽는 중(읽은 뒤 다시 판정), homonym = 같은 이름 선생님이 있어 누구인지 모름,
  * linkOnly = 같은 이름 근거가 연결표뿐(예전 연결이 남음), paren = 내 계정에 연결된 괄호와 항목의 괄호가 다름(C5),
- * other = 그 이름이 다른 선생님 계정에 연결돼 있음(안내 없이 남의 것)
+ * other = 그 이름이 다른 선생님 계정에 연결돼 있음(안내 없이 남의 것),
+ * failed = 학교 계정 목록을 읽지 못했는데 괄호 이름 항목이 내 계정으로 확인되지 않음(4회차 C1)
  */
-export type DenyWhy = 'loading' | 'homonym' | 'linkOnly' | 'paren' | 'other';
+export type DenyWhy = 'loading' | 'failed' | 'homonym' | 'linkOnly' | 'paren' | 'other';
 
 export interface IPermCheck {
   ok: boolean;
@@ -692,6 +736,8 @@ export function permissionCheck(entryName: string, me: IMyName, homonyms: string
     if (mine) return { ok: false, why: 'paren', mine };
     if (isHom) return !me.unknown && myNames(me).some((n) => nameKey(n) === key) ? { ok: true } : { ok: false, why: homWhy };
     if (me.acct === 'loading') return { ok: false, why: 'loading' };
+    // 계정 목록을 못 읽었으면 괄호 이름 항목은 내 계정으로 확인된 경우에만(괄호는 학교가 같은 이름이라고 적은 표시, 4회차 C1)
+    if (me.acct === 'failed') return { ok: false, why: 'failed' };
     return { ok: true };
   }
   if (isHom || others.some((o) => nameBase(o) === base)) return { ok: false, why: homWhy };
@@ -709,7 +755,7 @@ export function isMeStrict(entryName: string, me: IMyName, homonyms: string[] = 
  */
 export function deniedByHomonym(entryName: string, me: IMyName, homonyms: string[] = me.homonyms): boolean {
   const c = permissionCheck(entryName, me, homonyms);
-  return !c.ok && (c.why === 'homonym' || c.why === 'linkOnly' || c.why === 'paren');
+  return !c.ok && (c.why === 'homonym' || c.why === 'linkOnly' || c.why === 'paren' || c.why === 'failed');
 }
 
 /** 권한용: 학교 계정 목록을 읽는 중이라 아직 판정하지 않은 항목인가(타일·화면은 '확인 중') */
@@ -722,8 +768,13 @@ export const ACCOUNTS_LOADING_MSG = '학교 계정 목록을 확인하는 중입
 /** 계정 목록을 못 읽었을 때 안내 */
 export const ACCOUNTS_FAILED_MSG = '학교 계정 목록을 읽지 못해 앱이 아는 명단(담임 명단·연결표)으로만 확인했습니다. 다시 열면 다시 읽습니다.';
 
-/** 담임 반 판정을 못 했을 때 관리자가 할 일(한 문장, C1·C8) */
+/** 계정 목록을 못 읽어 괄호 이름 항목을 확인하지 못했을 때(4회차 C1) */
+export const ACCOUNTS_FAILED_DENY_MSG = '학교 계정 목록을 읽지 못해 확인하지 못했습니다. 앱을 다시 열어 주세요.';
+
+/** 괄호 담임 줄 판정을 못 했을 때 관리자가 할 일(한 문장, C1·C8) */
 export const HOMONYM_FIX_HOMEROOM = '관리 › 같은 이름 선생님에서 계정을 연결하거나 담임 명단에 이메일을 적어 주세요.';
+/** 기본 이름만 적힌 담임 줄: 할 일은 이메일 적기 하나(4회차 C2) */
+export const HOMONYM_FIX_HOMEROOM_MAIL = '담임 명단에 이메일을 적어 달라고 관리자에게 알려 주세요.';
 
 /**
  * 판정을 못 한 까닭별 안내(조치 하나씩, C8). what = 'manager'(담당자 목록) | 'homeroom'(담임 명단)
@@ -731,12 +782,15 @@ export const HOMONYM_FIX_HOMEROOM = '관리 › 같은 이름 선생님에서 �
 export function denyMessage(c: IPermCheck, entryName: string, what: 'manager' | 'homeroom'): string {
   const where = what === 'homeroom' ? '담임 명단' : '담당자 목록';
   if (c.why === 'loading') return ACCOUNTS_LOADING_MSG;
+  if (c.why === 'failed') return ACCOUNTS_FAILED_DENY_MSG;
   if (c.why === 'paren')
     return `${where}의 '${nameKey(entryName)}'와 내 계정에 연결된 '${c.mine}'의 괄호가 다릅니다. 같은 분이면 관리자에게 관리 › 같은 이름 선생님에서 '${nameKey(entryName)}'도 내 계정에 연결해 달라고 부탁해 주세요.`;
   if (c.why === 'linkOnly')
     return `관리 › 같은 이름 선생님에 남아 있는 예전 연결 때문에 누구인지 확인하지 못했습니다. 떠난 분의 연결이면 관리자에게 그 연결을 지워 달라고 부탁해 주세요.`;
   if (what === 'homeroom')
-    return `같은 이름 선생님이 있어 누구의 반인지 확인하지 못했습니다. 관리자에게 부탁해 주세요: ${HOMONYM_FIX_HOMEROOM}`;
+    return nameParen(entryName)
+      ? `같은 이름 선생님이 있어 누구의 반인지 확인하지 못했습니다. 관리자에게 부탁해 주세요: ${HOMONYM_FIX_HOMEROOM}`
+      : `같은 이름 선생님이 있어 누구의 반인지 확인하지 못했습니다. ${HOMONYM_FIX_HOMEROOM_MAIL}`;
   return HOMONYM_DENY_MSG;
 }
 

@@ -32,12 +32,13 @@ import {
 import { Graph, IChatAttachment, friendlyError, isStatus } from '../services/graph';
 import { IQueued, RemindQueue } from '../services/remindQueue';
 import { shortName } from '../services/classify';
-import { ACCOUNTS_LOADING, ACCOUNTS_LOADING_MSG, accountsReady, denyMessage, managerDenyMsg, HOMONYM_CELL_MSG, ambiguousName, appHomonyms, homonymEmail, homonymKnown, homonymMissingMsg, nameBase, nameKey, nameParen, sharedEmails } from '../services/names';
+import { ACCOUNTS_LOADING_MSG, denyMessage, managerDenyMsg, HOMONYM_CELL_MSG, ambiguousName, appHomonyms, homonymEmail, homonymKnown, homonymMissingMsg, nameBase, nameKey, nameParen, sharedEmails } from '../services/names';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { useSchoolAccounts } from './useSchoolAccounts';
 import { homeroomLabeler } from '../services/classChange';
 import { IScheduleGrid } from '../services/schedule';
 import { loadSchedule } from '../services/scheduleSource';
+import { localAccounts } from '../services/access';
 import { ITeacher, attachmentId, matchHomeroom, loadTeacherList, teacherSource } from '../services/teachers';
 import {
   IChangeSet,
@@ -65,7 +66,7 @@ import {
   staleReminders,
   todayTooLate
 } from '../services/classChange';
-import { FeatureIntro, FeaturePivot, Guide, FeatureTitle, useFirstTab } from './Guide';
+import { FeatureIntro, FeaturePivot, Guide, FeatureTitle, useFirstTab, useFirstTabAfterCheck } from './Guide';
 import { ExamView } from './ExamView';
 import { ManagerPicker } from './ManagerPicker';
 import { audit } from '../services/audit';
@@ -170,8 +171,9 @@ export function ClassChangeView(props: IProps): React.ReactElement {
   // 이 화면이 다시 읽는 동안(teachers 비움)에도 판정이 흔들리지 않는다. 읽는 중이면 이름만 적힌 담당자는 열지 않는다
   const school = useSchoolAccounts();
   const mgrWho = React.useMemo(
-    () => managerWho(data, { school: school || (teachers === undefined ? ACCOUNTS_LOADING : accountsReady(teachers)) }),
-    [data, school, teachers]
+    // 처음 화면 밖(Provider 없음)에서 읽기에 실패하면 failed로(영영 '확인 중'에 머물지 않게, 4회차 I5)
+    () => managerWho(data, { school: school || localAccounts(teachers, !!loadErr) }),
+    [data, school, teachers, loadErr]
   );
   const canManage = isClassChangeManager(config, data, myName, mgrWho);
   const mgrPending = !canManage && classChangeManagerPending(config, data, myName, mgrWho);
@@ -186,6 +188,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
   // 탭: 수업 변경 안내 / 시험 감독 알림(담당자 같음, 관리자·담당자에게만)
   const firstTab = useFirstTab('classChange', { exam: canManage });
   const [tab, setTab] = React.useState<string>(firstTab);
+  // 이름만 적힌 담당자: 확인이 끝나면 한 번 처음 탭으로(사용자가 탭을 누르지 않았으면, 4회차 I2)
+  const pickTab = useFirstTabAfterCheck(firstTab, !!mgrWho && mgrWho.acct === 'loading', tab, setTab);
   const [handover, setHandover] = React.useState<string | undefined>();
 
   // 선생님 계정 + 학기 시간표
@@ -696,7 +700,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
           {mgrPending ? ACCOUNTS_LOADING_MSG : mgrDenyText()}
         </MessageBar>
       )}
-      <FeaturePivot feature="classChange" selected={tab} onSelect={setTab} show={{ exam: canManage }} icons={{ change: 'Calendar', exam: 'EditNote' }} />
+      <FeaturePivot feature="classChange" selected={tab} onSelect={pickTab} show={{ exam: canManage }} icons={{ change: 'Calendar', exam: 'EditNote' }} />
       {tab === 'exam' && canManage && (
         <ExamView data={data} graph={graph} config={config} appName={props.appName} appLink={props.appLink} onSettings={props.onSettings} />
       )}

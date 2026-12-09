@@ -69,7 +69,7 @@ import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './
 import { useConfirm } from './Confirm';
 import { isoDate } from '../services/dates';
 import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
-import { IEnrollRecipient, enrollChatHtml, enrollRecipients, enrollSendConfirm } from '../services/enrollNotify';
+import { IEnrollRecipient, enrollChatHtml, enrollRecipients, enrollSendConfirm, enrollSharedShown } from '../services/enrollNotify';
 import { HOMONYM_GUIDE, HOMONYM_SHARED_MSG, HOMONYM_TAG, appHomonyms, homonymLinks, sameName } from '../services/names';
 
 interface IProps {
@@ -1228,7 +1228,7 @@ function EnrollChatNotify(props: IProps & { entries: IEnrollEntry[] }): React.Re
               {list.map((r) => {
                 const t = resolve(r);
                 return (
-                  <label key={k(r)} className={styles.enCheck} title={r.items.map((x) => `${x.entry.name}: ${x.why}`).join('\n')}>
+                  <label key={k(r)} className={styles.enCheck} style={{ flexWrap: 'wrap' }} title={r.items.map((x) => `${x.entry.name}: ${x.why}`).join('\n')}>
                     <input
                       type="checkbox"
                       checked={!off[k(r)] && !!t && !sent[k(r)]}
@@ -1236,13 +1236,14 @@ function EnrollChatNotify(props: IProps & { entries: IEnrollEntry[] }): React.Re
                       onChange={(ev) => setOff({ ...off, [k(r)]: !ev.target.checked })}
                     />
                     {r.name} <span className={styles.muted}>· {Array.from(new Set(r.items.map((x) => (x.why === '담임' ? '담임' : '교과')))).join('·')}</span>
-                    {r.shared && t && (
+                    {enrollSharedShown(r) && t && (
                       <>
                         {' '}
-                        <span className={styles.roleTag} title={HOMONYM_SHARED_MSG}>
+                        <span className={styles.roleTag} title={HOMONYM_SHARED_MSG} style={{ whiteSpace: 'nowrap' }}>
                           {HOMONYM_TAG}
-                        </span>{' '}
-                        <span className={styles.muted} style={{ overflowWrap: 'anywhere' }}>
+                        </span>
+                        {/* 이메일은 아래 줄로 따로(길어도 줄이 들쭉날쭉하지 않게, 4회차 D) */}
+                        <span className={styles.muted} style={{ flexBasis: '100%', paddingLeft: 22, overflowWrap: 'anywhere', minWidth: 0 }}>
                           {t.email}
                         </span>
                       </>
@@ -1254,7 +1255,7 @@ function EnrollChatNotify(props: IProps & { entries: IEnrollEntry[] }): React.Re
               })}
             </div>
           )}
-          {teachers && list.some((r) => !!r.shared) && (
+          {teachers && list.some(enrollSharedShown) && (
             <p className={styles.muted} style={{ margin: '6px 0 0' }}>
               {HOMONYM_TAG}: 기본 이름만 적힌 수업은 같은 이름 선생님 모두에게 갑니다. 아닌 분은 끄고 보내 주세요.
             </p>

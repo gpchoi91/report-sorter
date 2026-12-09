@@ -5,6 +5,7 @@ import styles from './ReportSorter.module.scss';
 import { AppComboBox } from './Combo';
 import { IAppData, IAppConfig, myClasses } from '../services/config';
 import { appHomonyms, homonymLinks, permissionWho } from '../services/names';
+import { homeroomNotes } from '../services/access';
 import { useSchoolAccounts } from './useSchoolAccounts';
 import { Graph } from '../services/graph';
 import { IHomeroom, IStudent, IStudentRef, classKey, currentSchoolYear, isUsableName, sanitizeName, shortName, toStudentId } from '../services/classify';
@@ -161,7 +162,13 @@ function UploadFlow({
   // 권한(내 반)이라 엄격하게: 연결표까지 보고 누구인지 모르면 이름 줄은 내 반이 아님
   // 학교 계정 목록은 처음 화면이 읽은 것과 같은 것(C1: 한 분만 괄호로 적힌 담임 줄이 다른 김영수의 '내 반'이 되어 진짜 담임 알림이 빠지지 않게)
   const school = useSchoolAccounts();
-  const mine = React.useMemo(() => myClasses(data.homerooms, data.me, undefined, permissionWho(data, school ? { school } : {})), [data, school]);
+  const judge = React.useMemo(() => {
+    const who = permissionWho(data, school ? { school } : {});
+    const cls = myClasses(data.homerooms, data.me, undefined, who);
+    // 계정 목록을 읽는 동안 판정을 미룬 이메일 없는 담임 줄(미리보기에 '확인 중', 4회차 I7)
+    return { mine: cls, pending: homeroomNotes(data.homerooms, who, cls).pending };
+  }, [data, school]);
+  const mine = judge.mine;
   /** 실제 보내기도 미리보기와 같은 규칙(I4): 내 반은 'self', 이메일 없는 담임 줄은 같은 이름 규칙·연결표로 */
   const notifyKnown = { myClasses: mine, homonyms: appHomonyms(data), links: homonymLinks(data.settings) };
   /** 고른 학년도 폴더의 반 폴더 이름(활동명 자동완성 조회에서 함께 받음) */
@@ -762,6 +769,7 @@ function UploadFlow({
             roster={data.students}
             uploader={data.me.displayName}
             myClasses={mine}
+            checking={judge.pending}
             notify={notify}
             setNotify={setNotify}
             note={note}
@@ -1544,6 +1552,7 @@ function ChatPreview({
   roster,
   uploader,
   myClasses: mine,
+  checking = [],
   notify,
   setNotify,
   note,
@@ -1556,6 +1565,8 @@ function ChatPreview({
   uploader: string;
   /** 내가 담임인 반 모두(두 반 담임이면 두 반 다 '보내지 않음') */
   myClasses: IHomeroom[];
+  /** 학교 계정 목록을 읽는 중이라 내 반인지 아직 모르는 담임 줄 */
+  checking?: IHomeroom[];
   notify: boolean;
   setNotify: (b: boolean) => void;
   note: string;
@@ -1565,6 +1576,7 @@ function ChatPreview({
   const [pick, setPick] = React.useState<string | undefined>();
   const classes = previewClasses(blocks, homerooms, roster);
   const isSelf = (x: IPreviewClass): boolean => !!x.hr && mine.some((h) => h.grade === x.hr!.grade && h.cls === x.hr!.cls);
+  const isChecking = (x: IPreviewClass): boolean => !!x.hr && checking.some((h) => h.grade === x.hr!.grade && h.cls === x.hr!.cls);
   const targets = classes.filter((x) => !isSelf(x));
   const g = classes.find((x) => x.key === pick) || targets[0] || classes[0];
   return (
@@ -1583,6 +1595,7 @@ function ChatPreview({
             {classes.some(isSelf) && (
               <p className={styles.muted}>선생님 본인 반은 자기 자신에게 채팅을 보낼 수 없어 알림을 보내지 않습니다.</p>
             )}
+            {classes.some(isChecking) && <Spinner size={SpinnerSize.small} label="내 반인지 확인 중입니다(학교 계정 목록 읽는 중)." labelPosition="right" styles={{ root: { justifyContent: 'flex-start', margin: '4px 0' } }} />}
             <TextField
               label="함께 보낼 말 (선택)"
               placeholder="예: 생기부 기재 참고 부탁드립니다."
@@ -1605,6 +1618,7 @@ function ChatPreview({
                 <span className={styles.avatar}>{shortName(uploader).slice(0, 1)}</span>
                 {shortName(uploader)} → {g.hr ? `${g.hr.teacherName} 선생님` : g.title}
                 {isSelf(g) && <span className={styles.tag}>보내지 않음</span>}
+                {!isSelf(g) && isChecking(g) && <span className={styles.tag}>확인 중</span>}
               </div>
               <div
                 // buildChatHtml은 모든 입력을 이스케이프한다

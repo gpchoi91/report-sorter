@@ -3,6 +3,7 @@ import { Link, Pivot, PivotItem } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { tileVars } from './tint';
 import { userGet, userSet } from '../services/store';
+import { tabAfterCheck } from '../services/access';
 import { IGuideLine, ITexts, featureIntro, featureName, featureTabs, firstTab, resolveGuide, richParts, visibleLines } from '../services/guides';
 
 /** 안내 상자가 알아야 할 것: 관리자가 고친 설명, 관리자인지, 처음 화면에 보이는 기능 */
@@ -117,6 +118,24 @@ export function Guide({ id, manager, title, children }: IGuideProps): React.Reac
 export function useFirstTab(feature: string, show?: { [key: string]: boolean }): string {
   const ctx = React.useContext(GuideContext);
   return firstTab(feature, ctx.texts, show);
+}
+
+/**
+ * 담당자 확인(학교 계정 목록 읽기)이 끝난 뒤 한 번: 사용자가 탭을 누르지 않았으면 처음 탭(first)으로 옮긴다(4회차 I2).
+ * 돌려주는 함수는 사용자가 탭을 고를 때 쓴다(누른 뒤에는 옮기지 않음)
+ */
+export function useFirstTabAfterCheck(first: string, pending: boolean, tab: string, setTab: (t: string) => void): (t: string) => void {
+  const touched = React.useRef(false);
+  const waited = React.useRef(pending);
+  React.useEffect(() => {
+    const next = tabAfterCheck({ waited: waited.current, pending, touched: touched.current, tab, first });
+    if (!pending) waited.current = false;
+    if (next) setTab(next);
+  }, [pending, first]);
+  return (t: string) => {
+    touched.current = true;
+    setTab(t);
+  };
 }
 
 /** 기능 안 탭 줄. 이름·순서는 관리자가 ⚙️ 관리 › 설명 고치기에서 바꾼다 */

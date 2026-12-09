@@ -12,7 +12,7 @@ import {
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData, myClasses } from '../services/config';
-import { permissionWho } from '../services/names';
+import { ACCOUNTS_LOADING_MSG, permissionWho } from '../services/names';
 import { homeroomNotes } from '../services/access';
 import { useSchoolAccounts } from './useSchoolAccounts';
 import { Segment } from './LookupView';
@@ -150,12 +150,21 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
   const foreign = hr && classFolder && year === thisYear && classFolder.name !== classFolderName(hr) && !sameFolderTeacher(classFolder.name, hr) ? folderTeacher(classFolder.name) : undefined;
 
   // 판정 못 한 담임 줄: 까닭별로 한 줄씩, 조치 하나씩(C8)
+  // 확인 중은 경고가 아니라 기다림: Spinner + 한 줄(4회차 D 낮음). 판정 못 한 까닭만 노란 상자로
+  const denyNotes = hrNotes.notes.filter((t) => t !== ACCOUNTS_LOADING_MSG);
   const deniedEl = hrNotes.notes.length > 0 && (
-    <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-      {hrNotes.notes.map((t) => (
-        <div key={t}>{t}</div>
-      ))}
-    </MessageBar>
+    <>
+      {hrNotes.pending.length > 0 && (
+        <Spinner size={SpinnerSize.small} label={ACCOUNTS_LOADING_MSG} labelPosition="right" styles={{ root: { justifyContent: 'flex-start', margin: '6px 0' } }} />
+      )}
+      {denyNotes.length > 0 && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          {denyNotes.map((t) => (
+            <div key={t}>{t}</div>
+          ))}
+        </MessageBar>
+      )}
+    </>
   );
 
   if (!hr) {

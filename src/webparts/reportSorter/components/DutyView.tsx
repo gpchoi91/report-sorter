@@ -99,7 +99,7 @@ import { myDutiesView } from '../services/today';
 import { BEFORE_CHOICES, DutyReminders, IRemindEntry, IRemindItem, beforeLabel, notifyWindow, planReminders, shownNotifyDays, withSentNote } from '../services/dutyRemind';
 import { ManagerPicker } from './ManagerPicker';
 import { Segment } from './LookupView';
-import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
+import { FeatureIntro, FeaturePivot, Guide, useFirstTab, useFirstTabAfterCheck, FeatureTitle } from './Guide';
 import { useConfirm } from './Confirm';
 import { useLeaveGuard } from './useLeaveGuard';
 
@@ -196,6 +196,8 @@ export function DutyView(props: IProps): React.ReactElement {
   const isMgr = DUTY_KINDS.some((k) => isDutyManager(config, data, shortName(data.me.displayName), k.key, mgrWho));
   const firstTab = useFirstTab('duty', { requests: isMgr, plan: isMgr, notice: isMgr }) as Tab;
   const [tab, setTab] = React.useState<Tab>(firstTab);
+  // 이름만 적힌 담당자: 확인(당번표·계정 목록 읽기)이 끝나면 한 번 처음 탭으로(사용자가 탭을 누르지 않았으면, 4회차 I2)
+  const pickTab = useFirstTabAfterCheck(firstTab, judgeSchool.status === 'loading', tab, (t) => setTab(t as Tab));
   const [editKind, setEditKind] = React.useState<IDutyKind | undefined>();
   const [note, setNote] = React.useState<string | undefined>();
   const myName = shortName(data.me.displayName);
@@ -441,7 +443,7 @@ export function DutyView(props: IProps): React.ReactElement {
       <FeaturePivot
         feature="duty"
         selected={tab}
-        onSelect={(k) => setTab(k as Tab)}
+        onSelect={(k) => pickTab(k)}
         show={{ requests: myKinds.length > 0, plan: myKinds.length > 0, notice: myKinds.length > 0 }}
         counts={{ requests: pending.length || undefined }}
         headersOnly
