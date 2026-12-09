@@ -279,10 +279,12 @@ export function ClassChangeView(props: IProps): React.ReactElement {
   };
 
   /** 이미 걸린 수업 변경 알림(같은 사람·같은 날이면 새로 더하지 않고 고쳐 쓴다). 7:20 뒤면 오늘 보낸 것도. 못 읽으면 [] */
-  const readQueued = async (at: Date): Promise<IQueued[]> => {
+  /** strict: 예약 목록을 읽지 못하면 오류를 던진다(이미 걸린 알림을 못 본 채 또 걸어 두 통 가는 것을 막음) */
+  const readQueued = async (at: Date, strict?: boolean): Promise<IQueued[]> => {
     try {
       return await new RemindQueue(graph, config).pending(dateKey(at), 0, quietDates(at)[0]);
-    } catch {
+    } catch (e) {
+      if (strict) throw e;
       return [];
     }
   };
@@ -332,7 +334,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
     if (!items.length && !prune) return;
     setStepText('당일 알림 예약하는 중...');
     try {
-      const queued = await readQueued(at);
+      const queued = await readQueued(at, true);
       const plan = remindPlan(items, at, queued, prune);
       const stale = prune ? staleReminders(queued, changes) : [];
       const quiet = quietDates(at);

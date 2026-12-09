@@ -75,16 +75,16 @@ const NOT_PERSON_WORDS = ['교감', '행정', '교무', '학생', '상담', '보
 const SURNAMES =
   '김이박최정강조윤장임한오서신권황안송전홍유고문양손배백허남심노하곽성차주우구민류나진지엄채원천방공현함변염여추도소석선설마길연위표명기반왕금옥육인맹제모탁국어은편용예경봉';
 /** 부서 이름의 앞 두 자('정보부'·'진로부'·'연구부'): 성씨로 시작해도 교사가 아니다 */
-const DEPT_STEMS = ['교무', '연구', '학생', '진로', '행정', '상담', '기획', '안전', '환경', '인성', '학년', '방송', '홍보', '복지', '보건', '생활', '교육', '교과', '인문', '자연', '예체', '특수', '혁신', '방과', '교학', '학적', '평가', '진학', '정보', '과학', '체육', '예술', '창체'];
+const DEPT_STEMS = ['교무', '연구', '학생', '진로', '행정', '상담', '기획', '안전', '환경', '인성', '학년', '방송', '홍보', '복지', '보건', '생활', '교육', '교과', '인문', '자연', '예체', '특수', '혁신', '방과', '교학', '학적', '평가', '진학', '정보', '과학', '체육', '예술', '창체', '도서', '음악', '미술', '시청', '전산', '회의', '실험', '준비', '급식', '당직', '컴퓨', '어학', '체력', '교장', '교감', '부장'];
 export function personRow(name: string): boolean {
   const t = name.trim();
   if (!PERSON_RE.test(t)) return false;
   const base = t.replace(/\(.*\)$/, '');
-  if (isSubjectWord(base) || NOT_PERSON_WORDS.indexOf(base) >= 0 || PLACE_RE.test(base)) return false;
-  if (!NOT_PERSON_RE.test(base)) return true;
-  // '김영부'처럼 흔한 성씨로 시작하는 3자 이름은 '부·과·팀'으로 끝나도 교사(부서 이름 앞 두 자·과목 이름이면 아님)
+  if (isSubjectWord(base) || NOT_PERSON_WORDS.indexOf(base) >= 0) return false;
+  if (!NOT_PERSON_RE.test(base) && !PLACE_RE.test(base)) return true;
+  // '김영부'·'김은실'처럼 흔한 성씨로 시작하는 3자 이름은 '부·과·팀·실·장'으로 끝나도 교사(부서·장소 이름 앞 두 자·과목 이름이면 아님)
   const stem = base.slice(0, 2);
-  return base.length === 3 && /[부과팀]$/.test(base) && SURNAMES.indexOf(base.charAt(0)) >= 0 && DEPT_STEMS.indexOf(stem) < 0 && !isSubjectWord(stem);
+  return base.length === 3 && SURNAMES.indexOf(base.charAt(0)) >= 0 && DEPT_STEMS.indexOf(stem) < 0 && !isSubjectWord(stem);
 }
 
 /** 요일 수(격자에 없으면 5) */

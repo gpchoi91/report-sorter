@@ -486,6 +486,11 @@ describe('3회차 검토 반영(B팀): 시간표 이름 줄', () => {
     expect(personRow('박한팀(국어)')).toBe(true);
     expect(personRow('김철수')).toBe(true);
     expect(personRow('남궁민수')).toBe(true);
+    // 4회차: '실·장'으로 끝나는 3자 이름도 성씨로 시작하면 교사, 장소 이름은 아님
+    expect(personRow('김은실')).toBe(true);
+    expect(personRow('박영실(국어)')).toBe(true);
+    expect(personRow('정해장')).toBe(true);
+    ['도서실', '음악실', '미술실', '시청각실', '급식실', '교장실'].forEach((w) => expect(personRow(w)).toBe(false));
     // 성씨가 아닌 글자로 시작하면 부서
     expect(personRow('학생부')).toBe(false);
   });

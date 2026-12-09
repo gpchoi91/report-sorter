@@ -761,6 +761,24 @@ describe('admin 회귀: testGuard 상위 폴더 조회 캐시·확인 못 함 �
     await g.check('PATCH', PATCH_URL('GONE'), {}).catch(() => undefined);
     expect(reads(calls)).toBe(n);
   });
+  it('4회차: 일시 오류(429)로 상위 폴더를 못 읽으면 이번만 막고, 다음에는 다시 확인해 통과한다', async () => {
+    const calls: string[] = [];
+    let fail = true;
+    const items: { [id: string]: unknown } = { F: { name: 'a.xlsx', file: {}, parentReference: { id: 'P' } }, P: { name: '17. 학생보고서(테스트)', folder: {}, parentReference: { id: 'ROOT' } } };
+    const g = new TestGuard(async <T,>(p: string): Promise<T> => {
+      calls.push(p);
+      if (p.indexOf('/me/drive') === 0) return { id: 'MYDRIVE' } as unknown as T;
+      const m = p.match(/^\/drives\/D\/items\/([^?]+)\?/);
+      if (m && m[1] === 'P' && fail) throw status(429, 'busy');
+      if (m && items[m[1]]) return items[m[1]] as T;
+      throw status(404, 'nf');
+    });
+    const e1 = await g.check('PATCH', PATCH_URL('F'), {}).catch((e) => e);
+    expect((e1 as TestGuardError).unknown).toBe(true);
+    fail = false;
+    const r = await g.check('PATCH', PATCH_URL('F'), {});
+    expect(r.kind).toBe('pass');
+  });
   it('운영 폴더로 확인된 경우는 기존 "운영 자료" 문구(구분)', async () => {
     const calls: string[] = [];
     const g = make({ F: { name: 'a.xlsx', file: {}, parentReference: { id: 'OPS' } }, OPS: { name: '00. DJ', folder: {}, parentReference: { id: 'ROOT' } }, ROOT: { name: 'root', folder: {} } }, calls);

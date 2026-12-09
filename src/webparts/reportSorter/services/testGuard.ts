@@ -58,6 +58,12 @@ export class TestGuardError extends Error {
   }
 }
 
+/** 권한 없음·없음처럼 다시 물어도 같은 실패(캐시해도 되는 실패). 429·5xx·네트워크 끊김은 일시 오류 */
+function permanentFail(e: unknown): boolean {
+  const st = (e as { status?: number }).status;
+  return st === 401 || st === 403 || st === 404 || st === 410;
+}
+
 /** (테스트) 폴더 안인지 판단 결과. unknown = 읽지 못해 모름(막는다) */
 type Marked = boolean | 'unknown';
 
@@ -128,6 +134,8 @@ export class TestGuard {
   private myDrive: Promise<string> | undefined;
   private myIds: Promise<string[]> | undefined;
 
+  /** 마지막 상위 폴더 조회에서 일시 오류(429·5xx·끊김)가 있었는지 */
+  private transientHit = false;
   constructor(private get: GuardGet) {}
 
   private async isMyDrive(driveId: string): Promise<boolean> {
@@ -161,10 +169,15 @@ export class TestGuard {
     if (this.itemInfo[key] === undefined) {
       try {
         const it = await this.readItem(driveId, itemId);
+        this.transientHit = false;
         const inMarked = it.parentReference ? await this.underMarked(driveId, it.parentReference) : false;
-        this.itemInfo[key] = { inMarked, name: it.name || '', isFolder: !!it.folder };
-      } catch {
-        // 항목 자신을 읽지 못함: 세션 동안 같은 항목은 다시 묻지 않고 바로 막는다
+        const info = { inMarked, name: it.name || '', isFolder: !!it.folder };
+        // 위 폴더를 일시 오류로 못 읽었으면 이번 결과만 쓰고 저장하지 않는다(다음에 다시 확인)
+        if (this.transientHit) return (asFolder || info.isFolder) && folderMarked(info.name) ? true : inMarked;
+        this.itemInfo[key] = info;
+      } catch (e) {
+        // 항목 자신을 읽지 못함: 권한 없음·없음(403·404)이면 세션 동안 다시 묻지 않고 막는다. 일시 오류는 이번만 막고 다음에 다시 확인
+        if (!permanentFail(e)) return 'unknown';
         this.itemInfo[key] = { inMarked: 'unknown', name: '', isFolder: false };
       }
     }
@@ -185,6 +198,7 @@ export class TestGuard {
     const seen: string[] = [];
     let ref: IGuardRef | undefined = start;
     let result: Marked = false;
+    let transient = false;
     // 위로 올라가는 단계 상한(폴더가 돌고 도는 일 막기)
     for (let depth = 0; ; depth++) {
       if (!ref) break;
@@ -206,8 +220,10 @@ export class TestGuard {
       let up: IGuardItem;
       try {
         up = await this.readItem(ref.driveId || driveId, ref.id);
-      } catch {
+      } catch (e) {
         result = 'unknown';
+        transient = !permanentFail(e);
+        if (transient) this.transientHit = true;
         break;
       }
       if (up.folder !== undefined && folderMarked(up.name)) {
@@ -216,7 +232,7 @@ export class TestGuard {
       }
       ref = up.parentReference;
     }
-    seen.forEach((k) => (this.folderUnder[k] = result));
+    if (!transient) seen.forEach((k) => (this.folderUnder[k] = result));
     return result;
   }
 
@@ -237,7 +253,8 @@ export class TestGuard {
       try {
         const l = await this.get<{ displayName?: string }>(`/sites/${siteId}/lists/${list}?$select=displayName`);
         this.listOk[key] = hasMark(l.displayName);
-      } catch {
+      } catch (e) {
+        if (!permanentFail(e)) return 'unknown';
         this.listOk[key] = 'unknown';
       }
     }
