@@ -46,6 +46,14 @@ export function SourceEditor(p: {
   const { data, graph } = p.props;
   const [src, setSrc] = React.useState<ITeacherSource>(p.initial);
   const [counts, setCounts] = React.useState<{ [mail: string]: number | string }>({});
+  // 계정 → 이름(뺀 계정에 이름도 보이게). 그룹 구성원과 미리보기 명단에서 모은다
+  const [names, setNames] = React.useState<{ [mail: string]: string }>({});
+  const addNames = (list: { name: string; mail: string }[]): void =>
+    setNames((n) => {
+      const next = { ...n };
+      list.forEach((x) => x.mail && x.name && (next[x.mail.toLowerCase()] = x.name));
+      return next;
+    });
   const [gq, setGq] = React.useState('');
   const [gFound, setGFound] = React.useState<{ id: string; displayName: string; mail?: string }[] | undefined>();
   const [uq, setUq] = React.useState('');
@@ -60,7 +68,14 @@ export function SourceEditor(p: {
       if (counts[g.mail] !== undefined) return;
       graph
         .listGroupUsers(g.mail)
-        .then((u) => setCounts((c) => ({ ...c, [g.mail]: u.length })))
+        .then((u) => {
+          setCounts((c) => ({ ...c, [g.mail]: u.length }));
+          addNames(
+            u.map((x) => ({ name: shortName(x.displayName) || x.displayName, mail: x.mail || x.userPrincipalName })).concat(
+              u.map((x) => ({ name: shortName(x.displayName) || x.displayName, mail: x.userPrincipalName }))
+            )
+          );
+        })
         .catch((e) => setCounts((c) => ({ ...c, [g.mail]: `오류: ${(e as Error).message}` })));
     });
   }, [src.groups]);
@@ -69,7 +84,10 @@ export function SourceEditor(p: {
     setPreview(undefined);
     setErr(undefined);
     loadTeacherList(graph, { groups: src.groups, include: src.include || [], exclude: src.exclude || [] }, upn)
-      .then(setPreview)
+      .then((list) => {
+        setPreview(list);
+        addNames(list.map((t) => ({ name: t.name, mail: t.email })));
+      })
       .catch((e) => setErr((e as Error).message));
   };
   React.useEffect(loadPreview, [src]);
@@ -90,6 +108,20 @@ export function SourceEditor(p: {
   };
   const ex = src.exclude || [];
   const inc = src.include || [];
+  // 그룹·명단에서 이름을 못 찾은 뺀 계정(공용·서비스 계정 등)은 디렉터리에서 표시 이름을 한 번 찾아본다
+  const asked = React.useRef<{ [mail: string]: boolean }>({});
+  React.useEffect(() => {
+    const t = window.setTimeout(() => {
+      ex.filter((m) => !names[m.toLowerCase()] && !asked.current[m.toLowerCase()]).forEach((m) => {
+        asked.current[m.toLowerCase()] = true;
+        graph
+          .findUser(m)
+          .then((u) => u && addNames([{ name: shortName(u.displayName) || u.displayName, mail: m }]))
+          .catch(() => undefined);
+      });
+    }, 1500);
+    return () => window.clearTimeout(t);
+  }, [ex.join(','), names]);
   const shownPreview = preview ? preview.filter((t) => !pq.trim() || t.name.indexOf(pq.trim()) >= 0 || t.email.indexOf(pq.trim()) >= 0) : [];
 
   return (
@@ -192,7 +224,13 @@ export function SourceEditor(p: {
             {ex.length === 0 && <span className={styles.muted}>없음(오른쪽 명단에서 ✕로 뺍니다)</span>}
             {ex.map((m) => (
               <span key={m} className={styles.selChip}>
-                {m}
+                {names[m.toLowerCase()] ? (
+                  <>
+                    <b>{names[m.toLowerCase()]}</b>&nbsp;{m}
+                  </>
+                ) : (
+                  m
+                )}
                 <button type="button" title="다시 넣기" onClick={() => setSrc({ ...src, exclude: ex.filter((x) => x !== m) })}>
                   ↺
                 </button>
