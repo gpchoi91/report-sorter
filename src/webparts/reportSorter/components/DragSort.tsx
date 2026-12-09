@@ -35,14 +35,11 @@ const GRIP = (
 /** 이만큼 움직여야 끌기로 본다(살짝 건드린 것으로 순서가 바뀌지 않게) */
 const THRESHOLD = 6;
 
-/**
- * 끌어서 순서 바꾸기(마우스·터치 모두: Pointer Events). 한 화면에 목록이 여럿이면 list 이름으로 나눈다.
- */
 /** 가장 가까운 세로 스크롤 부모(없으면 창 전체) */
 function scrollParent(el: HTMLElement | null): HTMLElement | undefined {
   for (let n = el ? el.parentElement : null; n && n !== document.body; n = n.parentElement) {
     const oy = window.getComputedStyle(n).overflowY;
-    if ((oy === 'auto' || oy === 'scroll') && n.scrollHeight > n.clientHeight) return n;
+    if ((oy === 'auto' || oy === 'scroll') && n.scrollHeight - n.clientHeight > 1) return n;
   }
   return undefined;
 }
@@ -108,11 +105,16 @@ export function useDragSort(): IDragSort {
   const overAt = (list: string, y: number, from: number): number => {
     const n = counts.current[list] ?? 0;
     // 사라진 줄(null)은 아래에 있는 것으로(위 줄 수에 안 셈)
-    const mids = (rows.current[list] || []).slice(0, n).map((e) => {
-      if (!e) return Infinity;
-      const r = e.getBoundingClientRect();
-      return r.top + r.height / 2;
-    });
+    const boxes = (rows.current[list] || []).slice(0, n).map((e) => (e ? e.getBoundingClientRect() : undefined));
+    const shown = boxes.filter((b): b is DOMRect => !!b);
+    if (shown.length) {
+      // 목록 밖으로 한 줄 넘게 벗어나면(다른 목록 위 등) 옮기지 않는다
+      const top = Math.min(...shown.map((b) => b.top));
+      const bottom = Math.max(...shown.map((b) => b.bottom));
+      const h = shown[0].height || 30;
+      if (y < top - h || y > bottom + h) return from;
+    }
+    const mids = boxes.map((b) => (b ? b.top + b.height / 2 : Infinity));
     return Math.min(dropIndex(mids, y, from), Math.max(0, n - 1));
   };
   // 가장자리에 머물러 있어도 계속 굴리고, 굴린 만큼 놓을 자리도 다시 계산
@@ -149,7 +151,12 @@ export function useDragSort(): IDragSort {
         counts.current[list] = count;
         const r = rows.current[list];
         if (r && r.length > count) r.length = count;
-        if (live.current && live.current.list === list) window.setTimeout(() => update(undefined), 0);
+        if (live.current && live.current.list === list) {
+          window.clearTimeout(timer.current);
+          timer.current = window.setTimeout(() => {
+            if (live.current && live.current.list === list && counts.current[list] === count) update(undefined);
+          }, 0);
+        }
       }
       return (
         <span
@@ -190,7 +197,9 @@ export function useDragSort(): IDragSort {
           }}
           onPointerUp={(e) => {
             if (!e.isPrimary) return;
-            const d = live.current;
+            const d0 = live.current;
+            // 휠로 굴렸거나 다시 그려졌을 수 있으니 놓는 순간 자리를 다시 계산
+            const d = d0 && d0.list === list && d0.moved ? { ...d0, over: overAt(list, e.clientY, d0.from) } : d0;
             update(undefined);
             const fn = moves.current[list];
             if (d && d.list === list && d.moved && d.over !== d.from && fn) fn(d.from, d.over);
@@ -198,9 +207,10 @@ export function useDragSort(): IDragSort {
           onPointerCancel={() => update(undefined)}
           onLostPointerCapture={() => live.current && update(undefined)}
           onKeyDown={(e) => {
-            const to = e.key === 'ArrowUp' ? i - 1 : e.key === 'ArrowDown' ? i + 1 : -1;
+            if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+            e.preventDefault(); // 맨 끝에서도 페이지가 굴러가지 않게
+            const to = e.key === 'ArrowUp' ? i - 1 : i + 1;
             if (to < 0 || to >= count) return;
-            e.preventDefault();
             onMove(i, to);
             focusAt(list, to);
           }}

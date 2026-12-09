@@ -1752,7 +1752,7 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .dragHandle {
   display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 34px; flex: none;
   border: 1px solid var(--rs-border); border-radius: 8px; background: var(--rs-card); color: var(--rs-text);
-  cursor: grab; user-select: none; touch-action: none; vertical-align: middle;
+  cursor: grab; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none; vertical-align: middle;
   svg { width: 14px; height: 18px; fill: currentColor; opacity: .75; }
   &:hover, &:focus-visible { background: var(--rs-accent-soft); color: var(--rs-accent); border-color: var(--rs-accent); outline: none; svg { opacity: 1; } }
   &:active { cursor: grabbing; }
@@ -1771,5 +1771,7 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 }
 :where(.table tbody tr:nth-child(even)) > td { background: rgba(91, 95, 199, .05); }
 :where(.dark .table tbody tr:nth-child(even)) > td { background: rgba(255, 255, 255, .05); }
-:where(.table tbody tr:hover) > td { background: rgba(91, 95, 199, .1); }
-:where(.dark .table tbody tr:hover) > td { background: rgba(160, 165, 255, .12); }
+@media (hover: hover) {
+  :where(.table tbody tr:hover) > td { background: rgba(91, 95, 199, .1); }
+  :where(.dark .table tbody tr:hover) > td { background: rgba(160, 165, 255, .12); }
+}
