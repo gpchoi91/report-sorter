@@ -407,10 +407,15 @@ export class DirectChat {
       this.tenants[chatId] = this.graph
         .call<{ value: { userId?: string; tenantId?: string }[] }>('GET', `/chats/${chatId}/members`)
         .then((r) => {
-          const me = (r.value || []).find((m) => m.userId === this.myId) || (r.value || []).find((m) => !!m.tenantId);
+          const me = (r.value || []).find((m) => m.userId === this.myId);
           return me && me.tenantId;
         })
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .then((t) => {
+          // 못 찾았으면 다음에 다시 물어본다(한 번 실패를 계속 기억하지 않음)
+          if (!t) delete this.tenants[chatId];
+          return t;
+        });
     return this.tenants[chatId];
   }
 

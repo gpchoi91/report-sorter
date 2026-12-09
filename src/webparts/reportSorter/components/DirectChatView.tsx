@@ -177,17 +177,37 @@ export function DirectChatView(props: IProps): React.ReactElement {
     };
   }, [chatId, dc, loadRecents]);
 
-  // Teams에서도 읽음으로(안 읽음 숫자 지우기): 화면에 보이는 동안, 상대가 보낸 새 메시지가 있을 때만
+  // Teams에서도 읽음으로(안 읽음 숫자 지우기): 이 창을 보고 있고(포커스) 대화 맨 아래(새 메시지)를 보고 있을 때만,
+  // 상대가 보낸 새 메시지가 있을 때만. 권한이 없어 여러 번 실패하면 이번에는 더 하지 않는다
   const markedRef = React.useRef<string>('');
+  const markFails = React.useRef(0);
+  const [seenTick, setSeenTick] = React.useState(0);
   React.useEffect(() => {
-    if (!chatId || !msgs.length) return;
+    const bump = (): void => setSeenTick((n) => n + 1);
+    window.addEventListener('focus', bump);
+    document.addEventListener('visibilitychange', bump);
+    return () => {
+      window.removeEventListener('focus', bump);
+      document.removeEventListener('visibilitychange', bump);
+    };
+  }, []);
+  React.useEffect(() => {
+    if (!chatId || !msgs.length || markFails.current >= 3) return;
     const last = msgs.filter((x) => !x.system && !x.deleted && x.fromId && x.fromId !== myId).pop();
     if (!last) return;
     const key = `${chatId}/${last.id}`;
-    if (markedRef.current === key || document.visibilityState !== 'visible') return;
+    if (markedRef.current === key || document.visibilityState !== 'visible' || !document.hasFocus() || !stick.current) return;
     markedRef.current = key;
-    dc.markRead(chatId).catch(() => undefined);
-  }, [chatId, msgs, dc]);
+    dc.markRead(chatId)
+      .then((ok) => {
+        if (ok) markFails.current = 0;
+        else {
+          markFails.current++;
+          if (markedRef.current === key) markedRef.current = '';
+        }
+      })
+      .catch(() => undefined);
+  }, [chatId, msgs, dc, myId, seenTick]);
 
   // 대화 칸 높이를 화면에 맞춘다(제목 줄 + 대화 + 입력 칸이 한 화면에 들어오게)
   const fit = React.useCallback(() => {
@@ -580,7 +600,10 @@ export function DirectChatView(props: IProps): React.ReactElement {
               style={msgH ? { height: msgH, flex: 'none' } : undefined}
               onScroll={(e) => {
                 const el = e.currentTarget;
-                stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+                const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+                // 맨 아래(새 메시지)까지 내려오면 Teams 읽음 처리를 다시 살핀다
+                if (atBottom && !stick.current) setSeenTick((n) => n + 1);
+                stick.current = atBottom;
               }}
             >
               {loading && <Spinner size={SpinnerSize.medium} label="대화를 불러오는 중..." />}
