@@ -1,5 +1,6 @@
 import { Graph } from './graph';
 import { IHomeroom, classFolderName, currentSchoolYear, toClassCode, yearFolderName } from './classify';
+import { nameBase, normName } from './names';
 
 /** 같은 반 번호로 시작하는 폴더들(담임 이름만 다른 폴더). 이름순 */
 export function sameClassFolders(names: string[], hr: IHomeroom): string[] {
@@ -14,7 +15,11 @@ export function sameClassFolders(names: string[], hr: IHomeroom): string[] {
  */
 export function pickClassFolder(names: string[], hr: IHomeroom, allowOld: boolean = true): string {
   const want = classFolderName(hr);
-  if (names.indexOf(want) >= 0 || !allowOld) return want;
+  if (names.indexOf(want) >= 0) return want;
+  // 담임 명단에 괄호('김영수(국어)')를 넣어도 같은 담임의 폴더('103(김영수)')를 그대로 쓴다
+  const mine = sameClassFolders(names, hr).filter((n) => sameFolderTeacher(n, hr));
+  if (mine.length) return mine[mine.length - 1];
+  if (!allowOld) return want;
   const same = sameClassFolders(names, hr);
   return same.length ? same[same.length - 1] : want;
 }
@@ -51,8 +56,15 @@ export async function classFolderPath(graph: Graph, driveId: string, root: strin
 
 /** 반 폴더 이름 '203(김옛날)'에서 담임 이름. 괄호가 없으면 '' */
 export function folderTeacher(name: string): string {
-  const m = /\(([^()]*)\)\s*$/.exec(name);
+  // 첫 '(' 뒤 전체에서 마지막 ')'를 뗀다: '103(김영수(국어))' → '김영수(국어)'
+  const m = /^[^(]*\((.*)\)\s*$/.exec(normName(name));
   return m ? m[1].trim() : '';
+}
+
+/** 반 폴더의 담임과 명단 담임이 괄호를 뗀 이름으로 같은가('103(김영수)' ↔ '김영수(국어)') */
+export function sameFolderTeacher(folder: string, hr: IHomeroom): boolean {
+  const t = nameBase(folderTeacher(folder));
+  return !!t && t === nameBase(hr.teacherName);
 }
 
 /** 학년도 경계(1~2월): 학년도는 아직 지난 해인데 명단은 새 학년도로 고쳤을 수 있는 때(3회차 C4) */
@@ -71,6 +83,7 @@ export function rosterMismatches(names: string[], homerooms: IHomeroom[]): { hr:
     .sort((a, b) => a.grade - b.grade || a.cls - b.cls)
     .forEach((hr) => {
       if (names.indexOf(classFolderName(hr)) >= 0) return;
+      if (sameClassFolders(names, hr).some((n) => sameFolderTeacher(n, hr))) return;
       const same = sameClassFolders(names, hr).filter((n) => folderTeacher(n));
       if (same.length) out.push({ hr, folder: same[same.length - 1] });
     });

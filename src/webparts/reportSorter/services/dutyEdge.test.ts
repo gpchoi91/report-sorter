@@ -1244,3 +1244,12 @@ describe('[3회차] 당번 화면(D·D4·C5 단추·I 낮음)', () => {
     expect(fn.slice(0, 300)).not.toMatch(/30 \* 1000/);
   });
 });
+
+describe('1.62 검토 1회차(C9): 같은 이름 다른 분의 같은 날 요청은 겹침이 아니다', () => {
+  it('김영수(국어)·김영수(수학)', () => {
+    const ov = overlappingRequests;
+    const r = (id: string, from: string, to: string): IDutyRequest => ({ id, kind: DUTY_KINDS[0].name, date: '2026-12-21', slot: '감독 1', from, to, status: '대기' }) as unknown as IDutyRequest;
+    expect(ov(r('a', '김영수(국어)', '박철수'), [r('b', '김영수(수학)', '이진')])).toEqual([]);
+    expect(ov(r('a', '김영수', '박철수'), [r('b', '김영수', '이진')]).length).toBe(1);
+  });
+});

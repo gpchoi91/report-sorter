@@ -7,11 +7,11 @@ import { dailyPoolSync } from '../services/dutyPoolSync';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, createTheme, Theme } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IReportSorterProps } from './IReportSorterProps';
-import { IAppData, effectiveAdmins, featureState, isAdmin, isClassChangeManager, loadAppData, nameOnlyAdminMatch, orderFeatures, settingsUnavailable } from '../services/config';
+import { IAppData, classChangeManagerDenied, effectiveAdmins, featureState, isAdmin, isClassChangeManager, loadAppData, myClasses, nameOnlyAdminMatch, orderFeatures, settingsUnavailable } from '../services/config';
 import { friendlyError } from '../services/graph';
 import { AdminView, DEFAULT_SOON } from './AdminView';
 import { shortName } from '../services/classify';
-import { HOMONYM_ME_MSG, myTeacherName } from '../services/names';
+import { HOMONYM_DENY_MSG, HOMONYM_ME_MSG, myTeacherName } from '../services/names';
 import { UploadView } from './UploadView';
 import { HomeroomView } from './HomeroomView';
 import { LookupView } from './LookupView';
@@ -27,6 +27,7 @@ import { TodayCard, TODAY_BOXES } from './TodayCard';
 import { Sheet } from './Sheet';
 import { SurveyView } from './SurveyView';
 import { isDutyManager } from '../services/duty';
+import { dutyManagerDenied } from '../services/dutyPoolSync';
 import { FeedbackButton } from './Feedback';
 import { LOGO_URI } from './logo';
 import { tileVars } from './tint';
@@ -300,6 +301,10 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const admin = !!data && isAdmin(props.config, data);
   const manager = !!data && isClassChangeManager(props.config, data, myName);
   const dutyManager = !!data && isDutyManager(props.config, data, myName);
+  // 같은 이름 선생님: 내가 누구인지(처음 화면 맨 위 안내 한 번), 이름만 적힌 담당자 항목을 판정하지 못했는지
+  const myWho = React.useMemo(() => (data ? myTeacherName(data) : undefined), [data]);
+  const managerDenied = !!data && !admin && (classChangeManagerDenied(props.config, data, myName) || dutyManagerDenied(props.config, data, myName));
+  const myCls = React.useMemo(() => (data && myWho ? myClasses(data.homerooms, data.me, data.myClass, myWho) : []), [data, myWho]);
   /** 담당자가 있는 기능: 그 기능의 담당자인지 */
   const managerOf = (key: Role): boolean => (key === 'classChange' ? manager : key === 'duty' ? dutyManager : false);
   /** 타일 상태: open = 쓸 수 있음, paused = '점검 중' 회색 타일, hidden = 안 보임 */
@@ -433,7 +438,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 <h2>안녕하세요, {shortName(data.me.displayName)} 선생님 👋</h2>
                 <p className={styles.muted}>
                   무엇을 하시겠습니까?
-                  {data.myClass && ` (${data.myClass.grade}학년 ${data.myClass.cls}반 담임으로 확인되었습니다)`}
+                  {myCls.length > 0 && ` (${myCls.map((h) => `${h.grade}학년 ${h.cls}반`).join(', ')} 담임으로 확인되었습니다)`}
                 </p>
               </div>
               <div className={styles.welcomeBtns}>
@@ -453,9 +458,10 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 관리자 목록에 이름만 적혀 있어 관리 권한을 확인하지 못했습니다. 다른 관리자에게 이메일로 다시 지정해 달라고 해 주세요.
               </MessageBar>
             )}
-            {myTeacherName(data).unknown && (
+            {(myWho!.unknown || managerDenied) && (
               <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-                {HOMONYM_ME_MSG}
+                {myWho!.unknown && <div>{HOMONYM_ME_MSG}</div>}
+                {managerDenied && <div>{HOMONYM_DENY_MSG}(지도 당번·수업 변경 담당자 목록에 이름만 적혀 있습니다)</div>}
               </MessageBar>
             )}
             {linkNote && (

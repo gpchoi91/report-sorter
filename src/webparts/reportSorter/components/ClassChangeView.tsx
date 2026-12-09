@@ -28,7 +28,7 @@ import {
 import { Graph, IChatAttachment, friendlyError, isStatus } from '../services/graph';
 import { IQueued, RemindQueue } from '../services/remindQueue';
 import { shortName } from '../services/classify';
-import { HOMONYM_CELL_MSG, ambiguousName, appHomonyms, homonymEmail, homonymLinks } from '../services/names';
+import { HOMONYM_CELL_MSG, HOMONYM_SENT_BOTH, ambiguousName, appHomonyms, homonymEmail, homonymKnown, sharedEmails } from '../services/names';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { IScheduleGrid } from '../services/schedule';
 import { loadSchedule } from '../services/scheduleSource';
@@ -40,6 +40,7 @@ import {
   noticeGroup,
   REMIND_LIST,
   buildNotices,
+  splitSharedNotice,
   changeDates,
   dateKey,
   dateLabel,
@@ -222,19 +223,52 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       const h = data.homerooms.find((x) => x.grade === g && x.cls === c);
       return h ? h.teacherName.trim() : undefined;
     };
-    const notices = buildNotices(changes, hrName);
-    // 같은 이름 선생님(괄호만 다름): 괄호 이름은 담임 명단 이메일·연결표로, 기본 이름만이면 누구인지 모름(보내지 않음)
+    let notices = buildNotices(changes, hrName);
+    // 같은 이름 선생님(괄호만 다름): 괄호 이름은 담임 명단 이메일·연결표로.
+    // 기본 이름만 적힌 칸은 놓치지 않게 두 분 모두에게 보낸다(끝에 안내 한 줄, 과도기 안전). 계정을 모르는 분은 보내지 않음
     const hom = appHomonyms(data, notices.map((n) => n.name));
-    const links = homonymLinks(data.settings);
-    return notices.map((notice) => {
+    const known = homonymKnown(data);
+    const links = known.links;
+    /** 담임 몫 안내: 그 반 담임 줄의 이메일(이름 규칙과 상관없이, C6) */
+    const hrMail = (n: INotice): string | undefined => {
+      if (n.roles.indexOf('homeroom') < 0) return undefined;
+      const h = data.homerooms.find((x) => x.teacherName.trim() === n.name && !!(x.teacherEmail || '').trim());
+      return h ? h.teacherEmail!.trim().toLowerCase() : undefined;
+    };
+    for (const n of notices.slice()) {
+      if (!ambiguousName(n.name, hom) || hrMail(n)) continue;
+      const sh = sharedEmails(n.name, hom, known.names.concat(notices.map((x) => x.name)), data.homerooms, links);
+      if (sh.names.length) notices = splitSharedNotice(notices, n, sh.names);
+    }
+    return notices.map((notice): IRecipient => {
+      const hm = hrMail(notice);
       const hk = homonymEmail(notice.name, hom, data.homerooms, links);
+      if (hm && hk.kind !== 'email') {
+        const t = teachers.find((x) => x.email.toLowerCase() === hm);
+        // 담임 몫만이면 그 이메일로. 수업 변경 몫이 섞였으면(같은 이름 다른 분일 수 있음) 꺼 둔 채 확인 뒤 켜게
+        const mixed = hk.kind === 'unknown' && notice.roles.some((r) => r !== 'homeroom');
+        return {
+          notice,
+          teacher: t,
+          ambiguous: !!t && mixed,
+          note: !t ? '계정을 찾지 못함' : mixed ? `같은 이름 선생님 — 담임 명단 이메일 ${t.email}(으)로 찾았습니다. 수업 변경 몫도 이 분이 맞는지 확인한 뒤 켜 주세요` : undefined
+        };
+      }
       if (hk.kind !== 'normal') {
         const t = hk.kind === 'email' ? teachers.find((x) => x.email.toLowerCase() === hk.email) : undefined;
         return {
           notice,
           teacher: t,
           ambiguous: false,
-          note: t ? undefined : hk.kind === 'email' ? '계정을 찾지 못함' : ambiguousName(notice.name, hom) ? HOMONYM_CELL_MSG : '같은 이름 선생님, 관리 › 같은 이름 선생님에서 계정 연결 필요'
+          note: t
+            ? notice.shared
+              ? HOMONYM_SENT_BOTH
+              : undefined
+            : hk.kind === 'email'
+              ? '계정을 찾지 못함'
+              : ambiguousName(notice.name, hom)
+                ? HOMONYM_CELL_MSG
+                : '같은 이름 선생님, 관리 › 같은 이름 선생님에서 계정 연결 필요'
         };
       }
       const h = data.homerooms.find((x) => x.teacherName.trim() === notice.name);
@@ -474,6 +508,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       stale = staleReminders(queued, changes);
     }
     const hasToday = changes.some((c) => c.date === dateKey(at));
+    const nShared = list.filter((r) => r.notice.shared && r.teacher).length;
     const ok = await ask(
       sendConfirmText({
         n,
@@ -485,7 +520,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         same,
         stale,
         todaySkipped: remind && !retry && hasToday && todayTooLate(at)
-      }),
+      }) + (nShared ? `\n• 같은 이름 선생님 ${nShared}분께는 칸에 기본 이름만 적혀 함께 보냅니다(메시지 끝에 안내 한 줄).` : ''),
       n ? `${n}명께 보내기` : '알림만 예약하기'
     );
     if (!ok) return;

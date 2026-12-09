@@ -1,3 +1,4 @@
+import { HOMONYM_SENT_BOTH } from './names';
 import { DAYS, IScheduleGrid } from './schedule';
 import { holidayTableCovers, offDayOf } from './holidays';
 
@@ -403,6 +404,37 @@ export interface INotice {
   byDate: { [date: string]: string[] };
   /** 날짜 → 바뀌는 반(학년*100+반) */
   classes?: { [date: string]: number[] };
+  /** 같은 이름 선생님인데 엑셀·명단에 기본 이름만 적혀 두 분께 함께 보내는 안내(끝에 HOMONYM_SENT_BOTH) */
+  shared?: boolean;
+}
+
+/**
+ * 같은 이름 칸(기본 이름만) 안내를 괄호 이름별로 나눈다(두 분 모두에게, 과도기 안전).
+ * 이미 그 괄호 이름의 안내가 있으면 줄·역할·반을 합친다. names = 받을 괄호 이름들
+ */
+export function splitSharedNotice(list: INotice[], n: INotice, names: string[]): INotice[] {
+  const out = list.filter((x) => x !== n);
+  for (const name of names) {
+    const i = out.findIndex((x) => x.name === name);
+    const old = i >= 0 ? out[i] : undefined;
+    // 원래 안내는 고치지 않고 새로 만든다
+    const t: INotice = old
+      ? { ...old, roles: old.roles.slice(), byDate: Object.keys(old.byDate).reduce((a, d) => ({ ...a, [d]: old.byDate[d].slice() }), {} as INotice['byDate']), classes: { ...(old.classes || {}) } }
+      : { name, roles: [], byDate: {}, classes: {} };
+    if (i >= 0) out[i] = t;
+    else out.push(t);
+    t.shared = true;
+    n.roles.forEach((r) => t!.roles.indexOf(r) < 0 && t!.roles.push(r));
+    Object.keys(n.byDate).forEach((d) => {
+      const l = (t!.byDate[d] = t!.byDate[d] || []);
+      n.byDate[d].forEach((x) => l.indexOf(x) < 0 && l.push(x));
+    });
+    Object.keys(n.classes || {}).forEach((d) => {
+      const c = (t!.classes![d] = ((t!.classes || {})[d] || []).slice());
+      (n.classes || {})[d].forEach((x) => c.indexOf(x) < 0 && c.push(x));
+    });
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name, 'ko'));
 }
 
 /** 반 목록을 '1학년 2반·5반, 2학년 3반'처럼 */
@@ -539,6 +571,7 @@ export function noticeHtml(n: INotice, head: string, foot: string, appName: stri
   if (foot.trim()) parts.push('<br>' + esc(fill(foot.trim(), n.name)).replace(/\r?\n/g, '<br>') + '<br>');
   if (link) parts.push(`<br>👉 수업 당일에는 <a href="${esc(link)}">${esc(appName)} › 오늘 한눈에</a>에서 바뀐 수업을 다시 볼 수 있습니다.<br>`);
   parts.push(`<br><i style="color:#888">※ 이 메시지는 ${esc(appName)} 앱에서 자동으로 보낸 안내입니다. 답장하지 않으셔도 됩니다.</i>`);
+  if (n.shared) parts.push(`<br>${esc(HOMONYM_SENT_BOTH)}`);
   return parts.join('');
 }
 
@@ -548,7 +581,8 @@ export function reminderHtml(n: INotice, date: string, sender: string, link?: st
     `<b>⏰ 오늘(${esc(dateLabel(date))}) ${esc(classSummary((n.classes || {})[date] || []) || '수업')} 수업 변경이 있습니다</b><br>`,
     ...n.byDate[date].map((l) => `· ${esc(l)}<br>`),
     link ? `<br>👉 <a href="${esc(link)}">오늘 한눈에서 내 수업·바뀐 수업 보기</a><br>` : '',
-    `<br><i style="color:#888">※ ${esc(sender)} 선생님이 보낸 수업 변경 안내의 당일 알림으로, 앱에서 자동으로 보낸 메시지입니다. 답장하지 않으셔도 됩니다.</i>`
+    `<br><i style="color:#888">※ ${esc(sender)} 선생님이 보낸 수업 변경 안내의 당일 알림으로, 앱에서 자동으로 보낸 메시지입니다. 답장하지 않으셔도 됩니다.</i>`,
+    n.shared ? `<br>${esc(HOMONYM_SENT_BOTH)}` : ''
   ].join('');
 }
 
@@ -728,13 +762,13 @@ function mergedLines(prev: IPrevRemind, recipient: string, add: string[], keys: 
   return same ? undefined : { lines, replaced };
 }
 
-function mergedFields(name: string, date: string, sender: string, prev: IPrevRemind, lines: string[], codes: number[], link?: string): Record<string, unknown> {
+function mergedFields(name: string, date: string, sender: string, prev: IPrevRemind, lines: string[], codes: number[], link?: string, shared?: boolean): Record<string, unknown> {
   const prevSender = (prev.sender || '').trim();
   const who = !prevSender || prevSender === sender ? sender : prevSender.split('·').indexOf(sender) >= 0 ? prevSender : `${prevSender}·${sender}`;
   const cls: number[] = [];
   lines.forEach((l) => lineClasses(l).forEach((c) => cls.indexOf(c) < 0 && cls.push(c)));
   codes.forEach((c) => cls.indexOf(c) < 0 && cls.push(c));
-  const merged: INotice = { name, roles: [], byDate: { [date]: lines }, classes: { [date]: cls } };
+  const merged: INotice = { name, roles: [], byDate: { [date]: lines }, classes: { [date]: cls }, ...(shared ? { shared } : {}) };
   return { Title: `${name} ${date}`, Message: reminderHtml(merged, date, who, link), Sender: who };
 }
 
@@ -824,7 +858,7 @@ export function planReminders(o: {
       const m = mergedLines(cur, it.notice.name, it.notice.byDate[d] || [], sourcesOn(o.sources, d));
       if (m) {
         plan.replaced += m.replaced;
-        plan.update.push({ id: cur.id, name: it.notice.name, email: it.email, date: d, fields: mergedFields(it.notice.name, d, o.sender, cur, m.lines, (it.notice.classes || {})[d] || [], o.link) });
+        plan.update.push({ id: cur.id, name: it.notice.name, email: it.email, date: d, fields: mergedFields(it.notice.name, d, o.sender, cur, m.lines, (it.notice.classes || {})[d] || [], o.link, it.notice.shared) });
       } else plan.same++;
     }
   }

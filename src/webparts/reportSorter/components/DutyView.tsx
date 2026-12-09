@@ -30,7 +30,7 @@ import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, IPerson, isAdmin, p
 import { Graph } from '../services/graph';
 import { shortName } from '../services/classify';
 import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
-import { HOMONYM_CELL_MSG, HOMONYM_ME_MSG, ambiguousName, appTeacherNames, homonymKnown, myTeacherName, sameName } from '../services/names';
+import { HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, IMyName, ambiguousName, mineOf, sharedEmails, appTeacherNames, homonymKnown, myTeacherName, sameName } from '../services/names';
 import { featureLink } from '../services/enrollment';
 import { isoDate, isoMonth } from '../services/dates';
 import { audit } from '../services/audit';
@@ -93,7 +93,8 @@ import {
 import { friendlyError } from '../services/graph';
 import { buildMonthSheet } from '../services/dutyBook';
 import { DutyFilesMaker, DutyOpenLink } from './DutyFiles';
-import { BEFORE_CHOICES, DutyReminders, IRemindEntry, IRemindItem, beforeLabel, notifyWindow, planReminders, shownNotifyDays } from '../services/dutyRemind';
+import { myDutiesView } from '../services/today';
+import { BEFORE_CHOICES, DutyReminders, IRemindEntry, IRemindItem, beforeLabel, notifyWindow, planReminders, shownNotifyDays, withSentBoth } from '../services/dutyRemind';
 import { ManagerPicker } from './ManagerPicker';
 import { Segment } from './LookupView';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
@@ -119,8 +120,10 @@ interface ICtx extends IProps {
   teachers: ITeacher[] | undefined;
   /** 내 이름(같은 이름 선생님이 있으면 괄호까지. 누구인지 모르면 기본 이름이라 어느 칸과도 같지 않음) */
   myName: string;
-  /** 같은 이름 선생님 기본 이름(당번 명단 + 시간표·담임 명단·연결표): 이름 비교에 함께 넘긴다 */
+  /** 같은 이름 선생님 기본 이름(당번 명단 + 시간표·담임 명단): 이름 비교에 함께 넘긴다 */
   hom: string[];
+  /** 나는 누구인가(보기용 내 당번: 기본 이름만 적힌 같은 이름 칸도 두 분 모두에게 보임) */
+  who: IMyName;
   admin: boolean;
   /** 내가 맡은 지도(관리자는 모두) */
   myKinds: IDutyKind[];
@@ -130,6 +133,8 @@ interface ICtx extends IProps {
   slots: (k: IDutyKind) => IDutySlot[];
   /** 이름(·이메일) → 앱 선생님 명단의 선생님 */
   findTeacher: (name: string, email?: string) => ITeacher | undefined;
+  /** 기본 이름만 적힌 같은 이름 칸의 받는 분들(자동·일괄 알림: 두 분 모두에게, 계정을 아는 분만) */
+  sharedMails: (name: string) => string[];
   /** 1:1 채팅(나 자신이면 건너뜀). 보냈으면 true */
   chat: (name: string, email: string | undefined, html: string) => Promise<boolean>;
   /** 당번이 바뀐 날의 예약 알림을 지금 당번표대로 다시 건다. 다시 건 수·계정을 못 찾아 알림을 못 건 분 */
@@ -183,15 +188,23 @@ export function DutyView(props: IProps): React.ReactElement {
     dutyNames.push(...rosterNames(book.days), ...book.teachers.map((t) => t.name));
     for (const k of Object.keys(book.kindTeachers)) (book.kindTeachers[k] || []).forEach((t) => dutyNames.push(t.name));
   }
-  const who = myTeacherName(data, dutyNames);
-  // 같은 이름 선생님인데 괄호 없이 기본 이름만 적힌 칸(오늘부터)
-  const bareAll: string[] = [];
+  // 당번 '선생님' 시트의 괄호 이름+이메일도 '나' 정하기에 쓴다(C7: 담임 명단 → 당번 시트 → 연결표 → 표시 이름)
+  const dutyPeople = book ? book.teachers.concat(...Object.keys(book.kindTeachers).map((k) => book.kindTeachers[k] || [])) : [];
+  const who = myTeacherName(data, dutyNames, dutyPeople);
+  // 같은 이름 선생님인데 괄호 없이 기본 이름만 적힌 칸(오늘부터): 이름별로 묶고 날짜는 쉼표로
+  const bareBy: { name: string; dates: string[] }[] = [];
   if (book)
     for (const d of book.days) {
       if (d.date < today) continue;
-      for (const k of Object.keys(d.cells)) if (ambiguousName(d.cells[k], who.homonyms)) bareAll.push(`${dayLabel(d.date)} ${d.cells[k]}`);
+      for (const k of Object.keys(d.cells)) {
+        const v = d.cells[k];
+        if (!ambiguousName(v, who.homonyms)) continue;
+        const g = bareBy.find((x) => x.name === v) || (bareBy[bareBy.push({ name: v, dates: [] }) - 1]);
+        const md = `${Number(d.date.slice(5, 7))}/${Number(d.date.slice(8, 10))}`;
+        if (g.dates.indexOf(md) < 0) g.dates.push(md);
+      }
     }
-  const bareCells = bareAll.length > 5 ? bareAll.slice(0, 5).concat(`외 ${bareAll.length - 5}칸`) : bareAll;
+  const bareText = bareBy.map((g) => `${g.name} — ${g.dates.length > 12 ? `${g.dates.slice(0, 12).join(', ')} 외 ${g.dates.length - 12}일` : g.dates.join(', ')}`).join(' / ');
 
   const load = React.useCallback(() => {
     setErr(undefined);
@@ -220,6 +233,11 @@ export function DutyView(props: IProps): React.ReactElement {
     if (ambiguousName(name, hom)) return undefined;
     const same = list.filter((x) => sameName(name, x.name, hom));
     return same.length === 1 ? same[0] : undefined;
+  };
+  const sharedMails = (name: string): string[] => {
+    if (!ambiguousName(name, who.homonyms)) return [];
+    const known = homonymKnown(data);
+    return sharedEmails(name, who.homonyms, known.names.concat(dutyNames), known.homerooms, known.links, dutyPeople).emails;
   };
   const chat = async (name: string, email: string | undefined, html: string): Promise<boolean> => {
     const t = findTeacher(name, email);
@@ -254,7 +272,7 @@ export function DutyView(props: IProps): React.ReactElement {
         ss
       ).map((e) => {
         const t = findTeacher(e.name);
-        return { ...e, email: t ? t.email : undefined, desc: descOf(ss, e.slot) };
+        return { ...e, email: t ? t.email : undefined, emails: t ? undefined : sharedMails(e.name), desc: descOf(ss, e.slot) };
       })
     }));
     return planReminders({
@@ -361,6 +379,7 @@ export function DutyView(props: IProps): React.ReactElement {
     teachers,
     myName: who.name,
     hom: who.homonyms,
+    who,
     admin,
     myKinds,
     today,
@@ -368,6 +387,7 @@ export function DutyView(props: IProps): React.ReactElement {
     refresh: () => setBook(store.book ? { ...store.book } : null),
     slots,
     findTeacher,
+    sharedMails,
     chat,
     reschedule,
     offDay,
@@ -383,14 +403,14 @@ export function DutyView(props: IProps): React.ReactElement {
           {note}
         </MessageBar>
       )}
-      {who.unknown && (
+      {(who.unknown || bareBy.length > 0) && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-          {HOMONYM_ME_MSG}
-        </MessageBar>
-      )}
-      {bareCells.length > 0 && (
-        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-          {HOMONYM_CELL_MSG} 누구인지 모르는 칸: {bareCells.join(', ')}
+          {who.unknown && <div>{HOMONYM_ME_MSG}</div>}
+          {bareBy.length > 0 && (
+            <div>
+              기본 이름만 적힌 칸: {bareText}. {HOMONYM_SHARED_MSG}
+            </div>
+          )}
         </MessageBar>
       )}
       <DutyFilesMaker store={store} teachers={teachers} missing={store.missing()} canMake={myKinds} full={false} onCreated={load} />
@@ -454,8 +474,9 @@ function MineTab(ctx: ICtx): React.ReactElement {
   const [ask, askEl] = useConfirm();
   const [target, setTarget] = React.useState<IMyDuty | undefined>();
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
-  const mine = dutiesOf(book.days, myName, today, ctx.hom);
-  const past = dutiesOf(book.days, myName, undefined, ctx.hom).filter((d) => d.date < today);
+  // 보기: 기본 이름만 적힌 같은 이름 칸도 놓치지 않게 보인다(⚠ 같은 이름, 그 칸은 변경 요청 불가)
+  const mine = myDutiesView(book.days, ctx.who, today, ctx.hom);
+  const past = myDutiesView(book.days, ctx.who, undefined, ctx.hom).filter((d) => d.date < today && !d.shared);
   const mail = (ctx.data.me.mail || ctx.data.me.userPrincipalName || '').toLowerCase();
   const myReqs = book.requests
     .filter((r) => (r.fromEmail ? r.fromEmail.toLowerCase() === mail : sameName(r.from, myName, ctx.hom)))
@@ -573,8 +594,15 @@ function MineTab(ctx: ICtx): React.ReactElement {
                   </span>
                   <span className={styles.roleTag}>{d.slot}</span>
                   {desc && <span className={styles.muted}>{desc}</span>}
+                  {d.shared && (
+                    <span className={styles.roleTag} title={HOMONYM_SHARED_MSG}>
+                      {HOMONYM_TAG}
+                    </span>
+                  )}
                   <span className={styles.ccStatus}>
-                    {p ? (
+                    {d.shared && !p ? (
+                      <span className={styles.muted}>괄호로 과목을 적은 뒤 변경 요청할 수 있습니다</span>
+                    ) : p ? (
                       <>
                         {statusTag(p.status, p, tick)}{' '}
                         {canFinish(p) && (
@@ -939,7 +967,7 @@ function MonthNav(p: { month: string; onChange: (m: string) => void }): React.Re
 }
 
 function TableTab(ctx: ICtx): React.ReactElement {
-  const { book, myName, today } = ctx;
+  const { book, today } = ctx;
   const [month, setMonth] = React.useState(isoMonth());
   const [kind, setKind] = React.useState<string>('all');
   const kinds = (kind === 'all' ? DUTY_KINDS : DUTY_KINDS.filter((k) => k.key === kind)).map((k) => ({ kind: k, slots: ctx.slots(k) }));
@@ -1000,7 +1028,7 @@ function TableTab(ctx: ICtx): React.ReactElement {
                       k.slots.map((s) => {
                         const v = d.cells[sk(k.kind.key, s.name)];
                         return (
-                          <td key={s.name} className={v && sameName(v, myName, ctx.hom) ? styles.dutyMine : ''}>
+                          <td key={s.name} className={v && mineOf(v, ctx.who, ctx.hom) ? styles.dutyMine : ''} title={v && mineOf(v, ctx.who, ctx.hom) === 'shared' ? HOMONYM_SHARED_MSG : undefined}>
                             {v || <span className={styles.muted}>·</span>}
                           </td>
                         );
@@ -2144,13 +2172,28 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
 
   const sendNow = async (): Promise<void> => {
     if (!chosen.length) return;
-    if (!(await ask(`${kind.name} 당번 ${chosen.length}명께 지금 1:1 채팅으로 안내를 보낼까요?`, '보내기'))) return;
+    // 같은 이름 선생님인데 기본 이름만 적힌 칸: 두 분 모두에게 보낸다(메시지 끝에 안내 한 줄)
+    const both = (p: { name: string }): string[] => (ctx.findTeacher(p.name) ? [] : ctx.sharedMails(p.name));
+    const nBoth = chosen.filter((p) => both(p).length > 0).length;
+    if (
+      !(await ask(
+        `${kind.name} 당번 ${chosen.length}명께 지금 1:1 채팅으로 안내를 보낼까요?${nBoth ? `\n• 같은 이름 선생님 칸 ${nBoth}곳은 기본 이름만 적혀 두 분께 함께 보냅니다.` : ''}`,
+        '보내기'
+      ))
+    )
+      return;
     setBusy(true);
     setResult(undefined);
     const ok: string[] = [];
     const failed: string[] = [];
     for (const p of chosen) {
       try {
+        const mails = both(p);
+        if (mails.length) {
+          for (const m of mails) await ctx.chat(p.name, m, withSentBoth(html(p)));
+          ok.push(`${p.name}(두 분)`);
+          continue;
+        }
         await ctx.chat(p.name, undefined, html(p));
         ok.push(p.name);
       } catch {
@@ -2173,7 +2216,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
         .filter((e) => off.indexOf(e.name) < 0)
         .map((e): IRemindEntry => {
           const t = ctx.findTeacher(e.name);
-          return { ...e, email: t ? t.email : undefined, desc: descOf(slots, e.slot) };
+          return { ...e, email: t ? t.email : undefined, emails: t ? undefined : ctx.sharedMails(e.name), desc: descOf(slots, e.slot) };
         })
     }));
     return planReminders({
@@ -2205,7 +2248,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
           .slice()
           .sort((a, b) => b - a)
           .map(beforeLabel)
-          .join(', ')} · 평일 아침 알림 시간에 갑니다.`,
+          .join(', ')} · 평일 아침 알림 시간에 갑니다.${plan.shared ? `\n• 같은 이름 선생님 칸 ${plan.shared}곳은 기본 이름만 적혀 두 분께 함께 보냅니다(메시지 끝에 안내 한 줄).` : ''}`,
         '예약하기'
       ))
     )
@@ -2228,6 +2271,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
         text:
           `예약했습니다: 당번 알림 ${nTeacher}건${nCopy ? `, 담당자 사본 ${nCopy}건` : ''}.` +
           (plan.past ? ` 이미 지난 알림 ${plan.past}건은 건너뛰었습니다.` : '') +
+          (plan.shared ? ` 같은 이름 선생님 칸 ${plan.shared}곳은 두 분께 함께 보냅니다.` : '') +
           (plan.missing.length ? ` 계정을 찾지 못해 빠진 분: ${plan.missing.join(', ')}` : '')
       });
       loadItems();

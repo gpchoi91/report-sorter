@@ -6,7 +6,7 @@ import { Graph, friendlyError } from '../services/graph';
 import { offDayNote } from '../services/classChange';
 import { shortName } from '../services/classify';
 import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
-import { HOMONYM_CELL_MSG, ambiguousName, appHomonyms, homonymEmail, homonymLinks, sameName } from '../services/names';
+import { HOMONYM_CELL_MSG, HOMONYM_SENT_BOTH, ambiguousName, appHomonyms, homonymEmail, homonymKnown, homonymLinks, sameName, sharedEmails } from '../services/names';
 import { isoDate } from '../services/dates';
 import { audit } from '../services/audit';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
@@ -219,7 +219,17 @@ export function ExamView(props: IProps): React.ReactElement {
       return setResult({ ok: false, text: `${examDayLabel(date)} 예약은 걸 수 없습니다(이미 지났거나 예약 시각 10분 전이 지났습니다). 시간을 늦추거나 '지금 보내기'를 골라 주세요.` });
     const needFile = chWhen !== 'none' || (personal !== 'none' && attachPersonal);
     if (needFile && !channel) return setResult({ ok: false, text: '감독배정표를 올릴 채널을 먼저 정해 주세요(개인 채팅에 붙이는 파일도 채널 파일에 올립니다).' });
-    const targets = plan.people.map((p) => ({ p, t: teacherOf(p.name) }));
+    // 기본 이름만 적힌 같은 이름 감독: 놓치지 않게 두 분 모두에게 보낸다(끝에 안내 한 줄, 과도기 안전)
+    const known = homonymKnown(data);
+    const targets: { p: (typeof plan.people)[number]; t: ITeacher | undefined; shared?: boolean }[] = [];
+    for (const p of plan.people) {
+      const t = teacherOf(p.name);
+      const both = !t && ambiguousName(p.name, hom) ? sharedEmails(p.name, hom, known.names.concat(plan.people.map((x) => x.name)), known.homerooms, known.links).emails : [];
+      const ts = both.map((m) => (teachers || []).find((x) => x.email.toLowerCase() === m)).filter((x): x is ITeacher => !!x);
+      if (ts.length) ts.forEach((x) => targets.push({ p, t: x, shared: true }));
+      else targets.push({ p, t });
+    }
+    const nShared = plan.people.filter((p) => targets.some((x) => x.p === p && x.shared)).length;
     const missing = targets.filter((x) => !x.t).map((x) => x.p.name);
     const twins = missing.filter((n) => sameNameCount(n) > 1);
     const noAccount = missing.filter((n) => twins.indexOf(n) < 0);
@@ -237,6 +247,7 @@ export function ExamView(props: IProps): React.ReactElement {
         (off ? `\n• ${examDayLabel(date)}은 ${off}입니다. 쉬는 날에는 예약 알림이 가지 않으니 시험 날이 맞는지 확인해 주세요.` : '') +
         (noAccount.length ? `\n• 계정을 찾지 못해 못 보내는 분: ${noAccount.join(', ')}` : '') +
         (twins.length ? `\n• 같은 이름이 여럿이라 못 보내는 분(직접 알려 주세요): ${twins.join(', ')}` : '') +
+        (nShared ? `\n• 같은 이름 선생님 칸 ${nShared}곳은 기본 이름만 적혀 두 분께 함께 보냅니다(메시지 끝에 안내 한 줄).` : '') +
         (old.length
           ? replaceOld
             ? `\n• 이 날 이미 걸어 둔 감독 예약 ${old.length}건(보내기 전)은 새로 건 뒤에 지웁니다.`
@@ -275,9 +286,9 @@ export function ExamView(props: IProps): React.ReactElement {
       const failedEmails: string[] = [];
       let channelDone = chWhen === 'none';
       if (personal !== 'none')
-        for (const { p, t } of targets) {
+        for (const { p, t, shared } of targets) {
           if (!t) continue;
-          const html = htmlFor(p, personal, fileUrl);
+          const html = shared ? `${htmlFor(p, personal, fileUrl)}<p>${HOMONYM_SENT_BOTH}</p>` : htmlFor(p, personal, fileUrl);
           try {
             if (personal === 'morning')
               await sender.add({ Title: examTitle(date, t.email), NotifyDate: date, ToEmail: t.email, Message: html, Sent: false, Sender: myName }, personalTime);
@@ -483,7 +494,7 @@ export function ExamView(props: IProps): React.ReactElement {
           )}
           {bareNames.length > 0 && (
             <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-              {HOMONYM_CELL_MSG} 누구인지 모르는 감독: {bareNames.join(', ')} (이 분께는 보내지 않습니다)
+              기본 이름만 적힌 감독: {bareNames.join(', ')}. 같은 이름 선생님이 있어 계정을 아는 두 분 모두에게 함께 보냅니다(메시지 끝에 안내 한 줄). {HOMONYM_CELL_MSG}
             </MessageBar>
           )}
           <div className={styles.chatSplit}>
@@ -503,7 +514,7 @@ export function ExamView(props: IProps): React.ReactElement {
                         <td style={{ whiteSpace: 'nowrap' }}>
                           <b>{p.name}</b>
                           {teachers && !t && (
-                            <div className={`${styles.roleTag} ${styles.roleOriginal}`}>{homonymOf(p.name).kind === 'unknown' ? '같은 이름, 누구인지 모름' : sameNameCount(p.name) > 1 ? `같은 이름 ${sameNameCount(p.name)}명` : '계정 못 찾음'}</div>
+                            <div className={`${styles.roleTag} ${styles.roleOriginal}`}>{ambiguousName(p.name, hom) ? '⚠ 같은 이름, 두 분께 함께' : homonymOf(p.name).kind === 'unknown' ? '같은 이름, 누구인지 모름' : sameNameCount(p.name) > 1 ? `같은 이름 ${sameNameCount(p.name)}명` : '계정 못 찾음'}</div>
                           )}
                         </td>
                         <td style={{ fontSize: 13 }}>

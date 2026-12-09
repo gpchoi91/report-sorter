@@ -1,12 +1,13 @@
 import * as React from 'react';
 import { DefaultButton, MessageBar, MessageBarType, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { IAppConfig, IAppData, IAppSettings, IPerson, saveSettingsAs } from '../services/config';
+import { IAppConfig, IAppData, IAppSettings, IPerson, SETTINGS_FILE, saveSettingsAs } from '../services/config';
+import { readJson } from '../services/store';
 import { Graph, friendlyError } from '../services/graph';
 import { shortName } from '../services/classify';
 import { loadSchedule } from '../services/scheduleSource';
 import { DutyStore, rosterNames } from '../services/duty';
-import { HOMONYM_GUIDE, IHomonymLink, appTeacherNames, homonymBases, homonymGroups, homonymLinks, nameBase, nameKey, nameParen } from '../services/names';
+import { HOMONYM_GUIDE, IHomonymEdit, IHomonymLink, applyHomonymEdits, appTeacherNames, homonymBases, homonymGroups, homonymLinks, nameBase, nameKey, nameParen } from '../services/names';
 import { PersonPicker } from './PersonPicker';
 import { useConfirm } from './Confirm';
 import { audit } from '../services/audit';
@@ -22,6 +23,8 @@ interface IProps {
 interface IFound {
   names: string[];
   failed: string[];
+  /** 당번 '선생님' 시트의 이름+이메일(괄호 이름이면 그 계정으로 확인됨) */
+  people: { name: string; email?: string }[];
 }
 
 /**
@@ -40,6 +43,7 @@ export function HomonymsTab(props: IProps): React.ReactElement {
     let live = true;
     const failed: string[] = [];
     const names = appTeacherNames(data);
+    const people: { name: string; email?: string }[] = [];
     if (data.timetableError) failed.push('수업 편성(명단 엑셀)');
     Promise.all([
       loadSchedule(graph, config, data)
@@ -53,6 +57,7 @@ export function HomonymsTab(props: IProps): React.ReactElement {
         .then((b) => {
           if (!b) return [] as string[];
           const out = rosterNames(b.days).concat(b.teachers.map((t) => t.name));
+          b.teachers.forEach((t) => people.push({ name: t.name, email: t.email }));
           for (const k of Object.keys(b.kindTeachers)) (b.kindTeachers[k] || []).forEach((t) => out.push(t.name));
           return out;
         })
@@ -61,8 +66,8 @@ export function HomonymsTab(props: IProps): React.ReactElement {
           return [] as string[];
         })
     ])
-      .then(([a, b]) => live && setFound({ names: names.concat(a, b), failed }))
-      .catch(() => live && setFound({ names, failed }));
+      .then(([a, b]) => live && setFound({ names: names.concat(a, b), failed, people }))
+      .catch(() => live && setFound({ names, failed, people }));
     return () => {
       live = false;
     };
@@ -70,16 +75,30 @@ export function HomonymsTab(props: IProps): React.ReactElement {
 
   const links = homonymLinks(data.settings);
   const byKey = (n: string): IHomonymLink | undefined => links.find((l) => nameKey(l.name) === nameKey(n));
-  const hrOf = (n: string): { email: string; cls: string } | undefined => {
+  const hrOf = (n: string): { email: string; cls: string; what: string } | undefined => {
     const h = data.homerooms.find((x) => !!x.teacherEmail && nameKey(x.teacherName) === nameKey(n));
-    return h ? { email: h.teacherEmail!.trim().toLowerCase(), cls: `${h.grade}학년 ${h.cls}반 담임` } : undefined;
+    if (h) return { email: h.teacherEmail!.trim().toLowerCase(), cls: `${h.grade}학년 ${h.cls}반 담임`, what: '담임 명단' };
+    const t = ((found && found.people) || []).find((x) => !!(x.email || '').trim() && !!nameParen(x.name) && nameKey(x.name) === nameKey(n));
+    return t ? { email: t.email!.trim().toLowerCase(), cls: '당번 선생님 명단', what: '당번 명단' } : undefined;
   };
 
-  const save = async (next: IHomonymLink[], what: string): Promise<void> => {
+  /** 연결된 계정 이름(연결할 때 고른 이름 → 담임 명단 → 없으면 '계정') */
+  const accountOf = (l: IHomonymLink): string => {
+    if (l.account) return l.account;
+    const h = data.homerooms.find((x) => (x.teacherEmail || '').trim().toLowerCase() === l.email.toLowerCase());
+    return h ? h.teacherName : '계정';
+  };
+  /** 같은 계정에 연결된 다른 괄호 이름(한 분을 다르게 적은 경우) */
+  const sameAs = (n: string, l: IHomonymLink): string[] => links.filter((x) => x.email.toLowerCase() === l.email.toLowerCase() && nameKey(x.name) !== nameKey(n)).map((x) => x.name);
+
+  const save = async (edits: IHomonymEdit[], what: string): Promise<void> => {
     setBusy(true);
     setMsg(undefined);
     try {
       const s = data.settings;
+      // 저장 직전에 최신 설정을 다시 읽어 내가 더하거나 뺀 연결만 반영한다(다른 관리자가 그사이 더한 연결을 지우지 않게)
+      const latest = await readJson<IAppSettings>(graph, data.settingsLoc, SETTINGS_FILE);
+      const next = applyHomonymEdits(latest && Array.isArray(latest.homonyms) ? latest.homonyms : [], edits);
       const saved = await saveSettingsAs(graph, data, { ...s, homonyms: next.length ? next : undefined }, 'homonyms', shortName(data.me.displayName));
       props.onSettings(saved);
       audit('admin', '같은 이름 선생님 연결', 1, what);
@@ -94,16 +113,25 @@ export function HomonymsTab(props: IProps): React.ReactElement {
   const link = async (name: string, p: IPerson): Promise<void> => {
     const email = (p.email || '').trim().toLowerCase();
     if (!email) throw new Error('이메일이 있는 선생님을 골라 주세요.');
-    const other = links.find((l) => l.email.toLowerCase() === email && nameKey(l.name) !== nameKey(name));
-    if (other && !(await ask(`${name} 선생님 계정을 ${p.name}(${email})(으)로 연결할까요?\n• 이 계정은 이미 ${other.name}에 연결되어 있습니다. 연결하면 ${other.name} 연결은 풀립니다.`, '연결'))) return;
-    const next = links.filter((l) => nameKey(l.name) !== nameKey(name) && l.email.toLowerCase() !== email).concat({ name: nameKey(name), email });
+    const others = links.filter((l) => l.email.toLowerCase() === email && nameKey(l.name) !== nameKey(name)).map((l) => l.name);
+    const hr = data.homerooms.find((h) => (h.teacherEmail || '').trim().toLowerCase() === email && nameKey(h.teacherName) !== nameKey(name) && nameBase(h.teacherName) === nameBase(name));
+    if (hr) others.push(hr.teacherName);
+    // 한 분을 파일마다 다른 괄호로 적은 경우('(국)'·'(국어)'): 한 계정에 여러 괄호 이름을 연결하면 같은 분으로 본다
+    if (
+      others.length &&
+      !(await ask(
+        `${nameKey(name)}도 ${p.name}(${email}) 계정에 연결합니다.\n• 이 계정은 이미 ${others.join(', ')}에 연결되어 있습니다.\n• 한 분을 파일마다 다르게 적은 것이면 연결해 주세요. 같은 분으로 봅니다.\n• 다른 분이면 닫고 맞는 계정을 골라 주세요.`,
+        '연결'
+      ))
+    )
+      return;
     setPick(undefined);
-    await save(next, `${nameKey(name)} → ${p.name}(${email}) 연결을`);
+    await save([{ name, email, account: p.name }], `${nameKey(name)} → ${p.name}(${email}) 연결을`);
   };
 
   const unlink = async (l: IHomonymLink): Promise<void> => {
     if (!(await ask(`${l.name} 선생님 계정 연결을 풀까요?\n• 담임 명단에 이메일이 없으면 이 선생님은 누구인지 모르는 이름이 되어 채팅·알림이 가지 않습니다.`, '연결 풀기'))) return;
-    await save(links.filter((x) => x !== l), `${l.name} 연결 풀기를`);
+    await save([{ name: l.name }], `${l.name} 연결 풀기를`);
   };
 
   if (!found) return <Spinner size={SpinnerSize.medium} label="시간표·명단·당번표에서 이름을 모으는 중..." />;
@@ -153,11 +181,12 @@ export function HomonymsTab(props: IProps): React.ReactElement {
                   <span style={{ flex: '1 1 180px', overflowWrap: 'anywhere' }}>
                     {hr ? (
                       <>
-                        ✅ 담임 명단으로 확인됨 <span className={styles.muted}>({hr.cls} · {hr.email})</span>
+                        ✅ {hr.what}으로 확인됨 <span className={styles.muted}>({hr.cls} · {hr.email})</span>
                       </>
                     ) : l ? (
                       <>
-                        🔗 {l.email}
+                        🔗 {accountOf(l)} <span className={styles.muted}>· {l.email}</span>
+                        {sameAs(n, l).length > 0 && <span className={styles.muted}> · 같은 분: {sameAs(n, l).join(', ')}</span>}
                       </>
                     ) : (
                       <span className={styles.muted}>연결 안 됨 · 누구인지 몰라 채팅·알림이 가지 않습니다</span>
@@ -179,12 +208,14 @@ export function HomonymsTab(props: IProps): React.ReactElement {
         <div style={{ marginTop: 14 }}>
           <div style={{ fontWeight: 700 }}>명단에 없는 연결</div>
           <p className={styles.muted} style={{ margin: '2px 0 6px' }}>
-            지금 시간표·명단에서 찾지 못한 이름의 연결입니다. 이름이 바뀌었거나 전출이면 풀어 주세요.
+            지금 시간표·명단에서 찾지 못한 이름의 연결입니다. 이 연결은 같은 이름 묶음을 만들지 않고 이름 → 계정 찾기에만 쓰입니다. 이름이 바뀌었거나 전출이면 풀어 주세요.
           </p>
           {stale.map((l) => (
             <div key={l.name} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px 10px', padding: '4px 0' }}>
               <b style={{ overflowWrap: 'anywhere' }}>{l.name}</b>
-              <span className={styles.muted} style={{ overflowWrap: 'anywhere' }}>{l.email}</span>
+              <span className={styles.muted} style={{ overflowWrap: 'anywhere' }}>
+                {accountOf(l)} · {l.email}
+              </span>
               <DefaultButton text="연결 풀기" disabled={busy} onClick={() => unlink(l)} />
             </div>
           ))}

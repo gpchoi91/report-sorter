@@ -212,3 +212,15 @@ describe('1.62.0 두 반 담임: 반 고르기', () => {
     expect(view).toMatch(/<SubmissionMatrix key=\{classKey\(hr\.grade, hr\.cls\)\}/);
   });
 });
+
+describe('1.62 검토 1회차(I1·C3): 같은 이름 비담임에게 남의 반이 열리지 않는다', () => {
+  const rows: IHomeroom[] = [{ grade: 2, cls: 1, teacherName: '김영수(국어)' }, { grade: 2, cls: 2, teacherName: '김영수(수학)' }];
+  it('담임 명단에 이메일 없이 두 김영수, 나는 누구인지 모름 → 내 반 없음', () => {
+    expect(myClasses(rows, { displayName: '김영수', mail: 'math@x.kr' })).toEqual([]);
+  });
+  it('폴더 담임 비교는 괄호 뗀 이름', () => {
+    expect(folderTeacher('201(김영수(국어))')).toBe('김영수(국어)');
+    expect(pickClassFolder(['201(김영수)'], rows[0], false)).toBe('201(김영수)');
+    expect(rosterMismatches(['201(김영수)'], [rows[0]])).toEqual([]);
+  });
+});

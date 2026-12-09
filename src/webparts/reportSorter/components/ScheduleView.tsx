@@ -22,8 +22,8 @@ import {
   slotTexts,
   todayIndex
 } from '../services/schedule';
-import { HOMONYM_ME_MSG, ambiguousName, findSameName, homonymBases, myTeacherName } from '../services/names';
-import { myRow } from '../services/today';
+import { HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, ambiguousName, findSameName, homonymBases, myTeacherName } from '../services/names';
+import { myRowView } from '../services/today';
 import { BlockBadge, GRADES, Segment } from './LookupView';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
 import { copyText } from './Confirm';
@@ -83,9 +83,11 @@ export function ScheduleView(props: IProps): React.ReactElement {
       const s = await loadSchedule(graph, config, data);
       if (!s.teacher && !s.cls) throw new Error('교사시간표·학급시간표 표를 찾지 못했습니다.');
       // 시간표에 내 이름이 '최 기쁨(정보)'처럼 다르게 적혀 있어도 내 줄로(같은 이름 선생님이면 괄호까지, 모르면 고르지 않음)
+      // 기본 이름만 적힌 같은 이름 줄은 두 분 모두에게 내 줄로 보인다(위에 안내). 누구인지 모르고 그런 줄도 없으면 이름 칸을 비운다
       const who = myTeacherName(data, s.teacher ? s.teacher.rows.map((r) => r.name) : []);
-      const me = who.unknown ? undefined : myRow(s.teacher, who.name, who.homonyms);
-      if (me) setTeacher((cur) => (cur === myName ? me.name : cur));
+      const mv = myRowView(s.teacher, who);
+      if (mv) setTeacher((cur) => (cur === myName ? mv.row.name : cur));
+      else if (who.unknown) setTeacher((cur) => (cur === myName ? '' : cur));
       setSched(s);
     })()
       .catch((e) => setErr(friendlyError(e)))
@@ -115,7 +117,8 @@ export function ScheduleView(props: IProps): React.ReactElement {
     );
 
   const who = myTeacherName(data, sched.teacher ? sched.teacher.rows.map((r) => r.name) : []);
-  const me = who.unknown ? undefined : myRow(sched.teacher, who.name, who.homonyms);
+  const mv = myRowView(sched.teacher, who);
+  const me = mv ? mv.row : undefined;
   const myInGrid = me ? me.name : who.unknown ? '' : myName;
   const classNames = sched.cls ? sched.cls.rows.map((r) => r.name) : [];
   const openTeacher = (n: string): void => {
@@ -143,9 +146,14 @@ export function ScheduleView(props: IProps): React.ReactElement {
         </div>
       </div>
       <Guide id="schedule" />
-      {who.unknown && (
+      {(who.unknown || (mv && mv.shared)) && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-          {HOMONYM_ME_MSG}
+          {who.unknown && <div>{HOMONYM_ME_MSG}</div>}
+          {mv && mv.shared && (
+            <div>
+              교사 시간표에 &apos;{mv.row.name}&apos;(기본 이름)만 적혀 있어 내 시간표로 보입니다. {HOMONYM_SHARED_MSG}
+            </div>
+          )}
         </MessageBar>
       )}
       {sched.skipped && sched.skipped.length > 0 && (
@@ -296,7 +304,7 @@ function TeacherTab(props: {
         </div>
       )}
       {!row ? (
-        <p className={styles.muted}>{props.name ? `'${props.name}' 선생님은 시간표에 없습니다. 이름을 골라 주세요.` : '선생님을 골라 주세요.'}</p>
+        <p className={styles.muted}>{props.name ? unknownText(names, props.name) : '선생님을 골라 주세요.'}</p>
       ) : (
         <div className={styles.personCard}>
           <div className={styles.detailHead}>

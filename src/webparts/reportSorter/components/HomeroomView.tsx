@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { classFolderPath, folderTeacher, isYearBoundary, sameClassFolders } from '../services/classFolder';
+import { classFolderPath, folderTeacher, isYearBoundary, sameClassFolders, sameFolderTeacher } from '../services/classFolder';
 import {
   DefaultButton,
   Dropdown,
@@ -11,7 +11,8 @@ import {
   SpinnerSize
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { IAppConfig, IAppData, myClasses } from '../services/config';
+import { IAppConfig, IAppData, homonymDeniedClasses, myClasses } from '../services/config';
+import { HOMONYM_CELL_MSG, HOMONYM_ME_MSG, myTeacherName } from '../services/names';
 import { Segment } from './LookupView';
 import { Graph, IDriveItem, friendlyError, isStatus } from '../services/graph';
 import { IHomeroom, IStudent, allNames, classFolderName, classKey, currentSchoolYear, toClassCode, toStudentId, yearFolderName } from '../services/classify';
@@ -69,7 +70,10 @@ function fmtDate(iso?: string): string {
 
 export function HomeroomView({ data, graph, config }: IProps): React.ReactElement {
   // 두 반 담임이면 화면 위에서 반을 고른다(1.62.0). 첫 반은 예전과 같은 myClass
-  const classes = React.useMemo(() => myClasses(data.homerooms, data.me, data.myClass), [data.homerooms, data.me, data.myClass]);
+  // 이름만 적힌 줄은 같은 이름 규칙(권한: 누구인지 모르면 넣지 않고 안내)
+  const who = React.useMemo(() => myTeacherName(data), [data]);
+  const classes = React.useMemo(() => myClasses(data.homerooms, data.me, data.myClass, who), [data.homerooms, data.me, data.myClass, who]);
+  const deniedClasses = React.useMemo(() => homonymDeniedClasses(data.homerooms, who).filter((h) => !classes.some((c) => c.grade === h.grade && c.cls === h.cls)), [data.homerooms, who, classes]);
   const [pickedClass, setPickedClass] = React.useState<string | undefined>();
   const hr = classes.find((h) => classKey(h.grade, h.cls) === pickedClass) || classes[0];
   const thisYear = currentSchoolYear();
@@ -101,7 +105,7 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
         const folder = await graph.getItemByPath(data.driveId, path);
         if (!alive) return;
         // 담임 이름만 다른 같은 반 폴더(담임 교체·지난 학년도)가 있으면 알려 준다
-        if (!folder || folder.name !== classFolderName(hr)) {
+        if (!folder || (folder.name !== classFolderName(hr) && !sameFolderTeacher(folder.name, hr))) {
           const yf = await graph.getItemByPath(data.driveId, `${config.rootFolder}/${yearFolderName(year)}`).catch(() => undefined);
           const kids = yf ? await graph.listChildren(data.driveId, yf.id).catch(() => [] as IDriveItem[]) : [];
           if (!alive) return;
@@ -137,9 +141,17 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
   }, [hr, year, config.rootFolder, data.driveId, graph]);
 
   /** 3회차 C4: 이번 학년도에 연 반 폴더가 명단 담임 이름의 폴더가 아니면 그 폴더의 담임 이름('' = 괄호 없음) */
-  const foreign = hr && classFolder && year === thisYear && classFolder.name !== classFolderName(hr) ? folderTeacher(classFolder.name) : undefined;
+  // 담임 명단에 '김영수(국어)'처럼 괄호를 넣어도 폴더 '103(김영수)'는 같은 담임(괄호 뗀 이름으로 비교)
+  const foreign = hr && classFolder && year === thisYear && classFolder.name !== classFolderName(hr) && !sameFolderTeacher(classFolder.name, hr) ? folderTeacher(classFolder.name) : undefined;
+
+  const deniedEl = deniedClasses.length > 0 && (
+    <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+      {who.unknown ? HOMONYM_ME_MSG : HOMONYM_CELL_MSG} 담임 명단에 이름만 적힌 반({deniedClasses.map((h) => `${h.grade}학년 ${h.cls}반 ${h.teacherName}`).join(', ')})은 누구 반인지 몰라 열지 않습니다. 담임 명단에 담임 이메일을 적어 달라고 관리자에게 알려 주세요.
+    </MessageBar>
+  );
 
   if (!hr) {
+    if (deniedEl) return deniedEl;
     return (
       <MessageBar messageBarType={MessageBarType.warning} isMultiline>
         담임 명단에서 {data.me.displayName} 선생님({data.me.mail || data.me.userPrincipalName})을 찾지 못했습니다. 담임
@@ -248,6 +260,7 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
       <Guide id="homeroom" />
 
       <FeaturePivot feature="homeroom" selected={tab} onSelect={(k) => setTab(k as 'list' | 'matrix')} icons={{ list: 'FolderList', matrix: 'GridViewMedium' }} />
+      {deniedEl}
 
       {msg && (
         <MessageBar messageBarType={msg.type} onDismiss={() => setMsg(undefined)}>

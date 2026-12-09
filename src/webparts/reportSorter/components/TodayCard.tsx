@@ -4,9 +4,9 @@ import { IAppConfig, IAppData } from '../services/config';
 import { Graph } from '../services/graph';
 import { loadSchedule } from '../services/scheduleSource';
 import { ISlot } from '../services/schedule';
-import { dayName, myChangeNotices, myRow, slotsOn, targetDay } from '../services/today';
-import { DutyStore, IMyDuty, dayLabel, dutiesOf, rosterNames, slotDesc } from '../services/duty';
-import { HOMONYM_ME_MSG, myTeacherName } from '../services/names';
+import { dayName, myChangeNotices, myDutiesView, myRowView, slotsOn, targetDay } from '../services/today';
+import { DutyStore, IMyDuty, dayLabel, rosterNames, slotDesc } from '../services/duty';
+import { HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, myTeacherName } from '../services/names';
 import { userGet, userSet } from '../services/store';
 import { IMeal, INeisEvent, hasNeis, loadMeals } from '../services/neis';
 import { IStoredCal, hasCalendar, loadCalendarEvents, storedCalLoader } from '../services/schoolCal';
@@ -53,6 +53,16 @@ function weekOf(date: string): { from: string; to: string } {
   return { from: f(mon), to: f(fri) };
 }
 
+/** 기본 이름만 적힌 같은 이름 칸(두 분 모두에게 보임): 카드 안에서는 짧게, 긴 안내는 카드 아래 한 번 */
+function SharedTag(): React.ReactElement {
+  return (
+    <span className={styles.muted} title={HOMONYM_SHARED_MSG}>
+      {' '}
+      {HOMONYM_TAG}
+    </span>
+  );
+}
+
 export function TodayCard(props: ITodayCardProps): React.ReactElement {
   const { graph, config, data, myName, showDuty } = props;
   const [folded, setFolded] = React.useState<boolean>(!props.forceOpen && !!userGet('todayFolded'));
@@ -60,7 +70,7 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
   const hidden = props.hidden;
   const shows = (k: string): boolean => hidden.indexOf(k) < 0;
   const target = React.useMemo(() => targetDay(), []);
-  const [classes, setClasses] = React.useState<Part<{ slots: ISlot[] }>>({ st: 'loading' });
+  const [classes, setClasses] = React.useState<Part<{ slots: ISlot[]; shared?: boolean }>>({ st: 'loading' });
   const [changes, setChanges] = React.useState<Part<string[]>>({ st: 'loading' });
   const [duties, setDuties] = React.useState<Part<IMyDuty[]>>({ st: 'loading' });
   const [meals, setMeals] = React.useState<Part<IMeal[]> & { msg?: string }>({ st: 'loading' });
@@ -77,10 +87,10 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
     };
     if (shows('classes')) loadSchedule(graph, config, data)
       .then((s) => {
-        // 같은 이름 선생님이 있으면 괄호까지 같은 줄만 내 줄(누구인지 모르면 고르지 않음)
+        // 같은 이름 선생님이 있으면 괄호까지 같은 줄이 내 줄. 기본 이름만 적힌 줄은 놓치지 않게 두 분 모두에게 보인다(⚠ 같은 이름)
         const who = myTeacherName(data, s.teacher ? s.teacher.rows.map((r) => r.name) : []);
-        const row = who.unknown ? undefined : myRow(s.teacher, who.name, who.homonyms);
-        put(setClasses)(row ? { st: 'ok', v: { slots: slotsOn(row, target.day) } } : { st: who.unknown ? 'who' : 'none' });
+        const r = myRowView(s.teacher, who);
+        put(setClasses)(r ? { st: 'ok', v: { slots: slotsOn(r.row, target.day), shared: r.shared } } : { st: who.unknown ? 'who' : 'none' });
       })
       .catch(() => put(setClasses)({ st: 'error' }));
     if (shows('changes')) myChangeNotices(graph, config, target.date, [data.me.mail || '', data.me.userPrincipalName])
@@ -105,8 +115,10 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
         .load()
         .then((b) => {
           if (!b) return put(setDuties)({ st: 'none' });
-          const who = myTeacherName(data, rosterNames(b.days).concat(b.teachers.map((t) => t.name)));
-          put(setDuties)(who.unknown ? { st: 'who' } : { st: 'ok', v: dutiesOf(b.days, who.name, target.date, who.homonyms).filter((d) => d.date === target.date) });
+          // 당번 '선생님' 시트의 괄호 이름+이메일도 '나' 정하기에 쓴다(C7)
+          const who = myTeacherName(data, rosterNames(b.days).concat(b.teachers.map((t) => t.name)), b.teachers);
+          const v = myDutiesView(b.days, who, target.date).filter((d) => d.date === target.date);
+          put(setDuties)(who.unknown && !v.length ? { st: 'who' } : { st: 'ok', v });
         })
         .catch(() => put(setDuties)({ st: 'error' }));
     }
@@ -160,13 +172,14 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
           {classes.st === 'loading' && wait}
           {classes.st === 'error' && failed}
           {classes.st === 'none' && <span className={styles.muted}>교사 시간표에서 선생님 이름을 찾지 못했습니다.</span>}
-          {classes.st === 'who' && <span className={styles.muted}>{HOMONYM_ME_MSG}</span>}
+          {classes.st === 'who' && <span className={styles.muted} title={HOMONYM_ME_MSG}>{HOMONYM_TAG}: 위 안내를 확인해 주세요.</span>}
           {classes.st === 'ok' &&
             (classes.v.slots.length ? (
               <ul className={styles.todayList}>
                 {classes.v.slots.map((s) => (
                   <li key={s.period}>
                     <b>{s.period}교시</b> {s.text.replace(/\s*\n\s*/g, ' ')}
+                    {classes.v.shared && <SharedTag />}
                   </li>
                 ))}
               </ul>
@@ -203,7 +216,7 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
             {duties.st === 'loading' && wait}
             {duties.st === 'error' && failed}
             {duties.st === 'none' && <span className={styles.muted}>아직 당번표가 없습니다.</span>}
-            {duties.st === 'who' && <span className={styles.muted}>{HOMONYM_ME_MSG}</span>}
+            {duties.st === 'who' && <span className={styles.muted} title={HOMONYM_ME_MSG}>{HOMONYM_TAG}: 위 안내를 확인해 주세요.</span>}
             {duties.st === 'ok' &&
               (duties.v.length ? (
                 <ul className={styles.todayList}>
@@ -213,6 +226,7 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
                       <li key={`${d.kind.key}/${d.slot}`}>
                         {d.kind.icon} <b>{d.kind.short}</b> {d.slot}
                         {desc && <span className={styles.muted}> · {desc}</span>}
+                        {d.shared && <SharedTag />}
                       </li>
                     );
                   })}
@@ -264,6 +278,11 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
           </div>
         )}
       </div>
+      {((classes.st === 'ok' && classes.v.shared && classes.v.slots.length > 0) || (duties.st === 'ok' && duties.v.some((d) => d.shared))) && (
+        <div className={styles.muted} style={{ marginTop: 6 }}>
+          {HOMONYM_TAG}: {HOMONYM_SHARED_MSG}
+        </div>
+      )}
     </section>
   );
 }

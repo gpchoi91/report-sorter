@@ -2,11 +2,12 @@ import * as React from 'react';
 import { DefaultButton, MessageBar, MessageBarType, PrimaryButton, SearchBox, Spinner } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData, IAppSettings, ITeacherSource, saveSettingsAs } from '../services/config';
-import { IPoolSyncLog, changeText, dailyPoolSync, readPoolSyncLog } from '../services/dutyPoolSync';
+import { IPoolSyncLog, changeText, dailyPoolSync, dutyPoolNames, readPoolSyncLog } from '../services/dutyPoolSync';
 import { Graph, IDirUser } from '../services/graph';
 import { shortName } from '../services/classify';
 import { ITeacher, loadTeacherList } from '../services/teachers';
 import { DUTY_KINDS, DutyStore, IDutyKind, dutyFileOf, dutyPool } from '../services/duty';
+import { appHomonyms, homonymLinks } from '../services/names';
 import { audit } from '../services/audit';
 import { DutyOpenLink } from './DutyFiles';
 import { Sheet } from './Sheet';
@@ -296,6 +297,8 @@ function AutoSyncBox(p: { graph: Graph; data: IAppData; config: IAppConfig; onDo
       .catch(() => undefined);
   };
   React.useEffect(load, []);
+  const unresolvedText = (u?: string[]): string =>
+    u && u.length ? ` 같은 이름 선생님 ${u.join(', ')}은(는) 괄호 이름을 몰라 기본 이름으로 넣었습니다. 관리 › 같은 이름 선생님에서 계정을 연결해 주세요.` : '';
   const runNow = async (): Promise<void> => {
     setBusy(true);
     setMsg(undefined);
@@ -303,9 +306,9 @@ function AutoSyncBox(p: { graph: Graph; data: IAppData; config: IAppConfig; onDo
       const r = await dailyPoolSync(p.graph, p.config, p.data, shortName(p.data.me.displayName), true);
       if (!r) setMsg({ ok: true, text: '그룹을 정해 둔 지도가 없어 확인할 것이 없습니다.' });
       else if (r.error) setMsg({ ok: false, text: `확인하지 못했습니다: ${r.error}` });
-      else if (!r.changes.length) setMsg({ ok: true, text: '세 지도 엑셀 명단이 모두 그룹과 같습니다. 바꾼 것이 없습니다.' });
+      else if (!r.changes.length) setMsg({ ok: true, text: '세 지도 엑셀 명단이 모두 그룹과 같습니다. 바꾼 것이 없습니다.' + unresolvedText(r.unresolved) });
       else {
-        setMsg({ ok: true, text: `반영했습니다: ${r.changes.map(changeText).join(' / ')}` });
+        setMsg({ ok: true, text: `반영했습니다: ${r.changes.map(changeText).join(' / ')}${unresolvedText(r.unresolved)}` });
         p.onDone();
       }
       load();
@@ -332,6 +335,7 @@ function AutoSyncBox(p: { graph: Graph; data: IAppData; config: IAppConfig; onDo
           {recent.map((r) => (
             <li key={r.at}>
               {shortStamp(new Date(r.at))} 자동 반영({r.by}): {r.error ? `실패 — ${r.error}` : r.changes.map(changeText).join(' / ')}
+              {unresolvedText(r.unresolved)}
             </li>
           ))}
         </ul>
@@ -424,10 +428,15 @@ export function DutyPoolPanel(props: IBase & { config?: IAppConfig; onSettings: 
       const pool = { ...(d.pool || {}) };
       targets.forEach((k) => (pool[k.key] = { groups: src.groups.slice(), include: (src.include || []).slice(), exclude: (src.exclude || []).slice() }));
       await save({ ...data.settings, duty: { ...d, pool } }, targets.length > 1 ? 'duty.pool' : `duty.pool.${kind.key}`, targets.length > 1 ? '지도 당번 선생님(세 지도)' : `${kind.short} 선생님`);
-      const people = dutyPool(list)
-        .map((t) => ({ name: t.name, email: t.email }))
-        .sort((a, b) => a.name.localeCompare(b.name, 'ko'));
       await store.load();
+      // 같은 이름 선생님은 계정 이름 대신 괄호 이름으로(담임 명단·지금 시트·연결표의 이메일로 찾기)
+      const named = dutyPoolNames(dutyPool(list), {
+        homerooms: data.homerooms,
+        links: homonymLinks(data.settings),
+        sheet: store.book ? store.book.teachers.concat(...targets.map((k) => store.book!.kindTeachers[k.key] || [])) : [],
+        homonyms: appHomonyms(data)
+      });
+      const people = named.people;
       const done: string[] = [];
       const missing: string[] = [];
       for (const k of targets) {
@@ -443,7 +452,8 @@ export function DutyPoolPanel(props: IBase & { config?: IAppConfig; onSettings: 
         ok: !missing.length,
         text:
           (done.length ? `${done.join(', ')} 당번표 '선생님' 시트에 ${people.length}명을 넣었습니다.` : '') +
-          (missing.length ? ` ${missing.join(', ')}이(가) 아직 없어 넣지 못했습니다. 지도 당번 화면에서 엑셀을 만든 뒤 다시 저장해 주세요.` : '')
+          (missing.length ? ` ${missing.join(', ')}이(가) 아직 없어 넣지 못했습니다. 지도 당번 화면에서 엑셀을 만든 뒤 다시 저장해 주세요.` : '') +
+          (named.unresolved.length ? ` 같은 이름 선생님 ${named.unresolved.join(', ')}은(는) 괄호 이름을 몰라 기본 이름으로 넣었습니다. 관리 › 같은 이름 선생님에서 계정을 연결한 뒤 다시 저장해 주세요.` : '')
       });
       setFiles(store.book ? store.book.files : files);
       if (props.onSheet) props.onSheet();

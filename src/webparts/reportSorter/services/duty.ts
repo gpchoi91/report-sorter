@@ -2,8 +2,8 @@ import { Graph, friendlyError } from './graph';
 import { offDayOf } from './holidays';
 import { IStoreLocation } from './store';
 import { colName, isoToSerial, rangeStart, toIso } from './enrollment';
-import { HomonymLookup, IHomonymLink, ambiguousName, homonymBases, homonymEmail, sameName } from './names';
-import { IAppConfig, IAppData, IAppSettings, IPerson, isAdmin } from './config';
+import { HomonymLookup, IHomonymLink, IMyName, ambiguousName, isMeStrict, homonymBases, homonymEmail, nameBase, nameKey, nameParen, sameName } from './names';
+import { IAppConfig, IAppSettings, IPerson, ManagerData, isAdmin, managerWho } from './config';
 import { CLAIM_MARK, CLAIM_STALE_MS, CLAIM_STUCK_MS, IClaimCell, IClaimInfo, ITakenError, claimActive, claimAnswer, claimInfo, claimStale, claimTime, claimToken, claimWaitText } from './dutyClaim';
 
 /**
@@ -110,16 +110,19 @@ export function dutyManagers(settings: IAppSettings, kind: string): IPerson[] {
   return (settings.duty && settings.duty.managers && settings.duty.managers[kind]) || [];
 }
 
-function samePerson(p: IPerson, mail: string, myName: string): boolean {
-  return p.email ? p.email.trim().toLowerCase() === mail : p.name.trim() === myName;
+/** 담당자 항목이 나인가(I6): 이메일 있으면 이메일, 이름만이면 같은 이름 규칙(권한: 기본 이름만·누구인지 모르면 불허) */
+function samePerson(p: IPerson, mail: string, myName: string, who?: IMyName): boolean {
+  if (p.email && p.email.trim()) return p.email.trim().toLowerCase() === mail;
+  if (who) return isMeStrict(p.name, who);
+  return p.name.trim() === myName;
 }
 
 /** 이 지도를 맡을 수 있는지(관리자는 언제나). kind를 빼면 어느 지도든 하나라도 */
-export function isDutyManager(cfg: IAppConfig, data: Pick<IAppData, 'me' | 'settings'>, myName: string, kind?: string): boolean {
+export function isDutyManager(cfg: IAppConfig, data: ManagerData, myName: string, kind?: string, who: IMyName | undefined = managerWho(data)): boolean {
   if (isAdmin(cfg, data)) return true;
   const mail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
   const kinds = kind ? [kind] : DUTY_KINDS.map((k) => k.key);
-  return kinds.some((k) => dutyManagers(data.settings, k).some((p) => samePerson(p, mail, myName)));
+  return kinds.some((k) => dutyManagers(data.settings, k).some((p) => samePerson(p, mail, myName, who)));
 }
 
 // ---------------------------------------------------------------- 날짜
@@ -442,6 +445,8 @@ export interface IMyDuty {
   date: string;
   kind: IDutyKind;
   slot: string;
+  /** 같은 이름 선생님이 있는데 칸에 기본 이름만 적혀 두 분 모두에게 보이는 당번(HOMONYM_SHARED_MSG) */
+  shared?: boolean;
 }
 
 const kindIndex = (k: IDutyKind | undefined): number => (k ? DUTY_KINDS.indexOf(k) : 99);
@@ -524,9 +529,14 @@ export function slotOf(day: IDutyDay | undefined, kind: IDutyKind, name: string,
 type IReqDraft = Pick<IDutyRequest, 'kind' | 'date' | 'slot' | 'from' | 'to' | 'swapDate'> & { id?: string };
 
 /** 요청이 건드리는 '선생님·날짜'(같은 지도 안): 요청한 분의 그날, 바꿀 분의 그날, 맞바꾸면 두 분의 맞바꿀 날 */
-function touched(r: IReqDraft): string[] {
+function touched(r: IReqDraft, homonyms: string[] = []): string[] {
   const out: string[] = [];
   const add = (name: string, date: string): void => {
+    // 같은 이름 선생님(괄호만 다름)은 괄호까지 같아야 같은 분: 김영수(국어)·김영수(수학)의 같은 날 요청은 겹치지 않는다(C9)
+    if (date && nameParen(name) && homonyms.indexOf(nameBase(name)) >= 0) {
+      out.push(`${nameKey(name)}|${date}`);
+      return;
+    }
     // sameTeacher와 비슷하게: 괄호·'선생님'을 빼고, 붙여 쓴 전체 이름과 첫 낱말(예: '홍길동 영어' → 홍길동) 둘 다
     const clean = name.replace(/\(.*\)|선생님/g, ' ').trim();
     const first = clean.split(/[\s,/·]+/)[0];
@@ -548,12 +558,13 @@ function touched(r: IReqDraft): string[] {
  * 처리 기다리는 다른 요청 중 이 요청과 겹치는 것(같은 지도에서 같은 선생님의 같은 날을 건드림).
  * 예: B→A 맞바꾸기가 대기 중일 때 C가 A의 같은 날로 맞바꾸기를 요청하면 겹친다.
  */
-export function overlappingRequests(r: IReqDraft, requests: IDutyRequest[]): IDutyRequest[] {
-  const mine = touched(r);
+export function overlappingRequests(r: IReqDraft, requests: IDutyRequest[], homonyms?: string[]): IDutyRequest[] {
   const k = kindOf(r.kind);
   if (!k) return [];
+  const hom = homonyms || homonymBases(requests.concat(r as IDutyRequest).reduce((a, x) => a.concat(x.from || '', x.to || ''), [] as string[]));
+  const mine = touched(r, hom);
   return requests.filter(
-    (x) => isOpenRequest(x) && (!r.id || x.id !== r.id) && kindOf(x.kind) === k && touched(x).some((t) => mine.indexOf(t) >= 0)
+    (x) => isOpenRequest(x) && (!r.id || x.id !== r.id) && kindOf(x.kind) === k && touched(x, hom).some((t) => mine.indexOf(t) >= 0)
   );
 }
 

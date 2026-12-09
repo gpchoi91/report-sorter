@@ -3,7 +3,8 @@ import { audit } from '../services/audit';
 import { Checkbox, DefaultButton, Dialog, DialogFooter, DialogType, Dropdown, IComboBoxOption, IDropdownOption, Link, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { AppComboBox } from './Combo';
-import { IAppData, IAppConfig } from '../services/config';
+import { IAppData, IAppConfig, myClasses } from '../services/config';
+import { myTeacherName } from '../services/names';
 import { Graph } from '../services/graph';
 import { IHomeroom, IStudent, IStudentRef, classKey, currentSchoolYear, isUsableName, sanitizeName, shortName, toStudentId } from '../services/classify';
 import {
@@ -155,6 +156,8 @@ function UploadFlow({
 }: IProps & { onSaved: (year: number, activity: string, r: IClassResult[]) => void }): React.ReactElement {
   const thisYear = currentSchoolYear();
   const [year, setYear] = React.useState<number>(thisYear);
+  // 두 반 담임이면 두 반 모두 '내 반'(담임 알림 미리보기에서 '보내지 않음')
+  const mine = React.useMemo(() => myClasses(data.homerooms, data.me, data.myClass, myTeacherName(data)), [data]);
   /** 고른 학년도 폴더의 반 폴더 이름(활동명 자동완성 조회에서 함께 받음) */
   const [yearFolders, setYearFolders] = React.useState<string[] | undefined>();
   // 3회차 C4: 1~2월에 지난(지금) 학년도 폴더의 담임이 명단 담임과 다르면 명단이 새 학년도로 바뀌었을 수 있다
@@ -730,7 +733,7 @@ function UploadFlow({
                       classOptions={classOptions}
                       onMove={(id, key) => moveItems([id], key)}
                       onRemove={removeItem}
-                      isMine={!!g.hr && !!data.myClass && g.hr.grade === data.myClass.grade && g.hr.cls === data.myClass.cls}
+                      isMine={!!g.hr && mine.some((h) => h.grade === g.hr!.grade && h.cls === g.hr!.cls)}
                     />
                   ))}
                 </div>
@@ -752,7 +755,7 @@ function UploadFlow({
             homerooms={data.homerooms}
             roster={data.students}
             uploader={data.me.displayName}
-            myClass={data.myClass}
+            myClasses={mine}
             notify={notify}
             setNotify={setNotify}
             note={note}
@@ -1534,7 +1537,7 @@ function ChatPreview({
   homerooms,
   roster,
   uploader,
-  myClass,
+  myClasses: mine,
   notify,
   setNotify,
   note,
@@ -1545,7 +1548,8 @@ function ChatPreview({
   homerooms: IHomeroom[];
   roster: IStudent[];
   uploader: string;
-  myClass?: IHomeroom;
+  /** 내가 담임인 반 모두(두 반 담임이면 두 반 다 '보내지 않음') */
+  myClasses: IHomeroom[];
   notify: boolean;
   setNotify: (b: boolean) => void;
   note: string;
@@ -1554,8 +1558,7 @@ function ChatPreview({
 }): React.ReactElement {
   const [pick, setPick] = React.useState<string | undefined>();
   const classes = previewClasses(blocks, homerooms, roster);
-  const isSelf = (x: IPreviewClass): boolean =>
-    !!myClass && !!x.hr && x.hr.grade === myClass.grade && x.hr.cls === myClass.cls;
+  const isSelf = (x: IPreviewClass): boolean => !!x.hr && mine.some((h) => h.grade === x.hr!.grade && h.cls === x.hr!.cls);
   const targets = classes.filter((x) => !isSelf(x));
   const g = classes.find((x) => x.key === pick) || targets[0] || classes[0];
   return (

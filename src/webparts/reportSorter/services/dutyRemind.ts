@@ -1,4 +1,5 @@
 import { Graph, getAllPages } from './graph';
+import { HOMONYM_SENT_BOTH } from './names';
 import { openRemindList } from './remindList';
 import { IAppConfig } from './config';
 import { REMIND_COLUMNS } from './classChange';
@@ -69,6 +70,16 @@ export interface IRemindEntry {
   name: string;
   email?: string;
   desc?: string;
+  /**
+   * 같은 이름 선생님인데 칸에 기본 이름만 적힌 경우: 놓치지 않게 두 분 모두에게 보낸다(과도기 안전).
+   * 메시지 끝에 HOMONYM_SENT_BOTH 한 줄이 붙는다
+   */
+  emails?: string[];
+}
+
+/** 두 분께 함께 보내는 알림의 끝 한 줄 */
+export function withSentBoth(html: string): string {
+  return `${html}<p>${HOMONYM_SENT_BOTH}</p>`;
 }
 
 /**
@@ -86,10 +97,12 @@ export function planReminders(o: {
   ccHtml: (date: string, before: number, entries: IRemindEntry[]) => string;
   /** 쉬는 날인지(알림 날을 셀 때 건너뜀). 없으면 공휴일 표만 */
   off?: (date: string) => boolean;
-}): { items: IRemindFields[]; missing: string[]; past: number } {
+}): { items: IRemindFields[]; missing: string[]; past: number; shared: number } {
   const items: IRemindFields[] = [];
   const missing: string[] = [];
   let past = 0;
+  /** 두 분께 함께 보내는 칸(같은 이름, 기본 이름만) */
+  const sharedCells: string[] = [];
   for (const d of o.days) {
     if (!d.entries.length) continue;
     for (const before of o.befores) {
@@ -99,6 +112,19 @@ export function planReminders(o: {
         continue;
       }
       for (const e of d.entries) {
+        if (!e.email && e.emails && e.emails.length) {
+          if (sharedCells.indexOf(`${d.date}|${e.slot}`) < 0) sharedCells.push(`${d.date}|${e.slot}`);
+          for (const m of e.emails)
+            items.push({
+              Title: remindTitle({ cc: false, kind: o.kind.key, date: d.date, before, rest: e.slot }),
+              NotifyDate: notify,
+              ToEmail: m,
+              Message: withSentBoth(o.html(e, d.date, before)),
+              Sent: false,
+              Sender: o.sender
+            });
+          continue;
+        }
         if (!e.email) {
           if (missing.indexOf(e.name) < 0) missing.push(e.name);
           continue;
@@ -123,7 +149,7 @@ export function planReminders(o: {
         });
     }
   }
-  return { items, missing, past };
+  return { items, missing, past, shared: sharedCells.length };
 }
 
 /**

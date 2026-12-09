@@ -2,7 +2,8 @@ import { IAppConfig } from './config';
 import { findRemindList } from './remindList';
 import { Graph, getAllPages } from './graph';
 import { IScheduleGrid, IScheduleRow, ISlot } from './schedule';
-import { findSameName, homonymBases } from './names';
+import { IMyName, findSameName, homonymBases, mineOf, myNames } from './names';
+import { DUTY_KINDS, IDutyDay, IMyDuty, splitKey } from './duty';
 import { isoDate } from './dates';
 import { offDayOf } from './holidays';
 
@@ -48,6 +49,43 @@ export function myRow(grid: IScheduleGrid | undefined, myName: string, homonyms?
   const names = grid.rows.map((r) => r.name);
   const n = findSameName(names, myName, homonyms || homonymBases(names));
   return n === undefined ? undefined : grid.rows.find((r) => r.name === n);
+}
+
+/**
+ * 보기용 내 줄(오늘 한눈에·시간표): 괄호까지 같은 줄이 있으면 그 줄('mine'), 없고 같은 이름인데 기본 이름만 적힌 줄이 있으면
+ * 두 분 모두에게 보이게 그 줄('shared'). 내가 누구인지 몰라도 기본 이름만 적힌 줄은 보인다.
+ */
+export function myRowView(grid: IScheduleGrid | undefined, who: IMyName, homonyms: string[] = who.homonyms): { row: IScheduleRow; shared: boolean } | undefined {
+  if (!grid) return undefined;
+  if (!who.unknown) {
+    for (const n of myNames(who)) {
+      const r = myRow(grid, n, homonyms);
+      if (r) return { row: r, shared: false };
+    }
+  }
+  const sh = grid.rows.find((r) => mineOf(r.name, who, homonyms) === 'shared');
+  return sh ? { row: sh, shared: true } : undefined;
+}
+
+/**
+ * 보기용 내 당번(오늘 한눈에·내 당번·아침 알림): 같은 이름 선생님이 있는데 칸에 기본 이름만 적혔으면
+ * 놓치지 않게 두 분 모두에게 보이고 shared로 표시한다(과도기 안전). 내가 누구인지 몰라도 그런 칸은 보인다.
+ */
+export function myDutiesView(days: IDutyDay[], who: IMyName, from?: string, homonyms: string[] = who.homonyms): IMyDuty[] {
+  const out: IMyDuty[] = [];
+  for (const d of days) {
+    if (from && d.date < from) continue;
+    const mine: IMyDuty[] = [];
+    for (const key of Object.keys(d.cells)) {
+      const m = mineOf(d.cells[key], who, homonyms);
+      if (!m) continue;
+      const { kind, slot } = splitKey(key);
+      if (kind) mine.push(m === 'shared' ? { date: d.date, kind, slot, shared: true } : { date: d.date, kind, slot });
+    }
+    mine.sort((a, b) => DUTY_KINDS.indexOf(a.kind) - DUTY_KINDS.indexOf(b.kind));
+    out.push(...mine);
+  }
+  return out;
 }
 
 export function slotsOn(row: IScheduleRow | undefined, day: number): ISlot[] {

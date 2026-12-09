@@ -2,7 +2,8 @@ import { Graph, friendlyError, isStatus } from './graph';
 import { IHomeroom, IStudent, shortName } from './classify';
 import { parseHomerooms, parseStudents } from './roster';
 import { loadWorkbook, sheetToRows } from './excelSplit';
-import { buildTimetable, ITimetable, sameTeacher } from './timetable';
+import { buildTimetable, ITimetable } from './timetable';
+import { IMyName, deniedByHomonym, isMeStrict, myTeacherName, resolveMyName } from './names';
 import { IStoreLocation, initUserData, mergeChanged, readJson, readText, stopUserSave, writeJson } from './store';
 import { initAudit, stopAudit } from './audit';
 import { ITexts } from './guides';
@@ -112,7 +113,7 @@ export interface IAppSettings {
   /** 받는 선생님 고르기 › 부서별: 관리자가 정한 부서 › 선생님. 없으면 계정의 부서 */
   deptGroups?: IDeptSetting[];
   /** 같은 이름 선생님 연결표: 괄호 이름('김영수(국어)') → 계정. 담임 명단에 이메일이 없는 분을 관리자가 정한다 */
-  homonyms?: { name: string; email: string }[];
+  homonyms?: { name: string; email: string; account?: string }[];
   /** 선생님 명단 출처(채팅 보내기·담당자 고르기). 없으면 config.teacherGroupMail */
   teacherSource?: ITeacherSource;
   /** 파일 위치(공유 링크). 비우면 config 기본 경로 */
@@ -457,10 +458,6 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
     rosterError = `학생·담임 명단 엑셀을 읽지 못했습니다. ${friendlyError(e)}`;
   }
 
-  const myMail = (me.mail || me.userPrincipalName || '').toLowerCase();
-  const myClass =
-    homerooms.find((h) => h.teacherEmail && h.teacherEmail.toLowerCase() === myMail) ||
-    homerooms.find((h) => !h.teacherEmail && h.teacherName === me.displayName);
 
   // 수업·분반 조회: 실패해도 보고서 기능은 그대로 쓰도록 따로 잡는다
   let timetable: ITimetable | undefined;
@@ -474,6 +471,9 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
   } catch (e) {
     timetableError = (e as Error).message;
   }
+
+  // 내 반: 담임 명단 이메일 먼저, 이름만 적힌 줄은 같은 이름 규칙(누구인지 모르면 넣지 않음)
+  const myClass = myClasses(homerooms, me, undefined, myTeacherName({ homerooms, timetable, settings, me }))[0];
 
   return { driveId, rosterDriveId, homerooms, students, me, myClass, timetable, timetableError, rosterError, settings, settingsLoc };
 }
@@ -668,12 +668,31 @@ export function classChangeManagers(cfg: IAppConfig, settings: IAppSettings): IP
 }
 
 /** 수업 변경 안내를 쓸 수 있는 선생님인지(관리자는 언제나) */
-export function isClassChangeManager(cfg: IAppConfig, data: Pick<IAppData, 'me' | 'settings'>, myName: string): boolean {
+export type ManagerData = Pick<IAppData, 'me' | 'settings'> & Partial<Pick<IAppData, 'homerooms' | 'timetable'>>;
+
+/** 담당자 판정용 나(앱 자료가 있고 같은 이름 선생님이 있을 때만) */
+export function managerWho(data: ManagerData): IMyName | undefined {
+  if (!data.homerooms && !data.timetable) return undefined;
+  const w = myTeacherName({ homerooms: data.homerooms || [], timetable: data.timetable, settings: data.settings, me: data.me });
+  return w.homonyms.length ? w : undefined;
+}
+
+/**
+ * 수업 변경 안내를 쓸 수 있는 선생님인지(관리자는 언제나). 이메일이 있는 항목은 이메일로,
+ * 이름만 적힌 항목은 같은 이름 규칙(I6, 권한이라 엄격하게: 기본 이름만이거나 내가 누구인지 모르면 허용하지 않음)
+ */
+export function isClassChangeManager(cfg: IAppConfig, data: ManagerData, myName: string, who: IMyName | undefined = managerWho(data)): boolean {
   if (isAdmin(cfg, data)) return true;
   const mail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
   return classChangeManagers(cfg, data.settings).some((p) =>
-    p.email ? p.email.trim().toLowerCase() === mail : p.name.trim() === myName
+    p.email && p.email.trim() ? p.email.trim().toLowerCase() === mail : who ? isMeStrict(p.name, who) : p.name.trim() === myName
   );
+}
+
+/** 이름만 적힌 수업 변경 담당자 항목이 같은 이름 때문에 나인지 정하지 못한 것(안내용: HOMONYM_DENY_MSG) */
+export function classChangeManagerDenied(cfg: IAppConfig, data: ManagerData, myName: string, who: IMyName | undefined = managerWho(data)): boolean {
+  if (!who || isClassChangeManager(cfg, data, myName, who)) return false;
+  return classChangeManagers(cfg, data.settings).some((p) => !(p.email || '').trim() && deniedByHomonym(p.name, who));
 }
 
 /** 지금 학적변동 입력 담당자(지정 전이면 빈 목록 → 관리자만) */
@@ -763,18 +782,29 @@ export function enrollHiddenFields(settings: Pick<IAppSettings, 'enrollment'> | 
 }
 
 /**
- * 내가 담임인 반 모두(1.62.0: 두 반 담임). 담임 명단의 이메일이 같은 반 + 이메일 없는 줄은 이름이 같은 반.
- * 첫 반은 loadData의 myClass와 같다(기존 호출 호환). 이름 비교는 공통 함수(sameTeacher)를 쓴다.
+ * 내가 담임인 반 모두(1.62.0: 두 반 담임). 담임 명단의 이메일이 같은 반을 먼저, 그다음 이메일 없는 줄은 이름이 나인 반.
+ * 이름 줄은 권한 규칙(isMeStrict): 같은 이름 선생님이 있으면 괄호 이름까지 같아야 하고, 내가 누구인지 모르면(unknown) 이름만 적힌 줄은 넣지 않는다
+ * (그 반의 미제출 취소·zip을 남이 쓰지 않게). who를 안 주면 담임 명단만으로 '나'를 정한다.
+ * 첫 반은 loadData의 myClass와 같다(기존 호출 호환).
  */
-export function myClasses(homerooms: IHomeroom[], me: { displayName: string; mail?: string; userPrincipalName?: string }, myClass?: IHomeroom): IHomeroom[] {
-  const mail = (me.mail || me.userPrincipalName || '').toLowerCase();
-  const name = shortName(me.displayName || '');
+export function myClasses(
+  homerooms: IHomeroom[],
+  me: { displayName: string; mail?: string; userPrincipalName?: string },
+  myClass?: IHomeroom,
+  who: IMyName = resolveMyName(me, [], homerooms)
+): IHomeroom[] {
+  const mail = (me.mail || me.userPrincipalName || '').trim().toLowerCase();
   const out: IHomeroom[] = myClass ? [myClass] : [];
   const has = (h: IHomeroom): boolean => out.some((x) => x.grade === h.grade && x.cls === h.cls);
-  const byMail = homerooms.filter((h) => !!mail && !!h.teacherEmail && h.teacherEmail.toLowerCase() === mail);
-  const byName = homerooms.filter((h) => !h.teacherEmail && !!name && (h.teacherName === me.displayName || sameTeacher(h.teacherName, name)));
+  const byMail = homerooms.filter((h) => !!mail && !!h.teacherEmail && h.teacherEmail.trim().toLowerCase() === mail);
+  const byName = homerooms.filter((h) => !(h.teacherEmail || '').trim() && isMeStrict(h.teacherName, who));
   [...byMail, ...byName].forEach((h) => {
     if (!has(h)) out.push(h);
   });
   return out;
+}
+
+/** 이메일 없이 이름만 적힌 담임 줄 가운데 같은 이름 때문에 내 반인지 정하지 못한 줄(안내용) */
+export function homonymDeniedClasses(homerooms: IHomeroom[], who: IMyName): IHomeroom[] {
+  return homerooms.filter((h) => !(h.teacherEmail || '').trim() && deniedByHomonym(h.teacherName, who));
 }

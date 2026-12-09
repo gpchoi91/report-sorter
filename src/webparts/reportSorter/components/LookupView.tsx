@@ -15,7 +15,7 @@ import {
   teacherText
 } from '../services/timetable';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
-import { HOMONYM_ME_MSG, myTeacherName, sameName } from '../services/names';
+import { HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, mineOf, myTeacherName } from '../services/names';
 import { copyText, useCopyFallback } from './Confirm';
 import { IRollRow, buildRollbook } from '../services/rollbook';
 import { XLSX_TYPE, safeFileName, saveBlob } from '../services/download';
@@ -125,7 +125,9 @@ export function LookupView(props: IProps): React.ReactElement {
   const [cCls, setCCls] = React.useState<number>(data.myClass?.cls || 1);
   const [cView, setCView] = React.useState<'courses' | 'grid'>('grid');
   // 분반 명단
-  const myCourses = React.useMemo(() => (tt ? tt.courses.filter((c) => !me.unknown && sameName(c.teacher, myName, me.homonyms)) : []), [tt, me]);
+  // 기본 이름만 적힌 같은 이름 수업은 놓치지 않게 두 분 모두에게 보인다(과도기 안전, 위에 안내 한 줄)
+  const myCourses = React.useMemo(() => (tt ? tt.courses.filter((c) => !!mineOf(c.teacher, me)) : []), [tt, me]);
+  const sharedCourses = React.useMemo(() => myCourses.filter((c) => mineOf(c.teacher, me) === 'shared').length, [myCourses, me]);
   const [mine, setMine] = React.useState<boolean>(myCourses.length > 0);
   const [kGrade, setKGrade] = React.useState<number>(myCourses.length ? myCourses[0].grade : data.myClass?.grade || 2);
   const [kBlock, setKBlock] = React.useState<string>('');
@@ -184,9 +186,14 @@ export function LookupView(props: IProps): React.ReactElement {
       </div>
       <Guide id="lookup" />
 
-      {me.unknown && (
+      {(me.unknown || sharedCourses > 0) && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-          {HOMONYM_ME_MSG}
+          {me.unknown && <div>{HOMONYM_ME_MSG}</div>}
+          {sharedCourses > 0 && (
+            <div>
+              내 수업 가운데 {sharedCourses}개는 교사 칸에 기본 이름만 적혀 있습니다. {HOMONYM_SHARED_MSG}
+            </div>
+          )}
         </MessageBar>
       )}
       {tt.warnings.length > 0 && (
@@ -246,6 +253,7 @@ export function LookupView(props: IProps): React.ReactElement {
           <CourseTab
             tt={tt}
             myCourses={myCourses}
+            shared={(c) => mineOf(c.teacher, me) === 'shared'}
             myName={myName}
             mine={mine}
             setMine={setMine}
@@ -613,6 +621,8 @@ function ClassTab(props: {
 function CourseTab(props: {
   tt: ITimetable;
   myCourses: ICourse[];
+  /** 기본 이름만 적힌 같은 이름 수업(두 분 모두에게 보임) */
+  shared?: (c: ICourse) => boolean;
   myName: string;
   mine: boolean;
   setMine: (v: boolean) => void;
@@ -693,6 +703,7 @@ function CourseTab(props: {
                   {props.mine && `${c.grade}학년 · `}
                   {c.section ? `${c.section}반 · ` : ''}
                   {teacherText(c)}
+                  {props.mine && props.shared && props.shared(c) && <span title={HOMONYM_SHARED_MSG}> {HOMONYM_TAG}</span>}
                 </span>
               </span>
               <span className={styles.countPill}>{c.students.length}명</span>
