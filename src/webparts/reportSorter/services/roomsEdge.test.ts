@@ -1,0 +1,337 @@
+/* eslint-disable @typescript-eslint/no-explicit-any, require-atomic-updates */
+import { RoomStore, RoomConflict, IBooking, bookingNoticeHtml, mondayOf, repeatDates, isPastSlot, periodEnd, bookableError, sameEmail } from './rooms';
+import { shortStamp } from './dates';
+import { offDayOf } from './holidays';
+import { TextEncoder as TE, TextDecoder as TD } from 'util';
+
+Object.assign(global, { TextEncoder: TE, TextDecoder: TD });
+
+/** 메모리 속 가짜 Graph: 파일 + eTag, If-Match 검사, conflictBehavior=fail, 읽기 사이에 끼어들기 */
+class FakeGraph {
+  public files: { [rel: string]: { id: string; etag: number; body: string } } = {};
+  public ifMatch400 = false;
+  public always412 = false;
+  public noEtag = false;
+  public hook?: () => Promise<void>;
+  private n = 0;
+  private relOf(path: string): string {
+    return path.replace(/^.*?特/, '特');
+  }
+  public async getItemByPath(_d: string, path: string): Promise<any> {
+    const rel = path.replace(/^[^/]+\//, '');
+    const f = this.files[rel];
+    return f ? { id: f.id, name: rel, eTag: this.noEtag ? undefined : String(f.etag), rel } : undefined;
+  }
+  public async childAt(d: string, _f: string, rel: string): Promise<any> {
+    return this.getItemByPath(d, 'x/' + rel);
+  }
+  public async downloadItem(it: any): Promise<ArrayBuffer> {
+    const f = this.files[it.rel];
+    const b = new TextEncoder().encode(f.body);
+    if (this.hook) await this.hook();
+    return Uint8Array.from(b).buffer as ArrayBuffer; // 테스트 영역의 ArrayBuffer(instanceof 통과)
+  }
+  public async upload(_d: string, path: string, data: ArrayBuffer, conflict: string): Promise<any> {
+    const rel = path.replace(/^[^/]+\//, '');
+    if (conflict === 'fail' && this.files[rel]) throw Object.assign(new Error('exists'), { status: 409 });
+    this.files[rel] = { id: 'id' + ++this.n, etag: 1, body: new TextDecoder().decode(data) };
+    return { id: this.files[rel].id };
+  }
+  public async uploadIn(): Promise<any> {
+    throw new Error('not used');
+  }
+  public async call(_m: string, url: string, body: ArrayBuffer, headers?: { [k: string]: string }): Promise<any> {
+    const id = url.split('/items/')[1].split('/')[0];
+    const rel = Object.keys(this.files).filter((k) => this.files[k].id === id)[0];
+    if (this.always412) throw Object.assign(new Error('precondition'), { status: 412 });
+    if (headers && headers['If-Match']) {
+      if (this.ifMatch400) throw Object.assign(new Error('bad'), { status: 400 });
+      const f = this.files[rel];
+      if (headers['If-Match'] !== '*' && headers['If-Match'] !== String(f.etag)) throw Object.assign(new Error('precondition'), { status: 412 });
+    }
+    const f = this.files[rel];
+    f.body = new TextDecoder().decode(body);
+    f.etag++;
+    return {};
+  }
+}
+const mk = (g: FakeGraph): RoomStore => {
+  const s = new RoomStore(g as any, { driveId: 'd', path: 'x' } as any);
+  s.today = () => '2026-12-09'; // 날짜가 지나도 테스트가 그대로 돌게
+  return s;
+};
+const B = (by: string, email: string, what = '', at = '2026-12-09T01:00:00.000Z'): IBooking => ({ by, byEmail: email, what, at });
+const A = B('김하늘', 'a@s.kr', '과학');
+const Bk = B('이바다', 'b@s.kr', '실험');
+
+jest.setTimeout(30000);
+
+describe('특별실 예약 오류 상황', () => {
+  it('01 두 교사가 같은 칸을 동시에 예약 → 한 명만 성공(안 남)', async () => {
+    const g = new FakeGraph();
+    const s = mk(g);
+    await s.book('r1', '2026-12-10', 3, B('x', 'x@s.kr')); // 파일을 먼저 만들어 둔다
+    await s.cancel('r1', '2026-12-10', 3);
+    const res = await Promise.all([s.book('r1', '2026-12-10', 4, A).then(() => 'A'), s.book('r1', '2026-12-10', 4, Bk).then(() => 'B')].map((p) => p.catch((e) => (e instanceof RoomConflict ? 'conflict' : 'err:' + e.message))));
+    expect(res.filter((x) => x === 'conflict').length).toBe(1);
+    expect(res.filter((x) => x === 'A' || x === 'B').length).toBe(1);
+  });
+
+  it('02 파일이 아직 없을 때(새 주) 동시에 첫 예약 → 409 재시도로 한 명만', async () => {
+    const g = new FakeGraph();
+    const s = mk(g);
+    const res = await Promise.all([s.book('r1', '2026-12-14', 1, A).then(() => 'A'), s.book('r1', '2026-12-14', 1, Bk).then(() => 'B')].map((p) => p.catch((e) => (e instanceof RoomConflict ? 'conflict' : 'err:' + e.message))));
+    expect(res.sort()).toEqual(expect.arrayContaining(['conflict']));
+  });
+
+  it('03 읽는 사이 다른 사람이 끼어들어도 서로 다른 칸 둘 다 남는다', async () => {
+    const g = new FakeGraph();
+    const s = mk(g);
+    await s.book('r1', '2026-12-10', 1, A);
+    let first = true;
+    g.hook = async () => {
+      if (first) {
+        first = false;
+        g.hook = undefined;
+        await s.book('r1', '2026-12-10', 2, Bk);
+      }
+    };
+    await s.book('r1', '2026-12-10', 3, A);
+    const w = await s.week('r1', '2026-12-07');
+    expect(Object.keys(w.slots).sort()).toEqual(['2026-12-10|1', '2026-12-10|2', '2026-12-10|3']);
+  });
+
+  it('04 관리자가 낡은 화면에서 남의 예약 취소 → 그사이 새로 예약한 다른 사람 예약은 지우지 않음', async () => {
+    const g = new FakeGraph();
+    const s = mk(g);
+    await s.book('r1', '2026-12-10', 2, A); // 관리자가 화면에서 본 상태: 김하늘 예약
+    await s.cancel('r1', '2026-12-10', 2, { byEmail: 'a@s.kr', at: A.at }); // 김하늘이 스스로 취소
+    await s.book('r1', '2026-12-10', 2, Bk); // 이바다가 새로 예약
+    const r = await s.cancel('r1', '2026-12-10', 2, { byEmail: A.byEmail, at: A.at }); // 관리자 화면은 아직 김하늘 예약
+    expect(r.removed).toBe(false);
+    const w = await s.week('r1', '2026-12-07');
+    expect(w.slots['2026-12-10|2'].by).toBe('이바다');
+  });
+
+  it('04b 같은 분이 다시 잡은 예약(예약 시각이 다름)도 낡은 화면에서는 지우지 않음', async () => {
+    const g = new FakeGraph();
+    const s = mk(g);
+    await s.book('r1', '2026-12-10', 2, A);
+    await s.book('r1', '2026-12-10', 2, B('김하늘', 'a@s.kr', '다시', '2026-12-09T03:00:00.000Z'));
+    const r = await s.cancel('r1', '2026-12-10', 2, { byEmail: A.byEmail, at: A.at });
+    expect(r.removed).toBe(false);
+    const ok = await s.cancel('r1', '2026-12-10', 2, { byEmail: 'a@s.kr', at: '2026-12-09T03:00:00.000Z' });
+    expect(ok.removed).toBe(true);
+  });
+
+  it('05 남의 예약 취소 시도(메일 불일치) → 지우지 않고 removed=false로 알림', async () => {
+    const g = new FakeGraph();
+    const s = mk(g);
+    await s.book('r1', '2026-12-10', 2, A);
+    const before = await s.week('r1', '2026-12-07');
+    const w = await s.cancel('r1', '2026-12-10', 2, { byEmail: 'b@s.kr' });
+    expect(w.slots['2026-12-10|2']).toBeDefined();
+    expect(before.slots['2026-12-10|2']).toBeDefined();
+    expect(w.removed).toBe(false);
+    const mine = await s.cancel('r1', '2026-12-10', 2, { byEmail: 'a@s.kr', at: A.at });
+    expect(mine.removed).toBe(true);
+  });
+
+  it('06 서비스가 주말·지난 날 예약을 거부(공휴일은 경고만 하고 예약됨)', async () => {
+    const g = new FakeGraph();
+    const s = mk(g);
+    await expect(s.book('r1', '2026-12-12', 1, A)).rejects.toThrow('주말'); // 토요일
+    await expect(s.book('r1', '2020-01-01', 1, A)).rejects.toThrow('지난 날'); // 과거
+    await expect(s.bookAll('r1', [{ date: '2026-12-10', period: 1 }, { date: '2026-12-13', period: 1 }], A)).rejects.toThrow('주말');
+    await s.book('r1', '2026-12-25', 1, A); // 성탄절(금): 화면에서 경고, 예약은 됨
+    await s.book('r1', '2026-12-09', 1, A); // 오늘은 됨
+    expect(Object.keys(g.files).length).toBe(2);
+    const w = await s.week('r1', mondayOf('2026-12-12'));
+    expect(w.slots['2026-12-12|1']).toBeUndefined();
+    expect(bookableError('2026-12-10', '2026-12-09')).toBeUndefined();
+  });
+
+  it('07 매주 반복은 공휴일을 그대로 포함(화면이 offDayOf로 경고)', () => {
+    const dates = repeatDates('2026-12-25', 4).concat(repeatDates('2026-12-29', 16));
+    const off = dates.filter((d) => offDayOf(d)).map((d) => (offDayOf(d) as { note: string }).note);
+    expect(off).toEqual(expect.arrayContaining(['성탄절']));
+    expect(off.length).toBeGreaterThan(0);
+  });
+
+  it('08 bookAll 되돌리기는 덮어쓴 내 기존 예약을 원래 값으로 복원', async () => {
+    const g = new FakeGraph();
+    const s = mk(g);
+    const old = B('김하늘', 'a@s.kr', '기존 예약 보존해야 함', '2026-12-01T00:00:00.000Z');
+    await s.book('r1', '2026-12-10', 2, old); // 12월 둘째 주에 내 예약
+    // 다음 주 칸에는 다른 사람 예약이 있는데 findClashes 이후에 생긴 상황을 만든다
+    const nw = B('김하늘', 'a@s.kr', '새 예약', '2026-12-09T05:00:00.000Z');
+    let once = true;
+    const origWeek = s.week.bind(s);
+    (s as any).week = async (r: string, w: string) => {
+      const x = await origWeek(r, w);
+      if (once) {
+        once = false;
+        await s.book('r1', '2026-12-17', 2, Bk); // 사전 확인 뒤에 이바다가 다음 주 칸을 잡음
+      }
+      return x;
+    };
+    const r = await s.bookAll('r1', [{ date: '2026-12-10', period: 2 }, { date: '2026-12-17', period: 2 }], nw);
+    expect(r.clashes.length).toBe(1);
+    const w = await s.week('r1', '2026-12-07');
+    expect(w.slots['2026-12-10|2']).toBeDefined(); // 기대: 원래 내 예약은 그대로
+    expect(w.slots['2026-12-10|2'].what).toBe('기존 예약 보존해야 함');
+  });
+
+  it('09 같은 사람이 같은 칸을 두 번 예약(두 번 클릭) → 에러 없이 덮어씀(안 남, 내용만 바뀜)', async () => {
+    const g = new FakeGraph();
+    const s = mk(g);
+    await s.book('r1', '2026-12-10', 2, B('김하늘', 'a@s.kr', '첫번째'));
+    await s.book('r1', '2026-12-10', 2, B('김하늘', 'a@s.kr', '두번째'));
+    const w = await s.week('r1', '2026-12-07');
+    expect(w.slots['2026-12-10|2'].what).toBe('두번째');
+  });
+
+  it('10 메일·UPN이 모두 비어 있는 계정(byEmail "")끼리는 같은 사람으로 보지 않음', async () => {
+    const g = new FakeGraph();
+    const s = mk(g);
+    await s.book('r1', '2026-12-10', 2, B('김하늘', '', '하늘'));
+    await expect(s.book('r1', '2026-12-10', 2, B('이바다', '', '바다'))).rejects.toBeInstanceOf(RoomConflict);
+  });
+
+  it('11 대소문자만 다른 이메일은 같은 사람', async () => {
+    const g = new FakeGraph();
+    const s = mk(g);
+    await s.book('r1', '2026-12-10', 2, B('김하늘', 'Kim@S.kr', '대문자 저장'));
+    await s.book('r1', '2026-12-10', 2, B('김하늘', 'kim@s.kr', '같은 사람'));
+    const w = await s.week('r1', '2026-12-07');
+    expect(w.slots['2026-12-10|2'].what).toBe('같은 사람');
+    expect(sameEmail('', '')).toBe(false);
+  });
+
+  it('12 If-Match를 400으로 거부하는 환경: 저장 직전 다시 읽어 비교하므로 끼어든 예약이 남는다', async () => {
+    const g = new FakeGraph();
+    const s = mk(g);
+    await s.book('r1', '2026-12-10', 1, A);
+    g.ifMatch400 = true;
+    let first = true;
+    g.hook = async () => {
+      if (first) {
+        first = false;
+        g.hook = undefined;
+        await s.book('r1', '2026-12-10', 2, Bk);
+      }
+    };
+    await s.book('r1', '2026-12-10', 3, A); // 읽은 뒤 이바다가 끼어듦
+    const w = await s.week('r1', '2026-12-07');
+    expect(Object.keys(w.slots).sort()).toEqual(['2026-12-10|1', '2026-12-10|2', '2026-12-10|3']);
+  });
+
+  it('13 eTag가 없는 응답이어도 저장 직전 다시 읽어 비교하므로 끼어든 예약이 남는다', async () => {
+    const g = new FakeGraph();
+    const s = mk(g);
+    await s.book('r1', '2026-12-10', 1, A);
+    g.noEtag = true;
+    let first = true;
+    g.hook = async () => {
+      if (first) {
+        first = false;
+        g.hook = undefined;
+        await s.book('r1', '2026-12-10', 2, Bk);
+      }
+    };
+    await s.book('r1', '2026-12-10', 3, A);
+    const w = await s.week('r1', '2026-12-07');
+    expect(Object.keys(w.slots).sort()).toEqual(['2026-12-10|1', '2026-12-10|2', '2026-12-10|3']);
+  });
+
+  it('14 계속 412 → 5번 뒤 안내 문구와 걸린 시간', async () => {
+    const g = new FakeGraph();
+    const s = mk(g);
+    await s.book('r1', '2026-12-10', 1, A);
+    g.always412 = true;
+    const t = Date.now();
+    await expect(s.book('r1', '2026-12-10', 2, Bk)).rejects.toThrow('다른 선생님이 같은 주를 동시에 고치고 있습니다');
+    expect(Date.now() - t).toBeLessThan(5000);
+  });
+
+  it('15 주 파일이 비었으면 빈 주로 보고 다시 예약 가능, 깨졌으면 한국어 안내', async () => {
+    const g = new FakeGraph();
+    const s = mk(g);
+    await s.book('r1', '2026-12-10', 1, A);
+    const key = Object.keys(g.files)[0];
+    g.files[key].body = '';
+    expect((await s.week('r1', '2026-12-07')).slots).toEqual({});
+    await s.book('r1', '2026-12-10', 2, Bk);
+    expect(Object.keys((await s.week('r1', '2026-12-07')).slots)).toEqual(['2026-12-10|2']);
+    g.files[key].body = '{"slots":{"2026-12-';
+    await expect(s.week('r1', '2026-12-07')).rejects.toThrow('예약 파일이 손상');
+  });
+
+  it('16 주 파일 slots가 null/배열이어도 죽지 않음', async () => {
+    const g = new FakeGraph();
+    const s = mk(g);
+    await s.book('r1', '2026-12-10', 1, A);
+    const key = Object.keys(g.files)[0];
+    g.files[key].body = '{"slots":null}';
+    const w = await s.week('r1', '2026-12-07');
+    expect(w.slots).toEqual({});
+  });
+
+  it('17 일요일·월요일 경계 mondayOf, 연말·연초·윤년', () => {
+    expect(mondayOf('2026-12-13')).toBe('2026-12-07'); // 일
+    expect(mondayOf('2027-01-03')).toBe('2026-12-28');
+    expect(mondayOf('2028-02-29')).toBe('2028-02-28');
+    expect(mondayOf('2026-10-25')).toBe('2026-10-19');
+  });
+
+  it('18 예약 시각은 이 기기 시각으로 보여 준다(UTC 문자열을 그대로 자르지 않음)', () => {
+    const local = new Date(2026, 11, 9, 0, 30); // 이 기기 시각 12/9 00:30
+    expect(shortStamp(new Date(local.toISOString()))).toBe('12/9 00:30');
+  });
+
+  it('19 안내 채팅: 용도·덧붙인 말의 HTML은 이스케이프, 교시 정렬', () => {
+    const h = bookingNoticeHtml({
+      room: '과학실<1>',
+      by: '김"하늘',
+      what: '<script>x</script>',
+      slots: [{ date: '2026-12-10', period: 10 }, { date: '2026-12-10', period: 2 }],
+      dayLabel: (d) => d,
+      note: '<b>줄\n바꿈</b>',
+      appName: '앱',
+      link: 'https://x/?a=1&b="2"'
+    });
+    expect(h).not.toContain('<script>');
+    expect(h).toContain('2·10교시');
+    expect(h).toContain('&lt;b&gt;줄<br>바꿈');
+  });
+
+  it('20 취소: 없는 칸 취소는 저장 없이 통과(안 남)', async () => {
+    const g = new FakeGraph();
+    const s = mk(g);
+    const w = await s.cancel('r1', '2026-12-10', 2, { byEmail: 'a@s.kr' });
+    expect(w.slots).toEqual({});
+    expect(w.removed).toBe(false);
+    expect(Object.keys(g.files).length).toBe(0);
+  });
+
+  it('22 연속 교시 일부 겹침: bookAll은 하나도 저장하지 않음(안 남)', async () => {
+    const g = new FakeGraph();
+    const s = mk(g);
+    await s.book('r1', '2026-12-10', 3, Bk);
+    const r = await s.bookAll('r1', [{ date: '2026-12-10', period: 2 }, { date: '2026-12-10', period: 3 }, { date: '2026-12-10', period: 4 }], A);
+    expect(r.ok).toEqual([]);
+    expect(r.clashes.length).toBe(1);
+    const w = await s.week('r1', '2026-12-07');
+    expect(Object.keys(w.slots)).toEqual(['2026-12-10|3']);
+  });
+
+  it('23 지난 교시: 지난 날, 오늘 끝난 교시는 지남, 오늘 남은 교시·앞날은 아님', () => {
+    const now = new Date(2026, 11, 9, 11, 0); // 12/9 11:00
+    expect(isPastSlot('2026-12-08', 7, now)).toBe(true);
+    expect(isPastSlot('2026-12-09', 1, now)).toBe(true); // 09:40 끝
+    expect(isPastSlot('2026-12-09', 3, now)).toBe(false); // 11:40 끝
+    expect(isPastSlot('2026-12-10', 1, now)).toBe(false);
+    expect(periodEnd(1, { list: [], periodEnds: ['9:30'] })).toBe('09:30');
+    expect(periodEnd(12)).toBe('19:30');
+  });
+});

@@ -957,6 +957,10 @@ button.slotRoom, button.slotTeacher { color: var(--rs-accent); cursor: pointer; 
 .roomWho { display: block; font-size: 13px; font-weight: 700; }
 .roomWhat { display: block; font-size: 11px; color: var(--rs-muted); word-break: keep-all; line-height: 1.25; }
 .roomX { border: 0; background: none; color: var(--rs-bad); cursor: pointer; font-size: 11px; padding: 0; margin-top: 2px; }
+/* '1교시'가 '1교 시'로 갈라지지 않게 */
+.roomPeriod { white-space: nowrap; }
+/* 지난 칸·오늘 끝난 교시 */
+.weekTable td.roomPast { background: var(--rs-sub); opacity: .55; }
 
 /* ---------------- 수업·분반 조회 2단계 ---------------- */
 .ttGrid {

@@ -13,9 +13,10 @@ import {
 import styles from './ReportSorter.module.scss';
 import { reorder, useDragSort } from './DragSort';
 import { IAppConfig, IAppData, IAppSettings, isAdmin, saveSettingsAs } from '../services/config';
-import { Graph } from '../services/graph';
+import { Graph, friendlyError } from '../services/graph';
 import { shortName } from '../services/classify';
-import { isoDate } from '../services/dates';
+import { isoDate, shortStamp } from '../services/dates';
+import { offDayOf } from '../services/holidays';
 import { audit } from '../services/audit';
 import { addDays, dayLabel, shortDay } from '../services/duty';
 import { pool } from '../services/circular';
@@ -28,6 +29,8 @@ import {
   newRoomId,
   periodsOf,
   bookingNoticeHtml,
+  isPastSlot,
+  sameEmail,
   slotKey,
   splitSlot
 } from '../services/rooms';
@@ -50,6 +53,14 @@ interface IProps {
 type Tab = 'book' | 'mine' | 'setup';
 const DOW = ['월', '화', '수', '목', '금'];
 const REPEAT = [1, 2, 4, 8, 12, 16];
+/** 내 예약 탭·특별실 빼기 때 살펴보는 주 수(가장 긴 반복 + 1주) */
+const MINE_WEEKS = REPEAT[REPEAT.length - 1] + 1;
+
+/** 예약한 시각(저장은 UTC) → 이 기기 시각 'M/D HH:mm' */
+const stampOf = (at?: string): string => {
+  const d = at ? new Date(at) : undefined;
+  return d && !isNaN(d.getTime()) ? shortStamp(d) : '';
+};
 
 export function RoomsView(props: IProps): React.ReactElement {
   const { data, graph, config } = props;
@@ -101,29 +112,43 @@ function BookTab(p: ITabProps & { admin: boolean }): React.ReactElement {
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [ask, askEl] = useConfirm();
   const room = rooms.find((r) => r.id === roomId) || rooms[0];
-  const periods = periodsOf(p.data.settings.rooms);
+  const roomSet = p.data.settings.rooms;
+  const periods = periodsOf(roomSet);
   const dates = [0, 1, 2, 3, 4].map((i) => addDays(week, i));
+  const now = new Date();
 
+  // 특별실·주를 빠르게 바꾸면 늦게 온 옛 응답은 버린다(마지막 요청만 반영)
+  const reqRef = React.useRef(0);
   const load = React.useCallback(() => {
+    const n = ++reqRef.current;
     setErr(undefined);
     setData(undefined);
     store
       .week(room.id, week)
-      .then(setData)
-      .catch((e: Error) => setErr(e.message));
+      .then((w) => n === reqRef.current && setData(w))
+      .catch((e) => n === reqRef.current && setErr(friendlyError(e)));
   }, [store, room.id, week]);
   React.useEffect(load, [load]);
+  /** 지금 고른 특별실·주의 표일 때만 보여 준다 */
+  const shown = data && data.room === room.id && data.week === week ? data : undefined;
+  /** 교시 수를 줄였어도 이미 잡힌 뒤 교시 예약은 보이게 */
+  const rowCount = Math.max(periods, ...Object.keys((shown && shown.slots) || {}).map((k) => splitSlot(k).period || 0));
 
   const cancel = async (date: string, period: number, b: IBooking): Promise<void> => {
-    const mine = b.byEmail === me.email;
+    const mine = sameEmail(b.byEmail, me.email);
     if (!(await ask(`${room.name} ${dayLabel(date)} ${period}교시 예약${mine ? '' : `(${b.by} 선생님)`}을 취소할까요?`, '예약 취소'))) return;
     try {
-      const w = await store.cancel(room.id, date, period, mine ? me.email : undefined);
-      setData(w);
+      // 화면에서 본 그 예약일 때만 지운다(그사이 다른 분이 새로 잡았으면 지우지 않음)
+      const w = await store.cancel(room.id, date, period, { byEmail: b.byEmail, at: b.at });
+      if (w.room === room.id && w.week === week) setData(w);
+      if (!w.removed) {
+        setMsg({ ok: false, text: '이미 취소됐거나 그사이 다른 선생님 예약으로 바뀌었습니다. 표를 새로 불러왔으니 다시 확인해 주세요.' });
+        return;
+      }
       audit('rooms', '특별실 예약 취소', 1, `${room.name} ${date} ${period}교시`);
       setMsg({ ok: true, text: `${dayLabel(date)} ${period}교시 예약을 취소했습니다.` });
     } catch (e) {
-      setMsg({ ok: false, text: (e as Error).message });
+      setMsg({ ok: false, text: friendlyError(e) });
     }
   };
 
@@ -156,6 +181,11 @@ function BookTab(p: ITabProps & { admin: boolean }): React.ReactElement {
         </button>
       </div>
       {room.desc && <p className={styles.muted}>{room.desc}</p>}
+      {!me.email && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          내 계정에 메일 주소가 없어 예약할 수 없습니다. 관리자에게 알려 주세요.
+        </MessageBar>
+      )}
       {msg && (
         <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.warning} isMultiline onDismiss={() => setMsg(undefined)}>
           {msg.text}
@@ -166,8 +196,8 @@ function BookTab(p: ITabProps & { admin: boolean }): React.ReactElement {
           예약을 읽지 못했습니다: {err} <Link onClick={load}>다시 시도</Link>
         </MessageBar>
       )}
-      {!data && !err && <Spinner size={SpinnerSize.medium} label="예약을 불러오는 중..." />}
-      {data && (
+      {!shown && !err && <Spinner size={SpinnerSize.medium} label="예약을 불러오는 중..." />}
+      {shown && (
         <div className={styles.tableWrap}>
           <table className={styles.weekTable}>
             <thead>
@@ -182,16 +212,17 @@ function BookTab(p: ITabProps & { admin: boolean }): React.ReactElement {
               </tr>
             </thead>
             <tbody>
-              {Array.from({ length: periods }, (_, i) => i + 1).map((per) => (
+              {Array.from({ length: rowCount }, (_, i) => i + 1).map((per) => (
                 <tr key={per}>
-                  <th className={styles.periodCell}>{per}교시</th>
+                  <th className={`${styles.periodCell} ${styles.roomPeriod}`}>{per}교시</th>
                   {dates.map((d) => {
-                    const b = data.slots[slotKey(d, per)];
-                    const past = d < today;
+                    const b = shown.slots[slotKey(d, per)];
+                    // 지난 날, 오늘 이미 끝난 교시
+                    const past = isPastSlot(d, per, now, roomSet);
                     if (b) {
-                      const mine = b.byEmail === me.email;
+                      const mine = sameEmail(b.byEmail, me.email);
                       return (
-                        <td key={d} className={mine ? styles.roomMine : styles.roomTaken} title={`예약: ${b.at ? b.at.slice(0, 16).replace('T', ' ') : ''}`}>
+                        <td key={d} className={mine ? styles.roomMine : styles.roomTaken} title={`예약한 때: ${stampOf(b.at)}`}>
                           <span className={styles.roomWho}>{b.by}</span>
                           {b.what && <span className={styles.roomWhat}>{b.what}</span>}
                           {!past && (mine || p.admin) && (
@@ -202,7 +233,8 @@ function BookTab(p: ITabProps & { admin: boolean }): React.ReactElement {
                         </td>
                       );
                     }
-                    if (past) return <td key={d} />;
+                    // 지난 칸, 줄인 교시(예약만 보여 줌), 메일 없는 계정은 예약 단추 없음
+                    if (past || per > periods || !me.email) return <td key={d} className={past ? styles.roomPast : ''} />;
                     return (
                       <td key={d} className={styles.roomFree}>
                         <button type="button" className={styles.roomAddBtn} onClick={() => setPick({ date: d, period: per })} aria-label={`${dayLabel(d)} ${per}교시 예약`}>
@@ -217,15 +249,16 @@ function BookTab(p: ITabProps & { admin: boolean }): React.ReactElement {
           </table>
         </div>
       )}
-      {pick && data && (
+      {shown && <p className={styles.muted} style={{ fontSize: 12 }}>오늘 이미 끝난 교시는 예약할 수 없습니다.</p>}
+      {pick && shown && (
         <BookDialog
           {...p}
           room={room}
           periods={periods}
-          week={data}
+          week={shown}
           at={pick}
           onDone={(w, text, ok) => {
-            if (w) setData(w);
+            if (w && w.room === room.id && w.week === week) setData(w);
             else load();
             setMsg({ ok, text });
             setPick(undefined);
@@ -257,7 +290,8 @@ function BookDialog(
   const atDay = Math.round((Date.parse(`${at.date}T00:00:00`) - Date.parse(`${mon}T00:00:00`)) / 86400000);
   const cellKey = (d: number, per: number): string => `${d}|${per}`;
   const [cells, setCells] = React.useState<string[]>([cellKey(atDay, at.period)]);
-  const todayIso = isoDate(new Date());
+  const now = new Date();
+  const roomSet = p.data.settings.rooms;
   const toggleCell = (k: string, on: boolean): void => setCells((x) => (on ? x.filter((y) => y !== k).concat(k) : x.filter((y) => y !== k)));
   /** 고른 칸 × 반복 주(지난 날은 뺌) */
   const slotsOf = (): { date: string; period: number }[] => {
@@ -266,7 +300,7 @@ function BookDialog(
       for (const k of cells) {
         const [d, per] = k.split('|').map(Number);
         const date = addDays(mon, d + w * 7);
-        if (date >= todayIso) out.push({ date, period: per });
+        if (!isPastSlot(date, per, now, roomSet)) out.push({ date, period: per });
       }
     return out.sort((a, b) => (a.date !== b.date ? (a.date < b.date ? -1 : 1) : a.period - b.period));
   };
@@ -304,7 +338,7 @@ function BookDialog(
   /** 이번 주 그 칸을 다른 분이 잡았으면 */
   const taken = (d: number, per: number): IBooking | undefined => {
     const b = p.week.slots[slotKey(addDays(mon, d), per)];
-    return b && b.byEmail !== me.email ? b : undefined;
+    return b && !sameEmail(b.byEmail, me.email) ? b : undefined;
   };
 
   /** 자동 안내 문구 + 덧붙일 말 */
@@ -359,10 +393,15 @@ function BookDialog(
         true
       );
     } catch (e) {
-      setErr((e as Error).message);
+      setErr(friendlyError(e));
       setBusy(false);
     }
   };
+  /** 고른 날 가운데 공휴일(그대로 예약되니 알려 드림) */
+  const offs = Array.from(new Set(slotsOf().map((x) => x.date)))
+    .map((d) => ({ d, o: offDayOf(d) }))
+    .filter((x) => x.o)
+    .map((x) => `${shortDay(x.d)} ${x.o ? x.o.note : ''}`);
 
   return (
     <Sheet
@@ -401,11 +440,12 @@ function BookDialog(
           <tbody>
             {Array.from({ length: p.periods }, (_, i) => i + 1).map((per) => (
               <tr key={per}>
-                <th>{per}교시</th>
+                <th className={styles.roomPeriod}>{per}교시</th>
                 {WEEKDAYS.map((w, d) => {
                   const k = cellKey(d, per);
                   const t = taken(d, per);
-                  const past = addDays(mon, d + (weeks - 1) * 7) < todayIso;
+                  // 반복 마지막 주까지 다 지난 칸만 끈다(지난 주차는 예약에서 빠짐)
+                  const past = isPastSlot(addDays(mon, d + (weeks - 1) * 7), per, now, roomSet);
                   const on = cells.indexOf(k) >= 0;
                   return (
                     <td key={w}>
@@ -444,6 +484,11 @@ function BookDialog(
         busy={busy}
         preview={noticeFor(slotsOf())}
       />
+      {offs.length > 0 && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 10 } }}>
+          공휴일이 {offs.length}일 들어 있습니다: {offs.join(', ')}. 이날도 그대로 예약됩니다.{weeks > 1 ? ' 빼려면 반복 주 수를 줄여 주세요.' : ''}
+        </MessageBar>
+      )}
       {clashes === undefined && slotsOf().length > 0 && <div className={styles.muted} style={{ marginTop: 8 }}>겹치는 예약이 있는지 확인하는 중…</div>}
       {clashes && clashes.length > 0 && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 10 } }}>
@@ -463,16 +508,17 @@ function BookDialog(
 
 // ---------------------------------------------------------------- 내 예약
 
-const MINE_WEEKS = 8;
-
 function MineTab(p: ITabProps): React.ReactElement {
   const { store, rooms, me } = p;
   const today = isoDate();
   const [list, setList] = React.useState<{ room: IRoom; date: string; period: number; b: IBooking }[] | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
+  const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [ask, askEl] = useConfirm();
+  const reqRef = React.useRef(0);
 
   const load = React.useCallback(() => {
+    const n = ++reqRef.current;
     setErr(undefined);
     setList(undefined);
     const start = mondayOf(today);
@@ -485,23 +531,29 @@ function MineTab(p: ITabProps): React.ReactElement {
           for (const key of Object.keys(w.slots)) {
             const b = w.slots[key];
             const s = splitSlot(key);
-            if (b.byEmail === me.email && s.date >= today) out.push({ room, ...s, b });
+            if (sameEmail(b.byEmail, me.email) && s.date >= today) out.push({ room, ...s, b });
           }
         out.sort((a, b) => (a.date !== b.date ? (a.date < b.date ? -1 : 1) : a.period - b.period));
-        setList(out);
+        if (n === reqRef.current) setList(out);
       })
-      .catch((e: Error) => setErr(e.message));
+      .catch((e) => n === reqRef.current && setErr(friendlyError(e)));
   }, [store, rooms, today]);
   React.useEffect(load, [load]);
 
-  const cancel = async (x: { room: IRoom; date: string; period: number }): Promise<void> => {
+  const cancel = async (x: { room: IRoom; date: string; period: number; b: IBooking }): Promise<void> => {
     if (!(await ask(`${x.room.name} ${dayLabel(x.date)} ${x.period}교시 예약을 취소할까요?`, '예약 취소'))) return;
     try {
-      await store.cancel(x.room.id, x.date, x.period, me.email);
+      const w = await store.cancel(x.room.id, x.date, x.period, { byEmail: x.b.byEmail, at: x.b.at });
+      if (!w.removed) {
+        load();
+        setMsg({ ok: false, text: '이미 취소됐거나 그사이 바뀐 예약입니다. 목록을 새로 불러왔으니 다시 확인해 주세요.' });
+        return;
+      }
       audit('rooms', '특별실 예약 취소', 1, `${x.room.name} ${x.date} ${x.period}교시`);
       setList((l) => (l ? l.filter((y) => !(y.room.id === x.room.id && y.date === x.date && y.period === x.period)) : l));
+      setMsg({ ok: true, text: `${x.room.name} ${dayLabel(x.date)} ${x.period}교시 예약을 취소했습니다.` });
     } catch (e) {
-      setErr((e as Error).message);
+      setMsg({ ok: false, text: friendlyError(e) });
     }
   };
 
@@ -515,7 +567,12 @@ function MineTab(p: ITabProps): React.ReactElement {
   return (
     <div>
       {askEl}
-      <p className={styles.muted}>오늘부터 {MINE_WEEKS}주 안의 내 예약입니다.</p>
+      <p className={styles.muted}>오늘부터 {MINE_WEEKS}주 안의 내 예약입니다. 그 뒤 예약은 예약하기 탭에서 주를 넘겨 보세요.</p>
+      {msg && (
+        <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.warning} isMultiline onDismiss={() => setMsg(undefined)}>
+          {msg.text}
+        </MessageBar>
+      )}
       {!list.length ? (
         <div className={styles.empty}>
           <div className={styles.emptyIcon}>🗓️</div>
@@ -537,7 +594,7 @@ function MineTab(p: ITabProps): React.ReactElement {
               {list.map((x) => (
                 <tr key={`${x.room.id}|${x.date}|${x.period}`}>
                   <td>{dayLabel(x.date)}</td>
-                  <td>{x.period}교시</td>
+                  <td className={styles.roomPeriod}>{x.period}교시</td>
                   <td>{x.room.name}</td>
                   <td>{x.b.what}</td>
                   <td>
@@ -564,10 +621,44 @@ function SetupTab(p: IProps): React.ReactElement {
   const [periods, setPeriods] = React.useState(periodsOf(cur));
   const [busy, setBusy] = React.useState(false);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
+  const [ask, askEl] = useConfirm();
+  const store = React.useMemo(() => new RoomStore(p.graph, p.data.settingsLoc), [p.graph, p.data.settingsLoc]);
+  /** 빼기 전에 앞으로의 예약 수를 세는 중인 특별실 */
+  const [counting, setCounting] = React.useState<string | undefined>();
   const dirty = JSON.stringify(rows) !== JSON.stringify(init()) || periods !== periodsOf(cur);
   const set = (i: number, patch: Partial<IRoom>): void => setRows((x) => x.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   const ds = useDragSort();
   const moveTo = (a: number, b: number): void => setRows((x) => reorder(x, a, b));
+
+  /** 특별실 빼기: 저장된 특별실이면 앞으로의 예약 수를 세어 확인받는다 */
+  const remove = async (i: number): Promise<void> => {
+    const r = rows[i];
+    const saved = ((cur && cur.list) || []).some((x) => x.id === r.id);
+    let n: number | undefined = 0;
+    if (saved) {
+      setCounting(r.id);
+      try {
+        const start = mondayOf(isoDate());
+        const today = isoDate();
+        const weeks = Array.from({ length: MINE_WEEKS }, (_, k) => addDays(start, k * 7));
+        const got = await pool(weeks, 6, (w) => store.week(r.id, w));
+        n = got.reduce((s, w) => s + Object.keys(w.slots).filter((k) => splitSlot(k).date >= today).length, 0);
+      } catch {
+        n = undefined;
+      } finally {
+        setCounting(undefined);
+      }
+    }
+    const name = r.name.trim() || '이름 없는 특별실';
+    const what =
+      n === undefined
+        ? '앞으로의 예약 수를 확인하지 못했습니다. '
+        : n > 0
+          ? `앞으로 ${MINE_WEEKS}주 안에 예약 ${n}건이 있습니다. 빼면 예약하신 분들 화면에서도 보이지 않습니다(예약 파일은 남음). `
+          : '';
+    if (saved && !(await ask(`'${name}'을(를) 뺄까요? ${what}저장을 눌러야 반영됩니다.`, '빼기'))) return;
+    setRows((x) => x.filter((y) => y.id !== r.id));
+  };
 
   const save = async (): Promise<void> => {
     const list = rows.map((r) => ({ ...r, name: r.name.trim(), desc: (r.desc || '').trim() || undefined })).filter((r) => r.name);
@@ -576,6 +667,7 @@ function SetupTab(p: IProps): React.ReactElement {
       setMsg({ ok: false, text: '같은 이름의 특별실이 있습니다.' });
       return;
     }
+    if (!list.length && !(await ask('특별실이 하나도 없습니다. 이대로 저장하면 예약 화면이 비게 됩니다. 저장할까요?', '저장'))) return;
     setBusy(true);
     setMsg(undefined);
     try {
@@ -585,7 +677,7 @@ function SetupTab(p: IProps): React.ReactElement {
       setRows(list.map((r) => ({ ...r })));
       setMsg({ ok: true, text: `특별실 ${list.length}곳, 하루 ${periods}교시로 저장했습니다.` });
     } catch (e) {
-      setMsg({ ok: false, text: (e as Error).message });
+      setMsg({ ok: false, text: friendlyError(e) });
     } finally {
       setBusy(false);
     }
@@ -593,6 +685,7 @@ function SetupTab(p: IProps): React.ReactElement {
 
   return (
     <div className={styles.section} style={{ marginTop: 0 }}>
+      {askEl}
       <h3 className={styles.h3} style={{ marginTop: 0 }}>
         특별실 목록 <span className={styles.countPill}>{rows.length}곳</span>
       </h3>
@@ -628,8 +721,8 @@ function SetupTab(p: IProps): React.ReactElement {
                   <input className={styles.dutyInput} style={{ width: 280 }} value={r.desc || ''} placeholder="예: 본관 3층, 열쇠는 과학부" onChange={(e) => set(i, { desc: e.target.value })} />
                 </td>
                 <td>
-                  <button type="button" className={styles.dutyBtn} onClick={() => setRows((x) => x.filter((_, j) => j !== i))}>
-                    빼기
+                  <button type="button" className={styles.dutyBtn} disabled={!!counting || busy} onClick={() => remove(i)}>
+                    {counting === r.id ? '확인 중…' : '빼기'}
                   </button>
                 </td>
               </tr>
@@ -649,6 +742,11 @@ function SetupTab(p: IProps): React.ReactElement {
           styles={{ root: { width: 100 } }}
         />
       </div>
+      {periods < periodsOf(cur) && (
+        <p className={styles.muted} style={{ fontSize: 12 }}>
+          교시 수를 줄여도 이미 잡힌 뒤 교시 예약은 표에 계속 보이고 취소할 수 있습니다. 새 예약만 받지 않습니다.
+        </p>
+      )}
       <div className={styles.filterRow} style={{ marginTop: 10 }}>
         <PrimaryButton text={busy ? '저장 중...' : '저장'} disabled={busy || !dirty} onClick={save} />
         <DefaultButton text="되돌리기" disabled={busy || !dirty} onClick={() => setRows(init())} />
