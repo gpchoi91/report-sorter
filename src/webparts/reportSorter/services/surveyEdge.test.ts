@@ -1,5 +1,5 @@
 import { IStudent, sanitizeName } from './classify';
-import { findTable, identify, outsideResponses, parseResponses, summarize, surveyChatHtml, tidyCell, timeValue, pct } from './survey';
+import { findTable, identify, missingText, outsideResponses, parseResponses, summarize, surveyChatHtml, tidyCell, timeValue, pct } from './survey';
 import { cellText } from './excelSplit';
 
 const roster: IStudent[] = [
@@ -168,5 +168,36 @@ describe('설문 결과 모으기: 오류 상황', () => {
       { name: '응답', rows: [HEAD, ['1', '', '', 'a@b', '김', '', 'x']] }
     ])!;
     expect(t.sheet).toBe('응답');
+  });
+});
+
+describe('1회차 검토 반영(B팀): 설문', () => {
+  it('C7 학번은 맞고 이름만 다른 응답의 학생은 미응답이 아니라 확인 필요로 따로', () => {
+    const p = parse([
+      ['1', '', '', 'anonymous', '가람', '10101', 'x'], // 성 빼고 씀 → 확인 필요
+      ['2', '', '', '26_10102@school.kr', '', '', 'x']
+    ]);
+    const c = summarize(p, roster, [], [1]).find((x) => x.grade === 1 && x.cls === 1)!;
+    expect(c.responses.length).toBe(1);
+    expect(c.check.map((s) => s.name)).toEqual(['김가람']);
+    expect(c.missing.map((s) => s.name)).toEqual(['박다온']);
+    const h = surveyChatHtml({ title: 't', s: c, sender: '홍', withMissing: true, appName: 'A' });
+    expect(h).toContain('확인 필요 1명');
+    expect(h).toContain('김가람');
+    expect(h).toContain('아직 응답하지 않은 학생 1명');
+  });
+  it('C7 확인 필요 학생이 따로 정상 응답도 냈으면 응답으로 센다', () => {
+    const p = parse([
+      ['1', '', '', 'anonymous', '가람', '10101', 'x'],
+      ['2', '', '', '26_10101@school.kr', '', '', 'x']
+    ]);
+    const c = summarize(p, roster, [], [1]).find((x) => x.grade === 1 && x.cls === 1)!;
+    expect(c.check.length).toBe(0);
+    expect(c.responses.length).toBe(1);
+  });
+  it('D8 missingText는 50명까지 이름을 모두 보인다', () => {
+    const many = Array.from({ length: 51 }, (_, i) => ({ grade: 1, cls: 1, num: i + 1, name: `학생${i + 1}` }));
+    expect(missingText(many.slice(0, 50))).not.toContain('외');
+    expect(missingText(many)).toContain('외 1명');
   });
 });

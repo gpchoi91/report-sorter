@@ -43,6 +43,8 @@ export interface IPlanItem {
   reason: IClassifyResult['reason'] | 'excel';
   /** 엑셀 분리로 생긴 항목이면 원본 엑셀 키 */
   excelKey?: string;
+  /** 참고 안내(반은 정했지만 한 번 보면 좋은 것) */
+  note?: string;
 }
 
 export interface IExcelSource {
@@ -70,7 +72,7 @@ function fromClassify(f: IInputFile, roster: IStudent[]): IPlanItem {
     const z = findClassOnly(f.fromZip.replace(/\.zip$/i, ''));
     if (z) c = { grade: z.grade, cls: z.cls, reason: 'class' };
   }
-  return {
+  const item: IPlanItem = {
     id: newId(),
     source: f.fromZip ? `${f.fromZip} › ${f.path}` : f.path,
     fileName: sanitizeName(f.name) || 'file',
@@ -80,6 +82,8 @@ function fromClassify(f: IInputFile, roster: IStudent[]): IPlanItem {
     students: c.students || (c.student ? [c.student] : []),
     reason: c.reason
   };
+  if (c.weakOther) item.note = `파일 이름의 '${c.weakOther.name}'은(는) 학생 이름이 아닐 수 있어 학번대로 반을 정했습니다.`;
+  return item;
 }
 
 async function excelItems(src: IExcelSource): Promise<IPlanItem[]> {
@@ -111,7 +115,7 @@ export async function buildPlan(files: File[], roster: IStudent[], onStatus?: (s
     try {
       data = await f.arrayBuffer();
     } catch {
-      warnings.push(`${path}: 파일을 읽지 못해 뺐습니다(다른 프로그램에서 열려 있거나 옮겨졌을 수 있어요).`);
+      warnings.push(`${path}: 파일을 읽지 못해 뺐습니다(다른 프로그램에서 열려 있거나 옮겨졌을 수 있습니다).`);
       continue;
     }
     if (data.byteLength === 0) {

@@ -224,16 +224,16 @@ export function ExamView(props: IProps): React.ReactElement {
       .join(', ');
     if (!what) return;
     const ok = await ask(
-      `${examDayLabel(date)} ${examName} 감독 안내: ${what}.` +
-        (off ? `\n⚠ ${examDayLabel(date)}은 ${off}입니다. 시험 날이 맞는지 확인해 주세요(쉬는 날에는 예약 알림이 가지 않습니다).` : '') +
-        (noAccount.length ? `\n계정을 찾지 못해 못 보내는 분: ${noAccount.join(', ')}` : '') +
-        (twins.length ? `\n명단에 같은 이름이 여럿이라 못 보내는 분(직접 알려 주세요): ${twins.join(', ')}` : '') +
+      `${examDayLabel(date)} ${examName} 감독 안내를 보냅니다: ${what}.` +
+        (off ? `\n• ${examDayLabel(date)}은 ${off}입니다. 쉬는 날에는 예약 알림이 가지 않으니 시험 날이 맞는지 확인해 주세요.` : '') +
+        (noAccount.length ? `\n• 계정을 찾지 못해 못 보내는 분: ${noAccount.join(', ')}` : '') +
+        (twins.length ? `\n• 같은 이름이 여럿이라 못 보내는 분(직접 알려 주세요): ${twins.join(', ')}` : '') +
         (old.length
           ? replaceOld
-            ? `\n이 날 이미 걸어 둔 감독 예약 ${old.length}건(보내기 전)은 새로 건 뒤에 지웁니다.`
-            : `\n이 날 이미 걸어 둔 감독 예약 ${old.length}건(보내기 전)은 그대로 두고 새로 더 겁니다.`
+            ? `\n• 이 날 이미 걸어 둔 감독 예약 ${old.length}건(보내기 전)은 새로 건 뒤에 지웁니다.`
+            : `\n• 이 날 이미 걸어 둔 감독 예약 ${old.length}건(보내기 전)은 그대로 두고 새로 더 겁니다.`
           : ''),
-      '진행'
+      off || noAccount.length || twins.length ? '그래도 보내기' : '보내기'
     );
     if (!ok) return;
     setBusy(true);
@@ -744,12 +744,16 @@ function ReservedList(p: {
     if (!ids.length) return;
     const s = ids.filter((id) => sentIds.indexOf(id) >= 0).length;
     const o = ids.length - s;
-    const msg =
-      (o ? `보내기 전 예약 ${o}건은 취소되어 가지 않습니다.` : '') +
-      (o && s ? ' ' : '') +
-      (s ? `보낸 기록 ${s}건은 목록에서 지웁니다(이미 간 채팅·채널 글은 Teams에 그대로 남습니다).` : '') +
-      ' 계속할까요?';
-    if (!(await p.ask(msg, o ? '예약 취소' : '기록 지우기'))) return;
+    const ask = p.ask as (m: string, ok?: string, opts?: { cancelText?: string }) => Promise<boolean>;
+    const ok = o
+      ? await ask(
+          `보내기 전 감독 예약 ${o}건을 취소합니다. 취소한 예약은 가지 않습니다.` +
+            (s ? `\n• 보낸 기록 ${s}건은 목록에서 지웁니다(이미 간 채팅·채널 글은 Teams에 그대로 남습니다).` : ''),
+          '예약 취소하기',
+          { cancelText: '닫기' }
+        )
+      : await ask(`감독 보낸 기록 ${s}건을 목록에서 지웁니다.\n• 이미 간 채팅·채널 글은 Teams에 그대로 남습니다.`, '지우기');
+    if (!ok) return;
     setBusy(true);
     try {
       for (const id of ids) await p.sender.remove(id);

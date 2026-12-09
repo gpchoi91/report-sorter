@@ -93,9 +93,9 @@ function normSlot(v: Cell): string {
 /** 제목에서 결강 선생님 이름으로 보면 안 되는 말 */
 const NOT_NAME = /보강|수업|현황|학기|결강|변경|시간|교시|명단/;
 
-/** 제목 'OOOT 보강수업 현황'에서 결강 선생님 이름(한글 2~4자). 못 찾으면 '' */
+/** 제목 'OOOT 보강수업 현황'에서 결강 선생님 이름(한글 2~5자 또는 영문 두 낱말까지 'John Smith'). 못 찾으면 '' */
 export function absentFromTitle(title: string): string {
-  const re = /(?:^|[\s(\[])([가-힣]{2,4}?)\s*(?:T|선생님|교사)?\s*(?:의\s*)?(?:보강|수업)/g;
+  const re = /(?:^|[\s(\[])([가-힣]{2,5}?|[A-Za-z][A-Za-z.'-]*(?: [A-Za-z][A-Za-z.'-]+)?)\s*(?:T|선생님|교사)?\s*(?:의\s*)?(?:보강|수업)/g;
   for (let m = re.exec(title); m; m = re.exec(title)) {
     if (!NOT_NAME.test(m[1])) return m[1];
     re.lastIndex = m.index + 1;
@@ -227,6 +227,8 @@ export function parseCover(rows: Cell[][], today?: Date): IChangeSet | undefined
   const changes: IChange[] = [];
   const ambiguous: string[] = [];
   let curDate = '';
+  /** 날짜 칸에 있던 날짜가 아닌 글('(목)'·'〃'·순번) — 앞 날짜를 이어 쓰고 경고는 한 줄만 */
+  const carried: string[] = [];
   for (let r = h + 1; r < rows.length; r++) {
     const row = rows[r] || [];
     const dv = row[dateCol];
@@ -244,7 +246,10 @@ export function parseCover(rows: Cell[][], today?: Date): IChangeSet | undefined
           ambiguous.push(t);
           warnings.push(`'${t}'은(는) ${dateLabel(curDate)}로 읽었습니다. ${m[1]}월 ${m[2]}0일이면 아래 '날짜 확인'에서 고쳐 주세요.`);
         }
-      } else curDate = '';
+      } else if (/^\d{1,4}\s*[-./년월]\s*\d/.test(t)) {
+        // 날짜처럼 생겼는데 못 읽은 값(13.40 등)은 앞 날짜를 쓰지 않는다
+        curDate = '';
+      } else if (curDate && carried.indexOf(t) < 0) carried.push(t);
     }
     const pv = str(row[pi]);
     const sub = str(row[si]).replace(/\s*(선생님|T)$/, '');
@@ -267,6 +272,8 @@ export function parseCover(rows: Cell[][], today?: Date): IChangeSet | undefined
       if (absent) changes.push({ date: curDate, period, kind: 'out', teacher: absent, other: sub, ...(gc || {}) });
     }
   }
+  if (carried.length)
+    warnings.push(`날짜 칸의 '${carried.slice(0, 5).join("', '")}'${carried.length > 5 ? ' 등' : ''}은(는) 날짜가 아니어서 바로 위 날짜로 이어 읽었습니다.`);
   const uniq = dedupeChanges(changes);
   warnings.push(...overlapWarnings(uniq), ...offDayWarnings(changeDates(uniq)));
   return { format: 'cover', absent: absent || undefined, changes: uniq, warnings };
@@ -583,4 +590,58 @@ export function remindFields(n: INotice, email: string, date: string, sender: st
     Sent: false,
     Sender: sender
   };
+}
+
+/** 당일 알림 머리줄 '1학년 2반·5반, 2학년 3반'에서 반 번호(학년*100+반)를 다시 읽는다 */
+export function parseClassSummary(text: string): number[] {
+  const out: number[] = [];
+  text.replace(/(\d)학년\s*((?:\d{1,2}반·?)+)/g, (all: string, g: string, list: string) => {
+    (list.match(/\d{1,2}(?=반)/g) || []).forEach((c) => {
+      const code = Number(g) * 100 + Number(c);
+      if (out.indexOf(code) < 0) out.push(code);
+    });
+    return all;
+  });
+  return out;
+}
+
+/**
+ * 같은 선생님·같은 날 이미 걸린 당일 알림에 새 변경을 합친다(C2).
+ * 기존 줄은 그대로 두고 없는 줄만 덧붙인다. 덧붙일 줄이 없으면(같은 엑셀을 다시 올림) undefined → 고치지 않음.
+ * @param prev 기존 알림: 줄(noticeLines)·원래 메시지(머리줄의 반 목록을 살리려고)·보낸 사람
+ */
+export function mergeRemindFields(
+  n: INotice,
+  email: string,
+  date: string,
+  sender: string,
+  prev: { lines: string[]; message?: string; sender?: string },
+  link?: string
+): Record<string, unknown> | undefined {
+  const add = (n.byDate[date] || []).filter((l) => prev.lines.indexOf(l) < 0);
+  if (!add.length) return undefined;
+  const head = /⏰[^<\n]*/.exec(prev.message || '');
+  const codes = head ? parseClassSummary(head[0]) : [];
+  ((n.classes || {})[date] || []).forEach((c) => codes.indexOf(c) < 0 && codes.push(c));
+  const prevSender = (prev.sender || '').trim();
+  const who = !prevSender || prevSender === sender ? sender : prevSender.split('·').indexOf(sender) >= 0 ? prevSender : `${prevSender}·${sender}`;
+  const merged: INotice = { ...n, byDate: { [date]: prev.lines.concat(add) }, classes: { [date]: codes } };
+  return { Title: `${n.name} ${date}`, Message: reminderHtml(merged, date, who, link), Sender: who };
+}
+
+/** 아침 알림 시각(7:30)에 가까우면(7:20부터) 오늘 알림은 걸지 않는다. at = '보내기'를 누른 시각(C18) */
+export function todayTooLate(at: Date): boolean {
+  return at.getHours() * 60 + at.getMinutes() >= 7 * 60 + 20;
+}
+
+/** 수업 변경 안내 보내기 확인 문구: 첫 줄 = 하는 일, 아래 '• ' 줄 = 참고(최대 4줄) */
+export function sendConfirmText(o: { n: number; attach: boolean; remindCount: number; already: number; todaySkipped: boolean }): string {
+  const lines = [
+    o.n ? `${o.n}명의 선생님께 1:1 채팅으로 수업 변경을 안내합니다. 보낸 채팅은 되돌릴 수 없습니다.` : '당일 알림만 예약합니다.'
+  ];
+  if (o.attach) lines.push('• 엑셀 파일을 함께 보냅니다.');
+  if (o.remindCount) lines.push(`• 변경 당일 아침 7시 30분에 ${o.remindCount}명에게 다시 알림이 갑니다.`);
+  if (o.already) lines.push(`• 이미 걸린 알림 ${o.already}건에 새 변경을 덧붙입니다.`);
+  if (o.todaySkipped) lines.push('• 오늘 바뀐 수업은 이 채팅으로 안내하고 당일 알림은 걸지 않습니다.');
+  return lines.join('\n');
 }

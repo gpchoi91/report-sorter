@@ -420,3 +420,20 @@ describe('schedule: 교사 이름·빈 시간', () => {
     expect(ids).not.toContain('3');
   });
 });
+
+describe('1회차 검토 반영(B팀): 시간표', () => {
+  it('C15 교시 칸이 하나도 없는 글자 줄(국어과·작성 홍길동·2학기)은 교사로 넣지 않는다', () => {
+    const rows = [
+      ['교사', '월', undefined],
+      [undefined, '1교시', '2교시'],
+      ['국어과', undefined, undefined],
+      ['김곤선', '101 국어', undefined],
+      [undefined, undefined, undefined],
+      ['작성 홍길동', undefined, undefined],
+      ['2학기', undefined, undefined],
+      ['이수진', undefined, '102 수학']
+    ];
+    const g = parseGrid('t', rows)!;
+    expect(g.rows.map((r) => r.name)).toEqual(['김곤선', '이수진']);
+  });
+});

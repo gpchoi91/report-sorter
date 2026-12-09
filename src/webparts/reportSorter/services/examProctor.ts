@@ -65,6 +65,7 @@ const ymd = (y: number, m: number, d: number): string => {
  * 시험 날짜: 위쪽 몇 줄에서 '12월 10일'·'2026-12-10'(날짜 칸)·'2026.12.10.'·'12/10'과 연도.
  * 연도가 '2026학년도'·'2026.2학기'처럼 학년도면 1·2월은 다음 해. 연도가 없으면 fallbackYear(올해)로 보되,
  * todayMonth(1~12)를 주고 지금이 9월 이후인데 시험이 1·2월이면 다음 해로 본다.
+ * '2학기'만 적히고 연도가 없으면 지금이 1·2월일 때는 올해, 아니면 다음 해.
  */
 export function examDate(rows: string[][], fallbackYear: number, todayMonth?: number): string {
   const top = rows.slice(0, 4).map((r) => r.map(clean).join(' ')).join(' ');
@@ -81,7 +82,9 @@ export function examDate(rows: string[][], fallbackYear: number, todayMonth?: nu
   const y = /(20[2-9]\d)\s*(학년도|\.?\s*\d?\s*학기|년|\.)/.exec(top);
   let year = y ? Number(y[1]) : fallbackYear;
   const schoolYear = !!y && /학년도|학기/.test(y[2]);
-  if (month <= 2 && (schoolYear || (/2\s*학기/.test(top) && !y) || (!y && todayMonth !== undefined && todayMonth >= 9))) year++;
+  // '2학기'만 있고 연도가 없으면: 지금이 1·2월이면 그 1·2월 시험은 올해, 그 밖(9~12월 등)이면 다음 해
+  const term2 = !y && /2\s*학기/.test(top) && !(todayMonth !== undefined && todayMonth <= 2);
+  if (month <= 2 && (schoolYear || term2 || (!y && todayMonth !== undefined && todayMonth >= 9))) year++;
   return ymd(year, month, Number(md[2]));
 }
 

@@ -9,6 +9,7 @@ import { isoDate } from '../services/dates';
 import { dayLabel } from '../services/duty';
 import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
+import { allNames } from '../services/classify';
 
 /** 수업 변경 안내 › 예약된 당일 알림: 아직 안 간 알림을 보고 지운다(잘못 보낸 안내·시험용 알림 정리) */
 export function RemindQueueView(props: {
@@ -50,7 +51,7 @@ export function RemindQueueView(props: {
     const targets = items.filter((x) => picked.indexOf(x.id) >= 0);
     const people = targets.map((x) => x.name).filter((v, i, a) => a.indexOf(v) === i);
     const ok = await ask(
-      `예약된 당일 알림 ${targets.length}건(${people.slice(0, 6).join(', ')}${people.length > 6 ? ` 외 ${people.length - 6}명` : ''})을 지웁니다. 지운 알림은 아침에 가지 않습니다.`,
+      `예약된 당일 알림 ${targets.length}건을 지웁니다. 지운 알림은 아침에 가지 않습니다.\n• 받는 선생님: ${allNames(people, '명')}`,
       '지우기'
     );
     if (!ok) return;
@@ -158,9 +159,14 @@ export function RemindQueueView(props: {
                         </span>
                       )}
                       {!x.missed && x.failed && (
-                        <span className={`${styles.roleTag} ${styles.roleFailed}`} title={`흐름이 보내지 못했습니다(${x.failed}). Power Automate 실행 기록에서 까닭을 볼 수 있습니다.`}>
-                          {x.gaveUp ? `⚠ 안 감(${x.tries || 3}번 실패)` : `⚠ 다시 시도 중(${x.tries || 1}/3)`}
-                        </span>
+                        <>
+                          <span className={`${styles.roleTag} ${styles.roleFailed}`}>
+                            {x.gaveUp ? `⚠ 안 감(${x.tries || 3}번 실패)` : `⚠ 다시 시도 중(${x.tries || 1}/3)`}
+                          </span>
+                          <div className={styles.muted}>
+                            {/[가-힣]/.test(x.failed) ? `자동 보내기가 못 보낸 까닭: ${x.failed}` : '자동 보내기가 보내지 못했습니다. 관리자에게 알려 주세요.'}
+                          </div>
+                        </>
                       )}
                       {x.dup && (
                         <span className={`${styles.roleTag} ${styles.roleFailed}`} title="같은 선생님·같은 날 알림이 또 있습니다. 하나를 지우지 않으면 두 번 갑니다.">

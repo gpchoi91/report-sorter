@@ -88,7 +88,7 @@ export function SurveyView(props: IProps): React.ReactElement {
         // .xls 안내처럼 앱이 만든 한국어 문구는 그대로, 영어 원문은 쉬운 안내로
         const msg = (e as Error).message || '';
         throw new Error(
-          /[가-힣]/.test(msg) ? msg : '엑셀 파일을 열 수 없습니다. 파일이 깨졌거나 암호가 걸려 있을 수 있어요. 엑셀에서 열어 .xlsx로 다시 저장해 올려 주세요.'
+          /[가-힣]/.test(msg) ? msg : '엑셀 파일을 열 수 없습니다. 파일이 깨졌거나 암호가 걸려 있을 수 있습니다. 엑셀에서 열어 .xlsx로 다시 저장해 올려 주세요.'
         );
       }
       const table = findTable(wb.worksheets.filter((w) => w.state !== 'hidden').map((w) => ({ name: w.name, rows: sheetToRows(w) })));
@@ -130,12 +130,12 @@ export function SurveyView(props: IProps): React.ReactElement {
       setError('설문 이름에 쓸 수 없는 글자만 있습니다. 글자나 숫자를 넣어 주세요.');
       return;
     }
-    const targets = chosen.filter((s) => s.responses.length || s.missing.length);
+    const targets = chosen.filter((s) => s.responses.length || s.missing.length || s.check.length);
     const again = Object.keys(sent).some((k) => sent[k].chat === 'ok');
     const ok = await confirm(
-      `${targets.length}개 반에 '${name}' 반별 응답 엑셀(응답·미응답 시트)을 저장하고 담임 선생님께 1:1 채팅으로 알립니다. ` +
-        '같은 설문 이름으로 다시 보내면 반 파일을 새 응답으로 바꾸고, 이미 채팅을 받은 반에도 채팅이 다시 갑니다.' +
-        (again ? ' 실패한 반만 다시 보내려면 표에서 그 반만 골라 주세요.' : ''),
+      `${targets.length}개 반에 '${name}' 반별 응답 엑셀을 저장하고 담임 선생님께 1:1 채팅으로 알립니다.\n` +
+        '• 같은 설문 이름이면 반 파일을 새 응답으로 바꾸고, 이미 받은 반에도 채팅이 다시 갑니다.' +
+        (again ? '\n• 실패한 반만 다시 보내려면 표에서 그 반만 골라 주세요.' : ''),
       '저장하고 보내기'
     );
     if (!ok) return;
@@ -310,12 +310,12 @@ export function SurveyView(props: IProps): React.ReactElement {
                     </li>
                   ))}
                 </ul>
-                <p>전학생이거나 학번을 잘못 쓴 응답일 수 있어요. 학생 명단에 없어서 반 응답 수에 넣지 않았습니다.</p>
+                <p>전학생이거나 학번을 잘못 쓴 응답일 수 있습니다. 학생 명단에 없어서 반 응답 수에 넣지 않았습니다.</p>
               </details>
             )}
             {mismatched.length > 0 && (
               <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 8 } }}>
-                <b>확인 필요 {mismatched.length}건</b>: 학번과 이름이 서로 달라 응답으로 세지 않았습니다. 학생에게 확인해 주세요.
+                <b>확인 필요 {mismatched.length}건</b>: 학번과 이름이 서로 달라 응답으로 세지 않았습니다. 미응답 명단에는 넣지 않고 담임 선생님께 확인 필요로 따로 알립니다.
                 <ul className={styles.surveyCheckList}>
                   {mismatched.slice(0, 50).map((r) => (
                     <li key={`m${r.line}`}>
@@ -387,7 +387,12 @@ export function SurveyView(props: IProps): React.ReactElement {
                             <span style={{ width: `${pct(n, s.total)}%` }} />
                           </span>
                         </td>
-                        <td style={{ fontSize: 12.5 }}>{s.missing.length ? missingText(s.missing, 15) : <span className={styles.okText}>모두 응답</span>}</td>
+                        <td style={{ fontSize: 12.5 }}>
+                          {s.missing.length ? missingText(s.missing) : s.check.length ? '' : <span className={styles.okText}>모두 응답</span>}
+                          {s.check.length > 0 && (
+                            <div className={styles.checkText}>확인 필요(이름 다름): {missingText(s.check)}</div>
+                          )}
+                        </td>
                         {Object.keys(sent).length > 0 && (
                           <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
                             {r ? (

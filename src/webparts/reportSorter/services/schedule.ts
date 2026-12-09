@@ -124,8 +124,8 @@ export function parseGrid(sheet: string, rows: Cell[][]): IScheduleGrid | undefi
         if (ls.length > 1) slot.lines = ls;
         slots.push(slot);
       });
-      // 칸이 하나도 없는 긴 글·기호로 시작하는 줄(※ 안내 등)은 사람이 아님
-      if (!slots.length && (name.length > 12 || /^[^가-힣A-Za-z]/.test(name))) continue;
+      // 교시 칸이 하나도 없는 줄('국어과'·'작성 홍길동'·'2학기'·※ 안내 등)은 교사로 넣지 않는다
+      if (!slots.length) continue;
       out.push({ name, slots });
     }
     const sat = out.some((x) => x.slots.some((s) => s.day === 5));

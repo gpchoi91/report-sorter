@@ -13,6 +13,8 @@ export interface IQueued {
   name: string;
   sender: string;
   lines: string[];
+  /** 원래 메시지(HTML). 같은 날 새 변경을 합칠 때 머리줄을 다시 읽는다 */
+  message?: string;
   /** 흐름이 보내지 못했으면 그 표시(SendError) */
   failed?: string;
   /** 실패 횟수(Tries) */
@@ -67,7 +69,8 @@ export function toQueued(items: IRaw[], today?: string): IQueued[] {
         email: x.fields.ToEmail || '',
         name: name || x.fields.ToEmail || '',
         sender: x.fields.Sender || '',
-        lines: noticeLines(htmlToText(x.fields.Message || ''))
+        lines: noticeLines(htmlToText(x.fields.Message || '')),
+        message: x.fields.Message || ''
       };
       if (failed) q.failed = failed;
       if (failed && x.fields.Sent) q.gaveUp = true;

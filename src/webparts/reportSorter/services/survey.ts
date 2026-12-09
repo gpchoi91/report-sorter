@@ -52,6 +52,8 @@ export interface IClassSummary {
   total: number;
   responses: IResponse[];
   missing: IStudent[];
+  /** 학번은 이 반 학생인데 이름 칸이 달라 셈에서 뺀 학생(미응답 명단에 넣지 않고 '확인 필요'로 따로) */
+  check: IStudent[];
 }
 
 const HEAD_RE = /^(id|번호|시작\s*시간|완료\s*시간|start\s*time|completion\s*time|전자\s*메일|이메일|메일|email|e-mail|이름|성명|성함|name|학번)$/i;
@@ -230,7 +232,7 @@ export function summarize(p: ISurveyParse, roster: IStudent[], homerooms: IHomer
     const k = classKey(g, c);
     let s = map.get(k);
     if (!s) {
-      s = { grade: g, cls: c, teacher: homerooms.find((h) => h.grade === g && h.cls === c), total: 0, responses: [], missing: [] };
+      s = { grade: g, cls: c, teacher: homerooms.find((h) => h.grade === g && h.cls === c), total: 0, responses: [], missing: [], check: [] };
       map.set(k, s);
     }
     return s;
@@ -244,7 +246,12 @@ export function summarize(p: ISurveyParse, roster: IStudent[], homerooms: IHomer
   map.forEach((s) => {
     const members = roster.filter((x) => x.grade === s.grade && x.cls === s.cls);
     const done = new Set(s.responses.map((r) => studentKey(r.student!)));
-    s.missing = members.filter((m) => !done.has(studentKey(m))).sort((a, b) => a.num - b.num);
+    // 학번은 맞고 이름만 다른 응답을 낸 학생은 '미응답'이 아니라 '확인 필요'(C7)
+    const checkKeys = new Set(
+      (p.mismatched || []).filter((r) => r.student && r.grade === s.grade && r.cls === s.cls).map((r) => studentKey(r.student!))
+    );
+    s.check = members.filter((m) => !done.has(studentKey(m)) && checkKeys.has(studentKey(m))).sort((a, b) => a.num - b.num);
+    s.missing = members.filter((m) => !done.has(studentKey(m)) && !checkKeys.has(studentKey(m))).sort((a, b) => a.num - b.num);
     s.total = members.length;
     s.responses.sort((a, b) => (a.student!.num || 0) - (b.student!.num || 0));
   });
@@ -264,7 +271,8 @@ export function surveyNameOf(fileName: string): string {
 
 export const nameOf = (s: IStudent | IStudentRef | undefined): string => (s && (s as IStudent).name) || '';
 
-export function missingText(missing: IStudent[], max: number = 40): string {
+/** 이름은 모두 보인다. 50명이 넘을 때만 '외 N명' */
+export function missingText(missing: IStudent[], max: number = 50): string {
   const shown = missing.slice(0, max).map((m) => `${m.num} ${m.name}`);
   return shown.join(', ') + (missing.length > max ? ` 외 ${missing.length - max}명` : '');
 }
@@ -299,6 +307,12 @@ export async function classWorkbook(title: string, header: string[], s: IClassSu
   m.addRow(['번호', '이름', '계정']);
   s.missing.forEach((x) => m.addRow([x.num, x.name, x.email || '']));
   styleHead(m, [6, 12, 28]);
+  if ((s.check || []).length) {
+    const c = wb.addWorksheet('확인 필요');
+    c.addRow(['번호', '이름', '까닭']);
+    s.check.forEach((x) => c.addRow([x.num, x.name, '학번은 맞는데 이름 칸이 달라 응답으로 세지 않음']));
+    styleHead(c, [6, 12, 40]);
+  }
   wb.title = `${title} ${s.grade}학년 ${s.cls}반`;
   return toArrayBuffer((await wb.xlsx.writeBuffer()) as unknown as ArrayBufferView);
 }
@@ -308,14 +322,25 @@ export async function summaryWorkbook(title: string, p: ISurveyParse, list: ICla
   const ExcelJS = await loadExcelJS();
   const wb = new ExcelJS.Workbook();
   const st = wb.addWorksheet('반별 현황');
-  st.addRow(['학년', '반', '담임', '재적', '응답', '미응답', '응답률(%)', '미응답 학생']);
+  st.addRow(['학년', '반', '담임', '재적', '응답', '미응답', '응답률(%)', '미응답 학생', '확인 필요(이름 다름)']);
   list.forEach((s) =>
-    st.addRow([s.grade, s.cls, s.teacher ? s.teacher.teacherName : '', s.total, s.responses.length, s.missing.length, pct(s.responses.length, s.total), missingText(s.missing, 999)])
+    st.addRow([
+      s.grade,
+      s.cls,
+      s.teacher ? s.teacher.teacherName : '',
+      s.total,
+      s.responses.length,
+      s.missing.length,
+      pct(s.responses.length, s.total),
+      missingText(s.missing, 999),
+      missingText(s.check || [], 999)
+    ])
   );
   const tot = list.reduce((a, s) => a + s.total, 0);
   const got = list.reduce((a, s) => a + s.responses.length, 0);
-  st.addRow(['합계', '', '', tot, got, tot - got, pct(got, tot), '']).font = { bold: true };
-  styleHead(st, [6, 6, 10, 7, 7, 8, 10, 80]);
+  const miss = list.reduce((a, s) => a + s.missing.length, 0);
+  st.addRow(['합계', '', '', tot, got, miss, pct(got, tot), '', '']).font = { bold: true };
+  styleHead(st, [6, 6, 10, 7, 7, 8, 10, 80, 30]);
 
   const all = wb.addWorksheet('전체 응답');
   all.addRow(['학년', '반', '번호', '이름(명단)', ...p.table.header]);
@@ -369,8 +394,12 @@ export function surveyChatHtml(o: {
     lines.push(
       s.missing.length
         ? `<p>⏳ 아직 응답하지 않은 학생 ${s.missing.length}명: ${esc(missingText(s.missing))}</p>`
-        : '<p>✅ 반 학생 모두 응답했습니다.</p>'
+        : (s.check || []).length
+          ? '<p>✅ 미응답 학생은 없습니다.</p>'
+          : '<p>✅ 반 학생 모두 응답했습니다.</p>'
     );
+    if ((s.check || []).length)
+      lines.push(`<p>🔎 확인 필요 ${s.check.length}명(학번은 맞는데 이름 칸이 다름, 응답 수에서 뺌): ${esc(missingText(s.check))}</p>`);
   }
   const note = (o.note || '').trim();
   if (note) lines.push(`<p>💬 ${esc(note).replace(/\n/g, '<br>')}</p>`);

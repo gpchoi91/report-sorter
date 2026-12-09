@@ -10,7 +10,7 @@ if (!g0.TextDecoder) g0.TextDecoder = NodeTextDecoder;
 /**
  * '보고서 올리기'(upload) 오류 상황 회귀 테스트(1.61.0 점검 보고서 #번호와 같음).
  */
-import { IStudent, classifyPath, currentSchoolYear, findStudentByName, findStudentRefs, isUsableName, sanitizeName } from './classify';
+import { IStudent, allNames, classifyPath, currentSchoolYear, findStudentByName, findStudentRefs, isUsableName, sanitizeName } from './classify';
 import { Graph, GraphError } from './graph';
 import { IPlanItem, buildPlan, fitPath, runPlan } from './processor';
 import { analyzeWorkbook, loadExcelJS, splitWorkbook } from './excelSplit';
@@ -65,10 +65,13 @@ describe('upload edge: 학생 찾기', () => {
     expect(classifyPath('윤승민독서.hwp', roster).reason).toBe('name');
     expect(findStudentByName('이진', roster)).toEqual(roster[3]);
   });
-  it('P04 파일 이름 속 학번과 이름이 서로 다른 학생이면 반을 정하지 않고 conflict', () => {
-    const c = classifyPath('10104 이진.hwp', roster); // 학번=윤승민(1-1-4), 이름=이진(2-3-7)
+  it('P04 파일 이름 속 학번과 (확실한) 이름이 서로 다른 학생이면 반을 정하지 않고 conflict', () => {
+    const more: IStudent[] = [...roster, { grade: 3, cls: 1, num: 1, name: '박서준' }];
+    const c = classifyPath('10104 박서준.hwp', more); // 학번=윤승민(1-1-4), 이름=박서준(3-1-1)
     expect(c.reason).toBe('conflict');
     expect(c.grade).toBeUndefined();
+    // 2글자 이름(이진)의 약한 일치는 학번을 뒤집지 않는다(1회차 C14)
+    expect(classifyPath('10104 이진.hwp', roster).reason).toBe('id');
     // 학번 학생의 이름도 있으면 그대로 학번
     expect(classifyPath('10104 윤승민 이진.hwp', roster).reason).toBe('id');
   });
@@ -410,5 +413,26 @@ describe('upload edge: 학년도 경계', () => {
     expect(currentSchoolYear(new Date(2027, 2, 1, 0, 0))).toBe(2027);
     expect(currentSchoolYear(new Date(2026, 11, 31))).toBe(2026);
     expect(currentSchoolYear(new Date(2027, 0, 1))).toBe(2026);
+  });
+});
+
+describe('1회차 검토 반영(B팀): 올리기', () => {
+  it('C14 2글자 약한 일치(하늘)는 학번 파일의 반을 뒤집지 않고 참고로만', () => {
+    const c = classifyPath('10104 하늘 관측.hwp', roster);
+    expect(c.reason).toBe('id');
+    expect([c.grade, c.cls]).toEqual([1, 1]);
+    expect(c.weakOther && c.weakOther.name).toBe('하늘');
+    // 확실한(3글자) 다른 이름은 그대로 conflict
+    expect(classifyPath('10104 박서준.hwp', [...roster, { grade: 3, cls: 1, num: 1, name: '박서준' }]).reason).toBe('conflict');
+  });
+  it('C14 계획 항목에 참고 안내가 붙는다', async () => {
+    const plan = await buildPlan([fileOf('10104 하늘 관측.hwp', ab('x'))], roster);
+    expect(plan.items[0].grade).toBe(1);
+    expect(plan.items[0].note).toContain('하늘');
+  });
+  it('D8 allNames: 50개까지 모두, 넘으면 외 N명', () => {
+    const list = Array.from({ length: 52 }, (_, i) => `t${i}`);
+    expect(allNames(list.slice(0, 50), '명')).not.toContain('외');
+    expect(allNames(list, '명')).toContain('외 2명');
   });
 });
