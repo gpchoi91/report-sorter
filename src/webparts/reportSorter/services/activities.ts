@@ -1,5 +1,6 @@
 import { Graph, IDriveItem } from './graph';
-import { IHomeroom, classFolderName, toClassCode, yearFolderName } from './classify';
+import { classFolderPath } from './classFolder';
+import { IHomeroom, toClassCode, yearFolderName } from './classify';
 import { LOG_COLUMNS, cellLink, cellText, loadWorkbook } from './excelSplit';
 
 /** 학년도 폴더 아래 모든 반의 활동 폴더 이름을 모은다(활동명 자동완성용) */
@@ -41,7 +42,7 @@ export interface ILogRow {
 /** 학년반 폴더의 참여기록 엑셀을 읽는다(없으면 빈 배열) */
 export async function readLog(graph: Graph, driveId: string, root: string, year: number, hr: IHomeroom): Promise<ILogRow[]> {
   const code = toClassCode(hr.grade, hr.cls);
-  const path = `${root}/${yearFolderName(year)}/${classFolderName(hr)}/${code} 참여기록.xlsx`;
+  const path = `${await classFolderPath(graph, driveId, root, year, hr)}/${code} 참여기록.xlsx`;
   const item = await graph.getItemByPath(driveId, path);
   if (!item) return [];
   const buf = await graph.downloadItem(item, driveId);

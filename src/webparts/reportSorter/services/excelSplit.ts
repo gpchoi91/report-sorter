@@ -162,6 +162,9 @@ export function cellText(v: ExcelJSType.CellValue): string {
 /** 엑셀 날짜(UTC로 읽힘)를 2026-12-05 또는 2026-12-05 13:30 으로 */
 export function dateText(d: Date): string {
   if (isNaN(d.getTime())) return '';
+  const p0 = (n: number): string => (n < 10 ? `0${n}` : String(n));
+  // 시간만 적힌 칸(엑셀은 1899-12-30 날짜로 읽음)
+  if (d.getUTCFullYear() < 1900) return `${p0(d.getUTCHours())}:${p0(d.getUTCMinutes())}`;
   const p = (n: number): string => (n < 10 ? `0${n}` : String(n));
   const day = `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}`;
   return d.getUTCHours() || d.getUTCMinutes() ? `${day} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}` : day;
@@ -169,25 +172,34 @@ export function dateText(d: Date): string {
 
 const HEADER_HINT = /학번|학년|^반$|번호|이름|성명|이메일|메일|계정|응답자/;
 
-/** 첫 15행 가운데 머리글 낱말(학번·이름…)이 가장 많은 행. '2학년 보고서' 같은 제목 행에 속지 않도록 칸 수로 고른다 */
-function findHeader(ws: Worksheet): number {
-  const max = Math.min(ws.rowCount, 15);
-  let best = 0;
-  let bestHits = 0;
-  for (let r = 1; r <= max; r++) {
-    const row = ws.getRow(r);
-    let hits = 0;
-    row.eachCell((c) => {
-      const t = cellText(c.value).replace(/\s/g, '');
-      // 머리글 칸은 짧다(긴 문장 속 '학년'은 제목이나 내용)
-      if (t.length <= 12 && HEADER_HINT.test(t)) hits++;
-    });
-    if (hits > bestHits) {
-      best = r;
-      bestHits = hits;
-    }
+/**
+ * 머리글 행 찾기: 첫 15행에서 머리글 낱말(학번·이름…)이 든 첫 행.
+ * 다만 칸이 하나뿐인 행('2학년 3반 독서 보고서' 같은 제목)은 건너뛰고, 그런 행밖에 없을 때만 쓴다
+ */
+export function pickHeaderRow(rows: string[][]): number {
+  let fallback = 0;
+  for (let r = 0; r < Math.min(rows.length, 15); r++) {
+    const cells = (rows[r] || []).map((t) => (t || '').replace(/\s/g, '')).filter((t) => t);
+    const hits = cells.filter((t) => t.length <= 20 && HEADER_HINT.test(t)).length;
+    if (!hits) continue;
+    // 칸이 둘 이상이거나, 한 칸이라도 '이름'·'학번'처럼 짧은 머리글 낱말이면 머리글
+    if (cells.length >= 2 || cells[0].length <= 5) return r + 1;
+    if (!fallback) fallback = r + 1;
   }
-  return best;
+  return fallback;
+}
+
+function findHeader(ws: Worksheet): number {
+  const rows: string[][] = [];
+  const max = Math.min(ws.rowCount, 15);
+  for (let r = 1; r <= max; r++) {
+    const row: string[] = [];
+    ws.getRow(r).eachCell((c) => {
+      row.push(cellText(c.value));
+    });
+    rows.push(row);
+  }
+  return pickHeaderRow(rows);
 }
 
 function headerCols(ws: Worksheet, headerRow: number): { index: number; title: string }[] {

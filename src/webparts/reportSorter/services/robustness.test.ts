@@ -13,7 +13,8 @@ import { classifyPath, findStudentRefs, sanitizeName, IStudent } from './classif
 import { Graph, GraphError, NETWORK_MSG, friendlyError, getAllPages, isStudentAccount, retryDelay } from './graph';
 import { buildPlan, fitPath, uploadOnce } from './processor';
 import { mergeChanged } from './store';
-import { dateText } from './excelSplit';
+import { dateText, pickHeaderRow } from './excelSplit';
+import { pickClassFolder } from './classFolder';
 import { expandZip, isJunk, loadJSZip } from './zip';
 
 const roster: IStudent[] = [
@@ -62,6 +63,11 @@ describe('학생 찾기 경계', () => {
     expect(c.reason).toBe('class');
     expect(c.cls).toBe(3);
   });
+  it('번호 뒤에 띄어 쓴 성(장·조·주)은 이름이다', () => {
+    expect(findStudentRefs('1학년 4반 15 장미영.hwp')).toEqual([{ grade: 1, cls: 4, num: 15 }]);
+    expect(findStudentRefs('2학년 3반 7 조민수.hwp')).toEqual([{ grade: 2, cls: 3, num: 7 }]);
+    expect(findStudentRefs('2학년3반7 주하.hwp')).toEqual([{ grade: 2, cls: 3, num: 7 }]);
+  });
   it('번호 뒤에 이름이 붙는 보통 표기는 그대로 인식', () => {
     expect(findStudentRefs('2학년 3반 2번 김하늘.hwp')).toEqual([{ grade: 2, cls: 3, num: 2 }]);
     expect(findStudentRefs('2학년3반7 이진.hwp')).toEqual([{ grade: 2, cls: 3, num: 7 }]);
@@ -109,6 +115,14 @@ describe('zip·빈 파일', () => {
 });
 
 describe('엑셀 칸', () => {
+  it('머리글: 제목 한 칸 행은 건너뛰고, 칸이 하나뿐인 머리글도 찾는다', () => {
+    expect(pickHeaderRow([['2학년 3반 독서 보고서'], ['학번', '이름', '내용'], ['20302', '김하늘', 'x']])).toBe(2);
+    expect(pickHeaderRow([['이름'], ['2학년', '3반']])).toBe(1);
+    expect(pickHeaderRow([['안내문'], ['자료']])).toBe(0);
+  });
+  it('시간만 적힌 칸', () => {
+    expect(dateText(new Date(Date.UTC(1899, 11, 30, 9, 5)))).toBe('09:05');
+  });
   it('날짜 칸은 2026-12-05 꼴로', () => {
     expect(dateText(new Date(Date.UTC(2026, 11, 5)))).toBe('2026-12-05');
     expect(dateText(new Date(Date.UTC(2026, 11, 5, 13, 30)))).toBe('2026-12-05 13:30');
@@ -143,7 +157,7 @@ describe('Graph.call 다시 시도', () => {
 
   it('401이면 토큰을 새로 받아 한 번 다시 보낸다', async () => {
     const tokens: (boolean | undefined)[] = [];
-    const g = new Graph({ getToken: async (_r, force) => (tokens.push(force), force ? 'new' : 'old') });
+    const g = new Graph({ getToken: async (_r, force) => { tokens.push(force); return force ? 'new' : 'old'; } });
     const seen: string[] = [];
     global.fetch = jest.fn(async (_u: unknown, init: RequestInit) => {
       const auth = (init.headers as Record<string, string>).Authorization;
@@ -163,6 +177,22 @@ describe('Graph.call 다시 시도', () => {
     const g = new Graph({ getToken: async () => 't' });
     await expect(g.call('GET', '/me')).resolves.toEqual({ v: 1 });
     expect(n).toBe(3);
+  });
+
+  it('POST는 502를 받으면 다시 보내지 않는다(서버가 이미 처리했을 수 있음)', async () => {
+    let n = 0;
+    global.fetch = jest.fn(async () => { n++; return res({ status: 502, body: {} }); }) as unknown as typeof fetch;
+    const g = new Graph({ getToken: async () => 't' });
+    await expect(g.call('POST', '/chats/x/messages', { a: 1 })).rejects.toMatchObject({ status: 502 });
+    expect(n).toBe(1);
+  });
+
+  it('401이 계속되면 한 번만 다시 받고 오류로 끝난다', async () => {
+    let n = 0;
+    global.fetch = jest.fn(async () => { n++; return res({ status: 401, body: { error: { message: 'no' } } }); }) as unknown as typeof fetch;
+    const g = new Graph({ getToken: async () => 't' });
+    await expect(g.call('GET', '/me')).rejects.toMatchObject({ status: 401 });
+    expect(n).toBe(2);
   });
 
   it('POST는 네트워크 오류에 다시 보내지 않는다(채팅 두 번 가는 것 방지)', async () => {
@@ -236,5 +266,17 @@ describe('설정 동시 저장', () => {
   });
   it('내가 지운 칸은 지운다', () => {
     expect(mergeChanged<Record<string, number>>({ a: 1 }, { a: 1, b: 2 }, { a: 1, b: 2, c: 3 })).toEqual({ a: 1, c: 3 });
+  });
+});
+
+describe('담임이 바뀐 반 폴더', () => {
+  const hr = { grade: 1, cls: 4, teacherName: '새담임' };
+  it('지금 이름 폴더가 있으면 그것', () => {
+    expect(pickClassFolder(['104(새담임)', '104(옛담임)'], hr)).toBe('104(새담임)');
+  });
+  it('없으면 같은 반 번호의 예전 폴더를 쓴다', () => {
+    expect(pickClassFolder(['103(다른반)', '104(옛담임)'], hr)).toBe('104(옛담임)');
+    expect(pickClassFolder(['1040(아님)'], hr)).toBe('104(새담임)');
+    expect(pickClassFolder([], hr)).toBe('104(새담임)');
   });
 });

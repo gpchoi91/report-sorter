@@ -367,7 +367,7 @@ function UploadFlow({
             <p>
               {ok === flat.length
                 ? '담임 선생님들이 앱과 채팅에서 바로 확인할 수 있습니다.'
-                : '아래 붉은 줄의 반을 확인해 주세요. 같은 파일을 다시 올려도 이미 저장된 파일은 건너뛰니 안심하고 다시 시도하세요.'}
+                : '아래 붉은 줄의 반을 확인해 주세요. 같은 파일을 다시 올리면 이미 저장된 파일은 그대로 두고 빠진 참여기록·알림만 채웁니다.'}
             </p>
           </div>
         </div>
@@ -437,6 +437,11 @@ function UploadFlow({
             disabled={running}
           />
         </div>
+        {year !== thisYear && (
+          <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+            {year}학년도를 골랐어요. 반 나누기는 <b>지금 명단({thisYear}학년도)의 반·담임</b>으로 하니, 학년이 바뀐 학생은 다른 반으로 갈 수 있어요. 지난 학년도 보고서라면 반을 꼭 확인해 주세요.
+          </MessageBar>
+        )}
         {blocks.map((b, idx) => (
           <ActivityBlock
             key={b.id}
@@ -1055,7 +1060,7 @@ function ResultTable({ results, notify }: { results: IClassResult[]; notify: boo
                 </td>
                 <td>{r.teacher || '-'}</td>
                 <td>
-                  {r.uploaded}개{r.already ? ` (이미 있던 ${r.already}개 건너뜀)` : ''}
+                  {r.uploaded}개{r.already ? ` (+ 이미 있던 ${r.already}개, 기록·알림만 다시)` : ''}
                 </td>
                 <td>{r.students.length}명</td>
                 <td>{notifyText(r.notified, notify)}</td>

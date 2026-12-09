@@ -19,7 +19,7 @@ const MAX_WAIT_SEC = 30;
 export const NETWORK_MSG = '인터넷 연결이 끊겼거나 서버에 닿지 않습니다. 연결을 확인하고 다시 시도해 주세요.';
 
 /** 다시 보내기 전 기다릴 시간(ms): Retry-After(초)를 따르되 상한을 둔다 */
-export function retryDelay(attempt: number, retryAfter?: string | null): number {
+export function retryDelay(attempt: number, retryAfter?: string | null | undefined): number {
   const n = Number(retryAfter);
   const sec = retryAfter && isFinite(n) && n >= 0 ? n : 2 ** attempt;
   return Math.min(sec, MAX_WAIT_SEC) * 1000;
@@ -172,8 +172,12 @@ export class Graph {
       ...(headers || {})
     };
     const payload = body === undefined ? undefined : isBinary(body) ? toBlob(body) : JSON.stringify(body);
-    // 네트워크가 끊겼을 때 다시 보내도 안전한 요청(POST는 두 번 처리될 수 있어 다시 보내지 않는다)
-    const idempotent = method.toUpperCase() !== 'POST';
+    // 네트워크가 끊겼을 때 다시 보내도 안전한 요청.
+    // POST(채팅·일정 만들기)와 '이름 바꿔 저장' 업로드는 두 번 처리되면 중복이 생겨 다시 보내지 않는다
+    const isPost = method.toUpperCase() === 'POST';
+    const idempotent = !isPost && url.indexOf('conflictBehavior=rename') < 0;
+    // 서버가 처리했을 수도 있는 응답(502·504)은 다시 보내도 안전한 요청만 다시
+    const retryable = (st: number): boolean => (idempotent ? RETRY_STATUS.indexOf(st) >= 0 : st === 423 || st === 429 || st === 503);
     let refreshed = false;
     for (let attempt = 0; ; attempt++) {
       // 토큰은 매번 새로 받는다(오래 기다리는 사이 만료될 수 있음)
@@ -181,7 +185,7 @@ export class Graph {
       let res: Response;
       try {
         res = await fetch(url, { method, headers: { Authorization: `Bearer ${token}`, ...extraHeaders }, body: payload });
-      } catch (e) {
+      } catch {
         if (idempotent && attempt < MAX_RETRY) {
           await sleep(retryDelay(attempt));
           continue;
@@ -193,7 +197,7 @@ export class Graph {
         refreshed = true;
         continue;
       }
-      if (RETRY_STATUS.indexOf(res.status) >= 0 && attempt < MAX_RETRY) {
+      if (retryable(res.status) && attempt < MAX_RETRY) {
         await sleep(retryDelay(attempt, res.headers.get('Retry-After')));
         continue;
       }

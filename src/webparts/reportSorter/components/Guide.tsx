@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Link, Pivot, PivotItem } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { tileVars } from './tint';
 import { userGet, userSet } from '../services/store';
 import { IGuideLine, ITexts, featureIntro, featureName, featureTabs, firstTab, resolveGuide, richParts, visibleLines } from '../services/guides';
 
@@ -11,6 +12,8 @@ export interface IGuideContext {
   visible?: (feature: string) => boolean;
   /** 기능 바로가기 링크(앱 주소를 모르면 undefined) */
   link?: (feature: string) => string | undefined;
+  /** 기능 색(처음 화면 타일과 같은 색) */
+  color?: (feature: string) => string | undefined;
 }
 
 export const GuideContext = React.createContext<IGuideContext>({ admin: false });
@@ -186,10 +189,11 @@ export function FeatureTitle({ feature, icon, name }: { feature: string; icon: s
     else fallback();
   };
   return (
-    <h2 className={styles.sectionTitle}>
-      <span>
-        {icon} {featureName(feature, name, ctx.texts)}
+    <h2 className={`${styles.sectionTitle} ${styles.featureTitle}`} style={ctx.color && ctx.color(feature) ? tileVars(ctx.color(feature)!) : undefined}>
+      <span className={styles.featureIcon} aria-hidden="true">
+        {icon}
       </span>
+      <span>{featureName(feature, name, ctx.texts)}</span>
       {url && (
         <button type="button" className={styles.dutyBtn} style={{ fontSize: 12, fontWeight: 400 }} title="이 기능으로 바로 들어오는 링크를 복사합니다(채팅·공지에 붙여 넣기)" onClick={copy}>
           {copied === 'ok' ? '✓ 복사됨' : copied === 'fail' ? '복사하지 못함' : '🔗 링크 복사'}

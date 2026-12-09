@@ -58,6 +58,7 @@ function App(): React.ReactElement {
   const [ready, setReady] = React.useState(false);
   const [error, setError] = React.useState<string>();
   const [diag, setDiag] = React.useState<string>('Teams 밖');
+  const [inTeams, setInTeams] = React.useState(false);
   const [appLink, setAppLink] = React.useState<string>(
     // Teams 밖에서 열면 개인 앱(테스트용 zip)의 바로가기를 쓴다
     'https://teams.microsoft.com/l/entity/92f5d9ee-09a7-4bf6-8dc9-db72b1b07c45/reportSorterWeb'
@@ -88,6 +89,7 @@ function App(): React.ReactElement {
           /* 무시 */
         }
         setDiag(`Teams ${teams.app.host.clientType} · 중첩 로그인(NAA) ${naa}`);
+        setInTeams(true);
         setDark(teams.app.theme !== 'default');
         if (teams.page.subPageId) setInitialFeature(teams.page.subPageId);
         const appId = teams.app.appId ? teams.app.appId.toString() : '';
@@ -135,7 +137,20 @@ function App(): React.ReactElement {
         <PrimaryButton text="로그인" onClick={login} />
       </div>
     );
-  return <ReportSorter graph={graph!} config={CONFIG} isDarkTheme={dark} appLink={appLink} initialFeature={initialFeature} />;
+  const signOut = async (): Promise<void> => {
+    await provider.signOut();
+    setReady(false);
+  };
+  return (
+    <ReportSorter
+      graph={graph!}
+      config={CONFIG}
+      isDarkTheme={dark}
+      appLink={appLink}
+      initialFeature={initialFeature}
+      onSignOut={inTeams ? undefined : () => void signOut()}
+    />
+  );
 }
 
 createRoot(document.getElementById('root')!).render(

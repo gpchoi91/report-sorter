@@ -58,8 +58,10 @@ export interface IUserData {
 let cache: IUserData = {};
 /** 마지막으로 파일과 맞춘 내용(바뀐 칸만 골라 저장하려고) */
 let base: IUserData = {};
-let saver: ((d: IUserData) => Promise<void>) | undefined;
+let saver: ((d: IUserData, quick?: boolean) => Promise<void>) | undefined;
 let timer: ReturnType<typeof setTimeout> | undefined;
+/** 저장이 겹치지 않게 차례로 */
+let saving: Promise<void> = Promise.resolve();
 
 export const userFileName = (account: string): string => `사용자 설정/${account.toLowerCase().replace(/[\\/:*?"<>|#%]/g, '_')}.json`;
 
@@ -86,8 +88,9 @@ export async function initUserData(graph: Graph, loc: IStoreLocation, account: s
   try {
     cache = (await readJson<IUserData>(graph, loc, rel)) || {};
     base = cache;
-    saver = async (d) => {
-      const latest = (await readJson<IUserData>(graph, loc, rel)) || {};
+    saver = async (d, quick) => {
+      // 창을 닫는 중(quick)에는 읽을 틈이 없어 마지막으로 맞춘 내용에 바로 얹어 한 번만 쓴다
+      const latest = quick ? base : (await readJson<IUserData>(graph, loc, rel)) || {};
       const next = mergeChanged(d, base, latest);
       await writeJson(graph, loc, rel, next);
       // eslint-disable-next-line require-atomic-updates
@@ -101,15 +104,29 @@ export async function initUserData(graph: Graph, loc: IStoreLocation, account: s
   }
 }
 
+/** 설정 위치가 확실하지 않을 때: 이번에는 개인 설정을 저장하지 않는다(화면에서 바꾼 것은 이 창에서만 유지) */
+export function stopUserSave(): void {
+  saver = undefined;
+  if (timer) clearTimeout(timer);
+  timer = undefined;
+}
+
 export function userGet<K extends keyof IUserData>(key: K): IUserData[K] {
   return cache[key];
+}
+
+function save(quick?: boolean): void {
+  const s = saver;
+  if (!s) return;
+  const snapshot = cache;
+  saving = saving.then(() => s(snapshot, quick)).catch(() => undefined);
 }
 
 function flush(): void {
   if (!timer || !saver) return;
   clearTimeout(timer);
   timer = undefined;
-  saver(cache).catch(() => undefined);
+  save(true);
 }
 
 if (typeof window !== 'undefined' && window.addEventListener) {
@@ -127,6 +144,6 @@ export function userSet<K extends keyof IUserData>(key: K, value: IUserData[K]):
   if (timer) clearTimeout(timer);
   timer = setTimeout(() => {
     timer = undefined;
-    if (saver) saver(cache).catch(() => undefined);
+    save();
   }, 800);
 }

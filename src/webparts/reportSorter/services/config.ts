@@ -1,9 +1,9 @@
-import { Graph } from './graph';
+import { Graph, friendlyError, isStatus } from './graph';
 import { IHomeroom, IStudent, shortName } from './classify';
 import { parseHomerooms, parseStudents } from './roster';
 import { loadWorkbook, sheetToRows } from './excelSplit';
 import { buildTimetable, ITimetable } from './timetable';
-import { IStoreLocation, initUserData, mergeChanged, readJson, writeJson } from './store';
+import { IStoreLocation, initUserData, mergeChanged, readJson, stopUserSave, writeJson } from './store';
 import { initAudit } from './audit';
 import { ITexts } from './guides';
 import { INeisSettings } from './neis';
@@ -69,6 +69,8 @@ export interface IAppData {
   /** 수업·분반 조회 데이터(읽지 못하면 오류 문구만 담는다) */
   timetable?: ITimetable;
   timetableError?: string;
+  /** 명단 엑셀을 읽지 못했을 때 그 이유(이때 homerooms·students는 비어 있음) */
+  rosterError?: string;
   /** 앱 안에서 바꾸는 설정(담당자 등) */
   settings: IAppSettings;
   /** 설정을 저장하는 폴더 */
@@ -237,8 +239,10 @@ async function findSettingsFolder(graph: Graph, cfg: IAppConfig, driveId: string
         }
       }
       return { driveId: parent.driveId, folderId: f.id, webUrl: f.webUrl };
-    } catch {
-      // 링크를 못 열면 예전 위치에서 읽기만 한다(엉뚱한 곳에 설정을 새로 저장하지 않도록 저장은 막는다)
+    } catch (e) {
+      // 잠깐의 네트워크·권한 문제면 앱을 기본값으로 열지 않고 다시 시도하게 한다(점검 중 기능이 열리는 일 방지)
+      if (!isStatus(e, 404) && !isStatus(e, 400)) throw new Error(`학교 설정 폴더를 열지 못했습니다. ${friendlyError(e)}`);
+      // 링크가 없어졌으면 예전 위치에서 읽기만 한다(엉뚱한 곳에 설정을 새로 저장하지 않도록 저장은 막는다)
       shareLinkFailed = true;
     }
   }
@@ -251,7 +255,9 @@ async function loadSettings(graph: Graph, loc: IStoreLocation): Promise<IAppSett
     settingsReadFailed = false;
     settingsBase = v && typeof v === 'object' ? v : {};
     return settingsBase;
-  } catch {
+  } catch (e) {
+    // 파일 내용이 깨진 경우(JSON 아님)만 기본값으로 열고 저장을 막는다. 네트워크·권한 문제는 다시 시도 화면으로
+    if (!(e instanceof SyntaxError)) throw new Error(`학교 설정을 읽지 못했습니다. ${friendlyError(e)}`);
     settingsReadFailed = true;
     settingsBase = {};
     return {};
@@ -259,7 +265,7 @@ async function loadSettings(graph: Graph, loc: IStoreLocation): Promise<IAppSett
 }
 
 export const SETTINGS_READ_FAILED_MSG =
-  '앱을 열 때 학교 설정을 읽지 못해, 지금 저장하면 다른 설정이 지워질 수 있어 저장하지 않았습니다. 앱을 새로 고친 뒤 다시 해 주세요.';
+  '학교 설정 파일이 손상됐거나 설정 폴더 링크가 바뀌어, 지금 저장하면 다른 설정이 지워질 수 있어 저장하지 않았습니다. 관리자가 ⚙️ 관리 › 파일 연결에서 설정 폴더를 확인해 주세요.';
 
 /**
  * 학교 설정 저장: 지금 파일을 다시 읽어, 이 화면에서 바꾼 칸만 얹어 저장한다.
@@ -270,11 +276,19 @@ export async function saveSettings(graph: Graph, data: Pick<IAppData, 'settingsL
   const latest = (await readJson<IAppSettings>(graph, data.settingsLoc, SETTINGS_FILE)) || {};
   const next = mergeChanged(settings, settingsBase, latest);
   // 누가 언제 바꿨는지 기록은 칸별로 합친다
-  if (latest.changes || settings.changes) next.changes = { ...(latest.changes || {}), ...(settings.changes || {}) };
+  if (latest.changes || settings.changes) {
+    const mineCh = settings.changes || {};
+    const baseCh = settingsBase.changes || {};
+    const merged = { ...(latest.changes || {}) };
+    Object.keys(mineCh).forEach((k) => {
+      if (JSON.stringify(mineCh[k]) !== JSON.stringify(baseCh[k])) merged[k] = mineCh[k];
+    });
+    next.changes = merged;
+  }
   await writeJson(graph, data.settingsLoc, SETTINGS_FILE, next);
-  // 기준은 '이 화면이 알고 있는 내용'(다른 분이 바꾼 칸을 다음 저장 때 되돌리지 않도록)
+  // 화면들은 돌려받은 병합본을 그대로 상태로 쓴다 → 기준도 병합본
   // eslint-disable-next-line require-atomic-updates
-  settingsBase = settings;
+  settingsBase = next;
   return next;
 }
 
@@ -296,21 +310,32 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
     initUserData(graph, settingsLoc, me.mail || me.userPrincipalName || me.id)
   ]);
 
-  initAudit(graph, settingsLoc, shortName(me.displayName), me.mail || me.userPrincipalName || me.id);
+  if (settingsUnavailable()) {
+    // 설정 위치가 확실하지 않으면 개인 설정·사용 기록도 쓰지 않는다(두 곳으로 갈리는 일 방지)
+    stopUserSave();
+  } else initAudit(graph, settingsLoc, shortName(me.displayName), me.mail || me.userPrincipalName || me.id);
 
-  const rf = await openConfiguredFile(graph, cfg, { rosterDriveId, settings }, 'roster');
-  const buf = rf.buf;
+  // 명단 엑셀을 못 읽어도(잠김·이름 바뀜·권한) 앱은 연다: 채팅·시간표처럼 명단이 필요 없는 기능은 그대로 쓴다
+  let homerooms: IHomeroom[] = [];
+  let students: IStudent[] = [];
+  let rosterError: string | undefined;
+  let wb: Awaited<ReturnType<typeof loadWorkbook>> | undefined;
   const enrollPrefix = cfg.enrollSheetPrefix || DEFAULT_CONFIG.enrollSheetPrefix!;
-  const needed = [cfg.homeroomSheet, cfg.studentSheet, cfg.courseSheet || DEFAULT_CONFIG.courseSheet!];
-  // 앱이 쓰는 시트만 해석한다(보관·계산용 시트는 건너뜀)
-  const wb = await loadWorkbook('roster.xlsx', buf, (n) => needed.indexOf(n) >= 0 || (n.indexOf(enrollPrefix) === 0 && n.indexOf('보관') < 0));
   const rowsOf = (sheet: string): string[][] => {
-    const ws = wb.getWorksheet(sheet);
+    const ws = wb && wb.getWorksheet(sheet);
     if (!ws) throw new Error(`명단 엑셀에 '${sheet}' 시트가 없습니다.`);
     return sheetToRows(ws);
   };
-  const homerooms = parseHomerooms(rowsOf(cfg.homeroomSheet));
-  const students = parseStudents(rowsOf(cfg.studentSheet));
+  try {
+    const rf = await openConfiguredFile(graph, cfg, { rosterDriveId, settings }, 'roster');
+    const needed = [cfg.homeroomSheet, cfg.studentSheet, cfg.courseSheet || DEFAULT_CONFIG.courseSheet!];
+    // 앱이 쓰는 시트만 해석한다(보관·계산용 시트는 건너뜀)
+    wb = await loadWorkbook('roster.xlsx', rf.buf, (n) => needed.indexOf(n) >= 0 || (n.indexOf(enrollPrefix) === 0 && n.indexOf('보관') < 0));
+    homerooms = parseHomerooms(rowsOf(cfg.homeroomSheet));
+    students = parseStudents(rowsOf(cfg.studentSheet));
+  } catch (e) {
+    rosterError = `학생·담임 명단 엑셀을 읽지 못했습니다. ${friendlyError(e)}`;
+  }
 
   const myMail = (me.mail || me.userPrincipalName || '').toLowerCase();
   const myClass =
@@ -322,6 +347,7 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
   let timetableError: string | undefined;
   try {
     const courseSheet = cfg.courseSheet || DEFAULT_CONFIG.courseSheet!;
+    if (!wb) throw new Error(rosterError || '명단 엑셀이 없습니다.');
     const enrollWs = wb.worksheets.find((w) => w.name.indexOf(enrollPrefix) === 0 && w.name.indexOf('보관') < 0);
     if (!enrollWs) throw new Error(`명단 엑셀에 '${enrollPrefix}…' 시트가 없습니다.`);
     timetable = buildTimetable(rowsOf(courseSheet), sheetToRows(enrollWs), students);
@@ -329,7 +355,7 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
     timetableError = (e as Error).message;
   }
 
-  return { driveId, rosterDriveId, homerooms, students, me, myClass, timetable, timetableError, settings, settingsLoc };
+  return { driveId, rosterDriveId, homerooms, students, me, myClass, timetable, timetableError, rosterError, settings, settingsLoc };
 }
 
 export type FileKind = 'roster' | 'schedule' | 'enroll';

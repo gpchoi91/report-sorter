@@ -1,10 +1,10 @@
-import { Graph, IDriveItem, isStatus } from './graph';
+import { Graph, IDriveItem, getAllPages, isStatus } from './graph';
+import { classFolderPath } from './classFolder';
 import {
   IHomeroom,
   IStudent,
   IStudentRef,
   IClassifyResult,
-  classFolderName,
   classKey,
   classifyPath,
   sanitizeName,
@@ -316,7 +316,7 @@ export async function notifyTeachers(
   const byClass = new Map<string, { activity: string; meta?: IActivityMeta; r: IClassResult }[]>();
   runs.forEach((run) =>
     run.results.forEach((r) => {
-      if (r.uploaded <= 0) return;
+      if (r.uploaded + (r.already || 0) <= 0) return;
       const k = classKey(r.grade, r.cls);
       byClass.set(k, [...(byClass.get(k) || []), { activity: run.activity, meta: run.meta, r }]);
     })
@@ -341,7 +341,7 @@ export async function notifyTeachers(
           activity: x.activity,
           description: x.meta?.description,
           areas: x.meta?.areas,
-          fileCount: x.r.uploaded,
+          fileCount: x.r.uploaded + (x.r.already || 0),
           students: x.r.students,
           folderUrl: x.r.folderUrl
         })),
@@ -360,14 +360,14 @@ export async function notifyTeachers(
 
 /** 참여기록 파일이 없으면 이번 행들로 새로 만들고, 있으면 표에 행을 추가한다.
  *  예전 참여기록(열이 적은 표)이면 빠진 열을 오른쪽에 붙인 뒤 열 이름에 맞춰 넣는다 */
-async function appendLog(o: IRunOptions, classPath: string, code: string, rows: (string | number)[][]): Promise<void> {
+async function appendLog(o: IRunOptions, classPath: string, code: string, rows: (string | number)[][]): Promise<number> {
   const path = `${classPath}/${code} 참여기록.xlsx`;
   let existing = await o.graph.getItemByPath(o.driveId, path);
   if (!existing) {
     const buf = await createLogWorkbook(`${code} 참여기록`, rows);
     try {
       await o.graph.upload(o.driveId, path, buf, 'fail');
-      return;
+      return rows.length;
     } catch (e) {
       if (!isStatus(e, 409)) throw e;
       existing = await o.graph.getItemByPath(o.driveId, path); // 다른 교사가 동시에 만든 경우
@@ -378,6 +378,18 @@ async function appendLog(o: IRunOptions, classPath: string, code: string, rows: 
   const missing = LOG_COLUMNS.filter((c) => cols.indexOf(c) < 0);
   for (const m of missing) await o.graph.addTableColumn(o.driveId, existing.id, LOG_TABLE, m);
   if (missing.length) cols = await o.graph.tableColumns(o.driveId, existing.id, LOG_TABLE);
+  // 다시 시도할 때 같은 줄(학번·활동·파일 이름)이 이미 있으면 빼고 넣는다
+  const existingRows = await getAllPages<{ values: (string | number)[][] }>(
+    o.graph,
+    `/drives/${o.driveId}/items/${existing.id}/workbook/tables/${encodeURIComponent(LOG_TABLE)}/rows?$select=values`
+  ).catch(() => ({ value: [] as { values: (string | number)[][] }[] }));
+  const colOf = (name: string): number => cols.indexOf(name);
+  const keyOfTable = (v: (string | number)[]): string =>
+    [colOf('학번'), colOf('활동명'), colOf('파일 이름')].map((i) => (i >= 0 ? String(v[i] === undefined ? '' : v[i]).trim() : '')).join('|');
+  const have = new Set(existingRows.value.map((r) => keyOfTable((r.values && r.values[0]) || [])));
+  const keyOfNew = (r: (string | number)[]): string => [r[0], r[2], r[5]].map((x) => String(x === undefined ? '' : x).trim()).join('|');
+  rows = rows.filter((r) => !have.has(keyOfNew(r)));
+  if (!rows.length) return 0;
   const mapped = rows.map((r) =>
     cols.map((c) => {
       const i = LOG_COLUMNS.indexOf(c);
@@ -387,6 +399,7 @@ async function appendLog(o: IRunOptions, classPath: string, code: string, rows: 
     })
   );
   await o.graph.addTableRows(o.driveId, existing.id, LOG_TABLE, mapped);
+  return rows.length;
 }
 
 function nowStamp(): string {
@@ -445,12 +458,12 @@ export async function backupOriginals(
     return out;
   }
   for (const f of files) {
-    const rel = f.path
-      .split('/')
-      .map((x) => sanitizeName(x) || '_')
-      .join('/');
+    const parts = f.path.split('/').map((x) => sanitizeName(x) || '_');
+    const fileName = parts.pop() as string;
+    const dir = parts.length ? `${base}/${parts.join('/')}` : base;
     try {
-      const full = fitPath(base, rel);
+      // 폴더 부분은 그대로, 너무 길면 파일 이름만 줄인다
+      const full = fitPath(dir, fileName);
       await uploadOnce(o.graph, o.driveId, full, await f.data());
       out.saved++;
     } catch (e) {
@@ -495,7 +508,7 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
     }
     res.teacher = hr.teacherName;
     const code = toClassCode(grade, cls);
-    const classPath = `${o.rootFolder}/${yearFolderName(o.year)}/${classFolderName(hr)}`;
+    const classPath = await classFolderPath(o.graph, o.driveId, o.rootFolder, o.year, hr);
     const actPath = `${classPath}/${activity}`;
 
     try {
@@ -511,18 +524,24 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
 
     const logRows: (string | number)[][] = [];
     const when = nowText();
+    const usedPaths = new Set<string>();
     for (const item of group) {
       try {
-        const { item: up, existed } = await uploadOnce(o.graph, o.driveId, fitPath(actPath, item.fileName), item.data);
+        const path = fitPath(actPath, item.fileName);
+        // 이번에 함께 올린 다른 파일과 이름이 같으면(학생 둘이 같은 이름) 크기가 같아도 따로 보관
+        const sameRun = usedPaths.has(path.toLowerCase());
+        const { item: up, existed } = sameRun
+          ? { item: await o.graph.upload(o.driveId, path, item.data, 'rename'), existed: false }
+          : await uploadOnce(o.graph, o.driveId, path, item.data);
+        usedPaths.add(path.toLowerCase());
         if (existed) {
-          // 다시 시도할 때 이미 저장된 같은 파일: 참여기록·알림을 두 번 남기지 않는다
+          // 다시 시도: 파일은 이미 있으니 다시 만들지 않는다. 참여기록에 빠진 줄과 담임 알림은 다시 채운다
           res.already = (res.already || 0) + 1;
-          o.onLog(`${label}: ${up.name} 은(는) 이미 저장돼 있어 건너뜀`, 'info');
-          tick();
-          continue;
+          o.onLog(`${label}: ${up.name} 은(는) 이미 저장돼 있어 파일은 그대로 둠`, 'info');
+        } else {
+          res.uploaded++;
+          o.onLog(`${label}: ${up.name} 저장`, 'ok');
         }
-        res.uploaded++;
-        o.onLog(`${label}: ${up.name} 저장`, 'ok');
         const studs = item.students.length ? item.students : [undefined];
         const seen = new Set<string>();
         studs.forEach((s) => {
@@ -553,8 +572,8 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
 
     if (logRows.length) {
       try {
-        await appendLog(o, classPath, code, logRows);
-        o.onLog(`${label}: 참여기록 ${logRows.length}줄 추가`, 'ok');
+        const added = await appendLog(o, classPath, code, logRows);
+        o.onLog(added ? `${label}: 참여기록 ${added}줄 추가` : `${label}: 참여기록은 이미 모두 있음`, 'ok');
       } catch (e) {
         res.errors.push(`참여기록 실패: ${(e as Error).message}`);
         o.onLog(`${label}: 참여기록에 쓰지 못했습니다 (${(e as Error).message})`, 'warn');

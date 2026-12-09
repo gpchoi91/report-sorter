@@ -1,9 +1,10 @@
 import * as React from 'react';
+import { classFolderPath } from '../services/classFolder';
 import { Checkbox, DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph } from '../services/graph';
-import { classFolderName, classKey, currentSchoolYear, sanitizeName, shortName, toClassCode, yearFolderName } from '../services/classify';
+import { classKey, currentSchoolYear, sanitizeName, shortName, toClassCode } from '../services/classify';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import {
   ISurveyParse,
@@ -142,7 +143,7 @@ export function SurveyView(props: IProps): React.ReactElement {
       const r: ISent = { chat: 'none' };
       out[k] = r;
       try {
-        const path = `${config.rootFolder}/${yearFolderName(year)}/${classFolderName(hr)}/${name}`;
+        const path = `${await classFolderPath(graph, data.driveId, config.rootFolder, year, hr)}/${name}`;
         const folder = await graph.ensureFolder(data.driveId, path);
         r.folderUrl = folder.webUrl;
         const buf = await classWorkbook(name, parse.table.header, s);

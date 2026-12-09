@@ -381,6 +381,7 @@ export class EnrollmentStore {
       const cand = names.filter((n) => /^\d{4}학년도.*학적변동/.test(n)).sort();
       sheet = cand[cand.length - 1] || names.find((n) => n !== STATUS_SHEET) || names[0];
     }
+    if (!sheet) throw new Error('학적변동 엑셀에서 기록할 시트를 찾지 못했습니다. 관리자에게 엑셀 파일을 확인해 달라고 해 주세요.');
 
     const u = await this.used(b, sheet);
     const st = rangeStart(u.address);

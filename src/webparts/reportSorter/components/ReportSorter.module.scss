@@ -1608,3 +1608,73 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 
 // ---------- 오류 문구 ----------
 .errText { background: var(--rs-bad-soft); border-radius: 8px; padding: 8px 12px 8px 28px; }
+
+// ---------- 기능 화면 제목: 처음 화면 타일과 같은 색 ----------
+.featureTitle {
+  --c: var(--tc, var(--rs-accent));
+  --c-soft: var(--tc-soft, var(--rs-accent-soft));
+  font-size: 19px;
+  gap: 10px;
+}
+.dark .featureTitle { --c: var(--tc-dark, var(--rs-accent)); --c-soft: var(--tc-dark-soft, var(--rs-accent-soft)); }
+.featureIcon {
+  width: 38px; height: 38px; border-radius: 12px; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--c-soft); font-size: 21px;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .03);
+}
+
+// ---------- 빈 화면·오류 화면 카드 ----------
+.emptyCard {
+  text-align: center;
+  padding: 36px 20px;
+  margin: 12px 0;
+  border-radius: var(--rs-radius);
+  background: var(--rs-card);
+  border: 1px solid var(--rs-border);
+  box-shadow: var(--rs-shadow);
+  h3 { margin: 6px 0 6px; font-size: 18px; }
+  p { margin: 4px auto; max-width: 560px; line-height: 1.6; }
+}
+.emptyIcon { font-size: 44px; line-height: 1.2; }
+.emptyBtns { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+
+// ---------- Fluent 알림 띠·탭을 앱 모양에 맞춤 ----------
+.app :global(.ms-MessageBar) {
+  border-radius: 12px;
+  margin: 8px 0;
+  font-size: 14px;
+  overflow: hidden;
+}
+.app :global(.ms-MessageBar-text) { font-size: 14px; line-height: 1.55; }
+.app :global(.ms-MessageBar--info) { background: var(--rs-info-soft); }
+.app :global(.ms-MessageBar--warning) { background: var(--rs-warn-soft); }
+.app :global(.ms-MessageBar--error), .app :global(.ms-MessageBar--blocked), .app :global(.ms-MessageBar--severeWarning) { background: var(--rs-bad-soft); }
+.app :global(.ms-MessageBar--success) { background: var(--rs-ok-soft); }
+.dark :global(.ms-MessageBar) { color: var(--rs-text); }
+.dark :global(.ms-MessageBar-icon i) { color: var(--rs-text); }
+
+.app :global(.ms-Pivot) { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
+.app :global(.ms-Pivot-link) {
+  border-radius: 999px;
+  margin-right: 0;
+  padding: 0 14px;
+  height: 34px;
+  line-height: 34px;
+  &::before { display: none; }
+  &:hover { background: var(--rs-sub); }
+}
+.app :global(.ms-Pivot-link.is-selected) { background: var(--rs-accent-soft); color: var(--rs-text); font-weight: 600; }
+
+.guideHead button, .guideHead a { white-space: nowrap; flex: none; }
+
+@media (max-width: 600px) {
+  .navText { display: inline; font-size: 12px; }
+  .navBtn { font-size: 13px; padding: 4px 10px; }
+  .banner { padding: 12px; }
+  // 휴대폰 처음 화면: 설명은 줄이고 제목·대상만(설명은 화면 안 안내에 있음)
+  .roleCard { padding: 12px; grid-template-columns: 44px 1fr; column-gap: 12px; }
+  .roleCard .icon { width: 44px; height: 44px; font-size: 23px; border-radius: 12px; }
+  .roleCard:not(.soon):not(.paused) p { display: none; }
+  .roleCard h2 { font-size: 16px; }
+}

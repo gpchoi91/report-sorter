@@ -183,6 +183,33 @@ const lightTheme: Theme = createTheme({
 });
 const ROLE_KEY = 'reportSorter.role';
 
+/** 한 기능 화면에서 예상 못 한 오류가 나도 앱 전체가 하얗게 멈추지 않게 */
+class ViewBoundary extends React.Component<{ onHome: () => void; children?: React.ReactNode }, { error?: string }> {
+  public state: { error?: string } = {};
+  public static getDerivedStateFromError(e: Error): { error: string } {
+    return { error: (e && e.message) || String(e) };
+  }
+  public render(): React.ReactNode {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className={styles.emptyCard}>
+        <div className={styles.emptyIcon}>🛠️</div>
+        <h3>화면을 보여 주다 문제가 생겼어요</h3>
+        <p>잠시 뒤 다시 열어 보시고, 계속되면 오른쪽 위 📮 오류·개선 요청으로 알려 주세요.</p>
+        <p className={styles.muted}>오류 내용: {this.state.error}</p>
+        <div className={styles.emptyBtns}>
+          <button type="button" className={styles.folderBtn} onClick={() => this.setState({ error: undefined })}>
+            🔄 다시 열기
+          </button>
+          <button type="button" className={styles.folderBtn} onClick={this.props.onHome}>
+            ← 처음 화면
+          </button>
+        </div>
+      </div>
+    );
+  }
+}
+
 export default function ReportSorter(props: IReportSorterProps): React.ReactElement {
   const [data, setData] = React.useState<IAppData | undefined>();
   const [error, setError] = React.useState<string | undefined>();
@@ -302,8 +329,14 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     texts: data && data.settings.texts,
     admin,
     visible: (key: string): boolean => features.some((f) => f.key === key),
-    link: (key: string): string | undefined => (FEATURES.some((f) => f.key === key) ? featureLink(props.appLink, key) : undefined)
+    link: (key: string): string | undefined => (FEATURES.some((f) => f.key === key) ? featureLink(props.appLink, key) : undefined),
+    color: (key: string): string | undefined => {
+      const f = FEATURES.find((x) => x.key === key);
+      return f && f.color;
+    }
   };
+  /** 명단 엑셀이 있어야 하는 기능 */
+  const needsRoster = role === 'upload' || role === 'homeroom' || role === 'survey';
 
   return (
     <ThemeProvider theme={props.isDarkTheme ? darkTheme : lightTheme} style={{ background: 'transparent' }}>
@@ -361,9 +394,15 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 </button>
               </div>
             </div>
-            {settingsUnavailable() && (
+            {data.rosterError && (
               <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-                학교 설정 파일을 읽지 못해 일부 설정이 기본값으로 보일 수 있습니다. 설정을 바꾸는 저장은 잠시 막아 두었어요.{' '}
+                {data.rosterError} 보고서 올리기·확인하기는 명단이 있어야 해서 잠시 쓸 수 없어요. 채팅·시간표 등은 그대로 쓸 수 있습니다.{' '}
+                <Link onClick={load}>다시 불러오기</Link>
+              </MessageBar>
+            )}
+            {admin && settingsUnavailable() && (
+              <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+                (관리자에게만 보임) 학교 설정 파일이 손상됐거나 설정 폴더 링크를 열지 못해 기본 설정으로 열었습니다. 설정 저장은 막아 두었어요. ⚙️ 관리 › 파일 연결에서 설정 폴더를 확인해 주세요.{' '}
                 <Link onClick={load}>다시 불러오기</Link>
               </MessageBar>
             )}
@@ -410,6 +449,17 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 <div>
                   <DigestButton graph={props.graph} config={props.config} data={data} myName={myName} showDuty={canUse('duty')} link={featureLink(props.appLink, 'today')} />
                 </div>
+                {props.onSignOut && (
+                  <>
+                    <h4 className={styles.mySetHead}>🔐 로그인</h4>
+                    <p className={styles.muted} style={{ margin: '0 0 6px' }}>
+                      여러 선생님이 함께 쓰는 컴퓨터라면 다 쓴 뒤 로그아웃해 주세요. ({data.me.mail || data.me.userPrincipalName})
+                    </p>
+                    <button type="button" className={styles.folderBtn} onClick={props.onSignOut}>
+                      🚪 이 컴퓨터에서 로그아웃
+                    </button>
+                  </>
+                )}
               </Sheet>
             )}
             <div className={styles.roleGrid}>
@@ -465,6 +515,23 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
           </>
         )}
 
+        {data && feature && needsRoster && data.rosterError ? (
+          <div className={styles.emptyCard}>
+            <div className={styles.emptyIcon}>📋</div>
+            <h3>명단을 읽지 못해 이 기능을 열 수 없어요</h3>
+            <p>{data.rosterError}</p>
+            <p className={styles.muted}>명단 엑셀이 다른 곳으로 옮겨졌거나 이름이 바뀌었으면 관리자가 ⚙️ 관리 › 파일 연결에서 다시 이어 주세요.</p>
+            <div className={styles.emptyBtns}>
+              <button type="button" className={styles.folderBtn} onClick={load}>
+                🔄 다시 불러오기
+              </button>
+              <button type="button" className={styles.folderBtn} onClick={() => choose(undefined)}>
+                ← 처음 화면
+              </button>
+            </div>
+          </div>
+        ) : (
+          <ViewBoundary key={role || 'home'} onHome={() => choose(undefined)}>
         {data && feature && role === 'admin' && (
           <AdminView
             data={data}
@@ -530,6 +597,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             appLink={props.appLink}
             onSettings={(settings) => setData({ ...data, settings })}
           />
+        )}
+          </ViewBoundary>
         )}
       </div>
       </GuideContext.Provider>

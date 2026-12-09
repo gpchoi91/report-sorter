@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { classFolderPath } from '../services/classFolder';
 import {
   DefaultButton,
   Dropdown,
@@ -78,8 +79,8 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
     if (!hr) return;
     setActivities(undefined);
     setMsg(undefined);
-    const path = `${config.rootFolder}/${yearFolderName(year)}/${classFolderName(hr)}`;
     try {
+      const path = await classFolderPath(graph, data.driveId, config.rootFolder, year, hr);
       const folder = await graph.getItemByPath(data.driveId, path);
       setClassFolder(folder);
       if (!folder) {

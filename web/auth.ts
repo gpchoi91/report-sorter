@@ -125,6 +125,16 @@ export class MsalTokenProvider implements ITokenProvider {
     }
   }
 
+  /** 이 브라우저에 남은 로그인 정보를 지운다(공용 PC). Microsoft 계정 자체의 로그인은 그대로 */
+  public async signOut(): Promise<void> {
+    try {
+      await this.pca.clearCache();
+    } catch {
+      /* 무시 */
+    }
+    this.account = undefined;
+  }
+
   private remember(a: AccountInfo | null | undefined): void {
     if (!a) return;
     this.account = a;

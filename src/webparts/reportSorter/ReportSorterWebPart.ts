@@ -30,7 +30,8 @@ export default class ReportSorterWebPart extends BaseClientSideWebPart<IReportSo
 
   protected async onInit(): Promise<void> {
     const provider = await this.context.aadTokenProviderFactory.getTokenProvider();
-    this._graph = new Graph(provider);
+    // SPFx의 둘째 인자는 useCachedToken(캐시 사용 여부): Graph가 넘기는 forceRefresh와 뜻이 반대다
+    this._graph = new Graph({ getToken: (resource, forceRefresh) => provider.getToken(resource, !forceRefresh) });
     this._tenantOverride = await loadTenantOverride(this.context.spHttpClient, this.context.pageContext.web.absoluteUrl);
     this._appLink = await this._findAppLink();
   }
