@@ -379,3 +379,26 @@ describe('[2회차] 특별실 설정 화면(D 중간2)', () => {
     expect(block).toMatch(/@media \(max-width: 600px\)[\s\S]*display: grid/);
   });
 });
+
+describe('[3회차] 특별실 설정 모바일 이름 칸(D1)', () => {
+  const dir = path.join(__dirname, '../../../../src/webparts/reportSorter/components');
+  const view = fs.readFileSync(path.join(dir, 'RoomsView.tsx'), 'utf8');
+  const scss = fs.readFileSync(path.join(dir, 'ReportSorter.module.scss'), 'utf8');
+
+  it('이름은 여러 줄 칸(textarea, 내용 높이에 맞춰 늘어남)이고 줄바꿈 입력은 막는다', () => {
+    const comp = view.slice(view.indexOf('function RoomNameInput'));
+    expect(comp).toMatch(/<textarea/);
+    expect(comp).toMatch(/e\.key === 'Enter'\) e\.preventDefault\(\)/);
+    expect(comp).toMatch(/replace\(\/\[\\r\\n\]\+\/g, ' '\)/);
+    expect(comp).toMatch(/scrollHeight/);
+    expect(view).toMatch(/<RoomNameInput value=\{r\.name\}/);
+  });
+
+  it("휴대폰: 한 줄에 '손잡이 · 이름 · 지우기', 아래 줄에 설명(전체 폭), 칸 배경·테두리 없음", () => {
+    const block = scss.slice(scss.indexOf('.roomSetupTable {'));
+    expect(block).toMatch(/grid-template-areas: 'handle name act' 'desc desc desc'/);
+    expect(block).toMatch(/background: transparent/);
+    expect(view).toMatch(/className=\{styles\.roomActCell\}/);
+    expect(view).toMatch(/className=\{styles\.roomHandleCell\}/);
+  });
+});

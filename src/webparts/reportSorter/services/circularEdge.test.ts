@@ -342,7 +342,16 @@ describe('[2회차] 회람 받는 사람 칩(D 낮음)', () => {
 
   it("40명 넘으면 '외 N명'으로 줄이되 눌러서 모두 펼칠 수 있다", () => {
     expect(view).toMatch(/showAll \? sel : sel\.slice\(0, SHOW\)/);
-    expect(view).toMatch(/onClick=\{\(\) => setShowAll\(true\)\}/);
+    expect(view).toMatch(/onClick=\{\(\) => setShowAll\(!showAll\)\}/);
+  });
+
+  it("[3회차 D2] '외 N명 모두 보기' 단추는 칩 스크롤 상자 밖(아래)에 있고, 펼치면 상자 높이 제한을 푼다", () => {
+    const box = view.slice(view.indexOf('<div className={styles.selChips}'));
+    const close = box.indexOf('</div>');
+    // 칩 상자 안에는 단추가 없고, 상자가 닫힌 뒤에 모두 보기 단추가 온다
+    expect(box.slice(0, close)).not.toMatch(/모두 보기/);
+    expect(box.slice(close)).toMatch(/명 모두 보기/);
+    expect(view).toMatch(/showAll \? \{ maxHeight: 'none'/);
   });
 
   it("회람 화면의 받는 사람 표현은 '께'로 통일(명에게 없음)", () => {
