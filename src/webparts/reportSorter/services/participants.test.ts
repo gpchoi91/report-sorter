@@ -1,5 +1,5 @@
 import { IStudent } from './classify';
-import { effectiveMissing, isNotSubmitted, notSubmittedIds, parseParticipants, refFromId } from './participants';
+import { effectiveMissing, isNotSubmitted, logKind, notSubmittedIds, parseParticipants, refFromId } from './participants';
 
 const roster: IStudent[] = [
   { grade: 1, cls: 4, num: 15, name: '윤승민' },
@@ -48,7 +48,21 @@ describe('parseParticipants', () => {
     expect(r.unknown).toEqual(['홍길동']);
   });
   it('빈 칸', () => {
-    expect(parseParticipants('  \n ', roster)).toEqual({ found: [], unknown: [], ambiguous: [] });
+    expect(parseParticipants('  \n ', roster)).toEqual({ found: [], unknown: [], ambiguous: [], corrected: [] });
+  });
+  it('명단에 없는 학번은 찾지 못함으로 알린다', () => {
+    const r = parseParticipants('10499, 10415', roster);
+    expect(ids(r)).toEqual(['10415']);
+    expect(r.unknown).toEqual(['10499']);
+  });
+  it('학번과 이름이 다른 학생이면 이름을 믿고 알려 준다', () => {
+    const r = parseParticipants('10503 이하늘', roster);
+    expect(ids(r)).toEqual(['20308']);
+    expect(r.corrected).toEqual(['10503 이하늘']);
+  });
+  it('빗금·님·학생·괄호 붙은 이름', () => {
+    expect(ids(parseParticipants('윤승민/박서연', roster))).toEqual(['10415', '10503']);
+    expect(ids(parseParticipants('윤승민님, 박서연 학생, 이하늘(2반)', roster))).toEqual(['10415', '10503', '20308']);
   });
 });
 
@@ -62,6 +76,9 @@ describe('미제출 계산', () => {
     expect(isNotSubmitted('미제출(활동 참여)')).toBe(true);
     expect(isNotSubmitted('제출')).toBe(false);
     expect(isNotSubmitted('')).toBe(false);
+    expect(logKind('나중에 제출함')).toBe('ignore');
+    expect(logKind('표시 취소')).toBe('ignore');
+    expect(logKind('미제출(활동 참여)')).toBe('missing');
   });
   it('학번 → 학년·반·번호', () => {
     expect(refFromId('10415')).toEqual({ grade: 1, cls: 4, num: 15 });

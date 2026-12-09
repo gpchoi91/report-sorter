@@ -14,8 +14,9 @@ import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph, IDriveItem } from '../services/graph';
 import { IHomeroom, IStudent, classFolderName, currentSchoolYear, toClassCode, toStudentId, yearFolderName } from '../services/classify';
-import { ILogRow, readLog } from '../services/activities';
-import { isNotSubmitted } from '../services/participants';
+import { ILogRow, cancelNotSubmitted, readLog } from '../services/activities';
+import { logKind } from '../services/participants';
+import { useConfirm } from './Confirm';
 import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab } from './Guide';
 import { copyText, useCopyFallback } from './Confirm';
 import { buildZip } from '../services/zip';
@@ -273,6 +274,9 @@ function SubmissionMatrix({
   const [pick, setPick] = React.useState<string>(ALL);
   const [showCopy, copyEl] = useCopyFallback();
   const [copied, setCopied] = React.useState<'done' | 'missing' | 'joined' | undefined>();
+  const [confirm, confirmEl] = useConfirm();
+  const [reload, setReload] = React.useState(0);
+  const [cancelErr, setCancelErr] = React.useState<string | undefined>();
 
   React.useEffect(() => {
     let alive = true;
@@ -284,7 +288,7 @@ function SubmissionMatrix({
     return () => {
       alive = false;
     };
-  }, [graph, data.driveId, config.rootFolder, year, hr, reloadKey]);
+  }, [graph, data.driveId, config.rootFolder, year, hr, reloadKey, reload]);
 
   if (err) return <MessageBar messageBarType={MessageBarType.error}>참여기록을 읽지 못했습니다: {err}</MessageBar>;
   if (!rows) return <Spinner label="참여기록을 읽는 중..." />;
@@ -304,7 +308,9 @@ function SubmissionMatrix({
   rows.forEach((r) => {
     if (!r.studentId) return;
     const id = r.studentId.replace(/\D/g, '');
-    if (isNotSubmitted(r.status)) {
+    const kind = logKind(r.status);
+    if (kind === 'ignore') return; // 나중에 제출함·표시 취소
+    if (kind === 'missing') {
       const j = joinedMap.get(id) || new Map<string, ILogRow>();
       j.set(r.activity, r);
       joinedMap.set(id, j);
@@ -330,6 +336,22 @@ function SubmissionMatrix({
   const unknown = rows.filter((r) => !r.studentId).length;
   const info = shown.length === 1 ? rows.find((r) => r.activity === shown[0] && (r.description || r.areas || r.remark)) : undefined;
   const one = shown.length === 1;
+
+  /** 잘못 표시된 미제출 취소(담임) */
+  const cancel = async (s: IStudent, a: string, j: ILogRow): Promise<void> => {
+    const ok = await confirm(
+      `${s.num}번 ${s.name} 학생의 [${a}] '활동 참여·보고서 미제출' 표시를 취소할까요? 참여기록 엑셀에는 '표시 취소'로 남습니다.${j.teacher ? ` (표시한 선생님: ${j.teacher})` : ''}`,
+      '표시 취소'
+    );
+    if (!ok) return;
+    setCancelErr(undefined);
+    try {
+      await cancelNotSubmitted(graph, data.driveId, config.rootFolder, year, hr, toStudentId(s), a);
+      setReload((n) => n + 1);
+    } catch (e) {
+      setCancelErr((e as Error).message);
+    }
+  };
 
   const copyList = async (which: 'done' | 'missing' | 'joined'): Promise<void> => {
     const text = students
@@ -362,7 +384,7 @@ function SubmissionMatrix({
               ['all', `전체 학생 ${students.length}`],
               ['done', `${one ? '낸' : '모두 낸'} 학생 ${doneCount}`],
               ['missing', `${one ? '안 낸' : '빠진 것이 있는'} 학생 ${students.length - doneCount}`],
-              ...(joinedCount > 0 ? [['joined', `🙋 참여·미제출 ${joinedCount}`]] : [])
+              ...(joinedCount > 0 ? [['joined', `🙋 미제출 표시 ${joinedCount}`]] : [])
             ] as ['all' | 'done' | 'missing' | 'joined', string][]
           ).map(([k, t]) => (
             <button key={k} type="button" className={show === k ? styles.segOn : undefined} onClick={() => setShow(k)}>
@@ -379,7 +401,7 @@ function SubmissionMatrix({
           </Link>
         )}
         {joinedCount > 0 && (
-          <Link onClick={() => copyList('joined')}>{copied === 'joined' ? '✓ 복사했습니다' : '📋 참여·미제출 학생 명단 복사'}</Link>
+          <Link onClick={() => copyList('joined')}>{copied === 'joined' ? '✓ 복사했습니다' : '📋 미제출 표시 학생 명단 복사'}</Link>
         )}
       </div>
       {info && (
@@ -390,12 +412,15 @@ function SubmissionMatrix({
           {info.teacher && <div className={styles.muted}>담당: {info.teacher} 선생님</div>}
         </div>
       )}
-      {joinedCount > 0 && (
-        <div className={styles.legend}>
-          <span className={styles.lgYes}>✔ 보고서 냄</span>
-          <span className={styles.lgMiss}>참여·미제출 = 활동은 했지만 보고서를 안 냄</span>
-          <span className={styles.lgNo}>· 기록 없음</span>
-        </div>
+      <div className={styles.legend}>
+        <span className={styles.lgYes}>✔ 보고서 냄</span>
+        <span className={styles.lgMiss}>🙋 미제출 = 활동은 했지만 보고서를 안 냄(담당 선생님 표시, 눌러서 취소)</span>
+        <span className={styles.lgNo}>− 기록 없음</span>
+      </div>
+      {cancelErr && (
+        <MessageBar messageBarType={MessageBarType.error} onDismiss={() => setCancelErr(undefined)}>
+          표시를 취소하지 못했습니다: {cancelErr}
+        </MessageBar>
       )}
       {visible.length === 0 && (
         <MessageBar messageBarType={MessageBarType.success}>
@@ -429,8 +454,15 @@ function SubmissionMatrix({
                     const j = joined(s, a);
                     if (j) {
                       return (
-                        <td key={a} className={styles.miss} title={`활동은 했지만 보고서를 내지 않음 (${j.teacher ? `${j.teacher} 선생님, ` : ''}${j.when})`}>
-                          참여·미제출
+                        <td key={a} className={styles.miss}>
+                          <button
+                            type="button"
+                            className={styles.missCell}
+                            title={`활동은 했지만 보고서를 내지 않음 (${j.teacher ? `${j.teacher} 선생님 표시, ` : ''}${j.when}) · 눌러서 표시 취소`}
+                            onClick={() => cancel(s, a, j)}
+                          >
+                            🙋 미제출
+                          </button>
                         </td>
                       );
                     }
@@ -445,7 +477,7 @@ function SubmissionMatrix({
                             '✔'
                           )
                         ) : (
-                          '·'
+                          '−'
                         )}
                       </td>
                     );
@@ -471,6 +503,7 @@ function SubmissionMatrix({
         </table>
       </div>
       )}
+      {confirmEl}
       {unknown > 0 && <p className={styles.muted}>학생을 확인하지 못한 기록 {unknown}건은 표에서 빠졌습니다(참여기록 엑셀에서 확인).</p>}
       {copyEl}
     </div>

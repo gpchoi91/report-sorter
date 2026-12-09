@@ -26,7 +26,7 @@ import {
   loadWorkbook,
   splitWorkbook
 } from './excelSplit';
-import { STATUS_NOT_SUBMITTED, STATUS_SUBMITTED } from './participants';
+import { STATUS_LATE, STATUS_NOT_SUBMITTED, STATUS_SUBMITTED, logKind } from './participants';
 
 export interface IPlanItem {
   id: string;
@@ -226,8 +226,10 @@ export interface IClassResult {
   logAdded?: number;
   /** 다시 올렸는데 새 파일·새 기록이 없어 알림을 보내지 않음(결과 화면에서 직접 보낼 수 있음) */
   notifySkipped?: boolean;
-  /** 활동은 했지만 보고서를 내지 않은 학생('10415 홍길동') */
+  /** 활동은 했지만 보고서를 내지 않은 학생('10415 홍길동'). 이번에 참여기록에 새로 적힌 학생만 */
   missing?: string[];
+  /** 미제출로 골랐지만 같은 활동에 이미 제출 기록이 있어 적지 않은 학번 */
+  missingSkipped?: string[];
 }
 
 function studentLabel(s: IStudent | IStudentRef): string {
@@ -278,7 +280,9 @@ function namesHtml(students: string[]): string {
 /** '🙋 활동 참여·보고서 미제출 2명: …' 한 줄(없으면 빈 글자) */
 function missingHtml(s: IChatSection): string {
   const m = s.missing || [];
-  return m.length ? `🙋 <b>활동 참여·보고서 미제출 ${m.length}명</b>: ${m.map(esc).join(', ')}` : '';
+  return m.length
+    ? `🙋 <b>활동은 했지만 보고서 미제출 ${m.length}명</b>: ${m.map(esc).join(', ')}<br><span style="color:#888;font-size:12px">나중에 보고서를 내면 앱의 제출 현황에서 자동으로 제출로 바뀝니다.</span>`
+    : '';
 }
 
 /** 제출한 학생 줄 + 미제출 줄. 파일이 없으면 미제출 줄만 */
@@ -391,16 +395,31 @@ export async function notifyTeachers(
   }
 }
 
+export interface ILogAppend {
+  /** 새로 들어간 줄 */
+  added: (string | number)[][];
+  /** 같은 활동에 이미 제출 기록이 있어 미제출로 적지 않은 학번 */
+  alreadySubmitted: string[];
+  /** 예전 미제출 줄을 '나중에 제출함'으로 바꾼 수 */
+  lateFixed: number;
+}
+
+/** 새 줄의 제출 상태(LOG_COLUMNS 순서) */
+const ST = LOG_COLUMNS.indexOf('제출 상태');
+
 /** 참여기록 파일이 없으면 이번 행들로 새로 만들고, 있으면 표에 행을 추가한다.
- *  예전 참여기록(열이 적은 표)이면 빠진 열을 오른쪽에 붙인 뒤 열 이름에 맞춰 넣는다 */
-async function appendLog(o: IRunOptions, classPath: string, code: string, rows: (string | number)[][]): Promise<number> {
+ *  예전 참여기록(열이 적은 표)이면 빠진 열을 오른쪽에 붙인 뒤 열 이름에 맞춰 넣는다.
+ *  - 같은 줄(학번·활동·파일 이름)은 다시 넣지 않는다(다시 시도).
+ *  - 같은 활동에 이미 제출 줄이 있는 학생은 미제출로 적지 않는다(지난번·다른 선생님이 올린 보고서).
+ *  - 미제출이던 학생의 보고서가 들어오면 옛 미제출 줄을 '나중에 제출함'으로 바꾼다. */
+export async function appendLog(o: IRunOptions, classPath: string, code: string, rows: (string | number)[][]): Promise<ILogAppend> {
   const path = `${classPath}/${code} 참여기록.xlsx`;
   let existing = await o.graph.getItemByPath(o.driveId, path);
   if (!existing) {
     const buf = await createLogWorkbook(`${code} 참여기록`, rows);
     try {
       await o.graph.upload(o.driveId, path, buf, 'fail');
-      return rows.length;
+      return { added: rows, alreadySubmitted: [], lateFixed: 0 };
     } catch (e) {
       if (!isStatus(e, 409)) throw e;
       existing = await o.graph.getItemByPath(o.driveId, path); // 다른 교사가 동시에 만든 경우
@@ -408,31 +427,71 @@ async function appendLog(o: IRunOptions, classPath: string, code: string, rows: 
     }
   }
   let cols = await o.graph.tableColumns(o.driveId, existing.id, LOG_TABLE);
-  const missing = LOG_COLUMNS.filter((c) => cols.indexOf(c) < 0);
-  for (const m of missing) await o.graph.addTableColumn(o.driveId, existing.id, LOG_TABLE, m);
-  if (missing.length) cols = await o.graph.tableColumns(o.driveId, existing.id, LOG_TABLE);
-  // 다시 시도할 때 같은 줄(학번·활동·파일 이름)이 이미 있으면 빼고 넣는다
-  const existingRows = await getAllPages<{ values: (string | number)[][] }>(
+  const missingCols = LOG_COLUMNS.filter((c) => cols.indexOf(c) < 0);
+  for (const m of missingCols) await o.graph.addTableColumn(o.driveId, existing.id, LOG_TABLE, m);
+  if (missingCols.length) cols = await o.graph.tableColumns(o.driveId, existing.id, LOG_TABLE);
+  const existingRows = await getAllPages<{ index?: number; values: (string | number)[][] }>(
     o.graph,
-    `/drives/${o.driveId}/items/${existing.id}/workbook/tables/${encodeURIComponent(LOG_TABLE)}/rows?$select=values`
+    `/drives/${o.driveId}/items/${existing.id}/workbook/tables/${encodeURIComponent(LOG_TABLE)}/rows?$select=index,values`
   );
   const colOf = (name: string): number => cols.indexOf(name);
-  const keyOfTable = (v: (string | number)[]): string =>
-    [colOf('학번'), colOf('활동명'), colOf('파일 이름')].map((i) => (i >= 0 ? String(v[i] === undefined ? '' : v[i]).trim() : '')).join('|');
-  const have = new Set(existingRows.value.map((r) => keyOfTable((r.values && r.values[0]) || [])));
+  const cell = (v: (string | number)[], name: string): string => {
+    const i = colOf(name);
+    return i >= 0 ? String(v[i] === undefined ? '' : v[i]).trim() : '';
+  };
+  const keyOfTable = (v: (string | number)[]): string => [cell(v, '학번'), cell(v, '활동명'), cell(v, '파일 이름')].join('|');
   const keyOfNew = (r: (string | number)[]): string => [r[0], r[2], r[5]].map((x) => String(x === undefined ? '' : x).trim()).join('|');
-  rows = rows.filter((r) => !have.has(keyOfNew(r)));
-  if (!rows.length) return 0;
-  const mapped = rows.map((r) =>
-    cols.map((c) => {
-      const i = LOG_COLUMNS.indexOf(c);
-      const v = i >= 0 && r[i] !== undefined ? r[i] : '';
-      // 표에 글자로 넣은 주소는 엑셀이 링크로 바꾸지 않으므로 HYPERLINK 수식으로 넣는다
-      return i === LOG_LINK_COL ? hyperlinkFormula(String(v)) || v : v;
-    })
-  );
-  await o.graph.addTableRows(o.driveId, existing.id, LOG_TABLE, mapped);
-  return rows.length;
+  const who = (id: string | number, act: string | number): string => `${String(id).trim()}|${String(act).trim()}`;
+  const have = new Set<string>();
+  const submittedBefore = new Set<string>();
+  const oldMissing: { index: number; values: (string | number)[]; who: string }[] = [];
+  existingRows.value.forEach((r, i) => {
+    const v = (r.values && r.values[0]) || [];
+    const kind = logKind(cell(v, '제출 상태'));
+    // 취소했거나 나중에 제출한 미제출 줄은 없는 셈 친다(다시 표시할 수 있게)
+    if (kind !== 'ignore') have.add(keyOfTable(v));
+    const w = who(cell(v, '학번'), cell(v, '활동명'));
+    if (kind === 'submitted') submittedBefore.add(w);
+    else if (kind === 'missing') oldMissing.push({ index: typeof r.index === 'number' ? r.index : i, values: v, who: w });
+  });
+  const alreadySubmitted: string[] = [];
+  rows = rows.filter((r) => {
+    if (have.has(keyOfNew(r))) return false;
+    if (r[ST] === STATUS_NOT_SUBMITTED && submittedBefore.has(who(r[0], r[2]))) {
+      alreadySubmitted.push(String(r[0]));
+      return false;
+    }
+    return true;
+  });
+  if (rows.length) {
+    const mapped = rows.map((r) =>
+      cols.map((c) => {
+        const i = LOG_COLUMNS.indexOf(c);
+        const v = i >= 0 && r[i] !== undefined ? r[i] : '';
+        // 표에 글자로 넣은 주소는 엑셀이 링크로 바꾸지 않으므로 HYPERLINK 수식으로 넣는다
+        return i === LOG_LINK_COL ? hyperlinkFormula(String(v)) || v : v;
+      })
+    );
+    await o.graph.addTableRows(o.driveId, existing.id, LOG_TABLE, mapped);
+  }
+  // 이번에 보고서가 들어온 학생의 예전 미제출 줄 → '나중에 제출함'(실패해도 저장은 된 것이므로 경고만)
+  let lateFixed = 0;
+  const nowSubmitted = new Set(rows.filter((r) => r[ST] !== STATUS_NOT_SUBMITTED).map((r) => who(r[0], r[2])));
+  const stCol = colOf('제출 상태');
+  for (const m of oldMissing) {
+    if (!nowSubmitted.has(m.who) || stCol < 0) continue;
+    try {
+      const v = m.values.slice();
+      while (v.length < cols.length) v.push('');
+      v[stCol] = STATUS_LATE;
+      // 미제출 줄은 링크(수식) 칸이 비어 있어 읽은 값을 그대로 다시 써도 된다
+      await o.graph.updateTableRow(o.driveId, existing.id, LOG_TABLE, m.index, v);
+      lateFixed++;
+    } catch (e) {
+      o.onLog(`참여기록의 예전 미제출 줄을 고치지 못했습니다 (${(e as Error).message})`, 'warn');
+    }
+  }
+  return { added: rows, alreadySubmitted, lateFixed };
 }
 
 function nowStamp(): string {
@@ -662,7 +721,6 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
 
     // 활동은 했지만 보고서를 내지 않은 학생: 파일 칸을 비우고 '미제출(활동 참여)'로 한 줄씩
     if (missList.length) {
-      res.missing = missList.map(studentLabel).sort();
       missList.forEach((s) =>
         logRows.push([
           toStudentId(s),
@@ -682,9 +740,21 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
 
     if (logRows.length) {
       try {
-        const added = await appendLog(o, classPath, code, logRows);
+        const r = await appendLog(o, classPath, code, logRows);
+        const added = r.added.length;
         // eslint-disable-next-line require-atomic-updates
         res.logAdded = added;
+        // 알림에는 이번에 실제로 미제출로 적힌 학생만
+        const missIds = new Set(r.added.filter((x) => x[ST] === STATUS_NOT_SUBMITTED).map((x) => String(x[0])));
+        const newMissing = missList.filter((s) => missIds.has(toStudentId(s))).map(studentLabel).sort();
+        // eslint-disable-next-line require-atomic-updates
+        if (newMissing.length) res.missing = newMissing;
+        if (r.alreadySubmitted.length) {
+          // eslint-disable-next-line require-atomic-updates
+          res.missingSkipped = r.alreadySubmitted.slice().sort();
+          o.onLog(`${label}: ${r.alreadySubmitted.join(', ')} 은(는) 이미 이 활동의 보고서를 내서 미제출로 적지 않음`, 'info');
+        }
+        if (r.lateFixed) o.onLog(`${label}: 예전에 미제출이던 ${r.lateFixed}명을 '나중에 제출함'으로 고침`, 'ok');
         o.onLog(added ? `${label}: 참여기록 ${added}줄 추가` : `${label}: 참여기록은 이미 모두 있음`, 'ok');
       } catch (e) {
         res.errors.push(`참여기록 실패: ${(e as Error).message}`);

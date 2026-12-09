@@ -20,6 +20,7 @@ interface IPasteResult {
   added: number;
   unknown: string[];
   ambiguous: { name: string; candidates: IStudent[] }[];
+  corrected: string[];
 }
 
 /**
@@ -54,6 +55,12 @@ export function MissingPanel({
   }, [items]);
   const eff = effectiveMissing(missing, submitted);
   const dropped = missing.filter((id) => submitted.has(id));
+  // 파일이 있어 제출로 본 학생은 목록에서 아예 뺀다(나중에 그 파일을 빼도 미제출로 되살아나지 않게)
+  React.useEffect(() => {
+    if (dropped.length) onChange(missing.filter((id) => !submitted.has(id)));
+  }, [dropped.join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 학생을 알아보지 못한 파일(반 미지정 포함): 그 학생은 제출로 셀 수 없어 미제출로 잘못 잡힐 수 있다
+  const unread = items.filter((i) => !i.grade || !i.cls || !i.students.length).length;
   const noFiles = items.length === 0;
   const [open, setOpen] = React.useState(noFiles || missing.length > 0);
   const [text, setText] = React.useState('');
@@ -101,7 +108,8 @@ export function MissingPanel({
       submitted: r.found.length - ids.length,
       added: ids.filter((id) => !before.has(id)).length,
       unknown: r.unknown,
-      ambiguous: r.ambiguous
+      ambiguous: r.ambiguous,
+      corrected: r.corrected
     });
     if (r.found.length && !r.unknown.length && !r.ambiguous.length) setText('');
   };
@@ -145,8 +153,9 @@ export function MissingPanel({
               <TextField
                 label="① 참여 학생 명단 붙여넣기"
                 multiline
-                rows={4}
-                placeholder={'학번이나 이름을 줄마다 또는 쉼표로 적으세요.\n예: 10415, 10416 홍길동\n엑셀에서 학번·이름 칸을 복사해 붙여도 됩니다.'}
+                rows={5}
+                resizable
+                placeholder={'한 줄에 한 명, 또는 쉼표로 나눠 적어요.\n예) 10415\n10416 홍길동\n엑셀에서 학번·이름 칸을 복사해 붙여도 됩니다.'}
                 value={text}
                 onChange={(_, v) => setText(v || '')}
                 disabled={disabled}
@@ -165,11 +174,16 @@ export function MissingPanel({
                   onDismiss={() => setResult(undefined)}
                   styles={{ root: { marginTop: 6 } }}
                 >
-                  참여 {result.participants}명 중 보고서 있음 {result.submitted}명 · 미제출 {result.participants - result.submitted}명
-                  {result.added !== result.participants - result.submitted && ` (새로 표시 ${result.added}명)`}
-                  {result.unknown.length > 0 && <div>명단에서 찾지 못함: {result.unknown.join(', ')}</div>}
+                  <ul className={styles.resultList}>
+                    <li>
+                      참여 {result.participants}명: 보고서 있음 {result.submitted}명 · <b>미제출 {result.participants - result.submitted}명</b>
+                      {result.added !== result.participants - result.submitted && ` (새로 표시 ${result.added}명)`}
+                    </li>
+                    {result.unknown.length > 0 && <li>명단에서 찾지 못함(다시 확인해 주세요): {result.unknown.join(', ')}</li>}
+                    {result.corrected.length > 0 && <li>학번과 이름이 맞지 않아 이름으로 찾음: {result.corrected.join(', ')}</li>}
+                  </ul>
                   {result.ambiguous.map((a) => (
-                    <div key={a.name}>
+                    <div key={a.name} style={{ marginTop: 4 }}>
                       같은 이름이 여러 명인 「{a.name}」: 눌러서 고르세요{' '}
                       {a.candidates.map((c) => {
                         const id = toStudentId(c);
@@ -254,11 +268,14 @@ export function MissingPanel({
               ))}
             </div>
           )}
-          {dropped.length > 0 && (
-            <p className={styles.okText}>
-              ✓ {dropped.map(label).join(', ')}: 이번에 보고서 파일이 있어 제출로 처리합니다.
-            </p>
+          {unread > 0 && (
+            <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 8 } }}>
+              학생을 알아보지 못했거나 반을 정하지 않은 파일이 {unread}개 있습니다. 그 파일을 낸 학생은 미제출로 잡힐 수 있으니 명단을 한 번 확인해 주세요.
+            </MessageBar>
           )}
+          <p className={styles.muted} style={{ margin: '8px 0 0' }}>
+            이 활동에 예전에 보고서를 낸 학생은 저장할 때 참여기록을 보고 미제출에서 자동으로 뺍니다. 잘못 표시해 저장했으면 담임 선생님이 「학생별 제출 현황」에서 그 칸을 눌러 취소할 수 있어요.
+          </p>
         </>
       )}
     </div>

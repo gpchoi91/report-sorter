@@ -373,7 +373,14 @@ export class Graph {
     });
   }
 
-  /** 표의 열 이름들(순서대로) */
+  /** 표의 한 줄(0부터, 머리글 제외)을 고친다 */
+  public async updateTableRow(driveId: string, itemId: string, table: string, index: number, values: (string | number)[]): Promise<void> {
+    await this.call('PATCH', `/drives/${driveId}/items/${itemId}/workbook/tables/${encodeURIComponent(table)}/rows/itemAt(index=${index})`, {
+      values: [values]
+    });
+  }
+
+    /** 표의 열 이름들(순서대로) */
   public async tableColumns(driveId: string, itemId: string, table: string): Promise<string[]> {
     const r = await this.call<{ value: { name: string }[] }>(
       'GET',

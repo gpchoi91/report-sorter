@@ -7,10 +7,22 @@ import { IStudent, IStudentRef, findStudentRefs, toStudentId } from './classify'
 /** 참여기록 '제출 상태' 열에 들어가는 값 */
 export const STATUS_SUBMITTED = '제출';
 export const STATUS_NOT_SUBMITTED = '미제출(활동 참여)';
+/** 미제출로 적혔던 학생이 나중에 보고서를 냄(그 학생의 '제출' 줄이 따로 있다) */
+export const STATUS_LATE = '나중에 제출함';
+/** 잘못 표시해 취소한 미제출 */
+export const STATUS_CANCELED = '표시 취소';
 
-/** 참여기록 한 줄의 '제출 상태'가 미제출인가(예전 기록처럼 비어 있으면 제출) */
+/** 참여기록 한 줄의 종류: 제출(예전 기록처럼 비어 있어도 제출) / 미제출 / 무시(나중에 제출함·표시 취소) */
+export function logKind(status: string | undefined): 'submitted' | 'missing' | 'ignore' {
+  const t = (status || '').trim();
+  if (!t || t === STATUS_SUBMITTED) return 'submitted';
+  if (t.indexOf('미제출') === 0) return 'missing';
+  return 'ignore';
+}
+
+/** 참여기록 한 줄의 '제출 상태'가 미제출인가 */
 export function isNotSubmitted(status: string | undefined): boolean {
-  return /미제출/.test(status || '');
+  return logKind(status) === 'missing';
 }
 
 export interface IParseResult {
@@ -20,6 +32,8 @@ export interface IParseResult {
   unknown: string[];
   /** 같은 이름이 여러 명이라 고르지 못한 이름과 후보 */
   ambiguous: { name: string; candidates: IStudent[] }[];
+  /** 학번과 이름이 맞지 않아 이름으로 고른 줄 */
+  corrected: string[];
 }
 
 function norm(text: string): string {
@@ -39,6 +53,7 @@ export function parseParticipants(text: string, roster: IStudent[]): IParseResul
   const found: (IStudent | IStudentRef)[] = [];
   const seen = new Set<string>();
   const unknown: string[] = [];
+  const corrected: string[] = [];
   const pendingNames: string[] = [];
   const add = (s: IStudent | IStudentRef): void => {
     const id = toStudentId(s);
@@ -50,7 +65,7 @@ export function parseParticipants(text: string, roster: IStudent[]): IParseResul
   roster.forEach((s) => byId.set(toStudentId(s), s));
 
   const pieces = norm(text || '')
-    .split(/\r?\n|[,;·]/)
+    .split(/\r?\n|[,;·/、]/)
     .map((p) => p.trim())
     .filter(Boolean);
   for (const piece of pieces) {
@@ -65,18 +80,28 @@ export function parseParticipants(text: string, roster: IStudent[]): IParseResul
           const byName = hits.length === 1 ? hits : roster.filter((s) => s.name === words[0]);
           if (byName.length === 1) {
             add(byName[0]);
+            corrected.push(piece);
             continue;
           }
         }
       }
-      refs.forEach((r) => add(byId.get(toStudentId(r)) || r));
+      // 명단에 있는 학번만 받는다(오타·전출생이 엉뚱한 미제출로 남지 않게). 명단을 못 읽었으면 그대로
+      refs.forEach((r) => {
+        const st = byId.get(toStudentId(r));
+        if (st) add(st);
+        else if (!roster.length) add(r);
+        else unknown.push(toStudentId(r));
+      });
       continue;
     }
     // 학번이 없으면 띄어쓰기로 나눈 낱말마다 이름으로 찾는다('홍길동 김철수')
     piece.split(' ').forEach((w) => {
-      const word = w.replace(/^[^가-힣a-zA-Z0-9]+|[^가-힣a-zA-Z0-9]+$/g, '');
+      let word = w.replace(/\(.*$/, '').replace(/^[^가-힣a-zA-Z0-9]+|[^가-힣a-zA-Z0-9]+$/g, '');
+      // '홍길동님', '홍길동 학생'의 붙은 말은, 명단에 그 이름 그대로가 없을 때만 뗀다
+      const bare = word.replace(/(님|학생|군|양)$/, '');
+      if (bare !== word && bare.length >= 2 && !roster.some((s) => s.name === word)) word = bare;
       if (!word) return;
-      if (/^(학번|이름|성명|번호|반|순번|학년)$/.test(word)) return; // 엑셀 머리글
+      if (/^(학번|이름|성명|번호|반|순번|학년|학생|님)$/.test(word)) return; // 엑셀 머리글
       if (/^\d{1,2}$/.test(word)) return; // 순번·번호만 있는 칸
       pendingNames.push(word);
     });
@@ -97,7 +122,7 @@ export function parseParticipants(text: string, roster: IStudent[]): IParseResul
     if (narrowed.length === 1) add(narrowed[0]);
     else if (!ambiguous.some((a) => a.name === m.name)) ambiguous.push({ name: m.name, candidates: narrowed.length ? narrowed : m.candidates });
   });
-  return { found, unknown: Array.from(new Set(unknown)), ambiguous };
+  return { found, unknown: Array.from(new Set(unknown)), ambiguous, corrected };
 }
 
 /** 참여 학생 중 보고서 파일이 없는 학생의 학번 */

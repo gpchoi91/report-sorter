@@ -1,7 +1,8 @@
-import { Graph, IDriveItem } from './graph';
+import { Graph, IDriveItem, getAllPages } from './graph';
 import { classFolderPath } from './classFolder';
 import { IHomeroom, toClassCode, yearFolderName } from './classify';
-import { LOG_COLUMNS, cellLink, cellText, loadWorkbook } from './excelSplit';
+import { LOG_COLUMNS, LOG_TABLE, cellLink, cellText, loadWorkbook } from './excelSplit';
+import { STATUS_CANCELED, logKind } from './participants';
 
 /** 학년도 폴더 아래 모든 반의 활동 폴더 이름을 모은다(활동명 자동완성용) */
 export async function listActivityNames(graph: Graph, driveId: string, root: string, year: number): Promise<string[]> {
@@ -75,4 +76,42 @@ export async function readLog(graph: Graph, driveId: string, root: string, year:
     });
   }
   return rows;
+}
+
+/**
+ * 잘못 표시한 '미제출(활동 참여)'을 취소한다(담임 화면). 줄을 지우지 않고 제출 상태를 '표시 취소'로 바꿔 기록은 남긴다.
+ * 바꾼 줄 수를 돌려준다.
+ */
+export async function cancelNotSubmitted(
+  graph: Graph,
+  driveId: string,
+  root: string,
+  year: number,
+  hr: IHomeroom,
+  studentId: string,
+  activity: string
+): Promise<number> {
+  const code = toClassCode(hr.grade, hr.cls);
+  const item = await graph.getItemByPath(driveId, `${await classFolderPath(graph, driveId, root, year, hr)}/${code} 참여기록.xlsx`);
+  if (!item) return 0;
+  const cols = await graph.tableColumns(driveId, item.id, LOG_TABLE);
+  const ci = (n: string): number => cols.indexOf(n);
+  if (ci('제출 상태') < 0) return 0;
+  const rows = await getAllPages<{ index?: number; values: (string | number)[][] }>(
+    graph,
+    `/drives/${driveId}/items/${item.id}/workbook/tables/${encodeURIComponent(LOG_TABLE)}/rows?$select=index,values`
+  );
+  let n = 0;
+  for (let i = 0; i < rows.value.length; i++) {
+    const v = (rows.value[i].values && rows.value[i].values[0]) || [];
+    const get = (name: string): string => String(v[ci(name)] === undefined ? '' : v[ci(name)]).trim();
+    if (get('학번').replace(/\D/g, '') !== studentId || get('활동명') !== activity.trim() || logKind(get('제출 상태')) !== 'missing') continue;
+    const next = v.slice();
+    while (next.length < cols.length) next.push('');
+    next[ci('제출 상태')] = STATUS_CANCELED;
+    const idx = rows.value[i].index;
+    await graph.updateTableRow(driveId, item.id, LOG_TABLE, typeof idx === 'number' ? idx : i, next);
+    n++;
+  }
+  return n;
 }

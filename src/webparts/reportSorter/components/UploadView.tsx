@@ -294,7 +294,7 @@ function UploadFlow({
       }))
       .filter((r) => r.items.length || r.missing.length);
     const total = ready.reduce((n, r) => n + r.items.length + r.b.files.length, 0);
-    const skipped = allItems.length - total;
+    const skipped = allItems.filter((i) => !i.grade || !i.cls).length;
     if (skipped > 0 && !(await confirm(`반을 정하지 않은 파일 ${skipped}개는 저장하지 않습니다. 계속할까요?`, '계속 저장'))) return;
     setLog([]);
     setBusy('저장하는 중...');
@@ -641,7 +641,9 @@ function UploadFlow({
           />
 
           {/* ④ 저장 */}
-          {running ? (
+          {running && progress!.total === 0 ? (
+            <Spinner size={SpinnerSize.medium} label={busy} />
+          ) : running ? (
             <ProgressIndicator
               label={busy}
               description={`${progress!.done} / ${progress!.total}개 처리`}
@@ -1121,7 +1123,14 @@ function ResultTable({
                 </td>
                 <td>
                   {r.students.length}명
-                  {(r.missing || []).length > 0 && <span className={styles.missCount} style={{ marginLeft: 6 }}>미제출 {(r.missing || []).length}명</span>}
+                  {(r.missing || []).length > 0 && (
+                    <span className={styles.missCount} style={{ marginLeft: 6 }} title={(r.missing || []).join(', ')}>
+                      🙋 미제출 {(r.missing || []).length}명
+                    </span>
+                  )}
+                  {(r.missingSkipped || []).length > 0 && (
+                    <div className={styles.muted}>이미 보고서를 낸 {(r.missingSkipped || []).length}명은 미제출로 적지 않음</div>
+                  )}
                 </td>
                 <td>
                   {notifyText(r.notified, notify, r.notifySkipped)}

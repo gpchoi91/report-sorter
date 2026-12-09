@@ -11,7 +11,7 @@ if (!g0.TextDecoder) g0.TextDecoder = NodeTextDecoder;
  */
 import { classifyPath, findStudentRefs, sanitizeName, IStudent } from './classify';
 import { Graph, GraphError, NETWORK_MSG, friendlyError, getAllPages, isStudentAccount, retryDelay } from './graph';
-import { IPlanItem, buildChatHtml, buildPlan, fitPath, runPlan, uploadOnce, withSuffix } from './processor';
+import { IPlanItem, appendLog, buildChatHtml, buildPlan, fitPath, runPlan, uploadOnce, withSuffix } from './processor';
 import { chatSizeProblem } from './limits';
 import { mergeChanged } from './store';
 import { dateText, pickHeaderRow } from './excelSplit';
@@ -292,8 +292,9 @@ describe('보고서 저장 흐름(runPlan)', () => {
     files: Record<string, number>,
     logRows: (string | number)[][],
     contents: Record<string, ArrayBuffer> = {}
-  ): { g: Graph; files: Record<string, number>; added: (string | number)[][][] } {
+  ): { g: Graph; files: Record<string, number>; added: (string | number)[][][]; patched: { index: number; values: (string | number)[] }[] } {
     const added: (string | number)[][][] = [];
+    const patched: { index: number; values: (string | number)[] }[] = [];
     const g = {
       getItemByPath: async (_d: string, p: string) =>
         p.endsWith('참여기록.xlsx') ? { id: 'log', name: 'log', webUrl: 'u' } : files[p] !== undefined ? { id: p, name: p.split('/').pop(), webUrl: 'u', size: files[p] } : undefined,
@@ -314,9 +315,12 @@ describe('보고서 저장 흐름(runPlan)', () => {
       call: async () => ({ value: logRows.map((r) => ({ values: [r] })) }),
       addTableRows: async (_d: string, _i: string, _t: string, rows: (string | number)[][]) => {
         added.push(rows);
+      },
+      updateTableRow: async (_d: string, _i: string, _t: string, index: number, values: (string | number)[]) => {
+        patched.push({ index, values });
       }
     } as unknown as Graph;
-    return { g, files, added };
+    return { g, files, added, patched };
   }
   const hr = [{ grade: 1, cls: 4, teacherName: '담임', teacherEmail: 't@x' }];
   const me = { id: 'me', displayName: '나', userPrincipalName: 'me@x' };
@@ -429,6 +433,72 @@ describe('보고서 저장 흐름(runPlan)', () => {
   });
 });
 
+describe('참여기록 제출 상태 이어 쓰기(appendLog)', () => {
+  const COLS10 = ['학번', '이름', '활동명', '제출일시', '담당 교사', '파일 이름', '파일 링크', '활동 설명', '생기부 영역', '비고'];
+  const o = (g: Graph) => ({
+    graph: g,
+    driveId: 'd',
+    rootFolder: 'R',
+    year: 2026,
+    activity: '독서',
+    homerooms: [{ grade: 1, cls: 4, teacherName: '담임' }],
+    me: { id: 'me', displayName: '나', userPrincipalName: 'me@x' },
+    onLog: () => undefined
+  });
+  function g2(existing: (string | number)[][], cols: string[]): { g: Graph; added: (string | number)[][][]; patched: { index: number; values: (string | number)[] }[]; colAdds: string[] } {
+    const added: (string | number)[][][] = [];
+    const patched: { index: number; values: (string | number)[] }[] = [];
+    const colAdds: string[] = [];
+    let c = cols.slice();
+    const g = {
+      getItemByPath: async () => ({ id: 'log', name: 'log', webUrl: 'u' }),
+      tableColumns: async () => c.slice(),
+      addTableColumn: async (_d: string, _i: string, _t: string, n: string) => {
+        colAdds.push(n);
+        c = [...c, n];
+      },
+      call: async () => ({ value: existing.map((r, index) => ({ index, values: [r] })) }),
+      addTableRows: async (_d: string, _i: string, _t: string, rows: (string | number)[][]) => {
+        added.push(rows);
+      },
+      updateTableRow: async (_d: string, _i: string, _t: string, index: number, values: (string | number)[]) => {
+        patched.push({ index, values });
+      }
+    } as unknown as Graph;
+    return { g, added, patched, colAdds };
+  }
+  const row = (id: string, file: string, st: string): (string | number)[] => [id, '학생', '독서', 't', '나', file, '', '', '', '', st];
+
+  it('예전 10열 표: 제출 상태 열을 붙이고 열 이름에 맞춰 넣는다', async () => {
+    const f = g2([['10401', '학생1', '독서', 't', '나', 'a.hwp', 'u', '', '', '']], COLS10);
+    const r = await appendLog(o(f.g), 'R/2026학년도/104(담임)', '104', [row('10402', '', '미제출(활동 참여)')]);
+    expect(f.colAdds).toEqual(['제출 상태']);
+    expect(r.added).toHaveLength(1);
+    expect(f.added[0][0][10]).toBe('미제출(활동 참여)');
+  });
+  it('같은 활동에 이미 제출 줄(예전 기록 = 빈 상태 포함)이 있는 학생은 미제출로 적지 않는다', async () => {
+    const f = g2([['10401', '학생1', '독서', 't', '나', 'a.hwp', 'u', '', '', '']], COLS10);
+    const r = await appendLog(o(f.g), 'p', '104', [row('10401', '', '미제출(활동 참여)')]);
+    expect(r.added).toHaveLength(0);
+    expect(r.alreadySubmitted).toEqual(['10401']);
+    expect(f.added).toHaveLength(0);
+  });
+  it('미제출이던 학생의 보고서가 들어오면 예전 줄을 나중에 제출함으로 바꾼다', async () => {
+    const cols = [...COLS10, '제출 상태'];
+    const f = g2([row('10403', '', '미제출(활동 참여)'), row('10404', '', '미제출(활동 참여)')], cols);
+    const r = await appendLog(o(f.g), 'p', '104', [row('10403', 'b.hwp', '제출')]);
+    expect(r.added).toHaveLength(1);
+    expect(r.lateFixed).toBe(1);
+    expect(f.patched).toEqual([{ index: 0, values: row('10403', '', '나중에 제출함') }]);
+  });
+  it('표시 취소·나중에 제출함 줄은 제출로 세지 않는다', async () => {
+    const cols = [...COLS10, '제출 상태'];
+    const f = g2([row('10405', '', '표시 취소')], cols);
+    const r = await appendLog(o(f.g), 'p', '104', [row('10405', '', '미제출(활동 참여)')]);
+    expect(r.added).toHaveLength(1);
+  });
+});
+
 describe('담임 알림의 미제출 줄', () => {
   it('보고서와 미제출이 함께 있으면 두 줄, 미제출만 있으면 참여 기록 안내', () => {
     const both = buildChatHtml({
@@ -437,7 +507,7 @@ describe('담임 알림의 미제출 줄', () => {
       sections: [{ activity: '독서', fileCount: 1, students: ['10401 학생1'], missing: ['10403 학생3'] }]
     });
     expect(both).toMatch(/보고서가 1학년 4반에 제출되었습니다/);
-    expect(both).toMatch(/활동 참여·보고서 미제출 1명<\/b>: 10403 학생3/);
+    expect(both).toMatch(/보고서 미제출 1명<\/b>: 10403 학생3/);
     const only = buildChatHtml({
       classLabel: '1학년 5반',
       uploader: '나',
