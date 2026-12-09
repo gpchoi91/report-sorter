@@ -64,6 +64,15 @@ const DAY_RE = /^([월화수목금토])(요일)?$/;
 /** 격자 끝 표시(첫 칸) */
 const END_RE = /^(합계|총계|계|비고)$/;
 
+/** 수업 칸이 없는 줄을 선생님으로 볼지: 한글 2~5자(괄호 과목 허용 '김철수(국어)'). 숫자·띄어쓴 글·6자 이상·부서 이름은 아님 */
+const PERSON_RE = /^[가-힣]{2,5}(\([가-힣A-Za-z·,\s]{1,10}\))?$/;
+const NOT_PERSON_RE = /(과|부|팀|학년|학기|담당|작성|안내)$/;
+export function personRow(name: string): boolean {
+  const t = name.trim();
+  if (!PERSON_RE.test(t)) return false;
+  return !NOT_PERSON_RE.test(t.replace(/\(.*\)$/, ''));
+}
+
 /** 요일 수(격자에 없으면 5) */
 export function dayCount(grid: IScheduleGrid | undefined): number {
   return grid && grid.days ? grid.days : 5;
@@ -109,10 +118,16 @@ export function parseGrid(sheet: string, rows: Cell[][]): IScheduleGrid | undefi
     }
     if (!map.length) continue;
     const out: IScheduleRow[] = [];
+    /** 수업 칸이 없는 이름 줄(수업 없는 선생님). 뒤에 수업 있는 줄이 오면 넣고, 격자 끝에서는 빈 줄로 떨어진 것만 뺀다 */
+    let pending: { row: IScheduleRow; afterGap: boolean }[] = [];
+    let gap = false;
     for (let i = subAt + 1; i < rows.length; i++) {
       const row = rows[i] || [];
       const name = str(row[0]);
-      if (!name) continue; // 빈 줄(부서 구분 등)은 건너뛰고 계속 읽기
+      if (!name) {
+        gap = true;
+        continue; // 빈 줄(부서 구분 등)은 건너뛰고 계속 읽기
+      }
       if (END_RE.test(name.replace(/\s/g, ''))) break;
       // 같은 시트 아래에 다른 격자가 이어지면 거기서 끝
       if (HEAD_RE.test(name) && row.some((c) => DAY_RE.test(str(c)))) break;
@@ -124,10 +139,18 @@ export function parseGrid(sheet: string, rows: Cell[][]): IScheduleGrid | undefi
         if (ls.length > 1) slot.lines = ls;
         slots.push(slot);
       });
-      // 교시 칸이 하나도 없는 줄('국어과'·'작성 홍길동'·'2학기'·※ 안내 등)은 교사로 넣지 않는다
-      if (!slots.length) continue;
-      out.push({ name, slots });
+      // 교시 칸이 하나도 없는 줄: 사람 이름 모양이면 수업 없는 선생님(교감·상담·휴직 등)으로 넣고,
+      // '국어과'·'작성 홍길동'·'2학기'·※ 안내 같은 글자 줄은 넣지 않는다(2회차 C11)
+      if (!slots.length) {
+        if (personRow(name)) pending.push({ row: { name, slots }, afterGap: gap });
+        continue;
+      }
+      out.push(...pending.map((p) => p.row), { name, slots });
+      pending = [];
+      gap = false;
     }
+    // 마지막 수업 줄 뒤의 이름 줄은 빈 줄 없이 이어질 때만(격자 아래 서명·메모는 뺀다)
+    out.push(...pending.filter((p) => !p.afterGap).map((p) => p.row));
     const sat = out.some((x) => x.slots.some((s) => s.day === 5));
     if (!sat) out.forEach((x) => (x.slots = x.slots.filter((s) => s.day < 5)));
     let title = '';

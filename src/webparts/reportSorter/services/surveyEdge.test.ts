@@ -1,5 +1,5 @@
 import { IStudent, sanitizeName } from './classify';
-import { findTable, identify, missingText, outsideResponses, parseResponses, summarize, surveyChatHtml, tidyCell, timeValue, pct } from './survey';
+import { checkText, findTable, identify, missingText, outsideResponses, parseResponses, summarize, surveyChatHtml, tidyCell, timeValue, pct } from './survey';
 import { cellText } from './excelSplit';
 
 const roster: IStudent[] = [
@@ -199,5 +199,19 @@ describe('1회차 검토 반영(B팀): 설문', () => {
     const many = Array.from({ length: 51 }, (_, i) => ({ grade: 1, cls: 1, num: i + 1, name: `학생${i + 1}` }));
     expect(missingText(many.slice(0, 50))).not.toContain('외');
     expect(missingText(many)).toContain('외 1명');
+  });
+});
+
+describe('2회차 검토 반영(B팀): 설문', () => {
+  it('C10 확인 필요 학생을 담임께 보낼 때 그 응답의 이름 칸 글도 함께', () => {
+    const p = parse([
+      ['1', '', '', 'anonymous', '이나래', '10101', 'x'],
+      ['2', '', '', '26_10102@school.kr', '', '', 'x']
+    ]);
+    const c = summarize(p, roster, [], [1]).find((x) => x.grade === 1 && x.cls === 1)!;
+    expect(checkText(c)).toBe('학번 10101 김가람 — 이름 칸: 이나래');
+    const h = surveyChatHtml({ title: 't', s: c, sender: '홍', withMissing: true, appName: 'A' });
+    expect(h).toContain('학번 10101 김가람 — 이름 칸: 이나래');
+    expect(h).toContain('다른 학생이 학번을 잘못 썼는지');
   });
 });

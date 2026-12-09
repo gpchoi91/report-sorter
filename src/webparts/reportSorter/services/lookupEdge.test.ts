@@ -6,7 +6,7 @@
 import { IStudent } from './classify';
 import { blockFromRoom, buildTimetable, compareCourse, courseLabel, sameTeacher, searchStudents, searchStudentsAll, splitTeachers, teacherText } from './timetable';
 import { blockSummary, classBlockMatrix, classSpread, courseGrid, subjectSummary } from './courseStats';
-import { busyBySlot, dayNames, freeTeachers, isEmptyMark, parseClassName, parseClassSlot, parseGrid, parseSchedule, parseTeacherSlot, roomToClass, slotTexts, todayIndex } from './schedule';
+import { busyBySlot, dayNames, personRow, freeTeachers, isEmptyMark, parseClassName, parseClassSlot, parseGrid, parseSchedule, parseTeacherSlot, roomToClass, slotTexts, todayIndex } from './schedule';
 import { subjectOf, subjectTree } from './subjects';
 import { ITeacher } from './teachers';
 
@@ -435,5 +435,40 @@ describe('1회차 검토 반영(B팀): 시간표', () => {
     ];
     const g = parseGrid('t', rows)!;
     expect(g.rows.map((r) => r.name)).toEqual(['김곤선', '이수진']);
+  });
+});
+
+describe('2회차 검토 반영(B팀): 시간표', () => {
+  it('C11 교시 칸이 비어도 격자 안의 사람 이름 줄은 수업 없는 선생님으로 넣는다', () => {
+    const rows = [
+      ['교사', '월', undefined],
+      [undefined, '1교시', '2교시'],
+      ['국어과', undefined, undefined],
+      ['김곤선', '101 국어', undefined],
+      ['박상담(상담)', undefined, undefined],
+      ['교감', undefined, undefined],
+      ['이수진', undefined, '102 수학'],
+      ['정보건', undefined, undefined],
+      [undefined, undefined, undefined],
+      ['홍길동', undefined, undefined],
+      ['작성 홍길동', undefined, undefined],
+      ['2학기 시간표입니다', undefined, undefined]
+    ];
+    const g = parseGrid('t', rows)!;
+    expect(g.rows.map((r) => r.name)).toEqual(['김곤선', '박상담(상담)', '교감', '이수진', '정보건']);
+    expect(g.rows.find((r) => r.name === '교감')!.slots).toEqual([]);
+  });
+  it('C11 격자 끝 표식 뒤·6자 이상·숫자 줄은 넣지 않는다', () => {
+    const rows = [
+      ['교사', '월', undefined],
+      [undefined, '1교시', '2교시'],
+      ['김곤선', '101 국어', undefined],
+      ['합계', 1, undefined],
+      ['이수진', undefined, undefined]
+    ];
+    expect(parseGrid('t', rows)!.rows.map((r) => r.name)).toEqual(['김곤선']);
+    expect(personRow('가나다라마바')).toBe(false);
+    expect(personRow('김철수2')).toBe(false);
+    expect(personRow('김영연(국어)')).toBe(true);
   });
 });

@@ -17,7 +17,8 @@ import {
   summarize,
   summaryWorkbook,
   surveyChatHtml,
-  surveyNameOf
+  surveyNameOf,
+  checkText
 } from '../services/survey';
 import { XLSX_TYPE, safeFileName, saveBlob } from '../services/download';
 import { audit } from '../services/audit';
@@ -390,7 +391,7 @@ export function SurveyView(props: IProps): React.ReactElement {
                         <td style={{ fontSize: 12.5 }}>
                           {s.missing.length ? missingText(s.missing) : s.check.length ? '' : <span className={styles.okText}>모두 응답</span>}
                           {s.check.length > 0 && (
-                            <div className={styles.checkText}>확인 필요(이름 다름): {missingText(s.check)}</div>
+                            <div className={styles.checkText}>확인 필요(이름 다름): {checkText(s)}</div>
                           )}
                         </td>
                         {Object.keys(sent).length > 0 && (

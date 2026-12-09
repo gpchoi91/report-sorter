@@ -145,7 +145,7 @@ export function MissingPanel({
         <>
           <p className={styles.muted} style={{ margin: '4px 0 0' }}>
             {noFiles
-              ? `[${activity || '이 활동'}]에는 보고서 파일이 없습니다. 활동에 참여한 학생만 미제출로 기록하고 담임 선생님께 알릴 수 있어요.`
+              ? `[${activity || '이 활동'}]에는 보고서 파일이 없습니다. 활동에 참여한 학생만 미제출로 기록하고 담임 선생님께 알릴 수 있습니다.`
               : '고른 학생은 참여기록 엑셀에 「미제출(활동 참여)」로 남고, 담임 선생님 알림과 제출 현황표에 따로 보입니다. 보고서 파일이 있는 학생은 자동으로 제출로 봅니다.'}
           </p>
           <div className={styles.missGrid}>
@@ -155,7 +155,7 @@ export function MissingPanel({
                 multiline
                 rows={5}
                 resizable
-                placeholder={'한 줄에 한 명, 또는 쉼표로 나눠 적어요.\n예) 10415\n10416 홍길동\n엑셀에서 학번·이름 칸을 복사해 붙여도 됩니다.'}
+                placeholder={'한 줄에 한 명, 또는 쉼표로 나눠 적습니다.\n예) 10415\n10416 홍길동\n엑셀에서 학번·이름 칸을 복사해 붙여도 됩니다.'}
                 value={text}
                 onChange={(_, v) => setText(v || '')}
                 disabled={disabled}
@@ -183,7 +183,7 @@ export function MissingPanel({
                     {result.corrected.length > 0 && <li>학번과 이름이 맞지 않아 이름으로 찾음: {result.corrected.join(', ')}</li>}
                     {result.ambiguous.map((a) => (
                       <li key={a.name}>
-                        이름이 같은 학생이 있어요(<b>{a.name}</b>). 누구인지 눌러 고르세요:
+                        이름이 같은 학생이 있습니다(<b>{a.name}</b>). 누구인지 눌러 골라 주세요:
                         <div className={styles.rosterGrid} style={{ marginTop: 4 }}>
                           {a.candidates.map((c) => {
                             const id = toStudentId(c);
@@ -229,7 +229,7 @@ export function MissingPanel({
                       className={`${styles.rosterBtn} ${has ? styles.rosterDone : on ? styles.rosterOn : ''}`}
                       aria-pressed={on}
                       disabled={disabled || has}
-                      title={has ? '보고서 파일이 있어 제출로 처리' : on ? '눌러서 빼기' : '눌러서 미제출로 표시'}
+                      title={has ? '보고서 파일이 있어 제출로 처리' : on ? '눌러서 미제출 표시 지우기' : '눌러서 미제출로 표시'}
                       onClick={() => toggle(id)}
                     >
                       {has ? '✔ ' : on ? '🙋 ' : ''}
@@ -248,7 +248,7 @@ export function MissingPanel({
             <div style={{ marginTop: 10 }}>
               <b style={{ fontSize: 13 }}>미제출로 표시한 학생 {eff.length}명</b>{' '}
               <Link disabled={disabled} onClick={() => set([])}>
-                모두 지우기
+                표시 모두 지우기
               </Link>
               {groupList.map(([k, ids]) => (
                 <p key={k} className={styles.chips} style={{ margin: '4px 0' }}>
@@ -259,8 +259,8 @@ export function MissingPanel({
                       <button
                         type="button"
                         className={styles.chipX}
-                        aria-label={`${label(id)} 빼기`}
-                        title="미제출 표시 빼기"
+                        aria-label={`${label(id)} 미제출 표시 지우기`}
+                        title="미제출 표시 지우기"
                         disabled={disabled}
                         onClick={() => toggle(id)}
                       >

@@ -50,22 +50,23 @@ function studentText(s: IStudent | IStudentRef): string {
   return n ? `${toStudentId(s)} ${n}` : toStudentId(s);
 }
 
+/** 반·학생을 무엇으로 찾았는지(뜻이 분명한 말로, 2회차 D 중간1) */
 const reasonText: Record<IPlanItem['reason'], string> = {
   id: '학번으로 찾음',
-  name: '이름으로 찾음',
-  class: '반 표기로 찾음',
-  excel: '엑셀에서 나눔',
+  name: '이름으로 찾음(학번 없음)',
+  class: '반 표기로 찾음(학생 모름)',
+  excel: '엑셀 줄마다 나눔',
   none: '반을 못 찾음',
-  ambiguous: '여러 반이 적혀 있음',
-  'name-weak': '이름만 맞음',
+  ambiguous: '여러 반 학번이 적혀 있음',
+  'name-weak': '2글자 이름으로만 찾음(학번 없음)',
   'id-unknown': '명단에 없는 학번',
-  'id-dup': '같은 학번 둘',
+  'id-dup': '명단에 같은 학번 학생이 둘',
   conflict: '학번과 이름이 서로 다른 학생'
 };
 
-/** 확인이 필요한 근거의 자세한 설명(짧은 표시를 누르면 펼쳐 보인다) */
+/** 확인이 필요한 근거의 자세한 설명(짧은 표시의 '▸ 자세히'를 누르면 펼쳐 보인다) */
 const reasonHelp: Partial<Record<IPlanItem['reason'], string>> = {
-  'name-weak': '2글자 이름으로만 찾았습니다. 낱말일 수도 있으니 학생이 맞는지 확인해 주세요.',
+  'name-weak': '파일 이름에 학번이 없고 2글자 이름으로만 찾았습니다. 낱말일 수도 있으니 학생이 맞는지 확인해 주세요.',
   'id-unknown': '학번은 읽었지만 학생 명단에 없습니다. 전학생이거나 학번을 잘못 쓴 것인지 확인해 주세요.',
   'id-dup': '학생 명단에 같은 학번이 둘 있습니다. 학생 이름을 확인해 주세요.'
 };
@@ -129,7 +130,7 @@ export function UploadView(props: IProps): React.ReactElement {
           <HistoryList
             list={history}
             onClear={async () => {
-              if (!(await confirm('올리기 기록을 모두 지웁니다.\n• SharePoint에 저장된 파일은 그대로 남습니다.', '모두 지우기'))) return;
+              if (!(await confirm('올리기 기록을 모두 지웁니다.\n• SharePoint에 저장된 파일은 그대로 남습니다.', '기록 모두 지우기'))) return;
               clearHistory(user);
               setHistory([]);
             }}
@@ -1425,7 +1426,9 @@ function ClassCard({
                 ·{' '}
                 {CHECK_REASONS.indexOf(i.reason) >= 0 ? (
                   <details className={styles.reasonMore}>
-                    <summary className={styles.checkText}>⚠️ {reasonText[i.reason]}</summary>
+                    <summary className={styles.checkText} title="눌러서 이유 보기">
+                      ⚠️ {reasonText[i.reason]}
+                    </summary>
                     {reasonHelp[i.reason]}
                   </details>
                 ) : (
