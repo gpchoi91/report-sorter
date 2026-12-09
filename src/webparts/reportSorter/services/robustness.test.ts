@@ -11,7 +11,7 @@ if (!g0.TextDecoder) g0.TextDecoder = NodeTextDecoder;
  */
 import { classifyPath, findStudentRefs, sanitizeName, IStudent } from './classify';
 import { Graph, GraphError, NETWORK_MSG, friendlyError, getAllPages, isStudentAccount, retryDelay } from './graph';
-import { IPlanItem, appendLog, buildChatHtml, buildPlan, fitPath, runPlan, uploadOnce, withSuffix } from './processor';
+import { IPlanItem, appendLog, buildChatHtml, recordMissing, buildPlan, fitPath, runPlan, uploadOnce, withSuffix } from './processor';
 import { chatSizeProblem } from './limits';
 import { mergeChanged } from './store';
 import { dateText, pickHeaderRow } from './excelSplit';
@@ -437,13 +437,12 @@ describe('보고서 저장 흐름(runPlan)', () => {
 
 describe('참여기록 제출 상태 이어 쓰기(appendLog)', () => {
   const COLS10 = ['학번', '이름', '활동명', '제출일시', '담당 교사', '파일 이름', '파일 링크', '활동 설명', '생기부 영역', '비고'];
-  const o = (g: Graph): Parameters<typeof appendLog>[0] => ({
+  const o = (g: Graph): Parameters<typeof appendLog>[0] & Parameters<typeof recordMissing>[0] => ({
     graph: g,
     driveId: 'd',
     rootFolder: 'R',
     year: 2026,
     activity: '독서',
-    homerooms: [{ grade: 1, cls: 4, teacherName: '담임' }],
     me: { id: 'me', displayName: '나', userPrincipalName: 'me@x' },
     onLog: () => undefined
   });
@@ -513,6 +512,20 @@ describe('참여기록 제출 상태 이어 쓰기(appendLog)', () => {
     expect(r.added).toHaveLength(0);
     expect(r.canceled).toEqual(['10405']);
   });
+  it('이미 미제출로 적힌 학생은 다시 넣지 않고 알려 준다', async () => {
+    const cols = [...COLS10, '제출 상태'];
+    const f = g2([row('10407', '', '미제출(활동 참여)')], cols);
+    const r = await appendLog(o(f.g), 'p', '104', [row('10407', '', '미제출(활동 참여)')]);
+    expect(r.added).toHaveLength(0);
+    expect(r.alreadyMarked).toEqual(['10407']);
+  });
+  it('그래도 미제출로 적기: 취소된 적이 있어도 적는다', async () => {
+    const cols = [...COLS10, '제출 상태'];
+    const f = g2([row('10405', '', '미제출 표시 취소')], cols);
+    const added = await recordMissing(o(f.g), { grade: 1, cls: 4, teacherName: '담임' }, [{ grade: 1, cls: 4, num: 5, name: '학생5' }]);
+    expect(added).toEqual(['10405 학생5']);
+    expect(f.added[0][0][10]).toBe('미제출(활동 참여)');
+  });
   it('나중에 제출함 줄만 있는 학생도 제출로 세지 않고, 그 줄은 중복 검사에서 빠진다', async () => {
     const cols = [...COLS10, '제출 상태'];
     const f = g2([row('10406', '', '나중에 제출함(예전 미제출 기록)')], cols);
@@ -526,6 +539,32 @@ describe('참여기록 제출 상태 이어 쓰기(appendLog)', () => {
     expect(n).toBe(1);
     expect(f.patched).toEqual([{ index: 1, col: 10, value: '미제출 표시 취소' }]);
     expect(await cancelNotSubmitted(f.g, 'd', 'R', 2026, { grade: 1, cls: 4, teacherName: '담임' }, ['10402'], '독서')).toBe(0);
+  });
+});
+
+describe('표 칸 하나 고치기(setTableCell)', () => {
+  function fake(address: string, values: (string | number)[]): { g: Graph; calls: { m: string; p: string; b?: unknown }[] } {
+    const g = new Graph({ getToken: async () => 't' } as never);
+    const calls: { m: string; p: string; b?: unknown }[] = [];
+    (g as unknown as { call: (m: string, p: string, b?: unknown) => Promise<unknown> }).call = async (m: string, p: string, b?: unknown) => {
+      calls.push({ m, p, b });
+      return m === 'GET' ? { address, values: [values] } : {};
+    };
+    return { g, calls };
+  }
+  it('시트 이름·절대 주소·열 계산', async () => {
+    const a = fake("'참여기록'!A5:K5", ['10401']);
+    expect(await a.g.setTableCell('d', 'i', 'T', 3, 10, '취소', () => true)).toBe(true);
+    expect(a.calls[1].p).toBe(`/drives/d/items/i/workbook/worksheets/${encodeURIComponent('참여기록')}/range(address='K5')`);
+    expect(a.calls[1].b).toEqual({ values: [['취소']] });
+    const b = fake("'It''s a b'!$Y$3:AH3", ['x']);
+    await b.g.setTableCell('d', 'i', 'T', 0, 2, 'v', () => true);
+    expect(b.calls[1].p).toBe(`/drives/d/items/i/workbook/worksheets/${encodeURIComponent("It's a b")}/range(address='AA3')`);
+  });
+  it('다시 읽은 줄이 다르면 쓰지 않는다', async () => {
+    const a = fake('Sheet1!A2:K2', ['99999']);
+    expect(await a.g.setTableCell('d', 'i', 'T', 0, 10, 'v', (v) => v[0] === '10401')).toBe(false);
+    expect(a.calls).toHaveLength(1);
   });
 });
 

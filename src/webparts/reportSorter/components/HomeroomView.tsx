@@ -192,7 +192,7 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
       )}
 
       {tab === 'list' && activities && activities.length === 0 && !msg && (
-        <MessageBar>아직 {year}학년도에 제출된 보고서가 없습니다.</MessageBar>
+        <MessageBar>아직 {year}학년도에 제출된 보고서가 없습니다. 🙋 미제출 표시만 있는 활동은 「학생별 제출 현황」에서 볼 수 있어요.</MessageBar>
       )}
 
       {tab === 'list' && activities && activities.length > 0 && (
@@ -462,6 +462,7 @@ function SubmissionMatrix({
                             type="button"
                             className={styles.missCell}
                             title={`활동은 했지만 보고서를 내지 않음 (${j.teacher ? `${j.teacher} 선생님 표시, ` : ''}${j.when}) · 눌러서 표시 취소`}
+                            disabled={year !== currentSchoolYear()}
                             onClick={() => cancel(s, a, j)}
                           >
                             🙋 미제출

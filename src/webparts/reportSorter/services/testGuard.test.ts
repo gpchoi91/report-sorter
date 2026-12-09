@@ -60,6 +60,9 @@ describe('테스트 환경 안전장치', () => {
     expect((await g.check('POST', `${G}/drives/D/items/ROOTX/children`, { name: '00. 앱 설정(테스트)', folder: {} })).kind).toBe('pass');
     expect((await g.check('PUT', `${G}/drives/MYDRIVE/items/x:/a.png:/content`, new ArrayBuffer(1))).kind).toBe('pass');
     await expect(g.check('PATCH', `${G}/drives/D/items/PROD/workbook/worksheets('a')/range(address='A1')`, {})).rejects.toMatchObject({ status: 403 });
+    // 참여기록 '제출 상태' 칸 고치기(setTableCell)
+    expect((await g.check('PATCH', `${G}/drives/D/items/INTEST/workbook/worksheets/%EC%B0%B8/range(address='K5')`, {})).kind).toBe('pass');
+    await expect(g.check('PATCH', `${G}/drives/D/items/PROD/workbook/worksheets/%EC%B0%B8/range(address='K5')`, {})).rejects.toMatchObject({ status: 403 });
     await expect(g.check('PUT', `${G}/drives/D/root:/17.%20학생보고서/a.xlsx:/content`, new ArrayBuffer(1))).rejects.toMatchObject({ status: 403 });
     await expect(g.check('DELETE', `${G}/drives/D/items/UNKNOWN`)).rejects.toMatchObject({ status: 403 });
     expect(guardLogs().some((l) => l.kind === 'blocked')).toBe(true);

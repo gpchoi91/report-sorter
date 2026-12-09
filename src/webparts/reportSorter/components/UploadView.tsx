@@ -17,6 +17,7 @@ import {
   notifyTeachers,
   RECORD_AREAS,
   resplitExcel,
+  recordMissing,
   runPlan
 } from '../services/processor';
 import { cancelNotSubmitted, listActivityNames } from '../services/activities';
@@ -365,23 +366,50 @@ function UploadFlow({
     setResults((prev) => (prev ? prev.slice() : prev));
   };
 
-  /** 결과 화면에서 이번에 적은 미제출 표시를 바로 취소(잘못 고른 경우) */
-  const cancelMissing = async (x: IActResult, r: IClassResult): Promise<void> => {
-    const list = r.missing || [];
-    if (!list.length) return;
-    if (!(await confirm(`${r.grade}학년 ${r.cls}반 [${x.activity}]의 미제출 표시 ${list.length}명(${list.join(', ')})을 취소할까요? 참여기록에는 '미제출 표시 취소'로 남습니다. 이미 보낸 채팅은 지워지지 않으니 필요하면 담임 선생님께 따로 알려 주세요.`, '표시 취소')))
+  /** 결과 화면에서 이번에 적은 미제출 표시를 바로 취소(잘못 고른 학생) */
+  const cancelMissing = async (x: IActResult, r: IClassResult, labels: string[]): Promise<void> => {
+    if (!labels.length) return;
+    if (
+      !(await confirm(
+        `${r.grade}학년 ${r.cls}반 [${x.activity}] ${labels.join(', ')}의 미제출 표시를 취소할까요? 참여기록에는 '미제출 표시 취소'로 남습니다. 이미 보낸 채팅은 지워지지 않으니 필요하면 담임 선생님께 따로 알려 주세요.`,
+        '표시 취소'
+      ))
+    )
       return;
+    r.errors = r.errors.filter((e) => e.indexOf('미제출 취소') !== 0);
     const hr = data.homerooms.find((h) => h.grade === r.grade && h.cls === r.cls);
-    if (!hr) return;
     try {
-      const n = await cancelNotSubmitted(graph, data.driveId, config.rootFolder, year, hr, list.map((t) => t.split(' ')[0]), x.activity);
-      r.errors = r.errors.filter((e) => e.indexOf('미제출 취소') !== 0);
-      if (n) {
-        r.missingCanceled = list;
-        r.missing = [];
-      } else r.errors.push('미제출 취소: 참여기록에서 그 줄을 찾지 못했습니다.');
+      if (!hr) throw new Error('담임 정보를 찾지 못했습니다.');
+      const n = await cancelNotSubmitted(graph, data.driveId, config.rootFolder, year, hr, labels.map((t) => t.split(' ')[0]), x.activity);
+      if (!n) throw new Error('참여기록에서 그 줄을 찾지 못했습니다.');
+      r.missingCanceled = [...(r.missingCanceled || []), ...labels];
+      r.missing = (r.missing || []).filter((m) => labels.indexOf(m) < 0);
     } catch (e) {
       r.errors.push(`미제출 취소 실패: ${(e as Error).message}`);
+    }
+    setResults((prev) => (prev ? prev.slice() : prev));
+  };
+
+  /** 전에 취소된 적이 있어 빠진 학생을 그래도 미제출로 적는다 */
+  const recordAgain = async (x: IActResult, r: IClassResult): Promise<void> => {
+    const labels = (r.missingSkip && r.missingSkip.canceled) || [];
+    const hr = data.homerooms.find((h) => h.grade === r.grade && h.cls === r.cls);
+    if (!labels.length || !hr) return;
+    r.errors = r.errors.filter((e) => e.indexOf('미제출 다시 적기') !== 0);
+    try {
+      const studs = labels
+        .map((t) => t.split(' ')[0])
+        .map((id) => data.students.find((s) => toStudentId(s) === id) || refFromId(id))
+        .filter((s): s is IStudent | IStudentRef => !!s);
+      const added = await recordMissing(
+        { graph, driveId: data.driveId, rootFolder: config.rootFolder, year, activity: x.activity, me: data.me, meta: x.meta, onLog: () => undefined },
+        hr,
+        studs
+      );
+      r.missing = [...(r.missing || []), ...added];
+      if (r.missingSkip) r.missingSkip = { ...r.missingSkip, canceled: [] };
+    } catch (e) {
+      r.errors.push(`미제출 다시 적기 실패: ${(e as Error).message}`);
     }
     setResults((prev) => (prev ? prev.slice() : prev));
   };
@@ -441,7 +469,7 @@ function UploadFlow({
               <span className={styles.actDot} style={{ background: x.color }} />
               {x.activity}
             </h3>
-            <ResultTable results={x.results} notify={notify} onNotify={(r) => notifyOne(x, r)} onCancelMissing={(r) => cancelMissing(x, r)} />
+            <ResultTable results={x.results} notify={notify} onNotify={(r) => notifyOne(x, r)} onCancelMissing={(r, labels) => cancelMissing(x, r, labels)} onRecordAgain={(r) => recordAgain(x, r)} />
             {x.backup && (
               <p className={styles.muted}>
                 🗄️ 원본 {x.backup.saved}개를 백업 폴더에 보관했습니다.{' '}
@@ -496,7 +524,7 @@ function UploadFlow({
         </div>
         {year !== thisYear && (
           <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-            {year}학년도를 골랐어요. 반 나누기는 <b>지금 명단({thisYear}학년도)의 반·담임</b>으로 하니, 학년이 바뀐 학생은 다른 반으로 갈 수 있어요. 지난 학년도 보고서라면 반을 꼭 확인해 주세요.
+            {year}학년도를 골랐어요. 반 나누기와 미제출 표시는 <b>지금 명단({thisYear}학년도)의 반·담임·학번</b>으로 하니, 학년이 바뀐 학생은 다른 반으로 갈 수 있어요. 지난 학년도 보고서라면 반을 꼭 확인해 주세요.
           </MessageBar>
         )}
         {blocks.map((b, idx) => (
@@ -1111,14 +1139,17 @@ function ResultTable({
   results,
   notify,
   onNotify,
-  onCancelMissing
+  onCancelMissing,
+  onRecordAgain
 }: {
   results: IClassResult[];
   notify: boolean;
   /** 알림이 안 간 반에 지금 보내기 */
   onNotify?: (r: IClassResult) => Promise<void>;
-  /** 이번에 적은 미제출 표시 취소 */
-  onCancelMissing?: (r: IClassResult) => Promise<void>;
+  /** 이번에 적은 미제출 표시 취소(학생 하나씩) */
+  onCancelMissing?: (r: IClassResult, labels: string[]) => Promise<void>;
+  /** 취소된 적이 있어 빠진 학생을 그래도 미제출로 적기 */
+  onRecordAgain?: (r: IClassResult) => Promise<void>;
 }): React.ReactElement {
   const [sending, setSending] = React.useState<string | undefined>();
   return (
@@ -1138,40 +1169,69 @@ function ResultTable({
           <tbody>
             {results.map((r) => (
               <tr key={`${r.grade}-${r.cls}`} className={r.errors.length ? styles.bad : undefined}>
-                <td>
+                <td style={{ whiteSpace: 'nowrap' }}>
                   {r.grade}학년 {r.cls}반
                 </td>
-                <td>{r.teacher || '-'}</td>
+                <td style={{ whiteSpace: 'nowrap' }}>{r.teacher || '-'}</td>
                 <td>
                   {r.uploaded}개{r.already ? ` (+ 이미 있던 ${r.already}개)` : ''}
                 </td>
                 <td>
-                  {r.students.length}명
+                  보고서 {r.students.length}명
                   {(r.missing || []).length > 0 && (
-                    <div style={{ marginTop: 2 }}>
+                    <div className={styles.chips} style={{ marginTop: 4 }}>
                       <span className={styles.missCount}>🙋 미제출 {(r.missing || []).length}명</span>{' '}
-                      <span className={styles.muted}>{(r.missing || []).join(', ')}</span>
-                      {onCancelMissing && (
+                      {(r.missing || []).map((m) => (
+                        <span key={m} className={`${styles.tag} ${styles.chip} ${styles.missChip}`} style={{ whiteSpace: 'nowrap' }}>
+                          {m}
+                          {onCancelMissing && (
+                            <button
+                              type="button"
+                              className={styles.chipX}
+                              title="이 학생의 미제출 표시 취소"
+                              aria-label={`${m} 미제출 표시 취소`}
+                              disabled={!!sending}
+                              onClick={() => {
+                                setSending(`c${m}`);
+                                onCancelMissing(r, [m])
+                                  .catch(() => undefined)
+                                  .finally(() => setSending(undefined));
+                              }}
+                            >
+                              ✕
+                            </button>
+                          )}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {(r.missingCanceled || []).length > 0 && (
+                    <div className={styles.muted}>미제출 표시를 취소함: {(r.missingCanceled || []).join(', ')}</div>
+                  )}
+                  {r.missingSkip && r.missingSkip.already.length > 0 && (
+                    <div className={styles.muted}>이미 보고서를 내서 미제출로 적지 않음: {r.missingSkip.already.join(', ')}</div>
+                  )}
+                  {r.missingSkip && r.missingSkip.marked.length > 0 && (
+                    <div className={styles.muted}>이미 미제출로 적혀 있음: {r.missingSkip.marked.join(', ')}</div>
+                  )}
+                  {r.missingSkip && r.missingSkip.canceled.length > 0 && (
+                    <div className={styles.muted}>
+                      전에 미제출 표시가 취소돼 적지 않음: {r.missingSkip.canceled.join(', ')}
+                      {onRecordAgain && (
                         <button
                           type="button"
                           className={styles.pillBtn}
                           disabled={!!sending}
                           onClick={() => {
-                            setSending(`c${r.grade}-${r.cls}`);
-                            onCancelMissing(r)
+                            setSending(`r${r.grade}-${r.cls}`);
+                            onRecordAgain(r)
                               .catch(() => undefined)
                               .finally(() => setSending(undefined));
                           }}
                         >
-                          {sending === `c${r.grade}-${r.cls}` ? '취소하는 중…' : '↩ 표시 취소'}
+                          {sending === `r${r.grade}-${r.cls}` ? '적는 중…' : '그래도 미제출로 적기'}
                         </button>
                       )}
-                    </div>
-                  )}
-                  {(r.missingCanceled || []).length > 0 && <div className={styles.muted}>미제출 표시 {(r.missingCanceled || []).length}명을 취소했습니다.</div>}
-                  {(r.missingSkipped || []).length > 0 && (
-                    <div className={styles.muted}>
-                      이미 보고서를 냈거나 담임 선생님이 취소한 {(r.missingSkipped || []).length}명은 미제출로 적지 않음
                     </div>
                   )}
                 </td>
