@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { classFolderPath } from '../services/classFolder';
+import { classFolderPath, sameClassFolders } from '../services/classFolder';
 import {
   DefaultButton,
   Dropdown,
@@ -12,9 +12,9 @@ import {
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData } from '../services/config';
-import { Graph, IDriveItem } from '../services/graph';
+import { Graph, IDriveItem, friendlyError, isStatus } from '../services/graph';
 import { IHomeroom, IStudent, classFolderName, currentSchoolYear, toClassCode, toStudentId, yearFolderName } from '../services/classify';
-import { ILogRow, cancelNotSubmitted, readLog } from '../services/activities';
+import { ILogRow, activityKey, cancelNotSubmitted, normStudentId, readLog } from '../services/activities';
 import { logKind } from '../services/participants';
 import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab } from './Guide';
 import { copyText, useConfirm, useCopyFallback } from './Confirm';
@@ -57,6 +57,9 @@ function saveBlob(blob: Blob, name: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
+/** 이보다 크면 받기 전에 확인을 받는다 */
+const BIG_ZIP_BYTES = 300 * 1024 * 1024;
+
 function fmtDate(iso?: string): string {
   if (!iso) return '';
   const d = new Date(iso);
@@ -76,35 +79,58 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
   const [tab, setTab] = React.useState<'list' | 'matrix'>(firstTab);
   const [showCopy, copyEl] = useCopyFallback();
 
-  const load = React.useCallback(async () => {
-    if (!hr) return;
-    setActivities(undefined);
-    setMsg(undefined);
-    try {
-      const path = await classFolderPath(graph, data.driveId, config.rootFolder, year, hr);
-      const folder = await graph.getItemByPath(data.driveId, path);
-      setClassFolder(folder);
-      if (!folder) {
-        setActivities([]);
-        return;
-      }
-      const children = await graph.listChildren(data.driveId, folder.id);
-      setActivities(
-        children
-          .filter((c) => c.folder)
-          .sort((a, b) => (b.lastModifiedDateTime || '').localeCompare(a.lastModifiedDateTime || ''))
-          .map((f) => ({ folder: f }))
-      );
-      setLogFile(children.find((c) => c.file && /참여기록\.xlsx$/.test(c.name)));
-    } catch (e) {
-      setMsg({ type: MessageBarType.error, text: (e as Error).message });
-      setActivities([]);
-    }
-  }, [hr, year, config.rootFolder, data.driveId, graph]);
+  const [others, setOthers] = React.useState<IDriveItem[]>([]);
+  const [confirm, confirmEl] = useConfirm();
 
   React.useEffect(() => {
-    load().catch(() => undefined);
-  }, [load]);
+    if (!hr) return;
+    // 학년도를 빠르게 바꾸면 늦게 온 예전 응답이 화면을 덮지 않도록 한다
+    let alive = true;
+    setActivities(undefined);
+    setMsg(undefined);
+    setClassFolder(undefined);
+    setLogFile(undefined);
+    setOthers([]);
+    (async () => {
+      try {
+        const path = await classFolderPath(graph, data.driveId, config.rootFolder, year, hr);
+        const folder = await graph.getItemByPath(data.driveId, path);
+        if (!alive) return;
+        // 담임 이름만 다른 같은 반 폴더(담임 교체·지난 학년도)가 있으면 알려 준다
+        if (!folder || folder.name !== classFolderName(hr)) {
+          const yf = await graph.getItemByPath(data.driveId, `${config.rootFolder}/${yearFolderName(year)}`).catch(() => undefined);
+          const kids = yf ? await graph.listChildren(data.driveId, yf.id).catch(() => [] as IDriveItem[]) : [];
+          if (!alive) return;
+          const same = sameClassFolders(kids.filter((k) => k.folder).map((k) => k.name), hr);
+          setOthers(kids.filter((k) => k.folder && same.indexOf(k.name) >= 0 && (!folder || k.id !== folder.id)));
+        }
+        setClassFolder(folder);
+        if (!folder) {
+          setActivities([]);
+          return;
+        }
+        const children = await graph.listChildren(data.driveId, folder.id);
+        if (!alive) return;
+        setActivities(
+          children
+            .filter((c) => c.folder)
+            .sort((a, b) => (b.lastModifiedDateTime || '').localeCompare(a.lastModifiedDateTime || ''))
+            .map((f) => ({ folder: f }))
+        );
+        setLogFile(children.find((c) => c.file && /참여기록\.xlsx$/.test(c.name)));
+      } catch (e) {
+        if (!alive) return;
+        // 오류가 나면 다른 학년도 폴더를 가리키는 버튼이 남지 않게 비운다
+        setClassFolder(undefined);
+        setLogFile(undefined);
+        setMsg({ type: MessageBarType.error, text: `${year}학년도 보고서 목록을 불러오지 못했습니다. ${friendlyError(e)}` });
+        setActivities([]);
+      }
+    })().catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [hr, year, config.rootFolder, data.driveId, graph]);
 
   if (!hr) {
     return (
@@ -117,25 +143,52 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
 
   const code = toClassCode(hr.grade, hr.cls);
 
-  const downloadZip = async (folders: IDriveItem[], zipName: string): Promise<void> => {
+  const downloadZip = async (folders: IDriveItem[], zipName: string, withFolder: boolean): Promise<void> => {
     setMsg(undefined);
     try {
       setBusy('파일 목록을 모으는 중...');
       const all: { path: string; item: IDriveItem }[] = [];
-      for (const f of folders) all.push(...(await collectFiles(graph, data.driveId, f, folders.length > 1 ? `${f.name}/` : '')));
+      for (const f of folders) all.push(...(await collectFiles(graph, data.driveId, f, withFolder ? `${f.name}/` : '')));
       if (!all.length) {
         setMsg({ type: MessageBarType.info, text: '내려받을 파일이 없습니다.' });
         return;
       }
+      const total = all.reduce((n, x) => n + (x.item.size || 0), 0);
+      if (total > BIG_ZIP_BYTES) {
+        setBusy(undefined);
+        const ok = await confirm(
+          `모두 약 ${Math.round(total / 1048576)}MB입니다. 오래 걸리고 휴대폰에서는 실패할 수 있어요. 활동별로 나눠 받기를 권합니다. 그래도 받을까요?`,
+          '그래도 받기'
+        );
+        if (!ok) return;
+      }
       const files: { path: string; data: ArrayBuffer }[] = [];
+      const missed: string[] = [];
       for (let i = 0; i < all.length; i++) {
         setBusy(`내려받는 중... (${i + 1}/${all.length})`);
-        files.push({ path: all[i].path, data: await graph.downloadItem(all[i].item, data.driveId) });
+        try {
+          files.push({ path: all[i].path, data: await graph.downloadItem(all[i].item, data.driveId) });
+        } catch (e) {
+          // 목록을 읽은 뒤 지워졌거나 옮겨진 파일은 빼고 계속한다
+          if (isStatus(e, 404) || isStatus(e, 410)) missed.push(all[i].path);
+          else throw e;
+        }
+      }
+      if (!files.length) {
+        setMsg({ type: MessageBarType.error, text: '파일을 하나도 받지 못했습니다. 그사이 지워졌거나 옮겨졌을 수 있으니 새로 고친 뒤 다시 해 주세요.' });
+        return;
       }
       setBusy('zip으로 묶는 중...');
       saveBlob(await buildZip(files), zipName);
+      if (missed.length) {
+        const list = missed.slice(0, 5).join(', ') + (missed.length > 5 ? ` 외 ${missed.length - 5}개` : '');
+        setMsg({
+          type: MessageBarType.warning,
+          text: `${files.length}개 파일을 zip으로 받았습니다. ${missed.length}개는 그사이 지워졌거나 옮겨져 빠졌습니다: ${list}`
+        });
+      }
     } catch (e) {
-      setMsg({ type: MessageBarType.error, text: `zip 만들기 실패: ${(e as Error).message}` });
+      setMsg({ type: MessageBarType.error, text: `zip 만들기 실패: ${friendlyError(e)}` });
     } finally {
       setBusy(undefined);
     }
@@ -168,7 +221,7 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
               <PrimaryButton
                 text="전체 zip 다운로드"
                 disabled={!!busy || !activities?.length}
-                onClick={() => downloadZip(activities?.map((a) => a.folder) || [], `${code}_${year}학년도_전체보고서.zip`)}
+                onClick={() => downloadZip(activities?.map((a) => a.folder) || [], `${code}_${year}학년도_전체보고서.zip`, true)}
               />
             </>
           )}
@@ -184,11 +237,26 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
           {msg.text}
         </MessageBar>
       )}
+      {others.length > 0 && (
+        <MessageBar isMultiline>
+          {classFolder
+            ? '같은 반 번호의 다른 폴더가 더 있습니다(담임 교체 등). 그 폴더의 보고서는 아래 목록에 없으니 직접 열어 확인해 주세요: '
+            : `${year}학년도에는 담임 이름이 다른 같은 반 폴더가 있습니다. 학생이 다를 수 있으니 직접 열어 확인해 주세요: `}
+          {others.map((o, i) => (
+            <React.Fragment key={o.id}>
+              {i > 0 && ', '}
+              <Link href={o.webUrl} target="_blank">
+                {o.name}
+              </Link>
+            </React.Fragment>
+          ))}
+        </MessageBar>
+      )}
       {busy && <Spinner size={SpinnerSize.medium} label={busy} />}
       {!activities && <Spinner label="불러오는 중..." />}
 
       {tab === 'matrix' && (
-        <SubmissionMatrix graph={graph} data={data} config={config} year={year} hr={hr} reloadKey={activities} />
+        <SubmissionMatrix graph={graph} data={data} config={config} year={year} hr={hr} />
       )}
 
       {tab === 'list' && activities && activities.length === 0 && !msg && (
@@ -230,7 +298,7 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
                         text="zip 다운로드"
                         iconProps={{ iconName: 'Download' }}
                         disabled={!!busy}
-                        onClick={() => downloadZip([a.folder], `${code}_${a.folder.name}.zip`)}
+                        onClick={() => downloadZip([a.folder], `${code}_${a.folder.name}.zip`, false)}
                       />
                     </div>
                   </td>
@@ -244,6 +312,7 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
         보고서는 SharePoint 문서 › {config.rootFolder} › {yearFolderName(year)} › {classFolder ? classFolder.name : classFolderName(hr)} 에 저장되어 있습니다.
       </p>
       {copyEl}
+      {confirmEl}
     </>
   );
 }
@@ -257,17 +326,15 @@ function SubmissionMatrix({
   data,
   config,
   year,
-  hr,
-  reloadKey
+  hr
 }: {
   graph: Graph;
   data: IAppData;
   config: IAppConfig;
   year: number;
   hr: IHomeroom;
-  reloadKey: unknown;
 }): React.ReactElement {
-  const [rows, setRows] = React.useState<ILogRow[] | undefined>();
+  const [logRows, setRows] = React.useState<ILogRow[] | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
   const [show, setShow] = React.useState<'all' | 'done' | 'missing' | 'joined'>('all');
   const [pick, setPick] = React.useState<string>(ALL);
@@ -283,14 +350,22 @@ function SubmissionMatrix({
     setErr(undefined);
     readLog(graph, data.driveId, config.rootFolder, year, hr)
       .then((r) => alive && setRows(r))
-      .catch((e: Error) => alive && setErr(e.message));
+      .catch((e: unknown) => alive && setErr(friendlyError(e)));
     return () => {
       alive = false;
     };
-  }, [graph, data.driveId, config.rootFolder, year, hr, reloadKey, reload]);
+  }, [graph, data.driveId, config.rootFolder, year, hr, reload]);
 
   if (err) return <MessageBar messageBarType={MessageBarType.error}>참여기록을 읽지 못했습니다: {err}</MessageBar>;
-  if (!rows) return <Spinner label="참여기록을 읽는 중..." />;
+  if (!logRows) return <Spinner label="참여기록을 읽는 중..." />;
+
+  // 띄어쓰기만 다른 활동명('활동1' / '활 동1')은 처음 나온 이름으로 묶는다
+  const actName = new Map<string, string>();
+  logRows.forEach((r) => {
+    const k = activityKey(r.activity);
+    if (!actName.has(k)) actName.set(k, r.activity);
+  });
+  const rows = logRows.map((r) => ({ ...r, activity: actName.get(activityKey(r.activity)) || r.activity }));
 
   const students: IStudent[] = data.students
     .filter((s) => s.grade === hr.grade && s.cls === hr.cls)
@@ -307,7 +382,7 @@ function SubmissionMatrix({
   const joinedMap = new Map<string, Map<string, ILogRow>>();
   rows.forEach((r) => {
     if (!r.studentId) return;
-    const id = r.studentId.replace(/\D/g, '');
+    const id = normStudentId(r.studentId);
     const kind = logKind(r.status, r.fileName);
     if (kind === 'ignore') return; // 나중에 제출함·표시 취소
     if (kind === 'missing') {
@@ -334,6 +409,11 @@ function SubmissionMatrix({
     show === 'all' ? true : show === 'done' ? isDone(s) : show === 'joined' ? isJoined(s) : !isDone(s)
   );
   const unknown = rows.filter((r) => !r.studentId).length;
+  // 명단에 없는 학번(전학·반 이동 등)의 기록은 표에 안 나온다
+  const rosterIds = new Set(students.map(toStudentId));
+  const outside = rows.filter((r) => r.studentId && logKind(r.status, r.fileName) !== 'ignore' && !rosterIds.has(normStudentId(r.studentId)));
+  const outsideWho = Array.from(new Set(outside.map((r) => `${normStudentId(r.studentId)}${r.name ? ` ${r.name}` : ''}`)));
+  const pastYear = year !== currentSchoolYear();
   const info = shown.length === 1 ? rows.find((r) => r.activity === shown[0] && (r.description || r.areas || r.remark)) : undefined;
   const one = shown.length === 1;
 
@@ -350,7 +430,7 @@ function SubmissionMatrix({
       if (!n) setCancelErr('참여기록에서 그 줄을 찾지 못했습니다. 다른 선생님이 엑셀을 고쳤을 수 있으니 다시 불러온 뒤 확인해 주세요.');
       setReload((x) => x + 1);
     } catch (e) {
-      setCancelErr((e as Error).message);
+      setCancelErr(friendlyError(e));
     }
   };
 
@@ -407,6 +487,12 @@ function SubmissionMatrix({
         )}
         </span>
       </div>
+      {pastYear && (
+        <MessageBar>
+          지난 학년도 기록을 지금 명단({hr.grade}학년 {hr.cls}반 학생)과 맞춰 보여 줍니다. 학생이 바뀌었을 수 있으니 참여기록 엑셀에서 꼭
+          확인해 주세요.
+        </MessageBar>
+      )}
       {info && (
         <div className={styles.actInfo}>
           {info.description && <div>📝 {info.description}</div>}
@@ -509,6 +595,13 @@ function SubmissionMatrix({
       )}
       {confirmEl}
       {unknown > 0 && <p className={styles.muted}>학생을 확인하지 못한 기록 {unknown}건은 표에서 빠졌습니다(참여기록 엑셀에서 확인).</p>}
+      {outside.length > 0 && (
+        <p className={styles.muted}>
+          명단에 없는 학번의 기록 {outside.length}건은 표에서 빠졌습니다: {outsideWho.slice(0, 5).join(', ')}
+          {outsideWho.length > 5 ? ` 외 ${outsideWho.length - 5}명` : ''}. 전학·반 이동 학생일 수 있어요(반을 옮긴 학생의 기록은 예전 반 폴더에
+          남습니다).
+        </p>
+      )}
       {copyEl}
     </div>
   );

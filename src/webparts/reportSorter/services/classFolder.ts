@@ -1,6 +1,12 @@
 import { Graph } from './graph';
 import { IHomeroom, classFolderName, currentSchoolYear, toClassCode, yearFolderName } from './classify';
 
+/** 같은 반 번호로 시작하는 폴더들(담임 이름만 다른 폴더). 이름순 */
+export function sameClassFolders(names: string[], hr: IHomeroom): string[] {
+  const code = toClassCode(hr.grade, hr.cls);
+  return names.filter((n) => n === code || n.indexOf(`${code}(`) === 0).sort();
+}
+
 /**
  * 학년반 폴더 이름에는 담임 이름이 들어 있다: '104(최기쁨)'.
  * 학기 중 담임이 바뀌면 새 이름 폴더가 생겨 예전 보고서가 안 보이므로,
@@ -9,8 +15,7 @@ import { IHomeroom, classFolderName, currentSchoolYear, toClassCode, yearFolderN
 export function pickClassFolder(names: string[], hr: IHomeroom, allowOld: boolean = true): string {
   const want = classFolderName(hr);
   if (names.indexOf(want) >= 0 || !allowOld) return want;
-  const code = toClassCode(hr.grade, hr.cls);
-  const same = names.filter((n) => n === code || n.indexOf(`${code}(`) === 0).sort();
+  const same = sameClassFolders(names, hr);
   return same.length ? same[same.length - 1] : want;
 }
 
