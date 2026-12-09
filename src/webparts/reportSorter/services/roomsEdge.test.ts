@@ -325,13 +325,39 @@ describe('특별실 예약 오류 상황', () => {
     expect(Object.keys(w.slots)).toEqual(['2026-12-10|3']);
   });
 
-  it('23 지난 교시: 지난 날, 오늘 끝난 교시는 지남, 오늘 남은 교시·앞날은 아님', () => {
+  it('23 지난 교시: 지난 날, 오늘 끝난 교시(끝 시각을 적어 둔 교시만)는 지남, 오늘 남은 교시·앞날은 아님', () => {
     const now = new Date(2026, 11, 9, 11, 0); // 12/9 11:00
-    expect(isPastSlot('2026-12-08', 7, now)).toBe(true);
-    expect(isPastSlot('2026-12-09', 1, now)).toBe(true); // 09:40 끝
-    expect(isPastSlot('2026-12-09', 3, now)).toBe(false); // 11:40 끝
-    expect(isPastSlot('2026-12-10', 1, now)).toBe(false);
+    const set = { list: [], periodEnds: ['09:40', '10:40', '11:40'] };
+    expect(isPastSlot('2026-12-08', 7, now, set)).toBe(true);
+    expect(isPastSlot('2026-12-09', 1, now, set)).toBe(true); // 09:40 끝
+    expect(isPastSlot('2026-12-09', 3, now, set)).toBe(false); // 11:40 끝
+    expect(isPastSlot('2026-12-10', 1, now, set)).toBe(false);
     expect(periodEnd(1, { list: [], periodEnds: ['9:30'] })).toBe('09:30');
-    expect(periodEnd(12)).toBe('19:30');
+  });
+
+  it('[1회차 I4·C16] 교시 끝 시각을 비워 두면 추측값으로 막지 않는다(지난 날만 지남)', () => {
+    const now = new Date(2026, 11, 9, 23, 0);
+    expect(periodEnd(1)).toBeUndefined();
+    expect(periodEnd(12, { list: [], periodEnds: ['09:40'] })).toBeUndefined();
+    expect(periodEnd(1, { list: [], periodEnds: ['25:00'] })).toBeUndefined();
+    expect(isPastSlot('2026-12-09', 1, now)).toBe(false);
+    expect(isPastSlot('2026-12-09', 1, now, { list: [], periodEnds: ['', '10:40'] })).toBe(false);
+    expect(isPastSlot('2026-12-09', 2, now, { list: [], periodEnds: ['', '10:40'] })).toBe(true);
+    expect(isPastSlot('2026-12-08', 1, now)).toBe(true);
+  });
+
+  it('[1회차 I4·C16] 저장소 book/bookAll: 교시 끝 시각이 있을 때만 오늘 지난 교시를 거부한다', async () => {
+    const g = new FakeGraph();
+    const s = mk(g);
+    s.now = () => new Date(2026, 11, 9, 11, 0);
+    // 설정 없음: 오늘 1교시도 저장소는 받는다
+    await expect(s.book('r1', '2026-12-09', 1, A)).resolves.toBeDefined();
+    s.settings = { list: [], periodEnds: ['09:40', '10:40', '11:40'] };
+    await expect(s.book('r1', '2026-12-09', 2, A)).rejects.toThrow('이미 끝났습니다');
+    await expect(s.bookAll('r1', [{ date: '2026-12-09', period: 3 }, { date: '2026-12-09', period: 2 }], A)).rejects.toThrow('2교시는 이미 끝났습니다');
+    // 끝나지 않은 교시·끝 시각이 없는 교시·다른 날은 된다
+    await expect(s.book('r1', '2026-12-09', 3, A)).resolves.toBeDefined();
+    await expect(s.book('r1', '2026-12-09', 6, A)).resolves.toBeDefined();
+    await expect(s.bookAll('r1', [{ date: '2026-12-10', period: 1 }], A)).resolves.toMatchObject({ clashes: [] });
   });
 });

@@ -54,6 +54,24 @@ type Validations = { dataValidations: { add: (address: string, v: ExcelJSType.Da
  *  - 변경 요청: 앱이 쓰는 기록(상태별 색)
  *  - 사용 안내
  */
+/**
+ * '변경 요청' 시트 상태별 줄 색(조건부 서식 식, 배경색). 앱이 쓰는 상태(대기·처리 중·수락·거절·취소)와
+ * 그 밖의 글자(앱에서 '확인 필요'로 보임)를 따로 칠한다.
+ */
+export function requestToneRules(stCol: string): [string, string][] {
+  const c = `$${stCol}2`;
+  const known = ['대기', '처리 중', '수락', '거절', '취소'];
+  return [
+    [`${c}="대기"`, 'FFFFEDD5'],
+    [`${c}="처리 중"`, 'FFDBEAFE'],
+    [`${c}="수락"`, 'FFDCFCE7'],
+    [`${c}="거절"`, 'FFF3F4F6'],
+    [`${c}="취소"`, 'FFF3F4F6'],
+    // 확인 필요: 상태 칸에 앱이 모르는 글자(직접 '확인 필요'라고 적은 것 포함)
+    [`AND(${c}<>"",${known.map((k) => `${c}<>"${k}"`).join(',')})`, 'FFFEE2E2']
+  ];
+}
+
 export async function buildDutyTemplate(
   teachers: IDutyTeacher[],
   kind: IDutyKind,
@@ -200,18 +218,12 @@ export async function buildDutyTemplate(
     );
   const stCol = colName(REQUEST_HEADERS.indexOf('상태'));
   const rLast = colName(REQUEST_HEADERS.length - 1);
-  const tone: [string, string][] = [
-    ['대기', 'FFFFEDD5'],
-    ['수락', 'FFDCFCE7'],
-    ['거절', 'FFF3F4F6'],
-    ['취소', 'FFF3F4F6']
-  ];
   rs.addConditionalFormatting({
     ref: `A2:${rLast}${ROWS}`,
-    rules: tone.map(([val, c], i) => ({
+    rules: requestToneRules(stCol).map(([formula, c], i) => ({
       type: 'expression' as const,
       priority: i + 1,
-      formulae: [`$${stCol}2="${val}"`],
+      formulae: [formula],
       style: { fill: { type: 'pattern' as const, pattern: 'solid' as const, bgColor: { argb: c } } }
     }))
   });

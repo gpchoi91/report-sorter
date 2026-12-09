@@ -14,7 +14,7 @@ import {
   TextField
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, enrollManagers, fileLink, isAdmin, isEnrollManager, saveSettingsAs } from '../services/config';
+import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, enrollManagerAmbiguous, enrollManagers, fileLink, isAdmin, isEnrollManager, saveSettingsAs } from '../services/config';
 import { audit } from '../services/audit';
 import { ManagerPicker } from './ManagerPicker';
 import { Graph, friendlyError, isStatus } from '../services/graph';
@@ -84,8 +84,19 @@ export function EnrollmentView(props: IProps): React.ReactElement {
   const { data, graph, config } = props;
   const myName = shortName(data.me.displayName);
   const admin = isAdmin(config, data);
-  const manager = isEnrollManager(config, data, myName);
+  // 이름만 적힌 담당자를 가리려고 교사 명단도 본다(읽기 전에는 담임 명단만)
+  const [teacherList, setTeacherList] = React.useState<ITeacher[] | undefined>();
+  React.useEffect(() => {
+    loadTeacherList(graph, teacherSource(config, data.settings, DEFAULT_CONFIG.teacherGroupMail), data.me.userPrincipalName)
+      .then(setTeacherList)
+      .catch(() => setTeacherList([]));
+  }, [graph, config, data.settings.teacherSource]);
+  const mgrData = { ...data, teachers: teacherList };
+  const manager = isEnrollManager(config, mgrData, myName);
   const managers = enrollManagers(data.settings);
+  const ambiguous = admin ? enrollManagerAmbiguous(mgrData) : [];
+  /** 안내만 하는 알림(나이스 표시 경고·실패) */
+  const [notice, setNotice] = React.useState<{ ok: boolean; text: string } | undefined>();
   const channel = data.settings.enrollment && data.settings.enrollment.channel;
 
   const enrollLink = fileLink(config, data.settings, 'enroll') || '';
@@ -138,13 +149,14 @@ export function EnrollmentView(props: IProps): React.ReactElement {
 
   const toggleNeis = async (r: IEnrollRow): Promise<void> => {
     try {
+      setNotice(undefined);
       await store.setNeis(r, r.neis ? '' : '완료');
       refreshRows();
       const w = store.takeWarnings();
-      if (w.length) await confirm(w.join('\n'), '확인');
+      if (w.length) setNotice({ ok: false, text: w.join('\n') });
     } catch (e) {
       store.takeWarnings();
-      await confirm(`나이스 처리 표시를 바꾸지 못했습니다: ${friendlyError(e)}`, '확인');
+      setNotice({ ok: false, text: `나이스 처리 표시를 바꾸지 못했습니다: ${friendlyError(e)}` });
     }
   };
   // 기록했지만 아직 채널에 알리지 않은 학생이 있으면 창을 닫거나 새로 고칠 때 한 번 묻는다(목록은 이 창에만 있다)
@@ -180,11 +192,24 @@ export function EnrollmentView(props: IProps): React.ReactElement {
 
       <Guide id="enrollment" manager={manager} />
 
+      {ambiguous.length > 0 && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          이름만 등록된 담당자({ambiguous.map((n) => `${n} 선생님`).join(', ')})는 같은 이름 선생님이 여러 분이라 적용되지 않습니다. 담당자 바꾸기에서 이메일로 다시
+          지정해 주세요.
+        </MessageBar>
+      )}
+      {notice && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline onDismiss={() => setNotice(undefined)} styles={{ root: { whiteSpace: 'pre-line' } }}>
+          {notice.text}
+        </MessageBar>
+      )}
+
       {loadErr && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline>
-          학적변동 엑셀을 읽지 못했습니다: {loadErr}
+          {/^학적변동/.test(loadErr) ? loadErr : `학적변동 엑셀을 읽지 못했습니다: ${loadErr}`}
           <br />
-          파일을 볼 수 있는 권한이 있는지 확인해 주세요. <a onClick={load} style={{ cursor: 'pointer', textDecoration: 'underline' }}>다시 시도</a>
+          {/시트|머리글/.test(loadErr) ? '' : '파일을 볼 수 있는 권한이 있는지 확인해 주세요. '}
+          <a onClick={load} style={{ cursor: 'pointer', textDecoration: 'underline' }}>다시 시도</a>
         </MessageBar>
       )}
       {!book && !loadErr && <Spinner label="학적변동 엑셀을 읽는 중..." />}
@@ -534,7 +559,7 @@ function InputTab(
     if (sheetPick === book.sheet) return;
     if (
       !(await confirm(
-        `기록하는 시트를 '${book.sheet}'에서 '${sheetPick}'(으)로 바꿀까요?\n\n엑셀 '학적변동 현황' 시트의 조회 시트도 함께 바뀌어, 앱 현황과 엑셀 집계가 모두 새 시트를 보게 됩니다. 새 시트는 지금 시트를 복사해 만든 같은 모양이어야 합니다.`,
+        `기록하는 시트를 '${book.sheet}'에서 '${sheetPick}'(으)로 바꿀까요?\n• 엑셀 '학적변동 현황' 시트의 조회 시트도 함께 바뀌어, 앱 현황과 엑셀 집계가 모두 새 시트를 봅니다.\n• 새 시트는 지금 시트를 복사해 만든 같은 모양이어야 합니다.`,
         '바꾸기'
       ))
     )
@@ -707,7 +732,11 @@ function InputTab(
     if (same.length) warns.push(`같은 학번·구분·날짜의 줄이 이미 있습니다(${same.map((d) => `${d.row}행 ${d.kind} ${d.name}`).join(', ')}).`);
     else if (dup.length) warns.push(`같은 학번의 다른 기록이 있습니다(${dup.map((d) => `${d.kind} ${d.name}`).join(', ')}). 전출 뒤 재입학처럼 맞으면 저장해 주세요.`);
     warns.push(...dateWarnings(e, book.sheet, today()));
-    if (warns.length && !(await confirm(`${warns.join('\n')}\n\n그래도 저장할까요?`, '저장'))) return;
+    if (
+      warns.length &&
+      !(await confirm(`${editing ? `${editing.row}행을 고쳐 저장할까요?` : `${e.name} 학생(${e.kind})을 엑셀에 기록할까요?`}\n${warns.map((w) => `• ${w}`).join('\n')}`, '그래도 저장'))
+    )
+      return;
     await doSave();
   };
 
@@ -715,7 +744,7 @@ function InputTab(
 
   const removeNow = async (): Promise<void> => {
     if (!editing) return;
-    if (!(await confirm(`${editing.row}행(${editing.kind} ${editing.name})을 엑셀에서 지울까요? 이 줄의 내용이 비워집니다.`, '지우기'))) return;
+    if (!(await confirm(`${editing.row}행(${editing.kind} ${editing.name})을 엑셀에서 지울까요? 되돌릴 수 없습니다.\n• 비고 등 다른 칸도 함께 지워집니다(그 줄 전체를 비움).`, '지우기'))) return;
     setSaving(true);
     try {
       await store.update(editing, undefined);
@@ -896,7 +925,7 @@ function InputTab(
             </MessageBar>
           )}
           {pending.length === 0 ? (
-            <p className={styles.muted}>왼쪽에서 학생을 기록하면 여기에 모입니다. 다 입력한 뒤 한 번에 알리세요.</p>
+            <p className={styles.muted}>왼쪽에서 학생을 기록하면 여기에 모입니다. 다 입력한 뒤 한 번에 알려 주세요.</p>
           ) : (
             <>
               <p className={styles.muted} style={{ margin: '0 0 6px' }}>

@@ -961,6 +961,13 @@ button.slotRoom, button.slotTeacher { color: var(--rs-accent); cursor: pointer; 
 .roomPeriod { white-space: nowrap; }
 /* 지난 칸·오늘 끝난 교시 */
 .weekTable td.roomPast { background: var(--rs-sub); opacity: .55; }
+/* 특별실 설정: 교시 끝 시각(휴대폰에서는 줄바꿈) */
+.roomEnds { display: flex; flex-wrap: wrap; gap: 6px 10px; margin-top: 6px; }
+.roomEndItem {
+  display: inline-flex; align-items: center; gap: 4px; font-size: 13px; white-space: nowrap;
+  input { width: 104px; }
+  &.roomEndBad input { border-color: var(--rs-bad); }
+}
 
 /* ---------------- 수업·분반 조회 2단계 ---------------- */
 .ttGrid {

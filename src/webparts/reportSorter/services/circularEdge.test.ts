@@ -261,3 +261,76 @@ describe('회람 오류 상황', () => {
 async function pool5(c: ICircular, s: CircularStore, n: number): Promise<void> {
   for (let i = 0; i < n; i++) await s.confirm(c.id, { name: '교사' + i, email: `t${i}@x.kr` });
 }
+
+/** eTag·If-Match까지 흉내(판 번호는 파일마다 저장할 때 1씩) */
+class EtagGraph extends FakeGraph {
+  ver: { [path: string]: number } = {};
+  /** 첫 PUT 직전에 다른 화면이 끼어들어 저장 */
+  before?: (path: string) => void;
+  puts = 0;
+  async childAt(d: string, f: string, rel: string): Promise<IDriveItem | undefined> {
+    const it = await super.childAt(d, f, rel);
+    return it && this.files[rel] ? ({ ...it, eTag: `"v${this.ver[rel] || 1}"` } as IDriveItem) : it;
+  }
+  async uploadAt(d: string, f: string, rel: string, data: ArrayBuffer): Promise<void> {
+    await super.uploadAt(d, f, rel, data);
+    this.ver[rel] = (this.ver[rel] || 1) + 1;
+  }
+  async call(method: string, path: string, body?: ArrayBuffer, headers?: { [k: string]: string }): Promise<void> {
+    if (method !== 'PUT') return super.call(method, path);
+    const id = decodeURIComponent(path.split('/items/')[1].replace(/\/content$/, ''));
+    this.puts++;
+    if (this.before) {
+      const b = this.before;
+      this.before = undefined;
+      b(id);
+    }
+    if (headers && headers['If-Match'] !== `"v${this.ver[id] || 1}"`) throw Object.assign(new Error('precondition'), { status: 412 });
+    this.files[id] = { data: new TextDecoder().decode(body), at: this.files[id].at };
+    this.ver[id] = (this.ver[id] || 1) + 1;
+  }
+}
+
+describe('[1회차] 회람 저장 동시성·채팅 첨부 이름(I9·I13)', () => {
+  it('I9 patch는 eTag(If-Match)로 저장하고, 그사이 다른 화면이 고쳤으면(412) 다시 읽어 둘 다 남긴다', async () => {
+    const g = new EtagGraph();
+    const s = new CircularStore(g as never, { driveId: 'd', folderId: 'ROOT' });
+    const c = mk();
+    await s.create(c);
+    const rel = `회람/${c.id}/회람.json`;
+    // 내가 '마감'을 저장하기 직전에 다른 화면이 '다시 알림'을 저장
+    g.before = (id) => {
+      const cur = JSON.parse(g.files[id].data) as ICircular;
+      g.files[id].data = JSON.stringify({ ...cur, reminded: ['2026-12-09T01:00:00Z'] });
+      g.ver[id] = (g.ver[id] || 1) + 1;
+    };
+    const r = await s.patch(c.id, (x) => ({ ...x, closed: true }));
+    expect(g.puts).toBe(2);
+    const saved = JSON.parse(g.files[rel].data) as ICircular;
+    expect(saved.closed).toBe(true);
+    expect(saved.reminded).toEqual(['2026-12-09T01:00:00Z']);
+    expect(r.c.reminded).toEqual(['2026-12-09T01:00:00Z']);
+  });
+
+  it('I9 계속 412면 몇 번 뒤 한국어로 알리고, 회람이 지워졌으면 다시 만들지 않는다', async () => {
+    const g = new EtagGraph();
+    const s = new CircularStore(g as never, { driveId: 'd', folderId: 'ROOT' });
+    const c = mk();
+    await s.create(c);
+    g.call = async (m: string, p: string) => {
+      if (m === 'PUT') throw Object.assign(new Error('precondition'), { status: 412 });
+      return FakeGraph.prototype.call.call(g, m, p);
+    };
+    await expect(s.patch(c.id, (x) => ({ ...x, closed: true }))).rejects.toThrow('동시에 고치고 있습니다');
+    await s.remove(c.id);
+    expect(isGone(await s.patch(c.id, (x) => ({ ...x, closed: true })).catch((x) => x))).toBe(true);
+  });
+
+  it('I13 채팅의 첨부 이름은 자르지 않는다(확장자까지 보임), 제목은 100자 제한 유지', () => {
+    const long = '2026학년도 2학기 교육과정 운영 계획 및 평가 계획 수정안 검토 요청 자료(최종 수정본, 각 교과 협의회 의견 반영, 학교운영위원회 심의 전 마지막 확인용)_붙임1.hwpx';
+    const h = circularHtml({ c: { ...mk(), files: [{ name: long, url: 'https://x/a', size: 1 }] }, appName: '앱' });
+    expect(long.length).toBeGreaterThan(80);
+    expect(h).toContain(`>${long}</a>`);
+    expect(h).not.toContain('…</a>');
+  });
+});

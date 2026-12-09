@@ -80,16 +80,21 @@ import {
   autoInfoHtml,
   isOpenRequest,
   shownAnswer,
-  claimStale
+  claimStale,
+  requestApplied,
+  removableRequest,
+  homonymAmbiguous,
+  rosterNames
 } from '../services/duty';
 import { friendlyError } from '../services/graph';
 import { buildMonthSheet } from '../services/dutyBook';
 import { DutyFilesMaker, DutyOpenLink } from './DutyFiles';
-import { BEFORE_CHOICES, DutyReminders, IRemindEntry, IRemindItem, beforeLabel, notifyWindow, planReminders } from '../services/dutyRemind';
+import { BEFORE_CHOICES, DutyReminders, IRemindEntry, IRemindItem, beforeLabel, notifyWindow, planReminders, shownNotifyDays } from '../services/dutyRemind';
 import { ManagerPicker } from './ManagerPicker';
 import { Segment } from './LookupView';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
 import { useConfirm } from './Confirm';
+import { useLeaveGuard } from './useLeaveGuard';
 
 interface IProps {
   data: IAppData;
@@ -349,6 +354,11 @@ export function DutyView(props: IProps): React.ReactElement {
           {note}
         </MessageBar>
       )}
+      {homonymAmbiguous(myName, rosterNames(book.days).concat(book.teachers.map((t) => t.name))) && (
+        <MessageBar messageBarType={MessageBarType.info} isMultiline>
+          같은 이름 선생님이 있어 다른 분 당번이 함께 보일 수 있습니다. 내 당번이 맞는지 당번표에서 확인해 주세요.
+        </MessageBar>
+      )}
       <DutyFilesMaker store={store} teachers={teachers} missing={store.missing()} canMake={myKinds} full={false} onCreated={load} />
       <Guide id="duty" manager={myKinds.length > 0} />
       <FeaturePivot
@@ -388,9 +398,11 @@ export function DutyView(props: IProps): React.ReactElement {
 
 // ---------------------------------------------------------------- 내 당번
 
-function statusTag(s: string): React.ReactElement {
-  const c = s === '대기' || s === '처리 중' ? styles.roleOriginal : s === '수락' ? styles.roleHomeroom : s === '확인 필요' ? styles.roleChanged : '';
-  return <span className={`${styles.roleTag} ${c}`}>{s === '대기' ? '처리 기다리는 중' : s === '처리 중' ? '처리하는 중' : s}</span>;
+function statusTag(s: string, r?: Pick<IDutyRequest, 'answer'>): React.ReactElement {
+  // '처리 중'이 오래 그대로면 창을 닫는 등으로 멈춘 것
+  const stuck = s === '처리 중' && !!r && claimStale(r);
+  const c = stuck ? styles.roleChanged : s === '대기' || s === '처리 중' ? styles.roleOriginal : s === '수락' ? styles.roleHomeroom : s === '확인 필요' ? styles.roleChanged : '';
+  return <span className={`${styles.roleTag} ${c}`}>{s === '대기' ? '처리 기다리는 중' : stuck ? '처리가 멈췄습니다' : s === '처리 중' ? '처리하는 중' : s}</span>;
 }
 
 function howText(r: Pick<IDutyRequest, 'to' | 'swapDate'>): string {
@@ -418,11 +430,14 @@ function MineTab(ctx: ICtx): React.ReactElement {
   const pendingOf = (d: IMyDuty): IDutyRequest | undefined => myReqs.find((r) => isOpenRequest(r) && r.date === d.date && r.slot === d.slot && kindOf(r.kind) === d.kind);
 
   const cancel = async (r: IDutyRequest): Promise<void> => {
-    if (!(await ask(`${dayLabel(r.date)} ${r.kind} 변경 요청을 취소할까요?`, '요청 취소'))) return;
+    const stuck = r.status === '처리 중' && claimStale(r);
+    const lines = [`${dayLabel(r.date)} ${r.kind} 변경 요청을 취소할까요?`];
+    if (stuck) lines.push('• 처리가 멈춘 요청입니다. 당번표가 이미 바뀌어 있으면 원래대로 되돌린 뒤 취소합니다.');
+    if (!(await ask(lines.join('\n'), '요청 취소하기', { cancelText: '닫기' }))) return;
     try {
-      await ctx.store.cancel(r, myName, now());
+      const done = await ctx.store.cancel(r, myName, now());
       audit('duty', '변경 요청 취소');
-      setMsg({ ok: true, text: '요청을 취소했습니다.' });
+      setMsg({ ok: true, text: done.reverted ? '당번표를 원래대로 되돌리고 요청을 취소했습니다.' : '요청을 취소했습니다.' });
       ctx.refresh();
     } catch (e) {
       setMsg({ ok: false, text: friendlyError(e) });
@@ -430,9 +445,11 @@ function MineTab(ctx: ICtx): React.ReactElement {
     }
   };
 
-  // 처리를 기다리는 요청만 지울 수 있다(처리된 요청은 기록으로 남김). 지우기 직전에 저장소가 상태를 다시 확인한다
+  // 대기·취소·거절 요청만 지울 수 있다(수락·처리 중은 기록으로 남김). 지우기 직전에 저장소가 상태를 다시 확인한다
   const removeReq = async (r: IDutyRequest): Promise<void> => {
-    if (!(await ask(`${dayLabel(r.date)} ${r.kind} 변경 요청을 지울까요?\n아직 처리되지 않은 요청이라 담당자 목록에서도 사라집니다.`, '지우기'))) return;
+    const lines = [`${dayLabel(r.date)} ${r.kind} 변경 요청을 지울까요?`];
+    if (r.status === '대기') lines.push('• 아직 처리되지 않은 요청이라 담당자 목록에서도 사라집니다.');
+    if (!(await ask(lines.join('\n'), '지우기'))) return;
     try {
       await ctx.store.removeRequest(r);
       audit('duty', '변경 요청 지움');
@@ -472,7 +489,7 @@ function MineTab(ctx: ICtx): React.ReactElement {
                   <span className={styles.ccStatus}>
                     {p ? (
                       <>
-                        {statusTag(p.status)}{' '}
+                        {statusTag(p.status, p)}{' '}
                         <button type="button" className={styles.dutyBtn} onClick={() => cancel(p)}>
                           요청 취소
                         </button>
@@ -512,7 +529,7 @@ function MineTab(ctx: ICtx): React.ReactElement {
                     </td>
                     <td>{howText(r)}</td>
                     <td>
-                      {statusTag(r.status)}
+                      {statusTag(r.status, r)}
                       {r.by && r.status !== '대기' && (
                         <div className={styles.muted}>
                           {r.by === AUTO_BY ? (r.status === '거절' ? '자동 거절' : AUTO_BY) : `${r.by} 선생님`} · {r.byAt}
@@ -521,8 +538,13 @@ function MineTab(ctx: ICtx): React.ReactElement {
                     </td>
                     <td>{shownAnswer(r)}</td>
                     <td>
-                      {r.status === '대기' && (
-                        <button type="button" className={styles.dutyBtn} onClick={() => removeReq(r)} title="처리를 기다리는 요청을 지웁니다">
+                      {r.status === '처리 중' && claimStale(r) && (
+                        <button type="button" className={styles.dutyBtn} onClick={() => cancel(r)} title="처리가 멈춘 요청을 취소합니다(바뀐 칸은 되돌림)">
+                          요청 취소
+                        </button>
+                      )}
+                      {removableRequest(r) && (
+                        <button type="button" className={styles.dutyBtn} onClick={() => removeReq(r)} title="요청 줄을 지웁니다">
                           지우기
                         </button>
                       )}
@@ -577,6 +599,8 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
   // 요청 채팅은 이 지도 담당자에게만(관리자에게는 보내지 않음). 담당자가 없으면 채팅 없이 기록만
   const receivers: IPerson[] = dutyManagers(ctx.data.settings, duty.kind.key);
   const fresh = useFreshRequests(ctx);
+  // 자동 허락은 이 기기에서 돈다: 도중에 창을 닫으면 처리가 멈춘다
+  useLeaveGuard(busy);
   const auto = mode === 'pick' && autoAcceptOn(ctx.data.settings, duty.kind.key);
   const [agreed, setAgreed] = React.useState(false);
   // 같은 선생님·같은 날을 건드리는, 처리 기다리는 다른 요청(예: B→A 맞바꾸기 대기 중에 C도 A의 같은 날을 요청)
@@ -715,8 +739,8 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
       <ChoiceGroup
         selectedKey={mode}
         options={[
-          { key: 'pick', text: '바꿀 선생님을 정했어요' },
-          { key: 'manager', text: '담당자에게 맡길게요' }
+          { key: 'pick', text: '바꿀 선생님을 정했습니다' },
+          { key: 'manager', text: '담당자에게 맡깁니다' }
         ]}
         onChange={(_, o) => o && setMode(o.key as 'pick' | 'manager')}
       />
@@ -960,6 +984,8 @@ function RequestsTab(ctx: ICtx): React.ReactElement {
             const k = kindOf(r.kind);
             const ov = overlappingRequests(r, pending);
             const past = r.date < ctx.today;
+            const stuck = r.status === '처리 중' && claimStale(r);
+            const applied = stuck && requestApplied(r, book.days);
             return (
               <div key={r.id} className={styles.ccCard} style={{ cursor: 'default', borderLeft: `4px solid ${k ? k.color : '#999'}` }}>
                 <div className={styles.ccHead}>
@@ -971,14 +997,14 @@ function RequestsTab(ctx: ICtx): React.ReactElement {
                   {past && <span className={`${styles.roleTag} ${styles.roleOriginal}`}>지난 날짜</span>}
                   {r.status === '처리 중' && (
                     <span className={`${styles.roleTag} ${styles.roleChanged}`}>
-                      {claimStale(r) ? '처리가 멈춤(다시 처리 가능)' : `${r.by === AUTO_BY ? AUTO_BY : `${r.by} 선생님`} 처리 중`}
+                      {claimStale(r) ? '처리가 멈췄습니다' : `${r.by === AUTO_BY ? AUTO_BY : `${r.by} 선생님`} 처리 중`}
                     </span>
                   )}
                   {r.status === '대기' && r.rawStatus === '' && <span className={styles.roleTag}>상태 칸 비어 있음</span>}
                   {ov.length > 0 && <span className={`${styles.roleTag} ${styles.roleChanged}`}>겹침 {ov.length}건</span>}
                   <span className={styles.ccStatus}>
                     <button type="button" className={styles.pillBtn} onClick={() => setAct({ r, accept: true })}>
-                      ✅ 수락
+                      {stuck ? (applied ? '✅ 수락 마무리' : '✅ 다시 수락') : '✅ 수락'}
                     </button>
                     <button type="button" className={styles.pillBtn} onClick={() => setAct({ r, accept: false })}>
                       ↩️ 거절
@@ -986,6 +1012,12 @@ function RequestsTab(ctx: ICtx): React.ReactElement {
                   </span>
                 </div>
                 <div className={styles.ccLines} style={{ marginLeft: 4 }}>
+                  {stuck && (
+                    <span className={styles.overlapLine}>
+                      멈춘 처리 이어서 하기:{' '}
+                      {applied ? '당번표는 이미 바뀌어 있습니다. [수락 마무리]로 기록·알림을 마치거나, [거절]하면 칸을 되돌린 뒤 거절합니다.' : '당번표는 그대로입니다. [다시 수락]이나 [거절]을 눌러 주세요.'}
+                    </span>
+                  )}
                   요청: <b>{r.from}</b> 선생님 ({r.at}) · 방법: <b>{howText(r)}</b>
                   {ov.map((x) => (
                     <span key={x.id} className={styles.overlapLine}>
@@ -1027,7 +1059,7 @@ function RequestsTab(ctx: ICtx): React.ReactElement {
                     <td>{r.from}</td>
                     <td>{howText(r)}</td>
                     <td>
-                      {statusTag(r.status)}{' '}
+                      {statusTag(r.status, r)}{' '}
                       <span className={styles.muted}>
                         {r.by} · {r.byAt}
                       </span>
@@ -1195,12 +1227,17 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState<string | undefined>();
   const needPick = accept && !r.to;
-  const stillValid = requestStillValid(r, ctx.book.days);
+  const stuck = r.status === '처리 중' && claimStale(r);
+  // 수락 도중 멈춰 당번표 칸만 바뀐 경우: 수락은 기록·알림만 마무리, 거절은 칸을 되돌린 뒤 거절
+  const applied = stuck && requestApplied(r, ctx.book.days);
+  const stillValid = applied || requestStillValid(r, ctx.book.days);
   const doubles = accept && to ? doubleBooked(r, ctx.book.days, to) : [];
   // 담당자에게 맡긴 요청은 담당자가 고른 선생님 기준으로 본다
   const others = overlappingRequests({ ...r, to }, ctx.book.requests);
   const fresh = useFreshRequests(ctx);
   const [ask, askEl] = useConfirm();
+  // 수락·거절 도중 창을 닫으면 처리가 멈춘다
+  useLeaveGuard(busy);
   const pastDay = [r.date, r.swapDate].filter((d) => !!d && d < ctx.today);
   const offNotes = accept ? offNotesOf(ctx, [r.date, r.swapDate]) : [];
   const unknownTo = accept && !!to && !ctx.findTeacher(to);
@@ -1216,7 +1253,8 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
     if (
       accept &&
       pastDay.length > 0 &&
-      !(await ask(`${pastDay.map(dayLabel).join(', ')}은(는) 이미 지난 날짜입니다.\n수락하면 지난 당번 기록과 횟수가 바뀝니다. 그래도 수락할까요?`, '그래도 수락'))
+      !applied &&
+      !(await ask(`${pastDay.map(dayLabel).join(', ')} 당번 변경을 수락할까요?\n• 이미 지난 날짜라 지난 당번 기록과 횟수가 바뀝니다.`, '그래도 수락'))
     )
       return;
     setBusy(true);
@@ -1247,7 +1285,13 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
       p.onDone({
         ok: !failed.length && after.ok,
         text:
-          (accept ? `수락했습니다. 당번표를 바꿨습니다(${dayLabel(done.date)} ${done.slot}: ${done.from} → ${done.to}).` : '거절했습니다. 당번은 그대로입니다.') +
+          (accept
+            ? applied
+              ? `수락을 마무리했습니다. 당번표는 이미 바뀌어 있었습니다(${dayLabel(done.date)} ${done.slot}: ${done.from} → ${done.to}).`
+              : `수락했습니다. 당번표를 바꿨습니다(${dayLabel(done.date)} ${done.slot}: ${done.from} → ${done.to}).`
+            : done.reverted
+              ? '당번표를 원래대로 되돌린 뒤 거절했습니다.'
+              : '거절했습니다. 당번은 그대로입니다.') +
           after.text +
           (failed.length ? ` 채팅을 못 보낸 분: ${failed.join(', ')}(직접 알려 주세요)` : notify ? ' 결과를 채팅으로 알렸습니다.' : '')
       });
@@ -1298,12 +1342,22 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
           )}
         </>
       )}
+      {stuck && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          처리가 멈췄습니다(누군가 수락하다 창을 닫은 것으로 보입니다).{' '}
+          {applied
+            ? accept
+              ? '당번표는 이미 바뀌어 있습니다. 눌러서 기록·알림을 마무리해 주세요.'
+              : '당번표가 이미 요청대로 바뀌어 있습니다. 거절하면 당번표를 원래대로 되돌린 뒤 거절합니다.'
+            : '당번표는 아직 그대로입니다. 이어서 처리해 주세요.'}
+        </MessageBar>
+      )}
       {accept && !stillValid && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline>
           그사이 당번표가 바뀌어 이 요청대로 바꿀 수 없습니다. 거절해 주세요.
         </MessageBar>
       )}
-      {accept && stillValid && doubles.map((d) => (
+      {accept && stillValid && !applied && doubles.map((d) => (
         <MessageBar key={d} messageBarType={MessageBarType.warning} isMultiline>
           {d} 그래도 수락하면 그날 두 자리를 서게 됩니다.
         </MessageBar>
@@ -1328,13 +1382,13 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
           {to} 선생님은 앱 선생님 명단에 없는 이름이라 채팅·예약 알림이 가지 않습니다. 직접 알려 주세요.
         </MessageBar>
       )}
-      {!accept && <p style={{ fontSize: 13 }}>당번표는 그대로 두고, 요청한 선생님께 거절했다고 알립니다.</p>}
+      {!accept && !applied && <p style={{ fontSize: 13 }}>당번표는 그대로 두고, 요청한 선생님께 거절했다고 알립니다.</p>}
       <TextField label="답변(선택)" multiline rows={2} value={answer} onChange={(_, v) => setAnswer(v || '')} />
       <Checkbox label="요청한 선생님(과 바뀌는 선생님)께 채팅으로 알리기" checked={notify} onChange={(_, c) => setNotify(!!c)} styles={{ root: { marginTop: 8 } }} />
       {err && <MessageBar messageBarType={MessageBarType.error}>{err}</MessageBar>}
       <DialogFooter>
         <PrimaryButton
-          text={busy ? '처리 중...' : !fresh ? '확인 중...' : accept ? '수락' : '거절'}
+          text={busy ? '처리 중...' : !fresh ? '확인 중...' : accept ? (applied ? '수락 마무리' : '수락') : '거절'}
           disabled={busy || !fresh || (accept && !stillValid)}
           onClick={go}
         />
@@ -1373,8 +1427,11 @@ function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: () => void }): Rea
     if (
       busyRemoved.length &&
       !(await ask(
-        `${busyRemoved.map((x) => `'${x.s.name}'(앞으로 ${x.n}일 배정)`).join(', ')} 자리를 빼면 당번표 화면과 알림에서 빠집니다. 엑셀 기록은 남습니다. 뺄까요?`,
-        '빼기'
+        `${busyRemoved.map((x) => `'${x.s.name}'`).join(', ')} 자리를 지울까요?\n${busyRemoved
+          .map((x) => `• '${x.s.name}' 자리에 앞으로 ${x.n}일 배정이 있습니다.`)
+          .slice(0, 3)
+          .join('\n')}\n• 당번표 화면과 알림에서 빠집니다. 엑셀 기록은 남습니다.`,
+        '자리 지우기'
       ))
     )
       return;
@@ -1408,7 +1465,7 @@ function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: () => void }): Rea
         {kind.icon} {kind.name} 자리 <span className={styles.countPill}>하루 {rows.length}명</span>
       </h3>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        자리를 더하거나 빼서 인원을 바꾸고, 자리마다 어디를 맡는지 적어 두세요. 위치·할 일은 안내와 예약 알림에 함께 나갑니다. 순서는 줄 왼쪽 손잡이를 끌어서 바꿉니다.
+        자리를 더하거나 빼서 인원을 바꾸고, 자리마다 어디를 맡는지 적어 주세요. 위치·할 일은 안내와 예약 알림에 함께 나갑니다. 순서는 줄 왼쪽 손잡이를 끌어서 바꿉니다.
       </p>
       <div className={styles.tableWrap}>
         <table className={styles.table} style={{ width: 'auto', minWidth: 520 }}>
@@ -1551,7 +1608,7 @@ function PlanTab(ctx: ICtx): React.ReactElement {
     }
   };
   const switchTo = async (fn: () => void): Promise<void> => {
-    if (nChanged && !(await ask(`저장하지 않은 ${nChanged}칸이 있습니다. 버리고 넘어갈까요?`, '버리기'))) return;
+    if (nChanged && !(await ask(`저장하지 않은 ${nChanged}칸을 버리고 넘어갈까요?`, '버리기'))) return;
     setDraft({});
     fn();
   };
@@ -1559,7 +1616,7 @@ function PlanTab(ctx: ICtx): React.ReactElement {
   const save = async (): Promise<void> => {
     const bad: string[] = [];
     for (const d of Object.keys(changes)) for (const k of Object.keys(changes[d])) if (unknown(changes[d][k]) && bad.indexOf(changes[d][k]) < 0) bad.push(changes[d][k]);
-    if (bad.length && !(await ask(`선생님 명단에 없는 이름이 있습니다: ${bad.join(', ')}\n그대로 저장할까요?`, '그대로 저장'))) return;
+    if (bad.length && !(await ask(`당번표를 저장할까요?\n• 선생님 명단에 없는 이름이 있습니다: ${bad.join(', ')}`, '그래도 저장'))) return;
     setBusy(true);
     setMsg(undefined);
     try {
@@ -1634,7 +1691,7 @@ function PlanTab(ctx: ICtx): React.ReactElement {
           }}
         />
       </div>
-      <div className={styles.muted}>한 자리만 쉬는 날은 그 칸에 &lsquo;없음&rsquo;을 적으세요(알림·횟수·순번 채우기에서 빠집니다). 하루 전체가 쉬면 비고의 &lsquo;없음&rsquo;을 누르세요.</div>
+      <div className={styles.muted}>한 자리만 쉬는 날은 그 칸에 &lsquo;없음&rsquo;을 적어 주세요(알림·횟수·순번 채우기에서 빠집니다). 하루 전체가 쉬면 비고의 &lsquo;없음&rsquo;을 눌러 주세요.</div>
       {neis.msg && <div className={styles.muted}>{neis.msg}</div>}
       <PlanExcelTools
         kind={kind}
@@ -1787,7 +1844,7 @@ function RotatePanel(p: {
         {kind.icon} {kind.name} 순번대로 채우기
       </h3>
       <p className={styles.muted}>
-        하루에 {slots.length}명({slots.map((s) => s.name).join(', ')})씩, 적은 순서대로 돌아가며 이 달의 고른 요일을 채웁니다. 채운 뒤 표에서 고치고 <b>저장</b>을 누르세요.
+        하루에 {slots.length}명({slots.map((s) => s.name).join(', ')})씩, 적은 순서대로 돌아가며 이 달의 고른 요일을 채웁니다. 채운 뒤 표에서 고치고 <b>저장</b>을 눌러 주세요.
       </p>
       <TextField label={`순서(이름을 쉼표나 줄바꿈으로) · ${list.length}명`} multiline rows={3} value={names} onChange={(_, v) => setNames(v || '')} />
       <div className={styles.ccSummary}>
@@ -1839,7 +1896,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
     try {
       ctx.onSettings(await saveSettingsAs(graph, data, { ...data.settings, duty }, 'duty.remindNotices', ctx.myName));
       setRText(undefined);
-      setRMsg('예약 알림 안내 문구를 저장했습니다. 이미 걸어 둔 예약은 그대로이니, 바꾼 문구로 보내려면 예약을 취소하고 다시 거세요.');
+      setRMsg('예약 알림 안내 문구를 저장했습니다. 이미 걸어 둔 예약은 그대로이니, 바꾼 문구로 보내려면 예약을 취소하고 다시 걸어 주세요.');
     } catch (e) {
       setRMsg(`저장하지 못했습니다: ${(e as Error).message}`);
     }
@@ -1962,11 +2019,11 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
     const nCopy = plan.items.length - nTeacher;
     if (
       !(await ask(
-        `${dayLabel(from)}~${dayLabel(to)} ${kind.name} 당번 알림 ${nTeacher}건${nCopy ? `과 담당자 사본 ${nCopy}건` : ''}을 예약할까요? (${befores
+        `${dayLabel(from)}~${dayLabel(to)} ${kind.name} 당번 알림 ${nTeacher}건${nCopy ? `과 담당자 사본 ${nCopy}건` : ''}을 예약할까요? \n• ${befores
           .slice()
           .sort((a, b) => b - a)
           .map(beforeLabel)
-          .join(', ')} · 평일 아침 알림 시간에 갑니다)`,
+          .join(', ')} · 평일 아침 알림 시간에 갑니다.`,
         '예약하기'
       ))
     )
@@ -2003,7 +2060,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
     if (!Array.isArray(items)) return;
     const waiting = items.filter((x) => !x.sent);
     if (!waiting.length) return;
-    if (!(await ask(`이 기간 ${kind.name} 예약 알림 ${waiting.length}건(보내기 전)을 모두 취소할까요?`, '예약 취소'))) return;
+    if (!(await ask(`이 기간 ${kind.name} 예약 알림 ${waiting.length}건(보내기 전)을 모두 취소할까요?`, '예약 알림 취소하기', { cancelText: '닫기' }))) return;
     setBusy(true);
     try {
       for (const x of waiting) await ctx.reminders.remove(x.id);
@@ -2034,7 +2091,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
   const cancelPicked = async (): Promise<void> => {
     const list = pickedNow.reduce((acc: IRemindItem[], k) => acc.concat(rowItems(k)), []);
     if (!list.length) return;
-    if (!(await ask(`고른 ${pickedNow.length}줄의 ${kind.name} 예약 알림 ${list.length}건(보내기 전)을 취소할까요?`, '고른 것 취소'))) return;
+    if (!(await ask(`고른 ${pickedNow.length}줄의 ${kind.name} 예약 알림 ${list.length}건(보내기 전)을 취소할까요?`, '고른 알림 취소하기', { cancelText: '닫기' }))) return;
     setBusy(true);
     try {
       for (const x of list) await ctx.reminders.remove(x.id);
@@ -2240,7 +2297,12 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
                             </td>
                             <td>{dayLabel(d)}</td>
                             <td>
-                              {beforeLabel(b)} <span className={styles.muted}>({shortDay(schoolDaysBefore(d, b, ctx.offDay))} 아침)</span>
+                              {beforeLabel(b)}{' '}
+                              {shownNotifyDays(list, schoolDaysBefore(d, b, ctx.offDay)).map((n) => (
+                                <span key={n} className={styles.muted}>
+                                  ({shortDay(n)} 아침){ctx.offDay(n) && !list.every((x) => x.sent) && <b> 쉬는 날에 걸린 옛 알림이라 가지 않을 수 있습니다.</b>}{' '}
+                                </span>
+                              ))}
                             </td>
                             <td>
                               {teach.map((x) => (

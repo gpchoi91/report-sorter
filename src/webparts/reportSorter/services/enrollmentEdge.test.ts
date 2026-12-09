@@ -5,6 +5,8 @@ import {
   channelHtml,
   dateWarnings,
   entryToCells,
+  sameCell,
+  sameStoredEntry,
   isoToSerial,
   missingFields,
   parseInputSheet,
@@ -14,7 +16,7 @@ import {
   tooLongFields
 } from './enrollment';
 import { enrollChatHtml, enrollRecipients } from './enrollNotify';
-import { DEFAULT_CONFIG, isEnrollManager } from './config';
+import { DEFAULT_CONFIG, enrollManagerAmbiguous, isEnrollManager } from './config';
 
 /** 학적변동 오류 상황 회귀 테스트: 가짜 엑셀(Workbook API)을 메모리에 두고 EnrollmentStore를 돌린다 */
 
@@ -362,9 +364,13 @@ describe('학적변동 오류 상황: 시트·날짜·열', () => {
     const row = b.rowVals(SHEET, 3);
     expect(row[3]).toBe('메모=남김');
     expect(row[9]).toBe('유학');
+    // [1회차 C8] 줄 지우기는 그 줄 전체(모르는 열 포함)를 비운다: 남은 비고가 다음 학생 줄에 붙지 않게
     await s.update(s.book!.rows[0], undefined);
-    expect(b.rowVals(SHEET, 3)[3]).toBe('메모=남김');
+    expect(b.rowVals(SHEET, 3)[3]).toBe('');
     expect(b.rowVals(SHEET, 3)[2]).toBe('');
+    const again = await s.add(ent({ name: '새학생' }));
+    expect(again).toBe(3);
+    expect(b.rowVals(SHEET, 3)[3]).toBe('');
   });
 
   it('14 존재하지 않는 날짜(2026.02.30.)는 다른 날로 바꾸지 않고 글자 그대로 쓰며 경고한다', () => {
@@ -630,5 +636,71 @@ describe('학적변동 오류 상황: 읽기 전용 확인', () => {
     ];
     const p = parseInputSheet(v, 2, 1);
     expect(p.rows.map((r) => r.row)).toEqual([3, 5]);
+  });
+});
+
+describe('[1회차] 학적변동 빈 줄·줄 지우기·담당자·비교(I5·C8·C17·C20)', () => {
+  it('I5 앱이 아는 칸(세부사유) 또는 모르는 열(비고)에만 값이 있는 줄은 빈 줄로 보지 않고 건너뛴다', async () => {
+    const head = [...HEAD, '비고'];
+    const b = new FakeBook(SHEET, head);
+    // 3행: 세부사유만(담당자가 먼저 메모), 4행: 비고(L 뒤 M열)만, 5행: 빈 줄
+    b.put(SHEET, 3, [null, null, null, null, null, null, null, null, '메모만', null, null, null]);
+    b.put(SHEET, 4, [null, null, null, null, null, null, null, null, null, null, null, '비고만']);
+    const s = mk(b);
+    await s.load();
+    const row = await s.add(ent({ name: '새학생' }));
+    expect(row).toBe(5);
+    expect(b.rowVals(SHEET, 3)[8]).toBe('메모만');
+    expect((b.sheets[SHEET][3] || [])[12]).toBe('비고만');
+  });
+
+  it('C8 머리글 뒤쪽 모르는 열(비고)도 줄 지우기에서 함께 비운다', async () => {
+    const head = [...HEAD, '비고'];
+    const b = new FakeBook(SHEET, head);
+    b.put(SHEET, 3, ['전출', 20102, '김규현', null, '대진고', '상문고', 46085, null, '거주지 이전', null, '남은님', '전화 상담']);
+    const s = mk(b);
+    await s.load();
+    await s.update(s.book!.rows[0], undefined);
+    expect(b.sheets[SHEET][2].slice(1, 13).every((v) => v === '' || v === null || v === undefined)).toBe(true);
+  });
+
+  it('C20 엑셀이 모양을 바꿔 저장한 숫자·날짜는 같은 값으로 본다(방금 저장한 줄을 바로 고쳐도 막히지 않음)', async () => {
+    expect(sameCell('1.0', '1')).toBe(true);
+    expect(sameCell(1, '1')).toBe(true);
+    expect(sameCell('46083', '2026-03-02')).toBe(true);
+    expect(sameCell('2026.3.2.', '2026-03-02')).toBe(true);
+    expect(sameCell('46083', '3/2')).toBe(true);
+    expect(sameCell('46083', '3/3')).toBe(false);
+    expect(sameCell('유학', '유학 ')).toBe(true);
+    expect(sameCell('유학', '이민')).toBe(false);
+    expect(sameStoredEntry({ reason: '46083', id: '10307' }, { reason: '3/2', id: '10307' }, ['reason', 'id'])).toBe(true);
+    // 저장소 흐름: 사유에 '3/2'를 적어 저장 → 엑셀이 날짜(일련번호)로 바꿔 둠 → 바로 고치기
+    const b = new FakeBook();
+    const s = mk(b);
+    await s.load();
+    const row = await s.add(ent({ reason: '3/2' }));
+    b.sheets[SHEET][row - 1][9] = 46083;
+    const cur = s.book!.rows.find((r) => r.row === row)!;
+    await expect(s.update(cur, { ...cur, neis: '완료' })).resolves.toBeUndefined();
+    // 실제로 다른 값으로 바뀌었으면 여전히 막는다
+    b.sheets[SHEET][row - 1][9] = '유학';
+    await expect(s.update({ ...cur, neis: '완료' }, { ...cur, neis: '' })).rejects.toThrow(/그사이/);
+  });
+
+  it('C17 이름만 적힌 담당자: 담임 명단 + 교사 명단에서 한 분이면 이메일 비교, 여럿이면 막고 관리자 안내, 명단에 없으면 이름 비교', () => {
+    const me = { id: 'u', displayName: '박교무', mail: 'park@x.kr', userPrincipalName: 'park@x.kr' };
+    const settings = { enrollment: { managers: [{ name: '박교무' }] } };
+    // 비담임 담당자(교사 명단에만 있음)는 막히지 않는다
+    expect(isEnrollManager(DEFAULT_CONFIG, { me, settings, homerooms: [], teachers: [{ name: '박교무', email: 'park@x.kr' }] } as never, '박교무')).toBe(true);
+    // 같은 이름의 담임(다른 이메일)만 있고 교사 명단은 아직 못 읽음: 그 담임 이메일과 비교(통과 안 됨)
+    const hr = [{ teacherName: '박교무', teacherEmail: 'park2@x.kr' }];
+    expect(isEnrollManager(DEFAULT_CONFIG, { me, settings, homerooms: hr } as never, '박교무')).toBe(false);
+    // 교사 명단에 두 분 → 여럿이라 통과 안 됨 + 관리자 안내 대상
+    const both = { me, settings, homerooms: hr, teachers: [{ name: '박교무(국어)', email: 'park@x.kr' }] };
+    expect(isEnrollManager(DEFAULT_CONFIG, both as never, '박교무')).toBe(false);
+    expect(enrollManagerAmbiguous(both as never)).toEqual(['박교무']);
+    // 명단 어디에도 없으면 이름 비교
+    expect(isEnrollManager(DEFAULT_CONFIG, { me, settings, homerooms: [], teachers: [] } as never, '박교무')).toBe(true);
+    expect(enrollManagerAmbiguous({ me, settings, homerooms: [], teachers: [{ name: '박교무', email: 'park@x.kr' }] } as never)).toEqual([]);
   });
 });

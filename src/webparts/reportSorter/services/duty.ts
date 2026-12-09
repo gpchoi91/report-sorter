@@ -317,10 +317,19 @@ export function isOpenRequest(r: Pick<IDutyRequest, 'status'>): boolean {
   return r.status === '대기' || r.status === '처리 중';
 }
 
+/** 요청한 분이 지울 수 있는 요청(대기·취소·거절). 수락·처리 중·확인 필요는 기록으로 남긴다 */
+export function removableRequest(r: Pick<IDutyRequest, 'status'>): boolean {
+  return r.status === '대기' || r.status === '취소' || r.status === '거절';
+}
+
 /** 수락 중 표시(처리 중)의 답변 칸에 잠깐 넣는 표: '#처리중:시각-임의값' */
 export const CLAIM_MARK = '#처리중:';
 /** 이보다 오래된 '처리 중'은 멈춘 것으로 보고 다른 분이 이어서 처리할 수 있다 */
 export const CLAIM_STALE_MS = 3 * 60 * 1000;
+/** 기기 시계 차이 여유: 표의 시각은 건 사람 기기 시계라, 멈춤 판정에는 이만큼 더 기다린다(양보 판정은 그대로) */
+export const CLAIM_CLOCK_SLACK_MS = 5 * 60 * 1000;
+/** 화면 안내용: 몇 분 지나면 멈춘 것으로 보나 */
+export const CLAIM_STUCK_MIN = Math.round((CLAIM_STALE_MS + CLAIM_CLOCK_SLACK_MS) / 60000);
 
 function claimTime(r: Pick<IDutyRequest, 'answer'>): number {
   if (r.answer.indexOf(CLAIM_MARK) !== 0) return 0;
@@ -330,7 +339,9 @@ function claimTime(r: Pick<IDutyRequest, 'answer'>): number {
 /** '처리 중' 표시가 멈춘 지 오래됐나(창을 닫는 등으로 끝나지 못함) */
 export function claimStale(r: Pick<IDutyRequest, 'answer'>, now: number = Date.now()): boolean {
   const t = claimTime(r);
-  return !t || now - t > CLAIM_STALE_MS;
+  const limit = CLAIM_STALE_MS + CLAIM_CLOCK_SLACK_MS;
+  // 건 기기 시계가 많이 빠르면(표 시각이 한참 미래) 영영 잠기지 않게 같은 여유로 끊는다
+  return !t || now - t > limit || t - now > limit;
 }
 
 /** 화면에 보일 답변(처리 중 표는 숨김) */
@@ -358,6 +369,8 @@ export interface IDutyRequest {
   by: string;
   byAt: string;
   answer: string;
+  /** 멈춘 '처리 중'을 취소·거절하면서 당번표를 원래대로 되돌린 칸 수(저장소가 돌려줄 때만) */
+  reverted?: number;
 }
 
 export interface IRequestLayout {
@@ -472,6 +485,15 @@ export function homonymBases(names: string[]): string[] {
     if (l.indexOf(p) < 0) l.push(p);
   }
   return Object.keys(by).filter((b) => by[b].length >= 2);
+}
+
+/**
+ * 내 이름(괄호 없음)으로는 누구 당번인지 가릴 수 없는가: 명단에 같은 기본 이름이 괄호만 달리 둘 이상 있을 때.
+ * (동명이인 정책이 정해질 때까지 동작은 그대로 두고 화면에 안내만 한다)
+ */
+export function homonymAmbiguous(myName: string, names: string[]): boolean {
+  if (!myName || parenOf(myName)) return false;
+  return homonymBases(names).indexOf(baseOf(myName)) >= 0;
 }
 
 /** 당번표 칸에 적힌 이름 모두 */
@@ -594,6 +616,23 @@ export function requestStillValid(r: IReqDraft, days: IDutyDay[], homonyms: stri
   if (r.swapDate) {
     const sd = days.find((d) => d.date === r.swapDate);
     if (!slotOf(sd, kind, r.to, homonyms)) return false;
+  }
+  return true;
+}
+
+/**
+ * 당번표가 이미 이 요청대로 바뀌어 있나(수락 도중 멈춰 칸만 바뀐 경우): 그 칸이 바꿀 선생님이고 요청한 분이 아님.
+ * 맞바꾸기면 맞바꿀 날에 요청한 분이 들어가 있어야 한다.
+ */
+export function requestApplied(r: IReqDraft, days: IDutyDay[], homonyms: string[] = homonymBases(rosterNames(days))): boolean {
+  const kind = kindOf(r.kind);
+  if (!kind || !r.to) return false;
+  const day = days.find((d) => d.date === r.date);
+  const cell = (day && day.cells[sk(kind.key, r.slot)]) || '';
+  if (!cell || !dutySameTeacher(cell, r.to, homonyms) || dutySameTeacher(cell, r.from, homonyms)) return false;
+  if (r.swapDate) {
+    const sd = days.find((d) => d.date === r.swapDate);
+    if (!slotOf(sd, kind, r.from, homonyms)) return false;
   }
   return true;
 }
@@ -1169,14 +1208,17 @@ export class DutyFile {
     return next;
   }
 
-  /** 내가 보낸 변경 요청 지우기(엑셀 '변경 요청' 시트의 그 줄을 지운다). 처리를 기다리는 요청만 지울 수 있다 */
+  /**
+   * 내가 보낸 변경 요청 지우기(엑셀 '변경 요청' 시트의 그 줄을 지운다).
+   * 대기·취소·거절(자동 취소된 중복 요청 포함)만 지울 수 있고, 수락·처리 중은 기록으로 남긴다.
+   */
   public async removeRequest(r: IDutyRequest): Promise<void> {
     const cur = await this.readRequest(r.row);
     if (!cur || cur.id !== r.id) throw new Error('그사이 엑셀의 변경 요청 줄이 바뀌었습니다. 새로 고친 뒤 다시 해 주세요.');
-    if (cur.status !== '대기')
+    if (!removableRequest(cur))
       throw new Error(
         cur.status === '처리 중'
-          ? '담당자가 지금 이 요청을 처리하고 있어 지울 수 없습니다. 잠시 뒤 새로 고쳐 확인해 주세요.'
+          ? '담당자가 이 요청을 처리하고 있어 지울 수 없습니다. 처리가 멈췄으면 요청 취소를 눌러 주세요.'
           : `이미 처리된 요청(${cur.rawStatus || cur.status})이라 지울 수 없습니다. 처리 기록은 남겨 둡니다.`
       );
     await this.graph.call('POST', `${this.ws(REQUEST_SHEET)}/range(address='${r.row}:${r.row}')/delete`, { shift: 'Up' });
@@ -1185,11 +1227,85 @@ export class DutyFile {
   }
 
   public cancel(r: IDutyRequest, byName: string, at: string): Promise<IDutyRequest> {
-    return this.updateRequest(r, { status: '취소', by: byName, byAt: at }, byName);
+    return this.close(r, { status: '취소', by: byName, byAt: at }, byName);
   }
 
   public reject(r: IDutyRequest, byName: string, at: string, answer: string): Promise<IDutyRequest> {
-    return this.updateRequest(r, { status: '거절', by: byName, byAt: at, answer }, byName);
+    return this.close(r, { status: '거절', by: byName, byAt: at, answer }, byName);
+  }
+
+  /**
+   * 취소·거절. 요청이 멈춘(또는 내가 건) '처리 중'이면 수락 도중 당번표 칸만 바뀌었을 수 있어,
+   * 내 표로 이어받은 뒤 당번표를 새로 읽어 칸이 요청대로 바뀌어 있으면 원래대로 되돌리고 마무리한다.
+   */
+  private async close(r: IDutyRequest, patch: Partial<IDutyRequest>, byName: string): Promise<IDutyRequest> {
+    const first = this.checkOpen(await this.readRequest(r.row), r, byName);
+    if (first.status !== '처리 중') return this.updateRequest(r, patch, byName);
+    const b = this.book!;
+    const { token, cur } = await this.claim(r, byName, patch.byAt || '');
+    const mineClaim = (x: IDutyRequest | undefined): boolean => !!x && x.id === r.id && x.status === '처리 중' && x.answer === token;
+    let reverted = 0;
+    let p: { days: IDutyDay[]; layout: IRosterLayout } | undefined;
+    try {
+      const kind = kindOf(cur.kind);
+      const fresh = await this.used(ROSTER_SHEET);
+      p = parseRoster(fresh.values, fresh.address);
+      const hom = this.homonyms(p.days);
+      if (kind && requestApplied(cur, p.days, hom)) {
+        const back: { date: string; key: string; row: number; value: string }[] = [];
+        const day = p.days.find((d) => d.date === cur.date)!;
+        const key = sk(kind.key, cur.slot);
+        if (day.rows[key] !== undefined) back.push({ date: cur.date, key, row: day.rows[key], value: cur.from });
+        if (cur.swapDate) {
+          const sd = p.days.find((d) => d.date === cur.swapDate);
+          const s2 = slotOf(sd, kind, cur.from, hom);
+          // 맞바꿀 날 칸이 아직 바뀌지 않았으면(상대가 그대로) 건드리지 않는다
+          if (sd && s2 && !slotOf(sd, kind, cur.to, hom)) {
+            const k2 = sk(kind.key, s2);
+            back.push({ date: cur.swapDate, key: k2, row: sd.rows[k2], value: cur.to });
+          }
+        }
+        for (const c of back) {
+          await this.writeCells(ROSTER_SHEET, c.row, p.layout.teacher, [[c.value]]);
+          const d = p.days.find((x) => x.date === c.date);
+          if (d) d.cells[c.key] = c.value;
+          reverted++;
+        }
+      }
+      const now = await this.readRequest(r.row);
+      if (!mineClaim(now)) throw new Error(now && now.id === r.id ? this.whoMsg(now) : '그사이 엑셀의 변경 요청 줄이 바뀌었습니다. 새로 고친 뒤 다시 해 주세요.');
+      const next: IDutyRequest = { ...now!, answer: '', ...patch, rawStatus: patch.status || now!.rawStatus };
+      await this.writeRequest(r.row, next);
+      if (p) {
+        b.days = p.days;
+        b.layout = p.layout;
+      }
+      b.requests = b.requests.map((x) => (x.row === r.row && x.id === r.id ? next : x));
+      return { ...next, reverted };
+    } catch (e) {
+      await this.releaseClaim(r, token, cur);
+      if (reverted)
+        throw new Error(`당번표는 원래대로 되돌렸지만 요청 기록을 마무리하지 못했습니다. 요청은 처리 기다리는 중으로 돌렸습니다. (${friendlyError(e)})`);
+      throw e;
+    }
+  }
+
+  /** 내가 건 '처리 중' 표를 풀어 '대기'로(원래 바꿀 선생님 그대로). 다시 읽지 못하면 그대로 한 번 써 본다 */
+  private async releaseClaim(r: IDutyRequest, token: string, orig: IDutyRequest): Promise<void> {
+    const back: IDutyRequest = { ...orig, status: '대기', rawStatus: '대기', by: '', byAt: '', answer: '' };
+    try {
+      const x = await this.readRequest(r.row);
+      if (x && x.id === r.id && x.status === '처리 중' && x.answer === token) await this.writeRequest(r.row, back);
+      return;
+    } catch {
+      /* 다시 읽기가 실패: 아래에서 그대로 써 본다 */
+    }
+    try {
+      // 내 표가 막 걸린 참이라(멈춤 판정 전) 그사이 다른 분이 이 줄을 처리했을 수 없다
+      await this.writeRequest(r.row, back);
+    } catch {
+      /* 못 돌려도 멈춘 처리로 보이면 다른 분이 이어서 처리할 수 있다 */
+    }
   }
 
   /** 이 파일 명단(선생님 시트·지도 선생님·당번표 칸)에서 괄호만 다른 같은 이름 */
@@ -1201,16 +1317,24 @@ export class DutyFile {
   }
 
   /** 요청 줄을 '처리 중'(내 표)으로 걸고, 잠시 뒤 다시 읽어 내 표가 그대로인지 본다. 표를 돌려준다 */
-  private async claim(r: IDutyRequest, byName: string, at: string): Promise<{ token: string; cur: IDutyRequest }> {
+  private async claim(r: IDutyRequest, byName: string, at: string, to?: { name: string; email: string }): Promise<{ token: string; cur: IDutyRequest }> {
     const cur = this.checkOpen(await this.readRequest(r.row), r, byName);
     const rand = Math.floor(Math.random() * 1679616)
       .toString(36)
       .padStart(4, '0');
     const token = `${CLAIM_MARK}${Date.now()}-${rand}`;
-    const mark: IDutyRequest = { ...cur, status: '처리 중', rawStatus: '처리 중', by: byName, byAt: at, answer: token };
+    // 담당자가 고른 선생님도 적어 둔다(멈췄을 때 이어서 하는 분이 칸이 바뀌었는지 알 수 있게)
+    const mark: IDutyRequest = { ...cur, status: '처리 중', rawStatus: '처리 중', by: byName, byAt: at, answer: token, ...(to ? { to: to.name, toEmail: to.email } : {}) };
     await this.writeRequest(r.row, mark);
-    await this.settle();
-    const back = await this.readRequest(r.row);
+    let back: IDutyRequest | undefined;
+    try {
+      await this.settle();
+      back = await this.readRequest(r.row);
+    } catch (e) {
+      // 다시 읽기만 실패: 걸어 둔 표를 풀어 둔다(안 그러면 멈춤 판정까지 아무도 처리 못 함)
+      await this.releaseClaim(r, token, cur);
+      throw e;
+    }
     if (!back || back.id !== r.id || back.status !== '처리 중' || back.answer !== token)
       throw new Error(back && back.id === r.id ? this.whoMsg(back) : '그사이 엑셀의 변경 요청 줄이 바뀌었습니다. 새로 고친 뒤 다시 해 주세요.');
     return { token, cur };
@@ -1239,14 +1363,15 @@ export class DutyFile {
       throw new Error('요청한 선생님과 바꿀 선생님이 같습니다. 다른 선생님을 골라 주세요.');
 
     // 1) 요청 줄을 '처리 중'으로
-    const { token } = await this.claim(r, byName, at);
+    const { token, cur: orig } = await this.claim(r, byName, at, { name: toName, email: to ? to.email : r.toEmail });
     const mineClaim = (x: IDutyRequest | undefined): boolean => !!x && x.id === r.id && x.status === '처리 중' && x.answer === token;
     const release = async (): Promise<void> => {
       try {
         const x = await this.readRequest(r.row);
-        if (x && mineClaim(x)) await this.writeRequest(r.row, { ...x, status: '대기', by: '', byAt: '', answer: '' });
+        // 원래 바꿀 선생님(담당자에게 맡긴 요청이면 빈 칸)으로 되돌린다
+        if (x && mineClaim(x)) await this.writeRequest(r.row, { ...x, status: '대기', rawStatus: '대기', by: '', byAt: '', answer: '', to: orig.to, toEmail: orig.toEmail });
       } catch {
-        /* 못 돌려도 3분 뒤에는 다른 분이 이어서 처리할 수 있다 */
+        /* 못 돌려도 멈춘 처리로 보이면 다른 분이 이어서 처리할 수 있다 */
       }
     };
 
