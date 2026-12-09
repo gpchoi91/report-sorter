@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Checkbox, DefaultButton, PrimaryButton } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { Sheet } from './Sheet';
-import { Graph } from '../services/graph';
+import { Graph, friendlyError } from '../services/graph';
 import { IAppConfig, IAppData } from '../services/config';
 import { DIGEST_PARTS, DigestPart, IDigestSub, readSub, refreshDigests, removeSub, saveSub } from '../services/todayDigest';
 import { hasNeis } from '../services/neis';
@@ -49,7 +49,7 @@ export function DigestButton(props: { graph: Graph; config: IAppConfig; data: IA
       await refreshDigests(env, { emails: [email] });
       setMsg({ ok: true, text: first ? '신청했습니다. 평일 아침 7시 30분쯤 채팅으로 갑니다.' : '받을 내용을 바꿨습니다. 다음 아침부터 이대로 갑니다.' });
     } catch (e) {
-      setMsg({ ok: false, text: (e as Error).message });
+      setMsg({ ok: false, text: friendlyError(e) });
     } finally {
       setBusy(false);
     }
@@ -65,7 +65,7 @@ export function DigestButton(props: { graph: Graph; config: IAppConfig; data: IA
       await refreshDigests(env, { emails: [email] });
       setMsg({ ok: true, text: '그만 받기로 했습니다. 이미 예약된 것도 지웠습니다.' });
     } catch (e) {
-      setMsg({ ok: false, text: (e as Error).message });
+      setMsg({ ok: false, text: friendlyError(e) });
     } finally {
       setBusy(false);
     }

@@ -30,9 +30,13 @@ import {
   featureState,
   fileLink,
   openConfiguredFile,
-  saveSettingsAs
+  saveSettingsAs,
+  TILE_DESC_MAX,
+  TILE_NAME_MAX,
+  TILE_WHO_MAX,
+  clampText
 } from '../services/config';
-import { Graph } from '../services/graph';
+import { Graph, friendlyError } from '../services/graph';
 import { shortName } from '../services/classify';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { parseHomerooms, parseStudents } from '../services/roster';
@@ -187,7 +191,7 @@ function useSaver(props: IProps): [(next: IAppSettings, key: string, what: strin
       audit('admin', `${what} 바꿈`);
       setState({ busy: false, msg: { ok: true, text: `${what}을(를) 저장했습니다. 선생님들이 앱을 새로 열면 적용됩니다.` } });
     } catch (e) {
-      setState({ busy: false, msg: { ok: false, text: `저장하지 못했습니다: ${(e as Error).message}` } });
+      setState({ busy: false, msg: { ok: false, text: `저장하지 못했습니다. ${friendlyError(e)}` } });
     }
   };
   return [save, state];
@@ -354,7 +358,7 @@ function FeaturesTab(props: IProps): React.ReactElement {
   const cleanNames = (): { [k: string]: string } => {
     const out: { [k: string]: string } = {};
     props.features.forEach((f) => {
-      const v = (names[f.key] || '').trim();
+      const v = clampText((names[f.key] || '').trim(), TILE_NAME_MAX);
       if (v && v !== defName(f.key)) out[f.key] = v;
     });
     return out;
@@ -430,6 +434,7 @@ function FeaturesTab(props: IProps): React.ReactElement {
                         ariaLabel={`${defName(f.key)} 이름`}
                         value={names[f.key] || ''}
                         placeholder={defName(f.key)}
+                        maxLength={TILE_NAME_MAX}
                         onChange={(_, t) => setNames({ ...names, [f.key]: t || '' })}
                         styles={{ root: { flex: 1, minWidth: 150 }, field: { fontWeight: 600 } }}
                       />
@@ -478,10 +483,16 @@ function FeaturesTab(props: IProps): React.ReactElement {
           text={st.busy ? '저장 중...' : '저장'}
           disabled={!dirty || st.busy}
           onClick={() => {
-            const features: { [k: string]: IFeatureState } = {};
-            props.features.forEach((f) => {
+            // 바꾼 기능만 적는다(다른 관리자가 그사이 바꾼 기능을 내 화면의 옛 값으로 되돌리지 않도록)
+            const features: { [k: string]: IFeatureState } = { ...(data.settings.features || {}) };
+            const touched = props.features.filter((f) => {
+              const a = featureState(data.settings, f.key);
+              const b = draft[f.key];
+              return choiceOf(a) !== choiceOf(b) || (a.note || '') !== (b.note || '');
+            });
+            touched.forEach((f) => {
               const v = draft[f.key];
-              // 기본값이 기능마다 달라(수업 변경 = 관리자·담당자) 모두 적어 둔다
+              // 기본값이 기능마다 달라(수업 변경 = 관리자·담당자) 바꾼 것은 상태를 모두 적어 둔다
               features[f.key] = { mode: v.mode, ...(v.note ? { note: v.note } : {}), ...(v.mode === 'admin' && v.hide ? { hide: true } : {}) };
             });
             const changed = props.features
@@ -490,13 +501,20 @@ function FeaturesTab(props: IProps): React.ReactElement {
                 return choiceOf(a) !== choiceOf(draft[f.key]);
               })
               .map((f) => `features.${f.key}`);
-            const featureOrder = rows.map((f) => f.key);
+            const featureOrder = orderDirty ? rows.map((f) => f.key) : data.settings.featureOrder;
             const nm = cleanNames();
             const texts = { ...(data.settings.texts || {}) };
-            if (Object.keys(nm).length) texts.names = nm;
-            else delete texts.names;
+            if (namesDirty) {
+              if (Object.keys(nm).length) texts.names = nm;
+              else delete texts.names;
+            }
             save(
-              { ...data.settings, features, featureOrder, texts: Object.keys(texts).length ? texts : undefined },
+              {
+                ...data.settings,
+                features: Object.keys(features).length ? features : undefined,
+                featureOrder,
+                texts: Object.keys(texts).length ? texts : undefined
+              },
               changed[0] || (orderDirty ? 'featureOrder' : namesDirty ? 'names' : 'features'),
               orderDirty && !changed.length ? '기능 순서' : namesDirty && !changed.length ? '기능 이름' : '기능 켜기·끄기'
             ).catch(() => undefined);
@@ -650,13 +668,15 @@ function TextsTab(props: IProps): React.ReactElement {
                   <TextField
                     label="쓰는 사람(타일 위 색 글씨, 비우면 안 보임)"
                     value={tile.who || ''}
+                    maxLength={TILE_WHO_MAX}
                     placeholder="(비어 있음: 타일에 안 보임)"
                     onChange={(_, v) => setTiles({ ...tiles, [cur.key]: { ...tile, who: v || '' } })}
                   />
                   <TextField
-                    label="설명"
+                    label={`설명(${TILE_DESC_MAX}자까지)`}
                     multiline
                     autoAdjustHeight
+                    maxLength={TILE_DESC_MAX}
                     value={tile.desc || ''}
                     placeholder={defaults[cur.key].desc}
                     onChange={(_, v) => setTiles({ ...tiles, [cur.key]: { ...tile, desc: v || '' } })}
@@ -1060,7 +1080,7 @@ function FilesTab(props: IProps): React.ReactElement {
       }
       setCheck((c) => ({ ...c, [k]: { ok: true, text } }));
     } catch (e) {
-      setCheck((c) => ({ ...c, [k]: { ok: false, text: `읽지 못했습니다: ${(e as Error).message}` } }));
+      setCheck((c) => ({ ...c, [k]: { ok: false, text: `읽지 못했습니다: ${friendlyError(e)}` } }));
     }
   };
 
@@ -1178,7 +1198,7 @@ function DutyFileRow(props: IProps & { kindKey: string }): React.ReactElement {
       const n = b.days.reduce((s, d) => s + Object.keys(d.cells).filter((c) => d.cells[c]).length, 0);
       setCheck({ ok: true, text: `정상: 당번 ${n}칸, 선생님 ${b.teachers.length}명` });
     } catch (e) {
-      setCheck({ ok: false, text: `읽지 못했습니다: ${(e as Error).message}` });
+      setCheck({ ok: false, text: `읽지 못했습니다: ${friendlyError(e)}` });
     }
   };
   const setLink = (v: string | undefined): void => {
@@ -1240,7 +1260,7 @@ function NeisBox(props: IProps): React.ReactElement {
     try {
       setCheck({ ok: true, text: await checkNeis({ ...cur, key: key.trim() || cur.key }) });
     } catch (e) {
-      setCheck({ ok: false, text: (e as Error).message });
+      setCheck({ ok: false, text: friendlyError(e) });
     }
   };
   const put = (k: string | undefined): void => {
@@ -1289,7 +1309,7 @@ function SchoolCalBox(props: IProps): React.ReactElement {
     try {
       setCheck({ ok: true, text: await checkSchoolCal(url.trim() || cur) });
     } catch (e) {
-      setCheck({ ok: false, text: (e as Error).message });
+      setCheck({ ok: false, text: friendlyError(e) });
     }
   };
   const put = (v: string | undefined): void => {
@@ -1315,7 +1335,7 @@ function SchoolCalBox(props: IProps): React.ReactElement {
       const ds = events.map((e) => e.start).sort();
       setCheck({ ok: true, text: `올렸습니다: 일정 ${events.length}개 (${ds[0]} ~ ${ds[ds.length - 1]})` });
     } catch (e) {
-      setCheck({ ok: false, text: (e as Error).message });
+      setCheck({ ok: false, text: friendlyError(e) });
     }
   };
   const fileAt = data.settings.schoolCal && data.settings.schoolCal.file;
@@ -1329,7 +1349,7 @@ function SchoolCalBox(props: IProps): React.ReactElement {
       const ds = events.map((e) => e.start).sort();
       setCheck({ ok: true, text: `흐름이 저장한 학사력을 씁니다: 일정 ${events.length}개 (${ds[0]} ~ ${ds[ds.length - 1]})` });
     } catch (e) {
-      setCheck({ ok: false, text: (e as Error).message });
+      setCheck({ ok: false, text: friendlyError(e) });
     }
   };
   const bad = !!url.trim() && !/^https:\/\/.+\.ics(\?.*)?$/i.test(url.trim());
@@ -1399,7 +1419,7 @@ function AutoTab(props: IProps): React.ReactElement {
       return { total: r.value.length, sent: r.value.filter((x) => x.fields.Sent).length - failed, failed };
     })()
       .then(setToday)
-      .catch((e) => setToday(`읽지 못함: ${(e as Error).message}`));
+      .catch((e) => setToday(`읽지 못함: ${friendlyError(e)}`));
   }, [graph, config.siteUrl]);
 
   return (
@@ -1636,7 +1656,7 @@ function CheckTab(props: IProps): React.ReactElement {
       if (ok) audit('admin', '개인 설정 초기화', 1, m);
       setResetMsg(ok ? { ok: true, text: `${m} 선생님의 개인 설정을 지웠습니다. 앱을 새로 열면 처음 상태가 됩니다.` } : { ok: false, text: '그 계정의 개인 설정 파일이 없습니다.' });
     } catch (e) {
-      setResetMsg({ ok: false, text: `지우지 못했습니다: ${(e as Error).message}` });
+      setResetMsg({ ok: false, text: `지우지 못했습니다: ${friendlyError(e)}` });
     }
   };
 
