@@ -41,7 +41,8 @@ import {
   progressOf,
   randomTag,
   safeName,
-  TITLE_MAX
+  TITLE_MAX,
+  linkedState
 } from '../services/circular';
 import { RecipientPicker } from './RecipientPicker';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
@@ -258,16 +259,26 @@ function InboxTab({ ctx }: { ctx: ICtx }): React.ReactElement {
     .filter((s) => isRecipient(s.c, ctx.myEmail))
     .map((s) => ({ s, todo: !s.c.closed && !hasConfirmed(s, ctx.myEmail) }))
     .sort((a, b) => (a.todo !== b.todo ? (a.todo ? -1 : 1) : a.s.c.id < b.s.c.id ? 1 : -1));
+  // 채팅 바로가기로 연 회람이 받은 목록에 없으면 까닭을 알린다(대상에서 제외됨 / 지워졌거나 받는 분이 아님)
+  const linkState = ctx.openId && ctx.openId === ctx.linkedId ? linkedState(ctx.list, ctx.openId, ctx.myEmail) : undefined;
+  const linkNotice = linkState && (
+    <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 10 } }}>
+      {linkState === 'excluded'
+        ? '채팅에서 연 회람은 대상에서 제외되어 받은 회람에 보이지 않습니다. 궁금하면 보낸 선생님께 여쭤 주세요.'
+        : '채팅에서 연 회람을 찾지 못했습니다. 지워졌거나, 받는 분이 아니거나, 오래된 회람일 수 있습니다.'}
+    </MessageBar>
+  );
   if (!mine.length)
     return (
-      <div className={styles.empty}>
-        <div className={styles.emptyIcon}>📭</div>
-        <p>받은 회람이 없습니다.</p>
+      <div>
+        {linkNotice}
+        <div className={styles.empty}>
+          <div className={styles.emptyIcon}>📭</div>
+          <p>받은 회람이 없습니다.</p>
+        </div>
       </div>
     );
   const found = mine.find((x) => x.s.c.id === ctx.openId);
-  // 채팅 바로가기로 연 회람이 목록 어디에도 없으면(지워졌거나 받는 분이 아님) 알린다
-  const linkMissing = !found && !!ctx.openId && ctx.openId === ctx.linkedId && !ctx.list.some((x) => x.c.id === ctx.openId);
   const cur = found || mine[0];
   const s = cur.s;
   const done = hasConfirmed(s, ctx.myEmail);
@@ -297,11 +308,7 @@ function InboxTab({ ctx }: { ctx: ICtx }): React.ReactElement {
 
   return (
     <div>
-      {linkMissing && (
-        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 10 } }}>
-          채팅에서 연 회람을 찾지 못했습니다. 지워졌거나, 받는 분이 아니거나, 오래된 회람일 수 있습니다.
-        </MessageBar>
-      )}
+      {linkNotice}
       <div className={styles.lookupSplit}>
         <div className={styles.courseList}>
           {mine.map(({ s: x, todo }) => (

@@ -331,10 +331,11 @@ const colWidth = (header: string): number => Math.min(40, Math.max(10, header.le
 
 /**
  * Forms가 붙이는 식별·메타 열(ID·시작/완료/마지막 수정 시간·메일·응답자 이름·학번·총점 등): 반 파일에는 넣지 않는다.
+ * Google 설문·영어 Forms 열(타임스탬프·이메일 주소·Timestamp·Email address·Student ID·Full name)도 포함(1.62 2회차).
  * 열 제목 전체가 이 목록과 같을 때만(공백·대소문자 무시). '좋아하는 작가 이름'·'학번을 쓰는 이유' 같은 질문은 빼지 않는다(1.62 I4).
  */
 const META_RE =
-  /^(id|번호|시작\s*시간|완료\s*시간|마지막\s*(으로\s*)?수정(한|된)?\s*시간|start\s*time|completion\s*time|last\s*modified\s*time|전자\s*메일|이메일|메일|email|e-mail|응답자|respondent|응답자\s*(전자\s*메일|이메일|메일)|이름|성명|성함|name|응답자\s*이름|학생\s*(이름|성명)|학생\s*학번|학번(\s*\([^)]*\))?|총점|total\s*points|퀴즈\s*피드백|quiz\s*feedback)$/i;
+  /^(id|번호|시작\s*시간|완료\s*시간|마지막\s*(으로\s*)?수정(한|된)?\s*시간|start\s*time|completion\s*time|last\s*modified\s*time|전자\s*메일|이메일|메일|email|e-mail|응답자|respondent|응답자\s*(전자\s*메일|이메일|메일)|이름|성명|성함|name|응답자\s*이름|학생\s*(이름|성명)|학생\s*학번|학번(\s*\([^)]*\))?|총점|total\s*points|퀴즈\s*피드백|quiz\s*feedback|student\s*id|full\s*name|타임\s*스탬프|이메일\s*주소|time\s*stamp|e-?mail\s*address)$/i;
 
 /**
  * 반 파일에 넣을 질문 열 번호(1.62.0: 번호·이름만 남기기).

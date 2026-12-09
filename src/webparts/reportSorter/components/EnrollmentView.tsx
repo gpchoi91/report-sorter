@@ -481,8 +481,8 @@ function StatusTab(props: {
               <th>학번</th>
               <th>성명</th>
               {showBirth && <th>생년월일</th>}
-              <th>전</th>
-              <th>현</th>
+              <th className={styles.enrSchool}>전</th>
+              <th className={styles.enrSchool}>현</th>
               <th>{FIELD_LABEL.outDate}</th>
               <th>{FIELD_LABEL.inDate}</th>
               {showReason && <th>세부사유</th>}
@@ -503,11 +503,11 @@ function StatusTab(props: {
                 <td>
                   <b>{r.name}</b>
                 </td>
-                {showBirth && <td>{dotDate(r.birth)}</td>}
-                <td>{r.from}</td>
-                <td>{r.to}</td>
-                <td>{dotDate(r.outDate)}</td>
-                <td>{dotDate(r.inDate)}</td>
+                {showBirth && <td className={styles.enrDate}>{dotDate(r.birth)}</td>}
+                <td className={styles.enrSchool}>{r.from}</td>
+                <td className={styles.enrSchool}>{r.to}</td>
+                <td className={styles.enrDate}>{dotDate(r.outDate)}</td>
+                <td className={styles.enrDate}>{dotDate(r.inDate)}</td>
                 {showReason && <td>{r.reason}</td>}
                 <td>
                   {props.manager ? (

@@ -562,3 +562,12 @@ describe('1.62 검토 1회차 특별실(Y팀: D3·I5·숨김)', () => {
     expect(view).toMatch(/<HiddenRoomRow/);
   });
 });
+
+describe('[1.62 2회차] 숨긴 특별실과 같은 이름(C13)', () => {
+  const view = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/RoomsView.tsx'), 'utf8');
+  it('이름이 겹치면 어느 이름인지와 숨긴 특별실 포함임을 알린다', () => {
+    expect(view).not.toContain("text: '같은 이름의 특별실이 있습니다.'");
+    expect(view).toContain('(숨긴 특별실 포함). 아래 숨긴 특별실을 다시 보이게 하거나 다른 이름을 적어 주세요.');
+    expect(view).toMatch(/hiddenList\.some\(\(r\) => r\.name === dup\)/);
+  });
+});

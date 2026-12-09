@@ -873,6 +873,10 @@ button.slotRoom, button.slotTeacher { color: var(--rs-accent); cursor: pointer; 
 .ccGroupHead { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 14px; padding: 2px 2px 4px; span { font-size: 12px; } }
 .adminLine { margin-top: 10px !important; padding-top: 10px; border-top: 1px dashed var(--rs-border); font-size: 13px; }
 
+// 학적변동 표(모바일 390): 전·현 학교 칸은 학교 이름 6글자 폭을 지키고, 날짜는 한 줄로(1.62 2회차 D6)
+.enrSchool { min-width: 6.5em; word-break: keep-all; }
+.enrDate { white-space: nowrap; }
+
 // 학적변동 입력
 .enForm { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 12px; }
 .enField {

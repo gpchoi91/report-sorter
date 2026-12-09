@@ -805,8 +805,16 @@ function SetupTab(p: IProps): React.ReactElement {
     const hiddenList = hid.map((r) => ({ ...r, name: r.name.trim() || '이름 없는 특별실', hidden: true }));
     const list = [...shownList, ...hiddenList];
     const names = list.map((r) => r.name);
-    if (names.some((n, i) => names.indexOf(n) !== i)) {
-      setMsg({ ok: false, text: '같은 이름의 특별실이 있습니다.' });
+    const dup = names.find((n, i) => names.indexOf(n) !== i);
+    if (dup) {
+      // 숨긴 특별실과 이름이 겹치면 까닭을 알 수 있게(1.62 2회차 C13)
+      const inHidden = hiddenList.some((r) => r.name === dup);
+      setMsg({
+        ok: false,
+        text: inHidden
+          ? `'${dup}' 이름의 특별실이 이미 있습니다(숨긴 특별실 포함). 아래 숨긴 특별실을 다시 보이게 하거나 다른 이름을 적어 주세요.`
+          : `'${dup}' 이름의 특별실이 둘 있습니다. 이름을 다르게 적어 주세요.`
+      });
       return;
     }
     if (badEnds.length) {

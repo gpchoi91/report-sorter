@@ -880,3 +880,17 @@ describe('1.62 검토 1회차 학적변동 공개 범위(I3·D)', () => {
     expect(view).toMatch(/hiddenFieldsNote\(props\.hidden\)/);
   });
 });
+
+describe('[1.62 2회차] 학적 표 모바일 폭(D6)', () => {
+  const dir = path.join(__dirname, '../../../../src/webparts/reportSorter/components');
+  const view = fs.readFileSync(path.join(dir, 'EnrollmentView.tsx'), 'utf8');
+  const scss = fs.readFileSync(path.join(dir, 'ReportSorter.module.scss'), 'utf8');
+  it('전·현 학교 칸은 최소 폭, 날짜 칸은 한 줄', () => {
+    expect(view).toContain('<td className={styles.enrSchool}>{r.from}</td>');
+    expect(view).toContain('<td className={styles.enrSchool}>{r.to}</td>');
+    expect(view).toContain('<td className={styles.enrDate}>{dotDate(r.outDate)}</td>');
+    expect(view).toContain('<td className={styles.enrDate}>{dotDate(r.inDate)}</td>');
+    expect(scss).toMatch(/\.enrSchool \{ min-width: 6\.5em;/);
+    expect(scss).toMatch(/\.enrDate \{ white-space: nowrap; \}/);
+  });
+});

@@ -1,7 +1,7 @@
 import { TextDecoder as TD, TextEncoder as TE } from 'util';
 import * as fs from 'fs';
 import * as path from 'path';
-import { CircularStore, ICircular, activeRecipients, circularHtml, excludeRecipient, includeRecipient, isRecipient, excerpt, hasConfirmed, isGone, isOverdue, newCircularId, progressOf, randomTag, remindTargets, receiptFile, dueLabel, safeName, TITLE_MAX } from './circular';
+import { CircularStore, ICircular, ICircularState, activeRecipients, circularHtml, excludeRecipient, includeRecipient, isRecipient, excerpt, hasConfirmed, isGone, isOverdue, newCircularId, progressOf, randomTag, remindTargets, receiptFile, dueLabel, safeName, TITLE_MAX, linkedState } from './circular';
 import type { IDriveItem } from './graph';
 
 /** 메모리 드라이브 흉내(폴더 id = 경로). 실제 Graph처럼 PUT은 중간 폴더를 자동으로 만든다 */
@@ -439,5 +439,36 @@ describe('1.62 검토 1회차 회람(Y팀)', () => {
     expect(body).toMatch(/c\.closed/);
     expect(view).toMatch(/aria-label=\{`\$\{p\.name\} 선생님 대상에서 제외`\}/);
     expect(view).toMatch(/aria-label=\{`\$\{p\.name\} 선생님 다시 대상으로`\}/);
+  });
+});
+
+describe('회람 바로가기 — 대상에서 제외된 분(1.62 2회차 C13)', () => {
+  const c: ICircular = {
+    id: 'c1',
+    title: '연수 안내',
+    body: '',
+    by: '박교감',
+    byEmail: 'boss@x.kr',
+    byId: 'boss',
+    at: '2026-12-01T00:00:00Z',
+    files: [],
+    to: [
+      { id: 'u1', name: '김가람', email: 'a@x.kr' },
+      { id: 'u2', name: '이다온', email: 'b@x.kr' }
+    ]
+  };
+  const st = (x: ICircular): ICircularState => ({ c: x, receipts: [] } as unknown as ICircularState);
+  it('제외된 분은 excluded, 받는 분은 undefined, 없거나 받는 분 아님은 missing', () => {
+    const ex = excludeRecipient(c, 'a@x.kr', '박교감')!;
+    expect(linkedState([st(ex)], 'c1', 'A@x.kr')).toBe('excluded');
+    expect(linkedState([st(ex)], 'c1', 'b@x.kr')).toBeUndefined();
+    expect(linkedState([st(ex)], 'c1', 'z@x.kr')).toBe('missing');
+    expect(linkedState([st(ex)], 'c9', 'a@x.kr')).toBe('missing');
+    expect(linkedState([st(ex)], undefined, 'a@x.kr')).toBeUndefined();
+  });
+  it('화면: 제외 안내 문구가 있고, 받은 회람이 없을 때도 안내를 보인다', () => {
+    const view = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/CircularView.tsx'), 'utf8');
+    expect(view).toContain('대상에서 제외되어 받은 회람에 보이지 않습니다');
+    expect(view).toMatch(/\{linkNotice\}\s*<div className=\{styles\.empty\}>/);
   });
 });
