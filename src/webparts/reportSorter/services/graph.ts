@@ -273,8 +273,13 @@ export class Graph {
   public async downloadItem(item: IDriveItem, driveId: string): Promise<ArrayBuffer> {
     const url = item['@microsoft.graph.downloadUrl'];
     if (url) {
-      const res = await fetch(url);
-      if (res.ok) return res.arrayBuffer();
+      // 사내망·CORS 등으로 downloadUrl이 막히면(fetch 예외) Graph content API로 다시 받는다
+      try {
+        const res = await fetch(url);
+        if (res.ok) return await res.arrayBuffer();
+      } catch {
+        /* 아래 대체 경로 */
+      }
     }
     return this.call<ArrayBuffer>('GET', `/drives/${driveId}/items/${item.id}/content`, undefined, undefined, undefined, true);
   }
@@ -783,6 +788,11 @@ export function friendlyError(e: unknown): string {
   if (st === 404) return `파일이나 폴더를 찾지 못했습니다. 위치가 바뀌었는지 관리자에게 확인해 주세요.${extra}`;
   if (st === 423) return '다른 분이 파일을 열어 편집 중이라 잠겨 있습니다. 잠시 뒤 다시 해 주세요.';
   if (st === 429 || st === 503 || st === 504) return '요청이 많아 Microsoft 서버가 잠시 쉬어 가라고 합니다. 1~2분 뒤 다시 해 주세요.';
+  // 그 밖의 Graph 오류에 영어 원문만 있으면 한국어로 바꾼다(앱이 만든 한국어 문구는 그대로)
+  if (typeof st === 'number' && st > 0 && !extra) {
+    if (st >= 500) return `Microsoft 서버에 잠시 문제가 생겼습니다. 잠시 뒤 다시 해 주세요. (오류 ${st})`;
+    return `요청을 처리하지 못했습니다. 잠시 뒤 다시 해 주세요. 계속되면 관리자에게 알려 주세요. (오류 ${st})`;
+  }
   return raw;
 }
 
