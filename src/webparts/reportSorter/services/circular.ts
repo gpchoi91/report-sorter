@@ -1,4 +1,4 @@
-import { Graph, IDriveItem } from './graph';
+import { Graph, IDriveItem, isStatus } from './graph';
 import { IStoreLocation, writeJson } from './store';
 import { isoDate } from './dates';
 
@@ -159,7 +159,8 @@ export function circularHtml(o: { c: ICircular; name?: string; appName: string; 
     : `${who}${esc(c.by)} 선생님이 보낸 회람입니다.`;
   const due = c.due ? ` <b>${dueLabel(c.due)}까지</b> 읽고 앱에서 <b>확인</b>을 눌러 주세요.` : ' 읽고 앱에서 <b>확인</b>을 눌러 주세요.';
   const body = esc(excerpt(c.body)).replace(/\n/g, '<br>');
-  const shown = c.files.slice(0, CHAT_FILES_MAX).map((f) => `📎 <a href="${esc(f.url)}">${esc(excerpt(f.name, 80))}</a>`);
+  // 첨부 이름은 자르지 않는다(확장자까지 보이게, 길면 채팅에서 줄바꿈)
+  const shown = c.files.slice(0, CHAT_FILES_MAX).map((f) => `📎 <a href="${esc(f.url)}">${esc(f.name)}</a>`);
   if (c.files.length > CHAT_FILES_MAX) shown.push(`📎 외 ${c.files.length - CHAT_FILES_MAX}개(앱에서 보기)`);
   const files = shown.join('<br>');
   return [
@@ -173,6 +174,11 @@ export function circularHtml(o: { c: ICircular; name?: string; appName: string; 
 }
 
 // ---------------------------------------------------------------- 저장소
+
+function jsonBuf(obj: unknown): ArrayBuffer {
+  const b = new TextEncoder().encode(JSON.stringify(obj, undefined, 2));
+  return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
+}
 
 /** 여러 일을 동시에 n개씩만 */
 export async function pool<T, R>(items: T[], n: number, fn: (x: T) => Promise<R>): Promise<R[]> {
@@ -256,12 +262,37 @@ export class CircularStore {
    * fn이 undefined를 주면 저장하지 않고 최신 상태만 돌려준다.
    */
   public async patch(id: string, fn: (latest: ICircular) => ICircular | undefined): Promise<ICircularState> {
-    const cur = await this.reload(id);
-    if (!cur) throw goneError();
-    const next = fn(cur.c);
-    if (!next) return cur;
-    await writeJson(this.graph, this.loc, `${CIRCULAR_DIR}/${id}/${META}`, next);
-    return { ...cur, c: next };
+    const rel = `${CIRCULAR_DIR}/${id}/${META}`;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      // 읽기 전에 판(eTag)을 먼저 잡는다: 그 뒤에 누가 고치면 저장이 412로 막혀 다시 읽는다
+      const meta = await this.item(rel);
+      if (!meta) throw goneError();
+      const cur = await this.reload(id);
+      if (!cur) throw goneError();
+      const next = fn(cur.c);
+      if (!next) return cur;
+      try {
+        let guarded = !!meta.eTag;
+        if (guarded)
+          try {
+            await this.graph.call('PUT', `/drives/${this.loc.driveId}/items/${meta.id}/content`, jsonBuf(next), { 'If-Match': meta.eTag as string });
+          } catch (e) {
+            // If-Match를 받지 않는 환경(400)이면 예전처럼 그대로 쓴다
+            if (!isStatus(e, 400)) throw e;
+            guarded = false;
+          }
+        if (!guarded) await writeJson(this.graph, this.loc, rel, next);
+        return { ...cur, c: next };
+      } catch (e) {
+        // 412: 그사이 다른 화면이 고침 → 다시 읽어 되풀이(상대가 바꾼 것을 되돌리지 않게)
+        if (isStatus(e, 412)) {
+          await new Promise((resolve) => setTimeout(resolve, 100 + Math.random() * 300));
+          continue;
+        }
+        throw e;
+      }
+    }
+    throw new Error('다른 화면에서 같은 회람을 동시에 고치고 있습니다. 잠시 뒤 다시 해 주세요.');
   }
 
   /** 첨부 올리기(같은 이름이면 새 이름으로) */

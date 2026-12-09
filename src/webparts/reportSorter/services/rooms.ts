@@ -22,7 +22,10 @@ export interface IRoomSettings {
   list: IRoom[];
   /** 하루 교시 수(기본 7) */
   periods?: number;
-  /** 교시마다 끝나는 시각('HH:mm', 1교시부터). 없으면 기본값. 오늘 이미 끝난 교시는 예약 칸을 끈다 */
+  /**
+   * 교시마다 끝나는 시각('HH:mm', 1교시부터). 관리 › 특별실에서 적는다.
+   * 적힌 교시만 오늘 이미 끝났으면 예약을 막고, 비어 있으면 지난 교시 막기를 하지 않는다(학교마다 시정이 달라 추측하지 않음)
+   */
   periodEnds?: string[];
 }
 
@@ -76,22 +79,31 @@ const enc = (o: unknown): ArrayBuffer => {
 /** 같은 분인가(대소문자 무시, 빈 메일은 누구와도 같지 않음) */
 export const sameEmail = (a?: string, b?: string): boolean => !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
 
-/** 기본 교시 끝 시각(설정에 periodEnds가 없을 때). 1교시 08:50 시작, 50분 수업·10분 쉬는 시간, 4교시 뒤 점심 */
-export const DEFAULT_PERIOD_ENDS = ['09:40', '10:40', '11:40', '12:40', '14:30', '15:30', '16:30', '17:30', '18:30', '19:30'];
-
-/** n교시가 끝나는 시각('HH:mm'). 설정값이 이상하면 기본값 */
-export function periodEnd(period: number, s?: IRoomSettings): string {
-  const own = s && s.periodEnds && s.periodEnds[period - 1];
-  if (own && /^\d{1,2}:\d{2}$/.test(own.trim())) return own.trim().padStart(5, '0');
-  return DEFAULT_PERIOD_ENDS[Math.min(period, DEFAULT_PERIOD_ENDS.length) - 1];
+/** 'H:mm'·'HH:mm' 글을 'HH:mm'으로(시각이 아니면 undefined) */
+export function normTime(v: string | undefined): string | undefined {
+  const m = /^(\d{1,2}):(\d{2})$/.exec((v || '').trim());
+  if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) return undefined;
+  return `${m[1].padStart(2, '0')}:${m[2]}`;
 }
 
-/** 그 칸이 이미 지났는가(지난 날, 또는 오늘 이미 끝난 교시) */
+/** n교시가 끝나는 시각('HH:mm'). 설정에 없거나 시각 모양이 아니면 undefined(그 교시는 지난 교시 막기를 하지 않음) */
+export function periodEnd(period: number, s?: IRoomSettings): string | undefined {
+  return normTime(s && s.periodEnds ? s.periodEnds[period - 1] : undefined);
+}
+
+/** 교시 끝 시각이 하나라도 적혀 있나 */
+export function hasPeriodEnds(s?: IRoomSettings): boolean {
+  return !!s && !!s.periodEnds && s.periodEnds.some((x) => !!normTime(x));
+}
+
+/** 그 칸이 이미 지났는가(지난 날, 또는 오늘 이미 끝난 교시: 교시 끝 시각을 적어 둔 교시만) */
 export function isPastSlot(date: string, period: number, now: Date, s?: IRoomSettings): boolean {
   const today = isoDate(now);
   if (date !== today) return date < today;
+  const end = periodEnd(period, s);
+  if (!end) return false;
   const hm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-  return hm >= periodEnd(period, s);
+  return hm >= end;
 }
 
 /** 예약할 수 없는 날이면 그 까닭(주말·지난 날) */
@@ -107,6 +119,10 @@ export function bookableError(date: string, today: string): string | undefined {
 export class RoomStore {
   /** 오늘(테스트에서 바꿔 끼울 수 있게) */
   public today: () => string = () => isoDate();
+  /** 지금 시각(테스트에서 바꿔 끼울 수 있게). 같은 날 지난 교시 판정용 */
+  public now: () => Date = () => new Date();
+  /** 특별실 설정(교시 끝 시각). 있을 때만 오늘 이미 끝난 교시를 거부한다 */
+  public settings: IRoomSettings | undefined;
 
   constructor(private graph: Graph, private loc: IStoreLocation) {}
 
@@ -207,9 +223,20 @@ export class RoomStore {
     }
   }
 
+  /** 오늘 이미 끝난 교시(교시 끝 시각을 적어 둔 교시만)면 거부 */
+  private checkPeriods(slots: { date: string; period: number }[]): void {
+    if (!hasPeriodEnds(this.settings)) return;
+    const now = this.now();
+    const today = this.today();
+    for (const x of slots)
+      if (x.date === today && isPastSlot(x.date, x.period, now, this.settings))
+        throw new Error(`오늘 ${x.period}교시는 이미 끝났습니다(${periodEnd(x.period, this.settings)} 끝). 다른 칸을 골라 주세요.`);
+  }
+
   /** 예약. 이미 다른 분이 잡은 칸이면 RoomConflict. 주말·지난 날은 거부 */
   public async book(roomId: string, date: string, period: number, b: IBooking): Promise<IRoomWeek> {
     this.checkDates([date]);
+    this.checkPeriods([{ date, period }]);
     const key = slotKey(date, period);
     let clash: IBooking | undefined;
     const { w } = await this.modify(roomId, mondayOf(date), (x) => {
@@ -246,6 +273,7 @@ export class RoomStore {
    */
   public async bookAll(roomId: string, slots: { date: string; period: number }[], b: IBooking): Promise<{ ok: string[]; clashes: { key: string; booking: IBooking }[] }> {
     this.checkDates(slots.map((x) => x.date));
+    this.checkPeriods(slots);
     const first = await this.findClashes(roomId, slots, b.byEmail);
     if (first.length) return { ok: [], clashes: first };
     const byWeek: { [week: string]: string[] } = {};

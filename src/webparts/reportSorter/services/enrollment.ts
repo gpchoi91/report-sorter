@@ -381,6 +381,41 @@ export function sameEntry(a: Partial<IEnrollEntry>, b: Partial<IEnrollEntry>, fi
   return fields.every((f) => n(a[f]) === n(b[f]));
 }
 
+/** 칸 비교용 값: 숫자처럼 보이면 숫자로('1.0' = '1'), 날짜처럼 보이면 'YYYY-MM-DD'로 */
+function cellKey(v: unknown): string {
+  const s = String(v === null || v === undefined ? '' : v).trim();
+  if (/^-?\d+(\.\d+)?$/.test(s)) return String(Number(s));
+  const iso = toIso(s);
+  return /^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso : s;
+}
+
+/**
+ * 두 칸이 같은 값인지. 엑셀이 저장하며 모양을 바꾼 값도 같게 본다:
+ * '1.0'↔'1', 날짜 일련번호↔'2026.3.2.'·'2026-03-02', 연도 없는 '3/2'↔그해 3월 2일 일련번호.
+ */
+export function sameCell(a: unknown, b: unknown): boolean {
+  const x = cellKey(a);
+  const y = cellKey(b);
+  if (x === y) return true;
+  const asDate = (k: string): string | undefined =>
+    /^\d{4}-\d{2}-\d{2}$/.test(k) ? k : /^\d{5}$/.test(k) && +k > 20000 && +k < 80000 ? serialToIso(+k) : undefined;
+  const monthDay = (raw: unknown): string | undefined => {
+    const m = /^(\d{1,2})\s*[./\-월]\s*(\d{1,2})\s*일?\.?$/.exec(String(raw === null || raw === undefined ? '' : raw).trim());
+    return m ? `${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}` : undefined;
+  };
+  const dx = asDate(x);
+  const dy = asDate(y);
+  if (dx && dy) return dx === dy;
+  if (dx && monthDay(b)) return dx.slice(5) === monthDay(b);
+  if (dy && monthDay(a)) return dy.slice(5) === monthDay(a);
+  return false;
+}
+
+/** 엑셀에서 다시 읽은 줄이 화면이 알던 줄과 같은지(숫자·날짜는 모양이 바뀌어도 같은 값이면 같다) */
+export function sameStoredEntry(a: Partial<IEnrollEntry>, b: Partial<IEnrollEntry>, fields: readonly Field[] = FIELDS): boolean {
+  return fields.every((f) => sameCell(a[f], b[f]));
+}
+
 // ---------------------------------------------------------------- Graph(엑셀 온라인)
 
 interface IUsedRange {
@@ -468,8 +503,14 @@ export class EnrollmentStore {
     // 사람이 볼 표시 값(생년월일 등)이 날짜가 아니라 글자로 들어간 칸도 있어서 values 기준으로 읽었다
     this.cols = {};
     for (const f of FIELDS) if (p.cols[f] !== undefined) this.cols[f] = st.col + p.cols[f]!;
-    const lastCol = Math.max(...FIELDS.map((f) => (this.cols[f] !== undefined ? this.cols[f]! : 0)));
-    this.width = lastCol - p.firstCol + 1;
+    const knownLast = Math.max(...FIELDS.map((f) => (this.cols[f] !== undefined ? this.cols[f]! : 0)));
+    // 아는 칸 뒤에 머리글이 있는 모르는 열(비고 등)도 줄 폭에 넣는다(빈 줄 판정·줄 지우기에 함께)
+    const head = u.values[p.headRow - st.row] || [];
+    let headLast = knownLast;
+    head.forEach((v, i) => {
+      if (str(v) && st.col + i > headLast && st.col + i - knownLast <= 5) headLast = st.col + i;
+    });
+    this.width = Math.max(knownLast, headLast) - p.firstCol + 1;
 
     const summary = status ? parseSummary(status.text.map((r) => r.map((x) => String(x === null || x === undefined ? '' : x)))) : { tables: [] };
     const webUrl = await this.graph
@@ -515,11 +556,17 @@ export class EnrollmentStore {
     return `${colName(a)}${row}:${colName(z)}${row}`;
   }
 
-  /** 엑셀의 한 줄 전체를 읽는다(빈 줄이면 undefined) */
+  /** 엑셀의 한 줄 전체를 읽는다(구분·학번·성명이 모두 비면 undefined) */
   private async readRow(row: number): Promise<IEnrollEntry | undefined> {
+    return (await this.readRowFull(row)).e;
+  }
+
+  /** 한 줄 읽기. any: 앱이 아는 칸·모르는 칸 가운데 하나라도 값이 있나(빈 줄 판정용) */
+  private async readRowFull(row: number): Promise<{ e: IEnrollEntry | undefined; any: boolean }> {
     const b = this.book!;
     const r = await this.graph.call<{ values: Cell[][] }>('GET', `${this.ws(b, b.sheet)}/range(address='${this.address(row)}')?$select=values`);
     const vals = (r.values && r.values[0]) || [];
+    const any = vals.some((v) => str(v) !== '');
     const at = (f: Field): Cell | undefined => (this.cols[f] !== undefined ? vals[this.cols[f]! - b.firstCol] : undefined);
     const e: IEnrollEntry = {
       kind: str(at('kind')),
@@ -534,7 +581,7 @@ export class EnrollmentStore {
       neis: str(at('neis')),
       teacher: str(at('teacher'))
     };
-    return e.kind || e.id || e.name ? e : undefined;
+    return { e: e.kind || e.id || e.name ? e : undefined, any };
   }
 
   /**
@@ -580,10 +627,13 @@ export class EnrollmentStore {
     }
   }
 
-  /** 앱이 아는 칸만 쓴다(모르는 열은 건드리지 않도록 이어진 칸끼리 나눠 쓴다) */
+  /**
+   * 앱이 아는 칸만 쓴다(모르는 열은 건드리지 않도록 이어진 칸끼리 나눠 쓴다).
+   * 지울 때(e 없음)는 그 줄 전체 폭(모르는 열 포함)을 비운다: 남은 비고가 다음 학생 줄에 붙지 않게.
+   */
   private async write(row: number, e: IEnrollEntry | undefined): Promise<void> {
     const b = this.book!;
-    const cells = entryToCells(e || EMPTY_ENTRY, this.cols, b.firstCol, this.width);
+    const cells = e ? entryToCells(e, this.cols, b.firstCol, this.width) : entryToCells(EMPTY_ENTRY, this.cols, b.firstCol, this.width).map(() => '');
     const parts: { c0: number; vals: (string | number)[] }[] = [];
     cells.forEach((v, i) => {
       if (v === null) return;
@@ -631,8 +681,8 @@ export class EnrollmentStore {
     for (;;) {
       while (used.has(row) && row <= b.lastRow) row++;
       if (row > b.lastRow) throw full();
-      // 그사이 다른 분이 이 줄에 썼는지 본다(상한 없이 마지막 줄까지)
-      if (await this.readRow(row)) {
+      // 그사이 다른 분이 이 줄에 썼는지 본다(상한 없이 마지막 줄까지). 아는 칸·모르는 칸이 모두 비어야 빈 줄
+      if ((await this.readRowFull(row)).any) {
         used.add(row);
         continue;
       }
@@ -656,7 +706,7 @@ export class EnrollmentStore {
   private async ensureSame(old: IEnrollRow): Promise<void> {
     const cur = await this.readRow(old.row);
     const known = FIELDS.filter((f) => this.cols[f] !== undefined);
-    if (!cur || !sameEntry(cur, old, known)) throw new Error('그사이 엑셀의 이 줄이 바뀌었습니다. 새로 읽은 뒤 다시 해 주세요.');
+    if (!cur || !sameStoredEntry(cur, old, known)) throw new Error('그사이 엑셀의 이 줄이 바뀌었습니다. 새로 읽은 뒤 다시 해 주세요.');
   }
 
   /** 기존 줄 고치기(e가 없으면 지우기). 그 줄이 그사이 바뀌었으면 오류 */

@@ -83,7 +83,7 @@ export function PlanExcelTools(p: IPlanProps): React.ReactElement {
 
   const clearAll = async (): Promise<void> => {
     if (!filled) return;
-    if (!(await p.ask(`${y}년 ${mon}월 ${kind.name} 당번 ${filled}칸을 모두 비울까요?\n표에서만 비우고, 저장을 눌러야 엑셀에 반영됩니다(되돌리기로 취소).`, '모두 지우기'))) return;
+    if (!(await p.ask(`${y}년 ${mon}월 ${kind.name} 당번 ${filled}칸을 모두 비울까요?\n• 표에서만 비웁니다. 저장을 눌러야 엑셀에 반영됩니다(되돌리기로 취소).`, '모두 지우기'))) return;
     const fill: Draft = {};
     dates.forEach((d) => keys.forEach((k) => val(d, k).trim() && (fill[d] = { ...(fill[d] || {}), [k]: '' })));
     p.onFill(fill);
@@ -125,7 +125,7 @@ export function PlanExcelTools(p: IPlanProps): React.ReactElement {
         r.badDates ? `날짜를 못 읽은 줄 ${r.badDates}개는 건너뜀` : '',
         odd.length ? `선생님 명단에 없는 이름(빨간 칸): ${odd.join(', ')}` : ''
       ].filter((x) => !!x);
-      p.onMsg({ ok: !odd.length, text: `엑셀에서 바뀐 ${n}칸을 표에 넣었습니다. 확인하고 저장을 누르세요.${notes.length ? ` · ${notes.join(' · ')}` : ''}` });
+      p.onMsg({ ok: !odd.length, text: `엑셀에서 바뀐 ${n}칸을 표에 넣었습니다. 확인하고 저장을 눌러 주세요.${notes.length ? ` · ${notes.join(' · ')}` : ''}` });
     } catch (e) {
       p.onMsg({ ok: false, text: `엑셀을 읽지 못했습니다: ${(e as Error).message}` });
     }
@@ -158,7 +158,7 @@ export function PlanExcelTools(p: IPlanProps): React.ReactElement {
         <DefaultButton iconProps={{ iconName: 'BarChartVertical' }} text={p.showCounts ? '선생님별 횟수 닫기' : '선생님별 횟수'} onClick={p.onToggleCounts} />
       </div>
       <p className={styles.muted} style={{ margin: '4px 0' }}>
-        쉬는 날은 비워 두세요. 칸에 이름을 적거나 목록에서 고릅니다. 엑셀로 채우려면 <b>엑셀 양식 받기</b> → 이름 적기 → <b>엑셀 올리기</b> → 확인 후 <b>저장</b>.
+        쉬는 날은 비워 둡니다. 칸에 이름을 적거나 목록에서 고릅니다. 엑셀로 채우려면 <b>엑셀 양식 받기</b> → 이름 적기 → <b>엑셀 올리기</b> → 확인 후 <b>저장</b>.
       </p>
     </>
   );

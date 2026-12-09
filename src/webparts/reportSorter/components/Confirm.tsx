@@ -2,10 +2,11 @@ import * as React from 'react';
 import { DefaultButton, Dialog, DialogFooter, DialogType, PrimaryButton, TextField } from '@fluentui/react';
 
 /** Teams 안(iframe)에서는 window.confirm/prompt가 막혀 있어 앱 안 대화상자를 쓴다 */
-export function useConfirm(): [(message: string, okText?: string) => Promise<boolean>, React.ReactElement] {
-  const [state, setState] = React.useState<{ message: string; okText: string; resolve: (b: boolean) => void } | undefined>();
+export function useConfirm(): [(message: string, okText?: string, opts?: { cancelText?: string }) => Promise<boolean>, React.ReactElement] {
+  const [state, setState] = React.useState<{ message: string; okText: string; cancelText?: string; resolve: (b: boolean) => void } | undefined>();
   const ask = React.useCallback(
-    (message: string, okText = '확인') => new Promise<boolean>((resolve) => setState({ message, okText, resolve })),
+    (message: string, okText = '확인', opts?: { cancelText?: string }) =>
+      new Promise<boolean>((resolve) => setState({ message, okText, cancelText: opts && opts.cancelText, resolve })),
     []
   );
   const close = (v: boolean): void => {
@@ -21,7 +22,7 @@ export function useConfirm(): [(message: string, okText?: string) => Promise<boo
     >
       <DialogFooter>
         <PrimaryButton text={state?.okText || '확인'} onClick={() => close(true)} />
-        <DefaultButton text="취소" onClick={() => close(false)} />
+        <DefaultButton text={state?.cancelText || '취소'} onClick={() => close(false)} />
       </DialogFooter>
     </Dialog>
   );

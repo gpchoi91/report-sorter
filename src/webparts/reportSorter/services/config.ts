@@ -148,7 +148,7 @@ export interface IAppSettings {
     autoAccept?: { [kind: string]: boolean };
   };
   /** 특별실 예약: 특별실 목록(번호·이름·설명), 하루 교시 수 */
-  rooms?: { list: { id: string; name: string; desc?: string }[]; periods?: number };
+  rooms?: { list: { id: string; name: string; desc?: string }[]; periods?: number; /** 교시 끝 시각('HH:mm', 1교시부터, 비면 지난 교시 막기 안 함) */ periodEnds?: string[] };
   /** NEIS 개방 포털(학사일정·급식). 인증키는 관리자만 넣음 */
   neis?: INeisSettings;
   /** 학교 학사력(Outlook 게시 일정 ICS 주소). 이번 주 학사일정에 NEIS와 함께 보임 */
@@ -638,28 +638,44 @@ export function enrollManagers(settings: IAppSettings): IPerson[] {
   return (settings.enrollment && settings.enrollment.managers) || [];
 }
 
+type EnrollManagerData = Pick<IAppData, 'me' | 'settings'> & {
+  homerooms?: { teacherName: string; teacherEmail?: string }[];
+  /** 앱이 아는 교사 명단(선생님 계정). 담임이 아닌 담당자도 이름 → 이메일을 찾을 수 있게 */
+  teachers?: { name: string; email: string }[];
+};
+
+/** 담임 명단 + 교사 명단에서 이 이름(괄호 뗀 이름)의 이메일들 */
+function mailsOfName(data: EnrollManagerData, name: string): string[] {
+  const out: string[] = [];
+  const add = (n: string, m?: string): void => {
+    const e = (m || '').trim().toLowerCase();
+    if (e && shortName(n) === name && out.indexOf(e) < 0) out.push(e);
+  };
+  (data.homerooms || []).forEach((h) => add(h.teacherName, h.teacherEmail));
+  (data.teachers || []).forEach((t) => add(t.name, t.email));
+  return out;
+}
+
 /** 학적변동 입력 탭을 쓸 수 있는 선생님인지(관리자는 언제나) */
-export function isEnrollManager(
-  cfg: IAppConfig,
-  data: Pick<IAppData, 'me' | 'settings'> & { homerooms?: { teacherName: string; teacherEmail?: string }[] },
-  myName: string
-): boolean {
+export function isEnrollManager(cfg: IAppConfig, data: EnrollManagerData, myName: string): boolean {
   if (isAdmin(cfg, data)) return true;
   const mail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
   return enrollManagers(data.settings).some((p) => {
     if (p.email) return p.email.trim().toLowerCase() === mail;
-    // 이름만 적힌 담당자: 담임 명단에서 그 이름의 이메일을 알면 이메일로 비교한다(동명이인 막기).
-    // 같은 이름이 여러 분이면 누구인지 알 수 없으므로 통과시키지 않는다(관리자가 이메일로 다시 지정)
+    // 이름만 적힌 담당자: 담임 명단 + 교사 명단에서 그 이름이 한 분이면 그 이메일로 비교한다(동명이인 막기).
+    // 같은 이름이 여러 분이면 누구인지 알 수 없어 통과시키지 않는다(enrollManagerAmbiguous로 관리자에게 안내).
+    // 명단에 그 이름이 없으면(명단 밖 담당자) 이름으로 비교한다
     const name = p.name.trim();
     if (name !== myName) return false;
-    const mails = Array.from(
-      new Set(
-        (data.homerooms || [])
-          .filter((h) => h.teacherEmail && shortName(h.teacherName) === name)
-          .map((h) => h.teacherEmail!.trim().toLowerCase())
-      )
-    );
+    const mails = mailsOfName(data, name);
     if (mails.length === 0) return true;
     return mails.length === 1 && mails[0] === mail;
   });
+}
+
+/** 이름만 적혔는데 명단에 같은 이름이 여러 분이라 적용되지 않는 학적변동 담당자 이름(관리자 안내용) */
+export function enrollManagerAmbiguous(data: EnrollManagerData): string[] {
+  return enrollManagers(data.settings)
+    .filter((p) => !p.email && mailsOfName(data, p.name.trim()).length > 1)
+    .map((p) => p.name.trim());
 }

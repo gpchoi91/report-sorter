@@ -370,7 +370,7 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
         {head}
         <div className={styles.empty}>
           <div className={styles.emptyIcon}>📮</div>
-          <p>보낸 회람이 없습니다. ✏️ 새 회람에서 보내 보세요.</p>
+          <p>보낸 회람이 없습니다. ✏️ 새 회람에서 보내 주세요.</p>
         </div>
       </div>
     );
@@ -394,9 +394,10 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
     if (!targets.length) return;
     const last = s.c.reminded && s.c.reminded.length ? s.c.reminded[s.c.reminded.length - 1] : '';
     const recent = !!last && Date.now() - new Date(last).getTime() < 60 * 60 * 1000;
-    const head = recent ? `1시간 안에 이미 다시 알렸습니다(${when(last)}). ` : '';
-    const long = targets.length > 30 ? ` 1분에 20명쯤 보내니 이 화면을 닫지 말고 기다려 주세요.` : '';
-    if (!(await ask(`${head}아직 확인하지 않은 ${targets.length}명께 1:1 채팅으로 다시 알릴까요?${long}`, `${targets.length}명께 다시 알리기`))) return;
+    const lines = [`아직 확인하지 않은 ${targets.length}명께 1:1 채팅으로 다시 알릴까요?`];
+    if (recent) lines.push(`• 1시간 안에 이미 다시 알렸습니다(${when(last)}).`);
+    if (targets.length > 30) lines.push('• 1분에 20명쯤 보내니 이 화면을 닫지 말고 기다려 주세요.');
+    if (!(await ask(lines.join('\n'), `${targets.length}명께 다시 알리기`))) return;
     setBusy(true);
     setMsg(undefined);
     const failed: string[] = [];
@@ -446,7 +447,7 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
   };
 
   const toggleClose = async (): Promise<void> => {
-    if (!s.c.closed && !(await ask(`'${s.c.title}' 회람을 마감할까요? 받은 선생님의 목록에서 빨간 점이 사라집니다. 다시 열 수 있습니다.`, '마감하기'))) return;
+    if (!s.c.closed && !(await ask(`'${s.c.title}' 회람을 마감할까요?\n• 받은 선생님의 목록에서 빨간 점이 사라집니다.\n• 다시 열 수 있습니다.`, '마감하기'))) return;
     setBusy(true);
     try {
       const want = !s.c.closed;
@@ -472,7 +473,7 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
   };
 
   const del = async (): Promise<void> => {
-    if (!(await ask(`'${s.c.title}' 회람을 지울까요? 첨부 파일과 확인 기록도 함께 지워지고 되돌릴 수 없습니다.`, '지우기'))) return;
+    if (!(await ask(`'${s.c.title}' 회람을 지울까요? 되돌릴 수 없습니다.\n• 첨부 파일과 확인 기록도 함께 지워집니다.`, '지우기'))) return;
     setBusy(true);
     try {
       await ctx.store.remove(s.c.id);
@@ -700,8 +701,15 @@ function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }
     if (!targets.length || !title.trim() || !body.trim()) return;
     if (
       !(await ask(
-        `${pastDue ? '확인 기한이 이미 지난 날짜입니다. ' : ''}'${title.trim()}' 회람을 ${targets.length}명께 보냅니다. 선생님마다 1:1 채팅으로 알림이 갑니다.${files.length ? ` 첨부 ${files.length}개.` : ''}`,
-        `${targets.length}명께 보내기`
+        [
+          `'${title.trim()}' 회람을 ${targets.length}명께 보낼까요?`,
+          '• 선생님마다 1:1 채팅으로 알림이 갑니다.',
+          files.length ? `• 첨부 ${files.length}개를 함께 보냅니다.` : '',
+          pastDue ? '• 확인 기한이 이미 지난 날짜입니다.' : ''
+        ]
+          .filter((x) => !!x)
+          .join('\n'),
+        pastDue ? `그래도 ${targets.length}명께 보내기` : `${targets.length}명께 보내기`
       ))
     )
       return;
@@ -857,7 +865,7 @@ function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }
             if (phase === 'edit') addFiles(e.dataTransfer.files);
           }}
         >
-          📎 첨부 파일을 끌어다 놓거나 눌러서 고르세요 (선택, 학교 사이트의 앱 설정 폴더에 저장)
+          📎 첨부 파일을 끌어다 놓거나 눌러서 골라 주세요 (선택, 학교 사이트의 앱 설정 폴더에 저장)
           <input
             ref={inputRef}
             type="file"

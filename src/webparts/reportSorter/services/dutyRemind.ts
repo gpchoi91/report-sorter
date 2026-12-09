@@ -139,6 +139,19 @@ export function notifyWindow(dates: string[], today: string, maxBefore: number =
   return out.sort();
 }
 
+/**
+ * 화면에 보일 알림 날: 목록에 실제로 걸린 날(NotifyDate)을 그대로 쓴다.
+ * 1.60까지 주말만 건너뛰어 건 알림은 지금 계산(쉬는 날도 건너뜀)과 날이 다를 수 있어서다. 걸린 날이 없으면 계산한 날.
+ */
+export function shownNotifyDays(items: { notifyDate: string }[], computed: string): string[] {
+  const out: string[] = [];
+  for (const x of items) {
+    const d = (x.notifyDate || '').slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(d) && out.indexOf(d) < 0) out.push(d);
+  }
+  return out.length ? out.sort() : [computed];
+}
+
 /** 예전에 만든 알림 목록에 나중에 생긴 열(NotifyTime·Body·SendError)이 없으면 더한다 */
 export async function ensureRemindColumns(graph: Graph, siteId: string, listId: string): Promise<void> {
   const cols = await graph.call<{ value: { name: string }[] }>('GET', `/sites/${siteId}/lists/${listId}/columns?$select=name`);
