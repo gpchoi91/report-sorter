@@ -1,5 +1,11 @@
 name: Deploy web version to GitHub Pages
 
+# 주소 두 개를 함께 배포한다.
+#  - 테스트: https://gpchoi91.github.io/report-sorter/staging/  ← main의 최신 코드(올리면 바로 바뀜)
+#  - 운영:   https://gpchoi91.github.io/report-sorter/          ← deploy/production-version 에 적힌 버전 태그(v1.2.3)
+# 운영 배포 = 태그를 만들고 deploy/production-version 을 그 태그로 바꿔 올리기.
+# 되돌리기 = deploy/production-version 을 이전 태그로 바꿔 올리기.
+
 on:
   push:
     branches: [main]
@@ -19,15 +25,43 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
+
+      - name: 운영 버전 읽기
+        id: prod
+        run: |
+          ref="$(tr -d '[:space:]' < deploy/production-version)"
+          git rev-parse --verify --quiet "refs/tags/$ref" > /dev/null || { echo "::error::운영 버전 태그 '$ref'가 없습니다"; exit 1; }
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "운영: $ref / 테스트: $(git rev-parse --short HEAD)"
+
       - run: npm ci
-      - run: npm run web:build
+      - name: 단위 테스트(실패하면 테스트·운영 모두 배포하지 않음)
+        run: npx heft test --clean
+      - name: 테스트 버전 만들기(main)
+        run: |
+          VITE_APP_ENV=test npm run web:build
+          mv web-dist "$RUNNER_TEMP/staging"
+
+      - name: 운영 버전 만들기(${{ steps.prod.outputs.ref }})
+        run: |
+          git worktree add "$RUNNER_TEMP/prod" "${{ steps.prod.outputs.ref }}"
+          cd "$RUNNER_TEMP/prod"
+          npm ci
+          npm run web:build
+          rm -rf web-dist/staging
+          cp -r "$RUNNER_TEMP/staging" web-dist/staging
+          echo "${{ steps.prod.outputs.ref }}" > web-dist/version.txt
+          echo "$(git -C "$GITHUB_WORKSPACE" rev-parse --short HEAD)" > web-dist/staging/version.txt
+
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: web-dist
+          path: ${{ runner.temp }}/prod/web-dist
   deploy:
     needs: build
     runs-on: ubuntu-latest

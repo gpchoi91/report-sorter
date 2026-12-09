@@ -1,0 +1,68 @@
+name: 운영 배포 / 되돌리기
+
+# GitHub › Actions › '운영 배포 / 되돌리기' › Run workflow
+#  - 버전 칸을 비우면: 지금 main(테스트 주소에서 확인한 버전, package.json 버전)을 운영에 올린다.
+#    처음 올리는 버전이면 v버전 태그를 만든다.
+#  - 버전 칸에 예전 버전(예: v1.57.1)을 넣으면: 운영을 그 버전으로 되돌린다.
+# 실제 배포는 deploy/production-version 을 바꾼 뒤 pages.yml이 한다.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '운영에 올릴 버전(비우면 지금 main 버전, 되돌릴 때는 예: v1.57.1)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: 버전 정하기·태그 만들기
+        id: v
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          want="$(echo "$INPUT_VERSION" | tr -d '[:space:]')"
+          pkg="v$(node -p "require('./package.json').version")"
+          if [ -z "$want" ]; then want="$pkg"; fi
+          case "$want" in v*) ;; *) want="v$want" ;; esac
+          if git rev-parse --verify --quiet "refs/tags/$want" > /dev/null; then
+            echo "기존 태그 $want 사용"
+          elif [ "$want" = "$pkg" ]; then
+            git tag "$want" HEAD
+            git push origin "refs/tags/$want"
+            echo "새 태그 $want = $(git rev-parse --short HEAD)"
+          else
+            echo "::error::태그 $want 가 없습니다. 있는 버전: $(git tag -l 'v*' --sort=-v:refname | head -10 | tr '\n' ' ')"
+            exit 1
+          fi
+          echo "version=$want" >> "$GITHUB_OUTPUT"
+      - name: 운영 버전 기록
+        run: |
+          v="${{ steps.v.outputs.version }}"
+          if [ "$(tr -d '[:space:]' < deploy/production-version)" = "$v" ]; then
+            echo "이미 운영 버전이 $v 입니다. 다시 배포만 합니다."
+          else
+            echo "$v" > deploy/production-version
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -am "운영 배포: $v"
+            git push origin HEAD:main
+          fi
+      - name: 배포 시작
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --ref main

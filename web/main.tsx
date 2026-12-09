@@ -3,11 +3,53 @@ import { createRoot } from 'react-dom/client';
 import { DefaultButton, initializeIcons, MessageBar, MessageBarType, PrimaryButton, Spinner } from '@fluentui/react';
 import ReportSorter from '../src/webparts/reportSorter/components/ReportSorter';
 import { Graph } from '../src/webparts/reportSorter/services/graph';
-import { DEFAULT_CONFIG } from '../src/webparts/reportSorter/services/config';
+import { DEFAULT_CONFIG, IAppConfig } from '../src/webparts/reportSorter/services/config';
+import { envName, isTestEnv, setAppEnv } from '../src/webparts/reportSorter/services/env';
+import { APP_VERSION } from '../src/webparts/reportSorter/services/version';
+import { IGuardLog, guardLogs, onGuardLog } from '../src/webparts/reportSorter/services/testGuard';
 import { app, nestedAppAuth } from '@microsoft/teams-js';
 import { MsalTokenProvider, initTeams, loadWebConfig, loginErrorText } from './auth';
 
-const WEB_URL = 'https://gpchoi91.github.io/report-sorter/';
+// 테스트 주소(…/staging/)는 VITE_APP_ENV=test 로 빌드한다(.github/workflows/pages.yml)
+setAppEnv(import.meta.env.VITE_APP_ENV === 'test' ? 'test' : 'production');
+if (isTestEnv()) document.title = `[테스트] ${document.title}`;
+
+/** 이 환경의 주소(운영: …/report-sorter/, 테스트: …/report-sorter/staging/) */
+const WEB_URL = new URL('./', window.location.href).href.split('?')[0];
+
+/** 테스트 환경은 보고서 폴더·예약 알림 목록을 (테스트) 이름으로 따로 쓴다 */
+const CONFIG: IAppConfig = isTestEnv()
+  ? { ...DEFAULT_CONFIG, rootFolder: envName(DEFAULT_CONFIG.rootFolder), remindListName: envName('예약 알림') }
+  : DEFAULT_CONFIG;
+
+const KIND_TEXT: Record<IGuardLog['kind'], string> = { redirect: '나에게로', blocked: '막음', skipped: '건너뜀' };
+
+/** 테스트 환경 표시 띠: 무엇을 나에게 돌렸는지·막았는지 보여 준다 */
+function TestBanner(): React.ReactElement | null {
+  const [list, setList] = React.useState<IGuardLog[]>(guardLogs());
+  const [open, setOpen] = React.useState(false);
+  React.useEffect(() => onGuardLog(setList), []);
+  if (!isTestEnv()) return null;
+  return (
+    <div style={{ background: '#fff4ce', color: '#3b2f00', borderBottom: '2px solid #c19c00', padding: '6px 12px', fontSize: 13 }}>
+      <b>🧪 테스트 환경</b> v{APP_VERSION} · 채팅·채널 알림은 &apos;나와의 채팅&apos;으로만 가고, 저장은 이름에 (테스트)가 붙은 폴더·목록에만 해요. 운영
+      파일은 읽기만 해요.{' '}
+      <button type="button" onClick={() => setOpen(!open)} style={{ marginLeft: 4 }}>
+        기록 {list.length}건 {open ? '닫기' : '보기'}
+      </button>
+      {open && (
+        <ul style={{ margin: '6px 0 0', paddingLeft: 18, maxHeight: 200, overflowY: 'auto' }}>
+          {list.length === 0 && <li>아직 없어요.</li>}
+          {list.map((l, i) => (
+            <li key={i}>
+              {new Date(l.at).toLocaleTimeString('ko-KR')} · [{KIND_TEXT[l.kind]}] {l.what}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
 
 initializeIcons();
 
@@ -93,7 +135,12 @@ function App(): React.ReactElement {
         <PrimaryButton text="로그인" onClick={login} />
       </div>
     );
-  return <ReportSorter graph={graph!} config={DEFAULT_CONFIG} isDarkTheme={dark} appLink={appLink} initialFeature={initialFeature} />;
+  return <ReportSorter graph={graph!} config={CONFIG} isDarkTheme={dark} appLink={appLink} initialFeature={initialFeature} />;
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(
+  <>
+    <TestBanner />
+    <App />
+  </>
+);

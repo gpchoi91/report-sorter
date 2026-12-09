@@ -1,4 +1,6 @@
 import { IChatImage, hostedContents, imageTags } from './chatImage';
+import { isTestEnv } from './env';
+import { TestGuard } from './testGuard';
 /** SPFx의 AadTokenProvider, 웹 버전의 MSAL 래퍼 모두 이 모양을 따른다 */
 export interface ITokenProvider {
   getToken(resource: string): Promise<string>;
@@ -72,7 +74,15 @@ export const COPILOT_SCOPES = [
 ];
 
 export class Graph {
+  /** 테스트 환경에서 쓰기 호출을 거르는 안전장치(처음 쓸 때 만든다) */
+  private guard: TestGuard | undefined;
+
   constructor(private tokenProvider: ITokenProvider) {}
+
+  private testGuard(): TestGuard {
+    if (!this.guard) this.guard = new TestGuard((p) => this.call('GET', p));
+    return this.guard;
+  }
 
   private async token(scopes?: string[]): Promise<string> {
     if (scopes && this.tokenProvider.getTokenFor) return this.tokenProvider.getTokenFor(scopes);
@@ -84,6 +94,7 @@ export class Graph {
    * 웹 버전은 Entra 앱에 SharePoint 위임 권한 AllSites.FullControl(관리자 동의)이 있어야 한다.
    */
   public async sp<T>(siteUrl: string, method: string, path: string, body?: unknown, extra?: Record<string, string>): Promise<T> {
+    if (isTestEnv() && method.toUpperCase() !== 'GET') await this.testGuard().checkSp(method, path, (p) => this.sp(siteUrl, 'GET', p));
     const origin = new URL(siteUrl).origin;
     const token = this.tokenProvider.getTokenFor
       ? await this.tokenProvider.getTokenFor([`${origin}/AllSites.FullControl`])
@@ -136,7 +147,13 @@ export class Graph {
     /** 파일 내용처럼 JSON이어도 그대로(ArrayBuffer) 받기 */
     raw?: boolean
   ): Promise<T> {
-    const url = path.indexOf('https://') === 0 ? path : GRAPH + path;
+    let url = path.indexOf('https://') === 0 ? path : GRAPH + path;
+    if (isTestEnv() && method.toUpperCase() !== 'GET') {
+      const g = await this.testGuard().check(method, url, body);
+      if (g.kind === 'fake') return g.value as T;
+      url = g.url;
+      body = g.body;
+    }
     const init: RequestInit = {
       method,
       headers: {

@@ -1,0 +1,241 @@
+/**
+ * 테스트 환경 안전장치.
+ * 테스트 주소(…/staging/)로 연 앱은 Graph·SharePoint에 '쓰는' 호출을 모두 여기서 거른다.
+ *  - 채팅·채널 메시지: 받는 사람 대신 '나와의 채팅(48:notes)'으로 보낸다(이름에 (테스트)가 붙은 채널은 그대로)
+ *  - Outlook 모임: 초대 받는 분을 빼고 내 일정에만 만든다
+ *  - 파일·폴더·엑셀·목록: 경로나 이름에 (테스트)가 있는 곳, 내 OneDrive만 고친다. 나머지는 막는다(운영 파일 보호)
+ *  - 반응·메시지 지우기처럼 실제 대화를 건드리는 것은 하지 않고 넘어간다
+ */
+import { TEST_MARK } from './env';
+
+export const SELF_CHAT = '48:notes';
+
+const GRAPH_ROOT = /^https:\/\/graph\.microsoft\.com\/(v1\.0|beta)/;
+
+export interface IGuardLog {
+  at: string;
+  kind: 'redirect' | 'blocked' | 'skipped';
+  what: string;
+}
+
+const logs: IGuardLog[] = [];
+const listeners: ((l: IGuardLog[]) => void)[] = [];
+
+function addLog(kind: IGuardLog['kind'], what: string): void {
+  logs.unshift({ at: new Date().toISOString(), kind, what });
+  if (logs.length > 200) logs.pop();
+  listeners.forEach((f) => f(logs.slice()));
+}
+
+export function guardLogs(): IGuardLog[] {
+  return logs.slice();
+}
+
+export function onGuardLog(fn: (l: IGuardLog[]) => void): () => void {
+  listeners.push(fn);
+  return () => {
+    const i = listeners.indexOf(fn);
+    if (i >= 0) listeners.splice(i, 1);
+  };
+}
+
+/** 테스트 환경이 막은 호출(403) */
+export class TestGuardError extends Error {
+  public status = 403;
+  public code = 'testGuard';
+  constructor(what: string) {
+    super(`테스트 환경이라 운영 자료(${what})는 바꾸지 않았습니다. 이름에 ${TEST_MARK}가 붙은 폴더·목록·채널에서만 시험할 수 있어요.`);
+    Object.setPrototypeOf(this, TestGuardError.prototype);
+    this.name = 'TestGuardError';
+  }
+}
+
+export type GuardResult = { kind: 'pass'; url: string; body?: unknown } | { kind: 'fake'; value: unknown };
+
+/** 쓰기 판단에 필요한 읽기(GET) */
+export type GuardGet = <T>(urlOrPath: string) => Promise<T>;
+
+const hasMark = (s: string | undefined): boolean => !!s && s.indexOf(TEST_MARK) >= 0;
+
+function decode(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
+/** 메시지 본문 앞에 '[테스트] 원래 받는 곳'을 붙이고, 채팅에서 못 쓰는 것(제목·채널 멘션)을 뺀다 */
+export function toSelfMessage(body: unknown, target: string): unknown {
+  const src = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+  // replyWithQuote는 replyMessage 안에 본문이 있다
+  const msg = { ...((src.replyMessage as Record<string, unknown>) || src) };
+  const b = (msg.body as { contentType?: string; content?: string }) || { contentType: 'html', content: '' };
+  let content = b.content || '';
+  const subject = typeof msg.subject === 'string' && msg.subject ? msg.subject : '';
+  if (Array.isArray(msg.mentions)) {
+    content = content.replace(/<at id="?\d+"?>([\s\S]*?)<\/at>/g, '@$1');
+    delete msg.mentions;
+  }
+  delete msg.subject;
+  const head = `🧪 [테스트] 원래 받는 곳: ${target}${subject ? ` · 제목: ${subject}` : ''}`;
+  const html = (b.contentType || 'html').toLowerCase() === 'html';
+  msg.body = {
+    contentType: html ? 'html' : 'text',
+    content: html ? `<p><b>${head.replace(/</g, '&lt;')}</b></p>${content}` : `${head}\n${content}`
+  };
+  return msg;
+}
+
+export class TestGuard {
+  private itemOk: { [key: string]: boolean } = {};
+  private listOk: { [key: string]: boolean } = {};
+  private channelName: { [key: string]: string } = {};
+  private myDrive: Promise<string> | undefined;
+
+  constructor(private get: GuardGet) {}
+
+  private async isMyDrive(driveId: string): Promise<boolean> {
+    if (!this.myDrive) this.myDrive = this.get<{ id: string }>('/me/drive?$select=id').then((d) => d.id).catch(() => '');
+    return (await this.myDrive) === driveId;
+  }
+
+  private async itemMarked(driveId: string, itemId: string): Promise<boolean> {
+    const key = `${driveId}/${itemId}`;
+    if (this.itemOk[key] === undefined) {
+      try {
+        const it = await this.get<{ name?: string; parentReference?: { path?: string } }>(
+          `/drives/${driveId}/items/${itemId}?$select=name,parentReference`
+        );
+        this.itemOk[key] = hasMark(`${decode((it.parentReference && it.parentReference.path) || '')}/${it.name || ''}`);
+      } catch {
+        return false;
+      }
+    }
+    return this.itemOk[key];
+  }
+
+  private async listMarked(siteId: string, list: string): Promise<boolean> {
+    const key = `${siteId}/${list}`;
+    if (this.listOk[key] === undefined) {
+      if (hasMark(decode(list))) return (this.listOk[key] = true);
+      try {
+        const l = await this.get<{ displayName?: string }>(`/sites/${siteId}/lists/${list}?$select=displayName`);
+        this.listOk[key] = hasMark(l.displayName);
+      } catch {
+        return false;
+      }
+    }
+    return this.listOk[key];
+  }
+
+  private selfMessage(body: unknown, target: string): GuardResult {
+    addLog('redirect', `메시지 → 나와의 채팅 (원래: ${target})`);
+    return { kind: 'pass', url: `https://graph.microsoft.com/v1.0/chats/${encodeURIComponent(SELF_CHAT)}/messages`, body: toSelfMessage(body, target) };
+  }
+
+  private block(what: string): never {
+    addLog('blocked', what);
+    throw new TestGuardError(what);
+  }
+
+  /** Graph 쓰기 호출 하나를 판단한다(GET은 부르지 않는다) */
+  public async check(method: string, url: string, body?: unknown): Promise<GuardResult> {
+    const m = method.toUpperCase();
+    const pass: GuardResult = { kind: 'pass', url, body };
+    // 업로드 세션 주소(SharePoint) 같은 Graph 밖 주소: 세션을 만들 때 이미 걸렀다
+    if (!GRAPH_ROOT.test(url)) return pass;
+    const full = url.replace(GRAPH_ROOT, '');
+    const path = full.split('?')[0];
+    const seg = path.split('/').filter((x) => x);
+    const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+
+    // Copilot 대화, 일정 비어 있는 시간 묻기 같은 '읽기용 POST'
+    if (seg[0] === 'copilot' || /\/calendar\/getSchedule$/.test(path)) return pass;
+
+    // ---- 채팅 ----
+    if (m === 'POST' && path === '/chats') {
+      addLog('redirect', '채팅방 만들기 → 나와의 채팅');
+      return { kind: 'fake', value: { id: SELF_CHAT } };
+    }
+    const chatAt = seg[0] === 'chats' ? 1 : seg[0] === 'users' && seg[2] === 'chats' ? 3 : seg[0] === 'me' && seg[1] === 'chats' ? 2 : -1;
+    if (chatAt >= 0) {
+      const chatId = decode(seg[chatAt] || '');
+      if (chatId === SELF_CHAT) return pass;
+      const rest = seg.slice(chatAt + 1).join('/');
+      if (m === 'POST' && (rest === 'messages' || rest === 'messages/replyWithQuote')) return this.selfMessage(body, `채팅 ${chatId}`);
+      addLog('skipped', `실제 채팅의 ${rest || '설정'} 바꾸기는 하지 않음`);
+      return { kind: 'fake', value: undefined };
+    }
+
+    // ---- 채널 ----
+    if (seg[0] === 'teams' && seg[2] === 'channels' && seg[4] === 'messages') {
+      const key = `${seg[1]}/${seg[3]}`;
+      if (this.channelName[key] === undefined) {
+        this.channelName[key] = await this.get<{ displayName?: string }>(`/teams/${seg[1]}/channels/${seg[3]}?$select=displayName`)
+          .then((c) => c.displayName || '')
+          .catch(() => '');
+      }
+      const name = this.channelName[key];
+      if (hasMark(name)) return pass;
+      if (m === 'POST' && (seg.length === 5 || seg[6] === 'replies')) return this.selfMessage(body, `채널 ${name || seg[3]}`);
+      addLog('skipped', `실제 채널(${name || seg[3]}) 메시지 바꾸기는 하지 않음`);
+      return { kind: 'fake', value: undefined };
+    }
+
+    // ---- 일정(모임 초대) ----
+    if ((seg[0] === 'me' || seg[0] === 'users') && path.indexOf('/events') >= 0) {
+      if (m === 'POST' && Array.isArray(b.attendees) && b.attendees.length) {
+        addLog('redirect', `모임 초대 ${b.attendees.length}명 → 초대 없이 내 일정에만`);
+        return { kind: 'pass', url, body: { ...b, attendees: [] } };
+      }
+      return pass;
+    }
+
+    // ---- 내 OneDrive ----
+    if (seg[0] === 'me' && seg[1] === 'drive') return pass;
+
+    // ---- 파일·폴더·엑셀 ----
+    if (seg[0] === 'drives') {
+      const driveId = seg[1];
+      if (await this.isMyDrive(driveId)) return pass;
+      // root:/경로: 또는 items/{id}:/경로:
+      const colon = decode(full.split('?')[0]).match(/:(\/[^:]*):?/);
+      if (colon && hasMark(colon[1])) return pass;
+      // 이름에 (테스트)를 붙인 새 폴더
+      if (m === 'POST' && /\/children$/.test(path) && hasMark(typeof b.name === 'string' ? b.name : '')) return pass;
+      if (seg[2] === 'items' && seg[3]) {
+        const itemId = decode(seg[3]).split(':')[0];
+        if (await this.itemMarked(driveId, itemId)) return pass;
+      }
+      return this.block(colon ? colon[1] : '공유 문서의 파일');
+    }
+
+    // ---- SharePoint 목록 ----
+    if (seg[0] === 'sites' && seg[2] === 'lists') {
+      if (seg.length === 3) return hasMark(typeof b.displayName === 'string' ? b.displayName : '') ? pass : this.block(`목록 만들기 '${b.displayName || ''}'`);
+      if (await this.listMarked(seg[1], seg[3])) return pass;
+      return this.block('SharePoint 목록');
+    }
+
+    return this.block(`${m} ${path}`);
+  }
+
+  /** SharePoint REST 쓰기 판단: (테스트) 파일의 권한, (테스트) 목록만 */
+  public async checkSp(method: string, path: string, spGet: GuardGet): Promise<void> {
+    if (method.toUpperCase() === 'GET') return;
+    const item = path.match(/^web\/lists\(guid'([^']+)'\)\/items\((\d+)\)/);
+    if (item) {
+      const r = await spGet<{ FileRef?: string }>(`web/lists(guid'${item[1]}')/items(${item[2]})?$select=FileRef`).catch(() => undefined);
+      if (r && hasMark(r.FileRef)) return;
+      this.block((r && r.FileRef) || '공유 문서의 파일 권한');
+    }
+    const list = path.match(/^web\/lists\(guid'([^']+)'\)$/);
+    if (list) {
+      const r = await spGet<{ Title?: string }>(`web/lists(guid'${list[1]}')?$select=Title`).catch(() => undefined);
+      if (r && hasMark(r.Title)) return;
+      this.block(`목록 '${(r && r.Title) || ''}'`);
+    }
+    this.block(`SharePoint ${path}`);
+  }
+}

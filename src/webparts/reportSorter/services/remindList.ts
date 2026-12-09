@@ -1,9 +1,12 @@
 import { Graph } from './graph';
 import { IAppConfig } from './config';
+import { isTestEnv } from './env';
 import { REMIND_COLUMNS, REMIND_LIST, OLD_REMIND_LISTS } from './classChange';
 
 /** 찾아볼 목록 이름: 설정 이름 → '예약 알림' → 예전 이름('수업변경 알림'). 목록 이름을 바꾸기 전·후 모두 찾는다 */
 function names(cfg: IAppConfig): string[] {
+  // 테스트 환경은 테스트 목록만(운영 '예약 알림'에 넣으면 흐름이 실제로 보낸다)
+  if (isTestEnv() && cfg.remindListName) return [cfg.remindListName];
   const out: string[] = [];
   [cfg.remindListName, REMIND_LIST].concat(OLD_REMIND_LISTS).forEach((n) => n && out.indexOf(n) < 0 && out.push(n));
   return out;

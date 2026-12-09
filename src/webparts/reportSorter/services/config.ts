@@ -8,6 +8,7 @@ import { initAudit } from './audit';
 import { ITexts } from './guides';
 import { INeisSettings } from './neis';
 import { ISchoolCalSettings } from './schoolCal';
+import { envName, isTestEnv } from './env';
 
 export interface IAppConfig {
   /** 보고서를 저장할 사이트 */
@@ -176,14 +177,36 @@ export interface ITeacherSource {
 export const SETTINGS_FOLDER = '00. 앱 설정';
 export const SETTINGS_FILE = '편의 기능 설정.json';
 
+/** 이 환경의 앱 설정 폴더 이름(테스트 환경은 '00. 앱 설정(테스트)') */
+export function settingsFolderName(): string {
+  return envName(SETTINGS_FOLDER);
+}
+
+/** 테스트 환경을 처음 열 때: 운영 설정 파일을 테스트 설정 폴더로 한 번 복사한다(그 뒤로는 따로 움직임) */
+async function copyProductionSettings(graph: Graph, parent: { driveId: string; id: string }, testFolderId: string): Promise<void> {
+  try {
+    const prod = await graph.childAt(parent.driveId, parent.id, SETTINGS_FOLDER);
+    if (!prod) return;
+    const prev = await readJson<IAppSettings>(graph, { driveId: parent.driveId, folderId: prod.id }, SETTINGS_FILE).catch(() => undefined);
+    if (prev) await writeJson(graph, { driveId: parent.driveId, folderId: testFolderId }, SETTINGS_FILE, prev);
+  } catch {
+    /* 복사하지 못하면 빈 설정으로 시작 */
+  }
+}
+
 /** 앱 설정 폴더 찾기: 공유 링크 폴더 안 '00. 앱 설정'(없으면 예전 위치에서 옮기거나 새로 만듦). 실패하면 예전 위치 */
 async function findSettingsFolder(graph: Graph, cfg: IAppConfig, driveId: string): Promise<IStoreLocation> {
-  const oldPath = `${cfg.rootFolder}/${SETTINGS_FOLDER}`;
+  const folderName = settingsFolderName();
+  const oldPath = `${cfg.rootFolder}/${folderName}`;
   const shareUrl = cfg.settingsParentUrl !== undefined ? cfg.settingsParentUrl : DEFAULT_CONFIG.settingsParentUrl;
   if (shareUrl) {
     try {
       const parent = await graph.resolveShare(shareUrl);
-      let f = await graph.childAt(parent.driveId, parent.id, SETTINGS_FOLDER);
+      let f = await graph.childAt(parent.driveId, parent.id, folderName);
+      if (!f && isTestEnv()) {
+        f = await graph.createFolderIn(parent.driveId, parent.id, folderName);
+        await copyProductionSettings(graph, parent, f.id);
+      }
       if (!f) {
         const old = await graph.getItemByPath(driveId, oldPath).catch(() => undefined);
         if (old) {
@@ -194,7 +217,7 @@ async function findSettingsFolder(graph: Graph, cfg: IAppConfig, driveId: string
           }
         }
         if (!f) {
-          f = await graph.createFolderIn(parent.driveId, parent.id, SETTINGS_FOLDER);
+          f = await graph.createFolderIn(parent.driveId, parent.id, folderName);
           const prev = old ? await readJson<IAppSettings>(graph, { driveId, path: oldPath }, SETTINGS_FILE).catch(() => undefined) : undefined;
           if (prev) await writeJson(graph, { driveId: parent.driveId, folderId: f.id }, SETTINGS_FILE, prev);
         }
