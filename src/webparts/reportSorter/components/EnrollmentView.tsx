@@ -1153,7 +1153,7 @@ function EnrollChatNotify(props: IProps & { entries: IEnrollEntry[] }): React.Re
       .then(setTeachers)
       .catch(() => setTeachers([]));
   }, [open]);
-  const list = enrollRecipients(entries, data.homerooms, data.timetable, homonymLinks(data.settings));
+  const list = enrollRecipients(entries, data.homerooms, data.timetable, homonymLinks(data.settings), teachers && teachers.length ? teachers : undefined);
   const hom = appHomonyms(data);
   /** 이름(·이메일)으로 학교 계정 찾기: 이메일이 있으면 그것, 없으면 이름이 한 분만 맞을 때(같은 이름 선생님인데 누구인지 모르면 찾지 않음) */
   const resolve = (r: IEnrollRecipient): ITeacher | undefined => {

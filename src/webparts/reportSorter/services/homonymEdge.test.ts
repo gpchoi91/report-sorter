@@ -517,11 +517,18 @@ describe('1회차 X팀 핵심 원칙: 권한은 엄격하게(I1·C3·I6)', () =>
     const w2 = resolveMyName(meK, [], withMail, links);
     expect(myClasses(withMail, meK, undefined, w2).map((h) => `${h.grade}-${h.cls}`)).toEqual(['1-9', '2-2']);
   });
-  it('괄호 이름만 적힌 담임 줄(이메일 없음)은 내가 그 괄호 이름으로 확인됐을 때만 내 반(2회차 C2), 다른 이름은 아님', () => {
+  it('괄호 이름만 적힌 담임 줄(이메일 없음): 같은 이름이 둘 이상이면 확인됐을 때만, 한 분뿐이면 예전처럼 내 반(2회차 C2)', () => {
     const me = { displayName: '홍길동', mail: 'h@x' };
-    // 확인 안 됨: 열지 않고 안내
-    expect(myClasses(rows, me).map((h) => h.cls)).toEqual([]);
-    expect(homonymDeniedClasses(rows, resolveMyName(me, [], rows)).map((h) => h.cls)).toEqual([3]);
+    // 같은 이름이 어디에도 없으면 이름으로 인정
+    expect(myClasses(rows, me).map((h) => h.cls)).toEqual([3]);
+    expect(homonymDeniedClasses(rows, resolveMyName(me, [], rows)).map((h) => h.cls)).toEqual([]);
+    // 학교 계정 목록에 홍길동이 둘이면 확인 전까지 열지 않고 안내
+    const two = resolveMyName(me, [], rows, [], [], { accounts: [{ name: '홍길동', email: 'h@x' }, { name: '홍길동', email: 'h2@x' }] });
+    expect(two.homonyms).toContain('홍길동');
+    expect(myClasses(rows, me, undefined, two).map((h) => h.cls)).toEqual([]);
+    expect(homonymDeniedClasses(rows, two).map((h) => h.cls)).toEqual([3]);
+    // 내 확인된 괄호 이름이 다르면 다른 분
+    expect(isMeStrict('홍길동(담임)', resolveMyName({ displayName: '홍길동(영어)', mail: 'h@x' }, [], rows))).toBe(false);
     // 연결표·계정 표시 이름의 괄호로 확인되면 내 반
     expect(myClasses(rows, me, undefined, resolveMyName(me, [], rows, [{ name: '홍길동(담임)', email: 'h@x' }])).map((h) => h.cls)).toEqual([3]);
     expect(myClasses(rows, { displayName: '홍길동(담임)', mail: 'h@x' }).map((h) => h.cls)).toEqual([3]);
@@ -718,14 +725,18 @@ describe('2회차 X팀: 권한 판정은 어느 근거로든 같은 이름이면
     // 같은 이름 근거가 없으면 예전 그대로
     expect(isClassChangeManager(cfg, plain as never, '김영수', managerWho(plain as never, { accounts: accounts.slice(0, 1) }))).toBe(true);
   });
-  it('담임 명단에 한 분만 괄호로 적히고 이메일이 없으면 그 괄호 이름으로 확인된 분에게만 반이 열린다(C2)', () => {
+  it('담임 명단에 한 분만 괄호로 적히고 이메일이 없으면: 같은 이름이 둘 이상일 때는 그 괄호 이름으로 확인된 분에게만 반이 열린다(C2)', () => {
     const rows: IHomeroom[] = [{ grade: 1, cls: 3, teacherName: '김영수(국어)' }];
     const tt = { courses: [{ teacher: '김영수' }] } as never;
     const links = [{ name: '김영수(수학)', email: 'math@x' }];
     const mathWho = permissionWho({ homerooms: rows, timetable: tt, settings: { homonyms: links } as never, me: meOf('math@x') });
     expect(myClasses(rows, meOf('math@x'), undefined, mathWho)).toEqual([]);
-    // 연결 없는 김영수: 열지 않고 안내
-    const noneWho = permissionWho({ homerooms: rows, timetable: tt, settings: {} as never, me: meOf('x@x') });
+    // 같은 이름 근거가 하나도 없으면(연결표·계정 목록에 다른 김영수 없음) 예전처럼 이름으로 열린다
+    const soloWho = permissionWho({ homerooms: rows, timetable: tt, settings: {} as never, me: meOf('x@x') });
+    expect(myClasses(rows, meOf('x@x'), undefined, soloWho).map((h) => h.cls)).toEqual([3]);
+    // 학교 계정 목록에 김영수가 둘이면 확인 전까지 열지 않고 안내
+    const accounts = [{ name: '김영수', email: 'x@x' }, { name: '김영수', email: 'y@x' }];
+    const noneWho = permissionWho({ homerooms: rows, timetable: tt, settings: {} as never, me: meOf('x@x') }, { accounts });
     expect(myClasses(rows, meOf('x@x'), undefined, noneWho)).toEqual([]);
     expect(homonymDeniedClasses(rows, noneWho).map((h) => h.cls)).toEqual([3]);
     // 국어 선생님이 연결표로 확인되면 열린다

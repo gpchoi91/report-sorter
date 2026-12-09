@@ -506,7 +506,11 @@ export function isMeStrict(entryName: string, me: IMyName, homonyms: string[] = 
     // 괄호 이름 항목은 내 계정이 그 괄호 이름으로 확인됐을 때만(C2: 한 분만 괄호로 적힌 담임 줄이 다른 김영수에게 열리지 않게)
     const key = `${base}(${parts[0].paren})`;
     if ((me.confirmed || []).indexOf(key) >= 0) return true;
-    return homonyms.indexOf(base) >= 0 && !me.unknown && myNames(me).some((n) => nameKey(n) === key);
+    if (homonyms.indexOf(base) < 0) {
+      // 어느 근거로도 같은 이름이 둘이 아니면(학교 계정 목록 포함) 예전처럼 이름으로 인정. 단 내 확인된 괄호 이름이 다르면 다른 분
+      return !(me.confirmed || []).some((c) => nameBase(c) === base);
+    }
+    return !me.unknown && myNames(me).some((n) => nameKey(n) === key);
   }
   return homonyms.indexOf(base) < 0;
 }
@@ -523,7 +527,7 @@ function identified(me: IMyName): boolean {
 export function deniedByHomonym(entryName: string, me: IMyName, homonyms: string[] = me.homonyms): boolean {
   const parts = partsOf(entryName);
   if (parts.length !== 1 || parts[0].base !== nameBase(me.base)) return false;
-  if (parts[0].paren) return !identified(me);
+  if (parts[0].paren) return homonyms.indexOf(parts[0].base) >= 0 && !identified(me);
   return homonyms.indexOf(parts[0].base) >= 0;
 }
 
