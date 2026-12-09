@@ -84,6 +84,8 @@ import {
   claimInfo,
   claimWaitText,
   requestProgress,
+  requestCells,
+  autoFinishBlock,
   ApplyState,
   removableRequest,
   homonymAmbiguous,
@@ -434,8 +436,15 @@ function MineTab(ctx: ICtx): React.ReactElement {
   const tick = useMinuteTick();
   const [busyId, setBusyId] = React.useState<string | undefined>();
   useLeaveGuard(!!busyId);
-  // 내 기기에서 돌던 자동 허락이 멈춘 요청: 자동 허락이 아직 켜져 있으면 내가 마무리할 수 있다
-  const canFinish = (r: IDutyRequest): boolean => r.status === '처리 중' && r.by === AUTO_BY && claimStale(r, tick) && autoAcceptOn(ctx.data.settings, (kindOf(r.kind) || { key: '' }).key);
+  // 내 기기에서 돌던 자동 허락이 멈춘 요청: 처음 자동 허락과 같은 조건(설정·날짜·겹침·두 자리)이 맞으면 내가 마무리할 수 있다
+  const stuckAuto = (r: IDutyRequest): boolean => r.status === '처리 중' && r.by === AUTO_BY && claimStale(r, tick);
+  const finishBlock = (r: IDutyRequest): string => autoFinishBlock(r, book.days, book.requests, ctx.data.settings, today);
+  const canFinish = (r: IDutyRequest): boolean => stuckAuto(r) && !finishBlock(r);
+  /** 마무리할 수 없는 멈춘 자동 허락의 이유 안내(없으면 '') */
+  const blockLine = (r: IDutyRequest): string => {
+    const why = stuckAuto(r) ? finishBlock(r) : '';
+    return why ? `자동 허락으로 마무리할 수 없습니다: ${why} [요청 취소]를 눌러 주세요.` : '';
+  };
   /** 처리 중(아직 멈추기 전) 요청의 안내 */
   const waitLine = (r: IDutyRequest): string => {
     const who = r.by === AUTO_BY ? '자동 허락이' : `${r.by} 선생님이`;
@@ -444,10 +453,21 @@ function MineTab(ctx: ICtx): React.ReactElement {
   };
 
   const finish = async (r: IDutyRequest): Promise<void> => {
-    if (!(await ask(`${dayLabel(r.date)} ${r.kind} 변경 요청을 자동 허락으로 마무리할까요?\n• 당번표에서 아직 안 바뀐 칸을 마저 바꾸고, 바뀐 선생님께 채팅으로 알립니다.`, '마무리'))) return;
+    if (!(await ask(`${dayLabel(r.date)} ${r.kind} 변경 요청을 자동 허락으로 마무리할까요?\n• 당번표에서 아직 안 바뀐 칸을 마저 바꾸고, 바뀐 선생님께 채팅으로 알립니다.`, '수락 마무리', { cancelText: '닫기' }))) return;
     setBusyId(r.id);
     try {
-      const done = await ctx.store.accept(r, AUTO_BY, now(), '');
+      // 처음 자동 허락과 같은 조건을 최신 설정·요청·당번표로 다시 본다. 안 맞으면 마무리하지 않고 [요청 취소] 안내
+      const latest = await peekSettings(ctx.graph, ctx.data.settingsLoc).catch(() => undefined);
+      await ctx.store.load();
+      const cur = ctx.store.book || book;
+      const r2 = cur.requests.find((x) => x.id === r.id) || r;
+      const why = autoFinishBlock(r2, cur.days, cur.requests, latest || ctx.data.settings, today);
+      if (why) {
+        setMsg({ ok: false, text: `자동 허락으로 마무리할 수 없습니다: ${why} [요청 취소]를 눌러 주세요.` });
+        ctx.refresh();
+        return;
+      }
+      const done = await ctx.store.accept(r2, AUTO_BY, now(), '');
       audit('duty', '변경 자동 허락(마무리)');
       setMsg({ ok: true, text: await notifyAutoDone(ctx, done, dutyManagers(ctx.data.settings, (kindOf(r.kind) || { key: '' }).key)) });
       ctx.refresh();
@@ -462,13 +482,18 @@ function MineTab(ctx: ICtx): React.ReactElement {
   const cancel = async (r: IDutyRequest): Promise<void> => {
     const stuck = r.status === '처리 중' && claimStale(r);
     const lines = [`${dayLabel(r.date)} ${r.kind} 변경 요청을 취소할까요?`];
-    if (stuck) lines.push('• 처리가 멈춘 요청입니다. 이 요청으로 바뀐 당번표 칸은 원래대로 되돌린 뒤 취소합니다.');
+    if (stuck)
+      lines.push(
+        hasUnknown(r, book.days)
+          ? '• 처리가 멈춘 요청입니다. 바뀐 칸을 알 수 없어 당번표는 그대로 두고 취소합니다.'
+          : '• 처리가 멈춘 요청입니다. 이 요청으로 바뀐 당번표 칸은 원래대로 되돌린 뒤 취소합니다.'
+      );
     if (!(await ask(lines.join('\n'), '요청 취소하기', { cancelText: '닫기' }))) return;
     setBusyId(r.id);
     try {
       const done = await ctx.store.cancel(r, myName, now());
       audit('duty', '변경 요청 취소');
-      setMsg({ ok: true, text: done.reverted ? '당번표를 원래대로 되돌리고 요청을 취소했습니다.' : '요청을 취소했습니다.' });
+      setMsg({ ok: !done.checkDates, text: closedText('요청을 취소했습니다.', done) });
       ctx.refresh();
     } catch (e) {
       setMsg({ ok: false, text: friendlyError(e) });
@@ -524,8 +549,8 @@ function MineTab(ctx: ICtx): React.ReactElement {
                       <>
                         {statusTag(p.status, p, tick)}{' '}
                         {canFinish(p) && (
-                          <button type="button" className={styles.dutyBtn} disabled={!!busyId} onClick={() => finish(p)}>
-                            마무리
+                          <button type="button" className={styles.dutyBtn} disabled={!!busyId} onClick={() => finish(p)} title="멈춘 자동 허락을 마저 처리합니다">
+                            수락 마무리
                           </button>
                         )}
                         {(p.status === '대기' || claimStale(p, tick)) && (
@@ -541,6 +566,11 @@ function MineTab(ctx: ICtx): React.ReactElement {
                     )}
                   </span>
                 </div>
+                {p && blockLine(p) && (
+                  <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+                    {blockLine(p)}
+                  </MessageBar>
+                )}
               </div>
             );
           })}
@@ -551,7 +581,7 @@ function MineTab(ctx: ICtx): React.ReactElement {
         <div className={styles.section}>
           <h3 className={styles.h3}>내가 보낸 변경 요청</h3>
           <div className={styles.tableWrap}>
-            <table className={styles.table}>
+            <table className={`${styles.table} ${styles.dutyMineTable}`}>
               <thead>
                 <tr>
                   <th>당번</th>
@@ -564,13 +594,14 @@ function MineTab(ctx: ICtx): React.ReactElement {
               <tbody>
                 {myReqs.slice(0, 20).map((r) => (
                   <tr key={r.id}>
-                    <td>
+                    <td className={styles.dutyMineWhat}>
                       {dayLabel(r.date)} {r.kind} ({r.slot})
                     </td>
                     <td>{howText(r)}</td>
                     <td>
                       {statusTag(r.status, r, tick)}
                       {r.status === '처리 중' && !claimStale(r, tick) && <div className={styles.muted}>{waitLine(r)}</div>}
+                      {blockLine(r) && <div className={styles.checkText}>{blockLine(r)}</div>}
                       {r.by && r.status !== '대기' && (
                         <div className={styles.muted}>
                           {r.by === AUTO_BY ? (r.status === '거절' ? '자동 거절' : AUTO_BY) : `${r.by} 선생님`} · {r.byAt}
@@ -578,10 +609,10 @@ function MineTab(ctx: ICtx): React.ReactElement {
                       )}
                     </td>
                     <td>{shownAnswer(r)}</td>
-                    <td>
+                    <td className={styles.dutyMineBtns}>
                       {canFinish(r) && (
                         <button type="button" className={styles.dutyBtn} disabled={!!busyId} onClick={() => finish(r)} title="멈춘 자동 허락을 마저 처리합니다">
-                          마무리
+                          수락 마무리
                         </button>
                       )}
                       {r.status === '처리 중' && claimStale(r, tick) && (
@@ -1014,6 +1045,12 @@ function RequestsTab(ctx: ICtx): React.ReactElement {
             // 멈춘 요청: 당번표가 요청대로 얼마나 바뀌었는지 칸별로 판정
             const state: ApplyState = stuck ? requestProgress(r, book.days) : 'none';
             const picked = claimInfo(r).to;
+            // 칸 정보가 없어 맞바꿀 날 칸이 바뀌었는지 모름: 거절해도 칸은 되돌리지 않는다
+            const unsure = stuck && hasUnknown(r, book.days);
+            // 아직 멈추지 않은 다른 분의 처리 중: 기다려야 하므로 단추를 끈다
+            const working = r.status === '처리 중' && !stuck && r.by !== ctx.myName;
+            const waitTitle = working ? `${r.by === AUTO_BY ? AUTO_BY : `${r.by} 선생님`}이 처리하고 있습니다. 멈췄다면 ${claimWaitText(r, tick)}` : undefined;
+            const offStyle: React.CSSProperties | undefined = working ? { opacity: 0.45, cursor: 'not-allowed' } : undefined;
             return (
               <div key={r.id} className={styles.ccCard} style={{ cursor: 'default', borderLeft: `4px solid ${k ? k.color : '#999'}` }}>
                 <div className={styles.ccHead}>
@@ -1031,26 +1068,28 @@ function RequestsTab(ctx: ICtx): React.ReactElement {
                   {r.status === '대기' && r.rawStatus === '' && <span className={styles.roleTag}>상태 칸 비어 있음</span>}
                   {ov.length > 0 && <span className={`${styles.roleTag} ${styles.roleChanged}`}>겹침 {ov.length}건</span>}
                   <span className={styles.ccStatus}>
-                    <button type="button" className={styles.pillBtn} onClick={() => setAct({ r, accept: true })}>
+                    <button type="button" className={styles.pillBtn} disabled={working} title={waitTitle} style={offStyle} onClick={() => setAct({ r, accept: true })}>
                       {stuck ? (state !== 'none' ? '✅ 수락 마무리' : '✅ 다시 수락') : '✅ 수락'}
                     </button>
-                    <button type="button" className={styles.pillBtn} onClick={() => setAct({ r, accept: false })}>
-                      {state !== 'none' ? '↩️ 되돌리고 거절' : '↩️ 거절'}
+                    <button type="button" className={styles.pillBtn} disabled={working} title={waitTitle} style={offStyle} onClick={() => setAct({ r, accept: false })}>
+                      {state !== 'none' && !unsure ? '↩️ 되돌리고 거절' : '↩️ 거절'}
                     </button>
                   </span>
                 </div>
-                <div className={styles.ccLines} style={{ marginLeft: 4 }}>
-                  {stuck && (
-                    <span className={styles.overlapLine}>
-                      멈춘 처리 이어서 하기: {progressText(state)}{' '}
-                      {state === 'full'
+                {stuck && (
+                  <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+                    {progressText(state)}{' '}
+                    {unsure
+                      ? `맞바꿀 날 칸은 바뀌었는지 알 수 없습니다. ${state !== 'none' ? '[수락 마무리]를' : '[다시 수락]을'} 누르거나, [거절]하면 칸은 그대로 두니 거절한 뒤 당번표를 직접 확인해 주세요.`
+                      : state === 'full'
                         ? '[수락 마무리]로 기록·알림을 마치거나 [되돌리고 거절]을 눌러 주세요.'
                         : state === 'partial'
                           ? '[수락 마무리]로 나머지 칸을 마저 바꾸거나 [되돌리고 거절]을 눌러 주세요.'
                           : '[다시 수락]이나 [거절]을 눌러 주세요.'}
-                      {state !== 'none' && picked && !r.to ? ` (담당자가 고른 선생님: ${picked})` : ''}
-                    </span>
-                  )}
+                    {state !== 'none' && picked && !r.to ? ` (담당자가 고른 선생님: ${picked})` : ''}
+                  </MessageBar>
+                )}
+                <div className={styles.ccLines} style={{ marginLeft: 4 }}>
                   요청: <b>{r.from}</b> 선생님 ({r.at}) · 방법: <b>{howText(r)}</b>
                   {ov.map((x) => (
                     <span key={x.id} className={styles.overlapLine}>
@@ -1181,11 +1220,23 @@ async function notifyAutoDone(ctx: ICtx, done: IDutyRequest, receivers: IPerson[
   );
 }
 
+/** 처리 중 표에 칸 정보가 없어 바뀌었는지 알 수 없는 칸(맞바꿀 날)이 있나: 이때 거절·취소는 칸을 되돌리지 않는다 */
+function hasUnknown(r: IDutyRequest, days: IDutyDay[]): boolean {
+  return requestCells(r, days).some((c) => c.state === 'unknown');
+}
+
+/** 멈춘 요청을 거절·취소한 결과 문구(되돌린 칸·직접 확인할 날짜) */
+function closedText(plain: string, done: IDutyRequest): string {
+  if (done.checkDates && done.checkDates.length)
+    return `${plain} 바뀐 칸을 알 수 없어 당번표는 그대로 두었습니다. 당번표 ${done.checkDates.map(dayLabel).join('·')} 칸을 직접 확인해 주세요.`;
+  return done.reverted ? `당번표를 원래대로 되돌리고 ${plain}` : plain;
+}
+
 /** 1분마다 다시 그리기('처리 중' 남은 분·멈춤 표시가 새로 고치지 않아도 바뀌게) */
 function useMinuteTick(): number {
   const [t, setT] = React.useState(() => Date.now());
   React.useEffect(() => {
-    const id = window.setInterval(() => setT(Date.now()), 30 * 1000);
+    const id = window.setInterval(() => setT(Date.now()), 60 * 1000);
     return () => window.clearInterval(id);
   }, []);
   return t;
@@ -1302,6 +1353,9 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
   // 수락 도중 멈춘 경우 칸별 판정: full = 모두 바뀜(수락은 기록·알림만), partial = 일부만(수락은 나머지 칸 쓰기), 거절은 바뀐 칸을 되돌린 뒤
   const state: ApplyState = stuck ? requestProgress(r, ctx.book.days) : 'none';
   const changed = state !== 'none';
+  // 칸 정보가 없어 맞바꿀 날 칸이 바뀌었는지 모름: 거절은 칸을 되돌리지 않고 직접 확인 안내
+  const unsure = stuck && hasUnknown(r, ctx.book.days);
+  const revert = changed && !unsure;
   // 담당자에게 맡긴 요청: 칸이 바뀌었으면 멈춘 처리가 고른 선생님으로만 마무리, 그대로면 다시 고를 수 있다
   const picked = claimInfo(r);
   const [to, setTo] = React.useState(r.to || (changed ? picked.to || '' : ''));
@@ -1373,9 +1427,11 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
               : state === 'partial'
                 ? `수락을 마무리했습니다. 당번표의 나머지 칸도 바꿨습니다(${dayLabel(done.date)} ${done.slot}: ${done.from} → ${done.to}).`
                 : `수락했습니다. 당번표를 바꿨습니다(${dayLabel(done.date)} ${done.slot}: ${done.from} → ${done.to}).`
-            : done.reverted
-              ? '당번표를 원래대로 되돌린 뒤 거절했습니다.'
-              : '거절했습니다. 당번은 그대로입니다.') +
+            : done.checkDates
+              ? closedText('거절했습니다.', done)
+              : done.reverted
+                ? '당번표를 원래대로 되돌린 뒤 거절했습니다.'
+                : '거절했습니다. 당번은 그대로입니다.') +
           after.text +
           (failed.length ? ` 채팅을 못 보낸 분: ${failed.join(', ')}(직접 알려 주세요)` : notify ? ' 결과를 채팅으로 알렸습니다.' : '')
       });
@@ -1392,7 +1448,7 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
       onDismiss={p.onDismiss}
       dialogContentProps={{
         type: DialogType.normal,
-        title: accept ? '변경 요청 수락' : changed ? '변경 요청 되돌리고 거절' : '변경 요청 거절',
+        title: accept ? '변경 요청 수락' : revert ? '변경 요청 되돌리고 거절' : '변경 요청 거절',
         subText: `${r.from} 선생님 · ${dayLabel(r.date)} ${r.kind} (${r.slot})`
       }}
       minWidth={420}
@@ -1427,14 +1483,16 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
         </>
       )}
       {working && (
-        <MessageBar messageBarType={MessageBarType.info} isMultiline>
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
           {r.by === AUTO_BY ? '자동 허락' : `${r.by} 선생님`}이 이 요청을 처리하고 있습니다. 멈췄다면 {claimWaitText(r, tick)}
         </MessageBar>
       )}
       {stuck && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
           처리가 멈췄습니다(누군가 수락하다 창을 닫은 것으로 보입니다). {progressText(state)}{' '}
-          {state === 'full'
+          {unsure && !accept
+            ? '맞바꿀 날 칸은 바뀌었는지 알 수 없어, 거절하면 당번표는 그대로 두고 거절만 합니다. 거절한 뒤 당번표를 직접 확인해 주세요.'
+            : state === 'full'
             ? accept
               ? '눌러서 기록·알림을 마무리해 주세요.'
               : '거절하면 바뀐 칸을 원래대로 되돌린 뒤 거절합니다.'
@@ -1482,7 +1540,7 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
       {err && <MessageBar messageBarType={MessageBarType.error}>{err}</MessageBar>}
       <DialogFooter>
         <PrimaryButton
-          text={busy ? '처리 중...' : !fresh ? '확인 중...' : accept ? (changed ? '수락 마무리' : '수락') : changed ? '되돌리고 거절' : '거절'}
+          text={busy ? '처리 중...' : !fresh ? '확인 중...' : accept ? (changed ? '수락 마무리' : '수락') : revert ? '되돌리고 거절' : '거절'}
           disabled={busy || !fresh || working || (accept && !stillValid)}
           onClick={go}
         />

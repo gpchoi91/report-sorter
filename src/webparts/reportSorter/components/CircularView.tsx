@@ -804,28 +804,26 @@ function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }
         {sel.length === 0 ? (
           <p className={styles.muted}>왼쪽에서 선생님을 골라 주세요.</p>
         ) : (
-          <div className={styles.selChips}>
-            {(showAll ? sel : sel.slice(0, SHOW)).map((id) => (
-              <span key={id} className={styles.selChip}>
-                {byId[id].name}
-                {phase === 'edit' && (
-                  <button type="button" onClick={() => setSelected(selected.filter((x) => x !== id))} aria-label={`${byId[id].name} 빼기`}>
-                    ✕
-                  </button>
-                )}
-              </span>
-            ))}
-            {sel.length > SHOW && !showAll && (
-              <button type="button" className={styles.linkBtn} onClick={() => setShowAll(true)} title="받는 사람을 모두 보여 줍니다">
-                외 {sel.length - SHOW}명 모두 보기
+          <>
+            {/* 펼치면 상자 높이 제한을 풀어 모두 보이게. 펼치기·접기 단추는 스크롤 상자 밖(아래)에 둔다 */}
+            <div className={styles.selChips} style={showAll ? { maxHeight: 'none', overflowY: 'visible' } : undefined}>
+              {(showAll ? sel : sel.slice(0, SHOW)).map((id) => (
+                <span key={id} className={styles.selChip}>
+                  {byId[id].name}
+                  {phase === 'edit' && (
+                    <button type="button" onClick={() => setSelected(selected.filter((x) => x !== id))} aria-label={`${byId[id].name} 빼기`}>
+                      ✕
+                    </button>
+                  )}
+                </span>
+              ))}
+            </div>
+            {sel.length > SHOW && (
+              <button type="button" className={styles.linkBtn} style={{ marginTop: 6 }} onClick={() => setShowAll(!showAll)} title={showAll ? undefined : '받는 사람을 모두 보여 줍니다'}>
+                {showAll ? '접기' : `외 ${sel.length - SHOW}명 모두 보기`}
               </button>
             )}
-            {sel.length > SHOW && showAll && (
-              <button type="button" className={styles.linkBtn} onClick={() => setShowAll(false)}>
-                접기
-              </button>
-            )}
-          </div>
+          </>
         )}
 
         <div className={styles.panelTitle} style={{ marginTop: 14 }}>

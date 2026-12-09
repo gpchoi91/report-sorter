@@ -34,8 +34,10 @@ import {
   claimInfo,
   claimLeftMin,
   claimWaitText,
-  requestProgress
+  requestProgress,
+  autoFinishBlock
 } from './duty';
+import { IAppSettings } from './config';
 import { planReminders, shownNotifyDays } from './dutyRemind';
 import { requestToneRules } from './dutyBook';
 import { offDayOf, KR_HOLIDAYS } from './holidays';
@@ -757,7 +759,9 @@ describe('[1회차] 당번 처리 중 멈춤 복구(C1·C9·C11·I6·C10)', () =
     const r = m.book!.requests[0];
     expect(r.status).toBe('처리 중');
     expect(claimStale(r)).toBe(true);
-    expect(requestApplied(r, m.book!.days)).toBe(true);
+    // [3회차 I2] 칸 정보가 없는 표: 맞바꿀 날 칸은 알 수 없음 → 모두 바뀜(full)으로 단정하지 않고 partial([수락 마무리] 가능)
+    expect(requestApplied(r, m.book!.days)).toBe(false);
+    expect(requestProgress(r, m.book!.days)).toBe('partial');
     expect(requestStillValid(r, m.book!.days)).toBe(false);
     const before = writes.filter((w) => w.sheet === '당번표').length;
     await expect(m.accept(r, '관리', 't', '')).resolves.toMatchObject({ status: '수락', by: '관리' });
@@ -771,6 +775,14 @@ describe('[1회차] 당번 처리 중 멈춤 복구(C1·C9·C11·I6·C10)', () =
     fileRoster(files)[1][4] = '박다';
     fileRoster(files)[3][4] = '김가';
     stuckReq(files, 2, '관리1', 10 * 60 * 1000);
+    // 칸 정보가 적힌 표(3회차 I2 뒤로는 칸 정보가 있어야 맞바꿀 날 칸까지 되돌린다)
+    const H2 = REQUEST_HEADERS.indexOf('답변');
+    fileReqs(files)[1][H2] = claimAnswer(String(fileReqs(files)[1][H2]), {
+      cells: [
+        { date: '2026-12-10', key: sk('chapel', '감독 1'), old: '김가', value: '박다' },
+        { date: '2026-12-11', key: sk('chapel', '감독 1'), old: '박다', value: '김가' }
+      ]
+    });
     const m = await open(graph);
     const done = await m.reject(m.book!.requests[0], '관리2', 't', '안 됨');
     expect(done).toMatchObject({ status: '거절', by: '관리2', answer: '안 됨', reverted: 2 });
@@ -888,6 +900,11 @@ describe('[2회차] 당번 멈춤 복구: 칸별 판정·고른 선생님·되�
     r[H('답변')] = info ? claimAnswer(token, info) : token;
   };
   const LONG = 10 * 60 * 1000;
+  /** 김가(12-10 감독 1) ↔ 박다(12-11 감독 1) 맞바꾸기의 칸 정보 */
+  const swapCells = [
+    { date: '2026-12-10', key: sk('chapel', '감독 1'), old: '김가', value: '박다' },
+    { date: '2026-12-11', key: sk('chapel', '감독 1'), old: '박다', value: '김가' }
+  ];
 
   it('I1·C4 맞바꾸기의 첫 칸만 바뀌고 멈추면 partial: 거절은 바뀐 첫 칸만 되돌린다', async () => {
     const { graph, files } = make();
@@ -895,7 +912,7 @@ describe('[2회차] 당번 멈춤 복구: 칸별 판정·고른 선생님·되�
     await s.addRequest(base({ id: 'R1', to: '박다', swapDate: '2026-12-11' }));
     fileRoster(files)[1][4] = '박다'; // 12-10 감독1: 김가 → 박다 (쓴 칸)
     // 12-11 감독1은 아직 박다(맞바꿀 칸은 안 씀)
-    stuck(files, 2, '관리1', LONG);
+    stuck(files, 2, '관리1', LONG, { cells: swapCells });
     const m = await open(graph);
     const r = m.book!.requests[0];
     expect(requestProgress(r, m.book!.days)).toBe('partial');
@@ -920,7 +937,7 @@ describe('[2회차] 당번 멈춤 복구: 칸별 판정·고른 선생님·되�
     const { graph, files } = make();
     const s = await open(graph);
     await s.addRequest(base({ id: 'R1', to: '박다', swapDate: '2026-12-11' }));
-    stuck(files, 2, '관리1', LONG);
+    stuck(files, 2, '관리1', LONG, { cells: swapCells });
     let m = await open(graph);
     expect(requestProgress(m.book!.requests[0], m.book!.days)).toBe('none');
     fileRoster(files)[1][4] = '박다';
@@ -1050,10 +1067,175 @@ describe('[2회차] 당번 멈춤 복구: 칸별 판정·고른 선생님·되�
   });
 });
 
+describe('[3회차] 늦게 깨어난 기기·칸 정보 없는 표·요청자 마무리(C1·I2·C5)', () => {
+  const H = (h: string): number => REQUEST_HEADERS.indexOf(h);
+  const LONG = 10 * 60 * 1000;
+
+  /** 재현 스크립트(/tmp/r3repro): A가 맞바꾸기 첫 칸만 쓰고 멈춤 → 6분 뒤 B가 [수락 마무리] → A 기기가 깨어나 이어 돎 */
+  const lateWake = async (mode: 'resume' | 'fail'): Promise<{ files: Files; a: string; b: IDutyRequest }> => {
+    let resume: () => void = () => undefined;
+    const paused = new Promise<void>((resolve) => (resume = resolve));
+    let reached: () => void = () => undefined;
+    const atPause = new Promise<void>((resolve) => (reached = resolve));
+    const { graph: gA, files } = make({
+      beforePatch: async (_f, sheet, n) => {
+        if (sheet === '당번표' && n === 2) {
+          reached();
+          await paused;
+          if (mode === 'fail') throw new Error('Failed to fetch');
+        }
+      }
+    });
+    const gB = fakeGraph(files).graph;
+    const A = await open(gA);
+    const r = await A.addRequest(base({ id: 'R1', to: '박다', swapDate: '2026-12-11' }));
+    const pA = A.accept(r, '담당A', 't1', '').then(
+      (d) => `수락 ${d.status}`,
+      (e: Error) => e.message
+    );
+    await atPause;
+    expect([fileRoster(files)[1][4], fileRoster(files)[3][4]]).toEqual(['박다', '박다']);
+    const real = Date.now();
+    const spy = jest.spyOn(Date, 'now').mockImplementation(() => real + 6 * 60 * 1000);
+    try {
+      const B = await open(gB);
+      const rb = B.book!.requests.find((x) => x.id === 'R1')!;
+      expect(claimStale(rb)).toBe(true);
+      expect(requestProgress(rb, B.book!.days)).toBe('partial');
+      const b = await B.accept(rb, '담당B', 't2', '');
+      resume();
+      return { files, a: await pA, b };
+    } finally {
+      spy.mockRestore();
+    }
+  };
+
+  it('C1 늦게 깨어난 기기의 멈췄던 쓰기가 성공해도(resume) 다른 분이 끝낸 당번표·요청을 되돌리지 않는다', async () => {
+    const { files, a, b } = await lateWake('resume');
+    expect(b.status).toBe('수락');
+    expect(a).toMatch(/다른 분이 이미 처리했습니다\(수락, 담당B 선생님\)/);
+    expect(a).toMatch(/당번표는 건드리지 않았습니다/);
+    expect([fileRoster(files)[1][4], fileRoster(files)[3][4]]).toEqual(['박다', '김가']);
+    expect(statusInFile(files, 2)).toBe('수락');
+    expect(fileReqs(files)[1][H('처리 선생님')]).toBe('담당B');
+  });
+
+  it('C1 늦게 깨어난 기기의 멈췄던 쓰기가 연결 오류로 실패해도(fail) 첫 칸을 되돌리지 않는다(김가 두 날 안 됨)', async () => {
+    const { files, a } = await lateWake('fail');
+    expect(a).toMatch(/다른 분이 이미 처리했습니다/);
+    expect([fileRoster(files)[1][4], fileRoster(files)[3][4]]).toEqual(['박다', '김가']);
+    expect(statusInFile(files, 2)).toBe('수락');
+  });
+
+  it('C1 칸 쓰기 직전에 요청 줄을 다시 읽어 다른 분이 이어받았으면 칸을 쓰지 않는다', async () => {
+    let flipped = false;
+    const { graph, files } = make({
+      beforePatch: (_f, sheet, _n, f) => {
+        // 첫 칸을 쓴 뒤(두 번째 칸 쓰기 전) 다른 담당자가 이어받아 처리 중 표를 건 상태로
+        if (!flipped && sheet === '당번표') {
+          flipped = true;
+          const row = fileReqs(f)[1];
+          row[H('처리 선생님')] = '담당B';
+          row[H('답변')] = `${CLAIM_MARK}${Date.now()}-zzzz`;
+        }
+      }
+    });
+    const s = await open(graph);
+    const r = await s.addRequest(base({ id: 'R1', to: '박다', swapDate: '2026-12-11' }));
+    await expect(s.accept(r, '담당A', 't', '')).rejects.toThrow('다른 분이 이 요청을 이어서 처리하고 있습니다(담당B 선생님)');
+    // 첫 칸(이미 날아간 쓰기)만 바뀌고 두 번째 칸은 쓰지 않았으며, B의 표도 그대로
+    expect([fileRoster(files)[1][4], fileRoster(files)[3][4]]).toEqual(['박다', '박다']);
+    expect(fileReqs(files)[1][H('처리 선생님')]).toBe('담당B');
+  });
+
+  it('I2 칸 정보가 없는 멈춘 표: 첫 칸은 요청대로 쓴 값과 글자가 같을 때만 바뀜, 맞바꿀 날 칸은 알 수 없음 → 칸은 안 건드리고 거절 + 확인할 날짜', async () => {
+    const { graph, files } = make();
+    const s = await open(graph);
+    await s.addRequest(base({ id: 'R1', to: '박다', swapDate: '2026-12-11' }));
+    fileRoster(files)[1][4] = '박다';
+    // 요청 뒤 손으로 고친 당번표: 12-11에 박다 자리가 없고 김가가 다른 자리
+    fileRoster(files)[3][4] = '정마';
+    fileRoster(files)[4][4] = '김가';
+    const r0 = fileReqs(files)[1];
+    r0[H('상태')] = '처리 중';
+    r0[H('처리 선생님')] = '관리1';
+    r0[H('답변')] = `${CLAIM_MARK}${Date.now() - LONG}-abcd`;
+    const m = await open(graph);
+    const done = await m.reject(m.book!.requests[0], '관리2', 't', '');
+    expect(done).toMatchObject({ status: '거절', reverted: 0, checkDates: ['2026-12-10', '2026-12-11'] });
+    expect([fileRoster(files)[1][4], fileRoster(files)[3][4], fileRoster(files)[4][4]]).toEqual(['박다', '정마', '김가']);
+    expect(statusInFile(files, 2)).toBe('거절');
+  });
+
+  it('I2 칸 정보가 없으면 첫 칸 글자가 바꿀 선생님 이름과 정확히 같아야 바뀜(괄호 붙은 다른 글자는 바뀜 아님)', async () => {
+    const { graph, files } = make();
+    const s = await open(graph);
+    await s.addRequest(base({ id: 'R1', to: '이나' }));
+    fileRoster(files)[1][4] = '이나(국어)';
+    const r0 = fileReqs(files)[1];
+    r0[H('상태')] = '처리 중';
+    r0[H('처리 선생님')] = '관리1';
+    r0[H('답변')] = `${CLAIM_MARK}${Date.now() - LONG}-abcd`;
+    const m = await open(graph);
+    expect(requestProgress(m.book!.requests[0], m.book!.days)).toBe('none');
+    await expect(m.reject(m.book!.requests[0], '관리2', 't', '')).resolves.toMatchObject({ status: '거절', reverted: 0 });
+    expect(fileRoster(files)[1][4]).toBe('이나(국어)');
+  });
+
+  it('C5 요청자 [수락 마무리]도 자동 허락 조건(최신 설정·지난 날짜·겹침·두 자리)을 다시 본다', async () => {
+    const on = { duty: { autoAccept: { chapel: true } } } as unknown as IAppSettings;
+    const off = { duty: { autoAccept: {} } } as unknown as IAppSettings;
+    const { graph } = make();
+    const s = await open(graph);
+    const r = await s.addRequest(base({ id: 'R1', to: '박다', swapDate: '2026-12-11' }));
+    const days = s.book!.days;
+    expect(autoFinishBlock(r, days, [r], on, '2026-12-09')).toBe('');
+    expect(autoFinishBlock(r, days, [r], off, '2026-12-09')).toMatch('자동 허락이 꺼져');
+    expect(autoFinishBlock(r, days, [r], on, '2026-12-10')).toMatch('오늘이거나 이미 지났');
+    const other = { ...base({ id: 'R2', from: '이나', to: '박다', slot: '감독 2' }), row: 3 } as IDutyRequest;
+    expect(autoFinishBlock(r, days, [r, other], on, '2026-12-09')).toMatch('이나 선생님');
+    // 같은 날 두 자리: 이나와 바꾸는데 이나는 12-10에 이미 감독 2
+    const r2 = { ...r, to: '이나', swapDate: '' };
+    expect(autoFinishBlock(r2, days, [r2], on, '2026-12-09')).toMatch('이미');
+  });
+});
+
 describe('[2회차] 당번 화면 문구(D 낮음)', () => {
   it("당번표 칸 모두 지우기 확인창은 단추와 같은 말('모두 지울까요?')을 쓴다", () => {
     const src = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/DutyPlanTools.tsx'), 'utf8');
     expect(src).toMatch(/모두 지울까요\?/);
     expect(src).not.toMatch(/모두 비울까요\?/);
+  });
+});
+
+describe('[3회차] 당번 화면(D·D4·C5 단추·I 낮음)', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/DutyView.tsx'), 'utf8');
+  const scss = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/ReportSorter.module.scss'), 'utf8');
+
+  it("요청자 쪽 단추 이름도 '수락 마무리'(단독 '마무리' 없음), 마무리 전에 autoFinishBlock으로 조건을 다시 본다", () => {
+    expect(src).not.toMatch(/>\s*마무리\s*</);
+    expect(src).toMatch(/autoFinishBlock\(r2, cur\.days, cur\.requests, latest \|\| ctx\.data\.settings, today\)/);
+    expect(src).toMatch(/\[요청 취소\]를 눌러 주세요/);
+  });
+
+  it('아직 멈추지 않은 남의 처리 중 요청은 카드의 [수락][거절]을 끄고, 멈춤 안내는 경고 MessageBar', () => {
+    expect(src).toMatch(/disabled=\{working\} title=\{waitTitle\} style=\{offStyle\} onClick=\{\(\) => setAct\(\{ r, accept: true \}\)\}/);
+    expect(src).toMatch(/disabled=\{working\} title=\{waitTitle\} style=\{offStyle\} onClick=\{\(\) => setAct\(\{ r, accept: false \}\)\}/);
+    expect(src).not.toMatch(/멈춘 처리 이어서 하기:/);
+    expect(src).toMatch(/\{stuck && \(\s*<MessageBar messageBarType=\{MessageBarType\.warning\}/);
+  });
+
+  it("D4 '내가 보낸 변경 요청'은 휴대폰에서 카드형(머리글 숨김·줄마다 항목·빈 칸 숨김)", () => {
+    expect(src).toMatch(/styles\.dutyMineTable/);
+    const block = scss.slice(scss.indexOf('.table.dutyMineTable {'));
+    expect(block).toMatch(/thead \{ display: none; \}/);
+    expect(block).toMatch(/td:empty \{ display: none; \}/);
+    expect(block).toMatch(/border-radius: 10px/);
+  });
+
+  it('useMinuteTick은 이름대로 1분(60초)마다', () => {
+    const fn = src.slice(src.indexOf('function useMinuteTick'));
+    expect(fn).toMatch(/60 \* 1000/);
+    expect(fn.slice(0, 300)).not.toMatch(/30 \* 1000/);
   });
 });

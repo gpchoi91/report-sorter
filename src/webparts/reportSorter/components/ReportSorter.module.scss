@@ -943,6 +943,20 @@ button.slotRoom, button.slotTeacher { color: var(--rs-accent); cursor: pointer; 
   font: inherit; font-size: 12px; padding: 3px 9px; cursor: pointer; white-space: nowrap;
   &:hover { border-color: var(--rs-accent); color: var(--rs-accent); }
 }
+/* 당번 '내가 보낸 변경 요청': 휴대폰에서는 표 대신 줄마다 카드(당번 / 방법 / 상태 / 단추), 빈 칸(답변 없음)은 숨김 */
+.dutyMineWhat { font-weight: 600; }
+.dutyMineBtns { white-space: nowrap; }
+@media (max-width: 600px) {
+  .table.dutyMineTable {
+    thead { display: none; }
+    tbody, tr { display: block; }
+    tr { border: 1px solid var(--rs-border); border-radius: 10px; background: var(--rs-card); padding: 8px 10px; margin-bottom: 8px; }
+    tbody tr > td, tbody tr:nth-child(even) > td, tbody tr:hover > td { display: block; border: 0; padding: 2px 0; background: transparent; }
+    td:empty { display: none; }
+    td.dutyMineWhat { word-break: keep-all; }
+    td.dutyMineBtns { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 6px; white-space: normal; }
+  }
+}
 .dutySlotHead { font-weight: 600; }
 .dutySlotDesc { font-size: 11px; font-weight: 400; color: var(--rs-muted); white-space: normal; max-width: 160px; margin: 2px auto 0; }
 
@@ -991,11 +1005,21 @@ button.slotRoom, button.slotTeacher { color: var(--rs-accent); cursor: pointer; 
   .roomDescCol { width: 34%; }
   .roomActCol { width: 76px; }
   .roomNameInput, .roomDescInput { width: 100%; min-width: 0; box-sizing: border-box; }
+  /* 이름 칸은 여러 줄(내용 높이에 맞춰 늘어남): 긴 이름도 잘리지 않게 */
+  textarea.roomNameInput { display: block; resize: none; overflow: hidden; line-height: 1.4; word-break: keep-all; overflow-wrap: anywhere; }
+  /* 휴대폰: 카드처럼 한 줄에 '손잡이 · 이름 · 지우기', 아래 줄에 설명(전체 폭). 칸 배경·테두리는 없앤다 */
   @media (max-width: 600px) {
     thead { display: none; }
-    tr { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--rs-border); }
-    td { display: block; padding: 0; border: 0; }
-    td.roomDescCell { grid-column: 1 / -1; }
+    tbody tr {
+      display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: 'handle name act' 'desc desc desc';
+      gap: 6px 8px; align-items: start; padding: 8px 0; border-bottom: 1px solid var(--rs-border);
+    }
+    tbody tr > td, tbody tr:nth-child(even) > td, tbody tr:hover > td { display: block; padding: 0; border: 0; background: transparent; }
+    &.table tbody tr > td { border: 0; }
+    td.roomHandleCell { grid-area: handle; }
+    td.roomNameCell { grid-area: name; }
+    td.roomActCell { grid-area: act; }
+    td.roomDescCell { grid-area: desc; }
     .roomNameInput, .roomDescInput { width: 100%; }
   }
 }

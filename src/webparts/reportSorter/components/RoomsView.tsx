@@ -743,18 +743,11 @@ function SetupTab(p: IProps): React.ReactElement {
           <tbody>
             {rows.map((r, i) => (
               <tr key={r.id} ref={ds.rowRef('rooms', i)} className={ds.rowClass('rooms', i)}>
-                <td>
+                <td className={styles.roomHandleCell}>
                   {ds.handle('rooms', i, rows.length, r.name || `${i + 1}번째 특별실`, moveTo)}
                 </td>
-                <td>
-                  <input
-                    className={`${styles.dutyInput} ${styles.roomNameInput}`}
-                    value={r.name}
-                    title={r.name}
-                    aria-label="특별실 이름"
-                    placeholder="예: 과학실 1"
-                    onChange={(e) => set(i, { name: e.target.value })}
-                  />
+                <td className={styles.roomNameCell}>
+                  <RoomNameInput value={r.name} onChange={(v) => set(i, { name: v })} />
                 </td>
                 <td className={styles.roomDescCell}>
                   <input
@@ -766,7 +759,7 @@ function SetupTab(p: IProps): React.ReactElement {
                     onChange={(e) => set(i, { desc: e.target.value })}
                   />
                 </td>
-                <td>
+                <td className={styles.roomActCell}>
                   <button type="button" className={styles.dutyBtn} disabled={!!counting || busy} onClick={() => remove(i)}>
                     {counting === r.id ? '확인 중…' : '지우기'}
                   </button>
@@ -836,5 +829,39 @@ function SetupTab(p: IProps): React.ReactElement {
         {msg && <span className={msg.ok ? styles.okText : styles.badText}>{msg.text}</span>}
       </div>
     </div>
+  );
+}
+
+/**
+ * 특별실 이름 칸: 긴 이름도 잘리지 않게 칸 폭에서 줄을 바꿔 모두 보이는 여러 줄 칸(내용 높이에 맞춰 늘어남).
+ * 이름은 한 줄 글이라 줄바꿈(Enter·붙여 넣은 줄바꿈)은 넣지 않는다
+ */
+function RoomNameInput(p: { value: string; onChange: (v: string) => void }): React.ReactElement {
+  const ref = React.useRef<HTMLTextAreaElement>(null);
+  const fit = (): void => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight + 2}px`;
+  };
+  React.useLayoutEffect(fit, [p.value]);
+  React.useEffect(() => {
+    // 화면 폭이 바뀌면(휴대폰 돌리기 등) 줄 수가 달라진다
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, []);
+  return (
+    <textarea
+      ref={ref}
+      rows={1}
+      className={`${styles.dutyInput} ${styles.roomNameInput}`}
+      value={p.value}
+      aria-label="특별실 이름"
+      placeholder="예: 과학실 1"
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') e.preventDefault();
+      }}
+      onChange={(e) => p.onChange(e.target.value.replace(/[\r\n]+/g, ' '))}
+    />
   );
 }
