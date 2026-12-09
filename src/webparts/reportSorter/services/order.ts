@@ -7,9 +7,11 @@ export function reorder<T>(arr: T[], from: number, to: number): T[] {
   return next;
 }
 
-/** 끄는 손가락·마우스 높이(y)로 들어갈 자리: 가운데 높이(mids)가 y보다 위인 줄 수(마지막 줄 넘으면 마지막) */
-export function dropIndex(mids: number[], y: number): number {
+/**
+ * 끄는 손가락·마우스 높이(y)로 놓을 자리: 끄는 줄(from)을 뺀 나머지 줄 중 가운데 높이가 y보다 위인 줄 수.
+ * (그 수가 곧 옮긴 뒤의 순번)
+ */
+export function dropIndex(mids: number[], y: number, from: number): number {
   if (!mids.length) return 0;
-  const above = mids.filter((m) => m < y).length;
-  return Math.min(above, mids.length - 1);
+  return mids.filter((m, i) => i !== from && m < y).length;
 }

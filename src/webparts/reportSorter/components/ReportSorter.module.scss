@@ -8,6 +8,7 @@
   --rs-sub: #f3f4f9;
   --rs-border: #e3e6ef;
   --rs-line: #eceff5;
+  --rs-grid: #d4d8e5; // 표 칸·줄 구분선(엑셀처럼 또렷하게)
   --rs-accent: #5b5fc7;
   --rs-accent-soft: #eef0fc;
   --rs-bad: #b3263e;
@@ -38,6 +39,7 @@
     --rs-sub: #33343e;
     --rs-border: #42444f;
     --rs-line: #3a3c47;
+    --rs-grid: #50525e;
     --rs-accent: #9a9ef7;
     --rs-accent-soft: #31335a;
     --rs-bad: #ff8ea1;
@@ -75,6 +77,7 @@
     --rs-sub: #333333;
     --rs-border: #3d3d3d;
     --rs-line: #3d3d3d;
+    --rs-grid: #505050;
     --rs-accent: #7f85f5;
     --rs-accent-soft: #3d3e66;
     --rs-bad: #f9526b;
@@ -1582,7 +1585,6 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   th { background: var(--rs-sub); color: var(--rs-text); font-weight: 600; }
   th:first-child { border-top-left-radius: 8px; }
   th:last-child { border-top-right-radius: 8px; }
-  tbody tr:hover td { background: rgba(91, 95, 199, .04); }
 }
 
 // ---------- 결과·통계 ----------
@@ -1746,12 +1748,27 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 
 /* 1.59: 끌어서 순서 바꾸기 */
 .dragHandle {
-  display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 30px; flex: none;
-  border-radius: 6px; color: var(--rs-muted); font-size: 18px; line-height: 1; cursor: grab; user-select: none;
-  touch-action: none;
-  &:hover, &:focus-visible { background: var(--rs-accent-soft); color: var(--rs-accent); outline: none; }
+  display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 34px; flex: none;
+  border: 1px solid var(--rs-border); border-radius: 8px; background: var(--rs-card); color: var(--rs-text);
+  cursor: grab; user-select: none; touch-action: none; vertical-align: middle;
+  svg { width: 14px; height: 18px; fill: currentColor; opacity: .75; }
+  &:hover, &:focus-visible { background: var(--rs-accent-soft); color: var(--rs-accent); border-color: var(--rs-accent); outline: none; svg { opacity: 1; } }
   &:active { cursor: grabbing; }
 }
-.dragFrom { opacity: .45; }
-.dropAbove { box-shadow: inset 0 3px 0 var(--rs-accent); }
-.dropBelow { box-shadow: inset 0 -3px 0 var(--rs-accent); }
+@media (pointer: coarse) { .dragHandle { width: 44px; height: 44px; } }
+.dragFrom, .dragFrom td { opacity: .5; background: var(--rs-accent-soft) !important; }
+.dropAbove, .dropAbove td { box-shadow: inset 0 4px 0 var(--rs-accent); }
+.dropBelow, .dropBelow td { box-shadow: inset 0 -4px 0 var(--rs-accent); }
+
+/* 1.59: 표 칸·줄 구분(엑셀처럼): 세로 칸선·가로 줄선 + 한 줄 걸러 옅은 배경 + 마우스 올린 줄 강조 */
+.table {
+  th, td { border-right: 1px solid var(--rs-grid); border-bottom: 1px solid var(--rs-grid); }
+  th:last-child, td:last-child { border-right: 0; }
+  thead th { border-bottom: 2px solid var(--rs-grid); }
+  tbody tr:where(:nth-child(even)) td { background: rgba(91, 95, 199, .035); }
+  tbody tr:where(:hover) td { background: rgba(91, 95, 199, .09); }
+}
+.dark .table {
+  tbody tr:where(:nth-child(even)) td { background: rgba(255, 255, 255, .035); }
+  tbody tr:where(:hover) td { background: rgba(160, 165, 255, .12); }
+}

@@ -379,7 +379,7 @@ function FeaturesTab(props: IProps): React.ReactElement {
         잠시 멈출 때 씁니다. 관리자는 회색 타일의 <b>관리자로 열기</b>나 아래 <b>열기 →</b>로 들어갑니다. 적은 안내 문구는 회색 타일에 나옵니다.
       </p>
       <p className={styles.muted}>
-        <b>⠿</b>를 끌어서 처음 화면 타일 순서를 바꿉니다(위에 있을수록 앞). 모든 선생님 화면에 같은 순서로 보이고, ⚙️ 관리 타일은 늘 맨 끝입니다. 기능 <b>이름</b>을 바꾸면 처음 화면 타일과 기능 화면 제목이 바뀝니다(비우면 기본 이름).
+        줄 왼쪽 <b>손잡이</b>를 끌어서 처음 화면 타일 순서를 바꿉니다(위에 있을수록 앞). 모든 선생님 화면에 같은 순서로 보이고, ⚙️ 관리 타일은 늘 맨 끝입니다. 기능 <b>이름</b>을 바꾸면 처음 화면 타일과 기능 화면 제목이 바뀝니다(비우면 기본 이름).
         {props.defaultOrder && (
           <Link style={{ marginLeft: 8 }} onClick={() => setOrder(props.defaultOrder!.filter((k) => props.features.some((f) => f.key === k)))}>
             기본 순서로
@@ -738,7 +738,7 @@ function TabOrderTab(props: IProps): React.ReactElement {
   return (
     <div>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        기능 안에 있는 탭의 <b>순서</b>와 <b>이름</b>을 바꿉니다. 왼쪽에서 기능을 고르고 ⠿를 끌어서 순서를, 글 칸에서 이름을 바꾼 뒤 <b>탭 저장</b>을 누르세요. 맨 위 탭이 기능을 열 때 처음 보이는 탭입니다.
+        기능 안에 있는 탭의 <b>순서</b>와 <b>이름</b>을 바꿉니다. 왼쪽에서 기능을 고르고 손잡이를 끌어서 순서를, 글 칸에서 이름을 바꾼 뒤 <b>탭 저장</b>을 누르세요. 맨 위 탭이 기능을 열 때 처음 보이는 탭입니다.
       </p>
       <div className={styles.chatSplit}>
         <div className={styles.pickPanel}>
@@ -798,7 +798,7 @@ function TabsEditor(p: { feature: string; list: { key: string; name: string }[];
         )}
       </div>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        ⠿를 끌어서 순서를 바꾸면 그 순서대로 보이고, 맨 위 탭이 기능을 열 때 처음 보이는 탭이 됩니다. 이름을 비우면 기본 이름으로 돌아갑니다.
+        줄 왼쪽 손잡이를 끌어서 순서를 바꾸면 그 순서대로 보이고, 맨 위 탭이 기능을 열 때 처음 보이는 탭이 됩니다. 이름을 비우면 기본 이름으로 돌아갑니다.
       </p>
       {p.list.map((t, i) => (
         <div key={t.key} ref={ds.rowRef('tabs', i)} className={`${styles.txLine} ${ds.rowClass('tabs', i)}`}>
