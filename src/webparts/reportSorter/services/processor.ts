@@ -230,6 +230,8 @@ export interface IClassResult {
   missing?: string[];
   /** 미제출로 골랐지만 적지 않은 학생('10415 홍길동'): 이미 제출 / 표시 취소된 적 있음 / 이미 미제출로 적혀 있음 */
   missingSkip?: { already: string[]; canceled: string[]; marked: string[] };
+  /** 결과 화면 안내(그래도 미제출로 적기 뒤 등) */
+  missingNote?: string;
   /** 결과 화면에서 곧바로 취소한 미제출 */
   missingCanceled?: string[];
 }

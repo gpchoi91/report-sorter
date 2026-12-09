@@ -407,6 +407,7 @@ function UploadFlow({
         studs
       );
       r.missing = [...(r.missing || []), ...added];
+      if (added.length && r.notified === true) r.missingNote = '담임 선생님께는 이미 알림이 갔으니, 다시 적은 학생은 따로 알려 주세요.';
       if (r.missingSkip) r.missingSkip = { ...r.missingSkip, canceled: [] };
     } catch (e) {
       r.errors.push(`미제출 다시 적기 실패: ${(e as Error).message}`);
@@ -1205,6 +1206,7 @@ function ResultTable({
                       ))}
                     </div>
                   )}
+                  {r.missingNote && <div className={styles.muted}>{r.missingNote}</div>}
                   {(r.missingCanceled || []).length > 0 && (
                     <div className={styles.muted}>미제출 표시를 취소함: {(r.missingCanceled || []).join(', ')}</div>
                   )}

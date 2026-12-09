@@ -461,7 +461,7 @@ function SubmissionMatrix({
                           <button
                             type="button"
                             className={styles.missCell}
-                            title={`활동은 했지만 보고서를 내지 않음 (${j.teacher ? `${j.teacher} 선생님 표시, ` : ''}${j.when}) · 눌러서 표시 취소`}
+                            title={`활동은 했지만 보고서를 내지 않음 (${j.teacher ? `${j.teacher} 선생님 표시, ` : ''}${j.when}) ${year !== currentSchoolYear() ? '' : ' · 눌러서 표시 취소'}`}
                             disabled={year !== currentSchoolYear()}
                             onClick={() => cancel(s, a, j)}
                           >
