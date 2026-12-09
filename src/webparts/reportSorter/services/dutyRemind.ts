@@ -1,4 +1,4 @@
-import { Graph } from './graph';
+import { Graph, getAllPages } from './graph';
 import { openRemindList } from './remindList';
 import { IAppConfig } from './config';
 import { REMIND_COLUMNS } from './classChange';
@@ -169,10 +169,9 @@ export class DutyReminders {
     const { siteId, listId } = await this.list();
     const lists = await Promise.all(
       dates.map((d) =>
-        this.graph.call<{ value: { id: string; fields: { Title?: string; NotifyDate?: string; ToEmail?: string; Sent?: boolean; SendError?: string; Tries?: number } }[] }>(
-          'GET',
+        getAllPages<{ id: string; fields: { Title?: string; NotifyDate?: string; ToEmail?: string; Sent?: boolean; SendError?: string; Tries?: number } }>(
+          this.graph,
           `/sites/${siteId}/lists/${listId}/items?$expand=fields($select=Title,NotifyDate,ToEmail,Sent,SendError,Tries)&$filter=fields/NotifyDate eq '${d}'&$top=999`,
-          undefined,
           { Prefer: 'HonorNonIndexedQueriesWarningMayFailRandomly' }
         )
       )

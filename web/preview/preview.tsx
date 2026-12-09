@@ -1,0 +1,33 @@
+/**
+ * 개발용 화면 미리보기: Graph 호출을 가짜 데이터로 돌려 로그인 없이 화면을 본다.
+ * npm run web:dev 후 http://localhost:5173/preview/?dark=1&feature=upload
+ * (운영 빌드에는 들어가지 않는다: vite build는 web/index.html만 만든다)
+ */
+import * as React from 'react';
+import { createRoot } from 'react-dom/client';
+import { initializeIcons } from '@fluentui/react';
+import ReportSorter from '../../src/webparts/reportSorter/components/ReportSorter';
+import { Graph } from '../../src/webparts/reportSorter/services/graph';
+import { DEFAULT_CONFIG } from '../../src/webparts/reportSorter/services/config';
+import { rosterXlsx, route } from './mockGraph';
+
+initializeIcons();
+const q = new URLSearchParams(window.location.search);
+const dark = q.get('dark') === '1';
+document.body.style.background = dark ? '#1f1f1f' : '#f5f5f5';
+
+(async () => {
+  const roster = await rosterXlsx();
+  const real = window.fetch.bind(window);
+  window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url.indexOf('graph.microsoft.com') < 0) return real(input, init);
+    return route(url, (init && init.method) || 'GET', roster, q);
+  };
+  const graph = new Graph({ getToken: async () => 'preview' });
+  createRoot(document.getElementById('root')!).render(
+    <ReportSorter graph={graph} config={DEFAULT_CONFIG} isDarkTheme={dark} appLink="" initialFeature={q.get('feature') || undefined} />
+  );
+})().catch((e) => {
+  document.body.textContent = String(e);
+});

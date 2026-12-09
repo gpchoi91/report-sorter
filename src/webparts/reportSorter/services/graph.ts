@@ -3,7 +3,7 @@ import { isTestEnv } from './env';
 import { TestGuard } from './testGuard';
 /** SPFx의 AadTokenProvider, 웹 버전의 MSAL 래퍼 모두 이 모양을 따른다 */
 export interface ITokenProvider {
-  getToken(resource: string): Promise<string>;
+  getToken(resource: string, forceRefresh?: boolean): Promise<string>;
   /** 추가 권한(scopes)이 필요한 호출용. 없으면 getToken을 쓴다 */
   getTokenFor?(scopes: string[]): Promise<string>;
 }
@@ -11,6 +11,19 @@ export interface ITokenProvider {
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 const SIMPLE_UPLOAD_LIMIT = 4 * 1024 * 1024;
 const CHUNK = 5 * 320 * 1024; // 320KiB 배수
+/** 잠깐 기다렸다 다시 보내면 되는 응답(요청 과다·일시 장애·파일 잠김) */
+const RETRY_STATUS = [423, 429, 502, 503, 504];
+const MAX_RETRY = 4;
+/** Retry-After가 아무리 커도 이 이상은 기다리지 않는다(초) */
+const MAX_WAIT_SEC = 30;
+export const NETWORK_MSG = '인터넷 연결이 끊겼거나 서버에 닿지 않습니다. 연결을 확인하고 다시 시도해 주세요.';
+
+/** 다시 보내기 전 기다릴 시간(ms): Retry-After(초)를 따르되 상한을 둔다 */
+export function retryDelay(attempt: number, retryAfter?: string | null): number {
+  const n = Number(retryAfter);
+  const sec = retryAfter && isFinite(n) && n >= 0 ? n : 2 ** attempt;
+  return Math.min(sec, MAX_WAIT_SEC) * 1000;
+}
 
 export interface IDriveItem {
   id: string;
@@ -84,9 +97,9 @@ export class Graph {
     return this.guard;
   }
 
-  private async token(scopes?: string[]): Promise<string> {
+  private async token(scopes?: string[], forceRefresh?: boolean): Promise<string> {
     if (scopes && this.tokenProvider.getTokenFor) return this.tokenProvider.getTokenFor(scopes);
-    return this.tokenProvider.getToken('https://graph.microsoft.com');
+    return this.tokenProvider.getToken('https://graph.microsoft.com', forceRefresh);
   }
 
   /**
@@ -154,24 +167,34 @@ export class Graph {
       url = g.url;
       body = g.body;
     }
-    const init: RequestInit = {
-      method,
-      headers: {
-        Authorization: `Bearer ${await this.token(scopes)}`,
-        ...(body !== undefined && !isBinary(body)
-          ? { 'Content-Type': 'application/json' }
-          : {}),
-        ...(headers || {})
-      }
+    const extraHeaders: Record<string, string> = {
+      ...(body !== undefined && !isBinary(body) ? { 'Content-Type': 'application/json' } : {}),
+      ...(headers || {})
     };
-    if (body !== undefined) {
-      init.body = isBinary(body) ? toBlob(body) : JSON.stringify(body);
-    }
+    const payload = body === undefined ? undefined : isBinary(body) ? toBlob(body) : JSON.stringify(body);
+    // 네트워크가 끊겼을 때 다시 보내도 안전한 요청(POST는 두 번 처리될 수 있어 다시 보내지 않는다)
+    const idempotent = method.toUpperCase() !== 'POST';
+    let refreshed = false;
     for (let attempt = 0; ; attempt++) {
-      const res = await fetch(url, init);
-      if ((res.status === 429 || res.status === 503 || res.status === 504) && attempt < 4) {
-        const wait = Number(res.headers.get('Retry-After')) || 2 ** attempt;
-        await sleep(wait * 1000);
+      // 토큰은 매번 새로 받는다(오래 기다리는 사이 만료될 수 있음)
+      const token = await this.token(scopes, refreshed && attempt > 0);
+      let res: Response;
+      try {
+        res = await fetch(url, { method, headers: { Authorization: `Bearer ${token}`, ...extraHeaders }, body: payload });
+      } catch (e) {
+        if (idempotent && attempt < MAX_RETRY) {
+          await sleep(retryDelay(attempt));
+          continue;
+        }
+        throw new GraphError(0, NETWORK_MSG, 'network');
+      }
+      // 로그인이 만료됐으면 토큰을 새로 받아 한 번만 다시
+      if (res.status === 401 && !refreshed && !scopes) {
+        refreshed = true;
+        continue;
+      }
+      if (RETRY_STATUS.indexOf(res.status) >= 0 && attempt < MAX_RETRY) {
+        await sleep(retryDelay(attempt, res.headers.get('Retry-After')));
         continue;
       }
       if (!res.ok) {
@@ -267,18 +290,38 @@ export class Graph {
     return this.uploadChunks(session.uploadUrl, data);
   }
 
-  /** 업로드 세션으로 큰 파일을 나눠 올린다 */
+  /** 업로드 세션으로 큰 파일을 나눠 올린다(조각마다 몇 번 다시 시도, 끝내 실패하면 세션을 지운다) */
   private async uploadChunks(uploadUrl: string, data: ArrayBuffer): Promise<IDriveItem> {
     let result: IDriveItem | undefined;
-    for (let start = 0; start < data.byteLength; start += CHUNK) {
-      const end = Math.min(start + CHUNK, data.byteLength);
-      const res = await fetch(uploadUrl, {
-        method: 'PUT',
-        headers: { 'Content-Range': `bytes ${start}-${end - 1}/${data.byteLength}` },
-        body: data.slice(start, end)
-      });
-      if (!res.ok) throw new GraphError(res.status, `대용량 업로드 실패 (${res.status})`);
-      if (res.status === 200 || res.status === 201) result = await res.json();
+    try {
+      for (let start = 0; start < data.byteLength; start += CHUNK) {
+        const end = Math.min(start + CHUNK, data.byteLength);
+        for (let attempt = 0; ; attempt++) {
+          let res: Response | undefined;
+          try {
+            res = await fetch(uploadUrl, {
+              method: 'PUT',
+              headers: { 'Content-Range': `bytes ${start}-${end - 1}/${data.byteLength}` },
+              body: data.slice(start, end)
+            });
+          } catch {
+            res = undefined;
+          }
+          if (res && res.ok) {
+            if (res.status === 200 || res.status === 201) result = await res.json();
+            break;
+          }
+          const status = res ? res.status : 0;
+          if ((status === 0 || RETRY_STATUS.indexOf(status) >= 0 || status === 500) && attempt < MAX_RETRY) {
+            await sleep(retryDelay(attempt, res && res.headers.get('Retry-After')));
+            continue;
+          }
+          throw new GraphError(status, status ? `큰 파일 올리기 실패 (${status})` : NETWORK_MSG, status ? undefined : 'network');
+        }
+      }
+    } catch (e) {
+      fetch(uploadUrl, { method: 'DELETE' }).catch(() => undefined);
+      throw e;
     }
     if (!result) throw new GraphError(500, '업로드 결과를 받지 못했습니다');
     return result;
@@ -376,11 +419,13 @@ export class Graph {
       }
     }
     if (displayName) {
-      const r = await this.call<{ value: { id: string; displayName: string }[] }>(
+      const r = await this.call<{ value: { id: string; displayName: string; userPrincipalName?: string }[] }>(
         'GET',
-        `/users?$select=id,displayName&$filter=displayName eq '${displayName.replace(/'/g, "''")}'`
+        `/users?$select=id,displayName,userPrincipalName&$filter=displayName eq '${displayName.replace(/'/g, "''")}'`
       );
-      if (r.value.length === 1) return r.value[0];
+      // 이름이 같은 학생 계정(26_10415@… 처럼 숫자로 시작)에게 가지 않도록 뺀다
+      const staff = r.value.filter((u) => !isStudentAccount(u.userPrincipalName));
+      if (staff.length === 1) return { id: staff[0].id, displayName: staff[0].displayName };
     }
     return undefined;
   }
@@ -675,6 +720,41 @@ export function encodePath(path: string): string {
     .split('/')
     .map((seg) => encodeURIComponent(seg))
     .join('/');
+}
+
+/** 오류를 선생님이 알아들을 말로(무엇이 문제이고 어떻게 하면 되는지) */
+export function friendlyError(e: unknown): string {
+  const err = e as { status?: number; message?: string; code?: string };
+  const raw = (err && err.message) || String(e);
+  const st = err && err.status;
+  if (st === 0 || (err && err.code === 'network') || /Failed to fetch|NetworkError|Load failed/i.test(raw)) return NETWORK_MSG;
+  if (st === 401) return '로그인이 만료되었습니다. 앱을 새로 고치거나 다시 로그인해 주세요.';
+  if (st === 403) return `이 파일·폴더에 접근할 권한이 없습니다. 관리자에게 권한을 확인해 달라고 해 주세요. (${raw})`;
+  if (st === 404) return `파일이나 폴더를 찾지 못했습니다. 위치가 바뀌었는지 관리자에게 확인해 주세요. (${raw})`;
+  if (st === 423) return '다른 분이 파일을 열어 편집 중이라 잠겨 있습니다. 잠시 뒤 다시 해 주세요.';
+  if (st === 429 || st === 503 || st === 504) return '요청이 많아 Microsoft 서버가 잠시 쉬어 가라고 합니다. 1~2분 뒤 다시 해 주세요.';
+  return raw;
+}
+
+/** 학생 계정 모양(학번으로 시작: 26_10415@…, 10415@…) */
+export function isStudentAccount(upn?: string): boolean {
+  return /^\d/.test((upn || '').trim());
+}
+
+/** 목록 조회를 @odata.nextLink 끝까지 따라가 모두 모은다({ value } 모양 그대로) */
+export async function getAllPages<V>(
+  graph: Pick<Graph, 'call'>,
+  path: string,
+  headers?: Record<string, string>
+): Promise<{ value: V[] }> {
+  const value: V[] = [];
+  let next: string | undefined = path;
+  for (let i = 0; next && i < 50; i++) {
+    const page: { value: V[]; '@odata.nextLink'?: string } = await graph.call('GET', next, undefined, headers);
+    value.push(...(page.value || []));
+    next = page['@odata.nextLink'];
+  }
+  return { value };
 }
 
 function sleep(ms: number): Promise<void> {

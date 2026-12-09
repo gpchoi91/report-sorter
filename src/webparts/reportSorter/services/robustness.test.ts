@@ -1,0 +1,240 @@
+import { TextDecoder as NodeTextDecoder, TextEncoder as NodeTextEncoder } from 'util';
+
+// 테스트 환경(jsdom)에는 TextEncoder가 없다
+const g0 = global as unknown as Record<string, unknown>;
+if (!g0.TextEncoder) g0.TextEncoder = NodeTextEncoder;
+if (!g0.TextDecoder) g0.TextDecoder = NodeTextDecoder;
+
+/**
+ * 1.59 오류 점검: 여러 예외 상황(깨진 zip, 빈 파일, 긴 이름, 로그인 만료, 네트워크 끊김, 파일 잠김,
+ * 다시 시도 중복, 설정 동시 저장 등)에서 앱이 멈추거나 데이터를 잃지 않는지 확인한다.
+ */
+import { classifyPath, findStudentRefs, sanitizeName, IStudent } from './classify';
+import { Graph, GraphError, NETWORK_MSG, friendlyError, getAllPages, isStudentAccount, retryDelay } from './graph';
+import { buildPlan, fitPath, uploadOnce } from './processor';
+import { mergeChanged } from './store';
+import { dateText } from './excelSplit';
+import { expandZip, isJunk, loadJSZip } from './zip';
+
+const roster: IStudent[] = [
+  { grade: 1, cls: 4, num: 15, name: '윤승민' },
+  { grade: 2, cls: 3, num: 2, name: '김하늘' },
+  { grade: 2, cls: 3, num: 7, name: '이진' }
+];
+
+const ab = (s: string): ArrayBuffer => {
+  const b = new TextEncoder().encode(s);
+  return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
+};
+function fileOf(name: string, data: ArrayBuffer): File {
+  return { name, size: data.byteLength, arrayBuffer: async () => data } as unknown as File;
+}
+async function zipOf(files: Record<string, string | ArrayBuffer>): Promise<ArrayBuffer> {
+  const JSZip = await loadJSZip();
+  const z = new JSZip();
+  Object.keys(files).forEach((k) => z.file(k, files[k]));
+  const u8 = await z.generateAsync({ type: 'uint8array' });
+  return u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength) as ArrayBuffer;
+}
+
+describe('파일 이름', () => {
+  it('120자가 넘는 이름을 줄여도 확장자는 남는다', () => {
+    const n = sanitizeName(`${'가'.repeat(130)}.hwp`);
+    expect(n.length).toBeLessThanOrEqual(120);
+    expect(n.endsWith('.hwp')).toBe(true);
+  });
+  it('쓸 수 없는 문자·제어 문자·앞뒤 점을 지운다', () => {
+    expect(sanitizeName('..보고서:1/2?\u0007.hwp ')).toBe('보고서 1 2 .hwp');
+  });
+  it('경로가 너무 길면 파일 이름 본문만 줄인다', () => {
+    const p = fitPath('a'.repeat(370), `${'나'.repeat(40)}.hwpx`);
+    expect(p.length).toBeLessThanOrEqual(400);
+    expect(p.endsWith('.hwpx')).toBe(true);
+    expect(fitPath('짧은/폴더', '보고서.hwp')).toBe('짧은/폴더/보고서.hwp');
+  });
+});
+
+describe('학생 찾기 경계', () => {
+  it("'2학년 3반 2차 보고서'의 2는 학생 번호가 아니다", () => {
+    expect(findStudentRefs('2학년 3반 2차 보고서.hwp')).toEqual([]);
+    expect(findStudentRefs('1학년 4반 3조 발표.hwp')).toEqual([]);
+    const c = classifyPath('2학년 3반 2차 보고서.hwp', roster);
+    expect(c.reason).toBe('class');
+    expect(c.cls).toBe(3);
+  });
+  it('번호 뒤에 이름이 붙는 보통 표기는 그대로 인식', () => {
+    expect(findStudentRefs('2학년 3반 2번 김하늘.hwp')).toEqual([{ grade: 2, cls: 3, num: 2 }]);
+    expect(findStudentRefs('2학년3반7 이진.hwp')).toEqual([{ grade: 2, cls: 3, num: 7 }]);
+  });
+  it('전각 숫자 학번', () => {
+    expect(findStudentRefs('１０４１５ 윤승민.hwp')).toEqual([{ grade: 1, cls: 4, num: 15 }]);
+  });
+  it('학생 계정 모양 구별', () => {
+    expect(isStudentAccount('26_10415@school.kr')).toBe(true);
+    expect(isStudentAccount('teacher@school.kr')).toBe(false);
+    expect(isStudentAccount(undefined)).toBe(false);
+  });
+});
+
+describe('zip·빈 파일', () => {
+  it('깨진 zip이 있어도 다른 파일은 그대로 계획에 들어가고, 안내가 남는다', async () => {
+    const plan = await buildPlan(
+      [fileOf('깨진.zip', ab('this is not a zip')), fileOf('10415 윤승민.hwp', ab('hwp'))],
+      roster
+    );
+    expect(plan.items.map((i) => i.fileName).sort()).toEqual(['10415 윤승민.hwp', '깨진.zip']);
+    expect((plan.warnings || []).join()).toMatch(/압축을 풀지 못했습니다/);
+  });
+  it('0바이트 파일은 빼고 알려 준다(zip 안의 빈 파일 포함)', async () => {
+    const z = await zipOf({ '10415 윤승민.hwp': 'x', '20302 김하늘.hwp': '' });
+    const plan = await buildPlan([fileOf('빈.hwp', new ArrayBuffer(0)), fileOf('묶음.zip', z)], roster);
+    expect(plan.items.map((i) => i.fileName)).toEqual(['10415 윤승민.hwp']);
+    expect((plan.warnings || []).length).toBe(2);
+  });
+  it('zip 안 zip(2단계)·윈도 경로·__MACOSX', async () => {
+    const inner2 = await zipOf({ '20302 김하늘.hwp': 'a' });
+    const inner1 = await zipOf({ '안쪽.zip': inner2, '__MACOSX/._x': 'm' });
+    const outer = await zipOf({ '바깥.zip': inner1, '2학년\\10415 윤승민.hwp': 'b' });
+    const files = await expandZip('전체.zip', outer);
+    const names = files.map((f) => f.name).sort();
+    expect(names).toEqual(['10415 윤승민.hwp', '20302 김하늘.hwp']);
+    expect(files.find((f) => f.name === '10415 윤승민.hwp')!.path).toBe('2학년/10415 윤승민.hwp');
+    expect(isJunk('a\\__MACOSX\\b')).toBe(true);
+  });
+  it('엑셀을 못 읽으면(.xls) 파일 그대로 두고 이유를 알려 준다', async () => {
+    const plan = await buildPlan([fileOf('2학년 3반 명단.xls', ab('old excel'))], roster);
+    expect(plan.items).toHaveLength(1);
+    expect((plan.warnings || []).join()).toMatch(/\.xlsx로 저장/);
+  });
+});
+
+describe('엑셀 칸', () => {
+  it('날짜 칸은 2026-12-05 꼴로', () => {
+    expect(dateText(new Date(Date.UTC(2026, 11, 5)))).toBe('2026-12-05');
+    expect(dateText(new Date(Date.UTC(2026, 11, 5, 13, 30)))).toBe('2026-12-05 13:30');
+  });
+});
+
+// ---------------------------------------------------------------- Graph 호출
+type FakeRes = { status: number; body?: unknown; headers?: Record<string, string> };
+function res(r: FakeRes): Response {
+  const h = r.headers || {};
+  return {
+    ok: r.status >= 200 && r.status < 300,
+    status: r.status,
+    statusText: '',
+    headers: { get: (k: string) => h[k] || (r.body !== undefined ? (k === 'Content-Type' ? 'application/json' : null) : null) },
+    json: async () => r.body,
+    arrayBuffer: async () => new ArrayBuffer(0)
+  } as unknown as Response;
+}
+
+describe('Graph.call 다시 시도', () => {
+  const realFetch = global.fetch;
+  const realTimeout = global.setTimeout;
+  beforeAll(() => {
+    // 기다리는 시간 없이
+    (global as unknown as { setTimeout: unknown }).setTimeout = (fn: () => void) => realTimeout(fn, 0);
+  });
+  afterAll(() => {
+    global.fetch = realFetch;
+    (global as unknown as { setTimeout: unknown }).setTimeout = realTimeout;
+  });
+
+  it('401이면 토큰을 새로 받아 한 번 다시 보낸다', async () => {
+    const tokens: (boolean | undefined)[] = [];
+    const g = new Graph({ getToken: async (_r, force) => (tokens.push(force), force ? 'new' : 'old') });
+    const seen: string[] = [];
+    global.fetch = jest.fn(async (_u: unknown, init: RequestInit) => {
+      const auth = (init.headers as Record<string, string>).Authorization;
+      seen.push(auth);
+      return res(auth === 'Bearer old' ? { status: 401, body: { error: { message: 'expired' } } } : { status: 200, body: { ok: 1 } });
+    }) as unknown as typeof fetch;
+    await expect(g.call('GET', '/me')).resolves.toEqual({ ok: 1 });
+    expect(seen).toEqual(['Bearer old', 'Bearer new']);
+  });
+
+  it('네트워크가 끊겼다 이어지면 GET은 다시 보내 성공한다', async () => {
+    let n = 0;
+    global.fetch = jest.fn(async () => {
+      if (n++ < 2) throw new TypeError('Failed to fetch');
+      return res({ status: 200, body: { v: 1 } });
+    }) as unknown as typeof fetch;
+    const g = new Graph({ getToken: async () => 't' });
+    await expect(g.call('GET', '/me')).resolves.toEqual({ v: 1 });
+    expect(n).toBe(3);
+  });
+
+  it('POST는 네트워크 오류에 다시 보내지 않는다(채팅 두 번 가는 것 방지)', async () => {
+    let n = 0;
+    global.fetch = jest.fn(async () => {
+      n++;
+      throw new TypeError('Failed to fetch');
+    }) as unknown as typeof fetch;
+    const g = new Graph({ getToken: async () => 't' });
+    await expect(g.call('POST', '/chats/x/messages', { a: 1 })).rejects.toMatchObject({ status: 0, message: NETWORK_MSG });
+    expect(n).toBe(1);
+  });
+
+  it('파일 잠김(423)·과부하(429)는 기다렸다 다시', async () => {
+    const codes = [423, 429, 200];
+    global.fetch = jest.fn(async () => res({ status: codes.shift()!, body: {}, headers: { 'Retry-After': '1' } })) as unknown as typeof fetch;
+    const g = new Graph({ getToken: async () => 't' });
+    await expect(g.call('POST', '/drives/d/items/i/workbook/tables/t/rows/add', {})).resolves.toEqual({});
+  });
+
+  it('Retry-After가 커도 30초까지만 기다린다', () => {
+    expect(retryDelay(0, '3600')).toBe(30000);
+    expect(retryDelay(2)).toBe(4000);
+    expect(retryDelay(1, 'abc')).toBe(2000);
+  });
+
+  it('오류 문구를 선생님 말로', () => {
+    expect(friendlyError(new GraphError(403, 'Access denied'))).toMatch(/권한이 없습니다/);
+    expect(friendlyError(new GraphError(423, 'locked'))).toMatch(/잠겨/);
+    expect(friendlyError(new TypeError('Failed to fetch'))).toBe(NETWORK_MSG);
+  });
+});
+
+describe('여러 쪽 목록', () => {
+  it('@odata.nextLink 끝까지 모은다', async () => {
+    const pages: Record<string, unknown> = {
+      '/a': { value: [1, 2], '@odata.nextLink': 'https://graph.microsoft.com/v1.0/b' },
+      'https://graph.microsoft.com/v1.0/b': { value: [3] }
+    };
+    const g = { call: async (_m: string, p: string) => pages[p] } as unknown as Graph;
+    await expect(getAllPages<number>(g, '/a')).resolves.toEqual({ value: [1, 2, 3] });
+  });
+});
+
+describe('다시 시도해도 중복 저장 안 함', () => {
+  it('같은 이름·같은 크기면 이미 있는 파일을 쓴다, 크기가 다르면 따로 보관', async () => {
+    const calls: string[] = [];
+    const g = {
+      upload: async (_d: string, p: string, data: ArrayBuffer, c: string) => {
+        calls.push(c);
+        if (c === 'fail') throw new GraphError(409, 'nameAlreadyExists');
+        return { id: 'n', name: '보고서 1.hwp', webUrl: 'u', size: data.byteLength };
+      },
+      getItemByPath: async () => ({ id: 'e', name: '보고서.hwp', webUrl: 'u', size: 3 })
+    } as unknown as Graph;
+    const same = await uploadOnce(g, 'd', 'a/보고서.hwp', ab('abc'));
+    expect(same.existed).toBe(true);
+    const diff = await uploadOnce(g, 'd', 'a/보고서.hwp', ab('abcd'));
+    expect(diff.existed).toBe(false);
+    expect(diff.item.name).toBe('보고서 1.hwp');
+    expect(calls).toEqual(['fail', 'fail', 'rename']);
+  });
+});
+
+describe('설정 동시 저장', () => {
+  it('내가 바꾼 칸만 최신 내용에 얹는다(다른 분이 바꾼 칸은 남는다)', () => {
+    const start = { a: 1, b: { x: 1 }, c: 'keep' };
+    const mine = { a: 2, b: { x: 1 }, c: 'keep' };
+    const latest = { a: 1, b: { x: 9 }, c: 'keep', d: 'new' };
+    expect(mergeChanged(mine, start, latest)).toEqual({ a: 2, b: { x: 9 }, c: 'keep', d: 'new' });
+  });
+  it('내가 지운 칸은 지운다', () => {
+    expect(mergeChanged<Record<string, number>>({ a: 1 }, { a: 1, b: 2 }, { a: 1, b: 2, c: 3 })).toEqual({ a: 1, c: 3 });
+  });
+});

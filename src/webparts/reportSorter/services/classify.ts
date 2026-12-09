@@ -73,7 +73,8 @@ export function findStudentRefs(raw: string): IStudentRef[] {
   };
 
   // 1) 한글 표기: 1학년 4반 15번
-  const kor = /([1-3])\s*학년\s*(\d{1,2})\s*반\s*(\d{1,2})\s*번?/g;
+  // '2학년 3반 2차 보고서', '3반 2조'처럼 번호가 아닌 숫자(차·회·조…)는 학생 번호로 보지 않는다
+  const kor = /([1-3])\s*학년\s*(\d{1,2})\s*반\s*(\d{1,2})(?!\d)(?!\s*(?:차|회|조|모둠|팀|기|주|장|단원|학기|교시|쪽|페이지|부))\s*번?/g;
   let m: RegExpExecArray | null;
   while ((m = kor.exec(text)) !== null) push(+m[1], +m[2], +m[3]);
 
@@ -156,13 +157,18 @@ export function currentSchoolYear(now: Date = new Date()): number {
   return now.getMonth() + 1 >= 3 ? y : y - 1;
 }
 
-/** SharePoint 폴더/파일 이름에 쓸 수 없는 문자 제거 */
-export function sanitizeName(name: string): string {
-  return name
-    .replace(/["*:<>?/\\|]/g, ' ')
+/** SharePoint 폴더/파일 이름에 쓸 수 없는 문자 제거. 너무 길면 줄이되 확장자는 남긴다 */
+export function sanitizeName(name: string, max: number = 120): string {
+  const clean = (name || '')
+    .normalize('NFC')
+    // eslint-disable-next-line no-control-regex
+    .replace(/["*:<>?/\\|\u0000-\u001f]/g, ' ')
     .replace(/\s+/g, ' ')
-    .replace(/^[\s.]+|[\s.]+$/g, '')
-    .slice(0, 120);
+    .replace(/^[\s.~]+|[\s.]+$/g, '');
+  if (clean.length <= max) return clean;
+  const dot = clean.lastIndexOf('.');
+  const ext = dot > 0 && clean.length - dot <= 8 ? clean.slice(dot) : '';
+  return clean.slice(0, max - ext.length).replace(/[\s.]+$/, '') + ext;
 }
 
 /** 학년반 폴더 이름: 104(최기쁨) */

@@ -56,19 +56,48 @@ export interface IUserData {
 }
 
 let cache: IUserData = {};
+/** 마지막으로 파일과 맞춘 내용(바뀐 칸만 골라 저장하려고) */
+let base: IUserData = {};
 let saver: ((d: IUserData) => Promise<void>) | undefined;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
 export const userFileName = (account: string): string => `사용자 설정/${account.toLowerCase().replace(/[\\/:*?"<>|#%]/g, '_')}.json`;
 
-/** 앱을 열 때 한 번: 폴더의 내 설정 파일을 읽어 둔다(없으면 빈 설정) */
+/**
+ * 바뀐 칸만 최신 내용에 얹는다. 다른 기기(휴대폰·PC)에서 바꾼 다른 칸은 그대로 둔다.
+ * mine = 이 화면의 내용, start = 이 화면이 처음 읽은(또는 마지막 저장한) 내용, latest = 지금 파일 내용
+ */
+export function mergeChanged<T extends object>(mine: T, start: T, latest: T): T {
+  const out = { ...(latest as object) } as Record<string, unknown>;
+  const m = mine as Record<string, unknown>;
+  const b = start as Record<string, unknown>;
+  const keys = new Set([...Object.keys(m), ...Object.keys(b)]);
+  keys.forEach((k) => {
+    if (JSON.stringify(m[k]) === JSON.stringify(b[k])) return;
+    if (m[k] === undefined) delete out[k];
+    else out[k] = m[k];
+  });
+  return out as T;
+}
+
+/** 앱을 열 때 한 번: 폴더의 내 설정 파일을 읽어 둔다(없으면 빈 설정). 읽기가 실패하면 저장하지 않는다(덮어쓰기 방지) */
 export async function initUserData(graph: Graph, loc: IStoreLocation, account: string): Promise<void> {
   const rel = userFileName(account);
-  saver = (d) => writeJson(graph, loc, rel, d);
   try {
     cache = (await readJson<IUserData>(graph, loc, rel)) || {};
+    base = cache;
+    saver = async (d) => {
+      const latest = (await readJson<IUserData>(graph, loc, rel)) || {};
+      const next = mergeChanged(d, base, latest);
+      await writeJson(graph, loc, rel, next);
+      // eslint-disable-next-line require-atomic-updates
+      base = next;
+      cache = mergeChanged(cache, d, next);
+    };
   } catch {
     cache = {};
+    base = {};
+    saver = undefined;
   }
 }
 
@@ -76,13 +105,28 @@ export function userGet<K extends keyof IUserData>(key: K): IUserData[K] {
   return cache[key];
 }
 
+function flush(): void {
+  if (!timer || !saver) return;
+  clearTimeout(timer);
+  timer = undefined;
+  saver(cache).catch(() => undefined);
+}
+
+if (typeof window !== 'undefined' && window.addEventListener) {
+  // 창을 닫거나 다른 앱으로 넘어갈 때 기다리던 저장을 바로 보낸다
+  window.addEventListener('pagehide', flush);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flush();
+  });
+}
+
 /** 바꾸면 잠시 뒤 폴더에 저장한다(여러 번 바꿔도 한 번만) */
 export function userSet<K extends keyof IUserData>(key: K, value: IUserData[K]): void {
   cache = { ...cache, [key]: value };
   if (!saver) return;
   if (timer) clearTimeout(timer);
-  const s = saver;
   timer = setTimeout(() => {
-    s(cache).catch(() => undefined);
+    timer = undefined;
+    if (saver) saver(cache).catch(() => undefined);
   }, 800);
 }

@@ -1,4 +1,4 @@
-import { Graph, IDriveItem } from './graph';
+import { Graph, IDriveItem, getAllPages } from './graph';
 import { IAppConfig } from './config';
 import { DutyReminders, IRemindFields, ensureRemindColumns } from './dutyRemind';
 import { IBannerImage, IChannelRef, PostResult, postToChannel } from './enrollment';
@@ -41,12 +41,12 @@ export class ExamSender {
   /** 이 알림 날에 걸린 시험 감독 줄 */
   public async itemsOn(date: string): Promise<IExamItem[]> {
     const { siteId, listId } = await this.list.list();
-    const r = await this.graph.call<{
-      value: { id: string; fields: { Title?: string; NotifyDate?: string; NotifyTime?: string; ToEmail?: string; Sent?: boolean; Message?: string; SendError?: string; Tries?: number } }[];
+    const r = await getAllPages<{
+      id: string;
+      fields: { Title?: string; NotifyDate?: string; NotifyTime?: string; ToEmail?: string; Sent?: boolean; Message?: string; SendError?: string; Tries?: number };
     }>(
-      'GET',
+      this.graph,
       `/sites/${siteId}/lists/${listId}/items?$expand=fields($select=Title,NotifyDate,NotifyTime,ToEmail,Sent,Message,SendError,Tries)&$filter=fields/NotifyDate eq '${date}'&$top=999`,
-      undefined,
       { Prefer: 'HonorNonIndexedQueriesWarningMayFailRandomly' }
     );
     return r.value

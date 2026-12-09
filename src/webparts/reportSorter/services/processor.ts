@@ -1,4 +1,4 @@
-import { Graph, isStatus } from './graph';
+import { Graph, IDriveItem, isStatus } from './graph';
 import {
   IHomeroom,
   IStudent,
@@ -51,6 +51,8 @@ export interface IExcelSource {
 export interface IPlan {
   items: IPlanItem[];
   excels: IExcelSource[];
+  /** 읽지 못한 파일 등 선생님이 알아야 할 것(화면에 노란 줄로 보여 준다) */
+  warnings?: string[];
 }
 
 const EXCEL_RE = /\.(xlsx|xlsm|xls)$/i;
@@ -89,22 +91,46 @@ async function excelItems(src: IExcelSource): Promise<IPlanItem[]> {
 /** 선택한 파일들로 분류 계획을 만든다 */
 export async function buildPlan(files: File[], roster: IStudent[], onStatus?: (s: string) => void): Promise<IPlan> {
   const inputs: IInputFile[] = [];
+  const warnings: string[] = [];
   for (const f of files) {
     // 폴더째 올리면 폴더 안 경로가 붙어 있다("1학년 4반/홍길동.hwp") → 반 찾기에 함께 쓴다
     const path =
       (f as File & { relPath?: string }).relPath || (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
     if (isJunk(path)) continue;
     onStatus?.(`읽는 중: ${path}`);
-    const data = await f.arrayBuffer();
+    let data: ArrayBuffer;
+    try {
+      data = await f.arrayBuffer();
+    } catch {
+      warnings.push(`${path}: 파일을 읽지 못해 뺐습니다(다른 프로그램에서 열려 있거나 옮겨졌을 수 있어요).`);
+      continue;
+    }
+    if (data.byteLength === 0) {
+      warnings.push(`${path}: 빈 파일(0바이트)이라 뺐습니다.`);
+      continue;
+    }
     if (/\.zip$/i.test(f.name)) {
-      const inner = await expandZip(f.name, data);
+      let inner: IInputFile[];
+      try {
+        inner = await expandZip(f.name, data);
+      } catch {
+        // 깨졌거나 암호가 걸린 zip: 다른 파일은 그대로 진행하고, 이 zip은 파일 하나로 둔다
+        warnings.push(`${path}: 압축을 풀지 못했습니다(깨졌거나 암호가 걸린 zip). 파일 그대로 두었으니 반을 직접 골라 주세요.`);
+        inputs.push({ path, name: f.name, data });
+        continue;
+      }
+      if (!inner.length) warnings.push(`${path}: 압축 파일 안에 파일이 없습니다.`);
       const dir = path.indexOf('/') >= 0 ? path.slice(0, path.lastIndexOf('/') + 1) : '';
       inputs.push(...inner.map((x) => ({ ...x, path: dir + x.path })));
     } else inputs.push({ path, name: f.name, data });
   }
 
-  const plan: IPlan = { items: [], excels: [] };
+  const plan: IPlan = { items: [], excels: [], warnings };
   for (const f of inputs) {
+    if (f.data.byteLength === 0) {
+      warnings.push(`${f.fromZip ? `${f.fromZip} › ` : ''}${f.path}: 빈 파일(0바이트)이라 뺐습니다.`);
+      continue;
+    }
     const byName = classifyPath(f.path, roster);
     // 파일 이름에 학생이 드러난 엑셀은 그 학생 한 명의 보고서로 본다
     if (EXCEL_RE.test(f.name) && byName.reason !== 'id' && byName.reason !== 'name') {
@@ -121,6 +147,11 @@ export async function buildPlan(files: File[], roster: IStudent[], onStatus?: (s
         plan.excels.push(src);
       } catch (e) {
         console.warn('엑셀 분석 실패', f.name, e);
+        warnings.push(
+          /\.xls$/i.test(f.name)
+            ? `${f.name}: 예전 엑셀 형식(.xls)은 반별로 나눌 수 없어 파일 그대로 둡니다. 나누려면 엑셀에서 .xlsx로 저장해 다시 올려 주세요.`
+            : `${f.name}: 엑셀 내용을 읽지 못해(암호가 걸렸거나 손상) 반별로 나누지 않고 파일 그대로 둡니다.`
+        );
       }
     }
     plan.items.push(fromClassify(f, roster));
@@ -186,6 +217,8 @@ export interface IClassResult {
   students: string[];
   notified: boolean | 'self';
   errors: string[];
+  /** 이미 같은 파일이 있어 건너뛴 수(다시 시도) */
+  already?: number;
 }
 
 function studentLabel(s: IStudent | IStudentRef): string {
@@ -364,6 +397,37 @@ function nowStamp(): string {
 
 export const BACKUP_FOLDER = '00. 원본 백업';
 
+/** SharePoint 경로 전체 길이 한도(400자)보다 넉넉히 짧게 */
+export const MAX_PATH = 380;
+
+/** 폴더 경로 + 파일 이름이 너무 길면 파일 이름 본문을 줄인다(확장자는 남김) */
+export function fitPath(folder: string, fileName: string, max: number = MAX_PATH): string {
+  const room = max - folder.length - 1;
+  if (fileName.length <= room) return `${folder}/${fileName}`;
+  const dot = fileName.lastIndexOf('.');
+  const ext = dot > 0 && fileName.length - dot <= 8 ? fileName.slice(dot) : '';
+  const stem = fileName.slice(0, fileName.length - ext.length);
+  const keep = Math.max(8, room - ext.length);
+  return `${folder}/${stem.slice(0, keep).trim()}${ext}`;
+}
+
+/** 같은 이름·같은 크기의 파일이 이미 있으면(다시 시도) 새로 만들지 않고 그 파일을 쓴다. 크기가 다르면 '이름 1.hwp'처럼 따로 보관 */
+export async function uploadOnce(
+  graph: Graph,
+  driveId: string,
+  path: string,
+  data: ArrayBuffer
+): Promise<{ item: IDriveItem; existed: boolean }> {
+  try {
+    return { item: await graph.upload(driveId, path, data, 'fail'), existed: false };
+  } catch (e) {
+    if (!isStatus(e, 409)) throw e;
+    const cur = await graph.getItemByPath(driveId, path);
+    if (cur && cur.size === data.byteLength) return { item: cur, existed: true };
+    return { item: await graph.upload(driveId, path, data, 'rename'), existed: false };
+  }
+}
+
 /** 담당 교사가 올린 원본 파일을 학년도 › 00. 원본 백업 › 활동명 › 일시 이름 › (원래 폴더 구조) 로 그대로 보관한다 */
 export async function backupOriginals(
   o: Pick<IRunOptions, 'graph' | 'driveId' | 'rootFolder' | 'year' | 'activity' | 'me' | 'onLog'>,
@@ -386,7 +450,8 @@ export async function backupOriginals(
       .map((x) => sanitizeName(x) || '_')
       .join('/');
     try {
-      await o.graph.upload(o.driveId, `${base}/${rel}`, await f.data(), 'rename');
+      const full = fitPath(base, rel);
+      await uploadOnce(o.graph, o.driveId, full, await f.data());
       out.saved++;
     } catch (e) {
       out.errors.push(`${f.path}: ${(e as Error).message}`);
@@ -448,7 +513,14 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
     const when = nowText();
     for (const item of group) {
       try {
-        const up = await o.graph.upload(o.driveId, `${actPath}/${item.fileName}`, item.data, 'rename');
+        const { item: up, existed } = await uploadOnce(o.graph, o.driveId, fitPath(actPath, item.fileName), item.data);
+        if (existed) {
+          // 다시 시도할 때 이미 저장된 같은 파일: 참여기록·알림을 두 번 남기지 않는다
+          res.already = (res.already || 0) + 1;
+          o.onLog(`${label}: ${up.name} 은(는) 이미 저장돼 있어 건너뜀`, 'info');
+          tick();
+          continue;
+        }
         res.uploaded++;
         o.onLog(`${label}: ${up.name} 저장`, 'ok');
         const studs = item.students.length ? item.students : [undefined];

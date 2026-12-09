@@ -143,6 +143,18 @@ function UploadFlow({
   const [bulkTarget, setBulkTarget] = React.useState<string | undefined>();
   const [confirm, confirmEl] = useConfirm();
 
+  // 저장하는 동안 창을 닫으려 하면 한 번 묻는다(파일만 저장되고 담임 알림이 안 가는 일을 막음)
+  React.useEffect(() => {
+    if (!progress && !busy) return undefined;
+    const warn = (e: BeforeUnloadEvent): string => {
+      e.preventDefault();
+      e.returnValue = '';
+      return '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [progress, busy]);
+
   // 활동명 자동완성: 그 학년도에 이미 있는 활동 폴더 이름
   React.useEffect(() => {
     let alive = true;
@@ -355,7 +367,7 @@ function UploadFlow({
             <p>
               {ok === flat.length
                 ? '담임 선생님들이 앱과 채팅에서 바로 확인할 수 있습니다.'
-                : '아래 붉은 줄의 반을 확인해 주세요.'}
+                : '아래 붉은 줄의 반을 확인해 주세요. 같은 파일을 다시 올려도 이미 저장된 파일은 건너뛰니 안심하고 다시 시도하세요.'}
             </p>
           </div>
         </div>
@@ -520,12 +532,21 @@ function UploadFlow({
                     · 파일 {plan.items.length}개 · {groups.filter((g) => g.key !== UNASSIGNED).length}개 반
                   </span>
                 </h3>
+                {(plan.warnings || []).length > 0 && (
+                  <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+                    <ul className={styles.plainList}>
+                      {(plan.warnings || []).map((w, i) => (
+                        <li key={i}>{w}</li>
+                      ))}
+                    </ul>
+                  </MessageBar>
+                )}
                 {excelWarnings.map(({ excel, sheet }) => (
                   <MessageBar key={excel.key + sheet.name} messageBarType={MessageBarType.warning} isMultiline>
                     <b>{excel.fileName}</b> › 시트 <b>{sheet.name}</b>:{' '}
                     {sheet.mode === 'unknown'
                       ? '학생을 구분할 열을 찾지 못했습니다.'
-                      : `${sheet.unassignedRows.length}개 행의 반을 찾지 못해 빠졌습니다(행 ${sheet.unassignedRows.slice(0, 8).join(', ')}${sheet.unassignedRows.length > 8 ? ' …' : ''}).`}
+                      : `${sheet.unassignedRows.length}개 행의 반을 찾지 못해 반별 파일에서 빠졌습니다(행 ${sheet.unassignedRows.slice(0, 8).join(', ')}${sheet.unassignedRows.length > 8 ? ' …' : ''}). 원본은 백업 폴더에 그대로 보관돼요.`}
                     {sheet.columns.length > 0 && (
                       <Dropdown
                         placeholder="학번(또는 이름)이 있는 열 고르기"
@@ -1033,7 +1054,9 @@ function ResultTable({ results, notify }: { results: IClassResult[]; notify: boo
                   {r.grade}학년 {r.cls}반
                 </td>
                 <td>{r.teacher || '-'}</td>
-                <td>{r.uploaded}개</td>
+                <td>
+                  {r.uploaded}개{r.already ? ` (이미 있던 ${r.already}개 건너뜀)` : ''}
+                </td>
                 <td>{r.students.length}명</td>
                 <td>{notifyText(r.notified, notify)}</td>
                 <td>

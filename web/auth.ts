@@ -105,11 +105,11 @@ export class MsalTokenProvider implements ITokenProvider {
     }
   }
 
-  public async getToken(_resource?: string): Promise<string> {
+  public async getToken(_resource?: string, forceRefresh?: boolean): Promise<string> {
     const req = { scopes: GRAPH_SCOPES, loginHint: this.loginHint };
     if (this.account) {
       try {
-        return (await this.pca.acquireTokenSilent({ ...req, account: this.account })).accessToken;
+        return (await this.pca.acquireTokenSilent({ ...req, account: this.account, forceRefresh: !!forceRefresh })).accessToken;
       } catch {
         /* 아래에서 다시 시도 */
       }

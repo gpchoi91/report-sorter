@@ -2,6 +2,7 @@ import type * as ExcelJSType from 'exceljs';
 import {
   IStudent,
   IStudentRef,
+  MAX_CLASS,
   classKey,
   findClassOnly,
   findStudentByName,
@@ -47,7 +48,7 @@ export interface ISplitOutput {
 }
 
 let excelPromise: Promise<typeof ExcelJSType> | undefined;
-async function loadExcelJS(): Promise<typeof ExcelJSType> {
+export async function loadExcelJS(): Promise<typeof ExcelJSType> {
   if (!excelPromise) {
     excelPromise = import(/* webpackChunkName: 'exceljs' */ 'exceljs').then(
       (m) => ((m as unknown as { default?: typeof ExcelJSType }).default || m) as typeof ExcelJSType
@@ -147,7 +148,7 @@ export function sheetToRows(ws: Worksheet): string[][] {
 export function cellText(v: ExcelJSType.CellValue): string {
   if (v === null || v === undefined) return '';
   if (typeof v === 'object') {
-    if (v instanceof Date) return v.toISOString();
+    if (v instanceof Date) return dateText(v);
     const o = v as unknown as Record<string, unknown>;
     if (Array.isArray(o.richText)) return (o.richText as { text: string }[]).map((t) => t.text).join('');
     if (o.text !== undefined) return String(o.text);
@@ -158,19 +159,35 @@ export function cellText(v: ExcelJSType.CellValue): string {
   return String(v);
 }
 
+/** 엑셀 날짜(UTC로 읽힘)를 2026-12-05 또는 2026-12-05 13:30 으로 */
+export function dateText(d: Date): string {
+  if (isNaN(d.getTime())) return '';
+  const p = (n: number): string => (n < 10 ? `0${n}` : String(n));
+  const day = `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}`;
+  return d.getUTCHours() || d.getUTCMinutes() ? `${day} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}` : day;
+}
+
 const HEADER_HINT = /학번|학년|^반$|번호|이름|성명|이메일|메일|계정|응답자/;
 
+/** 첫 15행 가운데 머리글 낱말(학번·이름…)이 가장 많은 행. '2학년 보고서' 같은 제목 행에 속지 않도록 칸 수로 고른다 */
 function findHeader(ws: Worksheet): number {
   const max = Math.min(ws.rowCount, 15);
+  let best = 0;
+  let bestHits = 0;
   for (let r = 1; r <= max; r++) {
     const row = ws.getRow(r);
     let hits = 0;
     row.eachCell((c) => {
-      if (HEADER_HINT.test(cellText(c.value).replace(/\s/g, ''))) hits++;
+      const t = cellText(c.value).replace(/\s/g, '');
+      // 머리글 칸은 짧다(긴 문장 속 '학년'은 제목이나 내용)
+      if (t.length <= 12 && HEADER_HINT.test(t)) hits++;
     });
-    if (hits >= 1) return r;
+    if (hits > bestHits) {
+      best = r;
+      bestHits = hits;
+    }
   }
-  return 0;
+  return best;
 }
 
 function headerCols(ws: Worksheet, headerRow: number): { index: number; title: string }[] {
@@ -225,7 +242,7 @@ function rowStudent(
     const c = parseInt(get(cCol), 10);
     const nCol = col(/^번호$|^번$/);
     const n = nCol ? parseInt(get(nCol), 10) : NaN;
-    if (g >= 1 && g <= 3 && c >= 1) {
+    if (g >= 1 && g <= 3 && c >= 1 && c <= MAX_CLASS) {
       const ref: IStudentRef | undefined = n >= 1 ? { grade: g, cls: c, num: n } : undefined;
       return { row: r, grade: g, cls: c, student: ref ? lookup(roster, ref) : undefined };
     }

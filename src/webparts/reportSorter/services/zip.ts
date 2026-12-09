@@ -32,16 +32,19 @@ export async function loadJSZip(): Promise<typeof JSZipType> {
 }
 
 function baseName(p: string): string {
-  const parts = p.split('/');
+  const parts = p.split(/[/\\]/);
   return parts[parts.length - 1];
 }
 
 export function isJunk(p: string): boolean {
   const b = baseName(p);
-  return p.indexOf('__MACOSX/') >= 0 || b === '.DS_Store' || b === 'Thumbs.db' || b.indexOf('~$') === 0 || b === '';
+  return /(^|[/\\])__MACOSX[/\\]/.test(p) || b === '.DS_Store' || b === 'Thumbs.db' || b.indexOf('~$') === 0 || b === '';
 }
 
-/** zip을 풀어 파일 목록으로 만든다(zip 안의 zip도 한 단계 더 푼다) */
+/** zip 안 zip을 몇 단계까지 풀지 */
+const MAX_ZIP_DEPTH = 3;
+
+/** zip을 풀어 파일 목록으로 만든다(zip 안의 zip도 몇 단계까지 푼다). 윈도 경로(\\)는 /로 바꾼다 */
 export async function expandZip(zipName: string, data: ArrayBuffer, depth: number = 0): Promise<IInputFile[]> {
   const JSZip = await loadJSZip();
   const zip = await JSZip.loadAsync(data, {
@@ -52,9 +55,16 @@ export async function expandZip(zipName: string, data: ArrayBuffer, depth: numbe
   for (const entry of entries) {
     if (entry.dir || isJunk(entry.name)) continue;
     const buf = await entry.async('arraybuffer');
-    const path = entry.name;
-    if (/\.zip$/i.test(path) && depth < 1) {
-      const inner = await expandZip(path, buf, depth + 1);
+    const path = entry.name.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (/\.zip$/i.test(path) && depth < MAX_ZIP_DEPTH) {
+      let inner: IInputFile[];
+      try {
+        inner = await expandZip(path, buf, depth + 1);
+      } catch {
+        // 안쪽 zip이 깨졌으면 파일 그대로 둔다
+        out.push({ path, name: baseName(path), data: buf, fromZip: zipName });
+        continue;
+      }
       inner.forEach((f) => out.push({ ...f, path: `${path.replace(/\.zip$/i, '')}/${f.path}`, fromZip: zipName }));
       continue;
     }

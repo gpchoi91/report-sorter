@@ -5,7 +5,7 @@
  *    하루 처음 앱을 연 사람이 모두의 것을 새로 맞추고, 수업 변경 안내·당번 저장 때 그날 것을 다시 맞춘다.
  */
 import { IAppConfig, IAppData } from './config';
-import { Graph, IDriveItem } from './graph';
+import { Graph, IDriveItem, getAllPages } from './graph';
 import { IStoreLocation, readJson, writeJson } from './store';
 import { openRemindList } from './remindList';
 import { htmlToText, myRow, noticeLines, slotsOn } from './today';
@@ -150,10 +150,9 @@ async function remindList(env: IDigestEnv): Promise<{ siteId: string; listId: st
 }
 
 async function itemsOn(env: IDigestEnv, siteId: string, listId: string, date: string): Promise<IListItem[]> {
-  const r = await env.graph.call<{ value: IListItem[] }>(
-    'GET',
+  const r = await getAllPages<IListItem>(
+    env.graph,
     `/sites/${siteId}/lists/${listId}/items?$expand=fields($select=Title,NotifyDate,ToEmail,Message,Sent)&$filter=fields/NotifyDate eq '${date}'&$top=999`,
-    undefined,
     { Prefer: 'HonorNonIndexedQueriesWarningMayFailRandomly' }
   );
   return r.value;

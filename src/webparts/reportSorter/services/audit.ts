@@ -46,7 +46,9 @@ export function audit(feature: string, action: string, count?: number, detail?: 
   chain = chain
     .then(async () => {
       const rel = fileOf(c.email, now);
-      const list = (await readJson<IAuditEntry[]>(c.graph, c.loc, rel).catch(() => undefined)) || [];
+      // 읽기가 실패하면(404 아님) 이전 기록을 덮어쓰지 않도록 이번 줄은 버린다
+      const prev = await readJson<IAuditEntry[]>(c.graph, c.loc, rel);
+      const list = Array.isArray(prev) ? prev : [];
       list.push(e);
       await writeJson(c.graph, c.loc, rel, list);
     })

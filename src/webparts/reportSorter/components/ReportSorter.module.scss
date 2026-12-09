@@ -1,21 +1,62 @@
 // 색은 모두 CSS 변수로: .dark 가 붙으면 Teams 다크 테마 색으로 바뀐다
 .app {
-  --rs-text: #242424;
-  --rs-muted: #616161;
+  // 1.59 새단장: 차분한 파스텔. 글자색은 흰 바탕에서 WCAG AA(4.5:1) 이상
+  --rs-text: #1f2430;
+  --rs-muted: #5a6275;
   --rs-bg: transparent;
   --rs-card: #ffffff;
-  --rs-sub: #f5f5f5;
-  --rs-border: #e0e0e0;
-  --rs-line: #edebe9;
+  --rs-sub: #f3f4f9;
+  --rs-border: #e3e6ef;
+  --rs-line: #eceff5;
   --rs-accent: #5b5fc7;
-  --rs-accent-soft: #e8ebfa;
-  --rs-bad: #c4314b;
-  --rs-bad-soft: #fdf3f4;
-  --rs-warn-soft: #fff4ce;
-  --rs-ok: #107c10;
-  --rs-warn: #8a6d00;
-  --rs-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 4px 14px rgba(60, 64, 120, .08);
-  --rs-banner: linear-gradient(120deg, #5b5fc7 0%, #7b61d1 55%, #b05cc6 100%);
+  --rs-accent-soft: #eef0fc;
+  --rs-bad: #b3263e;
+  --rs-bad-soft: #fdeef0;
+  --rs-warn-soft: #fff5db;
+  --rs-ok: #0e7a3d;
+  --rs-ok-soft: #e8f6ee;
+  --rs-warn: #8a5a00;
+  --rs-info-soft: #e8f2fc;
+  --rs-shadow: 0 1px 2px rgba(31, 36, 48, .05), 0 4px 16px rgba(79, 86, 196, .07);
+  --rs-shadow-hover: 0 2px 4px rgba(31, 36, 48, .06), 0 10px 24px rgba(79, 86, 196, .14);
+  --rs-banner: linear-gradient(115deg, #e8e6fd 0%, #e2effd 50%, #e3f6ec 100%);
+  --rs-banner-text: #2b2f5a;
+  --rs-radius: 14px;
+  --rs-radius-sm: 8px;
+  // 오늘 한눈에 칸마다 은은한 바탕색
+  --rs-t1: #eaf3fd;
+  --rs-t2: #f0ecfd;
+  --rs-t3: #e8f6ee;
+  --rs-t4: #fdf0e6;
+  --rs-t5: #fdf7e0;
+
+  &.dark {
+    --rs-text: #f3f4f8;
+    --rs-muted: #b4b8c7;
+    --rs-bg: #1f1f1f;
+    --rs-card: #2a2b33;
+    --rs-sub: #33343e;
+    --rs-border: #42444f;
+    --rs-line: #3a3c47;
+    --rs-accent: #9a9ef7;
+    --rs-accent-soft: #31335a;
+    --rs-bad: #ff8ea1;
+    --rs-bad-soft: #46222b;
+    --rs-warn-soft: #43361a;
+    --rs-ok: #7ad39a;
+    --rs-ok-soft: #1f3a2b;
+    --rs-warn: #f6c761;
+    --rs-info-soft: #253447;
+    --rs-shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 4px 14px rgba(0, 0, 0, .3);
+    --rs-shadow-hover: 0 2px 4px rgba(0, 0, 0, .45), 0 10px 24px rgba(0, 0, 0, .4);
+    --rs-banner: linear-gradient(115deg, #34345e 0%, #2b3f57 55%, #2b4840 100%);
+    --rs-banner-text: #ffffff;
+    --rs-t1: #26313f;
+    --rs-t2: #2e2b40;
+    --rs-t3: #24352c;
+    --rs-t4: #3a2f27;
+    --rs-t5: #393423;
+  }
 
   padding: 16px 20px 32px;
   max-width: 1100px;
@@ -137,10 +178,11 @@
     font-size: 12px;
   }
   li.stepNow .stepNum, li.stepDone .stepNum { background: var(--rs-accent); color: #fff; }
-  .stepLabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .stepLabel { overflow-wrap: anywhere; line-height: 1.3; }
   @media (max-width: 600px) {
     li { justify-content: center; padding: 6px 4px; }
     li:not(.stepNow) .stepLabel { display: none; }
+    li.stepNow { flex: 3; }
   }
 }
 
@@ -173,7 +215,7 @@
 
 .matrix {
   th:not(:first-child), td:not(:first-child) { text-align: center; }
-  th:not(:first-child) { max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+  th:not(:first-child) { min-width: 64px; white-space: normal; word-break: keep-all; }
   td.yes { color: var(--rs-ok); font-weight: 600; }
   td.no { color: var(--rs-muted); background: var(--rs-bad-soft); }
   tfoot td { font-weight: 600; background: var(--rs-sub); }
@@ -248,7 +290,7 @@
   @media (max-width: 600px) { flex-wrap: wrap; }
 }
 .fileMain { flex: 1; min-width: 0; }
-.fileName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.fileName { overflow-wrap: anywhere; font-size: 13px; }
 
 // ---------- 채팅 미리보기 ----------
 .chatBox {
@@ -299,9 +341,7 @@
   margin: 2px 4px 2px 0;
   font-size: 12px;
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   vertical-align: middle;
 }
 
@@ -647,7 +687,7 @@
   &:hover { border-color: var(--rs-accent); }
   &.courseOn { border-color: var(--rs-accent); background: var(--rs-accent-soft); box-shadow: inset 3px 0 0 var(--rs-accent); }
 }
-.courseMain { flex: 1; min-width: 0; display: flex; flex-direction: column; b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } }
+.courseMain { flex: 1; min-width: 0; display: flex; flex-direction: column; b { overflow-wrap: anywhere; } }
 .courseDetail { min-width: 0; }
 .detailHead { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
 .detailBtns { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -706,7 +746,7 @@
   &.tMe { opacity: .6; cursor: default; }
 }
 .tName { font-weight: 600; white-space: nowrap; }
-.tMeta { margin-left: auto; color: var(--rs-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tMeta { margin-left: auto; color: var(--rs-muted); font-size: 12px; text-align: right; overflow-wrap: anywhere; }
 .selChips, .fileChips { display: flex; flex-wrap: wrap; gap: 6px; max-height: 160px; overflow-y: auto; }
 .fileChips { margin-top: 6px; }
 .selChip {
@@ -716,6 +756,7 @@
   &.st_ok { background: #dff6dd; color: #0e5c0e; }
   &.st_fail { background: var(--rs-bad-soft); color: var(--rs-bad); }
   &.st_sending { outline: 2px solid var(--rs-accent); }
+  &.st_wait { opacity: .75; }
 }
 .dark .selChip.st_ok { background: #1f3b2b; color: #92c353; }
 .composeTools { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
@@ -1390,3 +1431,180 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 }
 
 .mySetHead { margin: 14px 0 6px; font-size: 14px; }
+
+
+// ======================= 1.59 새단장(차분한 파스텔) =======================
+// 위의 규칙을 덮어쓴다. 색은 모두 변수, 기능 타일 색은 --c(글자)·--c-soft(바탕)로 받는다
+
+.muted { font-size: 13px; }
+.plainList { margin: 0; padding-left: 18px; li { margin: 2px 0; } }
+
+.banner {
+  background: var(--rs-banner);
+  color: var(--rs-banner-text);
+  box-shadow: var(--rs-shadow);
+  border: 1px solid rgba(91, 95, 199, .10);
+  a, :global(.ms-Link) { color: var(--rs-banner-text) !important; }
+}
+.brandSub { opacity: .75; }
+.navBtn {
+  border: 1px solid rgba(43, 47, 90, .14);
+  background: rgba(255, 255, 255, .7);
+  color: var(--rs-banner-text);
+  &:hover, &:focus-visible { background: #ffffff; }
+  &.navOn { background: var(--rs-accent); color: #fff; }
+}
+.dark .navBtn {
+  border-color: rgba(255, 255, 255, .25);
+  background: rgba(255, 255, 255, .10);
+  &:hover, &:focus-visible { background: rgba(255, 255, 255, .2); }
+  &.navOn { background: #fff; color: #2b2f5a; }
+}
+.logo { background: #ffffff; box-shadow: 0 1px 3px rgba(43, 47, 90, .12); }
+
+.welcome h2 { font-size: 20px; letter-spacing: -.2px; }
+
+.section {
+  border-radius: var(--rs-radius);
+  border: 1px solid var(--rs-border);
+  box-shadow: var(--rs-shadow);
+}
+
+// ---------- 처음 화면 기능 타일: 아이콘·제목·대상 한 줄, 설명은 짧게 ----------
+.roleGrid {
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 12px;
+  @media (max-width: 600px) { grid-template-columns: 1fr; gap: 10px; }
+}
+.roleCard {
+  --c: var(--tc, var(--rs-accent));
+  --c-soft: var(--tc-soft, var(--rs-accent-soft));
+  display: grid;
+  grid-template-columns: 52px 1fr;
+  column-gap: 14px;
+  row-gap: 2px;
+  align-items: start;
+  align-content: start;
+  grid-auto-rows: min-content;
+  padding: 16px 16px 16px 14px;
+  border: 1px solid var(--rs-border);
+  border-top: 1px solid var(--rs-border);
+  border-left: 5px solid var(--c);
+  border-radius: var(--rs-radius);
+  background: var(--rs-card);
+  box-shadow: var(--rs-shadow);
+  min-height: 0;
+  &:hover, &:focus-visible {
+    transform: translateY(-2px);
+    border-color: var(--c);
+    box-shadow: var(--rs-shadow-hover);
+    outline: none;
+  }
+  .icon {
+    grid-row: 1 / span 3;
+    width: 52px; height: 52px; border-radius: 14px;
+    font-size: 27px;
+    background: var(--c-soft);
+  }
+  h2 { margin: 2px 0 0; font-size: 17px; line-height: 1.35; word-break: keep-all; }
+  .who {
+    justify-self: start;
+    display: inline-block;
+    margin-top: 4px;
+    padding: 1px 9px;
+    border-radius: 999px;
+    background: var(--c-soft);
+    color: var(--c);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.6;
+    word-break: keep-all;
+  }
+  p { grid-column: 2; margin: 6px 0 0; font-size: 13px; line-height: 1.55; color: var(--rs-muted); }
+  .go { display: none; }
+  &.soon {
+    border-left-color: var(--rs-border);
+    background: var(--rs-sub);
+    box-shadow: none;
+    opacity: 1;
+    p, .adminLine { grid-column: 1 / span 2; }
+  }
+  &.paused { border-left-color: var(--rs-border); }
+}
+.dark .roleCard { --c: var(--tc-dark, var(--rs-accent)); --c-soft: var(--tc-dark-soft, var(--rs-accent-soft)); }
+
+// ---------- 오늘 한눈에 ----------
+.today { border-left-width: 1px; border-radius: var(--rs-radius); padding: 14px 16px 16px; }
+.todayFolded { border-left-width: 1px; border-radius: var(--rs-radius); }
+.todayGrid { gap: 10px; }
+.todayBox {
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: var(--rs-t1);
+  &:nth-child(2) { background: var(--rs-t2); }
+  &:nth-child(3) { background: var(--rs-t3); }
+  &:nth-child(4) { background: var(--rs-t4); }
+  &:nth-child(5) { background: var(--rs-t5); }
+  h4 { font-size: 14px; }
+}
+.todayList li { border-bottom-color: rgba(31, 36, 48, .08); }
+.dark .todayList li { border-bottom-color: rgba(255, 255, 255, .08); }
+
+// ---------- 안내 상자 ----------
+.guide {
+  border-left: 0;
+  border: 1px solid rgba(91, 95, 199, .14);
+  background: var(--rs-accent-soft);
+  border-radius: 12px;
+  padding: 12px 16px;
+}
+
+// ---------- 단계 표시 ----------
+.steps {
+  gap: 6px;
+  li { border-radius: 999px; padding: 6px 12px 6px 6px; background: var(--rs-sub); }
+  li.stepNow { background: var(--rs-accent-soft); box-shadow: inset 0 0 0 1px rgba(91, 95, 199, .25); }
+  li.stepDone .stepNum { background: var(--rs-ok); }
+  li.stepDone { background: var(--rs-ok-soft); }
+}
+
+// ---------- 파일 놓는 곳 ----------
+.drop {
+  background: var(--rs-accent-soft);
+  border: 2px dashed rgba(91, 95, 199, .35);
+  border-radius: var(--rs-radius);
+  &:hover, &:focus-visible, &.active { border-color: var(--rs-accent); background: var(--rs-card); }
+}
+.dark .drop { border-color: rgba(154, 158, 247, .4); }
+
+// ---------- 표 ----------
+.table {
+  th { background: var(--rs-sub); color: var(--rs-text); font-weight: 600; }
+  th:first-child { border-top-left-radius: 8px; }
+  th:last-child { border-top-right-radius: 8px; }
+  tbody tr:hover td { background: rgba(91, 95, 199, .04); }
+}
+
+// ---------- 결과·통계 ----------
+.hero { background: linear-gradient(115deg, var(--rs-ok-soft), var(--rs-info-soft)); color: var(--rs-text); border-radius: var(--rs-radius); p { color: var(--rs-muted); } }
+.dark .hero { background: linear-gradient(115deg, var(--rs-ok-soft), var(--rs-info-soft)); color: var(--rs-text); p { color: var(--rs-muted); } }
+.stat {
+  border: 1px solid var(--rs-border);
+  background: var(--rs-card);
+  &:nth-child(4n + 1) .statIcon { background: var(--rs-t1); }
+  &:nth-child(4n + 2) .statIcon { background: var(--rs-t2); }
+  &:nth-child(4n + 3) .statIcon { background: var(--rs-t3); }
+  &:nth-child(4n + 4) .statIcon { background: var(--rs-t4); }
+}
+.statIcon { width: 40px; height: 40px; border-radius: 12px; display: inline-flex; align-items: center; justify-content: center; font-size: 20px; flex: none; }
+
+// ---------- 빈 화면 ----------
+.empty { background: var(--rs-sub); border-radius: var(--rs-radius); color: var(--rs-muted); }
+
+// ---------- 작은 꼬리표 ----------
+.tag { font-size: 12px; padding: 1px 8px; border-radius: 999px; }
+.countPill { border-radius: 999px; }
+.badge { background: var(--rs-accent); }
+
+// ---------- 오류 문구 ----------
+.errText { background: var(--rs-bad-soft); border-radius: 8px; padding: 8px 12px 8px 28px; }

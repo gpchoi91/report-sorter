@@ -185,11 +185,18 @@ export class TestGuard {
 
     // ---- 일정(모임 초대) ----
     if ((seg[0] === 'me' || seg[0] === 'users') && path.indexOf('/events') >= 0) {
-      if (m === 'POST' && Array.isArray(b.attendees) && b.attendees.length) {
+      if ((m === 'POST' || m === 'PATCH') && Array.isArray(b.attendees) && b.attendees.length) {
         addLog('redirect', `모임 초대 ${b.attendees.length}명 → 초대 없이 내 일정에만`);
         return { kind: 'pass', url, body: { ...b, attendees: [] } };
       }
       return pass;
+    }
+
+    // ---- 파일 공유 초대: 실제 선생님께 초대(메일)가 가므로 하지 않는다 ----
+    if (m === 'POST' && /\/invite$/.test(path)) {
+      const n = Array.isArray(b.recipients) ? b.recipients.length : 0;
+      addLog('skipped', `파일 공유 초대 ${n}명은 보내지 않음`);
+      return { kind: 'fake', value: { value: [] } };
     }
 
     // ---- 내 OneDrive ----

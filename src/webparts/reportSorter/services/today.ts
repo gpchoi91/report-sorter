@@ -1,6 +1,6 @@
 import { IAppConfig } from './config';
 import { findRemindList } from './remindList';
-import { Graph } from './graph';
+import { Graph, getAllPages } from './graph';
 import { IScheduleGrid, IScheduleRow, ISlot } from './schedule';
 import { sameTeacher } from './timetable';
 import { isoDate } from './dates';
@@ -71,10 +71,9 @@ export async function myChangeNotices(graph: Graph, cfg: IAppConfig, date: strin
   const siteId = await graph.getSiteId(cfg.siteUrl);
   const list = await findRemindList(graph, siteId, cfg);
   if (!list) return [];
-  const r = await graph.call<{ value: { fields: { Title?: string; ToEmail?: string; Message?: string } }[] }>(
-    'GET',
+  const r = await getAllPages<{ fields: { Title?: string; ToEmail?: string; Message?: string } }>(
+    graph,
     `/sites/${siteId}/lists/${list.id}/items?$expand=fields($select=Title,ToEmail,Message)&$filter=fields/NotifyDate eq '${date}'&$top=999`,
-    undefined,
     { Prefer: 'HonorNonIndexedQueriesWarningMayFailRandomly' }
   );
   const me = emails.filter(Boolean).map((e) => e.toLowerCase());

@@ -3,7 +3,7 @@ import { IHomeroom, IStudent, shortName } from './classify';
 import { parseHomerooms, parseStudents } from './roster';
 import { loadWorkbook, sheetToRows } from './excelSplit';
 import { buildTimetable, ITimetable } from './timetable';
-import { IStoreLocation, initUserData, readJson, writeJson } from './store';
+import { IStoreLocation, initUserData, mergeChanged, readJson, writeJson } from './store';
 import { initAudit } from './audit';
 import { ITexts } from './guides';
 import { INeisSettings } from './neis';
@@ -177,6 +177,19 @@ export interface ITeacherSource {
 export const SETTINGS_FOLDER = '00. 앱 설정';
 export const SETTINGS_FILE = '편의 기능 설정.json';
 
+/** 처음 읽은(또는 마지막으로 저장한) 학교 설정: 저장할 때 바뀐 칸만 최신 파일에 얹는 기준 */
+let settingsBase: IAppSettings = {};
+/** 설정 파일을 읽지 못한 채 열렸는지(이때 저장하면 설정이 통째로 지워지므로 막는다) */
+let settingsReadFailed = false;
+/** 설정 폴더 공유 링크를 열지 못했는지 */
+let shareLinkFailed = false;
+
+/** 학교 설정을 제대로 읽지 못해 저장을 막고 있으면 true(처음 화면에 안내를 띄운다) */
+export function settingsUnavailable(): boolean {
+  return settingsReadFailed || shareLinkFailed;
+}
+
+
 /** 이 환경의 앱 설정 폴더 이름(테스트 환경은 '00. 앱 설정(테스트)') */
 export function settingsFolderName(): string {
   return envName(SETTINGS_FOLDER);
@@ -196,6 +209,7 @@ async function copyProductionSettings(graph: Graph, parent: { driveId: string; i
 
 /** 앱 설정 폴더 찾기: 공유 링크 폴더 안 '00. 앱 설정'(없으면 예전 위치에서 옮기거나 새로 만듦). 실패하면 예전 위치 */
 async function findSettingsFolder(graph: Graph, cfg: IAppConfig, driveId: string): Promise<IStoreLocation> {
+  shareLinkFailed = false;
   const folderName = settingsFolderName();
   const oldPath = `${cfg.rootFolder}/${folderName}`;
   const shareUrl = cfg.settingsParentUrl !== undefined ? cfg.settingsParentUrl : DEFAULT_CONFIG.settingsParentUrl;
@@ -224,7 +238,8 @@ async function findSettingsFolder(graph: Graph, cfg: IAppConfig, driveId: string
       }
       return { driveId: parent.driveId, folderId: f.id, webUrl: f.webUrl };
     } catch {
-      /* 링크를 못 열면 예전 위치 */
+      // 링크를 못 열면 예전 위치에서 읽기만 한다(엉뚱한 곳에 설정을 새로 저장하지 않도록 저장은 막는다)
+      shareLinkFailed = true;
     }
   }
   return { driveId, path: oldPath };
@@ -233,14 +248,34 @@ async function findSettingsFolder(graph: Graph, cfg: IAppConfig, driveId: string
 async function loadSettings(graph: Graph, loc: IStoreLocation): Promise<IAppSettings> {
   try {
     const v = await readJson<IAppSettings>(graph, loc, SETTINGS_FILE);
-    return v && typeof v === 'object' ? v : {};
+    settingsReadFailed = false;
+    settingsBase = v && typeof v === 'object' ? v : {};
+    return settingsBase;
   } catch {
+    settingsReadFailed = true;
+    settingsBase = {};
     return {};
   }
 }
 
-export async function saveSettings(graph: Graph, data: Pick<IAppData, 'settingsLoc'>, settings: IAppSettings): Promise<void> {
-  await writeJson(graph, data.settingsLoc, SETTINGS_FILE, settings);
+export const SETTINGS_READ_FAILED_MSG =
+  '앱을 열 때 학교 설정을 읽지 못해, 지금 저장하면 다른 설정이 지워질 수 있어 저장하지 않았습니다. 앱을 새로 고친 뒤 다시 해 주세요.';
+
+/**
+ * 학교 설정 저장: 지금 파일을 다시 읽어, 이 화면에서 바꾼 칸만 얹어 저장한다.
+ * (두 선생님이 서로 다른 칸을 동시에 바꿔도 둘 다 남는다)
+ */
+export async function saveSettings(graph: Graph, data: Pick<IAppData, 'settingsLoc'>, settings: IAppSettings): Promise<IAppSettings> {
+  if (settingsUnavailable()) throw new Error(SETTINGS_READ_FAILED_MSG);
+  const latest = (await readJson<IAppSettings>(graph, data.settingsLoc, SETTINGS_FILE)) || {};
+  const next = mergeChanged(settings, settingsBase, latest);
+  // 누가 언제 바꿨는지 기록은 칸별로 합친다
+  if (latest.changes || settings.changes) next.changes = { ...(latest.changes || {}), ...(settings.changes || {}) };
+  await writeJson(graph, data.settingsLoc, SETTINGS_FILE, next);
+  // 기준은 '이 화면이 알고 있는 내용'(다른 분이 바꾼 칸을 다음 저장 때 되돌리지 않도록)
+  // eslint-disable-next-line require-atomic-updates
+  settingsBase = settings;
+  return next;
 }
 
 export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppData> {
@@ -399,8 +434,8 @@ export async function saveSettingsAs(
     updatedBy: byName,
     updatedAt: at
   };
-  await saveSettings(graph, data, next);
-  return next;
+  // 다른 분이 그사이 바꾼 칸까지 합친 최신 설정을 돌려준다
+  return saveSettings(graph, data, next);
 }
 
 /** 시간표 엑셀 경로 */

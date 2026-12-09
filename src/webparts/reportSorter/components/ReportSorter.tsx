@@ -7,7 +7,8 @@ import { dailyPoolSync } from '../services/dutyPoolSync';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, createTheme, Theme } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IReportSorterProps } from './IReportSorterProps';
-import { IAppData, adminList, featureState, isAdmin, isClassChangeManager, loadAppData, orderFeatures } from '../services/config';
+import { IAppData, adminList, featureState, isAdmin, isClassChangeManager, loadAppData, orderFeatures, settingsUnavailable } from '../services/config';
+import { friendlyError } from '../services/graph';
 import { AdminView, DEFAULT_SOON } from './AdminView';
 import { shortName } from '../services/classify';
 import { UploadView } from './UploadView';
@@ -27,6 +28,7 @@ import { SurveyView } from './SurveyView';
 import { isDutyManager } from '../services/duty';
 import { FeedbackButton } from './Feedback';
 import { LOGO_URI } from './logo';
+import { tileVars } from './tint';
 import { Guide, GuideContext, HelpToggle, Rich } from './Guide';
 import { isoDate } from '../services/dates';
 import { featureName } from '../services/guides';
@@ -43,7 +45,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '선생님께 채팅 보내기',
     who: '모든 선생님',
     desc: '부서·담임·부장 묶음으로 선생님을 골라 메시지와 파일을 한 분씩 1:1 Teams 채팅으로 보냅니다. 한 선생님과 주고받은 대화를 보며 바로 답할 수도 있습니다.',
-    color: '#0891b2'
+    color: '#2f5fc0'
   },
   {
     key: 'classChange',
@@ -51,7 +53,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '수업 변경·시험 감독 안내',
     who: '수업 변경·시험 감독 담당 선생님(관리자가 지정)',
     desc: '보강·수업변경 엑셀을 올리면 시간표가 바뀌는 선생님과 담임 선생님께 1:1 채팅으로 알리고, 당일 아침에 다시 알려 줍니다. 시험 감독 알림 탭에서는 감독배정표로 시험 날 아침 감독 채팅을 보냅니다.',
-    color: '#7c3aed',
+    color: '#6a45c4',
     managersOnly: true
   },
   {
@@ -60,7 +62,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '보고서 올리기',
     who: '활동을 진행한 선생님',
     desc: '학생 보고서(hwp, hwpx, 엑셀, zip, 폴더)를 올리면 반별로 나눠 저장하고 담임 선생님께 알려 줍니다.',
-    color: '#5b5fc7'
+    color: '#0c7a86'
   },
   {
     key: 'homeroom',
@@ -68,7 +70,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '보고서 확인하기',
     who: '담임 선생님',
     desc: '우리 반 학생이 낸 보고서를 활동별로 보고, 누가 냈는지 확인하고, zip으로 내려받습니다.',
-    color: '#0f9d58'
+    color: '#1f7a4d'
   },
   {
     key: 'lookup',
@@ -76,7 +78,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '수업·분반 조회',
     who: '모든 선생님',
     desc: '학생별 시간표, 반별 수업, 분반(이동반) 명단을 찾아보고 학생 이름·계정을 한 번에 복사합니다.',
-    color: '#d97706'
+    color: '#b0480f'
   },
   {
     key: 'schedule',
@@ -84,7 +86,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '시간표 확인',
     who: '모든 선생님',
     desc: '선생님별·반별 주간 시간표를 봅니다. 강의실이나 선생님 이름을 누르면 그 시간표로 넘어갑니다.',
-    color: '#be185d'
+    color: '#a8337a'
   },
   {
     key: 'enrollment',
@@ -92,7 +94,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '학적변동',
     who: '모든 선생님(입력은 담당 선생님)',
     desc: '전입·전출·자퇴 등 학적변동 학생을 반·이름으로 찾아보고, 학년별·학급별 인원 변화를 확인합니다.',
-    color: '#0d9488'
+    color: '#4d7a12'
   },
   {
     key: 'duty',
@@ -100,7 +102,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '지도 당번',
     who: '모든 선생님(정하기·처리는 담당 선생님)',
     desc: '경건반 감독·중식지도·아침 정문지도 당번을 확인하고, 사정이 생기면 변경을 요청합니다. 담당자가 수락하면 당번표가 바뀝니다.',
-    color: '#ea580c',
+    color: '#8a6200',
     managersOnly: true
   },
   {
@@ -109,7 +111,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '회람 확인',
     who: '모든 선생님',
     desc: '공문·안내를 회람으로 돌리고 누가 읽고 확인했는지 한눈에 봅니다. 확인하지 않은 선생님께만 다시 알립니다.',
-    color: '#2563eb'
+    color: '#b3333f'
   },
   {
     key: 'rooms',
@@ -117,7 +119,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '특별실 예약',
     who: '모든 선생님',
     desc: '과학실·컴퓨터실 같은 특별실을 요일·교시로 예약합니다. 먼저 잡은 칸은 다른 선생님이 잡을 수 없습니다.',
-    color: '#059669'
+    color: '#1d6f99'
   },
   {
     key: 'survey',
@@ -125,7 +127,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '설문 결과 모으기',
     who: '설문을 받은 선생님',
     desc: 'Forms 응답 엑셀을 올리면 반별로 나눠 담임 선생님께 보내고, 반마다 아직 응답하지 않은 학생을 알려 줍니다.',
-    color: '#db2777'
+    color: '#8c4bb8'
   },
   {
     key: 'admin',
@@ -133,7 +135,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '관리',
     who: '관리자',
     desc: '담당자·권한, 기능 켜기·끄기, 선생님 명단, 파일 연결, 사용 기록, 처음 화면 공지를 한곳에서 관리합니다.',
-    color: '#475569',
+    color: '#4a5668',
     managersOnly: true
   }
 ];
@@ -170,10 +172,15 @@ const darkTheme: Theme = createTheme({
     neutralPrimary: '#ffffff',
     neutralDark: '#f4f4f4',
     black: '#f8f8f8',
-    white: '#292929'
-  }
+    white: '#2a2b33'
+  },
+  // 단추·입력 칸 모서리를 앱 카드와 맞춰 둥글게
+  effects: { roundedCorner2: '8px', roundedCorner4: '10px', roundedCorner6: '12px' }
 });
-const lightTheme: Theme = createTheme({ palette: { themePrimary: '#5b5fc7', themeDarkAlt: '#4f52b2', themeDark: '#444791' } });
+const lightTheme: Theme = createTheme({
+  palette: { themePrimary: '#5b5fc7', themeDarkAlt: '#4f52b2', themeDark: '#444791', themeLighterAlt: '#f7f7fd', themeLighter: '#eef0fc' },
+  effects: { roundedCorner2: '8px', roundedCorner4: '10px', roundedCorner6: '12px' }
+});
 const ROLE_KEY = 'reportSorter.role';
 
 export default function ReportSorter(props: IReportSorterProps): React.ReactElement {
@@ -202,7 +209,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     setData(undefined);
     loadAppData(props.graph, props.config)
       .then(setData)
-      .catch((e: Error) => setError(e.message));
+      .catch((e: Error) => setError(friendlyError(e)));
   }, [props.graph, props.config]);
 
   React.useEffect(load, [load]);
@@ -333,9 +340,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
 
         {error && (
           <MessageBar messageBarType={MessageBarType.error} isMultiline>
-            앱 준비 중 오류가 났습니다: {error}
-            <br />
-            명단 엑셀 위치나 권한(관리자 승인)을 확인해 주세요. <Link onClick={load}>다시 시도</Link>
+            앱을 준비하지 못했습니다. {error} <Link onClick={load}>다시 시도</Link>
           </MessageBar>
         )}
         {!data && !error && <Spinner size={SpinnerSize.large} label="명단과 저장 위치를 불러오는 중..." />}
@@ -356,6 +361,12 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 </button>
               </div>
             </div>
+            {settingsUnavailable() && (
+              <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+                학교 설정 파일을 읽지 못해 일부 설정이 기본값으로 보일 수 있습니다. 설정을 바꾸는 저장은 잠시 막아 두었어요.{' '}
+                <Link onClick={load}>다시 불러오기</Link>
+              </MessageBar>
+            )}
             {notice && (
               <MessageBar messageBarType={notice.tone === 'warning' ? MessageBarType.warning : MessageBarType.info} isMultiline>
                 <span style={{ whiteSpace: 'pre-wrap' }}>📢 {notice.text}</span>
@@ -372,7 +383,6 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               onOpen={(key) => choose(key as Role)}
               forceOpen={linkFeature === 'today'}
             />
-            <Guide id="home" />
             {mySettings && (
               <Sheet title="⚙️ 내 설정" onClose={() => setMySettings(false)} width={560}>
                 <p className={styles.muted} style={{ marginTop: 0 }}>
@@ -421,26 +431,17 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                   );
                 }
                 return (
-                <button key={f.key} className={styles.roleCard} style={{ borderTopColor: f.color }} onClick={() => choose(f.key)}>
-                  <div className={styles.icon} style={{ background: `${f.color}22` }}>
+                <button key={f.key} type="button" className={styles.roleCard} style={tileVars(f.color)} onClick={() => choose(f.key)}>
+                  <div className={styles.icon} aria-hidden="true">
                     {f.icon}
                   </div>
-                  <h2>
-                    {f.title}
-                  </h2>
-                  {f.who.trim() && (
-                    <div className={styles.who} style={{ color: f.color }}>
-                      {f.who}
-                    </div>
-                  )}
+                  <h2>{f.title}</h2>
+                  {f.who.trim() && <div className={styles.who}>{f.who}</div>}
                   {f.desc.trim() && (
                     <p>
                       <Rich text={f.desc} />
                     </p>
                   )}
-                  <span className={styles.go} style={{ color: f.color }}>
-                    시작하기 →
-                  </span>
                 </button>
                 );
               })}
@@ -457,6 +458,9 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                   <span className={styles.muted}>오류나 바라는 점은 오른쪽 위 📮 버튼으로 보내 주세요.</span>
                 </p>
               </div>
+            </div>
+            <div style={{ marginTop: 16 }}>
+              <Guide id="home" />
             </div>
           </>
         )}
