@@ -46,7 +46,10 @@ import {
   offDayNote,
   parseChangeWorkbook,
   remapDates,
-  remindFields
+  remindFields,
+  mergeRemindFields,
+  sendConfirmText,
+  todayTooLate
 } from '../services/classChange';
 import { FeatureIntro, FeaturePivot, Guide, FeatureTitle, useFirstTab } from './Guide';
 import { ExamView } from './ExamView';
@@ -190,8 +193,6 @@ export function ClassChangeView(props: IProps): React.ReactElement {
 
   const now = new Date();
   const todayKey = dateKey(now);
-  // 아침 알림 시각(7:30)에 가까우면 오늘 알림은 걸지 않는다(지금 보내는 채팅이 곧 그날 안내)
-  const todayTooLate = now.getHours() * 60 + now.getMinutes() >= 7 * 60 + 20;
   const offDays = data.settings.duty && data.settings.duty.offDays;
   const changes = React.useMemo(() => (set ? remapDates(set.changes, dateMap) : []), [set, dateMap]);
 
@@ -239,17 +240,22 @@ export function ClassChangeView(props: IProps): React.ReactElement {
   const chatTargets = chosen.filter((r) => !isMe(r));
   const focused = recipients.find((r) => r.notice.name === focus) || chosen[0] || recipients[0];
   const dates = set ? changeDates(set.changes) : [];
-  /** 당일 알림은 변경된 선생님과 담임만(수업이 빠지기만 하는 원래 선생님은 제외) */
-  const remindDates = (n: INotice): string[] =>
-    n.roles.indexOf('changed') >= 0 || n.roles.indexOf('homeroom') >= 0
-      ? Object.keys(n.byDate).filter((d) => (todayTooLate ? d > todayKey : d >= todayKey))
+  /**
+   * 당일 알림은 변경된 선생님과 담임만(수업이 빠지기만 하는 원래 선생님은 제외).
+   * at = '보내기'를 누른 시각. 아침 알림 시각(7:30)에 가까우면 오늘 알림은 걸지 않는다(지금 보내는 채팅이 곧 그날 안내)
+   */
+  const remindDates = (n: INotice, at: Date): string[] => {
+    const day = dateKey(at);
+    const late = todayTooLate(at);
+    return n.roles.indexOf('changed') >= 0 || n.roles.indexOf('homeroom') >= 0
+      ? Object.keys(n.byDate).filter((d) => (late ? d > day : d >= day))
       : [];
-  const hasToday = changes.some((c) => c.date === todayKey);
+  };
 
-  /** 이미 걸린 수업 변경 알림(같은 사람·같은 날이면 새로 더하지 않고 내용을 바꾼다). 못 읽으면 [] */
+  /** 이미 걸린 수업 변경 알림(같은 사람·같은 날이면 새로 더하지 않고 없는 줄만 덧붙인다). 못 읽으면 [] */
   const readQueued = async (): Promise<IQueued[]> => {
     try {
-      return await new RemindQueue(graph, config).pending(todayKey);
+      return await new RemindQueue(graph, config).pending(dateKey(new Date()));
     } catch {
       return [];
     }
@@ -277,10 +283,11 @@ export function ClassChangeView(props: IProps): React.ReactElement {
 
   /**
    * 당일 알림: SharePoint 목록에 적어 두면 Power Automate 흐름이 그날 아침 보낸다.
-   * 같은 선생님·같은 날 알림이 이미 있으면(같은 엑셀을 다시 올림 등) 새로 더하지 않고 내용을 새것으로 바꾼다.
+   * 같은 선생님·같은 날 알림이 이미 있으면 새로 더하지 않고 기존 내용에 없는 줄만 덧붙인다
+   * (다른 결강의 변경이 지워지지 않게. 같은 엑셀을 다시 올리면 바뀌는 것이 없다).
    */
-  const saveReminders = async (list: IRecipient[]): Promise<void> => {
-    const items = list.filter((r) => r.teacher && remindDates(r.notice).length);
+  const saveReminders = async (list: IRecipient[], at: Date): Promise<void> => {
+    const items = list.filter((r) => r.teacher && remindDates(r.notice, at).length);
     if (!items.length) return;
     setStepText('당일 알림 예약하는 중...');
     try {
@@ -295,13 +302,16 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       const done: IRecipient[] = [];
       for (const r of items) {
         let bad = false;
-        for (const d of remindDates(r.notice)) {
+        for (const d of remindDates(r.notice, at)) {
           const f = remindFields(r.notice, r.teacher!.email, d, myName, ccLink);
           const cur = have[sameKey(r.teacher!.email, d)];
           try {
             if (cur) {
-              await queue.update(cur.id, { Title: f.Title, Message: f.Message, Sender: f.Sender });
-              updated++;
+              const m = mergeRemindFields(r.notice, r.teacher!.email, d, myName, cur, ccLink);
+              if (m) {
+                await queue.update(cur.id, m);
+                updated++;
+              }
             } else {
               await graph.addListItem(siteId, l.id, f);
               ok++;
@@ -320,7 +330,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       const days: string[] = [];
       done.forEach((r) => {
         emails.push(r.teacher!.email);
-        remindDates(r.notice).forEach((d) => days.indexOf(d) < 0 && days.push(d));
+        remindDates(r.notice, at).forEach((d) => days.indexOf(d) < 0 && days.push(d));
       });
       if (emails.length) refreshDigests({ graph, config, data, link: ccLink }, { emails, dates: days }).catch(() => undefined);
     } catch (e) {
@@ -341,7 +351,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
     const list = remindResult.retry;
     setPhase('sending');
     setRemindResult(undefined);
-    await saveReminders(list);
+    await saveReminders(list, new Date());
     setStepText('');
     setPhase('done');
   };
@@ -352,23 +362,28 @@ export function ClassChangeView(props: IProps): React.ReactElement {
     const targets = list.filter((r) => !isMe(r));
     if (!list.length) return;
     const n = targets.length;
-    const remindList = remind && !retry ? list.filter((r) => r.teacher && remindDates(r.notice).length) : [];
+    // 7:20 판정·오늘 날짜는 '보내기'를 누른 시각으로 다시 계산한다(화면을 오래 열어 둔 경우)
+    const at = new Date();
+    const remindList = remind && !retry ? list.filter((r) => r.teacher && remindDates(r.notice, at).length) : [];
     const remindCount = remindList.length;
     let already = 0;
     if (remindCount) {
       const have = queuedMap(await readQueued());
-      remindList.forEach((r) => remindDates(r.notice).forEach((d) => have[sameKey(r.teacher!.email, d)] && already++));
+      remindList.forEach((r) => remindDates(r.notice, at).forEach((d) => have[sameKey(r.teacher!.email, d)] && already++));
     }
+    const hasToday = changes.some((c) => c.date === dateKey(at));
     const ok = await ask(
-      `${n}명의 선생님께 각각 1:1 채팅으로 수업 변경을 안내합니다.` +
-        (attach && file && n ? ` 엑셀 파일을 함께 보냅니다.` : '') +
-        (remindCount ? ` 변경 당일 아침 7시 30분에 ${remindCount}명에게 다시 알림이 갑니다.` : '') +
-        (already ? ` 같은 선생님·같은 날 이미 걸린 알림 ${already}건은 새 내용으로 바꿔 둡니다.` : '') +
-        (remind && !retry && hasToday && todayTooLate ? ' 오늘 바뀐 수업은 지금 보내는 채팅으로 안내되고, 당일 알림은 걸지 않습니다.' : '') +
-        ' 보낸 채팅은 되돌릴 수 없습니다.',
+      sendConfirmText({
+        n,
+        attach: !!(attach && file && n),
+        remindCount,
+        already,
+        todaySkipped: remind && !retry && hasToday && todayTooLate(at)
+      }),
       n ? `${n}명에게 보내기` : '알림만 예약하기'
     );
     if (!ok) return;
+    const sentAt = new Date();
     setPhase('sending');
     setSendErr(undefined);
     setStatus((s) => {
@@ -402,7 +417,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       }
     }
     audit('classChange', retry ? '수업 변경 안내 다시 보냄' : '수업 변경 안내 보냄', okCount, file ? file.name : undefined);
-    if (remind && !retry) await saveReminders(list);
+    if (remind && !retry) await saveReminders(list, sentAt);
     // 고친 머리말·맺음말은 앱 설정 폴더에 저장해 다른 담당자·다른 컴퓨터에서도 그대로 쓴다
     const prev = data.settings.classChangeTexts;
     if (!prev || prev.head !== texts.head || prev.foot !== texts.foot) {
@@ -743,7 +758,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
               ) : (
                 <>
                   당일 알림 {remindResult.ok}건을 예약했습니다.
-                  {remindResult.updated ? ` 이미 걸린 ${remindResult.updated}건은 새 내용으로 바꿨습니다.` : ''}
+                  {remindResult.updated ? ` 이미 걸린 알림 ${remindResult.updated}건에 새 변경을 덧붙였습니다.` : ''}
                   {remindResult.failed && ` 못 건 알림 ${remindResult.failed.length}건: ${remindResult.failed.join(', ')}`}{' '}
                   {remindResult.url && (
                     <Link href={remindResult.url} target="_blank">

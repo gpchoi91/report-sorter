@@ -171,6 +171,8 @@ export interface IClassifyResult {
    * - conflict: 학번과 이름이 서로 다른 학생을 가리킴(반을 정하지 않음)
    */
   reason: 'id' | 'name' | 'class' | 'none' | 'ambiguous' | 'name-weak' | 'id-unknown' | 'id-dup' | 'conflict';
+  /** 학번으로 반을 정했지만 경로에 다른 학생의 짧은(2글자) 이름도 낱말로 있음 — 반은 학번대로, 참고로만 보인다 */
+  weakOther?: IStudent;
 }
 
 /** 학번으로 명단을 찾는다. 같은 학번이 둘 이상이면 이름을 정하지 않는다(dup) */
@@ -201,14 +203,21 @@ export function classifyPath(path: string, roster: IStudent[]): IClassifyResult 
     const t = normalize(path);
     const named = students.filter((s) => (s as IStudent).name);
     const anyIdName = named.some((s) => nameMatch(t, (s as IStudent).name));
+    let weakOther: IStudent | undefined;
     if (!anyIdName) {
       const other = matchStudentByName(path, roster);
       const ids = new Set(refs.map((r) => `${r.grade}-${r.cls}-${r.num}`));
-      if (other && !ids.has(`${other.student.grade}-${other.student.cls}-${other.student.num}`)) return { reason: 'conflict' };
+      if (other && !ids.has(`${other.student.grade}-${other.student.cls}-${other.student.num}`)) {
+        // 2글자 이름의 약한 일치('하늘 관측')는 학번을 뒤집지 않는다(참고로만)
+        if (!other.weak) return { reason: 'conflict' };
+        weakOther = other.student;
+      }
     }
     const r = refs[0];
     const reason: IClassifyResult['reason'] = looked.some((x) => x.dup) ? 'id-dup' : looked.some((x) => !x.known) ? 'id-unknown' : 'id';
-    return { grade: r.grade, cls: r.cls, student: students[0], students, reason };
+    const res: IClassifyResult = { grade: r.grade, cls: r.cls, student: students[0], students, reason };
+    if (weakOther) res.weakOther = weakOther;
+    return res;
   }
   const byName = matchStudentByName(path, roster);
   if (byName) {
@@ -218,6 +227,11 @@ export function classifyPath(path: string, roster: IStudent[]): IClassifyResult 
   const c = findClassOnly(path);
   if (c) return { grade: c.grade, cls: c.cls, reason: 'class' };
   return { reason: 'none' };
+}
+
+/** 확인창·경고의 이름·파일 목록은 모두 보인다. max(50)개가 넘을 때만 '외 N명/개' */
+export function allNames(list: string[], unit: string, max = 50): string {
+  return list.slice(0, max).join(', ') + (list.length > max ? ` 외 ${list.length - max}${unit}` : '');
 }
 
 /** 학년도: 3월~12월은 그 해, 1~2월은 전년도 */

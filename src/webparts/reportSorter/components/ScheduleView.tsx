@@ -507,7 +507,7 @@ function FreeTab(props: { grid: IScheduleGrid; myName: string; openTeacher: (n: 
                     const busy = at(i, p);
                     const free = busy.length === 0;
                     return (
-                      <td key={d} className={`${i === today ? styles.today : ''} ${free ? styles.freeAll : styles.hasClass}`} title={busy.length ? `수업: ${busy.join(', ')}` : '모두 비어요'}>
+                      <td key={d} className={`${i === today ? styles.today : ''} ${free ? styles.freeAll : styles.hasClass}`} title={busy.length ? `수업: ${busy.join(', ')}` : '모두 비어 있습니다'}>
                         {free ? (
                           <span className={styles.freeMark}>{picked.length > 1 ? '모두 빔' : '빔'}</span>
                         ) : (

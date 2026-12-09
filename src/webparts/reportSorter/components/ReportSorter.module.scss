@@ -230,6 +230,11 @@
 .badText { color: var(--rs-bad); font-size: 13px; }
 /* 보고서 올리기: 저장은 되지만 확인이 필요한 파일(짧은 이름·명단에 없는 학번 등) */
 .checkText { color: var(--rs-warn); font-weight: 600; }
+/* 올리기: 확인 필요 근거(짧은 표시를 누르면 설명이 펼쳐짐) */
+.reasonMore { display: inline; }
+.reasonMore > summary { display: inline; cursor: pointer; list-style: none; }
+.reasonMore > summary::-webkit-details-marker { display: none; }
+.reasonMore[open] { display: block; white-space: normal; overflow-wrap: anywhere; }
 .errText { color: var(--rs-bad); font-size: 13px; margin: 8px 0 0; padding-left: 18px; }
 .tag {
   display: inline-block;

@@ -1,7 +1,7 @@
 /**
  * 수업 변경·시험 감독 안내(classChange) 오류 상황 회귀 테스트(1.61.0 점검에서 찾은 것).
  */
-import { buildNotices, changeDates, dateLabel, nearestDate, parseChangeWorkbook, parseCover, parseDiff, remindFields, reminderHtml, noticeHtml, parseRoomClass } from './classChange';
+import { absentFromTitle, buildNotices, changeDates, dateLabel, mergeRemindFields, nearestDate, parseChangeWorkbook, parseClassSummary, parseCover, parseDiff, remindFields, reminderHtml, noticeHtml, parseRoomClass, sendConfirmText, todayTooLate } from './classChange';
 import { examDate, examDayLabel, parseExamSheets, numberMap } from './examProctor';
 import { toQueued, RemindQueue, isOtherReminder } from './remindQueue';
 import { offDayOf, holidayTableCovers } from './holidays';
@@ -355,5 +355,96 @@ describe('시험 감독 배정표 오류 상황', () => {
 
   it('numberMap: 번호 칸 오른쪽 이름만', () => {
     expect(numberMap(nums)[2]).toBe('박영희');
+  });
+});
+
+describe('1회차 검토 반영(B팀)', () => {
+  const n = (lines: string[], classes: number[] = [102]): Parameters<typeof mergeRemindFields>[0] => ({
+    name: '김철수',
+    roles: ['changed'],
+    byDate: { '2026-12-10': lines },
+    classes: { '2026-12-10': classes }
+  });
+
+  it('C2 같은 사람·같은 날 알림은 바꾸지 않고 없는 줄만 덧붙인다(다른 결강의 3교시가 남는다)', () => {
+    const first = remindFields(n(['3교시 · 1학년 2반 · 임지예 선생님 수업 보강']), 'kim@x', '2026-12-10', '최', 'L');
+    const q = toQueued([{ id: '1', fields: { Title: first.Title as string, NotifyDate: '2026-12-10', ToEmail: 'kim@x', Message: first.Message as string, Sender: '최' } }])[0];
+    const m = mergeRemindFields(n(['5교시 · 1학년 5반 · 박하나 선생님 수업 보강'], [105]), 'kim@x', '2026-12-10', '이', q, 'L')!;
+    const lines = toQueued([{ id: '1', fields: { Title: 'x 2026-12-10', NotifyDate: '2026-12-10', ToEmail: 'kim@x', Message: m.Message as string } }])[0].lines;
+    expect(lines).toEqual(['3교시 · 1학년 2반 · 임지예 선생님 수업 보강', '5교시 · 1학년 5반 · 박하나 선생님 수업 보강']);
+    expect(m.Message as string).toContain('1학년 2반·5반');
+    expect(m.Sender).toBe('최·이');
+  });
+
+  it('C2 같은 엑셀을 다시 올리면(새 줄 없음) 고치지 않는다', () => {
+    const notice = n(['3교시 · 1학년 2반 · 보강']);
+    const f = remindFields(notice, 'kim@x', '2026-12-10', '최');
+    const q = toQueued([{ id: '1', fields: { Title: 'x 2026-12-10', NotifyDate: '2026-12-10', ToEmail: 'kim@x', Message: f.Message as string, Sender: '최' } }])[0];
+    expect(q.message).toBe(f.Message);
+    expect(mergeRemindFields(notice, 'kim@x', '2026-12-10', '최', q)).toBeUndefined();
+  });
+
+  it('C2 parseClassSummary: 머리줄의 반 목록을 다시 읽는다', () => {
+    expect(parseClassSummary('⏰ 오늘(12월 10일(목)) 1학년 2반·5반, 2학년 3반 수업 변경이 있습니다')).toEqual([102, 105, 203]);
+    expect(parseClassSummary('⏰ 오늘 수업 수업 변경이 있습니다')).toEqual([]);
+  });
+
+  it('C2·D2 보내기 확인 문구: 첫 줄 = 하는 일(되돌릴 수 없음 포함), 참고는 • 줄로', () => {
+    const t = sendConfirmText({ n: 3, attach: true, remindCount: 2, already: 1, todaySkipped: true });
+    const lines = t.split('\n');
+    expect(lines[0]).toContain('되돌릴 수 없습니다');
+    expect(lines.slice(1).every((l) => l.indexOf('• ') === 0)).toBe(true);
+    expect(lines.length).toBeLessThanOrEqual(5);
+    expect(t).toContain('이미 걸린 알림 1건에 새 변경을 덧붙입니다');
+    expect(sendConfirmText({ n: 0, attach: false, remindCount: 1, already: 0, todaySkipped: false })).toBe('당일 알림만 예약합니다.\n• 변경 당일 아침 7시 30분에 1명에게 다시 알림이 갑니다.');
+  });
+
+  it('C18 7:20 판정은 넘긴 시각(보내기 누른 때) 기준', () => {
+    expect(todayTooLate(new Date(2026, 11, 10, 7, 10))).toBe(false);
+    expect(todayTooLate(new Date(2026, 11, 10, 7, 20))).toBe(true);
+    expect(todayTooLate(new Date(2026, 11, 10, 7, 40))).toBe(true);
+  });
+
+  it('C12 날짜 칸의 날짜가 아닌 글((목)·〃)은 앞 날짜를 이어 쓰고 경고는 한 줄', () => {
+    const r = parseCover(
+      cover([
+        ['12.7', '2', '102', '국어', '김철수'],
+        ['(목)', '3', '103', '국어', '김철수'],
+        ['〃', '4', '104', '국어', '김철수']
+      ]),
+      today
+    )!;
+    expect(r.changes.filter((c) => c.kind === 'cover').map((c) => c.date)).toEqual(['2026-12-07', '2026-12-07', '2026-12-07']);
+    expect(r.warnings.filter((w) => w.indexOf('바로 위 날짜로 이어') >= 0).length).toBe(1);
+    expect(r.warnings.some((w) => w.indexOf('날짜를 알 수 없어') >= 0)).toBe(false);
+  });
+
+  it('C13 결강 이름: 한글 5자·영문 이름도 읽는다', () => {
+    expect(absentFromTitle('남궁민수아T 보강수업 현황')).toBe('남궁민수아');
+    expect(absentFromTitle('John T 보강수업 현황')).toBe('John');
+    expect(absentFromTitle('John Smith 선생님 보강수업 현황')).toBe('John Smith');
+    expect(absentFromTitle('임지예T 보강수업 현황')).toBe('임지예');
+    expect(absentFromTitle('보강수업 현황')).toBe('');
+  });
+
+  it('C6 공휴일: 2027 설(2/6~2/8)·대체 2/9, 2/10은 평일, 7/19 대체, 2028 설 1/26~28', () => {
+    ['2027-02-06', '2027-02-07', '2027-02-08', '2027-02-09', '2027-07-19', '2027-08-16', '2027-10-04', '2027-10-11', '2027-12-27'].forEach((d) =>
+      expect(offDayOf(d)).toBeDefined()
+    );
+    expect(offDayOf('2027-02-10')).toBeUndefined();
+    ['2028-01-26', '2028-01-27', '2028-01-28', '2028-05-02', '2028-10-05', '2028-04-12'].forEach((d) => expect(offDayOf(d)).toBeDefined());
+    expect(offDayOf('2028-01-25')).toBeUndefined();
+    expect(offDayOf('2027-05-01')).toBeUndefined(); // 근로자의 날은 수업일
+  });
+});
+
+describe('1회차 검토 반영(B팀): 시험 감독 연도', () => {
+  it('C5 2학기·연도 없음: 1·2월에 올리면 1월 시험은 올해, 9~12월에 올리면 다음 해', () => {
+    expect(examDate([['2학기 2차 지필 1월 6일']], 2027, 1)).toBe('2027-01-06');
+    expect(examDate([['2학기 2차 지필 2월 3일']], 2027, 2)).toBe('2027-02-03');
+    expect(examDate([['2학기 2차 지필 1월 6일']], 2026, 12)).toBe('2027-01-06');
+    expect(examDate([['2학기 2차 지필 1월 6일']], 2026, 9)).toBe('2027-01-06');
+    // 1월이 아닌 시험은 그대로 올해
+    expect(examDate([['2학기 2차 지필 12월 10일']], 2026, 12)).toBe('2026-12-10');
   });
 });

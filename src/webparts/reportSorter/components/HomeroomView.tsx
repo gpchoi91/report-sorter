@@ -13,7 +13,7 @@ import {
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph, IDriveItem, friendlyError, isStatus } from '../services/graph';
-import { IHomeroom, IStudent, classFolderName, currentSchoolYear, toClassCode, toStudentId, yearFolderName } from '../services/classify';
+import { IHomeroom, IStudent, allNames, classFolderName, currentSchoolYear, toClassCode, toStudentId, yearFolderName } from '../services/classify';
 import { ILogRow, activityKey, cancelNotSubmitted, normStudentId, readLog } from '../services/activities';
 import { logKind } from '../services/participants';
 import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab } from './Guide';
@@ -157,7 +157,7 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
       if (total > BIG_ZIP_BYTES) {
         setBusy(undefined);
         const ok = await confirm(
-          `모두 약 ${Math.round(total / 1048576)}MB입니다. 오래 걸리고 휴대폰에서는 실패할 수 있어요. 활동별로 나눠 받기를 권합니다. 그래도 받을까요?`,
+          `모두 약 ${Math.round(total / 1048576)}MB를 zip으로 받습니다.\n• 오래 걸리고 휴대폰에서는 실패할 수 있습니다.\n• 활동별로 나눠 받기를 권합니다.`,
           '그래도 받기'
         );
         if (!ok) return;
@@ -181,7 +181,7 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
       setBusy('zip으로 묶는 중...');
       saveBlob(await buildZip(files), zipName);
       if (missed.length) {
-        const list = missed.slice(0, 5).join(', ') + (missed.length > 5 ? ` 외 ${missed.length - 5}개` : '');
+        const list = allNames(missed, '개');
         setMsg({
           type: MessageBarType.warning,
           text: `${files.length}개 파일을 zip으로 받았습니다. ${missed.length}개는 그사이 지워졌거나 옮겨져 빠졌습니다: ${list}`
@@ -260,7 +260,7 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
       )}
 
       {tab === 'list' && activities && activities.length === 0 && !msg && (
-        <MessageBar>아직 {year}학년도에 제출된 보고서가 없습니다. 🙋 미제출 표시만 있는 활동은 「학생별 제출 현황」에서 볼 수 있어요.</MessageBar>
+        <MessageBar>아직 {year}학년도에 제출된 보고서가 없습니다. 🙋 미제출 표시만 있는 활동은 「학생별 제출 현황」에서 볼 수 있습니다.</MessageBar>
       )}
 
       {tab === 'list' && activities && activities.length > 0 && (
@@ -341,6 +341,8 @@ function SubmissionMatrix({
   const [showCopy, copyEl] = useCopyFallback();
   const [copied, setCopied] = React.useState<'done' | 'missing' | 'joined' | undefined>();
   const [confirm, confirmEl] = useConfirm();
+  /** 취소하는 동작의 확인창: 닫는 단추를 '닫기'로(useConfirm의 cancelText 옵션) */
+  const askWith = confirm as (message: string, okText?: string, opts?: { cancelText?: string }) => Promise<boolean>;
   const [reload, setReload] = React.useState(0);
   const [cancelErr, setCancelErr] = React.useState<string | undefined>();
 
@@ -419,9 +421,11 @@ function SubmissionMatrix({
 
   /** 잘못 표시된 미제출 취소(담임) */
   const cancel = async (s: IStudent, a: string, j: ILogRow): Promise<void> => {
-    const ok = await confirm(
-      `${s.num}번 ${s.name} 학생의 [${a}] '활동 참여·보고서 미제출' 표시를 취소할까요? 참여기록 엑셀에는 '표시 취소'로 남습니다.${j.teacher ? ` (표시한 선생님: ${j.teacher})` : ''}`,
-      '표시 취소'
+    const ok = await askWith(
+      `${s.num}번 ${s.name} 학생의 [${a}] '활동 참여·보고서 미제출' 표시를 취소합니다.\n• 참여기록 엑셀에는 '표시 취소'로 남습니다.` +
+        (j.teacher ? `\n• 표시한 선생님: ${j.teacher}` : ''),
+      '미제출 표시 취소하기',
+      { cancelText: '닫기' }
     );
     if (!ok) return;
     setCancelErr(undefined);
@@ -597,9 +601,8 @@ function SubmissionMatrix({
       {unknown > 0 && <p className={styles.muted}>학생을 확인하지 못한 기록 {unknown}건은 표에서 빠졌습니다(참여기록 엑셀에서 확인).</p>}
       {outside.length > 0 && (
         <p className={styles.muted}>
-          명단에 없는 학번의 기록 {outside.length}건은 표에서 빠졌습니다: {outsideWho.slice(0, 5).join(', ')}
-          {outsideWho.length > 5 ? ` 외 ${outsideWho.length - 5}명` : ''}. 전학·반 이동 학생일 수 있어요(반을 옮긴 학생의 기록은 예전 반 폴더에
-          남습니다).
+          명단에 없는 학번의 기록 {outside.length}건은 표에서 빠졌습니다: {allNames(outsideWho, '명')}. 전학·반 이동 학생일 수 있습니다(반을 옮긴
+          학생의 기록은 예전 반 폴더에 남습니다).
         </p>
       )}
       {copyEl}

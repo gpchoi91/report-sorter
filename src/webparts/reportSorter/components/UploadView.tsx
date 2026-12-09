@@ -57,10 +57,17 @@ const reasonText: Record<IPlanItem['reason'], string> = {
   excel: '엑셀에서 나눔',
   none: '반을 못 찾음',
   ambiguous: '여러 반이 적혀 있음',
-  'name-weak': '짧은 이름으로 찾음, 학생이 맞는지 확인해 주세요',
-  'id-unknown': '명단에 없는 학번, 전학·오타인지 확인해 주세요',
-  'id-dup': '명단에 같은 학번이 둘, 학생 이름을 확인해 주세요',
+  'name-weak': '이름만 맞음',
+  'id-unknown': '명단에 없는 학번',
+  'id-dup': '같은 학번 둘',
   conflict: '학번과 이름이 서로 다른 학생'
+};
+
+/** 확인이 필요한 근거의 자세한 설명(짧은 표시를 누르면 펼쳐 보인다) */
+const reasonHelp: Partial<Record<IPlanItem['reason'], string>> = {
+  'name-weak': '2글자 이름으로만 찾았습니다. 낱말일 수도 있으니 학생이 맞는지 확인해 주세요.',
+  'id-unknown': '학번은 읽었지만 학생 명단에 없습니다. 전학생이거나 학번을 잘못 쓴 것인지 확인해 주세요.',
+  'id-dup': '학생 명단에 같은 학번이 둘 있습니다. 학생 이름을 확인해 주세요.'
 };
 
 /** 저장은 되지만 한 번 확인이 필요한 근거(노란 글씨) */
@@ -122,7 +129,7 @@ export function UploadView(props: IProps): React.ReactElement {
           <HistoryList
             list={history}
             onClear={async () => {
-              if (!(await confirm('올리기 기록을 모두 지울까요? SharePoint에 저장된 파일은 그대로 남습니다.', '모두 지우기'))) return;
+              if (!(await confirm('올리기 기록을 모두 지웁니다.\n• SharePoint에 저장된 파일은 그대로 남습니다.', '모두 지우기'))) return;
               clearHistory(user);
               setHistory([]);
             }}
@@ -158,6 +165,8 @@ function UploadFlow({
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
   const [bulkTarget, setBulkTarget] = React.useState<string | undefined>();
   const [confirm, confirmEl] = useConfirm();
+  /** 취소하는 동작의 확인창: 닫는 단추를 '닫기'로(useConfirm의 cancelText 옵션) */
+  const askWith = confirm as (message: string, okText?: string, opts?: { cancelText?: string }) => Promise<boolean>;
 
   // 저장하는 동안 창을 닫으려 하면 한 번 묻는다(파일만 저장되고 담임 알림이 안 가는 일을 막음)
   React.useEffect(() => {
@@ -317,7 +326,7 @@ function UploadFlow({
     const noHr = allItems.filter((i) => i.grade && i.cls && !data.homerooms.some((h) => h.grade === i.grade && h.cls === i.cls)).length;
     if (skipped + noHr > 0) {
       const why = [skipped ? `반을 정하지 않은 파일 ${skipped}개` : '', noHr ? `담임 명단에 없는 반의 파일 ${noHr}개` : ''].filter((x) => x).join(', ');
-      if (!(await confirm(`${why}는 저장하지 않습니다. 계속할까요?`, '계속 저장'))) return;
+      if (!(await confirm(`나머지 파일을 반 폴더에 저장합니다.\n• ${why}는 저장하지 않습니다.`, '그래도 저장'))) return;
     }
     setLog([]);
     setBusy('저장하는 중...');
@@ -396,9 +405,12 @@ function UploadFlow({
   const cancelMissing = async (x: IActResult, r: IClassResult, labels: string[]): Promise<void> => {
     if (!labels.length) return;
     if (
-      !(await confirm(
-        `${r.grade}학년 ${r.cls}반 [${x.activity}] ${labels.join(', ')}의 미제출 표시를 취소할까요? 참여기록에는 '미제출 표시 취소'로 남습니다. 이미 보낸 채팅은 지워지지 않으니 필요하면 담임 선생님께 따로 알려 주세요.`,
-        '표시 취소'
+      !(await askWith(
+        `${r.grade}학년 ${r.cls}반 [${x.activity}] ${labels.join(', ')}의 미제출 표시를 취소합니다.\n` +
+          "• 참여기록에는 '미제출 표시 취소'로 남습니다.\n" +
+          '• 이미 보낸 채팅은 지워지지 않습니다. 필요하면 담임 선생님께 따로 알려 주세요.',
+        '미제출 표시 취소하기',
+        { cancelText: '닫기' }
       ))
     )
       return;
@@ -472,12 +484,12 @@ function UploadFlow({
               {ok !== flat.length
                 ? '저장은 했지만 확인할 것이 있습니다'
                 : fileCount === 0 && flat.some((r) => r.already)
-                  ? '새로 저장한 파일은 없어요(이미 모두 저장돼 있음)'
+                  ? '새로 저장한 파일은 없습니다(이미 모두 저장돼 있음)'
                   : '저장을 마쳤습니다!'}
             </h2>
             <p>
               {ok === flat.length && flat.some((r) => r.notifySkipped)
-                ? '새로 저장한 것이 없는 반에는 알림을 보내지 않았어요. 필요하면 표의 「💬 알림 보내기」를 누르세요.'
+                ? '새로 저장한 것이 없는 반에는 알림을 보내지 않았습니다. 필요하면 표의 「💬 알림 보내기」를 눌러 주세요.'
                 : ok === flat.length
                 ? '담임 선생님들이 앱과 채팅에서 바로 확인할 수 있습니다.'
                 : '아래 붉은 줄의 반을 확인해 주세요. 같은 파일을 다시 올리면 이미 저장된 파일은 그대로 두고 빠진 참여기록만 채웁니다. 알림이 안 간 반은 표의 「💬 알림 보내기」를 누르세요.'}
@@ -552,7 +564,7 @@ function UploadFlow({
         </div>
         {year !== thisYear && (
           <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-            {year}학년도를 골랐어요. 반 나누기와 미제출 표시는 <b>지금 명단({thisYear}학년도)의 반·담임·학번</b>으로 하니, 학년이 바뀐 학생은 다른 반으로 갈 수 있어요. 지난 학년도 보고서라면 반을 꼭 확인해 주세요.
+            {year}학년도를 골랐습니다. 반 나누기와 미제출 표시는 <b>지금 명단({thisYear}학년도)의 반·담임·학번</b>으로 하니, 학년이 바뀐 학생은 다른 반으로 갈 수 있습니다. 지난 학년도 보고서라면 반을 꼭 확인해 주세요.
           </MessageBar>
         )}
         {blocks.map((b, idx) => (
@@ -591,7 +603,7 @@ function UploadFlow({
           />
           {filled.length > 0 && !namesOk && !badNames.length && <span className={styles.badText}>파일을 넣은 활동의 이름을 모두 적어 주세요.</span>}
           {badNames.length > 0 && (
-            <span className={styles.badText}>활동명 &apos;{badNames.join("', '")}&apos;은(는) 폴더 이름으로 쓸 수 없어요. 글자나 숫자를 넣어 주세요.</span>
+            <span className={styles.badText}>활동명 &apos;{badNames.join("', '")}&apos;은(는) 폴더 이름으로 쓸 수 없습니다. 글자나 숫자를 넣어 주세요.</span>
           )}
           {dupNames && <span className={styles.badText}>같은 활동명이 두 번 있습니다. 하나로 합치거나 이름을 바꿔 주세요.</span>}
         </div>
@@ -675,7 +687,7 @@ function UploadFlow({
                       ? sheet.hits.length === 1
                         ? '한 행에서만 학번을 읽어 여러 반이 섞였는지 알 수 없습니다. 학번(또는 이름)이 있는 열을 골라 주세요.'
                         : '학생을 구분할 열을 찾지 못했습니다.'
-                      : `${sheet.unassignedRows.length}개 행의 반을 찾지 못해 반별 파일에서 빠졌습니다(행 ${sheet.unassignedRows.slice(0, 8).join(', ')}${sheet.unassignedRows.length > 8 ? ' …' : ''}). 원본은 백업 폴더에 그대로 보관돼요.`}
+                      : `${sheet.unassignedRows.length}개 행의 반을 찾지 못해 반별 파일에서 빠졌습니다(행 ${sheet.unassignedRows.slice(0, 8).join(', ')}${sheet.unassignedRows.length > 8 ? ' …' : ''}). 원본은 백업 폴더에 그대로 보관됩니다.`}
                     {sheet.columns.length > 0 && (
                       <Dropdown
                         placeholder="학번(또는 이름)이 있는 열 고르기"
@@ -1044,7 +1056,7 @@ function ActivityMeta({
         <span className={styles.metaOpenIcon}>📝</span>
         <span>
           <b>활동 설명 · 생기부 영역 · 비고 적기</b> <span className={styles.metaOpenTag}>선택</span>
-          <span className={styles.metaOpenSub}>적으면 담임 선생님 알림과 참여기록에 함께 남아요. ✨ Copilot이 설명 초안을 써 줄 수도 있어요(부장 선생님만).</span>
+          <span className={styles.metaOpenSub}>적으면 담임 선생님 알림과 참여기록에 함께 남습니다. ✨ Copilot이 설명 초안을 써 줄 수도 있습니다(부장 선생님만).</span>
         </span>
         <span className={styles.metaOpenPlus}>＋</span>
       </button>
@@ -1409,16 +1421,18 @@ function ClassCard({
                 {i.fileName}
               </div>
               <div className={styles.muted}>
-                {i.students.length
-                  ? i.students.slice(0, 3).map(studentText).join(', ') + (i.students.length > 3 ? ` 외 ${i.students.length - 3}명` : '')
-                  : '학생 미확인'}{' '}
+                {i.students.length ? i.students.map(studentText).join(', ') : '학생 미확인'}{' '}
                 ·{' '}
                 {CHECK_REASONS.indexOf(i.reason) >= 0 ? (
-                  <span className={styles.checkText}>⚠️ {reasonText[i.reason]}</span>
+                  <details className={styles.reasonMore}>
+                    <summary className={styles.checkText}>⚠️ {reasonText[i.reason]}</summary>
+                    {reasonHelp[i.reason]}
+                  </details>
                 ) : (
                   reasonText[i.reason]
                 )}
               </div>
+              {i.note && <div className={styles.muted}>참고: {i.note}</div>}
             </div>
             {bad && (
               <Dropdown
