@@ -1,7 +1,7 @@
 import { TextDecoder as TD, TextEncoder as TE } from 'util';
 import * as fs from 'fs';
 import * as path from 'path';
-import { CircularStore, ICircular, activeRecipients, circularHtml, excludeRecipient, includeRecipient, isRecipient, excerpt, hasConfirmed, isGone, isOverdue, newCircularId, progressOf, randomTag, receiptFile, dueLabel, safeName, TITLE_MAX } from './circular';
+import { CircularStore, ICircular, activeRecipients, circularHtml, excludeRecipient, includeRecipient, isRecipient, excerpt, hasConfirmed, isGone, isOverdue, newCircularId, progressOf, randomTag, remindTargets, receiptFile, dueLabel, safeName, TITLE_MAX } from './circular';
 import type { IDriveItem } from './graph';
 
 /** 메모리 드라이브 흉내(폴더 id = 경로). 실제 Graph처럼 PUT은 중간 폴더를 자동으로 만든다 */
@@ -414,5 +414,30 @@ describe('1.62.0 회람 받는 사람 대상에서 제외', () => {
     expect(view).toMatch(/canEdit && manage &&/);
     expect(view).toMatch(/\{canEdit && \(\s*<button[^>]*onClick=\{\(\) => setExcluded\(p, false\)\}/);
     expect(view).toMatch(/'대상에서 제외'\s*\)/);
+  });
+});
+
+describe('1.62 검토 1회차 회람(Y팀)', () => {
+  it('다시 알리기: 보내기 직전 다시 읽은 회람으로 받는 사람을 정한다(그사이 확인·제외된 분, 나는 뺌)', async () => {
+    const { s } = setup();
+    const c = mk(4);
+    await s.create(c);
+    const shown = (await first(s))[0];
+    expect(remindTargets(shown, 'u3').map((x) => x.name)).toEqual(['교사0', '교사1', '교사2']);
+    // 화면을 연 뒤 다른 화면에서 한 분이 확인하고, 한 분이 대상에서 제외됨
+    await s.confirm(c.id, { name: '교사0', email: 't0@x.kr' });
+    await s.patch(c.id, (x) => excludeRecipient(x, 't1@x.kr', '최'));
+    const latest = await s.reload(c.id);
+    expect(remindTargets(latest!, 'u3').map((x) => x.name)).toEqual(['교사2']);
+  });
+  it('화면: 다시 알리기는 확인창 뒤 store.reload로 최신 회람을 읽어 그 받는 사람·내용으로 보낸다, 제외 단추 aria-label에 이름', () => {
+    const view = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/CircularView.tsx'), 'utf8');
+    const body = view.slice(view.indexOf('const remind = async'), view.indexOf('const refresh = async'));
+    expect(body.indexOf('await ask(')).toBeLessThan(body.indexOf('ctx.store.reload(s.c.id)'));
+    expect(body).toMatch(/const targets = remindTargets\(cur, ctx\.data\.me\.id\)/);
+    expect(body).toMatch(/circularHtml\(\{ c, name: p\.name/);
+    expect(body).toMatch(/c\.closed/);
+    expect(view).toMatch(/aria-label=\{`\$\{p\.name\} 선생님 대상에서 제외`\}/);
+    expect(view).toMatch(/aria-label=\{`\$\{p\.name\} 선생님 다시 대상으로`\}/);
   });
 });

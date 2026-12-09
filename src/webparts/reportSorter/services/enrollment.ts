@@ -431,12 +431,31 @@ export function isFormulaCell(f: Cell | undefined): boolean {
   return typeof f === 'string' && f.trim().indexOf('=') === 0;
 }
 
+/**
+ * 공개 범위가 '담당자만'인 칸(생년월일·세부사유)을 비운 줄(1.62 I3).
+ * 일반 선생님 쪽에서는 읽자마자 값을 비워 화면 상태(목록·편집 창)에도 남지 않게 한다. 담당자는 hide가 비어 그대로
+ */
+export function redactRows(rows: IEnrollRow[], hide: readonly ('birth' | 'reason')[]): IEnrollRow[] {
+  return hide.length ? rows.map((r) => maskEnrollRow(r, hide)) : rows;
+}
+
+/** 일반 선생님 화면 한 줄 안내: 어떤 칸을 담당자만 보는지(1.62 D) */
+export function hiddenFieldsNote(hide: readonly ('birth' | 'reason')[]): string {
+  if (!hide.length) return '';
+  const names = (['birth', 'reason'] as const).filter((f) => hide.indexOf(f) >= 0).map((f) => (f === 'birth' ? '생년월일' : '세부사유'));
+  const last = names[names.length - 1];
+  const josa = last === '생년월일' ? '은' : '는';
+  return `${names.join('·')}${josa} 담당자만 볼 수 있게 설정되어 있습니다.`;
+}
+
 export class EnrollmentStore {
   private cols: Partial<Record<Field, number>> = {};
   private width = 11;
   /** 줄 폭(firstCol부터) 안에서 '줄'로 보는 열(0부터): 앱이 아는 열 + 머리글이 적힌 모르는 열. 빈 머리글 열은 뺀다 */
   private rowCols: number[] = [];
   public book: IEnrollBook | undefined;
+  /** 읽을 때 비울 칸(공개 범위 '담당자만'인데 일반 선생님일 때, 1.62 I3). 담당자는 빈 목록 */
+  public hide: ('birth' | 'reason')[] = [];
   /** 한 창 안에서는 쓰기를 하나씩 차례로(저장 버튼 두 번 눌림 등) */
   private queue: Promise<unknown> = Promise.resolve();
   /** 쓰기 중 생긴 경고(시트 보호를 다시 걸지 못함, 열이 없어 못 쓴 칸 등). takeWarnings로 가져간다 */
@@ -535,7 +554,7 @@ export class EnrollmentStore {
       headRow: p.headRow,
       firstCol: p.firstCol,
       lastRow: p.headRow + 298,
-      rows: p.rows,
+      rows: redactRows(p.rows, this.hide),
       sheets: names.filter((n) => n !== STATUS_SHEET),
       pickCell,
       tables: summary.tables,

@@ -171,6 +171,11 @@ export function progressOf(s: ICircularState): {
   return { done, waiting, excluded };
 }
 
+/** 다시 알릴 분: 아직 확인하지 않은 분(대상에서 제외된 분·나는 뺌). 보내기 직전 다시 읽은 회람으로 구한다(1.62 검토 1회차) */
+export function remindTargets(s: ICircularState, myId: string): ICircularPerson[] {
+  return progressOf(s).waiting.filter((p) => p.id !== myId);
+}
+
 /** 기한이 지났는지(마감한 회람은 아님) */
 export function isOverdue(c: ICircular, today: string = isoDate()): boolean {
   return !c.closed && !!c.due && c.due < today;

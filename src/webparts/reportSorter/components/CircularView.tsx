@@ -30,6 +30,7 @@ import {
   activeRecipients,
   circularHtml,
   excludeRecipient,
+  remindTargets,
   includeRecipient,
   dueLabel,
   hasConfirmed,
@@ -395,22 +396,47 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
   };
 
   const remind = async (): Promise<void> => {
-    const targets = waiting.filter((p) => p.id !== ctx.data.me.id);
-    if (!targets.length) return;
+    const shownTargets = remindTargets(s, ctx.data.me.id);
+    if (!shownTargets.length) return;
     const last = s.c.reminded && s.c.reminded.length ? s.c.reminded[s.c.reminded.length - 1] : '';
     const recent = !!last && Date.now() - new Date(last).getTime() < 60 * 60 * 1000;
-    const lines = [`아직 확인하지 않은 ${targets.length}명께 1:1 채팅으로 다시 알릴까요?`];
+    const lines = [`아직 확인하지 않은 ${shownTargets.length}명께 1:1 채팅으로 다시 알릴까요?`];
     if (recent) lines.push(`• 1시간 안에 이미 다시 알렸습니다(${when(last)}).`);
-    if (targets.length > 30) lines.push('• 1분에 20명쯤 보내니 이 화면을 닫지 말고 기다려 주세요.');
-    if (!(await ask(lines.join('\n'), `${targets.length}명께 다시 알리기`))) return;
+    if (shownTargets.length > 30) lines.push('• 1분에 20명쯤 보내니 이 화면을 닫지 말고 기다려 주세요.');
+    if (!(await ask(lines.join('\n'), `${shownTargets.length}명께 다시 알리기`))) return;
     setBusy(true);
     setMsg(undefined);
+    // 보내기 직전 회람을 다시 읽어 최신 받는 사람으로(그사이 확인한 분·대상에서 제외된 분은 뺌)
+    let cur: ICircularState | undefined;
+    try {
+      cur = await ctx.store.reload(s.c.id);
+    } catch (e) {
+      setBusy(false);
+      setMsg({ ok: false, text: friendlyError(e) });
+      return;
+    }
+    if (!cur) {
+      setBusy(false);
+      ctx.remove(s.c.id);
+      ctx.setOpenId(undefined);
+      setMsg({ ok: false, text: `'${s.c.title}' 회람은 그사이 지워졌습니다.` });
+      return;
+    }
+    ctx.update(cur);
+    const c = cur.c;
+    const targets = remindTargets(cur, ctx.data.me.id);
+    if (c.closed || !targets.length) {
+      setBusy(false);
+      setMsg({ ok: false, text: c.closed ? '그사이 마감된 회람이라 다시 알리지 않았습니다.' : '그사이 모두 확인했거나 대상에서 빠져 다시 알릴 분이 없습니다.' });
+      return;
+    }
+    const changed = targets.length !== shownTargets.length || targets.some((x) => !shownTargets.some((y) => y.email === x.email));
     const failed: string[] = [];
     for (let i = 0; i < targets.length; i++) {
       const p = targets[i];
       setStep(`다시 알리는 중 (${i + 1}/${targets.length}) ${p.name} 선생님`);
       try {
-        await ctx.graph.sendOneOnOne(ctx.data.me.id, p.id, circularHtml({ c: s.c, name: p.name, appName: ctx.appName, link: ctx.link(s.c.id), remind: true }));
+        await ctx.graph.sendOneOnOne(ctx.data.me.id, p.id, circularHtml({ c, name: p.name, appName: ctx.appName, link: ctx.link(c.id), remind: true }));
       } catch {
         failed.push(p.name);
       }
@@ -431,7 +457,7 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
     audit('circular', '회람 다시 알림', targets.length - failed.length, s.c.title.slice(0, 40));
     setStep('');
     setBusy(false);
-    setMsg({ ok: !failed.length && !note, text: `${targets.length - failed.length}명께 다시 알렸습니다.${failed.length ? ` 못 보낸 분: ${failed.join(', ')}` : ''}${note}` });
+    setMsg({ ok: !failed.length && !note, text: `${targets.length - failed.length}명께 다시 알렸습니다.${changed ? ' (그사이 바뀐 받는 사람을 반영했습니다.)' : ''}${failed.length ? ` 못 보낸 분: ${failed.join(', ')}` : ''}${note}` });
   };
 
   const refresh = async (): Promise<void> => {
@@ -665,7 +691,7 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
                       <td>{p.name}</td>
                       <td className={styles.muted}>{at ? `확인함 ${when(at)}` : '아직'}</td>
                       <td>
-                        <button type="button" className={styles.enBtn} disabled={busy} onClick={() => setExcluded(p, true)}>
+                        <button type="button" className={styles.enBtn} disabled={busy} aria-label={`${p.name} 선생님 대상에서 제외`} onClick={() => setExcluded(p, true)}>
                           대상에서 제외
                         </button>
                       </td>
@@ -706,7 +732,7 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
                   <span key={p.email} className={styles.roleTag} style={{ whiteSpace: 'normal' }}>
                     {p.name} <span className={styles.muted}>제외됨({p.by} 선생님 · {when(p.at)})</span>
                     {canEdit && (
-                      <button type="button" className={styles.enBtn} style={{ marginLeft: 6 }} disabled={busy} onClick={() => setExcluded(p, false)}>
+                      <button type="button" className={styles.enBtn} style={{ marginLeft: 6 }} disabled={busy} aria-label={`${p.name} 선생님 다시 대상으로`} onClick={() => setExcluded(p, false)}>
                         다시 대상으로
                       </button>
                     )}

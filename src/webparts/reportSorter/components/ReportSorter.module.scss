@@ -1026,6 +1026,43 @@ button.slotRoom, button.slotTeacher { color: var(--rs-accent); cursor: pointer; 
   }
 }
 
+/* 특별실 내 예약 표(1.62 D3): 넓은 화면은 표, 휴대폰(480px 이하)은 줄마다 카드. '숨긴 특별실' 꼬리표는 이름 뒤에서 줄을 바꿀 수 있게 */
+.roomMineTable {
+  width: auto; min-width: 480px;
+  .roomHiddenTag { display: inline-block; margin-left: 6px; white-space: normal; }
+  @media (max-width: 480px) {
+    width: 100%; min-width: 0;
+    thead { display: none; }
+    tbody tr {
+      display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; grid-template-areas: 'date period . act' 'room room room act' 'what what what what';
+      gap: 4px 8px; align-items: center; padding: 10px 12px; margin-bottom: 8px;
+      border: 1px solid var(--rs-border); border-radius: 10px; background: var(--rs-card);
+    }
+    tbody tr > td, tbody tr:nth-child(even) > td, tbody tr:hover > td { display: block; padding: 0; border: 0; background: transparent; min-width: 0; }
+    &.table tbody tr > td { border: 0; }
+    td.roomMineDate { grid-area: date; font-weight: 700; }
+    td.roomMinePeriod { grid-area: period; font-weight: 700; color: var(--rs-accent); }
+    td.roomMineRoom { grid-area: room; word-break: keep-all; overflow-wrap: anywhere; }
+    td.roomMineWhat { grid-area: what; color: var(--rs-muted); font-size: 13px; word-break: keep-all; overflow-wrap: anywhere; }
+    td.roomMineWhat:empty { display: none; }
+    td.roomMineAct { grid-area: act; align-self: center; }
+    td.roomMineAct button { min-height: 36px; padding: 0 14px; }
+    .roomHiddenTag { display: table; margin: 4px 0 0; }
+  }
+}
+/* 설정 탭 숨긴 특별실 묶음: 줄마다 이름 · 다시 보이기 · 예약 N건 보기 */
+.roomHiddenList { display: flex; flex-direction: column; gap: 6px; }
+.roomHiddenRow { border: 1px solid var(--rs-border); border-radius: 8px; padding: 6px 10px; background: var(--rs-sub); }
+.roomHiddenHead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.roomHiddenName { font-size: 13px; word-break: keep-all; overflow-wrap: anywhere; }
+.roomUnhideBtn {
+  border: 1px solid var(--rs-border); background: var(--rs-card); color: var(--rs-text); border-radius: 6px;
+  font: inherit; font-size: 13px; min-height: 32px; padding: 4px 12px; cursor: pointer; white-space: nowrap;
+  &:hover:not(:disabled) { border-color: var(--rs-accent); }
+  &:disabled { opacity: .5; cursor: default; }
+}
+.roomHiddenBookings { margin: 6px 0 2px; padding-left: 18px; font-size: 13px; line-height: 1.6; word-break: keep-all; overflow-wrap: anywhere; }
+
 /* ---------------- 수업·분반 조회 2단계 ---------------- */
 .ttGrid {
   border-collapse: separate; border-spacing: 4px; min-width: 100%;
