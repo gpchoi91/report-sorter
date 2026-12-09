@@ -1,3 +1,5 @@
+import * as fs from 'fs';
+import * as path from 'path';
 import {
   DUTY_KINDS,
   DutyFile,
@@ -26,7 +28,13 @@ import {
   homonymAmbiguous,
   removableRequest,
   requestApplied,
-  CLAIM_MARK
+  CLAIM_MARK,
+  claimActive,
+  claimAnswer,
+  claimInfo,
+  claimLeftMin,
+  claimWaitText,
+  requestProgress
 } from './duty';
 import { planReminders, shownNotifyDays } from './dutyRemind';
 import { requestToneRules } from './dutyBook';
@@ -379,8 +387,8 @@ describe('지도 당번 경계: 동시성', () => {
     const hooks = graph as unknown as { call: (...a: unknown[]) => Promise<unknown> };
     const orig = hooks.call.bind(graph);
     hooks.call = async (method: unknown, path: unknown, body: unknown) => {
-      // 요청 줄 쓰기: 1번째 = 처리 중 표시, 2번째 = 수락 마무리
-      if (method === 'PATCH' && /worksheets\/%EB%B3%80%EA%B2%BD/.test(String(path)) && ++n === 2) throw new Error('503');
+      // 요청 줄 쓰기: 1번째 = 처리 중 표시, 2번째 = 쓸 칸의 원래 글자 적기, 3번째 = 수락 마무리
+      if (method === 'PATCH' && /worksheets\/%EB%B3%80%EA%B2%BD/.test(String(path)) && ++n === 3) throw new Error('503');
       return orig(method, path, body);
     };
     await expect(s.accept(r, '관리', 't', '')).rejects.toThrow('되돌렸습니다');
@@ -808,11 +816,11 @@ describe('[1회차] 당번 처리 중 멈춤 복구(C1·C9·C11·I6·C10)', () =
     expect(fileRoster(files)[1][4]).toBe('김가');
   });
 
-  it('C10 멈춤 판정에는 시계 차이 여유(5분)를 둔다: 4분 전 표는 아직 처리 중, 9분 전은 멈춤, 조금 미래는 처리 중', () => {
+  it('C10·[2회차 C3] 멈춤 판정은 처리 중 3분 + 시계 여유 2분 = 5분: 4분 전 표는 아직 처리 중, 6분 전은 멈춤, 조금 미래는 처리 중', () => {
     const now = Date.now();
     const at = (ms: number): { answer: string } => ({ answer: `${CLAIM_MARK}${ms}-abcd` });
     expect(claimStale(at(now - 4 * 60 * 1000), now)).toBe(false);
-    expect(claimStale(at(now - 7 * 60 * 1000), now)).toBe(false);
+    expect(claimStale(at(now - 6 * 60 * 1000), now)).toBe(true);
     expect(claimStale(at(now - 9 * 60 * 1000), now)).toBe(true);
     expect(claimStale(at(now + 2 * 60 * 1000), now)).toBe(false);
     // 건 기기 시계가 한참 빠르면(영영 잠기지 않게) 멈춘 것으로 본다
@@ -867,5 +875,185 @@ describe('[1회차] 당번 요청 지우기·시트 색·동명이인·알림 �
     expect(shownNotifyDays([{ notifyDate: '2026-12-24' }, { notifyDate: '2026-12-25' }], '2026-12-24')).toEqual(['2026-12-24', '2026-12-25']);
     expect(shownNotifyDays([], '2026-12-24')).toEqual(['2026-12-24']);
     expect(shownNotifyDays([{ notifyDate: '' }], '2026-12-24')).toEqual(['2026-12-24']);
+  });
+});
+
+describe('[2회차] 당번 멈춤 복구: 칸별 판정·고른 선생님·되돌리기 글자·시간(I1·C4·C2·C3·C8·I 낮음)', () => {
+  const H = (h: string): number => REQUEST_HEADERS.indexOf(h);
+  const stuck = (f: Files, row: number, by: string, agoMs: number, info?: Parameters<typeof claimAnswer>[1]): void => {
+    const r = fileReqs(f)[row - 1];
+    r[H('상태')] = '처리 중';
+    r[H('처리 선생님')] = by;
+    const token = `${CLAIM_MARK}${Date.now() - agoMs}-abcd`;
+    r[H('답변')] = info ? claimAnswer(token, info) : token;
+  };
+  const LONG = 10 * 60 * 1000;
+
+  it('I1·C4 맞바꾸기의 첫 칸만 바뀌고 멈추면 partial: 거절은 바뀐 첫 칸만 되돌린다', async () => {
+    const { graph, files } = make();
+    const s = await open(graph);
+    await s.addRequest(base({ id: 'R1', to: '박다', swapDate: '2026-12-11' }));
+    fileRoster(files)[1][4] = '박다'; // 12-10 감독1: 김가 → 박다 (쓴 칸)
+    // 12-11 감독1은 아직 박다(맞바꿀 칸은 안 씀)
+    stuck(files, 2, '관리1', LONG);
+    const m = await open(graph);
+    const r = m.book!.requests[0];
+    expect(requestProgress(r, m.book!.days)).toBe('partial');
+    expect(requestApplied(r, m.book!.days)).toBe(false);
+    await expect(m.reject(r, '관리2', 't', '')).resolves.toMatchObject({ status: '거절', reverted: 1 });
+    expect(fileRoster(files)[1][4]).toBe('김가');
+    expect(fileRoster(files)[3][4]).toBe('박다');
+  });
+
+  it('I1·C4 partial에서 [수락 마무리]는 나머지 칸만 쓰고 수락으로 끝낸다', async () => {
+    const { graph, files } = make();
+    const s = await open(graph);
+    await s.addRequest(base({ id: 'R1', to: '박다', swapDate: '2026-12-11' }));
+    fileRoster(files)[1][4] = '박다';
+    stuck(files, 2, '자동 허락', LONG);
+    const m = await open(graph);
+    await expect(m.accept(m.book!.requests[0], '관리', 't', '')).resolves.toMatchObject({ status: '수락', to: '박다' });
+    expect([fileRoster(files)[1][4], fileRoster(files)[3][4]]).toEqual(['박다', '김가']);
+  });
+
+  it('I1 칸이 하나도 안 바뀌었으면 none, 모두 바뀌었으면 full', async () => {
+    const { graph, files } = make();
+    const s = await open(graph);
+    await s.addRequest(base({ id: 'R1', to: '박다', swapDate: '2026-12-11' }));
+    stuck(files, 2, '관리1', LONG);
+    let m = await open(graph);
+    expect(requestProgress(m.book!.requests[0], m.book!.days)).toBe('none');
+    fileRoster(files)[1][4] = '박다';
+    fileRoster(files)[3][4] = '김가';
+    m = await open(graph);
+    expect(requestProgress(m.book!.requests[0], m.book!.days)).toBe('full');
+  });
+
+  it('수락 중 처리 중 표에 쓸 칸의 원래 글자를 적고, 고른 선생님은 바꿀 선생님 칸에 쓰지 않는다(C2)', async () => {
+    let seen: { to: Cell; info: ReturnType<typeof claimInfo> } | undefined;
+    const { graph, files } = make({
+      beforePatch: (_file, sheet, _n, f) => {
+        if (sheet === '당번표' && !seen) {
+          const row = fileReqs(f)[1];
+          seen = { to: row[H('바꿀 선생님')], info: claimInfo({ answer: String(row[H('답변')]) }) };
+        }
+      }
+    });
+    const s = await open(graph);
+    const r = await s.addRequest(base({ id: 'R1', to: '', toEmail: '' }));
+    await expect(s.accept(r, '관리', 't', '', { name: '이나', email: '이나@x' })).resolves.toMatchObject({ status: '수락', to: '이나', toEmail: '이나@x' });
+    expect(seen!.to).toBe('');
+    expect(seen!.info.to).toBe('이나');
+    expect(seen!.info.cells).toEqual([{ date: '2026-12-10', key: sk('chapel', '감독 1'), old: '김가', value: '이나' }]);
+    expect(fileReqs(files)[1][H('바꿀 선생님')]).toBe('이나');
+  });
+
+  it('C2 담당자에게 맡긴 요청이 칸을 쓰기 전에 멈추면 다른 선생님을 다시 고를 수 있다', async () => {
+    const { graph, files } = make();
+    const s = await open(graph);
+    await s.addRequest(base({ id: 'R1', to: '', toEmail: '' }));
+    stuck(files, 2, '관리1', LONG, { to: '이나', toEmail: '이나@x' });
+    const m = await open(graph);
+    const r = m.book!.requests[0];
+    expect(r.to).toBe('');
+    expect(requestProgress(r, m.book!.days)).toBe('none');
+    await expect(m.accept(r, '관리2', 't', '', { name: '최라', email: '최라@x' })).resolves.toMatchObject({ status: '수락', to: '최라' });
+    expect(fileRoster(files)[1][4]).toBe('최라');
+  });
+
+  it('C2 담당자에게 맡긴 요청이 칸을 쓴 뒤 멈추면 표에 적힌 선생님으로 판정하고, 거절 기록에는 원래 요청(빈 칸)만 남는다', async () => {
+    const { graph, files } = make();
+    const s = await open(graph);
+    await s.addRequest(base({ id: 'R1', to: '', toEmail: '' }));
+    fileRoster(files)[1][4] = '이나';
+    stuck(files, 2, '관리1', LONG, { to: '이나', toEmail: '이나@x' });
+    const m = await open(graph);
+    const r = m.book!.requests[0];
+    expect(requestProgress(r, m.book!.days)).toBe('full');
+    await expect(m.reject(r, '관리2', 't', '')).resolves.toMatchObject({ status: '거절', reverted: 1, to: '' });
+    expect(fileRoster(files)[1][4]).toBe('김가');
+    expect(fileReqs(files)[1][H('바꿀 선생님')]).toBe('');
+    expect(fileReqs(files)[1][H('답변')]).toBe('');
+  });
+
+  it('C2 이어받은 처리가 실패해 풀면 멈춘 표(고른 선생님 포함)로 되돌리고, 바꿀 선생님 칸에는 아무것도 남지 않는다', async () => {
+    const { graph, files } = make({ failPatch: (_f, sheet, n) => sheet === '당번표' && n === 1 });
+    const s = await open(graph);
+    await s.addRequest(base({ id: 'R1', to: '', toEmail: '' }));
+    fileRoster(files)[1][4] = '이나';
+    stuck(files, 2, '관리1', LONG, { to: '이나', toEmail: '이나@x' });
+    const m = await open(graph);
+    await expect(m.reject(m.book!.requests[0], '관리2', 't', '')).rejects.toThrow();
+    expect(fileReqs(files)[1][H('바꿀 선생님')]).toBe('');
+    expect(statusInFile(files, 2)).toBe('처리 중');
+    expect(claimInfo({ answer: String(fileReqs(files)[1][H('답변')]) }).to).toBe('이나');
+  });
+
+  it('C8 동명이인(괄호 있는 칸)을 되돌릴 때 원래 칸 글자 그대로(괄호 포함) 복원한다', async () => {
+    const cr: [string, string, string][] = [
+      ['2026-12-10', '감독 1', '김영연(국어)'],
+      ['2026-12-10', '감독 2', '이나'],
+      ['2026-12-11', '감독 1', '김영연(사회)']
+    ];
+    const { graph, files } = make({}, cr);
+    const s = await open(graph);
+    await s.addRequest(base({ id: 'R1', from: '김영연', fromEmail: '김영연@x', to: '김영연(사회)', toEmail: 'k2@x' }));
+    // 표에 칸 정보가 있는 경우: 원래 글자 그대로
+    fileRoster(files)[1][4] = '김영연(사회)';
+    stuck(files, 2, '관리1', LONG, { cells: [{ date: '2026-12-10', key: sk('chapel', '감독 1'), old: '김영연(국어)', value: '김영연(사회)' }] });
+    const m = await open(graph);
+    expect(requestProgress(m.book!.requests[0], m.book!.days)).toBe('full');
+    await expect(m.reject(m.book!.requests[0], '관리2', 't', '')).resolves.toMatchObject({ reverted: 1 });
+    expect(fileRoster(files)[1][4]).toBe('김영연(국어)');
+  });
+
+  it('C8 수락은 맞바꿀 날 칸에 요청한 분의 원래 칸 글자(괄호 포함)를 쓴다', async () => {
+    const cr: [string, string, string][] = [
+      ['2026-12-10', '감독 1', '김영연(국어)'],
+      ['2026-12-11', '감독 1', '김영연(사회)'],
+      ['2026-12-11', '감독 2', '박다']
+    ];
+    const { graph, files } = make({}, cr);
+    const s = await open(graph);
+    const r = await s.addRequest(base({ id: 'R1', from: '김영연', to: '박다', swapDate: '2026-12-11' }));
+    await s.accept(r, '관리', 't', '');
+    expect(fileRoster(files)[1][4]).toBe('박다');
+    expect(fileRoster(files)[3][4]).toBe('김영연(국어)');
+  });
+
+  it('C3 남은 분 안내: 1분 전 표는 약 4분 뒤, 멈춘 표는 0', () => {
+    const now = Date.now();
+    const at = (ms: number): { answer: string } => ({ answer: `${CLAIM_MARK}${ms}-abcd|{"to":"이나"}` });
+    expect(claimLeftMin(at(now - 60 * 1000), now)).toBe(4);
+    expect(claimWaitText(at(now - 60 * 1000), now)).toBe('약 4분 뒤 이어서 처리할 수 있습니다.');
+    expect(claimLeftMin(at(now - 6 * 60 * 1000), now)).toBe(0);
+    expect(claimStale(at(now - 6 * 60 * 1000), now)).toBe(true);
+  });
+
+  it('I 낮음 양보 판정은 원래 3분: 4분 전 표는 양보 대상이 아니지만 아직 멈춤도 아니다. 5분 넘게 미래면 멈춤', () => {
+    const now = Date.now();
+    const at = (ms: number): { answer: string } => ({ answer: `${CLAIM_MARK}${ms}-abcd` });
+    expect(claimActive(at(now - 2 * 60 * 1000), now)).toBe(true);
+    expect(claimActive(at(now - 4 * 60 * 1000), now)).toBe(false);
+    expect(claimStale(at(now - 4 * 60 * 1000), now)).toBe(false);
+    expect(claimStale(at(now + 4 * 60 * 1000), now)).toBe(false);
+    expect(claimStale(at(now + 6 * 60 * 1000), now)).toBe(true);
+    expect(claimActive(at(now + 6 * 60 * 1000), now)).toBe(false);
+  });
+
+  it('C3 멈추기 전에 취소하면 남은 분을 알려 준다', async () => {
+    const { graph, files } = make();
+    const s = await open(graph);
+    const r = await s.addRequest(base({ id: 'R1', to: '이나' }));
+    stuck(files, 2, '자동 허락', 60 * 1000);
+    await expect(s.cancel(r, '김가', 't')).rejects.toThrow(/약 \d분 뒤 이어서 처리할 수 있습니다/);
+  });
+});
+
+describe('[2회차] 당번 화면 문구(D 낮음)', () => {
+  it("당번표 칸 모두 지우기 확인창은 단추와 같은 말('모두 지울까요?')을 쓴다", () => {
+    const src = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/DutyPlanTools.tsx'), 'utf8');
+    expect(src).toMatch(/모두 지울까요\?/);
+    expect(src).not.toMatch(/모두 비울까요\?/);
   });
 });

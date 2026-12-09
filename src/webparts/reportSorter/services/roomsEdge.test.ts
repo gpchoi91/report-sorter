@@ -3,6 +3,8 @@ import { RoomStore, RoomConflict, IBooking, bookingNoticeHtml, mondayOf, repeatD
 import { shortStamp } from './dates';
 import { offDayOf } from './holidays';
 import { TextEncoder as TE, TextDecoder as TD } from 'util';
+import * as fs from 'fs';
+import * as path from 'path';
 
 Object.assign(global, { TextEncoder: TE, TextDecoder: TD });
 
@@ -359,5 +361,21 @@ describe('특별실 예약 오류 상황', () => {
     await expect(s.book('r1', '2026-12-09', 3, A)).resolves.toBeDefined();
     await expect(s.book('r1', '2026-12-09', 6, A)).resolves.toBeDefined();
     await expect(s.bookAll('r1', [{ date: '2026-12-10', period: 1 }], A)).resolves.toMatchObject({ clashes: [] });
+  });
+});
+
+describe('[2회차] 특별실 설정 화면(D 중간2)', () => {
+  const dir = path.join(__dirname, '../../../../src/webparts/reportSorter/components');
+  const view = fs.readFileSync(path.join(dir, 'RoomsView.tsx'), 'utf8');
+  const scss = fs.readFileSync(path.join(dir, 'ReportSorter.module.scss'), 'utf8');
+
+  it('D2 이름 입력 칸은 고정 폭(140px)이 아니라 남는 폭을 모두 쓰고, 좁은 화면에서는 줄바꿈 배치', () => {
+    expect(view).not.toMatch(/style=\{\{ width: 140 \}\} value=\{r\.name\}/);
+    expect(view).toMatch(/roomNameInput/);
+    expect(view).toMatch(/roomSetupTable/);
+    const block = scss.slice(scss.indexOf('.roomSetupTable {'));
+    expect(block).toMatch(/table-layout: fixed/);
+    expect(block).toMatch(/\.roomNameInput, \.roomDescInput \{ width: 100%/);
+    expect(block).toMatch(/@media \(max-width: 600px\)[\s\S]*display: grid/);
   });
 });

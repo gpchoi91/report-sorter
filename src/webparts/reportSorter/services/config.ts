@@ -685,9 +685,17 @@ export function enrollManagers(settings: IAppSettings): IPerson[] {
 
 type EnrollManagerData = Pick<IAppData, 'me' | 'settings'> & {
   homerooms?: { teacherName: string; teacherEmail?: string }[];
-  /** 앱이 아는 교사 명단(선생님 계정). 담임이 아닌 담당자도 이름 → 이메일을 찾을 수 있게 */
+  /**
+   * 앱이 아는 교사 명단(선생님 계정). 담임이 아닌 담당자도 이름 → 이메일을 찾을 수 있게.
+   * undefined = 아직 읽는 중이거나 읽기 실패: 이름만 적힌 담당자는 확인할 수 없어 통과시키지 않는다
+   */
   teachers?: { name: string; email: string }[];
 };
+
+/** 이름만 적힌 담당자 항목 가운데 내 이름과 같은 것이 있나 */
+function nameOnlyMine(data: EnrollManagerData, myName: string): boolean {
+  return enrollManagers(data.settings).some((p) => !p.email && p.name.trim() === myName);
+}
 
 /** 담임 명단 + 교사 명단에서 이 이름(괄호 뗀 이름)의 이메일들 */
 function mailsOfName(data: EnrollManagerData, name: string): string[] {
@@ -712,10 +720,21 @@ export function isEnrollManager(cfg: IAppConfig, data: EnrollManagerData, myName
     // 명단에 그 이름이 없으면(명단 밖 담당자) 이름으로 비교한다
     const name = p.name.trim();
     if (name !== myName) return false;
+    // 교사 명단을 아직 못 읽었으면(읽는 중·실패) 동명이인을 가릴 수 없어 통과시키지 않는다(enrollManagerUnchecked로 안내)
+    if (!data.teachers) return false;
     const mails = mailsOfName(data, name);
     if (mails.length === 0) return true;
     return mails.length === 1 && mails[0] === mail;
   });
+}
+
+/**
+ * 이름만 적힌 담당자 항목에 내 이름이 있는데 교사 명단을 아직 못 읽어(읽는 중·실패) 담당자인지 확인하지 못한 상태인가.
+ * 이메일로 등록된 담당자·관리자는 해당 없음
+ */
+export function enrollManagerUnchecked(cfg: IAppConfig, data: EnrollManagerData, myName: string): boolean {
+  if (data.teachers || isEnrollManager(cfg, data, myName)) return false;
+  return nameOnlyMine(data, myName);
 }
 
 /** 이름만 적혔는데 명단에 같은 이름이 여러 분이라 적용되지 않는 학적변동 담당자 이름(관리자 안내용) */

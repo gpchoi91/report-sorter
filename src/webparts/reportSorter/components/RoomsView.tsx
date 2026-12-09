@@ -731,13 +731,13 @@ function SetupTab(p: IProps): React.ReactElement {
         </div>
       )}
       <div className={styles.tableWrap} style={rows.length === 0 ? { display: 'none' } : undefined}>
-        <table className={styles.table} style={{ width: '100%', minWidth: 520 }}>
+        <table className={`${styles.table} ${styles.roomSetupTable}`}>
           <thead>
             <tr>
-              <th style={{ width: 70 }}>순서</th>
+              <th className={styles.roomOrderCol}>순서</th>
               <th>이름</th>
-              <th>설명(위치·안내)</th>
-              <th />
+              <th className={styles.roomDescCol}>설명(위치·안내)</th>
+              <th className={styles.roomActCol} />
             </tr>
           </thead>
           <tbody>
@@ -747,10 +747,24 @@ function SetupTab(p: IProps): React.ReactElement {
                   {ds.handle('rooms', i, rows.length, r.name || `${i + 1}번째 특별실`, moveTo)}
                 </td>
                 <td>
-                  <input className={styles.dutyInput} style={{ width: 140 }} value={r.name} placeholder="예: 과학실 1" onChange={(e) => set(i, { name: e.target.value })} />
+                  <input
+                    className={`${styles.dutyInput} ${styles.roomNameInput}`}
+                    value={r.name}
+                    title={r.name}
+                    aria-label="특별실 이름"
+                    placeholder="예: 과학실 1"
+                    onChange={(e) => set(i, { name: e.target.value })}
+                  />
                 </td>
-                <td>
-                  <input className={styles.dutyInput} style={{ width: 280 }} value={r.desc || ''} placeholder="예: 본관 3층, 열쇠는 과학부" onChange={(e) => set(i, { desc: e.target.value })} />
+                <td className={styles.roomDescCell}>
+                  <input
+                    className={`${styles.dutyInput} ${styles.roomDescInput}`}
+                    value={r.desc || ''}
+                    title={r.desc || ''}
+                    aria-label="설명(위치·안내)"
+                    placeholder="예: 본관 3층, 열쇠는 과학부"
+                    onChange={(e) => set(i, { desc: e.target.value })}
+                  />
                 </td>
                 <td>
                   <button type="button" className={styles.dutyBtn} disabled={!!counting || busy} onClick={() => remove(i)}>

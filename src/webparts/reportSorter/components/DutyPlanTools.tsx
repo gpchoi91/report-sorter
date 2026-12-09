@@ -83,7 +83,7 @@ export function PlanExcelTools(p: IPlanProps): React.ReactElement {
 
   const clearAll = async (): Promise<void> => {
     if (!filled) return;
-    if (!(await p.ask(`${y}년 ${mon}월 ${kind.name} 당번 ${filled}칸을 모두 비울까요?\n• 표에서만 비웁니다. 저장을 눌러야 엑셀에 반영됩니다(되돌리기로 취소).`, '모두 지우기'))) return;
+    if (!(await p.ask(`${y}년 ${mon}월 ${kind.name} 당번 ${filled}칸을 모두 지울까요?\n• 표에서만 지웁니다. 저장을 눌러야 엑셀에 반영됩니다(되돌리기로 취소).`, '모두 지우기'))) return;
     const fill: Draft = {};
     dates.forEach((d) => keys.forEach((k) => val(d, k).trim() && (fill[d] = { ...(fill[d] || {}), [k]: '' })));
     p.onFill(fill);
