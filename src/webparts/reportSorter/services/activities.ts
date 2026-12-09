@@ -37,6 +37,8 @@ export interface ILogRow {
   description: string;
   areas: string;
   remark: string;
+  /** '제출 상태'(예전 기록은 빈 칸 = 제출) */
+  status: string;
 }
 
 /** 학년반 폴더의 참여기록 엑셀을 읽는다(없으면 빈 배열) */
@@ -68,7 +70,8 @@ export async function readLog(graph: Graph, driveId: string, root: string, year:
       url: col[6] > 0 ? cellLink(row.getCell(col[6]).value) : '',
       description: get(col[7]),
       areas: get(col[8]),
-      remark: get(col[9])
+      remark: get(col[9]),
+      status: get(col[10])
     });
   }
   return rows;

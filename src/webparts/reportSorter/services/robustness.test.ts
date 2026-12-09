@@ -11,7 +11,7 @@ if (!g0.TextDecoder) g0.TextDecoder = NodeTextDecoder;
  */
 import { classifyPath, findStudentRefs, sanitizeName, IStudent } from './classify';
 import { Graph, GraphError, NETWORK_MSG, friendlyError, getAllPages, isStudentAccount, retryDelay } from './graph';
-import { IPlanItem, buildPlan, fitPath, runPlan, uploadOnce, withSuffix } from './processor';
+import { IPlanItem, buildChatHtml, buildPlan, fitPath, runPlan, uploadOnce, withSuffix } from './processor';
 import { chatSizeProblem } from './limits';
 import { mergeChanged } from './store';
 import { dateText, pickHeaderRow } from './excelSplit';
@@ -309,7 +309,7 @@ describe('보고서 저장 흐름(runPlan)', () => {
         contents[p] = data;
         return { id: p, name: p.split('/').pop(), webUrl: 'u', size: data.byteLength };
       },
-      tableColumns: async () => ['학번', '이름', '활동명', '제출일시', '담당 교사', '파일 이름', '파일 링크', '활동 설명', '생기부 영역', '비고'],
+      tableColumns: async () => ['학번', '이름', '활동명', '제출일시', '담당 교사', '파일 이름', '파일 링크', '활동 설명', '생기부 영역', '비고', '제출 상태'],
       addTableColumn: async () => undefined,
       call: async () => ({ value: logRows.map((r) => ({ values: [r] })) }),
       addTableRows: async (_d: string, _i: string, _t: string, rows: (string | number)[][]) => {
@@ -367,6 +367,85 @@ describe('보고서 저장 흐름(runPlan)', () => {
     expect(f.added).toHaveLength(1);
     expect(f.added[0].map((x) => x[0])).toEqual(['10401']);
     expect(r[0].logAdded).toBe(1);
+  });
+
+  it('활동 참여·보고서 미제출: 파일이 있는 학생은 빼고, 파일 없는 반도 기록하며 빈 활동 폴더는 만들지 않는다', async () => {
+    const f = fakeGraph({}, []);
+    const folders: string[] = [];
+    const g = f.g as unknown as { ensureFolder: (d: string, p: string) => Promise<unknown> };
+    const orig = g.ensureFolder;
+    g.ensureFolder = async (d: string, p: string) => {
+      folders.push(p);
+      return orig(d, p);
+    };
+    const hr2 = [...hr, { grade: 1, cls: 5, teacherName: '담임5', teacherEmail: 't5@x' }];
+    const items = [item('a', '10401.hwp', 'aaa', 1)];
+    const r = await runPlan(items, {
+      graph: f.g,
+      driveId: 'd',
+      rootFolder: 'R',
+      year: 2026,
+      activity: '독서',
+      homerooms: hr2,
+      me,
+      onLog: () => undefined,
+      missing: [
+        { grade: 1, cls: 4, num: 1, name: '학생1' }, // 파일이 있으니 제출
+        { grade: 1, cls: 4, num: 3, name: '학생3' },
+        { grade: 1, cls: 5, num: 7, name: '학생7' }
+      ]
+    });
+    const c4 = r.find((x) => x.cls === 4)!;
+    const c5 = r.find((x) => x.cls === 5)!;
+    expect(c4.missing).toEqual(['10403 학생3']);
+    expect(c5.missing).toEqual(['10507 학생7']);
+    expect(c5.uploaded).toBe(0);
+    expect(c5.folderUrl).toBeUndefined();
+    expect(folders).not.toContain('R/2026학년도/105(담임5)/독서');
+    const rows = f.added.flat();
+    const status = (id: string): string | number | undefined => rows.find((x) => x[0] === id)?.[10];
+    expect(status('10401')).toBe('제출');
+    expect(status('10403')).toBe('미제출(활동 참여)');
+    expect(status('10507')).toBe('미제출(활동 참여)');
+    expect(rows.filter((x) => x[0] === '10401')).toHaveLength(1);
+    expect(c5.logAdded).toBe(1);
+  });
+
+  it('미제출 줄은 다시 올려도 두 번 들어가지 않는다', async () => {
+    const f = fakeGraph({}, [['10403', '학생3', '독서', '', '', '', '', '', '', '', '미제출(활동 참여)']]);
+    const r = await runPlan([], {
+      graph: f.g,
+      driveId: 'd',
+      rootFolder: 'R',
+      year: 2026,
+      activity: '독서',
+      homerooms: hr,
+      me,
+      onLog: () => undefined,
+      missing: [{ grade: 1, cls: 4, num: 3, name: '학생3' }]
+    });
+    expect(f.added).toHaveLength(0);
+    expect(r[0].logAdded).toBe(0);
+  });
+});
+
+describe('담임 알림의 미제출 줄', () => {
+  it('보고서와 미제출이 함께 있으면 두 줄, 미제출만 있으면 참여 기록 안내', () => {
+    const both = buildChatHtml({
+      classLabel: '1학년 4반',
+      uploader: '나',
+      sections: [{ activity: '독서', fileCount: 1, students: ['10401 학생1'], missing: ['10403 학생3'] }]
+    });
+    expect(both).toMatch(/보고서가 1학년 4반에 제출되었습니다/);
+    expect(both).toMatch(/활동 참여·보고서 미제출 1명<\/b>: 10403 학생3/);
+    const only = buildChatHtml({
+      classLabel: '1학년 5반',
+      uploader: '나',
+      sections: [{ activity: '독서', fileCount: 0, students: [], missing: ['10507 학생7'] }]
+    });
+    expect(only).toMatch(/활동 참여 기록입니다/);
+    expect(only).not.toMatch(/학생을 확인하지 못함/);
+    expect(only).toMatch(/10507 학생7/);
   });
 });
 

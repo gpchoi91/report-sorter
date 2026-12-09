@@ -26,6 +26,7 @@ import {
   loadWorkbook,
   splitWorkbook
 } from './excelSplit';
+import { STATUS_NOT_SUBMITTED, STATUS_SUBMITTED } from './participants';
 
 export interface IPlanItem {
   id: string;
@@ -206,6 +207,8 @@ export interface IRunOptions {
   meta?: IActivityMeta;
   /** 파일 하나를 처리할 때마다 (처리한 수, 전체 수) */
   onProgress?: (done: number, total: number) => void;
+  /** 활동은 했지만 보고서를 내지 않은 학생(참여기록에 '미제출(활동 참여)'로 남긴다. 이번에 파일이 있는 학생은 뺀다) */
+  missing?: (IStudent | IStudentRef)[];
 }
 
 export interface IClassResult {
@@ -223,6 +226,8 @@ export interface IClassResult {
   logAdded?: number;
   /** 다시 올렸는데 새 파일·새 기록이 없어 알림을 보내지 않음(결과 화면에서 직접 보낼 수 있음) */
   notifySkipped?: boolean;
+  /** 활동은 했지만 보고서를 내지 않은 학생('10415 홍길동') */
+  missing?: string[];
 }
 
 function studentLabel(s: IStudent | IStudentRef): string {
@@ -247,6 +252,8 @@ export interface IChatSection {
   fileCount: number;
   students: string[];
   folderUrl?: string;
+  /** 활동은 했지만 보고서를 내지 않은 학생 */
+  missing?: string[];
 }
 
 export interface IChatInfo {
@@ -268,6 +275,19 @@ function namesHtml(students: string[]): string {
   return students.length ? students.map(esc).join(', ') : '(파일 이름에서 학생을 확인하지 못함)';
 }
 
+/** '🙋 활동 참여·보고서 미제출 2명: …' 한 줄(없으면 빈 글자) */
+function missingHtml(s: IChatSection): string {
+  const m = s.missing || [];
+  return m.length ? `🙋 <b>활동 참여·보고서 미제출 ${m.length}명</b>: ${m.map(esc).join(', ')}` : '';
+}
+
+/** 제출한 학생 줄 + 미제출 줄. 파일이 없으면 미제출 줄만 */
+function studentsHtml(s: IChatSection): string {
+  const miss = missingHtml(s);
+  if (!s.fileCount) return miss;
+  return miss ? `${namesHtml(s.students)}<br>${miss}` : namesHtml(s.students);
+}
+
 /** 담임에게 보낼 채팅 본문(HTML). 활동이 여러 개면 한 메시지에 모아 보낸다. 미리보기에서도 같은 함수를 쓴다 */
 export function buildChatHtml(c: IChatInfo): string {
   const note = (c.note || '').trim();
@@ -277,9 +297,11 @@ export function buildChatHtml(c: IChatInfo): string {
   if (c.sections.length === 1) {
     const s = c.sections[0];
     body =
-      `<p>📄 <b>[${esc(s.activity)}]</b> 보고서가 ${esc(c.classLabel)}에 제출되었습니다.</p>` +
-      `<p>${who} · 파일 ${s.fileCount}개 · 학생 ${s.students.length}명</p>` +
-      `<p>${namesHtml(s.students)}</p>` +
+      (s.fileCount
+        ? `<p>📄 <b>[${esc(s.activity)}]</b> 보고서가 ${esc(c.classLabel)}에 제출되었습니다.</p>` +
+          `<p>${who} · 파일 ${s.fileCount}개 · 학생 ${s.students.length}명</p>`
+        : `<p>📄 <b>[${esc(s.activity)}]</b> ${esc(c.classLabel)} 활동 참여 기록입니다.</p><p>${who}</p>`) +
+      `<p>${studentsHtml(s)}</p>` +
       (metaHtml(s) ? `<p>${metaHtml(s)}</p>` : '') +
       (s.folderUrl ? `<p><a href="${esc(s.folderUrl)}">보고서 폴더 열기</a></p>` : '');
   } else {
@@ -288,8 +310,8 @@ export function buildChatHtml(c: IChatInfo): string {
       c.sections
         .map(
           (s, i) =>
-            `<p>${i + 1}. <b>[${esc(s.activity)}]</b> 파일 ${s.fileCount}개 · 학생 ${s.students.length}명${link(s.folderUrl)}<br>` +
-            `${namesHtml(s.students)}${metaHtml(s) ? `<br>${metaHtml(s)}` : ''}</p>`
+            `<p>${i + 1}. <b>[${esc(s.activity)}]</b> ${s.fileCount ? `파일 ${s.fileCount}개 · 학생 ${s.students.length}명` : '보고서 없음'}${link(s.folderUrl)}<br>` +
+            `${studentsHtml(s)}${metaHtml(s) ? `<br>${metaHtml(s)}` : ''}</p>`
         )
         .join('');
   }
@@ -353,7 +375,8 @@ export async function notifyTeachers(
           areas: x.meta?.areas,
           fileCount: x.r.uploaded + (x.r.already || 0),
           students: x.r.students,
-          folderUrl: x.r.folderUrl
+          folderUrl: x.r.folderUrl,
+          missing: x.r.missing
         })),
         note: o.note,
         appLink: o.appLink
@@ -523,6 +546,19 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
     const k = classKey(i.grade, i.cls);
     groups.set(k, [...(groups.get(k) || []), i]);
   });
+  // 미제출 학생: 이번에 파일이 있는 학생은 빼고, 반마다 모은다(파일이 없는 반도 기록한다)
+  const submitted = new Set<string>();
+  items.forEach((i) => i.grade && i.cls && i.students.forEach((s) => submitted.add(toStudentId(s))));
+  const missByClass = new Map<string, (IStudent | IStudentRef)[]>();
+  const missSeen = new Set<string>();
+  (o.missing || []).forEach((s) => {
+    const id = toStudentId(s);
+    if (submitted.has(id) || missSeen.has(id)) return;
+    missSeen.add(id);
+    const k = classKey(s.grade, s.cls);
+    missByClass.set(k, [...(missByClass.get(k) || []), s]);
+    if (!groups.has(k)) groups.set(k, []);
+  });
 
   const results: IClassResult[] = [];
   const total = items.filter((i) => i.grade && i.cls).length;
@@ -533,8 +569,9 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
   };
   if (o.onProgress) o.onProgress(0, total);
 
-  for (const group of Array.from(groups.values())) {
-    const { grade, cls } = group[0] as { grade: number; cls: number };
+  for (const [gkey, group] of Array.from(groups.entries())) {
+    const [grade, cls] = gkey.split('-').map(Number);
+    const missList = missByClass.get(gkey) || [];
     const res: IClassResult = { grade, cls, uploaded: 0, students: [], notified: false, errors: [] };
     results.push(res);
     const label = `${grade}학년 ${cls}반`;
@@ -553,9 +590,14 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
       // 폴더 목록을 못 읽으면(일시 장애) 이 반만 실패로 두고 다른 반은 계속
       classPath = await classFolderPath(o.graph, o.driveId, o.rootFolder, o.year, hr);
       actPath = `${classPath}/${activity}`;
-      const folder = await o.graph.ensureFolder(o.driveId, actPath);
-      // eslint-disable-next-line require-atomic-updates
-      res.folderUrl = folder.webUrl;
+      if (group.length) {
+        const folder = await o.graph.ensureFolder(o.driveId, actPath);
+        // eslint-disable-next-line require-atomic-updates
+        res.folderUrl = folder.webUrl;
+      } else {
+        // 보고서 파일 없이 미제출만 적는 반: 빈 활동 폴더는 만들지 않고 학년반 폴더(참여기록이 있는 곳)만 준비
+        await o.graph.ensureFolder(o.driveId, classPath);
+      }
     } catch (e) {
       res.errors.push(`폴더 만들기 실패: ${(e as Error).message}`);
       o.onLog(`${label}: 폴더를 만들지 못했습니다 (${(e as Error).message})`, 'error');
@@ -606,7 +648,8 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
             up.webUrl,
             (o.meta?.description || '').trim(),
             (o.meta?.areas || []).join(', '),
-            (o.meta?.remark || '').trim()
+            (o.meta?.remark || '').trim(),
+            STATUS_SUBMITTED
           ]);
         });
       } catch (e) {
@@ -616,6 +659,26 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
       tick();
     }
     res.students = Array.from(new Set(res.students)).sort();
+
+    // 활동은 했지만 보고서를 내지 않은 학생: 파일 칸을 비우고 '미제출(활동 참여)'로 한 줄씩
+    if (missList.length) {
+      res.missing = missList.map(studentLabel).sort();
+      missList.forEach((s) =>
+        logRows.push([
+          toStudentId(s),
+          (s as IStudent).name || '',
+          o.activity,
+          when,
+          shortName(o.me.displayName),
+          '',
+          '',
+          (o.meta?.description || '').trim(),
+          (o.meta?.areas || []).join(', '),
+          (o.meta?.remark || '').trim(),
+          STATUS_NOT_SUBMITTED
+        ])
+      );
+    }
 
     if (logRows.length) {
       try {

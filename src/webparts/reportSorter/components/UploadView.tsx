@@ -27,6 +27,8 @@ import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab } from './
 import { useConfirm } from './Confirm';
 import { filesFromDrop, filesFromInput, pathOf } from './folderPick';
 import { featureLink } from '../services/enrollment';
+import { effectiveMissing, refFromId } from '../services/participants';
+import { MissingPanel } from './MissingPanel';
 
 interface IProps {
   data: IAppData;
@@ -68,6 +70,8 @@ interface IActBlock extends IActivityMeta {
   name: string;
   files: File[];
   plan?: IPlan;
+  /** 활동은 했지만 보고서를 내지 않은 학생(학번) */
+  missing?: string[];
 }
 
 interface IActResult {
@@ -180,7 +184,10 @@ function UploadFlow({
   const update = (id: number, fn: (b: IActBlock) => IActBlock): void =>
     setBlocks((prev) => prev.map((b) => (b.id === id ? fn(b) : b)));
 
-  const filled = blocks.filter((b) => b.files.length > 0);
+  // 파일이 있거나, 파일 없이 이름만 있는 활동(미제출 학생만 기록)
+  const filled = blocks.filter((b) => b.files.length > 0 || b.name.trim());
+  const missingOf = (b: IActBlock): string[] => (b.plan ? effectiveMissing(b.missing || [], submittedIds(b.plan.items)) : []);
+  const anyMissing = filled.some((b) => missingOf(b).length > 0);
   const planned = filled.length > 0 && filled.every((b) => b.plan);
   const allItems = filled.reduce<IPlanItem[]>((a, b) => a.concat(b.plan ? b.plan.items : []), []);
   const namesOk = filled.length > 0 && filled.every((b) => b.name.trim());
@@ -207,7 +214,8 @@ function UploadFlow({
       const next: IActBlock[] = [];
       for (const b of blocks) {
         if (!b.files.length) {
-          next.push(b);
+          // 파일 없는 활동: 미제출 학생만 적을 수 있게 빈 분류 결과
+          next.push(b.name.trim() ? { ...b, plan: { items: [], excels: [] } } : b);
           continue;
         }
         setBusy(`${b.name.trim() || '활동'}: 파일을 살펴보는 중...`);
@@ -276,7 +284,15 @@ function UploadFlow({
 
   const run = async (): Promise<void> => {
     const todo = filled.filter((b) => b.plan);
-    const ready = todo.map((b) => ({ b, items: b.plan!.items.filter((i) => i.grade && i.cls) }));
+    const ready = todo
+      .map((b) => ({
+        b,
+        items: b.plan!.items.filter((i) => i.grade && i.cls),
+        missing: missingOf(b)
+          .map((id) => data.students.find((s) => toStudentId(s) === id) || refFromId(id))
+          .filter((s): s is IStudent | IStudentRef => !!s)
+      }))
+      .filter((r) => r.items.length || r.missing.length);
     const total = ready.reduce((n, r) => n + r.items.length + r.b.files.length, 0);
     const skipped = allItems.length - total;
     if (skipped > 0 && !(await confirm(`반을 정하지 않은 파일 ${skipped}개는 저장하지 않습니다. 계속할까요?`, '계속 저장'))) return;
@@ -287,9 +303,8 @@ function UploadFlow({
     let offset = 0;
     try {
       for (let k = 0; k < ready.length; k++) {
-        const { b, items } = ready[k];
+        const { b, items, missing } = ready[k];
         const act = b.name.trim();
-        if (!items.length) continue;
         setBusy(`저장하는 중: ${act}`);
         const base = offset;
         const meta: IActivityMeta = { description: b.description, areas: b.areas, remark: b.remark };
@@ -302,13 +317,14 @@ function UploadFlow({
           homerooms: data.homerooms,
           me: data.me,
           meta,
+          missing,
           onLog: (t, l) => onLog(`[${act}] ${t}`, l),
           onProgress: (done) => setProgress({ done: base + done, total })
         });
         offset += items.length;
         // 올린 원본을 그대로 백업
         setBusy(`원본 백업 중: ${act}`);
-        const backup = await backupOriginals(
+        const backup = !b.files.length ? undefined : await backupOriginals(
           { graph, driveId: data.driveId, rootFolder: config.rootFolder, year, activity: act, me: data.me, onLog: (t, l) => onLog(`[${act}] ${t}`, l) },
           b.files.map((f) => ({ path: pathOf(f), data: () => f.arrayBuffer() })),
           () => {
@@ -598,6 +614,15 @@ function UploadFlow({
                     />
                   ))}
                 </div>
+                <MissingPanel
+                  activity={b.name.trim()}
+                  items={plan.items}
+                  missing={b.missing || []}
+                  students={data.students}
+                  homerooms={data.homerooms}
+                  disabled={running}
+                  onChange={(ids) => update(b.id, (x) => ({ ...x, missing: ids }))}
+                />
               </div>
             );
           })}
@@ -605,6 +630,7 @@ function UploadFlow({
           <ChatPreview
             blocks={filled}
             homerooms={data.homerooms}
+            roster={data.students}
             uploader={data.me.displayName}
             myClass={data.myClass}
             notify={notify}
@@ -626,7 +652,7 @@ function UploadFlow({
               <PrimaryButton
                 text={notify ? '저장하고 알림 보내기' : '저장하기'}
                 iconProps={{ iconName: 'CloudUpload' }}
-                disabled={!!busy || !namesOk || dupNames || !allItems.some((i) => i.grade && i.cls)}
+                disabled={!!busy || !namesOk || dupNames || (!allItems.some((i) => i.grade && i.cls) && !anyMissing)}
                 onClick={run}
               />
               <DefaultButton text="처음부터" onClick={() => reset(false)} disabled={!!busy} />
@@ -1093,10 +1119,13 @@ function ResultTable({
                 <td>
                   {r.uploaded}개{r.already ? ` (+ 이미 있던 ${r.already}개)` : ''}
                 </td>
-                <td>{r.students.length}명</td>
+                <td>
+                  {r.students.length}명
+                  {(r.missing || []).length > 0 && <span className={styles.missCount} style={{ marginLeft: 6 }}>미제출 {(r.missing || []).length}명</span>}
+                </td>
                 <td>
                   {notifyText(r.notified, notify, r.notifySkipped)}
-                  {onNotify && r.notified === false && r.uploaded + (r.already || 0) > 0 && (
+                  {onNotify && r.notified === false && (r.uploaded + (r.already || 0) > 0 || (r.missing || []).length > 0) && (
                     <>
                       {' '}
                       <button
@@ -1254,26 +1283,47 @@ interface IPreviewClass {
   key: string;
   title: string;
   hr?: IHomeroom;
-  sections: { activity: string; description?: string; areas?: string[]; fileCount: number; students: string[] }[];
+  sections: { activity: string; description?: string; areas?: string[]; fileCount: number; students: string[]; missing?: string[] }[];
 }
 
-function previewClasses(blocks: IActBlock[], homerooms: IHomeroom[]): IPreviewClass[] {
+/** 반을 정한 파일에 들어 있는 학생(= 제출) */
+function submittedIds(items: IPlanItem[]): Set<string> {
+  const set = new Set<string>();
+  items.forEach((i) => i.grade && i.cls && i.students.forEach((s) => set.add(toStudentId(s))));
+  return set;
+}
+
+function previewClasses(blocks: IActBlock[], homerooms: IHomeroom[], roster: IStudent[]): IPreviewClass[] {
   const map = new Map<string, IPreviewClass>();
   blocks.forEach((b) => {
     if (!b.plan) return;
-    groupByClass(b.plan.items, homerooms)
-      .filter((g) => g.key !== UNASSIGNED)
-      .forEach((g) => {
-        const pc = map.get(g.key) || { key: g.key, title: g.title, hr: g.hr, sections: [] };
-        pc.sections.push({
-          activity: b.name.trim() || '(활동명)',
-          description: b.description,
-          areas: b.areas,
-          fileCount: g.items.length,
-          students: g.students
-        });
-        map.set(g.key, pc);
+    // 미제출 학생을 반별로('10415 홍길동', 알림과 같은 모양)
+    const missBy = new Map<string, string[]>();
+    effectiveMissing(b.missing || [], submittedIds(b.plan.items)).forEach((id) => {
+      const s = roster.find((x) => toStudentId(x) === id);
+      const ref = s || refFromId(id);
+      if (!ref) return;
+      const k = classKey(ref.grade, ref.cls);
+      missBy.set(k, [...(missBy.get(k) || []), s ? `${id} ${s.name}` : id]);
+    });
+    const groups = groupByClass(b.plan.items, homerooms).filter((g) => g.key !== UNASSIGNED);
+    missBy.forEach((_, k) => {
+      if (groups.some((g) => g.key === k)) return;
+      const [gr, c] = k.split('-').map(Number);
+      groups.push({ key: k, title: `${gr}학년 ${c}반`, hr: homerooms.find((h) => classKey(h.grade, h.cls) === k), items: [], students: [] });
+    });
+    groups.forEach((g) => {
+      const pc = map.get(g.key) || { key: g.key, title: g.title, hr: g.hr, sections: [] };
+      pc.sections.push({
+        activity: b.name.trim() || '(활동명)',
+        description: b.description,
+        areas: b.areas,
+        fileCount: g.items.length,
+        students: g.students,
+        missing: (missBy.get(g.key) || []).sort()
       });
+      map.set(g.key, pc);
+    });
   });
   return Array.from(map.values()).sort((a, b) => {
     const [ag, ac] = a.key.split('-').map(Number);
@@ -1285,6 +1335,7 @@ function previewClasses(blocks: IActBlock[], homerooms: IHomeroom[]): IPreviewCl
 function ChatPreview({
   blocks,
   homerooms,
+  roster,
   uploader,
   myClass,
   notify,
@@ -1295,6 +1346,7 @@ function ChatPreview({
 }: {
   blocks: IActBlock[];
   homerooms: IHomeroom[];
+  roster: IStudent[];
   uploader: string;
   myClass?: IHomeroom;
   notify: boolean;
@@ -1304,7 +1356,7 @@ function ChatPreview({
   appLink?: string;
 }): React.ReactElement {
   const [pick, setPick] = React.useState<string | undefined>();
-  const classes = previewClasses(blocks, homerooms);
+  const classes = previewClasses(blocks, homerooms, roster);
   const isSelf = (x: IPreviewClass): boolean =>
     !!myClass && !!x.hr && x.hr.grade === myClass.grade && x.hr.cls === myClass.cls;
   const targets = classes.filter((x) => !isSelf(x));

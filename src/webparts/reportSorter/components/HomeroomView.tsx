@@ -15,6 +15,7 @@ import { IAppConfig, IAppData } from '../services/config';
 import { Graph, IDriveItem } from '../services/graph';
 import { IHomeroom, IStudent, classFolderName, currentSchoolYear, toClassCode, toStudentId, yearFolderName } from '../services/classify';
 import { ILogRow, readLog } from '../services/activities';
+import { isNotSubmitted } from '../services/participants';
 import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab } from './Guide';
 import { copyText, useCopyFallback } from './Confirm';
 import { buildZip } from '../services/zip';
@@ -268,10 +269,10 @@ function SubmissionMatrix({
 }): React.ReactElement {
   const [rows, setRows] = React.useState<ILogRow[] | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
-  const [show, setShow] = React.useState<'all' | 'done' | 'missing'>('all');
+  const [show, setShow] = React.useState<'all' | 'done' | 'missing' | 'joined'>('all');
   const [pick, setPick] = React.useState<string>(ALL);
   const [showCopy, copyEl] = useCopyFallback();
-  const [copied, setCopied] = React.useState<'done' | 'missing' | undefined>();
+  const [copied, setCopied] = React.useState<'done' | 'missing' | 'joined' | undefined>();
 
   React.useEffect(() => {
     let alive = true;
@@ -297,32 +298,45 @@ function SubmissionMatrix({
   });
   if (!acts.length) return <MessageBar>아직 {year}학년도 참여기록이 없습니다.</MessageBar>;
 
-  // 학번 → 활동 → 파일 링크들
+  // 학번 → 활동 → 파일 링크들('미제출(활동 참여)' 줄은 따로)
   const map = new Map<string, Map<string, ILogRow[]>>();
+  const joinedMap = new Map<string, Map<string, ILogRow>>();
   rows.forEach((r) => {
     if (!r.studentId) return;
     const id = r.studentId.replace(/\D/g, '');
+    if (isNotSubmitted(r.status)) {
+      const j = joinedMap.get(id) || new Map<string, ILogRow>();
+      j.set(r.activity, r);
+      joinedMap.set(id, j);
+      return;
+    }
     const m = map.get(id) || new Map<string, ILogRow[]>();
     m.set(r.activity, [...(m.get(r.activity) || []), r]);
     map.set(id, m);
   });
   const done = (s: IStudent, a: string): ILogRow[] | undefined => map.get(toStudentId(s))?.get(a);
+  /** 활동은 했지만 보고서를 안 냄(나중에 보고서를 내면 제출로 본다) */
+  const joined = (s: IStudent, a: string): ILogRow | undefined => (done(s, a) ? undefined : joinedMap.get(toStudentId(s))?.get(a));
   const perAct = acts.map((a) => students.filter((s) => done(s, a)).length);
   // 보고서 하나를 고르면 그 열만, '전체'면 모든 보고서 기준(제출 = 모두 냄, 빠짐 = 하나라도 안 냄)
   const shown = pick !== ALL && acts.indexOf(pick) >= 0 ? [pick] : acts;
   const isDone = (s: IStudent): boolean => shown.every((a) => !!done(s, a));
   const doneCount = students.filter(isDone).length;
-  const visible = students.filter((s) => (show === 'all' ? true : show === 'done' ? isDone(s) : !isDone(s)));
+  const isJoined = (s: IStudent): boolean => shown.some((a) => !!joined(s, a));
+  const joinedCount = students.filter(isJoined).length;
+  const visible = students.filter((s) =>
+    show === 'all' ? true : show === 'done' ? isDone(s) : show === 'joined' ? isJoined(s) : !isDone(s)
+  );
   const unknown = rows.filter((r) => !r.studentId).length;
   const info = shown.length === 1 ? rows.find((r) => r.activity === shown[0] && (r.description || r.areas || r.remark)) : undefined;
   const one = shown.length === 1;
 
-  const copyList = async (which: 'done' | 'missing'): Promise<void> => {
+  const copyList = async (which: 'done' | 'missing' | 'joined'): Promise<void> => {
     const text = students
-      .filter((s) => (which === 'done' ? isDone(s) : !isDone(s)))
+      .filter((s) => (which === 'done' ? isDone(s) : which === 'joined' ? isJoined(s) : !isDone(s)))
       .map((s) => `${s.num} ${s.name}`)
       .join(', ');
-    const title = which === 'done' ? '낸 학생 명단' : '안 낸 학생 명단';
+    const title = which === 'done' ? '낸 학생 명단' : which === 'joined' ? '활동 참여·보고서 미제출 학생 명단' : '안 낸 학생 명단';
     if (await copyText(text)) {
       setCopied(which);
       setTimeout(() => setCopied(undefined), 2500);
@@ -347,8 +361,9 @@ function SubmissionMatrix({
             [
               ['all', `전체 학생 ${students.length}`],
               ['done', `${one ? '낸' : '모두 낸'} 학생 ${doneCount}`],
-              ['missing', `${one ? '안 낸' : '빠진 것이 있는'} 학생 ${students.length - doneCount}`]
-            ] as ['all' | 'done' | 'missing', string][]
+              ['missing', `${one ? '안 낸' : '빠진 것이 있는'} 학생 ${students.length - doneCount}`],
+              ...(joinedCount > 0 ? [['joined', `🙋 참여·미제출 ${joinedCount}`]] : [])
+            ] as ['all' | 'done' | 'missing' | 'joined', string][]
           ).map(([k, t]) => (
             <button key={k} type="button" className={show === k ? styles.segOn : undefined} onClick={() => setShow(k)}>
               {t}
@@ -363,6 +378,9 @@ function SubmissionMatrix({
             {copied === 'missing' ? '✓ 복사했습니다' : `📋 ${one ? '안 낸' : '빠진 것이 있는'} 학생 명단 복사`}
           </Link>
         )}
+        {joinedCount > 0 && (
+          <Link onClick={() => copyList('joined')}>{copied === 'joined' ? '✓ 복사했습니다' : '📋 참여·미제출 학생 명단 복사'}</Link>
+        )}
       </div>
       {info && (
         <div className={styles.actInfo}>
@@ -370,6 +388,13 @@ function SubmissionMatrix({
           {info.areas && <div>📌 생기부 영역: {info.areas}</div>}
           {info.remark && <div>💬 비고: {info.remark}</div>}
           {info.teacher && <div className={styles.muted}>담당: {info.teacher} 선생님</div>}
+        </div>
+      )}
+      {joinedCount > 0 && (
+        <div className={styles.legend}>
+          <span className={styles.lgYes}>✔ 보고서 냄</span>
+          <span className={styles.lgMiss}>참여·미제출 = 활동은 했지만 보고서를 안 냄</span>
+          <span className={styles.lgNo}>· 기록 없음</span>
         </div>
       )}
       {visible.length === 0 && (
@@ -401,6 +426,14 @@ function SubmissionMatrix({
                   </td>
                   {shown.map((a) => {
                     const d = done(s, a);
+                    const j = joined(s, a);
+                    if (j) {
+                      return (
+                        <td key={a} className={styles.miss} title={`활동은 했지만 보고서를 내지 않음 (${j.teacher ? `${j.teacher} 선생님, ` : ''}${j.when})`}>
+                          참여·미제출
+                        </td>
+                      );
+                    }
                     return (
                       <td key={a} className={d ? styles.yes : styles.no}>
                         {d ? (
