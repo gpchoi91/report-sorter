@@ -4,7 +4,7 @@ import { parseHomerooms, parseStudents } from './roster';
 import { loadWorkbook, sheetToRows } from './excelSplit';
 import { buildTimetable, ITimetable } from './timetable';
 import { IStoreLocation, initUserData, mergeChanged, readJson, stopUserSave, writeJson } from './store';
-import { initAudit } from './audit';
+import { initAudit, stopAudit } from './audit';
 import { ITexts } from './guides';
 import { INeisSettings } from './neis';
 import { ISchoolCalSettings } from './schoolCal';
@@ -313,6 +313,7 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
   if (settingsUnavailable()) {
     // 설정 위치가 확실하지 않으면 개인 설정·사용 기록도 쓰지 않는다(두 곳으로 갈리는 일 방지)
     stopUserSave();
+    stopAudit();
   } else initAudit(graph, settingsLoc, shortName(me.displayName), me.mail || me.userPrincipalName || me.id);
 
   // 명단 엑셀을 못 읽어도(잠김·이름 바뀜·권한) 앱은 연다: 채팅·시간표처럼 명단이 필요 없는 기능은 그대로 쓴다

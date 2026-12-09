@@ -441,7 +441,21 @@ export function withSuffix(fileName: string, suffix: string): string {
   return dot > 0 ? `${fileName.slice(0, dot)}_${suffix}${fileName.slice(dot)}` : `${fileName}_${suffix}`;
 }
 
-/** 같은 이름·같은 크기의 파일이 이미 있으면(다시 시도) 새로 만들지 않고 그 파일을 쓴다. 크기가 다르면 '이름 1.hwp'처럼 따로 보관 */
+/** 내용 비교는 이 크기까지만(넘으면 다른 파일로 보고 따로 보관) */
+const SAME_CHECK_MAX = 30 * 1024 * 1024;
+
+function sameBytes(a: ArrayBuffer, b: ArrayBuffer): boolean {
+  if (a.byteLength !== b.byteLength) return false;
+  const x = new Uint8Array(a);
+  const y = new Uint8Array(b);
+  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+  return true;
+}
+
+/**
+ * 같은 이름에 내용까지 같은 파일이 이미 있으면(다시 시도) 새로 만들지 않고 그 파일을 쓴다.
+ * 크기만 같고 내용이 다르거나(같은 양식의 다른 학생) 비교를 못 하면 '이름 1.hwp'처럼 따로 보관
+ */
 export async function uploadOnce(
   graph: Graph,
   driveId: string,
@@ -453,7 +467,15 @@ export async function uploadOnce(
   } catch (e) {
     if (!isStatus(e, 409)) throw e;
     const cur = await graph.getItemByPath(driveId, path);
-    if (cur && cur.size === data.byteLength) return { item: cur, existed: true };
+    if (cur && cur.size === data.byteLength && data.byteLength <= SAME_CHECK_MAX) {
+      let same = false;
+      try {
+        same = sameBytes(await graph.downloadItem(cur, driveId), data);
+      } catch {
+        same = false;
+      }
+      if (same) return { item: cur, existed: true };
+    }
     return { item: await graph.upload(driveId, path, data, 'rename'), existed: false };
   }
 }

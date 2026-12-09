@@ -387,7 +387,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
                 {({ original: '원래', changed: '변경', homeroom: '담임' } as { [k in Role]: string })[x]}
               </span>
             ))}
-          {r.note && <span className={styles.roleTag}>⚠️ {r.note}</span>}
+          {r.note && <span className={`${styles.roleTag} ${styles.tagWrap}`}>⚠️ {r.note}</span>}
           <span className={styles.ccStatus} title={status[nm]?.error}>
             {statusIcon(nm)}
           </span>
@@ -531,7 +531,9 @@ export function ClassChangeView(props: IProps): React.ReactElement {
                 <span className={styles.spacer} />
                 {phase === 'edit' && (
                   <>
-                    <Link onClick={() => setOff({})}>모두 고르기</Link>
+                    <Link onClick={() => setOff(Object.assign({}, ...recipients.filter((r) => r.ambiguous).map((r) => ({ [r.notice.name]: true }))))}>
+                      모두 고르기
+                    </Link>
                     <Link onClick={() => setOff(Object.assign({}, ...recipients.map((r) => ({ [r.notice.name]: true }))))}>모두 끄기</Link>
                   </>
                 )}
@@ -549,7 +551,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
                           checked={able.length > 0 && onCount === able.length}
                           indeterminate={onCount > 0 && onCount < able.length}
                           disabled={!able.length || phase !== 'edit'}
-                          onChange={(_, c) => setOff({ ...off, ...Object.assign({}, ...able.map((r) => ({ [r.notice.name]: !c }))) })}
+                          onChange={(_, c) => setOff({ ...off, ...Object.assign({}, ...able.map((r) => ({ [r.notice.name]: !c || !!r.ambiguous }))) })}
                           ariaLabel={`${g.label} 모두 받기`}
                         />
                         <b>{g.label}</b>

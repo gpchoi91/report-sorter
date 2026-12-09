@@ -1727,3 +1727,6 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   .ccSummary > :global(.ms-Button) { flex: 1 1 100%; }
 }
 .dark .guide { background: var(--rs-sub); border-color: var(--rs-border); }
+
+/* 1.59: 긴 안내(동명이인 경고 등)는 칩 안에서 줄바꿈 */
+.tagWrap { white-space: normal; overflow-wrap: anywhere; border-radius: 8px; line-height: 1.45; }

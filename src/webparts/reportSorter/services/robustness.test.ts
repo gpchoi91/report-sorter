@@ -239,7 +239,7 @@ describe('여러 쪽 목록', () => {
 });
 
 describe('다시 시도해도 중복 저장 안 함', () => {
-  it('같은 이름·같은 크기면 이미 있는 파일을 쓴다, 크기가 다르면 따로 보관', async () => {
+  it('같은 이름·같은 내용이면 이미 있는 파일을 쓴다, 내용이 다르면 따로 보관', async () => {
     const calls: string[] = [];
     const g = {
       upload: async (_d: string, p: string, data: ArrayBuffer, c: string) => {
@@ -247,14 +247,18 @@ describe('다시 시도해도 중복 저장 안 함', () => {
         if (c === 'fail') throw new GraphError(409, 'nameAlreadyExists');
         return { id: 'n', name: '보고서 1.hwp', webUrl: 'u', size: data.byteLength };
       },
-      getItemByPath: async () => ({ id: 'e', name: '보고서.hwp', webUrl: 'u', size: 3 })
+      getItemByPath: async () => ({ id: 'e', name: '보고서.hwp', webUrl: 'u', size: 3 }),
+      downloadItem: async () => ab('abc')
     } as unknown as Graph;
     const same = await uploadOnce(g, 'd', 'a/보고서.hwp', ab('abc'));
     expect(same.existed).toBe(true);
+    // 같은 양식이라 크기만 같은 다른 학생 파일은 덮지도, 버리지도 않고 따로 보관
+    const lookalike = await uploadOnce(g, 'd', 'a/보고서.hwp', ab('xyz'));
+    expect(lookalike.existed).toBe(false);
     const diff = await uploadOnce(g, 'd', 'a/보고서.hwp', ab('abcd'));
     expect(diff.existed).toBe(false);
     expect(diff.item.name).toBe('보고서 1.hwp');
-    expect(calls).toEqual(['fail', 'fail', 'rename']);
+    expect(calls).toEqual(['fail', 'fail', 'rename', 'fail', 'rename']);
   });
 });
 
@@ -286,17 +290,23 @@ describe('보고서 저장 흐름(runPlan)', () => {
   /** 가짜 드라이브: 경로 → 크기 */
   function fakeGraph(
     files: Record<string, number>,
-    logRows: (string | number)[][]
+    logRows: (string | number)[][],
+    contents: Record<string, ArrayBuffer> = {}
   ): { g: Graph; files: Record<string, number>; added: (string | number)[][][] } {
     const added: (string | number)[][][] = [];
     const g = {
       getItemByPath: async (_d: string, p: string) =>
         p.endsWith('참여기록.xlsx') ? { id: 'log', name: 'log', webUrl: 'u' } : files[p] !== undefined ? { id: p, name: p.split('/').pop(), webUrl: 'u', size: files[p] } : undefined,
+      downloadItem: async (it: { id: string }) => {
+        if (!contents[it.id]) throw new GraphError(404, 'none');
+        return contents[it.id];
+      },
       listChildren: async () => [],
       ensureFolder: async (_d: string, p: string) => ({ id: p, name: p, webUrl: 'folder' }),
       upload: async (_d: string, p: string, data: ArrayBuffer, c: string) => {
         if (c === 'fail' && files[p] !== undefined) throw new GraphError(409, 'exists');
         files[p] = data.byteLength;
+        contents[p] = data;
         return { id: p, name: p.split('/').pop(), webUrl: 'u', size: data.byteLength };
       },
       tableColumns: async () => ['학번', '이름', '활동명', '제출일시', '담당 교사', '파일 이름', '파일 링크', '활동 설명', '생기부 영역', '비고'],
@@ -350,7 +360,7 @@ describe('보고서 저장 흐름(runPlan)', () => {
 
   it('파일은 저장됐는데 참여기록이 빠졌던 경우, 다시 올리면 빠진 줄만 채운다', async () => {
     const path = 'R/2026학년도/104(담임)/독서/10401.hwp';
-    const f = fakeGraph({ [path]: 3 }, [['10402', '학생2', '독서', '', '', '10402.hwp']]);
+    const f = fakeGraph({ [path]: 3 }, [['10402', '학생2', '독서', '', '', '10402.hwp']], { [path]: ab('aaa') });
     const items = [item('a', '10401.hwp', 'aaa', 1), item('b', '10402.hwp', 'bbbb', 2)];
     const r = await runPlan(items, { graph: f.g, driveId: 'd', rootFolder: 'R', year: 2026, activity: '독서', homerooms: hr, me, onLog: () => undefined });
     // 10401은 이미 있던 파일(기록은 없었음) → 줄 추가, 10402는 새 파일이지만 줄이 이미 있음 → 추가 안 함

@@ -108,7 +108,8 @@ function App(): React.ReactElement {
       setProvider(p);
       let signedOut = false;
       try {
-        signedOut = localStorage.getItem(SIGNED_OUT_KEY) === '1';
+        // Teams 안에서는 Teams 계정으로 들어가므로 브라우저 로그아웃 표시를 따르지 않는다
+        signedOut = !teams && localStorage.getItem(SIGNED_OUT_KEY) === '1';
       } catch {
         /* 무시 */
       }

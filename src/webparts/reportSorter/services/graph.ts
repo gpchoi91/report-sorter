@@ -453,7 +453,7 @@ export class Graph {
       'GET',
       `/groups?$select=id&$filter=mail eq '${groupMail.replace(/'/g, "''")}'`
     );
-    if (!g.value.length) throw new GraphError(404, `'${groupMail}' 그룹을 찾지 못했습니다.`);
+    if (!g.value.length) throw new GraphError(404, `교사 그룹(${groupMail})을 찾지 못했습니다. 관리자에게 그룹 설정을 확인해 달라고 해 주세요.`);
     const out: IDirUser[] = [];
     let next: string | undefined =
       `/groups/${g.value[0].id}/transitiveMembers/microsoft.graph.user` +
@@ -733,8 +733,10 @@ export function friendlyError(e: unknown): string {
   const st = err && err.status;
   if (st === 0 || (err && err.code === 'network') || /Failed to fetch|NetworkError|Load failed/i.test(raw)) return NETWORK_MSG;
   if (st === 401) return '로그인이 만료되었습니다. 앱을 새로 고치거나 다시 로그인해 주세요.';
-  if (st === 403) return `이 파일·폴더에 접근할 권한이 없습니다. 관리자에게 권한을 확인해 달라고 해 주세요. (${raw})`;
-  if (st === 404) return `파일이나 폴더를 찾지 못했습니다. 위치가 바뀌었는지 관리자에게 확인해 주세요. (${raw})`;
+  // 영어 원문(Access denied 등)은 선생님께 보이지 않고, 앱이 만든 한국어 설명만 덧붙인다
+  const extra = /[가-힣]/.test(raw) ? ` (${raw})` : '';
+  if (st === 403) return `이 파일·폴더에 접근할 권한이 없습니다. 관리자에게 권한을 확인해 달라고 해 주세요.${extra}`;
+  if (st === 404) return `파일이나 폴더를 찾지 못했습니다. 위치가 바뀌었는지 관리자에게 확인해 주세요.${extra}`;
   if (st === 423) return '다른 분이 파일을 열어 편집 중이라 잠겨 있습니다. 잠시 뒤 다시 해 주세요.';
   if (st === 429 || st === 503 || st === 504) return '요청이 많아 Microsoft 서버가 잠시 쉬어 가라고 합니다. 1~2분 뒤 다시 해 주세요.';
   return raw;

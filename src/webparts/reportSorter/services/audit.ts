@@ -27,6 +27,11 @@ export const AUDIT_FOLDER = '사용 기록';
 let ctx: { graph: Graph; loc: IStoreLocation; by: string; email: string } | undefined;
 let chain: Promise<void> = Promise.resolve();
 
+/** 계정이 바뀌거나 설정 위치를 모를 때: 앞 선생님 이름으로 기록이 남지 않게 끈다 */
+export function stopAudit(): void {
+  ctx = undefined;
+}
+
 export function initAudit(graph: Graph, loc: IStoreLocation, by: string, email: string): void {
   ctx = { graph, loc, by, email };
 }

@@ -45,6 +45,8 @@ export async function initTeams(): Promise<app.Context | undefined> {
 
 export class MsalTokenProvider implements ITokenProvider {
   private account: AccountInfo | undefined;
+  /** 로그아웃 중·뒤에는 조용한 로그인·로그인 창을 띄우지 않는다(앞 선생님 계정으로 다시 들어가는 일 방지) */
+  private signingOut = false;
 
   private constructor(private pca: IPublicClientApplication, private loginHint?: string, private inTeams = false) {
     // NAA(특히 모바일 Teams)에서는 Teams가 아는 계정을 loginHint로 찾아야 조용한 로그인이 된다
@@ -74,6 +76,7 @@ export class MsalTokenProvider implements ITokenProvider {
 
   /** 버튼 클릭 등 사용자 동작에서 호출 (팝업 차단 방지) */
   public async login(): Promise<void> {
+    this.signingOut = false;
     // Teams(NAA)에서는 계정 고르기(prompt)를 쓰지 않는다: 모바일 Teams가 이를 '취소'로 돌려보내는 경우가 있다
     const r = this.inTeams
       ? await this.pca.acquireTokenPopup({ scopes: GRAPH_SCOPES, loginHint: this.loginHint })
@@ -94,6 +97,7 @@ export class MsalTokenProvider implements ITokenProvider {
 
   /** Copilot처럼 추가 권한이 필요할 때: 조용히 시도하고 안 되면 동의 창을 띄운다 */
   public async getTokenFor(scopes: string[]): Promise<string> {
+    if (this.signingOut) throw new InteractionRequiredAuthError('signed_out');
     const req = { scopes, account: this.account, loginHint: this.loginHint };
     try {
       if (!this.account) throw new InteractionRequiredAuthError('no_account');
@@ -110,10 +114,12 @@ export class MsalTokenProvider implements ITokenProvider {
     if (this.account) {
       try {
         return (await this.pca.acquireTokenSilent({ ...req, account: this.account, forceRefresh: !!forceRefresh })).accessToken;
-      } catch {
+      } catch (e) {
+        if (this.signingOut) throw e;
         /* 아래에서 다시 시도 */
       }
     }
+    if (this.signingOut) throw new InteractionRequiredAuthError('signed_out');
     try {
       const r = await this.pca.ssoSilent(req);
       this.remember(r.account);
@@ -131,12 +137,15 @@ export class MsalTokenProvider implements ITokenProvider {
    */
   public async signOut(): Promise<boolean> {
     const account = this.account;
-    this.account = undefined;
+    // 계정은 로그아웃 창이 끝날 때까지 남겨 둔다: 함께 보내는 개인 설정 저장이 저장된 토큰으로 마무리되게
+    this.signingOut = true;
     try {
       // 로그아웃 뒤 이 창은 그대로 둔다(새로 고치지 않음)
       await this.pca.logoutPopup({ account });
+      this.account = undefined;
       return true;
     } catch {
+      this.account = undefined;
       try {
         await this.pca.clearCache();
       } catch {
