@@ -1,4 +1,4 @@
-import { Graph, isStatus } from './graph';
+import { Graph, friendlyError, isStatus } from './graph';
 import { IHomeroom, IStudent } from './classify';
 
 /**
@@ -75,21 +75,36 @@ export interface IEnrollBook {
   /** 현황 시트의 집계 표들(읽지 못하면 빈 배열) */
   tables: ISummaryTable[];
   check?: string;
+  /** 엑셀 머리글에 없는 칸(그 내용은 저장되지 않는다) */
+  missingCols?: Field[];
 }
 
 // ---------------------------------------------------------------- 날짜
 
 /** 엑셀 날짜 일련번호 → 'YYYY-MM-DD' */
 export function serialToIso(n: number): string {
-  const d = new Date(Date.UTC(1899, 11, 30) + Math.round(n) * 86400000);
+  // 시간이 붙은 값(46084.6 = 3/3 오후)도 그날로 읽는다
+  const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(n) * 86400000);
   return d.toISOString().slice(0, 10);
 }
 
 export function isoToSerial(iso: string): number {
   const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(iso);
   if (!m) return NaN;
-  return (Date.UTC(+m[1], +m[2] - 1, +m[3]) - Date.UTC(1899, 11, 30)) / 86400000;
+  const t = Date.UTC(+m[1], +m[2] - 1, +m[3]);
+  const d = new Date(t);
+  // 없는 날짜(2.30 등)는 다음 달로 넘어가므로 왕복해서 걸러 낸다
+  if (d.getUTCFullYear() !== +m[1] || d.getUTCMonth() !== +m[2] - 1 || d.getUTCDate() !== +m[3]) return NaN;
+  return (t - Date.UTC(1899, 11, 30)) / 86400000;
 }
+
+/** 'YYYY-MM-DD'가 실제로 있는 날짜인지 */
+export function isValidIso(iso: string): boolean {
+  return !isNaN(isoToSerial(iso));
+}
+
+/** 엑셀 한 칸 글자 한도 */
+export const CELL_MAX = 32767;
 
 /** 칸 값(일련번호, '2026.03.03.', '2026-3-3' 등) → 'YYYY-MM-DD' */
 export function toIso(v: unknown): string {
@@ -118,6 +133,32 @@ export function rowDate(r: IEnrollEntry): string {
   return IN_KINDS.indexOf(r.kind) >= 0 ? r.inDate || r.outDate : r.outDate || r.inDate;
 }
 
+/** 날짜 경고(막지는 않음): 없는 날짜, 오늘보다 30일 넘게 뒤, 시트 학년도(3/1~다음 해 2월 말) 밖, 전출·전입 순서 */
+export function dateWarnings(e: IEnrollEntry, sheet: string, todayIso: string): string[] {
+  const out: string[] = [];
+  const m = /^(\d{4})학년도/.exec(sheet);
+  const yr = m ? +m[1] : 0;
+  const lim = new Date(Date.parse(todayIso + 'T00:00:00Z') + 30 * 86400000).toISOString().slice(0, 10);
+  for (const f of DATE_FIELDS) {
+    const v = e[f];
+    if (!v) continue;
+    const label = FIELD_LABEL[f];
+    if (!isValidIso(v)) {
+      out.push(`${label}(${v})가 없는 날짜입니다.`);
+      continue;
+    }
+    if (f === 'birth') {
+      if (v > todayIso) out.push(`${label}이 오늘보다 뒤입니다.`);
+      continue;
+    }
+    if (v > lim) out.push(`${label}(${dotDate(v)})이 오늘보다 30일 넘게 뒤입니다.`);
+    else if (yr && (v < `${yr}-03-01` || v >= `${yr + 1}-03-01`))
+      out.push(`${label}(${dotDate(v)})이 '${sheet}' 시트의 학년도(${yr}.3.1.~${yr + 1}.2.말) 밖입니다.`);
+  }
+  if (e.outDate && e.inDate && IN_KINDS.indexOf(e.kind) >= 0 && e.outDate > e.inDate) out.push('전출일자가 전입일자보다 뒤입니다.');
+  return out;
+}
+
 // ---------------------------------------------------------------- 학번
 
 export function parseId(id: string): { grade: number; cls: number; num: number } | undefined {
@@ -141,8 +182,8 @@ export function findStudent(students: IStudent[], id: string): IStudent | undefi
 
 /** 성명이 같은 학생(앞뒤 빈칸·가운데 빈칸 무시) */
 export function studentsByName(students: IStudent[], name: string): IStudent[] {
-  const n = name.replace(/\s/g, '');
-  return n ? students.filter((s) => s.name.replace(/\s/g, '') === n) : [];
+  const n = name.replace(/\s/g, '').toLowerCase();
+  return n ? students.filter((s) => s.name.replace(/\s/g, '').toLowerCase() === n) : [];
 }
 
 /** 학생 → 5자리 학번 */
@@ -158,6 +199,8 @@ export function findHomeroom(homerooms: IHomeroom[], id: string): IHomeroom | un
 /** 엑셀 입력표가 분홍색으로 표시하는 '빠진 필수 항목' */
 export function missingFields(e: IEnrollEntry): Field[] {
   const out: Field[] = [];
+  // 구분이 비었거나 정해진 말(전입·전출 등)이 아니면 빠진 것으로 본다
+  if ((KINDS as readonly string[]).indexOf(e.kind) < 0) out.push('kind');
   if (!e.id) out.push('id');
   if (!e.name) out.push('name');
   if (e.kind === '전출') {
@@ -304,21 +347,38 @@ export function parseSummary(text: string[][]): { tables: ISummaryTable[]; check
   return { tables, check };
 }
 
-/** 한 줄을 엑셀 칸 값(B~L 순서)으로. 날짜는 일련번호, 학번은 숫자 */
-export function entryToCells(e: IEnrollEntry, cols: Partial<Record<Field, number>>, firstCol: number, width: number): (string | number)[] {
-  const out: (string | number)[] = [];
-  for (let i = 0; i < width; i++) out.push('');
+/**
+ * 한 줄을 엑셀 칸 값(B~L 순서)으로. 날짜는 일련번호, 학번은 숫자.
+ * 앱이 모르는 열(비고 등)은 null: 그 칸은 쓰지 않는다(write가 null 칸을 건너뛴다).
+ * '='·'+'·'-'·'@'로 시작하는 글은 수식으로 읽히지 않게 앞에 '를 붙인다.
+ */
+export function entryToCells(e: IEnrollEntry, cols: Partial<Record<Field, number>>, firstCol: number, width: number): (string | number | null)[] {
+  const out: (string | number | null)[] = [];
+  for (let i = 0; i < width; i++) out.push(null);
   for (const f of FIELDS) {
     const c = cols[f];
     if (c === undefined) continue;
     let v: string | number = (e as unknown as Record<string, string>)[f] || '';
     if (DATE_FIELDS.indexOf(f) >= 0 && v) {
       const n = isoToSerial(String(v));
-      v = isNaN(n) ? String(v) : n;
-    } else if (f === 'id' && /^\d{5}$/.test(String(v))) v = Number(v);
+      // 없는 날짜(2026-02-30)는 다른 날로 바꾸지 않고 글자 그대로 둔다
+      v = isNaN(n) ? dotDate(String(v)) : n;
+    } else if (f === 'id' && /^[1-9]\d{4}$/.test(String(v))) v = Number(v);
+    else if (typeof v === 'string' && /^[=+\-@]/.test(v)) v = "'" + v;
     out[c - firstCol] = v;
   }
   return out;
+}
+
+/** 엑셀 한 칸 한도(32,767자, 앞에 붙는 ' 한 자 몫을 뺌)를 넘는 칸 */
+export function tooLongFields(e: IEnrollEntry): Field[] {
+  return FIELDS.filter((f) => String((e as unknown as Record<string, string>)[f] || '').length > CELL_MAX - 1);
+}
+
+/** 두 줄이 같은 내용인지(앞뒤 빈칸 무시) */
+export function sameEntry(a: Partial<IEnrollEntry>, b: Partial<IEnrollEntry>, fields: readonly Field[] = FIELDS): boolean {
+  const n = (x: unknown): string => String(x === null || x === undefined ? '' : x).trim();
+  return fields.every((f) => n(a[f]) === n(b[f]));
 }
 
 // ---------------------------------------------------------------- Graph(엑셀 온라인)
@@ -331,12 +391,31 @@ interface IUsedRange {
 
 const STATUS_SHEET = '학적변동 현황';
 
+const EMPTY_ENTRY: IEnrollEntry = { kind: '', id: '', name: '', birth: '', from: '', to: '', outDate: '', inDate: '', reason: '', neis: '', teacher: '' };
+
 export class EnrollmentStore {
   private cols: Partial<Record<Field, number>> = {};
   private width = 11;
   public book: IEnrollBook | undefined;
+  /** 한 창 안에서는 쓰기를 하나씩 차례로(저장 버튼 두 번 눌림 등) */
+  private queue: Promise<unknown> = Promise.resolve();
+  /** 쓰기 중 생긴 경고(시트 보호를 다시 걸지 못함, 열이 없어 못 쓴 칸 등). takeWarnings로 가져간다 */
+  private warnings: string[] = [];
 
   constructor(private graph: Graph, private shareUrl: string) {}
+
+  /** 쌓인 경고를 꺼내고 비운다 */
+  public takeWarnings(): string[] {
+    const w = Array.from(new Set(this.warnings));
+    this.warnings = [];
+    return w;
+  }
+
+  private serial<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(fn, fn);
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
 
   private base(b: { driveId: string; itemId: string }): string {
     return `/drives/${b.driveId}/items/${b.itemId}/workbook`;
@@ -409,7 +488,8 @@ export class EnrollmentStore {
       sheets: names.filter((n) => n !== STATUS_SHEET),
       pickCell,
       tables: summary.tables,
-      check: summary.check
+      check: summary.check,
+      missingCols: FIELDS.filter((f) => this.cols[f] === undefined)
     };
     return this.book;
   }
@@ -428,83 +508,180 @@ export class EnrollmentStore {
     return this.load(name);
   }
 
-  private address(row: number): string {
+  private address(row: number, c0?: number, c1?: number): string {
     const b = this.book!;
-    return `${colName(b.firstCol)}${row}:${colName(b.firstCol + this.width - 1)}${row}`;
+    const a = c0 === undefined ? b.firstCol : c0;
+    const z = c1 === undefined ? b.firstCol + this.width - 1 : c1;
+    return `${colName(a)}${row}:${colName(z)}${row}`;
   }
 
-  private async readRow(row: number): Promise<{ kind: string; id: string; name: string } | undefined> {
+  /** 엑셀의 한 줄 전체를 읽는다(빈 줄이면 undefined) */
+  private async readRow(row: number): Promise<IEnrollEntry | undefined> {
     const b = this.book!;
     const r = await this.graph.call<{ values: Cell[][] }>('GET', `${this.ws(b, b.sheet)}/range(address='${this.address(row)}')?$select=values`);
     const vals = (r.values && r.values[0]) || [];
-    const at = (f: Field): string => (this.cols[f] !== undefined ? str(vals[this.cols[f]! - b.firstCol]) : '');
-    const e = { kind: at('kind'), id: at('id'), name: at('name') };
+    const at = (f: Field): Cell | undefined => (this.cols[f] !== undefined ? vals[this.cols[f]! - b.firstCol] : undefined);
+    const e: IEnrollEntry = {
+      kind: str(at('kind')),
+      id: str(at('id')),
+      name: str(at('name')),
+      birth: toIso(at('birth')),
+      from: str(at('from')),
+      to: str(at('to')),
+      outDate: toIso(at('outDate')),
+      inDate: toIso(at('inDate')),
+      reason: str(at('reason')),
+      neis: str(at('neis')),
+      teacher: str(at('teacher'))
+    };
     return e.kind || e.id || e.name ? e : undefined;
   }
 
   /**
    * 시트 보호(암호 없음)가 걸려 있으면 잠깐 풀고 쓴 뒤 같은 옵션으로 다시 건다.
    * 입력 칸이 잠긴 채 보호된 시트는 엑셀 온라인 API로도 쓸 수 없기 때문이다.
+   * 다시 걸기에 실패하면 오류 대신 경고를 남긴다(쓰기는 이미 끝났으므로).
    */
   private async withUnprotected<T>(sheet: string, fn: () => Promise<T>): Promise<T> {
     const b = this.book!;
-    const prot = await this.graph
-      .call<{ protected: boolean; options?: Record<string, unknown> }>('GET', `${this.ws(b, sheet)}/protection`)
-      .catch(() => undefined);
+    const getProt = (): Promise<{ protected: boolean; options?: Record<string, unknown> } | undefined> =>
+      this.graph.call<{ protected: boolean; options?: Record<string, unknown> }>('GET', `${this.ws(b, sheet)}/protection`).catch(() => undefined);
+    const prot = await getProt();
     if (!prot || !prot.protected) return fn();
     try {
       await this.graph.call('POST', `${this.ws(b, sheet)}/protection/unprotect`, {});
     } catch (e) {
-      throw new Error(
-        `'${sheet}' 시트가 보호되어 있어 쓸 수 없습니다. 보호에 암호가 걸려 있으면 엑셀에서 보호를 풀거나 입력 칸(B3:L300)의 잠금을 해제해 주세요. (${(e as Error).message})`
-      );
+      // 그사이 다른 분이 먼저 풀었으면 그대로 진행(끝나면 다시 건다)
+      const again = await getProt();
+      if (!again || again.protected) {
+        const why = friendlyError(e);
+        throw new Error(
+          `'${sheet}' 시트가 보호되어 있어 쓸 수 없습니다. 보호에 암호가 걸려 있으면 엑셀에서 보호를 풀거나 입력 칸(B3:L300)의 잠금을 해제해 주세요.${
+            /[가-힣]/.test(why) ? ` (${why})` : ''
+          }`
+        );
+      }
     }
     try {
       return await fn();
     } finally {
+      const url = `${this.ws(b, sheet)}/protection/protect`;
       const options = { ...(prot.options || {}) };
-      await this.graph.call('POST', `${this.ws(b, sheet)}/protection/protect`, { options }).catch(() =>
-        this.graph.call('POST', `${this.ws(b, sheet)}/protection/protect`, {}).catch(() => undefined)
+      const ok = await this.graph.call('POST', url, { options }).then(
+        () => true,
+        () =>
+          this.graph.call('POST', url, {}).then(
+            () => true,
+            // 다른 분이 이미 다시 걸었으면 괜찮다
+            () => getProt().then((now) => !!now && now.protected)
+          )
       );
+      if (!ok) this.warnings.push(`'${sheet}' 시트 보호를 다시 걸지 못했습니다. 엑셀에서 '시트 보호'를 다시 걸어 주세요.`);
     }
   }
 
+  /** 앱이 아는 칸만 쓴다(모르는 열은 건드리지 않도록 이어진 칸끼리 나눠 쓴다) */
   private async write(row: number, e: IEnrollEntry | undefined): Promise<void> {
     const b = this.book!;
-    const values = e ? [entryToCells(e, this.cols, b.firstCol, this.width)] : [new Array(this.width).fill('')];
-    await this.withUnprotected(b.sheet, () =>
-      this.graph.call('PATCH', `${this.ws(b, b.sheet)}/range(address='${this.address(row)}')`, { values })
-    );
+    const cells = entryToCells(e || EMPTY_ENTRY, this.cols, b.firstCol, this.width);
+    const parts: { c0: number; vals: (string | number)[] }[] = [];
+    cells.forEach((v, i) => {
+      if (v === null) return;
+      const last = parts[parts.length - 1];
+      if (last && last.c0 + last.vals.length === i) last.vals.push(v);
+      else parts.push({ c0: i, vals: [v] });
+    });
+    await this.withUnprotected(b.sheet, async () => {
+      for (const p of parts) {
+        const addr = this.address(row, b.firstCol + p.c0, b.firstCol + p.c0 + p.vals.length - 1);
+        await this.graph.call('PATCH', `${this.ws(b, b.sheet)}/range(address='${addr}')`, { values: [p.vals] });
+      }
+    });
+    if (e) {
+      const lost = FIELDS.filter((f) => this.cols[f] === undefined && (e as unknown as Record<string, string>)[f]);
+      if (lost.length)
+        this.warnings.push(
+          `엑셀에 ${lost.map((f) => `'${FIELD_LABEL[f]}'`).join(', ')} 열이 없어 그 내용은 저장하지 못했습니다. 관리자에게 엑셀 머리글을 확인해 달라고 해 주세요.`
+        );
+    }
   }
 
-  /** 다음 빈 줄에 추가하고 그 행 번호를 돌려준다 */
-  public async add(e: IEnrollEntry): Promise<number> {
+  private checkLength(e: IEnrollEntry): void {
+    const long = tooLongFields(e);
+    if (long.length) throw new Error(`${long.map((f) => FIELD_LABEL[f]).join(', ')}이(가) 너무 깁니다. 엑셀 한 칸에는 ${CELL_MAX - 1}자까지 들어갑니다.`);
+  }
+
+  /**
+   * 다음 빈 줄에 추가하고 그 행 번호를 돌려준다.
+   * 다른 분이 같은 줄에 동시에 쓸 수 있으므로: 쓰기 바로 전에 빈 줄인지 보고, 쓴 직후 다시 읽어 내 것인지 확인한다.
+   * 내 것이 아니면(덮어쓰였으면) 그 줄은 그분 것으로 두고 다음 빈 줄에 다시 쓴다.
+   */
+  public add(e: IEnrollEntry): Promise<number> {
+    return this.serial(() => this.addNow(e));
+  }
+
+  private async addNow(e: IEnrollEntry): Promise<number> {
     const b = this.book!;
+    this.checkLength(e);
+    const full = (): Error => new Error(`입력표가 가득 찼습니다(${b.lastRow}행까지). 관리자에게 엑셀 입력표를 늘려 달라고 해 주세요.`);
     const used = new Set(b.rows.map((r) => r.row));
     let row = b.headRow + 1;
-    while (used.has(row) && row <= b.lastRow) row++;
-    if (row > b.lastRow) throw new Error(`입력표가 가득 찼습니다(${b.lastRow}행까지).`);
-    // 그사이 다른 사람이 같은 줄에 썼는지 한 번 더 본다
-    for (let tries = 0; tries < 20; tries++) {
-      const cur = await this.readRow(row);
-      if (!cur) break;
-      used.add(row);
+    let clashes = 0;
+    let denied = 0;
+    for (;;) {
       while (used.has(row) && row <= b.lastRow) row++;
-      if (row > b.lastRow) throw new Error(`입력표가 가득 찼습니다(${b.lastRow}행까지).`);
+      if (row > b.lastRow) throw full();
+      // 그사이 다른 분이 이 줄에 썼는지 본다(상한 없이 마지막 줄까지)
+      if (await this.readRow(row)) {
+        used.add(row);
+        continue;
+      }
+      try {
+        await this.write(row, e);
+      } catch (err) {
+        // 다른 분이 쓰는 사이 시트 보호가 다시 걸린 경우: 한 번만 다시(빈 줄 확인부터)
+        if (isStatus(err, 403) && denied++ < 1) continue;
+        throw err;
+      }
+      const cur = await this.readRow(row);
+      if (cur && cur.id === e.id.trim() && cur.name === e.name.trim() && cur.kind === e.kind.trim()) break;
+      used.add(row);
+      if (++clashes >= 5) throw new Error('다른 분과 동시에 입력이 겹쳐 저장하지 못했습니다. 새로 읽은 뒤 다시 해 주세요.');
     }
-    await this.write(row, e);
     b.rows.push({ ...e, row });
     return row;
   }
 
-  /** 기존 줄 고치기. 그 줄이 그사이 바뀌었으면 오류 */
-  public async update(old: IEnrollRow, e: IEnrollEntry | undefined): Promise<void> {
-    const b = this.book!;
+  /** 그 줄이 지금 화면이 알던 내용 그대로인지(앱이 아는 모든 칸 비교). 아니면 오류 */
+  private async ensureSame(old: IEnrollRow): Promise<void> {
     const cur = await this.readRow(old.row);
-    if (!cur || cur.id !== old.id || cur.name !== old.name)
-      throw new Error('그사이 엑셀의 이 줄이 바뀌었습니다. 새로 고친 뒤 다시 해 주세요.');
-    await this.write(old.row, e);
-    b.rows = e ? b.rows.map((r) => (r.row === old.row ? { ...e, row: old.row } : r)) : b.rows.filter((r) => r.row !== old.row);
+    const known = FIELDS.filter((f) => this.cols[f] !== undefined);
+    if (!cur || !sameEntry(cur, old, known)) throw new Error('그사이 엑셀의 이 줄이 바뀌었습니다. 새로 읽은 뒤 다시 해 주세요.');
+  }
+
+  /** 기존 줄 고치기(e가 없으면 지우기). 그 줄이 그사이 바뀌었으면 오류 */
+  public update(old: IEnrollRow, e: IEnrollEntry | undefined): Promise<void> {
+    return this.serial(async () => {
+      const b = this.book!;
+      if (e) this.checkLength(e);
+      await this.ensureSame(old);
+      await this.write(old.row, e);
+      b.rows = e ? b.rows.map((r) => (r.row === old.row ? { ...e, row: old.row } : r)) : b.rows.filter((r) => r.row !== old.row);
+    });
+  }
+
+  /** 나이스 처리 표시만 바꾼다(그 칸 하나만 쓴다) */
+  public setNeis(old: IEnrollRow, neis: string): Promise<void> {
+    return this.serial(async () => {
+      const b = this.book!;
+      const c = this.cols.neis;
+      if (c === undefined) throw new Error("엑셀에 '나이스 처리여부' 열이 없어 표시할 수 없습니다. 관리자에게 엑셀 머리글을 확인해 달라고 해 주세요.");
+      await this.ensureSame(old);
+      await this.withUnprotected(b.sheet, () =>
+        this.graph.call('PATCH', `${this.ws(b, b.sheet)}/range(address='${this.address(old.row, c, c)}')`, { values: [[neis]] })
+      );
+      b.rows = b.rows.map((r) => (r.row === old.row ? { ...r, neis } : r));
+    });
   }
 }
 

@@ -1,0 +1,634 @@
+import { Graph, GraphError } from './graph';
+import {
+  EnrollmentStore,
+  IEnrollEntry,
+  channelHtml,
+  dateWarnings,
+  entryToCells,
+  isoToSerial,
+  missingFields,
+  parseInputSheet,
+  postToChannel,
+  studentsByName,
+  toIso,
+  tooLongFields
+} from './enrollment';
+import { enrollChatHtml, enrollRecipients } from './enrollNotify';
+import { DEFAULT_CONFIG, isEnrollManager } from './config';
+
+/** 학적변동 오류 상황 회귀 테스트: 가짜 엑셀(Workbook API)을 메모리에 두고 EnrollmentStore를 돌린다 */
+
+type Cell = string | number | null;
+const HEAD = ['구분', '학번', '성명', '생년월일', '전', '현', '전출일자 (자퇴일자)', '전입일자', '세부사유', '나이스 처리여부', '담임교사'];
+
+class FakeBook {
+  public sheets: { [name: string]: Cell[][] } = {};
+  public prot: {
+    [name: string]: { protected: boolean; options: Record<string, unknown> };
+  } = {};
+  public log: string[] = [];
+  /** 요청마다 끼어들기(동시성 재현): (method, path) → Promise */
+  public gate?: (op: string) => Promise<void>;
+  public failOn: { [op: string]: Error | undefined } = {};
+  public delay = 0;
+
+  constructor(sheetName = '2026학년도 학적변동', headSheet = HEAD) {
+    const g: Cell[][] = [];
+    g[0] = ['■ 학생 전출입 입력'];
+    g[1] = [null, ...headSheet];
+    this.sheets[sheetName] = g;
+    this.sheets['학적변동 현황'] = [
+      [null, '조회 시트'],
+      [null, sheetName]
+    ];
+  }
+
+  /** 행(1부터)에 B~L 값 직접 넣기 */
+  public put(sheet: string, row: number, vals: Cell[]): void {
+    const g = this.sheets[sheet];
+    while (g.length < row) g.push([]);
+    g[row - 1] = [null, ...vals];
+  }
+
+  public rowVals(sheet: string, row: number): Cell[] {
+    return ((this.sheets[sheet][row - 1] || []).slice(1, 12) as Cell[]).concat([]);
+  }
+
+  private async tick(op: string): Promise<void> {
+    this.log.push(op);
+    if (this.delay) await new Promise((resolve) => setTimeout(resolve, this.delay));
+    if (this.gate) await this.gate(op);
+    const f = this.failOn[op];
+    if (f) throw f;
+  }
+
+  private sheetOf(path: string): string {
+    const m = /worksheets\/([^/?]+)/.exec(path);
+    return m ? decodeURIComponent(m[1]).replace(/''/g, "'") : '';
+  }
+
+  public async resolveShare(): Promise<{
+    id: string;
+    driveId: string;
+    webUrl: string;
+  }> {
+    return { id: 'i1', driveId: 'd1', webUrl: 'https://x/f' };
+  }
+
+  public async call(method: string, path: string, body?: { values?: Cell[][]; options?: Record<string, unknown> }): Promise<unknown> {
+    if (path.indexOf('/shares/') === 0)
+      return {
+        id: 'i1',
+        webUrl: 'https://x/f',
+        parentReference: { driveId: 'd1' }
+      };
+    if (/\/items\/i1\?\$select=webUrl/.test(path)) return { webUrl: 'https://x/f' };
+    if (/workbook\/worksheets\?/.test(path)) return { value: Object.keys(this.sheets).map((name) => ({ name })) };
+    const sh = this.sheetOf(path);
+    if (/usedRange/.test(path)) {
+      await this.tick('used');
+      const g = this.sheets[sh];
+      let last = 0;
+      g.forEach((r, i) => {
+        if (r && r.some((c) => c !== null && c !== undefined && c !== '')) last = i + 1;
+      });
+      const startRow = sh === '학적변동 현황' ? 1 : 2;
+      const vals: Cell[][] = [];
+      for (let r = startRow; r <= last; r++) vals.push((g[r - 1] || []).slice(1, 13).map((c) => (c === undefined ? null : c)));
+      return {
+        address: `'${sh}'!B${startRow}:M${last}`,
+        values: vals,
+        text: vals.map((r) => r.map((c) => (c === null ? '' : String(c))))
+      };
+    }
+    if (/\/protection\/unprotect/.test(path)) {
+      await this.tick('unprotect');
+      if (!this.prot[sh] || !this.prot[sh].protected) throw new GraphError(400, 'InvalidOperation: The sheet is not protected', 'InvalidOperation');
+      this.prot[sh].protected = false;
+      return undefined;
+    }
+    if (/\/protection\/protect/.test(path)) {
+      await this.tick('protect');
+      this.prot[sh] = {
+        protected: true,
+        options: (body && body.options) || {}
+      };
+      return undefined;
+    }
+    if (/\/protection$/.test(path)) {
+      await this.tick('getProtection');
+      return this.prot[sh] || { protected: false };
+    }
+    const m = /range\(address='([A-Z]+)(\d+):([A-Z]+)(\d+)'\)/.exec(path);
+    if (m) {
+      const row = +m[2];
+      const c0 = m[1].charCodeAt(0) - 65;
+      const c1 = m[3].charCodeAt(0) - 65;
+      if (method === 'GET') {
+        await this.tick('readRow');
+        const r = this.sheets[sh][row - 1] || [];
+        const out: Cell[] = [];
+        for (let c = c0; c <= c1; c++) out.push(r[c] === undefined ? '' : r[c]);
+        return { values: [out] };
+      }
+      await this.tick('write');
+      if (this.prot[sh] && this.prot[sh].protected)
+        throw new GraphError(403, 'The cell or chart you are trying to change is on a protected sheet', 'AccessDenied');
+      const g = this.sheets[sh];
+      while (g.length < row) g.push([]);
+      const r = (g[row - 1] = g[row - 1] || []);
+      const vals = (body && body.values && body.values[0]) || [];
+      for (let c = c0; c <= c1; c++) r[c] = vals[c - c0] as Cell;
+      return undefined;
+    }
+    throw new Error('FakeBook: 모르는 요청 ' + method + ' ' + path);
+  }
+}
+
+const mk = (b: FakeBook): EnrollmentStore => new EnrollmentStore(b as unknown as Graph, 'https://x/share');
+const ent = (o: Partial<IEnrollEntry>): IEnrollEntry => ({
+  kind: '전입',
+  id: '10307',
+  name: '신입생',
+  birth: '2010-01-02',
+  from: '동화고',
+  to: '대진고',
+  outDate: '',
+  inDate: '2026-03-03',
+  reason: '',
+  neis: '',
+  teacher: '김담임',
+  ...o
+});
+const SHEET = '2026학년도 학적변동';
+
+describe('학적변동 오류 상황: 중복·동시성', () => {
+  it('01 같은 학생 같은 날 두 번 입력: 저장소 수준에서는 막지 않고 두 줄이 생긴다(화면은 확인창만 띄움)', async () => {
+    const b = new FakeBook();
+    const s = mk(b);
+    await s.load();
+    const r1 = await s.add(ent({}));
+    const r2 = await s.add(ent({}));
+    expect(r1).toBe(3);
+    expect(r2).toBe(4);
+    expect(s.book!.rows.filter((r) => r.id === '10307').length).toBe(2);
+  });
+
+  it('02 두 교사가 동시에 add: 같은 빈 줄에 겹쳐 써도 쓴 뒤 다시 읽어 확인하고 다음 줄로 옮긴다', async () => {
+    const b = new FakeBook();
+    b.delay = 5;
+    const a = mk(b);
+    const c = mk(b);
+    await a.load();
+    await c.load();
+    await Promise.all([a.add(ent({ id: '10301', name: 'A학생' })), c.add(ent({ id: '10302', name: 'B학생' }))]);
+    const names = [3, 4].map((r) => b.rowVals(SHEET, r)[2]);
+    expect(names.sort()).toEqual(['A학생', 'B학생']);
+  });
+
+  it('03 같은 화면에서 저장 버튼을 빠르게 두 번(add 동시 호출): 차례로 써서 두 명 모두 남는다', async () => {
+    const b = new FakeBook();
+    b.delay = 5;
+    const s = mk(b);
+    await s.load();
+    const rows = await Promise.all([s.add(ent({ name: '첫째' })), s.add(ent({ id: '10308', name: '둘째' }))]);
+    expect(rows[0]).not.toBe(rows[1]);
+    expect([3, 4].map((r) => b.rowVals(SHEET, r)[2]).sort()).toEqual(['둘째', '첫째']);
+  });
+
+  it('04 불러온 뒤 다른 교사가 21줄 넘게 추가했어도 남의 줄을 덮어쓰지 않고 다음 빈 줄에 쓴다', async () => {
+    const b = new FakeBook();
+    const mine = mk(b);
+    await mine.load();
+    for (let i = 0; i < 25; i++) b.put(SHEET, 3 + i, ['전입', 10300 + i + 1, '다른이' + i, null, null, '대진고', null, 46084, null, null, null]);
+    const row = await mine.add(ent({ name: '내학생' }));
+    expect(row).toBe(28);
+    expect(b.rowVals(SHEET, 27)[2]).toBe('다른이24');
+  });
+
+  it('05 남이 같은 줄의 다른 칸을 고쳤으면 예전 화면으로 저장할 때 "그사이 바뀌었습니다"로 막는다(모든 칸 비교)', async () => {
+    const b = new FakeBook();
+    b.put(SHEET, 3, ['전출', 20102, '김규현', null, '대진고', '상문고', 46085, null, '거주지 이전', null, '남은님']);
+    const a = mk(b);
+    const c = mk(b);
+    await a.load();
+    await c.load();
+    const oldA = a.book!.rows[0];
+    // 교사 C가 나이스 완료로 바꿈
+    await c.update(c.book!.rows[0], { ...c.book!.rows[0], neis: '완료' });
+    // 교사 A는 사유만 고쳐 저장(예전 화면 기준)
+    await expect(a.update(oldA, { ...oldA, reason: '유학' })).rejects.toThrow(/그사이/);
+    expect(b.rowVals(SHEET, 3)[9]).toBe('완료');
+  });
+
+  it('05b 나이스 표시는 그 칸 하나만 쓴다(다른 칸은 다시 쓰지 않음)', async () => {
+    const b = new FakeBook();
+    b.put(SHEET, 3, ['전출', 20102, '김규현', null, '대진고', '상문고', 46085, null, '거주지 이전', null, '남은님']);
+    const s = mk(b);
+    await s.load();
+    b.log = [];
+    const writes: string[] = [];
+    const orig = b.call.bind(b);
+    b.call = (m: string, p: string, body?: never) => {
+      if (m === 'PATCH') writes.push(p);
+      return orig(m, p, body);
+    };
+    await s.setNeis(s.book!.rows[0], '완료');
+    expect(writes.length).toBe(1);
+    expect(writes[0]).toContain("range(address='K3:K3')");
+    expect(b.rowVals(SHEET, 3)[9]).toBe('완료');
+    expect(s.book!.rows[0].neis).toBe('완료');
+  });
+
+  it('05c 나이스 표시도 남이 그 줄을 고쳤으면 막는다', async () => {
+    const b = new FakeBook();
+    b.put(SHEET, 3, ['전출', 20102, '김규현', null, '대진고', '상문고', 46085, null, '거주지 이전', null, '남은님']);
+    const s = mk(b);
+    await s.load();
+    b.put(SHEET, 3, ['전출', 20102, '김규현', null, '대진고', '상문고', 46085, null, '유학', null, '남은님']);
+    await expect(s.setNeis(s.book!.rows[0], '완료')).rejects.toThrow(/그사이/);
+  });
+
+  it('06 남이 고친 줄을 내가 예전 화면에서 지우려 하면 막는다', async () => {
+    const b = new FakeBook();
+    b.put(SHEET, 3, ['전출', 20102, '김규현', null, '대진고', '상문고', 46085, null, '거주지 이전', null, '남은님']);
+    const a = mk(b);
+    const c = mk(b);
+    await a.load();
+    await c.load();
+    const oldA = a.book!.rows[0];
+    await c.update(c.book!.rows[0], {
+      ...c.book!.rows[0],
+      neis: '완료',
+      reason: '재확인 필요'
+    });
+    await expect(a.update(oldA, undefined)).rejects.toThrow();
+  });
+});
+
+describe('학적변동 오류 상황: 시트 보호', () => {
+  it('07 보호 풀기 실패(권한): 아무것도 쓰지 않고 한국어 안내로 실패', async () => {
+    const b = new FakeBook();
+    b.prot[SHEET] = { protected: true, options: { allowFormatCells: true } };
+    b.failOn.unprotect = new GraphError(403, 'Forbidden', 'AccessDenied');
+    const s = mk(b);
+    await s.load();
+    await expect(s.add(ent({}))).rejects.toThrow(/보호되어 있어 쓸 수 없습니다/);
+    await expect(s.add(ent({}))).rejects.not.toThrow(/Forbidden/);
+    expect(b.log).not.toContain('write');
+  });
+
+  it('08 보호 풀고 쓰고 다시 보호: 옵션 유지', async () => {
+    const b = new FakeBook();
+    b.prot[SHEET] = { protected: true, options: { allowFormatCells: true } };
+    const s = mk(b);
+    await s.load();
+    await s.add(ent({}));
+    expect(b.prot[SHEET].protected).toBe(true);
+    expect(b.prot[SHEET].options).toEqual({ allowFormatCells: true });
+  });
+
+  it('09 다시 보호 걸기가 실패하면 기록은 그대로 두고 "보호를 다시 걸어 주세요" 경고를 남긴다', async () => {
+    const b = new FakeBook();
+    b.prot[SHEET] = { protected: true, options: {} };
+    b.failOn.protect = new GraphError(423, 'locked', 'ResourceLocked');
+    const s = mk(b);
+    await s.load();
+    await s.add(ent({}));
+    expect(b.rowVals(SHEET, 3)[2]).toBe('신입생');
+    const w = s.takeWarnings();
+    expect(w.join()).toMatch(/보호를 다시 걸지 못했습니다/);
+    expect(s.takeWarnings()).toEqual([]);
+  });
+
+  it('10 쓰기가 잠김(423)으로 실패해도 보호는 복구한다', async () => {
+    const b = new FakeBook();
+    b.prot[SHEET] = { protected: true, options: {} };
+    b.failOn.write = new GraphError(423, 'The resource is locked', 'ResourceLocked');
+    const s = mk(b);
+    await s.load();
+    await expect(s.add(ent({}))).rejects.toThrow();
+    expect(b.prot[SHEET].protected).toBe(true);
+  });
+
+  it('11 두 교사가 동시에 보호 시트에 쓰기: 둘 다 다른 줄에 기록되고 시트는 다시 보호된다', async () => {
+    const b = new FakeBook();
+    b.prot[SHEET] = { protected: true, options: {} };
+    b.delay = 5;
+    const a = mk(b);
+    const c = mk(b);
+    await a.load();
+    await c.load();
+    const res = await Promise.all([
+      a.add(ent({ id: '10301', name: 'A학생' })).then(
+        () => 'ok',
+        (e: Error) => e.message
+      ),
+      c.add(ent({ id: '10302', name: 'B학생' })).then(
+        () => 'ok',
+        (e: Error) => e.message
+      )
+    ]);
+    expect(res).toEqual(['ok', 'ok']);
+    expect([3, 4].map((r) => b.rowVals(SHEET, r)[2]).sort()).toEqual(['A학생', 'B학생']);
+    expect(b.prot[SHEET].protected).toBe(true);
+  });
+});
+
+describe('학적변동 오류 상황: 시트·날짜·열', () => {
+  it('12 시트에 나이스 처리여부 열이 없으면 알려 준다(불러올 때 빠진 열 목록, 저장 뒤 경고, 나이스 표시는 오류)', async () => {
+    const head = HEAD.filter((h) => h !== '나이스 처리여부');
+    const b = new FakeBook(SHEET, head);
+    b.put(SHEET, 3, ['전출', 20102, '김규현', null, '대진고', '상문고', 46085, null, '거주지 이전', '남은님']);
+    const s = mk(b);
+    await s.load();
+    expect(s.book!.missingCols).toEqual(['neis']);
+    const r = s.book!.rows[0];
+    await s.update(r, { ...r, neis: '완료' });
+    expect(s.takeWarnings().join()).toMatch(/'나이스 처리여부' 열이 없어/);
+    await expect(s.setNeis(s.book!.rows[0], '완료')).rejects.toThrow(/열이 없어/);
+  });
+
+  it('13 입력표 사이에 모르는 열(예: 비고)이 끼어 있어도 그 칸은 건드리지 않는다', async () => {
+    const cells = entryToCells(ent({}), { kind: 1, id: 2, name: 4 }, 1, 4);
+    expect(cells[2]).toBeNull();
+    const head = ['구분', '학번', '성명', '비고', ...HEAD.slice(3)];
+    const b = new FakeBook(SHEET, head);
+    b.put(SHEET, 3, ['전출', 20102, '김규현', '메모=남김', null, '대진고', '상문고', 46085, null, '거주지 이전', null, '남은님']);
+    const s = mk(b);
+    await s.load();
+    const r = s.book!.rows[0];
+    await s.update(r, { ...r, reason: '유학' });
+    const row = b.rowVals(SHEET, 3);
+    expect(row[3]).toBe('메모=남김');
+    expect(row[9]).toBe('유학');
+    await s.update(s.book!.rows[0], undefined);
+    expect(b.rowVals(SHEET, 3)[3]).toBe('메모=남김');
+    expect(b.rowVals(SHEET, 3)[2]).toBe('');
+  });
+
+  it('14 존재하지 않는 날짜(2026.02.30.)는 다른 날로 바꾸지 않고 글자 그대로 쓰며 경고한다', () => {
+    const iso = toIso('2026.02.30.');
+    expect(iso).toBe('2026-02-30');
+    expect(isNaN(isoToSerial(iso))).toBe(true);
+    const cells = entryToCells(ent({ inDate: iso }), { inDate: 7 }, 1, 11);
+    expect(cells[6]).toBe('2026.02.30.');
+    expect(dateWarnings(ent({ inDate: iso }), SHEET, '2026-03-10').join()).toMatch(/없는 날짜/);
+    expect(isoToSerial('2028-02-29')).toBe(isoToSerial('2028-03-01') - 1);
+  });
+
+  it('15 시간이 붙은 날짜 일련번호(46084.6 = 3/3 오후)는 반올림되어 다음 날로 읽힌다', () => {
+    expect(toIso(46084.6)).toBe('2026-03-03');
+  });
+
+  it('16 날짜 형식 변형은 그대로 읽고, 미래·학년도 밖·순서는 경고만(막지 않음)', () => {
+    expect(toIso('26.3.3')).toBe('26.3.3'); // 글자 그대로
+    expect(toIso(500)).toBe(''); // 일련번호 1000 이하는 날짜로 보지 않음(현재 동작)
+    expect(toIso('2099-01-01')).toBe('2099-01-01');
+    expect(missingFields(ent({ inDate: '2099-01-01' }))).toEqual([]);
+    expect(dateWarnings(ent({ inDate: '2099-01-01' }), SHEET, '2026-03-10').join()).toMatch(/30일 넘게 뒤/);
+    expect(dateWarnings(ent({ inDate: '2027-03-02' }), SHEET, '2027-03-05').join()).toMatch(/학년도.*밖/);
+    expect(dateWarnings(ent({ inDate: '2027-02-28' }), SHEET, '2027-03-05')).toEqual([]);
+    expect(dateWarnings(ent({ birth: '2030-01-01' }), SHEET, '2026-03-10').join()).toMatch(/생년월일/);
+    expect(dateWarnings(ent({ outDate: '2026-04-01', inDate: '2026-03-03' }), SHEET, '2026-04-02').join()).toMatch(/전출일자가 전입일자보다 뒤/);
+    expect(dateWarnings(ent({}), SHEET, '2026-03-10')).toEqual([]);
+  });
+
+  it('17 구분이 비었거나 오타인 줄(엑셀에서 직접 입력)은 분홍(빠진 항목) 표시가 안 된다', () => {
+    expect(missingFields(ent({ kind: '' }))).toContain('kind');
+    expect(missingFields(ent({ kind: '전입생' }))).toContain('kind');
+    expect(missingFields(ent({}))).not.toContain('kind');
+  });
+
+  it("18 세부사유: 너무 긴 글은 쓰기 전에 막고, =로 시작하면 앞에 ' 를 붙여 글자로 쓴다", async () => {
+    const long = '가'.repeat(40000);
+    expect(tooLongFields(ent({ reason: long }))).toEqual(['reason']);
+    expect(tooLongFields(ent({ reason: '가'.repeat(32766) }))).toEqual([]);
+    const b = new FakeBook();
+    const s = mk(b);
+    await s.load();
+    await expect(s.add(ent({ reason: long }))).rejects.toThrow(/너무 깁니다/);
+    expect(b.log).not.toContain('write');
+    expect(entryToCells(ent({ reason: '=HYPERLINK("http://x","a")' }), { reason: 8 }, 1, 11)[7]).toBe('\'=HYPERLINK("http://x","a")');
+    expect(entryToCells(ent({ reason: '-사유' }), { reason: 8 }, 1, 11)[7]).toBe("'-사유");
+    expect(entryToCells(ent({ reason: '줄1\n줄2' }), { reason: 8 }, 1, 11)[7]).toBe('줄1\n줄2');
+  });
+
+  it('19 빈 엑셀·머리글만 있는 시트', async () => {
+    const b = new FakeBook();
+    const s = mk(b);
+    const book = await s.load();
+    expect(book.rows).toEqual([]);
+    const e = new FakeBook();
+    e.sheets[SHEET] = [[null, '아무 내용']];
+    await expect(mk(e).load()).rejects.toThrow(/머리글을 찾지 못했습니다/);
+  });
+
+  it('20 학년도 시트 고르기: 현황 시트가 가리키는 시트가 우선, 없으면 가장 최근 학년도(날짜와 비교하지 않음)', async () => {
+    const b = new FakeBook();
+    b.sheets['2027학년도 학적변동'] = b.sheets[SHEET].map((r) => r.slice());
+    const s = mk(b);
+    expect((await s.load()).sheet).toBe(SHEET); // 현황 시트 J3가 2026을 가리킴
+    b.sheets['학적변동 현황'] = [
+      [null, '조회 시트'],
+      [null, '없는시트']
+    ];
+    expect((await mk(b).load()).sheet).toBe('2027학년도 학적변동');
+  });
+
+  it('21 입력표가 가득 찬 경우 안내', async () => {
+    const b = new FakeBook();
+    for (let r = 3; r <= 300; r++) b.put(SHEET, r, ['전입', 10101, 'x' + r, null, null, null, null, 46084]);
+    const s = mk(b);
+    await s.load();
+    await expect(s.add(ent({}))).rejects.toThrow(/가득 찼습니다/);
+  });
+
+  it('22 이름 찾기는 공백과 영문 대소문자를 무시한다(Tom Lee = tom lee)', () => {
+    const st = [
+      { grade: 1, cls: 1, num: 1, name: '김 민수' },
+      { grade: 1, cls: 2, num: 3, name: '김민수' },
+      { grade: 2, cls: 1, num: 4, name: 'Tom Lee' }
+    ] as never;
+    expect(studentsByName(st, '김민수').length).toBe(2);
+    expect(studentsByName(st, 'tom lee').length).toBe(1);
+  });
+
+  it('23 줄을 지운 뒤(빈 줄) 다시 추가하면 그 빈 줄을 재사용(순서가 날짜순이 아니게 됨, 현재 동작)', async () => {
+    const b = new FakeBook();
+    const s = mk(b);
+    await s.load();
+    const r1 = await s.add(ent({ name: 'a' }));
+    await s.add(ent({ id: '10308', name: 'b' }));
+    await s.update(s.book!.rows[0], undefined);
+    const r3 = await s.add(ent({ id: '10309', name: 'c' }));
+    expect(r3).toBe(r1);
+  });
+});
+
+describe('학적변동 오류 상황: 채널·1:1 알림', () => {
+  const ch = { teamId: 't', channelId: 'c', teamName: 'T', channelName: 'C' };
+  const fakeGraph = (script: (n: number, body: Record<string, unknown>) => void): { g: Graph; bodies: Record<string, unknown>[] } => {
+    const bodies: Record<string, unknown>[] = [];
+    const g = {
+      call: async (_m: string, _p: string, body: Record<string, unknown>): Promise<void> => {
+        bodies.push(body);
+        script(bodies.length, body);
+      }
+    } as unknown as Graph;
+    return { g, bodies };
+  };
+
+  it('24 배너 형식 400 거절이 두 번 오면 일반 게시로 내려간다', async () => {
+    const { g } = fakeGraph((n) => {
+      if (n <= 2) throw new GraphError(400, 'bad banner');
+    });
+    const img = {
+      base64: 'AAAA',
+      contentType: 'image/jpeg',
+      width: 10,
+      height: 10
+    };
+    expect(await postToChannel(g, ch, '<p>x</p>', { title: '제목', image: img })).toBe('plain');
+  });
+
+  it('25 제목 없이 배경 그림만 있으면 그림 없이 일반 게시로 올린다(화면이 "제목을 적어 주세요"로 미리 안내, 현재 동작 기록)', async () => {
+    const { g, bodies } = fakeGraph(() => undefined);
+    const img = {
+      base64: 'AAAA',
+      contentType: 'image/jpeg',
+      width: 10,
+      height: 10
+    };
+    expect(await postToChannel(g, ch, '<p>x</p>', { title: undefined, image: img })).toBe('plain');
+    expect(JSON.stringify(bodies[0])).not.toContain('hostedContents');
+  });
+
+  it('26 429·403·404는 400처럼 형식을 낮춰 다시 시도하지 않고 바로 오류', async () => {
+    const { g, bodies } = fakeGraph(() => {
+      throw new GraphError(404, 'NotFound');
+    });
+    await expect(postToChannel(g, ch, '<p>x</p>', { title: '제목' })).rejects.toThrow();
+    expect(bodies.length).toBe(1);
+  });
+
+  it('27 채널 글에는 학생 이름이 없고, 머리말·덧붙임은 이스케이프된다', () => {
+    const h = channelHtml({
+      head: '<b>x</b> & "y"',
+      entries: [ent({ name: '홍길동' })],
+      extra: '줄1\n<script>',
+      appName: '앱',
+      appLink: 'https://x/?a=1&b=2'
+    });
+    expect(h).not.toContain('홍길동');
+    expect(h).not.toContain('<script>');
+    expect(h).toContain('줄1<br>');
+    expect(h).toContain('a=1&amp;b=2');
+  });
+
+  it('28 같은 선생님이 한 학생은 담임, 다른 학생은 교과로 걸리면 1:1 알림이 두 통(이메일 키 vs 이름 키)', () => {
+    const homerooms = [
+      { grade: 2, cls: 3, teacherName: '김담임', teacherEmail: 'kim@x.kr' },
+      { grade: 1, cls: 1, teacherName: '박일반', teacherEmail: 'park@x.kr' }
+    ] as never;
+    const course = {
+      key: 'c',
+      grade: 1,
+      block: 'B',
+      section: 1,
+      subject: '화작',
+      short: '화작',
+      teacher: '김담임',
+      room: '',
+      course: '',
+      remark: '',
+      students: []
+    };
+    const tt = {
+      byId: { '10101': { id: '10101', courses: [course] } }
+    } as never;
+    const r = enrollRecipients([ent({ kind: '전출', id: '20301', name: '갑' }), ent({ kind: '전출', id: '10101', name: '을' })], homerooms, tt);
+    expect(r.filter((x) => x.name === '김담임').length).toBe(1);
+    const kim = r.find((x) => x.name === '김담임')!;
+    expect(kim.email).toBe('kim@x.kr');
+    expect(kim.items.length).toBe(2);
+  });
+
+  it('28b 이메일이 다른 동명이인 담임은 합치지 않는다', () => {
+    const homerooms = [
+      { grade: 2, cls: 3, teacherName: '김담임', teacherEmail: 'kim@x.kr' },
+      { grade: 1, cls: 1, teacherName: '김담임', teacherEmail: 'kim2@x.kr' }
+    ] as never;
+    const r = enrollRecipients([ent({ kind: '전출', id: '20301', name: '갑' }), ent({ kind: '전출', id: '10101', name: '을' })], homerooms, {
+      byId: {}
+    } as never);
+    expect(r.length).toBe(2);
+  });
+
+  it('29 전입생(수업 명단 없음)·담임 명단에 없는 반이면 받는 사람이 비어 있다(화면은 "찾지 못했습니다" 안내)', () => {
+    const r = enrollRecipients([ent({ id: '30915' })], [] as never, { byId: {} } as never);
+    expect(r).toEqual([]);
+  });
+
+  it('30 1:1 채팅 본문의 학생 이름·사유는 이스케이프', () => {
+    const html = enrollChatHtml(
+      {
+        name: '김담임',
+        items: [{ entry: ent({ name: '<i>x</i>', kind: '전입' }), why: '담임' }]
+      },
+      { appName: '앱', byName: '나', extra: '<b>' }
+    );
+    expect(html).not.toContain('<i>x</i>');
+  });
+
+  it('31 이름만 적힌 담당자: 담임 명단에서 그 이름의 이메일을 알면 이메일로 비교한다(동명이인 막기)', () => {
+    const me = {
+      id: 'u',
+      displayName: '김철수(수학)',
+      mail: 'other.kim@x.kr',
+      userPrincipalName: 'other.kim@x.kr'
+    };
+    const settings = { enrollment: { managers: [{ name: '김철수' }] } };
+    const hr = [{ grade: 1, cls: 1, teacherName: '김철수', teacherEmail: 'kim@x.kr' }];
+    expect(isEnrollManager(DEFAULT_CONFIG, { me, settings, homerooms: hr } as never, '김철수')).toBe(false);
+    expect(isEnrollManager(DEFAULT_CONFIG, { me: { ...me, mail: 'KIM@x.kr' }, settings, homerooms: hr } as never, '김철수')).toBe(true);
+    // 같은 이름이 둘이면 누구인지 알 수 없어 통과시키지 않는다
+    const two = [
+      ...hr,
+      {
+        grade: 1,
+        cls: 2,
+        teacherName: '김철수',
+        teacherEmail: 'other.kim@x.kr'
+      }
+    ];
+    expect(isEnrollManager(DEFAULT_CONFIG, { me, settings, homerooms: two } as never, '김철수')).toBe(false);
+    // 이메일을 알 수 없으면 이름으로(현재 동작): 관리자가 이메일로 지정하면 해결
+    expect(isEnrollManager(DEFAULT_CONFIG, { me, settings } as never, '김철수')).toBe(true);
+    expect(
+      isEnrollManager(
+        DEFAULT_CONFIG,
+        {
+          me,
+          settings: {
+            enrollment: { managers: [{ name: '김철수', email: 'kim@x.kr' }] }
+          }
+        } as never,
+        '김철수'
+      )
+    ).toBe(false);
+  });
+});
+
+describe('학적변동 오류 상황: 읽기 전용 확인', () => {
+  it('32 parseInputSheet: 병합 셀(머리글 한 칸만 값)·빈 줄 사이 데이터', () => {
+    const v: Cell[][] = [
+      ['구분', '학번', '성명', '생년월일'],
+      ['전입', 10101, '가', 40000],
+      [null, null, null, null],
+      ['전출', 20101, '나', 40001]
+    ];
+    const p = parseInputSheet(v, 2, 1);
+    expect(p.rows.map((r) => r.row)).toEqual([3, 5]);
+  });
+});

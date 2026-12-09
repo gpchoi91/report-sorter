@@ -22,7 +22,19 @@ export function enrollRecipients(entries: IEnrollEntry[], homerooms: IHomeroom[]
   const add = (name: string, email: string | undefined, entry: IEnrollEntry, why: string): void => {
     const n = name.replace(/\(.*\)/g, '').trim();
     if (!n) return;
-    const k = keyOf(n, email);
+    let k = keyOf(n, email);
+    if (!byKey[k]) {
+      // 같은 선생님이 담임(이메일)·교과(이름)로 따로 걸리면 한 분으로 합친다(이메일이 서로 다르면 동명이인이라 따로)
+      const em = (email || '').trim().toLowerCase();
+      const same = out.filter((r) => sameTeacher(n, r.name) && (!em || !r.email || r.email.trim().toLowerCase() === em));
+      if (same.length === 1) {
+        const r = same[0];
+        if (!r.email && email) r.email = email;
+        k = keyOf(r.name, r.email);
+        byKey[k] = r;
+        byKey[keyOf(n, email)] = r;
+      }
+    }
     if (!byKey[k]) out.push((byKey[k] = { name: n, email, items: [] }));
     if (!byKey[k].items.some((x) => x.entry === entry && x.why === why)) byKey[k].items.push({ entry, why });
   };
