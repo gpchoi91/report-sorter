@@ -19,4 +19,9 @@ describe('끌어서 순서 바꾸기', () => {
     expect(dropIndex(mids, 40, 3)).toBe(2);
     expect(dropIndex([], 5, 0)).toBe(0);
   });
+  it('사라진 줄(Infinity)은 위 줄로 세지 않는다', () => {
+    expect(dropIndex([10, Infinity, 50], 60, 0)).toBe(1);
+    expect(dropIndex([10, 30, 50], 5, 1)).toBe(0);
+    expect(dropIndex([10, 30, 50], 40, 1)).toBe(1);
+  });
 });

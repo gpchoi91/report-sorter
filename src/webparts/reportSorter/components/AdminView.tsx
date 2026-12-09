@@ -773,7 +773,7 @@ function TabOrderTab(props: IProps): React.ReactElement {
           <div className={styles.panelTitle}>
             {cur.icon} {cur.title}
           </div>
-          <TabsEditor feature={cur.key} list={tabs[cur.key]} onChange={(list) => setTabs({ ...tabs, [cur.key]: list })} />
+          <TabsEditor key={cur.key} feature={cur.key} list={tabs[cur.key]} onChange={(list) => setTabs({ ...tabs, [cur.key]: list })} />
         </div>
       </div>
     </div>

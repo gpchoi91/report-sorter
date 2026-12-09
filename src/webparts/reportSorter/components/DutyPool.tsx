@@ -237,7 +237,7 @@ export function SourceEditor(p: {
               <span key={m} className={styles.selChip}>
                 {names[m.toLowerCase()] ? (
                   <>
-                    <b>{names[m.toLowerCase()]}</b> {m}
+                    <b>{names[m.toLowerCase()]}</b> <span className={styles.selMail}>{m}</span>
                   </>
                 ) : (
                   m

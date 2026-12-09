@@ -652,6 +652,7 @@ function SetupTab(p: IProps): React.ReactElement {
       <div className={styles.filterRow} style={{ marginTop: 10 }}>
         <PrimaryButton text={busy ? '저장 중...' : '저장'} disabled={busy || !dirty} onClick={save} />
         <DefaultButton text="되돌리기" disabled={busy || !dirty} onClick={() => setRows(init())} />
+        {dirty && !msg && <span className={styles.muted}>저장하지 않은 변경이 있습니다.</span>}
         {msg && <span className={msg.ok ? styles.okText : styles.badText}>{msg.text}</span>}
       </div>
     </div>
