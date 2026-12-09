@@ -96,6 +96,14 @@ export function slotDesc(settings: IAppSettings, kind: IDutyKind, slot: string):
 }
 
 /** 지도별 담당자(없으면 빈 목록 → 관리자만) */
+/** 자동 허락으로 처리한 요청의 '처리한 분' 칸 */
+export const AUTO_BY = '자동 허락';
+
+/** 이 지도에 자동 허락이 켜져 있나 */
+export function autoAcceptOn(settings: IAppSettings, kind: string): boolean {
+  return !!(settings.duty && settings.duty.autoAccept && settings.duty.autoAccept[kind]);
+}
+
 export function dutyManagers(settings: IAppSettings, kind: string): IPerson[] {
   return (settings.duty && settings.duty.managers && settings.duty.managers[kind]) || [];
 }
@@ -456,9 +464,13 @@ type IReqDraft = Pick<IDutyRequest, 'kind' | 'date' | 'slot' | 'from' | 'to' | '
 function touched(r: IReqDraft): string[] {
   const out: string[] = [];
   const add = (name: string, date: string): void => {
-    // sameTeacher와 같은 기준: 괄호·'선생님'을 빼고 첫 낱말(예: '홍길동 영어' → 홍길동)
-    const n = name.replace(/\(.*\)|선생님/g, ' ').trim().split(/[\s,/·]+/)[0];
-    if (n && date) out.push(`${n}|${date}`);
+    // sameTeacher와 비슷하게: 괄호·'선생님'을 빼고, 붙여 쓴 전체 이름과 첫 낱말(예: '홍길동 영어' → 홍길동) 둘 다
+    const clean = name.replace(/\(.*\)|선생님/g, ' ').trim();
+    const first = clean.split(/[\s,/·]+/)[0];
+    const full = clean.replace(/\s/g, '');
+    if (!date) return;
+    if (full) out.push(`${full}|${date}`);
+    if (first && first !== full) out.push(`${first}|${date}`);
   };
   add(r.from, r.date);
   add(r.to, r.date);
@@ -612,7 +624,8 @@ export function decisionHtml(
   r: Pick<IDutyRequest, 'kind' | 'date' | 'slot' | 'from' | 'to' | 'swapDate'>,
   o: { accept: boolean; by: string; answer?: string; forTo?: boolean; appName: string; appLink?: string }
 ): string {
-  const title = o.accept ? '✅ <b>[지도 당번 변경 수락]</b>' : '↩️ <b>[지도 당번 변경 거절]</b>';
+  const auto = o.by === AUTO_BY;
+  const title = o.accept ? (auto ? '✅ <b>[지도 당번 변경 자동 허락]</b>' : '✅ <b>[지도 당번 변경 수락]</b>') : '↩️ <b>[지도 당번 변경 거절]</b>';
   const duty = `${esc(dayLabel(r.date))} ${esc(r.kind)} (${esc(r.slot)})`;
   let body: string;
   if (!o.accept) body = `${duty} 변경 요청이 받아들여지지 않아 당번은 그대로입니다.`;
@@ -626,10 +639,22 @@ export function decisionHtml(
       : `${duty} 당번을 ${esc(r.to)} 선생님이 대신 섭니다.`;
   return (
     `<p>${title}</p><p>${body}</p>` +
-    (o.answer ? `<p>담당 ${esc(o.by)} 선생님: ${nl(o.answer)}</p>` : `<p>처리: ${esc(o.by)} 선생님</p>`) +
+    (auto
+      ? `<p>${o.answer ? `${nl(o.answer)}<br/>` : ''}처리: 자동 허락(담당자 확인 없이 바로 반영)</p>`
+      : o.answer
+        ? `<p>담당 ${esc(o.by)} 선생님: ${nl(o.answer)}</p>`
+        : `<p>처리: ${esc(o.by)} 선생님</p>`) +
     linkLine(o.appName, o.appLink, '내 당번 보기') +
     FOOT
   );
+}
+
+/** 자동 허락으로 바뀐 내용을 담당자에게 참고로 */
+export function autoInfoHtml(r: Pick<IDutyRequest, 'kind' | 'date' | 'slot' | 'from' | 'to' | 'swapDate'>, o: { appName: string; appLink?: string }): string {
+  const what = r.swapDate
+    ? `${esc(r.from)} 선생님 ${esc(dayLabel(r.date))} (${esc(r.slot)}) ↔ ${esc(r.to)} 선생님 ${esc(dayLabel(r.swapDate))} 맞바꾸기`
+    : `${esc(dayLabel(r.date))} (${esc(r.slot)}) ${esc(r.from)} 선생님 대신 ${esc(r.to)} 선생님`;
+  return `<p>ℹ️ <b>[${esc(r.kind)} 변경 자동 허락]</b></p><p>${what}</p><p>자동 허락이 켜져 있어 담당자 확인 없이 당번표에 반영했습니다(참고용 안내).</p>${linkLine(o.appName, o.appLink, '변경 요청 보기')}${FOOT}`;
 }
 
 export interface INoticeLine {
@@ -1133,8 +1158,12 @@ export class DutyStore {
   }
 
   public async load(): Promise<IDutyBook | undefined> {
-    await Promise.all(DUTY_KINDS.map((k) => this.parts[k.key].load()));
-    return this.merge();
+    // 한 파일이 실패해도 읽은 것끼리는 합쳐 두고(반쯤 섞인 상태 방지), 오류는 알린다
+    const res = await Promise.all(DUTY_KINDS.map((k) => this.parts[k.key].load().then(() => undefined, (e: unknown) => e)));
+    const book = this.merge();
+    const bad = res.find((e) => e !== undefined);
+    if (bad) throw bad;
+    return book;
   }
 
   /** 1.40까지의 합친 파일이 있으면 그 내용(나눠 옮기기용) */

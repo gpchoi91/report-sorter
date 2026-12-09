@@ -18,6 +18,7 @@ import {
   PrimaryButton,
   Spinner,
   SpinnerSize,
+  Toggle,
   TextField
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
@@ -72,7 +73,10 @@ import {
   weekdays,
   overlappingRequests,
   requestStillValid,
-  doubleBooked
+  doubleBooked,
+  AUTO_BY,
+  autoAcceptOn,
+  autoInfoHtml
 } from '../services/duty';
 import { buildMonthSheet } from '../services/dutyBook';
 import { DutyFilesMaker, DutyOpenLink } from './DutyFiles';
@@ -561,7 +565,8 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
   const theirs = to ? dutiesOf(ctx.book.days, to, ctx.today).filter((d) => d.kind === duty.kind && d.date !== duty.date) : [];
   // 요청 채팅은 이 지도 담당자에게만(관리자에게는 보내지 않음). 담당자가 없으면 채팅 없이 기록만
   const receivers: IPerson[] = dutyManagers(ctx.data.settings, duty.kind.key);
-  useFreshRequests(ctx);
+  const fresh = useFreshRequests(ctx);
+  const auto = mode === 'pick' && autoAcceptOn(ctx.data.settings, duty.kind.key);
   // 같은 선생님·같은 날을 건드리는, 처리 기다리는 다른 요청(예: B→A 맞바꾸기 대기 중에 C도 A의 같은 날을 요청)
   const overlap =
     mode === 'pick' && to
@@ -597,6 +602,40 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
         answer: ''
       });
       audit('duty', '변경 요청');
+      // 자동 허락: 바꿀 선생님을 정한 요청은 바로 반영(같은 날 두 자리가 되거나 칸이 바뀌었으면 담당자 확인으로 넘김)
+      let autoNote = '';
+      if (auto) {
+        const cur = ctx.store.book || ctx.book;
+        const dbl = doubleBooked(r, cur.days, r.to);
+        if (dbl.length) autoNote = ` ${dbl.join(' ')} 그래서 자동 허락하지 않고 담당자 확인을 기다립니다.`;
+        else
+          try {
+            const done = await ctx.store.accept(r, AUTO_BY, now(), '');
+            audit('duty', '변경 자동 허락');
+            const after = await afterAccept(ctx, done, AUTO_BY);
+            const failed2 = after.failed.slice();
+            const o = { accept: true, by: AUTO_BY, appName: ctx.appName, appLink: ctx.link };
+            const sends: { name: string; email?: string; html: string }[] = [
+              { name: done.to, email: done.toEmail, html: decisionHtml(done, { ...o, forTo: true }) },
+              ...receivers.map((m) => ({ name: m.name, email: m.email, html: autoInfoHtml(done, o) }))
+            ];
+            for (const t of sends) {
+              try {
+                await ctx.chat(t.name, t.email || undefined, t.html);
+              } catch {
+                failed2.push(t.name);
+              }
+            }
+            p.onDone(
+              `자동 허락되어 당번표에 바로 반영했습니다(${howText(done)}). ${done.to} 선생님${receivers.length ? '과 담당자' : ''}께 채팅으로 알렸습니다.` +
+                after.text +
+                (failed2.length ? ` (채팅을 못 보낸 분: ${failed2.join(', ')}. 직접 알려 주세요)` : '')
+            );
+            return;
+          } catch (e) {
+            autoNote = ` 자동 허락하지 못했습니다(${(e as Error).message}). 담당자 확인을 기다립니다.`;
+          }
+      }
       const html = requestHtml(r, { appName: ctx.appName, appLink: ctx.link });
       const failed: string[] = [];
       for (const m of receivers) {
@@ -610,6 +649,7 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
         (receivers.length
           ? `변경 요청을 보냈습니다. ${receivers.map((m) => m.name).join(', ')} 선생님이 확인하면 결과를 채팅으로 알려 드립니다.`
           : `변경 요청을 기록했습니다. ${duty.kind.name} 담당자가 아직 정해지지 않아 채팅은 보내지 않았습니다. 처리되면 결과를 채팅으로 알려 드립니다.`) +
+          autoNote +
           (failed.length ? ` (채팅을 못 보낸 분: ${failed.join(', ')}. 직접 알려 주세요)` : '')
       );
     } catch (e) {
@@ -652,7 +692,7 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
             <Dropdown
               label="맞바꿀 날짜"
               selectedKey={swap}
-              options={[{ key: '', text: '맞바꾸지 않음(대신 서 주심)' }, ...theirs.map((d) => ({ key: d.date, text: `${dayLabel(d.date)} ${d.slot}${busyDay(d.date) ? ' ⏳대기' : ''}` }))]}
+              options={[{ key: '', text: '맞바꾸지 않음(대신 서 주심)' }, ...theirs.map((d) => ({ key: d.date, text: `${dayLabel(d.date)} ${d.slot}${busyDay(d.date) ? ' ⏳ 요청 대기' : ''}` }))]}
               onChange={(_, o) => setSwap(o ? String(o.key) : '')}
             />
           )}
@@ -663,19 +703,24 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
           )}
           {overlap.length > 0 && (
             <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-              <b>먼저 온 다른 요청과 겹칩니다.</b>
+              <b>처리를 기다리는 다른 요청과 겹칩니다.</b>
               <ul className={styles.overlapList}>
                 {overlap.map((x) => (
                   <li key={x.id}>{overlapText(x)}</li>
                 ))}
               </ul>
-              보낼 수는 있지만, 담당자가 먼저 처리한 요청대로 당번표가 바뀝니다. 그러면 이 요청은 자동 거절되고 채팅으로 알려 드립니다.
+              보낼 수는 있지만, 먼저 처리된 요청대로 당번표가 바뀝니다. 그 때문에 이 요청을 처리할 수 없게 되면 자동 거절되고 채팅으로 알려 드립니다.
             </MessageBar>
           )}
           <p className={styles.muted}>바꿀 선생님과 먼저 이야기해 두시면 담당자가 빨리 처리할 수 있습니다.</p>
         </>
       )}
       <TextField label="사유(선택)" multiline rows={2} value={reason} onChange={(_, v) => setReason(v || '')} />
+      {auto && (
+        <MessageBar messageBarType={MessageBarType.info} isMultiline>
+          이 지도는 <b>자동 허락</b>이 켜져 있어, 보내면 담당자 확인 없이 바로 당번표에 반영되고 바꿀 선생님께 채팅이 갑니다.
+        </MessageBar>
+      )}
       {receivers.length ? (
         <p className={styles.muted}>
           요청은 {duty.kind.name} 담당자 {receivers.map((m) => m.name).join(', ')} 선생님께만 1:1 채팅으로 갑니다.
@@ -687,7 +732,11 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
       )}
       {err && <MessageBar messageBarType={MessageBarType.error}>{err}</MessageBar>}
       <DialogFooter>
-        <PrimaryButton text={busy ? '보내는 중...' : '요청 보내기'} disabled={busy} onClick={submit} />
+        <PrimaryButton
+          text={busy ? '보내는 중...' : !fresh ? '최신 요청 확인 중...' : auto ? '바로 바꾸기' : '요청 보내기'}
+          disabled={busy || !fresh}
+          onClick={submit}
+        />
         <DefaultButton text="닫기" onClick={p.onDismiss} />
       </DialogFooter>
     </Dialog>
@@ -830,6 +879,7 @@ function RequestsTab(ctx: ICtx): React.ReactElement {
           {msg.text}
         </MessageBar>
       )}
+      <AutoAcceptToggle ctx={ctx} kind={kind} />
       <div className={styles.section}>
         <h3 className={styles.h3}>{kind.icon} {kind.name} 처리할 요청 {pending.length > 0 && <span className={styles.countPill}>{pending.length}</span>}</h3>
         {!pending.length && <p className={styles.muted}>{kind.short} 처리할 변경 요청이 없습니다.</p>}
@@ -929,20 +979,109 @@ function RequestsTab(ctx: ICtx): React.ReactElement {
   );
 }
 
-const AUTO_REJECT = '당번표가 바뀌어(먼저 처리된 다른 요청 등) 이 요청은 처리할 수 없게 되었습니다. 필요하면 당번표를 확인하고 다시 요청해 주세요.';
+const AUTO_REJECT = '먼저 처리된 다른 요청 때문에 당번표가 바뀌어 이 요청은 처리할 수 없게 되었습니다. 필요하면 당번표를 확인하고 다시 요청해 주세요.';
 
 /** 요청 창·처리 창을 열 때 엑셀의 최신 요청·당번표를 다시 읽는다(화면을 오래 열어 둔 사이 들어온 요청도 겹침 안내에 넣기) */
-function useFreshRequests(ctx: ICtx): void {
+function useFreshRequests(ctx: ICtx): boolean {
+  const [ready, setReady] = React.useState(false);
   React.useEffect(() => {
     let live = true;
-    ctx.store
-      .load()
-      .then(() => live && ctx.refresh())
-      .catch(() => undefined);
+    // 다 읽을 때까지 보내기·수락 단추를 잠근다(읽기가 쓰기 뒤에 끝나 화면이 되돌아가는 일 방지). 실패해도 지금 화면으로 진행
+    const done = (): void => {
+      if (!live) return;
+      ctx.refresh();
+      setReady(true);
+    };
+    ctx.store.load().then(done, done);
     return () => {
       live = false;
     };
   }, []);
+  return ready;
+}
+
+/**
+ * 수락(담당자·자동 허락) 뒤 공통: 예약 알림 다시 걸기, 이번 수락으로 처리할 수 없게 된 겹치는 대기 요청 자동 거절·알림
+ */
+async function afterAccept(ctx: ICtx, done: IDutyRequest, byName: string): Promise<{ text: string; failed: string[]; ok: boolean }> {
+  let text = '';
+  const failed: string[] = [];
+  let ok = true;
+  const kind = kindOf(done.kind);
+  if (kind) {
+    try {
+      const n = await ctx.reschedule(kind, done.swapDate ? [done.date, done.swapDate] : [done.date]);
+      if (n) text += ` 예약 알림 ${n}건도 바뀐 당번대로 다시 걸었습니다.`;
+    } catch (e) {
+      text += ` 예약 알림을 다시 걸지 못했습니다(${(e as Error).message}). 안내 보내기 탭에서 다시 예약해 주세요.`;
+      ok = false;
+    }
+  }
+  const cur = ctx.store.book || ctx.book;
+  const stale = overlappingRequests(done, cur.requests).filter((x) => !requestStillValid(x, cur.days));
+  let n = 0;
+  const autoFailed: string[] = [];
+  for (const x of stale) {
+    try {
+      const y = await ctx.store.reject(x, byName, now(), AUTO_REJECT);
+      n++;
+      try {
+        await ctx.chat(y.from, y.fromEmail || undefined, decisionHtml(y, { accept: false, by: byName, answer: AUTO_REJECT, appName: ctx.appName, appLink: ctx.link }));
+      } catch {
+        failed.push(y.from);
+      }
+    } catch {
+      // 이미 처리됐거나 연결 오류: 목록에 남아 있으니 담당자가 직접 거절
+      autoFailed.push(x.from);
+    }
+  }
+  if (n) text += ` 겹치던 요청 ${n}건은 당번표가 바뀌어 처리할 수 없어 자동 거절했습니다.`;
+  if (autoFailed.length) {
+    text += ` 자동 거절하지 못한 요청(${autoFailed.join(', ')} 선생님)은 담당자가 목록에서 직접 거절해야 합니다.`;
+    ok = false;
+  }
+  return { text, failed, ok };
+}
+
+/** 지도별 자동 허락 켜기·끄기(담당자·관리자) */
+function AutoAcceptToggle(p: { ctx: ICtx; kind: IDutyKind }): React.ReactElement {
+  const { ctx, kind } = p;
+  const on = autoAcceptOn(ctx.data.settings, kind.key);
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState<string | undefined>();
+  const save = async (v: boolean): Promise<void> => {
+    setBusy(true);
+    setErr(undefined);
+    try {
+      const s = ctx.data.settings;
+      const duty = { ...(s.duty || {}), autoAccept: { ...((s.duty && s.duty.autoAccept) || {}), [kind.key]: v } };
+      ctx.onSettings(await saveSettingsAs(ctx.graph, ctx.data, { ...s, duty }, 'duty.autoAccept', ctx.myName));
+      audit('duty', v ? '자동 허락 켬' : '자동 허락 끔');
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className={styles.section}>
+      <Toggle
+        label={`${kind.icon} ${kind.short} 자동 허락`}
+        inlineLabel
+        checked={on}
+        disabled={busy}
+        onText="켜짐"
+        offText="꺼짐"
+        onChange={(_, v) => void save(!!v)}
+      />
+      <p className={styles.muted} style={{ margin: '2px 0 0' }}>
+        {on
+          ? '바꿀 선생님을 정한 요청은 담당자 확인 없이 바로 당번표에 반영하고, 바꿀 선생님과 담당자께 채팅으로 알립니다. 담당자에게 맡긴 요청, 같은 날 두 자리가 되는 요청은 지금처럼 여기서 처리합니다.'
+          : '켜면 바꿀 선생님을 정한 요청은 담당자 확인 없이 바로 반영됩니다.'}
+      </p>
+      {err && <MessageBar messageBarType={MessageBarType.error}>{err}</MessageBar>}
+    </div>
+  );
 }
 
 function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismiss: () => void; onDone: (m: { ok: boolean; text: string }) => void }): React.ReactElement {
@@ -957,7 +1096,7 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
   const doubles = accept && to ? doubleBooked(r, ctx.book.days, to) : [];
   // 담당자에게 맡긴 요청은 담당자가 고른 선생님 기준으로 본다
   const others = overlappingRequests({ ...r, to }, ctx.book.requests);
-  useFreshRequests(ctx);
+  const fresh = useFreshRequests(ctx);
   const go = async (): Promise<void> => {
     if (accept && !to) {
       setErr('대신 설 선생님을 골라 주세요.');
@@ -974,42 +1113,8 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
         done = await ctx.store.reject(r, ctx.myName, now(), answer.trim());
       }
       audit('duty', accept ? '변경 수락' : '변경 거절');
-      // 예약 알림이 걸려 있으면 바뀐 당번대로 다시 건다
-      let re = '';
-      const kind = kindOf(done.kind);
-      if (accept && kind) {
-        try {
-          const n = await ctx.reschedule(kind, done.swapDate ? [done.date, done.swapDate] : [done.date]);
-          if (n) re = ` 예약 알림 ${n}건도 바뀐 당번대로 다시 걸었습니다.`;
-        } catch (e) {
-          re = ` 예약 알림을 다시 걸지 못했습니다(${(e as Error).message}). 안내 보내기 탭에서 다시 예약해 주세요.`;
-        }
-      }
-      const failed: string[] = [];
-      // 이번 수락으로 처리할 수 없게 된 겹치는 대기 요청은 자동으로 거절하고 요청한 분께 알린다
-      let auto = '';
-      const autoFailed: string[] = [];
-      if (accept) {
-        const cur = ctx.store.book || ctx.book;
-        const stale = overlappingRequests(done, cur.requests).filter((x) => !requestStillValid(x, cur.days));
-        let n = 0;
-        for (const x of stale) {
-          try {
-            const y = await ctx.store.reject(x, ctx.myName, now(), AUTO_REJECT);
-            n++;
-            try {
-              await ctx.chat(y.from, y.fromEmail || undefined, decisionHtml(y, { accept: false, by: ctx.myName, answer: AUTO_REJECT, appName: ctx.appName, appLink: ctx.link }));
-            } catch {
-              failed.push(y.from);
-            }
-          } catch {
-            // 이미 처리됐거나 연결 오류: 목록에 남아 있으니 담당자가 직접 거절
-            autoFailed.push(x.from);
-          }
-        }
-        if (n) auto = ` 겹치던 요청 ${n}건은 당번표가 바뀌어 처리할 수 없어 자동 거절했습니다.`;
-        if (autoFailed.length) auto += ` 자동 거절하지 못한 요청(${autoFailed.join(', ')} 선생님)은 목록에서 직접 거절해 주세요.`;
-      }
+      const after = accept ? await afterAccept(ctx, done, ctx.myName) : { text: '', failed: [], ok: true };
+      const failed: string[] = after.failed.slice();
       if (notify) {
         const o = { accept, by: ctx.myName, answer: answer.trim(), appName: ctx.appName, appLink: ctx.link };
         const targets: { name: string; email?: string; html: string }[] = [{ name: done.from, email: done.fromEmail, html: decisionHtml(done, o) }];
@@ -1023,11 +1128,10 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
         }
       }
       p.onDone({
-        ok: !failed.length && !autoFailed.length,
+        ok: !failed.length && after.ok,
         text:
           (accept ? `수락했습니다. 당번표를 바꿨습니다(${dayLabel(done.date)} ${done.slot}: ${done.from} → ${done.to}).` : '거절했습니다. 당번은 그대로입니다.') +
-          re +
-          auto +
+          after.text +
           (failed.length ? ` 채팅을 못 보낸 분: ${failed.join(', ')}(직접 알려 주세요)` : notify ? ' 결과를 채팅으로 알렸습니다.' : '')
       });
     } catch (e) {
@@ -1086,7 +1190,7 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
       ))}
       {accept && stillValid && others.length > 0 && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-          같은 날을 건드리는 다른 요청이 {others.length}건 있습니다. 수락하면 처리할 수 없게 되는 요청은 자동 거절하고 알립니다.
+          같은 날짜가 겹치는 다른 요청이 {others.length}건 있습니다. 수락하면 처리할 수 없게 되는 요청은 자동 거절하고 알립니다.
         </MessageBar>
       )}
       {!accept && <p style={{ fontSize: 13 }}>당번표는 그대로 두고, 요청한 선생님께 거절했다고 알립니다.</p>}
@@ -1094,7 +1198,11 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
       <Checkbox label="요청한 선생님(과 바뀌는 선생님)께 채팅으로 알리기" checked={notify} onChange={(_, c) => setNotify(!!c)} styles={{ root: { marginTop: 8 } }} />
       {err && <MessageBar messageBarType={MessageBarType.error}>{err}</MessageBar>}
       <DialogFooter>
-        <PrimaryButton text={busy ? '처리 중...' : accept ? '수락' : '거절'} disabled={busy || (accept && !stillValid)} onClick={go} />
+        <PrimaryButton
+          text={busy ? '처리 중...' : !fresh ? '최신 요청 확인 중...' : accept ? '수락' : '거절'}
+          disabled={busy || !fresh || (accept && !stillValid)}
+          onClick={go}
+        />
         <DefaultButton text="닫기" onClick={p.onDismiss} />
       </DialogFooter>
     </Dialog>

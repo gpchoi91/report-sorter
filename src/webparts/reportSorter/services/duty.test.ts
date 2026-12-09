@@ -1,4 +1,8 @@
 import {
+  AUTO_BY,
+  autoAcceptOn,
+  autoInfoHtml,
+  decisionHtml,
   doubleBooked,
   IDutyDay,
   IDutyRequest,
@@ -255,5 +259,25 @@ describe('겹침 판정 예외', () => {
   it('담당자에게 맡긴 요청(바꿀 선생님 없음)은 요청한 분의 그날만 본다', () => {
     expect(overlappingRequests({ ...base, to: '', swapDate: '', from: 'A', date: '2026-12-17' }, [pend({})])).toHaveLength(1);
     expect(overlappingRequests({ ...base, to: '', swapDate: '', from: 'D', date: '2026-12-18' }, [pend({})])).toEqual([]);
+  });
+});
+
+describe('자동 허락', () => {
+  const r = { kind: '아침 정문지도', date: '2026-12-15', slot: '정문', from: 'B', to: 'A', swapDate: '2026-12-17' };
+  it('지도별로 켜고 끈다', () => {
+    expect(autoAcceptOn({ duty: { autoAccept: { gate: true } } } as never, 'gate')).toBe(true);
+    expect(autoAcceptOn({ duty: { autoAccept: { gate: true } } } as never, 'lunch')).toBe(false);
+    expect(autoAcceptOn({} as never, 'gate')).toBe(false);
+  });
+  it('자동 허락 채팅은 제목과 처리 줄이 다르다', () => {
+    const h = decisionHtml(r, { accept: true, by: AUTO_BY, forTo: true, appName: '앱' });
+    expect(h).toMatch(/자동 허락\]/);
+    expect(h).toMatch(/담당자 확인 없이/);
+    expect(h).not.toMatch(/자동 허락 선생님/);
+    expect(autoInfoHtml(r, { appName: '앱' })).toMatch(/맞바꾸기/);
+  });
+  it('띄어 쓴 이름과 붙여 쓴 이름도 같은 분으로 본다', () => {
+    const pend = { row: 0, id: 'p', at: '', fromEmail: '', toEmail: '', reason: '', status: '대기', by: '', byAt: '', answer: '', ...r, to: '김철수' } as IDutyRequest;
+    expect(overlappingRequests({ ...r, from: 'C', date: '2026-12-16', to: '김 철수' }, [pend])).toHaveLength(1);
   });
 });

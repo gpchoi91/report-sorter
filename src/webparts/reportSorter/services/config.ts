@@ -144,6 +144,8 @@ export interface IAppSettings {
     offDays?: { [date: string]: string };
     /** 지도마다 들어가는 선생님(관리 › 지도 당번 선생님): 그룹 + 더한 분 − 뺀 분. 저장하면 그 지도 당번표 엑셀 '선생님' 시트에 반영 */
     pool?: { [kind: string]: ITeacherSource };
+    /** 자동 허락(지도별): 켜면 바꿀 선생님을 정한 변경 요청은 담당자 확인 없이 바로 당번표에 반영하고 채팅으로 알린다 */
+    autoAccept?: { [kind: string]: boolean };
   };
   /** 특별실 예약: 특별실 목록(번호·이름·설명), 하루 교시 수 */
   rooms?: { list: { id: string; name: string; desc?: string }[]; periods?: number };
