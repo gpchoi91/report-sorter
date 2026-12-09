@@ -373,6 +373,41 @@ export class Graph {
     });
   }
 
+  /**
+   * 표의 한 줄(0부터, 머리글 제외)에서 칸 하나만 고친다. 다른 칸(링크 수식 등)은 건드리지 않는다.
+   * 읽은 뒤 누가 줄을 정렬·삭제했을 수 있으니, 쓰기 직전에 그 줄을 다시 읽어 check가 참일 때만 쓴다.
+   * 쓰면 true, 줄이 달라져 있으면 false.
+   */
+  public async setTableCell(
+    driveId: string,
+    itemId: string,
+    table: string,
+    index: number,
+    col: number,
+    value: string,
+    check: (values: (string | number)[]) => boolean
+  ): Promise<boolean> {
+    const base = `/drives/${driveId}/items/${itemId}/workbook`;
+    const r = await this.call<{ address: string; values: (string | number)[][] }>(
+      'GET',
+      `${base}/tables/${encodeURIComponent(table)}/rows/itemAt(index=${index})/range?$select=address,values`
+    );
+    if (!r || !r.values || !r.values[0] || !check(r.values[0])) return false;
+    // '참여기록'!A5:K5 → 시트 이름, 첫 열, 행
+    const m = /^(.*)!\$?([A-Z]+)\$?(\d+)/.exec(r.address || '');
+    if (!m) return false;
+    const sheet = m[1].replace(/^'|'$/g, '').replace(/''/g, "'");
+    const colNum = (letters: string): number => letters.split('').reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0);
+    const colName = (n: number): string => {
+      let out = '';
+      for (let x = n; x > 0; x = Math.floor((x - 1) / 26)) out = String.fromCharCode(65 + ((x - 1) % 26)) + out;
+      return out;
+    };
+    const addr = `${colName(colNum(m[2]) + col)}${m[3]}`;
+    await this.call('PATCH', `${base}/worksheets/${encodeURIComponent(sheet)}/range(address='${addr}')`, { values: [[value]] });
+    return true;
+  }
+
   /** 표의 열 이름들(순서대로) */
   public async tableColumns(driveId: string, itemId: string, table: string): Promise<string[]> {
     const r = await this.call<{ value: { name: string }[] }>(

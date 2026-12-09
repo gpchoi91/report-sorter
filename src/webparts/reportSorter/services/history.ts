@@ -13,6 +13,8 @@ export interface IUploadHistory {
     teacher?: string;
     uploaded: number;
     students: number;
+    /** 활동 참여·보고서 미제출 학생 수 */
+    missing?: number;
     folderUrl?: string;
     notified: boolean | 'self';
     errors: number;
@@ -42,6 +44,7 @@ export function addHistory(user: string, year: number, activity: string, results
       teacher: r.teacher,
       uploaded: r.uploaded,
       students: r.students.length,
+      missing: (r.missing || []).length || undefined,
       folderUrl: r.folderUrl,
       notified: r.notified,
       errors: r.errors.length

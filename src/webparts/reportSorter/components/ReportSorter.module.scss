@@ -220,7 +220,7 @@
   th:not(:first-child), td:not(:first-child) { text-align: center; }
   th:not(:first-child) { min-width: 64px; white-space: normal; word-break: keep-all; }
   td.yes { color: var(--rs-ok); font-weight: 600; }
-  td.no { color: var(--rs-muted); background: var(--rs-bad-soft); }
+  td.no { color: var(--rs-muted); }
   tfoot td { font-weight: 600; background: var(--rs-sub); }
   .sticky { position: sticky; left: 0; background: var(--rs-card); white-space: nowrap; z-index: 1; }
   th.sticky, tfoot .sticky { background: var(--rs-sub); }
@@ -1776,3 +1776,41 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   :where(.table tbody tr:hover) > td { background: rgba(91, 95, 199, .1); }
   :where(.dark .table tbody tr:hover) > td { background: rgba(160, 165, 255, .12); }
 }
+/* 활동 참여·보고서 미제출 */
+.missBox {
+  margin-top: 12px; border: 1px solid var(--rs-border); border-radius: var(--rs-radius-sm);
+  background: var(--rs-card); padding: 10px 12px;
+}
+.missHead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 600; }
+.missCount {
+  display: inline-block; padding: 1px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  background: var(--rs-warn-soft); color: var(--rs-warn);
+}
+.missGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-top: 8px; }
+.rosterGrid { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.rosterBtn {
+  border: 1px solid var(--rs-border); border-radius: 999px; background: var(--rs-card); color: var(--rs-text);
+  font: inherit; font-size: 13px; padding: 4px 10px; cursor: pointer; white-space: nowrap;
+  &:hover:not(:disabled), &:focus-visible { border-color: var(--rs-warn); outline: none; }
+  &.rosterOn { background: var(--rs-warn-soft); border-color: var(--rs-warn); color: var(--rs-warn); font-weight: 600; }
+  &.rosterDone { background: var(--rs-ok-soft); border-color: transparent; color: var(--rs-ok); cursor: default; }
+  &:disabled:not(.rosterDone) { opacity: .5; cursor: default; }
+}
+.missChip { background: var(--rs-warn-soft) !important; color: var(--rs-warn) !important; }
+.matrix td.miss { background: var(--rs-warn-soft); padding: 2px 4px; }
+.missCell {
+  border: 0; background: transparent; color: var(--rs-warn); font: inherit; font-size: 13px; font-weight: 600;
+  white-space: nowrap; cursor: pointer; padding: 6px 8px; min-height: 32px; border-radius: 6px;
+  text-decoration: underline dotted; text-underline-offset: 3px;
+  &:hover, &:focus-visible { background: var(--rs-card); outline: 1px solid var(--rs-warn); }
+}
+.resultList { margin: 0; padding-left: 18px; li { margin: 2px 0; } }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--rs-muted); margin: 4px 0 8px; }
+.legend span::before {
+  content: ''; display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: -1px;
+}
+.legend .lgYes::before { background: var(--rs-ok-soft); border: 1px solid var(--rs-ok); }
+.legend .lgMiss::before { background: var(--rs-warn-soft); border: 1px solid var(--rs-warn); }
+.legend .lgNo::before { background: transparent; border: 1px solid var(--rs-border); }
+.copyLinks { display: inline-flex; flex-wrap: wrap; gap: 4px 14px; }
+.segment button { white-space: nowrap; }

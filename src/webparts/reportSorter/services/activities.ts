@@ -1,7 +1,8 @@
-import { Graph, IDriveItem } from './graph';
+import { Graph, IDriveItem, getAllPages } from './graph';
 import { classFolderPath } from './classFolder';
 import { IHomeroom, toClassCode, yearFolderName } from './classify';
-import { LOG_COLUMNS, cellLink, cellText, loadWorkbook } from './excelSplit';
+import { LOG_COLUMNS, LOG_TABLE, cellLink, cellText, loadWorkbook } from './excelSplit';
+import { STATUS_CANCELED, logKind } from './participants';
 
 /** 학년도 폴더 아래 모든 반의 활동 폴더 이름을 모은다(활동명 자동완성용) */
 export async function listActivityNames(graph: Graph, driveId: string, root: string, year: number): Promise<string[]> {
@@ -37,6 +38,8 @@ export interface ILogRow {
   description: string;
   areas: string;
   remark: string;
+  /** '제출 상태'(예전 기록은 빈 칸 = 제출) */
+  status: string;
 }
 
 /** 학년반 폴더의 참여기록 엑셀을 읽는다(없으면 빈 배열) */
@@ -68,8 +71,47 @@ export async function readLog(graph: Graph, driveId: string, root: string, year:
       url: col[6] > 0 ? cellLink(row.getCell(col[6]).value) : '',
       description: get(col[7]),
       areas: get(col[8]),
-      remark: get(col[9])
+      remark: get(col[9]),
+      status: get(col[10])
     });
   }
   return rows;
+}
+
+/**
+ * 잘못 표시한 '미제출(활동 참여)'을 취소한다(담임 현황표, 올린 선생님의 결과 화면).
+ * 줄을 지우지 않고 '제출 상태' 칸만 '미제출 표시 취소'로 바꿔 기록은 남긴다. 바꾼 줄 수를 돌려준다.
+ */
+export async function cancelNotSubmitted(
+  graph: Graph,
+  driveId: string,
+  root: string,
+  year: number,
+  hr: IHomeroom,
+  studentIds: string[],
+  activity: string
+): Promise<number> {
+  const code = toClassCode(hr.grade, hr.cls);
+  const item = await graph.getItemByPath(driveId, `${await classFolderPath(graph, driveId, root, year, hr)}/${code} 참여기록.xlsx`);
+  if (!item) return 0;
+  const cols = await graph.tableColumns(driveId, item.id, LOG_TABLE);
+  const ci = (n: string): number => cols.indexOf(n);
+  const stCol = ci('제출 상태');
+  if (stCol < 0) return 0;
+  const rows = await getAllPages<{ index?: number; values: (string | number)[][] }>(
+    graph,
+    `/drives/${driveId}/items/${item.id}/workbook/tables/${encodeURIComponent(LOG_TABLE)}/rows?$select=index,values`
+  );
+  const want = new Set(studentIds.map((x) => x.replace(/\D/g, '')));
+  const get = (v: (string | number)[], name: string): string => String(v[ci(name)] === undefined ? '' : v[ci(name)]).trim();
+  const match = (v: (string | number)[]): boolean =>
+    want.has(get(v, '학번').replace(/\D/g, '')) && get(v, '활동명') === activity.trim() && logKind(get(v, '제출 상태')) === 'missing';
+  let n = 0;
+  for (let i = 0; i < rows.value.length; i++) {
+    const v = (rows.value[i].values && rows.value[i].values[0]) || [];
+    if (!match(v)) continue;
+    const idx = rows.value[i].index;
+    if (await graph.setTableCell(driveId, item.id, LOG_TABLE, typeof idx === 'number' ? idx : i, stCol, STATUS_CANCELED, match)) n++;
+  }
+  return n;
 }
