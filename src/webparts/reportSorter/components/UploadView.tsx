@@ -19,7 +19,7 @@ import {
   resplitExcel,
   runPlan
 } from '../services/processor';
-import { listActivityNames } from '../services/activities';
+import { cancelNotSubmitted, listActivityNames } from '../services/activities';
 import { userGet, userSet } from '../services/store';
 import { IUploadHistory, addHistory, clearHistory, loadHistory, normalizeName, removeHistory, similarNames } from '../services/history';
 import { Steps } from './Steps';
@@ -324,7 +324,7 @@ function UploadFlow({
         offset += items.length;
         // 올린 원본을 그대로 백업
         setBusy(`원본 백업 중: ${act}`);
-        const backup = !b.files.length ? undefined : await backupOriginals(
+        const backup = b.files.length === 0 ? undefined : await backupOriginals(
           { graph, driveId: data.driveId, rootFolder: config.rootFolder, year, activity: act, me: data.me, onLog: (t, l) => onLog(`[${act}] ${t}`, l) },
           b.files.map((f) => ({ path: pathOf(f), data: () => f.arrayBuffer() })),
           () => {
@@ -362,6 +362,27 @@ function UploadFlow({
       { graph, homerooms: data.homerooms, me: data.me, note, appLink: featureLink(appLink, 'homeroom'), onLog, force: true },
       [{ activity: x.activity, meta: x.meta, results: [r] }]
     );
+    setResults((prev) => (prev ? prev.slice() : prev));
+  };
+
+  /** 결과 화면에서 이번에 적은 미제출 표시를 바로 취소(잘못 고른 경우) */
+  const cancelMissing = async (x: IActResult, r: IClassResult): Promise<void> => {
+    const list = r.missing || [];
+    if (!list.length) return;
+    if (!(await confirm(`${r.grade}학년 ${r.cls}반 [${x.activity}]의 미제출 표시 ${list.length}명(${list.join(', ')})을 취소할까요? 참여기록에는 '미제출 표시 취소'로 남습니다. 이미 보낸 채팅은 지워지지 않으니 필요하면 담임 선생님께 따로 알려 주세요.`, '표시 취소')))
+      return;
+    const hr = data.homerooms.find((h) => h.grade === r.grade && h.cls === r.cls);
+    if (!hr) return;
+    try {
+      const n = await cancelNotSubmitted(graph, data.driveId, config.rootFolder, year, hr, list.map((t) => t.split(' ')[0]), x.activity);
+      r.errors = r.errors.filter((e) => e.indexOf('미제출 취소') !== 0);
+      if (n) {
+        r.missingCanceled = list;
+        r.missing = [];
+      } else r.errors.push('미제출 취소: 참여기록에서 그 줄을 찾지 못했습니다.');
+    } catch (e) {
+      r.errors.push(`미제출 취소 실패: ${(e as Error).message}`);
+    }
     setResults((prev) => (prev ? prev.slice() : prev));
   };
 
@@ -420,7 +441,7 @@ function UploadFlow({
               <span className={styles.actDot} style={{ background: x.color }} />
               {x.activity}
             </h3>
-            <ResultTable results={x.results} notify={notify} onNotify={(r) => notifyOne(x, r)} />
+            <ResultTable results={x.results} notify={notify} onNotify={(r) => notifyOne(x, r)} onCancelMissing={(r) => cancelMissing(x, r)} />
             {x.backup && (
               <p className={styles.muted}>
                 🗄️ 원본 {x.backup.saved}개를 백업 폴더에 보관했습니다.{' '}
@@ -1089,12 +1110,15 @@ function notifyText(n: boolean | 'self', notify: boolean, skipped?: boolean): st
 function ResultTable({
   results,
   notify,
-  onNotify
+  onNotify,
+  onCancelMissing
 }: {
   results: IClassResult[];
   notify: boolean;
   /** 알림이 안 간 반에 지금 보내기 */
   onNotify?: (r: IClassResult) => Promise<void>;
+  /** 이번에 적은 미제출 표시 취소 */
+  onCancelMissing?: (r: IClassResult) => Promise<void>;
 }): React.ReactElement {
   const [sending, setSending] = React.useState<string | undefined>();
   return (
@@ -1124,12 +1148,31 @@ function ResultTable({
                 <td>
                   {r.students.length}명
                   {(r.missing || []).length > 0 && (
-                    <span className={styles.missCount} style={{ marginLeft: 6 }} title={(r.missing || []).join(', ')}>
-                      🙋 미제출 {(r.missing || []).length}명
-                    </span>
+                    <div style={{ marginTop: 2 }}>
+                      <span className={styles.missCount}>🙋 미제출 {(r.missing || []).length}명</span>{' '}
+                      <span className={styles.muted}>{(r.missing || []).join(', ')}</span>
+                      {onCancelMissing && (
+                        <button
+                          type="button"
+                          className={styles.pillBtn}
+                          disabled={!!sending}
+                          onClick={() => {
+                            setSending(`c${r.grade}-${r.cls}`);
+                            onCancelMissing(r)
+                              .catch(() => undefined)
+                              .finally(() => setSending(undefined));
+                          }}
+                        >
+                          {sending === `c${r.grade}-${r.cls}` ? '취소하는 중…' : '↩ 표시 취소'}
+                        </button>
+                      )}
+                    </div>
                   )}
+                  {(r.missingCanceled || []).length > 0 && <div className={styles.muted}>미제출 표시 {(r.missingCanceled || []).length}명을 취소했습니다.</div>}
                   {(r.missingSkipped || []).length > 0 && (
-                    <div className={styles.muted}>이미 보고서를 낸 {(r.missingSkipped || []).length}명은 미제출로 적지 않음</div>
+                    <div className={styles.muted}>
+                      이미 보고서를 냈거나 담임 선생님이 취소한 {(r.missingSkipped || []).length}명은 미제출로 적지 않음
+                    </div>
                   )}
                 </td>
                 <td>

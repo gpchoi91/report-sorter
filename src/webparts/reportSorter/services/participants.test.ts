@@ -76,8 +76,10 @@ describe('미제출 계산', () => {
     expect(isNotSubmitted('미제출(활동 참여)')).toBe(true);
     expect(isNotSubmitted('제출')).toBe(false);
     expect(isNotSubmitted('')).toBe(false);
-    expect(logKind('나중에 제출함')).toBe('ignore');
-    expect(logKind('표시 취소')).toBe('ignore');
+    expect(logKind('나중에 제출함(예전 미제출 기록)')).toBe('ignore');
+    expect(logKind('미제출 표시 취소')).toBe('ignore');
+    expect(logKind('제출 완료', 'a.hwp')).toBe('submitted');
+    expect(logKind('모름', '')).toBe('ignore');
     expect(logKind('미제출(활동 참여)')).toBe('missing');
   });
   it('학번 → 학년·반·번호', () => {

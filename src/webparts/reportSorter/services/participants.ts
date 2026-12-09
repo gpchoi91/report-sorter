@@ -8,16 +8,21 @@ import { IStudent, IStudentRef, findStudentRefs, toStudentId } from './classify'
 export const STATUS_SUBMITTED = '제출';
 export const STATUS_NOT_SUBMITTED = '미제출(활동 참여)';
 /** 미제출로 적혔던 학생이 나중에 보고서를 냄(그 학생의 '제출' 줄이 따로 있다) */
-export const STATUS_LATE = '나중에 제출함';
+export const STATUS_LATE = '나중에 제출함(예전 미제출 기록)';
 /** 잘못 표시해 취소한 미제출 */
-export const STATUS_CANCELED = '표시 취소';
+export const STATUS_CANCELED = '미제출 표시 취소';
 
-/** 참여기록 한 줄의 종류: 제출(예전 기록처럼 비어 있어도 제출) / 미제출 / 무시(나중에 제출함·표시 취소) */
-export function logKind(status: string | undefined): 'submitted' | 'missing' | 'ignore' {
+/**
+ * 참여기록 한 줄의 종류.
+ * - 빈 칸(예전 기록)·'제출' → 제출 / '나중에 제출함…'·'미제출 표시 취소' → 무시
+ * - 그 밖에 '미제출'이 들어 있으면 미제출, 모르는 말은 파일이 있으면 제출(엑셀에서 손으로 '제출 완료'처럼 고친 경우)
+ */
+export function logKind(status: string | undefined, fileName?: string): 'submitted' | 'missing' | 'ignore' {
   const t = (status || '').trim();
   if (!t || t === STATUS_SUBMITTED) return 'submitted';
-  if (t.indexOf('미제출') === 0) return 'missing';
-  return 'ignore';
+  if (t === STATUS_LATE || t === STATUS_CANCELED || t.indexOf('나중에 제출') === 0 || /표시 취소/.test(t)) return 'ignore';
+  if (/미제출/.test(t)) return 'missing';
+  return (fileName || '').trim() ? 'submitted' : 'ignore';
 }
 
 /** 참여기록 한 줄의 '제출 상태'가 미제출인가 */

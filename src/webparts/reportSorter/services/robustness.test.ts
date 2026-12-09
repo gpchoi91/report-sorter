@@ -16,6 +16,7 @@ import { chatSizeProblem } from './limits';
 import { mergeChanged } from './store';
 import { dateText, pickHeaderRow } from './excelSplit';
 import { pickClassFolder } from './classFolder';
+import { cancelNotSubmitted } from './activities';
 import { expandZip, isJunk, loadJSZip } from './zip';
 
 const roster: IStudent[] = [
@@ -316,8 +317,9 @@ describe('보고서 저장 흐름(runPlan)', () => {
       addTableRows: async (_d: string, _i: string, _t: string, rows: (string | number)[][]) => {
         added.push(rows);
       },
-      updateTableRow: async (_d: string, _i: string, _t: string, index: number, values: (string | number)[]) => {
-        patched.push({ index, values });
+      setTableCell: async (_d: string, _i: string, _t: string, index: number) => {
+        patched.push({ index, values: [] });
+        return true;
       }
     } as unknown as Graph;
     return { g, files, added, patched };
@@ -435,7 +437,7 @@ describe('보고서 저장 흐름(runPlan)', () => {
 
 describe('참여기록 제출 상태 이어 쓰기(appendLog)', () => {
   const COLS10 = ['학번', '이름', '활동명', '제출일시', '담당 교사', '파일 이름', '파일 링크', '활동 설명', '생기부 영역', '비고'];
-  const o = (g: Graph) => ({
+  const o = (g: Graph): Parameters<typeof appendLog>[0] => ({
     graph: g,
     driveId: 'd',
     rootFolder: 'R',
@@ -445,13 +447,15 @@ describe('참여기록 제출 상태 이어 쓰기(appendLog)', () => {
     me: { id: 'me', displayName: '나', userPrincipalName: 'me@x' },
     onLog: () => undefined
   });
-  function g2(existing: (string | number)[][], cols: string[]): { g: Graph; added: (string | number)[][][]; patched: { index: number; values: (string | number)[] }[]; colAdds: string[] } {
+  type Patch = { index: number; col: number; value: string };
+  function g2(existing: (string | number)[][], cols: string[]): { g: Graph; added: (string | number)[][][]; patched: Patch[]; colAdds: string[] } {
     const added: (string | number)[][][] = [];
-    const patched: { index: number; values: (string | number)[] }[] = [];
+    const patched: Patch[] = [];
     const colAdds: string[] = [];
     let c = cols.slice();
     const g = {
       getItemByPath: async () => ({ id: 'log', name: 'log', webUrl: 'u' }),
+      listChildren: async () => [],
       tableColumns: async () => c.slice(),
       addTableColumn: async (_d: string, _i: string, _t: string, n: string) => {
         colAdds.push(n);
@@ -461,8 +465,12 @@ describe('참여기록 제출 상태 이어 쓰기(appendLog)', () => {
       addTableRows: async (_d: string, _i: string, _t: string, rows: (string | number)[][]) => {
         added.push(rows);
       },
-      updateTableRow: async (_d: string, _i: string, _t: string, index: number, values: (string | number)[]) => {
-        patched.push({ index, values });
+      setTableCell: async (_d: string, _i: string, _t: string, index: number, col: number, value: string, check: (v: (string | number)[]) => boolean) => {
+        if (!check(existing[index])) return false;
+        patched.push({ index, col, value });
+        existing[index] = existing[index].slice();
+        existing[index][col] = value;
+        return true;
       }
     } as unknown as Graph;
     return { g, added, patched, colAdds };
@@ -489,13 +497,35 @@ describe('참여기록 제출 상태 이어 쓰기(appendLog)', () => {
     const r = await appendLog(o(f.g), 'p', '104', [row('10403', 'b.hwp', '제출')]);
     expect(r.added).toHaveLength(1);
     expect(r.lateFixed).toBe(1);
-    expect(f.patched).toEqual([{ index: 0, values: row('10403', '', '나중에 제출함') }]);
+    expect(f.patched).toEqual([{ index: 0, col: 10, value: '나중에 제출함(예전 미제출 기록)' }]);
   });
-  it('표시 취소·나중에 제출함 줄은 제출로 세지 않는다', async () => {
+  it('지난번에 정리하지 못한 미제출 줄도(이미 제출 줄이 있음) 다음 저장 때 고친다', async () => {
     const cols = [...COLS10, '제출 상태'];
-    const f = g2([row('10405', '', '표시 취소')], cols);
+    const f = g2([row('10403', '', '미제출(활동 참여)'), row('10403', 'b.hwp', '제출')], cols);
+    const r = await appendLog(o(f.g), 'p', '104', [row('10409', 'c.hwp', '제출')]);
+    expect(r.lateFixed).toBe(1);
+    expect(f.patched[0].index).toBe(0);
+  });
+  it('담임이 취소한 미제출은 같은 명단으로 다시 저장해도 다시 적지 않는다', async () => {
+    const cols = [...COLS10, '제출 상태'];
+    const f = g2([row('10405', '', '미제출 표시 취소')], cols);
     const r = await appendLog(o(f.g), 'p', '104', [row('10405', '', '미제출(활동 참여)')]);
+    expect(r.added).toHaveLength(0);
+    expect(r.canceled).toEqual(['10405']);
+  });
+  it('나중에 제출함 줄만 있는 학생도 제출로 세지 않고, 그 줄은 중복 검사에서 빠진다', async () => {
+    const cols = [...COLS10, '제출 상태'];
+    const f = g2([row('10406', '', '나중에 제출함(예전 미제출 기록)')], cols);
+    const r = await appendLog(o(f.g), 'p', '104', [row('10406', '', '미제출(활동 참여)')]);
     expect(r.added).toHaveLength(1);
+  });
+  it('담임 취소: 그 학생·활동의 미제출 칸만 바꾼다', async () => {
+    const cols = [...COLS10, '제출 상태'];
+    const f = g2([row('10401', 'a.hwp', '제출'), row('10402', '', '미제출(활동 참여)'), [...row('10402', '', '미제출(활동 참여)').slice(0, 2), '다른 활동', ...row('10402', '', '미제출(활동 참여)').slice(3)]], cols);
+    const n = await cancelNotSubmitted(f.g, 'd', 'R', 2026, { grade: 1, cls: 4, teacherName: '담임' }, ['10402'], '독서');
+    expect(n).toBe(1);
+    expect(f.patched).toEqual([{ index: 1, col: 10, value: '미제출 표시 취소' }]);
+    expect(await cancelNotSubmitted(f.g, 'd', 'R', 2026, { grade: 1, cls: 4, teacherName: '담임' }, ['10402'], '독서')).toBe(0);
   });
 });
 

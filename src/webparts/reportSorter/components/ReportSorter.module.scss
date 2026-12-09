@@ -217,7 +217,7 @@
   th:not(:first-child), td:not(:first-child) { text-align: center; }
   th:not(:first-child) { min-width: 64px; white-space: normal; word-break: keep-all; }
   td.yes { color: var(--rs-ok); font-weight: 600; }
-  td.no { color: var(--rs-muted); background: var(--rs-bad-soft); }
+  td.no { color: var(--rs-muted); }
   tfoot td { font-weight: 600; background: var(--rs-sub); }
   .sticky { position: sticky; left: 0; background: var(--rs-card); white-space: nowrap; z-index: 1; }
   th.sticky, tfoot .sticky { background: var(--rs-sub); }
@@ -1764,7 +1764,8 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .matrix td.miss { background: var(--rs-warn-soft); padding: 2px 4px; }
 .missCell {
   border: 0; background: transparent; color: var(--rs-warn); font: inherit; font-size: 13px; font-weight: 600;
-  white-space: nowrap; cursor: pointer; padding: 4px 6px; border-radius: 6px;
+  white-space: nowrap; cursor: pointer; padding: 6px 8px; min-height: 32px; border-radius: 6px;
+  text-decoration: underline dotted; text-underline-offset: 3px;
   &:hover, &:focus-visible { background: var(--rs-card); outline: 1px solid var(--rs-warn); }
 }
 .resultList { margin: 0; padding-left: 18px; li { margin: 2px 0; } }
@@ -1774,4 +1775,6 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 }
 .legend .lgYes::before { background: var(--rs-ok-soft); border: 1px solid var(--rs-ok); }
 .legend .lgMiss::before { background: var(--rs-warn-soft); border: 1px solid var(--rs-warn); }
-.legend .lgNo::before { background: var(--rs-bad-soft); border: 1px solid var(--rs-border); }
+.legend .lgNo::before { background: transparent; border: 1px solid var(--rs-border); }
+.copyLinks { display: inline-flex; flex-wrap: wrap; gap: 4px 14px; }
+.segment button { white-space: nowrap; }

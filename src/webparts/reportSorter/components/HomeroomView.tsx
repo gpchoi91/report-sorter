@@ -16,9 +16,8 @@ import { Graph, IDriveItem } from '../services/graph';
 import { IHomeroom, IStudent, classFolderName, currentSchoolYear, toClassCode, toStudentId, yearFolderName } from '../services/classify';
 import { ILogRow, cancelNotSubmitted, readLog } from '../services/activities';
 import { logKind } from '../services/participants';
-import { useConfirm } from './Confirm';
 import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab } from './Guide';
-import { copyText, useCopyFallback } from './Confirm';
+import { copyText, useConfirm, useCopyFallback } from './Confirm';
 import { buildZip } from '../services/zip';
 
 interface IProps {
@@ -298,7 +297,8 @@ function SubmissionMatrix({
     .sort((a, b) => a.num - b.num);
   const acts: string[] = [];
   rows.forEach((r) => {
-    if (acts.indexOf(r.activity) < 0) acts.push(r.activity);
+    // 취소·나중에 제출함 줄만 있는 활동은 열로 만들지 않는다
+    if (logKind(r.status, r.fileName) !== 'ignore' && acts.indexOf(r.activity) < 0) acts.push(r.activity);
   });
   if (!acts.length) return <MessageBar>아직 {year}학년도 참여기록이 없습니다.</MessageBar>;
 
@@ -308,7 +308,7 @@ function SubmissionMatrix({
   rows.forEach((r) => {
     if (!r.studentId) return;
     const id = r.studentId.replace(/\D/g, '');
-    const kind = logKind(r.status);
+    const kind = logKind(r.status, r.fileName);
     if (kind === 'ignore') return; // 나중에 제출함·표시 취소
     if (kind === 'missing') {
       const j = joinedMap.get(id) || new Map<string, ILogRow>();
@@ -346,8 +346,9 @@ function SubmissionMatrix({
     if (!ok) return;
     setCancelErr(undefined);
     try {
-      await cancelNotSubmitted(graph, data.driveId, config.rootFolder, year, hr, toStudentId(s), a);
-      setReload((n) => n + 1);
+      const n = await cancelNotSubmitted(graph, data.driveId, config.rootFolder, year, hr, [toStudentId(s)], a);
+      if (!n) setCancelErr('참여기록에서 그 줄을 찾지 못했습니다. 다른 선생님이 엑셀을 고쳤을 수 있으니 다시 불러온 뒤 확인해 주세요.');
+      setReload((x) => x + 1);
     } catch (e) {
       setCancelErr((e as Error).message);
     }
@@ -392,6 +393,7 @@ function SubmissionMatrix({
             </button>
           ))}
         </div>
+        <span className={styles.copyLinks}>
         {doneCount > 0 && (
           <Link onClick={() => copyList('done')}>{copied === 'done' ? '✓ 복사했습니다' : `📋 ${one ? '낸' : '모두 낸'} 학생 명단 복사`}</Link>
         )}
@@ -403,6 +405,7 @@ function SubmissionMatrix({
         {joinedCount > 0 && (
           <Link onClick={() => copyList('joined')}>{copied === 'joined' ? '✓ 복사했습니다' : '📋 미제출 표시 학생 명단 복사'}</Link>
         )}
+        </span>
       </div>
       {info && (
         <div className={styles.actInfo}>
@@ -414,7 +417,7 @@ function SubmissionMatrix({
       )}
       <div className={styles.legend}>
         <span className={styles.lgYes}>✔ 보고서 냄</span>
-        <span className={styles.lgMiss}>🙋 미제출 = 활동은 했지만 보고서를 안 냄(담당 선생님 표시, 눌러서 취소)</span>
+        <span className={styles.lgMiss}>🙋 미제출: 활동은 했지만 보고서 안 냄(눌러서 취소)</span>
         <span className={styles.lgNo}>− 기록 없음</span>
       </div>
       {cancelErr && (

@@ -228,8 +228,10 @@ export interface IClassResult {
   notifySkipped?: boolean;
   /** 활동은 했지만 보고서를 내지 않은 학생('10415 홍길동'). 이번에 참여기록에 새로 적힌 학생만 */
   missing?: string[];
-  /** 미제출로 골랐지만 같은 활동에 이미 제출 기록이 있어 적지 않은 학번 */
+  /** 미제출로 골랐지만 같은 활동에 이미 제출 기록이 있거나 담임이 취소한 적이 있어 적지 않은 학번 */
   missingSkipped?: string[];
+  /** 결과 화면에서 곧바로 취소한 미제출 */
+  missingCanceled?: string[];
 }
 
 function studentLabel(s: IStudent | IStudentRef): string {
@@ -377,7 +379,8 @@ export async function notifyTeachers(
           activity: x.activity,
           description: x.meta?.description,
           areas: x.meta?.areas,
-          fileCount: x.r.uploaded + (x.r.already || 0),
+          // 이미 있던 파일에 미제출만 새로 더한 경우는 '보고서 제출' 알림처럼 보이지 않게
+          fileCount: x.r.uploaded > 0 || !(x.r.missing || []).length ? x.r.uploaded + (x.r.already || 0) : 0,
           students: x.r.students,
           folderUrl: x.r.folderUrl,
           missing: x.r.missing
@@ -400,6 +403,8 @@ export interface ILogAppend {
   added: (string | number)[][];
   /** 같은 활동에 이미 제출 기록이 있어 미제출로 적지 않은 학번 */
   alreadySubmitted: string[];
+  /** 담임이 '미제출 표시 취소'한 적이 있어 다시 적지 않은 학번 */
+  canceled: string[];
   /** 예전 미제출 줄을 '나중에 제출함'으로 바꾼 수 */
   lateFixed: number;
 }
@@ -419,7 +424,7 @@ export async function appendLog(o: IRunOptions, classPath: string, code: string,
     const buf = await createLogWorkbook(`${code} 참여기록`, rows);
     try {
       await o.graph.upload(o.driveId, path, buf, 'fail');
-      return { added: rows, alreadySubmitted: [], lateFixed: 0 };
+      return { added: rows, alreadySubmitted: [], canceled: [], lateFixed: 0 };
     } catch (e) {
       if (!isStatus(e, 409)) throw e;
       existing = await o.graph.getItemByPath(o.driveId, path); // 다른 교사가 동시에 만든 경우
@@ -444,21 +449,29 @@ export async function appendLog(o: IRunOptions, classPath: string, code: string,
   const who = (id: string | number, act: string | number): string => `${String(id).trim()}|${String(act).trim()}`;
   const have = new Set<string>();
   const submittedBefore = new Set<string>();
-  const oldMissing: { index: number; values: (string | number)[]; who: string }[] = [];
+  const canceledBefore = new Set<string>();
+  const oldMissing: { index: number; who: string; id: string; act: string }[] = [];
   existingRows.value.forEach((r, i) => {
     const v = (r.values && r.values[0]) || [];
-    const kind = logKind(cell(v, '제출 상태'));
-    // 취소했거나 나중에 제출한 미제출 줄은 없는 셈 친다(다시 표시할 수 있게)
-    if (kind !== 'ignore') have.add(keyOfTable(v));
+    const st = cell(v, '제출 상태');
+    const kind = logKind(st, cell(v, '파일 이름'));
     const w = who(cell(v, '학번'), cell(v, '활동명'));
+    // 나중에 제출한 미제출 줄은 없는 셈 친다. 취소한 미제출은 담임이 지운 것이니 자동으로 다시 적지 않는다
+    if (kind !== 'ignore') have.add(keyOfTable(v));
     if (kind === 'submitted') submittedBefore.add(w);
-    else if (kind === 'missing') oldMissing.push({ index: typeof r.index === 'number' ? r.index : i, values: v, who: w });
+    else if (kind === 'missing') oldMissing.push({ index: typeof r.index === 'number' ? r.index : i, who: w, id: cell(v, '학번'), act: cell(v, '활동명') });
+    else if (/취소/.test(st)) canceledBefore.add(w);
   });
   const alreadySubmitted: string[] = [];
+  const canceled: string[] = [];
   rows = rows.filter((r) => {
     if (have.has(keyOfNew(r))) return false;
     if (r[ST] === STATUS_NOT_SUBMITTED && submittedBefore.has(who(r[0], r[2]))) {
       alreadySubmitted.push(String(r[0]));
+      return false;
+    }
+    if (r[ST] === STATUS_NOT_SUBMITTED && canceledBefore.has(who(r[0], r[2]))) {
+      canceled.push(String(r[0]));
       return false;
     }
     return true;
@@ -474,24 +487,23 @@ export async function appendLog(o: IRunOptions, classPath: string, code: string,
     );
     await o.graph.addTableRows(o.driveId, existing.id, LOG_TABLE, mapped);
   }
-  // 이번에 보고서가 들어온 학생의 예전 미제출 줄 → '나중에 제출함'(실패해도 저장은 된 것이므로 경고만)
+  // 보고서가 있는 학생(이번에 냈거나 예전에 냈는데 지난번 정리에 실패한 경우)의 미제출 줄 → '나중에 제출함'.
+  // '제출 상태' 칸 하나만, 그 줄이 그대로일 때만 고친다(실패해도 저장은 된 것이므로 경고만)
   let lateFixed = 0;
   const nowSubmitted = new Set(rows.filter((r) => r[ST] !== STATUS_NOT_SUBMITTED).map((r) => who(r[0], r[2])));
   const stCol = colOf('제출 상태');
   for (const m of oldMissing) {
-    if (!nowSubmitted.has(m.who) || stCol < 0) continue;
+    if (stCol < 0 || !(nowSubmitted.has(m.who) || submittedBefore.has(m.who))) continue;
     try {
-      const v = m.values.slice();
-      while (v.length < cols.length) v.push('');
-      v[stCol] = STATUS_LATE;
-      // 미제출 줄은 링크(수식) 칸이 비어 있어 읽은 값을 그대로 다시 써도 된다
-      await o.graph.updateTableRow(o.driveId, existing.id, LOG_TABLE, m.index, v);
-      lateFixed++;
+      const ok = await o.graph.setTableCell(o.driveId, existing.id, LOG_TABLE, m.index, stCol, STATUS_LATE, (v) =>
+        cell(v, '학번') === m.id && cell(v, '활동명') === m.act && logKind(cell(v, '제출 상태')) === 'missing'
+      );
+      if (ok) lateFixed++;
     } catch (e) {
       o.onLog(`참여기록의 예전 미제출 줄을 고치지 못했습니다 (${(e as Error).message})`, 'warn');
     }
   }
-  return { added: rows, alreadySubmitted, lateFixed };
+  return { added: rows, alreadySubmitted, canceled, lateFixed };
 }
 
 function nowStamp(): string {
@@ -754,10 +766,16 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
           res.missingSkipped = r.alreadySubmitted.slice().sort();
           o.onLog(`${label}: ${r.alreadySubmitted.join(', ')} 은(는) 이미 이 활동의 보고서를 내서 미제출로 적지 않음`, 'info');
         }
+        if (r.canceled.length) {
+          res.missingSkipped = [...(res.missingSkipped || []), ...r.canceled].sort();
+          o.onLog(`${label}: ${r.canceled.join(', ')} 은(는) 담임 선생님이 미제출 표시를 취소한 적이 있어 다시 적지 않음`, 'info');
+        }
         if (r.lateFixed) o.onLog(`${label}: 예전에 미제출이던 ${r.lateFixed}명을 '나중에 제출함'으로 고침`, 'ok');
         o.onLog(added ? `${label}: 참여기록 ${added}줄 추가` : `${label}: 참여기록은 이미 모두 있음`, 'ok');
       } catch (e) {
-        res.errors.push(`참여기록 실패: ${(e as Error).message}`);
+        res.errors.push(
+          `참여기록 실패: ${(e as Error).message}${missList.length ? ` (미제출 ${missList.length}명도 적지 못함, 다시 저장해 주세요)` : ''}`
+        );
         o.onLog(`${label}: 참여기록에 쓰지 못했습니다 (${(e as Error).message})`, 'warn');
       }
     }

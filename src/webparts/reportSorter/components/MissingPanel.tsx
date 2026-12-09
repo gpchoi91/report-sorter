@@ -58,7 +58,7 @@ export function MissingPanel({
   // 파일이 있어 제출로 본 학생은 목록에서 아예 뺀다(나중에 그 파일을 빼도 미제출로 되살아나지 않게)
   React.useEffect(() => {
     if (dropped.length) onChange(missing.filter((id) => !submitted.has(id)));
-  }, [dropped.join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [dropped.join(',')]);
   // 학생을 알아보지 못한 파일(반 미지정 포함): 그 학생은 제출로 셀 수 없어 미제출로 잘못 잡힐 수 있다
   const unread = items.filter((i) => !i.grade || !i.cls || !i.students.length).length;
   const noFiles = items.length === 0;
@@ -181,27 +181,31 @@ export function MissingPanel({
                     </li>
                     {result.unknown.length > 0 && <li>명단에서 찾지 못함(다시 확인해 주세요): {result.unknown.join(', ')}</li>}
                     {result.corrected.length > 0 && <li>학번과 이름이 맞지 않아 이름으로 찾음: {result.corrected.join(', ')}</li>}
+                    {result.ambiguous.map((a) => (
+                      <li key={a.name}>
+                        이름이 같은 학생이 있어요(<b>{a.name}</b>). 누구인지 눌러 고르세요:
+                        <div className={styles.rosterGrid} style={{ marginTop: 4 }}>
+                          {a.candidates.map((c) => {
+                            const id = toStudentId(c);
+                            const has = submitted.has(id);
+                            const on = missing.indexOf(id) >= 0;
+                            return (
+                              <button
+                                key={id}
+                                type="button"
+                                className={`${styles.rosterBtn} ${has ? styles.rosterDone : on ? styles.rosterOn : ''}`}
+                                disabled={disabled || has || on}
+                                onClick={() => set([...missing, id])}
+                              >
+                                {has ? '✔ ' : on ? '🙋 ' : ''}
+                                {classTitle(c.grade, c.cls)} {c.num}번{has ? ' (보고서 있음)' : ''}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </li>
+                    ))}
                   </ul>
-                  {result.ambiguous.map((a) => (
-                    <div key={a.name} style={{ marginTop: 4 }}>
-                      같은 이름이 여러 명인 「{a.name}」: 눌러서 고르세요{' '}
-                      {a.candidates.map((c) => {
-                        const id = toStudentId(c);
-                        const has = submitted.has(id);
-                        return (
-                          <button
-                            key={id}
-                            type="button"
-                            className={styles.pillBtn}
-                            disabled={disabled || has || missing.indexOf(id) >= 0}
-                            onClick={() => set([...missing, id])}
-                          >
-                            {classTitle(c.grade, c.cls)} {c.num}번{has ? ' (보고서 있음)' : missing.indexOf(id) >= 0 ? ' ✓' : ''}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ))}
                 </MessageBar>
               )}
             </div>
@@ -248,7 +252,7 @@ export function MissingPanel({
               </Link>
               {groupList.map(([k, ids]) => (
                 <p key={k} className={styles.chips} style={{ margin: '4px 0' }}>
-                  <span className={styles.muted}>{classTitle(+k.split('-')[0], +k.split('-')[1])}</span>{' '}
+                  <b style={{ fontSize: 13, marginRight: 4 }}>{classTitle(+k.split('-')[0], +k.split('-')[1])}</b>
                   {ids.map((id) => (
                     <span key={id} className={`${styles.tag} ${styles.chip} ${styles.missChip}`}>
                       {label(id)}
