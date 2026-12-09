@@ -1,4 +1,4 @@
-import { ICircularState, circularHtml, excerpt, hasConfirmed, isOverdue, isRecipient, newCircularId, pool, progressOf, receiptEmail, receiptFile } from './circular';
+import { ICircularState, circularHtml, excerpt, hasConfirmed, isOverdue, isRecipient, newCircularId, pool, randomTag, progressOf, receiptEmail, receiptFile } from './circular';
 
 const base: ICircularState = {
   c: {
@@ -22,6 +22,7 @@ const base: ICircularState = {
 describe('회람', () => {
   it('번호는 시각과 계정', () => {
     expect(newCircularId('T077@daejin.sen.hs.kr', new Date(2026, 11, 7, 9, 5, 3))).toBe('20261207-090503-t077');
+    expect(newCircularId('T077@daejin.sen.hs.kr', new Date(2026, 11, 7, 9, 5, 3), randomTag())).toMatch(/^20261207-090503-t077-[0-9a-z]{3}$/);
   });
   it('확인 파일 이름 ↔ 이메일', () => {
     expect(receiptFile('B@x.kr')).toBe('확인 b@x.kr.json');

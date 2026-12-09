@@ -13,7 +13,7 @@ import {
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, isAdmin } from '../services/config';
-import { Graph } from '../services/graph';
+import { Graph, friendlyError } from '../services/graph';
 import { shortName } from '../services/classify';
 import { ITeacher, loadSavedGroups, loadTeacherList, teacherSource } from '../services/teachers';
 import { featureLink } from '../services/enrollment';
@@ -30,10 +30,14 @@ import {
   circularHtml,
   dueLabel,
   hasConfirmed,
+  isGone,
   isOverdue,
   isRecipient,
   newCircularId,
-  progressOf
+  progressOf,
+  randomTag,
+  safeName,
+  TITLE_MAX
 } from '../services/circular';
 import { RecipientPicker } from './RecipientPicker';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
@@ -70,6 +74,13 @@ function defaultDue(): string {
   return isoDate(d);
 }
 
+/** 모바일(목록 아래에 상세)에서 고르면 상세로 내려간다 */
+function scrollToDetail(ref: React.RefObject<HTMLDivElement>): void {
+  const el = ref.current;
+  if (!el || typeof window === 'undefined' || !window.matchMedia || !window.matchMedia('(max-width: 760px)').matches) return;
+  window.setTimeout(() => el.scrollIntoView({ behavior: 'smooth', block: 'start' }), 0);
+}
+
 /** 이 화면에서 함께 쓰는 값 */
 interface ICtx extends IProps {
   store: CircularStore;
@@ -80,6 +91,8 @@ interface ICtx extends IProps {
   today: string;
   teachers: ITeacher[] | undefined;
   openId: string | undefined;
+  /** 채팅 바로가기로 연 회람 번호(처음 값) */
+  linkedId: string | undefined;
   setOpenId: (id: string | undefined) => void;
   update: (s: ICircularState) => void;
   remove: (id: string) => void;
@@ -96,6 +109,7 @@ export function CircularView(props: IProps): React.ReactElement {
   const [more, setMore] = React.useState(false);
   const [limit, setLimit] = React.useState(PAGE);
   const [err, setErr] = React.useState<string | undefined>();
+  const [failed, setFailed] = React.useState(0);
   const firstTab = useFirstTab('circular') as Tab;
   const [tab, setTab] = React.useState<Tab>(firstTab);
   const [openId, setOpenId] = React.useState<string | undefined>(props.openId);
@@ -109,8 +123,9 @@ export function CircularView(props: IProps): React.ReactElement {
       .then((r) => {
         setList(r.items);
         setMore(r.more);
+        setFailed(r.failed);
       })
-      .catch((e: Error) => setErr(e.message));
+      .catch((e: Error) => setErr(friendlyError(e)));
   }, [store, limit]);
   React.useEffect(load, [load]);
 
@@ -146,6 +161,7 @@ export function CircularView(props: IProps): React.ReactElement {
     today: isoDate(),
     teachers,
     openId,
+    linkedId: props.openId,
     setOpenId,
     update: (s) => setList((l) => (l ? (l.some((x) => x.c.id === s.c.id) ? l.map((x) => (x.c.id === s.c.id ? s : x)) : [s].concat(l)) : l)),
     remove: (id) => setList((l) => (l ? l.filter((x) => x.c.id !== id) : l)),
@@ -172,9 +188,14 @@ export function CircularView(props: IProps): React.ReactElement {
         feature="circular"
         selected={tab}
         onSelect={(k) => setTab(k as Tab)}
-        suffix={{ inbox: waiting ? ` (${waiting})` : '', sent: sentCount ? ` (${sentCount})` : '' }}
+        suffix={{ inbox: waiting ? ` (${waiting}${more ? '+' : ''})` : '', sent: sentCount ? ` (${sentCount})` : '' }}
         headersOnly
       />
+      {failed > 0 && tab !== 'new' && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 10 } }}>
+          회람 {failed}개를 읽지 못했습니다. <Link onClick={load}>다시 시도</Link>
+        </MessageBar>
+      )}
       <div style={{ marginTop: 12 }}>
         {tab === 'inbox' && <InboxTab ctx={ctx} />}
         {tab === 'sent' && <SentTab ctx={ctx} />}
@@ -210,6 +231,7 @@ function CircularBody({ c }: { c: ICircular }): React.ReactElement {
               📎 {f.name} <span className={styles.muted}>{fmtSize(f.size)}</span>
             </a>
           ))}
+          <span className={styles.muted}>첨부가 열리지 않으면 보낸 선생님께 알려 주세요.</span>
         </div>
       )}
     </>
@@ -227,6 +249,7 @@ function metaLine(c: ICircular, today: string): string {
 function InboxTab({ ctx }: { ctx: ICtx }): React.ReactElement {
   const [busy, setBusy] = React.useState(false);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
+  const detailRef = React.useRef<HTMLDivElement>(null);
   const mine = ctx.list
     .filter((s) => isRecipient(s.c, ctx.myEmail))
     .map((s) => ({ s, todo: !s.c.closed && !hasConfirmed(s, ctx.myEmail) }))
@@ -238,75 +261,89 @@ function InboxTab({ ctx }: { ctx: ICtx }): React.ReactElement {
         <p>받은 회람이 없습니다.</p>
       </div>
     );
-  const cur = mine.find((x) => x.s.c.id === ctx.openId) || mine[0];
+  const found = mine.find((x) => x.s.c.id === ctx.openId);
+  // 채팅 바로가기로 연 회람이 목록 어디에도 없으면(지워졌거나 받는 분이 아님) 알린다
+  const linkMissing = !found && !!ctx.openId && ctx.openId === ctx.linkedId && !ctx.list.some((x) => x.c.id === ctx.openId);
+  const cur = found || mine[0];
   const s = cur.s;
   const done = hasConfirmed(s, ctx.myEmail);
-  const myReceipt = s.receipts.find((r) => r.email === ctx.myEmail);
+  const myReceipt = s.receipts.find((r) => r.email === safeName(ctx.myEmail));
 
   const confirm = async (): Promise<void> => {
     setBusy(true);
     setMsg(undefined);
     try {
-      await ctx.store.confirm(s.c.id, { name: ctx.myName, email: ctx.myEmail });
-      const fresh = await ctx.store.reload(s.c.id).catch(() => undefined);
-      ctx.update(fresh || { ...s, receipts: s.receipts.concat({ email: ctx.myEmail, at: new Date().toISOString() }) });
+      const fresh = await ctx.store.confirm(s.c.id, { name: ctx.myName, email: ctx.myEmail });
+      ctx.update(fresh);
       audit('circular', '회람 확인', 1, s.c.title.slice(0, 40));
-      // 다음 확인할 회람으로
+      // 다음 확인할 회람으로(없으면 방금 확인한 회람을 그대로 보여 준다)
       const next = mine.find((x) => x.todo && x.s.c.id !== s.c.id);
       setMsg({ ok: true, text: `'${s.c.title}' 확인했습니다.${next ? ' 다음 회람을 열었습니다.' : ''}` });
-      if (next) ctx.setOpenId(next.s.c.id);
+      ctx.setOpenId(next ? next.s.c.id : s.c.id);
     } catch (e) {
-      setMsg({ ok: false, text: `확인을 저장하지 못했습니다: ${(e as Error).message}` });
+      if (isGone(e)) {
+        ctx.remove(s.c.id);
+        ctx.setOpenId(undefined);
+        setMsg({ ok: false, text: `'${s.c.title}' 회람은 보낸 선생님이 지워서 확인을 남기지 못했습니다.` });
+      } else setMsg({ ok: false, text: `확인을 저장하지 못했습니다: ${friendlyError(e)}` });
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <div className={styles.lookupSplit}>
-      <div className={styles.courseList}>
-        {mine.map(({ s: x, todo }) => (
-          <button
-            key={x.c.id}
-            type="button"
-            className={`${styles.courseItem} ${x.c.id === s.c.id ? styles.courseOn : ''}`}
-            onClick={() => {
-              setMsg(undefined);
-              ctx.setOpenId(x.c.id);
-            }}
-          >
-            {todo ? <span className={styles.circNew} aria-label="확인 안 함" /> : <span style={{ width: 8 }} />}
-            <span className={styles.courseMain}>
-              <b>{x.c.title}</b>
-              <span className={styles.muted}>
-                {x.c.by} · {when(x.c.at)}
-                {x.c.due ? ` · 기한 ${dueLabel(x.c.due)}` : ''}
+    <div>
+      {linkMissing && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 10 } }}>
+          채팅에서 연 회람을 찾지 못했습니다. 지워졌거나, 받는 분이 아니거나, 오래된 회람일 수 있습니다.
+        </MessageBar>
+      )}
+      <div className={styles.lookupSplit}>
+        <div className={styles.courseList}>
+          {mine.map(({ s: x, todo }) => (
+            <button
+              key={x.c.id}
+              type="button"
+              className={`${styles.courseItem} ${x.c.id === s.c.id ? styles.courseOn : ''}`}
+              onClick={() => {
+                setMsg(undefined);
+                ctx.setOpenId(x.c.id);
+                scrollToDetail(detailRef);
+              }}
+            >
+              {todo ? <span className={styles.circNew} aria-label="확인 안 함" /> : <span style={{ width: 8 }} />}
+              <span className={styles.courseMain}>
+                <b>{x.c.title}</b>
+                <span className={styles.muted}>
+                  {x.c.by} · {when(x.c.at)}
+                  {x.c.due ? ` · 기한 ${dueLabel(x.c.due)}` : ''}
+                </span>
               </span>
-            </span>
-            {!todo && <span className={`${styles.roleTag} ${styles.roleHomeroom}`}>{x.c.closed && !hasConfirmed(x, ctx.myEmail) ? '마감' : '확인함'}</span>}
-            {todo && isOverdue(x.c, ctx.today) && <span className={`${styles.roleTag} ${styles.roleOriginal}`}>기한 지남</span>}
-          </button>
-        ))}
-      </div>
-      <div className={`${styles.courseDetail} ${styles.section}`} style={{ marginTop: 0 }}>
-        <h3 className={styles.h3} style={{ marginTop: 0 }}>
-          {s.c.title}
-        </h3>
-        <div className={styles.muted}>{metaLine(s.c, ctx.today)}</div>
-        <CircularBody c={s.c} />
-        {msg && (
-          <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.error} isMultiline styles={{ root: { marginBottom: 10 } }}>
-            {msg.text}
-          </MessageBar>
-        )}
-        {done ? (
-          <p className={styles.okText} style={{ fontSize: 14 }}>
-            ✅ 확인했습니다{myReceipt && myReceipt.at ? ` (${when(myReceipt.at)})` : ''}
-          </p>
-        ) : (
-          <PrimaryButton text={busy ? '저장 중...' : '✅ 읽었고 확인했습니다'} disabled={busy} onClick={confirm} />
-        )}
-        {s.c.closed && !done && <p className={styles.muted}>보낸 선생님이 마감한 회람이지만 확인은 남길 수 있습니다.</p>}
+              {!todo && <span className={`${styles.roleTag} ${styles.roleHomeroom}`}>{x.c.closed && !hasConfirmed(x, ctx.myEmail) ? '마감' : '확인함'}</span>}
+              {todo && isOverdue(x.c, ctx.today) && <span className={`${styles.roleTag} ${styles.roleOriginal}`}>기한 지남</span>}
+            </button>
+          ))}
+        </div>
+        <div ref={detailRef} className={`${styles.courseDetail} ${styles.section}`} style={{ marginTop: 0 }}>
+          <h3 className={styles.h3} style={{ marginTop: 0 }}>
+            {s.c.title}
+          </h3>
+          <div className={styles.muted}>{metaLine(s.c, ctx.today)}</div>
+          <CircularBody c={s.c} />
+          {msg && (
+            <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.error} isMultiline styles={{ root: { marginBottom: 10 } }}>
+              {msg.text}
+            </MessageBar>
+          )}
+          {done ? (
+            <p className={styles.okText} style={{ fontSize: 14 }}>
+              ✅ 확인했습니다{myReceipt && myReceipt.at ? ` (${when(myReceipt.at)})` : ''}
+            </p>
+          ) : (
+            <PrimaryButton text={busy ? '저장 중...' : '✅ 읽었고 확인했습니다'} disabled={busy} onClick={confirm} />
+          )}
+          {s.c.closed && !done && <p className={styles.muted}>보낸 선생님이 마감한 회람이지만 확인은 남길 수 있습니다.</p>}
+        </div>
       </div>
     </div>
   );
@@ -321,6 +358,7 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [showBody, setShowBody] = React.useState(false);
   const [ask, askEl] = useConfirm();
+  const detailRef = React.useRef<HTMLDivElement>(null);
   const mine = ctx.list.filter((s) => s.c.byEmail === ctx.myEmail || (ctx.admin && all)).sort((a, b) => (a.c.id < b.c.id ? 1 : -1));
 
   const head = ctx.admin && (
@@ -342,10 +380,23 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
   const pct = total ? Math.round((done.length / total) * 100) : 0;
   const canEdit = s.c.byEmail === ctx.myEmail || ctx.admin;
 
+  /** 저장하다 회람이 지워진 것을 알게 되면 목록에서 뺀다 */
+  const onSaveError = (e: unknown): void => {
+    if (isGone(e)) {
+      ctx.remove(s.c.id);
+      ctx.setOpenId(undefined);
+      setMsg({ ok: false, text: `'${s.c.title}' 회람은 그사이 지워졌습니다.` });
+    } else setMsg({ ok: false, text: friendlyError(e) });
+  };
+
   const remind = async (): Promise<void> => {
     const targets = waiting.filter((p) => p.id !== ctx.data.me.id);
     if (!targets.length) return;
-    if (!(await ask(`아직 확인하지 않은 ${targets.length}명께 1:1 채팅으로 다시 알릴까요?`, `${targets.length}명께 다시 알리기`))) return;
+    const last = s.c.reminded && s.c.reminded.length ? s.c.reminded[s.c.reminded.length - 1] : '';
+    const recent = !!last && Date.now() - new Date(last).getTime() < 60 * 60 * 1000;
+    const head = recent ? `1시간 안에 이미 다시 알렸습니다(${when(last)}). ` : '';
+    const long = targets.length > 30 ? ` 1분에 20명쯤 보내니 이 화면을 닫지 말고 기다려 주세요.` : '';
+    if (!(await ask(`${head}아직 확인하지 않은 ${targets.length}명께 1:1 채팅으로 다시 알릴까요?${long}`, `${targets.length}명께 다시 알리기`))) return;
     setBusy(true);
     setMsg(undefined);
     const failed: string[] = [];
@@ -358,13 +409,23 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
         failed.push(p.name);
       }
     }
-    const c: ICircular = { ...s.c, reminded: (s.c.reminded || []).concat(new Date().toISOString()) };
-    await ctx.store.save(c).catch(() => undefined);
-    ctx.update({ ...s, c });
+    // 알리는 동안(수 분) 다른 화면이 마감했을 수 있으니 최신 회람에 '다시 알린 때'만 더한다
+    const at = new Date().toISOString();
+    let note = '';
+    try {
+      const fresh = await ctx.store.patch(s.c.id, (c) => ({ ...c, reminded: (c.reminded || []).concat(at) }));
+      ctx.update(fresh);
+    } catch (e) {
+      note = isGone(e) ? ' 그사이 회람이 지워졌습니다.' : ' 알린 기록은 저장하지 못했습니다.';
+      if (isGone(e)) {
+        ctx.remove(s.c.id);
+        ctx.setOpenId(undefined);
+      }
+    }
     audit('circular', '회람 다시 알림', targets.length - failed.length, s.c.title.slice(0, 40));
     setStep('');
     setBusy(false);
-    setMsg({ ok: !failed.length, text: `${targets.length - failed.length}명께 다시 알렸습니다.${failed.length ? ` 못 보낸 분: ${failed.join(', ')}` : ''}` });
+    setMsg({ ok: !failed.length && !note, text: `${targets.length - failed.length}명께 다시 알렸습니다.${failed.length ? ` 못 보낸 분: ${failed.join(', ')}` : ''}${note}` });
   };
 
   const refresh = async (): Promise<void> => {
@@ -372,8 +433,13 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
     try {
       const fresh = await ctx.store.reload(s.c.id);
       if (fresh) ctx.update(fresh);
+      else {
+        ctx.remove(s.c.id);
+        ctx.setOpenId(undefined);
+        setMsg({ ok: false, text: `'${s.c.title}' 회람은 그사이 지워졌습니다.` });
+      }
     } catch (e) {
-      setMsg({ ok: false, text: (e as Error).message });
+      setMsg({ ok: false, text: friendlyError(e) });
     } finally {
       setBusy(false);
     }
@@ -383,12 +449,23 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
     if (!s.c.closed && !(await ask(`'${s.c.title}' 회람을 마감할까요? 받은 선생님의 목록에서 빨간 점이 사라집니다. 다시 열 수 있습니다.`, '마감하기'))) return;
     setBusy(true);
     try {
-      const c: ICircular = { ...s.c, closed: !s.c.closed };
-      await ctx.store.save(c);
-      ctx.update({ ...s, c });
-      setMsg({ ok: true, text: c.closed ? '마감했습니다.' : '다시 열었습니다.' });
+      const want = !s.c.closed;
+      let already = false;
+      // 저장 직전 다시 읽어, 그사이 바뀐 다른 내용(다시 알림 등)을 지우지 않는다
+      const fresh = await ctx.store.patch(s.c.id, (c) => {
+        if (!!c.closed === want) {
+          already = true;
+          return undefined;
+        }
+        return { ...c, closed: want };
+      });
+      ctx.update(fresh);
+      setMsg({
+        ok: true,
+        text: already ? `그사이 다른 화면에서 이미 ${want ? '마감' : '다시 열기'}했습니다.` : want ? '마감했습니다.' : '다시 열었습니다.'
+      });
     } catch (e) {
-      setMsg({ ok: false, text: (e as Error).message });
+      onSaveError(e);
     } finally {
       setBusy(false);
     }
@@ -404,7 +481,7 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
       ctx.setOpenId(undefined);
       setMsg(undefined);
     } catch (e) {
-      setMsg({ ok: false, text: (e as Error).message });
+      setMsg({ ok: false, text: friendlyError(e) });
     } finally {
       setBusy(false);
     }
@@ -448,6 +525,7 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
                   setMsg(undefined);
                   setShowBody(false);
                   ctx.setOpenId(x.c.id);
+                  scrollToDetail(detailRef);
                 }}
               >
                 <span className={styles.courseMain}>
@@ -469,7 +547,7 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
             );
           })}
         </div>
-        <div className={`${styles.courseDetail} ${styles.section}`} style={{ marginTop: 0 }}>
+        <div ref={detailRef} className={`${styles.courseDetail} ${styles.section}`} style={{ marginTop: 0 }}>
           <div className={styles.detailHead}>
             <div>
               <h3 className={styles.h3} style={{ marginTop: 0 }}>
@@ -581,6 +659,7 @@ function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }
   const byId: { [id: string]: ITeacher } = {};
   ctx.teachers.forEach((t) => (byId[t.id] = t));
   const sel = selected.filter((id) => byId[id] && id !== myId);
+  const pastDue = !noDue && !!due && due < ctx.today;
 
   const addFiles = (list: FileList | File[] | null): void => {
     if (!list) return;
@@ -621,7 +700,7 @@ function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }
     if (!targets.length || !title.trim() || !body.trim()) return;
     if (
       !(await ask(
-        `'${title.trim()}' 회람을 ${targets.length}명께 보냅니다. 선생님마다 1:1 채팅으로 알림이 갑니다.${files.length ? ` 첨부 ${files.length}개.` : ''}`,
+        `${pastDue ? '확인 기한이 이미 지난 날짜입니다. ' : ''}'${title.trim()}' 회람을 ${targets.length}명께 보냅니다. 선생님마다 1:1 채팅으로 알림이 갑니다.${files.length ? ` 첨부 ${files.length}개.` : ''}`,
         `${targets.length}명께 보내기`
       ))
     )
@@ -629,7 +708,7 @@ function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }
     setPhase('sending');
     setErr(undefined);
     setPct(undefined);
-    const id = newCircularId(ctx.myEmail);
+    const id = newCircularId(ctx.myEmail, new Date(), randomTag());
     let c: ICircular;
     try {
       const up: ICircularFile[] = [];
@@ -646,9 +725,9 @@ function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }
         to: targets.map((t) => ({ id: t.id, name: t.name, email: t.email.toLowerCase() })),
         files: up
       };
-      await ctx.store.save(c);
+      await ctx.store.create(c);
     } catch (e) {
-      setErr(`회람을 저장하지 못해 보내지 않았습니다: ${(e as Error).message}`);
+      setErr(`회람을 저장하지 못해 보내지 않았습니다: ${friendlyError(e)}`);
       setPhase('edit');
       setStep('');
       return;
@@ -733,7 +812,15 @@ function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }
         <div className={styles.panelTitle} style={{ marginTop: 14 }}>
           <span className={styles.badge}>3</span> 회람 내용
         </div>
-        <TextField label="제목" placeholder="예: 12월 교직원 연수 안내" value={title} onChange={(_, v) => setTitle(v || '')} disabled={phase !== 'edit'} />
+        <TextField
+          label="제목"
+          placeholder="예: 12월 교직원 연수 안내"
+          value={title}
+          maxLength={TITLE_MAX}
+          description={title.length >= TITLE_MAX ? `제목은 ${TITLE_MAX}자까지 쓸 수 있습니다.` : undefined}
+          onChange={(_, v) => setTitle(v || '')}
+          disabled={phase !== 'edit'}
+        />
         <TextField
           label="내용"
           multiline
@@ -747,10 +834,11 @@ function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }
         <div className={styles.filterRow} style={{ marginTop: 10 }}>
           <span>확인 기한</span>
           <span className={styles.ccDate}>
-            <input type="date" value={due} disabled={noDue || phase !== 'edit'} onChange={(e) => setDue(e.target.value)} aria-label="확인 기한" />
+            <input type="date" value={due} min={ctx.today} disabled={noDue || phase !== 'edit'} onChange={(e) => setDue(e.target.value)} aria-label="확인 기한" />
           </span>
           <Checkbox label="기한 없음" checked={noDue} disabled={phase !== 'edit'} onChange={(_, c) => setNoDue(!!c)} />
         </div>
+        {pastDue && phase === 'edit' && <p className={styles.circWarn}>확인 기한이 이미 지난 날짜입니다. 날짜를 확인해 주세요.</p>}
 
         <div
           className={`${styles.drop} ${styles.dropSmall} ${dragOver ? styles.active : ''}`}

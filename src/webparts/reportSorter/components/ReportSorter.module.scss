@@ -944,6 +944,7 @@ button.slotRoom, button.slotTeacher { color: var(--rs-accent); cursor: pointer; 
 .circFiles { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; a { font-size: 13px; } }
 .circPeople { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 12px; }
 .circDone { background: var(--rs-accent-soft); color: var(--rs-text); }
+.circWarn { color: var(--rs-warn); font-size: 13px; font-weight: 600; margin: 6px 0 0; }
 
 /* ---------------- 특별실 예약 ---------------- */
 .weekTable td.roomFree { opacity: 1; background: transparent; border: 1px dashed var(--rs-border); padding: 0; }
