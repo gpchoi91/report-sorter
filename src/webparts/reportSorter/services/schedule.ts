@@ -1,3 +1,4 @@
+import { isSubjectWord } from './subjects';
 /**
  * 시간표 확인: '시간표(담임, 반별).xlsx'의 교사시간표·학급시간표 격자를 읽는다.
  * 격자 모양: 머리글 두 줄(요일 '월'…'금' 병합 칸 + '1교시'…'7교시'), 그 아래 한 줄 = 교사 또는 학급.
@@ -67,10 +68,23 @@ const END_RE = /^(합계|총계|계|비고)$/;
 /** 수업 칸이 없는 줄을 선생님으로 볼지: 한글 2~5자(괄호 과목 허용 '김철수(국어)'). 숫자·띄어쓴 글·6자 이상·부서 이름은 아님 */
 const PERSON_RE = /^[가-힣]{2,5}(\([가-힣A-Za-z·,\s]{1,10}\))?$/;
 const NOT_PERSON_RE = /(과|부|팀|학년|학기|담당|작성|안내)$/;
+/** 부서·직위·장소 낱말: '행정실'·'교무실'·'교장'·'부장'(…실/…장) 등(3회차 C8) */
+const PLACE_RE = /(실|장)$/;
+const NOT_PERSON_WORDS = ['교감', '행정', '교무', '학생', '상담', '보건', '사서', '영양', '강사', '원어민', '기간제', '교사', '담임', '비담임', '전담'];
+/** 흔한 성씨(3자 이름이 '부·과·팀'으로 끝나도 교사로 볼 때: '김영부') */
+const SURNAMES =
+  '김이박최정강조윤장임한오서신권황안송전홍유고문양손배백허남심노하곽성차주우구민류나진지엄채원천방공현함변염여추도소석선설마길연위표명기반왕금옥육인맹제모탁국어은편용예경봉';
+/** 부서 이름의 앞 두 자('정보부'·'진로부'·'연구부'): 성씨로 시작해도 교사가 아니다 */
+const DEPT_STEMS = ['교무', '연구', '학생', '진로', '행정', '상담', '기획', '안전', '환경', '인성', '학년', '방송', '홍보', '복지', '보건', '생활', '교육', '교과', '인문', '자연', '예체', '특수', '혁신', '방과', '교학', '학적', '평가', '진학', '정보', '과학', '체육', '예술', '창체'];
 export function personRow(name: string): boolean {
   const t = name.trim();
   if (!PERSON_RE.test(t)) return false;
-  return !NOT_PERSON_RE.test(t.replace(/\(.*\)$/, ''));
+  const base = t.replace(/\(.*\)$/, '');
+  if (isSubjectWord(base) || NOT_PERSON_WORDS.indexOf(base) >= 0 || PLACE_RE.test(base)) return false;
+  if (!NOT_PERSON_RE.test(base)) return true;
+  // '김영부'처럼 흔한 성씨로 시작하는 3자 이름은 '부·과·팀'으로 끝나도 교사(부서 이름 앞 두 자·과목 이름이면 아님)
+  const stem = base.slice(0, 2);
+  return base.length === 3 && /[부과팀]$/.test(base) && SURNAMES.indexOf(base.charAt(0)) >= 0 && DEPT_STEMS.indexOf(stem) < 0 && !isSubjectWord(stem);
 }
 
 /** 요일 수(격자에 없으면 5) */

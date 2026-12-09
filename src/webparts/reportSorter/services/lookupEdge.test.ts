@@ -455,8 +455,9 @@ describe('2회차 검토 반영(B팀): 시간표', () => {
       ['2학기 시간표입니다', undefined, undefined]
     ];
     const g = parseGrid('t', rows)!;
-    expect(g.rows.map((r) => r.name)).toEqual(['김곤선', '박상담(상담)', '교감', '이수진', '정보건']);
-    expect(g.rows.find((r) => r.name === '교감')!.slots).toEqual([]);
+    // 3회차 C8: '교감'은 직위 낱말이라 수업 없는 교사로 넣지 않는다
+    expect(g.rows.map((r) => r.name)).toEqual(['김곤선', '박상담(상담)', '이수진', '정보건']);
+    expect(g.rows.find((r) => r.name === '정보건')!.slots).toEqual([]);
   });
   it('C11 격자 끝 표식 뒤·6자 이상·숫자 줄은 넣지 않는다', () => {
     const rows = [
@@ -470,5 +471,32 @@ describe('2회차 검토 반영(B팀): 시간표', () => {
     expect(personRow('가나다라마바')).toBe(false);
     expect(personRow('김철수2')).toBe(false);
     expect(personRow('김영연(국어)')).toBe(true);
+  });
+});
+
+describe('3회차 검토 반영(B팀): 시간표 이름 줄', () => {
+  it('C8 과목 이름·행정실·교장 같은 낱말은 수업 없는 교사로 보지 않는다', () => {
+    ['국어', '수학', '체육', '영어', '미적', '확률과 통계', '행정실', '교무실', '과학실', '교장', '교감', '부장', '국어과', '정보부', '진로부', '연구부', '방송부'].forEach((w) =>
+      expect(personRow(w)).toBe(false)
+    );
+  });
+  it('C8 흔한 성씨로 시작하는 3자 이름은 부·과·팀으로 끝나도 교사', () => {
+    expect(personRow('김영부')).toBe(true);
+    expect(personRow('이정과')).toBe(true);
+    expect(personRow('박한팀(국어)')).toBe(true);
+    expect(personRow('김철수')).toBe(true);
+    expect(personRow('남궁민수')).toBe(true);
+    // 성씨가 아닌 글자로 시작하면 부서
+    expect(personRow('학생부')).toBe(false);
+  });
+  it('C8 격자: 구분 줄 "국어"는 빠지고 수업 없는 김영부 선생님은 들어간다', () => {
+    const rows = [
+      ['교사', '월', undefined],
+      [undefined, '1교시', '2교시'],
+      ['국어', undefined, undefined],
+      ['김곤선', '101 국어', undefined],
+      ['김영부', undefined, undefined]
+    ];
+    expect(parseGrid('t', rows)!.rows.map((r) => r.name)).toEqual(['김곤선', '김영부']);
   });
 });

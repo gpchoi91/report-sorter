@@ -51,6 +51,8 @@ import {
   remindResultText,
   IRemindPlan,
   sendConfirmText,
+  staleExamples,
+  staleReminders,
   todayTooLate
 } from '../services/classChange';
 import { FeatureIntro, FeaturePivot, Guide, FeatureTitle, useFirstTab } from './Guide';
@@ -73,6 +75,8 @@ interface IProps {
 type Status = { state: 'wait' | 'sending' | 'ok' | 'fail' | 'skip'; error?: string };
 
 const CHAT_FOLDER = 'Microsoft Teams 채팅 파일';
+/** 결과 안내의 '예약된 당일 알림 보기'가 내려갈 곳 */
+const REMIND_QUEUE_ANCHOR = 'rs-remind-queue';
 
 const GROUPS: { key: Role; label: string; desc: string }[] = [
   { key: 'original', label: '🔴 원래 선생님', desc: '출장·결강 등으로 수업이 빠지는 선생님' },
@@ -133,7 +137,20 @@ export function ClassChangeView(props: IProps): React.ReactElement {
   const [stepText, setStepText] = React.useState('');
   const [sendErr, setSendErr] = React.useState<string | undefined>();
   const [remindResult, setRemindResult] = React.useState<
-    { ok: number; updated?: number; removed?: number; same?: number; error?: string; url?: string; failed?: string[]; retry?: IRecipient[] } | undefined
+    | {
+        ok: number;
+        updated?: number;
+        removed?: number;
+        today?: number;
+        same?: number;
+        error?: string;
+        url?: string;
+        /** 이 엑셀에 없는 날의 예전 알림(3회차 C2: 지우지 않고 알리기만) */
+        stale?: { name: string; date: string }[];
+        failed?: string[];
+        retry?: IRecipient[];
+      }
+    | undefined
   >();
   const [remindVer, setRemindVer] = React.useState(0);
   const [ask, confirmEl] = useConfirm();
@@ -243,21 +260,28 @@ export function ClassChangeView(props: IProps): React.ReactElement {
   const focused = recipients.find((r) => r.notice.name === focus) || chosen[0] || recipients[0];
   const dates = set ? changeDates(set.changes) : [];
   /**
-   * 당일 알림은 변경된 선생님과 담임만(수업이 빠지기만 하는 원래 선생님은 제외).
-   * at = '보내기'를 누른 시각. 아침 알림 시각(7:30)에 가까우면 오늘 알림은 걸지 않는다(지금 보내는 채팅이 곧 그날 안내)
+   * 당일 알림은 변경된 선생님과 담임만(수업이 빠지기만 하는 원래 선생님은 제외). 오늘 날짜부터.
+   * at = '보내기'를 누른 시각. 아침 알림 시각(7:30)에 가까우면 오늘 알림은 다시 보내지 않는다(quietDates)
    */
   const remindDates = (n: INotice, at: Date): string[] => {
     const day = dateKey(at);
-    const late = todayTooLate(at);
-    return n.roles.indexOf('changed') >= 0 || n.roles.indexOf('homeroom') >= 0
-      ? Object.keys(n.byDate).filter((d) => (late ? d > day : d >= day))
-      : [];
+    return n.roles.indexOf('changed') >= 0 || n.roles.indexOf('homeroom') >= 0 ? Object.keys(n.byDate).filter((d) => d >= day) : [];
+  };
+  /**
+   * 3회차 C3: 7:20 뒤 오늘 날짜는 알림을 새로 보내지 않는다(지금 보내는 채팅이 곧 그날 안내).
+   * 다만 '오늘 한눈에 · 바뀐 수업'이 최신이 되게 오늘 항목의 내용은 고치고(보냄 상태 유지), 없으면 보냄 = 예로 적는다
+   */
+  const quietDates = (at: Date): string[] => (todayTooLate(at) ? [dateKey(at)] : []);
+  /** 실제로 아침 알림이 갈 날짜(quiet 날짜 뺌) */
+  const alertDates = (n: INotice, at: Date): string[] => {
+    const q = quietDates(at);
+    return remindDates(n, at).filter((d) => q.indexOf(d) < 0);
   };
 
-  /** 이미 걸린 수업 변경 알림(같은 사람·같은 날이면 새로 더하지 않고 고쳐 쓴다). 못 읽으면 [] */
-  const readQueued = async (): Promise<IQueued[]> => {
+  /** 이미 걸린 수업 변경 알림(같은 사람·같은 날이면 새로 더하지 않고 고쳐 쓴다). 7:20 뒤면 오늘 보낸 것도. 못 읽으면 [] */
+  const readQueued = async (at: Date): Promise<IQueued[]> => {
     try {
-      return await new RemindQueue(graph, config).pending(dateKey(new Date()));
+      return await new RemindQueue(graph, config).pending(dateKey(at), 0, quietDates(at)[0]);
     } catch {
       return [];
     }
@@ -268,16 +292,16 @@ export function ClassChangeView(props: IProps): React.ReactElement {
    */
   const remindPlan = (list: IRecipient[], at: Date, queued: IQueued[], prune: boolean): IRemindPlan => {
     const day = dateKey(at);
-    const late = todayTooLate(at);
     return planReminders({
       items: list.filter((r) => r.teacher).map((r) => ({ notice: r.notice, email: r.teacher!.email, dates: remindDates(r.notice, at) })),
       queued,
       sources: changeSources(changes),
       sender: myName,
       link: ccLink,
+      quiet: quietDates(at),
       prune: prune
         ? {
-            dates: changeDates(changes).filter((d) => (late ? d > day : d >= day)),
+            dates: changeDates(changes).filter((d) => d >= day),
             // 이번 엑셀에 있지만 받는 사람에서 끈 분의 알림은 건드리지 않는다
             protect: recipients.filter((r) => r.teacher && off[r.notice.name]).map((r) => r.teacher!.email)
           }
@@ -308,9 +332,16 @@ export function ClassChangeView(props: IProps): React.ReactElement {
     if (!items.length && !prune) return;
     setStepText('당일 알림 예약하는 중...');
     try {
-      const plan = remindPlan(items, at, await readQueued(), prune);
+      const queued = await readQueued(at);
+      const plan = remindPlan(items, at, queued, prune);
+      const stale = prune ? staleReminders(queued, changes) : [];
+      const quiet = quietDates(at);
       if (!plan.add.length && !plan.update.length && !plan.remove.length && !plan.same) {
         setStepText('');
+        if (stale.length) {
+          setRemindResult({ ok: 0, stale });
+          setRemindVer((v) => v + 1);
+        }
         return;
       }
       const siteId = await graph.getSiteId(config.siteUrl);
@@ -319,6 +350,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       let ok = 0;
       let updated = 0;
       let removed = 0;
+      let todayFixed = 0;
       const failed: string[] = [];
       const badEmails: string[] = [];
       const note = (name: string, email: string, d: string, e: unknown): void => {
@@ -328,7 +360,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       for (const a of plan.add) {
         try {
           await graph.addListItem(siteId, l.id, a.fields);
-          ok++;
+          if (a.quiet) todayFixed++;
+          else ok++;
         } catch (e) {
           note(a.notice.name, a.email, a.date, e);
         }
@@ -336,7 +369,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       for (const u of plan.update) {
         try {
           await queue.update(u.id, u.fields);
-          updated++;
+          if (quiet.indexOf(u.date) >= 0) todayFixed++;
+          else updated++;
         } catch (e) {
           note(u.name, u.email, u.date, e);
         }
@@ -352,14 +386,24 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       const isBad = (r: IRecipient): boolean => badEmails.indexOf(r.teacher!.email.toLowerCase()) >= 0;
       const retry = items.filter(isBad);
       const done = items.filter((r) => !isBad(r));
-      setRemindResult({ ok, updated, removed, same: plan.same, url: l.webUrl, failed: failed.length ? failed : undefined, retry: retry.length ? retry : undefined });
+      setRemindResult({
+        ok,
+        updated,
+        removed,
+        today: todayFixed,
+        same: plan.same,
+        url: l.webUrl,
+        stale: stale.length ? stale : undefined,
+        failed: failed.length ? failed : undefined,
+        retry: retry.length ? retry : undefined
+      });
       setRemindVer((v) => v + 1);
       // 오늘 한눈에 아침 채팅을 신청한 분은 그날 것에 바뀐 수업을 다시 넣는다
       const emails: string[] = [];
       const days: string[] = [];
       done.forEach((r) => {
         emails.push(r.teacher!.email);
-        remindDates(r.notice, at).forEach((d) => days.indexOf(d) < 0 && days.push(d));
+        alertDates(r.notice, at).forEach((d) => days.indexOf(d) < 0 && days.push(d));
       });
       [...plan.update, ...plan.remove].forEach((x: { email: string; date: string }) => {
         if (badEmails.indexOf(x.email.toLowerCase()) >= 0) return;
@@ -399,13 +443,18 @@ export function ClassChangeView(props: IProps): React.ReactElement {
     // 7:20 판정·오늘 날짜는 '보내기'를 누른 시각으로 다시 계산한다(화면을 오래 열어 둔 경우)
     const at = new Date();
     const remindList = remind && !retry ? list.filter((r) => r.teacher && remindDates(r.notice, at).length) : [];
-    const remindCount = remindList.length;
+    const remindCount = remindList.filter((r) => alertDates(r.notice, at).length).length;
     let already = 0;
+    let replaced = 0;
     let same = 0;
+    let stale: { name: string; date: string }[] = [];
     if (remind && !retry) {
-      const plan = remindPlan(remindList, at, await readQueued(), true);
+      const queued = await readQueued(at);
+      const plan = remindPlan(remindList, at, queued, true);
       already = plan.update.length + plan.remove.length;
+      replaced = plan.replaced;
       same = plan.same;
+      stale = staleReminders(queued, changes);
     }
     const hasToday = changes.some((c) => c.date === dateKey(at));
     const ok = await ask(
@@ -414,7 +463,10 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         attach: !!(attach && file && n),
         remindCount,
         already,
+        replaced,
+        appendOnly: !changeSources(changes).length,
         same,
+        stale,
         todaySkipped: remind && !retry && hasToday && todayTooLate(at)
       }),
       n ? `${n}명께 보내기` : '알림만 예약하기'
@@ -559,7 +611,11 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       <React.Fragment>
       <Guide id="classChange" manager={canManage} />
 
-      {canManage && <RemindQueueView graph={graph} config={config} data={data} link={ccLink} refreshKey={remindVer} />}
+      {canManage && (
+        <div id={REMIND_QUEUE_ANCHOR}>
+          <RemindQueueView graph={graph} config={config} data={data} link={ccLink} refreshKey={remindVer} />
+        </div>
+      )}
 
       {baseErr && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
@@ -802,6 +858,21 @@ export function ClassChangeView(props: IProps): React.ReactElement {
                     </Link>
                   )}
                 </>
+              )}
+              {remindResult.stale && (
+                <div style={{ marginTop: 4 }}>
+                  이 엑셀에 없는 날 예전 알림 {remindResult.stale.length}건({staleExamples(remindResult.stale)})이 남아 있습니다. 필요하면 지워 주세요.{' '}
+                  {canManage && (
+                    <Link
+                      onClick={() => {
+                        const el = document.getElementById(REMIND_QUEUE_ANCHOR);
+                        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      }}
+                    >
+                      예약된 당일 알림 보기
+                    </Link>
+                  )}
+                </div>
               )}
               {remindResult.retry && phase === 'done' && (
                 <>

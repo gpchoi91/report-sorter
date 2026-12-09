@@ -121,7 +121,7 @@ export function identify(row: string[], cols: ISurveyParse['cols'], roster: IStu
   const byRef = (s: IStudent, how: IResponse['how']): Found => {
     const res: Found = { grade: s.grade, cls: s.cls, student: s, how };
     // '이나래(10102)'처럼 이름이 들어 있으면 같은 학생으로 본다
-    if (name && nameKey(name).indexOf(nameKey(s.name)) < 0) res.mismatch = `학번은 ${s.grade}-${s.cls}-${s.num} ${s.name} 학생인데 이름 칸은 '${name}'입니다.`;
+    if (name && nameKey(name).indexOf(nameKey(s.name)) < 0) res.mismatch = `학번 ${toStudentId(s)}(${s.name} 학생)인데 이름 칸은 '${name}'입니다.`;
     return res;
   };
   if (email.indexOf('@') > 0) {
@@ -300,8 +300,15 @@ export function checkLine(s: IClassSummary, x: IStudent): string {
 
 /** 확인 필요 학생들(50명 넘을 때만 '외 N명') */
 export function checkText(s: IClassSummary, max: number = 50): string {
+  return checkLines(s, max).join(', ');
+}
+
+/** 확인 필요 학생들을 한 명씩(화면·채팅에서 줄바꿈해 보임. 3회차 D). 50명 넘으면 마지막 줄 '외 N명' */
+export function checkLines(s: IClassSummary, max: number = 50): string[] {
   const list = s.check || [];
-  return list.slice(0, max).map((x) => checkLine(s, x)).join(', ') + (list.length > max ? ` 외 ${list.length - max}명` : '');
+  const out = list.slice(0, max).map((x) => checkLine(s, x));
+  if (list.length > max) out.push(`외 ${list.length - max}명`);
+  return out;
 }
 
 // ---------------------------------------------------------------- 엑셀 만들기
@@ -435,7 +442,9 @@ export function surveyChatHtml(o: {
     );
     if ((s.check || []).length)
       lines.push(
-        `<p>🔎 확인 필요 ${s.check.length}명(학번은 맞는데 이름 칸이 다름, 응답 수에서 뺌): ${esc(checkText(s))}<br>본인이 이름을 다르게 썼는지, 다른 학생이 학번을 잘못 썼는지 확인해 주세요.</p>`
+        `<p>🔎 확인 필요 ${s.check.length}명(학번은 맞는데 이름 칸이 다름, 응답 수에서 뺌):<br>${checkLines(s)
+          .map((l) => `· ${esc(l)}`)
+          .join('<br>')}<br>본인이 이름을 다르게 썼는지, 다른 학생이 학번을 잘못 썼는지 확인해 주세요.</p>`
       );
   }
   const note = (o.note || '').trim();

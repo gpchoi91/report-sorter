@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { classFolderPath, sameClassFolders } from '../services/classFolder';
+import { classFolderPath, folderTeacher, isYearBoundary, sameClassFolders } from '../services/classFolder';
 import {
   DefaultButton,
   Dropdown,
@@ -132,6 +132,9 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
     };
   }, [hr, year, config.rootFolder, data.driveId, graph]);
 
+  /** 3회차 C4: 이번 학년도에 연 반 폴더가 명단 담임 이름의 폴더가 아니면 그 폴더의 담임 이름('' = 괄호 없음) */
+  const foreign = hr && classFolder && year === thisYear && classFolder.name !== classFolderName(hr) ? folderTeacher(classFolder.name) : undefined;
+
   if (!hr) {
     return (
       <MessageBar messageBarType={MessageBarType.warning} isMultiline>
@@ -235,6 +238,13 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
       {msg && (
         <MessageBar messageBarType={msg.type} onDismiss={() => setMsg(undefined)}>
           {msg.text}
+        </MessageBar>
+      )}
+      {foreign !== undefined && (
+        <MessageBar messageBarType={isYearBoundary() ? MessageBarType.warning : MessageBarType.info} isMultiline>
+          {isYearBoundary() ? '명단이 새 학년도로 바뀌었을 수 있습니다. ' : ''}
+          지금 연 폴더는 {foreign ? `${foreign} 선생님 이름의 ` : ''}&apos;{classFolder!.name}&apos; 폴더라 학생이 다를 수 있습니다.
+          {isYearBoundary() ? ' 새 학년도 담임 명단은 3월 1일 이후에 반영해 달라고 관리자에게 알려 주세요.' : ' 담임 교체가 아니라면 확인해 주세요.'}
         </MessageBar>
       )}
       {others.length > 0 && (

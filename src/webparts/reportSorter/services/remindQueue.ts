@@ -25,6 +25,8 @@ export interface IQueued {
   missed?: boolean;
   /** 같은 사람·같은 날 알림이 앞에 또 있음(두 번 갈 수 있음) */
   dup?: boolean;
+  /** 이미 보낸 알림(keepSentOn 날짜만 읽음. 3회차 C3: 7:20 뒤 오늘 항목의 내용만 고칠 때) */
+  sent?: boolean;
 }
 
 interface IRaw {
@@ -53,11 +55,16 @@ const dayOf = (v: string | undefined): string => (v || '').trim().slice(0, 10);
 /**
  * 목록 줄 → 알림(다른 알림·이미 보낸 것은 뺌). 받는 사람 이름은 Title '김철수 2026-12-07'에서.
  * today를 주면 그보다 앞 날짜는 missed로 표시한다.
+ * keepSentOn 날짜의 이미 보낸 알림은 빼지 않고 sent로 표시한다(3회차 C3).
  */
-export function toQueued(items: IRaw[], today?: string): IQueued[] {
+export function toQueued(items: IRaw[], today?: string, keepSentOn?: string): IQueued[] {
   const out = items
     // 보낸 것은 빼되, 흐름이 실패해 멈춘 것(보냄 = 예 + 못 보냄 표시)은 안 간 알림으로 보여 준다
-    .filter((x) => (!x.fields.Sent || !!(x.fields.SendError || '').trim()) && !isOtherReminder(x.fields.Title))
+    .filter(
+      (x) =>
+        (!x.fields.Sent || !!(x.fields.SendError || '').trim() || (!!keepSentOn && dayOf(x.fields.NotifyDate) === keepSentOn)) &&
+        !isOtherReminder(x.fields.Title)
+    )
     .map((x) => {
       const date = dayOf(x.fields.NotifyDate);
       const title = (x.fields.Title || '').trim();
@@ -74,6 +81,7 @@ export function toQueued(items: IRaw[], today?: string): IQueued[] {
       };
       if (failed) q.failed = failed;
       if (failed && x.fields.Sent) q.gaveUp = true;
+      else if (x.fields.Sent) q.sent = true;
       if (Number(x.fields.Tries)) q.tries = Number(x.fields.Tries);
       if (today && date && date < today && !q.gaveUp) q.missed = true;
       return q;
@@ -81,6 +89,7 @@ export function toQueued(items: IRaw[], today?: string): IQueued[] {
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : 1));
   const seen: { [k: string]: boolean } = {};
   out.forEach((q) => {
+    if (q.sent) return;
     const k = `${q.email.toLowerCase()}|${q.date}`;
     if (seen[k]) q.dup = true;
     seen[k] = true;
@@ -124,8 +133,9 @@ export class RemindQueue {
   /**
    * from 날짜(포함)부터 아직 안 간 수업 변경 알림.
    * pastDays를 주면 그만큼 지난 날의 안 간 알림도 missed 표시로 함께 돌려준다.
+   * keepSentOn 날짜는 이미 보낸 알림도 sent 표시로 돌려준다(7:20 뒤 오늘 항목 고치기).
    */
-  public async pending(from: string, pastDays = 0): Promise<IQueued[]> {
+  public async pending(from: string, pastDays = 0, keepSentOn?: string): Promise<IQueued[]> {
     const l = await this.list();
     if (!l) return [];
     const since = pastDays > 0 ? shiftDay(from, -pastDays) : from;
@@ -139,7 +149,8 @@ export class RemindQueue {
     }
     return toQueued(
       raw.filter((x) => dayOf(x.fields.NotifyDate) >= since),
-      from
+      from,
+      keepSentOn
     );
   }
 

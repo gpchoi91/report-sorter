@@ -615,30 +615,45 @@ export function parseClassSummary(text: string): number[] {
   return out;
 }
 
+/** 줄 출처의 종류(3회차 I1·C6·C7): 보강표에서 온 줄 / 수업변경 시간표에서 온 줄 */
+export type SourceKind = '보강' | '변경';
+
+/** 출처 키(날짜 없이) '보강|임지예'·'변경|김곤선' */
+export const sourceKey = (kind: SourceKind, name: string): string => `${kind}|${name.trim()}`;
+
 /**
- * 이번 엑셀의 '출처'(2회차 C1): 보강 형식이면 결강 선생님, 수업변경 형식이면 시간표가 바뀐 선생님.
- * 같은 출처에서 나온 옛 알림 줄은 새 내용으로 바꾼다. 결강 선생님을 모르는 보강 줄은 출처가 없다.
+ * 이번 엑셀의 출처 키 목록(3회차 I1): '날짜|종류|출처 선생님'.
+ *  보강 형식 = (날짜, 보강, 결강 선생님), 수업변경 형식 = (날짜, 변경, 시간표가 바뀐 선생님).
+ * 같은 키의 옛 알림 줄만 새 내용으로 바꾼다. 결강 선생님을 모르는 보강 줄은 출처가 없다(바꾸지 않고 덧붙이기만).
  */
 export function changeSources(changes: IChange[]): string[] {
   const out: string[] = [];
-  const push = (s?: string): void => {
+  const push = (date: string, kind: SourceKind, s?: string): void => {
     const t = (s || '').trim();
-    if (t && out.indexOf(t) < 0) out.push(t);
+    const k = `${date}|${sourceKey(kind, t)}`;
+    if (t && out.indexOf(k) < 0) out.push(k);
   };
   changes.forEach((c) => {
-    if (c.kind === 'cover') push(c.other);
-    else push(c.teacher); // 보강 형식의 out = 결강 선생님 본인, 수업변경 형식 = 시간표가 바뀐 선생님
+    if (c.kind === 'cover') push(c.date, '보강', c.other);
+    else if (c.kind === 'out' && c.other) push(c.date, '보강', c.teacher); // 보강 형식의 out = 결강 선생님 본인
+    else push(c.date, '변경', c.teacher); // 수업변경 형식 = 시간표가 바뀐 선생님
   });
   return out;
 }
 
+/** 출처 키 목록에서 그 날짜의 '종류|선생님'만 */
+function sourcesOn(sources: string[], date: string): string[] {
+  const p = `${date}|`;
+  return sources.filter((s) => s.indexOf(p) === 0).map((s) => s.slice(p.length));
+}
+
 /**
- * 알림 한 줄이 어느 출처(결강 선생님/시간표가 바뀐 선생님)에서 나왔는지 줄 모양으로 알아낸다. 모르면 undefined.
- *  보강 선생님: '3교시 · 1학년 2반 · 김○○ 선생님 수업 보강' → 김○○
- *  결강 선생님 본인: '3교시 · 1학년 2반 수업 → 박○○ 선생님이 보강' → 받는 분
- *  담임: '1학년 2반 3교시 · 김○○ 선생님 → 박○○ 선생님 보강' → 김○○ / '… · 박○○ 선생님 보강'(결강 모름) → 모름
- *  수업변경 본인: '3교시 · 105 국어 수업 빠짐'·'… 들어감'·'105 국어 → 107 국어' → 받는 분
- *  수업변경 담임: '1학년 5반 3교시 · 김○○ 선생님 국어 빠짐' → 김○○
+ * 알림 한 줄이 어느 출처에서 나왔는지 줄 모양으로 알아낸다: '보강|결강 선생님' 또는 '변경|시간표가 바뀐 선생님'. 모르면 undefined.
+ *  보강 선생님: '3교시 · 1학년 2반 · 김○○ 선생님 수업 보강' → 보강|김○○
+ *  결강 선생님 본인: '3교시 · 1학년 2반 수업 → 박○○ 선생님이 보강' → 보강|받는 분
+ *  담임: '1학년 2반 3교시 · 김○○ 선생님 → 박○○ 선생님 보강' → 보강|김○○ / '… · 박○○ 선생님 보강'(결강 모름) → 모름
+ *  수업변경 본인: '3교시 · 105 국어 수업 빠짐'·'… 들어감'·'105 국어 → 107 국어' → 변경|받는 분
+ *  수업변경 담임: '1학년 5반 3교시 · 김○○ 선생님 국어 빠짐' → 변경|김○○
  */
 export function lineSource(line: string, recipient: string): string | undefined {
   const l = line.trim();
@@ -646,24 +661,20 @@ export function lineSource(line: string, recipient: string): string | undefined 
   if (hr) {
     const body = hr[1];
     const cover = /^(.+?) 선생님 → .+ 선생님 보강$/.exec(body);
-    if (cover) return cover[1].trim();
+    if (cover) return sourceKey('보강', cover[1]);
     if (/^.+ 선생님 보강$/.test(body)) return undefined;
     const diff = /^(.+?) 선생님 /.exec(body);
-    return diff ? diff[1].trim() : undefined;
+    return diff ? sourceKey('변경', diff[1]) : undefined;
   }
   if (!/^\d{1,2}교시 · /.test(l)) return undefined;
   const sub = / · ([^·]+?) 선생님 수업 보강$/.exec(l);
-  if (sub) return sub[1].trim();
+  if (sub) return sourceKey('보강', sub[1]);
   if (/ · (수업|.+ · )?보강$/.test(l)) return undefined;
-  if (/수업 → .+ 선생님이 보강$/.test(l) || /수업 (빠짐|들어감)$/.test(l) || / → /.test(l)) return recipient.trim() || undefined;
+  const me = recipient.trim();
+  if (!me) return undefined;
+  if (/수업 → .+ 선생님이 보강$/.test(l)) return sourceKey('보강', me);
+  if (/수업 (빠짐|들어감)$/.test(l) || / → /.test(l)) return sourceKey('변경', me);
   return undefined;
-}
-
-/** 줄의 교시와 반('3교시|1학년 2반') — 출처를 모르는 옛 줄은 같은 자리의 새 줄이 있으면 바꾼다 */
-function lineSlot(line: string): string {
-  const p = /(\d{1,2})교시/.exec(line);
-  const c = /(\d)학년 (\d{1,2})반/.exec(line);
-  return `${p ? p[1] : ''}|${c ? `${c[1]}-${c[2]}` : ''}`;
 }
 
 const linePeriod = (line: string): number => {
@@ -693,15 +704,20 @@ export interface IPrevRemind {
 }
 
 /**
- * 옛 줄 + 새 줄 → 합친 줄(교시순). 같은 출처의 옛 줄은 빼고(새 줄로 바뀜), 다른 결강 건 줄은 둔다.
- * 바뀐 것이 없으면 undefined.
+ * 옛 줄 + 새 줄 → 합친 줄(교시순). 같은 출처 키(그날의 '종류|선생님')의 옛 줄만 빼고(새 줄로 바뀜),
+ * 출처가 다르거나 출처를 모르는 옛 줄은 그대로 둔다(3회차 I1: 모르면 덧붙이기만).
+ * replaced = 새 내용으로 바뀌어 빠진 옛 줄 수. 바뀐 것이 없으면 undefined.
  */
-function mergedLines(prev: IPrevRemind, recipient: string, add: string[], sources: string[]): string[] | undefined {
-  const slots = add.map(lineSlot);
+function mergedLines(prev: IPrevRemind, recipient: string, add: string[], keys: string[]): { lines: string[]; replaced: number } | undefined {
+  let replaced = 0;
   const kept = prev.lines.filter((l) => {
     if (add.indexOf(l) >= 0) return false;
     const src = lineSource(l, prev.name || recipient);
-    return src ? sources.indexOf(src) < 0 : slots.indexOf(lineSlot(l)) < 0;
+    if (src && keys.indexOf(src) >= 0) {
+      replaced++;
+      return false;
+    }
+    return true;
   });
   const all = kept.concat(add.filter((l, i) => add.indexOf(l) === i));
   const lines = all
@@ -709,7 +725,7 @@ function mergedLines(prev: IPrevRemind, recipient: string, add: string[], source
     .sort((a, b) => linePeriod(a.l) - linePeriod(b.l) || a.i - b.i)
     .map((x) => x.l);
   const same = lines.length === prev.lines.length && lines.every((l) => prev.lines.indexOf(l) >= 0);
-  return same ? undefined : lines;
+  return same ? undefined : { lines, replaced };
 }
 
 function mergedFields(name: string, date: string, sender: string, prev: IPrevRemind, lines: string[], codes: number[], link?: string): Record<string, unknown> {
@@ -723,10 +739,11 @@ function mergedFields(name: string, date: string, sender: string, prev: IPrevRem
 }
 
 /**
- * 같은 선생님·같은 날 이미 걸린 당일 알림에 새 변경을 합친다(1회차 C2, 2회차 C1).
- * 이번 엑셀과 같은 출처(sources: 결강 선생님 등)에서 나온 옛 줄은 새 줄로 바꾸고, 다른 결강 건 줄은 그대로 둔다.
+ * 같은 선생님·같은 날 이미 걸린 당일 알림에 새 변경을 합친다(1회차 C2, 2회차 C1, 3회차 I1).
+ * 이번 엑셀과 같은 출처 키(날짜·종류·출처 선생님)의 옛 줄은 새 줄로 바꾸고, 나머지 줄은 그대로 둔다.
  * 바뀌는 것이 없으면(같은 엑셀을 다시 올림) undefined → 고치지 않음.
  * @param prev 기존 알림: 줄(noticeLines)·원래 메시지·보낸 사람·받는 분 이름
+ * @param sources changeSources()의 '날짜|종류|선생님' 목록
  */
 export function mergeRemindFields(
   n: INotice,
@@ -737,9 +754,9 @@ export function mergeRemindFields(
   link?: string,
   sources: string[] = []
 ): Record<string, unknown> | undefined {
-  const lines = mergedLines(prev, n.name, n.byDate[date] || [], sources);
-  if (!lines) return undefined;
-  return mergedFields(n.name, date, sender, prev, lines, (n.classes || {})[date] || [], link);
+  const m = mergedLines(prev, n.name, n.byDate[date] || [], sourcesOn(sources, date));
+  if (!m) return undefined;
+  return mergedFields(n.name, date, sender, prev, m.lines, (n.classes || {})[date] || [], link);
 }
 
 /** 예약 알림 목록에서 읽은 줄(IQueued) 중 계획에 쓰는 것 */
@@ -749,22 +766,29 @@ export interface IQueuedRemind extends IPrevRemind {
   date: string;
   /** 흐름이 3번 실패해 멈춤: 고쳐 써도 다시 가지 않으므로 합치지 않고 새로 건다 */
   gaveUp?: boolean;
+  /** 이미 보낸 알림(7:20 뒤 오늘 항목). 내용만 고치고 보냄 상태는 그대로 */
+  sent?: boolean;
 }
 
 export interface IRemindPlan {
-  add: { notice: INotice; email: string; date: string; fields: Record<string, unknown> }[];
+  /** quiet = 7:20 뒤 오늘 항목: 보냄 = 예로 적어 다시 보내지 않고 '오늘 한눈에'에만 보인다 */
+  add: { notice: INotice; email: string; date: string; fields: Record<string, unknown>; quiet?: boolean }[];
   update: { id: string; name: string; email: string; date: string; fields: Record<string, unknown> }[];
   /** 이번 엑셀에서 빠져 줄이 하나도 안 남는 알림 */
   remove: { id: string; name: string; email: string; date: string }[];
   /** 이미 같은 내용으로 걸려 있는 알림 수 */
   same: number;
+  /** 새 내용으로 바뀌어 빠지는 예전 줄 수(3회차 C7) */
+  replaced: number;
 }
 
 /**
- * 당일 알림 계획(2회차 C1): 새로 걸 것 / 고칠 것 / 지울 것 / 그대로인 것.
+ * 당일 알림 계획(2회차 C1, 3회차 I1·C3): 새로 걸 것 / 고칠 것 / 지울 것 / 그대로인 것.
  * @param items 이번에 걸 알림(받는 분·날짜들)
- * @param queued 이미 걸린 수업 변경 알림
+ * @param queued 이미 걸린 수업 변경 알림(quiet 날짜는 이미 보낸 것도)
+ * @param sources changeSources()의 '날짜|종류|선생님' 목록. 같은 키의 옛 줄만 바꾼다
  * @param prune 이번 엑셀에 다시 없는 분의 같은 출처 옛 줄도 지울지(처음 보낼 때만. pruneDates 날짜, protect 이메일은 빼고)
+ * @param quiet 다시 보내지 않을 날짜(7:20 뒤 오늘): 있던 항목은 내용만 고치고, 없으면 보냄 = 예로 새로 적는다
  */
 export function planReminders(o: {
   items: { notice: INotice; email: string; dates: string[] }[];
@@ -773,11 +797,18 @@ export function planReminders(o: {
   sender: string;
   link?: string;
   prune?: { dates: string[]; protect: string[] };
+  quiet?: string[];
 }): IRemindPlan {
   const key = (email: string, d: string): string => `${email.toLowerCase()}|${d}`;
+  const quiet = o.quiet || [];
   const have: { [k: string]: IQueuedRemind } = {};
-  o.queued.forEach((x) => !x.gaveUp && !have[key(x.email, x.date)] && (have[key(x.email, x.date)] = x));
-  const plan: IRemindPlan = { add: [], update: [], remove: [], same: 0 };
+  o.queued.forEach((x) => {
+    const k = key(x.email, x.date);
+    if (x.gaveUp || (x.sent && quiet.indexOf(x.date) < 0)) return;
+    // 같은 사람·같은 날 줄이 둘이면 안 간 것을 고친다
+    if (!have[k] || (have[k].sent && !x.sent)) have[k] = x;
+  });
+  const plan: IRemindPlan = { add: [], update: [], remove: [], same: 0, replaced: 0 };
   const touched: { [k: string]: boolean } = {};
   for (const it of o.items) {
     for (const d of it.dates) {
@@ -785,12 +816,16 @@ export function planReminders(o: {
       touched[k] = true;
       const cur = have[k];
       if (!cur) {
-        plan.add.push({ notice: it.notice, email: it.email, date: d, fields: remindFields(it.notice, it.email, d, o.sender, o.link) });
+        const fields = remindFields(it.notice, it.email, d, o.sender, o.link);
+        if (quiet.indexOf(d) >= 0) plan.add.push({ notice: it.notice, email: it.email, date: d, fields: { ...fields, Sent: true }, quiet: true });
+        else plan.add.push({ notice: it.notice, email: it.email, date: d, fields });
         continue;
       }
-      const m = mergeRemindFields(it.notice, it.email, d, o.sender, cur, o.link, o.sources);
-      if (m) plan.update.push({ id: cur.id, name: it.notice.name, email: it.email, date: d, fields: m });
-      else plan.same++;
+      const m = mergedLines(cur, it.notice.name, it.notice.byDate[d] || [], sourcesOn(o.sources, d));
+      if (m) {
+        plan.replaced += m.replaced;
+        plan.update.push({ id: cur.id, name: it.notice.name, email: it.email, date: d, fields: mergedFields(it.notice.name, d, o.sender, cur, m.lines, (it.notice.classes || {})[d] || [], o.link) });
+      } else plan.same++;
     }
   }
   if (o.prune && o.sources.length) {
@@ -798,22 +833,61 @@ export function planReminders(o: {
     Object.keys(have).forEach((k) => {
       const q = have[k];
       if (touched[k] || o.prune!.dates.indexOf(q.date) < 0 || protect.indexOf(q.email.toLowerCase()) >= 0) return;
-      const lines = mergedLines(q, q.name || '', [], o.sources);
-      if (!lines) return;
+      const m = mergedLines(q, q.name || '', [], sourcesOn(o.sources, q.date));
+      if (!m) return;
+      plan.replaced += m.replaced;
       const name = q.name || q.email;
-      if (!lines.length) plan.remove.push({ id: q.id, name, email: q.email, date: q.date });
-      else plan.update.push({ id: q.id, name, email: q.email, date: q.date, fields: mergedFields(name, q.date, o.sender, q, lines, [], o.link) });
+      if (!m.lines.length) plan.remove.push({ id: q.id, name, email: q.email, date: q.date });
+      else plan.update.push({ id: q.id, name, email: q.email, date: q.date, fields: mergedFields(name, q.date, o.sender, q, m.lines, [], o.link) });
     });
   }
   return plan;
 }
 
+const dayNum = (k: string): number => Math.round(parseKey(k).getTime() / 86400000);
+
+/**
+ * 이 엑셀에 없는 날의 예전 알림(3회차 C2): 이번 엑셀의 출처(종류·선생님)에서 나온 줄이 있는 아직 안 간 알림 중
+ * 엑셀에 없는 날짜(엑셀 날짜 앞뒤 days일 안)의 것. 자동으로 지우지 않고 확인창·결과에서 알리기만 한다.
+ */
+export function staleReminders(queued: IQueuedRemind[], changes: IChange[], days = 14): { id: string; name: string; email: string; date: string }[] {
+  const dates = changeDates(changes);
+  if (!dates.length) return [];
+  const keys: string[] = [];
+  changeSources(changes).forEach((s) => {
+    const k = s.slice(s.indexOf('|') + 1);
+    if (keys.indexOf(k) < 0) keys.push(k);
+  });
+  if (!keys.length) return [];
+  const nums = dates.map(dayNum);
+  return queued
+    .filter((q) => !q.gaveUp && !q.sent && q.date && dates.indexOf(q.date) < 0)
+    .filter((q) => nums.some((n) => Math.abs(n - dayNum(q.date)) <= days))
+    .filter((q) =>
+      q.lines.some((l) => {
+        const s = lineSource(l, q.name || '');
+        return !!s && keys.indexOf(s) >= 0;
+      })
+    )
+    .map((q) => ({ id: q.id, name: q.name || q.email, email: q.email, date: q.date }));
+}
+
+/** '12/10 박하나, 12/11 김철수' (셋까지, 더 있으면 ' 등') */
+export function staleExamples(list: { name: string; date: string }[]): string {
+  const ex = list.slice(0, 3).map((x) => {
+    const d = parseKey(x.date);
+    return `${d.getMonth() + 1}/${d.getDate()} ${x.name}`;
+  });
+  return ex.join(', ') + (list.length > 3 ? ' 등' : '');
+}
+
 /** 당일 알림 결과 한 줄(2회차 C1·C13: 바뀐 게 없으면 '0건 예약' 대신 '이미 같은 내용') */
-export function remindResultText(r: { ok: number; updated?: number; removed?: number; same?: number }): string {
+export function remindResultText(r: { ok: number; updated?: number; removed?: number; same?: number; today?: number }): string {
   const parts: string[] = [];
   if (r.ok) parts.push(`당일 알림 ${r.ok}건을 예약했습니다.`);
   if (r.updated) parts.push(`이미 걸린 알림 ${r.updated}건을 새 내용으로 고쳤습니다.`);
   if (r.removed) parts.push(`이번 엑셀에서 빠진 알림 ${r.removed}건을 지웠습니다.`);
+  if (r.today) parts.push(`오늘 한눈에 '바뀐 수업' ${r.today}건을 새 내용으로 맞췄습니다(알림은 다시 가지 않습니다).`);
   if (r.same) parts.push(`이미 같은 내용으로 예약돼 있습니다 ${r.same}건.`);
   return parts.join(' ') || '예약할 당일 알림이 없습니다.';
 }
@@ -825,9 +899,21 @@ export function todayTooLate(at: Date): boolean {
 
 /**
  * 수업 변경 안내 보내기 확인 문구: 첫 줄 = 하는 일, 아래 '• ' 줄 = 참고(최대 4줄).
- * already = 이미 걸린 알림 중 고칠 것(바꾸거나 지울 것), same = 이미 같은 내용으로 걸린 것
+ * already = 이미 걸린 알림 중 고칠 것(바꾸거나 지울 것), replaced = 바뀌는 예전 줄 수,
+ * appendOnly = 출처(결강 선생님)를 몰라 덧붙이기만 함, same = 이미 같은 내용으로 걸린 것,
+ * stale = 이 엑셀에 없는 날의 예전 알림(3회차 C2)
  */
-export function sendConfirmText(o: { n: number; attach: boolean; remindCount: number; already: number; same?: number; todaySkipped: boolean }): string {
+export function sendConfirmText(o: {
+  n: number;
+  attach: boolean;
+  remindCount: number;
+  already: number;
+  replaced?: number;
+  appendOnly?: boolean;
+  same?: number;
+  stale?: { name: string; date: string }[];
+  todaySkipped: boolean;
+}): string {
   const lines = [
     o.n
       ? `${o.n}명의 선생님께 1:1 채팅으로 수업 변경을 안내합니다${o.attach ? '(엑셀 파일 첨부)' : ''}. 보낸 채팅은 되돌릴 수 없습니다.`
@@ -835,9 +921,12 @@ export function sendConfirmText(o: { n: number; attach: boolean; remindCount: nu
   ];
   if (o.remindCount) lines.push(`• 변경 당일 아침 7시 30분에 ${o.remindCount}명께 다시 알림이 갑니다.`);
   if (o.already) {
-    lines.push(`• 이미 걸린 알림 ${o.already}건: 같은 결강 선생님의 예전 줄은 새 내용으로 바꿉니다.`);
-    lines.push('• 다른 변경 줄은 그대로 둡니다.');
+    if (o.appendOnly) lines.push(`• 결강 선생님을 알 수 없어 이미 걸린 알림 ${o.already}건에 새 줄을 덧붙입니다.`);
+    else if (o.replaced) lines.push(`• 예전 줄 ${o.replaced}개를 새 내용으로 바꿉니다. 다른 변경 줄은 그대로 둡니다.`);
+    else lines.push(`• 이미 걸린 알림 ${o.already}건에 새 변경을 덧붙입니다.`);
   } else if (o.same) lines.push(`• 이미 같은 내용으로 예약돼 있는 알림 ${o.same}건은 그대로 둡니다.`);
-  if (o.todaySkipped) lines.push('• 오늘 바뀐 수업은 이 채팅으로 안내하고 당일 알림은 걸지 않습니다.');
+  if (o.stale && o.stale.length)
+    lines.push(`• 이 엑셀에 없는 날 예전 알림 ${o.stale.length}건(${staleExamples(o.stale)})이 있습니다. 필요하면 예약 목록에서 지워 주세요.`);
+  if (o.todaySkipped) lines.push("• 오늘 바뀐 수업은 이 채팅으로 안내합니다. 오늘 알림은 다시 보내지 않고 '오늘 한눈에' 내용만 고칩니다.");
   return lines.join('\n');
 }

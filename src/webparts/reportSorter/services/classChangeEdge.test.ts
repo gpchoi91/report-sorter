@@ -1,7 +1,7 @@
 /**
  * 수업 변경·시험 감독 안내(classChange) 오류 상황 회귀 테스트(1.61.0 점검에서 찾은 것).
  */
-import { IChange, absentFromTitle, buildNotices, changeSources, lineSource, planReminders, remindResultText, changeDates, dateLabel, mergeRemindFields, nearestDate, parseChangeWorkbook, parseClassSummary, parseCover, parseDiff, remindFields, reminderHtml, noticeHtml, parseRoomClass, sendConfirmText, todayTooLate } from './classChange';
+import { IChange, absentFromTitle, buildNotices, changeSources, lineSource, planReminders, staleReminders, staleExamples, remindResultText, changeDates, dateLabel, mergeRemindFields, nearestDate, parseChangeWorkbook, parseClassSummary, parseCover, parseDiff, remindFields, reminderHtml, noticeHtml, parseRoomClass, sendConfirmText, todayTooLate } from './classChange';
 import { examDate, examDayLabel, parseExamSheets, numberMap } from './examProctor';
 import { toQueued, RemindQueue, isOtherReminder } from './remindQueue';
 import { offDayOf, holidayTableCovers } from './holidays';
@@ -395,8 +395,7 @@ describe('1회차 검토 반영(B팀)', () => {
     expect(lines[0]).toContain('되돌릴 수 없습니다');
     expect(lines.slice(1).every((l) => l.indexOf('• ') === 0)).toBe(true);
     expect(lines.length).toBeLessThanOrEqual(5);
-    expect(t).toContain('같은 결강 선생님의 예전 줄은 새 내용으로 바꿉니다');
-    expect(t).toContain('다른 변경 줄은 그대로 둡니다');
+    expect(t).toContain('이미 걸린 알림 1건에 새 변경을 덧붙입니다');
     expect(sendConfirmText({ n: 0, attach: false, remindCount: 1, already: 0, todaySkipped: false })).toBe('당일 알림만 예약합니다.\n• 변경 당일 아침 7시 30분에 1명께 다시 알림이 갑니다.');
   });
 
@@ -485,15 +484,15 @@ describe('2회차 검토 반영(B팀): 수업 변경 당일 알림 합치기', (
     });
 
   it('C1 lineSource: 줄 모양으로 결강 선생님(출처)을 읽는다', () => {
-    expect(lineSource('3교시 · 1학년 2반 · 임지예 선생님 수업 보강', '김철수')).toBe('임지예');
-    expect(lineSource('3교시 · 1학년 2반 수업 → 김철수 선생님이 보강', '임지예')).toBe('임지예');
-    expect(lineSource('1학년 2반 3교시 · 임지예 선생님 → 김철수 선생님 보강', '최담임')).toBe('임지예');
+    expect(lineSource('3교시 · 1학년 2반 · 임지예 선생님 수업 보강', '김철수')).toBe('보강|임지예');
+    expect(lineSource('3교시 · 1학년 2반 수업 → 김철수 선생님이 보강', '임지예')).toBe('보강|임지예');
+    expect(lineSource('1학년 2반 3교시 · 임지예 선생님 → 김철수 선생님 보강', '최담임')).toBe('보강|임지예');
     expect(lineSource('1학년 2반 3교시 · 김철수 선생님 보강', '최담임')).toBeUndefined();
     expect(lineSource('3교시 · 1학년 2반 · 보강', '김철수')).toBeUndefined();
-    expect(lineSource('3교시 · 105 국어 수업 빠짐', '김곤선')).toBe('김곤선');
-    expect(lineSource('3교시 · 105 국어 → 107 국어', '김곤선')).toBe('김곤선');
-    expect(lineSource('1학년 5반 3교시 · 김곤선 선생님 국어 빠짐', '최담임')).toBe('김곤선');
-    expect(changeSources(cov('임지예', '김철수', 3))).toEqual(['임지예']);
+    expect(lineSource('3교시 · 105 국어 수업 빠짐', '김곤선')).toBe('변경|김곤선');
+    expect(lineSource('3교시 · 105 국어 → 107 국어', '김곤선')).toBe('변경|김곤선');
+    expect(lineSource('1학년 5반 3교시 · 김곤선 선생님 국어 빠짐', '최담임')).toBe('변경|김곤선');
+    expect(changeSources(cov('임지예', '김철수', 3))).toEqual(['2026-12-10|보강|임지예']);
   });
 
   it('C1 고쳐서 다시 올리기: 같은 결강 선생님의 3교시 줄은 4교시로 바뀌고 옛 줄은 남지 않는다', () => {
@@ -514,7 +513,7 @@ describe('2회차 검토 반영(B팀): 수업 변경 당일 알림 합치기', (
     expect(p.add.map((x) => x.email)).toEqual(['park@x']);
     expect(linesOf(p.update.find((u) => u.email === 'choi@x')!.fields)).toEqual(['1학년 2반 3교시 · 임지예 선생님 → 박하나 선생님 보강']);
     // 끈 분(protect)의 알림은 건드리지 않는다
-    const kept = planReminders({ items: items(cov('임지예', '박하나', 3)), queued: q, sources: ['임지예'], sender: '최', prune: { dates: [D], protect: ['KIM@x'] } });
+    const kept = planReminders({ items: items(cov('임지예', '박하나', 3)), queued: q, sources: ['2026-12-10|보강|임지예'], sender: '최', prune: { dates: [D], protect: ['KIM@x'] } });
     expect(kept.remove.length).toBe(0);
   });
 
@@ -544,10 +543,10 @@ describe('2회차 검토 반영(B팀): 수업 변경 당일 알림 합치기', (
   });
 
   it('C1 확인창: 첫 줄 + • 줄 4개까지(첨부는 첫 줄에)', () => {
-    const t = sendConfirmText({ n: 3, attach: true, remindCount: 2, already: 1, todaySkipped: true }).split('\n');
+    const t = sendConfirmText({ n: 3, attach: true, remindCount: 2, already: 1, replaced: 2, stale: [{ name: '박하나', date: '2026-12-11' }], todaySkipped: true }).split('\n');
     expect(t.length).toBe(5);
     expect(t[0]).toContain('엑셀 파일 첨부');
-    expect(t).toContain('• 다른 변경 줄은 그대로 둡니다.');
+    expect(t).toContain('• 예전 줄 2개를 새 내용으로 바꿉니다. 다른 변경 줄은 그대로 둡니다.');
   });
 
   it('C12 결강 이름: AI·ICT·SW처럼 전부 대문자 낱말은 이름이 아니다', () => {
@@ -557,5 +556,131 @@ describe('2회차 검토 반영(B팀): 수업 변경 당일 알림 합치기', (
     expect(absentFromTitle('John T 보강수업 현황')).toBe('John');
     expect(absentFromTitle('Mary Ann Lee 선생님 보강수업 현황')).toBe('Mary Ann Lee');
     expect(absentFromTitle('AI 임지예T 보강수업 현황')).toBe('임지예');
+  });
+});
+
+describe('3회차 검토 반영(B팀): 줄 출처 = (날짜, 종류, 출처 선생님)', () => {
+  const D = '2026-12-10';
+  const D2 = '2026-12-11';
+  const hr = (g: number, c: number): string | undefined => (g === 1 && c === 2 ? '최담임' : g === 1 && c === 5 ? '오담임' : undefined);
+  const mail: { [name: string]: string } = { 김철수: 'kim@x', 박하나: 'park@x', 최담임: 'choi@x', 오담임: 'oh@x', 임지예: 'lim@x', 이수진: 'lee@x' };
+  const cov = (absent: string | undefined, sub: string, period: number, date = D, cls = 2): IChange[] => {
+    const out: IChange[] = [{ date, period, kind: 'cover', teacher: sub, other: absent, grade: 1, cls }];
+    if (absent) out.push({ date, period, kind: 'out', teacher: absent, other: sub, grade: 1, cls });
+    return out;
+  };
+  const items = (changes: IChange[]): { notice: ReturnType<typeof buildNotices>[0]; email: string; dates: string[] }[] =>
+    buildNotices(changes, hr)
+      .filter((n) => n.roles.indexOf('changed') >= 0 || n.roles.indexOf('homeroom') >= 0)
+      .map((n) => ({ notice: n, email: mail[n.name], dates: Object.keys(n.byDate) }));
+  /** 계획대로 목록에 쓴 뒤 다시 읽은 모양(여러 엑셀을 차례로) */
+  const queuedAfter = (...sets: IChange[][]): ReturnType<typeof toQueued> => {
+    let q: ReturnType<typeof toQueued> = [];
+    let id = 1;
+    sets.forEach((changes) => {
+      const p = planReminders({ items: items(changes), queued: q, sources: changeSources(changes), sender: '최' });
+      const raw = q.map((x) => {
+        const u = p.update.find((y) => y.id === x.id);
+        return { id: x.id, fields: { Title: `${x.name} ${x.date}`, NotifyDate: x.date, ToEmail: x.email, Message: (u ? u.fields.Message : x.message) as string, Sender: '최' } };
+      });
+      p.add.forEach((a) => raw.push({ id: String(id++ + 100), fields: { Title: a.fields.Title as string, NotifyDate: a.date, ToEmail: a.email, Message: a.fields.Message as string, Sender: '최' } }));
+      q = toQueued(raw);
+    });
+    return q;
+  };
+  const linesOf = (fields: Record<string, unknown>): string[] =>
+    toQueued([{ id: 'x', fields: { Title: 'x 2026-12-10', NotifyDate: D, ToEmail: 'a@x', Message: fields.Message as string } }])[0].lines;
+  const plan = (changes: IChange[], queued: ReturnType<typeof toQueued>, quiet?: string[]): ReturnType<typeof planReminders> =>
+    planReminders({ items: items(changes), queued, sources: changeSources(changes), sender: '최', prune: { dates: changeDates(changes), protect: [] }, quiet });
+
+  /** 박하나 선생님 시간표 수업변경: 3교시 105 국어 → 107 국어 */
+  const diffPark: IChange[] = [{ date: D, period: 3, kind: 'swap', teacher: '박하나', before: '105 국어', after: '107 국어' }];
+
+  it('I1 출처 키: 같은 선생님이라도 수업변경 줄과 보강 줄은 다른 출처', () => {
+    expect(changeSources(diffPark)).toEqual([`${D}|변경|박하나`]);
+    expect(changeSources(cov('박하나', '김철수', 4))).toEqual([`${D}|보강|박하나`]);
+    expect(changeSources(cov(undefined, '김철수', 4))).toEqual([]);
+  });
+
+  it('I1 박 선생님 수업변경 줄이 걸린 뒤 박 선생님 결강 보강 엑셀을 올려도 수업변경 줄은 남는다', () => {
+    const q = queuedAfter(diffPark);
+    const parkQ = q.find((x) => x.email === 'park@x')!;
+    expect(parkQ.lines).toEqual(['3교시 · 105 국어 → 107 국어']);
+    const p = plan(cov('박하나', '김철수', 4), q);
+    // 박하나 본인 알림은 걸지 않음(원래 선생님) → prune도 '보강|박하나' 줄만 보므로 그대로
+    expect(p.remove.length).toBe(0);
+    expect(p.update.find((u) => u.email === 'park@x')).toBeUndefined();
+    expect(p.replaced).toBe(0);
+    // 반대 방향: 보강 줄이 걸린 뒤 수업변경 엑셀
+    const q2 = queuedAfter(cov('임지예', '박하나', 2));
+    const p2 = plan(diffPark, q2);
+    const park = p2.update.find((u) => u.email === 'park@x')!;
+    expect(linesOf(park.fields)).toEqual(['2교시 · 1학년 2반 · 임지예 선생님 수업 보강', '3교시 · 105 국어 → 107 국어']);
+    expect(p2.replaced).toBe(0);
+  });
+
+  it('C7 같은 결강 선생님·같은 날을 오전·오후 엑셀로 나눠 올리면 앞 줄이 바뀌고 확인창에 개수가 나온다', () => {
+    const q = queuedAfter(cov('임지예', '김철수', 2));
+    const p = plan(cov('임지예', '김철수', 6), q);
+    expect(linesOf(p.update.find((u) => u.email === 'kim@x')!.fields)).toEqual(['6교시 · 1학년 2반 · 임지예 선생님 수업 보강']);
+    expect(p.replaced).toBe(2); // 김철수 1줄 + 담임 1줄
+    const t = sendConfirmText({ n: 2, attach: false, remindCount: 2, already: p.update.length + p.remove.length, replaced: p.replaced, todaySkipped: false });
+    expect(t).toContain('• 예전 줄 2개를 새 내용으로 바꿉니다.');
+  });
+
+  it('I1 다른 날짜 줄은 같은 결강 선생님이라도 그대로 둔다', () => {
+    // 12/11에 임지예 결강 줄이 이미 걸려 있음
+    const q = queuedAfter(cov('임지예', '김철수', 3, D2));
+    // 이번 엑셀: 12/10 임지예 결강 + 12/11 이수진 결강(같은 김철수 선생님이 보강)
+    const ch = cov('임지예', '김철수', 2, D).concat(cov('이수진', '김철수', 5, D2));
+    const p = plan(ch, q);
+    const kim11 = p.update.find((u) => u.email === 'kim@x' && u.date === D2)!;
+    expect(linesOf(kim11.fields)).toEqual(['3교시 · 1학년 2반 · 임지예 선생님 수업 보강', '5교시 · 1학년 2반 · 이수진 선생님 수업 보강']);
+    expect(p.replaced).toBe(0);
+    expect(p.remove.length).toBe(0);
+  });
+
+  it('I1 결강 선생님을 모르는 보강 엑셀은 바꾸지 않고 덧붙이기만(확인창도 덧붙입니다)', () => {
+    const q = queuedAfter(cov(undefined, '김철수', 3));
+    const p = plan(cov(undefined, '김철수', 4), q);
+    expect(linesOf(p.update.find((u) => u.email === 'kim@x')!.fields)).toEqual(['3교시 · 1학년 2반 · 보강', '4교시 · 1학년 2반 · 보강']);
+    expect(p.replaced).toBe(0);
+    const t = sendConfirmText({ n: 1, attach: false, remindCount: 1, already: 2, appendOnly: true, todaySkipped: false });
+    expect(t).toContain('덧붙입니다');
+    expect(t).not.toContain('바꿉니다');
+  });
+
+  it('C2 이 엑셀에 없는 날의 예전 알림(앞뒤 14일 안)은 지우지 않고 알린다', () => {
+    const q = queuedAfter(cov('임지예', '김철수', 3, D), cov('임지예', '박하나', 2, '2026-12-30'), cov('이수진', '김철수', 4, D2));
+    // 고친 엑셀: 임지예 결강이 12/11만
+    const ch = cov('임지예', '김철수', 3, D2);
+    const st = staleReminders(q, ch);
+    // 12/10(김철수·최담임)만. 12/30은 14일 밖, 12/11은 엑셀에 있는 날, 이수진 결강은 다른 출처
+    expect(st.map((x) => `${x.date} ${x.name}`).sort()).toEqual([`${D} 김철수`, `${D} 최담임`]);
+    expect(plan(ch, q).remove.filter((x) => x.date === D).length).toBe(0);
+    const t = sendConfirmText({ n: 1, attach: false, remindCount: 1, already: 0, stale: st, todaySkipped: false });
+    expect(t).toContain('• 이 엑셀에 없는 날 예전 알림 2건(12/10 ');
+    expect(t).toContain('필요하면 예약 목록에서 지워 주세요');
+    expect(staleExamples([1, 2, 3, 4].map((i) => ({ name: `가${i}`, date: D })))).toBe('12/10 가1, 12/10 가2, 12/10 가3 등');
+  });
+
+  it('C3 7:20 뒤 오늘 변경을 다시 올리면 보낸 오늘 항목은 내용만 고치고, 없으면 보냄 = 예로 적는다', () => {
+    const first = queuedAfter(cov('임지예', '김철수', 3, D));
+    // 흐름이 7:30에 보냄 → 보냄 = 예. keepSentOn으로 읽으면 sent 표시로 돌아온다
+    const raw = first.map((x) => ({ id: x.id, fields: { Title: `${x.name} ${x.date}`, NotifyDate: x.date, ToEmail: x.email, Message: x.message as string, Sender: '최', Sent: true } }));
+    expect(toQueued(raw, D).length).toBe(0);
+    const q = toQueued(raw, D, D);
+    expect(q.every((x) => x.sent)).toBe(true);
+    const p = plan(cov('임지예', '박하나', 4, D), q, [D]);
+    // 담임 항목은 내용만 고침(Sent 칸은 건드리지 않음)
+    const choi = p.update.find((u) => u.email === 'choi@x')!;
+    expect(linesOf(choi.fields)).toEqual(['1학년 2반 4교시 · 임지예 선생님 → 박하나 선생님 보강']);
+    expect('Sent' in choi.fields).toBe(false);
+    // 빠진 김철수 항목은 지움, 새 박하나 항목은 보냄 = 예(다시 안 감)
+    expect(p.remove.map((x) => x.email)).toEqual(['kim@x']);
+    expect(p.add.map((a) => [a.email, a.quiet, a.fields.Sent])).toEqual([['park@x', true, true]]);
+    // quiet가 아닌 날에는 보낸 항목을 고치지 않는다
+    expect(plan(cov('임지예', '박하나', 4, D), q).update.length).toBe(0);
+    expect(remindResultText({ ok: 0, today: 2 })).toContain("오늘 한눈에 '바뀐 수업' 2건을 새 내용으로 맞췄습니다");
   });
 });
