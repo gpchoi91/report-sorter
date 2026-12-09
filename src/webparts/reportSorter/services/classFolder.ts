@@ -1,14 +1,14 @@
 import { Graph } from './graph';
-import { IHomeroom, classFolderName, toClassCode, yearFolderName } from './classify';
+import { IHomeroom, classFolderName, currentSchoolYear, toClassCode, yearFolderName } from './classify';
 
 /**
  * 학년반 폴더 이름에는 담임 이름이 들어 있다: '104(최기쁨)'.
  * 학기 중 담임이 바뀌면 새 이름 폴더가 생겨 예전 보고서가 안 보이므로,
  * 지금 이름의 폴더가 없으면 같은 반 번호('104(' 또는 '104')로 시작하는 기존 폴더를 쓴다.
  */
-export function pickClassFolder(names: string[], hr: IHomeroom): string {
+export function pickClassFolder(names: string[], hr: IHomeroom, allowOld: boolean = true): string {
   const want = classFolderName(hr);
-  if (names.indexOf(want) >= 0) return want;
+  if (names.indexOf(want) >= 0 || !allowOld) return want;
   const code = toClassCode(hr.grade, hr.cls);
   const same = names.filter((n) => n === code || n.indexOf(`${code}(`) === 0).sort();
   return same.length ? same[same.length - 1] : want;
@@ -29,7 +29,8 @@ async function yearChildren(graph: Graph, driveId: string, root: string, year: n
     })();
     cache.set(key, p);
     // 새 폴더가 생길 수 있으니 1분 뒤 잊는다
-    setTimeout(() => cache.delete(key), 60000);
+    const t = setTimeout(() => cache.delete(key), 60000) as unknown as { unref?: () => void };
+    if (t && t.unref) t.unref();
     p.catch(() => cache.delete(key));
   }
   return p;
@@ -37,6 +38,8 @@ async function yearChildren(graph: Graph, driveId: string, root: string, year: n
 
 /** 이 반 보고서 폴더의 전체 경로(루트/학년도/학년반 폴더) */
 export async function classFolderPath(graph: Graph, driveId: string, root: string, year: number, hr: IHomeroom): Promise<string> {
-  const names = await yearChildren(graph, driveId, root, year).catch(() => [] as string[]);
-  return `${root}/${yearFolderName(year)}/${pickClassFolder(names, hr)}`;
+  // 목록을 못 읽으면(일시 장애) 새 폴더를 만들지 않도록 오류를 그대로 낸다
+  const names = await yearChildren(graph, driveId, root, year);
+  // 같은 반 번호의 다른 폴더로 이어 쓰는 것은 올해만(지난 학년도의 같은 반은 다른 학생들)
+  return `${root}/${yearFolderName(year)}/${pickClassFolder(names, hr, year === currentSchoolYear())}`;
 }

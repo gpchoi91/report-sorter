@@ -11,7 +11,8 @@ if (!g0.TextDecoder) g0.TextDecoder = NodeTextDecoder;
  */
 import { classifyPath, findStudentRefs, sanitizeName, IStudent } from './classify';
 import { Graph, GraphError, NETWORK_MSG, friendlyError, getAllPages, isStudentAccount, retryDelay } from './graph';
-import { buildPlan, fitPath, uploadOnce } from './processor';
+import { IPlanItem, buildPlan, fitPath, runPlan, uploadOnce, withSuffix } from './processor';
+import { chatSizeProblem } from './limits';
 import { mergeChanged } from './store';
 import { dateText, pickHeaderRow } from './excelSplit';
 import { pickClassFolder } from './classFolder';
@@ -278,5 +279,87 @@ describe('담임이 바뀐 반 폴더', () => {
     expect(pickClassFolder(['103(다른반)', '104(옛담임)'], hr)).toBe('104(옛담임)');
     expect(pickClassFolder(['1040(아님)'], hr)).toBe('104(새담임)');
     expect(pickClassFolder([], hr)).toBe('104(새담임)');
+  });
+});
+
+describe('보고서 저장 흐름(runPlan)', () => {
+  /** 가짜 드라이브: 경로 → 크기 */
+  function fakeGraph(
+    files: Record<string, number>,
+    logRows: (string | number)[][]
+  ): { g: Graph; files: Record<string, number>; added: (string | number)[][][] } {
+    const added: (string | number)[][][] = [];
+    const g = {
+      getItemByPath: async (_d: string, p: string) =>
+        p.endsWith('참여기록.xlsx') ? { id: 'log', name: 'log', webUrl: 'u' } : files[p] !== undefined ? { id: p, name: p.split('/').pop(), webUrl: 'u', size: files[p] } : undefined,
+      listChildren: async () => [],
+      ensureFolder: async (_d: string, p: string) => ({ id: p, name: p, webUrl: 'folder' }),
+      upload: async (_d: string, p: string, data: ArrayBuffer, c: string) => {
+        if (c === 'fail' && files[p] !== undefined) throw new GraphError(409, 'exists');
+        files[p] = data.byteLength;
+        return { id: p, name: p.split('/').pop(), webUrl: 'u', size: data.byteLength };
+      },
+      tableColumns: async () => ['학번', '이름', '활동명', '제출일시', '담당 교사', '파일 이름', '파일 링크', '활동 설명', '생기부 영역', '비고'],
+      addTableColumn: async () => undefined,
+      call: async () => ({ value: logRows.map((r) => ({ values: [r] })) }),
+      addTableRows: async (_d: string, _i: string, _t: string, rows: (string | number)[][]) => {
+        added.push(rows);
+      }
+    } as unknown as Graph;
+    return { g, files, added };
+  }
+  const hr = [{ grade: 1, cls: 4, teacherName: '담임', teacherEmail: 't@x' }];
+  const me = { id: 'me', displayName: '나', userPrincipalName: 'me@x' };
+  const item = (id: string, name: string, data: string, num: number): IPlanItem => ({
+    id,
+    source: name,
+    fileName: name,
+    data: ab(data),
+    grade: 1,
+    cls: 4,
+    students: [{ grade: 1, cls: 4, num, name: `학생${num}` }],
+    reason: 'id' as const
+  });
+
+  it('같은 이름의 두 학생 파일은 학번을 붙여 둘 다 저장하고, 다시 올려도 늘어나지 않는다', async () => {
+    const f = fakeGraph({}, []);
+    const items = [item('a', '보고서.hwp', 'aaa', 1), item('b', '보고서.hwp', 'bbbb', 2)];
+    const o = { graph: f.g, driveId: 'd', rootFolder: 'R', year: 2026, activity: '독서', homerooms: hr, me, onLog: () => undefined };
+    const r1 = await runPlan(items, o);
+    expect(Object.keys(f.files).sort()).toEqual(['R/2026학년도/104(담임)/독서/보고서.hwp', 'R/2026학년도/104(담임)/독서/보고서_10402.hwp']);
+    expect(r1[0].uploaded).toBe(2);
+    // 다시 시도: 새 파일 없음
+    const r2 = await runPlan(items, o);
+    expect(Object.keys(f.files)).toHaveLength(2);
+    expect(r2[0].uploaded).toBe(0);
+    expect(r2[0].already).toBe(2);
+  });
+
+  it('파일은 저장됐는데 참여기록이 빠졌던 경우, 다시 올리면 빠진 줄만 채운다', async () => {
+    const path = 'R/2026학년도/104(담임)/독서/10401.hwp';
+    const f = fakeGraph({ [path]: 3 }, [['10402', '학생2', '독서', '', '', '10402.hwp']]);
+    const items = [item('a', '10401.hwp', 'aaa', 1), item('b', '10402.hwp', 'bbbb', 2)];
+    const r = await runPlan(items, { graph: f.g, driveId: 'd', rootFolder: 'R', year: 2026, activity: '독서', homerooms: hr, me, onLog: () => undefined });
+    // 10401은 이미 있던 파일(기록은 없었음) → 줄 추가, 10402는 새 파일이지만 줄이 이미 있음 → 추가 안 함
+    expect(f.added).toHaveLength(1);
+    expect(f.added[0].map((x) => x[0])).toEqual(['10401']);
+    expect(r[0].logAdded).toBe(1);
+  });
+});
+
+describe('채팅 크기 검사', () => {
+  it('긴 메시지·큰 그림·큰 파일·빈 파일을 보내기 전에 막는다', () => {
+    expect(chatSizeProblem('가'.repeat(30000))).toMatch(/너무 깁니다/);
+    expect(chatSizeProblem('hi', [{ key: 'k', name: 'a', type: 'image/png', base64: 'x'.repeat(4 * 1024 * 1024) } as never])).toMatch(/그림/);
+    expect(chatSizeProblem('hi', [], [{ name: '큰.mp4', size: 300 * 1024 * 1024 }])).toMatch(/너무 커서/);
+    expect(chatSizeProblem('hi', [], [{ name: '빈.txt', size: 0 }])).toMatch(/빈 파일/);
+    expect(chatSizeProblem('안녕하세요', [], [{ name: 'a.hwp', size: 100 }])).toBeUndefined();
+  });
+  it('이름 뒤에 붙이기', () => {
+    expect(withSuffix('보고서.hwp', '10415')).toBe('보고서_10415.hwp');
+    expect(withSuffix('README', '2')).toBe('README_2');
+  });
+  it('지난 학년도에는 같은 반 번호의 다른 폴더로 이어 쓰지 않는다', () => {
+    expect(pickClassFolder(['104(옛담임)'], { grade: 1, cls: 4, teacherName: '새담임' }, false)).toBe('104(새담임)');
   });
 });

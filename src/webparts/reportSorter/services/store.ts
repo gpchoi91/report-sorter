@@ -26,7 +26,12 @@ export async function readJson<T>(graph: Graph, loc: IStoreLocation, rel: string
     const buf: unknown = loc.folderId
       ? await graph.downloadAt(loc.driveId, loc.folderId, rel)
       : await graph.download(loc.driveId, `${loc.path}/${rel}`);
-    return (buf instanceof ArrayBuffer ? JSON.parse(new TextDecoder('utf-8').decode(buf)) : buf) as T;
+    if (buf instanceof ArrayBuffer) {
+      const text = new TextDecoder('utf-8').decode(buf).trim();
+      // 빈 파일은 '아직 아무것도 없음'
+      return (text ? JSON.parse(text) : undefined) as T;
+    }
+    return buf as T;
   } catch (e) {
     if (isStatus(e, 404)) return undefined;
     throw e;
@@ -102,6 +107,12 @@ export async function initUserData(graph: Graph, loc: IStoreLocation, account: s
     base = {};
     saver = undefined;
   }
+}
+
+/** 로그아웃 직전: 기다리던 저장을 바로 보내고 끝날 때까지 기다린다 */
+export async function flushUserData(): Promise<void> {
+  flush();
+  await saving;
 }
 
 /** 설정 위치가 확실하지 않을 때: 이번에는 개인 설정을 저장하지 않는다(화면에서 바꾼 것은 이 창에서만 유지) */

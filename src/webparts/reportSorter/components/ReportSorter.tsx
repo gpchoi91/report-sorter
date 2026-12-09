@@ -181,7 +181,7 @@ const lightTheme: Theme = createTheme({
   palette: { themePrimary: '#5b5fc7', themeDarkAlt: '#4f52b2', themeDark: '#444791', themeLighterAlt: '#f7f7fd', themeLighter: '#eef0fc' },
   effects: { roundedCorner2: '8px', roundedCorner4: '10px', roundedCorner6: '12px' }
 });
-const ROLE_KEY = 'reportSorter.role';
+export const ROLE_KEY = 'reportSorter.role';
 
 /** 한 기능 화면에서 예상 못 한 오류가 나도 앱 전체가 하얗게 멈추지 않게 */
 class ViewBoundary extends React.Component<{ onHome: () => void; children?: React.ReactNode }, { error?: string }> {
@@ -336,7 +336,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     }
   };
   /** 명단 엑셀이 있어야 하는 기능 */
-  const needsRoster = role === 'upload' || role === 'homeroom' || role === 'survey';
+  const needsRoster = role === 'upload' || role === 'homeroom' || role === 'survey' || role === 'lookup';
 
   return (
     <ThemeProvider theme={props.isDarkTheme ? darkTheme : lightTheme} style={{ background: 'transparent' }}>
@@ -372,14 +372,26 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
         </header>
 
         {error && (
-          <MessageBar messageBarType={MessageBarType.error} isMultiline>
-            앱을 준비하지 못했습니다. {error} <Link onClick={load}>다시 시도</Link>
-          </MessageBar>
+          <div className={styles.emptyCard}>
+            <div className={styles.emptyIcon}>🔌</div>
+            <h3>앱을 준비하지 못했어요</h3>
+            <p>{error}</p>
+            <div className={styles.emptyBtns}>
+              <button type="button" className={styles.folderBtn} onClick={load}>
+                🔄 다시 시도
+              </button>
+              {props.onSignOut && (
+                <button type="button" className={styles.folderBtn} onClick={props.onSignOut}>
+                  🚪 다른 계정으로 로그인
+                </button>
+              )}
+            </div>
+          </div>
         )}
         {!data && !error && <Spinner size={SpinnerSize.large} label="명단과 저장 위치를 불러오는 중..." />}
 
         {data && !role && (
-          <>
+          <ViewBoundary onHome={load}>
             <div className={styles.welcome}>
               <div>
                 <h2>안녕하세요, {shortName(data.me.displayName)} 선생님 👋</h2>
@@ -396,7 +408,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             </div>
             {data.rosterError && (
               <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-                {data.rosterError} 보고서 올리기·확인하기는 명단이 있어야 해서 잠시 쓸 수 없어요. 채팅·시간표 등은 그대로 쓸 수 있습니다.{' '}
+                {data.rosterError} 보고서 올리기·확인하기·설문 모으기와 수업·분반 조회는 명단이 있어야 해서 잠시 쓸 수 없어요. 채팅·당번·회람 등은 그대로 쓸 수 있습니다.{' '}
                 <Link onClick={load}>다시 불러오기</Link>
               </MessageBar>
             )}
@@ -512,7 +524,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             <div style={{ marginTop: 16 }}>
               <Guide id="home" />
             </div>
-          </>
+          </ViewBoundary>
         )}
 
         {data && feature && needsRoster && data.rosterError ? (

@@ -1,7 +1,10 @@
 import * as React from 'react';
 import { createRoot } from 'react-dom/client';
 import { DefaultButton, initializeIcons, MessageBar, MessageBarType, PrimaryButton, Spinner } from '@fluentui/react';
-import ReportSorter from '../src/webparts/reportSorter/components/ReportSorter';
+import ReportSorter, { ROLE_KEY } from '../src/webparts/reportSorter/components/ReportSorter';
+import { flushUserData } from '../src/webparts/reportSorter/services/store';
+
+const SIGNED_OUT_KEY = 'reportSorter.signedOut';
 import { Graph } from '../src/webparts/reportSorter/services/graph';
 import { DEFAULT_CONFIG, IAppConfig } from '../src/webparts/reportSorter/services/config';
 import { envName, isTestEnv, setAppEnv } from '../src/webparts/reportSorter/services/env';
@@ -102,7 +105,13 @@ function App(): React.ReactElement {
       }
       const p = await MsalTokenProvider.create(cfg, teams);
       setProvider(p);
-      setReady(await p.trySilent());
+      let signedOut = false;
+      try {
+        signedOut = sessionStorage.getItem(SIGNED_OUT_KEY) === '1';
+      } catch {
+        /* 무시 */
+      }
+      setReady(signedOut ? false : await p.trySilent());
     })().catch((e) => setError(loginErrorText(e)));
   }, []);
 
@@ -110,6 +119,11 @@ function App(): React.ReactElement {
     try {
       setError(undefined);
       await provider!.login();
+      try {
+        sessionStorage.removeItem(SIGNED_OUT_KEY);
+      } catch {
+        /* 무시 */
+      }
       setReady(true);
     } catch (e) {
       setError(loginErrorText(e));
@@ -138,6 +152,14 @@ function App(): React.ReactElement {
       </div>
     );
   const signOut = async (): Promise<void> => {
+    await flushUserData().catch(() => undefined);
+    try {
+      sessionStorage.removeItem(ROLE_KEY);
+      // 새로 고쳐도 앞 선생님 계정으로 조용히 다시 들어가지 않게(다음 로그인은 계정 고르기부터)
+      sessionStorage.setItem(SIGNED_OUT_KEY, '1');
+    } catch {
+      /* 무시 */
+    }
     await provider.signOut();
     setReady(false);
   };

@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { friendlyError } from '../services/graph';
+import { chatSizeProblem } from '../services/limits';
 import { DefaultButton, Link, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import { ChatEditor, IChatEditorHandle } from './ChatEditor';
 import styles from './ReportSorter.module.scss';
@@ -253,6 +255,11 @@ export function DirectChatView(props: IProps): React.ReactElement {
   const send = async (): Promise<void> => {
     const html = editor.current ? editor.current.getHtml() : '';
     if (!sel || !chatId || (!html && !files.length && !pasted.length) || step) return;
+    const tooBig = chatSizeProblem(html, pasted, files);
+    if (tooBig) {
+      setSendErr(tooBig);
+      return;
+    }
     setSendErr(undefined);
     try {
       const att = await dc.attach(files, sel.email, setStep);
@@ -271,7 +278,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
       const r = await dc.messages(chatId);
       setMsgs((m) => mergeMsgs(m, r.items));
     } catch (e) {
-      setSendErr(`보내지 못했습니다: ${(e as Error).message}`);
+      setSendErr(`보내지 못했습니다: ${friendlyError(e)}`);
     } finally {
       setStep(undefined);
     }

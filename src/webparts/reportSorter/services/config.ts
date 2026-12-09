@@ -241,8 +241,8 @@ async function findSettingsFolder(graph: Graph, cfg: IAppConfig, driveId: string
       return { driveId: parent.driveId, folderId: f.id, webUrl: f.webUrl };
     } catch (e) {
       // 잠깐의 네트워크·권한 문제면 앱을 기본값으로 열지 않고 다시 시도하게 한다(점검 중 기능이 열리는 일 방지)
-      if (!isStatus(e, 404) && !isStatus(e, 400)) throw new Error(`학교 설정 폴더를 열지 못했습니다. ${friendlyError(e)}`);
-      // 링크가 없어졌으면 예전 위치에서 읽기만 한다(엉뚱한 곳에 설정을 새로 저장하지 않도록 저장은 막는다)
+      if (!isStatus(e, 404) && !isStatus(e, 400) && !isStatus(e, 403)) throw new Error(`학교 설정 폴더를 열지 못했습니다. ${friendlyError(e)}`);
+      // 링크가 없어졌거나 권한이 없으면 예전 위치에서 읽기만 한다(엉뚱한 곳에 설정을 새로 저장하지 않도록 저장은 막는다)
       shareLinkFailed = true;
     }
   }

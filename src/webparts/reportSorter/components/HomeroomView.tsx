@@ -240,7 +240,7 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
         </div>
       )}
       <p className={styles.muted}>
-        보고서는 SharePoint 문서 › {config.rootFolder} › {yearFolderName(year)} › {classFolderName(hr)} 에 저장되어 있습니다.
+        보고서는 SharePoint 문서 › {config.rootFolder} › {yearFolderName(year)} › {classFolder ? classFolder.name : classFolderName(hr)} 에 저장되어 있습니다.
       </p>
       {copyEl}
     </>

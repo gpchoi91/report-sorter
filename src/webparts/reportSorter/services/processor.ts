@@ -219,6 +219,8 @@ export interface IClassResult {
   errors: string[];
   /** 이미 같은 파일이 있어 건너뛴 수(다시 시도) */
   already?: number;
+  /** 참여기록에 이번에 새로 들어간 줄 수 */
+  logAdded?: number;
 }
 
 function studentLabel(s: IStudent | IStudentRef): string {
@@ -316,7 +318,8 @@ export async function notifyTeachers(
   const byClass = new Map<string, { activity: string; meta?: IActivityMeta; r: IClassResult }[]>();
   runs.forEach((run) =>
     run.results.forEach((r) => {
-      if (r.uploaded + (r.already || 0) <= 0) return;
+      // 새 파일이 있거나, 지난번에 빠졌던 참여기록을 이번에 채운 반만 알린다(다시 올려도 같은 알림이 또 가지 않게)
+      if (r.uploaded <= 0 && !r.logAdded) return;
       const k = classKey(r.grade, r.cls);
       byClass.set(k, [...(byClass.get(k) || []), { activity: run.activity, meta: run.meta, r }]);
     })
@@ -382,7 +385,7 @@ async function appendLog(o: IRunOptions, classPath: string, code: string, rows: 
   const existingRows = await getAllPages<{ values: (string | number)[][] }>(
     o.graph,
     `/drives/${o.driveId}/items/${existing.id}/workbook/tables/${encodeURIComponent(LOG_TABLE)}/rows?$select=values`
-  ).catch(() => ({ value: [] as { values: (string | number)[][] }[] }));
+  );
   const colOf = (name: string): number => cols.indexOf(name);
   const keyOfTable = (v: (string | number)[]): string =>
     [colOf('학번'), colOf('활동명'), colOf('파일 이름')].map((i) => (i >= 0 ? String(v[i] === undefined ? '' : v[i]).trim() : '')).join('|');
@@ -422,6 +425,12 @@ export function fitPath(folder: string, fileName: string, max: number = MAX_PATH
   const stem = fileName.slice(0, fileName.length - ext.length);
   const keep = Math.max(8, room - ext.length);
   return `${folder}/${stem.slice(0, keep).trim()}${ext}`;
+}
+
+/** '보고서.hwp' + '10415' → '보고서_10415.hwp' */
+export function withSuffix(fileName: string, suffix: string): string {
+  const dot = fileName.lastIndexOf('.');
+  return dot > 0 ? `${fileName.slice(0, dot)}_${suffix}${fileName.slice(dot)}` : `${fileName}_${suffix}`;
 }
 
 /** 같은 이름·같은 크기의 파일이 이미 있으면(다시 시도) 새로 만들지 않고 그 파일을 쓴다. 크기가 다르면 '이름 1.hwp'처럼 따로 보관 */
@@ -527,13 +536,15 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
     const usedPaths = new Set<string>();
     for (const item of group) {
       try {
-        const path = fitPath(actPath, item.fileName);
-        // 이번에 함께 올린 다른 파일과 이름이 같으면(학생 둘이 같은 이름) 크기가 같아도 따로 보관
-        const sameRun = usedPaths.has(path.toLowerCase());
-        const { item: up, existed } = sameRun
-          ? { item: await o.graph.upload(o.driveId, path, item.data, 'rename'), existed: false }
-          : await uploadOnce(o.graph, o.driveId, path, item.data);
+        let path = fitPath(actPath, item.fileName);
+        // 이번에 함께 올린 다른 파일과 이름이 같으면(학생 둘이 같은 '보고서.hwp') 학번(없으면 순번)을 붙여 따로 보관.
+        // 이름이 늘 같게 정해지므로 다시 올려도 '이름 1', '이름 2'처럼 쌓이지 않는다
+        for (let k = 2; usedPaths.has(path.toLowerCase()); k++) {
+          const sid = item.students[0] ? toStudentId(item.students[0]) : '';
+          path = fitPath(actPath, withSuffix(item.fileName, k === 2 && sid ? sid : String(k)));
+        }
         usedPaths.add(path.toLowerCase());
+        const { item: up, existed } = await uploadOnce(o.graph, o.driveId, path, item.data);
         if (existed) {
           // 다시 시도: 파일은 이미 있으니 다시 만들지 않는다. 참여기록에 빠진 줄과 담임 알림은 다시 채운다
           res.already = (res.already || 0) + 1;
@@ -573,6 +584,8 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
     if (logRows.length) {
       try {
         const added = await appendLog(o, classPath, code, logRows);
+        // eslint-disable-next-line require-atomic-updates
+        res.logAdded = added;
         o.onLog(added ? `${label}: 참여기록 ${added}줄 추가` : `${label}: 참여기록은 이미 모두 있음`, 'ok');
       } catch (e) {
         res.errors.push(`참여기록 실패: ${(e as Error).message}`);

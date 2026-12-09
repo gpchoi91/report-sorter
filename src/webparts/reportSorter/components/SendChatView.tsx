@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { chatSizeProblem } from '../services/limits';
 import {
   DefaultButton,
   Dialog,
@@ -80,6 +81,17 @@ export function SendChatView(props: IProps): React.ReactElement {
 
   const [status, setStatus] = React.useState<{ [id: string]: Status }>({});
   const [phase, setPhase] = React.useState<'edit' | 'sending' | 'done'>('edit');
+  // 보내는 동안 창을 닫으려 하면 한 번 묻는다(일부 선생님께만 가는 일 방지)
+  React.useEffect(() => {
+    if (phase !== 'sending') return undefined;
+    const warn = (e: BeforeUnloadEvent): string => {
+      e.preventDefault();
+      e.returnValue = '';
+      return '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [phase]);
   const [stepText, setStepText] = React.useState('');
   const [sendErr, setSendErr] = React.useState<string | undefined>();
   const uploaded = React.useRef<{ key: string; att: IChatAttachment[] } | undefined>();
@@ -188,6 +200,11 @@ export function SendChatView(props: IProps): React.ReactElement {
     const targets = ids.map((id) => byId[id]).filter((t) => t && t.id !== myId);
     const body = editor.current ? editor.current.getHtml() : html;
     if (!targets.length || (!body && !images.length)) return;
+    const tooBig = chatSizeProblem(body, images, files);
+    if (tooBig) {
+      setSendErr(tooBig);
+      return;
+    }
     const ok = await ask(
       `${targets.length}명의 선생님께 각각 1:1 채팅으로 보냅니다.${files.length ? ` 파일 ${files.length}개를 함께 보냅니다.` : ''}${
         importance === 'urgent' ? ' 긴급 메시지라 받는 선생님께 20분 동안 2분마다 다시 알림이 갑니다.' : importance === 'high' ? ' 중요 메시지로 보냅니다.' : ''
