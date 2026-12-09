@@ -2,7 +2,8 @@ import * as React from 'react';
 import { Checkbox, ChoiceGroup, DefaultButton, Link, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData, isAdmin } from '../services/config';
-import { Graph, postCardMessage } from '../services/graph';
+import { Graph, friendlyError, postCardMessage } from '../services/graph';
+import { chatFailText } from '../services/limits';
 import { shortName } from '../services/classify';
 import { isoDate } from '../services/dates';
 import { featureLink } from '../services/enrollment';
@@ -66,7 +67,7 @@ export function PollView(props: IProps): React.ReactElement {
         setList(r.items);
         setMore(r.more);
       })
-      .catch((e: Error) => setErr(e.message));
+      .catch((e: Error) => setErr(friendlyError(e)));
   }, [store, limit]);
   React.useEffect(load, [load]);
 
@@ -154,7 +155,7 @@ export function PollView(props: IProps): React.ReactElement {
                   <span className={styles.courseMain}>
                     <b>{s.p.question}</b>
                     <span className={styles.muted}>
-                      {s.p.by} · {when(s.p.at)} · {s.votes.length}/{s.p.to.length}명
+                      {s.p.by} · {when(s.p.at)} · {tally(s).voters}/{s.p.to.length}명
                       {s.p.due ? ` · ${dueLabel(s.p.due)}까지` : ''}
                     </span>
                   </span>
@@ -203,7 +204,7 @@ function PollDetail(
         setPick(v && v.choices ? v.choices : []);
       }
     } catch (e) {
-      setMsg({ ok: false, text: `다시 읽지 못했습니다: ${(e as Error).message}` });
+      setMsg({ ok: false, text: `다시 읽지 못했습니다: ${friendlyError(e)}` });
     } finally {
       setLoading(false);
     }
@@ -233,7 +234,10 @@ function PollDetail(
       await reload();
       setMsg({ ok: true, text: mine ? '투표를 바꿨습니다.' : '투표했습니다. 고맙습니다.' });
     } catch (e) {
-      setMsg({ ok: false, text: `저장하지 못했습니다: ${(e as Error).message}` });
+      setMsg({ ok: false, text: `저장하지 못했습니다: ${friendlyError(e)}` });
+      // 그사이 마감됐을 수 있으니 최신 상태로
+      setChange(false);
+      await reload().catch(() => undefined);
     } finally {
       setBusy('');
     }
@@ -242,14 +246,14 @@ function PollDetail(
   const setClosed = async (closed: boolean): Promise<void> => {
     setBusy(closed ? '마감하는 중...' : '다시 여는 중...');
     try {
-      const np = { ...p, closed };
-      await store.save(np);
+      // 최신 투표.json에 마감 칸만 바꿔 저장(그사이 다른 분이 한 '다시 알림' 기록을 덮지 않게)
+      const np = await store.update(p, () => ({ closed }));
       const ns = { ...s, p: np };
       setS(ns);
       props.onUpdate(ns);
       setMsg({ ok: true, text: closed ? '마감했습니다. 더는 투표를 받지 않습니다.' : '다시 열었습니다.' });
     } catch (e) {
-      setMsg({ ok: false, text: (e as Error).message });
+      setMsg({ ok: false, text: friendlyError(e) });
     } finally {
       setBusy('');
     }
@@ -268,11 +272,11 @@ function PollDetail(
       try {
         await postCardMessage(graph, await graph.oneOnOneChat(data.me.id, targets[i].id), card, html);
       } catch (e) {
-        fail.push(`${targets[i].name}(${(e as Error).message})`);
+        fail.push(`${targets[i].name}(${chatFailText(e)})`);
       }
     }
-    const np = { ...p, reminded: (p.reminded || []).concat(new Date().toISOString()) };
-    await store.save(np).catch(() => undefined);
+    const at = new Date().toISOString();
+    const np = await store.update(p, (cur) => ({ reminded: (cur.reminded || []).concat(at) })).catch(() => ({ ...p, reminded: (p.reminded || []).concat(at) }));
     setS((x) => ({ ...x, p: np }));
     audit('chat', '투표 다시 알림', targets.length - fail.length, p.question.slice(0, 40));
     setBusy('');
@@ -287,7 +291,7 @@ function PollDetail(
       audit('chat', '투표 지움', 1, p.question.slice(0, 40));
       props.onRemove(p.id);
     } catch (e) {
-      setMsg({ ok: false, text: (e as Error).message });
+      setMsg({ ok: false, text: friendlyError(e) });
       setBusy('');
     }
   };
@@ -361,6 +365,9 @@ function PollDetail(
         </p>
       )}
       {voter && !mine && !opened && <p className={styles.muted}>마감된 투표라 더는 투표할 수 없습니다.</p>}
+      {s.full && s.votes.some((v) => v.unread) && (
+        <p className={styles.muted}>⚠ 응답 {s.votes.filter((v) => v.unread).length}개를 읽지 못해 결과에서 뺐습니다. 잠시 뒤 새로 고쳐 주세요.</p>
+      )}
       {!voter && !manage && <p className={styles.muted}>이 투표를 받은 분만 투표할 수 있습니다.</p>}
 
       {/* ---------------- 결과 ---------------- */}

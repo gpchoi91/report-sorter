@@ -15,6 +15,9 @@ export const POLL_DIR = '투표';
 const META = '투표.json';
 const VOTE_PREFIX = '응답 ';
 export const MAX_OPTIONS = 10;
+/** 질문·항목 글자 수 한도(Teams 카드 한 통에 들어가게) */
+export const MAX_QUESTION = 200;
+export const MAX_OPTION_LEN = 100;
 
 export interface IPoll {
   id: string;
@@ -46,6 +49,8 @@ export interface IVote {
   /** 고른 항목 번호(0부터). 목록만 읽었을 때는 없음 */
   choices?: number[];
   at: string;
+  /** 응답 파일을 읽지 못함(손상·일시 오류): 집계·'투표함'에서 뺀다 */
+  unread?: boolean;
 }
 
 export interface IPollState {
@@ -80,7 +85,10 @@ export function voteEmail(fileName: string): string | undefined {
 /** 만들기 전에 확인: 문제가 있으면 그 글 */
 export function draftProblem(d: Pick<IPollDraft, 'question' | 'options'>): string | undefined {
   if (!d.question.trim()) return '질문을 적어 주세요.';
+  if (d.question.trim().length > MAX_QUESTION) return `질문이 너무 깁니다. ${MAX_QUESTION}자까지 적어 주세요.`;
   const opts = cleanOptions(d.options);
+  const long = opts.find((o) => o.length > MAX_OPTION_LEN);
+  if (long) return `항목이 너무 깁니다(${long.slice(0, 10)}…). 항목은 ${MAX_OPTION_LEN}자까지입니다.`;
   if (opts.length < 2) return '항목을 두 개 이상 적어 주세요.';
   if (opts.length > MAX_OPTIONS) return `항목은 ${MAX_OPTIONS}개까지입니다.`;
   const seen: { [k: string]: boolean } = {};
@@ -125,7 +133,7 @@ export function isOwner(p: IPoll, email: string): boolean {
 
 export function myVote(s: IPollState, email: string): IVote | undefined {
   const m = safeName(lower(email));
-  return s.votes.find((v) => v.email === m);
+  return s.votes.find((v) => v.email === m && !v.unread);
 }
 
 /** 아직 투표를 받는지 */
@@ -156,7 +164,9 @@ export function tally(s: IPollState): ITally {
   const names: string[][] = s.p.options.map(() => []);
   const nameOf: { [email: string]: string } = {};
   s.p.to.forEach((x) => (nameOf[safeName(lower(x.email))] = x.name));
-  for (const v of s.votes) {
+  // 받는 분(투표할 분)의 응답만 센다. 읽지 못한 응답은 뺀다
+  const counted = s.votes.filter((v) => !v.unread && Object.prototype.hasOwnProperty.call(nameOf, v.email));
+  for (const v of counted) {
     for (const c of v.choices || []) {
       if (c < 0 || c >= counts.length) continue;
       counts[c]++;
@@ -164,11 +174,11 @@ export function tally(s: IPollState): ITally {
     }
   }
   const voted: { [email: string]: boolean } = {};
-  s.votes.forEach((v) => (voted[v.email] = true));
+  counted.forEach((v) => (voted[v.email] = true));
   return {
     counts,
     names: names.map((n) => n.sort((a, b) => a.localeCompare(b, 'ko'))),
-    voters: s.votes.length,
+    voters: counted.length,
     waiting: s.p.to.filter((x) => !voted[safeName(lower(x.email))])
   };
 }
@@ -289,7 +299,10 @@ export class PollStore {
     const votes: IVote[] = full
       ? await pool(files, 6, async (k) => {
           const v = await this.json<IVote>(k).catch(() => undefined);
-          return { email: voteEmail(k.name) as string, name: v && v.name, choices: (v && Array.isArray(v.choices) ? v.choices : []).map(Number), at: k.lastModifiedDateTime || (v && v.at) || '' };
+          const ok = !!v && Array.isArray(v.choices);
+          const out: IVote = { email: voteEmail(k.name) as string, name: v && v.name, choices: ok ? (v as IVote).choices!.map(Number) : undefined, at: k.lastModifiedDateTime || (v && v.at) || '' };
+          if (!ok) out.unread = true;
+          return out;
         })
       : files.map((k) => ({ email: voteEmail(k.name) as string, at: k.lastModifiedDateTime || '' }));
     return { p, votes, full, webUrl: folder.webUrl };
@@ -311,7 +324,30 @@ export class PollStore {
     await writeJson(this.graph, this.loc, `${POLL_DIR}/${p.id}/${META}`, p);
   }
 
+  /** 투표.json만 새로 읽기(응답은 안 읽음) */
+  public async meta(id: string): Promise<IPoll | undefined> {
+    const it = await this.item(`${POLL_DIR}/${id}/${META}`);
+    if (!it) return undefined;
+    const p = await this.json<IPoll>(it);
+    return p && p.id ? p : undefined;
+  }
+
+  /**
+   * 설정 일부만 바꿔 저장(마감·다시 알림). 그사이 다른 분이 바꾼 것을 덮지 않도록
+   * 저장 직전에 최신 투표.json을 읽어 바꿀 칸만 고친다. 고친 최신 투표를 돌려준다
+   */
+  public async update(p: IPoll, patch: (cur: IPoll) => Partial<IPoll>): Promise<IPoll> {
+    const cur = (await this.meta(p.id)) || p;
+    const next = { ...cur, ...patch(cur) };
+    await this.save(next);
+    return next;
+  }
+
+  /** 투표 저장. 그사이 마감됐으면(화면을 마감 전에 열어 둔 경우) 저장하지 않고 알린다 */
   public async vote(p: IPoll, me: { name: string; email: string }, choices: number[]): Promise<void> {
+    const cur = await this.meta(p.id);
+    if (!cur) throw new Error('투표를 찾지 못했습니다. 지워졌을 수 있습니다.');
+    if (!isOpen(cur)) throw new Error('이미 마감된 투표입니다. 새로 고쳐 결과를 확인해 주세요.');
     const body: IVote = { email: lower(me.email), choices: cleanChoices(p, choices), at: new Date().toISOString() };
     if (!p.anonymous) body.name = me.name;
     await writeJson(this.graph, this.loc, `${POLL_DIR}/${p.id}/${voteFile(me.email)}`, body);

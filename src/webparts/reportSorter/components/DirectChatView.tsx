@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { friendlyError } from '../services/graph';
-import { chatSizeProblem } from '../services/limits';
+import { chatFailText, chatSizeProblem, mayHaveArrived } from '../services/limits';
 import { DefaultButton, Link, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import { ChatEditor, IChatEditorHandle } from './ChatEditor';
 import styles from './ReportSorter.module.scss';
@@ -316,9 +316,11 @@ export function DirectChatView(props: IProps): React.ReactElement {
       return;
     }
     setSendErr(undefined);
+    let posting = false;
     try {
       const att = await dc.attach(files, sel.email, setStep);
       setStep('보내는 중...');
+      posting = true;
       let sentAs: ChatImportance = importance;
       if (quote) await dc.replyQuote(chatId, quote, html, att, importance, pasted);
       else sentAs = await dc.send(chatId, html, att, importance, pasted);
@@ -329,11 +331,22 @@ export function DirectChatView(props: IProps): React.ReactElement {
       setPasted([]);
       setImportance('normal');
       if (importance === 'urgent' && sentAs !== 'urgent') setSendErr('긴급으로는 보낼 수 없어 중요 메시지로 보냈습니다.');
+    } catch (e) {
+      setSendErr(
+        posting && mayHaveArrived(e)
+          ? `응답이 끊겨 갔는지 알 수 없습니다. 대화에 메시지가 보이는지 확인한 뒤, 없을 때만 다시 보내 주세요. (${friendlyError(e)})`
+          : `보내지 못했습니다: ${friendlyError(e)}`
+      );
+      setStep(undefined);
+      return;
+    }
+    // 보내기는 끝났다. 대화를 새로 읽지 못해도 '보내지 못했다'고 하지 않는다(다시 써서 두 번 가는 일 방지)
+    try {
       stick.current = true;
       const r = await dc.messages(chatId);
       setMsgs((m) => mergeMsgs(m, r.items));
-    } catch (e) {
-      setSendErr(`보내지 못했습니다: ${friendlyError(e)}`);
+    } catch {
+      setSendErr('보냈습니다. 다만 대화를 새로 읽지 못했습니다. 잠시 뒤 저절로 다시 읽습니다.');
     } finally {
       setStep(undefined);
     }
@@ -346,27 +359,52 @@ export function DirectChatView(props: IProps): React.ReactElement {
     const r = await dc.messages(chatId);
     setMsgs((m) => mergeMsgs(m, r.items));
   };
+  /** 입력 칸 메시지의 크기 문제(투표·모임을 만들기 전에 확인) */
+  const messageProblem = (): string | undefined => chatSizeProblem(editor.current ? editor.current.getHtml() : '', pasted, files);
+  /**
+   * 투표 카드·모임 안내 보내기. withMessage면 입력 칸의 메시지·파일을 먼저 보내고 칸을 비운다.
+   * 아무것도 보내기 전(크기·파일 올리기)에만 예외를 던지고, 보내다 실패하면 fail·retry로 돌려준다
+   */
   const sendOne = async (post: (chatId: string, name: string) => Promise<void>, what: string, onStep: (s: string) => void, withMessage: boolean): Promise<INotifyResult> => {
     if (!sel || !chatId) return { ok: 0, fail: [] };
+    const who = sel;
+    const cid = chatId;
+    const html = withMessage && editor.current ? editor.current.getHtml() : '';
+    const imgs = withMessage ? pasted : [];
+    const imp = importance;
+    let att: Awaited<ReturnType<typeof dc.attach>> = [];
     if (withMessage) {
-      // 입력 칸의 메시지·파일을 먼저 보내고 칸을 비운다
-      const html = editor.current ? editor.current.getHtml() : '';
-      const att = await dc.attach(files, sel.email, onStep);
-      if (html || att.length || pasted.length) {
-        onStep('메시지 보내는 중...');
-        await dc.send(chatId, html, att, importance, pasted);
-        audit('chat', '1:1 대화 보냄', 1, sel.name);
+      const tooBig = chatSizeProblem(html, imgs, files);
+      if (tooBig) throw new Error(tooBig);
+      att = await dc.attach(files, who.email, onStep);
+    }
+    const run = async (needMsg: boolean): Promise<INotifyResult> => {
+      try {
+        if (needMsg) {
+          onStep('메시지 보내는 중...');
+          await dc.send(cid, html, att, imp, imgs);
+          audit('chat', '1:1 대화 보냄', 1, who.name);
+          needMsg = false;
+        }
+        onStep(`${what} 보내는 중...`);
+        await post(cid, who.name);
+        await refresh().catch(() => undefined);
+        return { ok: 1, fail: [] };
+      } catch (e) {
+        await refresh().catch(() => undefined);
+        const left = needMsg;
+        return { ok: 0, fail: [`${who.name}(${chatFailText(e)})`], maybe: mayHaveArrived(e) ? [who.name] : [], retry: () => run(left) };
       }
+    };
+    const r = await run(withMessage && !!(html || att.length || imgs.length));
+    if (withMessage) {
       if (editor.current) editor.current.clear();
       setFiles([]);
       setPasted([]);
       setImportance('normal');
       setQuote(undefined);
     }
-    onStep(`${what} 보내는 중...`);
-    await post(chatId, sel.name);
-    await refresh().catch(() => undefined);
-    return { ok: 1, fail: [] };
+    return r;
   };
   const notifyOne = (make: (name: string) => string, onStep: (s: string) => void, withMessage: boolean): Promise<INotifyResult> =>
     sendOne(async (id, name) => {
@@ -411,7 +449,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
     setActFor(undefined);
     dc.react(chatId, m.id, emoji, !mine).catch((e) => {
       put(before);
-      setSendErr(`반응을 ${mine ? '떼지' : '달지'} 못했습니다: ${(e as Error).message}`);
+      setSendErr(`반응을 ${mine ? '떼지' : '달지'} 못했습니다: ${friendlyError(e)}`);
     });
   };
 
@@ -470,7 +508,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
         await dc.send(id, html);
         ok++;
       } catch (e) {
-        fail.push(`${t.name}(${(e as Error).message})`);
+        fail.push(`${t.name}(${chatFailText(e)})`);
       }
     }
     if (ok) audit('chat', '1:1 대화 메시지 전달', ok, to.map((t) => t.name).join(', '));
@@ -843,6 +881,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
           message={pollMsg}
           fileCount={files.length + pasted.length}
           notify={notifyOne}
+          messageProblem={messageProblem}
           onClose={() => setSheet(undefined)}
         />
       )}
@@ -855,6 +894,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
           message={pollMsg}
           fileCount={files.length + pasted.length}
           deliver={deliverOne}
+          messageProblem={messageProblem}
           onClose={() => setSheet(undefined)}
           onShow={props.onOpenPoll}
         />

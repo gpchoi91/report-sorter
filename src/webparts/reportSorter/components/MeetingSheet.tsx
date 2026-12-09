@@ -4,7 +4,7 @@ import styles from './ReportSorter.module.scss';
 import { safeChatHtml } from './safeHtml';
 import { Sheet } from './Sheet';
 import { IAppConfig, IAppData } from '../services/config';
-import { Graph } from '../services/graph';
+import { Graph, friendlyError } from '../services/graph';
 import { ITeacher } from '../services/teachers';
 import { shortName } from '../services/classify';
 import { isoDate } from '../services/dates';
@@ -18,6 +18,7 @@ import {
   DAY_START,
   IDayColumn,
   IMeetingDraft,
+  MAX_TITLE,
   STEP,
   busyAt,
   calendarErr,
@@ -37,6 +38,48 @@ import {
 export interface INotifyResult {
   ok: number;
   fail: string[];
+  /** 응답이 끊겨 이미 받았을 수 있는 분(다시 보내면 두 번 갈 수 있음) */
+  maybe?: string[];
+  /** 보내지 못한 분께만 다시 보내기 */
+  retry?: () => Promise<INotifyResult>;
+}
+
+/** 보내지 못한 분께만 다시 보내기 단추. 이미 받았을 수 있는 분이 있으면 한 번 더 묻는다 */
+export function RetryFailed(props: { sent: INotifyResult; onDone: (r: INotifyResult) => void }): React.ReactElement {
+  const { sent } = props;
+  const [busy, setBusy] = React.useState(false);
+  const [armed, setArmed] = React.useState(false);
+  if (!sent.retry || !sent.fail.length) return <></>;
+  const maybe = sent.maybe || [];
+  const run = async (): Promise<void> => {
+    if (maybe.length && !armed) {
+      setArmed(true);
+      return;
+    }
+    setBusy(true);
+    try {
+      const r = await sent.retry!();
+      props.onDone({ ...r, ok: sent.ok + r.ok });
+    } finally {
+      setBusy(false);
+      setArmed(false);
+    }
+  };
+  return (
+    <div style={{ marginTop: 10 }}>
+      {armed && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 } }}>
+          {maybe.join(', ')} 선생님은 응답이 끊겨 이미 받았을 수 있습니다. Teams 채팅에서 확인한 뒤, 받지 못한 것이 맞으면 다시 누르세요.
+        </MessageBar>
+      )}
+      <DefaultButton
+        iconProps={{ iconName: 'Refresh' }}
+        text={busy ? '보내는 중...' : armed ? '그래도 다시 보내기' : `보내지 못한 ${sent.fail.length}명에게 다시 보내기`}
+        disabled={busy}
+        onClick={() => run()}
+      />
+    </div>
+  );
 }
 
 interface IProps {
@@ -49,6 +92,8 @@ interface IProps {
   /** 입력 칸에 써 둔 메시지(HTML)·파일 수: 있으면 '함께 보내기'를 보여 준다 */
   message?: string;
   fileCount?: number;
+  /** 입력 칸 메시지를 함께 보낼 때 크기 문제(있으면 모임을 만들기 전에 막는다) */
+  messageProblem?: () => string | undefined;
   onClose: () => void;
 }
 
@@ -96,7 +141,7 @@ export function MeetingSheet(props: IProps): React.ReactElement {
   const [phase, setPhase] = React.useState<'edit' | 'saving' | 'done'>('edit');
   const [step, setStep] = React.useState('');
   const [err, setErr] = React.useState<string>();
-  const [result, setResult] = React.useState<{ joinUrl?: string; webLink?: string; sent?: INotifyResult }>();
+  const [result, setResult] = React.useState<{ joinUrl?: string; webLink?: string; sent?: INotifyResult; notifyErr?: string }>();
 
   // 부모가 다시 그려질 때마다 새 배열이 와도 같은 사람이면 다시 읽지 않는다
   const who = attendees.map((t) => `${t.name}|${t.email.toLowerCase()}`).join(',');
@@ -147,29 +192,42 @@ export function MeetingSheet(props: IProps): React.ReactElement {
 
   const create = async (): Promise<void> => {
     if (problem || phase !== 'edit') return;
+    const msgProblem = chat && hasMessage && withMessage && props.messageProblem ? props.messageProblem() : undefined;
+    if (msgProblem) {
+      setErr(msgProblem);
+      return;
+    }
     setErr(undefined);
     setPhase('saving');
     setStep('모임을 만드는 중... (처음 한 번 권한 확인 창이 뜰 수 있습니다)');
+    let r: Awaited<ReturnType<typeof createMeeting>>;
     try {
-      const r = await createMeeting(
+      r = await createMeeting(
         graph,
         d,
         attendees.map((t) => ({ name: t.displayName || t.name, email: t.email }))
       );
-      let sent: INotifyResult | undefined;
-      if (chat) {
-        setStep('채팅으로 알리는 중...');
-        sent = await props.notify((name) => meetingHtml({ d, joinUrl: r.joinUrl, name, count: attendees.length + 1 }), setStep, hasMessage && withMessage);
-      }
-      audit('chat', '모임 예약', attendees.length, `${d.title} ${meetingWhen(d)}`);
-      setResult({ joinUrl: r.joinUrl, webLink: r.webLink, sent });
-      setPhase('done');
     } catch (e) {
       setErr(calendarErr(e));
       setPhase('edit');
-    } finally {
       setStep('');
+      return;
     }
+    // 모임은 만들어졌다. 여기서부터 실패해도 '만들기' 화면으로 돌아가지 않는다(다시 누르면 일정이 두 번 생김)
+    audit('chat', '모임 예약', attendees.length, `${d.title} ${meetingWhen(d)}`);
+    let sent: INotifyResult | undefined;
+    let notifyErr: string | undefined;
+    if (chat) {
+      setStep('채팅으로 알리는 중...');
+      try {
+        sent = await props.notify((name) => meetingHtml({ d, joinUrl: r.joinUrl, name, count: attendees.length + 1 }), setStep, hasMessage && withMessage);
+      } catch (e) {
+        notifyErr = friendlyError(e);
+      }
+    }
+    setResult({ joinUrl: r.joinUrl, webLink: r.webLink, sent, notifyErr });
+    setPhase('done');
+    setStep('');
   };
 
   const many = people.length > ROWS_MAX;
@@ -232,11 +290,13 @@ export function MeetingSheet(props: IProps): React.ReactElement {
     <Sheet title="📅 모임 예약" onClose={props.onClose} busy={phase === 'saving'} width={760} footer={footer}>
       {phase === 'done' && result ? (
         <div>
-          <MessageBar messageBarType={result.sent && result.sent.fail.length ? MessageBarType.warning : MessageBarType.success} isMultiline>
+          <MessageBar messageBarType={(result.sent && result.sent.fail.length) || result.notifyErr ? MessageBarType.warning : MessageBarType.success} isMultiline>
             <b>{d.title}</b> 모임을 만들었습니다 ({meetingWhen(d)}). {attendees.length}명에게 Outlook 초대가 갔습니다.
             {result.sent && ` 채팅 알림${hasMessage && withMessage ? '(입력 칸 메시지와 함께)' : ''} ${result.sent.ok}명.`}
             {result.sent && result.sent.fail.length > 0 && ` 채팅을 못 보낸 분: ${result.sent.fail.join(', ')}`}
+            {result.notifyErr && ` 다만 채팅 알림은 보내지 못했습니다: ${result.notifyErr} 모임을 다시 만들지 말고, 필요하면 채팅으로 따로 알려 주세요.`}
           </MessageBar>
+          {result.sent && <RetryFailed sent={result.sent} onDone={(sent) => setResult((x) => (x ? { ...x, sent } : x))} />}
           <p>
             {result.joinUrl && (
               <Link href={result.joinUrl} target="_blank">
@@ -257,7 +317,7 @@ export function MeetingSheet(props: IProps): React.ReactElement {
           <p className={styles.muted} style={{ marginTop: 0 }}>
             받는 분: <b>{attendees.map((t) => t.name).join(', ')}</b> ({attendees.length}명) · 내 Outlook 일정에 모임이 생기고 받는 분께 초대가 갑니다.
           </p>
-          <TextField label="모임 제목" value={d.title} onChange={(_, v) => set({ title: v || '' })} disabled={phase !== 'edit'} />
+          <TextField label="모임 제목" value={d.title} onChange={(_, v) => set({ title: v || '' })} disabled={phase !== 'edit'} maxLength={MAX_TITLE} />
           <div className={styles.mtRow}>
             <TextField label="날짜" type="date" value={d.date} onChange={(_, v) => set({ date: v || '' })} disabled={phase !== 'edit'} styles={{ root: { width: 160 } }} />
             <TextField label="시작" type="time" step={600} value={d.start} onChange={(_, v) => set({ start: v || '' })} disabled={phase !== 'edit'} styles={{ root: { width: 120 } }} />

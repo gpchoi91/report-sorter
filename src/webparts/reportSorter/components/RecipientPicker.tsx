@@ -164,6 +164,9 @@ export function RecipientPicker(p: IProps): React.ReactElement {
                   </button>
                 )}
               </div>
+              {open[key] && g.ids.length > ids.length && (
+                <div className={styles.muted}>{g.ids.length - ids.length}명은 지금 선생님 명단에 없어 뺐습니다.</div>
+              )}
               {open[key] && <div className={styles.tList}>{ids.map((id) => teacherRow(byId[id], true))}</div>}
             </div>
           );

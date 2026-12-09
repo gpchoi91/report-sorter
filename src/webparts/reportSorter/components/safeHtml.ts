@@ -133,5 +133,7 @@ export function textToHtml(s: string): string {
 
 /** 보낼 HTML 속 {이름}을 받는 선생님 이름으로 */
 export function personalizeHtml(html: string, name: string): string {
-  return html.replace(/\{\s*이름\s*\}/g, textToHtml(name));
+  const safe = textToHtml(name);
+  // 함수로 넘겨야 이름 속 $&·$' 같은 글자를 치환 기호로 오해하지 않는다
+  return html.replace(/\{\s*이름\s*\}/g, () => safe);
 }

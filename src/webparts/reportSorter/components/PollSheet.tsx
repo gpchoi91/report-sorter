@@ -3,15 +3,15 @@ import { Checkbox, DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spi
 import styles from './ReportSorter.module.scss';
 import { Sheet } from './Sheet';
 import { safeChatHtml } from './safeHtml';
-import { INotifyResult } from './MeetingSheet';
+import { INotifyResult, RetryFailed } from './MeetingSheet';
 import { IAppData } from '../services/config';
-import { Graph } from '../services/graph';
+import { Graph, friendlyError } from '../services/graph';
 import { ITeacher } from '../services/teachers';
 import { shortName } from '../services/classify';
 import { isoDate } from '../services/dates';
 import { featureLink } from '../services/enrollment';
 import { audit } from '../services/audit';
-import { IPoll, IPollDraft, MAX_OPTIONS, PollStore, cleanOptions, draftProblem, makePoll, pollCard, pollHtml } from '../services/poll';
+import { IPoll, IPollDraft, MAX_OPTIONS, MAX_OPTION_LEN, MAX_QUESTION, PollStore, cleanOptions, draftProblem, makePoll, pollCard, pollHtml } from '../services/poll';
 
 interface IProps {
   graph: Graph;
@@ -24,6 +24,8 @@ interface IProps {
   message?: string;
   /** 입력 칸에 붙인 파일 수 */
   fileCount?: number;
+  /** 입력 칸 메시지를 함께 보낼 때 크기 문제(있으면 투표를 만들기 전에 막는다) */
+  messageProblem?: () => string | undefined;
   onClose: () => void;
   /** 보낸 뒤 '결과 보기' */
   onShow?: (id: string) => void;
@@ -80,8 +82,15 @@ export function PollSheet(props: IProps): React.ReactElement {
 
   const send = async (): Promise<void> => {
     if (problem || phase !== 'edit') return;
+    const msgProblem = hasMessage && withMessage && props.messageProblem ? props.messageProblem() : undefined;
+    if (msgProblem) {
+      setErr(msgProblem);
+      return;
+    }
     setErr(undefined);
     setPhase('sending');
+    const store = new PollStore(props.graph, data.settingsLoc);
+    let saved: IPoll | undefined;
     try {
       setStep('투표를 저장하는 중...');
       const poll = makePoll(
@@ -89,15 +98,19 @@ export function PollSheet(props: IProps): React.ReactElement {
         { id: data.me.id, name: shortName(data.me.displayName), email: myEmail },
         targets.map((t) => ({ id: t.id, name: t.name, email: t.email }))
       );
-      await new PollStore(props.graph, data.settingsLoc).save(poll);
+      await store.save(poll);
+      saved = poll;
       const link = featureLink(props.appLink, `chat:poll:${poll.id}`);
       setStep('채팅으로 보내는 중...');
+      // deliver는 아무에게도 보내기 전(크기·파일 올리기)에만 예외를 던진다
       const sent = await props.deliver(pollCard(poll, link), pollHtml(poll, link), setStep, hasMessage && withMessage);
       audit('chat', '투표 보냄', sent.ok, poll.question.slice(0, 40));
       setDone({ poll, sent });
       setPhase('done');
     } catch (e) {
-      setErr(`보내지 못했습니다: ${(e as Error).message}`);
+      // 아무에게도 가지 않은 투표는 지운다(다시 만들면 '내가 만든 투표'에 같은 것이 둘 남지 않게)
+      const removed = saved ? await store.remove(saved.id).then(() => true, () => false) : true;
+      setErr(`보내지 못했습니다: ${friendlyError(e)}${saved && !removed ? " 만든 투표가 '내가 만든 투표'에 남아 있을 수 있으니 지워 주세요." : ''}`);
       setPhase('edit');
     } finally {
       setStep('');
@@ -127,11 +140,20 @@ export function PollSheet(props: IProps): React.ReactElement {
   return (
     <Sheet title="📊 투표 만들기" onClose={props.onClose} busy={phase === 'sending'} width={620} footer={footer}>
       {phase === 'done' && done ? (
+        <>
         <MessageBar messageBarType={done.sent.fail.length ? MessageBarType.warning : MessageBarType.success} isMultiline>
           &lsquo;{done.poll.question}&rsquo; 투표를{hasMessage && withMessage ? ' 메시지와 함께' : ''} {done.sent.ok}명에게 보냈습니다.
           {done.poll.to.some((x) => x.email.toLowerCase() === myEmail) && ' 선생님 투표는 아래 「내 투표·결과 보기」에서 하세요.'}
           {done.sent.fail.length > 0 && ` 보내지 못한 분: ${done.sent.fail.join(', ')}`} 결과는 <b>투표</b> 탭에서 봅니다.
         </MessageBar>
+        <RetryFailed
+          sent={done.sent}
+          onDone={(sent) => {
+            audit('chat', '투표 보냄', sent.ok - done.sent.ok, done.poll.question.slice(0, 40));
+            setDone({ ...done, sent });
+          }}
+        />
+        </>
       ) : (
         <div>
           <p className={styles.muted} style={{ marginTop: 0 }}>
@@ -140,7 +162,7 @@ export function PollSheet(props: IProps): React.ReactElement {
             <br />
             받는 분은 채팅의 <b>투표하기</b> 단추를 누르면 이 앱이 열려 투표합니다.
           </p>
-          <TextField label="질문" placeholder="예: 다음 협의회는 언제가 좋을까요?" value={d.question} onChange={(_, v) => set({ question: v || '' })} disabled={phase !== 'edit'} autoFocus />
+          <TextField label="질문" placeholder="예: 다음 협의회는 언제가 좋을까요?" value={d.question} onChange={(_, v) => set({ question: v || '' })} disabled={phase !== 'edit'} maxLength={MAX_QUESTION} autoFocus />
           <div className={styles.pollOpts} ref={boxRef}>
             <div className={styles.txLabel}>항목 ({opts.length}/{MAX_OPTIONS})</div>
             {d.options.map((o, i) => (
@@ -150,6 +172,7 @@ export function PollSheet(props: IProps): React.ReactElement {
                   placeholder={`항목 ${i + 1}`}
                   value={o}
                   onChange={(_, v) => setOpt(i, v || '')}
+                  maxLength={MAX_OPTION_LEN}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                       e.preventDefault();

@@ -20,8 +20,9 @@ export interface IChatImage {
 export const MAX_SIDE = 1600;
 /** 채팅에 처음 보이는 크기(누르면 Teams가 크게 보여 줌) */
 export const SHOW_MAX = 360;
-/** 그림 한 장 최대 바이트(Graph 요청 하나 4MB 안쪽으로) */
-export const MAX_BYTES = 2.5 * 1024 * 1024;
+/** 그림 한 장 최대 바이트(Graph 요청 하나 4MB 안쪽으로).
+ * base64로 바꾸면 4/3배가 되므로, 보낼 때의 합계 한도(limits.ts MAX_CHAT_IMAGES 3MB) 안에 들도록 2.2MB */
+export const MAX_BYTES = 2.2 * 1024 * 1024;
 
 /** 붙여 넣은 그림을 보낼 수 있는 크기로(크면 줄이고 JPEG로) */
 export async function prepareImage(file: File, n: number): Promise<IChatImage> {

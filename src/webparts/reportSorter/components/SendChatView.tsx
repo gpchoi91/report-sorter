@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { chatSizeProblem } from '../services/limits';
+import { chatFailText, chatSizeProblem, longestName, mayHaveArrived } from '../services/limits';
 import {
   DefaultButton,
   Dialog,
@@ -16,7 +16,7 @@ import {
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { DEFAULT_CONFIG, IAppConfig, IAppData } from '../services/config';
-import { ChatImportance, Graph, IChatAttachment, isStatus, postCardMessage, postChatMessage } from '../services/graph';
+import { ChatImportance, Graph, IChatAttachment, friendlyError, isStatus, postCardMessage, postChatMessage } from '../services/graph';
 import { shortName } from '../services/classify';
 import {
   ISavedGroup,
@@ -51,9 +51,29 @@ interface IProps {
 
 type Mode = 'bulk' | 'direct' | 'poll';
 
-type Status = { state: 'wait' | 'sending' | 'ok' | 'fail'; error?: string };
+/** skip = 중단해서 보내지 않음, maybe = 응답이 끊겨 이미 갔을 수 있음 */
+type Status = { state: 'wait' | 'sending' | 'ok' | 'fail' | 'skip'; error?: string; maybe?: boolean };
+
+/** 요청이 많다는 응답(429·503)이 이만큼 잇달아 오면 남은 분께는 보내지 않고 멈춘다 */
+const THROTTLE_STOP = 3;
+/** 한 분에게 보내는 데 걸리는 대략의 시간(초): 확인창 안내용 */
+const SEC_PER_PERSON = 1.5;
 
 const CHAT_FOLDER = 'Microsoft Teams 채팅 파일';
+
+/** 실패한 분을 이유별로 묶어 짧게: '김철수, 이영희(요청이 많아…) · 박구름(…)' */
+function groupFails(list: { name: string; error: string }[]): string {
+  const by: { [e: string]: string[] } = {};
+  const order: string[] = [];
+  list.forEach((x) => {
+    if (!by[x.error]) {
+      by[x.error] = [];
+      order.push(x.error);
+    }
+    by[x.error].push(x.name);
+  });
+  return order.map((e) => `${by[e].join(', ')}${e ? `(${e})` : ''}`).join(' · ');
+}
 
 function fmtSize(n: number): string {
   return n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))}KB` : `${(n / 1024 / 1024).toFixed(1)}MB`;
@@ -95,6 +115,7 @@ export function SendChatView(props: IProps): React.ReactElement {
   const [stepText, setStepText] = React.useState('');
   const [sendErr, setSendErr] = React.useState<string | undefined>();
   const uploaded = React.useRef<{ key: string; att: IChatAttachment[] } | undefined>();
+  const stopRef = React.useRef(false);
   const [ask, confirmEl] = useConfirm();
   const firstMode = useFirstTab('chat') as Mode;
   const [mode, setMode] = React.useState<Mode>(props.openPoll ? 'poll' : firstMode);
@@ -111,7 +132,7 @@ export function SendChatView(props: IProps): React.ReactElement {
         setLoadErr(
           isStatus(e, 403)
             ? `선생님 목록을 읽을 권한이 없습니다. 관리자가 앱 권한(User.Read.All, GroupMember.Read.All)을 승인했는지 확인해 주세요.`
-            : (e as Error).message
+            : friendlyError(e)
         )
       );
   }, [graph, data.me, props.config.teacherGroupMail, data.settings.teacherSource]);
@@ -200,18 +221,26 @@ export function SendChatView(props: IProps): React.ReactElement {
     const targets = ids.map((id) => byId[id]).filter((t) => t && t.id !== myId);
     const body = editor.current ? editor.current.getHtml() : html;
     if (!targets.length || (!body && !images.length)) return;
-    const tooBig = chatSizeProblem(body, images, files);
+    // {이름}을 바꾸면 글이 길어지므로 가장 긴 이름으로 바꾼 글로 잰다
+    const tooBig = chatSizeProblem(personalizeHtml(body, longestName(targets.map((t) => t.name))), images, files);
     if (tooBig) {
       setSendErr(tooBig);
       return;
     }
+    const maybe = targets.filter((t) => status[t.id] && status[t.id].maybe);
+    const mins = Math.round((targets.length * SEC_PER_PERSON) / 60);
     const ok = await ask(
       `${targets.length}명의 선생님께 각각 1:1 채팅으로 보냅니다.${files.length ? ` 파일 ${files.length}개를 함께 보냅니다.` : ''}${
         importance === 'urgent' ? ' 긴급 메시지라 받는 선생님께 20분 동안 2분마다 다시 알림이 갑니다.' : importance === 'high' ? ' 중요 메시지로 보냅니다.' : ''
-      } 보낸 채팅은 되돌릴 수 없습니다.`,
-      `${targets.length}명에게 보내기`
+      }${mins >= 1 ? ` 약 ${mins}분 걸립니다. 다 보낼 때까지 창을 닫지 마세요.` : ''} 보낸 채팅은 되돌릴 수 없습니다.${
+        maybe.length
+          ? ` ⚠ ${maybe.map((t) => t.name).join(', ')} 선생님은 지난번에 응답이 끊겨 이미 받았을 수 있습니다. Teams 채팅에서 확인한 뒤 보내세요(두 번 갈 수 있음).`
+          : ''
+      }`,
+      maybe.length ? `그래도 ${targets.length}명에게 보내기` : `${targets.length}명에게 보내기`
     );
     if (!ok) return;
+    stopRef.current = false;
     setPhase('sending');
     setSendErr(undefined);
     setStatus((s) => {
@@ -223,28 +252,49 @@ export function SendChatView(props: IProps): React.ReactElement {
     try {
       att = await prepareFiles(targets);
     } catch (e) {
-      setSendErr(`파일을 올리지 못해 보내지 않았습니다: ${(e as Error).message}`);
+      setSendErr(`파일을 올리지 못해 보내지 않았습니다: ${friendlyError(e)}`);
       setPhase('edit');
       setStatus({});
       return;
     }
     let okCount = 0;
     let downgraded = false;
+    let throttled = 0;
+    let stopped: 'user' | 'busy' | undefined;
     for (let i = 0; i < targets.length; i++) {
       const t = targets[i];
+      if (stopRef.current || throttled >= THROTTLE_STOP) {
+        stopped = stopRef.current ? 'user' : 'busy';
+        const rest = targets.slice(i);
+        setStatus((s) => {
+          const n = { ...s };
+          rest.forEach((x) => (n[x.id] = { state: 'skip', error: '보내지 않음' }));
+          return n;
+        });
+        break;
+      }
       setStepText(`보내는 중 (${i + 1}/${targets.length}) ${t.name} 선생님`);
       setStatus((s) => ({ ...s, [t.id]: { state: 'sending' } }));
+      let stage: 'chat' | 'send' = 'chat';
       try {
-        const sentAs = await graph.sendOneOnOne(myId, t.id, personalizeHtml(body, t.name), att, importance, images);
+        const chatId = await graph.oneOnOneChat(myId, t.id);
+        stage = 'send';
+        const sentAs = await postChatMessage(graph, chatId, personalizeHtml(body, t.name), att, importance, images);
         if (sentAs !== importance) downgraded = true;
         okCount++;
+        throttled = 0;
         setStatus((s) => ({ ...s, [t.id]: { state: 'ok' } }));
       } catch (e) {
-        setStatus((s) => ({ ...s, [t.id]: { state: 'fail', error: (e as Error).message } }));
+        throttled = isStatus(e, 429) || isStatus(e, 503) ? throttled + 1 : 0;
+        const maybeSent = stage === 'send' && mayHaveArrived(e);
+        setStatus((s) => ({ ...s, [t.id]: { state: 'fail', error: chatFailText(e, stage), maybe: maybeSent } }));
       }
     }
     audit('chat', '채팅 보냄', okCount, text.trim().slice(0, 40));
-    if (downgraded) setSendErr('긴급으로는 보낼 수 없어 중요 메시지로 보냈습니다.');
+    const notes: string[] = [];
+    if (downgraded) notes.push('긴급으로는 보낼 수 없어 중요 메시지로 보냈습니다.');
+    if (stopped === 'busy') notes.push('요청이 많아 Microsoft 서버가 잠시 쉬어 가라고 해서 남은 분께는 보내지 않았습니다. 1~2분 뒤 아래 단추로 다시 보내 주세요.');
+    if (notes.length) setSendErr(notes.join(' '));
     setStepText('');
     setPhase('done');
   };
@@ -252,7 +302,11 @@ export function SendChatView(props: IProps): React.ReactElement {
   const sentIds = Object.keys(status);
   const okIds = sentIds.filter((id) => status[id].state === 'ok');
   const failIds = sentIds.filter((id) => status[id].state === 'fail');
-  const doneCount = okIds.length + failIds.length;
+  const skipIds = sentIds.filter((id) => status[id].state === 'skip');
+  const maybeIds = failIds.filter((id) => status[id].maybe);
+  /** 확실히 못 받은 분(중단해 안 보낸 분 포함) */
+  const sureIds = failIds.filter((id) => !status[id].maybe).concat(skipIds);
+  const doneCount = okIds.length + failIds.length + skipIds.length;
 
   const reset = (): void => {
     setPhase('edit');
@@ -269,30 +323,64 @@ export function SendChatView(props: IProps): React.ReactElement {
   const preview = sel.length ? byId[sel[0]] : undefined;
   const targetsOf = (): ITeacher[] => sel.map((id) => byId[id]).filter((t) => !!t);
 
-  /** 고른 선생님마다 1:1 채팅으로 post를 보낸다. withMessage면 입력 칸의 메시지·파일을 먼저 보내고 칸을 비운다 */
+  /** 입력 칸 메시지의 크기 문제(투표·모임을 만들기 전에 확인) */
+  const messageProblem = (): string | undefined =>
+    chatSizeProblem(personalizeHtml(editor.current ? editor.current.getHtml() : html, longestName(targetsOf().map((t) => t.name))), images, files);
+
+  /**
+   * 고른 선생님마다 1:1 채팅으로 post를 보낸다. withMessage면 입력 칸의 메시지·파일을 먼저 보내고 칸을 비운다.
+   * 아무에게도 보내기 전(크기·파일 올리기)에만 예외를 던지고, 보내다 실패한 분은 fail·retry로 돌려준다
+   */
   const sendEach = async (post: (chatId: string, name: string) => Promise<void>, what: string, onStep: (s: string) => void, withMessage: boolean): Promise<INotifyResult> => {
     const list = targetsOf();
-    const fail: string[] = [];
     const body = withMessage && editor.current ? editor.current.getHtml() : '';
+    const imgs = withMessage ? images : [];
+    const imp = importance;
+    const memo = text.trim().slice(0, 40);
+    if (withMessage) {
+      const tooBig = chatSizeProblem(personalizeHtml(body, longestName(list.map((t) => t.name))), imgs, files);
+      if (tooBig) throw new Error(tooBig);
+    }
     let att: IChatAttachment[] = [];
     if (withMessage && files.length) {
       onStep('파일 올리는 중...');
       att = await prepareFiles(list);
     }
-    const withMsg = !!body || att.length > 0 || (withMessage && images.length > 0);
-    for (let i = 0; i < list.length; i++) {
-      onStep(`${withMsg ? '메시지와 ' : ''}${what} 보내는 중 (${i + 1}/${list.length}) ${list[i].name}`);
-      try {
-        const chatId = await graph.oneOnOneChat(myId, list[i].id);
-        if (withMsg) await postChatMessage(graph, chatId, personalizeHtml(body, list[i].name), att, importance, images);
-        await post(chatId, list[i].name);
-      } catch (e) {
-        fail.push(`${list[i].name}(${(e as Error).message})`);
+    const withMsg = !!body || att.length > 0 || imgs.length > 0;
+    type Job = { t: ITeacher; needMsg: boolean };
+    const run = async (jobs: Job[]): Promise<INotifyResult> => {
+      const fail: string[] = [];
+      const maybe: string[] = [];
+      const again: Job[] = [];
+      let ok = 0;
+      let msgs = 0;
+      for (let i = 0; i < jobs.length; i++) {
+        const t = jobs[i].t;
+        let needMsg = jobs[i].needMsg;
+        onStep(`${needMsg ? '메시지와 ' : ''}${what} 보내는 중 (${i + 1}/${jobs.length}) ${t.name}`);
+        let stage: 'chat' | 'send' = 'chat';
+        try {
+          const chatId = await graph.oneOnOneChat(myId, t.id);
+          stage = 'send';
+          if (needMsg) {
+            await postChatMessage(graph, chatId, personalizeHtml(body, t.name), att, imp, imgs);
+            needMsg = false;
+            msgs++;
+          }
+          await post(chatId, t.name);
+          ok++;
+        } catch (e) {
+          fail.push(`${t.name}(${chatFailText(e, stage)})`);
+          if (stage === 'send' && mayHaveArrived(e)) maybe.push(t.name);
+          again.push({ t, needMsg });
+        }
       }
-    }
-    if (withMsg) {
-      audit('chat', '채팅 보냄', list.length - fail.length, text.trim().slice(0, 40));
-      // 보낸 메시지는 입력 칸에서 지운다(받는 선생님 고른 것은 그대로)
+      if (msgs) audit('chat', '채팅 보냄', msgs, memo);
+      return { ok, fail, maybe, retry: again.length ? () => run(again) : undefined };
+    };
+    const r = await run(list.map((t) => ({ t, needMsg: withMsg })));
+    if (withMessage) {
+      // 보낸 메시지는 입력 칸에서 지운다(받는 선생님 고른 것은 그대로). 못 보낸 분께 다시 보낼 내용은 retry가 기억한다
       if (editor.current) editor.current.clear();
       setText('');
       setHtml('');
@@ -301,7 +389,7 @@ export function SendChatView(props: IProps): React.ReactElement {
       setImages([]);
       uploaded.current = undefined;
     }
-    return { ok: list.length - fail.length, fail };
+    return r;
   };
   /** 모임 안내: 고른 선생님마다 1:1 채팅으로. withMessage면 입력 칸의 메시지·파일을 먼저 보낸다 */
   const notifyEach = (make: (name: string) => string, onStep: (s: string) => void, withMessage: boolean): Promise<INotifyResult> =>
@@ -393,7 +481,7 @@ export function SendChatView(props: IProps): React.ReactElement {
                 const st = status[id];
                 return (
                   <span key={id} className={`${styles.selChip} ${st ? styles[`st_${st.state}`] : ''}`} title={st?.error || byId[id].dept}>
-                    {st?.state === 'ok' ? '✅ ' : st?.state === 'fail' ? '❌ ' : st?.state === 'sending' ? '⏳ ' : ''}
+                    {st?.state === 'ok' ? '✅ ' : st?.state === 'fail' ? (st.maybe ? '❔ ' : '❌ ') : st?.state === 'sending' ? '⏳ ' : st?.state === 'skip' ? '⏸ ' : ''}
                     {byId[id].name}
                     {phase === 'edit' && (
                       <button type="button" onClick={() => toggle(id, false)} aria-label={`${byId[id].name} 빼기`}>
@@ -547,11 +635,16 @@ export function SendChatView(props: IProps): React.ReactElement {
           )}
 
           {phase === 'sending' && (
-            <ProgressIndicator
-              label={stepText || '준비 중...'}
-              percentComplete={sentIds.length ? doneCount / sentIds.length : undefined}
-              styles={{ root: { marginTop: 12 } }}
-            />
+            <>
+              <ProgressIndicator
+                label={stepText || '준비 중...'}
+                percentComplete={sentIds.length ? doneCount / sentIds.length : undefined}
+                styles={{ root: { marginTop: 12 } }}
+              />
+              <DefaultButton text="그만 보내기" onClick={() => {
+                  stopRef.current = true;
+                }} styles={{ root: { marginTop: 6 } }} />
+            </>
           )}
 
           {phase === 'done' && (
@@ -564,7 +657,13 @@ export function SendChatView(props: IProps): React.ReactElement {
               {failIds.length > 0 && (
                 <>
                   {' '}
-                  {failIds.length}명은 보내지 못했습니다: {failIds.map((id) => `${byId[id].name}(${status[id].error})`).join(', ')}
+                  {failIds.length}명은 보내지 못했습니다: {groupFails(failIds.map((id) => ({ name: byId[id].name, error: status[id].error || '' })))}
+                </>
+              )}
+              {skipIds.length > 0 && ` ${skipIds.length}명에게는 아직 보내지 않았습니다.`}
+              {maybeIds.length > 0 && (
+                <>
+                  <br />⚠ {maybeIds.map((id) => byId[id].name).join(', ')} 선생님은 응답이 끊겨 이미 받았을 수 있습니다. Teams 채팅에서 확인한 뒤 보내세요.
                 </>
               )}
             </MessageBar>
@@ -579,8 +678,11 @@ export function SendChatView(props: IProps): React.ReactElement {
                 onClick={() => send(sel)}
               />
             )}
-            {phase === 'done' && failIds.length > 0 && (
-              <PrimaryButton iconProps={{ iconName: 'Refresh' }} text={`실패한 ${failIds.length}명에게 다시 보내기`} onClick={() => send(failIds)} />
+            {phase === 'done' && sureIds.length > 0 && (
+              <PrimaryButton iconProps={{ iconName: 'Refresh' }} text={`못 받은 ${sureIds.length}명에게 다시 보내기`} onClick={() => send(sureIds)} />
+            )}
+            {phase === 'done' && maybeIds.length > 0 && (
+              <DefaultButton iconProps={{ iconName: 'Refresh' }} text={`확인이 필요한 ${maybeIds.length}명에게 보내기`} onClick={() => send(maybeIds)} />
             )}
             {phase === 'done' && <DefaultButton text="새 메시지 쓰기" onClick={reset} />}
           </div>
@@ -614,6 +716,7 @@ export function SendChatView(props: IProps): React.ReactElement {
           message={html}
           fileCount={files.length + images.length}
           notify={notifyEach}
+          messageProblem={messageProblem}
           onClose={() => setSheet(undefined)}
         />
       )}
@@ -626,6 +729,7 @@ export function SendChatView(props: IProps): React.ReactElement {
           message={html}
           fileCount={files.length + images.length}
           deliver={deliverEach}
+          messageProblem={messageProblem}
           onClose={() => setSheet(undefined)}
           onShow={showPoll}
         />
