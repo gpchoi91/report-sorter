@@ -339,7 +339,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const guideCtx = {
     texts: data && data.settings.texts,
     admin,
-    visible: (key: string): boolean => features.some((f) => f.key === key),
+    // 처음 화면 안내에서는 내 설정에서 끈 기능의 설명도 뺀다(기능 안 안내는 그대로)
+    visible: (key: string): boolean => features.some((f) => f.key === key) && (!!role || myHidden.indexOf(key) < 0),
     link: (key: string): string | undefined => (FEATURES.some((f) => f.key === key) ? featureLink(props.appLink, key) : undefined),
     color: (key: string): string | undefined => {
       const f = FEATURES.find((x) => x.key === key);

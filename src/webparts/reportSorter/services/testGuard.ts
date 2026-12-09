@@ -163,6 +163,8 @@ export class TestGuard {
       const chatId = decode(seg[chatAt] || '');
       if (chatId === SELF_CHAT) return pass;
       const rest = seg.slice(chatAt + 1).join('/');
+      // 내 읽음 표시만 바꾸는 것(다른 분께 아무것도 가지 않음)은 그대로 한다
+      if (m === 'POST' && rest === 'markChatReadForUser') return pass;
       if (m === 'POST' && (rest === 'messages' || rest === 'messages/replyWithQuote')) return this.selfMessage(body, `채팅 ${chatId}`);
       addLog('skipped', `실제 채팅의 ${rest || '설정'} 바꾸기는 하지 않음`);
       return { kind: 'fake', value: undefined };

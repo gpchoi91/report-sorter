@@ -177,6 +177,18 @@ export function DirectChatView(props: IProps): React.ReactElement {
     };
   }, [chatId, dc, loadRecents]);
 
+  // Teams에서도 읽음으로(안 읽음 숫자 지우기): 화면에 보이는 동안, 상대가 보낸 새 메시지가 있을 때만
+  const markedRef = React.useRef<string>('');
+  React.useEffect(() => {
+    if (!chatId || !msgs.length) return;
+    const last = msgs.filter((x) => !x.system && !x.deleted && x.fromId && x.fromId !== myId).pop();
+    if (!last) return;
+    const key = `${chatId}/${last.id}`;
+    if (markedRef.current === key || document.visibilityState !== 'visible') return;
+    markedRef.current = key;
+    dc.markRead(chatId).catch(() => undefined);
+  }, [chatId, msgs, dc]);
+
   // 대화 칸 높이를 화면에 맞춘다(제목 줄 + 대화 + 입력 칸이 한 화면에 들어오게)
   const fit = React.useCallback(() => {
     const pane = paneRef.current;

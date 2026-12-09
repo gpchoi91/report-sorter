@@ -6,6 +6,14 @@ export interface ITokenProvider {
   getToken(resource: string, forceRefresh?: boolean): Promise<string>;
   /** 추가 권한(scopes)이 필요한 호출용. 없으면 getToken을 쓴다 */
   getTokenFor?(scopes: string[]): Promise<string>;
+  /** 추가 권한을 동의 창 없이만 받아 본다(없으면 실패). 화면을 보다가 갑자기 창이 뜨면 안 되는 호출용 */
+  getTokenSilentFor?(scopes: string[]): Promise<string>;
+}
+
+/** 동의 창 없이 받을 권한 목록(이미 동의된 경우에만 동작) */
+export type SilentScopes = string[] & { silent: true };
+export function silentScopes(scopes: string[]): SilentScopes {
+  return Object.assign(scopes.slice(), { silent: true as const });
 }
 
 const GRAPH = 'https://graph.microsoft.com/v1.0';
@@ -98,6 +106,7 @@ export class Graph {
   }
 
   private async token(scopes?: string[], forceRefresh?: boolean): Promise<string> {
+    if (scopes && (scopes as Partial<SilentScopes>).silent && this.tokenProvider.getTokenSilentFor) return this.tokenProvider.getTokenSilentFor(scopes);
     if (scopes && this.tokenProvider.getTokenFor) return this.tokenProvider.getTokenFor(scopes);
     return this.tokenProvider.getToken('https://graph.microsoft.com', forceRefresh);
   }

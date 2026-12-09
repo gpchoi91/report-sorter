@@ -1,4 +1,4 @@
-import { ChatImportance, Graph, IChatAttachment, IChatImageBytes, isStatus, postChatMessage } from './graph';
+import { ChatImportance, Graph, IChatAttachment, IChatImageBytes, isStatus, postChatMessage, silentScopes } from './graph';
 import { attachmentId } from './teachers';
 
 /**
@@ -397,6 +397,42 @@ export class DirectChat {
     const q = `<blockquote><b>${esc(quoted.fromName || '')}</b> · ${esc(msgTime(quoted.at))}<br>${withoutImages(quoted.html)}</blockquote>`;
     await postChatMessage(this.graph, chatId, q + html, attachments, importance, images);
     return 'plain';
+  }
+
+  private tenants: { [chatId: string]: Promise<string | undefined> } = {};
+
+  /** 이 대화에서 내 계정의 테넌트 id(대화 참가자 목록에서) */
+  private tenantOf(chatId: string): Promise<string | undefined> {
+    if (!this.tenants[chatId])
+      this.tenants[chatId] = this.graph
+        .call<{ value: { userId?: string; tenantId?: string }[] }>('GET', `/chats/${chatId}/members`)
+        .then((r) => {
+          const me = (r.value || []).find((m) => m.userId === this.myId) || (r.value || []).find((m) => !!m.tenantId);
+          return me && me.tenantId;
+        })
+        .catch(() => undefined);
+    return this.tenants[chatId];
+  }
+
+  /**
+   * Teams에서도 이 대화를 읽음으로(안 읽음 숫자 지우기). Chat.ReadWrite에 이미 동의된 경우에만 하고,
+   * 동의 창은 띄우지 않는다. 안 되면 false
+   */
+  public async markRead(chatId: string): Promise<boolean> {
+    try {
+      const tenantId = await this.tenantOf(chatId);
+      if (!tenantId) return false;
+      await this.graph.call(
+        'POST',
+        `/chats/${chatId}/markChatReadForUser`,
+        { user: { id: this.myId, tenantId } },
+        undefined,
+        silentScopes(CHAT_WRITE_SCOPES)
+      );
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** 내 메시지 삭제(Chat.ReadWrite 필요) */

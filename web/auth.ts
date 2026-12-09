@@ -109,6 +109,12 @@ export class MsalTokenProvider implements ITokenProvider {
     }
   }
 
+  /** 동의 창·로그인 창 없이만(이미 동의한 권한일 때) */
+  public async getTokenSilentFor(scopes: string[]): Promise<string> {
+    if (this.signingOut || !this.account) throw new InteractionRequiredAuthError('no_account');
+    return (await this.pca.acquireTokenSilent({ scopes, account: this.account })).accessToken;
+  }
+
   public async getToken(_resource?: string, forceRefresh?: boolean): Promise<string> {
     const req = { scopes: GRAPH_SCOPES, loginHint: this.loginHint };
     if (this.account) {
