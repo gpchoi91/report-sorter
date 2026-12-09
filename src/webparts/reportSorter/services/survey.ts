@@ -25,6 +25,10 @@ export interface IResponse {
   how?: 'email' | 'id' | 'name';
   /** 화면에 보일 응답자(메일·이름) */
   who: string;
+  /** 명단에 없는 학번(전학생·명단 누락·오타): 반 응답으로 세지 않고 따로 보임 */
+  outside?: boolean;
+  /** 학번으로 찾은 학생과 이름 칸이 다름: 응답으로 세지 않고 '확인 필요'로 따로 보임 */
+  mismatch?: string;
 }
 
 export interface ISurveyParse {
@@ -35,6 +39,8 @@ export interface ISurveyParse {
   duplicates: IResponse[];
   /** 학생을 찾지 못한 응답(선생님·외부 응답 등) */
   unknown: IResponse[];
+  /** 학번과 이름이 서로 다른 응답(셈에서 빼고 '확인 필요'로 보임) */
+  mismatched: IResponse[];
   cols: { email: number; name: number; id: number; time: number };
 }
 
@@ -42,15 +48,15 @@ export interface IClassSummary {
   grade: number;
   cls: number;
   teacher?: IHomeroom;
-  /** 명단 인원(명단에 없는 반이면 응답 수) */
+  /** 명단 인원 */
   total: number;
   responses: IResponse[];
   missing: IStudent[];
 }
 
-const HEAD_RE = /^(id|번호|시작\s*시간|완료\s*시간|start\s*time|completion\s*time|전자\s*메일|이메일|메일|email|e-mail|이름|성명|name|학번)$/i;
+const HEAD_RE = /^(id|번호|시작\s*시간|완료\s*시간|start\s*time|completion\s*time|전자\s*메일|이메일|메일|email|e-mail|이름|성명|성함|name|학번)$/i;
 const EMAIL_RE = /^(전자\s*메일|이메일|메일|email|e-mail|응답자|respondent)$/i;
-const NAME_RE = /^(이름|성명|name|학생\s*이름)$/i;
+const NAME_RE = /^(이름|성명|성함|name|학생\s*(이름|성명)|응답자\s*이름)$/i;
 const TIME_RE = /완료\s*시간|completion\s*time/i;
 
 /** ExcelJS가 날짜 칸을 '2026-12-07T09:12:33.000Z'로 읽은 것을 '2026-12-07 09:12'로 */
@@ -82,41 +88,104 @@ export function findTable(sheets: { name: string; rows: string[][] }[]): ISurvey
   return best && best.t;
 }
 
-const local = (email: string): string => email.toLowerCase().split('@')[0].trim();
+const mailOf = (email: string): string => email.normalize('NFC').toLowerCase().trim();
+const domainOf = (email: string): string => mailOf(email).split('@')[1] || '';
+/** 이름 비교용: NFC(맥에서 저장한 한글)·대소문자·띄어쓰기 무시 */
+export const nameKey = (name: string): string => (name || '').normalize('NFC').toLowerCase().replace(/\s+/g, '');
 
 function findCols(header: string[]): ISurveyParse['cols'] {
   const at = (re: RegExp): number => header.findIndex((h) => re.test(h.replace(/\s+/g, ' ').trim()));
   let name = at(NAME_RE);
-  if (name < 0) name = header.findIndex((h) => /이름|성명/.test(h) && h.length <= 20);
+  if (name < 0) name = header.findIndex((h) => /이름|성명|성함/.test(h) && h.length <= 20);
   return { email: at(EMAIL_RE), name, id: header.findIndex((h) => /학번/.test(h)), time: at(TIME_RE) };
 }
 
-/** 응답 한 줄의 학생 찾기: 계정 메일 → 학번 칸 → 메일 속 학번 → 이름(명단에 한 명뿐일 때) */
-export function identify(row: string[], cols: ISurveyParse['cols'], roster: IStudent[]): Pick<IResponse, 'grade' | 'cls' | 'student' | 'how'> {
-  const ref = (r: IStudentRef, how: IResponse['how']): Pick<IResponse, 'grade' | 'cls' | 'student' | 'how'> => {
-    const s = roster.find((x) => x.grade === r.grade && x.cls === r.cls && x.num === r.num);
-    return { grade: r.grade, cls: r.cls, student: s || r, how };
+type Found = Pick<IResponse, 'grade' | 'cls' | 'student' | 'how' | 'outside' | 'mismatch'>;
+
+/**
+ * 응답 한 줄의 학생 찾기: 계정 메일(도메인까지 같아야) → 학번 칸 → 학교 계정 모양 메일(26_10101@) 속 학번 → 이름(명단에 한 명뿐일 때).
+ * 학번이 명단에 없으면 이름·메일로 다시 찾고, 그래도 없으면 '명단에 없는 응답'(outside).
+ * 학번으로 찾은 학생과 이름 칸이 다르면 mismatch를 단다.
+ */
+export function identify(row: string[], cols: ISurveyParse['cols'], roster: IStudent[]): Found {
+  const email = mailOf(cols.email >= 0 ? row[cols.email] || '' : '');
+  const name = cols.name >= 0 ? (row[cols.name] || '').trim() : '';
+  const domains = new Set(roster.filter((x) => !!x.email).map((x) => domainOf(x.email!)));
+  const fromRoster = (r: IStudentRef): IStudent | undefined => roster.find((x) => x.grade === r.grade && x.cls === r.cls && x.num === r.num);
+  /** 학번·메일 속 학번으로 찾은 명단 학생: 이름 칸이 다르면 확인 필요 */
+  const byRef = (s: IStudent, how: IResponse['how']): Found => {
+    const res: Found = { grade: s.grade, cls: s.cls, student: s, how };
+    // '이나래(10102)'처럼 이름이 들어 있으면 같은 학생으로 본다
+    if (name && nameKey(name).indexOf(nameKey(s.name)) < 0) res.mismatch = `학번은 ${s.grade}-${s.cls}-${s.num} ${s.name} 학생인데 이름 칸은 '${name}'입니다.`;
+    return res;
   };
-  const email = cols.email >= 0 ? row[cols.email] || '' : '';
   if (email.indexOf('@') > 0) {
-    const l = local(email);
-    const s = roster.find((x) => !!x.email && local(x.email) === l);
+    const s = roster.find((x) => !!x.email && mailOf(x.email) === email);
     if (s) return { grade: s.grade, cls: s.cls, student: s, how: 'email' };
   }
+  /** 명단에 없는 학번(처음 찾은 것) — 다른 방법으로도 못 찾으면 '명단에 없는 응답' */
+  let stray: IStudentRef | undefined;
   if (cols.id >= 0) {
     const refs = findStudentRefs(row[cols.id] || '');
-    if (refs.length) return ref(refs[0], 'id');
+    if (refs.length) {
+      const s = fromRoster(refs[0]);
+      if (s) return byRef(s, 'id');
+      stray = refs[0];
+    }
   }
-  if (email) {
-    const refs = findStudentRefs(email.split('@')[0]);
-    if (refs.length === 1) return ref(refs[0], 'email');
+  // 메일 속 학번은 학교 계정 모양(26_10101@학교 도메인)일 때만 믿는다(선생님 메일 kim10234@·외부 메일 제외)
+  const at = email.indexOf('@');
+  if (at > 0 && /^\d{2}_\d{5}$/.test(email.slice(0, at)) && (domains.size === 0 || domains.has(domainOf(email)))) {
+    const refs = findStudentRefs(email.slice(3, at));
+    if (refs.length === 1) {
+      const s = fromRoster(refs[0]);
+      if (s) return byRef(s, 'email');
+      if (!stray) stray = refs[0];
+    }
   }
-  if (cols.name >= 0) {
-    const n = (row[cols.name] || '').replace(/\s+/g, '');
-    const same = n ? roster.filter((x) => x.name.replace(/\s+/g, '') === n) : [];
+  if (name) {
+    const n = nameKey(name);
+    const same = roster.filter((x) => nameKey(x.name) === n);
     if (same.length === 1) return { grade: same[0].grade, cls: same[0].cls, student: same[0], how: 'name' };
   }
+  if (stray) return { grade: stray.grade, cls: stray.cls, student: stray, how: 'id', outside: true };
   return {};
+}
+
+/** 완료 시간 글자를 비교용 숫자로(2026-12-01 08:03 · 2026. 12. 7. 오후 3:12 · 12/7/2026 3:12 PM). 못 읽으면 undefined */
+export function timeValue(raw: string): number | undefined {
+  const t = (raw || '').trim();
+  if (!t) return undefined;
+  let y: number, mo: number, d: number;
+  let rest: string;
+  let m = /^(\d{4})\s*[-./]\s*(\d{1,2})\s*[-./]\s*(\d{1,2})\.?(.*)$/.exec(t);
+  if (m) {
+    y = +m[1];
+    mo = +m[2];
+    d = +m[3];
+    rest = m[4];
+  } else {
+    m = /^(\d{1,2})\/(\d{1,2})\/(\d{4}|\d{2})(?!\d)(.*)$/.exec(t);
+    if (!m) return undefined;
+    mo = +m[1];
+    d = +m[2];
+    y = m[3].length === 2 ? 2000 + +m[3] : +m[3];
+    rest = m[4];
+  }
+  let h = 0;
+  let mi = 0;
+  let sec = 0;
+  const tm = /(\d{1,2}):(\d{2})(?::(\d{2}))?/.exec(rest);
+  if (tm) {
+    h = +tm[1];
+    mi = +tm[2];
+    sec = tm[3] ? +tm[3] : 0;
+    const pm = /오후|pm/i.test(rest);
+    const am = /오전|am/i.test(rest);
+    if (pm && h < 12) h += 12;
+    if (am && h === 12) h = 0;
+  }
+  return Date.UTC(y, mo - 1, d, h, mi, sec);
 }
 
 const studentKey = (s: IStudentRef): string => `${s.grade}-${s.cls}-${s.num}`;
@@ -127,19 +196,34 @@ export function parseResponses(table: ISurveyTable, roster: IStudent[]): ISurvey
     const who = [cols.name >= 0 ? row[cols.name] : '', cols.email >= 0 ? row[cols.email] : ''].filter(Boolean).join(' · ') || `${i + 2}번째 줄`;
     return { line: i + 2, row, who, ...identify(row, cols, roster) };
   });
+  // 같은 학생이 여러 번 냈으면 완료 시간이 가장 늦은 응답(시간이 없거나 같으면 아래 줄)
+  const when = (r: IResponse): number | undefined => (cols.time >= 0 ? timeValue(r.row[cols.time] || '') : undefined);
+  const later = (a: IResponse, b: IResponse): boolean => {
+    const ta = when(a);
+    const tb = when(b);
+    if (ta !== undefined && tb !== undefined && ta !== tb) return ta > tb;
+    return a.line > b.line;
+  };
+  const counted = all.filter((r) => r.student && !r.mismatch);
   const last = new Map<string, IResponse>();
-  all.forEach((r) => r.student && last.set(studentKey(r.student), r));
+  counted.forEach((r) => {
+    const k = studentKey(r.student!);
+    const cur = last.get(k);
+    if (!cur || later(r, cur)) last.set(k, r);
+  });
   const matched: IResponse[] = [];
   const duplicates: IResponse[] = [];
-  all.forEach((r) => {
-    if (!r.student) return;
-    if (last.get(studentKey(r.student)) === r) matched.push(r);
+  counted.forEach((r) => {
+    if (last.get(studentKey(r.student!)) === r) matched.push(r);
     else duplicates.push(r);
   });
-  return { table, matched, duplicates, unknown: all.filter((r) => !r.student), cols };
+  return { table, matched, duplicates, unknown: all.filter((r) => !r.student), mismatched: all.filter((r) => !!r.mismatch), cols };
 }
 
-/** 응답이 있는 반 + 대상 학년의 모든 반. 반마다 응답·미응답 */
+/** 명단에 없는 학번의 응답(반 응답으로 세지 않음) */
+export const outsideResponses = (p: ISurveyParse): IResponse[] => p.matched.filter((r) => r.outside);
+
+/** 대상 학년의 명단에 있는 반. 반마다 응답(명단 학생만)·미응답 */
 export function summarize(p: ISurveyParse, roster: IStudent[], homerooms: IHomeroom[], grades: number[]): IClassSummary[] {
   const map = new Map<string, IClassSummary>();
   const get = (g: number, c: number): IClassSummary => {
@@ -152,12 +236,16 @@ export function summarize(p: ISurveyParse, roster: IStudent[], homerooms: IHomer
     return s;
   };
   roster.filter((s) => grades.indexOf(s.grade) >= 0).forEach((s) => get(s.grade, s.cls));
-  p.matched.forEach((r) => get(r.grade!, r.cls!).responses.push(r));
+  p.matched.forEach((r) => {
+    if (r.outside) return;
+    const s = map.get(classKey(r.grade!, r.cls!));
+    if (s) s.responses.push(r);
+  });
   map.forEach((s) => {
     const members = roster.filter((x) => x.grade === s.grade && x.cls === s.cls);
     const done = new Set(s.responses.map((r) => studentKey(r.student!)));
     s.missing = members.filter((m) => !done.has(studentKey(m))).sort((a, b) => a.num - b.num);
-    s.total = members.length || s.responses.length;
+    s.total = members.length;
     s.responses.sort((a, b) => (a.student!.num || 0) - (b.student!.num || 0));
   });
   return Array.from(map.values()).sort((a, b) => a.grade - b.grade || a.cls - b.cls);
@@ -236,12 +324,19 @@ export async function summaryWorkbook(title: string, p: ISurveyParse, list: ICla
   );
   styleHead(all, [6, 6, 6, 10, ...p.table.header.map(colWidth)]);
 
-  if (p.unknown.length || p.duplicates.length) {
+  const outside = outsideResponses(p);
+  const mismatched = p.mismatched || [];
+  if (p.unknown.length || p.duplicates.length || outside.length || mismatched.length) {
     const u = wb.addWorksheet('확인 못 한 응답');
     u.addRow(['까닭', '엑셀 줄', ...p.table.header]);
     p.unknown.forEach((r) => u.addRow(['학생을 찾지 못함', r.line, ...r.row]));
+    mismatched.forEach((r) => u.addRow([`확인 필요: ${r.mismatch}`, r.line, ...r.row]));
+    outside.forEach((r) => {
+      const st = r.student as IStudentRef;
+      u.addRow([`명단에 없는 학번 ${st.grade}-${st.cls}-${st.num}`, r.line, ...r.row]);
+    });
     p.duplicates.forEach((r) => u.addRow([`${toClassCode(r.grade!, r.cls!)} 같은 학생의 앞선 응답`, r.line, ...r.row]));
-    styleHead(u, [22, 8, ...p.table.header.map(colWidth)]);
+    styleHead(u, [30, 8, ...p.table.header.map(colWidth)]);
   }
   wb.title = title;
   return toArrayBuffer((await wb.xlsx.writeBuffer()) as unknown as ArrayBufferView);

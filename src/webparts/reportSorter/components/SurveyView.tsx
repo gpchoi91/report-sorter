@@ -3,7 +3,7 @@ import { classFolderPath } from '../services/classFolder';
 import { Checkbox, DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData } from '../services/config';
-import { Graph } from '../services/graph';
+import { Graph, friendlyError } from '../services/graph';
 import { classKey, currentSchoolYear, sanitizeName, shortName, toClassCode } from '../services/classify';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import {
@@ -11,6 +11,7 @@ import {
   classWorkbook,
   findTable,
   missingText,
+  outsideResponses,
   parseResponses,
   pct,
   summarize,
@@ -65,6 +66,9 @@ export function SurveyView(props: IProps): React.ReactElement {
   const total = list.reduce((a, s) => a + s.total, 0);
   const got = list.reduce((a, s) => a + s.responses.length, 0);
   const myMail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
+  const outside = parse ? outsideResponses(parse) : [];
+  const mismatched = parse ? parse.mismatched : [];
+  const safeTitle = sanitizeName(title.trim());
 
   const open = async (f: File): Promise<void> => {
     setError(undefined);
@@ -77,19 +81,29 @@ export function SurveyView(props: IProps): React.ReactElement {
     setBusy('엑셀을 읽는 중...');
     try {
       const buf = await f.arrayBuffer();
-      const wb = await loadWorkbook(f.name, buf);
+      let wb: Awaited<ReturnType<typeof loadWorkbook>>;
+      try {
+        wb = await loadWorkbook(f.name, buf);
+      } catch (e) {
+        // .xls 안내처럼 앱이 만든 한국어 문구는 그대로, 영어 원문은 쉬운 안내로
+        const msg = (e as Error).message || '';
+        throw new Error(
+          /[가-힣]/.test(msg) ? msg : '엑셀 파일을 열 수 없습니다. 파일이 깨졌거나 암호가 걸려 있을 수 있어요. 엑셀에서 열어 .xlsx로 다시 저장해 올려 주세요.'
+        );
+      }
       const table = findTable(wb.worksheets.filter((w) => w.state !== 'hidden').map((w) => ({ name: w.name, rows: sheetToRows(w) })));
-      if (!table || !table.rows.length) throw new Error("응답 표를 찾지 못했습니다. 첫 줄에 'ID·전자 메일·이름'이나 '학번' 같은 머리글이 있는 Forms 응답 엑셀인지 확인해 주세요.");
+      if (!table) throw new Error("응답 표를 찾지 못했습니다. 첫 줄에 'ID·전자 메일·이름'이나 '학번' 같은 머리글이 있는 Forms 응답 엑셀인지 확인해 주세요.");
+      if (!table.rows.length) throw new Error('응답이 아직 하나도 없습니다. Forms에 응답이 들어온 뒤 다시 받아 주세요.');
       const p = parseResponses(table, data.students);
       setFile({ name: f.name, buf });
       setParse(p);
       setTitle(surveyNameOf(f.name));
-      setGrades(GRADES.filter((g) => p.matched.some((r) => r.grade === g)));
+      setGrades(GRADES.filter((g) => p.matched.some((r) => r.grade === g && !r.outside)));
       setOff([]);
     } catch (e) {
       setParse(undefined);
       setFile(undefined);
-      setError((e as Error).message);
+      setError(friendlyError(e));
     } finally {
       setBusy(undefined);
     }
@@ -111,14 +125,20 @@ export function SurveyView(props: IProps): React.ReactElement {
 
   const send = async (): Promise<void> => {
     if (!parse || !title.trim()) return;
+    const name = safeTitle;
+    if (!name) {
+      setError('설문 이름에 쓸 수 없는 글자만 있습니다. 글자나 숫자를 넣어 주세요.');
+      return;
+    }
     const targets = chosen.filter((s) => s.responses.length || s.missing.length);
+    const again = Object.keys(sent).some((k) => sent[k].chat === 'ok');
     const ok = await confirm(
-      `${targets.length}개 반에 '${title.trim()}' 반별 응답 엑셀(응답·미응답 시트)을 저장하고 담임 선생님께 1:1 채팅으로 알립니다. ` +
-        '같은 설문 이름으로 다시 보내면 반 파일을 새 응답으로 바꿉니다.',
+      `${targets.length}개 반에 '${name}' 반별 응답 엑셀(응답·미응답 시트)을 저장하고 담임 선생님께 1:1 채팅으로 알립니다. ` +
+        '같은 설문 이름으로 다시 보내면 반 파일을 새 응답으로 바꾸고, 이미 채팅을 받은 반에도 채팅이 다시 갑니다.' +
+        (again ? ' 실패한 반만 다시 보내려면 표에서 그 반만 골라 주세요.' : ''),
       '저장하고 보내기'
     );
     if (!ok) return;
-    const name = sanitizeName(title.trim());
     const year = currentSchoolYear();
     const out: { [k: string]: ISent } = {};
     const lines: { text: string; level: Level }[] = [];
@@ -151,8 +171,8 @@ export function SurveyView(props: IProps): React.ReactElement {
         r.fileUrl = up.webUrl;
         add(`${label}: 응답 ${s.responses.length}명 · 미응답 ${s.missing.length}명 파일 저장`, 'ok');
       } catch (e) {
-        r.error = `저장 실패: ${(e as Error).message}`;
-        add(`${label}: 파일을 저장하지 못했습니다 (${(e as Error).message})`, 'error');
+        r.error = `저장 실패: ${friendlyError(e)}`;
+        add(`${label}: 파일을 저장하지 못했습니다 (${friendlyError(e)})`, 'error');
         setSent({ ...out });
         continue;
       }
@@ -173,8 +193,8 @@ export function SurveyView(props: IProps): React.ReactElement {
           add(`${label}: ${hr.teacherName} 선생님께 채팅 보냄`, 'ok');
         } catch (e) {
           r.chat = 'fail';
-          r.error = `알림 실패: ${(e as Error).message}`;
-          add(`${label}: 채팅을 보내지 못했습니다 (${(e as Error).message})`, 'warn');
+          r.error = `알림 실패: ${friendlyError(e)}`;
+          add(`${label}: 채팅을 보내지 못했습니다 (${friendlyError(e)})`, 'warn');
         }
       }
       setSent({ ...out });
@@ -261,7 +281,7 @@ export function SurveyView(props: IProps): React.ReactElement {
             {(parse.unknown.length > 0 || parse.duplicates.length > 0) && (
               <details className={styles.muted} style={{ marginTop: 8 }}>
                 <summary>
-                  학생을 찾지 못한 응답 {parse.unknown.length}건 · 같은 학생이 다시 낸 응답 {parse.duplicates.length}건(마지막 것만 셈)
+                  학생을 찾지 못한 응답 {parse.unknown.length}건 · 같은 학생이 다시 낸 응답 {parse.duplicates.length}건(가장 늦게 낸 것만 셈)
                 </summary>
                 <ul>
                   {parse.unknown.slice(0, 50).map((r) => (
@@ -279,6 +299,32 @@ export function SurveyView(props: IProps): React.ReactElement {
                   선생님 응답이나 학교 밖 계정은 학생을 찾지 못합니다. 이런 응답은 <b>반별 응답 현황 엑셀</b>의 &lsquo;확인 못 한 응답&rsquo; 시트에 따로 모입니다.
                 </p>
               </details>
+            )}
+            {outside.length > 0 && (
+              <details className={styles.muted} style={{ marginTop: 8 }}>
+                <summary>명단에 없는 응답 {outside.length}건(반 응답으로 세지 않음)</summary>
+                <ul>
+                  {outside.slice(0, 50).map((r) => (
+                    <li key={`o${r.line}`}>
+                      엑셀 {r.line}번째 줄: {r.who} (학번 {r.grade}-{r.cls}-{(r.student && r.student.num) || ''})
+                    </li>
+                  ))}
+                </ul>
+                <p>전학생이거나 학번을 잘못 쓴 응답일 수 있어요. 학생 명단에 없어서 반 응답 수에 넣지 않았습니다.</p>
+              </details>
+            )}
+            {mismatched.length > 0 && (
+              <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 8 } }}>
+                <b>확인 필요 {mismatched.length}건</b>: 학번과 이름이 서로 달라 응답으로 세지 않았습니다. 학생에게 확인해 주세요.
+                <ul className={styles.surveyCheckList}>
+                  {mismatched.slice(0, 50).map((r) => (
+                    <li key={`m${r.line}`}>
+                      엑셀 {r.line}번째 줄: {r.mismatch}
+                    </li>
+                  ))}
+                </ul>
+                {mismatched.length > 50 && <div>외 {mismatched.length - 50}건은 반별 응답 현황 엑셀에 있습니다.</div>}
+              </MessageBar>
             )}
           </div>
 
@@ -367,7 +413,7 @@ export function SurveyView(props: IProps): React.ReactElement {
               </table>
             </div>
             <div className={styles.row} style={{ marginTop: 10 }}>
-              <DefaultButton text="반별 응답 현황 엑셀 받기" iconProps={{ iconName: 'ExcelDocument' }} disabled={!!busy} onClick={() => downloadSummary().catch((e: Error) => setError(e.message))} />
+              <DefaultButton text="반별 응답 현황 엑셀 받기" iconProps={{ iconName: 'ExcelDocument' }} disabled={!!busy} onClick={() => downloadSummary().catch((e: Error) => setError(friendlyError(e)))} />
             </div>
           </div>
 
@@ -376,7 +422,15 @@ export function SurveyView(props: IProps): React.ReactElement {
               <span className={styles.badge}>2</span> 담임 선생님께 보내기
             </div>
             <div className={styles.row}>
-              <TextField label="설문 이름(반 폴더·파일 이름)" value={title} onChange={(_, v) => setTitle(v || '')} disabled={!!busy} required styles={{ root: { minWidth: 280, flex: 1 } }} />
+              <TextField
+                label="설문 이름(반 폴더·파일 이름)"
+                value={title}
+                onChange={(_, v) => setTitle(v || '')}
+                disabled={!!busy}
+                required
+                errorMessage={title.trim() && !safeTitle ? '쓸 수 없는 글자만 있습니다. 글자나 숫자를 넣어 주세요.' : undefined}
+                styles={{ root: { minWidth: 280, flex: 1 } }}
+              />
             </div>
             <TextField label="덧붙일 말(선택)" multiline autoAdjustHeight value={note} onChange={(_, v) => setNote(v || '')} disabled={!!busy} placeholder="예: 미응답 학생은 금요일까지 응답하도록 안내 부탁드립니다." />
             <Checkbox label="채팅에 미응답 학생 이름 넣기" checked={withMissing} onChange={(_, v) => setWithMissing(!!v)} disabled={!!busy} styles={{ root: { marginTop: 10 } }} />
@@ -384,10 +438,10 @@ export function SurveyView(props: IProps): React.ReactElement {
               <PrimaryButton
                 text={`${chosen.length}개 반 저장하고 보내기`}
                 iconProps={{ iconName: 'Send' }}
-                disabled={!!busy || !chosen.length || !title.trim()}
+                disabled={!!busy || !chosen.length || !safeTitle}
                 onClick={() => send().catch((e: Error) => {
                   setBusy(undefined);
-                  setError(e.message);
+                  setError(friendlyError(e));
                 })}
               />
               <span className={styles.muted}>담임 선생님께 선생님 이름으로 1:1 채팅이 갑니다.</span>
