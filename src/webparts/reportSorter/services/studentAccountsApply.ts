@@ -199,6 +199,8 @@ export function needsPassword(plan: ISaPlan, resetPassword: boolean): boolean {
   return plan.students.some((s) => s.action === 'create' || (resetPassword && s.action === 'rename'));
 }
 
+/** PC 시계와 Microsoft 서버 시계 차이 허용 */
+const CLOCK_SKEW_MS = 2 * 60 * 1000;
 const isTransient = (e: unknown): boolean => {
   const st = statusOf(e);
   return st === undefined || st === 0 || st >= 500;
@@ -361,7 +363,8 @@ export async function applySaPlan(deps: ISaDeps, plan: ISaPlan, opts: ISaOptions
         if (isTransient(e)) {
           try {
             const u = await deps.call<{ id: string; createdDateTime?: string }>('GET', `/users/${encodeURIComponent(s.toUpn)}?$select=id,createdDateTime`);
-            if (!u.createdDateTime || Date.parse(u.createdDateTime) >= Date.parse(startedAt) - 60000) adoptedId = u.id;
+            // 만든 때가 이번 실행 뒤(PC 시계 차이 2분 허용)인 계정만. 만든 때를 모르면 남의 계정일 수 있어 이어받지 않음
+            if (u.createdDateTime && Date.parse(u.createdDateTime) >= Date.parse(startedAt) - CLOCK_SKEW_MS) adoptedId = u.id;
           } catch {
             adoptedId = undefined;
           }
@@ -397,26 +400,8 @@ export async function applySaPlan(deps: ISaDeps, plan: ISaPlan, opts: ISaOptions
     }
   );
 
-  // 3) 그룹: 빼기 먼저, 넣기 나중
-  await pool(
-    items.filter((x) => x.kind === 'groupRemove'),
-    4,
-    async (it) => {
-      if (deps.test) setItem(it, { status: 'simulated' });
-      else {
-        try {
-          await deps.call('DELETE', `/groups/${it.groupId}/members/${it.userId}/$ref`);
-          setItem(it, { status: 'done' });
-        } catch (e) {
-          // 이미 빠져 있었으면 한 일이 없음(되돌리기 대상 아님)
-          if (statusOf(e) === 404) setItem(it, { status: 'skipped', note: '이미 빠져 있었음' });
-          else setItem(it, { status: 'failed', error: saErrText(e) });
-        }
-      }
-      tick(`${it.label} ${it.who || ''}`);
-      await save();
-    }
-  );
+  // 3) 그룹: 넣기 먼저, 빼기 나중(넣기가 실패한 학생은 옛 반에서 빼지 않음)
+  const addFailed: { [uid: string]: boolean } = {};
   await pool(
     items.filter((x) => x.kind === 'groupAdd'),
     4,
@@ -445,6 +430,7 @@ export async function applySaPlan(deps: ISaDeps, plan: ISaPlan, opts: ISaOptions
               continue;
             }
             setItem(it, { status: 'failed', error: saErrText(e) });
+            if (it.userId) addFailed[it.userId] = true;
             break;
           }
         }
@@ -454,6 +440,26 @@ export async function applySaPlan(deps: ISaDeps, plan: ISaPlan, opts: ISaOptions
     }
   );
 
+  await pool(
+    items.filter((x) => x.kind === 'groupRemove'),
+    4,
+    async (it) => {
+      if (deps.test) setItem(it, { status: 'simulated' });
+      else if (it.userId && addFailed[it.userId]) setItem(it, { status: 'skipped', error: '새 반 그룹에 넣지 못해 옛 반 그룹에 남겨 두었습니다(어느 반 그룹에도 없는 일이 없게)' });
+      else {
+        try {
+          await deps.call('DELETE', `/groups/${it.groupId}/members/${it.userId}/$ref`);
+          setItem(it, { status: 'done' });
+        } catch (e) {
+          // 404: 이미 빠져 있었거나, 첫 요청은 처리됐는데 응답이 끊겨 다시 보낸 요청이 받은 것. 미리 보기 때는 회원이었으니 되돌리기 대상으로 둔다
+          if (statusOf(e) === 404) setItem(it, { status: 'done', note: '이미 빠져 있었음' });
+          else setItem(it, { status: 'failed', error: saErrText(e) });
+        }
+      }
+      tick(`${it.label} ${it.who || ''}`);
+      await save();
+    }
+  );
   // 4) 다시 읽어 확인(주소 바꾼 계정): 새 주소인지, 옛 주소가 별칭으로 남았는지. 읽기가 늦을 수 있어 실패로 바꾸지 않고 메모만
   if (!deps.test) {
     await pool(
@@ -568,6 +574,8 @@ export async function rollbackSaRun(deps: ISaDeps, at: string, opts: { deleteCre
     } catch (e) {
       const msg = String((e as { message?: string }).message || '');
       if ((it.kind === 'groupAdd' && statusOf(e) === 404) || (it.kind === 'groupRemove' && /already exist/i.test(msg))) Object.assign(it, { status: 'rolledBack', error: undefined });
+      // 다시 넣을 계정·그룹이 지워졌으면 되돌릴 것이 없음
+      else if (it.kind === 'groupRemove' && statusOf(e) === 404) Object.assign(it, { status: 'rolledBack', error: undefined, note: '계정이나 그룹이 지워져 있어 다시 넣지 않음' });
       else Object.assign(it, { status: 'rollbackFailed', error: saErrText(e) });
     }
     tick(it.label);
@@ -580,12 +588,13 @@ export async function rollbackSaRun(deps: ISaDeps, at: string, opts: { deleteCre
       const b = it.before || {};
       const a = it.after || {};
       if (lower(u.userPrincipalName) === lower(b.upn)) Object.assign(it, { status: 'rolledBack', error: undefined });
+      // 끝까지 안 간 항목인데 앞뒤 어느 주소도 아니면 이번 실행이 바꾼 것이 아님
+      else if (lower(u.userPrincipalName) !== lower(a.upn) && it.status !== 'done') Object.assign(it, { status: 'rolledBack', error: undefined, note: `이번에 바꾸지 않음(지금 주소 ${u.userPrincipalName})` });
       else if (lower(u.userPrincipalName) !== lower(a.upn)) Object.assign(it, { status: 'rollbackFailed', error: `그사이 주소가 ${u.userPrincipalName}(으)로 바뀌어 건너뜀` });
       else {
         const body: Record<string, unknown> = { userPrincipalName: b.upn };
         if (b.displayName && u.displayName === a.displayName && a.displayName !== b.displayName) body.displayName = b.displayName;
         // 전에 부서가 비어 있었으면 다시 비운다
-        // eslint-disable-next-line @rushstack/no-new-null
         if (a.department && u.department === a.department && a.department !== b.department) body.department = b.department || null;
         await deps.call('PATCH', `/users/${it.userId}`, body);
         try {
@@ -596,7 +605,9 @@ export async function rollbackSaRun(deps: ISaDeps, at: string, opts: { deleteCre
         Object.assign(it, { status: 'rolledBack', error: undefined });
       }
     } catch (e) {
-      Object.assign(it, { status: 'rollbackFailed', error: saErrText(e) });
+      // 계정이 지워졌으면 되돌릴 것이 없음(매번 실패로 남지 않게)
+      if (statusOf(e) === 404) Object.assign(it, { status: 'rolledBack', error: undefined, note: '계정이 지워져 있어 되돌릴 것 없음' });
+      else Object.assign(it, { status: 'rollbackFailed', error: saErrText(e) });
     }
     tick(it.label);
     await save();
@@ -608,7 +619,7 @@ export async function rollbackSaRun(deps: ISaDeps, at: string, opts: { deleteCre
       // 끊긴 실행: 만들었는지 주소로 확인(이번 실행 뒤에 만들어진 것만)
       try {
         const u = await deps.call<{ id: string; createdDateTime?: string }>('GET', `/users/${encodeURIComponent(String(it.after && it.after.upn))}?$select=id,createdDateTime`);
-        if (u.createdDateTime && Date.parse(u.createdDateTime) >= Date.parse(run.at)) uid = u.id;
+        if (u.createdDateTime && Date.parse(u.createdDateTime) >= Date.parse(run.at) - CLOCK_SKEW_MS) uid = u.id;
       } catch {
         uid = undefined;
       }
@@ -654,12 +665,12 @@ async function allPages<V>(call: SaCall, path: string): Promise<V[]> {
 }
 
 export async function loadDirStudents(call: SaCall): Promise<IDirStudent[]> {
-  const all = await allPages<IDirStudent>(call, '/users?$select=id,userPrincipalName,displayName,mail,department,accountEnabled,usageLocation,proxyAddresses&$top=999');
+  const all = await allPages<IDirStudent>(call, '/users?$select=id,userPrincipalName,displayName,mail,department,accountEnabled,usageLocation,proxyAddresses,onPremisesSyncEnabled&$top=999');
   return all.filter((u) => isStudentUpn(u.userPrincipalName));
 }
 
 export async function loadClassGroups(call: SaCall): Promise<ISaGroup[]> {
-  const all = await allPages<ISaGroup>(call, '/groups?$select=id,displayName,mail,mailEnabled,securityEnabled,groupTypes,membershipRule,onPremisesSyncEnabled&$top=999');
+  const all = await allPages<ISaGroup>(call, '/groups?$select=id,displayName,mail,mailEnabled,securityEnabled,groupTypes,membershipRule,onPremisesSyncEnabled,resourceProvisioningOptions&$top=999');
   return all.filter((g) => !!classOfGroupName(g.displayName));
 }
 

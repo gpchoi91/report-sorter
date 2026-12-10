@@ -27,6 +27,7 @@ import {
   guessDomain,
   guessNameFormat,
   hasPrevColumns,
+  isTeamGroup,
   matchGroups,
   passwordProblem,
   planCounts,
@@ -84,7 +85,7 @@ function isRoleError(e: unknown): boolean {
   const m = String((e as { message?: string }).message || e);
   return (e as { status?: number }).status === 403 || /Authorization_RequestDenied|Insufficient privileges/i.test(m);
 }
-const CONSENT_TEXT = "학생 계정을 바꾸는 권한이 아직 승인되지 않았습니다. 동의 창이 뜨면 '조직을 대신하여 동의'에 표시하고 수락해 주세요. 창이 뜨지 않으면 Teams 대신 브라우저에서 앱을 열어 다시 해 주세요.";
+const CONSENT_TEXT = "학생 계정을 바꾸는 권한이 아직 승인되지 않았습니다. 처음 한 번은 전역 관리자 계정으로 이 화면을 열어 동의 창에서 '조직을 대신하여 동의'에 표시하고 수락해 주세요(사용자 관리자 역할로는 동의할 수 없습니다). 창이 뜨지 않으면 Teams 대신 브라우저에서 앱을 열어 다시 해 주세요.";
 const ROLE_TEXT = '이 계정에 학생 계정을 바꿀 역할이 없습니다. 사용자 관리자(또는 전역 관리자) 역할이 있는 계정으로 로그인해 주세요. 역할이 있는데도 이렇게 나오면 앱 권한 승인을 확인해 주세요.';
 
 /** 결과 엑셀: '전체' + 반별 시트(담임께 그 반만 나눠 줄 수 있게). 비밀번호는 넣지 않음 */
@@ -109,7 +110,9 @@ async function resultBook(plan: ISaPlan, run?: ISaRun): Promise<ArrayBuffer> {
     '• 로그인은 새 계정 주소로만 됩니다(옛 주소는 메일을 받는 별칭).',
     '• 처음 로그인할 때 학교 대표 비밀번호를 넣고, 바로 자기 비밀번호로 바꿉니다.',
     '• 주소가 바뀐 학생의 OneDrive 공유 링크는 끊겨 다시 공유해야 합니다. 반영에 몇 시간 걸릴 수 있습니다.',
-    '• OneNote 전자 필기장은 닫았다가 다시 열고, OneDrive 동기화 오류가 나면 동기화 앱을 다시 시작합니다.'
+    '• OneNote 전자 필기장은 닫았다가 다시 열고, OneDrive 동기화 오류가 나면 동기화 앱을 다시 시작합니다.',
+    '• 학교 PC·태블릿·휴대폰의 Teams·Office 앱은 로그아웃 뒤 새 주소로 다시 로그인합니다. Authenticator 앱에 등록한 계정은 지우고 다시 등록합니다.',
+    '• 예전 메일 주소로 가입한 다른 사이트는 그 사이트에서 이메일을 새 주소로 바꿉니다.'
   ].forEach((t) => guide.addRow([t]));
   guide.getColumn(1).width = 110;
   return (await wb.xlsx.writeBuffer()) as ArrayBuffer;
@@ -131,6 +134,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
   const [groupPick, setGroupPick] = React.useState<{ [k: string]: string }>({});
   const [manual, setManual] = React.useState<{ [id: string]: string }>({});
   const [createUnmatched, setCreateUnmatched] = React.useState(false);
+  const [acceptByName, setAcceptByName] = React.useState(false);
   const [skuId, setSkuId] = React.useState<string>('');
   const [password, setPassword] = React.useState('');
   const [resetPassword, setResetPassword] = React.useState(true);
@@ -261,11 +265,13 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       members: src.members,
       manual,
       createUnmatched,
+      acceptByName,
       rosterIsNew,
       excludeRows: file.moved
     });
-  }, [file, src, domain, groupPick, year, nameFormat, manual, createUnmatched, rosterIsNew, data.students]);
+  }, [file, src, domain, groupPick, year, nameFormat, manual, createUnmatched, acceptByName, rosterIsNew, data.students]);
   const counts = plan ? planCounts(plan) : undefined;
+  const teamClasses = plan && src ? plan.groups.filter((g) => src.groups.some((x) => x.id === g.groupId && isTeamGroup(x))).map((g) => `${g.grade}-${g.cls}`) : [];
   const prevCols = file ? hasPrevColumns(file.list) : undefined;
   const sku = src && src.skus.find((s) => s.skuId === skuId);
   const needPw = !!plan && needsPassword(plan, resetPassword);
@@ -303,7 +309,8 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
         !trial && unpicked ? `• 그룹을 정하지 않은 반 ${unpicked}개는 그룹 작업을 하지 않습니다.` : '',
         ym ? `• ⚠ 지금 계정 주소가 대부분 ${ym.seen}로 시작합니다. ${year}학년도가 맞는지 확인해 주세요(보통 ${ym.expected}).` : '',
         pwNeeded ? `\n⚠ 되돌릴 수 없음: ${pwTargets}의 비밀번호가 학교 대표 비밀번호가 됩니다. 주소는 학번으로 짐작할 수 있어, 학생이 처음 로그인해 바꾸기 전까지는 다른 학생이 들어갈 수 있습니다. 배부 직전(개학 전날·당일)에 하는 것을 권합니다.` : '',
-        test ? '\n테스트 주소라 실제로는 바꾸지 않고 시험으로만 기록합니다.' : '\n주소·그룹·만든 계정은 되돌릴 수 있습니다.'
+        !trial && !trialDone && !historyTrial ? '\n⚠ 한 명 먼저 해 보지 않고 바로 합니다.' : '',
+        test ? '\n테스트 주소라 실제로는 바꾸지 않고 시험으로만 기록합니다.' : '\n주소·그룹·만든 계정은 되돌릴 수 있습니다(비밀번호는 제외).'
       ].filter((x) => x);
       if (!(await confirm(lines.join('\n'), trial ? '한 명 바꾸기' : `${c.rename + c.create}명 바꾸기`))) return;
     }
@@ -320,7 +327,6 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       setRun(r);
       setRunPlan(p);
       if (trial) setTrialDone(r.status === 'done' || !!r.test);
-      else setPassword('');
       audit('admin', `학생 계정 바꾸기${trial ? '(한 명 먼저)' : ''}${test ? '(시험)' : ''}`, r.items.filter((x) => x.status === 'done').length, r.status);
       setHistory(await loadHistory());
       // 끝난 뒤 다시 읽어 미리 보기를 새로(남은 것만 보이게)
@@ -334,6 +340,8 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       setErr(e instanceof SaBusyError ? e.message : isConsentError(e) ? CONSENT_TEXT : isRoleError(e) ? ROLE_TEXT : `바꾸지 못했습니다: ${friendlyError(e)}`);
     } finally {
       setProgress(undefined);
+      // 모두 바꾸기 뒤에는 성공·실패와 상관없이 대표 비밀번호를 화면에서도 지운다
+      if (!trial) setPassword('');
     }
   };
 
@@ -346,9 +354,9 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       days >= 3 ? `⚠ 바꾼 지 ${days}일이 지났습니다. 학생들이 이미 새 주소로 쓰고 있으면 다시 혼란스러울 수 있습니다.` : '',
       `• 계정 주소 ${n('rename')}명을 옛 주소로(그사이 다시 바뀐 계정은 건너뜀)`,
       `• 반 그룹: 넣은 ${n('groupAdd')}명 빼고, 뺀 ${n('groupRemove')}명 다시 넣기`,
-      created ? `• 이번에 만든 계정 ${created}개 지우기(삭제된 사용자에 30일 보관)` : '',
+      created ? `• 이번에 만든 계정 ${created}개 지우기 — 학생이 이미 쓰기 시작했다면 그 학생의 메일·파일도 함께 사라집니다(30일 안에는 관리 센터에서 복구 가능)` : '',
       '• 비밀번호 초기화는 되돌릴 수 없습니다.',
-      '• 새 주소가 별칭으로 남을 수 있어, 같은 주소를 다른 학생에게 주려면 Exchange 관리 센터에서 그 별칭을 지워야 할 수 있습니다.'
+      '• 되돌린 학생은 다시 옛 주소로 로그인해야 합니다. 새 주소는 그 학생 계정에 남아, 같은 주소를 다른 학생에게 주려면 학교 전산 담당자의 정리가 필요할 수 있습니다.'
     ].filter((x) => x);
     if (!(await confirm(lines.join('\n'), '되돌리기'))) return;
     setErr(undefined);
@@ -356,7 +364,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
     setProgress({ done: 0, total: 1, text: '되돌리는 중…' });
     try {
       const out = await rollbackSaRun(deps((done, total, text) => setProgress({ done, total, text })), r.at, { deleteCreated: created > 0 });
-      const bad = out.items.filter((x) => x.error && x.status === 'done');
+      const bad = out.rolledBackAt ? [] : out.items.filter((x) => x.error && (x.status === 'done' || x.status === 'todo' || x.status === 'failed'));
       audit('admin', '학생 계정 바꾸기 되돌림', undefined, bad.length ? `실패 ${bad.length}` : undefined);
       setHistory(await loadHistory());
       setRun(undefined);
@@ -440,7 +448,18 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
           <li>로그인은 새 주소로만 됩니다. 옛 주소는 메일을 받는 별칭으로 남습니다.</li>
           <li>학생 OneDrive 주소가 바뀌어 예전에 공유한 링크·즐겨찾기가 끊깁니다. 반영에 몇 시간 걸릴 수 있어 방학 중(2월 말)에 하는 것이 좋습니다.</li>
           <li>OneNote 전자 필기장은 닫았다 다시 열어야 하고, OneDrive 동기화가 잠시 오류를 낼 수 있습니다.</li>
-          <li>권장 순서: 이 화면에서 학생 계정을 먼저 바꾸고, 그다음 &apos;새 학년도 한 번에 바꾸기&apos;로 명단을 바꿉니다.</li>
+          <li>권장 순서: 이 화면에서 학생 계정을 먼저 바꾸고, 그다음 &apos;새 학년도 한 번에 바꾸기&apos;로 명단을 바꿉니다(새 명단의 계정 칸은 새 주소로).</li>
+          <li>학교 PC·태블릿의 Teams·Office 앱은 새 주소로 다시 로그인해야 하고, Authenticator 앱은 계정을 다시 등록해야 합니다. 결과 엑셀의 &apos;학생 안내&apos; 시트를 나눠 주세요.</li>
+          <li>3월에 전입생·추가 입학생이 생기면 같은 화면에서 그 학생이 들어간 명단으로 다시 하면 됩니다(이미 된 학생은 &apos;그대로&apos;).</li>
+        </ul>
+      </details>
+      <details style={{ marginBottom: 8 }}>
+        <summary>이 기능을 쓰지 말아야 하는 경우</summary>
+        <ul className={styles.muted} style={{ margin: '4px 0' }}>
+          <li>School Data Sync(SDS)로 학생 계정·반을 자동으로 맞추는 학교: SDS가 다시 덮어씁니다.</li>
+          <li>교육청이 계정을 함께 관리하는 통합 테넌트: 교육청에 먼저 문의하세요.</li>
+          <li>그룹으로 라이선스를 자동으로 주는 학교: &apos;새 계정 라이선스&apos;를 &apos;넣지 않음&apos;으로 두세요.</li>
+          <li>졸업생 계정은 지우지 않습니다. 정해진 기간 뒤 관리 센터에서 로그인 차단·삭제하고 라이선스를 회수해 주세요.</li>
         </ul>
       </details>
       {test && (
@@ -566,9 +585,12 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
               못 찾음·확인 필요 학생 {counts.unmatched + counts.conflict}명은 바꾸지 않습니다. 아래 학생 표에서 확인하고 필요하면 직접 골라 주세요.
             </MessageBar>
           )}
-          {counts.byName > 0 && (
-            <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginTop: 6 } }}>
-              이름으로만 찾은 학생이 {counts.byName}명 있습니다. 전입·전출로 같은 이름의 다른 학생일 수 있으니 학생 표의 빨간 설명을 확인해 주세요.
+          {(counts.byName > 0 || counts.byNameHeld > 0) && (
+            <MessageBar messageBarType={acceptByName ? MessageBarType.warning : MessageBarType.info} isMultiline styles={{ root: { marginTop: 6 } }}>
+              <div>
+                지난해 계정을 이름으로만 찾은 학생이 {counts.byName + counts.byNameHeld}명 있습니다. 전입·전출로 같은 이름의 다른 학생일 수 있어 기본으로는 바꾸지 않습니다(학생 표에서 한 명씩 고를 수 있음).
+              </div>
+              <Checkbox styles={{ root: { marginTop: 6 } }} label="학생 표를 확인했고, 이름으로만 찾은 학생도 모두 바꾸기" checked={acceptByName} onChange={(_, v) => setAcceptByName(!!v)} />
             </MessageBar>
           )}
           {ym && (
@@ -624,6 +646,11 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
             </table>
           </div>
           <p className={styles.muted}>선생님 등 학생 계정 모양(숫자로 시작)이 아닌 회원과, 새 명단에 없는 학년의 그룹은 건드리지 않습니다. 반 그룹이 Teams 팀이면 Teams에 반영되기까지 하루쯤 걸릴 수 있습니다.</p>
+          {teamClasses.length > 0 && (
+            <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginTop: 6 } }}>
+              Teams 팀에 연결된 반 그룹이 {teamClasses.length}개 있습니다({teamClasses.join(', ')}). 그대로 쓰면 새 학생이 작년 그 반의 게시물·파일·과제를 보게 됩니다. 작년 팀은 보관하고, 새 학년도 팀(그룹)을 만들어 위 표에서 골라 주세요.
+            </MessageBar>
+          )}
 
           <h4>학생</h4>
           <Segment
@@ -732,8 +759,13 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
               disabled={!canAll}
               onClick={() => doRun(false).catch(() => undefined)}
             />
-            {!trialDone && !historyTrial && <Checkbox label="한 명 먼저 해 보지 않고 바로 하기" checked={skipTrial} onChange={(_, v) => setSkipTrial(!!v)} />}
           </div>
+          {!trialDone && !historyTrial && (
+            <details style={{ marginTop: 6 }}>
+              <summary className={styles.muted}>한 명 먼저 해 보지 않고 바로 하기(권장하지 않음)</summary>
+              <Checkbox styles={{ root: { marginTop: 4 } }} label="한 명 먼저 해 보지 않고 바로 하기" checked={skipTrial} onChange={(_, v) => setSkipTrial(!!v)} />
+            </details>
+          )}
           {!trialOk && <p className={styles.muted}>먼저 ①로 한 명을 바꿔 보고 실패 없이 끝나면 &apos;모두 바꾸기&apos;가 켜집니다.</p>}
           {needPw && !password && <p className={styles.muted}>4단계에서 학교 대표 비밀번호를 입력해야 바꿀 수 있습니다.</p>}
         </>
@@ -807,14 +839,22 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
                     <td style={nowrap}>{r.byName || r.by}</td>
                     <td>
                       {r.year}학년도{r.trial ? ' · 한 명 먼저' : ''}
-                      {r.test ? ' · 시험' : ''} · 주소 {r.items.filter((x) => x.kind === 'rename').length} · 만들기 {r.items.filter((x) => x.kind === 'create').length} · 그룹 {r.items.filter((x) => x.kind === 'groupAdd' || x.kind === 'groupRemove').length}
+                      {r.test ? ' · 시험' : ''} · 주소 바꿈 {r.items.filter((x) => x.kind === 'rename').length}명 · 새 계정 {r.items.filter((x) => x.kind === 'create').length}명 · 그룹 넣고 빼기 {r.items.filter((x) => x.kind === 'groupAdd' || x.kind === 'groupRemove').length}건
                     </td>
                     <td style={nowrap}>{r.rolledBackAt ? '되돌림' : r.status === 'running' ? '끝나지 않음' : r.status === 'done' ? '끝남' : '일부 실패'}</td>
                     <td style={nowrap}>
                       {!r.test && !r.rolledBackAt && r.items.some((x) => x.kind === 'rename' && x.status === 'done') && (
                         <DefaultButton text="다시 확인" disabled={!!progress || !!busy} onClick={() => doRecheck(r).catch(() => undefined)} styles={{ root: { marginRight: 6 } }} />
                       )}
-                      {rbTarget && rbTarget.at === r.at && <DefaultButton text="되돌리기" disabled={!!progress || !!busy} onClick={() => doRollback(r).catch(() => undefined)} />}
+                      {rbTarget && rbTarget.at === r.at && (
+                        <DefaultButton
+                          text="되돌리기"
+                          iconProps={{ iconName: 'Undo' }}
+                          disabled={!!progress || !!busy}
+                          onClick={() => doRollback(r).catch(() => undefined)}
+                          styles={{ root: { marginLeft: 12, borderColor: '#a4262c', color: '#a4262c' }, rootHovered: { color: '#a4262c' } }}
+                        />
+                      )}
                     </td>
                   </tr>
                 ))}

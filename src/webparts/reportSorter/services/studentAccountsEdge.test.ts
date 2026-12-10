@@ -7,10 +7,10 @@ import {
   ISaPlanInput,
   buildPlan,
   domainProblem,
+  isTeamGroup,
   passwordProblem,
   planCounts,
   renameDisplay,
-  renameOrder,
   restrictPlan,
   rosterLooksNew,
   targetUpn,
@@ -60,7 +60,7 @@ const cur = (g: number, c: number, n: number, name: string, yy = 26): IStudent =
 const acct = (upn: string, displayName: string, extra: Partial<IDirStudent> = {}): IDirStudent => ({ id: `u-${upn}`, userPrincipalName: upn, displayName, ...extra });
 const grp = (name: string, extra: Partial<ISaGroup> = {}): ISaGroup => ({ id: `g-${name}`, displayName: name, securityEnabled: true, mailEnabled: false, groupTypes: [], ...extra });
 const mem = (d: IDirStudent): { id: string; userPrincipalName: string; displayName: string } => ({ id: d.id, userPrincipalName: d.userPrincipalName, displayName: d.displayName });
-const input = (over: Partial<ISaPlanInput>): ISaPlanInput => ({ year: 2027, domain: D, nameFormat: 'name', list: [], current: [], dir: [], groupOf: {}, members: {}, ...over });
+const input = (over: Partial<ISaPlanInput>): ISaPlanInput => ({ year: 2027, domain: D, nameFormat: 'name', list: [], current: [], dir: [], groupOf: {}, members: {}, acceptByName: true, ...over });
 const act = (p: ISaPlan): string[] => p.students.map((s) => s.action);
 
 // ======================= 1. 학생 찾기: 엉뚱한 계정을 바꾸지 않기 =======================
@@ -1146,12 +1146,13 @@ describe('되돌리기', () => {
     await rollbackSaRun(depsOf(w.f), r.at, { deleteCreated: true });
     expect(w.f.members[w.g.g21.id]).toContain(w.ids.a);
   });
-  test('원래 빠져 있던 그룹(건너뜀)은 되돌릴 때 넣지 않음', async () => {
+  test('빼기가 404(이미 빠짐·응답 끊김 뒤 다시 보냄)여도 되돌리면 미리 보기 때처럼 다시 넣음', async () => {
     const w = world();
     w.f.members[w.g.g12.id] = [];
     const r = await applySaPlan(depsOf(w.f), w.plan, { password: PW, resetPassword: false });
+    expect(r.items.find((x) => x.kind === 'groupRemove' && x.groupId === w.g.g12.id)!.status).toBe('done');
     await rollbackSaRun(depsOf(w.f), r.at, { deleteCreated: true });
-    expect(w.f.members[w.g.g12.id]).toEqual([]);
+    expect(w.f.members[w.g.g12.id]).toEqual([w.ids.b]);
   });
   test('그사이 주소가 또 바뀐 계정은 건너뛰고, 고친 뒤 다시 되돌리면 됨', async () => {
     const { f, at, ids } = await run();
@@ -1395,4 +1396,145 @@ describe('결과 엑셀·오류 글·비밀번호 규칙', () => {
     ['a'.repeat(257), '256자']
   ])('비밀번호 규칙: %s', (pw, word) => expect(passwordProblem(pw)).toContain(word));
   test('좋은 비밀번호', () => expect(passwordProblem('Daejin2027!')).toBeUndefined());
+});
+
+// ======================= 6. 검토 2회차에서 더한 안전장치 =======================
+
+describe('2회차: 이름만 일치·이름 비교·계정 모양', () => {
+  const a = acct(up(26, '10101'), '김하나');
+  test('기본값: 이름으로만 찾은 학생은 바꾸지 않고 후보로 남김', () => {
+    const p = buildPlan(input({ list: [ny(2, 4, 4, '김하나')], dir: [a], acceptByName: false }));
+    expect(p.students[0]).toMatchObject({ action: 'unmatched', byName: true });
+    expect(p.students[0].candidates).toEqual([a]);
+    expect(planCounts(p)).toMatchObject({ rename: 0, byName: 0, byNameHeld: 1 });
+  });
+  test('이름으로만 찾은 학생을 직접 고르면 진행', () => {
+    const p = buildPlan(input({ list: [ny(2, 4, 4, '김하나')], dir: [a], acceptByName: false, manual: { '20404': a.id } }));
+    expect(p.students[0].action).toBe('rename');
+  });
+  test('이름 일부만 같으면(김민 ↔ 김민준) 다른 사람', () => {
+    const m = acct(up(26, '10101'), '김민준');
+    expect(act(buildPlan(input({ list: [ny(2, 1, 1, '김민', { 지난계정: m.userPrincipalName })], dir: [m] })))).toEqual(['conflict']);
+  });
+  test('이름 칸이 비어 있으면 통과시키지 않음', () => {
+    expect(act(buildPlan(input({ list: [ny(2, 1, 1, '', { 지난계정: a.userPrincipalName })], dir: [a] })))).toEqual(['conflict']);
+  });
+  test('학교 서버에서 동기화되는 계정은 주소를 바꾸지 않음', () => {
+    const sy = acct(up(26, '10101'), '김하나', { onPremisesSyncEnabled: true });
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: sy.userPrincipalName })], dir: [sy] }));
+    expect(p.students[0].action).toBe('conflict');
+    expect(p.students[0].why).toContain('동기화');
+  });
+  test('숫자로 시작하는 교직원 계정(2019kim)은 학생 아님', () => {
+    const t = acct('2019kim@' + D, '김하나');
+    expect(act(buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: t.userPrincipalName })], dir: [t] })))).toEqual(['conflict']);
+  });
+  test('열 이름이 「지난_계정」·「지난 학번」이어도 읽음', () => {
+    expect(act(buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난_계정: a.userPrincipalName })], dir: [a], acceptByName: false })))).toEqual(['rename']);
+    expect(act(buildPlan(input({ list: [ny(2, 1, 1, '김하나', { '지난 학번': '10101' })], dir: [a], acceptByName: false })))).toEqual(['rename']);
+  });
+});
+
+describe('2회차: 반 그룹에서 빠진 채 남지 않게', () => {
+  const g11 = grp('1학년 1반');
+  const g21 = grp('2학년 1반');
+  const a = acct(up(26, '10101'), '김하나');
+  const lost = acct(up(26, '10102'), '못찾을학생');
+  test('못 찾은 학생이 있으면 누구 것인지 모르는 회원은 옛 반 그룹에 남김', () => {
+    const p = buildPlan(
+      input({
+        list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName }), ny(2, 1, 2, '전혀다른이름'), ny(1, 1, 1, '새')],
+        dir: [a, lost],
+        groupOf: { '1-1': g11, '2-1': g21 },
+        members: { [g11.id]: [mem(a), mem(lost)] }
+      })
+    );
+    const op = p.groups.find((g) => g.groupId === g11.id)!;
+    expect(op.remove.map((m) => m.userId)).toEqual([a.id]);
+  });
+  test('못 찾은 학생이 없으면 모르는 회원도 정리', () => {
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName }), ny(1, 1, 1, '새')], dir: [a, lost], groupOf: { '1-1': g11, '2-1': g21 }, members: { [g11.id]: [mem(a), mem(lost)] } }));
+    expect(p.groups.find((g) => g.groupId === g11.id)!.remove.map((m) => m.userId).sort()).toEqual([a.id, lost.id].sort());
+  });
+  test('졸업 목록 학생은 못 찾은 학생이 있어도 3학년 그룹에서 뺌', () => {
+    const g31 = grp('3학년 1반');
+    const s3 = cur(3, 1, 1, '졸업생');
+    const d3 = acct(s3.email as string, '졸업생');
+    const p = buildPlan(input({ list: [ny(3, 1, 1, '전혀모름')], current: [s3], dir: [d3], groupOf: { '3-1': g31 }, members: { [g31.id]: [mem(d3)] } }));
+    expect(p.students[0].action).toBe('unmatched');
+    expect(p.groups.find((g) => g.groupId === g31.id)!.remove.map((m) => m.userId)).toEqual([d3.id]);
+  });
+  test('새 반 그룹에 못 넣으면 옛 반 그룹에서도 빼지 않음', async () => {
+    const { f, plan, ids, g } = world();
+    f.fail = (m, p) => (m === 'POST' && p === `/groups/${g.g21.id}/members/$ref` ? { status: 403, message: 'denied' } : undefined);
+    const r = await applySaPlan(depsOf(f), plan, { password: PW, resetPassword: false });
+    expect(f.members[g.g11.id]).toContain(ids.a);
+    const rm = r.items.find((x) => x.kind === 'groupRemove' && x.userId === ids.a)!;
+    expect(rm.status).toBe('skipped');
+    expect(rm.error).toContain('옛 반 그룹에 남겨');
+    // 다른 학생은 그대로 진행
+    expect(f.members[g.g22.id]).toEqual([ids.b]);
+  });
+  test('넣기를 먼저 함(빼기 요청이 넣기 요청보다 뒤)', async () => {
+    const { f, plan, ids, g } = world();
+    await applySaPlan(depsOf(f), plan, { password: PW, resetPassword: false });
+    const add = f.calls.indexOf(`POST /groups/${g.g21.id}/members/$ref`);
+    const rm = f.calls.indexOf(`DELETE /groups/${g.g11.id}/members/${ids.a}/$ref`);
+    expect(add).toBeGreaterThanOrEqual(0);
+    expect(rm).toBeGreaterThan(add);
+  });
+  test('Teams 팀 그룹 알아보기', () => {
+    expect(isTeamGroup(grp('1학년 1반', { groupTypes: ['Unified'], resourceProvisioningOptions: ['Team'] }))).toBe(true);
+    expect(isTeamGroup(grp('1학년 1반'))).toBe(false);
+  });
+});
+
+describe('2회차: 이어받기·되돌리기 빈틈', () => {
+  test('만들기 응답이 끊겼는데 만든 때를 모르는 계정은 이어받지 않음', async () => {
+    const { f, plan } = world();
+    f.lose = (m, p) => m === 'POST' && p === '/users';
+    const d = depsOf(f);
+    const c = d.call;
+    d.call = async <T,>(m: string, p: string, b?: unknown): Promise<T> => {
+      const r = await c<T>(m, p, b).catch((e) => {
+        // 만든 계정의 만든 때를 지움
+        Object.keys(f.users).forEach((k) => f.users[k].userPrincipalName === up(27, '10101') && delete f.users[k].createdDateTime);
+        throw e;
+      });
+      return r;
+    };
+    const r = await applySaPlan(d, plan, { password: PW, resetPassword: false });
+    expect(r.items.find((x) => x.kind === 'create')!.status).toBe('failed');
+  });
+  test('PC 시계가 1분 빨라도 끊긴 실행에서 만든 계정을 찾아 지움', async () => {
+    const f = mkFake({ users: { made: { userPrincipalName: up(27, '10101'), displayName: '새', createdDateTime: new Date(T0 - 60000).toISOString() } } });
+    const r: ISaRun = { at: new Date(T0).toISOString(), by: 'admin@d', year: 2027, resetPassword: false, status: 'failed', items: [{ kind: 'create', label: '10101 새', after: { upn: up(27, '10101') }, status: 'todo' }] };
+    f.hist = { runs: [r] };
+    await rollbackSaRun(depsOf(f), r.at, { deleteCreated: true });
+    expect(f.users.made).toBeUndefined();
+  });
+  test('되돌릴 계정이 지워져 있으면 되돌린 것으로(매번 실패로 남지 않음)', async () => {
+    const w = world();
+    const r = await applySaPlan(depsOf(w.f), w.plan, { password: PW, resetPassword: false });
+    delete w.f.users[w.ids.a];
+    Object.keys(w.f.members).forEach((k) => (w.f.members[k] = w.f.members[k].filter((x) => x !== w.ids.a)));
+    const rb = await rollbackSaRun(depsOf(w.f), r.at, { deleteCreated: true });
+    expect(rb.rolledBackAt).toBeDefined();
+  });
+  test('끝까지 안 간 주소 항목이 다른 주소면 이번 실행이 바꾼 것이 아니므로 되돌린 것으로', async () => {
+    const f = mkFake({ users: { u: { userPrincipalName: 'other@' + D, displayName: '가' } } });
+    const r: ISaRun = {
+      at: new Date(T0).toISOString(),
+      by: 'admin@d',
+      year: 2027,
+      resetPassword: false,
+      status: 'failed',
+      items: [{ kind: 'rename', label: '20101 가', userId: 'u', before: { upn: up(26, '10101') }, after: { upn: up(27, '20101') }, status: 'failed' }]
+    };
+    f.hist = { runs: [r] };
+    const rb = await rollbackSaRun(depsOf(f), r.at, { deleteCreated: true });
+    expect(writes(f)).toEqual([]);
+    expect(rb.rolledBackAt).toBeDefined();
+    expect(f.users.u.userPrincipalName).toBe('other@' + D);
+  });
 });

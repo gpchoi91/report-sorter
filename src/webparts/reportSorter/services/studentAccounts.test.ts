@@ -43,7 +43,7 @@ const dirOf = (s: IStudent, id?: string): IDirStudent => ({ id: id || `u-${s.ema
 const grp = (name: string, extra: Partial<ISaGroup> = {}): ISaGroup => ({ id: `g-${name}`, displayName: name, securityEnabled: true, mailEnabled: false, groupTypes: [], ...extra });
 
 function input(over: Partial<ISaPlanInput>): ISaPlanInput {
-  return { year: 2027, domain: D, nameFormat: 'name', list: [], current: [], dir: [], groupOf: {}, members: {}, ...over };
+  return { year: 2027, domain: D, nameFormat: 'name', list: [], current: [], dir: [], groupOf: {}, members: {}, acceptByName: true, ...over };
 }
 
 describe('그룹 이름 알아보기', () => {
@@ -342,7 +342,7 @@ describe('한 명 먼저·집계·라이선스', () => {
 // ---------------- 바꾸기·되돌리기(가짜 Graph) ----------------
 
 interface IFake {
-  users: { [id: string]: { userPrincipalName: string; displayName: string; mail?: string; proxyAddresses?: string[] } };
+  users: { [id: string]: { userPrincipalName: string; displayName: string; mail?: string; proxyAddresses?: string[]; createdDateTime?: string } };
   members: { [gid: string]: string[] };
   calls: string[];
   fail?: (m: string, p: string, b?: unknown) => { status: number; message: string } | undefined;
@@ -378,7 +378,7 @@ function fake(f: IFake): SaCall {
     if (m === 'POST' && p === '/users') {
       const body = b as { userPrincipalName: string; displayName: string };
       const id = `new${++n}`;
-      f.users[id] = { userPrincipalName: body.userPrincipalName, displayName: body.displayName };
+      f.users[id] = { userPrincipalName: body.userPrincipalName, displayName: body.displayName, createdDateTime: new Date().toISOString() };
       return { id } as unknown as T;
     }
     if (m === 'POST' && /assignLicense$/.test(p)) return undefined as unknown as T;
@@ -569,8 +569,8 @@ describe('바꾸기', () => {
     f.members[g11.id] = [];
     const r = await applySaPlan(depsOf(f), plan, { password: 'Daejin2027!', resetPassword: true });
     expect(r.items.filter((x) => x.kind === 'groupAdd' || x.kind === 'groupRemove').every((x) => x.status === 'done' || x.status === 'skipped')).toBe(true);
-    // 이미 그런 상태였던 것은 '건너뜀'으로 남겨 되돌리기 때 건드리지 않음
-    expect(r.items.filter((x) => x.status === 'skipped').length).toBe(2);
+    // 이미 들어 있던 것은 '건너뜀'(되돌릴 때 안 뺌), 이미 빠져 있던 것은 응답 끊김일 수 있어 '완료'(되돌릴 때 다시 넣음)
+    expect(r.items.filter((x) => x.status === 'skipped').length).toBe(1);
   });
   test('기록은 최근 10개만', () => {
     let h: ISaHistory | undefined;
