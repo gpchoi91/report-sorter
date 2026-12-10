@@ -189,6 +189,7 @@ export function readStudents(rows: string[][]): { list: INyStudent[]; issues: IN
   const list: INyStudent[] = [];
   const bad: number[] = [];
   const range: number[] = [];
+  const moved: number[] = [];
   for (let r = h + 1; r < rows.length; r++) {
     const row = rows[r] || [];
     const at = (i: number): string => (i >= 0 ? str(row[i]) : '');
@@ -215,6 +216,7 @@ export function readStudents(rows: string[][]): { list: INyStudent[]; issues: IN
     }
     const id = studentId(g, cl, n);
     if (m && idText !== id) bad.push(r + 1);
+    if (/\((전출|전학|자퇴|휴학|퇴학|유예|면제)\)|전출$|자퇴$/.test(name)) moved.push(r + 1);
     const pp = at(c.parentPhone);
     list.push({
       grade: g,
@@ -232,6 +234,7 @@ export function readStudents(rows: string[][]): { list: INyStudent[]; issues: IN
   }
   if (bad.length) issues.push({ level: 'error', kind: 'student', text: `학번(또는 학년·반·번호)이나 이름이 비었거나, 학번과 학년·반·번호가 서로 다른 줄이 ${bad.length}개 있습니다.`, rows: bad });
   if (range.length) issues.push({ level: 'error', kind: 'student', text: `학년(1~3)·반(1~20)·번호(1~99) 범위를 벗어난 줄이 ${range.length}개 있습니다.`, rows: range });
+  if (moved.length) issues.push({ level: 'warn', kind: 'student', text: `이름에 전출·자퇴 같은 글자가 붙은 학생이 ${moved.length}명 있습니다. 지금 다니는 학생만 남겨 주세요.`, rows: moved });
   return { list, issues };
 }
 
@@ -247,21 +250,29 @@ export function readHomerooms(rows: string[][]): { list: INyHomeroom[]; issues: 
   if (ei < 0) ei = colOf(H, 'email');
   const list: INyHomeroom[] = [];
   const bad: number[] = [];
+  const skipped: number[] = [];
   for (let r = h + 1; r < rows.length; r++) {
     const row = rows[r] || [];
     const g = num(str(row[gi]));
     const c = num(str(row[ci]));
     const t = str(row[ti]);
     if (isNaN(g) && isNaN(c) && !t) continue;
-    if (!(g >= 1 && g <= 3) || !(c >= 1 && c <= 20) || !t) {
+    // 합계·소계 줄, 담임이 비었거나 '미정'인 반은 건너뛰고 알린다(그 반은 담임 알림이 가지 않음)
+    if (row.some((v) => /^(합계|소계|계|총계)$/.test(str(v)))) continue;
+    if (!(g >= 1 && g <= 3) || !(c >= 1 && c <= 20)) {
       bad.push(r + 1);
+      continue;
+    }
+    if (!t || /^(미정|없음|공석|-|—)$/.test(t)) {
+      skipped.push(r + 1);
       continue;
     }
     const e = ei >= 0 ? str(row[ei]) : '';
     list.push({ grade: g, cls: c, teacherName: t, teacherEmail: e.indexOf('@') > 0 ? e : undefined, row: r + 1 });
   }
   const issues: INyIssue[] = [];
-  if (bad.length) issues.push({ level: 'error', kind: 'homeroom', text: `학년·반·담임이 비었거나 범위를 벗어난 줄이 ${bad.length}개 있습니다.`, rows: bad });
+  if (bad.length) issues.push({ level: 'error', kind: 'homeroom', text: `학년(1~3)·반(1~20)을 알아볼 수 없는 줄이 ${bad.length}개 있습니다.`, rows: bad });
+  if (skipped.length) issues.push({ level: 'warn', kind: 'homeroom', text: `담임이 비었거나 '미정'인 반 ${skipped.length}개는 담임 명단에서 뺍니다(담임이 정해지면 다시 올려 주세요. 그동안 그 반은 담임 알림이 가지 않음).`, rows: skipped });
   return { list, issues };
 }
 
@@ -381,7 +392,7 @@ export function checkHomerooms(list: INyHomeroom[], students?: INyStudent[]): IN
     out.push({
       level: 'warn',
       kind: 'homeroom',
-      text: `담임 이메일이 빈 반이 ${noMail.length}개 있습니다(${noMail.map((h) => `${h.grade}-${h.cls}`).join(', ')}). 같은 이름 선생님이 있으면 알림·권한이 막히니 이메일을 적어 주세요.`,
+      text: `담임 이메일이 빈 반이 ${noMail.length}개 있습니다(${noMail.map((h) => `${h.grade}-${h.cls}`).join(', ')}). 이름이 같은 선생님이 있으면 담임 알림이 가지 않고 담임 화면도 열리지 않으니 이메일을 적어 주세요.`,
       rows: noMail.map((h) => h.row)
     });
   if (students && students.length) {
@@ -533,9 +544,12 @@ export function diffRoster(curHr: IHomeroom[], curSt: IStudent[], newHr?: IHomer
 
 /** 교육정보부 명단 엑셀에는 쓰지 않는 개인정보 열 */
 const PII_FIELDS: Field[] = ['birth', 'phone', 'parentPhone'];
+/** 이름에 이 낱말이 들어간 열은 모두 개인정보로 본다(보호자 휴대전화·주소·주민등록번호·생년월일(6자리) 등) */
+const PII_WORDS = ['전화', '연락처', '휴대', '핸드폰', '폰번호', '생년', '생일', '출생', '주민', '주소', '비상연락'];
 export function isPiiHeader(h: string): boolean {
   const n = norm(h);
-  return !!n && PII_FIELDS.some((f) => ALIAS[f].map(norm).indexOf(n) >= 0);
+  if (!n) return false;
+  return PII_FIELDS.some((f) => ALIAS[f].map(norm).indexOf(n) >= 0) || PII_WORDS.some((w) => n.indexOf(w) >= 0);
 }
 
 export interface INyRows {
@@ -690,9 +704,12 @@ export function getDetailWriter(): DetailWriter | undefined {
 
 // ---------------- 학년도 ----------------
 
-/** 새로 바꿀 학년도 기본값: 3월~12월이면 다음 해, 1~2월이면 올해(3월부터 시작하는 학년도) */
+/**
+ * 바꿀 학년도 기본값: 10~12월(새 학년도 준비)이면 다음 해, 1~9월이면 올해.
+ * 3월 초 전환·2학기(8월) 수업 바꾸기 모두 올해 학년도가 기본(확인자 1회차).
+ */
 export function nextSchoolYear(d: Date = new Date()): number {
-  return d.getMonth() >= 2 ? d.getFullYear() + 1 : d.getFullYear();
+  return d.getMonth() >= 9 ? d.getFullYear() + 1 : d.getFullYear();
 }
 
 /** 지금이 아직 지난 학년도 보고서가 올라오는 때(새 학년도 3월 1일 전)인가 */

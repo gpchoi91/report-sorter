@@ -49,6 +49,10 @@ export interface INyBackup {
   webUrl: string;
   /** 원래 파일 */
   target: { driveId: string; id: string; name: string; webUrl: string };
+  /** 바꾼 직후 원래 파일의 eTag(되돌리기 전에 그 뒤 고친 내용이 있는지 본다) */
+  afterETag?: string;
+  /** 이 파일을 되돌린 때 */
+  rolledBackAt?: string;
 }
 
 export interface INyHistory {
@@ -59,6 +63,9 @@ export interface INyHistory {
   parts: string[];
   backups: INyBackup[];
   counts?: { homerooms?: number; students?: number; courses?: number; teachers?: number; clubs?: number; details?: number };
+  /** running = 바꾸는 중(끝나지 않았으면 중단된 것), done = 끝남, failed = 실패(restored면 자동 복구됨) */
+  status?: 'running' | 'done' | 'failed';
+  restored?: boolean;
   rolledBackAt?: string;
   rolledBackBy?: string;
 }
@@ -122,16 +129,24 @@ async function saveBackup(graph: Graph, ref: INyFileRef, buf: ArrayBuffer, label
   return { id: it.id, name: it.name, webUrl: it.webUrl };
 }
 
-export class NyChangedError extends Error {}
+export class NyChangedError extends Error {
+  constructor(message: string) {
+    super(message);
+    // 컴파일 결과(ES5)에서도 instanceof가 맞게(점검자 1회차)
+    Object.setPrototypeOf(this, NyChangedError.prototype);
+  }
+}
 
 /** 엑셀 온라인이 날짜·숫자·수식으로 바꿔 버릴 글자는 앞에 '를 붙여 글자로 넣는다 */
 export function cellValue(v: string): string | number {
   const s = v === undefined || v === null ? '' : String(v);
   if (s === '') return '';
   if (/^-?(0|[1-9]\d{0,14})$/.test(s)) return Number(s);
-  if (/^[=+@]/.test(s) || /^-\D/.test(s)) return `'${s}`;
-  // 2-1, 1/3, 3.4, 10:00 처럼 날짜·시각·소수로 읽힐 수 있는 글자
-  if (/^[\d\s./:-]+$/.test(s)) return `'${s}`;
+  if (/^[=+@#]/.test(s) || /^-\D/.test(s)) return `'${s}`;
+  // 2-1, 1/3, 3.4, 10:00, 1,234, 10%, 1e5 처럼 날짜·시각·숫자로 읽힐 수 있는 글자
+  if (/^[\d\s./:,%eE+-]+$/.test(s) && /\d/.test(s)) return `'${s}`;
+  // TRUE/FALSE, Mar-5·5-Mar 같은 날짜
+  if (/^(true|false)$/i.test(s) || /^[A-Za-z]{3,9}[-\s/]\d{1,4}$/.test(s) || /^\d{1,4}[-\s/][A-Za-z]{3,9}$/.test(s)) return `'${s}`;
   return s;
 }
 
@@ -195,7 +210,9 @@ class Book {
     try {
       await this.graph.call('POST', `${this.ws(sheet)}/protection/unprotect`, {});
     } catch (e) {
-      throw new Error(`'${sheet}' 시트가 암호로 보호되어 있어 바꿀 수 없습니다. 엑셀에서 시트 보호를 푼 뒤 다시 해 주세요. (${friendlyError(e)})`);
+      if (isStatus(e, 400) || isStatus(e, 403))
+        throw new Error(`'${sheet}' 시트가 암호로 보호되어 있어 바꿀 수 없습니다. 엑셀에서 시트 보호를 푼 뒤 다시 해 주세요.`);
+      throw e;
     }
     try {
       return await fn();
@@ -208,7 +225,7 @@ class Book {
     }
   }
   /** 머리글 아래 줄을 모두 비우고 새 줄을 쓴다(머리글·서식·수식 열·다른 시트는 그대로) */
-  public async replace(p: INySheetPlan): Promise<void> {
+  public async replace(p: INySheetPlan, onWrite?: () => void): Promise<void> {
     const u = await this.used(p.sheet, true);
     const st = rangeStart(u.address);
     const text = u.values.map((r) => new Array(st.col).fill('').concat(r.map((v) => (v === null || v === undefined ? '' : String(v).trim()))));
@@ -238,6 +255,8 @@ class Book {
       skip.push(f);
     }
     const blocks = columnBlocks(width, skip);
+    // 여기부터 파일을 고친다(실패하면 이 파일은 보관본으로 되돌림)
+    if (onWrite) onWrite();
     await this.unprotected(p.sheet, async () => {
       if (lastRow > headRow)
         for (const b of blocks)
@@ -314,8 +333,11 @@ export async function sheetBook(headers: string[], rows: string[][], sheet: stri
 }
 
 /**
- * 바꾸기. 순서: 파일이 그사이 바뀌었는지 확인 → 보관본 → 명단 시트 교체 → 다시 읽어 확인 → 시간표 교체·확인 → 동아리·학생 상세 → 기록.
- * 명단·시간표 단계에서 실패하면 그 파일을 보관본 내용으로 되돌린다.
+ * 바꾸기. 순서: 파일이 그사이 바뀌었는지 확인 → 보관본 → '바꾸는 중' 기록 저장 → 명단 시트 교체 → 다시 읽어 확인
+ * → 시간표 교체·확인 → 동아리·학생 상세 → 결과(기록은 화면이 '끝남'으로 저장).
+ * 명단·시간표 단계에서 실패하면 쓰기를 시작한 파일만 보관본 내용으로 되돌린다.
+ * saveRunning: 보관본을 만든 뒤 '바꾸는 중' 기록을 저장한다. 저장하지 못하면 아무것도 바꾸지 않는다
+ * (중간에 창을 닫아도 다음에 열 때 되돌리기 단추가 보이게, 확인자 1회차).
  */
 export async function applyPlan(
   graph: Graph,
@@ -323,7 +345,8 @@ export async function applyPlan(
   data: Pick<IAppData, 'rosterDriveId' | 'settings' | 'settingsLoc'>,
   plan: INyPlan,
   by: string,
-  onStep?: (text: string) => void
+  onStep?: (text: string) => void,
+  saveRunning?: (h: INyHistory) => Promise<void>
 ): Promise<INyResult> {
   const done: string[] = [];
   const warnings: string[] = [];
@@ -332,31 +355,38 @@ export async function applyPlan(
   const step = (t: string): void => {
     if (onStep) onStep(t);
   };
-  const label = `${plan.year - 1}학년도 보관 ${stamp()}`;
-  const restores: { ref: INyFileRef; buf: ArrayBuffer; what: string }[] = [];
-  const restoreAll = async (): Promise<boolean> => {
+  const label = `${plan.year}학년도 바꾸기 전 ${stamp()}`;
+  const restores: { ref: INyFileRef; buf: ArrayBuffer; what: string; touched: boolean }[] = [];
+  const history: INyHistory = { at: new Date().toISOString(), by, year: plan.year, parts, backups, status: 'running' };
+  const restoreTouched = async (): Promise<boolean> => {
     let ok = true;
     for (const r of restores) {
+      if (!r.touched) continue;
       try {
         await graph.replaceContent(r.ref.driveId, r.ref.id, r.buf);
         done.push(`${r.what}을(를) 바꾸기 전 내용으로 되돌렸습니다.`);
       } catch (e) {
         ok = false;
-        warnings.push(`${r.what}을(를) 자동으로 되돌리지 못했습니다. 보관 폴더의 보관본이나 SharePoint '버전 기록'에서 되돌려 주세요. (${friendlyError(e)})`);
+        warnings.push(
+          `${r.what}을(를) 자동으로 되돌리지 못했습니다(누가 파일을 열어 두었을 수 있음). 위 '바꾸기 전으로 되돌리기'를 다시 눌러 보거나, 보관 폴더의 보관본·SharePoint '버전 기록'에서 되돌려 주세요. (${friendlyError(e)})`
+        );
       }
     }
     return ok;
   };
+  const touch = (ref: INyFileRef): void => {
+    const r = restores.find((x) => x.ref.id === ref.id);
+    if (r) r.touched = true;
+  };
   try {
-    // 1) 그사이 바뀌었나
+    // 1) 그사이 바뀌었나(eTag가 없으면 비교할 수 없으니 막는다)
     step('파일이 그사이 바뀌었는지 확인하는 중…');
     const now: { roster?: INyFileRef; schedule?: INyFileRef } = {};
     if (plan.roster) now.roster = await fileRef(graph, cfg, data, 'roster');
     if (plan.schedule) now.schedule = await fileRef(graph, cfg, data, 'schedule');
-    if (now.roster && plan.roster && (now.roster.id !== plan.roster.ref.id || (plan.roster.ref.eTag && now.roster.eTag !== plan.roster.ref.eTag)))
-      throw new NyChangedError('미리 본 뒤 명단 엑셀이 바뀌었습니다(누가 고쳤거나 연결된 파일이 바뀜).');
-    if (now.schedule && plan.schedule && (now.schedule.id !== plan.schedule.ref.id || (plan.schedule.ref.eTag && now.schedule.eTag !== plan.schedule.ref.eTag)))
-      throw new NyChangedError('미리 본 뒤 시간표 엑셀이 바뀌었습니다.');
+    const changed = (a: INyFileRef | undefined, b: INyFileRef | undefined): boolean => !!a && !!b && (a.id !== b.id || !a.eTag || !b.eTag || a.eTag !== b.eTag);
+    if (changed(now.roster, plan.roster && plan.roster.ref)) throw new NyChangedError('미리 본 뒤 명단 엑셀이 바뀌었습니다(누가 고쳤거나 연결된 파일이 바뀜).');
+    if (changed(now.schedule, plan.schedule && plan.schedule.ref)) throw new NyChangedError('미리 본 뒤 시간표 엑셀이 바뀌었습니다.');
 
     // 2) 보관본
     for (const k of ['roster', 'schedule'] as const) {
@@ -367,18 +397,26 @@ export async function applyPlan(
       const buf = await downloadRef(graph, ref);
       const b = await saveBackup(graph, ref, buf, label);
       backups.push({ kind: k, driveId: ref.driveId, id: b.id, name: b.name, webUrl: b.webUrl, target: { driveId: ref.driveId, id: ref.id, name: ref.name, webUrl: ref.webUrl } });
-      restores.push({ ref, buf, what });
+      restores.push({ ref, buf, what, touched: false });
       done.push(`${what} 보관본: ${BACKUP_SUBFOLDER} › ${b.name}`);
+    }
+    if (saveRunning && backups.length) {
+      step('바꾸는 중이라는 기록을 남기는 중…');
+      try {
+        await saveRunning({ ...history, backups: backups.slice(), parts: [] });
+      } catch (e) {
+        throw new Error(`바꾸기 기록을 설정 파일에 남기지 못해 시작하지 않았습니다(아무것도 바꾸지 않음). ${friendlyError(e)}`);
+      }
     }
 
     // 3) 명단 시트 교체 + 확인
     if (plan.roster && now.roster) {
       const book = new Book(graph, now.roster);
-      for (const s of plan.roster.sheets) {
-        step(`'${s.sheet}' 시트 바꾸는 중… (${s.rows.length}줄)`);
-        await book.replace(s);
-        done.push(`'${s.sheet}' 시트를 새 내용 ${s.rows.length}줄로 바꿨습니다.`);
-        parts.push({ homeroom: '담임 명단', student: '학생 명단', course: '수업(이동반 편성)', enroll: '수업(학생편성현황)' }[s.kind]);
+      for (const sp of plan.roster.sheets) {
+        step(`'${sp.sheet}' 시트 바꾸는 중… (${sp.rows.length}줄)`);
+        await book.replace(sp, () => touch(now.roster!));
+        done.push(`'${sp.sheet}' 시트를 새 내용 ${sp.rows.length}줄로 바꿨습니다.`);
+        parts.push({ homeroom: '담임 명단', student: '학생 명단', course: '수업(이동반 편성)', enroll: '수업(학생편성현황)' }[sp.kind]);
       }
       warnings.push(...book.warnings);
       step('바꾼 명단을 다시 읽어 확인하는 중…');
@@ -390,36 +428,46 @@ export async function applyPlan(
     // 4) 시간표
     if (plan.schedule && now.schedule) {
       step('시간표 엑셀 바꾸는 중…');
+      touch(now.schedule);
       await graph.replaceContent(now.schedule.driveId, now.schedule.id, plan.schedule.buf);
       const wb = await loadWorkbook('schedule.xlsx', await downloadRef(graph, now.schedule));
-      const s = parseSchedule(wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w) })));
-      const t = s.teacher ? s.teacher.rows.length : 0;
-      const c = s.cls ? s.cls.rows.length : 0;
+      const sc = parseSchedule(wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w) })));
+      const t = sc.teacher ? sc.teacher.rows.length : 0;
+      const c = sc.cls ? sc.cls.rows.length : 0;
       if (t !== plan.schedule.expect.teachers || c !== plan.schedule.expect.classes)
         throw new Error(`바꾼 시간표를 다시 읽어 보니 교사 ${t}명·학급 ${c}개입니다(미리 본 것: 교사 ${plan.schedule.expect.teachers}명·학급 ${plan.schedule.expect.classes}개).`);
       done.push(`시간표 엑셀을 새 파일 내용으로 바꿨습니다(교사 ${t}명, 학급 ${c}개).`);
       parts.push('시간표');
     }
   } catch (e) {
-    const changed = e instanceof NyChangedError;
-    const restored = restores.length ? await restoreAll() : false;
+    const isChanged = e instanceof NyChangedError;
+    const touched = restores.some((r) => r.touched);
+    const restored = touched ? await restoreTouched() : true;
     return {
       ok: false,
       done,
       warnings,
-      restored: restores.length > 0 && restored,
-      error: changed ? `${(e as Error).message} 다시 '미리 보기'를 눌러 확인해 주세요.` : `바꾸지 못했습니다: ${friendlyError(e)}`
+      restored: touched && restored,
+      history: backups.length ? { ...history, parts: [], status: 'failed', restored } : undefined,
+      error: isChanged ? `${(e as Error).message} 파일을 다시 읽었으니 미리 보기를 확인한 뒤 다시 바꿔 주세요.` : `바꾸지 못했습니다: ${friendlyError(e)}`
     };
   }
 
+  // 바꾼 직후 eTag(되돌리기 전에 그 뒤 고친 것이 있는지 비교)
+  for (const b of backups) {
+    const cur = await graph
+      .call<{ eTag?: string }>('GET', `/drives/${b.target.driveId}/items/${b.target.id}?$select=eTag`)
+      .catch(() => undefined);
+    if (cur && cur.eTag) b.afterETag = cur.eTag;
+  }
+
   // 5) 동아리·학생 상세(명단·시간표가 끝난 뒤. 실패해도 위 결과는 그대로 두고 알림)
-  const folder = `${DETAIL_FOLDER}/${plan.year}학년도`;
   let clubs = 0;
   let details = 0;
   if (plan.clubs && plan.clubs.length) {
     try {
       step('동아리 명단 저장하는 중…');
-      await writeInSettings(graph, data.settingsLoc, `${folder}/${CLUB_FILE}`, await sheetBook(CLUB_HEADERS, plan.clubs, '동아리'));
+      await writeInSettings(graph, data.settingsLoc, `${DETAIL_FOLDER}/${plan.year}학년도/${CLUB_FILE}`, await sheetBook(CLUB_HEADERS, plan.clubs, '동아리'));
       clubs = plan.clubs.length;
       done.push(`동아리 명단 ${clubs}줄을 앱 설정 폴더 › ${DETAIL_FOLDER} › ${plan.year}학년도 › ${CLUB_FILE}에 저장했습니다.`);
       parts.push('동아리');
@@ -429,7 +477,7 @@ export async function applyPlan(
   }
   if (plan.details && plan.details.length) {
     const writer = getDetailWriter();
-    if (!writer) warnings.push('생년월일·전화번호는 저장하지 않았습니다. 담임용 ‘우리 반’ 기능이 준비되면(반별 권한을 거는 기능) 그때 함께 저장합니다.');
+    if (!writer) warnings.push("생년월일·전화번호는 저장하지 않았습니다. 담임용 '우리 반' 기능이 준비되면(반별 권한을 거는 기능) 그때 함께 저장합니다.");
     else {
       for (const d of plan.details) {
         try {
@@ -447,29 +495,52 @@ export async function applyPlan(
     }
   }
 
-  const history: INyHistory = {
-    at: new Date().toISOString(),
-    by,
-    year: plan.year,
-    parts,
-    backups,
-    counts: {
-      homerooms: plan.roster ? plan.roster.expect.homerooms : undefined,
-      students: plan.roster ? plan.roster.expect.students : undefined,
-      courses: plan.roster ? plan.roster.expect.courses : undefined,
-      teachers: plan.schedule ? plan.schedule.expect.teachers : undefined,
-      clubs: clubs || undefined,
-      details: details || undefined
-    }
+  history.status = 'done';
+  history.counts = {
+    homerooms: plan.roster ? plan.roster.expect.homerooms : undefined,
+    students: plan.roster ? plan.roster.expect.students : undefined,
+    courses: plan.roster ? plan.roster.expect.courses : undefined,
+    teachers: plan.schedule ? plan.schedule.expect.teachers : undefined,
+    clubs: clubs || undefined,
+    details: details || undefined
   };
   return { ok: true, history, done, warnings };
 }
 
-/** 되돌리기: 기록의 보관본 내용을 원래 파일에 다시 쓴다(지금 내용도 '되돌리기 전' 보관본으로 남긴다) */
-export async function rollback(graph: Graph, h: INyHistory, onStep?: (t: string) => void): Promise<{ done: string[]; warnings: string[] }> {
+/** 되돌릴 수 있는 기록: 가장 최근 것 하나만(끝났거나, 중단됐거나, 실패했는데 자동 복구를 못 한 것). 이미 다 되돌렸으면 없음 */
+export function rollbackTarget(list: INyHistory[]): INyHistory | undefined {
+  const h = list[0];
+  if (!h || h.rolledBackAt || !h.backups.length) return undefined;
+  if (h.status === 'failed' && h.restored) return undefined;
+  if (h.backups.every((b) => b.rolledBackAt)) return undefined;
+  return h;
+}
+
+/** 바꾼 뒤 누가 고친 파일(되돌리면 그 내용도 사라짐) */
+export async function changedSince(graph: Graph, h: INyHistory): Promise<{ name: string; when?: string; by?: string }[]> {
+  const out: { name: string; when?: string; by?: string }[] = [];
+  for (const b of h.backups) {
+    if (b.rolledBackAt) continue;
+    const cur = await graph
+      .call<{ eTag?: string; name: string; lastModifiedDateTime?: string; lastModifiedBy?: { user?: { displayName?: string } } }>(
+        'GET',
+        `/drives/${b.target.driveId}/items/${b.target.id}?$select=eTag,name,lastModifiedDateTime,lastModifiedBy`
+      )
+      .catch(() => undefined);
+    // 바꾼 직후 eTag를 모르면(중단·실패) 고쳤는지 알 수 없으니 고친 것으로 본다
+    if (!cur || !b.afterETag || cur.eTag !== b.afterETag)
+      out.push({ name: (cur && cur.name) || b.target.name, when: cur && cur.lastModifiedDateTime, by: cur && cur.lastModifiedBy && cur.lastModifiedBy.user && cur.lastModifiedBy.user.displayName });
+  }
+  return out;
+}
+
+/** 되돌리기: 기록의 보관본 내용을 원래 파일에 다시 쓴다(지금 내용도 '되돌리기 전' 보관본으로 남긴다). 되돌린 파일은 rolledBackAt을 찍는다 */
+export async function rollback(graph: Graph, h: INyHistory, onStep?: (t: string) => void): Promise<{ done: string[]; warnings: string[]; history: INyHistory }> {
   const done: string[] = [];
   const warnings: string[] = [];
-  for (const b of h.backups) {
+  const backups = h.backups.map((b) => ({ ...b }));
+  for (const b of backups) {
+    if (b.rolledBackAt) continue;
     const what = b.kind === 'roster' ? '명단 엑셀' : '시간표 엑셀';
     try {
       if (onStep) onStep(`${what} 되돌리는 중…`);
@@ -482,14 +553,16 @@ export async function rollback(graph: Graph, h: INyHistory, onStep?: (t: string)
       const now = await downloadRef(graph, ref);
       await saveBackup(graph, ref, now, `되돌리기 전 ${stamp()}`);
       await graph.replaceContent(ref.driveId, ref.id, old);
+      b.rolledBackAt = new Date().toISOString();
       done.push(`${what}을(를) 바꾸기 전 내용으로 되돌렸습니다(지금 내용은 '되돌리기 전' 보관본으로 남겼습니다).`);
     } catch (e) {
       warnings.push(
         isStatus(e, 404)
           ? `${what}의 보관본을 찾지 못했습니다(지워졌거나 옮겨짐). SharePoint '버전 기록'에서 되돌려 주세요.`
-          : `${what}을(를) 되돌리지 못했습니다: ${friendlyError(e)}`
+          : `${what}을(를) 되돌리지 못했습니다(누가 파일을 열어 두었으면 닫은 뒤 다시 눌러 주세요): ${friendlyError(e)}`
       );
     }
   }
-  return { done, warnings };
+  const all = backups.every((b) => b.rolledBackAt);
+  return { done, warnings, history: { ...h, backups, rolledBackAt: all ? new Date().toISOString() : undefined } };
 }

@@ -291,8 +291,41 @@ describe('새 학년도: 학년도', () => {
   it('3월부터 새 학년도', () => {
     expect(nextSchoolYear(new Date(2026, 11, 10))).toBe(2027);
     expect(nextSchoolYear(new Date(2027, 1, 20))).toBe(2027);
-    expect(nextSchoolYear(new Date(2027, 2, 2))).toBe(2028);
+    expect(nextSchoolYear(new Date(2027, 2, 2))).toBe(2027);
+    expect(nextSchoolYear(new Date(2027, 9, 2))).toBe(2028);
     expect(beforeYearStart(2027, new Date(2027, 1, 28))).toBe(true);
     expect(beforeYearStart(2027, new Date(2027, 2, 1))).toBe(false);
+  });
+});
+
+describe('새 학년도: 1회차 검토 보완', () => {
+  it('엑셀이 숫자·날짜로 바꿀 글자는 따옴표를 붙인다', () => {
+    expect(cellValue('10101')).toBe(10101);
+    expect(cellValue('0101')).toBe("'0101");
+    expect(cellValue('2-1')).toBe("'2-1");
+    expect(cellValue('=SUM(A1)')).toBe("'=SUM(A1)");
+    expect(cellValue('TRUE')).toBe("'TRUE");
+    expect(cellValue('Mar-5')).toBe("'Mar-5");
+    expect(cellValue('010-1234-5678')).toBe("'010-1234-5678");
+    expect(cellValue('김하나')).toBe('김하나');
+    expect(cellValue('')).toBe('');
+  });
+
+  it('개인정보 머리글을 넓게 알아본다', () => {
+    for (const h of ['휴대폰', '핸드폰 번호', '비상연락처', '생일', '주소', '보호자 연락처']) expect(isPiiHeader(h)).toBe(true);
+    for (const h of ['이름', '학번', '계정', '담임']) expect(isPiiHeader(h)).toBe(false);
+  });
+
+  it('담임 명단의 합계 줄은 건너뛰고, 미정인 반은 빼고 알린다', () => {
+    const r = readHomerooms([
+      ['학년', '반', '담임'],
+      ['1', '1', '김가'],
+      ['1', '2', '미정'],
+      ['합계', '', '']
+    ]);
+    expect(r.list.map((x) => x.teacherName)).toEqual(['김가']);
+    expect(r.issues.length).toBe(1);
+    expect(r.issues[0].level).toBe('warn');
+    expect(r.issues[0].rows).toEqual([3]);
   });
 });
