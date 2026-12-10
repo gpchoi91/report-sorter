@@ -528,13 +528,19 @@ export function periodTeachers(row: IScheduleRow | undefined, day: number, st: I
 
 // ---------------------------------------------------------------- 출결·학적 알림
 
-export type AttendKind = '결석' | '지각' | '조퇴' | '결과' | '전출';
+export type AttendKind = '결석' | '지각' | '조퇴' | '결과' | '전출' | '전학';
+
+/** 전출·전학: 시간표와 상관없이 그 학생의 모든 교과·동아리 선생님께 알림 */
+export function isMoveKind(k: AttendKind): boolean {
+  return k === '전출' || k === '전학';
+}
 export const ATTEND_KINDS: { key: AttendKind; icon: string; help: string }[] = [
   { key: '결석', icon: '🏠', help: '그날 모든 교시 선생님께 알립니다.' },
   { key: '조퇴', icon: '🚪', help: '고른 교시부터 마지막 교시까지 선생님께 알립니다.' },
   { key: '지각', icon: '⏰', help: '고른 교시 선생님께 알립니다.' },
   { key: '결과', icon: '📍', help: '수업 중 빠진 교시 선생님께 알립니다.' },
-  { key: '전출', icon: '🚚', help: '그 학생의 모든 교과·동아리 선생님께 알립니다. 시간표가 없어도 보낼 수 있습니다.' }
+  { key: '전출', icon: '🚚', help: '그 학생의 모든 교과·동아리 선생님께 알립니다. 그 학생 세특을 언제까지 써 달라는 부탁을 함께 보낼 수 있습니다.' },
+  { key: '전학', icon: '🏫', help: '그 학생의 모든 교과·동아리 선생님께 알립니다. 그 학생 세특을 언제까지 써 달라는 부탁을 함께 보낼 수 있습니다.' }
 ];
 
 /** 알림 한 건(학생 한 명·한 날) */
@@ -601,7 +607,7 @@ export function weekdaysBetween(from: string, to: string): string[] {
 
 /**
  * 받는 선생님 계산.
- * 결석 = 그날 모든 교시, 조퇴 = from교시부터 끝까지, 지각·결과 = 고른 교시(periods), 전출 = 그 학생의 모든 수업·동아리.
+ * 결석 = 그날 모든 교시, 조퇴 = from교시부터 끝까지, 지각·결과 = 고른 교시(periods), 전출·전학 = 그 학생의 모든 수업·동아리.
  * 같은 선생님은 한 줄로(이메일 → 같은 이름 규칙). 선생님을 모르는 교시는 unknownSlots로 돌려 화면에 알린다.
  */
 export function attendRecipients(o: {
@@ -641,14 +647,14 @@ export function attendRecipients(o: {
   };
   for (const s of o.students) {
     const st = o.tt && o.tt.byId[s.id];
-    if (o.kind === '전출' && o.classList) {
+    if (isMoveKind(o.kind) && o.classList) {
       const date = o.dates[0] || '';
       const base = { id: s.id, name: s.name, date, kind: o.kind };
       for (const t of o.classList)
         for (const d of t.duties) if (d.students.indexOf(s.id) >= 0) push(get(t.name, t.email), base, { subject: d.kind === 'club' ? `${d.subject}(동아리)` : d.subject });
       continue;
     }
-    if (o.kind === '전출') {
+    if (isMoveKind(o.kind)) {
       const date = o.dates[0] || '';
       const base = { id: s.id, name: s.name, date, kind: o.kind };
       if (st) st.courses.forEach((c) => splitNameCell(c.teacher || '').forEach((n) => push(get(n), base, { subject: c.subject })));
@@ -695,13 +701,22 @@ export function idLabel(id: string): string {
   return p ? `${p.grade}-${p.cls} ${p.num}번` : id;
 }
 
-/** 출결 알림 한 분께 보낼 채팅(사유는 담임이 적었을 때만, 생년월일·전화 같은 개인정보는 넣지 않음) */
-export function attendHtml(r: IAttendRecipient, o: { by: string; appName: string; reason?: string; extra?: string; sharedNote?: string; from?: number }): string {
+/**
+ * 출결 알림 한 분께 보낼 채팅(사유는 담임이 적었을 때만, 생년월일·전화 같은 개인정보는 넣지 않음).
+ * setukDue(YYYY-MM-DD)를 주면 전출·전학 학생마다 그 선생님 과목 세특을 그날까지 써 달라는 부탁을 붙인다.
+ */
+export function attendHtml(
+  r: IAttendRecipient,
+  o: { by: string; appName: string; reason?: string; extra?: string; sharedNote?: string; from?: number; setukDue?: string }
+): string {
   const lines = r.items.map((it) => {
     const who = `<b>${esc(idLabel(it.id))} ${esc(it.name)}</b>`;
-    if (it.kind === '전출') {
+    if (isMoveKind(it.kind)) {
       const subj = it.periods.map((p) => esc(p.subject)).join(', ');
-      return `• ${who} 학생이 ${it.date ? `${esc(dayLabel(it.date))} ` : ''}<b>전출</b>합니다. <span style="color:#777">— 선생님 수업: ${subj}</span>`;
+      const ask = o.setukDue
+        ? `<br>&nbsp;&nbsp;✍️ <b>세특 작성 부탁</b>: ${esc(it.name)} 학생의 세특(${subj})을 <b>${esc(dayLabel(o.setukDue))}까지</b> 작성해 주세요.`
+        : '';
+      return `• ${who} 학생이 ${it.date ? `${esc(dayLabel(it.date))} ` : ''}<b>${esc(it.kind)}</b>합니다. <span style="color:#777">— 선생님 수업: ${subj}</span>${ask}`;
     }
     const ps = it.periods.map((p) => `${p.period}교시 ${esc(p.subject)}`).join(', ');
     const what =

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { ChatPreview } from './MyClassPreview';
 import { Link, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { friendlyError } from '../services/graph';
@@ -7,7 +8,8 @@ import { isoDate } from '../services/dates';
 import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
 import { Segment } from './LookupView';
-import { ATTEND_KINDS, AttendKind, IAttendItem, IAttendRecipient, MAX_ATTEND_DAYS, attendHtml, attendRecipients, dayLabel, idLabel, weekdaysBetween } from '../services/myClass';
+import { ATTEND_KINDS, AttendKind, IAttendItem, IAttendRecipient, MAX_ATTEND_DAYS, attendHtml, attendRecipients, dayLabel, idLabel, isMoveKind, weekdaysBetween } from '../services/myClass';
+import { addDays } from '../services/duty';
 import { RESOLVE_NOTE, resolveTeacher } from '../services/myClassSend';
 import type { IMyClassCtx } from './MyClassView';
 import { SchedNote } from './MyClassView';
@@ -44,6 +46,9 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
   const [periods, setPeriods] = React.useState<number[]>([1]);
   const [reason, setReason] = React.useState('');
   const [extra, setExtra] = React.useState('');
+  /** 전출·전학: 그 학생 세특 작성 부탁을 함께(기본 켬) */
+  const [askSetuk, setAskSetuk] = React.useState(true);
+  const [setukDue, setSetukDue] = React.useState(addDays(isoDate(), 7));
   const [off, setOff] = React.useState<{ [k: string]: boolean }>({});
   const [busy, setBusy] = React.useState<string | undefined>();
   const [result, setResult] = React.useState<{ type: MessageBarType; text: string } | undefined>();
@@ -55,17 +60,20 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
   }, []);
   React.useEffect(() => setPicked([]), [hr.grade, hr.cls]);
   // 보내는 동안 고른 내용을 바꿔도 '보냄' 표시가 엉뚱한 알림에 붙지 않게 내용 서명을 열쇠에 넣는다
-  const sig = [hr.grade, hr.cls, kind, picked.slice().sort().join(','), from, kind === '결석' ? to : '', kind === '조퇴' ? startP : '', kind === '지각' || kind === '결과' ? periods.join(',') : ''].join('|');
+  const move = isMoveKind(kind);
+  const withSetuk = move && askSetuk;
+  const sig = [hr.grade, hr.cls, kind, picked.slice().sort().join(','), from, kind === '결석' ? to : '', kind === '조퇴' ? startP : '', kind === '지각' || kind === '결과' ? periods.join(',') : '', withSetuk ? setukDue : ''].join('|');
   const sent: { [id: string]: boolean } = {};
   Object.keys(sentKeys).forEach((x) => x.indexOf(`${sig}#`) === 0 && (sent[x.slice(sig.length + 1)] = true));
 
-  const needSched = kind !== '전출';
+  const needSched = !move;
   const maxP = sched && sched.cls ? sched.cls.periods : 7;
   const allDates = kind === '결석' ? weekdaysBetween(from, to) : [from];
   const dates = allDates;
   const tooLong = kind === '결석' && dates.length >= MAX_ATTEND_DAYS && (to > from ? to : from) > dates[dates.length - 1];
   const chosen = students.filter((s) => picked.indexOf(s.id) >= 0).map((s) => ({ id: s.id, name: s.name }));
   const noPeriod = (kind === '지각' || kind === '결과') && periods.length === 0;
+  const badDue = withSetuk && (!/^\d{4}-\d{2}-\d{2}$/.test(setukDue) || setukDue < isoDate());
   const calc = attendRecipients({ kind, students: chosen, dates, from: startP, periods, row: needSched ? row : undefined, tt, clubs, teacherNames, classList: ctx.classList });
   const hom = appHomonyms(data, teacherNames);
   const names = appTeacherNames(data).concat(teacherNames);
@@ -108,13 +116,25 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
   const toggleStudent = (id: string): void => setPicked(picked.indexOf(id) >= 0 ? picked.filter((x) => x !== id) : picked.concat(id));
   const togglePeriod = (p: number): void => setPeriods(periods.indexOf(p) >= 0 ? periods.filter((x) => x !== p) : periods.concat(p).sort((a, b) => a - b));
 
+  // 보낼 때와 미리 보기가 같은 글을 쓰게 한 곳에서 만든다
+  const htmlFor = (t: ITarget): string =>
+    attendHtml(t.r, {
+      by: `${hr.grade}학년 ${hr.cls}반`,
+      appName: ctx.appName,
+      reason,
+      extra,
+      from: kind === '조퇴' ? startP : undefined,
+      sharedNote: t.shared ? homonymSentNote(t.shared) : undefined,
+      setukDue: withSetuk ? setukDue : undefined
+    });
+
   const send = async (): Promise<void> => {
     if (!todo.length) return;
     const shared = todo.filter((t) => t.shared > 0).length;
     const who = todo.map((t) => t.name);
     const q = `${kind} 안내를 ${todo.length}분께 보냅니다.\n• 받는 분: ${who.slice(0, 50).join(', ')}${who.length > 50 ? ` 외 ${who.length - 50}분` : ''}${
       shared ? `\n• 같은 이름 선생님께 함께 가는 분이 ${shared}분 있습니다. 가르치지 않는 분은 끄고 보내 주세요.` : ''
-    }\n• 한 분씩 1:1 채팅으로 가며, 보낸 뒤에는 되돌릴 수 없습니다.`;
+    }${withSetuk ? `\n• 세특 작성 부탁(마감 ${dayLabel(setukDue)})을 함께 보냅니다.` : ''}\n• 한 분씩 1:1 채팅으로 가며, 보낸 뒤에는 되돌릴 수 없습니다.`;
     if (!(await ask(q, '알림 보내기'))) return;
     setResult(undefined);
     let ok = 0;
@@ -125,15 +145,7 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     for (const t of todo) {
       setBusy(`보내는 중... (${++i}/${todo.length})`);
       try {
-        const html = attendHtml(t.r, {
-          by: `${hr.grade}학년 ${hr.cls}반`,
-          appName: ctx.appName,
-          reason,
-          extra,
-          from: kind === '조퇴' ? startP : undefined,
-          sharedNote: t.shared ? homonymSentNote(t.shared) : undefined
-        });
-        await graph.sendOneOnOne(data.me.id, t.id, html);
+        await graph.sendOneOnOne(data.me.id, t.id, htmlFor(t));
         nowSent[`${mySig}#${t.id}`] = true;
         ok++;
       } catch (e) {
@@ -143,7 +155,7 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     setSentKeys((cur) => ({ ...cur, ...nowSent }));
     setBusy(undefined);
     // 사용 기록에는 학생 이름·학번 없이 반과 인원만
-    audit('myclass', `${kind} 알림`, ok, `${hr.grade}-${hr.cls} 학생 ${chosen.length}명`);
+    audit('myclass', `${kind} 알림${withSetuk ? '+세특 부탁' : ''}`, ok, `${hr.grade}-${hr.cls} 학생 ${chosen.length}명`);
     setResult(
       failed.length
         ? { type: MessageBarType.warning, text: `${ok}분께 보냈습니다. 보내지 못한 분: ${failed.join(', ')}. 그대로 다시 누르면 못 보낸 분께만 갑니다.` }
@@ -181,7 +193,7 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
         {!needSched && <SchedNote ctx={ctx} />}
         {needSched && !sched && !ctx.schedErr && <Spinner size={SpinnerSize.small} label="시간표를 불러오는 중..." labelPosition="right" styles={{ root: { justifyContent: 'flex-start' } }} />}
         <div className={styles.filterRow} style={{ alignItems: 'flex-end' }}>
-          <TextField label={kind === '결석' ? '시작일' : kind === '전출' ? '전출일' : '날짜'} type="date" value={from} onChange={(_, v) => setFrom(v || isoDate())} styles={{ root: { width: 170 } }} />
+          <TextField label={kind === '결석' ? '시작일' : move ? `${kind}일` : '날짜'} type="date" value={from} onChange={(_, v) => setFrom(v || isoDate())} styles={{ root: { width: 170 } }} />
           {kind === '결석' && <TextField label="끝나는 날(하루면 같게)" type="date" value={to} min={from} onChange={(_, v) => setTo(v || from)} styles={{ root: { width: 170 } }} />}
         </div>
         {kind === '조퇴' && (
@@ -208,6 +220,22 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
             시간표에서 {hr.grade}학년 {hr.cls}반을 찾지 못해 교시별 선생님을 알 수 없습니다.
           </MessageBar>
         )}
+        {move && (
+          <div className={styles.setukAsk}>
+            <label className={styles.enCheck}>
+              <input type="checkbox" checked={askSetuk} onChange={(e) => setAskSetuk(e.target.checked)} /> ✍️ 이 학생 세특 작성도 함께 부탁하기
+            </label>
+            {askSetuk && (
+              <div className={styles.filterRow} style={{ alignItems: 'flex-end', marginTop: 4 }}>
+                <TextField label="세특 마감일" type="date" value={setukDue} min={isoDate()} onChange={(_, v) => setSetukDue(v || setukDue)} styles={{ root: { width: 170 } }} />
+                <span className={styles.muted} style={{ paddingBottom: 6 }}>
+                  선생님마다 맡은 과목·동아리 세특을 {dayLabel(setukDue)}까지 써 달라는 부탁이 같은 채팅에 붙습니다.
+                </span>
+              </div>
+            )}
+            {badDue && <p className={styles.badText}>세특 마감일이 오늘보다 앞입니다. 날짜를 확인해 주세요.</p>}
+          </div>
+        )}
         <TextField label="사유(적으면 함께 보냄, 비워 두면 보내지 않음)" value={reason} onChange={(_, v) => setReason((v || '').slice(0, 100))} placeholder="예: 질병, 체험학습" />
         <TextField label="덧붙일 말(선택)" multiline rows={2} value={extra} onChange={(_, v) => setExtra((v || '').slice(0, 1000))} />
       </div>
@@ -227,7 +255,7 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
           </MessageBar>
         )}
         {calc.noClass.length > 0 && needSched && <p className={styles.muted}>수업이 없는 날: {calc.noClass.join(', ')}</p>}
-        {picked.length > 0 && kind === '전출' && ctx.teachers && rows.length === 0 && <p className={styles.badText}>고른 학생의 수업·동아리 선생님을 찾지 못했습니다.</p>}
+        {picked.length > 0 && move && ctx.teachers && rows.length === 0 && <p className={styles.badText}>고른 학생의 수업·동아리 선생님을 찾지 못했습니다.</p>}
         {picked.length > 0 && needSched && (
           <p className={styles.muted} style={{ margin: '0 0 6px' }}>
             수업 변경(보강·교체)은 반영되지 않습니다. 바뀐 시간이 있으면 원래 선생님을 끄고 채팅 보내기로 바뀐 선생님께 따로 알려 주세요.
@@ -240,7 +268,7 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
                 <tr>
                   <th style={{ width: 40 }}>보냄</th>
                   <th>선생님</th>
-                  <th>학생·{kind === '전출' ? '과목' : '날짜·교시'}</th>
+                  <th>학생·{move ? '과목' : '날짜·교시'}</th>
                   <th>상태</th>
                 </tr>
               </thead>
@@ -268,7 +296,7 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
                           <div key={i}>
                             {it.name}{' '}
                             <span className={styles.muted}>
-                              {it.kind === '전출' ? it.periods.map((p) => p.subject).join(', ') : `${dayLabel(it.date)} ${it.periods.map((p) => `${p.period}교시 ${p.subject}`).join(', ')}`}
+                              {isMoveKind(it.kind) ? it.periods.map((p) => p.subject).join(', ') : `${dayLabel(it.date)} ${it.periods.map((p) => `${p.period}교시 ${p.subject}`).join(', ')}`}
                             </span>
                           </div>
                         ))}
@@ -291,6 +319,7 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
             </table>
           </div>
         )}
+        {todo.length > 0 && !noPeriod && !badDue && <ChatPreview from={ctx.myName} items={todo.map((t) => ({ key: t.id, name: t.name, html: htmlFor(t) }))} title="보낼 채팅 미리 보기" />}
         {result && (
           <MessageBar messageBarType={result.type} isMultiline onDismiss={() => setResult(undefined)}>
             {result.text}
@@ -298,7 +327,7 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
         )}
         {picked.length > 0 && (
           <div style={{ marginTop: 8 }}>
-            <PrimaryButton text={busy || `📣 ${todo.length}분께 알림 보내기`} disabled={!!busy || !todo.length || noPeriod} onClick={() => send()} />
+            <PrimaryButton text={busy || `📣 ${todo.length}분께 알림 보내기`} disabled={!!busy || !todo.length || noPeriod || badDue} onClick={() => send()} />
           </div>
         )}
       </div>

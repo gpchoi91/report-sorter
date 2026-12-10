@@ -10,6 +10,7 @@ import { BlockBadge, Segment } from './LookupView';
 import { Graph, IDriveItem, friendlyError } from '../services/graph';
 import { IHomeroom, classKey, currentSchoolYear, shortName } from '../services/classify';
 import { HomeroomView } from './HomeroomView';
+import { ChatPreview } from './MyClassPreview';
 import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab, useFirstTabAfterCheck } from './Guide';
 import { useConfirm } from './Confirm';
 import { Sheet } from './Sheet';
@@ -41,7 +42,6 @@ import { RESOLVE_NOTE, resolveTeacher } from '../services/myClassSend';
 import { audit } from '../services/audit';
 import { isoDate } from '../services/dates';
 import { MyClassNotify } from './MyClassNotify';
-import { MyClassSetuk, SetukInbox } from './MyClassSetuk';
 
 export interface IMyClassProps {
   data: IAppData;
@@ -49,11 +49,11 @@ export interface IMyClassProps {
   config: IAppConfig;
   appName: string;
   appLink?: string;
-  /** 바로가기 뒤 글('setuk:번호' = 받은 세특 요청 열기) */
+  /** 바로가기 뒤 글(지금은 쓰지 않음) */
   openArg?: string;
 }
 
-type Tab = 'timetable' | 'students' | 'reports' | 'teachers' | 'notify' | 'setuk' | 'chat' | 'inbox';
+type Tab = 'timetable' | 'students' | 'reports' | 'teachers' | 'notify' | 'chat';
 
 /** 우리 반 화면들이 함께 쓰는 자료 */
 export interface IMyClassCtx extends IMyClassProps {
@@ -135,20 +135,14 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
   const hr = classes.find((h) => classKey(h.grade, h.cls) === picked) || classes[0];
   const year = currentSchoolYear();
   const isHr = !!hr;
-  const show: { [k: string]: boolean } = { timetable: isHr, students: isHr, reports: isHr, teachers: isHr, notify: isHr, setuk: isHr, chat: isHr, inbox: true };
+  const show: { [k: string]: boolean } = { timetable: isHr, students: isHr, reports: isHr, teachers: isHr, notify: isHr, chat: isHr };
   const first = useFirstTab('myclass', show) as Tab;
-  const [tab, setTab] = React.useState<Tab>(() => (props.openArg && props.openArg.indexOf('setuk:') === 0 ? 'inbox' : first));
+  const [tab, setTab] = React.useState<Tab>(first);
   React.useEffect(() => {
     if (show[tab] === false) setTab(first);
   }, [isHr, first]);
-  // 이름만 적힌 담임은 학교 계정 확인이 끝난 뒤에야 담임으로 잡힌다: 그때 처음 탭(시간표)으로 옮김(링크로 연 받은 요청은 그대로)
-  const fromLink = !!props.openArg && props.openArg.indexOf('setuk:') === 0;
-  const autoTab = useFirstTabAfterCheck(first, hrNotes.pending.length > 0, tab, (t) => !fromLink && setTab(t as Tab));
-  // 자동 이동만 링크로 연 경우 막고, 사용자가 고른 탭은 언제나 바꿈
-  const pickTab = (t: string): void => {
-    autoTab(t);
-    setTab(t as Tab);
-  };
+  // 이름만 적힌 담임은 학교 계정 확인이 끝난 뒤에야 담임으로 잡힌다: 그때 처음 탭(시간표)으로 옮김
+  const pickTab = useFirstTabAfterCheck(first, hrNotes.pending.length > 0, tab, (t) => setTab(t as Tab));
   const myName = shortName(data.me.displayName);
 
   // 동아리 편성(모든 선생님 읽기)
@@ -190,7 +184,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
   const [sched, setSched] = React.useState<ISchedule | undefined>();
   const [schedErr, setSchedErr] = React.useState<string | undefined>();
   // 시간표는 반 시간표·출결 알림, 그리고 선생님 목록 보충(1학년·전입생)에 쓴다
-  const needSched = isHr && tab !== 'inbox' && tab !== 'students';
+  const needSched = isHr && tab !== 'students' && tab !== 'reports';
   React.useEffect(() => {
     if (!needSched || sched) return;
     setSchedErr(undefined);
@@ -223,9 +217,6 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
   const ids = students.map((s) => s.id);
   const classList = React.useMemo(() => classTeachers(data.timetable, ids, clubs, row, teacherNames), [data.timetable, ids.join(), clubs, row, teacherNames]);
 
-  // 받은 세특 요청 수(탭 뒤 숫자)
-  const [inboxLeft, setInboxLeft] = React.useState<number | undefined>();
-
   const denyNotes = hrNotes.notes.filter((t) => t !== ACCOUNTS_LOADING_MSG);
 
   const ctx: IMyClassCtx | undefined = hr
@@ -248,7 +239,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
       )}
       {!hr && !hrNotes.pending.length && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline>
-          담임 반이 확인되지 않아 <b>받은 세특 요청</b>만 보입니다. 담임 선생님인데 이 안내가 보이면 관리자에게 담임 명단의 &apos;담임 이메일&apos;을 확인해 달라고 해 주세요.
+          우리 반은 담임 선생님이 쓰는 기능인데, 담임 반이 확인되지 않았습니다. 담임 선생님인데 이 안내가 보이면 관리자에게 담임 명단의 &apos;담임 이메일&apos;을 확인해 달라고 해 주세요.
         </MessageBar>
       )}
       {classes.length > 1 && hr && (
@@ -257,17 +248,18 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
           <Segment items={classes.map((h) => ({ key: classKey(h.grade, h.cls), text: `${h.grade}학년 ${h.cls}반` }))} value={classKey(hr.grade, hr.cls)} onChange={setPicked} />
         </div>
       )}
+      {hr && (
       <FeaturePivot
         feature="myclass"
         selected={tab}
         onSelect={(k) => pickTab(k)}
         show={show}
-        suffix={inboxLeft ? { inbox: ` (${inboxLeft})` } : undefined}
-        icons={{ timetable: 'Calendar', students: 'People', reports: 'FolderList', teachers: 'Education', notify: 'Ringer', setuk: 'EditNote', chat: 'Chat', inbox: 'Inbox' }}
+        icons={{ timetable: 'Calendar', students: 'People', reports: 'FolderList', teachers: 'Education', notify: 'Ringer', chat: 'Chat' }}
         wrap
       />
+      )}
       <div className={styles.lookupBody}>
-        {ctx && tab !== 'inbox' && detailErr && (
+        {ctx && detailErr && (
           <MessageBar messageBarType={MessageBarType.warning} isMultiline>
             학생 정보 파일을 읽지 못했습니다. {detailErr} <Link onClick={loadDetail}>다시 시도</Link>
           </MessageBar>
@@ -277,9 +269,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
         {hr && tab === 'reports' && <HomeroomView key={classKey(hr.grade, hr.cls)} data={data} graph={props.graph} config={props.config} embedded={{ grade: hr.grade, cls: hr.cls }} />}
         {ctx && tab === 'teachers' && <TeachersTab ctx={ctx} onChat={() => pickTab('chat')} />}
         {ctx && tab === 'notify' && <MyClassNotify ctx={ctx} />}
-        {ctx && tab === 'setuk' && <MyClassSetuk ctx={ctx} />}
         {ctx && tab === 'chat' && <ChatTab ctx={ctx} />}
-        {tab === 'inbox' && <SetukInbox {...props} myName={myName} openId={props.openArg && props.openArg.indexOf('setuk:') === 0 ? props.openArg.slice(6) : undefined} onCount={setInboxLeft} />}
       </div>
       <div style={{ marginTop: 16 }}>
         <Guide id="myclass" />
@@ -898,6 +888,7 @@ function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
     else students.forEach((s) => (next[sKey(s.id)] = !on));
     setOff(next);
   };
+  const chatHtml = `${textHtml(text)}<br><br><i>※ ${hr.grade}학년 ${hr.cls}반 담임 ${escHtml(ctx.myName)} 선생님이 ${escHtml(ctx.appName)} 앱으로 보낸 메시지입니다.</i>`;
   const send = async (): Promise<void> => {
     if (!text.trim() || !count) return;
     const who = target === 'teacher' ? tAccounts.map((t) => t.name) : sList.map((s) => `${s.num} ${s.name}`);
@@ -905,7 +896,7 @@ function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
     if (!(await ask(`${target === 'teacher' ? '선생님' : '학생'} ${count}명에게 1:1 채팅을 보냅니다.\n• 받는 분: ${whoText}\n• 한 명씩 따로 보내며, 보낸 뒤에는 되돌릴 수 없습니다.`, '채팅 보내기'))) return;
     setBusy('보내는 중...');
     setResult(undefined);
-    const html = `${textHtml(text)}<br><br><i>※ ${hr.grade}학년 ${hr.cls}반 담임 ${escHtml(ctx.myName)} 선생님이 ${escHtml(ctx.appName)} 앱으로 보낸 메시지입니다.</i>`;
+    const html = chatHtml;
     let ok = 0;
     const failed: string[] = [];
     if (target === 'teacher') {
@@ -1004,7 +995,16 @@ function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
           ))}
       </div>
       <TextField label="메시지" multiline rows={5} disabled={!!busy} value={text} onChange={(_, v) => setText((v || '').slice(0, 4000))} placeholder="예: 다음 주 화요일 방과 후에 상담이 있습니다. 시간 되는 분은 답장 주세요." />
-      {!text.trim() && <p className={styles.muted}>메시지를 적으면 보내기 단추가 켜집니다.</p>}
+      {!text.trim() && <p className={styles.muted}>메시지를 적으면 미리 보기가 나오고 보내기 단추가 켜집니다.</p>}
+      {text.trim() && count > 0 && (
+        <ChatPreview
+          from={ctx.myName}
+          same
+          student={target === 'student'}
+          items={(target === 'teacher' ? tAccounts.map((t) => ({ key: t.id, name: t.name })) : sList.map((x) => ({ key: x.id, name: x.name }))).map((x) => ({ ...x, html: chatHtml }))}
+          title="보낼 채팅 미리 보기"
+        />
+      )}
       {target === 'student' && <p className={styles.muted}>학생 계정으로 Teams 1:1 채팅이 갑니다. 보호자는 학교 계정이 없어 Teams로는 보낼 수 없습니다.</p>}
       {result && (
         <MessageBar messageBarType={result.type} isMultiline onDismiss={() => setResult(undefined)}>

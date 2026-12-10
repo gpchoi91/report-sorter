@@ -460,7 +460,7 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
       </h3>
       <p className={styles.muted} style={{ marginTop: 0 }}>
         지금 저장된 동아리 편성: {clubNow === undefined ? '확인 중' : clubNow < 0 ? '읽지 못함' : clubNow ? `${clubNow}명` : '없음'}. 머리글: 학번·이름·동아리명·지도 교사·지도 교사 이메일(지도 교사가 둘이면
-        &apos;김영수, 이민지&apos;처럼 쉼표, 이메일도 같은 순서). 담임 선생님의 동아리 세특 요청과 수강·선생님 화면에 쓰입니다.
+        &apos;김영수, 이민지&apos;처럼 쉼표, 이메일도 같은 순서). 전출·전학 알림(동아리 선생님께도 감)과 수강·선생님 화면에 쓰입니다.
       </p>
       <input ref={clubInput} type="file" accept=".xlsx" style={{ display: 'none' }} onChange={(e) => pickClub(e.target.files ? e.target.files[0] : undefined).then(() => (e.target.value = ''))} />
       <button type="button" className={styles.folderBtn} disabled={!!busy} onClick={() => clubInput.current && clubInput.current.click()}>
