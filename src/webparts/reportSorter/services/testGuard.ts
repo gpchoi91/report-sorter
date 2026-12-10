@@ -389,6 +389,8 @@ export class TestGuard {
   /** SharePoint REST 쓰기 판단: (테스트) 파일의 권한, (테스트) 목록만 */
   public async checkSp(method: string, path: string, spGet: GuardGet): Promise<void> {
     if (method.toUpperCase() === 'GET') return;
+    // 계정을 사이트 사용자로 찾기만 함(자료를 바꾸지 않음): 파일 권한을 주기 전 사용자 번호를 얻는 데 씀(우리 반 학생 정보)
+    if (/^web\/ensureuser$/i.test(path)) return;
     const item = path.match(/^web\/lists\(guid'([^']+)'\)\/items\((\d+)\)/);
     if (item) {
       const r = await spGet<{ FileRef?: string }>(`web/lists(guid'${item[1]}')/items(${item[2]})?$select=FileRef`).catch(() => undefined);

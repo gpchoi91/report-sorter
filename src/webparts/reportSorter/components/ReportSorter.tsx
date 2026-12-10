@@ -17,6 +17,7 @@ import { loadTeacherList, teacherSource } from '../services/teachers';
 import { SchoolAccountsContext } from './useSchoolAccounts';
 import { UploadView } from './UploadView';
 import { HomeroomView } from './HomeroomView';
+import { MyClassView } from './MyClassView';
 import { LookupView } from './LookupView';
 import { SendChatView } from './SendChatView';
 import { pollIdFromArg } from '../services/poll';
@@ -38,7 +39,7 @@ import { Guide, GuideContext, HelpToggle, Rich } from './Guide';
 import { isoDate } from '../services/dates';
 import { featureName } from '../services/guides';
 
-type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'lookup' | 'schedule' | 'duty' | 'circular' | 'rooms' | 'survey' | 'admin';
+type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'myclass' | 'lookup' | 'schedule' | 'duty' | 'circular' | 'rooms' | 'survey' | 'admin';
 
 export const APP_NAME = '대진고 편의 기능';
 
@@ -87,6 +88,14 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     who: '담임 선생님',
     desc: '우리 반 학생이 낸 보고서를 활동별로 보고, 누가 냈는지 확인하고, zip으로 내려받습니다.',
     color: '#1f7a4d'
+  },
+  {
+    key: 'myclass',
+    icon: '🏫',
+    title: '우리 반',
+    who: '담임 선생님(받은 세특 요청은 모든 선생님)',
+    desc: '우리 반 시간표·학생 정보·수업 선생님을 보고, 결석·조퇴·전출을 그 시간 선생님께 알리고, 교과·동아리 선생님께 세특 작성을 부탁합니다.',
+    color: '#2d7f5e'
   },
   {
     key: 'lookup',
@@ -525,7 +534,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     }
   };
   /** 명단 엑셀이 있어야 하는 기능 */
-  const needsRoster = role === 'upload' || role === 'homeroom' || role === 'survey' || role === 'lookup';
+  const needsRoster = role === 'upload' || role === 'homeroom' || role === 'survey' || role === 'lookup' || role === 'myclass';
 
   return (
     <ThemeProvider theme={props.isDarkTheme ? darkTheme : lightTheme} style={{ background: 'transparent' }}>
@@ -891,6 +900,9 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
         {data && feature && role === 'upload' && <UploadView data={data} graph={props.graph} config={props.config} appLink={props.appLink} />}
         {data && feature && role === 'homeroom' && <HomeroomView data={data} graph={props.graph} config={props.config} />}
         {viewData && feature && role === 'lookup' && <LookupView data={viewData} />}
+        {data && feature && role === 'myclass' && (
+          <MyClassView data={data} graph={props.graph} config={props.config} appName={APP_NAME} appLink={props.appLink} openArg={linkFeature === 'myclass' ? linkArg || undefined : undefined} />
+        )}
         {data && feature && role === 'chat' && (
           <SendChatView data={data} graph={props.graph} config={props.config} appLink={props.appLink} openPoll={linkFeature === 'chat' ? pollIdFromArg(linkArg) : undefined} />
         )}

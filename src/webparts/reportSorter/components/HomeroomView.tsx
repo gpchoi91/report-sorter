@@ -28,6 +28,8 @@ interface IProps {
   data: IAppData;
   graph: Graph;
   config: IAppConfig;
+  /** 우리 반 › 보고서 탭 안에 넣을 때: 그 반만, 제목·안내·반 고르기 없이 */
+  embedded?: { grade: number; cls: number };
 }
 
 interface IActivity {
@@ -70,7 +72,7 @@ function fmtDate(iso?: string): string {
   return `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${d.getMinutes() < 10 ? '0' : ''}${d.getMinutes()}`;
 }
 
-export function HomeroomView({ data, graph, config }: IProps): React.ReactElement {
+export function HomeroomView({ data, graph, config, embedded }: IProps): React.ReactElement {
   // 두 반 담임이면 화면 위에서 반을 고른다(1.62.0). 첫 반은 예전과 같은 myClass
   // 이름만 적힌 줄은 같은 이름 규칙(권한: 누구인지 모르면 넣지 않고 안내)
   // 담임 반 열기는 권한이라 엄격하게(연결표까지 보고, 괄호 이름 줄은 내 계정이 그 이름으로 확인됐을 때만)
@@ -80,7 +82,9 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
   const classes = React.useMemo(() => myClasses(data.homerooms, data.me, undefined, who), [data.homerooms, data.me, who]);
   const hrNotes = React.useMemo(() => homeroomNotes(data.homerooms, who, classes), [data.homerooms, who, classes]);
   const [pickedClass, setPickedClass] = React.useState<string | undefined>();
-  const hr = classes.find((h) => classKey(h.grade, h.cls) === pickedClass) || classes[0];
+  const hr = embedded
+    ? classes.find((h) => h.grade === embedded.grade && h.cls === embedded.cls)
+    : classes.find((h) => classKey(h.grade, h.cls) === pickedClass) || classes[0];
   const thisYear = currentSchoolYear();
   const [year, setYear] = React.useState(thisYear);
   const [classFolder, setClassFolder] = React.useState<IDriveItem | undefined>();
@@ -237,9 +241,9 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
 
   return (
     <>
-      <FeatureTitle feature="homeroom" icon="📥" name="보고서 확인하기" />
-      <FeatureIntro feature="homeroom" />
-      {classes.length > 1 && (
+      {!embedded && <FeatureTitle feature="homeroom" icon="📥" name="보고서 확인하기" />}
+      {!embedded && <FeatureIntro feature="homeroom" />}
+      {!embedded && classes.length > 1 && (
         <div className={styles.row} style={{ alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
           <span className={styles.muted}>담임인 반이 {classes.length}개입니다. 볼 반:</span>
           <Segment
@@ -274,9 +278,23 @@ export function HomeroomView({ data, graph, config }: IProps): React.ReactElemen
         </div>
       </div>
 
-      <Guide id="homeroom" />
+      {!embedded && <Guide id="homeroom" />}
 
-      <FeaturePivot feature="homeroom" selected={tab} onSelect={(k) => setTab(k as 'list' | 'matrix')} icons={{ list: 'FolderList', matrix: 'GridViewMedium' }} />
+      {embedded ? (
+        // 우리 반 탭 줄 안이라 탭 줄을 또 두지 않고 고르기 단추로
+        <div style={{ margin: '8px 0' }}>
+          <Segment
+            items={[
+              { key: 'list', text: '활동별 보고서' },
+              { key: 'matrix', text: '학생별 제출 현황' }
+            ]}
+            value={tab}
+            onChange={(k) => setTab(k as 'list' | 'matrix')}
+          />
+        </div>
+      ) : (
+        <FeaturePivot feature="homeroom" selected={tab} onSelect={(k) => setTab(k as 'list' | 'matrix')} icons={{ list: 'FolderList', matrix: 'GridViewMedium' }} />
+      )}
       {deniedEl}
 
       {msg && (
