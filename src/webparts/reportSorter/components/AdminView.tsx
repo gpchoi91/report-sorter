@@ -83,6 +83,17 @@ import {
 } from '../services/guides';
 import { FeaturePivot, GuideText, Rich, useFirstTab, FeatureTitle } from './Guide';
 
+/** 다른 기능 안의 탭으로 옮긴 기능 */
+export interface ISubFeatureInfo {
+  key: string;
+  icon: string;
+  title: string;
+  /** 들어 있는 기능 이름 */
+  parent: string;
+  /** 들어 있는 기능 key */
+  parentKey: string;
+}
+
 export interface IFeatureInfo {
   key: string;
   icon: string;
@@ -121,6 +132,8 @@ interface IProps {
   appLink?: string;
   /** 지금 처음 화면 순서대로 */
   features: IFeatureInfo[];
+  /** 다른 기능 안의 탭으로 옮긴 기능(회람 확인·설문 결과 모으기): 켜기·끄기만, 타일·순서는 없음 */
+  subFeatures?: ISubFeatureInfo[];
   /** 기본 순서(되돌리기용) */
   defaultOrder?: string[];
   /** 타일 글 기본값(설명 고치기의 '기본으로') */
@@ -375,9 +388,12 @@ const fromChoice = (v: IFeatureState, c: Choice): IFeatureState =>
 
 function FeaturesTab(props: IProps): React.ReactElement {
   const { data } = props;
+  const subs = props.subFeatures || [];
+  // 켜기·끄기를 정하는 기능 = 타일 기능 + 다른 기능 안 탭
+  const allKeys = props.features.map((f) => f.key).concat(subs.map((f) => f.key));
   const [draft, setDraft] = React.useState<{ [k: string]: IFeatureState }>(() => {
     const d: { [k: string]: IFeatureState } = {};
-    props.features.forEach((f) => (d[f.key] = fromChoice(featureState(data.settings, f.key), choiceOf(featureState(data.settings, f.key)))));
+    allKeys.forEach((k) => (d[k] = fromChoice(featureState(data.settings, k), choiceOf(featureState(data.settings, k)))));
     return d;
   });
   const [save, st] = useSaver(props);
@@ -398,18 +414,23 @@ function FeaturesTab(props: IProps): React.ReactElement {
       const v = clampText((names[f.key] || '').trim(), TILE_NAME_MAX);
       if (v && v !== defName(f.key)) out[f.key] = v;
     });
+    // 타일이 아닌 기능(다른 기능 안 탭 등)에 예전에 저장한 이름은 그대로 둔다
+    Object.keys(savedNames).forEach((k) => {
+      if (!props.features.some((f) => f.key === k)) out[k] = savedNames[k];
+    });
     return out;
   };
-  const namesDirty = JSON.stringify(cleanNames()) !== JSON.stringify(savedNames);
+  const sortedJson = (o: { [k: string]: string }): string => JSON.stringify(Object.keys(o).sort().map((k) => [k, o[k]]));
+  const namesDirty = sortedJson(cleanNames()) !== sortedJson(savedNames);
   const orderDirty = rows.map((f) => f.key).join() !== props.features.map((f) => f.key).join();
   const ds = useDragSort();
   const moveTo = (a: number, b: number): void => setOrder(reorder(order, order.indexOf(rows[a].key), order.indexOf(rows[b].key)));
   const dirty =
     orderDirty ||
     namesDirty ||
-    props.features.some((f) => {
-      const a = featureState(data.settings, f.key);
-      const b = draft[f.key];
+    allKeys.some((k) => {
+      const a = featureState(data.settings, k);
+      const b = draft[k];
       return a.mode !== b.mode || choiceOf(a) !== choiceOf(b) || (a.note || '') !== (b.note || '');
     });
   return (
@@ -498,6 +519,74 @@ function FeaturesTab(props: IProps): React.ReactElement {
           </tbody>
         </table>
       </div>
+      {subs.length > 0 && (
+        <>
+          <div className={styles.sectionTitle} style={{ marginTop: 16 }}>
+            다른 기능 안의 탭
+          </div>
+          <p className={styles.muted} style={{ marginTop: 0 }}>
+            처음 화면 타일 없이 다른 기능 안의 탭으로 들어 있습니다. <b>들어 있는 기능을 쓸 수 있는 선생님께만</b> 보이고, 탭 이름·순서는 <b>탭 순서·이름</b>에서 바꿉니다.
+          </p>
+          <div className={styles.tableWrap}>
+            <table className={styles.table}>
+              <thead>
+                <tr>
+                  <th>기능</th>
+                  <th>들어 있는 곳</th>
+                  <th>상태</th>
+                  <th>점검 중 안내 문구(선택)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {subs.map((f) => {
+                  const v = draft[f.key];
+                  return (
+                    <tr key={f.key}>
+                      <td style={{ whiteSpace: 'nowrap' }}>
+                        {f.icon} <b>{f.title}</b>
+                        {props.onOpen && featureState(data.settings, f.key).mode === 'admin' && (
+                          <Link style={{ marginLeft: 8 }} onClick={() => props.onOpen && props.onOpen(f.key)}>
+                            열기 →
+                          </Link>
+                        )}
+                        <div>
+                          <LastChange settings={data.settings} k={`features.${f.key}`} />
+                        </div>
+                      </td>
+                      <td>
+                        {f.parent} 안 탭
+                        {draft[f.parentKey] && choiceOf(draft[f.parentKey]) !== 'all' && choiceOf(v) !== 'hidden' && (
+                          <div className={styles.badText} style={{ fontSize: 12 }}>
+                            ‘{f.parent}’이(가) 모두 사용이 아니라 이 탭도 그 기능을 쓸 수 있는 분께만 보입니다.
+                          </div>
+                        )}
+                      </td>
+                      <td>
+                        <div className={styles.segment}>
+                          {CHOICES.filter((c) => c.key !== 'managers' || choiceOf(v) === 'managers').map((c) => (
+                            <button key={c.key} type="button" title={c.tip} className={choiceOf(v) === c.key ? styles.segOn : ''} onClick={() => setDraft({ ...draft, [f.key]: fromChoice(v, c.key) })}>
+                              {c.text}
+                            </button>
+                          ))}
+                        </div>
+                      </td>
+                      <td style={{ minWidth: 220 }}>
+                        <TextField
+                          ariaLabel={`${f.title} 점검 중 안내 문구`}
+                          value={v.note || ''}
+                          placeholder="예: 12월 10일까지 점검합니다"
+                          disabled={choiceOf(v) !== 'paused'}
+                          onChange={(_, t) => setDraft({ ...draft, [f.key]: { ...v, note: t || '' } })}
+                        />
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
       <div className={styles.composeSend} style={{ marginTop: 12 }}>
         <PrimaryButton
           text={st.busy ? '저장 중...' : '저장'}
@@ -505,22 +594,22 @@ function FeaturesTab(props: IProps): React.ReactElement {
           onClick={() => {
             // 바꾼 기능만 적는다(다른 관리자가 그사이 바꾼 기능을 내 화면의 옛 값으로 되돌리지 않도록)
             const features: { [k: string]: IFeatureState } = { ...(data.settings.features || {}) };
-            const touched = props.features.filter((f) => {
-              const a = featureState(data.settings, f.key);
-              const b = draft[f.key];
+            const touched = allKeys.filter((k) => {
+              const a = featureState(data.settings, k);
+              const b = draft[k];
               return choiceOf(a) !== choiceOf(b) || (a.note || '') !== (b.note || '');
             });
-            touched.forEach((f) => {
-              const v = draft[f.key];
+            touched.forEach((k) => {
+              const v = draft[k];
               // 기본값이 기능마다 달라(수업 변경 = 관리자·담당자) 바꾼 것은 상태를 모두 적어 둔다
-              features[f.key] = { mode: v.mode, ...(v.note ? { note: v.note } : {}), ...(v.mode === 'admin' && v.hide ? { hide: true } : {}) };
+              features[k] = { mode: v.mode, ...(v.note ? { note: v.note } : {}), ...(v.mode === 'admin' && v.hide ? { hide: true } : {}) };
             });
-            const changed = props.features
-              .filter((f) => {
-                const a = featureState(data.settings, f.key);
-                return choiceOf(a) !== choiceOf(draft[f.key]);
+            const changed = allKeys
+              .filter((k) => {
+                const a = featureState(data.settings, k);
+                return choiceOf(a) !== choiceOf(draft[k]);
               })
-              .map((f) => `features.${f.key}`);
+              .map((k) => `features.${k}`);
             const featureOrder = orderDirty ? rows.map((f) => f.key) : data.settings.featureOrder;
             const nm = cleanNames();
             const texts = { ...(data.settings.texts || {}) };
@@ -576,7 +665,8 @@ function TextsTab(props: IProps): React.ReactElement {
     const tabs: { [f: string]: { key: string; name: string }[] } = {};
     Object.keys(FEATURE_TABS).forEach((f) => (tabs[f] = featureTabs(f, texts)));
     const intros: { [f: string]: string } = {};
-    props.features.forEach((f) => (intros[f.key] = featureIntro(f.key, texts)));
+    // 다른 기능 안 탭의 소개 글은 화면에 안 나오지만 저장된 값은 지우지 않게 함께 둔다
+    props.features.concat((props.subFeatures || []) as IFeatureInfo[]).forEach((f) => (intros[f.key] = featureIntro(f.key, texts)));
     return { tiles, guides, tabs, intros };
   }, [texts]);
   const [tiles, setTiles] = React.useState(init.tiles);
@@ -586,7 +676,8 @@ function TextsTab(props: IProps): React.ReactElement {
   const [viewer, setViewer] = React.useState<Viewer>('teacher');
   const [save, st] = useSaver(props);
 
-  const sections = [{ key: 'home', icon: '🏠', title: '처음 화면 안내' }, ...props.features, { key: 'admin', icon: '⚙️', title: '관리' }].filter(
+  const subSections = (props.subFeatures || []).map((f) => ({ key: f.key, icon: f.icon, title: `${f.title}(${f.parent} 안)` }));
+  const sections = [{ key: 'home', icon: '🏠', title: '처음 화면 안내' }, ...props.features, ...subSections, { key: 'admin', icon: '⚙️', title: '관리' }].filter(
     (f) => f.key === 'home' || !!defaults[f.key] || GUIDES.some((g) => g.feature === f.key)
   );
   const guidesOf = (key: string): IGuideDef[] => GUIDES.filter((g) => g.feature === key);
@@ -722,7 +813,7 @@ function TextsTab(props: IProps): React.ReactElement {
             </div>
           )}
 
-          {cur.key !== 'home' && cur.key !== 'admin' && (
+          {cur.key !== 'home' && cur.key !== 'admin' && !(props.subFeatures || []).some((f) => f.key === cur.key) && (
             <div className={styles.txBox}>
               <div className={styles.panelTitle}>
                 🔝 기능 화면 맨 위 소개 글
@@ -750,7 +841,7 @@ function TextsTab(props: IProps): React.ReactElement {
               def={g}
               draft={guides[g.id]}
               onChange={(d) => setGuides({ ...guides, [g.id]: d })}
-              features={props.features}
+              features={props.features.concat((props.subFeatures || []).map((f) => ({ key: f.key, icon: f.icon, title: `${f.title}(${f.parent} 안 탭)` })))}
               managed={MANAGED_GUIDES.indexOf(cur.key) >= 0}
               viewer={viewer}
               visible={visibleFor}
@@ -774,7 +865,8 @@ function TabOrderTab(props: IProps): React.ReactElement {
   }, [texts]);
   const [tabs, setTabs] = React.useState(init);
   const [save, st] = useSaver(props);
-  const sections = [...props.features, { key: 'admin', icon: '⚙️', title: '관리' }].filter((f) => !!FEATURE_TABS[f.key] && FEATURE_TABS[f.key].length > 1);
+  const subSections = (props.subFeatures || []).map((f) => ({ key: f.key, icon: f.icon, title: `${f.title}(${f.parent} 안)` }));
+  const sections = [...props.features, ...subSections, { key: 'admin', icon: '⚙️', title: '관리' }].filter((f) => !!FEATURE_TABS[f.key] && FEATURE_TABS[f.key].length > 1);
   const [sel, setSel] = React.useState(sections.length ? sections[0].key : '');
   const cur = sections.find((f) => f.key === sel) || sections[0];
 

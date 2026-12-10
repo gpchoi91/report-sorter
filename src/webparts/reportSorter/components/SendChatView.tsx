@@ -29,7 +29,9 @@ import {
 } from '../services/teachers';
 import { RecipientPicker } from './RecipientPicker';
 import { useSubjects } from './useSubjects';
-import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
+import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle, useTabName } from './Guide';
+import { CircularView } from './CircularView';
+import { ISubOpen, ISubState, SubAdminNote, SubPaused } from './SubFeature';
 import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
 import { DirectChatView } from './DirectChatView';
@@ -47,9 +49,17 @@ interface IProps {
   appLink?: string;
   /** 채팅의 '투표하기'로 열었을 때 그 투표 번호 */
   openPoll?: string;
+  /** 앱 이름(회람 알림 채팅에 씀) */
+  appName?: string;
+  /** 회람 확인 탭 상태(관리 › 기능 켜기·끄기의 '회람 확인') */
+  circular?: ISubState;
+  /** 처음 열 탭(바로가기·관리 화면에서 회람 확인을 열 때) */
+  openTab?: ISubOpen;
+  /** 회람 알림 바로가기로 열었을 때 그 회람 번호 */
+  openCircular?: string;
 }
 
-type Mode = 'bulk' | 'direct' | 'poll';
+type Mode = 'bulk' | 'direct' | 'circular' | 'poll';
 
 /** skip = 중단해서 보내지 않음, maybe = 응답이 끊겨 이미 갔을 수 있음 */
 type Status = { state: 'wait' | 'sending' | 'ok' | 'fail' | 'skip'; error?: string; maybe?: boolean };
@@ -117,8 +127,28 @@ export function SendChatView(props: IProps): React.ReactElement {
   const uploaded = React.useRef<{ key: string; att: IChatAttachment[] } | undefined>();
   const stopRef = React.useRef(false);
   const [ask, confirmEl] = useConfirm();
-  const firstMode = useFirstTab('chat') as Mode;
-  const [mode, setMode] = React.useState<Mode>(props.openPoll ? 'poll' : firstMode);
+  const circ: ISubState = props.circular || { state: 'hidden' };
+  const circName = useTabName('chat', 'circular');
+  const show = { circular: circ.state !== 'hidden' };
+  const firstMode = useFirstTab('chat', show) as Mode;
+  const [mode, setMode] = React.useState<Mode>(props.openPoll ? 'poll' : props.openTab && show.circular ? 'circular' : firstMode);
+  // 이미 열린 채팅 보내기에서 관리 화면 등으로 회람 확인을 다시 열 때
+  React.useEffect(() => {
+    if (props.openTab && show.circular) setMode('circular');
+  }, [props.openTab && props.openTab.n]);
+  // 회람 확인 탭이 숨겨지면(설정 바뀜) 첫 탭으로
+  React.useEffect(() => {
+    if (mode === 'circular' && !show.circular) setMode(firstMode);
+  }, [show.circular]);
+  // 알림 바로가기의 회람 번호는 처음 한 번만(탭을 오갈 때마다 다시 열지 않게)
+  const circOpen = React.useRef(props.openCircular);
+  React.useEffect(
+    () => () => {
+      // 회람 탭을 떠날 때 지운다(회람 화면이 목록을 다 읽은 뒤에도 번호를 써야 하므로 떠날 때)
+      if (mode === 'circular') circOpen.current = undefined;
+    },
+    [mode]
+  );
   const [pollOpen, setPollOpen] = React.useState<string | undefined>(props.openPoll);
   const [sheet, setSheet] = React.useState<'meet' | 'poll'>();
 
@@ -137,6 +167,35 @@ export function SendChatView(props: IProps): React.ReactElement {
       );
   }, [graph, data.me, props.config.teacherGroupMail, data.settings.teacherSource]);
   React.useEffect(load, [load]);
+
+  // 회람 확인 탭은 선생님 목록 읽기와 따로(회람 화면이 스스로 읽음)
+  const tabs = (
+    <FeaturePivot
+      feature="chat"
+      selected={mode}
+      onSelect={(k) => setMode(k as Mode)}
+      show={show}
+      icons={{ bulk: 'Group', direct: 'Chat', circular: 'Megaphone', poll: 'PollResults' }}
+      headersOnly
+    />
+  );
+
+  if (mode === 'circular' && show.circular)
+    return (
+      <div>
+        <FeatureTitle feature="chat" icon="💬" name="선생님께 채팅 보내기" />
+        <FeatureIntro feature="chat" />
+        {tabs}
+        {circ.state === 'paused' ? (
+          <SubPaused name={circName} note={circ.note} />
+        ) : (
+          <>
+            {circ.adminView && <SubAdminNote name={circName} view={circ.adminView} />}
+            <CircularView data={data} graph={graph} config={props.config} appName={props.appName || ''} appLink={props.appLink} openId={circOpen.current} embedded />
+          </>
+        )}
+      </div>
+    );
 
   if (loadErr)
     return (
@@ -405,10 +464,6 @@ export function SendChatView(props: IProps): React.ReactElement {
     setPollOpen(id);
     setMode('poll');
   };
-
-  const tabs = (
-    <FeaturePivot feature="chat" selected={mode} onSelect={(k) => setMode(k as Mode)} icons={{ bulk: 'Group', direct: 'Chat', poll: 'PollResults' }} headersOnly />
-  );
 
   if (mode === 'direct')
     return (

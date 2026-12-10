@@ -650,6 +650,8 @@
 
 // ---------- 수업·분반 조회 ----------
 .lookupHead { display: flex; justify-content: space-between; align-items: flex-end; gap: 8px; margin-bottom: 4px; p { margin: 2px 0 0; } }
+/* 다른 기능 안 탭(채팅 보내기 › 회람 확인)의 안쪽 탭 줄 + 오른쪽 단추 */
+.subTabRow { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; > div:first-child { min-width: 0; } }
 .lookupBody { margin-top: 14px; }
 .lookupSearch { max-width: 520px; margin-bottom: 10px; }
 .lookupFilter { flex: 1; min-width: 180px; max-width: 320px; }

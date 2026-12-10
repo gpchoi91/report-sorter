@@ -29,7 +29,9 @@ import { isYearBoundary, rosterMismatches } from '../services/classFolder';
 import { userGet, userSet } from '../services/store';
 import { IUploadHistory, addHistory, clearHistory, loadHistory, normalizeName, removeHistory, similarNames } from '../services/history';
 import { Steps } from './Steps';
-import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab } from './Guide';
+import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab, useTabName } from './Guide';
+import { SurveyView } from './SurveyView';
+import { ISubOpen, ISubState, SubAdminNote, SubPaused } from './SubFeature';
 import { useConfirm } from './Confirm';
 import { filesFromDrop, filesFromInput, pathOf } from './folderPick';
 import { featureLink } from '../services/enrollment';
@@ -41,7 +43,15 @@ interface IProps {
   graph: Graph;
   config: IAppConfig;
   appLink?: string;
+  /** 앱 이름(설문 결과 채팅에 씀) */
+  appName?: string;
+  /** 설문 결과 모으기 탭 상태(관리 › 기능 켜기·끄기의 '설문 결과 모으기') */
+  survey?: ISubState;
+  /** 처음 열 탭(예전 설문 결과 모으기 바로가기·관리 화면에서 열 때) */
+  openTab?: ISubOpen;
 }
+
+type UpTab = 'upload' | 'history' | 'survey';
 
 const ACCEPT = '.hwp,.hwpx,.xlsx,.xls,.xlsm,.zip,.pdf,.doc,.docx,.ppt,.pptx,.jpg,.jpeg,.png,.txt';
 const UNASSIGNED = '-';
@@ -111,8 +121,18 @@ const newBlock = (name = ''): IActBlock => ({ id: ++blockSeq, name, files: [] })
 
 export function UploadView(props: IProps): React.ReactElement {
   const user = props.data.me.mail || props.data.me.userPrincipalName || props.data.me.id;
-  const first = useFirstTab('upload') as 'upload' | 'history';
-  const [tab, setTab] = React.useState<'upload' | 'history'>(first);
+  const sv: ISubState = props.survey || { state: 'hidden' };
+  const show = { survey: sv.state !== 'hidden' };
+  const svName = useTabName('upload', 'survey');
+  const first = useFirstTab('upload', show) as UpTab;
+  const [tab, setTab] = React.useState<UpTab>(props.openTab && show.survey ? 'survey' : first);
+  React.useEffect(() => {
+    if (props.openTab && show.survey) setTab('survey');
+  }, [props.openTab && props.openTab.n]);
+  // 설문 탭이 숨겨지면(설정 바뀜) 첫 탭으로
+  React.useEffect(() => {
+    if (tab === 'survey' && !show.survey) setTab(first);
+  }, [show.survey]);
   const [history, setHistory] = React.useState<IUploadHistory[]>(() => loadHistory(user));
   const [confirm, confirmEl] = useConfirm();
 
@@ -123,12 +143,22 @@ export function UploadView(props: IProps): React.ReactElement {
       <FeaturePivot
         feature="upload"
         selected={tab}
-        onSelect={(k) => setTab(k as 'upload' | 'history')}
-        icons={{ upload: 'CloudUpload', history: 'History' }}
+        onSelect={(k) => setTab(k as UpTab)}
+        show={show}
+        icons={{ upload: 'CloudUpload', history: 'History', survey: 'BarChartVertical' }}
         suffix={{ history: ` (${history.length})` }}
       />
       <div style={{ marginTop: 12 }}>
-        {tab === 'upload' ? (
+        {tab === 'survey' && show.survey ? (
+          sv.state === 'paused' ? (
+            <SubPaused name={svName} note={sv.note} />
+          ) : (
+            <>
+              {sv.adminView && <SubAdminNote name={svName} view={sv.adminView} />}
+              <SurveyView data={props.data} graph={props.graph} config={props.config} appName={props.appName || ''} appLink={props.appLink} embedded />
+            </>
+          )
+        ) : tab === 'upload' ? (
           <UploadFlow {...props} onSaved={(year, act, r) => setHistory(addHistory(user, year, act, r))} />
         ) : (
           <HistoryList

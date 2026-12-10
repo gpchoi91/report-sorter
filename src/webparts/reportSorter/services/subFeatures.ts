@@ -1,0 +1,28 @@
+import { IFeatureState } from './config';
+
+/**
+ * 다른 기능 안의 탭으로 옮긴 기능(1.81): 처음 화면 타일은 없고, 켜기·끄기(설정 features.{key})는 그 탭에 그대로 쓴다.
+ * 예전 바로가기('circular:번호', 'survey')와 세션에 남은 기능 이름은 부모 기능의 그 탭으로 연다.
+ */
+export const SUB_FEATURES: { [key: string]: { parent: string; tab: string } } = {
+  circular: { parent: 'chat', tab: 'circular' },
+  survey: { parent: 'upload', tab: 'survey' }
+};
+
+export const isSub = (k: string): boolean => !!k && Object.prototype.hasOwnProperty.call(SUB_FEATURES, k);
+
+/** 열 기능 이름(탭으로 옮긴 기능이면 부모 기능) */
+export function parentOf(k: string): string {
+  return isSub(k) ? SUB_FEATURES[k].parent : k;
+}
+
+/**
+ * 탭 상태: open = 탭이 보이고 씀, paused = 탭에 '점검 중' 안내, hidden = 탭 없음.
+ * 관리자는 '관리자만'(점검 중·숨김)이어도 연다(타일의 '관리자로 열기'와 같음). '관리자·담당자'는 담당자가 없어 관리자만.
+ */
+export function subTabState(st: IFeatureState, admin: boolean): { state: 'open' | 'paused' | 'hidden'; note?: string; adminView?: 'paused' | 'hidden' } {
+  if (st.mode === 'all') return { state: 'open' };
+  if (admin) return { state: 'open', adminView: st.mode === 'managers' || st.hide ? 'hidden' : 'paused' };
+  if (st.mode === 'managers') return { state: 'hidden' };
+  return st.hide ? { state: 'hidden' } : { state: 'paused', note: st.note };
+}

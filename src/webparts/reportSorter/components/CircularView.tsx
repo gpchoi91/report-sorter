@@ -57,6 +57,8 @@ interface IProps {
   appLink?: string;
   /** 채팅의 바로가기로 열었을 때 그 회람 번호 */
   openId?: string;
+  /** 선생님께 채팅 보내기 안의 탭으로 열림(제목·소개 없이) */
+  embedded?: boolean;
 }
 
 type Tab = 'inbox' | 'sent' | 'new';
@@ -151,11 +153,11 @@ export function CircularView(props: IProps): React.ReactElement {
 
   if (err)
     return (
-      <MessageBar messageBarType={MessageBarType.error} isMultiline>
+      <MessageBar messageBarType={MessageBarType.error} isMultiline styles={props.embedded ? { root: { marginTop: 12 } } : undefined}>
         회람을 읽지 못했습니다: {err} <Link onClick={load}>다시 시도</Link>
       </MessageBar>
     );
-  if (!list) return <Spinner size={SpinnerSize.large} label="회람을 불러오는 중..." />;
+  if (!list) return <Spinner size={SpinnerSize.large} label="회람을 불러오는 중..." style={props.embedded ? { marginTop: 16 } : undefined} />;
 
   const ctx: ICtx = {
     ...props,
@@ -176,27 +178,34 @@ export function CircularView(props: IProps): React.ReactElement {
   const waiting = list.filter((s) => isRecipient(s.c, myEmail) && !s.c.closed && !hasConfirmed(s, myEmail)).length;
   const sentCount = list.filter((s) => s.c.byEmail === myEmail).length;
 
+  const refreshBtn = (
+    <button type="button" className={styles.pillBtn} onClick={load}>
+      🔄 새로 고침
+    </button>
+  );
   return (
     <div>
-      <div className={styles.lookupHead}>
-        <div>
-          <FeatureTitle feature="circular" icon="📢" name="회람 확인" />
-          <FeatureIntro feature="circular" />
+      {!props.embedded && (
+        <div className={styles.lookupHead}>
+          <div>
+            <FeatureTitle feature="circular" icon="📢" name="회람 확인" />
+            <FeatureIntro feature="circular" />
+          </div>
+          <div className={styles.detailBtns}>{refreshBtn}</div>
         </div>
-        <div className={styles.detailBtns}>
-          <button type="button" className={styles.pillBtn} onClick={load}>
-            🔄 새로 고침
-          </button>
-        </div>
-      </div>
+      )}
       <Guide id="circular" />
-      <FeaturePivot
-        feature="circular"
-        selected={tab}
-        onSelect={(k) => setTab(k as Tab)}
-        suffix={{ inbox: waiting ? ` (${waiting}${more ? '+' : ''})` : '', sent: sentCount ? ` (${sentCount})` : '' }}
-        headersOnly
-      />
+      {/* 채팅 보내기 안 탭으로 열면 안쪽 탭 줄 오른쪽에 새로 고침 */}
+      <div className={props.embedded ? styles.subTabRow : undefined}>
+        <FeaturePivot
+          feature="circular"
+          selected={tab}
+          onSelect={(k) => setTab(k as Tab)}
+          suffix={{ inbox: waiting ? ` (${waiting}${more ? '+' : ''})` : '', sent: sentCount ? ` (${sentCount})` : '' }}
+          headersOnly
+        />
+        {props.embedded && refreshBtn}
+      </div>
       {failed > 0 && tab !== 'new' && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 10 } }}>
           회람 {failed}개를 읽지 못했습니다. <Link onClick={load}>다시 시도</Link>
