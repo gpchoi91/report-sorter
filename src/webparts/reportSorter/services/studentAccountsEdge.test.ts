@@ -1575,7 +1575,10 @@ describe('지금 학생 계정 명단 받기', () => {
     expect(rowsOf([a], { [g11.id]: [{ id: a.id }], [g12.id]: [{ id: a.id }] })[0][12]).toContain('여러 반 그룹');
     // 같은 반 그룹 둘(보안 그룹 + 메일 그룹)은 알리지 않음
     const mailG = grp('1-1 학부모 안내', { mailEnabled: true, securityEnabled: false });
-    expect(accountListRows([a], [g11, mailG], { [g11.id]: [{ id: a.id }], [mailG.id]: [{ id: a.id }] }, skus)[0][12]).toBe('');
+    const withMail = accountListRows([a], [g11, mailG], { [g11.id]: [{ id: a.id }], [mailG.id]: [{ id: a.id }] }, skus)[0];
+    expect(withMail[12]).toBe('');
+    // 학부모 안내 같은 배포 목록은 반 그룹 칸에 안 넣음
+    expect(withMail[7]).toBe('1학년 1반');
     expect(rowsOf([a], { [g12.id]: [{ id: a.id }] })[0][12]).toContain('학번 반과 그룹 반이 다름');
   });
   test('반 모양이 아닌 그룹 회원이어도 반 그룹 칸에는 넣지 않음(목록에 없는 그룹)', () => {
@@ -1588,7 +1591,11 @@ describe('지금 학생 계정 명단 받기', () => {
     expect(r[0][12]).toContain('라이선스 없음');
     expect(r[0][12]).toContain('로그인 막힘');
     expect(r[0][12]).toContain('동기화');
-    expect(rowsOf([u(up(26, '10101'), '가', { assignedLicenses: [{ skuId: 'zz' }] })])[0][9]).toBe('(알 수 없는 라이선스)');
+    expect(rowsOf([u(up(26, '10101'), '가', { assignedLicenses: [{ skuId: 'zz12345678' }] })])[0][9]).toBe('(이름 모름 zz123456)');
+  });
+  test('라이선스 목록을 못 읽으면(권한 없음) 개수만', () => {
+    expect(accountListRows([a], [g11], {}, [])[0][9]).toBe('있음 1개');
+    expect(accountListRows([u(up(26, '10101'), '가', { assignedLicenses: [] })], [g11], {}, [])[0][9]).toBe('');
   });
   test('지난 학년도 주소(졸업·전출?)는 알리고 뒤로', () => {
     const now1 = u(up(27, '30101'), '새삼학년');
@@ -1602,6 +1609,7 @@ describe('지금 학생 계정 명단 받기', () => {
   test('학번이 5자리가 아니면 학년·반·번호 칸은 비우고 뒤로', () => {
     const r = rowsOf([u('1234@' + D, '네자리'), a], {});
     expect(r[1].slice(0, 4)).toEqual(['', '', '', '1234']);
+    expect(r[1][12]).toContain('5자리가 아님');
   });
   test('빈 목록', () => expect(accountListRows([], [], {}, [])).toEqual([]));
 });

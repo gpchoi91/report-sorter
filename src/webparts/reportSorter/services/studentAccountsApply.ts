@@ -683,11 +683,12 @@ export async function loadMembers(call: SaCall, groupIds: string[]): Promise<{ [
   return out;
 }
 
-export async function loadSkus(call: SaCall): Promise<ISaSku[]> {
+/** 구독(라이선스) 목록. all이면 정지된 구독도(명단에 이름을 적을 때) */
+export async function loadSkus(call: SaCall, all?: boolean): Promise<ISaSku[]> {
   const r = await call<{ value: { skuId: string; skuPartNumber: string; consumedUnits: number; prepaidUnits?: { enabled?: number }; capabilityStatus?: string }[] }>('GET', '/subscribedSkus');
   return sortSkus(
     (r.value || [])
-      .filter((s) => s.capabilityStatus !== 'Suspended' && s.capabilityStatus !== 'Deleted')
+      .filter((s) => all || (s.capabilityStatus !== 'Suspended' && s.capabilityStatus !== 'Deleted'))
       .map((s) => ({ skuId: s.skuId, skuPartNumber: s.skuPartNumber, consumed: s.consumedUnits || 0, enabled: (s.prepaidUnits && s.prepaidUnits.enabled) || 0 }))
   );
 }
@@ -751,8 +752,13 @@ export function accountListRows(
       const g = five ? Number(id[0]) : 0;
       const c = five ? Number(id.slice(1, 3)) : 0;
       const n = five ? Number(id.slice(3)) : 0;
-      const gs = (groupsOf[u.id] || []).slice().sort((a, b) => (a.displayName < b.displayName ? -1 : 1));
-      const lic = (u.assignedLicenses || []).map((l) => skuOf[lower(l.skuId)] || '(알 수 없는 라이선스)');
+      // 배포 목록(학부모 안내 메일 그룹 등)은 반 그룹 칸에 넣지 않는다
+      const gs = (groupsOf[u.id] || [])
+        .filter((x) => !(x.mailEnabled && !x.securityEnabled && (x.groupTypes || []).indexOf('Unified') < 0))
+        .slice().sort((a, b) => (a.displayName < b.displayName ? -1 : 1));
+      // 라이선스 이름을 못 읽었으면(구독 목록 권한 없음) 개수만
+      const owned = u.assignedLicenses || [];
+      const lic = !skus.length ? (owned.length ? [`있음 ${owned.length}개`] : []) : owned.map((l) => skuOf[lower(l.skuId)] || `(이름 모름 ${l.skuId.slice(0, 8)})`);
       // 학번 뒤 이름만(표시 이름이 '10101 김하나'·'26_10101'이어도)
       const name = String(u.displayName || '')
         .replace(/(?:\d{2}_)?\d{5}/g, '')
@@ -776,6 +782,7 @@ export function accountListRows(
       const pre = prefixOf(u);
       if (main && pre && pre !== main) notes.push(pre < main ? `지난 학년도 주소(${pre}_, 졸업·전출?)` : `다음 학년도 주소(${pre}_)`);
       if (main && !pre) notes.push('학년도 없는 주소');
+      if (!five) notes.push('학번이 5자리가 아님');
       return {
         // 지금 학년도 주소 먼저, 그다음 학번 순
         key: [prefixOf(u) === main ? 0 : 1, g || 9, c || 99, n || 99, id, lower(u.userPrincipalName)],

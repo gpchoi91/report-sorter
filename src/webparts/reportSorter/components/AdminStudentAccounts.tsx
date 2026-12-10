@@ -90,23 +90,46 @@ function isRoleError(e: unknown): boolean {
 const CONSENT_TEXT = "학생 계정을 바꾸는 권한이 아직 승인되지 않았습니다. 처음 한 번은 전역 관리자 계정으로 이 화면을 열어 동의 창에서 '조직을 대신하여 동의'에 표시하고 수락해 주세요(사용자 관리자 역할로는 동의할 수 없습니다). 창이 뜨지 않으면 Teams 대신 브라우저에서 앱을 열어 다시 해 주세요.";
 const ROLE_TEXT = '이 계정에 학생 계정을 바꿀 역할이 없습니다. 사용자 관리자(또는 전역 관리자) 역할이 있는 계정으로 로그인해 주세요. 역할이 있는데도 이렇게 나오면 앱 권한 승인을 확인해 주세요.';
 
-/** 지금 학생 계정 명단(지급 명단): '전체' + 반별 시트(지금 학년도 주소만). 비밀번호는 없음 */
+/** 반별 시트(담임께 나눠 줄 지급 명단) 열 */
+const HAND_OUT_HEADERS = ['번호', '학번', '이름', '계정(로그인 주소)', '처음 비밀번호(따로 안내)', '받은 확인'];
+
+/**
+ * 지금 학생 계정 명단(지급 명단): '전체'(관리자용, 모든 열) + 반별 시트(나눠 줄 열만, 지금 학년도 주소만). 비밀번호는 없음
+ */
 export async function accountListBook(rows: string[][]): Promise<ArrayBuffer> {
   const ExcelJS = await loadExcelJS();
   const wb = new ExcelJS.Workbook();
-  const add = (name: string, list: string[][]): void => {
-    const ws = wb.addWorksheet(name);
-    ws.addRow(ACCOUNT_LIST_HEADERS);
+  const num = (v: string): number | string => (/^\d+$/.test(v) ? Number(v) : v);
+  const sheet = (name: string, headers: string[], list: (string | number)[][], widths: number[], textCols: number[]): void => {
+    const ws = wb.addWorksheet(name, {
+      pageSetup: { orientation: name === '전체' ? 'landscape' : 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0, paperSize: 9, printTitlesRow: '1:1' }
+    });
+    ws.addRow(headers);
     ws.getRow(1).font = { bold: true };
-    ACCOUNT_LIST_HEADERS.forEach((_, i) => (ws.getColumn(i + 1).numFmt = '@'));
+    textCols.forEach((i) => (ws.getColumn(i + 1).numFmt = '@'));
     list.forEach((r) => ws.addRow(r));
-    ws.columns.forEach((c, i) => (c.width = [6, 5, 6, 8, 12, 30, 30, 22, 14, 30, 8, 12, 40][i] || 12));
+    ws.columns.forEach((c, i) => (c.width = widths[i] || 12));
     ws.views = [{ state: 'frozen', ySplit: 1 }];
-    ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: ACCOUNT_LIST_HEADERS.length } };
+    ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: headers.length } };
   };
-  add('전체', rows);
+  // 학년·반·번호는 숫자로(엑셀에서 정렬이 맞게), 나머지는 글자
+  sheet(
+    '전체',
+    ACCOUNT_LIST_HEADERS,
+    rows.map((r) => r.map((v, i) => (i < 3 ? num(v) : v))),
+    [6, 5, 6, 8, 12, 30, 30, 22, 14, 30, 8, 12, 40],
+    ACCOUNT_LIST_HEADERS.map((_, i) => i).filter((i) => i >= 3)
+  );
   const cur = rows.filter((r) => r[0] && r[12].indexOf('학년도 주소') < 0);
-  Array.from(new Set(cur.map((r) => `${r[0]}-${r[1]}`))).forEach((k) => add(k, cur.filter((r) => `${r[0]}-${r[1]}` === k)));
+  Array.from(new Set(cur.map((r) => `${r[0]}-${r[1]}`))).forEach((k) =>
+    sheet(
+      k,
+      HAND_OUT_HEADERS,
+      cur.filter((r) => `${r[0]}-${r[1]}` === k).map((r) => [num(r[2]), r[3], r[4], r[5], '', '']),
+      [6, 8, 12, 32, 22, 12],
+      [1, 2, 3, 4, 5]
+    )
+  );
   return (await wb.xlsx.writeBuffer()) as ArrayBuffer;
 }
 
@@ -423,7 +446,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
     const read: SaCall = <T,>(m: string, p: string, b?: unknown): Promise<T> => graph.call<T>(m, p, b);
     try {
       setList({ busy: '지금 학생 계정·반 그룹을 읽는 중…' });
-      const [dir, groups, skus] = await Promise.all([loadDirStudents(read), loadClassGroups(read), loadSkus(read).catch(() => [] as ISaSku[])]);
+      const [dir, groups, skus] = await Promise.all([loadDirStudents(read), loadClassGroups(read), loadSkus(read, true).catch(() => [] as ISaSku[])]);
       setList({ busy: '반 그룹 회원을 읽는 중…' });
       const members = await loadMembers(read, groups.map((g) => g.id));
       const rows = accountListRows(dir, groups, members, skus);
@@ -432,9 +455,12 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       const stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
       saveBlob(new Blob([await accountListBook(rows)], { type: XLSX_TYPE }), `학생 계정 명단 ${stamp}.xlsx`);
       audit('admin', '학생 계정 명단 받기', rows.length);
-      setList({ msg: `학생 계정 ${rows.length}개를 받았습니다. 비밀번호는 들어 있지 않습니다(Microsoft 365에서 읽을 수 없음). 개인정보이니 다 쓴 뒤 지워 주세요.` });
+      setList({
+        msg: `학생 계정 ${rows.length}개를 받았습니다. '전체' 시트는 관리자용, 반별 시트는 담임께 나눠 줄 지급 명단입니다. 비밀번호는 Microsoft 365에서 읽을 수 없어 들어 있지 않습니다.${skus.length ? '' : ' 라이선스 이름은 읽지 못해 개수만 적었습니다.'} 개인정보이니 다 쓴 뒤 지워 주세요.`
+      });
     } catch (e) {
-      setList({ err: isRoleError(e) ? ROLE_TEXT : `읽지 못했습니다: ${friendlyError(e)}` });
+      const st = (e as { status?: number }).status;
+      setList({ err: st === 401 || st === 403 ? '명단을 읽을 권한이 없습니다. 관리 › 점검·정보에서 앱 권한(User.Read.All, GroupMember.Read.All) 승인을 확인해 주세요.' : `읽지 못했습니다: ${friendlyError(e)}` });
     }
   };
 
@@ -488,9 +514,11 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       </p>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 }}>
         <DefaultButton iconProps={{ iconName: 'Download' }} text="지금 학생 계정 명단 받기" onClick={() => downloadList().catch(() => undefined)} disabled={!!list.busy || !!busy || !!progress} />
-        <span className={styles.muted}>학번·이름·계정 주소·반 그룹·라이선스·로그인 상태를 엑셀로(반별 시트, 비밀번호 없음). 읽기만 합니다.</span>
+        <span className={styles.muted} style={{ wordBreak: 'keep-all' }}>
+          학번·이름·계정 주소·반 그룹·라이선스·로그인 상태를 엑셀로 받습니다(관리자용 전체 + 반별 지급 명단, 비밀번호 없음). 읽기만 합니다.
+        </span>
       </div>
-      {list.busy && <Spinner size={SpinnerSize.small} label={list.busy} labelPosition="right" styles={{ root: { justifyContent: 'flex-start', marginBottom: 8 } }} />}
+      {list.busy && <Spinner size={SpinnerSize.small} label={list.busy} labelPosition="right" styles={{ root: { justifyContent: 'flex-start', marginBottom: 8 }, label: { wordBreak: 'keep-all' } }} />}
       {list.err && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setList({})} styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
           {list.err}
