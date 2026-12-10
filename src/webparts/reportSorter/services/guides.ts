@@ -511,6 +511,7 @@ export const FEATURE_TABS: { [feature: string]: ITabDef[] } = {
     { key: 'homonyms', name: '같은 이름 선생님' },
     { key: 'polls', name: '모든 투표' },
     { key: 'files', name: '파일·연결' },
+    { key: 'newYear', name: '새 학년도 바꾸기' },
     { key: 'auto', name: '알림·자동화' },
     { key: 'log', name: '사용 기록' },
     { key: 'home', name: '처음 화면 공지' },

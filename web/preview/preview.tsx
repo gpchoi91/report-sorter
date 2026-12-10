@@ -22,7 +22,7 @@ document.body.style.background = dark ? '#1f1f1f' : '#f5f5f5';
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     if (url.indexOf('graph.microsoft.com') < 0) return real(input, init);
-    return route(url, (init && init.method) || 'GET', roster, q);
+    return route(url, (init && init.method) || 'GET', roster, q, init && init.body);
   };
   const graph = new Graph({ getToken: async () => 'preview' });
   createRoot(document.getElementById('root')!).render(
