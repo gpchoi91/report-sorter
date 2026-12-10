@@ -13,7 +13,8 @@ import { userGet, userSet } from '../services/store';
 import { IMeal, INeisEvent, hasNeis, loadMeals } from '../services/neis';
 import { IStoredCal, hasCalendar, loadCalendarEvents, storedCalLoader } from '../services/schoolCal';
 import { readJson } from '../services/store';
-import { ITrainState, TrainingStore, dday, isTarget, needsAction, statusOf } from '../services/training';
+import { ITrainState, TrainingStore, dday, isTarget, needsAction, startedBy, statusOf } from '../services/training';
+import { isoDate } from '../services/dates';
 import { currentSchoolYear } from '../services/classify';
 
 /** 처음 화면 맨 위 카드: 오늘(주말이면 다음 월요일) 내 수업·바뀐 수업·내 당번 */
@@ -134,7 +135,7 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
           const all = ts.length ? ts.map((t) => t.email) : undefined;
           put(setCerts)({
             st: 'ok',
-            v: r.items.filter((x) => x.t.required && !x.t.closed && isTarget(x.t, me, all) && needsAction(statusOf(x, me))).sort((a, b) => (a.t.end < b.t.end ? -1 : 1))
+            v: r.items.filter((x) => x.t.required && !x.t.closed && startedBy(x.t, isoDate()) && isTarget(x.t, me, all) && needsAction(statusOf(x, me))).sort((a, b) => (a.t.end < b.t.end ? -1 : 1))
           });
         })
         .catch(() => put(setCerts)({ st: 'error' }));

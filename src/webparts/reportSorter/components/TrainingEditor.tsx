@@ -11,7 +11,7 @@ import { audit } from '../services/audit';
 import { dueLabel } from '../services/circular';
 
 import { featureState } from '../services/config';
-import { ITrainDept, ITrainPerson, ITrainState, ITraining, TITLE_MAX, checkTraining, isGone, isTarget, newTrainingId, nextNo, remindDays, statusOf, trainingHtml } from '../services/training';
+import { ITrainDept, ITrainPerson, ITrainState, ITraining, TITLE_MAX, checkTraining, endOutsideYear, isGone, isTarget, newTrainingId, nextNo, remindDays, statusOf, trainingHtml } from '../services/training';
 
 import { RecipientPicker, useSavedGroups } from './RecipientPicker';
 import { useSubjects } from './useSubjects';
@@ -30,14 +30,17 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
   const [deptId, setDeptId] = React.useState(orig ? orig.deptId : p.dept);
   const [title, setTitle] = React.useState(orig ? orig.title : '');
   const [required, setRequired] = React.useState(orig ? orig.required : true);
-  const [start, setStart] = React.useState(orig ? orig.start || '' : ctx.today);
+  const [start, setStart] = React.useState(orig ? orig.start || '' : ctx.today < `${ctx.year}-03-01` ? `${ctx.year}-03-01` : ctx.today);
   const [end, setEnd] = React.useState(orig ? orig.end : '');
+  // 고칠 때는 연수 자신의 학년도, 새로 등록할 때는 지금 보는 학년도
+  const tYear = orig && orig.year ? orig.year : ctx.year;
   const [desc, setDesc] = React.useState(orig ? orig.desc || '' : '');
   const [link, setLink] = React.useState(orig ? orig.link || '' : '');
   const [target, setTarget] = React.useState<'all' | 'pick'>(orig ? orig.target : 'all');
   const [picked, setPicked] = React.useState<string[]>(() => (orig && orig.people ? orig.people.map((x) => x.id) : []));
   const [files, setFiles] = React.useState<File[]>([]);
-  const [notify, setNotify] = React.useState(!p.orig);
+  // 다음 학년도로 미리 등록할 때는 안내 채팅을 기본으로 끈다(3월에 명단이 바뀌므로 그때 보내도록)
+  const [notify, setNotify] = React.useState(!p.orig && !(ctx.today < `${ctx.year}-03-01`));
   const [remind, setRemind] = React.useState(p.orig ? !!(p.orig.remindDates && p.orig.remindDates.length) : true);
   const [busy, setBusy] = React.useState(false);
   const [step, setStep] = React.useState<{ text: string; pct?: number } | undefined>();
@@ -63,7 +66,8 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
   const noList = !ctx.teachers || !!ctx.teachersErr;
   const draft = { deptId, title: title.trim(), end, start: start || undefined, target, people, link: link.trim() || undefined };
   const problem = checkTraining(draft, ctx.today);
-  const days = remindDays(end, ctx.today);
+  // 시작일 전 날짜에는 독촉을 걸지 않는다(화면에 보이는 날 = 실제로 거는 날)
+  const days = remindDays(end, ctx.today).filter((d) => !start || d >= start);
 
   /** 대상 선생님(채팅에 씀) */
   const audience = (s: ITrainState): IRow[] =>
@@ -165,7 +169,7 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
         setStep({ text: '남은 예약 독촉 지우는 중...' });
         await ctx.reminders.clear(s.t.id, oldDays.filter((d) => d >= ctx.today)).catch(() => notes.push('남은 예약 독촉을 다 지우지 못했습니다.'));
       }
-      const redo = !s.t.closed && (!orig || !sameTarget || orig.end !== s.t.end || JSON.stringify(oldDays) !== JSON.stringify(want) || orig.title !== s.t.title);
+      const redo = !s.t.closed && (!orig || !sameTarget || orig.end !== s.t.end || (orig.start || '') !== (s.t.start || '') || JSON.stringify(oldDays) !== JSON.stringify(want) || orig.title !== s.t.title);
       let reserved = 0;
       if (redo) {
         if (oldDays.some((d) => d >= ctx.today)) {
@@ -181,7 +185,12 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
           reserved = r.ok;
           if (r.failed) notes.push(`예약 독촉 ${r.failed}건을 걸지 못했습니다.`);
         }
-      } else reserved = want.length && !s.t.closed ? 1 : 0;
+      } else if (want.length && !s.t.closed) {
+        // 바뀐 것이 없어도 명단이 바뀌었을 수 있다(3월 전입 등): 아직 안 걸린 분만 채운다(이미 걸린 독촉은 armReminders가 건너뜀)
+        const r = await armReminders(ctx, s.t, todoRows(ctx, s), want, (n, total) => setStep({ text: `예약 독촉 확인 중 (${n}/${total})`, pct: n / total }));
+        if (r.failed) notes.push(`예약 독촉 ${r.failed}건을 걸지 못했습니다.`);
+        reserved = 1;
+      }
       ctx.update(s);
       // 안내 채팅
       let sent = 0;
@@ -238,6 +247,12 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
       {notAll && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 10 } }}>
           선생님들이 아직 이 기능을 열 수 없습니다({featureMode === 'managers' ? '관리자·담당자만' : '관리자만'}). ⚙️ 관리 › 기능 켜기·끄기에서 &apos;모두 사용&apos;으로 바꾼 뒤 안내를 보내 주세요.
+        </MessageBar>
+      )}
+      {!p.orig && !ctx.thisYear && (
+        <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginBottom: 10 } }}>
+          {ctx.year}학년도 연수로 등록합니다. 연수증 폴더는 &apos;{ctx.year}학년도&apos; 아래에 만들어지고, 번호도 {ctx.year}학년도 안에서 1번부터 붙습니다.
+          {ctx.today < `${ctx.year}-03-01` && ' 대상 선생님은 지금 명단으로 정해지니, 3월에 명단이 바뀌면 연수를 열어 대상과 독촉을 다시 확인해 주세요.'}
         </MessageBar>
       )}
       {noList && (
@@ -325,6 +340,12 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
           </label>
         </div>
         {end && end < ctx.today && <p className={styles.circWarn}>마감일이 이미 지났습니다.</p>}
+        {end && endOutsideYear(end, tYear) && (
+          <p className={styles.circWarn}>
+            마감일이 {tYear}학년도({tYear}년 3월 ~ {tYear + 1}년 2월) 밖입니다.
+            {orig ? ' 이 연수의 학년도는 바뀌지 않으니 마감일을 다시 확인해 주세요.' : ' 다른 학년도 연수라면 이 창을 닫고 맨 위에서 학년도를 바꾼 뒤 등록해 주세요.'}
+          </p>
+        )}
         <TextField label="설명(선택)" multiline rows={3} autoAdjustHeight value={desc} maxLength={1000} onChange={(_, v) => setDesc(v || '')} disabled={busy} placeholder="연수 듣는 방법, 이수 시간 등" />
         <TextField label="연수 주소(선택)" value={link} onChange={(_, v) => setLink(v || '')} disabled={busy} placeholder="https://…" />
         <div>

@@ -497,9 +497,12 @@ describe('표와 예약 독촉 걸기', () => {
 
   it('T44 쓰기: 마감한 연수·지지난 학년도는 막고, 지난 학년도는 받는다(3월 초 늦은 제출)', () => {
     const y = currentSchoolYear();
-    expect(writable({ year: y } as never, T({ closed: true }))).toBe(false);
-    expect(writable({ year: y - 1 } as never, T())).toBe(true);
-    expect(writable({ year: y - 2 } as never, T())).toBe(false);
+    expect(writable({ year: y } as never, T({ year: y, closed: true }))).toBe(false);
+    expect(writable({ year: y - 1 } as never, T({ year: y - 1 }))).toBe(true);
+    expect(writable({ year: y - 2 } as never, T({ year: y - 2 }))).toBe(false);
+    // 연수 자신의 학년도로 본다: 올해 화면에 함께 보이는 지지난 학년도 연수는 막고, 다음 학년도 연수는 받는다
+    expect(writable({ year: y } as never, T({ year: y - 2 }))).toBe(false);
+    expect(writable({ year: y } as never, T({ year: y + 1 }))).toBe(true);
   });
 });
 

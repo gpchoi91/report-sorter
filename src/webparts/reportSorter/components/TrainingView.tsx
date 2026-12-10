@@ -10,7 +10,7 @@ import { isoDate } from '../services/dates';
 import { audit } from '../services/audit';
 import { dueLabel } from '../services/circular';
 import { homonymLinks } from '../services/names';
-import { CERT_EXTS, CERT_FILES_MAX, ISubmission, ITrainState, TrainingStore, certFileName, certLabel, checkCertFile, daysLeft, dday, extOf, isExempt, isGone, isLate, isOverdue, isTarget, myDepts, needsAction, statusOf, submittedAt } from '../services/training';
+import { CERT_EXTS, CERT_FILES_MAX, ISubmission, ITrainState, TrainingStore, certFileName, certLabel, checkCertFile, daysLeft, dday, extOf, isExempt, isGone, isLate, isOverdue, isTarget, myDepts, needsAction, startedBy, statusOf, submittedAt, yearChoices, yearKind } from '../services/training';
 import { TrainingReminders } from '../services/trainingRemind';
 import { Sheet } from './Sheet';
 import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab } from './Guide';
@@ -43,6 +43,7 @@ export function TrainingView(props: IProps): React.ReactElement {
   const firstTab = useFirstTab('training', { manage: manager, depts: admin }) as Tab;
   const [tab, setTab] = React.useState<Tab>(firstTab);
   const seq = React.useRef(0);
+  const linkRef = React.useRef<string | undefined>(props.openId && props.openId.indexOf('req:') !== 0 ? props.openId : undefined);
 
   const load = React.useCallback(() => {
     // 학년도를 빨리 바꿔도 마지막 요청만 화면에 반영
@@ -51,8 +52,20 @@ export function TrainingView(props: IProps): React.ReactElement {
     setList(undefined);
     // 올해를 볼 때는 지난 학년도에 등록한 이번 학년도 마감 연수도 함께
     (year === thisYear ? store.listOpen(year) : store.list(year))
-      .then((r) => {
+      .then(async (r) => {
         if (n !== seq.current) return;
+        // 채팅 링크로 연 연수가 올해 목록에 없으면(지난 학년도에 마감한 연수 등) 지난 학년도에서 한 번 찾아 본다
+        const want = linkRef.current;
+        if (want && year === thisYear && !r.items.some((x) => x.t.id === want)) {
+          const prev = await store.listCached(thisYear - 1).catch(() => undefined);
+          if (n !== seq.current) return;
+          // eslint-disable-next-line require-atomic-updates
+          linkRef.current = undefined;
+          if (prev && prev.items.some((x) => x.t.id === want)) {
+            setYear(thisYear - 1);
+            return;
+          }
+        }
         setList(r.items);
         setFailed(r.failed);
       })
@@ -107,8 +120,10 @@ export function TrainingView(props: IProps): React.ReactElement {
     setSettings: props.onSettings
   };
   const allEmails = teachers && teachers.length ? teachers.map((t) => t.email) : undefined;
-  const todo = list.filter((s) => s.t.required && !s.t.closed && isTarget(s.t, myEmail, allEmails) && needsAction(statusOf(s, myEmail))).length;
-  const shownYears = years.indexOf(thisYear) >= 0 ? years : [thisYear].concat(years);
+  const todo = list.filter((s) => s.t.required && !s.t.closed && startedBy(s.t, ctx.today) && isTarget(s.t, myEmail, allEmails) && needsAction(statusOf(s, myEmail))).length;
+  // 다음 학년도(미리 등록)·올해·지난 학년도는 늘, 그 밖에는 연수가 있는 학년도만
+  const shownYears = yearChoices(thisYear, years);
+  const kind = yearKind(year, thisYear);
 
   return (
     <div>
@@ -118,15 +133,13 @@ export function TrainingView(props: IProps): React.ReactElement {
           <FeatureIntro feature="training" />
         </div>
         <div className={styles.detailBtns}>
-          {shownYears.length > 1 && (
-            <select className={styles.trSelect} value={year} onChange={(e) => setYear(Number(e.target.value))} aria-label="학년도">
-              {shownYears.map((y) => (
-                <option key={y} value={y}>
-                  {y}학년도
-                </option>
-              ))}
-            </select>
-          )}
+          <select className={styles.trSelect} value={year} onChange={(e) => setYear(Number(e.target.value))} aria-label="학년도" title="학년도를 고르면 그 학년도 연수와 연수증 폴더를 봅니다">
+            {shownYears.map((y) => (
+              <option key={y} value={y}>
+                {y}학년도{y === thisYear ? '(올해)' : y > thisYear ? '(다음)' : ''}
+              </option>
+            ))}
+          </select>
           <button type="button" className={styles.pillBtn} onClick={load} aria-label="새로 고침" title="새로 고침">
             🔄<span className={styles.trHidePhone}> 새로 고침</span>
           </button>
@@ -141,9 +154,12 @@ export function TrainingView(props: IProps): React.ReactElement {
         suffix={{ mine: todo ? ` (${todo})` : '' }}
         headersOnly
       />
-      {!ctx.thisYear && (
-        <MessageBar messageBarType={MessageBarType.info} styles={{ root: { marginTop: 10 } }}>
-          {year}학년도 연수를 보고 있습니다. {manageable(ctx) ? '마감하지 않은 연수는 계속 내고 확인할 수 있습니다.' : '지난 학년도는 보기만 할 수 있습니다.'}
+      {kind !== 'now' && (
+        <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginTop: 10 } }}>
+          {kind === 'next'
+            ? `다음 학년도(${year}학년도) 연수를 보고 있습니다. ${manager ? `여기서 등록한 연수는 연수증 폴더 '${year}학년도' 아래에 따로 만들어집니다.` : '시작일이 되면 연수증을 낼 수 있습니다.'}`
+            : `${year}학년도 연수를 보고 있습니다. ${manageable(ctx) ? (manager ? '마감하지 않은 연수는 계속 내고 확인할 수 있습니다.' : '마감하지 않은 연수는 계속 낼 수 있습니다.') : '지난 학년도라 보기만 할 수 있습니다.'}`}{' '}
+          <Link onClick={() => setYear(thisYear)}>올해({thisYear}학년도)로 돌아가기</Link>
         </MessageBar>
       )}
       {teachersErr && (
@@ -185,7 +201,7 @@ function MineTab({ ctx, openId, onOpened }: { ctx: ICtx; openId?: string; onOpen
   const sortFn = (a: ITrainState, b: ITrainState): number => rank(a) - rank(b) || (a.t.end < b.t.end ? -1 : a.t.end > b.t.end ? 1 : 0);
   const mine = ctx.list.filter(mineOf).sort(sortFn);
   const rest = ctx.list.filter(otherOf).sort(sortFn);
-  const reqTodo = mine.filter((s) => s.t.required && !s.t.closed && needsAction(statusOf(s, ctx.myEmail))).length;
+  const reqTodo = mine.filter((s) => s.t.required && !s.t.closed && startedBy(s.t, ctx.today) && needsAction(statusOf(s, ctx.myEmail))).length;
   const cur = ctx.list.find((s) => s.t.id === open);
   // 바로가기로 연 연수를 찾지 못하면 한 줄
   const missingLink = !!openId && open === openId && !cur;
@@ -217,6 +233,7 @@ function MineTab({ ctx, openId, onOpened }: { ctx: ICtx; openId?: string; onOpen
                       {s.t.no}. {s.t.title}
                     </b>
                     {s.t.closed && <span className={styles.trTag}>마감</span>}
+                    {s.t.year !== ctx.year && <span className={styles.trTag}>{s.t.year}학년도</span>}
                   </div>
                   <div className={styles.muted}>{deptNameOf(ctx, s.t)}</div>
                 </td>
@@ -543,8 +560,4 @@ function SubmitSheet({ ctx, s, onClose }: { ctx: ICtx; s: ITrainState; onClose: 
   );
 }
 
-// 다른 화면(처음 화면 등)에서 쓰는 '아직 낼 필수 연수' 세기
-export function requiredTodo(list: ITrainState[], email: string, allEmails?: string[]): ITrainState[] {
-  return list.filter((s) => s.t.required && !s.t.closed && isTarget(s.t, email, allEmails) && needsAction(statusOf(s, email)));
-}
 

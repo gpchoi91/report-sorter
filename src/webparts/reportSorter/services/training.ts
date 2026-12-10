@@ -318,6 +318,38 @@ export function remindTargets<T extends { email: string }>(s: ITrainState, rows:
 
 // ---------------------------------------------------------------- 이름
 
+/**
+ * 연수증 제출에서 고를 수 있는 학년도: 다음 학년도(미리 등록)·올해·지난 학년도 + 연수가 있는 학년도. 최근 것부터, 겹치지 않게
+ */
+export function yearChoices(thisYear: number, existing: number[]): number[] {
+  // 숫자 꼴 글자('2026')도 받고, 올해 값이 망가졌으면 있는 학년도만 보인다(빈 선택 상자가 되지 않게)
+  const toYear = (v: unknown): number => (typeof v === 'number' || (typeof v === 'string' && /^\s*\d{4}\s*$/.test(v)) ? Number(v) : NaN);
+  const now = toYear(thisYear);
+  const ok = isFinite(now) && Math.floor(now) === now;
+  const out: number[] = [];
+  (ok ? [now + 1, now, now - 1] : []).concat(Array.isArray(existing) ? existing.map(toYear) : []).forEach((y) => {
+    if (isFinite(y) && Math.floor(y) === y && y >= 2000 && y <= (ok ? now + 1 : 9999) && out.indexOf(y) < 0) out.push(y);
+  });
+  return out.sort((a, b) => b - a);
+}
+
+/** 처음 화면·탭 건수에 셀 할 일인지: 시작일이 아직 안 된 연수(다음 학년도로 미리 등록한 것 등)는 빼고 목록에서만 보인다.
+ *  시작일이 비었으면 그 연수 학년도의 3월 1일부터 할 일로 센다 */
+export function startedBy(t: Pick<ITraining, 'start'> & { year?: number }, today: string): boolean {
+  const from = t.start || (typeof t.year === 'number' && isFinite(t.year) ? `${t.year}-03-01` : '');
+  return !from || from <= today;
+}
+
+/** 마감일이 그 학년도(3월 1일 ~ 다음 해 2월 말) 밖인지 */
+export function endOutsideYear(end: string, year: number): boolean {
+  return !!end && (end < `${year}-03-01` || end >= `${year + 1}-03-01`);
+}
+
+/** 학년도 종류: next = 다음 학년도(미리 등록), now = 올해, past = 지난 학년도 */
+export function yearKind(year: number, thisYear: number): 'next' | 'now' | 'past' {
+  return year > thisYear ? 'next' : year === thisYear ? 'now' : 'past';
+}
+
 /** 연수 번호(폴더 이름): 시각 + 계정 앞부분. 이름순 = 시간순 */
 export function newTrainingId(email: string, now: Date = new Date()): string {
   const p = (n: number): string => String(n).padStart(2, '0');
@@ -520,6 +552,8 @@ const arr = <X>(v: X[] | undefined): X[] => (Array.isArray(v) ? v.filter((x) => 
 export function cleanTraining(t: ITraining): ITraining {
   return {
     ...t,
+    // 학년도가 글자('2026')로 적혀 있어도 숫자로(화면의 '다른 학년도' 표시·번호 세기가 맞게)
+    year: Number(t.year) || t.year,
     no: numNo(t.no) || 1,
     end: typeof t.end === 'string' ? t.end : '',
     target: t.target === 'pick' ? 'pick' : 'all',
@@ -567,8 +601,11 @@ export class TrainingStore {
     return `${TRAIN_DIR}/${year}학년도`;
   }
 
-  /** 한 연수 폴더 읽기 */
-  public async read(folder: IDriveItem): Promise<ITrainState | undefined> {
+  /**
+   * 한 연수 폴더 읽기. year = 이 폴더가 들어 있는 학년도: 연수.json의 학년도가 비었거나 글자이거나
+   * 다른 학년도에서 옮겨 온 것이면 폴더의 학년도로 맞춘다(쓰기가 다른 학년도 폴더로 가지 않게)
+   */
+  public async read(folder: IDriveItem, year?: number): Promise<ITrainState | undefined> {
     const kids = await this.graph.listChildren(this.loc.driveId, folder.id);
     const meta = kids.find((k) => k.name === META);
     if (!meta) return undefined;
@@ -593,7 +630,8 @@ export class TrainingStore {
       const r = markOf(REDO_PREFIX, k.name);
       if (r) redos.push({ email: r, at });
     }
-    return { t: cleanTraining(t), subs, oks, redos, folderItemId: folder.id };
+    const clean = cleanTraining(t);
+    return { t: year !== undefined && isFinite(year) ? { ...clean, year } : clean, subs, oks, redos, folderItemId: folder.id };
   }
 
   private cacheKey(year: number): string {
@@ -613,16 +651,21 @@ export class TrainingStore {
   }
 
   /**
-   * 이 학년도 연수 + 지난 학년도에 등록했지만 마감이 이 학년도(3월 1일 이후)이고 마감하지 않은 연수.
-   * 2월에 등록한 신학기 연수가 3월에 '내 연수'·처음 화면에서 사라지지 않게
+   * 이 학년도 연수 + 지난 학년도에 등록했지만 마감이 이 학년도(3월 1일 이후)이고 마감하지 않은 연수
+   * + 다음 학년도로 미리 등록한 마감하지 않은 연수.
+   * 2월에 등록한 신학기 연수가 3월에 '내 연수'·처음 화면에서 사라지지 않고, 미리 등록한 연수도 바로 보이게
    */
   public async listOpen(year: number, cached: boolean = false): Promise<{ items: ITrainState[]; failed: number }> {
     const get = (y: number): Promise<{ items: ITrainState[]; failed: number }> => (cached ? this.listCached(y) : this.list(y));
-    // 지난 학년도는 몇 분 안에 읽은 것이 있으면 그대로(올해 화면을 새로 고칠 때마다 다시 읽지 않게). 못 읽으면 1건 실패로 센다
-    const [a, b] = await Promise.all([get(year), this.listCached(year - 1).catch(() => ({ items: [] as ITrainState[], failed: 1 }))]);
+    // 앞뒤 학년도는 몇 분 안에 읽은 것이 있으면 그대로(올해 화면을 새로 고칠 때마다 다시 읽지 않게). 못 읽으면 1건 실패로 센다
+    const side = (y: number): Promise<{ items: ITrainState[]; failed: number }> => this.listCached(y).catch(() => ({ items: [] as ITrainState[], failed: 1 }));
+    const [a, b, c] = await Promise.all([get(year), side(year - 1), side(year + 1)]);
     const from = `${year}-03-01`;
-    const carry = b.items.filter((x) => !x.t.closed && x.t.end >= from && !a.items.some((y) => y.t.id === x.t.id));
-    return { items: a.items.concat(carry), failed: a.failed + (b.items.length ? 0 : b.failed) };
+    const has = (id: string, l: ITrainState[]): boolean => l.some((y) => y.t.id === id);
+    const carry = b.items.filter((x) => !x.t.closed && x.t.end >= from && !has(x.t.id, a.items));
+    const ahead = c.items.filter((x) => !x.t.closed && !has(x.t.id, a.items) && !has(x.t.id, carry));
+    const sideFailed = (r: { items: ITrainState[]; failed: number }): number => (r.items.length ? 0 : r.failed);
+    return { items: a.items.concat(carry, ahead), failed: a.failed + sideFailed(b) + sideFailed(c) };
   }
 
   /** 이 학년도 연수 모두. failed = 읽지 못한 연수 수 */
@@ -642,7 +685,7 @@ export class TrainingStore {
     const fs = (await this.graph.listChildren(this.loc.driveId, root.id)).filter((x) => !!x.folder);
     let failed = 0;
     const read = await pool(fs, 6, (f) =>
-      this.read(f).catch(() => {
+      this.read(f, year).catch(() => {
         failed++;
         return undefined;
       })
@@ -664,7 +707,7 @@ export class TrainingStore {
 
   public async reload(t: Pick<ITraining, 'id' | 'year'>): Promise<ITrainState | undefined> {
     const f = await this.item(`${this.yearDir(t.year)}/${t.id}`);
-    return f ? this.read(f) : undefined;
+    return f ? this.read(f, Number(t.year)) : undefined;
   }
 
   /** 연수증 폴더 만들기(있으면 그대로). 폴더 id·주소를 돌려준다 */
