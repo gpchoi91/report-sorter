@@ -89,7 +89,7 @@ function trainingRoute(u: string): Response | undefined {
     });
   const meta = /\/items\/(tr-\d)-meta\/content/.exec(u);
   if (meta) return json(TRAININGS.find((t) => t.id === meta[1]));
-  if (/\/items\/[^/:]+:\/연수\/담당자 요청/.test(u)) return json({ error: { code: 'itemNotFound', message: 'not found' } }, 404);
+  if (/\/items\/[^/:]+:\/(연수\/)?담당자 요청/.test(u)) return json({ error: { code: "itemNotFound", message: "not found" } }, 404);
   return undefined;
 }
 
