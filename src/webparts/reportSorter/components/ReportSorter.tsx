@@ -25,6 +25,7 @@ import { LookupView } from './LookupView';
 import { SendChatView } from './SendChatView';
 import { pollIdFromArg } from '../services/poll';
 import { isSub, parentOf, subTabState } from '../services/subFeatures';
+import { belongsTo, SINGLE_APPS, singleLink } from '../services/singleApp';
 import { ScheduleView } from './ScheduleView';
 import { ClassChangeView } from './ClassChangeView';
 import { EnrollmentView } from './EnrollmentView';
@@ -242,7 +243,7 @@ const narrowScreen = (): boolean => {
 export const ROLE_KEY = 'reportSorter.role';
 
 /** 한 기능 화면에서 예상 못 한 오류가 나도 앱 전체가 하얗게 멈추지 않게 */
-class ViewBoundary extends React.Component<{ onHome: () => void; children?: React.ReactNode }, { error?: string }> {
+class ViewBoundary extends React.Component<{ onHome?: () => void; children?: React.ReactNode }, { error?: string }> {
   public state: { error?: string } = {};
   public static getDerivedStateFromError(e: Error): { error: string } {
     return { error: (e && e.message) || String(e) };
@@ -259,9 +260,11 @@ class ViewBoundary extends React.Component<{ onHome: () => void; children?: Reac
           <button type="button" className={styles.folderBtn} onClick={() => this.setState({ error: undefined })}>
             🔄 다시 열기
           </button>
-          <button type="button" className={styles.folderBtn} onClick={this.props.onHome}>
-            ← 처음 화면
-          </button>
+          {this.props.onHome && (
+            <button type="button" className={styles.folderBtn} onClick={this.props.onHome}>
+              ← 처음 화면
+            </button>
+          )}
         </div>
       </div>
     );
@@ -273,7 +276,9 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const [error, setError] = React.useState<string | undefined>();
   // 바로가기: 'circular:회람번호'처럼 기능 뒤에 열 항목이 붙을 수 있다
   // 'chat:poll:번호'처럼 뒤에 ':'가 더 있을 수 있어 첫 ':'에서만 나눈다
-  const linkRaw = props.initialFeature || '';
+  // 「채팅 보내기」처럼 기능 하나만 여는 전용 앱: 그 기능의 바로가기만 따르고 나머지는 버린다
+  const only = props.only;
+  const linkRaw = singleLink(only, props.initialFeature || '');
   const linkCut = linkRaw.indexOf(':');
   const linkFeature = linkCut >= 0 ? linkRaw.slice(0, linkCut) : linkRaw;
   const linkArg = linkCut >= 0 ? linkRaw.slice(linkCut + 1) : '';
@@ -282,6 +287,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     linkFeature && linkFeature !== 'today' && !FEATURES.some((f) => f.key === linkFeature) ? '링크의 기능을 찾지 못해 처음 화면을 열었습니다.' : undefined
   );
   const [role, setRole] = React.useState<Role | undefined>(() => {
+    // 전용 앱은 늘 그 기능(처음 화면 없음)
+    if (only) return only;
     // 채널 알림의 바로가기로 열면 그 기능으로 바로 간다(탭으로 옮긴 기능은 부모 기능으로)
     if (linkFeature && isSub(linkFeature)) return parentOf(linkFeature) as Role;
     if (linkFeature && FEATURES.some((f) => f.key === linkFeature)) return linkFeature as Role;
@@ -336,6 +343,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   // 오늘 한눈에 아침 채팅: 하루 처음 앱을 연 사람이 신청한 분들 것을 앞으로 평일 5일치 맞춰 둔다
   React.useEffect(() => {
     if (!data) return;
+    // 전용 앱은 아침 채팅의 '오늘 한눈에' 바로가기를 만들 수 없어(그 앱에는 처음 화면이 없음) 맞추기를 편의 기능 앱에 맡긴다
+    if (only) return;
     dailyDigestRefresh({ graph: props.graph, config: props.config, data, link: featureLink(props.appLink, 'today') }).catch(() => undefined);
   }, [dataReady]);
   // 지도 당번 선생님: 하루 처음 연 관리자·담당자가 그룹 명단을 각 지도 엑셀 '선생님' 시트에 맞춘다(다를 때만).
@@ -404,12 +413,15 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   };
 
   const choose = (pick: Role | undefined): void => {
+    // 전용 앱은 처음 화면·다른 기능으로 가지 않는다(못 여는 경우는 화면에 안내 카드)
+    if (only && !(pick && belongsTo(only, pick))) return;
     setArrangingRaw(false);
     // 탭으로 옮긴 기능은 부모 기능의 그 탭으로
     const sub = pick && isSub(pick) ? pick : undefined;
     setSubTab(sub ? { key: sub, n: Date.now() } : undefined);
     const r = sub ? (parentOf(sub) as Role) : pick;
     setRole(r);
+    if (only) return;
     try {
       if (r) sessionStorage.setItem(ROLE_KEY, r);
       else sessionStorage.removeItem(ROLE_KEY);
@@ -579,7 +591,9 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     }
     const sf = FEATURES.find((x) => x.key === subTab.key);
     setLinkNote(`‘${sf ? sf.title : subTab.key}’은(는) 지금 열 수 없는 기능입니다.`);
-    choose(undefined);
+    // 전용 앱은 처음 화면이 없으니 그 기능 첫 탭을 열고 위에 안내
+    if (only) setSubTab(undefined);
+    else choose(undefined);
   }, [data, feature, subTab]);
 
   const guideCtx = {
@@ -594,7 +608,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
       }
       return features.some((f) => f.key === key) && (!!role || myHidden.indexOf(key) < 0);
     },
-    link: (key: string): string | undefined => (FEATURES.some((f) => f.key === key) ? featureLink(props.appLink, key) : undefined),
+    // 전용 앱의 바로가기는 그 앱을 가리키므로 그 앱이 여는 기능만 링크를 만든다
+    link: (key: string): string | undefined => (FEATURES.some((f) => f.key === key) && (!only || belongsTo(only, key)) ? featureLink(props.appLink, key) : undefined),
     color: (key: string): string | undefined => {
       const f = FEATURES.find((x) => x.key === key);
       return f && f.color;
@@ -608,6 +623,20 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
       <GuideContext.Provider value={guideCtx}>
       <div className={`${styles.app} ${props.isDarkTheme ? styles.dark : ''}`}>
         <header className={styles.banner}>
+          {only ? (
+            // 전용 앱: 처음 화면이 없으므로 누르는 단추가 아니라 이름표
+            <div className={styles.brand} style={{ cursor: 'default' }}>
+              <span className={styles.logo}>
+                <img src={LOGO_URI} alt="" />
+              </span>
+              <span>
+                <span className={styles.brandName}>
+                  {SINGLE_APPS[only].icon} {feature ? feature.title : SINGLE_APPS[only].title}
+                </span>
+                <span className={styles.brandSub}>{APP_NAME}</span>
+              </span>
+            </div>
+          ) : (
           <button type="button" className={styles.brand} onClick={() => choose(undefined)} title="처음 화면으로">
             <span className={styles.logo}>
               <img src={LOGO_URI} alt="" />
@@ -617,8 +646,9 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               <span className={styles.brandSub}>{feature ? `${feature.icon} ${feature.title}` : '선생님 업무를 조금 더 편하게'}</span>
             </span>
           </button>
+          )}
           <nav className={styles.nav}>
-            {feature && (
+            {feature && !only && (
               <button type="button" className={styles.navBtn} onClick={() => choose(undefined)} title="처음 화면으로">
                 ← 처음 화면
               </button>
@@ -949,8 +979,27 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             </div>
           </div>
         ) : (
-          <ViewBoundary key={role || 'home'} onHome={() => choose(undefined)}>
+          <ViewBoundary key={role || 'home'} onHome={only ? undefined : () => choose(undefined)}>
         <SchoolAccountsContext.Provider value={school}>
+        {/* 전용 앱: 처음 화면이 없으니 안내를 기능 화면 위(못 열면 안내 카드)에 보인다 */}
+        {only && data && linkNote && feature && (
+          <MessageBar messageBarType={MessageBarType.info} isMultiline onDismiss={() => setLinkNote(undefined)}>
+            {linkNote}
+          </MessageBar>
+        )}
+        {only && data && !feature && !FEATURES.some((f) => f.key === role && tileState(f) === 'checking') && (
+          <div className={styles.emptyCard}>
+            <div className={styles.emptyIcon}>🔒</div>
+            <h3>지금은 이 앱을 쓸 수 없습니다</h3>
+            <p>{linkNote || `‘${SINGLE_APPS[only].title}’은(는) 지금 열 수 없는 기능입니다.`}</p>
+            <p className={styles.muted}>다른 기능은 Teams의 ‘{APP_NAME}’ 앱에서 쓸 수 있습니다. 궁금한 점은 관리자에게 물어 주세요.</p>
+            <div className={styles.emptyBtns}>
+              <button type="button" className={styles.folderBtn} onClick={load}>
+                🔄 다시 불러오기
+              </button>
+            </div>
+          </div>
+        )}
         {data && feature && role === 'admin' && (
           <AdminView
             data={data}

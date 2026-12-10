@@ -36,6 +36,12 @@ SharePoint `문서/17. 학생보고서/{학년도}/{학년반(담임)}/{활동�
 - **되돌리기**: 같은 워크플로에 예전 버전(예: `v1.57.1`)을 넣어 실행.
 - 테스트용 Teams 앱 매니페스트: `teams/test-app/manifest.json`
 
+## 「채팅 보내기」 전용 Teams 앱 (1.85.0~)
+- 같은 웹 주소에 `?app=chat`을 붙이면 '선생님께 채팅 보내기' 화면만 엽니다(처음 화면·다른 기능 없음, `services/singleApp.ts`).
+- 매니페스트: 운영 `teams/chat-app/`(…/report-sorter/?app=chat), 테스트 `teams/chat-test-app/`(…/staging/?app=chat). 폴더 안 파일 3개를 zip으로 묶어 Teams 관리 센터에 올립니다.
+- 운영 배포(release.yml)를 하면 편의 기능 앱과 함께 바뀝니다. 이름·아이콘을 바꿀 때만 `version`을 올려 다시 올립니다.
+- 이 앱에서 보낸 투표·회람 바로가기는 이 앱을 엽니다. 아침 '오늘 한눈에' 채팅 맞추기는 편의 기능 앱에서만 합니다.
+
 ## 새 학년도 체크리스트·관리자 인수인계 문서 (1.77.0~)
 - 관리 › 새 학년도 체크리스트 화면과 '인수인계 문서 받기(Word)'는 `services/yearChecklist.ts`의 `YEAR_STEPS` 한 곳에서 만들어집니다.
 - **관리자가 다음 관리자에게 알려야 하는 기능(새 학년도에 할 일, 새 권한, 새 관리 탭·갈래)을 더하거나 바꾸면 `YEAR_STEPS`(권한이면 `EXTRA_SCOPES`)도 함께 고칩니다.**

@@ -1,6 +1,6 @@
 /**
  * 개발용 화면 미리보기: Graph 호출을 가짜 데이터로 돌려 로그인 없이 화면을 본다.
- * npm run web:dev 후 http://localhost:5173/preview/?dark=1&feature=upload
+ * npm run web:dev 후 http://localhost:5173/preview/?dark=1&feature=upload (채팅 보내기 전용 앱: ?app=chat)
  * (운영 빌드에는 들어가지 않는다: vite build는 web/index.html만 만든다)
  */
 import * as React from 'react';
@@ -10,6 +10,7 @@ import ReportSorter from '../../src/webparts/reportSorter/components/ReportSorte
 import { Graph } from '../../src/webparts/reportSorter/services/graph';
 import { DEFAULT_CONFIG } from '../../src/webparts/reportSorter/services/config';
 import { neisSchedule, rosterXlsx, route } from './mockGraph';
+import { singleAppOf } from '../../src/webparts/reportSorter/services/singleApp';
 
 initializeIcons();
 const q = new URLSearchParams(window.location.search);
@@ -27,7 +28,7 @@ document.body.style.background = dark ? '#1f1f1f' : '#f5f5f5';
   };
   const graph = new Graph({ getToken: async () => 'preview' });
   createRoot(document.getElementById('root')!).render(
-    <ReportSorter graph={graph} config={DEFAULT_CONFIG} isDarkTheme={dark} appLink="" initialFeature={q.get('feature') || undefined} />
+    <ReportSorter graph={graph} config={DEFAULT_CONFIG} isDarkTheme={dark} appLink="" initialFeature={q.get('feature') || undefined} only={singleAppOf(window.location.search)} />
   );
 })().catch((e) => {
   document.body.textContent = String(e);

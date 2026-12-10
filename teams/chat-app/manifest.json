@@ -1,0 +1,42 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/teams/v1.17/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.17",
+  "version": "1.0.0",
+  "id": "82a1a845-5efc-4df6-9e30-0f91958d9859",
+  "developer": {
+    "name": "대진고등학교",
+    "websiteUrl": "https://gpchoi91.github.io/report-sorter/?app=chat",
+    "privacyUrl": "https://gpchoi91.github.io/report-sorter/?app=chat",
+    "termsOfUseUrl": "https://gpchoi91.github.io/report-sorter/?app=chat"
+  },
+  "name": {
+    "short": "채팅 보내기",
+    "full": "선생님께 채팅 보내기 (대진고 편의 기능)"
+  },
+  "description": {
+    "short": "부서·담임·부장 묶음으로 골라 선생님께 1:1 채팅을 보냅니다",
+    "full": "대진고 편의 기능의 '선생님께 채팅 보내기'만 따로 연 앱입니다. 부서·담임·부장 묶음으로 선생님을 골라 메시지와 파일을 한 분씩 1:1 Teams 채팅으로 보내고, 1:1 대화·투표·모임 예약·회람 확인도 여기서 합니다."
+  },
+  "icons": {
+    "color": "color.png",
+    "outline": "outline.png"
+  },
+  "accentColor": "#2F5FC0",
+  "staticTabs": [
+    {
+      "entityId": "chatSend",
+      "name": "채팅 보내기",
+      "contentUrl": "https://gpchoi91.github.io/report-sorter/?app=chat",
+      "websiteUrl": "https://gpchoi91.github.io/report-sorter/?app=chat",
+      "scopes": [
+        "personal"
+      ]
+    }
+  ],
+  "permissions": [
+    "identity"
+  ],
+  "validDomains": [
+    "gpchoi91.github.io"
+  ]
+}

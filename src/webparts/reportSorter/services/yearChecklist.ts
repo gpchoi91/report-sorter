@@ -74,7 +74,7 @@ export const YEAR_STEPS: IYearStep[] = [
     id: 'ownership',
     group: 'prep',
     title: '앱 소유권·계정 넘기기',
-    what: '앱을 움직이는 계정과 소유권을 새 관리자에게 넘깁니다: 새 관리자에게 Entra 역할(전역 관리자 또는 사용자 관리자·권한 있는 역할 관리자) 주기와 떠나는 분 역할 회수, GitHub 저장소 협력자 추가, Entra 앱 등록 소유자, Teams 관리 센터의 앱(운영·테스트), SharePoint 사이트 소유자, Power Automate 흐름(예약 알림, 예전 학교 학사력 파일 저장 흐름이 남아 있다면) 공동 소유자, 학사력 공유 계정, NEIS 인증키를 발급받은 계정, 학생 대표 비밀번호(앱에 저장되지 않음).',
+    what: '앱을 움직이는 계정과 소유권을 새 관리자에게 넘깁니다: 새 관리자에게 Entra 역할(전역 관리자 또는 사용자 관리자·권한 있는 역할 관리자) 주기와 떠나는 분 역할 회수, GitHub 저장소 협력자 추가, Entra 앱 등록 소유자, Teams 관리 센터의 앱(대진고 편의 기능·채팅 보내기, 각 운영·테스트), SharePoint 사이트 소유자, Power Automate 흐름(예약 알림, 예전 학교 학사력 파일 저장 흐름이 남아 있다면) 공동 소유자, 학사력 공유 계정, NEIS 인증키를 발급받은 계정, 학생 대표 비밀번호(앱에 저장되지 않음).',
     where: '각 관리 센터(GitHub, Entra, Teams 관리 센터, SharePoint, Power Automate)',
     when: '관리자가 바뀔 때',
     perms: 'Entra·Teams 관리 센터는 전역 관리자(또는 해당 관리자 역할).',
@@ -393,6 +393,20 @@ export const YEAR_STEPS: IYearStep[] = [
     feature: 'rooms',
     featureTab: 'setup',
     optional: true
+  },
+  {
+    id: 'teamsApps',
+    group: 'finish',
+    title: 'Teams 앱 배포·왼쪽 고정 확인(편의 기능·채팅 보내기)',
+    what: '새로 오신 선생님 Teams 왼쪽에 「대진고 편의 기능」과 「채팅 보내기」 앱이 보이는지 확인합니다. 두 앱은 Teams 관리 센터의 설정 정책(전역)에서 모든 선생님께 설치·고정해 두었으므로, 새 계정도 하루쯤 지나면 저절로 생깁니다. 안 보이면 설정 정책과 앱 사용 대상(모든 사용자)을 확인합니다.',
+    where: 'Teams 관리 센터 › Teams 앱 › 앱 관리(사용 대상) / 설정 정책 › 전역(설치된 앱·고정된 앱)',
+    when: '3월 첫 주(새 선생님 계정을 만든 뒤)',
+    perms: 'Teams 관리자 또는 전역 관리자.',
+    cautions: [
+      '「채팅 보내기」는 편의 기능 앱의 채팅 보내기 화면만 여는 별도 앱입니다(같은 웹 주소에 ?app=chat). 새 버전을 운영에 올리면 두 앱이 함께 바뀌므로 앱 zip을 다시 올릴 필요는 없습니다.',
+      '앱 zip(매니페스트)은 저장소 teams/chat-app/(운영)·teams/chat-test-app/(테스트)에 있습니다. 이름·아이콘을 바꿀 때만 version을 올려 관리 센터에서 업데이트합니다.',
+      '설정 정책을 바꾸면 선생님 Teams에 반영되기까지 몇 시간~하루가 걸립니다.'
+    ]
   },
   {
     id: 'smoke',
