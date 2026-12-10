@@ -18,7 +18,7 @@ import { SINGLE_APP_IDS, SINGLE_APPS, singleAppOf } from '../src/webparts/report
 setAppEnv(import.meta.env.VITE_APP_ENV === 'test' ? 'test' : 'production');
 if (isTestEnv()) document.title = `[테스트] ${document.title}`;
 
-/** 기능 하나만 여는 전용 Teams 앱(?app=chat = 「채팅 보내기」 앱, teams/chat-app/manifest.json) */
+/** 기능 하나만 여는 전용 Teams 앱(?app=chat = 「선생님께 채팅」 앱, teams/chat-app/manifest.json) */
 const ONLY = singleAppOf(window.location.search);
 if (ONLY) document.title = document.title.replace(/^(\[테스트\] )?.*$/, `$1${SINGLE_APPS[ONLY].title}`);
 
@@ -104,7 +104,7 @@ function App(): React.ReactElement {
         const appId = teams.app.appId ? teams.app.appId.toString() : '';
         if (appId && teams.page.id) setAppLink(`https://teams.microsoft.com/l/entity/${appId}/${encodeURIComponent(teams.page.id)}`);
         // 전용 앱인데 Teams가 앱 id를 알려 주지 않으면(일부 모바일) 매니페스트 id로(teams/chat-app, teams/chat-test-app)
-        else if (ONLY) setAppLink(`https://teams.microsoft.com/l/entity/${isTestEnv() ? SINGLE_APP_IDS.test : SINGLE_APP_IDS.production}/chatSend`);
+        else if (ONLY) setAppLink(`https://teams.microsoft.com/l/entity/${isTestEnv() ? SINGLE_APP_IDS.test : SINGLE_APP_IDS.production}/${SINGLE_APPS[ONLY].entityId}`);
         try {
           app.registerOnThemeChangeHandler((t) => setDark(t !== 'default'));
         } catch {

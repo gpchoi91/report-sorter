@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import * as fs from 'fs';
 import * as path from 'path';
-import { belongsTo, SINGLE_APP_IDS, singleAppOf, singleLink } from './singleApp';
+import { belongsTo, SINGLE_APP_IDS, SINGLE_APPS, singleAppOf, singleLink } from './singleApp';
 import { featureLink } from './enrollment';
 
 describe('채팅 보내기 전용 앱(?app=chat)', () => {
@@ -77,7 +77,7 @@ describe('채팅 보내기 Teams 앱 매니페스트(teams/chat-app, teams/chat-
   test.each([
     ['chat-app', SINGLE_APP_IDS.production, false],
     ['chat-test-app', SINGLE_APP_IDS.test, true]
-  ])('%s', (dir, id, test) => {
+  ])('%s', (dir, id, isTest) => {
     const m = read(dir as string);
     expect(m.id).toBe(id);
     expect(m.name.short.length).toBeLessThanOrEqual(30);
@@ -86,11 +86,14 @@ describe('채팅 보내기 Teams 앱 매니페스트(teams/chat-app, teams/chat-
     expect(m.description.full.length).toBeLessThanOrEqual(4000);
     expect(m.accentColor).toMatch(/^#[0-9A-Fa-f]{6}$/);
     const tab = m.staticTabs[0];
-    expect(tab.entityId).toBe('chatSend');
+    expect(tab.entityId).toBe(SINGLE_APPS.chat.entityId);
     const u = new URL(tab.contentUrl);
     expect(m.validDomains).toContain(u.hostname);
     expect(singleAppOf(u.search)).toBe('chat');
-    expect(u.pathname.indexOf('/staging/') >= 0).toBe(test);
+    expect(u.pathname.indexOf('/staging/') >= 0).toBe(isTest);
+    expect(m.name.short.indexOf(SINGLE_APPS.chat.app)).toBe(0);
+    expect(tab.websiteUrl).toBe(tab.contentUrl);
+    expect(m.version).toMatch(/^\d+\.\d+\.\d+$/);
     expect(png(dir as string, m.icons.color)).toEqual({ w: 192, h: 192 });
     expect(png(dir as string, m.icons.outline)).toEqual({ w: 32, h: 32 });
     // zip에는 이 세 파일만(폴더째 묶거나 다른 파일이 섞이지 않게)

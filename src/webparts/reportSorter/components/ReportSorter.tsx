@@ -354,7 +354,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const schoolDone = school.status !== 'loading';
   React.useEffect(() => {
     if (!data || !schoolDone) return;
-    // (전용 앱에서도 돈다: 링크를 만들지 않고 다를 때만 쓰는 맞추기라 어느 앱에서 해도 같다)
+    // (전용 앱에서도 돈다: 아침 채팅과 달리 링크를 만들지 않고 다를 때만 쓰는 맞추기라 어느 앱에서 해도 같다)
     dailyPoolSync(props.graph, props.config, data, shortName(data.me.displayName), false, school).catch(() => undefined);
   }, [dataReady, schoolDone]);
 
@@ -667,7 +667,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 graph={props.graph}
                 config={props.config}
                 data={data}
-                appName={APP_NAME}
+                appName={only ? `${SINGLE_APPS[only].app}(${APP_NAME})` : APP_NAME}
                 feature={feature ? feature.title : only ? SINGLE_APPS[only].title : '처음 화면'}
               />
             )}
@@ -1001,7 +1001,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             {admin
               ? '(관리자에게만 보임) 학교 설정 파일이 손상됐거나 설정 폴더 링크를 열지 못해 기본 설정으로 열었습니다. 설정 저장은 막아 두었습니다. 대진고 편의 기능 앱의 ⚙️ 관리 › 파일 연결에서 설정 폴더를 확인해 주세요.'
               : '학교 설정을 읽지 못해 기본 설정으로 열었습니다. 일부 기능이 평소와 다르게 보일 수 있습니다. 관리자에게 알려 주세요.'}{' '}
-            <Link onClick={load}>다시 불러오기</Link>
+            {/* 다시 불러오기는 쓰던 채팅 내용을 지우므로 여기서는 안내만(앱을 다시 열면 다시 읽음) */}
+            나중에 앱을 다시 열면 다시 읽습니다.
           </MessageBar>
         )}
         {only && data && feature && notice && (
