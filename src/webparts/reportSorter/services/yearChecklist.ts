@@ -1,0 +1,574 @@
+/**
+ * 새 학년도 체크리스트 + 인수인계 문서(1.77.0)
+ *
+ * ⚠️ 이 파일의 YEAR_STEPS 하나가 관리 › '새 학년도 체크리스트' 화면과 '인수인계 문서(Word)'의 내용입니다.
+ *    관리자가 다음 관리자에게 알려야 하는 기능(새 학년도에 할 일, 필요한 권한, 주의점)을 더하거나 바꾸면
+ *    반드시 여기도 함께 고칩니다(사용자 요청 2026-12-11). id는 체크 기록의 열쇠이므로 한 번 정하면 바꾸지 않습니다.
+ *
+ * 체크 기록: 앱 설정 폴더 '새 학년도 체크리스트.json'
+ *   { v: 1, years: { "2027": { "<항목 id>": { state: 'done' | 'skip', by, email, at, note? } } } }
+ */
+
+/** 관리 화면 안으로 가는 길: tab = 관리 탭 key, part = '새 학년도·학생 자료' 안 갈래 key */
+export interface IAdminGo {
+  tab: string;
+  part?: string;
+}
+
+export interface IYearStep {
+  /** 기록 열쇠(바꾸지 않음) */
+  id: string;
+  /** 묶음(YEAR_GROUPS의 key) */
+  group: string;
+  title: string;
+  /** 무엇을 하나 */
+  what: string;
+  /** 앱 안 위치(사람이 읽는 글) */
+  where: string;
+  /** 관리 화면 안 바로 가기 */
+  go?: IAdminGo;
+  /** 다른 기능 화면 열기(기능 key) */
+  feature?: string;
+  /** 그 기능 안 탭(관리자·담당자 전용 탭을 체크리스트가 다루는지 시험에서 확인) */
+  featureTab?: string;
+  /** 언제 */
+  when?: string;
+  /** 필요한 권한·역할 */
+  perms?: string;
+  /** 주의점 */
+  cautions?: string[];
+  /**
+   * 아직 만드는 중인 화면: 이 갈래(part)가 '새 학년도·학생 자료'에 생기면 바로 가기가 저절로 켜진다.
+   * 생기기 전에는 이 글(지금 할 수 있는 방법)을 보여 준다.
+   */
+  pendingNote?: string;
+  /** 해당 없을 수 있는 항목(‘해당 없음’ 단추를 보여 줌) */
+  optional?: boolean;
+}
+
+export const YEAR_GROUPS: { key: string; name: string; when: string }[] = [
+  { key: 'prep', name: '준비', when: '12월~2월 초' },
+  { key: 'people', name: '선생님·담당자', when: '2월(인사 발표 뒤)' },
+  { key: 'accounts', name: 'M365 계정', when: '2월 중순~말' },
+  { key: 'roster', name: '명단·수업·시간표', when: '2월 말~3월 첫 주' },
+  { key: 'calendar', name: '일정·알림', when: '2월 말~3월 첫 주' },
+  { key: 'finish', name: '마무리', when: '3월 첫 주' }
+];
+
+export const YEAR_STEPS: IYearStep[] = [
+  // ------------------------------------------------------------ 준비
+  {
+    id: 'handover',
+    group: 'prep',
+    title: '관리자 정하기와 인수인계',
+    what: '새 학년도 관리자를 관리자 목록에 넣고, 이 인수인계 문서를 내려받아 함께 읽습니다. 떠나는 관리자는 새 관리자가 들어온 것을 확인한 뒤 빠집니다.',
+    where: '⚙️ 관리 › 담당자·권한 › 관리자 › 바꾸기',
+    go: { tab: 'people' },
+    when: '12월~2월 초',
+    cautions: [
+      '관리자는 꼭 학교 계정 목록에서 골라 이메일이 있게 넣습니다(이메일 없는 이름은 관리자로 적용되지 않음).',
+      '관리자 목록이 비거나 설정 파일이 깨지면 소스 config.ts의 feedbackEmail(기본 관리자 계정)이 관리자가 됩니다. 그 계정 주인이 학교를 떠나면 소스에서 새 관리자 메일로 바꿔 다시 배포합니다.'
+    ]
+  },
+  {
+    id: 'ownership',
+    group: 'prep',
+    title: '앱 소유권·계정 넘기기',
+    what: '앱을 움직이는 계정과 소유권을 새 관리자에게 넘깁니다: 새 관리자에게 Entra 역할(전역 관리자 또는 사용자 관리자·권한 있는 역할 관리자) 주기와 떠나는 분 역할 회수, GitHub 저장소 협력자 추가, Entra 앱 등록 소유자, Teams 관리 센터의 앱(운영·테스트), SharePoint 사이트 소유자, Power Automate 흐름(예약 알림, 학교 학사력 파일 저장) 공동 소유자, 학사력 공유 계정, NEIS 인증키를 발급받은 계정, 학생 대표 비밀번호(앱에 저장되지 않음).',
+    where: '각 관리 센터(GitHub, Entra, Teams 관리 센터, SharePoint, Power Automate)',
+    when: '관리자가 바뀔 때',
+    perms: 'Entra·Teams 관리 센터는 전역 관리자(또는 해당 관리자 역할).',
+    cautions: [
+      '흐름과 저장소는 만든 사람 계정이 없어지면 함께 멈추거나 지워질 수 있습니다. 떠나기 전에 반드시 넘깁니다.',
+      'GitHub 저장소는 옮기지 말고 협력자를 더하는 것이 안전합니다. 옮기면 앱 주소(github.io)가 바뀌어 Teams 앱 매니페스트와 Entra 앱의 리디렉션 주소를 모두 고쳐야 합니다.', '학교를 떠나는 관리자의 계정을 지우기 전에 이 항목을 끝냅니다.'],
+    optional: true
+  },
+  {
+    id: 'scopes',
+    group: 'prep',
+    title: '앱 권한 점검',
+    what: '점검·정보 탭의 앱 권한 표에 ❌ 없음이 없는지 봅니다. 새 관리자 계정으로 한 번 열어 보는 것이 좋습니다.',
+    where: '⚙️ 관리 › 점검·정보',
+    go: { tab: 'check' },
+    perms: 'Entra 관리 센터 › 앱 등록 › 이 앱 › API 사용 권한에서 위임 권한 추가 후 ‘관리자 동의 허용’(전역 관리자).',
+    cautions: ['권한을 더한 뒤에는 Teams를 완전히 닫았다 다시 열어야 적용됩니다.']
+  },
+  {
+    id: 'files',
+    group: 'prep',
+    title: '파일 연결 확인(명단·시간표·학적변동)',
+    what: '학생·담임 명단 엑셀, 시간표 엑셀, 학적변동 엑셀이 제대로 연결되어 있는지 ‘연결 확인’으로 봅니다. 새 파일을 만들었다면 공유 링크를 새로 넣습니다.',
+    where: '⚙️ 관리 › 파일·연결',
+    go: { tab: 'files' },
+    cautions: ['보통은 같은 파일을 계속 쓰고, 내용만 ‘새 학년도 한 번에 바꾸기’로 바꿉니다. 파일을 새로 만들 필요는 없습니다.']
+  },
+
+  {
+    id: 'holidays',
+    group: 'prep',
+    title: '공휴일 표 확인(소스)',
+    what: '지도 당번 정하기가 쓰는 공휴일 표(소스 services/holidays.ts)에 새 학년도(3월~다음 해 2월) 공휴일·대체공휴일·선거일이 들어 있는지 봅니다. 없으면 개발을 맡은 분께 더해 달라고 합니다.',
+    where: '소스 services/holidays.ts(GitHub 저장소)',
+    when: '12월~2월 초',
+    cautions: ['학교만 쉬는 날(개교기념일 등)은 소스가 아니라 지도 당번 › 당번 정하기에서 담당자가 ‘없음’으로 고릅니다.']
+  },
+
+  // ------------------------------------------------------------ 선생님·담당자
+  {
+    id: 'teacherM365',
+    group: 'people',
+    title: '전입·전출 선생님 계정(만들기·라이선스·차단)',
+    what: '새로 오신 선생님 계정을 만들고 라이선스(교직원 A3)를 줍니다. 떠나신 선생님은 로그인을 막고, 맡았던 파일·팀 소유권을 다른 분께 넘긴 뒤 학교 방침대로 정리합니다.',
+    where: 'Microsoft 365 관리 센터 › 사용자',
+    perms: '사용자 관리자 이상 역할.',
+    cautions: ['선생님 명단·담임 이메일·담당자 지정이 모두 이 계정을 씁니다. 다른 일보다 먼저 합니다.', '떠나신 선생님이 맡던 담당자 역할이 있으면 ‘담당자 모두 새로 정하기’에서 함께 바꿉니다.']
+  },
+  {
+    id: 'teacherList',
+    group: 'people',
+    title: '선생님 명단(전입·전출 교사)',
+    what: '채팅 보내기·담당자 고르기에 나오는 선생님 명단에서 새로 오신 분을 더하고 떠나신 분을 뺍니다(그룹을 쓰면 그룹 구성원부터 고칩니다).',
+    where: '⚙️ 관리 › 선생님 명단',
+    go: { tab: 'teachers' }
+  },
+  {
+    id: 'teacherAccounts',
+    group: 'people',
+    title: '선생님 계정 정보 일괄 반영(부서·직책·내선·사무실)',
+    what: '새 업무 분장 엑셀을 올려 M365 계정의 부서·직책·내선·사무실을 한 번에 바꿉니다. 미리 보기로 지금 값과 비교한 뒤 반영하고, 잘못되면 되돌립니다.',
+    where: '⚙️ 관리 › 새 학년도·학생 자료 › 선생님 계정(M365)',
+    go: { tab: 'newYear', part: 'accounts' },
+    perms: '처음 실행 때 Graph 위임 권한 User.ReadWrite.All 동의(전역 관리자가 ‘조직을 대신하여 동의’). 실행하는 계정에 사용자 관리자 이상 역할.',
+    cautions: ['빈 칸은 그대로, ‘-’는 지우기입니다.', 'Teams 안에서 동의 창이 안 뜨면 PC 브라우저에서 앱을 열어 실행합니다.'],
+    pendingNote: '이 화면은 만드는 중입니다. 생기기 전에는 Microsoft 365 관리 센터 › 사용자에서 한 분씩 고칩니다.'
+  },
+  {
+    id: 'homonyms',
+    group: 'people',
+    title: '같은 이름 선생님 확인',
+    what: '새로 오신 선생님 중 이름이 같은 분이 있으면 시간표·명단의 괄호 이름과 계정을 연결합니다.',
+    where: '⚙️ 관리 › 같은 이름 선생님',
+    go: { tab: 'homonyms' },
+    optional: true
+  },
+  {
+    id: 'subjects',
+    group: 'people',
+    title: '교과·부서 묶음 고치기',
+    what: '받는 선생님 고르기의 교과별·부서별 묶음을 새 학년도 교과·업무 분장에 맞게 고칩니다.',
+    where: '⚙️ 관리 › 교과·부서 묶음',
+    go: { tab: 'subjects' }
+  },
+  {
+    id: 'trainingDepts',
+    group: 'people',
+    title: '연수증 제출 부서 정리',
+    what: '부서 이름이 바뀌었거나 없어진 부서가 있으면 연수증 제출의 부서·담당자 탭에서 고치거나 숨깁니다.',
+    where: '연수증 제출 › ⚙️ 부서·담당자',
+    feature: 'training',
+    featureTab: 'depts',
+    cautions: [
+      '3월 1일부터 연수증 제출 화면은 새 학년도 연수로 시작합니다. 지난 학년도 연수는 화면 위 학년도 고르기에서 봅니다.',
+      '마감하지 않은 지난 학년도 연수(2월 마감 등)는 새 학년도에도 계속 내고 확인할 수 있습니다. 다 받았으면 담당자에게 마감해 달라고 알립니다.'
+    ],
+    optional: true
+  },
+  {
+    id: 'managers',
+    group: 'people',
+    title: '담당자 모두 새로 정하기',
+    what: '관리자, 수업 변경·시험 감독 안내 담당자, 학적변동 입력 담당자, 지도 당번(경건반·중식·정문) 담당자, 부서별 연수 담당자를 새 업무 분장대로 바꿉니다. 바꾸지 않는 역할도 한 번씩 확인합니다.',
+    where: '⚙️ 관리 › 담당자·권한',
+    go: { tab: 'people' },
+    cautions: [
+      '아래 표에서 역할마다 ‘이 담당자로 확인’을 눌러야 끝납니다. 담당자를 바꾼 기록만으로는 확인으로 치지 않습니다.',
+      '새로 지정된 담당자에게는 Teams 채팅으로 알림이 갑니다.',
+      '연수 담당자에게는 새 학년도 연수를 다시 등록해야 한다고 알려 줍니다(연수는 학년도별로 따로 저장됩니다).'
+    ]
+  },
+  {
+    id: 'dutyPool',
+    group: 'people',
+    title: '지도 당번 선생님 명단',
+    what: '경건반·중식·정문 지도 당번을 맡을 선생님 명단을 새 학년도에 맞게 고칩니다.',
+    where: '⚙️ 관리 › 지도 당번 선생님',
+    go: { tab: 'dutyPool' }
+  },
+
+  // ------------------------------------------------------------ M365 계정
+  {
+    id: 'graduates',
+    group: 'accounts',
+    title: '졸업생 계정 정리',
+    what: '졸업생 계정을 학교 방침대로(일정 기간 뒤 로그인 차단·삭제, 라이선스 회수) 정리합니다. 학생 계정(M365) 화면이 졸업생을 3학년 반 그룹에서 빼고 목록으로 보여 주지만, 계정을 지우지는 않습니다.',
+    where: 'Microsoft 365 관리 센터 › 사용자',
+    cautions: ['신입생 라이선스가 모자라면 졸업생 라이선스를 먼저 회수합니다.', '지우기 전에 학생에게 OneDrive 자료를 옮기도록 미리 안내합니다. 지운 계정은 30일이 지나면 되살릴 수 없습니다.'],
+    optional: true
+  },
+
+  {
+    id: 'studentMove',
+    group: 'accounts',
+    title: '재학생 계정 학년 전환(반 그룹 이동·계정 주소 변경)',
+    what: '진급한 학생의 반 그룹(1-1~3-10)을 새 반으로 옮기고, 계정 주소를 새 학년도 학번으로 바꿉니다. 필요하면 대표 비밀번호로 초기화합니다.',
+    where: '⚙️ 관리 › 새 학년도·학생 자료 › 학생 계정(M365)',
+    go: { tab: 'newYear', part: 'students' },
+    perms: '실행 때 User.ReadWrite.All·GroupMember.ReadWrite.All·LicenseAssignment.ReadWrite.All·User-PasswordProfile.ReadWrite.All 동의(처음 한 번은 전역 관리자). 실행 계정에 사용자 관리자 이상 역할.',
+    cautions: [
+      '새 학년도 학생 명단에 \'지난 학번\' 또는 \'지난 계정\' 열을 넣으면 가장 정확합니다. 이름으로만 찾은 학생은 기본으로 바꾸지 않습니다.',
+      '한 명 먼저 바꿔 새 주소 로그인·옛 주소 메일을 확인한 뒤 모두 바꿉니다. 기록에서 되돌릴 수 있습니다(비밀번호 초기화는 되돌릴 수 없음).',
+      '계정 주소를 바꾸면 학생 OneDrive 주소가 바뀌어 예전 공유 링크가 끊기고, 기기·Authenticator는 새 주소로 다시 로그인해야 합니다. 반영에 몇 시간 걸립니다.',
+      '반 그룹이 Teams 팀이면 새 학생이 작년 게시물·과제를 보게 되니 새 학년도 팀을 만들어 고릅니다. 메일 그룹(배포 목록)은 앱에서 회원을 바꿀 수 없어 Exchange 관리 센터에서 고칩니다.',
+      'School Data Sync로 계정을 맞추는 학교는 이 화면을 쓰지 않습니다.',
+      '학생 계정을 먼저 바꾸고, 그다음 \'새 학년도 한 번에 바꾸기\'로 명단을 바꿉니다.'
+    ]
+  },
+  {
+    id: 'studentNew',
+    group: 'accounts',
+    title: '신입생 계정 만들기',
+    what: '신입생 명단으로 학생 계정(주소 {학년도2자리}_{학번5자리}@학교 도메인), 라이선스, 반 그룹을 한 번에 만듭니다. 처음 비밀번호는 학교 대표 비밀번호이고 첫 로그인 때 바꾸게 합니다.',
+    where: '⚙️ 관리 › 새 학년도·학생 자료 › 학생 계정(M365)',
+    go: { tab: 'newYear', part: 'students' },
+    perms: '재학생 계정 학년 전환과 같습니다.',
+    cautions: [
+      '재학생 전환과 같은 화면·같은 실행에서 함께 합니다. 한 명 먼저 만들어 보고 로그인되는지 확인한 뒤 나머지를 만듭니다.',
+      '대표 비밀번호는 앱에 저장되지 않으니 따로 안전하게 전달합니다. 주소는 학번으로 짐작할 수 있어 배부 직전(개학 전날·당일)에 만드는 것이 좋습니다.',
+      '남은 학생용 라이선스가 신입생 수보다 적으면 졸업생 라이선스를 먼저 회수합니다.',
+      '3월 전입생·추가 입학생은 그 학생이 들어간 명단으로 같은 화면에서 다시 하면 됩니다.'
+    ]
+  },
+  // ------------------------------------------------------------ 명단·수업·시간표
+  {
+    id: 'enrollSheet',
+    group: 'roster',
+    title: '학적변동 엑셀 새 학년도 시트',
+    what: "학적변동 엑셀에 'NNNN학년도 학적변동' 시트를 새로 만들고(지난 시트 복사 후 입력 칸 비우기), 오른쪽 ‘기초 설정’의 학급별 학년초 인원을 새로 적습니다.",
+    where: '학적변동 엑셀(⚙️ 관리 › 파일·연결에서 파일 열기)',
+    go: { tab: 'files' },
+    when: '3월 1일 전',
+    cautions: [
+      '우리 반 화면은 그 학년도 이름의 시트만 읽습니다. 지난 학년도 시트는 지우지 말고 그대로 둡니다.',
+      "현황 시트에 '조회 시트' 칸이 있으면 새 시트 이름으로 바꿉니다."
+    ]
+  },
+  {
+    id: 'rosterHomeroom',
+    group: 'roster',
+    title: '담임 명단 바꾸기',
+    what: '새 담임 명단(학년·반·담임·담임 이메일)을 올립니다. 담임이 비담임이 되거나 비담임이 담임이 되는 경우도 이 명단으로 정리됩니다.',
+    where: '⚙️ 관리 › 새 학년도·학생 자료 › 새 학년도 한 번에 바꾸기',
+    go: { tab: 'newYear', part: 'year' },
+    when: '3월 1일 전후',
+    cautions: ['담임 이메일은 학교 계정 목록에 있는 주소여야 담임 알림·우리 반 화면이 맞게 갑니다.', '빈 양식은 같은 화면의 ‘📥 빈 양식 받기’에 있습니다.']
+  },
+  {
+    id: 'rosterStudents',
+    group: 'roster',
+    title: '학생 명단 바꾸기',
+    what: '새 학년도 학생 명단(학년·반·번호·이름·계정)을 올립니다. 학생 계정을 먼저 만들거나 바꾼 뒤 올리면 계정 열이 맞습니다.',
+    where: '⚙️ 관리 › 새 학년도·학생 자료 › 새 학년도 한 번에 바꾸기',
+    go: { tab: 'newYear', part: 'year' },
+    cautions: ['검사에서 학번·계정·반 번호 중복이 나오면 고친 뒤 다시 올립니다.', '바꾸기 전 파일은 보관 폴더에 남고 ‘되돌리기’로 돌아갈 수 있습니다.']
+  },
+  {
+    id: 'rosterCourses',
+    group: 'roster',
+    title: '수업 이동반 편성·학생 편성 현황',
+    what: '이동반 편성 표와 나이스 학생편성현황 파일을 함께 올립니다(수업·분반 조회, 우리 반 수강 선생님이 씁니다).',
+    where: '⚙️ 관리 › 새 학년도·학생 자료 › 새 학년도 한 번에 바꾸기',
+    go: { tab: 'newYear', part: 'year' },
+    cautions: ['2학기에 선택 과목이 바뀌면 이 두 파일만 다시 올립니다(학기 중 다시 올리기 › 수업·시간표·명단 바꾸러 가기).']
+  },
+  {
+    id: 'rosterTimetable',
+    group: 'roster',
+    title: '시간표(교사·반별, 담임 시간표) 바꾸기',
+    what: '새 학년도 시간표 엑셀(교사·학급 격자)을 올립니다. 시간표 확인·우리 반 시간표·수업 변경이 이 파일을 씁니다.',
+    where: '⚙️ 관리 › 새 학년도·학생 자료 › 새 학년도 한 번에 바꾸기',
+    go: { tab: 'newYear', part: 'year' }
+  },
+  {
+    id: 'clubs',
+    group: 'roster',
+    title: '동아리 명단',
+    what: '새 학년도 동아리 편성 명단을 올립니다(우리 반 학생 화면에 보입니다).',
+    where: '⚙️ 관리 › 새 학년도·학생 자료 › 새 학년도 한 번에 바꾸기(또는 학기 중 다시 올리기)',
+    go: { tab: 'newYear', part: 'year' }
+  },
+  {
+    id: 'studentDetails',
+    group: 'roster',
+    title: '우리 반 학생 상세 정보(생년월일·연락처)',
+    what: '반별 학생 상세 정보(생년월일·전화 등)를 올립니다. 이 정보는 명단 엑셀이 아니라 반별 ‘학생 상세 정보’ 파일로 따로 저장됩니다. ‘👤 학생 몇 명만 올리기’에서 ‘빈 양식 내려받기’ 양식의 ‘학생’ 시트에 적어 올립니다(학년 초에는 전체 학생, 학기 중에는 바뀐 학생만).',
+    where: '⚙️ 관리 › 새 학년도·학생 자료 › 학기 중 다시 올리기 › 👤 학생 몇 명만 올리기',
+    go: { tab: 'newYear', part: 'myclass' },
+    cautions: [
+      '개인정보입니다. 올린 원본 파일은 PC에서 지우고, 다른 곳에 공유하지 않습니다.',
+      '파일에 적은 학생만 새로 넣거나 고치고, 적지 않은 학생은 그대로 남습니다(빠지는 학생 없음). 비워 둔 칸은 지금 값을 지우지 않습니다.',
+      '학기 중 전입생이 오면 같은 양식의 ‘학생’·‘수강’(선택 과목)·‘동아리’ 시트에 그 학생만 적어 한 번에 올립니다. 반 학생 목록(전입·전출) 자체는 학적변동 엑셀에 적으면 자동 반영됩니다.',
+      '수강은 학교 명단 엑셀의 학생편성현황 시트에서 그 학생 줄만 바꾸고 보관본을 남깁니다. 되돌리기는 ‘새 학년도 한 번에 바꾸기’ 화면 맨 위의 ‘바꾸기 전으로 되돌리기’입니다.'
+    ]
+  },
+  {
+    id: 'homeroomPw',
+    group: 'roster',
+    title: '담임 비밀번호 권한 맞추기',
+    what: '담임이 우리 반 학생 비밀번호를 초기화할 수 있게, 새 담임 명단에 맞춰 반별 권한을 맞춥니다. ‘🔑 담임 비밀번호 권한’ › ‘지금 상태 확인하기’ › ‘권한 맞추기’ 순서입니다.',
+    where: '⚙️ 관리 › 새 학년도·학생 자료 › 학기 중 다시 올리기 › 🔑 담임 비밀번호 권한',
+    go: { tab: 'newYear', part: 'myclass' },
+    when: '담임 명단을 바꾼 그날 바로',
+    perms: '누르는 사람이 전역 관리자 또는 권한 있는 역할 관리자여야 합니다(매번). 처음 한 번 AdministrativeUnit.ReadWrite.All·RoleManagement.ReadWrite.Directory 동의. 담임이 쓰는 User-PasswordProfile.ReadWrite.All은 전역 관리자가 조직을 대신해 미리 동의합니다.',
+    cautions: ['맞추기 전까지는 지난 담임에게 옛 반 학생 권한이 남아 있습니다. 명단을 바꾼 날 꼭 합니다.', '학기 중에 담임이 바뀌거나 전입생이 오면 다시 눌러 맞춥니다.', '명단의 학생 계정은 로그인 주소(UPN)여야 합니다. 학생 계정 주소를 바꿨다면 학생 명단도 새 주소로 올린 뒤 맞춥니다.']
+  },
+  {
+    id: 'oldDetailPerms',
+    group: 'roster',
+    title: '예전 반별 권한 풀기(1.69 이전 자료)',
+    what: '1.69 버전 때 올린 학생 상세 정보에 반별 권한이 걸려 있으면 ‘🔓 예전 반별 권한 풀기’로 풉니다. 해당 자료가 없으면 ‘해당 없음’으로 표시합니다.',
+    where: '⚙️ 관리 › 새 학년도·학생 자료 › 학기 중 다시 올리기',
+    go: { tab: 'newYear', part: 'myclass' },
+    optional: true
+  },
+
+  // ------------------------------------------------------------ 일정·알림
+  {
+    id: 'academicCal',
+    group: 'calendar',
+    title: '학사력 일정 넣기',
+    what: 'NEIS 학사일정이나 학사일정 엑셀로 학교 학사력(공유 일정 계정)에 한 해 일정을 한 번에 넣습니다. 미리 보기에서 이미 있는 일정은 빠집니다.',
+    where: '⚙️ 관리 › 학사력 일정 넣기',
+    go: { tab: 'academic' },
+    perms: 'Graph 위임 권한 Calendars.ReadWrite.Shared(Entra에 추가·관리자 동의). 넣는 사람에게 학사력 캘린더 편집 권한.',
+    cautions: ['학사력은 학부모에게도 공개됩니다. 미리 보기를 꼼꼼히 확인합니다.', '잘못 넣었으면 넣은 기록에서 되돌리기(앱이 넣은 일정만 지움)를 씁니다.']
+  },
+  {
+    id: 'neisCal',
+    group: 'calendar',
+    title: 'NEIS 학사일정·급식, 학교 일정 연결 확인',
+    what: 'NEIS 인증키와 학교 일정(ICS) 주소가 그대로 쓰이는지 ‘확인’으로 봅니다. 휴업일이 당번 없음으로, 급식이 오늘 한눈에 들어갑니다.',
+    where: '⚙️ 관리 › 파일·연결(NEIS 학사일정·급식 연결, 학교 학사력)',
+    go: { tab: 'files' }
+  },
+  {
+    id: 'channels',
+    group: 'calendar',
+    title: '알림 채널·예약 알림 확인',
+    what: '학적변동 알림 채널, 시험 감독 알림 채널, 오늘 예약 알림(Power Automate 흐름)이 새 학년도 팀·채널을 가리키는지 확인합니다.',
+    where: '⚙️ 관리 › 알림·자동화',
+    go: { tab: 'auto' },
+    cautions: ['예약 알림 흐름은 만든 사람 계정으로 돕니다. 만든 관리자가 떠나면 새 관리자가 흐름 소유자가 되도록 Power Automate에서 공동 소유자를 넣습니다.']
+  },
+  {
+    id: 'dutyPlan',
+    group: 'calendar',
+    title: '지도 당번표 새로 정하기',
+    what: '지도 당번 담당자가 새 학년도 3월 당번을 정하고 안내를 보냅니다(관리자는 담당자가 정했는지만 확인).',
+    cautions: ['개교기념일 같은 학교만 쉬는 날은 당번 정하기에서 ‘없음’으로 고릅니다.'],
+    where: '지도 당번 › 당번 정하기',
+    feature: 'duty',
+    featureTab: 'plan'
+  },
+
+  // ------------------------------------------------------------ 마무리
+  {
+    id: 'features',
+    group: 'finish',
+    title: '기능 켜기·끄기 점검',
+    what: '새 학년도에 쓸 기능이 켜져 있는지, 누구에게 보이는지 확인합니다.',
+    where: '⚙️ 관리 › 기능 켜기·끄기',
+    go: { tab: 'features' }
+  },
+  {
+    id: 'notice',
+    group: 'finish',
+    title: '처음 화면 공지',
+    what: '처음 화면 공지에 새 학년도 안내(새로 오신 선생님용 사용법 등)를 올립니다.',
+    where: '⚙️ 관리 › 처음 화면 공지',
+    go: { tab: 'home' },
+    optional: true
+  },
+  {
+    id: 'rooms',
+    group: 'finish',
+    title: '특별실 설정 확인',
+    what: '특별실 이름·설명·하루 교시 수가 새 학년도와 맞는지 확인합니다(교실 배치가 바뀐 경우).',
+    where: '특별실 예약 › ⚙️ 특별실 설정',
+    feature: 'rooms',
+    featureTab: 'setup',
+    optional: true
+  },
+  {
+    id: 'smoke',
+    group: 'finish',
+    title: '선생님 한 분과 실제로 확인',
+    what: '담임 한 분과 비담임 한 분에게 앱을 열어 보게 하고, 우리 반·시간표·보고서 확인하기가 새 반으로 나오는지 확인합니다.',
+    where: '처음 화면',
+    cautions: ['보고서 폴더(학년도·반 폴더)는 3월 첫 보고서를 올릴 때 저절로 생깁니다. 따로 만들 필요가 없습니다.']
+  }
+];
+
+// ---------------------------------------------------------------- 기록
+
+export type StepState = 'done' | 'skip';
+
+export interface IStepRecord {
+  state: StepState;
+  by: string;
+  email: string;
+  at: string;
+  note?: string;
+}
+
+export interface IChecklistFile {
+  v: 1;
+  years: { [year: string]: { [id: string]: IStepRecord } };
+}
+
+export const CHECKLIST_FILE = '새 학년도 체크리스트.json';
+/** 깨진 기록 파일을 덮어쓰기 전에 남기는 사본 */
+export const CHECKLIST_BROKEN = '새 학년도 체크리스트(깨진 파일 보관).json';
+
+/** 기록 열쇠로 쓸 수 있는 id(‘__proto__’·‘constructor’ 같은 것 막음) */
+export function validId(id: string): boolean {
+  return /^[A-Za-z][A-Za-z0-9_-]{0,40}$/.test(id) && id !== 'constructor' && id !== 'prototype';
+}
+
+/** 역할(담당자) '이 담당자로 확인' 기록 id. 설정 키의 점·특수 문자는 _로 */
+export function roleCheckId(roleKey: string): string {
+  return ('r_' + roleKey.replace(/[^A-Za-z0-9_-]/g, '_')).slice(0, 41);
+}
+export const NOTE_MAX = 300;
+
+function str(v: unknown, max: number): string {
+  return typeof v === 'string' ? v.slice(0, max) : '';
+}
+
+/** 손으로 고쳤거나 깨진 파일도 멈추지 않게: 모양이 맞는 기록만 남긴다 */
+export function cleanChecklist(raw: unknown): IChecklistFile {
+  const out: IChecklistFile = { v: 1, years: {} };
+  if (!raw || typeof raw !== 'object') return out;
+  const years = (raw as { years?: unknown }).years;
+  if (!years || typeof years !== 'object' || Array.isArray(years)) return out;
+  for (const y of Object.keys(years as object)) {
+    if (!/^\d{4}$/.test(y)) continue;
+    const recs = (years as { [k: string]: unknown })[y];
+    if (!recs || typeof recs !== 'object' || Array.isArray(recs)) continue;
+    const clean: { [id: string]: IStepRecord } = {};
+    for (const id of Object.keys(recs as object)) {
+      // 손으로 고친 파일의 '__proto__' 같은 열쇠로 객체 모양이 바뀌지 않게
+      if (!validId(id)) continue;
+      const r = (recs as { [k: string]: unknown })[id] as Partial<IStepRecord> | null;
+      if (!r || typeof r !== 'object') continue;
+      if (r.state !== 'done' && r.state !== 'skip') continue;
+      const at = str(r.at, 40);
+      if (!at || isNaN(Date.parse(at))) continue;
+      const rec: IStepRecord = { state: r.state, by: str(r.by, 60) || '(이름 없음)', email: str(r.email, 120), at };
+      const note = str(r.note, NOTE_MAX).trim();
+      if (note) rec.note = note;
+      clean[id] = rec;
+    }
+    out.years[y] = clean;
+  }
+  return out;
+}
+
+/**
+ * 한 항목만 바꾼 새 파일(다른 항목·다른 학년도는 최신 파일 그대로). rec가 없으면 그 항목 기록을 지운다.
+ * 두 관리자가 동시에 다른 항목을 체크해도 서로 지우지 않게, 저장 직전에 다시 읽은 latest에 얹는다.
+ */
+export function withRecord(latest: IChecklistFile, year: number, id: string, rec: IStepRecord | undefined): IChecklistFile {
+  const y = String(year);
+  if (!/^\d{4}$/.test(y) || !validId(id)) throw new Error('잘못된 체크리스트 항목입니다.');
+  const cur = { ...(latest.years[y] || {}) };
+  if (rec) cur[id] = rec;
+  else delete cur[id];
+  return { v: 1, years: { ...latest.years, [y]: cur } };
+}
+
+export function yearRecords(file: IChecklistFile, year: number): { [id: string]: IStepRecord } {
+  return file.years[String(year)] || {};
+}
+
+/** 지금 목록에 있는 항목만 센 진행 */
+export function progress(recs: { [id: string]: IStepRecord }, steps: IYearStep[] = YEAR_STEPS): { done: number; skip: number; total: number } {
+  let done = 0;
+  let skip = 0;
+  for (const s of steps) {
+    const r = recs[s.id];
+    if (r && r.state === 'done') done++;
+    else if (r && r.state === 'skip') skip++;
+  }
+  return { done, skip, total: steps.length };
+}
+
+/** 바로 가기가 지금 열리는가: part가 있으면 그 갈래가 화면에 있어야 한다 */
+export function goReady(step: IYearStep, tabs: string[], parts: string[]): boolean {
+  if (!step.go) return false;
+  if (tabs.indexOf(step.go.tab) < 0) return false;
+  if (step.go.part && step.go.tab === 'newYear' && parts.indexOf(step.go.part) < 0) return false;
+  return true;
+}
+
+/** 이 학년도 준비가 시작된 날(지난해 11월 1일). 담당자 '이번 준비 기간에 바꿈' 판단에 쓴다 */
+export function prepStart(year: number): Date {
+  return new Date(year - 1, 10, 1);
+}
+
+export function changedThisPrep(at: string | undefined, year: number): boolean {
+  if (!at) return false;
+  const t = Date.parse(at);
+  return !isNaN(t) && t >= prepStart(year).getTime();
+}
+
+/** 체크리스트 기본 학년도: 10~12월은 다음 해, 1~9월은 올해(1·2월은 곧 시작할 학년도) */
+export function defaultChecklistYear(d: Date = new Date()): number {
+  const m = d.getMonth();
+  if (m >= 9) return d.getFullYear() + 1;
+  return d.getFullYear();
+}
+
+/**
+ * 평소 권한(REQUIRED_SCOPES) 말고, 기능을 쓸 때 동의 창이 뜨는 위임 권한(인수인계 문서 4장).
+ * 코드에 새 권한을 쓰면 여기나 항목 perms에 넣는다(yearChecklist.test.ts가 코드에서 찾아 확인).
+ */
+export const EXTRA_SCOPES: { scope: string; why: string }[] = [
+  { scope: 'Chat.Read', why: '채팅 보내기의 1:1 대화 읽기' },
+  { scope: 'Chat.ReadWrite', why: '1:1 대화의 내 메시지 삭제, Teams 안 읽음 숫자 지우기' },
+  { scope: 'Calendars.ReadWrite', why: '📅 모임 예약(모임 만들기·바쁜 시간 보기)' },
+  { scope: 'Calendars.ReadWrite.Shared', why: '학사력 일정 넣기(학사력 공유 계정 일정)' },
+  { scope: 'Sites.Manage.All', why: '예약 알림 목록 처음 만들기(관리자, 한 번)' },
+  { scope: 'User.ReadWrite.All', why: '선생님·학생 M365 계정 정보 바꾸기(관리자)' },
+  { scope: 'GroupMember.ReadWrite.All', why: '학생 반 그룹 옮기기(관리자)' },
+  { scope: 'LicenseAssignment.ReadWrite.All', why: '신입생 라이선스 주기(관리자)' },
+  { scope: 'AdministrativeUnit.ReadWrite.All', why: '담임 비밀번호 권한 맞추기 — 반별 관리 단위(관리자)' },
+  { scope: 'RoleManagement.ReadWrite.Directory', why: '담임 비밀번호 권한 맞추기 — 담임에게 반 범위 역할 주기(관리자)' },
+  { scope: 'User-PasswordProfile.ReadWrite.All', why: '우리 반 › 계정 비밀번호(담임), 학생 계정 대표 비밀번호 초기화(관리자)' },
+  { scope: 'AllSites.FullControl', why: 'SharePoint 파일 권한 바꾸기(예전 반별 권한 풀기 등, SharePoint 위임 권한·관리자 동의)' },
+  { scope: 'Sites.Read.All', why: '✨ Copilot 단추(Copilot 라이선스 있는 선생님, 아래 6개·Chat.Read와 함께)' },
+  { scope: 'Mail.Read', why: '✨ Copilot 단추' },
+  { scope: 'People.Read.All', why: '✨ Copilot 단추' },
+  { scope: 'OnlineMeetingTranscript.Read.All', why: '✨ Copilot 단추' },
+  { scope: 'ChannelMessage.Read.All', why: '✨ Copilot 단추' },
+  { scope: 'ExternalItem.Read.All', why: '✨ Copilot 단추' }
+];
+
+/**
+ * 기록 파일 글자 → 기록. 비었거나 없으면 빈 기록, JSON이 깨졌으면 broken = true(빈 기록으로 보고,
+ * 저장하기 전에 원본을 CHECKLIST_BROKEN으로 남긴다).
+ */
+export function parseChecklistText(text: string | undefined): { file: IChecklistFile; broken: boolean } {
+  const t = (text || '').replace(/^﻿/, '').trim();
+  if (!t) return { file: { v: 1, years: {} }, broken: false };
+  try {
+    return { file: cleanChecklist(JSON.parse(t)), broken: false };
+  } catch {
+    return { file: { v: 1, years: {} }, broken: true };
+  }
+}
+
+/** 화면에서 본 기록과 지금 파일의 기록이 같은가(다른 관리자가 그사이 바꿨는지) */
+export function sameRecord(a: IStepRecord | undefined, b: IStepRecord | undefined): boolean {
+  if (!a || !b) return !a && !b;
+  return a.state === b.state && a.at === b.at && a.email === b.email && (a.note || '') === (b.note || '');
+}
