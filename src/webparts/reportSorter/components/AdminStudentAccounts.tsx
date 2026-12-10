@@ -497,7 +497,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       />
       <ul className={styles.muted} style={{ margin: '6px 0' }}>
         <li>꼭 있어야 할 열: 학번(또는 학년·반·번호), 이름</li>
-        <li>있으면 더 정확한 열: &apos;지난 학번&apos; 또는 &apos;지난 계정&apos;(재학생의 작년 계정을 정확히 찾음). 없으면 작년 한 학년 아래 같은 이름(한 명일 때만)으로 찾습니다.</li>
+        <li>있으면 더 정확한 열: &apos;지난 학번&apos; 또는 &apos;지난 계정&apos;(재학생의 작년 계정을 정확히 찾음). 없으면 작년 한 학년 아래 같은 이름으로 찾지만, 다른 학생일 수 있어 확인 후에만 바꿉니다(재학생이 있으면 꼭 넣어 주세요).</li>
       </ul>
       {prevCols && !prevCols.id && !prevCols.mail && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline>

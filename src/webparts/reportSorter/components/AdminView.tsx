@@ -159,7 +159,7 @@ const FEATURE_NAME: { [k: string]: string } = {
  * '새 학년도·학생 자료' 안 갈래 key. 갈래를 더하면 여기에도 key를 넣는다
  * → 새 학년도 체크리스트(services/yearChecklist.ts)의 그 갈래 '바로 가기'가 저절로 켜진다.
  */
-export const NEW_YEAR_PARTS: string[] = ['year', 'myclass', 'accounts'];
+export const NEW_YEAR_PARTS: string[] = ['year', 'myclass', 'accounts', 'students'];
 
 function when(iso?: string): string {
   if (!iso) return '';
