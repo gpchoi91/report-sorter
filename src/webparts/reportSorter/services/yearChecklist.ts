@@ -253,7 +253,8 @@ export const YEAR_STEPS: IYearStep[] = [
     where: '⚙️ 관리 › 새 학년도·학생 자료 › 학기 중 다시 올리기 › 🔑 담임 비밀번호 권한',
     go: { tab: 'newYear', part: 'myclass' },
     when: '담임 명단을 바꾼 그날 바로',
-    cautions: ['맞추기 전까지는 지난 담임에게 옛 반 학생 권한이 남아 있습니다. 명단을 바꾼 날 꼭 합니다.']
+    perms: '처음 한 번 전역 관리자(또는 권한 있는 역할 관리자) 계정으로 AdministrativeUnit.ReadWrite.All·RoleManagement.ReadWrite.Directory 동의. 담임은 User-PasswordProfile.ReadWrite.All 동의.',
+    cautions: ['맞추기 전까지는 지난 담임에게 옛 반 학생 권한이 남아 있습니다. 명단을 바꾼 날 꼭 합니다.', '학기 중에 담임이 바뀌거나 전입생이 오면 다시 눌러 맞춥니다.', '명단의 학생 계정은 로그인 주소(UPN)여야 합니다. 학생 계정 주소를 바꿨다면 학생 명단도 새 주소로 올린 뒤 맞춥니다.']
   },
   {
     id: 'oldDetailPerms',
@@ -271,11 +272,10 @@ export const YEAR_STEPS: IYearStep[] = [
     group: 'calendar',
     title: '학사력 일정 넣기',
     what: 'NEIS 학사일정이나 학사일정 엑셀로 학교 학사력(공유 일정 계정)에 한 해 일정을 한 번에 넣습니다. 미리 보기에서 이미 있는 일정은 빠집니다.',
-    where: '⚙️ 관리 › 새 학년도·학생 자료 › 학사력 일정',
-    go: { tab: 'newYear', part: 'calendar' },
+    where: '⚙️ 관리 › 학사력 일정 넣기',
+    go: { tab: 'academic' },
     perms: 'Graph 위임 권한 Calendars.ReadWrite.Shared(Entra에 추가·관리자 동의). 넣는 사람에게 학사력 캘린더 편집 권한.',
-    cautions: ['학사력은 학부모에게도 공개됩니다. 미리 보기를 꼼꼼히 확인합니다.', '잘못 넣었으면 ‘이번에 넣은 것 되돌리기’(앱이 넣은 일정만 지움)를 씁니다.'],
-    pendingNote: '이 화면은 만드는 중입니다. 생기기 전에는 Outlook에서 학사력 계정 일정에 직접 넣습니다.'
+    cautions: ['학사력은 학부모에게도 공개됩니다. 미리 보기를 꼼꼼히 확인합니다.', '잘못 넣었으면 넣은 기록에서 되돌리기(앱이 넣은 일정만 지움)를 씁니다.']
   },
   {
     id: 'neisCal',

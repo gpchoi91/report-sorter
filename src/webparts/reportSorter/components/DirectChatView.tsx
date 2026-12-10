@@ -27,6 +27,8 @@ interface IProps {
   teachers: ITeacher[];
   /** 채팅 속 투표 카드의 '투표하기'를 앱 안에서 열기 */
   onOpenPoll?: (id: string) => void;
+  /** 우리 반 › 학생과 1:1 대화(1.75.0): teachers 자리에 우리 반 학생을 넣고 말을 학생에 맞춤. 투표는 숨김 */
+  student?: boolean;
 }
 
 const POLL_MS = 15000;
@@ -60,6 +62,10 @@ function dayText(iso: string): string {
 }
 
 export function DirectChatView(props: IProps): React.ReactElement {
+  const stu = !!props.student;
+  /** 부르는 이름: 선생님은 '김가 선생님', 학생은 '김가' */
+  const callName = (n: string): string => (stu ? n : `${n} 선생님`);
+  const toWhom = (n: string): string => (stu ? `${n}에게` : `${n} 선생님께`);
   const { graph, data } = props;
   const myId = data.me.id;
   const dc = React.useMemo(() => new DirectChat(graph, myId), [graph, myId]);
@@ -463,7 +469,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
     if (a === 'quote') {
       setQuote(m);
       if (editor.current) editor.current.focus();
-    } else if (a === 'forward') setFwd(m);
+    } else if (a === 'forward' && !stu) setFwd(m);
     else if (a === 'delete') setDel(m);
     else if (a === 'link') {
       const url = messageLink(chatId, m.id);
@@ -592,17 +598,19 @@ export function DirectChatView(props: IProps): React.ReactElement {
   );
 
   let lastDay = '';
+  // 학생 1:1 대화에서는 이 학생들과의 저장 메시지만(선생님 대화 저장분은 선생님 화면에서)
+  const shownSaved = stu ? saved.filter((x) => !!byId[x.withId]) : saved;
   return (
     <div className={`${styles.chatSplit} ${sel ? styles.dmPicked : ''}`}>
       <div className={`${styles.pickPanel} ${styles.dmListPanel}`}>
-        <TextField placeholder="이름·부서로 찾기" value={q} onChange={(_, v) => setQ(v || '')} iconProps={{ iconName: 'Search' }} />
+        <TextField placeholder={stu ? '이름·번호로 찾기' : '이름·부서로 찾기'} value={q} onChange={(_, v) => setQ(v || '')} iconProps={{ iconName: 'Search' }} />
         <button type="button" className={`${styles.pillBtn} ${styles.savedToggle} ${showSaved ? styles.on : ''}`} onClick={() => setShowSaved(!showSaved)}>
-          🔖 저장한 메시지 ({saved.length})
+          🔖 저장한 메시지 ({shownSaved.length})
         </button>
         <div className={styles.dmList}>
           {showSaved && (
             <SavedList
-              items={saved}
+              items={shownSaved}
               linkOf={(x) => messageLink(x.chatId, x.msgId)}
               onRemove={removeSaved}
               onOpen={(x) => {
@@ -623,11 +631,11 @@ export function DirectChatView(props: IProps): React.ReactElement {
               {!recents && <Spinner size={SpinnerSize.small} />}
               {recents && !recentList.length && <p className={styles.muted}>최근 1:1 대화가 없습니다.</p>}
               {recentList.map((r) => row(byId[r.userId], r))}
-              <div className={styles.dmGroup}>모든 선생님 ({people.length}명)</div>
+              <div className={styles.dmGroup}>{stu ? '우리 반 학생' : '모든 선생님'} ({people.length}명)</div>
             </>
           )}
           {!showSaved && found.map((t) => row(t, term ? (recents || []).find((r) => r.userId === t.id) : undefined))}
-          {!showSaved && term && !found.length && <p className={styles.muted}>찾는 선생님이 없습니다.</p>}
+          {!showSaved && term && !found.length && <p className={styles.muted}>찾는 {stu ? '학생' : '선생님'}이 없습니다.</p>}
         </div>
       </div>
 
@@ -635,7 +643,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
         {!sel && (
           <div className={styles.empty}>
             <div className={styles.emptyIcon}>💬</div>
-            <p>왼쪽에서 선생님을 고르면 그 선생님과 주고받은 1:1 대화가 보이고, 여기서 바로 답할 수 있습니다.</p>
+            <p>{stu ? '왼쪽에서 학생을 고르면 그 학생과 주고받은 1:1 대화가 보이고, 여기서 바로 답할 수 있습니다.' : '왼쪽에서 선생님을 고르면 그 선생님과 주고받은 1:1 대화가 보이고, 여기서 바로 답할 수 있습니다.'}</p>
           </div>
         )}
         {sel && (
@@ -645,7 +653,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
                 ← 목록
               </button>
               <span className={styles.avatar}>{sel.name.slice(0, 1)}</span>
-              <b>{sel.name} 선생님</b>
+              <b>{callName(sel.name)}</b>
               <span className={styles.muted}>
                 {sel.dept} {sel.title}
               </span>
@@ -704,6 +712,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
                           onMenu={(o) => (o ? setMenuFor(m.id) : closeMenu(false))}
                           onReact={(e) => react(m, e)}
                           onAction={(a) => onAction(m, a)}
+                          noForward={stu}
                         />
                       )}
                       <div
@@ -797,7 +806,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
               )}
               <ChatEditor
                 ref={editor}
-                placeholder={quote ? '회신 쓰기 (Enter 보내기)' : `${sel.name} 선생님께 메시지 (Enter 보내기, Shift+Enter 줄바꿈)`}
+                placeholder={quote ? '회신 쓰기 (Enter 보내기)' : `${toWhom(sel.name)} 메시지 (Enter 보내기, Shift+Enter 줄바꿈)`}
                 disabled={!!step || !chatId}
                 enterToSend
                 onSend={() => send().catch(() => undefined)}
@@ -812,12 +821,15 @@ export function DirectChatView(props: IProps): React.ReactElement {
                     <button type="button" className={styles.ceBtn} title="파일 붙이기" aria-label="파일 붙이기" disabled={!!step} onClick={() => fileRef.current?.click()}>
                       📎
                     </button>
+                    {!stu && (
                     <button type="button" className={styles.ceBtn} title="모임 예약" aria-label="모임 예약" disabled={!!step || !chatId} onClick={() => {
                         setPollMsg(editor.current ? editor.current.getHtml() : '');
                         setSheet('meet');
                       }}>
                       📅
                     </button>
+                    )}
+                    {!stu && (
                     <button type="button" className={styles.ceBtn} title="투표 만들기" aria-label="투표 만들기" disabled={!!step || !chatId}
                       onClick={() => {
                         setPollMsg(editor.current ? editor.current.getHtml() : '');
@@ -826,6 +838,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
                     >
                       📊
                     </button>
+                    )}
                   </>
                 }
                 right={<PrimaryButton text="보내기" iconProps={{ iconName: 'Send' }} disabled={!!step || !chatId || (!hasText && !files.length && !pasted.length)} onClick={() => send()} />}
@@ -848,7 +861,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
                 </MessageBar>
               )}
               <div className={styles.muted} style={{ marginTop: 4 }}>
-                파일은 선생님 OneDrive의 &lsquo;Microsoft Teams 채팅 파일&rsquo; 폴더에 올라가고 {sel.name} 선생님께만 공유됩니다. 끌어다 놓아도 됩니다.
+                파일은 선생님 OneDrive의 &lsquo;Microsoft Teams 채팅 파일&rsquo; 폴더에 올라가고 {stu ? `${sel.name} 학생에게만` : `${sel.name} 선생님께만`} 공유됩니다. 끌어다 놓아도 됩니다.
               </div>
             </div>
           </>
@@ -856,7 +869,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
       </div>
       {toast && <div className={styles.dmToast} role="status">{toast}</div>}
       {copyEl}
-      {fwd && <ForwardSheet msg={fwd} teachers={people} send={forward} onClose={() => setFwd(undefined)} />}
+      {fwd && !stu && <ForwardSheet msg={fwd} teachers={people} send={forward} onClose={() => setFwd(undefined)} />}
       {del && (
         <Sheet
           title="메시지 지우기"
@@ -870,13 +883,13 @@ export function DirectChatView(props: IProps): React.ReactElement {
             </>
           }
         >
-          <p>이 메시지를 지웁니다. {sel ? sel.name : ''} 선생님 화면에서도 &lsquo;삭제된 메시지&rsquo;로 바뀝니다.</p>
+          <p>이 메시지를 지웁니다. {sel ? callName(sel.name) : ''} 화면에서도 &lsquo;삭제된 메시지&rsquo;로 바뀝니다.</p>
           <div className={styles.fwdQuote}>
             <div className={styles.fwdText}>{(plain(del.html) || '(파일·카드·그림)').slice(0, 200)}</div>
           </div>
         </Sheet>
       )}
-      {sel && sheet === 'meet' && (
+      {sel && !stu && sheet === 'meet' && (
         <MeetingSheet
           graph={graph}
           data={data}
@@ -889,7 +902,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
           onClose={() => setSheet(undefined)}
         />
       )}
-      {sel && sheet === 'poll' && (
+      {sel && !stu && sheet === 'poll' && (
         <PollSheet
           graph={graph}
           data={data}

@@ -53,6 +53,8 @@ import { audit } from '../services/audit';
 import { isoDate } from '../services/dates';
 import { MyClassNotify } from './MyClassNotify';
 import { MyClassAsks } from './MyClassAsks';
+import { MyClassPassword } from './MyClassPassword';
+import { MyClassDirect } from './MyClassDirect';
 
 export interface IMyClassProps {
   data: IAppData;
@@ -64,7 +66,7 @@ export interface IMyClassProps {
   openArg?: string;
 }
 
-type Tab = 'timetable' | 'students' | 'reports' | 'teachers' | 'notify' | 'asks' | 'chat';
+type Tab = 'timetable' | 'students' | 'reports' | 'teachers' | 'notify' | 'asks' | 'password' | 'chat';
 
 /** 우리 반 화면들이 함께 쓰는 자료 */
 export interface IMyClassCtx extends IMyClassProps {
@@ -161,7 +163,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
   const ry = rosterYearOf(historyOf(data.settings), nowYear);
   const year = ry.year;
   const isHr = !!hr;
-  const show: { [k: string]: boolean } = { timetable: isHr, students: isHr, reports: isHr, teachers: isHr, notify: isHr, asks: isHr, chat: isHr };
+  const show: { [k: string]: boolean } = { timetable: isHr, students: isHr, reports: isHr, teachers: isHr, notify: isHr, asks: isHr, password: isHr, chat: isHr };
   const first = useFirstTab('myclass', show) as Tab;
   const [tab, setTab] = React.useState<Tab>(first);
   React.useEffect(() => {
@@ -210,7 +212,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
   const [sched, setSched] = React.useState<ISchedule | undefined>();
   const [schedErr, setSchedErr] = React.useState<string | undefined>();
   // 시간표는 반 시간표·출결 알림, 그리고 선생님 목록 보충(1학년·전입생)에 쓴다
-  const needSched = isHr && tab !== 'students' && tab !== 'reports' && tab !== 'asks';
+  const needSched = isHr && tab !== 'students' && tab !== 'reports' && tab !== 'asks' && tab !== 'password';
   React.useEffect(() => {
     if (!needSched || sched) return;
     setSchedErr(undefined);
@@ -332,7 +334,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
         selected={tab}
         onSelect={(k) => pickTab(k)}
         show={show}
-        icons={{ timetable: 'Calendar', students: 'People', reports: 'FolderList', teachers: 'Education', notify: 'Ringer', asks: 'CheckList', chat: 'Chat' }}
+        icons={{ timetable: 'Calendar', students: 'People', reports: 'FolderList', teachers: 'Education', notify: 'Ringer', asks: 'CheckList', password: 'Permissions', chat: 'Chat' }}
         wrap
       />
       )}
@@ -349,6 +351,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
         {ctx && (tab === 'notify' || tab === 'chat') && <EnrollPending ctx={ctx} />}
         {ctx && tab === 'notify' && <MyClassNotify ctx={ctx} />}
         {ctx && tab === 'asks' && <MyClassAsks ctx={ctx} />}
+        {ctx && tab === 'password' && <MyClassPassword ctx={ctx} />}
         {ctx && tab === 'chat' && <ChatTab ctx={ctx} />}
       </div>
       <div style={{ marginTop: 16 }}>
@@ -1106,7 +1109,7 @@ function TeachersTab({ ctx, onChat }: { ctx: IMyClassCtx; onChat: () => void }):
 
 function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
   const { data, graph, students, hr } = ctx;
-  const [target, setTarget] = React.useState<'teacher' | 'student'>('teacher');
+  const [target, setTarget] = React.useState<'teacher' | 'student' | 'direct'>('teacher');
   const [off, setOff] = React.useState<{ [k: string]: boolean }>({});
   const [text, setText] = React.useState('');
   const [busy, setBusy] = React.useState<string | undefined>();
@@ -1193,10 +1196,11 @@ function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
     <>
       {askEl}
       <div className={styles.filterRow}>
-        <Segment
+        <Segment<'teacher' | 'student' | 'direct'>
           items={[
             { key: 'teacher', text: '🧑‍🏫 우리 반 선생님' },
-            { key: 'student', text: '🎒 우리 반 학생' }
+            { key: 'student', text: '🎒 우리 반 학생' },
+            { key: 'direct', text: '💬 학생과 1:1 대화' }
           ]}
           value={target}
           onChange={(v) => {
@@ -1205,6 +1209,10 @@ function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
           }}
         />
       </div>
+      {target === 'direct' ? (
+        <MyClassDirect ctx={ctx} />
+      ) : (
+        <>
       <div className={styles.row} style={{ alignItems: 'center', gap: 12, marginTop: 8, flexWrap: 'nowrap' }}>
         <b style={{ whiteSpace: 'nowrap' }}>받는 분</b>
         <span className={styles.spacer} />
@@ -1270,6 +1278,8 @@ function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
       <div style={{ marginTop: 8 }}>
         <PrimaryButton text={busy || `💬 ${count}명에게 채팅 보내기`} disabled={!!busy || !text.trim() || !count || (target === 'teacher' && !ctx.sched && !ctx.schedErr)} onClick={() => send()} />
       </div>
+        </>
+      )}
     </>
   );
 }

@@ -99,6 +99,7 @@ import { PollView } from './PollView';
 import { roleRows } from '../services/roles';
 import { AdminYearChecklist } from './AdminYearChecklist';
 import { NewYearTab } from './AdminNewYear';
+import { AdminAcademic } from './AdminAcademic';
 /** 선택 칸 글자가 잘리지 않게(줄바꿈) */
 const WRAP_DROPDOWN = {
   root: { width: 190 },
@@ -132,7 +133,7 @@ interface IProps {
   onSettings: (s: IAppSettings) => void;
 }
 
-type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'dutyPool' | 'subjects' | 'homonyms' | 'polls' | 'files' | 'yearList' | 'newYear' | 'auto' | 'log' | 'home' | 'check';
+type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'dutyPool' | 'subjects' | 'homonyms' | 'polls' | 'files' | 'yearList' | 'newYear' | 'academic' | 'auto' | 'log' | 'home' | 'check';
 
 const FEATURE_NAME: { [k: string]: string } = {
   chat: '채팅 보내기',
@@ -194,7 +195,7 @@ export function AdminView(props: IProps): React.ReactElement {
           if (k !== tab) setNyPart(undefined);
           setTab(k as Tab);
         }}
-        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', dutyPool: 'Contact', subjects: 'BulletedTreeList', homonyms: 'ContactLink', polls: 'BarChartVertical', files: 'Link', yearList: 'CheckList', newYear: 'Education', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
+        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', dutyPool: 'Contact', subjects: 'BulletedTreeList', homonyms: 'ContactLink', polls: 'BarChartVertical', files: 'Link', yearList: 'CheckList', newYear: 'Education', academic: 'Calendar', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
         wrap
       />
       <div className={styles.lookupBody}>
@@ -227,6 +228,7 @@ export function AdminView(props: IProps): React.ReactElement {
           />
         )}
         {tab === 'newYear' && <NewYearArea {...props} initialPart={nyPart} />}
+        {tab === 'academic' && <AdminAcademic data={props.data} graph={props.graph} onSettings={props.onSettings} />}
         {tab === 'auto' && <AutoTab {...props} />}
         {tab === 'log' && <LogTab {...props} />}
         {tab === 'home' && <HomeTab {...props} />}
