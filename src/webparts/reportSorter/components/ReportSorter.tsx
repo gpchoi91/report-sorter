@@ -313,15 +313,20 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const [arrangeSay, setArrangeSay] = React.useState('');
   const setArranging = (on: boolean): void => {
     if (on) arrangeStart.current = myOrder;
-    setArrangeSay('');
+    setArrangeSay(on ? '순서 바꾸기를 시작했습니다. 타일을 끌거나 화살표 키로 옮기세요.' : '');
+    firstFocus.current = true;
     setArrangingRaw(on);
   };
   const tileDs = useDragSort();
+  // 휴대폰/PC 구분은 화면을 연 때 한 번 정해 그 창에서 끝까지 쓴다(회전·창 크기 바꿈으로 다른 칸에 저장되지 않게)
+  const phone = React.useRef(narrowScreen()).current;
+  const arrangeBtnRef = React.useRef<HTMLButtonElement>(null);
+  const firstFocus = React.useRef(false);
   React.useEffect(() => {
     if (!data) return;
     // 휴대폰과 PC는 따로 기억한다. 고른 적 없으면 휴대폰은 이름만, PC는 설명까지
-    const sz = userGet(narrowScreen() ? 'tileSizePhone' : 'tileSize');
-    setTileSize(sz === 'small' || sz === 'large' ? sz : narrowScreen() ? 'small' : 'large');
+    const sz = userGet(phone ? 'tileSizePhone' : 'tileSize');
+    setTileSize(sz === 'small' || sz === 'large' ? sz : phone ? 'small' : 'large');
     const mo = userGet('myTileOrder');
     setMyOrder(Array.isArray(mo) ? mo.filter((k): k is string => typeof k === 'string') : []);
     setMyHidden(userGet('myHiddenTiles') || []);
@@ -334,7 +339,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   };
   const changeSize = (v: 'small' | 'large'): void => {
     setTileSize(v);
-    userSet(narrowScreen() ? 'tileSizePhone' : 'tileSize', v);
+    userSet(phone ? 'tileSizePhone' : 'tileSize', v);
   };
   const saveMyOrder = (next: string[]): void => {
     setMyOrder(next);
@@ -427,13 +432,26 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   React.useEffect(() => {
     if (arranging && dragTiles.length < 2) setArrangingRaw(false);
   }, [arranging, dragTiles.length]);
+  // 키보드로 시작·끝낼 때 초점: 시작하면 첫 타일, 끝내면 '순서 바꾸기' 단추
+  React.useEffect(() => {
+    if (!firstFocus.current) return;
+    firstFocus.current = false;
+    const t = window.setTimeout(() => {
+      if (arranging) {
+        const m = document.querySelector<HTMLElement>('[data-grip-index="0"]');
+        const g = m && m.parentElement;
+        if (g) g.focus({ preventScroll: true });
+      } else if (arrangeBtnRef.current) arrangeBtnRef.current.focus({ preventScroll: true });
+    }, 0);
+    return () => window.clearTimeout(t);
+  }, [arranging]);
   // 끄는 중이 아닐 때 Esc = 순서 바꾸기 끝(끄는 중 Esc는 끌기만 취소)
   React.useEffect(() => {
     if (!arranging) return undefined;
     const onKey = (e: KeyboardEvent): void => {
       // 내 설정·메뉴 같은 창이 열려 있으면 그 창만 닫히게 둔다
       if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('[role="dialog"], .ms-Layer')) return;
-      setArrangingRaw(false);
+      setArranging(false);
     };
     // 창(Sheet)의 Esc보다 먼저 보고 판단(창이 닫힌 뒤에 보면 열려 있었는지 모름)
     window.addEventListener('keydown', onKey, true);
@@ -592,7 +610,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             )}
             {notice && (
               <MessageBar messageBarType={notice.tone === 'warning' ? MessageBarType.warning : MessageBarType.info} isMultiline>
-                <span style={{ whiteSpace: 'pre-wrap' }}>📢 {notice.text}</span>
+                <span style={{ whiteSpace: 'pre-wrap', wordBreak: 'keep-all', overflowWrap: 'break-word' }}>📢 {notice.text}</span>
               </MessageBar>
             )}
             <TodayCard
@@ -698,7 +716,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                       ☰ 이름만
                     </button>
                   </div>
-                  <button type="button" className={styles.folderBtn} onClick={() => setArranging(true)} disabled={dragTiles.length < 2} title={dragTiles.length < 2 ? '옮길 기능이 둘 이상일 때 쓸 수 있습니다' : '타일을 끌어서 내 순서를 정합니다(나에게만 적용)'}>
+                  <button ref={arrangeBtnRef} type="button" className={styles.folderBtn} onClick={() => setArranging(true)} disabled={dragTiles.length < 2} title={dragTiles.length < 2 ? '옮길 기능이 둘 이상일 때 쓸 수 있습니다' : '타일을 끌어서 내 순서를 정합니다(나에게만 적용)'}>
                     ↕ 순서 바꾸기
                   </button>
                 </div>
@@ -720,7 +738,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                     {tileDs.handle('homeTiles', i, dragTiles.length, f.title, moveTile, {
                       grid: true,
                       className: styles.tileGrip,
-                      children: <span className={styles.tileGripMark} aria-hidden="true">⠿</span>
+                      children: <span className={styles.tileGripMark} aria-hidden="true" data-grip-index={i}>⠿</span>
                     })}
                   </div>
                 ))}

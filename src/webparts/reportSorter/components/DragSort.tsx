@@ -126,8 +126,10 @@ export function useDragSort(): IDragSort {
         const r = Math.max(...shownG.map((b) => b.right));
         const t = Math.min(...shownG.map((b) => b.top));
         const btm = Math.max(...shownG.map((b) => b.bottom));
-        const h = shownG[0].height || 30;
-        if (y < t - h || y > btm + h || x < l - 60 || x > r + 60) return from;
+        // 좌우로 벗어나면 옮기지 않는다. 위·아래로 벗어나면(자동으로 굴러 지나쳤을 때도) 맨 앞·맨 끝
+        if (x < l - 60 || x > r + 60) return from;
+        if (y < t) return 0;
+        if (y > btm) return Math.max(0, n - 1);
       }
       return Math.min(dropIndexGrid(boxes, x, y, from), Math.max(0, n - 1));
     }
