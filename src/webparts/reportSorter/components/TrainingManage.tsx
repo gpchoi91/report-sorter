@@ -8,7 +8,7 @@ import { saveBlob, safeFileName, XLSX_TYPE } from '../services/download';
 import { loadExcelJS } from '../services/dutyBook';
 import { buildZip } from '../services/zip';
 import { dueLabel, pool } from '../services/circular';
-import { ITrainDept, ITrainState, ITraining, STATUS_LABEL, dday, deptManagers, isDeptManager, isExempt, isGone, isLate, isOverdue, isTarget, myDepts, needsAction, remindTargets, statusOf, submittedAt, trainingHtml, withManagers } from '../services/training';
+import { CertStatus, ITrainDept, ITrainState, ITraining, STATUS_LABEL, dday, deptManagers, isDeptManager, isExempt, isGone, isLate, isOverdue, isTarget, myDepts, needsAction, remindTargets, statusOf, submittedAt, trainingHtml, withManagers } from '../services/training';
 import { Sheet } from './Sheet';
 import { useConfirm } from './Confirm';
 import { ManagerPicker } from './ManagerPicker';
@@ -16,6 +16,14 @@ import { ICtx, IRow, lower, when, fmtSize, period, STATUS_ICON, StatusChip, Tag,
 import { TrainingEditor } from './TrainingEditor';
 
 // ================================================================ 연수 관리(담당자)
+
+/** 선생님×연수 현황표 칸 색: 낸 칸은 초록, 필수 미제출은 빨강, 다시 요청은 노랑 */
+function cellClass(st: CertStatus, required: boolean): string {
+  if (st === 'submitted' || st === 'ok') return styles.trCellOk;
+  if (st === 'redo') return styles.trCellWarn;
+  if (st === 'missing') return required ? styles.trCellBad : styles.trCellSoft;
+  return styles.trCellSoft;
+}
 
 export function ManageTab({ ctx }: { ctx: ICtx }): React.ReactElement {
   // 숨긴 부서도 연수가 있으면 보인다(이미 있는 연수를 계속 관리하게, 새 등록만 막음)
@@ -817,7 +825,7 @@ function DeptMatrix({ ctx, dept, items, onPick }: { ctx: ICtx; dept: ITrainDept;
                     );
                   const st = statusOf(s, r.email);
                   return (
-                    <td key={s.t.id} className={needsAction(st) ? (s.t.required ? styles.trCellBad : styles.trCellSoft) : styles.yes} title={STATUS_LABEL[st]}>
+                    <td key={s.t.id} className={cellClass(st, s.t.required)} title={STATUS_LABEL[st]}>
                       {needsAction(st) && !s.t.required ? '○' : STATUS_ICON[st]}
                     </td>
                   );
@@ -841,7 +849,8 @@ function DeptMatrix({ ctx, dept, items, onPick }: { ctx: ICtx; dept: ITrainDept;
         </table>
       </div>
       <p className={`${styles.muted} ${styles.trLegend}`}>
-        <span>✔ 제출</span> <span>✅ 확인 완료</span> <span>✖ 필수 미제출</span> <span>○ 선택 미제출</span> <span>↩️ 다시 요청</span> <span>➖ 해당 없음</span> <span>– 대상 아님</span>
+        <span className={styles.trLgOk}>✔ 제출</span> <span className={styles.trLgOk}>✅ 확인 완료</span> <span className={styles.trLgBad}>✖ 필수 미제출</span> <span>○ 선택 미제출</span>{' '}
+        <span className={styles.trLgWarn}>↩️ 다시 요청</span> <span>➖ 해당 없음</span> <span>– 대상 아님</span>
         <span>연수 이름을 누르면 그 연수 현황으로 갑니다.</span>
       </p>
     </div>
