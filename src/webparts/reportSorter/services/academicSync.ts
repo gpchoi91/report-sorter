@@ -52,14 +52,17 @@ export interface IExisting {
   name: string;
 }
 
-/** new = 새 일정, exists = 같은 날 같은 이름이 이미 있음, similar = 같은 날 비슷한 이름이 있음 */
-export type PlanState = 'new' | 'exists' | 'similar';
+/** new = 새 일정, exists = 같은 날짜에 같은 이름이 이미 있음, moved = 같은 이름이 날짜만 다르게 있음, similar = 같은 날 비슷한 이름이 있음 */
+export type PlanState = 'new' | 'exists' | 'moved' | 'similar';
 
 export interface IPlanRow extends ISyncItem {
   key: string;
   state: PlanState;
   /** 이미 있는·비슷한 학사력 일정 이름 */
   match?: string;
+  /** 날짜가 다른 같은 일정의 학사력 날짜(moved) */
+  matchStart?: string;
+  matchEnd?: string;
   /** 처음에 골라 둘지 */
   pick: boolean;
 }
@@ -114,6 +117,10 @@ export function parseDay(raw: string, schoolYear: number, base?: string): string
     .replace(/[월화수목금토일]요일/g, ' ')
     .replace(/\s+\d{1,2}:\d{2}(:\d{2})?\s*$/, '')
     .trim();
+  let iso = s.match(/^(\d{4})-(\d{2})-(\d{2})T/);
+  if (iso) return validDay(+iso[1], +iso[2], +iso[3]);
+  iso = s.match(/^(\d{4})(\d{2})(\d{2})$/);
+  if (iso) return validDay(+iso[1], +iso[2], +iso[3]);
   if (/^\d{5}(\.\d+)?$/.test(s)) {
     const n = Math.floor(Number(s));
     if (n < 30000 || n > 80000) return undefined;
@@ -144,7 +151,9 @@ export function parseDay(raw: string, schoolYear: number, base?: string): string
 export function parseRange(raw: string, schoolYear: number): { start?: string; end?: string; error?: string } {
   const s = (raw || '').trim();
   if (!s) return {};
-  const parts = s.split(/\s*(?:~|∼|〜|～|–|—)\s*|\s+-\s+/);
+  // '3/2-3/4'·'3.2-4'처럼 짧은 날짜끼리는 붙은 '-'도 범위로 본다(2027-03-02 같은 날짜는 그대로)
+  const short = /^\d{1,2}\s*[./월]\s*\d{1,2}\s*일?\s*-\s*\d{1,2}(\s*[./월]\s*\d{1,2}\s*일?)?$/.test(s);
+  const parts = s.split(short ? /\s*-\s*/ : /\s*(?:~|∼|〜|～|–|—)\s*|\s+-\s+/);
   if (parts.length > 2) return { error: `날짜 '${s}'를 읽지 못했습니다.` };
   const start = parseDay(parts[0], schoolYear);
   if (!start) return { error: `날짜 '${parts[0]}'를 읽지 못했습니다.` };
@@ -190,6 +199,8 @@ const isWeekend = (d: string): boolean => {
   return w === 0 || w === 6;
 };
 
+const BRIDGE_NAME = /방학|휴업|연휴/;
+
 /**
  * NEIS 학사일정 줄 → 넣을 일정. 토요휴업일은 뺀다.
  * 같은 이름이 이어지는 날(사이가 주말·공휴일뿐이면 이어진 것으로 봄)은 여러 날 일정 하나로 합친다(여름방학, 기말고사 등).
@@ -217,7 +228,9 @@ export function neisToItems(rows: { [k: string]: string }[]): ISyncItem[] {
   const out: ISyncItem[] = [];
   for (const d of days) {
     const last = out[out.length - 1];
-    if (last && normName(last.name) === normName(d.name) && last.kind === d.kind && d.start > last.end && bridge(last.end, d.start, holidays)) {
+    const joined = last && normName(last.name) === normName(d.name) && last.kind === d.kind && d.start > last.end;
+    // 바로 다음 날이면 잇고, 주말·공휴일을 건너 잇는 것은 방학·휴업·연휴만(시험·상담은 주말에 보이지 않게 따로)
+    if (joined && (dayCount(last.end, d.start) === 1 || (BRIDGE_NAME.test(d.name) && bridge(last.end, d.start, holidays)))) {
       last.end = d.start;
       continue;
     }
@@ -319,7 +332,7 @@ export function excelToItems(rows: string[][], schoolYear: number): IExcelParse 
       continue;
     }
     const target = cleanName(at(h.target));
-    if (target && name.indexOf(target) < 0) name = cleanName(`${name} (${target})`);
+    if (target && !/^(전체|전교생?|공통|모두|전학년|전\s*학년|-)$/.test(target) && name.indexOf(target) < 0) name = cleanName(`${name} (${target})`);
     const kindText = at(h.kind);
     const kind: SyncKind = /공휴일/.test(kindText) ? 'holiday' : /휴업|방학/.test(kindText) || /방학|휴업일/.test(name) ? 'off' : 'event';
     const k = `${rg.start}|${end}|${normName(name)}`;
@@ -363,13 +376,23 @@ export function planRows(items: ISyncItem[], existing: IExisting[]): IPlanRow[] 
     if (used[key]) continue;
     used[key] = true;
     const overlap = existing.filter((e) => e.start <= it.end && e.end >= it.start);
-    const same = overlap.find((e) => normName(e.name) === n && e.start === it.start);
-    const sameAny = same || overlap.find((e) => normName(e.name) === n);
+    const same = overlap.find((e) => normName(e.name) === n && e.start === it.start && e.end === it.end);
+    // 같은 이름이 겹치는 날짜에, 또는 앞뒤 3주 안에 다른 날짜로 있으면 '날짜 다름'(일정이 바뀐 것일 수 있음)
+    const moved = same
+      ? undefined
+      : existing.find((e) => normName(e.name) === n && Math.abs(dayCount(e.start, it.start)) <= 21);
     let state: PlanState = 'new';
     let match: string | undefined;
-    if (sameAny) {
+    let matchStart: string | undefined;
+    let matchEnd: string | undefined;
+    if (same) {
       state = 'exists';
-      match = sameAny.name;
+      match = same.name;
+    } else if (moved) {
+      state = 'moved';
+      match = moved.name;
+      matchStart = moved.start;
+      matchEnd = moved.end;
     } else {
       const sim = overlap.find((e) => {
         const m = normName(e.name);
@@ -380,7 +403,7 @@ export function planRows(items: ISyncItem[], existing: IExisting[]): IPlanRow[] 
         match = sim.name;
       }
     }
-    rows.push({ ...it, key, state, match, pick: state === 'new' && it.kind !== 'holiday' });
+    rows.push({ ...it, key, state, match, matchStart, matchEnd, pick: state === 'new' && it.kind !== 'holiday' });
   }
   return rows;
 }
@@ -454,6 +477,8 @@ interface IGraphEvent {
   start?: { dateTime?: string };
   end?: { dateTime?: string };
   singleValueExtendedProperties?: { id: string; value: string }[];
+  createdDateTime?: string;
+  lastModifiedDateTime?: string;
 }
 
 /** Graph 일정(한국 시간으로 받은 것) → 날짜 범위. 하루 종일은 끝이 다음 날 0시라 하루 뺀다 */
@@ -471,8 +496,10 @@ export function eventDays(e: IGraphEvent): IExisting | undefined {
 /** 학사력의 from~to 일정(되풀이 일정은 펼쳐서) */
 export async function loadExisting(graph: Caller, t: ICalTarget, from: string, to: string): Promise<IExisting[]> {
   const out: IExisting[] = [];
-  let next: string | undefined = `${t.base}/calendarView?startDateTime=${from}T00:00:00&endDateTime=${addDays(to, 1)}T00:00:00&$select=id,subject,isAllDay,isCancelled,start,end&$top=500`;
-  for (let i = 0; next && i < 40; i++) {
+  const at = (d: string): string => enc(`${d}T00:00:00+09:00`);
+  let next: string | undefined = `${t.base}/calendarView?startDateTime=${at(from)}&endDateTime=${at(addDays(to, 1))}&$select=id,subject,isAllDay,isCancelled,start,end&$top=500`;
+  for (let i = 0; next; i++) {
+    if (i >= 60) throw new Error('학사력 일정이 너무 많아 다 읽지 못했습니다. 불러올 기간을 줄여 주세요.');
     const page: { value?: IGraphEvent[]; '@odata.nextLink'?: string } = await graph.call('GET', next, undefined, { Prefer: `outlook.timezone="${KST}"` }, scopesFor(t));
     for (const e of page.value || []) {
       const d = eventDays(e);
@@ -484,8 +511,10 @@ export async function loadExisting(graph: Caller, t: ICalTarget, from: string, t
 }
 
 /** 넣을 일정 본문: 하루 종일·알림 없음·한가함, 본문 없음, 앱 표시 */
-export function eventPayload(it: ISyncItem, batch: string): Record<string, unknown> {
+export function eventPayload(it: ISyncItem, batch: string, index?: number): Record<string, unknown> {
   return {
+    // 서버가 처리한 뒤 다시 보내도(503 재시도) 두 번 생기지 않게
+    ...(index !== undefined ? { transactionId: `rs-${batch}-${index}` } : {}),
     subject: it.name,
     isAllDay: true,
     start: { dateTime: `${it.start}T00:00:00`, timeZone: KST },
@@ -508,6 +537,8 @@ export interface ISyncBatch {
   id: string;
   at: string;
   by: string;
+  /** 넣은 분 메일(테스트 묶음은 본인만 되돌림) */
+  byMail?: string;
   source: SyncSource;
   /** 넣은 곳(화면 표시) */
   target: string;
@@ -524,7 +555,7 @@ export interface ISyncLog {
   batches: ISyncBatch[];
 }
 
-export const MAX_BATCHES = 30;
+export const MAX_BATCHES = 100;
 
 export function newBatchId(now: Date = new Date()): string {
   return `${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -553,7 +584,7 @@ export interface ICreateResult {
 }
 
 /**
- * 고른 일정을 넣는다. 동시에 4개씩. 하나가 실패해도 나머지는 넣고, 권한 오류(403)면 바로 멈춘다(모두 같은 이유로 실패하므로).
+ * 고른 일정을 넣는다. 동시에 2개씩(사서함 동시 요청 한도). 하나가 실패해도 나머지는 넣고, 권한 오류(403)면 바로 멈춘다(모두 같은 이유로 실패하므로).
  * onProgress는 넣을 때마다, onSaved는 10개마다 불러 기록을 저장하게 한다.
  */
 export async function createEvents(
@@ -568,15 +599,17 @@ export async function createEvents(
   let next = 0;
   let done = 0;
   const stopState: { fatal?: string } = {};
+  let chain: Promise<void> = Promise.resolve();
   const halt = (msg: string): void => {
     stopState.fatal = msg;
   };
   let lastSaved = 0;
   const worker = async (): Promise<void> => {
     while (next < items.length && !stopState.fatal && !(opt.stop && opt.stop())) {
-      const it = items[next++];
+      const idx = next++;
+      const it = items[idx];
       try {
-        const r = await graph.call<{ id: string }>('POST', `${t.base}/events`, eventPayload(it, batch), { Prefer: `outlook.timezone="${KST}"` }, scopesFor(t));
+        const r = await graph.call<{ id: string }>('POST', `${t.base}/events`, eventPayload(it, batch, idx), { Prefer: `outlook.timezone="${KST}"` }, scopesFor(t));
         created.push({ id: r.id, start: it.start, end: it.end, name: it.name });
       } catch (e) {
         const msg = syncError(e);
@@ -587,11 +620,14 @@ export async function createEvents(
       if (opt.onProgress) opt.onProgress(done, items.length);
       if (opt.onChunk && created.length - lastSaved >= 10) {
         lastSaved = created.length;
-        await opt.onChunk(created.slice()).catch(() => undefined);
+        const snap = created.slice();
+        // 저장은 한 줄로 세운다(늦게 끝난 옛 저장이 새 저장을 덮지 않게)
+        chain = chain.then(() => (opt.onChunk ? opt.onChunk(snap) : undefined)).catch(() => undefined);
       }
     }
   };
-  await Promise.all([worker(), worker(), worker(), worker()]);
+  await Promise.all([worker(), worker()]);
+  await chain;
   return { created, failed, skipped: items.length - done };
 }
 
@@ -604,14 +640,46 @@ export interface IUndoResult {
   failed: { ev: ISyncedEvent; msg: string }[];
 }
 
+/** 이 묶음 표시가 달린 일정(기록에 없는 것까지 찾기: 기록 저장이 실패했을 때) */
+export async function findMarked(graph: Caller, base: string, batch: string, scopes: string[]): Promise<IGraphEvent[]> {
+  const f = enc(`singleValueExtendedProperties/Any(ep: ep/id eq '${MARK_PROP}' and ep/value eq '${batch.replace(/'/g, "''")}')`);
+  const out: IGraphEvent[] = [];
+  let next: string | undefined = `${base}/events?$filter=${f}&$select=id,subject,isAllDay,start,end,createdDateTime,lastModifiedDateTime&$top=200`;
+  for (let i = 0; next && i < 30; i++) {
+    const page: { value?: IGraphEvent[]; '@odata.nextLink'?: string } = await graph.call('GET', next, undefined, { Prefer: `outlook.timezone="${KST}"` }, scopes);
+    out.push(...(page.value || []));
+    next = page['@odata.nextLink'];
+  }
+  return out;
+}
+
+/** 테스트 묶음은 내 일정('/me/calendars/…')만 되돌린다 */
+export function undoBlocked(b: ISyncBatch, test: boolean, myMail: string): string | undefined {
+  if (!test) return b.test ? '테스트 주소에서 넣은 기록입니다.' : undefined;
+  if (!b.test || b.base.indexOf('/me/calendars/') !== 0) return '운영 학사력에 넣은 기록은 테스트 주소에서 되돌릴 수 없습니다.';
+  if (b.byMail && myMail && b.byMail.toLowerCase() !== myMail.toLowerCase()) return '다른 선생님이 자기 일정에 넣은 테스트 기록입니다.';
+  return undefined;
+}
+
 /**
- * 묶음 되돌리기: 앱 표시가 있고 이름·날짜가 넣을 때 그대로인 일정만 지운다.
- * 선생님이 그 뒤 고친 일정과 표시가 없는 일정은 남기고 알려 준다.
+ * 묶음 되돌리기: 앱 표시가 이 묶음이고 이름·날짜가 넣을 때 그대로인 일정만 지운다.
+ * 먼저 일정(달력)에 닿는지 확인하고, 닿지 않으면 아무것도 바꾸지 않고 오류를 낸다(404를 '이미 지움'으로 세어 기록이 닫히는 것 막기).
+ * 기록에 없는 일정도 표시로 찾아 지운다(만든 뒤 고치지 않은 것만).
  */
 export async function undoBatch(graph: Caller, b: ISyncBatch, scopes: string[], onProgress?: (done: number, total: number) => void): Promise<IUndoResult> {
   const res: IUndoResult = { deleted: 0, gone: 0, kept: [], failed: [] };
+  const calPath = b.base;
+  await graph.call('GET', `${calPath}?$select=id`, undefined, undefined, scopes);
+  const known = b.events.slice();
+  let extra: IGraphEvent[] = [];
+  try {
+    extra = (await findMarked(graph, b.base, b.id, scopes)).filter((e) => !known.some((k) => k.id === e.id));
+  } catch {
+    // 표시로 찾기를 못 해도 기록에 있는 것은 되돌린다
+  }
+  const total = known.length + extra.length;
   let i = 0;
-  for (const ev of b.events) {
+  for (const ev of known) {
     i++;
     const path = `${b.base}/events/${enc(ev.id)}`;
     try {
@@ -636,12 +704,31 @@ export async function undoBatch(graph: Caller, b: ISyncBatch, scopes: string[], 
         res.failed.push({ ev, msg: syncError(e) });
         if (isStatus(e, 403) || isStatus(e, 401)) {
           // 권한 문제면 나머지도 같으니 멈춘다
-          for (const rest of b.events.slice(i)) res.failed.push({ ev: rest, msg: syncError(e) });
-          break;
+          for (const rest of known.slice(i)) res.failed.push({ ev: rest, msg: syncError(e) });
+          if (onProgress) onProgress(total, total);
+          return res;
         }
       }
     }
-    if (onProgress) onProgress(i, b.events.length);
+    if (onProgress) onProgress(i, total);
+  }
+  for (const e of extra) {
+    i++;
+    const d = eventDays(e);
+    const ev: ISyncedEvent = { id: e.id, start: d ? d.start : '', end: d ? d.end : '', name: (e.subject || '').trim() };
+    const c = Date.parse(e.createdDateTime || '');
+    const m = Date.parse(e.lastModifiedDateTime || '');
+    // 만든 뒤 10분 넘게 지나 고친 흔적이 있으면 선생님이 고친 것으로 보고 남긴다
+    if (!isNaN(c) && !isNaN(m) && m - c > 10 * 60000) res.kept.push(ev);
+    else
+      try {
+        await graph.call('DELETE', `${b.base}/events/${enc(e.id)}`, undefined, undefined, scopes);
+        res.deleted++;
+      } catch (er) {
+        if (isStatus(er, 404)) res.gone++;
+        else res.failed.push({ ev, msg: syncError(er) });
+      }
+    if (onProgress) onProgress(i, total);
   }
   return res;
 }

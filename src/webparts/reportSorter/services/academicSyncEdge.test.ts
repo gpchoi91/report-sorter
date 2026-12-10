@@ -29,8 +29,10 @@ import {
   loadExisting,
   listCalendars,
   ensureTestCalendar,
-  TEST_CAL_NAME
+  TEST_CAL_NAME,
+  undoBlocked
 } from './academicSync';
+import { eventKey, loadCalendarEvents } from './schoolCal';
 import { GraphError } from './graph';
 import { setAppEnv } from './env';
 import { TestGuard } from './testGuard';
@@ -78,6 +80,13 @@ describe('학사력: 날짜 읽기', () => {
     expect(parseRange('2027-03-30 ~ 2', Y)).toEqual({ start: '2027-03-30', end: '2027-04-02' });
     expect(parseRange('12.30~1.2', Y)).toEqual({ start: '2027-12-30', end: '2028-01-02' });
     expect(parseRange('2027-03-02 - 2027-03-05', Y)).toEqual({ start: '2027-03-02', end: '2027-03-05' });
+  });
+  it('7-1 붙은 대시 범위·8자리·ISO 날짜', () => {
+    expect(parseRange('3/2-3/4', Y)).toEqual({ start: '2027-03-02', end: '2027-03-04' });
+    expect(parseRange('3.2-4', Y)).toEqual({ start: '2027-03-02', end: '2027-03-04' });
+    expect(parseRange('2027-03-02', Y)).toEqual({ start: '2027-03-02', end: '2027-03-02' });
+    expect(parseDay('20270302', Y)).toBe('2027-03-02');
+    expect(parseDay('2027-03-02T00:00:00', Y)).toBe('2027-03-02');
   });
   it('8 범위 오류', () => {
     expect(parseRange('3.2~3.4~3.6', Y).error).toBeTruthy();
@@ -129,10 +138,19 @@ describe('학사력: NEIS', () => {
     const r = neisToItems([neis('20270427', '중간고사'), neis('20270429', '중간고사')]);
     expect(r).toHaveLength(2);
   });
-  it('17 공휴일을 건너 이어짐', () => {
+  it('17 공휴일을 건너 잇는 것은 방학·휴업만', () => {
     // 2027-05-05(수) 어린이날
     const r = neisToItems([neis('20270504', '체험학습'), neis('20270505', '어린이날', '공휴일'), neis('20270506', '체험학습')]);
-    expect(r.find((x) => x.name === '체험학습')).toMatchObject({ start: '2027-05-04', end: '2027-05-06' });
+    expect(r.filter((x) => x.name === '체험학습')).toHaveLength(2);
+    const v = neisToItems([neis('20270504', '봄 연휴', '휴업일'), neis('20270505', '어린이날', '공휴일'), neis('20270506', '봄 연휴', '휴업일')]);
+    expect(v.find((x) => x.name === '봄 연휴')).toMatchObject({ start: '2027-05-04', end: '2027-05-06' });
+  });
+  it('17-1 금요일·월요일 같은 이름 행사(상담·시험)는 주말에 걸쳐 합치지 않음', () => {
+    expect(neisToItems([neis('20270305', '학부모상담'), neis('20270308', '학부모상담')])).toHaveLength(2);
+    expect(neisToItems([neis('20270701', '기말고사'), neis('20270702', '기말고사'), neis('20270705', '기말고사')]).map((x) => [x.start, x.end])).toEqual([
+      ['2027-07-01', '2027-07-02'],
+      ['2027-07-05', '2027-07-05']
+    ]);
   });
   it('18 같은 날 같은 줄 두 번은 하나', () => {
     expect(neisToItems([neis('20270302', '입학식'), neis('20270302', '입학식')])).toHaveLength(1);
@@ -215,6 +233,9 @@ describe('학사력: 엑셀', () => {
   it('35 대상이 이미 이름에 있으면 붙이지 않음', () => {
     expect(excelToItems([H, ['3/2', '', '1학년 입학식', '1학년']], Y).items[0].name).toBe('1학년 입학식');
   });
+  it('35-1 대상이 전체·전교생이면 붙이지 않음', () => {
+    expect(excelToItems([H, ['3/2', '', '입학식', '전체'], ['3/3', '', '개학', '전교생']], Y).items.map((i) => i.name)).toEqual(['입학식', '개학']);
+  });
   it('36 구분 칸으로 공휴일', () => {
     const r = excelToItems([['날짜', '일정', '구분'], ['3/1', '삼일절', '공휴일']], Y);
     expect(r.items[0].kind).toBe('holiday');
@@ -239,11 +260,19 @@ describe('학사력: 견주기', () => {
     expect(r[0]).toMatchObject({ state: 'similar', pick: false, match: '2027학년도 입학식' });
   });
   it('41 다른 날 같은 이름 → 새 일정', () => {
-    expect(planRows([it1], [{ start: '2027-03-03', end: '2027-03-03', name: '입학식' }])[0].state).toBe('new');
+    expect(planRows([it1], [{ start: '2027-04-03', end: '2027-04-03', name: '입학식' }])[0].state).toBe('new');
   });
-  it('42 여러 날 일정 안에 같은 이름', () => {
+  it('42 같은 이름이 날짜만 다르면 날짜가 다름(안 고름)', () => {
     const r = planRows([{ ...it1, start: '2027-07-26', end: '2027-08-03', name: '여름방학' }], [{ start: '2027-07-24', end: '2027-08-16', name: '여름 방학' }]);
-    expect(r[0].state).toBe('exists');
+    expect(r[0]).toMatchObject({ state: 'moved', pick: false, matchStart: '2027-07-24', matchEnd: '2027-08-16' });
+    const r2 = planRows([{ ...it1, start: '2027-07-02', end: '2027-07-05', name: '기말고사' }], [{ start: '2027-07-01', end: '2027-07-04', name: '기말고사' }]);
+    expect(r2[0].state).toBe('moved');
+  });
+  it('42-1 같은 날짜·같은 이름이면 여러 날 일정도 있음', () => {
+    expect(planRows([{ ...it1, start: '2027-07-26', end: '2027-08-03', name: '여름방학' }], [{ start: '2027-07-26', end: '2027-08-03', name: '여름 방학' }])[0].state).toBe('exists');
+  });
+  it('42-2 3주 넘게 떨어진 같은 이름은 새 일정(해마다 있는 행사)', () => {
+    expect(planRows([{ ...it1, name: '모의고사' }], [{ start: '2027-06-04', end: '2027-06-04', name: '모의고사' }])[0].state).toBe('new');
   });
   it('43 공휴일은 새 일정이어도 처음엔 안 고름', () => {
     expect(planRows([{ ...it1, kind: 'holiday', name: '삼일절' }], [])[0].pick).toBe(false);
@@ -266,6 +295,9 @@ describe('학사력: Graph 일정 모양', () => {
       showAs: 'free',
       singleValueExtendedProperties: [{ id: MARK_PROP, value: 'b1' }]
     });
+  });
+  it('46-1 다시 보내도 두 번 생기지 않게 transactionId', () => {
+    expect(eventPayload({ start: '2027-03-02', end: '2027-03-02', name: 'a', kind: 'event', source: 'neis' }, 'B', 3).transactionId).toBe('rs-B-3');
   });
   it('47 본문·참석자를 넣지 않는다(공개 일정)', () => {
     const p = eventPayload({ start: '2027-03-02', end: '2027-03-02', name: '입학식', kind: 'event', source: 'excel' }, 'b');
@@ -294,8 +326,8 @@ describe('학사력: 기록', () => {
     log = upsertBatch(log, { ...b('1'), by: '나' });
     expect(log.batches.map((x) => x.id)).toEqual(['1', '2']);
     expect(log.batches[0].by).toBe('나');
-    for (let i = 0; i < 40; i++) log = upsertBatch(log, b(`x${i}`));
-    expect(log.batches).toHaveLength(30);
+    for (let i = 0; i < 120; i++) log = upsertBatch(log, b(`x${i}`));
+    expect(log.batches).toHaveLength(100);
   });
   it('51 이상한 기록 파일은 빈 기록으로', () => {
     expect(cleanLog(undefined)).toEqual({ batches: [] });
@@ -423,6 +455,8 @@ describe('학사력: 넣기·되돌리기', () => {
   it('63 되돌리기: 그대로인 것만 지우고 고친 것·표시 없는 것·다른 묶음은 남긴다', async () => {
     const g = fakeGraph((m, p) => {
       if (m === 'DELETE') return undefined;
+      if (p.indexOf('/calendar?$select=id') >= 0) return { id: 'cal' };
+      if (p.indexOf('/events?$filter=') >= 0) return { value: [] };
       if (p.indexOf('/events/keep') >= 0) return ev('keep', '입학식(장소 변경)', '2027-03-02', 'B1');
       if (p.indexOf('/events/del') >= 0) return ev('del', '개학', '2027-03-03', 'B1');
       if (p.indexOf('/events/gone') >= 0) return new GraphError(404, 'x');
@@ -437,19 +471,53 @@ describe('학사력: 넣기·되돌리기', () => {
     expect(g.calls.filter((c) => c.m === 'DELETE').map((c) => c.p)).toEqual(['/users/c%40s.kr/calendar/events/del']);
   });
   it('64 되돌리기: 날짜를 옮긴 일정은 남긴다', async () => {
-    const g = fakeGraph((m) => (m === 'DELETE' ? undefined : ev('del', '개학', '2027-03-10', 'B1')));
+    const g = fakeGraph((m, p) => (m === 'DELETE' ? undefined : p.indexOf('/events?$filter=') >= 0 ? { value: [] } : ev('del', '개학', '2027-03-10', 'B1')));
     const r = await undoBatch(g, { ...batch, events: [batch.events[1]] }, ['s']);
     expect(r.kept).toHaveLength(1);
     expect(r.deleted).toBe(0);
   });
-  it('65 되돌리기: 권한 오류면 멈추고 나머지를 실패로', async () => {
+  it('65 되돌리기: 일정에 닿지 않으면(권한·없음) 아무것도 지우지 않고 오류', async () => {
     const g = fakeGraph(() => new GraphError(403, 'denied'));
+    await expect(undoBatch(g, batch, ['s'])).rejects.toBeTruthy();
+    expect(g.calls).toHaveLength(1);
+    const g2 = fakeGraph(() => new GraphError(404, 'gone'));
+    await expect(undoBatch(g2, batch, ['s'])).rejects.toBeTruthy();
+    expect(g2.calls.some((c) => c.m === 'DELETE')).toBe(false);
+  });
+  it('65-1 되돌리기: 하나에서 권한 오류가 나면 멈추고 나머지를 실패로', async () => {
+    const g = fakeGraph((m, p) => (p.indexOf('?$select=id') >= 0 && p.indexOf('/events') < 0 ? { id: 'c' } : p.indexOf('/events?$filter=') >= 0 ? { value: [] } : new GraphError(403, 'denied')));
     const r = await undoBatch(g, batch, ['s']);
     expect(r.failed).toHaveLength(5);
-    expect(g.calls).toHaveLength(1);
+    expect(g.calls.filter((c) => c.p.indexOf('/events/') >= 0)).toHaveLength(1);
+  });
+  it('65-2 되돌리기: 기록에 없는 표시 일정도 지우고, 만든 뒤 고친 것은 남김', async () => {
+    const g = fakeGraph((m, p) => {
+      if (m === 'DELETE') return undefined;
+      if (p.indexOf('/events?$filter=') >= 0)
+        return {
+          value: [
+            { ...(ev('x1', '새로 찾음', '2027-03-08', 'B1') as object), createdDateTime: '2026-12-10T00:00:00Z', lastModifiedDateTime: '2026-12-10T00:00:05Z' },
+            { ...(ev('x2', '고친 것', '2027-03-09', 'B1') as object), createdDateTime: '2026-12-10T00:00:00Z', lastModifiedDateTime: '2026-12-12T00:00:00Z' },
+            ev('del', '개학', '2027-03-03', 'B1')
+          ]
+        };
+      if (p.indexOf('/events/del') >= 0) return ev('del', '개학', '2027-03-03', 'B1');
+      return { id: 'cal' };
+    });
+    const r = await undoBatch(g, { ...batch, events: [batch.events[1]] }, ['s']);
+    expect(r.deleted).toBe(2);
+    expect(r.kept.map((k) => k.id)).toEqual(['x2']);
+    expect(g.calls.find((c) => c.p.indexOf('/events?$filter=') >= 0)!.p).toMatch(/singleValueExtendedProperties%2FAny/);
+  });
+  it('65-3 되돌리기: 표시로 찾기가 실패해도 기록에 있는 것은 지운다', async () => {
+    const g = fakeGraph((m, p) => (m === 'DELETE' ? undefined : p.indexOf('/events?$filter=') >= 0 ? new GraphError(400, 'bad filter') : p.indexOf('/events/del') >= 0 ? ev('del', '개학', '2027-03-03', 'B1') : { id: 'c' }));
+    const r = await undoBatch(g, { ...batch, events: [batch.events[1]] }, ['s']);
+    expect(r.deleted).toBe(1);
   });
   it('66 되돌리기: 일시 오류는 그 것만 실패', async () => {
-    const g = fakeGraph((m, p) => (m === 'DELETE' ? undefined : p.indexOf('/events/del') >= 0 ? new GraphError(500, 'x') : new GraphError(404, 'x')));
+    const g = fakeGraph((m, p) =>
+      m === 'DELETE' ? undefined : p.indexOf('/calendar?$select=id') >= 0 ? { id: 'c' } : p.indexOf('/events?$filter=') >= 0 ? { value: [] } : p.indexOf('/events/del') >= 0 ? new GraphError(500, 'x') : new GraphError(404, 'x')
+    );
     const r = await undoBatch(g, batch, ['s']);
     expect(r.failed).toHaveLength(1);
     expect(r.gone).toBe(4);
@@ -463,7 +531,7 @@ describe('학사력: 넣기·되돌리기', () => {
     );
     const r: IExisting[] = await loadExisting(g, T, '2027-03-01', '2027-03-31');
     expect(r.map((x) => x.name)).toEqual(['가', '나']);
-    expect(g.calls[0].p).toMatch(/calendarView\?startDateTime=2027-03-01T00:00:00&endDateTime=2027-04-01T00:00:00/);
+    expect(decodeURIComponent(g.calls[0].p)).toMatch(/calendarView\?startDateTime=2027-03-01T00:00:00\+09:00&endDateTime=2027-04-01T00:00:00\+09:00/);
   });
   it('68 일정 목록 읽기는 Shared 권한으로', async () => {
     const g = fakeGraph(() => ({ value: [{ id: '1', name: '일정', isDefaultCalendar: true }, { name: 'id 없음' }] }));
@@ -507,8 +575,71 @@ describe('학사력: 테스트 안전장치', () => {
     await expect(g.check('POST', 'https://graph.microsoft.com/v1.0/users/calendar%40s.kr/calendar/events', { subject: 'x' })).rejects.toThrow();
     await expect(g.check('DELETE', 'https://graph.microsoft.com/v1.0/users/calendar%40s.kr/calendars/abc/events/1')).rejects.toThrow();
   });
-  it('74 내 (테스트) 일정에 넣기는 통과', async () => {
-    const r = await guard().check('POST', 'https://graph.microsoft.com/v1.0/me/calendars/abc/events', { subject: 'x' });
-    expect(r.kind).toBe('pass');
+  const guard2 = (names: { [id: string]: string }): TestGuard =>
+    new TestGuard(async <T,>(p: string): Promise<T> => {
+      const m = /\/me\/calendars\/([^?]+)\?/.exec(p);
+      if (m) {
+        if (!names[decodeURIComponent(m[1])]) throw new GraphError(404, 'x');
+        return { name: names[decodeURIComponent(m[1])] } as unknown as T;
+      }
+      return { id: 'me-id', mail: 'me@s.kr', userPrincipalName: 'me@s.kr' } as unknown as T;
+    });
+  it('74 내 (테스트) 일정에 넣기·지우기는 통과', async () => {
+    const g = guard2({ abc: TEST_CAL_NAME });
+    expect((await g.check('POST', 'https://graph.microsoft.com/v1.0/me/calendars/abc/events', { subject: 'x' })).kind).toBe('pass');
+    expect((await g.check('DELETE', 'https://graph.microsoft.com/v1.0/me/calendars/abc/events/e1')).kind).toBe('pass');
+  });
+  it('75 내 목록에 추가해 둔 실제 학사력(이름에 테스트 없음)에는 쓰지 못한다', async () => {
+    const g = guard2({ real: '학사력', abc: TEST_CAL_NAME });
+    await expect(g.check('POST', 'https://graph.microsoft.com/v1.0/me/calendars/real/events', { subject: 'x' })).rejects.toThrow();
+    await expect(g.check('DELETE', 'https://graph.microsoft.com/v1.0/me/calendars/real/events/e1')).rejects.toThrow();
+    await expect(g.check('DELETE', 'https://graph.microsoft.com/v1.0/me/calendars/real')).rejects.toThrow();
+    await expect(g.check('POST', 'https://graph.microsoft.com/v1.0/me/calendars/none/events', {})).rejects.toThrow();
+  });
+  it('76 테스트 일정 이름을 테스트 아닌 이름으로 바꾸기는 막음', async () => {
+    const g = guard2({ abc: TEST_CAL_NAME });
+    await expect(g.check('PATCH', 'https://graph.microsoft.com/v1.0/me/calendars/abc', { name: '학사력' })).rejects.toThrow();
+    expect((await g.check('PATCH', 'https://graph.microsoft.com/v1.0/me/calendars/abc', { color: 'auto' })).kind).toBe('pass');
+  });
+  it('77 /users/나/calendars 꼴도 같은 규칙, 남의 것은 막음', async () => {
+    const g = guard2({ abc: TEST_CAL_NAME });
+    expect((await g.check('POST', 'https://graph.microsoft.com/v1.0/users/me%40s.kr/calendars/abc/events', {})).kind).toBe('pass');
+    await expect(g.check('POST', 'https://graph.microsoft.com/v1.0/users/calendar%40s.kr/calendars/abc/events', {})).rejects.toThrow();
+  });
+  it('78 모임 예약(/me/events)은 그대로', async () => {
+    expect((await guard2({}).check('POST', 'https://graph.microsoft.com/v1.0/me/events', { subject: 'x' })).kind).toBe('pass');
+  });
+});
+
+describe('학사력: 되돌리기 막기·이번 주 학사일정 중복', () => {
+  const b: ISyncBatch = { id: 'b', at: 'x', by: '가', byMail: 'a@s.kr', source: 'neis', target: 't', base: '/me/calendars/c1', test: true, events: [] };
+  it('79 테스트 주소: 남이 넣은 테스트 기록·운영 기록은 되돌리지 않음', () => {
+    expect(undoBlocked(b, true, 'a@s.kr')).toBeUndefined();
+    expect(undoBlocked(b, true, 'z@s.kr')).toMatch(/다른 선생님/);
+    expect(undoBlocked({ ...b, test: false, base: '/users/c%40s.kr/calendar' }, true, 'a@s.kr')).toMatch(/운영/);
+    expect(undoBlocked({ ...b, base: '/users/c%40s.kr/calendar' }, true, 'a@s.kr')).toMatch(/운영/);
+  });
+  it('80 운영: 테스트 기록은 되돌리지 않음', () => {
+    expect(undoBlocked(b, false, 'a@s.kr')).toMatch(/테스트/);
+    expect(undoBlocked({ ...b, test: false, base: '/users/x/calendar' }, false, '')).toBeUndefined();
+  });
+  it('81 일정 이름 견주기: 띄어쓰기·학년 꼬리 무시', () => {
+    expect(eventKey('모의고사 (3학년)')).toBe(eventKey('모의고사'));
+    expect(eventKey('1학기 중간고사')).toBe(eventKey('1학기중간고사'));
+    expect(eventKey('1학년 수련회')).not.toBe(eventKey('수련회'));
+  });
+  it('82 학사력과 NEIS에 같은 일정이 있으면 이번 주 학사일정에 한 번만', async () => {
+    const ics = 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20270302\r\nDTEND;VALUE=DATE:20270303\r\nSUMMARY:입학식\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20270302\r\nDTEND;VALUE=DATE:20270303\r\nSUMMARY:1학기 개학\r\nEND:VEVENT\r\nEND:VCALENDAR';
+    const realFetch = (global as unknown as { fetch?: unknown }).fetch;
+    (global as unknown as { fetch: unknown }).fetch = async (u: string) =>
+      u.indexOf('neis') >= 0
+        ? { ok: true, status: 200, json: async () => ({ SchoolSchedule: [{ head: [{ list_total_count: 2 }] }, { row: [neis('20270302', '입학식'), neis('20270302', '1학기개학')] }] }) }
+        : { ok: true, status: 200, text: async () => ics };
+    try {
+      const r = await loadCalendarEvents({ key: 'k' }, { url: 'https://outlook.office365.com/owa/calendar/x/calendar.ics' }, '2027-03-01', '2027-03-07');
+      expect(r.ev['2027-03-02'].name.split(', ').sort()).toEqual(['1학기 개학', '입학식']);
+    } finally {
+      (global as unknown as { fetch: unknown }).fetch = realFetch;
+    }
   });
 });

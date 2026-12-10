@@ -183,11 +183,15 @@ export async function loadCalendarEvents(
 ): Promise<{ ev: { [date: string]: INeisEvent }; warn: string[] }> {
   const warn: string[] = [];
   const ev: { [date: string]: INeisEvent } = {};
+  // 학사력 일정 넣기(1.74.0)로 NEIS 일정이 학사력에도 들어가므로, 같은 날 같은 일정은(띄어쓰기·학년 꼬리 달라도) 한 번만
   const add = (date: string, name: string, off: boolean): void => {
     const cur = ev[date];
-    if (!cur) ev[date] = { date, name, off };
-    else {
-      if (cur.name.split(', ').indexOf(name) < 0) cur.name += `, ${name}`;
+    const parts = name.split(', ').filter((x) => !!x.trim());
+    if (!cur) {
+      ev[date] = { date, name: '', off };
+      parts.forEach((x) => addPart(ev[date], x));
+    } else {
+      parts.forEach((x) => addPart(cur, x));
       cur.off = cur.off || off;
     }
   };
@@ -222,6 +226,21 @@ export async function loadCalendarEvents(
   await Promise.all(jobs);
   if (neisEv) Object.keys(neisEv).forEach((d) => add(d, neisEv![d].name, neisEv![d].off));
   return { ev, warn };
+}
+
+/** 일정 이름 견주기: 띄어쓰기·문장 부호·'(1·2학년)' 꼬리를 뺀다 */
+export function eventKey(name: string): string {
+  return (name || '')
+    .replace(/\s*\(\s*\d(\s*[·,]\s*\d)*\s*학년\s*\)\s*$/, '')
+    .toLowerCase()
+    .replace(/[\s()[\]{}<>·.,:;'"‘’“”!?~\-_/\\|*#]/g, '');
+}
+
+function addPart(cur: INeisEvent, name: string): void {
+  const n = name.trim();
+  const list = cur.name ? cur.name.split(', ') : [];
+  if (list.some((x) => eventKey(x) === eventKey(n))) return;
+  cur.name = cur.name ? `${cur.name}, ${n}` : n;
 }
 
 export function hasCalendar(neis: INeisSettings | undefined, cal: ISchoolCalSettings | undefined): boolean {
