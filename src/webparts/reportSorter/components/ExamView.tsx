@@ -19,7 +19,7 @@ import {
   examChannelTitle,
   examDayLabel,
   examMessageHtml,
-  dutyLine,
+  partnerText,
   examTitle,
   parseExamSheets
 } from '../services/examProctor';
@@ -87,7 +87,7 @@ export function ExamView(props: IProps): React.ReactElement {
   const [chTime, setChTime] = React.useState(DEFAULT_TIME);
   const [attachPersonal, setAttachPersonal] = React.useState(true);
   const [readOnly, setReadOnly] = React.useState(true);
-  // 같은 날 이미 걸어 둔(보내기 전) 예약을 지울지. 기본은 그대로 두고 새로 더 건다
+  // 같은 날 이미 걸어 둔(보내기 전) 예약을 지울지. 기본은 지우고 새로 건다
   const [replaceOld, setReplaceOld] = React.useState(true);
   const [dragOver, setDragOver] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
@@ -528,7 +528,10 @@ export function ExamView(props: IProps): React.ReactElement {
                         </td>
                         <td style={{ fontSize: 13 }}>
                           {p.duties.map((d) => (
-                            <div key={d.text}>{dutyLine(d)}</div>
+                            <div key={d.text}>
+                              <div>{d.text}</div>
+                              {partnerText(d) && <div className={styles.muted}>{partnerText(d)}</div>}
+                            </div>
                           ))}
                         </td>
                       </tr>
