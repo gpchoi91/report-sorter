@@ -30,6 +30,7 @@ import { TodayCard, TODAY_BOXES } from './TodayCard';
 import { Sheet } from './Sheet';
 import { useDragSort } from './DragSort';
 import { moveAmong } from '../services/order';
+import { cleanKeys, homeOrder, tileSizeOf } from '../services/homeTiles';
 import { SurveyView } from './SurveyView';
 import { FeedbackButton } from './Feedback';
 import { LOGO_URI } from './logo';
@@ -329,10 +330,9 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     if (!data) return;
     // 휴대폰과 PC는 따로 기억한다. 고른 적 없으면 휴대폰은 이름만, PC는 설명까지
     const sz = userGet(phone ? 'tileSizePhone' : 'tileSize');
-    setTileSize(sz === 'small' || sz === 'large' ? sz : phone ? 'small' : 'large');
-    const mo = userGet('myTileOrder');
-    setMyOrder(Array.isArray(mo) ? mo.filter((k): k is string => typeof k === 'string') : []);
-    setMyHidden(userGet('myHiddenTiles') || []);
+    setTileSize(tileSizeOf(sz, phone));
+    setMyOrder(cleanKeys(userGet('myTileOrder')));
+    setMyHidden(cleanKeys(userGet('myHiddenTiles')));
     setTodayHidden(userGet('todayHidden') || []);
   }, [data]);
   const toggleBox = (k: string): void => {
@@ -421,7 +421,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   };
   const ordered = [...orderFeatures(FEATURES.filter((f) => f.key !== 'admin'), data && data.settings.featureOrder), ...FEATURES.filter((f) => f.key === 'admin')].map(withText);
   // 처음 화면은 관리자 순서 위에 내 순서를 얹는다(⚙️ 관리는 늘 끝)
-  const features = [...orderFeatures(ordered.filter((f) => f.key !== 'admin'), myOrder), ...ordered.filter((f) => f.key === 'admin')].filter((f) => tileState(f) !== 'hidden');
+  const features = homeOrder(ordered, myOrder).filter((f) => tileState(f) !== 'hidden');
   const myList = features.filter((f) => f.key !== 'admin');
   // 저장할 전체 순서: 지금 나에게 안 보이는 기능(숨김·담당자만)도 자리를 지킨다
   const fullKeys = orderFeatures(ordered.filter((f) => f.key !== 'admin'), myOrder).map((f) => f.key);
