@@ -21,6 +21,8 @@ export function MsgActions(props: {
   onMenu: (open: boolean) => void;
   onReact: (emoji: string) => void;
   onAction: (a: MsgAction) => void;
+  /** 전달 메뉴 숨기기(학생 1:1 대화: 다른 학생에게 옮기지 않게) */
+  noForward?: boolean;
 }): React.ReactElement {
   const wrap = React.useRef<HTMLDivElement>(null);
   const { menuOpen, onMenu } = props;
@@ -67,7 +69,7 @@ export function MsgActions(props: {
       {menuOpen && (
         <div className={styles.dmMenu} role="menu">
           {item('quote', '❝', '따옴표로 회신')}
-          {item('forward', '↪', '전달')}
+          {!props.noForward && item('forward', '↪', '전달')}
           {item('link', '🔗', '링크 복사')}
           {item('save', '🔖', props.saved ? '저장 취소' : '이 메시지 저장')}
           {props.mine && item('delete', '🗑', '삭제', true)}
