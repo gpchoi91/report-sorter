@@ -305,6 +305,11 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const [mySettings, setMySettings] = React.useState(false);
   const [tileSize, setTileSize] = React.useState<'small' | 'large'>('large');
   const [myOrder, setMyOrder] = React.useState<string[]>([]);
+  const tileDs = useDragSort();
+  // 휴대폰/PC 구분은 화면을 연 때 한 번 정해 그 창에서 끝까지 쓴다(회전·창 크기 바꿈으로 다른 칸에 저장되지 않게)
+  const phone = React.useRef(narrowScreen()).current;
+  const arrangeBtnRef = React.useRef<HTMLButtonElement>(null);
+  const firstFocus = React.useRef(false);
   /** 처음 화면 타일을 끌어서 옮기는 중(순서 바꾸기 모드) */
   const [arranging, setArrangingRaw] = React.useState(false);
   /** 순서 바꾸기를 시작할 때의 내 순서(취소하면 되돌림) */
@@ -317,11 +322,6 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     firstFocus.current = true;
     setArrangingRaw(on);
   };
-  const tileDs = useDragSort();
-  // 휴대폰/PC 구분은 화면을 연 때 한 번 정해 그 창에서 끝까지 쓴다(회전·창 크기 바꿈으로 다른 칸에 저장되지 않게)
-  const phone = React.useRef(narrowScreen()).current;
-  const arrangeBtnRef = React.useRef<HTMLButtonElement>(null);
-  const firstFocus = React.useRef(false);
   React.useEffect(() => {
     if (!data) return;
     // 휴대폰과 PC는 따로 기억한다. 고른 적 없으면 휴대폰은 이름만, PC는 설명까지
