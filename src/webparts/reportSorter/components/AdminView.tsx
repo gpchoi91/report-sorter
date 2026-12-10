@@ -861,11 +861,11 @@ function TabsEditor(p: { feature: string; list: { key: string; name: string }[];
         </div>
       ))}
       <div className={styles.txLabel}>미리 보기</div>
-      <div className={styles.segment}>
+      <div className={styles.tabPreview} aria-hidden="true">
         {p.list.map((t, i) => (
-          <button key={t.key} type="button" className={i === 0 ? styles.segOn : ''} tabIndex={-1}>
+          <span key={t.key} className={i === 0 ? styles.tabOn : ''}>
             {t.name.trim() || def(t.key).name}
-          </button>
+          </span>
         ))}
       </div>
     </div>

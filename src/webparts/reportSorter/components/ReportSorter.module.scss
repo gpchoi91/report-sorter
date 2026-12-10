@@ -660,6 +660,8 @@
 .dark .blockBadge { color: var(--bb-dark, var(--rs-text)); background: var(--bb-bg-dark, transparent); }
 // 다크 모드 선택 단추·오늘 열: 밝은 보라 위 흰 글자는 대비가 낮아(2.4~3.2:1) 바탕을 진하게(흰 글자 5.4:1)
 .dark .segment button.segOn,
+.dark .viewSwitch button.on,
+.dark .roomPick button.on,
 .dark .pickChips button.pickOn,
 .dark .nameGrid button.pickOn,
 .dark .weekTable th.today { background: #5b5fc7; border-color: #5b5fc7; color: #fff; }
@@ -1786,50 +1788,73 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .dark :global(.ms-MessageBar-icon i) { color: var(--rs-text); }
 
 // 1.64: 기능 안 탭 — 옅은 회색 틀 안에 탭마다 테두리 상자, 선택한 탭은 보라색으로 채우고 굵게
-.app :global(.ms-Pivot) {
+// 탭 테두리는 바탕과 3:1 이상(사용자 요청 '탭 항목별 선이 보이게')
+.app { --rs-tab-line: #8f95b2; }
+.app.dark { --rs-tab-line: #6b6e82; }
+.app :global(.ms-Pivot),
+.tabPreview {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
   width: fit-content;
   max-width: 100%;
-  padding: 5px;
+  padding: 6px;
   margin-bottom: 12px;
   background: var(--rs-sub);
   border: 1px solid var(--rs-border);
   border-radius: 14px;
 }
-.app :global(.ms-Pivot-link) {
+.app :global(.ms-Pivot-link),
+.tabPreview > span {
+  flex: 0 1 auto;
+  max-width: 100%;
+  box-sizing: border-box;
   border-radius: 10px;
   margin-right: 0;
-  padding: 0 16px;
-  height: 38px;
-  line-height: 36px;
+  padding: 8px 16px;
+  height: auto;
+  min-height: 38px;
+  line-height: 20px;
   font-size: 14px;
   font-weight: 500;
   color: var(--rs-text);
   background: var(--rs-card);
-  border: 1px solid var(--rs-border);
-  white-space: nowrap;
+  border: 1px solid var(--rs-tab-line);
+  // 이름이 아주 길면 띄어쓰기에서 줄바꿈(잘림·말줄임 금지)
+  white-space: normal;
+  text-align: center;
   &::before { display: none; }
   &:hover { background: var(--rs-accent-soft); border-color: var(--rs-accent); color: var(--rs-text); }
+  &:active { background: var(--rs-accent-soft); color: var(--rs-text); }
   &:focus-visible { outline: 2px solid var(--rs-accent); outline-offset: 2px; }
 }
-.app :global(.ms-Pivot-link.is-selected) {
+.app :global(.ms-Pivot-link.is-selected),
+.tabPreview > span.tabOn {
   background: var(--rs-accent);
   border-color: var(--rs-accent);
   color: #fff;
   font-weight: 700;
   box-shadow: 0 1px 3px rgba(40, 44, 120, .35);
-  &:hover { background: var(--rs-accent); color: #fff; }
-  :global(.ms-Pivot-icon), i { color: #fff; }
+  &:hover, &:active { background: var(--rs-accent); border-color: var(--rs-accent); color: #fff; }
+  :global(.ms-Pivot-icon) { color: inherit; }
 }
 // 어두운 모드: 밝은 보라 바탕에는 어두운 글씨가 더 잘 보임
-.dark :global(.ms-Pivot-link.is-selected) {
+.dark :global(.ms-Pivot-link.is-selected),
+.dark .tabPreview > span.tabOn {
   color: #15162b;
-  box-shadow: none;
-  &:hover { color: #15162b; }
-  :global(.ms-Pivot-icon), i { color: #15162b; }
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .45);
+  &:hover, &:active { color: #15162b; }
 }
+// 고대비(강제 색): 선택한 탭을 시스템 강조색으로
+@media (forced-colors: active) {
+  .app :global(.ms-Pivot-link.is-selected) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
+}
+// 인쇄: 바탕색이 빠져도 선택한 탭 글씨가 보이게
+@media print {
+  .app :global(.ms-Pivot-link.is-selected) { color: #000 !important; background: none !important; border: 2px solid #000; box-shadow: none; }
+}
+// '…' 메뉴로 넘기는 탭 묶음은 한 줄 유지(줄바꿈되면 메뉴 계산이 어긋남)
+.app :global(.ms-Pivot).pivotMenu { flex-wrap: nowrap; }
 
 .guideHead button, .guideHead a { white-space: nowrap; flex: none; }
 
@@ -1852,7 +1877,7 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   .lookupHead { flex-wrap: wrap; align-items: flex-start; > div:first-child { flex: 1 1 100% !important; } }
   .dutyKindCards { grid-template-columns: 1fr; }
   // 탭이 여러 줄로 쌓이지 않게 옆으로 밀어 보기
-  .app :global(.ms-Pivot) { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; padding-bottom: 2px; }
+  .app :global(.ms-Pivot) { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; }
   .app :global(.ms-Pivot-link) { flex: none; }
 }
 .table :global(.ms-Button) { min-width: 64px; flex: none; }

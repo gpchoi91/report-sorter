@@ -156,13 +156,25 @@ export function FeaturePivot(p: {
 }): React.ReactElement {
   const ctx = React.useContext(GuideContext);
   const tabs = featureTabs(p.feature, ctx.texts).filter((t) => !p.show || p.show[t.key] !== false);
+  const box = React.useRef<HTMLDivElement>(null);
+  // 휴대폰처럼 탭을 옆으로 밀어 보는 화면에서 선택한 탭이 가려져 있으면 보이게(페이지는 위아래로 움직이지 않음)
+  React.useEffect(() => {
+    const root = box.current && (box.current.querySelector('.ms-Pivot') as HTMLElement | null);
+    const on = root && (root.querySelector('.ms-Pivot-link.is-selected') as HTMLElement | null);
+    if (!root || !on || root.scrollWidth <= root.clientWidth) return;
+    const r = root.getBoundingClientRect();
+    const t = on.getBoundingClientRect();
+    if (t.left < r.left || t.right > r.right) root.scrollLeft = Math.max(0, root.scrollLeft + (t.left - r.left) - 24);
+  }, [p.selected]);
   return (
+    <div ref={box}>
     <Pivot
       selectedKey={p.selected}
       onLinkClick={(i) => i && p.onSelect(String(i.props.itemKey))}
       headersOnly={p.headersOnly}
       overflowBehavior={p.overflow && !p.wrap ? 'menu' : undefined}
       styles={p.wrap ? { root: { display: 'flex', flexWrap: 'wrap', whiteSpace: 'normal' } } : undefined}
+      className={p.overflow && !p.wrap ? styles.pivotMenu : undefined}
     >
       {tabs.map((t) => (
         <PivotItem
@@ -174,6 +186,7 @@ export function FeaturePivot(p: {
         />
       ))}
     </Pivot>
+    </div>
   );
 }
 
