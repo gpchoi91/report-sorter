@@ -113,7 +113,7 @@ function Issues({ list }: { list: IAcctIssue[] }): React.ReactElement | null {
 }
 
 /**
- * ⚙️ 관리 › 새 학년도·학생 자료 › 선생님 계정 정보(1.75.0)
+ * ⚙️ 관리 › 새 학년도·학생 자료 › 선생님 계정 정보(1.76.0)
  * 엑셀로 선생님들의 Microsoft 365 부서·직책·내선·사무실을 한꺼번에 바꾼다(미리 보기 → 확인 → 반영, 되돌리기).
  */
 export function AdminAccounts(props: IProps): React.ReactElement {

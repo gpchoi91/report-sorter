@@ -110,8 +110,26 @@ const SETTINGS = {
     depts: { d1: { id: 'd1', name: '연구부' }, d2: { id: 'd2', name: '교육정보부' }, d3: { id: 'd3', name: '교무부' } },
     managers: { d1: [{ name: '최기쁨', email: ME.mail }], d2: [{ name: '김하늘', email: 't0@school.kr' }] }
   },
-  notice: { text: '12월 15일(월)까지 2학기 활동 보고서를 올려 주세요.', tone: 'info' }
+  notice: { text: '12월 15일(월)까지 2학기 활동 보고서를 올려 주세요.', tone: 'info' },
+  neis: { key: 'preview-key' },
+  academicSync: { mailbox: 'calendar@school.kr', calendarName: '일정' }
 };
+
+/** 학사력 일정 넣기 미리보기: 학사력 계정의 지금 일정 몇 개 */
+function calendarRoute(u: string, method: string): Response | undefined {
+  if (/\/calendars\?/.test(u) && method === 'GET') return json({ value: [{ id: 'cal1', name: '일정', isDefaultCalendar: true, canEdit: true }, { id: 'cal2', name: '생일', canEdit: false }] });
+  if (/\/calendarView\?/.test(u))
+    return json({
+      value: [
+        { id: 'e1', subject: '입학식', isAllDay: true, start: { dateTime: '2027-03-02T00:00:00' }, end: { dateTime: '2027-03-03T00:00:00' } },
+        { id: 'e2', subject: '2027학년도 1학기 중간고사', isAllDay: true, start: { dateTime: '2027-04-27T00:00:00' }, end: { dateTime: '2027-05-01T00:00:00' } }
+      ]
+    });
+  if (/학사력 넣기 기록\.json:\/content/.test(u))
+    return json({ batches: [{ id: 'b0', at: '2026-12-09T05:10:00Z', by: '최기쁨', source: 'excel', target: 'calendar@school.kr', base: '/users/calendar%40school.kr/calendar', events: [{ id: 'x1', start: '2027-03-10', end: '2027-03-10', name: '학부모 총회' }] }] });
+  if (/\/events/.test(u) && method === 'POST') return json({ id: `ev-${Math.random().toString(36).slice(2)}` });
+  return undefined;
+}
 
 /** 연수증 제출 미리보기: 연수 셋, 몇 분은 냄 */
 const USERS = TEACHERS.map((n, i) => ({
@@ -125,7 +143,7 @@ const USERS = TEACHERS.map((n, i) => ({
   officeLocation: ['본관 1층 교무실', '본관 2층 연구실', '별관 정보실'][i % 3],
   accountEnabled: true
 }));
-/** 계정 정보 바꾸기 기록 미리보기(1.75.0) */
+/** 계정 정보 바꾸기 기록 미리보기(1.76.0) */
 const ACCT_HISTORY = {
   runs: [
     {
@@ -270,6 +288,8 @@ export async function route(url: string, method: string, roster: ArrayBuffer, q:
   const body = typeof rawBody === 'string' ? JSON.parse(rawBody) : undefined;
   const wbr = await workbook(u, method, roster, body);
   if (wbr) return wbr;
+  const cr = calendarRoute(u, method);
+  if (cr) return cr;
   const tr = method === 'GET' ? trainingRoute(u) || askRoute(u) : undefined;
   if (tr) return tr;
   if (method !== 'GET') return json({ id: 'x', name: q.get('fail') === 'write' ? '' : '보관본.xlsx', webUrl: 'https://example.com' });
@@ -302,4 +322,37 @@ export async function route(url: string, method: string, roster: ArrayBuffer, q:
   if (/\/content/.test(u)) return json({ error: { code: 'itemNotFound', message: 'not found' } }, 404);
   if (/\/root:\//.test(u) || /\/items\/[^/]+:\//.test(u)) return json({ error: { code: 'itemNotFound', message: 'not found' } }, 404);
   return json({ value: [] });
+}
+
+/** NEIS 학사일정 가짜 응답(2027학년도 앞부분) */
+export function neisSchedule(): Response {
+  const r = (ymd: string, name: string, sub = '해당없음', g = ['Y', 'Y', 'Y']): unknown => ({
+    AA_YMD: ymd,
+    EVENT_NM: name,
+    SBTR_DD_SC_NM: sub,
+    ONE_GRADE_EVENT_YN: g[0],
+    TW_GRADE_EVENT_YN: g[1],
+    THREE_GRADE_EVENT_YN: g[2]
+  });
+  const row = [
+    r('20270301', '삼일절', '공휴일'),
+    r('20270302', '입학식'),
+    r('20270302', '1학기 개학'),
+    r('20270306', '토요휴업일', '휴업일'),
+    r('20270324', '전국연합학력평가', '해당없음', ['Y', 'Y', 'Y']),
+    r('20270427', '1학기 중간고사'),
+    r('20270428', '1학기 중간고사'),
+    r('20270429', '1학기 중간고사'),
+    r('20270430', '1학기 중간고사'),
+    r('20270505', '어린이날', '공휴일'),
+    r('20270506', '재량휴업일', '휴업일'),
+    r('20270604', '전국연합학력평가', '해당없음', ['N', 'N', 'Y']),
+    r('20270726', '여름방학', '휴업일'),
+    r('20270727', '여름방학', '휴업일'),
+    r('20270728', '여름방학', '휴업일')
+  ];
+  return new Response(JSON.stringify({ SchoolSchedule: [{ head: [{ list_total_count: row.length }, { RESULT: { CODE: 'INFO-000' } }] }, { row }] }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' }
+  });
 }

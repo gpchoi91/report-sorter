@@ -13,6 +13,7 @@ import { Segment } from './LookupView';
 import { RefreshTemplateKind, REFRESH_LABEL, buildRefreshTemplate, refreshTemplateFileName } from '../services/newYearTemplate';
 import { saveBlob, XLSX_TYPE } from '../services/download';
 import { loadSchedule } from '../services/scheduleSource';
+import { AdminPasswordAu } from './AdminPasswordAu';
 
 /**
  * ⚙️ 관리 › 새 학년도·학생 자료 › 우리 반 학생 정보(1.65.0, 1.70.0에 옮김): 학생 상세 정보(반별 파일)와 동아리 편성 올리기. 1.70.0부터 반별 권한을 걸지 않음(사용자 결정: 교직원끼리 봐도 됨).
@@ -474,6 +475,10 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
           </div>
         </div>
       )}
+      <h3 className={styles.sectionTitle} style={{ marginTop: 24 }}>
+        🔑 담임 비밀번호 권한
+      </h3>
+      <AdminPasswordAu data={data} graph={graph} />
     </div>
   );
 }
