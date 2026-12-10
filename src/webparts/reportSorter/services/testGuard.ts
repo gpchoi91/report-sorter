@@ -333,6 +333,13 @@ export class TestGuard {
       return pass;
     }
 
+    // ---- 계정 정보(부서·직책·내선·사무실, 1.74.0): 내 계정만 실제로 바꾼다 ----
+    if (seg[0] === 'users' && seg.length === 2 && m === 'PATCH') {
+      if (await this.isMe(decode(seg[1] || ''))) return pass;
+      return this.block('다른 선생님 계정 정보');
+    }
+    if (seg[0] === 'me' && seg.length === 1 && m === 'PATCH') return pass;
+
     // ---- 파일 공유 초대: 실제 선생님께 초대(메일)가 가므로 하지 않는다 ----
     if (m === 'POST' && /\/invite$/.test(path)) {
       const n = Array.isArray(b.recipients) ? b.recipients.length : 0;

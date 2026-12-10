@@ -1,0 +1,732 @@
+/**
+ * 선생님 계정 정보 한꺼번에 바꾸기(1.74.0): 엑셀(메일·부서·직책·내선·사무실)을 올려
+ * Microsoft 365(Entra) 사용자 정보에 반영한다.
+ *  - 올린 엑셀 읽기 → 지금 M365 값과 비교(미리 보기) → 관리자가 확인한 뒤 Graph PATCH /users/{id}
+ *  - 바꾸기 전에 '바꾸기 전 값'을 앱 설정 폴더 기록 파일에 먼저 남기고(실패하면 바꾸지 않음), 되돌리기를 제공한다
+ *  - 위임 권한 User.ReadWrite.All(처음 한 번 관리자 동의)과 로그인한 관리자의 '사용자 관리자' 이상 역할이 필요하다
+ *  - 테스트 주소에서는 내 계정만 실제로 바꾸고, 다른 선생님 계정은 바꾼 것처럼만 기록한다
+ */
+/* eslint-disable require-atomic-updates -- 한 사람 항목(it)은 그 사람을 맡은 작업 하나만 고친다(자바스크립트는 한 줄로 실행) */
+import { friendlyError, isStudentAccount } from './graph';
+import { writeTemplate } from './newYearTemplate';
+
+export type AcctField = 'department' | 'jobTitle' | 'businessPhones' | 'officeLocation';
+export const ACCT_FIELDS: AcctField[] = ['department', 'jobTitle', 'businessPhones', 'officeLocation'];
+export const FIELD_LABEL: Record<AcctField, string> = { department: '부서', jobTitle: '직책', businessPhones: '내선', officeLocation: '사무실' };
+/** Microsoft 365가 받는 최대 글자 수 */
+export const FIELD_MAX: Record<AcctField, number> = { department: 64, jobTitle: 128, businessPhones: 64, officeLocation: 128 };
+
+export const USER_WRITE_SCOPE = 'https://graph.microsoft.com/User.ReadWrite.All';
+export const ACCT_HISTORY_FILE = '계정 정보 바꾸기 기록.json';
+export const ACCT_SHEET = '선생님 계정 정보';
+export const ACCT_HEADERS = ['이름', '메일', '부서', '직책', '내선', '사무실'];
+/** 이 글자만 적으면 그 칸의 값을 지운다(빈 칸은 '그대로 둠') */
+export const CLEAR_MARKS = ['-', '지움', '(지움)', '지우기'];
+const HISTORY_MAX = 10;
+const MAX_ROWS = 2000;
+/** 다른 관리자가 시작한 바꾸기를 '진행 중'으로 보는 시간 */
+export const RUN_LOCK_MS = 30 * 60 * 1000;
+
+export type AcctValues = Record<AcctField, string>;
+
+export interface IAcctUser {
+  id: string;
+  displayName: string;
+  mail?: string | null;
+  userPrincipalName: string;
+  department?: string | null;
+  jobTitle?: string | null;
+  businessPhones?: string[] | null;
+  officeLocation?: string | null;
+  accountEnabled?: boolean | null;
+  onPremisesSyncEnabled?: boolean | null;
+}
+
+export const USER_SELECT = 'id,displayName,mail,userPrincipalName,department,jobTitle,businessPhones,officeLocation,accountEnabled,onPremisesSyncEnabled';
+
+export interface IAcctRow {
+  /** 엑셀 줄 번호(1부터) */
+  row: number;
+  name: string;
+  mail: string;
+  /** 바꿀 값. '' = 지우기. 빈 칸(그대로 둠)인 항목은 없음 */
+  set: Partial<AcctValues>;
+}
+
+export interface IAcctIssue {
+  level: 'error' | 'warn';
+  row?: number;
+  mail?: string;
+  text: string;
+}
+
+export interface IAcctParsed {
+  sheet: string;
+  fields: AcctField[];
+  rows: IAcctRow[];
+  issues: IAcctIssue[];
+}
+
+export interface IAcctChange {
+  row: number;
+  /** 엑셀에 적힌 이름 */
+  name: string;
+  mail: string;
+  userId: string;
+  displayName: string;
+  /** 바꾸기 전 값(네 항목 모두) */
+  before: AcctValues;
+  /** 바꿀 항목만 */
+  after: Partial<AcctValues>;
+  warnings: string[];
+}
+
+export interface IAcctPlan {
+  changes: IAcctChange[];
+  /** 적힌 값이 지금과 같아 바꿀 것이 없는 사람 수 */
+  same: number;
+  issues: IAcctIssue[];
+  fields: AcctField[];
+}
+
+export type AcctResult = 'ok' | 'fail' | 'simulated' | 'unverified';
+
+export interface IAcctItem {
+  userId: string;
+  mail: string;
+  name: string;
+  before: AcctValues;
+  after: Partial<AcctValues>;
+  result?: AcctResult;
+  error?: string;
+  /** 되돌리기 결과 */
+  undo?: 'ok' | 'fail' | 'simulated' | 'skipped' | 'none';
+  undoNote?: string;
+}
+
+export interface IAcctRun {
+  at: string;
+  by: string;
+  byMail: string;
+  /** 테스트 주소에서 실행(내 계정 말고는 실제로 바꾸지 않음) */
+  test?: boolean;
+  status: 'running' | 'done' | 'failed';
+  items: IAcctItem[];
+  rolledBackAt?: string;
+  rolledBackBy?: string;
+  /** 되돌리기를 시작했지만 끝을 기록하지 못함 */
+  rollingBack?: boolean;
+}
+
+export interface IAcctHistory {
+  runs: IAcctRun[];
+}
+
+// ---------------------------------------------------------------- 엑셀 읽기
+
+const norm = (s: string): string => String(s || '').replace(/\s/g, '').toLowerCase();
+
+/** 머리글 → 항목. 이름·메일은 따로 */
+export function headerField(h: string): AcctField | 'name' | 'mail' | undefined {
+  const t = norm(h).replace(/[()（）]/g, '');
+  if (!t) return undefined;
+  if (/^(학교)?(이메일|메일|e-?mail|계정|아이디|upn|메일주소|이메일주소|학교메일|계정메일)$/.test(t)) return 'mail';
+  if (/^(이름|성명|교사|교사명|선생님|성함)$/.test(t)) return 'name';
+  // '사무실 전화'처럼 전화가 들어가면 사무실보다 내선이 먼저
+  if (/내선|전화/.test(t)) return 'businessPhones';
+  if (/^(부서|소속|업무부서|소속부서|부서명)$/.test(t)) return 'department';
+  if (/^(직책|직위|직함|직급|보직)$/.test(t)) return 'jobTitle';
+  if (/^(사무실|사무실위치|근무장소|근무처|교무실|근무위치|위치|자리|업무공간)$/.test(t)) return 'officeLocation';
+  return undefined;
+}
+
+/** 칸 값 정리: 앞뒤 공백·줄바꿈을 한 칸으로 */
+export function cleanValue(v: string): string {
+  return String(v === undefined || v === null ? '' : v)
+    .replace(/[ ​﻿]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export const isClearMark = (v: string): boolean => CLEAR_MARKS.indexOf(cleanValue(v)) >= 0;
+
+const MAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** 메일 칸 정리: mailto:, <...>, 이름 <메일> 꼴도 받는다 */
+export function cleanMail(v: string): string {
+  let s = cleanValue(v).replace(/^mailto:/i, '');
+  const m = /<([^>]+)>/.exec(s);
+  if (m) s = m[1];
+  return s.trim().toLowerCase();
+}
+
+/** 내선 값 모양 확인(숫자·+·-·괄호·공백만). 아니면 경고 문구 */
+export function phoneWarning(v: string): string | undefined {
+  if (!v) return undefined;
+  if (!/^[0-9+\-() .~#*]+$/.test(v) && !/^(내선|ext\.?)\s*[0-9\- ]+$/i.test(v)) return `내선 '${v}'에 숫자가 아닌 글자가 있습니다. 전화번호 칸에 그대로 저장됩니다.`;
+  if (!/\d/.test(v)) return `내선 '${v}'에 숫자가 없습니다.`;
+  return undefined;
+}
+
+/** 시트(이미 글자 배열로 읽은 것) 하나에서 머리글 줄 찾기: 메일 칸이 있는 첫 줄(15줄 안) */
+export function findAcctHeader(rows: string[][]): number {
+  for (let r = 0; r < Math.min(rows.length, 15); r++) {
+    const fs = (rows[r] || []).map(headerField);
+    if (fs.indexOf('mail') >= 0 && fs.some((f) => f && f !== 'mail' && f !== 'name')) return r;
+  }
+  return -1;
+}
+
+/** 여러 시트 중 계정 정보 시트 고르기('작성 방법' 시트 등은 건너뜀) */
+export function pickAcctSheet(sheets: { name: string; rows: string[][] }[]): { name: string; rows: string[][]; header: number } | undefined {
+  for (const s of sheets) {
+    const h = findAcctHeader(s.rows);
+    if (h >= 0) return { name: s.name, rows: s.rows, header: h };
+  }
+  return undefined;
+}
+
+export function parseAcctSheets(sheets: { name: string; rows: string[][] }[]): IAcctParsed {
+  const pick = pickAcctSheet(sheets);
+  if (!pick) {
+    return {
+      sheet: '',
+      fields: [],
+      rows: [],
+      issues: [
+        {
+          level: 'error',
+          text: "메일 칸과 바꿀 칸(부서·직책·내선·사무실 중 하나 이상)이 있는 머리글 줄을 찾지 못했습니다. '빈 양식 받기'로 받은 양식에 적어 올려 주세요."
+        }
+      ]
+    };
+  }
+  const head = pick.rows[pick.header];
+  const colOf: { [k: string]: number[] } = {};
+  head.forEach((h, i) => {
+    const f = headerField(h);
+    if (f) (colOf[f] = colOf[f] || []).push(i);
+  });
+  const issues: IAcctIssue[] = [];
+  Object.keys(colOf).forEach((k) => {
+    if (colOf[k].length > 1) {
+      const label = k === 'mail' ? '메일' : k === 'name' ? '이름' : FIELD_LABEL[k as AcctField];
+      issues.push({ level: 'error', text: `'${label}' 칸이 ${colOf[k].length}개입니다(${colOf[k].map((c) => `'${head[c]}'`).join(', ')}). 하나만 남기고 지운 뒤 다시 올려 주세요.` });
+    }
+  });
+  const fields = ACCT_FIELDS.filter((f) => colOf[f]);
+  const mailCol = colOf.mail[0];
+  const nameCol = colOf.name ? colOf.name[0] : -1;
+  const out: IAcctRow[] = [];
+  const firstRow: { [mail: string]: number } = {};
+  const dupReported: { [mail: string]: boolean } = {};
+  const body = pick.rows.slice(pick.header + 1);
+  if (body.length > MAX_ROWS) issues.push({ level: 'error', text: `줄이 너무 많습니다(${body.length}줄). 한 번에 ${MAX_ROWS}줄까지 올릴 수 있습니다.` });
+  body.slice(0, MAX_ROWS).forEach((cells, i) => {
+    const rowNo = pick.header + 2 + i;
+    const get = (c: number): string => (c >= 0 ? cleanValue(cells[c] || '') : '');
+    const rawMail = get(mailCol);
+    const name = get(nameCol);
+    const set: Partial<AcctValues> = {};
+    fields.forEach((f) => {
+      const v = get(colOf[f][0]);
+      if (!v) return;
+      set[f] = isClearMark(v) ? '' : v;
+    });
+    const filled = Object.keys(set).length > 0;
+    if (!rawMail && !name && !filled) return; // 빈 줄
+    if (!rawMail) {
+      if (filled || name) issues.push({ level: 'error', row: rowNo, text: `${rowNo}줄${name ? `(${name})` : ''}: 메일이 비어 있어 누구 계정인지 알 수 없습니다.` });
+      return;
+    }
+    const mail = cleanMail(rawMail);
+    if (!MAIL_RE.test(mail)) {
+      issues.push({ level: 'error', row: rowNo, mail: rawMail, text: `${rowNo}줄: '${rawMail}'은(는) 메일 주소 모양이 아닙니다.` });
+      return;
+    }
+    if (firstRow[mail]) {
+      if (!dupReported[mail]) {
+        dupReported[mail] = true;
+        issues.push({ level: 'error', row: rowNo, mail, text: `${mail}이(가) ${firstRow[mail]}줄과 ${rowNo}줄에 두 번 있습니다. 한 줄만 남겨 주세요(둘 다 바꾸지 않음).` });
+      }
+      return;
+    }
+    firstRow[mail] = rowNo;
+    if (!filled) return; // 바꿀 칸이 모두 비어 있으면 그대로 둠
+    fields.forEach((f) => {
+      const v = set[f];
+      if (v && v.length > FIELD_MAX[f]) {
+        issues.push({ level: 'error', row: rowNo, mail, text: `${rowNo}줄(${name || mail}): ${FIELD_LABEL[f]}이(가) 너무 깁니다(${v.length}자, 최대 ${FIELD_MAX[f]}자).` });
+      }
+    });
+    out.push({ row: rowNo, name, mail, set });
+  });
+  // 두 번 나온 메일은 첫 줄도 빼고, 너무 긴 값이 있는 줄도 뺀다
+  const bad: { [mail: string]: boolean } = {};
+  issues.forEach((x) => {
+    if (x.level === 'error' && x.mail) bad[x.mail] = true;
+  });
+  if (!fields.length) issues.push({ level: 'error', text: '바꿀 칸(부서·직책·내선·사무실)이 없습니다.' });
+  return { sheet: pick.name, fields, rows: out.filter((r) => !bad[r.mail]), issues };
+}
+
+// ---------------------------------------------------------------- 비교
+
+export function valuesOf(u: IAcctUser): AcctValues {
+  const phones = Array.isArray(u.businessPhones) ? u.businessPhones.filter((p) => !!p) : [];
+  return {
+    department: cleanValue(u.department || ''),
+    jobTitle: cleanValue(u.jobTitle || ''),
+    businessPhones: cleanValue(phones[0] || ''),
+    officeLocation: cleanValue(u.officeLocation || '')
+  };
+}
+
+/** 이름 비교(띄어쓰기·괄호 안 교과 무시) */
+function sameName(a: string, b: string): boolean {
+  const n = (s: string): string => norm(s).replace(/\(.*?\)/g, '');
+  const x = n(a);
+  const y = n(b);
+  if (!x || !y) return true;
+  return x === y || x.indexOf(y) >= 0 || y.indexOf(x) >= 0;
+}
+
+export function indexUsers(users: IAcctUser[]): { [mail: string]: IAcctUser[] } {
+  const by: { [mail: string]: IAcctUser[] } = {};
+  users.forEach((u) => {
+    const keys: string[] = [];
+    [u.mail, u.userPrincipalName].forEach((k) => {
+      const m = (k || '').trim().toLowerCase();
+      if (m && keys.indexOf(m) < 0) keys.push(m);
+    });
+    keys.forEach((k) => (by[k] = (by[k] || []).concat([u])));
+  });
+  return by;
+}
+
+export function buildAcctPlan(parsed: IAcctParsed, users: IAcctUser[]): IAcctPlan {
+  const issues = parsed.issues.slice();
+  const by = indexUsers(users);
+  const changes: IAcctChange[] = [];
+  const takenBy: { [id: string]: number } = {};
+  let same = 0;
+  parsed.rows.forEach((r) => {
+    const label = `${r.row}줄(${r.name || r.mail})`;
+    const found = by[r.mail] || [];
+    if (!found.length) {
+      issues.push({ level: 'error', row: r.row, mail: r.mail, text: `${label}: ${r.mail} 계정을 Microsoft 365에서 찾지 못했습니다. 메일 주소를 확인해 주세요.` });
+      return;
+    }
+    if (found.length > 1) {
+      issues.push({ level: 'error', row: r.row, mail: r.mail, text: `${label}: ${r.mail}을(를) 쓰는 계정이 ${found.length}개라 어느 계정인지 정할 수 없습니다.` });
+      return;
+    }
+    const u = found[0];
+    if (isStudentAccount(u.userPrincipalName)) {
+      issues.push({ level: 'error', row: r.row, mail: r.mail, text: `${label}: 학생 계정이라 바꾸지 않습니다.` });
+      return;
+    }
+    if (u.onPremisesSyncEnabled) {
+      issues.push({
+        level: 'error',
+        row: r.row,
+        mail: r.mail,
+        text: `${label}: 학교 서버(Active Directory)에서 받아 오는 계정이라 Microsoft 365에서 바꿀 수 없습니다. 학교 서버에서 바꿔 주세요.`
+      });
+      return;
+    }
+    if (takenBy[u.id]) {
+      issues.push({ level: 'error', row: r.row, mail: r.mail, text: `${label}: ${takenBy[u.id]}줄과 같은 계정입니다(메일과 로그인 주소를 따로 적음). 한 줄만 남겨 주세요.` });
+      return;
+    }
+    takenBy[u.id] = r.row;
+    const before = valuesOf(u);
+    const after: Partial<AcctValues> = {};
+    (Object.keys(r.set) as AcctField[]).forEach((f) => {
+      const v = r.set[f] as string;
+      if (v !== before[f]) after[f] = v;
+    });
+    if (!Object.keys(after).length) {
+      same++;
+      return;
+    }
+    const warnings: string[] = [];
+    if (r.name && !sameName(r.name, u.displayName)) warnings.push(`엑셀 이름 '${r.name}'과 계정 이름 '${u.displayName}'이 다릅니다. 메일이 맞는지 확인해 주세요.`);
+    if (u.accountEnabled === false) warnings.push('로그인이 막힌(사용 중지) 계정입니다.');
+    if (after.businessPhones) {
+      const w = phoneWarning(after.businessPhones);
+      if (w) warnings.push(w);
+    }
+    warnings.forEach((w) => issues.push({ level: 'warn', row: r.row, mail: r.mail, text: `${label}: ${w}` }));
+    changes.push({ row: r.row, name: r.name, mail: r.mail, userId: u.id, displayName: u.displayName, before, after, warnings });
+  });
+  // 줄 순서대로(줄 없는 파일 전체 문제는 맨 앞)
+  const ordered = issues.map((x, i) => ({ x, i })).sort((a, b) => (a.x.row || 0) - (b.x.row || 0) || a.i - b.i).map((o) => o.x);
+  return { changes, same, issues: ordered, fields: parsed.fields };
+}
+
+export const hasAcctErrors = (p: { issues: IAcctIssue[] }): boolean => p.issues.some((x) => x.level === 'error');
+
+/** 바꿀 항목 수(사람 × 항목) */
+export const fieldCount = (changes: { after: Partial<AcctValues> }[]): number => changes.reduce((n, c) => n + Object.keys(c.after).length, 0);
+
+/** PATCH 본문(바꿀 항목만). 빈 값은 지우기(null, 내선은 빈 목록) */
+export function patchBody(after: Partial<AcctValues>): Record<string, unknown> {
+  const b: Record<string, unknown> = {};
+  (Object.keys(after) as AcctField[]).forEach((f) => {
+    const v = after[f] as string;
+    if (f === 'businessPhones') b.businessPhones = v ? [v] : [];
+    else b[f] = v || null;
+  });
+  return b;
+}
+
+/** 미리 본 계획과 다시 읽은 계획이 같은지(사람·항목·값) */
+export function samePlan(a: IAcctChange[], b: IAcctChange[]): boolean {
+  const key = (l: IAcctChange[]): string =>
+    l
+      .map((c) => `${c.userId}|${ACCT_FIELDS.map((f) => (f in c.after ? `${f}=${c.after[f]}<${c.before[f]}` : '')).join('|')}`)
+      .sort()
+      .join('\n');
+  return key(a) === key(b);
+}
+
+// ---------------------------------------------------------------- 기록
+
+export function runsOf(h: IAcctHistory | undefined): IAcctRun[] {
+  return h && Array.isArray(h.runs) ? h.runs : [];
+}
+
+export function upsertRun(list: IAcctRun[], r: IAcctRun): IAcctRun[] {
+  return [r].concat(list.filter((x) => x.at !== r.at)).slice(0, HISTORY_MAX);
+}
+
+/** 다른 관리자가 30분 안에 시작해 아직 '바꾸는 중'인 기록 */
+export function othersRunning(list: IAcctRun[], meMail: string, now: number = Date.now()): IAcctRun | undefined {
+  const r = list.find((x) => x.status === 'running' || x.rollingBack);
+  if (!r || (r.byMail || '').toLowerCase() === (meMail || '').toLowerCase()) return undefined;
+  return now - Date.parse(r.at) < RUN_LOCK_MS ? r : undefined;
+}
+
+/** 되돌릴 것이 있는 기록인지 */
+export function canRollback(r: IAcctRun): boolean {
+  return !r.rolledBackAt && r.items.some((i) => i.result !== 'fail');
+}
+
+// ---------------------------------------------------------------- 실행
+
+export interface IAcctDeps {
+  /** Graph 호출(graph.call과 같은 모양) */
+  call: <T>(method: string, path: string, body?: unknown, headers?: Record<string, string>, scopes?: string[]) => Promise<T>;
+  loadHistory: () => Promise<IAcctHistory | undefined>;
+  saveHistory: (h: IAcctHistory) => Promise<void>;
+  me: { id: string; name: string; mail: string };
+  test: boolean;
+  now?: () => Date;
+  sleep?: (ms: number) => Promise<void>;
+  onProgress?: (done: number, total: number) => void;
+}
+
+const wait = (deps: IAcctDeps, ms: number): Promise<void> => (deps.sleep ? deps.sleep(ms) : new Promise((resolve) => setTimeout(resolve, ms)));
+const nowIso = (deps: IAcctDeps): string => (deps.now ? deps.now() : new Date()).toISOString();
+
+/** PATCH 실패를 선생님이 알아들을 말로 */
+export function patchError(e: unknown): string {
+  const err = e as { status?: number; code?: string; message?: string };
+  const msg = (err && err.message) || '';
+  if (err && err.status === 403) {
+    return '이 계정을 바꿀 권한이 없습니다. 로그인한 계정에 Microsoft 365 사용자 관리자(또는 전역 관리자) 역할이 있는지 확인해 주세요. 관리자 역할이 있는 계정은 전역 관리자만 바꿀 수 있습니다.';
+  }
+  if (err && err.status === 404) return '계정을 찾지 못했습니다(그사이 지워졌을 수 있음).';
+  if (err && err.status === 400) {
+    if (/onPremises|synchroniz/i.test(msg)) return '학교 서버(Active Directory)에서 받아 오는 계정이라 바꿀 수 없습니다.';
+    return `Microsoft 365가 값을 받지 않았습니다. 글자 수나 모양을 확인해 주세요.${/[가-힣]/.test(msg) ? ` (${msg})` : ''}`;
+  }
+  return friendlyError(e);
+}
+
+/** 권한 동의 실패(동의 창 닫음·관리자 아님)를 알아들을 말로 */
+export function consentError(e: unknown): string {
+  const raw = String((e as { message?: string; errorCode?: string })?.message || (e as { errorCode?: string })?.errorCode || e || '');
+  if (/user_cancelled|cancel/i.test(raw)) return '권한 동의 창을 닫아 진행하지 않았습니다. 다시 눌러 동의해 주세요.';
+  if (/popup_window_error|popup.*block|empty_window/i.test(raw)) return '권한 동의 창이 막혔습니다. 브라우저의 팝업 차단을 풀고 다시 눌러 주세요.';
+  if (/AADSTS65001|consent_required|AADSTS90094|admin/i.test(raw)) {
+    return "Microsoft 365 사용자 정보를 바꾸려면 처음 한 번 관리자 동의가 필요합니다. 전역 관리자 계정으로 다시 눌러, 뜨는 창에서 '조직을 대신하여 동의'에 체크하고 수락해 주세요.";
+  }
+  return `권한을 받지 못했습니다. ${friendlyError(e)}`;
+}
+
+/** 모든 학교 계정의 지금 값 */
+export async function loadAcctUsers(call: IAcctDeps['call']): Promise<IAcctUser[]> {
+  const out: IAcctUser[] = [];
+  let next: string | undefined = `/users?$select=${USER_SELECT}&$top=999`;
+  for (let i = 0; next && i < 50; i++) {
+    const page: { value: IAcctUser[]; '@odata.nextLink'?: string } = await call('GET', next);
+    out.push(...(page.value || []));
+    next = page['@odata.nextLink'];
+  }
+  return out;
+}
+
+/** 권한(User.ReadWrite.All) 받기: 처음이면 동의 창이 뜬다 */
+export async function ensureWriteScope(call: IAcctDeps['call']): Promise<void> {
+  try {
+    await call('GET', '/me?$select=id', undefined, undefined, [USER_WRITE_SCOPE]);
+  } catch (e) {
+    const st = (e as { status?: number }).status;
+    if (typeof st === 'number' && st > 0 && st !== 401 && st !== 403) throw new Error(friendlyError(e));
+    throw new Error(consentError(e));
+  }
+}
+
+async function readUser(deps: IAcctDeps, id: string): Promise<IAcctUser | undefined> {
+  try {
+    return await deps.call<IAcctUser>('GET', `/users/${encodeURIComponent(id)}?$select=${USER_SELECT}`);
+  } catch {
+    return undefined;
+  }
+}
+
+async function pool<T>(list: T[], size: number, fn: (x: T, i: number) => Promise<void>): Promise<void> {
+  let at = 0;
+  const worker = async (): Promise<void> => {
+    while (at < list.length) {
+      const i = at++;
+      await fn(list[i], i);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(size, list.length) }, worker));
+}
+
+const isMe = (deps: IAcctDeps, id: string): boolean => id === deps.me.id;
+
+/** 바뀐 값이 실제로 들어갔는지 다시 읽어 확인(Microsoft 365가 늦게 반영할 수 있어 두 번까지 기다림) */
+async function verify(deps: IAcctDeps, items: IAcctItem[], want: (i: IAcctItem) => Partial<AcctValues>): Promise<IAcctItem[]> {
+  let left = items;
+  for (let attempt = 0; attempt < 3 && left.length; attempt++) {
+    if (attempt) await wait(deps, 2000 * attempt);
+    const still: IAcctItem[] = [];
+    await pool(left, 4, async (it) => {
+      const u = await readUser(deps, it.userId);
+      const now = u ? valuesOf(u) : undefined;
+      const w = want(it);
+      if (!now || (Object.keys(w) as AcctField[]).some((f) => now[f] !== w[f])) still.push(it);
+    });
+    left = still;
+  }
+  return left;
+}
+
+export interface IAcctApplyResult {
+  run: IAcctRun;
+  ok: number;
+  failed: number;
+  simulated: number;
+  unverified: number;
+  /** 연속 권한 오류로 중간에 멈춤 */
+  stoppedForRights?: boolean;
+}
+
+/**
+ * 바꾸기 실행. 호출 전에 ensureWriteScope로 권한을 받아 두고, 미리 본 계획을 다시 읽은 값으로 만든 계획과 비교해 둔다.
+ * 1) 기록 파일에 '바꾸는 중'과 바꾸기 전 값을 먼저 저장(실패하면 아무것도 바꾸지 않음)
+ * 2) 한 사람씩 PATCH(테스트 주소는 내 계정만) 3) 다시 읽어 확인 4) 끝 기록
+ */
+export async function applyAcctPlan(deps: IAcctDeps, changes: IAcctChange[]): Promise<IAcctApplyResult> {
+  if (!changes.length) throw new Error('바꿀 것이 없습니다.');
+  const hist = await deps.loadHistory();
+  const runs = runsOf(hist);
+  const other = othersRunning(runs, deps.me.mail, (deps.now ? deps.now() : new Date()).getTime());
+  if (other) throw new Error(`${other.by} 선생님이 시작한 계정 정보 바꾸기가 아직 진행 중일 수 있습니다. 30분 뒤 다시 해 주세요.`);
+  const run: IAcctRun = {
+    at: nowIso(deps),
+    by: deps.me.name,
+    byMail: deps.me.mail,
+    test: deps.test || undefined,
+    status: 'running',
+    items: changes.map((c) => ({ userId: c.userId, mail: c.mail, name: c.displayName || c.name, before: c.before, after: c.after }))
+  };
+  let list = upsertRun(runs, run);
+  try {
+    await deps.saveHistory({ runs: list });
+  } catch (e) {
+    throw new Error(`바꾸기 전 값을 기록하지 못해 아무것도 바꾸지 않았습니다. ${friendlyError(e)}`);
+  }
+  let done = 0;
+  let rightsFails = 0;
+  let stopped = false;
+  const total = run.items.length;
+  if (deps.onProgress) deps.onProgress(0, total);
+  await pool(run.items, 3, async (it) => {
+    if (stopped) {
+      it.result = 'fail';
+      it.error = '권한 오류가 이어져 멈췄습니다(바꾸지 않음).';
+      return;
+    }
+    if (deps.test && !isMe(deps, it.userId)) {
+      it.result = 'simulated';
+    } else {
+      try {
+        await deps.call('PATCH', `/users/${encodeURIComponent(it.userId)}`, patchBody(it.after), undefined, [USER_WRITE_SCOPE]);
+        it.result = 'ok';
+        rightsFails = 0;
+      } catch (e) {
+        it.result = 'fail';
+        it.error = patchError(e);
+        if ((e as { status?: number }).status === 403) {
+          rightsFails++;
+          // 처음부터 권한 오류가 이어지면(역할 없음) 나머지는 하지 않는다
+          if (rightsFails >= 3 && !run.items.some((x) => x.result === 'ok')) stopped = true;
+        }
+      }
+    }
+    done++;
+    if (deps.onProgress) deps.onProgress(done, total);
+  });
+  const patched = run.items.filter((i) => i.result === 'ok');
+  const bad = await verify(deps, patched, (i) => i.after);
+  bad.forEach((i) => {
+    i.result = 'unverified';
+    i.error = '바꾼 뒤 다시 읽었을 때 아직 예전 값이었습니다. 몇 분 뒤 Microsoft 365 관리 센터에서 확인해 주세요.';
+  });
+  const count = (r: AcctResult): number => run.items.filter((i) => i.result === r).length;
+  run.status = count('fail') === total ? 'failed' : 'done';
+  list = upsertRun(list, run);
+  try {
+    await deps.saveHistory({ runs: list });
+  } catch {
+    // 끝 기록을 못 남겨도 '바꾸는 중' 기록(바꾸기 전 값)은 남아 있어 되돌릴 수 있다
+  }
+  return { run, ok: count('ok'), failed: count('fail'), simulated: count('simulated'), unverified: count('unverified'), stoppedForRights: stopped || undefined };
+}
+
+export interface IAcctRollbackResult {
+  run: IAcctRun;
+  ok: number;
+  failed: number;
+  skipped: number;
+  simulated: number;
+}
+
+/**
+ * 되돌리기: 기록의 사람마다 지금 값이 '바꾼 값' 그대로인 항목만 '바꾸기 전 값'으로 돌린다.
+ * 그사이 누가 다시 고친 항목은 덮어쓰지 않고 건너뛴다(끝나지 않은 기록도 같은 방법으로 되돌릴 수 있음).
+ */
+export async function rollbackAcctRun(deps: IAcctDeps, at: string): Promise<IAcctRollbackResult> {
+  const hist = await deps.loadHistory();
+  let list = runsOf(hist);
+  const other = othersRunning(list, deps.me.mail, (deps.now ? deps.now() : new Date()).getTime());
+  if (other) throw new Error(`${other.by} 선생님이 시작한 계정 정보 바꾸기가 아직 진행 중일 수 있습니다. 30분 뒤 다시 해 주세요.`);
+  const found = list.find((r) => r.at === at);
+  if (!found) throw new Error('되돌릴 기록을 찾지 못했습니다. 화면을 새로 고쳐 주세요.');
+  if (found.rolledBackAt) throw new Error(`이미 ${found.rolledBackBy || ''} 선생님이 되돌린 기록입니다.`);
+  const run: IAcctRun = { ...found, items: found.items.map((i) => ({ ...i })), rollingBack: true };
+  // 순서는 그대로 두고 그 기록만 바꿔 넣는다
+  list = list.map((r) => (r.at === at ? run : r));
+  try {
+    await deps.saveHistory({ runs: list });
+  } catch (e) {
+    throw new Error(`되돌리기 시작을 기록하지 못해 아무것도 바꾸지 않았습니다. ${friendlyError(e)}`);
+  }
+  const total = run.items.length;
+  let done = 0;
+  if (deps.onProgress) deps.onProgress(0, total);
+  await pool(run.items, 3, async (it) => {
+    try {
+      if (it.result === 'fail') {
+        it.undo = 'none';
+        it.undoNote = '바꾸지 못했던 계정이라 되돌릴 것이 없습니다.';
+        return;
+      }
+      if (it.result === 'simulated' || (run.test && !isMe(deps, it.userId))) {
+        it.undo = 'simulated';
+        return;
+      }
+      const u = await readUser(deps, it.userId);
+      if (!u) {
+        it.undo = 'fail';
+        it.undoNote = '계정을 읽지 못했습니다.';
+        return;
+      }
+      const now = valuesOf(u);
+      const back: Partial<AcctValues> = {};
+      const changedSince: string[] = [];
+      (Object.keys(it.after) as AcctField[]).forEach((f) => {
+        if (now[f] === it.after[f]) {
+          if (now[f] !== it.before[f]) back[f] = it.before[f];
+        } else if (now[f] !== it.before[f]) changedSince.push(FIELD_LABEL[f]);
+      });
+      if (!Object.keys(back).length) {
+        it.undo = changedSince.length ? 'skipped' : 'none';
+        it.undoNote = changedSince.length ? `그사이 ${changedSince.join('·')}을(를) 누가 다시 바꿔 두었습니다(덮어쓰지 않음).` : '이미 바꾸기 전 값입니다.';
+        return;
+      }
+      await deps.call('PATCH', `/users/${encodeURIComponent(it.userId)}`, patchBody(back), undefined, [USER_WRITE_SCOPE]);
+      it.undo = 'ok';
+      if (changedSince.length) it.undoNote = `${changedSince.join('·')}은(는) 그사이 누가 다시 바꿔 두어 그대로 두었습니다.`;
+    } catch (e) {
+      it.undo = 'fail';
+      it.undoNote = patchError(e);
+    } finally {
+      done++;
+      if (deps.onProgress) deps.onProgress(done, total);
+    }
+  });
+  const c = (k: IAcctItem['undo']): number => run.items.filter((i) => i.undo === k).length;
+  delete run.rollingBack;
+  // 실패가 있으면 다시 되돌릴 수 있게 '되돌림' 표시를 하지 않는다
+  if (!c('fail')) {
+    run.rolledBackAt = nowIso(deps);
+    run.rolledBackBy = deps.me.name;
+  }
+  list = list.map((r) => (r.at === at ? run : r));
+  try {
+    await deps.saveHistory({ runs: list });
+  } catch {
+    /* 되돌리기는 이미 끝남. 기록만 못 남김 */
+  }
+  return { run, ok: c('ok'), failed: c('fail'), skipped: c('skipped'), simulated: c('simulated') };
+}
+
+// ---------------------------------------------------------------- 양식
+
+export const ACCT_HELP = [
+  "한 줄에 선생님 한 분씩 적습니다. '메일'은 꼭 적어야 합니다(학교 Microsoft 365 계정 메일). 앱은 메일로 계정을 찾고, 이름은 확인용으로만 씁니다.",
+  '부서·직책·내선·사무실 중 바꿀 칸만 적습니다. 빈 칸은 지금 값을 그대로 둡니다.',
+  "값을 지우려면 그 칸에 - (빼기 표시) 하나만 적습니다.",
+  '바꾸지 않을 항목은 칸(열)을 통째로 지워도 됩니다. 메일 칸은 지우지 않습니다.',
+  '내선은 전화번호 하나만 적습니다(예: 032-000-0000 또는 123).',
+  '올리면 지금 Microsoft 365 값과 비교한 미리 보기가 먼저 나옵니다. 확인을 눌러야 실제로 바뀌고, 바꾸기 전 값은 기록에 남아 되돌릴 수 있습니다.',
+  "머리글(색칠된 줄)의 이름은 바꾸지 않습니다. 다른 파일에서 복사할 때는 값으로 붙여넣기 합니다."
+];
+
+export function acctTemplateRows(users?: IAcctUser[]): string[][] {
+  const rows: string[][] = [ACCT_HEADERS.slice()];
+  if (users) {
+    staffAccounts(users).forEach((u) => {
+      const v = valuesOf(u);
+      rows.push([u.displayName || '', (u.mail || u.userPrincipalName || '').toLowerCase(), v.department, v.jobTitle, v.businessPhones, v.officeLocation]);
+    });
+  }
+  return rows;
+}
+
+/** 교직원 계정만(학생·사용 중지·학교 서버 동기화 계정 빼고), 이름순 */
+export function staffAccounts(users: IAcctUser[]): IAcctUser[] {
+  return users
+    .filter((u) => !isStudentAccount(u.userPrincipalName) && u.accountEnabled !== false && !u.onPremisesSyncEnabled && !/#EXT#/i.test(u.userPrincipalName))
+    .sort((a, b) => (a.displayName || '').localeCompare(b.displayName || '', 'ko'));
+}
+
+export const acctTemplateName = (filled: boolean): string => (filled ? '선생님 계정 정보(지금 값).xlsx' : '선생님 계정 정보 양식.xlsx');
+
+/** 양식 엑셀(빈 양식 또는 지금 값을 채운 양식). 모든 칸 글자 서식(내선 앞 0 보존) */
+export async function buildAcctTemplate(users?: IAcctUser[]): Promise<ArrayBuffer> {
+  return writeTemplate(
+    [{ name: ACCT_SHEET, rows: acctTemplateRows(users), headRow: 1 }],
+    false,
+    users ? '선생님 계정 정보(지금 Microsoft 365 값)' : '선생님 계정 정보 양식',
+    ACCT_HELP,
+    "다 적었으면 ⚙️ 관리 › 새 학년도·학생 자료 › 선생님 계정 정보에 올립니다. 이 '작성 방법' 시트는 지우지 않아도 됩니다."
+  );
+}
