@@ -2321,3 +2321,21 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .studentExport {
   margin: 4px 0 8px;
 }
+
+// ======================= 1.76 새 학년도 체크리스트 =======================
+.ylTop { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 10px 0 12px; }
+.ylProgress { flex: 1 1 240px; min-width: 200px; }
+.ylBar { height: 8px; border-radius: 999px; background: var(--rs-sub); border: 1px solid var(--rs-border); overflow: hidden; margin-top: 4px; max-width: 420px; }
+.ylBar > span { display: block; height: 100%; background: var(--rs-accent); transition: width .2s; }
+.ylGroup { margin: 14px 0 6px; }
+.ylItem { border: 1px solid var(--rs-border); border-radius: var(--rs-radius-sm, 8px); background: var(--rs-card); padding: 8px 10px; margin-bottom: 8px; }
+.ylDone { background: var(--rs-ok-soft); border-color: var(--rs-ok); }
+.ylSkip { background: var(--rs-sub); }
+.ylHead { display: flex; align-items: flex-start; gap: 6px; }
+.ylTitle { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ylWhen { font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--rs-warn-soft); color: var(--rs-text); }
+.ylBody { margin-left: 26px; display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
+.ylCautions { margin: 2px 0; padding-left: 18px; color: var(--rs-muted); }
+.ylMeta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; font-size: 12px; }
+.ylNote { white-space: pre-wrap; background: var(--rs-sub); border-radius: 6px; padding: 4px 8px; }
+.ylNoteEdit { max-width: 560px; }

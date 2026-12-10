@@ -23,11 +23,7 @@ import {
   IAppData,
   IAppSettings,
   IFeatureState,
-  IPerson,
-  adminList,
-  classChangeManagers,
   configuredFileUrl,
-  enrollManagers,
   featureState,
   fileLink,
   openConfiguredFile,
@@ -53,7 +49,6 @@ import { CHANNEL_SCOPES } from '../services/enrollment';
 import { findRemindList } from '../services/remindList';
 import { ensureRemindColumns } from '../services/dutyRemind';
 import { ManagerPicker } from './ManagerPicker';
-import { deptList, deptManagers, withManagers } from '../services/training';
 import { DutyPoolPanel, SourceEditor } from './DutyPool';
 import { SubjectsTab } from './AdminSubjects';
 import { HomonymsTab } from './AdminHomonyms';
@@ -61,7 +56,7 @@ import { AdminMyClass } from './AdminMyClass';
 import { Segment } from './LookupView';
 import { makeDetailWriter } from '../services/myClassStore';
 import { setDetailWriter } from '../services/newYear';
-import { DUTY_KINDS, DutyFile, dutyFileOf, dutyManagers } from '../services/duty';
+import { DUTY_KINDS, DutyFile, dutyFileOf } from '../services/duty';
 import { ChannelPicker } from './EnrollmentView';
 import { AdminAutomation, AdminFilesHelp } from './AdminGuide';
 import { useConfirm } from './Confirm';
@@ -101,6 +96,8 @@ export interface IFeatureInfo {
 }
 
 import { PollView } from './PollView';
+import { roleRows } from '../services/roles';
+import { AdminYearChecklist } from './AdminYearChecklist';
 import { NewYearTab } from './AdminNewYear';
 /** 선택 칸 글자가 잘리지 않게(줄바꿈) */
 const WRAP_DROPDOWN = {
@@ -129,10 +126,13 @@ interface IProps {
   nameDefaults?: { [key: string]: string };
   /** '관리자만' 기능 열기 */
   onOpen?: (key: string) => void;
+  /** 체크리스트의 '기능 열기'(관리자가 지금 열 수 있는 기능인지·열기) */
+  canOpen?: (key: string) => boolean;
+  onOpenFeature?: (key: string) => void;
   onSettings: (s: IAppSettings) => void;
 }
 
-type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'dutyPool' | 'subjects' | 'homonyms' | 'polls' | 'files' | 'newYear' | 'auto' | 'log' | 'home' | 'check';
+type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'dutyPool' | 'subjects' | 'homonyms' | 'polls' | 'files' | 'yearList' | 'newYear' | 'auto' | 'log' | 'home' | 'check';
 
 const FEATURE_NAME: { [k: string]: string } = {
   chat: '채팅 보내기',
@@ -152,6 +152,12 @@ const FEATURE_NAME: { [k: string]: string } = {
   admin: '관리'
 };
 
+/**
+ * '새 학년도·학생 자료' 안 갈래 key. 갈래를 더하면 여기에도 key를 넣는다
+ * → 새 학년도 체크리스트(services/yearChecklist.ts)의 그 갈래 '바로 가기'가 저절로 켜진다.
+ */
+export const NEW_YEAR_PARTS: string[] = ['year', 'myclass'];
+
 function when(iso?: string): string {
   if (!iso) return '';
   const d = new Date(iso);
@@ -161,6 +167,8 @@ function when(iso?: string): string {
 export function AdminView(props: IProps): React.ReactElement {
   const firstTab = useFirstTab('admin') as Tab;
   const [tab, setTab] = React.useState<Tab>(firstTab);
+  /** 체크리스트 '바로 가기'로 열 새 학년도·학생 자료 갈래(탭을 직접 누르면 처음 갈래) */
+  const [nyPart, setNyPart] = React.useState<string | undefined>();
   // 이메일 없이 이름만 적힌 관리자 항목은 동명이인 권한 상승을 막으려고 적용하지 않는다
   const bareAdmins = unresolvedAdmins(props.config, props.data);
   // 새 학년도 바꾸기가 생년월일·전화를 반별 학생 상세 파일로 저장하게 우리 반 쓰기 함수를 등록
@@ -182,8 +190,11 @@ export function AdminView(props: IProps): React.ReactElement {
       <FeaturePivot
         feature="admin"
         selected={tab}
-        onSelect={(k) => setTab(k as Tab)}
-        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', dutyPool: 'Contact', subjects: 'BulletedTreeList', homonyms: 'ContactLink', polls: 'BarChartVertical', files: 'Link', newYear: 'Education', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
+        onSelect={(k) => {
+          if (k !== tab) setNyPart(undefined);
+          setTab(k as Tab);
+        }}
+        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', dutyPool: 'Contact', subjects: 'BulletedTreeList', homonyms: 'ContactLink', polls: 'BarChartVertical', files: 'Link', yearList: 'CheckList', newYear: 'Education', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
         wrap
       />
       <div className={styles.lookupBody}>
@@ -197,7 +208,25 @@ export function AdminView(props: IProps): React.ReactElement {
         {tab === 'homonyms' && <HomonymsTab {...props} />}
         {tab === 'polls' && <PollView graph={props.graph} data={props.data} config={props.config} appLink={props.appLink} allMode />}
         {tab === 'files' && <FilesTab {...props} />}
-        {tab === 'newYear' && <NewYearArea {...props} />}
+        {tab === 'yearList' && (
+          <AdminYearChecklist
+            data={props.data}
+            graph={props.graph}
+            config={props.config}
+            appName={props.appName}
+            appLink={props.appLink}
+            tabs={FEATURE_TABS.admin.map((t) => t.key)}
+            parts={NEW_YEAR_PARTS}
+            canOpen={props.canOpen}
+            onOpenFeature={props.onOpenFeature}
+            onGo={(t, part) => {
+              setNyPart(t === 'newYear' ? part : undefined);
+              setTab(t as Tab);
+              if (typeof window !== 'undefined' && window.scrollTo) window.scrollTo(0, 0);
+            }}
+          />
+        )}
+        {tab === 'newYear' && <NewYearArea {...props} initialPart={nyPart} />}
         {tab === 'auto' && <AutoTab {...props} />}
         {tab === 'log' && <LogTab {...props} />}
         {tab === 'home' && <HomeTab {...props} />}
@@ -248,47 +277,7 @@ function PeopleTab(props: IProps): React.ReactElement {
   const { data, config } = props;
   const [edit, setEdit] = React.useState<string | undefined>();
   const [note, setNote] = React.useState<string | undefined>();
-  const rows: { key: string; role: string; desc: string; list: IPerson[]; apply: (s: IAppSettings, l: IPerson[]) => IAppSettings }[] = [
-    {
-      key: 'admins',
-      role: '관리자',
-      desc: '이 관리 화면을 쓰고, 📮 오류·개선 요청을 받습니다. 모든 기능을 언제나 쓸 수 있습니다.',
-      list: adminList(config, data.settings),
-      apply: (s, l) => ({ ...s, admins: l })
-    },
-    {
-      key: 'classChangeManagers',
-      role: '수업 변경·시험 감독 안내 담당자',
-      desc: '수업 변경·시험 감독 안내 타일이 보이는 선생님입니다(수업 변경 안내·시험 감독 알림 두 탭). 담당자도 기능 화면에서 스스로 인수인계할 수 있습니다.',
-      list: classChangeManagers(config, data.settings),
-      apply: (s, l) => ({ ...s, classChangeManagers: l })
-    },
-    {
-      key: 'enrollment.managers',
-      role: '학적변동 입력 담당자',
-      desc: '학적변동 입력 탭이 보이고 엑셀에 기록·채널 알림을 할 수 있는 선생님입니다.',
-      list: enrollManagers(data.settings),
-      apply: (s, l) => ({ ...s, enrollment: { ...(s.enrollment || {}), managers: l } })
-    },
-    ...DUTY_KINDS.map((k) => ({
-      key: `duty.managers.${k.key}`,
-      role: `${k.name} 담당자`,
-      desc: `지도 당번에서 ${k.name} 당번을 정하고, 변경 요청을 수락·거절하고, 당번 안내를 보냅니다.`,
-      list: dutyManagers(data.settings, k.key),
-      apply: (s: IAppSettings, l: IPerson[]): IAppSettings => ({
-        ...s,
-        duty: { ...(s.duty || {}), managers: { ...((s.duty && s.duty.managers) || {}), [k.key]: l } }
-      })
-    })),
-    // 연수증 제출: 부서별 연수 담당자(부서는 연수증 제출 › 부서·담당자에서 만듦)
-    ...deptList(data.settings, true).map((d) => ({
-      key: `training.managers.${d.id}`,
-      role: `${d.name} 연수 담당자${d.hidden ? ' (숨긴 부서)' : ''}`,
-      desc: `연수증 제출에서 ${d.name} 연수를 등록하고, 제출 현황을 보고, 안 낸 분께 독촉합니다.`,
-      list: deptManagers(data.settings, d.id),
-      apply: (s: IAppSettings, l: IPerson[]): IAppSettings => withManagers(s, d.id, l)
-    }))
-  ];
+  const rows = roleRows(config, data);
   const cur = rows.find((r) => r.key === edit);
   return (
     <div>
@@ -1706,8 +1695,10 @@ function CheckTab(props: IProps): React.ReactElement {
  * 관리 › 새 학년도·학생 자료: 새 학년도 한 번에 바꾸기 + 학기 중 우리 반 학생 정보·동아리 다시 올리기·담임 권한 맞추기(전입생·담임 변경)
  * (1.70.0 사용자: 우리 반 자료를 따로 두지 말고 새 학년도 바꾸기 안에)
  */
-function NewYearArea(props: IProps): React.ReactElement {
-  const [part, setPart] = React.useState<'year' | 'myclass'>('year');
+function NewYearArea(props: IProps & { initialPart?: string }): React.ReactElement {
+  const [part, setPart] = React.useState<'year' | 'myclass'>(
+    props.initialPart && NEW_YEAR_PARTS.indexOf(props.initialPart) >= 0 ? (props.initialPart as 'year' | 'myclass') : 'year'
+  );
   /** 학기 중 다시 올리기에서 '명단·수업·시간표 바꾸기'로 넘어온 학년도(1.73.0) */
   const [mid, setMid] = React.useState<number | undefined>();
   return (
