@@ -43,10 +43,10 @@ interface IRaw {
   };
 }
 
-/** 수업 변경 당일 알림이 아닌 줄(당번·당번사본·오늘 한눈에·시험 감독). 구분자 '|'까지 보고 가린다 */
+/** 수업 변경 당일 알림이 아닌 줄(당번·당번사본·오늘 한눈에·연수증 독촉·시험 감독). 구분자 '|'까지 보고 가린다 */
 export function isOtherReminder(title: string | undefined): boolean {
   const t = (title || '').trim();
-  return /^(당번|당번사본|한눈에)\|/.test(t) || isExamTitle(t);
+  return /^(당번|당번사본|한눈에|연수)\|/.test(t) || isExamTitle(t);
 }
 
 /** NotifyDate가 '2026-12-10T00:00:00Z'처럼 와도 날짜만 */

@@ -711,11 +711,11 @@
   &:hover { background: var(--rs-accent-soft); }
 }
 .lookupSplit {
-  display: grid; grid-template-columns: minmax(240px, 340px) 1fr; gap: 14px; align-items: start;
-  @media (max-width: 760px) { grid-template-columns: 1fr; }
+  display: grid; grid-template-columns: minmax(240px, 340px) minmax(0, 1fr); gap: 14px; align-items: start;
+  @media (max-width: 760px) { grid-template-columns: minmax(0, 1fr); }
 }
 .courseList {
-  display: flex; flex-direction: column; gap: 4px; max-height: 70vh; overflow-y: auto; padding: 2px;
+  display: flex; flex-direction: column; gap: 4px; max-height: 70vh; overflow-y: auto; padding: 2px; min-width: 0;
   @media (max-width: 760px) { max-height: 40vh; }
 }
 .courseItem {
@@ -2053,6 +2053,104 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 /* 관리 › 같은 이름 선생님 '⚠ 계정 없음' 꼬리표(4회차 D 낮음): 한 덩어리 */
 .goneTag { white-space: nowrap; font-weight: 600; color: var(--rs-warn); }
 
+// ---------- 연수증 제출(1.65) ----------
+.trTable td { vertical-align: top; }
+.trNowrap { white-space: nowrap; }
+.trTag {
+  display: inline-block; margin-left: 4px; padding: 0 7px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 1.6;
+  background: var(--rs-sub); color: var(--rs-muted); border: 1px solid var(--rs-border); white-space: nowrap; vertical-align: middle;
+}
+.trTagReq { background: var(--rs-bad-soft); color: var(--rs-bad); border-color: transparent; }
+.trStatus { display: inline-block; font-weight: 600; font-size: 13px; padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
+.trOk { background: var(--rs-ok-soft); color: var(--rs-ok); }
+.trBad { background: var(--rs-bad-soft); color: var(--rs-bad); }
+.trWarn { background: var(--rs-warn-soft); color: var(--rs-warn); }
+.trMuted { background: var(--rs-sub); color: var(--rs-muted); }
+.trMainBtn {
+  display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--rs-accent); border-radius: 999px;
+  background: var(--rs-accent); color: #fff; font: inherit; font-size: 13px; font-weight: 600; padding: 4px 12px; cursor: pointer; white-space: nowrap;
+  &:hover:not(:disabled), &:focus-visible { filter: brightness(1.08); outline: none; box-shadow: 0 0 0 2px var(--rs-accent-soft); }
+  &:disabled { opacity: .5; cursor: default; }
+}
+.dark .trMainBtn { background: #5b5fc7; border-color: #5b5fc7; }
+.trSummary { padding: 10px 14px; border-radius: var(--rs-radius-sm); background: var(--rs-sub); margin-bottom: 10px; font-size: 14px; }
+.trFootRow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--rs-line); }
+.trChoice { display: flex; flex-wrap: wrap; gap: 6px; }
+.trChoiceBtn {
+  border: 1px solid var(--rs-border); border-radius: 999px; background: var(--rs-card); color: var(--rs-text);
+  font: inherit; font-size: 13px; padding: 5px 12px; cursor: pointer; white-space: nowrap;
+  &:hover:not(:disabled), &:focus-visible { border-color: var(--rs-accent); outline: none; }
+  &:disabled { opacity: .55; cursor: default; }
+}
+.trChoiceOn { background: var(--rs-accent); border-color: var(--rs-accent); color: #fff; font-weight: 600; }
+.dark .trChoiceOn { background: #5b5fc7; border-color: #5b5fc7; color: #fff; }
+.trDeptRow, .trToolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 10px; }
+.trCount { font-weight: 600; font-size: 13px; color: var(--rs-muted); white-space: nowrap; margin-left: auto; }
+.trDetail { min-width: 0; }
+.trDetailHead { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 8px; h3 { font-size: 16px; } }
+.trProgress { margin: 6px 0 10px; font-size: 14px; }
+.trBar { height: 8px; border-radius: 999px; background: var(--rs-sub); overflow: hidden; margin-top: 4px; span { display: block; height: 100%; background: var(--rs-ok); } }
+.trMeta { margin-bottom: 8px; font-size: 13px; }
+.trRadio { display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; font-size: 13px; label { cursor: pointer; } }
+.trForm { display: flex; flex-direction: column; gap: 12px; }
+.trLabel { font-weight: 600; font-size: 14px; margin-bottom: 6px; }
+.trChecks { display: flex; flex-direction: column; gap: 8px; }
+.trPickHead { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.trPickGrid { display: flex; flex-wrap: wrap; gap: 6px 14px; max-height: 220px; overflow-y: auto; padding: 8px; border: 1px solid var(--rs-border); border-radius: var(--rs-radius-sm); margin-bottom: 8px; }
+.trSuggest { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 6px 0 10px; }
+.trSelect { font: inherit; font-size: 13px; padding: 4px 8px; border-radius: 999px; border: 1px solid var(--rs-border); background: var(--rs-card); color: var(--rs-text); }
+.trFocus, .trFocus td { box-shadow: inset 3px 0 0 var(--rs-accent); background: var(--rs-accent-soft); }
+.trHiddenRow td { color: var(--rs-muted); }
+.matrix td.trCellBad { color: var(--rs-bad); background: var(--rs-bad-soft); font-weight: 600; }
+.matrix td.trCellSoft { color: var(--rs-muted); }
+.trCount { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; min-width: 64px; .trBar { width: 64px; height: 5px; margin-top: 0; } }
+.trWarnText { color: var(--rs-warn); font-weight: 600; }
+.trTitleCell { min-width: 180px; }
+.trTitleLine { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; b { word-break: keep-all; } .trTag { margin-left: 0; } }
+.trMgrLine { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -4px 0 8px; }
+.trViewSwitch { padding: 3px; border-radius: 999px; background: var(--rs-sub); gap: 2px; .trChoiceBtn { border-color: transparent; background: transparent; } .trChoiceOn { background: var(--rs-card); color: var(--rs-accent); border-color: var(--rs-accent); } }
+.dark .trViewSwitch .trChoiceOn { background: var(--rs-card); color: #c5c7ff; border-color: #7f85f5; }
+.trBtnRow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.trActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.trDanger { margin-left: auto; }
+.trDangerBtn { color: var(--rs-bad) !important; }
+.dark .trPrimary:global(.ms-Button--primary), .dark .trPrimary { background: #5b5fc7; border-color: #5b5fc7; color: #fff; }
+.trMatHead { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; justify-content: center; }
+.trDotted { text-decoration: underline dotted; text-underline-offset: 3px; }
+.trLegend span { display: inline-block; white-space: nowrap; margin-right: 8px; }
+.trDates { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 12px; label { display: flex; flex-direction: column; gap: 2px; } input[type='date'] { font: inherit; padding: 5px 8px; border: 1px solid var(--rs-border); border-radius: var(--rs-radius-sm); background: var(--rs-card); color: var(--rs-text); min-width: 160px; } }
+.trDateSep { padding-top: 32px; }
+.reqGroup { margin-bottom: 10px; }
+.reqPanel { margin-bottom: 14px; }
+.reqToggles { display: flex; flex-direction: column; gap: 2px; :global(.ms-Toggle) { margin-bottom: 0; } }
+@media (max-width: 600px) {
+  .trHidePhone { display: none; }
+  .trDateSep { display: none; }
+  .trDates { flex-direction: column; label, input[type='date'] { width: 100%; } }
+  .trDanger { margin-left: 0; }
+  // 내 연수: 표 대신 카드
+  .trMine {
+    thead { display: none; }
+    tr { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; padding: 10px; border: 1px solid var(--rs-line); border-radius: var(--rs-radius-sm); margin-bottom: 8px; }
+    td { display: block; border: 0 !important; padding: 0 !important; background: transparent !important; }
+    td:nth-child(1) { grid-column: 1 / -1; }
+    td:nth-child(2) { grid-column: 1 / -1; }
+    td:nth-child(3) { align-self: center; }
+    td:nth-child(4) { align-self: center; justify-self: end; }
+    tbody, table { display: block; }
+  }
+  .trDetailTable { th:nth-child(3), td:nth-child(3) { white-space: nowrap; } }
+  .trTitleCell { min-width: 0; }
+}
+@media (forced-colors: active) {
+  .trChoiceOn, .trMainBtn { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
+}
+/* 3회차: 선생님 칸의 이름·부서는 단어 중간에서 끊지 않는다 */
+.trDetailTable td:first-child { overflow-wrap: normal; min-width: 7em; }
+/* 3회차: 관리 화면 큰 제목과 작은 라벨 구분, 휴대폰에서 단추 줄바꿈 */
+.reqPanel > h4, .trSectionHead { font-size: 16px; font-weight: 700; margin: 18px 0 8px; padding-top: 10px; border-top: 1px solid var(--rs-line); }
+.reqPanel > h4 { border-top: 0; padding-top: 0; margin-top: 4px; }
+@media (max-width: 600px) { .trBtnRow { flex-wrap: wrap; } }
 // ---------- 1.65 우리 반: 이름·단추·날짜가 단어 중간에서 갈라지지 않게, 좁은 화면은 표를 옆으로 밀어 보기 ----------
 .nameCell { white-space: nowrap; }
 .myClassTable {

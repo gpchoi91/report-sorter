@@ -1411,7 +1411,7 @@ function AutoAcceptToggle(p: { ctx: ICtx; kind: IDutyKind }): React.ReactElement
   return (
     <div className={styles.section}>
       <Toggle
-        label={`${kind.icon} ${kind.short} 자동 허락`}
+        label={`${kind.icon} ${kind.short} 당번 바꾸기 자동 허락`}
         checked={on}
         disabled={busy}
         onText="켜짐"

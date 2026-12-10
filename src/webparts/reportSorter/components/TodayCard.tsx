@@ -1,6 +1,7 @@
 import * as React from 'react';
 import styles from './ReportSorter.module.scss';
-import { IAppConfig, IAppData } from '../services/config';
+import { DEFAULT_CONFIG, IAppConfig, IAppData } from '../services/config';
+import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
 import { Graph } from '../services/graph';
 import { loadSchedule } from '../services/scheduleSource';
 import { ISlot } from '../services/schedule';
@@ -12,6 +13,8 @@ import { userGet, userSet } from '../services/store';
 import { IMeal, INeisEvent, hasNeis, loadMeals } from '../services/neis';
 import { IStoredCal, hasCalendar, loadCalendarEvents, storedCalLoader } from '../services/schoolCal';
 import { readJson } from '../services/store';
+import { ITrainState, TrainingStore, dday, isTarget, needsAction, statusOf } from '../services/training';
+import { currentSchoolYear } from '../services/classify';
 
 /** 처음 화면 맨 위 카드: 오늘(주말이면 다음 월요일) 내 수업·바뀐 수업·내 당번 */
 
@@ -44,6 +47,7 @@ export const TODAY_BOXES: { k: string; t: string }[] = [
   { k: 'classes', t: '📚 내 수업' },
   { k: 'changes', t: '📅 바뀐 수업' },
   { k: 'duty', t: '🧹 내 당번' },
+  { k: 'training', t: '📜 낼 연수증' },
   { k: 'week', t: '🏫 이번 주 학사일정' },
   { k: 'meal', t: '🍚 급식' }
 ];
@@ -81,6 +85,8 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
   const [duties, setDuties] = React.useState<Part<IMyDuty[]>>({ st: 'loading' });
   const [meals, setMeals] = React.useState<Part<IMeal[]> & { msg?: string }>({ st: 'loading' });
   const [week, setWeek] = React.useState<Part<INeisEvent[]> & { msg?: string }>({ st: 'loading' });
+  const [certs, setCerts] = React.useState<Part<ITrainState[]>>({ st: 'loading' });
+  const showTraining = props.canOpen('training');
   const neis = data.settings.neis;
   const showMeal = hasNeis(neis);
   const showWeek = hasCalendar(neis, data.settings.schoolCal);
@@ -116,6 +122,23 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
         })
         .catch((e) => alive && setWeek({ st: 'error', msg: (e as Error).message }));
     }
+    if (showTraining && shows('training')) {
+      const me = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
+      // 처음 화면을 열 때마다 읽지 않게 몇 분 안에 읽은 목록은 그대로 쓴다. '모든 선생님' 대상은 연수증 제출 화면과 같은 선생님 명단으로 판단
+      const year = currentSchoolYear();
+      Promise.all([
+        new TrainingStore(graph, data.settingsLoc, data.driveId).listOpen(year, true),
+        loadTeacherList(graph, teacherSource(config, data.settings, DEFAULT_CONFIG.teacherGroupMail), data.me.userPrincipalName).catch(() => [] as ITeacher[])
+      ])
+        .then(([r, ts]) => {
+          const all = ts.length ? ts.map((t) => t.email) : undefined;
+          put(setCerts)({
+            st: 'ok',
+            v: r.items.filter((x) => x.t.required && !x.t.closed && isTarget(x.t, me, all) && needsAction(statusOf(x, me))).sort((a, b) => (a.t.end < b.t.end ? -1 : 1))
+          });
+        })
+        .catch(() => put(setCerts)({ st: 'error' }));
+    }
     if (showDuty && shows('duty')) {
       new DutyStore(graph, data.settingsLoc, data.settings.files && data.settings.files.duty)
         .load()
@@ -131,7 +154,7 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
     return () => {
       alive = false;
     };
-  }, [folded, graph, config, data, myName, showDuty, showMeal, showWeek, target, hidden.join(',')]);
+  }, [folded, graph, config, data, myName, showDuty, showMeal, showWeek, showTraining, target, hidden.join(',')]);
 
   // 맨 위 안내 조건(C4)은 서비스 함수 하나로(처음 화면과 같은 규칙, 테스트: homonymEdge)
   const hc = cardHomonym(folded, classes, duties);
@@ -250,6 +273,27 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
                 <span className={styles.muted}>당번이 없습니다.</span>
               ))}
             <div className={styles.todayFoot}>{more('duty', '지도 당번')}</div>
+          </div>
+        )}
+        {showTraining && shows('training') && (
+          <div className={styles.todayBox}>
+            <h4>📜 낼 연수증</h4>
+            {certs.st === 'loading' && wait}
+            {certs.st === 'error' && failed}
+            {certs.st === 'ok' &&
+              (certs.v.length ? (
+                <ul className={styles.todayList}>
+                  {certs.v.slice(0, 4).map((x) => (
+                    <li key={x.t.id}>
+                      <b>{x.t.title}</b> <span className={styles.muted}>· {x.t.deptName} · {dday(x.t.end)}</span>
+                    </li>
+                  ))}
+                  {certs.v.length > 4 && <li className={styles.muted}>외 {certs.v.length - 4}개</li>}
+                </ul>
+              ) : (
+                <span className={styles.muted}>낼 필수 연수증이 없습니다.</span>
+              ))}
+            <div className={styles.todayFoot}>{more('training', '연수증 제출')}</div>
           </div>
         )}
         {showWeek && shows('week') && (

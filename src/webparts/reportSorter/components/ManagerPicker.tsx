@@ -7,6 +7,7 @@ import { shortName } from '../services/classify';
 import { addedPeople, notifyNewManagers, managerFeature } from '../services/handover';
 import { featureLink } from '../services/enrollment';
 import { audit } from '../services/audit';
+import { ManagerRequestStore, notifyHandover } from '../services/managerRequest';
 import { PersonPicker } from './PersonPicker';
 
 /**
@@ -82,6 +83,15 @@ export function ManagerPicker(props: {
             .filter(Boolean)
             .join(' / ')
         );
+        // 관리자가 아닌 담당자가 넣고 뺐으면 관리자에게 알린다(담당자 요청 허락 절차를 건너뛴 변경을 알 수 있게)
+        if (!admin && !adminRole && (added.length || removed.length))
+          await notifyHandover(
+            { graph, data: { ...data, settings: next }, config, appName: props.appName, appLink: props.appLink, myName, myEmail: myMail, store: new ManagerRequestStore(graph, data.settingsLoc) },
+            props.role,
+            managerFeature(props.settingsKey),
+            added,
+            removed
+          ).catch(() => undefined);
         if (notify && added.length) {
           const r = await notifyNewManagers(graph, data.me, added, { role: props.role, appName: props.appName, appLink: featureLink(props.appLink, managerFeature(props.settingsKey)), byName: myName });
           if (props.onNotified) props.onNotified(r);
