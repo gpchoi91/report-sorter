@@ -244,6 +244,7 @@ export function AdminYearChecklist(props: IProps): React.ReactElement {
           { label: '보고서 저장 위치', value: `SharePoint 문서 › ${config.rootFolder} › {학년도} › {학년반(담임)} › {활동명} (학년도 폴더는 3월에 저절로 바뀜)` },
           { label: '소스와 배포', value: 'GitHub 저장소 gpchoi91/report-sorter. main에 올리면 테스트 주소에 반영, 운영은 GitHub › Actions › ‘운영 배포 / 되돌리기’로 올리고 되돌림' },
           { label: '기본 관리자(잠김 대비)', value: `소스 config.ts의 feedbackEmail(${config.feedbackEmail || '없음'}). 관리자 목록이 비면 이 계정이 관리자가 됩니다` },
+          { label: '예약 알림 흐름(Power Automate)', value: '‘예약 알림 보내기’ 흐름 권장 설정: ‘SharePoint 항목 가져오기’ 상위 개수 500, ‘각각에 적용’ 동시성 제어 켜기·병렬 3, 맨 위 반복(트리거) 동시성은 1 그대로(중복 발송 방지). 이렇게 하면 100명 예약도 7시 30분에 2~3분 안에 보내집니다. 흐름을 다시 만들거나 넘겨줄 때 같은 값으로 맞춥니다' },
           { label: '오류·개선 요청', value: '앱의 📮 오류·개선 요청은 관리자에게 갑니다' }
         ]
       });
