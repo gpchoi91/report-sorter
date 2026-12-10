@@ -2298,4 +2298,21 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .setukAsk { margin: 8px 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--rs-border); background: var(--rs-card); }
 // 우리 반 학생 표: 빠진 학생·들어올 학생 줄은 흐리게
 .myClassTable tr.rowOff td { color: var(--rs-muted); background: var(--rs-sub); }
+// ---------- 1.72 처음 화면 세특 부탁 칸(오늘 한눈에와 따로) ----------
+.setukAskBox {
+  border-left: 4px solid var(--rs-accent);
+  h4 { margin: 0 0 6px; font-size: 15px; }
+  ul { margin: 0; padding-left: 18px; }
+  li + li { margin-top: 8px; }
+}
+.askDoneBtn { display: block; margin-top: 6px; min-height: 40px; }
+.setukAskBox {
+  li { word-break: keep-all; }
+  .linkBtn { min-height: 32px; }
+}
 .dark .trLegend span.trLgOk { color: #d7f5e2; background: #245c3a; }
+.askDoneBtn { border-color: var(--rs-accent); }
+.askUndoBtn { display: block; margin-top: 2px; }
+@media (pointer: coarse) {
+  .askDoneBtn, .setukAskBox .linkBtn { min-height: 44px; padding: 0 10px; }
+}

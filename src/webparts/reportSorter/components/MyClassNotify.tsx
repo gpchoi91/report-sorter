@@ -13,6 +13,9 @@ import { addDays } from '../services/duty';
 import { RESOLVE_NOTE, resolveTeacher } from '../services/myClassSend';
 import type { IMyClassCtx } from './MyClassView';
 import { SchedNote } from './MyClassView';
+import { currentSchoolYear } from '../services/classify';
+import { ISetukAsk, SetukAskStore, buildAsks, mergeAsk } from '../services/setukAsk';
+import { featureLink } from '../services/enrollment';
 
 /** 계정 하나에 갈 알림(같은 계정이 두 줄에 잡히면 내용을 합친다) */
 interface ITarget {
@@ -139,8 +142,81 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
       extra,
       from: kind === '조퇴' ? startP : undefined,
       sharedNote: t.shared ? homonymSentNote(t.shared) : undefined,
-      setukDue: withSetuk ? setukDue : undefined
+      setukDue: withSetuk ? setukDue : undefined,
+      doneLink: withSetuk ? featureLink(ctx.appLink, 'today') : undefined,
+      // 같은 이름 선생님께 함께 가는 채팅은 기록하지 않으니 '작성했어요' 안내도 빼고 담임께 직접 알리게
+      noDoneHint: t.shared > 0
     });
+  // 같은 내용으로 다시 보낼 때(못 보낸 분께만) 세특 부탁 기록을 새로 만들지 않고 받는 분만 더한다
+  const asksRef = React.useRef<{ [k: string]: ISetukAsk }>({});
+  const remember = (k: string, a: ISetukAsk): void => {
+    asksRef.current[k] = a;
+  };
+  const saveAsks = async (sentNow: ITarget[], mySig: string): Promise<{ warn?: string; saved: number; retry?: boolean }> => {
+    // 같은 이름 선생님께 함께 간 채팅은 누가 쓸지 몰라 기록하지 않는다(현황이 끝나지 않게)
+    const shared = sentNow.filter((t) => t.shared > 0);
+    const made = buildAsks({
+      at: new Date(),
+      grade: hr.grade,
+      cls: hr.cls,
+      kind,
+      due: setukDue,
+      from: { name: ctx.myName, email: myMail },
+      students: chosenFull.map((s) => ({ id: s.id, name: s.name, date: dates[0] })),
+      targets: sentNow.filter((t) => !(t.shared > 0)).map((t) => ({ name: t.name, email: t.email, items: t.r.items }))
+    });
+    const notes: string[] = [];
+    if (shared.length) notes.push(`같은 이름 선생님(${shared.map((t) => t.name).join(', ')})은 현황에 넣지 않았습니다.`);
+    const noRec = chosenFull.filter((s) => !made.some((a) => a.student.id === s.id && a.student.name === s.name));
+    if (noRec.length) notes.push(`${noRec.map((s) => s.name).join(', ')} 학생은 기록하지 못했습니다(받는 분 계정이나 학번 확인).`);
+    if (!made.length) return { warn: notes.length ? notes.join(' ') : undefined, saved: 0 };
+    const store = new SetukAskStore(graph, data.settingsLoc);
+    // 화면을 다시 열고 같은 학생을 다시 보내도 새 기록을 만들지 않고 이어 쓴다(그 학년도 같은 학생·종류의 최근 부탁)
+    // 이미 있는 부탁을 못 읽으면 같은 학생 부탁이 두 개 생길 수 있어 기록을 미룬다('기록만 다시 남기기')
+    let existing: ISetukAsk[];
+    try {
+      existing = (await store.ofClass(hr.grade, hr.cls, currentSchoolYear())).items.map((x) => x.ask);
+    } catch (e) {
+      notes.push(`세특 부탁 기록을 남기지 못했습니다(${friendlyError(e)}). 아래 '기록만 다시 남기기'를 눌러 주세요.`);
+      return { warn: notes.join(' '), saved: 0, retry: true };
+    }
+    const findOld = (a: ISetukAsk): ISetukAsk | undefined =>
+      existing.find((x) => x.student.id === a.student.id && x.student.name === a.student.name && x.kind === a.kind);
+    const fails: string[] = [];
+    let saved = 0;
+    for (const a of made) {
+      const k = `${mySig}#${a.student.id}|${a.student.name}`;
+      try {
+        const old = asksRef.current[k] || findOld(a);
+        if (old) {
+          const m = mergeAsk(old, a);
+          fails.push(...(await store.extend(m.ask)).failed);
+          remember(k, m.ask);
+        } else {
+          const r = await store.create([a]);
+          fails.push(...r.failed);
+          remember(k, a);
+        }
+        saved++;
+      } catch (e) {
+        fails.push(`${a.student.name}(${friendlyError(e)})`);
+      }
+    }
+    if (fails.length) notes.push(`세특 부탁 기록을 일부 남기지 못했습니다: ${fails.join(', ')}. 아래 '기록만 다시 남기기'를 눌러 주세요(채팅은 다시 가지 않습니다).`);
+    return { warn: notes.length ? notes.join(' ') : undefined, saved, retry: fails.length > 0 };
+  };
+
+
+  // 채팅은 갔는데 세특 부탁 기록만 실패했을 때: 채팅 없이 기록만 다시
+  const [askRetry, setAskRetry] = React.useState<{ sent: ITarget[]; sig: string } | undefined>();
+  const retryAsks = async (): Promise<void> => {
+    if (!askRetry) return;
+    setBusy('세특 부탁 기록을 다시 남기는 중...');
+    const r = await saveAsks(askRetry.sent, askRetry.sig);
+    setBusy(undefined);
+    setAskRetry(r.retry ? askRetry : undefined);
+    setResult(r.warn ? { type: MessageBarType.warning, text: r.warn } : { type: MessageBarType.success, text: `세특 부탁 기록을 남겼습니다(${r.saved}명). 세특 부탁 현황 탭에서 봅니다.` });
+  };
 
   const send = async (): Promise<void> => {
     if (!todo.length) return;
@@ -155,25 +231,43 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     const failed: string[] = [];
     const mySig = sig;
     const nowSent: { [k: string]: boolean } = {};
+    const sentNow: ITarget[] = [];
     let i = 0;
     for (const t of todo) {
       setBusy(`보내는 중... (${++i}/${todo.length})`);
       try {
         await graph.sendOneOnOne(data.me.id, t.id, htmlFor(t));
         nowSent[`${mySig}#${t.id}`] = true;
+        sentNow.push(t);
         ok++;
       } catch (e) {
         failed.push(`${t.name}(${friendlyError(e)})`);
       }
     }
     setSentKeys((cur) => ({ ...cur, ...nowSent }));
+    let askWarn: string | undefined;
+    let askSaved = 0;
+    if (withSetuk && sentNow.length) {
+      setBusy('세특 부탁 기록을 남기는 중...');
+      const r = await saveAsks(sentNow, mySig);
+      askWarn = r.warn;
+      askSaved = r.saved;
+      // 보낸 분 전체를 모아 둔다(기록만 다시 남길 때 씀)
+      setAskRetry(r.retry ? { sent: (askRetry && askRetry.sig === mySig ? askRetry.sent : []).concat(sentNow), sig: mySig } : undefined);
+    }
     setBusy(undefined);
     // 사용 기록에는 학생 이름·학번 없이 반과 인원만
     audit('myclass', `${kind} 알림${withSetuk ? '+세특 부탁' : ''}`, ok, `${hr.grade}-${hr.cls} 학생 ${chosen.length}명`);
+    const askNote = askSaved > 0 ? ' 세특 작성 현황은 세특 부탁 현황 탭에서 봅니다.' : '';
     setResult(
-      failed.length
-        ? { type: MessageBarType.warning, text: `${ok}분께 보냈습니다. 보내지 못한 분: ${failed.join(', ')}. 그대로 다시 누르면 못 보낸 분께만 갑니다.` }
-        : { type: MessageBarType.success, text: `${ok}분께 1:1 채팅으로 보냈습니다. NEIS 출결은 따로 입력해 주세요.` }
+      failed.length || askWarn
+        ? {
+            type: MessageBarType.warning,
+            text: [failed.length ? `${ok}분께 보냈습니다. 보내지 못한 분: ${failed.join(', ')}. 그대로 다시 누르면 못 보낸 분께만 갑니다.` : `${ok}분께 1:1 채팅으로 보냈습니다.`, askWarn || '']
+              .filter((x) => !!x)
+              .join(' ') + askNote
+          }
+        : { type: MessageBarType.success, text: `${ok}분께 1:1 채팅으로 보냈습니다. NEIS 출결은 따로 입력해 주세요.${askNote}` }
     );
   };
 
@@ -345,6 +439,13 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
           <MessageBar messageBarType={result.type} isMultiline onDismiss={() => setResult(undefined)}>
             {result.text}
           </MessageBar>
+        )}
+        {askRetry && (
+          <div style={{ marginTop: 8 }}>
+            <button type="button" className={styles.folderBtn} disabled={!!busy} onClick={() => retryAsks()}>
+              🔁 기록만 다시 남기기
+            </button>
+          </div>
         )}
         {picked.length > 0 && (
           <div style={{ marginTop: 8 }}>

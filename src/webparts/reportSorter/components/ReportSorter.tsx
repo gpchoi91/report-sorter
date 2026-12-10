@@ -30,6 +30,7 @@ import { CircularView } from './CircularView';
 import { TrainingView } from './TrainingView';
 import { RoomsView } from './RoomsView';
 import { TodayCard, TODAY_BOXES } from './TodayCard';
+import { SetukAskBox } from './SetukAskBox';
 import { Sheet } from './Sheet';
 import { useDragSort } from './DragSort';
 import { cleanKeys, homeOrder, nextMyOrder, tileSizeOf } from '../services/homeTiles';
@@ -669,6 +670,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 <span style={{ whiteSpace: 'pre-wrap', wordBreak: 'keep-all', overflowWrap: 'break-word' }}>📢 {notice.text}</span>
               </MessageBar>
             )}
+            {/* 세특 부탁은 '오늘 한눈에'를 접거나 꺼도 보이게 따로(받았을 때만, 모두 쓰면 사라짐) */}
+            <SetukAskBox graph={props.graph} data={data} myName={myName} />
             <TodayCard
               graph={props.graph}
               config={props.config}

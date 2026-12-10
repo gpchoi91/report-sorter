@@ -883,7 +883,7 @@ export function idLabel(id: string): string {
  */
 export function attendHtml(
   r: IAttendRecipient,
-  o: { by: string; appName: string; reason?: string; extra?: string; sharedNote?: string; from?: number; setukDue?: string }
+  o: { by: string; appName: string; reason?: string; extra?: string; sharedNote?: string; from?: number; setukDue?: string; doneLink?: string; noDoneHint?: boolean }
 ): string {
   const lines = r.items.map((it) => {
     const who = `<b>${esc(idLabel(it.id))} ${esc(it.name)}</b>`;
@@ -902,6 +902,11 @@ export function attendHtml(
   return [
     `<b>📣 ${esc(r.name)} 선생님, ${esc(o.by)} 출결·학적 안내입니다.</b><br>`,
     lines.join('<br>'),
+    o.setukDue && !o.noDoneHint && r.items.some((it) => isMoveKind(it.kind))
+      ? `<br><br>✅ 세특을 다 쓰셨으면 ${
+          o.doneLink ? `<a href="${esc(o.doneLink)}">${esc(o.appName)} 처음 화면</a>` : `${esc(o.appName)} 앱 처음 화면`
+        } 맨 위 '✍️ 세특 부탁'에서 <b>작성했어요</b>를 눌러 주세요. 담임 선생님이 현황을 봅니다.`
+      : '',
     o.reason && o.reason.trim() ? `<br>사유: ${esc(o.reason.trim())}` : '',
     o.extra && o.extra.trim() ? `<br><br>${esc(o.extra.trim()).replace(/\n/g, '<br>')}` : '',
     o.sharedNote ? `<br>${esc(o.sharedNote)}` : '',
