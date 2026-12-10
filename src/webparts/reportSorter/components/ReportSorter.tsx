@@ -197,6 +197,9 @@ const lightTheme: Theme = createTheme({
   palette: { themePrimary: '#5b5fc7', themeDarkAlt: '#4f52b2', themeDark: '#444791', themeLighterAlt: '#f7f7fd', themeLighter: '#eef0fc' },
   effects: { roundedCorner2: '8px', roundedCorner4: '10px', roundedCorner6: '12px' }
 });
+/** 괄호 바로 뒤 조사가 다음 줄로 떨어지지 않게(예: '폴더)를') 글자 잇기 표시를 넣는다 */
+const joinParen = (t: string): string => t.replace(/\)(?=[가-힣])/g, ')\u2060');
+
 /** 휴대폰처럼 좁은 화면 */
 const narrowScreen = (): boolean => {
   try {
@@ -307,7 +310,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const [myOrder, setMyOrder] = React.useState<string[]>([]);
   const tileDs = useDragSort();
   // 휴대폰/PC 구분은 화면을 연 때 한 번 정해 그 창에서 끝까지 쓴다(회전·창 크기 바꿈으로 다른 칸에 저장되지 않게)
-  const phone = React.useRef(narrowScreen()).current;
+  const [phone] = React.useState(narrowScreen);
   const arrangeBtnRef = React.useRef<HTMLButtonElement>(null);
   const firstFocus = React.useRef(false);
   /** 처음 화면 타일을 끌어서 옮기는 중(순서 바꾸기 모드) */
@@ -318,7 +321,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const [arrangeSay, setArrangeSay] = React.useState('');
   const setArranging = (on: boolean): void => {
     if (on) arrangeStart.current = myOrder;
-    setArrangeSay(on ? '순서 바꾸기를 시작했습니다. 타일을 끌거나 화살표 키로 옮기세요.' : '');
+    setArrangeSay(on ? (phone ? '순서 바꾸기를 시작했습니다. 타일 오른쪽 손잡이를 끌어 옮기세요.' : '순서 바꾸기를 시작했습니다. 타일을 끌거나 화살표 키로 옮기세요.') : '');
     firstFocus.current = true;
     setArrangingRaw(on);
   };
@@ -438,6 +441,9 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     firstFocus.current = false;
     const t = window.setTimeout(() => {
       if (arranging) {
+        // 휴대폰에서 띠가 화면 맨 아래에 걸리지 않게 띠를 위로 올린다
+        const bar = document.querySelector<HTMLElement>('[data-arrange-bar]');
+        if (bar && bar.getBoundingClientRect().top > window.innerHeight * 0.5) bar.scrollIntoView({ block: 'start', behavior: 'smooth' });
         const m = document.querySelector<HTMLElement>('[data-grip-index="0"]');
         const g = m && m.parentElement;
         if (g) g.focus({ preventScroll: true });
@@ -681,7 +687,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             )}
             {dragTiles.length > 0 &&
               (arranging ? (
-                <div className={styles.arrangeBar}>
+                <div className={styles.arrangeBar} data-arrange-bar="">
                   <span>
                     ↕ <span className={styles.arrangeLong}>타일을 </span>끌어서 옮기기 · <b>나에게만</b>
                     <span className={styles.arrangeKbd}> · 키보드: 타일로 이동한 뒤 화살표 키, Esc는 완료</span>
@@ -732,7 +738,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                     {f.who.trim() && tileState(f) === 'open' && <WhoChip text={f.who} />}
                     {f.desc.trim() && tileState(f) === 'open' && (
                       <p>
-                        <Rich text={f.desc} />
+                        <Rich text={joinParen(f.desc)} />
                       </p>
                     )}
                     {tileDs.handle('homeTiles', i, dragTiles.length, f.title, moveTile, {
@@ -796,7 +802,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                   {f.who.trim() && <WhoChip text={f.who} />}
                   {f.desc.trim() && (
                     <p>
-                      <Rich text={f.desc} />
+                      <Rich text={joinParen(f.desc)} />
                     </p>
                   )}
                 </button>

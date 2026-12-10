@@ -2130,7 +2130,9 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   .tilesSmall .dragHandle.tileGrip { top: 50%; transform: translateY(-50%); }
   .tileGripMark, .tilesSmall .tileGripMark { top: 50%; left: 50%; right: auto; transform: translate(-50%, -50%); }
   .arranging .roleCard { padding-right: 54px; }
-  // 이름만 2칸에서는 손잡이 때문에 이름이 세 줄로 쪼개져 순서 바꾸기 중에는 한 칸으로
+}
+// 휴대폰 이름만 2칸에서는 손잡이 때문에 이름이 세 줄로 쪼개져 순서 바꾸기 중에는 한 칸으로
+@media (any-pointer: coarse) and (max-width: 600px) {
   .roleGrid.tilesSmall.arranging { grid-template-columns: 1fr; }
   .roleGrid.tilesSmall.arranging .dropBefore::before, .roleGrid.tilesSmall.arranging .dropAfter::after { left: 0; right: 0; width: auto; height: 4px; }
   .roleGrid.tilesSmall.arranging .dropBefore::before { top: -6px; bottom: auto; }

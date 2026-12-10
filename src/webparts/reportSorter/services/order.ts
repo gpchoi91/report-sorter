@@ -31,6 +31,17 @@ export interface IBox {
 export function dropIndexGrid(boxes: (IBox | undefined)[], x: number, y: number, from: number): number {
   let best = from;
   let bestD = Infinity;
+  // 마지막 줄의 빈자리(마지막 칸 오른쪽)는 맨 끝
+  let lastI = -1;
+  for (let i = boxes.length - 1; i >= 0; i--) {
+    const b = boxes[i];
+    if (b && b.width > 0 && b.height > 0) {
+      lastI = i;
+      break;
+    }
+  }
+  const lb = lastI >= 0 ? boxes[lastI] : undefined;
+  if (lb && y >= lb.top && y <= lb.top + lb.height && x > lb.left + lb.width) return lastI;
   for (let i = 0; i < boxes.length; i++) {
     const b = boxes[i];
     if (!b || b.width <= 0 || b.height <= 0) continue;

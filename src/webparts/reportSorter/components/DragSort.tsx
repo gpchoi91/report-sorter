@@ -11,6 +11,8 @@ interface IDrag {
   startY: number;
   startX: number;
   moved: boolean;
+  /** 끄는 동안 자동으로 굴렀는지(바둑판 위·아래로 지나친 것을 맨 앞·맨 끝으로 볼지) */
+  scrolled?: boolean;
 }
 
 export interface IHandleOpts {
@@ -114,7 +116,7 @@ export function useDragSort(): IDragSort {
     };
   }, []);
 
-  const overAt = (list: string, y: number, from: number, x = lastX.current): number => {
+  const overAt = (list: string, y: number, from: number, x = lastX.current, scrolled = !!(live.current && live.current.scrolled)): number => {
     const n = counts.current[list] ?? 0;
     // 사라진 줄(null)은 아래에 있는 것으로(위 줄 수에 안 셈)
     const boxes = (rows.current[list] || []).slice(0, n).map((e) => (e ? e.getBoundingClientRect() : undefined));
@@ -126,10 +128,12 @@ export function useDragSort(): IDragSort {
         const r = Math.max(...shownG.map((b) => b.right));
         const t = Math.min(...shownG.map((b) => b.top));
         const btm = Math.max(...shownG.map((b) => b.bottom));
-        // 좌우로 벗어나면 옮기지 않는다. 위·아래로 벗어나면(자동으로 굴러 지나쳤을 때도) 맨 앞·맨 끝
+        // 좌우로 벗어나면 옮기지 않는다. 위·아래는 한 칸 높이 안쪽이거나 자동으로 굴러 지나쳤을 때만 맨 앞·맨 끝,
+        // 그보다 멀리(머리글·안내 글 등) 가서 놓으면 그만둔 것으로 본다
         if (x < l - 60 || x > r + 60) return from;
-        if (y < t) return 0;
-        if (y > btm) return Math.max(0, n - 1);
+        const h = Math.min(...shownG.map((b) => b.height)) || 30;
+        if (y < t) return scrolled || y >= t - h ? 0 : from;
+        if (y > btm) return scrolled || y <= btm + h ? Math.max(0, n - 1) : from;
       }
       return Math.min(dropIndexGrid(boxes, x, y, from), Math.max(0, n - 1));
     }
@@ -153,12 +157,25 @@ export function useDragSort(): IDragSort {
     const top = box ? Math.max(0, box.getBoundingClientRect().top) : 0;
     const bottom = box ? Math.min(window.innerHeight, box.getBoundingClientRect().bottom) : window.innerHeight;
     const y = lastY.current;
-    const step = y < top + EDGE ? -Math.ceil((top + EDGE - y) / 4) : y > bottom - EDGE ? Math.ceil((y - bottom + EDGE) / 4) : 0;
+    let step = y < top + EDGE ? -Math.ceil((top + EDGE - y) / 4) : y > bottom - EDGE ? Math.ceil((y - bottom + EDGE) / 4) : 0;
+    if (step && grids.current[d.list]) {
+      // 바둑판은 첫·마지막 칸이 화면에 들어오면 더 굴리지 않는다(타일이 화면 밖으로 사라지지 않게)
+      const els = (rows.current[d.list] || []).slice(0, counts.current[d.list] ?? 0).filter((e): e is HTMLElement => !!e);
+      if (els.length) {
+        const gt = Math.min(...els.map((e) => e.getBoundingClientRect().top));
+        const gb = Math.max(...els.map((e) => e.getBoundingClientRect().bottom));
+        if ((step < 0 && gt >= top + EDGE + 8) || (step > 0 && gb <= bottom - EDGE - 8)) step = 0;
+      }
+    }
     if (step) {
+      const before = box ? box.scrollTop : window.scrollY;
       if (box) box.scrollTop += step;
       else window.scrollBy(0, step);
-      const over = overAt(d.list, y, d.from);
-      if (over !== d.over) update({ ...d, over });
+      // 실제로 굴렀을 때만 '지나쳤다'로 본다(이미 맨 위·맨 아래면 아님)
+      if (!d.scrolled && (box ? box.scrollTop : window.scrollY) !== before) live.current = { ...d, scrolled: true };
+      const cur = live.current || d;
+      const over = overAt(cur.list, y, cur.from, lastX.current, true);
+      if (over !== cur.over) update({ ...cur, over });
       raf.current = window.requestAnimationFrame(loop);
     }
   };

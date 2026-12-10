@@ -67,4 +67,8 @@ describe('1.65 처음 화면 타일 바둑판 끌기', () => {
     ];
     expect(gridColumns(b)).toBe(2);
   });
+  test('마지막 줄 빈자리(마지막 칸 오른쪽)는 맨 끝', () => {
+    expect(dropIndexGrid(boxes, 300, 130, 0)).toBe(4);
+    expect(dropIndexGrid(boxes, 500, 130, 0)).toBe(4);
+  });
 });
