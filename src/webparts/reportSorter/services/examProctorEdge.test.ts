@@ -236,7 +236,7 @@ describe('2회차 검토 반영(1.63.0)', () => {
   it('교시 칸에 시각만 있으면 그 줄은 안내하지 않고 경고(8교시로 읽지 않음), 부 줄로도 번지지 않음', () => {
     const p = T([], [['08:40~09:30', '국어', '1학년', '정', '1', ''], ['', '', '', '부', '2', '']]);
     expect(p.people).toHaveLength(0);
-    expect(p.warnings.join()).toMatch(/교시\('08:40~09:30'\)를 읽지 못해 이 줄은 안내하지 않습니다/);
+    expect(p.warnings.join()).toMatch(/교시\('08:40~09:30'\)를 읽지 못해 안내하지 않습니다/);
   });
 
   it('부 줄에 교시만 적고 과목·학년을 비워도 위 줄 값을 써서 정·부가 짝', () => {
@@ -266,11 +266,86 @@ describe('2회차 검토 반영(1.63.0)', () => {
 
   it('넘버 시트 같은 이름 두 번호를 둘 다 쓰면 경고', () => {
     const p = parseExamSheets(school([['1', '국어', '1', '정', '1', ''], ['2', '국어', '1', '정', '3', '']]), [['1', '김철수'], ['3', '김철수']], { fallbackYear: 2026 });
-    expect(p.warnings.join()).toMatch(/넘버 시트에 '김철수' 선생님이 1번·3번으로 두 번 이상 있어/);
+    expect(p.warnings.join()).toMatch(/넘버 시트에 '김철수' 선생님이 1번·3번 두 번호로 적혀 있어/);
   });
 
   it('읽은 줄 수(시험실·복도·대기·본부)', () => {
     const p = parseExamSheets(sheet('복도 및 대기실 감독'), nums, { fallbackYear: 2026 });
     expect(p.counts).toEqual({ room: 6, hall: 6, wait: 3, day: 1 });
+  });
+});
+
+describe('3회차 검토 반영(1.63.0)', () => {
+  it("복도 표 왼쪽 'n교시 + 이름' 이름표(대기)는 그대로 읽음(교시 칸은 층에 가장 가까운 한 칸)", () => {
+    const rows = [
+      ['12월 10일 기말고사'],
+      ['교시', '과목', '학년', '', '1반'],
+      ['1', '국어', '1학년', '정', '1'],
+      [],
+      ['고사본부', N(14), '', '', '복도감독', '복도감독'],
+      ['', '', '', '', '', '4층'],
+      ['1교시', N(15), '', '', '1교시', '17'],
+      ['2교시', N(16), '', '', '2교시', '18']
+    ];
+    const p = parseExamSheets(rows, nums, { fallbackYear: 2026 });
+    expect(duties(p, N(14))).toEqual(['고사본부']);
+    expect(duties(p, N(15))).toEqual(['1교시 대기']);
+    expect(duties(p, N(16))).toEqual(['2교시 대기']);
+    expect(duties(p, N(17))).toEqual(['1교시 복도감독 4층']);
+    expect(duties(p, N(18))).toEqual(['2교시 복도감독 4층']);
+  });
+
+  it('복도 표 중간 빈 줄 하나는 넘어가고, 교시 칸이 빈 둘째 줄은 위 교시', () => {
+    const rows = [
+      ['12월 10일 기말고사'],
+      ['교시', '과목', '학년', '', '1반'],
+      ['1', '국어', '1학년', '정', '1'],
+      [],
+      ['복도감독', '복도감독'],
+      ['', '4층'],
+      ['1교시', '17'],
+      ['', '18'],
+      [],
+      ['제3교시', '19']
+    ];
+    const p = parseExamSheets(rows, nums, { fallbackYear: 2026 });
+    expect(duties(p, N(18))).toEqual(['1교시 복도감독 4층']);
+    expect(dutyLine(p.people.find((x) => x.name === N(17))!.duties[0])).toBe(`1교시 복도감독 4층 · 함께: ${N(18)} 선생님`);
+    expect(duties(p, N(19))).toEqual(['3교시 복도감독 4층']);
+  });
+
+  it('학년 칸이 없는 표: 같은 교시 다른 과목 줄은 서로 함께가 아님', () => {
+    const rows = [['12월 10일 기말고사'], ['교시', '과목', '', '1반'], ['1', '국어', '정', '1'], ['1', '국어', '부', '2'], ['1', '영어', '정', '3'], ['1', '영어', '부', '4']];
+    const p = parseExamSheets(rows, nums, { fallbackYear: 2026 });
+    expect(p.people.find((x) => x.name === N(1))!.duties[0].with).toEqual([{ name: N(2), role: '부감독' }]);
+    expect(p.people.find((x) => x.name === N(3))!.duties[0].with).toEqual([{ name: N(4), role: '부감독' }]);
+  });
+
+  it('과목 이어 쓰기는 같은 학년일 때만', () => {
+    const rows = [['12월 10일 기말고사'], ['교시', '과목', '학년', '', '1반'], ['1', '국어', '1학년', '정', '1'], ['1', '', '2학년', '정', '2']];
+    const p = parseExamSheets(rows, nums, { fallbackYear: 2026 });
+    expect(duties(p, N(2))).toEqual(['1교시 2학년 1반 정감독']);
+  });
+
+  it("정/부 칸이 '정감독'·'부감독'이어도 읽음, 시험실을 하나도 못 찾으면 경고", () => {
+    const p = parseExamSheets([['12월 10일 기말고사'], ['교시', '과목', '학년', '', '1반'], ['1', '국어', '1학년', '정감독', '1'], ['1', '국어', '1학년', '부감독', '2']], nums, { fallbackYear: 2026 });
+    expect(duties(p, N(1))).toEqual(['1교시 국어 1학년 1반 정감독']);
+    expect(duties(p, N(2))).toEqual(['1교시 국어 1학년 1반 부감독']);
+    const q = parseExamSheets([['12월 10일 기말고사'], ['교시', '과목', '학년', '', '1반'], ['1', '국어', '1학년', '', '1'], [], ['고사본부', N(14)]], nums, { fallbackYear: 2026 });
+    expect(q.warnings.join()).toMatch(/시험실 감독을 하나도 찾지 못했습니다/);
+  });
+
+  it('한 시험실에 정감독이 두 분이면 함께를 넣지 않고 경고', () => {
+    const rows = [['12월 10일 기말고사'], ['교시', '과목', '학년', '', '1반'], ['1', '국어', '1학년', '정', '1'], ['1', '영어', '1학년', '정', '2']];
+    const p = parseExamSheets(rows, nums, { fallbackYear: 2026 });
+    expect(p.people.every((x) => x.duties.every((d) => !d.with))).toBe(true);
+    expect(p.warnings.join()).toMatch(/1교시 한 시험실에 같은 역할/);
+  });
+
+  it("모의고사: '1교시(08:40~10:00)' 교시 칸도 읽고 '응시인원' 칸은 장소가 아님", () => {
+    const rows = [['6월 4일 학력평가'], ['', '', '1학년', '1학년', '1학년', '1학년'], ['영역', '교시', '1반', '2반', '3반', '응시인원'], ['국어', '1교시(08:40~10:00)', '1', '2', '', '20']];
+    const p = parseExamSheets(rows, nums, { fallbackYear: 2026 });
+    expect(duties(p, N(1))).toEqual(['1교시 국어 1학년 1반 감독']);
+    expect(p.people.find((x) => x.name === N(20))).toBeUndefined();
   });
 });

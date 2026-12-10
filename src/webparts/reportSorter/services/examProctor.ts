@@ -152,7 +152,7 @@ export function parseExamSheets(assign: string[][], numbers: string[][], o: { fa
   const usedNums: { [name: string]: number[] } = {};
   /** 읽지 못한 감독 칸(경고 하나로 묶음) */
   const unread: string[] = [];
-  const SKIP_MARK = /^([-–—xX×/·.○o◯]|휴|없음|결)+$/;
+  const SKIP_MARK = /^([-–—x×/·.○o◯✓]|휴|없음|결)+$/i;
   const warn = (w: string): void => {
     if (warnings.indexOf(w) < 0) warnings.push(w);
   };
@@ -195,6 +195,7 @@ export function parseExamSheets(assign: string[][], numbers: string[][], o: { fa
   };
 
   let gridEnd = 0;
+  let head0 = -1;
   if (kind === 'mock') {
     const classRow = assign.findIndex((r) => r.filter((v) => /^\d+반$/.test(flat(v))).length >= 3);
     if (classRow < 0) warnings.push('반(1반, 2반 …) 줄을 찾지 못했습니다.');
@@ -217,11 +218,13 @@ export function parseExamSheets(assign: string[][], numbers: string[][], o: { fa
           continue;
         }
         const gm = /(\d)학년/.exec(flat(cell(classRow - 1, c)));
+        // '응시인원'·'비고' 같은 숫자 칸은 감독 장소가 아님
+        if (/(인원|수$|시간|비고|합계)/.test(lab)) continue;
         places.push({ c, grade: gm ? Number(gm[1]) : 0, place: `${gm ? `${gm[1]}학년 ` : ''}${clean(row[c])}` });
       }
       let subject = '';
       for (let r = classRow + 1; r < assign.length; r++) {
-        const pm = /^(\d+)교시$/.exec(flat(cell(r, 1)));
+        const pm = /^제?(\d+)교시(?![가-힣])/.exec(flat(cell(r, 1)));
         if (flat(cell(r, 0)) && !/^\d+$/.test(flat(cell(r, 0)))) subject = cell(r, 0);
         if (!pm) continue;
         gridEnd = r;
@@ -246,6 +249,7 @@ export function parseExamSheets(assign: string[][], numbers: string[][], o: { fa
     }
   } else {
     const head = assign.findIndex((r) => r.some((v) => flat(v) === '교시') && r.some((v) => flat(v) === '과목'));
+    head0 = head;
     if (head < 0) warnings.push("'교시'·'과목' 머리글을 찾지 못했습니다.");
     else {
       const h = assign[head].map(flat);
@@ -263,22 +267,24 @@ export function parseExamSheets(assign: string[][], numbers: string[][], o: { fa
       let prev = { period: 0, subject: '', grade: '' };
       for (let r = head + 1; r < assign.length; r++) {
         const row = assign[r].map(flat);
-        const cR = row.findIndex((v) => v === '정' || v === '부');
+        const cR = row.findIndex((v) => /^(정|부)(감독)?$/.test(v));
         if (cR < 0) continue;
         gridEnd = r;
         // 교시: '1'·'1교시'만(시각 '08:40~09:30'은 교시가 아님). 빈칸이면 바로 위 줄 교시.
         // 과목·학년이 빈칸이고 교시가 위 줄과 같으면(병합하지 않은 부감독 줄) 위 줄 값을 쓴다
-        const pm = /^(\d+)$/.exec(row[cP] || '') || /^(\d+)교시/.exec(row[cP] || '');
+        const pm = /^(\d+)$/.exec(row[cP] || '') || /^제?(\d+)교시/.exec(row[cP] || '');
         const period = row[cP] ? (pm ? Number(pm[1]) : 0) : prev.period;
         const same = !!period && period === prev.period;
-        const subject = cell(r, cS) || (same ? prev.subject : '');
-        const grade = (cG >= 0 ? cell(r, cG) : '') || (same ? prev.grade : '');
+        const g0 = cG >= 0 ? cell(r, cG) : '';
+        const grade = g0 || (same ? prev.grade : '');
+        // 과목은 같은 교시·같은 학년일 때만 위 줄 값(다른 학년 줄로 번지지 않게)
+        const subject = cell(r, cS) || (same && grade === prev.grade ? prev.subject : '');
         prev = { period, subject, grade };
         if (!period) {
-          warn(`${r + 1}번째 줄의 교시('${cell(r, cP)}')를 읽지 못해 이 줄은 안내하지 않습니다. 교시 칸에 '1'·'1교시'처럼 적어 주세요.`);
+          warn(`${r + 1}번째 줄은 교시('${cell(r, cP)}')를 읽지 못해 안내하지 않습니다. 교시 칸에 1 또는 1교시처럼 적어 주세요.`);
           continue;
         }
-        const role = row[cR] === '정' ? '정감독' : '부감독';
+        const role = row[cR][0] === '정' ? '정감독' : '부감독';
         for (const k of others)
           if (/^\d+$/.test(cell(r, k.c)))
             warn(`'${clean(k.v)}' 칸은 감독 장소가 아니라고 보고 건너뛰었습니다. 이 칸이 감독 장소라면 엑셀 머리글을 '3반'·'4층'·'시청각실'처럼 바꿔 주세요.`);
@@ -290,7 +296,7 @@ export function parseExamSheets(assign: string[][], numbers: string[][], o: { fa
             continue;
           }
           const name = who(v);
-          if (name) add(name, period, `${period}교시 ${subject} ${grade} ${k.v} ${role}`.replace(/\s+/g, ' '), `s|${period}|${grade}|${k.c}`, role);
+          if (name) add(name, period, `${period}교시 ${subject} ${grade} ${k.v} ${role}`.replace(/\s+/g, ' '), `s|${period}|${grade || subject}|${k.c}`, role);
         }
       }
     }
@@ -301,7 +307,7 @@ export function parseExamSheets(assign: string[][], numbers: string[][], o: { fa
   // 제목이 없어도 'n층' 칸이 둘 이상 나란하고 그 아래 왼쪽에 'n교시'가 있으면 표로 본다.
   const below = gridEnd + 1;
   const isFloor = (v: string): boolean => /^\d+층/.test(flat(v));
-  const PERIOD = /^(\d+)교시(?![가-힣])/;
+  const PERIOD = /^제?(\d+)교시(?![가-힣])/;
   const floorsNear = (r: number, c0: number): boolean => {
     for (let rr = r + 1; rr < Math.min(assign.length, r + 4); rr++) if (assign[rr].some((v, c) => c >= c0 && isFloor(v))) return true;
     return false;
@@ -336,22 +342,29 @@ export function parseExamSheets(assign: string[][], numbers: string[][], o: { fa
     }
     if (floorRow >= 0) {
       hall = { r1: floorRow, c0: skip.c0, c1: floors[floors.length - 1].c };
-      // 교시 칸은 층 칸 왼쪽 어디든(제목이 층 위에만 있어도). 교시 줄이 끊기면(빈 줄·다른 표) 복도 표 끝
-      let started = false;
+      // 교시 칸: 첫 교시 줄에서 층 칸에 가장 가까운(왼쪽) 'n교시' 한 칸으로 고정(제목이 층 위에만 있어도 찾음).
+      // 그 칸이 비고 층 칸에 이름이 있으면 위 교시의 둘째 줄, 빈 줄 하나는 넘어가고, 그 밖에 교시 줄이 끊기면 복도 표 끝
+      let pc = -1;
+      let last = 0;
+      const periodAt = (r: number): number => {
+        const m = PERIOD.exec(flat(cell(r, pc)));
+        return m ? Number(m[1]) : 0;
+      };
+      const filled = (r: number): boolean => floors.some((f) => !!cell(r, f.c));
       for (let r = floorRow + 1; r < assign.length; r++) {
-        let period = 0;
-        for (let c = 0; c < floors[0].c; c++) {
-          const m = PERIOD.exec(flat(cell(r, c)));
-          if (m) {
-            period = Number(m[1]);
-            hall.c0 = Math.min(hall.c0, c);
-          }
+        if (pc < 0) {
+          for (let c = floors[0].c - 1; c >= 0 && pc < 0; c--) if (PERIOD.test(flat(cell(r, c)))) pc = c;
+          if (pc < 0) continue;
+          hall.c0 = Math.min(hall.c0, pc);
         }
+        let period = periodAt(r);
+        if (!period && !cell(r, pc) && filled(r)) period = last;
         if (!period) {
-          if (started) break;
-          continue;
+          // 빈 줄 하나 뒤에 다음 교시가 이어지면 같은 표(같거나 앞 교시로 돌아가면 다른 표)
+          if (!cell(r, pc) && !filled(r) && r + 1 < assign.length && periodAt(r + 1) > last) continue;
+          break;
         }
-        started = true;
+        last = period;
         hall.r1 = r;
         for (const f of floors) {
           const name = who(cell(r, f.c));
@@ -378,7 +391,7 @@ export function parseExamSheets(assign: string[][], numbers: string[][], o: { fa
           if (pm) {
             // 'n교시'만 적힌 이름표는 어떤 표인지 몰라 '대기'로 읽는다(모르는 표 모양일 수 있어 경고)
             if (!pm[2]) {
-              const w = `아래쪽 표의 '${pm[1]}교시' 옆 이름(${name} 등)을 '${pm[1]}교시 대기'로 읽었습니다. 대기가 아니면 그 표 위에 '복도감독'처럼 제목을 적어 주세요.`;
+              const w = `아래쪽 표의 '${pm[1]}교시' 옆 이름(${name} 등)을 '${pm[1]}교시 대기'로 보고 안내합니다. 대기가 아니면 그 표 위에 '복도감독'처럼 제목을 적어 주세요.`;
               if (!warnings.some((x) => x.indexOf(`'${pm[1]}교시' 옆 이름`) >= 0)) warn(w);
             }
             add(name, Number(pm[1]), `${pm[1]}교시 ${pm[2] || '대기'}`, `l|${pm[1]}|${pm[2] || '대기'}`, undefined, 'wait');
@@ -394,7 +407,18 @@ export function parseExamSheets(assign: string[][], numbers: string[][], o: { fa
     warn(`번호가 아니라 읽지 못한 감독 칸이 ${unread.length}개 있습니다(${unread.slice(0, 3).join(', ')}${unread.length > 3 ? ' …' : ''}). 감독 번호로 고쳐 다시 올려 주세요.`);
   Object.keys(usedNums).forEach((name) => {
     const u = usedNums[name];
-    if (u.length > 1) warn(`넘버 시트에 '${name}' 선생님이 ${u.sort((a, b) => a - b).join('번·')}번으로 두 번 이상 있어 한 분으로 합쳐 안내합니다. 같은 이름의 다른 선생님이면 넘버 시트 이름을 구분해 주세요.`);
+    if (u.length > 1) warn(`넘버 시트에 '${name}' 선생님이 ${u.sort((a, b) => a - b).join('번·')}번 두 번호로 적혀 있어 한 분으로 합쳐 안내합니다. 같은 이름의 다른 선생님이면 넘버 시트 이름을 구분해 주세요.`);
+  });
+
+  if (kind === 'school' && head0 >= 0 && !counts.room) warn('시험실 감독을 하나도 찾지 못했습니다. 정/부 칸에 정·부가 적혀 있는지 확인해 주세요.');
+  // 한 자리에 정감독(부감독)이 두 분 이상이면 표 모양을 모르는 것이라 '함께'를 붙이지 않고 경고
+  Object.keys(slots).forEach((k) => {
+    const sl = slots[k];
+    if (k[0] === 's' && sl.some((x) => sl.filter((y) => y.role === x.role).length > 1)) {
+      const [, per] = k.split('|');
+      warn(`${per}교시 한 시험실에 같은 역할(정감독 또는 부감독)이 두 분 이상 적혀 있어 '함께' 안내를 넣지 않았습니다. 엑셀을 확인해 주세요.`);
+      slots[k] = [];
+    }
   });
 
   // 함께 들어가는 선생님(자기 자신·같은 이름은 뺌)
