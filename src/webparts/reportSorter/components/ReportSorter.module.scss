@@ -489,6 +489,9 @@
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
   font-size: 16px; font-weight: 700; margin-bottom: 10px;
 }
+.midSub {
+  font-size: 14px; font-weight: 700; margin: 14px 0 6px;
+}
 .badge {
   width: 24px; height: 24px; border-radius: 50%;
   display: inline-flex; align-items: center; justify-content: center;

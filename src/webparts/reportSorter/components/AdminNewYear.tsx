@@ -665,6 +665,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
           <div>• 반별 시간표가 바뀌면: 시간표 파일을 올립니다.</div>
           <div>• 담임이 바뀌면: 담임 명단 파일을 올립니다.</div>
           <div>• 학생 명단 파일은 전체 학생 명단을 통째로 바꿉니다. 전입생 몇 명만 넣을 때는 올리지 말고 학적변동 엑셀에 적어 주세요(우리 반에 자동 반영).</div>
+          <div>• 학생 몇 명의 생년월일·전화·수강·동아리만 바뀌면 여기 말고 &apos;🏫 학기 중 다시 올리기&apos;에서 그 학생만 올립니다(다른 학생은 그대로).</div>
           <div>필요한 빈 양식은 아래 &apos;📥 빈 양식 받기&apos;에 있습니다.</div>
         </MessageBar>
       )}
