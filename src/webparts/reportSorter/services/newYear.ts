@@ -64,6 +64,12 @@ const ALIAS = {
 };
 type Field = keyof typeof ALIAS;
 
+/** 머리글 이름이 앱이 아는 칸이면 그 이름(학번·담임 등), 모르면 undefined */
+export function fieldOfHeader(h: string): string | undefined {
+  const n = norm(h);
+  return n ? (Object.keys(ALIAS) as Field[]).find((f) => ALIAS[f].map(norm).indexOf(n) >= 0) : undefined;
+}
+
 /** 머리글 줄에서 그 별칭의 열 위치(없으면 -1). 정확히 같은 이름 먼저, 없으면 없음 */
 export function colOf(header: string[], field: Field): number {
   const want = ALIAS[field].map(norm);
@@ -462,6 +468,8 @@ export function checkCourses(
     const tt = buildTimetable(courseRows, enrollRows, students);
     const issues: INyIssue[] = [];
     if (!tt.courses.length) issues.push({ level: 'error', kind: 'course', text: '이동반 편성에서 수업을 하나도 읽지 못했습니다.' });
+    if (!sheetRecords(enrollRows, 'enroll').length)
+      issues.push({ level: 'error', kind: 'enroll', text: '학생편성현황에 학생 줄이 하나도 없습니다. 빈 양식을 그대로 올리지 않았는지 확인해 주세요.' });
     if (tt.unmatchedRows) issues.push({ level: 'warn', kind: 'enroll', text: `학생편성현황에 이동반 편성에 없는 수업 줄이 ${tt.unmatchedRows}개 있습니다(강의실·과목 이름을 확인).` });
     const ids: { [k: string]: true } = {};
     students.forEach((s) => (ids[studentId(s.grade, s.cls, s.num)] = true));
@@ -483,6 +491,12 @@ export function checkSchedule(sheets: { name: string; rows: string[][] }[] | und
     const issues: INyIssue[] = [];
     if (!s.teacher) issues.push({ level: 'warn', kind: 'schedule', text: '교사 시간표 표가 없습니다(빈 선생님 찾기·수업 변경 안내가 안 됩니다).' });
     if (!s.cls) issues.push({ level: 'warn', kind: 'schedule', text: '학급 시간표 표가 없습니다.' });
+    const t = s.teacher ? s.teacher.rows.length : 0;
+    const c = s.cls ? s.cls.rows.length : 0;
+    // 빈 양식을 그대로 올리면 시간표가 통째로 비워진다(확인자·점검자 1회차)
+    if (!t && !c) return { issues: [{ level: 'error', kind: 'schedule', text: '시간표 파일에 선생님·학급 줄이 하나도 없습니다. 빈 양식을 그대로 올리지 않았는지 확인해 주세요.' }], teachers: 0, classes: 0 };
+    if (s.teacher && !t) issues.push({ level: 'warn', kind: 'schedule', text: "'교사' 시트에 선생님 줄이 없습니다(빈 선생님 찾기·수업 변경 안내가 안 됩니다)." });
+    if (s.cls && !c) issues.push({ level: 'warn', kind: 'schedule', text: "'학급' 시트에 반 줄이 없습니다." });
     return { issues, teachers: s.teacher ? s.teacher.rows.length : 0, classes: s.cls ? s.cls.rows.length : 0 };
   } catch (e) {
     return { issues: [{ level: 'error', kind: 'schedule', text: `시간표 파일을 읽지 못했습니다: ${(e as Error).message}` }] };

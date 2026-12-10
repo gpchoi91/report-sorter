@@ -9,6 +9,8 @@ import { parseHomerooms, parseStudents } from '../services/roster';
 import { buildTimetable, findLabelValue } from '../services/timetable';
 import { parseGrid, parseSchedule } from '../services/schedule';
 import { Steps } from './Steps';
+import { HELP_SHEET, TEMPLATE_KINDS, NyTemplateKind, buildTemplate, defaultSemester, templateFileName } from '../services/newYearTemplate';
+import { saveBlob, XLSX_TYPE } from '../services/download';
 import { clearScheduleCache } from '../services/scheduleSource';
 import { DUTY_KINDS, dutyManagers } from '../services/duty';
 import { audit } from '../services/audit';
@@ -119,6 +121,9 @@ export function NewYearTab(props: IProps): React.ReactElement {
   const inputRef = React.useRef<HTMLInputElement>(null);
   const busyRef = React.useRef<HTMLDivElement>(null);
   const runLock = React.useRef(false);
+  const [tplBusy, setTplBusy] = React.useState<NyTemplateKind | undefined>();
+  const [tplErr, setTplErr] = React.useState<string | undefined>();
+  const [tplMsg, setTplMsg] = React.useState<string | undefined>();
   const resultRef = React.useRef<HTMLDivElement>(null);
 
   // 지금 명단 엑셀(바꿀 대상)을 읽는다
@@ -244,13 +249,17 @@ export function NewYearTab(props: IProps): React.ReactElement {
     if (scheduleFile) {
       scheduleFile.sheets.forEach((x) => {
         if (parseGrid(x.sheet, x.rows)) gridSheets.push(x.sheet);
-        else if (x.rows.some((r) => r.some((v) => v))) dropSheets.push(x.sheet);
+        // 빈 양식에 들어 있는 '작성 방법' 시트는 조용히 뺀다(점검자·확인자 1회차)
+        else if (x.sheet.trim() !== HELP_SHEET && x.rows.some((r) => r.some((v) => v))) dropSheets.push(x.sheet);
       });
       if (!/\.xlsx$/i.test(scheduleFile.name))
         issues.push({ level: 'error', kind: 'schedule', text: `시간표는 .xlsx 파일만 넣을 수 있습니다('${scheduleFile.name}'). 엑셀에서 '다른 이름으로 저장 › Excel 통합 문서(.xlsx)'로 바꿔 주세요.` });
       if (dropSheets.length)
         issues.push({ level: 'warn', kind: 'schedule', text: `시간표 파일의 ${dropSheets.map((x) => `'${x}'`).join(', ')} 시트는 시간표 표가 아니라서 빼고 시간표 시트만 넣습니다.` });
     }
+    const coYear = coS ? findLabelValue(coS.rows, '학년도') : undefined;
+    if (coYear && coYear !== year)
+      issues.push({ level: 'warn', kind: 'course', text: `이동반 편성 맨 윗줄의 학년도가 ${coYear}입니다(바꿀 학년도 ${year}). 맞는 파일인지 확인해 주세요.` });
     const term = enS ? enrollTerm(enS.rows) : undefined;
     if (term && Number(term.slice(0, 4)) !== year)
       issues.push({ level: 'warn', kind: 'enroll', text: `학생편성현황의 학년도가 ${term.slice(0, 4)}입니다(바꿀 학년도 ${year}). 맞는 파일인지 확인해 주세요.` });
@@ -418,6 +427,46 @@ export function NewYearTab(props: IProps): React.ReactElement {
     if (model.cl && model.cl.list.length) p.clubs = clubRows(model.cl.list);
     if (details && writer) p.details = details;
     return p;
+  };
+
+  /** 빈 양식 내려받기. 지금 명단 엑셀 머리글을 따라 만들어 열이 그대로 옮겨지게 한다(담임·학생은 개인정보 열 빼고 덧붙임) */
+  const TPL_SHEET: { [k: string]: true } = { homeroom: true, student: true, course: true, enroll: true };
+  const headerLoading = !target && !targetErr;
+  const downloadTemplate = async (kind: NyTemplateKind): Promise<void> => {
+    setTplErr(undefined);
+    setTplMsg(undefined);
+    setTplBusy(kind);
+    try {
+      let header: string[] | undefined;
+      let fallback = false;
+      if (TPL_SHEET[kind]) {
+        const k = kind as 'homeroom' | 'student' | 'course' | 'enroll';
+        const sheet = !target
+          ? undefined
+          : k === 'course'
+          ? config.courseSheet || DEFAULT_CONFIG.courseSheet!
+          : k === 'enroll'
+          ? enrollSheetName(target)
+          : k === 'homeroom'
+          ? config.homeroomSheet
+          : config.studentSheet;
+        const rows = target && sheet ? target.sheets[sheet] : undefined;
+        const h = rows ? targetHeader(rows, k) : -1;
+        if (rows && h >= 0) header = rows[h];
+        else fallback = true;
+      }
+      const name = templateFileName(kind, year);
+      const buf = await buildTemplate(kind, year, header, defaultSemester(year));
+      saveBlob(new Blob([buf], { type: XLSX_TYPE }), name);
+      setTplMsg(
+        `'${name}'을(를) 내려받았습니다. 내려받기 폴더를 확인해 주세요.` +
+          (fallback ? ' 지금 명단 엑셀의 같은 시트를 찾지 못해 기본 머리글로 만들었습니다. 지금 시트에만 있는 열은 올릴 때 비워질 수 있습니다.' : '')
+      );
+    } catch (e) {
+      setTplErr(`양식을 만들지 못했습니다. ${friendlyError(e)}`);
+    } finally {
+      setTplBusy(undefined);
+    }
   };
 
   const run = async (): Promise<void> => {
@@ -665,6 +714,36 @@ export function NewYearTab(props: IProps): React.ReactElement {
         <div className={styles.muted}>또는 눌러서 고르기 · .xlsx 여러 개 한꺼번에 가능</div>
         <div className={styles.muted}>담임 명단 · 학생 명단 · 이동반 편성 · 나이스 학생편성현황 · 시간표 · 동아리 명단</div>
       </div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginTop: 8 }}>
+        <span className={styles.muted} style={{ whiteSpace: 'nowrap' }}>
+          📥 빈 양식 받기({year}학년도):
+        </span>
+        {TEMPLATE_KINDS.map((k) => (
+          <DefaultButton
+            key={k}
+            text={NY_LABEL[k]}
+            disabled={!!tplBusy || (headerLoading && !!TPL_SHEET[k])}
+            onClick={() => downloadTemplate(k).catch(() => undefined)}
+            ariaLabel={`${NY_LABEL[k]} 빈 양식 내려받기`}
+            styles={{ root: { minWidth: 0, padding: '0 10px', height: 28 }, label: { whiteSpace: 'nowrap', fontWeight: 400 } }}
+          />
+        ))}
+        {tplBusy && <Spinner size={SpinnerSize.xSmall} label="만드는 중…" labelPosition="right" />}
+        {!tplBusy && headerLoading && <Spinner size={SpinnerSize.xSmall} label="지금 명단 엑셀 머리글 읽는 중…" labelPosition="right" />}
+      </div>
+      <div className={styles.muted} style={{ marginTop: 4 }}>
+        직접 만들어 올릴 때 쓰는 빈 엑셀입니다. 지금 명단 엑셀과 같은 머리글로 만들어지고, 적는 방법은 파일 안 '작성 방법' 시트에 있습니다.
+      </div>
+      {tplMsg && (
+        <MessageBar messageBarType={MessageBarType.success} isMultiline onDismiss={() => setTplMsg(undefined)} styles={{ root: { marginTop: 6 } }}>
+          {tplMsg}
+        </MessageBar>
+      )}
+      {tplErr && (
+        <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 6 } }}>
+          {tplErr}
+        </MessageBar>
+      )}
       <input
         ref={inputRef}
         type="file"
