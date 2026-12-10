@@ -2105,9 +2105,10 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .matrix td.trCellBad { color: var(--rs-bad); background: var(--rs-bad-soft); font-weight: 600; }
 .matrix td.trCellSoft { color: var(--rs-muted); }
 /* 낸 칸은 초록 바탕으로(안 낸 칸과 한눈에 구분) */
-.matrix td.trCellOk { color: var(--rs-ok); background: var(--rs-ok-soft); font-weight: 700; }
+.matrix td.trCellOk { color: #0b5e2f; background: #c9efd6; font-weight: 700; }
+.dark .matrix td.trCellOk { color: #d7f5e2; background: #245c3a; }
 .matrix td.trCellWarn { color: var(--rs-warn); background: var(--rs-warn-soft); font-weight: 600; }
-.trLegend span.trLgOk { color: var(--rs-ok); background: var(--rs-ok-soft); border-radius: 4px; padding: 0 5px; font-weight: 600; }
+.trLegend span.trLgOk { color: #0b5e2f; background: #c9efd6; border-radius: 4px; padding: 0 5px; font-weight: 600; }
 .trLegend span.trLgBad { color: var(--rs-bad); background: var(--rs-bad-soft); border-radius: 4px; padding: 0 5px; font-weight: 600; }
 .trLegend span.trLgWarn { color: var(--rs-warn); background: var(--rs-warn-soft); border-radius: 4px; padding: 0 5px; font-weight: 600; }
 .trCount { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; min-width: 64px; .trBar { width: 64px; height: 5px; margin-top: 0; } }
@@ -2297,3 +2298,4 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .setukAsk { margin: 8px 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--rs-border); background: var(--rs-card); }
 // 우리 반 학생 표: 빠진 학생·들어올 학생 줄은 흐리게
 .myClassTable tr.rowOff td { color: var(--rs-muted); background: var(--rs-sub); }
+.dark .trLegend span.trLgOk { color: #d7f5e2; background: #245c3a; }
