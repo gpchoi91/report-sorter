@@ -1,5 +1,6 @@
 /** 처음 화면 타일: 선생님별 크기·순서 값 다루기(1.65) */
 import { orderFeatures } from './config';
+import { moveAmong } from './order';
 
 export type TileSize = 'small' | 'large';
 
@@ -25,4 +26,10 @@ export function cleanKeys(raw: unknown): string[] {
 export function homeOrder<T extends { key: string }>(adminOrdered: T[], myOrder: string[]): T[] {
   const rest = adminOrdered.filter((f) => f.key !== 'admin');
   return [...orderFeatures(rest, myOrder), ...adminOrdered.filter((f) => f.key === 'admin')];
+}
+
+/** 끌어 옮긴 뒤 저장할 내 순서. 결과가 학교(관리자) 순서와 같으면 빈 순서(앞으로 관리자 순서를 따라감) */
+export function nextMyOrder(full: string[], visible: string[], from: number, to: number, school: string[]): string[] {
+  const next = moveAmong(full, visible, from, to);
+  return next.join() === school.join() ? [] : next;
 }

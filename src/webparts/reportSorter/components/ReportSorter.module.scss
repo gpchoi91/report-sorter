@@ -2155,6 +2155,7 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   .roleGrid:not(.tilesSmall) .dropAfter::after { top: auto; bottom: -7px; }
 }
 @media (forced-colors: active) {
+  .segment button.segOn, .segment button[aria-pressed="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
   .dropBefore::before, .dropAfter::after { background: Highlight; forced-color-adjust: none; }
   .arranging .roleCard.dragFrom { outline: 2px solid Highlight; }
 }
