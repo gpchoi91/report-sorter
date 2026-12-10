@@ -95,8 +95,8 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     key: 'myclass',
     icon: '🏫',
     title: '우리 반',
-    who: '담임 선생님(받은 세특 요청은 모든 선생님)',
-    desc: '우리 반 시간표·학생 정보·수업 선생님을 보고, 결석·조퇴·전출을 그 시간 선생님께 알리고, 교과·동아리 선생님께 세특 작성을 부탁합니다.',
+    who: '담임 선생님',
+    desc: '우리 반 시간표·학생 정보·수업 선생님을 보고, 결석·조퇴·전출·전학을 그 시간 선생님께 알립니다. 전출·전학 학생의 세특 작성도 함께 부탁합니다.',
     color: '#2d7f5e'
   },
   {

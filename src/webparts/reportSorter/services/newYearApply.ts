@@ -737,7 +737,7 @@ export async function applyPlan(
         }
       }
       if (details) {
-        done.push(`반별 학생 상세 ${details}개 반을 저장했습니다. 지금은 관리자만 열 수 있으니, 담임 명단을 확인한 뒤 관리 › 우리 반 자료에서 '담임 권한 다시 맞추기'를 눌러 주세요.`);
+        done.push(`반별 학생 상세 ${details}개 반을 저장했습니다(우리 반 화면에서 담임 선생님이 봅니다).`);
         parts.push('학생 상세');
       }
     }

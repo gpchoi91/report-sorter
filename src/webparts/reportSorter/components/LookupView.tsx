@@ -86,7 +86,7 @@ export function Segment<T extends string | number>(props: {
   return (
     <div className={styles.segment}>
       {props.items.map((i) => (
-        <button key={String(i.key)} type="button" className={i.key === props.value ? styles.segOn : ''} onClick={() => props.onChange(i.key)}>
+        <button key={String(i.key)} type="button" className={i.key === props.value ? styles.segOn : ''} aria-pressed={i.key === props.value} onClick={() => props.onChange(i.key)}>
           {i.text}
         </button>
       ))}

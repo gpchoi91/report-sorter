@@ -25,7 +25,6 @@ import {
   IFeatureState,
   IPerson,
   adminList,
-  effectiveAdmins,
   classChangeManagers,
   configuredFileUrl,
   enrollManagers,
@@ -59,6 +58,7 @@ import { DutyPoolPanel, SourceEditor } from './DutyPool';
 import { SubjectsTab } from './AdminSubjects';
 import { HomonymsTab } from './AdminHomonyms';
 import { AdminMyClass } from './AdminMyClass';
+import { Segment } from './LookupView';
 import { makeDetailWriter } from '../services/myClassStore';
 import { setDetailWriter } from '../services/newYear';
 import { DUTY_KINDS, DutyFile, dutyFileOf, dutyManagers } from '../services/duty';
@@ -132,7 +132,7 @@ interface IProps {
   onSettings: (s: IAppSettings) => void;
 }
 
-type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'dutyPool' | 'subjects' | 'homonyms' | 'myclass' | 'polls' | 'files' | 'newYear' | 'auto' | 'log' | 'home' | 'check';
+type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'dutyPool' | 'subjects' | 'homonyms' | 'polls' | 'files' | 'newYear' | 'auto' | 'log' | 'home' | 'check';
 
 const FEATURE_NAME: { [k: string]: string } = {
   chat: '채팅 보내기',
@@ -163,18 +163,9 @@ export function AdminView(props: IProps): React.ReactElement {
   const [tab, setTab] = React.useState<Tab>(firstTab);
   // 이메일 없이 이름만 적힌 관리자 항목은 동명이인 권한 상승을 막으려고 적용하지 않는다
   const bareAdmins = unresolvedAdmins(props.config, props.data);
-  // 새 학년도 바꾸기가 생년월일·전화를 반별 학생 상세 파일(관리자만)로 저장하게 우리 반 쓰기 함수를 등록
+  // 새 학년도 바꾸기가 생년월일·전화를 반별 학생 상세 파일로 저장하게 우리 반 쓰기 함수를 등록
   React.useEffect(() => {
-    setDetailWriter(
-      makeDetailWriter(props.graph, props.data.settingsLoc, () => {
-        const me = (props.data.me.mail || props.data.me.userPrincipalName || '').toLowerCase();
-        const list = effectiveAdmins(props.config, props.data.settings)
-          .map((p) => (p.email || '').toLowerCase())
-          .filter((m) => m.indexOf('@') > 0);
-        if (me && list.indexOf(me) < 0) list.push(me);
-        return list;
-      })
-    );
+    setDetailWriter(makeDetailWriter(props.graph, props.data.settingsLoc));
     return () => setDetailWriter(undefined);
   }, [props.graph, props.data]);
   return (
@@ -192,7 +183,7 @@ export function AdminView(props: IProps): React.ReactElement {
         feature="admin"
         selected={tab}
         onSelect={(k) => setTab(k as Tab)}
-        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', dutyPool: 'Contact', subjects: 'BulletedTreeList', homonyms: 'ContactLink', myclass: 'ReadingMode', polls: 'BarChartVertical', files: 'Link', newYear: 'Education', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
+        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', dutyPool: 'Contact', subjects: 'BulletedTreeList', homonyms: 'ContactLink', polls: 'BarChartVertical', files: 'Link', newYear: 'Education', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
         wrap
       />
       <div className={styles.lookupBody}>
@@ -204,10 +195,9 @@ export function AdminView(props: IProps): React.ReactElement {
         {tab === 'dutyPool' && <DutyPoolPanel data={props.data} graph={props.graph} config={props.config} onSettings={props.onSettings} kinds={DUTY_KINDS} syncAll />}
         {tab === 'subjects' && <SubjectsTab {...props} />}
         {tab === 'homonyms' && <HomonymsTab {...props} />}
-        {tab === 'myclass' && <AdminMyClass data={props.data} graph={props.graph} config={props.config} />}
         {tab === 'polls' && <PollView graph={props.graph} data={props.data} config={props.config} appLink={props.appLink} allMode />}
         {tab === 'files' && <FilesTab {...props} />}
-        {tab === 'newYear' && <NewYearTab data={props.data} graph={props.graph} config={props.config} onSettings={props.onSettings} />}
+        {tab === 'newYear' && <NewYearArea {...props} />}
         {tab === 'auto' && <AutoTab {...props} />}
         {tab === 'log' && <LogTab {...props} />}
         {tab === 'home' && <HomeTab {...props} />}
@@ -1709,5 +1699,32 @@ function CheckTab(props: IProps): React.ReactElement {
       <SaveMsg msg={resetMsg} />
       {confirmEl}
     </div>
+  );
+}
+
+/**
+ * 관리 › 새 학년도·학생 자료: 새 학년도 한 번에 바꾸기 + 학기 중 우리 반 학생 정보·동아리 다시 올리기·담임 권한 맞추기(전입생·담임 변경)
+ * (1.70.0 사용자: 우리 반 자료를 따로 두지 말고 새 학년도 바꾸기 안에)
+ */
+function NewYearArea(props: IProps): React.ReactElement {
+  const [part, setPart] = React.useState<'year' | 'myclass'>('year');
+  return (
+    <>
+      <div style={{ marginBottom: 10 }}>
+        <Segment
+          items={[
+            { key: 'year', text: '🗓️ 새 학년도 한 번에 바꾸기' },
+            { key: 'myclass', text: '🏫 학생 정보·동아리 다시 올리기' }
+          ]}
+          value={part}
+          onChange={(k) => setPart(k as 'year' | 'myclass')}
+        />
+      </div>
+      {part === 'year' ? (
+        <NewYearTab data={props.data} graph={props.graph} config={props.config} onSettings={props.onSettings} />
+      ) : (
+        <AdminMyClass data={props.data} graph={props.graph} config={props.config} />
+      )}
+    </>
   );
 }

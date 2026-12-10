@@ -8,7 +8,7 @@ if (!g0.TextEncoder) g0.TextEncoder = NodeTextEncoder;
 if (!g0.TextDecoder) g0.TextDecoder = NodeTextDecoder;
 
 /**
- * 담임용 '우리 반' 오류 상황 회귀 테스트(myClass·myClassStore·setuk·myClassSend).
+ * 담임용 '우리 반' 오류 상황 회귀 테스트(myClass·myClassStore·myClassSend).
  * 각 it 이름 = '상황 → 기대'.
  */
 import { Graph, GraphError, IDriveItem } from './graph';
@@ -41,33 +41,15 @@ import {
   weekdaysBetween
 } from './myClass';
 import {
-  grantClassFile,
   importDetails,
+  unrestrictDetails,
   makeDetailWriter,
   mergePrevious,
   readDetail,
-  regrantAll,
-  restrictFolder,
   saveDetail,
-  schoolEmails,
   textWorkbook
 } from './myClassStore';
 import { resolveTeacher } from './myClassSend';
-import {
-  ISetukRequest,
-  ISetukState,
-  SetukStore,
-  doneOf,
-  isOverdue,
-  itemKey,
-  myPart,
-  newSetukId,
-  personProgress,
-  requestProgress,
-  setukDoneHtml,
-  setukRequestHtml,
-  waitingPeople
-} from './setuk';
 
 // ---------------------------------------------------------------- 공통 재료
 
@@ -159,9 +141,9 @@ describe('학생 상세 읽기(parseStudentDetails) 오류 상황', () => {
     ]);
     expect(r.list[0].id).toBe('20101');
   });
-  it('같은 학번이 일곱 번 겹친다 → 첫 줄만 쓰고 경고에 "외 2건"', () => {
+  it('같은 학번·이름이 일곱 번 겹친다 → 첫 줄만 쓰고 경고에 "외 2건"', () => {
     const dup: (string | number)[][] = [['학번', '이름']];
-    for (let i = 0; i < 7; i++) dup.push([`2010${i + 1}`, `a${i}`], [`2010${i + 1}`, `b${i}`]);
+    for (let i = 0; i < 7; i++) dup.push([`2010${i + 1}`, `a${i}`], [`2010${i + 1}`, `a${i}`]);
     const r = parseStudentDetails(dup);
     expect(r.list).toHaveLength(7);
     expect(r.list.every((s) => s.name.indexOf('a') === 0)).toBe(true);
@@ -927,9 +909,6 @@ describe('mergePrevious 오류 상황', () => {
 });
 
 describe('2회차 추가 상황', () => {
-  it('schoolEmails: 도메인 여럿(학교 메일·onmicrosoft 로그인) → 둘 다 허용', () => {
-    expect(schoolEmails(['a@s.kr', 'b@s.onmicrosoft.com', 'c@gmail.com'], ['s.kr', 's.onmicrosoft.com'])).toEqual({ ok: ['a@s.kr', 'b@s.onmicrosoft.com'], bad: ['c@gmail.com'] });
-  });
   it('attendRecipients 전출 + classList → 반 시간표로 보충된 선생님(수강 명단에 없는 1학년)께도 간다', () => {
     const r = attendRecipients({
       kind: '전출',
@@ -943,37 +922,6 @@ describe('2회차 추가 상황', () => {
     });
     expect(r.list.map((x) => x.name)).toEqual(['김국어', '박동아리']);
     expect(r.list[1].items[0].periods[0].subject).toBe('로봇(동아리)');
-  });
-});
-
-describe('schoolEmails 오류 상황', () => {
-  it('도메인이 다르다(gmail) → bad에 원문 그대로, ok에는 없음', () => {
-    expect(schoolEmails(['A@Gmail.com', 't@s.kr'], 's.kr')).toEqual({ ok: ['t@s.kr'], bad: ['A@Gmail.com'] });
-  });
-  it('오타(@ 둘·공백·@ 없음·도메인 비어 있음) → 모두 bad', () => {
-    expect(schoolEmails(['a@@s.kr', 'a b@s.kr', 'abc', 'a@'], 's.kr').bad).toHaveLength(4);
-  });
-  it('대문자 이메일·대문자 도메인 → 소문자로 맞춰 ok', () => {
-    expect(schoolEmails(['T@S.KR'], 'S.kr').ok).toEqual(['t@s.kr']);
-  });
-  it('같은 이메일이 대소문자만 달리 둘 → 한 번만', () => {
-    expect(schoolEmails(['t@s.kr', 'T@s.kr'], 's.kr').ok).toEqual(['t@s.kr']);
-  });
-  it('앞뒤 공백과 빈 칸 → 공백은 떼고 빈 칸은 무시(bad에도 없음)', () => {
-    expect(schoolEmails([' t@s.kr ', '', '   '], 's.kr')).toEqual({ ok: ['t@s.kr'], bad: [] });
-  });
-  it('도메인을 "@s.kr"처럼 @ 붙여 주어도 된다', () => {
-    expect(schoolEmails(['t@s.kr'], '@s.kr').ok).toEqual(['t@s.kr']);
-  });
-  it('도메인을 아예 안 주면(부르는 쪽이 이미 확인) 모양만 맞으면 ok', () => {
-    expect(schoolEmails(['t@x.com'])).toEqual({ ok: ['t@x.com'], bad: [] });
-  });
-  it('도메인을 주었는데 비었다(빈 글자·빈 목록) → 아무도 허용하지 않음(fail-closed)', () => {
-    expect(schoolEmails(['t@x.com'], '')).toEqual({ ok: [], bad: ['t@x.com'] });
-    expect(schoolEmails(['t@x.com'], [])).toEqual({ ok: [], bad: ['t@x.com'] });
-  });
-  it('서브도메인("t@mail.s.kr")은 학교 도메인이 아니다 → bad', () => {
-    expect(schoolEmails(['t@mail.s.kr'], 's.kr').bad).toEqual(['t@mail.s.kr']);
   });
 });
 
@@ -1065,6 +1013,14 @@ function fakeGraph(o: IFakeOpts = {}): IFake {
       ev.push(`upload:${rel}`);
       const e = o.uploadErr && o.uploadErr(rel);
       if (e) throw e;
+      uploads.push(rel);
+      return register(rel, { id: fileId(rel), name: rel.split('/').pop() || '', webUrl: '', eTag: 'e1' }, data);
+    },
+    uploadIn: async (_d: string, _f: string, rel: string, data: ArrayBuffer, conflict?: string): Promise<IDriveItem> => {
+      ev.push(`uploadIn:${rel}:${conflict}`);
+      const e = o.uploadErr && o.uploadErr(rel);
+      if (e) throw e;
+      if (conflict === 'fail' && files[rel]) throw new GraphError(409, 'nameAlreadyExists', 'nameAlreadyExists');
       uploads.push(rel);
       return register(rel, { id: fileId(rel), name: rel.split('/').pop() || '', webUrl: '', eTag: 'e1' }, data);
     },
@@ -1162,12 +1118,12 @@ function fakeGraph(o: IFakeOpts = {}): IFake {
   };
 }
 
-type ClassIn = { grade: number; cls: number; list: IStudentDetail[]; homeroomEmails: string[]; keepGrant?: boolean };
+type ClassIn = { grade: number; cls: number; list: IStudentDetail[] };
 const relOf = (grade: number, cls: number): string => `${FOLDER_REL}/학생 상세 ${grade}-${cls}.xlsx`;
-const cls21 = (emails: string[] = ['t21@s.kr']): ClassIn => ({ grade: 2, cls: 1, list: [D('20101', '홍길동'), D('20102', '김민준')], homeroomEmails: emails });
-const cls22 = (emails: string[] = ['t22@s.kr']): ClassIn => ({ grade: 2, cls: 2, list: [D('20201', '이서연')], homeroomEmails: emails });
+const cls21 = (): ClassIn => ({ grade: 2, cls: 1, list: [D('20101', '홍길동'), D('20102', '김민준')] });
+const cls22 = (): ClassIn => ({ grade: 2, cls: 2, list: [D('20201', '이서연')] });
 const imp = (f: IFake, classes: ClassIn[], extra: Partial<Parameters<typeof importDetails>[0]> = {}): ReturnType<typeof importDetails> =>
-  importDetails({ graph: f.g, loc, year: 2026, classes, adminEmails: ['admin@s.kr'], domain: 's.kr', ...extra });
+  importDetails({ graph: f.g, loc, year: 2026, classes, ...extra });
 
 async function seedDetail(f: IFake, grade: number, cls: number, students: IStudentDetail[], counsels: Parameters<typeof counselRows>[0] = []): Promise<void> {
   const buf = await textWorkbook([
@@ -1179,74 +1135,32 @@ async function seedDetail(f: IFake, grade: number, cls: number, students: IStude
 
 describe('makeDetailWriter(새 학년도 바꾸기 연결)', () => {
   const H = ['학년', '반', '번호', '이름', '학번', '계정', '생년월일', '학생 전화', '보호자 전화', '비고'];
-  it('관리자만 보게 저장하고 담임 권한은 주지 않음, 다른 반 줄은 무시', async () => {
+  it('그 반만 저장하고 권한은 건드리지 않음(1.70.0), 다른 반 줄은 무시', async () => {
     const f = fakeGraph();
-    const w = makeDetailWriter(f.g, loc, () => ['admin@s.kr']);
+    const w = makeDetailWriter(f.g, loc);
     await w(2026, 2, 1, H, [['2', '1', '1', '홍길동', '20101', '', '2009.03.03.', '010-1234-5678', '', ''], ['2', '2', '1', '이서연', '20201', '', '', '', '', '']]);
     expect(f.uploads).toEqual([relOf(2, 1)]);
     expect(f.invites).toEqual([]);
+    expect(f.ev.some((e) => /roleinheritance|roleassignments/.test(e))).toBe(false);
   });
   it('그 반 학생 줄이 없으면 오류', async () => {
     const f = fakeGraph();
-    const w = makeDetailWriter(f.g, loc, () => ['admin@s.kr']);
-    await expect(w(2026, 2, 1, H, [])).rejects.toThrow('읽지 못했습니다');
+    await expect(makeDetailWriter(f.g, loc)(2026, 2, 1, H, [])).rejects.toThrow('읽지 못했습니다');
     expect(f.uploads).toEqual([]);
   });
-  it('폴더 제한 실패면 오류(파일 없음)', async () => {
-    const f = fakeGraph({ ownersErr: new GraphError(403, '권한 없음') });
-    const w = makeDetailWriter(f.g, loc, () => ['admin@s.kr']);
-    await expect(w(2026, 2, 1, H, [['2', '1', '1', '홍길동', '20101', '', '', '', '', '']])).rejects.toThrow('권한 없음');
-    expect(f.uploads).toEqual([]);
+  it('저장 실패면 오류', async () => {
+    const f = fakeGraph({ uploadErr: () => new GraphError(507, '용량 부족') });
+    await expect(makeDetailWriter(f.g, loc)(2026, 2, 1, H, [['2', '1', '1', '홍길동', '20101', '', '', '', '', '']])).rejects.toThrow('용량 부족');
   });
 });
 
-describe('importDetails: 공동 담임 일부만 찾은 반(keepGrant)', () => {
-  it('새 파일: 저장하되 권한을 주지 않음(관리자만), untouched', async () => {
-    const f = fakeGraph();
-    const r = await imp(f, [{ ...cls21(['t21@s.kr']), keepGrant: true }]);
-    expect(f.uploads).toEqual([relOf(2, 1)]);
-    expect(f.invites).toEqual([]);
-    expect(r.results[0]).toMatchObject({ ok: false, saved: true, untouched: true, granted: [] });
-    expect(r.results[0].error).toContain('관리자만');
-  });
-  it('기존 파일: 내용만 바꾸고 권한은 그대로', async () => {
-    const f = fakeGraph();
-    await seedDetail(f, 2, 1, [D('20101', '홍길동')]);
-    const r = await imp(f, [{ ...cls21(['t21@s.kr']), keepGrant: true }, cls22()]);
-    expect(f.invites.map((i) => i.id)).toEqual(['file-2-2']);
-    expect(r.results[0]).toMatchObject({ ok: false, saved: true, untouched: true });
-    expect(r.results[0].error).toContain('그대로');
-    expect(r.results[1].ok).toBe(true);
-  });
-});
-
-describe('importDetails: 순서·실패 오류 상황', () => {
-  it('정상: 폴더 권한 제한 → 파일 저장 → 담임 권한 공유 순서, 결과 ok·granted', async () => {
+describe('importDetails: 순서·실패 오류 상황(1.70.0 권한 없이)', () => {
+  it('정상: 파일만 저장하고 권한(상속 끊기·공유)은 하지 않는다', async () => {
     const f = fakeGraph();
     const r = await imp(f, [cls21()]);
-    const iBreak = f.ev.findIndex((e) => /breakroleinheritance/.test(e));
-    const iUpload = f.ev.findIndex((e) => e.indexOf('upload:') === 0);
-    const iInvite = f.ev.findIndex((e) => e.indexOf('invite:') === 0);
-    expect(iBreak).toBeGreaterThanOrEqual(0);
-    expect(iBreak).toBeLessThan(iUpload);
-    expect(iUpload).toBeLessThan(iInvite);
-    expect(r.results[0]).toMatchObject({ ok: true, saved: true, granted: ['t21@s.kr'], count: 2 });
-  });
-  it('폴더 제한이 실패(소유자 그룹 읽기 403) → 예외, 파일을 하나도 만들지 않는다', async () => {
-    const f = fakeGraph({ ownersErr: new GraphError(403, '권한 없음') });
-    await expect(imp(f, [cls21(), cls22()])).rejects.toThrow('권한 없음');
-    expect(f.uploads).toEqual([]);
+    expect(f.ev.some((e) => /breakroleinheritance|roleassignments|ensureuser/.test(e))).toBe(false);
     expect(f.invites).toEqual([]);
-  });
-  it('폴더의 sharepointIds를 못 받는다 → 오류 메시지, 파일 없음', async () => {
-    const f = fakeGraph({ noSpIds: (id) => id === 'FOLDER' });
-    await expect(imp(f, [cls21()])).rejects.toThrow('아직 받지 못했습니다');
-    expect(f.uploads).toEqual([]);
-  });
-  it('권한 상속을 끊었는데도 고유 권한이 아니다 → 오류, 파일 없음', async () => {
-    const f = fakeGraph({ breakNoop: true });
-    await expect(imp(f, [cls21()])).rejects.toThrow('나누지 못했습니다');
-    expect(f.uploads).toEqual([]);
+    expect(r.results[0]).toMatchObject({ ok: true, count: 2 });
   });
   it('학생 정보 폴더가 없다 → 우리 반·학년도·학생 정보 폴더를 차례로 만든 뒤 진행', async () => {
     const f = fakeGraph({ noFolder: true });
@@ -1258,10 +1172,9 @@ describe('importDetails: 순서·실패 오류 상황', () => {
     const f = fakeGraph({ childAtErr: { '학생 상세 2-1.xlsx': new GraphError(500, '서버 오류') } });
     const r = await imp(f, [cls21(), cls22()]);
     expect(f.uploads).toEqual([relOf(2, 2)]);
-    expect(r.results[0]).toMatchObject({ grade: 2, cls: 1, ok: false, granted: [] });
+    expect(r.results[0]).toMatchObject({ grade: 2, cls: 1, ok: false });
     expect(r.results[0].error).toContain('건너뛰었습니다');
     expect(r.results[1].ok).toBe(true);
-    expect(f.invites.map((i) => i.id)).toEqual(['file-2-2']);
   });
   it('예전 파일 내려받기가 500 → 건너뜀(상담 기록을 지우지 않는다)', async () => {
     const f = fakeGraph({ downloadErr: { 'file-2-1': new GraphError(500, '다운로드 실패') } });
@@ -1270,13 +1183,12 @@ describe('importDetails: 순서·실패 오류 상황', () => {
     expect(r.results[0].ok).toBe(false);
     expect(f.uploads).toEqual([]);
   });
-  it('예전 파일 읽기가 403 → "권한이 없어 건너뛰었습니다", 파일·공유 없음', async () => {
+  it('예전 파일 읽기가 403(예전에 막아 둔 파일) → 건너뛰고 "권한 풀기" 안내', async () => {
     const f = fakeGraph({ childAtErr: { '학생 상세 2-1.xlsx': new GraphError(403, 'denied') } });
     const r = await imp(f, [cls21()]);
-    expect(r.results[0]).toMatchObject({ ok: false, granted: [] });
-    expect(r.results[0].error).toContain('열 권한이 없어');
+    expect(r.results[0].ok).toBe(false);
+    expect(r.results[0].error).toContain('권한 풀기');
     expect(f.uploads).toEqual([]);
-    expect(f.invites).toEqual([]);
   });
   it('예전 파일 내려받기가 401 → denied로 보고 건너뜀', async () => {
     const f = fakeGraph({ downloadErr: { 'file-2-1': new GraphError(401, 'auth') } });
@@ -1284,78 +1196,25 @@ describe('importDetails: 순서·실패 오류 상황', () => {
     const r = await imp(f, [cls21()]);
     expect(r.results[0].error).toContain('열 권한이 없어');
   });
-  it('권한 공유(invite) 실패 → saved=true·ok=false, 오류에 "관리자만 봄", granted 비어 있음', async () => {
-    const f = fakeGraph({ inviteErr: () => new GraphError(500, '공유 실패') });
-    const r = await imp(f, [cls21()]);
-    expect(r.results[0]).toMatchObject({ ok: false, saved: true, granted: [] });
-    expect(r.results[0].error).toContain('관리자만 봄');
-    expect(f.uploads).toEqual([relOf(2, 1)]);
-  });
-  it('한 반의 invite만 실패 → 다른 반은 정상 처리', async () => {
-    const f = fakeGraph({ inviteErr: (id) => (id === 'file-2-1' ? new GraphError(500, 'x') : undefined) });
+  it('파일 저장(upload) 자체가 실패 → ok=false, 다음 반 계속', async () => {
+    const f = fakeGraph({ uploadErr: (rel) => (rel.indexOf('2-1.xlsx') >= 0 ? new GraphError(507, '용량 부족') : undefined) });
     const r = await imp(f, [cls21(), cls22()]);
     expect(r.results.map((x) => x.ok)).toEqual([false, true]);
   });
-  it('파일 저장(upload) 자체가 실패 → ok=false, saved 없음, 공유 시도 안 함, 다음 반 계속', async () => {
-    const f = fakeGraph({ uploadErr: (rel) => (rel.indexOf('2-1.xlsx') >= 0 ? new GraphError(507, '용량 부족') : undefined) });
-    const r = await imp(f, [cls21(), cls22()]);
-    expect(r.results[0]).toMatchObject({ ok: false, granted: [] });
-    expect(r.results[0].saved).toBeUndefined();
-    expect(f.invites.map((i) => i.id)).toEqual(['file-2-2']);
-  });
-  it('학교 도메인이 아닌 담임 이메일 → skipped에 남고 invite에는 안 들어간다', async () => {
-    const f = fakeGraph();
-    const r = await imp(f, [cls21(['t21@s.kr', 'me@gmail.com', 'typo@@s.kr'])]);
-    expect(r.results[0].skipped).toEqual(['me@gmail.com', 'typo@@s.kr']);
-    expect(f.invites[0].emails).toEqual(['t21@s.kr']);
-    expect(r.results[0].granted).toEqual(['t21@s.kr']);
-  });
-  it('담임 이메일이 모두 학교 밖이다 → invite를 보내지 않고(관리자만) ok', async () => {
-    const f = fakeGraph();
-    const r = await imp(f, [cls21(['me@gmail.com'])]);
-    expect(f.invites).toEqual([]);
-    expect(r.results[0]).toMatchObject({ ok: true, granted: [], skipped: ['me@gmail.com'] });
-  });
-  it('담임 이메일이 비었다([]) → invite 없이 ok, skipped는 없음', async () => {
-    const f = fakeGraph();
-    const r = await imp(f, [cls21([])]);
-    expect(f.invites).toEqual([]);
-    expect(r.results[0].skipped).toBeUndefined();
-    expect(r.results[0].ok).toBe(true);
-  });
-  it('invite 내용: 편집(write)·알림 메일 없음·로그인 필요', async () => {
-    const f = fakeGraph();
-    await imp(f, [cls21()]);
-    expect(f.invites[0].body).toMatchObject({ roles: ['write'], sendInvitation: false, requireSignIn: true });
-  });
-  it('관리자 한 명의 ensureuser 실패 → warnings로 알리고 나머지 관리자·파일 저장은 계속', async () => {
-    const f = fakeGraph({ ensureFail: ['gone@s.kr'] });
-    const r = await imp(f, [cls21()], { adminEmails: ['gone@s.kr', 'ok@s.kr'] });
-    expect(r.warnings).toHaveLength(1);
-    expect(r.warnings[0]).toContain('gone@s.kr');
-    expect(f.grants.filter((x) => /:1003$/.test(x))).toHaveLength(1);
-    expect(r.results[0].ok).toBe(true);
-  });
-  it('관리자가 모두 실패 → warnings 둘, 소유자 그룹만 허용한 채로 계속', async () => {
-    const f = fakeGraph({ ensureFail: ['a@s.kr', 'b@s.kr'] });
-    const r = await imp(f, [cls21()], { adminEmails: ['a@s.kr', 'b@s.kr'] });
-    expect(r.warnings).toHaveLength(2);
-    expect(r.results[0].ok).toBe(true);
-  });
-  it('예전 파일의 전화·상담 기록을 이어받고 빠진 학생 수(dropped)를 알린다', async () => {
+  it('예전 파일의 전화·상담 기록·명단 상태를 이어받고 빠진 학생 수(dropped)를 알린다', async () => {
     const f = fakeGraph();
     await seedDetail(
       f,
       2,
       1,
-      [D('20101', '홍길동', { phone: '010-1111-2222', note: '안경' }), D('20109', '떠난학생')],
+      [D('20101', '홍길동', { phone: '010-1111-2222', note: '안경', mark: '유지' }), D('20109', '떠난학생')],
       [{ date: '2026-03-03', id: '20101', name: '홍길동', kind: '진로', text: '이어받을 상담', by: '담임' }]
     );
     const r = await imp(f, [cls21()]);
     expect(r.results[0]).toMatchObject({ ok: true, dropped: 1, count: 2 });
     const after = await readDetail(f.g, loc, 2026, 2, 1);
     if (after.state !== 'ok') throw new Error('읽기 실패');
-    expect(after.students.find((s) => s.id === '20101')).toMatchObject({ phone: '010-1111-2222', note: '안경' });
+    expect(after.students.find((s) => s.id === '20101')).toMatchObject({ phone: '010-1111-2222', note: '안경', mark: '유지' });
     expect(after.counsels.map((c) => c.text)).toEqual(['이어받을 상담']);
   });
   it('같은 학번에 이름이 다르면 예전 전화는 이어받지 않고, 상담 기록은 지우지 않고 남긴다(저장 결과 확인)', async () => {
@@ -1373,7 +1232,7 @@ describe('importDetails: 순서·실패 오류 상황', () => {
     await imp(f, [cls21(), cls22()], { onStep: (d, t) => steps.push(`${d}/${t}`) });
     expect(steps).toEqual(['0/2', '1/2', '2/2']);
   });
-  it('반 목록이 비었다 → 폴더 제한만 하고 결과는 빈 배열', async () => {
+  it('반 목록이 비었다 → 결과는 빈 배열', async () => {
     const f = fakeGraph();
     const r = await imp(f, []);
     expect(r.results).toEqual([]);
@@ -1381,78 +1240,25 @@ describe('importDetails: 순서·실패 오류 상황', () => {
   });
 });
 
-describe('restrictFolder·grantClassFile 오류 상황', () => {
-  it('폴더가 아직 상속 중 → 권한 복사 없이 상속을 끊고, 소유자(5)·관리자(3)만 허용', async () => {
+describe('unrestrictDetails(예전 반별 권한 풀기)', () => {
+  it('폴더가 없으면 아무것도 안 함', async () => {
+    const f = fakeGraph({ noFolder: true });
+    expect(await unrestrictDetails(f.g, loc, 2026)).toEqual({ reset: 0, folder: false });
+  });
+  it('고유 권한인 폴더·파일만 resetroleinheritance', async () => {
     const f = fakeGraph();
-    await restrictFolder(f.g, 'd', 'FOLDER', ['Admin@S.kr']);
-    expect(f.ev.some((e) => /breakroleinheritance\(copyRoleAssignments=false,clearSubscopes=false\)/.test(e))).toBe(true);
-    expect(f.grants).toEqual(['3:1005', '100:1003']);
-  });
-  it('이미 고유 권한 → 상속을 다시 끊지 않고, 허용 밖 principal은 DELETE', async () => {
-    const f = fakeGraph({
-      folderUnique: true,
-      assignments: [
-        { PrincipalId: 3, RoleDefinitionBindings: [{ RoleTypeKind: 5 }] },
-        { PrincipalId: 100, RoleDefinitionBindings: [{ RoleTypeKind: 3 }] },
-        { PrincipalId: 55, RoleDefinitionBindings: [{ RoleTypeKind: 3 }] },
-        { PrincipalId: 56, RoleDefinitionBindings: [{ RoleTypeKind: 2 }] }
-      ]
-    });
-    await restrictFolder(f.g, 'd', 'FOLDER', ['admin@s.kr']);
-    expect(f.ev.some((e) => /breakroleinheritance/.test(e))).toBe(false);
-    expect(f.deletes).toEqual([55, 56]);
-  });
-  it('제한된 접근(RoleTypeKind 1)만 가진 사람 → 남긴다(담임 경로 통과용)', async () => {
-    const f = fakeGraph({
-      folderUnique: true,
-      assignments: [
-        { PrincipalId: 77, RoleDefinitionBindings: [{ RoleTypeKind: 1 }] },
-        { PrincipalId: 78, RoleDefinitionBindings: [{ RoleTypeKind: 1 }, { RoleTypeKind: 1 }] }
-      ]
-    });
-    await restrictFolder(f.g, 'd', 'FOLDER', []);
-    expect(f.deletes).toEqual([]);
-  });
-  it('제한된 접근과 편집 권한을 함께 가진 사람 → 편집이 섞여 있으니 뺀다', async () => {
-    const f = fakeGraph({ folderUnique: true, assignments: [{ PrincipalId: 79, RoleDefinitionBindings: [{ RoleTypeKind: 1 }, { RoleTypeKind: 3 }] }] });
-    await restrictFolder(f.g, 'd', 'FOLDER', []);
-    expect(f.deletes).toEqual([79]);
-  });
-  it('권한 종류 목록이 비어 있는 principal → 뺀다', async () => {
-    const f = fakeGraph({ folderUnique: true, assignments: [{ PrincipalId: 80, RoleDefinitionBindings: [] }] });
-    await restrictFolder(f.g, 'd', 'FOLDER', []);
-    expect(f.deletes).toEqual([80]);
-  });
-  it('관리자 계정 ensureuser가 실패해도 허용 밖 사람 정리는 계속', async () => {
-    const f = fakeGraph({ folderUnique: true, ensureFail: ['gone@s.kr'], assignments: [{ PrincipalId: 55, RoleDefinitionBindings: [{ RoleTypeKind: 3 }] }] });
-    const r = await restrictFolder(f.g, 'd', 'FOLDER', ['gone@s.kr']);
-    expect(r.warnings).toHaveLength(1);
-    expect(f.deletes).toEqual([55]);
-  });
-  it('grantClassFile: 반 파일이 고유 권한이면 먼저 상속으로 되돌린 뒤 공유', async () => {
-    const f = fakeGraph();
+    await seedDetail(f, 2, 1, [D('20101', '홍길동')]);
+    await seedDetail(f, 2, 2, [D('20201', '이서연')]);
+    f.unique.FOLDER = true;
     f.unique['file-2-1'] = true;
-    await grantClassFile(f.g, 'd', 'file-2-1', ['t@s.kr']);
-    const iReset = f.ev.findIndex((e) => /resetroleinheritance/.test(e));
-    const iInvite = f.ev.findIndex((e) => e.indexOf('invite:') === 0);
-    expect(iReset).toBeGreaterThanOrEqual(0);
-    expect(iReset).toBeLessThan(iInvite);
+    const r = await unrestrictDetails(f.g, loc, 2026);
+    expect(r).toEqual({ reset: 2, folder: true });
+    expect(f.ev.filter((e) => /resetroleinheritance/.test(e))).toHaveLength(2);
   });
-  it('grantClassFile: 이미 상속이면 reset을 부르지 않는다', async () => {
+  it('막힌 것이 없으면 0', async () => {
     const f = fakeGraph();
-    await grantClassFile(f.g, 'd', 'file-2-1', ['t@s.kr']);
-    expect(f.ev.some((e) => /resetroleinheritance/.test(e))).toBe(false);
-  });
-  it('grantClassFile: 담임 이메일이 없다 → 되돌리기만 하고 invite 없음', async () => {
-    const f = fakeGraph();
-    f.unique['file-2-1'] = true;
-    await grantClassFile(f.g, 'd', 'file-2-1', []);
-    expect(f.invites).toEqual([]);
-    expect(f.unique['file-2-1']).toBe(false);
-  });
-  it('grantClassFile: sharepointIds가 없다 → "SharePoint 파일 정보를 아직 받지 못했습니다" 오류', async () => {
-    const f = fakeGraph({ noSpIds: () => true });
-    await expect(grantClassFile(f.g, 'd', 'file-2-1', ['t@s.kr'])).rejects.toThrow('SharePoint 파일 정보를 아직 받지 못했습니다');
+    await seedDetail(f, 2, 1, [D('20101', '홍길동')]);
+    expect((await unrestrictDetails(f.g, loc, 2026)).reset).toBe(0);
   });
 });
 
@@ -1484,6 +1290,12 @@ describe('saveDetail 오류 상황', () => {
     expect(f.uploads).toEqual([relOf(2, 1)]);
     expect(f.puts).toEqual([]);
   });
+  it('base 없이 새로 만들 때 이미 파일이 있으면 덮지 않고 다시 열라고 함(1.70.0)', async () => {
+    const f = fakeGraph();
+    await saveDetail(f.g, loc, 2026, 2, 1, stu, []);
+    await expect(saveDetail(f.g, loc, 2026, 2, 1, [D('20102', '다른')], [])).rejects.toThrow('다시 열어 주세요');
+    expect(f.ev.filter((x) => x.indexOf('uploadIn:') === 0).every((x) => /:fail$/.test(x))).toBe(true);
+  });
   it('쓴 파일을 다시 읽으면 학생·상담이 그대로(왕복) → 전화 앞 0 유지', async () => {
     const f = fakeGraph();
     const list = [D('20101', '홍길동', { phone: '010-0000-1111', birth: '2009.03.03.' })];
@@ -1493,511 +1305,5 @@ describe('saveDetail 오류 상황', () => {
     if (r.state !== 'ok') throw new Error('읽기 실패');
     expect(r.students[0]).toMatchObject({ phone: '010-0000-1111', birth: '2009.03.03.' });
     expect(r.counsels).toEqual(cs);
-  });
-});
-
-describe('regrantAll 오류 상황', () => {
-  it('담임 명단에 있는 반 → 권한 다시 공유, 명단에 없는 반 파일 → 관리자만(빈 공유)', async () => {
-    const f = fakeGraph();
-    await seedDetail(f, 2, 1, [D('20101', '홍길동')]);
-    await seedDetail(f, 2, 9, [D('20901', '옛반')]);
-    const r = await regrantAll({ graph: f.g, loc, year: 2026, classes: [{ grade: 2, cls: 1, homeroomEmails: ['t@s.kr'] }], adminEmails: ['admin@s.kr'], domain: 's.kr' });
-    expect(f.invites.map((i) => i.id)).toEqual(['file-2-1']);
-    expect(r.results.map((x) => `${x.grade}-${x.cls}:${x.ok}:${x.granted.length}`)).toEqual(['2-1:true:1', '2-9:true:0']);
-  });
-  it('명단에 있는데 파일이 아직 없는 반 → 결과에 \'파일 없음(올리기 필요)\'로 알리고 권한은 건드리지 않음', async () => {
-    const f = fakeGraph();
-    const r = await regrantAll({ graph: f.g, loc, year: 2026, classes: [{ grade: 2, cls: 3, homeroomEmails: ['t@s.kr'] }], adminEmails: [], domain: 's.kr' });
-    expect(r.results).toHaveLength(1);
-    expect(r.results[0]).toMatchObject({ grade: 2, cls: 3, ok: false, untouched: true });
-    expect(f.invites).toEqual([]);
-  });
-  it('지난 학년도 닫기(closeOnly): 폴더가 없으면 만들지 않고 \'닫을 파일 없음\' 경고', async () => {
-    const f = fakeGraph({ noFolder: true });
-    const r = await regrantAll({ graph: f.g, loc, year: 2025, classes: [], adminEmails: [], closeOnly: true });
-    expect(r.results).toEqual([]);
-    expect(r.warnings.join(' ')).toMatch(/닫을 파일이 없습니다/);
-    expect(f.created).toEqual([]);
-  });
-  it('한 반의 공유가 실패 → 그 반만 ok=false, 나머지는 계속', async () => {
-    const f = fakeGraph({ inviteErr: (id) => (id === 'file-2-1' ? new GraphError(500, '공유 실패') : undefined) });
-    await seedDetail(f, 2, 1, [D('20101', '홍길동')]);
-    await seedDetail(f, 2, 2, [D('20201', '이서연')]);
-    const r = await regrantAll({
-      graph: f.g,
-      loc,
-      year: 2026,
-      classes: [
-        { grade: 2, cls: 1, homeroomEmails: ['a@s.kr'] },
-        { grade: 2, cls: 2, homeroomEmails: ['b@s.kr'] }
-      ],
-      adminEmails: [],
-      domain: 's.kr'
-    });
-    expect(r.results.map((x) => x.ok)).toEqual([false, true]);
-  });
-  it('폴더 제한이 실패 → 예외(아무 파일 권한도 건드리지 않음)', async () => {
-    const f = fakeGraph({ ownersErr: new GraphError(403, '막힘') });
-    await seedDetail(f, 2, 1, [D('20101', '홍길동')]);
-    await expect(regrantAll({ graph: f.g, loc, year: 2026, classes: [{ grade: 2, cls: 1, homeroomEmails: ['a@s.kr'] }], adminEmails: [], domain: 's.kr' })).rejects.toThrow('막힘');
-    expect(f.invites).toEqual([]);
-  });
-  it('학교 밖 이메일 → skipped에 남기고 공유하지 않는다', async () => {
-    const f = fakeGraph();
-    await seedDetail(f, 2, 1, [D('20101', '홍길동')]);
-    const r = await regrantAll({ graph: f.g, loc, year: 2026, classes: [{ grade: 2, cls: 1, homeroomEmails: ['a@s.kr', 'x@naver.com'] }], adminEmails: [], domain: 's.kr' });
-    expect(r.results[0].skipped).toEqual(['x@naver.com']);
-    expect(f.invites[0].emails).toEqual(['a@s.kr']);
-  });
-});
-
-// ================================================================ 세특: 순수 함수
-
-const SR: ISetukRequest = {
-  id: '20261210-090000-me-abc',
-  kind: '과세특',
-  grade: 2,
-  cls: 1,
-  by: '최기쁨',
-  byEmail: 'me@s.kr',
-  byId: 'u-me',
-  at: '2026-12-10T00:00:00Z',
-  due: '2026-12-24',
-  note: '<b>500자</b>',
-  to: [
-    {
-      id: 't1',
-      name: '이바다',
-      email: 'B@s.kr',
-      items: [
-        { key: '화작|2학년 B블록 1반', subject: '화작', label: '2학년 B블록 1반', students: [{ id: '20101', name: '홍길동' }] },
-        { key: '로봇|동아리', subject: '로봇', label: '동아리', students: [{ id: '20101', name: '홍길동' }] }
-      ]
-    },
-    { id: 't2', name: '김하늘', email: 'ha@s.kr', items: [{ key: '문학|공통', subject: '문학', label: '공통', students: [{ id: '20101', name: '홍길동' }, { id: '20102', name: '김민준' }] }] }
-  ]
-};
-const st0 = (r: ISetukRequest = SR): ISetukState => ({ r, done: {} });
-
-describe('세특 순수 함수 오류 상황', () => {
-  it('newSetukId: 시각·계정 앞부분·임의 3글자 모양', () => {
-    const id = newSetukId('Me.Teacher@s.kr', new Date(2026, 11, 10, 9, 5, 7));
-    expect(id).toMatch(/^20261210-090507-me\.teacher-[0-9a-z]{3}$/);
-  });
-  it('newSetukId: 이메일 앞부분에 쓸 수 없는 글자(/ #)가 있다 → _로 바뀐다', () => {
-    expect(newSetukId('a/b#c@s.kr', new Date(2026, 0, 1))).toMatch(/-a_b_c-/);
-  });
-  it('itemKey: 과목|라벨', () => {
-    expect(itemKey('화작', '2학년 B블록 1반')).toBe('화작|2학년 B블록 1반');
-  });
-  it('doneOf: 대소문자 다른 이메일로도 찾고, 기록이 없으면 undefined', () => {
-    const s: ISetukState = { r: SR, done: { 'b@s.kr': { email: 'b@s.kr', items: {} } } };
-    expect(doneOf(s, ' B@S.KR ')).toBeDefined();
-    expect(doneOf(s, 'x@s.kr')).toBeUndefined();
-  });
-  it('personProgress: 완료 기록이 아예 없다 → done 0, at 없음', () => {
-    expect(personProgress(st0(), SR.to[0])).toEqual({ done: 0, total: 2, at: undefined });
-  });
-  it('personProgress: 일부만 끝났다 → at 없음, 모두 끝나면 가장 늦은 시각', () => {
-    const s = st0();
-    s.done['b@s.kr'] = { email: 'b@s.kr', items: { '화작|2학년 B블록 1반': { at: '2026-12-11T01:00:00Z' } } };
-    expect(personProgress(s, SR.to[0]).at).toBeUndefined();
-    s.done['b@s.kr'].items['로봇|동아리'] = { at: '2026-12-09T01:00:00Z' };
-    expect(personProgress(s, SR.to[0])).toEqual({ done: 2, total: 2, at: '2026-12-11T01:00:00Z' });
-  });
-  it('personProgress: 요청에 없는 과목 열쇠가 완료 기록에 남아 있다 → 세지 않는다', () => {
-    const s = st0();
-    s.done['b@s.kr'] = { email: 'b@s.kr', items: { '없는|과목': { at: '2026-12-11T01:00:00Z' } } };
-    expect(personProgress(s, SR.to[0]).done).toBe(0);
-  });
-  it('requestProgress: 받는 사람이 없다 → 모두 0', () => {
-    expect(requestProgress(st0({ ...SR, to: [] }))).toEqual({ done: 0, total: 0, people: 0, peopleDone: 0 });
-  });
-  it('requestProgress: 맡은 과목이 0개인 사람은 peopleDone에 세지 않는다', () => {
-    const r: ISetukRequest = { ...SR, to: [{ id: 'x', name: '빈', email: 'x@s.kr', items: [] }] };
-    expect(requestProgress(st0(r))).toEqual({ done: 0, total: 0, people: 1, peopleDone: 0 });
-  });
-  it('waitingPeople: 나(myId)는 빼고, 다 쓴 분도 뺀다', () => {
-    const s = st0();
-    s.done['ha@s.kr'] = { email: 'ha@s.kr', items: { '문학|공통': { at: '2026-12-11T00:00:00Z' } } };
-    expect(waitingPeople(s).map((p) => p.id)).toEqual(['t1']);
-    expect(waitingPeople(s, 't1')).toEqual([]);
-  });
-  it('waitingPeople: 맡은 과목이 0개인 사람은 기다리는 사람이 아니다', () => {
-    const r: ISetukRequest = { ...SR, to: [{ id: 'x', name: '빈', email: 'x@s.kr', items: [] }] };
-    expect(waitingPeople(st0(r))).toEqual([]);
-  });
-  it('isOverdue: 마감일 당일은 아직 아니고 다음 날부터, 마감(closed)·마감일 없음은 아님', () => {
-    expect(isOverdue(SR, '2026-12-24')).toBe(false);
-    expect(isOverdue(SR, '2026-12-25')).toBe(true);
-    expect(isOverdue({ ...SR, closed: true }, '2027-01-01')).toBe(false);
-    expect(isOverdue({ ...SR, due: undefined }, '2027-01-01')).toBe(false);
-  });
-  it('myPart: 이메일 대소문자·공백이 달라도 찾고, 없으면 undefined', () => {
-    expect(myPart(SR, ' b@S.KR ')!.id).toBe('t1');
-    expect(myPart(SR, 'nobody@s.kr')).toBeUndefined();
-    expect(myPart(SR, '')).toBeUndefined();
-  });
-  it('setukRequestHtml: 메모·이름의 HTML은 이스케이프, 다시 알림이면 제목이 바뀐다', () => {
-    const r: ISetukRequest = { ...SR, by: '<i>담임</i>', to: [{ ...SR.to[0], name: '<b>이</b>' }, SR.to[1]] };
-    const h = setukRequestHtml({ r, p: r.to[0], appName: '앱<' });
-    expect(h).not.toContain('<i>담임</i>');
-    expect(h).not.toContain('<b>이</b>');
-    expect(h).toContain('&lt;b&gt;500자&lt;/b&gt;');
-    expect(h).toContain('세특 작성 요청');
-    expect(setukRequestHtml({ r, p: r.to[0], appName: '앱', remind: true })).toContain('다시 알림');
-  });
-  it('setukRequestHtml: 이미 끝낸 과목(doneKeys)은 목록에서 빼고, 링크의 따옴표는 이스케이프', () => {
-    const h = setukRequestHtml({ r: SR, p: SR.to[0], appName: '앱', doneKeys: ['화작|2학년 B블록 1반'], link: 'https://x/?a="b"' });
-    expect(h).not.toContain('화작');
-    expect(h).toContain('로봇');
-    expect(h).toContain('href="https://x/?a=&quot;b&quot;"');
-  });
-  it('setukRequestHtml: 마감일·링크·메모가 없다 → 마감 글 없이 앱 안내 문구', () => {
-    const h = setukRequestHtml({ r: { ...SR, due: undefined, note: '' }, p: SR.to[1], appName: '앱' });
-    expect(h).not.toContain('까지');
-    expect(h).toContain('받은 세특 요청');
-    expect(h).not.toContain('blockquote');
-  });
-  it('setukDoneHtml: 이름·과목·한마디 이스케이프, 모두 마쳤을 때만 "모두 마쳤습니다"', () => {
-    const items = [{ ...SR.to[0].items[0], subject: '<u>화작</u>' }];
-    const h = setukDoneHtml({ r: SR, who: '<b>이</b>', items, all: false, memo: '<s>끝</s>', appName: '앱' });
-    expect(h).not.toContain('<u>');
-    expect(h).not.toContain('<b>이</b>');
-    expect(h).not.toContain('<s>');
-    expect(h).not.toContain('모두 마쳤습니다');
-    expect(setukDoneHtml({ r: SR, who: '이', items, all: true, appName: '앱' })).toContain('모두 마쳤습니다');
-  });
-});
-
-// ================================================================ 가짜 Graph(메모리 파일 시스템) + SetukStore
-
-interface INode {
-  id: string;
-  name: string;
-  parent: string;
-  folder: boolean;
-  data?: Uint8Array;
-  eTag: string;
-}
-
-interface IMem {
-  g: Graph;
-  nodes: { [id: string]: INode };
-  failPut: Error[];
-  st: { puts: number; uploads: string[]; deletes: string[] };
-  readText: (rel: string) => string | undefined;
-  seedText: (rel: string, text: string) => void;
-}
-
-function memGraph(): IMem {
-  const nodes: { [id: string]: INode } = { ROOT: { id: 'ROOT', name: '', parent: '', folder: true, eTag: '0' } };
-  let seq = 0;
-  const failPut: Error[] = [];
-  const st = { puts: 0, uploads: [] as string[], deletes: [] as string[] };
-  const kids = (id: string): INode[] => Object.keys(nodes).map((k) => nodes[k]).filter((n) => n.parent === id);
-  const walk = (rel: string, create: boolean): INode | undefined => {
-    let cur = nodes.ROOT;
-    const parts = rel.split('/').filter(Boolean);
-    for (let i = 0; i < parts.length; i++) {
-      let next = kids(cur.id).find((k) => k.name === parts[i]);
-      if (!next) {
-        if (!create) return undefined;
-        const id = `n${++seq}`;
-        next = nodes[id] = { id, name: parts[i], parent: cur.id, folder: i < parts.length - 1, eTag: `"${seq}"` };
-      }
-      cur = next;
-    }
-    return cur;
-  };
-  const item = (n: INode): IDriveItem => ({ id: n.id, name: n.name, webUrl: `https://w/${n.id}`, eTag: n.eTag, ...(n.folder ? { folder: { childCount: 0 } } : {}) });
-  const bytes = (d: ArrayBuffer): Uint8Array => new Uint8Array(d.slice(0));
-  const fake = {
-    childAt: async (_d: string, _f: string, rel: string): Promise<IDriveItem | undefined> => {
-      const n = walk(rel, false);
-      return n ? item(n) : undefined;
-    },
-    listChildren: async (_d: string, id: string): Promise<IDriveItem[]> => kids(id).map(item),
-    downloadItem: async (it: IDriveItem): Promise<ArrayBuffer> => {
-      const d = nodes[it.id].data || new Uint8Array(0);
-      const ab = new ArrayBuffer(d.length);
-      new Uint8Array(ab).set(d);
-      return ab;
-    },
-    uploadAt: async (_d: string, _f: string, rel: string, data: ArrayBuffer): Promise<IDriveItem> => {
-      st.uploads.push(rel);
-      const n = walk(rel, true) as INode;
-      n.folder = false;
-      n.data = bytes(data);
-      n.eTag = `"${++seq}"`;
-      return item(n);
-    },
-    call: async (method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<unknown> => {
-      const m = /\/items\/([^/]+)(\/content)?$/.exec(path);
-      const id = m ? m[1] : '';
-      if (method === 'PUT') {
-        st.puts++;
-        const e = failPut.shift();
-        if (e) throw e;
-        const n = nodes[id];
-        if (headers && headers['If-Match'] && headers['If-Match'] !== n.eTag) throw new GraphError(412, 'etag');
-        n.data = bytes(body as ArrayBuffer);
-        n.eTag = `"${++seq}"`;
-        return item(n);
-      }
-      if (method === 'DELETE') {
-        st.deletes.push(id);
-        const drop = (x: string): void => {
-          kids(x).forEach((k) => drop(k.id));
-          delete nodes[x];
-        };
-        drop(id);
-        return {};
-      }
-      return {};
-    }
-  };
-  return {
-    g: fake as unknown as Graph,
-    nodes,
-    failPut,
-    st,
-    readText: (rel: string): string | undefined => {
-      const n = walk(rel, false);
-      return n && n.data ? new NodeTextDecoder().decode(n.data) : undefined;
-    },
-    seedText: (rel: string, text: string): void => {
-      const n = walk(rel, true) as INode;
-      n.folder = false;
-      n.data = new Uint8Array(new NodeTextEncoder().encode(text));
-    }
-  };
-}
-
-const reqOf = (id: string, extra: Partial<ISetukRequest> = {}): ISetukRequest => ({ ...SR, id, ...extra });
-const ME = { name: '이바다', email: 'B@s.kr' };
-const K1 = '화작|2학년 B블록 1반';
-
-describe('SetukStore 오류 상황', () => {
-  let store: SetukStore;
-  let m: IMem;
-  beforeEach(() => {
-    jest.spyOn(global, 'setTimeout').mockImplementation(((fn: () => void) => {
-      fn();
-      return 0;
-    }) as unknown as typeof setTimeout);
-    m = memGraph();
-    store = new SetukStore(m.g, { driveId: 'd', folderId: 'ROOT' });
-  });
-  afterEach(() => {
-    jest.restoreAllMocks();
-  });
-
-  it('create: 처음 번호 → 요청.json 저장, 같은 번호를 또 보내면 "이미 있습니다" 오류', async () => {
-    await store.create(reqOf('A1'));
-    expect(m.readText('세특 요청/A1/요청.json')).toContain('"id": "A1"');
-    await expect(store.create(reqOf('A1'))).rejects.toThrow('같은 번호의 요청이 이미 있습니다');
-  });
-  it('folders: 세특 요청 폴더가 없다 → 빈 목록, 있으면 이름 내림차순(최신 먼저)', async () => {
-    expect(await store.folders()).toEqual([]);
-    await store.create(reqOf('20261201-a'));
-    await store.create(reqOf('20261205-a'));
-    expect((await store.folders()).map((f) => f.name)).toEqual(['20261205-a', '20261201-a']);
-  });
-  it('patch: 처음 한 번 412 → 다시 읽고 재시도해 성공', async () => {
-    await store.create(reqOf('A1'));
-    m.failPut.push(new GraphError(412, '동시 수정'));
-    const r = await store.patch('A1', (l) => ({ ...l, closed: true }));
-    expect(r.r.closed).toBe(true);
-    expect(m.st.puts).toBe(2);
-    expect(m.readText('세특 요청/A1/요청.json')).toContain('"closed": true');
-  });
-  it('patch: 400(If-Match 미지원) → 경로 쓰기로 폴백해 성공', async () => {
-    await store.create(reqOf('A1'));
-    m.failPut.push(new GraphError(400, 'If-Match 미지원'));
-    const before = m.st.uploads.length;
-    const r = await store.patch('A1', (l) => ({ ...l, closed: true }));
-    expect(r.r.closed).toBe(true);
-    expect(m.st.uploads.length).toBe(before + 1);
-    expect(m.st.puts).toBe(1);
-  });
-  it('patch: 5번 모두 412 → "동시에 고치고 있습니다" 오류, 정확히 5번 시도', async () => {
-    await store.create(reqOf('A1'));
-    for (let i = 0; i < 5; i++) m.failPut.push(new GraphError(412, 'x'));
-    await expect(store.patch('A1', (l) => ({ ...l, closed: true }))).rejects.toThrow('동시에 고치고 있습니다');
-    expect(m.st.puts).toBe(5);
-  });
-  it('patch: 4번 412 뒤 5번째 성공 → 성공', async () => {
-    await store.create(reqOf('A1'));
-    for (let i = 0; i < 4; i++) m.failPut.push(new GraphError(412, 'x'));
-    const r = await store.patch('A1', (l) => ({ ...l, closed: true }));
-    expect(r.r.closed).toBe(true);
-    expect(m.st.puts).toBe(5);
-  });
-  it('patch: 412·400이 아닌 오류(500) → 다시 시도하지 않고 그대로 던진다', async () => {
-    await store.create(reqOf('A1'));
-    m.failPut.push(new GraphError(500, '서버 오류'));
-    await expect(store.patch('A1', (l) => ({ ...l, closed: true }))).rejects.toThrow('서버 오류');
-    expect(m.st.puts).toBe(1);
-  });
-  it('patch: 고치는 함수가 undefined → 쓰지 않고 현재 상태 그대로', async () => {
-    await store.create(reqOf('A1'));
-    const r = await store.patch('A1', () => undefined);
-    expect(r.r.id).toBe('A1');
-    expect(m.st.puts).toBe(0);
-  });
-  it('patch: 그사이 담임이 지웠다 → 지워진 요청 오류(gone 표시)', async () => {
-    await expect(store.patch('없음', (l) => l)).rejects.toMatchObject({ gone: true });
-  });
-  it('patch: 412 뒤에는 최신 파일을 다시 읽어 함수에 준다', async () => {
-    await store.create(reqOf('A1', { reminded: ['t1'] }));
-    m.failPut.push(new GraphError(412, 'x'));
-    m.seedText('세특 요청/A1/요청.json', JSON.stringify(reqOf('A1', { reminded: ['t1', 't2'] })));
-    const seen: number[] = [];
-    await store.patch('A1', (l) => {
-      seen.push((l.reminded || []).length);
-      return { ...l, closed: true };
-    });
-    expect(seen).toEqual([2, 2]);
-  });
-  it('mark: 받는 분이 아니다 → 오류, 완료 파일을 만들지 않는다', async () => {
-    await store.create(reqOf('A1'));
-    await expect(store.mark('A1', { name: '외부', email: 'x@s.kr' }, [K1], true)).rejects.toThrow('받은 선생님이 아니라');
-    expect(m.readText('세특 요청/A1/완료 x@s.kr.json')).toBeUndefined();
-  });
-  it('mark: 완료 → 대소문자 다른 이메일로도 소문자 파일 이름, memo는 앞뒤 공백 뗌', async () => {
-    await store.create(reqOf('A1'));
-    const s = await store.mark('A1', ME, [K1], true, '  잘 썼어요  ');
-    expect(m.readText('세특 요청/A1/완료 b@s.kr.json')).toContain('잘 썼어요');
-    expect(s.done['b@s.kr'].items[K1].memo).toBe('잘 썼어요');
-  });
-  it('mark: 공백뿐인 memo → memo 항목을 만들지 않는다', async () => {
-    await store.create(reqOf('A1'));
-    const s = await store.mark('A1', ME, [K1], true, '   ');
-    expect(s.done['b@s.kr'].items[K1]).not.toHaveProperty('memo');
-  });
-  it('mark: 요청에 없는 열쇠 → 무시(완료 기록에 안 들어감)', async () => {
-    await store.create(reqOf('A1'));
-    const s = await store.mark('A1', ME, ['없는|열쇠', K1], true);
-    expect(Object.keys(s.done['b@s.kr'].items)).toEqual([K1]);
-  });
-  it('mark: 이미 완료한 열쇠를 또 완료 → 처음 시각·한마디를 유지', async () => {
-    await store.create(reqOf('A1'));
-    const s1 = await store.mark('A1', ME, [K1], true, '처음');
-    const at1 = s1.done['b@s.kr'].items[K1].at;
-    const s2 = await store.mark('A1', ME, [K1], true, '두번째');
-    expect(s2.done['b@s.kr'].items[K1]).toEqual({ at: at1, memo: '처음' });
-  });
-  it('mark: 마감된 요청에서 완료는 막고, 취소(on=false)는 허용', async () => {
-    await store.create(reqOf('A1'));
-    await store.mark('A1', ME, [K1], true);
-    await store.patch('A1', (l) => ({ ...l, closed: true }));
-    await expect(store.mark('A1', ME, ['로봇|동아리'], true)).rejects.toThrow('마감');
-    const s = await store.mark('A1', ME, [K1], false);
-    expect(s.done['b@s.kr'].items[K1]).toBeUndefined();
-  });
-  it('mark: 지워진 요청 → gone 오류', async () => {
-    await expect(store.mark('없음', ME, [K1], true)).rejects.toMatchObject({ gone: true });
-  });
-  it('mark: 다른 선생님 완료 파일은 건드리지 않는다', async () => {
-    await store.create(reqOf('A1'));
-    await store.mark('A1', { name: '김하늘', email: 'ha@s.kr' }, ['문학|공통'], true);
-    const before = m.readText('세특 요청/A1/완료 ha@s.kr.json');
-    await store.mark('A1', ME, [K1], true);
-    expect(m.readText('세특 요청/A1/완료 ha@s.kr.json')).toBe(before);
-  });
-  it('list: want 필터로 이름을 거르고, limit보다 많으면 more=true', async () => {
-    for (const id of ['20261201-a', '20261202-a', '20261203-b']) await store.create(reqOf(id));
-    const all = await store.list(2);
-    expect(all.items.map((s) => s.r.id)).toEqual(['20261203-b', '20261202-a']);
-    expect(all.more).toBe(true);
-    const only = await store.list(5, (n) => n.indexOf('-a') > 0);
-    expect(only.items.map((s) => s.r.id)).toEqual(['20261202-a', '20261201-a']);
-    expect(only.more).toBe(false);
-  });
-  it('list: 한 요청 읽기가 실패(깨진 JSON) → failed 1, 나머지는 정상', async () => {
-    await store.create(reqOf('20261201-a'));
-    await store.create(reqOf('20261202-a'));
-    m.seedText('세특 요청/20261201-a/요청.json', '{깨진 json');
-    const r = await store.list(10);
-    expect(r.failed).toBe(1);
-    expect(r.items.map((s) => s.r.id)).toEqual(['20261202-a']);
-  });
-  it('list: 요청.json 모양이 틀렸다(to 없음) → 실패로 세지 않고 목록에서만 빠진다', async () => {
-    await store.create(reqOf('20261201-a'));
-    m.seedText('세특 요청/20261202-a/요청.json', JSON.stringify({ id: 'x' }));
-    const r = await store.list(10);
-    expect(r.items.map((s) => s.r.id)).toEqual(['20261201-a']);
-    expect(r.failed).toBe(0);
-  });
-  it('list: 요청.json이 없는 빈 폴더 → 목록에서 빠짐', async () => {
-    await store.create(reqOf('20261201-a'));
-    m.seedText('세특 요청/20261202-a/메모.txt', 'x');
-    expect((await store.list(10)).items).toHaveLength(1);
-  });
-  it('list: 완료 파일 하나가 깨져 있으면 그 요청을 failed로 센다(완료한 분이 아직으로 보여 다시 알림이 가지 않게)', async () => {
-    await store.create(reqOf('A1'));
-    await store.mark('A1', ME, [K1], true);
-    m.seedText('세특 요청/A1/완료 ha@s.kr.json', '{깨짐');
-    const r = await store.list(5);
-    expect(r.items).toHaveLength(0);
-    expect(r.failed).toBe(1);
-  });
-  it('reload: 없는 번호 → undefined', async () => {
-    expect(await store.reload('없음')).toBeUndefined();
-  });
-  it('remove: 요청 폴더를 통째로 지운다, 없는 번호는 아무 일 없음', async () => {
-    await store.create(reqOf('A1'));
-    await store.remove('A1');
-    expect(await store.reload('A1')).toBeUndefined();
-    await expect(store.remove('A1')).resolves.toBeUndefined();
-    expect(m.st.deletes).toHaveLength(1);
-  });
-});
-
-// ================================================================ MyClassSetuk.tsx 도우미
-
-describe('inSchoolYear·localDay (MyClassSetuk.tsx)', () => {
-  // 컴포넌트 파일은 scss 모듈·fluent를 끌어오므로 지연 로드(실패하면 이 묶음만 실패로 알림)
-  let mod: { inSchoolYear: (n: string, y: number) => boolean; localDay: (iso: string) => string } | undefined;
-  beforeAll(() => {
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      mod = require('../components/MyClassSetuk');
-    } catch {
-      mod = undefined;
-    }
-  });
-  const need = (): NonNullable<typeof mod> => {
-    if (!mod) throw new Error('MyClassSetuk.tsx를 jest에서 불러오지 못했습니다(scss/fluent)');
-    return mod;
-  };
-  it('3월 1일 0시 경계: 20260301 → 2026학년도 안, 20260228 → 지난 학년도', () => {
-    expect(need().inSchoolYear('20260301-090000-a', 2026)).toBe(true);
-    expect(need().inSchoolYear('20260228-235959-a', 2026)).toBe(false);
-  });
-  it('다음 해 2월 말(20270228)까지 2026학년도, 20270301부터 다음 학년도', () => {
-    expect(need().inSchoolYear('20270228-000000-a', 2026)).toBe(true);
-    expect(need().inSchoolYear('20270301-000000-a', 2026)).toBe(false);
-  });
-  it('2월 번호(20260215)는 2026학년도가 아니라 2025학년도', () => {
-    expect(need().inSchoolYear('20260215-100000-a', 2026)).toBe(false);
-    expect(need().inSchoolYear('20260215-100000-a', 2025)).toBe(true);
-  });
-  it('폴더 이름이 날짜로 시작하지 않는다("메모") → 어느 학년도도 아님', () => {
-    expect(need().inSchoolYear('메모', 2026)).toBe(false);
-    expect(need().inSchoolYear('', 2026)).toBe(false);
-    expect(need().inSchoolYear('2026030', 2026)).toBe(false);
-  });
-  it('localDay: 한낮 UTC 시각 → 그 날짜 "M/D"', () => {
-    expect(need().localDay('2026-12-10T12:00:00Z')).toBe('12/10');
-  });
-  it('localDay: UTC 자정 직전(23:59Z) → 이 기기 시간대 날짜로 센다(UTC 날짜로 고정하지 않음)', () => {
-    const t = new Date('2026-12-09T23:59:00Z');
-    expect(need().localDay('2026-12-09T23:59:00Z')).toBe(`${t.getMonth() + 1}/${t.getDate()}`);
-  });
-  it('localDay: 읽을 수 없는 글자 → 5~10번째 글자를 그대로(오류 없이)', () => {
-    expect(need().localDay('2026-13-45')).toBe('13-45');
-    expect(need().localDay('abc')).toBe('');
   });
 });
