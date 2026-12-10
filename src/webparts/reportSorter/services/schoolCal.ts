@@ -183,7 +183,7 @@ export async function loadCalendarEvents(
 ): Promise<{ ev: { [date: string]: INeisEvent }; warn: string[] }> {
   const warn: string[] = [];
   const ev: { [date: string]: INeisEvent } = {};
-  // 학사력 일정 넣기(1.74.0)로 NEIS 일정이 학사력에도 들어가므로, 같은 날 같은 일정은(띄어쓰기·학년 꼬리 달라도) 한 번만
+  // 학사력 일정 넣기(1.75.0)로 NEIS 일정이 학사력에도 들어가므로, 같은 날 같은 일정은(띄어쓰기·학년 꼬리 달라도) 한 번만
   const add = (date: string, name: string, off: boolean): void => {
     const cur = ev[date];
     const parts = name.split(', ').filter((x) => !!x.trim());
