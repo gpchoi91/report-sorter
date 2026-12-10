@@ -29,6 +29,8 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
   const past = year < nowYear;
   const [ask, askEl] = useConfirm();
   const [busy, setBusy] = React.useState<string | undefined>();
+  /** 학생 몇 명만 올리기가 저장하는 중(학년도를 바꾸지 못하게) */
+  const [midBusy, setMidBusy] = React.useState(false);
   const [msg, setMsg] = React.useState<{ type: MessageBarType; text: string } | undefined>();
   const rosterYear = rosterYearOf(historyOf(data.settings), nowYear).year;
   /** 1.65~1.69에 걸어 둔 반별 권한(관리자·담임만)을 풀어 앱 설정 폴더 권한을 따르게 */
@@ -111,7 +113,7 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
   return (
     <div>
       {askEl}
-      <fieldset disabled={!!busy} className={styles.filterRow} style={{ alignItems: 'center', border: 0, padding: 0, margin: 0 }}>
+      <fieldset disabled={!!busy || midBusy} className={styles.filterRow} style={{ alignItems: 'center', border: 0, padding: 0, margin: 0 }}>
         <span className={styles.muted}>학년도:</span>
         <Segment
           items={[
@@ -130,7 +132,7 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
       {past ? (
         <p className={styles.muted}>지난 학년도 자료는 바꾸지 않습니다.</p>
       ) : (
-        <AdminMidYear data={data} graph={graph} config={props.config} year={year} rosterYear={rosterYear} onSettings={props.onSettings} />
+        <AdminMidYear data={data} graph={graph} config={props.config} year={year} rosterYear={rosterYear} onSettings={props.onSettings} onBusy={setMidBusy} />
       )}
 
       <h3 className={styles.sectionTitle} style={{ marginTop: 24 }}>📚 수업·시간표·명단 통째로 바꾸기</h3>
@@ -143,7 +145,7 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
             <tr>
               <th>자료</th>
               <th>우리 반에서 쓰는 곳</th>
-              <th>지금</th>
+              <th>지금 올라가 있는 자료</th>
             </tr>
           </thead>
           <tbody>
@@ -163,7 +165,7 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
         </div>
       )}
       <p className={styles.muted}>
-        {past ? '지난 학년도 자료는 바꾸지 않습니다. ' : ''}빈 양식(이동반 편성·학생편성현황·시간표·담임·학생 명단)은 바꾸기 화면의 &apos;📥 빈 양식 받기&apos;에 있습니다. 전입·전출 학생은 학적변동 엑셀에 적으면 우리 반에 자동으로 반영되므로 따로 올리지 않습니다.
+        {past ? '지난 학년도 자료는 바꾸지 않습니다. ' : ''}빈 양식(이동반 편성·학생편성현황·시간표·담임·학생 명단)은 바꾸기 화면의 &apos;📥 빈 양식 받기&apos;에 있습니다. 반 학생 목록(전입·전출)은 학적변동 엑셀에 적으면 우리 반에 자동으로 반영되고, 그 학생의 생년월일·수강·동아리는 위에서 그 학생만 올립니다.
       </p>
 
       <div className={styles.filterRow} style={{ marginTop: 16 }}>
@@ -171,7 +173,7 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
           🔓 예전 반별 권한 풀기
         </button>
       </div>
-      <p className={styles.muted}>1.69 이전에 학생 정보를 올렸다면 반 파일이 담임·관리자만 보게 막혀 있습니다. 한 번 눌러 풀어 주세요.</p>
+      <p className={styles.muted}>예전 방식으로 올린 반 학생 정보 파일이 담임·관리자만 보게 막혀 있으면, 다른 선생님도 볼 수 있게 열어 줍니다. 한 번만 누르면 됩니다.</p>
       {msg && (
         <MessageBar messageBarType={msg.type} isMultiline onDismiss={() => setMsg(undefined)}>
           {msg.text}

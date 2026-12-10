@@ -30,7 +30,7 @@ import {
 
 /** 학생 상세 읽기 결과 */
 export type DetailRead =
-  | { state: 'ok'; students: IStudentDetail[]; counsels: ICounsel[]; item: IDriveItem; warnings: string[] }
+  | { state: 'ok'; students: IStudentDetail[]; counsels: ICounsel[]; item: IDriveItem; warnings: string[]; /** 자료가 있는데 읽지 못한(이름·학번 빈) 줄 수 */ unread?: number }
   /** 아직 파일이 없음(관리자가 올리기 전) */
   | { state: 'none' }
   /** 파일은 있는데 열 권한이 없음 */
@@ -70,6 +70,11 @@ export async function textWorkbook(sheets: { name: string; rows: string[][]; wid
   return (await wb.xlsx.writeBuffer()) as ArrayBuffer;
 }
 
+/** 머리글(첫 줄) 아래 값이 하나라도 있는 줄 수(앱이 쓴 파일은 머리글이 첫 줄) */
+function dataRows(rows: string[][]): number {
+  return rows.slice(1).filter((r) => r.some((v) => String(v || '').trim())).length;
+}
+
 export async function readDetail(graph: Graph, loc: IStoreLocation, year: number, grade: number, cls: number): Promise<DetailRead> {
   let it: IDriveItem | undefined;
   try {
@@ -82,9 +87,11 @@ export async function readDetail(graph: Graph, loc: IStoreLocation, year: number
   try {
     const wb = await readBook(graph, loc, it);
     const ws = wb.getWorksheet(DETAIL_SHEET) || wb.worksheets[0];
-    const parsed = ws ? parseStudentDetails(sheetToRows(ws)) : { list: [], warnings: [] };
+    const rows = ws ? sheetToRows(ws) : [];
+    const parsed = ws ? parseStudentDetails(rows) : { list: [], warnings: [] };
     const cs = wb.getWorksheet(COUNSEL_SHEET);
-    return { state: 'ok', students: parsed.list, counsels: cs ? parseCounsels(sheetToRows(cs)) : [], item: it, warnings: parsed.warnings };
+    const unread = Math.max(0, dataRows(rows) - parsed.list.length);
+    return { state: 'ok', students: parsed.list, counsels: cs ? parseCounsels(sheetToRows(cs)) : [], item: it, warnings: parsed.warnings, unread };
   } catch (e) {
     if (isStatus(e, 403) || isStatus(e, 401)) return { state: 'denied' };
     throw e;
@@ -133,13 +140,14 @@ export async function saveDetail(
   }
 }
 
-export async function readClubs(graph: Graph, loc: IStoreLocation, year: number): Promise<{ list: IClubRow[]; warnings: string[]; item: IDriveItem } | undefined> {
+export async function readClubs(graph: Graph, loc: IStoreLocation, year: number): Promise<{ list: IClubRow[]; warnings: string[]; item: IDriveItem; unread: number } | undefined> {
   const it = await itemAt(graph, loc, clubPath(year));
   if (!it) return undefined;
   const wb = await readBook(graph, loc, it);
   const ws = wb.getWorksheet(CLUB_SHEET) || wb.worksheets[0];
-  const parsed = ws ? parseClubs(sheetToRows(ws)) : { list: [], warnings: [] };
-  return { ...parsed, item: it };
+  const rows = ws ? sheetToRows(ws) : [];
+  const parsed = ws ? parseClubs(rows) : { list: [], warnings: [] };
+  return { ...parsed, item: it, unread: Math.max(0, dataRows(rows) - parsed.list.length) };
 }
 
 export async function saveClubs(graph: Graph, loc: IStoreLocation, year: number, list: IClubRow[]): Promise<IDriveItem> {
@@ -340,6 +348,16 @@ export async function mergeDetails(o: {
       out.push({ grade: g.grade, cls: g.cls, ok: false, error: "지금 반 파일을 열 권한이 없어 건너뛰었습니다. '예전 반별 권한 풀기'를 먼저 눌러 주세요.", changes: [] });
       continue;
     }
+    if (prev.state === 'ok' && prev.unread) {
+      out.push({
+        grade: g.grade,
+        cls: g.cls,
+        ok: false,
+        error: `지금 반 파일에 앱이 읽지 못하는 줄(이름·학번이 비었거나 같은 학번 두 번)이 ${prev.unread}줄 있어, 그 줄이 지워지지 않도록 저장하지 않습니다. 반 파일을 열어 그 줄을 고쳐 주세요.`,
+        changes: []
+      });
+      continue;
+    }
     const m = mergeDetailList(prev.state === 'ok' ? prev.students : [], g.list);
     const work = m.changes.some((c) => c.kind === 'add' || c.kind === 'update');
     if (o.dryRun || !work) {
@@ -360,6 +378,8 @@ export async function mergeDetails(o: {
 /** 올린 학생의 동아리 줄만 바꾼다. 읽은 판(eTag)일 때만 덮어씀. dryRun이면 합쳐 보기만 */
 export async function mergeClubs(graph: Graph, loc: IStoreLocation, year: number, upload: IClubRow[], dryRun?: boolean): Promise<{ changes: IClubChange[]; total: number; saved: boolean }> {
   const cur = await readClubs(graph, loc, year);
+  if (cur && cur.unread)
+    throw new Error(`지금 동아리 편성 파일에 앱이 읽지 못하는 줄(학번·동아리명이 빈 줄)이 ${cur.unread}줄 있어, 그 줄이 지워지지 않도록 저장하지 않습니다. 파일을 열어 그 줄을 고쳐 주세요.`);
   const m = mergeClubList(cur ? cur.list : [], upload);
   const work = m.changes.some((c) => c.kind === 'add' || c.kind === 'update');
   if (dryRun || !work) return { changes: m.changes, total: m.list.length, saved: false };

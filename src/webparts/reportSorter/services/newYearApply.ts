@@ -93,7 +93,11 @@ export function historyOf(s: IAppSettings): INyHistory[] {
 }
 
 export function withHistory(s: IAppSettings, list: INyHistory[]): IAppSettings {
-  return { ...s, newYear: { history: list.slice(0, HISTORY_MAX) } };
+  const kept = list.slice(0, HISTORY_MAX);
+  // 학기 중 수강 올리기가 쌓여도 '학생 명단'을 바꾼 가장 최근 끝난 기록은 남긴다(우리 반의 명단 학년도가 이 기록으로 정해짐, 1.77.0)
+  const roster = list.find((h) => h.status === 'done' && !h.rolledBackAt && (h.parts || []).indexOf('학생 명단') >= 0);
+  if (roster && kept.indexOf(roster) < 0) kept.push(roster);
+  return { ...s, newYear: { history: kept } };
 }
 
 /** 명단·시간표 파일의 위치(공유 링크가 있으면 링크로, 없으면 기본 경로로) */

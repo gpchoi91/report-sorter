@@ -203,7 +203,8 @@ describe('수강(학생편성현황) 합치기', () => {
   });
   it('33. 같은 번호 다른 이름은 건너뜀', () => {
     const m = mergeEnrollSheet(target(), [UH, urow(2, 1, 1, '엉뚱', '물리(4)', 'A1')]);
-    expect(m.changes[0]).toMatchObject({ kind: 'conflict', other: '가' });
+    expect(m.changes[0].kind).toBe('conflict');
+    expect(m.changes[0].other).toContain('가');
     expect(m.rows).toHaveLength(6);
   });
   it('34. 올린 파일에서 같은 번호 다른 이름은 건너뜀', () => {
@@ -211,10 +212,30 @@ describe('수강(학생편성현황) 합치기', () => {
     expect(m.changes[0].kind).toBe('conflict');
     expect(m.rows).toHaveLength(6);
   });
-  it('35. 빈 칸 있는 줄은 건너뛰고 알림', () => {
-    const m = mergeEnrollSheet(target(), [UH, urow(2, 1, 31, '전입', '물리(4)', ''), urow(2, 1, 31, '전입', '화학(4)', 'B1')]);
-    expect(m.warnings[0]).toContain('2번째 줄');
-    expect(m.changes[0].after).toEqual(['화학(B1)']);
+  it('35. 한 학생 줄 중 개설강의실이 빈 줄이 있으면 그 학생은 통째로 건너뜀(수업이 조용히 빠지지 않게)', () => {
+    const m = mergeEnrollSheet(target(), [UH, urow(2, 1, 1, '가', '물리(4)', ''), urow(2, 1, 1, '가', '화학(4)', 'B1')]);
+    expect(m.changes[0].kind).toBe('conflict');
+    expect(m.changes[0].other).toContain('2번째 줄');
+    expect(m.rows).toEqual(mergeEnrollSheet(target(), [UH]).rows);
+  });
+  it('35-1. 같은 번호 다른 이름 판정은 이름의 / 글자와 무관', () => {
+    const m = mergeEnrollSheet(target(), [UH, urow(2, 1, 31, '김/가', '물리(4)', 'A1')]);
+    expect(m.changes[0].kind).toBe('add');
+  });
+  it('35-2. 머리글 밖 칸에 자료가 있으면 수강을 바꾸지 않음', () => {
+    const t = target();
+    t[3] = t[3].concat(['메모']);
+    expect(() => mergeEnrollSheet(t, [UH, urow(2, 1, 31, '전입', '물리(4)', 'A1')])).toThrow('머리글이 없는 칸');
+    const t2 = target();
+    t2[2][0] = '1';
+    expect(() => mergeEnrollSheet(t2, [UH, urow(2, 1, 31, '전입', '물리(4)', 'A1')])).toThrow();
+  });
+  it('35-3. 새로 넣는 학생과 같은 이름이 다른 반에 있으면 알림(반 이동)', () => {
+    const m = mergeEnrollSheet(target(), [UH, urow(2, 2, 9, '가', '물리(4)', 'A1')]);
+    expect(m.changes[0].elsewhere).toEqual(['2-1 1번']);
+  });
+  it('35-4. 고치는 학생에는 반 이동 알림 없음', () => {
+    expect(mergeEnrollSheet(target(), [UH, urow(2, 1, 1, '가', '물리(4)', 'A1')]).changes[0].elsewhere).toBeUndefined();
   });
   it('36. 학년 4는 건너뜀', () => {
     const m = mergeEnrollSheet(target(), [UH, urow(4, 1, 1, '가', '물리(4)', 'A1')]);
@@ -375,8 +396,33 @@ describe('올린 파일 읽기', () => {
     expect(r.details).toHaveLength(0);
     expect(r.warnings.length).toBe(1);
   });
+  it('60-1. 학년 열이 없는 수강 시트는 수강으로 쓰지 않고 알림', () => {
+    const r = midUploadFromSheets([{ file: 'a', sheet: '수강', rows: [['반', '번호', '성명', '개설강의실'], ['1', '31', '전입', 'A1']] }]);
+    expect(r.enroll).toBeUndefined();
+    expect(r.warnings.join(' ')).toContain('학년 열');
+  });
   it('61. 작성 방법 시트 같은 설명은 무시', () => {
     const r = midUploadFromSheets([{ file: 'a', sheet: '메모', rows: [['아무 말'], ['설명']] }]);
     expect([r.used.length, r.warnings.length]).toEqual([0, 0]);
+  });
+});
+
+import { withHistory, INyHistory } from './newYearApply';
+describe('바꾸기 기록 한도', () => {
+  const h = (i: number, parts: string[], status: 'done' | 'failed' = 'done'): INyHistory => ({ at: `2026-01-${10 + i}`, by: '관리', year: 2027, parts, backups: [], status });
+  it('62. 학기 중 수강 기록이 10개 넘게 쌓여도 학생 명단 기록은 남음', () => {
+    const list = Array.from({ length: 12 }, (_, i) => h(i, ['수업(학생편성현황)'])).concat([h(99, ['학생 명단', '담임 명단'])]);
+    const out = withHistory({}, list).newYear!.history!;
+    expect(out).toHaveLength(11);
+    expect(out[10].parts).toContain('학생 명단');
+  });
+  it('63. 학생 명단 기록이 10개 안이면 그대로 10개', () => {
+    const list = [h(0, ['학생 명단'])].concat(Array.from({ length: 12 }, (_, i) => h(i + 1, ['수업(학생편성현황)'])));
+    expect(withHistory({}, list).newYear!.history).toHaveLength(10);
+  });
+  it('64. 되돌린 학생 명단 기록은 붙이지 않음', () => {
+    const r = { ...h(99, ['학생 명단']), rolledBackAt: 'x' };
+    const list = Array.from({ length: 12 }, (_, i) => h(i, ['수업(학생편성현황)'])).concat([r]);
+    expect(withHistory({}, list).newYear!.history).toHaveLength(10);
   });
 });

@@ -37,7 +37,16 @@ function othersRunning(list: INyHistory[], me: string, now: number = Date.now())
 const KIND_TEXT: Record<MidKind, string> = { add: '새로 넣음', update: '고침', same: '바뀌는 것 없음', conflict: '건너뜀' };
 const work = (k: MidKind): boolean => k === 'add' || k === 'update';
 
-export function AdminMidYear(props: { data: IAppData; graph: Graph; config: IAppConfig; year: number; rosterYear: number; onSettings?: (s: IAppSettings) => void }): React.ReactElement {
+export function AdminMidYear(props: {
+  data: IAppData;
+  graph: Graph;
+  config: IAppConfig;
+  year: number;
+  rosterYear: number;
+  onSettings?: (s: IAppSettings) => void;
+  /** 저장하는 동안 위 학년도 고르기를 막게 알림 */
+  onBusy?: (b: boolean) => void;
+}): React.ReactElement {
   const { data, graph, config, year } = props;
   const [ask, askEl] = useConfirm();
   const input = React.useRef<HTMLInputElement>(null);
@@ -53,7 +62,19 @@ export function AdminMidYear(props: { data: IAppData; graph: Graph; config: IApp
   const lock = React.useRef(false);
   const setLock = (v: boolean): void => {
     lock.current = v;
+    if (props.onBusy) props.onBusy(v);
   };
+  /** 학교 명단(계정)에 있는 학번 → 이름 */
+  const rosterName = React.useMemo(() => {
+    const m: { [id: string]: string } = {};
+    data.students.forEach((x) => (m[`${x.grade}${x.cls < 10 ? '0' : ''}${x.cls}${x.num < 10 ? '0' : ''}${x.num}`] = x.name));
+    return m;
+  }, [data.students]);
+  const sameNameElsewhere = (id: string, name: string): string[] =>
+    data.students
+      .filter((x) => x.name.replace(/\s/g, '') === name.replace(/\s/g, ''))
+      .map((x) => `${x.grade}${x.cls < 10 ? '0' : ''}${x.cls}${x.num < 10 ? '0' : ''}${x.num}`)
+      .filter((x) => x !== id);
 
   const enrollPrefix = config.enrollSheetPrefix || DEFAULT_CONFIG.enrollSheetPrefix!;
   /** 지금 명단 엑셀과 그 안 학생편성현황 시트 */
@@ -205,26 +226,26 @@ export function AdminMidYear(props: { data: IAppData; graph: Graph; config: IApp
       .map((k) => `${KIND_TEXT[k]} ${count(l, k)}명`)
       .join(', ');
 
-  const runEnroll = async (lines: string[]): Promise<boolean> => {
+  const runEnroll = async (lines: string[]): Promise<{ ok: boolean; stop: boolean }> => {
     const me = shortName(data.me.displayName);
     if (settingsUnavailable()) {
       lines.push('수강: 앱 설정 파일을 읽지 못한 상태라 바꾸기 기록을 남길 수 없어 바꾸지 않았습니다. 앱을 새로 고친 뒤 다시 해 주세요.');
-      return false;
+      return { ok: false, stop: false };
     }
     const fresh = await peekSettings(graph, data.settingsLoc);
     if (!fresh) {
       lines.push('수강: 앱 설정 파일을 새로 읽지 못해 바꾸지 않았습니다. 잠시 뒤 다시 해 주세요.');
-      return false;
+      return { ok: false, stop: false };
     }
     const list = historyOf(fresh);
     const other = othersRunning(list, me);
     if (other) {
       lines.push(`수강: ${other.by} 선생님이 명단 바꾸기를 하는 중이라 바꾸지 않았습니다. 30분 뒤 다시 해 주세요.`);
-      return false;
+      return { ok: false, stop: false };
     }
     if (staleUnfinished(list)) {
       lines.push("수강: 끝나지 않은 채 하루가 지난 새 학년도 바꾸기가 있어 바꾸지 않았습니다. '새 학년도 한 번에 바꾸기' 화면에서 먼저 되돌려 주세요.");
-      return false;
+      return { ok: false, stop: false };
     }
     // 바꾸기 직전에 명단 엑셀을 새로 읽어 다시 합친다(미리 본 뒤 누가 고쳤어도 그 내용 위에 합침)
     setBusy('수강: 지금 명단 엑셀을 다시 읽는 중…');
@@ -232,20 +253,20 @@ export function AdminMidYear(props: { data: IAppData; graph: Graph; config: IApp
     const block = testBlocked([roster.ref]);
     if (block) {
       lines.push(`수강: ${block}`);
-      return false;
+      return { ok: false, stop: false };
     }
     if (!roster.rows || !roster.sheet) {
       lines.push('수강: 지금 명단 엑셀에서 학생편성현황 시트를 찾지 못해 바꾸지 않았습니다.');
-      return false;
+      return { ok: false, stop: false };
     }
     const m = mergeEnrollSheet(roster.rows, up!.enroll!.rows, knownRoom);
     if (!m.changes.some((c) => work(c.kind))) {
       lines.push('수강: 바뀌는 학생이 없습니다.');
-      return true;
+      return { ok: true, stop: false };
     }
     if (!enrollKeepsOthers(m, roster.rows)) {
       lines.push('수강: 다른 학생 줄이 빠지는 것으로 계산되어 바꾸지 않았습니다(앱 오류). 관리자에게 알려 주세요.');
-      return false;
+      return { ok: false, stop: false };
     }
     const cur = { s: fresh };
     const upsert = (l: INyHistory[], h: INyHistory): INyHistory[] => [h].concat(l.filter((x) => x.at !== h.at));
@@ -271,68 +292,104 @@ export function AdminMidYear(props: { data: IAppData; graph: Graph; config: IApp
       }
       if (!saved) r.warnings.push('바꾸기 기록을 설정 파일에 남기지 못했습니다(보관본은 보관 폴더에 있음).');
     }
-    audit('admin', r.ok ? '학기 중 다시 올리기: 수강' : '학기 중 다시 올리기: 수강 실패', m.changes.filter((c) => work(c.kind)).length, r.error);
+    audit('admin', r.ok ? '학기 중 다시 올리기: 수강' : '학기 중 다시 올리기: 수강 실패', m.changes.filter((c) => work(c.kind)).length);
     if (r.ok) {
       clearScheduleCache();
       lines.push(
         `수강: ${m.changes
           .filter((c) => work(c.kind))
           .map((c) => enrollLabel(c))
-          .join(', ')} 학생의 수강을 바꿨습니다(다른 학생 줄 그대로, 명단 엑셀 보관본 있음). 되돌리려면 '새 학년도 한 번에 바꾸기' 화면의 '바꾸기 전으로 되돌리기'를 누릅니다.`
+          .join(', ')} 학생의 수강을 바꿨습니다(다른 학생 줄 그대로, 명단 엑셀 보관본 있음). 되돌리려면 '🗓️ 새 학년도 한 번에 바꾸기' 화면 맨 위의 '바꾸기 전으로 되돌리기'를 누릅니다(학생 정보·동아리는 되돌리기 대상이 아니며 SharePoint 버전 기록에 남습니다).`
       );
     } else lines.push(`수강: ${r.error || '바꾸지 못했습니다.'}${r.restored ? ' 명단 엑셀은 바꾸기 전으로 되돌렸습니다.' : ''}`);
     r.warnings.forEach((w) => lines.push(`수강: ${w}`));
-    return r.ok;
+    // 쓰다가 실패했는데 자동으로 되돌리지 못함: 명단 엑셀이 반쯤 바뀌었을 수 있다
+    const half = !r.ok && !!r.history && r.history.restored === false;
+    if (half) lines.push("수강: 명단 엑셀이 일부만 바뀌었을 수 있습니다. '🗓️ 새 학년도 한 번에 바꾸기' 화면 맨 위의 '바꾸기 전으로 되돌리기'를 눌러 주세요.");
+    return { ok: r.ok, stop: half };
   };
 
   const save = async (): Promise<void> => {
     if (!up || lock.current) return;
+    // 확인창이 떠 있는 동안에도 파일 고르기·학년도 바꾸기를 막는다(끝난 뒤 다른 파일 미리 보기를 덮지 않게)
+    setLock(true);
+    const my = seq.current;
+    const many = dWork + cWork + eWork > 30;
+    const unknown = eChanges.filter((c) => work(c.kind) && c.unknownRooms).map((c) => enrollLabel(c));
+    const skipped = count(dChanges, 'conflict') + count(cChanges, 'conflict') + count(eChanges, 'conflict');
     const parts = [
       dWork ? `• 학생 정보: ${summary(dChanges.filter((c) => work(c.kind)))}` : '',
       eWork ? `• 수강: ${eWork}명. 학교 명단 엑셀의 학생편성현황 시트에서 이 학생 줄만 바꾸고, 바꾸기 전 보관본을 남깁니다.` : '',
+      unknown.length ? `• ${unknown.join(', ')}: 지금 수업 목록에 없는 강의실이 있어 수업 선생님이 연결되지 않습니다.` : '',
       cWork ? `• 동아리: ${cWork}명` : '',
-      '• 파일에 없는 학생과 담임이 적은 전화·비고·상담 기록은 그대로 둡니다.'
+      skipped ? `• 건너뜀 ${skipped}건은 저장하지 않습니다.` : '',
+      many ? `• 바뀌는 학생이 ${dWork + cWork + eWork}명입니다. 학교 전체 파일을 올린 것이 아닌지 확인해 주세요.` : '',
+      '• 파일에 적지 않은 학생과 담임이 적은 전화·비고·상담 기록은 그대로 둡니다.'
     ].filter((x) => x);
-    if (!(await ask(`${year}학년도 자료에 올린 학생만 저장합니다.\n${parts.join('\n')}`, '올린 학생만 저장하기'))) return;
-    setLock(true);
+    if (!(await ask(`${year}학년도 자료에 올린 학생만 저장합니다.\n${parts.join('\n')}`, '올린 학생만 저장하기'))) {
+      setLock(false);
+      return;
+    }
+    setBusy('저장하는 중…');
     setResult(undefined);
     const lines: string[] = [];
     let ok = true;
+    let stop = false;
     try {
+      // 미리 보기에서 읽지 못했거나 막힌 부분도 결과에 남긴다(조용히 건너뛰지 않게)
+      if (up.enroll && typeof enroll === 'string') {
+        ok = false;
+        lines.push(`수강: 저장하지 않았습니다. ${enroll}`);
+      }
+      if (up.clubs.length && typeof clubs === 'string') {
+        ok = false;
+        lines.push(`동아리: 저장하지 않았습니다. ${clubs}`);
+      }
+      if (skipped) {
+        ok = false;
+        lines.push(`건너뛴 ${skipped}건(미리 보기 표의 '건너뜀')은 저장하지 않았습니다. 고쳐서 그 학생만 다시 올려 주세요.`);
+      }
       if (eWork && up.enroll) {
         try {
-          ok = (await runEnroll(lines)) && ok;
+          const r = await runEnroll(lines);
+          ok = r.ok && ok;
+          stop = r.stop;
         } catch (e) {
           ok = false;
           lines.push(`수강: 바꾸지 못했습니다. ${friendlyError(e)}`);
         }
       }
-      if (dWork) {
+      if (stop) lines.push('명단 엑셀을 먼저 확인해야 하므로 학생 정보·동아리는 저장하지 않았습니다.');
+      if (dWork && !stop) {
         setBusy('학생 정보 저장하는 중…');
         const res = await mergeDetails({ graph, loc: data.settingsLoc, year, list: up.details, onStep: (i, n) => setBusy(`학생 정보 저장하는 중… (${i}/${n}반)`) });
         const done = res.reduce((a, r) => a + (r.ok ? r.changes.filter((c) => work(c.kind)).length : 0), 0);
         const bad = res.filter((r) => !r.ok);
         if (done) lines.push(`학생 정보: ${done}명을 저장했습니다.`);
-        bad.forEach((r) => lines.push(`학생 정보 ${r.grade}-${r.cls}: ${r.error}`));
+        bad.forEach((r) => lines.push(`학생 정보 ${r.grade}-${r.cls}반: ${r.error}`));
         if (bad.length) ok = false;
-        audit('admin', '학기 중 다시 올리기: 학생 정보', done, up.names.join(', '));
+        audit('admin', bad.length ? '학기 중 다시 올리기: 학생 정보(일부 실패)' : '학기 중 다시 올리기: 학생 정보', done);
       }
-      if (cWork) {
+      if (cWork && !stop) {
         setBusy('동아리 저장하는 중…');
         try {
           const r = await mergeClubs(graph, data.settingsLoc, year, up.clubs);
           const n = r.changes.filter((c) => work(c.kind)).length;
           lines.push(r.saved ? `동아리: ${n}명을 저장했습니다.` : '동아리: 바뀌는 학생이 없습니다.');
-          audit('admin', '학기 중 다시 올리기: 동아리', n, up.names.join(', '));
+          audit('admin', '학기 중 다시 올리기: 동아리', n);
         } catch (e) {
           ok = false;
           lines.push(`동아리: 저장하지 못했습니다. ${friendlyError(e)}`);
+          audit('admin', '학기 중 다시 올리기: 동아리 실패', 0);
         }
       }
       if (ok) lines.push('선생님들이 앱을 새로 열면 반영됩니다.');
       setResult({ ok, lines });
-      if (ok) reset();
-      else if (up) await preview(up);
+      // 그사이 다른 파일을 골랐으면(막았지만 혹시) 그 미리 보기는 건드리지 않는다
+      if (my === seq.current) {
+        if (ok) reset();
+        else await preview(up);
+      }
     } finally {
       setBusy(undefined);
       setLock(false);
@@ -349,12 +406,13 @@ export function AdminMidYear(props: { data: IAppData; graph: Graph; config: IApp
   return (
     <div>
       {askEl}
+      <p style={{ margin: '0 0 4px', fontWeight: 600 }}>파일에 적은 학생만 바뀌고, 적지 않은 학생은 그대로 남습니다.</p>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        전입생이 오거나 몇몇 학생의 생년월일·전화·수강(선택 과목 블록)·동아리가 바뀌었을 때, 그 학생만 적은 엑셀을 올립니다. 파일에 있는 학생만 새로 넣거나 고치고, 파일에 없는 학생은 그대로 둡니다(빠지는 학생 없음). 비워 둔 칸은 지금 값을 지우지 않습니다.
+        전입생이 오거나 몇몇 학생의 생년월일·전화·수강(선택 과목 블록)·동아리가 바뀌었을 때 그 학생만 적어 올립니다. 비워 둔 칸은 지금 값을 지우지 않습니다.
       </p>
       <div className={styles.filterRow}>
         <button type="button" className={styles.folderBtn} disabled={!!busy || checking} onClick={() => downloadTemplate().catch(() => undefined)}>
-          📥 양식 받기
+          📥 빈 양식 내려받기(엑셀)
         </button>
         <input
           ref={input}
@@ -369,7 +427,7 @@ export function AdminMidYear(props: { data: IAppData; graph: Graph; config: IApp
           }}
         />
         <button type="button" className={styles.folderBtn} disabled={!!busy} onClick={() => input.current && input.current.click()}>
-          📂 엑셀 고르기
+          📂 작성한 엑셀 올리기
         </button>
       </div>
       <p className={styles.muted}>양식의 &apos;학생&apos;·&apos;수강&apos;·&apos;동아리&apos; 시트 중 쓰는 시트만 채웁니다. 나이스 학생편성현황에서 그 학생 줄만 복사해 &apos;수강&apos; 시트에 붙여도 됩니다.</p>
@@ -431,10 +489,21 @@ export function AdminMidYear(props: { data: IAppData; graph: Graph; config: IApp
                                 {kindCell(
                                   c.kind,
                                   c.kind === 'conflict'
-                                    ? `: 이 학번에 다른 학생(${c.other})이 있습니다. 학번을 확인해 주세요.`
+                                    ? `: 이 학번에 다른 학생(${c.other})이 있어 저장하지 않습니다. 학번을 고쳐 다시 올려 주세요.`
                                     : c.fields.length
                                       ? `(${c.fields.join('·')})`
                                       : ''
+                                )}
+                                {c.kind === 'add' && !rosterName[c.s.id] && (
+                                  <div className={styles.muted}>학교 명단(계정)에 없는 학생입니다. 학적변동 엑셀에 전입을 적거나 학생 명단에 계정을 넣어야 채팅·보고서 분류·수업 선생님 화면에 나옵니다.</div>
+                                )}
+                                {c.kind === 'add' && sameNameElsewhere(c.s.id, c.s.name).length > 0 && (
+                                  <div className={styles.muted}>
+                                    같은 이름 학생이 {sameNameElsewhere(c.s.id, c.s.name).join(', ')}에도 있습니다. 반을 옮긴 학생이면 옛 반 줄이 남으니 옛 반 담임이 &apos;빠짐&apos;으로 처리해 주세요.
+                                  </div>
+                                )}
+                                {c.kind !== 'add' && c.kind !== 'conflict' && c.s.mark === '빠짐' && (
+                                  <div className={styles.muted}>이 학생은 담임이 명단에서 &apos;빠짐&apos;으로 뺀 상태입니다. 다시 보이게 하려면 담임이 우리 반 › 학생 정보에서 바꿔 주세요.</div>
                                 )}
                               </td>
                             </tr>
@@ -481,8 +550,11 @@ export function AdminMidYear(props: { data: IAppData; graph: Graph; config: IApp
                             <td>{c.before.length ? c.before.join(', ') : <span className={styles.muted}>없음</span>}</td>
                             <td>{c.after.join(', ')}</td>
                             <td>
-                              {kindCell(c.kind, c.kind === 'conflict' ? `: ${c.other} 학생 줄이 이미 있습니다. 학년·반·번호를 확인해 주세요.` : '')}
-                              {c.unknownRooms && <div className={styles.badText}>지금 수업에 없는 강의실: {c.unknownRooms.join(', ')}(수업 선생님이 연결되지 않음)</div>}
+                              {kindCell(c.kind, c.kind === 'conflict' ? `: ${c.other}. 고쳐서 다시 올려 주세요.` : c.unknownRooms && work(c.kind) ? '(확인 필요)' : '')}
+                              {c.unknownRooms && (
+                                <div className={styles.badText}>{c.unknownRooms.join(', ')} 강의실은 지금 수업 목록에 없어 담당 선생님이 연결되지 않습니다. 저장은 되지만 강의실 이름을 확인해 주세요.</div>
+                              )}
+                              {c.elsewhere && <div className={styles.muted}>같은 이름 학생 줄이 {c.elsewhere.join(', ')}에도 있습니다. 반을 옮긴 학생이면 옛 줄이 남습니다.</div>}
                             </td>
                           </tr>
                         ))}
@@ -523,7 +595,7 @@ export function AdminMidYear(props: { data: IAppData; graph: Graph; config: IApp
                           </td>
                           <td>{c.before || <span className={styles.muted}>없음</span>}</td>
                           <td>{c.after}</td>
-                          <td>{kindCell(c.kind, c.kind === 'conflict' ? `: ${c.other}. 학번을 확인해 주세요.` : '')}</td>
+                          <td>{kindCell(c.kind, c.kind === 'conflict' ? `: ${c.other}. 학번을 고쳐 다시 올려 주세요.` : '')}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -533,14 +605,21 @@ export function AdminMidYear(props: { data: IAppData; graph: Graph; config: IApp
             </>
           )}
 
-          <div className={styles.row} style={{ marginTop: 10 }}>
+          <p className={styles.muted} style={{ marginBottom: 0 }}>
+            아직 저장 전입니다.
+            {(() => {
+              const n = count(dChanges, 'conflict') + count(cChanges, 'conflict') + count(eChanges, 'conflict');
+              return n ? ` 건너뜀 ${n}건은 저장되지 않습니다.` : '';
+            })()}
+          </p>
+          <div className={styles.row} style={{ marginTop: 6 }}>
             <PrimaryButton
               text={checking ? '지금 자료와 맞춰 보는 중…' : busy || '💾 올린 학생만 저장하기'}
               disabled={!!busy || checking || !anyWork}
               onClick={() => save().catch(() => undefined)}
             />
             <button type="button" className={styles.folderBtn} disabled={!!busy} onClick={() => reset()}>
-              취소
+              올린 파일 지우기
             </button>
           </div>
           {!checking && !anyWork && <p className={styles.muted}>바뀌는 학생이 없습니다.</p>}
