@@ -1,6 +1,7 @@
 import * as React from 'react';
 import styles from './ReportSorter.module.scss';
-import { IAppConfig, IAppData } from '../services/config';
+import { DEFAULT_CONFIG, IAppConfig, IAppData } from '../services/config';
+import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
 import { Graph } from '../services/graph';
 import { loadSchedule } from '../services/scheduleSource';
 import { ISlot } from '../services/schedule';
@@ -123,14 +124,19 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
     }
     if (showTraining && shows('training')) {
       const me = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
-      new TrainingStore(graph, data.settingsLoc, data.driveId)
-        .list(currentSchoolYear())
-        .then((r) =>
+      // 처음 화면을 열 때마다 읽지 않게 몇 분 안에 읽은 목록은 그대로 쓴다. '모든 선생님' 대상은 연수증 제출 화면과 같은 선생님 명단으로 판단
+      const year = currentSchoolYear();
+      Promise.all([
+        new TrainingStore(graph, data.settingsLoc, data.driveId).listCached(year),
+        loadTeacherList(graph, teacherSource(config, data.settings, DEFAULT_CONFIG.teacherGroupMail), data.me.userPrincipalName).catch(() => [] as ITeacher[])
+      ])
+        .then(([r, ts]) => {
+          const all = ts.length ? ts.map((t) => t.email) : undefined;
           put(setCerts)({
             st: 'ok',
-            v: r.items.filter((x) => x.t.required && !x.t.closed && isTarget(x.t, me) && needsAction(statusOf(x, me))).sort((a, b) => (a.t.end < b.t.end ? -1 : 1))
-          })
-        )
+            v: r.items.filter((x) => x.t.required && !x.t.closed && isTarget(x.t, me, all) && needsAction(statusOf(x, me))).sort((a, b) => (a.t.end < b.t.end ? -1 : 1))
+          });
+        })
         .catch(() => put(setCerts)({ st: 'error' }));
     }
     if (showDuty && shows('duty')) {

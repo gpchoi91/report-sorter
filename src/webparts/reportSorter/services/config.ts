@@ -159,8 +159,10 @@ export interface IAppSettings {
   neis?: INeisSettings;
   /** 학교 학사력(Outlook 게시 일정 ICS 주소). 이번 주 학사일정에 NEIS와 함께 보임 */
   schoolCal?: ISchoolCalSettings;
-  /** 연수증 제출: 부서·부서별 담당자·담당자 요청 자동 허락 */
+  /** 연수증 제출: 부서·부서별 담당자 */
   training?: ITrainingSettings;
+  /** 담당자 요청 바로 허락(기능 묶음별, 없으면 켬). services/managerRequest.ts */
+  requestAutoApprove?: { [group: string]: boolean };
   /** 관리자가 고친 설명(처음 화면 타일·기능 안 안내 상자). 기본값과 다른 것만 */
   texts?: ITexts;
   updatedBy?: string;

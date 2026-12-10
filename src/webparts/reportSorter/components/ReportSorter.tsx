@@ -25,6 +25,7 @@ import { ClassChangeView } from './ClassChangeView';
 import { EnrollmentView } from './EnrollmentView';
 import { DutyView } from './DutyView';
 import { CircularView } from './CircularView';
+import { RequestSheet } from './ManagerRequests';
 import { TrainingView } from './TrainingView';
 import { RoomsView } from './RoomsView';
 import { TodayCard, TODAY_BOXES } from './TodayCard';
@@ -301,6 +302,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const [myHidden, setMyHidden] = React.useState<string[]>([]);
   const [todayHidden, setTodayHidden] = React.useState<string[]>([]);
   const [mySettings, setMySettings] = React.useState(false);
+  const [askManager, setAskManager] = React.useState(false);
   React.useEffect(() => {
     if (!data) return;
     setMyHidden(userGet('myHiddenTiles') || []);
@@ -407,7 +409,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
       const name = withText(f).title;
       setLinkNote(
         st.mode === 'managers'
-          ? `‘${name}’은(는) 담당 선생님만 쓰는 기능이라 열 수 없습니다.`
+          ? `‘${name}’은(는) 담당 선생님만 쓰는 기능이라 열 수 없습니다. 담당을 맡으셨으면 위의 🙋 담당자 요청을 눌러 주세요.`
           : st.hide
             ? `‘${name}’은(는) 지금 열 수 없는 기능입니다.`
             : `‘${name}’은(는) 지금 점검 중이라 열 수 없습니다.${st.note ? ` ${st.note}` : ' 곧 다시 열립니다.'}`
@@ -497,6 +499,9 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 <button type="button" className={styles.folderBtn} onClick={() => setMySettings(true)} title="처음 화면에 보일 기능, 오늘 한눈에 보일 칸, 아침 채팅을 정합니다(나에게만 적용)">
                   ⚙️ 내 설정
                 </button>
+                <button type="button" className={styles.folderBtn} onClick={() => setAskManager(true)} title="수업 변경·학적변동·지도 당번·연수 담당을 맡으셨으면 요청합니다">
+                  🙋 담당자 요청
+                </button>
               </div>
             </div>
             {data.rosterError && (
@@ -551,6 +556,9 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               forceOpen={linkFeature === 'today'}
               onHomonym={onCardHom}
             />
+            {askManager && (
+              <RequestSheet graph={props.graph} data={data} config={props.config} appName={APP_NAME} appLink={props.appLink} onSettings={(settings) => setData({ ...data, settings })} onClose={() => setAskManager(false)} />
+            )}
             {mySettings && (
               <Sheet title="⚙️ 내 설정" onClose={() => setMySettings(false)} width={560}>
                 <p className={styles.muted} style={{ marginTop: 0 }}>
@@ -692,6 +700,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             defaultOrder={FEATURES.filter((f) => f.key !== 'admin').map((f) => f.key)}
             onOpen={(key) => adminCanOpen(key) && choose(key as Role)}
             onSettings={(settings) => setData({ ...data, settings })}
+            openReq={linkFeature === 'admin' && linkArg.indexOf('req:') === 0 ? linkArg.slice(4) : undefined}
           />
         )}
         {data && feature && role === 'upload' && <UploadView data={data} graph={props.graph} config={props.config} appLink={props.appLink} />}

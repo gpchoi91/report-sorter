@@ -6,9 +6,10 @@ import { Graph } from '../services/graph';
 
 import { ITeacher } from '../services/teachers';
 
-import { dueLabel } from '../services/circular';
+import { dueLabel, pool } from '../services/circular';
+import { currentSchoolYear } from '../services/classify';
 
-import { CertStatus, ITrainState, ITraining, STATUS_LABEL, TrainingStore, needsAction, rowsOf, statusOf } from '../services/training';
+import { CertStatus, ITrainState, ITraining, STATUS_LABEL, TrainingStore, deptList, isTarget, needsAction, rowsOf, statusOf, trainingHtml } from '../services/training';
 import { TrainingReminders } from '../services/trainingRemind';
 
 import { Sheet } from './Sheet';
@@ -68,7 +69,11 @@ export interface ICtx extends IProps {
   myName: string;
   admin: boolean;
   settings: IAppSettings;
+  /** 선생님 명단: undefined = 읽는 중 */
   teachers: ITeacher[] | undefined;
+  /** 명단을 읽지 못함(까닭) */
+  teachersErr?: string;
+  reloadTeachers: () => void;
   today: string;
   update: (s: ITrainState) => void;
   remove: (id: string) => void;
@@ -119,6 +124,66 @@ export function rowsFor(ctx: ICtx, s: ITrainState): IRow[] {
     const t = (ctx.teachers || []).find((x) => lower(x.email) === m.email);
     return t ? { id: t.id, name: t.name, email: lower(t.email), dept: t.dept } : { name: m.email.split('@')[0], email: m.email };
   });
+}
+
+/** 같은 이름 선생님이 있으면 '김영수(국어)'처럼 부서를 붙인 이름 */
+export function showName(r: IRow, rows: IRow[]): string {
+  const same = rows.filter((x) => x.name === r.name && x.email !== r.email);
+  if (!same.length) return r.name;
+  return `${r.name}(${r.dept || r.email.split('@')[0]})`;
+}
+
+/** 지금 부서 이름(부서 이름을 바꾸면 화면에는 새 이름). 설정에 없으면 만들 때 이름 */
+export function deptNameOf(ctx: Pick<ICtx, 'settings'>, t: ITraining): string {
+  const d = deptList(ctx.settings, true).find((x) => x.id === t.deptId);
+  return (d && d.name) || t.deptName;
+}
+
+/** 쓰기(제출·확인·마감 등)가 되는 연수: 마감하지 않았고, 올해나 바로 지난 학년도(3월 초에 2월 마감 연수를 늦게 낼 수 있게) */
+export function writable(ctx: Pick<ICtx, 'year'>, t: ITraining): boolean {
+  return !t.closed && ctx.year >= currentSchoolYear() - 1;
+}
+
+/** 담당자 관리(고치기·마감·지우기)가 되는 학년도 */
+export function manageable(ctx: Pick<ICtx, 'year'>): boolean {
+  return ctx.year >= currentSchoolYear() - 1;
+}
+
+/** 대상 선생님(명단 기준) 중 아직 낼 일이 있는 분 */
+export function todoRows(ctx: ICtx, s: ITrainState): IRow[] {
+  const all = ctx.teachers ? ctx.teachers.map((t) => t.email) : undefined;
+  return rowsFor(ctx, s).filter((r) => isTarget(s.t, r.email, s.t.target === 'all' ? all : undefined) && lower(r.email) !== ctx.myEmail && needsAction(statusOf(s, r.email)));
+}
+
+/**
+ * 예약 독촉 걸기(그 연수에 적힌 날 중 내일부터). 실패 수를 돌려준다.
+ * 연수증을 취소했거나, 다시 내 달라고 했거나, '다시 대상으로' 돌린 분, 마감을 푼 연수에 쓴다.
+ */
+export async function armReminders(ctx: ICtx, t: ITraining, rows: IRow[], dates?: string[], onStep?: (done: number, total: number) => void): Promise<{ ok: number; failed: number }> {
+  const days = (dates || t.remindDates || []).filter((d) => d > ctx.today && d <= t.end);
+  const jobs: { r: IRow; d: string }[] = [];
+  rows.forEach((r) => days.forEach((d) => jobs.push({ r, d })));
+  let ok = 0;
+  let failed = 0;
+  let n = 0;
+  await pool(jobs, 4, async (j) => {
+    try {
+      await ctx.reminders.add({
+        trainingId: t.id,
+        email: j.r.email,
+        date: j.d,
+        name: j.r.name,
+        sender: ctx.myEmail,
+        html: trainingHtml({ t, kind: 'remind', name: j.r.name, from: ctx.myName, appName: ctx.appName, link: ctx.link(t.id) })
+      });
+      ok++;
+    } catch {
+      failed++;
+    }
+    n++;
+    if (onStep) onStep(n, jobs.length);
+  });
+  return { ok, failed };
 }
 
 export function counts(ctx: ICtx, s: ITrainState): { done: number; total: number; ok: number } {

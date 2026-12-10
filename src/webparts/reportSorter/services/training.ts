@@ -7,17 +7,16 @@ import { dueLabel, excerpt, pool, safeName } from './circular';
 
 /**
  * 연수증 제출.
- *  - 부서·담당자·자동 허락: 학교 설정(settings.training)
+ *  - 부서·담당자: 학교 설정(settings.training)
  *  - 연수: 앱 설정 폴더 '연수/{학년도}/{번호}/연수.json'
  *  - 제출: 같은 폴더 '제출 {이메일}.json'(선생님 한 분에 하나, 본인만 씀)
  *  - 담당자 확인: '확인 {이메일}.json'(확인 완료) / '다시 {이메일}.json'(다시 제출 요청). 담당자만 씀.
  *    제출 파일보다 나중에 고친 확인 파일만 지금 제출에 대한 것으로 본다(다시 내면 '제출'로 돌아감)
- *  - 담당자 요청: '연수/담당자 요청/{번호}.json'
+ *  - 담당자 요청: services/managerRequest.ts(공통)
  *  - 연수증 파일: 문서 '18. 연수증/{학년도}/{부서}/{번호}. {제목}/{이름}_{제목}.pdf'
  */
 
 export const TRAIN_DIR = '연수';
-export const REQ_DIR = '담당자 요청';
 export const META = '연수.json';
 export const CERT_ROOT = '18. 연수증';
 const SUB_PREFIX = '제출 ';
@@ -50,17 +49,11 @@ export interface ITrainingSettings {
   depts?: { [id: string]: ITrainDept };
   /** 부서 번호 → 담당자 */
   managers?: { [id: string]: IPerson[] };
-  /** 담당자 요청 자동 허락(없으면 켬) */
-  autoApprove?: boolean;
 }
 
 export function trainingSettings(s: IAppSettings): ITrainingSettings {
   const t = s.training;
   return t && typeof t === 'object' ? t : {};
-}
-
-export function autoApproveOn(s: IAppSettings): boolean {
-  return trainingSettings(s).autoApprove !== false;
 }
 
 /** 부서 목록(순서대로). hidden = 숨긴 부서도 */
@@ -85,8 +78,8 @@ export function isDeptManager(s: IAppSettings, deptId: string, myEmail: string):
 }
 
 /** 내가 맡은 부서(관리자면 모든 부서) */
-export function myDepts(s: IAppSettings, myEmail: string, admin: boolean): ITrainDept[] {
-  return deptList(s).filter((d) => admin || isDeptManager(s, d.id, myEmail));
+export function myDepts(s: IAppSettings, myEmail: string, admin: boolean, withHidden: boolean = false): ITrainDept[] {
+  return deptList(s, withHidden).filter((d) => admin || isDeptManager(s, d.id, myEmail));
 }
 
 /** 같은 이름의 부서가 이미 있는지(띄어쓰기·대소문자 무시) */
@@ -95,9 +88,15 @@ export function deptNameTaken(s: IAppSettings, name: string, exceptId?: string):
   return deptList(s, true).some((d) => d.id !== exceptId && d.name.replace(/\s+/g, '').toLowerCase() === k);
 }
 
-export function newDeptId(s: IAppSettings): string {
+/** 부서 번호: 두 관리자가 동시에 만들어도 겹치지 않게 시각 + 무작위 */
+export function newDeptId(s: IAppSettings, now: number = Date.now()): string {
   const used = Object.keys(trainingSettings(s).depts || {});
-  for (let i = 1; ; i++) if (used.indexOf(`d${i}`) < 0) return `d${i}`;
+  for (;;) {
+    const id = `d${now.toString(36)}${Math.floor(Math.random() * 36 * 36)
+      .toString(36)
+      .padStart(2, '0')}`;
+    if (used.indexOf(id) < 0) return id;
+  }
 }
 
 /** 설정에 부서 하나 넣거나 고친 결과 */
@@ -109,10 +108,6 @@ export function withDept(s: IAppSettings, d: ITrainDept): IAppSettings {
 export function withManagers(s: IAppSettings, deptId: string, list: IPerson[]): IAppSettings {
   const t = trainingSettings(s);
   return { ...s, training: { ...t, managers: { ...(t.managers || {}), [deptId]: list } } };
-}
-
-export function withAutoApprove(s: IAppSettings, on: boolean): IAppSettings {
-  return { ...s, training: { ...trainingSettings(s), autoApprove: on } };
 }
 
 /** 담당자로 넣기(이미 있으면 그대로) */
@@ -251,7 +246,8 @@ export function statusOf(s: ITrainState, email: string): CertStatus {
   const last = [ok && { k: 'ok' as const, at: ok.at }, redo && { k: 'redo' as const, at: redo.at }]
     .filter((x): x is { k: 'ok' | 'redo'; at: string } => !!x)
     .sort((a, b) => (a.at < b.at ? 1 : -1))[0];
-  if (last && last.at >= sub.at) return last.k;
+  // 같은 시각이면 '제출'(담당자가 한 번 더 보게). 확인은 늘 제출을 읽은 뒤에 쓰므로 정상이면 더 나중이다
+  if (last && last.at > sub.at) return last.k;
   return 'submitted';
 }
 
@@ -269,12 +265,17 @@ export function isOverdue(t: ITraining, today: string = isoDate()): boolean {
   return !!t.end && t.end < today;
 }
 
-/** D-day 글('D-3', 'D-day', '3일 지남') */
-export function dday(end: string, today: string = isoDate()): string {
+/** 마감까지 남은 날(오늘 마감 = 0, 지났으면 음수) */
+export function daysLeft(end: string, today: string = isoDate()): number {
   const a = new Date(`${today}T00:00:00`).getTime();
   const b = new Date(`${end}T00:00:00`).getTime();
-  const n = Math.round((b - a) / 86400000);
-  return n > 0 ? `D-${n}` : n === 0 ? 'D-day' : `${-n}일 지남`;
+  return Math.round((b - a) / 86400000);
+}
+
+/** 남은 날 글('3일 남음', '오늘 마감', '3일 지남') */
+export function dday(end: string, today: string = isoDate()): string {
+  const n = daysLeft(end, today);
+  return n > 0 ? `${n}일 남음` : n === 0 ? '오늘 마감' : `${-n}일 지남`;
 }
 
 /** 할 일이 남았는지(제출하지 않았거나 다시 내 달라는 요청) */
@@ -362,6 +363,7 @@ export function certLabel(me: { name: string; email: string }, teachers: { name:
 /** 올릴 파일 검사(문제가 있으면 까닭) */
 export function checkCertFile(f: { name: string; size: number }): string | undefined {
   const ext = extOf(f.name);
+  if (ext === 'heic' || ext === 'heif') return `${f.name}: 아이폰 사진(HEIC)은 올릴 수 없습니다. 연수증을 PDF로 받거나, 캡처(스크린샷)해서 올려 주세요.`;
   if (CERT_EXTS.indexOf(ext) < 0) return `${f.name}: PDF나 사진(jpg·png)만 올릴 수 있습니다.`;
   if (!f.size) return `${f.name}: 빈 파일입니다.`;
   if (f.size > CERT_MAX) return `${f.name}: 30MB보다 큽니다. 줄여서 올려 주세요.`;
@@ -413,7 +415,9 @@ export function trainingHtml(o: { t: ITraining; kind: 'notice' | 'remind' | 'red
     o.kind === 'notice'
       ? `${who}${esc(t.deptName)}에서 알려 드립니다. ${t.required ? '<b>꼭 들어야 하는 필수 연수</b>입니다.' : '희망하시는 분이 듣는 선택 연수입니다.'} 연수를 들은 뒤 <b>${dueLabel(t.end)}까지</b> 앱에서 연수증을 올려 주세요.`
       : o.kind === 'remind'
-        ? `${who}아직 연수증이 제출되지 않았습니다. <b>${dueLabel(t.end)}까지</b> 연수를 듣고 앱에서 연수증을 올려 주세요.`
+        ? isOverdue(t)
+          ? `${who}아직 연수증이 제출되지 않았습니다. 마감(${dueLabel(t.end)})이 지났으니 <b>되도록 빨리</b> 연수를 듣고 앱에서 연수증을 올려 주세요.`
+          : `${who}아직 연수증이 제출되지 않았습니다. <b>${dueLabel(t.end)}까지</b> 연수를 듣고 앱에서 연수증을 올려 주세요.`
         : `${who}${esc(o.from)} 선생님이 올리신 연수증을 다시 내 달라고 요청했습니다.${o.reason ? ` 까닭: ${esc(o.reason)}` : ''}`;
   const desc = o.kind === 'notice' && t.desc ? `<blockquote>${esc(excerpt(t.desc, 300)).replace(/\n/g, '<br>')}</blockquote>` : '';
   const note = o.note && o.note.trim() ? `<blockquote>${esc(excerpt(o.note, 300)).replace(/\n/g, '<br>')}</blockquote>` : '';
@@ -429,43 +433,6 @@ export function trainingHtml(o: { t: ITraining; kind: 'notice' | 'remind' | 'red
   ].join('');
 }
 
-// ---------------------------------------------------------------- 담당자 요청
-
-export interface IManagerRequest {
-  id: string;
-  deptId: string;
-  deptName: string;
-  by: string;
-  byEmail: string;
-  byId: string;
-  note?: string;
-  at: string;
-  /** wait = 기다림, ok = 허락, no = 거절, auto = 자동 허락 */
-  state: 'wait' | 'ok' | 'no' | 'auto';
-  doneBy?: string;
-  doneAt?: string;
-  reason?: string;
-}
-
-export function requestHtml(o: { r: IManagerRequest; auto: boolean; appName: string; link?: string }): string {
-  const { r } = o;
-  const head = o.auto ? `ℹ️ <b>[연수 담당자 자동 허락] ${esc(r.deptName)}</b>` : `🙋 <b>[연수 담당자 요청] ${esc(r.deptName)}</b>`;
-  const body = o.auto
-    ? `${esc(r.by)} 선생님이 ${esc(r.deptName)} 연수 담당자를 요청해 '항상 허락'에 따라 바로 담당자가 되었습니다. 잘못된 요청이면 앱에서 빼 주세요.`
-    : `${esc(r.by)} 선생님이 ${esc(r.deptName)} 연수 담당자를 요청했습니다. 앱에서 허락 또는 거절을 눌러 주세요.`;
-  const note = r.note ? `<blockquote>${esc(excerpt(r.note, 200))}</blockquote>` : '';
-  return [`<p>${head}</p>`, `<p>${body}</p>`, note, o.link ? `<p><a href="${esc(o.link)}">👉 ${o.auto ? '담당자 보기' : '요청 보기(허락·거절)'}</a></p>` : '', FOOT(o.appName)].join('');
-}
-
-export function requestResultHtml(o: { r: IManagerRequest; ok: boolean; appName: string; link?: string }): string {
-  const { r } = o;
-  const head = o.ok ? `✅ <b>[연수 담당자 허락] ${esc(r.deptName)}</b>` : `↩️ <b>[연수 담당자 거절] ${esc(r.deptName)}</b>`;
-  const body = o.ok
-    ? `${esc(r.deptName)} 연수 담당자가 되었습니다. 앱의 <b>연수증 제출 › 연수 관리</b>에서 연수를 등록할 수 있습니다.`
-    : `${esc(r.deptName)} 연수 담당자 요청이 거절되었습니다.${r.reason ? ` 까닭: ${esc(r.reason)}` : ''}`;
-  return [`<p>${head}</p>`, `<p>${body}</p>`, o.link ? `<p><a href="${esc(o.link)}">👉 연수증 제출 열기</a></p>` : '', FOOT(o.appName)].join('');
-}
-
 // ---------------------------------------------------------------- 예약 독촉(예약 알림 목록)
 
 export const REMIND_PREFIX = '연수|';
@@ -479,7 +446,7 @@ export function parseTrainRemind(title: string | undefined): { id: string; email
   return m ? { id: m[1], email: m[2] } : undefined;
 }
 
-/** 알림 날: 마감 n일 전(주말이면 그 앞 금요일). 오늘보다 앞이면 뺀다 */
+/** 알림 날: 마감 n일 전(주말이면 그 앞 금요일). 오늘과 그 앞은 뺀다(오늘 아침 알림은 이미 지났을 수 있음) */
 export function remindDays(end: string, today: string = isoDate(), befores: number[] = REMIND_BEFORE): string[] {
   const out: string[] = [];
   for (const n of befores) {
@@ -487,9 +454,20 @@ export function remindDays(end: string, today: string = isoDate(), befores: numb
     d.setDate(d.getDate() - n);
     while (d.getDay() === 0 || d.getDay() === 6) d.setDate(d.getDate() - 1);
     const s = isoDate(d);
-    if (s >= today && s <= end && out.indexOf(s) < 0) out.push(s);
+    if (s > today && s <= end && out.indexOf(s) < 0) out.push(s);
   }
   return out.sort();
+}
+
+/** 'x_옛 제목_2.pdf' → 'x_새 제목_2.pdf'. 끝부분('_제목', '_번호', 확장자)만 맞춰 바꾼다. 맞지 않으면 undefined */
+export function renamedCert(name: string, oldPart: string, newPart: string): string | undefined {
+  const ext = /\.[a-z0-9]+$/i.exec(name);
+  if (!ext) return undefined;
+  const base = name.slice(0, -ext[0].length);
+  if (base.endsWith(oldPart)) return `${base.slice(0, -oldPart.length)}${newPart}${ext[0]}`;
+  const idx = /_\d+$/.exec(base);
+  if (idx && base.slice(0, -idx[0].length).endsWith(oldPart)) return `${base.slice(0, -idx[0].length - oldPart.length)}${newPart}${idx[0]}${ext[0]}`;
+  return undefined;
 }
 
 // ---------------------------------------------------------------- 저장소
@@ -504,6 +482,13 @@ export function isGone(e: unknown): boolean {
   return !!e && (e as { gone?: boolean }).gone === true;
 }
 const goneError = (): Error => Object.assign(new Error(GONE_MSG), { gone: true });
+
+const listCache: { [k: string]: { at: number; p: Promise<{ items: ITrainState[]; failed: number }> } } = {};
+
+/** 목록 캐시 비우기(시험용) */
+export function clearTrainingCache(): void {
+  Object.keys(listCache).forEach((k) => delete listCache[k]);
+}
 
 export class TrainingStore {
   constructor(
@@ -551,8 +536,29 @@ export class TrainingStore {
     return { t: { ...t, exempt: t.exempt || [] }, subs, oks, redos, folderItemId: folder.id };
   }
 
+  private cacheKey(year: number): string {
+    return `${this.loc.driveId}|${this.loc.folderId || this.loc.path}|${year}`;
+  }
+
+  /** 처음 화면처럼 자주 여는 곳: 몇 분 안에 읽은 목록이 있으면 그대로 */
+  public listCached(year: number, maxAgeMs: number = 3 * 60 * 1000): Promise<{ items: ITrainState[]; failed: number }> {
+    const c = listCache[this.cacheKey(year)];
+    if (c && Date.now() - c.at < maxAgeMs) return c.p;
+    return this.list(year);
+  }
+
   /** 이 학년도 연수 모두. failed = 읽지 못한 연수 수 */
-  public async list(year: number): Promise<{ items: ITrainState[]; failed: number }> {
+  public list(year: number): Promise<{ items: ITrainState[]; failed: number }> {
+    const k = this.cacheKey(year);
+    const p = this.listNow(year);
+    listCache[k] = { at: Date.now(), p };
+    p.catch(() => {
+      if (listCache[k] && listCache[k].p === p) delete listCache[k];
+    });
+    return p;
+  }
+
+  private async listNow(year: number): Promise<{ items: ITrainState[]; failed: number }> {
     const root = await this.item(this.yearDir(year));
     if (!root) return { items: [], failed: 0 };
     const fs = (await this.graph.listChildren(this.loc.driveId, root.id)).filter((x) => !!x.folder);
@@ -598,12 +604,21 @@ export class TrainingStore {
     return { folderId: f.id, folderUrl: f.webUrl, folderPath: path };
   }
 
-  /** 새 연수(폴더까지 만든 뒤 저장) */
+  /**
+   * 새 연수(폴더까지 만든 뒤 저장). 번호는 저장 직전에 서버 목록으로 다시 정하고,
+   * 지운 연수가 남긴 같은 이름 폴더가 있으면 번호를 올려 다른 연수의 연수증과 섞이지 않게 한다.
+   */
   public async create(t: ITraining): Promise<ITrainState> {
     const rel = `${this.yearDir(t.year)}/${t.id}/${META}`;
     if (await this.item(rel)) throw new Error('같은 번호의 연수가 이미 있습니다. 다시 저장해 주세요.');
-    const f = await this.ensureCertFolder(t);
-    const next = { ...t, ...f };
+    const now = await this.list(t.year);
+    if (now.failed) throw new Error('연수 목록을 다 읽지 못해 번호를 정할 수 없습니다. 잠시 뒤 다시 해 주세요.');
+    let no = Math.max(t.no || 1, nextNo(now.items.map((x) => x.t), t.deptId));
+    for (let i = 0; i < 50; i++, no++) {
+      if (!(await this.graph.getItemByPath(this.certDriveId, trainingFolderPath({ ...t, no })))) break;
+    }
+    const f = await this.ensureCertFolder({ ...t, no, folderId: undefined });
+    const next = { ...t, no, ...f };
     await writeJson(this.graph, this.loc, rel, next);
     return { t: next, subs: [], oks: [], redos: [] };
   }
@@ -671,7 +686,8 @@ export class TrainingStore {
   public async submit(
     t: ITraining,
     me: { name: string; email: string; label: string },
-    files: { name: string; data: ArrayBuffer }[],
+    /** data는 올릴 때 하나씩 읽게 함수로 줘도 된다(큰 파일 여러 개를 한꺼번에 메모리에 올리지 않게) */
+    files: { name: string; data: ArrayBuffer | (() => Promise<ArrayBuffer>) }[],
     mode: 'replace' | 'add',
     onStep?: (done: number, total: number) => void
   ): Promise<{ state: ITrainState; sub: ISubmission }> {
@@ -685,19 +701,41 @@ export class TrainingStore {
       await this.patch(t, (l) => ({ ...l, ...folder })).catch(() => undefined);
     }
     const keep = mode === 'add' && prev ? prev.files.slice() : [];
+    if (keep.length + files.length > CERT_FILES_MAX) throw new Error(`연수증은 한 연수에 ${CERT_FILES_MAX}개까지 낼 수 있습니다. 낸 파일을 지우고 새로 내 주세요.`);
+    // 내가 예전에 낸 파일 이름(이 이름만 바꿔 쓸 수 있다. 다른 분 파일은 같은 이름이어도 덮어쓰지 않음)
+    const mine = mode === 'replace' && prev ? prev.files.map((f) => f.name.toLowerCase()) : [];
     const used = keep.map((f) => f.name.toLowerCase());
     const out: ICertFile[] = keep.slice();
+    const added: string[] = [];
     let i = 0;
-    for (const f of files) {
-      // 몇 번째 연수증인지로 번호를 붙인다(화면 미리 보기와 같게). 그래도 겹치면 다음 번호
-      let idx = out.length;
-      let name = certFileName(me.label, fresh.t.title, extOf(f.name), idx);
-      while (used.indexOf(name.toLowerCase()) >= 0) name = certFileName(me.label, fresh.t.title, extOf(f.name), ++idx);
-      used.push(name.toLowerCase());
-      const it = await this.graph.uploadIn(this.certDriveId, folder.folderId, name, f.data, 'replace');
-      out.push({ id: it.id, name: it.name, size: f.data.byteLength });
-      i++;
-      if (onStep) onStep(i, files.length);
+    try {
+      for (const f of files) {
+        const data = typeof f.data === 'function' ? await f.data() : f.data;
+        // 몇 번째 연수증인지로 번호를 붙인다(화면 미리 보기와 같게). 겹치면 다음 번호
+        let idx = out.length;
+        let it: IDriveItem | undefined;
+        for (let tries = 0; !it && tries < 30; tries++, idx++) {
+          const name = certFileName(me.label, fresh.t.title, extOf(f.name), idx);
+          if (used.indexOf(name.toLowerCase()) >= 0) continue;
+          const own = mine.indexOf(name.toLowerCase()) >= 0;
+          try {
+            it = await this.graph.uploadIn(this.certDriveId, folder.folderId, name, data, own ? 'replace' : 'fail');
+            used.push(name.toLowerCase());
+            if (!own) added.push(it.id);
+          } catch (e) {
+            // 같은 이름 파일이 이미 있음(같은 이름 선생님, 직접 넣은 파일) → 다음 번호
+            if (!isStatus(e, 409)) throw e;
+          }
+        }
+        if (!it) throw new Error('같은 이름 파일이 너무 많아 올리지 못했습니다. 담당자에게 여쭤 주세요.');
+        out.push({ id: it.id, name: it.name, size: data.byteLength });
+        i++;
+        if (onStep) onStep(i, files.length);
+      }
+    } catch (e) {
+      // 이번에 새로 올린 파일은 기록 없이 남지 않게 지운다(예전 파일을 바꿔 쓴 것은 그대로)
+      for (const id of added) await this.deleteCert(id).catch(() => undefined);
+      throw e;
     }
     const sub: ISubmission = { email: lower(me.email), name: me.name, files: out, at: new Date().toISOString() };
     await writeJson(this.graph, this.loc, `${this.yearDir(t.year)}/${t.id}/${subFile(me.email)}`, sub);
@@ -710,11 +748,26 @@ export class TrainingStore {
     return { state: after, sub };
   }
 
-  /** 제출 취소: 파일과 기록을 지운다 */
+  /** 제출 취소: 파일과 기록을 지운다. 지우지 못한 파일이 있으면 그 파일만 기록에 남기고 알린다 */
   public async withdraw(t: ITraining, email: string): Promise<ITrainState | undefined> {
+    const fresh = await this.reload(t);
+    if (!fresh) throw goneError();
+    if (fresh.t.closed) throw new Error('담당자가 마감한 연수라 취소할 수 없습니다. 담당자에게 여쭤 주세요.');
     const prev = await this.mySubmission(t, email);
-    if (prev) for (const f of prev.files) await this.deleteCert(f.id).catch(() => undefined);
-    const it = await this.item(`${this.yearDir(t.year)}/${t.id}/${subFile(email)}`);
+    const left: ICertFile[] = [];
+    if (prev)
+      for (const f of prev.files)
+        try {
+          await this.deleteCert(f.id);
+        } catch {
+          left.push(f);
+        }
+    const rel = `${this.yearDir(t.year)}/${t.id}/${subFile(email)}`;
+    if (left.length && prev) {
+      await writeJson(this.graph, this.loc, rel, { ...prev, files: left });
+      throw new Error(`연수증 ${left.length}개를 지우지 못했습니다. 잠시 뒤 다시 취소해 주세요.`);
+    }
+    const it = await this.item(rel);
     if (it) await this.graph.call('DELETE', `/drives/${this.loc.driveId}/items/${it.id}`);
     return this.reload(t);
   }
@@ -737,16 +790,24 @@ export class TrainingStore {
     }
   }
 
-  /** 담당자 확인: ok = 확인 완료, redo = 다시 제출 요청, undefined = 확인 지우기 */
-  public async review(t: ITraining, email: string, state: 'ok' | 'redo' | undefined, by: string, reason?: string): Promise<ITrainState> {
+  /**
+   * 담당자 확인: ok = 확인 완료, redo = 다시 제출 요청, undefined = 확인 지우기.
+   * seenAt = 화면에서 본 제출 시각. 그사이 선생님이 다시 냈으면 확인하지 않고 알린다.
+   * 새 판정을 먼저 쓰고 반대 판정을 지운다(중간에 끊겨도 '확인 완료'가 '제출'로 떨어지지 않게).
+   */
+  public async review(t: ITraining, email: string, state: 'ok' | 'redo' | undefined, by: string, reason?: string, seenAt?: string): Promise<ITrainState> {
     const dir = `${this.yearDir(t.year)}/${t.id}`;
+    const fresh = await this.reload(t);
+    if (!fresh) throw goneError();
+    if (state && seenAt !== undefined && submittedAt(fresh, email) !== seenAt)
+      throw Object.assign(new Error('그사이 선생님이 연수증을 다시 냈거나 취소했습니다. 새로 읽었으니 다시 확인해 주세요.'), { changed: true, state: fresh });
     const del = async (rel: string): Promise<void> => {
       const it = await this.item(`${dir}/${rel}`);
       if (it) await this.graph.call('DELETE', `/drives/${this.loc.driveId}/items/${it.id}`);
     };
+    if (state) await writeJson(this.graph, this.loc, `${dir}/${state === 'ok' ? okFile(email) : redoFile(email)}`, { by, at: new Date().toISOString(), reason: reason || '', forSubAt: seenAt || '' });
     if (state !== 'ok') await del(okFile(email));
     if (state !== 'redo') await del(redoFile(email));
-    if (state) await writeJson(this.graph, this.loc, `${dir}/${state === 'ok' ? okFile(email) : redoFile(email)}`, { by, at: new Date().toISOString(), reason: reason || '' });
     const s = await this.reload(t);
     if (!s) throw goneError();
     return s;
@@ -775,55 +836,51 @@ export class TrainingStore {
 
   /**
    * 제목이 바뀌면 연수증 폴더 이름과 이미 낸 파일 이름도 바꾼다('_옛 제목' → '_새 제목').
-   * 바꾸지 못한 파일 수를 돌려준다.
+   * folder = 바뀐 폴더 주소(연수에 다시 적을 것), folderFailed = 폴더 이름을 못 바꿈, failed = 못 바꾼 파일 수.
+   * 제출 기록의 파일 이름도 새 이름으로 고친다.
    */
-  public async renameCerts(t: ITraining, oldTitle: string): Promise<number> {
-    if (!t.folderId) return 0;
+  public async renameCerts(t: ITraining, oldTitle: string): Promise<{ failed: number; folderFailed: boolean; folder?: { folderUrl: string; folderPath: string } }> {
+    if (!t.folderId) return { failed: 0, folderFailed: false };
     let failed = 0;
+    let folderFailed = false;
+    let folder: { folderUrl: string; folderPath: string } | undefined;
     try {
-      await this.graph.call('PATCH', `/drives/${this.certDriveId}/items/${t.folderId}`, { name: trainingFolderName(t) });
+      const it = await this.graph.call<IDriveItem>('PATCH', `/drives/${this.certDriveId}/items/${t.folderId}`, { name: trainingFolderName(t), '@microsoft.graph.conflictBehavior': 'rename' });
+      if (it && it.webUrl) folder = { folderUrl: it.webUrl, folderPath: trainingFolderPath(t).replace(/[^/]+$/, it.name || trainingFolderName(t)) };
     } catch (e) {
-      if (!isStatus(e, 404)) failed++;
+      if (!isStatus(e, 404)) folderFailed = true;
     }
     const oldPart = `_${cleanName(oldTitle, 60)}`;
     const newPart = `_${cleanName(t.title, 60)}`;
-    if (oldPart === newPart) return failed;
+    if (oldPart === newPart) return { failed, folderFailed, folder };
     const files = await this.certFiles(t).catch(() => [] as IDriveItem[]);
+    const renamed: { [id: string]: string } = {};
     await pool(files, 4, async (f) => {
-      const i = f.name.indexOf(oldPart);
-      if (i < 0) return;
-      const name = f.name.slice(0, i) + newPart + f.name.slice(i + oldPart.length);
+      const name = renamedCert(f.name, oldPart, newPart);
+      if (!name) return;
       try {
-        await this.graph.call('PATCH', `/drives/${this.certDriveId}/items/${f.id}`, { name, '@microsoft.graph.conflictBehavior': 'rename' });
+        const it = await this.graph.call<IDriveItem>('PATCH', `/drives/${this.certDriveId}/items/${f.id}`, { name, '@microsoft.graph.conflictBehavior': 'rename' });
+        renamed[f.id] = (it && it.name) || name;
       } catch {
         failed++;
       }
     });
-    return failed;
+    // 제출 기록의 파일 이름(선생님 화면에 보이는 이름)
+    if (Object.keys(renamed).length) {
+      const st = await this.reload(t).catch(() => undefined);
+      await pool((st && st.subs) || [], 4, async (m) => {
+        const it = await this.item(`${this.yearDir(t.year)}/${t.id}/${SUB_PREFIX}${m.email}.json`).catch(() => undefined);
+        const sub = it && (await this.readJsonItem<ISubmission>(it).catch(() => undefined));
+        if (!sub || !sub.files.some((f) => renamed[f.id])) return;
+        await writeJson(this.graph, this.loc, `${this.yearDir(t.year)}/${t.id}/${SUB_PREFIX}${m.email}.json`, { ...sub, files: sub.files.map((f) => (renamed[f.id] ? { ...f, name: renamed[f.id] } : f)) }).catch(() => undefined);
+      });
+    }
+    return { failed, folderFailed, folder };
   }
 
   /** 연수 지우기: 앱 기록만(연수증 폴더는 남김) */
   public async remove(t: Pick<ITraining, 'id' | 'year'>): Promise<void> {
     const f = await this.item(`${this.yearDir(t.year)}/${t.id}`);
     if (f) await this.graph.call('DELETE', `/drives/${this.loc.driveId}/items/${f.id}`);
-  }
-
-  // ---------- 담당자 요청
-
-  public async requests(): Promise<IManagerRequest[]> {
-    const root = await this.item(`${TRAIN_DIR}/${REQ_DIR}`);
-    if (!root) return [];
-    const kids = (await this.graph.listChildren(this.loc.driveId, root.id)).filter((k) => /\.json$/i.test(k.name));
-    const read = await pool(kids, 6, (k) => this.readJsonItem<IManagerRequest>(k).catch(() => undefined));
-    return read.filter((x): x is IManagerRequest => !!x && !!x.id).sort((a, b) => (a.at < b.at ? 1 : -1));
-  }
-
-  public async saveRequest(r: IManagerRequest): Promise<void> {
-    await writeJson(this.graph, this.loc, `${TRAIN_DIR}/${REQ_DIR}/${safeName(r.id)}.json`, r);
-  }
-
-  public async readRequest(id: string): Promise<IManagerRequest | undefined> {
-    const it = await this.item(`${TRAIN_DIR}/${REQ_DIR}/${safeName(id)}.json`);
-    return it ? this.readJsonItem<IManagerRequest>(it) : undefined;
   }
 }

@@ -2103,6 +2103,46 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .trFocus, .trFocus td { box-shadow: inset 3px 0 0 var(--rs-accent); background: var(--rs-accent-soft); }
 .trHiddenRow td { color: var(--rs-muted); }
 .matrix td.trCellBad { color: var(--rs-bad); background: var(--rs-bad-soft); font-weight: 600; }
+.matrix td.trCellSoft { color: var(--rs-muted); }
+.trCount { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; min-width: 64px; .trBar { width: 64px; height: 5px; margin-top: 0; } }
+.trWarnText { color: var(--rs-warn); font-weight: 600; }
+.trTitleCell { min-width: 180px; }
+.trTitleLine { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; b { word-break: keep-all; } .trTag { margin-left: 0; } }
+.trMgrLine { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -4px 0 8px; }
+.trViewSwitch { padding: 3px; border-radius: 999px; background: var(--rs-sub); gap: 2px; .trChoiceBtn { border-color: transparent; background: transparent; } .trChoiceOn { background: var(--rs-card); color: var(--rs-accent); border-color: var(--rs-accent); } }
+.dark .trViewSwitch .trChoiceOn { background: var(--rs-card); color: #c5c7ff; border-color: #7f85f5; }
+.trBtnRow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.trActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.trDanger { margin-left: auto; }
+.trDangerBtn { color: var(--rs-bad) !important; }
+.dark .trPrimary:global(.ms-Button--primary), .dark .trPrimary { background: #5b5fc7; border-color: #5b5fc7; color: #fff; }
+.trMatHead { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; justify-content: center; }
+.trDotted { text-decoration: underline dotted; text-underline-offset: 3px; }
+.trLegend span { display: inline-block; white-space: nowrap; margin-right: 8px; }
+.trDates { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 12px; label { display: flex; flex-direction: column; gap: 2px; } input[type='date'] { font: inherit; padding: 5px 8px; border: 1px solid var(--rs-border); border-radius: var(--rs-radius-sm); background: var(--rs-card); color: var(--rs-text); min-width: 160px; } }
+.trDateSep { padding-top: 32px; }
+.reqGroup { margin-bottom: 10px; }
+.reqPanel { margin-bottom: 14px; }
+.reqToggles { display: flex; flex-direction: column; gap: 2px; :global(.ms-Toggle) { margin-bottom: 0; } }
+@media (max-width: 600px) {
+  .trHidePhone { display: none; }
+  .trDateSep { display: none; }
+  .trDates { flex-direction: column; label, input[type='date'] { width: 100%; } }
+  .trDanger { margin-left: 0; }
+  // 내 연수: 표 대신 카드
+  .trMine {
+    thead { display: none; }
+    tr { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; padding: 10px; border: 1px solid var(--rs-line); border-radius: var(--rs-radius-sm); margin-bottom: 8px; }
+    td { display: block; border: 0 !important; padding: 0 !important; background: transparent !important; }
+    td:nth-child(1) { grid-column: 1 / -1; }
+    td:nth-child(2) { grid-column: 1 / -1; }
+    td:nth-child(3) { align-self: center; }
+    td:nth-child(4) { align-self: center; justify-self: end; }
+    tbody, table { display: block; }
+  }
+  .trDetailTable { th:nth-child(3), td:nth-child(3) { white-space: nowrap; } }
+  .trTitleCell { min-width: 0; }
+}
 @media (forced-colors: active) {
   .trChoiceOn, .trMainBtn { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
 }

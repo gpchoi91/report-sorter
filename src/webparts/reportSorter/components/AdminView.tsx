@@ -56,6 +56,7 @@ import { ManagerPicker } from './ManagerPicker';
 import { DutyPoolPanel, SourceEditor } from './DutyPool';
 import { SubjectsTab } from './AdminSubjects';
 import { HomonymsTab } from './AdminHomonyms';
+import { RequestPanel } from './ManagerRequests';
 import { DUTY_KINDS, DutyFile, dutyFileOf, dutyManagers } from '../services/duty';
 import { ChannelPicker } from './EnrollmentView';
 import { AdminAutomation, AdminFilesHelp } from './AdminGuide';
@@ -124,6 +125,8 @@ interface IProps {
   /** '관리자만' 기능 열기 */
   onOpen?: (key: string) => void;
   onSettings: (s: IAppSettings) => void;
+  /** 채팅 링크로 연 담당자 요청 번호 */
+  openReq?: string;
 }
 
 type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'dutyPool' | 'subjects' | 'homonyms' | 'polls' | 'files' | 'auto' | 'log' | 'home' | 'check';
@@ -153,7 +156,7 @@ function when(iso?: string): string {
 
 export function AdminView(props: IProps): React.ReactElement {
   const firstTab = useFirstTab('admin') as Tab;
-  const [tab, setTab] = React.useState<Tab>(firstTab);
+  const [tab, setTab] = React.useState<Tab>(props.openReq ? 'people' : firstTab);
   // 이메일 없이 이름만 적힌 관리자 항목은 동명이인 권한 상승을 막으려고 적용하지 않는다
   const bareAdmins = unresolvedAdmins(props.config, props.data);
   return (
@@ -271,6 +274,8 @@ function PeopleTab(props: IProps): React.ReactElement {
   const cur = rows.find((r) => r.key === edit);
   return (
     <div>
+      <RequestPanel graph={props.graph} data={data} config={config} appName={props.appName} appLink={props.appLink} onSettings={props.onSettings} focusReq={props.openReq} />
+      <h4 className={styles.mySetHead}>👥 역할별 담당자</h4>
       {note && (
         <MessageBar messageBarType={MessageBarType.info} onDismiss={() => setNote(undefined)}>
           {note}

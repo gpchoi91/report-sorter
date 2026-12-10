@@ -5,7 +5,6 @@ import {
   ITraining,
   TrainingStore,
   addManager,
-  autoApproveOn,
   certFileName,
   certLabel,
   checkCertFile,
@@ -25,12 +24,10 @@ import {
   remindDays,
   remindTargets,
   remindTitle,
-  requestHtml,
   rowsOf,
   statusOf,
   trainingFolderPath,
   trainingHtml,
-  withAutoApprove,
   withDept,
   withManagers
 } from './training';
@@ -100,8 +97,8 @@ describe('연수증 상태', () => {
   it('늦게 제출·D-day', () => {
     expect(isLate(T(), '2026-12-21T01:00:00')).toBe(true);
     expect(isLate(T(), '2026-12-20T23:00:00')).toBe(false);
-    expect(dday('2026-12-20', '2026-12-17')).toBe('D-3');
-    expect(dday('2026-12-20', '2026-12-20')).toBe('D-day');
+    expect(dday('2026-12-20', '2026-12-17')).toBe('3일 남음');
+    expect(dday('2026-12-20', '2026-12-20')).toBe('오늘 마감');
     expect(dday('2026-12-20', '2026-12-22')).toBe('2일 지남');
   });
 });
@@ -162,14 +159,12 @@ describe('채팅 문구', () => {
     expect(h).toMatch(/필수 연수/);
     expect(h).toMatch(/&quot;1&quot;/);
     expect(trainingHtml({ t: T(), kind: 'redo', from: '최', appName: '앱', reason: '<i>흐림' })).toMatch(/&lt;i&gt;흐림/);
-    expect(requestHtml({ r: { id: '1', deptId: 'd1', deptName: '연구부', by: '<김>', byEmail: '', byId: '', at: '', state: 'auto' }, auto: true, appName: '앱' })).toMatch(/&lt;김&gt;/);
   });
 });
 
 describe('부서·담당자 설정', () => {
   it('부서 만들기·담당자 넣기(이메일로만 권한)', () => {
     let s: IAppSettings = {};
-    expect(autoApproveOn(s)).toBe(true);
     const id = newDeptId(s);
     s = withDept(s, { id, name: '연구부' });
     expect(deptNameTaken(s, ' 연구 부')).toBe(true);
@@ -180,9 +175,8 @@ describe('부서·담당자 설정', () => {
     s = withManagers(s, id, [{ name: '김현숙' }]);
     expect(isDeptManager(s, id, 'k@x.kr')).toBe(false);
     expect(myDepts(s, 'k@x.kr', true).length).toBe(1);
-    expect(newDeptId(s)).toBe('d2');
-    s = withAutoApprove(s, false);
-    expect(autoApproveOn(s)).toBe(false);
+    expect(newDeptId(s)).not.toBe(id);
+    expect(newDeptId(s)).toMatch(/^d[0-9a-z]+$/);
     s = withDept(s, { id, name: '연구부', hidden: true });
     expect(deptList(s)).toEqual([]);
     expect(deptList(s, true).length).toBe(1);
@@ -204,6 +198,8 @@ describe('예약 독촉', () => {
     expect(remindDays('2026-12-21', '2026-12-10')).toEqual(['2026-12-18']);
     expect(remindDays('2026-12-24', '2026-12-10')).toEqual(['2026-12-21', '2026-12-23']);
     expect(remindDays('2026-12-24', '2026-12-22')).toEqual(['2026-12-23']);
+    // 오늘은 빼고 내일부터(오늘 아침 알림은 이미 지났을 수 있음)
+    expect(remindDays('2026-12-24', '2026-12-23')).toEqual([]);
   });
 
   it('제목으로 구분하고 다른 알림 화면에서는 뺀다', () => {
@@ -266,8 +262,14 @@ class FakeGraph {
     this.files[rel] = { data: new Uint8Array(data), at: this.stamp() };
     return this.item(rel, false);
   }
-  async uploadIn(_d: string, folderId: string, rel: string, data: ArrayBuffer): Promise<IDriveItem> {
+  async getItemByPath(_d: string, path: string): Promise<IDriveItem | undefined> {
+    if (this.files[path]) return this.item(path, false);
+    if (this.dirs.has(path) || this.folders().has(path)) return this.item(path, true);
+    return undefined;
+  }
+  async uploadIn(_d: string, folderId: string, rel: string, data: ArrayBuffer, conflict: string = 'rename'): Promise<IDriveItem> {
     const p = folderId === 'settings' ? rel : `${folderId}/${rel}`;
+    if (conflict === 'fail' && this.files[p]) throw Object.assign(new Error('409'), { status: 409 });
     this.files[p] = { data: new Uint8Array(data), at: this.stamp() };
     return this.item(p, false);
   }
@@ -344,14 +346,5 @@ describe('저장소: 연수 등록·제출·확인', () => {
     await store.remove(c.t);
     await expect(store.submit(c.t, { name: '가', email: 'a@x.kr', label: '가' }, [{ name: 'a.pdf', data: buf('a') }], 'replace')).rejects.toThrow(/지운 연수/);
     expect((await store.list(2026)).items).toEqual([]);
-  });
-
-  it('담당자 요청 저장·읽기', async () => {
-    const { store } = setup();
-    await store.saveRequest({ id: 'r1', deptId: 'd1', deptName: '연구부', by: '가', byEmail: 'a@x.kr', byId: 'u1', at: '2026-12-10T01:00:00Z', state: 'wait' });
-    await store.saveRequest({ id: 'r2', deptId: 'd1', deptName: '연구부', by: '나', byEmail: 'b@x.kr', byId: 'u2', at: '2026-12-10T02:00:00Z', state: 'auto' });
-    const l = await store.requests();
-    expect(l.map((r) => r.id)).toEqual(['r2', 'r1']);
-    expect((await store.readRequest('r1'))!.state).toBe('wait');
   });
 });
