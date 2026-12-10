@@ -48,6 +48,8 @@ class FakeGraph {
   public fail: (op: string, key: string) => Error | undefined = () => undefined;
   public chats: { to: string; html: string }[] = [];
   public noUser = new Set<string>();
+  /** 로그인 계정과 메일 주소가 다른 분: 메일 → 계정 id */
+  public byMail = new Map<string, string>();
   public chatFail = new Set<string>();
   private key(folder: string, rel: string): string {
     return folder === F ? rel : `${folder}/${rel}`;
@@ -95,6 +97,12 @@ class FakeGraph {
     const m = (email || '').toLowerCase();
     if (this.noUser.has(m)) return undefined;
     return { id: `U:${m}`, displayName: m };
+  }
+  async call<T>(method: string, url: string): Promise<T> {
+    await tick();
+    const m = /mail eq '([^']*)'/.exec(decodeURIComponent(url));
+    const id = m ? this.byMail.get(m[1]) : undefined;
+    return { value: id ? [{ id }] : [] } as unknown as T;
   }
   async sendOneOnOne(_me: string, to: string, html: string): Promise<void> {
     await tick();
@@ -806,5 +814,13 @@ describe('담당자 요청: 3회차 검토', () => {
     const t = await open(g, T1);
     await t.mr.sendRequest(t.d, 'classChange', '');
     expect(g.chats[0].html).toContain('(t1)');
+  });
+  it('R78 로그인 계정과 메일 주소가 다른 관리자도 메일 주소로 찾아 알린다(이름으로는 찾지 않음)', async () => {
+    const g = fresh(OFF);
+    g.noUser.add('adm2@x');
+    g.byMail.set('adm2@x', 'U:real-adm2');
+    const t = await open(g, T1);
+    await t.mr.sendRequest(t.d, 'classChange', '');
+    expect(g.chats.map((c) => c.to).sort()).toEqual(['U:adm@x', 'U:real-adm2']);
   });
 });

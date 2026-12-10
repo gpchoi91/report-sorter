@@ -45,7 +45,7 @@ export function ManageTab({ ctx }: { ctx: ICtx }): React.ReactElement {
       </div>
     );
   const d = depts.find((x) => x.id === dept) || depts[0];
-  const items = ctx.list.filter((s) => s.t.deptId === d.id).sort((a, b) => b.t.no - a.t.no);
+  const items = ctx.list.filter((s) => s.t.deptId === d.id).sort((a, b) => b.t.year - a.t.year || b.t.no - a.t.no);
   const cur = items.find((s) => s.t.id === sel);
   const canHandover = ctx.admin || isDeptManager(ctx.settings, d.id, ctx.myEmail);
 
@@ -556,7 +556,7 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
                       )}
                       {canEdit && !at && !ex && (
                         <button type="button" className={styles.linkBtn} disabled={busy} onClick={() => setReasonFor({ row: r, kind: 'exempt' })} title="휴직·이미 이수 등으로 내지 않아도 되는 분">
-                          해당 없음으로
+                          해당 없음으로 표시
                         </button>
                       )}
                       {canEdit && ex && (

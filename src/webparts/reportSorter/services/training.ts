@@ -618,10 +618,11 @@ export class TrainingStore {
    */
   public async listOpen(year: number, cached: boolean = false): Promise<{ items: ITrainState[]; failed: number }> {
     const get = (y: number): Promise<{ items: ITrainState[]; failed: number }> => (cached ? this.listCached(y) : this.list(y));
-    const [a, b] = await Promise.all([get(year), get(year - 1).catch(() => ({ items: [] as ITrainState[], failed: 0 }))]);
+    // 지난 학년도는 몇 분 안에 읽은 것이 있으면 그대로(올해 화면을 새로 고칠 때마다 다시 읽지 않게). 못 읽으면 1건 실패로 센다
+    const [a, b] = await Promise.all([get(year), this.listCached(year - 1).catch(() => ({ items: [] as ITrainState[], failed: 1 }))]);
     const from = `${year}-03-01`;
     const carry = b.items.filter((x) => !x.t.closed && x.t.end >= from && !a.items.some((y) => y.t.id === x.t.id));
-    return { items: a.items.concat(carry), failed: a.failed };
+    return { items: a.items.concat(carry), failed: a.failed + (b.items.length ? 0 : b.failed) };
   }
 
   /** 이 학년도 연수 모두. failed = 읽지 못한 연수 수 */

@@ -78,7 +78,7 @@ export function DeptTab({ ctx, focusReq }: { ctx: ICtx; focusReq?: string }): Re
       )}
       <RequestPanel graph={ctx.graph} data={{ ...ctx.data, settings: ctx.settings }} config={ctx.config} appName={ctx.appName} appLink={ctx.appLink} onSettings={ctx.setSettings} groups={['training']} focusReq={focusReq} />
 
-      <h4 className={`${styles.mySetHead} ${styles.trSectionHead}`}>🗂️ 부서와 담당자</h4>
+      <h4 className={`${styles.mySetHead} ${styles.trSectionHead}`}>🗂️ 부서 목록</h4>
       <div className={styles.filterRow}>
         <TextField placeholder="새 부서 이름(예: 연구부)" value={name} maxLength={DEPT_MAX} onChange={(_, v) => setName(v || '')} disabled={busy} onKeyDown={(e) => e.key === 'Enter' && addDept(name)} />
         <PrimaryButton text="＋ 부서 만들기" disabled={busy || !name.trim()} onClick={() => addDept(name)} />

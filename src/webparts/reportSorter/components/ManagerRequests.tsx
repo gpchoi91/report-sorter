@@ -96,6 +96,13 @@ function useRequests(store: ManagerRequestStore, mine?: string[]): [IManagerRequ
 /** 요청한 분: 이름(계정 앞부분) — 같은 이름 선생님을 가리게 */
 const who = (r: IManagerRequest): string => `${r.by}(${r.byEmail.split('@')[0]})`;
 
+/** 받침에 따라 조사 고르기(한글이 아니면 뒤의 것) */
+function josa(word: string, withBatchim: string, without: string): string {
+  const c = word.trim().charCodeAt(word.trim().length - 1);
+  if (c >= 0xac00 && c <= 0xd7a3) return (c - 0xac00) % 28 ? withBatchim : without;
+  return without;
+}
+
 const STATE_TEXT: Record<IManagerRequest['state'], string> = { wait: '기다리는 중', ok: '허락', no: '거절', auto: '바로 허락', cancel: '거둠' };
 
 // ================================================================ 선생님: 담당자 요청 보내기
@@ -113,11 +120,12 @@ export function RequestSheet(p: IReqProps & { onClose: () => void }): React.Reac
   const roles = managerRoles(p.config, p.data.settings).filter((r) => groups.indexOf(r.group) >= 0);
   const cur = roles.find((r) => r.key === pick);
   const mine = (list || []).filter((r) => mails.indexOf(lower(r.byEmail)) >= 0).slice(0, 5);
-  const auto = cur ? requestAutoOn(p.data.settings, cur.group) : true;
+  // 관리자가 뺀 적이 있는 담당은 바로 허락하지 않는다(보내기와 같은 판정)
+  const auto = cur ? requestAutoOn(p.data.settings, cur.group) && !(list || []).some((x) => x.role === cur.key && !!x.removed) : true;
 
   const send = async (): Promise<void> => {
     if (!cur) return;
-    if (auto && !(await ask(`요청하면 바로 '${cur.short}'가 됩니다.\n• ${cur.desc}\n• 관리자에게는 알림이 갑니다.`, `${cur.short} 맡기`))) return;
+    if (auto && !(await ask(`요청하면 바로 '${cur.short}'${josa(cur.short, '이', '가')} 됩니다.\n• ${cur.desc}\n• 관리자에게는 알림이 갑니다.`, `${cur.short} 맡기`))) return;
     setBusy(true);
     setMsg(undefined);
     try {
@@ -145,7 +153,7 @@ export function RequestSheet(p: IReqProps & { onClose: () => void }): React.Reac
   };
 
   const quit = async (r: (typeof roles)[number]): Promise<void> => {
-    if (!(await ask(`'${r.short}'를 그만두시겠습니까?\n• 담당자 목록에서 빠지고 관리자에게 알림이 갑니다.`, '담당 그만두기'))) return;
+    if (!(await ask(`'${r.short}'${josa(r.short, '을', '를')} 그만두시겠습니까?\n• 담당자 목록에서 빠지고 관리자에게 알림이 갑니다.`, '담당 그만두기'))) return;
     setBusy(true);
     setMsg(undefined);
     try {
@@ -210,7 +218,7 @@ export function RequestSheet(p: IReqProps & { onClose: () => void }): React.Reac
                       onClick={() => setPick(r.key)}
                     >
                       {r.short}
-                      {have ? ' · 담당 중' : wait ? ' · 기다리는 중' : off ? ' · 준비 중' : ''}
+                      {have ? ' · 맡는 중' : wait ? ' · 기다리는 중' : off ? ' · 준비 중' : ''}
                     </button>
                   );
                 })}
@@ -219,7 +227,8 @@ export function RequestSheet(p: IReqProps & { onClose: () => void }): React.Reac
                 .filter((r) => hasRoleAny(r, mails))
                 .map((r) => (
                   <p key={r.key} className={styles.muted} style={{ margin: '4px 0' }}>
-                    {r.short} 담당 중{' '}
+                    {r.short}
+                    {josa(r.short, '을', '를')} 맡고 계십니다.{' '}
                     <button type="button" className={styles.linkBtn} disabled={busy} onClick={() => quit(r)}>
                       담당 그만두기
                     </button>

@@ -90,7 +90,8 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
           deptId,
           deptName: (dept as ITrainDept).name,
           no: nextNo(
-            ctx.list.map((x) => x.t),
+            // 지난 학년도에서 넘어와 함께 보이는 연수는 번호에 세지 않는다
+            ctx.list.filter((x) => x.t.year === ctx.year).map((x) => x.t),
             deptId
           ),
           title: title.trim(),
@@ -270,7 +271,7 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
               <div className={styles.muted}>
                 번호는 자동으로 붙습니다(다음:{' '}
                 {nextNo(
-                  ctx.list.map((x) => x.t),
+                  ctx.list.filter((x) => x.t.year === ctx.year).map((x) => x.t),
                   deptId
                 )}
                 번).

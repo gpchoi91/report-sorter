@@ -381,6 +381,15 @@ export function hasRoleAny(r: IRoleDef, mails: string[]): boolean {
   return mails.some((m) => hasRole(r, m));
 }
 
+/** 이메일로 계정 찾기: 로그인 계정(UPN)으로 못 찾으면 메일 주소로 한 번 더(이름으로는 찾지 않음) */
+async function userByMail(graph: Graph, email: string): Promise<{ id: string } | undefined> {
+  const u = await graph.findUser(email);
+  if (u) return u;
+  const m = lower(email).replace(/'/g, "''");
+  const r = await graph.call<{ value: { id: string }[] }>('GET', `/users?$filter=${encodeURIComponent(`mail eq '${m}'`)}&$select=id`);
+  return r && r.value && r.value.length === 1 ? r.value[0] : undefined;
+}
+
 /** 관리자들에게 채팅(나는 빼고, 이메일 있는 분만, 같은 분은 한 번). 못 보낸 이름 */
 async function chatAdmins(d: IReqDeps, settings: IAppSettings, html: string): Promise<{ sent: number; failed: string[] }> {
   const mine = myMails(d);
@@ -396,7 +405,7 @@ async function chatAdmins(d: IReqDeps, settings: IAppSettings, html: string): Pr
   for (const p of admins) {
     try {
       // 이메일로만 찾는다(지워진 계정을 이름으로 다시 찾으면 같은 이름 다른 분께 갈 수 있음)
-      const u = await d.graph.findUser(p.email);
+      const u = await userByMail(d.graph, p.email || '');
       if (!u) throw new Error('계정 없음');
       await d.graph.sendOneOnOne(d.data.me.id, u.id, html);
       sent++;
