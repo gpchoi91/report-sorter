@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { DefaultButton, IconButton, MessageBar, MessageBarType, SearchBox } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { IAppData } from '../services/config';
+import { IAppConfig, IAppData } from '../services/config';
+import { Graph } from '../services/graph';
+import { StudentExportButton } from './StudentExport';
 import {
   COMMON_BLOCK,
   ICourse,
@@ -44,6 +46,9 @@ function RollbookButton(props: { title: string; rows: IRollRow[] }): React.React
 
 interface IProps {
   data: IAppData;
+  /** 전체 재학생 정보 엑셀(1.74.0). 없으면 단추를 보이지 않음 */
+  graph?: Graph;
+  config?: IAppConfig;
 }
 
 type Tab = 'student' | 'class' | 'course' | 'grid' | 'status' | 'overview' | 'homeroom';
@@ -184,6 +189,7 @@ export function LookupView(props: IProps): React.ReactElement {
           </p>
         </div>
       </div>
+      {props.graph && props.config && <StudentExportButton data={data} graph={props.graph} config={props.config} />}
       <Guide id="lookup" />
 
       {(me.unknown || sharedCourses > 0) && (

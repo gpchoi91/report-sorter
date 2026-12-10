@@ -926,7 +926,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
         )}
         {data && feature && role === 'upload' && <UploadView data={data} graph={props.graph} config={props.config} appLink={props.appLink} />}
         {data && feature && role === 'homeroom' && <HomeroomView data={data} graph={props.graph} config={props.config} />}
-        {viewData && feature && role === 'lookup' && <LookupView data={viewData} />}
+        {viewData && feature && role === 'lookup' && <LookupView data={viewData} graph={props.graph} config={props.config} />}
         {data && feature && role === 'myclass' && (
           <MyClassView data={data} graph={props.graph} config={props.config} appName={APP_NAME} appLink={props.appLink} openArg={linkFeature === 'myclass' ? linkArg || undefined : undefined} />
         )}

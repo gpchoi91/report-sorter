@@ -2316,3 +2316,8 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 @media (pointer: coarse) {
   .askDoneBtn, .setukAskBox .linkBtn { min-height: 44px; padding: 0 10px; }
 }
+
+/* 1.74.0 수업·분반 조회 › 전체 재학생 정보 엑셀 받기 */
+.studentExport {
+  margin: 4px 0 8px;
+}
