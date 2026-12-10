@@ -102,6 +102,7 @@ export interface IFeatureInfo {
 
 import { PollView } from './PollView';
 import { NewYearTab } from './AdminNewYear';
+import { AdminAccounts } from './AdminAccounts';
 import { AdminAcademic } from './AdminAcademic';
 /** 선택 칸 글자가 잘리지 않게(줄바꿈) */
 const WRAP_DROPDOWN = {
@@ -1709,7 +1710,7 @@ function CheckTab(props: IProps): React.ReactElement {
  * (1.70.0 사용자: 우리 반 자료를 따로 두지 말고 새 학년도 바꾸기 안에)
  */
 function NewYearArea(props: IProps): React.ReactElement {
-  const [part, setPart] = React.useState<'year' | 'myclass'>('year');
+  const [part, setPart] = React.useState<'year' | 'myclass' | 'accounts'>('year');
   /** 학기 중 다시 올리기에서 '명단·수업·시간표 바꾸기'로 넘어온 학년도(1.73.0) */
   const [mid, setMid] = React.useState<number | undefined>();
   return (
@@ -1718,16 +1719,19 @@ function NewYearArea(props: IProps): React.ReactElement {
         <Segment
           items={[
             { key: 'year', text: '🗓️ 새 학년도 한 번에 바꾸기' },
-            { key: 'myclass', text: '🏫 학기 중 우리 반 자료 다시 올리기' }
+            { key: 'myclass', text: '🏫 학기 중 우리 반 자료 다시 올리기' },
+            { key: 'accounts', text: '👩‍🏫 선생님 계정(M365)' }
           ]}
           value={part}
           onChange={(k) => {
             setMid(undefined);
-            setPart(k as 'year' | 'myclass');
+            setPart(k as 'year' | 'myclass' | 'accounts');
           }}
         />
       </div>
-      {part === 'year' ? (
+      {part === 'accounts' ? (
+        <AdminAccounts data={props.data} graph={props.graph} />
+      ) : part === 'year' ? (
         <NewYearTab key={mid || 0} data={props.data} graph={props.graph} config={props.config} onSettings={props.onSettings} initialYear={mid} midYear={!!mid} />
       ) : (
         <AdminMyClass

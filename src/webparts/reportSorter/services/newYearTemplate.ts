@@ -233,7 +233,7 @@ export async function buildRefreshTemplate(kind: RefreshTemplateKind, year: numb
   );
 }
 
-async function writeTemplate(sheets: { name: string; rows: string[][]; headRow: number }[], grid: boolean, title: string, lines: string[], footer: string): Promise<ArrayBuffer> {
+export async function writeTemplate(sheets: { name: string; rows: string[][]; headRow: number }[], grid: boolean, title: string, lines: string[], footer: string): Promise<ArrayBuffer> {
   const ExcelJS = await loadExcelJS();
   const wb = new ExcelJS.Workbook();
   for (const s of sheets) {

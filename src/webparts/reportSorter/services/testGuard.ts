@@ -288,7 +288,7 @@ export class TestGuard {
     // Copilot 대화, 일정 비어 있는 시간 묻기 같은 '읽기용 POST'
     if (seg[0] === 'copilot' || /\/calendar\/getSchedule$/.test(path)) return pass;
 
-    // ---- 계정 비밀번호·관리 단위·역할(1.75.0): 테스트 주소에서는 실제로 바꾸지 않고 된 것처럼 ----
+    // ---- 계정 비밀번호·관리 단위·역할(1.76.0): 테스트 주소에서는 실제로 바꾸지 않고 된 것처럼 ----
     if (seg[0] === 'users' && seg.length === 2 && m === 'PATCH' && b.passwordProfile) {
       addLog('skipped', `학생 비밀번호 바꾸기(${decode(seg[1])})는 하지 않음`);
       return { kind: 'fake', value: undefined };
@@ -368,6 +368,13 @@ export class TestGuard {
       }
       return pass;
     }
+
+    // ---- 계정 정보(부서·직책·내선·사무실, 1.76.0): 내 계정만 실제로 바꾼다 ----
+    if (seg[0] === 'users' && seg.length === 2 && m === 'PATCH') {
+      if (await this.isMe(decode(seg[1] || ''))) return pass;
+      return this.block('다른 선생님 계정 정보');
+    }
+    if (seg[0] === 'me' && seg.length === 1 && m === 'PATCH') return pass;
 
     // ---- 파일 공유 초대: 실제 선생님께 초대(메일)가 가므로 하지 않는다 ----
     if (m === 'POST' && /\/invite$/.test(path)) {
