@@ -32,6 +32,8 @@ interface IProps {
   data: IAppData;
   appName: string;
   appLink?: string;
+  /** 보고서 올리기 안의 탭으로 열림(제목·소개 없이) */
+  embedded?: boolean;
 }
 
 interface ISent {
@@ -210,8 +212,8 @@ export function SurveyView(props: IProps): React.ReactElement {
 
   return (
     <div>
-      <FeatureTitle feature="survey" icon="📊" name="설문 결과 모으기" />
-      <FeatureIntro feature="survey" />
+      {!props.embedded && <FeatureTitle feature="survey" icon="📊" name="설문 결과 모으기" />}
+      {!props.embedded && <FeatureIntro feature="survey" />}
       <Guide id="survey" />
 
       {error && (

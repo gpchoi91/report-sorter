@@ -74,9 +74,9 @@ export const GUIDES: IGuideDef[] = [
       L('학생 시간표, 반별 수업, 이동반 명단을 찾으려면 **수업·분반 조회**를 고르세요.', 'all', 'lookup'),
       L('경건반·중식지도·정문지도 당번을 보거나 바꾸려면 **지도 당번**을 고르세요.', 'all', 'duty'),
       L('우리 반 시간표·학생 정보·수업 선생님을 보고 출결·학적 알림을 보내려면 **우리 반**을 고르세요(담임 선생님).', 'all', 'myclass'),
-      L('공문·안내를 돌리고 누가 확인했는지 보려면 **회람 확인**을 고르세요.', 'all', 'circular'),
+      L('공문·안내를 돌리고 누가 확인했는지 보려면 **선생님께 채팅 보내기**의 **회람 확인** 탭을 여세요.', 'all', 'circular'),
       L('과학실·컴퓨터실 같은 특별실을 쓰려면 **특별실 예약**을 고르세요.', 'all', 'rooms'),
-      L('Forms 설문 응답을 반별로 나눠 담임 선생님께 보내려면 **설문 결과 모으기**를 고르세요.', 'all', 'survey'),
+      L('Forms 설문 응답을 반별로 나눠 담임 선생님께 보내려면 **보고서 올리기**의 **설문 결과 모으기** 탭을 여세요.', 'all', 'survey'),
       L('부서에서 안내한 연수의 연수증을 내거나, 부서 연수 담당자로 제출 현황을 보려면 **연수증 제출**을 고르세요.', 'all', 'training'),
       L('수업 변경·학적변동·지도 당번·부서 연수 담당은 관리자가 지정합니다. 담당자끼리 인수인계도 할 수 있습니다. 맡으셨으면 관리자에게 말씀해 주세요. 지정되면 그 기능이 보입니다.'),
       L(
@@ -103,7 +103,8 @@ export const GUIDES: IGuideDef[] = [
       L('캡처한 그림을 입력 칸에 붙여 넣으면(Ctrl+V) Teams처럼 작은 그림으로 들어가고, 받는 선생님은 눌러서 크게 볼 수 있습니다.'),
       L('**📅**를 누르면 고른 선생님들과 Teams 모임을 예약하고(Outlook 초대가 감), **📊**를 누르면 투표를 만들어 보냅니다. 입력 칸에 써 둔 메시지(·파일)는 **함께 보내기**를 켜 두면 모임 안내·투표 바로 앞에 같이 갑니다. 투표 결과는 **투표** 탭에서 봅니다.'),
       L('보내기를 누르면 선생님마다 따로 1:1 채팅이 갑니다. 단체방은 생기지 않고 답장도 각자 1:1로 옵니다.'),
-      L("파일은 선생님 OneDrive의 'Microsoft Teams 채팅 파일' 폴더에 올라가고, 받는 선생님만 열 수 있게 공유됩니다.")
+      L("파일은 선생님 OneDrive의 'Microsoft Teams 채팅 파일' 폴더에 올라가고, 받는 선생님만 열 수 있게 공유됩니다."),
+      L('공문·안내를 돌리고 누가 확인했는지 보려면 위 **회람 확인** 탭을 여세요.', 'all', 'circular')
     ]
   },
   {
@@ -157,7 +158,8 @@ export const GUIDES: IGuideDef[] = [
       L("**활동명**은 담임 선생님이 보는 폴더 이름이 됩니다. 예: '과학 탐구 보고서', '1학기 독서 감상문'."),
       L('다른 반에 이미 올린 활동이면 목록에서 **같은 이름을 골라** 주세요. 이름이 조금이라도 다르면 폴더가 따로 생깁니다.'),
       L('**활동 설명·생기부 영역·비고**는 적지 않아도 됩니다. 적으면 담임 선생님께 가는 알림과 참여기록 엑셀에 함께 남습니다. ✨ Copilot 버튼으로 설명 초안을 받을 수도 있습니다.'),
-      L('여러 활동의 보고서를 한 번에 올리려면 아래 **+ 다른 활동 추가**를 누르세요. 활동마다 이름과 파일을 따로 넣습니다.')
+      L('여러 활동의 보고서를 한 번에 올리려면 아래 **+ 다른 활동 추가**를 누르세요. 활동마다 이름과 파일을 따로 넣습니다.'),
+      L('Forms 설문 응답을 반별로 나눠 담임 선생님께 보내려면 위 **설문 결과 모으기** 탭을 여세요.', 'all', 'survey')
     ]
   },
   {
@@ -474,6 +476,8 @@ export interface ITabDef {
   name: string;
   /** 설명 고치기에서 보여 줄 참고(누구에게 보이는지) */
   note?: string;
+  /** 나중에 더한 탭: 관리자가 저장한 순서에 없으면 이 탭 바로 뒤에 넣는다 */
+  after?: string;
 }
 
 /** 기능마다 탭 기본 이름·순서. 화면 코드는 key로 탭을 찾으므로 key는 바꾸면 안 된다 */
@@ -481,11 +485,13 @@ export const FEATURE_TABS: { [feature: string]: ITabDef[] } = {
   chat: [
     { key: 'bulk', name: '여러 선생님께 보내기' },
     { key: 'direct', name: '1:1 대화' },
+    { key: 'circular', name: '회람 확인', note: '관리 › 기능 켜기·끄기의 회람 확인을 따라 보임', after: 'direct' },
     { key: 'poll', name: '투표', note: '받은 투표·내가 만든 투표' }
   ],
   upload: [
     { key: 'upload', name: '보고서 올리기' },
-    { key: 'history', name: '내가 올린 기록', note: '뒤에 (건수)가 붙음' }
+    { key: 'history', name: '내가 올린 기록', note: '뒤에 (건수)가 붙음' },
+    { key: 'survey', name: '설문 결과 모으기', note: '관리 › 기능 켜기·끄기의 설문 결과 모으기를 따라 보임' }
   ],
   homeroom: [
     { key: 'list', name: '활동별 보고서' },
@@ -572,7 +578,13 @@ export function featureTabs(feature: string, texts?: ITexts): { key: string; nam
   const defs = FEATURE_TABS[feature] || [];
   const t = (texts && texts.tabs && texts.tabs[feature]) || {};
   const order = (t.order || []).filter((k, i, a) => defs.some((d) => d.key === k) && a.indexOf(k) === i);
-  const keys = [...order, ...defs.map((d) => d.key).filter((k) => order.indexOf(k) < 0)];
+  // 저장한 순서에 없는 탭은 뒤에 붙인다. 나중에 더한 탭(after)은 정해 둔 탭 바로 뒤에(예: 회람 확인은 1:1 대화 뒤)
+  const keys = order.slice();
+  defs.forEach((d) => {
+    if (keys.indexOf(d.key) >= 0) return;
+    const at = d.after ? keys.indexOf(d.after) : -1;
+    keys.splice(at < 0 ? keys.length : at + 1, 0, d.key);
+  });
   return keys.map((k) => {
     const d = defs.find((x) => x.key === k)!;
     const n = t.names && t.names[k];

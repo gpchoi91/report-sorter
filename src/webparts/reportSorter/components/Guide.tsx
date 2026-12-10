@@ -114,6 +114,13 @@ export function Guide({ id, manager, title, children }: IGuideProps): React.Reac
   );
 }
 
+/** 관리자가 바꾼 이름까지 반영한 탭 이름 */
+export function useTabName(feature: string, key: string): string {
+  const ctx = React.useContext(GuideContext);
+  const t = featureTabs(feature, ctx.texts).find((x) => x.key === key);
+  return t ? t.name : key;
+}
+
 /** 처음 열릴 탭(관리자가 정한 순서에서 보이는 탭 중 맨 앞) */
 export function useFirstTab(feature: string, show?: { [key: string]: boolean }): string {
   const ctx = React.useContext(GuideContext);

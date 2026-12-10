@@ -22,11 +22,11 @@ import { MyClassView } from './MyClassView';
 import { LookupView } from './LookupView';
 import { SendChatView } from './SendChatView';
 import { pollIdFromArg } from '../services/poll';
+import { isSub, parentOf, subTabState } from '../services/subFeatures';
 import { ScheduleView } from './ScheduleView';
 import { ClassChangeView } from './ClassChangeView';
 import { EnrollmentView } from './EnrollmentView';
 import { DutyView } from './DutyView';
-import { CircularView } from './CircularView';
 import { TrainingView } from './TrainingView';
 import { RoomsView } from './RoomsView';
 import { TodayCard, TODAY_BOXES } from './TodayCard';
@@ -34,7 +34,6 @@ import { SetukAskBox } from './SetukAskBox';
 import { Sheet } from './Sheet';
 import { useDragSort } from './DragSort';
 import { cleanKeys, homeOrder, nextMyOrder, tileSizeOf } from '../services/homeTiles';
-import { SurveyView } from './SurveyView';
 import { FeedbackButton } from './Feedback';
 import { LOGO_URI } from './logo';
 import { tileVars } from './tint';
@@ -281,16 +280,20 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     linkFeature && linkFeature !== 'today' && !FEATURES.some((f) => f.key === linkFeature) ? '링크의 기능을 찾지 못해 처음 화면을 열었습니다.' : undefined
   );
   const [role, setRole] = React.useState<Role | undefined>(() => {
-    // 채널 알림의 바로가기로 열면 그 기능으로 바로 간다
+    // 채널 알림의 바로가기로 열면 그 기능으로 바로 간다(탭으로 옮긴 기능은 부모 기능으로)
+    if (linkFeature && isSub(linkFeature)) return parentOf(linkFeature) as Role;
     if (linkFeature && FEATURES.some((f) => f.key === linkFeature)) return linkFeature as Role;
     // 'today' = 처음 화면의 오늘 한눈에
     if (linkFeature === 'today') return undefined;
     try {
-      return (sessionStorage.getItem(ROLE_KEY) as Role) || undefined;
+      const saved = sessionStorage.getItem(ROLE_KEY) || '';
+      return (parentOf(saved) as Role) || undefined;
     } catch {
       return undefined;
     }
   });
+  /** 부모 기능 안에서 처음 열 탭(바로가기·관리 화면 '열기 →'로 탭으로 옮긴 기능을 열 때). n = 같은 탭을 다시 열 때도 바뀌게 */
+  const [subTab, setSubTab] = React.useState<{ key: string; n: number } | undefined>(() => (linkFeature && isSub(linkFeature) ? { key: linkFeature, n: 0 } : undefined));
 
   const load = React.useCallback(() => {
     setError(undefined);
@@ -388,8 +391,12 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     userSet('myHiddenTiles', next);
   };
 
-  const choose = (r: Role | undefined): void => {
+  const choose = (pick: Role | undefined): void => {
     setArrangingRaw(false);
+    // 탭으로 옮긴 기능은 부모 기능의 그 탭으로
+    const sub = pick && isSub(pick) ? pick : undefined;
+    setSubTab(sub ? { key: sub, n: Date.now() } : undefined);
+    const r = sub ? (parentOf(sub) as Role) : pick;
     setRole(r);
     try {
       if (r) sessionStorage.setItem(ROLE_KEY, r);
@@ -467,7 +474,9 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     if (!t) return title === f.title ? f : { ...f, title };
     return { ...f, title, who: t.who !== undefined ? t.who : f.who, desc: t.desc !== undefined ? t.desc : f.desc };
   };
-  const ordered = [...orderFeatures(FEATURES.filter((f) => f.key !== 'admin'), data && data.settings.featureOrder), ...FEATURES.filter((f) => f.key === 'admin')].map(withText);
+  const ordered = [...orderFeatures(FEATURES.filter((f) => f.key !== 'admin' && !isSub(f.key)), data && data.settings.featureOrder), ...FEATURES.filter((f) => f.key === 'admin')].map(withText);
+  /** 탭으로 옮긴 기능의 상태: open = 탭이 보이고 씀, paused = 탭에 '점검 중' 안내, hidden = 탭 없음 */
+  const subState = (key: string): { state: 'open' | 'paused' | 'hidden'; note?: string } => (data ? subTabState(featureState(data.settings, key), admin) : { state: 'hidden' });
   // 처음 화면은 관리자 순서 위에 내 순서를 얹는다(⚙️ 관리는 늘 끝)
   const features = homeOrder(ordered, myOrder).filter((f) => tileState(f) !== 'hidden');
   const myList = features.filter((f) => f.key !== 'admin');
@@ -535,7 +544,9 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
       // 맨 위 안내로 충분
     } else if (f && role !== 'admin') {
       const st = featureState(data.settings, role);
-      const name = withText(f).title;
+      // 탭으로 옮긴 기능(회람 확인 등)의 바로가기로 왔으면 그 이름도 함께
+      const sf = subTab && parentOf(subTab.key) === role ? FEATURES.find((x) => x.key === subTab.key) : undefined;
+      const name = sf ? `${sf.title}(${withText(f).title} 안)` : withText(f).title;
       setLinkNote(
         st.mode === 'managers'
           ? `‘${name}’은(는) 담당 선생님만 쓰는 기능이라 열 수 없습니다. 담당을 맡으셨으면 관리자에게 담당자로 지정해 달라고 말씀해 주세요.`
@@ -546,12 +557,31 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     } else if (role === 'admin') setLinkNote('관리 화면은 관리자만 열 수 있습니다.');
     choose(undefined);
   }, [data, role, feature, school.status]);
+  // 바로가기로 연 탭이 숨김이면 부모 기능 첫 탭 대신 처음 화면에서 알린다
+  React.useEffect(() => {
+    if (!(data && feature && subTab && feature.key === parentOf(subTab.key))) return;
+    // 한 번만 판단(그 뒤 설정이 바뀌어 탭이 숨겨지면 기능 안에서 첫 탭으로 돌아감)
+    if (subState(subTab.key).state !== 'hidden') {
+      setSubTab(undefined);
+      return;
+    }
+    const sf = FEATURES.find((x) => x.key === subTab.key);
+    setLinkNote(`‘${sf ? sf.title : subTab.key}’은(는) 지금 열 수 없는 기능입니다.`);
+    choose(undefined);
+  }, [data, feature, subTab]);
 
   const guideCtx = {
     texts: data && data.settings.texts,
     admin,
     // 처음 화면 안내에서는 내 설정에서 끈 기능의 설명도 뺀다(기능 안 안내는 그대로)
-    visible: (key: string): boolean => features.some((f) => f.key === key) && (!!role || myHidden.indexOf(key) < 0),
+    visible: (key: string): boolean => {
+      // 탭으로 옮긴 기능: 그 탭이 보이고 부모 기능 타일이 보일 때
+      if (isSub(key)) {
+        const par = parentOf(key);
+        return subState(key).state !== 'hidden' && features.some((f) => f.key === par) && (!!role || myHidden.indexOf(par) < 0);
+      }
+      return features.some((f) => f.key === key) && (!!role || myHidden.indexOf(key) < 0);
+    },
     link: (key: string): string | undefined => (FEATURES.some((f) => f.key === key) ? featureLink(props.appLink, key) : undefined),
     color: (key: string): string | undefined => {
       const f = FEATURES.find((x) => x.key === key);
@@ -559,7 +589,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     }
   };
   /** 명단 엑셀이 있어야 하는 기능 */
-  const needsRoster = role === 'upload' || role === 'homeroom' || role === 'survey' || role === 'lookup' || role === 'myclass';
+  const needsRoster = role === 'upload' || role === 'homeroom' || role === 'lookup' || role === 'myclass';
 
   return (
     <ThemeProvider theme={props.isDarkTheme ? darkTheme : lightTheme} style={{ background: 'transparent' }}>
@@ -917,23 +947,44 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             appName={APP_NAME}
             appLink={props.appLink}
             features={ordered.filter((f) => f.key !== 'admin').map((f) => ({ key: f.key, icon: f.icon, title: f.title, who: f.who, desc: f.desc, color: f.color, managed: f.key === 'classChange' || f.key === 'duty' || f.key === 'training' }))}
+            subFeatures={FEATURES.filter((f) => isSub(f.key)).map((f) => ({ key: f.key, icon: f.icon, title: f.title, parent: FEATURE_TITLES[parentOf(f.key)], parentKey: parentOf(f.key) }))}
             tileDefaults={TILE_DEFAULTS}
             nameDefaults={FEATURE_TITLES}
-            defaultOrder={FEATURES.filter((f) => f.key !== 'admin').map((f) => f.key)}
-            onOpen={(key) => adminCanOpen(key) && choose(key as Role)}
+            defaultOrder={FEATURES.filter((f) => f.key !== 'admin' && !isSub(f.key)).map((f) => f.key)}
+            onOpen={(key) => (adminCanOpen(key) || (isSub(key) && subState(key).state === 'open')) && choose(key as Role)}
             canOpen={canUse}
-            onOpenFeature={(key) => canUse(key) && choose(key as Role)}
+            onOpenFeature={(key) => (isSub(key) ? subState(key).state === 'open' : canUse(key)) && choose(key as Role)}
             onSettings={(settings) => setData((d) => (d ? { ...d, settings } : d))}
           />
         )}
-        {data && feature && role === 'upload' && <UploadView data={data} graph={props.graph} config={props.config} appLink={props.appLink} />}
+        {data && feature && role === 'upload' && (
+          <UploadView
+            data={data}
+            graph={props.graph}
+            config={props.config}
+            appLink={props.appLink}
+            appName={APP_NAME}
+            survey={subState('survey')}
+            openTab={subTab && subTab.key === 'survey' ? subTab : undefined}
+          />
+        )}
         {data && feature && role === 'homeroom' && <HomeroomView data={data} graph={props.graph} config={props.config} />}
         {viewData && feature && role === 'lookup' && <LookupView data={viewData} graph={props.graph} config={props.config} />}
         {data && feature && role === 'myclass' && (
           <MyClassView data={data} graph={props.graph} config={props.config} appName={APP_NAME} appLink={props.appLink} openArg={linkFeature === 'myclass' ? linkArg || undefined : undefined} />
         )}
         {data && feature && role === 'chat' && (
-          <SendChatView data={data} graph={props.graph} config={props.config} appLink={props.appLink} openPoll={linkFeature === 'chat' ? pollIdFromArg(linkArg) : undefined} />
+          <SendChatView
+            data={data}
+            graph={props.graph}
+            config={props.config}
+            appLink={props.appLink}
+            openPoll={linkFeature === 'chat' ? pollIdFromArg(linkArg) : undefined}
+            appName={APP_NAME}
+            circular={subState('circular')}
+            openTab={subTab && subTab.key === 'circular' ? subTab : undefined}
+            openCircular={linkFeature === 'circular' ? linkArg || undefined : undefined}
+          />
         )}
         {data && feature && role === 'classChange' && (
           <ClassChangeView
@@ -956,16 +1007,6 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
           />
         )}
         {viewData && feature && role === 'schedule' && <ScheduleView data={viewData} graph={props.graph} config={props.config} />}
-        {data && feature && role === 'circular' && (
-          <CircularView
-            data={data}
-            graph={props.graph}
-            config={props.config}
-            appName={APP_NAME}
-            appLink={props.appLink}
-            openId={linkFeature === 'circular' ? linkArg || undefined : undefined}
-          />
-        )}
         {data && feature && role === 'training' && (
           <TrainingView
             data={data}
@@ -977,7 +1018,6 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             onSettings={(settings) => setData((d) => (d ? { ...d, settings } : d))}
           />
         )}
-        {data && feature && role === 'survey' && <SurveyView data={data} graph={props.graph} config={props.config} appName={APP_NAME} appLink={props.appLink} />}
         {data && feature && role === 'rooms' && (
           <RoomsView data={data} graph={props.graph} config={props.config} appName={APP_NAME} appLink={props.appLink} onSettings={(settings) => setData((d) => (d ? { ...d, settings } : d))} />
         )}

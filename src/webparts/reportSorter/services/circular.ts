@@ -236,7 +236,7 @@ export function circularHtml(o: { c: ICircular; name?: string; appName: string; 
     `<p>${ask}${due}</p>`,
     body ? `<blockquote>${body}</blockquote>` : '',
     files ? `<p>${files}</p>` : '',
-    o.link ? `<p><a href="${esc(o.link)}">👉 회람 열고 확인하기</a></p>` : '<p>앱의 <b>회람 확인</b>에서 확인을 눌러 주세요.</p>',
+    o.link ? `<p><a href="${esc(o.link)}">👉 회람 열고 확인하기</a></p>` : '<p>앱의 <b>선생님께 채팅 보내기 › 회람 확인</b>에서 확인을 눌러 주세요.</p>',
     `<p style="color:#888;font-size:12px">이 메시지는 ${esc(o.appName)}에서 자동으로 보냈습니다. 답장 대신 앱에서 확인을 눌러 주세요.</p>`
   ].join('');
 }
