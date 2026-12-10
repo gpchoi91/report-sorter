@@ -167,6 +167,10 @@ export const YEAR_STEPS: IYearStep[] = [
     where: '연수증 제출 › ⚙️ 부서·담당자',
     feature: 'training',
     featureTab: 'depts',
+    cautions: [
+      '3월 1일부터 연수증 제출 화면은 새 학년도 연수로 시작합니다. 지난 학년도 연수는 화면 위 학년도 고르기에서 봅니다.',
+      '마감하지 않은 지난 학년도 연수(2월 마감 등)는 새 학년도에도 계속 내고 확인할 수 있습니다. 다 받았으면 담당자에게 마감해 달라고 알립니다.'
+    ],
     optional: true
   },
   {
