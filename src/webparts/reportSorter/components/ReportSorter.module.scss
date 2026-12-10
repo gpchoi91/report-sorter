@@ -2322,6 +2322,7 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   margin: 4px 0 8px;
 }
 
+/* 1.76 새 학년도 체크리스트 */
 .ylTop { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 10px 0 12px; }
 .ylProgress { flex: 1 1 240px; min-width: 200px; }
 .ylBar { height: 8px; border-radius: 999px; background: var(--rs-sub); border: 1px solid var(--rs-border); overflow: hidden; margin-top: 4px; max-width: 420px; }
@@ -2338,7 +2339,7 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .ylMeta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; font-size: 12px; }
 .ylNote { white-space: pre-wrap; background: var(--rs-sub); border-radius: 6px; padding: 4px 8px; }
 .ylNoteEdit { max-width: 560px; }
-=======
+
 /* 1.75.0 우리 반 › 계정 비밀번호: 학생 고르기 칸(이름이 잘리지 않게 넉넉한 칸) */
 .pwGrid {
   display: grid;
@@ -2346,5 +2347,3 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   gap: 6px 12px;
   margin: 6px 0;
 }
-
-// ======================= 1.76 새 학년도 체크리스트 ================
