@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { DigestButton } from './DigestButton';
-import { userGet, userSet } from '../services/store';
+import { userCanSave, userGet, userSet } from '../services/store';
 import { featureLink } from '../services/enrollment';
 import { dailyDigestRefresh } from '../services/todayDigest';
 import { dailyPoolSync } from '../services/dutyPoolSync';
@@ -197,7 +197,7 @@ const lightTheme: Theme = createTheme({
   palette: { themePrimary: '#5b5fc7', themeDarkAlt: '#4f52b2', themeDark: '#444791', themeLighterAlt: '#f7f7fd', themeLighter: '#eef0fc' },
   effects: { roundedCorner2: '8px', roundedCorner4: '10px', roundedCorner6: '12px' }
 });
-export /** 휴대폰처럼 좁은 화면 */
+/** 휴대폰처럼 좁은 화면 */
 const narrowScreen = (): boolean => {
   try {
     return typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia('(max-width: 600px)').matches;
@@ -206,7 +206,7 @@ const narrowScreen = (): boolean => {
   }
 };
 
-const ROLE_KEY = 'reportSorter.role';
+export const ROLE_KEY = 'reportSorter.role';
 
 /** 한 기능 화면에서 예상 못 한 오류가 나도 앱 전체가 하얗게 멈추지 않게 */
 class ViewBoundary extends React.Component<{ onHome: () => void; children?: React.ReactNode }, { error?: string }> {
@@ -319,8 +319,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const tileDs = useDragSort();
   React.useEffect(() => {
     if (!data) return;
-    const sz = userGet('tileSize');
-    // 고른 적 없으면 휴대폰은 이름만, PC는 설명까지
+    // 휴대폰과 PC는 따로 기억한다. 고른 적 없으면 휴대폰은 이름만, PC는 설명까지
+    const sz = userGet(narrowScreen() ? 'tileSizePhone' : 'tileSize');
     setTileSize(sz === 'small' || sz === 'large' ? sz : narrowScreen() ? 'small' : 'large');
     const mo = userGet('myTileOrder');
     setMyOrder(Array.isArray(mo) ? mo.filter((k): k is string => typeof k === 'string') : []);
@@ -334,7 +334,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   };
   const changeSize = (v: 'small' | 'large'): void => {
     setTileSize(v);
-    userSet('tileSize', v);
+    userSet(narrowScreen() ? 'tileSizePhone' : 'tileSize', v);
   };
   const saveMyOrder = (next: string[]): void => {
     setMyOrder(next);
@@ -431,10 +431,13 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   React.useEffect(() => {
     if (!arranging) return undefined;
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape' && !e.defaultPrevented) setArrangingRaw(false);
+      // 내 설정·메뉴 같은 창이 열려 있으면 그 창만 닫히게 둔다
+      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('[role="dialog"], .ms-Layer')) return;
+      setArrangingRaw(false);
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    // 창(Sheet)의 Esc보다 먼저 보고 판단(창이 닫힌 뒤에 보면 열려 있었는지 모름)
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [arranging]);
   const feature = ordered.find((f) => f.key === role && (tileState(f) === 'open' || adminCanOpen(f.key)));
   // 설정 파일을 손으로 고쳐 text가 글자가 아니어도 화면이 멈추지 않게
@@ -662,16 +665,16 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               (arranging ? (
                 <div className={styles.arrangeBar}>
                   <span>
-                    ↕ 타일을 끌어서 원하는 자리에 놓으세요 · <b>나에게만</b> 적용
-                    <span className={styles.arrangeKbd}> · 키보드: 타일로 이동한 뒤 화살표 키</span>
-                    {settingsUnavailable() && <span className={styles.arrangeWarn}> · 지금은 설정을 저장할 수 없어 이 창에서만 유지됩니다</span>}
+                    ↕ <span className={styles.arrangeLong}>타일을 </span>끌어서 옮기기 · <b>나에게만</b>
+                    <span className={styles.arrangeKbd}> · 키보드: 타일로 이동한 뒤 화살표 키, Esc는 완료</span>
+                    {(settingsUnavailable() || !userCanSave()) && <span className={styles.arrangeWarn}> · 지금은 설정을 저장할 수 없어 이 창에서만 유지됩니다</span>}
                   </span>
                   <span className={styles.srOnly} role="status" aria-live="polite">
                     {arrangeSay}
                   </span>
                   <span className={styles.arrangeBtns}>
                     {myOrder.length > 0 && (
-                      <button type="button" className={styles.folderBtn} onClick={() => saveMyOrder([])}>
+                      <button type="button" className={`${styles.folderBtn} ${styles.arrangeLong}`} onClick={() => saveMyOrder([])}>
                         학교 기본 순서로
                       </button>
                     )}
@@ -799,7 +802,9 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             </div>
             {tileSize === 'small' && !arranging && (
               <p className={`${styles.muted} ${styles.smallSoon}`}>
-                🧩 다음 기능 업데이트: {soon.next} · 👤 관리자: {effectiveAdmins(props.config, data.settings).map((p) => `${p.name} 선생님`).join(', ')} · 오류나 바라는 점은 오른쪽 위 📮 버튼으로
+                <span>🧩 다음 기능 업데이트: {soon.next}</span>
+                <span>👤 관리자: {effectiveAdmins(props.config, data.settings).map((p) => `${p.name} 선생님`).join(', ')}</span>
+                <span>오류나 바라는 점은 오른쪽 위 📮 버튼으로</span>
               </p>
             )}
             <div style={{ marginTop: 16 }}>

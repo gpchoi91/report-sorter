@@ -58,6 +58,8 @@ export interface IUserData {
   myHiddenTiles?: string[];
   /** 처음 화면 타일 크기: small = 이름만, large = 설명까지(고른 적 없으면 휴대폰 이름만·PC 설명까지) */
   tileSize?: 'small' | 'large';
+  /** 휴대폰(좁은 화면)에서의 타일 크기(PC와 따로) */
+  tileSizePhone?: 'small' | 'large';
   /** 내가 끌어서 정한 처음 화면 타일 순서(관리자 순서 위에 얹음, 없는 기능은 관리자 순서대로 뒤에) */
   myTileOrder?: string[];
   /** 1:1 대화에서 저장한 메시지(최근 것이 앞) */
@@ -145,6 +147,11 @@ export async function flushUserData(): Promise<void> {
 }
 
 /** 설정 위치가 확실하지 않을 때: 이번에는 개인 설정을 저장하지 않는다(화면에서 바꾼 것은 이 창에서만 유지) */
+/** 개인 설정을 파일에 저장할 수 있는지(못 읽었거나 저장을 멈췄으면 false: 이 창에서만 유지) */
+export function userCanSave(): boolean {
+  return !!saver;
+}
+
 export function stopUserSave(): void {
   saver = undefined;
   if (timer) clearTimeout(timer);
