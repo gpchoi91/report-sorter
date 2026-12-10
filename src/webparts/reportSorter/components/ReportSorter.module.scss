@@ -2311,3 +2311,8 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   .linkBtn { min-height: 32px; }
 }
 .dark .trLegend span.trLgOk { color: #d7f5e2; background: #245c3a; }
+.askDoneBtn { border-color: var(--rs-accent); }
+.askUndoBtn { display: block; margin-top: 2px; }
+@media (pointer: coarse) {
+  .askDoneBtn, .setukAskBox .linkBtn { min-height: 44px; padding: 0 10px; }
+}

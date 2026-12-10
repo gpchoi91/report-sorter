@@ -566,3 +566,25 @@ describe('검토 1회차 보강: 학년도·주소 둘·반 확인·다시 보�
     expect(src).toMatch(/\.mine\(\[email, alt\], currentSchoolYear\(\)\)/);
   });
 });
+
+describe('검토 2회차 보강', () => {
+  it('앞 학년도 부탁 중 아직 안 쓴 것은 새 학년도에도 받은 분에게 보임, 쓴 것은 안 보임', async () => {
+    const f = fake();
+    await f.store.create([A({ id: '20270220-090000-20105-aaaa' }), A({ id: '20270221-090000-20106-bbbb', student: { id: '20106', name: '이' } })]);
+    await f.store.markDone('20270221-090000-20106-bbbb', KOR);
+    expect((await f.store.mine('kor@s.kr', 2027)).items.map((x) => x.id)).toEqual(['20270220-090000-20105-aaaa']);
+    expect((await f.store.mine('kor@s.kr', 2028)).items).toEqual([]);
+  });
+  it('같은 이름 선생님께 가는 채팅에는 작성했어요 안내를 넣지 않음', () => {
+    const r = { name: '국어쌤', email: 'kor@s.kr', items: [{ id: '20105', name: '김철수', date: '2026-12-15', kind: '전학' as const, periods: [{ subject: '국어' }] }] };
+    const h = attendHtml(r, { by: '2학년 1반', appName: '앱', setukDue: '2026-12-17', doneLink: 'https://x', noDoneHint: true });
+    expect(h).toContain('세특 작성 부탁');
+    expect(h).not.toContain('작성했어요');
+  });
+  it('알림 화면: 기존 부탁을 못 읽으면 기록을 미루고, 기록만 다시 남기기 단추', () => {
+    const src = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/MyClassNotify.tsx'), 'utf8');
+    expect(src).toMatch(/return \{ warn: notes\.join\(' '\), saved: 0, retry: true \}/);
+    expect(src).toMatch(/🔁 기록만 다시 남기기/);
+    expect(src).toMatch(/noDoneHint: t\.shared > 0/);
+  });
+});

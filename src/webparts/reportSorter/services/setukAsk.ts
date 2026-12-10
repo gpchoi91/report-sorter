@@ -298,7 +298,9 @@ export class SetukAskStore {
     if (!mes.length) return { items: [], failed: 0 };
     const all = await this.files();
     const who = (id: string): string | undefined => mes.find((e) => !!all[id].recv[e]);
-    const ids = Object.keys(all).filter((id) => !!who(id) && !!all[id].main && (year === undefined || askYear(id) === year));
+    // 그 학년도 부탁 + 앞 학년도(2월에 보내 3월에 마감 등)의 아직 안 쓴 부탁
+    const yr = (id: string): boolean => year === undefined || askYear(id) === year || (askYear(id) === year - 1 && !all[id].done[who(id)!]);
+    const ids = Object.keys(all).filter((id) => !!who(id) && !!all[id].main && yr(id));
     let failed = 0;
     const got = await pool(ids, 6, async (id) => {
       const g = all[id];

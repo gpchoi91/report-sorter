@@ -20,7 +20,6 @@ export function SetukAskBox(props: { graph: Graph; data: IAppData; myName: strin
   const [msg, setMsg] = React.useState<string | undefined>();
   // 이번에 화면에서 누른 것(목록에서 바로 사라지지 않고 '되돌리기'를 보여 줌)
   const [touched, setTouched] = React.useState<string[]>([]);
-  const [n, setN] = React.useState(0);
   React.useEffect(() => {
     let alive = true;
     setErr(undefined);
@@ -31,7 +30,7 @@ export function SetukAskBox(props: { graph: Graph; data: IAppData; myName: strin
     return () => {
       alive = false;
     };
-  }, [graph, data.settingsLoc, email, alt, n]);
+  }, [graph, data.settingsLoc, email, alt]);
   // 읽기에 실패하면 칸을 그리지 않는다(부탁이 없는 대부분의 선생님에게 오류가 보이지 않게). 다음에 처음 화면을 열 때 다시 읽음
   if (err) return null;
   if (!items) return null;
@@ -82,8 +81,8 @@ export function SetukAskBox(props: { graph: Graph; data: IAppData; myName: strin
               </span>
               {x.doneAt ? (
                 <span className={styles.subLine}>
-                  ✅ 담임 선생님께 작성했다고 알렸습니다.{' '}
-                  <button type="button" className={styles.linkBtn} disabled={!!busy} onClick={() => toggle(x)}>
+                  ✅ 담임 선생님께 작성했다고 알렸습니다.
+                  <button type="button" className={`${styles.linkBtn} ${styles.askUndoBtn}`} disabled={!!busy} onClick={() => toggle(x)}>
                     {busy === x.id ? '되돌리는 중...' : '되돌리기'}
                   </button>
                 </span>
