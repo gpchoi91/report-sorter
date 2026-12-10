@@ -56,6 +56,10 @@ export interface IUserData {
   todayHidden?: string[];
   /** 처음 화면에서 내가 닫아 둔 기능 타일 */
   myHiddenTiles?: string[];
+  /** 처음 화면 타일 크기: small = 이름만, 없거나 large = 설명까지 */
+  tileSize?: 'small' | 'large';
+  /** 내가 끌어서 정한 처음 화면 타일 순서(관리자 순서 위에 얹음, 없는 기능은 관리자 순서대로 뒤에) */
+  myTileOrder?: string[];
   /** 1:1 대화에서 저장한 메시지(최근 것이 앞) */
   savedMsgs?: ISavedMsg[];
 }

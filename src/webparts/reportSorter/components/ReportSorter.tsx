@@ -28,6 +28,7 @@ import { CircularView } from './CircularView';
 import { RoomsView } from './RoomsView';
 import { TodayCard, TODAY_BOXES } from './TodayCard';
 import { Sheet } from './Sheet';
+import { reorder, useDragSort } from './DragSort';
 import { SurveyView } from './SurveyView';
 import { FeedbackButton } from './Feedback';
 import { LOGO_URI } from './logo';
@@ -292,8 +293,15 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const [myHidden, setMyHidden] = React.useState<string[]>([]);
   const [todayHidden, setTodayHidden] = React.useState<string[]>([]);
   const [mySettings, setMySettings] = React.useState(false);
+  const [tileSize, setTileSize] = React.useState<'small' | 'large'>('large');
+  const [myOrder, setMyOrder] = React.useState<string[]>([]);
+  const tileDs = useDragSort();
   React.useEffect(() => {
     if (!data) return;
+    const sz = userGet('tileSize');
+    setTileSize(sz === 'small' ? 'small' : 'large');
+    const mo = userGet('myTileOrder');
+    setMyOrder(Array.isArray(mo) ? mo.filter((k): k is string => typeof k === 'string') : []);
     setMyHidden(userGet('myHiddenTiles') || []);
     setTodayHidden(userGet('todayHidden') || []);
   }, [data]);
@@ -301,6 +309,14 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     const next = todayHidden.indexOf(k) >= 0 ? todayHidden.filter((x) => x !== k) : todayHidden.concat(k);
     setTodayHidden(next);
     userSet('todayHidden', next);
+  };
+  const changeSize = (v: 'small' | 'large'): void => {
+    setTileSize(v);
+    userSet('tileSize', v === 'small' ? 'small' : undefined);
+  };
+  const saveMyOrder = (next: string[]): void => {
+    setMyOrder(next);
+    userSet('myTileOrder', next.length ? next : undefined);
   };
   const toggleTile = (k: string): void => {
     const next = myHidden.indexOf(k) >= 0 ? myHidden.filter((x) => x !== k) : myHidden.concat(k);
@@ -373,7 +389,10 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     return { ...f, title, who: t.who !== undefined ? t.who : f.who, desc: t.desc !== undefined ? t.desc : f.desc };
   };
   const ordered = [...orderFeatures(FEATURES.filter((f) => f.key !== 'admin'), data && data.settings.featureOrder), ...FEATURES.filter((f) => f.key === 'admin')].map(withText);
-  const features = ordered.filter((f) => tileState(f) !== 'hidden');
+  // 처음 화면은 관리자 순서 위에 내 순서를 얹는다(⚙️ 관리는 늘 끝)
+  const features = [...orderFeatures(ordered.filter((f) => f.key !== 'admin'), myOrder), ...ordered.filter((f) => f.key === 'admin')].filter((f) => tileState(f) !== 'hidden');
+  const myList = features.filter((f) => f.key !== 'admin');
+  const moveTile = (a: number, b: number): void => saveMyOrder(reorder(myList.map((f) => f.key), a, b));
   const feature = ordered.find((f) => f.key === role && (tileState(f) === 'open' || adminCanOpen(f.key)));
   // 설정 파일을 손으로 고쳐 text가 글자가 아니어도 화면이 멈추지 않게
   const rawNotice = data && data.settings.notice;
@@ -547,15 +566,24 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 <p className={styles.muted} style={{ marginTop: 0 }}>
                   나에게만 적용됩니다. 고르면 바로 저장됩니다.
                 </p>
-                <h4 className={styles.mySetHead}>🧩 처음 화면에 보일 기능</h4>
-                <div className={styles.todayPick}>
-                  {features
-                    .filter((f) => f.key !== 'admin')
-                    .map((f) => (
-                      <label key={f.key} className={styles.todayPickItem}>
+                <h4 className={styles.mySetHead}>🧩 처음 화면 기능 — 보이기·순서</h4>
+                <p className={styles.muted} style={{ margin: '0 0 6px', fontSize: 13 }}>
+                  체크를 끄면 처음 화면에서 숨겨집니다. 왼쪽 손잡이를 끌어서 순서를 바꿉니다(위에 있을수록 앞).
+                  {myOrder.length > 0 && (
+                    <Link style={{ marginLeft: 8 }} onClick={() => saveMyOrder([])}>
+                      학교 기본 순서로
+                    </Link>
+                  )}
+                </p>
+                <div className={styles.myTileList}>
+                  {myList.map((f, i) => (
+                    <div key={f.key} ref={tileDs.rowRef('myTiles', i)} className={`${styles.myTileRow} ${tileDs.rowClass('myTiles', i)}`}>
+                      {tileDs.handle('myTiles', i, myList.length, f.title, moveTile)}
+                      <label className={styles.todayPickItem}>
                         <input type="checkbox" checked={myHidden.indexOf(f.key) < 0} onChange={() => toggleTile(f.key)} /> {f.icon} {f.title}
                       </label>
-                    ))}
+                    </div>
+                  ))}
                 </div>
                 <h4 className={styles.mySetHead}>📋 오늘 한눈에 보일 칸</h4>
                 <div className={styles.todayPick}>
@@ -589,7 +617,20 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                   : '지금 쓸 수 있는 기능이 없습니다. 관리자가 기능을 다시 열면 여기에 보입니다.'}
               </MessageBar>
             )}
-            <div className={styles.roleGrid}>
+            <div className={styles.tileBar}>
+              <div className={styles.segment} role="group" aria-label="기능 타일 크기">
+                <button type="button" className={tileSize === 'large' ? styles.segOn : ''} aria-pressed={tileSize === 'large'} onClick={() => changeSize('large')}>
+                  ▦ 설명까지
+                </button>
+                <button type="button" className={tileSize === 'small' ? styles.segOn : ''} aria-pressed={tileSize === 'small'} onClick={() => changeSize('small')}>
+                  ☰ 이름만
+                </button>
+              </div>
+              <button type="button" className={styles.folderBtn} onClick={() => setMySettings(true)}>
+                ↕ 순서 바꾸기
+              </button>
+            </div>
+            <div className={`${styles.roleGrid} ${tileSize === 'small' ? styles.tilesSmall : ''}`}>
               {features.filter((f) => myHidden.indexOf(f.key) < 0).map((f) => {
                 if (tileState(f) === 'checking') {
                   return (

@@ -2053,3 +2053,24 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 }
 /* 관리 › 같은 이름 선생님 '⚠ 계정 없음' 꼬리표(4회차 D 낮음): 한 덩어리 */
 .goneTag { white-space: nowrap; font-weight: 600; color: var(--rs-warn); }
+
+// ---------- 1.65 처음 화면 타일 크기(이름만/설명까지)·내 순서 ----------
+.tileBar { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; margin: 4px 0 10px; }
+.roleGrid.tilesSmall {
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 8px;
+  @media (max-width: 600px) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.tilesSmall .roleCard {
+  grid-template-columns: 36px 1fr;
+  column-gap: 10px;
+  align-items: center;
+  padding: 10px 12px 10px 10px;
+  .icon { grid-row: auto; width: 36px; height: 36px; font-size: 20px; border-radius: 10px; }
+  h2 { margin: 0; font-size: 15px; }
+  p, .who { display: none; }
+  &.paused h2::after { content: ' 🔧'; }
+}
+.tilesSmall .roleCard.soon { display: none; }
+.myTileList { display: flex; flex-direction: column; gap: 4px; padding: 6px; border-radius: 10px; background: var(--rs-sub); }
+.myTileRow { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-radius: 8px; background: var(--rs-card); border: 1px solid var(--rs-border); font-size: 14px; }
