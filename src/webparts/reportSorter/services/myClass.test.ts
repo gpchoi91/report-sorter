@@ -67,11 +67,11 @@ describe('학생 상세 정보 읽기', () => {
     ]);
     expect(r.list[0]).toMatchObject({ id: '20101', grade: 2, cls: 1, num: 1, birth: '2009.03.03.' });
   });
-  it('같은 학번이 두 줄이면 첫 줄만 쓰고 알린다', () => {
+  it('같은 학번·이름이 두 줄이면 첫 줄만 쓰고 알린다', () => {
     const r = parseStudentDetails([
       ['학번', '이름'],
       ['20101', '홍길동'],
-      ['20101', '홍길순']
+      ['20101', '홍길동']
     ]);
     expect(r.list).toHaveLength(1);
     expect(r.warnings[0]).toContain('20101');
@@ -251,6 +251,25 @@ describe('교시별 선생님·출결 알림', () => {
   it('전출: 모든 수업·동아리 선생님', () => {
     const r = attendRecipients({ kind: '전출', students: [{ id: '20101', name: '홍길동' }], dates: ['2026-12-15'], tt: tt(), clubs: [{ id: '20101', name: '홍길동', club: '로봇', teachers: [{ name: '박구름' }] }] });
     expect(r.list.map((x) => x.name)).toEqual(['김하늘', '박구름', '이바다']);
+  });
+  it('전학: 전출과 같은 선생님, 문구는 전학', () => {
+    const base = { students: [{ id: '20101', name: '홍길동' }], dates: ['2026-12-15'], tt: tt(), clubs: [{ id: '20101', name: '홍길동', club: '로봇', teachers: [{ name: '박구름' }] }] };
+    const a = attendRecipients({ kind: '전학', ...base });
+    const b = attendRecipients({ kind: '전출', ...base });
+    expect(a.list.map((x) => x.name)).toEqual(b.list.map((x) => x.name));
+    const h = attendHtml(a.list[0], { by: '2학년 1반', appName: '앱' });
+    expect(h).toContain('<b>전학</b>합니다');
+    expect(h).not.toContain('세특');
+  });
+  it('전출·전학 세특 부탁: 마감일과 그 선생님 과목이 붙고, 결석에는 붙지 않음', () => {
+    const r = attendRecipients({ kind: '전출', students: [{ id: '20101', name: '홍길동' }], dates: ['2026-12-15'], tt: tt(), clubs: [{ id: '20101', name: '홍길동', club: '로봇', teachers: [{ name: '박구름' }] }] });
+    const club = r.list.find((x) => x.name === '박구름')!;
+    const h = attendHtml(club, { by: '2학년 1반', appName: '앱', setukDue: '2026-12-18' });
+    expect(h).toContain('세특 작성 부탁');
+    expect(h).toContain('홍길동 학생의 세특(로봇(동아리))');
+    expect(h).toContain('12/18(금)까지');
+    const ab = attendRecipients({ kind: '결석', students: [{ id: '20101', name: '홍길동' }], dates: ['2026-12-15'], row, tt: tt() });
+    expect(attendHtml(ab.list[0], { by: '2학년 1반', appName: '앱', setukDue: '2026-12-18' })).not.toContain('세특');
   });
   it('채팅 문구: 사유는 적었을 때만, 개인정보 없음, 이름은 이스케이프', () => {
     const r = attendRecipients({ kind: '조퇴', students: [{ id: '20101', name: '<b>홍</b>' }], dates: ['2026-12-15'], from: 2, row, tt: tt() });

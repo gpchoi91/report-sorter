@@ -20,7 +20,7 @@ export const CLUB_FILE = '동아리 편성.xlsx';
 export const DETAIL_SHEET = '학생';
 export const COUNSEL_SHEET = '상담';
 export const CLUB_SHEET = '동아리';
-export const DETAIL_HEAD = ['학년', '반', '번호', '이름', '학번', '계정', '생년월일', '학생 전화', '보호자 전화', '비고'];
+export const DETAIL_HEAD = ['학년', '반', '번호', '이름', '학번', '계정', '생년월일', '학생 전화', '보호자 전화', '비고', '명단'];
 export const COUNSEL_HEAD = ['날짜', '학번', '이름', '구분', '내용', '적은 사람'];
 export const CLUB_HEAD = ['학번', '이름', '동아리명', '지도 교사', '지도 교사 이메일'];
 
@@ -78,7 +78,11 @@ export interface IStudentDetail {
   phone?: string;
   parentPhone?: string;
   note?: string;
+  /** 담임이 직접 정한 명단 상태: '빠짐' = 명단에서 뺌, '유지' = 학적변동에 빠졌다고 나와도 남김(1.70.0) */
+  mark?: RosterMark;
 }
+
+export type RosterMark = '빠짐' | '유지';
 
 /** 생년월일을 '2009.03.03.'로(엑셀 날짜·일련번호·'2009-03-03'·'20090303'·'2009. 3. 3.' 모두). 모르는 모양은 그대로 */
 export function normBirth(v: Cell): string {
@@ -141,7 +145,8 @@ export function parseStudentDetails(rows: Cell[][]): { list: IStudentDetail[]; w
     birth: col(H, '생년월일', '생일'),
     phone: col(H, '학생 전화', '학생 연락처', '학생 휴대전화', '휴대전화', '휴대폰', '전화번호', '연락처'),
     parent: col(H, '보호자 전화', '보호자 연락처', '보호자 휴대전화', '학부모 전화', '학부모 연락처', '부모 연락처'),
-    note: col(H, '비고', '메모')
+    note: col(H, '비고', '메모'),
+    mark: col(H, '명단', '명단 상태')
   };
   const list: IStudentDetail[] = [];
   const warnings: string[] = [];
@@ -160,11 +165,13 @@ export function parseStudentDetails(rows: Cell[][]): { list: IStudentDetail[]; w
     }
     if (!(grade >= 1 && grade <= 3 && cls >= 1 && n >= 1)) continue;
     const id = toStudentId({ grade, cls, num: n });
-    if (seen[id]) {
+    // 같은 학번이라도 이름이 다르면 다른 학생(빠진 학생 번호를 전입생이 이어 씀)
+    const sk = `${id}|${squash(name)}`;
+    if (seen[sk]) {
       dups.push(id);
       continue;
     }
-    seen[id] = true;
+    seen[sk] = true;
     const email = ci.email >= 0 ? str(row[ci.email]) : '';
     const d: IStudentDetail = { id, grade, cls, num: n, name };
     if (email.indexOf('@') > 0) d.email = email;
@@ -176,6 +183,8 @@ export function parseStudentDetails(rows: Cell[][]): { list: IStudentDetail[]; w
     if (parent) d.parentPhone = parent;
     const note = ci.note >= 0 ? str(row[ci.note]) : '';
     if (note) d.note = note;
+    const mark = ci.mark >= 0 ? str(row[ci.mark]) : '';
+    if (mark === '빠짐' || mark === '유지') d.mark = mark;
     list.push(d);
   }
   if (dups.length) warnings.push(`같은 학번이 두 번 이상 있어 첫 줄만 썼습니다: ${dups.slice(0, 5).join(', ')}${dups.length > 5 ? ` 외 ${dups.length - 5}건` : ''}`);
@@ -186,7 +195,7 @@ export function parseStudentDetails(rows: Cell[][]): { list: IStudentDetail[]; w
 /** 학생 상세 → 시트 줄(머리글 포함). 모두 글자로(전화 앞 0·날짜 모양 그대로) */
 export function detailRows(list: IStudentDetail[]): string[][] {
   return [DETAIL_HEAD.slice()].concat(
-    list.map((d) => [String(d.grade), String(d.cls), String(d.num), d.name, d.id, d.email || '', d.birth || '', d.phone || '', d.parentPhone || '', d.note || ''])
+    list.map((d) => [String(d.grade), String(d.cls), String(d.num), d.name, d.id, d.email || '', d.birth || '', d.phone || '', d.parentPhone || '', d.note || '', d.mark || ''])
   );
 }
 
@@ -215,6 +224,168 @@ export interface IClassStudent extends IStudentDetail {
   mismatch?: string;
   /** 학번은 같지만 이름이 다른 상세 줄(계정 명단 이름). 알림·세특 대상에서 뺌 */
   staleOf?: string;
+  /** 반에서 빠짐(학적변동 전출·자퇴·휴학, 또는 담임이 뺌) */
+  left?: IRosterChange;
+  /** 앞으로 빠질 예정(학적변동 날짜가 아직 안 됨): 그날까지는 반 학생 */
+  leaving?: IRosterChange;
+  /** 학적변동으로 들어옴(전입·편입·재입학) */
+  joined?: IRosterChange;
+  /** 들어올 예정(날짜가 아직 안 됨): 반 학생으로 세지 않음 */
+  coming?: IRosterChange;
+}
+
+export interface IRosterChange {
+  /** 학적변동 구분(전입·전출 등) 또는 '빠짐'(담임) */
+  kind: string;
+  /** YYYY-MM-DD(모르면 '') */
+  date: string;
+  src: '학적변동' | '담임';
+}
+
+/** 학적변동 기록 한 줄(필요한 칸만) */
+export interface IEnrollMove {
+  kind: string;
+  id: string;
+  name: string;
+  outDate: string;
+  inDate: string;
+}
+
+const MOVE_IN = ['전입', '편입', '재입학'];
+const MOVE_OUT = ['전출', '자퇴', '휴학', '전학', '퇴학', '제적', '유예', '면제'];
+
+/**
+ * 우리 반 학번인데 명단의 어느 학생에게도 붙이지 못한 나가는 기록(이름 오타·동명이인 표시 등).
+ * 학생 정보 탭에 '반영 못 한 기록'으로 보여 준다.
+ */
+export function unmatchedMoves(list: IClassStudent[], moves: IEnrollMove[] | undefined, grade: number, cls: number): IEnrollMove[] {
+  const out: IEnrollMove[] = [];
+  (moves || []).forEach((m) => {
+    const kind = squash(m.kind || '');
+    if (MOVE_OUT.indexOf(kind) < 0) return;
+    const id = String(m.id || '').replace(/\D/g, '').slice(-5);
+    const p = parseId(id);
+    if (!p || p.grade !== grade || p.cls !== cls) return;
+    const same = list.filter((s) => s.id === id && !s.staleOf);
+    const name = (m.name || '').trim();
+    const ok = name ? same.some((s) => squash(s.name) === squash(name)) : same.length === 1;
+    if (ok) return;
+    // 이름이 다른 반 학생이 그 번호에 있을 때만(명단에서 이미 지운 전출생, 번호를 이어받은 전입생은 알리지 않음)
+    if (!same.some((s) => !s.left && !s.joined && !s.coming)) return;
+    out.push({ ...m, id, kind });
+  });
+  return out;
+}
+
+/**
+ * 명단(담임·학생)이 어느 학년도 것인지(1.70.0, 학적변동 시트·학생 상세 폴더를 그 학년도로 고르기 위해).
+ * 새 학년도 바꾸기 기록 중 '학생 명단'을 바꾼(그 명단 파일을 되돌리지 않은) 끝난 기록만 센다(시간표·동아리만 바꾼 기록은 안 셈).
+ * - 그 학년도가 지금 학년도보다 뒤면 그 학년도(2월에 미리 바꾼 경우).
+ * - 바로 앞 학년도이고 지금이 3~4월이면 stale(3월이 됐는데 아직 명단을 안 바꿈): 학적변동을 반영하지 않는다.
+ *   5월부터는 앱 밖에서 명단을 고친 학교일 수 있어 지금 학년도로 본다(1년 내내 꺼지지 않게).
+ * - 기록이 없으면 지금 학년도.
+ */
+export function rosterYearOf(
+  history: { year: number; status?: string; rolledBackAt?: string; parts?: string[]; backups?: { kind: string; rolledBackAt?: string }[] }[] | undefined,
+  now: number,
+  today: Date = new Date()
+): { year: number; stale?: number } {
+  const done = (history || []).filter(
+    (h) =>
+      h &&
+      h.status === 'done' &&
+      !h.rolledBackAt &&
+      typeof h.year === 'number' &&
+      (h.parts || []).indexOf('학생 명단') >= 0 &&
+      !(h.backups && h.backups.some((b) => b.kind === 'roster') && h.backups.filter((b) => b.kind === 'roster').every((b) => !!b.rolledBackAt))
+  );
+  if (!done.length) return { year: now };
+  const last = Math.max(...done.map((h) => h.year));
+  if (last > now) return { year: last };
+  const m = today.getMonth();
+  if (last === now - 1 && (m === 2 || m === 3)) return { year: now, stale: last };
+  return { year: now };
+}
+
+/** 반 학생으로 세는가(빠짐·들어올 예정·이름 다른 상세 줄 제외) */
+export function isActive(s: IClassStudent): boolean {
+  return !s.left && !s.coming && !s.staleOf;
+}
+
+/**
+ * 학적변동 기록을 우리 반 학생 목록에 반영(1.70.0).
+ * - 학번이 우리 반인 기록만 본다. 같은 학생(학번+이름, 이름이 비면 학번만)은 날짜가 가장 늦은 기록이 이긴다(전출 뒤 재입학 등).
+ * - 나가는 기록(전출·자퇴·휴학…): 날짜가 오늘이거나 지났으면 left, 앞날이면 leaving(그날까지는 반 학생).
+ * - 들어오는 기록(전입·편입·재입학): 명단에 없으면 줄을 더한다. 날짜가 앞날이면 coming(아직 반 학생 아님).
+ * - 담임이 정한 mark가 먼저: '빠짐' = 뺌, '유지' = 학적변동이 빠졌다고 해도 남김.
+ * - 날짜가 빈 기록은 이미 지난 것으로 본다. 모르는 구분은 무시한다.
+ */
+export function applyEnrollment(list: IClassStudent[], moves: IEnrollMove[] | undefined, grade: number, cls: number, today: string): IClassStudent[] {
+  const out: IClassStudent[] = list.map((s) => {
+    const c: IClassStudent = { ...s };
+    delete c.left;
+    delete c.leaving;
+    delete c.joined;
+    delete c.coming;
+    return c;
+  });
+  const keyOf = (id: string, name: string): string => `${id}|${squash(name)}`;
+  // 학생마다 가장 늦은 기록
+  const latest: { [k: string]: { m: IEnrollMove; dir: 'in' | 'out'; date: string; i: number } } = {};
+  (moves || []).forEach((m, i) => {
+    const kind = squash(m.kind || '');
+    const dir = MOVE_IN.indexOf(kind) >= 0 ? 'in' : MOVE_OUT.indexOf(kind) >= 0 ? 'out' : undefined;
+    if (!dir) return;
+    const id = String(m.id || '').replace(/\D/g, '').slice(-5);
+    const p = parseId(id);
+    if (!p || p.grade !== grade || p.cls !== cls) return;
+    const date = (dir === 'in' ? m.inDate || m.outDate : m.outDate || m.inDate) || '';
+    // 이름이 빈 기록: 그 학번 학생이 꼭 한 명일 때만 그 학생 기록으로 본다(번호 재사용 때 엉뚱한 학생에 붙지 않게)
+    let name = (m.name || '').trim();
+    if (!name) {
+      const same = out.filter((s) => s.id === id && !s.staleOf);
+      if (same.length !== 1) return;
+      name = same[0].name;
+    }
+    const k = keyOf(id, name);
+    const prev = latest[k];
+    // 같은 날이면 뒤 줄(나중에 적은 기록)
+    if (!prev || (date || '0000') > (prev.date || '0000') || ((date || '0000') === (prev.date || '0000') && i > prev.i)) latest[k] = { m: { ...m, id, kind, name }, dir, date, i };
+  });
+  const find = (id: string, name: string): IClassStudent | undefined =>
+    out.find((s) => s.id === id && !s.staleOf && (!name || squash(s.name) === squash(name)));
+  Object.keys(latest).forEach((k) => {
+    const { m, dir, date } = latest[k];
+    const ch: IRosterChange = { kind: m.kind, date, src: '학적변동' };
+    const future = !!date && date > today;
+    const s = find(m.id, m.name);
+    if (dir === 'out') {
+      if (!s) return;
+      if (future) s.leaving = ch;
+      else s.left = ch;
+      return;
+    }
+    if (s) {
+      if (future) s.coming = ch;
+      else s.joined = ch;
+      return;
+    }
+    if (!m.name) return;
+    const p = parseId(m.id)!;
+    out.push({ id: m.id, grade, cls, num: p.num, name: m.name, noRoster: true, ...(future ? { coming: ch } : { joined: ch }) });
+  });
+  out.forEach((s) => {
+    if (s.mark === '빠짐') {
+      if (!s.left) s.left = { kind: '빠짐', date: '', src: '담임' };
+      delete s.leaving;
+      delete s.coming;
+    } else if (s.mark === '유지') {
+      delete s.left;
+      delete s.leaving;
+      delete s.coming;
+    }
+  });
+  return out.sort((a, b) => a.num - b.num || (a.staleOf ? 1 : 0) - (b.staleOf ? 1 : 0));
 }
 
 /** 상세 목록에서 이 학생 줄(학번+이름) */
@@ -224,15 +395,21 @@ export function sameStudent(a: { id: string; name: string }, b: { id: string; na
 
 export function mergeClassStudents(roster: IStudent[], details: IStudentDetail[] | undefined, grade: number, cls: number): IClassStudent[] {
   const mine = roster.filter((s) => s.grade === grade && s.cls === cls);
-  const dmap: { [id: string]: IStudentDetail } = {};
-  (details || []).forEach((d) => (dmap[d.id] = d));
+  const pool = (details || []).slice();
+  const used: boolean[] = pool.map(() => false);
+  const take = (pred: (d: IStudentDetail) => boolean): IStudentDetail | undefined => {
+    const i = pool.findIndex((d, k) => !used[k] && pred(d));
+    if (i < 0) return undefined;
+    used[i] = true;
+    return pool[i];
+  };
   const stale: IClassStudent[] = [];
   const out: IClassStudent[] = mine.map((s) => {
     const id = toStudentId(s);
-    const d = dmap[id];
+    // 학번+이름이 같은 줄 먼저, 없으면 같은 학번 줄(이름 다름)
+    const d = take((x) => x.id === id && squash(x.name) === squash(s.name)) || take((x) => x.id === id);
     const base: IClassStudent = { id, grade, cls, num: s.num, name: s.name, email: s.email };
     if (!d) return details ? { ...base, noDetail: true } : base;
-    delete dmap[id];
     // 이름이 다르면 다른 학생일 수 있으니 상세(생년월일·전화)를 붙이지 않고 상세 줄을 따로 보여 줌
     if (squash(d.name) !== squash(s.name)) {
       stale.push({ ...d, noRoster: true, staleOf: s.name });
@@ -240,9 +417,8 @@ export function mergeClassStudents(roster: IStudent[], details: IStudentDetail[]
     }
     return { ...d, ...base, email: s.email || d.email };
   });
-  Object.keys(dmap)
-    .map((k) => dmap[k])
-    .filter((d) => d.grade === grade && d.cls === cls)
+  pool
+    .filter((d, k) => !used[k] && d.grade === grade && d.cls === cls)
     .forEach((d) => out.push({ ...d, noRoster: true }));
   return out.concat(stale.filter((d) => d.grade === grade && d.cls === cls)).sort((a, b) => a.num - b.num || (a.staleOf ? 1 : 0) - (b.staleOf ? 1 : 0));
 }
@@ -528,13 +704,19 @@ export function periodTeachers(row: IScheduleRow | undefined, day: number, st: I
 
 // ---------------------------------------------------------------- 출결·학적 알림
 
-export type AttendKind = '결석' | '지각' | '조퇴' | '결과' | '전출';
+export type AttendKind = '결석' | '지각' | '조퇴' | '결과' | '전출' | '전학';
+
+/** 전출·전학: 시간표와 상관없이 그 학생의 모든 교과·동아리 선생님께 알림 */
+export function isMoveKind(k: AttendKind): boolean {
+  return k === '전출' || k === '전학';
+}
 export const ATTEND_KINDS: { key: AttendKind; icon: string; help: string }[] = [
   { key: '결석', icon: '🏠', help: '그날 모든 교시 선생님께 알립니다.' },
   { key: '조퇴', icon: '🚪', help: '고른 교시부터 마지막 교시까지 선생님께 알립니다.' },
   { key: '지각', icon: '⏰', help: '고른 교시 선생님께 알립니다.' },
   { key: '결과', icon: '📍', help: '수업 중 빠진 교시 선생님께 알립니다.' },
-  { key: '전출', icon: '🚚', help: '그 학생의 모든 교과·동아리 선생님께 알립니다. 시간표가 없어도 보낼 수 있습니다.' }
+  { key: '전출', icon: '🚚', help: '그 학생의 모든 교과·동아리 선생님께 알립니다. 그 학생 세특을 언제까지 써 달라는 부탁을 함께 보낼 수 있습니다.' },
+  { key: '전학', icon: '🏫', help: '그 학생의 모든 교과·동아리 선생님께 알립니다. 그 학생 세특을 언제까지 써 달라는 부탁을 함께 보낼 수 있습니다.' }
 ];
 
 /** 알림 한 건(학생 한 명·한 날) */
@@ -601,7 +783,7 @@ export function weekdaysBetween(from: string, to: string): string[] {
 
 /**
  * 받는 선생님 계산.
- * 결석 = 그날 모든 교시, 조퇴 = from교시부터 끝까지, 지각·결과 = 고른 교시(periods), 전출 = 그 학생의 모든 수업·동아리.
+ * 결석 = 그날 모든 교시, 조퇴 = from교시부터 끝까지, 지각·결과 = 고른 교시(periods), 전출·전학 = 그 학생의 모든 수업·동아리.
  * 같은 선생님은 한 줄로(이메일 → 같은 이름 규칙). 선생님을 모르는 교시는 unknownSlots로 돌려 화면에 알린다.
  */
 export function attendRecipients(o: {
@@ -635,20 +817,20 @@ export function attendRecipients(o: {
     return r;
   };
   const push = (r: IAttendRecipient, base: Omit<IAttendItem, 'periods'>, p: { period?: number; subject: string }): void => {
-    let it = r.items.find((x) => x.id === base.id && x.date === base.date && x.kind === base.kind);
+    let it = r.items.find((x) => x.id === base.id && x.name === base.name && x.date === base.date && x.kind === base.kind);
     if (!it) r.items.push((it = { ...base, periods: [] }));
     if (!it.periods.some((x) => x.period === p.period && x.subject === p.subject)) it.periods.push(p);
   };
   for (const s of o.students) {
     const st = o.tt && o.tt.byId[s.id];
-    if (o.kind === '전출' && o.classList) {
+    if (isMoveKind(o.kind) && o.classList) {
       const date = o.dates[0] || '';
       const base = { id: s.id, name: s.name, date, kind: o.kind };
       for (const t of o.classList)
         for (const d of t.duties) if (d.students.indexOf(s.id) >= 0) push(get(t.name, t.email), base, { subject: d.kind === 'club' ? `${d.subject}(동아리)` : d.subject });
       continue;
     }
-    if (o.kind === '전출') {
+    if (isMoveKind(o.kind)) {
       const date = o.dates[0] || '';
       const base = { id: s.id, name: s.name, date, kind: o.kind };
       if (st) st.courses.forEach((c) => splitNameCell(c.teacher || '').forEach((n) => push(get(n), base, { subject: c.subject })));
@@ -695,13 +877,22 @@ export function idLabel(id: string): string {
   return p ? `${p.grade}-${p.cls} ${p.num}번` : id;
 }
 
-/** 출결 알림 한 분께 보낼 채팅(사유는 담임이 적었을 때만, 생년월일·전화 같은 개인정보는 넣지 않음) */
-export function attendHtml(r: IAttendRecipient, o: { by: string; appName: string; reason?: string; extra?: string; sharedNote?: string; from?: number }): string {
+/**
+ * 출결 알림 한 분께 보낼 채팅(사유는 담임이 적었을 때만, 생년월일·전화 같은 개인정보는 넣지 않음).
+ * setukDue(YYYY-MM-DD)를 주면 전출·전학 학생마다 그 선생님 과목 세특을 그날까지 써 달라는 부탁을 붙인다.
+ */
+export function attendHtml(
+  r: IAttendRecipient,
+  o: { by: string; appName: string; reason?: string; extra?: string; sharedNote?: string; from?: number; setukDue?: string }
+): string {
   const lines = r.items.map((it) => {
     const who = `<b>${esc(idLabel(it.id))} ${esc(it.name)}</b>`;
-    if (it.kind === '전출') {
+    if (isMoveKind(it.kind)) {
       const subj = it.periods.map((p) => esc(p.subject)).join(', ');
-      return `• ${who} 학생이 ${it.date ? `${esc(dayLabel(it.date))} ` : ''}<b>전출</b>합니다. <span style="color:#777">— 선생님 수업: ${subj}</span>`;
+      const ask = o.setukDue
+        ? `<br>&nbsp;&nbsp;✍️ <b>세특 작성 부탁</b>: ${esc(it.name)} 학생의 세특(${subj})을 <b>${esc(dayLabel(o.setukDue))}까지</b> 작성해 주세요.`
+        : '';
+      return `• ${who} 학생이 ${it.date ? `${esc(dayLabel(it.date))} ` : ''}<b>${esc(it.kind)}</b>합니다. <span style="color:#777">— 선생님 수업: ${subj}</span>${ask}`;
     }
     const ps = it.periods.map((p) => `${p.period}교시 ${esc(p.subject)}`).join(', ');
     const what =
