@@ -3,9 +3,8 @@ import { Checkbox, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryB
 import styles from './ReportSorter.module.scss';
 import { IAppData } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
-import { loadWorkbook, sheetToRows } from '../services/excelSplit';
-import { INyStudent, detectKind, nextSchoolYear, readStudents, checkStudents, hasErrors } from '../services/newYear';
-import { sheetBook } from '../services/newYearApply';
+import { loadExcelJS, loadWorkbook, sheetToRows } from '../services/excelSplit';
+import { INyIssue, INyStudent, detectKind, nextSchoolYear, readStudents, checkStudents, hasErrors } from '../services/newYear';
 import { saveBlob, XLSX_TYPE } from '../services/download';
 import { readJson, writeJson } from '../services/store';
 import { isTestEnv } from '../services/env';
@@ -23,6 +22,7 @@ import {
   SaAction,
   buildPlan,
   classKey,
+  domainProblem,
   groupEditable,
   guessDomain,
   guessNameFormat,
@@ -32,7 +32,8 @@ import {
   planCounts,
   restrictPlan,
   rosterLooksNew,
-  skuLabel
+  skuLabel,
+  yearMismatch
 } from '../services/studentAccounts';
 import {
   ISaDeps,
@@ -41,12 +42,15 @@ import {
   RESULT_HEADERS,
   SA_HISTORY_FILE,
   SA_SCOPES,
+  SaBusyError,
   SaCall,
   applySaPlan,
   loadClassGroups,
   loadDirStudents,
   loadMembers,
   loadSkus,
+  needsPassword,
+  recheckRun,
   resultRows,
   rollbackSaRun,
   rollbackTargetRun
@@ -54,7 +58,7 @@ import {
 
 /**
  * 관리 › 새 학년도·학생 자료 › 🎓 학생 계정(M365)
- * 새 학년도 학생 명단 → 미리 보기(새로 만들 계정·주소 바꿀 계정·반 그룹 넣기/빼기·못 찾은 학생) → 한 명 먼저 해 보기 → 모두 바꾸기 → 되돌리기
+ * 1 명단 올리기 → 2 학교 계정 읽기 → 3 미리 보기 확인 → 4 라이선스·비밀번호 → 5 한 명 먼저 → 모두 바꾸기 → (기록) 다시 확인·되돌리기
  */
 
 interface IProps {
@@ -72,24 +76,55 @@ interface ISources {
 const ACTION_LABEL: Record<SaAction, string> = { conflict: '⚠ 확인 필요', unmatched: '❓ 못 찾음', create: '🆕 새로 만들기', rename: '✏️ 주소 바꾸기', keep: '✔ 그대로' };
 const MAX_FILE = 30 * 1024 * 1024;
 
-const consentHelp =
-  '학생 계정을 바꾸는 권한(User.ReadWrite.All, GroupMember.ReadWrite.All, LicenseAssignment.ReadWrite.All, User-PasswordProfile.ReadWrite.All)이 아직 승인되지 않았습니다. ' +
-  "동의 창이 뜨면 '조직을 대신하여 동의'에 표시하고 수락해 주세요. 창이 뜨지 않으면 Entra 관리 센터 › 앱 등록 › 이 앱 › API 사용 권한에서 네 권한을 추가하고 '관리자 동의 허용'을 눌러 주세요. " +
-  '사용자 관리자 이상의 역할이 있는 계정으로 로그인해야 합니다.';
-
 function isConsentError(e: unknown): boolean {
   const m = String((e as { message?: string }).message || e);
-  return /consent|AADSTS65001|AADSTS90094|interaction_required|invalid_grant|Authorization_RequestDenied|Insufficient privileges/i.test(m) || (e as { status?: number }).status === 403;
+  return /consent|AADSTS65001|AADSTS90094|interaction_required|invalid_grant/i.test(m);
+}
+function isRoleError(e: unknown): boolean {
+  const m = String((e as { message?: string }).message || e);
+  return (e as { status?: number }).status === 403 || /Authorization_RequestDenied|Insufficient privileges/i.test(m);
+}
+const CONSENT_TEXT = "학생 계정을 바꾸는 권한이 아직 승인되지 않았습니다. 동의 창이 뜨면 '조직을 대신하여 동의'에 표시하고 수락해 주세요. 창이 뜨지 않으면 Teams 대신 브라우저에서 앱을 열어 다시 해 주세요.";
+const ROLE_TEXT = '이 계정에 학생 계정을 바꿀 역할이 없습니다. 사용자 관리자(또는 전역 관리자) 역할이 있는 계정으로 로그인해 주세요. 역할이 있는데도 이렇게 나오면 앱 권한 승인을 확인해 주세요.';
+
+/** 결과 엑셀: '전체' + 반별 시트(담임께 그 반만 나눠 줄 수 있게). 비밀번호는 넣지 않음 */
+async function resultBook(plan: ISaPlan, run?: ISaRun): Promise<ArrayBuffer> {
+  const ExcelJS = await loadExcelJS();
+  const wb = new ExcelJS.Workbook();
+  const rows = resultRows(plan, run);
+  const add = (name: string, list: string[][]): void => {
+    const ws = wb.addWorksheet(name);
+    ws.addRow(RESULT_HEADERS);
+    ws.getRow(1).font = { bold: true };
+    RESULT_HEADERS.forEach((_, i) => (ws.getColumn(i + 1).numFmt = '@'));
+    list.forEach((r) => ws.addRow(r));
+    ws.columns.forEach((c, i) => (c.width = [6, 5, 6, 10, 30, 30, 12, 14, 50][i] || 12));
+    ws.views = [{ state: 'frozen', ySplit: 1 }];
+  };
+  add('전체', rows);
+  const classes = Array.from(new Set(rows.map((r) => `${r[0]}-${r[1]}`)));
+  classes.forEach((k) => add(k, rows.filter((r) => `${r[0]}-${r[1]}` === k)));
+  const guide = wb.addWorksheet('학생 안내');
+  [
+    '• 로그인은 새 계정 주소로만 됩니다(옛 주소는 메일을 받는 별칭).',
+    '• 처음 로그인할 때 학교 대표 비밀번호를 넣고, 바로 자기 비밀번호로 바꿉니다.',
+    '• 주소가 바뀐 학생의 OneDrive 공유 링크는 끊겨 다시 공유해야 합니다. 반영에 몇 시간 걸릴 수 있습니다.',
+    '• OneNote 전자 필기장은 닫았다가 다시 열고, OneDrive 동기화 오류가 나면 동기화 앱을 다시 시작합니다.'
+  ].forEach((t) => guide.addRow([t]));
+  guide.getColumn(1).width = 110;
+  return (await wb.xlsx.writeBuffer()) as ArrayBuffer;
 }
 
 export function AdminStudentAccounts(props: IProps): React.ReactElement {
   const { data, graph } = props;
   const test = isTestEnv();
-  const [year, setYear] = React.useState(nextSchoolYear());
-  const [file, setFile] = React.useState<{ name: string; list: INyStudent[] } | undefined>();
+  const defaultYear = nextSchoolYear();
+  const [year, setYear] = React.useState(defaultYear);
+  const [file, setFile] = React.useState<{ name: string; list: INyStudent[]; moved: number[]; warns: string[] } | undefined>();
   const [readErr, setReadErr] = React.useState<string[]>([]);
   const [busy, setBusy] = React.useState<string | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
+  const [msg, setMsg] = React.useState<string | undefined>();
   const [src, setSrc] = React.useState<ISources | undefined>();
   const [domain, setDomain] = React.useState('');
   const [nameFormat, setNameFormat] = React.useState<NameFormat>('name');
@@ -101,6 +136,8 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
   const [resetPassword, setResetPassword] = React.useState(true);
   const [filter, setFilter] = React.useState<SaAction | 'all'>('all');
   const [trialId, setTrialId] = React.useState<string>('');
+  const [trialDone, setTrialDone] = React.useState(false);
+  const [skipTrial, setSkipTrial] = React.useState(false);
   const [progress, setProgress] = React.useState<{ done: number; total: number; text: string } | undefined>();
   const [run, setRun] = React.useState<ISaRun | undefined>();
   const [runPlan, setRunPlan] = React.useState<ISaPlan | undefined>();
@@ -109,17 +146,21 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
   const inputRef = React.useRef<HTMLInputElement>(null);
 
   const call: SaCall = React.useCallback(<T,>(m: string, p: string, b?: unknown) => graph.call<T>(m, p, b, undefined, SA_SCOPES), [graph]);
-  const deps = (onProgress?: ISaDeps['onProgress']): ISaDeps => ({
-    call,
-    // 기록 파일이 깨졌으면(직접 고침 등) 빈 기록으로 보고 새로 쓴다
-    loadHistory: () =>
+  const loadHistory = React.useCallback(
+    (): Promise<ISaHistory | undefined> =>
       readJson<ISaHistory>(graph, data.settingsLoc, SA_HISTORY_FILE).then(
+        // 기록 파일이 깨졌으면(직접 고침 등) 빈 기록으로 보고 새로 쓴다
         (h) => (h && Array.isArray(h.runs) ? h : undefined),
         (e) => {
           if (e instanceof SyntaxError) return undefined;
           throw e;
         }
       ),
+    [graph, data.settingsLoc]
+  );
+  const deps = (onProgress?: ISaDeps['onProgress']): ISaDeps => ({
+    call,
+    loadHistory,
     saveHistory: (h) => writeJson(graph, data.settingsLoc, SA_HISTORY_FILE, h),
     me: { mail: data.me.mail || data.me.userPrincipalName, name: data.me.displayName },
     test,
@@ -127,33 +168,36 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
   });
 
   React.useEffect(() => {
-    readJson<ISaHistory>(graph, data.settingsLoc, SA_HISTORY_FILE)
-      .then((h) => setHistory(h && Array.isArray(h.runs) ? h : undefined))
+    loadHistory()
+      .then(setHistory)
       .catch(() => undefined);
-  }, [graph, data.settingsLoc]);
+  }, [loadHistory]);
 
   const addFile = async (f: File): Promise<void> => {
     setReadErr([]);
     setSrc(undefined);
     setRun(undefined);
+    setTrialDone(false);
     if (!/\.xls[xm]$/i.test(f.name)) return setReadErr([`${f.name}: 엑셀(.xlsx) 파일만 올릴 수 있습니다.`]);
     if (f.size > MAX_FILE) return setReadErr([`${f.name}: 파일이 너무 큽니다(30MB까지).`]);
     setBusy('파일을 읽는 중…');
     try {
       const wb = await loadWorkbook(f.name, await f.arrayBuffer());
-      const sheets = wb.worksheets.map((w) => sheetToRows(w));
-      const rows = sheets.find((r) => detectKind(r) === 'student');
+      const rows = wb.worksheets.map((w) => sheetToRows(w)).find((r) => detectKind(r) === 'student');
       if (!rows) {
         setReadErr([`${f.name}: 학생 명단 시트(학번 또는 학년·반·번호, 이름 머리글)를 찾지 못했습니다.`]);
         return;
       }
       const r = readStudents(rows);
-      const issues = r.issues.concat(checkStudents(r.list));
+      const issues: INyIssue[] = r.issues.concat(checkStudents(r.list));
+      const rowText = (i: INyIssue): string => `${i.text}${i.rows ? ` (엑셀 ${i.rows.slice(0, 8).join(', ')}${i.rows.length > 8 ? '…' : ''}번째 줄)` : ''}`;
       if (hasErrors(issues) || !r.list.length) {
-        setReadErr(issues.filter((i) => i.level === 'error').map((i) => `${i.text}${i.rows ? ` (줄 ${i.rows.slice(0, 8).join(', ')}${i.rows.length > 8 ? '…' : ''})` : ''}`).concat(r.list.length ? [] : ['학생 줄이 없습니다.']));
+        setReadErr(issues.filter((i) => i.level === 'error').map(rowText).concat(r.list.length ? [] : ['학생 줄이 없습니다.']));
         return;
       }
-      setFile({ name: f.name, list: r.list });
+      // 전출·자퇴·휴학 등으로 적힌 줄은 기본으로 하지 않는다(직접 고르면 진행)
+      const movedIssue = issues.find((i) => i.level === 'warn' && /전출·자퇴·휴학/.test(i.text));
+      setFile({ name: f.name, list: r.list, moved: (movedIssue && movedIssue.rows) || [], warns: issues.filter((i) => i.level === 'warn').map(rowText) });
       setManual({});
     } catch (e) {
       setReadErr([`${f.name}: 읽지 못했습니다(${friendlyError(e)}). 암호가 걸린 파일이면 암호를 풀고 올려 주세요.`]);
@@ -162,7 +206,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
     }
   };
 
-  /** keepResult: 바꾼 뒤 다시 읽을 때 결과는 그대로 둔다 */
+  /** keepResult: 바꾼 뒤 다시 읽을 때 결과·고른 그룹은 그대로 둔다 */
   const load = async (keepResult?: boolean): Promise<void> => {
     if (!keepResult) {
       setErr(undefined);
@@ -176,7 +220,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       const auto = matchGroups(groups);
       const pick: { [k: string]: string } = {};
       Object.keys(auto).forEach((k) => {
-        // 회원을 바꿀 수 있는 그룹이 하나뿐이면 그것(메일 그룹·배포 목록은 빼고)
+        // 회원을 바꿀 수 있는 그룹이 하나뿐이면 그것(메일 그룹·동적 그룹은 빼고)
         const ok = auto[k].filter(groupEditable);
         if (ok.length === 1) pick[k] = ok[0].id;
         else if (!ok.length && auto[k].length === 1) pick[k] = auto[k][0].id;
@@ -184,140 +228,247 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       setBusy('반 그룹의 지금 회원을 읽는 중…');
       const members = await loadMembers(call, groups.map((g) => g.id));
       setSrc({ dir, groups, skus, members });
-      setGroupPick(pick);
+      if (!keepResult) setGroupPick(pick);
       setDomain((d) => d || guessDomain(data.students, dir, data.me.userPrincipalName));
       setNameFormat(guessNameFormat(dir));
-      if (!skuId && skus[0]) setSkuId(skus[0].skuId);
+      // 학생용 라이선스가 없으면 '넣지 않음'으로 두고 직접 고르게
+      if (!skuId) setSkuId(skus[0] && /STUDENT|STUUSE/.test(skus[0].skuPartNumber) ? skus[0].skuId : '');
     } catch (e) {
-      setErr(isConsentError(e) ? consentHelp : `읽지 못했습니다: ${friendlyError(e)}`);
+      setErr(isConsentError(e) ? CONSENT_TEXT : isRoleError(e) ? ROLE_TEXT : `읽지 못했습니다: ${friendlyError(e)}`);
     } finally {
       setBusy(undefined);
     }
   };
 
+  const rosterIsNew = !!file && rosterLooksNew(file.list, data.students);
+  const domainErr = src ? domainProblem(domain) : undefined;
   const plan: ISaPlan | undefined = React.useMemo(() => {
-    if (!file || !src || !domain) return undefined;
+    if (!file || !src || domainProblem(domain)) return undefined;
     const byId: { [id: string]: ISaGroup } = {};
     src.groups.forEach((g) => (byId[g.id] = g));
     const groupOf: { [k: string]: ISaGroup | undefined } = {};
     Object.keys(groupPick).forEach((k) => {
       if (groupPick[k] && byId[groupPick[k]]) groupOf[k] = byId[groupPick[k]];
     });
-    return buildPlan({ year, domain: domain.trim().toLowerCase(), nameFormat, list: file.list, current: data.students, dir: src.dir, groupOf, members: src.members, manual, createUnmatched });
-  }, [file, src, domain, groupPick, year, nameFormat, manual, createUnmatched, data.students]);
+    return buildPlan({
+      year,
+      domain: domain.trim().toLowerCase(),
+      nameFormat,
+      list: file.list,
+      current: data.students,
+      dir: src.dir,
+      groupOf,
+      members: src.members,
+      manual,
+      createUnmatched,
+      rosterIsNew,
+      excludeRows: file.moved
+    });
+  }, [file, src, domain, groupPick, year, nameFormat, manual, createUnmatched, rosterIsNew, data.students]);
   const counts = plan ? planCounts(plan) : undefined;
   const prevCols = file ? hasPrevColumns(file.list) : undefined;
   const sku = src && src.skus.find((s) => s.skuId === skuId);
-  const needPw = !!counts && (counts.create > 0 || (resetPassword && counts.rename > 0));
+  const needPw = !!plan && needsPassword(plan, resetPassword);
   const pwProblem = needPw ? passwordProblem(password) : undefined;
-  const classKeys = file ? Array.from(new Set(file.list.map((s) => classKey(s.grade, s.cls)))).sort((a, b) => { const [ag, ac] = a.split('-').map(Number); const [bg, bc] = b.split('-').map(Number); return ag - bg || ac - bc; }) : [];
+  const classKeys = file
+    ? Array.from(new Set(file.list.map((s) => classKey(s.grade, s.cls)))).sort((a, b) => {
+        const [ag, ac] = a.split('-').map(Number);
+        const [bg, bc] = b.split('-').map(Number);
+        return ag - bg || ac - bc;
+      })
+    : [];
+  const unpicked = classKeys.filter((k) => !groupPick[k]).length;
   const rbTarget = rollbackTargetRun(history);
+  const ym = plan ? yearMismatch(plan) : undefined;
+  const historyTrial = !!history && history.runs.some((r) => r.trial && !r.rolledBackAt && r.year === year && r.items.some((x) => x.status === 'done' || x.status === 'simulated'));
+  const trialOk = trialDone || historyTrial || skipTrial;
 
-  const doRun = async (trial: boolean): Promise<void> => {
+  const doRun = async (trial: boolean, force?: boolean): Promise<void> => {
     if (!plan || !counts) return;
     const p = trial ? restrictPlan(plan, trialId) : plan;
     const c = planCounts(p);
     if (!c.create && !c.rename && !c.groupAdd && !c.groupRemove) return setErr('바꿀 것이 없습니다.');
-    if (needPw && pwProblem) return setErr(`대표 비밀번호: ${pwProblem}`);
-    if (c.create && sku && sku.enabled - sku.consumed < c.create && !(await confirm(`남은 라이선스(${Math.max(0, sku.enabled - sku.consumed)}개)가 새로 만들 계정(${c.create}개)보다 적습니다. 모자란 계정은 라이선스 없이 만들어집니다. 계속할까요?`, '계속'))) return;
-    const lines = [
-      trial ? `${p.students[0] ? `${p.students[0].id} ${p.students[0].name}` : ''} 학생 한 명만 먼저 바꿉니다.` : `${year}학년도 학생 계정을 바꿉니다.`,
-      c.rename ? `• 계정 주소 바꾸기 ${c.rename}명(옛 주소는 별칭으로 남음, OneDrive 공유 링크는 끊김)` : '',
-      c.create ? `• 새 계정 만들기 ${c.create}명${sku ? `(${skuLabel(sku)})` : '(라이선스 없음)'}` : '',
-      c.groupAdd || c.groupRemove ? `• 반 그룹 넣기 ${c.groupAdd}명 · 빼기 ${c.groupRemove}명` : '',
-      resetPassword && c.rename ? `• 주소 바꾸는 학생 ${c.rename}명의 비밀번호를 대표 비밀번호로 초기화(되돌릴 수 없음)` : '',
-      c.create || (resetPassword && c.rename) ? '• 학생은 처음 로그인할 때 비밀번호를 스스로 바꿉니다.' : '',
-      test ? '\n테스트 주소라 실제로는 바꾸지 않고 시험으로만 기록합니다.' : '\n주소·그룹·만든 계정은 되돌릴 수 있습니다. 비밀번호 초기화는 되돌릴 수 없습니다.'
-    ].filter((x) => x);
-    if (!(await confirm(lines.join('\n'), trial ? '한 명 먼저 바꾸기' : '모두 바꾸기'))) return;
+    const pwNeeded = needsPassword(p, resetPassword);
+    if (pwNeeded && passwordProblem(password)) return setErr(`학교 대표 비밀번호: ${passwordProblem(password)}`);
+    if (!force) {
+      if (c.create && sku && sku.enabled - sku.consumed < c.create && !(await confirm(`남은 라이선스(${Math.max(0, sku.enabled - sku.consumed)}개)가 새로 만들 계정(${c.create}개)보다 적습니다.\n모자란 계정은 라이선스 없이 만들어져 메일·Teams를 못 씁니다. 졸업생 라이선스를 먼저 회수하는 것을 권합니다.\n그래도 계속할까요?`, '계속'))) return;
+      const who = trial && p.students[0] ? `${p.students[0].id} ${p.students[0].name} 학생 한 명만 먼저 바꿉니다.` : `${year}학년도 학생 계정을 바꿉니다.`;
+      const pwTargets = [c.create ? `새 계정 ${c.create}개` : '', resetPassword && c.rename ? `주소 바꾸는 학생 ${c.rename}명` : ''].filter((x) => x).join('와 ');
+      const lines = [
+        who,
+        c.rename ? `• 계정 주소 바꾸기 ${c.rename}명${c.byName ? ` (이 가운데 이름으로만 찾은 학생 ${c.byName}명)` : ''}` : '',
+        c.create ? `• 새 계정 만들기 ${c.create}명${c.transfer ? ` (못 찾아 새로 만드는 2·3학년 ${c.transfer}명)` : ''} · 라이선스: ${sku ? skuLabel(sku) : '넣지 않음'}` : '',
+        c.groupAdd || c.groupRemove ? `• 반 그룹 넣기 ${c.groupAdd}명 · 빼기 ${c.groupRemove}명` : '',
+        !trial && counts.unmatched + counts.conflict ? `• 못 찾음·확인 필요 ${counts.unmatched + counts.conflict}명은 건너뜁니다.` : '',
+        !trial && unpicked ? `• 그룹을 정하지 않은 반 ${unpicked}개는 그룹 작업을 하지 않습니다.` : '',
+        ym ? `• ⚠ 지금 계정 주소가 대부분 ${ym.seen}로 시작합니다. ${year}학년도가 맞는지 확인해 주세요(보통 ${ym.expected}).` : '',
+        pwNeeded ? `\n⚠ 되돌릴 수 없음: ${pwTargets}의 비밀번호가 학교 대표 비밀번호가 됩니다. 주소는 학번으로 짐작할 수 있어, 학생이 처음 로그인해 바꾸기 전까지는 다른 학생이 들어갈 수 있습니다. 배부 직전(개학 전날·당일)에 하는 것을 권합니다.` : '',
+        test ? '\n테스트 주소라 실제로는 바꾸지 않고 시험으로만 기록합니다.' : '\n주소·그룹·만든 계정은 되돌릴 수 있습니다.'
+      ].filter((x) => x);
+      if (!(await confirm(lines.join('\n'), trial ? '한 명 바꾸기' : `${c.rename + c.create}명 바꾸기`))) return;
+    }
     setErr(undefined);
+    setMsg(undefined);
     setProgress({ done: 0, total: 1, text: '시작하는 중…' });
     try {
-      const r = await applySaPlan(deps((done, total, text) => setProgress({ done, total, text })), p, { password: needPw ? password : undefined, resetPassword, skuId: skuId || undefined, usageLocation: 'KR' }, trial);
+      const r = await applySaPlan(
+        deps((done, total, text) => setProgress({ done, total, text })),
+        p,
+        { password: pwNeeded ? password : undefined, resetPassword: resetPassword && c.rename > 0, skuId: skuId || undefined, usageLocation: 'KR', force },
+        trial
+      );
       setRun(r);
       setRunPlan(p);
+      if (trial) setTrialDone(true);
+      else setPassword('');
       audit('admin', `학생 계정 바꾸기${trial ? '(한 명 먼저)' : ''}${test ? '(시험)' : ''}`, r.items.filter((x) => x.status === 'done').length, r.status);
-      setHistory(await deps().loadHistory());
+      setHistory(await loadHistory());
       // 끝난 뒤 다시 읽어 미리 보기를 새로(남은 것만 보이게)
       if (!test) await load(true);
     } catch (e) {
-      setErr(isConsentError(e) ? consentHelp : `바꾸지 못했습니다: ${friendlyError(e)}`);
+      if (e instanceof SaBusyError && e.mine) {
+        setProgress(undefined);
+        if (await confirm(e.message, '계속')) await doRun(trial, true);
+        return;
+      }
+      setErr(e instanceof SaBusyError ? e.message : isConsentError(e) ? CONSENT_TEXT : isRoleError(e) ? ROLE_TEXT : `바꾸지 못했습니다: ${friendlyError(e)}`);
     } finally {
       setProgress(undefined);
     }
   };
 
   const doRollback = async (r: ISaRun): Promise<void> => {
-    const n = (k: string): number => r.items.filter((x) => x.kind === k && x.status === 'done').length;
-    const created = n('create');
-    if (!(await confirm(`${new Date(r.at).toLocaleString()}에 바꾼 것을 되돌립니다.\n• 계정 주소 ${n('rename')}명을 옛 주소로(그사이 다시 바뀐 계정은 건너뜀)\n• 반 그룹 넣은 ${n('groupAdd')}명 빼고 뺀 ${n('groupRemove')}명 다시 넣기${created ? `\n• 만든 계정 ${created}개 지우기(삭제된 사용자에 30일 보관)` : ''}\n• 비밀번호 초기화는 되돌릴 수 없습니다.`, '되돌리기'))) return;
+    const n = (k: string): number => r.items.filter((x) => x.kind === k && (x.status === 'done' || x.status === 'todo')).length;
+    const created = r.items.filter((x) => x.kind === 'create' && !x.adopted && (x.status === 'done' || x.status === 'todo')).length;
+    const days = Math.floor((Date.now() - Date.parse(r.at)) / 86400000);
+    const lines = [
+      `${new Date(r.at).toLocaleString()}에 바꾼 것을 되돌립니다.`,
+      days >= 3 ? `⚠ 바꾼 지 ${days}일이 지났습니다. 학생들이 이미 새 주소로 쓰고 있으면 다시 혼란스러울 수 있습니다.` : '',
+      `• 계정 주소 ${n('rename')}명을 옛 주소로(그사이 다시 바뀐 계정은 건너뜀)`,
+      `• 반 그룹: 넣은 ${n('groupAdd')}명 빼고, 뺀 ${n('groupRemove')}명 다시 넣기`,
+      created ? `• 이번에 만든 계정 ${created}개 지우기(삭제된 사용자에 30일 보관)` : '',
+      '• 비밀번호 초기화는 되돌릴 수 없습니다.',
+      '• 새 주소가 별칭으로 남을 수 있어, 같은 주소를 다른 학생에게 주려면 Exchange 관리 센터에서 그 별칭을 지워야 할 수 있습니다.'
+    ].filter((x) => x);
+    if (!(await confirm(lines.join('\n'), '되돌리기'))) return;
     setErr(undefined);
+    setMsg(undefined);
     setProgress({ done: 0, total: 1, text: '되돌리는 중…' });
     try {
       const out = await rollbackSaRun(deps((done, total, text) => setProgress({ done, total, text })), r.at, { deleteCreated: created > 0 });
-      const bad = out.items.filter((x) => x.error && x.status === 'done').length;
-      audit('admin', '학생 계정 바꾸기 되돌림', undefined, bad ? `실패 ${bad}` : undefined);
-      setHistory(await deps().loadHistory());
+      const bad = out.items.filter((x) => x.error && x.status === 'done');
+      audit('admin', '학생 계정 바꾸기 되돌림', undefined, bad.length ? `실패 ${bad.length}` : undefined);
+      setHistory(await loadHistory());
       setRun(undefined);
+      setTrialDone(false);
+      if (bad.length) setErr(`되돌리지 못한 항목이 ${bad.length}개 있습니다. 잠시 뒤 다시 되돌리기를 눌러 주세요. 예: ${bad.slice(0, 3).map((x) => `${x.label} — ${x.error}`).join(' / ')}`);
+      else setMsg('되돌렸습니다.');
       await load(true);
-      setErr(bad ? `되돌리지 못한 항목이 ${bad}개 있습니다. 다시 되돌리기를 눌러 주세요: ${out.items.filter((x) => x.error && x.status === 'done').slice(0, 3).map((x) => `${x.label} ${x.error}`).join(' / ')}` : undefined);
     } catch (e) {
-      setErr(`되돌리지 못했습니다: ${friendlyError(e)}`);
+      setErr(e instanceof SaBusyError ? e.message : `되돌리지 못했습니다: ${friendlyError(e)}`);
     } finally {
       setProgress(undefined);
     }
   };
 
+  const doRecheck = async (r: ISaRun): Promise<void> => {
+    setBusy('주소·메일 별칭을 다시 확인하는 중…');
+    try {
+      const out = await recheckRun(deps(), r.at);
+      setHistory(await loadHistory());
+      if (run && run.at === out.at) setRun(out);
+      const list = out.items.filter((x) => x.kind === 'rename' && x.status === 'done');
+      setMsg(`다시 확인했습니다. ${list.slice(0, 3).map((x) => `${x.label}: ${x.note || ''}`).join(' / ') || '주소 바꾼 계정이 없습니다.'}${list.length > 3 ? ` 외 ${list.length - 3}명` : ''}`);
+    } catch (e) {
+      setErr(`다시 확인하지 못했습니다: ${friendlyError(e)}`);
+    } finally {
+      setBusy(undefined);
+    }
+  };
+
   const download = async (): Promise<void> => {
-    const p = runPlan || plan;
+    const p = run ? runPlan : plan;
     if (!p) return;
-    const buf = await sheetBook(RESULT_HEADERS, resultRows(p, run), '학생 계정');
-    saveBlob(new Blob([buf], { type: XLSX_TYPE }), `${year}학년도 학생 계정${run ? ' 결과' : ' 미리 보기'}.xlsx`);
+    saveBlob(new Blob([await resultBook(p, run)], { type: XLSX_TYPE }), `${year}학년도 학생 계정${run ? ' 결과' : ' 미리 보기'}.xlsx`);
   };
 
   const shown = plan ? plan.students.filter((s) => filter === 'all' || s.action === filter).sort((a, b) => a.grade - b.grade || a.cls - b.cls || a.num - b.num) : [];
   const trialOptions = plan ? plan.students.filter((s) => s.action === 'rename' || s.action === 'create').map((s) => ({ key: s.id, text: `${s.id} ${s.name} (${s.action === 'rename' ? '주소 바꾸기' : '새로 만들기'})` })) : [];
 
   const pickCell = (s: ISaStudent): React.ReactNode => {
-    if (s.action !== 'unmatched' && s.action !== 'conflict' && !manual[s.id]) return null;
-    const opts = [{ key: '', text: '자동' }, { key: 'new', text: '새 계정 만들기' }, { key: 'skip', text: '하지 않음' }].concat(
-      (s.candidates || []).map((d) => ({ key: d.id, text: `${d.displayName} (${d.userPrincipalName})` }))
-    );
+    if (s.action !== 'unmatched' && s.action !== 'conflict' && !manual[s.id]) return undefined;
+    const opts = [
+      { key: '', text: '자동' },
+      { key: 'new', text: '새 계정 만들기' },
+      { key: 'skip', text: '하지 않음' }
+    ].concat((s.candidates || []).map((d) => ({ key: d.id, text: `이 계정: ${d.displayName} (${d.userPrincipalName})` })));
     return (
       <AppComboBox
+        ariaLabel={`${s.name} 학생 계정 직접 고르기`}
         options={opts}
         selectedKey={manual[s.id] || ''}
         onChange={(_, o) => setManual((m) => ({ ...m, [s.id]: o ? String(o.key) : '' }))}
-        styles={{ root: { minWidth: 220 } }}
+        styles={{ root: { minWidth: 280 } }}
       />
     );
   };
 
+  const nowrap: React.CSSProperties = { whiteSpace: 'nowrap' };
+  const stat = (icon: string, label: string, value: number, bad?: boolean): React.ReactElement => (
+    <div className={styles.stat}>
+      <span className={styles.statIcon} aria-hidden>
+        {icon}
+      </span>
+      <div>
+        <div className={bad && value ? styles.badText : undefined}>
+          <span className={styles.statValue}>{value}</span>
+        </div>
+        <div className={styles.muted}>{label}</div>
+      </div>
+    </div>
+  );
+  const canAll = !!counts && !progress && !busy && (counts.create > 0 || counts.rename > 0 || counts.groupAdd > 0 || counts.groupRemove > 0) && trialOk && !(needPw && pwProblem);
+
   return (
     <div>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        새 학년도 학생 명단을 올리면 신입생 계정 만들기, 재학생 계정 주소 바꾸기(예: 26_10101 → 27_20101), 반 그룹 넣고 빼기를 한 번에 합니다. 계정을 지우고 새로 만드는 것이 아니라 같은 계정의 주소만 바뀌어 메일·OneDrive·Teams 기록은 그대로이고, 옛 주소는 별칭으로 남습니다. 다만 학생 OneDrive 주소가 바뀌어 예전에 공유한 링크는 끊기고, 반영에 몇 시간 걸릴 수 있어 방학 중에 하는 것이 좋습니다.
+        새 학년도 학생 명단으로 ① 신입생 계정 만들기 ② 재학생 계정 주소 바꾸기(예: 26_10101 → 27_20101) ③ 반 그룹 옮기기를 한 번에 합니다. 계정을 지우지 않고 주소만 바꾸므로 메일·파일·Teams 기록은 그대로입니다.
       </p>
+      <details style={{ marginBottom: 8 }}>
+        <summary>주소를 바꾸면 달라지는 점</summary>
+        <ul className={styles.muted} style={{ margin: '4px 0' }}>
+          <li>로그인은 새 주소로만 됩니다. 옛 주소는 메일을 받는 별칭으로 남습니다.</li>
+          <li>학생 OneDrive 주소가 바뀌어 예전에 공유한 링크·즐겨찾기가 끊깁니다. 반영에 몇 시간 걸릴 수 있어 방학 중(2월 말)에 하는 것이 좋습니다.</li>
+          <li>OneNote 전자 필기장은 닫았다 다시 열어야 하고, OneDrive 동기화가 잠시 오류를 낼 수 있습니다.</li>
+          <li>권장 순서: 이 화면에서 학생 계정을 먼저 바꾸고, 그다음 &apos;새 학년도 한 번에 바꾸기&apos;로 명단을 바꿉니다.</li>
+        </ul>
+      </details>
       {test && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 } }}>
           테스트 주소에서는 학생 계정·그룹을 실제로 바꾸지 않습니다. 미리 보기는 실제 자료로 만들고, 바꾸기는 &apos;시험(바꾸지 않음)&apos;으로만 기록합니다.
         </MessageBar>
       )}
 
-      <h4>1. 새 학년도 학생 명단</h4>
+      <h4>1. 새 학년도 학생 명단 올리기</h4>
       <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end', flexWrap: 'wrap' }}>
-        <Dropdown label="학년도" selectedKey={year} options={[year - 1, year, year + 1].filter((v, i, a) => a.indexOf(v) === i).map((y) => ({ key: y, text: `${y}학년도` }))} onChange={(_, o) => o && setYear(Number(o.key))} styles={{ root: { width: 140 } }} />
+        <Dropdown label="학년도" selectedKey={year} options={[defaultYear - 1, defaultYear, defaultYear + 1].map((y) => ({ key: y, text: `${y}학년도` }))} onChange={(_, o) => o && setYear(Number(o.key))} styles={{ root: { width: 140 } }} />
         <DefaultButton iconProps={{ iconName: 'Upload' }} text={file ? '다른 명단 올리기' : '학생 명단 엑셀 올리기'} onClick={() => inputRef.current && inputRef.current.click()} disabled={!!progress} />
         {file && (
-          <span>
+          <span style={nowrap}>
             📄 {file.name} · {file.list.length}명
           </span>
         )}
       </div>
+      {year !== defaultYear && (
+        <p className={styles.badText}>
+          ⚠ 보통은 {defaultYear}학년도입니다. 새 주소 앞자리가 {String(year % 100).padStart(2, '0')}_로 만들어집니다.
+        </p>
+      )}
       <input
         ref={inputRef}
         type="file"
         accept=".xlsx,.xlsm"
+        aria-label="학생 명단 엑셀 파일"
         style={{ display: 'none' }}
         onChange={(e) => {
           const f = e.target.files && e.target.files[0];
@@ -325,17 +476,26 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
           if (f) addFile(f).catch(() => undefined);
         }}
       />
-      <p className={styles.muted}>
-        학번(또는 학년·반·번호)·이름 열이 있어야 합니다. 재학생은 &apos;지난 학번&apos;이나 &apos;지난 계정&apos; 열이 있으면 그것으로 지난해 계정을 찾고, 없으면 &apos;계정&apos; 열(지금 계정)이나 지난해 한 학년 아래 같은 이름(한 명일 때만)으로 찾습니다.
-      </p>
+      <ul className={styles.muted} style={{ margin: '6px 0' }}>
+        <li>꼭 있어야 할 열: 학번(또는 학년·반·번호), 이름</li>
+        <li>있으면 더 정확한 열: &apos;지난 학번&apos; 또는 &apos;지난 계정&apos;(재학생의 작년 계정을 정확히 찾음). 없으면 작년 한 학년 아래 같은 이름(한 명일 때만)으로 찾습니다.</li>
+      </ul>
       {prevCols && !prevCols.id && !prevCols.mail && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline>
-          &apos;지난 학번&apos;·&apos;지난 계정&apos; 열이 없어 이름으로 찾습니다. 같은 이름 학생은 아래에서 직접 골라야 할 수 있습니다.
+          &apos;지난 학번&apos;·&apos;지난 계정&apos; 열이 없어 이름으로 찾습니다. 이름으로만 찾은 학생은 미리 보기에서 꼭 확인해 주세요.
         </MessageBar>
       )}
-      {file && rosterLooksNew(file.list, data.students) && (
-        <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginTop: 8 } }}>
-          앱 명단이 이미 이 명단으로 바뀌어 있습니다(새 학년도 바꾸기를 먼저 한 경우). 이때는 &apos;지난 학번&apos;이나 &apos;지난 계정&apos; 열이 있어야 재학생 계정을 정확히 찾습니다.
+      {rosterIsNew && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 8 } }}>
+          앱 명단이 이미 이 명단으로 바뀌어 있습니다(새 학년도 바꾸기를 먼저 한 경우). 앱 명단으로는 작년 학생을 찾지 않고, 학교 계정 주소(작년 학년도 앞자리)와 &apos;지난 학번·지난 계정&apos; 열로만 찾습니다.
+        </MessageBar>
+      )}
+      {file && file.warns.length > 0 && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 8 } }}>
+          {file.warns.map((t, i) => (
+            <div key={i}>{t}</div>
+          ))}
+          {file.moved.length > 0 && <div>전출·자퇴·휴학 등으로 적힌 학생은 기본으로 하지 않습니다(학생 표에서 직접 고르면 진행).</div>}
         </MessageBar>
       )}
       {readErr.length > 0 && (
@@ -348,7 +508,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
 
       {file && (
         <>
-          <h4>2. 학교 계정 읽고 미리 보기</h4>
+          <h4>2. 학교 계정 읽기</h4>
           <PrimaryButton text={src ? '다시 읽기' : '학교 계정 읽고 미리 보기'} onClick={() => load().catch(() => undefined)} disabled={!!busy || !!progress} />
           <span className={styles.muted} style={{ marginLeft: 8 }}>
             읽기만 합니다. 처음이면 권한 동의 창이 뜰 수 있습니다.
@@ -361,11 +521,17 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
           {err}
         </MessageBar>
       )}
+      {msg && (
+        <MessageBar messageBarType={MessageBarType.success} isMultiline onDismiss={() => setMsg(undefined)} styles={{ root: { marginTop: 8 }, text: { wordBreak: 'keep-all' } }}>
+          {msg}
+        </MessageBar>
+      )}
 
-      {plan && counts && src && (
+      {src && file && (
         <>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
-            <TextField label="계정 도메인" value={domain} onChange={(_, v) => setDomain(v || '')} styles={{ root: { width: 220 } }} />
+          <h4>3. 미리 보기 확인</h4>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <TextField label="계정 도메인" value={domain} onChange={(_, v) => setDomain(v || '')} errorMessage={domainErr} styles={{ root: { width: 240 } }} />
             <Dropdown
               label="새 계정 표시 이름"
               selectedKey={nameFormat}
@@ -374,15 +540,46 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
                 { key: 'idName', text: '학번 이름 (10101 홍길동)' }
               ]}
               onChange={(_, o) => o && setNameFormat(o.key as NameFormat)}
-              styles={{ root: { width: 220 } }}
+              styles={{ root: { width: 240 } }}
             />
           </div>
-          <p>
-            새 주소 예: <code>{plan.students[0] ? plan.students[0].toUpn : ''}</code> · 🆕 새로 만들기 <b>{counts.create}</b> · ✏️ 주소 바꾸기 <b>{counts.rename}</b> · ✔ 그대로 {counts.keep} · ❓ 못 찾음{' '}
-            <b className={counts.unmatched ? styles.badText : ''}>{counts.unmatched}</b> · ⚠ 확인 필요 <b className={counts.conflict ? styles.badText : ''}>{counts.conflict}</b> · 반 그룹 넣기 {counts.groupAdd} · 빼기 {counts.groupRemove}
-          </p>
+          {plan && plan.students[0] && (
+            <p className={styles.muted}>
+              새 주소 예: <code>{plan.students[0].toUpn}</code>
+            </p>
+          )}
+        </>
+      )}
+
+      {plan && counts && src && (
+        <>
+          <div className={styles.stats} style={{ marginTop: 8 }}>
+            {stat('🆕', '새로 만들기', counts.create)}
+            {stat('✏️', '주소 바꾸기', counts.rename)}
+            {stat('✔', '그대로', counts.keep)}
+            {stat('❓', '못 찾음', counts.unmatched, true)}
+            {stat('⚠', '확인 필요', counts.conflict, true)}
+            {stat('👥', `반 그룹 넣기 (빼기 ${counts.groupRemove})`, counts.groupAdd)}
+          </div>
+          {counts.unmatched + counts.conflict > 0 && (
+            <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+              못 찾음·확인 필요 학생 {counts.unmatched + counts.conflict}명은 바꾸지 않습니다. 아래 학생 표에서 확인하고 필요하면 직접 골라 주세요.
+            </MessageBar>
+          )}
+          {counts.byName > 0 && (
+            <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginTop: 6 } }}>
+              이름으로만 찾은 학생이 {counts.byName}명 있습니다. 전입·전출로 같은 이름의 다른 학생일 수 있으니 학생 표의 빨간 설명을 확인해 주세요.
+            </MessageBar>
+          )}
+          {ym && (
+            <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginTop: 6 } }}>
+              지금 계정 주소가 대부분 {ym.seen}로 시작합니다. 고른 {year}학년도라면 보통 {ym.expected}입니다. 학년도를 확인해 주세요.
+            </MessageBar>
+          )}
           {plan.students.some((s) => s.disabled) && (
-            <MessageBar messageBarType={MessageBarType.warning}>로그인이 막힌(사용 안 함) 계정이 {plan.students.filter((s) => s.disabled).length}개 있습니다. 주소는 바꾸지만 로그인은 막힌 그대로입니다.</MessageBar>
+            <MessageBar messageBarType={MessageBarType.warning} styles={{ root: { marginTop: 6 } }}>
+              로그인이 막힌(사용 안 함) 계정이 {plan.students.filter((s) => s.disabled).length}개 있습니다. 주소는 바꾸지만 로그인은 막힌 그대로입니다.
+            </MessageBar>
           )}
 
           <h4>반 그룹</h4>
@@ -390,10 +587,10 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
             <table className={styles.table}>
               <thead>
                 <tr>
-                  <th>반</th>
+                  <th style={nowrap}>반</th>
                   <th>그룹</th>
-                  <th>넣기</th>
-                  <th>빼기</th>
+                  <th style={nowrap}>넣기</th>
+                  <th style={nowrap}>빼기</th>
                 </tr>
               </thead>
               <tbody>
@@ -402,16 +599,21 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
                   const op = plan.groups.find((x) => x.grade === g && x.cls === c);
                   const issue = plan.groupIssues.find((x) => x.grade === g && x.cls === c);
                   const cands = matchGroups(src.groups)[k] || [];
-                  const opts = [{ key: '', text: '(그룹 작업 안 함)' }].concat((cands.length ? cands : src.groups).map((x) => ({ key: x.id, text: x.displayName })));
+                  const opts = [{ key: '', text: cands.length > 1 ? '그룹을 골라 주세요' : '(그룹 작업 안 함)' }].concat((cands.length ? cands : src.groups).map((x) => ({ key: x.id, text: x.displayName })));
                   return (
                     <tr key={k}>
-                      <td>
+                      <td style={nowrap}>
                         {g}학년 {c}반
                       </td>
                       <td>
-                        <AppComboBox options={opts} selectedKey={groupPick[k] || ''} onChange={(_, o) => setGroupPick((p) => ({ ...p, [k]: o ? String(o.key) : '' }))} styles={{ root: { minWidth: 200 } }} />
-                        {issue && !(cands.length > 1 && !groupPick[k]) && <div className={styles.badText}>{issue.text}</div>}
-                        {cands.length > 1 && !groupPick[k] && <div className={styles.badText}>이 반 이름의 그룹이 {cands.length}개라 골라 주세요.</div>}
+                        <AppComboBox
+                          ariaLabel={`${g}학년 ${c}반 그룹`}
+                          options={opts}
+                          selectedKey={groupPick[k] || ''}
+                          onChange={(_, o) => setGroupPick((p) => ({ ...p, [k]: o ? String(o.key) : '' }))}
+                          styles={{ root: { minWidth: 260 } }}
+                        />
+                        {cands.length > 1 && !groupPick[k] ? <div className={styles.badText}>같은 반 이름의 그룹이 {cands.length}개입니다. 하나를 골라 주세요.</div> : issue && <div className={styles.badText}>{issue.text}</div>}
                       </td>
                       <td>{op ? op.add.length : 0}</td>
                       <td>{op ? op.remove.length : 0}</td>
@@ -421,16 +623,16 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
               </tbody>
             </table>
           </div>
-          <p className={styles.muted}>그룹 안의 선생님 등 학생 계정 모양(숫자로 시작)이 아닌 회원은 건드리지 않습니다. 새 명단에 없는 학년의 그룹도 건드리지 않습니다.</p>
+          <p className={styles.muted}>선생님 등 학생 계정 모양(숫자로 시작)이 아닌 회원과, 새 명단에 없는 학년의 그룹은 건드리지 않습니다. 반 그룹이 Teams 팀이면 Teams에 반영되기까지 하루쯤 걸릴 수 있습니다.</p>
 
           <h4>학생</h4>
           <Segment
             items={[
               { key: 'all' as const, text: `전체 ${plan.students.length}` },
-              { key: 'conflict' as const, text: `⚠ 확인 ${counts.conflict}` },
+              { key: 'conflict' as const, text: `⚠ 확인 필요 ${counts.conflict}` },
               { key: 'unmatched' as const, text: `❓ 못 찾음 ${counts.unmatched}` },
-              { key: 'create' as const, text: `🆕 새로 ${counts.create}` },
-              { key: 'rename' as const, text: `✏️ 바꾸기 ${counts.rename}` },
+              { key: 'create' as const, text: `🆕 새로 만들기 ${counts.create}` },
+              { key: 'rename' as const, text: `✏️ 주소 바꾸기 ${counts.rename}` },
               { key: 'keep' as const, text: `✔ 그대로 ${counts.keep}` }
             ]}
             value={filter}
@@ -440,51 +642,61 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
             <table className={styles.table}>
               <thead>
                 <tr>
-                  <th>학번</th>
-                  <th>이름</th>
-                  <th>할 일</th>
-                  <th>지금 계정</th>
-                  <th>새 계정</th>
-                  <th>설명</th>
-                  <th>직접 고르기</th>
+                  <th style={nowrap}>학번</th>
+                  <th style={nowrap}>이름</th>
+                  <th style={nowrap}>할 일</th>
+                  <th>계정(지금 → 새)</th>
+                  <th>설명·직접 고르기</th>
                 </tr>
               </thead>
               <tbody>
                 {shown.slice(0, 500).map((s) => (
                   <tr key={s.id}>
                     <td>{s.id}</td>
-                    <td style={{ whiteSpace: 'nowrap' }}>{s.name}</td>
-                    <td style={{ whiteSpace: 'nowrap' }}>{ACTION_LABEL[s.action]}</td>
-                    <td style={{ whiteSpace: 'nowrap' }}>{s.fromUpn || ''}</td>
-                    <td style={{ whiteSpace: 'nowrap' }}>{s.action === 'unmatched' || s.action === 'conflict' ? '' : s.toUpn}</td>
-                    <td>{s.why || s.how || ''}</td>
-                    <td>{pickCell(s)}</td>
+                    <td style={nowrap}>{s.name}</td>
+                    <td style={nowrap}>{ACTION_LABEL[s.action]}</td>
+                    <td style={nowrap}>{s.action === 'rename' ? `${s.fromUpn} → ${s.toUpn}` : s.action === 'unmatched' || s.action === 'conflict' ? s.fromUpn || '' : s.toUpn}</td>
+                    <td>
+                      <div className={s.byName ? styles.badText : undefined}>{s.why || s.how || ''}</div>
+                      {pickCell(s)}
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
           {shown.length > 500 && <p className={styles.muted}>500명까지만 보입니다. 전체는 미리 보기 엑셀로 받아 보세요.</p>}
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
-            <Checkbox label="못 찾은 2·3학년 학생도 새 계정 만들기(전입생)" checked={createUnmatched} onChange={(_, v) => setCreateUnmatched(!!v)} />
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6, alignItems: 'center' }}>
+            <Checkbox label="못 찾은 2·3학년 학생도 새 계정 만들기(전입생, 같은 이름 계정이 있는 학생은 빼고)" checked={createUnmatched} onChange={(_, v) => setCreateUnmatched(!!v)} />
             <DefaultButton iconProps={{ iconName: 'Download' }} text="미리 보기 엑셀 받기" onClick={() => download().catch(() => undefined)} />
           </div>
           {plan.leaving.length > 0 && (
             <details style={{ marginTop: 8 }}>
-              <summary>새 명단에 없는 학생 계정 {plan.leaving.length}개(졸업·전출 예상, 지우지 않음)</summary>
-              <p className={styles.muted}>앱은 이 계정을 지우거나 막지 않습니다. 반 그룹에서는 빠집니다. 정리는 관리 센터에서 해 주세요.</p>
-              <div>{plan.leaving.slice(0, 300).map((l) => `${l.displayName}(${l.upn})`).join(', ')}</div>
+              <summary>새 명단에 없는 학생 계정 {plan.leaving.length}개(졸업·전출 예상): 지우거나 막지 않음</summary>
+              <p className={styles.muted}>반 그룹에서만 빠집니다. 신입생 라이선스가 모자라면 관리 센터에서 이 계정들의 라이선스를 먼저 회수해 주세요.</p>
+              <div className={styles.tableWrap} style={{ maxHeight: 240, overflow: 'auto' }}>
+                <table className={styles.table}>
+                  <tbody>
+                    {plan.leaving.slice(0, 500).map((l) => (
+                      <tr key={l.userId}>
+                        <td style={nowrap}>{l.displayName}</td>
+                        <td style={nowrap}>{l.upn}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </details>
           )}
 
-          <h4>3. 라이선스·비밀번호</h4>
+          <h4>4. 라이선스·비밀번호</h4>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
             <Dropdown
               label="새 계정 라이선스"
               selectedKey={skuId}
               options={[{ key: '', text: '넣지 않음' }].concat(src.skus.map((s) => ({ key: s.skuId, text: skuLabel(s) })))}
               onChange={(_, o) => o && setSkuId(String(o.key))}
-              styles={{ root: { minWidth: 280 } }}
+              styles={{ root: { minWidth: 300 } }}
             />
             <TextField
               label="학교 대표 비밀번호"
@@ -495,52 +707,82 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
               onChange={(_, v) => setPassword(v || '')}
               autoComplete="new-password"
               errorMessage={needPw && password ? pwProblem : undefined}
-              styles={{ root: { width: 240 } }}
+              styles={{ root: { width: 260 } }}
             />
           </div>
           {src.skus.length === 0 && <p className={styles.badText}>라이선스 목록을 읽지 못했습니다. 새 계정은 라이선스 없이 만들어집니다(관리 센터에서 넣을 수 있음).</p>}
-          <Checkbox
-            styles={{ root: { marginTop: 8 } }}
-            label={`주소 바꾸는 재학생 ${counts.rename}명의 비밀번호도 대표 비밀번호로 초기화하기`}
-            checked={resetPassword}
-            onChange={(_, v) => setResetPassword(!!v)}
-          />
+          {src.skus.length > 0 && !skuId && counts.create > 0 && <p className={styles.badText}>학생용 라이선스를 찾지 못해 &apos;넣지 않음&apos;으로 두었습니다. 넣을 라이선스를 골라 주세요.</p>}
+          <Checkbox styles={{ root: { marginTop: 8 } }} label={`주소 바꾸는 재학생 ${counts.rename}명의 비밀번호도 대표 비밀번호로 초기화하기`} checked={resetPassword} onChange={(_, v) => setResetPassword(!!v)} />
           <p className={styles.muted}>
-            신입생 계정과 (고른 경우) 재학생 계정에 같은 대표 비밀번호를 넣고, 학생이 처음 로그인할 때 스스로 바꾸게 합니다. 대표 비밀번호는 어디에도 저장하지 않으니 바꿀 때마다 입력해 주세요. 8자 이상, 대문자·소문자·숫자·기호 중 3가지 이상.
+            새 계정과 (고른 경우) 재학생 계정에 같은 대표 비밀번호를 넣고, 처음 로그인할 때 학생이 스스로 바꾸게 합니다. 대표 비밀번호는 저장하지 않으니 바꿀 때마다 입력해 주세요(8자 이상, 대문자·소문자·숫자·기호 중 3가지). 학교 이름·연도처럼 쉬운 말은 Microsoft가 거절할 수 있습니다.
           </p>
 
-          <h4>4. 바꾸기</h4>
+          <h4>5. 바꾸기</h4>
+          <div style={{ fontWeight: 600 }}>① 한 명 먼저 바꿔 보기</div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
-            <AppComboBox
-              label="먼저 해 볼 학생"
-              options={trialOptions}
-              selectedKey={trialId}
-              onChange={(_, o) => setTrialId(o ? String(o.key) : '')}
-              styles={{ root: { minWidth: 280 } }}
-            />
-            <DefaultButton text="한 명만 먼저 바꾸기" disabled={!trialId || !!progress || !!busy} onClick={() => doRun(true).catch(() => undefined)} />
-            <PrimaryButton text="모두 바꾸기" disabled={!!progress || !!busy || (!counts.create && !counts.rename && !counts.groupAdd && !counts.groupRemove)} onClick={() => doRun(false).catch(() => undefined)} />
+            <AppComboBox label="먼저 해 볼 학생" options={trialOptions} selectedKey={trialId} onChange={(_, o) => setTrialId(o ? String(o.key) : '')} styles={{ root: { minWidth: 300 } }} />
+            <DefaultButton text="한 명만 바꾸기" disabled={!trialId || !!progress || !!busy} onClick={() => doRun(true).catch(() => undefined)} />
           </div>
-          <p className={styles.muted}>한 명만 먼저 바꾼 뒤 그 학생이 새 주소로 로그인되는지, 메일이 옛 주소로도 오는지 확인하고 모두 바꾸기를 누르는 것을 권합니다. 못 찾음·확인 필요 학생은 건너뜁니다.</p>
+          <p className={styles.muted}>바꾼 뒤 그 학생 계정으로 새 주소 로그인이 되는지, 옛 주소로 보낸 메일이 오는지 확인하고(아래 기록의 「다시 확인」), 괜찮으면 ②로 넘어가세요.</p>
+          <div style={{ fontWeight: 600, marginTop: 8 }}>② 모두 바꾸기</div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <PrimaryButton
+              text={`모두 바꾸기 (${counts.rename + counts.create}명)`}
+              ariaLabel={`학생 ${counts.rename + counts.create}명 계정 모두 바꾸기`}
+              disabled={!canAll}
+              onClick={() => doRun(false).catch(() => undefined)}
+            />
+            {!trialDone && !historyTrial && <Checkbox label="한 명 먼저 해 보지 않고 바로 하기" checked={skipTrial} onChange={(_, v) => setSkipTrial(!!v)} />}
+          </div>
+          {!trialOk && <p className={styles.muted}>먼저 ①로 한 명을 바꿔 보면 &apos;모두 바꾸기&apos;가 켜집니다.</p>}
+          {needPw && !password && <p className={styles.muted}>4단계에서 학교 대표 비밀번호를 입력해야 바꿀 수 있습니다.</p>}
         </>
       )}
 
-      {progress && <ProgressIndicator label={`바꾸는 중… ${progress.done}/${progress.total}`} description={`${progress.text} · 창을 닫지 마세요`} percentComplete={progress.total ? progress.done / progress.total : undefined} />}
+      {progress && (
+        <ProgressIndicator
+          label={`처리 중… ${progress.done}/${progress.total}`}
+          description={`${progress.text} · 창을 닫지 마세요(닫혀도 다시 미리 보기를 만들면 이어서 할 수 있습니다)`}
+          percentComplete={progress.total ? progress.done / progress.total : undefined}
+        />
+      )}
 
       {run && (
         <>
-          <h4>결과</h4>
-          <MessageBar messageBarType={run.status === 'done' ? MessageBarType.success : MessageBarType.warning} isMultiline>
+          <h4>결과{run.trial ? '(한 명 먼저)' : ''}</h4>
+          <MessageBar messageBarType={run.status === 'done' && !run.items.some((x) => x.warn) ? MessageBarType.success : MessageBarType.warning} isMultiline>
             {run.test ? '시험(바꾸지 않음): ' : ''}
-            완료 {run.items.filter((x) => x.status === 'done').length} · 실패 {run.items.filter((x) => x.status === 'failed').length} · 건너뜀 {run.items.filter((x) => x.status === 'skipped').length}
+            완료 {run.items.filter((x) => x.status === 'done').length} · 실패 {run.items.filter((x) => x.status === 'failed').length} · 덜 됨(라이선스·비밀번호) {run.items.filter((x) => x.warn).length} · 건너뜀{' '}
+            {run.items.filter((x) => x.status === 'skipped').length}
             {run.test ? ` · 시험 ${run.items.filter((x) => x.status === 'simulated').length}` : ''}
+            {run.items.some((x) => x.status === 'failed') && <div>실패한 것은 원인을 고친 뒤 &apos;다시 읽기&apos;를 누르면 남은 것만 다시 할 수 있습니다.</div>}
           </MessageBar>
-          {run.items.filter((x) => x.status === 'failed' || x.status === 'skipped' || x.note).slice(0, 50).map((x, i) => (
-            <div key={i} className={x.status === 'failed' ? styles.badText : styles.muted}>
-              {x.label}: {x.error || x.note}
+          {run.saveFailed && (
+            <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginTop: 6 } }}>
+              바꾸기는 끝났지만 기록 파일을 저장하지 못했습니다(앱 설정 폴더 연결 확인). 기록이 &apos;진행 중&apos;으로 남아 30분 동안 다른 바꾸기가 막힐 수 있습니다. 아래 결과 엑셀을 꼭 받아 두세요.
+            </MessageBar>
+          )}
+          {run.items.filter((x) => x.status === 'failed' || x.warn || (x.kind === 'rename' && x.note)).length > 0 && (
+            <div className={styles.tableWrap} style={{ maxHeight: 260, overflow: 'auto', marginTop: 6 }}>
+              <table className={styles.table}>
+                <tbody>
+                  {run.items
+                    .filter((x) => x.status === 'failed' || x.warn || (x.kind === 'rename' && x.note))
+                    .slice(0, 200)
+                    .map((x, i) => (
+                      <tr key={i}>
+                        <td style={nowrap}>
+                          {x.label}
+                          {x.who ? ` · ${x.who}` : ''}
+                        </td>
+                        <td className={x.status === 'failed' || x.warn ? styles.badText : undefined}>{x.error || x.note}</td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
             </div>
-          ))}
-          <DefaultButton styles={{ root: { marginTop: 6 } }} iconProps={{ iconName: 'Download' }} text="결과 엑셀 받기(담임 배부용, 비밀번호 없음)" onClick={() => download().catch(() => undefined)} />
+          )}
+          <DefaultButton styles={{ root: { marginTop: 6 } }} iconProps={{ iconName: 'Download' }} text="결과 엑셀 받기(반별 시트, 비밀번호 없음)" onClick={() => download().catch(() => undefined)} />
         </>
       )}
 
@@ -551,24 +793,29 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
             <table className={styles.table}>
               <thead>
                 <tr>
-                  <th>언제</th>
-                  <th>누가</th>
+                  <th style={nowrap}>언제</th>
+                  <th style={nowrap}>누가</th>
                   <th>무엇</th>
-                  <th>상태</th>
+                  <th style={nowrap}>상태</th>
                   <th />
                 </tr>
               </thead>
               <tbody>
                 {history.runs.map((r) => (
                   <tr key={r.at}>
-                    <td>{new Date(r.at).toLocaleString()}</td>
-                    <td>{r.byName || r.by}</td>
+                    <td style={nowrap}>{new Date(r.at).toLocaleString()}</td>
+                    <td style={nowrap}>{r.byName || r.by}</td>
                     <td>
                       {r.year}학년도{r.trial ? ' · 한 명 먼저' : ''}
                       {r.test ? ' · 시험' : ''} · 주소 {r.items.filter((x) => x.kind === 'rename').length} · 만들기 {r.items.filter((x) => x.kind === 'create').length} · 그룹 {r.items.filter((x) => x.kind === 'groupAdd' || x.kind === 'groupRemove').length}
                     </td>
-                    <td>{r.rolledBackAt ? '되돌림' : r.status === 'running' ? '진행 중(끝나지 않음)' : r.status === 'done' ? '끝남' : '일부 실패'}</td>
-                    <td>{rbTarget && rbTarget.at === r.at && <DefaultButton text="되돌리기" disabled={!!progress} onClick={() => doRollback(r).catch(() => undefined)} />}</td>
+                    <td style={nowrap}>{r.rolledBackAt ? '되돌림' : r.status === 'running' ? '끝나지 않음' : r.status === 'done' ? '끝남' : '일부 실패'}</td>
+                    <td style={nowrap}>
+                      {!r.test && !r.rolledBackAt && r.items.some((x) => x.kind === 'rename' && x.status === 'done') && (
+                        <DefaultButton text="다시 확인" disabled={!!progress || !!busy} onClick={() => doRecheck(r).catch(() => undefined)} styles={{ root: { marginRight: 6 } }} />
+                      )}
+                      {rbTarget && rbTarget.at === r.at && <DefaultButton text="되돌리기" disabled={!!progress || !!busy} onClick={() => doRollback(r).catch(() => undefined)} />}
+                    </td>
                   </tr>
                 ))}
               </tbody>

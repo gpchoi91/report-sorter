@@ -178,8 +178,11 @@ describe('학생 찾기(미리 보기)', () => {
   test('새 주소를 다른 계정이 쓰고 있으면 확인 필요', () => {
     const other: IDirStudent = { id: 'zz', userPrincipalName: '27_10101@daejin.sen.hs.kr', displayName: '남' };
     const p = buildPlan(input({ list: [ny(1, 1, 1, '새학생')], dir: [other] }));
-    // 이미 새 주소인 계정이 있으면 그 계정으로 본다(만들기 중복 없음)
-    expect(p.students[0].action).toBe('keep');
+    // 이름이 다른 계정이 새 주소를 쓰고 있으면 함부로 쓰지 않고 확인 필요
+    expect(p.students[0].action).toBe('conflict');
+    // 이름이 같으면 그 계정으로 본다(만들기 중복 없음)
+    const same = buildPlan(input({ list: [ny(1, 1, 1, '남')], dir: [other] }));
+    expect(same.students[0].action).toBe('keep');
   });
   test('새 주소가 겹치는 두 줄(학번 중복)은 확인 필요', () => {
     const p = buildPlan(input({ list: [ny(1, 1, 1, '가', {}, undefined, 2), ny(1, 1, 1, '나', {}, undefined, 3)] }));
@@ -202,14 +205,15 @@ describe('학생 찾기(미리 보기)', () => {
     const p = buildPlan(input({ list: [ny(2, 4, 4, '이 둘')], current: [b], dir }));
     expect(p.students[0].action).toBe('rename');
   });
-  test('같은 학년도로 다시 돌리면 주소가 꼬리를 무는 경우 순서로 풀기', () => {
+  test('같은 학년도로 다시 돌리면 주소가 꼬리를 무는 경우: 비키는 계정 별칭이 남아 막음', () => {
     // 2027학년도 안에서 반이 바뀐 경우: A(27_20101→27_20201), B(27_20201→27_20301)
     const A: IDirStudent = { id: 'A', userPrincipalName: '27_20101@daejin.sen.hs.kr', displayName: '가' };
     const B: IDirStudent = { id: 'B', userPrincipalName: '27_20201@daejin.sen.hs.kr', displayName: '나' };
     const p = buildPlan(input({ list: [ny(2, 2, 1, '가', { 지난계정: A.userPrincipalName }), ny(2, 3, 1, '나', { 지난계정: B.userPrincipalName })], dir: [A, B] }));
-    expect(p.students.map((s) => s.action)).toEqual(['rename', 'rename']);
-    const items = itemsOf(p, { resetPassword: false });
-    expect(items.filter((x) => x.kind === 'rename').map((x) => x.userId)).toEqual(['B', 'A']);
+    // 나(B)가 비켜도 옛 주소 27_20201은 B의 별칭으로 남아 가(A)에게 줄 수 없음 → 미리 막음
+    expect(p.students.map((s) => s.action)).toEqual(['conflict', 'rename']);
+    expect(p.students[0].why).toContain('별칭');
+    expect(itemsOf(p).filter((x) => x.kind === 'rename').map((x) => x.userId)).toEqual(['B']);
   });
   test('두 계정 주소를 맞바꾸면 막음', () => {
     const A: IDirStudent = { id: 'A', userPrincipalName: '27_20101@daejin.sen.hs.kr', displayName: '가' };
@@ -438,7 +442,7 @@ describe('바꾸기', () => {
     expect(f.users[`u-${a.email}`].userPrincipalName).toBe('27_20101@daejin.sen.hs.kr');
     expect(f.members[g21.id]).toEqual([`u-${a.email}`]);
     expect(f.members[g11.id]).toEqual(['new1']);
-    expect(r.items.find((x) => x.kind === 'rename')!.note).toContain('별칭으로 남아');
+    expect(r.items.find((x) => x.kind === 'rename')!.note).toContain('별칭 남음');
     expect(f.calls.some((c) => /assignLicense/.test(c))).toBe(true);
   });
   test('대표 비밀번호 없이 만들기·초기화는 시작하지 않음(아무것도 안 바꿈)', async () => {
@@ -456,7 +460,10 @@ describe('바꾸기', () => {
       return c<T>(m, p, b);
     };
     await applySaPlan(d, plan, { password: 'Daejin2027!', resetPassword: true });
-    expect(bodies[0]).toMatchObject({ passwordProfile: { password: 'Daejin2027!', forceChangePasswordNextSignIn: true } });
+    // 주소 바꾸기와 비밀번호 초기화는 따로 요청(비밀번호만 실패해도 주소는 바뀐 것으로 기록)
+    expect(bodies[0]).toMatchObject({ userPrincipalName: '27_20101@daejin.sen.hs.kr' });
+    expect(bodies[0]).not.toHaveProperty('passwordProfile');
+    expect(bodies.some((b) => JSON.stringify(b).includes('"forceChangePasswordNextSignIn":true') && JSON.stringify(b).includes('Daejin2027!'))).toBe(true);
   });
   test('초기화 끄면 재학생 비밀번호는 그대로', async () => {
     const { f, plan } = mk();
@@ -499,13 +506,14 @@ describe('바꾸기', () => {
     expect(r.test).toBe(true);
     expect(rollbackTargetRun(f.hist)).toBeUndefined();
   });
-  test('주소 바꾸기가 실패한 학생은 새 그룹에 넣지 않고 실패로 남김', async () => {
+  test('주소 바꾸기가 실패해도 반 그룹 이동은 함께 해서 어느 그룹에도 없는 학생이 생기지 않음', async () => {
     const { f, plan } = mk();
-    f.fail = (m, p, b) => (m === 'PATCH' && (b as { userPrincipalName?: string }).userPrincipalName ? { status: 403, message: 'Insufficient privileges' } : undefined);
+    f.fail = (m, p, b) => (m === 'PATCH' && (b as { userPrincipalName?: string }).userPrincipalName ? { status: 400, message: 'bad' } : undefined);
     const r = await applySaPlan(depsOf(f), plan, { password: 'Daejin2027!', resetPassword: true });
     expect(r.status).toBe('failed');
-    const add21 = r.items.find((x) => x.kind === 'groupAdd' && x.groupId === g21.id);
-    expect(add21!.status).toBe('skipped');
+    expect(r.items.find((x) => x.kind === 'rename')!.status).toBe('failed');
+    expect(f.members[g21.id]).toContain(`u-${a.email}`);
+    expect(f.members[g11.id]).not.toContain(`u-${a.email}`);
   });
   test('메일 주소만 못 바꾸면 주소는 바뀐 것으로 하고 알림', async () => {
     const { f, plan } = mk();
@@ -513,7 +521,7 @@ describe('바꾸기', () => {
     const r = await applySaPlan(depsOf(f), plan, { password: 'Daejin2027!', resetPassword: true });
     const it = r.items.find((x) => x.kind === 'rename')!;
     expect(it.status).toBe('done');
-    expect(it.note).toContain('메일 주소는 바꾸지 못했습니다');
+    expect(it.note).toContain('메일 기본 주소는 바로 바꾸지 못했습니다');
   });
   test('만들기 응답이 끊겼지만 실제로는 만들어진 경우 이어서', async () => {
     const { f, plan } = mk();
@@ -560,7 +568,9 @@ describe('바꾸기', () => {
     f.members[g21.id] = [`u-${a.email}`];
     f.members[g11.id] = [];
     const r = await applySaPlan(depsOf(f), plan, { password: 'Daejin2027!', resetPassword: true });
-    expect(r.items.filter((x) => x.kind === 'groupAdd' || x.kind === 'groupRemove').every((x) => x.status === 'done')).toBe(true);
+    expect(r.items.filter((x) => x.kind === 'groupAdd' || x.kind === 'groupRemove').every((x) => x.status === 'done' || x.status === 'skipped')).toBe(true);
+    // 이미 그런 상태였던 것은 '건너뜀'으로 남겨 되돌리기 때 건드리지 않음
+    expect(r.items.filter((x) => x.status === 'skipped').length).toBe(2);
   });
   test('기록은 최근 10개만', () => {
     let h: ISaHistory | undefined;

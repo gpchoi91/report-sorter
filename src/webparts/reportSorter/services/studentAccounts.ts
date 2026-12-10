@@ -21,8 +21,11 @@ export interface IDirStudent {
   userPrincipalName: string;
   displayName: string;
   mail?: string;
+  department?: string;
   accountEnabled?: boolean;
   usageLocation?: string;
+  /** 메일 주소·별칭(smtp:…). 옛 주소는 주소를 바꾼 뒤에도 그 계정 별칭으로 남는다 */
+  proxyAddresses?: string[];
 }
 
 export interface ISaGroup {
@@ -32,6 +35,8 @@ export interface ISaGroup {
   mailEnabled?: boolean;
   securityEnabled?: boolean;
   groupTypes?: string[];
+  membershipRule?: string;
+  onPremisesSyncEnabled?: boolean;
 }
 
 /** 그룹 이름에서 학년·반을 읽는다('1학년 1반', '1-1', '2026 1학년 01반', '1_1반') */
@@ -46,12 +51,16 @@ export function classOfGroupName(name: string): { grade: number; cls: number } |
   return { grade, cls };
 }
 
-/** Graph로 회원을 바꿀 수 있는 그룹인지: Microsoft 365 그룹, 메일 없는 보안 그룹만(배포 목록·메일 사용 보안 그룹은 Exchange에서만) */
-export function groupEditable(g: ISaGroup): boolean {
-  const unified = (g.groupTypes || []).indexOf('Unified') >= 0;
-  if (unified) return true;
-  return !!g.securityEnabled && !g.mailEnabled;
+/** Graph로 회원을 바꿀 수 없는 그룹이면 그 이유: 배포 목록·메일 사용 보안 그룹(Exchange에서만), 동적 그룹(규칙), 온프레미스 동기화 그룹 */
+export function groupProblem(g: ISaGroup): string | undefined {
+  const types = g.groupTypes || [];
+  if (types.indexOf('DynamicMembership') >= 0 || g.membershipRule) return `'${g.displayName}'은 동적 그룹(규칙으로 회원이 정해짐)이라 앱에서 회원을 바꾸지 않습니다.`;
+  if (g.onPremisesSyncEnabled) return `'${g.displayName}'은 학교 서버(온프레미스)에서 동기화되는 그룹이라 앱에서 바꿀 수 없습니다.`;
+  if (types.indexOf('Unified') >= 0) return undefined;
+  if (g.securityEnabled && !g.mailEnabled) return undefined;
+  return `'${g.displayName}'은 메일 그룹(배포 목록)이라 앱에서 회원을 바꿀 수 없습니다. Exchange 관리 센터에서 바꿔 주세요.`;
 }
+export const groupEditable = (g: ISaGroup): boolean => !groupProblem(g);
 
 export const classKey = (g: number, c: number): string => `${g}-${c}`;
 
@@ -70,6 +79,8 @@ export function matchGroups(groups: ISaGroup[]): { [k: string]: ISaGroup[] } {
 const lower = (s?: string): string => String(s || '').trim().toLowerCase();
 const normKey = (s: string): string => String(s || '').replace(/[\s_·.()]/g, '').toLowerCase();
 const nameKey = (s: string): string => String(s || '').replace(/\s/g, '').replace(/\(.*?\)/g, '');
+/** 표시 이름에서 학번·주소 앞부분(10101, 26_10101)을 뺀 이름(이름 속 '김민준2' 같은 숫자는 남김) */
+const dispName = (s: string): string => nameKey(String(s || '').replace(/(?:\d{2}_)?\d{5}/g, ''));
 
 /** 학생 계정 주소 규칙: {학년도 뒤 두 자리}_{학번}@{도메인} */
 export function targetUpn(year: number, id: string, domain: string): string {
@@ -165,7 +176,13 @@ export interface ISaStudent {
   fromDisplay?: string;
   toUpn: string;
   toDisplay: string;
+  fromDepartment?: string;
+  fromMail?: string;
   disabled?: boolean;
+  /** 이름만으로 찾음(열·주소 근거 없음) */
+  byName?: boolean;
+  /** 못 찾아 새로 만드는 2·3학년(전입생) */
+  transfer?: boolean;
   /** 같은 이름 등 고를 수 있는 계정(unmatched일 때) */
   candidates?: IDirStudent[];
 }
@@ -215,108 +232,150 @@ export interface ISaPlanInput {
   members: { [groupId: string]: { id: string; userPrincipalName: string; displayName?: string }[] };
   /** 관리자가 직접 고른 연결(새 학번 → 계정 id, 'new' = 새로 만들기, 'skip' = 하지 않음) */
   manual?: { [id: string]: string };
-  /** 못 찾은 2·3학년 학생도 새 계정 만들기(전입생) */
+  /** 못 찾은 2·3학년 학생도 새 계정 만들기(전입생). 같은 이름 후보가 있는 학생은 만들지 않음 */
   createUnmatched?: boolean;
+  /** 앱 명단이 이미 새 학년도로 바뀜(명단으로 지난해 학생을 찾지 않음) */
+  rosterIsNew?: boolean;
+  /** 하지 않을 엑셀 줄(전출·자퇴·휴학 등으로 적힌 줄) */
+  excludeRows?: number[];
 }
 
 export const isStudentUpn = (upn: string): boolean => /^\d/.test(lower(upn));
 
 export function buildPlan(input: ISaPlanInput): ISaPlan {
-  const { year, domain, list, current, dir } = input;
+  const { year, domain, list, current } = input;
+  // 다른 도메인(교육청 공용 등) 계정은 보지 않는다
+  const dir = domain ? input.dir.filter((d) => lower(d.userPrincipalName).endsWith(`@${lower(domain)}`)) : input.dir;
   const manual = input.manual || {};
   const byUpn: { [u: string]: IDirStudent } = {};
   const byIdKey: { [id: string]: IDirStudent } = {};
+  /** 다른 계정의 별칭(옛 주소)으로 남아 있는 주소 → 그 계정 */
+  const byAlias: { [u: string]: IDirStudent } = {};
   dir.forEach((d) => {
     byUpn[lower(d.userPrincipalName)] = d;
     byIdKey[d.id] = d;
+    (d.proxyAddresses || []).forEach((x) => {
+      const a = lower(x).replace(/^smtp:/, '');
+      if (a && a !== lower(d.userPrincipalName)) byAlias[a] = d;
+    });
   });
   const curById: { [id: string]: IStudent } = {};
   current.forEach((s) => (curById[`${s.grade}${String(s.cls).padStart(2, '0')}${String(s.num).padStart(2, '0')}`] = s));
-  /** 계정 주소 → 지금 명단 학생 */
-  const curByMail: { [m: string]: IStudent } = {};
-  current.forEach((s) => {
-    if (s.email) curByMail[lower(s.email)] = s;
-  });
   const dirOfMail = (m: string): IDirStudent | undefined => (m ? byUpn[lower(m)] : undefined);
 
-  const students: ISaStudent[] = list.map((s) => {
-    const toUpn = targetUpn(year, s.id, domain);
-    const base: ISaStudent = {
-      grade: s.grade,
-      cls: s.cls,
-      num: s.num,
-      id: s.id,
-      name: s.name,
-      row: s.row,
-      action: 'unmatched',
-      toUpn,
-      toDisplay: displayNameOf(input.nameFormat, s.id, s.name)
-    };
-    const found = (d: IDirStudent, how: string): ISaStudent => {
-      const same = lower(d.userPrincipalName) === toUpn;
-      return {
-        ...base,
-        action: same ? 'keep' : 'rename',
-        how,
-        userId: d.id,
-        fromUpn: d.userPrincipalName,
-        fromDisplay: d.displayName,
-        toDisplay: renameDisplay(d.displayName, idOfUpn(d.userPrincipalName), s.id),
-        disabled: d.accountEnabled === false
-      };
-    };
+  const prevPrefix = `${String((year - 1) % 100).padStart(2, '0')}_`;
+  const excluded: { [row: number]: boolean } = {};
+  (input.excludeRows || []).forEach((r) => (excluded[r] = true));
+  /** 표시 이름(숫자 뺀 것)에 한글 이름이 있으면 그 이름과 맞는지. 한글이 없으면(학번만) 비교하지 않음 */
+  const nameOk = (d: IDirStudent, name: string): boolean => {
+    const dn = dispName(d.displayName);
+    return !/[가-힣]/.test(dn) || dn.indexOf(nameKey(name)) >= 0;
+  };
+  const sameName = (d: IDirStudent, name: string): boolean => dispName(d.displayName) === nameKey(name);
+
+  const mk = (s: INyStudent): ISaStudent => ({
+    grade: s.grade,
+    cls: s.cls,
+    num: s.num,
+    id: s.id,
+    name: s.name,
+    row: s.row,
+    action: 'unmatched',
+    toUpn: targetUpn(year, s.id, domain),
+    toDisplay: displayNameOf(input.nameFormat, s.id, s.name)
+  });
+  const found = (base: ISaStudent, d: IDirStudent, how: string, byName?: boolean): ISaStudent => ({
+    ...base,
+    action: lower(d.userPrincipalName) === base.toUpn ? 'keep' : 'rename',
+    how,
+    byName: byName || undefined,
+    userId: d.id,
+    fromUpn: d.userPrincipalName,
+    fromDisplay: d.displayName,
+    fromDepartment: d.department,
+    fromMail: d.mail,
+    toDisplay: renameDisplay(d.displayName, idOfUpn(d.userPrincipalName), base.id),
+    disabled: d.accountEnabled === false
+  });
+  const mismatch = (base: ISaStudent, d: IDirStudent, via: string): ISaStudent => ({
+    ...base,
+    action: 'conflict',
+    why: `${via}로 찾은 계정 ${d.userPrincipalName}은 '${d.displayName}'이라 이름이 다릅니다.`,
+    candidates: [d]
+  });
+
+  // 1단계: 열·주소로 확실히 찾기. 못 찾으면 undefined(2단계 이름 찾기로)
+  const strong = (s: INyStudent): ISaStudent | undefined => {
+    const base = mk(s);
     const man = manual[s.id];
-    if (man === 'skip') return { ...base, action: 'unmatched', why: '관리자가 하지 않음으로 정함' };
-    if (man === 'new') return { ...base, action: 'create', how: '관리자가 새로 만들기로 정함' };
-    if (man && byIdKey[man]) return found(byIdKey[man], '관리자가 직접 고름');
-    // 이미 새 주소인 계정(중간에 끊긴 뒤 다시 하는 경우). 지난 계정·학번 열이 다른 계정을 가리키면 그쪽이 먼저
-    const already = byUpn[toUpn];
-    const alreadyOk = (): ISaStudent | undefined => (already ? found(already, '이미 새 주소') : undefined);
-    // 1) '지난 계정' 열
+    if (man === 'skip') return { ...base, action: 'unmatched', why: '하지 않음으로 고름' };
+    if (man === 'new') return { ...base, action: 'create', how: '새로 만들기로 고름' };
+    if (man && byIdKey[man]) return found(base, byIdKey[man], '직접 고름');
+    if (excluded[s.row]) return { ...base, action: 'unmatched', why: '명단에 전출·자퇴·휴학 등으로 적혀 있어 하지 않습니다(계속하려면 직접 고르세요).' };
+    const already = byUpn[base.toUpn];
+    const alreadyOk = (): ISaStudent | undefined => (already ? (nameOk(already, s.name) ? found(base, already, '이미 새 주소') : mismatch(base, already, '새 주소')) : undefined);
+    // '지난 계정' 열
     const pm = prevMailOf(s);
     if (pm) {
       const d = dirOfMail(pm);
-      if (d) return found(d, "'지난 계정' 열");
-      return alreadyOk() || { ...base, why: `'지난 계정' ${pm} 계정을 학교 계정 목록에서 찾지 못했습니다.` };
+      if (d) return nameOk(d, s.name) ? found(base, d, "'지난 계정' 열") : mismatch(base, d, "'지난 계정' 열");
+      return alreadyOk() || { ...base, why: `'지난 계정' ${pm}을 학교 계정에서 찾지 못했습니다.` };
     }
-    // 2) '계정' 열이 지금 있는 다른 계정이면 그 계정(새 학년도 명단에 지금 계정을 적어 오는 경우)
+    // '계정' 열이 지금 있는 다른 계정이면 그 계정(새 학년도 명단에 지금 계정을 적어 오는 경우)
     const em = lower(s.email);
-    if (em && em !== toUpn && dirOfMail(em)) return found(dirOfMail(em) as IDirStudent, "'계정' 열");
-    // 3) '지난 학번' 열 → 지금 명단의 그 학생 계정
+    if (em && em !== base.toUpn && dirOfMail(em)) {
+      const d = dirOfMail(em) as IDirStudent;
+      return nameOk(d, s.name) ? found(base, d, "'계정' 열") : mismatch(base, d, "'계정' 열");
+    }
+    // '지난 학번' 열: 주소 규칙(지난 학년도 접두어)으로 바로, 없으면 앱 명단
     const pid = prevIdOf(s);
     if (pid) {
-      // 주소 규칙으로 바로: 지난 학년도 계정(예: 26_10101). 앱 명단이 이미 새 학년도로 바뀌었어도 찾을 수 있다
       const byRule = byUpn[targetUpn(year - 1, pid, domain)];
-      if (byRule) {
-        const dn = nameKey(byRule.displayName);
-        if (/[가-힣]/.test(dn) && dn.indexOf(nameKey(s.name)) < 0) return { ...base, action: 'conflict', why: `'지난 학번' ${pid}의 계정 ${byRule.userPrincipalName}은 ${byRule.displayName} 학생입니다(이름이 다름).` };
-        return found(byRule, "'지난 학번' 열");
-      }
+      if (byRule) return nameOk(byRule, s.name) ? found(base, byRule, "'지난 학번' 열") : mismatch(base, byRule, "'지난 학번' 열");
       const c = curById[pid];
-      if (c && nameKey(c.name) !== nameKey(s.name)) return { ...base, action: 'conflict', why: `'지난 학번' ${pid}는 지금 명단에서 ${c.name} 학생입니다(이름이 다름).` };
-      if (c && c.email && dirOfMail(c.email)) return found(dirOfMail(c.email) as IDirStudent, "'지난 학번' 열");
-      return alreadyOk() || { ...base, why: `'지난 학번' ${pid} 학생의 계정을 지금 명단·학교 계정에서 찾지 못했습니다.` };
+      if (c && !input.rosterIsNew && nameKey(c.name) !== nameKey(s.name)) return { ...base, action: 'conflict', why: `'지난 학번' ${pid}는 지금 명단에서 ${c.name} 학생입니다(이름이 다름).` };
+      if (c && !input.rosterIsNew && c.email && dirOfMail(c.email)) return found(base, dirOfMail(c.email) as IDirStudent, "'지난 학번' 열");
+      return alreadyOk() || { ...base, why: `'지난 학번' ${pid} 학생의 계정을 찾지 못했습니다.` };
     }
-    // 4) 이미 새 주소
-    if (already) return found(already, '이미 새 주소');
-    // 5) 2·3학년: 지금 명단에서 한 학년 아래 같은 이름(한 명일 때만)
-    if (s.grade >= 2) {
-      const same = current.filter((c) => c.grade === s.grade - 1 && nameKey(c.name) === nameKey(s.name) && c.email && dirOfMail(c.email));
-      if (same.length === 1) return found(dirOfMail(same[0].email as string) as IDirStudent, `지난해 ${same[0].grade}-${same[0].cls} 같은 이름`);
-      if (same.length > 1)
-        return { ...base, why: `지난해 ${s.grade - 1}학년에 같은 이름 학생이 ${same.length}명 있어 고르지 못했습니다.`, candidates: same.map((c) => dirOfMail(c.email as string) as IDirStudent) };
-      // 학교 계정 목록에서 같은 이름(표시 이름에 이름이 들어 있음)
-      const cand = dir.filter((d) => nameKey(d.displayName).indexOf(nameKey(s.name)) >= 0 && !curByMail[lower(d.userPrincipalName)]);
-      return {
-        ...base,
-        action: input.createUnmatched ? 'create' : 'unmatched',
-        how: input.createUnmatched ? '못 찾아 새로 만들기(전입생)' : undefined,
-        why: input.createUnmatched ? undefined : '지난해 명단에서 찾지 못했습니다(전입생이면 새로 만들기를 고르세요).',
-        candidates: cand.length ? cand.slice(0, 10) : undefined
-      };
+    return alreadyOk();
+  };
+  const first = list.map(strong);
+  const used: { [id: string]: boolean } = {};
+  first.forEach((r) => {
+    if (r && r.userId) used[r.userId] = true;
+  });
+
+  // 2단계: 이름으로 찾기(이미 다른 학생에게 걸린 계정은 빼고)
+  const students: ISaStudent[] = list.map((s, i) => {
+    const r = first[i];
+    if (r) return r;
+    const base = mk(s);
+    const free = (d: IDirStudent): boolean => !used[d.id];
+    /** 지난 학년도 계정 중 그 학년(학번 첫 자리)·같은 이름 */
+    const prevOf = (grade: number): IDirStudent[] =>
+      dir.filter((d) => free(d) && lower(d.userPrincipalName).indexOf(prevPrefix) === 0 && (idOfUpn(d.userPrincipalName) || '')[0] === String(grade) && sameName(d, s.name));
+    if (s.grade === 1) {
+      // 신입생. 다만 지난해 1학년에 같은 이름 계정이 남아 있으면(유급?) 확인
+      const rep = prevOf(1);
+      if (rep.length) return { ...base, action: 'unmatched', why: `지난해 1학년에 같은 이름 계정이 있습니다(유급생이면 그 계정을, 아니면 새로 만들기를 고르세요).`, candidates: rep };
+      return { ...base, action: 'create', how: '신입생' };
     }
-    // 1학년(신입생)
-    return { ...base, action: 'create', how: '신입생' };
+    // 한 학년 아래 같은 이름: 학교 계정(주소 규칙) + 앱 명단(명단이 아직 지난 학년도일 때만)
+    const cand: IDirStudent[] = prevOf(s.grade - 1);
+    if (!input.rosterIsNew)
+      current
+        .filter((c) => c.grade === s.grade - 1 && nameKey(c.name) === nameKey(s.name) && c.email)
+        .forEach((c) => {
+          const d = dirOfMail(c.email as string);
+          if (d && free(d) && cand.indexOf(d) < 0) cand.push(d);
+        });
+    if (cand.length === 1) return found(base, cand[0], `지난해 ${s.grade - 1}학년 같은 이름(이름으로만 찾음)`, true);
+    if (cand.length > 1) return { ...base, why: `지난해 ${s.grade - 1}학년에 같은 이름 계정이 ${cand.length}개라 고르지 못했습니다.`, candidates: cand };
+    // 같은 학년(유급)·그 밖의 같은 이름 계정은 후보로만
+    const other = dir.filter((d) => free(d) && sameName(d, s.name)).slice(0, 10);
+    if (other.length) return { ...base, why: '지난해 한 학년 아래에서 찾지 못했습니다. 같은 이름 계정 중에 맞는 것이 있으면 고르세요(유급·복학생 등).', candidates: other };
+    if (input.createUnmatched) return { ...base, action: 'create', how: '못 찾아 새로 만들기(전입생)', transfer: true };
+    return { ...base, why: '지난해 계정을 찾지 못했습니다(전입생이면 새로 만들기를 고르세요).' };
   });
 
   // 두 학생이 한 계정 / 새 주소를 이 학생이 아닌 다른 계정이 이미 씀
@@ -332,10 +391,6 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
         s.why = `한 계정(${s.fromUpn})이 ${g.map((x) => `${x.id} ${x.name}`).join(', ')} 학생에 함께 걸렸습니다.`;
       });
   });
-  const renaming: { [uid: string]: boolean } = {};
-  students.forEach((s) => {
-    if (s.action === 'rename' && s.userId) renaming[s.userId] = true;
-  });
   const targets: { [u: string]: ISaStudent[] } = {};
   students.forEach((s) => {
     if (s.action === 'rename' || s.action === 'create') (targets[s.toUpn] = targets[s.toUpn] || []).push(s);
@@ -347,14 +402,42 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
         s.why = `새 주소 ${u}가 여러 학생에게 겹칩니다(학번 중복).`;
       });
   });
+  // 이름 없는 경우 대비: 학생 계정이 아닌 계정을 찾았으면 막음(선생님 계정 주소를 바꾸면 안 됨)
   students.forEach((s) => {
-    if (s.action !== 'rename' && s.action !== 'create') return;
-    const owner = byUpn[s.toUpn];
-    if (owner && owner.id !== s.userId && !renaming[owner.id]) {
+    if ((s.action === 'rename' || s.action === 'keep') && s.fromUpn && !isStudentUpn(s.fromUpn)) {
       s.action = 'conflict';
-      s.why = `새 주소 ${s.toUpn}를 다른 계정(${owner.displayName})이 이미 쓰고 있습니다.`;
+      s.why = `찾은 계정 ${s.fromUpn}이 학생 계정 모양(숫자로 시작)이 아니라 바꾸지 않습니다.`;
     }
   });
+  // 새 주소를 다른 계정이 쓰고 있으면 막는다. 그 계정이 이번에 주소를 바꾸더라도 옛 주소는 그 계정 별칭으로 남아
+  // (Exchange) 이 학생에게 줄 수 없으므로 꼬리 무는 경우(A→B, B→C)도 미리 막는다(실행 중 반쯤 실패하지 않게)
+  const renamingIds: { [uid: string]: boolean } = {};
+  students.forEach((s) => {
+    if (s.action === 'rename' && s.userId) renamingIds[s.userId] = true;
+  });
+  /** 막힌 학생 화면에서 그 계정을 고를 수 있게(같은 학생일 수 있음) */
+  const candidatesOf = (s: ISaStudent, d: IDirStudent): void => {
+    if (!s.candidates) s.candidates = [];
+    if (s.candidates.indexOf(d) < 0 && nameOk(d, s.name)) s.candidates.push(d);
+  };
+  const blockTaken = (): void => {
+    students.forEach((s) => {
+      if (s.action !== 'rename' && s.action !== 'create') return;
+      const owner = byUpn[s.toUpn];
+      const alias = byAlias[s.toUpn];
+      if (owner && owner.id !== s.userId) {
+        s.action = 'conflict';
+        s.why = renamingIds[owner.id]
+          ? `새 주소 ${s.toUpn}는 지금 ${owner.displayName} 학생 계정 주소입니다. 그 계정 주소를 바꿔도 옛 주소가 별칭으로 남아 이 학생에게 줄 수 없습니다. 관리 센터에서 그 별칭을 지운 뒤 미리 보기를 다시 만들어 주세요.`
+          : `새 주소 ${s.toUpn}를 다른 계정(${owner.displayName})이 지금 쓰고 있습니다.`;
+        candidatesOf(s, owner);
+      } else if (alias && alias.id !== s.userId) {
+        s.action = 'conflict';
+        s.why = `새 주소 ${s.toUpn}가 다른 계정(${alias.userPrincipalName} ${alias.displayName})의 별칭(옛 주소)으로 남아 있습니다. 관리 센터에서 그 별칭을 지운 뒤 미리 보기를 다시 만들어 주세요.`;
+      }
+    });
+  };
+  blockTaken();
   // 같은 학년도로 다시 돌리면 주소가 꼬리를 물 수 있다(A→B, B→C). 순서로 풀고, 돌아 물리면(A→B, B→A) 막는다
   const order = renameOrder(students);
   if (order.cycle.length) {
@@ -363,13 +446,6 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
       s.why = '두 계정의 주소를 서로 맞바꾸는 경우라 앱에서 하지 못합니다. 관리 센터에서 한쪽을 임시 주소로 먼저 바꿔 주세요.';
     });
   }
-  // 이름 없는 경우 대비: 학생 계정이 아닌 계정을 찾았으면 막음(선생님 계정 주소를 바꾸면 안 됨)
-  students.forEach((s) => {
-    if ((s.action === 'rename' || s.action === 'keep') && s.fromUpn && !isStudentUpn(s.fromUpn)) {
-      s.action = 'conflict';
-      s.why = `찾은 계정 ${s.fromUpn}이 학생 계정 모양(숫자로 시작)이 아니라 바꾸지 않습니다.`;
-    }
-  });
 
   // ---- 반 그룹
   const grades = Array.from(new Set(list.map((s) => s.grade))).sort();
@@ -380,6 +456,15 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
   Object.keys(input.groupOf).forEach((k) => {
     if (classes.indexOf(k) < 0 && grades.indexOf(Number(k.split('-')[0])) >= 0) classes.push(k);
   });
+  const seen: { [id: string]: number } = {};
+  Object.keys(input.groupOf).forEach((k) => {
+    const g = input.groupOf[k];
+    if (g) seen[g.id] = (seen[g.id] || 0) + 1;
+  });
+  const dupGroups: { [id: string]: boolean } = {};
+  Object.keys(seen).forEach((id) => {
+    if (seen[id] > 1) dupGroups[id] = true;
+  });
   classes
     .map((k) => k.split('-').map(Number))
     .sort((a, b) => a[0] - b[0] || a[1] - b[1])
@@ -389,8 +474,13 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
         if (list.some((s) => s.grade === g && s.cls === c)) groupIssues.push({ grade: g, cls: c, text: `${g}학년 ${c}반 그룹을 찾지 못했습니다(그룹 작업 없음).` });
         return;
       }
-      if (!groupEditable(grp)) {
-        groupIssues.push({ grade: g, cls: c, text: `'${grp.displayName}'은 메일 그룹(배포 목록)이라 앱에서 회원을 바꿀 수 없습니다. Exchange 관리 센터에서 바꿔 주세요.` });
+      const problem = groupProblem(grp);
+      if (problem) {
+        groupIssues.push({ grade: g, cls: c, text: problem });
+        return;
+      }
+      if (dupGroups[grp.id]) {
+        groupIssues.push({ grade: g, cls: c, text: `'${grp.displayName}' 그룹을 여러 반에 골랐습니다. 반마다 다른 그룹을 골라 주세요(이 그룹은 바꾸지 않음).` });
         return;
       }
       const want = students.filter((s) => s.grade === g && s.cls === c && (s.action === 'keep' || s.action === 'rename' || s.action === 'create'));
@@ -404,7 +494,9 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
       // 애매한 학생(못 찾음·겹침)의 지금 계정은 빼지 않는다(나중에 고르면 다시)
       const hold: { [id: string]: boolean } = {};
       students.forEach((s) => {
-        if ((s.action === 'conflict' || s.action === 'unmatched') && s.userId) hold[s.userId] = true;
+        if (s.action !== 'conflict' && s.action !== 'unmatched') return;
+        if (s.userId) hold[s.userId] = true;
+        (s.candidates || []).forEach((d) => (hold[d.id] = true));
       });
       const add = want.filter((s) => !s.userId || !nowIds[s.userId]).map((s) => ({ userId: s.userId, upn: s.toUpn, name: s.name }));
       const remove = now.filter((m) => !wantIds[m.id] && !hold[m.id]).map((m) => ({ userId: m.id, upn: m.userPrincipalName, name: m.displayName || m.userPrincipalName }));
@@ -412,16 +504,16 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
     });
 
   // ---- 새 명단에 없는 지금 학생(졸업·전출 예상)
-  const used: { [id: string]: boolean } = {};
+  const taken: { [id: string]: boolean } = {};
   students.forEach((s) => {
-    if (s.userId) used[s.userId] = true;
+    if (s.userId) taken[s.userId] = true;
   });
   const leaving: ISaGraduate[] = [];
   current.forEach((c) => {
     const d = c.email ? dirOfMail(c.email) : undefined;
-    if (d && !used[d.id] && grades.indexOf(c.grade + 1) < 0 && c.grade < 3) return; // 다음 학년 명단을 안 올린 학년은 모름
-    if (d && !used[d.id]) {
-      used[d.id] = true;
+    if (d && !taken[d.id] && grades.indexOf(c.grade + 1) < 0 && c.grade < 3) return; // 다음 학년 명단을 안 올린 학년은 모름
+    if (d && !taken[d.id]) {
+      taken[d.id] = true;
       leaving.push({ userId: d.id, upn: d.userPrincipalName, displayName: d.displayName });
     }
   });
@@ -472,6 +564,10 @@ export interface ISaCounts {
   conflict: number;
   groupAdd: number;
   groupRemove: number;
+  /** 이름만으로 찾아 주소를 바꾸는 학생 */
+  byName: number;
+  /** 못 찾아 새로 만드는 2·3학년 */
+  transfer: number;
 }
 export function planCounts(p: ISaPlan): ISaCounts {
   const n = (a: SaAction): number => p.students.filter((s) => s.action === a).length;
@@ -482,7 +578,9 @@ export function planCounts(p: ISaPlan): ISaCounts {
     unmatched: n('unmatched'),
     conflict: n('conflict'),
     groupAdd: p.groups.reduce((t, g) => t + g.add.length, 0),
-    groupRemove: p.groups.reduce((t, g) => t + g.remove.length, 0)
+    groupRemove: p.groups.reduce((t, g) => t + g.remove.length, 0),
+    byName: p.students.filter((s) => s.byName && s.action === 'rename').length,
+    transfer: p.students.filter((s) => s.transfer && s.action === 'create').length
   };
 }
 
@@ -534,4 +632,28 @@ export function rosterLooksNew(list: INyStudent[], current: IStudent[]): boolean
   current.forEach((s) => (cur[key(s.grade, s.cls, s.num, s.name)] = true));
   const same = list.filter((s) => cur[key(s.grade, s.cls, s.num, s.name)]).length;
   return same / list.length > 0.8;
+}
+
+/** 도메인 칸 검사(문제가 없으면 undefined) */
+export function domainProblem(d: string): string | undefined {
+  const v = String(d || '').trim();
+  if (!v) return '계정 도메인을 적어 주세요.';
+  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(v)) return "도메인 모양이 아닙니다(예: daejin.sen.hs.kr, '@' 없이).";
+  return undefined;
+}
+
+/** 지금 계정 주소 앞 두 자리(학년도)가 대부분 '고른 학년도 - 1'인지: 학년도를 잘못 골랐는지 알아보기 */
+export function yearMismatch(plan: ISaPlan): { expected: string; seen: string } | undefined {
+  const exp = `${String((plan.year - 1) % 100).padStart(2, '0')}_`;
+  const count: { [p: string]: number } = {};
+  plan.students
+    .filter((s) => s.action === 'rename' && s.fromUpn)
+    .forEach((s) => {
+      const m = /^(\d{2}_)/.exec(lower(s.fromUpn));
+      const k = m ? m[1] : '(없음)';
+      count[k] = (count[k] || 0) + 1;
+    });
+  const keys = Object.keys(count).sort((a, b) => count[b] - count[a]);
+  if (!keys.length || keys[0] === exp) return undefined;
+  return { expected: exp, seen: keys[0] };
 }

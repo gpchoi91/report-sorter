@@ -2,9 +2,11 @@ import { IDirStudent, ISaGroup, ISaPlan, ISaSku, ISaStudent, classOfGroupName, i
 
 /**
  * 학생 계정(M365) 실제 바꾸기·되돌리기.
- * 흐름: 다른 관리자 진행 중(30분) 확인 → 기록을 'running'으로 먼저 저장(바꾸기 전 값) → 주소 바꾸기 → 새 계정 만들기·라이선스 → 그룹 빼기·넣기
- *       → 다시 읽어 확인 → done/failed 저장. 중간에 끊겨도 미리 보기를 다시 만들면 끝난 것은 '그대로'로 보여 이어서 할 수 있다.
+ * 흐름: 진행 중인 다른 실행 확인(마지막 기록 뒤 30분) → 기록을 'running'으로 먼저 저장(바꾸기 전 값) → 주소 바꾸기(+비밀번호)
+ *       → 새 계정 만들기·라이선스 → 그룹 빼기·넣기 → 다시 읽어 확인 → done/failed 저장.
+ * 중간에 끊겨도 미리 보기를 다시 만들면 끝난 것은 '그대로'로 보여 이어서 할 수 있고, 끊긴 기록도 되돌릴 수 있다.
  * 테스트 주소에서는 아무것도 바꾸지 않고 '시험(바꾸지 않음)'으로만 기록한다.
+ * 대표 비밀번호는 기록에 남기지 않는다.
  */
 
 export const SA_SCOPES = [
@@ -15,29 +17,39 @@ export const SA_SCOPES = [
 ];
 export const SA_HISTORY_FILE = '학생 계정 바꾸기 기록.json';
 export const SA_LOCK_MS = 30 * 60 * 1000;
+/** 실제 실행 기록 보관 수(시험 기록은 따로 SA_KEEP_TEST개) */
 export const SA_KEEP_RUNS = 10;
+export const SA_KEEP_TEST = 5;
 
 export type SaCall = <T>(method: string, path: string, body?: unknown) => Promise<T>;
 
-export type SaItemKind = 'rename' | 'create' | 'groupAdd' | 'groupRemove' | 'mail';
+export type SaItemKind = 'rename' | 'create' | 'groupAdd' | 'groupRemove';
 export interface ISaItem {
   kind: SaItemKind;
-  /** 학번(학생 작업) 또는 그룹 이름 */
+  /** '학번 이름'(학생 작업) 또는 그룹 이름 */
   label: string;
+  /** 그룹 작업의 학생 이름 */
+  who?: string;
   userId?: string;
   groupId?: string;
   /** 바꾸기 전 값 */
-  before?: { upn?: string; mail?: string; displayName?: string };
+  before?: { upn?: string; mail?: string; displayName?: string; department?: string };
   /** 바꾼 값 */
-  after?: { upn?: string; mail?: string; displayName?: string };
+  after?: { upn?: string; mail?: string; displayName?: string; department?: string };
   status: 'todo' | 'done' | 'failed' | 'simulated' | 'skipped' | 'rolledBack' | 'rollbackFailed';
   error?: string;
-  /** 다시 읽어 확인한 결과(옛 주소 별칭 등) */
+  /** 다시 읽어 확인한 결과(옛 주소 별칭 등)·참고 */
   note?: string;
+  /** 일은 했지만 덜 된 것(라이선스·비밀번호·메일 주소 못 바꿈) */
+  warn?: boolean;
+  /** 이번 실행이 만든 계정이 아니라 이미 있던 계정을 이어받음(되돌리기 때 지우지 않음) */
+  adopted?: boolean;
 }
 
 export interface ISaRun {
   at: string;
+  /** 마지막으로 기록을 저장한 때(진행 중 확인용) */
+  updatedAt?: string;
   by: string;
   byName?: string;
   year: number;
@@ -50,6 +62,10 @@ export interface ISaRun {
   finishedAt?: string;
   items: ISaItem[];
   rolledBackAt?: string;
+  /** 되돌리는 중(끝나면 지움) */
+  rollbackStartedAt?: string;
+  /** 마지막 기록 저장이 끝내 안 됨(화면에서 알림. 기록은 '진행 중'으로 남아 있을 수 있음) */
+  saveFailed?: boolean;
 }
 
 export interface ISaHistory {
@@ -69,50 +85,73 @@ export interface ISaDeps {
 }
 
 export interface ISaOptions {
-  /** 학교 대표 비밀번호(저장하지 않음). 없으면 새 계정을 만들 수 없음 */
+  /** 학교 대표 비밀번호(저장하지 않음). 새 계정을 만들거나 초기화할 때만 필요 */
   password?: string;
   /** 재학생(주소 바꾸는 학생) 비밀번호도 대표 비밀번호로 초기화 */
   resetPassword: boolean;
   skuId?: string;
   usageLocation?: string;
+  /** 내가 시작해 끝나지 않은 실행이 30분 안에 있어도 진행(화면에서 한 번 더 물은 뒤) */
+  force?: boolean;
 }
 
 const lower = (s?: string): string => String(s || '').trim().toLowerCase();
-const errText = (e: unknown): string => {
-  const x = e as { status?: number; message?: string };
-  return `${x && x.status ? `${x.status} ` : ''}${(x && x.message) || String(e)}`.slice(0, 300);
-};
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+const statusOf = (e: unknown): number | undefined => (e as { status?: number }).status;
 
-/** 다른 관리자가 30분 안에 시작해 아직 끝나지 않은 실행 */
+/** Graph 오류를 선생님이 읽을 한국어로 */
+export function saErrText(e: unknown): string {
+  const st = statusOf(e);
+  const raw = String((e as { message?: string }).message || e);
+  if (/already exist/i.test(raw) && /proxyAddresses|userPrincipalName|same value/i.test(raw)) return '같은 주소(또는 별칭)를 다른 계정이 이미 쓰고 있습니다.';
+  if (/password/i.test(raw) && /complex|policy|banned|strength|history/i.test(raw)) return '대표 비밀번호가 Microsoft 비밀번호 규칙(금지어·복잡도)에 맞지 않습니다. 다른 비밀번호로 해 주세요.';
+  if (/quota|not enough licenses|no available licenses/i.test(raw)) return '남은 라이선스가 없습니다.';
+  if (/usage ?location/i.test(raw)) return '사용 위치(국가)가 없어 라이선스를 넣지 못했습니다.';
+  if (st === 0 || /network|Failed to fetch/i.test(raw)) return '인터넷 연결이 끊겼습니다.';
+  if (st === 401) return '로그인이 만료되었습니다. 앱을 새로 고쳐 주세요.';
+  if (st === 403) return '권한이 없습니다(권한 동의 또는 사용자 관리자 역할이 필요합니다).';
+  if (st === 404) return '계정이나 그룹을 찾지 못했습니다(지워졌거나 아직 반영 전).';
+  if (st === 429 || st === 503 || st === 504) return 'Microsoft 서버가 바빠 처리하지 못했습니다. 잠시 뒤 다시 해 주세요.';
+  if (st && st >= 500) return `Microsoft 서버 오류(${st})입니다. 잠시 뒤 다시 해 주세요.`;
+  return `처리하지 못했습니다${st ? `(오류 ${st})` : ''}: ${raw.slice(0, 160)}`;
+}
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+const lastTouch = (r: ISaRun): number => Date.parse(r.updatedAt || r.at);
+
+/** 30분 안에 기록이 저장된, 끝나지 않은 다른 실행(내가 다른 창에서 시작한 것도 포함). exceptAt은 지금 이 실행 */
+const busyRun = (r: ISaRun): boolean => r.status === 'running' || !!(r.rollbackStartedAt && !r.rolledBackAt);
+export function runningNow(h: ISaHistory | undefined, now: number, exceptAt?: string): ISaRun | undefined {
+  return (h ? h.runs : []).find((r) => busyRun(r) && r.at !== exceptAt && now - lastTouch(r) < SA_LOCK_MS);
+}
+/** 다른 관리자가 진행 중인 실행(예전 이름 그대로 둠) */
 export function othersRunning(h: ISaHistory | undefined, me: string, now: number): ISaRun | undefined {
-  return (h ? h.runs : []).find((r) => r.status === 'running' && lower(r.by) !== lower(me) && now - Date.parse(r.at) < SA_LOCK_MS);
+  return (h ? h.runs : []).find((r) => busyRun(r) && lower(r.by) !== lower(me) && now - lastTouch(r) < SA_LOCK_MS);
 }
 
+/** 기록 넣기: 최근 순, 실제 실행 10개·시험 5개까지 */
 export function pushRun(h: ISaHistory | undefined, run: ISaRun): ISaHistory {
-  const runs = [run].concat((h ? h.runs : []).filter((r) => r.at !== run.at));
-  return { runs: runs.slice(0, SA_KEEP_RUNS) };
+  const all = [run].concat((h ? h.runs : []).filter((r) => r.at !== run.at)).sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+  const real = all.filter((r) => !r.test).slice(0, SA_KEEP_RUNS);
+  const test = all.filter((r) => r.test).slice(0, SA_KEEP_TEST);
+  return { runs: all.filter((r) => real.indexOf(r) >= 0 || test.indexOf(r) >= 0) };
 }
 
 /** 실행 전에 만들 항목 목록(바꾸기 전 값 포함) */
-export function itemsOf(plan: ISaPlan, opts: ISaOptions): ISaItem[] {
+export function itemsOf(plan: ISaPlan): ISaItem[] {
   const items: ISaItem[] = [];
   renameOrder(plan.students).order.forEach((s) =>
     items.push({
       kind: 'rename',
       label: `${s.id} ${s.name}`,
       userId: s.userId,
-      before: { upn: s.fromUpn, displayName: s.fromDisplay },
-      after: { upn: s.toUpn, mail: s.toUpn, displayName: s.toDisplay },
+      before: { upn: s.fromUpn, mail: s.fromMail, displayName: s.fromDisplay, department: s.fromDepartment },
+      after: { upn: s.toUpn, mail: s.toUpn, displayName: s.toDisplay, department: `${s.grade}학년 ${s.cls}반` },
       status: 'todo'
     })
   );
-  plan.students
-    .filter((s) => s.action === 'create')
-    .forEach((s) => items.push({ kind: 'create', label: `${s.id} ${s.name}`, after: { upn: s.toUpn, displayName: s.toDisplay }, status: opts.password ? 'todo' : 'skipped', error: opts.password ? undefined : '대표 비밀번호가 없어 만들지 않음' }));
+  plan.students.filter((s) => s.action === 'create').forEach((s) => items.push({ kind: 'create', label: `${s.id} ${s.name}`, after: { upn: s.toUpn, displayName: s.toDisplay }, status: 'todo' }));
   plan.groups.forEach((g) => {
-    g.remove.forEach((m) => items.push({ kind: 'groupRemove', label: g.groupName, groupId: g.groupId, userId: m.userId, before: { upn: m.upn, displayName: m.name }, status: 'todo' }));
-    g.add.forEach((m) => items.push({ kind: 'groupAdd', label: g.groupName, groupId: g.groupId, userId: m.userId, after: { upn: m.upn, displayName: m.name }, status: 'todo' }));
+    g.remove.forEach((m) => items.push({ kind: 'groupRemove', label: g.groupName, who: m.name, groupId: g.groupId, userId: m.userId, before: { upn: m.upn, displayName: m.name }, status: 'todo' }));
+    g.add.forEach((m) => items.push({ kind: 'groupAdd', label: g.groupName, who: m.name, groupId: g.groupId, userId: m.userId, after: { upn: m.upn, displayName: m.name }, status: 'todo' }));
   });
   return items;
 }
@@ -129,8 +168,14 @@ async function pool<T>(list: T[], n: number, fn: (x: T) => Promise<void>): Promi
 }
 
 export class SaBusyError extends Error {
-  constructor(public run: ISaRun) {
-    super(`${run.byName || run.by} 선생님이 ${new Date(run.at).toTimeString().slice(0, 5)}에 시작한 학생 계정 바꾸기가 아직 진행 중일 수 있습니다. 30분이 지나도 그대로면 다시 할 수 있습니다.`);
+  public mine: boolean;
+  constructor(public run: ISaRun, mine: boolean) {
+    super(
+      mine
+        ? `${new Date(run.at).toTimeString().slice(0, 5)}에 시작한 학생 계정 바꾸기가 다른 창에서 아직 진행 중일 수 있습니다. 그 창을 닫았다면 계속해도 됩니다.`
+        : `${run.byName || run.by} 선생님이 ${new Date(run.at).toTimeString().slice(0, 5)}에 시작한 학생 계정 바꾸기가 아직 진행 중일 수 있습니다. 마지막 기록에서 30분이 지나면 다시 할 수 있습니다.`
+    );
+    this.mine = mine;
     Object.setPrototypeOf(this, SaBusyError.prototype);
   }
 }
@@ -149,21 +194,34 @@ export function createBody(s: Pick<ISaStudent, 'toUpn' | 'toDisplay' | 'grade' |
   };
 }
 
+/** 비밀번호가 필요한지(새 계정이 있거나, 초기화를 켜고 주소 바꿀 학생이 있을 때) */
+export function needsPassword(plan: ISaPlan, resetPassword: boolean): boolean {
+  return plan.students.some((s) => s.action === 'create' || (resetPassword && s.action === 'rename'));
+}
+
+const isTransient = (e: unknown): boolean => {
+  const st = statusOf(e);
+  return st === undefined || st === 0 || st >= 500;
+};
+
 export async function applySaPlan(deps: ISaDeps, plan: ISaPlan, opts: ISaOptions, trial?: boolean): Promise<ISaRun> {
   const now = deps.now || Date.now;
   const before = await deps.loadHistory();
-  const busy = othersRunning(before, deps.me.mail, now());
-  if (busy) throw new SaBusyError(busy);
-  if ((opts.resetPassword || plan.students.some((s) => s.action === 'create')) && !opts.password) throw new Error('새 계정을 만들거나 비밀번호를 초기화하려면 학교 대표 비밀번호를 입력해 주세요.');
-  const items = itemsOf(plan, opts);
+  const busy = runningNow(before, now());
+  if (busy && (lower(busy.by) !== lower(deps.me.mail) || !opts.force)) throw new SaBusyError(busy, lower(busy.by) === lower(deps.me.mail));
+  if (needsPassword(plan, opts.resetPassword) && !opts.password) throw new Error('새 계정을 만들거나 비밀번호를 초기화하려면 학교 대표 비밀번호를 입력해 주세요.');
+  const reset = opts.resetPassword && !!opts.password;
+  const items = itemsOf(plan);
+  const startedAt = new Date(now()).toISOString();
   const run: ISaRun = {
-    at: new Date(now()).toISOString(),
+    at: startedAt,
+    updatedAt: startedAt,
     by: deps.me.mail,
     byName: deps.me.name,
     year: plan.year,
     trial,
     test: deps.test || undefined,
-    resetPassword: opts.resetPassword,
+    resetPassword: reset,
     skuId: opts.skuId,
     status: 'running',
     items
@@ -171,21 +229,30 @@ export async function applySaPlan(deps: ISaDeps, plan: ISaPlan, opts: ISaOptions
   // 바꾸기 전 값을 먼저 저장(실패하면 아무것도 바꾸지 않는다)
   let hist = pushRun(before, run);
   await deps.saveHistory(hist);
-  const total = items.filter((x) => x.status === 'todo').length;
+  const total = items.length;
   let done = 0;
   const tick = (text: string): void => {
     done++;
     if (deps.onProgress) deps.onProgress(done, total, text);
   };
+  const waits = deps.waitMs || [2000, 5000, 10000];
   let lastSave = now();
-  const autosave = async (): Promise<void> => {
-    if (now() - lastSave < 20000) return;
+  const save = async (force?: boolean): Promise<void> => {
+    if (!force && now() - lastSave < 15000) return;
     lastSave = now();
-    try {
-      hist = pushRun(hist, run);
-      await deps.saveHistory(hist);
-    } catch {
-      /* 다음에 다시 */
+    // 마지막 저장은 몇 번 다시 해 본다(안 되면 '진행 중'으로 남아 30분 동안 막히고 되돌리기 판단이 틀어짐)
+    for (let k = 0; k < (force ? 4 : 1); k++) {
+      if (k) await sleep(waits[k - 1] || 0);
+      Object.assign(run, { updatedAt: new Date(now()).toISOString(), saveFailed: undefined });
+      try {
+        // 다른 실행 기록을 지우지 않게 최신 기록에 끼워 넣는다
+        const latest = await deps.loadHistory();
+        hist = pushRun(latest || hist, run);
+        await deps.saveHistory(hist);
+        return;
+      } catch {
+        if (force) Object.assign(run, { saveFailed: true });
+      }
     }
   };
   const studentByUpn: { [u: string]: ISaStudent } = {};
@@ -193,162 +260,202 @@ export async function applySaPlan(deps: ISaDeps, plan: ISaPlan, opts: ISaOptions
   /** 만든 계정 주소 → id(그룹 넣기에 씀) */
   const createdId: { [u: string]: string } = {};
   const failedUser: { [u: string]: boolean } = {};
+  const setItem = (it: ISaItem, patch: Partial<ISaItem>): void => {
+    Object.assign(it, patch);
+  };
+  const addNote = (it: ISaItem, text: string, warn?: boolean): void => setItem(it, { note: it.note ? `${it.note} · ${text}` : text, warn: it.warn || warn || undefined });
 
   // 1) 주소 바꾸기(순서대로: 새 주소를 지금 쓰는 계정이 먼저 비킨다)
   for (const it of items.filter((x) => x.kind === 'rename')) {
-    const to = it.after as { upn: string; displayName?: string };
+    const to = it.after as { upn: string; displayName?: string; department?: string };
     if (deps.test) {
-      Object.assign(it, { status: 'simulated' });
+      setItem(it, { status: 'simulated' });
       tick(it.label);
+      continue;
+    }
+    // 미리 보기 뒤에 주소가 바뀐 계정은 건드리지 않는다(엉뚱한 계정 바꾸기 막기)
+    let nowUpn: string | undefined;
+    try {
+      nowUpn = (await deps.call<{ userPrincipalName: string }>('GET', `/users/${it.userId}?$select=userPrincipalName`)).userPrincipalName;
+    } catch (e) {
+      setItem(it, { status: 'failed', error: saErrText(e) });
+      tick(it.label);
+      await save();
+      continue;
+    }
+    if (lower(nowUpn) === lower(to.upn)) {
+      setItem(it, { status: 'skipped', note: '이미 새 주소였음' });
+      tick(it.label);
+      await save();
+      continue;
+    }
+    if (it.before && it.before.upn && lower(nowUpn) !== lower(it.before.upn)) {
+      setItem(it, { status: 'failed', error: `미리 보기 뒤에 주소가 ${nowUpn}(으)로 바뀌어 건너뜀(미리 보기를 다시 만들어 주세요)` });
+      tick(it.label);
+      await save();
       continue;
     }
     try {
       const body: Record<string, unknown> = { userPrincipalName: to.upn };
       if (to.displayName && it.before && to.displayName !== it.before.displayName) body.displayName = to.displayName;
-      if (opts.resetPassword && opts.password) body.passwordProfile = { password: opts.password, forceChangePasswordNextSignIn: true };
+      if (to.department && (!it.before || to.department !== it.before.department)) body.department = to.department;
       await deps.call('PATCH', `/users/${it.userId}`, body);
-      Object.assign(it, { status: 'done' });
-      // 기본 메일 주소도 새 주소로(옛 주소는 별칭으로 남음). 안 되면 주소만 바뀐 것으로 알린다
+      setItem(it, { status: 'done' });
+    } catch (e) {
+      // 응답만 끊겼을 수 있다: 다시 읽어 새 주소면 된 것으로
+      let ok = false;
+      if (isTransient(e)) {
+        try {
+          const u = await deps.call<{ userPrincipalName: string }>('GET', `/users/${it.userId}?$select=userPrincipalName`);
+          ok = lower(u.userPrincipalName) === lower(to.upn);
+        } catch {
+          ok = false;
+        }
+      }
+      if (ok) setItem(it, { status: 'done' });
+      else setItem(it, { status: 'failed', error: saErrText(e) });
+    }
+    if (it.status === 'done') {
+      // 기본 메일 주소도 새 주소로(옛 주소는 별칭으로 남음). 안 되면 Exchange가 나중에 바꾸는지 '다시 확인'으로 본다
       try {
         await deps.call('PATCH', `/users/${it.userId}`, { mail: to.upn });
-      } catch (e) {
-        Object.assign(it, { note: `계정 주소는 바뀌었지만 메일 주소는 바꾸지 못했습니다(옛 주소로 계속 받음): ${errText(e)}` });
+      } catch {
+        addNote(it, '메일 기본 주소는 바로 바꾸지 못했습니다(몇 분~몇 시간 뒤 자동으로 바뀔 수 있어 기록의 「다시 확인」으로 보세요)');
       }
-    } catch (e) {
-      Object.assign(it, { status: 'failed' });
-      Object.assign(it, { error: errText(e) });
-      failedUser[lower(to.upn)] = true;
+      if (reset) {
+        try {
+          await deps.call('PATCH', `/users/${it.userId}`, { passwordProfile: { password: opts.password, forceChangePasswordNextSignIn: true } });
+        } catch (e) {
+          addNote(it, `비밀번호 초기화 실패: ${saErrText(e)}`, true);
+        }
+      }
     }
     tick(it.label);
-    await autosave();
+    await save();
   }
 
   // 2) 새 계정 만들기 + 라이선스
   await pool(
-    items.filter((x) => x.kind === 'create' && x.status === 'todo'),
+    items.filter((x) => x.kind === 'create'),
     3,
     async (it) => {
       const s = studentByUpn[lower((it.after as { upn: string }).upn)];
       if (deps.test) {
-        Object.assign(it, { status: 'simulated' });
+        setItem(it, { status: 'simulated' });
         tick(it.label);
         return;
       }
       try {
         const u = await deps.call<{ id: string }>('POST', '/users', createBody(s, opts.password as string, opts.usageLocation || 'KR'));
-        Object.assign(it, { userId: u.id });
         createdId[s.toUpn] = u.id;
-        Object.assign(it, { status: 'done' });
+        setItem(it, { status: 'done', userId: u.id });
       } catch (e) {
-        // 응답만 끊겼고 실제로는 만들어졌을 수 있다: 주소로 다시 찾아 본다
-        try {
-          const u = await deps.call<{ id: string }>('GET', `/users/${encodeURIComponent(s.toUpn)}?$select=id`);
-          Object.assign(it, { userId: u.id });
-          createdId[s.toUpn] = u.id;
-          Object.assign(it, { status: 'done' });
-          Object.assign(it, { note: '만들기 응답은 실패했지만 계정이 만들어져 있어 이어서 진행했습니다.' });
-        } catch {
-          Object.assign(it, { status: 'failed' });
-          Object.assign(it, { error: errText(e) });
+        // 응답만 끊긴 경우(네트워크·서버 오류)에만 같은 주소 계정을 이어받는다. '이미 있음' 같은 거절은 남의 계정일 수 있어 실패로
+        let adoptedId: string | undefined;
+        if (isTransient(e)) {
+          try {
+            const u = await deps.call<{ id: string; createdDateTime?: string }>('GET', `/users/${encodeURIComponent(s.toUpn)}?$select=id,createdDateTime`);
+            if (!u.createdDateTime || Date.parse(u.createdDateTime) >= Date.parse(startedAt) - 60000) adoptedId = u.id;
+          } catch {
+            adoptedId = undefined;
+          }
+        }
+        if (adoptedId) {
+          createdId[s.toUpn] = adoptedId;
+          setItem(it, { status: 'done', userId: adoptedId, note: '만들기 응답은 끊겼지만 계정이 만들어져 있어 이어서 진행했습니다.' });
+        } else {
+          setItem(it, { status: 'failed', error: saErrText(e) });
           failedUser[s.toUpn] = true;
         }
       }
       if (it.status === 'done' && opts.skuId) {
-        const waits = deps.waitMs || [2000, 5000, 10000];
         for (let k = 0; ; k++) {
           try {
             await deps.call('POST', `/users/${it.userId}/assignLicense`, { addLicenses: [{ skuId: opts.skuId, disabledPlans: [] }], removeLicenses: [] });
             break;
           } catch (e) {
-            const st = (e as { status?: number }).status;
-            if ((st === 404 || st === 400) && k < waits.length) {
+            // 막 만든 계정이 아직 안 퍼진 경우(404 또는 '없음')만 기다렸다 다시. 수량 부족 같은 거절은 바로 알림
+            const st = statusOf(e);
+            const notYet = st === 404 || (st === 400 && /does not exist|not found/i.test(String((e as { message?: string }).message)));
+            if (notYet && k < waits.length) {
               await sleep(waits[k]);
               continue;
             }
-            Object.assign(it, { note: `계정은 만들었지만 라이선스를 넣지 못했습니다: ${errText(e)}` });
+            addNote(it, `계정은 만들었지만 라이선스를 넣지 못했습니다: ${saErrText(e)}`, true);
             break;
           }
         }
       }
       tick(it.label);
-      await autosave();
+      await save();
     }
   );
 
   // 3) 그룹: 빼기 먼저, 넣기 나중
-  const groupItems = items.filter((x) => (x.kind === 'groupRemove' || x.kind === 'groupAdd') && x.status === 'todo');
   await pool(
-    groupItems.filter((x) => x.kind === 'groupRemove'),
+    items.filter((x) => x.kind === 'groupRemove'),
     4,
     async (it) => {
-      if (deps.test) {
-        Object.assign(it, { status: 'simulated' });
-      } else {
+      if (deps.test) setItem(it, { status: 'simulated' });
+      else {
         try {
           await deps.call('DELETE', `/groups/${it.groupId}/members/${it.userId}/$ref`);
-          Object.assign(it, { status: 'done' });
+          setItem(it, { status: 'done' });
         } catch (e) {
-          if ((e as { status?: number }).status === 404) {
-            Object.assign(it, { status: 'done' });
-            Object.assign(it, { note: '이미 빠져 있었음' });
-          } else {
-            Object.assign(it, { status: 'failed' });
-            Object.assign(it, { error: errText(e) });
-          }
+          // 이미 빠져 있었으면 한 일이 없음(되돌리기 대상 아님)
+          if (statusOf(e) === 404) setItem(it, { status: 'skipped', note: '이미 빠져 있었음' });
+          else setItem(it, { status: 'failed', error: saErrText(e) });
         }
       }
-      tick(it.label);
-      await autosave();
+      tick(`${it.label} ${it.who || ''}`);
+      await save();
     }
   );
   await pool(
-    groupItems.filter((x) => x.kind === 'groupAdd'),
+    items.filter((x) => x.kind === 'groupAdd'),
     4,
     async (it) => {
       const upn = lower(it.after && it.after.upn);
-      if (!it.userId) it.userId = createdId[upn];
-      if (deps.test) {
-        Object.assign(it, { status: 'simulated' });
-      } else if (!it.userId || failedUser[upn]) {
-        Object.assign(it, { status: 'skipped' });
-        Object.assign(it, { error: '계정 만들기·바꾸기가 실패해 넣지 않음' });
-      } else {
-        try {
-          await deps.call('POST', `/groups/${it.groupId}/members/$ref`, { '@odata.id': `https://graph.microsoft.com/v1.0/directoryObjects/${it.userId}` });
-          Object.assign(it, { status: 'done' });
-        } catch (e) {
-          const msg = errText(e);
-          if (/already exist/i.test(msg)) {
-            Object.assign(it, { status: 'done' });
-            Object.assign(it, { note: '이미 들어 있었음' });
-          } else {
-            Object.assign(it, { status: 'failed' });
-            Object.assign(it, { error: msg });
+      const fresh = !it.userId && !!createdId[upn];
+      if (!it.userId) setItem(it, { userId: createdId[upn] });
+      if (deps.test) setItem(it, { status: 'simulated' });
+      else if (!it.userId || failedUser[upn]) setItem(it, { status: 'skipped', error: '계정 만들기가 실패해 넣지 않음' });
+      else {
+        for (let k = 0; ; k++) {
+          try {
+            await deps.call('POST', `/groups/${it.groupId}/members/$ref`, { '@odata.id': `https://graph.microsoft.com/v1.0/directoryObjects/${it.userId}` });
+            setItem(it, { status: 'done' });
+            break;
+          } catch (e) {
+            const msg = String((e as { message?: string }).message || '');
+            if (/already exist/i.test(msg)) {
+              setItem(it, { status: 'skipped', note: '이미 들어 있었음' });
+              break;
+            }
+            // 막 만든 계정은 그룹에 바로 안 들어갈 수 있다(아직 안 퍼짐)
+            const st = statusOf(e);
+            if (fresh && (st === 404 || st === 400) && k < waits.length) {
+              await sleep(waits[k]);
+              continue;
+            }
+            setItem(it, { status: 'failed', error: saErrText(e) });
+            break;
           }
         }
       }
-      tick(it.label);
-      await autosave();
+      tick(`${it.label} ${it.who || ''}`);
+      await save();
     }
   );
 
-  // 4) 다시 읽어 확인(주소 바꾼 계정): 새 주소인지, 옛 주소가 별칭으로 남았는지
+  // 4) 다시 읽어 확인(주소 바꾼 계정): 새 주소인지, 옛 주소가 별칭으로 남았는지. 읽기가 늦을 수 있어 실패로 바꾸지 않고 메모만
   if (!deps.test) {
     await pool(
       items.filter((x) => x.kind === 'rename' && x.status === 'done'),
       4,
       async (it) => {
         try {
-          const u = await deps.call<{ userPrincipalName: string; mail?: string; proxyAddresses?: string[] }>('GET', `/users/${it.userId}?$select=userPrincipalName,mail,proxyAddresses`);
-          if (u.userPrincipalName && lower(u.userPrincipalName) !== lower(it.after && it.after.upn)) {
-            Object.assign(it, { status: 'failed' });
-            Object.assign(it, { error: `다시 확인해 보니 주소가 ${u.userPrincipalName}입니다.` });
-            return;
-          }
-          const old = lower(it.before && it.before.upn);
-          const alias = (u.proxyAddresses || []).some((p) => lower(p).replace(/^smtp:/, '') === old);
-          const extra = alias ? '옛 주소가 별칭으로 남아 있음' : '옛 주소 별칭은 아직 보이지 않음(메일 반영에 몇 분~몇 시간 걸릴 수 있음)';
-          Object.assign(it, { note: it.note ? `${it.note} · ${extra}` : extra });
+          addNote(it, await checkAlias(deps.call, it));
         } catch {
           /* 확인 실패는 결과에 영향 없음 */
         }
@@ -356,99 +463,172 @@ export async function applySaPlan(deps: ISaDeps, plan: ISaPlan, opts: ISaOptions
     );
   }
 
-  Object.assign(run, { status: items.some((x) => x.status === 'failed') ? 'failed' : 'done' });
-  Object.assign(run, { finishedAt: new Date(now()).toISOString() });
-  hist = pushRun(hist, run);
-  try {
-    await deps.saveHistory(hist);
-  } catch {
-    // 기록 저장만 실패: 결과는 화면에 보인다
-  }
+  Object.assign(run, { status: items.some((x) => x.status === 'failed') ? 'failed' : 'done', finishedAt: new Date(now()).toISOString() });
+  await save(true);
   return run;
 }
 
-/** 되돌릴 수 있는 실행: 가장 최근에 실제로 바꾼(시험 아님) 것 */
-export function rollbackTargetRun(h: ISaHistory | undefined): ISaRun | undefined {
-  return (h ? h.runs : []).find((r) => !r.test && !r.rolledBackAt && r.status !== 'running' && r.items.some((x) => x.status === 'done'));
+/** 주소 바꾼 계정 하나를 다시 읽어 상태 글 */
+export async function checkAlias(call: SaCall, it: ISaItem): Promise<string> {
+  const u = await call<{ userPrincipalName?: string; mail?: string; proxyAddresses?: string[] }>('GET', `/users/${it.userId}?$select=userPrincipalName,mail,proxyAddresses`);
+  const want = lower(it.after && it.after.upn);
+  if (u.userPrincipalName && lower(u.userPrincipalName) !== want) return `지금 주소가 ${u.userPrincipalName}입니다(확인 필요)`;
+  const old = lower(it.before && it.before.upn);
+  const alias = (u.proxyAddresses || []).some((p) => lower(p).replace(/^smtp:/, '') === old);
+  const mailOk = !u.mail || lower(u.mail) === want;
+  return [alias ? '옛 주소 별칭 남음' : '옛 주소 별칭은 아직 안 보임(반영에 몇 분~몇 시간)', mailOk ? '' : `메일 기본 주소는 아직 ${u.mail}`].filter((x) => x).join(' · ');
+}
+
+/** 기록의 주소 바꾼 계정들을 다시 확인(메일·별칭 반영 뒤) */
+export async function recheckRun(deps: ISaDeps, at: string): Promise<ISaRun> {
+  const h = await deps.loadHistory();
+  const run = (h ? h.runs : []).find((r) => r.at === at);
+  if (!run) throw new Error('기록을 찾지 못했습니다.');
+  await pool(
+    run.items.filter((x) => x.kind === 'rename' && x.status === 'done'),
+    4,
+    async (it) => {
+      try {
+        Object.assign(it, { note: `다시 확인(${new Date((deps.now || Date.now)()).toTimeString().slice(0, 5)}): ${await checkAlias(deps.call, it)}` });
+      } catch (e) {
+        Object.assign(it, { note: `다시 확인 실패: ${saErrText(e)}` });
+      }
+    }
+  );
+  const latest = await deps.loadHistory();
+  await deps.saveHistory(pushRun(latest, run));
+  return run;
+}
+
+/** 되돌릴 수 있는 실행: 가장 최근에 실제로 바꾼(시험 아님) 것. 끊긴 실행(running)도 마지막 기록에서 30분이 지났으면 된다 */
+export function rollbackTargetRun(h: ISaHistory | undefined, now: number = Date.now()): ISaRun | undefined {
+  return (h ? h.runs : [])
+    .filter((r) => !r.test && !r.rolledBackAt)
+    .filter((r) => !busyRun(r) || now - lastTouch(r) >= SA_LOCK_MS)
+    .filter((r) => r.items.some((x) => x.status === 'done' || (r.status === 'running' && x.status === 'todo')))
+    .sort((a, b) => (a.at < b.at ? 1 : -1))[0];
 }
 
 /**
- * 되돌리기: 주소는 지금 값이 '바꾼 값' 그대로일 때만 옛 주소로, 그룹은 넣은 것 빼고 뺀 것 넣고, 만든 계정은 지운다(휴지통 30일 보관).
- * 비밀번호는 되돌릴 수 없다.
+ * 되돌리기: 주소는 지금 값이 '바꾼 값' 그대로일 때만 옛 주소로, 그룹은 넣은 것 빼고 뺀 것 넣고, 이번에 만든 계정은 지운다(30일 보관).
+ * 끊긴 실행의 '하는 중'·실패 항목도 실제 상태를 보고 되돌린다. 비밀번호는 되돌릴 수 없다.
  */
 export async function rollbackSaRun(deps: ISaDeps, at: string, opts: { deleteCreated: boolean }): Promise<ISaRun> {
+  const now = deps.now || Date.now;
   const h = await deps.loadHistory();
   const run = (h ? h.runs : []).find((r) => r.at === at);
   if (!run) throw new Error('되돌릴 기록을 찾지 못했습니다.');
-  const busy = othersRunning(h, deps.me.mail, (deps.now || Date.now)());
-  if (busy) throw new SaBusyError(busy);
-  const todo = run.items.filter((x) => x.status === 'done');
+  const busy = runningNow(h, now(), run.at) || runningNow({ runs: [run] }, now());
+  if (busy) throw new SaBusyError(busy, lower(busy.by) === lower(deps.me.mail));
+  // 되돌리는 동안 다른 창·관리자가 바꾸기를 시작하지 못하게 표시
+  const firstStatus: ISaItem['status'][] = run.items.map((x) => x.status);
+  Object.assign(run, { rollbackStartedAt: new Date(now()).toISOString(), updatedAt: new Date(now()).toISOString() });
+  await deps.saveHistory(pushRun(h, run));
+  // 끝까지 안 간 항목(todo·failed)도 실제로는 바뀌었을 수 있다
+  const maybe = (x: ISaItem): boolean => x.status === 'done' || x.status === 'todo' || x.status === 'failed';
+  const todo = run.items.filter((x) => maybe(x) && !(x.kind === 'create' && (!opts.deleteCreated || x.adopted)));
   let done = 0;
   const tick = (t: string): void => {
     done++;
     if (deps.onProgress) deps.onProgress(done, todo.length, t);
   };
-  // 그룹 먼저(넣은 것 빼기·뺀 것 넣기)
-  for (const it of todo.filter((x) => x.kind === 'groupAdd' || x.kind === 'groupRemove')) {
-    try {
-      if (it.kind === 'groupAdd') await deps.call('DELETE', `/groups/${it.groupId}/members/${it.userId}/$ref`);
-      else await deps.call('POST', `/groups/${it.groupId}/members/$ref`, { '@odata.id': `https://graph.microsoft.com/v1.0/directoryObjects/${it.userId}` });
-      Object.assign(it, { status: 'rolledBack' });
-    } catch (e) {
-      const st = (e as { status?: number }).status;
-      const msg = errText(e);
-      if ((it.kind === 'groupAdd' && st === 404) || (it.kind === 'groupRemove' && /already exist/i.test(msg))) it.status = 'rolledBack';
-      else {
-        Object.assign(it, { status: 'rollbackFailed' });
-        Object.assign(it, { error: msg });
+  let lastSave = now();
+  const save = async (force?: boolean): Promise<void> => {
+    if (!force && now() - lastSave < 15000) return;
+    lastSave = now();
+    for (let k = 0; k < (force ? 4 : 1); k++) {
+      if (k) await sleep((deps.waitMs || [2000, 5000, 10000])[k - 1] || 0);
+      Object.assign(run, { updatedAt: new Date(now()).toISOString(), saveFailed: undefined });
+      try {
+        await deps.saveHistory(pushRun(await deps.loadHistory(), run));
+        return;
+      } catch {
+        if (force) Object.assign(run, { saveFailed: true });
       }
     }
+  };
+  const ref = (uid?: string): unknown => ({ '@odata.id': `https://graph.microsoft.com/v1.0/directoryObjects/${uid}` });
+  // 그룹 먼저(넣은 것 빼기·뺀 것 넣기). 없는 것을 빼거나 있는 것을 넣으면 이미 된 것으로
+  for (const it of todo.filter((x) => x.kind === 'groupAdd' || x.kind === 'groupRemove')) {
+    if (!it.userId) {
+      Object.assign(it, { status: 'rolledBack' });
+      tick(it.label);
+      continue;
+    }
+    try {
+      if (it.kind === 'groupAdd') await deps.call('DELETE', `/groups/${it.groupId}/members/${it.userId}/$ref`);
+      else await deps.call('POST', `/groups/${it.groupId}/members/$ref`, ref(it.userId));
+      Object.assign(it, { status: 'rolledBack', error: undefined });
+    } catch (e) {
+      const msg = String((e as { message?: string }).message || '');
+      if ((it.kind === 'groupAdd' && statusOf(e) === 404) || (it.kind === 'groupRemove' && /already exist/i.test(msg))) Object.assign(it, { status: 'rolledBack', error: undefined });
+      else Object.assign(it, { status: 'rollbackFailed', error: saErrText(e) });
+    }
     tick(it.label);
+    await save();
   }
   // 주소: 바꾼 순서의 반대로
   for (const it of todo.filter((x) => x.kind === 'rename').reverse()) {
     try {
-      const u = await deps.call<{ userPrincipalName: string; displayName: string }>('GET', `/users/${it.userId}?$select=userPrincipalName,displayName`);
-      if (lower(u.userPrincipalName) !== lower(it.after && it.after.upn)) {
-        Object.assign(it, { status: 'rollbackFailed' });
-        Object.assign(it, { error: `그사이 주소가 ${u.userPrincipalName}(으)로 바뀌어 건너뜀` });
-      } else {
-        const body: Record<string, unknown> = { userPrincipalName: it.before && it.before.upn };
-        if (it.before && it.before.displayName && u.displayName === (it.after && it.after.displayName)) body.displayName = it.before.displayName;
+      const u = await deps.call<{ userPrincipalName: string; displayName: string; department?: string }>('GET', `/users/${it.userId}?$select=userPrincipalName,displayName,department`);
+      const b = it.before || {};
+      const a = it.after || {};
+      if (lower(u.userPrincipalName) === lower(b.upn)) Object.assign(it, { status: 'rolledBack', error: undefined });
+      else if (lower(u.userPrincipalName) !== lower(a.upn)) Object.assign(it, { status: 'rollbackFailed', error: `그사이 주소가 ${u.userPrincipalName}(으)로 바뀌어 건너뜀` });
+      else {
+        const body: Record<string, unknown> = { userPrincipalName: b.upn };
+        if (b.displayName && u.displayName === a.displayName && a.displayName !== b.displayName) body.displayName = b.displayName;
+        // 전에 부서가 비어 있었으면 다시 비운다
+        // eslint-disable-next-line @rushstack/no-new-null
+        if (a.department && u.department === a.department && a.department !== b.department) body.department = b.department || null;
         await deps.call('PATCH', `/users/${it.userId}`, body);
         try {
-          await deps.call('PATCH', `/users/${it.userId}`, { mail: it.before && it.before.upn });
+          await deps.call('PATCH', `/users/${it.userId}`, { mail: b.mail || b.upn });
         } catch {
           /* 메일은 못 돌려도 주소는 돌아감 */
         }
-        Object.assign(it, { status: 'rolledBack' });
+        Object.assign(it, { status: 'rolledBack', error: undefined });
       }
     } catch (e) {
-      Object.assign(it, { status: 'rollbackFailed' });
-      Object.assign(it, { error: errText(e) });
+      Object.assign(it, { status: 'rollbackFailed', error: saErrText(e) });
     }
     tick(it.label);
+    await save();
   }
-  if (opts.deleteCreated) {
-    for (const it of todo.filter((x) => x.kind === 'create')) {
+  // 이번 실행이 만든 계정 지우기(이어받은 계정은 지우지 않음)
+  for (const it of todo.filter((x) => x.kind === 'create')) {
+    let uid = it.userId;
+    if (!uid && (it.status === 'todo' || it.status === 'failed')) {
+      // 끊긴 실행: 만들었는지 주소로 확인(이번 실행 뒤에 만들어진 것만)
       try {
-        await deps.call('DELETE', `/users/${it.userId}`);
-        Object.assign(it, { status: 'rolledBack' });
-      } catch (e) {
-        if ((e as { status?: number }).status === 404) it.status = 'rolledBack';
-        else {
-          Object.assign(it, { status: 'rollbackFailed' });
-          Object.assign(it, { error: errText(e) });
-        }
+        const u = await deps.call<{ id: string; createdDateTime?: string }>('GET', `/users/${encodeURIComponent(String(it.after && it.after.upn))}?$select=id,createdDateTime`);
+        if (u.createdDateTime && Date.parse(u.createdDateTime) >= Date.parse(run.at)) uid = u.id;
+      } catch {
+        uid = undefined;
       }
-      tick(it.label);
     }
+    if (!uid) {
+      Object.assign(it, { status: 'rolledBack' });
+      tick(it.label);
+      continue;
+    }
+    try {
+      await deps.call('DELETE', `/users/${uid}`);
+      Object.assign(it, { status: 'rolledBack', error: undefined });
+    } catch (e) {
+      if (statusOf(e) === 404) Object.assign(it, { status: 'rolledBack', error: undefined });
+      else Object.assign(it, { status: 'rollbackFailed', error: saErrText(e) });
+    }
+    tick(it.label);
+    await save();
   }
-  // 실패가 있으면 다시 되돌릴 수 있게 rolledBackAt을 남기지 않는다
-  if (!run.items.some((x) => x.status === 'rollbackFailed')) run.rolledBackAt = new Date((deps.now || Date.now)()).toISOString();
-  else run.items.filter((x) => x.status === 'rollbackFailed').forEach((x) => (x.status = 'done'));
-  const latest = await deps.loadHistory();
-  await deps.saveHistory(pushRun(latest, run));
+  const failed = run.items.filter((x) => x.status === 'rollbackFailed');
+  // 실패가 있으면 다시 되돌릴 수 있게 rolledBackAt을 남기지 않고 실패 항목은 'done'으로(오류 글은 남김)
+  if (!failed.length) Object.assign(run, { rolledBackAt: new Date(now()).toISOString(), status: run.status === 'running' ? 'failed' : run.status });
+  // 실패한 것은 원래 상태로 돌려 다시 되돌릴 수 있게
+  else run.items.forEach((x, i) => x.status === 'rollbackFailed' && Object.assign(x, { status: firstStatus[i] }));
+  Object.assign(run, { rollbackStartedAt: undefined });
+  await save(true);
   return run;
 }
 
@@ -457,21 +637,23 @@ export async function rollbackSaRun(deps: ISaDeps, at: string, opts: { deleteCre
 async function allPages<V>(call: SaCall, path: string): Promise<V[]> {
   const out: V[] = [];
   let next: string | undefined = path;
-  for (let i = 0; next && i < 60; i++) {
+  for (let i = 0; next && i < 100; i++) {
     const page: { value?: V[]; '@odata.nextLink'?: string } = await call('GET', next);
     out.push(...(page.value || []));
     next = page['@odata.nextLink'];
   }
+  // 말없이 잘리면 학생을 못 찾아 새로 만들 수 있으니 멈춘다
+  if (next) throw new Error('학교 계정·그룹이 너무 많아 모두 읽지 못했습니다. 관리자에게 알려 주세요.');
   return out;
 }
 
 export async function loadDirStudents(call: SaCall): Promise<IDirStudent[]> {
-  const all = await allPages<IDirStudent>(call, '/users?$select=id,userPrincipalName,displayName,mail,accountEnabled,usageLocation&$top=999');
+  const all = await allPages<IDirStudent>(call, '/users?$select=id,userPrincipalName,displayName,mail,department,accountEnabled,usageLocation,proxyAddresses&$top=999');
   return all.filter((u) => isStudentUpn(u.userPrincipalName));
 }
 
 export async function loadClassGroups(call: SaCall): Promise<ISaGroup[]> {
-  const all = await allPages<ISaGroup>(call, '/groups?$select=id,displayName,mail,mailEnabled,securityEnabled,groupTypes&$top=999');
+  const all = await allPages<ISaGroup>(call, '/groups?$select=id,displayName,mail,mailEnabled,securityEnabled,groupTypes,membershipRule,onPremisesSyncEnabled&$top=999');
   return all.filter((g) => !!classOfGroupName(g.displayName));
 }
 
@@ -506,7 +688,8 @@ export function resultRows(plan: ISaPlan, run?: ISaRun): string[][] {
     .sort((a, b) => a.grade - b.grade || a.cls - b.cls || a.num - b.num)
     .map((s) => {
       const it = st[`${s.id} ${s.name}`];
-      return [String(s.grade), String(s.cls), String(s.num), s.name, s.toUpn, s.fromUpn && s.action === 'rename' ? s.fromUpn : '', label[s.action], it ? res[it.status] : s.action === 'keep' ? '그대로' : '', (it && (it.error || it.note)) || s.why || ''];
+      const real = s.action === 'keep' || s.action === 'rename' || s.action === 'create';
+      return [String(s.grade), String(s.cls), String(s.num), s.name, real ? s.toUpn : '', s.fromUpn && s.action === 'rename' ? s.fromUpn : '', label[s.action], it ? res[it.status] : s.action === 'keep' ? '그대로' : '', (it && (it.error || it.note)) || s.why || ''];
     });
 }
 export const RESULT_HEADERS = ['학년', '반', '번호', '이름', '새 계정', '이전 계정', '할 일', '결과', '메모'];
