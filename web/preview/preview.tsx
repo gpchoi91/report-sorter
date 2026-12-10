@@ -9,7 +9,7 @@ import { initializeIcons } from '@fluentui/react';
 import ReportSorter from '../../src/webparts/reportSorter/components/ReportSorter';
 import { Graph } from '../../src/webparts/reportSorter/services/graph';
 import { DEFAULT_CONFIG } from '../../src/webparts/reportSorter/services/config';
-import { rosterXlsx, route } from './mockGraph';
+import { neisSchedule, rosterXlsx, route } from './mockGraph';
 
 initializeIcons();
 const q = new URLSearchParams(window.location.search);
@@ -21,6 +21,7 @@ document.body.style.background = dark ? '#1f1f1f' : '#f5f5f5';
   const real = window.fetch.bind(window);
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url.indexOf('open.neis.go.kr/hub/SchoolSchedule') >= 0) return neisSchedule();
     if (url.indexOf('graph.microsoft.com') < 0) return real(input, init);
     return route(url, (init && init.method) || 'GET', roster, q, init && init.body);
   };

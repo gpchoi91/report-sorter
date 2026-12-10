@@ -9,6 +9,7 @@ import { initAudit, stopAudit } from './audit';
 import { ITexts } from './guides';
 import { INeisSettings } from './neis';
 import { ISchoolCalSettings } from './schoolCal';
+import { IAcademicSyncSettings } from './academicSync';
 import { envName, isTestEnv } from './env';
 import type { ITrainingSettings } from './training';
 import type { INyHistory } from './newYearApply';
@@ -160,6 +161,8 @@ export interface IAppSettings {
   neis?: INeisSettings;
   /** 학교 학사력(Outlook 게시 일정 ICS 주소). 이번 주 학사일정에 NEIS와 함께 보임 */
   schoolCal?: ISchoolCalSettings;
+  /** 학사력 일정 넣기(1.75.0): 넣을 학사력 계정·일정 */
+  academicSync?: IAcademicSyncSettings;
   /** 1.68~1.69에 있던 '담당자 요청 바로 허락'(없앰). 그 버전이 남은 기기에서 바로 담당자가 되지 않게 모두 끔으로 적어 둔다(ReportSorter) */
   requestAutoApprove?: { [group: string]: boolean };
   /** 연수증 제출: 부서·부서별 담당자 */

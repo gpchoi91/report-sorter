@@ -131,6 +131,7 @@ export class TestGuard {
   private folderUnder: { [key: string]: Marked } = {};
   private listOk: { [key: string]: Marked } = {};
   private channelName: { [key: string]: string } = {};
+  private calOk: { [key: string]: boolean } = {};
   private myDrive: Promise<string> | undefined;
   private myIds: Promise<string[]> | undefined;
 
@@ -321,6 +322,31 @@ export class TestGuard {
       addLog('skipped', `실제 채널(${name || seg[3]}) 메시지 바꾸기는 하지 않음`);
       return { kind: 'fake', value: undefined };
     }
+
+    // ---- 내 일정 만들기: 이름에 (테스트)가 있는 것만(학사력 일정 넣기의 '학사력(테스트)') ----
+    const calAt = seg[0] === 'me' && seg[1] === 'calendars' ? 2 : seg[0] === 'users' && seg[2] === 'calendars' ? 3 : -1;
+    if (calAt >= 0) {
+      if (seg[0] === 'users' && !(await this.isMe(decode(seg[1] || '')))) return this.block('다른 선생님 일정');
+      if (seg.length === calAt) return m === 'POST' && hasMark(typeof b.name === 'string' ? b.name : '') ? pass : this.block(`일정 만들기 '${b.name || ''}'`);
+      // 특정 일정(달력) 안의 쓰기·이름 바꾸기·지우기: 그 일정 이름이 (테스트)여야 한다(다른 사람 일정 열기로 추가한 실제 학사력 보호)
+      const calId = decode(seg[calAt]);
+      if (this.calOk[calId] === undefined) {
+        try {
+          const c = await this.get<{ name?: string }>(`/me/calendars/${encodeURIComponent(calId)}?$select=name`);
+          this.calOk[calId] = hasMark(c.name);
+        } catch (e) {
+          // 권한 없음·없음만 기억하고, 일시 오류는 이번만 막는다
+          if (permanentFail(e)) this.calOk[calId] = false;
+          return this.block('일정 이름을 확인하지 못한 일정', !permanentFail(e));
+        }
+      }
+      if (!this.calOk[calId]) return this.block('이름이 (테스트)가 아닌 일정');
+      if (seg.length === calAt + 1 && m === 'PATCH' && typeof b.name === 'string' && !hasMark(b.name)) return this.block('테스트 일정 이름 바꾸기');
+      return pass;
+    }
+
+    // 일정 묶음(calendarGroups) 안의 일정 쓰기는 쓰지 않으므로 막는다
+    if ((seg[0] === 'me' || seg[0] === 'users') && path.indexOf('/calendarGroups/') >= 0) return this.block('일정 묶음 안의 일정');
 
     // ---- 일정(모임 초대) ----
     if ((seg[0] === 'me' || seg[0] === 'users') && path.indexOf('/events') >= 0) {
