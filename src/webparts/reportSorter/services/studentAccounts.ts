@@ -28,6 +28,9 @@ export interface IDirStudent {
   proxyAddresses?: string[];
   /** 학교 서버(온프레미스 AD)에서 동기화되는 계정: 클라우드에서 주소를 바꿀 수 없다 */
   onPremisesSyncEnabled?: boolean;
+  /** 지금 계정에 있는 라이선스(구독 id) */
+  assignedLicenses?: { skuId: string }[];
+  createdDateTime?: string;
 }
 
 export interface ISaGroup {
@@ -656,7 +659,8 @@ const SKU_NAMES: { [k: string]: string } = {
   M365EDU_A3_FACULTY: 'Microsoft 365 A3 (교직원)',
   ENTERPRISEPACKPLUS_FACULTY: 'Office 365 A3 (교직원)'
 };
-export const skuLabel = (s: ISaSku): string => `${SKU_NAMES[s.skuPartNumber] || s.skuPartNumber} · 남은 ${Math.max(0, s.enabled - s.consumed)}개`;
+export const skuName = (s: Pick<ISaSku, 'skuPartNumber'>): string => SKU_NAMES[s.skuPartNumber] || s.skuPartNumber;
+export const skuLabel = (s: ISaSku): string => `${skuName(s)} · 남은 ${Math.max(0, s.enabled - s.consumed)}개`;
 /** 학생용 라이선스를 앞으로 */
 export function sortSkus(list: ISaSku[]): ISaSku[] {
   const score = (s: ISaSku): number => (/STUDENT|STUUSE/.test(s.skuPartNumber) ? 0 : /FACULTY/.test(s.skuPartNumber) ? 2 : 1);
