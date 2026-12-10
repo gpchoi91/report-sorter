@@ -18,7 +18,9 @@ import {
   postToChannel,
   studentsByName,
   toIso,
-  tooLongFields
+  tooLongFields,
+  yearEnrollSheet,
+  isNoYearSheet
 } from './enrollment';
 import { enrollChatHtml, enrollRecipients } from './enrollNotify';
 import { DEFAULT_CONFIG, enrollHiddenFields, enrollManagerAmbiguous, enrollManagerUnchecked, enrollPrivacy, isEnrollManager } from './config';
@@ -892,5 +894,52 @@ describe('[1.62 2회차] 학적 표 모바일 폭(D6)', () => {
     expect(view).toContain('<td className={styles.enrDate}>{dotDate(r.inDate)}</td>');
     expect(scss).toMatch(/\.enrSchool \{ min-width: 6\.5em;/);
     expect(scss).toMatch(/\.enrDate \{ white-space: nowrap; \}/);
+  });
+});
+
+describe('1.70.0 우리 반 자동 반영: 올해 학년도 시트만 읽기(사용자: 2027학년도에 옛 시트를 반영하면 안 됨)', () => {
+  const row = (name: string, id: string): Cell[] => ['전출', id, name, '2009.01.01.', '', '', 46000, '', '', '', ''];
+  it('이름 고르기: 정확한 이름 우선, 띄어쓰기 달라도 찾음, 다른 학년도는 안 고름', () => {
+    expect(yearEnrollSheet(['2026학년도 학적변동', '2027학년도 학적변동'], 2027)).toBe('2027학년도 학적변동');
+    expect(yearEnrollSheet(['2026학년도 학적변동', '학적변동 현황'], 2027)).toBeUndefined();
+    expect(yearEnrollSheet(['2027 학년도 학적 변동'], 2027)).toBe('2027 학년도 학적 변동');
+    expect(yearEnrollSheet(['2027학년도 학적변동(사본)', '2027학년도 학적변동'], 2027)).toBe('2027학년도 학적변동');
+    expect(yearEnrollSheet(['12027학년도 학적변동'], 2027)).toBeUndefined();
+    expect(yearEnrollSheet([], 2027)).toBeUndefined();
+  });
+  it('2027학년도인데 2026 시트만 있으면 읽지 않고 NoYearSheetError', async () => {
+    const b = new FakeBook('2026학년도 학적변동');
+    b.put('2026학년도 학적변동', 3, row('작년학생', '20101'));
+    const e = await mk(b).load(undefined, { year: 2027 }).then(() => undefined, (x) => x);
+    expect(isNoYearSheet(e)).toBe(true);
+    expect(isNoYearSheet(new Error('x'))).toBe(false);
+    expect(b.log.filter((x) => x === 'used').length).toBe(1); // 현황 시트만 읽고 옛 입력 시트는 안 읽음
+  });
+  it('현황 시트 조회 칸이 옛 시트를 가리켜도 올해 시트를 읽음', async () => {
+    const b = new FakeBook('2026학년도 학적변동');
+    b.put('2026학년도 학적변동', 3, row('작년학생', '20101'));
+    const g: Cell[][] = [];
+    g[0] = ['■ 학생 전출입 입력'];
+    g[1] = [null, ...HEAD];
+    b.sheets['2027학년도 학적변동'] = g;
+    b.put('2027학년도 학적변동', 3, row('올해학생', '20102'));
+    const book = await mk(b).load(undefined, { year: 2027 });
+    expect(book.sheet).toBe('2027학년도 학적변동');
+    expect(book.rows.map((r) => r.name)).toEqual(['올해학생']);
+  });
+  it('year 없이 부르면 예전처럼(학적변동 기능 화면은 그대로)', async () => {
+    const b = new FakeBook('2026학년도 학적변동');
+    const g: Cell[][] = [];
+    g[0] = [];
+    g[1] = [null, ...HEAD];
+    b.sheets['2027학년도 학적변동'] = g;
+    const book = await mk(b).load();
+    expect(book.sheet).toBe('2026학년도 학적변동');
+  });
+  it('우리 반 화면은 올해 학년도로 부르고 없으면 안내만', () => {
+    const src = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/MyClassView.tsx'), 'utf8');
+    expect(src).toMatch(/\.load\(undefined, \{ year \}\)/);
+    expect(src).toMatch(/setEnrollState\('noYear'\)/);
+    expect(src).toMatch(/지난 학년도 시트는 반영하지 않습니다/);
   });
 });

@@ -1,65 +1,32 @@
 import * as React from 'react';
-import { Link, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize } from '@fluentui/react';
+import { MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { DEFAULT_CONFIG, IAppConfig, IAppData, effectiveAdmins } from '../services/config';
+import { IAppConfig, IAppData } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { currentSchoolYear } from '../services/classify';
 import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
-import { appHomonyms, appTeacherNames, homonymLinks } from '../services/names';
-import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
 import { IClubRow, IStudentDetail, splitByClass } from '../services/myClass';
-import { IImportResult, importDetails, parseClubUpload, parseDetailUpload, readClubs, readDetail, regrantAll, saveClubs } from '../services/myClassStore';
-import { resolveTeacher } from '../services/myClassSend';
-import { isTestEnv } from '../services/env';
+import { IImportResult, importDetails, parseClubUpload, parseDetailUpload, readClubs, readDetail, saveClubs, unrestrictDetails } from '../services/myClassStore';
 import { Segment } from './LookupView';
 
 /**
- * ⚙️ 관리 › 우리 반 자료(1.65.0): 학생 상세 정보(개인정보, 반별 파일 + 담임 권한)와 동아리 편성 올리기.
+ * ⚙️ 관리 › 새 학년도·학생 자료 › 우리 반 학생 정보(1.65.0, 1.70.0에 옮김): 학생 상세 정보(반별 파일)와 동아리 편성 올리기. 1.70.0부터 반별 권한을 걸지 않음(사용자 결정: 교직원끼리 봐도 됨).
  * 새 학년도 바꾸기 기능도 같은 파일 모양(services/myClass.ts)으로 쓴다.
  */
 export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IAppConfig }): React.ReactElement {
-  const { data, graph, config } = props;
+  const { data, graph } = props;
   // 2월(학년도 바뀌기 전)에 새 학년도 자료를 미리 올릴 수 있게 학년도를 고른다
   const nowYear = currentSchoolYear();
-  const [year, setYear] = React.useState(nowYear);
-  const [teachers, setTeachers] = React.useState<ITeacher[] | undefined>();
-  const [teacherErr, setTeacherErr] = React.useState<string | undefined>();
-  const [ask, askEl] = useConfirm();
-  const loadTeachers = (): void => {
-    setTeacherErr(undefined);
-    setTeachers(undefined);
-    loadTeacherList(graph, teacherSource(config, data.settings, DEFAULT_CONFIG.teacherGroupMail), data.me.userPrincipalName)
-      .then((l) => {
-        if (!l.length) throw new Error('선생님 계정 목록이 비어 있습니다.');
-        setTeachers(l);
-      })
-      .catch((e) => setTeacherErr(friendlyError(e)));
-  };
-  React.useEffect(loadTeachers, []);
-  // 학교 계정 도메인: 선생님 계정 목록의 메일·로그인 주소 도메인 모두(UPN이 onmicrosoft.com이고 메일은 학교 도메인인 경우)
-  const domain = React.useMemo(() => {
-    const out: string[] = [];
-    (teachers || []).forEach((t) =>
-      [t.email, t.upn].forEach((m) => {
-        const x = (m || '').toLowerCase();
-        const d = x.indexOf('@') > 0 ? x.slice(x.lastIndexOf('@') + 1) : '';
-        if (d && out.indexOf(d) < 0) out.push(d);
-      })
-    );
-    return out;
-  }, [teachers]);
-  /** 새 학년도 미리 올리기: 담임 명단이 아직 올해 것이라 담임 권한은 주지 않는다(3월에 '권한 다시 맞추기') */
-  const future = year > nowYear;
-  const past = year < nowYear;
-  const isTeacherMail = (m: string): boolean => !!teachers && teachers.some((t) => (t.email || '').toLowerCase() === m || (t.upn || '').toLowerCase() === m);
 
+  const [year, setYear] = React.useState(nowYear);
+  const past = year < nowYear;
+  const [ask, askEl] = useConfirm();
   // ---- 학생 상세
   const [detail, setDetail] = React.useState<{ name: string; list: IStudentDetail[]; warnings: string[] } | undefined>();
   const [busy, setBusy] = React.useState<string | undefined>();
   const [msg, setMsg] = React.useState<{ type: MessageBarType; text: string } | undefined>();
   const [results, setResults] = React.useState<IImportResult[] | undefined>();
-  const [warn, setWarn] = React.useState<string[]>([]);
   /** 반별 지금 파일 인원(0 = 없음, -1 = 못 엶, -2 = 읽기 오류) */
   const [existing, setExisting] = React.useState<{ [k: string]: number }>({});
   /** 지금 파일 인원을 확인하는 중(끝나기 전에는 저장을 막음: 줄어드는 반 경고가 빠지지 않게) */
@@ -69,52 +36,8 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
     const n = existing[`${g.grade}-${g.cls}`];
     return n !== undefined && n > 0 && g.list.length < n ? n - g.list.length : 0;
   };
-  /** 3~4월: 담임 명단을 새 학년도로 바꿨는지 꼭 확인 */
-  const spring = [2, 3].indexOf(new Date().getMonth()) >= 0;
-  const hrLine = (list: { grade: number; cls: number; emails: string[]; note?: string }[]): string =>
-    list.map((c) => `${c.grade}-${c.cls} ${c.emails.join(', ') || '관리자만'}${c.note ? `(${c.note})` : ''}`).join(' / ');
   const detailInput = React.useRef<HTMLInputElement>(null);
   const clubInput = React.useRef<HTMLInputElement>(null);
-  /** 권한 오류일 때만 사이트 소유자·동의 안내(다른 오류는 그대로) */
-  const permHint = (e: unknown): string => {
-    const t = friendlyError(e);
-    const st = (e as { status?: number }).status;
-    return st === 401 || st === 403 || /권한|access|denied|forbidden/i.test(t)
-      ? `${t} 앱을 쓰는 계정이 이 사이트(팀) 소유자인지, Entra 앱에 SharePoint 위임 권한 AllSites.FullControl이 동의돼 있는지 확인해 주세요.`
-      : t;
-  };
-
-  /** 반 담임 계정(담임 명단 이메일 → 같은 이름 규칙으로 계정 하나일 때만) */
-  const homeroomMails = (grade: number, cls: number): { emails: string[]; note?: string } => {
-    const hrs = data.homerooms.filter((h) => h.grade === grade && h.cls === cls);
-    if (!hrs.length) return { emails: [], note: '담임 명단에 없는 반' };
-    const out: string[] = [];
-    const notes: string[] = [];
-    const hom = appHomonyms(data);
-    const names = appTeacherNames(data);
-    for (const h of hrs) {
-      if (h.teacherEmail) {
-        const m = h.teacherEmail.trim().toLowerCase();
-        // 오타·개인 메일로 학생 정보가 공유되지 않게 학교 선생님 계정 목록에 있는 주소만
-        if (isTeacherMail(m)) out.push(m);
-        else notes.push(`${h.teacherName}: 담임 이메일 ${h.teacherEmail}이 학교 선생님 계정 목록에 없음`);
-        continue;
-      }
-      const r = teachers ? resolveTeacher(h.teacherName, undefined, { teachers, hom, names, homerooms: data.homerooms, links: homonymLinks(data.settings), allowShared: false }) : undefined;
-      if (r && r.state === 'ok') out.push(r.list[0].email.toLowerCase());
-      else notes.push(`${h.teacherName}: 계정을 정하지 못함(담임 명단에 이메일을 적어 주세요)`);
-    }
-    return { emails: out, note: notes.join(', ') || undefined };
-  };
-  const adminMails = (): string[] => {
-    const me = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
-    const list = effectiveAdmins(config, data.settings)
-      .map((p) => (p.email || '').toLowerCase())
-      .filter((m) => m.indexOf('@') > 0);
-    if (me && list.indexOf(me) < 0) list.push(me);
-    return list;
-  };
-
   const pickDetail = async (f: File | undefined): Promise<void> => {
     if (!f) return;
     setMsg(undefined);
@@ -149,85 +72,54 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
   const groups = detail ? splitByClass(detail.list) : [];
   const runImport = async (): Promise<void> => {
     if (!detail) return;
-    const missing = future ? [] : groups.filter((g) => !homeroomMails(g.grade, g.cls).emails.length);
     const shrunk = groups.filter((g) => shrink(g) > 0);
-    const q = `${year}학년도 학생 정보를 ${groups.length}개 반 파일로 저장합니다.\n${
-      future
-        ? '• 새 학년도 미리 올리기라 지금은 관리자만 볼 수 있습니다. 3월에 담임 명단을 새 학년도로 바꾼 뒤 \'담임 권한 다시 맞추기\'를 눌러 주세요.'
-        : '• 반마다 그 반 담임 선생님께만 권한을 줍니다.'
-    }\n• 같은 반 파일이 있으면 새 명단으로 바꿉니다. 상담 기록과 담임이 적은 전화·비고는 학번과 이름이 같은 학생에게 이어집니다.\n• 새 명단에 없는 학생 줄은 빠집니다(상담 기록은 남음).${
-      missing.length ? `\n• 담임 계정을 모르는 반 ${missing.length}개는 관리자만 볼 수 있게 저장됩니다.` : ''
-    }${shrunk.length ? `\n• 학생 수가 줄어드는 반: ${shrunk.map((g) => `${g.grade}-${g.cls}(${shrink(g)}명 빠짐)`).join(', ')}. 일부 학생만 든 엑셀이면 취소해 주세요.` : ''}${
-      !future ? `\n• 받을 담임: ${hrLine(groups.map((g) => ({ grade: g.grade, cls: g.cls, ...homeroomMails(g.grade, g.cls) })))}` : ''
-    }${!future && spring ? '\n• 3~4월입니다. 담임 명단이 새 학년도 것인지 확인해 주세요.' : ''}`;
-    if (!(await ask(q, '저장하고 권한 주기'))) return;
-    setBusy('학생 정보 폴더 권한을 맞추는 중...');
+    const q = `${year}학년도 학생 정보를 ${groups.length}개 반 파일로 저장합니다.\n• 같은 반 파일이 있으면 새 명단으로 바꿉니다. 상담 기록과 담임이 적은 전화·비고·명단 상태는 학번과 이름이 같은 학생에게 이어집니다.\n• 새 명단에 없는 학생 줄은 빠집니다(상담 기록은 남음).${
+      shrunk.length ? `\n• 학생 수가 줄어드는 반: ${shrunk.map((g) => `${g.grade}-${g.cls}(${shrink(g)}명 빠짐)`).join(', ')}. 일부 학생만 든 엑셀이면 취소해 주세요.` : ''
+    }`;
+    if (!(await ask(q, '반별로 저장하기'))) return;
+    setBusy('반 파일을 만드는 중...');
     setMsg(undefined);
     try {
-      const { results: res, warnings } = await importDetails({
+      const { results: res } = await importDetails({
         graph,
         loc: data.settingsLoc,
         year,
-        classes: groups.map((g) => {
-          const hm = homeroomMails(g.grade, g.cls);
-          // 공동 담임 중 일부만 계정을 찾은 반은 권한을 건드리지 않음(찾은 분만 남기고 다른 담임을 빼지 않게)
-          return { ...g, homeroomEmails: future ? [] : hm.emails, keepGrant: !future && !!hm.note && hm.emails.length > 0 };
-        }),
-        adminEmails: adminMails(),
-        domain,
+        classes: groups,
         onStep: (i, n) => setBusy(`반 파일을 만드는 중... (${i}/${n})`)
       });
       setResults(res);
-      setWarn(warnings);
       const bad = res.filter((x) => !x.ok);
       audit('admin', '우리 반 학생 정보 올리기', res.length - bad.length, detail.name);
       setMsg(
         bad.length
           ? { type: MessageBarType.warning, text: `${res.length - bad.length}개 반을 저장했고 ${bad.length}개 반은 실패했습니다. 아래 표를 확인해 주세요.` }
-          : { type: MessageBarType.success, text: future ? `${res.length}개 반 학생 정보를 관리자만 보게 저장했습니다. 3월에 담임 권한을 맞춰 주세요.` : `${res.length}개 반 학생 정보를 저장하고 담임 권한을 맞췄습니다.` }
+          : { type: MessageBarType.success, text: `${res.length}개 반 학생 정보를 저장했습니다.` }
       );
     } catch (e) {
-      setMsg({ type: MessageBarType.error, text: `학생 정보 폴더를 관리자만 보게 막지 못해 아무 파일도 만들지 않았습니다(개인정보 보호). ${permHint(e)}` });
+      setMsg({ type: MessageBarType.error, text: friendlyError(e) });
     } finally {
       setBusy(undefined);
     }
   };
-  const runRegrant = async (): Promise<void> => {
-    const cls = past
-      ? []
-      : data.homerooms.map((h) => {
-          const hm = homeroomMails(h.grade, h.cls);
-          // 담임 계정을 정하지 못한 반은 권한을 건드리지 않는다(멀쩡한 담임 권한을 말없이 빼지 않게)
-          // 공동 담임 중 한 분이라도 못 정하면 그 반은 그대로 둔다
-          return { grade: h.grade, cls: h.cls, homeroomEmails: hm.emails, keep: !!hm.note, note: hm.note, emails: hm.emails };
-        });
-    const uniq = cls.filter((c, i) => cls.findIndex((x) => x.grade === c.grade && x.cls === c.cls) === i);
-    const kept = uniq.filter((c) => c.keep);
-    if (!past && !uniq.length) {
-      setMsg({ type: MessageBarType.error, text: '담임 명단이 비어 있어 권한을 맞출 수 없습니다. ⚙️ 관리 › 파일·연결에서 명단 엑셀을 확인해 주세요.' });
-      return;
-    }
-    const q = past
-      ? `${year}학년도 학생 정보 파일을 모두 관리자만 보게 닫습니다.\n• 지난 학년도 담임 선생님은 더 이상 그 파일을 열 수 없습니다.`
-      : `담임 명단대로 ${year}학년도 반 파일 권한을 다시 맞춥니다.\n• 바뀐 담임은 권한이 빠지고 새 담임에게 권한이 갑니다.\n• 담임 명단에 없는 반 파일은 관리자만 보게 됩니다.${
-          future ? '\n• 담임 명단이 이미 새 학년도 것인지 확인해 주세요.' : ''
-        }${spring ? '\n• 3~4월입니다. 담임 명단이 새 학년도 것인지 확인해 주세요.' : ''}${
-          kept.length ? `\n• 담임 계정을 다 정하지 못한 반 ${kept.length}개는 권한을 그대로 둡니다: ${kept.map((c) => `${c.grade}-${c.cls}(${c.note})`).join(', ')}` : ''
-        }\n• 받을 담임: ${hrLine(uniq.filter((c) => !c.keep))}`;
-    if (!(await ask(q, past ? '모두 관리자만 보게 닫기' : '권한 다시 맞추기'))) return;
-    setBusy('권한을 맞추는 중...');
+  /** 1.65~1.69에 걸어 둔 반별 권한(관리자·담임만)을 풀어 앱 설정 폴더 권한을 따르게 */
+  const runUnrestrict = async (): Promise<void> => {
+    if (!(await ask(`${year}학년도 학생 정보 폴더에 예전에 걸어 둔 반별 권한을 풉니다.\n• 앱 설정 폴더와 같은 권한이 되어 선생님들이 볼 수 있습니다.\n• 막혀 있던 것이 없으면 아무것도 바꾸지 않습니다.`, '권한 풀기'))) return;
+    setBusy('권한을 푸는 중...');
     setMsg(undefined);
     try {
-      const { results: res, warnings } = await regrantAll({ graph, loc: data.settingsLoc, year, classes: uniq, adminEmails: adminMails(), domain, closeOnly: past });
-      setResults(res);
-      setWarn(warnings);
-      audit('admin', '우리 반 담임 권한 다시 맞추기', res.filter((x) => x.ok).length);
+      const r = await unrestrictDetails(graph, data.settingsLoc, year);
+      audit('admin', '우리 반 학생 정보 권한 풀기', r.reset);
       setMsg({
-        type: res.some((x) => !x.ok) || warnings.length || !res.length ? MessageBarType.warning : MessageBarType.success,
-        text: past ? `${res.filter((x) => x.ok).length}개 반 파일을 관리자만 보게 닫았습니다.` : `${res.filter((x) => x.ok).length}개 반 권한을 맞췄습니다.`
+        type: MessageBarType.success,
+        text: !r.folder ? `${year}학년도 학생 정보 폴더가 아직 없습니다.` : r.reset ? `폴더·파일 ${r.reset}개의 반별 권한을 풀었습니다.` : '막혀 있던 폴더·파일이 없습니다.'
       });
     } catch (e) {
-      setMsg({ type: MessageBarType.error, text: permHint(e) });
+      const t = friendlyError(e);
+      const st = (e as { status?: number }).status;
+      setMsg({
+        type: MessageBarType.error,
+        text: st === 401 || st === 403 ? `${t} 권한을 바꾸려면 사이트(팀) 소유자 계정과 SharePoint 위임 권한 AllSites.FullControl이 필요합니다.` : t
+      });
     } finally {
       setBusy(undefined);
     }
@@ -300,29 +192,10 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
           }}
         />
       </fieldset>
-      <div className={styles.section} style={{ padding: '8px 12px' }}>
-        <b>준비할 것</b>
-        <ul style={{ margin: '4px 0 0', paddingLeft: 20 }}>
-          <li>이 화면을 쓰는 관리자 계정이 앱 설정 폴더가 있는 사이트(팀)의 소유자여야 권한을 바꿀 수 있습니다.</li>
-          <li>Entra 앱에 SharePoint 위임 권한 AllSites.FullControl이 동의돼 있어야 합니다(시험 감독 알림 기능 때 동의한 것과 같음).</li>
-          <li>학생 정보는 그 반 담임, 앱 관리자, 사이트 소유자 그룹(팀 소유자)만 볼 수 있습니다.</li>
-        </ul>
-        {isTestEnv() && <p className={styles.errText}>테스트 주소에서는 담임 선생님께 권한을 공유하는 단계가 실제로 실행되지 않습니다(결과 표에 &apos;테스트&apos;로 표시).</p>}
-      </div>
-      {teacherErr && (
-        <MessageBar messageBarType={MessageBarType.error} isMultiline>
-          선생님 계정 목록을 읽지 못해 담임 계정을 확인할 수 없습니다. {teacherErr} <Link onClick={loadTeachers}>다시 시도</Link>
-        </MessageBar>
-      )}
-      {warn.length > 0 && (
-        <MessageBar messageBarType={MessageBarType.warning} isMultiline onDismiss={() => setWarn([])}>
-          {warn.join(' ')}
-        </MessageBar>
-      )}
-      <h3 className={styles.sectionTitle}>🔒 학생 상세 정보({year}학년도)</h3>
+      <h3 className={styles.sectionTitle}>👥 학생 상세 정보({year}학년도)</h3>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        생년월일·학생 전화·보호자 전화가 든 엑셀을 올리면 반별 파일로 나눠 앱 설정 폴더의 &apos;우리 반/{year}학년도/학생 정보&apos;에 저장합니다. 이 폴더는 관리자만, 반 파일은 그
-        반 담임 선생님만 더 볼 수 있게 권한을 바꿉니다. 머리글: 학년·반·번호·이름(또는 학번·이름), 계정, 생년월일, 학생 전화, 보호자 전화, 비고(없는 열은 비워 둠).
+        생년월일·학생 전화·보호자 전화가 든 엑셀을 올리면 반별 파일로 나눠 앱 설정 폴더의 &apos;우리 반/{year}학년도/학생 정보&apos;에 저장합니다. 학기 중 전입생이 오거나 정보가
+        바뀌면 여기서 다시 올리면 됩니다(담임이 적은 전화·비고·상담 기록은 이어짐). 머리글: 학년·반·번호·이름(또는 학번·이름), 계정, 생년월일, 학생 전화, 보호자 전화, 비고(없는 열은 비워 둠).
       </p>
       <div className={styles.filterRow}>
         {!past && (
@@ -339,13 +212,11 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
             </button>
           </>
         )}
-        <button type="button" className={styles.folderBtn} disabled={!!busy || (!past && !teachers)} onClick={() => runRegrant()}>
-          {past ? '🔒 지난 학년도 파일 모두 관리자만 보게 닫기' : '🔑 담임 권한 다시 맞추기'}
+        <button type="button" className={styles.folderBtn} disabled={!!busy} onClick={() => runUnrestrict()}>
+          🔓 예전 반별 권한 풀기
         </button>
       </div>
-      {future && <p className={styles.muted}>새 학년도 미리 올리기는 관리자만 볼 수 있게 저장합니다. 3월에 담임 명단을 새 학년도로 바꾼 뒤 &apos;담임 권한 다시 맞추기&apos;를 눌러 주세요.</p>}
-      {past && <p className={styles.muted}>지난 학년도 담임 선생님이 예전 반 학생 정보를 계속 열지 않도록 새 학년도가 시작되면 닫아 주세요.</p>}
-      {!teachers && <Spinner size={SpinnerSize.small} label="선생님 계정을 찾는 중..." labelPosition="right" styles={{ root: { justifyContent: 'flex-start' } }} />}
+      <p className={styles.muted}>1.69 이전에 학생 정보를 올렸다면 반 파일이 담임·관리자만 보게 막혀 있습니다. 한 번 눌러 풀어 주세요.</p>
       {msg && (
         <MessageBar messageBarType={msg.type} isMultiline onDismiss={() => setMsg(undefined)}>
           {msg.text}
@@ -368,12 +239,10 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
                   <th>지금 파일</th>
                   <th>생년월일 있음</th>
                   <th>전화 있음</th>
-                  <th>권한 받을 담임</th>
                 </tr>
               </thead>
               <tbody>
                 {groups.map((g) => {
-                  const hm = homeroomMails(g.grade, g.cls);
                   return (
                     <tr key={`${g.grade}-${g.cls}`}>
                       <td>
@@ -391,16 +260,6 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
                       </td>
                       <td>{g.list.filter((s) => !!s.birth).length}명</td>
                       <td>{g.list.filter((s) => !!s.phone || !!s.parentPhone).length}명</td>
-                      <td style={{ overflowWrap: 'anywhere' }}>
-                        {future ? (
-                          <span className={styles.muted}>관리자만(3월에 맞춤)</span>
-                        ) : (
-                          <>
-                            {hm.emails.join(', ')}
-                            {(hm.note || !hm.emails.length) && <div className={styles.badText}>{hm.note || '없음'}</div>}
-                          </>
-                        )}
-                      </td>
                     </tr>
                   );
                 })}
@@ -408,7 +267,7 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
             </table>
           </div>
           <div className={styles.row} style={{ marginTop: 8 }}>
-            <PrimaryButton text={busy || (checking ? '지금 파일 확인하는 중...' : '💾 반별로 저장하고 권한 주기')} disabled={!!busy || !teachers || checking} onClick={() => runImport()} />
+            <PrimaryButton text={busy || (checking ? '지금 파일 확인하는 중...' : '💾 반별로 저장하기')} disabled={!!busy || checking} onClick={() => runImport()} />
             <button type="button" className={styles.folderBtn} disabled={!!busy} onClick={() => setDetail(undefined)}>
               취소
             </button>
@@ -423,7 +282,6 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
               <tr>
                 <th>반</th>
                 <th>결과</th>
-                <th>권한 받은 담임</th>
               </tr>
             </thead>
             <tbody>
@@ -434,19 +292,12 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
                   </td>
                   <td>
                     {r.ok ? (
-                      <span className={styles.okText}>{r.saved ? `✅ 저장 ${r.count}명` : '✅ 권한 맞춤'}</span>
-                    ) : r.untouched ? (
-                      <span className={styles.muted}>⏸ {r.error}</span>
+                      <span className={styles.okText}>✅ 저장 {r.count}명</span>
                     ) : (
                       <span className={styles.badText}>❌ {r.error}</span>
                     )}
                     {!!r.renamed && <div className={styles.muted}>같은 학번인데 이름이 바뀐 학생 {r.renamed}명은 예전 전화·비고·상담 기록을 이어 보여 주지 않습니다(기록은 파일에 남음).</div>}
                     {!!r.dropped && <div className={styles.muted}>예전 파일에만 있던 학생 {r.dropped}명은 빠졌습니다(상담 기록은 남음).</div>}
-                    {r.skipped && <div className={styles.errText}>학교 계정이 아니라 권한을 주지 않음: {r.skipped.join(', ')}</div>}
-                  </td>
-                  <td style={{ overflowWrap: 'anywhere' }}>
-                    {r.granted.join(', ') || <span className={styles.muted}>관리자만</span>}
-                    {r.granted.length > 0 && isTestEnv() && <span className={styles.muted}> (테스트: 실제 공유 안 함)</span>}
                   </td>
                 </tr>
               ))}

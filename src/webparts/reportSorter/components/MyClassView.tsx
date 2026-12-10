@@ -2,13 +2,15 @@ import * as React from 'react';
 import { MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField, Link } from '@fluentui/react';
 import { AppComboBox } from './Combo';
 import styles from './ReportSorter.module.scss';
-import { DEFAULT_CONFIG, IAppConfig, IAppData, myClasses } from '../services/config';
+import { DEFAULT_CONFIG, IAppConfig, IAppData, fileLink, myClasses } from '../services/config';
+import { EnrollmentStore, isNoYearSheet } from '../services/enrollment';
+import { addDays } from '../services/duty';
 import { ACCOUNTS_LOADING_MSG, appHomonyms, homonymLinks, permissionWho, appTeacherNames } from '../services/names';
 import { homeroomNotes } from '../services/access';
 import { useSchoolAccounts } from './useSchoolAccounts';
 import { BlockBadge, Segment } from './LookupView';
 import { Graph, IDriveItem, friendlyError } from '../services/graph';
-import { IHomeroom, classKey, currentSchoolYear, shortName } from '../services/classify';
+import { IHomeroom, classKey, currentSchoolYear, shortName, toStudentId } from '../services/classify';
 import { HomeroomView } from './HomeroomView';
 import { ChatPreview } from './MyClassPreview';
 import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab, useFirstTabAfterCheck } from './Guide';
@@ -30,6 +32,11 @@ import {
   classTeachers,
   dayLabel,
   mergeClassStudents,
+  IRosterChange,
+  RosterMark,
+  applyEnrollment,
+  isActive,
+  IEnrollMove,
   normPhone,
   sameStudent,
   studentLines,
@@ -63,8 +70,17 @@ export interface IMyClassCtx extends IMyClassProps {
   tt?: ITimetable;
   sched?: ISchedule;
   schedErr?: string;
-  /** 반 학생(계정 명단 + 상세) */
+  /** 반 학생(계정 명단 + 상세 + 학적변동, 빠진 학생 제외) */
   students: IClassStudent[];
+  /** 학생 탭용: 빠진 학생·들어올 학생까지 모두 */
+  allStudents: IClassStudent[];
+  /** 출결·학적 알림에서 고를 수 있는 학생(반 학생 + 최근 14일 안에 학적변동으로 빠진 학생: 전출 알림용) */
+  notifyStudents: IClassStudent[];
+  /** notifyStudents 기준 선생님 목록(빠진 학생의 선생님 포함) */
+  classListAll: IClassTeacher[];
+  /** 학적변동 엑셀 읽기: undefined = 읽는 중, 'none' = 연결 안 됨 */
+  enrollState?: 'ok' | 'none' | string;
+  retryEnroll: () => void;
   detail?: DetailRead;
   teachers?: ITeacher[];
   /** 선생님 계정 목록을 읽지 못한 이유 */
@@ -164,7 +180,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
     };
   }, [graph, data.settingsLoc, year, retryN]);
 
-  // 학생 상세(담임·관리자만)
+  // 학생 상세
   const [detail, setDetail] = React.useState<DetailRead | undefined>();
   const [detailErr, setDetailErr] = React.useState<string | undefined>();
   const detailSeq = React.useRef(0);
@@ -199,12 +215,53 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
 
   const [teachers, needTeachers, teacherErr] = useTeacherList(props);
 
+  // 학적변동 엑셀(전입·전출 등)을 읽어 우리 반 명단에 자동 반영(1.70.0)
+  const [moves, setMoves] = React.useState<IEnrollMove[] | undefined>();
+  const [enrollState, setEnrollState] = React.useState<string | undefined>();
+  const [enrollN, setEnrollN] = React.useState(0);
+  React.useEffect(() => {
+    if (!isHr) return;
+    const link = fileLink(props.config, data.settings, 'enroll');
+    if (!link) {
+      setEnrollState('none');
+      return;
+    }
+    let alive = true;
+    setEnrollState(undefined);
+    new EnrollmentStore(graph, link)
+      // 올해 학년도 시트만 읽는다: 새 학년도 초에 옛 시트(작년 학생)를 올해 반에 반영하면 안 됨
+      .load(undefined, { year })
+      .then((b) => {
+        if (!alive) return;
+        setMoves(b.rows.map((r) => ({ kind: r.kind, id: r.id, name: r.name, outDate: r.outDate, inDate: r.inDate })));
+        setEnrollState('ok');
+      })
+      .catch((e) => {
+        if (!alive) return;
+        if (isNoYearSheet(e)) {
+          setMoves(undefined);
+          setEnrollState('noYear');
+        } else setEnrollState(friendlyError(e));
+      });
+    return () => {
+      alive = false;
+    };
+  }, [isHr, enrollN, year]);
+  const today = isoDate();
   const allStudents = React.useMemo(
-    () => (hr ? mergeClassStudents(data.students, detail && detail.state === 'ok' ? detail.students : undefined, hr.grade, hr.cls) : []),
-    [data.students, detail, hr && hr.grade, hr && hr.cls]
+    () =>
+      hr
+        ? applyEnrollment(mergeClassStudents(data.students, detail && detail.state === 'ok' ? detail.students : undefined, hr.grade, hr.cls), moves, hr.grade, hr.cls, today)
+        : [],
+    [data.students, detail, hr && hr.grade, hr && hr.cls, moves, today]
   );
-  // 학번은 같고 이름이 다른 상세 줄은 학생 탭에서만 보여 주고 알림·세특·채팅 대상에서는 뺌
-  const students = React.useMemo(() => allStudents.filter((s) => !s.staleOf), [allStudents]);
+  // 빠진 학생·들어올 학생·이름 다른 상세 줄은 학생 탭에서만 보여 주고 알림·채팅·선생님 목록에서는 뺌
+  const students = React.useMemo(() => allStudents.filter(isActive), [allStudents]);
+  const since = addDays(today, -14);
+  const notifyStudents = React.useMemo(
+    () => allStudents.filter((s) => isActive(s) || (!!s.left && s.left.src === '학적변동' && !s.staleOf && (!s.left.date || s.left.date >= since))),
+    [allStudents, since]
+  );
 
   const saveStudents = async (list: IStudentDetail[], counsels: ICounsel[], base?: IDriveItem): Promise<void> => {
     if (!hr) return;
@@ -216,11 +273,13 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
   const teacherNames = React.useMemo(() => (sched && sched.teacher ? sched.teacher.rows.map((r) => r.name) : []), [sched]);
   const ids = students.map((s) => s.id);
   const classList = React.useMemo(() => classTeachers(data.timetable, ids, clubs, row, teacherNames), [data.timetable, ids.join(), clubs, row, teacherNames]);
+  const idsAll = notifyStudents.map((s) => s.id);
+  const classListAll = React.useMemo(() => classTeachers(data.timetable, idsAll, clubs, row, teacherNames), [data.timetable, idsAll.join(), clubs, row, teacherNames]);
 
   const denyNotes = hrNotes.notes.filter((t) => t !== ACCOUNTS_LOADING_MSG);
 
   const ctx: IMyClassCtx | undefined = hr
-    ? { ...props, hr, year, clubs, clubErr, tt: data.timetable, sched, schedErr, students, detail, teachers, teacherErr, needTeachers, saveStudents, myName, row, teacherNames, classList, retry: () => setRetryN((n) => n + 1) }
+    ? { ...props, hr, year, clubs, clubErr, tt: data.timetable, sched, schedErr, students, allStudents, notifyStudents, classListAll, enrollState, retryEnroll: () => setEnrollN((n) => n + 1), detail, teachers, teacherErr, needTeachers, saveStudents, myName, row, teacherNames, classList, retry: () => setRetryN((n) => n + 1) }
     : undefined;
 
   return (
@@ -265,7 +324,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
           </MessageBar>
         )}
         {ctx && tab === 'timetable' && <TimetableTab ctx={ctx} />}
-        {ctx && tab === 'students' && !detailErr && <StudentsTab ctx={{ ...ctx, students: allStudents }} reload={loadDetail} />}
+        {ctx && tab === 'students' && !detailErr && <StudentsTab ctx={ctx} reload={loadDetail} />}
         {hr && tab === 'reports' && <HomeroomView key={classKey(hr.grade, hr.cls)} data={data} graph={props.graph} config={props.config} embedded={{ grade: hr.grade, cls: hr.cls }} />}
         {ctx && tab === 'teachers' && <TeachersTab ctx={ctx} onChat={() => pickTab('chat')} />}
         {ctx && tab === 'notify' && <MyClassNotify ctx={ctx} />}
@@ -406,6 +465,8 @@ function TimetableTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
 
 function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }): React.ReactElement {
   const { detail, students, hr, clubs } = ctx;
+  const [showLeft, setShowLeft] = React.useState(false);
+  const [adding, setAdding] = React.useState(false);
   const [edit, setEdit] = React.useState<IClassStudent | undefined>();
   const [counsel, setCounsel] = React.useState<IClassStudent | undefined>();
   const [msg, setMsg] = React.useState<{ type: MessageBarType; text: string } | undefined>();
@@ -419,7 +480,9 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
   if (!detail)
     return <Spinner size={SpinnerSize.large} label="학생 정보를 불러오는 중..." />;
   const has = detail.state === 'ok';
-  const list = students.filter((s) => !q.trim() || s.name.indexOf(q.trim()) >= 0 || String(s.num) === q.trim());
+  const leftN = ctx.allStudents.filter((s) => !!s.left).length;
+  const base = ctx.allStudents.filter((s) => showLeft || !s.left);
+  const list = base.filter((s) => !q.trim() || s.name.indexOf(q.trim()) >= 0 || String(s.num) === q.trim());
   const soon = has ? upcomingBirthdays(students.filter((s) => !s.staleOf), new Date(), 7) : [];
   const download = async (): Promise<void> => {
     const rows = [['번호', '이름', '학번', '계정', '생년월일', '학생 전화', '보호자 전화', '동아리', '비고']].concat(
@@ -432,17 +495,29 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
   return (
     <>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        🔒 생년월일·전화는 {hr.grade}학년 {hr.cls}반 담임 선생님과 관리자만 볼 수 있습니다. 화면을 다른 사람과 함께 볼 때 조심해 주세요.
+        생년월일·전화가 보이는 화면입니다. 화면을 학생과 함께 볼 때 조심해 주세요.
       </p>
+      {ctx.enrollState === undefined && <Spinner size={SpinnerSize.small} label="학적변동 엑셀에서 전입·전출을 확인하는 중..." labelPosition="right" styles={{ root: { justifyContent: 'flex-start', margin: '4px 0' } }} />}
+      {ctx.enrollState === 'noYear' && (
+        <p className={styles.muted}>
+          학적변동 엑셀에 &apos;{ctx.year}학년도 학적변동&apos; 시트가 아직 없어 전입·전출을 반영하지 않습니다. 지난 학년도 시트는 반영하지 않습니다.
+        </p>
+      )}
+      {ctx.enrollState && ctx.enrollState !== 'ok' && ctx.enrollState !== 'none' && ctx.enrollState !== 'noYear' && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          학적변동 엑셀을 읽지 못해 전입·전출이 명단에 반영되지 않았습니다. {ctx.enrollState} <Link onClick={ctx.retryEnroll}>다시 시도</Link>
+        </MessageBar>
+      )}
+      {ctx.enrollState === 'none' && <p className={styles.muted}>학적변동 엑셀이 연결되지 않아 전입·전출을 자동으로 반영하지 않습니다(관리 › 파일·연결).</p>}
       {detail.state === 'none' && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline>
-          아직 우리 반 학생 정보 파일이 없거나 열 권한이 없습니다. 지금은 계정 명단의 번호·이름·계정만 보입니다. 관리자가 ⚙️ 관리 › 우리 반 자료에서 학생 정보를 올리면 생년월일·전화가 함께 보입니다. 담임이 바뀌었다면 관리자에게 그 화면의 &apos;담임 권한 다시 맞추기&apos;를 부탁해 주세요.{' '}
+          아직 우리 반 학생 정보 파일이 없거나 열 권한이 없습니다. 지금은 계정 명단의 번호·이름·계정만 보입니다. 관리자가 ⚙️ 관리 › 새 학년도·학생 자료 › 우리 반 학생 정보에서 학생 정보를 올리면 생년월일·전화가 함께 보입니다. 담임이 바뀌었다면 관리자에게 그 화면의 &apos;담임 권한 다시 맞추기&apos;를 부탁해 주세요.{' '}
           <Link onClick={reload}>다시 불러오기</Link>
         </MessageBar>
       )}
       {detail.state === 'denied' && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-          우리 반 학생 정보 파일을 열 권한이 없습니다. 담임이 바뀌었다면 관리자에게 ⚙️ 관리 › 우리 반 자료의 &apos;담임 권한 다시 맞추기&apos;를 부탁해 주세요.
+          우리 반 학생 정보 파일을 열 권한이 없습니다. 담임이 바뀌었다면 관리자에게 ⚙️ 관리 › 새 학년도·학생 자료 › 우리 반 학생 정보의 &apos;담임 권한 다시 맞추기&apos;를 부탁해 주세요.
         </MessageBar>
       )}
       {detail.state === 'ok' && detail.warnings.length > 0 && (
@@ -463,7 +538,17 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
       )}
       <div className={styles.filterRow}>
         <TextField placeholder="이름·번호로 찾기" value={q} onChange={(_, v) => setQ(v || '')} styles={{ root: { width: 200 } }} />
+        {leftN > 0 && (
+          <label className={styles.enCheck}>
+            <input type="checkbox" checked={showLeft} onChange={(e) => setShowLeft(e.target.checked)} /> 빠진 학생 {leftN}명도 보기
+          </label>
+        )}
         <span className={styles.spacer} />
+        {has && (
+          <button type="button" className={styles.folderBtn} onClick={() => setAdding(true)}>
+            ➕ 학생 넣기
+          </button>
+        )}
         <button type="button" className={styles.folderBtn} onClick={() => download().catch((e) => setMsg({ type: MessageBarType.error, text: friendlyError(e) }))}>
           📥 엑셀로 받기
         </button>
@@ -488,11 +573,12 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
             {list.map((s) => {
               const n = counsels.filter((c) => counselOf(c, s)).length;
               return (
-                <tr key={`${s.id}|${s.staleOf ? 'd' : ''}`}>
+                <tr key={`${s.id}|${s.name}|${s.staleOf ? 'd' : ''}`} className={s.left || s.coming ? styles.rowOff : undefined}>
                   <td>{s.num}</td>
                   <td>
                     <b>{s.name}</b>
-                    {s.noRoster && !s.staleOf && <span className={styles.subLine}>계정 명단에 없음</span>}
+                    {s.noRoster && !s.staleOf && !s.joined && !s.coming && <span className={styles.subLine}>계정 명단에 없음</span>}
+                    <RosterTag s={s} />
                     {s.staleOf && <span className={styles.subLine}>상세 파일에만 있음(같은 학번 계정 명단 이름: {s.staleOf})</span>}
                     {s.mismatch && <span className={styles.subLine}>상세 파일 이름이 {s.mismatch}이라 정보를 붙이지 않았습니다</span>}
                     {/* 휴대폰에서는 숨긴 칸(동아리·비고)을 이름 아래에 */}
@@ -544,7 +630,98 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
         />
       )}
       {counsel && <CounselSheet ctx={ctx} s={counsel} onClose={() => setCounsel(undefined)} />}
+      {adding && (
+        <AddStudent
+          ctx={ctx}
+          onClose={() => setAdding(false)}
+          onSaved={(t) => {
+            setAdding(false);
+            setMsg({ type: MessageBarType.success, text: t });
+          }}
+        />
+      )}
     </>
+  );
+}
+
+/** 명단 상태 꼬리표(전입·전출·담임이 뺌 등) */
+function RosterTag({ s }: { s: IClassStudent }): React.ReactElement | null {
+  const d = (c: IRosterChange): string => (c.date ? ` ${dayLabel(c.date)}` : '');
+  const from = (c: IRosterChange): string => (c.src === '학적변동' ? '(학적변동)' : '');
+  if (s.left)
+    return (
+      <span className={`${styles.subLine} ${styles.badText}`}>
+        {s.left.src === '담임' ? '반에서 뺌(담임)' : `빠짐: ${s.left.kind}${d(s.left)}${from(s.left)}`}
+      </span>
+    );
+  if (s.coming) return <span className={styles.subLine}>🆕 {s.coming.kind} 예정{d(s.coming)}(그날부터 반 학생)</span>;
+  if (s.leaving) return <span className={styles.subLine}>🚚 {s.leaving.kind} 예정{d(s.leaving)}</span>;
+  if (s.joined) return <span className={styles.subLine}>🆕 {s.joined.kind}{d(s.joined)}{from(s.joined)}</span>;
+  if (s.mark === '유지') return <span className={styles.subLine}>반에 남김(담임)</span>;
+  return null;
+}
+
+/** 담임이 학생 한 명을 직접 넣기(학적변동 엑셀에 아직 없는 전입생 등): 학생 정보 파일에 줄을 더한다 */
+function AddStudent(props: { ctx: IMyClassCtx; onClose: () => void; onSaved: (msg: string) => void }): React.ReactElement {
+  const { ctx } = props;
+  const [num, setNum] = React.useState('');
+  const [name, setName] = React.useState('');
+  const [email, setEmail] = React.useState('');
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState<string | undefined>();
+  const n = Number(num);
+  const okNum = /^\d{1,2}$/.test(num.trim()) && n >= 1;
+  const id = okNum ? toStudentId({ grade: ctx.hr.grade, cls: ctx.hr.cls, num: n }) : '';
+  const taken = okNum ? ctx.allStudents.find((x) => x.num === n && !x.staleOf) : undefined;
+  const badMail = !!email.trim() && !/^[^@\s]+@[^@\s]+$/.test(email.trim());
+  const save = async (): Promise<void> => {
+    setBusy(true);
+    setErr(undefined);
+    try {
+      const latest = await readDetail(ctx.graph, ctx.data.settingsLoc, ctx.year, ctx.hr.grade, ctx.hr.cls);
+      if (latest.state !== 'ok') throw new Error('학생 정보 파일을 찾지 못해 저장하지 않았습니다. 관리자에게 확인해 주세요.');
+      const s: IClassStudent = { id, grade: ctx.hr.grade, cls: ctx.hr.cls, num: n, name: name.trim(), email: email.trim() || undefined };
+      if (latest.students.some((x) => x.id === id)) throw new Error(`학생 정보 파일에 이미 ${id} 학번이 있습니다. 그 줄을 고치거나 관리자에게 학생 정보를 다시 올려 달라고 해 주세요.`);
+      const list = withStudent({ ...ctx, detail: latest }, s, {});
+      await ctx.saveStudents(list, latest.counsels, latest.item);
+      audit('myclass', '학생 넣기', 1, `${ctx.hr.grade}-${ctx.hr.cls}`);
+      props.onSaved(`${n}번 ${name.trim()} 학생을 우리 반 명단에 넣었습니다.`);
+    } catch (e) {
+      setErr(friendlyError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Sheet
+      title="➕ 우리 반에 학생 넣기"
+      onClose={props.onClose}
+      busy={busy}
+      width={420}
+      footer={
+        <>
+          <button type="button" className={styles.folderBtn} onClick={props.onClose} disabled={busy}>
+            닫기
+          </button>
+          <PrimaryButton text={busy ? '저장하는 중...' : '넣기'} onClick={() => save()} disabled={busy || !okNum || !name.trim() || !!taken || badMail} />
+        </>
+      }
+    >
+      {err && (
+        <MessageBar messageBarType={MessageBarType.error} isMultiline>
+          {err}
+        </MessageBar>
+      )}
+      <p className={styles.muted} style={{ marginTop: 0 }}>
+        학적변동 엑셀에 아직 적히지 않은 전입생을 먼저 넣을 때 씁니다. 학적변동에 적히면 그 기록을 따릅니다.
+      </p>
+      <TextField label="번호" value={num} onChange={(_, v) => setNum((v || '').replace(/\D/g, '').slice(0, 2))} styles={{ root: { width: 120 } }} />
+      {taken && <p className={styles.badText}>{n}번은 이미 {taken.name} 학생{taken.left ? '(빠진 학생)' : ''}의 번호입니다.</p>}
+      {okNum && !taken && <p className={styles.muted}>학번: {id}</p>}
+      <TextField label="이름" value={name} onChange={(_, v) => setName((v || '').slice(0, 20))} />
+      <TextField label="학생 계정(선택)" value={email} onChange={(_, v) => setEmail((v || '').trim())} placeholder="예: 26_20131@학교 도메인" />
+      {badMail && <p className={styles.badText}>계정 모양이 아닙니다.</p>}
+    </Sheet>
   );
 }
 
@@ -568,6 +745,7 @@ function EditStudent(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =>
   const [phone, setPhone] = React.useState(s.phone || '');
   const [parent, setParent] = React.useState(s.parentPhone || '');
   const [note, setNote] = React.useState(s.note || '');
+  const [mark, setMark] = React.useState<string>(s.mark || '');
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState<string | undefined>();
   const save = async (): Promise<void> => {
@@ -580,7 +758,7 @@ function EditStudent(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =>
       // 파일이 없어졌으면 새로 만들지 않는다(권한이 막힌 폴더 밖에 개인정보 파일이 생기지 않게)
       if (latest.state !== 'ok') throw new Error('학생 정보 파일을 찾지 못해 저장하지 않았습니다. 관리자에게 확인해 주세요.');
       const fresh: IMyClassCtx = { ...ctx, detail: latest };
-      const list = withStudent(fresh, s, { phone: normPhone(phone), parentPhone: normPhone(parent), note: note.trim() });
+      const list = withStudent(fresh, s, { phone: normPhone(phone), parentPhone: normPhone(parent), note: note.trim(), mark: (mark || undefined) as RosterMark | undefined });
       await ctx.saveStudents(list, latest.counsels, latest.item);
       audit('myclass', '학생 정보 고치기', 1, `${ctx.hr.grade}-${ctx.hr.cls}`);
       props.onSaved(`${s.name} 학생 정보를 저장했습니다.`);
@@ -613,6 +791,21 @@ function EditStudent(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =>
       <TextField label="학생 전화" value={phone} onChange={(_, v) => setPhone(v || '')} placeholder="010-0000-0000" />
       <TextField label="보호자 전화" value={parent} onChange={(_, v) => setParent(v || '')} placeholder="010-0000-0000" />
       <TextField label="비고" value={note} onChange={(_, v) => setNote((v || '').slice(0, 200))} multiline autoAdjustHeight />
+      <div style={{ marginTop: 10 }}>
+        <div className={styles.sectionTitle}>우리 반 명단</div>
+        <Segment
+          items={[
+            { key: '', text: '학적변동 따르기' },
+            { key: '빠짐', text: '반에서 빼기' },
+            { key: '유지', text: '반에 남기기' }
+          ]}
+          value={mark}
+          onChange={setMark}
+        />
+        <p className={styles.muted} style={{ margin: '4px 0 0' }}>
+          보통은 학적변동 엑셀의 전입·전출을 따릅니다. 엑셀에 아직 없거나 잘못 적혀 있을 때만 직접 정해 주세요. 빠진 학생은 출결 알림·채팅 받는 사람에서 빠집니다.
+        </p>
+      </div>
       <p className={styles.muted}>생년월일·계정은 관리자가 올린 명단을 따릅니다.</p>
     </Sheet>
   );
@@ -656,7 +849,7 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =
     <Sheet title={`📝 ${s.num}번 ${s.name} 상담 기록`} onClose={props.onClose} busy={busy} width={620}>
       {askEl}
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        🔒 상담 기록은 우리 반 학생 정보 파일에만 저장되어 담임 선생님과 관리자만 봅니다.
+        상담 기록은 우리 반 학생 정보 파일(앱 설정 폴더)에 저장됩니다.
       </p>
       {err && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline>
@@ -718,7 +911,7 @@ function TeachersTab({ ctx, onChat }: { ctx: IMyClassCtx; onChat: () => void }):
       )}
       {clubs.length === 0 && !ctx.clubErr && (
         <p className={styles.muted} style={{ marginTop: 0 }}>
-          동아리 편성이 아직 없습니다. 관리자가 ⚙️ 관리 › 우리 반 자료에서 동아리 편성을 올리면 동아리 선생님도 보입니다.
+          동아리 편성이 아직 없습니다. 관리자가 ⚙️ 관리 › 새 학년도·학생 자료 › 우리 반 학생 정보에서 동아리 편성을 올리면 동아리 선생님도 보입니다.
         </p>
       )}
       <div className={styles.filterRow}>

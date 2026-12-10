@@ -138,113 +138,30 @@ export async function saveClubs(graph: Graph, loc: IStoreLocation, year: number,
   return writeAt(graph, loc, clubPath(year), buf);
 }
 
-// ---------------------------------------------------------------- 파일 권한(SharePoint REST)
-
-interface ISpIds {
-  siteUrl: string;
-  item: string;
-}
-
-async function spItem(graph: Graph, driveId: string, itemId: string): Promise<ISpIds> {
-  const it = await graph.call<{ sharepointIds?: { listId?: string; listItemId?: string; siteUrl?: string } }>('GET', `/drives/${driveId}/items/${itemId}?$select=sharepointIds`);
-  const sp = it.sharepointIds || {};
-  const { siteUrl, listId, listItemId } = sp;
-  if (!siteUrl || !listId || !listItemId) throw new Error('SharePoint 파일 정보를 아직 받지 못했습니다. 잠시 뒤 다시 해 주세요.');
-  return { siteUrl, item: `web/lists(guid'${listId}')/items(${listItemId})` };
-}
-
-async function roleDef(graph: Graph, siteUrl: string, type: number): Promise<number> {
-  return (await graph.sp<{ Id: number }>(siteUrl, 'GET', `web/roledefinitions/getbytype(${type})?$select=Id`)).Id;
-}
-
-async function userId(graph: Graph, siteUrl: string, email: string): Promise<number> {
-  const u = await graph.sp<{ Id: number }>(siteUrl, 'POST', 'web/ensureuser', { logonName: `i:0#.f|membership|${email.trim().toLowerCase()}` });
-  return u.Id;
-}
-
-async function grant(graph: Graph, ids: ISpIds, principal: number, role: number): Promise<void> {
-  await graph.sp(ids.siteUrl, 'POST', `${ids.item}/roleassignments/addroleassignment(principalid=${principal},roledefid=${role})`);
-}
-
-/** SharePoint 권한 종류: 1 = 제한된 접근(Limited Access, 아래 파일을 공유받은 사람이 경로를 지나가는 데 필요) */
-const LIMITED_ACCESS = 1;
+// ---------------------------------------------------------------- 예전 반별 권한 풀기(1.70.0)
 
 /**
- * '학생 정보' 폴더를 관리자만 보게: 상속을 끊고(권한 복사 없이) 사이트 소유자 그룹(모든 권한) + 앱 관리자(편집)만.
- * 이미 고유 권한이면(누가 폴더를 따로 공유했던 경우 등) 소유자 그룹·관리자·'제한된 접근' 말고는 모두 뺀다.
- * 관리자 한 분을 사이트 사용자로 찾지 못하면(퇴직 계정 등) 그분만 건너뛰고 warnings로 알린다.
- * 폴더를 막지 못하면 예외(이때는 학생 파일을 만들지 않는다).
+ * 1.65~1.69는 학생 정보 폴더를 관리자만 보게 막고 반 파일마다 담임께만 권한을 줬다.
+ * 1.70.0 사용자 결정: 교직원끼리는 봐도 되니 막지 않는다. 예전에 막아 둔 폴더·파일은 이 함수로 위 폴더 권한을 다시 따르게 한다.
+ * 막혀 있던 것이 없으면 아무것도 바꾸지 않는다. 풀어 준 폴더·파일 수를 돌려준다.
  */
-export async function restrictFolder(graph: Graph, driveId: string, folderId: string, adminEmails: string[]): Promise<{ warnings: string[] }> {
-  const warnings: string[] = [];
-  const ids = await spItem(graph, driveId, folderId);
-  const cur = await graph.sp<{ HasUniqueRoleAssignments: boolean }>(ids.siteUrl, 'GET', `${ids.item}?$select=HasUniqueRoleAssignments`);
-  if (!cur.HasUniqueRoleAssignments) await graph.sp(ids.siteUrl, 'POST', `${ids.item}/breakroleinheritance(copyRoleAssignments=false,clearSubscopes=false)`);
-  const owners = await graph.sp<{ Id: number }>(ids.siteUrl, 'GET', 'web/associatedownergroup?$select=Id');
-  await grant(graph, ids, owners.Id, await roleDef(graph, ids.siteUrl, 5));
-  const contrib = await roleDef(graph, ids.siteUrl, 3);
-  const keep: { [id: number]: boolean } = { [owners.Id]: true };
-  for (const m of adminEmails) {
-    let uid: number;
-    try {
-      uid = await userId(graph, ids.siteUrl, m);
-    } catch {
-      warnings.push(`관리자 ${m} 계정을 사이트에서 찾지 못해 이분은 학생 정보 폴더 권한을 받지 못했습니다.`);
-      continue;
-    }
-    keep[uid] = true;
-    await grant(graph, ids, uid, contrib);
-  }
-  // 허용한 사람 말고 남은 권한(예전 공유·복사된 권한) 빼기. '제한된 접근'만 있는 사람은 담임 파일 공유 때문이라 둔다
-  const ra = await graph.sp<{ value: { PrincipalId: number; RoleDefinitionBindings: { RoleTypeKind: number }[] }[] }>(
-    ids.siteUrl,
-    'GET',
-    `${ids.item}/roleassignments?$expand=RoleDefinitionBindings&$select=PrincipalId,RoleDefinitionBindings/RoleTypeKind`
-  );
-  for (const r of (ra && ra.value) || []) {
-    if (keep[r.PrincipalId]) continue;
-    const kinds = (r.RoleDefinitionBindings || []).map((b) => b.RoleTypeKind);
-    if (kinds.length && kinds.every((k) => k === LIMITED_ACCESS)) continue;
-    await graph.sp(ids.siteUrl, 'POST', `${ids.item}/roleassignments/getbyprincipalid(${r.PrincipalId})`, undefined, { 'X-HTTP-Method': 'DELETE' });
-  }
-  const after = await graph.sp<{ HasUniqueRoleAssignments: boolean }>(ids.siteUrl, 'GET', `${ids.item}?$select=HasUniqueRoleAssignments`);
-  if (!after.HasUniqueRoleAssignments) throw new Error('학생 정보 폴더의 권한을 나누지 못했습니다.');
-  return { warnings };
-}
-
-/** 학교 계정(같은 도메인)만 권한을 받는다: 담임 명단 이메일 오타·개인 메일로 학생 정보가 밖으로 공유되지 않게 */
-export function schoolEmails(emails: string[], domain?: string | string[]): { ok: string[]; bad: string[] } {
-  // domain을 아예 안 주면(부르는 쪽이 이미 선생님 목록으로 확인) 모양만 본다. 주었는데 비었으면 아무도 허용하지 않는다(fail-closed)
-  const anyDomain = domain === undefined;
-  const ds = anyDomain ? [] : (Array.isArray(domain) ? domain : [domain]).map((x) => (x || '').toLowerCase().replace(/^@/, '')).filter((x) => !!x);
-  const ok: string[] = [];
-  const bad: string[] = [];
-  emails.forEach((e) => {
-    const m = (e || '').trim().toLowerCase();
-    if (!m) return;
-    if (/^[^@\s]+@[^@\s]+$/.test(m) && (anyDomain || ds.indexOf(m.slice(m.lastIndexOf('@') + 1)) >= 0)) {
-      if (ok.indexOf(m) < 0) ok.push(m);
-    } else bad.push(e);
-  });
-  return { ok, bad };
-}
-
-/**
- * 반 파일: 폴더 권한(관리자만)으로 되돌린 뒤 그 반 담임께 편집 권한을 공유(알림 메일 없이).
- * 공유로 주면 SharePoint가 위 폴더에 '제한된 접근'을 함께 줘서 담임이 경로로 파일을 찾을 수 있다.
- * 담임이 바뀌어도 이것만 다시 부르면 예전 담임 권한이 빠진다.
- */
-export async function grantClassFile(graph: Graph, driveId: string, itemId: string, homeroomEmails: string[]): Promise<void> {
-  const ids = await spItem(graph, driveId, itemId);
-  const cur = await graph.sp<{ HasUniqueRoleAssignments: boolean }>(ids.siteUrl, 'GET', `${ids.item}?$select=HasUniqueRoleAssignments`);
-  if (cur.HasUniqueRoleAssignments) await graph.sp(ids.siteUrl, 'POST', `${ids.item}/resetroleinheritance`);
-  if (!homeroomEmails.length) return;
-  await graph.call('POST', `/drives/${driveId}/items/${itemId}/invite`, {
-    recipients: homeroomEmails.map((email) => ({ email })),
-    requireSignIn: true,
-    sendInvitation: false,
-    roles: ['write']
-  });
+export async function unrestrictDetails(graph: Graph, loc: IStoreLocation, year: number): Promise<{ reset: number; folder: boolean }> {
+  const folder = await itemAt(graph, loc, `${MYCLASS_DIR}/${yearDir(year)}/${DETAIL_DIR}`);
+  if (!folder) return { reset: 0, folder: false };
+  let reset = 0;
+  const one = async (itemId: string): Promise<void> => {
+    const it = await graph.call<{ sharepointIds?: { listId?: string; listItemId?: string; siteUrl?: string } }>('GET', `/drives/${loc.driveId}/items/${itemId}?$select=sharepointIds`);
+    const sp = it.sharepointIds || {};
+    if (!sp.siteUrl || !sp.listId || !sp.listItemId) throw new Error('SharePoint 파일 정보를 아직 받지 못했습니다. 잠시 뒤 다시 해 주세요.');
+    const item = `web/lists(guid'${sp.listId}')/items(${sp.listItemId})`;
+    const cur = await graph.sp<{ HasUniqueRoleAssignments: boolean }>(sp.siteUrl, 'GET', `${item}?$select=HasUniqueRoleAssignments`);
+    if (!cur.HasUniqueRoleAssignments) return;
+    await graph.sp(sp.siteUrl, 'POST', `${item}/resetroleinheritance`);
+    reset++;
+  };
+  for (const f of await graph.listChildren(loc.driveId, folder.id)) if (!f.folder) await one(f.id);
+  await one(folder.id);
+  return { reset, folder: true };
 }
 
 /** 학생 정보 폴더(없으면 만듦) */
@@ -269,21 +186,13 @@ export interface IImportResult {
   grade: number;
   cls: number;
   count: number;
-  /** 파일 저장·권한까지 다 됨 */
+  /** 파일 저장까지 다 됨 */
   ok: boolean;
-  /** 파일은 저장함(권한만 실패했을 수 있음) */
-  saved?: boolean;
   error?: string;
-  /** 권한을 준 담임 이메일 */
-  granted: string[];
-  /** 학교 계정이 아니라 권한을 주지 않은 이메일 */
-  skipped?: string[];
   /** 예전 파일에 있었는데 새 명단에 없는 학생 수(그 학생 줄은 빠지고 상담 기록은 남음) */
   dropped?: number;
   /** 같은 학번인데 이름이 달라 예전 전화·비고·상담 기록을 이어 보여 주지 않는 학생 수(상담 기록은 파일에 남음) */
   renamed?: number;
-  /** 담임 계정을 정하지 못해 권한을 건드리지 않은 반 */
-  untouched?: boolean;
 }
 
 const normName = (s: string): string => (s || '').replace(/\s/g, '');
@@ -300,7 +209,7 @@ export function mergePrevious(
   const students = list.map((s) => {
     const p = prev.students.find((x) => x.id === s.id && normName(x.name) === normName(s.name));
     if (!p) return s;
-    return { ...s, phone: s.phone || p.phone, parentPhone: s.parentPhone || p.parentPhone, note: s.note || p.note };
+    return { ...s, phone: s.phone || p.phone, parentPhone: s.parentPhone || p.parentPhone, note: s.note || p.note, mark: s.mark || p.mark };
   });
   const counsels = prev.counsels.slice();
   const dropped = prev.students.filter((p) => !list.some((s) => s.id === p.id)).length;
@@ -309,169 +218,49 @@ export function mergePrevious(
 }
 
 /**
- * 관리자: 전체 학생 상세 → 반 파일로 나눠 저장하고 권한을 맞춘다.
- * 먼저 폴더를 관리자만 보게 막고(실패하면 아무 파일도 만들지 않음), 반마다 예전 파일의 상담 기록과 담임이 적은 전화·비고를 이어받는다
- * (학번·이름이 같고 새 칸이 비었을 때만). 예전 파일을 읽지 못하면(일시 오류) 상담 기록을 지우지 않게 그 반은 건너뛴다.
- * 담임 권한을 주지 못하면 파일은 관리자만 보이는 채로 남고(새지 않음) 그 반을 실패로 알린다.
- * domain을 주면 그 도메인 계정에만 권한을 준다.
+ * 관리자: 전체 학생 상세 → 반 파일로 나눠 저장한다(1.70.0부터 반별 권한은 걸지 않음: 앱 설정 폴더 권한을 따름).
+ * 반마다 예전 파일의 상담 기록과 담임이 적은 전화·비고·명단 상태를 이어받는다(학번·이름이 같고 새 칸이 비었을 때만).
+ * 예전 파일을 읽지 못하면(일시 오류) 상담 기록을 지우지 않게 그 반은 건너뛴다.
  */
 export async function importDetails(o: {
   graph: Graph;
   loc: IStoreLocation;
   year: number;
-  /** keepGrant = 담임 계정을 다 정하지 못한 반: 내용만 바꾸고 권한은 건드리지 않음(새 파일이면 관리자만) */
-  classes: { grade: number; cls: number; list: IStudentDetail[]; homeroomEmails: string[]; keepGrant?: boolean }[];
-  adminEmails: string[];
-  /** 학교 계정 도메인(여럿 가능). 주면 그 도메인 계정에만 담임 권한 */
-  domain?: string | string[];
+  classes: { grade: number; cls: number; list: IStudentDetail[] }[];
   onStep?: (done: number, total: number) => void;
-}): Promise<{ results: IImportResult[]; warnings: string[] }> {
+}): Promise<{ results: IImportResult[] }> {
   const { graph, loc, year } = o;
-  const folder = await detailFolder(graph, loc, year);
-  const { warnings } = await restrictFolder(graph, loc.driveId, folder.id, o.adminEmails);
+  await detailFolder(graph, loc, year);
   const out: IImportResult[] = [];
   let i = 0;
   for (const c of o.classes) {
     if (o.onStep) o.onStep(i, o.classes.length);
     i++;
-    const { ok: emails, bad } = schoolEmails(c.homeroomEmails, o.domain);
     let prev: DetailRead;
     try {
       prev = await readDetail(graph, loc, year, c.grade, c.cls);
     } catch (e) {
-      out.push({ grade: c.grade, cls: c.cls, count: c.list.length, ok: false, error: `예전 파일을 읽지 못해 상담 기록을 지우지 않도록 건너뛰었습니다. 다시 해 주세요. (${(e as Error).message})`, granted: [] });
+      out.push({ grade: c.grade, cls: c.cls, count: c.list.length, ok: false, error: `예전 파일을 읽지 못해 상담 기록을 지우지 않도록 건너뛰었습니다. 다시 해 주세요. (${(e as Error).message})` });
       continue;
     }
     if (prev.state === 'denied') {
-      out.push({ grade: c.grade, cls: c.cls, count: c.list.length, ok: false, error: '예전 파일을 열 권한이 없어 건너뛰었습니다.', granted: [] });
+      out.push({ grade: c.grade, cls: c.cls, count: c.list.length, ok: false, error: "예전 파일을 열 권한이 없어 건너뛰었습니다. '예전 반별 권한 풀기'를 먼저 눌러 주세요." });
       continue;
     }
     const m = mergePrevious(c.list, prev.state === 'ok' ? prev : undefined);
-    let it: IDriveItem;
     try {
       // 읽은 판일 때만 덮어씀: 그사이 담임이 상담 기록을 저장했으면 지우지 않게 실패로 알림
-      it = await saveDetail(graph, loc, year, c.grade, c.cls, m.students, m.counsels, prev.state === 'ok' ? prev.item : undefined);
+      await saveDetail(graph, loc, year, c.grade, c.cls, m.students, m.counsels, prev.state === 'ok' ? prev.item : undefined);
     } catch (e) {
-      out.push({ grade: c.grade, cls: c.cls, count: c.list.length, ok: false, error: (e as Error).message, granted: [] });
+      out.push({ grade: c.grade, cls: c.cls, count: c.list.length, ok: false, error: (e as Error).message });
       continue;
     }
-    if (c.keepGrant) {
-      out.push({
-        grade: c.grade,
-        cls: c.cls,
-        count: m.students.length,
-        ok: false,
-        saved: true,
-        untouched: true,
-        error: prev.state === 'ok' ? '파일은 저장했고, 담임 계정을 다 정하지 못해 권한은 그대로 두었습니다.' : '파일은 저장했고, 담임 계정을 다 정하지 못해 지금은 관리자만 봅니다.',
-        granted: [],
-        dropped: m.dropped || undefined,
-        renamed: m.renamed || undefined
-      });
-      continue;
-    }
-    try {
-      await grantClassFile(graph, loc.driveId, it.id, emails);
-      out.push({
-        grade: c.grade,
-        cls: c.cls,
-        count: m.students.length,
-        ok: true,
-        saved: true,
-        granted: emails,
-        skipped: bad.length ? bad : undefined,
-        dropped: m.dropped || undefined,
-        renamed: m.renamed || undefined
-      });
-    } catch (e) {
-      out.push({
-        grade: c.grade,
-        cls: c.cls,
-        count: m.students.length,
-        ok: false,
-        saved: true,
-        error: `파일은 저장했지만 담임 권한을 주지 못했습니다(지금은 관리자만 봄). ${(e as Error).message}`,
-        granted: [],
-        skipped: bad.length ? bad : undefined,
-        dropped: m.dropped || undefined,
-        renamed: m.renamed || undefined
-      });
-    }
+    out.push({ grade: c.grade, cls: c.cls, count: m.students.length, ok: true, dropped: m.dropped || undefined, renamed: m.renamed || undefined });
   }
   if (o.onStep) o.onStep(o.classes.length, o.classes.length);
-  return { results: out, warnings };
+  return { results: out };
 }
 
-/**
- * 관리자: 담임이 바뀐 뒤 반 파일 권한 다시 맞추기.
- * 폴더 안 모든 반 파일을 돌며, 담임 명단에 없는 반 파일은 관리자만 보게 되돌린다.
- */
-export async function regrantAll(o: {
-  graph: Graph;
-  loc: IStoreLocation;
-  year: number;
-  /** keep = 담임 계정을 정하지 못한 반: 권한을 건드리지 않는다(멀쩡한 담임 권한을 말없이 빼지 않게) */
-  classes: { grade: number; cls: number; homeroomEmails: string[]; keep?: boolean }[];
-  adminEmails: string[];
-  domain?: string | string[];
-  /** 지난 학년도 닫기: 폴더를 만들지 않고 모든 반 파일을 관리자만으로 */
-  closeOnly?: boolean;
-}): Promise<{ results: IImportResult[]; warnings: string[] }> {
-  const { graph, loc, year } = o;
-  // 닫기만 할 때(지난 학년도)는 폴더를 새로 만들지 않는다
-  const folder = o.closeOnly ? await itemAt(graph, loc, `${MYCLASS_DIR}/${yearDir(year)}/${DETAIL_DIR}`) : await detailFolder(graph, loc, year);
-  if (!folder) return { results: [], warnings: [`${year}학년도 학생 정보 폴더가 없어 닫을 파일이 없습니다.`] };
-  const { warnings } = await restrictFolder(graph, loc.driveId, folder.id, o.adminEmails);
-  const out: IImportResult[] = [];
-  let files: IDriveItem[] = [];
-  try {
-    files = await graph.listChildren(loc.driveId, folder.id);
-  } catch (e) {
-    // 닫기는 목록이 전부라 실패하면 오류로 알린다
-    if (o.closeOnly) throw new Error(`학생 정보 폴더의 파일 목록을 읽지 못해 아무 파일도 닫지 못했습니다. (${(e as Error).message})`);
-    warnings.push(`학생 정보 폴더의 파일 목록을 읽지 못해, 담임 명단에 없는 반 파일은 정리하지 못했습니다. (${(e as Error).message})`);
-  }
-  const fileOf = (g: number, c: number): IDriveItem | undefined => files.find((f) => f.name === `학생 상세 ${g}-${c}.xlsx`);
-  const done: { [id: string]: boolean } = {};
-  for (const c of o.classes) {
-    // 목록에서 찾은 파일은 아래 '명단에 없는 반 정리'에서 빠지게 먼저 표시(조회가 실패해도 담임 권한을 빼지 않게)
-    const listed = fileOf(c.grade, c.cls);
-    if (listed) done[listed.id] = true;
-    const { ok: emails, bad } = schoolEmails(c.homeroomEmails, o.domain);
-    try {
-      const it = listed || (await itemAt(graph, loc, detailPath(year, c.grade, c.cls)));
-      if (!it) {
-        out.push({ grade: c.grade, cls: c.cls, count: 0, ok: false, error: '학생 정보 파일이 없습니다(올리기 필요).', granted: [], untouched: true });
-        continue;
-      }
-      done[it.id] = true;
-      if (c.keep) {
-        out.push({ grade: c.grade, cls: c.cls, count: 0, ok: false, error: '담임 계정을 다 정하지 못해 권한을 그대로 두었습니다.', granted: [], untouched: true });
-        continue;
-      }
-      await grantClassFile(graph, loc.driveId, it.id, emails);
-      out.push({ grade: c.grade, cls: c.cls, count: 0, ok: true, granted: emails, skipped: bad.length ? bad : undefined });
-    } catch (e) {
-      out.push({ grade: c.grade, cls: c.cls, count: 0, ok: false, error: (e as Error).message, granted: [] });
-    }
-  }
-  // 담임 명단에 없는 반 파일(반이 없어졌거나 이메일이 빠진 반): 예전 담임 권한을 빼고 관리자만
-  for (const f of files) {
-    if (done[f.id] || f.folder) continue;
-    const m = /학생 상세 (\d+)-(\d+)\.xlsx$/.exec(f.name || '');
-    if (!m) continue;
-    try {
-      await grantClassFile(graph, loc.driveId, f.id, []);
-      out.push({ grade: +m[1], cls: +m[2], count: 0, ok: true, granted: [] });
-    } catch (e) {
-      out.push({ grade: +m[1], cls: +m[2], count: 0, ok: false, error: (e as Error).message, granted: [] });
-    }
-  }
-  if (o.closeOnly && !out.length) warnings.push(`${year}학년도 학생 정보 폴더에 반 파일이 없습니다.`);
-  return { results: out, warnings };
-}
-
-/** 올린 엑셀(첫 시트 또는 '학생' 시트) → 학생 상세 */
 export async function parseDetailUpload(name: string, data: ArrayBuffer): Promise<{ list: IStudentDetail[]; warnings: string[] }> {
   const wb = await loadWorkbook(name, data);
   const ws = wb.getWorksheet(DETAIL_SHEET) || wb.worksheets[0];
@@ -486,16 +275,13 @@ export async function parseClubUpload(name: string, data: ArrayBuffer): Promise<
   return parseClubs(sheetToRows(ws));
 }
 
-/**
- * 새 학년도 바꾸기가 반별 학생 상세를 쓸 때 쓰는 함수(setDetailWriter에 등록).
- * 그때 담임 명단은 아직 바뀌는 중이라 담임 권한은 주지 않고 관리자만 보게 저장한다(이후 관리 › 우리 반 자료 › 담임 권한 다시 맞추기).
- */
-export function makeDetailWriter(graph: Graph, loc: IStoreLocation, adminEmails: () => string[]): (year: number, grade: number, cls: number, headers: string[], rows: string[][]) => Promise<void> {
+/** 새 학년도 바꾸기가 반별 학생 상세를 쓸 때 쓰는 함수(setDetailWriter에 등록) */
+export function makeDetailWriter(graph: Graph, loc: IStoreLocation): (year: number, grade: number, cls: number, headers: string[], rows: string[][]) => Promise<void> {
   return async (year: number, grade: number, cls: number, headers: string[], rows: string[][]): Promise<void> => {
     const list = parseStudentDetails([headers, ...rows]).list.filter((s) => s.grade === grade && s.cls === cls);
     if (!list.length) throw new Error('학생 줄을 읽지 못했습니다.');
-    const { results } = await importDetails({ graph, loc, year, classes: [{ grade, cls, list, homeroomEmails: [] }], adminEmails: adminEmails() });
+    const { results } = await importDetails({ graph, loc, year, classes: [{ grade, cls, list }] });
     const r = results[0];
-    if (!r || !r.saved) throw new Error((r && r.error) || '저장하지 못했습니다.');
+    if (!r || !r.ok) throw new Error((r && r.error) || '저장하지 못했습니다.');
   };
 }

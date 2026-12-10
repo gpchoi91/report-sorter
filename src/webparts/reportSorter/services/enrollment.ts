@@ -133,6 +133,24 @@ export function rowDate(r: IEnrollEntry): string {
   return IN_KINDS.indexOf(r.kind) >= 0 ? r.inDate || r.outDate : r.outDate || r.inDate;
 }
 
+/** 학년도 시트 이름 고르기: 'NNNN학년도 학적변동'이 있으면 그것, 없으면 'NNNN학년도…학적변동' 중 이름순 첫째. 없으면 undefined */
+export function yearEnrollSheet(names: string[], year: number): string | undefined {
+  const exact = names.find((n) => n.trim().replace(/\s+/g, ' ') === `${year}학년도 학적변동`);
+  if (exact) return exact;
+  const tight = (n: string): string => n.replace(/\s+/g, '');
+  return names.filter((n) => tight(n).indexOf(`${year}학년도`) === 0 && tight(n).indexOf('학적변동') > 0).sort()[0];
+}
+
+/** 그 학년도 시트가 아직 없을 때(새 학년도 초 등). ES5 빌드라 Error 상속 대신 표시 칸으로 구분 */
+export function noYearSheetError(year: number): Error {
+  const e = new Error(`학적변동 엑셀에 '${year}학년도 학적변동' 시트가 아직 없습니다.`) as Error & { noYearSheet?: number };
+  e.noYearSheet = year;
+  return e;
+}
+export function isNoYearSheet(e: unknown): boolean {
+  return !!e && typeof (e as { noYearSheet?: unknown }).noYearSheet === 'number';
+}
+
 /** 날짜 경고(막지는 않음): 없는 날짜, 오늘보다 30일 넘게 뒤, 시트 학년도(3/1~다음 해 2월 말) 밖, 전출·전입 순서 */
 export function dateWarnings(e: IEnrollEntry, sheet: string, todayIso: string): string[] {
   const out: string[] = [];
@@ -488,7 +506,11 @@ export class EnrollmentStore {
     return this.graph.call<IUsedRange>('GET', `${this.ws(b, sheet)}/usedRange(valuesOnly=true)?$select=address,values,text`);
   }
 
-  public async load(want?: string): Promise<IEnrollBook> {
+  /**
+   * opts.year(1.70.0, 우리 반 자동 반영): 그 학년도 시트('2027학년도 학적변동')만 읽는다.
+   * 그 시트가 없으면 옛 학년도 시트를 읽지 않고 NoYearSheetError를 던진다(현황 시트 '조회 시트' 칸도 따르지 않음).
+   */
+  public async load(want?: string, opts?: { year?: number }): Promise<IEnrollBook> {
     const it = await this.graph.resolveShare(this.shareUrl);
     const b = { driveId: it.driveId, itemId: it.id };
     const sheets = await this.graph.call<{ value: { name: string }[] }>('GET', `${this.base(b)}/worksheets?$select=name`);
@@ -515,6 +537,10 @@ export class EnrollmentStore {
       }
     }
     if (want && names.indexOf(want) >= 0) sheet = want;
+    if (opts && opts.year) {
+      sheet = yearEnrollSheet(names, opts.year) || '';
+      if (!sheet) throw noYearSheetError(opts.year);
+    }
     if (!sheet) {
       const cand = names.filter((n) => /^\d{4}학년도.*학적변동/.test(n)).sort();
       sheet = cand[cand.length - 1] || names.find((n) => n !== STATUS_SHEET) || names[0];

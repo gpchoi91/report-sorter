@@ -2288,3 +2288,5 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   .chatBubble { margin-top: 8px; }
 }
 .setukAsk { margin: 8px 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--rs-border); background: var(--rs-card); }
+// 우리 반 학생 표: 빠진 학생·들어올 학생 줄은 흐리게
+.myClassTable tr.rowOff td { color: var(--rs-muted); background: var(--rs-sub); }

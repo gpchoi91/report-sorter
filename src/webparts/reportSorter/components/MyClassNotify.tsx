@@ -37,7 +37,7 @@ function mergeItems(a: IAttendItem[], b: IAttendItem[]): IAttendItem[] {
 }
 
 export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
-  const { data, graph, sched, hr, students, tt, clubs, row, teacherNames } = ctx;
+  const { data, graph, sched, hr, tt, clubs, row, teacherNames } = ctx;
   const [kind, setKind] = React.useState<AttendKind>('결석');
   const [picked, setPicked] = React.useState<string[]>([]);
   const [from, setFrom] = React.useState(isoDate());
@@ -62,6 +62,8 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
   // 보내는 동안 고른 내용을 바꿔도 '보냄' 표시가 엉뚱한 알림에 붙지 않게 내용 서명을 열쇠에 넣는다
   const move = isMoveKind(kind);
   const withSetuk = move && askSetuk;
+  // 전출·전학은 학적변동에 이미 빠진 학생(최근 14일)도 고를 수 있게
+  const students = move ? ctx.notifyStudents : ctx.students;
   const sig = [hr.grade, hr.cls, kind, picked.slice().sort().join(','), from, kind === '결석' ? to : '', kind === '조퇴' ? startP : '', kind === '지각' || kind === '결과' ? periods.join(',') : '', withSetuk ? setukDue : ''].join('|');
   const sent: { [id: string]: boolean } = {};
   Object.keys(sentKeys).forEach((x) => x.indexOf(`${sig}#`) === 0 && (sent[x.slice(sig.length + 1)] = true));
@@ -74,7 +76,7 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
   const chosen = students.filter((s) => picked.indexOf(s.id) >= 0).map((s) => ({ id: s.id, name: s.name }));
   const noPeriod = (kind === '지각' || kind === '결과') && periods.length === 0;
   const badDue = withSetuk && (!/^\d{4}-\d{2}-\d{2}$/.test(setukDue) || setukDue < isoDate());
-  const calc = attendRecipients({ kind, students: chosen, dates, from: startP, periods, row: needSched ? row : undefined, tt, clubs, teacherNames, classList: ctx.classList });
+  const calc = attendRecipients({ kind, students: chosen, dates, from: startP, periods, row: needSched ? row : undefined, tt, clubs, teacherNames, classList: move ? ctx.classListAll : ctx.classList });
   const hom = appHomonyms(data, teacherNames);
   const names = appTeacherNames(data).concat(teacherNames);
   const links = homonymLinks(data.settings);
@@ -177,8 +179,10 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
         <div className={styles.sectionTitle}>2. 학생 고르기 {picked.length > 0 && <span className={styles.muted}>({picked.length}명)</span>}</div>
         <div className={styles.pickChips} style={{ marginBottom: 0 }}>
           {students.map((s) => (
-            <button key={s.id} type="button" className={picked.indexOf(s.id) >= 0 ? styles.pickOn : ''} onClick={() => toggleStudent(s.id)} aria-pressed={picked.indexOf(s.id) >= 0}>
+            <button key={`${s.id}|${s.name}`} type="button" className={picked.indexOf(s.id) >= 0 ? styles.pickOn : ''} onClick={() => toggleStudent(s.id)} aria-pressed={picked.indexOf(s.id) >= 0}>
               <span className={styles.pickId}>{s.num}</span> {s.name}
+              {s.left && <span className={styles.muted}> ({s.left.kind} {s.left.date ? dayLabel(s.left.date) : ''})</span>}
+              {s.leaving && <span className={styles.muted}> ({s.leaving.kind} 예정)</span>}
             </button>
           ))}
         </div>
