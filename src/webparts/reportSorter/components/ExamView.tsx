@@ -19,6 +19,7 @@ import {
   examChannelTitle,
   examDayLabel,
   examMessageHtml,
+  partnerText,
   examTitle,
   parseExamSheets
 } from '../services/examProctor';
@@ -86,7 +87,7 @@ export function ExamView(props: IProps): React.ReactElement {
   const [chTime, setChTime] = React.useState(DEFAULT_TIME);
   const [attachPersonal, setAttachPersonal] = React.useState(true);
   const [readOnly, setReadOnly] = React.useState(true);
-  // 같은 날 이미 걸어 둔(보내기 전) 예약을 지울지. 기본은 그대로 두고 새로 더 건다
+  // 같은 날 이미 걸어 둔(보내기 전) 예약을 지울지. 기본은 지우고 새로 건다
   const [replaceOld, setReplaceOld] = React.useState(true);
   const [dragOver, setDragOver] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
@@ -489,6 +490,23 @@ export function ExamView(props: IProps): React.ReactElement {
             <TextField label="시험 이름" value={examName} onChange={(_, v) => setExamName(v || '')} styles={{ root: { width: 200 } }} />
             <span className={styles.muted} style={{ paddingBottom: 8 }}>
               {plan.kind === 'mock' ? '모의고사 양식' : '중간·기말고사 양식'}으로 읽음 · 감독 {plan.people.length}명
+              {(
+                [
+                  ['시험실', plan.counts.room],
+                  ['복도', plan.counts.hall],
+                  ['대기', plan.counts.wait],
+                  ['본부·운영', plan.counts.day]
+                ] as [string, number][]
+              )
+                .filter((x) => x[1] > 0)
+                .map((x) => (
+                  <React.Fragment key={x[0]}>
+                    {' · '}
+                    <span style={{ whiteSpace: 'nowrap' }}>
+                      {x[0]} {x[1]}건
+                    </span>
+                  </React.Fragment>
+                ))}
             </span>
           </div>
           {!date && <MessageBar messageBarType={MessageBarType.warning}>제목에서 시험 날을 찾지 못했습니다. 시험 날을 골라 주세요.</MessageBar>}
@@ -525,9 +543,12 @@ export function ExamView(props: IProps): React.ReactElement {
                             <div className={`${styles.roleTag} ${styles.roleOriginal}`}>{ambiguousName(p.name, hom) ? (sharedCount(p.name) > 0 ? `⚠ 같은 이름, ${sharedCount(p.name)}분께 함께` : '같은 이름, 누구인지 모름') : homonymOf(p.name).kind === 'unknown' ? '같은 이름, 누구인지 모름' : sameNameCount(p.name) > 1 ? `같은 이름 ${sameNameCount(p.name)}명` : '계정 못 찾음'}</div>
                           )}
                         </td>
-                        <td style={{ fontSize: 13 }}>
+                        <td style={{ fontSize: 13, wordBreak: 'keep-all', overflowWrap: 'break-word' }}>
                           {p.duties.map((d) => (
-                            <div key={d.text}>{d.text}</div>
+                            <div key={d.text}>
+                              <div>{d.text}</div>
+                              {partnerText(d) && <div className={styles.muted}>{partnerText(d)}</div>}
+                            </div>
                           ))}
                         </td>
                       </tr>

@@ -166,7 +166,10 @@ export function mergeExamTargets<T extends { email: string }>(list: IExamTarget<
     duties.sort((a, b) => a.period - b.period);
     // 이름은 괄호 이름(직접 적힌 칸)을 앞세운다
     const name = y.shared && !x.shared ? x.p.name : y.p.name;
-    out[i] = { ...y, p: { name, duties }, shared: y.shared || x.shared, merged: true };
+    // 한 분이 두 이름으로 잡혀 같은 자리에 있으면 '함께'에서 자기 다른 이름은 뺀다
+    const self = [x.p.name, y.p.name];
+    const own = duties.map((d) => (d.with && d.with.some((w) => self.indexOf(w.name) >= 0) ? { ...d, with: d.with.filter((w) => self.indexOf(w.name) < 0) } : d));
+    out[i] = { ...y, p: { name, duties: own }, shared: y.shared || x.shared, merged: true };
   }
   return out;
 }
