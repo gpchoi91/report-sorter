@@ -1142,6 +1142,12 @@ button.slotRoom, button.slotTeacher { color: var(--rs-accent); cursor: pointer; 
 
 /* ---------------- 채팅 보내기 › 1:1 대화 ---------------- */
 .dmListPanel { display: flex; flex-direction: column; gap: 8px; }
+/* 1:1 대화: 왼쪽 목록 창을 오른쪽 대화 창 높이에 맞춘다(사용자 12-11: 두 창 길이가 다름) */
+@media (min-width: 761px) {
+  .dmSplit { align-items: stretch; }
+  .dmSplit .dmListPanel { min-height: 0; }
+  .dmSplit .dmList { flex: 1 1 0; height: 0; min-height: 240px; max-height: none; }
+}
 .dmList { max-height: 62vh; overflow-y: auto; margin: 0 -6px; padding: 0 6px; }
 .dmGroup { font-size: 12px; font-weight: 600; color: var(--rs-muted); margin: 10px 0 4px; }
 .dmItem {
