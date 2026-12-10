@@ -10,7 +10,7 @@
     "termsOfUseUrl": "https://gpchoi91.github.io/report-sorter/staging/?app=chat"
   },
   "name": {
-    "short": "채팅 보내기(테스트)",
+    "short": "선생님께 채팅(테스트)",
     "full": "선생님께 채팅 보내기(테스트) - 새 버전 점검용, 관리자 전용"
   },
   "description": {
@@ -25,7 +25,7 @@
   "staticTabs": [
     {
       "entityId": "chatSend",
-      "name": "채팅 보내기(테스트)",
+      "name": "선생님께 채팅(테스트)",
       "contentUrl": "https://gpchoi91.github.io/report-sorter/staging/?app=chat",
       "websiteUrl": "https://gpchoi91.github.io/report-sorter/staging/?app=chat",
       "scopes": [

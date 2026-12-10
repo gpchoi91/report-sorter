@@ -10,6 +10,9 @@ export const SINGLE_APPS: { [key in SingleApp]: { title: string; icon: string } 
   chat: { title: '선생님께 채팅 보내기', icon: '💬' }
 };
 
+/** 「채팅 보내기」 Teams 앱 매니페스트 id(teams/chat-app, teams/chat-test-app의 id와 같아야 함, singleApp.test.ts가 확인) */
+export const SINGLE_APP_IDS = { production: '82a1a845-5efc-4df6-9e30-0f91958d9859', test: '5dabbcd6-7d9c-42d1-8ed8-e321b64dbcf3' };
+
 /** 주소의 ?app= 값 → 전용 앱 이름(모르는 값이면 보통 앱) */
 export function singleAppOf(search: string): SingleApp | undefined {
   let v = '';

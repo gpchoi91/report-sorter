@@ -12,7 +12,7 @@ import { APP_VERSION } from '../src/webparts/reportSorter/services/version';
 import { IGuardLog, guardLogs, onGuardLog } from '../src/webparts/reportSorter/services/testGuard';
 import { app, nestedAppAuth } from '@microsoft/teams-js';
 import { MsalTokenProvider, initTeams, loadWebConfig, loginErrorText } from './auth';
-import { SINGLE_APPS, singleAppOf } from '../src/webparts/reportSorter/services/singleApp';
+import { SINGLE_APP_IDS, SINGLE_APPS, singleAppOf } from '../src/webparts/reportSorter/services/singleApp';
 
 // 테스트 주소(…/staging/)는 VITE_APP_ENV=test 로 빌드한다(.github/workflows/pages.yml)
 setAppEnv(import.meta.env.VITE_APP_ENV === 'test' ? 'test' : 'production');
@@ -103,6 +103,8 @@ function App(): React.ReactElement {
         if (teams.page.subPageId) setInitialFeature(teams.page.subPageId);
         const appId = teams.app.appId ? teams.app.appId.toString() : '';
         if (appId && teams.page.id) setAppLink(`https://teams.microsoft.com/l/entity/${appId}/${encodeURIComponent(teams.page.id)}`);
+        // 전용 앱인데 Teams가 앱 id를 알려 주지 않으면(일부 모바일) 매니페스트 id로(teams/chat-app, teams/chat-test-app)
+        else if (ONLY) setAppLink(`https://teams.microsoft.com/l/entity/${isTestEnv() ? SINGLE_APP_IDS.test : SINGLE_APP_IDS.production}/chatSend`);
         try {
           app.registerOnThemeChangeHandler((t) => setDark(t !== 'default'));
         } catch {

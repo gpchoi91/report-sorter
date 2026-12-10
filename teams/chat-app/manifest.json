@@ -10,7 +10,7 @@
     "termsOfUseUrl": "https://gpchoi91.github.io/report-sorter/?app=chat"
   },
   "name": {
-    "short": "채팅 보내기",
+    "short": "선생님께 채팅",
     "full": "선생님께 채팅 보내기 (대진고 편의 기능)"
   },
   "description": {
@@ -25,7 +25,7 @@
   "staticTabs": [
     {
       "entityId": "chatSend",
-      "name": "채팅 보내기",
+      "name": "선생님께 채팅",
       "contentUrl": "https://gpchoi91.github.io/report-sorter/?app=chat",
       "websiteUrl": "https://gpchoi91.github.io/report-sorter/?app=chat",
       "scopes": [

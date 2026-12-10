@@ -306,6 +306,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
 
   const load = React.useCallback(() => {
     setError(undefined);
+    // 전용 앱은 처음 화면으로 가지 않아 '못 엶' 안내가 남으므로 다시 읽을 때 지운다(다시 못 열면 또 채워짐)
+    if (props.only) setLinkNote(undefined);
     setData(undefined);
     loadAppData(props.graph, props.config)
       .then(setData)
@@ -352,6 +354,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const schoolDone = school.status !== 'loading';
   React.useEffect(() => {
     if (!data || !schoolDone) return;
+    // (전용 앱에서도 돈다: 링크를 만들지 않고 다를 때만 쓰는 맞추기라 어느 앱에서 해도 같다)
     dailyPoolSync(props.graph, props.config, data, shortName(data.me.displayName), false, school).catch(() => undefined);
   }, [dataReady, schoolDone]);
 
@@ -630,10 +633,10 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 <img src={LOGO_URI} alt="" />
               </span>
               <span>
-                <span className={styles.brandName}>
+                <span className={styles.brandName}>{APP_NAME}</span>
+                <span className={styles.brandSub}>
                   {SINGLE_APPS[only].icon} {feature ? feature.title : SINGLE_APPS[only].title}
                 </span>
-                <span className={styles.brandSub}>{APP_NAME}</span>
               </span>
             </div>
           ) : (
@@ -654,13 +657,18 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               </button>
             )}
             {data && <HelpToggle />}
+            {only && props.onSignOut && (
+              <button type="button" className={styles.navBtn} onClick={props.onSignOut} title="이 컴퓨터에서 로그아웃합니다(공용 컴퓨터)">
+                🚪 <span className={styles.navText}>로그아웃</span>
+              </button>
+            )}
             {data && (
               <FeedbackButton
                 graph={props.graph}
                 config={props.config}
                 data={data}
                 appName={APP_NAME}
-                feature={feature ? feature.title : '처음 화면'}
+                feature={feature ? feature.title : only ? SINGLE_APPS[only].title : '처음 화면'}
               />
             )}
           </nav>
@@ -987,12 +995,31 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             {linkNote}
           </MessageBar>
         )}
+        {/* 처음 화면에만 있던 학교 설정 경고·공지를 전용 앱에서는 기능 위에 */}
+        {only && data && settingsUnavailable() && (
+          <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+            {admin
+              ? '(관리자에게만 보임) 학교 설정 파일이 손상됐거나 설정 폴더 링크를 열지 못해 기본 설정으로 열었습니다. 설정 저장은 막아 두었습니다. 대진고 편의 기능 앱의 ⚙️ 관리 › 파일 연결에서 설정 폴더를 확인해 주세요.'
+              : '학교 설정을 읽지 못해 기본 설정으로 열었습니다. 일부 기능이 평소와 다르게 보일 수 있습니다. 관리자에게 알려 주세요.'}{' '}
+            <Link onClick={load}>다시 불러오기</Link>
+          </MessageBar>
+        )}
+        {only && data && feature && notice && (
+          <MessageBar messageBarType={notice.tone === 'warning' ? MessageBarType.warning : MessageBarType.info} isMultiline>
+            <span style={{ whiteSpace: 'pre-wrap', wordBreak: 'keep-all', overflowWrap: 'break-word' }}>📢 {notice.text}</span>
+          </MessageBar>
+        )}
+        {only && data && feature && admin && featureState(data.settings, only).mode !== 'all' && (
+          <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+            (관리자에게만 보임) 이 기능은 지금 모든 선생님께 열려 있지 않습니다. 관리자라서 열렸습니다. 켜기·끄기는 대진고 편의 기능 앱의 ⚙️ 관리 › 기능 켜기·끄기에서 바꿉니다.
+          </MessageBar>
+        )}
         {only && data && !feature && !FEATURES.some((f) => f.key === role && tileState(f) === 'checking') && (
           <div className={styles.emptyCard}>
-            <div className={styles.emptyIcon}>🔒</div>
-            <h3>지금은 이 앱을 쓸 수 없습니다</h3>
-            <p>{linkNote || `‘${SINGLE_APPS[only].title}’은(는) 지금 열 수 없는 기능입니다.`}</p>
-            <p className={styles.muted}>다른 기능은 Teams의 ‘{APP_NAME}’ 앱에서 쓸 수 있습니다. 궁금한 점은 관리자에게 물어 주세요.</p>
+            <div className={styles.emptyIcon}>⏸️</div>
+            <h3>지금은 ‘{SINGLE_APPS[only].title}’를 열 수 없습니다</h3>
+            <p>{linkNote || '관리자가 이 기능을 잠시 막아 두었거나 아직 준비 중일 수 있습니다.'}</p>
+            <p className={styles.muted}>다른 기능은 Teams의 ‘{APP_NAME}’ 앱에서 쓰세요. 계속 안 되면 관리자에게 알려 주세요.</p>
             <div className={styles.emptyBtns}>
               <button type="button" className={styles.folderBtn} onClick={load}>
                 🔄 다시 불러오기
