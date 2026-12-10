@@ -1,0 +1,803 @@
+import * as React from 'react';
+import { Checkbox, DefaultButton, Dialog, DialogFooter, DialogType, Link, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
+import styles from './ReportSorter.module.scss';
+import { IAppData } from '../services/config';
+import { Graph, friendlyError } from '../services/graph';
+import { shortName } from '../services/classify';
+import { loadWorkbook, sheetToRows } from '../services/excelSplit';
+import { HELP_SHEET } from '../services/newYearTemplate';
+import { saveBlob, XLSX_TYPE } from '../services/download';
+import { readJson, writeJson } from '../services/store';
+import { audit } from '../services/audit';
+import { isTestEnv } from '../services/env';
+import { isoDate } from '../services/dates';
+import { useLeaveGuard } from './useLeaveGuard';
+import { clearTeacherCache } from '../services/teachers';
+import {
+  ACCT_FIELDS,
+  ACCT_HISTORY_FILE,
+  AcctField,
+  AcctValues,
+  FIELD_LABEL,
+  IAcctApplyResult,
+  IAcctChange,
+  IAcctDeps,
+  IAcctHistory,
+  IAcctIssue,
+  IAcctParsed,
+  IAcctPlan,
+  IAcctRollbackResult,
+  IAcctRun,
+  IAcctUser,
+  acctTemplateName,
+  applyAcctPlan,
+  buildAcctPlan,
+  buildAcctTemplate,
+  canRollback,
+  ensureWriteScope,
+  hasAcctErrors,
+  loadAcctUsers,
+  othersRunning,
+  parseAcctSheets,
+  rollbackAcctRun,
+  runsOf,
+  samePlan
+} from '../services/accountSync';
+
+interface IProps {
+  data: IAppData;
+  graph: Graph;
+}
+
+const MAX_FILE = 10 * 1024 * 1024;
+
+/** 바뀌는 칸별 사람 수(부서 2명 · 내선 3명) */
+function fieldSummary(list: IAcctChange[]): string {
+  return ACCT_FIELDS.map((f) => [f, list.filter((c) => f in c.after).length] as [AcctField, number])
+    .filter((x) => x[1] > 0)
+    .map((x) => `${FIELD_LABEL[x[0]]} ${x[1]}명`)
+    .join(' · ');
+}
+
+const shown = (v: string | undefined): string => (v ? v : '(비어 있음)');
+const when = (iso: string): string => {
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? iso : `${isoDate(d)} ${d.toTimeString().slice(0, 5)}`;
+};
+
+/** 바뀌는 항목 줄들(부서: 교무부 → 연구부) */
+function ChangeLines(p: { before: AcctValues; after: Partial<AcctValues> }): React.ReactElement {
+  return (
+    <>
+      {ACCT_FIELDS.filter((f) => f in p.after).map((f) => (
+        <div key={f} style={{ wordBreak: 'keep-all', overflowWrap: 'anywhere' }}>
+          <span className={styles.muted}>{FIELD_LABEL[f]}</span> {shown(p.before[f])} → <b>{shown(p.after[f])}</b>
+        </div>
+      ))}
+    </>
+  );
+}
+
+function Issues({ list }: { list: IAcctIssue[] }): React.ReactElement | null {
+  const errors = list.filter((x) => x.level === 'error');
+  const warns = list.filter((x) => x.level === 'warn');
+  // 줄이 정해진 경고는 표의 그 줄에 보이므로 상자에는 줄 없는 경고(숨긴 줄 등)만
+  const rowless = warns.filter((x) => !x.row);
+  return (
+    <>
+      {errors.length > 0 && (
+        <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 8 }, text: { wordBreak: 'keep-all' } }}>
+          <b>아래 {errors.length}줄은 바꾸지 않습니다. 엑셀을 고쳐 다시 올리면 함께 바꿀 수 있습니다.</b>
+          <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+            {errors.map((x, i) => (
+              <li key={i}>{x.text}</li>
+            ))}
+          </ul>
+        </MessageBar>
+      )}
+      {warns.length > 0 && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 8 }, text: { wordBreak: 'keep-all' } }}>
+          <b>확인이 필요한 곳 {warns.length}개</b>(바꾸기에는 포함됩니다)
+          {rowless.length > 0 && (
+            <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+              {rowless.map((x, i) => (
+                <li key={i}>{x.text}</li>
+              ))}
+            </ul>
+          )}
+          {rowless.length < warns.length && <div>아래 표의 ⚠ 표시를 확인해 주세요.</div>}
+        </MessageBar>
+      )}
+    </>
+  );
+}
+
+/**
+ * ⚙️ 관리 › 새 학년도·학생 자료 › 선생님 계정 정보(1.76.0)
+ * 엑셀로 선생님들의 Microsoft 365 부서·직책·내선·사무실을 한꺼번에 바꾼다(미리 보기 → 확인 → 반영, 되돌리기).
+ */
+export function AdminAccounts(props: IProps): React.ReactElement {
+  const { data, graph } = props;
+  const test = isTestEnv();
+  const me = React.useMemo(
+    () => ({ id: data.me.id, name: shortName(data.me.displayName), mail: (data.me.mail || data.me.userPrincipalName || '').toLowerCase() }),
+    [data.me]
+  );
+  const [users, setUsers] = React.useState<IAcctUser[] | undefined>();
+  const [usersErr, setUsersErr] = React.useState<string | undefined>();
+  const [runs, setRuns] = React.useState<IAcctRun[] | undefined>();
+  const [runsErr, setRunsErr] = React.useState<string | undefined>();
+  const [file, setFile] = React.useState<{ name: string; parsed: IAcctParsed } | undefined>();
+  const [readErr, setReadErr] = React.useState<string | undefined>();
+  const [plan, setPlan] = React.useState<IAcctPlan | undefined>();
+  const [off, setOff] = React.useState<{ [userId: string]: boolean }>({});
+  const [busy, setBusy] = React.useState<string | undefined>();
+  const [progress, setProgress] = React.useState<{ done: number; total: number } | undefined>();
+  const [ask, setAsk] = React.useState<{ kind: 'apply' } | { kind: 'rollback'; run: IAcctRun } | undefined>();
+  const [typed, setTyped] = React.useState('');
+  const [note, setNote] = React.useState<{ ok: boolean; text: string } | undefined>();
+  const [applied, setApplied] = React.useState<IAcctApplyResult | undefined>();
+  const [undone, setUndone] = React.useState<IAcctRollbackResult | undefined>();
+  const [open, setOpen] = React.useState<string | undefined>();
+  const [dragOver, setDragOver] = React.useState(false);
+  const [blankClears, setBlankClears] = React.useState(false);
+  const [showMissing, setShowMissing] = React.useState(false);
+  const [reading, setReading] = React.useState(false);
+  const [tplBusy, setTplBusy] = React.useState<'blank' | 'filled' | undefined>();
+  const [tplMsg, setTplMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
+  const inputRef = React.useRef<HTMLInputElement>(null);
+  const resultRef = React.useRef<HTMLDivElement>(null);
+  const lock = React.useRef(false);
+  const working = !!busy && !reading;
+  useLeaveGuard(working);
+
+  const call = React.useCallback<IAcctDeps['call']>((m, p, b, h, s) => graph.call(m, p, b, h, s), [graph]);
+  const loc = data.settingsLoc;
+
+  const loadUsers = React.useCallback(async (): Promise<IAcctUser[]> => {
+    setUsersErr(undefined);
+    try {
+      const u = await loadAcctUsers(call);
+      setUsers(u);
+      return u;
+    } catch (e) {
+      const msg = `Microsoft 365 계정 목록을 읽지 못했습니다. ${friendlyError(e)}`;
+      setUsersErr(msg);
+      throw new Error(msg);
+    }
+  }, [call]);
+
+  const loadRuns = React.useCallback(async (): Promise<IAcctRun[]> => {
+    setRunsErr(undefined);
+    try {
+      const h = await readJson<IAcctHistory>(graph, loc, ACCT_HISTORY_FILE);
+      const r = runsOf(h);
+      setRuns(r);
+      return r;
+    } catch (e) {
+      setRunsErr(`바꾼 기록을 읽지 못했습니다. ${friendlyError(e)}`);
+      throw e;
+    }
+  }, [graph, loc]);
+
+  React.useEffect(() => {
+    loadUsers().catch(() => undefined);
+    loadRuns().catch(() => undefined);
+  }, [loadUsers, loadRuns]);
+
+  // 계정 목록이 늦게 오면(또는 다시 읽으면) 미리 보기를 다시 만든다
+  React.useEffect(() => {
+    if (file && users) setPlan(buildAcctPlan(file.parsed, users, { blankClears }));
+  }, [file, users, blankClears]);
+
+  const deps = (): IAcctDeps => ({
+    call,
+    loadHistory: () => readJson<IAcctHistory>(graph, loc, ACCT_HISTORY_FILE),
+    saveHistory: (h) => writeJson(graph, loc, ACCT_HISTORY_FILE, h),
+    me,
+    test,
+    onProgress: (done, total) => setProgress({ done, total })
+  });
+
+  const readFile = async (f: File): Promise<void> => {
+    setReadErr(undefined);
+    setNote(undefined);
+    setApplied(undefined);
+    setUndone(undefined);
+    if (!/\.xls[xm]$/i.test(f.name)) {
+      setReadErr(`'${f.name}'은(는) 엑셀(.xlsx) 파일이 아닙니다. .xls 파일이면 엑셀에서 '다른 이름으로 저장 › Excel 통합 문서(.xlsx)'로 바꿔 올려 주세요.`);
+      return;
+    }
+    if (f.size > MAX_FILE) {
+      setReadErr(`'${f.name}'이(가) 너무 큽니다(10MB까지).`);
+      return;
+    }
+    setBusy('엑셀을 읽는 중…');
+    setReading(true);
+    try {
+      const wb = await loadWorkbook(f.name, await f.arrayBuffer());
+      const sheets = wb.worksheets
+        .filter((w) => w.name.trim() !== HELP_SHEET && w.state !== 'hidden' && w.state !== 'veryHidden')
+        .map((w) => {
+          const rows = sheetToRows(w);
+          const hidden: number[] = [];
+          rows.forEach((_, i) => {
+            if (w.getRow(i + 1).hidden) hidden.push(i);
+          });
+          return { name: w.name, rows, hidden };
+        });
+      setOff({});
+      setBlankClears(false);
+      setShowMissing(false);
+      setFile({ name: f.name, parsed: parseAcctSheets(sheets) });
+    } catch (e) {
+      setFile(undefined);
+      setPlan(undefined);
+      setReadErr(`'${f.name}'을(를) 읽지 못했습니다. 암호가 걸려 있거나 손상된 파일일 수 있습니다. 엑셀에서 열어 다시 저장한 뒤 올려 주세요. (${friendlyError(e)})`);
+    } finally {
+      setBusy(undefined);
+      setReading(false);
+    }
+  };
+
+  const picked = plan ? plan.changes.filter((c) => !off[c.userId]) : [];
+  const runningOther = runs ? othersRunning(runs, me.mail) : undefined;
+  const needCount = String(picked.length);
+  const countOk = typed.replace(/\D/g, '') === needCount;
+
+  const closeAsk = (): void => {
+    setAsk(undefined);
+    setTyped('');
+  };
+
+  const runApply = async (): Promise<void> => {
+    if (lock.current || !file || !plan) return;
+    lock.current = true;
+    closeAsk();
+    setNote(undefined);
+    setApplied(undefined);
+    setUndone(undefined);
+    try {
+      setBusy('Microsoft 365 사용자 정보 변경 권한을 확인하는 중… (처음이면 동의 창이 뜹니다)');
+      await ensureWriteScope(call);
+      setBusy('지금 값을 다시 읽어 미리 보기와 맞는지 확인하는 중…');
+      const fresh = buildAcctPlan(file.parsed, await loadUsers(), { blankClears });
+      const freshPicked = fresh.changes.filter((c) => !off[c.userId]);
+      setPlan(fresh);
+      if (!samePlan(picked, freshPicked)) {
+        setNote({ ok: false, text: '미리 본 뒤 Microsoft 365 값이 바뀌어 미리 보기를 새로 만들었습니다. 아무것도 바꾸지 않았습니다. 새 미리 보기를 확인하고 다시 눌러 주세요.' });
+        return;
+      }
+      setBusy('계정 정보를 바꾸는 중… 끝날 때까지 이 화면을 닫지 마세요.');
+      const r = await applyAcctPlan(deps(), freshPicked);
+      setApplied(r);
+      clearTeacherCache();
+      audit('admin', `계정 정보 바꾸기${test ? '(테스트)' : ''}`, r.ok + r.simulated + r.unverified, r.failed ? `실패 ${r.failed}` : undefined);
+      await Promise.all([loadRuns().catch(() => undefined), loadUsers().catch(() => undefined)]);
+      setOpen(r.run.at);
+    } catch (e) {
+      setNote({ ok: false, text: e instanceof Error ? e.message : friendlyError(e) });
+      loadRuns().catch(() => undefined);
+    } finally {
+      setBusy(undefined);
+      setProgress(undefined);
+      // eslint-disable-next-line require-atomic-updates
+      lock.current = false;
+      setTimeout(() => resultRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 50);
+    }
+  };
+
+  const runRollback = async (run: IAcctRun): Promise<void> => {
+    if (lock.current) return;
+    lock.current = true;
+    closeAsk();
+    setNote(undefined);
+    setApplied(undefined);
+    setUndone(undefined);
+    try {
+      setBusy('권한을 확인하는 중…');
+      await ensureWriteScope(call);
+      setBusy('바꾸기 전 값으로 되돌리는 중… 끝날 때까지 이 화면을 닫지 마세요.');
+      const r = await rollbackAcctRun(deps(), run.at);
+      setUndone(r);
+      clearTeacherCache();
+      audit('admin', `계정 정보 되돌리기${test ? '(테스트)' : ''}`, r.ok + r.simulated, r.failed ? `실패 ${r.failed}` : undefined);
+      await Promise.all([loadRuns().catch(() => undefined), loadUsers().catch(() => undefined)]);
+      setOpen(run.at);
+    } catch (e) {
+      setNote({ ok: false, text: e instanceof Error ? e.message : friendlyError(e) });
+      loadRuns().catch(() => undefined);
+    } finally {
+      setBusy(undefined);
+      setProgress(undefined);
+      // eslint-disable-next-line require-atomic-updates
+      lock.current = false;
+      setTimeout(() => resultRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 50);
+    }
+  };
+
+  const downloadTemplate = async (filled: boolean): Promise<void> => {
+    setTplMsg(undefined);
+    setTplBusy(filled ? 'filled' : 'blank');
+    try {
+      const list = filled ? users || (await loadUsers()) : undefined;
+      const buf = await buildAcctTemplate(list);
+      saveBlob(new Blob([buf], { type: XLSX_TYPE }), acctTemplateName(filled));
+      setTplMsg({
+        ok: true,
+        text: filled
+          ? `'${acctTemplateName(true)}'을(를) 내려받았습니다. 바꿀 칸만 고쳐 올리면 됩니다(그대로 둔 칸은 바뀌지 않음).`
+          : `'${acctTemplateName(false)}'을(를) 내려받았습니다. 적는 방법은 파일 안 '작성 방법' 시트에 있습니다.`
+      });
+    } catch (e) {
+      setTplMsg({ ok: false, text: `양식을 만들지 못했습니다. ${e instanceof Error ? e.message : friendlyError(e)}` });
+    } finally {
+      setTplBusy(undefined);
+    }
+  };
+
+  const clearCount = plan ? plan.changes.reduce((n, c) => n + Object.keys(c.after).filter((f) => c.after[f as AcctField] === '').length, 0) : 0;
+  const allOn = !!plan && plan.changes.length > 0 && plan.changes.every((c) => !off[c.userId]);
+  const errors = plan ? plan.issues.filter((x) => x.level === 'error').length : 0;
+
+  return (
+    <div>
+      <p className={styles.muted} style={{ marginTop: 0, wordBreak: 'keep-all' }}>
+        엑셀로 선생님들의 Microsoft 365 계정 정보(부서·직책·내선·사무실)를 한꺼번에 바꿉니다. Teams·Outlook 프로필에 보이는 값입니다. 순서: ① 양식 받기 → ② 고쳐서 올리기 → ③ 미리 보기 확인 → ④ 바꾸기. 바꾸기 전 값은 기록에 남아 되돌릴 수 있습니다.
+      </p>
+      {!graph.canAskScopes && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 } }}>
+          이 기능은 Teams 앱(웹 버전)에서만 쓸 수 있습니다. SharePoint 페이지에서는 미리 보기까지만 됩니다.
+        </MessageBar>
+      )}
+      {test && (
+        <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
+          테스트 주소입니다. 내 계정({me.mail})만 실제로 바뀌고, 다른 선생님 계정은 바꾼 것처럼 기록만 남깁니다.
+        </MessageBar>
+      )}
+      {runningOther && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 } }}>
+          {runningOther.by} 선생님이 {when(runningOther.at)}에 시작한 계정 정보 바꾸기가 아직 진행 중일 수 있습니다. 30분이 지나면 다시 할 수 있습니다.
+        </MessageBar>
+      )}
+
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 8 }}>
+        <span className={styles.muted} style={{ whiteSpace: 'nowrap' }}>
+          📥 양식 받기:
+        </span>
+        <DefaultButton text="빈 양식" disabled={!!tplBusy} onClick={() => downloadTemplate(false).catch(() => undefined)} styles={{ root: { minWidth: 0, padding: '0 10px', height: 28 }, label: { whiteSpace: 'nowrap', fontWeight: 400 } }} />
+        <DefaultButton
+          text="지금 값을 채운 양식"
+          disabled={!!tplBusy || (!users && !usersErr)}
+          onClick={() => downloadTemplate(true).catch(() => undefined)}
+          styles={{ root: { minWidth: 0, padding: '0 10px', height: 28 }, label: { whiteSpace: 'nowrap', fontWeight: 400 } }}
+        />
+        {tplBusy && <Spinner size={SpinnerSize.xSmall} label="만드는 중…" labelPosition="right" />}
+      </div>
+      <div className={styles.muted} style={{ marginBottom: 8, wordBreak: 'keep-all' }}>
+        &apos;지금 값을 채운 양식&apos;에는 교직원 계정의 지금 값이 들어 있어 바꿀 칸만 고치면 됩니다. 빈 칸은 지금 값 그대로 둡니다. 값을 지우려면 그 칸에 하이픈(<b> - </b>) 하나만 적어 주세요.
+      </div>
+      {tplMsg && (
+        <MessageBar messageBarType={tplMsg.ok ? MessageBarType.success : MessageBarType.error} isMultiline onDismiss={() => setTplMsg(undefined)} styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
+          {tplMsg.text}
+        </MessageBar>
+      )}
+
+      {usersErr && (
+        <MessageBar
+          messageBarType={MessageBarType.error}
+          isMultiline
+          styles={{ root: { marginBottom: 8 } }}
+          actions={<DefaultButton text="다시 읽기" onClick={() => loadUsers().catch(() => undefined)} />}
+        >
+          {usersErr}
+        </MessageBar>
+      )}
+
+      <div
+        className={`${styles.drop} ${dragOver ? styles.active : ''}`}
+        role="button"
+        tabIndex={0}
+        aria-label="선생님 계정 정보 엑셀 고르기"
+        onClick={() => !busy && inputRef.current?.click()}
+        onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && !busy && inputRef.current?.click()}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragOver(true);
+        }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragOver(false);
+          const f = e.dataTransfer.files && e.dataTransfer.files[0];
+          if (f && !busy) readFile(f).catch(() => undefined);
+        }}
+      >
+        <div className={styles.dropIcon}>{dragOver ? '📥' : '👩‍🏫'}</div>
+        <div>
+          <b>선생님 계정 정보 엑셀을 여기로 끌어 놓으세요</b>
+        </div>
+        <div className={styles.muted}>또는 눌러서 고르기 · 메일 · 부서 · 직책 · 내선 · 사무실</div>
+      </div>
+      <input
+        ref={inputRef}
+        type="file"
+        accept=".xlsx,.xlsm"
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const f = e.target.files && e.target.files[0];
+          e.target.value = '';
+          if (f) readFile(f).catch(() => undefined);
+        }}
+      />
+      {readErr && (
+        <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 8 } }}>
+          {readErr}
+        </MessageBar>
+      )}
+
+      {file && (
+        <div style={{ marginTop: 12 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+            <b style={{ wordBreak: 'keep-all', overflowWrap: 'anywhere' }}>미리 보기 · {file.name}</b>
+            <DefaultButton
+              text="올린 파일 빼기"
+              disabled={!!busy}
+              onClick={() => {
+                setFile(undefined);
+                setPlan(undefined);
+                setOff({});
+                setBlankClears(false);
+                setNote(undefined);
+              }}
+              styles={{ root: { minWidth: 0, height: 28, padding: '0 10px' } }}
+            />
+          </div>
+          {file.parsed.sheet && (
+            <div className={styles.muted} style={{ wordBreak: 'keep-all' }}>
+              &apos;{file.parsed.sheet}&apos; 시트 · 바꿀 칸: {file.parsed.fields.map((f) => FIELD_LABEL[f]).join('·') || '없음'}
+            </div>
+          )}
+          {!plan && !usersErr && <Spinner size={SpinnerSize.small} label="Microsoft 365 계정 목록을 읽는 중…" labelPosition="right" styles={{ root: { justifyContent: 'flex-start', marginTop: 6 } }} />}
+          {plan && (
+            <>
+              <div style={{ marginTop: 6, wordBreak: 'keep-all' }}>
+                바뀌는 선생님 <b>{plan.changes.length}명</b>
+                {plan.changes.length > 0 && <>({fieldSummary(plan.changes)})</>} · 이미 같아 그대로 {plan.same}명
+                {errors > 0 && <> · 고칠 줄 {errors}줄</>}
+              </div>
+              <Issues list={plan.issues} />
+              {(plan.keptBlank > 0 || blankClears) && (
+                <div style={{ marginTop: 8 }}>
+                  <div style={blankClears ? { background: 'var(--rs-warn-soft)', padding: '6px 8px', borderRadius: 6 } : undefined}>
+                    <Checkbox label="빈 칸은 지우기" checked={blankClears} disabled={!!busy} onChange={(_, v) => setBlankClears(!!v)} />
+                    <div className={styles.muted} style={{ fontSize: 12, marginLeft: 28, wordBreak: 'keep-all' }}>
+                      {blankClears
+                        ? `엑셀의 빈 칸 ${clearCount}개가 Microsoft 365에서도 지워집니다(표에서 '(비어 있음)'으로 바뀌는 줄). 하이픈( - )은 칸마다, 이 선택은 엑셀의 모든 빈 칸에 적용됩니다.`
+                        : `지금은 빈 칸이라 예전 값이 남는 칸이 ${plan.keptBlank}개입니다. 새 학년도에 부장에서 내려온 선생님 직책처럼 비워야 할 값이 있으면 켜 주세요('지금 값을 채운 양식'으로 전체를 맞출 때).`}
+                    </div>
+                  </div>
+                </div>
+              )}
+              {plan.missing.length > 0 && (
+                <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginTop: 8 }, text: { wordBreak: 'keep-all' } }}>
+                  엑셀에 없는 교직원 계정 {plan.missing.length}개는 그대로 둡니다(전출·휴직 선생님 정보도 남음).{' '}
+                  <Link onClick={() => setShowMissing(!showMissing)} aria-expanded={showMissing}>
+                    {showMissing ? '접기' : '목록 보기'}
+                  </Link>
+                  {showMissing && <div style={{ marginTop: 4 }}>{plan.missing.map((m) => `${m.name}(${m.mail})`).join(', ')}</div>}
+                </MessageBar>
+              )}
+              {plan.changes.length > 0 && (
+                <div className={styles.tableWrap} style={{ marginTop: 8 }}>
+                  <table className={styles.table}>
+                    <thead>
+                      <tr>
+                        <th style={{ width: 36 }}>
+                          <Checkbox
+                            ariaLabel="모두 고르기"
+                            checked={allOn}
+                            indeterminate={!allOn && picked.length > 0}
+                            disabled={!!busy}
+                            onChange={(_, v) => {
+                              const next: { [k: string]: boolean } = {};
+                              if (!v) plan.changes.forEach((c) => (next[c.userId] = true));
+                              setOff(next);
+                            }}
+                          />
+                        </th>
+                        <th style={{ width: '40%' }}>선생님</th>
+                        <th>바뀌는 내용(지금 → 바꿀 값)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {plan.changes.map((c: IAcctChange) => (
+                        <tr key={c.userId} style={off[c.userId] ? { opacity: 0.6 } : undefined}>
+                          <td>
+                            <Checkbox
+                              ariaLabel={`${c.displayName} 바꾸기`}
+                              checked={!off[c.userId]}
+                              disabled={!!busy}
+                              onChange={(_, v) => setOff({ ...off, [c.userId]: !v })}
+                            />
+                          </td>
+                          <td style={{ wordBreak: 'keep-all', overflowWrap: 'anywhere' }}>
+                            <div>
+                              {c.displayName}
+                              {off[c.userId] && <span className={styles.muted}> · 안 바꿈</span>}
+                            </div>
+                            <div className={styles.muted} style={{ fontSize: 12, overflowWrap: 'anywhere' }}>
+                              {c.mail}
+                            </div>
+                            <div className={styles.muted} style={{ fontSize: 12 }}>
+                              엑셀 {c.row}줄
+                            </div>
+                            {c.warnings.map((w, i) => (
+                              <div key={i} style={{ fontSize: 12, color: 'var(--rs-warn)', wordBreak: 'keep-all' }}>
+                                ⚠ {w}
+                              </div>
+                            ))}
+                          </td>
+                          <td>
+                            <ChangeLines before={c.before} after={c.after} />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              {plan.changes.length === 0 && !hasAcctErrors(plan) && (
+                <MessageBar messageBarType={MessageBarType.success} styles={{ root: { marginTop: 8 } }}>
+                  엑셀의 값이 모두 지금 Microsoft 365 값과 같습니다. 바꿀 것이 없습니다.
+                </MessageBar>
+              )}
+              {plan.changes.length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginTop: 10 }}>
+                  <PrimaryButton
+                    text={`선생님 ${picked.length}명 계정 정보 바꾸기`}
+                    disabled={!!busy || !picked.length || !!runningOther || !graph.canAskScopes}
+                    onClick={() => {
+                      setTyped('');
+                      setAsk({ kind: 'apply' });
+                    }}
+                  />
+                  <span className={styles.muted} style={{ wordBreak: 'keep-all' }}>
+                    {!picked.length ? '바꿀 선생님을 한 명 이상 골라 주세요.' : '처음 한 번은 Microsoft 권한 동의 창이 뜹니다. 처음 쓸 때는 1~2명만 골라 바꾸고 되돌리기까지 해 본 뒤 전체를 바꾸면 안전합니다.'}
+                  </span>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      <div ref={resultRef}>
+        {busy && (
+          <div style={{ marginTop: 10 }}>
+            <Spinner size={SpinnerSize.small} label={progress && progress.total ? `${busy} (${progress.done}/${progress.total})` : busy} labelPosition="right" styles={{ root: { justifyContent: 'flex-start' }, label: { wordBreak: 'keep-all' } }} />
+          </div>
+        )}
+        {note && (
+          <MessageBar messageBarType={note.ok ? MessageBarType.success : MessageBarType.error} isMultiline styles={{ root: { marginTop: 10 }, text: { wordBreak: 'keep-all' } }}>
+            {note.text}
+          </MessageBar>
+        )}
+        {applied && (
+          <MessageBar
+            messageBarType={applied.failed || applied.unverified ? MessageBarType.warning : MessageBarType.success}
+            isMultiline
+            styles={{ root: { marginTop: 10 }, text: { wordBreak: 'keep-all' } }}
+          >
+            {applied.ok > 0 && <div>✅ {applied.ok}명의 계정 정보를 바꿨습니다.</div>}
+            {applied.simulated > 0 && <div>🧪 테스트 주소라 {applied.simulated}명은 바꾼 것처럼 기록만 남겼습니다(실제로는 그대로).</div>}
+            {applied.unverified > 0 && <div>⏳ {applied.unverified}명은 바꿨지만 바로 확인되지 않았습니다. 몇 분 뒤 Microsoft 365 관리 센터에서 확인해 주세요.</div>}
+            {applied.failed > 0 && <div>❌ {applied.failed}명은 바꾸지 못했습니다. 아래 기록의 &apos;자세히&apos;에서 까닭을 볼 수 있습니다.</div>}
+            {applied.stoppedForRights && <div>권한 오류가 이어져 나머지는 하지 않았습니다. 로그인한 계정에 사용자 관리자(또는 전역 관리자) 역할이 있는지 확인해 주세요.</div>}
+            <div className={styles.muted}>Teams·Outlook 프로필에는 반영까지 최대 하루 걸릴 수 있습니다. 다른 선생님 앱의 선생님 목록은 앱을 다시 열면 새 값으로 보입니다.</div>
+          </MessageBar>
+        )}
+        {undone && (
+          <MessageBar messageBarType={undone.failed ? MessageBarType.warning : MessageBarType.success} isMultiline styles={{ root: { marginTop: 10 }, text: { wordBreak: 'keep-all' } }}>
+            {undone.ok > 0 && <div>↩️ {undone.ok}명의 계정 정보를 바꾸기 전 값으로 되돌렸습니다.</div>}
+            {undone.simulated > 0 && <div>🧪 {undone.simulated}명은 테스트 기록이라 되돌린 것으로만 표시했습니다.</div>}
+            {undone.skipped > 0 && <div>⏭️ {undone.skipped}명은 그사이 누가 다시 바꿔 두어 덮어쓰지 않았습니다.</div>}
+            {undone.failed > 0 && <div>❌ {undone.failed}명은 되돌리지 못했습니다. 다시 되돌리기를 누르면 남은 분만 다시 합니다.</div>}
+            {!undone.ok && !undone.simulated && !undone.skipped && !undone.failed && <div>되돌릴 것이 없었습니다(이미 바꾸기 전 값).</div>}
+          </MessageBar>
+        )}
+      </div>
+
+      <h3 style={{ marginTop: 18, marginBottom: 6 }}>바꾼 기록</h3>
+      {runsErr && (
+        <MessageBar messageBarType={MessageBarType.error} isMultiline actions={<DefaultButton text="다시 읽기" onClick={() => loadRuns().catch(() => undefined)} />}>
+          {runsErr}
+        </MessageBar>
+      )}
+      {!runs && !runsErr && <Spinner size={SpinnerSize.small} label="기록을 읽는 중…" labelPosition="right" styles={{ root: { justifyContent: 'flex-start' } }} />}
+      {runs && runs.length === 0 && <div className={styles.muted}>아직 바꾼 기록이 없습니다.</div>}
+      {runs && runs.length > 0 && (
+        <div className={styles.tableWrap}>
+          <table className={styles.table}>
+            <thead>
+              <tr>
+                <th>일시</th>
+                <th>실행한 분</th>
+                <th>결과</th>
+                <th>되돌리기</th>
+              </tr>
+            </thead>
+            <tbody>
+              {runs.map((r) => {
+                const n = (k: string): number => r.items.filter((i) => i.result === k).length;
+                const unfinished = r.status === 'running' && !othersRunning([r], me.mail) && !(busy && r.byMail === me.mail);
+                return (
+                  <React.Fragment key={r.at}>
+                    <tr>
+                      <td style={{ whiteSpace: 'nowrap' }}>
+                        {when(r.at)}
+                        {r.test && <div className={styles.muted}>🧪 테스트</div>}
+                      </td>
+                      <td style={{ whiteSpace: 'nowrap' }}>{r.by}</td>
+                      <td style={{ wordBreak: 'keep-all' }}>
+                        {r.status === 'running' ? (
+                          unfinished ? (
+                            <span>⚠ 끝나지 않음({r.items.length}명 중 일부만 바뀌었을 수 있음)</span>
+                          ) : (
+                            <span>바꾸는 중…</span>
+                          )
+                        ) : (
+                          <span>
+                            {r.items.length}명 중 {n('ok') + n('unverified')}명 바뀜
+                            {n('simulated') > 0 && `, ${n('simulated')}명 테스트`}
+                            {n('fail') > 0 && `, ${n('fail')}명 실패`}
+                            {r.items.some((i) => i.undo === 'skipped') && !r.rolledBackAt && ` · 되돌리기 건너뜀 ${r.items.filter((i) => i.undo === 'skipped').length}명`}
+                          </span>
+                        )}{' '}
+                        <Link onClick={() => setOpen(open === r.at ? undefined : r.at)} aria-expanded={open === r.at}>
+                          {open === r.at ? '접기' : '자세히'}
+                        </Link>
+                      </td>
+                      <td style={{ wordBreak: 'keep-all' }}>
+                        {r.rollingBack && !busy ? (
+                          <span>⚠ 되돌리기가 끝나지 않음 </span>
+                        ) : null}
+                        {r.rolledBackAt ? (
+                          <span className={styles.muted}>
+                            {when(r.rolledBackAt)} {r.rolledBackBy} 되돌림
+                          </span>
+                        ) : canRollback(r) ? (
+                          <DefaultButton
+                            text="되돌리기"
+                            disabled={!!busy || !!runningOther || (r.status === 'running' && !unfinished && r.byMail !== me.mail)}
+                            onClick={() => {
+                              setTyped('');
+                              setAsk({ kind: 'rollback', run: r });
+                            }}
+                            styles={{ root: { minWidth: 0, height: 28, padding: '0 10px' } }}
+                          />
+                        ) : (
+                          <span className={styles.muted}>없음</span>
+                        )}
+                      </td>
+                    </tr>
+                    {open === r.at && (
+                      <tr>
+                        <td colSpan={4}>
+                          <RunDetail run={r} />
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <Dialog
+        hidden={!ask}
+        onDismiss={closeAsk}
+        dialogContentProps={{ type: DialogType.normal, title: ask && ask.kind === 'rollback' ? '계정 정보 되돌리기' : '선생님 계정 정보 바꾸기' }}
+        modalProps={{ isBlocking: true }}
+        minWidth={360}
+      >
+        {ask && ask.kind === 'apply' && (
+          <div style={{ lineHeight: 1.55, wordBreak: 'keep-all' }}>
+            <div>
+              <b>선생님 {picked.length}명</b>의 Microsoft 365 계정 정보를 바꿉니다({fieldSummary(picked)}).
+              {blankClears && <b> 빈 칸을 지우는 설정이 켜져 있습니다.</b>}
+              {test ? ' 테스트 주소라 내 계정만 실제로 바뀝니다.' : ' Teams·Outlook 프로필에 바로 반영되기 시작합니다.'}
+            </div>
+            <div>바꾸기 전 값은 기록에 남아 &apos;되돌리기&apos;로 돌릴 수 있습니다.</div>
+            <TextField
+              label={`확인을 위해 바꿀 선생님 수(${needCount})를 입력해 주세요`}
+              placeholder={`예: ${needCount}`}
+              value={typed}
+              onChange={(_, v) => setTyped(v || '')}
+              autoFocus
+              errorMessage={typed.trim() && !countOk ? `${needCount}을(를) 입력해 주세요.` : undefined}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && countOk) runApply().catch(() => undefined);
+              }}
+            />
+          </div>
+        )}
+        {ask && ask.kind === 'rollback' && (
+          <div style={{ lineHeight: 1.55, wordBreak: 'keep-all' }}>
+            <div>
+              {when(ask.run.at)}에 {ask.run.by} 선생님이 바꾼 {ask.run.items.length}명의 계정 정보를 바꾸기 전 값으로 되돌립니다.
+            </div>
+            <div style={{ marginTop: 6 }}>그사이 누가 다시 고친 항목은 덮어쓰지 않고 그대로 둡니다. 같은 분을 나중에 또 바꾼 기록이 있으면 나중 기록부터 되돌려 주세요.</div>
+            <TextField
+              label="확인을 위해 '되돌리기'를 입력해 주세요"
+              value={typed}
+              onChange={(_, v) => setTyped(v || '')}
+              autoFocus
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && typed.trim() === '되돌리기') runRollback(ask.run).catch(() => undefined);
+              }}
+            />
+          </div>
+        )}
+        <DialogFooter>
+          {ask && ask.kind === 'apply' && <PrimaryButton text="바꾸기" disabled={!countOk} onClick={() => runApply().catch(() => undefined)} />}
+          {ask && ask.kind === 'rollback' && <PrimaryButton text="되돌리기" disabled={typed.trim() !== '되돌리기'} onClick={() => runRollback(ask.run).catch(() => undefined)} />}
+          <DefaultButton text="닫기" onClick={closeAsk} />
+        </DialogFooter>
+      </Dialog>
+    </div>
+  );
+}
+
+const RESULT_TEXT: { [k: string]: string } = {
+  ok: '✅ 바꿈',
+  unverified: '⏳ 바꿈(반영 확인 못 함)',
+  simulated: '🧪 테스트(그대로)',
+  fail: '❌ 못 바꿈'
+};
+const UNDO_TEXT: { [k: string]: string } = {
+  ok: '↩️ 되돌림',
+  simulated: '🧪 되돌림(테스트)',
+  skipped: '⏭️ 건너뜀',
+  none: '— 되돌릴 것 없음',
+  fail: '❌ 못 되돌림'
+};
+
+function RunDetail({ run }: { run: IAcctRun }): React.ReactElement {
+  return (
+    <div className={styles.tableWrap}>
+      <table className={styles.table}>
+        <thead>
+          <tr>
+            <th>선생님</th>
+            <th>바꾼 내용(전 → 후)</th>
+            <th>결과</th>
+          </tr>
+        </thead>
+        <tbody>
+          {run.items.map((i) => (
+            <tr key={i.userId}>
+              <td style={{ wordBreak: 'keep-all', overflowWrap: 'anywhere' }}>
+                <div>{i.name}</div>
+                <div className={styles.muted} style={{ fontSize: 12 }}>
+                  {i.mail}
+                </div>
+              </td>
+              <td>
+                <ChangeLines before={i.before} after={i.after} />
+              </td>
+              <td style={{ wordBreak: 'keep-all' }}>
+                <div>{i.result ? RESULT_TEXT[i.result] : '❔ 모름(끝나지 않음)'}</div>
+                {i.error && <div className={styles.muted} style={{ fontSize: 12 }}>{i.error}</div>}
+                {i.undo && <div>{UNDO_TEXT[i.undo]}</div>}
+                {i.undoNote && <div className={styles.muted} style={{ fontSize: 12 }}>{i.undoNote}</div>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}

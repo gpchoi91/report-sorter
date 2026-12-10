@@ -138,8 +138,23 @@ const USERS = TEACHERS.map((n, i) => ({
   mail: i === 7 ? ME.mail : `t${i}@school.kr`,
   userPrincipalName: i === 7 ? ME.mail : `t${i}@school.kr`,
   department: ['교무부', '연구부', '교육정보부'][i % 3],
+  jobTitle: i === 1 ? '부장' : '교사',
+  businessPhones: [`${200 + i}`],
+  officeLocation: ['본관 1층 교무실', '본관 2층 연구실', '별관 정보실'][i % 3],
   accountEnabled: true
 }));
+/** 계정 정보 바꾸기 기록 미리보기(1.76.0) */
+const ACCT_HISTORY = {
+  runs: [
+    {
+      at: '2026-12-09T06:10:00Z', by: '최기쁨', byMail: ME.mail, status: 'done',
+      items: [
+        { userId: 'u0', mail: 't0@school.kr', name: USERS[0].displayName, before: { department: '교무부', jobTitle: '교사', businessPhones: '200', officeLocation: '본관 1층 교무실' }, after: { department: '연구부' }, result: 'ok' },
+        { userId: 'u2', mail: 't2@school.kr', name: USERS[2].displayName, before: { department: '교육정보부', jobTitle: '교사', businessPhones: '202', officeLocation: '별관 정보실' }, after: { businessPhones: '' }, result: 'fail', error: 'Microsoft 365가 값을 받지 않았습니다. 글자 수나 모양을 확인해 주세요.' }
+      ]
+    }
+  ]
+};
 const day = (n: number): string => {
   const d = new Date();
   d.setDate(d.getDate() + n);
@@ -279,6 +294,8 @@ export async function route(url: string, method: string, roster: ArrayBuffer, q:
   if (tr) return tr;
   if (method !== 'GET') return json({ id: 'x', name: q.get('fail') === 'write' ? '' : '보관본.xlsx', webUrl: 'https://example.com' });
   if (u.indexOf('/me?') === 0 || u === '/me') return json(ME);
+  if (u.indexOf('/users?') === 0) return json({ value: USERS });
+  if (u.indexOf('계정 정보 바꾸기 기록.json') >= 0 && /content/.test(u)) return json(ACCT_HISTORY);
   if (/^\/sites\/[^/]+:/.test(u)) return json({ id: 'site1' });
   if (/^\/sites\/site1\/drive/.test(u)) return json({ id: 'd1' });
   if (u.indexOf('/shares/') === 0) return json({ id: 'f-parent', webUrl: 'https://example.com/f', parentReference: { driveId: 'd1' } });

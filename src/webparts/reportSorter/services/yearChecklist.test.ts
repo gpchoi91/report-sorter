@@ -64,7 +64,7 @@ function input(over: Partial<IHandoverInput> = {}): IHandoverInput {
   return {
     year: 2027,
     appName: '대진고 편의 기능',
-    appVersion: '1.76.0',
+    appVersion: '1.77.0',
     madeBy: '최기쁨',
     madeAt: new Date(2027, 1, 20, 9, 5),
     recs: {},

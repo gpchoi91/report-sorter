@@ -1,5 +1,5 @@
 /**
- * 관리자 인수인계 문서(Word .docx) 만들기(1.76.0).
+ * 관리자 인수인계 문서(Word .docx) 만들기(1.77.0).
  * 내용은 services/yearChecklist.ts의 YEAR_STEPS와 담당자 목록(services/roles.ts)에서 만든다 → 체크리스트 화면과 어긋나지 않는다.
  * 다음 관리자가 고쳐 쓰기 쉽게 Word로 만든다(라이브러리 없이 WordprocessingML을 직접 쓰고 jszip으로 묶음).
  */

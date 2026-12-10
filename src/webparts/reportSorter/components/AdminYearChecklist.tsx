@@ -80,7 +80,7 @@ async function readChecklist(graph: Graph, loc: IStoreLocation): Promise<{ file:
   return { ...r, raw: r.broken ? raw : undefined };
 }
 
-/** 관리 › 새 학년도 체크리스트(1.76.0): 학년도별로 누가·언제 했는지 남기고, 인수인계 Word 문서를 같은 목록으로 만든다 */
+/** 관리 › 새 학년도 체크리스트(1.77.0): 학년도별로 누가·언제 했는지 남기고, 인수인계 Word 문서를 같은 목록으로 만든다 */
 export function AdminYearChecklist(props: IProps): React.ReactElement {
   const { data, graph, config } = props;
   const base = defaultChecklistYear();

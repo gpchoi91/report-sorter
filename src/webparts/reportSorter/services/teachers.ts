@@ -224,3 +224,8 @@ export function deptTree(teachers: ITeacher[], setting?: { name: string; people:
   if (rest.length) out.push({ dept: OTHER_DEPT, teachers: rest });
   return out;
 }
+
+/** 계정 정보(부서 등)를 바꾼 뒤 이 앱에서 바로 새 값을 쓰게 명단 기억을 비운다(1.76.0) */
+export function clearTeacherCache(): void {
+  Object.keys(listCache).forEach((k) => delete listCache[k]);
+}
