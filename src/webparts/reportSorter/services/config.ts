@@ -160,9 +160,9 @@ export interface IAppSettings {
   neis?: INeisSettings;
   /** 학교 학사력(Outlook 게시 일정 ICS 주소). 이번 주 학사일정에 NEIS와 함께 보임 */
   schoolCal?: ISchoolCalSettings;
-  /** 연수증 제출: 부서·부서별 담당자 */
   /** 1.68~1.69에 있던 '담당자 요청 바로 허락'(없앰). 그 버전이 남은 기기에서 바로 담당자가 되지 않게 모두 끔으로 적어 둔다(ReportSorter) */
   requestAutoApprove?: { [group: string]: boolean };
+  /** 연수증 제출: 부서·부서별 담당자 */
   training?: ITrainingSettings;
   /** 관리자가 고친 설명(처음 화면 타일·기능 안 안내 상자). 기본값과 다른 것만 */
   texts?: ITexts;
