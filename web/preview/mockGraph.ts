@@ -110,8 +110,40 @@ const SETTINGS = {
     depts: { d1: { id: 'd1', name: '연구부' }, d2: { id: 'd2', name: '교육정보부' }, d3: { id: 'd3', name: '교무부' } },
     managers: { d1: [{ name: '최기쁨', email: ME.mail }], d2: [{ name: '김하늘', email: 't0@school.kr' }] }
   },
-  notice: { text: '12월 15일(월)까지 2학기 활동 보고서를 올려 주세요.', tone: 'info' }
+  notice: { text: '12월 15일(월)까지 2학기 활동 보고서를 올려 주세요.', tone: 'info' },
+  neis: { key: 'preview-key' },
+  academicSync: { mailbox: 'calendar@school.kr', calendarName: '일정' }
 };
+
+/** 새 학년도 체크리스트 미리보기: 기록 파일을 메모리에 저장했다 돌려준다 */
+const MEMORY: { [name: string]: string } = {};
+function memoryFile(u: string, method: string, raw: unknown): Response | undefined {
+  const m = /(새 학년도 체크리스트[^:/]*\.json):\/content/.exec(u);
+  if (!m) return undefined;
+  if (method === 'PUT') {
+    MEMORY[m[1]] =
+      typeof raw === 'string' ? raw : raw instanceof ArrayBuffer ? new TextDecoder().decode(raw) : ArrayBuffer.isView(raw) ? new TextDecoder().decode(raw as Uint8Array) : '';
+    return json({ id: m[1], name: m[1] });
+  }
+  if (MEMORY[m[1]] === undefined) return json({ error: { code: 'itemNotFound', message: 'not found' } }, 404);
+  return new Response(MEMORY[m[1]], { status: 200, headers: { 'Content-Type': 'application/octet-stream' } });
+}
+
+/** 학사력 일정 넣기 미리보기: 학사력 계정의 지금 일정 몇 개 */
+function calendarRoute(u: string, method: string): Response | undefined {
+  if (/\/calendars\?/.test(u) && method === 'GET') return json({ value: [{ id: 'cal1', name: '일정', isDefaultCalendar: true, canEdit: true }, { id: 'cal2', name: '생일', canEdit: false }] });
+  if (/\/calendarView\?/.test(u))
+    return json({
+      value: [
+        { id: 'e1', subject: '입학식', isAllDay: true, start: { dateTime: '2027-03-02T00:00:00' }, end: { dateTime: '2027-03-03T00:00:00' } },
+        { id: 'e2', subject: '2027학년도 1학기 중간고사', isAllDay: true, start: { dateTime: '2027-04-27T00:00:00' }, end: { dateTime: '2027-05-01T00:00:00' } }
+      ]
+    });
+  if (/학사력 넣기 기록\.json:\/content/.test(u))
+    return json({ batches: [{ id: 'b0', at: '2026-12-09T05:10:00Z', by: '최기쁨', source: 'excel', target: 'calendar@school.kr', base: '/users/calendar%40school.kr/calendar', events: [{ id: 'x1', start: '2027-03-10', end: '2027-03-10', name: '학부모 총회' }] }] });
+  if (/\/events/.test(u) && method === 'POST') return json({ id: `ev-${Math.random().toString(36).slice(2)}` });
+  return undefined;
+}
 
 /** 연수증 제출 미리보기: 연수 셋, 몇 분은 냄 */
 const USERS = TEACHERS.map((n, i) => ({
@@ -120,8 +152,23 @@ const USERS = TEACHERS.map((n, i) => ({
   mail: i === 7 ? ME.mail : `t${i}@school.kr`,
   userPrincipalName: i === 7 ? ME.mail : `t${i}@school.kr`,
   department: ['교무부', '연구부', '교육정보부'][i % 3],
+  jobTitle: i === 1 ? '부장' : '교사',
+  businessPhones: [`${200 + i}`],
+  officeLocation: ['본관 1층 교무실', '본관 2층 연구실', '별관 정보실'][i % 3],
   accountEnabled: true
 }));
+/** 계정 정보 바꾸기 기록 미리보기(1.76.0) */
+const ACCT_HISTORY = {
+  runs: [
+    {
+      at: '2026-12-09T06:10:00Z', by: '최기쁨', byMail: ME.mail, status: 'done',
+      items: [
+        { userId: 'u0', mail: 't0@school.kr', name: USERS[0].displayName, before: { department: '교무부', jobTitle: '교사', businessPhones: '200', officeLocation: '본관 1층 교무실' }, after: { department: '연구부' }, result: 'ok' },
+        { userId: 'u2', mail: 't2@school.kr', name: USERS[2].displayName, before: { department: '교육정보부', jobTitle: '교사', businessPhones: '202', officeLocation: '별관 정보실' }, after: { businessPhones: '' }, result: 'fail', error: 'Microsoft 365가 값을 받지 않았습니다. 글자 수나 모양을 확인해 주세요.' }
+      ]
+    }
+  ]
+};
 const day = (n: number): string => {
   const d = new Date();
   d.setDate(d.getDate() + n);
@@ -300,14 +347,20 @@ export async function route(url: string, method: string, roster: ArrayBuffer, q:
   if (q.get('log')) console.log('URL ' + u);
   await new Promise((r) => setTimeout(r, 30));
   if (q.get('fail') === 'all') return json({ error: { code: 'accessDenied', message: 'Access denied' } }, 403);
+  const memo = memoryFile(u, method, rawBody);
+  if (memo) return memo;
   const body = typeof rawBody === 'string' ? JSON.parse(rawBody) : undefined;
   const wbr = await workbook(u, method, roster, body);
   if (wbr) return wbr;
   if (method !== 'GET') studentAccountWrite(u, method, body);
+  const cr = calendarRoute(u, method);
+  if (cr) return cr;
   const tr = method === 'GET' ? studentAccountRoute(u) || trainingRoute(u) || askRoute(u) : undefined;
   if (tr) return tr;
   if (method !== 'GET') return json({ id: 'x', name: q.get('fail') === 'write' ? '' : '보관본.xlsx', webUrl: 'https://example.com' });
   if (u.indexOf('/me?') === 0 || u === '/me') return json(ME);
+  if (u.indexOf('/users?') === 0) return json({ value: USERS });
+  if (u.indexOf('계정 정보 바꾸기 기록.json') >= 0 && /content/.test(u)) return json(ACCT_HISTORY);
   if (/^\/sites\/[^/]+:/.test(u)) return json({ id: 'site1' });
   if (/^\/sites\/site1\/drive/.test(u)) return json({ id: 'd1' });
   if (u.indexOf('/shares/') === 0) return json({ id: 'f-parent', webUrl: 'https://example.com/f', parentReference: { driveId: 'd1' } });
@@ -334,4 +387,37 @@ export async function route(url: string, method: string, roster: ArrayBuffer, q:
   if (/\/content/.test(u)) return json({ error: { code: 'itemNotFound', message: 'not found' } }, 404);
   if (/\/root:\//.test(u) || /\/items\/[^/]+:\//.test(u)) return json({ error: { code: 'itemNotFound', message: 'not found' } }, 404);
   return json({ value: [] });
+}
+
+/** NEIS 학사일정 가짜 응답(2027학년도 앞부분) */
+export function neisSchedule(): Response {
+  const r = (ymd: string, name: string, sub = '해당없음', g = ['Y', 'Y', 'Y']): unknown => ({
+    AA_YMD: ymd,
+    EVENT_NM: name,
+    SBTR_DD_SC_NM: sub,
+    ONE_GRADE_EVENT_YN: g[0],
+    TW_GRADE_EVENT_YN: g[1],
+    THREE_GRADE_EVENT_YN: g[2]
+  });
+  const row = [
+    r('20270301', '삼일절', '공휴일'),
+    r('20270302', '입학식'),
+    r('20270302', '1학기 개학'),
+    r('20270306', '토요휴업일', '휴업일'),
+    r('20270324', '전국연합학력평가', '해당없음', ['Y', 'Y', 'Y']),
+    r('20270427', '1학기 중간고사'),
+    r('20270428', '1학기 중간고사'),
+    r('20270429', '1학기 중간고사'),
+    r('20270430', '1학기 중간고사'),
+    r('20270505', '어린이날', '공휴일'),
+    r('20270506', '재량휴업일', '휴업일'),
+    r('20270604', '전국연합학력평가', '해당없음', ['N', 'N', 'Y']),
+    r('20270726', '여름방학', '휴업일'),
+    r('20270727', '여름방학', '휴업일'),
+    r('20270728', '여름방학', '휴업일')
+  ];
+  return new Response(JSON.stringify({ SchoolSchedule: [{ head: [{ list_total_count: row.length }, { RESULT: { CODE: 'INFO-000' } }] }, { row }] }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' }
+  });
 }

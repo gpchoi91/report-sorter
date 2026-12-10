@@ -146,6 +146,11 @@ export class Graph {
     return (res.status !== 204 && ct.indexOf('json') >= 0 ? await res.json() : undefined) as T;
   }
 
+  /** 기능을 쓸 때 추가 권한 동의를 받을 수 있는지(웹 버전 MSAL만. SharePoint 웹파트는 안 됨) */
+  public get canAskScopes(): boolean {
+    return !!this.tokenProvider.getTokenFor;
+  }
+
   /** 진단용: 토큰에 들어 있는 위임 권한(scp) 목록 */
   public async grantedScopes(scopes?: string[]): Promise<string[]> {
     try {

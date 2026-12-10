@@ -17,10 +17,14 @@ export function Sheet(props: {
   const { onClose, busy } = props;
   React.useEffect(() => {
     const key = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape' && !busy) onClose();
+      if (e.key !== 'Escape' || busy) return;
+      // 창 안에서 띄운 확인창(Fluent 대화상자, 앱 바깥 층)이 열려 있으면 Esc는 그 확인창만 닫는다
+      if (document.querySelector('.ms-Layer .ms-Dialog-main')) return;
+      onClose();
     };
-    document.addEventListener('keydown', key);
-    return () => document.removeEventListener('keydown', key);
+    // capture 단계: 확인창이 Esc로 닫히기 전에 열려 있는지 본다
+    document.addEventListener('keydown', key, true);
+    return () => document.removeEventListener('keydown', key, true);
   }, [onClose, busy]);
   return (
     <div
