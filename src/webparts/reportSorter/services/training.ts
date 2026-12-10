@@ -334,6 +334,16 @@ export function yearChoices(thisYear: number, existing: number[]): number[] {
 }
 
 /** 학년도 종류: next = 다음 학년도(미리 등록), now = 올해, past = 지난 학년도 */
+/** 처음 화면·탭 건수에 셀 할 일인지: 시작일이 아직 안 된 연수(다음 학년도로 미리 등록한 것 등)는 빼고 목록에서만 보인다 */
+export function startedBy(t: Pick<ITraining, 'start'>, today: string): boolean {
+  return !t.start || t.start <= today;
+}
+
+/** 마감일이 그 학년도(3월 1일 ~ 다음 해 2월 말) 밖인지 */
+export function endOutsideYear(end: string, year: number): boolean {
+  return !!end && (end < `${year}-03-01` || end >= `${year + 1}-03-01`);
+}
+
 export function yearKind(year: number, thisYear: number): 'next' | 'now' | 'past' {
   return year > thisYear ? 'next' : year === thisYear ? 'now' : 'past';
 }

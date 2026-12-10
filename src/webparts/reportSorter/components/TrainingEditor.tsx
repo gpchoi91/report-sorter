@@ -11,7 +11,7 @@ import { audit } from '../services/audit';
 import { dueLabel } from '../services/circular';
 
 import { featureState } from '../services/config';
-import { ITrainDept, ITrainPerson, ITrainState, ITraining, TITLE_MAX, checkTraining, isGone, isTarget, newTrainingId, nextNo, remindDays, statusOf, trainingHtml } from '../services/training';
+import { ITrainDept, ITrainPerson, ITrainState, ITraining, TITLE_MAX, checkTraining, endOutsideYear, isGone, isTarget, newTrainingId, nextNo, remindDays, statusOf, trainingHtml } from '../services/training';
 
 import { RecipientPicker, useSavedGroups } from './RecipientPicker';
 import { useSubjects } from './useSubjects';
@@ -330,6 +330,11 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
           </label>
         </div>
         {end && end < ctx.today && <p className={styles.circWarn}>마감일이 이미 지났습니다.</p>}
+        {end && endOutsideYear(end, ctx.year) && (
+          <p className={styles.circWarn}>
+            마감일이 {ctx.year}학년도({ctx.year}년 3월 ~ {ctx.year + 1}년 2월) 밖입니다. 다른 학년도 연수라면 맨 위에서 학년도를 바꾼 뒤 등록해 주세요.
+          </p>
+        )}
         <TextField label="설명(선택)" multiline rows={3} autoAdjustHeight value={desc} maxLength={1000} onChange={(_, v) => setDesc(v || '')} disabled={busy} placeholder="연수 듣는 방법, 이수 시간 등" />
         <TextField label="연수 주소(선택)" value={link} onChange={(_, v) => setLink(v || '')} disabled={busy} placeholder="https://…" />
         <div>

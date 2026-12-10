@@ -10,7 +10,7 @@ import { isoDate } from '../services/dates';
 import { audit } from '../services/audit';
 import { dueLabel } from '../services/circular';
 import { homonymLinks } from '../services/names';
-import { CERT_EXTS, CERT_FILES_MAX, ISubmission, ITrainState, TrainingStore, certFileName, certLabel, checkCertFile, daysLeft, dday, extOf, isExempt, isGone, isLate, isOverdue, isTarget, myDepts, needsAction, statusOf, submittedAt, yearChoices, yearKind } from '../services/training';
+import { CERT_EXTS, CERT_FILES_MAX, ISubmission, ITrainState, TrainingStore, certFileName, certLabel, checkCertFile, daysLeft, dday, extOf, isExempt, isGone, isLate, isOverdue, isTarget, myDepts, needsAction, startedBy, statusOf, submittedAt, yearChoices, yearKind } from '../services/training';
 import { TrainingReminders } from '../services/trainingRemind';
 import { Sheet } from './Sheet';
 import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab } from './Guide';
@@ -107,7 +107,7 @@ export function TrainingView(props: IProps): React.ReactElement {
     setSettings: props.onSettings
   };
   const allEmails = teachers && teachers.length ? teachers.map((t) => t.email) : undefined;
-  const todo = list.filter((s) => s.t.required && !s.t.closed && isTarget(s.t, myEmail, allEmails) && needsAction(statusOf(s, myEmail))).length;
+  const todo = list.filter((s) => s.t.required && !s.t.closed && startedBy(s.t, ctx.today) && isTarget(s.t, myEmail, allEmails) && needsAction(statusOf(s, myEmail))).length;
   // 다음 학년도(미리 등록)·올해·지난 학년도는 늘, 그 밖에는 연수가 있는 학년도만
   const shownYears = yearChoices(thisYear, years);
   const kind = yearKind(year, thisYear);

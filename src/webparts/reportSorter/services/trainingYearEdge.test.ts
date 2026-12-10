@@ -4,7 +4,7 @@
  */
 import { TextDecoder as TD, TextEncoder as TE } from 'util';
 import type { IDriveItem } from './graph';
-import { ITrainState, ITraining, TrainingStore, clearTrainingCache, isTarget, needsAction, newTrainingId, nextNo, okFile, remindTitle, statusOf, subFile, yearChoices, yearKind } from './training';
+import { ITrainState, ITraining, TrainingStore, clearTrainingCache, isTarget, needsAction, newTrainingId, nextNo, okFile, remindTitle, endOutsideYear, startedBy, statusOf, subFile, yearChoices, yearKind } from './training';
 import { currentSchoolYear } from './classify';
 import { armReminders, manageable, registerable, writable } from '../components/TrainingParts';
 
@@ -755,5 +755,20 @@ describe('예약 독촉(다음 학년도 연수)', () => {
     const rem = { added: [] as { email: string; date: string }[], have: [] };
     const r = await armReminders(ctxOf({ rem, today: '2026-12-10' }), N(2027, { closed: true, end: '2027-03-20', remindDates: ['2027-03-17'] }), [{ name: '나', email: 'b@x.kr' }]);
     expect(r).toEqual({ ok: 0, failed: 0 });
+  });
+});
+
+describe('학년도: 다듬기', () => {
+  it('Y64 시작일이 아직 안 된 연수(미리 등록)는 할 일에 세지 않는다', () => {
+    expect(startedBy({ start: '2027-03-02' }, '2026-12-10')).toBe(false);
+    expect(startedBy({ start: '2026-12-10' }, '2026-12-10')).toBe(true);
+    expect(startedBy({}, '2026-12-10')).toBe(true);
+  });
+  it('Y65 마감일이 그 학년도(3월~다음 해 2월) 밖이면 알린다', () => {
+    expect(endOutsideYear('2027-02-28', 2027)).toBe(true);
+    expect(endOutsideYear('2027-03-01', 2027)).toBe(false);
+    expect(endOutsideYear('2028-02-29', 2027)).toBe(false);
+    expect(endOutsideYear('2028-03-01', 2027)).toBe(true);
+    expect(endOutsideYear('', 2027)).toBe(false);
   });
 });
