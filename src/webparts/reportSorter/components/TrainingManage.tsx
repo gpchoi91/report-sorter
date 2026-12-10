@@ -807,8 +807,9 @@ function DeptMatrix({ ctx, dept, items, onPick }: { ctx: ICtx; dept: ITrainDept;
                 <th key={s.t.id}>
                   <div className={styles.trMatHead}>
                     <button type="button" className={`${styles.linkBtn} ${styles.trDotted}`} onClick={() => onPick(s.t.id)} title="이 연수 현황 보기">
-                      {colName(s)}
+                      {s.t.no}. {s.t.title}
                     </button>
+                    {s.t.year !== ctx.year && <span className={styles.trTag}>{s.t.year}학년도</span>}
                     <Tag required={s.t.required} />
                   </div>
                 </th>

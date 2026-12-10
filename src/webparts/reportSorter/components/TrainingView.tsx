@@ -57,9 +57,10 @@ export function TrainingView(props: IProps): React.ReactElement {
         // 채팅 링크로 연 연수가 올해 목록에 없으면(지난 학년도에 마감한 연수 등) 지난 학년도에서 한 번 찾아 본다
         const want = linkRef.current;
         if (want && year === thisYear && !r.items.some((x) => x.t.id === want)) {
-          linkRef.current = undefined;
           const prev = await store.listCached(thisYear - 1).catch(() => undefined);
           if (n !== seq.current) return;
+          // eslint-disable-next-line require-atomic-updates
+          linkRef.current = undefined;
           if (prev && prev.items.some((x) => x.t.id === want)) {
             setYear(thisYear - 1);
             return;
@@ -156,8 +157,8 @@ export function TrainingView(props: IProps): React.ReactElement {
       {kind !== 'now' && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginTop: 10 } }}>
           {kind === 'next'
-            ? `다음 학년도(${year}학년도) 연수를 보고 있습니다. 여기서 등록한 연수는 연수증 폴더 '${year}학년도' 아래에 따로 만들어집니다.`
-            : `${year}학년도 연수를 보고 있습니다. ${manageable(ctx) ? '마감하지 않은 연수는 계속 내고 확인할 수 있습니다.' : '지난 학년도는 보기만 할 수 있습니다.'}`}{' '}
+            ? `다음 학년도(${year}학년도) 연수를 보고 있습니다. ${manager ? `여기서 등록한 연수는 연수증 폴더 '${year}학년도' 아래에 따로 만들어집니다.` : '시작일이 되면 연수증을 낼 수 있습니다.'}`
+            : `${year}학년도 연수를 보고 있습니다. ${manageable(ctx) ? (manager ? '마감하지 않은 연수는 계속 내고 확인할 수 있습니다.' : '마감하지 않은 연수는 계속 낼 수 있습니다.') : '지난 학년도라 보기만 할 수 있습니다.'}`}{' '}
           <Link onClick={() => setYear(thisYear)}>올해({thisYear}학년도)로 돌아가기</Link>
         </MessageBar>
       )}
@@ -200,7 +201,7 @@ function MineTab({ ctx, openId, onOpened }: { ctx: ICtx; openId?: string; onOpen
   const sortFn = (a: ITrainState, b: ITrainState): number => rank(a) - rank(b) || (a.t.end < b.t.end ? -1 : a.t.end > b.t.end ? 1 : 0);
   const mine = ctx.list.filter(mineOf).sort(sortFn);
   const rest = ctx.list.filter(otherOf).sort(sortFn);
-  const reqTodo = mine.filter((s) => s.t.required && !s.t.closed && needsAction(statusOf(s, ctx.myEmail))).length;
+  const reqTodo = mine.filter((s) => s.t.required && !s.t.closed && startedBy(s.t, ctx.today) && needsAction(statusOf(s, ctx.myEmail))).length;
   const cur = ctx.list.find((s) => s.t.id === open);
   // 바로가기로 연 연수를 찾지 못하면 한 줄
   const missingLink = !!openId && open === openId && !cur;
@@ -559,8 +560,4 @@ function SubmitSheet({ ctx, s, onClose }: { ctx: ICtx; s: ITrainState; onClose: 
   );
 }
 
-// 다른 화면(처음 화면 등)에서 쓰는 '아직 낼 필수 연수' 세기
-export function requiredTodo(list: ITrainState[], email: string, allEmails?: string[]): ITrainState[] {
-  return list.filter((s) => s.t.required && !s.t.closed && isTarget(s.t, email, allEmails) && needsAction(statusOf(s, email)));
-}
 
