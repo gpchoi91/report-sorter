@@ -24,6 +24,8 @@ export const ACCT_HEADERS = ['이름', '메일', '부서', '직책', '내선', '
 export const CLEAR_MARKS = ['-', '지움', '(지움)', '지우기'];
 /** 엑셀·한글 입력에서 빼기 대신 들어오기 쉬운 글자 */
 const DASH_LIKE = /^[-－‐‑‒–—―−ㅡ\u1173]$/;
+/** 개인 휴대폰 칸은 사무실 전화로 올리지 않는다 */
+const PERSONAL_PHONE = /휴대|핸드폰|핸폰|모바일|mobile|개인|보호자|자택|집/i;
 /** 기록 수 상한(되돌린 기록·테스트 기록부터 지운다) */
 const HISTORY_MAX = 20;
 const MAX_ROWS = 2000;
@@ -72,6 +74,8 @@ export interface IAcctParsed {
   issues: IAcctIssue[];
   /** 숨긴 줄이라 건너뛴 줄 수 */
   hiddenSkipped?: number;
+  /** 숨긴 줄에 있던 메일(엑셀에 없는 분 목록에서 뺀다) */
+  hiddenMails?: string[];
 }
 
 export interface IAcctChange {
@@ -150,7 +154,7 @@ export function headerField(h: string): AcctField | 'name' | 'mail' | undefined 
   if (/^(학교)?(이메일|메일|e-?mail|계정|아이디|upn|메일주소|이메일주소|학교메일|계정메일)$/.test(t)) return 'mail';
   if (/^(이름|성명|교사|교사명|선생님|성함)$/.test(t)) return 'name';
   // '사무실 전화'처럼 전화가 들어가면 사무실보다 내선이 먼저
-  if (/내선|전화/.test(t)) return 'businessPhones';
+  if (/내선|전화/.test(t)) return PERSONAL_PHONE.test(t) ? undefined : 'businessPhones';
   if (/^(부서|소속|업무부서|소속부서|부서명)$/.test(t)) return 'department';
   if (/^(직책|직위|직함|직급|보직)$/.test(t)) return 'jobTitle';
   if (/^(사무실|사무실위치|근무장소|근무처|교무실|근무위치|위치|자리|업무공간)$/.test(t)) return 'officeLocation';
@@ -159,8 +163,10 @@ export function headerField(h: string): AcctField | 'name' | 'mail' | undefined 
 
 /** 칸 값 정리: 앞뒤 공백·줄바꿈을 한 칸으로 */
 export function cleanValue(v: string): string {
-  const raw = String(v === undefined || v === null ? '' : v);
-  return (typeof raw.normalize === 'function' ? raw.normalize('NFKC') : raw)
+  // 전각 영문·숫자·기호(！~～)만 반각으로. NFKC는 ㆍ·① 같은 글자를 바꿔 쓰지 않는다
+  return String(v === undefined || v === null ? '' : v)
+    .replace(/[\uff01-\uff5e]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/\u3000/g, ' ')
     .replace(/[ ​﻿]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -252,12 +258,15 @@ export function parseAcctSheets(sheets: IAcctSheet[]): IAcctParsed {
   const hidden: { [r: number]: boolean } = {};
   (pick.hidden || []).forEach((r) => (hidden[r] = true));
   let hiddenSkipped = 0;
+  const hiddenMails: string[] = [];
   if (body.length > MAX_ROWS) issues.push({ level: 'error', text: `줄이 너무 많습니다(${body.length}줄). 한 번에 ${MAX_ROWS}줄까지 올릴 수 있습니다.` });
   body.slice(0, MAX_ROWS).forEach((cells, i) => {
     const rowNo = pick.header + 2 + i;
     const get = (c: number): string => (c >= 0 ? cleanValue(cells[c] || '') : '');
     if (hidden[pick.header + 1 + i]) {
       if (cells.some((x) => cleanValue(x || ''))) hiddenSkipped++;
+      const hm = cleanMail(get(mailCol));
+      if (hm) hiddenMails.push(hm);
       return;
     }
     const rawMail = get(mailCol);
@@ -312,18 +321,19 @@ export function parseAcctSheets(sheets: IAcctSheet[]): IAcctParsed {
   });
   if (!fields.length) issues.push({ level: 'error', text: '바꿀 칸(부서·직책·내선·사무실)이 없습니다.' });
   if (hiddenSkipped) issues.push({ level: 'warn', text: `숨긴 줄 ${hiddenSkipped}개는 건너뛰었습니다. 바꾸려면 엑셀에서 숨기기·필터를 풀고 다시 올려 주세요.` });
-  return { sheet: pick.name, fields, rows: out.filter((r) => !bad[r.mail]), issues, hiddenSkipped: hiddenSkipped || undefined };
+  return { sheet: pick.name, fields, rows: out.filter((r) => !bad[r.mail]), issues, hiddenSkipped: hiddenSkipped || undefined, hiddenMails: hiddenMails.length ? hiddenMails : undefined };
 }
 
 // ---------------------------------------------------------------- 비교
 
 export function valuesOf(u: IAcctUser): AcctValues {
   const phones = Array.isArray(u.businessPhones) ? u.businessPhones.filter((p) => !!p) : [];
+  // 바꾸기 전 값은 원래 글자 그대로(앞뒤 공백만 뺌) 기록해, 되돌릴 때 원래 값이 돌아가게 한다
   return {
-    department: cleanValue(u.department || ''),
-    jobTitle: cleanValue(u.jobTitle || ''),
-    businessPhones: cleanValue(phones[0] || ''),
-    officeLocation: cleanValue(u.officeLocation || '')
+    department: String(u.department || '').trim(),
+    jobTitle: String(u.jobTitle || '').trim(),
+    businessPhones: String(phones[0] || '').trim(),
+    officeLocation: String(u.officeLocation || '').trim()
   };
 }
 
@@ -407,6 +417,7 @@ export function buildAcctPlan(parsed: IAcctParsed, users: IAcctUser[], opts: { b
       same++;
       return;
     }
+    const phones = Array.isArray(u.businessPhones) ? u.businessPhones.filter((p) => !!p) : [];
     const warnings: string[] = [];
     if (r.name && !sameName(r.name, u.displayName)) warnings.push(`엑셀 이름 '${r.name}'과 계정 이름 '${u.displayName}'이 다릅니다. 메일이 맞는지 확인해 주세요.`);
     if (u.accountEnabled === false) warnings.push('로그인이 막힌(사용 중지) 계정입니다.');
@@ -414,14 +425,16 @@ export function buildAcctPlan(parsed: IAcctParsed, users: IAcctUser[], opts: { b
       const w = phoneWarning(after.businessPhones);
       if (w) warnings.push(w);
     }
-    const phones = Array.isArray(u.businessPhones) ? u.businessPhones.filter((p) => !!p) : [];
-    if ('businessPhones' in after && phones.length > 1) warnings.push(`내선이 ${phones.length}개(${phones.join(', ')}) 있습니다. 바꾸면 하나만 남습니다.`);
+    if ('businessPhones' in after && phones.length > 1)
+      warnings.push(after.businessPhones ? `내선이 ${phones.length}개(${phones.join(', ')}) 있습니다. 바꾸면 하나만 남습니다.` : `내선 ${phones.length}개(${phones.join(', ')})가 모두 지워집니다.`);
+    if (opts.blankClears && !Object.keys(r.set).length && r.blank.length) warnings.push('엑셀의 칸이 모두 비어 있어 이 분의 값이 모두 지워집니다.');
     warnings.forEach((w) => issues.push({ level: 'warn', row: r.row, mail: r.mail, text: `${label}: ${w}` }));
     changes.push({ row: r.row, name: r.name, mail: r.mail, userId: u.id, displayName: u.displayName, before, after, beforePhones: phones.length > 1 ? phones : undefined, warnings });
   });
   // 엑셀에 없는 교직원(오류로 빠진 줄의 메일도 '있음'으로 본다)
   const listed: { [mail: string]: boolean } = {};
   parsed.rows.forEach((r) => (listed[r.mail] = true));
+  (parsed.hiddenMails || []).forEach((m) => (listed[m] = true));
   issues.forEach((x) => {
     if (x.mail) listed[cleanMail(x.mail)] = true;
   });
@@ -469,11 +482,11 @@ export function upsertRun(list: IAcctRun[], r: IAcctRun): IAcctRun[] {
   return trimRuns([r].concat(list.filter((x) => x.at !== r.at)));
 }
 
-/** 상한을 넘으면 되돌린 기록·테스트 기록·모두 실패한 기록부터 오래된 순으로 지운다(되돌릴 수 있는 기록은 끝까지 남김) */
+/** 상한을 넘으면 되돌린 기록·테스트 기록 → 모두 실패한 기록 → 그래도 넘치면 가장 오래된 기록 순으로 지운다(진행 중 기록은 남김) */
 export function trimRuns(list: IAcctRun[]): IAcctRun[] {
   const out = list.slice();
   const disposable = (x: IAcctRun): number =>
-    x.status === 'running' || x.rollingBack ? 3 : x.rolledBackAt || x.test ? 0 : x.items.every((i) => i.result === 'fail') ? 1 : 2;
+    (x.status === 'running' && !x.rolledBackAt) || x.rollingBack ? 3 : x.rolledBackAt || x.test ? 0 : x.items.every((i) => i.result === 'fail') ? 1 : 2;
   for (let level = 0; level <= 2 && out.length > HISTORY_MAX; level++) {
     for (let i = out.length - 1; i >= 1 && out.length > HISTORY_MAX; i--) if (disposable(out[i]) === level) out.splice(i, 1);
   }
@@ -487,7 +500,7 @@ export function othersRunning(list: IAcctRun[], meMail: string, now: number = Da
     const rolling = !!x.rollingBack;
     const by = rolling ? x.rollBy || x.byMail : x.byMail;
     const at = rolling ? x.rollStartedAt || x.at : x.at;
-    if (!(x.status === 'running' || rolling) || (by || '').toLowerCase() === me) return false;
+    if (!((x.status === 'running' && !x.rolledBackAt) || rolling) || (by || '').toLowerCase() === me) return false;
     return now - Date.parse(at) < RUN_LOCK_MS;
   });
 }
@@ -522,7 +535,7 @@ export function patchError(e: unknown, othersOk?: boolean): string {
     if (othersOk) return '이 계정은 관리자 역할이 있어 전역 관리자만 바꿀 수 있습니다. 전역 관리자 계정으로 이 분만 다시 해 주세요.';
     return '바꿀 권한이 없습니다. 로그인한 계정에 Microsoft 365 사용자 관리자(또는 전역 관리자) 역할이 있는지 확인해 주세요. 관리자 역할이 있는 계정은 전역 관리자만 바꿀 수 있습니다.';
   }
-  if (err && (err.status === 401 || /interaction_required|login_required|no_account|consent_required/i.test(msg))) {
+  if (err && (err.status === 401 || /interaction_required|login_required|no_account|token_renewal|monitor_window_timeout/i.test(msg))) {
     return '로그인이 만료되어 바꾸지 못했습니다. 앱을 새로 고친 뒤 같은 엑셀을 다시 올려 바꾸면 남은 분만 바뀝니다.';
   }
   if (err && err.status === 404) return '계정을 찾지 못했습니다(그사이 지워졌을 수 있음).';
@@ -536,7 +549,8 @@ export function patchError(e: unknown, othersOk?: boolean): string {
 /** 권한 동의 실패(동의 창 닫음·관리자 아님)를 알아들을 말로 */
 export function consentError(e: unknown): string {
   const raw = String((e as { message?: string; errorCode?: string })?.message || (e as { errorCode?: string })?.errorCode || e || '');
-  if (/user_cancelled|cancel/i.test(raw)) return '권한 동의 창을 닫아 진행하지 않았습니다. 다시 눌러 동의해 주세요.';
+  if (/user_cancelled|cancel/i.test(raw))
+    return "권한 동의 창을 닫아 진행하지 않았습니다. 다시 눌러 동의해 주세요. 창에 '관리자 승인 필요'가 나왔다면 전역 관리자가 먼저 한 번 동의해야 합니다.";
   if (/popup_window_error|popup.*block|empty_window|interaction_in_progress/i.test(raw))
     return '권한 동의 창이 뜨지 않았습니다. 브라우저의 팝업 차단을 풀고 다시 눌러 주세요. Teams 안에서 계속 안 되면 PC 브라우저에서 앱을 열어 한 번 동의해 주세요.';
   if (/AADSTS65001|consent_required|AADSTS90094|AADSTS90008|admin_consent|need admin approval/i.test(raw)) {
@@ -579,7 +593,7 @@ export async function ensureWriteScope(call: IAcctDeps['call']): Promise<void> {
   } catch (e) {
     if ((e as { status?: number }).status === 403) {
       throw new Error(
-        '로그인한 계정에 Microsoft 365 사용자 정보를 바꿀 역할이 없습니다. Microsoft 365 관리 센터 › 역할에서 이 계정에 사용자 관리자(또는 전역 관리자) 역할을 주고(PIM을 쓰면 역할 활성화), Teams를 다시 연 뒤 해 주세요. 아무것도 바꾸지 않았습니다.'
+        '로그인한 계정에 Microsoft 365 사용자 정보를 바꿀 역할이 없거나 권한 동의가 아직 안 되었습니다. Microsoft 365 관리 센터 › 역할에서 이 계정에 사용자 관리자(또는 전역 관리자) 역할을 주고(PIM을 쓰면 역할 활성화), 앱에서 로그아웃했다가 다시 로그인한 뒤 해 주세요(역할을 방금 주었다면 반영에 최대 1시간). 아무것도 바꾸지 않았습니다.'
       );
     }
     // 그 밖의 오류(일시 오류 등)는 실제 바꾸기에서 다시 드러나므로 여기서는 넘어간다
@@ -801,6 +815,7 @@ export async function rollbackAcctRun(deps: IAcctDeps, at: string): Promise<IAcc
   delete run.rollBy;
   // 실패·건너뜀이 있으면 다시 되돌릴 수 있게 '되돌림' 표시를 하지 않는다
   // (뒤 기록을 먼저 되돌리면 건너뛴 항목이 다시 되돌릴 수 있게 됨)
+  if (run.status === 'running') run.status = 'done';
   if (!all('fail') && !all('skipped')) {
     run.rolledBackAt = nowIso(deps);
     run.rolledBackBy = deps.me.name;

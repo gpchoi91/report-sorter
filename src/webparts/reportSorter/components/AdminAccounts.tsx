@@ -81,11 +81,13 @@ function ChangeLines(p: { before: AcctValues; after: Partial<AcctValues> }): Rea
 function Issues({ list }: { list: IAcctIssue[] }): React.ReactElement | null {
   const errors = list.filter((x) => x.level === 'error');
   const warns = list.filter((x) => x.level === 'warn');
+  // 줄이 정해진 경고는 표의 그 줄에 보이므로 상자에는 줄 없는 경고(숨긴 줄 등)만
+  const rowless = warns.filter((x) => !x.row);
   return (
     <>
       {errors.length > 0 && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 8 }, text: { wordBreak: 'keep-all' } }}>
-          <b>아래 {errors.length}개는 바꾸지 않습니다. 엑셀을 고쳐 다시 올리면 함께 바꿀 수 있습니다.</b>
+          <b>아래 {errors.length}줄은 바꾸지 않습니다. 엑셀을 고쳐 다시 올리면 함께 바꿀 수 있습니다.</b>
           <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
             {errors.map((x, i) => (
               <li key={i}>{x.text}</li>
@@ -95,12 +97,15 @@ function Issues({ list }: { list: IAcctIssue[] }): React.ReactElement | null {
       )}
       {warns.length > 0 && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 8 }, text: { wordBreak: 'keep-all' } }}>
-          <b>확인해 주세요({warns.length}개, 바꾸기에는 포함)</b>
-          <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
-            {warns.map((x, i) => (
-              <li key={i}>{x.text}</li>
-            ))}
-          </ul>
+          <b>확인이 필요한 곳 {warns.length}개</b>(바꾸기에는 포함됩니다)
+          {rowless.length > 0 && (
+            <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+              {rowless.map((x, i) => (
+                <li key={i}>{x.text}</li>
+              ))}
+            </ul>
+          )}
+          {rowless.length < warns.length && <div>아래 표의 ⚠ 표시를 확인해 주세요.</div>}
         </MessageBar>
       )}
     </>
@@ -222,6 +227,8 @@ export function AdminAccounts(props: IProps): React.ReactElement {
           return { name: w.name, rows, hidden };
         });
       setOff({});
+      setBlankClears(false);
+      setShowMissing(false);
       setFile({ name: f.name, parsed: parseAcctSheets(sheets) });
     } catch (e) {
       setFile(undefined);
@@ -329,6 +336,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
     }
   };
 
+  const clearCount = plan ? plan.changes.reduce((n, c) => n + Object.keys(c.after).filter((f) => c.after[f as AcctField] === '').length, 0) : 0;
   const allOn = !!plan && plan.changes.length > 0 && plan.changes.every((c) => !off[c.userId]);
   const errors = plan ? plan.issues.filter((x) => x.level === 'error').length : 0;
 
@@ -337,6 +345,11 @@ export function AdminAccounts(props: IProps): React.ReactElement {
       <p className={styles.muted} style={{ marginTop: 0, wordBreak: 'keep-all' }}>
         엑셀로 선생님들의 Microsoft 365 계정 정보(부서·직책·내선·사무실)를 한꺼번에 바꿉니다. Teams·Outlook 프로필에 보이는 값입니다. 순서: ① 양식 받기 → ② 고쳐서 올리기 → ③ 미리 보기 확인 → ④ 바꾸기. 바꾸기 전 값은 기록에 남아 되돌릴 수 있습니다.
       </p>
+      {!graph.canAskScopes && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 } }}>
+          이 기능은 Teams 앱(웹 버전)에서만 쓸 수 있습니다. SharePoint 페이지에서는 미리 보기까지만 됩니다.
+        </MessageBar>
+      )}
       {test && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
           테스트 주소입니다. 내 계정({me.mail})만 실제로 바뀌고, 다른 선생님 계정은 바꾼 것처럼 기록만 남깁니다.
@@ -434,6 +447,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
                 setFile(undefined);
                 setPlan(undefined);
                 setOff({});
+                setBlankClears(false);
                 setNote(undefined);
               }}
               styles={{ root: { minWidth: 0, height: 28, padding: '0 10px' } }}
@@ -450,19 +464,18 @@ export function AdminAccounts(props: IProps): React.ReactElement {
               <div style={{ marginTop: 6, wordBreak: 'keep-all' }}>
                 바뀌는 선생님 <b>{plan.changes.length}명</b>
                 {plan.changes.length > 0 && <>({fieldSummary(plan.changes)})</>} · 이미 같아 그대로 {plan.same}명
-                {errors > 0 && <> · 고칠 줄 {errors}개</>}
+                {errors > 0 && <> · 고칠 줄 {errors}줄</>}
               </div>
               <Issues list={plan.issues} />
               {(plan.keptBlank > 0 || blankClears) && (
                 <div style={{ marginTop: 8 }}>
-                  <Checkbox
-                    label={`빈 칸은 지우기(엑셀 값으로 통째 맞추기)${!blankClears ? ` · 빈 칸이라 예전 값이 남는 칸 ${plan.keptBlank}개` : ''}`}
-                    checked={blankClears}
-                    disabled={!!busy}
-                    onChange={(_, v) => setBlankClears(!!v)}
-                  />
-                  <div className={styles.muted} style={{ fontSize: 12, marginLeft: 28, wordBreak: 'keep-all' }}>
-                    새 학년도에 부장에서 내려온 선생님 직책처럼 비워야 할 값이 있으면 켜 주세요. 켜면 엑셀의 빈 칸이 Microsoft 365에서도 지워집니다.
+                  <div style={blankClears ? { background: 'var(--rs-warn-soft)', padding: '6px 8px', borderRadius: 6 } : undefined}>
+                    <Checkbox label="빈 칸은 지우기" checked={blankClears} disabled={!!busy} onChange={(_, v) => setBlankClears(!!v)} />
+                    <div className={styles.muted} style={{ fontSize: 12, marginLeft: 28, wordBreak: 'keep-all' }}>
+                      {blankClears
+                        ? `엑셀의 빈 칸 ${clearCount}개가 Microsoft 365에서도 지워집니다(표에서 '(비어 있음)'으로 바뀌는 줄). 하이픈( - )은 칸마다, 이 선택은 엑셀의 모든 빈 칸에 적용됩니다.`
+                        : `지금은 빈 칸이라 예전 값이 남는 칸이 ${plan.keptBlank}개입니다. 새 학년도에 부장에서 내려온 선생님 직책처럼 비워야 할 값이 있으면 켜 주세요('지금 값을 채운 양식'으로 전체를 맞출 때).`}
+                    </div>
                   </div>
                 </div>
               )}
@@ -493,7 +506,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
                             }}
                           />
                         </th>
-                        <th>선생님</th>
+                        <th style={{ width: '40%' }}>선생님</th>
                         <th>바뀌는 내용(지금 → 바꿀 값)</th>
                       </tr>
                     </thead>
@@ -543,7 +556,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginTop: 10 }}>
                   <PrimaryButton
                     text={`선생님 ${picked.length}명 계정 정보 바꾸기`}
-                    disabled={!!busy || !picked.length || !!runningOther}
+                    disabled={!!busy || !picked.length || !!runningOther || !graph.canAskScopes}
                     onClick={() => {
                       setTyped('');
                       setAsk({ kind: 'apply' });
@@ -638,6 +651,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
                             {r.items.length}명 중 {n('ok') + n('unverified')}명 바뀜
                             {n('simulated') > 0 && `, ${n('simulated')}명 테스트`}
                             {n('fail') > 0 && `, ${n('fail')}명 실패`}
+                            {r.items.some((i) => i.undo === 'skipped') && !r.rolledBackAt && ` · 되돌리기 건너뜀 ${r.items.filter((i) => i.undo === 'skipped').length}명`}
                           </span>
                         )}{' '}
                         <Link onClick={() => setOpen(open === r.at ? undefined : r.at)} aria-expanded={open === r.at}>
@@ -693,6 +707,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
           <div style={{ lineHeight: 1.55, wordBreak: 'keep-all' }}>
             <div>
               <b>선생님 {picked.length}명</b>의 Microsoft 365 계정 정보를 바꿉니다({fieldSummary(picked)}).
+              {blankClears && <b> 빈 칸을 지우는 설정이 켜져 있습니다.</b>}
               {test ? ' 테스트 주소라 내 계정만 실제로 바뀝니다.' : ' Teams·Outlook 프로필에 바로 반영되기 시작합니다.'}
             </div>
             <div>바꾸기 전 값은 기록에 남아 &apos;되돌리기&apos;로 돌릴 수 있습니다.</div>

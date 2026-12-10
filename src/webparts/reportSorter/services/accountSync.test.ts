@@ -891,7 +891,7 @@ describe('1차 검토 반영', () => {
       if (m === 'GET') return user('me', { department: '교무부' });
       throw Object.assign(new Error('Insufficient privileges'), { status: 403 });
     }) as IAcctDeps['call'];
-    await expect(ensureWriteScope(call)).rejects.toThrow('역할이 없습니다');
+    await expect(ensureWriteScope(call)).rejects.toThrow('역할이 없거나');
     expect(calls[1]).toContain('"department":"교무부"');
   });
 
@@ -942,6 +942,58 @@ describe('1차 검토 반영', () => {
   it('100. 동의 오류 판정이 너무 넓지 않다(일반 오류는 동의 안내가 아님)', () => {
     expect(consentError(new Error('administrator mailbox not found'))).not.toContain('조직을 대신하여');
     expect(consentError(new Error('interaction_in_progress'))).toContain('창이 뜨지 않았습니다');
+  });
+});
+
+describe('2차 검토 반영', () => {
+  it('101. 가운뎃점(ㆍ)·원문자·로마 숫자는 그대로 쓴다', () => {
+    const p = parse([H, ['선생a', 'a@school.kr', '교육ㆍ연구부', 'Ⅱ팀장', '', '① 교무실']]);
+    expect(p.rows[0].set).toEqual({ department: '교육ㆍ연구부', jobTitle: 'Ⅱ팀장', officeLocation: '① 교무실' });
+  });
+
+  it('102. 되돌리면 원래 글자(겹친 공백 포함) 그대로 돌아온다', async () => {
+    const t = await appliedTenant([['선생a', 'a@school.kr', '연구부']], [user('a', { department: '교무  부ㆍ기획' })]);
+    await rollbackAcctRun(t.deps(), t.history!.runs[0].at);
+    expect(t.users.a.department).toBe('교무  부ㆍ기획');
+  });
+
+  it('103. 휴대전화·개인 연락처 칸은 내선으로 쓰지 않는다', () => {
+    expect(headerField('휴대전화')).toBeUndefined();
+    expect(headerField('개인 전화')).toBeUndefined();
+    expect(headerField('사무실 전화')).toBe('businessPhones');
+    const p = parse([['메일', '부서', '휴대전화'], ['a@school.kr', '연구부', '010-1111-2222']]);
+    expect(p.fields).toEqual(['department']);
+  });
+
+  it('104. 숨긴 줄의 선생님은 엑셀에 없는 분으로 세지 않는다', () => {
+    const parsed = parseAcctSheets([{ name: ACCT_SHEET, rows: [H, ['선생a', 'a@school.kr', '연구부'], ['선생b', 'b@school.kr', '연구부']], hidden: [2] }]);
+    expect(buildAcctPlan(parsed, [user('a'), user('b')]).missing).toHaveLength(0);
+  });
+
+  it('105. 빈 칸 지우기에서 칸이 모두 빈 줄은 경고', () => {
+    const p = buildAcctPlan(parse([H, ['선생a', 'a@school.kr', '', '', '', '']]), [user('a')], { blankClears: true });
+    expect(p.changes[0].warnings.join()).toContain('모두 지워집니다');
+  });
+
+  it('106. 끝나지 않은 기록을 되돌리면 끝난 기록이 되어 잠금이 풀린다', async () => {
+    const t = new FakeTenant([user('a')]);
+    t.users.a.department = '연구부';
+    t.history = { runs: [{ at: '2026-12-10T09:50:00Z', by: '다른', byMail: 'other@school.kr', status: 'running', items: [{ userId: 'a', mail: 'a@school.kr', name: 'a', before: valuesOf(user('a')), after: { department: '연구부' } }] }] };
+    // 남이 30분 안에 시작한 기록이라 먼저 막힌다
+    await expect(rollbackAcctRun(t.deps(), '2026-12-10T09:50:00Z')).rejects.toThrow('진행 중');
+    await rollbackAcctRun(t.deps({ now: () => new Date('2026-12-10T10:30:00Z') }), '2026-12-10T09:50:00Z');
+    expect(t.history!.runs[0].status).toBe('done');
+    expect(othersRunning(t.history!.runs, 'x@school.kr', Date.parse('2026-12-10T10:31:00Z'))).toBeUndefined();
+  });
+
+  it('107. 동의 오류는 로그인 만료로 안내하지 않는다', () => {
+    expect(patchError({ status: 400, message: 'consent_required' })).not.toContain('로그인이 만료');
+    expect(consentError(new Error('user_cancelled'))).toContain('전역 관리자가 먼저');
+  });
+
+  it('108. 내선 여러 개를 지우면 모두 지워진다고 알린다', () => {
+    const p = planFor([H, ['선생a', 'a@school.kr', '', '', '-']], [user('a', { businessPhones: ['1', '2'] })]);
+    expect(p.changes[0].warnings.join()).toContain('모두 지워집니다');
   });
 });
 
