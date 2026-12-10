@@ -287,6 +287,16 @@ export class TestGuard {
     // Copilot 대화, 일정 비어 있는 시간 묻기 같은 '읽기용 POST'
     if (seg[0] === 'copilot' || /\/calendar\/getSchedule$/.test(path)) return pass;
 
+    // ---- 계정 비밀번호·관리 단위·역할(1.75.0): 테스트 주소에서는 실제로 바꾸지 않고 된 것처럼 ----
+    if (seg[0] === 'users' && seg.length === 2 && m === 'PATCH' && b.passwordProfile) {
+      addLog('skipped', `학생 비밀번호 바꾸기(${decode(seg[1])})는 하지 않음`);
+      return { kind: 'fake', value: undefined };
+    }
+    if ((seg[0] === 'directory' && seg[1] === 'administrativeUnits') || (seg[0] === 'roleManagement' && seg[1] === 'directory')) {
+      addLog('skipped', `관리 단위·역할 ${m} ${seg.slice(1, 4).join('/')}는 하지 않음`);
+      return { kind: 'fake', value: m === 'POST' ? { id: `test-${Math.random().toString(16).slice(2, 10)}` } : undefined };
+    }
+
     // ---- 채팅 ----
     if (m === 'POST' && path === '/chats') {
       addLog('redirect', '채팅방 만들기 → 나와의 채팅');
