@@ -2,9 +2,10 @@ import * as React from 'react';
 import { Checkbox, SearchBox } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IHomeroom } from '../services/classify';
-import { IGroup, ISavedGroup, ITeacher, deptTree, quickGroups, searchTeachers } from '../services/teachers';
+import { IGroup, ISavedGroup, ITeacher, deptTree, loadSavedGroups, quickGroups, searchTeachers, storeSavedGroups } from '../services/teachers';
 import { IDeptSetting } from '../services/config';
 import { ISubjectGroup } from '../services/subjects';
+import { useConfirm } from './Confirm';
 
 interface IProps {
   teachers: ITeacher[];
@@ -22,6 +23,25 @@ interface IProps {
   showSubjects?: boolean;
   /** 관리자가 정한 부서 묶음(없으면 계정의 부서) */
   deptGroups?: IDeptSetting[];
+  /** 이 화면에 '📌 묶음으로 저장' 단추가 있다(없으면 빈 묶음 안내가 채팅 보내기를 가리킨다) */
+  canSave?: boolean;
+}
+
+/**
+ * 저장한 묶음(사용자 설정 chatGroups)을 읽고 지우기. 채팅 보내기 밖의 화면(회람 확인·연수 등록)도
+ * 같은 묶음을 보고 ✕로 지울 수 있게 함께 쓴다. el(확인창)은 화면 어딘가에 넣어야 한다.
+ */
+export function useSavedGroups(myId: string): { saved: ISavedGroup[]; remove: (name: string) => Promise<void>; el: React.ReactElement } {
+  const [saved, setSaved] = React.useState<ISavedGroup[]>(() => loadSavedGroups(myId));
+  const [ask, el] = useConfirm();
+  const remove = async (name: string): Promise<void> => {
+    if (!(await ask(`저장한 묶음 '${name}'을(를) 지웁니다.`, '지우기'))) return;
+    // 다른 화면에서 그사이 바뀌었을 수 있으니 지금 값을 다시 읽어 지운다
+    const next = loadSavedGroups(myId).filter((g) => g.name !== name);
+    setSaved(next);
+    storeSavedGroups(myId, next);
+  };
+  return { saved, remove, el };
 }
 
 /** 받는 선생님 고르기: 전체·담임·부장 묶음, 저장한 묶음, 찾기, 부서별 목록 */
@@ -148,7 +168,13 @@ export function RecipientPicker(p: IProps): React.ReactElement {
   const savedList = (): React.ReactElement => {
     const list = p.saved || [];
     if (!list.length)
-      return <p className={styles.muted}>저장한 묶음이 없습니다. 선생님을 고른 뒤 오른쪽의 &lsquo;📌 묶음으로 저장&rsquo;을 누르면 여기에 생깁니다.</p>;
+      return (
+        <p className={styles.muted}>
+          {p.canSave
+            ? <>저장한 묶음이 없습니다. 선생님을 고른 뒤 오른쪽의 &lsquo;📌 묶음으로 저장&rsquo;을 누르면 여기에 생깁니다.</>
+            : <>저장한 묶음이 없습니다. 선생님께 채팅 보내기에서 선생님을 고른 뒤 &lsquo;📌 묶음으로 저장&rsquo;을 누르면 여기에서도 쓸 수 있습니다.</>}
+        </p>
+      );
     return (
       <div className={styles.deptList}>
         {list.map((g) => {

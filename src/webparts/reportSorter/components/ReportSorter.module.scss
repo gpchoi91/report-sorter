@@ -788,7 +788,7 @@
   &.tMe { opacity: .6; cursor: default; }
 }
 .tName { font-weight: 600; white-space: nowrap; }
-.tMeta { margin-left: auto; color: var(--rs-muted); font-size: 12px; text-align: right; overflow-wrap: anywhere; }
+.tMeta { margin-left: auto; color: var(--rs-muted); font-size: 12px; text-align: right; word-break: keep-all; overflow-wrap: anywhere; }
 .selChips, .fileChips { display: flex; flex-wrap: wrap; gap: 6px; max-height: 160px; overflow-y: auto; }
 .fileChips { margin-top: 6px; }
 .selChip {
@@ -2323,6 +2323,33 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 /* 1.74.0 수업·분반 조회 › 전체 재학생 정보 엑셀 받기 */
 .studentExport {
   margin: 4px 0 8px;
+}
+
+/* 1.77 새 학년도 체크리스트 */
+.yl { font-size: 14px; }
+.ylTop { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 10px 0 12px; }
+.ylProgress { flex: 1 1 260px; min-width: 200px; display: flex; flex-direction: column; gap: 4px; }
+.ylBar { height: 8px; border-radius: 999px; background: var(--rs-sub); border: 1px solid var(--rs-border); overflow: hidden; max-width: 420px; }
+.ylBar > span { display: block; height: 100%; background: var(--rs-accent); transition: width .2s; }
+.ylGroup { margin: 16px 0 6px; }
+.ylGroupSub { font-size: 13px; font-weight: 400; color: var(--rs-muted); }
+.ylItem { border: 1px solid var(--rs-border); border-radius: var(--rs-radius-sm, 8px); background: var(--rs-card); padding: 10px 12px; margin-bottom: 8px; }
+.ylDone { background: var(--rs-ok-soft); border-color: var(--rs-ok); }
+.ylSkip { background: var(--rs-sub); }
+.ylTitle { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.ylWhen { font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--rs-warn-soft); color: var(--rs-text); white-space: nowrap; }
+.ylState { font-size: 13px; color: var(--rs-text); }
+.ylBody { margin: 6px 0 0 0; display: flex; flex-direction: column; gap: 4px; line-height: 1.5; }
+.ylLabel { display: inline-block; font-size: 12px; font-weight: 600; padding: 0 6px; margin-right: 4px; border-radius: 4px; background: var(--rs-sub); color: var(--rs-text); }
+.ylCautions { margin: 2px 0; padding-left: 20px; }
+.ylMeta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 8px; }
+.ylNote { white-space: pre-wrap; background: var(--rs-sub); border-radius: 6px; padding: 4px 8px; margin-top: 6px; }
+.ylNoteEdit { max-width: 560px; margin-top: 6px; }
+.ylOk { color: var(--rs-ok); font-weight: 600; }
+.ylWarn { color: var(--rs-warn); font-weight: 600; }
+@media (max-width: 560px) {
+  .ylItem { padding: 8px; }
+  .ylMeta :global(.ms-Button) { min-height: 40px; }
 }
 
 /* 1.75.0 우리 반 › 계정 비밀번호: 학생 고르기 칸(이름이 잘리지 않게 넉넉한 칸) */

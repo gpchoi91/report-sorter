@@ -15,7 +15,7 @@ import styles from './ReportSorter.module.scss';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, isAdmin } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { shortName } from '../services/classify';
-import { ITeacher, loadSavedGroups, loadTeacherList, teacherSource } from '../services/teachers';
+import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
 import { featureLink } from '../services/enrollment';
 import { isoDate } from '../services/dates';
 import { audit } from '../services/audit';
@@ -44,7 +44,8 @@ import {
   TITLE_MAX,
   linkedState
 } from '../services/circular';
-import { RecipientPicker } from './RecipientPicker';
+import { RecipientPicker, useSavedGroups } from './RecipientPicker';
+import { useSubjects } from './useSubjects';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
 import { useConfirm } from './Confirm';
 
@@ -773,7 +774,8 @@ function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }
   const [sent, setSent] = React.useState<{ c: ICircular; ok: number; failed: ICircularPerson[] } | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
   const [ask, askEl] = useConfirm();
-  const saved = React.useMemo(() => loadSavedGroups(myId), [myId]);
+  const groups = useSavedGroups(myId);
+  const subjects = useSubjects(ctx.graph, ctx.config, ctx.data, ctx.teachers);
 
   if (!ctx.teachers) return <Spinner size={SpinnerSize.large} label="선생님 목록을 불러오는 중..." />;
   if (!ctx.teachers.length)
@@ -897,6 +899,7 @@ function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }
   return (
     <div className={styles.chatSplit}>
       {askEl}
+      {groups.el}
       <RecipientPicker
         teachers={ctx.teachers}
         homerooms={data.homerooms}
@@ -904,7 +907,10 @@ function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }
         selected={selected}
         onChange={setSelected}
         busy={phase !== 'edit'}
-        saved={saved}
+        saved={groups.saved}
+        onRemoveSaved={groups.remove}
+        showSubjects
+        subjects={subjects}
         deptGroups={data.settings.deptGroups}
         title={
           <>
