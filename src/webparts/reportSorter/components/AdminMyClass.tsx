@@ -1,14 +1,11 @@
 import * as React from 'react';
-import { MessageBar, MessageBarType, PrimaryButton } from '@fluentui/react';
+import { PrimaryButton } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData, IAppSettings } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { currentSchoolYear } from '../services/classify';
-import { audit } from '../services/audit';
-import { useConfirm } from './Confirm';
 import { rosterYearOf } from '../services/myClass';
 import { historyOf } from '../services/newYearApply';
-import { unrestrictDetails } from '../services/myClassStore';
 import { Segment } from './LookupView';
 import { loadSchedule } from '../services/scheduleSource';
 import { AdminPasswordAu } from './AdminPasswordAu';
@@ -27,35 +24,9 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
   // 기본값은 담임 화면과 같은 '명단 학년도'(2월에 새 학년도로 미리 바꿨으면 새 학년도)
   const [year, setYear] = React.useState(() => rosterYearOf(historyOf(data.settings), nowYear).year);
   const past = year < nowYear;
-  const [ask, askEl] = useConfirm();
-  const [busy, setBusy] = React.useState<string | undefined>();
   /** 학생 몇 명만 올리기가 저장하는 중(학년도를 바꾸지 못하게) */
   const [midBusy, setMidBusy] = React.useState(false);
-  const [msg, setMsg] = React.useState<{ type: MessageBarType; text: string } | undefined>();
   const rosterYear = rosterYearOf(historyOf(data.settings), nowYear).year;
-  /** 1.65~1.69에 걸어 둔 반별 권한(관리자·담임만)을 풀어 앱 설정 폴더 권한을 따르게 */
-  const runUnrestrict = async (): Promise<void> => {
-    if (!(await ask(`${year}학년도 학생 정보 폴더에 예전에 걸어 둔 반별 권한을 풉니다.\n• 앱 설정 폴더와 같은 권한이 되어 선생님들이 볼 수 있습니다.\n• 막혀 있던 것이 없으면 아무것도 바꾸지 않습니다.`, '권한 풀기'))) return;
-    setBusy('권한을 푸는 중...');
-    setMsg(undefined);
-    try {
-      const r = await unrestrictDetails(graph, data.settingsLoc, year);
-      audit('admin', '우리 반 학생 정보 권한 풀기', r.reset);
-      setMsg({
-        type: MessageBarType.success,
-        text: !r.folder ? `${year}학년도 학생 정보 폴더가 아직 없습니다.` : r.reset ? `폴더·파일 ${r.reset}개의 반별 권한을 풀었습니다.` : '막혀 있던 폴더·파일이 없습니다.'
-      });
-    } catch (e) {
-      const t = friendlyError(e);
-      const st = (e as { status?: number }).status;
-      setMsg({
-        type: MessageBarType.error,
-        text: st === 401 || st === 403 ? `${t} 권한을 바꾸려면 사이트(팀) 소유자 계정과 SharePoint 위임 권한 AllSites.FullControl이 필요합니다.` : t
-      });
-    } finally {
-      setBusy(undefined);
-    }
-  };
 
   // ---- 우리 반이 쓰는 자료 한눈에(1.73.0 사용자: 학생 정보 말고 선택 과목 수강 등 필요한 자료도 학기 중에 다시 올릴 수 있게)
   const [sched, setSched] = React.useState<{ teachers: number; classes: number } | string | undefined>();
@@ -112,8 +83,7 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
 
   return (
     <div>
-      {askEl}
-      <fieldset disabled={!!busy || midBusy} className={styles.filterRow} style={{ alignItems: 'center', border: 0, padding: 0, margin: 0 }}>
+      <fieldset disabled={midBusy} className={styles.filterRow} style={{ alignItems: 'center', border: 0, padding: 0, margin: 0 }}>
         <span className={styles.muted}>학년도:</span>
         <Segment
           items={[
@@ -122,10 +92,7 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
             { key: nowYear - 1, text: `${nowYear - 1}학년도(지난 학년도)` }
           ]}
           value={year}
-          onChange={(v) => {
-            setYear(v);
-            setMsg(undefined);
-          }}
+          onChange={(v) => setYear(v)}
         />
       </fieldset>
       <h3 className={styles.sectionTitle}>👤 학생 몇 명만 올리기(학생 정보·수강·동아리)</h3>
@@ -161,24 +128,13 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
       </div>
       {props.onGoSwap && (
         <div className={styles.row} style={{ marginTop: 8 }}>
-          <PrimaryButton text={`📚 ${year}학년도 수업·시간표·명단 바꾸러 가기`} disabled={!!busy || past} onClick={() => props.onGoSwap!(year)} />
+          <PrimaryButton text={`📚 ${year}학년도 수업·시간표·명단 바꾸러 가기`} disabled={past} onClick={() => props.onGoSwap!(year)} />
         </div>
       )}
       <p className={styles.muted}>
         {past ? '지난 학년도 자료는 바꾸지 않습니다. ' : ''}빈 양식(이동반 편성·학생편성현황·시간표·담임·학생 명단)은 바꾸기 화면의 &apos;📥 빈 양식 받기&apos;에 있습니다. 반 학생 목록(전입·전출)은 학적변동 엑셀에 적으면 우리 반에 자동으로 반영되고, 그 학생의 생년월일·수강·동아리는 위에서 그 학생만 올립니다.
       </p>
 
-      <div className={styles.filterRow} style={{ marginTop: 16 }}>
-        <button type="button" className={styles.folderBtn} disabled={!!busy} onClick={() => runUnrestrict()}>
-          🔓 예전 반별 권한 풀기
-        </button>
-      </div>
-      <p className={styles.muted}>예전 방식으로 올린 반 학생 정보 파일이 담임·관리자만 보게 막혀 있으면, 다른 선생님도 볼 수 있게 열어 줍니다. 한 번만 누르면 됩니다.</p>
-      {msg && (
-        <MessageBar messageBarType={msg.type} isMultiline onDismiss={() => setMsg(undefined)}>
-          {msg.text}
-        </MessageBar>
-      )}
       <h3 className={styles.sectionTitle} style={{ marginTop: 24 }}>
         🔑 담임 비밀번호 권한
       </h3>

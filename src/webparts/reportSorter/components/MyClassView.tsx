@@ -576,7 +576,7 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
       )}
       {detail.state === 'denied' && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-          우리 반 학생 정보 파일을 열 권한이 없습니다. 관리자에게 &apos;예전 반별 권한 풀기&apos;(관리 › 새 학년도·학생 자료)를 부탁해 주세요.
+          우리 반 학생 정보 파일을 열 권한이 없습니다. 관리자에게 앱 설정 폴더 › 우리 반 › 학생 정보 폴더의 권한 확인을 부탁해 주세요.
         </MessageBar>
       )}
       {detail.state === 'ok' && detail.warnings.length > 0 && (
