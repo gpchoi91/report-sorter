@@ -177,7 +177,6 @@ export function SendChatView(props: IProps): React.ReactElement {
       show={show}
       icons={{ bulk: 'Group', direct: 'Chat', circular: 'Megaphone', poll: 'PollResults' }}
       headersOnly
-      wrap
     />
   );
 
