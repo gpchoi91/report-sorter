@@ -469,7 +469,7 @@ export function checkCourses(
     const issues: INyIssue[] = [];
     if (!tt.courses.length) issues.push({ level: 'error', kind: 'course', text: '이동반 편성에서 수업을 하나도 읽지 못했습니다.' });
     if (!sheetRecords(enrollRows, 'enroll').length)
-      issues.push({ level: 'error', kind: 'enroll', text: '학생편성현황에 학생 줄이 하나도 없습니다. 빈 양식을 그대로 올리지 않았는지 확인해 주세요.' });
+      issues.push({ level: 'warn', kind: 'enroll', text: '학생편성현황에 학생 줄이 하나도 없습니다. 바꾸면 학생편성현황 시트가 비워집니다. 일부러 비우는 것이 아니면 빈 양식을 그대로 올리지 않았는지 확인해 주세요.' });
     if (tt.unmatchedRows) issues.push({ level: 'warn', kind: 'enroll', text: `학생편성현황에 이동반 편성에 없는 수업 줄이 ${tt.unmatchedRows}개 있습니다(강의실·과목 이름을 확인).` });
     const ids: { [k: string]: true } = {};
     students.forEach((s) => (ids[studentId(s.grade, s.cls, s.num)] = true));
@@ -494,7 +494,8 @@ export function checkSchedule(sheets: { name: string; rows: string[][] }[] | und
     const t = s.teacher ? s.teacher.rows.length : 0;
     const c = s.cls ? s.cls.rows.length : 0;
     // 빈 양식을 그대로 올리면 시간표가 통째로 비워진다(확인자·점검자 1회차)
-    if (!t && !c) return { issues: [{ level: 'error', kind: 'schedule', text: '시간표 파일에 선생님·학급 줄이 하나도 없습니다. 빈 양식을 그대로 올리지 않았는지 확인해 주세요.' }], teachers: 0, classes: 0 };
+    // 일부러 지난 시간표를 비우는 경우도 있어 막지 않고 경고(확인자 2회차)
+    if (!t && !c) return { issues: [{ level: 'warn', kind: 'schedule', text: '시간표 파일에 선생님·학급 줄이 하나도 없습니다. 바꾸면 시간표가 비워집니다. 일부러 비우는 것이 아니면 빈 양식을 그대로 올리지 않았는지 확인해 주세요.' }], teachers: 0, classes: 0 };
     if (s.teacher && !t) issues.push({ level: 'warn', kind: 'schedule', text: "'교사' 시트에 선생님 줄이 없습니다(빈 선생님 찾기·수업 변경 안내가 안 됩니다)." });
     if (s.cls && !c) issues.push({ level: 'warn', kind: 'schedule', text: "'학급' 시트에 반 줄이 없습니다." });
     return { issues, teachers: s.teacher ? s.teacher.rows.length : 0, classes: s.cls ? s.cls.rows.length : 0 };
@@ -612,7 +613,8 @@ export function rowsForSheet(target: string[], records: INyRecord[]): INyRows {
         return String(k);
       }
       const v = r.raw[c.n];
-      if (v !== undefined) {
+      // 빈 값은 '쓴 열'로 세지 않는다(모든 줄이 빈 열은 '비워집니다'로 알림, 확인자 2회차)
+      if (v !== undefined && v !== '') {
         c.used = true;
         return v;
       }

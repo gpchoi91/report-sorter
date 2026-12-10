@@ -421,7 +421,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
     if (plan.sheets.length && target) p.roster = { ref: target.ref, sheets: plan.sheets.map(({ kind, sheet, header, rows, labels }) => ({ kind, sheet, header, rows, labels })), expect };
     if (model.scheduleFile && target && target.scheduleRef) {
       const keep = model.gridSheets;
-      const buf = model.dropSheets.length ? await keepSheets(model.scheduleFile.buf, (n) => keep.indexOf(n) >= 0) : model.scheduleFile.buf;
+      const buf = model.scheduleFile.sheets.length !== keep.length ? await keepSheets(model.scheduleFile.buf, (n) => keep.indexOf(n) >= 0) : model.scheduleFile.buf;
       p.schedule = { ref: target.scheduleRef, buf, expect: { teachers: model.sc.teachers || 0, classes: model.sc.classes || 0 } };
     }
     if (model.cl && model.cl.list.length) p.clubs = clubRows(model.cl.list);
@@ -455,12 +455,22 @@ export function NewYearTab(props: IProps): React.ReactElement {
         if (rows && h >= 0) header = rows[h];
         else fallback = true;
       }
+      const semester = defaultSemester(year);
       const name = templateFileName(kind, year);
-      const buf = await buildTemplate(kind, year, header, defaultSemester(year));
+      const buf = await buildTemplate(kind, year, header, semester);
       saveBlob(new Blob([buf], { type: XLSX_TYPE }), name);
       setTplMsg(
-        `'${name}'을(를) 내려받았습니다. 내려받기 폴더를 확인해 주세요.` +
-          (fallback ? ' 지금 명단 엑셀의 같은 시트를 찾지 못해 기본 머리글로 만들었습니다. 지금 시트에만 있는 열은 올릴 때 비워질 수 있습니다.' : '')
+        [
+          `내려받기 폴더에 '${name}' 파일이 생겼습니다.`,
+          kind === 'course' ? `학기 칸은 ${semester}학기로 적어 두었습니다. 다르면 파일 맨 윗줄에서 고쳐 주세요.` : '',
+          fallback
+            ? headerLoading
+              ? '지금 명단 엑셀을 아직 읽는 중이라 기본 머리글로 만들었습니다. 지금 시트에만 있는 열은 올릴 때 비워질 수 있습니다.'
+              : '지금 명단 엑셀에서 같은 시트를 찾지 못해 기본 머리글로 만들었습니다. 지금 시트에만 있는 열은 올릴 때 비워질 수 있습니다.'
+            : ''
+        ]
+          .filter((x) => x)
+          .join(' ')
       );
     } catch (e) {
       setTplErr(`양식을 만들지 못했습니다. ${friendlyError(e)}`);
@@ -722,20 +732,19 @@ export function NewYearTab(props: IProps): React.ReactElement {
           <DefaultButton
             key={k}
             text={NY_LABEL[k]}
-            disabled={!!tplBusy || (headerLoading && !!TPL_SHEET[k])}
+            disabled={!!tplBusy}
             onClick={() => downloadTemplate(k).catch(() => undefined)}
             ariaLabel={`${NY_LABEL[k]} 빈 양식 내려받기`}
             styles={{ root: { minWidth: 0, padding: '0 10px', height: 28 }, label: { whiteSpace: 'nowrap', fontWeight: 400 } }}
           />
         ))}
         {tplBusy && <Spinner size={SpinnerSize.xSmall} label="만드는 중…" labelPosition="right" />}
-        {!tplBusy && headerLoading && <Spinner size={SpinnerSize.xSmall} label="지금 명단 엑셀 머리글 읽는 중…" labelPosition="right" />}
       </div>
       <div className={styles.muted} style={{ marginTop: 4 }}>
-        직접 만들어 올릴 때 쓰는 빈 엑셀입니다. 지금 명단 엑셀과 같은 머리글로 만들어지고, 적는 방법은 파일 안 '작성 방법' 시트에 있습니다.
+        직접 만들어 올릴 때 쓰는 빈 엑셀입니다. 담임·학생·수업 양식은 지금 명단 엑셀의 열 순서를 따르고, 적는 방법은 파일 안 '작성 방법' 시트에 있습니다.
       </div>
       {tplMsg && (
-        <MessageBar messageBarType={MessageBarType.success} isMultiline onDismiss={() => setTplMsg(undefined)} styles={{ root: { marginTop: 6 } }}>
+        <MessageBar messageBarType={MessageBarType.success} isMultiline onDismiss={() => setTplMsg(undefined)} styles={{ root: { marginTop: 6 }, text: { wordBreak: 'keep-all' } }}>
           {tplMsg}
         </MessageBar>
       )}

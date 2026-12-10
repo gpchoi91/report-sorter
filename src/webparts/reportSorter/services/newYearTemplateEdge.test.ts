@@ -304,9 +304,10 @@ describe('빈 양식: 채울 때 흔한 실수를 검사가 잡는다', () => {
 });
 
 describe('빈 양식 1회차 검토 반영', () => {
-  it('빈 시간표 양식을 그대로 올리면 오류(시간표가 비워지지 않게)', async () => {
+  it('빈 시간표 양식을 그대로 올리면 비워진다는 경고(일부러 비우는 경우가 있어 막지는 않음)', async () => {
     const r = checkSchedule(await readBack(await buildTemplate('schedule', 2027)));
-    expect(hasErrors(r.issues)).toBe(true);
+    expect(hasErrors(r.issues)).toBe(false);
+    expect(r.issues.some((i) => /비워집니다/.test(i.text))).toBe(true);
   });
 
   it('시간표 교사 시트만 채우면 학급 0줄 경고', async () => {
@@ -316,22 +317,22 @@ describe('빈 양식 1회차 검토 반영', () => {
     expect(r.issues.some((i) => /학급/.test(i.text))).toBe(true);
   });
 
-  it('이동반 편성만 채우고 빈 학생편성현황을 올리면 오류', async () => {
+  it('이동반 편성만 채우고 빈 학생편성현황을 올리면 비워진다는 경고', async () => {
     const co = (await readBack(await fill(await buildTemplate('course', 2027), [['2', 'A', '국어1', '국어', '209', '김가']])))[0].rows;
     const en = (await readBack(await buildTemplate('enroll', 2027)))[0].rows;
-    expect(hasErrors(checkCourses(co, en, []).issues)).toBe(true);
+    expect(checkCourses(co, en, []).issues.some((i) => i.kind === 'enroll' && /비워집니다/.test(i.text))).toBe(true);
   });
 
   it('담임 양식: 지금 명단의 부담임·교실 열을 뒤에 붙인다', () => {
-    expect(mergeHeader('homeroom', ['학년', '반', '담임교사', '부담임', '교실', '이메일'])).toEqual(['학년', '반', '담임', '담임 이메일', '부담임', '교실']);
+    expect(mergeHeader('homeroom', ['학년', '반', '담임교사', '부담임', '교실', '이메일'])).toEqual(['학년', '반', '담임교사', '부담임', '교실', '담임 이메일']);
   });
 
   it('학생 양식: 지금 명단의 개인정보 열은 붙이지 않는다', () => {
     const h = mergeHeader('student', ['학년', '반', '번호', '성명', '계정', '주소', '성별', '보호자 연락처']);
-    expect(h).toContain('성별');
+    expect(h).not.toContain('성별');
     expect(h).not.toContain('주소');
     expect(h).not.toContain('보호자 연락처');
-    expect(h).not.toContain('성명');
+    expect(h.slice(0, 5)).toEqual(['학년', '반', '번호', '성명', '계정']);
   });
 
   it('지금 머리글이 없으면 기본 머리글', () => {
@@ -344,7 +345,7 @@ describe('빈 양식 1회차 검토 반영', () => {
   });
 
   it('붙인 열의 값이 명단 엑셀로 그대로 옮겨진다', async () => {
-    const buf = await fill(await buildTemplate('homeroom', 2027, ['학년', '반', '담임', '교실']), [['1', '1', '김가', 'k@s.kr', '201']]);
+    const buf = await fill(await buildTemplate('homeroom', 2027, ['학년', '반', '담임', '교실']), [['1', '1', '김가', '201', 'k@s.kr']]);
     const r = readHomerooms((await readBack(buf))[0].rows);
     const out = rowsForSheet(['학년', '반', '담임', '교실'], r.list.map((h) => ({ known: { grade: h.grade, cls: h.cls, teacher: h.teacherName }, raw: h.raw || {} })));
     expect(out.rows[0]).toEqual(['1', '1', '김가', '201']);
@@ -354,7 +355,8 @@ describe('빈 양식 1회차 검토 반영', () => {
     [2027, new Date(2027, 7, 20), 2],
     [2027, new Date(2027, 2, 2), 1],
     [2028, new Date(2027, 11, 10), 1],
-    [2027, new Date(2027, 6, 1), 2]
+    [2027, new Date(2027, 6, 1), 2],
+    [2027, new Date(2028, 0, 15), 2]
   ])('학기 기본값(%s학년도, %s) = %s', (y, d, want) => {
     expect(defaultSemester(y as number, d as Date)).toBe(want);
   });
@@ -391,5 +393,52 @@ describe('빈 양식 1회차 검토 반영', () => {
   it('학생 양식 안내에 파일 지우기·메신저 금지가 있다', async () => {
     const help = (await readBack(await buildTemplate('student', 2027))).find((x) => x.name === HELP_SHEET)!;
     expect(help.rows.map((r) => r[0]).join(' ')).toMatch(/파일을 지우고/);
+  });
+});
+
+describe('빈 양식 2회차 검토 반영', () => {
+  it('학생 양식: 지금 열 순서를 따르고 없는 열만 뒤에 붙인다(복사해 붙여도 맞게)', () => {
+    expect(mergeHeader('student', ['학년', '반', '번호', '이름', '계정', '학번', '비고'])).toEqual([
+      '학년', '반', '번호', '이름', '계정', '학번', '비고', '생년월일', '학생 전화', '보호자 전화'
+    ]);
+  });
+
+  it('학생 양식: 지금 순서대로 채우면 학번·비고가 생년월일·전화로 읽히지 않는다', async () => {
+    const h = mergeHeader('student', ['학년', '반', '번호', '이름', '계정', '학번', '비고']);
+    const buf = await fill(await buildTemplate('student', 2027, h), [['1', '1', '1', '가', 'a@s.kr', '10101', '체육 면제']]);
+    const st = readStudents((await readBack(buf))[0].rows).list[0];
+    expect(st.birth || '').toBe('');
+    expect(st.phone || '').toBe('');
+  });
+
+  it('담임 양식: 지금 순서(담임·부담임·교실·담임 이메일)를 그대로 쓴다', () => {
+    expect(mergeHeader('homeroom', ['학년', '반', '담임', '부담임', '교실', '담임 이메일'])).toEqual(['학년', '반', '담임', '부담임', '교실', '담임 이메일']);
+  });
+
+  it.each([
+    ['동아리 열이 있는 학생 시트', 'student', ['학년', '반', '번호', '이름', '계정', '동아리']],
+    ['개설강의실 열이 있는 학생 시트', 'student', ['학년', '반', '번호', '이름', '계정', '개설강의실']],
+    ['이름 열이 있는 담임 시트', 'homeroom', ['학년', '반', '담임', '이름', '담임 이메일']],
+    ['성명 열이 있는 담임 시트', 'homeroom', ['학년', '반', '성명', '담임']]
+  ] as [string, 'homeroom' | 'student', string[]][])('%s도 그 종류로 알아보는 양식이 된다', (_t, k, cur) => {
+    expect(detectKind([mergeHeader(k, cur)])).toBe(k);
+  });
+
+  it.each(['학생폰', '부모폰', 'HP', '모(HP)', 'phone', 'birth', '보호자명', '보호자 이메일', '우편번호', '거주지', '성별', '알레르기', '종교', '다문화', '기초수급', '성적', '특이사항'])(
+    "학생 양식에 '%s' 열은 옮기지 않는다",
+    (h) => {
+      expect(mergeHeader('student', ['학년', '반', '번호', '이름', '계정', h])).not.toContain(h);
+    }
+  );
+
+  it('수업 양식도 지금 머리글의 개인정보 열은 뺀다', () => {
+    const r = templateSheets('enroll', 2027, ['학년도', '학기', '학년', '반', '번호', '성명', '연락처', '개설강의실'])[0].rows[0];
+    expect(r).not.toContain('연락처');
+    expect(r).toContain('개설강의실');
+  });
+
+  it('덧붙인 열을 모두 비워 올리면 비워진다고 알린다', () => {
+    const out = rowsForSheet(['학년', '반', '담임', '교실'], [{ known: { grade: 1, cls: 1, teacher: '김가' }, raw: { 교실: '' } }]);
+    expect(out.blank).toEqual(['교실']);
   });
 });
