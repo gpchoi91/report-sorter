@@ -921,6 +921,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             nameDefaults={FEATURE_TITLES}
             defaultOrder={FEATURES.filter((f) => f.key !== 'admin').map((f) => f.key)}
             onOpen={(key) => adminCanOpen(key) && choose(key as Role)}
+            canOpen={canUse}
+            onOpenFeature={(key) => canUse(key) && choose(key as Role)}
             onSettings={(settings) => setData((d) => (d ? { ...d, settings } : d))}
           />
         )}

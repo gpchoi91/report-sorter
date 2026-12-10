@@ -115,6 +115,20 @@ const SETTINGS = {
   academicSync: { mailbox: 'calendar@school.kr', calendarName: '일정' }
 };
 
+/** 새 학년도 체크리스트 미리보기: 기록 파일을 메모리에 저장했다 돌려준다 */
+const MEMORY: { [name: string]: string } = {};
+function memoryFile(u: string, method: string, raw: unknown): Response | undefined {
+  const m = /(새 학년도 체크리스트[^:/]*\.json):\/content/.exec(u);
+  if (!m) return undefined;
+  if (method === 'PUT') {
+    MEMORY[m[1]] =
+      typeof raw === 'string' ? raw : raw instanceof ArrayBuffer ? new TextDecoder().decode(raw) : ArrayBuffer.isView(raw) ? new TextDecoder().decode(raw as Uint8Array) : '';
+    return json({ id: m[1], name: m[1] });
+  }
+  if (MEMORY[m[1]] === undefined) return json({ error: { code: 'itemNotFound', message: 'not found' } }, 404);
+  return new Response(MEMORY[m[1]], { status: 200, headers: { 'Content-Type': 'application/octet-stream' } });
+}
+
 /** 학사력 일정 넣기 미리보기: 학사력 계정의 지금 일정 몇 개 */
 function calendarRoute(u: string, method: string): Response | undefined {
   if (/\/calendars\?/.test(u) && method === 'GET') return json({ value: [{ id: 'cal1', name: '일정', isDefaultCalendar: true, canEdit: true }, { id: 'cal2', name: '생일', canEdit: false }] });
@@ -285,6 +299,8 @@ export async function route(url: string, method: string, roster: ArrayBuffer, q:
   if (q.get('log')) console.log('URL ' + u);
   await new Promise((r) => setTimeout(r, 30));
   if (q.get('fail') === 'all') return json({ error: { code: 'accessDenied', message: 'Access denied' } }, 403);
+  const memo = memoryFile(u, method, rawBody);
+  if (memo) return memo;
   const body = typeof rawBody === 'string' ? JSON.parse(rawBody) : undefined;
   const wbr = await workbook(u, method, roster, body);
   if (wbr) return wbr;

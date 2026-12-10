@@ -35,3 +35,8 @@ SharePoint `문서/17. 학생보고서/{학년도}/{학년반(담임)}/{활동�
 - **운영 배포**: GitHub › Actions › `운영 배포 / 되돌리기` › Run workflow(버전 칸 비움) → 지금 main을 운영에 올림(기록: `deploy/production-history`).
 - **되돌리기**: 같은 워크플로에 예전 버전(예: `v1.57.1`)을 넣어 실행.
 - 테스트용 Teams 앱 매니페스트: `teams/test-app/manifest.json`
+
+## 새 학년도 체크리스트·관리자 인수인계 문서 (1.77.0~)
+- 관리 › 새 학년도 체크리스트 화면과 '인수인계 문서 받기(Word)'는 `services/yearChecklist.ts`의 `YEAR_STEPS` 한 곳에서 만들어집니다.
+- **관리자가 다음 관리자에게 알려야 하는 기능(새 학년도에 할 일, 새 권한, 새 관리 탭·갈래)을 더하거나 바꾸면 `YEAR_STEPS`(권한이면 `EXTRA_SCOPES`)도 함께 고칩니다.**
+  `services/yearChecklist.test.ts`가 관리 탭·새 학년도 갈래·다른 기능의 관리자 전용 탭·코드의 Graph 권한이 목록에 빠지면 실패합니다.
