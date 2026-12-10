@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Checkbox, DefaultButton, Dialog, DialogFooter, DialogType, Dropdown, Link, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, IPerson, adminList, classChangeManagers, enrollManagers, saveSettingsAs, settingsUnavailable } from '../services/config';
+import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, IPerson, adminList, classChangeManagers, enrollManagers, peekSettings, saveSettingsAs, settingsUnavailable } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { shortName } from '../services/classify';
 import { keepSheets, loadWorkbook, sheetToRows } from '../services/excelSplit';
@@ -45,9 +45,18 @@ import {
   studentRecords,
   targetHeader
 } from '../services/newYear';
-import { INyFileRef, INyHistory, INyPlan, INyResult, INySheetPlan, NySheetKind, applyPlan, changedSince, downloadRef, fileRef, historyOf, rollback, rollbackTarget, testBlocked, withHistory } from '../services/newYearApply';
+import { INyFileRef, INyHistory, INyPlan, INyResult, INySheetPlan, NySheetKind, applyPlan, carryFrom, changedSince, downloadRef, fileRef, historyOf, rollback, rollbackTarget, testBlocked, withHistory } from '../services/newYearApply';
 
 /** 같은 때(at) 기록은 바꿔 넣고, 없으면 맨 앞에 */
+/** 다른 관리자가 30분 안에 시작해 아직 '바꾸는 중'인 기록(그동안 바꾸기·되돌리기를 막는다) */
+function othersRunning(list: INyHistory[], me: string, now: number = Date.now()): INyHistory | undefined {
+  const h = list[0];
+  if (!h || h.status !== 'running' || h.rolledBackAt || h.by === me) return undefined;
+  return now - Date.parse(h.at) < 30 * 60 * 1000 ? h : undefined;
+}
+const runningText = (h: INyHistory): string =>
+  `${h.by} 선생님이 ${isoDate(new Date(h.at))} ${new Date(h.at).toTimeString().slice(0, 5)}에 시작한 바꾸기가 아직 진행 중일 수 있습니다. 30분이 지나도 그대로면 끝나지 않은 것으로 보고 다시 할 수 있습니다.`;
+
 function upsert(list: INyHistory[], h: INyHistory): INyHistory[] {
   return [h].concat(list.filter((x) => x.at !== h.at));
 }
@@ -109,6 +118,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
   const [dragOver, setDragOver] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
   const busyRef = React.useRef<HTMLDivElement>(null);
+  const runLock = React.useRef(false);
   const resultRef = React.useRef<HTMLDivElement>(null);
 
   // 지금 명단 엑셀(바꿀 대상)을 읽는다
@@ -304,6 +314,12 @@ export function NewYearTab(props: IProps): React.ReactElement {
           if (v !== undefined) labels.push({ label: l, value: String(v) });
         }
       }
+      if (labels && labels.length < 2)
+        issues.push({
+          level: 'warn',
+          kind: 'course',
+          text: `올린 이동반 편성에서 ${['학년도', '학기'].filter((l) => !labels!.some((x) => x.label === l)).join('·')} 칸을 찾지 못해, 명단 엑셀 '${w.sheet}' 시트의 그 칸은 지금 값 그대로 둡니다. 수업 조회 화면 제목이 지난 학기로 보일 수 있으니 엑셀에서 직접 고쳐 주세요.`
+        });
       sheets.push({ kind: w.kind, sheet: w.sheet, header, rows: r.rows, before, blank: r.blank, pii: r.pii, labels });
       if (r.blank.length)
         issues.push({ level: 'warn', kind: w.kind, text: `'${w.sheet}' 시트의 ${r.blank.map((b) => `'${b}'`).join(', ')} 열은 올린 파일에 같은 이름 열이 없어 비워집니다.` });
@@ -371,12 +387,13 @@ export function NewYearTab(props: IProps): React.ReactElement {
   const hasWork = plan.sheets.length > 0 || !!model.scheduleFile || !!(model.cl && model.cl.list.length) || (!!details && !!writer);
   const history = historyOf(data.settings);
   const last = rollbackTarget(history);
-  const interrupted = history[0] && history[0].status === 'running' ? history[0] : undefined;
-  // 30분 안에 시작한 '바꾸는 중' 기록은 다른 관리자가 지금 바꾸는 중일 수 있다
-  const runningNow = !!interrupted && Date.now() - Date.parse(interrupted.at) < 30 * 60 * 1000;
+  const me0 = shortName(data.me.displayName);
+  const interrupted =
+    history[0] && history[0].status === 'running' && !history[0].rolledBackAt && !history[0].backups.every((b) => b.rolledBackAt) ? history[0] : undefined;
+  const runningOther = othersRunning(history, me0);
   const testWhy = target ? testBlocked([plan.sheets.length ? target.ref : undefined, model.scheduleFile ? target.scheduleRef : undefined]) : undefined;
   const settingsWhy = settingsUnavailable() ? '앱 설정 파일을 읽지 못한 상태라 바꾸기 기록을 남길 수 없습니다. 앱을 새로 고친 뒤 다시 해 주세요.' : undefined;
-  const runningWhy = runningNow && interrupted ? `${interrupted.by} 선생님이 ${isoDate(new Date(interrupted.at))} ${new Date(interrupted.at).toTimeString().slice(0, 5)}에 시작한 바꾸기가 아직 진행 중일 수 있습니다. 30분이 지나도 그대로면 끝나지 않은 것으로 보고 다시 할 수 있습니다.` : undefined;
+  const runningWhy = runningOther ? runningText(runningOther) : undefined;
   const canApply = hasWork && !errors.length && !!target && !busy && !testWhy && !settingsWhy && !runningWhy;
   const [since, setSince] = React.useState<{ name: string; when?: string; by?: string }[] | undefined>();
   const openRollback = (): void => {
@@ -399,16 +416,30 @@ export function NewYearTab(props: IProps): React.ReactElement {
   };
 
   const run = async (): Promise<void> => {
+    // Enter를 여러 번 눌러도 한 번만
+    if (runLock.current) return;
+    runLock.current = true;
     setAsk(undefined);
     setTyped('');
     setResult(undefined);
     setRbMsg(undefined);
     setBusy('바꾸는 중…');
     const me = shortName(data.me.displayName);
-    // 저장할 때마다 최신 설정을 이어서 쓴다(중간 기록 → 끝 기록)
-    const cur = { s: data.settings };
+    // 시작 직전에 설정을 새로 읽어 다른 관리자가 바꾸는 중인지 보고, 그 최신 기록 위에 이어서 쓴다
+    const fresh = await peekSettings(graph, data.settingsLoc);
+    const cur = { s: fresh || data.settings };
+    const other = othersRunning(historyOf(cur.s), me);
+    if (other) {
+      setResult({ ok: false, done: [], warnings: [], error: runningText(other) });
+      setBusy(undefined);
+      // eslint-disable-next-line require-atomic-updates
+      runLock.current = false;
+      return;
+    }
+    const carry = carryFrom(historyOf(cur.s));
     const saveH = async (h: INyHistory, extra?: (x: IAppSettings) => IAppSettings): Promise<void> => {
-      let next = withHistory(cur.s, upsert(historyOf(cur.s), h));
+      const base = historyOf(cur.s).filter((x) => !h.carriedAt || x.at !== h.carriedAt);
+      let next = withHistory(cur.s, upsert(base, h));
       if (extra) next = extra(next);
       const saved = await saveSettingsAs(graph, data, next, 'newYear', me);
       // 저장은 차례로 한 번씩만 한다(중간 기록 → 끝 기록)
@@ -417,7 +448,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
       props.onSettings(saved);
     };
     try {
-      const r = await applyPlan(graph, config, data, await buildPlan(), me, (t) => setBusy(t), (h) => saveH(h), interrupted);
+      const r = await applyPlan(graph, config, data, await buildPlan(), me, (t) => setBusy(t), (h) => saveH(h), carry);
       if (r.history) {
         const h = r.history;
         // 끝 기록은 꼭 남긴다(못 남기면 다음에 '끝나지 않음'으로 보임): 세 번까지
@@ -456,6 +487,8 @@ export function NewYearTab(props: IProps): React.ReactElement {
       setResult({ ok: false, done: [], warnings: [], error: friendlyError(e) });
     } finally {
       setBusy(undefined);
+      // eslint-disable-next-line require-atomic-updates
+      runLock.current = false;
     }
   };
 
@@ -464,14 +497,22 @@ export function NewYearTab(props: IProps): React.ReactElement {
     setTyped('');
     setRbMsg(undefined);
     setResult(undefined);
+    if (runLock.current) return;
+    runLock.current = true;
     setBusy('되돌리는 중…');
     const me = shortName(data.me.displayName);
     try {
+      const fresh = (await peekSettings(graph, data.settingsLoc)) || data.settings;
+      const other = othersRunning(historyOf(fresh), me);
+      if (other) {
+        setRbMsg({ ok: false, lines: [runningText(other)] });
+        return;
+      }
       const r = await rollback(graph, h, (t) => setBusy(t));
       if (r.done.length) {
         try {
           const nh = { ...r.history, rolledBackBy: r.history.rolledBackAt ? me : undefined };
-          props.onSettings(await saveSettingsAs(graph, data, withHistory(data.settings, upsert(history, nh)), 'newYear', me));
+          props.onSettings(await saveSettingsAs(graph, data, withHistory(fresh, upsert(historyOf(fresh), nh)), 'newYear', me));
         } catch (e) {
           r.warnings.push(`되돌린 기록을 남기지 못했습니다. ${friendlyError(e)}`);
         }
@@ -484,6 +525,8 @@ export function NewYearTab(props: IProps): React.ReactElement {
       setRbMsg({ ok: false, lines: [friendlyError(e)] });
     } finally {
       setBusy(undefined);
+      // eslint-disable-next-line require-atomic-updates
+      runLock.current = false;
     }
   };
 
@@ -512,18 +555,18 @@ export function NewYearTab(props: IProps): React.ReactElement {
   return (
     <div>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        새 학년도(또는 새 학기) 담임 명단·학생 명단·수업 자료·시간표·동아리 명단을 올리면, 앱이 쓰는 명단 엑셀과 시간표 엑셀을 한 번에 바꿉니다. 바꾸기 전에 지금 파일을 <b>보관</b> 폴더에 복사해 두고, 바꾼 뒤 다시 읽어 확인합니다. 필요한 것만 올려도 됩니다(예: 2학기에는 수업 자료·시간표만).
+        새 학년도(또는 새 학기) 엑셀 파일을 올리면 앱이 쓰는 명단·시간표 엑셀을 한 번에 바꿉니다. 바꾸기 전 지금 파일은 <b>보관</b> 폴더에 복사해 두고, 바꾼 뒤 다시 읽어 확인하며, 언제든 되돌릴 수 있습니다. 필요한 것만 올려도 됩니다(예: 2학기에는 수업 자료·시간표만).
       </p>
       <Steps steps={['파일 올리기', '검사', '미리 보기', '바꾸기']} current={stepNow} />
 
-      {interrupted && (
+      {interrupted && !busy && (
         <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 } }}>
           <b>{isoDate(new Date(interrupted.at))} {interrupted.by} 선생님이 시작한 바꾸기가 끝나지 않았습니다</b>(창 닫힘·연결 끊김 등). 명단·시간표가 일부만 바뀌었을 수 있습니다. 보관본:{' '}
           {interrupted.backups.map((b) => b.name).join(', ') || '없음'}. 아래 되돌리기로 바꾸기 전으로 돌리거나, 같은 파일을 다시 올려 바꾸기를 다시 해 주세요.
         </MessageBar>
       )}
 
-      {last && (
+      {last && !(result && result.ok) && (
         <div style={{ marginBottom: 12, padding: 12, border: '1px solid var(--rs-grid, #d6d6e7)', borderRadius: 8 }}>
           <b>마지막으로 바꾼 것</b>: {isoDate(new Date(last.at))} {last.by} · {last.year}학년도 · {last.parts.join(', ') || '없음'}
           <div className={styles.muted}>
@@ -632,9 +675,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
             <table className={styles.table}>
               <thead>
                 <tr>
-                  <th>파일</th>
-                  <th style={{ whiteSpace: 'nowrap' }}>시트</th>
-                  <th style={{ whiteSpace: 'nowrap' }}>줄 수</th>
+                  <th>파일 · 시트</th>
                   <th>종류</th>
                 </tr>
               </thead>
@@ -642,10 +683,13 @@ export function NewYearTab(props: IProps): React.ReactElement {
                 {files.map((f, fi) =>
                   f.sheets.map((s) => (
                     <tr key={sheetKey(fi, s.sheet)}>
-                      <td style={{ minWidth: 140, wordBreak: 'keep-all' }}>{f.name}</td>
-                      <td style={{ whiteSpace: 'nowrap' }}>{s.sheet}</td>
-                      <td style={{ whiteSpace: 'nowrap' }}>{s.rows.filter((r) => r.some((v) => v)).length}</td>
-                      <td style={{ minWidth: 200 }}>
+                      <td style={{ wordBreak: 'keep-all', overflowWrap: 'anywhere' }}>
+                        <div>{f.name}</div>
+                        <div className={styles.muted}>
+                          {s.sheet} 시트 · {s.rows.filter((r) => r.some((v) => v)).length}줄
+                        </div>
+                      </td>
+                      <td style={{ minWidth: 150, width: '45%' }}>
                         <Dropdown
                           ariaLabel={`${f.name} ${s.sheet} 종류`}
                           selectedKey={picks[sheetKey(fi, s.sheet)] || 'none'}
@@ -750,7 +794,11 @@ export function NewYearTab(props: IProps): React.ReactElement {
                     </table>
                   </div>
                   )}
-                  <Link onClick={() => setShowAllHr(!showAllHr)}>{showAllHr ? '바뀌는 반만 보기' : `모든 반 보기(${model.diff.homerooms.length}개)`}</Link>
+                  {changedHr.length !== model.diff.homerooms.length && (
+                    <div style={{ marginTop: 4 }}>
+                      <Link onClick={() => setShowAllHr(!showAllHr)}>{showAllHr ? '바뀌는 반만 보기' : `바뀌지 않는 반까지 모두 보기(${model.diff.homerooms.length}개)`}</Link>
+                    </div>
+                  )}
                 </>
               )}
               <ul>
@@ -804,10 +852,14 @@ export function NewYearTab(props: IProps): React.ReactElement {
               <h4>4. 바꾸기</h4>
               {early && (
                 <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 } }}>
-                  아직 {year}학년도(3월 1일) 전입니다. 지금 바꾸면 남은 {year - 1}학년도 보고서도 새 반·새 담임으로 나뉩니다. 2월 말이나 3월 1일 이후에 바꾸는 것을 권합니다.
+                  ⚠ 아직 {year}학년도(3월 1일) 전입니다. 지금 바꾸면 남은 {year - 1}학년도 보고서도 새 반·새 담임으로 나뉩니다. 2월 말이나 3월 1일 이후에 바꾸는 것을 권합니다.
                 </MessageBar>
               )}
-              <PrimaryButton text={`${year}학년도로 바꾸기`} iconProps={{ iconName: 'Sync' }} disabled={!canApply} onClick={() => setAsk('apply')} />
+              {early ? (
+                <DefaultButton text={`그래도 ${year}학년도로 바꾸기`} iconProps={{ iconName: 'Sync' }} disabled={!canApply} onClick={() => setAsk('apply')} />
+              ) : (
+                <PrimaryButton text={`${year}학년도로 바꾸기`} iconProps={{ iconName: 'Sync' }} disabled={!canApply} onClick={() => setAsk('apply')} />
+              )}
               {busy && (
                 <div ref={busyRef} role="status" style={{ marginTop: 10 }}>
                   <Spinner size={SpinnerSize.medium} label={busy} labelPosition="right" styles={{ root: { justifyContent: 'flex-start' } }} />
@@ -832,8 +884,14 @@ export function NewYearTab(props: IProps): React.ReactElement {
               <div key={`d${i}`}>✓ {t}</div>
             ))}
             {result.ok && (
-              <div style={{ marginTop: 6 }}>
-                선생님들은 앱을 새로 열면 새 명단을 씁니다. 이 화면도 <Link onClick={() => window.location.reload()}>새로 고침</Link>해 주세요. 학적변동은 학적변동 › 입력의 &apos;기록하는 시트&apos;에서 {year}학년도 시트를 만들어 주세요.
+              <div style={{ marginTop: 8 }}>
+                <b>다음에 할 일</b>(선생님들은 앱을 새로 열면 새 명단을 씁니다)
+                <ol style={{ margin: '2px 0 0', paddingLeft: 20 }}>
+                  <li>
+                    이 화면을 <Link onClick={() => window.location.reload()}>새로 고침</Link>해 바뀐 명단을 확인
+                  </li>
+                  <li>학적변동 › 입력의 &apos;기록하는 시트&apos;에서 {year}학년도 시트 만들기</li>
+                </ol>
               </div>
             )}
           </MessageBar>
@@ -868,7 +926,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
               ))}
               {model.st && (
                 <li>
-                  학생 {studentsBefore}명 → {studentsAfter}명(새로 {model.diff.added}명, 빠짐 {model.diff.removed}명)
+                  학생 {studentsBefore}명 → {studentsAfter}명(이어지는 학생 {model.diff.kept}명, 새로 {model.diff.added}명, 빠지는 학생 {model.diff.removed}명)
                 </li>
               )}
               {model.hr && <li>담임이 바뀌는 반 {changedHr.length}개</li>}
@@ -877,9 +935,9 @@ export function NewYearTab(props: IProps): React.ReactElement {
               {resetSubjects && data.settings.subjectGroups && data.settings.subjectGroups.length > 0 && <li>채팅 교과 묶음을 지우고 새 시간표로 다시 만듦</li>}
             </ul>
             {early && (
-              <div className={styles.badText} style={{ marginBottom: 6 }}>
+              <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 } }}>
                 아직 {year}학년도(3월 1일) 전입니다. 지금 바꾸면 남은 {year - 1}학년도 보고서도 새 반·새 담임으로 나뉩니다.
-              </div>
+              </MessageBar>
             )}
             <div>바꾸기 전 파일은 보관 폴더에 남고, 이 화면에서 되돌릴 수 있습니다.</div>
             <TextField

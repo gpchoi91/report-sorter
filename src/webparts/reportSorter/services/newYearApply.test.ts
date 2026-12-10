@@ -6,7 +6,7 @@ import { setAppEnv } from './env';
 import { loadExcelJS } from './excelSplit';
 import { Graph } from './graph';
 import { setDetailWriter } from './newYear';
-import { INyFileRef, INyHistory, INyPlan, applyPlan, changedSince, fileRef, nyTiming, retryLocked, rollback, rollbackTarget, testBlocked } from './newYearApply';
+import { INyFileRef, INyHistory, INyPlan, applyPlan, carryFrom, changedSince, fileRef, nyTiming, retryLocked, rollback, rollbackTarget, testBlocked } from './newYearApply';
 
 // 가짜 Graph: 엑셀 온라인 칸·잠김·보호·서식을 흉내 낸다. 오류 상황마다 opt로 켠다
 interface ICell {
@@ -37,6 +37,14 @@ interface IOpt {
   modifiedAt?: string;
   modifiedBy?: string;
   parentPath?: string;
+  /** replaceContent가 500으로 실패하는 횟수(서버에는 적용됐을 수 있는 경우) */
+  replace500?: number;
+  /** 미리 있는 파일 내용(id → 내용) */
+  files?: Record<string, ArrayBuffer>;
+  /** 없는 항목 id(내려받기 404) */
+  missing?: string[];
+  /** 위 폴더 사슬(id → 이름·부모) */
+  parents?: Record<string, { name: string; parent?: string; path?: string }>;
 }
 
 function colIndex(x: string): number {
@@ -50,6 +58,7 @@ function fake(sheets: Sheets, opt: IOpt = {}): {
   graph: Graph;
   calls: string[];
   cells: Record<string, Record<string, ICell>>;
+  files: Record<string, ArrayBuffer>;
 } {
   const cells: Record<string, Record<string, ICell>> = {};
   for (const n of Object.keys(sheets)) {
@@ -63,7 +72,8 @@ function fake(sheets: Sheets, opt: IOpt = {}): {
     );
   }
   const calls: string[] = [];
-  const files: Record<string, ArrayBuffer> = {};
+  const files: Record<string, ArrayBuffer> = { ...(opt.files || {}) };
+  let replace500 = opt.replace500 || 0;
   let eTag = opt.eTag || '1';
   let lockReplace = opt.lockReplace || 0;
   let lockPatch = opt.lockPatch || 0;
@@ -90,7 +100,7 @@ function fake(sheets: Sheets, opt: IOpt = {}): {
       const item = /\/items\/([^/?]+)/.exec(url);
       const id = item ? item[1] : '';
       if (/\/content$/.test(url)) {
-        if (id.charAt(0) === 'b' && opt.backup404) throw status(404);
+        if ((id.charAt(0) === 'b' && opt.backup404) || (opt.missing && opt.missing.indexOf(id) >= 0)) throw status(404);
         return files[id] || new ArrayBuffer(8);
       }
       if (/\/worksheets\?\$select=id,name$/.test(url)) return opt.ids ? { value: Object.keys(cells).map((n) => ({ id: idOf(n), name: n })) } : { value: [] };
@@ -172,6 +182,10 @@ function fake(sheets: Sheets, opt: IOpt = {}): {
         eTag = `${eTag}+`;
         return {};
       }
+      if (opt.parents && opt.parents[id] && /\?\$select=name,folder,parentReference/.test(url)) {
+        const pr = opt.parents[id];
+        return { name: pr.name, folder: {}, parentReference: pr.parent || pr.path ? { id: pr.parent, path: pr.path } : undefined };
+      }
       if (/\?\$select=/.test(url)) {
         const name = id === 's' ? '시간표(담임, 반별).xlsx' : '명단.xlsx';
         return {
@@ -196,6 +210,11 @@ function fake(sheets: Sheets, opt: IOpt = {}): {
     },
     async replaceContent(_d: string, id: string, buf: ArrayBuffer): Promise<void> {
       calls.push(`REPLACE ${id}`);
+      if (replace500 > 0) {
+        replace500--;
+        files[id] = buf;
+        throw status(500, '서버 오류');
+      }
       if (lockReplace > 0) {
         lockReplace--;
         throw status(423, '잠김');
@@ -216,7 +235,7 @@ function fake(sheets: Sheets, opt: IOpt = {}): {
       throw new Error('링크 없음');
     }
   };
-  return { graph: g as unknown as Graph, calls, cells };
+  return { graph: g as unknown as Graph, calls, cells, files };
 }
 
 const DATA = { rosterDriveId: 'd', settings: {}, settingsLoc: { driveId: 'd', path: '설정' } } as unknown as Pick<IAppData, 'rosterDriveId' | 'settings' | 'settingsLoc'>;
@@ -519,7 +538,7 @@ describe('새 학년도 바꾸기: 쓰다가 실패하면 자동 복구', () => 
     const f = fake(sheetHr2(), { corrupt: { sheet: '담임 명단', key: '2,2', v: '엉뚱' } });
     const r = await run(f, planHr(ROWS2, 2));
     expect(r.ok).toBe(false);
-    expect(r.error).toContain("'담임' 칸이 '최새'이어야 하는데 '엉뚱'");
+    expect(r.error).toContain("'담임' 칸이 쓴 값과 다릅니다");
     expect(r.restored).toBe(true);
   });
 
@@ -654,7 +673,7 @@ describe('새 학년도 바꾸기: 동아리·학생 상세·이어받기', () =
       status: 'done',
       backups: [{ kind: 'roster', driveId: 'd', id: 'old', name: '앞', webUrl: 'u', target: { driveId: 'd', id: 'f', name: '명단.xlsx', webUrl: 'u' } }]
     };
-    const r = await run(fake(sheetHr2()), planHr(ROWS2, 2), { carry });
+    const r = await run(fake(sheetHr2()), planHr(ROWS2, 2), { carry: carryFrom([carry]) });
     expect(r.history!.backups[0].id).not.toBe('old');
   });
 });
@@ -789,5 +808,152 @@ describe('새 학년도: 잠김 다시 하기·테스트 주소·파일 찾기',
     const ref = await fileRef(f.graph, DEFAULT_CONFIG, DATA as Pick<IAppData, 'rosterDriveId' | 'settings'>, 'roster');
     expect(ref.path).toBe('/가(테스트)/명단.xlsx');
     expect(ref.eTag).toBe('1');
+  });
+});
+
+describe('새 학년도 3회차: 이어받기·적용 뒤 오류·값 모양', () => {
+  const B = { kind: 'roster' as const, driveId: 'd', id: 'old', name: '명단(앞).xlsx', webUrl: 'u', target: { driveId: 'd', id: 'f', name: '명단.xlsx', webUrl: 'u' } };
+  const running = (at: string, x: Partial<INyHistory> = {}): INyHistory => ({ at, by: '나', year: 2027, parts: [], status: 'running', backups: [{ ...B }], ...x });
+
+  it('하루 안의 끝나지 않은 기록만 이어받는다', () => {
+    const now = Date.parse('2027-03-01T12:00:00Z');
+    expect(carryFrom([running('2027-03-01T09:00:00Z')], now)).toBeDefined();
+    expect(carryFrom([running('2027-02-27T09:00:00Z')], now)).toBeUndefined();
+    expect(carryFrom([running('2027-03-01T09:00:00Z', { rolledBackAt: 'x' })], now)).toBeUndefined();
+    expect(carryFrom([running('2027-03-01T09:00:00Z', { status: 'done' })], now)).toBeUndefined();
+  });
+
+  it('그 뒤 실패해 자동 복구된 기록이 있어도 끝나지 않은 기록을 이어받는다', () => {
+    const now = Date.parse('2027-03-01T12:00:00Z');
+    const r = running('2027-03-01T09:00:00Z');
+    expect(carryFrom([running('2027-03-01T10:00:00Z', { status: 'failed', restored: true }), r], now)).toBe(r);
+  });
+
+  it('이어받은 실행이 실패하면 앞 보관본 내용(진짜 원본)으로 복구하고 기록을 남긴다', async () => {
+    const orig = new ArrayBuffer(3);
+    const f = fake(sheetHr2(), { files: { old: orig } });
+    const r = await run(f, planHr(ROWS2, 9), { carry: running('2027-03-01T09:00:00Z') });
+    expect(r.ok).toBe(false);
+    expect(f.files.f).toBe(orig);
+    expect(r.history!.carriedAt).toBe('2027-03-01T09:00:00Z');
+  });
+
+  it('앞 보관본이 지워졌으면 이어받지 않고 알린다', async () => {
+    const f = fake(sheetHr2(), { missing: ['old'] });
+    const r = await run(f, planHr(ROWS2, 2), { carry: running('2027-03-01T09:00:00Z') });
+    expect(r.ok).toBe(true);
+    expect(r.history!.backups[0].id).not.toBe('old');
+    expect(r.warnings.join(' ')).toContain('찾지 못해');
+  });
+
+  it('시간표 PUT이 서버에는 적용됐는데 오류(500)로 돌아오면 복구 대상으로 보고 되돌린다', async () => {
+    const f = fake({}, { replace500: 100 });
+    const r = await run(f, { year: 2027, schedule: { ref: SREF, buf: new ArrayBuffer(4), expect: { teachers: 1, classes: 1 } } });
+    expect(r.ok).toBe(false);
+    expect(r.restored).toBe(false);
+    expect(rollbackTarget([r.history!])).toBe(r.history);
+  });
+
+  it('시간표 PUT이 거절(403)되면 바뀐 것이 없으니 되돌리지 않는다', async () => {
+    const f = fake({});
+    (f.graph as unknown as { replaceContent: () => Promise<void> }).replaceContent = async () => {
+      f.calls.push('REPLACE s');
+      throw status(403);
+    };
+    const r = await run(f, { year: 2027, schedule: { ref: SREF, buf: new ArrayBuffer(4), expect: { teachers: 1, classes: 1 } } });
+    expect(r.ok).toBe(false);
+    expect(f.calls.filter((c) => c === 'REPLACE s').length).toBe(1);
+    expect(rollbackTarget([r.history!])).toBeUndefined();
+  });
+
+  it('꼭 맞아야 하지 않는 열만 엑셀이 모양을 바꿨으면 실패가 아니라 알림', async () => {
+    const H5 = ['학년', '반', '담임', '담임 이메일', '비고'];
+    const f = fake({ '담임 명단': { r0: 1, c0: 0, rows: [H5, ['1', '1', '김옛', 'a@s', '']] } }, { corrupt: { sheet: '담임 명단', key: '2,4', v: '46085' } });
+    const r = await run(f, { year: 2027, roster: { ref: REF, sheets: [{ kind: 'homeroom', sheet: '담임 명단', header: H5, rows: [['1', '1', '최새', 'x@s', '3월 4일']] }], expect: { homerooms: 1 } } });
+    expect(r.ok).toBe(true);
+    expect(r.warnings.join(' ')).toContain("'비고' 열에서 엑셀이 값 모양을 바꾼 칸");
+  });
+
+  it('꼭 맞아야 하는 열이 다르면 실패하되, 오류 문구에 학생·교사 값은 넣지 않는다', async () => {
+    const f = fake(sheetHr2(), { corrupt: { sheet: '담임 명단', key: '2,2', v: '엉뚱' } });
+    const r = await run(f, planHr(ROWS2, 2));
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain("'담임' 칸이 쓴 값과 다릅니다");
+    expect(r.error).not.toContain('최새');
+    expect(r.error).not.toContain('엉뚱');
+  });
+
+  it("'2026학년도 2학기 이동반 편성'처럼 한 칸에 적힌 학년도·학기도 바꾼다", async () => {
+    const head = ['학년', '블록', '이동반', '개설강의실', '교사'];
+    const f = fake({ '이동반 편성(입력)': { r0: 1, c0: 0, rows: [['2026학년도 2학기 이동반 편성'], head, ['2', 'A', '국어1', '209', '김']] } });
+    const r = await run(f, {
+      year: 2027,
+      roster: {
+        ref: REF,
+        sheets: [{ kind: 'course', sheet: '이동반 편성(입력)', header: head, rows: [['2', 'A', '국어1', '210', '이']], labels: [{ label: '학년도', value: '2027' }, { label: '학기', value: '1' }] }],
+        expect: {}
+      }
+    });
+    expect(r.error).toBeUndefined();
+    expect(f.cells['이동반 편성(입력)']['1,0'].v).toBe('2027학년도 1학기 이동반 편성');
+    expect(r.warnings.join(' ')).not.toContain('찾지 못해');
+  });
+
+  it('학년도 값 칸이 수식이면 덮어쓰지 않고 알린다', async () => {
+    const head = ['학년', '블록', '이동반', '개설강의실', '교사'];
+    const f = fake({ '이동반 편성(입력)': { r0: 1, c0: 0, rows: [['학년도', { v: 2026, f: '=YEAR(TODAY())' }], head, ['2', 'A', '국어1', '209', '김']] } });
+    const r = await run(f, {
+      year: 2027,
+      roster: { ref: REF, sheets: [{ kind: 'course', sheet: '이동반 편성(입력)', header: head, rows: [['2', 'A', '국어1', '210', '이']], labels: [{ label: '학년도', value: '2027' }] }], expect: {} }
+    });
+    expect(r.error).toBeUndefined();
+    expect(f.cells['이동반 편성(입력)']['1,1'].f).toBe('=YEAR(TODAY())');
+    expect(r.warnings.join(' ')).toContain('수식이라 그대로');
+  });
+
+  it('바꾼 직후라도 다른 사람이 고쳤으면 되돌리기 전에 알린다', async () => {
+    const h: INyHistory = {
+      at: '2027-03-01T00:00:00Z',
+      by: '나',
+      year: 2027,
+      parts: [],
+      status: 'done',
+      backups: [{ ...B, id: 'b', afterETag: '1', afterAt: '2027-03-01T00:00:00Z' }]
+    };
+    const c = await changedSince(fake(sheetHr(), { eTag: '2', modifiedAt: '2027-03-01T00:01:00Z', modifiedBy: '김선생' }).graph, h);
+    expect(c.length).toBe(1);
+  });
+
+  it('412는 기다려도 풀리지 않으니 다시 하지 않는다', async () => {
+    let n = 0;
+    await expect(
+      retryLocked(async () => {
+        n++;
+        throw status(412);
+      })
+    ).rejects.toBeDefined();
+    expect(n).toBe(1);
+  });
+
+  it('테스트 주소: 경로가 없으면 위 폴더를 따라 올라가 (테스트) 폴더를 찾는다', async () => {
+    setAppEnv('test');
+    const f = fake(sheetHr(), { parents: { p: { name: '명단', parent: 'q' }, q: { name: '새 학년(테스트)', parent: 'r' } } });
+    const ref = await fileRef(f.graph, DEFAULT_CONFIG, DATA as Pick<IAppData, 'rosterDriveId' | 'settings'>, 'roster');
+    expect(ref.marked).toBe(true);
+    expect(testBlocked([ref])).toBeUndefined();
+  });
+
+  it('테스트 주소: 위 폴더를 읽지 못하면 확인하지 못했다고 알린다', async () => {
+    setAppEnv('test');
+    const f = fake(sheetHr(), { parents: { p: { name: '명단' } } });
+    const ref = await fileRef(f.graph, DEFAULT_CONFIG, DATA as Pick<IAppData, 'rosterDriveId' | 'settings'>, 'roster');
+    expect(ref.marked).toBe(false);
+    expect(testBlocked([{ ...ref, marked: 'unknown' }])).toContain('확인하지 못했습니다');
+  });
+
+  it('폴더 이름에 %가 있어도 파일 찾기가 실패하지 않는다', async () => {
+    const f = fake(sheetHr(), { parentPath: '/drives/d/root:/출석률 100%' });
+    const ref = await fileRef(f.graph, DEFAULT_CONFIG, DATA as Pick<IAppData, 'rosterDriveId' | 'settings'>, 'roster');
+    expect(ref.path).toBe('/출석률 100%/명단.xlsx');
   });
 });

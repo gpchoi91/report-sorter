@@ -197,7 +197,9 @@ export function readStudents(rows: string[][]): { list: INyStudent[]; issues: IN
     parentPhone: colOf(H, 'parentPhone')
   };
   // 나이스 명단은 '학적상태'·'비고' 열에 전출·휴학을 적기도 한다
-  const statusCols = H.map((v, i) => (/^(학적|학적상태|학적 상태|재적|재적상태|상태|비고|변동|학적변동)$/.test(str(v).replace(/\s/g, '')) ? i : -1)).filter((i) => i >= 0);
+  // 학적상태 계열 열은 낱말이 들어 있으면, '비고'는 전출·자퇴 등으로 시작할 때만 본다('체육 면제', '작년에 전학 옴'은 아님)
+  const statusCols = H.map((v, i) => (/^(학적|학적상태|재적|재적상태|상태|학적변동)$/.test(str(v).replace(/\s/g, '')) ? i : -1)).filter((i) => i >= 0);
+  const noteCols = H.map((v, i) => (/^(비고|메모)$/.test(str(v).replace(/\s/g, '')) ? i : -1)).filter((i) => i >= 0);
   // '보호자' 한 낱말 열이 보호자 이름일 수도 있어, 전화번호처럼 보일 때만 전화로 본다
   const list: INyStudent[] = [];
   const bad: number[] = [];
@@ -229,7 +231,7 @@ export function readStudents(rows: string[][]): { list: INyStudent[]; issues: IN
     }
     const id = studentId(g, cl, n);
     if (m && idText !== id) bad.push(r + 1);
-    if (/\((전출|전학|자퇴|휴학|퇴학|유예|면제)\)|전출$|자퇴$/.test(name) || statusCols.some((i) => /전출|전학|자퇴|휴학|퇴학|유예|면제|제적|사망/.test(at(i)))) moved.push(r + 1);
+    if (/\((전출|전학|자퇴|휴학|퇴학|유예|면제)\)|전출$|자퇴$/.test(name) || statusCols.some((i) => /전출|자퇴|휴학|퇴학|유예|제적/.test(at(i))) || noteCols.some((i) => /^(전출|자퇴|휴학|퇴학|제적)/.test(at(i)))) moved.push(r + 1);
     const pp = at(c.parentPhone);
     list.push({
       grade: g,
