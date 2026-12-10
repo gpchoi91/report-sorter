@@ -170,24 +170,25 @@ export function FeaturePivot(p: {
   }, [p.selected, menu]);
   return (
     <div ref={box}>
-    <Pivot
-      selectedKey={p.selected}
-      onLinkClick={(i) => i && p.onSelect(String(i.props.itemKey))}
-      headersOnly={p.headersOnly}
-      overflowBehavior={p.overflow && !p.wrap ? 'menu' : undefined}
-      styles={p.wrap ? { root: { display: 'flex', flexWrap: 'wrap', whiteSpace: 'normal' } } : undefined}
-      className={menu ? styles.pivotMenu : undefined}
-    >
-      {tabs.map((t) => (
-        <PivotItem
-          key={t.key}
-          itemKey={t.key}
-          headerText={`${t.name}${(p.suffix && p.suffix[t.key]) || ''}`}
-          itemIcon={p.icons && p.icons[t.key]}
-          itemCount={p.counts && p.counts[t.key]}
-        />
-      ))}
-    </Pivot>
+      <Pivot
+        selectedKey={p.selected}
+        onLinkClick={(i) => i && p.onSelect(String(i.props.itemKey))}
+        headersOnly={p.headersOnly}
+        overflowAriaLabel="탭 더 보기"
+        overflowBehavior={p.overflow && !p.wrap ? 'menu' : undefined}
+        styles={p.wrap ? { root: { display: 'flex', flexWrap: 'wrap', whiteSpace: 'normal' } } : undefined}
+        className={menu ? styles.pivotMenu : undefined}
+      >
+        {tabs.map((t) => (
+          <PivotItem
+            key={t.key}
+            itemKey={t.key}
+            headerText={`${t.name}${(p.suffix && p.suffix[t.key]) || ''}`}
+            itemIcon={p.icons && p.icons[t.key]}
+            itemCount={p.counts && p.counts[t.key]}
+          />
+        ))}
+      </Pivot>
     </div>
   );
 }
