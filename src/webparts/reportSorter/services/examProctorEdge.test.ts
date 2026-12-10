@@ -1,0 +1,139 @@
+/**
+ * 시험 감독 배정표: 2026-12-10 기말고사 표에서 빠진 것(1.63.0)
+ *  - 위쪽 표 '4층[홈베이스]'처럼 'n반'이 아닌 장소 칸
+ *  - 아래 복도 표 제목이 '복도 및 대기실 감독'(층 칸 '5층[홈베이스]')
+ * 실제 엑셀 대신 같은 모양의 가짜 이름 표(ExcelJS처럼 병합 칸은 같은 값이 되풀이됨).
+ */
+import { IExamDuty, dutyLine, examMessageHtml, parseExamSheets } from './examProctor';
+
+const NAMES = ['가선생', '나선생', '다선생', '라선생', '마선생', '바선생', '사선생', '아선생', '자선생', '차선생', '카선생', '타선생', '파선생', '하선생', '강선생', '고선생', '구선생', '남선생', '노선생', '도선생'];
+const nums = NAMES.map((n, i) => [String(i + 1), n]);
+const N = (i: number): string => NAMES[i - 1];
+const E = '';
+// A 교시 · B 과목 · C 학년 · D 정/부 · E~N 1~10반 · O 4층[홈베이스]
+const head = ['교시', '과목', '학년', E, '1반', '2반', '3반', '4반', '5반', '6반', '7반', '8반', '9반', '10반', '4층[홈베이스]'];
+const blank = (): string[] => head.map(() => E);
+const at = (cols: { [c: number]: string | undefined }): string[] => {
+  const r = blank();
+  Object.keys(cols).forEach((c) => (r[Number(c)] = cols[Number(c)] || E));
+  return r;
+};
+const sheet = (hallTitle: string | undefined): string[][] => [
+  ['2026.2학기', '2026.2학기', '12월 10일 기말고사 감독배정'],
+  [],
+  head,
+  // 1교시 1학년: 10반 = 정 10, 부 11
+  at({ 0: '1', 1: '통합과학', 2: '1학년', 3: '정', 4: '1', 13: '10' }),
+  at({ 0: '1', 1: '통합과학', 2: '1학년', 3: '부', 4: '2', 13: '11' }),
+  at({}),
+  // 4교시: 홈베이스만 = 정 12, 부 13 (부 줄의 5반 칸은 빈칸 '   ')
+  at({ 0: '4', 1: '데이터과학', 2: '2학년', 3: '정', 14: '12' }),
+  at({ 0: '4', 1: '데이터과학', 2: '2학년', 3: '부', 8: '   ', 14: '13' }),
+  at({}),
+  // 아래쪽: 고사본부·대기교사(C열) + 오른쪽 복도 표(L~O)
+  at({ 2: '고사본부', 4: N(14), ...(hallTitle !== undefined ? { 11: hallTitle, 12: hallTitle, 13: hallTitle, 14: hallTitle } : {}) }),
+  at({ 2: '1교시대기교사', 4: N(15), 12: '4층', 13: '5층', 14: '5층[홈베이스]' }),
+  at({ 2: '2교시대기교사', 4: N(16), 11: '1교시', 12: N(17), 13: N(18) }),
+  at({ 2: '3교시대기교사', 4: N(17), 11: '2교시', 12: N(18), 13: N(19), 14: N(20) }),
+  at({ 11: '4교시', 12: N(19) })
+];
+const duties = (p: ReturnType<typeof parseExamSheets>, name: string): string[] => (p.people.find((x) => x.name === name) || { duties: [] }).duties.map((d) => d.text);
+
+describe('시험 감독 배정표: 10반·홈베이스(2026-12-10 기말고사 모양)', () => {
+  const p = parseExamSheets(sheet('복도 및 대기실  감독 '), nums, { fallbackYear: 2026, todayMonth: 12 });
+
+  it('10반 정·부감독은 10반으로(1반과 섞이지 않음)', () => {
+    expect(duties(p, N(10))).toEqual(['1교시 통합과학 1학년 10반 정감독']);
+    expect(duties(p, N(11))).toEqual(['1교시 통합과학 1학년 10반 부감독']);
+    expect(duties(p, N(1))).toEqual(['1교시 통합과학 1학년 1반 정감독']);
+  });
+
+  it("위쪽 표의 '4층[홈베이스]' 칸도 감독 장소로 읽음", () => {
+    expect(duties(p, N(12))).toEqual(['4교시 데이터과학 2학년 4층[홈베이스] 정감독']);
+    expect(duties(p, N(13))).toEqual(['4교시 데이터과학 2학년 4층[홈베이스] 부감독']);
+  });
+
+  it("복도 표 제목이 '복도 및 대기실 감독'이어도 층 × 교시 표로 읽음(5층[홈베이스] 포함)", () => {
+    expect(duties(p, N(17))).toEqual(['1교시 복도 및 대기실 감독 4층', '3교시 대기교사']);
+    expect(duties(p, N(18))).toEqual(['1교시 복도 및 대기실 감독 5층', '2교시 복도 및 대기실 감독 4층']);
+    expect(duties(p, N(19))).toEqual(['2교시 복도 및 대기실 감독 5층', '4교시 복도 및 대기실 감독 4층']);
+    expect(duties(p, N(20))).toEqual(['2교시 복도 및 대기실 감독 5층[홈베이스]']);
+  });
+
+  it('고사본부·n교시 대기교사는 그대로, 모르는 번호·경고 없음', () => {
+    expect(duties(p, N(14))).toEqual(['고사본부']);
+    expect(duties(p, N(15))).toEqual(['1교시 대기교사']);
+    expect(duties(p, N(16))).toEqual(['2교시 대기교사']);
+    expect(p.unknownNumbers).toEqual([]);
+    expect(p.warnings).toEqual([]);
+    expect(p.date).toBe('2026-12-10');
+    expect(p.examName).toBe('기말고사');
+  });
+
+  it("복도 표 제목이 없어도 '4층·5층' 칸 줄 + 아래 'n교시'로 표를 알아봄(제목은 '복도감독')", () => {
+    const q = parseExamSheets(sheet(undefined), nums, { fallbackYear: 2026, todayMonth: 12 });
+    expect(duties(q, N(18))).toEqual(['1교시 복도감독 5층', '2교시 복도감독 4층']);
+    expect(duties(q, N(20))).toEqual(['2교시 복도감독 5층[홈베이스]']);
+    expect(q.warnings).toEqual([]);
+  });
+
+  it("예전 제목 '복도감독'은 예전처럼", () => {
+    const q = parseExamSheets(sheet('복도감독'), nums, { fallbackYear: 2026, todayMonth: 12 });
+    expect(duties(q, N(17))).toEqual(['1교시 복도감독 4층', '3교시 대기교사']);
+  });
+
+  it("어떤 표인지 모르는 'n교시' 이름표 옆 이름은 대기로 읽되 경고", () => {
+    const rows = [...sheet('복도감독').slice(0, 9), at({ 2: '고사본부', 4: N(14) }), at({ 2: '1교시', 4: N(15) })];
+    const q = parseExamSheets(rows, nums, { fallbackYear: 2026, todayMonth: 12 });
+    expect(duties(q, N(15))).toEqual(['1교시 대기']);
+    expect(q.warnings.join()).toMatch(/'1교시' 옆 이름/);
+  });
+
+  it("위쪽 표의 '비고'·'정/부' 같은 칸은 장소로 보지 않음", () => {
+    const h2 = [...head, '비고'];
+    const q = parseExamSheets([['12월 10일 기말고사'], h2, ['1', '국어', '1학년', '정', '1', ...Array(10).fill(E), '2']], nums, { fallbackYear: 2026 });
+    expect(duties(q, N(1))).toEqual(['1교시 국어 1학년 1반 정감독']);
+    expect(duties(q, N(2))).toEqual([]);
+  });
+});
+
+describe('시험 감독 개인 채팅: 함께 들어가는 선생님(1.63.0)', () => {
+  const p = parseExamSheets(sheet('복도 및 대기실 감독'), nums, { fallbackYear: 2026, todayMonth: 12 });
+  const duty = (name: string, i = 0): IExamDuty => p.people.find((x) => x.name === name)!.duties[i];
+
+  it('같은 반 정·부감독은 서로를(역할과 함께)', () => {
+    expect(duty(N(10)).with).toEqual([{ name: N(11), role: '부감독' }]);
+    expect(duty(N(11)).with).toEqual([{ name: N(10), role: '정감독' }]);
+    expect(dutyLine(duty(N(12)))).toBe(`4교시 데이터과학 2학년 4층[홈베이스] 정감독 (함께: ${N(13)} 부감독)`);
+  });
+
+  it('다른 반·다른 교시 사람은 함께로 넣지 않음, 혼자인 복도 칸은 함께 없음', () => {
+    expect(duty(N(1)).with).toEqual([{ name: N(2), role: '부감독' }]);
+    expect(duty(N(20)).with).toBeUndefined();
+    expect(dutyLine(duty(N(20)))).toBe('2교시 복도 및 대기실 감독 5층[홈베이스]');
+  });
+
+  it('고사본부·같은 교시 대기교사는 같은 칸 사람끼리', () => {
+    const rows = [...sheet('복도감독').slice(0, 9), at({ 2: '고사본부', 4: N(14), 5: N(15), 6: N(16) }), at({ 2: '1교시대기교사', 4: N(17), 5: N(18) }), at({ 2: '2교시대기교사', 4: N(19) })];
+    const q = parseExamSheets(rows, nums, { fallbackYear: 2026 });
+    const d = (n: string): string => dutyLine(q.people.find((x) => x.name === n)!.duties[0]);
+    expect(d(N(14))).toBe(`고사본부 (함께: ${N(15)}, ${N(16)})`);
+    expect(d(N(17))).toBe(`1교시 대기교사 (함께: ${N(18)})`);
+    expect(d(N(19))).toBe('2교시 대기교사');
+  });
+
+  it('사람이 많으면 6분까지만 + 외 n분', () => {
+    const d: IExamDuty = { period: 0, text: '운영진', with: NAMES.slice(0, 8).map((name) => ({ name })) };
+    expect(dutyLine(d)).toBe(`운영진 (함께: ${NAMES.slice(0, 6).join(', ')} 외 2분)`);
+  });
+
+  it('넘버 시트에 같은 이름이 두 번호여도 자기 자신은 함께로 넣지 않음', () => {
+    const q = parseExamSheets([['12월 10일 기말고사'], head, ['1', '국어', '1학년', '정', '1'], ['1', '국어', '1학년', '부', '3']], [['1', '김철수'], ['3', '김철수']], { fallbackYear: 2026 });
+    expect(q.people[0].duties.every((x) => !x.with)).toBe(true);
+  });
+
+  it('개인 채팅 본문에 함께 안내가 들어감(이름은 HTML 이스케이프)', () => {
+    const html = examMessageHtml({ appName: '편의 기능', name: N(10), date: '2026-12-10', examName: '기말고사', duties: [{ period: 1, text: '1교시 국어 1반 정감독', with: [{ name: '<b>x', role: '부감독' }] }] });
+    expect(html).toContain('· 1교시 국어 1반 정감독 (함께: &lt;b&gt;x 부감독)');
+  });
+});

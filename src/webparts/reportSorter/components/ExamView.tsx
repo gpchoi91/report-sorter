@@ -19,6 +19,7 @@ import {
   examChannelTitle,
   examDayLabel,
   examMessageHtml,
+  dutyLine,
   examTitle,
   parseExamSheets
 } from '../services/examProctor';
@@ -527,7 +528,7 @@ export function ExamView(props: IProps): React.ReactElement {
                         </td>
                         <td style={{ fontSize: 13 }}>
                           {p.duties.map((d) => (
-                            <div key={d.text}>{d.text}</div>
+                            <div key={d.text}>{dutyLine(d)}</div>
                           ))}
                         </td>
                       </tr>
