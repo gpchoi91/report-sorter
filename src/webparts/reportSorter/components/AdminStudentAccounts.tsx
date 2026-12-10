@@ -280,7 +280,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
   const unpicked = classKeys.filter((k) => !groupPick[k]).length;
   const rbTarget = rollbackTargetRun(history);
   const ym = plan ? yearMismatch(plan) : undefined;
-  const historyTrial = !!history && history.runs.some((r) => r.trial && !r.rolledBackAt && r.year === year && r.items.some((x) => x.status === 'done' || x.status === 'simulated'));
+  const historyTrial = !!history && history.runs.some((r) => r.trial && !r.rolledBackAt && r.year === year && r.status === 'done' && r.items.some((x) => x.status === 'done' || x.status === 'simulated'));
   const trialOk = trialDone || historyTrial || skipTrial;
 
   const doRun = async (trial: boolean, force?: boolean): Promise<void> => {
@@ -319,7 +319,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       );
       setRun(r);
       setRunPlan(p);
-      if (trial) setTrialDone(true);
+      if (trial) setTrialDone(r.status === 'done' || !!r.test);
       else setPassword('');
       audit('admin', `학생 계정 바꾸기${trial ? '(한 명 먼저)' : ''}${test ? '(시험)' : ''}`, r.items.filter((x) => x.status === 'done').length, r.status);
       setHistory(await loadHistory());
@@ -734,7 +734,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
             />
             {!trialDone && !historyTrial && <Checkbox label="한 명 먼저 해 보지 않고 바로 하기" checked={skipTrial} onChange={(_, v) => setSkipTrial(!!v)} />}
           </div>
-          {!trialOk && <p className={styles.muted}>먼저 ①로 한 명을 바꿔 보면 &apos;모두 바꾸기&apos;가 켜집니다.</p>}
+          {!trialOk && <p className={styles.muted}>먼저 ①로 한 명을 바꿔 보고 실패 없이 끝나면 &apos;모두 바꾸기&apos;가 켜집니다.</p>}
           {needPw && !password && <p className={styles.muted}>4단계에서 학교 대표 비밀번호를 입력해야 바꿀 수 있습니다.</p>}
         </>
       )}

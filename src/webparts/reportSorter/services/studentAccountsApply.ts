@@ -283,6 +283,12 @@ export async function applySaPlan(deps: ISaDeps, plan: ISaPlan, opts: ISaOptions
       await save();
       continue;
     }
+    if (!nowUpn) {
+      setItem(it, { status: 'failed', error: '계정을 다시 읽지 못해 건너뜀' });
+      tick(it.label);
+      await save();
+      continue;
+    }
     if (lower(nowUpn) === lower(to.upn)) {
       setItem(it, { status: 'skipped', note: '이미 새 주소였음' });
       tick(it.label);

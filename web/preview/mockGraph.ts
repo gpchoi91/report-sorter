@@ -248,9 +248,21 @@ async function workbook(u: string, method: string, roster: ArrayBuffer, body: un
 }
 
 
+/** 학생 계정 미리보기에서 바꾼 주소(PATCH)를 기억해 다시 읽을 때 보여 줌 */
+const SA_UPN: { [id: string]: string } = {};
+export function studentAccountWrite(u: string, method: string, body: unknown): void {
+  const m = /^\/users\/(s\d{5})$/.exec(u);
+  const b = body as { userPrincipalName?: string } | undefined;
+  if (method === 'PATCH' && m && b && b.userPrincipalName) SA_UPN[m[1]] = b.userPrincipalName;
+}
 /** 학생 계정(M365) 미리보기: 학생 계정·반 그룹·라이선스 */
 function studentAccountRoute(u: string): Response | undefined {
   const pad = (n: number): string => (n < 10 ? `0${n}` : String(n));
+  const one = /^\/users\/(s(\d{5}))\?/.exec(u);
+  if (one) {
+    const upn = SA_UPN[one[1]] || `26_${one[2]}@school.kr`;
+    return json({ id: one[1], userPrincipalName: upn, mail: upn, displayName: '학생', proxyAddresses: SA_UPN[one[1]] ? [`SMTP:${upn}`, `smtp:26_${one[2]}@school.kr`] : [] });
+  }
   if (u.indexOf('/users?') === 0 && u.indexOf('usageLocation') > 0) {
     const v: unknown[] = [];
     for (let g = 1; g <= 3; g++)
@@ -291,6 +303,7 @@ export async function route(url: string, method: string, roster: ArrayBuffer, q:
   const body = typeof rawBody === 'string' ? JSON.parse(rawBody) : undefined;
   const wbr = await workbook(u, method, roster, body);
   if (wbr) return wbr;
+  if (method !== 'GET') studentAccountWrite(u, method, body);
   const tr = method === 'GET' ? studentAccountRoute(u) || trainingRoute(u) || askRoute(u) : undefined;
   if (tr) return tr;
   if (method !== 'GET') return json({ id: 'x', name: q.get('fail') === 'write' ? '' : '보관본.xlsx', webUrl: 'https://example.com' });
