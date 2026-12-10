@@ -211,7 +211,7 @@ export const YEAR_STEPS: IYearStep[] = [
     id: 'studentMove',
     group: 'accounts',
     title: '재학생 계정 학년 전환(반 그룹 이동·계정 주소 변경)',
-    what: '진급한 학생의 반 그룹(1-1~3-10)을 새 반으로 옮기고, 계정 주소를 새 학년도 학번으로 바꿉니다. 필요하면 대표 비밀번호로 초기화합니다.',
+    what: '진급한 학생의 반 그룹(1-1~3-10)을 새 반으로 옮기고, 계정 주소를 새 학년도 학번으로 바꿉니다. 필요하면 대표 비밀번호로 초기화합니다. 바꾸기 전과 끝난 뒤에 \'지금 학생 계정 명단 받기\'로 학번·계정·반 그룹·라이선스를 엑셀로 받아 확인·배부합니다.',
     where: '⚙️ 관리 › 새 학년도·학생 자료 › 학생 계정(M365)',
     go: { tab: 'newYear', part: 'students' },
     perms: '실행 때 User.ReadWrite.All·GroupMember.ReadWrite.All·LicenseAssignment.ReadWrite.All·User-PasswordProfile.ReadWrite.All 동의(처음 한 번은 전역 관리자). 실행 계정에 사용자 관리자 이상 역할.',

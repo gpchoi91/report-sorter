@@ -24,6 +24,9 @@ import {
   SaBusyError,
   SaCall,
   applySaPlan,
+  ACCOUNT_LIST_HEADERS,
+  accountList,
+  accountListRows,
   checkAlias,
   itemsOf,
   loadClassGroups,
@@ -1536,5 +1539,118 @@ describe('2회차: 이어받기·되돌리기 빈틈', () => {
     expect(writes(f)).toEqual([]);
     expect(rb.rolledBackAt).toBeDefined();
     expect(f.users.u.userPrincipalName).toBe('other@' + D);
+  });
+});
+
+// ======================= 7. 지금 학생 계정 명단(지급 명단) 받기 =======================
+
+describe('지금 학생 계정 명단 받기', () => {
+  const g11 = grp('1학년 1반');
+  const g12 = grp('1학년 2반');
+  const other = grp('2026 동아리');
+  const skus = [{ skuId: 'S1', skuPartNumber: 'STANDARDWOFFPACK_STUDENT' }];
+  const u = (upn: string, name: string, extra: Partial<IDirStudent> = {}): IDirStudent => ({ ...acct(upn, name), mail: upn, assignedLicenses: [{ skuId: 's1' }], accountEnabled: true, createdDateTime: '2026-03-02T01:00:00Z', ...extra });
+  const a = u(up(26, '10102'), '10102 김하나');
+  const b = u(up(26, '10101'), '이둘');
+  const rowsOf = (dir: IDirStudent[], members: { [g: string]: { id: string }[] } = { [g11.id]: [{ id: a.id }, { id: b.id }] }): string[][] => accountListRows(dir, [g11, g12, other], members, skus);
+  test('열 순서·학번 순·학년 반 번호·이름에서 학번 빼기', () => {
+    const r = rowsOf([a, b]);
+    expect(r[0].length).toBe(ACCOUNT_LIST_HEADERS.length);
+    expect(r.map((x) => x[3])).toEqual(['10101', '10102']);
+    expect(r[1].slice(0, 6)).toEqual(['1', '1', '2', '10102', '김하나', a.userPrincipalName]);
+    expect(r[1][7]).toBe('1학년 1반');
+    expect(r[1][9]).toBe('Office 365 A1 (학생)');
+    expect(r[1][10]).toBe('사용');
+    expect(r[1][11]).toBe('2026-03-02');
+    expect(r[1][12]).toBe('');
+  });
+  test('선생님 계정·숫자로 시작하는 교직원 계정은 넣지 않음', () => {
+    const r = rowsOf([a, u('kim@' + D, '김선생'), u('2019kim@' + D, '교직원')]);
+    expect(r.length).toBe(1);
+  });
+  test('비밀번호 관련 값은 어디에도 없음', () => {
+    expect(ACCOUNT_LIST_HEADERS.join(' ')).not.toContain('비밀번호');
+  });
+  test('반 그룹 없음·여러 개·학번 반과 다른 그룹 알림', () => {
+    expect(rowsOf([a], {})[0][12]).toContain('반 그룹 없음');
+    expect(rowsOf([a], { [g11.id]: [{ id: a.id }], [g12.id]: [{ id: a.id }] })[0][12]).toContain('여러 반 그룹');
+    // 같은 반 그룹 둘(보안 그룹 + 메일 그룹)은 알리지 않음
+    const mailG = grp('1-1 학부모 안내', { mailEnabled: true, securityEnabled: false });
+    const withMail = accountListRows([a], [g11, mailG], { [g11.id]: [{ id: a.id }], [mailG.id]: [{ id: a.id }] }, skus)[0];
+    expect(withMail[12]).toBe('');
+    // 학부모 안내 같은 배포 목록은 반 그룹 칸에 안 넣음
+    expect(withMail[7]).toBe('1학년 1반');
+    expect(rowsOf([a], { [g12.id]: [{ id: a.id }] })[0][12]).toContain('학번 반과 그룹 반이 다름');
+  });
+  test('반 모양이 아닌 그룹 회원이어도 반 그룹 칸에는 넣지 않음(목록에 없는 그룹)', () => {
+    const r = accountListRows([a], [g11], { [g11.id]: [{ id: a.id }], [other.id]: [{ id: a.id }] }, skus);
+    expect(r[0][7]).toBe('1학년 1반');
+  });
+  test('라이선스 없음·모르는 라이선스·로그인 막힘·동기화 계정', () => {
+    const r = rowsOf([u(up(26, '10101'), '가', { assignedLicenses: [], accountEnabled: false, onPremisesSyncEnabled: true })], { [g11.id]: [{ id: `u-${up(26, '10101')}` }] });
+    expect(r[0][10]).toBe('막힘');
+    expect(r[0][12]).toContain('라이선스 없음');
+    expect(r[0][12]).toContain('로그인 막힘');
+    expect(r[0][12]).toContain('동기화');
+    expect(rowsOf([u(up(26, '10101'), '가', { assignedLicenses: [{ skuId: 'zz12345678' }] })])[0][9]).toBe('(이름 모름 zz123456)');
+  });
+  test('라이선스 목록을 못 읽으면(권한 없음) 개수만', () => {
+    expect(accountListRows([a], [g11], {}, [])[0][9]).toBe('있음 1개');
+    expect(accountListRows([u(up(26, '10101'), '가', { assignedLicenses: [] })], [g11], {}, [])[0][9]).toBe('');
+  });
+  test('지난 학년도 주소(졸업·전출?)는 알리고 뒤로', () => {
+    const now1 = u(up(27, '30101'), '새삼학년');
+    const now2 = u(up(27, '10101'), '신입');
+    const old = u(up(26, '30101'), '졸업생');
+    const r = rowsOf([old, now1, now2], {});
+    expect(r.map((x) => x[5])).toEqual([now2.userPrincipalName, now1.userPrincipalName, old.userPrincipalName]);
+    expect(r[2][12]).toContain('지난 학년도 주소(26_');
+    expect(r[0][12]).not.toContain('학년도 주소');
+  });
+  test('학번이 5자리가 아니면 학년·반·번호 칸은 비우고 뒤로', () => {
+    const r = rowsOf([u('1234@' + D, '네자리'), a], {});
+    expect(r[1].slice(0, 4)).toEqual(['', '', '', '1234']);
+    expect(r[1][12]).toContain('5자리가 아님');
+  });
+  test('빈 목록', () => expect(accountListRows([], [], {}, [])).toEqual([]));
+});
+
+describe('반별 지급 명단 시트', () => {
+  const g31 = grp('3학년 1반');
+  const u = (upn: string, name: string, extra: Partial<IDirStudent> = {}): IDirStudent => ({ ...acct(upn, name), accountEnabled: true, ...extra });
+  test('로그인 막힘·학년도 없는 주소·학번 모양 아님은 반별 시트에서 뺌(전체에는 있음)', () => {
+    const l = accountList([u(up(26, '30101'), '가'), u(up(26, '30102'), '나', { accountEnabled: false }), u('30103@' + D, '다'), u(up(26, '40101'), '라')], [g31], {}, []);
+    expect(l.rows.length).toBe(4);
+    expect(l.sheets.map((x) => x.name)).toEqual(['3-1']);
+    expect(l.sheets[0].rows.map((r) => r[1])).toEqual(['30101']);
+    expect(l.excluded).toBe(3);
+    expect(l.sheets[0].rows[0]).toEqual(['1', '30101', '가', up(26, '30101'), '', '', '']);
+  });
+  test('전환 중(26_·27_ 섞임)이면 학년도마다 시트, 같은 반에 섞이지 않음', () => {
+    const l = accountList([u(up(26, '30101'), '졸업생'), u(up(27, '30101'), '새삼학년'), u(up(27, '30102'), '둘')], [g31], {}, []);
+    expect(l.prefixes).toEqual(['27', '26']);
+    expect(l.sheets.map((x) => x.name)).toEqual(['27_3-1', '26_3-1']);
+    expect(l.sheets[0].rows.map((r) => r[2])).toEqual(['새삼학년', '둘']);
+  });
+  test('다른 도메인(교육청 공용 등) 계정은 넣지 않음', () => {
+    const l = accountList([u(up(26, '30101'), '우리'), u('26_30101@other.kr', '남의 학교')], [g31], {}, [], D);
+    expect(l.rows.map((r) => r[4])).toEqual(['우리']);
+  });
+  test('학번 반과 그룹 반이 다르면 비고에 표시', () => {
+    const a = u(up(26, '30101'), '가');
+    const l = accountList([a], [g31, grp('3학년 2반')], { 'g-3학년 2반': [{ id: a.id }] }, []);
+    expect(l.sheets[0].rows[0][6]).toBe('반 그룹 확인');
+  });
+  test('이름 속 8자리 숫자는 지우지 않음', () => {
+    expect(accountList([u(up(26, '30101'), '가12345678')], [], {}, []).rows[0][4]).toBe('가12345678');
+  });
+  test('1200명도 빠르게', () => {
+    const dir: IDirStudent[] = [];
+    for (let g = 1; g <= 3; g++) for (let c = 1; c <= 10; c++) for (let n = 1; n <= 40; n++) dir.push(u(up(26, sid(g, c, n)), `학생${n}`));
+    const t = Date.now();
+    const l = accountList(dir, [], {}, []);
+    expect(Date.now() - t).toBeLessThan(2000);
+    expect(l.sheets.length).toBe(30);
+    expect(l.sheets.reduce((x, s) => x + s.rows.length, 0)).toBe(1200);
   });
 });
