@@ -127,7 +127,7 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
       // 처음 화면을 열 때마다 읽지 않게 몇 분 안에 읽은 목록은 그대로 쓴다. '모든 선생님' 대상은 연수증 제출 화면과 같은 선생님 명단으로 판단
       const year = currentSchoolYear();
       Promise.all([
-        new TrainingStore(graph, data.settingsLoc, data.driveId).listCached(year),
+        new TrainingStore(graph, data.settingsLoc, data.driveId).listOpen(year, true),
         loadTeacherList(graph, teacherSource(config, data.settings, DEFAULT_CONFIG.teacherGroupMail), data.me.userPrincipalName).catch(() => [] as ITeacher[])
       ])
         .then(([r, ts]) => {

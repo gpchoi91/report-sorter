@@ -50,15 +50,15 @@ export function TrainingView(props: IProps): React.ReactElement {
     const n = ++seq.current;
     setErr(undefined);
     setList(undefined);
-    store
-      .list(year)
+    // 올해를 볼 때는 지난 학년도에 등록한 이번 학년도 마감 연수도 함께
+    (year === thisYear ? store.listOpen(year) : store.list(year))
       .then((r) => {
         if (n !== seq.current) return;
         setList(r.items);
         setFailed(r.failed);
       })
       .catch((e: Error) => n === seq.current && setErr(friendlyError(e)));
-  }, [store, year]);
+  }, [store, year, thisYear]);
   React.useEffect(load, [load]);
   React.useEffect(() => {
     store

@@ -612,6 +612,18 @@ export class TrainingStore {
     return this.list(year);
   }
 
+  /**
+   * 이 학년도 연수 + 지난 학년도에 등록했지만 마감이 이 학년도(3월 1일 이후)이고 마감하지 않은 연수.
+   * 2월에 등록한 신학기 연수가 3월에 '내 연수'·처음 화면에서 사라지지 않게
+   */
+  public async listOpen(year: number, cached: boolean = false): Promise<{ items: ITrainState[]; failed: number }> {
+    const get = (y: number): Promise<{ items: ITrainState[]; failed: number }> => (cached ? this.listCached(y) : this.list(y));
+    const [a, b] = await Promise.all([get(year), get(year - 1).catch(() => ({ items: [] as ITrainState[], failed: 0 }))]);
+    const from = `${year}-03-01`;
+    const carry = b.items.filter((x) => !x.t.closed && x.t.end >= from && !a.items.some((y) => y.t.id === x.t.id));
+    return { items: a.items.concat(carry), failed: a.failed };
+  }
+
   /** 이 학년도 연수 모두. failed = 읽지 못한 연수 수 */
   public list(year: number): Promise<{ items: ITrainState[]; failed: number }> {
     const k = this.cacheKey(year);

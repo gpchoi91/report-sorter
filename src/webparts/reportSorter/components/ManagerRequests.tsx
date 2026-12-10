@@ -93,6 +93,9 @@ function useRequests(store: ManagerRequestStore, mine?: string[]): [IManagerRequ
   return [list, err, load];
 }
 
+/** 요청한 분: 이름(계정 앞부분) — 같은 이름 선생님을 가리게 */
+const who = (r: IManagerRequest): string => `${r.by}(${r.byEmail.split('@')[0]})`;
+
 const STATE_TEXT: Record<IManagerRequest['state'], string> = { wait: '기다리는 중', ok: '허락', no: '거절', auto: '바로 허락', cancel: '거둠' };
 
 // ================================================================ 선생님: 담당자 요청 보내기
@@ -226,7 +229,7 @@ export function RequestSheet(p: IReqProps & { onClose: () => void }): React.Reac
           );
         })
       )}
-      {roles.length === 0 && <p className={styles.muted}>요청할 수 있는 담당이 없습니다. 관리자에게 문의해 주세요.</p>}
+      {roles.length === 0 && <p className={styles.muted}>요청할 수 있는 담당이 없습니다(연수 담당은 관리자가 부서를 먼저 만들어야 합니다). 관리자에게 문의해 주세요.</p>}
       {cur && (
         <>
           <p className={styles.trWarnText}>{cur.desc}</p>
@@ -282,7 +285,7 @@ export function RequestPanel(p: IReqProps & { focusReq?: string }): React.ReactE
   const weekAgo = Date.now() - 7 * 86400000;
   // 최근 7일 바로 허락으로 들어와 아직 담당 중인 분(잘못 들어왔으면 빼기)
   const autoIn = done.filter((r) => {
-    if (r.state !== 'auto' || new Date(r.at).getTime() < weekAgo) return false;
+    if (r.state !== 'auto' || r.removed || new Date(r.at).getTime() < weekAgo) return false;
     const role = roleNow(r.role);
     return !!role && hasRoleAny(role, [lower(r.byEmail)]);
   });
@@ -291,11 +294,12 @@ export function RequestPanel(p: IReqProps & { focusReq?: string }): React.ReactE
   const remove = async (r: IManagerRequest): Promise<void> => {
     const role = roleNow(r.role);
     if (!role) return;
-    if (!(await ask(`${r.by} 선생님을 '${role.short}' 담당자에서 빼시겠습니까?\n• 선생님께 따로 알림은 가지 않습니다.`, '담당자에서 빼기'))) return;
+    if (!(await ask(`${r.by} 선생님을 '${role.short}' 담당자에서 빼시겠습니까?\n• 선생님께 따로 알림은 가지 않습니다.\n• 이 선생님이 다시 요청하면 바로 허락하지 않고 관리자 허락을 기다립니다.`, '담당자에서 빼기'))) return;
     setBusy(true);
     setMsg(undefined);
     try {
-      p.onSettings(await removeFromRole(d, r.role, r.byEmail));
+      p.onSettings(await removeFromRole(d, r.role, r.byEmail, r.id));
+      reload();
       setMsg({ ok: true, text: `${r.by} 선생님을 ${role.short} 담당자에서 뺐습니다.` });
     } catch (e) {
       setMsg({ ok: false, text: friendlyError(e) });
@@ -366,7 +370,7 @@ export function RequestPanel(p: IReqProps & { focusReq?: string }): React.ReactE
           <ul className={styles.resultList}>
             {autoIn.map((r) => (
               <li key={r.id} className={r.id === p.focusReq ? styles.trFocus : undefined}>
-                {when(r.at)} {r.by} → {roleNow(r.role)?.short || r.roleName}{' '}
+                {when(r.at)} {who(r)} → {roleNow(r.role)?.short || r.roleName}{' '}
                 {amAdmin && (
                   <button type="button" className={styles.linkBtn} disabled={busy} onClick={() => remove(r)}>
                     담당자에서 빼기
@@ -382,7 +386,7 @@ export function RequestPanel(p: IReqProps & { focusReq?: string }): React.ReactE
       {!list ? (
         <Spinner size={SpinnerSize.small} label="요청을 읽는 중..." />
       ) : waiting.length === 0 ? (
-        <p className={styles.muted}>기다리는 요청이 없습니다.</p>
+        <p className={styles.muted}>기다리는 요청이 없습니다. 요청이 오면 여기에 보이고 채팅으로도 알려 드립니다.</p>
       ) : (
         <div className={styles.tableWrap}>
           <table className={styles.table}>
@@ -398,7 +402,7 @@ export function RequestPanel(p: IReqProps & { focusReq?: string }): React.ReactE
             <tbody>
               {waiting.map((r) => (
                 <tr key={r.id} className={r.id === p.focusReq ? styles.trFocus : undefined}>
-                  <td className={styles.trNowrap}>{r.by}</td>
+                  <td className={styles.trNowrap}>{who(r)}</td>
                   <td>{roleNow(r.role)?.short || r.roleName}</td>
                   <td>{r.note || ''}</td>
                   <td className={styles.trNowrap}>{when(r.at)}</td>
@@ -432,7 +436,8 @@ export function RequestPanel(p: IReqProps & { focusReq?: string }): React.ReactE
           <ul className={styles.resultList}>
             {recent.map((r) => (
               <li key={r.id} className={r.id === p.focusReq ? styles.trFocus : undefined}>
-                {when(r.at)} {r.by} → {roleNow(r.role)?.short || r.roleName}: {STATE_TEXT[r.state]}
+                {when(r.at)} {who(r)} → {roleNow(r.role)?.short || r.roleName}: {STATE_TEXT[r.state]}
+                {r.removed ? ' · 담당자에서 뺌' : ''}
                 {r.state === 'ok' || r.state === 'no' ? `(${r.doneBy}${r.reason ? `, ${r.reason}` : ''})` : ''}
               </li>
             ))}

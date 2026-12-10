@@ -2146,3 +2146,9 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 @media (forced-colors: active) {
   .trChoiceOn, .trMainBtn { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
 }
+/* 3회차: 선생님 칸의 이름·부서는 단어 중간에서 끊지 않는다 */
+.trDetailTable td:first-child { overflow-wrap: normal; min-width: 7em; }
+/* 3회차: 관리 화면 큰 제목과 작은 라벨 구분, 휴대폰에서 단추 줄바꿈 */
+.reqPanel > h4, .trSectionHead { font-size: 16px; font-weight: 700; margin: 18px 0 8px; padding-top: 10px; border-top: 1px solid var(--rs-line); }
+.reqPanel > h4 { border-top: 0; padding-top: 0; margin-top: 4px; }
+@media (max-width: 600px) { .trBtnRow { flex-wrap: wrap; } }

@@ -147,7 +147,7 @@ export function ManageTab({ ctx }: { ctx: ICtx }): React.ReactElement {
                 }}
               />
             ) : (
-              <p className={styles.muted}>왼쪽에서 연수를 고르면 선생님별 제출 현황을 봅니다.</p>
+              <p className={styles.muted}>연수를 고르면 선생님별 제출 현황을 봅니다.</p>
             )}
           </div>
         </div>
@@ -521,7 +521,7 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
                 <tr key={r.email}>
                   <td>
                     <span className={styles.trNowrap}>{label(r)}</span>
-                    {r.dept && <div className={styles.muted}>{r.dept}</div>}
+                    {r.dept && <div className={`${styles.muted} ${styles.trNowrap}`}>{r.dept}</div>}
                     {!target && <div className={styles.muted}>대상 아님(스스로 냄)</div>}
                   </td>
                   <td>

@@ -170,6 +170,8 @@ export interface IManagerRequest {
   doneBy?: string;
   doneAt?: string;
   reason?: string;
+  /** 바로 허락으로 들어왔다가 관리자가 담당자에서 뺀 요청(다음 요청은 관리자 허락을 받게) */
+  removed?: string;
 }
 
 export const NOTE_MAX = 100;
@@ -211,7 +213,8 @@ export function cleanRequest(x: unknown): IManagerRequest | undefined {
     state,
     doneBy: strOpt(x.doneBy),
     doneAt: strOpt(x.doneAt),
-    reason: strOpt(x.reason)
+    reason: strOpt(x.reason),
+    removed: strOpt(x.removed)
   };
 }
 
@@ -228,10 +231,12 @@ const FOOT = (app: string): string => `<p style="color:#888;font-size:12px">이 
 /** 관리자에게: 요청(허락·거절 필요) 또는 바로 허락 알림 */
 export function requestHtml(o: { r: IManagerRequest; auto: boolean; appName: string; link?: string }): string {
   const { r } = o;
+  // 같은 이름 선생님을 가리게 계정 앞부분을 함께
+  const by = `${r.by}(${r.byEmail.split('@')[0]})`;
   const head = o.auto ? `ℹ️ <b>[담당자 바로 허락] ${esc(r.roleName)}</b>` : `🙋 <b>[담당자 요청] ${esc(r.roleName)}</b>`;
   const body = o.auto
-    ? `${esc(r.by)} 선생님이 ${esc(r.roleName)}를 요청해 '담당자 요청 바로 허락'에 따라 바로 담당자가 되었습니다. 잘못된 요청이면 앱에서 빼 주세요.`
-    : `${esc(r.by)} 선생님이 ${esc(r.roleName)}를 요청했습니다. 앱에서 허락 또는 거절을 눌러 주세요.`;
+    ? `${esc(by)} 선생님이 ${esc(r.roleName)}를 요청해 '담당자 요청 바로 허락'에 따라 바로 담당자가 되었습니다. 잘못된 요청이면 앱에서 빼 주세요.`
+    : `${esc(by)} 선생님이 ${esc(r.roleName)}를 요청했습니다. 앱에서 허락 또는 거절을 눌러 주세요.`;
   const note = r.note ? `<blockquote>${esc(excerpt(r.note, NOTE_MAX))}</blockquote>` : '';
   return [`<p>${head}</p>`, `<p>${body}</p>`, note, o.link ? `<p><a href="${esc(o.link)}">👉 ${o.auto ? '담당자 보기' : '요청 보기(허락·거절)'}</a></p>` : '', FOOT(o.appName)].join('');
 }
@@ -390,7 +395,8 @@ async function chatAdmins(d: IReqDeps, settings: IAppSettings, html: string): Pr
   const failed: string[] = [];
   for (const p of admins) {
     try {
-      const u = await d.graph.findUser(p.email, p.name);
+      // 이메일로만 찾는다(지워진 계정을 이름으로 다시 찾으면 같은 이름 다른 분께 갈 수 있음)
+      const u = await d.graph.findUser(p.email);
       if (!u) throw new Error('계정 없음');
       await d.graph.sendOneOnOne(d.data.me.id, u.id, html);
       sent++;
@@ -452,11 +458,14 @@ export async function sendRequest(d: IReqDeps, roleKey: string, note: string): P
   const role = roleOf(d.config, latest, roleKey);
   if (!role) throw new Error('그사이 관리자가 숨기거나 지운 담당 역할입니다. 새로 고쳐 주세요.');
   if (hasRoleAny(role, myMails(d))) throw new Error(`이미 ${role.name}입니다. 앱을 새로 고치면 보입니다.`);
+  if (!roleUsable(role, latest)) throw new Error('관리자가 아직 준비 중인 기능이라 담당자 요청을 받지 않습니다.');
   // 내 요청만 읽는다(요청 파일이 쌓여도 빠르게). 못 읽은 파일이 있으면 겹친 요청일 수 있어 보내지 않는다
   const all = await d.store.listFull(myMails(d));
   if (all.failed) throw new Error('지난 요청을 다 읽지 못해 보내지 않았습니다. 잠시 뒤 다시 해 주세요.');
   if (pendingOf(all.items, roleKey, email)) throw new Error('이미 요청을 보냈습니다. 관리자가 처리할 때까지 기다려 주세요.');
-  const auto = requestAutoOn(latest, role.group);
+  // 관리자가 담당자에서 뺀 적이 있으면 바로 허락하지 않고 관리자 허락을 기다린다
+  const wasRemoved = all.items.some((x) => x.role === roleKey && !!x.removed);
+  const auto = requestAutoOn(latest, role.group) && !wasRemoved;
   const myName = (d.myName || '').trim() || email;
   const r: IManagerRequest = {
     id: newRequestId(email),
@@ -543,14 +552,18 @@ export async function decideRequest(d: IReqDeps, id: string, ok: boolean, reason
       settings = await addToRole(d, cur.role, role, { name: cur.by, email: cur.byEmail });
     } catch (e) {
       // 내가 적은 결과가 그대로일 때만 '기다림'으로 되돌린다(그사이 거둔 요청을 되살리지 않게)
-      await d.store.saveIf(cur, { ...got.item, eTag: tag } as IDriveItem).catch(() => undefined);
+      // 조건(eTag)이 없으면 덮어쓰지 않는다(그사이 거둔 요청을 되살리지 않게)
+      let back = false;
+      // (처음부터 eTag가 없던 곳은 조건 없이 되돌린다)
+      if (tag || !got.item.eTag) back = await d.store.saveIf(cur, { ...got.item, eTag: tag } as IDriveItem).then(() => true, () => false);
+      if (!back) throw new Error(`${friendlyError(e)} 요청은 '허락'으로 남았지만 담당자로 넣지 못했습니다. 관리 › 역할별 담당자에서 직접 넣어 주세요.`);
       throw e;
     }
   }
   audit('managerRequest', ok ? '담당자 허락' : '담당자 거절', 1, `${cur.roleName} ${cur.by}`);
   let chatFailed = false;
   try {
-    const u = cur.byId ? { id: cur.byId } : await d.graph.findUser(cur.byEmail, cur.by);
+    const u = cur.byId ? { id: cur.byId } : await d.graph.findUser(cur.byEmail);
     if (!u) throw new Error('계정 없음');
     const r2 = roleOf(d.config, settings || latest, cur.role);
     const link = r2 ? featureLink(d.appLink, r2.feature) : d.appLink;
@@ -589,7 +602,7 @@ export async function quitRole(d: IReqDeps, roleKey: string): Promise<IAppSettin
 }
 
 /** 관리자가 담당자에서 빼기(바로 허락으로 잘못 들어온 분) */
-export async function removeFromRole(d: IReqDeps, roleKey: string, email: string): Promise<IAppSettings> {
+export async function removeFromRole(d: IReqDeps, roleKey: string, email: string, reqId?: string): Promise<IAppSettings> {
   const latest = await latestSettings(d, '바꾸지 않았습니다');
   if (!isAdmin(d.config, { me: d.data.me, settings: latest })) throw new Error(NOT_ADMIN_MSG);
   const role = roleOf(d.config, d.data.settings, roleKey) || roleOf(d.config, latest, roleKey);
@@ -597,5 +610,10 @@ export async function removeFromRole(d: IReqDeps, roleKey: string, email: string
   const m = lower(email);
   const next = await saveSettingsAs(d.graph, d.data, role.apply(d.data.settings, role.list.filter((p) => lower(p.email) !== m)), role.settingsKey, d.myName);
   audit('managerRequest', '담당자에서 뺌', 1, `${role.name} ${m}`);
+  // 요청 기록에 '뺌'을 적어 둔다(다시 요청하면 바로 허락하지 않고 관리자 허락을 기다리게). 못 적어도 빼기는 끝난 것
+  if (reqId) {
+    const got = await d.store.readTagged(reqId).catch(() => undefined);
+    if (got) await d.store.saveIf({ ...got.r, removed: new Date().toISOString() }, got.item).catch(() => undefined);
+  }
   return next;
 }

@@ -134,6 +134,8 @@ const BASE: IAppSettings = {
   admins: ADMINS,
   // 학적변동은 기본 끔(학생 개인정보) → 바로 허락 시험을 위해 켜 둔다
   requestAutoApprove: { enrollment: true },
+  // 지도 당번·연수는 기본 '관리자만'(준비 중)이라 요청을 받지 않으므로 켜 둔다
+  features: { duty: { mode: 'all' }, training: { mode: 'all' } },
   training: { depts: { d1: { id: 'd1', name: '연구부' }, d2: { id: 'd2', name: '교무부', hidden: true } } } as IAppSettings['training']
 };
 
@@ -557,7 +559,7 @@ describe('담당자 요청: 보내기', () => {
     const b = await open(g, ADM2);
     await a.cfg.saveSettingsAs(asGraph(g), a.d.data, withRequestAuto(a.settings, 'training', false), 'requestAutoApprove.training', '관리');
     await b.cfg.saveSettingsAs(asGraph(g), b.d.data, withRequestAuto(b.settings, 'duty', false), 'requestAutoApprove.duty', '부관리');
-    expect(g.settings().requestAutoApprove).toEqual({ training: false, duty: false });
+    expect(g.settings().requestAutoApprove).toEqual({ enrollment: true, training: false, duty: false });
   });
   it('R50 지도 당번: 다른 지도의 담당자는 그대로', async () => {
     const g = fresh({ ...BASE, duty: { managers: { chapel: [{ name: '박', email: 'p@x' }] } } } as IAppSettings);
@@ -773,5 +775,36 @@ describe('담당자 요청: 인수인계 알림', () => {
     expect(g.chats[0].html).toContain('뺌: &lt;옛&gt;');
     expect(g.chats[0].html).toContain('&lt;역할&gt;');
     expect(g.chats[0].html).toContain('feature=duty');
+  });
+});
+
+// ================================================================== 3회차 검토 반영
+describe('담당자 요청: 3회차 검토', () => {
+  it('R75 관리자가 담당자에서 뺀 분이 다시 요청하면 바로 허락하지 않고 기다림', async () => {
+    const g = fresh();
+    const t = await open(g, T1);
+    const first = await t.mr.sendRequest(t.d, 'classChange', '');
+    expect(first.r.state).toBe('auto');
+    const a = await open(g, ADM);
+    await a.mr.removeFromRole(a.d, 'classChange', 't1@x', first.r.id);
+    expect(inRole(g, 'classChange', 't1@x')).toBe(false);
+    expect(g.reqs().find((x) => x.id === first.r.id)!.removed).toBeTruthy();
+    const t2 = await open(g, T1);
+    const again = await t2.mr.sendRequest(t2.d, 'classChange', '');
+    expect(again.r.state).toBe('wait');
+    expect(inRole(g, 'classChange', 't1@x')).toBe(false);
+  });
+  it('R76 기능이 관리자만(준비 중)이면 요청을 받지 않는다(오래 열어 둔 화면에서도)', async () => {
+    const g = fresh();
+    const t = await open(g, T1);
+    g.files.set(FILE, JSON.stringify({ ...BASE, features: { duty: { mode: 'admin' } } }));
+    await expect(t.mr.sendRequest(t.d, 'duty:gate', '')).rejects.toThrow(/준비 중/);
+    expect(g.chats).toEqual([]);
+  });
+  it('R77 요청 알림에는 같은 이름 선생님을 가리게 계정 앞부분이 붙는다', async () => {
+    const g = fresh(OFF);
+    const t = await open(g, T1);
+    await t.mr.sendRequest(t.d, 'classChange', '');
+    expect(g.chats[0].html).toContain('(t1)');
   });
 });

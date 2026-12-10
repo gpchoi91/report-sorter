@@ -896,3 +896,15 @@ describe('기타', () => {
     expect(okFile('A@X.kr')).toBe(okFile('a@x.KR'));
   });
 });
+
+describe('3회차 검토', () => {
+  it('T82 2월에 지난 학년도로 등록한 3월 마감 연수는 새 학년도 목록에도 보인다(마감한 것·2월 마감은 빼고)', async () => {
+    const { store } = setup();
+    await store.create(T({ id: 'feb', year: 2025, end: '2026-03-10', title: '신학기 연수' }));
+    await store.create(T({ id: 'old', year: 2025, end: '2026-02-20', title: '지난 연수' }));
+    await store.create(T({ id: 'shut', year: 2025, end: '2026-03-12', title: '마감한 연수', closed: true }));
+    await store.create(T({ id: 'now', year: 2026, end: '2026-04-01', title: '올해 연수' }));
+    const r = await store.listOpen(2026);
+    expect(r.items.map((x) => x.t.id).sort()).toEqual(['feb', 'now']);
+  });
+});

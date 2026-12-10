@@ -156,7 +156,11 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
       const oldDays = (orig && orig.remindDates) || [];
       const want = remind ? days : [];
       const sameTarget = !!orig && orig.target === s.t.target && JSON.stringify((orig.people || []).map((x) => x.email).sort()) === JSON.stringify((s.t.people || []).map((x) => x.email).sort());
-      // 마감한 연수는 독촉을 다시 걸지 않는다
+      // 마감한 연수는 독촉을 다시 걸지 않는다(남은 예전 독촉은 지운다)
+      if (s.t.closed && oldDays.some((d) => d >= ctx.today)) {
+        setStep({ text: '남은 예약 독촉 지우는 중...' });
+        await ctx.reminders.clear(s.t.id, oldDays.filter((d) => d >= ctx.today)).catch(() => notes.push('남은 예약 독촉을 다 지우지 못했습니다.'));
+      }
       const redo = !s.t.closed && (!orig || !sameTarget || orig.end !== s.t.end || JSON.stringify(oldDays) !== JSON.stringify(want) || orig.title !== s.t.title);
       let reserved = 0;
       if (redo) {
@@ -207,7 +211,8 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
       p.onSaved(s, text);
       p.onClose();
     } catch (e) {
-      if (last && orig) ctx.update(last);
+      // 그사이 지운 연수는 목록에 되살리지 않는다
+      if (last && orig && !isGone(e)) ctx.update(last);
       setErr(
         isGone(e)
           ? '그사이 다른 분이 이 연수를 지웠습니다.'
@@ -227,8 +232,7 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
     <Sheet title={p.orig ? `✏️ ${p.orig.no}. ${p.orig.title} 수정` : '＋ 연수 등록'} onClose={p.onClose} busy={busy} width={900}>
       {notAll && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 10 } }}>
-          지금 연수증 제출 기능이 &apos;{featureMode === 'managers' ? '관리자·담당자' : '관리자만'}&apos; 상태라 선생님들이 안내 채팅의 링크를 열 수 없습니다. ⚙️ 관리 › 기능 켜기·끄기에서 &apos;모두 사용&apos;으로 바꾼 뒤 안내를
-          보내 주세요.
+          선생님들이 아직 이 기능을 열 수 없습니다({featureMode === 'managers' ? '관리자·담당자만' : '관리자만'}). ⚙️ 관리 › 기능 켜기·끄기에서 &apos;모두 사용&apos;으로 바꾼 뒤 안내를 보내 주세요.
         </MessageBar>
       )}
       {noList && (
