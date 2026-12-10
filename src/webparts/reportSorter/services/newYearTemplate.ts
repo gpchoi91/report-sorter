@@ -44,7 +44,7 @@ const HELP: Record<NyTemplateKind, string[]> = {
     '한 줄에 한 반씩 적습니다. 학년은 1~3, 반은 숫자만 적습니다(예: 1, 2).',
     '담임 이메일에는 선생님의 학교 메일 주소(@가 들어간 주소)를 적습니다. 같은 이름 선생님이 있어도 이메일로 구분됩니다.',
     "담임이 아직 정해지지 않은 반은 '미정'으로 적으면 그 반만 빼고 바꿉니다.",
-    '열 순서는 지금 명단 엑셀과 같습니다. 지금 명단에 있던 다른 열(교실 등)도 적은 그대로 옮겨집니다.'
+    '지금 명단 엑셀을 따라 만든 양식이면 지금 명단에 있던 다른 열(교실 등)도 적은 그대로 옮겨집니다. 지금 명단의 줄을 통째로 복사해 붙일 때는 열 순서가 같은지 먼저 확인합니다.'
   ],
   student: [
     '한 줄에 학생 한 명씩 적습니다. 학년·반·번호는 숫자만 적습니다.',
@@ -54,12 +54,11 @@ const HELP: Record<NyTemplateKind, string[]> = {
     '이 파일에는 학생 개인정보가 들어갑니다. 올린 뒤에는 내 컴퓨터의 파일을 지우고, 메신저·메일로 주고받지 않습니다.'
   ],
   course: [
-    "맨 윗줄 '학년도'·'학기' 옆 칸을 확인합니다(1학기는 1, 2학기는 2). 앱은 이 칸으로 어느 학기 수업인지 압니다.",
+    "맨 윗줄 '학년도'·'학기' 옆 칸이 맞는지 확인합니다(1학기는 1, 2학기는 2). 앱은 이 칸으로 어느 학기 수업인지 압니다. 이 줄은 지우거나 옮기지 않습니다.",
     '한 줄에 이동반(수업) 하나씩 적습니다. 블록은 A~H처럼 선택과목 묶음 이름입니다.',
     "개설강의실은 학생편성현황의 '개설강의실'과 같은 이름이어야 학생이 수업에 연결됩니다.",
     `교사 칸에는 선생님 이름을 적습니다. ${SAME_NAME}`,
-    '맨 윗줄(학년도·학기)은 지우거나 옮기지 않습니다.'
-    ,'수업은 이동반 편성과 학생편성현황 두 파일을 함께 올려야 바뀝니다.'
+    '수업은 이동반 편성과 학생편성현황 두 파일을 함께 올려야 바뀝니다.'
   ],
   enroll: [
     '나이스에서 내려받은 학생편성현황 엑셀을 그대로 올려도 됩니다. 이 양식은 직접 만들 때만 씁니다.',
@@ -74,10 +73,10 @@ const HELP: Record<NyTemplateKind, string[]> = {
   ],
   schedule: [
     "'교사' 시트는 선생님마다 한 줄, '학급' 시트는 반마다 한 줄입니다(예: 1-1).",
-    `칸에는 교사 시트는 '강의실 과목'(예: 209 국어), 학급 시트는 과목을 적습니다. 수업이 없으면 비워 둡니다. ${SAME_NAME}`,
-    '요일·교시 머리글 두 줄은 지우거나 옮기지 않습니다. 요일 이름은 그 요일 1교시 칸에만 있으면 됩니다(칸을 합치지 않아도 됩니다).',
-    '8교시가 있으면 요일마다 7교시 열 바로 뒤에 열을 끼워 넣고 머리글에 8교시를 적습니다. 맨 오른쪽 끝에만 붙이면 금요일 8교시로 읽힙니다.',
-    "올리면 시간표 엑셀 파일 전체가 이 파일 내용으로 바뀝니다(교사·학급 시트 말고 다른 시트는 빠짐)."
+    `교사 시트 칸에는 '강의실 과목'(예: 209 국어)을 적습니다. 학급 시트 칸에는 과목을 적습니다. 수업이 없으면 비워 둡니다. ${SAME_NAME}`,
+    '요일·교시 머리글 두 줄은 지우거나 옮기지 않습니다. 요일 이름은 그 요일 1교시 칸에만 있으면 됩니다(칸을 합치지 않아도 됩니다). 다른 파일에서 복사할 때는 값으로 붙여넣기 합니다.',
+    '8교시가 있으면 요일마다 7교시 열 바로 뒤에 새 열을 넣고 머리글에 8교시라고 적습니다(맨 오른쪽 끝에만 붙이면 금요일 8교시로 읽힙니다).',
+    "올리면 시간표 엑셀 파일 전체가 이 파일 내용으로 바뀝니다. 교사·학급 시트 말고 다른 시트는 빠집니다."
   ]
 };
 
@@ -102,9 +101,10 @@ const HOMEROOM_SKIP = ['name', 'id', 'email', 'club', 'clubTeacher', 'clubTeache
  * 양식에 꼭 있어야 할 열 중 없는 것만 뒤에 붙인다. 개인정보 열은 옮기지 않는다.
  * 만든 머리글이 다른 종류로 읽히면 기본 머리글을 쓴다.
  */
-export function mergeHeader(kind: 'homeroom' | 'student', current: string[] | undefined): string[] {
+export function mergeHeaderInfo(kind: 'homeroom' | 'student', current: string[] | undefined): { header: string[]; dropped: string[] } {
   const base = DEFAULT_HEADERS[kind];
   const out: string[] = [];
+  const dropped: string[] = [];
   const fields: string[] = [];
   const keys: string[] = [];
   const add = (h: string): void => {
@@ -115,17 +115,33 @@ export function mergeHeader(kind: 'homeroom' | 'student', current: string[] | un
     if (f) fields.push(f);
   };
   (current || []).forEach((x) => {
-    const h = String(x || '').trim();
-    if (!h || templatePii(h) || keyOf(h) === '개설강의실') return;
-    const f = fieldOfHeader(h);
+    const h0 = String(x || '').trim();
+    if (!h0) return;
+    const f = fieldOfHeader(h0);
+    // 담임 시트의 '이메일' 열은 그 자리에 '담임 이메일'로(지금 순서 유지)
+    const h = kind === 'homeroom' && f === 'email' ? '담임 이메일' : h0;
+    if (templatePii(h) || keyOf(h) === '개설강의실') {
+      dropped.push(h0);
+      return;
+    }
     if (kind === 'student') {
-      const isBase = base.some((b) => fieldOfHeader(b) === f && f) || base.map(keyOf).indexOf(keyOf(h)) >= 0;
-      if (!isBase && f !== 'id' && STUDENT_EXTRA.indexOf(keyOf(h)) < 0) return;
-    } else if (f && HOMEROOM_SKIP.indexOf(f) >= 0) return;
+      const isBase = base.some((b) => !!f && fieldOfHeader(b) === f) || base.map(keyOf).indexOf(keyOf(h)) >= 0;
+      if (!isBase && f !== 'id' && STUDENT_EXTRA.indexOf(keyOf(h)) < 0) {
+        dropped.push(h0);
+        return;
+      }
+    } else if (f && f !== 'email' && HOMEROOM_SKIP.indexOf(f) >= 0) {
+      dropped.push(h0);
+      return;
+    }
     add(h);
   });
   base.forEach(add);
-  return detectKind([out]) === kind ? out : base.slice();
+  return detectKind([out]) === kind ? { header: out, dropped } : { header: base.slice(), dropped: [] };
+}
+
+export function mergeHeader(kind: 'homeroom' | 'student', current: string[] | undefined): string[] {
+  return mergeHeaderInfo(kind, current).header;
 }
 
 /** 이동반 편성 양식의 학기 기본값: 바꿀 학년도가 올해이고 7월 이후이거나, 지난 학년도(1~2월)면 2학기 */
@@ -198,13 +214,13 @@ export async function buildTemplate(kind: NyTemplateKind, year: number, header?:
   help.getColumn(1).width = 100;
   help.addRow([`${year}학년도 ${NY_LABEL[kind]} 양식`]).font = { bold: true, size: 13 };
   help.addRow([]);
-  HELP[kind].concat(COMMON).forEach((t, i) => help.addRow([`${i + 1}. ${t}`]));
+  HELP[kind].concat(kind === 'schedule' ? [] : COMMON).forEach((t, i) => help.addRow([`${i + 1}. ${t}`]));
   help.addRow([]);
   help.addRow(["다 적었으면 ⚙️ 관리 › 새 학년도 바꾸기에 올립니다. 이 '작성 방법' 시트는 지우지 않아도 됩니다."]);
   help.eachRow((row) => {
     row.alignment = { wrapText: true, vertical: 'top' };
     const len = String(row.getCell(1).value || '').length;
-    if (len > 50) row.height = 16 * Math.ceil(len / 50);
+    if (len > 45) row.height = 16 * Math.ceil(len / 45);
   });
   return (await wb.xlsx.writeBuffer()) as ArrayBuffer;
 }

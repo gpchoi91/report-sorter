@@ -272,6 +272,7 @@ export function readHomerooms(rows: string[][]): { list: INyHomeroom[]; issues: 
   const list: INyHomeroom[] = [];
   const bad: number[] = [];
   const skipped: number[] = [];
+  const badMail: number[] = [];
   for (let r = h + 1; r < rows.length; r++) {
     const row = rows[r] || [];
     const g = num(str(row[gi]));
@@ -289,9 +290,12 @@ export function readHomerooms(rows: string[][]): { list: INyHomeroom[]; issues: 
       continue;
     }
     const e = ei >= 0 ? str(row[ei]) : '';
+    if (e && e.indexOf('@') <= 0 && !/^(-|—|없음|미정)$/.test(e)) badMail.push(r + 1);
     list.push({ grade: g, cls: c, teacherName: t, teacherEmail: e.indexOf('@') > 0 ? e : undefined, row: r + 1, raw: rawOf(H, row) });
   }
   const issues: INyIssue[] = [];
+  // 이메일 칸에 다른 값(전화번호 등)이 있으면 칸이 밀린 것일 수 있어 막는다(확인자 3회차)
+  if (badMail.length) issues.push({ level: 'error', kind: 'homeroom', text: `담임 이메일 칸에 메일 주소가 아닌 값이 있는 줄이 ${badMail.length}개 있습니다. 열이 밀리지 않았는지 확인해 주세요.`, rows: badMail });
   if (bad.length) issues.push({ level: 'error', kind: 'homeroom', text: `학년(1~3)·반(1~20)을 알아볼 수 없는 줄이 ${bad.length}개 있습니다.`, rows: bad });
   if (skipped.length) issues.push({ level: 'warn', kind: 'homeroom', text: `담임이 비었거나 '미정'인 반 ${skipped.length}개는 담임 명단에서 뺍니다(담임이 정해지면 다시 올려 주세요. 그동안 그 반은 담임 알림이 가지 않음).`, rows: skipped });
   return { list, issues };
@@ -576,7 +580,7 @@ export function diffRoster(curHr: IHomeroom[], curSt: IStudent[], newHr?: IHomer
 /** 교육정보부 명단 엑셀에는 쓰지 않는 개인정보 열 */
 const PII_FIELDS: Field[] = ['birth', 'phone', 'parentPhone'];
 /** 이름에 이 낱말이 들어간 열은 모두 개인정보로 본다(보호자 휴대전화·주소·주민등록번호·생년월일(6자리) 등) */
-const PII_WORDS = ['전화', '연락처', '휴대', '핸드폰', '폰번호', '생년', '생일', '출생', '주민', '주소', '비상연락'];
+const PII_WORDS = ['전화', '연락처', '휴대', '핸드폰', '폰', 'hp', '모바일', 'mobile', 'phone', 'tel', '생년', '생일', '출생', '주민', '주소', '비상연락'];
 export function isPiiHeader(h: string): boolean {
   const n = norm(h);
   if (!n) return false;
@@ -612,6 +616,8 @@ export function rowsForSheet(target: string[], records: INyRecord[]): INyRows {
         c.used = true;
         return String(k);
       }
+      // 앱이 읽은 칸(담임 이메일 등)이 비었으면 올린 칸 값을 그대로 쓰지 않는다(칸이 밀린 값이 들어가지 않게, 확인자 3회차)
+      if (c.field && Object.prototype.hasOwnProperty.call(r.known, c.field)) return '';
       const v = r.raw[c.n];
       // 빈 값은 '쓴 열'로 세지 않는다(모든 줄이 빈 열은 '비워집니다'로 알림, 확인자 2회차)
       if (v !== undefined && v !== '') {

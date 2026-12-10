@@ -9,7 +9,7 @@ import { parseHomerooms, parseStudents } from '../services/roster';
 import { buildTimetable, findLabelValue } from '../services/timetable';
 import { parseGrid, parseSchedule } from '../services/schedule';
 import { Steps } from './Steps';
-import { HELP_SHEET, TEMPLATE_KINDS, NyTemplateKind, buildTemplate, defaultSemester, templateFileName } from '../services/newYearTemplate';
+import { HELP_SHEET, TEMPLATE_KINDS, NyTemplateKind, buildTemplate, defaultSemester, mergeHeaderInfo, templateFileName } from '../services/newYearTemplate';
 import { saveBlob, XLSX_TYPE } from '../services/download';
 import { clearScheduleCache } from '../services/scheduleSource';
 import { DUTY_KINDS, dutyManagers } from '../services/duty';
@@ -235,6 +235,13 @@ export function NewYearTab(props: IProps): React.ReactElement {
     const hr = hrS ? readHomerooms(hrS.rows) : undefined;
     const st = stS ? readStudents(stS.rows) : undefined;
     const cl = clS ? readClubs(clS.rows) : undefined;
+    // 줄이 하나도 없는 파일은 그 자료를 바꾸지 않는다는 것을 알린다(빈 양식을 그대로 올린 경우, 디자이너 3회차)
+    const none = (k: NyKind, label: string, n: number | undefined): void => {
+      if (n === 0) issues.push({ level: 'warn', kind: k, text: `${label}에 줄이 하나도 없어 ${label}은(는) 바꾸지 않습니다. 빈 양식을 그대로 올리지 않았는지 확인해 주세요.` });
+    };
+    none('homeroom', '담임 명단', hr && hr.list.length);
+    none('student', '학생 명단', st && st.list.length);
+    none('club', '동아리 명단', cl && cl.list.length);
     if (hr) issues.push(...hr.issues, ...checkHomerooms(hr.list, st ? st.list : undefined));
     if (st) issues.push(...st.issues, ...checkStudents(st.list));
     if (cl) issues.push(...cl.issues, ...checkClubs(cl.list, st ? st.list : undefined));
@@ -331,7 +338,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
         });
       sheets.push({ kind: w.kind, sheet: w.sheet, header, rows: r.rows, before, blank: r.blank, pii: r.pii, labels });
       if (r.blank.length)
-        issues.push({ level: 'warn', kind: w.kind, text: `'${w.sheet}' 시트의 ${r.blank.map((b) => `'${b}'`).join(', ')} 열은 올린 파일에 같은 이름 열이 없어 비워집니다.` });
+        issues.push({ level: 'warn', kind: w.kind, text: `'${w.sheet}' 시트의 ${r.blank.map((b) => `'${b}'`).join(', ')} 열은 올린 파일에 같은 이름 열이 없거나 모든 줄이 비어 있어 비워집니다.` });
       if (r.pii.length) issues.push({ level: 'warn', kind: w.kind, text: `'${w.sheet}' 시트의 ${r.pii.join(', ')} 열은 개인정보라 명단 엑셀에는 넣지 않고 비웁니다.` });
     });
     if (model.scheduleFile && !target.scheduleRef) issues.push({ level: 'error', kind: 'schedule', text: `지금 시간표 엑셀을 찾지 못해 바꿀 수 없습니다. ${target.scheduleError || ''}` });
@@ -421,7 +428,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
     if (plan.sheets.length && target) p.roster = { ref: target.ref, sheets: plan.sheets.map(({ kind, sheet, header, rows, labels }) => ({ kind, sheet, header, rows, labels })), expect };
     if (model.scheduleFile && target && target.scheduleRef) {
       const keep = model.gridSheets;
-      const buf = model.scheduleFile.sheets.length !== keep.length ? await keepSheets(model.scheduleFile.buf, (n) => keep.indexOf(n) >= 0) : model.scheduleFile.buf;
+      const buf = model.dropSheets.length || model.scheduleFile.sheets.some((x) => x.sheet.trim() === HELP_SHEET) ? await keepSheets(model.scheduleFile.buf, (n) => keep.indexOf(n) >= 0) : model.scheduleFile.buf;
       p.schedule = { ref: target.scheduleRef, buf, expect: { teachers: model.sc.teachers || 0, classes: model.sc.classes || 0 } };
     }
     if (model.cl && model.cl.list.length) p.clubs = clubRows(model.cl.list);
@@ -455,6 +462,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
         if (rows && h >= 0) header = rows[h];
         else fallback = true;
       }
+      const dropped = header && (kind === 'homeroom' || kind === 'student') ? mergeHeaderInfo(kind, header).dropped : [];
       const semester = defaultSemester(year);
       const name = templateFileName(kind, year);
       const buf = await buildTemplate(kind, year, header, semester);
@@ -467,6 +475,9 @@ export function NewYearTab(props: IProps): React.ReactElement {
             ? headerLoading
               ? '지금 명단 엑셀을 아직 읽는 중이라 기본 머리글로 만들었습니다. 지금 시트에만 있는 열은 올릴 때 비워질 수 있습니다.'
               : '지금 명단 엑셀에서 같은 시트를 찾지 못해 기본 머리글로 만들었습니다. 지금 시트에만 있는 열은 올릴 때 비워질 수 있습니다.'
+            : '',
+          dropped.length
+            ? `지금 명단의 ${dropped.map((x) => `'${x}'`).join(', ')} 열은 개인정보이거나 이 양식에서 쓰지 않아 뺐습니다. 지금 명단 줄을 통째로 복사해 붙이면 칸이 밀리니 열을 맞춰 붙여 주세요.`
             : ''
         ]
           .filter((x) => x)
@@ -1030,7 +1041,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
             <ul style={{ paddingLeft: 18 }}>
               {plan.sheets.map((s) => (
                 <li key={s.kind}>
-                  &apos;{s.sheet}&apos; 시트 {s.before}줄 → {s.rows.length}줄
+                  &apos;{s.sheet}&apos; 시트 {s.before}줄 → {s.rows.length}줄{s.rows.length === 0 && s.before > 0 && <b> · 비워집니다</b>}
                 </li>
               ))}
               {model.st && (
@@ -1039,7 +1050,19 @@ export function NewYearTab(props: IProps): React.ReactElement {
                 </li>
               )}
               {model.hr && <li>담임이 바뀌는 반 {changedHr.length}개</li>}
-              {model.scheduleFile && <li>시간표 엑셀을 &apos;{model.scheduleFile.name}&apos; 내용으로 교체</li>}
+              {model.scheduleFile && (
+                <li>
+                  시간표 엑셀을 &apos;{model.scheduleFile.name}&apos; 내용으로 교체(교사 {model.sc.teachers || 0}명, 학급 {model.sc.classes || 0}개)
+                  {!model.sc.teachers && !model.sc.classes && <b> · 시간표가 비워집니다</b>}
+                </li>
+              )}
+              {plan.sheets
+                .filter((s) => s.blank && s.blank.length)
+                .map((s) => (
+                  <li key={`blank-${s.kind}`}>
+                    &apos;{s.sheet}&apos; 시트의 {s.blank!.map((b) => `'${b}'`).join(', ')} 열이 비워집니다
+                  </li>
+                ))}
               {model.cl && model.cl.list.length > 0 && <li>동아리 명단 {model.cl.list.length}줄 저장</li>}
               {resetSubjects && data.settings.subjectGroups && data.settings.subjectGroups.length > 0 && <li>채팅 교과 묶음을 지우고 새 시간표로 다시 만듦</li>}
             </ul>

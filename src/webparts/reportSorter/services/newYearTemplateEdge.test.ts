@@ -4,8 +4,8 @@ import { keepSheets, loadExcelJS, loadWorkbook, sheetToRows } from './excelSplit
 import { checkClubs, checkHomerooms, checkStudents, checkSchedule, detectKind, hasErrors, readClubs, readHomerooms, readStudents, rowsForSheet, sheetRecords, studentRecords, targetHeader } from './newYear';
 import { parseSchedule } from './schedule';
 import { findLabelValue } from './timetable';
-import { DEFAULT_HEADERS, HELP_SHEET, NyTemplateKind, TEMPLATE_KINDS, buildTemplate, defaultSemester, mergeHeader, templateFileName, templateSheets } from './newYearTemplate';
-import { checkCourses } from './newYear';
+import { DEFAULT_HEADERS, HELP_SHEET, NyTemplateKind, TEMPLATE_KINDS, buildTemplate, defaultSemester, mergeHeader, mergeHeaderInfo, templateFileName, templateSheets } from './newYearTemplate';
+import { checkCourses, isPiiHeader } from './newYear';
 
 // 빈 양식 내려받기: 앱이 만든 양식을 선생님이 채워 다시 올리는 흐름의 오류 상황(회귀 테스트)
 type Rows = { name: string; rows: string[][] }[];
@@ -440,5 +440,55 @@ describe('빈 양식 2회차 검토 반영', () => {
   it('덧붙인 열을 모두 비워 올리면 비워진다고 알린다', () => {
     const out = rowsForSheet(['학년', '반', '담임', '교실'], [{ known: { grade: 1, cls: 1, teacher: '김가' }, raw: { 교실: '' } }]);
     expect(out.blank).toEqual(['교실']);
+  });
+});
+
+describe('빈 양식 3회차 검토 반영', () => {
+  it('담임 이메일 칸에 전화번호(열 밀림)가 있으면 오류', () => {
+    const r = readHomerooms([['학년', '반', '담임', '담임 이메일', '교실'], ['1', '1', '김가', '010-1234-5678', 'k@s.kr']]);
+    expect(hasErrors(r.issues)).toBe(true);
+  });
+
+  it("담임 이메일 칸의 '-'·'없음'은 빈 칸처럼 본다", () => {
+    const r = readHomerooms([['학년', '반', '담임', '담임 이메일'], ['1', '1', '김가', '-'], ['1', '2', '이나', '없음']]);
+    expect(hasErrors(r.issues)).toBe(false);
+  });
+
+  it('앱이 읽은 칸이 비면 올린 칸 값(밀린 값)을 명단 엑셀에 쓰지 않는다', () => {
+    const out = rowsForSheet(['학년', '반', '담임', '담임 이메일'], [{ known: { grade: 1, cls: 1, teacher: '김가', teacherEmail: '' }, raw: { 담임이메일: '010-1234-5678' } }]);
+    expect(out.rows[0][3]).toBe('');
+  });
+
+  it('수업 시트(앱이 따로 읽지 않는 칸)는 올린 값을 그대로 옮긴다', () => {
+    const out = rowsForSheet(['학년', '반', '번호', '성명', '개설강의실'], [{ known: {}, raw: { 학년: '2', 반: '1', 번호: '3', 성명: '가', 개설강의실: '209' } }]);
+    expect(out.rows[0]).toEqual(['2', '1', '3', '가', '209']);
+  });
+
+  it.each(['HP', '모바일', 'Mobile', 'Tel', '학생폰'])("'%s' 열은 명단 엑셀에서도 개인정보로 본다", (h) => {
+    expect(isPiiHeader(h)).toBe(true);
+  });
+
+  it('학생 양식에서 뺀 열을 알려 준다', () => {
+    const r = mergeHeaderInfo('student', ['학년', '반', '번호', '이름', '계정', '성별', '기숙사', '비고']);
+    expect(r.dropped).toEqual(['성별', '기숙사']);
+    expect(r.header).toContain('비고');
+  });
+
+  it("담임 시트의 '이메일' 열은 그 자리에 '담임 이메일'로 둔다(순서 유지)", () => {
+    expect(mergeHeader('homeroom', ['학년', '반', '담임', '이메일', '교실'])).toEqual(['학년', '반', '담임', '담임 이메일', '교실']);
+  });
+
+  it('담임 양식에서 뺀 연락처 열을 알려 준다', () => {
+    expect(mergeHeaderInfo('homeroom', ['학년', '반', '담임', '연락처', '담임 이메일']).dropped).toEqual(['연락처']);
+  });
+
+  it("시간표 작성 방법에는 맞지 않는 '정렬' 안내가 없다", async () => {
+    const help = (await readBack(await buildTemplate('schedule', 2027))).find((x) => x.name === HELP_SHEET)!;
+    expect(help.rows.map((r) => r[0]).join(' ')).not.toMatch(/정렬/);
+  });
+
+  it("이동반 편성 작성 방법에 '맨 윗줄' 안내가 한 번만", async () => {
+    const help = (await readBack(await buildTemplate('course', 2027))).find((x) => x.name === HELP_SHEET)!;
+    expect(help.rows.map((r) => r[0]).join(' ').match(/맨 윗줄/g)!.length).toBe(1);
   });
 });
