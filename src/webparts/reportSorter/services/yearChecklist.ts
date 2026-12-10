@@ -196,9 +196,9 @@ export const YEAR_STEPS: IYearStep[] = [
     id: 'graduates',
     group: 'accounts',
     title: '졸업생 계정 정리',
-    what: '진급 이동 전에 졸업생 계정을 학교 방침대로(일정 기간 뒤 로그인 차단·삭제) 정리하고 반 그룹에서 뺍니다.',
+    what: '졸업생 계정을 학교 방침대로(일정 기간 뒤 로그인 차단·삭제, 라이선스 회수) 정리합니다. 학생 계정(M365) 화면이 졸업생을 3학년 반 그룹에서 빼고 목록으로 보여 주지만, 계정을 지우지는 않습니다.',
     where: 'Microsoft 365 관리 센터 › 사용자',
-    cautions: ['3학년 반 그룹을 먼저 비워야 진급한 학생과 섞이지 않습니다.', '지우기 전에 학생에게 OneDrive 자료를 옮기도록 미리 안내합니다. 지운 계정은 30일이 지나면 되살릴 수 없습니다.'],
+    cautions: ['신입생 라이선스가 모자라면 졸업생 라이선스를 먼저 회수합니다.', '지우기 전에 학생에게 OneDrive 자료를 옮기도록 미리 안내합니다. 지운 계정은 30일이 지나면 되살릴 수 없습니다.'],
     optional: true
   },
 
@@ -209,12 +209,15 @@ export const YEAR_STEPS: IYearStep[] = [
     what: '진급한 학생의 반 그룹(1-1~3-10)을 새 반으로 옮기고, 계정 주소를 새 학년도 학번으로 바꿉니다. 필요하면 대표 비밀번호로 초기화합니다.',
     where: '⚙️ 관리 › 새 학년도·학생 자료 › 학생 계정(M365)',
     go: { tab: 'newYear', part: 'students' },
-    perms: '실행 때 User.ReadWrite.All·GroupMember.ReadWrite.All·LicenseAssignment.ReadWrite.All 동의(전역 관리자 1회). 실행 계정에 사용자 관리자 이상 역할.',
+    perms: '실행 때 User.ReadWrite.All·GroupMember.ReadWrite.All·LicenseAssignment.ReadWrite.All·User-PasswordProfile.ReadWrite.All 동의(처음 한 번은 전역 관리자). 실행 계정에 사용자 관리자 이상 역할.',
     cautions: [
-      '계정 주소를 바꾸면 학생 OneDrive 주소가 바뀌어 예전 공유 링크가 끊길 수 있고, 반영에 몇 시간 걸립니다.',
-      '메일 그룹(배포 목록)은 앱에서 회원을 바꿀 수 없어 Exchange 관리 센터에서 따로 고칩니다.'
-    ],
-    pendingNote: '이 화면은 만드는 중입니다. 생기기 전에는 Microsoft 365 관리 센터에서 그룹 구성원과 사용자 이름을 고칩니다.'
+      '새 학년도 학생 명단에 \'지난 학번\' 또는 \'지난 계정\' 열을 넣으면 가장 정확합니다. 이름으로만 찾은 학생은 기본으로 바꾸지 않습니다.',
+      '한 명 먼저 바꿔 새 주소 로그인·옛 주소 메일을 확인한 뒤 모두 바꿉니다. 기록에서 되돌릴 수 있습니다(비밀번호 초기화는 되돌릴 수 없음).',
+      '계정 주소를 바꾸면 학생 OneDrive 주소가 바뀌어 예전 공유 링크가 끊기고, 기기·Authenticator는 새 주소로 다시 로그인해야 합니다. 반영에 몇 시간 걸립니다.',
+      '반 그룹이 Teams 팀이면 새 학생이 작년 게시물·과제를 보게 되니 새 학년도 팀을 만들어 고릅니다. 메일 그룹(배포 목록)은 앱에서 회원을 바꿀 수 없어 Exchange 관리 센터에서 고칩니다.',
+      'School Data Sync로 계정을 맞추는 학교는 이 화면을 쓰지 않습니다.',
+      '학생 계정을 먼저 바꾸고, 그다음 \'새 학년도 한 번에 바꾸기\'로 명단을 바꿉니다.'
+    ]
   },
   {
     id: 'studentNew',
@@ -224,8 +227,12 @@ export const YEAR_STEPS: IYearStep[] = [
     where: '⚙️ 관리 › 새 학년도·학생 자료 › 학생 계정(M365)',
     go: { tab: 'newYear', part: 'students' },
     perms: '재학생 계정 학년 전환과 같습니다.',
-    cautions: ['한 명 먼저 만들어 보고 로그인되는지 확인한 뒤 나머지를 만듭니다.', '대표 비밀번호는 앱에 저장되지 않으니 따로 안전하게 전달합니다.'],
-    pendingNote: '이 화면은 만드는 중입니다. 생기기 전에는 Microsoft 365 관리 센터 › 사용자 › 여러 사용자 추가(CSV)로 만듭니다.'
+    cautions: [
+      '재학생 전환과 같은 화면·같은 실행에서 함께 합니다. 한 명 먼저 만들어 보고 로그인되는지 확인한 뒤 나머지를 만듭니다.',
+      '대표 비밀번호는 앱에 저장되지 않으니 따로 안전하게 전달합니다. 주소는 학번으로 짐작할 수 있어 배부 직전(개학 전날·당일)에 만드는 것이 좋습니다.',
+      '남은 학생용 라이선스가 신입생 수보다 적으면 졸업생 라이선스를 먼저 회수합니다.',
+      '3월 전입생·추가 입학생은 그 학생이 들어간 명단으로 같은 화면에서 다시 하면 됩니다.'
+    ]
   },
   // ------------------------------------------------------------ 명단·수업·시간표
   {
@@ -527,7 +534,7 @@ export const EXTRA_SCOPES: { scope: string; why: string }[] = [
   { scope: 'LicenseAssignment.ReadWrite.All', why: '신입생 라이선스 주기(관리자)' },
   { scope: 'AdministrativeUnit.ReadWrite.All', why: '담임 비밀번호 권한 맞추기 — 반별 관리 단위(관리자)' },
   { scope: 'RoleManagement.ReadWrite.Directory', why: '담임 비밀번호 권한 맞추기 — 담임에게 반 범위 역할 주기(관리자)' },
-  { scope: 'User-PasswordProfile.ReadWrite.All', why: '우리 반 › 계정 비밀번호(담임)' },
+  { scope: 'User-PasswordProfile.ReadWrite.All', why: '우리 반 › 계정 비밀번호(담임), 학생 계정 대표 비밀번호 초기화(관리자)' },
   { scope: 'AllSites.FullControl', why: 'SharePoint 파일 권한 바꾸기(예전 반별 권한 풀기 등, SharePoint 위임 권한·관리자 동의)' },
   { scope: 'Sites.Read.All', why: '✨ Copilot 단추(Copilot 라이선스 있는 선생님, 아래 6개·Chat.Read와 함께)' },
   { scope: 'Mail.Read', why: '✨ Copilot 단추' },

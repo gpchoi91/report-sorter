@@ -101,6 +101,7 @@ import { AdminYearChecklist } from './AdminYearChecklist';
 import { NewYearTab } from './AdminNewYear';
 import { AdminAccounts } from './AdminAccounts';
 import { AdminAcademic } from './AdminAcademic';
+import { AdminStudentAccounts } from './AdminStudentAccounts';
 /** 선택 칸 글자가 잘리지 않게(줄바꿈) */
 const WRAP_DROPDOWN = {
   root: { width: 190 },
@@ -158,7 +159,7 @@ const FEATURE_NAME: { [k: string]: string } = {
  * '새 학년도·학생 자료' 안 갈래 key. 갈래를 더하면 여기에도 key를 넣는다
  * → 새 학년도 체크리스트(services/yearChecklist.ts)의 그 갈래 '바로 가기'가 저절로 켜진다.
  */
-export const NEW_YEAR_PARTS: string[] = ['year', 'myclass', 'accounts'];
+export const NEW_YEAR_PARTS: string[] = ['year', 'myclass', 'accounts', 'students'];
 
 function when(iso?: string): string {
   if (!iso) return '';
@@ -1698,7 +1699,7 @@ function CheckTab(props: IProps): React.ReactElement {
  * 관리 › 새 학년도·학생 자료: 새 학년도 한 번에 바꾸기 + 학기 중 우리 반 학생 정보·동아리 다시 올리기·담임 권한 맞추기(전입생·담임 변경)
  * (1.70.0 사용자: 우리 반 자료를 따로 두지 말고 새 학년도 바꾸기 안에)
  */
-type NyPart = 'year' | 'myclass' | 'accounts';
+type NyPart = 'year' | 'myclass' | 'accounts' | 'students';
 function NewYearArea(props: IProps & { initialPart?: string }): React.ReactElement {
   const [part, setPart] = React.useState<NyPart>(props.initialPart && NEW_YEAR_PARTS.indexOf(props.initialPart) >= 0 ? (props.initialPart as NyPart) : 'year');
   /** 학기 중 다시 올리기에서 '명단·수업·시간표 바꾸기'로 넘어온 학년도(1.73.0) */
@@ -1710,16 +1711,19 @@ function NewYearArea(props: IProps & { initialPart?: string }): React.ReactEleme
           items={[
             { key: 'year', text: '🗓️ 새 학년도 한 번에 바꾸기' },
             { key: 'myclass', text: '🏫 학기 중 우리 반 자료 다시 올리기' },
-            { key: 'accounts', text: '👩‍🏫 선생님 계정(M365)' }
+            { key: 'accounts', text: '👩‍🏫 선생님 계정(M365)' },
+            { key: 'students', text: '🎓 학생 계정(M365)' }
           ]}
           value={part}
           onChange={(k) => {
             setMid(undefined);
-            setPart(k as 'year' | 'myclass' | 'accounts');
+            setPart(k as NyPart);
           }}
         />
       </div>
-      {part === 'accounts' ? (
+      {part === 'students' ? (
+        <AdminStudentAccounts data={props.data} graph={props.graph} />
+      ) : part === 'accounts' ? (
         <AdminAccounts data={props.data} graph={props.graph} />
       ) : part === 'year' ? (
         <NewYearTab key={mid || 0} data={props.data} graph={props.graph} config={props.config} onSettings={props.onSettings} initialYear={mid} midYear={!!mid} />

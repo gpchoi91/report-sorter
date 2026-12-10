@@ -294,6 +294,54 @@ async function workbook(u: string, method: string, roster: ArrayBuffer, body: un
   return undefined;
 }
 
+
+/** 학생 계정 미리보기에서 바꾼 주소(PATCH)를 기억해 다시 읽을 때 보여 줌 */
+const SA_UPN: { [id: string]: string } = {};
+export function studentAccountWrite(u: string, method: string, body: unknown): void {
+  const m = /^\/users\/(s\d{5})$/.exec(u);
+  const b = body as { userPrincipalName?: string } | undefined;
+  if (method === 'PATCH' && m && b && b.userPrincipalName) SA_UPN[m[1]] = b.userPrincipalName;
+}
+/** 학생 계정(M365) 미리보기: 학생 계정·반 그룹·라이선스 */
+function studentAccountRoute(u: string): Response | undefined {
+  const pad = (n: number): string => (n < 10 ? `0${n}` : String(n));
+  const one = /^\/users\/(s(\d{5}))\?/.exec(u);
+  if (one) {
+    const upn = SA_UPN[one[1]] || `26_${one[2]}@school.kr`;
+    return json({ id: one[1], userPrincipalName: upn, mail: upn, displayName: '학생', proxyAddresses: SA_UPN[one[1]] ? [`SMTP:${upn}`, `smtp:26_${one[2]}@school.kr`] : [] });
+  }
+  if (u.indexOf('/users?') === 0 && u.indexOf('usageLocation') > 0) {
+    const v: unknown[] = [];
+    for (let g = 1; g <= 3; g++)
+      for (let c = 1; c <= 3; c++)
+        for (let n = 1; n <= 10; n++) {
+          const id = `${g}${pad(c)}${pad(n)}`;
+          v.push({ id: `s${id}`, userPrincipalName: `26_${id}@school.kr`, displayName: STUDENTS[(n + c) % STUDENTS.length], accountEnabled: !(g === 1 && c === 2 && n === 4) });
+        }
+    return json({ value: v });
+  }
+  if (u.indexOf('/groups?') === 0 && u.indexOf('groupTypes') > 0) {
+    const v: unknown[] = [];
+    for (let g = 1; g <= 3; g++) for (let c = 1; c <= 3; c++) v.push({ id: `cg${g}${c}`, displayName: `${g}학년 ${c}반`, securityEnabled: true, mailEnabled: false, groupTypes: [] });
+    v.push({ id: 'cg11b', displayName: '1-1 학부모 안내', mailEnabled: true, securityEnabled: false, groupTypes: [] });
+    return json({ value: v });
+  }
+  const m = /^\/groups\/cg(\d)(\d)b?\/members/.exec(u);
+  if (m) {
+    const g = Number(m[1]);
+    const c = Number(m[2]);
+    const v: unknown[] = [{ id: 'teacher', userPrincipalName: 't0@school.kr', displayName: '김하늘' }];
+    for (let n = 1; n <= 10; n++) v.push({ id: `s${g}${pad(c)}${pad(n)}`, userPrincipalName: `26_${g}${pad(c)}${pad(n)}@school.kr`, displayName: STUDENTS[(n + c) % STUDENTS.length] });
+    return json({ value: v });
+  }
+  if (u.indexOf('/subscribedSkus') === 0)
+    return json({ value: [
+      { skuId: 'sku-f', skuPartNumber: 'STANDARDWOFFPACK_FACULTY', consumedUnits: 80, prepaidUnits: { enabled: 500 }, capabilityStatus: 'Enabled' },
+      { skuId: 'sku-s', skuPartNumber: 'STANDARDWOFFPACK_STUDENT', consumedUnits: 900, prepaidUnits: { enabled: 5000 }, capabilityStatus: 'Enabled' }
+    ] });
+  return undefined;
+}
+
 export async function route(url: string, method: string, roster: ArrayBuffer, q: URLSearchParams, rawBody?: unknown): Promise<Response> {
   const u = decodeURIComponent(url.replace(/^https:\/\/graph\.microsoft\.com\/(v1\.0|beta)/, ''));
   if (q.get('log')) console.log('URL ' + u);
@@ -304,9 +352,10 @@ export async function route(url: string, method: string, roster: ArrayBuffer, q:
   const body = typeof rawBody === 'string' ? JSON.parse(rawBody) : undefined;
   const wbr = await workbook(u, method, roster, body);
   if (wbr) return wbr;
+  if (method !== 'GET') studentAccountWrite(u, method, body);
   const cr = calendarRoute(u, method);
   if (cr) return cr;
-  const tr = method === 'GET' ? trainingRoute(u) || askRoute(u) : undefined;
+  const tr = method === 'GET' ? studentAccountRoute(u) || trainingRoute(u) || askRoute(u) : undefined;
   if (tr) return tr;
   if (method !== 'GET') return json({ id: 'x', name: q.get('fail') === 'write' ? '' : '보관본.xlsx', webUrl: 'https://example.com' });
   if (u.indexOf('/me?') === 0 || u === '/me') return json(ME);
@@ -330,7 +379,7 @@ export async function route(url: string, method: string, roster: ArrayBuffer, q:
   if (itm)
     return json({ id: itm[1], name: itm[1] === 'roster-item' ? '명단.xlsx' : '시간표(담임, 반별).xlsx', webUrl: 'https://example.com/f', eTag: '"1"', parentReference: { id: 'p1', driveId: 'd1' } });
   if (/\/items\/roster-item\/content/.test(u)) return new Response(roster, { status: 200, headers: { 'Content-Type': 'application/octet-stream' } });
-  if (/명단|계정|roster/.test(u) && /:\/content/.test(u)) return new Response(roster, { status: 200, headers: { 'Content-Type': 'application/octet-stream' } });
+  if (/명단|계정|roster/.test(u) && !/\.json/.test(u) && /:\/content/.test(u)) return new Response(roster, { status: 200, headers: { 'Content-Type': 'application/octet-stream' } });
   const logM = /(\d{3}) 참여기록\.xlsx/.exec(u);
   if (logM) return json({ id: `log-${logM[1]}`, name: `${logM[1]} 참여기록.xlsx`, webUrl: 'https://example.com/log' });
   const logC = /\/items\/log-(\d{3})\/content/.exec(u);
