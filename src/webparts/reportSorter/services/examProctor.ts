@@ -196,10 +196,12 @@ export function parseExamSheets(assign: string[][], numbers: string[][], o: { fa
 
   let gridEnd = 0;
   let head0 = -1;
+  let mockGrid = false;
   if (kind === 'mock') {
     const classRow = assign.findIndex((r) => r.filter((v) => /^\d+반$/.test(flat(v))).length >= 3);
     if (classRow < 0) warnings.push('반(1반, 2반 …) 줄을 찾지 못했습니다.');
     else {
+      mockGrid = true;
       const places: { c: number; grade: number; place: string }[] = [];
       const times: { grades: number[]; start: number; end: number }[] = [];
       const row = assign[classRow];
@@ -219,7 +221,7 @@ export function parseExamSheets(assign: string[][], numbers: string[][], o: { fa
         }
         const gm = /(\d)학년/.exec(flat(cell(classRow - 1, c)));
         // '응시인원'·'비고' 같은 숫자 칸은 감독 장소가 아님
-        if (/(인원|수$|시간|비고|합계)/.test(lab)) continue;
+        if (/(인원|인원수|학생수|시간|비고|합계)$/.test(lab)) continue;
         places.push({ c, grade: gm ? Number(gm[1]) : 0, place: `${gm ? `${gm[1]}학년 ` : ''}${clean(row[c])}` });
       }
       let subject = '';
@@ -351,6 +353,11 @@ export function parseExamSheets(assign: string[][], numbers: string[][], o: { fa
         return m ? Number(m[1]) : 0;
       };
       const filled = (r: number): boolean => floors.some((f) => !!cell(r, f.c));
+      /** 교시 칸이 빈 둘째 줄: 층 칸이 번호·명단 이름뿐이고 표 왼쪽에 다른 글(예비·방송실 등)이 없을 때만 */
+      const second = (r: number): boolean =>
+        filled(r) &&
+        floors.every((f) => !cell(r, f.c) || /^\d+$/.test(cell(r, f.c)) || known[cell(r, f.c)]) &&
+        assign[r].every((v, c) => c >= floors[0].c || c < hall.c0 || !clean(v));
       for (let r = floorRow + 1; r < assign.length; r++) {
         if (pc < 0) {
           for (let c = floors[0].c - 1; c >= 0 && pc < 0; c--) if (PERIOD.test(flat(cell(r, c)))) pc = c;
@@ -358,7 +365,7 @@ export function parseExamSheets(assign: string[][], numbers: string[][], o: { fa
           hall.c0 = Math.min(hall.c0, pc);
         }
         let period = periodAt(r);
-        if (!period && !cell(r, pc) && filled(r)) period = last;
+        if (!period && !cell(r, pc) && last && second(r)) period = last;
         if (!period) {
           // 빈 줄 하나 뒤에 다음 교시가 이어지면 같은 표(같거나 앞 교시로 돌아가면 다른 표)
           if (!cell(r, pc) && !filled(r) && r + 1 < assign.length && periodAt(r + 1) > last) continue;
@@ -410,6 +417,7 @@ export function parseExamSheets(assign: string[][], numbers: string[][], o: { fa
     if (u.length > 1) warn(`넘버 시트에 '${name}' 선생님이 ${u.sort((a, b) => a - b).join('번·')}번 두 번호로 적혀 있어 한 분으로 합쳐 안내합니다. 같은 이름의 다른 선생님이면 넘버 시트 이름을 구분해 주세요.`);
   });
 
+  if (kind === 'mock' && mockGrid && !counts.room) warn('시험실 감독을 하나도 찾지 못했습니다. 교시 칸(1교시·2교시 …)과 반 칸의 번호를 확인해 주세요.');
   if (kind === 'school' && head0 >= 0 && !counts.room) warn('시험실 감독을 하나도 찾지 못했습니다. 정/부 칸에 정·부가 적혀 있는지 확인해 주세요.');
   // 한 자리에 정감독(부감독)이 두 분 이상이면 표 모양을 모르는 것이라 '함께'를 붙이지 않고 경고
   Object.keys(slots).forEach((k) => {

@@ -500,10 +500,12 @@ export function ExamView(props: IProps): React.ReactElement {
               )
                 .filter((x) => x[1] > 0)
                 .map((x) => (
-                  <span key={x[0]} style={{ whiteSpace: 'nowrap' }}>
+                  <React.Fragment key={x[0]}>
                     {' · '}
-                    {x[0]} {x[1]}건
-                  </span>
+                    <span style={{ whiteSpace: 'nowrap' }}>
+                      {x[0]} {x[1]}건
+                    </span>
+                  </React.Fragment>
                 ))}
             </span>
           </div>
