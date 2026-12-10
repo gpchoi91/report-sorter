@@ -450,6 +450,7 @@ export function SendChatView(props: IProps): React.ReactElement {
           busy={busy}
           saved={saved}
           onRemoveSaved={removeSaved}
+          canSave
           showSubjects
           subjects={subjects}
           deptGroups={data.settings.deptGroups}

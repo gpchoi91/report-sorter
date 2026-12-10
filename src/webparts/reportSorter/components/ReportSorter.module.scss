@@ -785,7 +785,7 @@
   &.tMe { opacity: .6; cursor: default; }
 }
 .tName { font-weight: 600; white-space: nowrap; }
-.tMeta { margin-left: auto; color: var(--rs-muted); font-size: 12px; text-align: right; overflow-wrap: anywhere; }
+.tMeta { margin-left: auto; color: var(--rs-muted); font-size: 12px; text-align: right; word-break: keep-all; overflow-wrap: anywhere; }
 .selChips, .fileChips { display: flex; flex-wrap: wrap; gap: 6px; max-height: 160px; overflow-y: auto; }
 .fileChips { margin-top: 6px; }
 .selChip {
