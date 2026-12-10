@@ -1706,7 +1706,7 @@ function CheckTab(props: IProps): React.ReactElement {
 }
 
 /**
- * 관리 › 새 학년도·학생 자료: 새 학년도 한 번에 바꾸기 + 학기 중 우리 반 학생 정보·동아리 다시 올리기·담임 권한 맞추기(전입생·담임 변경)
+ * 관리 › 새 학년도·학생 자료: 새 학년도 한 번에 바꾸기 + 학기 중 다시 올리기(전입생 등 몇 명만: 학생 정보·수강·동아리, 담임 권한 맞추기)
  * (1.70.0 사용자: 우리 반 자료를 따로 두지 말고 새 학년도 바꾸기 안에)
  */
 function NewYearArea(props: IProps): React.ReactElement {
@@ -1719,7 +1719,7 @@ function NewYearArea(props: IProps): React.ReactElement {
         <Segment
           items={[
             { key: 'year', text: '🗓️ 새 학년도 한 번에 바꾸기' },
-            { key: 'myclass', text: '🏫 학기 중 우리 반 자료 다시 올리기' },
+            { key: 'myclass', text: '🏫 학기 중 다시 올리기' },
             { key: 'accounts', text: '👩‍🏫 선생님 계정(M365)' }
           ]}
           value={part}
@@ -1738,6 +1738,7 @@ function NewYearArea(props: IProps): React.ReactElement {
           data={props.data}
           graph={props.graph}
           config={props.config}
+          onSettings={props.onSettings}
           onGoSwap={(y) => {
             setMid(y);
             setPart('year');

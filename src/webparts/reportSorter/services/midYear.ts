@@ -1,0 +1,478 @@
+import { loadWorkbook, sheetToRows } from './excelSplit';
+import { CLUB_SHEET, DETAIL_SHEET, IClubRow, IStudentDetail, parseClubs, parseStudentDetails } from './myClass';
+import { detectKind, targetHeader } from './newYear';
+
+/**
+ * ⚙️ 관리 › 새 학년도·학생 자료 › 학기 중 다시 올리기(1.77.0).
+ * 사용자(2026-12-11): 전입생 한두 명의 생년월일·수강(블록)·동아리를 관리자가 올린다. 'N명 빠짐'처럼 다른 학생이 빠지면 안 된다.
+ * → 올린 파일에 있는 학생만 더하거나 고치고, 파일에 없는 학생은 손대지 않는다(합치기). 여기 함수는 화면·저장과 떨어진 계산만 한다.
+ */
+
+/** 학기 중 다시 올리기 양식의 수강 시트 이름 */
+export const ENROLL_SHEET = '수강';
+/** 양식 안 설명 시트(자료로 읽지 않음). newYearTemplate.HELP_SHEET와 같음 */
+const HELP = '작성 방법';
+
+const sq = (s: string | undefined): string => (s || '').replace(/\s/g, '');
+const key = (h: string): string => String(h || '').replace(/[\s_·.()]/g, '').toLowerCase();
+const numOf = (v: string | undefined): number => {
+  const m = /\d+/.exec(String(v || ''));
+  return m ? Number(m[0]) : NaN;
+};
+
+// ---------------------------------------------------------------- 올린 파일 읽기
+
+export interface IMidUpload {
+  details: IStudentDetail[];
+  clubs: IClubRow[];
+  /** 수강(학생편성현황 모양) 시트: 머리글 줄 포함 그대로 */
+  enroll?: { rows: string[][]; from: string };
+  /** 읽은 시트 설명(화면 표시) */
+  used: string[];
+  warnings: string[];
+}
+
+/**
+ * 여러 파일·시트에서 학생 정보·수강·동아리를 찾는다. 시트 이름('학생'·'수강'·'동아리')이 맞으면 그 종류로,
+ * 아니면 머리글로 알아본다(나이스 학생편성현황을 그대로 올려도 됨). 머리글만 있는 빈 시트는 건너뛴다.
+ */
+export async function readMidUpload(files: { name: string; buf: ArrayBuffer }[]): Promise<IMidUpload> {
+  const sheets: { file: string; sheet: string; rows: string[][] }[] = [];
+  for (const f of files) {
+    const wb = await loadWorkbook(f.name, f.buf);
+    wb.worksheets.forEach((ws) => {
+      if (ws.name.trim() === HELP) return;
+      sheets.push({ file: f.name, sheet: ws.name, rows: sheetToRows(ws) });
+    });
+  }
+  return midUploadFromSheets(sheets);
+}
+
+export function midUploadFromSheets(sheets: { file: string; sheet: string; rows: string[][] }[]): IMidUpload {
+  const out: IMidUpload = { details: [], clubs: [], used: [], warnings: [] };
+  const enrollParts: { rows: string[][]; from: string }[] = [];
+  const other: string[] = [];
+  for (const s of sheets) {
+    const where = `${s.file} › ${s.sheet}`;
+    const name = s.sheet.trim();
+    const auto = detectKind(s.rows);
+    const kind: 'detail' | 'club' | 'enroll' | undefined =
+      auto === 'enroll' || name === ENROLL_SHEET ? 'enroll' : name === CLUB_SHEET || auto === 'club' ? 'club' : name === DETAIL_SHEET || auto === 'student' ? 'detail' : undefined;
+    const hasData = s.rows.filter((r) => r.some((v) => String(v || '').trim())).length > 1;
+    if (!kind) {
+      if (hasData && (auto === 'course' || auto === 'homeroom')) other.push(where);
+      continue;
+    }
+    if (!hasData) continue;
+    try {
+      if (kind === 'detail') {
+        const r = parseStudentDetails(s.rows);
+        if (!r.list.length) continue;
+        out.details.push(...r.list);
+        out.warnings.push(...r.warnings);
+        out.used.push(`${where}: 학생 정보 ${r.list.length}명`);
+      } else if (kind === 'club') {
+        const r = parseClubs(s.rows);
+        if (!r.list.length) continue;
+        out.clubs.push(...r.list);
+        out.warnings.push(...r.warnings);
+        out.used.push(`${where}: 동아리 ${r.list.length}줄`);
+      } else {
+        if (targetHeader(s.rows, 'enroll') < 0) {
+          out.warnings.push(`${where}: 수강 시트에서 '반·번호·성명·개설강의실' 머리글을 찾지 못해 건너뛰었습니다.`);
+          continue;
+        }
+        enrollParts.push({ rows: s.rows, from: where });
+      }
+    } catch (e) {
+      out.warnings.push(`${where}: ${(e as Error).message}`);
+    }
+  }
+  if (other.length) out.warnings.push(`${other.join(', ')}: 담임 명단·이동반 편성은 이 화면에서 바꾸지 않습니다. 위 '수업·시간표·명단 바꾸러 가기'에서 바꿔 주세요.`);
+  if (enrollParts.length > 1) out.warnings.push(`수강 시트가 ${enrollParts.length}개라 첫 번째(${enrollParts[0].from})만 씁니다. 한 시트에 모아 주세요.`);
+  if (enrollParts.length) {
+    out.enroll = enrollParts[0];
+    const n = enrollStudents(enrollParts[0].rows).students.length;
+    out.used.push(`${enrollParts[0].from}: 수강 ${n}명`);
+  }
+  // 같은 학생이 두 번 나오면 뒤 줄을 쓴다
+  const dupD = dedupe(out.details, (s) => s.id);
+  out.details = dupD.list;
+  if (dupD.dups.length) out.warnings.push(`학생 정보에 같은 학번이 두 번 이상 나와 아래 줄을 썼습니다: ${dupD.dups.join(', ')}.`);
+  return out;
+}
+
+function dedupe<T>(list: T[], k: (x: T) => string): { list: T[]; dups: string[] } {
+  const at: { [k: string]: number } = {};
+  const out: T[] = [];
+  const dups: string[] = [];
+  list.forEach((x) => {
+    const id = k(x);
+    if (at[id] !== undefined) {
+      out[at[id]] = x;
+      if (dups.indexOf(id) < 0) dups.push(id);
+    } else {
+      at[id] = out.length;
+      out.push(x);
+    }
+  });
+  return { list: out, dups };
+}
+
+// ---------------------------------------------------------------- 학생 정보 합치기
+
+export type MidKind = 'add' | 'update' | 'same' | 'conflict';
+
+export interface IDetailChange {
+  s: IStudentDetail;
+  kind: MidKind;
+  /** 바뀌는 칸 이름 */
+  fields: string[];
+  /** conflict: 같은 학번의 다른 이름 */
+  other?: string;
+}
+
+const DETAIL_FIELDS: { k: 'email' | 'birth' | 'phone' | 'parentPhone' | 'note'; label: string }[] = [
+  { k: 'email', label: '계정' },
+  { k: 'birth', label: '생년월일' },
+  { k: 'phone', label: '학생 전화' },
+  { k: 'parentPhone', label: '보호자 전화' },
+  { k: 'note', label: '비고' }
+];
+
+/**
+ * 한 반 파일(prev)에 올린 학생(upload, 그 반 학생만)을 합친다. 올린 칸이 비어 있으면 지금 값을 그대로 둔다(지우지 않음).
+ * 같은 학번에 다른 이름 학생이 있으면 건너뛴다(conflict). 단 그 학생을 담임이 '빠짐'으로 뺐으면 새 학생으로 더한다(번호 재사용).
+ */
+export function mergeDetailList(prev: IStudentDetail[], upload: IStudentDetail[]): { students: IStudentDetail[]; changes: IDetailChange[] } {
+  const students = prev.map((p) => ({ ...p }));
+  const changes: IDetailChange[] = [];
+  for (const u of upload) {
+    const same = students.find((p) => p.id === u.id && sq(p.name) === sq(u.name));
+    if (same) {
+      const fields: string[] = [];
+      DETAIL_FIELDS.forEach((f) => {
+        const v = (u[f.k] || '').trim();
+        if (v && v !== (same[f.k] || '').trim()) {
+          same[f.k] = v;
+          fields.push(f.label);
+        }
+      });
+      changes.push({ s: same, kind: fields.length ? 'update' : 'same', fields });
+      continue;
+    }
+    const others = students.filter((p) => p.id === u.id);
+    const live = others.filter((p) => p.mark !== '빠짐');
+    if (live.length) {
+      changes.push({ s: u, kind: 'conflict', fields: [], other: live.map((p) => p.name).join(', ') });
+      continue;
+    }
+    const add: IStudentDetail = { ...u };
+    delete add.mark;
+    students.push(add);
+    changes.push({ s: add, kind: 'add', fields: DETAIL_FIELDS.filter((f) => !!(u[f.k] || '').trim()).map((f) => f.label) });
+  }
+  students.sort((a, b) => a.num - b.num);
+  return { students, changes };
+}
+
+// ---------------------------------------------------------------- 동아리 합치기
+
+export interface IClubChange {
+  id: string;
+  name: string;
+  kind: MidKind;
+  before: string;
+  after: string;
+  other?: string;
+}
+
+const clubText = (rows: IClubRow[]): string =>
+  rows
+    .map((c) => `${c.club}${c.teachers.length ? `(${c.teachers.map((t) => t.name).join(', ')})` : ''}`)
+    .join(' · ');
+const clubSig = (rows: IClubRow[]): string =>
+  rows
+    .map((c) => `${c.club}|${c.teachers.map((t) => `${t.name}/${t.email || ''}`).join(',')}`)
+    .sort()
+    .join(';');
+
+/** 올린 학생의 동아리 줄만 바꾼다(그 학생의 지금 줄을 빼고 올린 줄을 넣음). 다른 학생 줄은 그대로 */
+export function mergeClubList(prev: IClubRow[], upload: IClubRow[]): { list: IClubRow[]; changes: IClubChange[] } {
+  let list = prev.slice();
+  const changes: IClubChange[] = [];
+  const ids: string[] = [];
+  upload.forEach((u) => {
+    if (ids.indexOf(u.id) < 0) ids.push(u.id);
+  });
+  for (const id of ids) {
+    const mine = upload.filter((u) => u.id === id);
+    const name = mine[mine.length - 1].name;
+    const names = Array.from(new Set(mine.map((m) => sq(m.name)).filter((n) => !!n)));
+    if (names.length > 1) {
+      changes.push({ id, name, kind: 'conflict', before: '', after: clubText(mine), other: `올린 파일에 같은 학번 다른 이름(${mine.map((m) => m.name).join(', ')})` });
+      continue;
+    }
+    const nowRows = list.filter((p) => p.id === id);
+    const sameName = nowRows.filter((p) => !sq(p.name) || !sq(name) || sq(p.name) === sq(name));
+    const diff = nowRows.filter((p) => sameName.indexOf(p) < 0);
+    if (diff.length && !sameName.length) {
+      changes.push({ id, name, kind: 'conflict', before: clubText(diff), after: clubText(mine), other: Array.from(new Set(diff.map((p) => p.name))).join(', ') });
+      continue;
+    }
+    const before = clubText(sameName);
+    const kind: MidKind = !sameName.length ? 'add' : clubSig(sameName) === clubSig(mine) ? 'same' : 'update';
+    if (kind !== 'same') {
+      // 지금 그 학생 줄이 있던 자리에 넣는다(파일 순서가 크게 바뀌지 않게)
+      const at = sameName.length ? list.indexOf(sameName[0]) : -1;
+      list = list.filter((p) => sameName.indexOf(p) < 0);
+      const pos = at >= 0 ? Math.min(at, list.length) : list.length;
+      list.splice(pos, 0, ...mine.map((m) => ({ ...m, teachers: m.teachers.slice() })));
+    }
+    changes.push({ id, name, kind, before, after: clubText(mine) });
+  }
+  return { list, changes };
+}
+
+// ---------------------------------------------------------------- 수강(학생편성현황) 합치기
+
+interface IEnrollCols {
+  grade: number;
+  cls: number;
+  num: number;
+  name: number;
+  course: number;
+  room: number;
+  year: number;
+  sem: number;
+}
+
+function enrollCols(header: string[]): IEnrollCols {
+  const ks = header.map(key);
+  const find = (...names: string[]): number => {
+    for (const n of names) {
+      const i = ks.indexOf(key(n));
+      if (i >= 0) return i;
+    }
+    return -1;
+  };
+  return {
+    grade: find('계열/학년/학과', '학년'),
+    cls: find('반'),
+    num: find('번호'),
+    name: find('성명', '이름'),
+    course: find('개설과목(학점)', '개설과목', '과목'),
+    room: find('개설강의실', '강의실'),
+    year: find('학년도'),
+    sem: find('학기')
+  };
+}
+
+export interface IEnrollStudent {
+  grade: number;
+  cls: number;
+  num: number;
+  name: string;
+  /** 이 학생의 수강 줄(올린 시트 머리글 순서) */
+  rows: string[][];
+}
+
+const sKey = (g: number, c: number, n: number): string => `${g}|${c}|${n}`;
+export const enrollLabel = (s: { grade: number; cls: number; num: number; name: string }): string => `${s.grade}-${s.cls} ${s.num}번 ${s.name}`;
+
+/** 수강 시트 → 학생별 줄. 학년·반·번호·성명·개설강의실이 빈 줄은 bad로 센다 */
+export function enrollStudents(rows: string[][]): { header: string[]; cols: IEnrollCols; students: IEnrollStudent[]; bad: number[] } {
+  const h = targetHeader(rows, 'enroll');
+  if (h < 0) throw new Error("수강 시트에서 '반·번호·성명·개설강의실' 머리글을 찾지 못했습니다.");
+  const header = rows[h].map((v) => String(v || '').trim());
+  const cols = enrollCols(header);
+  const students: IEnrollStudent[] = [];
+  const by: { [k: string]: IEnrollStudent } = {};
+  const bad: number[] = [];
+  const cell = (r: string[], i: number): string => (i >= 0 ? String(r[i] || '').trim() : '');
+  for (let r = h + 1; r < rows.length; r++) {
+    const row = rows[r] || [];
+    if (!row.some((v) => String(v || '').trim())) continue;
+    const g = numOf(cell(row, cols.grade));
+    const c = numOf(cell(row, cols.cls));
+    const n = numOf(cell(row, cols.num));
+    const name = cell(row, cols.name);
+    if (!(g >= 1 && g <= 3) || !(c >= 1) || !(n >= 1) || !name || !cell(row, cols.room)) {
+      bad.push(r + 1);
+      continue;
+    }
+    const k = sKey(g, c, n);
+    let s = by[k];
+    if (!s) {
+      s = by[k] = { grade: g, cls: c, num: n, name, rows: [] };
+      students.push(s);
+    } else if (sq(s.name) !== sq(name)) {
+      // 같은 번호에 다른 이름: 이름 붙여 따로 둔다(아래에서 막음)
+      s.name = s.name.indexOf(name) >= 0 ? s.name : `${s.name}/${name}`;
+    }
+    s.rows.push(row.map((v) => String(v || '').trim()));
+  }
+  return { header, cols, students, bad };
+}
+
+export interface IEnrollChange {
+  grade: number;
+  cls: number;
+  num: number;
+  name: string;
+  kind: MidKind;
+  before: string[];
+  after: string[];
+  other?: string;
+  /** 지금 수업(이동반 편성)에 없는 강의실 */
+  unknownRooms?: string[];
+}
+
+export interface IEnrollMerge {
+  /** 명단 엑셀 시트 머리글(첫 빈 칸 뒤부터, 끝 빈 칸 뺌) — INySheetPlan.header */
+  header: string[];
+  /** 합친 뒤 시트 전체 줄(header 순서) */
+  rows: string[][];
+  /** 합치기 전 줄 수 */
+  before: number;
+  changes: IEnrollChange[];
+  warnings: string[];
+}
+
+const courseText = (row: string[], c: IEnrollCols): string => {
+  const course = c.course >= 0 ? String(row[c.course] || '').trim() : '';
+  const room = c.room >= 0 ? String(row[c.room] || '').trim() : '';
+  return course ? `${course.replace(/\(\d+\)$/, '')}(${room})` : room;
+};
+
+/**
+ * 명단 엑셀의 학생편성현황 시트(target, sheetToRows 모양)에 올린 수강(upload)을 합친다.
+ * 올린 학생마다: 지금 그 학생(학년·반·번호·이름이 같은) 줄을 모두 빼고 올린 줄을 그 자리에 넣는다. 다른 학생 줄은 그대로.
+ * 같은 학년·반·번호에 다른 이름 학생 줄이 있으면 그 학생은 건너뛴다(conflict).
+ * knownRoom: 그 학년의 개설강의실이 지금 수업에 있는가(없으면 알림만).
+ */
+export function mergeEnrollSheet(target: string[][], upload: string[][], knownRoom?: (grade: number, room: string) => boolean): IEnrollMerge {
+  const h = targetHeader(target, 'enroll');
+  if (h < 0) throw new Error("명단 엑셀의 학생편성현황 시트에서 머리글 줄을 찾지 못했습니다.");
+  const full = target[h].map((v) => String(v || '').trim());
+  const first = Math.max(0, full.findIndex((v) => v !== ''));
+  const header = full.slice(first);
+  while (header.length && !header[header.length - 1]) header.pop();
+  const tc = enrollCols(header);
+  const missing = (['grade', 'cls', 'num', 'name', 'room'] as const).filter((k) => tc[k] < 0);
+  if (missing.length) throw new Error(`명단 엑셀의 학생편성현황 시트에 학년·반·번호·성명·개설강의실 열이 모두 있어야 합니다.`);
+  const cur = target
+    .slice(h + 1)
+    .map((r) => header.map((_, i) => String((r || [])[first + i] || '').trim()))
+    .filter((r) => r.some((v) => v));
+  const before = cur.length;
+  const up = enrollStudents(upload);
+  const uc = up.cols;
+  const warnings: string[] = [];
+  if (up.bad.length) warnings.push(`수강 시트 ${up.bad.slice(0, 10).join('·')}번째 줄은 학년·반·번호·성명·개설강의실 중 빈 칸이 있어 건너뛰었습니다.`);
+
+  // 지금 시트에서 많이 쓰인 값(학년도·학기 칸을 비워 올렸을 때 채움)
+  const common = (i: number): string => {
+    if (i < 0) return '';
+    const cnt: { [v: string]: number } = {};
+    cur.forEach((r) => {
+      if (r[i]) cnt[r[i]] = (cnt[r[i]] || 0) + 1;
+    });
+    return Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a])[0] || '';
+  };
+  const fillYear = common(tc.year);
+  const fillSem = common(tc.sem);
+  // 학년 칸 모양(나이스 '계열/학년/학과' 칸 글자)을 같은 학년 지금 줄에서 따른다
+  const gradeText = (g: number): string => {
+    const r = cur.find((x) => numOf(x[tc.grade]) === g);
+    return r ? r[tc.grade] : String(g);
+  };
+  const upHeaderKeys = up.header.map(key);
+  const toTarget = (src: string[], s: IEnrollStudent): string[] =>
+    header.map((hname, i) => {
+      if (i === tc.grade) return gradeText(s.grade);
+      if (i === tc.cls) return String(s.cls);
+      if (i === tc.num) return String(s.num);
+      if (i === tc.name) return s.name;
+      if (i === tc.room) return String(src[uc.room] || '').trim();
+      if (i === tc.course && uc.course >= 0) return String(src[uc.course] || '').trim();
+      if (i === tc.year) return (uc.year >= 0 && String(src[uc.year] || '').trim()) || fillYear;
+      if (i === tc.sem) return (uc.sem >= 0 && String(src[uc.sem] || '').trim()) || fillSem;
+      const j = upHeaderKeys.indexOf(key(hname));
+      return j >= 0 ? String(src[j] || '').trim() : '';
+    });
+
+  let rows = cur.slice();
+  const changes: IEnrollChange[] = [];
+  for (const s of up.students) {
+    if (s.name.indexOf('/') > 0) {
+      changes.push({ grade: s.grade, cls: s.cls, num: s.num, name: s.name, kind: 'conflict', before: [], after: [], other: `올린 파일에 같은 번호 다른 이름(${s.name.replace('/', ', ')})` });
+      continue;
+    }
+    const at = (r: string[]): boolean => numOf(r[tc.grade]) === s.grade && numOf(r[tc.cls]) === s.cls && numOf(r[tc.num]) === s.num;
+    const mine = rows.filter((r) => at(r) && sq(r[tc.name]) === sq(s.name));
+    const others = rows.filter((r) => at(r) && sq(r[tc.name]) !== sq(s.name));
+    const after = s.rows.map((r) => courseText(toTarget(r, s), tc));
+    const unknownRooms = knownRoom ? Array.from(new Set(s.rows.map((r) => String(r[uc.room] || '').trim()).filter((rm) => !knownRoom(s.grade, rm)))) : [];
+    if (others.length && !mine.length) {
+      changes.push({
+        grade: s.grade,
+        cls: s.cls,
+        num: s.num,
+        name: s.name,
+        kind: 'conflict',
+        before: others.map((r) => courseText(r, tc)),
+        after,
+        other: Array.from(new Set(others.map((r) => r[tc.name]))).join(', ')
+      });
+      continue;
+    }
+    const beforeList = mine.map((r) => courseText(r, tc));
+    const newRows = s.rows.map((r) => toTarget(r, s));
+    const same = mine.length === newRows.length && mine.map((r) => r.join('\u0001')).sort().join('\u0002') === newRows.map((r) => r.join('\u0001')).sort().join('\u0002');
+    const kind: MidKind = !mine.length ? 'add' : same ? 'same' : 'update';
+    if (kind !== 'same') {
+      let pos = mine.length ? rows.indexOf(mine[0]) : -1;
+      rows = rows.filter((r) => mine.indexOf(r) < 0);
+      if (pos < 0) {
+        // 같은 반 뒤쪽 번호 앞(없으면 같은 반 끝, 그것도 없으면 시트 끝)
+        const later = rows.findIndex((r) => numOf(r[tc.grade]) === s.grade && numOf(r[tc.cls]) === s.cls && numOf(r[tc.num]) > s.num);
+        if (later >= 0) pos = later;
+        else {
+          let last = -1;
+          rows.forEach((r, i) => {
+            if (numOf(r[tc.grade]) === s.grade && numOf(r[tc.cls]) === s.cls) last = i;
+          });
+          pos = last >= 0 ? last + 1 : rows.length;
+        }
+      } else pos = Math.min(pos, rows.length);
+      rows.splice(pos, 0, ...newRows);
+    }
+    changes.push({ grade: s.grade, cls: s.cls, num: s.num, name: s.name, kind, before: beforeList, after, unknownRooms: unknownRooms.length ? unknownRooms : undefined });
+  }
+  return { header, rows, before, changes, warnings };
+}
+
+/** 합친 결과가 다른 학생 줄을 잃지 않았는가(저장 전 마지막 확인) */
+export function enrollKeepsOthers(m: IEnrollMerge, target: string[][]): boolean {
+  const h = targetHeader(target, 'enroll');
+  const full = target[h].map((v) => String(v || '').trim());
+  const first = Math.max(0, full.findIndex((v) => v !== ''));
+  const tc = enrollCols(m.header);
+  const touched: { [k: string]: true } = {};
+  m.changes.filter((c) => c.kind === 'add' || c.kind === 'update').forEach((c) => (touched[`${sKey(c.grade, c.cls, c.num)}|${sq(c.name)}`] = true));
+  const sig = (r: string[]): string => r.join('\u0001');
+  const have: { [s: string]: number } = {};
+  m.rows.forEach((r) => (have[sig(r)] = (have[sig(r)] || 0) + 1));
+  const rows = target
+    .slice(h + 1)
+    .map((r) => m.header.map((_, i) => String((r || [])[first + i] || '').trim()))
+    .filter((r) => r.some((v) => v));
+  for (const r of rows) {
+    const k = `${sKey(numOf(r[tc.grade]), numOf(r[tc.cls]), numOf(r[tc.num]))}|${sq(r[tc.name])}`;
+    if (touched[k]) continue;
+    if (!have[sig(r)]) return false;
+    have[sig(r)]--;
+  }
+  return true;
+}

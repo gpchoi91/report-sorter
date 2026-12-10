@@ -198,38 +198,41 @@ export async function buildTemplate(kind: NyTemplateKind, year: number, header?:
   );
 }
 
-/** 관리 › 새 학년도·학생 자료 › 학생 정보·동아리 다시 올리기 탭의 빈 양식(1.72.1) */
-export type RefreshTemplateKind = 'detail' | 'club';
-export const REFRESH_LABEL: Record<RefreshTemplateKind, string> = { detail: '학생 정보', club: '동아리 편성' };
-const REFRESH_HELP: Record<RefreshTemplateKind, string[]> = {
-  detail: [
-    '한 줄에 학생 한 명씩 적습니다. 학년·반·번호는 숫자만 적습니다. 학년·반·번호 대신 학번(5자리, 예: 10101)만 적어도 됩니다.',
-    '계정은 학생 Microsoft 365 계정 메일입니다. 생년월일은 2009.03.03.처럼 적습니다.',
-    '학생 전화·보호자 전화·비고는 없으면 비워 둡니다.',
-    '올리면 반별 학생 정보 파일이 이 명단으로 바뀝니다. 한 반의 일부 학생만 적으면 나머지 학생 줄이 빠지므로 그 반 학생을 모두 적습니다. 다른 반은 그대로 둡니다.',
-    '담임이 앱에서 적은 전화·비고·상담 기록은 학번과 이름이 같은 학생에게 이어집니다.',
-    '이 파일에는 학생 개인정보가 들어갑니다. 올린 뒤에는 내 컴퓨터의 파일을 지우고, 메신저·메일로 주고받지 않습니다.'
-  ],
-  club: [
-    '한 줄에 학생 한 명씩 적습니다. 학번은 5자리(예: 10101)입니다.',
-    `지도 교사가 두 분이면 쉼표로 나눠 적습니다(예: 김가, 이나). 지도 교사 이메일도 같은 순서로 적습니다. ${SAME_NAME}`,
-    '올리면 그 학년도 동아리 편성 전체가 이 명단으로 바뀝니다. 모든 학생을 적습니다.',
-    '동아리 편성은 모든 선생님이 볼 수 있습니다. 전화번호 같은 개인정보는 적지 않습니다.'
-  ]
-};
-export function refreshTemplateFileName(kind: RefreshTemplateKind, year: number): string {
-  return `${year}학년도 ${REFRESH_LABEL[kind]} 양식.xlsx`;
+/**
+ * 관리 › 새 학년도·학생 자료 › 학기 중 다시 올리기 양식(1.72.1 → 1.77.0 한 파일로).
+ * 시트 '학생'(학생 정보)·'수강'(선택 과목, 학생편성현황 모양)·'동아리'. 쓰는 시트만 채우면 되고, 적은 학생만 더하거나 고친다.
+ */
+export const MID_SHEETS = { detail: DETAIL_SHEET, enroll: '수강', club: CLUB_SHEET };
+const MID_HELP = [
+  '전입생이 오거나 몇몇 학생 정보가 바뀌었을 때 그 학생만 적어 올립니다. 파일에 없는 학생은 그대로 두고 빠지지 않습니다.',
+  "쓰는 시트만 채웁니다. 예: 전입생 한 명이면 '학생'에 한 줄, '수강'에 그 학생 수업 수만큼, '동아리'에 한 줄.",
+  "학생: 한 줄에 학생 한 명. 학년·반·번호는 숫자만(또는 학번 5자리, 예: 10101). 생년월일은 2009.03.03.처럼 적습니다. 비워 둔 칸은 지금 값을 그대로 둡니다(지우지 않음).",
+  "수강: 한 줄에 학생 한 명의 수업 하나(한 학생이 여러 줄). 개설강의실은 지금 이동반 편성의 '개설강의실'과 같은 이름이어야 수업 선생님과 연결됩니다. 올린 학생의 수강은 이 줄들로 통째로 바뀝니다(그 학생의 빠진 수업도 지워짐). 나이스 학생편성현황에서 그 학생 줄만 복사해 붙여도 됩니다.",
+  "동아리: 한 줄에 학생 한 명. 지도 교사가 두 분이면 쉼표로 나눠 적고(예: 김가, 이나), 지도 교사 이메일도 같은 순서로 적습니다. 올린 학생의 동아리만 바뀝니다.",
+  '담임이 앱에서 적은 전화·비고·상담 기록과 명단 상태는 그대로 남습니다.',
+  `${SAME_NAME}`,
+  '이 파일에는 학생 개인정보가 들어갑니다. 올린 뒤에는 내 컴퓨터의 파일을 지우고, 메신저·메일로 주고받지 않습니다.'
+];
+export function midYearTemplateFileName(year: number): string {
+  return `${year}학년도 학기 중 다시 올리기 양식.xlsx`;
 }
-export function refreshTemplateSheets(kind: RefreshTemplateKind): { name: string; rows: string[][]; headRow: number }[] {
-  return [{ name: kind === 'detail' ? DETAIL_SHEET : CLUB_SHEET, rows: [(kind === 'detail' ? DETAIL_HEADERS : CLUB_HEADERS).slice()], headRow: 1 }];
+/** enrollHeader: 지금 명단 엑셀 학생편성현황 머리글(있으면 그 열 순서로, 개인정보 열 뺌) */
+export function midYearTemplateSheets(enrollHeader?: string[]): { name: string; rows: string[][]; headRow: number }[] {
+  const eh = cleanHeader((enrollHeader || []).filter((x) => !templatePii(String(x || ''))));
+  const enroll = eh && detectKind([eh]) === 'enroll' ? eh : DEFAULT_HEADERS.enroll;
+  return [
+    { name: MID_SHEETS.detail, rows: [DETAIL_HEADERS.slice()], headRow: 1 },
+    { name: MID_SHEETS.enroll, rows: [enroll.slice()], headRow: 1 },
+    { name: MID_SHEETS.club, rows: [CLUB_HEADERS.slice()], headRow: 1 }
+  ];
 }
-export async function buildRefreshTemplate(kind: RefreshTemplateKind, year: number): Promise<ArrayBuffer> {
+export async function buildMidYearTemplate(year: number, enrollHeader?: string[]): Promise<ArrayBuffer> {
   return writeTemplate(
-    refreshTemplateSheets(kind),
+    midYearTemplateSheets(enrollHeader),
     false,
-    `${year}학년도 ${REFRESH_LABEL[kind]} 양식`,
-    REFRESH_HELP[kind].concat(COMMON),
-    "다 적었으면 ⚙️ 관리 › 새 학년도·학생 자료 › 학기 중 우리 반 자료 다시 올리기에 올립니다. 이 '작성 방법' 시트는 지우지 않아도 됩니다."
+    `${year}학년도 학기 중 다시 올리기 양식`,
+    MID_HELP.concat(COMMON),
+    "다 적었으면 ⚙️ 관리 › 새 학년도·학생 자료 › 학기 중 다시 올리기에 올립니다. 이 '작성 방법' 시트는 지우지 않아도 됩니다."
   );
 }
 

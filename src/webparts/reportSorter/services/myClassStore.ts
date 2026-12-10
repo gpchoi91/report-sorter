@@ -1,4 +1,5 @@
-import { Graph, IDriveItem, isStatus } from './graph';
+import { Graph, IDriveItem, friendlyError, isStatus } from './graph';
+import { IClubChange, IDetailChange, mergeClubList, mergeDetailList } from './midYear';
 import { IStoreLocation } from './store';
 import { loadWorkbook, loadExcelJS, sheetToRows } from './excelSplit';
 import {
@@ -18,7 +19,8 @@ import {
   detailRows,
   parseClubs,
   parseCounsels,
-  parseStudentDetails
+  parseStudentDetails,
+  splitByClass
 } from './myClass';
 
 /**
@@ -295,4 +297,89 @@ export function makeDetailWriter(graph: Graph, loc: IStoreLocation): (year: numb
     const r = results[0];
     if (!r || !r.ok) throw new Error((r && r.error) || '저장하지 못했습니다.');
   };
+}
+
+// ---------------------------------------------------------------- 학기 중 다시 올리기(1.77.0): 올린 학생만 합치기
+
+export interface IMergeDetailResult {
+  grade: number;
+  cls: number;
+  ok: boolean;
+  error?: string;
+  changes: IDetailChange[];
+}
+
+/**
+ * 올린 학생만 반 파일에 더하거나 고친다(다른 학생·상담 기록·담임이 정한 명단 상태는 그대로).
+ * 반마다 새로 읽어 합친 뒤 읽은 판(eTag)일 때만 저장한다. dryRun이면 읽고 합쳐 보기만 한다(미리 보기).
+ */
+export async function mergeDetails(o: {
+  graph: Graph;
+  loc: IStoreLocation;
+  year: number;
+  list: IStudentDetail[];
+  dryRun?: boolean;
+  onStep?: (done: number, total: number) => void;
+}): Promise<IMergeDetailResult[]> {
+  const { graph, loc, year } = o;
+  const groups = splitByClass(o.list);
+  if (!o.dryRun && groups.length) await detailFolder(graph, loc, year);
+  const out: IMergeDetailResult[] = [];
+  let i = 0;
+  for (const g of groups) {
+    if (o.onStep) o.onStep(i, groups.length);
+    i++;
+    let prev: DetailRead;
+    try {
+      prev = await readDetail(graph, loc, year, g.grade, g.cls);
+    } catch (e) {
+      out.push({ grade: g.grade, cls: g.cls, ok: false, error: `지금 반 파일을 읽지 못해 건너뛰었습니다. 다시 해 주세요. (${friendlyError(e)})`, changes: [] });
+      continue;
+    }
+    if (prev.state === 'denied') {
+      out.push({ grade: g.grade, cls: g.cls, ok: false, error: "지금 반 파일을 열 권한이 없어 건너뛰었습니다. '예전 반별 권한 풀기'를 먼저 눌러 주세요.", changes: [] });
+      continue;
+    }
+    const m = mergeDetailList(prev.state === 'ok' ? prev.students : [], g.list);
+    const work = m.changes.some((c) => c.kind === 'add' || c.kind === 'update');
+    if (o.dryRun || !work) {
+      out.push({ grade: g.grade, cls: g.cls, ok: true, changes: m.changes });
+      continue;
+    }
+    try {
+      await saveDetail(graph, loc, year, g.grade, g.cls, m.students, prev.state === 'ok' ? prev.counsels : [], prev.state === 'ok' ? prev.item : undefined);
+      out.push({ grade: g.grade, cls: g.cls, ok: true, changes: m.changes });
+    } catch (e) {
+      out.push({ grade: g.grade, cls: g.cls, ok: false, error: friendlyError(e), changes: m.changes });
+    }
+  }
+  if (o.onStep) o.onStep(groups.length, groups.length);
+  return out;
+}
+
+/** 올린 학생의 동아리 줄만 바꾼다. 읽은 판(eTag)일 때만 덮어씀. dryRun이면 합쳐 보기만 */
+export async function mergeClubs(graph: Graph, loc: IStoreLocation, year: number, upload: IClubRow[], dryRun?: boolean): Promise<{ changes: IClubChange[]; total: number; saved: boolean }> {
+  const cur = await readClubs(graph, loc, year);
+  const m = mergeClubList(cur ? cur.list : [], upload);
+  const work = m.changes.some((c) => c.kind === 'add' || c.kind === 'update');
+  if (dryRun || !work) return { changes: m.changes, total: m.list.length, saved: false };
+  const buf = await textWorkbook([{ name: CLUB_SHEET, rows: clubRows(m.list), widths: [8, 10, 20, 20, 30] }]);
+  if (cur) {
+    if (!cur.item.eTag) throw new Error('동아리 편성 파일의 판 정보를 받지 못해 덮어쓰지 않았습니다. 다시 해 주세요.');
+    try {
+      await graph.call<IDriveItem>('PUT', `/drives/${loc.driveId}/items/${cur.item.id}/content`, buf, { 'If-Match': cur.item.eTag });
+    } catch (e) {
+      if (isStatus(e, 412)) throw new Error('그사이 다른 곳에서 동아리 편성 파일을 고쳤습니다. 다시 해 주세요.');
+      throw e;
+    }
+  } else {
+    try {
+      if (loc.folderId) await graph.uploadIn(loc.driveId, loc.folderId, clubPath(year), buf, 'fail');
+      else await graph.upload(loc.driveId, `${loc.path}/${clubPath(year)}`, buf, 'fail');
+    } catch (e) {
+      if (isStatus(e, 409)) throw new Error('그사이 동아리 편성 파일이 만들어졌습니다. 다시 해 주세요.');
+      throw e;
+    }
+  }
+  return { changes: m.changes, total: m.list.length, saved: true };
 }
