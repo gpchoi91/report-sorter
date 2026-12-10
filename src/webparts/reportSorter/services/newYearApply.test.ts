@@ -6,7 +6,7 @@ import { setAppEnv } from './env';
 import { loadExcelJS } from './excelSplit';
 import { Graph } from './graph';
 import { setDetailWriter } from './newYear';
-import { INyFileRef, INyHistory, INyPlan, applyPlan, carryFrom, changedSince, fileRef, nyTiming, retryLocked, rollback, rollbackTarget, testBlocked } from './newYearApply';
+import { INyFileRef, INyHistory, INyPlan, applyPlan, carryFrom, changedSince, staleUnfinished, fileRef, nyTiming, retryLocked, rollback, rollbackTarget, testBlocked } from './newYearApply';
 
 // 가짜 Graph: 엑셀 온라인 칸·잠김·보호·서식을 흉내 낸다. 오류 상황마다 opt로 켠다
 interface ICell {
@@ -955,5 +955,34 @@ describe('새 학년도 3회차: 이어받기·적용 뒤 오류·값 모양', (
     const f = fake(sheetHr(), { parentPath: '/drives/d/root:/출석률 100%' });
     const ref = await fileRef(f.graph, DEFAULT_CONFIG, DATA as Pick<IAppData, 'rosterDriveId' | 'settings'>, 'roster');
     expect(ref.path).toBe('/출석률 100%/명단.xlsx');
+  });
+});
+
+describe('새 학년도 4회차: 끝나지 않은 기록', () => {
+  const B = { kind: 'roster' as const, driveId: 'd', id: 'old', name: '명단(앞).xlsx', webUrl: 'u', target: { driveId: 'd', id: 'f', name: '명단.xlsx', webUrl: 'u' } };
+  const SB = { ...B, kind: 'schedule' as const, id: 'olds', name: '시간표(앞).xlsx', target: { driveId: 'd', id: 's', name: '시간표.xlsx', webUrl: 'u' } };
+  const rec = (x: Partial<INyHistory>): INyHistory => ({ at: '2027-03-01T09:00:00Z', by: '나', year: 2027, parts: [], status: 'running', backups: [{ ...B }], ...x });
+  const now = Date.parse('2027-03-01T12:00:00Z');
+
+  it('실패했는데 자동 복구를 못 한 기록도 이어받는다', () => {
+    const h = rec({ status: 'failed', restored: false });
+    expect(carryFrom([h], now)).toBe(h);
+  });
+
+  it('하루가 넘은 끝나지 않은 기록은 이어받지 않고 먼저 되돌리게 한다', () => {
+    const later = Date.parse('2027-03-03T12:00:00Z');
+    expect(carryFrom([rec({})], later)).toBeUndefined();
+    expect(staleUnfinished([rec({})], later)).toBeDefined();
+    expect(staleUnfinished([rec({ rolledBackAt: 'x' })], later)).toBeUndefined();
+    expect(staleUnfinished([rec({ status: 'done' })], later)).toBeUndefined();
+  });
+
+  it('명단·시간표가 모두 바뀐 채 끊긴 뒤 명단만 다시 하면, 시간표 보관본도 새 기록에 남긴다', async () => {
+    const f = fake(sheetHr2(), { files: { old: new ArrayBuffer(3) } });
+    const r = await run(f, planHr(ROWS2, 2), { carry: rec({ backups: [{ ...B }, { ...SB }] }) });
+    expect(r.ok).toBe(true);
+    expect(r.history!.carriedAt).toBe('2027-03-01T09:00:00Z');
+    expect(r.history!.backups.map((b) => b.id).sort()).toEqual(['old', 'olds']);
+    expect(rollbackTarget([r.history!])).toBe(r.history);
   });
 });

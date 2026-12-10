@@ -437,7 +437,7 @@ class Book {
 }
 
 /** 꼭 맞아야 하는 열(학생·반·담임·수업을 알아보는 열). 다른 열은 엑셀이 모양만 바꿨을 수 있어 알림만 */
-const KEY_COL = /학년|^반$|번호|이름|성명|학번|계정|메일|담임|교사|강의실|과목|이동반|블록|학기/;
+const KEY_COL = /학년|^반$|^번호$|^이름$|성명|학번|계정|메일|담임|교사|강의실|과목|이동반|블록|학기/;
 
 /**
  * 다시 읽은 시트가 쓴 내용과 같은지(수식 열 제외). 꼭 맞아야 하는 열이 다르면 그 까닭(오류),
@@ -625,6 +625,13 @@ export async function applyPlan(
         } else warnings.push(`끝나지 않았던 앞 바꾸기의 보관본(${old.name})을 찾지 못해, 지금 파일을 보관본으로 삼았습니다.`);
       }
     }
+    // 이어받은 앞 기록에서 이번에 바꾸지 않는 파일의 보관본도 새 기록으로 옮긴다(앞 기록을 지워도 되돌릴 수 있게)
+    if (history.carriedAt && carry) {
+      for (const ob of carry.backups) {
+        if (ob.rolledBackAt || backups.some((b) => b.kind === ob.kind && b.target.id === ob.target.id)) continue;
+        backups.push({ ...ob });
+      }
+    }
     if (saveRunning && backups.length) {
       step('바꾸는 중이라는 기록을 남기는 중…');
       try {
@@ -766,9 +773,21 @@ export function rollbackTarget(list: INyHistory[]): INyHistory | undefined {
 
 /** 이어받을 끝나지 않은 기록: 파일을 바꾼 가장 최근 기록이 '바꾸는 중'으로 남아 있고 하루 안이며 되돌리지 않은 것 */
 export function carryFrom(list: INyHistory[], now: number = Date.now()): INyHistory | undefined {
+  const h = unfinished(list);
+  return h && now - Date.parse(h.at) < 24 * 60 * 60 * 1000 ? h : undefined;
+}
+
+/** 끝나지 않은 기록(중단됐거나, 실패했는데 자동 복구를 못 함)이 파일을 바꾼 가장 최근 기록이면 그 기록 */
+export function unfinished(list: INyHistory[]): INyHistory | undefined {
   const h = list.find((x) => !changedNothing(x));
-  if (!h || h.status !== 'running' || h.rolledBackAt || h.backups.every((b) => b.rolledBackAt)) return undefined;
-  return now - Date.parse(h.at) < 24 * 60 * 60 * 1000 ? h : undefined;
+  if (!h || h.rolledBackAt || h.backups.every((b) => b.rolledBackAt)) return undefined;
+  return h.status === 'running' || (h.status === 'failed' && !h.restored) ? h : undefined;
+}
+
+/** 하루가 넘은 끝나지 않은 기록: 그 위에 다시 바꾸면 반쯤 바뀐 파일이 보관본이 되므로 먼저 되돌리게 한다 */
+export function staleUnfinished(list: INyHistory[], now: number = Date.now()): INyHistory | undefined {
+  const h = unfinished(list);
+  return h && now - Date.parse(h.at) >= 24 * 60 * 60 * 1000 ? h : undefined;
 }
 
 /** 바꾼 뒤 누가 고친 파일(되돌리면 그 내용도 사라짐) */

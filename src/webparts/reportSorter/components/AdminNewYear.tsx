@@ -45,7 +45,7 @@ import {
   studentRecords,
   targetHeader
 } from '../services/newYear';
-import { INyFileRef, INyHistory, INyPlan, INyResult, INySheetPlan, NySheetKind, applyPlan, carryFrom, changedSince, downloadRef, fileRef, historyOf, rollback, rollbackTarget, testBlocked, withHistory } from '../services/newYearApply';
+import { INyFileRef, INyHistory, INyPlan, INyResult, INySheetPlan, NySheetKind, applyPlan, carryFrom, changedSince, staleUnfinished, downloadRef, fileRef, historyOf, rollback, rollbackTarget, testBlocked, withHistory } from '../services/newYearApply';
 
 /** 같은 때(at) 기록은 바꿔 넣고, 없으면 맨 앞에 */
 /** 다른 관리자가 30분 안에 시작해 아직 '바꾸는 중'인 기록(그동안 바꾸기·되돌리기를 막는다) */
@@ -393,7 +393,12 @@ export function NewYearTab(props: IProps): React.ReactElement {
   const runningOther = othersRunning(history, me0);
   const testWhy = target ? testBlocked([plan.sheets.length ? target.ref : undefined, model.scheduleFile ? target.scheduleRef : undefined]) : undefined;
   const settingsWhy = settingsUnavailable() ? '앱 설정 파일을 읽지 못한 상태라 바꾸기 기록을 남길 수 없습니다. 앱을 새로 고친 뒤 다시 해 주세요.' : undefined;
-  const runningWhy = runningOther ? runningText(runningOther) : undefined;
+  const stale = staleUnfinished(history);
+  const runningWhy = runningOther
+    ? runningText(runningOther)
+    : stale
+      ? `${isoDate(new Date(stale.at))}에 시작한 바꾸기가 끝나지 않은 채 하루가 지났습니다. 반쯤 바뀐 파일을 새 보관본으로 삼지 않도록, 먼저 위의 '바꾸기 전으로 되돌리기'를 눌러 주세요.`
+      : undefined;
   const canApply = hasWork && !errors.length && !!target && !busy && !testWhy && !settingsWhy && !runningWhy;
   const [since, setSince] = React.useState<{ name: string; when?: string; by?: string }[] | undefined>();
   const openRollback = (): void => {
@@ -429,8 +434,15 @@ export function NewYearTab(props: IProps): React.ReactElement {
     const fresh = await peekSettings(graph, data.settingsLoc);
     const cur = { s: fresh || data.settings };
     const other = othersRunning(historyOf(cur.s), me);
-    if (other) {
-      setResult({ ok: false, done: [], warnings: [], error: runningText(other) });
+    const stop = !fresh
+      ? '앱 설정 파일을 새로 읽지 못해 시작하지 않았습니다(아무것도 바꾸지 않음). 잠시 뒤 다시 해 주세요.'
+      : other
+        ? runningText(other)
+        : staleUnfinished(historyOf(cur.s))
+          ? "끝나지 않은 채 하루가 지난 바꾸기가 있습니다. 먼저 '바꾸기 전으로 되돌리기'를 눌러 주세요."
+          : undefined;
+    if (stop) {
+      setResult({ ok: false, done: [], warnings: [], error: stop });
       setBusy(undefined);
       // eslint-disable-next-line require-atomic-updates
       runLock.current = false;
@@ -502,10 +514,19 @@ export function NewYearTab(props: IProps): React.ReactElement {
     setBusy('되돌리는 중…');
     const me = shortName(data.me.displayName);
     try {
-      const fresh = (await peekSettings(graph, data.settingsLoc)) || data.settings;
+      const fresh = await peekSettings(graph, data.settingsLoc);
+      if (!fresh) {
+        setRbMsg({ ok: false, lines: ['앱 설정 파일을 새로 읽지 못해 되돌리지 않았습니다. 잠시 뒤 다시 해 주세요.'] });
+        return;
+      }
       const other = othersRunning(historyOf(fresh), me);
       if (other) {
         setRbMsg({ ok: false, lines: [runningText(other)] });
+        return;
+      }
+      const now = rollbackTarget(historyOf(fresh));
+      if (!now || now.at !== h.at) {
+        setRbMsg({ ok: false, lines: ['그사이 다른 바꾸기·되돌리기가 있었습니다. 화면을 새로 고친 뒤 다시 확인해 주세요.'] });
         return;
       }
       const r = await rollback(graph, h, (t) => setBusy(t));
@@ -566,7 +587,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
         </MessageBar>
       )}
 
-      {last && !(result && result.ok) && (
+      {last && (
         <div style={{ marginBottom: 12, padding: 12, border: '1px solid var(--rs-grid, #d6d6e7)', borderRadius: 8 }}>
           <b>마지막으로 바꾼 것</b>: {isoDate(new Date(last.at))} {last.by} · {last.year}학년도 · {last.parts.join(', ') || '없음'}
           <div className={styles.muted}>
