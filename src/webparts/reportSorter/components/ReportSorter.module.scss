@@ -2053,3 +2053,56 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 }
 /* 관리 › 같은 이름 선생님 '⚠ 계정 없음' 꼬리표(4회차 D 낮음): 한 덩어리 */
 .goneTag { white-space: nowrap; font-weight: 600; color: var(--rs-warn); }
+
+// ---------- 연수증 제출(1.65) ----------
+.trTable td { vertical-align: top; }
+.trNowrap { white-space: nowrap; }
+.trTag {
+  display: inline-block; margin-left: 4px; padding: 0 7px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 1.6;
+  background: var(--rs-sub); color: var(--rs-muted); border: 1px solid var(--rs-border); white-space: nowrap; vertical-align: middle;
+}
+.trTagReq { background: var(--rs-bad-soft); color: var(--rs-bad); border-color: transparent; }
+.trStatus { display: inline-block; font-weight: 600; font-size: 13px; padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
+.trOk { background: var(--rs-ok-soft); color: var(--rs-ok); }
+.trBad { background: var(--rs-bad-soft); color: var(--rs-bad); }
+.trWarn { background: var(--rs-warn-soft); color: var(--rs-warn); }
+.trMuted { background: var(--rs-sub); color: var(--rs-muted); }
+.trMainBtn {
+  display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--rs-accent); border-radius: 999px;
+  background: var(--rs-accent); color: #fff; font: inherit; font-size: 13px; font-weight: 600; padding: 4px 12px; cursor: pointer; white-space: nowrap;
+  &:hover:not(:disabled), &:focus-visible { filter: brightness(1.08); outline: none; box-shadow: 0 0 0 2px var(--rs-accent-soft); }
+  &:disabled { opacity: .5; cursor: default; }
+}
+.dark .trMainBtn { background: #5b5fc7; border-color: #5b5fc7; }
+.trSummary { padding: 10px 14px; border-radius: var(--rs-radius-sm); background: var(--rs-sub); margin-bottom: 10px; font-size: 14px; }
+.trFootRow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--rs-line); }
+.trChoice { display: flex; flex-wrap: wrap; gap: 6px; }
+.trChoiceBtn {
+  border: 1px solid var(--rs-border); border-radius: 999px; background: var(--rs-card); color: var(--rs-text);
+  font: inherit; font-size: 13px; padding: 5px 12px; cursor: pointer; white-space: nowrap;
+  &:hover:not(:disabled), &:focus-visible { border-color: var(--rs-accent); outline: none; }
+  &:disabled { opacity: .55; cursor: default; }
+}
+.trChoiceOn { background: var(--rs-accent); border-color: var(--rs-accent); color: #fff; font-weight: 600; }
+.dark .trChoiceOn { background: #5b5fc7; border-color: #5b5fc7; color: #fff; }
+.trDeptRow, .trToolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 10px; }
+.trCount { font-weight: 600; font-size: 13px; color: var(--rs-muted); white-space: nowrap; margin-left: auto; }
+.trDetail { min-width: 0; }
+.trDetailHead { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 8px; h3 { font-size: 16px; } }
+.trProgress { margin: 6px 0 10px; font-size: 14px; }
+.trBar { height: 8px; border-radius: 999px; background: var(--rs-sub); overflow: hidden; margin-top: 4px; span { display: block; height: 100%; background: var(--rs-ok); } }
+.trMeta { margin-bottom: 8px; font-size: 13px; }
+.trRadio { display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; font-size: 13px; label { cursor: pointer; } }
+.trForm { display: flex; flex-direction: column; gap: 12px; }
+.trLabel { font-weight: 600; font-size: 14px; margin-bottom: 6px; }
+.trChecks { display: flex; flex-direction: column; gap: 8px; }
+.trPickHead { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.trPickGrid { display: flex; flex-wrap: wrap; gap: 6px 14px; max-height: 220px; overflow-y: auto; padding: 8px; border: 1px solid var(--rs-border); border-radius: var(--rs-radius-sm); margin-bottom: 8px; }
+.trSuggest { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 6px 0 10px; }
+.trSelect { font: inherit; font-size: 13px; padding: 4px 8px; border-radius: 999px; border: 1px solid var(--rs-border); background: var(--rs-card); color: var(--rs-text); }
+.trFocus, .trFocus td { box-shadow: inset 3px 0 0 var(--rs-accent); background: var(--rs-accent-soft); }
+.trHiddenRow td { color: var(--rs-muted); }
+.matrix td.trCellBad { color: var(--rs-bad); background: var(--rs-bad-soft); font-weight: 600; }
+@media (forced-colors: active) {
+  .trChoiceOn, .trMainBtn { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
+}

@@ -25,6 +25,7 @@ import { ClassChangeView } from './ClassChangeView';
 import { EnrollmentView } from './EnrollmentView';
 import { DutyView } from './DutyView';
 import { CircularView } from './CircularView';
+import { TrainingView } from './TrainingView';
 import { RoomsView } from './RoomsView';
 import { TodayCard, TODAY_BOXES } from './TodayCard';
 import { Sheet } from './Sheet';
@@ -36,7 +37,7 @@ import { Guide, GuideContext, HelpToggle, Rich } from './Guide';
 import { isoDate } from '../services/dates';
 import { featureName } from '../services/guides';
 
-type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'lookup' | 'schedule' | 'duty' | 'circular' | 'rooms' | 'survey' | 'admin';
+type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'lookup' | 'schedule' | 'duty' | 'circular' | 'rooms' | 'survey' | 'training' | 'admin';
 
 export const APP_NAME = '대진고 편의 기능';
 
@@ -142,6 +143,14 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     who: '설문을 받은 선생님',
     desc: 'Forms 응답 엑셀을 올리면 반별로 나눠 담임 선생님께 보내고, 반마다 아직 응답하지 않은 학생을 알려 줍니다.',
     color: '#8c4bb8'
+  },
+  {
+    key: 'training',
+    icon: '📜',
+    title: '연수증 제출',
+    who: '모든 선생님(연수 등록은 부서 담당자)',
+    desc: '부서에서 안내한 필수·선택 연수를 확인하고 연수증(PDF)을 올립니다. 담당자는 선생님별 제출 현황을 보고 안 낸 분께 알립니다.',
+    color: '#7a4fa3'
   },
   {
     key: 'admin',
@@ -559,7 +568,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 </div>
                 <h4 className={styles.mySetHead}>📋 오늘 한눈에 보일 칸</h4>
                 <div className={styles.todayPick}>
-                  {TODAY_BOXES.filter((b) => b.k !== 'duty' || canUse('duty')).map((b) => (
+                  {TODAY_BOXES.filter((b) => (b.k !== 'duty' || canUse('duty')) && (b.k !== 'training' || canUse('training'))).map((b) => (
                     <label key={b.k} className={styles.todayPickItem}>
                       <input type="checkbox" checked={todayHidden.indexOf(b.k) < 0} onChange={() => toggleBox(b.k)} /> {b.t}
                     </label>
@@ -720,6 +729,17 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             appName={APP_NAME}
             appLink={props.appLink}
             openId={linkFeature === 'circular' ? linkArg || undefined : undefined}
+          />
+        )}
+        {data && feature && role === 'training' && (
+          <TrainingView
+            data={data}
+            graph={props.graph}
+            config={props.config}
+            appName={APP_NAME}
+            appLink={props.appLink}
+            openId={linkFeature === 'training' ? linkArg || undefined : undefined}
+            onSettings={(settings) => setData({ ...data, settings })}
           />
         )}
         {data && feature && role === 'survey' && <SurveyView data={data} graph={props.graph} config={props.config} appName={APP_NAME} appLink={props.appLink} />}

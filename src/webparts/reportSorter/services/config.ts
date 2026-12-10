@@ -10,6 +10,7 @@ import { ITexts } from './guides';
 import { INeisSettings } from './neis';
 import { ISchoolCalSettings } from './schoolCal';
 import { envName, isTestEnv } from './env';
+import type { ITrainingSettings } from './training';
 
 export interface IAppConfig {
   /** 보고서를 저장할 사이트 */
@@ -158,6 +159,8 @@ export interface IAppSettings {
   neis?: INeisSettings;
   /** 학교 학사력(Outlook 게시 일정 ICS 주소). 이번 주 학사일정에 NEIS와 함께 보임 */
   schoolCal?: ISchoolCalSettings;
+  /** 연수증 제출: 부서·부서별 담당자·담당자 요청 자동 허락 */
+  training?: ITrainingSettings;
   /** 관리자가 고친 설명(처음 화면 타일·기능 안 안내 상자). 기본값과 다른 것만 */
   texts?: ITexts;
   updatedBy?: string;
@@ -335,6 +338,7 @@ function peoplePaths(s: IAppSettings): string[][] {
   const out: string[][] = [['admins'], ['classChangeManagers'], ['enrollment', 'managers']];
   const kinds = Object.keys((s.duty && s.duty.managers) || {});
   kinds.forEach((k) => out.push(['duty', 'managers', k]));
+  Object.keys((s.training && s.training.managers) || {}).forEach((k) => out.push(['training', 'managers', k]));
   return out;
 }
 function getAt(o: unknown, path: string[]): unknown {
@@ -546,7 +550,8 @@ export const DEFAULT_FEATURE: { [key: string]: IFeatureState } = {
   duty: { mode: 'admin', hide: true },
   circular: { mode: 'admin', hide: true },
   rooms: { mode: 'admin', hide: true },
-  survey: { mode: 'admin', hide: true }
+  survey: { mode: 'admin', hide: true },
+  training: { mode: 'admin', hide: true }
 };
 
 /** 관리자가 정한 순서대로(정하지 않은 기능은 기본 순서로 뒤에) */
