@@ -156,6 +156,52 @@ function trainingRoute(u: string): Response | undefined {
   return undefined;
 }
 
+/** 세특 부탁 미리보기(1.72.0): 3-2반 전학 학생 두 건, 나(최기쁨)도 한 건 받음 */
+const ASKS = [
+  {
+    id: '20261210-090000-30204-demo', at: '2026-12-10T00:00:00Z', grade: 3, cls: 2, student: { id: '30204', name: STUDENTS[6] }, kind: '전학', date: day(5), due: day(4),
+    from: { name: '최기쁨', email: ME.mail },
+    to: [
+      { name: '최기쁨', email: ME.mail, subjects: ['정보'] },
+      { name: '김하늘', email: 't0@school.kr', subjects: ['문학'] },
+      { name: '이바다', email: 't1@school.kr', subjects: ['화법과 작문'] },
+      { name: '윤겨울', email: 't6@school.kr', subjects: ['과학탐구반(동아리)'] }
+    ]
+  },
+  {
+    id: '20261203-100000-30207-demo', at: '2026-12-03T01:00:00Z', grade: 3, cls: 2, student: { id: '30207', name: STUDENTS[9] }, kind: '전출', date: day(-5), due: day(-1),
+    from: { name: '최기쁨', email: ME.mail },
+    to: [
+      { name: '김하늘', email: 't0@school.kr', subjects: ['문학'] },
+      { name: '박구름', email: 't2@school.kr', subjects: ['언어와 매체'] }
+    ]
+  }
+];
+const ASK_DONE: { [id: string]: string[] } = { '20261210-090000-30204-demo': ['t0@school.kr'], '20261203-100000-30207-demo': ['t0@school.kr'] };
+function askRoute(u: string): Response | undefined {
+  if (/\/items\/[^/:]+:\/우리 반\/세특 부탁(\?|$)/.test(u)) return json({ id: 'ask-dir', name: '세특 부탁', webUrl: 'https://example.com', folder: { childCount: 3 } });
+  if (u.indexOf('/items/ask-dir/children') >= 0) {
+    const v: unknown[] = [];
+    ASKS.forEach((a, i) => {
+      v.push(fileItem(`ask-m${i}`, `${a.id}.json`));
+      a.to.forEach((t, k) => v.push(fileItem(`ask-r${i}-${k}`, `${a.id} 받음 ${t.email}.json`)));
+      (ASK_DONE[a.id] || []).forEach((e, k) => v.push(fileItem(`ask-d${i}-${k}`, `${a.id} 완료 ${e}.json`, '2026-12-09T03:00:00Z')));
+    });
+    return json({ value: v });
+  }
+  const m = /\/items\/ask-m(\d)\/content/.exec(u);
+  if (m) return json(ASKS[+m[1]]);
+  const r = /\/items\/ask-r(\d)-(\d)\/content/.exec(u);
+  if (r) {
+    const a = ASKS[+r[1]];
+    const t = a.to[+r[2]];
+    return json({ id: a.id, grade: a.grade, cls: a.cls, student: a.student, kind: a.kind, date: a.date, due: a.due, from: a.from, subjects: t.subjects });
+  }
+  if (/\/items\/[^/:]+:\/우리 반\/세특 부탁\/.+ 완료 /.test(u)) return json({ error: { code: 'itemNotFound', message: 'x' } }, 404);
+  if (/\/items\/[^/:]+:\/우리 반\/세특 부탁\/.+\.json/.test(u)) return json({ id: 'ask-x', name: 'x.json', webUrl: '' });
+  return undefined;
+}
+
 /** 새 학년도 바꾸기 미리보기: 명단 엑셀을 엑셀 온라인 API처럼 흉내(시트 값만) */
 let book: { [sheet: string]: string[][] } | undefined;
 async function wbModel(roster: ArrayBuffer): Promise<{ [sheet: string]: string[][] }> {
@@ -209,7 +255,7 @@ export async function route(url: string, method: string, roster: ArrayBuffer, q:
   const body = typeof rawBody === 'string' ? JSON.parse(rawBody) : undefined;
   const wbr = await workbook(u, method, roster, body);
   if (wbr) return wbr;
-  const tr = method === 'GET' ? trainingRoute(u) : undefined;
+  const tr = method === 'GET' ? trainingRoute(u) || askRoute(u) : undefined;
   if (tr) return tr;
   if (method !== 'GET') return json({ id: 'x', name: q.get('fail') === 'write' ? '' : '보관본.xlsx', webUrl: 'https://example.com' });
   if (u.indexOf('/me?') === 0 || u === '/me') return json(ME);

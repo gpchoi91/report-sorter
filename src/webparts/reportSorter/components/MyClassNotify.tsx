@@ -13,6 +13,8 @@ import { addDays } from '../services/duty';
 import { RESOLVE_NOTE, resolveTeacher } from '../services/myClassSend';
 import type { IMyClassCtx } from './MyClassView';
 import { SchedNote } from './MyClassView';
+import { ISetukAsk, SetukAskStore, buildAsks, mergeAsk } from '../services/setukAsk';
+import { featureLink } from '../services/enrollment';
 
 /** 계정 하나에 갈 알림(같은 계정이 두 줄에 잡히면 내용을 합친다) */
 interface ITarget {
@@ -139,8 +141,47 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
       extra,
       from: kind === '조퇴' ? startP : undefined,
       sharedNote: t.shared ? homonymSentNote(t.shared) : undefined,
-      setukDue: withSetuk ? setukDue : undefined
+      setukDue: withSetuk ? setukDue : undefined,
+      doneLink: withSetuk ? featureLink(ctx.appLink, 'today') : undefined
     });
+  // 같은 내용으로 다시 보낼 때(못 보낸 분께만) 세특 부탁 기록을 새로 만들지 않고 받는 분만 더한다
+  const asksRef = React.useRef<{ [k: string]: ISetukAsk }>({});
+  const remember = (k: string, a: ISetukAsk): void => {
+    asksRef.current[k] = a;
+  };
+  const saveAsks = async (sentNow: ITarget[], mySig: string): Promise<string | undefined> => {
+    const made = buildAsks({
+      at: new Date(),
+      grade: hr.grade,
+      cls: hr.cls,
+      kind,
+      due: setukDue,
+      from: { name: ctx.myName, email: myMail },
+      students: chosenFull.map((s) => ({ id: s.id, name: s.name, date: dates[0] })),
+      targets: sentNow.map((t) => ({ name: t.name, email: t.email, items: t.r.items }))
+    });
+    if (!made.length) return undefined;
+    const store = new SetukAskStore(graph, data.settingsLoc);
+    const fails: string[] = [];
+    for (const a of made) {
+      const k = `${mySig}#${a.student.id}|${a.student.name}`;
+      const old = asksRef.current[k];
+      try {
+        if (old) {
+          const m = mergeAsk(old, a);
+          if (m.add.length) fails.push(...(await store.extend(m.ask, m.add)).failed);
+          remember(k, m.ask);
+        } else {
+          const r = await store.create([a]);
+          fails.push(...r.failed);
+          remember(k, a);
+        }
+      } catch (e) {
+        fails.push(`${a.student.name}(${friendlyError(e)})`);
+      }
+    }
+    return fails.length ? `세특 부탁 기록을 일부 남기지 못했습니다: ${fails.join(', ')}. 채팅은 갔으니 그 선생님은 우리 반 › 세특 부탁 현황에 안 보일 수 있습니다.` : undefined;
+  };
 
   const send = async (): Promise<void> => {
     if (!todo.length) return;
@@ -155,25 +196,38 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     const failed: string[] = [];
     const mySig = sig;
     const nowSent: { [k: string]: boolean } = {};
+    const sentNow: ITarget[] = [];
     let i = 0;
     for (const t of todo) {
       setBusy(`보내는 중... (${++i}/${todo.length})`);
       try {
         await graph.sendOneOnOne(data.me.id, t.id, htmlFor(t));
         nowSent[`${mySig}#${t.id}`] = true;
+        sentNow.push(t);
         ok++;
       } catch (e) {
         failed.push(`${t.name}(${friendlyError(e)})`);
       }
     }
     setSentKeys((cur) => ({ ...cur, ...nowSent }));
+    let askWarn: string | undefined;
+    if (withSetuk && sentNow.length) {
+      setBusy('세특 부탁 기록을 남기는 중...');
+      askWarn = await saveAsks(sentNow, mySig);
+    }
     setBusy(undefined);
     // 사용 기록에는 학생 이름·학번 없이 반과 인원만
     audit('myclass', `${kind} 알림${withSetuk ? '+세특 부탁' : ''}`, ok, `${hr.grade}-${hr.cls} 학생 ${chosen.length}명`);
+    const askNote = withSetuk && sentNow.length && !askWarn ? ' 세특 작성 현황은 세특 부탁 탭에서 봅니다.' : '';
     setResult(
-      failed.length
-        ? { type: MessageBarType.warning, text: `${ok}분께 보냈습니다. 보내지 못한 분: ${failed.join(', ')}. 그대로 다시 누르면 못 보낸 분께만 갑니다.` }
-        : { type: MessageBarType.success, text: `${ok}분께 1:1 채팅으로 보냈습니다. NEIS 출결은 따로 입력해 주세요.` }
+      failed.length || askWarn
+        ? {
+            type: MessageBarType.warning,
+            text: [failed.length ? `${ok}분께 보냈습니다. 보내지 못한 분: ${failed.join(', ')}. 그대로 다시 누르면 못 보낸 분께만 갑니다.` : `${ok}분께 1:1 채팅으로 보냈습니다.`, askWarn || '']
+              .filter((x) => !!x)
+              .join(' ') + askNote
+          }
+        : { type: MessageBarType.success, text: `${ok}분께 1:1 채팅으로 보냈습니다. NEIS 출결은 따로 입력해 주세요.${askNote}` }
     );
   };
 

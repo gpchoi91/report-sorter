@@ -52,6 +52,7 @@ import { RESOLVE_NOTE, resolveTeacher } from '../services/myClassSend';
 import { audit } from '../services/audit';
 import { isoDate } from '../services/dates';
 import { MyClassNotify } from './MyClassNotify';
+import { MyClassAsks } from './MyClassAsks';
 
 export interface IMyClassProps {
   data: IAppData;
@@ -63,7 +64,7 @@ export interface IMyClassProps {
   openArg?: string;
 }
 
-type Tab = 'timetable' | 'students' | 'reports' | 'teachers' | 'notify' | 'chat';
+type Tab = 'timetable' | 'students' | 'reports' | 'teachers' | 'notify' | 'asks' | 'chat';
 
 /** 우리 반 화면들이 함께 쓰는 자료 */
 export interface IMyClassCtx extends IMyClassProps {
@@ -160,7 +161,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
   const ry = rosterYearOf(historyOf(data.settings), nowYear);
   const year = ry.year;
   const isHr = !!hr;
-  const show: { [k: string]: boolean } = { timetable: isHr, students: isHr, reports: isHr, teachers: isHr, notify: isHr, chat: isHr };
+  const show: { [k: string]: boolean } = { timetable: isHr, students: isHr, reports: isHr, teachers: isHr, notify: isHr, asks: isHr, chat: isHr };
   const first = useFirstTab('myclass', show) as Tab;
   const [tab, setTab] = React.useState<Tab>(first);
   React.useEffect(() => {
@@ -209,7 +210,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
   const [sched, setSched] = React.useState<ISchedule | undefined>();
   const [schedErr, setSchedErr] = React.useState<string | undefined>();
   // 시간표는 반 시간표·출결 알림, 그리고 선생님 목록 보충(1학년·전입생)에 쓴다
-  const needSched = isHr && tab !== 'students' && tab !== 'reports';
+  const needSched = isHr && tab !== 'students' && tab !== 'reports' && tab !== 'asks';
   React.useEffect(() => {
     if (!needSched || sched) return;
     setSchedErr(undefined);
@@ -331,7 +332,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
         selected={tab}
         onSelect={(k) => pickTab(k)}
         show={show}
-        icons={{ timetable: 'Calendar', students: 'People', reports: 'FolderList', teachers: 'Education', notify: 'Ringer', chat: 'Chat' }}
+        icons={{ timetable: 'Calendar', students: 'People', reports: 'FolderList', teachers: 'Education', notify: 'Ringer', asks: 'CheckList', chat: 'Chat' }}
         wrap
       />
       )}
@@ -347,6 +348,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
         {ctx && tab === 'teachers' && <TeachersTab ctx={ctx} onChat={() => pickTab('chat')} />}
         {ctx && (tab === 'notify' || tab === 'chat') && <EnrollPending ctx={ctx} />}
         {ctx && tab === 'notify' && <MyClassNotify ctx={ctx} />}
+        {ctx && tab === 'asks' && <MyClassAsks ctx={ctx} />}
         {ctx && tab === 'chat' && <ChatTab ctx={ctx} />}
       </div>
       <div style={{ marginTop: 16 }}>
