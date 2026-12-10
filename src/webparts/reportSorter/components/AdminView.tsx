@@ -2,6 +2,7 @@ import * as React from 'react';
 import { NEIS_DEFAULT, checkNeis, hasNeis } from '../services/neis';
 import { readJson, writeJson } from '../services/store';
 import { CAL_FILE, IStoredCal, checkSchoolCal, parseIcs, storedEvents } from '../services/schoolCal';
+import { hasTarget as hasCalTarget, readSchoolCalendar } from '../services/academicSync';
 import {
   DefaultButton,
   Dropdown,
@@ -1377,7 +1378,10 @@ function NeisBox(props: IProps): React.ReactElement {
   );
 }
 
-/** 학교 학사력: Outlook에서 게시한 일정의 ICS 주소 → 이번 주 학사일정·당번 정하기 비고·아침 채팅 */
+/**
+ * 학교 학사력 → 이번 주 학사일정·당번 정하기 비고·아침 채팅.
+ * 1.84.0부터 학사력 계정(학사력 일정 넣기에서 정함)을 Graph로 바로 읽고, 못 읽을 때만 ICS 주소·'학사력.json'을 쓴다
+ */
 function SchoolCalBox(props: IProps): React.ReactElement {
   const { data } = props;
   const cur = (data.settings.schoolCal && data.settings.schoolCal.url) || '';
@@ -1433,12 +1437,44 @@ function SchoolCalBox(props: IProps): React.ReactElement {
     }
   };
   const bad = !!url.trim() && !/^https:\/\/.+\.ics(\?.*)?$/i.test(url.trim());
+  const sync = data.settings.academicSync;
+  const [direct, setDirect] = React.useState<{ busy?: boolean; ok?: boolean; text?: string } | undefined>();
+  const runDirect = async (): Promise<void> => {
+    setDirect({ busy: true });
+    try {
+      const t = new Date();
+      const ym = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}`;
+      const list = await readSchoolCalendar(props.graph, sync, `${ym}-01`, `${ym}-31`, { fresh: true });
+      setDirect({ ok: true, text: `정상: 이번 달 학사력 일정 ${list.length}개를 바로 읽었습니다.` });
+    } catch (e) {
+      setDirect({ ok: false, text: friendlyError(e) });
+    }
+  };
   return (
     <div className={styles.personCard} style={{ marginTop: 12 }}>
       <h4 style={{ marginTop: 0 }}>📆 학교 학사력(Outlook 일정)</h4>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        Outlook에서 게시한 학사력의 ICS 주소(…/calendar.ics)를 넣으면 오늘 한눈에 &lsquo;이번 주 학사일정&rsquo;, 당번 정하기 비고, 아침 채팅에 NEIS 학사일정과 함께 나옵니다. HTML 주소가 아니라 ICS 주소를
-        넣어 주세요.
+        학사력 일정은 오늘 한눈에 &lsquo;이번 주 학사일정&rsquo;, 당번 정하기 비고, 아침 채팅에 NEIS 학사일정과 함께 나옵니다. 앱은 학사력 계정의 일정을 Microsoft Graph로 바로 읽습니다(위임 권한
+        Calendars.ReadWrite.Shared, 학사력 일정 넣기와 같은 권한). 선생님마다 학사력 계정이 일정을 공유해 두어야 읽을 수 있습니다.
+      </p>
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+        <span>
+          바로 읽기:{' '}
+          {hasCalTarget(sync) ? (
+            <b>
+              {sync!.mailbox}
+              {sync!.calendarId && sync!.calendarName ? ` › ${sync!.calendarName}` : ''}
+            </b>
+          ) : (
+            <span className={styles.badText}>학사력 계정이 정해지지 않음(⚙️ 관리 › 학사력 일정 넣기 ①에서 정합니다)</span>
+          )}
+        </span>
+        {hasCalTarget(sync) && <DefaultButton text="바로 읽기 확인" disabled={direct && direct.busy} onClick={runDirect} />}
+      </div>
+      {direct && <div className={direct.busy ? styles.muted : direct.ok ? styles.okText : styles.badText}>{direct.busy ? '확인 중…' : direct.text}</div>}
+      <h5 style={{ margin: '14px 0 4px' }}>예비: 바로 읽지 못할 때 쓰는 학사력</h5>
+      <p className={styles.muted} style={{ marginTop: 0 }}>
+        권한 동의가 안 됐거나 공유가 끊겨 바로 읽지 못하면, 아래 ICS 주소(…/calendar.ics)나 설정 폴더의 &lsquo;학사력.json&rsquo;으로 대신 보여 줍니다. 바로 읽기가 잘 되면 비워 두어도 됩니다.
       </p>
       <div>
         지금: {cur ? <b>저장됨(…{cur.slice(-30)})</b> : <span className={styles.badText}>없음</span>} <LastChange settings={data.settings} k="schoolCal" />
@@ -1464,7 +1500,7 @@ function SchoolCalBox(props: IProps): React.ReactElement {
         <DefaultButton text="📤 ICS 파일 올리기" disabled={st.busy || (check && check.busy)} onClick={() => fileRef.current && fileRef.current.click()} />
         <DefaultButton text="🔄 흐름이 저장한 파일 확인·쓰기" disabled={st.busy || (check && check.busy)} onClick={useFlowFile} />
         <span className={styles.muted}>
-          {fileAt ? `올린 파일: ${fileAt.slice(0, 10)} 기준. ` : ''}주소로 읽지 못할 때 설정 폴더의 &lsquo;학사력.json&rsquo;을 씁니다. Power Automate 흐름이 매일 이 파일을 새로 쓰면 학사력이 자동으로 따라갑니다.
+          {fileAt ? `올린 파일: ${fileAt.slice(0, 10)} 기준. ` : ''}바로 읽기와 ICS 주소가 모두 안 될 때 설정 폴더의 &lsquo;학사력.json&rsquo;을 씁니다. 예전에 만든 Power Automate 흐름(이 파일을 매일 새로 씀)은 바로 읽기가 잘 되면 꺼도 됩니다.
         </span>
       </div>
       {check && <div className={check.busy ? styles.muted : check.ok ? styles.okText : styles.badText}>{check.busy ? '확인 중…' : check.text}</div>}

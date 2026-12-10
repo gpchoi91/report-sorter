@@ -173,6 +173,19 @@ export async function checkSchoolCal(url: string): Promise<string> {
  * NEIS 학사일정 + 학교 학사력을 합친 날짜별 일정. off(휴업일)는 NEIS 것만.
  * 하나가 안 되면 되는 것만 돌려주고 warn에 이유를 남긴다.
  */
+/** 학사력 계정 일정을 Graph로 바로 읽는 함수(1.84.0). 앱이 데이터를 읽은 뒤 ReportSorter가 등록한다 */
+export type DirectCalReader = (from: string, to: string) => Promise<ICalEvent[]>;
+let direct: { key: string; read: DirectCalReader } | undefined;
+
+export function setDirectCalendar(key: string, read: DirectCalReader | undefined): void {
+  direct = key && read ? { key, read } : undefined;
+}
+
+/** 바로 읽기가 바뀌면 다시 불러오도록(화면 effect 키) */
+export function directCalendarKey(): string {
+  return direct ? direct.key : '';
+}
+
 export async function loadCalendarEvents(
   neis: INeisSettings | undefined,
   cal: ISchoolCalSettings | undefined,
@@ -205,13 +218,25 @@ export async function loadCalendarEvents(
     if (list) put(list);
     else if (why) warn.push(why);
   };
-  if (cal && cal.url && cal.url.trim())
-    jobs.push(
-      loadIcs(cal.url.trim())
+  /** 예전 방식: Outlook 게시 ICS 주소 → 안 되면 설정 폴더 '학사력.json' */
+  const legacy = async (directWhy?: string): Promise<void> => {
+    if (cal && cal.url && cal.url.trim())
+      await loadIcs(cal.url.trim())
         .then(put)
-        .catch((e) => fromFile((e as Error).message))
+        .catch((e) => fromFile((e as Error).message));
+    else if (cal && cal.file) await fromFile('올린 학사력 파일을 읽지 못했습니다.');
+    else if (directWhy) warn.push(directWhy);
+  };
+  // 학사력 계정을 Graph로 바로 읽고, 못 읽으면(권한·동의 없음 등) 예전 방식으로
+  const d = direct;
+  if (d)
+    jobs.push(
+      d
+        .read(from, to)
+        .then(put)
+        .catch((e) => legacy((e as Error).message))
     );
-  else if (cal && cal.file) jobs.push(fromFile('올린 학사력 파일을 읽지 못했습니다.'));
+  else jobs.push(legacy());
   let neisEv: { [date: string]: INeisEvent } | undefined;
   if (hasNeis(neis))
     jobs.push(
@@ -252,7 +277,7 @@ function addPart(cur: INeisEvent, name: string): void {
 }
 
 export function hasCalendar(neis: INeisSettings | undefined, cal: ISchoolCalSettings | undefined): boolean {
-  return hasNeis(neis) || !!(cal && ((cal.url && cal.url.trim()) || cal.file));
+  return hasNeis(neis) || !!direct || !!(cal && ((cal.url && cal.url.trim()) || cal.file));
 }
 
 let storedCache: { key: string; p: Promise<ICalEvent[] | undefined> } | undefined;

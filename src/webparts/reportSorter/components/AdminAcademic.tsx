@@ -43,6 +43,7 @@ import {
   syncError,
   undoBatch,
   undoBlocked,
+  clearDirectCache,
   removeBatch,
   checkConnection,
   ICheckResult,
@@ -364,6 +365,8 @@ export function AdminAcademic(props: IProps): React.ReactElement {
           await new Promise((resolve) => setTimeout(resolve, 1500 * (t + 1)));
         }
       }
+      // 이 기기의 '이번 주 학사일정'이 바로 새 일정을 읽게
+      if (res.created.length) clearDirectCache();
       audit('admin', '학사력 일정 넣기', res.created.length, plan.target.label);
       const text = [
         `${res.created.length}개를 넣었습니다.${res.created.length ? " 잘못 넣었으면 아래 '넣은 기록'에서 되돌릴 수 있습니다." : ''}`,
@@ -440,6 +443,7 @@ export function AdminAcademic(props: IProps): React.ReactElement {
     ]
       .filter((x) => x)
       .join(' ');
+    if (res.deleted) clearDirectCache();
     audit('admin', '학사력 일정 되돌리기', res.deleted, b.target);
     try {
       const fresh = cleanLog(await readJson<ISyncLog>(graph, data.settingsLoc, SYNC_LOG_FILE));

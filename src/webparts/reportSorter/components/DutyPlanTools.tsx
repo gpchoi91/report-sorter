@@ -7,7 +7,7 @@ import { saveBlob, XLSX_TYPE } from '../services/download';
 import { audit } from '../services/audit';
 import { Segment } from './LookupView';
 import { INeisEvent, INeisSettings } from '../services/neis';
-import { ICalEvent, ISchoolCalSettings, hasCalendar, loadCalendarEvents } from '../services/schoolCal';
+import { ICalEvent, ISchoolCalSettings, directCalendarKey, hasCalendar, loadCalendarEvents } from '../services/schoolCal';
 import { OffKind, WORK_DAY } from '../services/holidays';
 
 /** 그 달 NEIS 학사일정(인증키가 있을 때만). 하루 동안 이 기기에 캐시 */
@@ -19,7 +19,7 @@ export function useNeisEvents(
   stored?: () => Promise<ICalEvent[] | undefined>
 ): { ev: { [date: string]: INeisEvent }; msg?: string } {
   const [st, setSt] = React.useState<{ ev: { [date: string]: INeisEvent }; msg?: string }>({ ev: {} });
-  const key = `${neis && neis.key}|${cal && cal.url}|${cal && cal.file}`;
+  const key = `${neis && neis.key}|${cal && cal.url}|${cal && cal.file}|${directCalendarKey()}`;
   React.useEffect(() => {
     if (!hasCalendar(neis, cal)) {
       setSt({ ev: {} });

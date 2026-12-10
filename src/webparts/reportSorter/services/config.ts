@@ -159,9 +159,9 @@ export interface IAppSettings {
   rooms?: { list: { id: string; name: string; desc?: string; /** 숨김(보관, 1.62.0) */ hidden?: boolean }[]; periods?: number; /** 교시 끝 시각('HH:mm', 1교시부터, 비면 지난 교시 막기 안 함) */ periodEnds?: string[] };
   /** NEIS 개방 포털(학사일정·급식). 인증키는 관리자만 넣음 */
   neis?: INeisSettings;
-  /** 학교 학사력(Outlook 게시 일정 ICS 주소). 이번 주 학사일정에 NEIS와 함께 보임 */
+  /** 학교 학사력 예비(Outlook 게시 ICS 주소·학사력.json). 1.84.0부터 academicSync 계정을 Graph로 바로 읽고, 못 읽을 때만 씀 */
   schoolCal?: ISchoolCalSettings;
-  /** 학사력 일정 넣기(1.75.0): 넣을 학사력 계정·일정 */
+  /** 학사력 계정·일정: 학사력 일정 넣기(1.75.0)와 학교 학사력 바로 읽기(1.84.0) */
   academicSync?: IAcademicSyncSettings;
   /** 1.68~1.69에 있던 '담당자 요청 바로 허락'(없앰). 그 버전이 남은 기기에서 바로 담당자가 되지 않게 모두 끔으로 적어 둔다(ReportSorter) */
   requestAutoApprove?: { [group: string]: boolean };
