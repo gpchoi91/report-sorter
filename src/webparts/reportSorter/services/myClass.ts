@@ -252,6 +252,41 @@ export interface IEnrollMove {
 const MOVE_IN = ['전입', '편입', '재입학'];
 const MOVE_OUT = ['전출', '자퇴', '휴학', '전학', '퇴학', '제적', '유예', '면제'];
 
+/**
+ * 우리 반 학번인데 명단의 어느 학생에게도 붙이지 못한 나가는 기록(이름 오타·동명이인 표시 등).
+ * 학생 정보 탭에 '반영 못 한 기록'으로 보여 준다.
+ */
+export function unmatchedMoves(list: IClassStudent[], moves: IEnrollMove[] | undefined, grade: number, cls: number): IEnrollMove[] {
+  const out: IEnrollMove[] = [];
+  (moves || []).forEach((m) => {
+    const kind = squash(m.kind || '');
+    if (MOVE_OUT.indexOf(kind) < 0) return;
+    const id = String(m.id || '').replace(/\D/g, '').slice(-5);
+    const p = parseId(id);
+    if (!p || p.grade !== grade || p.cls !== cls) return;
+    const same = list.filter((s) => s.id === id && !s.staleOf);
+    const name = (m.name || '').trim();
+    const ok = name ? same.some((s) => squash(s.name) === squash(name)) : same.length === 1;
+    if (!ok) out.push({ ...m, id, kind });
+  });
+  return out;
+}
+
+/**
+ * 명단(담임·학생)이 어느 학년도 것인지(1.70.0, 학적변동 시트·학생 상세 폴더를 그 학년도로 고르기 위해).
+ * - 새 학년도 바꾸기를 끝낸(되돌리지 않은) 가장 늦은 학년도가 지금 학년도보다 뒤면 그 학년도(2월에 미리 바꾼 경우).
+ * - 끝낸 기록이 지금 학년도보다 앞이면 stale(3월이 됐는데 명단을 아직 안 바꿈): 학적변동을 반영하지 않는다.
+ * - 기록이 없으면 지금 학년도(새 학년도 바꾸기를 안 쓰는 학교).
+ */
+export function rosterYearOf(history: { year: number; status?: string; rolledBackAt?: string }[] | undefined, now: number): { year: number; stale?: number } {
+  const done = (history || []).filter((h) => h && h.status === 'done' && !h.rolledBackAt && typeof h.year === 'number');
+  if (!done.length) return { year: now };
+  const last = Math.max(...done.map((h) => h.year));
+  if (last > now) return { year: last };
+  if (last < now) return { year: now, stale: last };
+  return { year: now };
+}
+
 /** 반 학생으로 세는가(빠짐·들어올 예정·이름 다른 상세 줄 제외) */
 export function isActive(s: IClassStudent): boolean {
   return !s.left && !s.coming && !s.staleOf;
@@ -285,10 +320,17 @@ export function applyEnrollment(list: IClassStudent[], moves: IEnrollMove[] | un
     const p = parseId(id);
     if (!p || p.grade !== grade || p.cls !== cls) return;
     const date = (dir === 'in' ? m.inDate || m.outDate : m.outDate || m.inDate) || '';
-    const k = keyOf(id, m.name || '');
+    // 이름이 빈 기록: 그 학번 학생이 꼭 한 명일 때만 그 학생 기록으로 본다(번호 재사용 때 엉뚱한 학생에 붙지 않게)
+    let name = (m.name || '').trim();
+    if (!name) {
+      const same = out.filter((s) => s.id === id && !s.staleOf);
+      if (same.length !== 1) return;
+      name = same[0].name;
+    }
+    const k = keyOf(id, name);
     const prev = latest[k];
     // 같은 날이면 뒤 줄(나중에 적은 기록)
-    if (!prev || (date || '0000') > (prev.date || '0000') || ((date || '0000') === (prev.date || '0000') && i > prev.i)) latest[k] = { m: { ...m, id, kind }, dir, date, i };
+    if (!prev || (date || '0000') > (prev.date || '0000') || ((date || '0000') === (prev.date || '0000') && i > prev.i)) latest[k] = { m: { ...m, id, kind, name }, dir, date, i };
   });
   const find = (id: string, name: string): IClassStudent | undefined =>
     out.find((s) => s.id === id && !s.staleOf && (!name || squash(s.name) === squash(name)));
@@ -750,7 +792,7 @@ export function attendRecipients(o: {
     return r;
   };
   const push = (r: IAttendRecipient, base: Omit<IAttendItem, 'periods'>, p: { period?: number; subject: string }): void => {
-    let it = r.items.find((x) => x.id === base.id && x.date === base.date && x.kind === base.kind);
+    let it = r.items.find((x) => x.id === base.id && x.name === base.name && x.date === base.date && x.kind === base.kind);
     if (!it) r.items.push((it = { ...base, periods: [] }));
     if (!it.periods.some((x) => x.period === p.period && x.subject === p.subject)) it.periods.push(p);
   };

@@ -64,6 +64,11 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
   const withSetuk = move && askSetuk;
   // 전출·전학은 학적변동에 이미 빠진 학생(최근 14일)도 고를 수 있게
   const students = move ? ctx.notifyStudents : ctx.students;
+  // 종류를 바꿔 목록에서 사라진 학생(빠진 학생 등)은 고른 것에서 뺀다
+  React.useEffect(() => {
+    const ok = students.map((s) => `${s.id}|${s.name}`);
+    setPicked((cur) => (cur.every((k) => ok.indexOf(k) >= 0) ? cur : cur.filter((k) => ok.indexOf(k) >= 0)));
+  }, [students]);
   const sig = [hr.grade, hr.cls, kind, picked.slice().sort().join(','), from, kind === '결석' ? to : '', kind === '조퇴' ? startP : '', kind === '지각' || kind === '결과' ? periods.join(',') : '', withSetuk ? setukDue : ''].join('|');
   const sent: { [id: string]: boolean } = {};
   Object.keys(sentKeys).forEach((x) => x.indexOf(`${sig}#`) === 0 && (sent[x.slice(sig.length + 1)] = true));
@@ -73,7 +78,11 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
   const allDates = kind === '결석' ? weekdaysBetween(from, to) : [from];
   const dates = allDates;
   const tooLong = kind === '결석' && dates.length >= MAX_ATTEND_DAYS && (to > from ? to : from) > dates[dates.length - 1];
-  const chosen = students.filter((s) => picked.indexOf(s.id) >= 0).map((s) => ({ id: s.id, name: s.name }));
+  const pk = (s: { id: string; name: string }): string => `${s.id}|${s.name}`;
+  const chosenFull = students.filter((s) => picked.indexOf(pk(s)) >= 0);
+  const chosen = chosenFull.map((s) => ({ id: s.id, name: s.name }));
+  // 빠진 학생의 학번을 새 학생이 이어 쓰면 수강 과목이 새 학생 것으로 잡힐 수 있다
+  const reused = chosenFull.filter((s) => !!s.left && ctx.students.some((x) => x.id === s.id && x.name !== s.name));
   const noPeriod = (kind === '지각' || kind === '결과') && periods.length === 0;
   const badDue = withSetuk && (!/^\d{4}-\d{2}-\d{2}$/.test(setukDue) || setukDue < isoDate());
   const calc = attendRecipients({ kind, students: chosen, dates, from: startP, periods, row: needSched ? row : undefined, tt, clubs, teacherNames, classList: move ? ctx.classListAll : ctx.classList });
@@ -115,7 +124,7 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
   const rowMe = (res?: { list: { id: string; email: string }[] }): boolean => !!res && res.list.length > 0 && res.list.every(isMe);
   const weekend = needSched && dates.length === 0;
 
-  const toggleStudent = (id: string): void => setPicked(picked.indexOf(id) >= 0 ? picked.filter((x) => x !== id) : picked.concat(id));
+  const toggleStudent = (k: string): void => setPicked(picked.indexOf(k) >= 0 ? picked.filter((x) => x !== k) : picked.concat(k));
   const togglePeriod = (p: number): void => setPeriods(periods.indexOf(p) >= 0 ? periods.filter((x) => x !== p) : periods.concat(p).sort((a, b) => a - b));
 
   // 보낼 때와 미리 보기가 같은 글을 쓰게 한 곳에서 만든다
@@ -179,10 +188,10 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
         <div className={styles.sectionTitle}>2. 학생 고르기 {picked.length > 0 && <span className={styles.muted}>({picked.length}명)</span>}</div>
         <div className={styles.pickChips} style={{ marginBottom: 0 }}>
           {students.map((s) => (
-            <button key={`${s.id}|${s.name}`} type="button" className={picked.indexOf(s.id) >= 0 ? styles.pickOn : ''} onClick={() => toggleStudent(s.id)} aria-pressed={picked.indexOf(s.id) >= 0}>
+            <button key={pk(s)} type="button" className={picked.indexOf(pk(s)) >= 0 ? styles.pickOn : ''} onClick={() => toggleStudent(pk(s))} aria-pressed={picked.indexOf(pk(s)) >= 0}>
               <span className={styles.pickId}>{s.num}</span> {s.name}
-              {s.left && <span className={styles.muted}> ({s.left.kind} {s.left.date ? dayLabel(s.left.date) : ''})</span>}
-              {s.leaving && <span className={styles.muted}> ({s.leaving.kind} 예정)</span>}
+              {s.left && <span className={styles.pickTag}> ({s.left.src === '담임' ? '반에서 뺌' : `${s.left.kind}${s.left.date ? ` ${dayLabel(s.left.date)}` : ''}`})</span>}
+              {s.leaving && <span className={styles.pickTag}> ({s.leaving.kind} 예정)</span>}
             </button>
           ))}
         </div>
@@ -250,6 +259,11 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
         {picked.length > 0 && ctx.teacherErr && (
           <MessageBar messageBarType={MessageBarType.error} isMultiline>
             선생님 계정 목록을 읽지 못했습니다. {ctx.teacherErr}
+          </MessageBar>
+        )}
+        {reused.length > 0 && (
+          <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+            {reused.map((s) => `${s.num}번 ${s.name}`).join(', ')} 학생의 학번을 지금 다른 학생이 쓰고 있어, 수업 선생님이 새 학생 기준으로 잡혔을 수 있습니다. 받는 분을 확인해 주세요.
           </MessageBar>
         )}
         {calc.unknownSlots.length > 0 && (

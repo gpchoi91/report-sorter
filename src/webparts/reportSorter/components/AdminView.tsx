@@ -1709,7 +1709,7 @@ function NewYearArea(props: IProps): React.ReactElement {
         <Segment
           items={[
             { key: 'year', text: '🗓️ 새 학년도 한 번에 바꾸기' },
-            { key: 'myclass', text: '🏫 우리 반 학생 정보·동아리(학기 중 고치기)' }
+            { key: 'myclass', text: '🏫 학생 정보·동아리 다시 올리기' }
           ]}
           value={part}
           onChange={(k) => setPart(k as 'year' | 'myclass')}

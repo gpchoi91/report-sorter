@@ -26,7 +26,7 @@ export function ChatPreview(props: { from: string; items: IChatPreviewItem[]; ti
   const cur = items.find((x) => x.key === key) || items[0];
   const many = items.length > 1 && !props.same;
   return (
-    <div className={styles.myClassPreview} aria-label="보낼 채팅 미리 보기">
+    <div className={styles.myClassPreview} role="group" aria-label="보낼 채팅 미리 보기">
       <div className={styles.row} style={{ alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
         <b>👀 {props.title || '미리 보기'}</b>
         <span className={styles.muted}>
@@ -35,7 +35,7 @@ export function ChatPreview(props: { from: string; items: IChatPreviewItem[]; ti
       </div>
       {many && (
         <AppComboBox
-          label={`받는 분 고르기 (${items.length}${unit}, 받는 분마다 내용이 다릅니다)`}
+          label={`${props.student ? '받는 학생' : '받는 분'} 고르기 (${items.length}${unit}, ${props.student ? '학생' : '받는 분'}마다 내용이 다릅니다)`}
           selectedKey={cur.key}
           options={items.map((x) => ({ key: x.key, text: `${x.name}${x.note ? ` ${x.note}` : ''}` }))}
           onChange={(_, o) => o && setKey(String(o.key))}

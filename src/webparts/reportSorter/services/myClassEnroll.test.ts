@@ -1,4 +1,4 @@
-import { IClassStudent, IEnrollMove, applyEnrollment, isActive, mergeClassStudents, parseStudentDetails, detailRows } from './myClass';
+import { IClassStudent, IEnrollMove, applyEnrollment, isActive, mergeClassStudents, parseStudentDetails, detailRows, rosterYearOf, unmatchedMoves } from './myClass';
 import { IStudent } from './classify';
 
 /**
@@ -309,4 +309,51 @@ describe('학적변동 → 우리 반: 무작위 120가지를 모형과 비교',
       got.filter((s) => s.left || s.coming).forEach((s) => expect(isActive(s)).toBe(false));
     });
   }
+});
+
+describe('검토 1회차 보강: 이름 빈 기록·번호 다시 쓰기·못 붙인 기록·명단 학년도', () => {
+  it('이름 빈 전출: 그 학번 학생이 한 명이면 그 학생을 뺌', () => {
+    const l = run([mv('전출', '20103', '', '2026-11-01')]);
+    expect(active(l)).not.toContain('다온');
+  });
+  it('이름 빈 전출: 같은 학번이 둘(옛 학생 빠짐 + 새 학생)이면 아무도 안 뺌', () => {
+    const l = run([mv('전출', '20103', '다온', '2026-10-01'), mv('전입', '20103', '새온', '', '2026-10-05'), mv('전출', '20103', '', '2026-11-01')]);
+    expect(active(l)).toContain('새온');
+    expect(byName(l, '다온')!.left).toBeTruthy();
+  });
+  it('이름 빈 전출 뒤 이름 있는 재입학: 같은 학생으로 보고 재입학이 이김', () => {
+    const l = run([mv('전출', '20104', '', '2026-05-01'), mv('재입학', '20104', '라희', '', '2026-06-01')]);
+    expect(active(l)).toContain('라희');
+  });
+  it('번호 다시 쓰기: 빠진 학생과 새 학생이 따로 줄을 가짐', () => {
+    const l = run([mv('전출', '20105', '마루', '2026-11-01'), mv('전입', '20105', '바다', '', '2026-11-03')]);
+    expect(l.filter((s) => s.id === '20105').map((s) => s.name).sort()).toEqual(['마루', '바다']);
+    expect(active(l)).toContain('바다');
+    expect(active(l)).not.toContain('마루');
+  });
+  it('못 붙인 기록: 이름이 다른 전출만 나옴, 다른 반·들어오는 기록은 안 나옴', () => {
+    const moves = [mv('전출', '20101', '가온A', '2026-11-01'), mv('전출', '20102', '나래', '2026-11-01'), mv('전출', '20201', '모름', '2026-11-01'), mv('전입', '20199', '새', '', '2026-11-01')];
+    const l = run(moves);
+    expect(unmatchedMoves(l, moves, 2, 1).map((m) => m.name)).toEqual(['가온A']);
+  });
+  it('명단 학년도: 기록 없음 = 지금, 2월에 미리 바꿈 = 다음 해, 3월인데 안 바꿈 = stale, 되돌린 기록은 무시', () => {
+    expect(rosterYearOf(undefined, 2026)).toEqual({ year: 2026 });
+    expect(rosterYearOf([{ year: 2027, status: 'done' }], 2026)).toEqual({ year: 2027 });
+    expect(rosterYearOf([{ year: 2026, status: 'done' }], 2027)).toEqual({ year: 2027, stale: 2026 });
+    expect(rosterYearOf([{ year: 2027, status: 'done' }, { year: 2026, status: 'done' }], 2027)).toEqual({ year: 2027 });
+    expect(rosterYearOf([{ year: 2027, status: 'done', rolledBackAt: 'x' }, { year: 2026, status: 'done' }], 2026)).toEqual({ year: 2026 });
+    expect(rosterYearOf([{ year: 2027, status: 'failed' }], 2026)).toEqual({ year: 2026 });
+    expect(rosterYearOf([{ year: 2027, status: 'running' }], 2027)).toEqual({ year: 2027 });
+  });
+  it('우리 반 화면: 명단 학년도로 시트를 고르고 지난 학년도 명단이면 반영 안 함', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const fs = require('fs');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const path = require('path');
+    const src: string = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/MyClassView.tsx'), 'utf8');
+    expect(src).toMatch(/rosterYearOf\(historyOf\(data\.settings\), nowYear\)/);
+    expect(src).toMatch(/setEnrollState\('staleRoster'\)/);
+    expect(src).toMatch(/canEdit = has \|\| detail\.state === 'none'/);
+    expect(src).toMatch(/!x\.staleOf && !x\.left\)/);
+  });
 });

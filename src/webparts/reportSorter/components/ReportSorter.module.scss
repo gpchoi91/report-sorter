@@ -674,9 +674,10 @@
     border: 1px solid var(--rs-border); background: var(--rs-card); color: var(--rs-text);
     border-radius: 16px; padding: 4px 12px; font: inherit; font-size: 13px; cursor: pointer;
     &:hover { border-color: var(--rs-accent); }
-    &.pickOn { background: var(--rs-accent); border-color: var(--rs-accent); color: #fff; .pickId { color: #e8ebfa; } }
+    &.pickOn { background: var(--rs-accent); border-color: var(--rs-accent); color: #fff; .pickId, .pickTag { color: #e8ebfa; } }
   }
 }
+.pickTag { color: var(--rs-muted); font-size: 12px; }
 .pickId { color: var(--rs-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .personCard { background: var(--rs-card); border-radius: 12px; box-shadow: var(--rs-shadow); padding: 14px 16px; margin-bottom: 14px; }
 .personHead { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 12px; }
