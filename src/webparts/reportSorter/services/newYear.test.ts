@@ -57,7 +57,7 @@ describe('새 학년도: 학생 명단 읽기', () => {
     ]);
     expect(r.list[0].birth).toBe('2010.03.03.');
     expect(r.list[1].birth).toBe('2010.04.05.');
-    expect(r.list[0].phone).toBe('01012345678');
+    expect(r.list[0].phone).toBe('010-1234-5678');
     expect(r.list[0].parentPhone).toBe('010-1111-2222');
     expect(r.list[0].row).toBe(3);
   });
@@ -84,7 +84,7 @@ describe('새 학년도: 학생 명단 읽기', () => {
     expect(birthText('2009.3.3')).toBe('2009.03.03.');
     expect(birthText('090303')).toBe('2009.03.03.');
     expect(birthText('')).toBe('');
-    expect(phoneText('1012345678')).toBe('01012345678');
+    expect(phoneText('1012345678')).toBe('010-1234-5678');
     expect(phoneText('02-123-4567')).toBe('02-123-4567');
   });
 });
@@ -238,7 +238,7 @@ describe('새 학년도: 우리 반 파일', () => {
   it('반별 학생 상세 줄(번호순)', () => {
     const st = readStudents(STU).list;
     expect(detailRows(st, 1, 1)).toEqual([
-      ['1', '1', '1', '김하나', '10101', 'a@s.kr', '2010.03.03.', '01012345678', '010-1111-2222', ''],
+      ['1', '1', '1', '김하나', '10101', 'a@s.kr', '2010.03.03.', '010-1234-5678', '010-1111-2222', ''],
       ['1', '1', '2', '이두리', '10102', 'b@s.kr', '2010.04.05.', '010-2222-3333', '', '']
     ]);
   });

@@ -121,6 +121,8 @@ export interface INyStudent extends IStudent {
 
 export interface INyHomeroom extends IHomeroom {
   row: number;
+  /** 올린 파일의 모든 열(부담임·교실처럼 명단 엑셀에만 있는 열도 같은 이름이면 옮긴다) */
+  raw?: { [h: string]: string };
 }
 
 export interface INyClub {
@@ -143,6 +145,11 @@ export function birthText(v: string): string {
   if (m) return `${m[1]}.${pad2(Number(m[2]))}.${pad2(Number(m[3]))}.`;
   m = /^(\d{4})(\d{2})(\d{2})$/.exec(s);
   if (m) return `${m[1]}.${m[2]}.${m[3]}.`;
+  // 엑셀 날짜 일련번호(예: 40240 = 2010.03.03.)가 글자로 들어온 경우
+  if (/^\d{5}(\.0+)?$/.test(s) && Number(s) >= 25000 && Number(s) <= 60000) {
+    const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(Number(s)) * 86400000);
+    return `${d.getUTCFullYear()}.${pad2(d.getUTCMonth() + 1)}.${pad2(d.getUTCDate())}.`;
+  }
   m = /^(\d{2})(\d{2})(\d{2})$/.exec(s);
   if (m) {
     const yy = Number(m[1]);
@@ -155,7 +162,11 @@ export function birthText(v: string): string {
 export function phoneText(v: string): string {
   const s = str(v);
   if (!s) return '';
-  if (/^1\d{8,9}$/.test(s)) return `0${s}`;
+  // 숫자만 적힌 휴대전화(앞 0이 빠졌을 수 있음)는 010-1234-5678 꼴로
+  let d = s.replace(/[\s-]/g, '');
+  if (/^1\d{8,9}$/.test(d)) d = `0${d}`;
+  if (/^01\d{9}$/.test(d)) return `${d.slice(0, 3)}-${d.slice(3, 7)}-${d.slice(7)}`;
+  if (/^01\d{8}$/.test(d)) return `${d.slice(0, 3)}-${d.slice(3, 6)}-${d.slice(6)}`;
   return s;
 }
 
@@ -185,6 +196,8 @@ export function readStudents(rows: string[][]): { list: INyStudent[]; issues: IN
     phone: colOf(H, 'phone'),
     parentPhone: colOf(H, 'parentPhone')
   };
+  // 나이스 명단은 '학적상태'·'비고' 열에 전출·휴학을 적기도 한다
+  const statusCols = H.map((v, i) => (/^(학적|학적상태|학적 상태|재적|재적상태|상태|비고|변동|학적변동)$/.test(str(v).replace(/\s/g, '')) ? i : -1)).filter((i) => i >= 0);
   // '보호자' 한 낱말 열이 보호자 이름일 수도 있어, 전화번호처럼 보일 때만 전화로 본다
   const list: INyStudent[] = [];
   const bad: number[] = [];
@@ -216,7 +229,7 @@ export function readStudents(rows: string[][]): { list: INyStudent[]; issues: IN
     }
     const id = studentId(g, cl, n);
     if (m && idText !== id) bad.push(r + 1);
-    if (/\((전출|전학|자퇴|휴학|퇴학|유예|면제)\)|전출$|자퇴$/.test(name)) moved.push(r + 1);
+    if (/\((전출|전학|자퇴|휴학|퇴학|유예|면제)\)|전출$|자퇴$/.test(name) || statusCols.some((i) => /전출|전학|자퇴|휴학|퇴학|유예|면제|제적|사망/.test(at(i)))) moved.push(r + 1);
     const pp = at(c.parentPhone);
     list.push({
       grade: g,
@@ -234,7 +247,7 @@ export function readStudents(rows: string[][]): { list: INyStudent[]; issues: IN
   }
   if (bad.length) issues.push({ level: 'error', kind: 'student', text: `학번(또는 학년·반·번호)이나 이름이 비었거나, 학번과 학년·반·번호가 서로 다른 줄이 ${bad.length}개 있습니다.`, rows: bad });
   if (range.length) issues.push({ level: 'error', kind: 'student', text: `학년(1~3)·반(1~20)·번호(1~99) 범위를 벗어난 줄이 ${range.length}개 있습니다.`, rows: range });
-  if (moved.length) issues.push({ level: 'warn', kind: 'student', text: `이름에 전출·자퇴 같은 글자가 붙은 학생이 ${moved.length}명 있습니다. 지금 다니는 학생만 남겨 주세요.`, rows: moved });
+  if (moved.length) issues.push({ level: 'warn', kind: 'student', text: `전출·자퇴·휴학 등으로 적힌 학생이 ${moved.length}명 있습니다(이름 또는 학적상태·비고 열). 지금 다니는 학생만 남겨 주세요.`, rows: moved });
   return { list, issues };
 }
 
@@ -268,7 +281,7 @@ export function readHomerooms(rows: string[][]): { list: INyHomeroom[]; issues: 
       continue;
     }
     const e = ei >= 0 ? str(row[ei]) : '';
-    list.push({ grade: g, cls: c, teacherName: t, teacherEmail: e.indexOf('@') > 0 ? e : undefined, row: r + 1 });
+    list.push({ grade: g, cls: c, teacherName: t, teacherEmail: e.indexOf('@') > 0 ? e : undefined, row: r + 1, raw: rawOf(H, row) });
   }
   const issues: INyIssue[] = [];
   if (bad.length) issues.push({ level: 'error', kind: 'homeroom', text: `학년(1~3)·반(1~20)을 알아볼 수 없는 줄이 ${bad.length}개 있습니다.`, rows: bad });
@@ -452,6 +465,7 @@ export function checkCourses(
     students.forEach((s) => (ids[studentId(s.grade, s.cls, s.num)] = true));
     const unknown = students.length ? tt.students.filter((s) => !ids[studentId(s.grade, s.cls, s.num)]).length : 0;
     if (unknown) issues.push({ level: 'warn', kind: 'enroll', text: `학생편성현황에 학생 명단에 없는 학생이 ${unknown}명 있습니다.` });
+    for (const w of tt.warnings || []) issues.push({ level: 'warn', kind: 'course', text: w });
     return { issues, courses: tt.courses.length, studentsInTt: tt.students.length, unknownStudents: unknown };
   } catch (e) {
     return { issues: [{ level: 'error', kind: 'course', text: `수업 자료를 앱이 읽지 못했습니다: ${(e as Error).message}` }] };
@@ -612,7 +626,7 @@ export function homeroomRecords(list: INyHomeroom[]): INyRecord[] {
   return list
     .slice()
     .sort((a, b) => a.grade - b.grade || a.cls - b.cls)
-    .map((h) => ({ known: { grade: h.grade, cls: h.cls, teacher: h.teacherName, teacherEmail: h.teacherEmail || '', email: h.teacherEmail || '' }, raw: {} }));
+    .map((h) => ({ known: { grade: h.grade, cls: h.cls, teacher: h.teacherName, teacherEmail: h.teacherEmail || '', email: h.teacherEmail || '' }, raw: h.raw || {} }));
 }
 
 /** 수업 시트(이동반 편성·학생편성현황)는 같은 이름 열끼리 그대로 옮긴다 */
