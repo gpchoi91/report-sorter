@@ -40,11 +40,13 @@ import {
   ISaDeps,
   ISaHistory,
   ISaRun,
+  ACCOUNT_LIST_HEADERS,
   RESULT_HEADERS,
   SA_HISTORY_FILE,
   SA_SCOPES,
   SaBusyError,
   SaCall,
+  accountListRows,
   applySaPlan,
   loadClassGroups,
   loadDirStudents,
@@ -87,6 +89,26 @@ function isRoleError(e: unknown): boolean {
 }
 const CONSENT_TEXT = "학생 계정을 바꾸는 권한이 아직 승인되지 않았습니다. 처음 한 번은 전역 관리자 계정으로 이 화면을 열어 동의 창에서 '조직을 대신하여 동의'에 표시하고 수락해 주세요(사용자 관리자 역할로는 동의할 수 없습니다). 창이 뜨지 않으면 Teams 대신 브라우저에서 앱을 열어 다시 해 주세요.";
 const ROLE_TEXT = '이 계정에 학생 계정을 바꿀 역할이 없습니다. 사용자 관리자(또는 전역 관리자) 역할이 있는 계정으로 로그인해 주세요. 역할이 있는데도 이렇게 나오면 앱 권한 승인을 확인해 주세요.';
+
+/** 지금 학생 계정 명단(지급 명단): '전체' + 반별 시트(지금 학년도 주소만). 비밀번호는 없음 */
+export async function accountListBook(rows: string[][]): Promise<ArrayBuffer> {
+  const ExcelJS = await loadExcelJS();
+  const wb = new ExcelJS.Workbook();
+  const add = (name: string, list: string[][]): void => {
+    const ws = wb.addWorksheet(name);
+    ws.addRow(ACCOUNT_LIST_HEADERS);
+    ws.getRow(1).font = { bold: true };
+    ACCOUNT_LIST_HEADERS.forEach((_, i) => (ws.getColumn(i + 1).numFmt = '@'));
+    list.forEach((r) => ws.addRow(r));
+    ws.columns.forEach((c, i) => (c.width = [6, 5, 6, 8, 12, 30, 30, 22, 14, 30, 8, 12, 40][i] || 12));
+    ws.views = [{ state: 'frozen', ySplit: 1 }];
+    ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: ACCOUNT_LIST_HEADERS.length } };
+  };
+  add('전체', rows);
+  const cur = rows.filter((r) => r[0] && r[12].indexOf('학년도 주소') < 0);
+  Array.from(new Set(cur.map((r) => `${r[0]}-${r[1]}`))).forEach((k) => add(k, cur.filter((r) => `${r[0]}-${r[1]}` === k)));
+  return (await wb.xlsx.writeBuffer()) as ArrayBuffer;
+}
 
 /** 결과 엑셀: '전체' + 반별 시트(담임께 그 반만 나눠 줄 수 있게). 비밀번호는 넣지 않음 */
 async function resultBook(plan: ISaPlan, run?: ISaRun): Promise<ArrayBuffer> {
@@ -134,6 +156,8 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
   const [groupPick, setGroupPick] = React.useState<{ [k: string]: string }>({});
   const [manual, setManual] = React.useState<{ [id: string]: string }>({});
   const [createUnmatched, setCreateUnmatched] = React.useState(false);
+  /** 지금 학생 계정 명단 받기 상태 */
+  const [list, setList] = React.useState<{ busy?: string; err?: string; msg?: string }>({});
   const [acceptByName, setAcceptByName] = React.useState(false);
   const [skuId, setSkuId] = React.useState<string>('');
   const [password, setPassword] = React.useState('');
@@ -394,6 +418,26 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
     }
   };
 
+  /** 지금 학생 계정 명단 받기: 읽기 권한만 씀(쓰기 권한 동의 창 없음) */
+  const downloadList = async (): Promise<void> => {
+    const read: SaCall = <T,>(m: string, p: string, b?: unknown): Promise<T> => graph.call<T>(m, p, b);
+    try {
+      setList({ busy: '지금 학생 계정·반 그룹을 읽는 중…' });
+      const [dir, groups, skus] = await Promise.all([loadDirStudents(read), loadClassGroups(read), loadSkus(read).catch(() => [] as ISaSku[])]);
+      setList({ busy: '반 그룹 회원을 읽는 중…' });
+      const members = await loadMembers(read, groups.map((g) => g.id));
+      const rows = accountListRows(dir, groups, members, skus);
+      if (!rows.length) return setList({ err: '학생 계정(학번 모양 주소)을 찾지 못했습니다.' });
+      const d = new Date();
+      const stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      saveBlob(new Blob([await accountListBook(rows)], { type: XLSX_TYPE }), `학생 계정 명단 ${stamp}.xlsx`);
+      audit('admin', '학생 계정 명단 받기', rows.length);
+      setList({ msg: `학생 계정 ${rows.length}개를 받았습니다. 비밀번호는 들어 있지 않습니다(Microsoft 365에서 읽을 수 없음). 개인정보이니 다 쓴 뒤 지워 주세요.` });
+    } catch (e) {
+      setList({ err: isRoleError(e) ? ROLE_TEXT : `읽지 못했습니다: ${friendlyError(e)}` });
+    }
+  };
+
   const download = async (): Promise<void> => {
     const p = run ? runPlan : plan;
     if (!p) return;
@@ -442,6 +486,21 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       <p className={styles.muted} style={{ marginTop: 0 }}>
         새 학년도 학생 명단으로 ① 신입생 계정 만들기 ② 재학생 계정 주소 바꾸기(예: 26_10101 → 27_20101) ③ 반 그룹 옮기기를 한 번에 합니다. 계정을 지우지 않고 주소만 바꾸므로 메일·파일·Teams 기록은 그대로입니다.
       </p>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 }}>
+        <DefaultButton iconProps={{ iconName: 'Download' }} text="지금 학생 계정 명단 받기" onClick={() => downloadList().catch(() => undefined)} disabled={!!list.busy || !!busy || !!progress} />
+        <span className={styles.muted}>학번·이름·계정 주소·반 그룹·라이선스·로그인 상태를 엑셀로(반별 시트, 비밀번호 없음). 읽기만 합니다.</span>
+      </div>
+      {list.busy && <Spinner size={SpinnerSize.small} label={list.busy} labelPosition="right" styles={{ root: { justifyContent: 'flex-start', marginBottom: 8 } }} />}
+      {list.err && (
+        <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setList({})} styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
+          {list.err}
+        </MessageBar>
+      )}
+      {list.msg && (
+        <MessageBar messageBarType={MessageBarType.success} isMultiline onDismiss={() => setList({})} styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
+          {list.msg}
+        </MessageBar>
+      )}
       <details style={{ marginBottom: 8 }}>
         <summary>주소를 바꾸면 달라지는 점</summary>
         <ul className={styles.muted} style={{ margin: '4px 0' }}>

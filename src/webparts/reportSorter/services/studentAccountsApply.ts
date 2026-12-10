@@ -1,4 +1,4 @@
-import { IDirStudent, ISaGroup, ISaPlan, ISaSku, ISaStudent, classOfGroupName, isStudentUpn, renameOrder, sortSkus } from './studentAccounts';
+import { IDirStudent, ISaGroup, ISaPlan, ISaSku, ISaStudent, classOfGroupName, idOfUpn, isStudentUpn, renameOrder, skuName, sortSkus } from './studentAccounts';
 
 /**
  * 학생 계정(M365) 실제 바꾸기·되돌리기.
@@ -665,7 +665,7 @@ async function allPages<V>(call: SaCall, path: string): Promise<V[]> {
 }
 
 export async function loadDirStudents(call: SaCall): Promise<IDirStudent[]> {
-  const all = await allPages<IDirStudent>(call, '/users?$select=id,userPrincipalName,displayName,mail,department,accountEnabled,usageLocation,proxyAddresses,onPremisesSyncEnabled&$top=999');
+  const all = await allPages<IDirStudent>(call, '/users?$select=id,userPrincipalName,displayName,mail,department,accountEnabled,usageLocation,proxyAddresses,onPremisesSyncEnabled,assignedLicenses,createdDateTime&$top=999');
   return all.filter((u) => isStudentUpn(u.userPrincipalName));
 }
 
@@ -710,3 +710,99 @@ export function resultRows(plan: ISaPlan, run?: ISaRun): string[][] {
     });
 }
 export const RESULT_HEADERS = ['학년', '반', '번호', '이름', '새 계정', '이전 계정', '할 일', '결과', '메모'];
+
+// ---------------- 지금 학생 계정 명단(지급 명단) 받기 ----------------
+
+export const ACCOUNT_LIST_HEADERS = ['학년', '반', '번호', '학번', '이름', '계정(로그인 주소)', '기본 메일', '반 그룹', '부서', '라이선스', '로그인', '만든 날', '확인할 점'];
+
+/**
+ * 지금 Microsoft 365에 있는 학생 계정(학번 모양 주소) 한 줄씩. 비밀번호는 없다(읽을 수도 없음).
+ * 학년·반·번호는 주소의 학번(5자리)에서, 반 그룹은 '1학년 1반' 모양 그룹 회원에서 읽는다.
+ */
+export function accountListRows(
+  dir: IDirStudent[],
+  groups: ISaGroup[],
+  members: { [groupId: string]: { id: string }[] },
+  skus: Pick<ISaSku, 'skuId' | 'skuPartNumber'>[]
+): string[][] {
+  const groupsOf: { [uid: string]: ISaGroup[] } = {};
+  groups.forEach((g) =>
+    (members[g.id] || []).forEach((m) => {
+      (groupsOf[m.id] = groupsOf[m.id] || []).push(g);
+    })
+  );
+  const skuOf: { [id: string]: string } = {};
+  skus.forEach((k) => (skuOf[lower(k.skuId)] = skuName(k)));
+  const students = dir.filter((u) => isStudentUpn(u.userPrincipalName));
+  /** 주소 앞 두 자리(26_)가 가장 많은 것 = 지금 학년도 */
+  const prefixOf = (u: IDirStudent): string => {
+    const m = /^(\d{2})_/.exec(lower(u.userPrincipalName));
+    return m ? m[1] : '';
+  };
+  const count: { [p: string]: number } = {};
+  students.forEach((u) => (count[prefixOf(u)] = (count[prefixOf(u)] || 0) + 1));
+  const main = Object.keys(count)
+    .filter((k) => k)
+    .sort((a, b) => count[b] - count[a] || (a < b ? 1 : -1))[0];
+  const rows = students
+    .map((u) => {
+      const id = idOfUpn(u.userPrincipalName) || '';
+      const five = /^\d{5}$/.test(id);
+      const g = five ? Number(id[0]) : 0;
+      const c = five ? Number(id.slice(1, 3)) : 0;
+      const n = five ? Number(id.slice(3)) : 0;
+      const gs = (groupsOf[u.id] || []).slice().sort((a, b) => (a.displayName < b.displayName ? -1 : 1));
+      const lic = (u.assignedLicenses || []).map((l) => skuOf[lower(l.skuId)] || '(알 수 없는 라이선스)');
+      // 학번 뒤 이름만(표시 이름이 '10101 김하나'·'26_10101'이어도)
+      const name = String(u.displayName || '')
+        .replace(/(?:\d{2}_)?\d{5}/g, '')
+        .trim();
+      const notes: string[] = [];
+      if (!gs.length) notes.push('반 그룹 없음');
+      // 같은 반 그룹이 둘(보안 그룹 + 학부모 메일 그룹 등)인 것은 괜찮고, 서로 다른 반에 들어 있으면 알림
+      const classes = new Set(gs.map((x) => {
+        const k = classOfGroupName(x.displayName);
+        return k ? `${k.grade}-${k.cls}` : x.id;
+      }));
+      if (classes.size > 1) notes.push('여러 반 그룹에 들어 있음');
+      if (five && gs.length && !gs.some((x) => {
+        const k = classOfGroupName(x.displayName);
+        return !!k && k.grade === g && k.cls === c;
+      }))
+        notes.push('학번 반과 그룹 반이 다름');
+      if (!lic.length) notes.push('라이선스 없음');
+      if (u.accountEnabled === false) notes.push('로그인 막힘');
+      if (u.onPremisesSyncEnabled) notes.push('학교 서버 동기화 계정');
+      const pre = prefixOf(u);
+      if (main && pre && pre !== main) notes.push(pre < main ? `지난 학년도 주소(${pre}_, 졸업·전출?)` : `다음 학년도 주소(${pre}_)`);
+      if (main && !pre) notes.push('학년도 없는 주소');
+      return {
+        // 지금 학년도 주소 먼저, 그다음 학번 순
+        key: [prefixOf(u) === main ? 0 : 1, g || 9, c || 99, n || 99, id, lower(u.userPrincipalName)],
+        row: [
+          g ? String(g) : '',
+          c ? String(c) : '',
+          n ? String(n) : '',
+          id,
+          name || u.displayName || '',
+          u.userPrincipalName,
+          u.mail || '',
+          gs.map((x) => x.displayName).join(', '),
+          u.department || '',
+          lic.join(', '),
+          u.accountEnabled === false ? '막힘' : '사용',
+          u.createdDateTime ? u.createdDateTime.slice(0, 10) : '',
+          notes.join(', ')
+        ]
+      };
+    });
+  rows.sort((a, b) => {
+    for (let i = 0; i < a.key.length; i++) {
+      const x = a.key[i];
+      const y = b.key[i];
+      if (x !== y) return typeof x === 'number' && typeof y === 'number' ? x - y : String(x) < String(y) ? -1 : 1;
+    }
+    return 0;
+  });
+  return rows.map((r) => r.row);
+}
