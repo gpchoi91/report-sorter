@@ -9,6 +9,8 @@ import { parseHomerooms, parseStudents } from '../services/roster';
 import { buildTimetable, findLabelValue } from '../services/timetable';
 import { parseGrid, parseSchedule } from '../services/schedule';
 import { Steps } from './Steps';
+import { HELP_SHEET, TEMPLATE_KINDS, NyTemplateKind, buildTemplate, defaultSemester, mergeHeaderInfo, templateFileName } from '../services/newYearTemplate';
+import { saveBlob, XLSX_TYPE } from '../services/download';
 import { clearScheduleCache } from '../services/scheduleSource';
 import { DUTY_KINDS, dutyManagers } from '../services/duty';
 import { audit } from '../services/audit';
@@ -119,6 +121,9 @@ export function NewYearTab(props: IProps): React.ReactElement {
   const inputRef = React.useRef<HTMLInputElement>(null);
   const busyRef = React.useRef<HTMLDivElement>(null);
   const runLock = React.useRef(false);
+  const [tplBusy, setTplBusy] = React.useState<NyTemplateKind | undefined>();
+  const [tplErr, setTplErr] = React.useState<string | undefined>();
+  const [tplMsg, setTplMsg] = React.useState<string | undefined>();
   const resultRef = React.useRef<HTMLDivElement>(null);
 
   // 지금 명단 엑셀(바꿀 대상)을 읽는다
@@ -227,12 +232,26 @@ export function NewYearTab(props: IProps): React.ReactElement {
     const coS = sheetOf('course');
     const enS = sheetOf('enroll');
     const clS = sheetOf('club');
-    const hr = hrS ? readHomerooms(hrS.rows) : undefined;
-    const st = stS ? readStudents(stS.rows) : undefined;
-    const cl = clS ? readClubs(clS.rows) : undefined;
-    if (hr) issues.push(...hr.issues, ...checkHomerooms(hr.list, st ? st.list : undefined));
-    if (st) issues.push(...st.issues, ...checkStudents(st.list));
-    if (cl) issues.push(...cl.issues, ...checkClubs(cl.list, st ? st.list : undefined));
+    const hr0 = hrS ? readHomerooms(hrS.rows) : undefined;
+    const st0 = stS ? readStudents(stS.rows) : undefined;
+    const cl0 = clS ? readClubs(clS.rows) : undefined;
+    // 줄이 하나도 없는 파일은 그 자료를 바꾸지 않는다는 것을 알린다(빈 양식을 그대로 올린 경우, 디자이너 3회차)
+    const none = (k: NyKind, label: string, n: number | undefined): void => {
+      if (n === 0) issues.push({ level: 'warn', kind: k, text: `${label}에 줄이 하나도 없어 지금 ${label}은 그대로 둡니다. 빈 양식을 그대로 올리지 않았는지 확인해 주세요.` });
+    };
+    none('homeroom', '담임 명단', hr0 && hr0.list.length);
+    none('student', '학생 명단', st0 && st0.list.length);
+    none('club', '동아리 명단', cl0 && cl0.list.length);
+    if (hr0) issues.push(...hr0.issues);
+    if (st0) issues.push(...st0.issues);
+    if (cl0) issues.push(...cl0.issues);
+    // 빈 파일은 바꾸지 않으므로 미리 보기·확인창 계산에서도 뺀다(디자이너·확인자 4회차)
+    const hr = hr0 && hr0.list.length ? hr0 : undefined;
+    const st = st0 && st0.list.length ? st0 : undefined;
+    const cl = cl0 && cl0.list.length ? cl0 : undefined;
+    if (hr) issues.push(...checkHomerooms(hr.list, st ? st.list : undefined));
+    if (st) issues.push(...checkStudents(st.list));
+    if (cl) issues.push(...checkClubs(cl.list, st ? st.list : undefined));
     const ttStudents = st ? st.list : data.students;
     const co = checkCourses(coS && coS.rows, enS && enS.rows, ttStudents);
     issues.push(...co.issues);
@@ -244,13 +263,17 @@ export function NewYearTab(props: IProps): React.ReactElement {
     if (scheduleFile) {
       scheduleFile.sheets.forEach((x) => {
         if (parseGrid(x.sheet, x.rows)) gridSheets.push(x.sheet);
-        else if (x.rows.some((r) => r.some((v) => v))) dropSheets.push(x.sheet);
+        // 빈 양식에 들어 있는 '작성 방법' 시트는 조용히 뺀다(점검자·확인자 1회차)
+        else if (x.sheet.trim() !== HELP_SHEET && x.rows.some((r) => r.some((v) => v))) dropSheets.push(x.sheet);
       });
       if (!/\.xlsx$/i.test(scheduleFile.name))
         issues.push({ level: 'error', kind: 'schedule', text: `시간표는 .xlsx 파일만 넣을 수 있습니다('${scheduleFile.name}'). 엑셀에서 '다른 이름으로 저장 › Excel 통합 문서(.xlsx)'로 바꿔 주세요.` });
       if (dropSheets.length)
         issues.push({ level: 'warn', kind: 'schedule', text: `시간표 파일의 ${dropSheets.map((x) => `'${x}'`).join(', ')} 시트는 시간표 표가 아니라서 빼고 시간표 시트만 넣습니다.` });
     }
+    const coYear = coS ? findLabelValue(coS.rows, '학년도') : undefined;
+    if (coYear && coYear !== year)
+      issues.push({ level: 'warn', kind: 'course', text: `이동반 편성 맨 윗줄의 학년도가 ${coYear}입니다(바꿀 학년도 ${year}). 맞는 파일인지 확인해 주세요.` });
     const term = enS ? enrollTerm(enS.rows) : undefined;
     if (term && Number(term.slice(0, 4)) !== year)
       issues.push({ level: 'warn', kind: 'enroll', text: `학생편성현황의 학년도가 ${term.slice(0, 4)}입니다(바꿀 학년도 ${year}). 맞는 파일인지 확인해 주세요.` });
@@ -322,7 +345,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
         });
       sheets.push({ kind: w.kind, sheet: w.sheet, header, rows: r.rows, before, blank: r.blank, pii: r.pii, labels });
       if (r.blank.length)
-        issues.push({ level: 'warn', kind: w.kind, text: `'${w.sheet}' 시트의 ${r.blank.map((b) => `'${b}'`).join(', ')} 열은 올린 파일에 같은 이름 열이 없어 비워집니다.` });
+        issues.push({ level: 'warn', kind: w.kind, text: `'${w.sheet}' 시트의 ${r.blank.map((b) => `'${b}'`).join(', ')} 열은 올린 파일에 같은 이름 열이 없거나 모든 줄이 비어 있어 비워집니다.` });
       if (r.pii.length) issues.push({ level: 'warn', kind: w.kind, text: `'${w.sheet}' 시트의 ${r.pii.join(', ')} 열은 개인정보라 명단 엑셀에는 넣지 않고 비웁니다.` });
     });
     if (model.scheduleFile && !target.scheduleRef) issues.push({ level: 'error', kind: 'schedule', text: `지금 시간표 엑셀을 찾지 못해 바꿀 수 없습니다. ${target.scheduleError || ''}` });
@@ -412,12 +435,66 @@ export function NewYearTab(props: IProps): React.ReactElement {
     if (plan.sheets.length && target) p.roster = { ref: target.ref, sheets: plan.sheets.map(({ kind, sheet, header, rows, labels }) => ({ kind, sheet, header, rows, labels })), expect };
     if (model.scheduleFile && target && target.scheduleRef) {
       const keep = model.gridSheets;
-      const buf = model.dropSheets.length ? await keepSheets(model.scheduleFile.buf, (n) => keep.indexOf(n) >= 0) : model.scheduleFile.buf;
+      const buf = model.dropSheets.length || model.scheduleFile.sheets.some((x) => x.sheet.trim() === HELP_SHEET) ? await keepSheets(model.scheduleFile.buf, (n) => keep.indexOf(n) >= 0) : model.scheduleFile.buf;
       p.schedule = { ref: target.scheduleRef, buf, expect: { teachers: model.sc.teachers || 0, classes: model.sc.classes || 0 } };
     }
     if (model.cl && model.cl.list.length) p.clubs = clubRows(model.cl.list);
     if (details && writer) p.details = details;
     return p;
+  };
+
+  /** 빈 양식 내려받기. 지금 명단 엑셀 머리글을 따라 만들어 열이 그대로 옮겨지게 한다(담임·학생은 개인정보 열 빼고 덧붙임) */
+  const TPL_SHEET: { [k: string]: true } = { homeroom: true, student: true, course: true, enroll: true };
+  const headerLoading = !target && !targetErr;
+  const downloadTemplate = async (kind: NyTemplateKind): Promise<void> => {
+    setTplErr(undefined);
+    setTplMsg(undefined);
+    setTplBusy(kind);
+    try {
+      let header: string[] | undefined;
+      let fallback = false;
+      if (TPL_SHEET[kind]) {
+        const k = kind as 'homeroom' | 'student' | 'course' | 'enroll';
+        const sheet = !target
+          ? undefined
+          : k === 'course'
+          ? config.courseSheet || DEFAULT_CONFIG.courseSheet!
+          : k === 'enroll'
+          ? enrollSheetName(target)
+          : k === 'homeroom'
+          ? config.homeroomSheet
+          : config.studentSheet;
+        const rows = target && sheet ? target.sheets[sheet] : undefined;
+        const h = rows ? targetHeader(rows, k) : -1;
+        if (rows && h >= 0) header = rows[h];
+        else fallback = true;
+      }
+      const dropped = header && (kind === 'homeroom' || kind === 'student') ? mergeHeaderInfo(kind, header).dropped : [];
+      const semester = defaultSemester(year);
+      const name = templateFileName(kind, year);
+      const buf = await buildTemplate(kind, year, header, semester);
+      saveBlob(new Blob([buf], { type: XLSX_TYPE }), name);
+      setTplMsg(
+        [
+          `내려받기 폴더에 '${name}' 파일이 생겼습니다.`,
+          kind === 'course' ? `학기 칸은 ${semester}학기로 적어 두었습니다. 다르면 파일 맨 윗줄에서 고쳐 주세요.` : '',
+          fallback
+            ? headerLoading
+              ? '지금 명단 엑셀을 아직 읽는 중이라 기본 머리글로 만들었습니다. 지금 시트에만 있는 열은 올릴 때 비워질 수 있습니다.'
+              : '지금 명단 엑셀에서 같은 시트를 찾지 못해 기본 머리글로 만들었습니다. 지금 시트에만 있는 열은 올릴 때 비워질 수 있습니다.'
+            : '',
+          dropped.length
+            ? `지금 명단의 ${dropped.map((x) => `'${x}'`).join(', ')} 열은 개인정보이거나 이 양식에서 쓰지 않아 뺐습니다. 지금 명단 줄을 통째로 복사해 붙이면 칸이 밀리니 열을 맞춰 붙여 주세요.`
+            : ''
+        ]
+          .filter((x) => x)
+          .join(' ')
+      );
+    } catch (e) {
+      setTplErr(`양식을 만들지 못했습니다. ${friendlyError(e)}`);
+    } finally {
+      setTplBusy(undefined);
+    }
   };
 
   const run = async (): Promise<void> => {
@@ -665,6 +742,35 @@ export function NewYearTab(props: IProps): React.ReactElement {
         <div className={styles.muted}>또는 눌러서 고르기 · .xlsx 여러 개 한꺼번에 가능</div>
         <div className={styles.muted}>담임 명단 · 학생 명단 · 이동반 편성 · 나이스 학생편성현황 · 시간표 · 동아리 명단</div>
       </div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginTop: 8 }}>
+        <span className={styles.muted} style={{ whiteSpace: 'nowrap' }}>
+          📥 빈 양식 받기({year}학년도):
+        </span>
+        {TEMPLATE_KINDS.map((k) => (
+          <DefaultButton
+            key={k}
+            text={NY_LABEL[k]}
+            disabled={!!tplBusy}
+            onClick={() => downloadTemplate(k).catch(() => undefined)}
+            ariaLabel={`${NY_LABEL[k]} 빈 양식 내려받기`}
+            styles={{ root: { minWidth: 0, padding: '0 10px', height: 28 }, label: { whiteSpace: 'nowrap', fontWeight: 400 } }}
+          />
+        ))}
+        {tplBusy && <Spinner size={SpinnerSize.xSmall} label="만드는 중…" labelPosition="right" />}
+      </div>
+      <div className={styles.muted} style={{ marginTop: 4 }}>
+        직접 만들어 올릴 때 쓰는 빈 엑셀입니다. 담임·학생·수업 양식은 지금 명단 엑셀의 열 순서를 따르고, 적는 방법은 파일 안 '작성 방법' 시트에 있습니다.
+      </div>
+      {tplMsg && (
+        <MessageBar messageBarType={MessageBarType.success} isMultiline onDismiss={() => setTplMsg(undefined)} styles={{ root: { marginTop: 6 }, text: { wordBreak: 'keep-all' } }}>
+          {tplMsg}
+        </MessageBar>
+      )}
+      {tplErr && (
+        <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 6 } }}>
+          {tplErr}
+        </MessageBar>
+      )}
       <input
         ref={inputRef}
         type="file"
@@ -942,7 +1048,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
             <ul style={{ paddingLeft: 18 }}>
               {plan.sheets.map((s) => (
                 <li key={s.kind}>
-                  &apos;{s.sheet}&apos; 시트 {s.before}줄 → {s.rows.length}줄
+                  &apos;{s.sheet}&apos; 시트 {s.before}줄 → {s.rows.length}줄{s.rows.length === 0 && s.before > 0 && <b> · 비워집니다</b>}
                 </li>
               ))}
               {model.st && (
@@ -951,7 +1057,19 @@ export function NewYearTab(props: IProps): React.ReactElement {
                 </li>
               )}
               {model.hr && <li>담임이 바뀌는 반 {changedHr.length}개</li>}
-              {model.scheduleFile && <li>시간표 엑셀을 &apos;{model.scheduleFile.name}&apos; 내용으로 교체</li>}
+              {model.scheduleFile && (
+                <li>
+                  시간표 엑셀을 &apos;{model.scheduleFile.name}&apos; 내용으로 교체(교사 {model.sc.teachers || 0}명, 학급 {model.sc.classes || 0}개)
+                  {!model.sc.teachers && !model.sc.classes && <b> · 시간표가 비워집니다</b>}
+                </li>
+              )}
+              {plan.sheets
+                .filter((s) => s.blank && s.blank.length)
+                .map((s) => (
+                  <li key={`blank-${s.kind}`}>
+                    &apos;{s.sheet}&apos; 시트의 {s.blank!.map((b) => `'${b}'`).join(', ')} 열이 비워집니다
+                  </li>
+                ))}
               {model.cl && model.cl.list.length > 0 && <li>동아리 명단 {model.cl.list.length}줄 저장</li>}
               {resetSubjects && data.settings.subjectGroups && data.settings.subjectGroups.length > 0 && <li>채팅 교과 묶음을 지우고 새 시간표로 다시 만듦</li>}
             </ul>

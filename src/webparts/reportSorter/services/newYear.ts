@@ -64,6 +64,12 @@ const ALIAS = {
 };
 type Field = keyof typeof ALIAS;
 
+/** 머리글 이름이 앱이 아는 칸이면 그 이름(학번·담임 등), 모르면 undefined */
+export function fieldOfHeader(h: string): string | undefined {
+  const n = norm(h);
+  return n ? (Object.keys(ALIAS) as Field[]).find((f) => ALIAS[f].map(norm).indexOf(n) >= 0) : undefined;
+}
+
 /** 머리글 줄에서 그 별칭의 열 위치(없으면 -1). 정확히 같은 이름 먼저, 없으면 없음 */
 export function colOf(header: string[], field: Field): number {
   const want = ALIAS[field].map(norm);
@@ -266,6 +272,7 @@ export function readHomerooms(rows: string[][]): { list: INyHomeroom[]; issues: 
   const list: INyHomeroom[] = [];
   const bad: number[] = [];
   const skipped: number[] = [];
+  const badMail: number[] = [];
   for (let r = h + 1; r < rows.length; r++) {
     const row = rows[r] || [];
     const g = num(str(row[gi]));
@@ -283,9 +290,13 @@ export function readHomerooms(rows: string[][]): { list: INyHomeroom[]; issues: 
       continue;
     }
     const e = ei >= 0 ? str(row[ei]) : '';
+    // 전화번호처럼 보이는 값만 막는다(칸 밀림). '추후 안내' 같은 글은 이메일 없음으로 본다(점검자·확인자 4회차)
+    if (e && e.indexOf('@') < 0 && (e.match(/\d/g) || []).length >= 7 && /^[\d\s()+-]+$/.test(e)) badMail.push(r + 1);
     list.push({ grade: g, cls: c, teacherName: t, teacherEmail: e.indexOf('@') > 0 ? e : undefined, row: r + 1, raw: rawOf(H, row) });
   }
   const issues: INyIssue[] = [];
+  // 이메일 칸에 다른 값(전화번호 등)이 있으면 칸이 밀린 것일 수 있어 막는다(확인자 3회차)
+  if (badMail.length) issues.push({ level: 'error', kind: 'homeroom', text: `담임 이메일 칸에 전화번호 같은 값이 있는 줄이 ${badMail.length}개 있습니다. 열이 밀리지 않았는지 확인해 주세요. 이메일을 아직 모르면 칸을 비워 두면 됩니다.`, rows: badMail });
   if (bad.length) issues.push({ level: 'error', kind: 'homeroom', text: `학년(1~3)·반(1~20)을 알아볼 수 없는 줄이 ${bad.length}개 있습니다.`, rows: bad });
   if (skipped.length) issues.push({ level: 'warn', kind: 'homeroom', text: `담임이 비었거나 '미정'인 반 ${skipped.length}개는 담임 명단에서 뺍니다(담임이 정해지면 다시 올려 주세요. 그동안 그 반은 담임 알림이 가지 않음).`, rows: skipped });
   return { list, issues };
@@ -462,6 +473,8 @@ export function checkCourses(
     const tt = buildTimetable(courseRows, enrollRows, students);
     const issues: INyIssue[] = [];
     if (!tt.courses.length) issues.push({ level: 'error', kind: 'course', text: '이동반 편성에서 수업을 하나도 읽지 못했습니다.' });
+    if (!sheetRecords(enrollRows, 'enroll').length)
+      issues.push({ level: 'warn', kind: 'enroll', text: '학생편성현황에 학생 줄이 하나도 없습니다. 바꾸면 학생편성현황 시트가 비워집니다. 일부러 비우는 것이 아니면 빈 양식을 그대로 올리지 않았는지 확인해 주세요.' });
     if (tt.unmatchedRows) issues.push({ level: 'warn', kind: 'enroll', text: `학생편성현황에 이동반 편성에 없는 수업 줄이 ${tt.unmatchedRows}개 있습니다(강의실·과목 이름을 확인).` });
     const ids: { [k: string]: true } = {};
     students.forEach((s) => (ids[studentId(s.grade, s.cls, s.num)] = true));
@@ -483,6 +496,13 @@ export function checkSchedule(sheets: { name: string; rows: string[][] }[] | und
     const issues: INyIssue[] = [];
     if (!s.teacher) issues.push({ level: 'warn', kind: 'schedule', text: '교사 시간표 표가 없습니다(빈 선생님 찾기·수업 변경 안내가 안 됩니다).' });
     if (!s.cls) issues.push({ level: 'warn', kind: 'schedule', text: '학급 시간표 표가 없습니다.' });
+    const t = s.teacher ? s.teacher.rows.length : 0;
+    const c = s.cls ? s.cls.rows.length : 0;
+    // 빈 양식을 그대로 올리면 시간표가 통째로 비워진다(확인자·점검자 1회차)
+    // 일부러 지난 시간표를 비우는 경우도 있어 막지 않고 경고(확인자 2회차)
+    if (!t && !c) return { issues: [{ level: 'warn', kind: 'schedule', text: '시간표 파일에 선생님·학급 줄이 하나도 없습니다. 바꾸면 시간표가 비워집니다. 일부러 비우는 것이 아니면 빈 양식을 그대로 올리지 않았는지 확인해 주세요.' }], teachers: 0, classes: 0 };
+    if (s.teacher && !t) issues.push({ level: 'warn', kind: 'schedule', text: "'교사' 시트에 선생님 줄이 없습니다(빈 선생님 찾기·수업 변경 안내가 안 됩니다)." });
+    if (s.cls && !c) issues.push({ level: 'warn', kind: 'schedule', text: "'학급' 시트에 반 줄이 없습니다." });
     return { issues, teachers: s.teacher ? s.teacher.rows.length : 0, classes: s.cls ? s.cls.rows.length : 0 };
   } catch (e) {
     return { issues: [{ level: 'error', kind: 'schedule', text: `시간표 파일을 읽지 못했습니다: ${(e as Error).message}` }] };
@@ -561,7 +581,7 @@ export function diffRoster(curHr: IHomeroom[], curSt: IStudent[], newHr?: IHomer
 /** 교육정보부 명단 엑셀에는 쓰지 않는 개인정보 열 */
 const PII_FIELDS: Field[] = ['birth', 'phone', 'parentPhone'];
 /** 이름에 이 낱말이 들어간 열은 모두 개인정보로 본다(보호자 휴대전화·주소·주민등록번호·생년월일(6자리) 등) */
-const PII_WORDS = ['전화', '연락처', '휴대', '핸드폰', '폰번호', '생년', '생일', '출생', '주민', '주소', '비상연락'];
+const PII_WORDS = ['전화', '연락처', '휴대', '핸드폰', '폰', 'hp', '모바일', 'mobile', 'phone', 'tel', '생년', '생일', '출생', '주민', '주소', '비상연락'];
 export function isPiiHeader(h: string): boolean {
   const n = norm(h);
   if (!n) return false;
@@ -597,8 +617,11 @@ export function rowsForSheet(target: string[], records: INyRecord[]): INyRows {
         c.used = true;
         return String(k);
       }
+      // 앱이 읽은 칸(담임 이메일 등)이 비었으면 올린 칸 값을 그대로 쓰지 않는다(칸이 밀린 값이 들어가지 않게, 확인자 3회차)
+      if (c.field && Object.prototype.hasOwnProperty.call(r.known, c.field)) return '';
       const v = r.raw[c.n];
-      if (v !== undefined) {
+      // 빈 값은 '쓴 열'로 세지 않는다(모든 줄이 빈 열은 '비워집니다'로 알림, 확인자 2회차)
+      if (v !== undefined && v !== '') {
         c.used = true;
         return v;
       }
