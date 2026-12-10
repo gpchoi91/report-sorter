@@ -280,7 +280,8 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
     try {
       const wb = await loadWorkbook(f.name, await f.arrayBuffer());
       // 올리기 양식 시트가 있으면 그 시트만 읽는다(받은 명단의 '계정 자세히'·반별 시트는 지금 학년·반이라 잘못 바뀔 수 있음)
-      const named = wb.worksheets.find((w) => w.name.replace(/\s/g, '') === UPLOAD_SHEET.replace(/\s/g, ''));
+      // 엑셀이 '(2)'를 붙이는 등 이름이 조금 바뀌어도 앞부분으로 찾는다
+      const named = wb.worksheets.find((w) => w.name.replace(/\s/g, '').indexOf('학생명단(올리기') === 0);
       let rows: string[][] | undefined;
       if (named) {
         rows = sheetToRows(named);
@@ -310,11 +311,23 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       const r = readStudents(rows);
       // '계정 메일이 없는 학생' 알림은 명단 엑셀용이라 뺀다(이 화면은 새 계정 주소를 학번으로 만듦)
       const issues: INyIssue[] = r.issues.concat(checkStudents(r.list)).filter((i) => !(i.level === 'warn' && /^계정 메일이 없는 학생/.test(i.text)));
-      const rowText = (i: INyIssue): string => `${i.text}${i.rows ? ` (엑셀 ${i.rows.slice(0, 8).join(', ')}${i.rows.length > 8 ? '…' : ''}번째 줄)` : ''}`;
+      // 줄 번호는 줄이지 않고 이어진 것은 '2~340'처럼 묶어 모두 보인다
+      const ranges = (rs: number[]): string => {
+        const out: string[] = [];
+        rs.slice().sort((x, y) => x - y).forEach((n) => {
+          const last = out[out.length - 1];
+          const m = last ? /^(\d+)(?:~(\d+))?$/.exec(last) : undefined;
+          const end = m ? Number(m[2] || m[1]) : NaN;
+          if (m && n === end + 1) out[out.length - 1] = `${m[1]}~${n}`;
+          else if (!(m && n === end)) out.push(String(n));
+        });
+        return out.join(', ');
+      };
+      const rowText = (i: INyIssue): string => `${i.text}${i.rows && i.rows.length ? ` (엑셀 ${ranges(i.rows)}번째 줄)` : ''}`;
       if (hasErrors(issues) || !r.list.length) {
         const errs = issues.filter((i) => i.level === 'error').map(rowText);
         // 받은 명단을 새 학년·반·번호를 다 채우지 않고 올린 경우
-        const blankHint = errs.some((t) => /비었거나/.test(t)) && head.some((h) => String(h).replace(/\s/g, '') === '지난학번') ? [`받은 명단 파일이면 모든 줄에 새 학년·반·번호를 빠짐없이 채우고(학번 열을 더했다면 학년·반·번호와 맞게), 졸업생·전출생 줄은 지운 뒤 다시 올려 주세요.`] : [];
+        const blankHint = errs.some((t) => /비었거나/.test(t)) && head.some((h) => String(h).replace(/\s/g, '') === '지난학번') ? [`받은 명단 파일이면 모든 줄에 새 학년·반·번호를 빠짐없이 채우고, 졸업생·전출생 줄은 지운 뒤 다시 올려 주세요.`] : [];
         setReadErr(errs.concat(blankHint, r.list.length || errs.length ? [] : ['학생 줄이 없습니다.']));
         return;
       }
@@ -541,8 +554,8 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
         msg: [
           `@${dom} 학생 계정 ${rows.length}개를 받았습니다. 첫 시트 '${UPLOAD_SHEET}'는 아래 '1. 새 학년도 학생 명단 올리기'와 같은 양식이라, 새 학년·반·번호를 채우고 졸업생 줄을 지운 뒤 그대로 올리면 됩니다(지금 학생 ${out.upload.length}명). '계정 자세히' 시트는 관리자용, 반별 시트는 담임께 나눠 줄 지급 명단입니다.`,
           out.prefixes.length ? `주소 학년도가 섞여 있어(${out.prefixes.map((x) => `${x}_`).join(', ')}) 반별 시트를 학년도마다 따로 만들었습니다(시트 이름 앞 두 자리).` : '',
-          out.uploadOtherYear ? `주소 학년도가 ${out.uploadPrefix ? `${out.uploadPrefix}_가 아닌` : '붙은'} 계정 ${out.uploadOtherYear}개(지난 학년도 졸업생이거나 이미 주소를 바꾼 학생)는 올리기 양식에서 뺐습니다. 그 학생이 계속 다니면 양식 맨 아래에 줄을 더해 '지난 계정'에 그 주소를 적어 주세요.` : '',
-          out.excluded ? `로그인이 막혔거나 학번 모양이 아닌 계정 ${out.excluded}개는 반별 지급 명단에서 뺐습니다('계정 자세히' 시트에는 있음).` : '',
+          out.uploadOtherYear ? `가장 많은 주소 학년도(${out.uploadPrefix ? `${out.uploadPrefix}_` : '앞자리 없음'})가 아닌 계정 ${out.uploadOtherYear}개는 올리기 양식에서 뺐습니다(졸업생이거나 이미 새 주소로 바뀐 학생일 수 있음, '계정 자세히' 시트에는 있음). 그 학생이 계속 다니면 양식 맨 아래에 줄을 더해 '지난 계정'에 그 주소를 적어 주세요.` : '',
+          !out.uploadPrefix ? '계정 주소에 학년도 앞자리(예: 26_)가 없어 반별 지급 명단 시트는 만들지 않았습니다.' : out.excluded ? `로그인이 막혔거나 학번 모양이 아닌 계정 ${out.excluded}개는 반별 지급 명단에서 뺐습니다('계정 자세히' 시트에는 있음).` : '',
           '비밀번호는 Microsoft 365에서 읽을 수 없어 들어 있지 않습니다.',
           skus.length ? '' : '라이선스 이름은 읽지 못해 개수만 적었습니다.',
           '개인정보이니 다 쓴 뒤 지워 주세요.'

@@ -1748,6 +1748,7 @@ describe('올리기 양식: 받은 명단을 고쳐 그대로 올리기', () => 
     expect(l.upload.map((r) => r[3])).toEqual(['쉼', '김하나']);
     expect(l.upload[0][6]).toContain('로그인 막힘');
     expect(l.upload[0][6]).not.toMatch(/로그인 막힘.*로그인 막힘/);
+    expect(l.upload[0][6]).not.toMatch(/, ,|, $|^, /);
     expect(l.sheets.reduce((x, sh) => x + sh.rows.length, 0)).toBe(1);
   });
   test('양식 머리글 중 학년·반·번호·이름 말고는 앱이 아는 칸 이름과 겹치지 않음(나중에 별칭이 늘어도 잡히게)', () => {
