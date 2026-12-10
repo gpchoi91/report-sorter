@@ -228,7 +228,11 @@ async function refreshNow(env: IDigestEnv, opt: { emails?: string[]; dates?: str
   const events =
     hasCalendar(neis, data.settings.schoolCal) && (need('events') || useNeis)
       ? await loadCalendarEvents(neis, data.settings.schoolCal, dates[0], dates[dates.length - 1], storedCalLoader((rel) => readJson<IStoredCal>(graph, loc, rel), data.settings.schoolCal && data.settings.schoolCal.file))
-          .then((r) => r.ev)
+          .then((r) => {
+            // 학사력 계정을 못 읽었으면(공유 못 받은 분이 처음 열었거나 일시 오류) 학사일정 칸은 '못 읽음'으로: 이미 맞게 적은 글을 덮어쓰지 않는다
+            if (r.directFailed) fail('events');
+            return r.ev;
+          })
           .catch(() => fail('events'))
       : undefined;
   const { siteId, listId } = await remindList(env);

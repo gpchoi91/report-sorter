@@ -122,7 +122,7 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
             People.Read.All, OnlineMeetingTranscript.Read.All, Chat.Read, ChannelMessage.Read.All, ExternalItem.Read.All)와 관리자 동의가 필요합니다.
           </li>
           <li>
-            채팅 보내기의 1:1 대화는 위임 권한 Chat.Read, 📅 모임 예약(모임 만들기·Outlook 바쁜 시간 보기)은 위임 권한 Calendars.ReadWrite, 학교 학사력 바로 읽기(모든 선생님의 이번 주 학사일정·당번 비고·아침 채팅)와 ⚙️ 관리 › 학사력 일정 넣기(넣기·되돌리기)는 위임 권한 Calendars.ReadWrite.Shared(관리자 동의 필요, 선생님마다 학사력 계정이 일정을 공유해 두어야 함. 넣는 분은 편집 공유), 1:1 대화의 내 메시지 삭제와 Teams 안 읽음 숫자 지우기(앱에서 읽으면 Teams에서도 읽음 처리)는 위임 권한 Chat.ReadWrite가 필요합니다. Entra 관리 센터 › 앱 등록 ›
+            채팅 보내기의 1:1 대화는 위임 권한 Chat.Read, 📅 모임 예약(모임 만들기·Outlook 바쁜 시간 보기)은 위임 권한 Calendars.ReadWrite, 학교 학사력 바로 읽기(모든 선생님의 이번 주 학사일정·당번 비고·아침 채팅)와 ⚙️ 관리 › 학사력 일정 넣기·되돌리기는 위임 권한 Calendars.ReadWrite.Shared(관리자 동의 필요. 학사력 계정이 전 교직원에게 일정을 공유해 두어야 하고, 읽는 분은 보기·넣는 분은 편집 권한), 1:1 대화의 내 메시지 삭제와 Teams 안 읽음 숫자 지우기(앱에서 읽으면 Teams에서도 읽음 처리)는 위임 권한 Chat.ReadWrite가 필요합니다. Entra 관리 센터 › 앱 등록 ›
             이 앱 › API 권한 › 권한 추가 › Microsoft Graph › 위임된 권한에서 추가하고 &apos;관리자 동의 허용&apos;을 한 번 누르면 선생님들은 따로 할 일이 없습니다.
           </li>
         </ul>

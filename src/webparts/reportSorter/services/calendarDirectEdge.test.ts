@@ -8,7 +8,7 @@ import {
   readSchoolCalendar,
   resetDirectBlock
 } from './academicSync';
-import { ICalEvent, directCalendarKey, hasCalendar, loadCalendarEvents, setDirectCalendar } from './schoolCal';
+import { DIRECT_FAIL_MSG, ICalEvent, directCalendarKey, hasCalendar, loadCalendarEvents, setDirectCalendar } from './schoolCal';
 import { GraphError } from './graph';
 import { setAppEnv } from './env';
 
@@ -123,13 +123,13 @@ describe('학사력 바로 읽기: Graph 호출', () => {
 
 describe('학사력 바로 읽기: 보관(캐시)', () => {
   const now = Date.parse('2027-03-02T09:00:00+09:00');
-  it('15 1시간 안에는 다시 읽지 않는다', async () => {
+  it('15 15분 안에는 다시 읽지 않는다', async () => {
     const g = fakeGraph(ok([allDay('a', '가', '2027-03-02')]));
     await readSchoolCalendar(g, S, '2027-03-01', '2027-03-07', { now });
-    await readSchoolCalendar(g, S, '2027-03-01', '2027-03-07', { now: now + 59 * 60000 });
+    await readSchoolCalendar(g, S, '2027-03-01', '2027-03-07', { now: now + 14 * 60000 });
     expect(g.calls).toHaveLength(1);
   });
-  it('16 1시간이 지나면 다시 읽는다', async () => {
+  it('16 15분이 지나면 다시 읽는다', async () => {
     const g = fakeGraph(ok([]));
     await readSchoolCalendar(g, S, '2027-03-01', '2027-03-07', { now });
     await readSchoolCalendar(g, S, '2027-03-01', '2027-03-07', { now: now + 61 * 60000 });
@@ -202,9 +202,9 @@ describe('학사력 바로 읽기: 보관(캐시)', () => {
 });
 
 describe('학사력 바로 읽기: 실패', () => {
-  it('26 권한 없음(403)은 세션 동안 다시 묻지 않는다', async () => {
+  it('26 권한·공유 없음(403)은 잠시 다시 묻지 않는다', async () => {
     const g = fakeGraph(() => new GraphError(403, 'denied', 'ErrorAccessDenied'));
-    await expect(readSchoolCalendar(g, S, '2027-03-01', '2027-03-07')).rejects.toThrow(/바로 읽지 못했습니다/);
+    await expect(readSchoolCalendar(g, S, '2027-03-01', '2027-03-07')).rejects.toThrow(/공유하지 않았습니다/);
     await expect(readSchoolCalendar(g, S, '2027-03-08', '2027-03-14')).rejects.toThrow();
     expect(g.calls).toHaveLength(1);
   });
@@ -252,11 +252,12 @@ describe('학사력 바로 읽기: 실패', () => {
     await expect(readSchoolCalendar(g, S, '2027-03-01', '2027-03-07')).resolves.toEqual([]);
   });
   it('33 다시 묻지 않을 실패 구분', () => {
-    expect(permanentCalFail(new GraphError(401, 'x'))).toBe(true);
+    expect(permanentCalFail(new GraphError(401, 'x'))).toBe(false);
     expect(permanentCalFail(new GraphError(403, 'x'))).toBe(true);
     expect(permanentCalFail(new GraphError(404, 'x'))).toBe(true);
-    expect(permanentCalFail(new Error('interaction_required'))).toBe(true);
-    expect(permanentCalFail(new Error('login_required'))).toBe(true);
+    expect(permanentCalFail(new Error('interaction_required'))).toBe(false);
+    expect(permanentCalFail(new Error('login_required'))).toBe(false);
+    expect(permanentCalFail(new Error('AADSTS65001 consent'))).toBe(true);
     expect(permanentCalFail(new GraphError(500, 'x'))).toBe(false);
     expect(permanentCalFail(new GraphError(429, 'x'))).toBe(false);
     expect(permanentCalFail(new Error('Failed to fetch'))).toBe(false);
@@ -299,12 +300,15 @@ describe('학사력 바로 읽기: 이번 주 학사일정 합치기', () => {
     expect(r.ev['2027-03-02'].name).toBe('입학식');
     expect(fetched).toHaveLength(0);
     expect(r.warn).toEqual([]);
+    expect(r.directFailed).toBe(false);
   });
   it('37 바로 읽기가 안 되면 ICS 주소로', async () => {
     setDirectCalendar('k', reader(new Error('권한 없음')));
     const r = await loadCalendarEvents(undefined, ICS, '2027-03-01', '2027-03-07');
     expect(r.ev['2027-03-02'].name).toBe('ICS 일정');
     expect(r.warn).toEqual([]);
+    // 예비로 대신했어도 아침 채팅은 이미 적은 글을 덮어쓰지 않게 알린다
+    expect(r.directFailed).toBe(true);
   });
   it('38 바로 읽기·ICS가 안 되면 학사력.json으로', async () => {
     setDirectCalendar('k', reader(new Error('권한 없음')));
@@ -317,7 +321,8 @@ describe('학사력 바로 읽기: 이번 주 학사일정 합치기', () => {
   it('39 바로 읽기가 안 되고 예비도 없으면 까닭을 알린다', async () => {
     setDirectCalendar('k', reader(new Error('학사력 계정 일정을 바로 읽지 못했습니다. 권한')));
     const r = await loadCalendarEvents(undefined, undefined, '2027-03-01', '2027-03-07');
-    expect(r.warn[0]).toMatch(/바로 읽지 못했습니다/);
+    expect(r.warn[0]).toBe(DIRECT_FAIL_MSG);
+    expect(r.directFailed).toBe(true);
   });
   it('40 바로 읽기 없이 예전처럼 ICS', async () => {
     const r = await loadCalendarEvents(undefined, ICS, '2027-03-01', '2027-03-07');
@@ -399,6 +404,76 @@ describe('학사력 바로 읽기: 견주기 읽기(넣기용)와 함께', () =>
   });
   it('52 오류 문구는 한국어로', async () => {
     const g = fakeGraph(() => new GraphError(400, 'Bad request'));
-    await expect(readSchoolCalendar(g, S, '2027-03-01', '2027-03-07')).rejects.toThrow(/바로 읽지 못했습니다.*처리하지 못했습니다/);
+    await expect(readSchoolCalendar(g, S, '2027-03-01', '2027-03-07')).rejects.toThrow(/처리하지 못했습니다/);
   });
 });
+
+describe('학사력 바로 읽기: 1차 검토 뒤 더한 상황', () => {
+  const now = Date.parse('2027-03-02T09:00:00+09:00');
+  beforeEach(() => {
+    window.localStorage.clear();
+    resetDirectBlock();
+    setDirectCalendar('', undefined);
+    setAppEnv('production');
+  });
+  it('53 여러 화면이 동시에 같은 기간을 부르면 Graph는 한 번', async () => {
+    const g = fakeGraph(ok([allDay('a', '가', '2027-03-02')]));
+    const r = await Promise.all([1, 2, 3].map(() => readSchoolCalendar(g, S, '2027-03-01', '2027-03-07')));
+    expect(g.calls).toHaveLength(1);
+    expect(r[2]).toEqual(r[0]);
+  });
+  it('54 동시 읽기가 실패하면 다음에는 다시 읽는다(실패를 붙잡아 두지 않음)', async () => {
+    let n = 0;
+    const g = fakeGraph(() => (++n === 1 ? new GraphError(503, 'x') : { value: [] }));
+    const r = await Promise.allSettled([1, 2].map(() => readSchoolCalendar(g, S, '2027-03-01', '2027-03-07')));
+    expect(r.every((x) => x.status === 'rejected')).toBe(true);
+    await expect(readSchoolCalendar(g, S, '2027-03-01', '2027-03-07')).resolves.toEqual([]);
+  });
+  it('55 권한 실패 기억은 15분 뒤 풀린다(공유를 새로 받은 경우)', async () => {
+    let fail = true;
+    const g = fakeGraph(() => (fail ? new GraphError(403, 'x') : { value: [] }));
+    await expect(readSchoolCalendar(g, S, '2027-03-01', '2027-03-07', { now })).rejects.toThrow();
+    fail = false;
+    await expect(readSchoolCalendar(g, S, '2027-03-01', '2027-03-07', { now: now + 5 * 60000 })).rejects.toThrow();
+    await expect(readSchoolCalendar(g, S, '2027-03-01', '2027-03-07', { now: now + 16 * 60000 })).resolves.toEqual([]);
+  });
+  it('56 토큰 만료 직후 401은 다음에 바로 다시 읽는다', async () => {
+    let n = 0;
+    const g = fakeGraph(() => (++n === 1 ? new GraphError(401, 'x') : { value: [] }));
+    await expect(readSchoolCalendar(g, S, '2027-03-01', '2027-03-07')).rejects.toThrow();
+    await expect(readSchoolCalendar(g, S, '2027-03-01', '2027-03-07')).resolves.toEqual([]);
+  });
+  it('57 로그인 만료(silent 실패)는 붙잡아 두지 않고 쉬운 문구', async () => {
+    let n = 0;
+    const g = fakeGraph(() => (++n === 1 ? new Error('InteractionRequiredAuthError: login_required') : { value: [] }));
+    await expect(readSchoolCalendar(g, S, '2027-03-01', '2027-03-07')).rejects.toThrow(/다시 열어/);
+    await expect(readSchoolCalendar(g, S, '2027-03-01', '2027-03-07')).resolves.toEqual([]);
+  });
+  it('58 같은 기기의 다른 선생님에게는 보관분을 주지 않는다', async () => {
+    const g = fakeGraph(ok([]));
+    await readSchoolCalendar(g, S, '2027-03-01', '2027-03-07', { user: 'a@school.kr' });
+    await readSchoolCalendar(g, S, '2027-03-01', '2027-03-07', { user: 'B@school.kr' });
+    await readSchoolCalendar(g, S, '2027-03-01', '2027-03-07', { user: 'b@school.kr' });
+    expect(g.calls).toHaveLength(2);
+  });
+  it('59 지난 보관분은 새로 쓸 때 지운다', async () => {
+    const g = fakeGraph(ok([]));
+    await readSchoolCalendar(g, S, '2027-03-01', '2027-03-07', { now });
+    await readSchoolCalendar(g, S, '2027-03-08', '2027-03-14', { now: now + 20 * 60000 });
+    const keys = Object.keys(window.localStorage).filter((k) => k.indexOf(DIRECT_CACHE_PREFIX) === 0);
+    expect(keys).toHaveLength(1);
+    expect(keys[0]).toMatch(/2027-03-08/);
+  });
+  it('60 바로 읽기 확인(fresh)이 되면 다른 기간 보관분도 새로 받는다', async () => {
+    let name = '옛 이름';
+    const g = fakeGraph(() => ({ value: [allDay('a', name, '2027-03-02')] }));
+    await readSchoolCalendar(g, S, '2027-03-01', '2027-03-07');
+    name = '새 이름';
+    await readSchoolCalendar(g, S, '2027-03-01', '2027-03-31', { fresh: true });
+    expect((await readSchoolCalendar(g, S, '2027-03-01', '2027-03-07'))[0].name).toBe('새 이름');
+  });
+  it('61 선생님 화면 문구에는 관리자용 설정 안내(Entra)가 없다', () => {
+    expect(DIRECT_FAIL_MSG).not.toMatch(/Entra|Calendars|Graph/);
+  });
+});
+

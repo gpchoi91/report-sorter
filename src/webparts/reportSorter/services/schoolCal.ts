@@ -177,6 +177,9 @@ export async function checkSchoolCal(url: string): Promise<string> {
 export type DirectCalReader = (from: string, to: string) => Promise<ICalEvent[]>;
 let direct: { key: string; read: DirectCalReader } | undefined;
 
+/** 선생님 화면용 짧은 문구(자세한 이유는 관리 › 파일·연결 › 바로 읽기 확인) */
+export const DIRECT_FAIL_MSG = '학교 학사력(학사력 계정 일정)을 읽지 못했습니다. 학사력 공유를 받았는지 관리자에게 확인해 주세요.';
+
 export function setDirectCalendar(key: string, read: DirectCalReader | undefined): void {
   direct = key && read ? { key, read } : undefined;
 }
@@ -193,8 +196,10 @@ export async function loadCalendarEvents(
   to: string,
   /** 설정 폴더에 저장한 학사력(관리자가 ICS 파일을 올렸을 때) */
   stored?: () => Promise<ICalEvent[] | undefined>
-): Promise<{ ev: { [date: string]: INeisEvent }; warn: string[] }> {
+): Promise<{ ev: { [date: string]: INeisEvent }; warn: string[]; directFailed?: boolean }> {
   const warn: string[] = [];
+  /** 학사력 계정 바로 읽기가 실패했으면(예비로 대신했어도) true: 아침 채팅은 이미 적은 글을 덮어쓰지 않는다 */
+  let directFailed = false;
   const ev: { [date: string]: INeisEvent } = {};
   // 학사력 일정 넣기(1.75.0)로 NEIS 일정이 학사력에도 들어가므로, 같은 날 같은 일정은(띄어쓰기·학년 꼬리 달라도) 한 번만
   const add = (date: string, name: string, off: boolean): void => {
@@ -234,7 +239,10 @@ export async function loadCalendarEvents(
       d
         .read(from, to)
         .then(put)
-        .catch((e) => legacy((e as Error).message))
+        .catch(() => {
+          directFailed = true;
+          return legacy(DIRECT_FAIL_MSG);
+        })
     );
   else jobs.push(legacy());
   let neisEv: { [date: string]: INeisEvent } | undefined;
@@ -250,7 +258,7 @@ export async function loadCalendarEvents(
     );
   await Promise.all(jobs);
   if (neisEv) Object.keys(neisEv).forEach((d) => add(d, neisEv![d].name, neisEv![d].off));
-  return { ev, warn };
+  return { ev, warn, directFailed };
 }
 
 const GRADE_TAIL = /\s*\(\s*\d(\s*[·,]\s*\d)*\s*학년\s*\)\s*$/;
