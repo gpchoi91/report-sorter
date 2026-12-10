@@ -42,7 +42,6 @@ import {
 } from './myClass';
 import {
   importDetails,
-  unrestrictDetails,
   makeDetailWriter,
   mergePrevious,
   readDetail,
@@ -1183,11 +1182,11 @@ describe('importDetails: 순서·실패 오류 상황(1.70.0 권한 없이)', ()
     expect(r.results[0].ok).toBe(false);
     expect(f.uploads).toEqual([]);
   });
-  it('예전 파일 읽기가 403(예전에 막아 둔 파일) → 건너뛰고 "권한 풀기" 안내', async () => {
+  it('예전 파일 읽기가 403(예전에 막아 둔 파일) → 건너뛰고 폴더 권한 확인 안내', async () => {
     const f = fakeGraph({ childAtErr: { '학생 상세 2-1.xlsx': new GraphError(403, 'denied') } });
     const r = await imp(f, [cls21()]);
     expect(r.results[0].ok).toBe(false);
-    expect(r.results[0].error).toContain('권한 풀기');
+    expect(r.results[0].error).toContain('폴더의 권한을 확인');
     expect(f.uploads).toEqual([]);
   });
   it('예전 파일 내려받기가 401 → denied로 보고 건너뜀', async () => {
@@ -1237,28 +1236,6 @@ describe('importDetails: 순서·실패 오류 상황(1.70.0 권한 없이)', ()
     const r = await imp(f, []);
     expect(r.results).toEqual([]);
     expect(f.uploads).toEqual([]);
-  });
-});
-
-describe('unrestrictDetails(예전 반별 권한 풀기)', () => {
-  it('폴더가 없으면 아무것도 안 함', async () => {
-    const f = fakeGraph({ noFolder: true });
-    expect(await unrestrictDetails(f.g, loc, 2026)).toEqual({ reset: 0, folder: false });
-  });
-  it('고유 권한인 폴더·파일만 resetroleinheritance', async () => {
-    const f = fakeGraph();
-    await seedDetail(f, 2, 1, [D('20101', '홍길동')]);
-    await seedDetail(f, 2, 2, [D('20201', '이서연')]);
-    f.unique.FOLDER = true;
-    f.unique['file-2-1'] = true;
-    const r = await unrestrictDetails(f.g, loc, 2026);
-    expect(r).toEqual({ reset: 2, folder: true });
-    expect(f.ev.filter((e) => /resetroleinheritance/.test(e))).toHaveLength(2);
-  });
-  it('막힌 것이 없으면 0', async () => {
-    const f = fakeGraph();
-    await seedDetail(f, 2, 1, [D('20101', '홍길동')]);
-    expect((await unrestrictDetails(f.g, loc, 2026)).reset).toBe(0);
   });
 });
 

@@ -323,15 +323,6 @@ export const YEAR_STEPS: IYearStep[] = [
     perms: '누르는 사람이 전역 관리자 또는 권한 있는 역할 관리자여야 합니다(매번). 처음 한 번 AdministrativeUnit.ReadWrite.All·RoleManagement.ReadWrite.Directory 동의. 담임이 쓰는 User-PasswordProfile.ReadWrite.All은 전역 관리자가 조직을 대신해 미리 동의합니다.',
     cautions: ['맞추기 전까지는 지난 담임에게 옛 반 학생 권한이 남아 있습니다. 명단을 바꾼 날 꼭 합니다.', '학기 중에 담임이 바뀌거나 전입생이 오면 다시 눌러 맞춥니다.', '명단의 학생 계정은 로그인 주소(UPN)여야 합니다. 학생 계정 주소를 바꿨다면 학생 명단도 새 주소로 올린 뒤 맞춥니다.']
   },
-  {
-    id: 'oldDetailPerms',
-    group: 'roster',
-    title: '예전 반별 권한 풀기(1.69 이전 자료)',
-    what: '1.69 버전 때 올린 학생 상세 정보에 반별 권한이 걸려 있으면 ‘🔓 예전 반별 권한 풀기’로 풉니다. 해당 자료가 없으면 ‘해당 없음’으로 표시합니다.',
-    where: '⚙️ 관리 › 새 학년도·학생 자료 › 학기 중 다시 올리기',
-    go: { tab: 'newYear', part: 'myclass' },
-    optional: true
-  },
 
   // ------------------------------------------------------------ 일정·알림
   {
@@ -546,7 +537,7 @@ export const EXTRA_SCOPES: { scope: string; why: string }[] = [
   { scope: 'AdministrativeUnit.ReadWrite.All', why: '담임 비밀번호 권한 맞추기 — 반별 관리 단위(관리자)' },
   { scope: 'RoleManagement.ReadWrite.Directory', why: '담임 비밀번호 권한 맞추기 — 담임에게 반 범위 역할 주기(관리자)' },
   { scope: 'User-PasswordProfile.ReadWrite.All', why: '우리 반 › 계정 비밀번호(담임), 학생 계정 대표 비밀번호 초기화(관리자)' },
-  { scope: 'AllSites.FullControl', why: 'SharePoint 파일 권한 바꾸기(예전 반별 권한 풀기 등, SharePoint 위임 권한·관리자 동의)' },
+  { scope: 'AllSites.FullControl', why: 'SharePoint 파일 권한 바꾸기(시험 감독 채널 파일 보기 권한 등, SharePoint 위임 권한·관리자 동의)' },
   { scope: 'Sites.Read.All', why: '✨ Copilot 단추(Copilot 라이선스 있는 선생님, 아래 6개·Chat.Read와 함께)' },
   { scope: 'Mail.Read', why: '✨ Copilot 단추' },
   { scope: 'People.Read.All', why: '✨ Copilot 단추' },

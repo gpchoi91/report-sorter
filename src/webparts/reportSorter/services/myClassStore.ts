@@ -155,32 +155,6 @@ export async function saveClubs(graph: Graph, loc: IStoreLocation, year: number,
   return writeAt(graph, loc, clubPath(year), buf);
 }
 
-// ---------------------------------------------------------------- 예전 반별 권한 풀기(1.70.0)
-
-/**
- * 1.65~1.69는 학생 정보 폴더를 관리자만 보게 막고 반 파일마다 담임께만 권한을 줬다.
- * 1.70.0 사용자 결정: 교직원끼리는 봐도 되니 막지 않는다. 예전에 막아 둔 폴더·파일은 이 함수로 위 폴더 권한을 다시 따르게 한다.
- * 막혀 있던 것이 없으면 아무것도 바꾸지 않는다. 풀어 준 폴더·파일 수를 돌려준다.
- */
-export async function unrestrictDetails(graph: Graph, loc: IStoreLocation, year: number): Promise<{ reset: number; folder: boolean }> {
-  const folder = await itemAt(graph, loc, `${MYCLASS_DIR}/${yearDir(year)}/${DETAIL_DIR}`);
-  if (!folder) return { reset: 0, folder: false };
-  let reset = 0;
-  const one = async (itemId: string): Promise<void> => {
-    const it = await graph.call<{ sharepointIds?: { listId?: string; listItemId?: string; siteUrl?: string } }>('GET', `/drives/${loc.driveId}/items/${itemId}?$select=sharepointIds`);
-    const sp = it.sharepointIds || {};
-    if (!sp.siteUrl || !sp.listId || !sp.listItemId) throw new Error('SharePoint 파일 정보를 아직 받지 못했습니다. 잠시 뒤 다시 해 주세요.');
-    const item = `web/lists(guid'${sp.listId}')/items(${sp.listItemId})`;
-    const cur = await graph.sp<{ HasUniqueRoleAssignments: boolean }>(sp.siteUrl, 'GET', `${item}?$select=HasUniqueRoleAssignments`);
-    if (!cur.HasUniqueRoleAssignments) return;
-    await graph.sp(sp.siteUrl, 'POST', `${item}/resetroleinheritance`);
-    reset++;
-  };
-  for (const f of await graph.listChildren(loc.driveId, folder.id)) if (!f.folder) await one(f.id);
-  await one(folder.id);
-  return { reset, folder: true };
-}
-
 /** 학생 정보 폴더(없으면 만듦) */
 export async function detailFolder(graph: Graph, loc: IStoreLocation, year: number): Promise<IDriveItem> {
   const rel = `${MYCLASS_DIR}/${yearDir(year)}/${DETAIL_DIR}`;
@@ -265,7 +239,7 @@ export async function importDetails(o: {
       continue;
     }
     if (prev.state === 'denied') {
-      out.push({ grade: c.grade, cls: c.cls, count: c.list.length, ok: false, error: "예전 파일을 열 권한이 없어 건너뛰었습니다. '예전 반별 권한 풀기'를 먼저 눌러 주세요." });
+      out.push({ grade: c.grade, cls: c.cls, count: c.list.length, ok: false, error: "예전 파일을 열 권한이 없어 건너뛰었습니다. 앱 설정 폴더 › 우리 반 › 학생 정보 폴더의 권한을 확인해 주세요." });
       continue;
     }
     const m = mergePrevious(c.list, prev.state === 'ok' ? prev : undefined);
@@ -345,7 +319,7 @@ export async function mergeDetails(o: {
       continue;
     }
     if (prev.state === 'denied') {
-      out.push({ grade: g.grade, cls: g.cls, ok: false, error: "지금 반 파일을 열 권한이 없어 건너뛰었습니다. '예전 반별 권한 풀기'를 먼저 눌러 주세요.", changes: [] });
+      out.push({ grade: g.grade, cls: g.cls, ok: false, error: "지금 반 파일을 열 권한이 없어 건너뛰었습니다. 앱 설정 폴더 › 우리 반 › 학생 정보 폴더의 권한을 확인해 주세요.", changes: [] });
       continue;
     }
     if (prev.state === 'ok' && prev.unread) {
