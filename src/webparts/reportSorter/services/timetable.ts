@@ -105,7 +105,7 @@ function findHeader(rows: Cell[][], groups: string[][], maxScan: number = 30): n
 }
 
 /** 시트 맨 위 '학년도 2026', '학기 2' 같은 칸을 찾는다('2026학년도 2학기' 한 칸도) */
-function findLabelValue(rows: Cell[][], label: string, maxScan: number = 20): number | undefined {
+export function findLabelValue(rows: Cell[][], label: string, maxScan: number = 20): number | undefined {
   const n = Math.min(rows.length, maxScan);
   for (let r = 0; r < n; r++) {
     const row = rows[r] || [];

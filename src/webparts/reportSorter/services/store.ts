@@ -56,6 +56,12 @@ export interface IUserData {
   todayHidden?: string[];
   /** 처음 화면에서 내가 닫아 둔 기능 타일 */
   myHiddenTiles?: string[];
+  /** 처음 화면 타일 크기: small = 이름만, large = 설명까지(고른 적 없으면 휴대폰 이름만·PC 설명까지) */
+  tileSize?: 'small' | 'large';
+  /** 휴대폰(좁은 화면)에서의 타일 크기(PC와 따로) */
+  tileSizePhone?: 'small' | 'large';
+  /** 내가 끌어서 정한 처음 화면 타일 순서(관리자 순서 위에 얹음, 없는 기능은 관리자 순서대로 뒤에) */
+  myTileOrder?: string[];
   /** 1:1 대화에서 저장한 메시지(최근 것이 앞) */
   savedMsgs?: ISavedMsg[];
 }
@@ -67,6 +73,7 @@ let saver: ((d: IUserData, quick?: boolean) => Promise<void>) | undefined;
 let timer: ReturnType<typeof setTimeout> | undefined;
 /** 저장이 겹치지 않게 차례로 */
 let saving: Promise<void> = Promise.resolve();
+let saveFailed = false;
 
 export const userFileName = (account: string): string => `사용자 설정/${account.toLowerCase().replace(/[\\/:*?"<>|#%]/g, '_')}.json`;
 
@@ -115,6 +122,9 @@ export async function readText(graph: Graph, loc: IStoreLocation, rel: string): 
 /** 앱을 열 때 한 번: 폴더의 내 설정 파일을 읽어 둔다(없으면 빈 설정). 읽기가 실패하면 저장하지 않는다(덮어쓰기 방지) */
 export async function initUserData(graph: Graph, loc: IStoreLocation, account: string): Promise<void> {
   const rel = userFileName(account);
+  // 다시 불러오기 직전에 바꾼 것(0.8초 저장 대기 중)이 새로 읽은 내용에 덮여 사라지지 않게 먼저 보낸다
+  if (timer) flush();
+  await saving;
   try {
     cache = (await readJson<IUserData>(graph, loc, rel)) || {};
     base = cache;
@@ -140,6 +150,16 @@ export async function flushUserData(): Promise<void> {
   await saving;
 }
 
+/** 개인 설정을 파일에 저장할 수 있는지(못 읽었거나 저장을 멈췄으면 false: 이 창에서만 유지) */
+export function userCanSave(): boolean {
+  return !!saver;
+}
+
+/** 마지막 저장이 실패했는지(권한·네트워크 등). 다음 저장이 되면 다시 false */
+export function userSaveFailed(): boolean {
+  return saveFailed;
+}
+
 /** 설정 위치가 확실하지 않을 때: 이번에는 개인 설정을 저장하지 않는다(화면에서 바꾼 것은 이 창에서만 유지) */
 export function stopUserSave(): void {
   saver = undefined;
@@ -155,7 +175,14 @@ function save(quick?: boolean): void {
   const s = saver;
   if (!s) return;
   const snapshot = cache;
-  saving = saving.then(() => s(snapshot, quick)).catch(() => undefined);
+  saving = saving
+    .then(() => s(snapshot, quick))
+    .then(() => {
+      saveFailed = false;
+    })
+    .catch(() => {
+      saveFailed = true;
+    });
 }
 
 function flush(): void {

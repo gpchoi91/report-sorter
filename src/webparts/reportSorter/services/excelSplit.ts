@@ -121,6 +121,8 @@ export async function keepSheets(data: ArrayBuffer, keep: (sheetName: string) =>
   if (!removed) return data;
   // 이름 정의·계산 순서는 지운 시트를 가리킬 수 있어 뺀다(앱은 쓰지 않음)
   wb = wb.replace(/<definedNames>[\s\S]*?<\/definedNames>/, '');
+  // 남은 시트 수보다 큰 '열려 있던 탭' 번호가 남으면 엑셀이 복구 창을 띄우므로 첫 시트로
+  wb = wb.replace(/(<workbookView\b[^>]*?)\s(activeTab|firstSheet)="\d+"/g, '$1').replace(/(<workbookView\b[^>]*?)\s(activeTab|firstSheet)="\d+"/g, '$1');
   if (zip.file('xl/calcChain.xml')) {
     zip.remove('xl/calcChain.xml');
     rels = rels.replace(/<Relationship\b[^>]*Target="[^"]*calcChain\.xml"[^>]*\/>/, '');

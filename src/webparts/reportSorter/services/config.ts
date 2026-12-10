@@ -11,6 +11,7 @@ import { INeisSettings } from './neis';
 import { ISchoolCalSettings } from './schoolCal';
 import { envName, isTestEnv } from './env';
 import type { ITrainingSettings } from './training';
+import type { INyHistory } from './newYearApply';
 
 export interface IAppConfig {
   /** 보고서를 저장할 사이트 */
@@ -165,6 +166,8 @@ export interface IAppSettings {
   requestAutoApprove?: { [group: string]: boolean };
   /** 관리자가 고친 설명(처음 화면 타일·기능 안 안내 상자). 기본값과 다른 것만 */
   texts?: ITexts;
+  /** 새 학년도 바꾸기 기록(최근 10개, 보관본 위치 포함 → 되돌리기) */
+  newYear?: { history?: INyHistory[] };
   updatedBy?: string;
   updatedAt?: string;
 }
@@ -553,7 +556,8 @@ export const DEFAULT_FEATURE: { [key: string]: IFeatureState } = {
   circular: { mode: 'admin', hide: true },
   rooms: { mode: 'admin', hide: true },
   survey: { mode: 'admin', hide: true },
-  training: { mode: 'admin', hide: true }
+  training: { mode: 'admin', hide: true },
+  myclass: { mode: 'admin', hide: true }
 };
 
 /** 관리자가 정한 순서대로(정하지 않은 기능은 기본 순서로 뒤에) */
