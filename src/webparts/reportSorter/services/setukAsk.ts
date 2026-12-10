@@ -83,6 +83,15 @@ export function askClass(id: string): { grade: number; cls: number; studentId: s
   return { grade, cls, studentId: sid };
 }
 
+/** 번호 날짜의 학년도(3월~다음 해 2월). 모르면 NaN */
+export function askYear(id: string): number {
+  const m = ID_RE.exec(id);
+  if (!m) return NaN;
+  const y = +m[1].slice(0, 4);
+  const mo = +m[1].slice(4, 6);
+  return mo >= 3 ? y : y - 1;
+}
+
 /** 파일 이름 → 무슨 파일인지. 모르는 이름이면 undefined */
 export function parseAskName(name: string): { id: string; kind: 'main' | 'recv' | 'done'; email?: string } | undefined {
   if (!/\.json$/i.test(name)) return undefined;
@@ -161,6 +170,9 @@ export function buildAsks(o: {
       else to.push({ name: t.name, email, subjects });
     }
     if (!to.length) continue;
+    // 학번이 이 반 모양(학년+반 두 자리+번호)이 아니면 번호로 반을 알 수 없어 기록하지 않는다
+    const c = askClass(askId(o.at, s.id, 'xxxx'));
+    if (!c || c.grade !== o.grade || c.cls !== o.cls) continue;
     let id = askId(o.at, s.id, o.rand ? o.rand() : undefined);
     for (let k = 0; used[id] && k < 20; k++) id = askId(o.at, s.id, o.rand ? o.rand() : undefined);
     if (used[id]) continue;
@@ -183,7 +195,8 @@ export function mergeAsk(old: ISetukAsk, more: ISetukAsk): { ask: ISetukAsk; add
       add.push(n);
     }
   }
-  return { ask: { ...old, to }, add };
+  // 마감일·나가는 날은 새로 보낸 내용으로
+  return { ask: { ...old, to, due: more.due || old.due, date: more.date || old.date }, add };
 }
 
 /** 부탁 한 건의 쓴 분·안 쓴 분 */
@@ -259,12 +272,15 @@ export class SetukAskStore {
     return { saved, failed };
   }
 
-  /** 다시 보내기로 받는 분이 늘었을 때: 전체 파일을 새 목록으로 쓰고 새 분 파일만 더한다 */
-  public async extend(a: ISetukAsk, add: IAskTeacher[]): Promise<{ failed: string[] }> {
+  /**
+   * 같은 학생 부탁을 다시 보냈을 때: 전체 파일을 새 내용(받는 분·과목·마감)으로 쓰고 받는 분 파일을 모두 다시 쓴다
+   * (지난번에 못 쓴 받는 분 파일도 이때 채워진다).
+   */
+  public async extend(a: ISetukAsk): Promise<{ failed: string[] }> {
     if (!(await this.item(`${ASK_DIR}/${a.id}.json`))) throw goneAskError();
     await writeJson(this.graph, this.loc, `${ASK_DIR}/${a.id}.json`, a);
     const failed: string[] = [];
-    await pool(add, 4, async (t) => {
+    await pool(a.to, 4, async (t) => {
       const mine: IMyAsk = { id: a.id, grade: a.grade, cls: a.cls, student: a.student, kind: a.kind, date: a.date, due: a.due, from: a.from, subjects: t.subjects };
       try {
         await writeJson(this.graph, this.loc, `${ASK_DIR}/${recvFile(a.id, t.email)}`, mine);
@@ -276,14 +292,17 @@ export class SetukAskStore {
   }
 
   /** 나에게 온 부탁(작성 표시 여부 포함). 읽다가 깨진 파일은 failed로 센다 */
-  public async mine(email: string): Promise<{ items: IMyAsk[]; failed: number }> {
-    const me = safeName(lower(email));
-    if (!me) return { items: [], failed: 0 };
+  public async mine(emails: string | string[], year?: number): Promise<{ items: IMyAsk[]; failed: number }> {
+    // 메일(mail)과 로그인 주소(UPN)가 다른 분도 있어 둘 다로 찾는다
+    const mes = (Array.isArray(emails) ? emails : [emails]).map((e) => safeName(lower(e))).filter((e, i, a) => !!e && a.indexOf(e) === i);
+    if (!mes.length) return { items: [], failed: 0 };
     const all = await this.files();
-    const ids = Object.keys(all).filter((id) => !!all[id].recv[me] && !!all[id].main);
+    const who = (id: string): string | undefined => mes.find((e) => !!all[id].recv[e]);
+    const ids = Object.keys(all).filter((id) => !!who(id) && !!all[id].main && (year === undefined || askYear(id) === year));
     let failed = 0;
     const got = await pool(ids, 6, async (id) => {
       const g = all[id];
+      const me = who(id)!;
       const a = await this.read<IMyAsk>(g.recv[me]).catch(() => undefined);
       if (!validMine(a, id)) {
         failed++;
@@ -296,11 +315,12 @@ export class SetukAskStore {
   }
 
   /** 우리 반 부탁 현황(최근 것부터) */
-  public async ofClass(grade: number, cls: number): Promise<{ items: IAskState[]; failed: number }> {
+  public async ofClass(grade: number, cls: number, year?: number): Promise<{ items: IAskState[]; failed: number }> {
     const all = await this.files();
     const ids = Object.keys(all).filter((id) => {
       const c = askClass(id);
-      return !!c && c.grade === grade && c.cls === cls && !!all[id].main;
+      // 학년도가 바뀌면 같은 '2-1'이라도 다른 반이라 그 학년도 부탁만
+      return !!c && c.grade === grade && c.cls === cls && !!all[id].main && (year === undefined || askYear(id) === year);
     });
     let failed = 0;
     const got = await pool(ids, 6, async (id) => {
@@ -318,11 +338,13 @@ export class SetukAskStore {
   }
 
   /** ✅ 작성했어요. 부탁이 지워졌거나 받은 분이 아니면 오류. 이미 눌렀으면 그대로 */
-  public async markDone(id: string, me: { name: string; email: string }): Promise<string> {
-    const em = lower(me.email);
-    if (!em) throw new Error('계정 메일을 몰라 표시할 수 없습니다.');
+  public async markDone(id: string, me: { name: string; email: string; alt?: string }): Promise<string> {
+    const cands = [me.email, me.alt || ''].map(lower).filter((e, i, a) => !!e && a.indexOf(e) === i);
+    if (!cands.length) throw new Error('계정 메일을 몰라 표시할 수 없습니다.');
     if (!(await this.item(`${ASK_DIR}/${id}.json`))) throw goneAskError();
-    if (!(await this.item(`${ASK_DIR}/${recvFile(id, em)}`))) throw new Error('이 세특 부탁을 받은 분이 아니라 표시할 수 없습니다.');
+    let em = '';
+    for (const c of cands) if (!em && (await this.item(`${ASK_DIR}/${recvFile(id, c)}`))) em = c;
+    if (!em) throw new Error('이 세특 부탁을 받은 분이 아니라 표시할 수 없습니다.');
     const have = await this.item(`${ASK_DIR}/${doneFile(id, em)}`);
     if (have) return have.lastModifiedDateTime || '';
     const at = new Date().toISOString();
@@ -331,9 +353,11 @@ export class SetukAskStore {
   }
 
   /** 작성 표시 되돌리기 */
-  public async undoDone(id: string, me: { email: string }): Promise<void> {
-    const it = await this.item(`${ASK_DIR}/${doneFile(id, lower(me.email))}`);
-    if (it) await this.graph.call('DELETE', `/drives/${this.loc.driveId}/items/${it.id}`);
+  public async undoDone(id: string, me: { email: string; alt?: string }): Promise<void> {
+    for (const e of [me.email, me.alt || ''].map(lower).filter((x) => !!x)) {
+      const it = await this.item(`${ASK_DIR}/${doneFile(id, e)}`);
+      if (it) await this.graph.call('DELETE', `/drives/${this.loc.driveId}/items/${it.id}`);
+    }
   }
 
   /** 부탁 지우기(담임·관리자): 그 번호 파일 모두. 지운 개수 */
@@ -341,7 +365,7 @@ export class SetukAskStore {
     const g = (await this.files())[id];
     if (!g) return 0;
     const list = [g.main, ...Object.keys(g.recv).map((k) => g.recv[k]), ...Object.keys(g.done).map((k) => g.done[k])].filter((x): x is IDriveItem => !!x);
-    // 받는 분 파일부터 지우고 전체 파일은 마지막에(중간에 멈춰도 '받은 분' 화면에 남은 부탁은 지워진 것으로 보임)
+    // 받는 분 파일부터 지우고 전체 파일은 마지막에: 중간에 멈추면 전체 파일이 남아 현황 탭에서 다시 지울 수 있다
     const main = g.main;
     await pool(
       list.filter((x) => x !== main),

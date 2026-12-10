@@ -7,6 +7,7 @@ import {
   SetukAskStore,
   askClass,
   askId,
+  askYear,
   askProgress,
   buildAsks,
   doneFile,
@@ -451,14 +452,14 @@ describe('SetukAskStore: ✅ 작성했어요·되돌리기·지우기·받는 �
   it('받는 분 더하기: 새 분 파일만 쓰고 전체 파일 갱신', async () => {
     const f = fake();
     await f.store.create([A({ to: [A().to[0]] })]);
-    const r = await f.store.extend(A(), [A().to[1]]);
+    const r = await f.store.extend(A());
     expect(r.failed).toEqual([]);
     expect((await f.store.mine('math@s.kr')).items).toHaveLength(1);
     expect((await f.store.ofClass(2, 1)).items[0].ask.to).toHaveLength(2);
   });
   it('받는 분 더하기: 그사이 지워진 부탁이면 다시 만들지 않음', async () => {
     const f = fake();
-    await expect(f.store.extend(A(), [A().to[1]])).rejects.toThrow('지웠습니다');
+    await expect(f.store.extend(A())).rejects.toThrow('지웠습니다');
     expect(f.names()).toEqual([]);
   });
 });
@@ -497,5 +498,71 @@ describe('세특 부탁 채팅 글·화면', () => {
   it('우리 반에 세특 부탁 현황 탭', () => {
     expect(read('components/MyClassView.tsx')).toMatch(/tab === 'asks' && <MyClassAsks/);
     expect(read('services/guides.ts')).toMatch(/key: 'asks', name: '세특 부탁 현황'/);
+  });
+});
+
+// ---------------------------------------------------------------- 5. 검토 1회차 보강
+describe('검토 1회차 보강: 학년도·주소 둘·반 확인·다시 보내기', () => {
+  it('번호의 학년도: 3월부터 그해, 1~2월은 앞 해', () => {
+    expect(askYear('20270302-090000-20105-abcd')).toBe(2027);
+    expect(askYear('20270228-090000-20105-abcd')).toBe(2026);
+    expect(askYear('x')).toBeNaN();
+  });
+  it('반 현황·내 부탁은 그 학년도 것만(내년 같은 2-1에 작년 부탁이 안 보임)', async () => {
+    const f = fake();
+    await f.store.create([A({ id: '20260510-090000-20105-aaaa' }), A({ id: '20270310-090000-20105-bbbb' })]);
+    expect((await f.store.ofClass(2, 1, 2027)).items.map((x) => x.ask.id)).toEqual(['20270310-090000-20105-bbbb']);
+    expect((await f.store.mine('kor@s.kr', 2026)).items.map((x) => x.id)).toEqual(['20260510-090000-20105-aaaa']);
+    expect((await f.store.ofClass(2, 1)).items).toHaveLength(2);
+  });
+  it('메일과 로그인 주소가 다른 분: 둘 중 하나로 받은 부탁을 찾음', async () => {
+    const f = fake();
+    await f.store.create([A()]);
+    expect((await f.store.mine(['teacher.kor@mail.kr', 'kor@s.kr'])).items).toHaveLength(1);
+  });
+  it('주소 둘이 같거나 비어도 한 번만', async () => {
+    const f = fake();
+    await f.store.create([A()]);
+    expect((await f.store.mine(['kor@s.kr', 'KOR@s.kr', ''])).items).toHaveLength(1);
+    expect((await f.store.mine(['', ''])).items).toEqual([]);
+  });
+  it('작성했어요: 받은 쪽 주소(alt)로 완료 파일을 만듦', async () => {
+    const f = fake();
+    await f.store.create([A()]);
+    await f.store.markDone(A().id, { name: '국어쌤', email: 'teacher.kor@mail.kr', alt: 'kor@s.kr' });
+    expect(f.names()).toContain(doneFile(A().id, 'kor@s.kr'));
+    await f.store.undoDone(A().id, { email: 'teacher.kor@mail.kr', alt: 'kor@s.kr' });
+    expect(f.names()).not.toContain(doneFile(A().id, 'kor@s.kr'));
+  });
+  it('학번이 이 반 모양이 아니면 기록을 만들지 않음(4자리·다른 반)', () => {
+    const t = [{ name: '국어쌤', email: 'kor@s.kr', items: [{ id: '2105', name: '김', date: '', kind: '전학', periods: [{ subject: '국어' }] }, { id: '20201', name: '이', date: '', kind: '전학', periods: [{ subject: '국어' }] }] }];
+    const r = buildAsks({ at: AT, grade: 2, cls: 1, kind: '전학', due: '2026-12-17', from: KOR, students: [{ id: '2105', name: '김' }, { id: '20201', name: '이' }], targets: t, rand: () => 'abcd' });
+    expect(r).toEqual([]);
+  });
+  it('다시 보내기(extend)는 지난번에 못 쓴 받는 분 파일도 다시 씀', async () => {
+    let fail = true;
+    const f = fake({ failUpload: (rel) => (fail && rel.indexOf('받음 math') >= 0 ? new GraphError(500, 'x') : undefined) });
+    expect((await f.store.create([A()])).failed).toHaveLength(1);
+    fail = false;
+    await f.store.extend(A());
+    expect((await f.store.mine('math@s.kr')).items).toHaveLength(1);
+  });
+  it('다시 보내면 마감일이 새 것으로 바뀌고 받는 분 파일에도 반영', async () => {
+    const f = fake();
+    await f.store.create([A()]);
+    const m = mergeAsk(A(), A({ due: '2026-12-24' }));
+    expect(m.ask.due).toBe('2026-12-24');
+    await f.store.extend(m.ask);
+    expect((await f.store.mine('kor@s.kr')).items[0].due).toBe('2026-12-24');
+  });
+  it('알림 화면은 같은 이름 선생님을 기록에서 빼고, 다시 열어도 같은 학생 부탁을 찾아 이어 씀', () => {
+    const src = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/MyClassNotify.tsx'), 'utf8');
+    expect(src).toMatch(/sentNow\.filter\(\(t\) => !\(t\.shared > 0\)\)/);
+    expect(src).toMatch(/asksRef\.current\[k\] \|\| findOld\(a\)/);
+  });
+  it('처음 화면 칸은 읽기 실패 때 숨기고 두 주소로 찾음', () => {
+    const src = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/SetukAskBox.tsx'), 'utf8');
+    expect(src).toMatch(/if \(err\) return null/);
+    expect(src).toMatch(/\.mine\(\[email, alt\], currentSchoolYear\(\)\)/);
   });
 });

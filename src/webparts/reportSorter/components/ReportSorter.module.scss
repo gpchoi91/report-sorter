@@ -2298,3 +2298,8 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   ul { margin: 0; padding-left: 18px; }
   li + li { margin-top: 8px; }
 }
+.askDoneBtn { display: block; margin-top: 6px; min-height: 40px; }
+.setukAskBox {
+  li { word-break: keep-all; }
+  .linkBtn { min-height: 32px; }
+}

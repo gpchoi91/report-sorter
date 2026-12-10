@@ -13,6 +13,7 @@ import { addDays } from '../services/duty';
 import { RESOLVE_NOTE, resolveTeacher } from '../services/myClassSend';
 import type { IMyClassCtx } from './MyClassView';
 import { SchedNote } from './MyClassView';
+import { currentSchoolYear } from '../services/classify';
 import { ISetukAsk, SetukAskStore, buildAsks, mergeAsk } from '../services/setukAsk';
 import { featureLink } from '../services/enrollment';
 
@@ -149,7 +150,9 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
   const remember = (k: string, a: ISetukAsk): void => {
     asksRef.current[k] = a;
   };
-  const saveAsks = async (sentNow: ITarget[], mySig: string): Promise<string | undefined> => {
+  const saveAsks = async (sentNow: ITarget[], mySig: string): Promise<{ warn?: string; saved: number }> => {
+    // 같은 이름 선생님께 함께 간 채팅은 누가 쓸지 몰라 기록하지 않는다(현황이 끝나지 않게)
+    const shared = sentNow.filter((t) => t.shared > 0);
     const made = buildAsks({
       at: new Date(),
       grade: hr.grade,
@@ -158,30 +161,44 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
       due: setukDue,
       from: { name: ctx.myName, email: myMail },
       students: chosenFull.map((s) => ({ id: s.id, name: s.name, date: dates[0] })),
-      targets: sentNow.map((t) => ({ name: t.name, email: t.email, items: t.r.items }))
+      targets: sentNow.filter((t) => !(t.shared > 0)).map((t) => ({ name: t.name, email: t.email, items: t.r.items }))
     });
-    if (!made.length) return undefined;
+    const notes: string[] = [];
+    if (shared.length) notes.push(`같은 이름 선생님(${shared.map((t) => t.name).join(', ')})은 현황에 넣지 않았습니다.`);
+    const noRec = chosenFull.filter((s) => !made.some((a) => a.student.id === s.id && a.student.name === s.name));
+    if (noRec.length && made.length) notes.push(`${noRec.map((s) => s.name).join(', ')} 학생은 기록하지 못했습니다(받는 분 계정이나 학번 확인).`);
+    if (!made.length) return { warn: notes.length ? notes.join(' ') : undefined, saved: 0 };
     const store = new SetukAskStore(graph, data.settingsLoc);
+    // 화면을 다시 열고 같은 학생을 다시 보내도 새 기록을 만들지 않고 이어 쓴다(그 학년도 같은 학생·종류의 최근 부탁)
+    const existing: ISetukAsk[] = made.length
+      ? (await store.ofClass(hr.grade, hr.cls, currentSchoolYear()).catch(() => ({ items: [] as { ask: ISetukAsk }[] }))).items.map((x) => x.ask)
+      : [];
+    const findOld = (a: ISetukAsk): ISetukAsk | undefined =>
+      existing.find((x) => x.student.id === a.student.id && x.student.name === a.student.name && x.kind === a.kind);
     const fails: string[] = [];
+    let saved = 0;
     for (const a of made) {
       const k = `${mySig}#${a.student.id}|${a.student.name}`;
-      const old = asksRef.current[k];
       try {
+        const old = asksRef.current[k] || findOld(a);
         if (old) {
           const m = mergeAsk(old, a);
-          if (m.add.length) fails.push(...(await store.extend(m.ask, m.add)).failed);
+          fails.push(...(await store.extend(m.ask)).failed);
           remember(k, m.ask);
         } else {
           const r = await store.create([a]);
           fails.push(...r.failed);
           remember(k, a);
         }
+        saved++;
       } catch (e) {
         fails.push(`${a.student.name}(${friendlyError(e)})`);
       }
     }
-    return fails.length ? `세특 부탁 기록을 일부 남기지 못했습니다: ${fails.join(', ')}. 채팅은 갔으니 그 선생님은 우리 반 › 세특 부탁 현황에 안 보일 수 있습니다.` : undefined;
+    if (fails.length) notes.push(`세특 부탁 기록을 일부 남기지 못했습니다: ${fails.join(', ')}. 같은 내용으로 다시 보내면 기록을 다시 남깁니다.`);
+    return { warn: notes.length ? notes.join(' ') : undefined, saved };
   };
+
 
   const send = async (): Promise<void> => {
     if (!todo.length) return;
@@ -211,14 +228,17 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     }
     setSentKeys((cur) => ({ ...cur, ...nowSent }));
     let askWarn: string | undefined;
+    let askSaved = 0;
     if (withSetuk && sentNow.length) {
       setBusy('세특 부탁 기록을 남기는 중...');
-      askWarn = await saveAsks(sentNow, mySig);
+      const r = await saveAsks(sentNow, mySig);
+      askWarn = r.warn;
+      askSaved = r.saved;
     }
     setBusy(undefined);
     // 사용 기록에는 학생 이름·학번 없이 반과 인원만
     audit('myclass', `${kind} 알림${withSetuk ? '+세특 부탁' : ''}`, ok, `${hr.grade}-${hr.cls} 학생 ${chosen.length}명`);
-    const askNote = withSetuk && sentNow.length && !askWarn ? ' 세특 작성 현황은 세특 부탁 탭에서 봅니다.' : '';
+    const askNote = askSaved > 0 ? ' 세특 작성 현황은 세특 부탁 현황 탭에서 봅니다.' : '';
     setResult(
       failed.length || askWarn
         ? {

@@ -7,6 +7,7 @@ import { dayLabel } from '../services/myClass';
 import { dday } from '../services/training';
 import { isoDate } from '../services/dates';
 import { audit } from '../services/audit';
+import { currentSchoolYear } from '../services/classify';
 import { useConfirm } from './Confirm';
 import type { IMyClassCtx } from './MyClassView';
 
@@ -25,7 +26,7 @@ export function MyClassAsks({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
     setItems(undefined);
     setErr(undefined);
     new SetukAskStore(graph, data.settingsLoc)
-      .ofClass(hr.grade, hr.cls)
+      .ofClass(hr.grade, hr.cls, currentSchoolYear())
       .then((r) => {
         if (!alive) return;
         setItems(r.items);
