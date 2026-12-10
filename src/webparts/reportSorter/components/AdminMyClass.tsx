@@ -12,12 +12,13 @@ import { IImportResult, importDetails, parseClubUpload, parseDetailUpload, readC
 import { Segment } from './LookupView';
 import { RefreshTemplateKind, REFRESH_LABEL, buildRefreshTemplate, refreshTemplateFileName } from '../services/newYearTemplate';
 import { saveBlob, XLSX_TYPE } from '../services/download';
+import { loadSchedule } from '../services/scheduleSource';
 
 /**
  * ⚙️ 관리 › 새 학년도·학생 자료 › 우리 반 학생 정보(1.65.0, 1.70.0에 옮김): 학생 상세 정보(반별 파일)와 동아리 편성 올리기. 1.70.0부터 반별 권한을 걸지 않음(사용자 결정: 교직원끼리 봐도 됨).
  * 새 학년도 바꾸기 기능도 같은 파일 모양(services/myClass.ts)으로 쓴다.
  */
-export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IAppConfig }): React.ReactElement {
+export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IAppConfig; onGoSwap?: (year: number) => void }): React.ReactElement {
   const { data, graph } = props;
   // 2월(학년도 바뀌기 전)에 새 학년도 자료를 미리 올릴 수 있게 학년도를 고른다
   const nowYear = currentSchoolYear();
@@ -173,6 +174,59 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
   };
   const clubNames = club ? Array.from(new Set(club.list.map((c) => c.club))) : [];
 
+  // ---- 우리 반이 쓰는 자료 한눈에(1.73.0 사용자: 학생 정보 말고 선택 과목 수강 등 필요한 자료도 학기 중에 다시 올릴 수 있게)
+  const [sched, setSched] = React.useState<{ teachers: number; classes: number } | string | undefined>();
+  React.useEffect(() => {
+    let alive = true;
+    loadSchedule(graph, props.config, data)
+      .then((r) => alive && setSched({ teachers: r.teacher ? r.teacher.rows.length : 0, classes: r.cls ? r.cls.rows.length : 0 }))
+      .catch((e) => alive && setSched(friendlyError(e)));
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const tt = data.timetable;
+  const ttGrades = tt ? Array.from(new Set(tt.courses.map((c) => c.grade).filter((g) => !!g))).sort() : [];
+  const swapRows: { name: string; use: string; now: React.ReactNode }[] = [
+    {
+      name: '선택 과목 수강(이동반 편성 + 나이스 학생편성현황)',
+      use: '학생별 수강 과목·수업 선생님, 출결·전출 알림 받는 선생님',
+      now: tt ? (
+        <span>
+          {[tt.year ? `${tt.year}학년도${tt.semester ? ` ${tt.semester}학기` : ''}` : '', `수업 ${tt.courses.length}개`, `학생 ${tt.students.length}명`, ttGrades.length ? `${ttGrades.join('·')}학년` : '']
+            .filter((x) => !!x)
+            .join(' · ')}
+        </span>
+      ) : (
+        <span className={styles.badText}>읽지 못함 {data.timetableError || ''}</span>
+      )
+    },
+    {
+      name: '반별 시간표(시간표 파일)',
+      use: '우리 반 시간표, 교시별 수업 선생님',
+      now:
+        sched === undefined ? (
+          <span className={styles.muted}>확인 중</span>
+        ) : typeof sched === 'string' ? (
+          <span className={styles.badText}>읽지 못함 {sched}</span>
+        ) : (
+          <span>
+            선생님 {sched.teachers}명 · 학급 {sched.classes}개
+          </span>
+        )
+    },
+    {
+      name: '담임 명단',
+      use: '누가 어느 반 담임인지(우리 반 화면을 여는 사람)',
+      now: data.rosterError ? <span className={styles.badText}>읽지 못함</span> : <span>{data.homerooms.length}개 반</span>
+    },
+    {
+      name: '학생 명단·계정',
+      use: '반별 학생 목록·학생 계정(채팅)',
+      now: data.rosterError ? <span className={styles.badText}>읽지 못함</span> : <span>학생 {data.students.length}명</span>
+    }
+  ];
+
   // ---- 빈 양식(1.72.1 사용자 요청)
   const [tplBusy, setTplBusy] = React.useState<RefreshTemplateKind | undefined>();
   const [tplMsg, setTplMsg] = React.useState<{ kind: RefreshTemplateKind; type: MessageBarType; text: string } | undefined>();
@@ -225,7 +279,40 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
           }}
         />
       </fieldset>
-      <h3 className={styles.sectionTitle}>👥 학생 상세 정보({year}학년도)</h3>
+      <h3 className={styles.sectionTitle}>📚 수업·시간표·명단</h3>
+      <p className={styles.muted} style={{ marginTop: 0 }}>
+        우리 반 화면은 아래 자료도 씁니다. 이 자료는 학교 명단·시간표 엑셀 자체를 바꾸므로, 보관본을 남기고 되돌릴 수 있는 바꾸기 화면에서 바꿉니다. 바뀐 파일만 올리면 그 자료만 바뀝니다. 2·3학년 선택 과목이 바뀌면(예: 2학기) 이동반 편성과 나이스 학생편성현황 두 파일을 함께 올립니다.
+      </p>
+      <div className={styles.tableWrap}>
+        <table className={styles.table}>
+          <thead>
+            <tr>
+              <th>자료</th>
+              <th>우리 반에서 쓰는 곳</th>
+              <th>지금</th>
+            </tr>
+          </thead>
+          <tbody>
+            {swapRows.map((r) => (
+              <tr key={r.name}>
+                <td>{r.name}</td>
+                <td>{r.use}</td>
+                <td>{r.now}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {props.onGoSwap && (
+        <div className={styles.row} style={{ marginTop: 8 }}>
+          <PrimaryButton text={`📚 ${year}학년도 수업·시간표·명단 바꾸러 가기`} disabled={!!busy || past} onClick={() => props.onGoSwap!(year)} />
+        </div>
+      )}
+      <p className={styles.muted}>
+        {past ? '지난 학년도 자료는 바꾸지 않습니다. ' : ''}빈 양식(이동반 편성·학생편성현황·시간표·담임·학생 명단)은 바꾸기 화면의 &apos;📥 빈 양식 받기&apos;에 있습니다. 전입·전출 학생은 학적변동 엑셀에 적으면 우리 반에 자동으로 반영되므로 따로 올리지 않습니다.
+      </p>
+
+      <h3 className={styles.sectionTitle} style={{ marginTop: 24 }}>👥 학생 상세 정보({year}학년도)</h3>
       <p className={styles.muted} style={{ marginTop: 0 }}>
         생년월일·학생 전화·보호자 전화가 든 엑셀을 올리면 반별 파일로 나눠 앱 설정 폴더의 &apos;우리 반/{year}학년도/학생 정보&apos;에 저장합니다. 학기 중 전입생이 오거나 정보가
         바뀌면 여기서 다시 올리면 됩니다(담임이 적은 전화·비고·상담 기록은 이어짐). 머리글: 학년·반·번호·이름(또는 학번·이름), 계정, 생년월일, 학생 전화, 보호자 전화, 비고(없는 열은 비워 둠).
