@@ -546,7 +546,8 @@ export const DEFAULT_FEATURE: { [key: string]: IFeatureState } = {
   duty: { mode: 'admin', hide: true },
   circular: { mode: 'admin', hide: true },
   rooms: { mode: 'admin', hide: true },
-  survey: { mode: 'admin', hide: true }
+  survey: { mode: 'admin', hide: true },
+  myclass: { mode: 'admin', hide: true }
 };
 
 /** 관리자가 정한 순서대로(정하지 않은 기능은 기본 순서로 뒤에) */

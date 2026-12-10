@@ -191,7 +191,7 @@ export function ScheduleView(props: IProps): React.ReactElement {
   );
 }
 
-function WeekTable(props: { grid: IScheduleGrid; row: IScheduleRow; cell: (text: string) => React.ReactNode }): React.ReactElement {
+export function WeekTable(props: { grid: IScheduleGrid; row: IScheduleRow; cell: (text: string) => React.ReactNode }): React.ReactElement {
   const days = dayNames(props.grid);
   const today = todayIndex(new Date(), days.length);
   const periods: number[] = [];

@@ -56,6 +56,7 @@ import { ManagerPicker } from './ManagerPicker';
 import { DutyPoolPanel, SourceEditor } from './DutyPool';
 import { SubjectsTab } from './AdminSubjects';
 import { HomonymsTab } from './AdminHomonyms';
+import { AdminMyClass } from './AdminMyClass';
 import { DUTY_KINDS, DutyFile, dutyFileOf, dutyManagers } from '../services/duty';
 import { ChannelPicker } from './EnrollmentView';
 import { AdminAutomation, AdminFilesHelp } from './AdminGuide';
@@ -126,7 +127,7 @@ interface IProps {
   onSettings: (s: IAppSettings) => void;
 }
 
-type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'dutyPool' | 'subjects' | 'homonyms' | 'polls' | 'files' | 'auto' | 'log' | 'home' | 'check';
+type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'dutyPool' | 'subjects' | 'homonyms' | 'myclass' | 'polls' | 'files' | 'auto' | 'log' | 'home' | 'check';
 
 const FEATURE_NAME: { [k: string]: string } = {
   chat: '채팅 보내기',
@@ -141,6 +142,7 @@ const FEATURE_NAME: { [k: string]: string } = {
   circular: '회람 확인',
   rooms: '특별실 예약',
   survey: '설문 결과 모으기',
+  myclass: '우리 반',
   admin: '관리'
 };
 
@@ -170,7 +172,7 @@ export function AdminView(props: IProps): React.ReactElement {
         feature="admin"
         selected={tab}
         onSelect={(k) => setTab(k as Tab)}
-        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', dutyPool: 'Contact', subjects: 'BulletedTreeList', homonyms: 'ContactLink', polls: 'BarChartVertical', files: 'Link', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
+        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', dutyPool: 'Contact', subjects: 'BulletedTreeList', homonyms: 'ContactLink', myclass: 'Education', polls: 'BarChartVertical', files: 'Link', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
         wrap
       />
       <div className={styles.lookupBody}>
@@ -182,6 +184,7 @@ export function AdminView(props: IProps): React.ReactElement {
         {tab === 'dutyPool' && <DutyPoolPanel data={props.data} graph={props.graph} config={props.config} onSettings={props.onSettings} kinds={DUTY_KINDS} syncAll />}
         {tab === 'subjects' && <SubjectsTab {...props} />}
         {tab === 'homonyms' && <HomonymsTab {...props} />}
+        {tab === 'myclass' && <AdminMyClass data={props.data} graph={props.graph} config={props.config} />}
         {tab === 'polls' && <PollView graph={props.graph} data={props.data} config={props.config} appLink={props.appLink} allMode />}
         {tab === 'files' && <FilesTab {...props} />}
         {tab === 'auto' && <AutoTab {...props} />}

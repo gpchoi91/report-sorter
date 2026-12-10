@@ -207,7 +207,9 @@ describe('1.62.0 두 반 담임: 반 고르기', () => {
   it('화면: 두 반 이상이면 위에 반 고르기, 고른 반(hr)을 현황표·폴더에 쓴다', () => {
     const view = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/HomeroomView.tsx'), 'utf8');
     expect(view).toMatch(/classes\.length > 1 &&/);
-    expect(view).toMatch(/const hr = classes\.find/);
+    expect(view).toMatch(/: classes\.find\(\(h\) => classKey\(h\.grade, h\.cls\) === pickedClass\) \|\| classes\[0\]/);
+    // 우리 반 › 보고서 탭 안에서는 그 반만(내 담임 반 목록 안에서만 찾음: 권한 판정은 그대로)
+    expect(view).toMatch(/embedded\s*\?\s*classes\.find\(\(h\) => h\.grade === embedded\.grade && h\.cls === embedded\.cls\)/);
     expect(view).not.toMatch(/const hr = data\.myClass/);
     expect(view).toMatch(/<SubmissionMatrix key=\{classKey\(hr\.grade, hr\.cls\)\}/);
   });
