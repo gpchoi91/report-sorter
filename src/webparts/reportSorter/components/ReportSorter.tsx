@@ -28,7 +28,8 @@ import { CircularView } from './CircularView';
 import { RoomsView } from './RoomsView';
 import { TodayCard, TODAY_BOXES } from './TodayCard';
 import { Sheet } from './Sheet';
-import { reorder, useDragSort } from './DragSort';
+import { useDragSort } from './DragSort';
+import { moveAmong } from '../services/order';
 import { SurveyView } from './SurveyView';
 import { FeedbackButton } from './Feedback';
 import { LOGO_URI } from './logo';
@@ -295,6 +296,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const [mySettings, setMySettings] = React.useState(false);
   const [tileSize, setTileSize] = React.useState<'small' | 'large'>('large');
   const [myOrder, setMyOrder] = React.useState<string[]>([]);
+  /** 처음 화면 타일을 끌어서 옮기는 중(순서 바꾸기 모드) */
+  const [arranging, setArranging] = React.useState(false);
   const tileDs = useDragSort();
   React.useEffect(() => {
     if (!data) return;
@@ -392,7 +395,17 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   // 처음 화면은 관리자 순서 위에 내 순서를 얹는다(⚙️ 관리는 늘 끝)
   const features = [...orderFeatures(ordered.filter((f) => f.key !== 'admin'), myOrder), ...ordered.filter((f) => f.key === 'admin')].filter((f) => tileState(f) !== 'hidden');
   const myList = features.filter((f) => f.key !== 'admin');
-  const moveTile = (a: number, b: number): void => saveMyOrder(reorder(myList.map((f) => f.key), a, b));
+  const shownTiles = features.filter((f) => myHidden.indexOf(f.key) < 0);
+  const dragTiles = shownTiles.filter((f) => f.key !== 'admin');
+  const moveTile = (a: number, b: number): void =>
+    saveMyOrder(
+      moveAmong(
+        myList.map((f) => f.key),
+        dragTiles.map((f) => f.key),
+        a,
+        b
+      )
+    );
   const feature = ordered.find((f) => f.key === role && (tileState(f) === 'open' || adminCanOpen(f.key)));
   // 설정 파일을 손으로 고쳐 text가 글자가 아니어도 화면이 멈추지 않게
   const rawNotice = data && data.settings.notice;
@@ -566,25 +579,17 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 <p className={styles.muted} style={{ marginTop: 0 }}>
                   나에게만 적용됩니다. 고르면 바로 저장됩니다.
                 </p>
-                <h4 className={styles.mySetHead}>🧩 처음 화면 기능 — 보이기·순서</h4>
-                <p className={styles.muted} style={{ margin: '0 0 6px', fontSize: 13 }}>
-                  체크를 끄면 처음 화면에서 숨겨집니다. 왼쪽 손잡이를 끌어서 순서를 바꿉니다(위에 있을수록 앞).
-                  {myOrder.length > 0 && (
-                    <Link style={{ marginLeft: 8 }} onClick={() => saveMyOrder([])}>
-                      학교 기본 순서로
-                    </Link>
-                  )}
-                </p>
-                <div className={styles.myTileList}>
-                  {myList.map((f, i) => (
-                    <div key={f.key} ref={tileDs.rowRef('myTiles', i)} className={`${styles.myTileRow} ${tileDs.rowClass('myTiles', i)}`}>
-                      {tileDs.handle('myTiles', i, myList.length, f.title, moveTile)}
-                      <label className={styles.todayPickItem}>
-                        <input type="checkbox" checked={myHidden.indexOf(f.key) < 0} onChange={() => toggleTile(f.key)} /> {f.icon} {f.title}
-                      </label>
-                    </div>
+                <h4 className={styles.mySetHead}>🧩 처음 화면에 보일 기능</h4>
+                <div className={styles.todayPick}>
+                  {myList.map((f) => (
+                    <label key={f.key} className={styles.todayPickItem}>
+                      <input type="checkbox" checked={myHidden.indexOf(f.key) < 0} onChange={() => toggleTile(f.key)} /> {f.icon} {f.title}
+                    </label>
                   ))}
                 </div>
+                <p className={styles.muted} style={{ margin: '6px 0 0', fontSize: 13 }}>
+                  순서는 처음 화면의 <b>↕ 순서 바꾸기</b>를 누른 뒤 타일을 끌어서 바꿉니다.
+                </p>
                 <h4 className={styles.mySetHead}>📋 오늘 한눈에 보일 칸</h4>
                 <div className={styles.todayPick}>
                   {TODAY_BOXES.filter((b) => b.k !== 'duty' || canUse('duty')).map((b) => (
@@ -617,21 +622,60 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                   : '지금 쓸 수 있는 기능이 없습니다. 관리자가 기능을 다시 열면 여기에 보입니다.'}
               </MessageBar>
             )}
-            <div className={styles.tileBar}>
-              <div className={styles.segment} role="group" aria-label="기능 타일 크기">
-                <button type="button" className={tileSize === 'large' ? styles.segOn : ''} aria-pressed={tileSize === 'large'} onClick={() => changeSize('large')}>
-                  ▦ 설명까지
-                </button>
-                <button type="button" className={tileSize === 'small' ? styles.segOn : ''} aria-pressed={tileSize === 'small'} onClick={() => changeSize('small')}>
-                  ☰ 이름만
-                </button>
-              </div>
-              <button type="button" className={styles.folderBtn} onClick={() => setMySettings(true)}>
-                ↕ 순서 바꾸기
-              </button>
-            </div>
-            <div className={`${styles.roleGrid} ${tileSize === 'small' ? styles.tilesSmall : ''}`}>
-              {features.filter((f) => myHidden.indexOf(f.key) < 0).map((f) => {
+            {dragTiles.length > 0 &&
+              (arranging ? (
+                <div className={styles.arrangeBar} role="status">
+                  <span>
+                    ↕ 타일을 끌어서 원하는 자리에 놓으세요. 키보드는 타일로 이동한 뒤 화살표 키. <b>나에게만</b> 적용됩니다.
+                  </span>
+                  <span className={styles.arrangeBtns}>
+                    {myOrder.length > 0 && (
+                      <button type="button" className={styles.folderBtn} onClick={() => saveMyOrder([])}>
+                        학교 기본 순서로
+                      </button>
+                    )}
+                    <button type="button" className={`${styles.folderBtn} ${styles.arrangeDone}`} onClick={() => setArranging(false)}>
+                      ✓ 완료
+                    </button>
+                  </span>
+                </div>
+              ) : (
+                <div className={styles.tileBar}>
+                  <div className={styles.segment} role="group" aria-label="기능 타일 크기">
+                    <button type="button" className={tileSize === 'large' ? styles.segOn : ''} aria-pressed={tileSize === 'large'} onClick={() => changeSize('large')}>
+                      ▦ 설명까지
+                    </button>
+                    <button type="button" className={tileSize === 'small' ? styles.segOn : ''} aria-pressed={tileSize === 'small'} onClick={() => changeSize('small')}>
+                      ☰ 이름만
+                    </button>
+                  </div>
+                  <button type="button" className={styles.folderBtn} onClick={() => setArranging(true)} disabled={dragTiles.length < 2}>
+                    ↕ 순서 바꾸기
+                  </button>
+                </div>
+              ))}
+            <div className={`${styles.roleGrid} ${tileSize === 'small' ? styles.tilesSmall : ''} ${arranging ? styles.arranging : ''}`}>
+              {arranging &&
+                dragTiles.map((f, i) => (
+                  <div key={f.key} ref={tileDs.rowRef('homeTiles', i)} className={`${styles.roleCard} ${tileState(f) !== 'open' ? styles.paused : ''} ${tileDs.rowClass('homeTiles', i)}`} style={tileVars(f.color)}>
+                    <div className={styles.icon} aria-hidden="true">
+                      {f.icon}
+                    </div>
+                    <h2>{f.title}</h2>
+                    {f.who.trim() && tileState(f) === 'open' && <WhoChip text={f.who} />}
+                    {f.desc.trim() && tileState(f) === 'open' && (
+                      <p>
+                        <Rich text={f.desc} />
+                      </p>
+                    )}
+                    {tileDs.handle('homeTiles', i, dragTiles.length, f.title, moveTile, {
+                      grid: true,
+                      className: styles.tileGrip,
+                      children: <span className={styles.tileGripMark} aria-hidden="true">⠿</span>
+                    })}
+                  </div>
+                ))}
+              {!arranging && shownTiles.map((f) => {
                 if (tileState(f) === 'checking') {
                   return (
                     <div key={f.key} className={`${styles.roleCard} ${styles.paused}`} aria-disabled="true" aria-busy="true">
@@ -673,6 +717,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 </button>
                 );
               })}
+              {!arranging && (
               <div className={`${styles.roleCard} ${styles.soon}`}>
                 <div className={styles.icon}>🧩</div>
                 <h2>새 기능 준비 중</h2>
@@ -686,6 +731,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                   <span className={styles.muted}>오류나 바라는 점은 오른쪽 위 📮 버튼으로 보내 주세요.</span>
                 </p>
               </div>
+              )}
             </div>
             <div style={{ marginTop: 16 }}>
               <Guide id="home" />

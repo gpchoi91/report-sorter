@@ -2072,5 +2072,26 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   &.paused h2::after { content: ' 🔧'; }
 }
 .tilesSmall .roleCard.soon { display: none; }
-.myTileList { display: flex; flex-direction: column; gap: 4px; padding: 6px; border-radius: 10px; background: var(--rs-sub); }
-.myTileRow { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-radius: 8px; background: var(--rs-card); border: 1px solid var(--rs-border); font-size: 14px; }
+.arrangeBar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px;
+  margin: 4px 0 10px; padding: 10px 14px; border-radius: 12px;
+  background: var(--rs-accent-soft); border: 1px solid var(--rs-accent); font-size: 14px; line-height: 1.5;
+}
+.arrangeBtns { display: inline-flex; flex-wrap: wrap; gap: 8px; }
+.arrangeDone { background: var(--rs-accent); color: #fff; border-color: var(--rs-accent); font-weight: 600; }
+// 순서 바꾸기 중: 타일 전체가 손잡이(누르면 열리지 않음), 오른쪽 위에 끌기 표시
+.arranging .roleCard { position: relative; border-style: dashed; border-left-style: solid; box-shadow: none; }
+.arranging .roleCard:hover { transform: none; }
+.dragHandle.tileGrip {
+  position: absolute; inset: 0; width: auto; height: auto; border: 0; border-radius: inherit;
+  background: transparent; display: block; cursor: grab;
+  &:focus-visible { outline: 3px solid var(--rs-accent); outline-offset: 2px; }
+  &:active { cursor: grabbing; }
+}
+.tileGripMark {
+  position: absolute; top: 8px; right: 10px; font-size: 20px; line-height: 1; color: var(--rs-muted);
+}
+.tilesSmall .tileGripMark { top: 50%; transform: translateY(-50%); }
+.arranging .roleCard.dragFrom { opacity: .55; }
+.dropBefore { box-shadow: -6px 0 0 -1px var(--rs-accent) !important; }
+.dropAfter { box-shadow: 6px 0 0 -1px var(--rs-accent) !important; }

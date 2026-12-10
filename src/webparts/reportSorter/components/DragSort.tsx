@@ -1,6 +1,6 @@
 import * as React from 'react';
 import styles from './ReportSorter.module.scss';
-import { dropIndex } from '../services/order';
+import { dropIndex, dropIndexGrid, gridColumns } from '../services/order';
 export { reorder } from '../services/order';
 
 interface IDrag {
@@ -9,12 +9,22 @@ interface IDrag {
   over: number;
   /** 누른 높이(몇 px 움직여야 끌기로 본다) */
   startY: number;
+  startX: number;
   moved: boolean;
+}
+
+export interface IHandleOpts {
+  /** 바둑판(여러 칸·여러 줄) 목록: 가로·세로 위치로 놓을 자리를 찾고, 키보드 ←→↑↓ */
+  grid?: boolean;
+  /** 손잡이에 더할 클래스(예: 타일 전체를 손잡이로) */
+  className?: string;
+  /** 손잡이 안에 그릴 것(없으면 점 6개) */
+  children?: React.ReactNode;
 }
 
 export interface IDragSort {
   /** 끌어서 옮기는 손잡이(점 6개). 마우스·터치로 끌거나, 손잡이에서 키보드 ↑↓. Esc는 끌기 취소 */
-  handle(list: string, i: number, count: number, label: string, onMove: (from: number, to: number) => void): React.ReactElement;
+  handle(list: string, i: number, count: number, label: string, onMove: (from: number, to: number) => void, opts?: IHandleOpts): React.ReactElement;
   /** 줄 요소에 붙인다(위치 계산용) */
   rowRef(list: string, i: number): (el: HTMLElement | null) => void;
   /** 끄는 줄·놓을 자리 표시 클래스 */
@@ -60,6 +70,8 @@ export function useDragSort(): IDragSort {
   const handles = React.useRef<{ [key: string]: HTMLElement | null }>({});
   // 자동 스크롤: 마지막 손가락 높이, 굴릴 곳, 잡은 손잡이
   const lastY = React.useRef(0);
+  const lastX = React.useRef(0);
+  const grids = React.useRef<{ [list: string]: boolean }>({});
   const scroller = React.useRef<HTMLElement | undefined>();
   const grabbed = React.useRef<{ el: Element; id: number } | undefined>();
   const raf = React.useRef(0);
@@ -102,10 +114,23 @@ export function useDragSort(): IDragSort {
     };
   }, []);
 
-  const overAt = (list: string, y: number, from: number): number => {
+  const overAt = (list: string, y: number, from: number, x = lastX.current): number => {
     const n = counts.current[list] ?? 0;
     // 사라진 줄(null)은 아래에 있는 것으로(위 줄 수에 안 셈)
     const boxes = (rows.current[list] || []).slice(0, n).map((e) => (e ? e.getBoundingClientRect() : undefined));
+    if (grids.current[list]) {
+      const shownG = boxes.filter((b): b is DOMRect => !!b && b.height > 0);
+      if (shownG.length) {
+        // 바둑판 밖으로 한 칸 넘게 벗어나면 옮기지 않는다
+        const l = Math.min(...shownG.map((b) => b.left));
+        const r = Math.max(...shownG.map((b) => b.right));
+        const t = Math.min(...shownG.map((b) => b.top));
+        const btm = Math.max(...shownG.map((b) => b.bottom));
+        const h = shownG[0].height || 30;
+        if (y < t - h || y > btm + h || x < l - 60 || x > r + 60) return from;
+      }
+      return Math.min(dropIndexGrid(boxes, x, y, from), Math.max(0, n - 1));
+    }
     const shown = boxes.filter((b): b is DOMRect => !!b && b.height > 0);
     if (shown.length) {
       // 목록 밖으로 한 줄 넘게 벗어나면(다른 목록 위 등) 옮기지 않는다
@@ -144,8 +169,10 @@ export function useDragSort(): IDragSort {
   };
 
   return {
-    handle: (list, i, count, label, onMove) => {
+    handle: (list, i, count, label, onMove, opts) => {
       moves.current[list] = onMove;
+      const grid = !!(opts && opts.grid);
+      grids.current[list] = grid;
       // 줄 수가 바뀌면(지우기·다른 기능으로 바꾸기·다시 읽기) 남은 위치 기록을 자르고, 끄는 중이면 취소
       if (counts.current[list] !== count) {
         counts.current[list] = count;
@@ -165,10 +192,10 @@ export function useDragSort(): IDragSort {
           }}
           role="button"
           tabIndex={0}
-          className={styles.dragHandle}
+          className={opts && opts.className ? `${styles.dragHandle} ${opts.className}` : styles.dragHandle}
           title="끌어서 순서 바꾸기"
-          aria-label={`${label}, ${count}개 중 ${i + 1}번째. 끌거나 위·아래 화살표로 순서 바꾸기`}
-          aria-keyshortcuts="ArrowUp ArrowDown"
+          aria-label={grid ? `${label}, ${count}개 중 ${i + 1}번째. 끌거나 화살표 키로 순서 바꾸기` : `${label}, ${count}개 중 ${i + 1}번째. 끌거나 위·아래 화살표로 순서 바꾸기`}
+          aria-keyshortcuts={grid ? 'ArrowLeft ArrowRight ArrowUp ArrowDown' : 'ArrowUp ArrowDown'}
           onPointerDown={(e) => {
             if (e.button !== 0 || !e.isPrimary) return;
             e.preventDefault();
@@ -184,14 +211,16 @@ export function useDragSort(): IDragSort {
             }
             scroller.current = scrollParent(e.currentTarget as HTMLElement);
             lastY.current = e.clientY;
-            update({ list, from: i, over: i, startY: e.clientY, moved: false });
+            lastX.current = e.clientX;
+            update({ list, from: i, over: i, startY: e.clientY, startX: e.clientX, moved: false });
           }}
           onPointerMove={(e) => {
             const d = live.current;
             if (!d || d.list !== list || !e.isPrimary) return;
             lastY.current = e.clientY;
-            if (!d.moved && Math.abs(e.clientY - d.startY) < THRESHOLD) return;
-            const over = overAt(list, e.clientY, d.from);
+            lastX.current = e.clientX;
+            if (!d.moved && Math.abs(e.clientY - d.startY) < THRESHOLD && (!grids.current[list] || Math.abs(e.clientX - d.startX) < THRESHOLD)) return;
+            const over = overAt(list, e.clientY, d.from, e.clientX);
             if (over !== d.over || !d.moved) update({ ...d, over, moved: true });
             if (!raf.current) raf.current = window.requestAnimationFrame(loop);
           }}
@@ -199,7 +228,7 @@ export function useDragSort(): IDragSort {
             if (!e.isPrimary) return;
             const d0 = live.current;
             // 휠로 굴렸거나 다시 그려졌을 수 있으니 놓는 순간 자리를 다시 계산
-            const d = d0 && d0.list === list && d0.moved ? { ...d0, over: overAt(list, e.clientY, d0.from) } : d0;
+            const d = d0 && d0.list === list && d0.moved ? { ...d0, over: overAt(list, e.clientY, d0.from, e.clientX) } : d0;
             update(undefined);
             const fn = moves.current[list];
             if (d && d.list === list && d.moved && d.over !== d.from && fn) fn(d.from, d.over);
@@ -207,15 +236,20 @@ export function useDragSort(): IDragSort {
           onPointerCancel={() => update(undefined)}
           onLostPointerCapture={() => live.current && update(undefined)}
           onKeyDown={(e) => {
-            if ((e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || e.altKey || e.ctrlKey || e.metaKey) return;
+            const horiz = grid && (e.key === 'ArrowLeft' || e.key === 'ArrowRight');
+            if ((e.key !== 'ArrowUp' && e.key !== 'ArrowDown' && !horiz) || e.altKey || e.ctrlKey || e.metaKey) return;
             e.preventDefault(); // 맨 끝에서도 페이지가 굴러가지 않게
-            const to = e.key === 'ArrowUp' ? i - 1 : i + 1;
-            if (to < 0 || to >= count) return;
+            // 바둑판: ←→ 한 칸, ↑↓ 한 줄(줄 칸 수만큼). 줄 끝을 넘으면 맨 앞·맨 끝까지
+            const step = grid && !horiz ? gridColumns((rows.current[list] || []).slice(0, count).map((el) => (el ? el.getBoundingClientRect() : undefined))) : 1;
+            const back = e.key === 'ArrowUp' || e.key === 'ArrowLeft';
+            const raw = back ? i - step : i + step;
+            const to = grid && !horiz ? Math.max(0, Math.min(count - 1, raw)) : raw;
+            if (to < 0 || to >= count || to === i) return;
             onMove(i, to);
             focusAt(list, to);
           }}
         >
-          {GRIP}
+          {opts && opts.children !== undefined ? opts.children : GRIP}
         </span>
       );
     },
@@ -226,6 +260,7 @@ export function useDragSort(): IDragSort {
       if (!drag || drag.list !== list || !drag.moved) return '';
       if (i === drag.from) return styles.dragFrom;
       if (i !== drag.over || drag.over === drag.from) return '';
+      if (grids.current[list]) return drag.over < drag.from ? styles.dropBefore : styles.dropAfter;
       return drag.over < drag.from ? styles.dropAbove : styles.dropBelow;
     }
   };
