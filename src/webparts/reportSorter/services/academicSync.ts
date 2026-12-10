@@ -816,7 +816,7 @@ export async function checkConnection(graph: Caller, s: IAcademicSyncSettings): 
 /**
  * 학사력 계정 일정을 Graph로 바로 읽는다(이번 주 학사일정·당번 정하기 비고·아침 채팅).
  * 모든 선생님이 쓰므로 동의 창을 띄우지 않고(silent) Calendars.ReadWrite.Shared(학사력 일정 넣기와 같은 권한)로 읽는다.
- * 웹 버전(Teams 앱) 기준: SPFx 빌드는 추가 권한 토큰을 받지 못해 늘 예비(ICS·학사력.json)로 간다.
+ * 웹 버전(Teams 앱) 전용: SPFx 빌드는 추가 권한 토큰을 받지 못하므로 ReportSorter가 등록하지 않는다(예비만).
  * 결과는 이 기기·이 사용자 것으로 15분 보관하고, 권한·공유가 없어 실패하면 15분 동안 다시 묻지 않는다(그때는 ICS 주소·학사력.json으로).
  */
 export const DIRECT_CACHE_PREFIX = 'rs.calg.';
@@ -829,6 +829,8 @@ const setBlocked = (v: { key: string; msg: string; at: number } | undefined): vo
 };
 /** 같은 기간을 동시에 여러 화면이 부르면 Graph는 한 번만 */
 const inflight = new Map<string, Promise<CalRow[]>>();
+/** 보관분을 지운 차례: 지우기 전에 시작한 읽기가 늦게 끝나도 옛 값을 보관하지 않게 */
+const era = { n: 0 };
 
 export function directKey(s: IAcademicSyncSettings | undefined): string {
   return s && hasTarget(s) ? `${(s.mailbox || '').trim().toLowerCase()}|${s.calendarId || ''}` : '';
@@ -846,12 +848,12 @@ export function calReadError(e: unknown): string {
   const m = (err && err.message) || String(e);
   const code = (err && err.code) || '';
   if (/AADSTS65001|consent|AADSTS90094/i.test(m))
-    return "앱에 학사력 읽기 권한(Calendars.ReadWrite.Shared) 관리자 동의가 아직 없습니다. Entra 관리 센터 › 앱 등록 › '대진고 편의 기능' › API 권한에서 추가·'관리자 동의'를 눌러 주세요.";
-  if (/interaction_required|InteractionRequired|login_required|no_account/i.test(m)) return '로그인이 만료되었습니다. 앱을 닫았다 다시 열어 주세요.';
+    return "앱이 학사력을 읽을 권한을 아직 받지 못했습니다. Entra 관리 센터 › 앱 등록 › '대진고 편의 기능' › API 권한에서 Calendars.ReadWrite.Shared를 추가하고 '관리자 동의'를 눌러 주세요.";
+  if (/interaction_required|InteractionRequired|login_required|no_account/i.test(m) || (err && err.status === 401)) return '로그인이 만료되었습니다. 앱을 닫았다 다시 열어 주세요.';
   if (err && (err.status === 404 || /ErrorInvalidUser|MailboxNotEnabled|ResourceNotFound|ErrorItemNotFound/i.test(code)))
-    return '학사력 계정이나 일정을 찾지 못했습니다. 메일 주소가 맞는지, 학사력 계정이 이 선생님께 일정을 공유했는지 확인해 주세요.';
-  if (err && (err.status === 403 || err.status === 401 || /ErrorAccessDenied|AccessDenied/i.test(code)))
-    return '학사력 계정이 이 선생님께 일정을 공유하지 않았습니다. 학사력 계정의 Outlook › 일정 공유에서 이 선생님(또는 전 교직원)에게 보기 이상 권한을 주세요.';
+    return '학사력 계정이나 일정을 찾지 못했습니다. 메일 주소가 맞는지, 학사력 계정이 이 계정에 일정을 공유했는지 확인해 주세요.';
+  if (err && (err.status === 403 || /ErrorAccessDenied|AccessDenied/i.test(code)))
+    return "학사력 계정이 이 계정에 일정을 공유하지 않았습니다. 학사력 계정의 Outlook › 일정 › 공유에서 전 교직원(또는 이 분)에게 '보기' 이상 권한을 주세요.";
   return syncError(e);
 }
 
@@ -896,6 +898,8 @@ function writeCache(key: string, v: CalRow[], now: number): void {
 /** 학사력을 넣거나 되돌린 뒤·바로 읽기 확인 뒤: 이 기기의 바로 읽기 보관분을 지운다 */
 export function clearDirectCache(): void {
   setBlocked(undefined);
+  inflight.clear();
+  era.n++;
   try {
     cacheKeys().forEach((k) => window.localStorage.removeItem(k));
   } catch {
@@ -935,12 +939,13 @@ export async function readSchoolCalendar(
     const same = inflight.get(ck);
     if (same) return same;
   }
+  const myEra = era.n;
   const job = (async (): Promise<CalRow[]> => {
     try {
       const list = await loadExisting(graph, { base: targetBase(s!), label: '', test: false }, from, to, { scopes: silentScopes(SHARED_CAL_SCOPES), skipPrivate: true });
       const v = list.filter((e) => !!e.name).map((e) => ({ start: e.start, end: e.end, name: e.name }));
       if (opt.fresh) clearDirectCache();
-      writeCache(ck, v, now);
+      if (opt.fresh || myEra === era.n) writeCache(ck, v, now);
       setBlocked(undefined);
       return v;
     } catch (e) {

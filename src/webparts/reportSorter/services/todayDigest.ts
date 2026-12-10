@@ -179,7 +179,7 @@ async function itemsOn(env: IDigestEnv, siteId: string, listId: string, date: st
 /** 이 창 안에서 갱신이 겹치지 않게 차례로(신청 직후 갱신 + 하루 첫 갱신이 동시에 도는 일 방지) */
 let queue: Promise<unknown> = Promise.resolve();
 
-export function refreshDigests(env: IDigestEnv, opt: { emails?: string[]; dates?: string[] } = {}): Promise<{ added: number; updated: number; removed: number }> {
+export function refreshDigests(env: IDigestEnv, opt: { emails?: string[]; dates?: string[] } = {}): Promise<{ added: number; updated: number; removed: number; calUnread?: boolean }> {
   const run = queue.then(() => refreshNow(env, opt));
   queue = run.catch(() => undefined);
   return run;
@@ -204,7 +204,7 @@ async function dedupe(env: IDigestEnv, siteId: string, listId: string, date: str
   return n;
 }
 
-async function refreshNow(env: IDigestEnv, opt: { emails?: string[]; dates?: string[] }): Promise<{ added: number; updated: number; removed: number }> {
+async function refreshNow(env: IDigestEnv, opt: { emails?: string[]; dates?: string[] }): Promise<{ added: number; updated: number; removed: number; calUnread?: boolean }> {
   const { graph, config, data } = env;
   const loc = data.settingsLoc;
   const only = opt.emails ? opt.emails.map((e) => e.toLowerCase()) : undefined;
@@ -212,7 +212,7 @@ async function refreshNow(env: IDigestEnv, opt: { emails?: string[]; dates?: str
   const subs = all.subs.filter((s) => !only || only.indexOf(s.email.toLowerCase()) >= 0);
   const cut = digestDates(new Date(), 1)[0] || isoDate(new Date());
   const dates = (opt.dates || digestDates(new Date())).filter((d) => d >= cut);
-  const res = { added: 0, updated: 0, removed: 0 };
+  const res: { added: number; updated: number; removed: number; calUnread?: boolean } = { added: 0, updated: 0, removed: 0 };
   if (!dates.length) return res;
   const need = (p: DigestPart): boolean => subs.some((s) => s.parts.indexOf(p) >= 0);
   const neis = data.settings.neis;
@@ -229,8 +229,11 @@ async function refreshNow(env: IDigestEnv, opt: { emails?: string[]; dates?: str
     hasCalendar(neis, data.settings.schoolCal) && (need('events') || useNeis)
       ? await loadCalendarEvents(neis, data.settings.schoolCal, dates[0], dates[dates.length - 1], storedCalLoader((rel) => readJson<IStoredCal>(graph, loc, rel), data.settings.schoolCal && data.settings.schoolCal.file))
           .then((r) => {
-            // 학사력 계정을 못 읽었으면(공유 못 받은 분이 처음 열었거나 일시 오류) 학사일정 칸은 '못 읽음'으로: 이미 맞게 적은 글을 덮어쓰지 않는다
-            if (r.directFailed) fail('events');
+            // 학사력을 바로도 예비로도 못 읽었으면(공유 못 받은 분이 처음 열었거나 일시 오류) 학사일정 칸은 '못 읽음'으로: 이미 맞게 적은 글을 덮어쓰지 않고, 다음에 여는 분이 다시 맞춘다
+            if (r.calUnread) {
+              fail('events');
+              res.calUnread = true;
+            }
             return r.ev;
           })
           .catch(() => fail('events'))
@@ -345,11 +348,16 @@ export function dailyDigestRefresh(env: IDigestEnv): Promise<void> {
   return dailyRun;
 }
 
+/** 학사력을 못 읽은 날 다시 맞추는 횟수 */
+export const DIGEST_CAL_RETRY = 3;
+
 async function dailyNow(env: IDigestEnv): Promise<void> {
   const loc = env.data.settingsLoc;
   const today = isoDate(new Date());
-  const lock = await readJson<{ day: string; at: string; by?: string }>(env.graph, loc, LOCK).catch(() => undefined);
+  const lock = await readJson<{ day: string; at: string; by?: string; partialDay?: string; retry?: number }>(env.graph, loc, LOCK).catch(() => undefined);
   if (lock && lock.day === today) return;
+  // 학사력을 못 읽은 채 끝난 날은 다음에 여는 분이 다시 맞춘다(하루 3번까지)
+  const retry = lock && lock.partialDay === today ? lock.retry || 0 : 0;
   // 잠금에 내 표시를 적고 다시 읽어 내 것일 때만 돈다(여러 분이 동시에 열어도 대부분 한 명만)
   const by = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   await writeJson(env.graph, loc, LOCK, { day: today, at: new Date().toISOString(), by });
@@ -357,7 +365,11 @@ async function dailyNow(env: IDigestEnv): Promise<void> {
   const back = await readJson<{ day: string; by?: string }>(env.graph, loc, LOCK).catch(() => undefined);
   if (back && back.day === today && back.by && back.by !== by) return;
   try {
-    await refreshDigests(env);
+    const r = await refreshDigests(env);
+    if (r.calUnread && retry < DIGEST_CAL_RETRY) {
+      const now = await readJson<{ day: string; by?: string }>(env.graph, loc, LOCK).catch(() => undefined);
+      if (!now || now.by === by) await writeJson(env.graph, loc, LOCK, { day: '', at: new Date().toISOString(), by, partialDay: today, retry: retry + 1 }).catch(() => undefined);
+    }
   } catch (e) {
     // 갱신이 실패하면 그날 잠금을 푼다(다음에 여는 기기가 다시 시도). 그사이 다른 기기가 잠갔으면 건드리지 않는다
     const now = await readJson<{ day: string; by?: string }>(env.graph, loc, LOCK).catch(() => undefined);

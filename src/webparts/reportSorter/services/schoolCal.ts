@@ -178,7 +178,9 @@ export type DirectCalReader = (from: string, to: string) => Promise<ICalEvent[]>
 let direct: { key: string; read: DirectCalReader } | undefined;
 
 /** 선생님 화면용 짧은 문구(자세한 이유는 관리 › 파일·연결 › 바로 읽기 확인) */
-export const DIRECT_FAIL_MSG = '학교 학사력(학사력 계정 일정)을 읽지 못했습니다. 학사력 공유를 받았는지 관리자에게 확인해 주세요.';
+export const DIRECT_FAIL_MSG = '학교 학사력을 읽지 못해 학사력 일정이 비어 보입니다. 계속되면 관리자에게 알려 주세요.';
+/** 바로 읽기 대신 예비 자료를 보여 줄 때 */
+export const FALLBACK_NOTE = '학교 학사력은 저장해 둔 예비 자료로 보여 드립니다. 최근에 바뀐 일정은 빠졌을 수 있습니다.';
 
 export function setDirectCalendar(key: string, read: DirectCalReader | undefined): void {
   direct = key && read ? { key, read } : undefined;
@@ -196,10 +198,12 @@ export async function loadCalendarEvents(
   to: string,
   /** 설정 폴더에 저장한 학사력(관리자가 ICS 파일을 올렸을 때) */
   stored?: () => Promise<ICalEvent[] | undefined>
-): Promise<{ ev: { [date: string]: INeisEvent }; warn: string[]; directFailed?: boolean }> {
+): Promise<{ ev: { [date: string]: INeisEvent }; warn: string[]; directFailed?: boolean; calUnread?: boolean }> {
   const warn: string[] = [];
   /** 학사력 계정 바로 읽기가 실패했으면(예비로 대신했어도) true: 아침 채팅은 이미 적은 글을 덮어쓰지 않는다 */
   let directFailed = false;
+  /** 예비(ICS·학사력 파일)로 대신 읽었는지 */
+  let fallbackOk = false;
   const ev: { [date: string]: INeisEvent } = {};
   // 학사력 일정 넣기(1.75.0)로 NEIS 일정이 학사력에도 들어가므로, 같은 날 같은 일정은(띄어쓰기·학년 꼬리 달라도) 한 번만
   const add = (date: string, name: string, off: boolean): void => {
@@ -220,14 +224,19 @@ export async function loadCalendarEvents(
   };
   const fromFile = async (why?: string): Promise<void> => {
     const list = cal && cal.file && stored ? await stored().catch(() => undefined) : undefined;
-    if (list) put(list);
-    else if (why) warn.push(why);
+    if (list) {
+      put(list);
+      fallbackOk = true;
+    } else if (why) warn.push(why);
   };
   /** 예전 방식: Outlook 게시 ICS 주소 → 안 되면 설정 폴더 '학사력.json' */
   const legacy = async (directWhy?: string): Promise<void> => {
     if (cal && cal.url && cal.url.trim())
       await loadIcs(cal.url.trim())
-        .then(put)
+        .then((list) => {
+          put(list);
+          fallbackOk = true;
+        })
         .catch((e) => fromFile((e as Error).message));
     else if (cal && cal.file) await fromFile('올린 학사력 파일을 읽지 못했습니다.');
     else if (directWhy) warn.push(directWhy);
@@ -258,7 +267,9 @@ export async function loadCalendarEvents(
     );
   await Promise.all(jobs);
   if (neisEv) Object.keys(neisEv).forEach((d) => add(d, neisEv![d].name, neisEv![d].off));
-  return { ev, warn, directFailed };
+  if (directFailed && fallbackOk) warn.push(FALLBACK_NOTE);
+  // calUnread: 학사력을 바로도 예비로도 읽지 못함(아침 채팅은 이 칸을 '못 읽음'으로 보고 이미 적은 글을 덮어쓰지 않는다)
+  return { ev, warn, directFailed, calUnread: directFailed && !fallbackOk };
 }
 
 const GRADE_TAIL = /\s*\(\s*\d(\s*[·,]\s*\d)*\s*학년\s*\)\s*$/;

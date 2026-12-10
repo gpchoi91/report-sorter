@@ -324,7 +324,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   }, [dataReady]);
 
   // 학교 학사력 바로 읽기(1.84.0): 학사력 계정이 정해져 있으면 이번 주 학사일정·당번 비고·아침 채팅이 Graph로 바로 읽는다(못 읽으면 ICS·학사력.json)
-  const calKey = data ? directKey(data.settings.academicSync) : '';
+  // SharePoint(SPFx) 빌드는 추가 권한 토큰을 받지 못하므로 바로 읽기를 쓰지 않는다(예비만)
+  const calKey = data && props.graph.canAskScopes ? directKey(data.settings.academicSync) : '';
   const calUser = data ? data.me.userPrincipalName || data.me.mail || '' : '';
   // 렌더 중에 정해 두어 자식 화면의 첫 읽기(effect)보다 먼저 쓰이게 한다(모듈 값만 바꾸고 화면 상태는 건드리지 않음)
   React.useMemo(() => {

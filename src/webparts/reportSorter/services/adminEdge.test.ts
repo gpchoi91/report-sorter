@@ -558,6 +558,72 @@ describe('admin 회귀: 아침 채팅(오늘 한눈에) 신청·갱신', () => {
     expect(g.items.every((i) => (i.fields.Message as string).indexOf('불러오지 못했습니다') >= 0)).toBe(true);
     expect(g.items.some((i) => (i.fields.Message as string).indexOf('수업이 없습니다') >= 0)).toBe(false);
   });
+  /** 학사력 읽기 결과를 정해 둔 아침 채팅(1.84.0 학사력 바로 읽기) */
+  function digestCal(r: { name?: string; calUnread?: boolean; directFailed?: boolean }): Dig {
+    let m: Dig | undefined;
+    jest.isolateModules(() => {
+      jest.doMock('./schoolCal', () => {
+        const real = jest.requireActual('./schoolCal');
+        const ev = new Proxy({}, { get: (_t, d) => (r.name && typeof d === 'string' && /^\d{4}-/.test(d) ? { date: d, name: r.name, off: false } : undefined) });
+        return { ...real, hasCalendar: () => true, loadCalendarEvents: async () => ({ ev, warn: [], directFailed: !!r.directFailed, calUnread: !!r.calUnread }) };
+      });
+      m = require('./todayDigest') as Dig;
+    });
+    jest.dontMock('./schoolCal');
+    return m as Dig;
+  }
+  it('학사력을 바로도 예비로도 못 읽으면 이미 적은 학사일정 글을 덮어쓰지 않는다(1.84.0)', async () => {
+    const g = new FakeGraph();
+    g.files.set('오늘 한눈에 채팅/a@x.json', sub('a@x', ['events']));
+    await digestCal({ name: '입학식' }).refreshDigests(env(g));
+    const first = g.items.map((i) => i.fields.Message as string);
+    expect(first.every((m) => m.indexOf('입학식') >= 0)).toBe(true);
+    const r = await digestCal({ calUnread: true, directFailed: true }).refreshDigests(env(g));
+    expect(r.calUnread).toBe(true);
+    expect(g.items.map((i) => i.fields.Message as string)).toEqual(first);
+  });
+  it('예비 자료로 대신 읽었으면 평소처럼 고친다(1.84.0)', async () => {
+    const g = new FakeGraph();
+    g.files.set('오늘 한눈에 채팅/a@x.json', sub('a@x', ['events']));
+    await digestCal({ name: '입학식' }).refreshDigests(env(g));
+    const r = await digestCal({ name: '개학식', directFailed: true }).refreshDigests(env(g));
+    expect(r.calUnread).toBeFalsy();
+    expect(g.items.every((i) => (i.fields.Message as string).indexOf('개학식') >= 0)).toBe(true);
+  });
+  it('학사력을 못 읽은 채 끝난 날은 다음에 여는 분이 다시 맞추고(하루 3번까지), 읽히면 고친다(1.84.0)', async () => {
+    const g = new FakeGraph();
+    g.files.set('오늘 한눈에 채팅/a@x.json', sub('a@x', ['events']));
+    const runs: Dig[] = [];
+    for (let i = 0; i < 4; i++) runs.push(digestCal({ calUnread: true, directFailed: true }));
+    runs.forEach((d) => d.setLockSettle(0));
+    await runs[0].dailyDigestRefresh(env(g));
+    let lock = JSON.parse(g.files.get('오늘 한눈에 채팅/_새로 고침.json') || '{}') as { day?: string; retry?: number };
+    expect(lock.day).toBe('');
+    expect(lock.retry).toBe(1);
+    await runs[1].dailyDigestRefresh(env(g));
+    await runs[2].dailyDigestRefresh(env(g));
+    lock = JSON.parse(g.files.get('오늘 한눈에 채팅/_새로 고침.json') || '{}') as { day?: string; retry?: number };
+    expect(lock.retry).toBe(3);
+    await runs[3].dailyDigestRefresh(env(g));
+    lock = JSON.parse(g.files.get('오늘 한눈에 채팅/_새로 고침.json') || '{}') as { day?: string; retry?: number };
+    // 3번 넘게 못 읽으면 그날은 더 돌지 않는다(잠금 유지)
+    expect(lock.day).not.toBe('');
+    expect(g.items.every((i) => (i.fields.Message as string).indexOf('불러오지 못했습니다') >= 0)).toBe(true);
+  });
+  it('학사력 못 읽은 날 공유받은 분이 다음에 열면 "불러오지 못함" 글을 고친다(1.84.0)', async () => {
+    const g = new FakeGraph();
+    g.files.set('오늘 한눈에 채팅/a@x.json', sub('a@x', ['events']));
+    const bad = digestCal({ calUnread: true, directFailed: true });
+    const good = digestCal({ name: '입학식' });
+    bad.setLockSettle(0);
+    good.setLockSettle(0);
+    await bad.dailyDigestRefresh(env(g));
+    expect(g.items.every((i) => (i.fields.Message as string).indexOf('불러오지 못했습니다') >= 0)).toBe(true);
+    await good.dailyDigestRefresh(env(g));
+    expect(g.items.every((i) => (i.fields.Message as string).indexOf('입학식') >= 0)).toBe(true);
+    const lock = JSON.parse(g.files.get('오늘 한눈에 채팅/_새로 고침.json') || '{}') as { day?: string };
+    expect(lock.day).not.toBe('');
+  });
   it('신청 파일이 깨진 JSON이면 그 신청만 건너뛴다(다른 사람 것은 정상) - 재검증', async () => {
     const g = new FakeGraph();
     g.files.set('오늘 한눈에 채팅/a@x.json', '{broken');
