@@ -1,3 +1,4 @@
+import { REQUEST_AUTO_OFF, needsRequestAutoOff } from './config';
 import { FEATURE_TABS, GUIDES, buildTexts, diffGuide, diffTabs, featureIntro, featureTabs, firstTab, guideDraft, resolveGuide, richParts, visibleLines } from './guides';
 
 describe('guides', () => {
@@ -76,5 +77,15 @@ describe('담당자 지정 방식(1.70: 담당자 요청 없앰)', () => {
   it('안내에 없어진 담당자 요청·바로 허락이 남지 않는다', () => {
     const text = JSON.stringify({ GUIDES, FEATURE_TABS });
     expect(text).not.toMatch(/담당자 요청|바로 허락/);
+  });
+});
+
+describe('없앤 담당자 요청 바로 허락 끄기', () => {
+  it('설정이 없거나 하나라도 켜져 있으면 끄기가 필요하고, 모두 끔이면 필요 없다', () => {
+    expect(needsRequestAutoOff({})).toBe(true);
+    expect(needsRequestAutoOff({ requestAutoApprove: { training: false } })).toBe(true);
+    expect(needsRequestAutoOff({ requestAutoApprove: { ...REQUEST_AUTO_OFF, duty: true } })).toBe(true);
+    expect(needsRequestAutoOff({ requestAutoApprove: 'x' as unknown as { [k: string]: boolean } })).toBe(true);
+    expect(needsRequestAutoOff({ requestAutoApprove: REQUEST_AUTO_OFF })).toBe(false);
   });
 });

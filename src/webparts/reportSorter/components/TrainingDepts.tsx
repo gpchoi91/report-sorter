@@ -47,7 +47,7 @@ export function DeptTab({ ctx }: { ctx: ICtx }): React.ReactElement {
     const d: ITrainDept = { id: newDeptId(ctx.settings), name: v };
     if (await save(withDept(ctx.settings, d), '연수 부서 만듦')) {
       setName('');
-      setMsg({ ok: true, text: `'${d.name}' 부서를 만들었습니다. 👥 담당자 지정으로 담당자를 정해 주세요(⚙ 관리 › 역할별 담당자에서도 바꿀 수 있습니다).` });
+      setMsg({ ok: true, text: `'${d.name}' 부서를 만들었습니다. 👥 담당자 지정으로 담당자를 정해 주세요(⚙️ 관리 › 담당자·권한에서도 바꿀 수 있습니다).` });
     }
   };
 

@@ -38,7 +38,8 @@ export function TrainingView(props: IProps): React.ReactElement {
   // 숨긴 부서 담당자도 그 부서 연수를 계속 관리한다(등록만 막음)
   const manager = admin || myDepts(settings, myEmail, false, true).length > 0;
   // 채팅 링크로 연 연수는 한 번만 연다(탭을 오가도 다시 열리지 않게)
-  const [linkTraining, setLinkTraining] = React.useState(props.openId || undefined);
+  // 1.69의 담당자 요청 링크('req:…')는 기능이 없어져 무시한다
+  const [linkTraining, setLinkTraining] = React.useState(props.openId && props.openId.indexOf('req:') !== 0 ? props.openId : undefined);
   const firstTab = useFirstTab('training', { manage: manager, depts: admin }) as Tab;
   const [tab, setTab] = React.useState<Tab>(firstTab);
   const seq = React.useRef(0);

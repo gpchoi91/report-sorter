@@ -291,9 +291,9 @@ function PeopleTab(props: IProps): React.ReactElement {
       })
     })),
     // 연수증 제출: 부서별 연수 담당자(부서는 연수증 제출 › 부서·담당자에서 만듦)
-    ...deptList(data.settings).map((d) => ({
+    ...deptList(data.settings, true).map((d) => ({
       key: `training.managers.${d.id}`,
-      role: `${d.name} 연수 담당자`,
+      role: `${d.name} 연수 담당자${d.hidden ? '(숨긴 부서)' : ''}`,
       desc: `연수증 제출에서 ${d.name} 연수를 등록하고, 제출 현황을 보고, 안 낸 분께 독촉합니다.`,
       list: deptManagers(data.settings, d.id),
       apply: (s: IAppSettings, l: IPerson[]): IAppSettings => withManagers(s, d.id, l)

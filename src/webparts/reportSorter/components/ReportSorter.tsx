@@ -8,7 +8,7 @@ import { dailyPoolSync } from '../services/dutyPoolSync';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, createTheme, Theme } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IReportSorterProps } from './IReportSorterProps';
-import { DEFAULT_CONFIG, IAppData, effectiveAdmins, featureState, loadAppData, nameOnlyAdminMatch, orderFeatures, settingsUnavailable } from '../services/config';
+import { DEFAULT_CONFIG, IAppData, REQUEST_AUTO_OFF, effectiveAdmins, featureState, loadAppData, nameOnlyAdminMatch, needsRequestAutoOff, orderFeatures, saveSettingsAs, settingsUnavailable } from '../services/config';
 import { friendlyError } from '../services/graph';
 import { AdminView, DEFAULT_SOON } from './AdminView';
 import { shortName } from '../services/classify';
@@ -403,6 +403,15 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const access = React.useMemo(() => (data ? homeAccess(props.config, data, myName, school) : undefined), [data, school, props.config, myName]);
   const admin = !!access && access.admin;
   const manager = !!access && access.classChange;
+  // 없앤 담당자 요청 '바로 허락'을 관리자가 앱을 열 때 한 번 모두 끈다(1.69 화면이 남은 기기에서 스스로 담당자가 되지 않게)
+  const autoOffTried = React.useRef(false);
+  React.useEffect(() => {
+    if (!data || !admin || autoOffTried.current || settingsUnavailable() || !needsRequestAutoOff(data.settings)) return;
+    autoOffTried.current = true;
+    saveSettingsAs(props.graph, data, { ...data.settings, requestAutoApprove: REQUEST_AUTO_OFF }, 'requestAutoApprove', myName)
+      .then((settings) => setData((d) => (d ? { ...d, settings } : d)))
+      .catch(() => undefined);
+  }, [data, admin, props.graph, myName]);
   const dutyManager = !!access && access.duty;
   // 연수 부서 담당자(숨긴 부서 포함: 그 부서 연수를 계속 관리)
   const trainingManager = !!data && myDepts(data.settings, (data.me.mail || data.me.userPrincipalName || '').trim().toLowerCase(), false, true).length > 0;
