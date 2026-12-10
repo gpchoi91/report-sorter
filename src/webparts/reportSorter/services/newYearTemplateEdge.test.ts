@@ -492,3 +492,27 @@ describe('빈 양식 3회차 검토 반영', () => {
     expect(help.rows.map((r) => r[0]).join(' ').match(/맨 윗줄/g)!.length).toBe(1);
   });
 });
+
+describe('빈 양식 4회차 검토 반영', () => {
+  it.each(['추후 안내', '미 정', 'X', 'N/A', '이메일 없음', 'kim01'])("담임 이메일 칸의 '%s'는 막지 않는다(이메일 없음으로 봄)", (v) => {
+    const r = readHomerooms([['학년', '반', '담임', '담임 이메일'], ['1', '1', '김가', v]]);
+    expect(hasErrors(r.issues)).toBe(false);
+    expect(r.list[0].teacherEmail).toBeUndefined();
+  });
+
+  it('전화번호 모양(괄호·공백)도 열 밀림으로 막는다', () => {
+    const r = readHomerooms([['학년', '반', '담임', '담임 이메일'], ['1', '1', '김가', '(02) 123 4567']]);
+    expect(hasErrors(r.issues)).toBe(true);
+  });
+
+  it('학생 작성 방법에 비고·메모 민감 정보 안내가 있다', async () => {
+    const help = (await readBack(await buildTemplate('student', 2027))).find((x) => x.name === HELP_SHEET)!;
+    expect(help.rows.map((r) => r[0]).join(' ')).toMatch(/민감한 내용은 적지 않습니다/);
+  });
+
+  it("양식 끝에 다시 들어간 열(생년월일)은 '뺀 열'로 알리지 않는다", () => {
+    const r = mergeHeaderInfo('student', ['학년', '반', '번호', '이름', '계정', '생년월일']);
+    expect(r.dropped).toEqual([]);
+    expect(r.header).toContain('생년월일');
+  });
+});

@@ -290,12 +290,13 @@ export function readHomerooms(rows: string[][]): { list: INyHomeroom[]; issues: 
       continue;
     }
     const e = ei >= 0 ? str(row[ei]) : '';
-    if (e && e.indexOf('@') <= 0 && !/^(-|—|없음|미정)$/.test(e)) badMail.push(r + 1);
+    // 전화번호처럼 보이는 값만 막는다(칸 밀림). '추후 안내' 같은 글은 이메일 없음으로 본다(점검자·확인자 4회차)
+    if (e && e.indexOf('@') < 0 && (e.match(/\d/g) || []).length >= 7 && /^[\d\s()+-]+$/.test(e)) badMail.push(r + 1);
     list.push({ grade: g, cls: c, teacherName: t, teacherEmail: e.indexOf('@') > 0 ? e : undefined, row: r + 1, raw: rawOf(H, row) });
   }
   const issues: INyIssue[] = [];
   // 이메일 칸에 다른 값(전화번호 등)이 있으면 칸이 밀린 것일 수 있어 막는다(확인자 3회차)
-  if (badMail.length) issues.push({ level: 'error', kind: 'homeroom', text: `담임 이메일 칸에 메일 주소가 아닌 값이 있는 줄이 ${badMail.length}개 있습니다. 열이 밀리지 않았는지 확인해 주세요.`, rows: badMail });
+  if (badMail.length) issues.push({ level: 'error', kind: 'homeroom', text: `담임 이메일 칸에 전화번호 같은 값이 있는 줄이 ${badMail.length}개 있습니다. 열이 밀리지 않았는지 확인해 주세요. 이메일을 아직 모르면 칸을 비워 두면 됩니다.`, rows: badMail });
   if (bad.length) issues.push({ level: 'error', kind: 'homeroom', text: `학년(1~3)·반(1~20)을 알아볼 수 없는 줄이 ${bad.length}개 있습니다.`, rows: bad });
   if (skipped.length) issues.push({ level: 'warn', kind: 'homeroom', text: `담임이 비었거나 '미정'인 반 ${skipped.length}개는 담임 명단에서 뺍니다(담임이 정해지면 다시 올려 주세요. 그동안 그 반은 담임 알림이 가지 않음).`, rows: skipped });
   return { list, issues };

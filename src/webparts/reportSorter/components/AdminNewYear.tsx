@@ -232,19 +232,26 @@ export function NewYearTab(props: IProps): React.ReactElement {
     const coS = sheetOf('course');
     const enS = sheetOf('enroll');
     const clS = sheetOf('club');
-    const hr = hrS ? readHomerooms(hrS.rows) : undefined;
-    const st = stS ? readStudents(stS.rows) : undefined;
-    const cl = clS ? readClubs(clS.rows) : undefined;
+    const hr0 = hrS ? readHomerooms(hrS.rows) : undefined;
+    const st0 = stS ? readStudents(stS.rows) : undefined;
+    const cl0 = clS ? readClubs(clS.rows) : undefined;
     // 줄이 하나도 없는 파일은 그 자료를 바꾸지 않는다는 것을 알린다(빈 양식을 그대로 올린 경우, 디자이너 3회차)
     const none = (k: NyKind, label: string, n: number | undefined): void => {
-      if (n === 0) issues.push({ level: 'warn', kind: k, text: `${label}에 줄이 하나도 없어 ${label}은(는) 바꾸지 않습니다. 빈 양식을 그대로 올리지 않았는지 확인해 주세요.` });
+      if (n === 0) issues.push({ level: 'warn', kind: k, text: `${label}에 줄이 하나도 없어 지금 ${label}은 그대로 둡니다. 빈 양식을 그대로 올리지 않았는지 확인해 주세요.` });
     };
-    none('homeroom', '담임 명단', hr && hr.list.length);
-    none('student', '학생 명단', st && st.list.length);
-    none('club', '동아리 명단', cl && cl.list.length);
-    if (hr) issues.push(...hr.issues, ...checkHomerooms(hr.list, st ? st.list : undefined));
-    if (st) issues.push(...st.issues, ...checkStudents(st.list));
-    if (cl) issues.push(...cl.issues, ...checkClubs(cl.list, st ? st.list : undefined));
+    none('homeroom', '담임 명단', hr0 && hr0.list.length);
+    none('student', '학생 명단', st0 && st0.list.length);
+    none('club', '동아리 명단', cl0 && cl0.list.length);
+    if (hr0) issues.push(...hr0.issues);
+    if (st0) issues.push(...st0.issues);
+    if (cl0) issues.push(...cl0.issues);
+    // 빈 파일은 바꾸지 않으므로 미리 보기·확인창 계산에서도 뺀다(디자이너·확인자 4회차)
+    const hr = hr0 && hr0.list.length ? hr0 : undefined;
+    const st = st0 && st0.list.length ? st0 : undefined;
+    const cl = cl0 && cl0.list.length ? cl0 : undefined;
+    if (hr) issues.push(...checkHomerooms(hr.list, st ? st.list : undefined));
+    if (st) issues.push(...checkStudents(st.list));
+    if (cl) issues.push(...checkClubs(cl.list, st ? st.list : undefined));
     const ttStudents = st ? st.list : data.students;
     const co = checkCourses(coS && coS.rows, enS && enS.rows, ttStudents);
     issues.push(...co.issues);

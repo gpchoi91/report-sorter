@@ -51,6 +51,7 @@ const HELP: Record<NyTemplateKind, string[]> = {
     '계정은 학생 Microsoft 365 계정 메일입니다. 같은 계정이 두 번 나오면 바꾸기가 막힙니다.',
     "생년월일·학생 전화·보호자 전화는 적어도 됩니다. 담임 선생님의 '우리 반' 화면(그 반 담임과 관리자만 열람)에만 저장되고, 학교 명단 엑셀과 설정 파일에는 저장되지 않습니다. 없으면 비워 둡니다.",
     '전출·자퇴한 학생은 넣지 않습니다.',
+    '비고·메모 같은 열에 적은 내용은 학교 명단 엑셀에 그대로 저장되어 다른 선생님도 볼 수 있습니다. 건강·가정 사정 같은 민감한 내용은 적지 않습니다.',
     '이 파일에는 학생 개인정보가 들어갑니다. 올린 뒤에는 내 컴퓨터의 파일을 지우고, 메신저·메일로 주고받지 않습니다.'
   ],
   course: [
@@ -85,7 +86,7 @@ export function templateFileName(kind: NyTemplateKind, year: number): string {
 }
 
 /** 양식에 옮기지 않는 열: 앱의 개인정보 판정 + 양식에서 더 조심할 낱말(확인자 2회차) */
-const TEMPLATE_PII = ['폰', 'hp', '모바일', 'mobile', 'phone', 'tel', 'birth', 'address', '보호자', '부모', '학부모', '우편', '거주', '성별', '건강', '알레르기', '종교', '다문화', '수급', '성적', '특이', '상담', '장애', '가정'];
+const TEMPLATE_PII = ['birth', 'address', '보호자', '부모', '학부모', '우편', '거주', '성별', '건강', '알레르기', '종교', '다문화', '수급', '성적', '특이', '상담', '장애', '가정'];
 const keyOf = (h: string): string => String(h || '').replace(/[\s_·.()]/g, '').toLowerCase();
 export function templatePii(h: string): boolean {
   const n = keyOf(h);
@@ -137,7 +138,7 @@ export function mergeHeaderInfo(kind: 'homeroom' | 'student', current: string[] 
     add(h);
   });
   base.forEach(add);
-  return detectKind([out]) === kind ? { header: out, dropped } : { header: base.slice(), dropped: [] };
+  return detectKind([out]) === kind ? { header: out, dropped: dropped.filter((d) => out.indexOf(d) < 0) } : { header: base.slice(), dropped: [] };
 }
 
 export function mergeHeader(kind: 'homeroom' | 'student', current: string[] | undefined): string[] {
