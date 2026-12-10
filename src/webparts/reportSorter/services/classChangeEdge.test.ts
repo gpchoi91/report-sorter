@@ -320,7 +320,7 @@ describe('시험 감독 배정표 오류 상황', () => {
   it('같은 선생님이 같은 교시에 두 반 감독이면 겹침 경고', () => {
     const p = parseExamSheets(school([['1', '국어', '1', '정', '1', '1']]), nums, { fallbackYear: 2026 });
     expect(p.people[0].duties).toHaveLength(2);
-    expect(p.warnings).toEqual(['김철수 선생님 1교시 감독이 두 곳 이상에 겹칩니다. 번호가 맞는지 확인해 주세요.']);
+    expect(p.warnings).toEqual(['김철수 선생님 1교시 감독이 두 곳 이상에 겹칩니다. 엑셀의 감독 번호를 확인해 주세요.']);
   });
 
   it('넘버 시트에 없는 번호는 unknownNumbers', () => {

@@ -38,6 +38,7 @@ const sheet = (hallTitle: string | undefined): string[][] => [
   at({ 2: '3교시대기교사', 4: N(17), 11: '2교시', 12: N(18), 13: N(19), 14: N(20) }),
   at({ 11: '4교시', 12: N(19) })
 ];
+const school = (rows: string[][]): string[][] => [['2026학년도 2학기 기말고사 12월 10일'], [], ['교시', '과목', '학년', '', '1반', '2반'], ...rows];
 const duties = (p: ReturnType<typeof parseExamSheets>, name: string): string[] => (p.people.find((x) => x.name === name) || { duties: [] }).duties.map((d) => d.text);
 
 describe('시험 감독 배정표: 10반·홈베이스(2026-12-10 기말고사 모양)', () => {
@@ -145,7 +146,7 @@ describe('1회차 검토 반영(1.63.0)', () => {
   it("위쪽 표의 '인원' 같은 숫자 열은 감독으로 읽지 않고 경고", () => {
     const p = T([['인원'], ['1', '국어', '1학년', '정', '1', '2', '3']]);
     expect(duties(p, N(3))).toEqual([]);
-    expect(p.warnings.join()).toMatch(/'인원' 칸의 숫자는 감독 번호로 보지 않았습니다/);
+    expect(p.warnings.join()).toMatch(/'인원' 칸은 감독 장소가 아니라고 보고 건너뛰었습니다/);
   });
 
   it("'도서관'·'시청각실' 칸은 장소로 읽음", () => {
@@ -156,7 +157,7 @@ describe('1회차 검토 반영(1.63.0)', () => {
 
   it('번호가 아닌 감독 칸은 건너뛰되 경고, 넘버 시트에 있는 이름이면 그대로 읽음', () => {
     const p = T([[], ['1', '국어', '1학년', '정', '3,4', N(5)]]);
-    expect(p.warnings.join()).toMatch(/1교시 1학년 1반 정감독 칸\('3,4'\)을 읽지 못했습니다/);
+    expect(p.warnings.join()).toMatch(/읽지 못한 감독 칸이 1개 있습니다\(1교시 1학년 1반 정감독 '3,4'\)/);
     expect(duties(p, N(5))).toEqual(['1교시 국어 1학년 2반 정감독']);
   });
 
@@ -213,5 +214,63 @@ describe('시험 감독 보내기: 같은 계정 두 이름이면 함께에서 �
     ]);
     expect(r).toHaveLength(1);
     expect(r[0].p.duties.map(partnerText)).toEqual(['', '함께: 박영희 선생님(정감독)']);
+  });
+});
+
+describe('2회차 검토 반영(1.63.0)', () => {
+  const T = (extra: string[], rows: string[][]): ReturnType<typeof parseExamSheets> => parseExamSheets([['12월 10일 기말고사'], ['교시', '과목', '학년', '', '1반', '2반', ...extra], ...rows], nums, { fallbackYear: 2026 });
+
+  it("'시험실 수'·'실시여부' 칸은 장소가 아님, '시청각실'·'본관'·'강당'은 장소", () => {
+    const p = T(['시험실 수', '실시여부', '본관', '강당'], [['1', '국어', '1학년', '정', '', '', '3', 'O', '4', '5']]);
+    expect(duties(p, N(3))).toEqual([]);
+    expect(duties(p, N(4))).toEqual(['1교시 국어 1학년 본관 정감독']);
+    expect(duties(p, N(5))).toEqual(['1교시 국어 1학년 강당 정감독']);
+    expect(p.warnings.join()).not.toMatch(/'O'/);
+  });
+
+  it("'-'·'X'·'휴' 칸은 조용히 건너뛰고, 다른 글자 칸은 경고 하나로 묶음", () => {
+    const p = T([], [['1', '국어', '1학년', '정', '-', 'X'], ['1', '국어', '1학년', '부', '휴', '?'], ['2', '국어', '1학년', '정', '??', '1']]);
+    expect(p.warnings).toEqual(["번호가 아니라 읽지 못한 감독 칸이 2개 있습니다(1교시 1학년 2반 부감독 '?', 2교시 1학년 1반 정감독 '??'). 감독 번호로 고쳐 다시 올려 주세요."]);
+  });
+
+  it('교시 칸에 시각만 있으면 그 줄은 안내하지 않고 경고(8교시로 읽지 않음), 부 줄로도 번지지 않음', () => {
+    const p = T([], [['08:40~09:30', '국어', '1학년', '정', '1', ''], ['', '', '', '부', '2', '']]);
+    expect(p.people).toHaveLength(0);
+    expect(p.warnings.join()).toMatch(/교시\('08:40~09:30'\)를 읽지 못해 이 줄은 안내하지 않습니다/);
+  });
+
+  it('부 줄에 교시만 적고 과목·학년을 비워도 위 줄 값을 써서 정·부가 짝', () => {
+    const p = T([], [['1교시', '국어', '1학년', '정', '1', ''], ['1교시', '', '', '부', '2', ''], ['2', '수학', '2학년', '정', '3', '']]);
+    expect(duties(p, N(2))).toEqual(['1교시 국어 1학년 1반 부감독']);
+    expect(p.people.find((x) => x.name === N(2))!.duties[0].with).toEqual([{ name: N(1), role: '정감독' }]);
+    expect(duties(p, N(3))).toEqual(['2교시 수학 2학년 1반 정감독']);
+  });
+
+  it('복도 표 아래 빈 줄 뒤 다른 표는 복도로 읽지 않음, 제목이 층 위에만 있어도 왼쪽 교시 칸을 찾음', () => {
+    const rows = [
+      ['12월 10일 기말고사'],
+      ['교시', '과목', '학년', '', '1반'],
+      ['1', '국어', '1학년', '정', '1'],
+      [],
+      ['', '', '', '', '', '복도감독', '복도감독'],
+      ['', '', '', '', '', '4층', '5층'],
+      ['', '', '', '', '1교시', '17', '18'],
+      [],
+      ['', '', '', '', '1교시', '19']
+    ];
+    const p = parseExamSheets(rows, nums, { fallbackYear: 2026 });
+    expect(duties(p, N(17))).toEqual(['1교시 복도감독 4층']);
+    expect(duties(p, N(18))).toEqual(['1교시 복도감독 5층']);
+    expect(duties(p, N(19))).toEqual(['1교시 대기']);
+  });
+
+  it('넘버 시트 같은 이름 두 번호를 둘 다 쓰면 경고', () => {
+    const p = parseExamSheets(school([['1', '국어', '1', '정', '1', ''], ['2', '국어', '1', '정', '3', '']]), [['1', '김철수'], ['3', '김철수']], { fallbackYear: 2026 });
+    expect(p.warnings.join()).toMatch(/넘버 시트에 '김철수' 선생님이 1번·3번으로 두 번 이상 있어/);
+  });
+
+  it('읽은 줄 수(시험실·복도·대기·본부)', () => {
+    const p = parseExamSheets(sheet('복도 및 대기실 감독'), nums, { fallbackYear: 2026 });
+    expect(p.counts).toEqual({ room: 6, hall: 6, wait: 3, day: 1 });
   });
 });
