@@ -240,6 +240,11 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
           선생님들이 아직 이 기능을 열 수 없습니다({featureMode === 'managers' ? '관리자·담당자만' : '관리자만'}). ⚙️ 관리 › 기능 켜기·끄기에서 &apos;모두 사용&apos;으로 바꾼 뒤 안내를 보내 주세요.
         </MessageBar>
       )}
+      {!p.orig && !ctx.thisYear && (
+        <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginBottom: 10 } }}>
+          {ctx.year}학년도 연수로 등록합니다. 연수증 폴더는 &apos;{ctx.year}학년도&apos; 아래에 만들어지고, 번호도 {ctx.year}학년도 안에서 1번부터 붙습니다.
+        </MessageBar>
+      )}
       {noList && (
         <MessageBar messageBarType={ctx.teachersErr ? MessageBarType.error : MessageBarType.info} isMultiline styles={{ root: { marginBottom: 10 } }}>
           {ctx.teachersErr ? `선생님 명단을 읽지 못했습니다(${ctx.teachersErr}). 명단이 있어야 대상·안내·독촉이 맞게 됩니다. ` : '선생님 명단을 읽는 중입니다. 잠시 기다려 주세요. '}

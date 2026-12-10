@@ -319,6 +319,22 @@ export function remindTargets<T extends { email: string }>(s: ITrainState, rows:
 // ---------------------------------------------------------------- 이름
 
 /** 연수 번호(폴더 이름): 시각 + 계정 앞부분. 이름순 = 시간순 */
+/**
+ * 연수증 제출에서 고를 수 있는 학년도: 다음 학년도(미리 등록)·올해·지난 학년도 + 연수가 있는 학년도. 최근 것부터, 겹치지 않게
+ */
+export function yearChoices(thisYear: number, existing: number[]): number[] {
+  const out: number[] = [];
+  [thisYear + 1, thisYear, thisYear - 1].concat(existing || []).forEach((y) => {
+    if (typeof y === 'number' && isFinite(y) && Math.floor(y) === y && y >= 2000 && y <= thisYear + 1 && out.indexOf(y) < 0) out.push(y);
+  });
+  return out.sort((a, b) => b - a);
+}
+
+/** 학년도 종류: next = 다음 학년도(미리 등록), now = 올해, past = 지난 학년도 */
+export function yearKind(year: number, thisYear: number): 'next' | 'now' | 'past' {
+  return year > thisYear ? 'next' : year === thisYear ? 'now' : 'past';
+}
+
 export function newTrainingId(email: string, now: Date = new Date()): string {
   const p = (n: number): string => String(n).padStart(2, '0');
   const t = `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}`;
@@ -613,16 +629,21 @@ export class TrainingStore {
   }
 
   /**
-   * 이 학년도 연수 + 지난 학년도에 등록했지만 마감이 이 학년도(3월 1일 이후)이고 마감하지 않은 연수.
-   * 2월에 등록한 신학기 연수가 3월에 '내 연수'·처음 화면에서 사라지지 않게
+   * 이 학년도 연수 + 지난 학년도에 등록했지만 마감이 이 학년도(3월 1일 이후)이고 마감하지 않은 연수
+   * + 다음 학년도로 미리 등록한 마감하지 않은 연수.
+   * 2월에 등록한 신학기 연수가 3월에 '내 연수'·처음 화면에서 사라지지 않고, 미리 등록한 연수도 바로 보이게
    */
   public async listOpen(year: number, cached: boolean = false): Promise<{ items: ITrainState[]; failed: number }> {
     const get = (y: number): Promise<{ items: ITrainState[]; failed: number }> => (cached ? this.listCached(y) : this.list(y));
-    // 지난 학년도는 몇 분 안에 읽은 것이 있으면 그대로(올해 화면을 새로 고칠 때마다 다시 읽지 않게). 못 읽으면 1건 실패로 센다
-    const [a, b] = await Promise.all([get(year), this.listCached(year - 1).catch(() => ({ items: [] as ITrainState[], failed: 1 }))]);
+    // 앞뒤 학년도는 몇 분 안에 읽은 것이 있으면 그대로(올해 화면을 새로 고칠 때마다 다시 읽지 않게). 못 읽으면 1건 실패로 센다
+    const side = (y: number): Promise<{ items: ITrainState[]; failed: number }> => this.listCached(y).catch(() => ({ items: [] as ITrainState[], failed: 1 }));
+    const [a, b, c] = await Promise.all([get(year), side(year - 1), side(year + 1)]);
     const from = `${year}-03-01`;
-    const carry = b.items.filter((x) => !x.t.closed && x.t.end >= from && !a.items.some((y) => y.t.id === x.t.id));
-    return { items: a.items.concat(carry), failed: a.failed + (b.items.length ? 0 : b.failed) };
+    const has = (id: string, l: ITrainState[]): boolean => l.some((y) => y.t.id === id);
+    const carry = b.items.filter((x) => !x.t.closed && x.t.end >= from && !has(x.t.id, a.items));
+    const ahead = c.items.filter((x) => !x.t.closed && !has(x.t.id, a.items) && !has(x.t.id, carry));
+    const sideFailed = (r: { items: ITrainState[]; failed: number }): number => (r.items.length ? 0 : r.failed);
+    return { items: a.items.concat(carry, ahead), failed: a.failed + sideFailed(b) + sideFailed(c) };
   }
 
   /** 이 학년도 연수 모두. failed = 읽지 못한 연수 수 */

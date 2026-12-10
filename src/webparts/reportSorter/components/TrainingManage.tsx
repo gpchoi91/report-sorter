@@ -12,7 +12,7 @@ import { CertStatus, ITrainDept, ITrainState, ITraining, STATUS_LABEL, dday, dep
 import { Sheet } from './Sheet';
 import { useConfirm } from './Confirm';
 import { ManagerPicker } from './ManagerPicker';
-import { ICtx, IRow, lower, when, fmtSize, period, STATUS_ICON, StatusChip, Tag, userIdOf, rowsFor, counts, ReasonSheet, showName, deptNameOf, writable, manageable, armReminders, todoRows } from './TrainingParts';
+import { ICtx, IRow, lower, when, fmtSize, period, STATUS_ICON, StatusChip, registerable, Tag, userIdOf, rowsFor, counts, ReasonSheet, showName, deptNameOf, writable, manageable, armReminders, todoRows } from './TrainingParts';
 import { TrainingEditor } from './TrainingEditor';
 
 // ================================================================ 연수 관리(담당자)
@@ -102,13 +102,13 @@ export function ManageTab({ ctx }: { ctx: ICtx }): React.ReactElement {
           </button>
         </div>
         <span className={styles.spacer} />
-        {ctx.thisYear && !d.hidden && <PrimaryButton className={styles.trPrimary} text="＋ 연수 등록" onClick={() => setEdit('new')} />}
+        {registerable(ctx) && !d.hidden && <PrimaryButton className={styles.trPrimary} text={ctx.thisYear ? '＋ 연수 등록' : `＋ ${ctx.year}학년도 연수 등록`} onClick={() => setEdit('new')} />}
       </div>
       {d.hidden && <p className={styles.muted}>숨긴 부서라 새 연수는 등록할 수 없습니다. 이미 있는 연수는 그대로 관리합니다.</p>}
       {items.length === 0 ? (
         <div className={styles.empty}>
           <div className={styles.emptyIcon}>📜</div>
-          <p>{d.name}에 등록한 연수가 없습니다.{ctx.thisYear && !d.hidden ? ' ＋ 연수 등록을 눌러 주세요.' : ''}</p>
+          <p>{d.name}에 등록한 연수가 없습니다.{registerable(ctx) && !d.hidden ? ' ＋ 연수 등록을 눌러 주세요.' : ''}</p>
         </div>
       ) : view === 'matrix' ? (
         <DeptMatrix ctx={ctx} dept={d} items={items} onPick={(id) => {
@@ -126,6 +126,7 @@ export function ManageTab({ ctx }: { ctx: ICtx }): React.ReactElement {
                   <span className={styles.courseMain}>
                     <b>
                       {s.t.no}. {s.t.title}
+                      {s.t.year !== ctx.year && <span className={styles.trTag}>{s.t.year}학년도</span>}
                     </b>
                     <span className={styles.muted}>
                       {s.t.required ? '필수' : '선택'} · {period(s.t)}

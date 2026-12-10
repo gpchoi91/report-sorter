@@ -10,7 +10,7 @@ import { isoDate } from '../services/dates';
 import { audit } from '../services/audit';
 import { dueLabel } from '../services/circular';
 import { homonymLinks } from '../services/names';
-import { CERT_EXTS, CERT_FILES_MAX, ISubmission, ITrainState, TrainingStore, certFileName, certLabel, checkCertFile, daysLeft, dday, extOf, isExempt, isGone, isLate, isOverdue, isTarget, myDepts, needsAction, statusOf, submittedAt } from '../services/training';
+import { CERT_EXTS, CERT_FILES_MAX, ISubmission, ITrainState, TrainingStore, certFileName, certLabel, checkCertFile, daysLeft, dday, extOf, isExempt, isGone, isLate, isOverdue, isTarget, myDepts, needsAction, statusOf, submittedAt, yearChoices, yearKind } from '../services/training';
 import { TrainingReminders } from '../services/trainingRemind';
 import { Sheet } from './Sheet';
 import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab } from './Guide';
@@ -108,7 +108,9 @@ export function TrainingView(props: IProps): React.ReactElement {
   };
   const allEmails = teachers && teachers.length ? teachers.map((t) => t.email) : undefined;
   const todo = list.filter((s) => s.t.required && !s.t.closed && isTarget(s.t, myEmail, allEmails) && needsAction(statusOf(s, myEmail))).length;
-  const shownYears = years.indexOf(thisYear) >= 0 ? years : [thisYear].concat(years);
+  // 다음 학년도(미리 등록)·올해·지난 학년도는 늘, 그 밖에는 연수가 있는 학년도만
+  const shownYears = yearChoices(thisYear, years);
+  const kind = yearKind(year, thisYear);
 
   return (
     <div>
@@ -118,15 +120,13 @@ export function TrainingView(props: IProps): React.ReactElement {
           <FeatureIntro feature="training" />
         </div>
         <div className={styles.detailBtns}>
-          {shownYears.length > 1 && (
-            <select className={styles.trSelect} value={year} onChange={(e) => setYear(Number(e.target.value))} aria-label="학년도">
-              {shownYears.map((y) => (
-                <option key={y} value={y}>
-                  {y}학년도
-                </option>
-              ))}
-            </select>
-          )}
+          <select className={styles.trSelect} value={year} onChange={(e) => setYear(Number(e.target.value))} aria-label="학년도" title="학년도를 고르면 그 학년도 연수와 연수증 폴더를 봅니다">
+            {shownYears.map((y) => (
+              <option key={y} value={y}>
+                {y}학년도{y === thisYear ? '(올해)' : y > thisYear ? '(다음)' : ''}
+              </option>
+            ))}
+          </select>
           <button type="button" className={styles.pillBtn} onClick={load} aria-label="새로 고침" title="새로 고침">
             🔄<span className={styles.trHidePhone}> 새로 고침</span>
           </button>
@@ -141,9 +141,12 @@ export function TrainingView(props: IProps): React.ReactElement {
         suffix={{ mine: todo ? ` (${todo})` : '' }}
         headersOnly
       />
-      {!ctx.thisYear && (
-        <MessageBar messageBarType={MessageBarType.info} styles={{ root: { marginTop: 10 } }}>
-          {year}학년도 연수를 보고 있습니다. {manageable(ctx) ? '마감하지 않은 연수는 계속 내고 확인할 수 있습니다.' : '지난 학년도는 보기만 할 수 있습니다.'}
+      {kind !== 'now' && (
+        <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginTop: 10 } }}>
+          {kind === 'next'
+            ? `다음 학년도(${year}학년도) 연수를 보고 있습니다. 여기서 등록한 연수는 연수증 폴더 '${year}학년도' 아래에 따로 만들어집니다.`
+            : `${year}학년도 연수를 보고 있습니다. ${manageable(ctx) ? '마감하지 않은 연수는 계속 내고 확인할 수 있습니다.' : '지난 학년도는 보기만 할 수 있습니다.'}`}{' '}
+          <Link onClick={() => setYear(thisYear)}>올해({thisYear}학년도)로 돌아가기</Link>
         </MessageBar>
       )}
       {teachersErr && (
@@ -217,6 +220,7 @@ function MineTab({ ctx, openId, onOpened }: { ctx: ICtx; openId?: string; onOpen
                       {s.t.no}. {s.t.title}
                     </b>
                     {s.t.closed && <span className={styles.trTag}>마감</span>}
+                    {s.t.year !== ctx.year && <span className={styles.trTag}>{s.t.year}학년도</span>}
                   </div>
                   <div className={styles.muted}>{deptNameOf(ctx, s.t)}</div>
                 </td>

@@ -145,7 +145,14 @@ export function deptNameOf(ctx: Pick<ICtx, 'settings'>, t: ITraining): string {
 
 /** 쓰기(제출·확인·마감 등)가 되는 연수: 마감하지 않았고, 올해나 바로 지난 학년도(3월 초에 2월 마감 연수를 늦게 낼 수 있게) */
 export function writable(ctx: Pick<ICtx, 'year'>, t: ITraining): boolean {
-  return !t.closed && ctx.year >= currentSchoolYear() - 1;
+  // 연수 자신의 학년도로 본다(올해 화면에 함께 보이는 지난·다음 학년도 연수도 맞게)
+  return !t.closed && (t.year || ctx.year) >= currentSchoolYear() - 1;
+}
+
+/** 새 연수를 등록할 수 있는 학년도: 올해와 다음 학년도(미리 등록) */
+export function registerable(ctx: Pick<ICtx, 'year'>): boolean {
+  const y = currentSchoolYear();
+  return ctx.year === y || ctx.year === y + 1;
 }
 
 /** 담당자 관리(고치기·마감·지우기)가 되는 학년도 */
