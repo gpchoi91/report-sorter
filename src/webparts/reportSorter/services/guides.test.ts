@@ -71,3 +71,10 @@ describe('guides', () => {
     expect(featureIntro('chat', t)).toBe('채팅 소개');
   });
 });
+
+describe('담당자 지정 방식(1.70: 담당자 요청 없앰)', () => {
+  it('안내에 없어진 담당자 요청·바로 허락이 남지 않는다', () => {
+    const text = JSON.stringify({ GUIDES, FEATURE_TABS });
+    expect(text).not.toMatch(/담당자 요청|바로 허락/);
+  });
+});

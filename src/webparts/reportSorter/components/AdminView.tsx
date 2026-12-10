@@ -54,10 +54,10 @@ import { CHANNEL_SCOPES } from '../services/enrollment';
 import { findRemindList } from '../services/remindList';
 import { ensureRemindColumns } from '../services/dutyRemind';
 import { ManagerPicker } from './ManagerPicker';
+import { deptList, deptManagers, withManagers } from '../services/training';
 import { DutyPoolPanel, SourceEditor } from './DutyPool';
 import { SubjectsTab } from './AdminSubjects';
 import { HomonymsTab } from './AdminHomonyms';
-import { RequestPanel } from './ManagerRequests';
 import { AdminMyClass } from './AdminMyClass';
 import { makeDetailWriter } from '../services/myClassStore';
 import { setDetailWriter } from '../services/newYear';
@@ -130,8 +130,6 @@ interface IProps {
   /** '관리자만' 기능 열기 */
   onOpen?: (key: string) => void;
   onSettings: (s: IAppSettings) => void;
-  /** 채팅 링크로 연 담당자 요청 번호 */
-  openReq?: string;
 }
 
 type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'dutyPool' | 'subjects' | 'homonyms' | 'myclass' | 'polls' | 'files' | 'newYear' | 'auto' | 'log' | 'home' | 'check';
@@ -162,7 +160,7 @@ function when(iso?: string): string {
 
 export function AdminView(props: IProps): React.ReactElement {
   const firstTab = useFirstTab('admin') as Tab;
-  const [tab, setTab] = React.useState<Tab>(props.openReq ? 'people' : firstTab);
+  const [tab, setTab] = React.useState<Tab>(firstTab);
   // 이메일 없이 이름만 적힌 관리자 항목은 동명이인 권한 상승을 막으려고 적용하지 않는다
   const bareAdmins = unresolvedAdmins(props.config, props.data);
   // 새 학년도 바꾸기가 생년월일·전화를 반별 학생 상세 파일(관리자만)로 저장하게 우리 반 쓰기 함수를 등록
@@ -291,12 +289,19 @@ function PeopleTab(props: IProps): React.ReactElement {
         ...s,
         duty: { ...(s.duty || {}), managers: { ...((s.duty && s.duty.managers) || {}), [k.key]: l } }
       })
+    })),
+    // 연수증 제출: 부서별 연수 담당자(부서는 연수증 제출 › 부서·담당자에서 만듦)
+    ...deptList(data.settings).map((d) => ({
+      key: `training.managers.${d.id}`,
+      role: `${d.name} 연수 담당자`,
+      desc: `연수증 제출에서 ${d.name} 연수를 등록하고, 제출 현황을 보고, 안 낸 분께 독촉합니다.`,
+      list: deptManagers(data.settings, d.id),
+      apply: (s: IAppSettings, l: IPerson[]): IAppSettings => withManagers(s, d.id, l)
     }))
   ];
   const cur = rows.find((r) => r.key === edit);
   return (
     <div>
-      <RequestPanel graph={props.graph} data={data} config={config} appName={props.appName} appLink={props.appLink} onSettings={props.onSettings} focusReq={props.openReq} />
       <h4 className={styles.mySetHead}>👥 역할별 담당자</h4>
       {note && (
         <MessageBar messageBarType={MessageBarType.info} onDismiss={() => setNote(undefined)}>

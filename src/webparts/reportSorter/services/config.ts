@@ -162,8 +162,6 @@ export interface IAppSettings {
   schoolCal?: ISchoolCalSettings;
   /** 연수증 제출: 부서·부서별 담당자 */
   training?: ITrainingSettings;
-  /** 담당자 요청 바로 허락(기능 묶음별, 없으면 켬). services/managerRequest.ts */
-  requestAutoApprove?: { [group: string]: boolean };
   /** 관리자가 고친 설명(처음 화면 타일·기능 안 안내 상자). 기본값과 다른 것만 */
   texts?: ITexts;
   /** 새 학년도 바꾸기 기록(최근 10개, 보관본 위치 포함 → 되돌리기) */
