@@ -322,6 +322,11 @@ export class TestGuard {
       return { kind: 'fake', value: undefined };
     }
 
+    // ---- 내 일정 만들기: 이름에 (테스트)가 있는 것만(학사력 일정 넣기의 '학사력(테스트)') ----
+    if (m === 'POST' && seg[0] === 'me' && seg[1] === 'calendars' && seg.length === 2) {
+      return hasMark(typeof b.name === 'string' ? b.name : '') ? pass : this.block(`일정 만들기 '${b.name || ''}'`);
+    }
+
     // ---- 일정(모임 초대) ----
     if ((seg[0] === 'me' || seg[0] === 'users') && path.indexOf('/events') >= 0) {
       // 다른 선생님 일정은 건드리지 않는다(내 일정만)

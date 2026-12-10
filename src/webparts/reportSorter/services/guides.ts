@@ -555,6 +555,7 @@ export const FEATURE_TABS: { [feature: string]: ITabDef[] } = {
     { key: 'polls', name: '모든 투표' },
     { key: 'files', name: '파일·연결' },
     { key: 'newYear', name: '새 학년도·학생 자료' },
+    { key: 'academic', name: '학사력 일정 넣기' },
     { key: 'auto', name: '알림·자동화' },
     { key: 'log', name: '사용 기록' },
     { key: 'home', name: '처음 화면 공지' },
