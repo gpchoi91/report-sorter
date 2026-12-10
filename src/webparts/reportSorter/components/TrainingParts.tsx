@@ -173,7 +173,7 @@ export function todoRows(ctx: ICtx, s: ITrainState): IRow[] {
 export async function armReminders(ctx: ICtx, t: ITraining, rows: IRow[], dates?: string[], onStep?: (done: number, total: number) => void): Promise<{ ok: number; failed: number }> {
   // 마감한 연수는 독촉을 걸지 않는다
   if (t.closed) return { ok: 0, failed: 0 };
-  const days = (dates || t.remindDates || []).filter((d, i, a) => d > ctx.today && d <= t.end && a.indexOf(d) === i);
+  const days = (dates || t.remindDates || []).filter((d, i, a) => d > ctx.today && d >= (t.start || '') && d <= t.end && a.indexOf(d) === i);
   // 이메일 없는 분(채팅을 받을 수 없고 나중에 지울 수도 없음)은 빼고, 같은 분은 한 번만
   const seen: { [k: string]: true } = {};
   const who = rows.filter((r) => {

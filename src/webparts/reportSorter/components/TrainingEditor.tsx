@@ -30,8 +30,10 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
   const [deptId, setDeptId] = React.useState(orig ? orig.deptId : p.dept);
   const [title, setTitle] = React.useState(orig ? orig.title : '');
   const [required, setRequired] = React.useState(orig ? orig.required : true);
-  const [start, setStart] = React.useState(orig ? orig.start || '' : ctx.today);
+  const [start, setStart] = React.useState(orig ? orig.start || '' : ctx.today < `${ctx.year}-03-01` ? `${ctx.year}-03-01` : ctx.today);
   const [end, setEnd] = React.useState(orig ? orig.end : '');
+  // 고칠 때는 연수 자신의 학년도, 새로 등록할 때는 지금 보는 학년도
+  const tYear = orig && orig.year ? orig.year : ctx.year;
   const [desc, setDesc] = React.useState(orig ? orig.desc || '' : '');
   const [link, setLink] = React.useState(orig ? orig.link || '' : '');
   const [target, setTarget] = React.useState<'all' | 'pick'>(orig ? orig.target : 'all');
@@ -243,6 +245,7 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
       {!p.orig && !ctx.thisYear && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginBottom: 10 } }}>
           {ctx.year}학년도 연수로 등록합니다. 연수증 폴더는 &apos;{ctx.year}학년도&apos; 아래에 만들어지고, 번호도 {ctx.year}학년도 안에서 1번부터 붙습니다.
+          {ctx.today < `${ctx.year}-03-01` && ' 대상 선생님은 지금 명단으로 정해지니, 3월에 명단이 바뀌면 연수를 열어 대상과 독촉을 다시 확인해 주세요.'}
         </MessageBar>
       )}
       {noList && (
@@ -330,9 +333,10 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
           </label>
         </div>
         {end && end < ctx.today && <p className={styles.circWarn}>마감일이 이미 지났습니다.</p>}
-        {end && endOutsideYear(end, ctx.year) && (
+        {end && endOutsideYear(end, tYear) && (
           <p className={styles.circWarn}>
-            마감일이 {ctx.year}학년도({ctx.year}년 3월 ~ {ctx.year + 1}년 2월) 밖입니다. 다른 학년도 연수라면 맨 위에서 학년도를 바꾼 뒤 등록해 주세요.
+            마감일이 {tYear}학년도({tYear}년 3월 ~ {tYear + 1}년 2월) 밖입니다.
+            {orig ? ' 연수의 학년도는 바뀌지 않으니 날짜를 한 번 더 확인해 주세요.' : ' 다른 학년도 연수라면 맨 위에서 학년도를 바꾼 뒤 등록해 주세요.'}
           </p>
         )}
         <TextField label="설명(선택)" multiline rows={3} autoAdjustHeight value={desc} maxLength={1000} onChange={(_, v) => setDesc(v || '')} disabled={busy} placeholder="연수 듣는 방법, 이수 시간 등" />

@@ -771,4 +771,15 @@ describe('학년도: 다듬기', () => {
     expect(endOutsideYear('2028-03-01', 2027)).toBe(true);
     expect(endOutsideYear('', 2027)).toBe(false);
   });
+  it('Y66 시작일이 비었으면 그 연수 학년도 3월 1일부터 할 일로 센다', () => {
+    expect(startedBy({ year: 2027 }, '2026-12-10')).toBe(false);
+    expect(startedBy({ year: 2027 }, '2027-03-01')).toBe(true);
+    expect(startedBy({ year: 2026 }, '2026-12-10')).toBe(true);
+    expect(startedBy({ start: '', year: NaN }, '2026-12-10')).toBe(true);
+  });
+  it('Y67 시작일 전 날짜에는 예약 독촉을 걸지 않는다', async () => {
+    const rem = { added: [] as { email: string; date: string }[], have: [] };
+    await armReminders(ctxOf({ rem, today: '2026-12-10' }), N(2027, { start: '2027-03-05', end: '2027-03-20', remindDates: ['2027-03-02', '2027-03-17'] }), [{ name: '나', email: 'b@x.kr' }]);
+    expect(rem.added.map((x) => x.date)).toEqual(['2027-03-17']);
+  });
 });

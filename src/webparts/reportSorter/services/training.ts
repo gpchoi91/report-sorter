@@ -333,10 +333,11 @@ export function yearChoices(thisYear: number, existing: number[]): number[] {
   return out.sort((a, b) => b - a);
 }
 
-/** 학년도 종류: next = 다음 학년도(미리 등록), now = 올해, past = 지난 학년도 */
-/** 처음 화면·탭 건수에 셀 할 일인지: 시작일이 아직 안 된 연수(다음 학년도로 미리 등록한 것 등)는 빼고 목록에서만 보인다 */
-export function startedBy(t: Pick<ITraining, 'start'>, today: string): boolean {
-  return !t.start || t.start <= today;
+/** 처음 화면·탭 건수에 셀 할 일인지: 시작일이 아직 안 된 연수(다음 학년도로 미리 등록한 것 등)는 빼고 목록에서만 보인다.
+ *  시작일이 비었으면 그 연수 학년도의 3월 1일부터 할 일로 센다 */
+export function startedBy(t: Pick<ITraining, 'start'> & { year?: number }, today: string): boolean {
+  const from = t.start || (typeof t.year === 'number' && isFinite(t.year) ? `${t.year}-03-01` : '');
+  return !from || from <= today;
 }
 
 /** 마감일이 그 학년도(3월 1일 ~ 다음 해 2월 말) 밖인지 */
@@ -344,6 +345,7 @@ export function endOutsideYear(end: string, year: number): boolean {
   return !!end && (end < `${year}-03-01` || end >= `${year + 1}-03-01`);
 }
 
+/** 학년도 종류: next = 다음 학년도(미리 등록), now = 올해, past = 지난 학년도 */
 export function yearKind(year: number, thisYear: number): 'next' | 'now' | 'past' {
   return year > thisYear ? 'next' : year === thisYear ? 'now' : 'past';
 }

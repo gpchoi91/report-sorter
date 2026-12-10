@@ -379,7 +379,7 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
         return { path: f.name, data };
       });
       setStep({ text: 'zip으로 묶는 중...' });
-      saveBlob(await buildZip(out), `${safeFileName(`${t.deptName} ${t.no}. ${t.title} 연수증`)}.zip`);
+      saveBlob(await buildZip(out), `${safeFileName(`${t.year}학년도 ${t.deptName} ${t.no}. ${t.title} 연수증`)}.zip`);
       audit('training', '연수증 zip 받음', out.length, t.title.slice(0, 40));
     } catch (e) {
       fail(e);
@@ -412,7 +412,7 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
     ws.getRow(1).font = { bold: true, size: 13 };
     ws.mergeCells('A1:F1');
     const buf = await wb.xlsx.writeBuffer();
-    saveBlob(new Blob([buf], { type: XLSX_TYPE }), `${safeFileName(`연수증 제출 현황 - ${t.title}`)}.xlsx`);
+    saveBlob(new Blob([buf], { type: XLSX_TYPE }), `${safeFileName(`${t.year}학년도 연수증 제출 현황 - ${t.no}. ${t.title}`)}.xlsx`);
   };
   const excel = async (): Promise<void> => {
     setBusy(true);
@@ -734,7 +734,9 @@ function ChatSheet(p: { ctx: ICtx; s: ITrainState; kind: 'notice' | 'remind'; ro
 
 function DeptMatrix({ ctx, dept, items, onPick }: { ctx: ICtx; dept: ITrainDept; items: ITrainState[]; onPick: (id: string) => void }): React.ReactElement {
   const [onlyTodo, setOnlyTodo] = React.useState(false);
-  const cols = React.useMemo(() => items.slice().sort((a, b) => a.t.no - b.t.no), [items]);
+  const cols = React.useMemo(() => items.slice().sort((a, b) => a.t.year - b.t.year || a.t.no - b.t.no), [items]);
+  // 다른 학년도 연수가 섞여 있으면(올해 보기에 넘어온 지난·다음 학년도 연수) 제목 앞에 학년도를 붙인다
+  const colName = (s: ITrainState): string => `${s.t.year !== ctx.year ? `${s.t.year}학년도 ` : ''}${s.t.no}. ${s.t.title}`;
   // 연수마다 대상 줄을 한 번만 만든다(그릴 때마다 다시 세지 않게)
   const { all, sets, cnt } = React.useMemo(() => {
     const map: { [email: string]: IRow } = {};
@@ -767,12 +769,12 @@ function DeptMatrix({ ctx, dept, items, onPick }: { ctx: ICtx; dept: ITrainDept;
     const ExcelJS = await loadExcelJS();
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet('현황표');
-    ws.addRow(['선생님', '부서', ...cols.map((s) => `${s.t.no}. ${s.t.title}(${s.t.required ? '필수' : '선택'})`)]);
+    ws.addRow(['선생님', '부서', ...cols.map((s) => `${colName(s)}(${s.t.required ? '필수' : '선택'})`)]);
     rows.forEach((r) => ws.addRow([showName(r, all), r.dept || '', ...cols.map((s) => (inCol(s, r) ? STATUS_LABEL[statusOf(s, r.email)] : ''))]));
     ws.getRow(1).font = { bold: true };
     ws.columns.forEach((c, i) => (c.width = i < 2 ? 14 : 18));
     const buf = await wb.xlsx.writeBuffer();
-    saveBlob(new Blob([buf], { type: XLSX_TYPE }), `${safeFileName(`${dept.name} 연수증 현황표 ${isoDate()}`)}.xlsx`);
+    saveBlob(new Blob([buf], { type: XLSX_TYPE }), `${safeFileName(`${ctx.year}학년도 ${dept.name} 연수증 현황표 ${isoDate()}`)}.xlsx`);
   };
   const excel = async (): Promise<void> => {
     setBusy(true);
@@ -805,7 +807,7 @@ function DeptMatrix({ ctx, dept, items, onPick }: { ctx: ICtx; dept: ITrainDept;
                 <th key={s.t.id}>
                   <div className={styles.trMatHead}>
                     <button type="button" className={`${styles.linkBtn} ${styles.trDotted}`} onClick={() => onPick(s.t.id)} title="이 연수 현황 보기">
-                      {s.t.no}. {s.t.title}
+                      {colName(s)}
                     </button>
                     <Tag required={s.t.required} />
                   </div>

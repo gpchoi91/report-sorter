@@ -43,6 +43,7 @@ export function TrainingView(props: IProps): React.ReactElement {
   const firstTab = useFirstTab('training', { manage: manager, depts: admin }) as Tab;
   const [tab, setTab] = React.useState<Tab>(firstTab);
   const seq = React.useRef(0);
+  const linkRef = React.useRef<string | undefined>(props.openId && props.openId.indexOf('req:') !== 0 ? props.openId : undefined);
 
   const load = React.useCallback(() => {
     // 학년도를 빨리 바꿔도 마지막 요청만 화면에 반영
@@ -51,8 +52,19 @@ export function TrainingView(props: IProps): React.ReactElement {
     setList(undefined);
     // 올해를 볼 때는 지난 학년도에 등록한 이번 학년도 마감 연수도 함께
     (year === thisYear ? store.listOpen(year) : store.list(year))
-      .then((r) => {
+      .then(async (r) => {
         if (n !== seq.current) return;
+        // 채팅 링크로 연 연수가 올해 목록에 없으면(지난 학년도에 마감한 연수 등) 지난 학년도에서 한 번 찾아 본다
+        const want = linkRef.current;
+        if (want && year === thisYear && !r.items.some((x) => x.t.id === want)) {
+          linkRef.current = undefined;
+          const prev = await store.listCached(thisYear - 1).catch(() => undefined);
+          if (n !== seq.current) return;
+          if (prev && prev.items.some((x) => x.t.id === want)) {
+            setYear(thisYear - 1);
+            return;
+          }
+        }
         setList(r.items);
         setFailed(r.failed);
       })
