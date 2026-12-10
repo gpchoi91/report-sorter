@@ -279,9 +279,32 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
     setBusy('파일을 읽는 중…');
     try {
       const wb = await loadWorkbook(f.name, await f.arrayBuffer());
-      const rows = wb.worksheets.map((w) => sheetToRows(w)).find((r) => detectKind(r) === 'student');
+      // 올리기 양식 시트가 있으면 그 시트만 읽는다(받은 명단의 '계정 자세히'·반별 시트는 지금 학년·반이라 잘못 바뀔 수 있음)
+      const named = wb.worksheets.find((w) => w.name.replace(/\s/g, '') === UPLOAD_SHEET.replace(/\s/g, ''));
+      let rows: string[][] | undefined;
+      if (named) {
+        rows = sheetToRows(named);
+        if (detectKind(rows) !== 'student') {
+          setReadErr([`${f.name}: '${UPLOAD_SHEET}' 시트의 머리글(학년·반·번호·이름)을 찾지 못했습니다. 머리글 줄을 지우거나 이름을 바꾸지 않았는지 확인해 주세요.`]);
+          return;
+        }
+      } else {
+        for (const w of wb.worksheets) {
+          const r = sheetToRows(w);
+          if (detectKind(r) === 'student') {
+            rows = r;
+            break;
+          }
+        }
+      }
       if (!rows) {
         setReadErr([`${f.name}: 학생 명단 시트(학번 또는 학년·반·번호, 이름 머리글)를 찾지 못했습니다.`]);
+        return;
+      }
+      // 이 화면에서 받은 '계정 자세히'·반별 지급 명단·결과 시트를 올리기 양식 대신 올린 경우(지금 학년·반이 그대로라 막는다)
+      const head = rows.slice(0, 30).find((r) => detectKind([r]) === 'student') || [];
+      if (head.some((h) => /^(확인할점|기본메일|처음비밀번호|받은확인|새계정|할일)/.test(String(h).replace(/[\s()]/g, '')))) {
+        setReadErr([`${f.name}: 이 시트는 '지금 학생 계정 명단 받기'의 확인용 시트(계정 자세히·반별 지급 명단·결과)입니다. 첫 시트 '${UPLOAD_SHEET}'에 새 학년·반·번호를 채워 올려 주세요.`]);
         return;
       }
       const r = readStudents(rows);
@@ -291,7 +314,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       if (hasErrors(issues) || !r.list.length) {
         const errs = issues.filter((i) => i.level === 'error').map(rowText);
         // 받은 명단을 새 학년·반·번호를 다 채우지 않고 올린 경우
-        const blankHint = errs.some((t) => /비었거나/.test(t)) && rows[0] && rows[0].some((h) => String(h).replace(/\s/g, '') === '지난학번') ? [`받은 명단 파일이면 모든 줄에 새 학년·반·번호를 채우고, 졸업생·전출생 줄은 지운 뒤 다시 올려 주세요.`] : [];
+        const blankHint = errs.some((t) => /비었거나/.test(t)) && head.some((h) => String(h).replace(/\s/g, '') === '지난학번') ? [`받은 명단 파일이면 모든 줄에 새 학년·반·번호를 빠짐없이 채우고(학번 열을 더했다면 학년·반·번호와 맞게), 졸업생·전출생 줄은 지운 뒤 다시 올려 주세요.`] : [];
         setReadErr(errs.concat(blankHint, r.list.length || errs.length ? [] : ['학생 줄이 없습니다.']));
         return;
       }
@@ -518,7 +541,8 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
         msg: [
           `@${dom} 학생 계정 ${rows.length}개를 받았습니다. 첫 시트 '${UPLOAD_SHEET}'는 아래 '1. 새 학년도 학생 명단 올리기'와 같은 양식이라, 새 학년·반·번호를 채우고 졸업생 줄을 지운 뒤 그대로 올리면 됩니다(지금 학생 ${out.upload.length}명). '계정 자세히' 시트는 관리자용, 반별 시트는 담임께 나눠 줄 지급 명단입니다.`,
           out.prefixes.length ? `주소 학년도가 섞여 있어(${out.prefixes.map((x) => `${x}_`).join(', ')}) 반별 시트를 학년도마다 따로 만들었습니다(시트 이름 앞 두 자리).` : '',
-          out.excluded ? `로그인이 막혔거나 학번 모양이 아닌 계정 ${out.excluded}개는 올리기 양식·반별 시트에서 뺐습니다('계정 자세히' 시트에는 있음).` : '',
+          out.uploadOtherYear ? `주소 학년도가 ${out.uploadPrefix ? `${out.uploadPrefix}_가 아닌` : '붙은'} 계정 ${out.uploadOtherYear}개(지난 학년도 졸업생이거나 이미 주소를 바꾼 학생)는 올리기 양식에서 뺐습니다. 그 학생이 계속 다니면 양식 맨 아래에 줄을 더해 '지난 계정'에 그 주소를 적어 주세요.` : '',
+          out.excluded ? `로그인이 막혔거나 학번 모양이 아닌 계정 ${out.excluded}개는 반별 지급 명단에서 뺐습니다('계정 자세히' 시트에는 있음).` : '',
           '비밀번호는 Microsoft 365에서 읽을 수 없어 들어 있지 않습니다.',
           skus.length ? '' : '라이선스 이름은 읽지 못해 개수만 적었습니다.',
           '개인정보이니 다 쓴 뒤 지워 주세요.'
@@ -644,8 +668,9 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
         }}
         onDragOver={(e) => {
           e.preventDefault();
-          e.dataTransfer.dropEffect = progress || busy ? 'none' : 'copy';
-          if (!dragOver) setDragOver(true);
+          const locked = !!progress || !!busy;
+          e.dataTransfer.dropEffect = locked ? 'none' : 'copy';
+          if (!locked && !dragOver) setDragOver(true);
         }}
         onDragLeave={(e) => {
           // 안쪽 글자 위로 옮길 때는 끄지 않는다

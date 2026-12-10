@@ -739,8 +739,12 @@ export interface IAccountList {
   excluded: number;
   /** 주소 앞 두 자리가 여럿(전환 중)이면 그 목록 */
   prefixes: string[];
-  /** '학생 명단(올리기 양식)' 시트 줄(UPLOAD_HEADERS). 지금 학년도 주소·로그인되는 학번 모양 계정만 */
+  /** '학생 명단(올리기 양식)' 시트 줄(UPLOAD_HEADERS). 지금 학년도 주소(가장 많은 앞자리)의 학번 모양 계정만 */
   upload: string[][];
+  /** 주소 학년도(앞자리)가 달라 올리기 양식에서 뺀 계정 수(지난 학년도 졸업생·이미 바꾼 계정 등) */
+  uploadOtherYear: number;
+  /** 올리기 양식에 넣은 학년도 앞자리('' = 앞자리 없는 학교) */
+  uploadPrefix: string;
 }
 
 /**
@@ -830,8 +834,9 @@ export function accountList(
       if (main && pre && pre !== main) notes.push(pre < main ? `지난 학년도 주소(${pre}_, 졸업·전출?)` : `다음 학년도 주소(${pre}_)`);
       if (main && !pre) notes.push('학년도 없는 주소');
       if (!five) notes.push('학번이 5자리가 아님');
-      const usable = five && g >= 1 && g <= 3 && c >= 1 && n >= 1 && u.accountEnabled !== false;
-      const handOut = usable && !!pre;
+      // 올리기 양식에는 로그인 막힌 학생(휴학 등)도 넣는다(빠지면 복학 때 새 계정을 또 만들 수 있음). 지급 명단에는 뺀다
+      const usable = five && g >= 1 && g <= 3 && c >= 1 && n >= 1;
+      const handOut = usable && !!pre && u.accountEnabled !== false;
       return {
         pre,
         g,
@@ -886,8 +891,9 @@ export function accountList(
     .filter((r) => r.usable && (main ? r.pre === main : !r.pre))
     .map((r) => {
       const [g, c, n, id, name, upn] = r.row;
-      const note = [`지금 ${g}학년 ${c}반 ${n}번`, g === '3' ? '졸업이면 이 줄 지우기' : '', r.row[12]].filter((x) => x).join(', ');
+      const note = [`지금 ${g}학년 ${c}반 ${n}번`, g === '3' ? '졸업이면 이 줄 지우기' : '', r.row[10] === '막힘' ? '휴학 등으로 로그인 막힘: 다니지 않으면 이 줄 지우기' : '', r.row[12].replace(/(^|, )로그인 막힘/, '')].filter((x) => x).join(', ');
       return ['', '', '', name, id, upn, note];
     });
-  return { rows: rows.map((r) => r.row), sheets, excluded: rows.filter((r) => !r.handOut).length, prefixes: many ? pres : [], upload };
+  const uploadOtherYear = rows.filter((r) => r.usable && !(main ? r.pre === main : !r.pre)).length;
+  return { rows: rows.map((r) => r.row), sheets, excluded: rows.filter((r) => !r.handOut).length, prefixes: many ? pres : [], upload, uploadOtherYear, uploadPrefix: main || '' };
 }

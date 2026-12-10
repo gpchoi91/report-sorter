@@ -1,5 +1,5 @@
 import { IStudent } from './classify';
-import { INyStudent, detectKind, readStudents } from './newYear';
+import { INyStudent, detectKind, fieldOfHeader, readStudents } from './newYear';
 import {
   IDirStudent,
   ISaGroup,
@@ -1733,13 +1733,33 @@ describe('올리기 양식: 받은 명단을 고쳐 그대로 올리기', () => 
     const r = readStudents(sheet([['2', '4', '7', '김하나', '10305', '', '전출 예정 확인']]));
     expect(r.issues.some((i) => /전출/.test(i.text))).toBe(false);
   });
-  test('로그인 막힌 계정·지난 학년도 주소·학번 모양 아닌 계정은 양식에서 뺌', () => {
-    const off = u(up(26, '10102'), '막힘', { accountEnabled: false });
+  test('지난 학년도 주소·학번 모양 아닌 계정은 양식에서 빼고, 뺀 수를 알려 줌', () => {
     const old = u(up(25, '30109'), '졸업생');
     const odd = u(`26_1010@${D}`, '네자리');
-    const l = listOf([a, b, off, old, odd]);
+    const l = listOf([a, b, old, odd]);
     expect(l.upload.map((r) => r[3])).toEqual(['김하나', '이둘']);
-    expect(l.rows.length).toBe(5);
+    expect(l.rows.length).toBe(4);
+    expect(l.uploadOtherYear).toBe(1);
+    expect(l.uploadPrefix).toBe('26');
+  });
+  test('로그인 막힌 학생(휴학 등)은 양식에 넣고 참고 칸에 알림(빠지면 복학 때 새 계정이 또 생김), 지급 명단에서는 뺌', () => {
+    const off = u(up(26, '10102'), '쉼', { accountEnabled: false });
+    const l = listOf([a, off]);
+    expect(l.upload.map((r) => r[3])).toEqual(['쉼', '김하나']);
+    expect(l.upload[0][6]).toContain('로그인 막힘');
+    expect(l.upload[0][6]).not.toMatch(/로그인 막힘.*로그인 막힘/);
+    expect(l.sheets.reduce((x, sh) => x + sh.rows.length, 0)).toBe(1);
+  });
+  test('양식 머리글 중 학년·반·번호·이름 말고는 앱이 아는 칸 이름과 겹치지 않음(나중에 별칭이 늘어도 잡히게)', () => {
+    expect(UPLOAD_HEADERS.slice(0, 4).map((h) => fieldOfHeader(h))).toEqual(['grade', 'cls', 'num', 'name']);
+    expect(UPLOAD_HEADERS.slice(4).map((h) => fieldOfHeader(h))).toEqual([undefined, undefined, undefined]);
+  });
+  test('전환 중(27_이 더 많음): 양식은 27_ 학생만, 26_ 학생 수를 따로 알려 줌', () => {
+    const n1 = u(up(27, '20101'), '가'), n2 = u(up(27, '20102'), '나');
+    const l = listOf([a, n1, n2]);
+    expect(l.uploadPrefix).toBe('27');
+    expect(l.upload.map((r) => r[3])).toEqual(['가', '나']);
+    expect(l.uploadOtherYear).toBe(1);
   });
   test('주소에 학년도가 없는 학교(10101@)도 양식을 채움', () => {
     const l = listOf([u(`10101@${D}`, '김가'), u(`20202@${D}`, '이나')]);
