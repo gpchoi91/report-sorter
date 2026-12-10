@@ -96,6 +96,7 @@ export interface IFeatureInfo {
 }
 
 import { PollView } from './PollView';
+import { NewYearTab } from './AdminNewYear';
 /** 선택 칸 글자가 잘리지 않게(줄바꿈) */
 const WRAP_DROPDOWN = {
   root: { width: 190 },
@@ -126,7 +127,7 @@ interface IProps {
   onSettings: (s: IAppSettings) => void;
 }
 
-type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'dutyPool' | 'subjects' | 'homonyms' | 'polls' | 'files' | 'auto' | 'log' | 'home' | 'check';
+type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'dutyPool' | 'subjects' | 'homonyms' | 'polls' | 'files' | 'newYear' | 'auto' | 'log' | 'home' | 'check';
 
 const FEATURE_NAME: { [k: string]: string } = {
   chat: '채팅 보내기',
@@ -170,7 +171,7 @@ export function AdminView(props: IProps): React.ReactElement {
         feature="admin"
         selected={tab}
         onSelect={(k) => setTab(k as Tab)}
-        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', dutyPool: 'Contact', subjects: 'BulletedTreeList', homonyms: 'ContactLink', polls: 'BarChartVertical', files: 'Link', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
+        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', dutyPool: 'Contact', subjects: 'BulletedTreeList', homonyms: 'ContactLink', polls: 'BarChartVertical', files: 'Link', newYear: 'Education', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
         wrap
       />
       <div className={styles.lookupBody}>
@@ -184,6 +185,7 @@ export function AdminView(props: IProps): React.ReactElement {
         {tab === 'homonyms' && <HomonymsTab {...props} />}
         {tab === 'polls' && <PollView graph={props.graph} data={props.data} config={props.config} appLink={props.appLink} allMode />}
         {tab === 'files' && <FilesTab {...props} />}
+        {tab === 'newYear' && <NewYearTab data={props.data} graph={props.graph} config={props.config} onSettings={props.onSettings} />}
         {tab === 'auto' && <AutoTab {...props} />}
         {tab === 'log' && <LogTab {...props} />}
         {tab === 'home' && <HomeTab {...props} />}

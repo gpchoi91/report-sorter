@@ -1,0 +1,850 @@
+import { Graph, friendlyError, isStatus } from './graph';
+import { IAppConfig, IAppData, IAppSettings, fileLink, scheduleFilePath } from './config';
+import { IStoreLocation } from './store';
+import { colName, rangeStart } from './enrollment';
+import { parseHomerooms, parseStudents } from './roster';
+import { parseSchedule } from './schedule';
+import { buildTimetable, findLabelValue } from './timetable';
+import { isTestEnv } from './env';
+import { pathMarked } from './testGuard';
+import { loadExcelJS, loadWorkbook, sheetToRows } from './excelSplit';
+import { CLUB_FILE, CLUB_HEADERS, DETAIL_FOLDER, DETAIL_HEADERS, getDetailWriter, targetHeader } from './newYear';
+
+/**
+ * 새 학년도 바꾸기의 쓰기: 보관본 만들기 → 명단 엑셀 시트 내용 교체(같은 파일, 엑셀 온라인 API) → 시간표 파일 내용 교체
+ * → 다시 읽어 확인(다르면 보관본으로 자동 되돌림) → 기록. 되돌리기 단추는 보관본 내용을 원래 파일에 다시 쓴다.
+ */
+
+export interface INyFileRef {
+  driveId: string;
+  id: string;
+  name: string;
+  parentId: string;
+  webUrl: string;
+  eTag?: string;
+  /** 드라이브 안 경로(폴더/파일 이름). 테스트 주소에서 '(테스트)' 폴더 안인지 본다 */
+  path?: string;
+  /** 테스트 주소에서만: '(테스트)' 폴더 안인지(true/false), 확인 못 함('unknown') */
+  marked?: boolean | 'unknown';
+}
+
+export type NySheetKind = 'homeroom' | 'student' | 'course' | 'enroll';
+
+export interface INySheetPlan {
+  kind: NySheetKind;
+  sheet: string;
+  /** 미리 볼 때 읽은 명단 엑셀 시트의 머리글(바꾸기 직전 다시 읽어 같은지 본다) */
+  header: string[];
+  rows: string[][];
+  /** 머리글 위 '학년도'·'학기' 칸처럼 함께 바꿀 칸(이동반 편성) */
+  labels?: { label: string; value: string }[];
+}
+
+export interface INyPlan {
+  year: number;
+  roster?: { ref: INyFileRef; sheets: INySheetPlan[]; expect: { homerooms?: number; students?: number; courses?: number } };
+  schedule?: { ref: INyFileRef; buf: ArrayBuffer; expect: { teachers: number; classes: number } };
+  clubs?: string[][];
+  details?: { grade: number; cls: number; rows: string[][] }[];
+}
+
+export interface INyBackup {
+  kind: 'roster' | 'schedule';
+  /** 보관본 */
+  driveId: string;
+  id: string;
+  name: string;
+  webUrl: string;
+  /** 원래 파일 */
+  target: { driveId: string; id: string; name: string; webUrl: string };
+  /** 바꾼 직후 원래 파일의 eTag(되돌리기 전에 그 뒤 고친 내용이 있는지 본다) */
+  afterETag?: string;
+  /** 바꾼 직후 시각(엑셀 온라인의 늦은 자동 저장은 고친 것으로 보지 않는다) */
+  afterAt?: string;
+  /** 끝나지 않은 앞 바꾸기의 보관본을 이어받았으면 그때 만든 보관본 이름 */
+  carriedFrom?: string;
+  /** 이 파일을 되돌린 때 */
+  rolledBackAt?: string;
+}
+
+export interface INyHistory {
+  at: string;
+  by: string;
+  year: number;
+  /** 바꾼 것(담임 명단·학생 명단·수업·시간표·동아리·학생 상세) */
+  parts: string[];
+  backups: INyBackup[];
+  counts?: { homerooms?: number; students?: number; courses?: number; teachers?: number; clubs?: number; details?: number };
+  /** running = 바꾸는 중(끝나지 않았으면 중단된 것), done = 끝남, failed = 실패(restored면 자동 복구됨) */
+  status?: 'running' | 'done' | 'failed';
+  restored?: boolean;
+  rolledBackAt?: string;
+  rolledBackBy?: string;
+  /** 끝나지 않은 앞 기록(at)의 보관본을 이어받았으면 그 기록의 at(저장할 때 그 기록은 지운다) */
+  carriedAt?: string;
+}
+
+export const BACKUP_SUBFOLDER = '보관';
+const HISTORY_MAX = 10;
+
+export function historyOf(s: IAppSettings): INyHistory[] {
+  const h = s.newYear;
+  return h && Array.isArray(h.history) ? h.history : [];
+}
+
+export function withHistory(s: IAppSettings, list: INyHistory[]): IAppSettings {
+  return { ...s, newYear: { history: list.slice(0, HISTORY_MAX) } };
+}
+
+/** 명단·시간표 파일의 위치(공유 링크가 있으면 링크로, 없으면 기본 경로로) */
+export async function fileRef(graph: Graph, cfg: IAppConfig, data: Pick<IAppData, 'rosterDriveId' | 'settings'>, kind: 'roster' | 'schedule'): Promise<INyFileRef> {
+  const link = fileLink(cfg, data.settings, kind);
+  let driveId: string;
+  let id: string;
+  if (link) {
+    const it = await graph.resolveShare(link);
+    driveId = it.driveId;
+    id = it.id;
+  } else {
+    const path = kind === 'roster' ? cfg.rosterFilePath : scheduleFilePath(cfg);
+    const it = await graph.getItemByPath(data.rosterDriveId, path);
+    if (!it) throw new Error(`${kind === 'roster' ? '명단' : '시간표'} 엑셀을 찾지 못했습니다(${path}).`);
+    driveId = data.rosterDriveId;
+    id = it.id;
+  }
+  const full = await graph.call<{ id: string; name: string; webUrl: string; eTag?: string; parentReference: { id: string; path?: string } }>(
+    'GET',
+    `/drives/${driveId}/items/${id}?$select=id,name,webUrl,eTag,parentReference`
+  );
+  const decode = (x: string): string => {
+    try {
+      return decodeURIComponent(x);
+    } catch {
+      return x;
+    }
+  };
+  const parentPath = full.parentReference.path ? decode(full.parentReference.path.replace(/^.*?root:/, '')) : undefined;
+  // 테스트 주소에서는 '(테스트)' 폴더 안인지 미리 본다(경로가 없으면 위 폴더를 하나씩 따라 올라감)
+  let marked: boolean | 'unknown' | undefined;
+  if (isTestEnv()) {
+    if (parentPath !== undefined) marked = pathMarked(parentPath, true);
+    else {
+      marked = 'unknown';
+      let up: string | undefined = full.parentReference.id;
+      for (let i = 0; up && i < 30; i++) {
+        const it: { name?: string; folder?: unknown; parentReference?: { id?: string; path?: string } } | undefined = await graph
+          .call<{ name?: string; folder?: unknown; parentReference?: { id?: string; path?: string } }>('GET', `/drives/${driveId}/items/${up}?$select=name,folder,parentReference`)
+          .catch(() => undefined);
+        if (!it) break;
+        if (it.name && pathMarked(it.name, true)) {
+          marked = true;
+          break;
+        }
+        if (it.parentReference && it.parentReference.path) {
+          marked = pathMarked(decode(it.parentReference.path.replace(/^.*?root:/, '')), true);
+          break;
+        }
+        if (!it.parentReference || !it.parentReference.id) {
+          marked = false;
+          break;
+        }
+        up = it.parentReference.id;
+      }
+    }
+  }
+  return {
+    driveId,
+    id: full.id,
+    name: full.name,
+    parentId: full.parentReference.id,
+    webUrl: full.webUrl,
+    eTag: full.eTag,
+    path: parentPath !== undefined ? `${parentPath}/${full.name}` : undefined,
+    marked
+  };
+}
+
+/** 테스트 주소에서는 '(테스트)'로 끝나는 폴더 안 파일만 바꿀 수 있다(testGuard와 같은 규칙). 막히면 까닭 */
+export function testBlocked(refs: (INyFileRef | undefined)[]): string | undefined {
+  if (!isTestEnv()) return undefined;
+  const bad = refs.filter((r): r is INyFileRef => !!r && r.marked !== true && !(r.marked === undefined && r.path && pathMarked(r.path, false)));
+  if (!bad.length) return undefined;
+  if (bad.every((r) => r.marked === 'unknown'))
+    return `${bad.map((r) => r.name).join(', ')}이(가) '(테스트)' 폴더 안인지 확인하지 못했습니다(폴더를 읽을 권한이 없거나 링크로만 공유된 파일). 테스트 폴더 안 사본을 관리 › 파일·연결에 연결해 주세요.`;
+  return `테스트 주소에서는 '(테스트)'로 끝나는 폴더 안의 파일만 바꿀 수 있습니다. ${bad
+    .map((r) => r.name)
+    .join(', ')}의 사본을 테스트 폴더에 두고 관리 › 파일·연결에서 그 사본을 연결해 주세요.`;
+}
+
+/** 잠깐 잠긴 파일(누가 열어 둠·저장 중)은 몇 번 다시 해 본다 */
+export const nyTiming = { retryMs: [3000, 6000, 10000, 15000], autosaveMs: 3 * 60 * 1000, deadlineMs: 2 * 60 * 1000 };
+// 412(조건 불일치)는 기다려도 풀리지 않아 빼고, 잠김·충돌·일시 오류만 다시 한다(graph.call의 자체 다시 하기 위에 한 겹 더)
+const RETRY_STATUS = [409, 423, 429, 500, 502, 503, 504];
+export async function retryLocked<T>(fn: () => Promise<T>, onWait?: (n: number) => void): Promise<T> {
+  const start = Date.now();
+  for (let i = 0; ; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (i >= nyTiming.retryMs.length || Date.now() - start > nyTiming.deadlineMs || !RETRY_STATUS.some((st) => isStatus(e, st))) throw e;
+      if (onWait) onWait(i + 1);
+      await new Promise((resolve) => setTimeout(resolve, nyTiming.retryMs[i]));
+    }
+  }
+}
+
+export async function downloadRef(graph: Graph, ref: { driveId: string; id: string }): Promise<ArrayBuffer> {
+  return graph.call<ArrayBuffer>('GET', `/drives/${ref.driveId}/items/${ref.id}/content`, undefined, undefined, undefined, true);
+}
+
+const p2 = (n: number): string => (n < 10 ? `0${n}` : String(n));
+export function stamp(d: Date = new Date()): string {
+  return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}${p2(d.getMinutes())}`;
+}
+
+/** '명단.xlsx' → '명단(2026학년도 보관 2027-03-01 0930).xlsx' */
+export function backupName(name: string, label: string): string {
+  const dot = name.lastIndexOf('.');
+  const base = dot > 0 ? name.slice(0, dot) : name;
+  const ext = dot > 0 ? name.slice(dot) : '.xlsx';
+  return `${base}(${label})${ext}`;
+}
+
+/** 보관본 만들기: 원래 파일과 같은 폴더의 '보관' 폴더에 지금 내용을 복사해 둔다 */
+async function saveBackup(graph: Graph, ref: INyFileRef, buf: ArrayBuffer, label: string): Promise<{ id: string; name: string; webUrl: string }> {
+  const it = await graph.uploadIn(ref.driveId, ref.parentId, `${BACKUP_SUBFOLDER}/${backupName(ref.name, label)}`, buf, 'rename');
+  if (!it || !it.id) throw new Error('보관본을 만들지 못했습니다.');
+  return { id: it.id, name: it.name, webUrl: it.webUrl };
+}
+
+export class NyChangedError extends Error {
+  constructor(message: string) {
+    super(message);
+    // 컴파일 결과(ES5)에서도 instanceof가 맞게(점검자 1회차)
+    Object.setPrototypeOf(this, NyChangedError.prototype);
+  }
+}
+
+/** 엑셀 온라인이 날짜·숫자·수식으로 바꿔 버릴 글자는 앞에 '를 붙여 글자로 넣는다 */
+export function cellValue(v: string): string | number {
+  const s = v === undefined || v === null ? '' : String(v);
+  if (s === '') return '';
+  if (/^-?(0|[1-9]\d{0,14})$/.test(s)) return Number(s);
+  if (/^[=+@#]/.test(s) || /^-\D/.test(s)) return `'${s}`;
+  // 2-1, 1/3, 3.4, 10:00, 1,234, 10%, 1e5 처럼 날짜·시각·숫자로 읽힐 수 있는 글자
+  if (/^[\d\s./:,%eE+-]+$/.test(s) && /\d/.test(s)) return `'${s}`;
+  // TRUE/FALSE, Mar-5·5-Mar 같은 날짜
+  if (/^(true|false)$/i.test(s) || /^[A-Za-z]{3,9}[-\s/]\d{1,4}$/.test(s) || /^\d{1,4}[-\s/][A-Za-z]{3,9}$/.test(s)) return `'${s}`;
+  return s;
+}
+
+const normH = (s: unknown): string => String(s === undefined || s === null ? '' : s).replace(/[\s_·.()]/g, '').toLowerCase();
+const trimHeader = (h: string[]): string[] => {
+  const out = h.slice();
+  while (out.length && !String(out[out.length - 1] || '').trim()) out.pop();
+  return out;
+};
+export function sameHeader(a: string[], b: string[]): boolean {
+  const x = trimHeader(a).map(normH);
+  const y = trimHeader(b).map(normH);
+  return x.length === y.length && x.every((v, i) => v === y[i]);
+}
+
+/** 이어진 열 묶음: 수식이 든 열은 건너뛴다 */
+export function columnBlocks(width: number, skip: boolean[]): { a: number; b: number }[] {
+  const out: { a: number; b: number }[] = [];
+  for (let i = 0; i < width; i++) {
+    if (skip[i]) continue;
+    const last = out[out.length - 1];
+    if (last && last.b === i - 1) last.b = i;
+    else out.push({ a: i, b: i });
+  }
+  return out;
+}
+
+// eslint-disable-next-line @rushstack/no-new-null
+type ApiCell = string | number | boolean | null;
+interface IUsed {
+  address: string;
+  values: ApiCell[][];
+  formulas?: ApiCell[][];
+}
+
+const CHUNK = 400;
+
+class Book {
+  public warnings: string[] = [];
+  /** 시트마다 건너뛴 수식 열(다시 읽어 비교할 때 뺀다) */
+  public skips: Record<string, boolean[]> = {};
+  private ids: Record<string, string> | undefined;
+  constructor(private graph: Graph, private ref: { driveId: string; id: string }) {}
+  /** 시트는 이름 대신 id로 부른다('이동반 편성(입력)'처럼 괄호가 든 이름을 주소에 넣지 않게) */
+  private async ws(sheet: string): Promise<string> {
+    const base = `/drives/${this.ref.driveId}/items/${this.ref.id}/workbook/worksheets`;
+    if (!this.ids) {
+      // 못 읽으면 저장하지 않고 이번만 이름으로(다음 호출에서 다시 읽음)
+      const r = await retryLocked(() => this.graph.call<{ value?: { id: string; name: string }[] }>('GET', `${base}?$select=id,name`)).catch(() => undefined);
+      if (r) {
+        const ids: Record<string, string> = {};
+        (r.value || []).forEach((w) => (ids[w.name] = w.id));
+        this.ids = ids;
+      }
+    }
+    const id = this.ids ? this.ids[sheet] : undefined;
+    return `${base}/${encodeURIComponent(id || sheet.replace(/'/g, "''"))}`;
+  }
+  public async used(sheet: string, formulas: boolean): Promise<IUsed> {
+    const sel = formulas ? 'address,values,formulas' : 'address,values';
+    return this.graph.call<IUsed>('GET', `${await this.ws(sheet)}/usedRange(valuesOnly=true)?$select=${sel}`);
+  }
+  public async rows(sheet: string): Promise<string[][]> {
+    const u = await this.used(sheet, false);
+    const st = rangeStart(u.address);
+    const pad: string[][] = [];
+    for (let r = 1; r < st.row; r++) pad.push([]);
+    return pad.concat(u.values.map((r) => new Array(st.col).fill('').concat(r.map((v) => (v === null || v === undefined ? '' : String(v).trim())))));
+  }
+  /** 암호 없는 시트 보호는 잠깐 풀고 쓴 뒤 다시 건다(학적변동과 같은 방법) */
+  public async unprotected<T>(sheet: string, fn: () => Promise<T>): Promise<T> {
+    const ws = await this.ws(sheet);
+    const prot = await this.graph.call<{ protected: boolean; options?: Record<string, unknown> }>('GET', `${ws}/protection`).catch(() => undefined);
+    if (!prot || !prot.protected) return fn();
+    try {
+      await this.graph.call('POST', `${ws}/protection/unprotect`, {});
+    } catch (e) {
+      if (isStatus(e, 400) || isStatus(e, 403))
+        throw new Error(`'${sheet}' 시트가 암호로 보호되어 있어 바꿀 수 없습니다. 엑셀에서 시트 보호를 푼 뒤 다시 해 주세요.`);
+      throw e;
+    }
+    try {
+      return await fn();
+    } finally {
+      await this.graph.call('POST', `${ws}/protection/protect`, { options: prot.options || {} }).catch(() =>
+        this.graph.call('POST', `${ws}/protection/protect`, {}).catch(() => {
+          this.warnings.push(`'${sheet}' 시트 보호를 다시 걸지 못했습니다. 엑셀에서 '시트 보호'를 다시 걸어 주세요.`);
+        })
+      );
+    }
+  }
+  /**
+   * 머리글 아래 줄을 새 줄로 덮어쓰고 남는 옛 줄만 비운다(머리글·서식·수식 열·다른 시트는 그대로).
+   * onWrite는 처음으로 실제 쓰기를 보내기 직전에 한 번 부른다(그 전에 실패하면 파일은 그대로).
+   */
+  public async replace(p: INySheetPlan, onWrite?: () => void): Promise<void> {
+    const ws = await this.ws(p.sheet);
+    const u = await this.used(p.sheet, true);
+    const st = rangeStart(u.address);
+    const text = u.values.map((r) => new Array(st.col).fill('').concat(r.map((v) => (v === null || v === undefined ? '' : String(v).trim()))));
+    const pad: string[][] = [];
+    for (let r = 1; r < st.row; r++) pad.push([]);
+    const all = pad.concat(text);
+    const h = targetHeader(all, p.kind);
+    if (h < 0) throw new NyChangedError(`'${p.sheet}' 시트의 머리글을 찾지 못했습니다.`);
+    const header = all[h];
+    // 머리글은 미리 볼 때와 같아야 한다(그사이 열을 바꿨으면 엉뚱한 열에 쓰게 됨)
+    const firstCol = header.findIndex((v) => String(v || '').trim() !== '');
+    if (!sameHeader(header.slice(firstCol < 0 ? 0 : firstCol), p.header)) throw new NyChangedError(`'${p.sheet}' 시트의 머리글이 미리 볼 때와 다릅니다.`);
+    const c0 = firstCol < 0 ? 0 : firstCol; // 0부터(A열 = 0, rangeStart·colName과 같게)
+    const width = trimHeader(p.header).length;
+    const headRow = h + 1; // 엑셀 줄 번호
+    const lastRow = st.row + u.values.length - 1;
+    // 수식이 든 열은 지우지도 쓰지도 않는다(엑셀이 계산하는 열)
+    const skip: boolean[] = [];
+    const fs = u.formulas || [];
+    for (let i = 0; i < width; i++) {
+      const col = c0 + i - st.col; // usedRange 안의 열 위치
+      let f = false;
+      for (let r = headRow + 1 - st.row; r < fs.length && !f; r++) {
+        const v = col >= 0 && fs[r] ? fs[r][col] : undefined;
+        if (typeof v === 'string' && v.charAt(0) === '=') f = true;
+      }
+      skip.push(f);
+    }
+    this.skips[p.sheet] = skip;
+    const blocks = columnBlocks(width, skip);
+    // 서식이 '텍스트(@)'인 열은 '를 붙이지 않는다(붙이면 '까지 글자로 남음)
+    const textCol: boolean[] = [];
+    const fmt = await retryLocked(() =>
+      this.graph.call<{ numberFormat?: unknown[][] }>('GET', `${ws}/range(address='${colName(c0)}${headRow + 1}:${colName(c0 + width - 1)}${headRow + 1}')?$select=numberFormat`)
+    ).catch(() => undefined);
+    for (let i = 0; i < width; i++) textCol.push(!!(fmt && fmt.numberFormat && fmt.numberFormat[0] && fmt.numberFormat[0][i] === '@'));
+    const cell = (v: string, i: number): string | number => (textCol[i] ? (v === undefined || v === null ? '' : String(v)) : cellValue(v));
+    // 머리글 위 '학년도'·'학기' 칸: '학년도 | 2026'처럼 옆 칸에 값이 있거나 '2026학년도 2학기'처럼 한 칸에 적힌 모양
+    const labelCells: { addr: string; value: string | number }[] = [];
+    const isFormula = (r: number, c: number): boolean => {
+      const row = fs[r - (st.row - 1)];
+      const v = row ? row[c - st.col] : undefined;
+      return typeof v === 'string' && v.charAt(0) === '=';
+    };
+    const inText: Record<string, { r: number; c: number; text: string }> = {};
+    for (const l of p.labels || []) {
+      let done = false;
+      for (let r = 0; r < h && !done; r++) {
+        const row = all[r] || [];
+        const c = row.findIndex((v) => String(v || '').replace(/\s/g, '') === l.label);
+        if (c >= 0) {
+          if (isFormula(r, c + 1)) this.warnings.push(`'${p.sheet}' 시트의 ${l.label} 칸은 수식이라 그대로 두었습니다.`);
+          else labelCells.push({ addr: `${colName(c + 1)}${r + 1}`, value: cellValue(l.value) });
+          done = true;
+        }
+      }
+      const re = l.label === '학년도' ? /\d{4}(\s*학년도)/ : /(^|[^\d])[12](\s*학기)/;
+      for (let r = 0; r < h && !done; r++) {
+        const row = all[r] || [];
+        for (let c = 0; c < row.length && !done; c++) {
+          const k = `${r},${c}`;
+          const cur = inText[k] ? inText[k].text : String(row[c] || '');
+          if (!re.test(cur)) continue;
+          if (isFormula(r, c)) this.warnings.push(`'${p.sheet}' 시트의 ${l.label} 칸은 수식이라 그대로 두었습니다.`);
+          else inText[k] = { r, c, text: l.label === '학년도' ? cur.replace(re, `${l.value}$1`) : cur.replace(re, `$1${l.value}$2`) };
+          done = true;
+        }
+      }
+      if (!done) this.warnings.push(`'${p.sheet}' 시트 머리글 위에서 '${l.label}' 칸을 찾지 못해 ${l.label}(${l.value})는 바꾸지 않았습니다. 엑셀에서 직접 고쳐 주세요.`);
+    }
+    Object.keys(inText).forEach((k) => labelCells.push({ addr: `${colName(inText[k].c)}${inText[k].r + 1}`, value: inText[k].text }));
+    let started = false;
+    const send = async (method: string, url: string, body: unknown): Promise<void> => {
+      if (!started) {
+        started = true;
+        if (onWrite) onWrite();
+      }
+      await retryLocked(() => this.graph.call(method, url, body));
+    };
+    await this.unprotected(p.sheet, async () => {
+      // 새 줄을 먼저 쓰고 남는 옛 줄만 비운다(그사이 다른 선생님이 빈 명단을 읽는 시간을 줄임)
+      for (let i = 0; i < p.rows.length; i += CHUNK) {
+        const part = p.rows.slice(i, i + CHUNK);
+        const r0 = headRow + 1 + i;
+        const r1 = r0 + part.length - 1;
+        for (const b of blocks)
+          await send('PATCH', `${ws}/range(address='${colName(c0 + b.a)}${r0}:${colName(c0 + b.b)}${r1}')`, {
+            values: part.map((row) => row.slice(b.a, b.b + 1).map((v, j) => cell(v, b.a + j)))
+          });
+      }
+      const from = headRow + 1 + p.rows.length;
+      if (lastRow >= from)
+        for (const b of blocks) await send('POST', `${ws}/range(address='${colName(c0 + b.a)}${from}:${colName(c0 + b.b)}${lastRow}')/clear`, { applyTo: 'Contents' });
+      for (const l of labelCells) await send('PATCH', `${ws}/range(address='${l.addr}')`, { values: [[l.value]] });
+    });
+    if (skip.some((x) => x)) {
+      const names = p.header.filter((_, i) => skip[i]);
+      this.warnings.push(
+        `'${p.sheet}' 시트의 수식 열(${names.join(', ')})은 그대로 두었습니다.${p.rows.length > lastRow - headRow ? ' 줄이 늘었으니 엑셀에서 이 열의 수식을 맨 아래 줄까지 채워 주세요.' : ''}`
+      );
+    }
+  }
+}
+
+/** 꼭 맞아야 하는 열(학생·반·담임·수업을 알아보는 열). 다른 열은 엑셀이 모양만 바꿨을 수 있어 알림만 */
+const KEY_COL = /학년|^반$|^번호$|^이름$|성명|학번|계정|메일|담임|교사|강의실|과목|이동반|블록|학기/;
+
+/**
+ * 다시 읽은 시트가 쓴 내용과 같은지(수식 열 제외). 꼭 맞아야 하는 열이 다르면 그 까닭(오류),
+ * 다른 열만 다르면 warns에 알림. 문구에는 학생 정보 값을 넣지 않는다(사용 기록에 남으므로)
+ */
+async function sameRows(book: Book, sp: INySheetPlan, warns: string[]): Promise<string | undefined> {
+  const all = await book.rows(sp.sheet);
+  const h = targetHeader(all, sp.kind);
+  if (h < 0) return `'${sp.sheet}' 시트의 머리글이 없어졌습니다.`;
+  const header = all[h];
+  const c0 = Math.max(0, header.findIndex((v) => String(v || '').trim() !== ''));
+  const width = trimHeader(sp.header).length;
+  const skip = book.skips[sp.sheet] || [];
+  const norm = (v: unknown): string =>
+    String(v === undefined || v === null ? '' : v)
+      .trim()
+      .replace(/^'/, '');
+  const n = Math.max(sp.rows.length, all.length - h - 1);
+  const soft: string[] = [];
+  for (let r = 0; r < n; r++) {
+    const want = sp.rows[r] || [];
+    const got = all[h + 1 + r] || [];
+    for (let i = 0; i < width; i++) {
+      if (skip[i] || norm(want[i]) === norm(got[c0 + i])) continue;
+      const where = `'${sp.sheet}' 시트 ${h + 2 + r}번째 줄 '${sp.header[i]}' 칸`;
+      if (KEY_COL.test(String(sp.header[i] || '').replace(/\s/g, ''))) return `${where}이 쓴 값과 다릅니다.`;
+      if (soft.indexOf(sp.header[i]) < 0) soft.push(sp.header[i]);
+    }
+  }
+  if (soft.length) warns.push(`'${sp.sheet}' 시트의 ${soft.map((x) => `'${x}'`).join(', ')} 열에서 엑셀이 값 모양을 바꾼 칸이 있습니다(날짜·숫자로 바뀌었을 수 있음). 엑셀에서 확인해 주세요.`);
+  return undefined;
+}
+
+/** 명단 엑셀을 다시 읽어 쓴 내용·담임·학생·수업 수가 미리 본 것과 같은지 본다(다르면 그 까닭). 학년도·학기가 안 맞으면 warns에 */
+async function verifyRoster(book: Book, cfg: IAppConfig, plan: NonNullable<INyPlan['roster']>, warns: string[]): Promise<string | undefined> {
+  for (const sp of plan.sheets) {
+    const bad = await sameRows(book, sp, warns);
+    if (bad) return bad;
+    // 학년도·학기 칸을 바꿨으면 앱이 읽는 방법으로 다시 읽어 본다
+    if (sp.labels && sp.labels.length) {
+      const rows = await book.rows(sp.sheet);
+      for (const l of sp.labels) {
+        const v = findLabelValue(rows, l.label);
+        if (v !== undefined && String(v) !== l.value) warns.push(`'${sp.sheet}' 시트의 ${l.label}가 ${l.value}이(가) 아니라 ${v}로 읽힙니다. 엑셀에서 확인해 주세요.`);
+      }
+    }
+  }
+  const by = (k: NySheetKind): INySheetPlan | undefined => plan.sheets.find((s) => s.kind === k);
+  const hr = by('homeroom');
+  if (hr && plan.expect.homerooms !== undefined) {
+    const n = parseHomerooms(await book.rows(hr.sheet)).length;
+    if (n !== plan.expect.homerooms) return `담임 명단이 ${plan.expect.homerooms}명이어야 하는데 ${n}명으로 읽혔습니다.`;
+  }
+  const st = by('student');
+  let students = st ? parseStudents(await book.rows(st.sheet)) : undefined;
+  if (st && plan.expect.students !== undefined && students!.length !== plan.expect.students)
+    return `학생 명단이 ${plan.expect.students}명이어야 하는데 ${students!.length}명으로 읽혔습니다.`;
+  const co = by('course');
+  const en = by('enroll');
+  if (co && en && plan.expect.courses !== undefined) {
+    if (!students) students = parseStudents(await book.rows(cfg.studentSheet));
+    const tt = buildTimetable(await book.rows(co.sheet), await book.rows(en.sheet), students);
+    if (tt.courses.length !== plan.expect.courses) return `수업이 ${plan.expect.courses}개여야 하는데 ${tt.courses.length}개로 읽혔습니다.`;
+    warns.push(...(tt.warnings || []));
+  }
+  return undefined;
+}
+
+export interface INyResult {
+  ok: boolean;
+  history?: INyHistory;
+  /** 한 일(화면에 줄마다) */
+  done: string[];
+  warnings: string[];
+  error?: string;
+  /** 실패했을 때 보관본으로 되돌렸는가 */
+  restored?: boolean;
+}
+
+/** 앱 설정 폴더 안 상대 경로에 파일 쓰기 */
+async function writeInSettings(graph: Graph, loc: IStoreLocation, rel: string, buf: ArrayBuffer): Promise<void> {
+  if (loc.folderId) await graph.uploadAt(loc.driveId, loc.folderId, rel, buf);
+  else await graph.upload(loc.driveId, `${loc.path}/${rel}`, buf, 'replace');
+}
+
+export async function sheetBook(headers: string[], rows: string[][], sheet: string): Promise<ArrayBuffer> {
+  const ExcelJS = await loadExcelJS();
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet(sheet);
+  ws.addRow(headers);
+  ws.getRow(1).font = { bold: true };
+  // 학번·전화·생년월일은 글자로(앞 0 유지)
+  headers.forEach((_, i) => (ws.getColumn(i + 1).numFmt = '@'));
+  rows.forEach((r) => ws.addRow(r));
+  ws.columns.forEach((c, i) => (c.width = Math.max(8, Math.min(30, headers[i].length * 2 + 4))));
+  ws.views = [{ state: 'frozen', ySplit: 1 }];
+  return (await wb.xlsx.writeBuffer()) as ArrayBuffer;
+}
+
+/**
+ * 바꾸기. 순서: 파일이 그사이 바뀌었는지 확인 → 보관본 → '바꾸는 중' 기록 저장 → 명단 시트 교체 → 다시 읽어 확인
+ * → 시간표 교체·확인 → 동아리·학생 상세 → 결과(기록은 화면이 '끝남'으로 저장).
+ * 명단·시간표 단계에서 실패하면 쓰기를 시작한 파일만 보관본 내용으로 되돌린다.
+ * saveRunning: 보관본을 만든 뒤 '바꾸는 중' 기록을 저장한다. 저장하지 못하면 아무것도 바꾸지 않는다
+ * (중간에 창을 닫아도 다음에 열 때 되돌리기 단추가 보이게, 확인자 1회차).
+ */
+export async function applyPlan(
+  graph: Graph,
+  cfg: IAppConfig,
+  data: Pick<IAppData, 'rosterDriveId' | 'settings' | 'settingsLoc'>,
+  plan: INyPlan,
+  by: string,
+  onStep?: (text: string) => void,
+  saveRunning?: (h: INyHistory) => Promise<void>,
+  /** 끝나지 않은(중단된) 앞 바꾸기 기록: 같은 파일이면 그때 보관본을 되돌리기 기준으로 이어받는다 */
+  carry?: INyHistory
+): Promise<INyResult> {
+  const done: string[] = [];
+  const warnings: string[] = [];
+  const backups: INyBackup[] = [];
+  const parts: string[] = [];
+  const step = (t: string): void => {
+    if (onStep) onStep(t);
+  };
+  const label = `${plan.year}학년도 바꾸기 전 ${stamp()}`;
+  const restores: { ref: INyFileRef; buf: ArrayBuffer; what: string; touched: boolean }[] = [];
+  const history: INyHistory = { at: new Date().toISOString(), by, year: plan.year, parts, backups, status: 'running' };
+  const restoreTouched = async (): Promise<boolean> => {
+    let ok = true;
+    for (const r of restores) {
+      if (!r.touched) continue;
+      try {
+        await retryLocked(
+          () => graph.replaceContent(r.ref.driveId, r.ref.id, r.buf),
+          (n) => step(`${r.what}이(가) 잠겨 있어 다시 되돌려 보는 중…(${n}번째)`)
+        );
+        done.push(`${r.what}을(를) 바꾸기 전 내용으로 되돌렸습니다.`);
+      } catch (e) {
+        ok = false;
+        warnings.push(
+          `${r.what}을(를) 자동으로 되돌리지 못했습니다(누가 파일을 열어 두었을 수 있음). 위 '바꾸기 전으로 되돌리기'를 다시 눌러 보거나, 보관 폴더의 보관본·SharePoint '버전 기록'에서 되돌려 주세요. (${friendlyError(e)})`
+        );
+      }
+    }
+    return ok;
+  };
+  const touch = (ref: INyFileRef): void => {
+    const r = restores.find((x) => x.ref.id === ref.id);
+    if (r) r.touched = true;
+  };
+  try {
+    // 1) 그사이 바뀌었나(eTag가 없으면 비교할 수 없으니 막는다)
+    step('파일이 그사이 바뀌었는지 확인하는 중…');
+    const now: { roster?: INyFileRef; schedule?: INyFileRef } = {};
+    if (plan.roster) now.roster = await fileRef(graph, cfg, data, 'roster');
+    if (plan.schedule) now.schedule = await fileRef(graph, cfg, data, 'schedule');
+    const changed = (a: INyFileRef | undefined, b: INyFileRef | undefined): boolean => !!a && !!b && (a.id !== b.id || !a.eTag || !b.eTag || a.eTag !== b.eTag);
+    if (changed(now.roster, plan.roster && plan.roster.ref)) throw new NyChangedError('미리 본 뒤 명단 엑셀이 바뀌었습니다(누가 고쳤거나 연결된 파일이 바뀜).');
+    if (changed(now.schedule, plan.schedule && plan.schedule.ref)) throw new NyChangedError('미리 본 뒤 시간표 엑셀이 바뀌었습니다.');
+
+    // 2) 보관본
+    for (const k of ['roster', 'schedule'] as const) {
+      const ref = now[k];
+      if (!ref) continue;
+      const what = k === 'roster' ? '명단 엑셀' : '시간표 엑셀';
+      step(`${what} 보관본 만드는 중…`);
+      const buf = await downloadRef(graph, ref);
+      const b = await saveBackup(graph, ref, buf, label);
+      backups.push({ kind: k, driveId: ref.driveId, id: b.id, name: b.name, webUrl: b.webUrl, target: { driveId: ref.driveId, id: ref.id, name: ref.name, webUrl: ref.webUrl } });
+      restores.push({ ref, buf, what, touched: false });
+      done.push(`${what} 보관본: ${BACKUP_SUBFOLDER} › ${b.name}`);
+      const old = carry ? carry.backups.find((x) => x.kind === k && x.target.id === ref.id && !x.rolledBackAt) : undefined;
+      if (old) {
+        // 반쯤 바뀐 지금 파일이 아니라, 끝나지 않은 앞 바꾸기 전에 만든 보관본으로 되돌리게 한다(자동 복구도 그 내용으로)
+        const oldBuf = await downloadRef(graph, { driveId: old.driveId, id: old.id }).catch(() => undefined);
+        if (oldBuf) {
+          const nb = backups[backups.length - 1];
+          nb.carriedFrom = nb.name;
+          nb.id = old.id;
+          nb.name = old.name;
+          nb.webUrl = old.webUrl;
+          restores[restores.length - 1].buf = oldBuf;
+          history.carriedAt = carry!.at;
+          done.push(`끝나지 않았던 앞 바꾸기의 보관본(${old.name})을 되돌리기 기준으로 이어 씁니다.`);
+        } else warnings.push(`끝나지 않았던 앞 바꾸기의 보관본(${old.name})을 찾지 못해, 지금 파일을 보관본으로 삼았습니다.`);
+      }
+    }
+    // 이어받은 앞 기록에서 이번에 바꾸지 않는 파일의 보관본도 새 기록으로 옮긴다(앞 기록을 지워도 되돌릴 수 있게)
+    if (history.carriedAt && carry) {
+      for (const ob of carry.backups) {
+        if (ob.rolledBackAt || backups.some((b) => b.kind === ob.kind && b.target.id === ob.target.id)) continue;
+        backups.push({ ...ob });
+      }
+    }
+    if (saveRunning && backups.length) {
+      step('바꾸는 중이라는 기록을 남기는 중…');
+      try {
+        await saveRunning({ ...history, backups: backups.slice(), parts: [] });
+      } catch (e) {
+        throw new Error(`바꾸기 기록을 설정 파일에 남기지 못해 시작하지 않았습니다(아무것도 바꾸지 않음). ${friendlyError(e)}`);
+      }
+    }
+
+    // 3) 시간표(한 번에 바꾸는 파일이라 먼저: 잠겨서 실패하면 아무것도 바뀌지 않음)
+    if (plan.schedule && now.schedule) {
+      step('시간표 엑셀 바꾸는 중…');
+      const sref = now.schedule;
+      try {
+        await retryLocked(
+          () => graph.replaceContent(sref.driveId, sref.id, plan.schedule!.buf),
+          (n) => step(`시간표 엑셀이 잠겨 있어(누가 열어 둠) 다시 해 보는 중…(${n}번째)`)
+        );
+      } catch (e) {
+        // 거절(4xx)이 아니면 서버에는 바뀌었을 수 있으니 복구 대상으로 본다(같은 내용으로 되돌려도 해가 없음)
+        const st = (e as { status?: number }).status;
+        if (!(st !== undefined && st >= 400 && st < 500)) touch(sref);
+        throw e;
+      }
+      touch(sref);
+      const wb = await loadWorkbook('schedule.xlsx', await downloadRef(graph, sref));
+      const sc = parseSchedule(wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w) })));
+      const t = sc.teacher ? sc.teacher.rows.length : 0;
+      const c = sc.cls ? sc.cls.rows.length : 0;
+      if (t !== plan.schedule.expect.teachers || c !== plan.schedule.expect.classes)
+        throw new Error(`바꾼 시간표를 다시 읽어 보니 교사 ${t}명·학급 ${c}개입니다(미리 본 것: 교사 ${plan.schedule.expect.teachers}명·학급 ${plan.schedule.expect.classes}개).`);
+      done.push(`시간표 엑셀을 새 파일 내용으로 바꿨습니다(교사 ${t}명, 학급 ${c}개).`);
+      parts.push('시간표');
+    }
+
+    // 4) 명단 시트 교체 + 확인
+    if (plan.roster && now.roster) {
+      const rref = now.roster;
+      const book = new Book(graph, rref);
+      for (const sp of plan.roster.sheets) {
+        step(`'${sp.sheet}' 시트 바꾸는 중… (${sp.rows.length}줄)`);
+        await book.replace(sp, () => touch(rref));
+        done.push(`'${sp.sheet}' 시트를 새 내용 ${sp.rows.length}줄로 바꿨습니다.`);
+        parts.push({ homeroom: '담임 명단', student: '학생 명단', course: '수업(이동반 편성)', enroll: '수업(학생편성현황)' }[sp.kind]);
+      }
+      warnings.push(...book.warnings);
+      step('바꾼 명단을 다시 읽어 확인하는 중…');
+      const vw: string[] = [];
+      const bad = await verifyRoster(book, cfg, plan.roster, vw);
+      if (bad) throw new Error(`바꾼 뒤 다시 읽어 보니 ${bad}`);
+      warnings.push(...vw);
+      done.push('명단 엑셀을 다시 읽어 쓴 내용과 담임·학생·수업 수가 미리 본 것과 같음을 확인했습니다.');
+    }
+  } catch (e) {
+    const isChanged = e instanceof NyChangedError;
+    const touched = restores.some((r) => r.touched);
+    const restored = touched ? await restoreTouched() : true;
+    return {
+      ok: false,
+      done,
+      warnings,
+      restored: touched && restored,
+      // 쓰기 전에 멈췄으면 restored(바뀐 것 없음)로 남겨 되돌리기 대상에서 빠지게 한다
+      history: backups.length ? { ...history, parts: [], status: 'failed', restored } : undefined,
+      error: isChanged ? `${(e as Error).message} 파일을 다시 읽었으니 미리 보기를 확인한 뒤 다시 바꿔 주세요.` : `바꾸지 못했습니다: ${friendlyError(e)}`
+    };
+  }
+
+  // 바꾼 직후 eTag(되돌리기 전에 그 뒤 고친 것이 있는지 비교)
+  for (const b of backups) {
+    const cur = await graph
+      .call<{ eTag?: string }>('GET', `/drives/${b.target.driveId}/items/${b.target.id}?$select=eTag`)
+      .catch(() => undefined);
+    if (cur && cur.eTag) b.afterETag = cur.eTag;
+    b.afterAt = new Date().toISOString();
+  }
+
+  // 5) 동아리·학생 상세(명단·시간표가 끝난 뒤. 실패해도 위 결과는 그대로 두고 알림)
+  let clubs = 0;
+  let details = 0;
+  if (plan.clubs && plan.clubs.length) {
+    try {
+      step('동아리 명단 저장하는 중…');
+      await writeInSettings(graph, data.settingsLoc, `${DETAIL_FOLDER}/${plan.year}학년도/${CLUB_FILE}`, await sheetBook(CLUB_HEADERS, plan.clubs, '동아리'));
+      clubs = plan.clubs.length;
+      done.push(`동아리 명단 ${clubs}줄을 앱 설정 폴더 › ${DETAIL_FOLDER} › ${plan.year}학년도 › ${CLUB_FILE}에 저장했습니다.`);
+      parts.push('동아리');
+    } catch (e) {
+      warnings.push(`동아리 명단을 저장하지 못했습니다: ${friendlyError(e)}`);
+    }
+  }
+  if (plan.details && plan.details.length) {
+    const writer = getDetailWriter();
+    if (!writer) warnings.push("생년월일·전화번호는 저장하지 않았습니다. 담임용 '우리 반' 기능이 준비되면(반별 권한을 거는 기능) 그때 함께 저장합니다.");
+    else {
+      for (const d of plan.details) {
+        try {
+          step(`${d.grade}-${d.cls} 학생 상세 저장하는 중…`);
+          await writer(plan.year, d.grade, d.cls, DETAIL_HEADERS, d.rows);
+          details++;
+        } catch (e) {
+          warnings.push(`${d.grade}-${d.cls} 학생 상세를 저장하지 못했습니다: ${friendlyError(e)}`);
+        }
+      }
+      if (details) {
+        done.push(`반별 학생 상세 ${details}개 반을 저장했습니다(그 반 담임·관리자만 열 수 있음).`);
+        parts.push('학생 상세');
+      }
+    }
+  }
+
+  history.status = 'done';
+  history.counts = {
+    homerooms: plan.roster ? plan.roster.expect.homerooms : undefined,
+    students: plan.roster ? plan.roster.expect.students : undefined,
+    courses: plan.roster ? plan.roster.expect.courses : undefined,
+    teachers: plan.schedule ? plan.schedule.expect.teachers : undefined,
+    clubs: clubs || undefined,
+    details: details || undefined
+  };
+  return { ok: true, history, done, warnings };
+}
+
+/** 파일을 바꾸지 않은 기록(보관본 없음, 실패했지만 자동 복구됨)인가 */
+function changedNothing(h: INyHistory): boolean {
+  return !h.backups.length || (h.status === 'failed' && !!h.restored);
+}
+
+/**
+ * 되돌릴 수 있는 기록: 파일을 바꾼 가장 최근 기록 하나(끝났거나, 중단됐거나, 실패했는데 자동 복구를 못 한 것).
+ * 그 뒤 동아리만 올렸거나 실패해 자동 복구된 기록은 건너뛴다. 이미 다 되돌렸으면 없음
+ */
+export function rollbackTarget(list: INyHistory[]): INyHistory | undefined {
+  const h = list.find((x) => !changedNothing(x));
+  if (!h || h.rolledBackAt) return undefined;
+  if (h.backups.every((b) => b.rolledBackAt)) return undefined;
+  return h;
+}
+
+/** 이어받을 끝나지 않은 기록: 파일을 바꾼 가장 최근 기록이 '바꾸는 중'으로 남아 있고 하루 안이며 되돌리지 않은 것 */
+export function carryFrom(list: INyHistory[], now: number = Date.now()): INyHistory | undefined {
+  const h = unfinished(list);
+  return h && now - Date.parse(h.at) < 24 * 60 * 60 * 1000 ? h : undefined;
+}
+
+/** 끝나지 않은 기록(중단됐거나, 실패했는데 자동 복구를 못 함)이 파일을 바꾼 가장 최근 기록이면 그 기록 */
+export function unfinished(list: INyHistory[]): INyHistory | undefined {
+  const h = list.find((x) => !changedNothing(x));
+  if (!h || h.rolledBackAt || h.backups.every((b) => b.rolledBackAt)) return undefined;
+  return h.status === 'running' || (h.status === 'failed' && !h.restored) ? h : undefined;
+}
+
+/** 하루가 넘은 끝나지 않은 기록: 그 위에 다시 바꾸면 반쯤 바뀐 파일이 보관본이 되므로 먼저 되돌리게 한다 */
+export function staleUnfinished(list: INyHistory[], now: number = Date.now()): INyHistory | undefined {
+  const h = unfinished(list);
+  return h && now - Date.parse(h.at) >= 24 * 60 * 60 * 1000 ? h : undefined;
+}
+
+/** 바꾼 뒤 누가 고친 파일(되돌리면 그 내용도 사라짐) */
+export async function changedSince(graph: Graph, h: INyHistory): Promise<{ name: string; when?: string; by?: string }[]> {
+  const out: { name: string; when?: string; by?: string }[] = [];
+  for (const b of h.backups) {
+    if (b.rolledBackAt) continue;
+    const cur = await graph
+      .call<{ eTag?: string; name: string; lastModifiedDateTime?: string; lastModifiedBy?: { user?: { displayName?: string } } }>(
+        'GET',
+        `/drives/${b.target.driveId}/items/${b.target.id}?$select=eTag,name,lastModifiedDateTime,lastModifiedBy`
+      )
+      .catch(() => undefined);
+    // 바꾼 직후 eTag를 모르면(중단·실패) 고쳤는지 알 수 없으니 고친 것으로 본다.
+    // 바꾼 직후 몇 분 안의 변경은 엑셀 온라인의 늦은 자동 저장으로 본다
+    // 단, 바꾼 사람이 아닌 다른 사람이 고쳤으면 시간과 상관없이 알린다
+    const who = cur && cur.lastModifiedBy && cur.lastModifiedBy.user && cur.lastModifiedBy.user.displayName;
+    const mine = !who || who.indexOf(h.by) >= 0 || h.by.indexOf(who) >= 0;
+    const late = (x?: string): boolean => !mine || !x || !b.afterAt || Date.parse(x) - Date.parse(b.afterAt) > nyTiming.autosaveMs;
+    if (!cur || !b.afterETag || (cur.eTag !== b.afterETag && late(cur.lastModifiedDateTime)))
+      out.push({ name: (cur && cur.name) || b.target.name, when: cur && cur.lastModifiedDateTime, by: cur && cur.lastModifiedBy && cur.lastModifiedBy.user && cur.lastModifiedBy.user.displayName });
+  }
+  return out;
+}
+
+/** 되돌리기: 기록의 보관본 내용을 원래 파일에 다시 쓴다(지금 내용도 '되돌리기 전' 보관본으로 남긴다). 되돌린 파일은 rolledBackAt을 찍는다 */
+export async function rollback(graph: Graph, h: INyHistory, onStep?: (t: string) => void): Promise<{ done: string[]; warnings: string[]; history: INyHistory }> {
+  const done: string[] = [];
+  const warnings: string[] = [];
+  const backups = h.backups.map((b) => ({ ...b }));
+  for (const b of backups) {
+    if (b.rolledBackAt) continue;
+    const what = b.kind === 'roster' ? '명단 엑셀' : '시간표 엑셀';
+    try {
+      if (onStep) onStep(`${what} 되돌리는 중…`);
+      const old = await downloadRef(graph, { driveId: b.driveId, id: b.id });
+      const cur = await graph.call<{ id: string; name: string; webUrl: string; parentReference: { id: string } }>(
+        'GET',
+        `/drives/${b.target.driveId}/items/${b.target.id}?$select=id,name,webUrl,parentReference`
+      );
+      const ref: INyFileRef = { driveId: b.target.driveId, id: cur.id, name: cur.name, parentId: cur.parentReference.id, webUrl: cur.webUrl };
+      const now = await downloadRef(graph, ref);
+      await saveBackup(graph, ref, now, `되돌리기 전 ${stamp()}`);
+      await retryLocked(
+        () => graph.replaceContent(ref.driveId, ref.id, old),
+        (n) => onStep && onStep(`${what}이(가) 잠겨 있어 다시 해 보는 중…(${n}번째)`)
+      );
+      b.rolledBackAt = new Date().toISOString();
+      done.push(`${what}을(를) 바꾸기 전 내용으로 되돌렸습니다(지금 내용은 '되돌리기 전' 보관본으로 남겼습니다).`);
+    } catch (e) {
+      warnings.push(
+        isStatus(e, 404)
+          ? `${what}의 보관본을 찾지 못했습니다(지워졌거나 옮겨짐). SharePoint '버전 기록'에서 되돌려 주세요.`
+          : `${what}을(를) 되돌리지 못했습니다(누가 파일을 열어 두었으면 닫은 뒤 다시 눌러 주세요): ${friendlyError(e)}`
+      );
+    }
+  }
+  const all = backups.every((b) => b.rolledBackAt);
+  return { done, warnings, history: { ...h, backups, rolledBackAt: all ? new Date().toISOString() : undefined } };
+}
