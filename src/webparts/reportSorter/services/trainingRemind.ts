@@ -1,4 +1,4 @@
-import { Graph, getAllPages } from './graph';
+import { Graph, getAllPages, isStatus } from './graph';
 import { IAppConfig } from './config';
 import { openRemindList } from './remindList';
 import { parseTrainRemind, remindTitle } from './training';
@@ -74,6 +74,7 @@ export class TrainingReminders {
 
   /** 아직 보내지 않은 독촉 지우기. 지운 수 */
   public async clear(trainingId: string, dates: string[], email?: string): Promise<number> {
+    if (!dates.length) return 0;
     const items = (await this.itemsOn(trainingId, dates, email)).filter((x) => !x.sent);
     const { siteId, listId } = await this.list();
     let n = 0;
@@ -81,8 +82,9 @@ export class TrainingReminders {
       try {
         await this.graph.call('DELETE', `/sites/${siteId}/lists/${listId}/items/${it.id}`);
         n++;
-      } catch {
-        /* 다음 줄 */
+      } catch (e) {
+        // 그사이 흐름이 보냈거나 다른 화면에서 지움 → 지운 것으로 친다
+        if (isStatus(e, 404)) n++;
       }
     }
     return n;

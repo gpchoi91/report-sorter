@@ -129,6 +129,7 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
           const f = await ctx.store.renameCerts(s.t, oldTitle);
           if (f.folderFailed) notes.push('SharePoint 폴더 이름은 바꾸지 못했습니다(같은 이름 폴더가 있거나 열려 있었을 수 있음).');
           if (f.failed) notes.push(`파일 ${f.failed}개는 이름을 바꾸지 못했습니다(열려 있었을 수 있음).`);
+          if (f.listFailed) notes.push('연수증 파일 목록을 읽지 못해 이미 낸 파일 이름은 바꾸지 못했습니다.');
           // 폴더 열기 주소가 옛 주소로 남지 않게
           const fo = f.folder;
           // eslint-disable-next-line require-atomic-updates

@@ -738,8 +738,7 @@ function DeptMatrix({ ctx, dept, items, onPick }: { ctx: ICtx; dept: ITrainDept;
         map[r.email] = map[r.email] || r;
         st[s.t.id][r.email] = true;
       });
-      const live = rs.filter((r) => statusOf(s, r.email) !== 'exempt');
-      cn[s.t.id] = { done: live.filter((r) => !needsAction(statusOf(s, r.email))).length, total: live.length };
+      cn[s.t.id] = counts(ctx, s);
     });
     return {
       all: Object.keys(map)

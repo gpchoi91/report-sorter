@@ -128,9 +128,13 @@ export function rowsFor(ctx: ICtx, s: ITrainState): IRow[] {
 
 /** 같은 이름 선생님이 있으면 '김영수(국어)'처럼 부서를 붙인 이름 */
 export function showName(r: IRow, rows: IRow[]): string {
-  const same = rows.filter((x) => x.name === r.name && x.email !== r.email);
+  const nm = (r.name || '').trim();
+  const same = rows.filter((x) => (x.name || '').trim() === nm && lower(x.email) !== lower(r.email));
   if (!same.length) return r.name;
-  return `${r.name}(${r.dept || r.email.split('@')[0]})`;
+  // 부서(교과)까지 같으면 계정 앞부분으로 가른다
+  const dept = (r.dept || '').trim();
+  if (dept && !same.some((x) => (x.dept || '').trim() === dept)) return `${nm}(${dept})`;
+  return `${nm}(${lower(r.email).split('@')[0]})`;
 }
 
 /** 지금 부서 이름(부서 이름을 바꾸면 화면에는 새 이름). 설정에 없으면 만들 때 이름 */
@@ -160,9 +164,23 @@ export function todoRows(ctx: ICtx, s: ITrainState): IRow[] {
  * 연수증을 취소했거나, 다시 내 달라고 했거나, '다시 대상으로' 돌린 분, 마감을 푼 연수에 쓴다.
  */
 export async function armReminders(ctx: ICtx, t: ITraining, rows: IRow[], dates?: string[], onStep?: (done: number, total: number) => void): Promise<{ ok: number; failed: number }> {
-  const days = (dates || t.remindDates || []).filter((d) => d > ctx.today && d <= t.end);
+  const days = (dates || t.remindDates || []).filter((d, i, a) => d > ctx.today && d <= t.end && a.indexOf(d) === i);
+  // 이메일 없는 분(채팅을 받을 수 없고 나중에 지울 수도 없음)은 빼고, 같은 분은 한 번만
+  const seen: { [k: string]: true } = {};
+  const who = rows.filter((r) => {
+    const k = lower(r.email);
+    if (!k || seen[k]) return false;
+    seen[k] = true;
+    return true;
+  });
+  // 이미 걸려 있는 독촉은 다시 걸지 않는다(앞서 지우기에 실패했을 때 같은 날 두 번 가지 않게)
+  const have: { [k: string]: true } = {};
+  if (days.length && who.length)
+    (await ctx.reminders.itemsOn(t.id, days).catch(() => [])).forEach((x) => {
+      if (!x.sent) have[`${lower(x.email)}|${x.notifyDate}`] = true;
+    });
   const jobs: { r: IRow; d: string }[] = [];
-  rows.forEach((r) => days.forEach((d) => jobs.push({ r, d })));
+  who.forEach((r) => days.forEach((d) => !have[`${lower(r.email)}|${d}`] && jobs.push({ r, d })));
   let ok = 0;
   let failed = 0;
   let n = 0;
@@ -188,7 +206,9 @@ export async function armReminders(ctx: ICtx, t: ITraining, rows: IRow[], dates?
 
 export function counts(ctx: ICtx, s: ITrainState): { done: number; total: number; ok: number } {
   const rows = rowsFor(ctx, s);
-  const live = rows.filter((r) => statusOf(s, r.email) !== 'exempt');
+  // 대상 밖인데 낸 분은 표에는 보이되 'n/전체'에는 넣지 않는다(전체가 대상보다 커지지 않게)
+  const all = s.t.target === 'all' && ctx.teachers ? ctx.teachers.map((t) => t.email) : undefined;
+  const live = rows.filter((r) => isTarget(s.t, r.email, all) && statusOf(s, r.email) !== 'exempt');
   const done = live.filter((r) => !needsAction(statusOf(s, r.email))).length;
   const ok = live.filter((r) => statusOf(s, r.email) === 'ok').length;
   return { done, total: live.length, ok };
