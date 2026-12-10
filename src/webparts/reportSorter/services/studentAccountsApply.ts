@@ -724,8 +724,34 @@ export function accountListRows(
   dir: IDirStudent[],
   groups: ISaGroup[],
   members: { [groupId: string]: { id: string }[] },
-  skus: Pick<ISaSku, 'skuId' | 'skuPartNumber'>[]
+  skus: Pick<ISaSku, 'skuId' | 'skuPartNumber'>[],
+  domain?: string
 ): string[][] {
+  return accountList(dir, groups, members, skus, domain).rows;
+}
+
+export interface IAccountList {
+  /** '전체' 시트 줄(ACCOUNT_LIST_HEADERS) */
+  rows: string[][];
+  /** 반별 지급 명단: 시트 이름 → 줄(HAND_OUT_HEADERS) */
+  sheets: { name: string; rows: string[][] }[];
+  /** 반별 시트에서 뺀 계정 수(로그인 막힘·학번 모양 아님·학년도 없는 주소) */
+  excluded: number;
+  /** 주소 앞 두 자리가 여럿(전환 중)이면 그 목록 */
+  prefixes: string[];
+}
+export const HAND_OUT_HEADERS = ['번호', '학번', '이름', '계정(로그인 주소)', '처음 비밀번호(따로 안내)', '받은 확인', '비고'];
+
+/** 명단 + 반별 지급 명단. domain이 있으면 그 도메인 계정만(교육청 공용 테넌트 대비) */
+export function accountList(
+  dirAll: IDirStudent[],
+  groups: ISaGroup[],
+  members: { [groupId: string]: { id: string }[] },
+  skus: Pick<ISaSku, 'skuId' | 'skuPartNumber'>[],
+  domain?: string
+): IAccountList {
+  const dom = lower(domain);
+  const dir = dom ? dirAll.filter((u) => lower(u.userPrincipalName).endsWith(`@${dom}`)) : dirAll;
   const groupsOf: { [uid: string]: ISaGroup[] } = {};
   groups.forEach((g) =>
     (members[g.id] || []).forEach((m) => {
@@ -761,7 +787,7 @@ export function accountListRows(
       const lic = !skus.length ? (owned.length ? [`있음 ${owned.length}개`] : []) : owned.map((l) => skuOf[lower(l.skuId)] || `(이름 모름 ${l.skuId.slice(0, 8)})`);
       // 학번 뒤 이름만(표시 이름이 '10101 김하나'·'26_10101'이어도)
       const name = String(u.displayName || '')
-        .replace(/(?:\d{2}_)?\d{5}/g, '')
+        .replace(/(\d{2}_)?\d+/g, (m: string) => (/^(\d{2}_)?\d{5}$/.test(m) ? '' : m))
         .trim();
       const notes: string[] = [];
       if (!gs.length) notes.push('반 그룹 없음');
@@ -783,7 +809,13 @@ export function accountListRows(
       if (main && pre && pre !== main) notes.push(pre < main ? `지난 학년도 주소(${pre}_, 졸업·전출?)` : `다음 학년도 주소(${pre}_)`);
       if (main && !pre) notes.push('학년도 없는 주소');
       if (!five) notes.push('학번이 5자리가 아님');
+      const handOut = five && g >= 1 && g <= 3 && c >= 1 && n >= 1 && !!pre && u.accountEnabled !== false;
       return {
+        pre,
+        g,
+        c,
+        handOut,
+        mismatch: notes.indexOf('학번 반과 그룹 반이 다름') >= 0,
         // 지금 학년도 주소 먼저, 그다음 학번 순
         key: [prefixOf(u) === main ? 0 : 1, g || 9, c || 99, n || 99, id, lower(u.userPrincipalName)],
         row: [
@@ -811,5 +843,20 @@ export function accountListRows(
     }
     return 0;
   });
-  return rows.map((r) => r.row);
+  // 반별 지급 명단: 주소 학년도(26_·27_)마다. 학년도가 둘 이상(전환 중)이면 시트 이름 앞에 붙인다
+  const pres = Object.keys(count)
+    .filter((k) => k)
+    .sort((a, b) => (a < b ? 1 : -1));
+  const many = pres.length > 1;
+  const sheets: { name: string; rows: string[][] }[] = [];
+  pres.forEach((pre) => {
+    const mine = rows.filter((r) => r.handOut && r.pre === pre);
+    Array.from(new Set(mine.map((r) => `${r.g}-${r.c}`))).forEach((k) =>
+      sheets.push({
+        name: many ? `${pre}_${k}` : k,
+        rows: mine.filter((r) => `${r.g}-${r.c}` === k).map((r) => [r.row[2], r.row[3], r.row[4], r.row[5], '', '', r.mismatch ? '반 그룹 확인' : ''])
+      })
+    );
+  });
+  return { rows: rows.map((r) => r.row), sheets, excluded: rows.filter((r) => !r.handOut).length, prefixes: many ? pres : [] };
 }

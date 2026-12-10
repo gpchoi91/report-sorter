@@ -25,6 +25,7 @@ import {
   SaCall,
   applySaPlan,
   ACCOUNT_LIST_HEADERS,
+  accountList,
   accountListRows,
   checkAlias,
   itemsOf,
@@ -1612,4 +1613,44 @@ describe('지금 학생 계정 명단 받기', () => {
     expect(r[1][12]).toContain('5자리가 아님');
   });
   test('빈 목록', () => expect(accountListRows([], [], {}, [])).toEqual([]));
+});
+
+describe('반별 지급 명단 시트', () => {
+  const g31 = grp('3학년 1반');
+  const u = (upn: string, name: string, extra: Partial<IDirStudent> = {}): IDirStudent => ({ ...acct(upn, name), accountEnabled: true, ...extra });
+  test('로그인 막힘·학년도 없는 주소·학번 모양 아님은 반별 시트에서 뺌(전체에는 있음)', () => {
+    const l = accountList([u(up(26, '30101'), '가'), u(up(26, '30102'), '나', { accountEnabled: false }), u('30103@' + D, '다'), u(up(26, '40101'), '라')], [g31], {}, []);
+    expect(l.rows.length).toBe(4);
+    expect(l.sheets.map((x) => x.name)).toEqual(['3-1']);
+    expect(l.sheets[0].rows.map((r) => r[1])).toEqual(['30101']);
+    expect(l.excluded).toBe(3);
+    expect(l.sheets[0].rows[0]).toEqual(['1', '30101', '가', up(26, '30101'), '', '', '']);
+  });
+  test('전환 중(26_·27_ 섞임)이면 학년도마다 시트, 같은 반에 섞이지 않음', () => {
+    const l = accountList([u(up(26, '30101'), '졸업생'), u(up(27, '30101'), '새삼학년'), u(up(27, '30102'), '둘')], [g31], {}, []);
+    expect(l.prefixes).toEqual(['27', '26']);
+    expect(l.sheets.map((x) => x.name)).toEqual(['27_3-1', '26_3-1']);
+    expect(l.sheets[0].rows.map((r) => r[2])).toEqual(['새삼학년', '둘']);
+  });
+  test('다른 도메인(교육청 공용 등) 계정은 넣지 않음', () => {
+    const l = accountList([u(up(26, '30101'), '우리'), u('26_30101@other.kr', '남의 학교')], [g31], {}, [], D);
+    expect(l.rows.map((r) => r[4])).toEqual(['우리']);
+  });
+  test('학번 반과 그룹 반이 다르면 비고에 표시', () => {
+    const a = u(up(26, '30101'), '가');
+    const l = accountList([a], [g31, grp('3학년 2반')], { 'g-3학년 2반': [{ id: a.id }] }, []);
+    expect(l.sheets[0].rows[0][6]).toBe('반 그룹 확인');
+  });
+  test('이름 속 8자리 숫자는 지우지 않음', () => {
+    expect(accountList([u(up(26, '30101'), '가12345678')], [], {}, []).rows[0][4]).toBe('가12345678');
+  });
+  test('1200명도 빠르게', () => {
+    const dir: IDirStudent[] = [];
+    for (let g = 1; g <= 3; g++) for (let c = 1; c <= 10; c++) for (let n = 1; n <= 40; n++) dir.push(u(up(26, sid(g, c, n)), `학생${n}`));
+    const t = Date.now();
+    const l = accountList(dir, [], {}, []);
+    expect(Date.now() - t).toBeLessThan(2000);
+    expect(l.sheets.length).toBe(30);
+    expect(l.sheets.reduce((x, s) => x + s.rows.length, 0)).toBe(1200);
+  });
 });

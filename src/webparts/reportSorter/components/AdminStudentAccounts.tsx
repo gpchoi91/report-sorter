@@ -41,12 +41,14 @@ import {
   ISaHistory,
   ISaRun,
   ACCOUNT_LIST_HEADERS,
+  HAND_OUT_HEADERS,
+  IAccountList,
   RESULT_HEADERS,
   SA_HISTORY_FILE,
   SA_SCOPES,
   SaBusyError,
   SaCall,
-  accountListRows,
+  accountList,
   applySaPlan,
   loadClassGroups,
   loadDirStudents,
@@ -90,46 +92,46 @@ function isRoleError(e: unknown): boolean {
 const CONSENT_TEXT = "학생 계정을 바꾸는 권한이 아직 승인되지 않았습니다. 처음 한 번은 전역 관리자 계정으로 이 화면을 열어 동의 창에서 '조직을 대신하여 동의'에 표시하고 수락해 주세요(사용자 관리자 역할로는 동의할 수 없습니다). 창이 뜨지 않으면 Teams 대신 브라우저에서 앱을 열어 다시 해 주세요.";
 const ROLE_TEXT = '이 계정에 학생 계정을 바꿀 역할이 없습니다. 사용자 관리자(또는 전역 관리자) 역할이 있는 계정으로 로그인해 주세요. 역할이 있는데도 이렇게 나오면 앱 권한 승인을 확인해 주세요.';
 
-/** 반별 시트(담임께 나눠 줄 지급 명단) 열 */
-const HAND_OUT_HEADERS = ['번호', '학번', '이름', '계정(로그인 주소)', '처음 비밀번호(따로 안내)', '받은 확인'];
-
 /**
- * 지금 학생 계정 명단(지급 명단): '전체'(관리자용, 모든 열) + 반별 시트(나눠 줄 열만, 지금 학년도 주소만). 비밀번호는 없음
+ * 지금 학생 계정 명단(지급 명단): '전체'(관리자용, 모든 열) + 반별 시트(나눠 줄 열만: 로그인되는 학번 모양 계정). 비밀번호는 없음
  */
-export async function accountListBook(rows: string[][]): Promise<ArrayBuffer> {
+export async function accountListBook(list: IAccountList): Promise<ArrayBuffer> {
   const ExcelJS = await loadExcelJS();
   const wb = new ExcelJS.Workbook();
   const num = (v: string): number | string => (/^\d+$/.test(v) ? Number(v) : v);
-  const sheet = (name: string, headers: string[], list: (string | number)[][], widths: number[], textCols: number[]): void => {
+  const thin = { style: 'thin' as const };
+  const sheet = (name: string, headers: string[], rows: (string | number)[][], widths: number[], textCols: number[], handOut: boolean): void => {
     const ws = wb.addWorksheet(name, {
-      pageSetup: { orientation: name === '전체' ? 'landscape' : 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0, paperSize: 9, printTitlesRow: '1:1' }
+      pageSetup: { orientation: handOut ? 'portrait' : 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, paperSize: 9, printTitlesRow: '1:1' }
     });
+    if (handOut) ws.headerFooter = { oddHeader: `&C${name} 학생 계정 지급 명단`, oddFooter: '&C&P / &N' };
     ws.addRow(headers);
     ws.getRow(1).font = { bold: true };
     textCols.forEach((i) => (ws.getColumn(i + 1).numFmt = '@'));
-    list.forEach((r) => ws.addRow(r));
+    rows.forEach((r) => ws.addRow(r));
     ws.columns.forEach((c, i) => (c.width = widths[i] || 12));
     ws.views = [{ state: 'frozen', ySplit: 1 }];
-    ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: headers.length } };
+    if (!handOut) ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: headers.length } };
+    if (handOut)
+      // 손으로 적는 칸이 종이에 보이게 테두리·줄 높이
+      ws.eachRow((row) => {
+        row.height = 24;
+        row.eachCell({ includeEmpty: true }, (cell) => {
+          cell.border = { top: thin, left: thin, bottom: thin, right: thin };
+          cell.alignment = { vertical: 'middle' };
+        });
+      });
   };
   // 학년·반·번호는 숫자로(엑셀에서 정렬이 맞게), 나머지는 글자
   sheet(
     '전체',
     ACCOUNT_LIST_HEADERS,
-    rows.map((r) => r.map((v, i) => (i < 3 ? num(v) : v))),
+    list.rows.map((r) => r.map((v, i) => (i < 3 ? num(v) : v))),
     [6, 5, 6, 8, 12, 30, 30, 22, 14, 30, 8, 12, 40],
-    ACCOUNT_LIST_HEADERS.map((_, i) => i).filter((i) => i >= 3)
+    ACCOUNT_LIST_HEADERS.map((_, i) => i).filter((i) => i >= 3),
+    false
   );
-  const cur = rows.filter((r) => r[0] && r[12].indexOf('학년도 주소') < 0);
-  Array.from(new Set(cur.map((r) => `${r[0]}-${r[1]}`))).forEach((k) =>
-    sheet(
-      k,
-      HAND_OUT_HEADERS,
-      cur.filter((r) => `${r[0]}-${r[1]}` === k).map((r) => [num(r[2]), r[3], r[4], r[5], '', '']),
-      [6, 8, 12, 32, 22, 12],
-      [1, 2, 3, 4, 5]
-    )
-  );
+  list.sheets.forEach((sh) => sheet(sh.name, HAND_OUT_HEADERS, sh.rows.map((r) => r.map((v, i) => (i === 0 ? num(v) : v))), [6, 8, 12, 32, 22, 12, 14], [1, 2, 3, 4, 5, 6], true));
   return (await wb.xlsx.writeBuffer()) as ArrayBuffer;
 }
 
@@ -449,14 +451,25 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       const [dir, groups, skus] = await Promise.all([loadDirStudents(read), loadClassGroups(read), loadSkus(read, true).catch(() => [] as ISaSku[])]);
       setList({ busy: '반 그룹 회원을 읽는 중…' });
       const members = await loadMembers(read, groups.map((g) => g.id));
-      const rows = accountListRows(dir, groups, members, skus);
-      if (!rows.length) return setList({ err: '학생 계정(학번 모양 주소)을 찾지 못했습니다.' });
+      const dom = guessDomain(data.students, dir, data.me.userPrincipalName);
+      const out = accountList(dir, groups, members, skus, dom);
+      const rows = out.rows;
+      if (!rows.length) return setList({ err: `학생 계정(학번 모양 주소, @${dom})을 찾지 못했습니다.` });
       const d = new Date();
       const stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-      saveBlob(new Blob([await accountListBook(rows)], { type: XLSX_TYPE }), `학생 계정 명단 ${stamp}.xlsx`);
+      saveBlob(new Blob([await accountListBook(out)], { type: XLSX_TYPE }), `학생 계정 명단 ${stamp}.xlsx`);
       audit('admin', '학생 계정 명단 받기', rows.length);
       setList({
-        msg: `학생 계정 ${rows.length}개를 받았습니다. '전체' 시트는 관리자용, 반별 시트는 담임께 나눠 줄 지급 명단입니다. 비밀번호는 Microsoft 365에서 읽을 수 없어 들어 있지 않습니다.${skus.length ? '' : ' 라이선스 이름은 읽지 못해 개수만 적었습니다.'} 개인정보이니 다 쓴 뒤 지워 주세요.`
+        msg: [
+          `@${dom} 학생 계정 ${rows.length}개를 받았습니다. '전체' 시트는 관리자용, 반별 시트는 담임께 나눠 줄 지급 명단입니다.`,
+          out.prefixes.length ? `주소 학년도가 섞여 있어(${out.prefixes.map((x) => `${x}_`).join(', ')}) 반별 시트를 학년도마다 따로 만들었습니다(시트 이름 앞 두 자리).` : '',
+          out.excluded ? `로그인이 막혔거나 학번 모양이 아닌 계정 ${out.excluded}개는 반별 시트에서 뺐습니다('전체' 시트에는 있음).` : '',
+          '비밀번호는 Microsoft 365에서 읽을 수 없어 들어 있지 않습니다.',
+          skus.length ? '' : '라이선스 이름은 읽지 못해 개수만 적었습니다.',
+          '개인정보이니 다 쓴 뒤 지워 주세요.'
+        ]
+          .filter((x) => x)
+          .join(' ')
       });
     } catch (e) {
       const st = (e as { status?: number }).status;
