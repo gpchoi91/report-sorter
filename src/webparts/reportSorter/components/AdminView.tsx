@@ -1708,22 +1708,35 @@ function CheckTab(props: IProps): React.ReactElement {
  */
 function NewYearArea(props: IProps): React.ReactElement {
   const [part, setPart] = React.useState<'year' | 'myclass'>('year');
+  /** 학기 중 다시 올리기에서 '명단·수업·시간표 바꾸기'로 넘어온 학년도(1.73.0) */
+  const [mid, setMid] = React.useState<number | undefined>();
   return (
     <>
       <div style={{ marginBottom: 10 }}>
         <Segment
           items={[
             { key: 'year', text: '🗓️ 새 학년도 한 번에 바꾸기' },
-            { key: 'myclass', text: '🏫 학생 정보·동아리 다시 올리기' }
+            { key: 'myclass', text: '🏫 학기 중 우리 반 자료 다시 올리기' }
           ]}
           value={part}
-          onChange={(k) => setPart(k as 'year' | 'myclass')}
+          onChange={(k) => {
+            setMid(undefined);
+            setPart(k as 'year' | 'myclass');
+          }}
         />
       </div>
       {part === 'year' ? (
-        <NewYearTab data={props.data} graph={props.graph} config={props.config} onSettings={props.onSettings} />
+        <NewYearTab key={mid || 0} data={props.data} graph={props.graph} config={props.config} onSettings={props.onSettings} initialYear={mid} midYear={!!mid} />
       ) : (
-        <AdminMyClass data={props.data} graph={props.graph} config={props.config} />
+        <AdminMyClass
+          data={props.data}
+          graph={props.graph}
+          config={props.config}
+          onGoSwap={(y) => {
+            setMid(y);
+            setPart('year');
+          }}
+        />
       )}
     </>
   );

@@ -229,7 +229,7 @@ export async function buildRefreshTemplate(kind: RefreshTemplateKind, year: numb
     false,
     `${year}학년도 ${REFRESH_LABEL[kind]} 양식`,
     REFRESH_HELP[kind].concat(COMMON),
-    "다 적었으면 ⚙️ 관리 › 새 학년도·학생 자료 › 학생 정보·동아리 다시 올리기에 올립니다. 이 '작성 방법' 시트는 지우지 않아도 됩니다."
+    "다 적었으면 ⚙️ 관리 › 새 학년도·학생 자료 › 학기 중 우리 반 자료 다시 올리기에 올립니다. 이 '작성 방법' 시트는 지우지 않아도 됩니다."
   );
 }
 

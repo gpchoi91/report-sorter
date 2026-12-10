@@ -24,7 +24,7 @@ describe('다시 올리기 빈 양식', () => {
     expect(help).toBeDefined();
     const text = sheetToRows(help).map((r) => r.join('')).join('\n');
     expect(text).toContain('2027학년도');
-    expect(text).toContain('다시 올리기');
+    expect(text).toContain('학기 중 우리 반 자료 다시 올리기');
   });
 
   it.each(KINDS)('%s 빈 양식 그대로 올리면 줄 0개로 읽힘(오류로 튕기지 않음)', async (k) => {

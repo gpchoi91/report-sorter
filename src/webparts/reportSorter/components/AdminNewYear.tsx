@@ -68,6 +68,9 @@ interface IProps {
   graph: Graph;
   config: IAppConfig;
   onSettings: (s: IAppSettings) => void;
+  /** 학기 중 다시 올리기에서 넘어왔을 때(1.73.0): 이 학년도로 시작하고 학기 중 안내를 보임 */
+  initialYear?: number;
+  midYear?: boolean;
 }
 
 interface IUpFile {
@@ -104,7 +107,7 @@ const MAX_FILE = 30 * 1024 * 1024;
 export function NewYearTab(props: IProps): React.ReactElement {
   const { data, graph, config } = props;
   const accounts = useSchoolAccounts();
-  const [year, setYear] = React.useState<number>(nextSchoolYear());
+  const [year, setYear] = React.useState<number>(props.initialYear || nextSchoolYear());
   const [files, setFiles] = React.useState<IUpFile[]>([]);
   const [picks, setPicks] = React.useState<{ [k: string]: Pick }>({});
   const [target, setTarget] = React.useState<ITarget | undefined>();
@@ -655,6 +658,16 @@ export function NewYearTab(props: IProps): React.ReactElement {
       <p className={styles.muted} style={{ marginTop: 0 }}>
         새 학년도(또는 새 학기) 엑셀 파일을 올리면 앱이 쓰는 명단·시간표 엑셀을 한 번에 바꿉니다. 바꾸기 전 지금 파일은 <b>보관</b> 폴더에 복사해 두고, 바꾼 뒤 다시 읽어 확인하며, 언제든 되돌릴 수 있습니다. 필요한 것만 올려도 됩니다(예: 2학기에는 수업 자료·시간표만).
       </p>
+      {props.midYear && (
+        <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
+          <b>학기 중 바꾸기({year}학년도)</b>: 바뀐 자료의 파일만 올리면 그 자료만 바뀌고 나머지는 그대로입니다.
+          <div>• 선택 과목·이동 수업이 바뀌면(예: 2학기): 이동반 편성과 나이스 학생편성현황 두 파일을 함께 올립니다.</div>
+          <div>• 반별 시간표가 바뀌면: 시간표 파일을 올립니다.</div>
+          <div>• 담임이 바뀌면: 담임 명단 파일을 올립니다.</div>
+          <div>• 학생 명단 파일은 전체 학생 명단을 통째로 바꿉니다. 전입생 몇 명만 넣을 때는 올리지 말고 학적변동 엑셀에 적어 주세요(우리 반에 자동 반영).</div>
+          <div>필요한 빈 양식은 아래 &apos;📥 빈 양식 받기&apos;에 있습니다.</div>
+        </MessageBar>
+      )}
       <Steps steps={['파일 올리기', '검사', '미리 보기', '바꾸기']} current={stepNow} />
 
       {interrupted && !busy && (
