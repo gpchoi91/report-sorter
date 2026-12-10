@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { myDepts } from '../services/training';
 import { DigestButton } from './DigestButton';
 import { userGet, userSet } from '../services/store';
 import { featureLink } from '../services/enrollment';
@@ -335,6 +336,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const admin = !!access && access.admin;
   const manager = !!access && access.classChange;
   const dutyManager = !!access && access.duty;
+  // 연수 부서 담당자(숨긴 부서 포함: 그 부서 연수를 계속 관리)
+  const trainingManager = !!data && myDepts(data.settings, (data.me.mail || data.me.userPrincipalName || '').trim().toLowerCase(), false, true).length > 0;
   // 같은 이름 선생님: 내가 누구인지(처음 화면 맨 위 안내 한 번)
   const myWho = React.useMemo(() => (data ? myTeacherName(data) : undefined), [data]);
   const myCls = access ? access.myClasses : [];
@@ -351,7 +354,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     ? homeHomonymLines({ meUnknown: !!myWho && myWho.unknown, card: cardHom, access: access ? access.notes : [], meMsg: HOMONYM_ME_MSG, sharedMsg: `${HOMONYM_TAG}: ${HOMONYM_SHARED_MSG}` })
     : [];
   /** 담당자가 있는 기능: 그 기능의 담당자인지 */
-  const managerOf = (key: Role): boolean => (key === 'classChange' ? manager : key === 'duty' ? dutyManager : false);
+  const managerOf = (key: Role): boolean => (key === 'classChange' ? manager : key === 'duty' ? dutyManager : key === 'training' ? trainingManager : false);
   /** 학교 계정 목록을 읽는 중이라 담당자인지 아직 모름(타일 '확인 중') */
   const pendingOf = (key: Role): boolean => !!access && (key === 'classChange' ? access.pending.classChange : key === 'duty' ? access.pending.duty : false);
   /** 타일 상태: open = 쓸 수 있음, paused = '점검 중' 회색 타일, checking = 담당자 확인 중, hidden = 안 보임 */
@@ -499,9 +502,11 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 <button type="button" className={styles.folderBtn} onClick={() => setMySettings(true)} title="처음 화면에 보일 기능, 오늘 한눈에 보일 칸, 아침 채팅을 정합니다(나에게만 적용)">
                   ⚙️ 내 설정
                 </button>
-                <button type="button" className={styles.folderBtn} onClick={() => setAskManager(true)} title="수업 변경·학적변동·지도 당번·연수 담당을 맡으셨으면 요청합니다">
-                  🙋 담당자 요청
-                </button>
+                {!admin && (
+                  <button type="button" className={styles.folderBtn} onClick={() => setAskManager(true)} title="수업 변경·학적변동·지도 당번·연수 담당을 맡으셨으면 요청합니다">
+                    🙋 담당자 요청
+                  </button>
+                )}
               </div>
             </div>
             {data.rosterError && (
@@ -557,7 +562,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               onHomonym={onCardHom}
             />
             {askManager && (
-              <RequestSheet graph={props.graph} data={data} config={props.config} appName={APP_NAME} appLink={props.appLink} onSettings={(settings) => setData({ ...data, settings })} onClose={() => setAskManager(false)} />
+              <RequestSheet graph={props.graph} data={data} config={props.config} appName={APP_NAME} appLink={props.appLink} onSettings={(settings) => setData((d) => (d ? { ...d, settings } : d))} onClose={() => setAskManager(false)} />
             )}
             {mySettings && (
               <Sheet title="⚙️ 내 설정" onClose={() => setMySettings(false)} width={560}>
@@ -694,12 +699,12 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             config={props.config}
             appName={APP_NAME}
             appLink={props.appLink}
-            features={ordered.filter((f) => f.key !== 'admin').map((f) => ({ key: f.key, icon: f.icon, title: f.title, who: f.who, desc: f.desc, color: f.color, managed: f.key === 'classChange' || f.key === 'duty' }))}
+            features={ordered.filter((f) => f.key !== 'admin').map((f) => ({ key: f.key, icon: f.icon, title: f.title, who: f.who, desc: f.desc, color: f.color, managed: f.key === 'classChange' || f.key === 'duty' || f.key === 'training' }))}
             tileDefaults={TILE_DEFAULTS}
             nameDefaults={FEATURE_TITLES}
             defaultOrder={FEATURES.filter((f) => f.key !== 'admin').map((f) => f.key)}
             onOpen={(key) => adminCanOpen(key) && choose(key as Role)}
-            onSettings={(settings) => setData({ ...data, settings })}
+            onSettings={(settings) => setData((d) => (d ? { ...d, settings } : d))}
             openReq={linkFeature === 'admin' && linkArg.indexOf('req:') === 0 ? linkArg.slice(4) : undefined}
           />
         )}
@@ -716,7 +721,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             config={props.config}
             appName={APP_NAME}
             appLink={props.appLink}
-            onSettings={(settings) => setData({ ...data, settings })}
+            onSettings={(settings) => setData((d) => (d ? { ...d, settings } : d))}
           />
         )}
         {data && feature && role === 'enrollment' && (
@@ -726,7 +731,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             config={props.config}
             appName={APP_NAME}
             appLink={props.appLink}
-            onSettings={(settings) => setData({ ...data, settings })}
+            onSettings={(settings) => setData((d) => (d ? { ...d, settings } : d))}
           />
         )}
         {viewData && feature && role === 'schedule' && <ScheduleView data={viewData} graph={props.graph} config={props.config} />}
@@ -748,12 +753,12 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             appName={APP_NAME}
             appLink={props.appLink}
             openId={linkFeature === 'training' ? linkArg || undefined : undefined}
-            onSettings={(settings) => setData({ ...data, settings })}
+            onSettings={(settings) => setData((d) => (d ? { ...d, settings } : d))}
           />
         )}
         {data && feature && role === 'survey' && <SurveyView data={data} graph={props.graph} config={props.config} appName={APP_NAME} appLink={props.appLink} />}
         {data && feature && role === 'rooms' && (
-          <RoomsView data={data} graph={props.graph} config={props.config} appName={APP_NAME} appLink={props.appLink} onSettings={(settings) => setData({ ...data, settings })} />
+          <RoomsView data={data} graph={props.graph} config={props.config} appName={APP_NAME} appLink={props.appLink} onSettings={(settings) => setData((d) => (d ? { ...d, settings } : d))} />
         )}
         {data && feature && role === 'duty' && (
           <DutyView
@@ -762,7 +767,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             config={props.config}
             appName={APP_NAME}
             appLink={props.appLink}
-            onSettings={(settings) => setData({ ...data, settings })}
+            onSettings={(settings) => setData((d) => (d ? { ...d, settings } : d))}
           />
         )}
         </SchoolAccountsContext.Provider>

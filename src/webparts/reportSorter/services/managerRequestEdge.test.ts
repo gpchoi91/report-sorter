@@ -132,6 +132,8 @@ const ADMINS: IPerson[] = [
 ];
 const BASE: IAppSettings = {
   admins: ADMINS,
+  // 학적변동은 기본 끔(학생 개인정보) → 바로 허락 시험을 위해 켜 둔다
+  requestAutoApprove: { enrollment: true },
   training: { depts: { d1: { id: 'd1', name: '연구부' }, d2: { id: 'd2', name: '교무부', hidden: true } } } as IAppSettings['training']
 };
 
@@ -235,6 +237,9 @@ describe('담당자 요청: 역할·판정', () => {
     expect(requestAutoOn({ requestAutoApprove: { duty: false } }, 'training')).toBe(true);
     expect(requestAutoOn({ requestAutoApprove: [false] as unknown as { [k: string]: boolean } }, 'duty')).toBe(true);
     expect(requestAutoOn({ requestAutoApprove: 'off' as unknown as { [k: string]: boolean } }, 'duty')).toBe(true);
+    // 학적변동은 따로 정하지 않으면 끔(관리자 허락)
+    expect(requestAutoOn({}, 'enrollment')).toBe(false);
+    expect(requestAutoOn({ requestAutoApprove: { enrollment: true } }, 'enrollment')).toBe(true);
   });
   it('R09 바로 허락 저장: 망가진 값(배열·글)이면 새 객체로', () => {
     expect(withRequestAuto({ requestAutoApprove: ['x'] as unknown as { [k: string]: boolean } }, 'duty', false).requestAutoApprove).toEqual({ duty: false });

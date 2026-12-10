@@ -1,6 +1,6 @@
-import { Graph, friendlyError } from './graph';
+import { Graph, IDriveItem, friendlyError, isStatus } from './graph';
 import { IStoreLocation, readJson, writeJson } from './store';
-import { IAppConfig, IAppData, IAppSettings, IPerson, SETTINGS_FILE, classChangeManagers, effectiveAdmins, enrollManagers, isAdmin, saveSettingsAs } from './config';
+import { IAppConfig, IAppData, IAppSettings, IPerson, SETTINGS_FILE, classChangeManagers, effectiveAdmins, enrollManagers, featureState, isAdmin, saveSettingsAs } from './config';
 import { featureLink } from './enrollment';
 import { audit } from './audit';
 import { DUTY_KINDS, dutyManagers } from './duty';
@@ -34,6 +34,9 @@ export interface IRoleDef {
   key: string;
   group: ReqGroup;
   name: string;
+  /** 요청 창의 짧은 이름과 하는 일(당번·감독을 '맡은' 분이 잘못 누르지 않게) */
+  short: string;
+  desc: string;
   /** 설정 변경 기록 이름(ManagerPicker와 같게) */
   settingsKey: string;
   /** 알림 링크로 열 기능 */
@@ -51,6 +54,8 @@ export function managerRoles(cfg: IAppConfig, s: IAppSettings): IRoleDef[] {
       key: 'classChange',
       group: 'classChange',
       name: '수업 변경·시험 감독 안내 담당자',
+      short: '수업 변경·시험 감독 안내 담당',
+      desc: '수업 변경과 시험 감독을 정리해 전체 선생님께 안내하는 분(감독을 맡은 선생님이 아닙니다)',
       settingsKey: 'classChangeManagers',
       feature: 'classChange',
       list: classChangeManagers(cfg, s),
@@ -60,6 +65,8 @@ export function managerRoles(cfg: IAppConfig, s: IAppSettings): IRoleDef[] {
       key: 'enrollment',
       group: 'enrollment',
       name: '학적변동 입력 담당자',
+      short: '학적변동 입력 담당',
+      desc: '전입·전출 등 학적변동을 엑셀에 기록하고 알리는 분(학생 개인정보를 봅니다)',
       settingsKey: 'enrollment.managers',
       feature: 'enrollment',
       list: enrollManagers(s),
@@ -71,6 +78,8 @@ export function managerRoles(cfg: IAppConfig, s: IAppSettings): IRoleDef[] {
       key: `duty:${k.key}`,
       group: 'duty',
       name: `${k.name} 담당자`,
+      short: `${k.name} 당번표 담당`,
+      desc: `${k.name} 당번표를 짜고 바꾸기 요청을 처리하는 분(당번을 서는 선생님이 아닙니다)`,
       settingsKey: `duty.managers.${k.key}`,
       feature: 'duty',
       list: dutyManagers(s, k.key),
@@ -82,6 +91,8 @@ export function managerRoles(cfg: IAppConfig, s: IAppSettings): IRoleDef[] {
       key: `training:${d.id}`,
       group: 'training',
       name: `${d.name} 연수 담당자`,
+      short: `${d.name} 연수 담당`,
+      desc: `${d.name} 연수를 등록하고 연수증 제출을 확인하는 분`,
       settingsKey: `training.managers.${d.id}`,
       feature: 'training',
       list: deptManagers(s, d.id),
@@ -118,9 +129,18 @@ export function withRolePerson(r: IRoleDef, s: IAppSettings, p: { name: string; 
 
 const isObj = (v: unknown): v is { [k: string]: unknown } => !!v && typeof v === 'object' && !Array.isArray(v);
 
+/** 바로 허락이 처음에 꺼져 있는 묶음(학적변동 담당은 학생 개인정보를 보므로 관리자 허락) */
+export const AUTO_DEFAULT_OFF: ReqGroup[] = ['enrollment'];
+
 export function requestAutoOn(s: IAppSettings, g: ReqGroup): boolean {
   const m = s.requestAutoApprove;
-  return !(isObj(m) && m[g] === false);
+  if (isObj(m) && typeof m[g] === 'boolean') return m[g] as boolean;
+  return AUTO_DEFAULT_OFF.indexOf(g) < 0;
+}
+
+/** 기능이 '관리자만'(점검 중·숨김)이면 담당자가 되어도 들어갈 수 없다 */
+export function roleUsable(r: IRoleDef, s: IAppSettings): boolean {
+  return featureState(s, r.feature).mode !== 'admin';
 }
 
 export function withRequestAuto(s: IAppSettings, g: ReqGroup, on: boolean): IAppSettings {
@@ -174,8 +194,10 @@ export function cleanRequest(x: unknown): IManagerRequest | undefined {
   const role = str(x.role);
   const byEmail = lower(str(x.byEmail));
   const state = str(x.state) as IManagerRequest['state'];
-  const group = (str(x.group) as ReqGroup) || groupOf(role);
-  if (!id || !role || !byEmail || STATES.indexOf(state) < 0 || !group || GROUPS.indexOf(group) < 0) return undefined;
+  // 묶음 칸이 이상하면 역할 키로 되살린다
+  const g0 = str(x.group) as ReqGroup;
+  const group = GROUPS.indexOf(g0) >= 0 ? g0 : groupOf(role);
+  if (!id || !role || !byEmail || STATES.indexOf(state) < 0 || !group) return undefined;
   return {
     id,
     role,
@@ -234,6 +256,8 @@ export function handoverHtml(o: { roleName: string; byName: string; added: strin
   ].join('');
 }
 
+export const CHANGED_MSG = '그사이 다른 관리자가 처리했거나 요청한 분이 거둔 요청입니다.';
+
 export class ManagerRequestStore {
   constructor(
     private graph: Graph,
@@ -260,17 +284,64 @@ export class ManagerRequestStore {
 
   /** 요청 모두(최근 것부터). 망가진 파일은 건너뛴다 */
   public async list(): Promise<IManagerRequest[]> {
+    return (await this.listFull()).items;
+  }
+
+  /**
+   * 요청 읽기. mine을 주면 파일 이름에 그 계정 앞부분이 든 것만 읽는다(선생님 화면: 요청이 쌓여도 내 것만 내려받게).
+   * failed = 읽지 못한 파일 수(내려받기 실패. 망가진 파일은 세지 않음)
+   */
+  public async listFull(mine?: string[]): Promise<{ items: IManagerRequest[]; failed: number }> {
     const root = await this.folder();
-    if (!root) return [];
-    const kids = (await this.graph.listChildren(this.loc.driveId, root.id)).filter((k) => /\.json$/i.test(k.name));
-    const read = await pool(kids, 6, (k) => this.readItem(k).catch(() => undefined));
-    return read
-      .filter((x): x is IManagerRequest => !!x)
+    if (!root) return { items: [], failed: 0 };
+    const marks = (mine || []).map((m) => `-${safeName(lower(m).split('@')[0] || 'x').slice(0, 20)}-`);
+    const kids = (await this.graph.listChildren(this.loc.driveId, root.id)).filter((k) => /\.json$/i.test(k.name) && (!marks.length || marks.some((m) => k.name.indexOf(m) >= 0)));
+    let failed = 0;
+    const read = await pool(kids, 6, (k) =>
+      this.readItem(k).catch(() => {
+        failed++;
+        return undefined;
+      })
+    );
+    const items = read
+      .filter((x): x is IManagerRequest => !!x && (!mine || mine.indexOf(lower(x.byEmail)) >= 0))
       .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+    return { items, failed };
   }
 
   public async save(r: IManagerRequest): Promise<void> {
     await writeJson(this.graph, this.loc, `${REQ_DIR}/${safeName(r.id)}.json`, r);
+  }
+
+  /** 읽은 파일과 eTag(조건부로 바꿔 쓸 때) */
+  public async readTagged(id: string): Promise<{ r: IManagerRequest; item: IDriveItem } | undefined> {
+    const root = await this.folder();
+    if (!root) return undefined;
+    const it = await this.graph.childAt(this.loc.driveId, root.id, `${safeName(id)}.json`);
+    if (!it) return undefined;
+    const r = await this.readItem(it);
+    return r ? { r, item: it } : undefined;
+  }
+
+  /**
+   * 읽은 뒤 아무도 바꾸지 않았을 때만 쓴다(If-Match). 그사이 바뀌었으면 changed 오류.
+   * eTag를 쓸 수 없는 곳(400)에서는 그냥 쓴다. 새 eTag를 돌려준다.
+   */
+  public async saveIf(r: IManagerRequest, item: IDriveItem): Promise<string | undefined> {
+    const buf = (() => {
+      const b = new TextEncoder().encode(JSON.stringify(r, undefined, 2));
+      return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
+    })();
+    if (item.eTag)
+      try {
+        const out = await this.graph.call<IDriveItem>('PUT', `/drives/${this.loc.driveId}/items/${item.id}/content`, buf, { 'If-Match': item.eTag });
+        return out && out.eTag;
+      } catch (e) {
+        if (isStatus(e, 412)) throw Object.assign(new Error(CHANGED_MSG), { changed: true });
+        if (!isStatus(e, 400)) throw e;
+      }
+    await this.save(r);
+    return undefined;
   }
 
   public async read(id: string): Promise<IManagerRequest | undefined> {
@@ -381,8 +452,10 @@ export async function sendRequest(d: IReqDeps, roleKey: string, note: string): P
   const role = roleOf(d.config, latest, roleKey);
   if (!role) throw new Error('그사이 관리자가 숨기거나 지운 담당 역할입니다. 새로 고쳐 주세요.');
   if (hasRoleAny(role, myMails(d))) throw new Error(`이미 ${role.name}입니다. 앱을 새로 고치면 보입니다.`);
-  const all = await d.store.list();
-  if (pendingOf(all, roleKey, email)) throw new Error('이미 요청을 보냈습니다. 관리자가 처리할 때까지 기다려 주세요.');
+  // 내 요청만 읽는다(요청 파일이 쌓여도 빠르게). 못 읽은 파일이 있으면 겹친 요청일 수 있어 보내지 않는다
+  const all = await d.store.listFull(myMails(d));
+  if (all.failed) throw new Error('지난 요청을 다 읽지 못해 보내지 않았습니다. 잠시 뒤 다시 해 주세요.');
+  if (pendingOf(all.items, roleKey, email)) throw new Error('이미 요청을 보냈습니다. 관리자가 처리할 때까지 기다려 주세요.');
   const auto = requestAutoOn(latest, role.group);
   const myName = (d.myName || '').trim() || email;
   const r: IManagerRequest = {
@@ -418,12 +491,18 @@ export async function sendRequest(d: IReqDeps, roleKey: string, note: string): P
 
 /** 요청한 분이 기다리는 요청 거두기 */
 export async function cancelRequest(d: IReqDeps, id: string): Promise<IManagerRequest> {
-  const cur = await d.store.read(id);
-  if (!cur) throw new Error('요청을 찾지 못했습니다. 새로 고쳐 주세요.');
+  const got = await d.store.readTagged(id);
+  if (!got) throw new Error('요청을 찾지 못했습니다. 새로 고쳐 주세요.');
+  const cur = got.r;
   if (myMails(d).indexOf(lower(cur.byEmail)) < 0) throw new Error('내가 보낸 요청만 거둘 수 있습니다.');
   if (cur.state !== 'wait') throw new Error('그사이 관리자가 처리한 요청입니다. 새로 고쳐 주세요.');
   const next: IManagerRequest = { ...cur, state: 'cancel', doneBy: (d.myName || '').trim() || cur.by, doneAt: new Date().toISOString() };
-  await d.store.save(next);
+  try {
+    await d.store.saveIf(next, got.item);
+  } catch (e) {
+    if ((e as { changed?: boolean }).changed) throw new Error('그사이 관리자가 처리한 요청입니다. 새로 고쳐 주세요.');
+    throw e;
+  }
   return next;
 }
 
@@ -434,7 +513,6 @@ export interface IDecideResult {
   chatFailed: boolean;
 }
 
-export const CHANGED_MSG = '그사이 다른 관리자가 처리했거나 요청한 분이 거둔 요청입니다.';
 export const NOT_ADMIN_MSG = '관리자만 담당자 요청을 허락·거절할 수 있습니다.';
 
 /** 관리자 허락·거절 */
@@ -442,8 +520,9 @@ export async function decideRequest(d: IReqDeps, id: string, ok: boolean, reason
   // 관리자인지는 지금 설정 파일로 본다(그사이 관리자에서 빠졌으면 처리하지 않는다)
   const latest = await latestSettings(d, '처리하지 않았습니다');
   if (!isAdmin(d.config, { me: d.data.me, settings: latest })) throw new Error(NOT_ADMIN_MSG);
-  const cur = await d.store.read(id);
-  if (!cur || cur.state !== 'wait') throw Object.assign(new Error(CHANGED_MSG), { changed: true });
+  const got = await d.store.readTagged(id);
+  const cur = got && got.r;
+  if (!got || !cur || cur.state !== 'wait') throw Object.assign(new Error(CHANGED_MSG), { changed: true });
   const role = roleOf(d.config, latest, cur.role);
   if (ok && !role) throw new Error('숨기거나 지운 담당 역할이라 허락할 수 없습니다. 거절해 주세요.');
   const done: IManagerRequest = {
@@ -453,8 +532,8 @@ export async function decideRequest(d: IReqDeps, id: string, ok: boolean, reason
     doneAt: new Date().toISOString(),
     reason: ok ? undefined : clip(reason, NOTE_MAX)
   };
-  // 결과를 먼저 적어 둔다(다른 관리자·요청한 분이 그사이 같은 요청을 처리하지 못하게). 담당자 넣기가 실패하면 되돌린다
-  await d.store.save(done);
+  // 결과를 먼저 적어 둔다(읽은 뒤 바뀌지 않았을 때만: 다른 관리자·요청한 분이 그사이 처리했으면 멈춤). 담당자 넣기가 실패하면 되돌린다
+  const tag = await d.store.saveIf(done, got.item);
   // 두 관리자가 거의 같이 눌렀으면 나중에 적힌 쪽만 처리한다(파일에 조건부 쓰기가 없어 다시 읽어 확인)
   const check = await d.store.read(id).catch(() => undefined);
   if (check && (check.state !== done.state || check.doneAt !== done.doneAt || check.doneBy !== done.doneBy)) throw Object.assign(new Error(CHANGED_MSG), { changed: true });
@@ -463,7 +542,8 @@ export async function decideRequest(d: IReqDeps, id: string, ok: boolean, reason
     try {
       settings = await addToRole(d, cur.role, role, { name: cur.by, email: cur.byEmail });
     } catch (e) {
-      await d.store.save(cur).catch(() => undefined);
+      // 내가 적은 결과가 그대로일 때만 '기다림'으로 되돌린다(그사이 거둔 요청을 되살리지 않게)
+      await d.store.saveIf(cur, { ...got.item, eTag: tag } as IDriveItem).catch(() => undefined);
       throw e;
     }
   }
@@ -490,4 +570,32 @@ export async function notifyHandover(d: IReqDeps, roleName: string, feature: str
     d.data.settings,
     handoverHtml({ roleName, byName: (d.myName || '').trim() || lower(d.myEmail), added: added.map(nm), removed: removed.map(nm), appName: d.appName, link: featureLink(d.appLink, feature) })
   );
+}
+
+/** 맡은 역할 그만두기(스스로 빼고 관리자에게 알림) */
+export async function quitRole(d: IReqDeps, roleKey: string): Promise<IAppSettings> {
+  const latest = await latestSettings(d, '바꾸지 않았습니다');
+  const role = roleOf(d.config, latest, roleKey) || roleOf(d.config, d.data.settings, roleKey);
+  if (!role) throw new Error('그사이 관리자가 숨기거나 지운 담당 역할입니다. 새로 고쳐 주세요.');
+  const mails = myMails(d);
+  const mine = roleOf(d.config, d.data.settings, roleKey) || role;
+  const left = mine.list.filter((p) => mails.indexOf(lower(p.email)) < 0);
+  const next = await saveSettingsAs(d.graph, d.data, mine.apply(d.data.settings, left), role.settingsKey, d.myName);
+  const after = roleOf(d.config, next, roleKey);
+  if (after && hasRoleAny(after, mails)) throw new Error('담당에서 빠지지 못했습니다. 새로 고친 뒤 다시 해 주세요.');
+  audit('managerRequest', '담당 그만둠', 1, role.name);
+  await notifyHandover(d, role.name, role.feature, [], [{ name: (d.myName || '').trim() || lower(d.myEmail), email: lower(d.myEmail) }]).catch(() => undefined);
+  return next;
+}
+
+/** 관리자가 담당자에서 빼기(바로 허락으로 잘못 들어온 분) */
+export async function removeFromRole(d: IReqDeps, roleKey: string, email: string): Promise<IAppSettings> {
+  const latest = await latestSettings(d, '바꾸지 않았습니다');
+  if (!isAdmin(d.config, { me: d.data.me, settings: latest })) throw new Error(NOT_ADMIN_MSG);
+  const role = roleOf(d.config, d.data.settings, roleKey) || roleOf(d.config, latest, roleKey);
+  if (!role) throw new Error('그사이 숨기거나 지운 담당 역할입니다.');
+  const m = lower(email);
+  const next = await saveSettingsAs(d.graph, d.data, role.apply(d.data.settings, role.list.filter((p) => lower(p.email) !== m)), role.settingsKey, d.myName);
+  audit('managerRequest', '담당자에서 뺌', 1, `${role.name} ${m}`);
+  return next;
 }

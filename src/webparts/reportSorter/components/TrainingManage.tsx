@@ -546,7 +546,7 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
                       )}
                       {canEdit && at && st !== 'redo' && (
                         <button type="button" className={styles.pillBtn} disabled={busy || !r.id} onClick={() => setReasonFor({ row: r, kind: 'redo' })} title={r.id ? undefined : '선생님 계정을 찾지 못해 채팅을 보낼 수 없습니다'}>
-                          ↩️ 다시 내라고 요청
+                          ↩️ 다시 제출 요청
                         </button>
                       )}
                       {canEdit && (st === 'ok' || st === 'redo') && (

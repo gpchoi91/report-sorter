@@ -775,7 +775,7 @@ export class TrainingStore {
     }
     const fresh = await this.reload(t);
     if (!fresh) throw goneError();
-    if (fresh.t.closed) throw new Error('담당자가 마감한 연수라 더는 낼 수 없습니다. 담당자에게 여쭤 주세요.');
+    if (fresh.t.closed) throw new Error('담당자가 마감한 연수라 더는 낼 수 없습니다. 담당자에게 문의해 주세요.');
     // 예전 기록을 읽지 못했는데 없는 것으로 치면, 붙이기에서 낸 파일이 기록에서 빠지고 바꿔 내기에서 옛 파일이 남는다
     const prev = await this.mySubmissionSafe(t, me.email);
     const folder = await this.ensureCertFolder(fresh.t);
@@ -812,7 +812,7 @@ export class TrainingStore {
             if (!isStatus(e, 409)) throw e;
           }
         }
-        if (!it) throw new Error('같은 이름 파일이 너무 많아 올리지 못했습니다. 담당자에게 여쭤 주세요.');
+        if (!it) throw new Error('같은 이름 파일이 너무 많아 올리지 못했습니다. 담당자에게 문의해 주세요.');
         out.push({ id: it.id, name: it.name, size: data.byteLength });
         i++;
         if (onStep) onStep(i, files.length);
@@ -823,7 +823,13 @@ export class TrainingStore {
       throw e;
     }
     const sub: ISubmission = { email: lower(me.email), name: me.name, files: out, at: new Date().toISOString() };
-    await writeJson(this.graph, this.loc, `${this.yearDir(t.year)}/${t.id}/${subFile(me.email)}`, sub);
+    try {
+      await writeJson(this.graph, this.loc, `${this.yearDir(t.year)}/${t.id}/${subFile(me.email)}`, sub);
+    } catch (e) {
+      // 기록을 못 남겼으면 새로 올린 파일도 지운다(기록 없는 파일이 폴더에 남지 않게)
+      for (const id of added) await this.deleteCert(id).catch(() => undefined);
+      throw e;
+    }
     // 이번에 쓰지 않은 예전 파일 지우기(같은 이름으로 바꿔 쓴 것은 그대로)
     if (mode === 'replace' && prev) {
       const ids = out.map((x) => x.id);
@@ -838,7 +844,7 @@ export class TrainingStore {
   public async withdraw(t: ITraining, email: string): Promise<ITrainState | undefined> {
     const fresh = await this.reload(t);
     if (!fresh) throw goneError();
-    if (fresh.t.closed) throw new Error('담당자가 마감한 연수라 취소할 수 없습니다. 담당자에게 여쭤 주세요.');
+    if (fresh.t.closed) throw new Error('담당자가 마감한 연수라 취소할 수 없습니다. 담당자에게 문의해 주세요.');
     const prev = await this.mySubmissionSafe(t, email);
     const left: ICertFile[] = [];
     if (prev)

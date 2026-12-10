@@ -79,6 +79,7 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
     setBusy(true);
     setErr(undefined);
     const notes: string[] = [];
+    let last: ITrainState | undefined;
     try {
       let s: ITrainState;
       if (!orig) {
@@ -106,6 +107,7 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
         };
         setStep({ text: 'SharePoint 폴더를 만들고 저장하는 중...' });
         s = await ctx.store.create(t);
+        last = s;
         setMade(s.t);
         ctx.update(s);
       } else {
@@ -124,6 +126,7 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
           updatedBy: ctx.myName,
           updatedAt: new Date().toISOString()
         }));
+        last = s;
         if (oldTitle !== s.t.title) {
           setStep({ text: '연수증 폴더·파일 이름 바꾸는 중...' });
           const f = await ctx.store.renameCerts(s.t, oldTitle);
@@ -153,7 +156,8 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
       const oldDays = (orig && orig.remindDates) || [];
       const want = remind ? days : [];
       const sameTarget = !!orig && orig.target === s.t.target && JSON.stringify((orig.people || []).map((x) => x.email).sort()) === JSON.stringify((s.t.people || []).map((x) => x.email).sort());
-      const redo = !orig || !sameTarget || orig.end !== s.t.end || JSON.stringify(oldDays) !== JSON.stringify(want) || orig.title !== s.t.title;
+      // 마감한 연수는 독촉을 다시 걸지 않는다
+      const redo = !s.t.closed && (!orig || !sameTarget || orig.end !== s.t.end || JSON.stringify(oldDays) !== JSON.stringify(want) || orig.title !== s.t.title);
       let reserved = 0;
       if (redo) {
         if (oldDays.some((d) => d >= ctx.today)) {
@@ -169,7 +173,7 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
           reserved = r.ok;
           if (r.failed) notes.push(`예약 독촉 ${r.failed}건을 걸지 못했습니다.`);
         }
-      } else reserved = want.length ? 1 : 0;
+      } else reserved = want.length && !s.t.closed ? 1 : 0;
       ctx.update(s);
       // 안내 채팅
       let sent = 0;
@@ -203,10 +207,13 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
       p.onSaved(s, text);
       p.onClose();
     } catch (e) {
+      if (last && orig) ctx.update(last);
       setErr(
         isGone(e)
           ? '그사이 다른 분이 이 연수를 지웠습니다.'
-          : made || (!p.orig && ctx.list.some((x) => x.t.byEmail === ctx.myEmail && x.t.title === title.trim()))
+          : last && orig
+            ? `저장은 됐지만 마무리하지 못했습니다: ${friendlyError(e)} 저장을 다시 누르면 이어서 합니다.`
+            : made || (!p.orig && ctx.list.some((x) => x.t.byEmail === ctx.myEmail && x.t.title === title.trim()))
             ? `연수는 등록했지만 마무리하지 못했습니다: ${friendlyError(e)} 저장을 다시 누르면 이어서 합니다.`
             : `저장하지 못했습니다: ${friendlyError(e)}`
       );
@@ -252,7 +259,20 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
               </button>
             ))}
           </div>
-          {orig && <div className={styles.muted}>부서는 등록한 뒤에 바꿀 수 없습니다(연수증 폴더가 부서 아래에 있어서).</div>}
+          {orig ? (
+            <div className={styles.muted}>부서는 등록한 뒤에 바꿀 수 없습니다(연수증 폴더가 부서 아래에 있어서).</div>
+          ) : (
+            deptId && (
+              <div className={styles.muted}>
+                번호는 자동으로 붙습니다(다음:{' '}
+                {nextNo(
+                  ctx.list.map((x) => x.t),
+                  deptId
+                )}
+                번).
+              </div>
+            )
+          )}
         </div>
         <TextField
           label="연수 제목 *"
@@ -266,10 +286,17 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
         <div>
           <div className={styles.trLabel}>구분 *</div>
           <div className={styles.trChoice} role="radiogroup" aria-label="필수 또는 선택">
-            <button type="button" role="radio" aria-checked={required} disabled={busy} className={`${styles.trChoiceBtn} ${required ? styles.trChoiceOn : ''}`} onClick={() => setRequired(true)}>
+            <button type="button" role="radio" aria-checked={required} disabled={busy} className={`${styles.trChoiceBtn} ${required ? styles.trChoiceOn : ''}`} onClick={() => {
+                setRequired(true);
+                if (!orig) setRemind(true);
+              }}>
               필수 연수
             </button>
-            <button type="button" role="radio" aria-checked={!required} disabled={busy} className={`${styles.trChoiceBtn} ${!required ? styles.trChoiceOn : ''}`} onClick={() => setRequired(false)}>
+            <button type="button" role="radio" aria-checked={!required} disabled={busy} className={`${styles.trChoiceBtn} ${!required ? styles.trChoiceOn : ''}`} onClick={() => {
+                setRequired(false);
+                // 선택 연수는 독촉을 기본으로 걸지 않는다(듣지 않아도 되는 연수)
+                if (!orig) setRemind(false);
+              }}>
               선택 연수
             </button>
           </div>
