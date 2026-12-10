@@ -7,12 +7,17 @@ import { loadJSZip } from './zip';
 import { IStepRecord, IYearStep, YEAR_GROUPS, YEAR_STEPS } from './yearChecklist';
 
 export interface IHandoverRole {
+  /** 설정 키(표 줄 열쇠) */
+  key: string;
   role: string;
   people: string[];
   changedBy?: string;
   changedAt?: string;
   /** 이번 준비 기간(지난해 11월 이후)에 바꿨나 */
   changedThisPrep: boolean;
+  /** 바꾸지 않고 '그대로 맡음'을 확인한 기록 */
+  confirmedBy?: string;
+  confirmedAt?: string;
 }
 
 export interface IHandoverInput {
@@ -29,16 +34,38 @@ export interface IHandoverInput {
   /** 그 항목의 화면이 지금 있나(없으면 '만드는 중' 안내를 넣는다) */
   ready: (s: IYearStep) => boolean;
   steps?: IYearStep[];
+  /** 기능을 쓸 때만 동의하는 권한(문서 4장) */
+  extraScopes?: { scope: string; why: string }[];
+  /** 테스트 주소에서 만든 문서(제목에 표시) */
+  test?: boolean;
 }
 
 export const DOCX_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
 /** XML에 넣을 수 없는 제어 문자를 빼고 특수 문자를 바꾼다 */
+/** 짝 없는 서로게이트(깨진 이모지 조각)를 뺀다 */
+function dropLoneSurrogates(s: string): string {
+  let out = '';
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const d = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+      if (d >= 0xdc00 && d <= 0xdfff) {
+        out += s[i] + s[i + 1];
+        i++;
+      }
+      continue;
+    }
+    if (c >= 0xdc00 && c <= 0xdfff) continue;
+    out += s[i];
+  }
+  return out;
+}
+
 export function xmlText(s: string): string {
-  return String(s === undefined || s === null ? '' : s)
+  return dropLoneSurrogates(String(s === undefined || s === null ? '' : s))
     // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g, '')
-    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '$1')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -51,6 +78,13 @@ function stamp(iso: string | Date | undefined): string {
   if (isNaN(d.getTime())) return '';
   const p = (n: number): string => (n < 10 ? '0' : '') + n;
   return `${d.getFullYear()}.${p(d.getMonth() + 1)}.${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** 역할 상태 글: 이번에 바꿈 / 그대로 맡음 확인 / 아직 */
+export function roleStatus(r: IHandoverRole): { ok: boolean; text: string } {
+  if (r.changedThisPrep) return { ok: true, text: '✔ 이번 준비 기간에 바꿈' };
+  if (r.confirmedAt) return { ok: true, text: `✔ 그대로 맡음 확인(${r.confirmedBy || ''} ${stamp(r.confirmedAt)})`.replace('( ', '(') };
+  return { ok: false, text: '⚠ 아직 확인 안 함' };
 }
 
 interface IRun {
@@ -120,7 +154,8 @@ export function orderedSteps(steps: IYearStep[] = YEAR_STEPS): IYearStep[] {
 export function buildHandoverXml(inp: IHandoverInput): string {
   const steps = orderedSteps(inp.steps || YEAR_STEPS);
   const body: string[] = [];
-  body.push(para([`${inp.appName} 관리자 인수인계 문서`], { style: 'Title' }));
+  body.push(para([`${inp.appName} 관리자 인수인계 문서${inp.test ? ' (테스트)' : ''}`], { style: 'Title' }));
+  if (inp.test) body.push(para([{ t: '테스트 주소에서 만든 문서입니다. 체크 기록은 테스트 설정 폴더의 것이라 운영과 다를 수 있습니다.', b: true, color: 'B00020' }]));
   body.push(para([{ t: `${inp.year}학년도 새 학년도 준비`, b: true }]));
   body.push(para([`만든 날: ${stamp(inp.madeAt)} · 만든 사람: ${inp.madeBy} · 앱 버전: ${inp.appVersion}`]));
   body.push(
@@ -139,8 +174,31 @@ export function buildHandoverXml(inp: IHandoverInput): string {
   });
   body.push(table([700, 4300, 1800, 2200], rows));
 
+  // 2. 담당자
+  body.push(h1('2. 담당자(문서를 받은 때 기준)'));
+  body.push(
+    para([
+      {
+        t: '새 학년도 업무 분장대로 바꾸거나, 그대로 맡는 역할은 체크리스트에서 ‘그대로 맡음’을 눌러 확인합니다. 새 담당자 칸은 인계할 때 손으로 적어도 됩니다. 위치: ⚙️ 관리 › 담당자·권한',
+        color: '595959'
+      }
+    ])
+  );
+  const rr: (IRun | string)[][][] = [[['역할'], ['지금 담당자'], ['마지막으로 바꾼 때 · 상태'], ['새 담당자']]];
+  for (const r of inp.roles) {
+    const st = roleStatus(r);
+    rr.push([
+      [r.role],
+      [r.people.length ? r.people.join(', ') : { t: '(없음)', color: 'B00020' }],
+      [r.changedAt ? `${stamp(r.changedAt)}${r.changedBy ? ` ${r.changedBy}` : ''}` : '바꾼 기록 없음', { t: `\n${st.text}`, color: st.ok ? '1B5E20' : 'B00020' }],
+      ['']
+    ]);
+  }
+  if (!inp.roles.length) rr.push([['(담당자 역할 없음)'], [''], [''], ['']]);
+  body.push(table([2600, 2200, 2600, 1600], rr));
+
   // 2. 자세히
-  body.push(h1('2. 순서대로 할 일'));
+  body.push(h1('3. 순서대로 할 일'));
   let lastGroup = '';
   steps.forEach((s, i) => {
     if (s.group !== lastGroup) {
@@ -163,22 +221,6 @@ export function buildHandoverXml(inp: IHandoverInput): string {
     if (r && r.note) body.push(label('메모', r.note));
   });
 
-  // 3. 담당자
-  body.push(h1('3. 지금 담당자'));
-  body.push(para([{ t: '새 학년도 업무 분장대로 바꿨는지 확인합니다. 그대로 맡는 역할이면 바꾸지 않아도 됩니다. 위치: ⚙️ 관리 › 담당자·권한', color: '595959' }]));
-  const rr: (IRun | string)[][][] = [[['역할'], ['담당자'], ['마지막으로 바꾼 때']]];
-  for (const r of inp.roles) {
-    rr.push([
-      [r.role],
-      [r.people.length ? r.people.join(', ') : { t: '(없음)', color: 'B00020' }],
-      [
-        r.changedAt ? `${stamp(r.changedAt)}${r.changedBy ? ` ${r.changedBy}` : ''}` : '기록 없음',
-        r.changedThisPrep ? { t: '\n이번 준비 기간에 바꿈', color: '1B5E20' } : { t: '\n이번 준비 기간에 안 바뀜', color: 'B00020' }
-      ]
-    ]);
-  }
-  body.push(table([3000, 3600, 2400], rr));
-
   // 4. 권한
   body.push(h1('4. 앱 권한(Entra)'));
   body.push(
@@ -188,10 +230,17 @@ export function buildHandoverXml(inp: IHandoverInput): string {
   );
   const sr: (IRun | string)[][][] = [[['권한'], ['쓰는 곳']]];
   for (const s of inp.scopes) sr.push([[s.scope], [s.why]]);
+  if (!inp.scopes.length) sr.push([['(없음)'], ['']]);
   body.push(table([3600, 5400], sr));
+  if (inp.extraScopes && inp.extraScopes.length) {
+    body.push(para([{ t: '기능을 처음 쓸 때 동의 창이 뜨는 권한', b: true }], { keepNext: true }));
+    const er: (IRun | string)[][][] = [[['권한'], ['쓰는 곳']]];
+    for (const s of inp.extraScopes) er.push([[s.scope], [s.why]]);
+    body.push(table([3600, 5400], er));
+  }
   const extra = steps.filter((s) => s.perms && s.id !== 'scopes');
   if (extra.length) {
-    body.push(para([{ t: '특정 작업 때만 필요한 권한·역할', b: true }], { keepNext: true }));
+    body.push(para([{ t: '작업별로 필요한 권한·역할', b: true }], { keepNext: true }));
     for (const s of extra) body.push(bullet([{ t: `${s.title}: `, b: true }, s.perms || '']));
   }
 
@@ -228,7 +277,7 @@ const STYLES =
   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
   '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
   `<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="${FONT}" w:hAnsi="${FONT}" w:eastAsia="${FONT}" w:cs="${FONT}"/><w:sz w:val="20"/><w:szCs w:val="20"/><w:lang w:val="ko-KR" w:eastAsia="ko-KR"/></w:rPr></w:rPrDefault>` +
-  '<w:pPrDefault><w:pPr><w:spacing w:after="80" w:line="300" w:lineRule="auto"/><w:wordWrap w:val="0"/></w:pPr></w:pPrDefault></w:docDefaults>' +
+  '<w:pPrDefault><w:pPr><w:wordWrap w:val="0"/><w:spacing w:after="80" w:line="300" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>' +
   '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>' +
   '<w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:after="160"/></w:pPr><w:rPr><w:b/><w:color w:val="4527A0"/><w:sz w:val="36"/><w:szCs w:val="36"/></w:rPr></w:style>' +
   '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="320" w:after="120"/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:color w:val="4527A0"/><w:sz w:val="28"/><w:szCs w:val="28"/></w:rPr></w:style>' +
