@@ -598,6 +598,16 @@ export class Graph {
     return this.uploadChunks(session.uploadUrl, data);
   }
 
+  /** 있는 파일의 내용만 바꾼다(주소·공유·버전 기록은 그대로, 4MB가 넘으면 나눠 올림) */
+  public async replaceContent(driveId: string, itemId: string, data: ArrayBuffer): Promise<IDriveItem> {
+    const p = `/drives/${driveId}/items/${itemId}`;
+    if (data.byteLength <= SIMPLE_UPLOAD_LIMIT) return this.call<IDriveItem>('PUT', `${p}/content`, data);
+    const session = await this.call<{ uploadUrl: string }>('POST', `${p}/createUploadSession`, {
+      item: { '@microsoft.graph.conflictBehavior': 'replace' }
+    });
+    return this.uploadChunks(session.uploadUrl, data);
+  }
+
   public async createFolderIn(driveId: string, parentId: string, name: string): Promise<IDriveItem> {
     return this.call<IDriveItem>('POST', `/drives/${driveId}/items/${parentId}/children`, {
       name,

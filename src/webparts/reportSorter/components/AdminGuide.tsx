@@ -101,9 +101,10 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
 
         <h4>3. 새 학년도에 할 일</h4>
         <ol>
-          <li>&apos;{config.homeroomSheet}&apos; 시트의 담임·이메일을 새 학년도로 고칩니다.</li>
-          <li>숨김 시트 &apos;{config.studentSheet}&apos;에 새 학생 명단을 넣습니다.</li>
-          <li>학기마다 &apos;{config.courseSheet}&apos;와 &apos;{config.enrollSheetPrefix}…)&apos; 시트를 새 학기 자료로 바꿉니다.</li>
+          <li>
+            <b>새 학년도 바꾸기</b> 탭에 새 담임 명단·학생 명단·수업 자료(이동반 편성, 나이스 학생편성현황)·시간표·동아리 명단 엑셀을 올리면, 검사와 미리 보기를 거쳐 위 시트들과 시간표 엑셀을 한 번에 바꿉니다. 바꾸기 전 파일은 같은 폴더의 &apos;보관&apos; 폴더에 남고 되돌릴 수 있습니다.
+          </li>
+          <li>손으로 고칠 때는 &apos;{config.homeroomSheet}&apos;·숨김 시트 &apos;{config.studentSheet}&apos;·&apos;{config.courseSheet}&apos;·&apos;{config.enrollSheetPrefix}…)&apos; 시트를 고칩니다.</li>
           <li>학년도 폴더와 반 폴더는 첫 보고서를 올릴 때 자동으로 생깁니다.</li>
         </ol>
 

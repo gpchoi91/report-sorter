@@ -1,0 +1,738 @@
+import { IHomeroom, IStudent } from './classify';
+import { buildTimetable } from './timetable';
+import { parseSchedule } from './schedule';
+
+/**
+ * 새 학년도 바꾸기(관리 › 새 학년도 바꾸기)의 순수 함수: 올린 엑셀 시트 알아보기, 읽기, 검사, 미리 보기, 바꿀 줄 만들기.
+ * 쓰기(보관본·교체·다시 확인·되돌리기)는 newYearApply.ts.
+ *
+ * 개인정보 원칙: 생년월일·학생 전화·보호자 전화는 교육정보부 명단 엑셀이나 앱 설정 파일에 넣지 않는다.
+ * 반별 '학생 상세' 파일(그 반 담임·관리자만 권한)에만 쓰고, 그 쓰기는 우리 반 기능이 권한을 거는 함수를 등록했을 때만 한다.
+ */
+
+export type NyKind = 'homeroom' | 'student' | 'course' | 'enroll' | 'club';
+export const NY_KINDS: NyKind[] = ['homeroom', 'student', 'course', 'enroll', 'club'];
+export const NY_LABEL: Record<NyKind | 'schedule', string> = {
+  homeroom: '담임 명단',
+  student: '학생 명단',
+  course: '수업(이동반 편성)',
+  enroll: '수업(학생편성현황)',
+  club: '동아리 명단',
+  schedule: '시간표'
+};
+
+export interface INySheet {
+  /** 올린 파일 이름 */
+  file: string;
+  /** 시트 이름 */
+  sheet: string;
+  rows: string[][];
+}
+
+export interface INyIssue {
+  level: 'error' | 'warn';
+  /** 어느 자료의 문제인지 */
+  kind: NyKind | 'schedule' | 'all';
+  text: string;
+  /** 엑셀 줄 번호(1부터) */
+  rows?: number[];
+}
+
+const norm = (s: string): string => String(s || '').replace(/[\s_·.()]/g, '').toLowerCase();
+const str = (v: unknown): string => (v === undefined || v === null ? '' : String(v).trim());
+const num = (v: string): number => {
+  const m = /\d+/.exec(str(v));
+  return m ? Number(m[0]) : NaN;
+};
+
+/** 열 이름 별칭(공백·점·괄호·밑줄은 무시하고 비교) */
+const ALIAS = {
+  id: ['학번'],
+  grade: ['학년'],
+  cls: ['반'],
+  num: ['번호', '번'],
+  name: ['이름', '성명', '학생명', '학생이름'],
+  email: ['계정', '이메일', '메일', 'email', 'e-mail', 'ms계정', '학생계정', '계정이메일', '학생이메일', 'm365계정', '아이디'],
+  birth: ['생년월일', '생일', '출생일'],
+  phone: ['학생전화', '학생전화번호', '학생연락처', '학생휴대폰', '휴대폰', '휴대전화', '전화번호', '연락처', '핸드폰'],
+  parentPhone: ['보호자전화', '보호자연락처', '보호자휴대폰', '보호자전화번호', '학부모전화', '학부모연락처', '부모연락처', '보호자'],
+  teacher: ['담임', '담임교사', '담임선생님', '담임성명', '담임이름'],
+  teacherEmail: ['담임이메일', '담임계정', '담임메일', '교사이메일'],
+  club: ['동아리', '동아리명', '동아리이름', '창체동아리', '동아리부서'],
+  clubTeacher: ['지도교사', '지도교사명', '담당교사', '동아리담당', '동아리교사', '지도선생님'],
+  clubTeacherEmail: ['지도교사이메일', '지도교사계정', '담당교사이메일']
+};
+type Field = keyof typeof ALIAS;
+
+/** 머리글 줄에서 그 별칭의 열 위치(없으면 -1). 정확히 같은 이름 먼저, 없으면 없음 */
+export function colOf(header: string[], field: Field): number {
+  const want = ALIAS[field].map(norm);
+  const h = header.map(norm);
+  for (const w of want) {
+    const i = h.indexOf(w);
+    if (i >= 0) return i;
+  }
+  return -1;
+}
+
+/** 앞 30줄에서 조건에 맞는 첫 머리글 줄(없으면 -1) */
+function headerRow(rows: string[][], ok: (h: string[]) => boolean): number {
+  for (let r = 0; r < Math.min(rows.length, 30); r++) if (ok(rows[r] || [])) return r;
+  return -1;
+}
+
+const has = (h: string[], f: Field): boolean => colOf(h, f) >= 0;
+const hasAll = (h: string[], names: string[]): boolean => names.every((n) => h.map(norm).indexOf(norm(n)) >= 0);
+
+const COURSE_TEACHER = ['교사', '담당 교사', '담당교사', '교사명'].map(norm);
+const isCourseHead = (h: string[]): boolean => hasAll(h, ['학년', '블록', '이동반', '개설강의실']) && h.map(norm).some((x) => COURSE_TEACHER.indexOf(x) >= 0);
+const isEnrollHead = (h: string[]): boolean => hasAll(h, ['반', '번호', '개설강의실']) && has(h, 'name') && !hasAll(h, ['블록', '이동반']);
+const isClubHead = (h: string[]): boolean => has(h, 'club') && has(h, 'name') && (has(h, 'id') || (has(h, 'grade') && has(h, 'cls') && has(h, 'num')));
+const isHomeroomHead = (h: string[]): boolean => has(h, 'grade') && has(h, 'cls') && has(h, 'teacher') && !has(h, 'name');
+const isStudentHead = (h: string[]): boolean =>
+  has(h, 'name') && (has(h, 'id') || (has(h, 'grade') && has(h, 'cls') && has(h, 'num'))) && !hasAll(h, ['개설강의실']) && !has(h, 'club');
+
+/** 시트가 어떤 자료인지 알아본다(모르면 undefined) */
+export function detectKind(rows: string[][]): NyKind | undefined {
+  const tests: [NyKind, (h: string[]) => boolean][] = [
+    ['course', isCourseHead],
+    ['enroll', isEnrollHead],
+    ['club', isClubHead],
+    ['homeroom', isHomeroomHead],
+    ['student', isStudentHead]
+  ];
+  for (const [k, t] of tests) if (headerRow(rows, t) >= 0) return k;
+  return undefined;
+}
+
+// ---------------- 읽기 ----------------
+
+export interface INyStudent extends IStudent {
+  /** 5자리 학번 */
+  id: string;
+  birth?: string;
+  phone?: string;
+  parentPhone?: string;
+  /** 엑셀 줄 번호(1부터) */
+  row: number;
+  /** 올린 시트의 머리글 이름(정리한 것) → 값. 명단 엑셀의 다른 열을 같은 이름으로 채우는 데 쓴다 */
+  raw: { [h: string]: string };
+}
+
+export interface INyHomeroom extends IHomeroom {
+  row: number;
+  /** 올린 파일의 모든 열(부담임·교실처럼 명단 엑셀에만 있는 열도 같은 이름이면 옮긴다) */
+  raw?: { [h: string]: string };
+}
+
+export interface INyClub {
+  id: string;
+  name: string;
+  club: string;
+  teacher: string;
+  teacherEmail: string;
+  row: number;
+}
+
+const pad2 = (n: number): string => (n < 10 ? `0${n}` : String(n));
+export const studentId = (g: number, c: number, n: number): string => `${g}${pad2(c)}${pad2(n)}`;
+
+/** 생년월일 → '2009.03.03.'(못 알아보면 적힌 그대로) */
+export function birthText(v: string): string {
+  const s = str(v);
+  if (!s) return '';
+  let m = /^(\d{4})\D+(\d{1,2})\D+(\d{1,2})/.exec(s);
+  if (m) return `${m[1]}.${pad2(Number(m[2]))}.${pad2(Number(m[3]))}.`;
+  m = /^(\d{4})(\d{2})(\d{2})$/.exec(s);
+  if (m) return `${m[1]}.${m[2]}.${m[3]}.`;
+  // 엑셀 날짜 일련번호(예: 40240 = 2010.03.03.)가 글자로 들어온 경우
+  if (/^\d{5}(\.0+)?$/.test(s) && Number(s) >= 25000 && Number(s) <= 60000) {
+    const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(Number(s)) * 86400000);
+    return `${d.getUTCFullYear()}.${pad2(d.getUTCMonth() + 1)}.${pad2(d.getUTCDate())}.`;
+  }
+  m = /^(\d{2})(\d{2})(\d{2})$/.exec(s);
+  if (m) {
+    const yy = Number(m[1]);
+    return `${yy > 50 ? 1900 + yy : 2000 + yy}.${m[2]}.${m[3]}.`;
+  }
+  return s;
+}
+
+/** 전화번호 → 글자(앞 0이 엑셀 숫자로 사라진 010… 은 되살림) */
+export function phoneText(v: string): string {
+  const s = str(v);
+  if (!s) return '';
+  // 숫자만 적힌 휴대전화(앞 0이 빠졌을 수 있음)는 010-1234-5678 꼴로
+  let d = s.replace(/[\s-]/g, '');
+  if (/^1\d{8,9}$/.test(d)) d = `0${d}`;
+  if (/^01\d{9}$/.test(d)) return `${d.slice(0, 3)}-${d.slice(3, 7)}-${d.slice(7)}`;
+  if (/^01\d{8}$/.test(d)) return `${d.slice(0, 3)}-${d.slice(3, 6)}-${d.slice(6)}`;
+  return s;
+}
+
+const rawOf = (header: string[], row: string[]): { [h: string]: string } => {
+  const o: { [h: string]: string } = {};
+  header.forEach((h, i) => {
+    const k = norm(h);
+    if (k && o[k] === undefined) o[k] = str(row[i]);
+  });
+  return o;
+};
+
+/** 학생 명단 시트 읽기. 빈 줄은 건너뛰고, 학번·이름 중 하나만 있는 줄은 문제로 알린다 */
+export function readStudents(rows: string[][]): { list: INyStudent[]; issues: INyIssue[] } {
+  const h = headerRow(rows, isStudentHead);
+  const issues: INyIssue[] = [];
+  if (h < 0) return { list: [], issues: [{ level: 'error', kind: 'student', text: "학생 명단에서 '학번(또는 학년·반·번호)·이름' 머리글을 찾지 못했습니다." }] };
+  const H = rows[h];
+  const c = {
+    id: colOf(H, 'id'),
+    grade: colOf(H, 'grade'),
+    cls: colOf(H, 'cls'),
+    num: colOf(H, 'num'),
+    name: colOf(H, 'name'),
+    email: colOf(H, 'email'),
+    birth: colOf(H, 'birth'),
+    phone: colOf(H, 'phone'),
+    parentPhone: colOf(H, 'parentPhone')
+  };
+  // 나이스 명단은 '학적상태'·'비고' 열에 전출·휴학을 적기도 한다
+  // 학적상태 계열 열은 낱말이 들어 있으면, '비고'는 전출·자퇴 등으로 시작할 때만 본다('체육 면제', '작년에 전학 옴'은 아님)
+  const statusCols = H.map((v, i) => (/^(학적|학적상태|재적|재적상태|상태|학적변동)$/.test(str(v).replace(/\s/g, '')) ? i : -1)).filter((i) => i >= 0);
+  const noteCols = H.map((v, i) => (/^(비고|메모)$/.test(str(v).replace(/\s/g, '')) ? i : -1)).filter((i) => i >= 0);
+  // '보호자' 한 낱말 열이 보호자 이름일 수도 있어, 전화번호처럼 보일 때만 전화로 본다
+  const list: INyStudent[] = [];
+  const bad: number[] = [];
+  const range: number[] = [];
+  const moved: number[] = [];
+  for (let r = h + 1; r < rows.length; r++) {
+    const row = rows[r] || [];
+    const at = (i: number): string => (i >= 0 ? str(row[i]) : '');
+    const name = at(c.name);
+    const idText = at(c.id).replace(/\s/g, '');
+    let g = c.grade >= 0 ? num(at(c.grade)) : NaN;
+    let cl = c.cls >= 0 ? num(at(c.cls)) : NaN;
+    let n = c.num >= 0 ? num(at(c.num)) : NaN;
+    const m = /^(\d)(\d{2})(\d{2})$/.exec(idText);
+    if (m && (isNaN(g) || isNaN(cl) || isNaN(n))) {
+      g = Number(m[1]);
+      cl = Number(m[2]);
+      n = Number(m[3]);
+    }
+    const anyId = !!idText || !isNaN(g) || !isNaN(cl) || !isNaN(n);
+    if (!name && !anyId) continue;
+    if (!name || isNaN(g) || isNaN(cl) || isNaN(n)) {
+      bad.push(r + 1);
+      continue;
+    }
+    if (!(g >= 1 && g <= 3) || !(cl >= 1 && cl <= 20) || !(n >= 1 && n <= 99)) {
+      range.push(r + 1);
+      continue;
+    }
+    const id = studentId(g, cl, n);
+    if (m && idText !== id) bad.push(r + 1);
+    if (/\((전출|전학|자퇴|휴학|퇴학|유예|면제)\)|전출$|자퇴$/.test(name) || statusCols.some((i) => /전출|자퇴|휴학|퇴학|유예|제적/.test(at(i))) || noteCols.some((i) => /^(전출|자퇴|휴학|퇴학|제적)/.test(at(i)))) moved.push(r + 1);
+    const pp = at(c.parentPhone);
+    list.push({
+      grade: g,
+      cls: cl,
+      num: n,
+      name,
+      id,
+      email: at(c.email) || undefined,
+      birth: birthText(at(c.birth)) || undefined,
+      phone: phoneText(at(c.phone)) || undefined,
+      parentPhone: /\d{3,}/.test(pp) ? phoneText(pp) : undefined,
+      row: r + 1,
+      raw: rawOf(H, row)
+    });
+  }
+  if (bad.length) issues.push({ level: 'error', kind: 'student', text: `학번(또는 학년·반·번호)이나 이름이 비었거나, 학번과 학년·반·번호가 서로 다른 줄이 ${bad.length}개 있습니다.`, rows: bad });
+  if (range.length) issues.push({ level: 'error', kind: 'student', text: `학년(1~3)·반(1~20)·번호(1~99) 범위를 벗어난 줄이 ${range.length}개 있습니다.`, rows: range });
+  if (moved.length) issues.push({ level: 'warn', kind: 'student', text: `전출·자퇴·휴학 등으로 적힌 학생이 ${moved.length}명 있습니다(이름 또는 학적상태·비고 열). 지금 다니는 학생만 남겨 주세요.`, rows: moved });
+  return { list, issues };
+}
+
+/** 담임 명단 시트 읽기 */
+export function readHomerooms(rows: string[][]): { list: INyHomeroom[]; issues: INyIssue[] } {
+  const h = headerRow(rows, isHomeroomHead);
+  if (h < 0) return { list: [], issues: [{ level: 'error', kind: 'homeroom', text: "담임 명단에서 '학년·반·담임' 머리글을 찾지 못했습니다." }] };
+  const H = rows[h];
+  const gi = colOf(H, 'grade');
+  const ci = colOf(H, 'cls');
+  const ti = colOf(H, 'teacher');
+  let ei = colOf(H, 'teacherEmail');
+  if (ei < 0) ei = colOf(H, 'email');
+  const list: INyHomeroom[] = [];
+  const bad: number[] = [];
+  const skipped: number[] = [];
+  for (let r = h + 1; r < rows.length; r++) {
+    const row = rows[r] || [];
+    const g = num(str(row[gi]));
+    const c = num(str(row[ci]));
+    const t = str(row[ti]);
+    if (isNaN(g) && isNaN(c) && !t) continue;
+    // 합계·소계 줄, 담임이 비었거나 '미정'인 반은 건너뛰고 알린다(그 반은 담임 알림이 가지 않음)
+    if (row.some((v) => /^(합계|소계|계|총계)$/.test(str(v)))) continue;
+    if (!(g >= 1 && g <= 3) || !(c >= 1 && c <= 20)) {
+      bad.push(r + 1);
+      continue;
+    }
+    if (!t || /^(미정|없음|공석|-|—)$/.test(t)) {
+      skipped.push(r + 1);
+      continue;
+    }
+    const e = ei >= 0 ? str(row[ei]) : '';
+    list.push({ grade: g, cls: c, teacherName: t, teacherEmail: e.indexOf('@') > 0 ? e : undefined, row: r + 1, raw: rawOf(H, row) });
+  }
+  const issues: INyIssue[] = [];
+  if (bad.length) issues.push({ level: 'error', kind: 'homeroom', text: `학년(1~3)·반(1~20)을 알아볼 수 없는 줄이 ${bad.length}개 있습니다.`, rows: bad });
+  if (skipped.length) issues.push({ level: 'warn', kind: 'homeroom', text: `담임이 비었거나 '미정'인 반 ${skipped.length}개는 담임 명단에서 뺍니다(담임이 정해지면 다시 올려 주세요. 그동안 그 반은 담임 알림이 가지 않음).`, rows: skipped });
+  return { list, issues };
+}
+
+/** 동아리 명단 시트 읽기(학번·이름·동아리명·지도 교사·지도 교사 이메일) */
+export function readClubs(rows: string[][]): { list: INyClub[]; issues: INyIssue[] } {
+  const h = headerRow(rows, isClubHead);
+  if (h < 0) return { list: [], issues: [{ level: 'error', kind: 'club', text: "동아리 명단에서 '학번·이름·동아리' 머리글을 찾지 못했습니다." }] };
+  const H = rows[h];
+  const c = {
+    id: colOf(H, 'id'),
+    grade: colOf(H, 'grade'),
+    cls: colOf(H, 'cls'),
+    num: colOf(H, 'num'),
+    name: colOf(H, 'name'),
+    club: colOf(H, 'club'),
+    teacher: colOf(H, 'clubTeacher'),
+    email: colOf(H, 'clubTeacherEmail')
+  };
+  const list: INyClub[] = [];
+  const bad: number[] = [];
+  for (let r = h + 1; r < rows.length; r++) {
+    const row = rows[r] || [];
+    const at = (i: number): string => (i >= 0 ? str(row[i]) : '');
+    let id = at(c.id).replace(/\s/g, '');
+    if (!/^\d{5}$/.test(id)) {
+      const g = num(at(c.grade));
+      const cl = num(at(c.cls));
+      const n = num(at(c.num));
+      id = !isNaN(g) && !isNaN(cl) && !isNaN(n) ? studentId(g, cl, n) : '';
+    }
+    const name = at(c.name);
+    const club = at(c.club);
+    if (!id && !name && !club) continue;
+    if (!id || !name || !club) {
+      bad.push(r + 1);
+      continue;
+    }
+    list.push({ id, name, club, teacher: at(c.teacher), teacherEmail: at(c.email), row: r + 1 });
+  }
+  const issues: INyIssue[] = [];
+  if (bad.length) issues.push({ level: 'error', kind: 'club', text: `학번·이름·동아리명 가운데 빈 칸이 있는 줄이 ${bad.length}개 있습니다.`, rows: bad });
+  return { list, issues };
+}
+
+// ---------------- 검사 ----------------
+
+const lower = (s?: string): string => (s || '').trim().toLowerCase();
+const short = (rows: number[], max: number = 8): string => (rows.length > max ? `${rows.slice(0, max).join(', ')} 외 ${rows.length - max}줄` : rows.join(', '));
+export const rowsText = short;
+
+/** 같은 값끼리 묶어 둘 이상인 묶음만 */
+function dupGroups<T>(list: T[], key: (x: T) => string): T[][] {
+  const by: { [k: string]: T[] } = {};
+  list.forEach((x) => {
+    const k = key(x);
+    if (!k) return;
+    (by[k] = by[k] || []).push(x);
+  });
+  return Object.keys(by)
+    .map((k) => by[k])
+    .filter((g) => g.length > 1);
+}
+
+export function checkStudents(list: INyStudent[]): INyIssue[] {
+  const out: INyIssue[] = [];
+  const ids = dupGroups(list, (s) => s.id);
+  if (ids.length)
+    out.push({
+      level: 'error',
+      kind: 'student',
+      text: `같은 학번(같은 반·같은 번호)이 두 번 이상 나옵니다: ${ids.slice(0, 5).map((g) => `${g[0].id}(${g.map((s) => s.name).join('·')})`).join(', ')}${ids.length > 5 ? ` 외 ${ids.length - 5}개` : ''}`,
+      rows: ([] as number[]).concat(...ids.map((g) => g.map((s) => s.row)))
+    });
+  const mails = dupGroups(list, (s) => lower(s.email));
+  if (mails.length)
+    out.push({
+      level: 'error',
+      kind: 'student',
+      text: `같은 계정 메일을 두 학생이 함께 씁니다: ${mails.slice(0, 5).map((g) => `${g[0].email}(${g.map((s) => s.id).join('·')})`).join(', ')}${mails.length > 5 ? ` 외 ${mails.length - 5}개` : ''}`,
+      rows: ([] as number[]).concat(...mails.map((g) => g.map((s) => s.row)))
+    });
+  const badMail = list.filter((s) => s.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s.email));
+  if (badMail.length) out.push({ level: 'error', kind: 'student', text: `계정 메일 모양이 아닌 칸이 ${badMail.length}개 있습니다.`, rows: badMail.map((s) => s.row) });
+  const noMail = list.filter((s) => !s.email);
+  if (noMail.length) out.push({ level: 'warn', kind: 'student', text: `계정 메일이 없는 학생이 ${noMail.length}명 있습니다. 보고서 분류는 되지만 학생 계정 연결은 빠집니다.`, rows: noMail.map((s) => s.row) });
+  // 같은 이름 + 같은 생년월일인데 학번이 다르면 같은 학생이 두 번 들어갔을 수 있다
+  const twins = dupGroups(list, (s) => (s.birth ? `${s.name.replace(/\s/g, '')}|${s.birth}` : ''));
+  if (twins.length)
+    out.push({
+      level: 'warn',
+      kind: 'student',
+      text: `이름과 생년월일이 같은 학생이 다른 학번으로 두 번 이상 있습니다(같은 학생이 두 번 들어갔는지 확인): ${twins.slice(0, 5).map((g) => `${g[0].name}(${g.map((s) => s.id).join('·')})`).join(', ')}`,
+      rows: ([] as number[]).concat(...twins.map((g) => g.map((s) => s.row)))
+    });
+  return out;
+}
+
+export function checkHomerooms(list: INyHomeroom[], students?: INyStudent[]): INyIssue[] {
+  const out: INyIssue[] = [];
+  const cls = dupGroups(list, (h) => `${h.grade}-${h.cls}`);
+  if (cls.length)
+    out.push({
+      level: 'error',
+      kind: 'homeroom',
+      text: `한 반에 담임 줄이 두 개 이상입니다: ${cls.map((g) => `${g[0].grade}-${g[0].cls}(${g.map((h) => h.teacherName).join('·')})`).join(', ')}`,
+      rows: ([] as number[]).concat(...cls.map((g) => g.map((h) => h.row)))
+    });
+  const two = dupGroups(list, (h) => lower(h.teacherEmail) || `name:${h.teacherName.replace(/\s/g, '')}`);
+  if (two.length)
+    out.push({
+      level: 'warn',
+      kind: 'homeroom',
+      text: `두 반 이상을 맡은 선생님이 있습니다(맞으면 그대로 두세요): ${two.map((g) => `${g[0].teacherName}(${g.map((h) => `${h.grade}-${h.cls}`).join('·')})`).join(', ')}`
+    });
+  const noMail = list.filter((h) => !h.teacherEmail);
+  if (noMail.length)
+    out.push({
+      level: 'warn',
+      kind: 'homeroom',
+      text: `담임 이메일이 빈 반이 ${noMail.length}개 있습니다(${noMail.map((h) => `${h.grade}-${h.cls}`).join(', ')}). 이름이 같은 선생님이 있으면 담임 알림이 가지 않고 담임 화면도 열리지 않으니 이메일을 적어 주세요.`,
+      rows: noMail.map((h) => h.row)
+    });
+  if (students && students.length) {
+    const hasHr = (g: number, c: number): boolean => list.some((h) => h.grade === g && h.cls === c);
+    const missing: string[] = [];
+    students.forEach((s) => {
+      const k = `${s.grade}-${s.cls}`;
+      if (!hasHr(s.grade, s.cls) && missing.indexOf(k) < 0) missing.push(k);
+    });
+    if (missing.length) out.push({ level: 'warn', kind: 'homeroom', text: `학생은 있는데 담임 명단에 없는 반: ${missing.join(', ')}. 이 반 보고서는 담임 알림이 가지 않습니다.` });
+    const empty = list.filter((h) => !students.some((s) => s.grade === h.grade && s.cls === h.cls));
+    if (empty.length) out.push({ level: 'warn', kind: 'homeroom', text: `담임은 있는데 학생이 없는 반: ${empty.map((h) => `${h.grade}-${h.cls}`).join(', ')}` });
+  }
+  return out;
+}
+
+export function checkClubs(list: INyClub[], students?: INyStudent[]): INyIssue[] {
+  const out: INyIssue[] = [];
+  const two = dupGroups(list, (c) => c.id);
+  if (two.length) out.push({ level: 'warn', kind: 'club', text: `두 동아리 이상에 들어간 학생이 ${two.length}명 있습니다(맞으면 그대로 두세요).`, rows: ([] as number[]).concat(...two.map((g) => g.map((c) => c.row))) });
+  if (students && students.length) {
+    const ids: { [k: string]: string } = {};
+    students.forEach((s) => (ids[s.id] = s.name.replace(/\s/g, '')));
+    const unknown = list.filter((c) => ids[c.id] === undefined);
+    if (unknown.length) out.push({ level: 'warn', kind: 'club', text: `학생 명단에 없는 학번이 ${unknown.length}줄 있습니다.`, rows: unknown.map((c) => c.row) });
+    const other = list.filter((c) => ids[c.id] !== undefined && ids[c.id] !== c.name.replace(/\s/g, ''));
+    if (other.length) out.push({ level: 'error', kind: 'club', text: `학번은 있는데 이름이 학생 명단과 다른 줄이 ${other.length}개 있습니다(학번을 확인해 주세요).`, rows: other.map((c) => c.row) });
+  }
+  const noTeacher = list.filter((c) => !c.teacher);
+  if (noTeacher.length) out.push({ level: 'warn', kind: 'club', text: `지도 교사가 빈 줄이 ${noTeacher.length}개 있습니다.`, rows: noTeacher.map((c) => c.row) });
+  return out;
+}
+
+/** 수업 자료 두 시트를 앱과 같은 방법으로 읽어 본다(실패하면 문제 하나) */
+export function checkCourses(
+  courseRows: string[][] | undefined,
+  enrollRows: string[][] | undefined,
+  students: IStudent[]
+): { issues: INyIssue[]; courses?: number; studentsInTt?: number; unknownStudents?: number } {
+  if (!courseRows && !enrollRows) return { issues: [] };
+  if (!courseRows || !enrollRows)
+    return {
+      issues: [
+        {
+          level: 'error',
+          kind: courseRows ? 'enroll' : 'course',
+          text: `수업 자료는 '이동반 편성'과 '학생편성현황(나이스)' 두 가지를 함께 올려야 합니다. ${courseRows ? "'학생편성현황'" : "'이동반 편성'"} 시트를 찾지 못했습니다.`
+        }
+      ]
+    };
+  try {
+    const tt = buildTimetable(courseRows, enrollRows, students);
+    const issues: INyIssue[] = [];
+    if (!tt.courses.length) issues.push({ level: 'error', kind: 'course', text: '이동반 편성에서 수업을 하나도 읽지 못했습니다.' });
+    if (tt.unmatchedRows) issues.push({ level: 'warn', kind: 'enroll', text: `학생편성현황에 이동반 편성에 없는 수업 줄이 ${tt.unmatchedRows}개 있습니다(강의실·과목 이름을 확인).` });
+    const ids: { [k: string]: true } = {};
+    students.forEach((s) => (ids[studentId(s.grade, s.cls, s.num)] = true));
+    const unknown = students.length ? tt.students.filter((s) => !ids[studentId(s.grade, s.cls, s.num)]).length : 0;
+    if (unknown) issues.push({ level: 'warn', kind: 'enroll', text: `학생편성현황에 학생 명단에 없는 학생이 ${unknown}명 있습니다.` });
+    for (const w of tt.warnings || []) issues.push({ level: 'warn', kind: 'course', text: w });
+    return { issues, courses: tt.courses.length, studentsInTt: tt.students.length, unknownStudents: unknown };
+  } catch (e) {
+    return { issues: [{ level: 'error', kind: 'course', text: `수업 자료를 앱이 읽지 못했습니다: ${(e as Error).message}` }] };
+  }
+}
+
+/** 시간표 파일 검사 */
+export function checkSchedule(sheets: { name: string; rows: string[][] }[] | undefined): { issues: INyIssue[]; teachers?: number; classes?: number } {
+  if (!sheets) return { issues: [] };
+  try {
+    const s = parseSchedule(sheets);
+    if (!s.teacher && !s.cls) return { issues: [{ level: 'error', kind: 'schedule', text: "시간표 파일에서 첫 칸이 '교사'·'학급'인 시간표 표를 찾지 못했습니다." }] };
+    const issues: INyIssue[] = [];
+    if (!s.teacher) issues.push({ level: 'warn', kind: 'schedule', text: '교사 시간표 표가 없습니다(빈 선생님 찾기·수업 변경 안내가 안 됩니다).' });
+    if (!s.cls) issues.push({ level: 'warn', kind: 'schedule', text: '학급 시간표 표가 없습니다.' });
+    return { issues, teachers: s.teacher ? s.teacher.rows.length : 0, classes: s.cls ? s.cls.rows.length : 0 };
+  } catch (e) {
+    return { issues: [{ level: 'error', kind: 'schedule', text: `시간표 파일을 읽지 못했습니다: ${(e as Error).message}` }] };
+  }
+}
+
+// ---------------- 미리 보기(지금 → 새 학년도) ----------------
+
+export interface INyDiff {
+  homerooms: { grade: number; cls: number; before?: string; after?: string }[];
+  /** 학년별 반 수·학생 수 */
+  counts: { grade: number; classesBefore: number; classesAfter: number; studentsBefore: number; studentsAfter: number }[];
+  /** 계정 메일로 이어지는 학생(진급 등) */
+  kept: number;
+  /** 새로 들어온 학생(계정 메일이 지금 명단에 없음) */
+  added: number;
+  /** 빠지는 학생(지금 명단에만 있음, 졸업·전출) */
+  removed: number;
+  /** 메일이 없어 비교하지 못한 학생 */
+  unknown: number;
+}
+
+export function diffRoster(curHr: IHomeroom[], curSt: IStudent[], newHr?: IHomeroom[], newSt?: IStudent[]): INyDiff {
+  const homerooms: INyDiff['homerooms'] = [];
+  if (newHr) {
+    const keys: string[] = [];
+    curHr.concat(newHr).forEach((h) => {
+      const k = `${h.grade}-${h.cls}`;
+      if (keys.indexOf(k) < 0) keys.push(k);
+    });
+    keys
+      .map((k) => k.split('-').map(Number))
+      .sort((a, b) => a[0] - b[0] || a[1] - b[1])
+      .forEach(([g, c]) => {
+        const b = curHr.find((h) => h.grade === g && h.cls === c);
+        const a = newHr.find((h) => h.grade === g && h.cls === c);
+        homerooms.push({ grade: g, cls: c, before: b && b.teacherName, after: a && a.teacherName });
+      });
+  }
+  const counts: INyDiff['counts'] = [];
+  for (let g = 1; g <= 3; g++) {
+    const hb = curHr.filter((h) => h.grade === g).length;
+    const ha = newHr ? newHr.filter((h) => h.grade === g).length : hb;
+    const sb = curSt.filter((s) => s.grade === g).length;
+    const sa = newSt ? newSt.filter((s) => s.grade === g).length : sb;
+    if (hb || ha || sb || sa) counts.push({ grade: g, classesBefore: hb, classesAfter: ha, studentsBefore: sb, studentsAfter: sa });
+  }
+  let kept = 0;
+  let added = 0;
+  let removed = 0;
+  let unknown = 0;
+  if (newSt) {
+    const cur: { [m: string]: true } = {};
+    curSt.forEach((s) => {
+      if (s.email) cur[lower(s.email)] = true;
+    });
+    const nxt: { [m: string]: true } = {};
+    newSt.forEach((s) => {
+      if (!s.email) {
+        unknown++;
+        return;
+      }
+      nxt[lower(s.email)] = true;
+      if (cur[lower(s.email)]) kept++;
+      else added++;
+    });
+    curSt.forEach((s) => {
+      if (s.email && !nxt[lower(s.email)]) removed++;
+    });
+  }
+  return { homerooms, counts, kept, added, removed, unknown };
+}
+
+// ---------------- 명단 엑셀 시트에 쓸 줄 ----------------
+
+/** 교육정보부 명단 엑셀에는 쓰지 않는 개인정보 열 */
+const PII_FIELDS: Field[] = ['birth', 'phone', 'parentPhone'];
+/** 이름에 이 낱말이 들어간 열은 모두 개인정보로 본다(보호자 휴대전화·주소·주민등록번호·생년월일(6자리) 등) */
+const PII_WORDS = ['전화', '연락처', '휴대', '핸드폰', '폰번호', '생년', '생일', '출생', '주민', '주소', '비상연락'];
+export function isPiiHeader(h: string): boolean {
+  const n = norm(h);
+  if (!n) return false;
+  return PII_FIELDS.some((f) => ALIAS[f].map(norm).indexOf(n) >= 0) || PII_WORDS.some((w) => n.indexOf(w) >= 0);
+}
+
+export interface INyRows {
+  /** 명단 엑셀 시트의 머리글 순서대로 채운 줄 */
+  rows: string[][];
+  /** 채울 값이 없어 비워지는 열(머리글 이름) */
+  blank: string[];
+  /** 개인정보라 일부러 비우는 열 */
+  pii: string[];
+}
+
+/**
+ * 명단 엑셀 시트(target 머리글)에 쓸 줄을 만든다. 아는 열(학년·반·번호·이름·계정·담임 등)은 읽은 값으로,
+ * 나머지 열은 올린 시트의 같은 이름 열 값으로 채운다. 같은 이름 열이 없으면 비운다(blank).
+ */
+export function rowsForSheet(target: string[], records: INyRecord[]): INyRows {
+  const blank: string[] = [];
+  const pii: string[] = [];
+  const cols = target.map((h) => {
+    const n = norm(h);
+    const field = n ? (Object.keys(ALIAS) as Field[]).find((f) => ALIAS[f].map(norm).indexOf(n) >= 0) : undefined;
+    return { n, field, pii: !!n && isPiiHeader(h), used: false };
+  });
+  const rows = records.map((r) =>
+    cols.map((c) => {
+      if (!c.n || c.pii) return '';
+      const k = c.field ? r.known[c.field] : undefined;
+      if (k !== undefined && k !== '') {
+        c.used = true;
+        return String(k);
+      }
+      const v = r.raw[c.n];
+      if (v !== undefined) {
+        c.used = true;
+        return v;
+      }
+      return '';
+    })
+  );
+  cols.forEach((c, i) => {
+    if (c.pii) pii.push(target[i]);
+    else if (c.n && !c.used && records.length) blank.push(target[i]);
+  });
+  return { rows, blank, pii };
+}
+
+export interface INyRecord {
+  known: { [f: string]: string | number | undefined };
+  raw: { [h: string]: string };
+}
+
+export function studentRecords(list: INyStudent[]): INyRecord[] {
+  return list
+    .slice()
+    .sort((a, b) => a.grade - b.grade || a.cls - b.cls || a.num - b.num)
+    .map((s) => ({ known: { id: s.id, grade: s.grade, cls: s.cls, num: s.num, name: s.name, email: s.email || '' }, raw: s.raw }));
+}
+
+export function homeroomRecords(list: INyHomeroom[]): INyRecord[] {
+  return list
+    .slice()
+    .sort((a, b) => a.grade - b.grade || a.cls - b.cls)
+    .map((h) => ({ known: { grade: h.grade, cls: h.cls, teacher: h.teacherName, teacherEmail: h.teacherEmail || '', email: h.teacherEmail || '' }, raw: h.raw || {} }));
+}
+
+/** 수업 시트(이동반 편성·학생편성현황)는 같은 이름 열끼리 그대로 옮긴다 */
+export function sheetRecords(rows: string[][], isHead: 'course' | 'enroll'): INyRecord[] {
+  const h = headerRow(rows, isHead === 'course' ? isCourseHead : isEnrollHead);
+  if (h < 0) return [];
+  const H = rows[h];
+  const out: INyRecord[] = [];
+  for (let r = h + 1; r < rows.length; r++) {
+    const row = rows[r] || [];
+    if (!row.some((v) => str(v))) continue;
+    out.push({ known: {}, raw: rawOf(H, row) });
+  }
+  return out;
+}
+
+/** 명단 엑셀 시트의 머리글 줄 찾기(앱이 읽는 방법과 같게) */
+export function targetHeader(rows: string[][], kind: 'homeroom' | 'student' | 'course' | 'enroll'): number {
+  const t = { homeroom: (h: string[]) => hasAll(h, ['학년', '반']) && has(h, 'teacher'), student: (h: string[]) => hasAll(h, ['학년', '반', '번호']) && has(h, 'name'), course: isCourseHead, enroll: isEnrollHead }[kind];
+  return headerRow(rows, t);
+}
+
+/** 수업(학생편성현황)에서 학년도·학기 표시(시트 이름 보조용) */
+export function enrollTerm(rows: string[][]): string | undefined {
+  const h = headerRow(rows, isEnrollHead);
+  if (h < 0) return undefined;
+  const H = rows[h].map(norm);
+  const yi = H.indexOf('학년도');
+  const si = H.indexOf('학기');
+  const r = rows[h + 1] || [];
+  const y = yi >= 0 ? num(str(r[yi])) : NaN;
+  const s = si >= 0 ? num(str(r[si])) : NaN;
+  if (isNaN(y)) return undefined;
+  return isNaN(s) ? `${y}` : `${y}-${s}`;
+}
+
+// ---------------- 우리 반(학생 상세·동아리) 파일 ----------------
+
+export const DETAIL_FOLDER = '우리 반';
+export const DETAIL_HEADERS = ['학년', '반', '번호', '이름', '학번', '계정', '생년월일', '학생 전화', '보호자 전화', '비고'];
+export const CLUB_HEADERS = ['학번', '이름', '동아리명', '지도 교사', '지도 교사 이메일'];
+export const CLUB_FILE = '동아리 편성.xlsx';
+export const detailFileName = (g: number, c: number): string => `학생 상세 ${g}-${c}.xlsx`;
+
+export function detailRows(list: INyStudent[], g: number, c: number): string[][] {
+  return list
+    .filter((s) => s.grade === g && s.cls === c)
+    .sort((a, b) => a.num - b.num)
+    .map((s) => [String(s.grade), String(s.cls), String(s.num), s.name, s.id, s.email || '', s.birth || '', s.phone || '', s.parentPhone || '', '']);
+}
+
+/** 한 학생의 지도 교사가 둘이면 '김영수, 이민지'처럼 한 줄로 합친다 */
+export function clubRows(list: INyClub[]): string[][] {
+  const by: { [k: string]: { c: INyClub; t: string[]; e: string[] } } = {};
+  const order: string[] = [];
+  list.forEach((c) => {
+    const k = `${c.id}|${c.club}`;
+    if (!by[k]) {
+      by[k] = { c, t: [], e: [] };
+      order.push(k);
+    }
+    c.teacher
+      .split(/\s*[,/·]\s*/)
+      .filter((x) => x)
+      .forEach((t, i) => {
+        if (by[k].t.indexOf(t) >= 0) return;
+        by[k].t.push(t);
+        by[k].e.push((c.teacherEmail.split(/\s*[,/;]\s*/)[i] || '').trim());
+      });
+  });
+  return order
+    .map((k) => by[k])
+    .sort((a, b) => (a.c.id < b.c.id ? -1 : a.c.id > b.c.id ? 1 : 0))
+    .map((x) => [x.c.id, x.c.name, x.c.club, x.t.join(', '), x.e.some((e) => e) ? x.e.join(', ') : '']);
+}
+
+/**
+ * 반별 '학생 상세' 파일을 안전하게(그 반 담임·관리자 권한으로) 쓰는 함수. 우리 반 기능이 등록한다.
+ * 등록되지 않았으면 새 학년도 바꾸기는 생년월일·전화번호를 어디에도 저장하지 않는다.
+ */
+export type DetailWriter = (year: number, grade: number, cls: number, headers: string[], rows: string[][]) => Promise<void>;
+let detailWriter: DetailWriter | undefined;
+export function setDetailWriter(fn: DetailWriter | undefined): void {
+  detailWriter = fn;
+}
+export function getDetailWriter(): DetailWriter | undefined {
+  return detailWriter;
+}
+
+// ---------------- 학년도 ----------------
+
+/**
+ * 바꿀 학년도 기본값: 10~12월(새 학년도 준비)이면 다음 해, 1~9월이면 올해.
+ * 3월 초 전환·2학기(8월) 수업 바꾸기 모두 올해 학년도가 기본(확인자 1회차).
+ */
+export function nextSchoolYear(d: Date = new Date()): number {
+  return d.getMonth() >= 9 ? d.getFullYear() + 1 : d.getFullYear();
+}
+
+/** 지금이 아직 지난 학년도 보고서가 올라오는 때(새 학년도 3월 1일 전)인가 */
+export function beforeYearStart(year: number, d: Date = new Date()): boolean {
+  return d.getTime() < new Date(year, 2, 1).getTime();
+}
+
+export function hasErrors(issues: INyIssue[]): boolean {
+  return issues.some((i) => i.level === 'error');
+}

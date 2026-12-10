@@ -485,3 +485,17 @@ export async function parseClubUpload(name: string, data: ArrayBuffer): Promise<
   if (!ws) throw new Error('엑셀에 시트가 없습니다.');
   return parseClubs(sheetToRows(ws));
 }
+
+/**
+ * 새 학년도 바꾸기가 반별 학생 상세를 쓸 때 쓰는 함수(setDetailWriter에 등록).
+ * 그때 담임 명단은 아직 바뀌는 중이라 담임 권한은 주지 않고 관리자만 보게 저장한다(이후 관리 › 우리 반 자료 › 담임 권한 다시 맞추기).
+ */
+export function makeDetailWriter(graph: Graph, loc: IStoreLocation, adminEmails: () => string[]): (year: number, grade: number, cls: number, headers: string[], rows: string[][]) => Promise<void> {
+  return async (year: number, grade: number, cls: number, headers: string[], rows: string[][]): Promise<void> => {
+    const list = parseStudentDetails([headers, ...rows]).list.filter((s) => s.grade === grade && s.cls === cls);
+    if (!list.length) throw new Error('학생 줄을 읽지 못했습니다.');
+    const { results } = await importDetails({ graph, loc, year, classes: [{ grade, cls, list, homeroomEmails: [] }], adminEmails: adminEmails() });
+    const r = results[0];
+    if (!r || !r.saved) throw new Error((r && r.error) || '저장하지 못했습니다.');
+  };
+}

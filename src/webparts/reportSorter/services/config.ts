@@ -10,6 +10,7 @@ import { ITexts } from './guides';
 import { INeisSettings } from './neis';
 import { ISchoolCalSettings } from './schoolCal';
 import { envName, isTestEnv } from './env';
+import type { INyHistory } from './newYearApply';
 
 export interface IAppConfig {
   /** 보고서를 저장할 사이트 */
@@ -160,6 +161,8 @@ export interface IAppSettings {
   schoolCal?: ISchoolCalSettings;
   /** 관리자가 고친 설명(처음 화면 타일·기능 안 안내 상자). 기본값과 다른 것만 */
   texts?: ITexts;
+  /** 새 학년도 바꾸기 기록(최근 10개, 보관본 위치 포함 → 되돌리기) */
+  newYear?: { history?: INyHistory[] };
   updatedBy?: string;
   updatedAt?: string;
 }

@@ -25,6 +25,7 @@ import {
   IFeatureState,
   IPerson,
   adminList,
+  effectiveAdmins,
   classChangeManagers,
   configuredFileUrl,
   enrollManagers,
@@ -57,6 +58,8 @@ import { DutyPoolPanel, SourceEditor } from './DutyPool';
 import { SubjectsTab } from './AdminSubjects';
 import { HomonymsTab } from './AdminHomonyms';
 import { AdminMyClass } from './AdminMyClass';
+import { makeDetailWriter } from '../services/myClassStore';
+import { setDetailWriter } from '../services/newYear';
 import { DUTY_KINDS, DutyFile, dutyFileOf, dutyManagers } from '../services/duty';
 import { ChannelPicker } from './EnrollmentView';
 import { AdminAutomation, AdminFilesHelp } from './AdminGuide';
@@ -97,6 +100,7 @@ export interface IFeatureInfo {
 }
 
 import { PollView } from './PollView';
+import { NewYearTab } from './AdminNewYear';
 /** 선택 칸 글자가 잘리지 않게(줄바꿈) */
 const WRAP_DROPDOWN = {
   root: { width: 190 },
@@ -127,7 +131,7 @@ interface IProps {
   onSettings: (s: IAppSettings) => void;
 }
 
-type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'dutyPool' | 'subjects' | 'homonyms' | 'myclass' | 'polls' | 'files' | 'auto' | 'log' | 'home' | 'check';
+type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'dutyPool' | 'subjects' | 'homonyms' | 'myclass' | 'polls' | 'files' | 'newYear' | 'auto' | 'log' | 'home' | 'check';
 
 const FEATURE_NAME: { [k: string]: string } = {
   chat: '채팅 보내기',
@@ -157,6 +161,20 @@ export function AdminView(props: IProps): React.ReactElement {
   const [tab, setTab] = React.useState<Tab>(firstTab);
   // 이메일 없이 이름만 적힌 관리자 항목은 동명이인 권한 상승을 막으려고 적용하지 않는다
   const bareAdmins = unresolvedAdmins(props.config, props.data);
+  // 새 학년도 바꾸기가 생년월일·전화를 반별 학생 상세 파일(관리자만)로 저장하게 우리 반 쓰기 함수를 등록
+  React.useEffect(() => {
+    setDetailWriter(
+      makeDetailWriter(props.graph, props.data.settingsLoc, () => {
+        const me = (props.data.me.mail || props.data.me.userPrincipalName || '').toLowerCase();
+        const list = effectiveAdmins(props.config, props.data.settings)
+          .map((p) => (p.email || '').toLowerCase())
+          .filter((m) => m.indexOf('@') > 0);
+        if (me && list.indexOf(me) < 0) list.push(me);
+        return list;
+      })
+    );
+    return () => setDetailWriter(undefined);
+  }, [props.graph, props.data]);
   return (
     <div>
       <FeatureTitle feature="admin" icon="⚙️" name="관리" />
@@ -172,7 +190,7 @@ export function AdminView(props: IProps): React.ReactElement {
         feature="admin"
         selected={tab}
         onSelect={(k) => setTab(k as Tab)}
-        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', dutyPool: 'Contact', subjects: 'BulletedTreeList', homonyms: 'ContactLink', myclass: 'Education', polls: 'BarChartVertical', files: 'Link', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
+        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', dutyPool: 'Contact', subjects: 'BulletedTreeList', homonyms: 'ContactLink', myclass: 'ReadingMode', polls: 'BarChartVertical', files: 'Link', newYear: 'Education', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
         wrap
       />
       <div className={styles.lookupBody}>
@@ -187,6 +205,7 @@ export function AdminView(props: IProps): React.ReactElement {
         {tab === 'myclass' && <AdminMyClass data={props.data} graph={props.graph} config={props.config} />}
         {tab === 'polls' && <PollView graph={props.graph} data={props.data} config={props.config} appLink={props.appLink} allMode />}
         {tab === 'files' && <FilesTab {...props} />}
+        {tab === 'newYear' && <NewYearTab data={props.data} graph={props.graph} config={props.config} onSettings={props.onSettings} />}
         {tab === 'auto' && <AutoTab {...props} />}
         {tab === 'log' && <LogTab {...props} />}
         {tab === 'home' && <HomeTab {...props} />}
@@ -406,7 +425,7 @@ function FeaturesTab(props: IProps): React.ReactElement {
         잠시 멈출 때 씁니다. 관리자는 회색 타일의 <b>관리자로 열기</b>나 아래 <b>열기 →</b>로 들어갑니다. 적은 안내 문구는 회색 타일에 나옵니다.
       </p>
       <p className={styles.muted}>
-        줄 왼쪽 <b>손잡이</b>를 끌어서 처음 화면 타일 순서를 바꿉니다(위에 있을수록 앞). 모든 선생님 화면에 같은 순서로 보이고, ⚙️ 관리 타일은 늘 맨 끝입니다. 기능 <b>이름</b>을 바꾸면 처음 화면 타일과 기능 화면 제목이 바뀝니다(비우면 기본 이름).
+        줄 왼쪽 <b>손잡이</b>를 끌어서 처음 화면 타일 순서를 바꿉니다(위에 있을수록 앞). 모든 선생님 화면에 같은 순서로 보이고(처음 화면에서 <b>↕ 순서 바꾸기</b>로 자기 순서를 정한 선생님은 그 순서가 먼저), ⚙️ 관리 타일은 늘 맨 끝입니다. 기능 <b>이름</b>을 바꾸면 처음 화면 타일과 기능 화면 제목이 바뀝니다(비우면 기본 이름).
         {props.defaultOrder && (
           <Link style={{ marginLeft: 8 }} onClick={() => setOrder(props.defaultOrder!.filter((k) => props.features.some((f) => f.key === k)))}>
             기본 순서로

@@ -1882,10 +1882,9 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   .navText { display: inline; font-size: 12px; }
   .navBtn { font-size: 13px; padding: 4px 10px; }
   .banner { padding: 12px; }
-  // 휴대폰 처음 화면: 설명은 줄이고 제목·대상만(설명은 화면 안 안내에 있음)
+  // 휴대폰 처음 화면: 타일을 조금 작게(설명은 1.65부터 선생님이 '이름만/설명까지'로 고름)
   .roleCard { padding: 12px; grid-template-columns: 44px 1fr; column-gap: 12px; }
   .roleCard .icon { width: 44px; height: 44px; font-size: 23px; border-radius: 12px; }
-  .roleCard:not(.soon):not(.paused) p { display: none; }
   .roleCard h2 { font-size: 16px; }
 }
 
@@ -2075,3 +2074,112 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 @media (max-width: 600px) {
   .slot.cellBtn, .cellBtn { min-width: 0; width: 100%; }
 }
+// ---------- 1.65 처음 화면 타일 크기(이름만/설명까지)·내 순서(타일 끌기) ----------
+.tileBar { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; margin: 4px 0 10px; }
+.tileBar .segment button { min-height: 38px; font-size: 14px; padding: 0 14px; }
+.tileBar .folderBtn, .arrangeBtns .folderBtn { min-height: 38px; }
+@media (pointer: coarse) {
+  .tileBar .segment button, .tileBar .folderBtn, .arrangeBtns .folderBtn { min-height: 44px; }
+}
+.roleGrid.tilesSmall {
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 8px;
+  @media (max-width: 600px) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.tilesSmall .roleCard {
+  grid-template-columns: 36px 1fr;
+  column-gap: 10px;
+  align-items: center;
+  padding: 10px 12px 10px 10px;
+  .icon { grid-row: auto; width: 36px; height: 36px; font-size: 20px; border-radius: 10px; }
+  h2 { margin: 0; font-size: 15px; }
+  p, .who { display: none; }
+  // 점검 중 타일은 관리자가 적은 안내를 그대로 보인다(이름만이어도 왜 못 쓰는지 알게)
+  &.paused:not(.checking) p { display: block; grid-column: 1 / -1; margin-top: 6px; font-size: 12px; }
+  // 관리자에게 보이는 '관리자로 열기'는 아래 한 줄로
+  .adminOpen { grid-column: 1 / -1; justify-self: start; margin-top: 6px; font-size: 12px; }
+}
+.tilesSmall .roleCard.soon { display: none; }
+// 상태 글(점검 중·확인 중)은 이름만일 때 제목 옆에 작게
+.smallState { display: none; }
+.tilesSmall .smallState { display: inline; font-size: 12px; font-weight: 400; color: var(--rs-muted); }
+.smallSoon {
+  display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 10px 2px 0; font-size: 13px; line-height: 1.6;
+  span { word-break: keep-all; }
+}
+
+.arrangeBar {
+  position: sticky; top: 0; z-index: 5;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px;
+  margin: 4px 0 10px; padding: 10px 14px; border-radius: 12px;
+  background: var(--rs-accent-soft); border: 1px solid var(--rs-accent); font-size: 14px; line-height: 1.5;
+  box-shadow: var(--rs-shadow);
+}
+.arrangeKbd { @media (pointer: coarse) { display: none; } }
+// 휴대폰은 띠를 한 줄로(학교 기본 순서로는 ⚙️ 내 설정에 있음)
+@media (max-width: 600px) {
+  .arrangeBar { flex-wrap: nowrap; padding: 6px 10px; font-size: 13px; }
+  .arrangeLong, .arrangeKbd { display: none; }
+  .arrangeBtns { flex-wrap: nowrap; }
+}
+.arrangeWarn { color: var(--rs-warn, #8a5300); font-weight: 600; }
+.arrangeBtns { display: inline-flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.arrangeDone { white-space: nowrap; flex: none; background: var(--rs-accent); color: #fff; border-color: var(--rs-accent); font-weight: 600; }
+.dark .arrangeDone { background: #5b5fc7; border-color: #5b5fc7; color: #fff; }
+.srOnly { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+// 순서 바꾸기 중: PC는 타일 전체가 손잡이, 휴대폰(터치)은 오른쪽 위 ⠿ 손잡이만(타일 위로는 화면을 굴릴 수 있게)
+.arranging .roleCard { position: relative; border-style: dashed; border-left-style: solid; box-shadow: none; padding-right: 40px; }
+.dark .arranging .roleCard { border-color: var(--rs-muted); }
+.arranging .roleCard:hover { transform: none; }
+.arranging .roleCard.arrangeFixed { background: var(--rs-sub); border-left-color: var(--rs-border); h2 { color: var(--rs-muted); } .icon { filter: grayscale(1); } }
+.dragHandle.tileGrip {
+  position: absolute; inset: 0; width: auto; height: auto; border: 0; border-radius: inherit;
+  background: transparent; display: block; cursor: grab;
+  &:focus-visible { outline: 3px solid var(--rs-accent); outline-offset: 2px; }
+  &:active { cursor: grabbing; }
+}
+.tileGripMark {
+  position: absolute; top: 8px; right: 10px; font-size: 24px; line-height: 1; color: var(--rs-text);
+}
+.tilesSmall .tileGripMark { top: 50%; transform: translateY(-50%); }
+@media (any-pointer: coarse) {
+  .dragHandle.tileGrip {
+    inset: 4px 4px auto auto; width: 44px; height: 44px; border-radius: 10px;
+    border: 1px solid var(--rs-border); background: var(--rs-card);
+  }
+  .tilesSmall .dragHandle.tileGrip { top: 50%; transform: translateY(-50%); }
+  .tileGripMark, .tilesSmall .tileGripMark { top: 50%; left: 50%; right: auto; transform: translate(-50%, -50%); }
+  .arranging .roleCard { padding-right: 54px; }
+}
+// 휴대폰 이름만 2칸에서는 손잡이 때문에 이름이 세 줄로 쪼개져 순서 바꾸기 중에는 한 칸으로
+@media (any-pointer: coarse) and (max-width: 600px) {
+  .roleGrid.tilesSmall.arranging { grid-template-columns: 1fr; }
+  .roleGrid.tilesSmall.arranging .dropBefore::before, .roleGrid.tilesSmall.arranging .dropAfter::after { left: 0; right: 0; width: auto; height: 4px; }
+  .roleGrid.tilesSmall.arranging .dropBefore::before { top: -6px; bottom: auto; }
+  .roleGrid.tilesSmall.arranging .dropAfter::after { top: auto; bottom: -6px; }
+}
+.arranging .roleCard.dragFrom { opacity: .5; outline: 2px dashed var(--rs-accent); outline-offset: -2px; }
+// 놓을 자리: 타일 사이 틈 가운데 막대(여러 칸은 좌우, 한 칸 휴대폰은 위아래)
+.dropBefore::before, .dropAfter::after {
+  content: ''; position: absolute; top: 0; bottom: 0; width: 4px; border-radius: 2px; background: var(--rs-accent);
+}
+.dark .dropBefore::before, .dark .dropAfter::after { background: #a5a8ff; }
+.arranging .roleCard { scroll-margin-top: 64px; }
+.dropBefore::before { left: -8px; }
+.dropAfter::after { right: -8px; }
+.tilesSmall .dropBefore::before { left: -6px; }
+.tilesSmall .dropAfter::after { right: -6px; }
+@media (max-width: 600px) {
+  .roleGrid:not(.tilesSmall) .dropBefore::before, .roleGrid:not(.tilesSmall) .dropAfter::after { left: 0; right: 0; width: auto; height: 4px; }
+  .roleGrid:not(.tilesSmall) .dropBefore::before { top: -7px; bottom: auto; }
+  .roleGrid:not(.tilesSmall) .dropAfter::after { top: auto; bottom: -7px; }
+}
+@media (forced-colors: active) {
+  .segment button.segOn, .segment button[aria-pressed="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .dropBefore::before, .dropAfter::after { background: Highlight; forced-color-adjust: none; }
+  .arranging .roleCard.dragFrom { outline: 2px solid Highlight; }
+}
+.roleCard.checking { cursor: progress; }
+// 설명 글: 괄호 뒤 조사가 떨어지지 않게(keep-all + 넘칠 때만 끊기)
+.roleCard p { overflow-wrap: break-word; }

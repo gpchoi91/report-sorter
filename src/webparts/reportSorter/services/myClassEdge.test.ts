@@ -43,6 +43,7 @@ import {
 import {
   grantClassFile,
   importDetails,
+  makeDetailWriter,
   mergePrevious,
   readDetail,
   regrantAll,
@@ -1175,6 +1176,29 @@ async function seedDetail(f: IFake, grade: number, cls: number, students: IStude
   ]);
   f.seed(relOf(grade, cls), buf);
 }
+
+describe('makeDetailWriter(새 학년도 바꾸기 연결)', () => {
+  const H = ['학년', '반', '번호', '이름', '학번', '계정', '생년월일', '학생 전화', '보호자 전화', '비고'];
+  it('관리자만 보게 저장하고 담임 권한은 주지 않음, 다른 반 줄은 무시', async () => {
+    const f = fakeGraph();
+    const w = makeDetailWriter(f.g, loc, () => ['admin@s.kr']);
+    await w(2026, 2, 1, H, [['2', '1', '1', '홍길동', '20101', '', '2009.03.03.', '010-1234-5678', '', ''], ['2', '2', '1', '이서연', '20201', '', '', '', '', '']]);
+    expect(f.uploads).toEqual([relOf(2, 1)]);
+    expect(f.invites).toEqual([]);
+  });
+  it('그 반 학생 줄이 없으면 오류', async () => {
+    const f = fakeGraph();
+    const w = makeDetailWriter(f.g, loc, () => ['admin@s.kr']);
+    await expect(w(2026, 2, 1, H, [])).rejects.toThrow('읽지 못했습니다');
+    expect(f.uploads).toEqual([]);
+  });
+  it('폴더 제한 실패면 오류(파일 없음)', async () => {
+    const f = fakeGraph({ ownersErr: new GraphError(403, '권한 없음') });
+    const w = makeDetailWriter(f.g, loc, () => ['admin@s.kr']);
+    await expect(w(2026, 2, 1, H, [['2', '1', '1', '홍길동', '20101', '', '', '', '', '']])).rejects.toThrow('권한 없음');
+    expect(f.uploads).toEqual([]);
+  });
+});
 
 describe('importDetails: 공동 담임 일부만 찾은 반(keepGrant)', () => {
   it('새 파일: 저장하되 권한을 주지 않음(관리자만), untouched', async () => {
