@@ -1718,7 +1718,7 @@ function NewYearArea(props: IProps): React.ReactElement {
           items={[
             { key: 'year', text: '🗓️ 새 학년도 한 번에 바꾸기' },
             { key: 'myclass', text: '🏫 학기 중 우리 반 자료 다시 올리기' },
-            { key: 'accounts', text: '👩‍🏫 선생님 계정 정보(M365)' }
+            { key: 'accounts', text: '👩‍🏫 선생님 계정(M365)' }
           ]}
           value={part}
           onChange={(k) => {
