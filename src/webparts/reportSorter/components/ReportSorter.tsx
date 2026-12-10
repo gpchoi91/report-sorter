@@ -197,7 +197,16 @@ const lightTheme: Theme = createTheme({
   palette: { themePrimary: '#5b5fc7', themeDarkAlt: '#4f52b2', themeDark: '#444791', themeLighterAlt: '#f7f7fd', themeLighter: '#eef0fc' },
   effects: { roundedCorner2: '8px', roundedCorner4: '10px', roundedCorner6: '12px' }
 });
-export const ROLE_KEY = 'reportSorter.role';
+export /** 휴대폰처럼 좁은 화면 */
+const narrowScreen = (): boolean => {
+  try {
+    return typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia('(max-width: 600px)').matches;
+  } catch {
+    return false;
+  }
+};
+
+const ROLE_KEY = 'reportSorter.role';
 
 /** 한 기능 화면에서 예상 못 한 오류가 나도 앱 전체가 하얗게 멈추지 않게 */
 class ViewBoundary extends React.Component<{ onHome: () => void; children?: React.ReactNode }, { error?: string }> {
@@ -297,12 +306,22 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const [tileSize, setTileSize] = React.useState<'small' | 'large'>('large');
   const [myOrder, setMyOrder] = React.useState<string[]>([]);
   /** 처음 화면 타일을 끌어서 옮기는 중(순서 바꾸기 모드) */
-  const [arranging, setArranging] = React.useState(false);
+  const [arranging, setArrangingRaw] = React.useState(false);
+  /** 순서 바꾸기를 시작할 때의 내 순서(취소하면 되돌림) */
+  const arrangeStart = React.useRef<string[]>([]);
+  /** 키보드로 옮긴 뒤 화면 읽기 프로그램에 알릴 말 */
+  const [arrangeSay, setArrangeSay] = React.useState('');
+  const setArranging = (on: boolean): void => {
+    if (on) arrangeStart.current = myOrder;
+    setArrangeSay('');
+    setArrangingRaw(on);
+  };
   const tileDs = useDragSort();
   React.useEffect(() => {
     if (!data) return;
     const sz = userGet('tileSize');
-    setTileSize(sz === 'small' ? 'small' : 'large');
+    // 고른 적 없으면 휴대폰은 이름만, PC는 설명까지
+    setTileSize(sz === 'small' || sz === 'large' ? sz : narrowScreen() ? 'small' : 'large');
     const mo = userGet('myTileOrder');
     setMyOrder(Array.isArray(mo) ? mo.filter((k): k is string => typeof k === 'string') : []);
     setMyHidden(userGet('myHiddenTiles') || []);
@@ -315,7 +334,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   };
   const changeSize = (v: 'small' | 'large'): void => {
     setTileSize(v);
-    userSet('tileSize', v === 'small' ? 'small' : undefined);
+    userSet('tileSize', v);
   };
   const saveMyOrder = (next: string[]): void => {
     setMyOrder(next);
@@ -328,6 +347,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   };
 
   const choose = (r: Role | undefined): void => {
+    setArrangingRaw(false);
     setRole(r);
     try {
       if (r) sessionStorage.setItem(ROLE_KEY, r);
@@ -395,17 +415,27 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   // 처음 화면은 관리자 순서 위에 내 순서를 얹는다(⚙️ 관리는 늘 끝)
   const features = [...orderFeatures(ordered.filter((f) => f.key !== 'admin'), myOrder), ...ordered.filter((f) => f.key === 'admin')].filter((f) => tileState(f) !== 'hidden');
   const myList = features.filter((f) => f.key !== 'admin');
+  // 저장할 전체 순서: 지금 나에게 안 보이는 기능(숨김·담당자만)도 자리를 지킨다
+  const fullKeys = orderFeatures(ordered.filter((f) => f.key !== 'admin'), myOrder).map((f) => f.key);
   const shownTiles = features.filter((f) => myHidden.indexOf(f.key) < 0);
   const dragTiles = shownTiles.filter((f) => f.key !== 'admin');
-  const moveTile = (a: number, b: number): void =>
-    saveMyOrder(
-      moveAmong(
-        myList.map((f) => f.key),
-        dragTiles.map((f) => f.key),
-        a,
-        b
-      )
-    );
+  const moveTile = (a: number, b: number): void => {
+    saveMyOrder(moveAmong(fullKeys, dragTiles.map((f) => f.key), a, b));
+    if (dragTiles[a]) setArrangeSay(`‘${dragTiles[a].title}’을(를) ${b + 1}번째로 옮겼습니다.`);
+  };
+  // 옮길 타일이 둘 미만이 되면(관리자 설정·숨김 변경) 순서 바꾸기를 끝낸다
+  React.useEffect(() => {
+    if (arranging && dragTiles.length < 2) setArrangingRaw(false);
+  }, [arranging, dragTiles.length]);
+  // 끄는 중이 아닐 때 Esc = 순서 바꾸기 끝(끄는 중 Esc는 끌기만 취소)
+  React.useEffect(() => {
+    if (!arranging) return undefined;
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape' && !e.defaultPrevented) setArrangingRaw(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [arranging]);
   const feature = ordered.find((f) => f.key === role && (tileState(f) === 'open' || adminCanOpen(f.key)));
   // 설정 파일을 손으로 고쳐 text가 글자가 아니어도 화면이 멈추지 않게
   const rawNotice = data && data.settings.notice;
@@ -589,6 +619,12 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 </div>
                 <p className={styles.muted} style={{ margin: '6px 0 0', fontSize: 13 }}>
                   순서는 처음 화면의 <b>↕ 순서 바꾸기</b>를 누른 뒤 타일을 끌어서 바꿉니다.
+                  {myOrder.length > 0 && (
+                    <>
+                      {' '}지금은 내가 정한 순서입니다.{' '}
+                      <Link onClick={() => saveMyOrder([])}>학교 기본 순서로</Link>
+                    </>
+                  )}
                 </p>
                 <h4 className={styles.mySetHead}>📋 오늘 한눈에 보일 칸</h4>
                 <div className={styles.todayPick}>
@@ -624,14 +660,24 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             )}
             {dragTiles.length > 0 &&
               (arranging ? (
-                <div className={styles.arrangeBar} role="status">
+                <div className={styles.arrangeBar}>
                   <span>
-                    ↕ 타일을 끌어서 원하는 자리에 놓으세요. 키보드는 타일로 이동한 뒤 화살표 키. <b>나에게만</b> 적용됩니다.
+                    ↕ 타일을 끌어서 원하는 자리에 놓으세요 · <b>나에게만</b> 적용
+                    <span className={styles.arrangeKbd}> · 키보드: 타일로 이동한 뒤 화살표 키</span>
+                    {settingsUnavailable() && <span className={styles.arrangeWarn}> · 지금은 설정을 저장할 수 없어 이 창에서만 유지됩니다</span>}
+                  </span>
+                  <span className={styles.srOnly} role="status" aria-live="polite">
+                    {arrangeSay}
                   </span>
                   <span className={styles.arrangeBtns}>
                     {myOrder.length > 0 && (
                       <button type="button" className={styles.folderBtn} onClick={() => saveMyOrder([])}>
                         학교 기본 순서로
+                      </button>
+                    )}
+                    {arrangeStart.current.join() !== myOrder.join() && (
+                      <button type="button" className={styles.folderBtn} onClick={() => { saveMyOrder(arrangeStart.current); setArranging(false); }}>
+                        취소
                       </button>
                     )}
                     <button type="button" className={`${styles.folderBtn} ${styles.arrangeDone}`} onClick={() => setArranging(false)}>
@@ -649,7 +695,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                       ☰ 이름만
                     </button>
                   </div>
-                  <button type="button" className={styles.folderBtn} onClick={() => setArranging(true)} disabled={dragTiles.length < 2}>
+                  <button type="button" className={styles.folderBtn} onClick={() => setArranging(true)} disabled={dragTiles.length < 2} title={dragTiles.length < 2 ? '옮길 기능이 둘 이상일 때 쓸 수 있습니다' : '타일을 끌어서 내 순서를 정합니다(나에게만 적용)'}>
                     ↕ 순서 바꾸기
                   </button>
                 </div>
@@ -657,7 +703,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             <div className={`${styles.roleGrid} ${tileSize === 'small' ? styles.tilesSmall : ''} ${arranging ? styles.arranging : ''}`}>
               {arranging &&
                 dragTiles.map((f, i) => (
-                  <div key={f.key} ref={tileDs.rowRef('homeTiles', i)} className={`${styles.roleCard} ${tileState(f) !== 'open' ? styles.paused : ''} ${tileDs.rowClass('homeTiles', i)}`} style={tileVars(f.color)}>
+                  <div key={f.key} ref={tileDs.rowRef('homeTiles', i)} className={`${styles.roleCard} ${tileState(f) !== 'open' ? styles.paused : ''} ${tileDs.rowClass('homeTiles', i)}`} style={tileState(f) === 'open' ? tileVars(f.color) : undefined}>
                     <div className={styles.icon} aria-hidden="true">
                       {f.icon}
                     </div>
@@ -675,12 +721,27 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                     })}
                   </div>
                 ))}
+              {arranging &&
+                shownTiles
+                  .filter((f) => f.key === 'admin')
+                  .map((f) => (
+                    <div key={f.key} className={`${styles.roleCard} ${styles.arrangeFixed}`} title="⚙️ 관리는 늘 맨 끝입니다">
+                      <div className={styles.icon} aria-hidden="true">
+                        {f.icon}
+                      </div>
+                      <h2>{f.title}</h2>
+                      <div className={styles.who}>늘 맨 끝</div>
+                    </div>
+                  ))}
               {!arranging && shownTiles.map((f) => {
                 if (tileState(f) === 'checking') {
                   return (
-                    <div key={f.key} className={`${styles.roleCard} ${styles.paused}`} aria-disabled="true" aria-busy="true">
+                    <div key={f.key} className={`${styles.roleCard} ${styles.paused} ${styles.checking}`} aria-disabled="true" aria-busy="true" title={ACCOUNTS_LOADING_MSG}>
                       <div className={styles.icon}>{f.icon}</div>
-                      <h2>{f.title}</h2>
+                      <h2>
+                        {f.title}
+                        <span className={styles.smallState}> · 확인 중</span>
+                      </h2>
                       <div className={styles.who}>⏳ 담당자 확인 중</div>
                       <p>{ACCOUNTS_LOADING_MSG}</p>
                     </div>
@@ -689,9 +750,12 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 if (tileState(f) === 'paused') {
                   const st = featureState(data.settings, f.key);
                   return (
-                    <div key={f.key} className={`${styles.roleCard} ${styles.paused}`} aria-disabled="true">
+                    <div key={f.key} className={`${styles.roleCard} ${styles.paused}`} aria-disabled="true" title={`점검 중: ${st.note || '관리자가 잠시 이 기능을 멈췄습니다. 곧 다시 열립니다.'}`}>
                       <div className={styles.icon}>{f.icon}</div>
-                      <h2>{f.title}</h2>
+                      <h2>
+                        {f.title}
+                        <span className={styles.smallState}> · 점검 중</span>
+                      </h2>
                       <div className={styles.who}>🔧 점검 중</div>
                       <p>{st.note || '관리자가 잠시 이 기능을 멈췄습니다. 곧 다시 열립니다.'}</p>
                       {adminCanOpen(f.key) && (
@@ -733,6 +797,11 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               </div>
               )}
             </div>
+            {tileSize === 'small' && !arranging && (
+              <p className={`${styles.muted} ${styles.smallSoon}`}>
+                🧩 다음 기능 업데이트: {soon.next} · 👤 관리자: {effectiveAdmins(props.config, data.settings).map((p) => `${p.name} 선생님`).join(', ')} · 오류나 바라는 점은 오른쪽 위 📮 버튼으로
+              </p>
+            )}
             <div style={{ marginTop: 16 }}>
               <Guide id="home" />
             </div>
