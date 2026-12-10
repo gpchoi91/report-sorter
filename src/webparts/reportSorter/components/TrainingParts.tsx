@@ -20,7 +20,7 @@ export interface IProps {
   config: IAppConfig;
   appName: string;
   appLink?: string;
-  /** 채팅 바로가기: '연수번호' 또는 'req:요청번호' */
+  /** 채팅 바로가기: 연수 번호 */
   openId?: string;
   onSettings: (s: IAppSettings) => void;
 }

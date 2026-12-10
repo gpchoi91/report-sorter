@@ -18,7 +18,6 @@ import { useConfirm } from './Confirm';
 import { IProps, ICtx, Tab, lower, when, fmtSize, period, StatusChip, Tag, deptNameOf, writable, manageable, armReminders } from './TrainingParts';
 import { DeptTab } from './TrainingDepts';
 import { ManageTab } from './TrainingManage';
-import { RequestSheet } from './ManagerRequests';
 
 export function TrainingView(props: IProps): React.ReactElement {
   const { data, graph, config } = props;
@@ -39,10 +38,10 @@ export function TrainingView(props: IProps): React.ReactElement {
   // 숨긴 부서 담당자도 그 부서 연수를 계속 관리한다(등록만 막음)
   const manager = admin || myDepts(settings, myEmail, false, true).length > 0;
   // 채팅 링크로 연 연수는 한 번만 연다(탭을 오가도 다시 열리지 않게)
-  const [linkTraining, setLinkTraining] = React.useState(props.openId || undefined);
+  // 1.69의 담당자 요청 링크('req:…')는 기능이 없어져 무시한다
+  const [linkTraining, setLinkTraining] = React.useState(props.openId && props.openId.indexOf('req:') !== 0 ? props.openId : undefined);
   const firstTab = useFirstTab('training', { manage: manager, depts: admin }) as Tab;
   const [tab, setTab] = React.useState<Tab>(firstTab);
-  const [askReq, setAskReq] = React.useState(false);
   const seq = React.useRef(0);
 
   const load = React.useCallback(() => {
@@ -158,18 +157,17 @@ export function TrainingView(props: IProps): React.ReactElement {
         </MessageBar>
       )}
       <div style={{ marginTop: 12 }}>
-        {tab === 'mine' && <MineTab ctx={ctx} openId={linkTraining} onOpened={() => setLinkTraining(undefined)} onAskManager={() => setAskReq(true)} />}
+        {tab === 'mine' && <MineTab ctx={ctx} openId={linkTraining} onOpened={() => setLinkTraining(undefined)} />}
         {tab === 'manage' && manager && <ManageTab ctx={ctx} />}
         {tab === 'depts' && admin && <DeptTab ctx={ctx} />}
       </div>
-      {askReq && <RequestSheet graph={graph} data={{ ...data, settings }} config={config} appName={props.appName} appLink={props.appLink} onSettings={props.onSettings} groups={['training']} onClose={() => setAskReq(false)} />}
     </div>
   );
 }
 
 // ================================================================ 내 연수
 
-function MineTab({ ctx, openId, onOpened, onAskManager }: { ctx: ICtx; openId?: string; onOpened: () => void; onAskManager: () => void }): React.ReactElement {
+function MineTab({ ctx, openId, onOpened }: { ctx: ICtx; openId?: string; onOpened: () => void }): React.ReactElement {
   const [others, setOthers] = React.useState(false);
   const [open, setOpen] = React.useState<string | undefined>(openId);
   React.useEffect(() => {
@@ -275,14 +273,7 @@ function MineTab({ ctx, openId, onOpened, onAskManager }: { ctx: ICtx; openId?: 
           {others && <div style={{ marginTop: 8 }}>{rows(rest)}</div>}
         </div>
       )}
-      {!ctx.admin && (
-        <div className={styles.trFootRow}>
-          <span className={styles.muted}>부서에서 연수 담당을 맡으셨나요?</span>
-          <button type="button" className={styles.pillBtn} onClick={onAskManager}>
-            🙋 연수 담당자 요청
-          </button>
-        </div>
-      )}
+      {!ctx.admin && <p className={`${styles.muted} ${styles.trFootRow}`}>부서에서 연수 담당을 맡으셨으면 관리자에게 담당자로 지정해 달라고 말씀해 주세요.</p>}
       {cur && <SubmitSheet ctx={ctx} s={cur} onClose={() => setOpen(undefined)} />}
     </div>
   );

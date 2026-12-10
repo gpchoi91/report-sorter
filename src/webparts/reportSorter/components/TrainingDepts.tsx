@@ -8,12 +8,11 @@ import { DEPT_MAX, ITrainDept, deptList, deptManagers, deptNameTaken, newDeptId,
 import { Sheet } from './Sheet';
 import { useConfirm } from './Confirm';
 import { ManagerPicker } from './ManagerPicker';
-import { RequestPanel } from './ManagerRequests';
 import { ICtx } from './TrainingParts';
 
 // ================================================================ 부서·담당자(관리자)
 
-export function DeptTab({ ctx, focusReq }: { ctx: ICtx; focusReq?: string }): React.ReactElement {
+export function DeptTab({ ctx }: { ctx: ICtx }): React.ReactElement {
   const depts = deptList(ctx.settings, true);
   const [name, setName] = React.useState('');
   const [busy, setBusy] = React.useState(false);
@@ -48,7 +47,7 @@ export function DeptTab({ ctx, focusReq }: { ctx: ICtx; focusReq?: string }): Re
     const d: ITrainDept = { id: newDeptId(ctx.settings), name: v };
     if (await save(withDept(ctx.settings, d), '연수 부서 만듦')) {
       setName('');
-      setMsg({ ok: true, text: `'${d.name}' 부서를 만들었습니다. 담당자를 정하거나, 선생님이 담당자 요청을 보내게 해 주세요.` });
+      setMsg({ ok: true, text: `'${d.name}' 부서를 만들었습니다. 👥 담당자 지정으로 담당자를 정해 주세요(⚙️ 관리 › 담당자·권한에서도 바꿀 수 있습니다).` });
     }
   };
 
@@ -58,7 +57,7 @@ export function DeptTab({ ctx, focusReq }: { ctx: ICtx; focusReq?: string }): Re
       if (
         open &&
         !(await confirm(
-          `${d.name}에 아직 마감하지 않은 연수가 ${open}개 있습니다.\n• 숨겨도 선생님은 그 연수에 연수증을 낼 수 있습니다.\n• 새 연수는 등록할 수 없고, 담당자 요청 목록에서 빠집니다.\n• 담당자와 관리자는 연수 관리에서 계속 볼 수 있습니다.`,
+          `${d.name}에 아직 마감하지 않은 연수가 ${open}개 있습니다.\n• 숨겨도 선생님은 그 연수에 연수증을 낼 수 있습니다.\n• 새 연수는 등록할 수 없습니다.\n• 담당자와 관리자는 연수 관리에서 계속 볼 수 있습니다.`,
           '그래도 숨기기'
         ))
       )
@@ -76,8 +75,6 @@ export function DeptTab({ ctx, focusReq }: { ctx: ICtx; focusReq?: string }): Re
           {msg.text}
         </MessageBar>
       )}
-      <RequestPanel graph={ctx.graph} data={{ ...ctx.data, settings: ctx.settings }} config={ctx.config} appName={ctx.appName} appLink={ctx.appLink} onSettings={ctx.setSettings} groups={['training']} focusReq={focusReq} />
-
       <h4 className={`${styles.mySetHead} ${styles.trSectionHead}`}>🗂️ 부서 목록</h4>
       <div className={styles.filterRow}>
         <TextField placeholder="새 부서 이름(예: 연구부)" value={name} maxLength={DEPT_MAX} onChange={(_, v) => setName(v || '')} disabled={busy} onKeyDown={(e) => e.key === 'Enter' && addDept(name)} />

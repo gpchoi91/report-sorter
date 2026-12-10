@@ -160,10 +160,10 @@ export interface IAppSettings {
   neis?: INeisSettings;
   /** 학교 학사력(Outlook 게시 일정 ICS 주소). 이번 주 학사일정에 NEIS와 함께 보임 */
   schoolCal?: ISchoolCalSettings;
+  /** 1.68~1.69에 있던 '담당자 요청 바로 허락'(없앰). 그 버전이 남은 기기에서 바로 담당자가 되지 않게 모두 끔으로 적어 둔다(ReportSorter) */
+  requestAutoApprove?: { [group: string]: boolean };
   /** 연수증 제출: 부서·부서별 담당자 */
   training?: ITrainingSettings;
-  /** 담당자 요청 바로 허락(기능 묶음별, 없으면 켬). services/managerRequest.ts */
-  requestAutoApprove?: { [group: string]: boolean };
   /** 관리자가 고친 설명(처음 화면 타일·기능 안 안내 상자). 기본값과 다른 것만 */
   texts?: ITexts;
   /** 새 학년도 바꾸기 기록(최근 10개, 보관본 위치 포함 → 되돌리기) */
@@ -846,4 +846,11 @@ export function myClasses(
 /** 이메일 없이 이름만 적힌 담임 줄 가운데 같은 이름 때문에 내 반인지 정하지 못한 줄(안내용) */
 export function homonymDeniedClasses(homerooms: IHomeroom[], who: IMyName): IHomeroom[] {
   return homerooms.filter((h) => !(h.teacherEmail || '').trim() && deniedByHomonym(h.teacherName, who));
+}
+
+/** 없앤 '담당자 요청 바로 허락'을 모두 끈 설정(예전 버전 화면이 남은 기기에서 스스로 담당자가 되지 않게) */
+export const REQUEST_AUTO_OFF: { [group: string]: boolean } = { training: false, classChange: false, enrollment: false, duty: false };
+export function needsRequestAutoOff(s: IAppSettings): boolean {
+  const m = s.requestAutoApprove;
+  return !m || typeof m !== 'object' || Object.keys(REQUEST_AUTO_OFF).some((k) => m[k] !== false);
 }

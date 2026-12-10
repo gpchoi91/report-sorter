@@ -8,7 +8,7 @@ import { dailyPoolSync } from '../services/dutyPoolSync';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, createTheme, Theme } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IReportSorterProps } from './IReportSorterProps';
-import { DEFAULT_CONFIG, IAppData, effectiveAdmins, featureState, loadAppData, nameOnlyAdminMatch, orderFeatures, settingsUnavailable } from '../services/config';
+import { DEFAULT_CONFIG, IAppData, REQUEST_AUTO_OFF, effectiveAdmins, featureState, loadAppData, nameOnlyAdminMatch, needsRequestAutoOff, orderFeatures, saveSettingsAs, settingsUnavailable } from '../services/config';
 import { friendlyError } from '../services/graph';
 import { AdminView, DEFAULT_SOON } from './AdminView';
 import { shortName } from '../services/classify';
@@ -27,7 +27,6 @@ import { ClassChangeView } from './ClassChangeView';
 import { EnrollmentView } from './EnrollmentView';
 import { DutyView } from './DutyView';
 import { CircularView } from './CircularView';
-import { RequestSheet } from './ManagerRequests';
 import { TrainingView } from './TrainingView';
 import { RoomsView } from './RoomsView';
 import { TodayCard, TODAY_BOXES } from './TodayCard';
@@ -335,7 +334,6 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const [myHidden, setMyHidden] = React.useState<string[]>([]);
   const [todayHidden, setTodayHidden] = React.useState<string[]>([]);
   const [mySettings, setMySettings] = React.useState(false);
-  const [askManager, setAskManager] = React.useState(false);
   const [tileSize, setTileSize] = React.useState<'small' | 'large'>('large');
   const [myOrder, setMyOrder] = React.useState<string[]>([]);
   const tileDs = useDragSort();
@@ -405,6 +403,18 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const access = React.useMemo(() => (data ? homeAccess(props.config, data, myName, school) : undefined), [data, school, props.config, myName]);
   const admin = !!access && access.admin;
   const manager = !!access && access.classChange;
+  // 없앤 담당자 요청 '바로 허락'을 새 버전을 연 누구든 한 번 모두 끈다(1.69 화면이 남은 기기에서 스스로 담당자가 되지 않게. 1.69도 선생님이 설정 파일을 썼음)
+  const autoOffTried = React.useRef(false);
+  React.useEffect(() => {
+    if (!data || autoOffTried.current || settingsUnavailable() || !needsRequestAutoOff(data.settings)) return;
+    autoOffTried.current = true;
+    saveSettingsAs(props.graph, data, { ...data.settings, requestAutoApprove: REQUEST_AUTO_OFF }, 'requestAutoApprove', myName)
+      // 그사이 다른 설정을 바꿨을 수 있어 이 칸만 얹는다
+      .then((settings) => setData((d) => (d ? { ...d, settings: { ...d.settings, requestAutoApprove: settings.requestAutoApprove } } : d)))
+      .catch(() => {
+        autoOffTried.current = false;
+      });
+  }, [data, props.graph, myName]);
   const dutyManager = !!access && access.duty;
   // 연수 부서 담당자(숨긴 부서 포함: 그 부서 연수를 계속 관리)
   const trainingManager = !!data && myDepts(data.settings, (data.me.mail || data.me.userPrincipalName || '').trim().toLowerCase(), false, true).length > 0;
@@ -527,7 +537,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
       const name = withText(f).title;
       setLinkNote(
         st.mode === 'managers'
-          ? `‘${name}’은(는) 담당 선생님만 쓰는 기능이라 열 수 없습니다. 담당을 맡으셨으면 위의 🙋 담당자 요청을 눌러 주세요.`
+          ? `‘${name}’은(는) 담당 선생님만 쓰는 기능이라 열 수 없습니다. 담당을 맡으셨으면 관리자에게 담당자로 지정해 달라고 말씀해 주세요.`
           : st.hide
             ? `‘${name}’은(는) 지금 열 수 없는 기능입니다.`
             : `‘${name}’은(는) 지금 점검 중이라 열 수 없습니다.${st.note ? ` ${st.note}` : ' 곧 다시 열립니다.'}`
@@ -617,11 +627,6 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 <button type="button" className={styles.folderBtn} onClick={() => setMySettings(true)} title="처음 화면에 보일 기능, 오늘 한눈에 보일 칸, 아침 채팅을 정합니다(나에게만 적용)">
                   ⚙️ 내 설정
                 </button>
-                {!admin && (
-                  <button type="button" className={styles.folderBtn} onClick={() => setAskManager(true)} title="수업 변경·학적변동·지도 당번·연수 담당을 맡으셨으면 요청합니다">
-                    🙋 담당자 요청
-                  </button>
-                )}
               </div>
             </div>
             {data.rosterError && (
@@ -676,9 +681,6 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               forceOpen={linkFeature === 'today'}
               onHomonym={onCardHom}
             />
-            {askManager && (
-              <RequestSheet graph={props.graph} data={data} config={props.config} appName={APP_NAME} appLink={props.appLink} onSettings={(settings) => setData((d) => (d ? { ...d, settings } : d))} onClose={() => setAskManager(false)} />
-            )}
             {mySettings && (
               <Sheet title="⚙️ 내 설정" onClose={() => setMySettings(false)} width={560}>
                 <p className={styles.muted} style={{ marginTop: 0 }}>
@@ -917,7 +919,6 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             defaultOrder={FEATURES.filter((f) => f.key !== 'admin').map((f) => f.key)}
             onOpen={(key) => adminCanOpen(key) && choose(key as Role)}
             onSettings={(settings) => setData((d) => (d ? { ...d, settings } : d))}
-            openReq={linkFeature === 'admin' && linkArg.indexOf('req:') === 0 ? linkArg.slice(4) : undefined}
           />
         )}
         {data && feature && role === 'upload' && <UploadView data={data} graph={props.graph} config={props.config} appLink={props.appLink} />}
