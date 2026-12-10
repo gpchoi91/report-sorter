@@ -30,9 +30,11 @@ import {
   listCalendars,
   ensureTestCalendar,
   TEST_CAL_NAME,
-  undoBlocked
+  undoBlocked,
+  checkConnection,
+  removeBatch
 } from './academicSync';
-import { eventKey, loadCalendarEvents } from './schoolCal';
+import { eventKey, loadCalendarEvents, sameEvent } from './schoolCal';
 import { GraphError } from './graph';
 import { setAppEnv } from './env';
 import { TestGuard } from './testGuard';
@@ -507,12 +509,34 @@ describe('학사력: 넣기·되돌리기', () => {
     const r = await undoBatch(g, { ...batch, events: [batch.events[1]] }, ['s']);
     expect(r.deleted).toBe(2);
     expect(r.kept.map((k) => k.id)).toEqual(['x2']);
-    expect(g.calls.find((c) => c.p.indexOf('/events?$filter=') >= 0)!.p).toMatch(/singleValueExtendedProperties%2FAny/);
+    expect(g.calls.find((c) => c.p.indexOf('/events?$filter=') >= 0)!.p).toMatch(/singleValueExtendedProperties%2Fany/);
   });
-  it('65-3 되돌리기: 표시로 찾기가 실패해도 기록에 있는 것은 지운다', async () => {
+  it('65-3 되돌리기: 표시로 찾기가 실패해도 기록에 있는 것은 지우고, 실패를 알린다', async () => {
     const g = fakeGraph((m, p) => (m === 'DELETE' ? undefined : p.indexOf('/events?$filter=') >= 0 ? new GraphError(400, 'bad filter') : p.indexOf('/events/del') >= 0 ? ev('del', '개학', '2027-03-03', 'B1') : { id: 'c' }));
     const r = await undoBatch(g, { ...batch, events: [batch.events[1]] }, ['s']);
     expect(r.deleted).toBe(1);
+    expect(r.markSearchFailed).toBe(true);
+  });
+  it('65-4 되돌리기: 기록에 없던 일정을 지우다 실패하면 실패 목록에 담긴다(다시 되돌릴 수 있게)', async () => {
+    const g = fakeGraph((m, p) => {
+      if (m === 'DELETE') return new GraphError(500, 'x');
+      if (p.indexOf('/events?$filter=') >= 0) return { value: [{ ...(ev('x1', '찾음', '2027-03-08', 'B1') as object), createdDateTime: '2026-12-10T00:00:00Z', lastModifiedDateTime: '2026-12-10T00:00:01Z' }] };
+      return { id: 'c' };
+    });
+    const r = await undoBatch(g, { ...batch, events: [] }, ['s']);
+    expect(r.failed.map((f) => f.ev.id)).toEqual(['x1']);
+  });
+  it('65-5 연결 점검: 쓰지 않고 연결·편집 권한·표시 찾기를 확인', async () => {
+    const g = fakeGraph((m, p) =>
+      p.indexOf('/calendars?') >= 0 ? { value: [{ id: 'd', name: '일정', isDefaultCalendar: true, canEdit: false }] } : p.indexOf('/events?$filter=') >= 0 ? { value: [] } : { id: 'c' }
+    );
+    const r = await checkConnection(g, { mailbox: 'c@s.kr' });
+    expect(r.ok).toBe(false);
+    expect(r.lines.map((l) => l.ok)).toEqual([true, false, true]);
+    expect(g.calls.every((c) => c.m === 'GET')).toBe(true);
+    const bad = await checkConnection(fakeGraph(() => new GraphError(404, 'x', 'ErrorItemNotFound')), { mailbox: 'c@s.kr' });
+    expect(bad.lines).toHaveLength(1);
+    expect(bad.lines[0].text).toMatch(/공유/);
   });
   it('66 되돌리기: 일시 오류는 그 것만 실패', async () => {
     const g = fakeGraph((m, p) =>
@@ -543,7 +567,8 @@ describe('학사력: 넣기·되돌리기', () => {
   it('69 운영: 계정이 없으면 넣을 곳을 정하지 못한다', async () => {
     const g = fakeGraph(() => ({}));
     await expect(resolveTarget(g, undefined)).rejects.toThrow(/학사력 계정/);
-    expect((await resolveTarget(g, { mailbox: 'c@s.kr', calendarName: '학사' })).label).toBe('c@s.kr › 학사');
+    expect((await resolveTarget(g, { mailbox: 'c@s.kr', calendarName: '일정' })).label).toBe('학사력(c@s.kr)');
+    expect((await resolveTarget(g, { mailbox: 'c@s.kr', calendarId: 'x', calendarName: '학사' })).label).toBe('학사력(c@s.kr › 학사)');
   });
   it('70 테스트 주소: 실제 학사력 대신 내 학사력(테스트)', async () => {
     setAppEnv('test');
@@ -606,6 +631,22 @@ describe('학사력: 테스트 안전장치', () => {
     expect((await g.check('POST', 'https://graph.microsoft.com/v1.0/users/me%40s.kr/calendars/abc/events', {})).kind).toBe('pass');
     await expect(g.check('POST', 'https://graph.microsoft.com/v1.0/users/calendar%40s.kr/calendars/abc/events', {})).rejects.toThrow();
   });
+  it('77-1 일정 이름 확인이 일시 오류면 이번만 막고 기억하지 않는다', async () => {
+    let n = 0;
+    const g = new TestGuard(async <T,>(p: string): Promise<T> => {
+      if (p.indexOf('/me/calendars/') === 0) {
+        n++;
+        if (n === 1) throw new GraphError(503, 'busy');
+        return { name: TEST_CAL_NAME } as unknown as T;
+      }
+      return {} as T;
+    });
+    await expect(g.check('POST', 'https://graph.microsoft.com/v1.0/me/calendars/abc/events', {})).rejects.toThrow();
+    expect((await g.check('POST', 'https://graph.microsoft.com/v1.0/me/calendars/abc/events', {})).kind).toBe('pass');
+  });
+  it('77-2 일정 묶음 안의 일정 쓰기는 막는다', async () => {
+    await expect(guard2({ abc: TEST_CAL_NAME }).check('POST', 'https://graph.microsoft.com/v1.0/me/calendarGroups/g/calendars/abc/events', {})).rejects.toThrow();
+  });
   it('78 모임 예약(/me/events)은 그대로', async () => {
     expect((await guard2({}).check('POST', 'https://graph.microsoft.com/v1.0/me/events', { subject: 'x' })).kind).toBe('pass');
   });
@@ -627,6 +668,13 @@ describe('학사력: 되돌리기 막기·이번 주 학사일정 중복', () =>
     expect(eventKey('모의고사 (3학년)')).toBe(eventKey('모의고사'));
     expect(eventKey('1학기 중간고사')).toBe(eventKey('1학기중간고사'));
     expect(eventKey('1학년 수련회')).not.toBe(eventKey('수련회'));
+    expect(sameEvent('모의고사 (1학년)', '모의고사 (2학년)')).toBe(false);
+    expect(sameEvent('모의고사 (1학년)', '모의고사')).toBe(true);
+    expect(sameEvent('모의고사 (1·2학년)', '모의고사(1·2학년)')).toBe(true);
+  });
+  it('81-1 한 개도 넣지 못한 묶음은 기록에서 뺀다', () => {
+    expect(removeBatch({ batches: [b, { ...b, id: 'c' }] }, 'b').batches.map((x) => x.id)).toEqual(['c']);
+    expect(removeBatch(undefined, 'b')).toEqual({ batches: [] });
   });
   it('82 학사력과 NEIS에 같은 일정이 있으면 이번 주 학사일정에 한 번만', async () => {
     const ics = 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20270302\r\nDTEND;VALUE=DATE:20270303\r\nSUMMARY:입학식\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20270302\r\nDTEND;VALUE=DATE:20270303\r\nSUMMARY:1학기 개학\r\nEND:VEVENT\r\nEND:VCALENDAR';

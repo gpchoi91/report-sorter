@@ -331,14 +331,22 @@ export class TestGuard {
       // 특정 일정(달력) 안의 쓰기·이름 바꾸기·지우기: 그 일정 이름이 (테스트)여야 한다(다른 사람 일정 열기로 추가한 실제 학사력 보호)
       const calId = decode(seg[calAt]);
       if (this.calOk[calId] === undefined) {
-        this.calOk[calId] = await this.get<{ name?: string }>(`/me/calendars/${encodeURIComponent(calId)}?$select=name`)
-          .then((c) => hasMark(c.name))
-          .catch(() => false);
+        try {
+          const c = await this.get<{ name?: string }>(`/me/calendars/${encodeURIComponent(calId)}?$select=name`);
+          this.calOk[calId] = hasMark(c.name);
+        } catch (e) {
+          // 권한 없음·없음만 기억하고, 일시 오류는 이번만 막는다
+          if (permanentFail(e)) this.calOk[calId] = false;
+          return this.block('일정 이름을 확인하지 못한 일정', !permanentFail(e));
+        }
       }
       if (!this.calOk[calId]) return this.block('이름이 (테스트)가 아닌 일정');
       if (seg.length === calAt + 1 && m === 'PATCH' && typeof b.name === 'string' && !hasMark(b.name)) return this.block('테스트 일정 이름 바꾸기');
       return pass;
     }
+
+    // 일정 묶음(calendarGroups) 안의 일정 쓰기는 쓰지 않으므로 막는다
+    if ((seg[0] === 'me' || seg[0] === 'users') && path.indexOf('/calendarGroups/') >= 0) return this.block('일정 묶음 안의 일정');
 
     // ---- 일정(모임 초대) ----
     if ((seg[0] === 'me' || seg[0] === 'users') && path.indexOf('/events') >= 0) {

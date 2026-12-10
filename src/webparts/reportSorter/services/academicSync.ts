@@ -466,7 +466,7 @@ export async function ensureTestCalendar(graph: Caller): Promise<ICalTarget> {
 export async function resolveTarget(graph: Caller, s: IAcademicSyncSettings | undefined): Promise<ICalTarget> {
   if (isTestEnv()) return ensureTestCalendar(graph);
   if (!s || !hasTarget(s)) throw new Error('학사력 계정이 아직 정해지지 않았습니다. 위에서 학사력 계정을 먼저 정해 주세요.');
-  return { base: targetBase(s), label: `${s.mailbox}${s.calendarName ? ` › ${s.calendarName}` : ''}`, test: false };
+  return { base: targetBase(s), label: `학사력(${s.mailbox}${s.calendarId && s.calendarName ? ` › ${s.calendarName}` : ''})`, test: false };
 }
 
 interface IGraphEvent {
@@ -492,6 +492,9 @@ export function eventDays(e: IGraphEvent): IExisting | undefined {
   if (end < start) end = start;
   return { id: e.id, start, end, name: (e.subject || '').trim() };
 }
+
+/** '날짜가 다름'을 찾으려고 앞뒤 3주를 더 읽는다 */
+export const MOVE_WINDOW = 21;
 
 /** 학사력의 from~to 일정(되풀이 일정은 펼쳐서) */
 export async function loadExisting(graph: Caller, t: ICalTarget, from: string, to: string): Promise<IExisting[]> {
@@ -562,6 +565,11 @@ export function newBatchId(now: Date = new Date()): string {
 }
 
 /** 기록에 묶음 하나를 넣거나 바꾼다(최근 것이 앞, 오래된 것은 버림) */
+/** 기록에서 묶음 하나를 뺀다(한 개도 넣지 못한 묶음) */
+export function removeBatch(log: ISyncLog | undefined, id: string): ISyncLog {
+  return { batches: ((log && Array.isArray(log.batches) ? log.batches : []) as ISyncBatch[]).filter((x) => x && x.id !== id) };
+}
+
 export function upsertBatch(log: ISyncLog | undefined, b: ISyncBatch): ISyncLog {
   const list = ((log && Array.isArray(log.batches) ? log.batches : []) as ISyncBatch[]).filter((x) => x && x.id !== b.id);
   return { batches: [b, ...list].slice(0, MAX_BATCHES) };
@@ -638,11 +646,13 @@ export interface IUndoResult {
   /** 선생님이 이름·날짜를 고쳤거나 앱 표시가 없어 남겨 둔 것 */
   kept: ISyncedEvent[];
   failed: { ev: ISyncedEvent; msg: string }[];
+  /** 앱 표시로 기록에 없는 일정을 찾지 못함(기록에 있는 것만 지움) */
+  markSearchFailed?: boolean;
 }
 
 /** 이 묶음 표시가 달린 일정(기록에 없는 것까지 찾기: 기록 저장이 실패했을 때) */
 export async function findMarked(graph: Caller, base: string, batch: string, scopes: string[]): Promise<IGraphEvent[]> {
-  const f = enc(`singleValueExtendedProperties/Any(ep: ep/id eq '${MARK_PROP}' and ep/value eq '${batch.replace(/'/g, "''")}')`);
+  const f = enc(`singleValueExtendedProperties/any(ep: ep/id eq '${MARK_PROP}' and ep/value eq '${batch.replace(/'/g, "''")}')`);
   const out: IGraphEvent[] = [];
   let next: string | undefined = `${base}/events?$filter=${f}&$select=id,subject,isAllDay,start,end,createdDateTime,lastModifiedDateTime&$top=200`;
   for (let i = 0; next && i < 30; i++) {
@@ -675,7 +685,8 @@ export async function undoBatch(graph: Caller, b: ISyncBatch, scopes: string[], 
   try {
     extra = (await findMarked(graph, b.base, b.id, scopes)).filter((e) => !known.some((k) => k.id === e.id));
   } catch {
-    // 표시로 찾기를 못 해도 기록에 있는 것은 되돌린다
+    // 표시로 찾기를 못 해도 기록에 있는 것은 되돌린다(화면에 알리고 묶음은 닫지 않음)
+    res.markSearchFailed = true;
   }
   const total = known.length + extra.length;
   let i = 0;
@@ -743,7 +754,7 @@ export function syncError(e: unknown): string {
   if (/AADSTS65001|consent|interaction_required|AADSTS90094/i.test(m))
     return "학사력에 쓸 권한(Calendars.ReadWrite.Shared)이 아직 없습니다. Entra 관리 센터 › 앱 등록 › '대진고 편의 기능' › API 권한에 Microsoft Graph 위임 권한 Calendars.ReadWrite.Shared를 추가하고 '관리자 동의'를 눌러 주세요. 그 뒤 앱을 완전히 닫았다 다시 열어 주세요.";
   if (err && (err.status === 404 || /ErrorInvalidUser|MailboxNotEnabled|ResourceNotFound|ErrorItemNotFound/i.test(code)))
-    return '학사력 계정이나 일정을 찾지 못했습니다. 메일 주소가 맞는지, 일정이 지워지지 않았는지 확인해 주세요.';
+    return '학사력 계정이나 일정을 찾지 못했습니다. 메일 주소가 맞는지, 학사력 계정이 이 선생님께 일정 공유를 끊지 않았는지 확인해 주세요.';
   if (err && (err.status === 403 || err.status === 401 || /ErrorAccessDenied|AccessDenied/i.test(code)))
     return "학사력 일정에 쓸 권한이 없습니다. ① 앱 권한: Entra 관리 센터 › 앱 등록 › '대진고 편의 기능'에 위임 권한 Calendars.ReadWrite.Shared 추가·관리자 동의, ② 학사력 계정이 이 선생님께 일정 '편집' 권한을 공유했는지 확인해 주세요.";
   if (err && (err.status === 429 || err.status === 503 || err.status === 504)) return '요청이 많아 Microsoft 서버가 잠시 쉬어 가라고 합니다. 1~2분 뒤 다시 해 주세요.';
@@ -755,4 +766,37 @@ export function syncError(e: unknown): string {
 /** 메일 주소 모양 */
 export function looksLikeMail(s: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test((s || '').trim());
+}
+
+export interface ICheckResult {
+  ok: boolean;
+  lines: { ok: boolean; text: string }[];
+}
+
+/** 학사력 연결 점검(아무것도 쓰지 않음): 일정에 닿는지, 편집 권한, 앱 표시로 찾기가 되는지 */
+export async function checkConnection(graph: Caller, s: IAcademicSyncSettings): Promise<ICheckResult> {
+  const lines: { ok: boolean; text: string }[] = [];
+  const base = targetBase(s);
+  try {
+    await graph.call('GET', `${base}?$select=id`, undefined, undefined, SHARED_CAL_SCOPES);
+    lines.push({ ok: true, text: '학사력 일정에 연결됩니다.' });
+  } catch (e) {
+    lines.push({ ok: false, text: syncError(e) });
+    return { ok: false, lines };
+  }
+  try {
+    const list = await listCalendars(graph, s.mailbox || '');
+    const c = s.calendarId ? list.find((x) => x.id === s.calendarId) : list.find((x) => x.isDefaultCalendar);
+    if (c && c.canEdit === false) lines.push({ ok: false, text: "이 일정에 편집 권한이 없습니다. 학사력 계정에서 '편집 가능'으로 공유해 주세요." });
+    else lines.push({ ok: true, text: '일정을 넣고 지울 수 있습니다.' });
+  } catch (e) {
+    lines.push({ ok: false, text: `일정 목록을 읽지 못했습니다. ${syncError(e)}` });
+  }
+  try {
+    await findMarked(graph, base, `check-${Date.now()}`, SHARED_CAL_SCOPES);
+    lines.push({ ok: true, text: '앱이 넣은 일정을 찾을 수 있습니다(되돌리기 준비됨).' });
+  } catch (e) {
+    lines.push({ ok: false, text: `앱이 넣은 일정을 찾지 못합니다. 되돌리기는 기록에 적힌 일정만 됩니다. (${syncError(e)})` });
+  }
+  return { ok: lines.every((l) => l.ok), lines };
 }

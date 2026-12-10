@@ -43,6 +43,11 @@ import {
   syncError,
   undoBatch,
   undoBlocked,
+  removeBatch,
+  checkConnection,
+  ICheckResult,
+  MOVE_WINDOW,
+  addDays,
   upsertBatch,
   OWN_CAL_SCOPES,
   SHARED_CAL_SCOPES
@@ -107,6 +112,16 @@ export function AdminAcademic(props: IProps): React.ReactElement {
   const mailRef = React.useRef('');
   mailRef.current = mail.trim().toLowerCase();
   const [editTarget, setEditTarget] = React.useState(!hasTarget(cur));
+  const [check, setCheck] = React.useState<ICheckResult | 'busy' | undefined>();
+  const runCheck = async (): Promise<void> => {
+    if (!cur || !hasTarget(cur)) return;
+    setCheck('busy');
+    try {
+      setCheck(await checkConnection(graph, cur));
+    } catch (e) {
+      setCheck({ ok: false, lines: [{ ok: false, text: syncError(e) }] });
+    }
+  };
 
   const findCalendars = async (): Promise<void> => {
     const m = mail.trim().toLowerCase();
@@ -182,7 +197,7 @@ export function AdminAcademic(props: IProps): React.ReactElement {
     const ds = items.map((i) => i.start).concat(items.map((i) => i.end)).sort();
     const a = ds[0];
     const b = ds[ds.length - 1];
-    const existing = await loadExisting(graph, target, a, b);
+    const existing = await loadExisting(graph, target, addDays(a, -MOVE_WINDOW), addDays(b, MOVE_WINDOW));
     const rows = planRows(items, existing);
     const p: { [k: string]: boolean } = {};
     rows.forEach((r) => (p[r.key] = r.pick));
@@ -316,7 +331,7 @@ export function AdminAcademic(props: IProps): React.ReactElement {
     };
     try {
       // 미리 본 뒤 다른 선생님이 넣었을 수 있으니 넣기 직전에 한 번 더 견준다
-      const fresh = planRows(pickedRows, await loadExisting(graph, plan.target, plan.from, plan.to));
+      const fresh = planRows(pickedRows, await loadExisting(graph, plan.target, addDays(plan.from, -MOVE_WINDOW), addDays(plan.to, MOVE_WINDOW)));
       const nowExists = fresh.filter((r) => r.state === 'exists' && pickedRows.some((p) => p.key === r.key && p.state === 'new'));
       const items = pickedRows.filter((p) => !nowExists.some((x) => x.key === p.key));
       if (!items.length) {
@@ -337,7 +352,11 @@ export function AdminAcademic(props: IProps): React.ReactElement {
       });
       for (let t = 0; t < 3; t++) {
         try {
-          await saveLog(res.created);
+          if (!res.created.length) {
+            // 한 개도 넣지 못했으면 미리 적어 둔 묶음을 지운다
+            const log = cleanLog(await readJson<ISyncLog>(graph, data.settingsLoc, SYNC_LOG_FILE));
+            await writeJson(graph, data.settingsLoc, SYNC_LOG_FILE, removeBatch(log, batch.id));
+          } else await saveLog(res.created);
           saveFail = undefined;
           break;
         } catch (e) {
@@ -347,15 +366,15 @@ export function AdminAcademic(props: IProps): React.ReactElement {
       }
       audit('admin', '학사력 일정 넣기', res.created.length, plan.target.label);
       const text = [
-        `${res.created.length}개를 넣었습니다.`,
+        `${res.created.length}개를 넣었습니다.${res.created.length ? " 잘못 넣었으면 아래 '넣은 기록'에서 되돌릴 수 있습니다." : ''}`,
         nowExists.length ? `그사이 학사력에 생긴 같은 일정 ${nowExists.length}개는 넣지 않았습니다.` : '',
         res.skipped ? `멈춰서 ${res.skipped}개는 넣지 않았습니다(골라 둔 채로 남겨 두었습니다).` : '',
         res.failed.length ? `${res.failed.length}개는 넣지 못했습니다.` : '',
         saveFail ? `넣은 일정 목록을 기록에 다 적지 못했습니다(${saveFail}). 되돌리기는 앱 표시로 찾아서 할 수 있습니다.` : '',
-        res.created.length ? "잘못 넣었으면 아래 '넣은 기록'에서 되돌릴 수 있습니다. 학부모 공개 화면과 처음 화면 '이번 주 학사일정'에는 반영까지 시간이 걸릴 수 있습니다." : ''
+        res.created.length ? "학부모 공개 화면과 처음 화면의 '이번 주 학사일정'에는 반영까지 시간이 걸릴 수 있습니다." : ''
       ]
         .filter((x) => x)
-        .join(' ');
+        .join('\n');
 
       setDone({
         ok: !res.failed.length && !saveFail,
@@ -392,7 +411,13 @@ export function AdminAcademic(props: IProps): React.ReactElement {
       setUndoMsg({ ok: false, text: blocked });
       return;
     }
-    if (!(await confirm(`${shortStampOf(b.at)}에 넣은 일정 ${b.events.length}개를 ${b.target}에서 지웁니다.\n• 앱이 넣은 그대로인 일정만 지웁니다.\n• 그 뒤 선생님이 이름·날짜를 고친 일정은 남겨 둡니다.`, '되돌리기'))) return;
+    if (
+      !(await confirm(
+        `${shortStampOf(b.at)}에 넣은 일정 ${b.events.length}개를 ${b.target}에서 지웁니다.\n• 앱이 넣은 그대로인 일정만 지웁니다.\n• 그 뒤 선생님이 이름·날짜를 고친 일정은 남겨 둡니다.\n• 학부모님이 구독한 달력에는 지운 뒤에도 얼마 동안 남아 보일 수 있습니다.`,
+        '되돌리기'
+      ))
+    )
+      return;
     setUndoMsg(undefined);
     setRun({ done: 0, total: b.events.length, label: '되돌리는 중' });
     let res: Awaited<ReturnType<typeof undoBatch>>;
@@ -403,13 +428,15 @@ export function AdminAcademic(props: IProps): React.ReactElement {
       setRun(undefined);
       return;
     }
-    const failIds = res.failed.map((f) => f.ev.id);
-    const remain = b.events.filter((e) => failIds.indexOf(e.id) >= 0);
+    // 지우지 못한 것(기록에 없던 것 포함)은 다시 되돌릴 수 있게 남긴다
+    const remain = res.failed.map((f) => f.ev).filter((e, i, a) => !!e.id && a.findIndex((x) => x.id === e.id) === i);
+    const keepOpen = remain.length > 0 || !!res.markSearchFailed;
     const text = [
       `${res.deleted}개를 지웠습니다.`,
       res.gone ? `${res.gone}개는 이미 지워져 있었습니다.` : '',
       res.kept.length ? `선생님이 고친 일정 ${res.kept.length}개(${res.kept.slice(0, 3).map((k) => k.name).join(', ')}${res.kept.length > 3 ? ' 등' : ''})는 남겨 두었습니다.` : '',
-      res.failed.length ? `${res.failed.length}개는 지우지 못했습니다. 다시 되돌리기를 누르면 남은 것만 지웁니다. (${res.failed[0].msg})` : ''
+      res.failed.length ? `${res.failed.length}개는 지우지 못했습니다. 다시 되돌리기를 누르면 남은 것만 지웁니다. (${res.failed[0].msg})` : '',
+      res.markSearchFailed ? '기록에 없는 일정을 앱 표시로 찾지 못해 기록에 있는 것만 지웠습니다. 잠시 뒤 다시 되돌리기를 누르면 한 번 더 찾습니다.' : ''
     ]
       .filter((x) => x)
       .join(' ');
@@ -420,9 +447,9 @@ export function AdminAcademic(props: IProps): React.ReactElement {
         graph,
         data.settingsLoc,
         SYNC_LOG_FILE,
-        upsertBatch(fresh, { ...b, events: remain, undoneAt: remain.length ? undefined : new Date().toISOString(), kept: (b.kept || 0) + res.kept.length })
+        upsertBatch(fresh, { ...b, events: remain, undoneAt: keepOpen ? undefined : new Date().toISOString(), kept: (b.kept || 0) + res.kept.length })
       );
-      setUndoMsg({ ok: !res.failed.length, text });
+      setUndoMsg({ ok: !keepOpen, text });
     } catch (e) {
       setUndoMsg({ ok: false, text: `${text} 다만 기록을 고치지 못해 이 줄이 그대로 보입니다. 다시 되돌리기를 눌러도 이미 지운 것은 건너뜁니다. (${friendlyError(e)})` });
     } finally {
@@ -470,7 +497,19 @@ export function AdminAcademic(props: IProps): React.ReactElement {
             )}
           </span>
           {hasTarget(cur) && !editTarget && <DefaultButton text="바꾸기" disabled={busy} onClick={() => setEditTarget(true)} />}
+          {hasTarget(cur) && !editTarget && !test && <DefaultButton text="연결 점검" disabled={busy || check === 'busy'} onClick={runCheck} />}
         </div>
+        {check === 'busy' && <Spinner label="점검하는 중…(아무것도 바꾸지 않습니다)" styles={{ root: { marginTop: 6, justifyContent: 'flex-start' } }} />}
+        {check && check !== 'busy' && (
+          <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+            {check.lines.map((l, i) => (
+              <li key={i} className={l.ok ? undefined : styles.badText}>
+                {l.ok ? '✓ ' : '✗ '}
+                {l.text}
+              </li>
+            ))}
+          </ul>
+        )}
         {editTarget && (
           <>
             <p className={styles.muted} style={{ margin: '6px 0' }}>
@@ -604,14 +643,15 @@ export function AdminAcademic(props: IProps): React.ReactElement {
       {plan && (
         <div className={styles.personCard} style={{ marginTop: 12 }}>
           <h4 style={{ marginTop: 0 }}>③ 미리 보고 넣기 — {plan.target.label}</h4>
-          {!plan.target.test && <div className={styles.checkText} style={{ fontWeight: 400, marginBottom: 6 }}>넣으면 학부모님께도 바로 보입니다. 일정 이름을 한 번 더 확인해 주세요.</div>}
+          {!plan.target.test && <div className={styles.checkText} style={{ marginBottom: 6 }}>⚠ 넣으면 학부모님께도 바로 보입니다. 일정 이름을 한 번 더 확인해 주세요.</div>}
           <div style={{ marginBottom: 4 }}>
-            모두 {plan.rows.length}개 · 새 일정 <b>{count('new')}</b>개 · 학사력에 있음 {count('exists')}개 · 날짜가 다름 {count('moved')}개 · 비슷한 일정 {count('similar')}개
+            모두 {plan.rows.length}개 · 새 일정 <b>{count('new')}</b>개 · 학사력에 있음 {count('exists')}개{count('moved') ? ` · 날짜가 다름 ${count('moved')}개` : ''}
+            {count('similar') ? ` · 비슷한 일정 ${count('similar')}개` : ''}
           </div>
           <ul className={styles.muted} style={{ margin: '0 0 8px', paddingLeft: 18 }}>
             <li>새 일정: 학사력에 없어 넣을 수 있습니다. 처음부터 골라 두었습니다(공휴일은 빼 두었습니다).</li>
             <li>학사력에 있음: 같은 날짜에 같은 이름이 이미 있어 넣지 않습니다.</li>
-            <li>날짜가 다름·비슷한 일정: 학사력에 이름이 같거나 비슷한 일정이 다른 날짜(또는 같은 날)에 있습니다. 직접 보고 고르세요. 학사력의 옛 일정은 Outlook에서 고쳐 주세요.</li>
+            <li>날짜가 다름·비슷한 일정: 학사력에 같은 이름이나 비슷한 일정이 있습니다. 직접 보고 골라 주세요. 학사력의 옛 일정은 Outlook에서 고쳐 주세요.</li>
           </ul>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
             <DefaultButton
@@ -669,7 +709,7 @@ export function AdminAcademic(props: IProps): React.ReactElement {
           )}
           {done && (
             <MessageBar messageBarType={done.ok ? MessageBarType.success : MessageBarType.warning} isMultiline styles={{ root: { marginTop: 8 } }}>
-              {done.text}
+              <div style={{ whiteSpace: 'pre-line' }}>{done.text}</div>
               {done.fails && done.fails.length > 0 && (
                 <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
                   {done.fails.map((f, i) => (

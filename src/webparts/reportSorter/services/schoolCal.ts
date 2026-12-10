@@ -228,18 +228,26 @@ export async function loadCalendarEvents(
   return { ev, warn };
 }
 
+const GRADE_TAIL = /\s*\(\s*\d(\s*[·,]\s*\d)*\s*학년\s*\)\s*$/;
+const squash = (s: string): string => s.toLowerCase().replace(/[\s()[\]{}<>·.,:;'"‘’“”!?~\-_/\\|*#]/g, '');
+
 /** 일정 이름 견주기: 띄어쓰기·문장 부호·'(1·2학년)' 꼬리를 뺀다 */
 export function eventKey(name: string): string {
-  return (name || '')
-    .replace(/\s*\(\s*\d(\s*[·,]\s*\d)*\s*학년\s*\)\s*$/, '')
-    .toLowerCase()
-    .replace(/[\s()[\]{}<>·.,:;'"‘’“”!?~\-_/\\|*#]/g, '');
+  return squash((name || '').replace(GRADE_TAIL, ''));
+}
+
+/** 같은 일정인지: 꼬리를 뺀 이름이 같고, 학년 꼬리가 한쪽에만 있거나 서로 같을 때(1학년·2학년 모의고사는 다른 일정) */
+export function sameEvent(a: string, b: string): boolean {
+  if (eventKey(a) !== eventKey(b)) return false;
+  const ta = (a.match(GRADE_TAIL) || [''])[0];
+  const tb = (b.match(GRADE_TAIL) || [''])[0];
+  return !ta || !tb || squash(ta) === squash(tb);
 }
 
 function addPart(cur: INeisEvent, name: string): void {
   const n = name.trim();
   const list = cur.name ? cur.name.split(', ') : [];
-  if (list.some((x) => eventKey(x) === eventKey(n))) return;
+  if (list.some((x) => sameEvent(x, n))) return;
   cur.name = cur.name ? `${cur.name}, ${n}` : n;
 }
 
