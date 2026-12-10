@@ -15,8 +15,9 @@ import {
   ReqGroup,
   cancelRequest,
   decideRequest,
-  hasRole,
+  hasRoleAny,
   managerRoles,
+  myMails,
   pendingOf,
   requestAutoOn,
   sendRequest,
@@ -97,7 +98,8 @@ export function RequestSheet(p: IReqProps & { onClose: () => void }): React.Reac
   const groups = p.groups || GROUPS;
   const roles = managerRoles(p.config, p.data.settings).filter((r) => groups.indexOf(r.group) >= 0);
   const cur = roles.find((r) => r.key === pick);
-  const mine = (list || []).filter((r) => lower(r.byEmail) === d.myEmail).slice(0, 5);
+  const mails = myMails(d);
+  const mine = (list || []).filter((r) => mails.indexOf(lower(r.byEmail)) >= 0).slice(0, 5);
   const auto = cur ? requestAutoOn(p.data.settings, cur.group) : true;
 
   const send = async (): Promise<void> => {
@@ -107,10 +109,15 @@ export function RequestSheet(p: IReqProps & { onClose: () => void }): React.Reac
     try {
       const r = await sendRequest(d, cur.key, note);
       if (r.settings) p.onSettings(r.settings);
-      const chat = r.failed.length && !r.sent ? ' 관리자에게 채팅은 보내지 못했습니다. 관리자에게 직접 말씀해 주세요.' : '';
+      // 한 분에게도 못 보냈으면(채팅 실패·알릴 관리자 없음) 직접 말씀하시게 안내
+      const chat = !r.sent ? ' 관리자에게 채팅은 보내지 못했습니다. 관리자에게 직접 말씀해 주세요.' : '';
+      const rec = r.recordFailed ? ' 요청 기록은 남기지 못했습니다.' : '';
       setMsg({
-        ok: !chat,
-        text: r.r.state === 'auto' ? `${cur.name}가 되었습니다. 관리자에게는 알림이 갔습니다.${chat}` : `${cur.name} 요청을 보냈습니다. 관리자가 허락하면 채팅으로 알려 드립니다.${chat}`
+        ok: !chat && !rec,
+        text:
+          r.r.state === 'auto'
+            ? `${cur.name}가 되었습니다.${r.sent ? ' 관리자에게는 알림이 갔습니다.' : ''}${chat}${rec}`
+            : `${cur.name} 요청을 보냈습니다. 관리자가 허락하면 채팅으로 알려 드립니다.${chat}`
       });
       setPick(undefined);
       setNote('');
@@ -148,6 +155,7 @@ export function RequestSheet(p: IReqProps & { onClose: () => void }): React.Reac
         </MessageBar>
       )}
       {err && <MessageBar messageBarType={MessageBarType.warning}>지난 요청을 읽지 못했습니다: {err}</MessageBar>}
+      {!d.myEmail && <MessageBar messageBarType={MessageBarType.warning}>계정 이메일을 알 수 없어 담당자 요청을 할 수 없습니다. 관리자에게 직접 말씀해 주세요.</MessageBar>}
       {!list ? (
         <Spinner size={SpinnerSize.small} label="불러오는 중..." />
       ) : (
@@ -159,7 +167,7 @@ export function RequestSheet(p: IReqProps & { onClose: () => void }): React.Reac
               <div className={styles.trLabel}>{GROUP_NAME[g]}</div>
               <div className={styles.trChoice} role="radiogroup" aria-label={GROUP_NAME[g]}>
                 {rs.map((r) => {
-                  const have = hasRole(r, d.myEmail);
+                  const have = hasRoleAny(r, mails);
                   const wait = !!pendingOf(list, r.key, d.myEmail);
                   return (
                     <button
@@ -168,7 +176,7 @@ export function RequestSheet(p: IReqProps & { onClose: () => void }): React.Reac
                       role="radio"
                       aria-checked={pick === r.key}
                       className={`${styles.trChoiceBtn} ${pick === r.key ? styles.trChoiceOn : ''}`}
-                      disabled={busy || have || wait}
+                      disabled={busy || have || wait || !d.myEmail}
                       onClick={() => setPick(r.key)}
                     >
                       {r.name.replace(/ 담당자$/, '')}
@@ -226,7 +234,9 @@ export function RequestPanel(p: IReqProps & { focusReq?: string }): React.ReactE
   const groups = p.groups || GROUPS;
   const inGroups = (r: IManagerRequest): boolean => groups.indexOf(r.group) >= 0;
   const waiting = (list || []).filter((r) => r.state === 'wait' && inGroups(r));
-  const recent = (list || []).filter((r) => r.state !== 'wait' && inGroups(r)).slice(0, 20);
+  const done = (list || []).filter((r) => r.state !== 'wait' && inGroups(r));
+  // 최근 20건 + 링크로 연 요청(20건 밖이어도 보이게)
+  const recent = done.slice(0, 20).concat(done.slice(20).filter((r) => r.id === p.focusReq));
 
   const setAuto = async (g: ReqGroup, on: boolean): Promise<void> => {
     setBusy(true);
