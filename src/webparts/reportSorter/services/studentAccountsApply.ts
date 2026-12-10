@@ -739,7 +739,28 @@ export interface IAccountList {
   excluded: number;
   /** 주소 앞 두 자리가 여럿(전환 중)이면 그 목록 */
   prefixes: string[];
+  /** '학생 명단(올리기 양식)' 시트 줄(UPLOAD_HEADERS). 지금 학년도 주소·로그인되는 학번 모양 계정만 */
+  upload: string[][];
 }
+
+/**
+ * '1. 새 학년도 학생 명단 올리기' 양식 머리글(빈 양식·지금 명단 받기 공통).
+ * 학년·반·번호는 새 학년도 값을 적는 칸(학번은 앱이 만듦: 학번 열을 두면 학년·반·번호와 따로 고쳐 어긋나기 쉬움).
+ * 지난 학번·지난 계정은 재학생의 지금 계정을 정확히 찾는 칸. 마지막 열은 앱이 읽지 않는 참고 칸.
+ */
+export const UPLOAD_HEADERS = ['학년', '반', '번호', '이름', '지난 학번', '지난 계정', '참고(앱이 읽지 않음)'];
+/** 올리기 양식에서 새 학년도 값을 적는 열 수(앞에서부터) */
+export const UPLOAD_NEW_COLS = 4;
+export const UPLOAD_SHEET = '학생 명단(올리기 양식)';
+export const UPLOAD_HELP = [
+  '한 줄에 학생 한 명씩, 새 학년도(바꾼 뒤) 학년·반·번호·이름을 적습니다. 학년·반·번호는 숫자만 적습니다. 학번(예: 20305)과 새 계정 주소는 앱이 만듭니다.',
+  "재학생: '지난 학번'(지금 학번, 예: 10305)이나 '지난 계정'(지금 로그인 주소)을 꼭 남겨 둡니다. 이 칸으로 지금 계정을 정확히 찾아 주소만 바꿉니다(메일·파일은 그대로).",
+  "신입생·전입생: 맨 아래에 줄을 더해 학년·반·번호·이름만 적고 '지난 학번'·'지난 계정'은 비워 둡니다. 새 계정을 만듭니다.",
+  "'지금 학생 계정 명단 받기'로 받은 파일은 지금 학생이 미리 채워져 있습니다. 학년·반·번호 칸만 새 반 편성대로 채우고, 졸업생·전출생 줄은 지웁니다. 학년·반·번호가 빈 줄이 있으면 올릴 때 막힙니다.",
+  "'참고(앱이 읽지 않음)' 칸은 지금 반·확인할 점을 적어 둔 칸입니다. 고치거나 지워도 됩니다.",
+  '머리글(색칠된 첫 줄) 이름은 바꾸거나 지우지 않습니다. 다른 파일에서 복사할 때는 값으로 붙여넣기(붙여넣기 옵션 › 값) 합니다.',
+  '이 파일에는 학생 개인정보(이름·계정)가 들어갑니다. 올린 뒤에는 내 컴퓨터의 파일을 지우고, 메신저·메일로 주고받지 않습니다.'
+];
 export const HAND_OUT_HEADERS = ['번호', '학번', '이름', '계정(로그인 주소)', '처음 비밀번호(따로 안내)', '받은 확인', '비고'];
 
 /** 명단 + 반별 지급 명단. domain이 있으면 그 도메인 계정만(교육청 공용 테넌트 대비) */
@@ -809,12 +830,14 @@ export function accountList(
       if (main && pre && pre !== main) notes.push(pre < main ? `지난 학년도 주소(${pre}_, 졸업·전출?)` : `다음 학년도 주소(${pre}_)`);
       if (main && !pre) notes.push('학년도 없는 주소');
       if (!five) notes.push('학번이 5자리가 아님');
-      const handOut = five && g >= 1 && g <= 3 && c >= 1 && n >= 1 && !!pre && u.accountEnabled !== false;
+      const usable = five && g >= 1 && g <= 3 && c >= 1 && n >= 1 && u.accountEnabled !== false;
+      const handOut = usable && !!pre;
       return {
         pre,
         g,
         c,
         handOut,
+        usable,
         mismatch: notes.indexOf('학번 반과 그룹 반이 다름') >= 0,
         // 지금 학년도 주소 먼저, 그다음 학번 순
         key: [prefixOf(u) === main ? 0 : 1, g || 9, c || 99, n || 99, id, lower(u.userPrincipalName)],
@@ -858,5 +881,13 @@ export function accountList(
       })
     );
   });
-  return { rows: rows.map((r) => r.row), sheets, excluded: rows.filter((r) => !r.handOut).length, prefixes: many ? pres : [] };
+  // 올리기 양식: 지금 학년도 주소(앞자리가 없는 학교는 전부)·로그인되는 학번 모양 계정. 새 학년도 학년·반·번호는 비워 둔다(그대로 올려 잘못 바뀌지 않게)
+  const upload = rows
+    .filter((r) => r.usable && (main ? r.pre === main : !r.pre))
+    .map((r) => {
+      const [g, c, n, id, name, upn] = r.row;
+      const note = [`지금 ${g}학년 ${c}반 ${n}번`, g === '3' ? '졸업이면 이 줄 지우기' : '', r.row[12]].filter((x) => x).join(', ');
+      return ['', '', '', name, id, upn, note];
+    });
+  return { rows: rows.map((r) => r.row), sheets, excluded: rows.filter((r) => !r.handOut).length, prefixes: many ? pres : [], upload };
 }
