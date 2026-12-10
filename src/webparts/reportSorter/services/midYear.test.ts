@@ -426,3 +426,12 @@ describe('바꾸기 기록 한도', () => {
     expect(withHistory({}, list).newYear!.history).toHaveLength(10);
   });
 });
+
+describe('바꾸기 기록 한도(명단 보관본 되돌림)', () => {
+  it('65. 명단 보관본을 되돌린 학생 명단 기록은 붙이지 않음', () => {
+    const base = (i: number, parts: string[]): INyHistory => ({ at: `2026-01-${10 + i}`, by: '관리', year: 2027, parts, backups: [], status: 'done' });
+    const r: INyHistory = { ...base(99, ['학생 명단']), backups: [{ kind: 'roster', driveId: 'd', id: 'b', name: 'n', webUrl: '', target: { driveId: 'd', id: 't', name: 'n', webUrl: '' }, rolledBackAt: 'x' }] };
+    const list = Array.from({ length: 12 }, (_, i) => base(i, ['수업(학생편성현황)'])).concat([r]);
+    expect(withHistory({}, list).newYear!.history).toHaveLength(10);
+  });
+});

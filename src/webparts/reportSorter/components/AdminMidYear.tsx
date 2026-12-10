@@ -11,7 +11,7 @@ import { saveBlob, XLSX_TYPE } from '../services/download';
 import { clearScheduleCache } from '../services/scheduleSource';
 import { buildMidYearTemplate, midYearTemplateFileName } from '../services/newYearTemplate';
 import { targetHeader } from '../services/newYear';
-import { INyFileRef, INyHistory, INyPlan, applyPlan, carryFrom, downloadRef, fileRef, historyOf, staleUnfinished, testBlocked, withHistory } from '../services/newYearApply';
+import { INyFileRef, INyHistory, INyPlan, applyPlan, downloadRef, fileRef, historyOf, testBlocked, unfinished, withHistory } from '../services/newYearApply';
 import { IMergeDetailResult, mergeClubs, mergeDetails } from '../services/myClassStore';
 import { IClubChange, IEnrollMerge, IMidUpload, MidKind, enrollKeepsOthers, enrollLabel, mergeEnrollSheet, readMidUpload } from '../services/midYear';
 
@@ -33,6 +33,10 @@ function othersRunning(list: INyHistory[], me: string, now: number = Date.now())
   if (!h || h.status !== 'running' || h.rolledBackAt || h.by === me) return undefined;
   return now - Date.parse(h.at) < 30 * 60 * 1000 ? h : undefined;
 }
+
+/** 끝나지 않은(중단·실패 후 복구 못 한) 바꾸기가 있으면 반쯤 바뀐 시트 위에 합치게 되므로 막는다(확인자 2회차) */
+const UNFINISHED =
+  "수강: 끝나지 않은 명단 바꾸기가 있어(중단됐거나 자동 복구를 못 함) 바꾸지 않았습니다. '🗓️ 새 학년도 한 번에 바꾸기' 화면 맨 위의 '바꾸기 전으로 되돌리기'를 먼저 눌러 주세요.";
 
 const KIND_TEXT: Record<MidKind, string> = { add: '새로 넣음', update: '고침', same: '바뀌는 것 없음', conflict: '건너뜀' };
 const work = (k: MidKind): boolean => k === 'add' || k === 'update';
@@ -147,6 +151,7 @@ export function AdminMidYear(props: {
                 if (!live()) return;
                 const block = testBlocked([roster.ref]);
                 if (block) return setEnroll(block);
+                if (unfinished(historyOf(data.settings))) return setEnroll(UNFINISHED.replace('수강: ', '').replace('바꾸지 않았습니다', '지금은 수강을 바꿀 수 없습니다'));
                 if (!roster.rows) return setEnroll(`지금 명단 엑셀에서 '${enrollPrefix}…' 시트를 찾지 못했습니다. ⚙️ 관리 › 파일·연결을 확인해 주세요.`);
                 try {
                   setEnroll({ m: mergeEnrollSheet(roster.rows, u.enroll!.rows, knownRoom), roster });
@@ -243,8 +248,8 @@ export function AdminMidYear(props: {
       lines.push(`수강: ${other.by} 선생님이 명단 바꾸기를 하는 중이라 바꾸지 않았습니다. 30분 뒤 다시 해 주세요.`);
       return { ok: false, stop: false };
     }
-    if (staleUnfinished(list)) {
-      lines.push("수강: 끝나지 않은 채 하루가 지난 새 학년도 바꾸기가 있어 바꾸지 않았습니다. '새 학년도 한 번에 바꾸기' 화면에서 먼저 되돌려 주세요.");
+    if (unfinished(list)) {
+      lines.push(UNFINISHED);
       return { ok: false, stop: false };
     }
     // 바꾸기 직전에 명단 엑셀을 새로 읽어 다시 합친다(미리 본 뒤 누가 고쳤어도 그 내용 위에 합침)
@@ -279,7 +284,7 @@ export function AdminMidYear(props: {
       if (props.onSettings) props.onSettings(saved);
     };
     const plan: INyPlan = { year: props.rosterYear, roster: { ref: roster.ref, sheets: [{ kind: 'enroll', sheet: roster.sheet, header: m.header, rows: m.rows }], expect: {} } };
-    const r = await applyPlan(graph, config, data, plan, me, (t) => setBusy(`수강: ${t}`), saveH, carryFrom(list));
+    const r = await applyPlan(graph, config, data, plan, me, (t) => setBusy(`수강: ${t}`), saveH);
     if (r.history) {
       let saved = false;
       for (let i = 0; i < 3 && !saved; i++) {
@@ -316,7 +321,8 @@ export function AdminMidYear(props: {
     const my = seq.current;
     const many = dWork + cWork + eWork > 30;
     const unknown = eChanges.filter((c) => work(c.kind) && c.unknownRooms).map((c) => enrollLabel(c));
-    const skipped = count(dChanges, 'conflict') + count(cChanges, 'conflict') + count(eChanges, 'conflict');
+    const failedCls = (details || []).filter((r) => !r.ok);
+    const skipped = count(dChanges, 'conflict') + count(cChanges, 'conflict') + count(eChanges, 'conflict') + failedCls.length;
     const parts = [
       dWork ? `• 학생 정보: ${summary(dChanges.filter((c) => work(c.kind)))}` : '',
       eWork ? `• 수강: ${eWork}명. 학교 명단 엑셀의 학생편성현황 시트에서 이 학생 줄만 바꾸고, 바꾸기 전 보관본을 남깁니다.` : '',
@@ -345,6 +351,7 @@ export function AdminMidYear(props: {
         ok = false;
         lines.push(`동아리: 저장하지 않았습니다. ${clubs}`);
       }
+      failedCls.forEach((r) => lines.push(`학생 정보 ${r.grade}-${r.cls}반: ${r.error}`));
       if (skipped) {
         ok = false;
         lines.push(`건너뛴 ${skipped}건(미리 보기 표의 '건너뜀')은 저장하지 않았습니다. 고쳐서 그 학생만 다시 올려 주세요.`);
@@ -490,16 +497,20 @@ export function AdminMidYear(props: {
                                   c.kind,
                                   c.kind === 'conflict'
                                     ? `: 이 학번에 다른 학생(${c.other})이 있어 저장하지 않습니다. 학번을 고쳐 다시 올려 주세요.`
-                                    : c.fields.length
-                                      ? `(${c.fields.join('·')})`
-                                      : ''
+                                    : c.kind === 'add' && !rosterName[c.s.id]
+                                      ? '(확인 필요)'
+                                      : c.fields.length
+                                        ? `(${c.fields.join('·')})`
+                                        : ''
                                 )}
                                 {c.kind === 'add' && !rosterName[c.s.id] && (
-                                  <div className={styles.muted}>학교 명단(계정)에 없는 학생입니다. 학적변동 엑셀에 전입을 적거나 학생 명단에 계정을 넣어야 채팅·보고서 분류·수업 선생님 화면에 나옵니다.</div>
+                                  <div className={styles.badText}>
+                                    학교 명단(계정)에 없는 학생입니다. 저장은 되지만, 학적변동 엑셀에 전입을 적거나 학생 명단에 계정을 넣어야 채팅·보고서 분류·수업 선생님 화면에 나옵니다.
+                                  </div>
                                 )}
                                 {c.kind === 'add' && sameNameElsewhere(c.s.id, c.s.name).length > 0 && (
                                   <div className={styles.muted}>
-                                    같은 이름 학생이 {sameNameElsewhere(c.s.id, c.s.name).join(', ')}에도 있습니다. 반을 옮긴 학생이면 옛 반 줄이 남으니 옛 반 담임이 &apos;빠짐&apos;으로 처리해 주세요.
+                                    같은 이름 학생이 {sameNameElsewhere(c.s.id, c.s.name).join(', ')}에도 있습니다. 반을 옮긴 학생이면 옛 반 줄이 남으니 옛 반 담임이 우리 반 › 학생 정보에서 &apos;빠짐&apos;으로 적어 주세요.
                                   </div>
                                 )}
                                 {c.kind !== 'add' && c.kind !== 'conflict' && c.s.mark === '빠짐' && (
@@ -608,7 +619,7 @@ export function AdminMidYear(props: {
           <p className={styles.muted} style={{ marginBottom: 0 }}>
             아직 저장 전입니다.
             {(() => {
-              const n = count(dChanges, 'conflict') + count(cChanges, 'conflict') + count(eChanges, 'conflict');
+              const n = count(dChanges, 'conflict') + count(cChanges, 'conflict') + count(eChanges, 'conflict') + (details || []).filter((r) => !r.ok).length;
               return n ? ` 건너뜀 ${n}건은 저장되지 않습니다.` : '';
             })()}
           </p>
