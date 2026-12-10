@@ -4,7 +4,7 @@ import styles from './ReportSorter.module.scss';
 
 import { friendlyError } from '../services/graph';
 
-import { ITeacher, loadSavedGroups } from '../services/teachers';
+import { ITeacher } from '../services/teachers';
 
 import { audit } from '../services/audit';
 
@@ -13,7 +13,8 @@ import { dueLabel } from '../services/circular';
 import { featureState } from '../services/config';
 import { ITrainDept, ITrainPerson, ITrainState, ITraining, TITLE_MAX, checkTraining, isGone, isTarget, newTrainingId, nextNo, remindDays, statusOf, trainingHtml } from '../services/training';
 
-import { RecipientPicker } from './RecipientPicker';
+import { RecipientPicker, useSavedGroups } from './RecipientPicker';
+import { useSubjects } from './useSubjects';
 
 import { Sheet } from './Sheet';
 
@@ -43,7 +44,9 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
   const [err, setErr] = React.useState<string | undefined>();
   const [done, setDone] = React.useState<string | undefined>();
   const input = React.useRef<HTMLInputElement>(null);
-  const saved = React.useMemo(() => loadSavedGroups(ctx.data.me.id), [ctx.data.me.id]);
+  const groups = useSavedGroups(ctx.data.me.id);
+  // 교과별 보기: '고른 선생님'을 눌렀을 때만 시간표를 읽는다
+  const subjects = useSubjects(ctx.graph, ctx.config, ctx.data, ctx.teachers, target === 'pick');
   const teachers = ctx.teachers || [];
   const byId: { [id: string]: ITeacher } = {};
   teachers.forEach((t) => (byId[t.id] = t));
@@ -231,6 +234,7 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
 
   return (
     <Sheet title={p.orig ? `✏️ ${p.orig.no}. ${p.orig.title} 수정` : '＋ 연수 등록'} onClose={p.onClose} busy={busy} width={900}>
+      {groups.el}
       {notAll && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 10 } }}>
           선생님들이 아직 이 기능을 열 수 없습니다({featureMode === 'managers' ? '관리자·담당자만' : '관리자만'}). ⚙️ 관리 › 기능 켜기·끄기에서 &apos;모두 사용&apos;으로 바꾼 뒤 안내를 보내 주세요.
@@ -370,7 +374,19 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
           {target === 'pick' &&
             (ctx.teachers ? (
               <div style={{ marginTop: 8 }}>
-                <RecipientPicker teachers={teachers} homerooms={ctx.data.homerooms} myId="" selected={picked} onChange={setPicked} busy={busy} saved={saved} deptGroups={ctx.settings.deptGroups} />
+                <RecipientPicker
+                  teachers={teachers}
+                  homerooms={ctx.data.homerooms}
+                  myId=""
+                  selected={picked}
+                  onChange={setPicked}
+                  busy={busy}
+                  saved={groups.saved}
+                  onRemoveSaved={groups.remove}
+                  showSubjects
+                  subjects={subjects}
+                  deptGroups={ctx.settings.deptGroups}
+                />
               </div>
             ) : (
               <Spinner size={SpinnerSize.small} label="선생님 목록을 불러오는 중..." />

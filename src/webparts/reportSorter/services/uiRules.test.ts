@@ -12,6 +12,33 @@ describe('화면 규칙', () => {
     expect(bad).toEqual([]);
   });
 
+  it('받는 선생님 고르기(RecipientPicker)는 어디서나 부서별·교과별·저장한 묶음 세 탭을 다 켠다(1.76.1)', () => {
+    const files = fs.readdirSync(COMPONENTS).filter((f) => f.endsWith('.tsx') && f !== 'RecipientPicker.tsx');
+    const uses: string[] = [];
+    const bad: string[] = [];
+    files.forEach((f) => {
+      const src = fs.readFileSync(path.join(COMPONENTS, f), 'utf8');
+      // 태그 끝(줄 맨 앞의 />) 또는 한 줄로 쓴 태그 끝까지
+      const re = /<RecipientPicker(?:[^\n]*\/>|[\s\S]*?\n\s*\/>)/g;
+      let m: RegExpExecArray | null;
+      const n = (src.match(/<RecipientPicker[\s>]/g) || []).length;
+      const before = uses.length;
+      while ((m = re.exec(src))) {
+        uses.push(f);
+        const tag = m[0];
+        const miss = ['showSubjects', 'subjects=', 'saved=', 'deptGroups='].filter((k) => tag.indexOf(k) < 0);
+        if (/showSubjects=\{false\}/.test(tag)) miss.push('showSubjects={false}');
+        // 회람 확인·연수 등록은 저장한 묶음 ✕ 지우기까지 채팅 보내기와 같게
+        if (['SendChatView.tsx', 'CircularView.tsx', 'TrainingEditor.tsx'].indexOf(f) >= 0 && tag.indexOf('onRemoveSaved=') < 0) miss.push('onRemoveSaved');
+        if (miss.length) bad.push(`${f}: ${miss.join(', ')}`);
+      }
+      if (uses.length - before !== n) bad.push(`${f}: 태그를 다 읽지 못함`);
+    });
+    // 채팅 보내기·특별실 예약 알림·회람 확인·연수 등록
+    expect(uses.length).toBeGreaterThanOrEqual(4);
+    expect(bad).toEqual([]);
+  });
+
   it('기능 안 탭은 FeaturePivot(Guide.tsx) 한 곳에서만 Pivot을 쓴다(공통 탭 모양 1.64)', () => {
     const files = fs.readdirSync(COMPONENTS).filter((f) => f.endsWith('.tsx') && f !== 'Guide.tsx');
     const bad = files.filter((f) => /<Pivot[\s>]/.test(fs.readFileSync(path.join(COMPONENTS, f), 'utf8')));
