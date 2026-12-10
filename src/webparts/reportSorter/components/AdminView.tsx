@@ -850,6 +850,7 @@ function TabsEditor(p: { feature: string; list: { key: string; name: string }[];
             <TextField
               ariaLabel={`${def(t.key).name} 탭 이름`}
               value={t.name}
+              maxLength={20}
               placeholder={def(t.key).name}
               onChange={(_, v) => p.onChange(p.list.map((x) => (x.key === t.key ? { ...x, name: v || '' } : x)))}
             />

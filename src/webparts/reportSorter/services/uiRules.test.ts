@@ -20,12 +20,21 @@ describe('화면 규칙', () => {
 
   it('선택한 탭은 보라색 채움·굵게, 어두운 모드·고대비 규칙이 있다(1.64)', () => {
     const scss = fs.readFileSync(path.join(COMPONENTS, 'ReportSorter.module.scss'), 'utf8');
-    const sel = scss.slice(scss.indexOf('.app :global(.ms-Pivot-link.is-selected),'));
-    expect(sel.slice(0, 400)).toMatch(/background: var\(--rs-accent\);[\s\S]*font-weight: 700;/);
+    const block = (head: string): string => {
+      const at = scss.indexOf(head);
+      expect(at).toBeGreaterThanOrEqual(0);
+      return scss.slice(at, scss.indexOf('\n}', at));
+    };
+    const sel = block('.app :global(.ms-Pivot-link.is-selected),\n');
+    expect(sel).toMatch(/background: var\(--rs-accent\);/);
+    expect(sel).toMatch(/font-weight: 700;/);
     expect(scss).toMatch(/\.dark :global\(\.ms-Pivot-link\.is-selected\)/);
-    expect(scss).toMatch(/@media \(forced-colors: active\) \{\s*\.app :global\(\.ms-Pivot-link\.is-selected\)/);
+    expect(scss).toMatch(/@media \(forced-colors: active\)\s*\{\s*\.app :global\(\.ms-Pivot-link\.is-selected\)/);
     // 탭 이름은 잘리지 않게(말줄임 금지)
-    const link = scss.slice(scss.indexOf('.app :global(.ms-Pivot-link),'), scss.indexOf('.app :global(.ms-Pivot-link.is-selected),'));
-    expect(link).not.toMatch(/text-overflow|ellipsis/);
+    const link = block('.app :global(.ms-Pivot-link),\n');
+    expect(link).toMatch(/white-space: normal;/);
+    expect(scss).not.toMatch(/ms-Pivot[^{]*\{[^}]*(text-overflow|ellipsis)/);
+    // '…' 메뉴 탭 묶음은 바깥 div(className)를 거쳐 .ms-Pivot을 잡아야 함
+    expect(scss).toMatch(/\.pivotMenu :global\(\.ms-Pivot\)/);
   });
 });
