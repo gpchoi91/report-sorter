@@ -125,7 +125,7 @@ const USERS = TEACHERS.map((n, i) => ({
   officeLocation: ['본관 1층 교무실', '본관 2층 연구실', '별관 정보실'][i % 3],
   accountEnabled: true
 }));
-/** 계정 정보 바꾸기 기록 미리보기(1.74.0) */
+/** 계정 정보 바꾸기 기록 미리보기(1.75.0) */
 const ACCT_HISTORY = {
   runs: [
     {
