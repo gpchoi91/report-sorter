@@ -15,7 +15,7 @@ export interface IHandoverRole {
   changedAt?: string;
   /** 이번 준비 기간(지난해 11월 이후)에 바꿨나 */
   changedThisPrep: boolean;
-  /** 바꾸지 않고 '그대로 맡음'을 확인한 기록 */
+  /** 관리자가 '이 담당자로 확인'을 누른 기록 */
   confirmedBy?: string;
   confirmedAt?: string;
 }
@@ -64,6 +64,7 @@ function dropLoneSurrogates(s: string): string {
 
 export function xmlText(s: string): string {
   return dropLoneSurrogates(String(s === undefined || s === null ? '' : s))
+    .replace(/\r\n?/g, '\n')
     // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g, '')
     .replace(/&/g, '&amp;')
@@ -77,14 +78,22 @@ function stamp(iso: string | Date | undefined): string {
   const d = typeof iso === 'string' ? new Date(iso) : iso;
   if (isNaN(d.getTime())) return '';
   const p = (n: number): string => (n < 10 ? '0' : '') + n;
-  return `${d.getFullYear()}.${p(d.getMonth() + 1)}.${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  // 날짜 중간에서 줄이 바뀌지 않게 붙임 빈칸
+  return `${d.getFullYear()}.${p(d.getMonth() + 1)}.${p(d.getDate())}\u00A0${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-/** 역할 상태 글: 이번에 바꿈 / 그대로 맡음 확인 / 아직 */
+/**
+ * 역할 상태(2차 검토: 바꾼 기록만으로는 ‘다 바꿨다’고 보지 않는다 — 관리자가 역할마다 확인을 눌러야 ✔).
+ * 확인한 뒤 담당자를 또 바꿨으면 다시 확인해야 한다.
+ */
 export function roleStatus(r: IHandoverRole): { ok: boolean; text: string } {
-  if (r.changedThisPrep) return { ok: true, text: '✔ 이번 준비 기간에 바꿈' };
-  if (r.confirmedAt) return { ok: true, text: `✔ 그대로 맡음 확인(${r.confirmedBy || ''} ${stamp(r.confirmedAt)})`.replace('( ', '(') };
-  return { ok: false, text: '⚠ 아직 확인 안 함' };
+  const empty = !r.people.length;
+  if (r.confirmedAt) {
+    const later = r.changedAt && Date.parse(r.changedAt) > Date.parse(r.confirmedAt);
+    if (later) return { ok: false, text: '⚠ 확인한 뒤 바뀜(다시 확인)' };
+    return { ok: true, text: `✔ ${empty ? '비워 둠 ' : ''}확인(${[r.confirmedBy, stamp(r.confirmedAt)].filter((x) => x).join(' ')})` };
+  }
+  return { ok: false, text: empty ? '⚠ 담당자 없음' : '⚠ 아직 확인 안 함' };
 }
 
 interface IRun {
@@ -179,7 +188,7 @@ export function buildHandoverXml(inp: IHandoverInput): string {
   body.push(
     para([
       {
-        t: '새 학년도 업무 분장대로 바꾸거나, 그대로 맡는 역할은 체크리스트에서 ‘그대로 맡음’을 눌러 확인합니다. 새 담당자 칸은 인계할 때 손으로 적어도 됩니다. 위치: ⚙️ 관리 › 담당자·권한',
+        t: '새 학년도 업무 분장대로 바꾼 뒤(그대로면 바꾸지 않고) 체크리스트의 담당자 표에서 역할마다 ‘이 담당자로 확인’을 누릅니다. 새 담당자 칸은 인계할 때 손으로 적어도 됩니다. 위치: ⚙️ 관리 › 담당자·권한',
         color: '595959'
       }
     ])
@@ -190,7 +199,7 @@ export function buildHandoverXml(inp: IHandoverInput): string {
     rr.push([
       [r.role],
       [r.people.length ? r.people.join(', ') : { t: '(없음)', color: 'B00020' }],
-      [r.changedAt ? `${stamp(r.changedAt)}${r.changedBy ? ` ${r.changedBy}` : ''}` : '바꾼 기록 없음', { t: `\n${st.text}`, color: st.ok ? '1B5E20' : 'B00020' }],
+      [r.changedAt ? `${stamp(r.changedAt)}${r.changedBy ? ` ${r.changedBy}` : ''}${r.changedThisPrep ? ' (이번 준비 기간)' : ''}` : '바꾼 기록 없음', { t: `\n${st.text}`, color: st.ok ? '1B5E20' : 'B00020' }],
       ['']
     ]);
   }
@@ -231,12 +240,12 @@ export function buildHandoverXml(inp: IHandoverInput): string {
   const sr: (IRun | string)[][][] = [[['권한'], ['쓰는 곳']]];
   for (const s of inp.scopes) sr.push([[s.scope], [s.why]]);
   if (!inp.scopes.length) sr.push([['(없음)'], ['']]);
-  body.push(table([3600, 5400], sr));
+  body.push(table([4200, 4800], sr));
   if (inp.extraScopes && inp.extraScopes.length) {
     body.push(para([{ t: '기능을 처음 쓸 때 동의 창이 뜨는 권한', b: true }], { keepNext: true }));
     const er: (IRun | string)[][][] = [[['권한'], ['쓰는 곳']]];
     for (const s of inp.extraScopes) er.push([[s.scope], [s.why]]);
-    body.push(table([3600, 5400], er));
+    body.push(table([4200, 4800], er));
   }
   const extra = steps.filter((s) => s.perms && s.id !== 'scopes');
   if (extra.length) {
@@ -277,7 +286,7 @@ const STYLES =
   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
   '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
   `<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="${FONT}" w:hAnsi="${FONT}" w:eastAsia="${FONT}" w:cs="${FONT}"/><w:sz w:val="20"/><w:szCs w:val="20"/><w:lang w:val="ko-KR" w:eastAsia="ko-KR"/></w:rPr></w:rPrDefault>` +
-  '<w:pPrDefault><w:pPr><w:wordWrap w:val="0"/><w:spacing w:after="80" w:line="300" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>' +
+  '<w:pPrDefault><w:pPr><w:spacing w:after="80" w:line="300" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>' +
   '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>' +
   '<w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:after="160"/></w:pPr><w:rPr><w:b/><w:color w:val="4527A0"/><w:sz w:val="36"/><w:szCs w:val="36"/></w:rPr></w:style>' +
   '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="320" w:after="120"/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:color w:val="4527A0"/><w:sz w:val="28"/><w:szCs w:val="28"/></w:rPr></w:style>' +

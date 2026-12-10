@@ -74,11 +74,13 @@ export const YEAR_STEPS: IYearStep[] = [
     id: 'ownership',
     group: 'prep',
     title: '앱 소유권·계정 넘기기',
-    what: '앱을 움직이는 계정과 소유권을 새 관리자에게 넘깁니다: GitHub 저장소(개인 계정이면 협력자 추가 또는 저장소 이전), Entra 앱 등록 소유자, Teams 관리 센터의 앱(운영·테스트), SharePoint 사이트 소유자, Power Automate 흐름(예약 알림, 학교 학사력 파일 저장) 공동 소유자, 학사력 공유 계정, NEIS 인증키를 발급받은 계정.',
+    what: '앱을 움직이는 계정과 소유권을 새 관리자에게 넘깁니다: 새 관리자에게 Entra 역할(전역 관리자 또는 사용자 관리자·권한 있는 역할 관리자) 주기와 떠나는 분 역할 회수, GitHub 저장소 협력자 추가, Entra 앱 등록 소유자, Teams 관리 센터의 앱(운영·테스트), SharePoint 사이트 소유자, Power Automate 흐름(예약 알림, 학교 학사력 파일 저장) 공동 소유자, 학사력 공유 계정, NEIS 인증키를 발급받은 계정, 학생 대표 비밀번호(앱에 저장되지 않음).',
     where: '각 관리 센터(GitHub, Entra, Teams 관리 센터, SharePoint, Power Automate)',
     when: '관리자가 바뀔 때',
     perms: 'Entra·Teams 관리 센터는 전역 관리자(또는 해당 관리자 역할).',
-    cautions: ['흐름과 저장소는 만든 사람 계정이 없어지면 함께 멈추거나 지워질 수 있습니다. 떠나기 전에 반드시 넘깁니다.', '학교를 떠나는 관리자의 계정을 지우기 전에 이 항목을 끝냅니다.'],
+    cautions: [
+      '흐름과 저장소는 만든 사람 계정이 없어지면 함께 멈추거나 지워질 수 있습니다. 떠나기 전에 반드시 넘깁니다.',
+      'GitHub 저장소는 옮기지 말고 협력자를 더하는 것이 안전합니다. 옮기면 앱 주소(github.io)가 바뀌어 Teams 앱 매니페스트와 Entra 앱의 리디렉션 주소를 모두 고쳐야 합니다.', '학교를 떠나는 관리자의 계정을 지우기 전에 이 항목을 끝냅니다.'],
     optional: true
   },
   {
@@ -99,6 +101,16 @@ export const YEAR_STEPS: IYearStep[] = [
     where: '⚙️ 관리 › 파일·연결',
     go: { tab: 'files' },
     cautions: ['보통은 같은 파일을 계속 쓰고, 내용만 ‘새 학년도 한 번에 바꾸기’로 바꿉니다. 파일을 새로 만들 필요는 없습니다.']
+  },
+
+  {
+    id: 'holidays',
+    group: 'prep',
+    title: '공휴일 표 확인(소스)',
+    what: '지도 당번 정하기가 쓰는 공휴일 표(소스 services/holidays.ts)에 새 학년도(3월~다음 해 2월) 공휴일·대체공휴일·선거일이 들어 있는지 봅니다. 없으면 개발을 맡은 분께 더해 달라고 합니다.',
+    where: '소스 services/holidays.ts(GitHub 저장소)',
+    when: '12월~2월 초',
+    cautions: ['학교만 쉬는 날(개교기념일 등)은 소스가 아니라 지도 당번 › 당번 정하기에서 담당자가 ‘없음’으로 고릅니다.']
   },
 
   // ------------------------------------------------------------ 선생님·담당자
@@ -161,12 +173,13 @@ export const YEAR_STEPS: IYearStep[] = [
     id: 'managers',
     group: 'people',
     title: '담당자 모두 새로 정하기',
-    what: '관리자, 수업 변경·시험 감독 안내 담당자, 학적변동 입력 담당자, 지도 당번(경건반·중식·정문) 담당자, 부서별 연수 담당자를 새 업무 분장대로 바꿉니다. 그대로인 역할도 한 번씩 확인합니다.',
+    what: '관리자, 수업 변경·시험 감독 안내 담당자, 학적변동 입력 담당자, 지도 당번(경건반·중식·정문) 담당자, 부서별 연수 담당자를 새 업무 분장대로 바꿉니다. 바꾸지 않는 역할도 한 번씩 확인합니다.',
     where: '⚙️ 관리 › 담당자·권한',
     go: { tab: 'people' },
     cautions: [
-      '아래 표에 역할마다 지금 담당자와 상태가 보입니다. 바꾸지 않고 그대로 맡는 역할은 ‘그대로 맡음’을 누릅니다.',
-      '새로 지정된 담당자에게는 Teams 채팅으로 알림이 갑니다.'
+      '아래 표에서 역할마다 ‘이 담당자로 확인’을 눌러야 끝납니다. 담당자를 바꾼 기록만으로는 확인으로 치지 않습니다.',
+      '새로 지정된 담당자에게는 Teams 채팅으로 알림이 갑니다.',
+      '연수 담당자에게는 새 학년도 연수를 다시 등록해야 한다고 알려 줍니다(연수는 학년도별로 따로 저장됩니다).'
     ]
   },
   {
@@ -289,7 +302,7 @@ export const YEAR_STEPS: IYearStep[] = [
     where: '⚙️ 관리 › 새 학년도·학생 자료 › 학기 중 다시 올리기 › 🔑 담임 비밀번호 권한',
     go: { tab: 'newYear', part: 'myclass' },
     when: '담임 명단을 바꾼 그날 바로',
-    perms: '누르는 사람이 전역 관리자 또는 권한 있는 역할 관리자여야 합니다(매번). 처음 한 번 AdministrativeUnit.ReadWrite.All·RoleManagement.ReadWrite.Directory 동의. 담임은 처음 쓸 때 User-PasswordProfile.ReadWrite.All 동의.',
+    perms: '누르는 사람이 전역 관리자 또는 권한 있는 역할 관리자여야 합니다(매번). 처음 한 번 AdministrativeUnit.ReadWrite.All·RoleManagement.ReadWrite.Directory 동의. 담임이 쓰는 User-PasswordProfile.ReadWrite.All은 전역 관리자가 조직을 대신해 미리 동의합니다.',
     cautions: ['맞추기 전까지는 지난 담임에게 옛 반 학생 권한이 남아 있습니다. 명단을 바꾼 날 꼭 합니다.', '학기 중에 담임이 바뀌거나 전입생이 오면 다시 눌러 맞춥니다.', '명단의 학생 계정은 로그인 주소(UPN)여야 합니다. 학생 계정 주소를 바꿨다면 학생 명단도 새 주소로 올린 뒤 맞춥니다.']
   },
   {
@@ -335,6 +348,7 @@ export const YEAR_STEPS: IYearStep[] = [
     group: 'calendar',
     title: '지도 당번표 새로 정하기',
     what: '지도 당번 담당자가 새 학년도 3월 당번을 정하고 안내를 보냅니다(관리자는 담당자가 정했는지만 확인).',
+    cautions: ['개교기념일 같은 학교만 쉬는 날은 당번 정하기에서 ‘없음’으로 고릅니다.'],
     where: '지도 당번 › 당번 정하기',
     feature: 'duty',
     featureTab: 'plan'
@@ -404,7 +418,7 @@ export function validId(id: string): boolean {
   return /^[A-Za-z][A-Za-z0-9_-]{0,40}$/.test(id) && id !== 'constructor' && id !== 'prototype';
 }
 
-/** 역할(담당자) '그대로 맡음 확인' 기록 id. 설정 키의 점·특수 문자는 _로 */
+/** 역할(담당자) '이 담당자로 확인' 기록 id. 설정 키의 점·특수 문자는 _로 */
 export function roleCheckId(roleKey: string): string {
   return ('r_' + roleKey.replace(/[^A-Za-z0-9_-]/g, '_')).slice(0, 41);
 }
@@ -514,7 +528,13 @@ export const EXTRA_SCOPES: { scope: string; why: string }[] = [
   { scope: 'AdministrativeUnit.ReadWrite.All', why: '담임 비밀번호 권한 맞추기 — 반별 관리 단위(관리자)' },
   { scope: 'RoleManagement.ReadWrite.Directory', why: '담임 비밀번호 권한 맞추기 — 담임에게 반 범위 역할 주기(관리자)' },
   { scope: 'User-PasswordProfile.ReadWrite.All', why: '우리 반 › 계정 비밀번호(담임)' },
-  { scope: 'Sites.Read.All · Mail.Read · People.Read.All · OnlineMeetingTranscript.Read.All · ChannelMessage.Read.All · ExternalItem.Read.All', why: '✨ Copilot 단추(Copilot 라이선스 있는 선생님, Chat.Read 포함 7가지)' }
+  { scope: 'AllSites.FullControl', why: 'SharePoint 파일 권한 바꾸기(예전 반별 권한 풀기 등, SharePoint 위임 권한·관리자 동의)' },
+  { scope: 'Sites.Read.All', why: '✨ Copilot 단추(Copilot 라이선스 있는 선생님, 아래 6개·Chat.Read와 함께)' },
+  { scope: 'Mail.Read', why: '✨ Copilot 단추' },
+  { scope: 'People.Read.All', why: '✨ Copilot 단추' },
+  { scope: 'OnlineMeetingTranscript.Read.All', why: '✨ Copilot 단추' },
+  { scope: 'ChannelMessage.Read.All', why: '✨ Copilot 단추' },
+  { scope: 'ExternalItem.Read.All', why: '✨ Copilot 단추' }
 ];
 
 /**

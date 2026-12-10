@@ -56,7 +56,7 @@ function stamp(iso: string): string {
   return isNaN(d.getTime()) ? '' : shortStamp(d);
 }
 
-/** 담당자 표와 문서에 쓰는 역할 줄(그대로 맡음 확인 기록 포함) */
+/** 담당자 표와 문서에 쓰는 역할 줄(역할별 확인 기록 포함) */
 export function handoverRoles(config: IAppConfig, data: Pick<IAppData, 'settings'>, year: number, recs: { [id: string]: IStepRecord }): IHandoverRole[] {
   return roleRows(config, data).map((r) => {
     const c = data.settings.changes && data.settings.changes[r.key];
@@ -125,7 +125,7 @@ export function AdminYearChecklist(props: IProps): React.ReactElement {
   const roles = handoverRoles(config, data, year, recs);
   const rolesLeft = roles.filter((r) => !roleStatus(r).ok).length;
   const next = steps.find((s) => !recs[s.id]);
-  const off = !file || !!loadErr || !!busy;
+  const off = !file || !!loadErr || !!busy || docBusy;
 
   /**
    * 저장 직전에 다시 읽어 그 항목만 바꾼다. 화면에서 본 기록과 지금 파일이 다르면(다른 관리자가 그사이 바꿈) 저장하지 않고 새로 보여 준다.
@@ -168,12 +168,15 @@ export function AdminYearChecklist(props: IProps): React.ReactElement {
   const guarded = async (fn: () => Promise<void>): Promise<void> => {
     if (lock.current) return;
     lock.current = true;
+    // 확인창을 기다리는 동안에도 학년도·다른 단추를 막는다(옛 학년도 기록을 바꾸지 않게)
+    setBusy('ask');
     try {
       await fn();
     } finally {
       // 이 잠금은 이 함수만 켜고 끄므로 경쟁이 없다
       // eslint-disable-next-line require-atomic-updates
       lock.current = false;
+      setBusy(undefined);
     }
   };
 
@@ -190,7 +193,7 @@ export function AdminYearChecklist(props: IProps): React.ReactElement {
       }
       const rec: IStepRecord | undefined = state ? { state, by: me.by, email: me.email, at: new Date().toISOString(), ...(cur && cur.note ? { note: cur.note } : {}) } : undefined;
       if (await save(id, cur, rec, state === 'done' ? '끝남 표시' : state === 'skip' ? '해당 없음 표시' : '표시 지움')) {
-        if (state) setOpen({ ...open, [id]: false });
+        if (state) setOpen((o) => ({ ...o, [id]: false }));
       }
     });
 
@@ -288,20 +291,24 @@ export function AdminYearChecklist(props: IProps): React.ReactElement {
                   <span className={st.ok ? styles.ylOk : styles.ylWarn}>{st.text}</span>
                   {ro.changedAt && (
                     <div className={styles.muted} style={{ fontSize: 12 }}>
-                      바꾼 때: {stamp(ro.changedAt)} {ro.changedBy || ''}
+                      마지막으로 바꾼 때: {stamp(ro.changedAt)} {ro.changedBy || ''}
+                      {ro.changedThisPrep ? ' (이번 준비 기간)' : ''}
                     </div>
                   )}
-                  {!ro.changedThisPrep && (
-                    <div style={{ marginTop: 4 }}>
-                      {ro.confirmedAt ? (
-                        <Link disabled={off} onClick={() => setState(cid, ro.role, undefined).catch(() => undefined)}>
-                          확인 지우기
-                        </Link>
-                      ) : (
-                        <DefaultButton text="그대로 맡음" disabled={off} onClick={() => setState(cid, ro.role, 'done').catch(() => undefined)} />
-                      )}
-                    </div>
-                  )}
+                  <div style={{ marginTop: 4, display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                    {!st.ok && (
+                      <DefaultButton
+                        text={ro.people.length ? '이 담당자로 확인' : '비워 둠 확인'}
+                        disabled={off}
+                        onClick={() => setState(cid, ro.role, 'done').catch(() => undefined)}
+                      />
+                    )}
+                    {ro.confirmedAt && (
+                      <Link disabled={off} onClick={() => setState(cid, ro.role, undefined).catch(() => undefined)}>
+                        확인 지우기
+                      </Link>
+                    )}
+                  </div>
                 </td>
               </tr>
             );
@@ -424,7 +431,7 @@ export function AdminYearChecklist(props: IProps): React.ReactElement {
                     {pending && <span className={styles.ylWhen}>화면 만드는 중</span>}
                     {r && (
                       <span className={styles.ylState}>
-                        {r.state === 'done' ? '✔ 끝남' : '— 해당 없음'} · {r.by} · {stamp(r.at)}
+                        {r.state === 'done' ? '✔' : '— 해당 없음 ·'} {r.by} · {stamp(r.at)}
                       </span>
                     )}
                     {r && !editing && (
@@ -446,7 +453,7 @@ export function AdminYearChecklist(props: IProps): React.ReactElement {
                       )}
                       {s.perms && (
                         <div>
-                          <span className={styles.ylLabel}>권한</span> {s.perms}
+                          <span className={styles.ylLabel}>필요한 권한</span> {s.perms}
                         </div>
                       )}
                       {s.cautions && s.cautions.length > 0 && (
@@ -462,7 +469,9 @@ export function AdminYearChecklist(props: IProps): React.ReactElement {
                       {s.id === 'managers' && (
                         <div>
                           <div className={rolesLeft ? styles.ylWarn : styles.ylOk} style={{ margin: '4px 0' }}>
-                            {rolesLeft ? `⚠ 아직 확인하지 않은 역할 ${rolesLeft}개: 바꾸거나, 그대로면 ‘그대로 맡음’을 누르세요.` : '✔ 모든 역할을 바꾸거나 확인했습니다.'}
+                            {rolesLeft
+                              ? `⚠ 아직 확인하지 않은 역할 ${rolesLeft}개: 담당자·권한에서 새 업무 분장대로 바꾼 뒤(그대로면 바꾸지 않고) 여기서 ‘이 담당자로 확인’을 누르세요.`
+                              : '✔ 모든 역할을 확인했습니다.'}
                           </div>
                           {roleTable}
                         </div>

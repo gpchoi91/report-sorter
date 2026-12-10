@@ -21,7 +21,7 @@ import {
 } from './yearChecklist';
 import { FEATURE_TABS, featureTabs } from './guides';
 import { REQUIRED_SCOPES } from './version';
-import { buildHandoverXml, handoverFileName, handoverParts, IHandoverInput, orderedSteps, roleStatus, xmlText } from './handoverDoc';
+import { buildHandoverXml, handoverFileName, handoverParts, IHandoverInput, IHandoverRole, orderedSteps, roleStatus, xmlText } from './handoverDoc';
 
 const COMPONENTS = path.join(__dirname, '../../../../src/webparts/reportSorter/components');
 const SERVICES = path.join(__dirname, '../../../../src/webparts/reportSorter/services');
@@ -335,7 +335,7 @@ describe('인수인계 Word 문서', () => {
   it('담당자 없는 역할은 (없음), 안 바뀐 역할 표시', () => {
     const x = buildHandoverXml(input({ roles: [{ key: 'g', role: '정문 지도 담당자', people: [], changedThisPrep: false }] }));
     expect(x).toContain('(없음)');
-    expect(x).toContain('아직 확인 안 함');
+    expect(x).toContain('⚠ 담당자 없음');
     expect(x).toContain('바꾼 기록 없음');
   });
   it('담당자 목록이 비어도 표가 깨지지 않는다', () => expect(wellFormed(buildHandoverXml(input({ roles: [] })))).toBeUndefined());
@@ -424,22 +424,35 @@ describe('1차 검토 반영: 순서·빠진 일·어긋남 방지', () => {
   it('featureTab은 그 기능에 있는 탭이다', () => {
     for (const s of YEAR_STEPS) if (s.featureTab) expect((FEATURE_TABS[s.feature || ''] || []).map((t) => t.key)).toContain(s.featureTab);
   });
-  it('코드가 쓰는 Graph 권한은 모두 인수인계 문서에 나온다', () => {
-    const src = fs
-      .readdirSync(SERVICES)
-      .filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts'))
-      .map((f) => fs.readFileSync(path.join(SERVICES, f), 'utf8'))
-      .join('\n');
+  it('코드가 쓰는 권한은 모두 인수인계 문서 권한 표·항목에 정확히 나온다', () => {
+    const files = [SERVICES, COMPONENTS].reduce(
+      (acc, dir) => acc.concat(fs.readdirSync(dir).filter((f) => /\.tsx?$/.test(f) && !/\.test\.ts$/.test(f)).map((f) => fs.readFileSync(path.join(dir, f), 'utf8'))),
+      [] as string[]
+    );
+    const src = files.join('\n');
     const found = new Set<string>();
     let m: RegExpExecArray | null;
-    const re = /graph\.microsoft\.com\/([A-Z][A-Za-z.-]+[A-Za-z])|S\('([A-Z][A-Za-z.-]+)'\)/g;
-    while ((m = re.exec(src))) found.add(m[1] || m[2]);
-    const g = fs.readFileSync(path.join(SERVICES, 'graph.ts'), 'utf8');
-    const cop = /COPILOT_SCOPES = \[([^\]]*)\]/.exec(g);
-    (cop ? cop[1].match(/'([^']+)'/g) || [] : []).forEach((x) => found.add(x.slice(1, -1)));
-    expect(found.size).toBeGreaterThan(5);
-    const doc = buildHandoverXml({ ...input(), scopes: REQUIRED_SCOPES, extraScopes: EXTRA_SCOPES });
-    for (const sc of Array.from(found)) expect([sc, doc.indexOf(sc) >= 0]).toEqual([sc, true]);
+    const re = /graph\.microsoft\.com\/([A-Z][A-Za-z.-]+[A-Za-z])|S\('([A-Z][A-Za-z.-]+)'\)|\/(AllSites\.[A-Za-z]+)/g;
+    while ((m = re.exec(src))) found.add(m[1] || m[2] || m[3]);
+    // ..._SCOPES = [ '...', ... ] 모양(앞에 주소 없이 적은 것)
+    const arr = /SCOPES[A-Z_]*\s*(?::[^=]*)?=\s*\[([^\]]*)\]/g;
+    while ((m = arr.exec(src))) (m[1].match(/'([A-Z][A-Za-z.-]+)'/g) || []).forEach((x) => found.add(x.slice(1, -1)));
+    expect(found.size).toBeGreaterThan(10);
+    const listed = new Set<string>();
+    REQUIRED_SCOPES.forEach((x) => listed.add(x.scope));
+    EXTRA_SCOPES.forEach((x) => x.scope.split(/\s*·\s*/).forEach((y) => listed.add(y)));
+    YEAR_STEPS.forEach((x) => ((x.perms || '').match(/[A-Z][A-Za-z-]*(\.[A-Za-z-]+)+/g) || []).forEach((y) => listed.add(y)));
+    for (const sc of Array.from(found)) expect([sc, listed.has(sc)]).toEqual([sc, true]);
+  });
+  it('권한 표에 같은 권한이 두 번 나오지 않는다', () => {
+    const all = REQUIRED_SCOPES.map((x) => x.scope).concat(EXTRA_SCOPES.map((x) => x.scope));
+    expect(new Set(all).size).toBe(all.length);
+  });
+  it('공휴일 표 항목과 소유권 항목에 역할 주기·저장소 이전 주의가 있다', () => {
+    expect(YEAR_STEPS.some((s) => s.id === 'holidays')).toBe(true);
+    const o = YEAR_STEPS.find((s) => s.id === 'ownership')!;
+    expect(o.what).toContain('Entra 역할');
+    expect((o.cautions || []).join(' ')).toContain('옮기면');
   });
 });
 
@@ -485,16 +498,33 @@ describe('1차 검토 반영: 기록 파일·담당자 확인', () => {
     const f = withRecord({ v: 1, years: {} }, 2027, roleCheckId('duty.managers.gate'), rec());
     expect(cleanChecklist(JSON.parse(JSON.stringify(f))).years['2027'][roleCheckId('duty.managers.gate')]).toBeTruthy();
   });
-  it('roleStatus: 이번에 바꿈 / 그대로 맡음 확인 / 아직', () => {
-    expect(roleStatus({ key: 'a', role: 'r', people: [], changedThisPrep: true }).ok).toBe(true);
-    const c = roleStatus({ key: 'a', role: 'r', people: [], changedThisPrep: false, confirmedBy: '김', confirmedAt: '2027-02-01T00:00:00Z' });
+  const role = (o: Partial<IHandoverRole> = {}): IHandoverRole => ({ key: 'a', role: 'r', people: ['김'], changedThisPrep: false, ...o });
+  it('roleStatus: 바꾼 기록만으로는 확인이 아니다(2차 검토)', () => {
+    expect(roleStatus(role({ changedThisPrep: true, changedAt: '2027-01-02T00:00:00Z' })).ok).toBe(false);
+  });
+  it('roleStatus: 확인을 누르면 ✔', () => {
+    const c = roleStatus(role({ confirmedBy: '김', confirmedAt: '2027-02-01T00:00:00Z' }));
     expect(c.ok).toBe(true);
-    expect(c.text).toContain('그대로 맡음');
-    expect(roleStatus({ key: 'a', role: 'r', people: [], changedThisPrep: false }).ok).toBe(false);
+    expect(c.text).toContain('확인(김');
+  });
+  it('roleStatus: 확인한 뒤 담당자를 또 바꾸면 다시 확인', () => {
+    const c = roleStatus(role({ confirmedAt: '2027-02-01T00:00:00Z', changedAt: '2027-02-02T00:00:00Z', changedThisPrep: true }));
+    expect(c.ok).toBe(false);
+    expect(c.text).toContain('다시 확인');
+  });
+  it('roleStatus: 확인보다 먼저 바꾼 것은 그대로 ✔', () => {
+    expect(roleStatus(role({ confirmedAt: '2027-02-03T00:00:00Z', changedAt: '2027-02-02T00:00:00Z' })).ok).toBe(true);
+  });
+  it('roleStatus: 담당자 없음 / 비워 둠 확인', () => {
+    expect(roleStatus(role({ people: [] })).text).toContain('담당자 없음');
+    expect(roleStatus(role({ people: [], confirmedAt: '2027-02-03T00:00:00Z' })).text).toContain('비워 둠');
+  });
+  it('roleStatus: 확인 시각이 잘못돼도 멈추지 않는다', () => {
+    expect(() => roleStatus(role({ confirmedAt: 'x', changedAt: 'y' }))).not.toThrow();
   });
   it('문서: 그대로 맡음 확인이 담당자 표에 나온다', () => {
     const x = buildHandoverXml(input({ roles: [{ key: 'a', role: '관리자', people: ['김'], changedThisPrep: false, confirmedBy: '박', confirmedAt: '2027-02-01T00:00:00Z' }] }));
-    expect(x).toContain('그대로 맡음 확인(박');
+    expect(x).toContain('✔ 확인(박');
   });
   it('문서: 담당자 장이 순서대로 할 일보다 앞이고, 새 담당자 칸이 있다', () => {
     const x = buildHandoverXml(input());
@@ -510,10 +540,13 @@ describe('1차 검토 반영: 기록 파일·담당자 확인', () => {
     expect(x).toContain('기능을 처음 쓸 때 동의 창이 뜨는 권한');
     expect(x).toContain('User-PasswordProfile.ReadWrite.All');
   });
-  it('문서: 스타일의 wordWrap은 spacing보다 앞(Word 스키마 순서)', () => {
-    const st = handoverParts(input())['word/styles.xml'];
-    expect(st.indexOf('<w:wordWrap')).toBeLessThan(st.indexOf('<w:spacing w:after="80"'));
+  it('문서: 영어 낱말을 글자 단위로 끊는 wordWrap=0을 쓰지 않는다(2차 검토)', () => {
+    expect(handoverParts(input())['word/styles.xml']).not.toContain('wordWrap');
   });
+  it('문서: 날짜·시각 사이는 붙임 빈칸(줄바꿈 안 됨)', () => {
+    expect(buildHandoverXml(input({ recs: { files: rec() } }))).toMatch(/\d{4}\.\d{2}\.\d{2}\u00A0\d{2}:\d{2}/);
+  });
+  it('xmlText: \\r\\n은 \\n으로', () => expect(xmlText('a\r\nb\rc')).toBe('a\nb\nc'));
   it('문서: 평소 권한이 빈 목록이어도 표가 깨지지 않는다', () => {
     expect(wellFormed(buildHandoverXml(input({ scopes: [], extraScopes: [] })))).toBeUndefined();
   });
