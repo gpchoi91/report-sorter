@@ -11,7 +11,7 @@ import { HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, myTeacherName } from '
 import { cardHomonym } from '../services/access';
 import { userGet, userSet } from '../services/store';
 import { IMeal, INeisEvent, hasNeis, loadMeals } from '../services/neis';
-import { IStoredCal, hasCalendar, loadCalendarEvents, storedCalLoader } from '../services/schoolCal';
+import { IStoredCal, directCalendarKey, hasCalendar, loadCalendarEvents, storedCalLoader } from '../services/schoolCal';
 import { readJson } from '../services/store';
 import { ITrainState, TrainingStore, dday, isTarget, needsAction, startedBy, statusOf } from '../services/training';
 import { isoDate } from '../services/dates';
@@ -155,7 +155,7 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
     return () => {
       alive = false;
     };
-  }, [folded, graph, config, data, myName, showDuty, showMeal, showWeek, showTraining, target, hidden.join(',')]);
+  }, [folded, graph, config, data, myName, showDuty, showMeal, showWeek, showTraining, target, hidden.join(','), directCalendarKey()]);
 
   // 맨 위 안내 조건(C4)은 서비스 함수 하나로(처음 화면과 같은 규칙, 테스트: homonymEdge)
   const hc = cardHomonym(folded, classes, duties);

@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { directKey, readSchoolCalendar } from '../services/academicSync';
+import { setDirectCalendar } from '../services/schoolCal';
 import { myDepts } from '../services/training';
 import { DigestButton } from './DigestButton';
 import { userCanSave, userGet, userSaveFailed, userSet } from '../services/store';
@@ -320,6 +322,16 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
       alive = false;
     };
   }, [dataReady]);
+
+  // 학교 학사력 바로 읽기(1.84.0): 학사력 계정이 정해져 있으면 이번 주 학사일정·당번 비고·아침 채팅이 Graph로 바로 읽는다(못 읽으면 ICS·학사력.json)
+  // SharePoint(SPFx) 빌드는 추가 권한 토큰을 받지 못하므로 바로 읽기를 쓰지 않는다(예비만)
+  const calKey = data && props.graph.canAskScopes ? directKey(data.settings.academicSync) : '';
+  const calUser = data ? data.me.userPrincipalName || data.me.mail || '' : '';
+  // 렌더 중에 정해 두어 자식 화면의 첫 읽기(effect)보다 먼저 쓰이게 한다(모듈 값만 바꾸고 화면 상태는 건드리지 않음)
+  React.useMemo(() => {
+    const sync = data && data.settings.academicSync;
+    setDirectCalendar(calKey, calKey ? (from: string, to: string) => readSchoolCalendar(props.graph, sync, from, to, { user: calUser }) : undefined);
+  }, [calKey, calUser, props.graph]);
 
   // 오늘 한눈에 아침 채팅: 하루 처음 앱을 연 사람이 신청한 분들 것을 앞으로 평일 5일치 맞춰 둔다
   React.useEffect(() => {

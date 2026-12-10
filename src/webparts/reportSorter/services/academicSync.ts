@@ -7,7 +7,7 @@
  * 테스트 주소에서는 실제 학사력 대신 로그인한 분의 '학사력(테스트)' 일정에 넣는다(testGuard도 남의 일정 쓰기를 막음).
  */
 import type { Graph } from './graph';
-import { isStatus } from './graph';
+import { isStatus, silentScopes } from './graph';
 import { TEST_MARK, isTestEnv } from './env';
 
 export interface IAcademicSyncSettings {
@@ -479,6 +479,7 @@ interface IGraphEvent {
   singleValueExtendedProperties?: { id: string; value: string }[];
   createdDateTime?: string;
   lastModifiedDateTime?: string;
+  sensitivity?: string;
 }
 
 /** Graph 일정(한국 시간으로 받은 것) → 날짜 범위. 하루 종일은 끝이 다음 날 0시라 하루 뺀다 */
@@ -497,14 +498,23 @@ export function eventDays(e: IGraphEvent): IExisting | undefined {
 export const MOVE_WINDOW = 21;
 
 /** 학사력의 from~to 일정(되풀이 일정은 펼쳐서) */
-export async function loadExisting(graph: Caller, t: ICalTarget, from: string, to: string): Promise<IExisting[]> {
+export async function loadExisting(
+  graph: Caller,
+  t: ICalTarget,
+  from: string,
+  to: string,
+  /** 학교 학사력 읽기(1.84.0): 동의 창 없이(silent), 비공개 일정 빼기 */
+  opt: { scopes?: string[]; skipPrivate?: boolean } = {}
+): Promise<IExisting[]> {
   const out: IExisting[] = [];
   const at = (d: string): string => enc(`${d}T00:00:00+09:00`);
-  let next: string | undefined = `${t.base}/calendarView?startDateTime=${at(from)}&endDateTime=${at(addDays(to, 1))}&$select=id,subject,isAllDay,isCancelled,start,end&$top=500`;
+  let next: string | undefined = `${t.base}/calendarView?startDateTime=${at(from)}&endDateTime=${at(addDays(to, 1))}&$select=id,subject,isAllDay,isCancelled,start,end${opt.skipPrivate ? ',sensitivity' : ''}&$top=500`;
   for (let i = 0; next; i++) {
     if (i >= 60) throw new Error('학사력 일정이 너무 많아 다 읽지 못했습니다. 불러올 기간을 줄여 주세요.');
-    const page: { value?: IGraphEvent[]; '@odata.nextLink'?: string } = await graph.call('GET', next, undefined, { Prefer: `outlook.timezone="${KST}"` }, scopesFor(t));
+    const page: { value?: IGraphEvent[]; '@odata.nextLink'?: string } = await graph.call('GET', next, undefined, { Prefer: `outlook.timezone="${KST}"` }, opt.scopes || scopesFor(t));
     for (const e of page.value || []) {
+      // 비공개·기밀 일정은 공개 학사력(ICS)에도 제목이 나가지 않으므로 앱에서도 뺀다
+      if (opt.skipPrivate && e.sensitivity && e.sensitivity !== 'normal') continue;
       const d = eventDays(e);
       if (d) out.push(d);
     }
@@ -799,4 +809,156 @@ export async function checkConnection(graph: Caller, s: IAcademicSyncSettings): 
     lines.push({ ok: false, text: `앱이 넣은 일정을 찾지 못합니다. 되돌리기는 기록에 적힌 일정만 됩니다. (${syncError(e)})` });
   }
   return { ok: lines.every((l) => l.ok), lines };
+}
+
+// ---------------------------------------------------------------- 학교 학사력 바로 읽기(1.84.0)
+
+/**
+ * 학사력 계정 일정을 Graph로 바로 읽는다(이번 주 학사일정·당번 정하기 비고·아침 채팅).
+ * 모든 선생님이 쓰므로 동의 창을 띄우지 않고(silent) Calendars.ReadWrite.Shared(학사력 일정 넣기와 같은 권한)로 읽는다.
+ * 웹 버전(Teams 앱) 전용: SPFx 빌드는 추가 권한 토큰을 받지 못하므로 ReportSorter가 등록하지 않는다(예비만).
+ * 결과는 이 기기·이 사용자 것으로 15분 보관하고, 권한·공유가 없어 실패하면 15분 동안 다시 묻지 않는다(그때는 ICS 주소·학사력.json으로).
+ */
+export const DIRECT_CACHE_PREFIX = 'rs.calg.';
+const DIRECT_TTL = 15 * 60000;
+const BLOCK_TTL = 15 * 60000;
+type CalRow = { start: string; end: string; name: string };
+const blockState: { v?: { key: string; msg: string; at: number } } = {};
+const setBlocked = (v: { key: string; msg: string; at: number } | undefined): void => {
+  blockState.v = v;
+};
+/** 같은 기간을 동시에 여러 화면이 부르면 Graph는 한 번만 */
+const inflight = new Map<string, Promise<CalRow[]>>();
+/** 보관분을 지운 차례: 지우기 전에 시작한 읽기가 늦게 끝나도 옛 값을 보관하지 않게 */
+const era = { n: 0 };
+
+export function directKey(s: IAcademicSyncSettings | undefined): string {
+  return s && hasTarget(s) ? `${(s.mailbox || '').trim().toLowerCase()}|${s.calendarId || ''}` : '';
+}
+
+/** 잠시 다시 묻지 않을 실패(권한 없음·공유 없음·동의 필요). 401(토큰 만료 직후)·로그인 필요는 곧 풀리므로 넣지 않는다 */
+export function permanentCalFail(e: unknown): boolean {
+  const m = ((e as Error) && (e as Error).message) || String(e);
+  return isStatus(e, 403) || isStatus(e, 404) || /AADSTS65001|consent|AADSTS90094/i.test(m);
+}
+
+/** 바로 읽기 실패 문구(읽기 기준, 관리 › 바로 읽기 확인에 나옴) */
+export function calReadError(e: unknown): string {
+  const err = e as { status?: number; message?: string; code?: string };
+  const m = (err && err.message) || String(e);
+  const code = (err && err.code) || '';
+  if (/AADSTS65001|consent|AADSTS90094/i.test(m))
+    return "앱이 학사력을 읽을 권한을 아직 받지 못했습니다. Entra 관리 센터 › 앱 등록 › '대진고 편의 기능' › API 권한에서 Calendars.ReadWrite.Shared를 추가하고 '관리자 동의'를 눌러 주세요.";
+  if (/interaction_required|InteractionRequired|login_required|no_account/i.test(m) || (err && err.status === 401)) return '로그인이 만료되었습니다. 앱을 닫았다 다시 열어 주세요.';
+  if (err && (err.status === 404 || /ErrorInvalidUser|MailboxNotEnabled|ResourceNotFound|ErrorItemNotFound/i.test(code)))
+    return '학사력 계정이나 일정을 찾지 못했습니다. 메일 주소가 맞는지, 학사력 계정이 이 계정에 일정을 공유했는지 확인해 주세요.';
+  if (err && (err.status === 403 || /ErrorAccessDenied|AccessDenied/i.test(code)))
+    return "학사력 계정이 이 계정에 일정을 공유하지 않았습니다. 학사력 계정의 Outlook › 일정 › 공유에서 전 교직원(또는 이 분)에게 '보기' 이상 권한을 주세요.";
+  return syncError(e);
+}
+
+function readCache(key: string, now: number): CalRow[] | undefined {
+  try {
+    const hit = window.localStorage.getItem(key);
+    if (!hit) return undefined;
+    const c = JSON.parse(hit) as { at: number; v: CalRow[] };
+    if (c && typeof c.at === 'number' && Array.isArray(c.v) && now - c.at >= 0 && now - c.at < DIRECT_TTL) return c.v;
+  } catch {
+    // 캐시를 못 쓰면 그냥 읽는다
+  }
+  return undefined;
+}
+
+function cacheKeys(): string[] {
+  const keys: string[] = [];
+  try {
+    const ls = window.localStorage;
+    for (let i = 0; i < ls.length; i++) {
+      const k = ls.key(i);
+      if (k && k.indexOf(DIRECT_CACHE_PREFIX) === 0) keys.push(k);
+    }
+  } catch {
+    // 없으면 넘어간다
+  }
+  return keys;
+}
+
+function writeCache(key: string, v: CalRow[], now: number): void {
+  try {
+    // 지난 보관분은 쓸 때 같이 지운다(아침 채팅 기간이 날마다 바뀌어 쌓이지 않게)
+    cacheKeys().forEach((k) => {
+      if (k !== key && !readCache(k, now)) window.localStorage.removeItem(k);
+    });
+    window.localStorage.setItem(key, JSON.stringify({ at: now, v }));
+  } catch {
+    // 저장 공간이 없으면 넘어간다
+  }
+}
+
+/** 학사력을 넣거나 되돌린 뒤·바로 읽기 확인 뒤: 이 기기의 바로 읽기 보관분을 지운다 */
+export function clearDirectCache(): void {
+  setBlocked(undefined);
+  inflight.clear();
+  era.n++;
+  try {
+    cacheKeys().forEach((k) => window.localStorage.removeItem(k));
+  } catch {
+    // 없으면 넘어간다
+  }
+}
+
+/** 시험용: 실패 기억·동시 읽기 지우기 */
+export function resetDirectBlock(): void {
+  setBlocked(undefined);
+  inflight.clear();
+}
+
+/**
+ * from~to 학사력 일정(하루 종일·여러 날 포함). fresh면 보관분·실패 기억을 무시하고 바로 읽고, 되면 이 기기 보관분을 모두 새로 받게 지운다(관리 › 바로 읽기 확인).
+ * user(로그인한 분)를 보관 키에 넣어 같은 기기를 쓰는 다른 선생님에게 보이지 않게 한다. 학사력 계정이 정해지지 않았으면 오류.
+ */
+export async function readSchoolCalendar(
+  graph: Caller,
+  s: IAcademicSyncSettings | undefined,
+  from: string,
+  to: string,
+  opt: { fresh?: boolean; now?: number; user?: string } = {}
+): Promise<CalRow[]> {
+  const key = directKey(s);
+  if (!key) throw new Error('학사력 계정이 정해지지 않았습니다.');
+  const now = opt.now !== undefined ? opt.now : Date.now();
+  const blocked = blockState.v;
+  if (!opt.fresh && blocked && blocked.key === key) {
+    if (now - blocked.at >= 0 && now - blocked.at < BLOCK_TTL) throw new Error(blocked.msg);
+    setBlocked(undefined);
+  }
+  const ck = `${DIRECT_CACHE_PREFIX}${(opt.user || '').trim().toLowerCase()}|${key}|${from}|${to}`;
+  if (!opt.fresh) {
+    const hit = readCache(ck, now);
+    if (hit) return hit;
+    const same = inflight.get(ck);
+    if (same) return same;
+  }
+  const myEra = era.n;
+  const job = (async (): Promise<CalRow[]> => {
+    try {
+      const list = await loadExisting(graph, { base: targetBase(s!), label: '', test: false }, from, to, { scopes: silentScopes(SHARED_CAL_SCOPES), skipPrivate: true });
+      const v = list.filter((e) => !!e.name).map((e) => ({ start: e.start, end: e.end, name: e.name }));
+      if (opt.fresh) clearDirectCache();
+      if (opt.fresh || myEra === era.n) writeCache(ck, v, now);
+      setBlocked(undefined);
+      return v;
+    } catch (e) {
+      const msg = calReadError(e);
+      if (permanentCalFail(e)) setBlocked({ key, msg, at: now });
+      throw new Error(msg);
+    }
+  })();
+  if (opt.fresh) return job;
+  inflight.set(ck, job);
+  const done = (): void => {
+    if (inflight.get(ck) === job) inflight.delete(ck);
+  };
+  job.then(done, done);
+  return job;
 }

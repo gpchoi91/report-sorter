@@ -2,6 +2,7 @@ import * as React from 'react';
 import { NEIS_DEFAULT, checkNeis, hasNeis } from '../services/neis';
 import { readJson, writeJson } from '../services/store';
 import { CAL_FILE, IStoredCal, checkSchoolCal, parseIcs, storedEvents } from '../services/schoolCal';
+import { hasTarget as hasCalTarget, readSchoolCalendar } from '../services/academicSync';
 import {
   DefaultButton,
   Dropdown,
@@ -36,6 +37,7 @@ import {
   unresolvedAdmins
 } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
+import { isTestEnv } from '../services/env';
 import { shortName } from '../services/classify';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { parseHomerooms, parseStudents } from '../services/roster';
@@ -1377,7 +1379,10 @@ function NeisBox(props: IProps): React.ReactElement {
   );
 }
 
-/** 학교 학사력: Outlook에서 게시한 일정의 ICS 주소 → 이번 주 학사일정·당번 정하기 비고·아침 채팅 */
+/**
+ * 학교 학사력 → 이번 주 학사일정·당번 정하기 비고·아침 채팅.
+ * 1.84.0부터 학사력 계정(학사력 일정 넣기에서 정함)을 Graph로 바로 읽고, 못 읽을 때만 ICS 주소·'학사력.json'을 쓴다
+ */
 function SchoolCalBox(props: IProps): React.ReactElement {
   const { data } = props;
   const cur = (data.settings.schoolCal && data.settings.schoolCal.url) || '';
@@ -1433,18 +1438,63 @@ function SchoolCalBox(props: IProps): React.ReactElement {
     }
   };
   const bad = !!url.trim() && !/^https:\/\/.+\.ics(\?.*)?$/i.test(url.trim());
+  const sync = data.settings.academicSync;
+  const [direct, setDirect] = React.useState<{ busy?: boolean; ok?: boolean; note?: boolean; text?: string } | undefined>();
+  const runDirect = async (): Promise<void> => {
+    setDirect({ busy: true });
+    try {
+      const t = new Date();
+      const ym = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}`;
+      const last = new Date(t.getFullYear(), t.getMonth() + 1, 0).getDate();
+      const me = data.me.userPrincipalName || data.me.mail || '';
+      const list = await readSchoolCalendar(props.graph, sync, `${ym}-01`, `${ym}-${String(last).padStart(2, '0')}`, { fresh: true, user: me });
+      setDirect(
+        list.length
+          ? { ok: true, text: `정상입니다. 지금 로그인한 계정으로 이번 달 학사력 일정 ${list.length}개를 읽었습니다. 다른 선생님도 학사력 공유를 받아야 읽을 수 있습니다.` }
+          : { note: true, text: '읽기는 됩니다. 다만 이번 달 일정이 없습니다. 학사력 계정이 맞는지, 일정이 모두 비공개로 표시되지는 않았는지 확인해 주세요.' }
+      );
+    } catch (e) {
+      const fallback = !!(cur || (data.settings.schoolCal && data.settings.schoolCal.file));
+      setDirect({ ok: false, text: `바로 읽지 못했습니다. ${(e as Error).message} ${fallback ? '그동안은 아래 예비 자료로 보여 줍니다.' : '예비 자료도 없어 학사력 일정이 비어 보입니다.'}` });
+    }
+  };
   return (
     <div className={styles.personCard} style={{ marginTop: 12 }}>
       <h4 style={{ marginTop: 0 }}>📆 학교 학사력(Outlook 일정)</h4>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        Outlook에서 게시한 학사력의 ICS 주소(…/calendar.ics)를 넣으면 오늘 한눈에 &lsquo;이번 주 학사일정&rsquo;, 당번 정하기 비고, 아침 채팅에 NEIS 학사일정과 함께 나옵니다. HTML 주소가 아니라 ICS 주소를
-        넣어 주세요.
+        학사력 일정은 오늘 한눈에 &lsquo;이번 주 학사일정&rsquo;, 당번 정하기 비고, 아침 채팅에 NEIS 학사일정과 함께 나옵니다. 앱이 학사력 계정의 일정을 바로 읽어 옵니다. 이를 위해 학사력 계정이 전
+        교직원에게 일정을 공유해 두어야 합니다(읽기만 하는 분은 &lsquo;보기&rsquo;면 됩니다). Outlook에서 고친 일정과 새로 준 공유는 15분쯤 뒤에 앱에 보입니다(앱을 다시 열면 바로). 비공개로 표시한 일정은 앱에 나오지 않습니다.
+      </p>
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+        <span>
+          학사력 계정:{' '}
+          {hasCalTarget(sync) ? (
+            <b>
+              {sync!.mailbox}
+              {sync!.calendarId && sync!.calendarName ? ` › ${sync!.calendarName}` : ''}
+            </b>
+          ) : (
+            <span className={styles.badText}>아직 정해지지 않았습니다. ⚙️ 관리 › &lsquo;학사력 일정 넣기&rsquo; 1단계에서 정해 주세요.</span>
+          )}
+        </span>
+        {hasCalTarget(sync) && <DefaultButton text="바로 읽기 확인" disabled={direct && direct.busy} onClick={runDirect} />}
+      </div>
+      {direct && (
+        <div role="status" className={direct.busy || direct.note ? styles.muted : direct.ok ? styles.okText : styles.badText}>
+          {direct.busy ? '확인하고 있습니다.' : direct.text}
+        </div>
+      )}
+      {isTestEnv() && <div className={styles.muted}>시험용으로 넣은 일정(내 일정의 &lsquo;학사력(테스트)&rsquo;)은 여기서 읽는 학사력에 나오지 않습니다.</div>}
+      <h5 style={{ margin: '14px 0 4px' }}>예비: 바로 읽지 못할 때 쓰는 학사력</h5>
+      <p className={styles.muted} style={{ marginTop: 0 }}>
+        공유를 못 받은 선생님 등 바로 읽지 못할 때는 예비 자료, 곧 아래 Outlook 게시 주소(끝이 calendar.ics인 주소)나 설정 폴더의 학사력 파일(학사력.json)로 대신 보여 줍니다. 이 예비 자료는 저장한 날 기준이라 그 뒤 바뀐
+        일정은 나오지 않습니다.
       </p>
       <div>
-        지금: {cur ? <b>저장됨(…{cur.slice(-30)})</b> : <span className={styles.badText}>없음</span>} <LastChange settings={data.settings} k="schoolCal" />
+        게시 주소: {cur ? <b>저장됨</b> : <span className={styles.muted}>없음</span>} <LastChange settings={data.settings} k="schoolCal" />
       </div>
       <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap', alignItems: 'flex-end' }}>
-        <TextField placeholder="https://outlook.office365.com/owa/calendar/…/calendar.ics" value={url} onChange={(_, v) => setUrl(v || '')} styles={{ root: { minWidth: 320, flex: 1 } }} errorMessage={bad ? '…/calendar.ics 로 끝나는 주소를 넣어 주세요.' : undefined} />
+        <TextField placeholder="https://outlook.office365.com/owa/calendar/(긴 글자)/calendar.ics" value={url} onChange={(_, v) => setUrl(v || '')} styles={{ root: { minWidth: 320, flex: 1 } }} errorMessage={bad ? '끝이 calendar.ics인 주소를 넣어 주세요.' : undefined} />
         <DefaultButton text="연결 확인" disabled={(check && check.busy) || (!url.trim() && !cur) || bad} onClick={runCheck} />
         <PrimaryButton text="저장" disabled={!url.trim() || bad || st.busy} onClick={() => put(url.trim())} />
         {cur && <DefaultButton text="주소 지우기" disabled={st.busy} onClick={() => put(undefined)} />}
@@ -1464,7 +1514,8 @@ function SchoolCalBox(props: IProps): React.ReactElement {
         <DefaultButton text="📤 ICS 파일 올리기" disabled={st.busy || (check && check.busy)} onClick={() => fileRef.current && fileRef.current.click()} />
         <DefaultButton text="🔄 흐름이 저장한 파일 확인·쓰기" disabled={st.busy || (check && check.busy)} onClick={useFlowFile} />
         <span className={styles.muted}>
-          {fileAt ? `올린 파일: ${fileAt.slice(0, 10)} 기준. ` : ''}주소로 읽지 못할 때 설정 폴더의 &lsquo;학사력.json&rsquo;을 씁니다. Power Automate 흐름이 매일 이 파일을 새로 쓰면 학사력이 자동으로 따라갑니다.
+          {fileAt ? `올린 파일: ${fileAt.slice(0, 10)} 기준. ` : ''}바로 읽기와 게시 주소가 모두 안 될 때 학사력 파일(학사력.json)을 씁니다. 예전에 만든 Power Automate 흐름(이 파일을 매일 새로 씀)은 학사력 계정이 전 교직원 그룹에 일정을 공유했고 &lsquo;바로 읽기
+          확인&rsquo;이 정상이면 꺼도 됩니다. 끄면 이 파일은 끈 날의 일정에서 멈춥니다.
         </span>
       </div>
       {check && <div className={check.busy ? styles.muted : check.ok ? styles.okText : styles.badText}>{check.busy ? '확인 중…' : check.text}</div>}
