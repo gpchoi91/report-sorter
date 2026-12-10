@@ -576,7 +576,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
     <button
       key={`${r ? 'r' : 'a'}${t.id}`}
       type="button"
-      className={`${styles.dmItem} ${sel && sel.id === t.id ? styles.dmOn : ''}`}
+      className={`${styles.dmItem} ${sel && (sel === t || (sel.id ? sel.id === t.id : !!sel.email && sel.email === t.email)) ? styles.dmOn : ''}`}
       onClick={() => pick(t)}
       title={t.email}
     >
@@ -601,7 +601,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
   // 학생 1:1 대화에서는 이 학생들과의 저장 메시지만(선생님 대화 저장분은 선생님 화면에서)
   const shownSaved = stu ? saved.filter((x) => !!byId[x.withId]) : saved;
   return (
-    <div className={`${styles.chatSplit} ${sel ? styles.dmPicked : ''}`}>
+    <div className={`${styles.chatSplit} ${styles.dmSplit} ${sel ? styles.dmPicked : ''}`}>
       <div className={`${styles.pickPanel} ${styles.dmListPanel}`}>
         <TextField placeholder={stu ? '이름·번호로 찾기' : '이름·부서로 찾기'} value={q} onChange={(_, v) => setQ(v || '')} iconProps={{ iconName: 'Search' }} />
         <button type="button" className={`${styles.pillBtn} ${styles.savedToggle} ${showSaved ? styles.on : ''}`} onClick={() => setShowSaved(!showSaved)}>
