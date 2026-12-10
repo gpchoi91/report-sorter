@@ -67,11 +67,11 @@ describe('학생 상세 정보 읽기', () => {
     ]);
     expect(r.list[0]).toMatchObject({ id: '20101', grade: 2, cls: 1, num: 1, birth: '2009.03.03.' });
   });
-  it('같은 학번이 두 줄이면 첫 줄만 쓰고 알린다', () => {
+  it('같은 학번·이름이 두 줄이면 첫 줄만 쓰고 알린다', () => {
     const r = parseStudentDetails([
       ['학번', '이름'],
       ['20101', '홍길동'],
-      ['20101', '홍길순']
+      ['20101', '홍길동']
     ]);
     expect(r.list).toHaveLength(1);
     expect(r.warnings[0]).toContain('20101');

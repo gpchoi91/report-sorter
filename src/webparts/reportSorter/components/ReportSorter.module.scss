@@ -677,7 +677,7 @@
     &.pickOn { background: var(--rs-accent); border-color: var(--rs-accent); color: #fff; .pickId, .pickTag { color: #e8ebfa; } }
   }
 }
-.pickTag { color: var(--rs-muted); font-size: 12px; }
+.pickTag { color: var(--rs-muted); font-size: 12px; white-space: nowrap; }
 .pickId { color: var(--rs-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .personCard { background: var(--rs-card); border-radius: 12px; box-shadow: var(--rs-shadow); padding: 14px 16px; margin-bottom: 14px; }
 .personHead { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 12px; }

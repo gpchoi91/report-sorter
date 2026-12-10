@@ -491,6 +491,8 @@ export function enrollFailed(st?: string): boolean {
 export function EnrollPending({ ctx }: { ctx: IMyClassCtx }): React.ReactElement | null {
   if (!ctx.detail && !ctx.detailErr) return <Spinner size={SpinnerSize.small} label="담임이 정한 명단(빼기·남기기)을 불러오는 중..." labelPosition="right" styles={{ root: { justifyContent: 'flex-start', margin: '4px 0' } }} />;
   if (ctx.enrollState === undefined) return <Spinner size={SpinnerSize.small} label="학적변동 엑셀에서 전입·전출을 확인하는 중..." labelPosition="right" styles={{ root: { justifyContent: 'flex-start', margin: '4px 0' } }} />;
+  if (ctx.enrollState === 'none' || ctx.enrollState === 'noYear' || ctx.enrollState === 'staleRoster' || ctx.detailErr)
+    return <p className={styles.muted} role="status">학적변동·담임 빼기가 반영되지 않아 전출한 학생이 목록에 있을 수 있습니다. 받는 학생을 확인해 주세요.</p>;
   if (enrollFailed(ctx.enrollState))
     return (
       <MessageBar messageBarType={MessageBarType.warning} isMultiline>
@@ -539,15 +541,11 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
       </p>
       {ctx.enrollState === undefined && <Spinner size={SpinnerSize.small} label="학적변동 엑셀에서 전입·전출을 확인하는 중..." labelPosition="right" styles={{ root: { justifyContent: 'flex-start', margin: '4px 0' } }} />}
       {ctx.enrollState === 'noYear' && (
-        <MessageBar messageBarType={MessageBarType.info} isMultiline>
-          학적변동 엑셀에 &apos;{ctx.year}학년도 학적변동&apos; 시트가 아직 없어 전입·전출을 반영하지 않습니다. 지난 학년도 시트는 반영하지 않습니다. 시트가 필요하면 학적 담당 선생님께 만들어 달라고 해 주세요.
-        </MessageBar>
+        <p className={styles.muted}>
+          학적변동 엑셀에 &apos;{ctx.year}학년도 학적변동&apos; 시트가 아직 없어 전입·전출을 반영하지 않습니다. 필요하면 학적 담당 선생님께 시트를 만들어 달라고 해 주세요.
+        </p>
       )}
-      {ctx.enrollState === 'staleRoster' && (
-        <MessageBar messageBarType={MessageBarType.info} isMultiline>
-          학생 명단이 아직 지난 학년도 것이라 학적변동을 반영하지 않습니다. 관리자가 새 학년도 바꾸기를 마치면 반영됩니다.
-        </MessageBar>
-      )}
+      {ctx.enrollState === 'staleRoster' && <p className={styles.muted}>학생 명단이 아직 지난 학년도 것이라 학적변동을 반영하지 않습니다. 관리자가 새 학년도 바꾸기를 마치면 반영됩니다.</p>}
       {enrollFailed(ctx.enrollState) && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
           학적변동 엑셀을 읽지 못해 전입·전출이 명단에 반영되지 않았습니다. {ctx.enrollState} <Link onClick={ctx.retryEnroll}>다시 시도</Link>
@@ -556,19 +554,24 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
       {ctx.enrollState === 'none' && <p className={styles.muted}>학적변동 엑셀이 연결되지 않아 전입·전출을 자동으로 반영하지 않습니다. 필요하면 관리자에게 연결을 부탁해 주세요.</p>}
       {unmatched.length > 0 && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-          학적변동 기록 중 우리 반 명단의 학생과 이름이 맞지 않아 반영하지 못한 것이 있습니다:{' '}
-          {unmatched.map((m) => `${m.id} ${m.name || '(이름 없음)'} ${m.kind}`).join(', ')}. 필요하면 그 학생의 ✏️ 고치기에서 &apos;반에서 빼기&apos;를 눌러 주세요.
+          학적변동 기록 {unmatched.length}건을 우리 반 학생과 이어 붙이지 못했습니다(번호는 같고 이름이 다름).
+          {unmatched.map((m) => (
+            <span key={`${m.id}|${m.name}|${m.kind}`} style={{ display: 'block' }}>
+              • 학번 {m.id} {m.name || '(이름 없음)'} {m.kind}
+            </span>
+          ))}
+          같은 학생인데 이름만 다르게 적혔다면 ✏️ 고치기에서 &apos;반에서 빼기&apos;를 눌러 주세요. 다른 학생이면 그대로 두셔도 됩니다.
         </MessageBar>
       )}
       {detail.state === 'none' && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline>
-          아직 우리 반 학생 정보 파일이 없거나 열 권한이 없습니다. 지금은 계정 명단의 번호·이름·계정만 보입니다. 관리자가 ⚙️ 관리 › 새 학년도·학생 자료에서 학생 정보를 올리면 생년월일·전화가 함께 보입니다. 학생 빼기·넣기는 지금도 할 수 있습니다.{' '}
+          학생 정보 파일이 아직 없어 번호·이름·계정만 보입니다. 생년월일·전화는 관리자가 학생 정보를 올리면 나타납니다. 학생 빼기·넣기는 지금도 할 수 있습니다.{' '}
           <Link onClick={reload}>다시 불러오기</Link>
         </MessageBar>
       )}
       {detail.state === 'denied' && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-          우리 반 학생 정보 파일을 열 권한이 없습니다. 예전 판에서 걸어 둔 반별 권한이 남아 있을 수 있습니다. 관리자에게 ⚙️ 관리 › 새 학년도·학생 자료의 &apos;예전 반별 권한 풀기&apos;를 부탁해 주세요.
+          우리 반 학생 정보 파일을 열 권한이 없습니다. 관리자에게 &apos;예전 반별 권한 풀기&apos;(관리 › 새 학년도·학생 자료)를 부탁해 주세요.
         </MessageBar>
       )}
       {detail.state === 'ok' && detail.warnings.length > 0 && (
@@ -734,7 +737,7 @@ function AddStudent(props: { ctx: IMyClassCtx; onClose: () => void; onSaved: (ms
       const latest = await readDetail(ctx.graph, ctx.data.settingsLoc, ctx.year, ctx.hr.grade, ctx.hr.cls);
       if (latest.state === 'denied') throw new Error('학생 정보 파일을 고칠 권한이 없습니다.');
       const s: IClassStudent = { id, grade: ctx.hr.grade, cls: ctx.hr.cls, num: n, name: name.trim(), email: email.trim() || undefined };
-      if (latest.state === 'ok' && latest.students.some((x) => x.id === id)) throw new Error(`학생 정보 파일에 이미 ${id} 학번이 있습니다. 그 줄을 고치거나 관리자에게 학생 정보를 다시 올려 달라고 해 주세요.`);
+      if (latest.state === 'ok' && latest.students.some((x) => x.id === id && x.name.replace(/\s+/g, '') === name.trim().replace(/\s+/g, ''))) throw new Error(`학생 정보 파일에 이미 ${id} ${name.trim()} 학생이 있습니다. 표에서 그 학생의 ✏️ 고치기를 써 주세요.`);
       const list = withStudent({ ...ctx, detail: latest }, s, {});
       // 파일이 아직 없으면 새로 만든다(1.70.0부터 반별 권한이 없어 폴더 권한을 따름)
       await ctx.saveStudents(list, latest.state === 'ok' ? latest.counsels : [], latest.state === 'ok' ? latest.item : undefined);

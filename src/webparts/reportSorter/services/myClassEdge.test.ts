@@ -141,9 +141,9 @@ describe('학생 상세 읽기(parseStudentDetails) 오류 상황', () => {
     ]);
     expect(r.list[0].id).toBe('20101');
   });
-  it('같은 학번이 일곱 번 겹친다 → 첫 줄만 쓰고 경고에 "외 2건"', () => {
+  it('같은 학번·이름이 일곱 번 겹친다 → 첫 줄만 쓰고 경고에 "외 2건"', () => {
     const dup: (string | number)[][] = [['학번', '이름']];
-    for (let i = 0; i < 7; i++) dup.push([`2010${i + 1}`, `a${i}`], [`2010${i + 1}`, `b${i}`]);
+    for (let i = 0; i < 7; i++) dup.push([`2010${i + 1}`, `a${i}`], [`2010${i + 1}`, `a${i}`]);
     const r = parseStudentDetails(dup);
     expect(r.list).toHaveLength(7);
     expect(r.list.every((s) => s.name.indexOf('a') === 0)).toBe(true);
@@ -1016,6 +1016,14 @@ function fakeGraph(o: IFakeOpts = {}): IFake {
       uploads.push(rel);
       return register(rel, { id: fileId(rel), name: rel.split('/').pop() || '', webUrl: '', eTag: 'e1' }, data);
     },
+    uploadIn: async (_d: string, _f: string, rel: string, data: ArrayBuffer, conflict?: string): Promise<IDriveItem> => {
+      ev.push(`uploadIn:${rel}:${conflict}`);
+      const e = o.uploadErr && o.uploadErr(rel);
+      if (e) throw e;
+      if (conflict === 'fail' && files[rel]) throw new GraphError(409, 'nameAlreadyExists', 'nameAlreadyExists');
+      uploads.push(rel);
+      return register(rel, { id: fileId(rel), name: rel.split('/').pop() || '', webUrl: '', eTag: 'e1' }, data);
+    },
     downloadItem: async (it: IDriveItem): Promise<ArrayBuffer> => {
       const e = (o.downloadErr || {})[it.id];
       if (e) throw e;
@@ -1281,6 +1289,12 @@ describe('saveDetail 오류 상황', () => {
     await saveDetail(f.g, loc, 2026, 2, 1, stu, []);
     expect(f.uploads).toEqual([relOf(2, 1)]);
     expect(f.puts).toEqual([]);
+  });
+  it('base 없이 새로 만들 때 이미 파일이 있으면 덮지 않고 다시 열라고 함(1.70.0)', async () => {
+    const f = fakeGraph();
+    await saveDetail(f.g, loc, 2026, 2, 1, stu, []);
+    await expect(saveDetail(f.g, loc, 2026, 2, 1, [D('20102', '다른')], [])).rejects.toThrow('다시 열어 주세요');
+    expect(f.ev.filter((x) => x.indexOf('uploadIn:') === 0).every((x) => /:fail$/.test(x))).toBe(true);
   });
   it('쓴 파일을 다시 읽으면 학생·상담이 그대로(왕복) → 전화 앞 0 유지', async () => {
     const f = fakeGraph();

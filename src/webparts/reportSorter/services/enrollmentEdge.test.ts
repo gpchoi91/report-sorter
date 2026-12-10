@@ -940,6 +940,6 @@ describe('1.70.0 우리 반 자동 반영: 올해 학년도 시트만 읽기(사
     const src = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/MyClassView.tsx'), 'utf8');
     expect(src).toMatch(/\.load\(undefined, \{ year \}\)/);
     expect(src).toMatch(/setEnrollState\('noYear'\)/);
-    expect(src).toMatch(/지난 학년도 시트는 반영하지 않습니다/);
+    expect(src).toMatch(/시트가 아직 없어 전입·전출을 반영하지 않습니다/);
   });
 });

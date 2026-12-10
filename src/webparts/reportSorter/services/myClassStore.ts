@@ -121,7 +121,14 @@ export async function saveDetail(
       throw e;
     }
   }
-  return writeAt(graph, loc, detailPath(year, grade, cls), buf);
+  // 새로 만들 때는 같은 이름 파일이 생겼으면 덮지 않는다(공동 담임이 동시에 처음 저장하는 경우 등)
+  try {
+    if (loc.folderId) return await graph.uploadIn(loc.driveId, loc.folderId, detailPath(year, grade, cls), buf, 'fail');
+    return await graph.upload(loc.driveId, `${loc.path}/${detailPath(year, grade, cls)}`, buf, 'fail');
+  } catch (e) {
+    if (isStatus(e, 409)) throw new Error('그사이 학생 정보 파일이 만들어졌습니다. 창을 닫고 다시 열어 주세요.');
+    throw e;
+  }
 }
 
 export async function readClubs(graph: Graph, loc: IStoreLocation, year: number): Promise<{ list: IClubRow[]; warnings: string[]; item: IDriveItem } | undefined> {
@@ -211,8 +218,12 @@ export function mergePrevious(
     if (!p) return s;
     return { ...s, phone: s.phone || p.phone, parentPhone: s.parentPhone || p.parentPhone, note: s.note || p.note, mark: s.mark || p.mark };
   });
+  // 담임이 '반에서 빼기·남기기'를 정한 줄은 새 명단에 없어도 남긴다(다시 올려도 담임 결정이 사라지지 않게)
+  const inNew = (p: IStudentDetail): boolean => list.some((s) => s.id === p.id && normName(s.name) === normName(p.name));
+  prev.students.filter((p) => !!p.mark && !inNew(p)).forEach((p) => students.push(p));
+  students.sort((a, b) => a.num - b.num);
   const counsels = prev.counsels.slice();
-  const dropped = prev.students.filter((p) => !list.some((s) => s.id === p.id)).length;
+  const dropped = prev.students.filter((p) => !p.mark && !list.some((s) => s.id === p.id)).length;
   const renamed = prev.students.filter((p) => list.some((s) => s.id === p.id && normName(s.name) !== normName(p.name))).length;
   return { students, counsels, dropped, renamed };
 }

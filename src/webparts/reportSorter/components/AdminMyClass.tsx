@@ -6,7 +6,8 @@ import { Graph, friendlyError } from '../services/graph';
 import { currentSchoolYear } from '../services/classify';
 import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
-import { IClubRow, IStudentDetail, splitByClass } from '../services/myClass';
+import { IClubRow, IStudentDetail, rosterYearOf, splitByClass } from '../services/myClass';
+import { historyOf } from '../services/newYearApply';
 import { IImportResult, importDetails, parseClubUpload, parseDetailUpload, readClubs, readDetail, saveClubs, unrestrictDetails } from '../services/myClassStore';
 import { Segment } from './LookupView';
 
@@ -19,7 +20,8 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
   // 2월(학년도 바뀌기 전)에 새 학년도 자료를 미리 올릴 수 있게 학년도를 고른다
   const nowYear = currentSchoolYear();
 
-  const [year, setYear] = React.useState(nowYear);
+  // 기본값은 담임 화면과 같은 '명단 학년도'(2월에 새 학년도로 미리 바꿨으면 새 학년도)
+  const [year, setYear] = React.useState(() => rosterYearOf(historyOf(data.settings), nowYear).year);
   const past = year < nowYear;
   const [ask, askEl] = useConfirm();
   // ---- 학생 상세

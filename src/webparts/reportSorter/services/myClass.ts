@@ -165,11 +165,13 @@ export function parseStudentDetails(rows: Cell[][]): { list: IStudentDetail[]; w
     }
     if (!(grade >= 1 && grade <= 3 && cls >= 1 && n >= 1)) continue;
     const id = toStudentId({ grade, cls, num: n });
-    if (seen[id]) {
+    // 같은 학번이라도 이름이 다르면 다른 학생(빠진 학생 번호를 전입생이 이어 씀)
+    const sk = `${id}|${squash(name)}`;
+    if (seen[sk]) {
       dups.push(id);
       continue;
     }
-    seen[id] = true;
+    seen[sk] = true;
     const email = ci.email >= 0 ? str(row[ci.email]) : '';
     const d: IStudentDetail = { id, grade, cls, num: n, name };
     if (email.indexOf('@') > 0) d.email = email;
@@ -267,23 +269,41 @@ export function unmatchedMoves(list: IClassStudent[], moves: IEnrollMove[] | und
     const same = list.filter((s) => s.id === id && !s.staleOf);
     const name = (m.name || '').trim();
     const ok = name ? same.some((s) => squash(s.name) === squash(name)) : same.length === 1;
-    if (!ok) out.push({ ...m, id, kind });
+    if (ok) return;
+    // 이름이 다른 반 학생이 그 번호에 있을 때만(명단에서 이미 지운 전출생, 번호를 이어받은 전입생은 알리지 않음)
+    if (!same.some((s) => !s.left && !s.joined && !s.coming)) return;
+    out.push({ ...m, id, kind });
   });
   return out;
 }
 
 /**
  * 명단(담임·학생)이 어느 학년도 것인지(1.70.0, 학적변동 시트·학생 상세 폴더를 그 학년도로 고르기 위해).
- * - 새 학년도 바꾸기를 끝낸(되돌리지 않은) 가장 늦은 학년도가 지금 학년도보다 뒤면 그 학년도(2월에 미리 바꾼 경우).
- * - 끝낸 기록이 지금 학년도보다 앞이면 stale(3월이 됐는데 명단을 아직 안 바꿈): 학적변동을 반영하지 않는다.
- * - 기록이 없으면 지금 학년도(새 학년도 바꾸기를 안 쓰는 학교).
+ * 새 학년도 바꾸기 기록 중 '학생 명단'을 바꾼(그 명단 파일을 되돌리지 않은) 끝난 기록만 센다(시간표·동아리만 바꾼 기록은 안 셈).
+ * - 그 학년도가 지금 학년도보다 뒤면 그 학년도(2월에 미리 바꾼 경우).
+ * - 바로 앞 학년도이고 지금이 3~4월이면 stale(3월이 됐는데 아직 명단을 안 바꿈): 학적변동을 반영하지 않는다.
+ *   5월부터는 앱 밖에서 명단을 고친 학교일 수 있어 지금 학년도로 본다(1년 내내 꺼지지 않게).
+ * - 기록이 없으면 지금 학년도.
  */
-export function rosterYearOf(history: { year: number; status?: string; rolledBackAt?: string }[] | undefined, now: number): { year: number; stale?: number } {
-  const done = (history || []).filter((h) => h && h.status === 'done' && !h.rolledBackAt && typeof h.year === 'number');
+export function rosterYearOf(
+  history: { year: number; status?: string; rolledBackAt?: string; parts?: string[]; backups?: { kind: string; rolledBackAt?: string }[] }[] | undefined,
+  now: number,
+  today: Date = new Date()
+): { year: number; stale?: number } {
+  const done = (history || []).filter(
+    (h) =>
+      h &&
+      h.status === 'done' &&
+      !h.rolledBackAt &&
+      typeof h.year === 'number' &&
+      (h.parts || []).indexOf('학생 명단') >= 0 &&
+      !(h.backups && h.backups.some((b) => b.kind === 'roster') && h.backups.filter((b) => b.kind === 'roster').every((b) => !!b.rolledBackAt))
+  );
   if (!done.length) return { year: now };
   const last = Math.max(...done.map((h) => h.year));
   if (last > now) return { year: last };
-  if (last < now) return { year: now, stale: last };
+  const m = today.getMonth();
+  if (last === now - 1 && (m === 2 || m === 3)) return { year: now, stale: last };
   return { year: now };
 }
 
@@ -375,15 +395,21 @@ export function sameStudent(a: { id: string; name: string }, b: { id: string; na
 
 export function mergeClassStudents(roster: IStudent[], details: IStudentDetail[] | undefined, grade: number, cls: number): IClassStudent[] {
   const mine = roster.filter((s) => s.grade === grade && s.cls === cls);
-  const dmap: { [id: string]: IStudentDetail } = {};
-  (details || []).forEach((d) => (dmap[d.id] = d));
+  const pool = (details || []).slice();
+  const used: boolean[] = pool.map(() => false);
+  const take = (pred: (d: IStudentDetail) => boolean): IStudentDetail | undefined => {
+    const i = pool.findIndex((d, k) => !used[k] && pred(d));
+    if (i < 0) return undefined;
+    used[i] = true;
+    return pool[i];
+  };
   const stale: IClassStudent[] = [];
   const out: IClassStudent[] = mine.map((s) => {
     const id = toStudentId(s);
-    const d = dmap[id];
+    // 학번+이름이 같은 줄 먼저, 없으면 같은 학번 줄(이름 다름)
+    const d = take((x) => x.id === id && squash(x.name) === squash(s.name)) || take((x) => x.id === id);
     const base: IClassStudent = { id, grade, cls, num: s.num, name: s.name, email: s.email };
     if (!d) return details ? { ...base, noDetail: true } : base;
-    delete dmap[id];
     // 이름이 다르면 다른 학생일 수 있으니 상세(생년월일·전화)를 붙이지 않고 상세 줄을 따로 보여 줌
     if (squash(d.name) !== squash(s.name)) {
       stale.push({ ...d, noRoster: true, staleOf: s.name });
@@ -391,9 +417,8 @@ export function mergeClassStudents(roster: IStudent[], details: IStudentDetail[]
     }
     return { ...d, ...base, email: s.email || d.email };
   });
-  Object.keys(dmap)
-    .map((k) => dmap[k])
-    .filter((d) => d.grade === grade && d.cls === cls)
+  pool
+    .filter((d, k) => !used[k] && d.grade === grade && d.cls === cls)
     .forEach((d) => out.push({ ...d, noRoster: true }));
   return out.concat(stale.filter((d) => d.grade === grade && d.cls === cls)).sort((a, b) => a.num - b.num || (a.staleOf ? 1 : 0) - (b.staleOf ? 1 : 0));
 }

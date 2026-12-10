@@ -64,11 +64,14 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
   const withSetuk = move && askSetuk;
   // 전출·전학은 학적변동에 이미 빠진 학생(최근 14일)도 고를 수 있게
   const students = move ? ctx.notifyStudents : ctx.students;
-  // 종류를 바꿔 목록에서 사라진 학생(빠진 학생 등)은 고른 것에서 뺀다
+  // 종류를 바꿔(전출·전학 ↔ 다른 것) 목록에서 사라진 학생(빠진 학생 등)은 고른 것에서 뺀다.
+  // 다시 불러오는 동안 목록이 잠깐 줄어도 고른 것은 그대로 둔다(종류가 바뀔 때만)
+  const studentsRef = React.useRef(students);
+  studentsRef.current = students;
   React.useEffect(() => {
-    const ok = students.map((s) => `${s.id}|${s.name}`);
+    const ok = studentsRef.current.map((s) => `${s.id}|${s.name}`);
     setPicked((cur) => (cur.every((k) => ok.indexOf(k) >= 0) ? cur : cur.filter((k) => ok.indexOf(k) >= 0)));
-  }, [students]);
+  }, [move]);
   const sig = [hr.grade, hr.cls, kind, picked.slice().sort().join(','), from, kind === '결석' ? to : '', kind === '조퇴' ? startP : '', kind === '지각' || kind === '결과' ? periods.join(',') : '', withSetuk ? setukDue : ''].join('|');
   const sent: { [id: string]: boolean } = {};
   Object.keys(sentKeys).forEach((x) => x.indexOf(`${sig}#`) === 0 && (sent[x.slice(sig.length + 1)] = true));
@@ -263,7 +266,7 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
         )}
         {reused.length > 0 && (
           <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-            {reused.map((s) => `${s.num}번 ${s.name}`).join(', ')} 학생의 학번을 지금 다른 학생이 쓰고 있어, 수업 선생님이 새 학생 기준으로 잡혔을 수 있습니다. 받는 분을 확인해 주세요.
+            빠진 {reused.map((s) => `${s.num}번 ${s.name}`).join(', ')} 학생과 같은 번호를 지금 다른 학생이 씁니다. 수업 선생님이 새 학생 기준으로 잡혔을 수 있으니 받는 분을 확인해 주세요.
           </MessageBar>
         )}
         {calc.unknownSlots.length > 0 && (

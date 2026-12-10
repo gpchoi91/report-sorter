@@ -325,6 +325,24 @@ describe('검토 1회차 보강: 이름 빈 기록·번호 다시 쓰기·못 �
     const l = run([mv('전출', '20104', '', '2026-05-01'), mv('재입학', '20104', '라희', '', '2026-06-01')]);
     expect(active(l)).toContain('라희');
   });
+  it('못 붙인 기록: 명단에서 이미 지운 전출생·번호를 이어받은 전입생은 알리지 않음', () => {
+    const moves = [mv('전출', '20105', '마루', '2026-11-01'), mv('전입', '20105', '바다', '', '2026-11-03')];
+    const l = run(moves, mergeClassStudents([R(1, '가온'), R(5, '바다')], undefined, 2, 1));
+    expect(unmatchedMoves(l, moves, 2, 1)).toEqual([]);
+  });
+  it('상세 파일에 같은 학번 두 줄(빠진 학생+새 학생): 둘 다 읽고 이름대로 붙임', () => {
+    const rows = detailRows([
+      { id: '20105', grade: 2, cls: 1, num: 5, name: '마루', mark: '빠짐', phone: '010-1111-1111' },
+      { id: '20105', grade: 2, cls: 1, num: 5, name: '바다', phone: '010-2222-2222' }
+    ]);
+    const p = parseStudentDetails(rows);
+    expect(p.list.map((x) => x.name)).toEqual(['마루', '바다']);
+    const l = applyEnrollment(mergeClassStudents([R(5, '바다')], p.list, 2, 1), [], 2, 1, TODAY);
+    expect(byName(l, '바다')!.phone).toBe('010-2222-2222');
+    expect(byName(l, '바다')!.mismatch).toBeUndefined();
+    expect(byName(l, '마루')!.left).toBeTruthy();
+    expect(active(l)).toEqual(['바다']);
+  });
   it('번호 다시 쓰기: 빠진 학생과 새 학생이 따로 줄을 가짐', () => {
     const l = run([mv('전출', '20105', '마루', '2026-11-01'), mv('전입', '20105', '바다', '', '2026-11-03')]);
     expect(l.filter((s) => s.id === '20105').map((s) => s.name).sort()).toEqual(['마루', '바다']);
@@ -337,13 +355,25 @@ describe('검토 1회차 보강: 이름 빈 기록·번호 다시 쓰기·못 �
     expect(unmatchedMoves(l, moves, 2, 1).map((m) => m.name)).toEqual(['가온A']);
   });
   it('명단 학년도: 기록 없음 = 지금, 2월에 미리 바꿈 = 다음 해, 3월인데 안 바꿈 = stale, 되돌린 기록은 무시', () => {
-    expect(rosterYearOf(undefined, 2026)).toEqual({ year: 2026 });
-    expect(rosterYearOf([{ year: 2027, status: 'done' }], 2026)).toEqual({ year: 2027 });
-    expect(rosterYearOf([{ year: 2026, status: 'done' }], 2027)).toEqual({ year: 2027, stale: 2026 });
-    expect(rosterYearOf([{ year: 2027, status: 'done' }, { year: 2026, status: 'done' }], 2027)).toEqual({ year: 2027 });
-    expect(rosterYearOf([{ year: 2027, status: 'done', rolledBackAt: 'x' }, { year: 2026, status: 'done' }], 2026)).toEqual({ year: 2026 });
-    expect(rosterYearOf([{ year: 2027, status: 'failed' }], 2026)).toEqual({ year: 2026 });
-    expect(rosterYearOf([{ year: 2027, status: 'running' }], 2027)).toEqual({ year: 2027 });
+    const P = ['담임 명단', '학생 명단'];
+    const mar = new Date(2027, 2, 2);
+    const may = new Date(2027, 4, 2);
+    const feb = new Date(2027, 1, 25);
+    expect(rosterYearOf(undefined, 2026, feb)).toEqual({ year: 2026 });
+    expect(rosterYearOf([{ year: 2027, status: 'done', parts: P }], 2026, feb)).toEqual({ year: 2027 });
+    // 시간표·동아리만 바꾼 기록은 명단 학년도로 안 셈
+    expect(rosterYearOf([{ year: 2027, status: 'done', parts: ['시간표', '동아리'] }], 2026, feb)).toEqual({ year: 2026 });
+    // 3~4월인데 아직 안 바꿈 = stale, 5월부터는 지금 학년도(앱 밖에서 명단을 고친 학교)
+    expect(rosterYearOf([{ year: 2026, status: 'done', parts: P }], 2027, mar)).toEqual({ year: 2027, stale: 2026 });
+    expect(rosterYearOf([{ year: 2026, status: 'done', parts: P }], 2027, may)).toEqual({ year: 2027 });
+    expect(rosterYearOf([{ year: 2025, status: 'done', parts: P }], 2027, mar)).toEqual({ year: 2027 });
+    expect(rosterYearOf([{ year: 2027, status: 'done', parts: P }, { year: 2026, status: 'done', parts: P }], 2027, mar)).toEqual({ year: 2027 });
+    // 되돌림: 기록 전체 또는 명단 파일 보관본을 모두 되돌렸으면 안 셈
+    expect(rosterYearOf([{ year: 2027, status: 'done', parts: P, rolledBackAt: 'x' }], 2026, feb)).toEqual({ year: 2026 });
+    expect(rosterYearOf([{ year: 2027, status: 'done', parts: P, backups: [{ kind: 'roster', rolledBackAt: 'x' }, { kind: 'schedule' }] }], 2026, feb)).toEqual({ year: 2026 });
+    expect(rosterYearOf([{ year: 2027, status: 'done', parts: P, backups: [{ kind: 'roster' }, { kind: 'schedule', rolledBackAt: 'x' }] }], 2026, feb)).toEqual({ year: 2027 });
+    expect(rosterYearOf([{ year: 2027, status: 'failed', parts: P }], 2026, feb)).toEqual({ year: 2026 });
+    expect(rosterYearOf([{ year: 2027, status: 'running', parts: P }], 2027, mar)).toEqual({ year: 2027 });
   });
   it('우리 반 화면: 명단 학년도로 시트를 고르고 지난 학년도 명단이면 반영 안 함', () => {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
