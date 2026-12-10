@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { DigestButton } from './DigestButton';
-import { userCanSave, userGet, userSet } from '../services/store';
+import { userCanSave, userGet, userSaveFailed, userSet } from '../services/store';
 import { featureLink } from '../services/enrollment';
 import { dailyDigestRefresh } from '../services/todayDigest';
 import { dailyPoolSync } from '../services/dutyPoolSync';
@@ -29,7 +29,7 @@ import { RoomsView } from './RoomsView';
 import { TodayCard, TODAY_BOXES } from './TodayCard';
 import { Sheet } from './Sheet';
 import { useDragSort } from './DragSort';
-import { moveAmong } from '../services/order';
+import { cleanKeys, homeOrder, nextMyOrder, tileSizeOf } from '../services/homeTiles';
 import { SurveyView } from './SurveyView';
 import { FeedbackButton } from './Feedback';
 import { LOGO_URI } from './logo';
@@ -200,6 +200,15 @@ const lightTheme: Theme = createTheme({
 /** 괄호 바로 뒤 조사가 다음 줄로 떨어지지 않게(예: '폴더)를') 글자 잇기 표시를 넣는다 */
 const joinParen = (t: string): string => t.replace(/\)(?=[가-힣])/g, ')\u2060');
 
+/** 손가락으로 쓰는 화면(손잡이만 끌림: CSS의 any-pointer: coarse와 같게) */
+const touchUi = (): boolean => {
+  try {
+    return typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia('(any-pointer: coarse)').matches;
+  } catch {
+    return false;
+  }
+};
+
 /** 휴대폰처럼 좁은 화면 */
 const narrowScreen = (): boolean => {
   try {
@@ -313,15 +322,21 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const [phone] = React.useState(narrowScreen);
   const arrangeBtnRef = React.useRef<HTMLButtonElement>(null);
   const firstFocus = React.useRef(false);
+  const dragKeysRef = React.useRef('');
   /** 처음 화면 타일을 끌어서 옮기는 중(순서 바꾸기 모드) */
   const [arranging, setArrangingRaw] = React.useState(false);
   /** 순서 바꾸기를 시작할 때의 내 순서(취소하면 되돌림) */
   const arrangeStart = React.useRef<string[]>([]);
+  /** 순서 바꾸기를 시작할 때 보이던 타일 순서(취소 단추를 보일지 정함) */
+  const arrangeStartShown = React.useRef('');
   /** 키보드로 옮긴 뒤 화면 읽기 프로그램에 알릴 말 */
   const [arrangeSay, setArrangeSay] = React.useState('');
   const setArranging = (on: boolean): void => {
-    if (on) arrangeStart.current = myOrder;
-    setArrangeSay(on ? (phone ? '순서 바꾸기를 시작했습니다. 타일 오른쪽 손잡이를 끌어 옮기세요.' : '순서 바꾸기를 시작했습니다. 타일을 끌거나 화살표 키로 옮기세요.') : '');
+    if (on) {
+      arrangeStart.current = myOrder;
+      arrangeStartShown.current = dragKeysRef.current;
+    }
+    setArrangeSay(on ? (touchUi() ? '순서 바꾸기를 시작했습니다. 타일 오른쪽 손잡이를 끌어 옮기세요.' : '순서 바꾸기를 시작했습니다. 타일을 끌거나 화살표 키로 옮기세요.') : '');
     firstFocus.current = true;
     setArrangingRaw(on);
   };
@@ -329,10 +344,9 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     if (!data) return;
     // 휴대폰과 PC는 따로 기억한다. 고른 적 없으면 휴대폰은 이름만, PC는 설명까지
     const sz = userGet(phone ? 'tileSizePhone' : 'tileSize');
-    setTileSize(sz === 'small' || sz === 'large' ? sz : phone ? 'small' : 'large');
-    const mo = userGet('myTileOrder');
-    setMyOrder(Array.isArray(mo) ? mo.filter((k): k is string => typeof k === 'string') : []);
-    setMyHidden(userGet('myHiddenTiles') || []);
+    setTileSize(tileSizeOf(sz, phone));
+    setMyOrder(cleanKeys(userGet('myTileOrder')));
+    setMyHidden(cleanKeys(userGet('myHiddenTiles')));
     setTodayHidden(userGet('todayHidden') || []);
   }, [data]);
   const toggleBox = (k: string): void => {
@@ -421,15 +435,18 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   };
   const ordered = [...orderFeatures(FEATURES.filter((f) => f.key !== 'admin'), data && data.settings.featureOrder), ...FEATURES.filter((f) => f.key === 'admin')].map(withText);
   // 처음 화면은 관리자 순서 위에 내 순서를 얹는다(⚙️ 관리는 늘 끝)
-  const features = [...orderFeatures(ordered.filter((f) => f.key !== 'admin'), myOrder), ...ordered.filter((f) => f.key === 'admin')].filter((f) => tileState(f) !== 'hidden');
+  const features = homeOrder(ordered, myOrder).filter((f) => tileState(f) !== 'hidden');
   const myList = features.filter((f) => f.key !== 'admin');
   // 저장할 전체 순서: 지금 나에게 안 보이는 기능(숨김·담당자만)도 자리를 지킨다
   const fullKeys = orderFeatures(ordered.filter((f) => f.key !== 'admin'), myOrder).map((f) => f.key);
   const shownTiles = features.filter((f) => myHidden.indexOf(f.key) < 0);
   const dragTiles = shownTiles.filter((f) => f.key !== 'admin');
+  dragKeysRef.current = dragTiles.map((f) => f.key).join();
   const moveTile = (a: number, b: number): void => {
-    saveMyOrder(moveAmong(fullKeys, dragTiles.map((f) => f.key), a, b));
-    if (dragTiles[a]) setArrangeSay(`‘${dragTiles[a].title}’을(를) ${b + 1}번째로 옮겼습니다.`);
+    // 옮긴 결과가 학교(관리자) 순서와 같으면 내 순서를 지워 앞으로 관리자 순서를 따라가게
+    const school = ordered.filter((f) => f.key !== 'admin').map((f) => f.key);
+    saveMyOrder(nextMyOrder(fullKeys, dragTiles.map((f) => f.key), a, b, school));
+    if (dragTiles[a]) setArrangeSay(`‘${dragTiles[a].title}’을(를) ${dragTiles.length}개 중 ${b + 1}번째로 옮겼습니다.`);
   };
   // 옮길 타일이 둘 미만이 되면(관리자 설정·숨김 변경) 순서 바꾸기를 끝낸다
   React.useEffect(() => {
@@ -685,16 +702,16 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                   : '지금 쓸 수 있는 기능이 없습니다. 관리자가 기능을 다시 열면 여기에 보입니다.'}
               </MessageBar>
             )}
+            <span className={styles.srOnly} role="status" aria-live="polite">
+              {arrangeSay}
+            </span>
             {dragTiles.length > 0 &&
               (arranging ? (
                 <div className={styles.arrangeBar} data-arrange-bar="">
                   <span>
                     ↕ <span className={styles.arrangeLong}>타일을 </span>끌어서 옮기기 · <b>나에게만</b>
                     <span className={styles.arrangeKbd}> · 키보드: 타일로 이동한 뒤 화살표 키, Esc는 완료</span>
-                    {(settingsUnavailable() || !userCanSave()) && <span className={styles.arrangeWarn}> · 지금은 설정을 저장할 수 없어 이 창에서만 유지됩니다</span>}
-                  </span>
-                  <span className={styles.srOnly} role="status" aria-live="polite">
-                    {arrangeSay}
+                    {(settingsUnavailable() || !userCanSave() || userSaveFailed()) && <span className={styles.arrangeWarn}> · 지금은 설정을 저장할 수 없어 이 창에서만 유지됩니다</span>}
                   </span>
                   <span className={styles.arrangeBtns}>
                     {myOrder.length > 0 && (
@@ -702,7 +719,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                         학교 기본 순서로
                       </button>
                     )}
-                    {arrangeStart.current.join() !== myOrder.join() && (
+                    {arrangeStartShown.current !== dragKeysRef.current && (
                       <button type="button" className={styles.folderBtn} onClick={() => { saveMyOrder(arrangeStart.current); setArranging(false); }}>
                         취소
                       </button>
@@ -714,6 +731,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 </div>
               ) : (
                 <div className={styles.tileBar}>
+                  {(!userCanSave() || userSaveFailed()) && <span className={styles.arrangeWarn}>설정을 저장할 수 없어 이 창에서만 유지됩니다</span>}
                   <div className={styles.segment} role="group" aria-label="기능 타일 크기">
                     <button type="button" className={tileSize === 'large' ? styles.segOn : ''} aria-pressed={tileSize === 'large'} onClick={() => changeSize('large')}>
                       ▦ 설명까지
@@ -777,7 +795,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 if (tileState(f) === 'paused') {
                   const st = featureState(data.settings, f.key);
                   return (
-                    <div key={f.key} className={`${styles.roleCard} ${styles.paused}`} aria-disabled="true" title={`점검 중: ${st.note || '관리자가 잠시 이 기능을 멈췄습니다. 곧 다시 열립니다.'}`}>
+                    <div key={f.key} className={`${styles.roleCard} ${styles.paused}`} aria-disabled={adminCanOpen(f.key) ? undefined : 'true'} title={`점검 중: ${st.note || '관리자가 잠시 이 기능을 멈췄습니다. 곧 다시 열립니다.'}`}>
                       <div className={styles.icon}>{f.icon}</div>
                       <h2>
                         {f.title}

@@ -249,6 +249,8 @@ export function useDragSort(): IDragSort {
             // 휠로 굴렸거나 다시 그려졌을 수 있으니 놓는 순간 자리를 다시 계산
             const d = d0 && d0.list === list && d0.moved ? { ...d0, over: overAt(list, e.clientY, d0.from, e.clientX) } : d0;
             update(undefined);
+            // 바둑판: 창 밖까지 끌고 나가 놓으면 그만둔 것으로 본다
+            if (grids.current[list] && (e.clientY < 0 || e.clientY > window.innerHeight || e.clientX < 0 || e.clientX > window.innerWidth)) return;
             const fn = moves.current[list];
             if (d && d.list === list && d.moved && d.over !== d.from && fn) fn(d.from, d.over);
           }}
