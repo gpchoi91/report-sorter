@@ -1,0 +1,156 @@
+import { IHomeroom, IStudent, currentSchoolYear } from './classify';
+import { IAppConfig, IAppData, fileLink } from './config';
+import { EnrollmentStore, isNoYearSheet } from './enrollment';
+import { Graph, friendlyError } from './graph';
+import { IClubRow, IEnrollMove, IStudentDetail, applyEnrollment, isActive, mergeClassStudents, rosterYearOf, studentLines } from './myClass';
+import { readClubs, readDetail, textWorkbook } from './myClassStore';
+import { historyOf } from './newYearApply';
+import { COMMON_BLOCK, ITimetable } from './timetable';
+
+/**
+ * 수업·분반 조회 › 전체 재학생 정보 엑셀(1.74.0 사용자 요청).
+ * 학교 명단(학생·계정·담임) + 반별 학생 상세(생년월일·전화) + 동아리 + 수강 과목을 한 줄에 모은다.
+ * 학적변동(전출·자퇴 등)으로 빠진 학생, 들어올 예정인 학생은 넣지 않는다(우리 반 화면과 같은 규칙).
+ * 담임이 적은 비고·상담 기록은 넣지 않는다(민감할 수 있음).
+ */
+export const EXPORT_HEADERS = ['학번', '학년', '반', '번호', '이름', '담임', '학생 계정', '생년월일', '학생 전화', '보호자 전화', '동아리', '동아리 지도 교사', '선택 과목(선생님)', '학적'];
+export const EXPORT_WIDTHS = [8, 6, 6, 6, 10, 12, 28, 13, 15, 15, 14, 16, 60, 16];
+
+export interface IExportInput {
+  students: IStudent[];
+  homerooms: IHomeroom[];
+  /** 반('1-2') → 상세(없으면 undefined: 그 반 상세 파일이 없거나 못 읽음) */
+  details: { [gc: string]: IStudentDetail[] | undefined };
+  moves?: IEnrollMove[];
+  clubs?: IClubRow[];
+  tt?: ITimetable;
+  today: string;
+}
+
+/** 반 목록: 담임 명단 + 학생이 있는 반(겹침 없이, 학년·반 순) */
+export function exportClasses(students: IStudent[], homerooms: IHomeroom[]): { grade: number; cls: number }[] {
+  const seen: { [k: string]: boolean } = {};
+  const out: { grade: number; cls: number }[] = [];
+  const add = (grade: number, cls: number): void => {
+    if (!(grade >= 1 && cls >= 1)) return;
+    const k = `${grade}-${cls}`;
+    if (seen[k]) return;
+    seen[k] = true;
+    out.push({ grade, cls });
+  };
+  homerooms.forEach((h) => add(h.grade, h.cls));
+  students.forEach((s) => add(s.grade, s.cls));
+  return out.sort((a, b) => a.grade - b.grade || a.cls - b.cls);
+}
+
+export function buildExportRows(o: IExportInput): string[][] {
+  const rows: string[][] = [EXPORT_HEADERS.slice()];
+  const clubs = o.clubs || [];
+  exportClasses(o.students, o.homerooms).forEach(({ grade, cls }) => {
+    const hrs = o.homerooms.filter((h) => h.grade === grade && h.cls === cls).map((h) => h.teacherName).filter((n) => !!n);
+    const list = applyEnrollment(mergeClassStudents(o.students, o.details[`${grade}-${cls}`], grade, cls), o.moves, grade, cls, o.today).filter(isActive);
+    list.forEach((s) => {
+      // 같은 학번의 동아리 줄은 이름까지 같을 때(번호를 이어 쓴 전입생에게 옛 학생 동아리가 붙지 않게)
+      const myClubs = clubs.filter((c) => c.id === s.id && (!c.name || !s.name || c.name.replace(/\s/g, '') === s.name.replace(/\s/g, '')));
+      const lines = studentLines(o.tt, s.id).filter((l) => l.kind === 'subject' && (!l.course || l.course.block !== COMMON_BLOCK));
+      const subjects = lines.map((l) => (l.teacher ? `${l.subject}(${l.teacher})` : l.subject)).join(', ');
+      const change = s.joined ? `${s.joined.kind}${s.joined.date ? ` ${s.joined.date}` : ''}` : s.leaving ? `${s.leaving.kind} 예정${s.leaving.date ? ` ${s.leaving.date}` : ''}` : '';
+      rows.push([
+        s.id,
+        String(grade),
+        String(cls),
+        String(s.num),
+        s.name,
+        hrs.join(', '),
+        s.email || '',
+        s.birth || '',
+        s.phone || '',
+        s.parentPhone || '',
+        myClubs.map((c) => c.club).join(', '),
+        myClubs.map((c) => c.teachers.map((t) => t.name).join(', ')).filter((x) => !!x).join(' / '),
+        subjects,
+        change
+      ]);
+    });
+  });
+  return rows;
+}
+
+export interface IExportResult {
+  buf: ArrayBuffer;
+  name: string;
+  count: number;
+  /** 화면에 보일 안내(상세가 없는 반, 학적변동을 못 읽음 등) */
+  notes: string[];
+}
+
+/** 모든 반 상세·동아리·학적변동을 읽어 엑셀로 만든다 */
+export async function buildStudentExport(graph: Graph, config: IAppConfig, data: IAppData, now: Date = new Date()): Promise<IExportResult> {
+  const ry = rosterYearOf(historyOf(data.settings), currentSchoolYear(now), now);
+  const year = ry.year;
+  const notes: string[] = [];
+  const classes = exportClasses(data.students, data.homerooms);
+  if (!classes.length) throw new Error(data.rosterError ? `학생 명단을 읽지 못했습니다. ${data.rosterError}` : '학생 명단이 비어 있습니다.');
+  const details: { [gc: string]: IStudentDetail[] | undefined } = {};
+  const noDetail: string[] = [];
+  const denied: string[] = [];
+  let i = 0;
+  const worker = async (): Promise<void> => {
+    while (i < classes.length) {
+      const c = classes[i++];
+      const k = `${c.grade}-${c.cls}`;
+      try {
+        const d = await readDetail(graph, data.settingsLoc, year, c.grade, c.cls);
+        if (d.state === 'ok') details[k] = d.students;
+        else if (d.state === 'denied') denied.push(k);
+        else noDetail.push(k);
+      } catch {
+        denied.push(k);
+      }
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  const sortK = (a: string, b: string): number => a.localeCompare(b, 'ko', { numeric: true });
+  if (noDetail.length) notes.push(`학생 상세 정보 파일이 없는 반(생년월일·전화 빈칸): ${noDetail.sort(sortK).join(', ')}`);
+  if (denied.length) notes.push(`학생 상세 정보를 읽지 못한 반(생년월일·전화 빈칸): ${denied.sort(sortK).join(', ')}`);
+
+  let clubs: IClubRow[] | undefined;
+  try {
+    const r = await readClubs(graph, data.settingsLoc, year);
+    clubs = r ? r.list : [];
+    if (!r) notes.push('동아리 편성이 아직 없어 동아리 칸은 비어 있습니다.');
+  } catch (e) {
+    notes.push(`동아리 편성을 읽지 못했습니다(동아리 칸 빈칸). ${friendlyError(e)}`);
+  }
+
+  let moves: IEnrollMove[] | undefined;
+  const link = fileLink(config, data.settings, 'enroll');
+  if (link && !ry.stale) {
+    try {
+      const b = await new EnrollmentStore(graph, link).load(undefined, { year });
+      moves = b.rows.map((r) => ({ kind: r.kind, id: r.id, name: r.name, outDate: r.outDate, inDate: r.inDate }));
+    } catch (e) {
+      notes.push(isNoYearSheet(e) ? `학적변동 엑셀에 ${year}학년도 시트가 없어 전입·전출은 반영하지 않았습니다.` : `학적변동 엑셀을 읽지 못해 전입·전출은 반영하지 않았습니다. ${friendlyError(e)}`);
+    }
+  } else if (ry.stale) {
+    notes.push('학교 명단이 아직 지난 학년도라 전입·전출은 반영하지 않았습니다.');
+  }
+  if (!data.timetable) notes.push('수업 정보를 읽지 못해 선택 과목 칸은 비어 있습니다.');
+
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const rows = buildExportRows({ students: data.students, homerooms: data.homerooms, details, moves, clubs, tt: data.timetable, today });
+  const help = [
+    ['안내'],
+    [`${year}학년도 재학생 정보 · ${today} 기준 · ${rows.length - 1}명`],
+    ['학적변동 엑셀의 전출·자퇴·휴학 등으로 빠진 학생은 넣지 않았고, 전입생은 넣었습니다.'],
+    ['선택 과목 칸에는 반 전체가 함께 듣는 공통 과목은 빼고 이동 수업만 적었습니다.'],
+    ['이 파일에는 학생 개인정보(생년월일·전화번호)가 들어 있습니다. 쓰고 나면 지우고, 메신저·메일로 주고받거나 출력해 두지 않습니다.'],
+    ...notes.map((n) => [n])
+  ];
+  const buf = await textWorkbook([
+    { name: '재학생', rows, widths: EXPORT_WIDTHS },
+    { name: '안내', rows: help, widths: [110] }
+  ]);
+  return { buf, name: `${year}학년도 재학생 정보(${today}).xlsx`, count: rows.length - 1, notes };
+}
