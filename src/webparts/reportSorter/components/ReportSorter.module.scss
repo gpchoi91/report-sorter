@@ -1855,6 +1855,7 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   color: #fff;
   box-shadow: 0 1px 3px rgba(0, 0, 0, .45);
 }
+.dark :global(.ms-Pivot-link:not(.is-selected)):hover { border-color: #7f85f5; }
 .dark :global(.ms-Pivot-link.is-selected) {
   &:hover, &:active { background: #5b5fc7; border-color: #9a9ef7; color: #fff; }
 }
@@ -1863,16 +1864,17 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   .app :global(.ms-Pivot-link.is-selected),
   .app :global(.ms-Pivot-link.is-selected):hover,
   .app :global(.ms-Pivot-link.is-selected):active,
-  .tabPreview > span.tabOn { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
+  .tabPreview > span.tabOn,
+  .dark .tabPreview > span.tabOn { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
 }
 // 인쇄: 바탕색이 빠져도 선택한 탭 글씨가 보이게
 @media print {
-  .app :global(.ms-Pivot-link.is-selected), .tabPreview > span.tabOn { color: #000 !important; background: none !important; border: 2px solid #000; box-shadow: none; }
+  .app :global(.ms-Pivot-link.is-selected), .tabPreview > span.tabOn, .dark .tabPreview > span.tabOn { color: #000 !important; background: none !important; border: 2px solid #000 !important; box-shadow: none; }
 }
 // '…' 메뉴로 넘기는 탭 묶음은 한 줄 유지(줄바꿈되면 메뉴 계산이 어긋남)
 // (Fluent는 className을 .ms-Pivot의 바깥 div에 붙임)
 .app .pivotMenu :global(.ms-Pivot) { flex-wrap: nowrap; width: auto; }
-.app .pivotMenu :global(.ms-Pivot-link) { flex: none; }
+.app .pivotMenu :global(.ms-Pivot-link) { flex: none; max-width: calc(100% - 58px); }
 
 .guideHead button, .guideHead a { white-space: nowrap; flex: none; }
 

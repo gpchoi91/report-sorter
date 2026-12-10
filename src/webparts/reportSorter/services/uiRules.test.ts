@@ -36,5 +36,16 @@ describe('화면 규칙', () => {
     expect(scss).not.toMatch(/ms-Pivot[^{]*\{[^}]*(text-overflow|ellipsis)/);
     // '…' 메뉴 탭 묶음은 바깥 div(className)를 거쳐 .ms-Pivot을 잡아야 함
     expect(scss).toMatch(/\.pivotMenu :global\(\.ms-Pivot\)/);
+    // 어두운 모드 선택 탭은 다른 선택 단추와 같은 진한 보라 + 흰 글씨
+    const dark = block('.dark :global(.ms-Pivot-link.is-selected),\n');
+    expect(dark).toMatch(/background: #5b5fc7;/);
+    expect(dark).toMatch(/color: #fff;/);
+    // 탭 테두리 색 변수가 있음(바탕 대비 3:1 이상으로 고른 값)
+    expect(scss).toMatch(/\.app \{ --rs-tab-line: #[0-9a-f]{6}; \}/);
+  });
+
+  it('관리 › 탭 이름은 20자까지(1.64)', () => {
+    const src = fs.readFileSync(path.join(COMPONENTS, 'AdminView.tsx'), 'utf8');
+    expect(src).toMatch(/탭 이름`\}\s*value=\{t\.name\}\s*maxLength=\{20\}/);
   });
 });

@@ -851,6 +851,7 @@ function TabsEditor(p: { feature: string; list: { key: string; name: string }[];
               ariaLabel={`${def(t.key).name} 탭 이름`}
               value={t.name}
               maxLength={20}
+              errorMessage={t.name.length > 20 ? `탭 이름은 20자까지 쓸 수 있습니다(지금 ${t.name.length}자). 줄여 주세요.` : undefined}
               placeholder={def(t.key).name}
               onChange={(_, v) => p.onChange(p.list.map((x) => (x.key === t.key ? { ...x, name: v || '' } : x)))}
             />
