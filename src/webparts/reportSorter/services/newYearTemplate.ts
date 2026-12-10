@@ -1,5 +1,6 @@
 import { loadExcelJS } from './excelSplit';
-import { CLUB_HEADERS, NY_LABEL, NyKind, detectKind, fieldOfHeader, isPiiHeader } from './newYear';
+import { CLUB_HEADERS, DETAIL_HEADERS, NY_LABEL, NyKind, detectKind, fieldOfHeader, isPiiHeader } from './newYear';
+import { CLUB_SHEET, DETAIL_SHEET } from './myClass';
 
 /**
  * 새 학년도 바꾸기에 올릴 빈 엑셀 양식. 머리글은 앱이 알아보는 이름(newYear.ts detectKind)과 같게 만든다.
@@ -49,7 +50,7 @@ const HELP: Record<NyTemplateKind, string[]> = {
   student: [
     '한 줄에 학생 한 명씩 적습니다. 학년·반·번호는 숫자만 적습니다.',
     '계정은 학생 Microsoft 365 계정 메일입니다. 같은 계정이 두 번 나오면 바꾸기가 막힙니다.',
-    "생년월일·학생 전화·보호자 전화는 적어도 됩니다. 담임 선생님의 '우리 반' 화면(그 반 담임과 관리자만 열람)에만 저장되고, 학교 명단 엑셀과 설정 파일에는 저장되지 않습니다. 없으면 비워 둡니다.",
+    "생년월일·학생 전화·보호자 전화는 적어도 됩니다. 담임 선생님의 '우리 반' 화면용 학생 정보 파일(앱 설정 폴더, 선생님들이 열람)에만 저장되고, 학교 명단 엑셀과 설정 파일에는 저장되지 않습니다. 없으면 비워 둡니다.",
     '전출·자퇴한 학생은 넣지 않습니다.',
     '비고·메모 같은 열에 적은 내용은 학교 명단 엑셀에 그대로 저장되어 다른 선생님도 볼 수 있습니다. 건강·가정 사정 같은 민감한 내용은 적지 않습니다.',
     '이 파일에는 학생 개인정보가 들어갑니다. 올린 뒤에는 내 컴퓨터의 파일을 지우고, 메신저·메일로 주고받지 않습니다.'
@@ -188,16 +189,61 @@ export function templateSheets(kind: NyTemplateKind, year: number, header?: stri
 
 /** 빈 양식 엑셀(작성 방법 시트 포함). 모든 칸을 글자 서식으로 두어 학번·전화번호 앞 0이 지워지지 않게 한다 */
 export async function buildTemplate(kind: NyTemplateKind, year: number, header?: string[], semester: number = 1): Promise<ArrayBuffer> {
+  return writeTemplate(
+    templateSheets(kind, year, header, semester),
+    kind === 'schedule',
+    `${year}학년도 ${NY_LABEL[kind]} 양식`,
+    HELP[kind].concat(kind === 'schedule' ? [] : COMMON),
+    "다 적었으면 ⚙️ 관리 › 새 학년도 바꾸기에 올립니다. 이 '작성 방법' 시트는 지우지 않아도 됩니다."
+  );
+}
+
+/** 관리 › 새 학년도·학생 자료 › 학생 정보·동아리 다시 올리기 탭의 빈 양식(1.72.1) */
+export type RefreshTemplateKind = 'detail' | 'club';
+export const REFRESH_LABEL: Record<RefreshTemplateKind, string> = { detail: '학생 정보', club: '동아리 편성' };
+const REFRESH_HELP: Record<RefreshTemplateKind, string[]> = {
+  detail: [
+    '한 줄에 학생 한 명씩 적습니다. 학년·반·번호는 숫자만 적습니다. 학년·반·번호 대신 학번(5자리, 예: 10101)만 적어도 됩니다.',
+    '계정은 학생 Microsoft 365 계정 메일입니다. 생년월일은 2009.03.03.처럼 적습니다.',
+    '학생 전화·보호자 전화·비고는 없으면 비워 둡니다.',
+    '올리면 반별 학생 정보 파일이 이 명단으로 바뀝니다. 한 반의 일부 학생만 적으면 나머지 학생 줄이 빠지므로 그 반 학생을 모두 적습니다. 다른 반은 그대로 둡니다.',
+    '담임이 앱에서 적은 전화·비고·상담 기록은 학번과 이름이 같은 학생에게 이어집니다.',
+    '이 파일에는 학생 개인정보가 들어갑니다. 올린 뒤에는 내 컴퓨터의 파일을 지우고, 메신저·메일로 주고받지 않습니다.'
+  ],
+  club: [
+    '한 줄에 학생 한 명씩 적습니다. 학번은 5자리(예: 10101)입니다.',
+    `지도 교사가 두 분이면 쉼표로 나눠 적습니다(예: 김가, 이나). 지도 교사 이메일도 같은 순서로 적습니다. ${SAME_NAME}`,
+    '올리면 그 학년도 동아리 편성 전체가 이 명단으로 바뀝니다. 모든 학생을 적습니다.',
+    '동아리 편성은 모든 선생님이 볼 수 있습니다. 전화번호 같은 개인정보는 적지 않습니다.'
+  ]
+};
+export function refreshTemplateFileName(kind: RefreshTemplateKind, year: number): string {
+  return `${year}학년도 ${REFRESH_LABEL[kind]} 양식.xlsx`;
+}
+export function refreshTemplateSheets(kind: RefreshTemplateKind): { name: string; rows: string[][]; headRow: number }[] {
+  return [{ name: kind === 'detail' ? DETAIL_SHEET : CLUB_SHEET, rows: [(kind === 'detail' ? DETAIL_HEADERS : CLUB_HEADERS).slice()], headRow: 1 }];
+}
+export async function buildRefreshTemplate(kind: RefreshTemplateKind, year: number): Promise<ArrayBuffer> {
+  return writeTemplate(
+    refreshTemplateSheets(kind),
+    false,
+    `${year}학년도 ${REFRESH_LABEL[kind]} 양식`,
+    REFRESH_HELP[kind].concat(COMMON),
+    "다 적었으면 ⚙️ 관리 › 새 학년도·학생 자료 › 학생 정보·동아리 다시 올리기에 올립니다. 이 '작성 방법' 시트는 지우지 않아도 됩니다."
+  );
+}
+
+async function writeTemplate(sheets: { name: string; rows: string[][]; headRow: number }[], grid: boolean, title: string, lines: string[], footer: string): Promise<ArrayBuffer> {
   const ExcelJS = await loadExcelJS();
   const wb = new ExcelJS.Workbook();
-  for (const s of templateSheets(kind, year, header, semester)) {
+  for (const s of sheets) {
     const ws = wb.addWorksheet(s.name);
     const width = Math.max(...s.rows.map((r) => r.length));
     for (let c = 1; c <= width; c++) {
       const col = ws.getColumn(c);
       col.numFmt = '@';
       const longest = Math.max(...s.rows.map((r) => String(r[c - 1] || '').length));
-      col.width = kind === 'schedule' ? (c === 1 ? 12 : 10) : Math.max(10, Math.min(30, longest * 2 + 4));
+      col.width = grid ? (c === 1 ? 12 : 10) : Math.max(10, Math.min(30, longest * 2 + 4));
     }
     s.rows.forEach((r) => ws.addRow(r));
     for (let r = 1; r <= s.headRow; r++) {
@@ -207,17 +253,17 @@ export async function buildTemplate(kind: NyTemplateKind, year: number, header?:
         if (String(cell.value || '') !== '') cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEDE9FE' } };
       });
     }
-    ws.views = [{ state: 'frozen', ySplit: s.headRow, xSplit: kind === 'schedule' ? 1 : 0 }];
+    ws.views = [{ state: 'frozen', ySplit: s.headRow, xSplit: grid ? 1 : 0 }];
     // 작성 방법 시트가 맨 뒤라 놓치기 쉬워 첫 칸에 메모로 알린다(디자이너 1회차)
     ws.getCell(1, 1).note = "적는 방법은 아래쪽 '작성 방법' 시트를 보세요.";
   }
   const help = wb.addWorksheet(HELP_SHEET);
   help.getColumn(1).width = 100;
-  help.addRow([`${year}학년도 ${NY_LABEL[kind]} 양식`]).font = { bold: true, size: 13 };
+  help.addRow([title]).font = { bold: true, size: 13 };
   help.addRow([]);
-  HELP[kind].concat(kind === 'schedule' ? [] : COMMON).forEach((t, i) => help.addRow([`${i + 1}. ${t}`]));
+  lines.forEach((t, i) => help.addRow([`${i + 1}. ${t}`]));
   help.addRow([]);
-  help.addRow(["다 적었으면 ⚙️ 관리 › 새 학년도 바꾸기에 올립니다. 이 '작성 방법' 시트는 지우지 않아도 됩니다."]);
+  help.addRow([footer]);
   help.eachRow((row) => {
     row.alignment = { wrapText: true, vertical: 'top' };
     const len = String(row.getCell(1).value || '').length;

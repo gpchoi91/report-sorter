@@ -10,6 +10,8 @@ import { IClubRow, IStudentDetail, rosterYearOf, splitByClass } from '../service
 import { historyOf } from '../services/newYearApply';
 import { IImportResult, importDetails, parseClubUpload, parseDetailUpload, readClubs, readDetail, saveClubs, unrestrictDetails } from '../services/myClassStore';
 import { Segment } from './LookupView';
+import { RefreshTemplateKind, REFRESH_LABEL, buildRefreshTemplate, refreshTemplateFileName } from '../services/newYearTemplate';
+import { saveBlob, XLSX_TYPE } from '../services/download';
 
 /**
  * ⚙️ 관리 › 새 학년도·학생 자료 › 우리 반 학생 정보(1.65.0, 1.70.0에 옮김): 학생 상세 정보(반별 파일)와 동아리 편성 올리기. 1.70.0부터 반별 권한을 걸지 않음(사용자 결정: 교직원끼리 봐도 됨).
@@ -171,6 +173,34 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
   };
   const clubNames = club ? Array.from(new Set(club.list.map((c) => c.club))) : [];
 
+  // ---- 빈 양식(1.72.1 사용자 요청)
+  const [tplBusy, setTplBusy] = React.useState<RefreshTemplateKind | undefined>();
+  const [tplMsg, setTplMsg] = React.useState<{ kind: RefreshTemplateKind; type: MessageBarType; text: string } | undefined>();
+  const downloadTemplate = async (kind: RefreshTemplateKind): Promise<void> => {
+    setTplMsg(undefined);
+    setTplBusy(kind);
+    try {
+      const name = refreshTemplateFileName(kind, year);
+      saveBlob(new Blob([await buildRefreshTemplate(kind, year)], { type: XLSX_TYPE }), name);
+      setTplMsg({ kind, type: MessageBarType.success, text: `내려받기 폴더에 '${name}' 파일이 생겼습니다. 적는 방법은 파일 안 '작성 방법' 시트에 있습니다.` });
+    } catch (e) {
+      setTplMsg({ kind, type: MessageBarType.error, text: `양식을 만들지 못했습니다. ${friendlyError(e)}` });
+    } finally {
+      setTplBusy(undefined);
+    }
+  };
+  const tplButton = (kind: RefreshTemplateKind): React.ReactElement => (
+    <button type="button" className={styles.folderBtn} disabled={!!busy || !!tplBusy} aria-label={`${year}학년도 ${REFRESH_LABEL[kind]} 빈 양식 내려받기`} onClick={() => downloadTemplate(kind).catch(() => undefined)}>
+      {tplBusy === kind ? '만드는 중…' : '📥 빈 양식 받기'}
+    </button>
+  );
+  const tplNote = (kind: RefreshTemplateKind): React.ReactElement | undefined =>
+    tplMsg && tplMsg.kind === kind ? (
+      <MessageBar messageBarType={tplMsg.type} isMultiline onDismiss={() => setTplMsg(undefined)} styles={{ root: { marginTop: 6 }, text: { wordBreak: 'keep-all' } }}>
+        {tplMsg.text}
+      </MessageBar>
+    ) : undefined;
+
   return (
     <div>
       {askEl}
@@ -189,6 +219,7 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
             setResults(undefined);
             setClub(undefined);
             setExisting({});
+            setTplMsg(undefined);
             pickSeq.current++;
             setChecking(false);
           }}
@@ -214,10 +245,12 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
             </button>
           </>
         )}
+        {tplButton('detail')}
         <button type="button" className={styles.folderBtn} disabled={!!busy} onClick={() => runUnrestrict()}>
           🔓 예전 반별 권한 풀기
         </button>
       </div>
+      {tplNote('detail')}
       <p className={styles.muted}>1.69 이전에 학생 정보를 올렸다면 반 파일이 담임·관리자만 보게 막혀 있습니다. 한 번 눌러 풀어 주세요.</p>
       {msg && (
         <MessageBar messageBarType={msg.type} isMultiline onDismiss={() => setMsg(undefined)}>
@@ -316,9 +349,13 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
         &apos;김영수, 이민지&apos;처럼 쉼표, 이메일도 같은 순서). 전출·전학 알림(동아리 선생님께도 감)과 수강·선생님 화면에 쓰입니다.
       </p>
       <input ref={clubInput} type="file" accept=".xlsx" style={{ display: 'none' }} onChange={(e) => pickClub(e.target.files ? e.target.files[0] : undefined).then(() => (e.target.value = ''))} />
-      <button type="button" className={styles.folderBtn} disabled={!!busy} onClick={() => clubInput.current && clubInput.current.click()}>
-        📂 동아리 편성 엑셀 고르기
-      </button>
+      <div className={styles.filterRow}>
+        <button type="button" className={styles.folderBtn} disabled={!!busy} onClick={() => clubInput.current && clubInput.current.click()}>
+          📂 동아리 편성 엑셀 고르기
+        </button>
+        {tplButton('club')}
+      </div>
+      {tplNote('club')}
       {clubMsg && (
         <MessageBar messageBarType={clubMsg.type} isMultiline onDismiss={() => setClubMsg(undefined)}>
           {clubMsg.text}
