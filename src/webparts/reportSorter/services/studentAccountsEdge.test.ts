@@ -540,6 +540,7 @@ interface IUser {
   proxyAddresses?: string[];
   createdDateTime?: string;
   assignedLicenses?: { skuId: string }[];
+  licenseAssignmentStates?: { skuId: string; assignedByGroup?: string }[];
   usageLocation?: string;
 }
 interface IFake {
@@ -2074,5 +2075,29 @@ describe('검토 1회차: 반 그룹 칸·라이선스 칸 안전', () => {
     const sc = exchangeScript(p) as string;
     expect(sc).not.toMatch(/couldn't be found\|not found"\) \{ \$script:ok/);
     expect(sc).toMatch(/isn't a member\|is not a member"\) \{ \$script:ok\+\+/);
+  });
+});
+
+describe('검토 2회차', () => {
+  test('명령 파일: 새 그룹에 넣지 못한 학생은 옛 그룹에서 빼지 않음', () => {
+    const a = acct(up(26, '20101'), '김하나');
+    const g201 = grp('201', { mail: `201@${D}`, mailEnabled: true, securityEnabled: false });
+    const g202 = grp('202', { mail: `202@${D}`, mailEnabled: true, securityEnabled: false });
+    const p = buildPlan(input({ list: [ny(2, 2, 1, '김하나', { 지난계정: a.userPrincipalName })], dir: [a], groupOf: { '2-1': g201, '2-2': g202 }, members: { [g201.id]: [mem(a)], [g202.id]: [] } }));
+    const sc = exchangeScript(p) as string;
+    expect(sc).toContain('$script:addBad[$m.ToLower()] = $true');
+    expect(sc).toContain('if ($script:addBad.ContainsKey($m.ToLower()))');
+  });
+  test('되돌리기: 직접 받은 것을 뺐고 그룹으로도 받고 있으면 직접 것을 다시 넣음', async () => {
+    const skus = [{ skuId: 'A1', skuPartNumber: 'STANDARDWOFFPACK_STUDENT' }];
+    const a = acct(up(26, '10101'), '김하나', { assignedLicenses: [{ skuId: 'A1' }], licenseAssignmentStates: [{ skuId: 'A1' }, { skuId: 'A1', assignedByGroup: 'g' }], usageLocation: 'KR' });
+    const f = mkFake({ users: { [a.id]: { userPrincipalName: a.userPrincipalName, displayName: '김하나', assignedLicenses: [{ skuId: 'A1' }], usageLocation: 'KR' } } });
+    const plan = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 라이선스: '없음' })], dir: [a], skus }));
+    const r = await applySaPlan(depsOf(f), plan, { resetPassword: false });
+    // 그룹으로도 받고 있는 상태를 흉내: 목록에는 남고 직접 것은 없음
+    Object.assign(f.users[a.id], { assignedLicenses: [{ skuId: 'A1' }], licenseAssignmentStates: [{ skuId: 'A1', assignedByGroup: 'g' }] });
+    const before = f.calls.length;
+    await rollbackSaRun(depsOf(f), r.at, { deleteCreated: true });
+    expect(f.calls.slice(before).some((c) => /assignLicense/.test(c))).toBe(true);
   });
 });

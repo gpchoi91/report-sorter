@@ -413,6 +413,16 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
   }, [file, src, domain, groupPick, year, nameFormat, manual, createUnmatched, acceptByName, rosterIsNew, data.students]);
   const counts = plan ? planCounts(plan) : undefined;
   const short = plan && src ? licenseShort(plan, src.skus, skuId || undefined) : [];
+  /** 앱이 바꾸는 그룹에서 빠지고 메일 그룹(명령 파일)으로 들어가는 학생 수 */
+  const mixedMove = plan
+    ? (() => {
+        const exAdd: { [k: string]: boolean } = {};
+        plan.groups.filter((g) => g.exchange).forEach((g) => g.add.forEach((m) => (exAdd[m.userId || m.upn] = true)));
+        const ids: { [k: string]: boolean } = {};
+        plan.groups.filter((g) => !g.exchange).forEach((g) => g.remove.forEach((m) => exAdd[m.userId] && (ids[m.userId] = true)));
+        return Object.keys(ids).length;
+      })()
+    : 0;
   const teamClasses = plan && src ? plan.groups.filter((g) => src.groups.some((x) => x.id === g.groupId && isTeamGroup(x))).map((g) => `${g.grade}-${g.cls}`) : [];
   const prevCols = file ? hasPrevColumns(file.list) : undefined;
   const sku = src && src.skus.find((s) => s.skuId === skuId);
@@ -938,6 +948,11 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
             </MessageBar>
           )}
 
+          {mixedMove > 0 && (
+            <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginTop: 6 } }}>
+              앱이 바로 바꾸는 그룹에서 빠지고 메일 그룹으로 옮겨 가는 학생이 {mixedMove}명 있습니다. &apos;모두 바꾸기&apos;가 끝난 뒤 메일 그룹 명령 파일을 실행하기 전까지는 이 학생들이 어느 반 그룹에도 없습니다. 바꾼 뒤 바로 명령 파일을 실행해 주세요.
+            </MessageBar>
+          )}
           {(counts.exAdd > 0 || counts.exRemove > 0) && (
             <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginTop: 6 } }}>
               <div>

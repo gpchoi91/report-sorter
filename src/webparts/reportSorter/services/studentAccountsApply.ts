@@ -636,9 +636,15 @@ export async function rollbackSaRun(deps: ISaDeps, at: string, opts: { deleteCre
   for (const it of todo.filter((x) => x.kind === 'license')) {
     try {
       // 지금 상태를 읽어 실제로 바뀐 것만 되돌린다(끊긴·실패한 항목도)
-      const u = await deps.call<{ assignedLicenses?: { skuId: string }[] }>('GET', `/users/${it.userId}?$select=assignedLicenses`);
+      const u = await deps.call<{ assignedLicenses?: { skuId: string }[]; licenseAssignmentStates?: { skuId: string; assignedByGroup?: string }[] }>(
+        'GET',
+        `/users/${it.userId}?$select=assignedLicenses,licenseAssignmentStates`
+      );
       const has = (u.assignedLicenses || []).map((l) => lower(l.skuId));
-      const back = (it.licRemove || []).filter((x) => has.indexOf(lower(x)) < 0);
+      // 뺀 것은 '직접 받은 것'이 없을 때 다시 넣는다(같은 라이선스를 그룹으로도 받으면 목록에는 남아 있음)
+      const direct = (x: string): boolean =>
+        u.licenseAssignmentStates ? u.licenseAssignmentStates.some((t) => lower(t.skuId) === lower(x) && !t.assignedByGroup) : has.indexOf(lower(x)) >= 0;
+      const back = (it.licRemove || []).filter((x) => !direct(x));
       const off = (it.licAdd || []).filter((x) => has.indexOf(lower(x)) >= 0);
       if (back.length || off.length) await deps.call('POST', `/users/${it.userId}/assignLicense`, { addLicenses: back.map((skuId) => ({ skuId, disabledPlans: [] })), removeLicenses: off });
       Object.assign(it, { status: 'rolledBack', error: undefined });
@@ -756,12 +762,14 @@ export function exchangeScript(plan: ISaPlan, run?: ISaRun, now: Date = new Date
     '',
     "$ErrorActionPreference = 'Continue'",
     'Connect-ExchangeOnline -ShowBanner:$false',
-    '$script:ok = 0; $script:bad = 0',
+    '$script:ok = 0; $script:bad = 0; $script:addBad = @{}',
+    '# 새 그룹에 넣지 못한 학생은 옛 그룹에서 빼지 않는다(어느 반 그룹에도 없는 일이 없게)',
     'function Add-M($g, $m) {',
     '  try { Add-DistributionGroupMember -Identity $g -Member $m -BypassSecurityGroupManagerCheck -ErrorAction Stop; $script:ok++ }',
-    "  catch { if ($_.Exception.Message -match 'already a member') { $script:ok++ } else { $script:bad++; Write-Warning \"넣기 실패: $g ← $m : $($_.Exception.Message)\" } }",
+    "  catch { if ($_.Exception.Message -match 'already a member') { $script:ok++ } else { $script:bad++; $script:addBad[$m.ToLower()] = $true; Write-Warning \"넣기 실패: $g ← $m : $($_.Exception.Message)\" } }",
     '}',
     'function Remove-M($g, $m) {',
+    "  if ($script:addBad.ContainsKey($m.ToLower())) { $script:bad++; Write-Warning \"빼지 않음(새 그룹에 넣지 못함): $g → $m\"; return }",
     '  try { Remove-DistributionGroupMember -Identity $g -Member $m -BypassSecurityGroupManagerCheck -Confirm:$false -ErrorAction Stop; $script:ok++ }',
     "  catch { if ($_.Exception.Message -match \"isn't a member|is not a member\") { $script:ok++ } else { $script:bad++; Write-Warning \"빼기 실패: $g → $m : $($_.Exception.Message)\" } }",
     '}',

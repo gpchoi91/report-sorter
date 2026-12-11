@@ -618,7 +618,7 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
             ? `'반 그룹' 칸의 '${g.displayName}'을 여러 반에 골라 두어 이 학생의 그룹은 바꾸지 않습니다.`
             : '';
       if (bad || !g) {
-        columnIssues.push({ id: st.id, name: st.name, text: bad, kind: 'group' });
+        columnIssues.push({ id: st.id, name: st.name, text: st.action === 'create' ? `${bad} 새 계정은 반 그룹 없이 만들어지니 칸을 고쳐 다시 미리 보기를 만들어 주세요.` : bad, kind: 'group' });
         if (st.userId) groupHold[st.userId] = true;
       } else {
         overrideOf[st.id] = g;
