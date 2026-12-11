@@ -493,7 +493,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
     setErr(undefined);
     setMsg(undefined);
     if (pwNeeded && keepPw && password !== savedPw) {
-      await savePrimaryPassword(graph, data.settingsLoc, password, data.me.displayName, props.allowed || []).then(
+      await savePrimaryPassword(graph, data.settingsLoc, password, data.me.displayName, props.allowed || [], data.me.mail || data.me.userPrincipalName || '').then(
         () => setSavedPw(password),
         (e) => setMsg(e instanceof Error ? e.message : String(e))
       );

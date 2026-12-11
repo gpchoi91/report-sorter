@@ -1,6 +1,6 @@
 import { Graph } from './graph';
 import { IStoreLocation, readJson, writeJson } from './store';
-import { CENTER_FOLDER, secureCenterFolder } from './centerFolder';
+import { CENTER_FOLDER, centerFolderLocked, secureCenterFolder } from './centerFolder';
 import { isTestEnv } from './env';
 
 /**
@@ -23,10 +23,13 @@ export async function loadPrimaryPassword(graph: Graph, loc: IStoreLocation): Pr
 }
 
 /** 폴더를 관리자·담당자만으로 맞춘 뒤 저장. 맞추지 못하면 까닭과 함께 throw */
-export async function savePrimaryPassword(graph: Graph, loc: IStoreLocation, password: string, by: string, allowed: string[]): Promise<void> {
+export async function savePrimaryPassword(graph: Graph, loc: IStoreLocation, password: string, by: string, allowed: string[], myMail = ''): Promise<void> {
   if (!isTestEnv()) {
-    const r = await secureCenterFolder({ call: (m, p, b) => graph.call(m, p, b), sp: (u, m, p, b) => graph.sp(u, m, p, b) }, loc, allowed);
-    if (!r.ok) throw new Error(`대표 비밀번호를 저장하지 않았습니다. 저장할 폴더를 관리자·담당자만 보게 맞추지 못했습니다. ${r.error || ''}`.trim());
+    const d = { call: <T,>(m: string, p: string, b?: unknown) => graph.call<T>(m, p, b), sp: <T,>(u: string, m: string, p: string, b?: unknown) => graph.sp<T>(u, m, p, b) };
+    const r = await secureCenterFolder(d, loc, allowed);
+    // 사이트 소유자가 아닌 담당자: 소유자가 이미 잠가 둔 폴더이고 내가 관리자·담당자면 저장한다
+    const mine = allowed.map((x) => x.trim().toLowerCase()).indexOf(myMail.trim().toLowerCase()) >= 0 && !!myMail;
+    if (!r.ok && !(mine && (await centerFolderLocked(d, loc)))) throw new Error(`대표 비밀번호를 저장하지 않았습니다. 저장할 폴더를 관리자·담당자만 보게 맞추지 못했습니다. ${r.error || ''}`.trim());
   }
   await writeJson(graph, loc, PRIMARY_PW_FILE, { password, by, at: new Date().toISOString() } as IPrimaryPassword);
 }

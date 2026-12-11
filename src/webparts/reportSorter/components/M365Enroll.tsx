@@ -33,10 +33,12 @@ import {
   IRosterCheck,
   classGroup,
   directSkus,
-  enrollIds,
+  enrollInIds,
+  enrollKeys,
   enrollTodo,
   isClassMail,
   rosterCheck,
+  rosterKey,
   studentDomain,
   studentNameFormat,
   studentPrefix,
@@ -116,6 +118,9 @@ export function EnrollTab(p: IProps): React.ReactElement {
   const [roster, setRoster] = React.useState<IRosterCheck | undefined>();
   const [rosterBusy, setRosterBusy] = React.useState(false);
   const [rosterErr, setRosterErr] = React.useState<string | undefined>();
+  const [rosterAll, setRosterAll] = React.useState(false);
+  // 계정 목록을 다시 읽으면(만들기·바꾸기 뒤) 맞춰 본 결과는 옛것이라 지운다
+  React.useEffect(() => setRoster(undefined), [data.users]);
   const checkRoster = async (): Promise<void> => {
     setRosterBusy(true);
     setRosterErr(undefined);
@@ -130,7 +135,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
       const members: { [id: string]: string[] } = {};
       for (const id of Object.keys(keys)) members[id] = await loadGroupUserIds(data.call, id).catch(() => undefined as unknown as string[]);
       Object.keys(members).forEach((k) => !members[k] && delete members[k]);
-      setRoster(rosterCheck(app.students, { ...input, rows: [] }, members, items.map((x) => x.id).concat(enrollIds(rows || []))));
+      setRoster(rosterCheck(app.students, { ...input, rows: [] }, members, items.map((x) => rosterKey(x.id, x.name)).concat(enrollKeys(rows || [])), enrollInIds(rows || [])));
     } catch (e) {
       setRosterErr(e instanceof Error ? e.message : friendlyError(e));
     } finally {
@@ -140,7 +145,6 @@ export function EnrollTab(p: IProps): React.ReactElement {
 
   // 명단과 크게 다르면(새 학년도 전환 전 등) 한꺼번에 목록에 넣지 않고 물어본다
   const ROSTER_AUTO = 20;
-  const [rosterAll, setRosterAll] = React.useState(false);
   const rosterAdd = roster && (roster.missing.length <= ROSTER_AUTO || rosterAll) ? roster.missing : [];
   const all = items.concat(rosterAdd);
   const byAction = (a: EaAction): IEaItem[] => all.filter((x) => x.action === a);
@@ -217,7 +221,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
       await ensureCenterScopes(data.call);
       setPwNote(undefined);
       if (pwMode === 'same' && keepPw && pwSame !== savedPw) {
-        await savePrimaryPassword(graph, app.settingsLoc, pwSame, app.me.displayName, p.allowed).then(
+        await savePrimaryPassword(graph, app.settingsLoc, pwSame, app.me.displayName, p.allowed, app.me.mail || app.me.userPrincipalName || '').then(
           () => {
             setSavedPw(pwSame);
             setKeepPw(false);
@@ -397,7 +401,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
                   return (
                     <tr key={x.key}>
                       <td>
-                        <Checkbox ariaLabel={`${x.name} 만들기`} checked={!off[x.key]} disabled={!!busy} onChange={(_, c) => setOff((o) => ({ ...o, [x.key]: !c }))} />
+                        <Checkbox label="만들기" ariaLabel={`${x.name} 만들기`} checked={!off[x.key]} disabled={!!busy} onChange={(_, c) => setOff((o) => ({ ...o, [x.key]: !c }))} />
                       </td>
                       <td style={{ wordBreak: 'keep-all', minWidth: 150 }}>
                         <b>{x.name}</b>
@@ -406,7 +410,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
                           {x.date ? ` · ${x.date}` : ''}
                         </div>
                       </td>
-                      <td>
+                      <td data-label="계정 주소">
                         <TextField value={v.local} ariaLabel={`${x.name} 계정 주소`} suffix={`@${domain}`} onChange={(_, t) => setVal(x.key, 'local', (t || '').trim())} disabled={!!busy} styles={{ root: { minWidth: 200 } }} />
                         {rowProb(x).map((m, i) => (
                           <div key={i} className={styles.mcErr}>
@@ -414,10 +418,10 @@ export function EnrollTab(p: IProps): React.ReactElement {
                           </div>
                         ))}
                       </td>
-                      <td>
+                      <td data-label="표시 이름">
                         <TextField value={v.display} ariaLabel={`${x.name} 표시 이름`} onChange={(_, t) => setVal(x.key, 'display', t || '')} disabled={!!busy} styles={{ root: { minWidth: 140 } }} />
                       </td>
-                      <td>
+                      <td data-label="반 그룹">
                         <Dropdown
                           ariaLabel={`${x.name} 반 그룹`}
                           selectedKey={v.groupId}

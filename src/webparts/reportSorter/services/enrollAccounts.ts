@@ -96,6 +96,7 @@ export const sameName = (u: Pick<ICUser, 'displayName'>, name: string): boolean 
 const rowDay = (r: IEaRow): string => (IN_KINDS.indexOf(r.kind) >= 0 ? r.inDate || r.outDate : r.outDate || r.inDate) || '';
 const enabled = (u: ICUser): boolean => u.accountEnabled !== false;
 const isoDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+const KST = 9 * 3600e3;
 
 /** 학생 계정 주소 앞자리: 로그인 되는 학생 계정에서 가장 많이 쓰는 것(없으면 학년도 두 자리) */
 export function studentPrefix(users: ICUser[], year: number): string {
@@ -241,6 +242,18 @@ function createItem(base: Omit<IEaItem, 'action'>, inp: IEaInput, ix: IIndex): I
 
 /** 'YYYY-MM-DD' 모양인지(엑셀에서 못 읽은 날짜는 원문 그대로 온다) */
 const okDay = (d: string): boolean => /^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(Date.parse(d));
+/** 이 주소 계정을 관리센터에서 지웠는지(되돌린 기록은 뺌) */
+export function deletedUpn(runs: ICRun[], upn: string, test?: boolean): boolean {
+  const want = lower(upn);
+  return runs.some((r) => !r.rolledBackAt && !(r.test && !test) && r.rows.some((row) => lower(row.upn) === want && row.steps.some((s) => s.kind === 'delete' && (s.result === 'ok' || s.result === 'simulated'))));
+}
+/** 같은 학생의 두 줄 중 뒤 줄인지: 두 날짜를 다 읽을 수 있을 때만 날짜로, 아니면 행 순서로 */
+function laterRow(r: IEaRow, cur: IEaRow): boolean {
+  const d = rowDay(r);
+  const cd = rowDay(cur);
+  if (okDay(d) && okDay(cd) && d !== cd) return d > cd;
+  return (r.row || 0) >= (cur.row || 0);
+}
 /** 이 계정의 로그인을 푼 가장 최근 때(되돌린 기록은 뺌) */
 export function allowedAt(runs: ICRun[], userId: string, test?: boolean): string | undefined {
   let at: string | undefined;
@@ -258,7 +271,8 @@ export function allowedAt(runs: ICRun[], userId: string, test?: boolean): string
 /** 학적변동 기록 → 할 일. 같은 학생(학번+이름)은 가장 나중 줄(날짜 → 행 순)만 본다 */
 export function enrollTodo(inp: IEaInput): IEaItem[] {
   const ix = index(inp.users);
-  const today = isoDay(inp.now);
+  // 한국 날짜(UTC로 쓰면 아침 9시 전에는 어제가 된다)
+  const today = isoDay(inp.now + KST);
   // 학번이 같아도 이름이 다르면 다른 학생(전출한 학생의 학번을 전입생이 받은 경우)
   const latest: { [k: string]: IEaRow } = {};
   const bad: IEaItem[] = [];
@@ -284,9 +298,8 @@ export function enrollTodo(inp: IEaInput): IEaItem[] {
     }
     const k = `${id}|${nameOf(name)}`;
     const cur = latest[k];
-    const d = rowDay({ ...r, kind });
-    const cd = cur ? rowDay(cur) : '';
-    if (!cur || d > cd || (d === cd && (r.row || 0) >= (cur.row || 0))) latest[k] = { ...r, kind, id, name };
+    const row = { ...r, kind, id, name };
+    if (!cur || laterRow(row, cur)) latest[k] = row;
   });
   const out: IEaItem[] = [];
   Object.keys(latest)
@@ -316,6 +329,11 @@ export function enrollTodo(inp: IEaInput): IEaItem[] {
       }
       const date = r.outDate || r.inDate;
       if (!same) {
+        // 이미 지운 계정(관리센터 기록)이면 같은 학번·이름을 받은 다른 학생 때문에 다시 묻지 않는다
+        if (deletedUpn(inp.runs, want, inp.test)) return;
+        // 이 학번을 받은 전입생 줄이 따로 있으면 그 학생 계정이다
+        const reused = Object.keys(latest).some((k2) => k2 !== k && latest[k2].id === id && IN_KINDS.indexOf(latest[k2].kind) >= 0);
+        if (reused) return;
         const other = cands.find((u) => lower(u.userPrincipalName) === want && enabled(u));
         if (other) out.push({ ...base, date, action: 'check', user: other, problem: `${want} 계정의 이름이 '${other.displayName}'(으)로 학적변동 기록(${name})과 다릅니다. 같은 학생인지 확인해 주세요.` });
         else {
@@ -354,8 +372,23 @@ export function enrollTodo(inp: IEaInput): IEaItem[] {
   return bad.concat(out);
 }
 
-/** 학적변동 기록에 나온 학번(명단 맞춰 보기에서 다시 제안하지 않음) */
-export const enrollIds = (rows: IEaRow[]): string[] => Array.from(new Set(rows.map((r) => String(r.id || '').trim()).filter((x) => !!parseId(x))));
+/** 학번|이름 */
+export const rosterKey = (id: string, name: unknown): string => `${id}|${nameOf(name)}`;
+/** 학적변동 기록에 나온 학생(학번|이름, 명단 맞춰 보기에서 다시 제안하지 않음) */
+export const enrollKeys = (rows: IEaRow[]): string[] =>
+  Array.from(new Set(rows.filter((r) => !!parseId(String(r.id || '').trim()) && String(r.name || '').trim()).map((r) => rosterKey(String(r.id).trim(), String(r.name)))));
+/** 가장 나중 줄이 전입·편입·재입학인 학번(명단 반영 전이라 명단에 없어도 막자고 하지 않음) */
+export function enrollInIds(rows: IEaRow[]): string[] {
+  const last: { [k: string]: IEaRow } = {};
+  rows.forEach((r) => {
+    const id = String(r.id || '').trim();
+    if (!parseId(id) || !r.kind) return;
+    const row = { ...r, kind: String(r.kind).trim(), id };
+    const k = rosterKey(id, r.name);
+    if (!last[k] || laterRow(row, last[k])) last[k] = row;
+  });
+  return Array.from(new Set(Object.keys(last).filter((k) => IN_KINDS.indexOf(last[k].kind) >= 0).map((k) => last[k].id)));
+}
 
 export interface IRosterCheck {
   /** 명단에는 있는데 계정이 없거나 막힌 학생 */
@@ -368,9 +401,10 @@ export interface IRosterCheck {
 
 /**
  * 학생 명단 ↔ 학교 계정 맞춰 보기. members = 반 그룹 id → 사용자 id 목록(읽은 그룹만)
- * 학적변동 할 일에 이미 있는 학번(skip)은 missing에 넣지 않는다.
+ * 학적변동 할 일에 이미 있는 학생(skip = 학번|이름)은 missing에 넣지 않고,
+ * 방금 전입한 학번(fresh)은 명단 반영 전이라 extra에 넣지 않는다.
  */
-export function rosterCheck(students: IStudent[], inp: IEaInput, members: { [groupId: string]: string[] }, skip: string[] = []): IRosterCheck {
+export function rosterCheck(students: IStudent[], inp: IEaInput, members: { [groupId: string]: string[] }, skip: string[] = [], fresh: string[] = []): IRosterCheck {
   const ix = index(inp.users);
   const res: IRosterCheck = { missing: [], extra: [], wrongGroup: [] };
   const roster: { [id: string]: IStudent } = {};
@@ -384,11 +418,11 @@ export function rosterCheck(students: IStudent[], inp: IEaInput, members: { [gro
       const same = pickSame(ix.byId[id] || [], s.name, want);
       const base = { key: `r:${id}`, id, name: s.name.trim(), kind: '명단', date: '', grade: s.grade, cls: s.cls, source: 'roster' as const };
       if (!same) {
-        if (skip.indexOf(id) < 0) res.missing.push(createItem(base, inp, ix));
+        if (skip.indexOf(rosterKey(id, s.name)) < 0) res.missing.push(createItem(base, inp, ix));
         return;
       }
       if (!enabled(same)) {
-        if (skip.indexOf(id) < 0) res.missing.push({ ...base, action: 'unblock', user: same, note: '명단에 있는데 로그인이 막혀 있습니다.' });
+        if (skip.indexOf(rosterKey(id, s.name)) < 0) res.missing.push({ ...base, action: 'unblock', user: same, note: '명단에 있는데 로그인이 막혀 있습니다.' });
         return;
       }
       const g = classGroup(inp.groups, s.grade, s.cls).group;
@@ -402,6 +436,7 @@ export function rosterCheck(students: IStudent[], inp: IEaInput, members: { [gro
     const id = idOfUpn(upn);
     if (!id || !parseId(id)) return;
     const s = roster[id];
+    if (fresh.indexOf(id) >= 0 && (!s || !sameName(u, s.name))) return;
     if (!s) res.extra.push({ user: u, why: '학생 명단에 없는 학번입니다(전출·자퇴·졸업 학생 계정일 수 있음).' });
     else if (!sameName(u, s.name)) res.extra.push({ user: u, nameOnly: true, why: `명단의 ${id}은(는) '${s.name}' 학생인데 계정 이름이 다릅니다(이름만 다르면 막지 말고 표시 이름을 고쳐 주세요).` });
   });

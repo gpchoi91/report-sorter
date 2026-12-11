@@ -12,7 +12,7 @@ import { IEaItem, actionable, enrollTodo, studentDomain, studentNameFormat, stud
 
 /**
  * 처음 화면 맨 위 칸(관리자·M365 간편 관리센터 담당자만, 1.89.0): 학적변동 계정 할 일 건수.
- * 누르면 M365 간편 관리센터 › 학적변동 계정 탭으로 간다. 할 일이 없거나 읽지 못하면 그리지 않는다.
+ * 누르면 M365 간편 관리센터 › 학적변동 계정 탭으로 간다. 할 일이 없으면 그리지 않고, 읽지 못하면 한 줄로 알린다.
  */
 /** 처음 화면을 오갈 때마다 다시 읽지 않게 5분 동안 기억(관리센터에서 처리하면 지워짐) */
 const CACHE_MS = 5 * 60 * 1000;
@@ -24,6 +24,7 @@ export function clearEnrollTodoCache(): void {
 export function EnrollTodoBox(props: { graph: Graph; data: IAppData; enrollLink?: string; onOpen: () => void }): React.ReactElement | null {
   const { graph, data } = props;
   const [items, setItems] = React.useState<IEaItem[] | undefined>();
+  const [failed, setFailed] = React.useState(false);
   React.useEffect(() => {
     if (!props.enrollLink) return;
     let live = true;
@@ -47,11 +48,24 @@ export function EnrollTodoBox(props: { graph: Graph; data: IAppData; enrollLink?
         cache = { key, at: Date.now(), items: list };
         if (live) setItems(list);
       })
-      .catch(() => live && setItems([]));
+      .catch(() => {
+        if (!live) return;
+        setItems([]);
+        setFailed(true);
+      });
     return () => {
       live = false;
     };
   }, [graph, props.enrollLink, data.settingsLoc]);
+  if (failed)
+    return (
+      <div className={`${styles.section} ${styles.setukAskBox}`} role="region" aria-label="학적변동 계정 할 일">
+        <span className={styles.muted}>🔄 학적변동 계정 할 일을 읽지 못했습니다(학적변동 기록 파일이나 학교 계정 목록).</span>{' '}
+        <button type="button" className={styles.pillBtn} onClick={props.onOpen}>
+          🧰 관리센터에서 확인
+        </button>
+      </div>
+    );
   if (!items) return null;
   const todo = actionable(items);
   if (!todo.length) return null;

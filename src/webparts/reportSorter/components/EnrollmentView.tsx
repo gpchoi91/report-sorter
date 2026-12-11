@@ -31,6 +31,7 @@ import { ManagerPicker } from './ManagerPicker';
 import { Graph, friendlyError, isStatus } from '../services/graph';
 import { shortName } from '../services/classify';
 import { enrollNotifyHtml, notifyTargets } from '../services/enrollAccounts';
+import { clearEnrollTodoCache } from './EnrollTodoBox';
 import {
   EnrollmentStore,
   FIELD_LABEL,
@@ -828,6 +829,7 @@ function InputTab(
       } else {
         const row = await store.add(e);
         audit('enrollment', `학적변동 입력(${e.kind})`, 1, `${e.id} ${e.name}`);
+        clearEnrollTodoCache();
         props.setPending([...pending, { ...e }]);
         done(`${e.name} 학생(${e.kind})을 엑셀 ${row}행에 기록했습니다.`);
         // M365 간편 관리센터 담당자(없으면 관리자)에게 계정 할 일을 1:1 채팅으로 알린다(1.89.0). 실패해도 기록은 그대로
