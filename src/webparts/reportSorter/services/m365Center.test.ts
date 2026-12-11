@@ -5,6 +5,7 @@ import { DEFAULT_CONFIG, IAppSettings, featureState, isM365Manager, m365Managers
 import { roleRows } from './roles';
 import { FEATURE_TABS } from './guides';
 import { YEAR_STEPS } from './yearChecklist';
+import { secureCenterFolder } from './centerFolder';
 import {
   CENTER_KEEP,
   CENTER_LOCK_MS,
@@ -45,6 +46,7 @@ import {
   loadRoleHolders,
   groupLicWarn,
   hasAccountName,
+  historyTamper,
   skuMismatch,
   summaryOf,
   taskErrors,
@@ -879,5 +881,77 @@ describe('검토 2회차 보완', () => {
     const p = buildCenterPlan([u('26_10101'), u('kim')], tasks({ password: { mode: 'random', force: true } }), ctx());
     expect(p.warnings.join()).toContain('섞여');
     expect(buildCenterPlan([u('a')], tasks({ licRemove: [SKU_A] }), ctx()).warnings.join()).not.toContain('30일');
+  });
+});
+
+describe('관리센터 기록 폴더 지키기', () => {
+  const loc = { driveId: 'd1', folderId: 'f0' };
+  const make = (unique: boolean, assigned: { PrincipalId: number; Member: { Email?: string; PrincipalType: number; LoginName?: string } }[], opts: { noFolder?: boolean; spFail?: number } = {}) => {
+    const log: string[] = [];
+    const d = {
+      call: async <T,>(m: string, p: string): Promise<T> => {
+        log.push(`${m} ${p}`);
+        if (m === 'GET' && p.indexOf(encodeURIComponent('관리자 기록')) >= 0 && opts.noFolder) throw Object.assign(new Error('nf'), { status: 404 });
+        if (m === 'POST') return { id: 'fnew' } as unknown as T;
+        if (p.indexOf('sharepointIds') >= 0) return { sharepointIds: { siteUrl: 'https://s', listId: 'L', listItemId: '7' } } as unknown as T;
+        return { id: 'f1' } as unknown as T;
+      },
+      sp: async <T,>(u: string, m: string, p: string, b?: unknown): Promise<T> => {
+        log.push(`SP ${m} ${p}${b ? ' ' + JSON.stringify(b) : ''}`);
+        if (opts.spFail && m !== 'GET') throw Object.assign(new Error('denied'), { status: opts.spFail });
+        if (p.indexOf('associatedownergroup') >= 0) return { Id: 3 } as unknown as T;
+        if (p.indexOf('getbytype(5)') >= 0) return { Id: 1073741829 } as unknown as T;
+        if (p.indexOf('getbytype(3)') >= 0) return { Id: 1073741827 } as unknown as T;
+        if (p.indexOf('HasUniqueRoleAssignments') >= 0) return { HasUniqueRoleAssignments: unique } as unknown as T;
+        if (p.indexOf('/roleassignments?') >= 0) return { value: assigned } as unknown as T;
+        if (p === 'web/ensureuser') return { Id: 50 } as unknown as T;
+        return undefined as unknown as T;
+      }
+    };
+    return { d, log };
+  };
+  it('처음: 폴더를 만들고 상속을 끊고(복사 안 함) 소유자 그룹·관리자·담당자만 넣는다', async () => {
+    const { d, log } = make(false, [], { noFolder: true });
+    const r = await secureCenterFolder(d, loc, ['Admin@school.kr', 'mgr@school.kr', 'admin@school.kr']);
+    expect(r.ok).toBe(true);
+    expect(r.broke).toBe(true);
+    expect(log.some((x) => x.indexOf("POST /drives/d1/items/f0/children") === 0)).toBe(true);
+    expect(log).toContain("SP POST web/lists(guid'L')/items(7)/breakroleinheritance(copyRoleAssignments=false,clearSubscopes=true)");
+    expect(log).toContain("SP POST web/lists(guid'L')/items(7)/roleassignments/addroleassignment(principalid=3,roledefid=1073741829)");
+    expect(r.added).toEqual(['admin@school.kr', 'mgr@school.kr']);
+  });
+  it('명단이 바뀌면 빠진 분은 빼고 새 분은 넣고, 다른 그룹은 뺀다', async () => {
+    const { d, log } = make(true, [
+      { PrincipalId: 3, Member: { PrincipalType: 8 } },
+      { PrincipalId: 10, Member: { Email: 'admin@school.kr', PrincipalType: 1 } },
+      { PrincipalId: 11, Member: { Email: 'old@school.kr', PrincipalType: 1 } },
+      { PrincipalId: 12, Member: { PrincipalType: 8, LoginName: '구성원' } }
+    ]);
+    const r = await secureCenterFolder(d, loc, ['admin@school.kr', 'new@school.kr']);
+    expect(r.ok).toBe(true);
+    expect(r.broke).toBeUndefined();
+    expect(r.removed).toEqual(['old@school.kr', '구성원']);
+    expect(r.added).toEqual(['new@school.kr']);
+    expect(log.some((x) => x.indexOf('breakroleinheritance') >= 0)).toBe(false);
+    expect(log.some((x) => x.indexOf('getbyprincipalid(3)') >= 0)).toBe(false);
+  });
+  it('사이트 소유자가 아니면(403) 까닭만 알린다', async () => {
+    const { d } = make(false, [], { spFail: 403 });
+    const r = await secureCenterFolder(d, loc, ['a@school.kr']);
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain('사이트의 소유자');
+  });
+  it('기록을 마지막으로 고친 분이 관리자·담당자가 아니면 믿지 않는다', () => {
+    expect(historyTamper({ lastModifiedBy: { user: { email: 'T1@school.kr', displayName: '김' } } }, ['t1@school.kr'])).toBeUndefined();
+    expect(historyTamper({ lastModifiedBy: { user: { email: 'x@school.kr', displayName: '이' } } }, ['t1@school.kr'])).toContain('이');
+    expect(historyTamper(undefined, ['t1@school.kr'])).toBeUndefined();
+  });
+  it('기록이 의심스러우면 실행·되돌리기를 하지 않는다', async () => {
+    const tt = tasks({ signIn: 'block' });
+    const d = fakeDeps();
+    d.checkHistory = async () => '의심';
+    await expect(applyCenterPlan(d, buildCenterPlan([u('a')], tt, ctx()), tt, { summary: 's' })).rejects.toThrow('의심');
+    await expect(rollbackCenterRun(d, 'x')).rejects.toThrow('의심');
+    expect(d.log).toEqual([]);
   });
 });

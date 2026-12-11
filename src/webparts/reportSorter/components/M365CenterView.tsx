@@ -7,6 +7,7 @@ import { shortName } from '../services/classify';
 import { isTestEnv } from '../services/env';
 import { readJson, writeJson } from '../services/store';
 import { audit } from '../services/audit';
+import { CENTER_FOLDER, secureCenterFolder } from '../services/centerFolder';
 import { useLeaveGuard } from './useLeaveGuard';
 import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab } from './Guide';
 import {
@@ -22,6 +23,8 @@ import {
   ICDeps,
   ICGroup,
   ICHistory,
+  IHistoryMeta,
+  historyTamper,
   ICPlan,
   ICRow,
   ICRun,
@@ -56,7 +59,7 @@ type Tab = 'change' | 'newUser' | 'newGroup' | 'log';
  * 🧰 M365 간편 관리센터(1.87.0): 관리자·담당자만.
  * 계정을 골라 그룹·라이선스·연락처·관리자·비밀번호·로그인·삭제를 바꾸고, 계정·그룹을 만든다.
  */
-export function M365CenterView(props: { data: IAppData; graph: Graph; manager: boolean }): React.ReactElement {
+export function M365CenterView(props: { data: IAppData; graph: Graph; manager: boolean; allowed: string[] }): React.ReactElement {
   const { data, graph } = props;
   const test = isTestEnv();
   const me = React.useMemo(
@@ -75,6 +78,39 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
   const [busyAny, setBusyAny] = React.useState(false);
   useLeaveGuard(busyAny);
   const loc = data.settingsLoc;
+  const [tamper, setTamper] = React.useState<string | undefined>();
+  const [folderNote, setFolderNote] = React.useState<string | undefined>();
+  // 기록은 '00. 앱 설정/관리자 기록' 폴더(관리자·담당자만 편집)에 둔다
+  const HIST = `${CENTER_FOLDER}/${CENTER_HISTORY_FILE}`;
+  const allowedKey = props.allowed.join();
+  React.useEffect(() => {
+    // 폴더 권한을 관리자·담당자 명단에 맞춘다(사이트 소유자만 바꿀 수 있어, 못 하면 안내만)
+    if (!graph.canAskScopes || !loc.folderId) return;
+    let live = true;
+    secureCenterFolder({ call: (m, p, b) => graph.call(m, p, b), sp: (u, m, p, b) => graph.sp(u, m, p, b) }, loc, props.allowed)
+      .then((r) => live && setFolderNote(r.ok ? undefined : r.error))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [graph, loc, allowedKey]);
+  /** 기록 파일을 마지막으로 고친 분이 관리자·담당자인지 */
+  const checkHistory = React.useCallback(async (): Promise<string | undefined> => {
+    const f = `${encodeURIComponent(CENTER_FOLDER)}/${encodeURIComponent(CENTER_HISTORY_FILE)}`;
+    const p = loc.folderId ? `/drives/${loc.driveId}/items/${loc.folderId}:/${f}:` : `/drives/${loc.driveId}/root:/${encodeURI(loc.path || '')}/${f}:`;
+    try {
+      const meta = await graph.call<IHistoryMeta>('GET', `${p}?$select=lastModifiedBy`);
+      const why = historyTamper(meta, props.allowed);
+      setTamper(why);
+      return why;
+    } catch (e) {
+      if ((e as { status?: number }).status === 404) {
+        setTamper(undefined);
+        return undefined;
+      }
+      throw new Error(`관리센터 기록 파일을 확인하지 못했습니다. ${friendlyError(e)}`);
+    }
+  }, [graph, loc, allowedKey]);
 
   const loadAll = React.useCallback(async (): Promise<{ users: ICUser[]; groups: ICGroup[] }> => {
     setLoadErr(undefined);
@@ -93,14 +129,30 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
   const loadRuns = React.useCallback(async (): Promise<ICRun[]> => {
     setRunsErr(undefined);
     try {
-      const r = runsOf(await readJson<ICHistory>(graph, loc, CENTER_HISTORY_FILE));
+      let h = await readJson<ICHistory>(graph, loc, HIST);
+      if (!h) {
+        // 예전 자리('00. 앱 설정' 바로 아래)의 기록을 옮긴다. 관리자·담당자가 아닌 분이 고친 기록은 옮기지 않는다
+        const old = await readJson<ICHistory>(graph, loc, CENTER_HISTORY_FILE).catch(() => undefined);
+        if (old && runsOf(old).length && loc.folderId) {
+          const meta = await graph
+            .call<IHistoryMeta>('GET', `/drives/${loc.driveId}/items/${loc.folderId}:/${encodeURIComponent(CENTER_HISTORY_FILE)}:?$select=lastModifiedBy`)
+            .catch(() => undefined);
+          if (!historyTamper(meta, props.allowed)) {
+            await writeJson(graph, loc, HIST, old);
+            await graph.call('DELETE', `/drives/${loc.driveId}/items/${loc.folderId}:/${encodeURIComponent(CENTER_HISTORY_FILE)}`).catch(() => undefined);
+            h = old;
+          }
+        }
+      }
+      const r = runsOf(h);
       setRuns(r);
+      checkHistory().catch(() => undefined);
       return r;
     } catch (e) {
       setRunsErr(`관리센터 기록을 읽지 못했습니다. ${friendlyError(e)}`);
       throw e;
     }
-  }, [graph, loc]);
+  }, [graph, loc, allowedKey]);
   React.useEffect(() => {
     loadAll().catch(() => undefined);
     loadRuns().catch(() => undefined);
@@ -108,12 +160,22 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
 
   const deps = (onProgress?: (d: number, t: number) => void): ICDeps => ({
     call,
-    loadHistory: () => readJson<ICHistory>(graph, loc, CENTER_HISTORY_FILE),
-    saveHistory: (h) => writeJson(graph, loc, CENTER_HISTORY_FILE, h),
+    loadHistory: () => readJson<ICHistory>(graph, loc, HIST),
+    saveHistory: (h) => writeJson(graph, loc, HIST, h),
     me,
     test,
-    onProgress
+    onProgress,
+    checkHistory
   });
+  /** 믿을 수 없는 기록을 따로 남기고 새로 시작 */
+  const resetHistory = async (): Promise<void> => {
+    const old = await readJson<ICHistory>(graph, loc, HIST);
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+    if (old) await writeJson(graph, loc, `${CENTER_FOLDER}/간편 관리센터 기록(의심 ${stamp}).json`, old);
+    await writeJson(graph, loc, HIST, { runs: [] });
+    audit('m365', '관리센터 기록 새로 시작', 1, tamper ? '관리자 아닌 분이 고친 기록' : undefined);
+    await loadRuns().catch(() => undefined);
+  };
   const groupMap = React.useMemo(() => {
     const m: { [id: string]: ICGroup } = {};
     (groups || []).forEach((g) => (m[g.id] = g));
@@ -159,6 +221,16 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
           {runningOther.by} 선생님이 {when(runningOther.at)}에 시작한 관리센터 작업이 아직 진행 중일 수 있습니다. 30분이 지나면 다시 할 수 있습니다.
         </MessageBar>
       )}
+      {folderNote && !props.manager && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
+          {folderNote}
+        </MessageBar>
+      )}
+      {tamper && (
+        <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
+          {tamper}
+        </MessageBar>
+      )}
       {loadErr && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginBottom: 8 } }} actions={<DefaultButton text="다시 읽기" onClick={() => loadAll().catch(() => undefined)} />}>
           {loadErr}
@@ -175,7 +247,7 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
         ) : tab === 'newGroup' ? (
           <NewGroupTab data={cd} deps={deps} onBusy={setBusyAny} onDone={after} />
         ) : (
-          <CenterLog data={cd} runs={runs} runsErr={runsErr} deps={deps} onBusy={setBusyAny} onDone={after} />
+          <CenterLog data={cd} runs={runs} runsErr={runsErr} deps={deps} onBusy={setBusyAny} onDone={after} tamper={tamper} onReset={resetHistory} />
         )}
       </div>
     </div>

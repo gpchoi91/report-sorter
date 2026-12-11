@@ -10,7 +10,7 @@ import { dailyPoolSync } from '../services/dutyPoolSync';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, createTheme, Theme } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IReportSorterProps } from './IReportSorterProps';
-import { DEFAULT_CONFIG, IAppData, REQUEST_AUTO_OFF, effectiveAdmins, FEATURE_NO_ALL, featureState, isM365Manager, loadAppData, nameOnlyAdminMatch, needsRequestAutoOff, orderFeatures, saveSettingsAs, settingsUnavailable } from '../services/config';
+import { DEFAULT_CONFIG, IAppData, REQUEST_AUTO_OFF, effectiveAdmins, FEATURE_NO_ALL, m365Managers, featureState, isM365Manager, loadAppData, nameOnlyAdminMatch, needsRequestAutoOff, orderFeatures, saveSettingsAs, settingsUnavailable } from '../services/config';
 import { friendlyError } from '../services/graph';
 import { AdminView, DEFAULT_SOON } from './AdminView';
 import { shortName } from '../services/classify';
@@ -1120,7 +1120,15 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             onSettings={(settings) => setData((d) => (d ? { ...d, settings } : d))}
           />
         )}
-        {data && feature && role === 'm365' && <M365CenterView data={data} graph={props.graph} manager={m365Manager && !admin} />}
+        {data && feature && role === 'm365' && <M365CenterView
+            data={data}
+            graph={props.graph}
+            manager={m365Manager && !admin}
+            allowed={effectiveAdmins(props.config, data.settings)
+              .concat(m365Managers(data.settings))
+              .map((x) => x.email || '')
+              .filter((x) => !!x)}
+          />}
         {data && feature && role === 'rooms' && (
           <RoomsView data={data} graph={props.graph} config={props.config} appName={APP_NAME} appLink={props.appLink} onSettings={(settings) => setData((d) => (d ? { ...d, settings } : d))} />
         )}
