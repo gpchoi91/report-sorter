@@ -1,4 +1,4 @@
-import { IDirStudent, ISaGroup, ISaPlan, ISaSku, ISaStudent, classOfGroupName, idOfUpn, isStudentUpn, renameOrder, skuName, sortSkus } from './studentAccounts';
+import { IDirStudent, ISaGroup, ISaPlan, ISaSku, ISaStudent, classOfGroup, idOfUpn, isStudentUpn, renameOrder, skuName, sortSkus } from './studentAccounts';
 
 /**
  * 학생 계정(M365) 실제 바꾸기·되돌리기.
@@ -23,7 +23,7 @@ export const SA_KEEP_TEST = 5;
 
 export type SaCall = <T>(method: string, path: string, body?: unknown) => Promise<T>;
 
-export type SaItemKind = 'rename' | 'create' | 'groupAdd' | 'groupRemove';
+export type SaItemKind = 'rename' | 'create' | 'groupAdd' | 'groupRemove' | 'license';
 export interface ISaItem {
   kind: SaItemKind;
   /** '학번 이름'(학생 작업) 또는 그룹 이름 */
@@ -44,6 +44,11 @@ export interface ISaItem {
   warn?: boolean;
   /** 이번 실행이 만든 계정이 아니라 이미 있던 계정을 이어받음(되돌리기 때 지우지 않음) */
   adopted?: boolean;
+  /** 라이선스: 넣을·뺄 구독 id(새 계정은 만들 때 넣을 것) */
+  licAdd?: string[];
+  licRemove?: string[];
+  /** 라이선스 넣기 전에 사용 위치(국가)를 넣어야 함 */
+  noLocation?: boolean;
 }
 
 export interface ISaRun {
@@ -148,8 +153,14 @@ export function itemsOf(plan: ISaPlan): ISaItem[] {
       status: 'todo'
     })
   );
-  plan.students.filter((s) => s.action === 'create').forEach((s) => items.push({ kind: 'create', label: `${s.id} ${s.name}`, after: { upn: s.toUpn, displayName: s.toDisplay }, status: 'todo' }));
-  plan.groups.forEach((g) => {
+  plan.students
+    .filter((s) => s.action === 'create')
+    .forEach((s) => items.push({ kind: 'create', label: `${s.id} ${s.name}`, after: { upn: s.toUpn, displayName: s.toDisplay }, licAdd: s.licWant, status: 'todo' }));
+  (plan.licenses || []).forEach((l) =>
+    items.push({ kind: 'license', label: `${l.id} ${l.name}`, userId: l.userId, licAdd: l.add, licRemove: l.remove, noLocation: l.noLocation, after: { upn: l.upn }, status: 'todo' })
+  );
+  // 메일 그룹(배포 목록)은 Graph로 바꿀 수 없어 실행 항목에 넣지 않는다(Exchange 명령 파일로)
+  plan.groups.filter((g) => !g.exchange).forEach((g) => {
     g.remove.forEach((m) => items.push({ kind: 'groupRemove', label: g.groupName, who: m.name, groupId: g.groupId, userId: m.userId, before: { upn: m.upn, displayName: m.name }, status: 'todo' }));
     g.add.forEach((m) => items.push({ kind: 'groupAdd', label: g.groupName, who: m.name, groupId: g.groupId, userId: m.userId, after: { upn: m.upn, displayName: m.name }, status: 'todo' }));
   });
@@ -342,7 +353,45 @@ export async function applySaPlan(deps: ISaDeps, plan: ISaPlan, opts: ISaOptions
     await save();
   }
 
-  // 2) 새 계정 만들기 + 라이선스
+  // 2) 재학생 라이선스: 넣기·빼기를 한 번에(한쪽만 되는 일이 없게). 새 계정보다 먼저, 빼기만 하는 학생부터(남는 수량을 먼저 확보)
+  await pool(
+    items.filter((x) => x.kind === 'license').sort((x, y) => Number(!!(x.licAdd || []).length) - Number(!!(y.licAdd || []).length)),
+    3,
+    async (it) => {
+      if (deps.test) setItem(it, { status: 'simulated' });
+      else {
+        try {
+          if (it.noLocation) await deps.call('PATCH', `/users/${it.userId}`, { usageLocation: opts.usageLocation || 'KR' });
+          await deps.call('POST', `/users/${it.userId}/assignLicense`, { addLicenses: (it.licAdd || []).map((skuId) => ({ skuId, disabledPlans: [] })), removeLicenses: it.licRemove || [] });
+          setItem(it, { status: 'done' });
+        } catch (e) {
+          // 응답만 끊겼을 수 있다: 다시 읽어 원하는 대로면 된 것으로
+          let ok = false;
+          if (isTransient(e)) {
+            try {
+              const u = await deps.call<{ assignedLicenses?: { skuId: string }[]; licenseAssignmentStates?: { skuId: string; assignedByGroup?: string }[] }>(
+                'GET',
+                `/users/${it.userId}?$select=assignedLicenses,licenseAssignmentStates`
+              );
+              const has = (u.assignedLicenses || []).map((l) => lower(l.skuId));
+              // 뺀 것은 '직접 받은 것'이 없어졌는지로 본다(같은 라이선스를 그룹으로도 받으면 목록에는 남음)
+              const direct = (x: string): boolean =>
+                u.licenseAssignmentStates ? u.licenseAssignmentStates.some((t) => lower(t.skuId) === lower(x) && !t.assignedByGroup) : has.indexOf(lower(x)) >= 0;
+              ok = (it.licAdd || []).every((x) => has.indexOf(lower(x)) >= 0) && (it.licRemove || []).every((x) => !direct(x));
+            } catch {
+              ok = false;
+            }
+          }
+          if (ok) setItem(it, { status: 'done' });
+          else setItem(it, { status: 'failed', error: saErrText(e) });
+        }
+      }
+      tick(it.label);
+      await save();
+    }
+  );
+
+  // 2-1) 새 계정 만들기 + 라이선스
   await pool(
     items.filter((x) => x.kind === 'create'),
     3,
@@ -377,10 +426,12 @@ export async function applySaPlan(deps: ISaDeps, plan: ISaPlan, opts: ISaOptions
           failedUser[s.toUpn] = true;
         }
       }
-      if (it.status === 'done' && opts.skuId) {
+      // '라이선스' 칸이 있으면 그것(비었으면 넣지 않음), 없으면 화면에서 고른 것
+      const createSkus = it.licAdd ? it.licAdd : opts.skuId ? [opts.skuId] : [];
+      if (it.status === 'done' && createSkus.length) {
         for (let k = 0; ; k++) {
           try {
-            await deps.call('POST', `/users/${it.userId}/assignLicense`, { addLicenses: [{ skuId: opts.skuId, disabledPlans: [] }], removeLicenses: [] });
+            await deps.call('POST', `/users/${it.userId}/assignLicense`, { addLicenses: createSkus.map((skuId) => ({ skuId, disabledPlans: [] })), removeLicenses: [] });
             break;
           } catch (e) {
             // 막 만든 계정이 아직 안 퍼진 경우(404 또는 '없음')만 기다렸다 다시. 수량 부족 같은 거절은 바로 알림
@@ -581,6 +632,29 @@ export async function rollbackSaRun(deps: ISaDeps, at: string, opts: { deleteCre
     tick(it.label);
     await save();
   }
+  // 라이선스: 넣은 것 빼고 뺀 것 다시 넣기(되돌릴 때 남은 수량이 없으면 실패로 남음)
+  for (const it of todo.filter((x) => x.kind === 'license')) {
+    try {
+      // 지금 상태를 읽어 실제로 바뀐 것만 되돌린다(끊긴·실패한 항목도)
+      const u = await deps.call<{ assignedLicenses?: { skuId: string }[]; licenseAssignmentStates?: { skuId: string; assignedByGroup?: string }[] }>(
+        'GET',
+        `/users/${it.userId}?$select=assignedLicenses,licenseAssignmentStates`
+      );
+      const has = (u.assignedLicenses || []).map((l) => lower(l.skuId));
+      // 뺀 것은 '직접 받은 것'이 없을 때 다시 넣는다(같은 라이선스를 그룹으로도 받으면 목록에는 남아 있음)
+      const direct = (x: string): boolean =>
+        u.licenseAssignmentStates ? u.licenseAssignmentStates.some((t) => lower(t.skuId) === lower(x) && !t.assignedByGroup) : has.indexOf(lower(x)) >= 0;
+      const back = (it.licRemove || []).filter((x) => !direct(x));
+      const off = (it.licAdd || []).filter((x) => has.indexOf(lower(x)) >= 0);
+      if (back.length || off.length) await deps.call('POST', `/users/${it.userId}/assignLicense`, { addLicenses: back.map((skuId) => ({ skuId, disabledPlans: [] })), removeLicenses: off });
+      Object.assign(it, { status: 'rolledBack', error: undefined });
+    } catch (e) {
+      if (statusOf(e) === 404) Object.assign(it, { status: 'rolledBack', error: undefined, note: '계정이 지워져 있어 되돌릴 것 없음' });
+      else Object.assign(it, { status: 'rollbackFailed', error: saErrText(e) });
+    }
+    tick(it.label);
+    await save();
+  }
   // 주소: 바꾼 순서의 반대로
   for (const it of todo.filter((x) => x.kind === 'rename').reverse()) {
     try {
@@ -649,6 +723,88 @@ export async function rollbackSaRun(deps: ISaDeps, at: string, opts: { deleteCre
   return run;
 }
 
+// ---------------- 메일 그룹(배포 목록) 명령 파일 ----------------
+
+const psq = (v: string): string => `'${String(v).replace(/'/g, "''")}'`;
+
+/**
+ * 메일 그룹(배포 목록·메일 사용 보안 그룹) 회원 바꾸기 Exchange PowerShell 명령 파일.
+ * 앱의 '모두 바꾸기'가 끝난 뒤 실행한다(새 주소·새 계정이 있어야 넣을 수 있음). 실행 결과가 있으면 실제 주소로 적는다.
+ * 맨 아래에 되돌리기 명령을 주석으로 넣는다. 비밀번호는 넣지 않는다.
+ */
+export function exchangeScript(plan: ISaPlan, run?: ISaRun, now: Date = new Date()): string | undefined {
+  const ops = plan.groups.filter((g) => g.exchange && g.groupMail && (g.add.length || g.remove.length));
+  if (!ops.length) return undefined;
+  // 회원의 바꾼 뒤 주소: 주소를 바꾸는 학생은 새 주소(실행 결과에서 실패했으면 옛 주소)
+  const finalUpn: { [uid: string]: string } = {};
+  plan.students.forEach((s) => {
+    if (s.userId && (s.action === 'rename' || s.action === 'keep')) finalUpn[s.userId] = s.toUpn;
+  });
+  if (run)
+    run.items
+      .filter((x) => x.kind === 'rename' && x.userId && x.status !== 'done' && x.status !== 'skipped' && x.status !== 'simulated')
+      .forEach((x) => {
+        if (x.before && x.before.upn) finalUpn[x.userId as string] = x.before.upn;
+      });
+  const failedCreate: { [upn: string]: boolean } = {};
+  if (run) run.items.filter((x) => x.kind === 'create' && x.status === 'failed').forEach((x) => (failedCreate[lower(x.after && x.after.upn)] = true));
+  const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  const L: string[] = [
+    `# 학생 반 메일 그룹 회원 바꾸기 (${plan.year}학년도, ${stamp} 만듦)`,
+    '# 메일 그룹(배포 목록)은 Microsoft가 웹 앱에서 회원을 바꾸지 못하게 막아 두어, 이 명령 파일로 바꿉니다.',
+    "# 1) 앱에서 '모두 바꾸기'를 먼저 끝내고 30분쯤 지나서 실행합니다(바뀐 주소·새 계정이 Exchange에 퍼져야 찾을 수 있음).",
+    '#    \'찾을 수 없음(couldn\'t be found)\' 실패가 나오면 조금 더 기다렸다가 같은 파일을 다시 실행합니다.',
+    '# 2) Exchange 관리자(또는 전역 관리자) 계정으로 Windows PowerShell을 열고, 처음 한 번만: Install-Module ExchangeOnlineManagement -Scope CurrentUser',
+    '# 3) 이 파일을 실행합니다: powershell -ExecutionPolicy Bypass -File "이 파일 경로"  (또는 내용을 복사해 붙여 넣기)',
+    '# 같은 파일을 두 번 실행해도 됩니다(이미 넣은·뺀 회원은 건너뜀).',
+    '# 되돌리기: 같은 파일을 -Undo 를 붙여 실행합니다(powershell -ExecutionPolicy Bypass -File "이 파일 경로" -Undo).',
+    'param([switch]$Undo)',
+    '',
+    "$ErrorActionPreference = 'Continue'",
+    'Connect-ExchangeOnline -ShowBanner:$false',
+    '$script:ok = 0; $script:bad = 0; $script:addBad = @{}',
+    '# 새 그룹에 넣지 못한 학생은 옛 그룹에서 빼지 않는다(어느 반 그룹에도 없는 일이 없게)',
+    'function Add-M($g, $m) {',
+    '  try { Add-DistributionGroupMember -Identity $g -Member $m -BypassSecurityGroupManagerCheck -ErrorAction Stop; $script:ok++ }',
+    "  catch { if ($_.Exception.Message -match 'already a member') { $script:ok++ } else { $script:bad++; $script:addBad[$m.ToLower()] = $true; Write-Warning \"넣기 실패: $g ← $m : $($_.Exception.Message)\" } }",
+    '}',
+    'function Remove-M($g, $m) {',
+    "  if ($script:addBad.ContainsKey($m.ToLower())) { $script:bad++; Write-Warning \"빼지 않음(새 그룹에 넣지 못함): $g → $m\"; return }",
+    '  try { Remove-DistributionGroupMember -Identity $g -Member $m -BypassSecurityGroupManagerCheck -Confirm:$false -ErrorAction Stop; $script:ok++ }',
+    "  catch { if ($_.Exception.Message -match \"isn't a member|is not a member\") { $script:ok++ } else { $script:bad++; Write-Warning \"빼기 실패: $g → $m : $($_.Exception.Message)\" } }",
+    '}',
+    ''
+  ];
+  const adds: string[] = [];
+  const removes: string[] = [];
+  const undoAdds: string[] = [];
+  const undoRemoves: string[] = [];
+  let skipped = 0;
+  ops.forEach((g) => {
+    const gm = psq(g.groupMail as string);
+    g.add.forEach((m) => {
+      if (failedCreate[lower(m.upn)]) {
+        skipped++;
+        adds.push(`  # (만들기 실패로 건너뜀) ${m.name} ${m.upn}`);
+        return;
+      }
+      const who = psq((m.userId && finalUpn[m.userId]) || m.upn);
+      adds.push(`  Add-M ${gm} ${who}  # ${m.name}`);
+      undoAdds.push(`  Remove-M ${gm} ${who}  # ${m.name}`);
+    });
+    g.remove.forEach((m) => {
+      const who = psq(finalUpn[m.userId] || m.upn);
+      removes.push(`  Remove-M ${gm} ${who}  # ${m.name}`);
+      undoRemoves.push(`  Add-M ${gm} ${who}  # ${m.name}`);
+    });
+  });
+  // 넣기 먼저(어느 반 그룹에도 없는 때가 없게), 빼기 나중. 되돌리기(-Undo)는 뺀 것을 다시 넣고 넣은 것을 뺀다
+  L.push('if (-not $Undo) {', '  # ---- 넣기', ...adds, '  # ---- 빼기', ...removes, '} else {', '  # ---- 되돌리기: 뺀 회원 다시 넣기', ...undoRemoves, '  # ---- 되돌리기: 넣은 회원 빼기', ...undoAdds, '}', '');
+  L.push('Write-Host "끝: 성공 $script:ok, 실패 $script:bad (실패가 있으면 위 경고를 확인해 주세요)"', 'Disconnect-ExchangeOnline -Confirm:$false');
+  if (skipped) L.push(`# 만들기에 실패한 계정 ${skipped}개는 넣지 않았습니다.`);
+  return L.join('\r\n') + '\r\n';
+}
+
 // ---------------- 읽기(미리 보기 재료) ----------------
 
 async function allPages<V>(call: SaCall, path: string): Promise<V[]> {
@@ -665,13 +821,13 @@ async function allPages<V>(call: SaCall, path: string): Promise<V[]> {
 }
 
 export async function loadDirStudents(call: SaCall): Promise<IDirStudent[]> {
-  const all = await allPages<IDirStudent>(call, '/users?$select=id,userPrincipalName,displayName,mail,department,accountEnabled,usageLocation,proxyAddresses,onPremisesSyncEnabled,assignedLicenses,createdDateTime&$top=999');
+  const all = await allPages<IDirStudent>(call, '/users?$select=id,userPrincipalName,displayName,mail,department,accountEnabled,usageLocation,proxyAddresses,onPremisesSyncEnabled,assignedLicenses,licenseAssignmentStates,createdDateTime&$top=999');
   return all.filter((u) => isStudentUpn(u.userPrincipalName));
 }
 
 export async function loadClassGroups(call: SaCall): Promise<ISaGroup[]> {
   const all = await allPages<ISaGroup>(call, '/groups?$select=id,displayName,mail,mailEnabled,securityEnabled,groupTypes,membershipRule,onPremisesSyncEnabled,resourceProvisioningOptions&$top=999');
-  return all.filter((g) => !!classOfGroupName(g.displayName));
+  return all.filter((g) => !!classOfGroup(g));
 }
 
 export async function loadMembers(call: SaCall, groupIds: string[]): Promise<{ [id: string]: { id: string; userPrincipalName: string; displayName?: string }[] }> {
@@ -752,7 +908,9 @@ export interface IAccountList {
  * 학년·반·번호는 새 학년도 값을 적는 칸(학번은 앱이 만듦: 학번 열을 두면 학년·반·번호와 따로 고쳐 어긋나기 쉬움).
  * 지난 학번·지난 계정은 재학생의 지금 계정을 정확히 찾는 칸. 마지막 열은 앱이 읽지 않는 참고 칸.
  */
-export const UPLOAD_HEADERS = ['학년', '반', '번호', '이름', '지난 학번', '지난 계정', '참고(앱이 읽지 않음)'];
+export const UPLOAD_HEADERS = ['학년', '반', '번호', '이름', '지난 학번', '지난 계정', '반 그룹', '라이선스', '참고(앱이 읽지 않음)'];
+/** 비워도 되는 바꾸기 칸(반 그룹·라이선스) */
+export const UPLOAD_OPTIONAL = ['반 그룹', '라이선스'];
 /** 올리기 양식에서 새 학년도 값을 적는 열 수(앞에서부터) */
 export const UPLOAD_NEW_COLS = 4;
 export const UPLOAD_SHEET = '학생 명단(올리기 양식)';
@@ -761,7 +919,9 @@ export const UPLOAD_HELP = [
   "재학생: '지난 학번'(지금 학번, 예: 10305)이나 '지난 계정'(지금 로그인 주소)을 꼭 남겨 둡니다. 이 칸으로 지금 계정을 정확히 찾아 주소만 바꿉니다(메일·파일은 그대로).",
   "신입생·전입생: 맨 아래에 줄을 더해 학년·반·번호·이름만 적고 '지난 학번'·'지난 계정'은 비워 둡니다. 새 계정을 만듭니다.",
   "'지금 학생 계정 명단 받기'로 받은 파일은 지금 학생이 미리 채워져 있습니다. 학년·반·번호 칸만 새 반 편성대로 채우고, 졸업생·전출생 줄은 지웁니다. 학년·반·번호가 빈 줄이 있으면 올릴 때 막힙니다.",
-  "'참고(앱이 읽지 않음)' 칸은 지금 반·확인할 점을 적어 둔 칸입니다. 고치거나 지워도 됩니다.",
+  "'반 그룹': 비워 두면 새 반의 반 그룹(예: 1학년 10반 → 110@ 메일 그룹)에 넣고 옛 반 그룹에서 뺍니다. 다른 그룹에 넣을 학생만 그 그룹 메일 주소(예: 110@학교 도메인 또는 110)를 적습니다.",
+  "'라이선스': 비워 두면 지금 라이선스를 그대로 둡니다(새 계정은 화면에서 고른 라이선스). 적으면 적은 라이선스만 남깁니다(여럿이면 쉼표로 나눔, 예: Office 365 A1 (학생)). '없음'이라고 적으면 모두 회수합니다. 그룹으로 받은 라이선스는 여기서 뺄 수 없습니다.",
+  "'참고(앱이 읽지 않음)' 칸은 지금 반·지금 그룹·확인할 점을 적어 둔 칸입니다. 고치거나 지워도 됩니다.",
   '머리글(색칠된 첫 줄) 이름은 바꾸거나 지우지 않습니다. 다른 파일에서 복사할 때는 값으로 붙여넣기(붙여넣기 › 값만 붙여넣기) 합니다.',
   '이 파일에는 학생 개인정보(이름·계정)가 들어갑니다. 올린 뒤에는 내 컴퓨터의 파일을 지우고, 메신저·메일로 주고받지 않습니다.'
 ];
@@ -803,10 +963,17 @@ export function accountList(
       const g = five ? Number(id[0]) : 0;
       const c = five ? Number(id.slice(1, 3)) : 0;
       const n = five ? Number(id.slice(3)) : 0;
-      // 배포 목록(학부모 안내 메일 그룹 등)은 반 그룹 칸에 넣지 않는다
-      const gs = (groupsOf[u.id] || [])
-        .filter((x) => !(x.mailEnabled && !x.securityEnabled && (x.groupTypes || []).indexOf('Unified') < 0))
-        .slice().sort((a, b) => (a.displayName < b.displayName ? -1 : 1));
+      // 배포 목록은 같은 반의 다른 그룹(보안·Microsoft 365)이 있으면 빼고(학부모 안내 메일 그룹 등), 그 반 그룹이 배포 목록뿐이면(110@ 같은 반 메일 그룹) 넣는다
+      const isDl = (x: ISaGroup): boolean => !!x.mailEnabled && !x.securityEnabled && (x.groupTypes || []).indexOf('Unified') < 0;
+      const mine = groupsOf[u.id] || [];
+      const keyOf = (x: ISaGroup): string => {
+        const k = classOfGroup(x);
+        return k ? `${k.grade}-${k.cls}` : x.id;
+      };
+      const gs = mine
+        .filter((x) => !isDl(x) || !mine.some((y) => !isDl(y) && keyOf(y) === keyOf(x)))
+        .slice()
+        .sort((a, b) => (a.displayName < b.displayName ? -1 : 1));
       // 라이선스 이름을 못 읽었으면(구독 목록 권한 없음) 개수만
       const owned = u.assignedLicenses || [];
       const lic = !skus.length ? (owned.length ? [`있음 ${owned.length}개`] : []) : owned.map((l) => skuOf[lower(l.skuId)] || `(이름 모름 ${l.skuId.slice(0, 8)})`);
@@ -817,13 +984,10 @@ export function accountList(
       const notes: string[] = [];
       if (!gs.length) notes.push('반 그룹 없음');
       // 같은 반 그룹이 둘(보안 그룹 + 학부모 메일 그룹 등)인 것은 괜찮고, 서로 다른 반에 들어 있으면 알림
-      const classes = new Set(gs.map((x) => {
-        const k = classOfGroupName(x.displayName);
-        return k ? `${k.grade}-${k.cls}` : x.id;
-      }));
+      const classes = new Set(gs.map(keyOf));
       if (classes.size > 1) notes.push('여러 반 그룹에 들어 있음');
       if (five && gs.length && !gs.some((x) => {
-        const k = classOfGroupName(x.displayName);
+        const k = classOfGroup(x);
         return !!k && k.grade === g && k.cls === c;
       }))
         notes.push('학번 반과 그룹 반이 다름');
@@ -843,6 +1007,7 @@ export function accountList(
         c,
         handOut,
         usable,
+        licKnown: !!skus.length && lic.every((x) => x.indexOf('(이름 모름') !== 0),
         mismatch: notes.indexOf('학번 반과 그룹 반이 다름') >= 0,
         // 지금 학년도 주소 먼저, 그다음 학번 순
         key: [prefixOf(u) === main ? 0 : 1, g || 9, c || 99, n || 99, id, lower(u.userPrincipalName)],
@@ -854,7 +1019,7 @@ export function accountList(
           name || u.displayName || '',
           u.userPrincipalName,
           u.mail || '',
-          gs.map((x) => x.displayName).join(', '),
+          gs.map((x) => (x.mail && x.displayName.indexOf(x.mail) < 0 ? `${x.displayName} (${x.mail})` : x.displayName)).join(', '),
           u.department || '',
           lic.join(', '),
           u.accountEnabled === false ? '막힘' : '사용',
@@ -892,8 +1057,9 @@ export function accountList(
     .map((r) => {
       const [g, c, n, id, name, upn] = r.row;
       const rest = r.row[12].split(', ').filter((x) => x && x !== '로그인 막힘');
-      const note = [`지금 ${g}학년 ${c}반 ${n}번`, g === '3' ? '졸업이면 이 줄 지우기' : '', r.row[10] === '막힘' ? '휴학 등으로 로그인 막힘: 다니지 않으면 이 줄 지우기' : '', ...rest].filter((x) => x).join(', ');
-      return ['', '', '', name, id, upn, note];
+      const note = [`지금 ${g}학년 ${c}반 ${n}번`, r.row[7] ? `지금 그룹 ${r.row[7]}` : '', g === '3' ? '졸업이면 이 줄 지우기' : '', r.row[10] === '막힘' ? '휴학 등으로 로그인 막힘: 다니지 않으면 이 줄 지우기' : '', ...rest].filter((x) => x).join(', ');
+      // 라이선스는 이름을 모두 알 때만 지금 값으로 채운다(그대로 두면 바뀌지 않음). 반 그룹은 비워 새 반 그룹으로
+      return ['', '', '', name, id, upn, '', r.licKnown ? r.row[9] : '', note];
     });
   const uploadOtherYear = rows.filter((r) => r.usable && !(main ? r.pre === main : !r.pre)).length;
   return { rows: rows.map((r) => r.row), sheets, excluded: rows.filter((r) => !r.handOut).length, prefixes: many ? pres : [], upload, uploadOtherYear, uploadPrefix: main || '' };

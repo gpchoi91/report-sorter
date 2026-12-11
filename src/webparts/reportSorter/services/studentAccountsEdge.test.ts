@@ -1,3 +1,4 @@
+/* eslint-disable max-lines */
 import { IStudent } from './classify';
 import { INyStudent, detectKind, fieldOfHeader, readStudents } from './newYear';
 import {
@@ -6,7 +7,13 @@ import {
   ISaPlan,
   ISaPlanInput,
   buildPlan,
+  classOfGroup,
   domainProblem,
+  findGroupByText,
+  groupEditable,
+  groupViaExchange,
+  licenseShort,
+  parseLicenses,
   isTeamGroup,
   passwordProblem,
   planCounts,
@@ -19,11 +26,13 @@ import {
 import {
   ISaDeps,
   ISaHistory,
+  ISaItem,
   ISaRun,
   SA_LOCK_MS,
   SaBusyError,
   SaCall,
   applySaPlan,
+  exchangeScript,
   ACCOUNT_LIST_HEADERS,
   UPLOAD_HEADERS,
   UPLOAD_HELP,
@@ -530,6 +539,9 @@ interface IUser {
   department?: string;
   proxyAddresses?: string[];
   createdDateTime?: string;
+  assignedLicenses?: { skuId: string }[];
+  licenseAssignmentStates?: { skuId: string; assignedByGroup?: string }[];
+  usageLocation?: string;
 }
 interface IFake {
   users: { [id: string]: IUser };
@@ -578,6 +590,7 @@ function handle(f: IFake, m: string, p: string, b: unknown, newId: () => string)
     if (body.displayName) u.displayName = body.displayName;
     if ('department' in body) u.department = body.department === null ? undefined : body.department;
     if (body.mail && !f.mailNoop) u.mail = body.mail;
+    if ((b as { usageLocation?: string }).usageLocation) u.usageLocation = (b as { usageLocation: string }).usageLocation;
     return undefined;
   }
   if (m === 'GET' && (mm = /^\/users\/([^/?]+)\?/.exec(p))) {
@@ -594,7 +607,16 @@ function handle(f: IFake, m: string, p: string, b: unknown, newId: () => string)
     f.users[id] = { userPrincipalName: body.userPrincipalName, displayName: body.displayName, department: body.department, createdDateTime: new Date(f.clock.t).toISOString() };
     return { id };
   }
-  if (m === 'POST' && /assignLicense$/.test(p)) return undefined;
+  if (m === 'POST' && (mm = /^\/users\/([^/]+)\/assignLicense$/.exec(p))) {
+    const u = f.users[mm[1]];
+    if (!u) return undefined; // 예전 시험(계정 없이 부름)과 같게
+    const body = b as { addLicenses: { skuId: string }[]; removeLicenses: string[] };
+    if (body.addLicenses.length && !u.usageLocation && u.assignedLicenses) throw E(400, 'License assignment failed because service plans require usage location');
+    const cur = (u.assignedLicenses || []).map((l) => l.skuId).filter((x) => body.removeLicenses.indexOf(x) < 0);
+    body.addLicenses.forEach((l) => cur.indexOf(l.skuId) < 0 && cur.push(l.skuId));
+    u.assignedLicenses = cur.map((skuId) => ({ skuId }));
+    return undefined;
+  }
   if (m === 'DELETE' && (mm = /^\/users\/([^/]+)$/.exec(p))) {
     if (!f.users[mm[1]]) throw E(404, 'nf');
     delete f.users[mm[1]];
@@ -1687,9 +1709,9 @@ describe('올리기 양식: 받은 명단을 고쳐 그대로 올리기', () => 
       ['', '', '', '이둘', '20101', b.userPrincipalName],
       ['', '', '', '박셋', '30101', c.userPrincipalName]
     ]);
-    expect(l.upload[0][6]).toContain('지금 1학년 3반 5번');
-    expect(l.upload[2][6]).toContain('졸업이면 이 줄 지우기');
-    expect(l.upload[0][6]).not.toContain('졸업');
+    expect(l.upload[0][8]).toContain('지금 1학년 3반 5번');
+    expect(l.upload[2][8]).toContain('졸업이면 이 줄 지우기');
+    expect(l.upload[0][8]).not.toContain('졸업');
   });
   test('그대로 올리면(학년·반·번호 빈칸) 막힘: 잘못 바뀌지 않음', () => {
     const r = readStudents(sheet(listOf([a, b]).upload));
@@ -1697,7 +1719,7 @@ describe('올리기 양식: 받은 명단을 고쳐 그대로 올리기', () => 
     expect(r.issues.some((i) => i.level === 'error' && /비었거나/.test(i.text))).toBe(true);
   });
   test('새 학년·반·번호를 채우고 졸업생 줄을 지우면 지난 계정으로 정확히 찾아 주소를 바꿈', () => {
-    const up1 = listOf([a, b, c]).upload.filter((r) => !/졸업/.test(r[6]));
+    const up1 = listOf([a, b, c]).upload.filter((r) => !/졸업/.test(r[8]));
     const filled = up1.map((r) => (r[4] === '10305' ? ['2', '4', '7', ...r.slice(3)] : ['3', '2', '9', ...r.slice(3)]));
     // 신입생 한 줄 더하기
     filled.push(['1', '1', '1', '최신입', '', '', '']);
@@ -1730,7 +1752,7 @@ describe('올리기 양식: 받은 명단을 고쳐 그대로 올리기', () => 
     expect(p.students[0].action).toBe('conflict');
   });
   test('참고 칸에 "전출" 같은 글이 있어도 전출로 보지 않음(읽지 않는 칸)', () => {
-    const r = readStudents(sheet([['2', '4', '7', '김하나', '10305', '', '전출 예정 확인']]));
+    const r = readStudents(sheet([['2', '4', '7', '김하나', '10305', '', '', '', '전출 예정 확인']]));
     expect(r.issues.some((i) => /전출/.test(i.text))).toBe(false);
   });
   test('지난 학년도 주소·학번 모양 아닌 계정은 양식에서 빼고, 뺀 수를 알려 줌', () => {
@@ -1746,14 +1768,14 @@ describe('올리기 양식: 받은 명단을 고쳐 그대로 올리기', () => 
     const off = u(up(26, '10102'), '쉼', { accountEnabled: false });
     const l = listOf([a, off]);
     expect(l.upload.map((r) => r[3])).toEqual(['쉼', '김하나']);
-    expect(l.upload[0][6]).toContain('로그인 막힘');
-    expect(l.upload[0][6]).not.toMatch(/로그인 막힘.*로그인 막힘/);
-    expect(l.upload[0][6]).not.toMatch(/, ,|, $|^, /);
+    expect(l.upload[0][8]).toContain('로그인 막힘');
+    expect(l.upload[0][8]).not.toMatch(/로그인 막힘.*로그인 막힘/);
+    expect(l.upload[0][8]).not.toMatch(/, ,|, $|^, /);
     expect(l.sheets.reduce((x, sh) => x + sh.rows.length, 0)).toBe(1);
   });
   test('양식 머리글 중 학년·반·번호·이름 말고는 앱이 아는 칸 이름과 겹치지 않음(나중에 별칭이 늘어도 잡히게)', () => {
     expect(UPLOAD_HEADERS.slice(0, 4).map((h) => fieldOfHeader(h))).toEqual(['grade', 'cls', 'num', 'name']);
-    expect(UPLOAD_HEADERS.slice(4).map((h) => fieldOfHeader(h))).toEqual([undefined, undefined, undefined]);
+    expect(UPLOAD_HEADERS.slice(4).every((h) => fieldOfHeader(h) === undefined)).toBe(true);
   });
   test('전환 중(27_이 더 많음): 양식은 27_ 학생만, 26_ 학생 수를 따로 알려 줌', () => {
     const n1 = u(up(27, '20101'), '가'), n2 = u(up(27, '20102'), '나');
@@ -1772,5 +1794,310 @@ describe('올리기 양식: 받은 명단을 고쳐 그대로 올리기', () => 
   });
   test('학생이 없으면 양식 줄 없음', () => {
     expect(listOf([]).upload).toEqual([]);
+  });
+});
+
+// ======================= 반 메일 그룹(110@)·라이선스 칸 =======================
+
+describe('반 그룹: 메일 주소 앞 세 자리로 찾기·메일 그룹은 명령 파일로', () => {
+  const dl = (mail: string, name = mail.split('@')[0]): ISaGroup => grp(name, { mail, mailEnabled: true, securityEnabled: false, groupTypes: [] });
+  test('110@ = 1학년 10반, 101@ = 1학년 1반, 311@ = 3학년 11반', () => {
+    expect(classOfGroup({ displayName: '110', mail: `110@${D}` })).toEqual({ grade: 1, cls: 10 });
+    expect(classOfGroup({ displayName: '대진 101', mail: `101@${D}` })).toEqual({ grade: 1, cls: 1 });
+    expect(classOfGroup({ displayName: 'x', mail: `311@${D}` })).toEqual({ grade: 3, cls: 11 });
+  });
+  test('반 모양이 아닌 메일(400@, 100@, 125@, 1101@, 교사)은 반 그룹 아님', () => {
+    ['400', '100', '125', '1101', 'teachers', '10'].forEach((x) => expect(classOfGroup({ displayName: x, mail: `${x}@${D}` })).toBeUndefined());
+  });
+  test('이름이 반 모양이면 이름이 먼저', () => {
+    expect(classOfGroup({ displayName: '2학년 3반', mail: `110@${D}` })).toEqual({ grade: 2, cls: 3 });
+  });
+  test('배포 목록·메일 사용 보안 그룹 = 명령 파일, Microsoft 365 그룹·보안 그룹 = 앱이 직접', () => {
+    expect(groupViaExchange(dl(`110@${D}`))).toBe(true);
+    expect(groupViaExchange(grp('x', { mail: `110@${D}`, mailEnabled: true, securityEnabled: true }))).toBe(true);
+    expect(groupViaExchange(grp('x', { mail: `110@${D}`, mailEnabled: true, groupTypes: ['Unified'] }))).toBe(false);
+    expect(groupViaExchange(grp('1학년 1반'))).toBe(false);
+    expect(groupEditable(dl(`110@${D}`))).toBe(false);
+    expect(groupEditable(grp('1학년 1반'))).toBe(true);
+  });
+  test('메일 그룹 회원 바꾸기는 실행 항목에 넣지 않고 명령 파일로', async () => {
+    const a = acct(up(26, '10101'), '김하나');
+    const g110 = dl(`110@${D}`);
+    const g201 = dl(`201@${D}`);
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName })], dir: [a], groupOf: { '1-10': g110, '2-1': g201 }, members: { [g110.id]: [mem(a)], [g201.id]: [] } }));
+    expect(p.groups.every((g) => g.exchange)).toBe(true);
+    expect(planCounts(p).groupAdd + planCounts(p).groupRemove).toBe(0);
+    expect(planCounts(p).exAdd).toBe(1);
+    expect(planCounts(p).exRemove).toBe(0); // 1-10은 새 명단 학년(2)이 아님
+    expect(itemsOf(p).some((x) => x.kind === 'groupAdd' || x.kind === 'groupRemove')).toBe(false);
+    const sc = exchangeScript(p) as string;
+    expect(sc).toContain(`Add-M '201@${D}' '${up(27, '20101')}'`);
+    expect(sc).toContain('param([switch]$Undo)');
+    expect(sc).toContain(`Remove-M '201@${D}' '${up(27, '20101')}'`); // 되돌리기
+    expect(sc.indexOf('param(')).toBeLessThan(sc.indexOf('$ErrorActionPreference'));
+    expect(sc).not.toMatch(/password|비밀번호/i);
+  });
+  test('같은 학년 안에서 반을 옮기면 옛 메일 그룹에서 빼는 줄도 만듦(새 주소로)', () => {
+    const a = acct(up(26, '20101'), '김하나');
+    const g201 = dl(`201@${D}`);
+    const g202 = dl(`202@${D}`);
+    const p = buildPlan(input({ year: 2027, list: [ny(2, 2, 1, '김하나', { 지난계정: a.userPrincipalName })], dir: [a], groupOf: { '2-1': g201, '2-2': g202 }, members: { [g201.id]: [mem(a)], [g202.id]: [] } }));
+    const sc = exchangeScript(p) as string;
+    expect(sc).toContain(`Add-M '202@${D}' '${up(27, '20201')}'`);
+    expect(sc).toContain(`Remove-M '201@${D}' '${up(27, '20201')}'`);
+    // 넣기가 빼기보다 먼저
+    expect(sc.indexOf("Add-M '202@")).toBeLessThan(sc.indexOf("Remove-M '201@"));
+  });
+  test('실행 결과에서 주소 바꾸기가 실패한 학생은 옛 주소로, 만들기 실패한 학생은 넣지 않음', () => {
+    const a = acct(up(26, '10101'), '김하나');
+    const g201 = dl(`201@${D}`);
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName }), ny(2, 1, 2, '새학생')], dir: [a], createUnmatched: true, groupOf: { '2-1': g201 }, members: { [g201.id]: [] } }));
+    const run = { items: [
+      { kind: 'rename', userId: a.id, status: 'failed', before: { upn: a.userPrincipalName }, after: { upn: up(27, '20101') }, label: '' },
+      { kind: 'create', status: 'failed', after: { upn: up(27, '20102') }, label: '' }
+    ] } as unknown as ISaRun;
+    const sc = exchangeScript(p, run) as string;
+    expect(sc).toContain(`Add-M '201@${D}' '${a.userPrincipalName}'`);
+    expect(sc).not.toContain(`Add-M '201@${D}' '${up(27, '20102')}'`);
+    expect(sc).toContain('만들기 실패로 건너뜀');
+  });
+  test('작은따옴표가 든 이름·주소도 명령이 깨지지 않음', () => {
+    const a = acct(up(26, '10101'), "O'Neil");
+    const g = dl(`201@${D}`, "2-1 O'Group");
+    const p = buildPlan(input({ list: [ny(2, 1, 1, "O'Neil", { 지난계정: a.userPrincipalName })], dir: [a], groupOf: { '2-1': g }, members: { [g.id]: [] } }));
+    const sc = exchangeScript(p) as string;
+    expect(sc).toMatch(/Add-M '201@[^']+' '27_20101@[^']+' {2}# O'Neil/);
+  });
+  test('메일 그룹이 없으면 명령 파일 없음', () => {
+    expect(exchangeScript(buildPlan(input({ list: [ny(1, 1, 1, '가')] })))).toBeUndefined();
+  });
+  test("'반 그룹' 칸: 주소·앞부분·이름으로 찾고 그 그룹에 넣음(반 그룹 대신)", () => {
+    const sec = grp('2학년 1반');
+    const other = dl(`203@${D}`);
+    expect(findGroupByText([sec, other], `203@${D}`)).toBe(other);
+    expect(findGroupByText([sec, other], '203')).toBe(other);
+    expect(findGroupByText([sec, other], '2학년1반')).toBe(sec);
+    expect(findGroupByText([sec, other], '999')).toBeUndefined();
+    const a = acct(up(26, '10101'), '김하나');
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '반 그룹': '203' })], dir: [a], allGroups: [sec, other], groupOf: { '2-1': sec }, members: { [sec.id]: [mem(a)], [other.id]: [] } }));
+    const toOther = p.groups.find((g) => g.groupId === other.id);
+    expect(toOther && toOther.add.map((x) => x.upn)).toEqual([up(27, '20101')]);
+    const fromSec = p.groups.find((g) => g.groupId === sec.id);
+    expect(fromSec && fromSec.remove.map((x) => x.userId)).toEqual([a.id]);
+  });
+  test("'반 그룹' 칸을 못 찾으면 그 학생 그룹은 건드리지 않음(옛 반에서도 안 뺌)", () => {
+    const sec = grp('2학년 1반');
+    const old = grp('1학년 1반');
+    const a = acct(up(26, '10101'), '김하나');
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '반 그룹': '없는그룹' })], dir: [a], allGroups: [sec, old], groupOf: { '2-1': sec, '1-1': old }, members: { [sec.id]: [], [old.id]: [mem(a)] } }));
+    expect(p.groups.some((g) => g.add.some((x) => x.userId === a.id) || g.remove.some((x) => x.userId === a.id))).toBe(false);
+    expect(p.columnIssues[0].text).toContain('없는그룹');
+    expect(p.students[0].action).toBe('rename'); // 주소 바꾸기는 그대로
+  });
+});
+
+describe('라이선스 칸', () => {
+  const A1 = { skuId: 'A1-ID', skuPartNumber: 'STANDARDWOFFPACK_STUDENT', enabled: 100, consumed: 90 };
+  const A3 = { skuId: 'A3-ID', skuPartNumber: 'M365EDU_A3_STUDENT', enabled: 10, consumed: 10 };
+  const skus = [A1, A3];
+  test('이름·부품 번호·남은 수 붙은 글·없음을 알아봄', () => {
+    expect(parseLicenses('Office 365 A1 (학생)', skus).ids).toEqual(['A1-ID']);
+    expect(parseLicenses('office365a1(학생) · 남은 3개', skus).ids).toEqual(['A1-ID']);
+    expect(parseLicenses('M365EDU_A3_STUDENT, Office 365 A1 (학생)', skus).ids).toEqual(['A3-ID', 'A1-ID']);
+    expect(parseLicenses('없음', skus)).toEqual({ ids: [], unknown: [] });
+    expect(parseLicenses('A5', skus).unknown).toEqual(['A5']);
+  });
+  const st = (extra: Partial<IDirStudent> = {}): IDirStudent => acct(up(26, '10101'), '김하나', { assignedLicenses: [{ skuId: 'A1-ID' }], usageLocation: 'KR', ...extra });
+  const planOf = (lic: string, a: IDirStudent): ISaPlan => buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 라이선스: lic })], dir: [a], skus }));
+  test('비우면 바꾸지 않음', () => {
+    expect(planOf('', st()).licenses).toEqual([]);
+  });
+  test('지금과 같으면 바꾸지 않음', () => {
+    expect(planOf('Office 365 A1 (학생)', st()).licenses).toEqual([]);
+  });
+  test('다른 것을 적으면 넣고 지금 것은 뺌(한 번에)', () => {
+    const l = planOf('Microsoft 365 A3 (학생)', st()).licenses[0];
+    expect(l.add).toEqual(['A3-ID']);
+    expect(l.remove).toEqual(['A1-ID']);
+  });
+  test('없음이면 모두 회수', () => {
+    expect(planOf('없음', st()).licenses[0]).toMatchObject({ add: [], remove: ['A1-ID'] });
+  });
+  test('그룹으로 받은 라이선스는 빼지 않고 알림', () => {
+    const p = planOf('없음', st({ licenseAssignmentStates: [{ skuId: 'A1-ID', assignedByGroup: 'g1' }] }));
+    expect(p.licenses).toEqual([]);
+    expect(p.columnIssues[0].text).toContain('그룹으로 받은');
+  });
+  test('모르는 라이선스 이름이면 그 학생 라이선스만 안 바꾸고 주소는 바꿈', () => {
+    const p = planOf('A5 학생', st());
+    expect(p.licenses).toEqual([]);
+    expect(p.students[0].action).toBe('rename');
+    expect(p.columnIssues[0].text).toContain('A5 학생');
+  });
+  test('사용 위치가 없으면 먼저 넣도록 표시', () => {
+    expect(planOf('Microsoft 365 A3 (학생)', st({ usageLocation: undefined })).licenses[0].noLocation).toBe(true);
+  });
+  test('구독 목록을 못 읽었으면 적용하지 않고 알림', () => {
+    const a = st();
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 라이선스: '없음' })], dir: [a] }));
+    expect(p.licenses).toEqual([]);
+    expect(p.columnIssues.length).toBe(1);
+  });
+  test('못 찾은·확인 필요 학생은 라이선스도 안 바꿈', () => {
+    const a = st();
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '박둘', { 지난계정: a.userPrincipalName, 라이선스: '없음' })], dir: [a], skus }));
+    expect(p.students[0].action).toBe('conflict');
+    expect(p.licenses).toEqual([]);
+  });
+  test('새 계정은 칸의 라이선스로 만듦(없음이면 넣지 않음)', () => {
+    const p = buildPlan(input({ list: [ny(1, 1, 1, '새', { 라이선스: 'Microsoft 365 A3 (학생)' }), ny(1, 1, 2, '둘', { 라이선스: '없음' }), ny(1, 1, 3, '셋')], skus }));
+    const it = itemsOf(p).filter((x) => x.kind === 'create');
+    expect(it.map((x) => x.licAdd)).toEqual([['A3-ID'], [], undefined]);
+  });
+  test('모자라는 라이선스 알림(새 계정 + 넣기 − 빼기)', () => {
+    const a = st();
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 라이선스: 'Microsoft 365 A3 (학생)' }), ny(1, 1, 1, '새', { 라이선스: 'Microsoft 365 A3 (학생)' })], dir: [a], skus }));
+    expect(licenseShort(p, skus)).toEqual([{ skuId: 'A3-ID', name: 'Microsoft 365 A3 (학생)', need: 2, free: 0 }]);
+    // 빼는 A1은 남는 쪽이라 알림 없음
+    expect(licenseShort(p, skus).some((x) => x.skuId === 'A1-ID')).toBe(false);
+  });
+  test('한 명 먼저(restrictPlan)에는 그 학생 라이선스만', () => {
+    const a = st();
+    const b = acct(up(26, '10102'), '이둘', { assignedLicenses: [{ skuId: 'A1-ID' }] });
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 라이선스: '없음' }), ny(2, 1, 2, '이둘', { 지난계정: b.userPrincipalName, 라이선스: '없음' })], dir: [a, b], skus }));
+    expect(restrictPlan(p, '20101').licenses.map((l) => l.id)).toEqual(['20101']);
+  });
+});
+
+describe('바꾸기: 라이선스', () => {
+  const skus = [
+    { skuId: 'A1', skuPartNumber: 'STANDARDWOFFPACK_STUDENT', enabled: 100, consumed: 1 },
+    { skuId: 'A3', skuPartNumber: 'M365EDU_A3_STUDENT', enabled: 100, consumed: 1 }
+  ];
+  const setup = (lic: string, loc?: string): { f: IFake; plan: ISaPlan; id: string } => {
+    const a = acct(up(26, '10101'), '김하나', { assignedLicenses: [{ skuId: 'A1' }], usageLocation: loc });
+    const f = mkFake({ users: { [a.id]: { userPrincipalName: a.userPrincipalName, displayName: '김하나', assignedLicenses: [{ skuId: 'A1' }], usageLocation: loc } } });
+    const plan = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 라이선스: lic })], dir: [a], skus }));
+    return { f, plan, id: a.id };
+  };
+  test('넣기·빼기를 한 번에, 되돌리면 원래대로', async () => {
+    const { f, plan, id } = setup('Microsoft 365 A3 (학생)', 'KR');
+    const r = await applySaPlan(depsOf(f), plan, { resetPassword: false });
+    expect(r.status).toBe('done');
+    expect(f.users[id].assignedLicenses).toEqual([{ skuId: 'A3' }]);
+    expect(f.calls.filter((c) => /assignLicense/.test(c)).length).toBe(1);
+    const rb = await rollbackSaRun(depsOf(f), r.at, { deleteCreated: true });
+    expect(rb.rolledBackAt).toBeTruthy();
+    expect(f.users[id].assignedLicenses).toEqual([{ skuId: 'A1' }]);
+  });
+  test('사용 위치가 없으면 KR을 먼저 넣고 라이선스', async () => {
+    const { f, plan, id } = setup('Microsoft 365 A3 (학생)');
+    const r = await applySaPlan(depsOf(f), plan, { resetPassword: false });
+    expect(r.status).toBe('done');
+    expect(f.users[id].usageLocation).toBe('KR');
+  });
+  test('실패하면 실패로 남고, 되돌리기는 실제로 바뀐 것만(아무것도 안 바뀌었으면 호출 없음)', async () => {
+    const { f, plan, id } = setup('Microsoft 365 A3 (학생)', 'KR');
+    f.fail = (m, p) => (/assignLicense/.test(p) ? { status: 400, message: 'not enough licenses' } : undefined);
+    const r = await applySaPlan(depsOf(f), plan, { resetPassword: false });
+    const it = r.items.find((x) => x.kind === 'license') as ISaItem;
+    expect(it.status).toBe('failed');
+    expect(it.error).toContain('남은 라이선스');
+    f.fail = undefined;
+    const before = f.calls.length;
+    await rollbackSaRun(depsOf(f), r.at, { deleteCreated: true });
+    expect(f.calls.slice(before).some((c) => /assignLicense/.test(c))).toBe(false);
+    expect(f.users[id].assignedLicenses).toEqual([{ skuId: 'A1' }]);
+  });
+  test('응답만 끊겼으면 다시 읽어 된 것으로', async () => {
+    const { f, plan } = setup('Microsoft 365 A3 (학생)', 'KR');
+    let once = true;
+    f.lose = (m, p) => {
+      if (/assignLicense/.test(p) && once) {
+        once = false;
+        return true;
+      }
+      return false;
+    };
+    const r = await applySaPlan(depsOf(f), plan, { resetPassword: false });
+    expect((r.items.find((x) => x.kind === 'license') as ISaItem).status).toBe('done');
+  });
+  test('테스트 주소에서는 라이선스도 안 바꿈', async () => {
+    const { f, plan, id } = setup('없음', 'KR');
+    const r = await applySaPlan(depsOf(f, { test: true }), plan, { resetPassword: false });
+    expect(r.items.every((x) => x.status === 'simulated')).toBe(true);
+    expect(f.users[id].assignedLicenses).toEqual([{ skuId: 'A1' }]);
+  });
+  test('새 계정: 칸의 라이선스가 화면에서 고른 것보다 먼저', async () => {
+    const f = mkFake();
+    const plan = buildPlan(input({ list: [ny(1, 1, 1, '새', { 라이선스: 'Microsoft 365 A3 (학생)' }), ny(1, 1, 2, '둘')], skus }));
+    await applySaPlan(depsOf(f), plan, { password: PW, resetPassword: false, skuId: 'A1' });
+    const byName = (n: string): IUser => Object.values(f.users).find((u) => u.displayName.indexOf(n) >= 0) as IUser;
+    expect(byName('새').assignedLicenses).toEqual([{ skuId: 'A3' }]);
+    expect(byName('둘').assignedLicenses).toEqual([{ skuId: 'A1' }]);
+  });
+});
+
+describe('검토 1회차: 반 그룹 칸·라이선스 칸 안전', () => {
+  const sec21 = grp('2학년 1반');
+  const old11 = grp('1학년 1반');
+  const a = acct(up(26, '10101'), '김하나', { assignedLicenses: [{ skuId: 'A1' }], usageLocation: 'KR' });
+  test("'반 그룹' 칸에 동적 그룹을 적으면 그 학생 그룹은 건드리지 않음(옛 반에서도 안 뺌)", () => {
+    const dyn = grp('2학년 1반 자동', { groupTypes: ['DynamicMembership'], mail: `299@${D}` });
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '반 그룹': '2학년 1반 자동' })], dir: [a], allGroups: [sec21, old11, dyn], groupOf: { '2-1': sec21, '1-1': old11 }, members: { [sec21.id]: [], [old11.id]: [mem(a)], [dyn.id]: [] } }));
+    expect(p.groups.some((g) => g.remove.some((x) => x.userId === a.id) || g.add.some((x) => x.userId === a.id))).toBe(false);
+    expect(p.columnIssues[0].kind).toBe('group');
+  });
+  test("'반 그룹' 칸에만 나온 그룹은 넣기만(그 그룹의 다른 학생은 빼지 않음)", () => {
+    const g3 = grp('3학년 5반');
+    const other = acct(up(26, '30501'), '삼학년');
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '반 그룹': '3학년 5반' })], dir: [a, other], allGroups: [sec21, g3], groupOf: { '2-1': sec21 }, members: { [sec21.id]: [], [g3.id]: [mem(other)] } }));
+    const op = p.groups.find((g) => g.groupId === g3.id);
+    expect(op && op.add.length).toBe(1);
+    expect(op && op.remove.length).toBe(0);
+  });
+  test('새 계정 라이선스 칸을 못 알아보면 화면 기본 라이선스도 넣지 않음', () => {
+    const skus = [{ skuId: 'A1', skuPartNumber: 'STANDARDWOFFPACK_STUDENT' }];
+    const p = buildPlan(input({ list: [ny(1, 1, 1, '새', { 라이선스: 'A5 모름' })], skus }));
+    expect(itemsOf(p).find((x) => x.kind === 'create')?.licAdd).toEqual([]);
+    expect(p.columnIssues[0].text).toContain('라이선스 없이');
+  });
+  test('같은 라이선스를 직접·그룹으로 둘 다 받았으면 직접 것만 빼고 경고하지 않음', () => {
+    const skus = [{ skuId: 'A1', skuPartNumber: 'STANDARDWOFFPACK_STUDENT' }];
+    const b = acct(up(26, '10101'), '김하나', { assignedLicenses: [{ skuId: 'A1' }], licenseAssignmentStates: [{ skuId: 'A1' }, { skuId: 'A1', assignedByGroup: 'g' }] });
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: b.userPrincipalName, 라이선스: '없음' })], dir: [b], skus }));
+    expect(p.licenses[0].remove).toEqual(['A1']);
+    expect(p.columnIssues).toEqual([]);
+  });
+  test('명령 파일: 못 찾음(couldn\'t be found)은 성공으로 세지 않음', () => {
+    const dl = grp('201', { mail: `201@${D}`, mailEnabled: true, securityEnabled: false });
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName })], dir: [a], groupOf: { '2-1': dl }, members: { [dl.id]: [] } }));
+    const sc = exchangeScript(p) as string;
+    expect(sc).not.toMatch(/couldn't be found\|not found"\) \{ \$script:ok/);
+    expect(sc).toMatch(/isn't a member\|is not a member"\) \{ \$script:ok\+\+/);
+  });
+});
+
+describe('검토 2회차', () => {
+  test('명령 파일: 새 그룹에 넣지 못한 학생은 옛 그룹에서 빼지 않음', () => {
+    const a = acct(up(26, '20101'), '김하나');
+    const g201 = grp('201', { mail: `201@${D}`, mailEnabled: true, securityEnabled: false });
+    const g202 = grp('202', { mail: `202@${D}`, mailEnabled: true, securityEnabled: false });
+    const p = buildPlan(input({ list: [ny(2, 2, 1, '김하나', { 지난계정: a.userPrincipalName })], dir: [a], groupOf: { '2-1': g201, '2-2': g202 }, members: { [g201.id]: [mem(a)], [g202.id]: [] } }));
+    const sc = exchangeScript(p) as string;
+    expect(sc).toContain('$script:addBad[$m.ToLower()] = $true');
+    expect(sc).toContain('if ($script:addBad.ContainsKey($m.ToLower()))');
+  });
+  test('되돌리기: 직접 받은 것을 뺐고 그룹으로도 받고 있으면 직접 것을 다시 넣음', async () => {
+    const skus = [{ skuId: 'A1', skuPartNumber: 'STANDARDWOFFPACK_STUDENT' }];
+    const a = acct(up(26, '10101'), '김하나', { assignedLicenses: [{ skuId: 'A1' }], licenseAssignmentStates: [{ skuId: 'A1' }, { skuId: 'A1', assignedByGroup: 'g' }], usageLocation: 'KR' });
+    const f = mkFake({ users: { [a.id]: { userPrincipalName: a.userPrincipalName, displayName: '김하나', assignedLicenses: [{ skuId: 'A1' }], usageLocation: 'KR' } } });
+    const plan = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 라이선스: '없음' })], dir: [a], skus }));
+    const r = await applySaPlan(depsOf(f), plan, { resetPassword: false });
+    // 그룹으로도 받고 있는 상태를 흉내: 목록에는 남고 직접 것은 없음
+    Object.assign(f.users[a.id], { assignedLicenses: [{ skuId: 'A1' }], licenseAssignmentStates: [{ skuId: 'A1', assignedByGroup: 'g' }] });
+    const before = f.calls.length;
+    await rollbackSaRun(depsOf(f), r.at, { deleteCreated: true });
+    expect(f.calls.slice(before).some((c) => /assignLicense/.test(c))).toBe(true);
   });
 });

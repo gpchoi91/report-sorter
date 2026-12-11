@@ -24,11 +24,13 @@ import {
   buildPlan,
   classKey,
   domainProblem,
-  groupEditable,
+  groupProblem,
+  groupViaExchange,
   guessDomain,
   guessNameFormat,
   hasPrevColumns,
   isTeamGroup,
+  licenseShort,
   matchGroups,
   passwordProblem,
   planCounts,
@@ -49,12 +51,14 @@ import {
   UPLOAD_HEADERS,
   UPLOAD_HELP,
   UPLOAD_NEW_COLS,
+  UPLOAD_OPTIONAL,
   UPLOAD_SHEET,
   SA_SCOPES,
   SaBusyError,
   SaCall,
   accountList,
   applySaPlan,
+  exchangeScript,
   loadClassGroups,
   loadDirStudents,
   loadMembers,
@@ -94,6 +98,8 @@ function isRoleError(e: unknown): boolean {
   const m = String((e as { message?: string }).message || e);
   return (e as { status?: number }).status === 403 || /Authorization_RequestDenied|Insufficient privileges/i.test(m);
 }
+/** 그룹 고르기 목록 글: 이름에 메일 주소가 없으면 함께(110@ 같은 반 메일 그룹 구분), 메일 그룹 표시 */
+const groupText = (g: ISaGroup): string => `${g.displayName}${g.mail && g.displayName.indexOf(g.mail) < 0 ? ` (${g.mail})` : ''}${groupViaExchange(g) ? ' · 메일 그룹(명령 파일)' : ''}`;
 const CONSENT_TEXT = "학생 계정을 바꾸는 권한이 아직 승인되지 않았습니다. 처음 한 번은 전역 관리자 계정으로 이 화면을 열어 동의 창에서 '조직을 대신하여 동의'에 표시하고 수락해 주세요(사용자 관리자 역할로는 동의할 수 없습니다). 창이 뜨지 않으면 Teams 대신 브라우저에서 앱을 열어 다시 해 주세요.";
 const ROLE_TEXT = '이 계정에 학생 계정을 바꿀 역할이 없습니다. 사용자 관리자(또는 전역 관리자) 역할이 있는 계정으로 로그인해 주세요. 역할이 있는데도 이렇게 나오면 앱 권한 승인을 확인해 주세요.';
 
@@ -108,12 +114,13 @@ export function addUploadSheets(wb: ExcelBook, rows: string[][]): void {
   UPLOAD_HEADERS.forEach((_, i) => {
     if (i >= 3) ws.getColumn(i + 1).numFmt = '@';
   });
-  [6, 5, 6, 12, 10, 32, 44].forEach((w, i) => (ws.getColumn(i + 1).width = w));
+  [6, 5, 6, 12, 10, 32, 26, 30, 50].forEach((w, i) => (ws.getColumn(i + 1).width = w));
   const head = ws.getRow(1);
   head.font = { bold: true };
   head.eachCell((cell, col) => {
-    // 새 학년도 값 칸(노랑)과 지금 계정 칸(회색), 참고 칸(옅은 회색)을 색으로 나눈다
-    const color = col <= UPLOAD_NEW_COLS ? 'FFFFF2CC' : col < UPLOAD_HEADERS.length ? 'FFE7E6E6' : 'FFF2F2F2';
+    // 새 학년도 값 칸(노랑), 바꿀 때만 적는 칸(연두), 지금 계정 칸(회색), 참고 칸(옅은 회색)을 색으로 나눈다
+    const h = UPLOAD_HEADERS[col - 1];
+    const color = col <= UPLOAD_NEW_COLS ? 'FFFFF2CC' : UPLOAD_OPTIONAL.indexOf(h) >= 0 ? 'FFE2EFDA' : col < UPLOAD_HEADERS.length ? 'FFE7E6E6' : 'FFF2F2F2';
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: color } };
   });
   ws.views = [{ state: 'frozen', ySplit: 1 }];
@@ -356,8 +363,8 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       const auto = matchGroups(groups);
       const pick: { [k: string]: string } = {};
       Object.keys(auto).forEach((k) => {
-        // 회원을 바꿀 수 있는 그룹이 하나뿐이면 그것(메일 그룹·동적 그룹은 빼고)
-        const ok = auto[k].filter(groupEditable);
+        // 회원을 바꿀 수 있는 그룹(앱이 직접 또는 메일 그룹 명령 파일)이 하나뿐이면 그것. 여럿이면 직접 고르게(동적·동기화 그룹은 빼고)
+        const ok = auto[k].filter((g) => !groupProblem(g));
         if (ok.length === 1) pick[k] = ok[0].id;
         else if (!ok.length && auto[k].length === 1) pick[k] = auto[k][0].id;
       });
@@ -399,10 +406,23 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       createUnmatched,
       acceptByName,
       rosterIsNew,
-      excludeRows: file.moved
+      excludeRows: file.moved,
+      allGroups: src.groups,
+      skus: src.skus
     });
   }, [file, src, domain, groupPick, year, nameFormat, manual, createUnmatched, acceptByName, rosterIsNew, data.students]);
   const counts = plan ? planCounts(plan) : undefined;
+  const short = plan && src ? licenseShort(plan, src.skus, skuId || undefined) : [];
+  /** 앱이 바꾸는 그룹에서 빠지고 메일 그룹(명령 파일)으로 들어가는 학생 수 */
+  const mixedMove = plan
+    ? (() => {
+        const exAdd: { [k: string]: boolean } = {};
+        plan.groups.filter((g) => g.exchange).forEach((g) => g.add.forEach((m) => (exAdd[m.userId || m.upn] = true)));
+        const ids: { [k: string]: boolean } = {};
+        plan.groups.filter((g) => !g.exchange).forEach((g) => g.remove.forEach((m) => exAdd[m.userId] && (ids[m.userId] = true)));
+        return Object.keys(ids).length;
+      })()
+    : 0;
   const teamClasses = plan && src ? plan.groups.filter((g) => src.groups.some((x) => x.id === g.groupId && isTeamGroup(x))).map((g) => `${g.grade}-${g.cls}`) : [];
   const prevCols = file ? hasPrevColumns(file.list) : undefined;
   const sku = src && src.skus.find((s) => s.skuId === skuId);
@@ -425,7 +445,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
     if (!plan || !counts) return;
     const p = trial ? restrictPlan(plan, trialId) : plan;
     const c = planCounts(p);
-    if (!c.create && !c.rename && !c.groupAdd && !c.groupRemove) return setErr('바꿀 것이 없습니다.');
+    if (!c.create && !c.rename && !c.groupAdd && !c.groupRemove && !c.license) return setErr(c.exAdd || c.exRemove ? "앱이 바꿀 것은 없습니다. 메일 그룹은 '메일 그룹 명령 파일 받기'로 바꿔 주세요." : '바꿀 것이 없습니다.');
     const pwNeeded = needsPassword(p, resetPassword);
     if (pwNeeded && passwordProblem(password)) return setErr(`학교 대표 비밀번호: ${passwordProblem(password)}`);
     if (!force) {
@@ -437,12 +457,15 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
         c.rename ? `• 계정 주소 바꾸기 ${c.rename}명${c.byName ? ` (이 가운데 이름으로만 찾은 학생 ${c.byName}명)` : ''}` : '',
         c.create ? `• 새 계정 만들기 ${c.create}명${c.transfer ? ` (못 찾아 새로 만드는 2·3학년 ${c.transfer}명)` : ''} · 라이선스: ${sku ? skuLabel(sku) : '넣지 않음'}` : '',
         c.groupAdd || c.groupRemove ? `• 반 그룹 넣기 ${c.groupAdd}명 · 빼기 ${c.groupRemove}명` : '',
+        c.license ? `• 라이선스 바꾸기 ${c.license}명 (넣기 ${p.licenses.reduce((t, l) => t + l.add.length, 0)}개 · 빼기 ${p.licenses.reduce((t, l) => t + l.remove.length, 0)}개)` : '',
+        c.exAdd || c.exRemove ? `• 메일 그룹 넣기 ${c.exAdd}명 · 빼기 ${c.exRemove}명은 앱이 바꾸지 않습니다. 끝난 뒤 '메일 그룹 명령 파일'로 바꿔 주세요.` : '',
+        !trial && short.length ? `• ⚠ 라이선스가 모자랍니다: ${short.map((x) => `${x.name} ${x.need - x.free}개`).join(', ')} (졸업생 라이선스를 먼저 회수해 주세요)` : '',
         !trial && counts.unmatched + counts.conflict ? `• 못 찾음·확인 필요 ${counts.unmatched + counts.conflict}명은 건너뜁니다.` : '',
         !trial && unpicked ? `• 그룹을 정하지 않은 반 ${unpicked}개는 그룹 작업을 하지 않습니다.` : '',
         ym ? `• ⚠ 지금 계정 주소가 대부분 ${ym.seen}로 시작합니다. ${year}학년도가 맞는지 확인해 주세요(보통 ${ym.expected}).` : '',
         pwNeeded ? `\n⚠ 되돌릴 수 없음: ${pwTargets}의 비밀번호가 학교 대표 비밀번호가 됩니다. 주소는 학번으로 짐작할 수 있어, 학생이 처음 로그인해 바꾸기 전까지는 다른 학생이 들어갈 수 있습니다. 배부 직전(개학 전날·당일)에 하는 것을 권합니다.` : '',
         !trial && !trialDone && !historyTrial ? '\n⚠ 한 명 먼저 해 보지 않고 바로 합니다.' : '',
-        test ? '\n테스트 주소라 실제로는 바꾸지 않고 시험으로만 기록합니다.' : '\n주소·그룹·만든 계정은 되돌릴 수 있습니다(비밀번호는 제외).'
+        test ? '\n테스트 주소라 실제로는 바꾸지 않고 시험으로만 기록합니다.' : '\n주소·그룹·라이선스·만든 계정은 되돌릴 수 있습니다(비밀번호는 제외).'
       ].filter((x) => x);
       if (!(await confirm(lines.join('\n'), trial ? '한 명 바꾸기' : `${c.rename + c.create}명 바꾸기`))) return;
     }
@@ -524,6 +547,17 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
     } finally {
       setBusy(undefined);
     }
+  };
+
+  /** 메일 그룹(배포 목록) 명령 파일: 실행한 뒤면 그 결과의 실제 주소로 */
+  const downloadScript = (): void => {
+    const usePlan = run && runPlan && !run.trial ? runPlan : plan;
+    if (!usePlan) return;
+    const text = exchangeScript(usePlan, usePlan === runPlan ? run : undefined);
+    if (!text) return setErr('명령 파일로 바꿀 메일 그룹이 없습니다.');
+    // 한글이 깨지지 않게 UTF-8 BOM
+    saveBlob(new Blob(['\ufeff' + text], { type: 'text/plain;charset=utf-8' }), `학생 반 메일 그룹 바꾸기 ${usePlan.year}학년도.ps1`);
+    audit('admin', '학생 반 메일 그룹 명령 파일 받기', usePlan.groups.filter((g) => g.exchange).length);
   };
 
   const downloadTemplate = async (): Promise<void> => {
@@ -610,7 +644,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       </div>
     </div>
   );
-  const canAll = !!counts && !progress && !busy && (counts.create > 0 || counts.rename > 0 || counts.groupAdd > 0 || counts.groupRemove > 0) && trialOk && !(needPw && pwProblem);
+  const canAll = !!counts && !progress && !busy && (counts.create > 0 || counts.rename > 0 || counts.groupAdd > 0 || counts.groupRemove > 0 || counts.license > 0) && trialOk && !(needPw && pwProblem);
 
   return (
     <div>
@@ -815,6 +849,8 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
             {stat('❓', '못 찾음', counts.unmatched, true)}
             {stat('⚠', '확인 필요', counts.conflict, true)}
             {stat('👥', `반 그룹 넣기 (빼기 ${counts.groupRemove})`, counts.groupAdd)}
+            {counts.exAdd + counts.exRemove > 0 && stat('📜', `메일 그룹 넣기 (빼기 ${counts.exRemove}, 명령 파일)`, counts.exAdd)}
+            {counts.license > 0 && stat('🔑', '라이선스 바꾸기', counts.license)}
           </div>
           {counts.unmatched + counts.conflict > 0 && (
             <MessageBar messageBarType={MessageBarType.warning} isMultiline>
@@ -857,7 +893,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
                   const op = plan.groups.find((x) => x.grade === g && x.cls === c);
                   const issue = plan.groupIssues.find((x) => x.grade === g && x.cls === c);
                   const cands = matchGroups(src.groups)[k] || [];
-                  const opts = [{ key: '', text: cands.length > 1 ? '그룹을 골라 주세요' : '(그룹 작업 안 함)' }].concat((cands.length ? cands : src.groups).map((x) => ({ key: x.id, text: x.displayName })));
+                  const opts = [{ key: '', text: cands.length > 1 ? '그룹을 골라 주세요' : '(그룹 작업 안 함)' }].concat((cands.length ? cands : src.groups).map((x) => ({ key: x.id, text: groupText(x) })));
                   return (
                     <tr key={k}>
                       <td style={nowrap}>
@@ -872,12 +908,36 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
                           styles={{ root: { minWidth: 260 } }}
                         />
                         {cands.length > 1 && !groupPick[k] ? <div className={styles.badText}>같은 반 이름의 그룹이 {cands.length}개입니다. 하나를 골라 주세요.</div> : issue && <div className={styles.badText}>{issue.text}</div>}
+                        {op && op.exchange && <div className={styles.muted}>📜 메일 그룹이라 아래 &apos;메일 그룹 명령 파일&apos;로 바꿉니다.</div>}
                       </td>
                       <td>{op ? op.add.length : 0}</td>
                       <td>{op ? op.remove.length : 0}</td>
                     </tr>
                   );
                 })}
+                {plan.groups
+                  .filter((op) => classKeys.indexOf(classKey(op.grade, op.cls)) < 0 || groupPick[classKey(op.grade, op.cls)] !== op.groupId)
+                  .map((op) => (
+                    <tr key={op.groupId}>
+                      <td style={nowrap}>
+                        {groupPick[classKey(op.grade, op.cls)] === op.groupId && classKeys.indexOf(classKey(op.grade, op.cls)) < 0 ? (
+                          <>
+                            {op.grade}학년 {op.cls}반
+                            <div className={styles.muted}>새 명단에 없는 반</div>
+                          </>
+                        ) : (
+                          <>&apos;반 그룹&apos; 칸에 적은 그룹</>
+                        )}
+                      </td>
+                      <td>
+                        {op.groupName}
+                        {op.groupMail ? ` (${op.groupMail})` : ''}
+                        {op.exchange && <div className={styles.muted}>📜 메일 그룹이라 아래 &apos;메일 그룹 명령 파일&apos;로 바꿉니다.</div>}
+                      </td>
+                      <td>{op.add.length}</td>
+                      <td>{op.remove.length}</td>
+                    </tr>
+                  ))}
               </tbody>
             </table>
           </div>
@@ -886,6 +946,52 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
             <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginTop: 6 } }}>
               Teams 팀에 연결된 반 그룹이 {teamClasses.length}개 있습니다({teamClasses.join(', ')}). 그대로 쓰면 새 학생이 작년 그 반의 게시물·파일·과제를 보게 됩니다. 작년 팀은 보관하고, 새 학년도 팀(그룹)을 만들어 위 표에서 골라 주세요.
             </MessageBar>
+          )}
+
+          {mixedMove > 0 && (
+            <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginTop: 6 } }}>
+              앱이 바로 바꾸는 그룹에서 빠지고 메일 그룹으로 옮겨 가는 학생이 {mixedMove}명 있습니다. &apos;모두 바꾸기&apos;가 끝난 뒤 메일 그룹 명령 파일을 실행하기 전까지는 이 학생들이 어느 반 그룹에도 없습니다. 바꾼 뒤 바로 명령 파일을 실행해 주세요.
+            </MessageBar>
+          )}
+          {(counts.exAdd > 0 || counts.exRemove > 0) && (
+            <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginTop: 6 } }}>
+              <div>
+                메일 그룹(배포 목록) 넣기 {counts.exAdd}명 · 빼기 {counts.exRemove}명은 Microsoft가 웹 앱에서 바꾸지 못하게 막아 두어, 명령 파일로 바꿉니다.{' '}
+                {counts.create + counts.rename > 0
+                  ? "'모두 바꾸기'를 먼저 끝내고 30분쯤 지나서 이 파일을 Exchange 관리자 계정으로 실행해 주세요(주소가 바뀌어야 새 주소로 찾을 수 있음)."
+                  : '바꿀 계정 주소가 없으니 바로 이 파일을 Exchange 관리자 계정으로 실행하면 됩니다.'}{' '}
+                파일 맨 위에 실행 방법이 있고, -Undo를 붙이면 되돌립니다.
+              </div>
+              <DefaultButton styles={{ root: { marginTop: 6 } }} text="📜 메일 그룹 명령 파일 받기" onClick={() => downloadScript()} />
+            </MessageBar>
+          )}
+
+          {(plan.licenses.length > 0 || plan.columnIssues.length > 0 || short.length > 0) && (
+            <>
+              <h4>라이선스·&apos;반 그룹&apos; 칸</h4>
+              {plan.licenses.length > 0 && (
+                <p style={{ margin: '4px 0', wordBreak: 'keep-all' }}>
+                  라이선스 바꿀 재학생 {plan.licenses.length}명: 넣기 {plan.licenses.reduce((t, l) => t + l.add.length, 0)}개 · 빼기 {plan.licenses.reduce((t, l) => t + l.remove.length, 0)}개
+                  {plan.licenses.some((l) => l.add.length === 0 && l.remove.length > 0 && l.remove.length === (src.dir.find((d) => d.id === l.userId)?.assignedLicenses || []).length) && (
+                    <span className={styles.badText}> · 라이선스를 모두 빼는 학생이 있습니다(30일 뒤 메일·OneDrive 자료가 지워질 수 있음)</span>
+                  )}
+                </p>
+              )}
+              {short.map((x) => (
+                <MessageBar key={x.skuId} messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 4 } }}>
+                  {x.name}: 더 필요한 수 {x.need}개, 남은 수 {x.free}개라 모자랍니다. 모자란 학생은 라이선스를 넣지 못합니다(졸업생 라이선스를 먼저 회수해 주세요).
+                </MessageBar>
+              ))}
+              {plan.columnIssues.length > 0 && (
+                <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 4 } }}>
+                  {plan.columnIssues.map((x, i) => (
+                    <div key={i}>
+                      {x.id} {x.name}: {x.text}
+                    </div>
+                  ))}
+                </MessageBar>
+              )}
+            </>
           )}
 
           <h4>학생</h4>
