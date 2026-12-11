@@ -65,6 +65,7 @@ export async function secureCenterFolder(d: ICenterFolderDeps, loc: IStoreLocati
   try {
     const f = await centerFolder(d, loc);
     const it = await d.call<{ sharepointIds: { listId: string; listItemId: string; siteUrl: string } }>('GET', `/drives/${f.driveId}/items/${f.id}?$select=sharepointIds`);
+    if (!it || !it.sharepointIds || !it.sharepointIds.siteUrl) throw new Error('기록 폴더의 SharePoint 위치를 읽지 못했습니다.');
     const { siteUrl, listId, listItemId } = it.sharepointIds;
     const item = `web/lists(guid'${listId}')/items(${listItemId})`;
     const owner = await d.sp<{ Id: number }>(siteUrl, 'GET', 'web/associatedownergroup?$select=Id');

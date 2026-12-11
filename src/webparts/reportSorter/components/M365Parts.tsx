@@ -59,6 +59,7 @@ export function GroupMulti(p: { label: string; groups: ICGroup[]; value: string[
       multiSelect
       allowFreeform
       autoComplete="on"
+      openOnType
       disabled={p.disabled}
       placeholder={p.placeholder || '그룹 이름을 적어 찾기'}
       options={options}
@@ -126,6 +127,7 @@ export function UserPick(p: { label: string; users: ICUser[]; value?: string; on
       allowFreeform
       autoComplete="off"
       disabled={p.disabled}
+      openOnType
       placeholder="이름이나 메일을 적어 찾기"
       options={options}
       selectedKey={p.value || null}
@@ -211,6 +213,7 @@ export function TargetPicker(p: { data: ICenterData; list: ICUser[]; onChange: (
             <AppComboBox
               allowFreeform
               autoComplete="on"
+              openOnType
               placeholder="그룹 회원 모두 넣기: 그룹 찾기"
               options={groupOptions}
               selectedKey={gid || null}
