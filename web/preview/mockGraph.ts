@@ -155,7 +155,10 @@ const USERS = TEACHERS.map((n, i) => ({
   jobTitle: i === 1 ? '부장' : '교사',
   businessPhones: [`${200 + i}`],
   officeLocation: ['본관 1층 교무실', '본관 2층 연구실', '별관 정보실'][i % 3],
-  accountEnabled: true
+  accountEnabled: true,
+  usageLocation: 'KR',
+  assignedLicenses: [{ skuId: 'sku-f', disabledPlans: [] }],
+  licenseAssignmentStates: [{ skuId: 'sku-f', assignedByGroup: null, state: 'Active', disabledPlans: [] }]
 }));
 /** 계정 정보 바꾸기 기록 미리보기(1.76.0) */
 const ACCT_HISTORY = {
@@ -310,7 +313,7 @@ function studentAccountRoute(u: string): Response | undefined {
     const upn = SA_UPN[one[1]] || `26_${one[2]}@school.kr`;
     return json({ id: one[1], userPrincipalName: upn, mail: upn, displayName: '학생', proxyAddresses: SA_UPN[one[1]] ? [`SMTP:${upn}`, `smtp:26_${one[2]}@school.kr`] : [] });
   }
-  if (u.indexOf('/users?') === 0 && u.indexOf('usageLocation') > 0) {
+  if (u.indexOf('/users?') === 0 && u.indexOf('proxyAddresses') > 0) {
     const v: unknown[] = [];
     for (let g = 1; g <= 3; g++)
       for (let c = 1; c <= 3; c++)
@@ -324,6 +327,17 @@ function studentAccountRoute(u: string): Response | undefined {
     const v: unknown[] = [];
     for (let g = 1; g <= 3; g++) for (let c = 1; c <= 3; c++) v.push({ id: `cg${g}${c}`, displayName: `${g}학년 ${c}반`, securityEnabled: true, mailEnabled: false, groupTypes: [] });
     v.push({ id: 'cg11b', displayName: '1-1 학부모 안내', mailEnabled: true, securityEnabled: false, groupTypes: [] });
+    // 선생님 그룹(1.86.0 미리보기)
+    v.push({ id: 'tg1', displayName: '교직원', mail: 'staff@school.kr', securityEnabled: false, mailEnabled: true, groupTypes: ['Unified'], resourceProvisioningOptions: ['Team'] });
+    v.push({ id: 'tg2', displayName: '1학년부', securityEnabled: true, mailEnabled: false, groupTypes: [] });
+    v.push({ id: 'tg3', displayName: '정보부 담당', securityEnabled: true, mailEnabled: false, groupTypes: [] });
+    v.push({ id: 'tg4', displayName: '전체 교직원(자동)', securityEnabled: true, mailEnabled: false, groupTypes: ['DynamicMembership'], membershipRule: 'user.jobTitle -ne null' });
+    return json({ value: v });
+  }
+  const mo = /^\/users\/([^/]+)\/memberOf/.exec(u);
+  if (mo) {
+    const i = Number(mo[1].replace(/\D/g, '')) || 0;
+    const v = [{ id: 'tg1' }, { id: 'tg4' }].concat(i % 2 ? [{ id: 'tg2' }] : [{ id: 'tg3' }]);
     return json({ value: v });
   }
   const m = /^\/groups\/cg(\d)(\d)b?\/members/.exec(u);

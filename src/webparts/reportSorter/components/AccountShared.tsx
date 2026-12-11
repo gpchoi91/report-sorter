@@ -1,0 +1,137 @@
+import * as React from 'react';
+import { DefaultButton, IButtonStyles, Spinner, SpinnerSize } from '@fluentui/react';
+import styles from './ReportSorter.module.scss';
+
+/**
+ * 선생님 계정(M365)·학생 계정(M365) 화면이 함께 쓰는 모양(1.86.0).
+ * 순서: 설명(AcctIntro) → 양식 받기 줄(TemplateBar) → 1. 엑셀 올리기(StepTitle + DropZone) → 2. 미리 보기 → 3. 바꾸기 → 바꾼 기록
+ */
+
+/** 맨 위 설명: 한 줄 소개 + 순서 */
+export function AcctIntro(p: { what: React.ReactNode; steps: string[]; children?: React.ReactNode }): React.ReactElement {
+  const marks = ['①', '②', '③', '④', '⑤', '⑥'];
+  return (
+    <div className={styles.muted} style={{ marginTop: 0, marginBottom: 8, wordBreak: 'keep-all', lineHeight: 1.55 }}>
+      <div>{p.what}</div>
+      <div>
+        순서: {p.steps.map((s, i) => `${marks[i] || `${i + 1}.`} ${s}`).join(' → ')}
+      </div>
+      {p.children}
+    </div>
+  );
+}
+
+const SMALL: IButtonStyles = { root: { minWidth: 0, padding: '0 10px', height: 28 }, label: { whiteSpace: 'nowrap', fontWeight: 400 } };
+
+/** 📥 양식 받기: [빈 양식] [지금 값을 채운 양식] + 아래 한 줄 설명 */
+export function TemplateBar(p: {
+  onBlank: () => void;
+  onFilled: () => void;
+  /** 지금 값을 채운 양식 단추 글자(기본 '지금 값을 채운 양식') */
+  filledText?: string;
+  busy?: 'blank' | 'filled';
+  disabled?: boolean;
+  filledDisabled?: boolean;
+  /** 단추 줄 끝에 붙는 것(예: 학년도 고르기) */
+  extra?: React.ReactNode;
+  note?: React.ReactNode;
+}): React.ReactElement {
+  return (
+    <div style={{ marginBottom: 8 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+        <span className={styles.muted} style={{ whiteSpace: 'nowrap' }}>
+          📥 양식 받기:
+        </span>
+        <DefaultButton text="빈 양식" disabled={!!p.busy || p.disabled} onClick={p.onBlank} styles={SMALL} />
+        <DefaultButton text={p.filledText || '지금 값을 채운 양식'} disabled={!!p.busy || p.disabled || p.filledDisabled} onClick={p.onFilled} styles={SMALL} />
+        {p.extra}
+        {p.busy && <Spinner size={SpinnerSize.xSmall} label="만드는 중…" labelPosition="right" />}
+      </div>
+      {p.note && (
+        <div className={styles.muted} style={{ marginTop: 4, wordBreak: 'keep-all' }}>
+          {p.note}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 단계 제목(1. 엑셀 올리기 / 2. 미리 보기 확인 / 바꾼 기록) */
+export function StepTitle(p: { n?: number; children: React.ReactNode; right?: React.ReactNode }): React.ReactElement {
+  return (
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginTop: 16, marginBottom: 6 }}>
+      <h3 style={{ margin: 0, fontSize: 15, wordBreak: 'keep-all' }}>
+        {p.n ? `${p.n}. ` : ''}
+        {p.children}
+      </h3>
+      {p.right}
+    </div>
+  );
+}
+
+/** 엑셀 끌어 놓기 칸(누르면 파일 고르기) */
+export function DropZone(p: { icon: string; title: string; hint: string; label: string; disabled?: boolean; onFile: (f: File) => void }): React.ReactElement {
+  const [over, setOver] = React.useState(false);
+  const ref = React.useRef<HTMLInputElement>(null);
+  const pick = (): void => {
+    if (!p.disabled) ref.current?.click();
+  };
+  return (
+    <>
+      <div
+        className={`${styles.drop} ${over ? styles.active : ''}`}
+        role="button"
+        tabIndex={0}
+        aria-label={p.label}
+        aria-disabled={p.disabled || undefined}
+        onClick={pick}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            pick();
+          }
+        }}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setOver(true);
+        }}
+        onDragLeave={() => setOver(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setOver(false);
+          const f = e.dataTransfer.files && e.dataTransfer.files[0];
+          if (f && !p.disabled) p.onFile(f);
+        }}
+      >
+        <div className={styles.dropIcon}>{over ? '📥' : p.icon}</div>
+        <div>
+          <b>{p.title}</b>
+        </div>
+        <div className={styles.muted}>{p.hint}</div>
+      </div>
+      <input
+        ref={ref}
+        type="file"
+        accept=".xlsx,.xlsm"
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const f = e.target.files && e.target.files[0];
+          e.target.value = '';
+          if (f) p.onFile(f);
+        }}
+      />
+    </>
+  );
+}
+
+/** ▶ 접는 안내 */
+export function More(p: { title: string; children: React.ReactNode }): React.ReactElement {
+  return (
+    <details style={{ marginBottom: 6 }}>
+      <summary style={{ cursor: 'pointer', wordBreak: 'keep-all' }}>{p.title}</summary>
+      <div className={styles.muted} style={{ margin: '4px 0 0 16px', wordBreak: 'keep-all', lineHeight: 1.55 }}>
+        {p.children}
+      </div>
+    </details>
+  );
+}
