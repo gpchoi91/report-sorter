@@ -62,6 +62,12 @@ export interface IChatAttachment {
   name: string;
 }
 
+/** 저절로 붙인 엑셀 세션이 만료·끊겼다는 응답인가(일반 404·5xx는 아님: 세션을 버리면 원래 문제로 돌아가고 POST가 두 번 갈 수 있음) */
+export function isSessionGone(status: number, code: string, msg: string): boolean {
+  if (status !== 400 && status !== 404 && status !== 410) return false;
+  return /session/i.test(code) || (/session/i.test(msg) && !/itemNotFound/i.test(code));
+}
+
 export class GraphError extends Error {
   public status: number;
   public code?: string;
@@ -206,7 +212,10 @@ export class Graph {
     const isPost = method.toUpperCase() === 'POST';
     const idempotent = !isPost && url.indexOf('conflictBehavior=rename') < 0;
     // 서버가 처리했을 수도 있는 응답(502·504)은 다시 보내도 안전한 요청만 다시
-    const retryable = (st: number): boolean => (idempotent ? RETRY_STATUS.indexOf(st) >= 0 : st === 423 || st === 429 || st === 503);
+    // 엑셀 세션 열기·닫기는 다시 보내지 않는다(못 열면 세션 없이 하면 되고, 잠김 안내가 두 배로 늦어지지 않게)
+    const sessionOp = /\/workbook\/(createSession|closeSession)$/.test(url.split('?')[0]);
+    const retryable = (st: number): boolean =>
+      !sessionOp && (idempotent ? RETRY_STATUS.indexOf(st) >= 0 : st === 423 || st === 429 || st === 503);
     let refreshed = false;
     for (let attempt = 0; ; attempt++) {
       // 토큰은 매번 새로 받는다(오래 기다리는 사이 만료될 수 있음)
@@ -236,15 +245,17 @@ export class Graph {
       if (!res.ok) {
         let msg = `${res.status} ${res.statusText}`;
         let code: string | undefined;
+        let innerCode = '';
         try {
           const j = await res.json();
           code = j?.error?.code;
+          if (j?.error?.innerError?.code) innerCode = j.error.innerError.code;
           msg = j?.error?.message || msg;
         } catch {
           /* 본문 없음 */
         }
         // 저절로 붙인 엑셀 세션이 만료·끊겼으면 세션 없이 한 번 다시(1.90.2)
-        if (autoSid && ws && !sessionDropped && (res.status === 404 || /session/i.test(`${code || ''} ${msg}`))) {
+        if (autoSid && ws && !sessionDropped && isSessionGone(res.status, `${code || ''} ${innerCode}`, msg)) {
           sessionDropped = true;
           if (ws.id === autoSid) ws.id = undefined;
           continue;
@@ -430,7 +441,8 @@ export class Graph {
       s.n--;
       if (s.n === 0 && this.wbSessions[itemId] === s) {
         delete this.wbSessions[itemId];
-        if (id) await this.call('POST', `/drives/${driveId}/items/${itemId}/workbook/closeSession`, {}, { 'workbook-session-id': id }).catch(() => undefined);
+        // 닫기는 기다리지 않는다(끝난 일의 단추가 늦게 풀리지 않게). 못 닫아도 몇 분 뒤 저절로 닫힌다
+        if (id) this.call('POST', `/drives/${driveId}/items/${itemId}/workbook/closeSession`, {}, { 'workbook-session-id': id }).catch(() => undefined);
       }
     }
   }
@@ -875,19 +887,19 @@ export function isStudentAccount(upn?: string): boolean {
   return /^\d/.test((upn || '').trim());
 }
 
-/** 목록 조회를 @odata.nextLink 끝까지 따라가 모두 모은다({ value } 모양 그대로) */
 /** 엑셀 세션 안에서 fn(가짜 Graph처럼 세션을 모르면 그냥 fn) */
 export function inWorkbookSession<T>(graph: unknown, driveId: string, itemId: string, fn: () => Promise<T>): Promise<T> {
   const g = graph as Partial<Pick<Graph, 'withWorkbookSession'>>;
   return typeof g.withWorkbookSession === 'function' ? g.withWorkbookSession(driveId, itemId, fn) : fn();
 }
 
-/** 쓴 줄이 덜 보일 때 다시 읽기 전 기다리는 시간(ms). 시험에서 줄인다 */
 /** 단위 시험(jest) 중인지: 기다리는 시간을 줄인다 */
 export const IN_UNIT_TEST = typeof process !== 'undefined' && !!process.env && !!process.env.JEST_WORKER_ID;
+/** 쓴 줄이 덜 보일 때 다시 읽기 전 기다리는 시간(ms). 시험에서 줄인다 */
 export const readback = { waitMs: IN_UNIT_TEST ? 1 : 800 };
 export const readbackSleep = (i: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, readback.waitMs * (i + 1)));
 
+/** 목록 조회를 @odata.nextLink 끝까지 따라가 모두 모은다({ value } 모양 그대로) */
 export async function getAllPages<V>(
   graph: Pick<Graph, 'call'>,
   path: string,

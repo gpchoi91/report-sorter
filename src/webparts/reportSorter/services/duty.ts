@@ -1001,13 +1001,17 @@ export class DutyFile {
       return undefined;
     }
     this.ids = { driveId: f.driveId, itemId: f.id };
-    const [roster, teachers, requests, ...kinds] = await Promise.all([
-      this.used(ROSTER_SHEET),
-      this.used(TEACHER_SHEET).catch(() => undefined),
-      this.used(REQUEST_SHEET).catch(() => undefined),
+    // 한 엑셀 세션 안에서는 차례로 보내야 해서(동시에 보내면 서로 막힘, 1.90.2) 차례로 읽는다
+    const jobs: (() => Promise<IUsed | undefined>)[] = [
+      () => this.used(ROSTER_SHEET),
+      () => this.used(TEACHER_SHEET).catch(() => undefined),
+      () => this.used(REQUEST_SHEET).catch(() => undefined),
       // 지도별 선생님 시트는 1.40의 합친 파일에만 있다
-      ...(this.file === DUTY_FILE ? DUTY_KINDS.map((k) => this.used(kindSheet(k)).catch(() => undefined)) : [])
-    ]);
+      ...(this.file === DUTY_FILE ? DUTY_KINDS.map((k) => () => this.used(kindSheet(k)).catch(() => undefined)) : [])
+    ];
+    const got: (IUsed | undefined)[] = [];
+    for (const j of jobs) got.push(await j());
+    const [roster, teachers, requests, ...kinds] = got as [IUsed, ...(IUsed | undefined)[]];
     const kindTeachers: { [kind: string]: IDutyTeacher[] | undefined } = {};
     DUTY_KINDS.forEach((k, i) => {
       const u = kinds[i];
@@ -1106,7 +1110,7 @@ export class DutyFile {
         const there = await this.graph.call<{ values: Cell[][] }>('GET', `${this.ws(ROSTER_SHEET)}/range(address='${addr}')?$select=values`);
         const busy = (there.values || []).some((r) => r.some((v) => str(v) !== ''));
         if (!busy) break;
-        if (attempt >= 3) throw new Error('당번표 맨 아래에 줄을 더할 자리를 찾지 못했습니다. 잠시 뒤 다시 해 주세요.');
+        if (attempt >= 3) throw new Error('당번표에 새 날짜 줄을 적지 못했습니다. 다른 분이 같은 표를 고치고 있을 수 있습니다. 잠시 뒤 다시 해 주세요.');
         start += rows.length;
       }
       await this.writeCells(ROSTER_SHEET, start, L.firstCol, rows, fmt);
@@ -1264,6 +1268,11 @@ export class DutyFile {
         const again = await this.nextRequestRow().catch(() => undefined);
         const found = again && again.requests.find((x) => x.id === r.id);
         if (again && found) {
+          if (again.requests.some((x) => sameDuty(x) && x.row < found.row)) {
+            await this.writeRequest(found.row, { ...r, status: '취소', answer: '같은 당번에 먼저 보낸 요청이 있어 취소됨' }).catch(() => undefined);
+            this.book!.requests = again.requests;
+            throw dupError();
+          }
           this.book!.requests = again.requests;
           return found;
         }
@@ -1328,7 +1337,7 @@ export class DutyFile {
       back = await this.readRequest(r.row);
     }
     if (!done(back)) {
-      if (stale(back)) throw new Error('엑셀에 저장됐는지 확인하지 못했습니다. 새로 고쳐 이 요청이 바뀌었는지 확인해 주세요.');
+      if (stale(back)) throw new Error('처리 결과가 엑셀에 저장됐는지 확인하지 못했습니다. 새로 고쳐 이 요청의 상태를 본 뒤, 그대로라면 다시 눌러 주세요.');
       throw new Error('그사이 다른 분이 이 요청을 처리했습니다. 새로 고쳐 확인해 주세요.');
     }
     this.book!.requests = this.book!.requests.map((x) => (x.row === r.row ? next : x));
@@ -1497,7 +1506,13 @@ export class DutyFile {
       await this.releaseClaim(r, token, cur, true);
       throw e;
     }
-    if (!back || back.id !== r.id || back.status !== '처리 중' || claimToken(back.answer) !== token)
+    const mineNow = !!back && back.id === r.id && back.status === '처리 중' && claimToken(back.answer) === token;
+    if (!mineNow && (!back || (back.id === r.id && back.status === cur.status && back.by === cur.by && claimToken(back.answer) === claimToken(cur.answer)))) {
+      // 끝내 옛 내용으로만 보임: 다른 분 탓이 아니다. 걸어 둔 표를 풀고 다시 하게
+      await this.releaseClaim(r, token, cur, true).catch(() => undefined);
+      throw new Error('엑셀에 저장됐는지 바로 확인하지 못했습니다. 잠시 뒤 새로 고쳐 다시 해 주세요.');
+    }
+    if (!mineNow)
       throw new Error(back && back.id === r.id ? this.whoMsg(back) : '그사이 엑셀의 변경 요청 줄이 바뀌었습니다. 새로 고친 뒤 다시 해 주세요.');
     return { token, cur };
   }
@@ -1742,7 +1757,10 @@ export class DutyFile {
         check = parseRoster(u.values, u.address);
         lost = lostIn(check.days);
       }
-      if (lost.length) fail = `그사이 다른 분이 당번표의 ${lost.map(label).join(', ')} 칸을 바꿨습니다. 새로 고쳐 확인해 주세요.`;
+      if (lost.length)
+        fail = staleOnly(check.days, lost)
+          ? `당번표의 ${lost.map(label).join(', ')} 칸이 저장됐는지 확인하지 못했습니다. 잠시 뒤 다시 해 주세요.`
+          : `그사이 다른 분이 당번표의 ${lost.map(label).join(', ')} 칸을 바꿨습니다. 새로 고쳐 확인해 주세요.`;
     } catch (e) {
       if ((e as ITakenError).taken) throw e;
       fail = `당번표를 다시 확인하지 못했습니다. (${friendlyError(e)})`;

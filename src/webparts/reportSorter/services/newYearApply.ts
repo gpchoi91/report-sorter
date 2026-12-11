@@ -676,8 +676,8 @@ export async function applyPlan(
       };
       let n = await count();
       // 바로 받으면 옛 내용이 올 수 있어, 다르면 잠깐 기다렸다 한 번 더 받아 본다(1.90.2)
-      if (n.t !== plan.schedule.expect.teachers || n.c !== plan.schedule.expect.classes) {
-        await new Promise((resolve) => setTimeout(resolve, verifyWait.ms));
+      for (let i = 0; i < 2 && (n.t !== plan.schedule.expect.teachers || n.c !== plan.schedule.expect.classes); i++) {
+        await new Promise((resolve) => setTimeout(resolve, verifyWait.ms * (i + 1)));
         n = await count();
       }
       const t = n.t;
@@ -702,17 +702,17 @@ export async function applyPlan(
           parts.push({ homeroom: '담임 명단', student: '학생 명단', course: '수업(이동반 편성)', enroll: '수업(학생편성현황)' }[sp.kind]);
         }
         warnings.push(...book.warnings);
-        step('바꾼 명단을 다시 읽어 확인하는 중…');
+        step('바꾼 명단이 맞게 들어갔는지 확인하는 중…');
         let vw: string[] = [];
         let bad = await verifyRoster(book, cfg, rplan, vw);
-        if (bad) {
-          // 다르게 보이면 바로 되돌리지 않고, 잠깐 뒤 한 번 더 읽어 그래도 다를 때만 되돌린다
-          step('엑셀 반영을 기다렸다가 한 번 더 확인하는 중…');
-          await new Promise((resolve) => setTimeout(resolve, verifyWait.ms));
+        // 다르게 보이면 바로 되돌리지 않고, 잠깐씩 기다렸다 두 번 더 읽어 그래도 다를 때만 되돌린다
+        for (let i = 0; bad && i < 2; i++) {
+          step('저장이 반영되기를 잠시 기다리는 중… (잠시만 기다려 주세요)');
+          await new Promise((resolve) => setTimeout(resolve, verifyWait.ms * (i + 1)));
           vw = [];
           bad = await verifyRoster(book, cfg, rplan, vw);
         }
-        if (bad) throw new Error(`바꾼 뒤 다시 읽어 보니 ${bad}`);
+        if (bad) throw new Error(`명단을 바꾼 뒤 확인해 보니 ${bad}`);
         warnings.push(...vw);
       });
       done.push('명단 엑셀을 다시 읽어 쓴 내용과 담임·학생·수업 수가 미리 본 것과 같음을 확인했습니다.');

@@ -206,6 +206,24 @@ describe('Graph.call 다시 시도', () => {
     expect(seen).toEqual(['S1', undefined, undefined]);
   });
 
+  it('엑셀 세션 안의 일반 404(없는 표 등)는 세션을 버리지 않는다', async () => {
+    const seen: (string | undefined)[] = [];
+    global.fetch = jest.fn(async (u: unknown, init: RequestInit) => {
+      const url = String(u);
+      const sid = (init.headers as Record<string, string>)['workbook-session-id'];
+      if (/createSession$/.test(url)) return res({ status: 201, body: { id: 'S1' } });
+      if (/closeSession$/.test(url)) return res({ status: 204, body: {} });
+      seen.push(sid);
+      return /tables/.test(url) ? res({ status: 404, body: { error: { code: 'ItemNotFound', message: 'not found' } } }) : res({ status: 200, body: { v: 1 } });
+    }) as unknown as typeof fetch;
+    const g = new Graph({ getToken: async () => 't' });
+    await g.withWorkbookSession('d', 'F1', async () => {
+      await expect(g.call('GET', '/drives/d/items/F1/workbook/tables/T1/columns')).rejects.toMatchObject({ status: 404 });
+      await g.call('GET', '/drives/d/items/F1/workbook/worksheets/a/usedRange');
+    });
+    expect(seen).toEqual(['S1', 'S1']);
+  });
+
   it('401이면 토큰을 새로 받아 한 번 다시 보낸다', async () => {
     const tokens: (boolean | undefined)[] = [];
     const g = new Graph({ getToken: async (_r, force) => { tokens.push(force); return force ? 'new' : 'old'; } });
