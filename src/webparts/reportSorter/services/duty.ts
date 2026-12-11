@@ -1260,6 +1260,13 @@ export class DutyFile {
       if (back && back.id && back.id !== r.id) continue; // 다른 분이 같은 줄에 썼다 → 다음 빈 줄에 다시
       if (!back || back.id !== r.id) {
         // 끝내 확인하지 못함: 대개 써져 있으므로 다른 줄에 또 쓰지 않는다(같은 요청이 여러 줄 생기는 것 막기)
+        // 한 번 더 전체를 읽어 내 요청이 다른 줄에 보이면 그 줄로
+        const again = await this.nextRequestRow().catch(() => undefined);
+        const found = again && again.requests.find((x) => x.id === r.id);
+        if (again && found) {
+          this.book!.requests = again.requests;
+          return found;
+        }
         const out = { ...r, row };
         this.book!.requests = this.book!.requests.filter((x) => x.id !== r.id).concat([out]);
         return out;

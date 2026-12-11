@@ -413,6 +413,8 @@ export class TestGuard {
         const asFolder = decode(seg[3]).indexOf(':') >= 0 || seg[4] === 'children';
         const marked = await this.itemMarked(driveId, itemId, asFolder);
         if (marked === true) return pass;
+        // 엑셀 세션 열기·닫기는 내용을 바꾸지 않는다: 운영 파일이면 세션 없이 하도록 조용히 빈 답(뒤 쓰기는 그대로 막힘)
+        if (m === 'POST' && /\/workbook\/(createSession|closeSession)$/.test(path)) return { kind: 'fake', value: {} };
         if (marked === 'unknown') return this.block(colon ? colon[1] : '공유 문서의 파일', true);
       }
       return this.block(colon ? colon[1] : '공유 문서의 파일');

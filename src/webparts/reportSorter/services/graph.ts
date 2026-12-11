@@ -186,11 +186,20 @@ export class Graph {
       ...(headers || {})
     };
     // 그 엑셀 파일에 세션이 열려 있으면 같은 세션으로(방금 쓴 내용이 바로 보이게, 1.90.2)
+    let ws: { id?: string } | undefined;
     if (!extraHeaders['workbook-session-id']) {
       const wm = /\/items\/([^/?]+)\/workbook\//.exec(url);
-      const ws = wm ? this.wbSessions[decodeURIComponent(wm[1])] : undefined;
-      if (ws && ws.id) extraHeaders['workbook-session-id'] = ws.id;
+      if (wm) {
+        let key = wm[1];
+        try {
+          key = decodeURIComponent(key);
+        } catch {
+          /* 그대로 */
+        }
+        ws = this.wbSessions[key];
+      }
     }
+    let sessionDropped = false;
     const payload = body === undefined ? undefined : isBinary(body) ? toBlob(body) : JSON.stringify(body);
     // 네트워크가 끊겼을 때 다시 보내도 안전한 요청.
     // POST(채팅·일정 만들기)와 '이름 바꿔 저장' 업로드는 두 번 처리되면 중복이 생겨 다시 보내지 않는다
@@ -202,9 +211,12 @@ export class Graph {
     for (let attempt = 0; ; attempt++) {
       // 토큰은 매번 새로 받는다(오래 기다리는 사이 만료될 수 있음)
       const token = await this.token(scopes, refreshed && attempt > 0);
+      // 세션 머리글은 보낼 때마다 다시 본다(세션이 끊겨 세션 없이 바꿨을 수 있음)
+      const autoSid = ws && ws.id ? ws.id : undefined;
+      const sessHeader: Record<string, string> = autoSid ? { 'workbook-session-id': autoSid } : {};
       let res: Response;
       try {
-        res = await fetch(url, { method, headers: { Authorization: `Bearer ${token}`, ...extraHeaders }, body: payload });
+        res = await fetch(url, { method, headers: { Authorization: `Bearer ${token}`, ...extraHeaders, ...sessHeader }, body: payload });
       } catch {
         if (idempotent && attempt < MAX_RETRY) {
           await sleep(retryDelay(attempt));
@@ -230,6 +242,12 @@ export class Graph {
           msg = j?.error?.message || msg;
         } catch {
           /* 본문 없음 */
+        }
+        // 저절로 붙인 엑셀 세션이 만료·끊겼으면 세션 없이 한 번 다시(1.90.2)
+        if (autoSid && ws && !sessionDropped && (res.status === 404 || /session/i.test(`${code || ''} ${msg}`))) {
+          sessionDropped = true;
+          if (ws.id === autoSid) ws.id = undefined;
+          continue;
         }
         throw new GraphError(res.status, msg, code);
       }
@@ -393,16 +411,19 @@ export class Graph {
   public async withWorkbookSession<T>(driveId: string, itemId: string, fn: () => Promise<T>): Promise<T> {
     let s = this.wbSessions[itemId];
     if (!s) {
-      const ready = this.call<{ id?: string }>('POST', `/drives/${driveId}/items/${itemId}/workbook/createSession`, { persistChanges: true }).then(
-        (r) => (r && r.id) || undefined,
+      const ns: { id?: string; n: number; ready: Promise<string | undefined> } = { n: 0, ready: Promise.resolve(undefined) };
+      ns.ready = this.call<{ id?: string }>('POST', `/drives/${driveId}/items/${itemId}/workbook/createSession`, { persistChanges: true }).then(
+        (r) => {
+          ns.id = (r && r.id) || undefined;
+          return ns.id;
+        },
         () => undefined
       );
-      s = { n: 0, ready };
+      s = ns;
       this.wbSessions[itemId] = s;
     }
     s.n++;
     const id = await s.ready;
-    s.id = id;
     try {
       return await fn();
     } finally {
