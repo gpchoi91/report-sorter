@@ -30,6 +30,8 @@ export interface IDirStudent {
   onPremisesSyncEnabled?: boolean;
   /** 지금 계정에 있는 라이선스(구독 id) */
   assignedLicenses?: { skuId: string }[];
+  /** 라이선스를 어떻게 받았는지(assignedByGroup이 있으면 그룹으로 받은 것: 개인에게서 뺄 수 없음) */
+  licenseAssignmentStates?: { skuId: string; assignedByGroup?: string | null }[];
   createdDateTime?: string;
 }
 
@@ -60,16 +62,37 @@ export function classOfGroupName(name: string): { grade: number; cls: number } |
   return { grade, cls };
 }
 
-/** Graph로 회원을 바꿀 수 없는 그룹이면 그 이유: 배포 목록·메일 사용 보안 그룹(Exchange에서만), 동적 그룹(규칙), 온프레미스 동기화 그룹 */
+/**
+ * 그룹에서 학년·반을 읽는다: 이름('1학년 1반', '1-1') 또는 메일 주소 앞 세 자리(학년 1자리 + 반 2자리: 110@ = 1학년 10반, 101@ = 1학년 1반)
+ */
+export function classOfGroup(g: Pick<ISaGroup, 'displayName' | 'mail'>): { grade: number; cls: number } | undefined {
+  const byName = classOfGroupName(g.displayName);
+  if (byName) return byName;
+  const m = /^([1-3])(\d{2})@/.exec(String(g.mail || '').trim().toLowerCase());
+  if (!m) return undefined;
+  const cls = Number(m[2]);
+  return cls >= 1 && cls <= 20 ? { grade: Number(m[1]), cls } : undefined;
+}
+
+/** 회원을 아예 바꾸지 않는 그룹이면 그 이유: 동적 그룹(규칙), 온프레미스 동기화 그룹 */
 export function groupProblem(g: ISaGroup): string | undefined {
   const types = g.groupTypes || [];
   if (types.indexOf('DynamicMembership') >= 0 || g.membershipRule) return `'${g.displayName}'은 동적 그룹(규칙으로 회원이 정해짐)이라 앱에서 회원을 바꾸지 않습니다.`;
   if (g.onPremisesSyncEnabled) return `'${g.displayName}'은 학교 서버(온프레미스)에서 동기화되는 그룹이라 앱에서 바꿀 수 없습니다.`;
-  if (types.indexOf('Unified') >= 0) return undefined;
-  if (g.securityEnabled && !g.mailEnabled) return undefined;
-  return `'${g.displayName}'은 메일 그룹(배포 목록)이라 앱에서 회원을 바꿀 수 없습니다. Exchange 관리 센터에서 바꿔 주세요.`;
+  if (groupViaExchange(g) && !g.mail) return `'${g.displayName}'은 메일 그룹인데 메일 주소가 없어 바꾸지 않습니다.`;
+  return undefined;
 }
-export const groupEditable = (g: ISaGroup): boolean => !groupProblem(g);
+/**
+ * 메일 그룹(배포 목록)·메일 사용 보안 그룹: Microsoft가 Graph(웹 앱)로 회원을 바꾸지 못하게 막아 두어,
+ * 앱은 Exchange PowerShell 명령 파일을 만들고 관리자가 실행한다
+ */
+export function groupViaExchange(g: ISaGroup): boolean {
+  const types = g.groupTypes || [];
+  if (types.indexOf('Unified') >= 0) return false;
+  return !!g.mailEnabled;
+}
+/** 앱이 Graph로 바로 회원을 바꿀 수 있는 그룹(Microsoft 365 그룹·보안 그룹) */
+export const groupEditable = (g: ISaGroup): boolean => !groupProblem(g) && !groupViaExchange(g);
 
 export const classKey = (g: number, c: number): string => `${g}-${c}`;
 
@@ -77,7 +100,7 @@ export const classKey = (g: number, c: number): string => `${g}-${c}`;
 export function matchGroups(groups: ISaGroup[]): { [k: string]: ISaGroup[] } {
   const out: { [k: string]: ISaGroup[] } = {};
   groups.forEach((g) => {
-    const c = classOfGroupName(g.displayName);
+    const c = classOfGroup(g);
     if (!c) return;
     const k = classKey(c.grade, c.cls);
     (out[k] = out[k] || []).push(g);
@@ -162,6 +185,46 @@ export const prevMailOf = (s: INyStudent): string => {
   const v = lower(rawOf(s, PREV_MAIL));
   return v.indexOf('@') > 0 ? v : '';
 };
+const GROUP_COL = ['반그룹', '그룹', '반그룹메일', '그룹메일', '메일그룹'].map(normKey);
+const LIC_COL = ['라이선스', '라이센스', 'license', '라이선스이름'].map(normKey);
+/** 올린 명단의 '반 그룹' 칸(비면 '') */
+export const groupColOf = (s: INyStudent): string => rawOf(s, GROUP_COL);
+/** 올린 명단의 '라이선스' 칸(비면 '') */
+export const licColOf = (s: INyStudent): string => rawOf(s, LIC_COL);
+/** 라이선스 칸의 '없음'(모두 회수) */
+export const LIC_NONE = /^(없음|회수|빼기|없앰|-|—|x|none)$/i;
+
+/** '반 그룹' 칸 값 → 그룹(메일 주소, 주소 앞부분 '110', 그룹 이름 순으로 찾음). 못 찾으면 undefined */
+export function findGroupByText(groups: ISaGroup[], text: string): ISaGroup | undefined {
+  const v = String(text || '').trim().toLowerCase();
+  if (!v) return undefined;
+  const byMail = groups.filter((g) => lower(g.mail) === v);
+  if (byMail.length === 1) return byMail[0];
+  const byLocal = groups.filter((g) => !!g.mail && lower(g.mail).split('@')[0] === v.split('@')[0] && v.indexOf('@') < 0);
+  if (byLocal.length === 1) return byLocal[0];
+  const byName = groups.filter((g) => normKey(g.displayName) === normKey(v));
+  return byName.length === 1 ? byName[0] : undefined;
+}
+
+/** '라이선스' 칸 값 → 구독 id 목록. '없음'이면 [], 모르는 이름이 있으면 unknown에 */
+export function parseLicenses(text: string, skus: Pick<ISaSku, 'skuId' | 'skuPartNumber'>[]): { ids: string[]; unknown: string[] } {
+  const v = String(text || '').trim();
+  if (LIC_NONE.test(v)) return { ids: [], unknown: [] };
+  const ids: string[] = [];
+  const unknown: string[] = [];
+  v.split(/[,;\n/]+/)
+    .map((x) => x.trim().replace(/\s*·\s*남은\s*\d+개$/, ''))
+    .filter((x) => x)
+    .forEach((x) => {
+      const k = normKey(x);
+      const hit = skus.filter((u) => normKey(skuName(u)) === k || normKey(u.skuPartNumber) === k || lower(u.skuId) === lower(x));
+      if (hit.length === 1) {
+        if (ids.indexOf(hit[0].skuId) < 0) ids.push(hit[0].skuId);
+      } else unknown.push(x);
+    });
+  return { ids, unknown };
+}
+
 export const hasPrevColumns = (list: INyStudent[]): { id: boolean; mail: boolean } => ({
   id: list.some((s) => !!rawOf(s, PREV_ID)),
   mail: list.some((s) => !!rawOf(s, PREV_MAIL))
@@ -198,6 +261,22 @@ export interface ISaStudent {
   candidates?: IDirStudent[];
   /** 학교 서버에서 동기화되는 계정 */
   synced?: boolean;
+  /** '반 그룹' 칸으로 정한 그룹(반 그룹 대신) */
+  groupOverride?: string;
+  /** '라이선스' 칸이 있을 때 원하는 라이선스(구독 id). undefined = 바꾸지 않음(새 계정은 화면에서 고른 것) */
+  licWant?: string[];
+}
+
+/** 라이선스 바꾸기(재학생: 원하는 것만 남김. 새 계정은 만들 때 넣음) */
+export interface ISaLicOp {
+  id: string;
+  name: string;
+  userId: string;
+  upn: string;
+  add: string[];
+  remove: string[];
+  /** 사용 위치(국가)가 비어 있어 먼저 넣어야 함 */
+  noLocation?: boolean;
 }
 
 export interface ISaGroupOp {
@@ -208,6 +287,9 @@ export interface ISaGroupOp {
   /** 넣을 학생: 계정 id(있으면) 또는 만들 계정 주소 */
   add: { userId?: string; upn: string; name: string }[];
   remove: { userId: string; upn: string; name: string }[];
+  /** 메일 그룹(배포 목록 등): 앱이 바꾸지 않고 Exchange 명령 파일로 */
+  exchange?: boolean;
+  groupMail?: string;
 }
 
 export interface ISaGraduate {
@@ -227,6 +309,10 @@ export interface ISaPlan {
   leaving: ISaGraduate[];
   /** 새 명단에 있는 학년(그 학년 그룹만 건드림) */
   grades: number[];
+  /** 라이선스 바꾸기(재학생) */
+  licenses: ISaLicOp[];
+  /** '라이선스'·'반 그룹' 칸을 알아보지 못한 학생(그 학생은 그 일만 하지 않음) */
+  columnIssues: { id: string; name: string; text: string }[];
 }
 
 export interface ISaPlanInput {
@@ -253,6 +339,10 @@ export interface ISaPlanInput {
   excludeRows?: number[];
   /** 이름으로만 찾은 2·3학년도 바꾸기(기본: 바꾸지 않고 '못 찾음'에 후보로 남김) */
   acceptByName?: boolean;
+  /** '반 그룹' 칸 값을 찾을 그룹들(읽은 반 그룹 전부) */
+  allGroups?: ISaGroup[];
+  /** '라이선스' 칸 이름을 찾을 구독 목록 */
+  skus?: Pick<ISaSku, 'skuId' | 'skuPartNumber'>[];
 }
 
 /** 학생 계정 모양: 학번(3~5자리) 또는 '학년도2자리_학번'으로 시작하는 주소(숫자로 시작하는 교직원 계정은 아님) */
@@ -491,6 +581,62 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
       leaving.push({ userId: d.id, upn: d.userPrincipalName, displayName: d.displayName });
     }
   });
+  // ---- 칸('반 그룹'·'라이선스')
+  const columnIssues: ISaPlan['columnIssues'] = [];
+  const allGroups = input.allGroups || [];
+  const skus = input.skus || [];
+  const active = (s: ISaStudent): boolean => s.action === 'keep' || s.action === 'rename' || s.action === 'create';
+  /** '반 그룹' 칸을 못 알아본 학생: 그 학생의 그룹은 건드리지 않음 */
+  const groupHold: { [id: string]: boolean } = {};
+  const overrideOf: { [id: string]: ISaGroup } = {};
+  students.forEach((st, i) => {
+    const src = list[i];
+    const gtext = groupColOf(src);
+    if (gtext && active(st)) {
+      const g = findGroupByText(allGroups, gtext);
+      if (!g) {
+        columnIssues.push({ id: st.id, name: st.name, text: `'반 그룹' 칸의 '${gtext}' 그룹을 찾지 못해 이 학생의 그룹은 바꾸지 않습니다(반 그룹 모양의 그룹 메일 주소·이름으로 적어 주세요).` });
+        if (st.userId) groupHold[st.userId] = true;
+      } else {
+        overrideOf[st.id] = g;
+        st.groupOverride = g.mail || g.displayName;
+      }
+    }
+    const ltext = licColOf(src);
+    if (ltext && active(st)) {
+      if (!skus.length) columnIssues.push({ id: st.id, name: st.name, text: "라이선스 목록을 읽지 못해 '라이선스' 칸은 적용하지 않습니다." });
+      else {
+        const r = parseLicenses(ltext, skus);
+        if (r.unknown.length) columnIssues.push({ id: st.id, name: st.name, text: `'라이선스' 칸의 ${r.unknown.map((x) => `'${x}'`).join(', ')}을(를) 학교 구독에서 찾지 못해 이 학생의 라이선스는 바꾸지 않습니다.` });
+        else st.licWant = r.ids;
+      }
+    }
+  });
+
+  // ---- 라이선스(재학생): 적은 것만 남기고 나머지는 회수
+  const licenses: ISaLicOp[] = [];
+  students.forEach((st) => {
+    if (!st.licWant || !st.userId || (st.action !== 'keep' && st.action !== 'rename')) return;
+    const d = byIdKey[st.userId];
+    const cur = ((d && d.assignedLicenses) || []).map((l) => lower(l.skuId));
+    const want = st.licWant.map(lower);
+    const add = st.licWant.filter((x) => cur.indexOf(lower(x)) < 0);
+    // 그룹으로 받은 라이선스는 개인에게서 뺄 수 없다(그 그룹에서 빼야 함): 직접 받은 것만 뺀다
+    const states = (d && d.licenseAssignmentStates) || [];
+    const direct = (x: string): boolean => !states.length || states.some((t) => lower(t.skuId) === lower(x) && !t.assignedByGroup);
+    const byGroup = (x: string): boolean => states.some((t) => lower(t.skuId) === lower(x) && !!t.assignedByGroup);
+    const unwanted = ((d && d.assignedLicenses) || []).map((l) => l.skuId).filter((x) => want.indexOf(lower(x)) < 0);
+    const remove = unwanted.filter(direct);
+    const stuck = unwanted.filter(byGroup);
+    if (stuck.length)
+      columnIssues.push({
+        id: st.id,
+        name: st.name,
+        text: `그룹으로 받은 라이선스(${stuck.map((x) => { const k = skus.find((u) => lower(u.skuId) === lower(x)); return k ? skuName(k) : x.slice(0, 8); }).join(', ')})는 학생 계정에서 뺄 수 없어 그대로 둡니다(라이선스를 주는 그룹에서 빼야 함).`
+      });
+    if (add.length || remove.length) licenses.push({ id: st.id, name: st.name, userId: st.userId, upn: st.toUpn, add, remove, noLocation: (add.length > 0 && !(d && d.usageLocation)) || undefined });
+  });
+
   // ---- 반 그룹
   const groups: ISaGroupOp[] = [];
   const groupIssues: ISaPlan['groupIssues'] = [];
@@ -515,6 +661,22 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
   Object.keys(seen).forEach((id) => {
     if (seen[id] > 1) dupGroups[id] = true;
   });
+  // 애매한 학생(못 찾음·겹침)·'반 그룹' 칸을 못 알아본 학생의 지금 계정은 빼지 않는다(나중에 고르면 다시)
+  const hold: { [id: string]: boolean } = { ...groupHold };
+  students.forEach((s) => {
+    if (s.action !== 'conflict' && s.action !== 'unmatched') return;
+    if (s.userId) hold[s.userId] = true;
+    (s.candidates || []).forEach((d) => (hold[d.id] = true));
+  });
+  /** 학생이 들어갈 그룹: '반 그룹' 칸 → 그 반 그룹. 칸을 못 알아본 학생은 그룹 작업 없음 */
+  const groupFor = (s: ISaStudent): ISaGroup | undefined => {
+    if (s.userId && groupHold[s.userId]) return undefined;
+    if (!s.userId && columnIssues.some((x) => x.id === s.id && /반 그룹/.test(x.text))) return undefined;
+    return overrideOf[s.id] || input.groupOf[classKey(s.grade, s.cls)];
+  };
+  // 살펴볼 그룹: 반마다 고른 그룹 + '반 그룹' 칸에 적힌 그룹
+  const todo: { g: number; c: number; grp: ISaGroup }[] = [];
+  const done: { [gid: string]: boolean } = {};
   classes
     .map((k) => k.split('-').map(Number))
     .sort((a, b) => a[0] - b[0] || a[1] - b[1])
@@ -524,39 +686,44 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
         if (list.some((s) => s.grade === g && s.cls === c)) groupIssues.push({ grade: g, cls: c, text: `${g}학년 ${c}반 그룹을 찾지 못했습니다(그룹 작업 없음).` });
         return;
       }
-      const problem = groupProblem(grp);
-      if (problem) {
-        groupIssues.push({ grade: g, cls: c, text: problem });
-        return;
-      }
-      if (dupGroups[grp.id]) {
-        groupIssues.push({ grade: g, cls: c, text: `'${grp.displayName}' 그룹을 여러 반에 골랐습니다. 반마다 다른 그룹을 골라 주세요(이 그룹은 바꾸지 않음).` });
-        return;
-      }
-      const want = students.filter((s) => s.grade === g && s.cls === c && (s.action === 'keep' || s.action === 'rename' || s.action === 'create'));
-      const now = (input.members[grp.id] || []).filter((m) => isStudentUpn(m.userPrincipalName));
-      const nowIds: { [id: string]: boolean } = {};
-      now.forEach((m) => (nowIds[m.id] = true));
-      const wantIds: { [id: string]: boolean } = {};
-      want.forEach((s) => {
-        if (s.userId) wantIds[s.userId] = true;
-      });
-      // 애매한 학생(못 찾음·겹침)의 지금 계정은 빼지 않는다(나중에 고르면 다시)
-      const hold: { [id: string]: boolean } = {};
-      students.forEach((s) => {
-        if (s.action !== 'conflict' && s.action !== 'unmatched') return;
-        if (s.userId) hold[s.userId] = true;
-        (s.candidates || []).forEach((d) => (hold[d.id] = true));
-      });
-      const add = want.filter((s) => !s.userId || !nowIds[s.userId]).map((s) => ({ userId: s.userId, upn: s.toUpn, name: s.name }));
-      // 빼는 회원: 이번에 다른 반으로 찾은 학생, 졸업·전출 목록 학생, 또는 못 찾은 학생이 하나도 없을 때만.
-      // 못 찾은 학생이 남아 있으면 누구 계정인지 모르는 회원은 그대로 둔다(그 학생이 반 그룹에서 빠지지 않게)
-      const removable = (id: string): boolean => !!matchedIds[id] || !!leftIds[id] || !unresolved;
-      const remove = now.filter((m) => !wantIds[m.id] && !hold[m.id] && removable(m.id)).map((m) => ({ userId: m.id, upn: m.userPrincipalName, name: m.displayName || m.userPrincipalName }));
-      if (add.length || remove.length) groups.push({ grade: g, cls: c, groupId: grp.id, groupName: grp.displayName, add, remove });
+      if (!done[grp.id]) todo.push({ g, c, grp });
+      done[grp.id] = true;
     });
+  Object.keys(overrideOf).forEach((sid) => {
+    const grp = overrideOf[sid];
+    if (done[grp.id]) return;
+    done[grp.id] = true;
+    const k = classOfGroup(grp);
+    todo.push({ g: k ? k.grade : 0, c: k ? k.cls : 0, grp });
+  });
+  todo.forEach(({ g, c, grp }) => {
+    const problem = groupProblem(grp);
+    if (problem) {
+      groupIssues.push({ grade: g, cls: c, text: problem });
+      return;
+    }
+    if (dupGroups[grp.id]) {
+      groupIssues.push({ grade: g, cls: c, text: `'${grp.displayName}' 그룹을 여러 반에 골랐습니다. 반마다 다른 그룹을 골라 주세요(이 그룹은 바꾸지 않음).` });
+      return;
+    }
+    const want = students.filter((s) => active(s) && groupFor(s) === grp);
+    const now = (input.members[grp.id] || []).filter((m) => isStudentUpn(m.userPrincipalName));
+    const nowIds: { [id: string]: boolean } = {};
+    now.forEach((m) => (nowIds[m.id] = true));
+    const wantIds: { [id: string]: boolean } = {};
+    want.forEach((s) => {
+      if (s.userId) wantIds[s.userId] = true;
+    });
+    const add = want.filter((s) => !s.userId || !nowIds[s.userId]).map((s) => ({ userId: s.userId, upn: s.toUpn, name: s.name }));
+    // 빼는 회원: 이번에 찾은 학생(다른 그룹으로 감), 졸업·전출 목록 학생, 또는 못 찾은 학생이 하나도 없을 때만.
+    // 못 찾은 학생이 남아 있으면 누구 계정인지 모르는 회원은 그대로 둔다(그 학생이 반 그룹에서 빠지지 않게)
+    const removable = (id: string): boolean => !!matchedIds[id] || !!leftIds[id] || !unresolved;
+    const remove = now.filter((m) => !wantIds[m.id] && !hold[m.id] && removable(m.id)).map((m) => ({ userId: m.id, upn: m.userPrincipalName, name: m.displayName || m.userPrincipalName }));
+    const ex = groupViaExchange(grp);
+    if (add.length || remove.length) groups.push({ grade: g, cls: c, groupId: grp.id, groupName: grp.displayName, add, remove, exchange: ex || undefined, groupMail: grp.mail });
+  });
 
-  return { year, domain, students, groups, groupIssues, leaving, grades };
+  return { year, domain, students, groups, groupIssues, leaving, grades, licenses, columnIssues };
 }
 
 /** 주소 바꾸기 순서: 새 주소를 지금 쓰는 계정이 먼저 비켜야 한다. 돌아 물리면 cycle */
@@ -587,12 +754,12 @@ export function renameOrder(students: ISaStudent[]): { order: ISaStudent[]; cycl
 /** 한 학생만 먼저 해 보기: 그 학생의 계정 작업과 그 학생이 걸린 그룹 넣기·빼기만 남긴다 */
 export function restrictPlan(plan: ISaPlan, id: string): ISaPlan {
   const s = plan.students.find((x) => x.id === id);
-  if (!s) return { ...plan, students: [], groups: [], leaving: [] };
+  if (!s) return { ...plan, students: [], groups: [], leaving: [], licenses: [] };
   const mine = (u: { userId?: string; upn: string }): boolean => (s.userId ? u.userId === s.userId : false) || lower(u.upn) === s.toUpn || (!!s.fromUpn && lower(u.upn) === lower(s.fromUpn));
   const groups = plan.groups
     .map((g) => ({ ...g, add: g.add.filter(mine), remove: g.remove.filter(mine) }))
     .filter((g) => g.add.length || g.remove.length);
-  return { ...plan, students: [s], groups, leaving: [] };
+  return { ...plan, students: [s], groups, leaving: [], licenses: (plan.licenses || []).filter((l) => l.id === s.id) };
 }
 
 export interface ISaCounts {
@@ -601,8 +768,14 @@ export interface ISaCounts {
   keep: number;
   unmatched: number;
   conflict: number;
+  /** 앱이 바로 바꾸는 그룹 넣기·빼기 */
   groupAdd: number;
   groupRemove: number;
+  /** 메일 그룹(명령 파일로) 넣기·빼기 */
+  exAdd: number;
+  exRemove: number;
+  /** 라이선스 바꿀 재학생 */
+  license: number;
   /** 이름만으로 찾아 주소를 바꾸는 학생 */
   byName: number;
   /** 못 찾아 새로 만드는 2·3학년 */
@@ -618,12 +791,35 @@ export function planCounts(p: ISaPlan): ISaCounts {
     keep: n('keep'),
     unmatched: n('unmatched'),
     conflict: n('conflict'),
-    groupAdd: p.groups.reduce((t, g) => t + g.add.length, 0),
-    groupRemove: p.groups.reduce((t, g) => t + g.remove.length, 0),
+    groupAdd: p.groups.filter((g) => !g.exchange).reduce((t, g) => t + g.add.length, 0),
+    groupRemove: p.groups.filter((g) => !g.exchange).reduce((t, g) => t + g.remove.length, 0),
+    exAdd: p.groups.filter((g) => g.exchange).reduce((t, g) => t + g.add.length, 0),
+    exRemove: p.groups.filter((g) => g.exchange).reduce((t, g) => t + g.remove.length, 0),
+    license: (p.licenses || []).length,
     byName: p.students.filter((s) => s.byName && s.action === 'rename').length,
     transfer: p.students.filter((s) => s.transfer && s.action === 'create').length,
     byNameHeld: p.students.filter((s) => s.byName && s.action === 'unmatched').length
   };
+}
+
+/**
+ * 라이선스가 모자라는 구독: 이번에 더 쓰는 수(새 계정 + 재학생 넣기 − 재학생 빼기)가 남은 수보다 많은 것.
+ * defaultSku = 화면에서 고른 새 계정 라이선스('라이선스' 칸이 없는 새 계정에 넣음)
+ */
+export function licenseShort(plan: ISaPlan, skus: ISaSku[], defaultSku?: string): { skuId: string; name: string; need: number; free: number }[] {
+  const need: { [id: string]: number } = {};
+  const bump = (id: string, n: number): void => {
+    const k = lower(id);
+    need[k] = (need[k] || 0) + n;
+  };
+  plan.students.filter((s) => s.action === 'create').forEach((s) => (s.licWant ? s.licWant : defaultSku ? [defaultSku] : []).forEach((id) => bump(id, 1)));
+  (plan.licenses || []).forEach((l) => {
+    l.add.forEach((id) => bump(id, 1));
+    l.remove.forEach((id) => bump(id, -1));
+  });
+  return skus
+    .map((k) => ({ skuId: k.skuId, name: skuName(k), need: need[lower(k.skuId)] || 0, free: Math.max(0, k.enabled - k.consumed) }))
+    .filter((x) => x.need > 0 && x.need > x.free);
 }
 
 /** Entra 비밀번호 규칙(8~256자, 대문자·소문자·숫자·기호 중 3가지). 문제가 없으면 undefined */
