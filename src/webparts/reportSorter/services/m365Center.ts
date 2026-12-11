@@ -636,6 +636,26 @@ export function othersRunning(list: ICRun[], meMail: string, now: number = Date.
   });
 }
 
+/**
+ * 기록 파일 지키기: 기록 파일은 모든 선생님이 쓰는 앱 설정 폴더에 있어, 관리자·담당자가 아닌 분이 마지막으로 고쳤으면
+ * 그 기록을 믿지 않는다(되돌리기가 기록의 계정·그룹 id를 그대로 쓰기 때문). 관리자·담당자는 '기록 새로 시작'으로 정리한다.
+ */
+export interface IHistoryMeta {
+  lastModifiedBy?: { user?: { email?: string; displayName?: string } };
+}
+export function historyTamper(meta: IHistoryMeta | undefined, allowed: string[]): string | undefined {
+  const u = meta && meta.lastModifiedBy && meta.lastModifiedBy.user;
+  if (!u || !u.email) return undefined;
+  const ok = allowed.map((x) => lower(x)).filter((x) => !!x);
+  if (ok.indexOf(lower(u.email)) >= 0) return undefined;
+  return `관리센터 기록 파일을 관리자·담당자가 아닌 분(${u.displayName || u.email})이 마지막으로 고쳤습니다. 기록을 믿을 수 없어 실행·되돌리기를 멈췄습니다. 기록 탭에서 내용을 확인한 뒤 '기록 새로 시작'을 눌러 주세요.`;
+}
+async function guardHistory(d: ICDeps): Promise<void> {
+  if (!d.checkHistory) return;
+  const why = await d.checkHistory();
+  if (why) throw new Error(why);
+}
+
 /** 저장이 겹치지 않게: 저장 중에 또 부르면 끝난 뒤 마지막 모습으로 한 번만 더 */
 function coalescedSaver(d: ICDeps, base: () => ICRun[], run: ICRun): { save: () => void; idle: () => Promise<void> } {
   let busy: Promise<void> | undefined;
@@ -717,6 +737,8 @@ export interface ICDeps {
   now?: () => Date;
   sleep?: (ms: number) => Promise<void>;
   onProgress?: (done: number, total: number) => void;
+  /** 기록 파일을 관리자·담당자가 아닌 분이 고쳤으면 그 까닭(실행·되돌리기를 막음) */
+  checkHistory?: () => Promise<string | undefined>;
 }
 
 const nowIso = (d: ICDeps): string => (d.now ? d.now() : new Date()).toISOString();
@@ -868,6 +890,7 @@ const strip = (s: ICStep): ICRunStep => {
  * 한 사람 안에서 한 단계가 실패해도 다음 단계는 한다(단, 라이선스를 위한 사용 위치가 실패하면 라이선스 주기는 건너뜀).
  */
 export async function applyCenterPlan(d: ICDeps, plan: ICPlan, tasks: ICTasks, opts: { off?: { [userId: string]: boolean }; summary: string; usageLocation?: string }): Promise<ICApplyResult> {
+  await guardHistory(d);
   const rows = doRows(plan, opts.off);
   if (!rows.length) throw new Error('할 것이 없습니다.');
   if (plan.errors.length) throw new Error(plan.errors[0]);
@@ -1116,6 +1139,7 @@ export async function rollbackCenterRun(
   at: string,
   opts: { deleteCreated: boolean; roles?: { [userId: string]: string[] }; groups?: { [id: string]: ICGroup } } = { deleteCreated: false }
 ): Promise<ICRollbackResult> {
+  await guardHistory(d);
   let list = runsOf(await d.loadHistory());
   const other = othersRunning(list, d.me.mail, nowMs(d));
   if (other) throw new Error(`${other.by} 선생님이 시작한 관리센터 작업이 아직 진행 중일 수 있습니다. 30분 뒤 다시 해 주세요.`);
@@ -1284,6 +1308,7 @@ export async function createCenterUsers(
   names: { groups: { [id: string]: ICGroup }; skus: ISaSku[] }
 ): Promise<ICApplyResult> {
   if (!list.length) throw new Error('만들 계정이 없습니다.');
+  await guardHistory(d);
   const list0 = runsOf(await d.loadHistory());
   const other = othersRunning(list0, d.me.mail, nowMs(d));
   if (other) throw new Error(`${other.by} 선생님이 시작한 관리센터 작업이 아직 진행 중일 수 있습니다. 30분 뒤 다시 해 주세요.`);
@@ -1448,6 +1473,7 @@ export function newGroupScript(g: INewGroup, memberUpns: string[], ownerUpn: str
 /** 그룹 만들기(보안·M365). 소유자는 나, 회원은 고른 대상 */
 export async function createCenterGroup(d: ICDeps, g: INewGroup, members: { id: string; name: string; upn: string }[]): Promise<ICApplyResult & { groupId?: string }> {
   if (g.kind !== 'security' && g.kind !== 'm365') throw new Error('메일 그룹은 앱에서 만들 수 없습니다. PowerShell 명령을 복사해 써 주세요.');
+  await guardHistory(d);
   const list0 = runsOf(await d.loadHistory());
   const other = othersRunning(list0, d.me.mail, nowMs(d));
   if (other) throw new Error(`${other.by} 선생님이 시작한 관리센터 작업이 아직 진행 중일 수 있습니다. 30분 뒤 다시 해 주세요.`);

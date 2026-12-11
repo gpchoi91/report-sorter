@@ -385,7 +385,7 @@ export function NewGroupTab(p: ITabProps): React.ReactElement {
   );
 }
 
-export function CenterLog(p: ITabProps & { runs?: ICRun[]; runsErr?: string }): React.ReactElement {
+export function CenterLog(p: ITabProps & { runs?: ICRun[]; runsErr?: string; tamper?: string; onReset?: () => Promise<void> }): React.ReactElement {
   const { data } = p;
   const [open, setOpen] = React.useState<string | undefined>();
   const [ask, setAsk] = React.useState<ICRun | undefined>();
@@ -438,6 +438,21 @@ export function CenterLog(p: ITabProps & { runs?: ICRun[]; runsErr?: string }): 
       <p className={styles.muted} style={{ marginTop: 0, wordBreak: 'keep-all' }}>
         최근 20번까지 남습니다(시험 기록은 5번). 되돌리기는 그사이 누가 다시 바꾼 값을 덮어쓰지 않습니다. 비밀번호는 되돌릴 수 없고, 지운 계정은 30일 안에만 되살릴 수 있습니다.
       </p>
+      {p.tamper && p.onReset && (
+        <div style={{ marginBottom: 8 }}>
+          <DefaultButton
+            text="기록 새로 시작(지금 기록은 따로 보관)"
+            disabled={!!busy}
+            onClick={() => {
+              setBusy('기록을 정리하는 중…');
+              p.onReset!()
+                .then(() => setMsg({ ok: true, text: "지금 기록을 '간편 관리센터 기록(의심 …).json'으로 따로 남기고 새로 시작했습니다." }))
+                .catch((e) => setMsg({ ok: false, text: `정리하지 못했습니다. ${friendlyError(e)}` }))
+                .finally(() => setBusy(undefined));
+            }}
+          />
+        </div>
+      )}
       {msg && (
         <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.warning} isMultiline onDismiss={() => setMsg(undefined)} styles={{ root: { marginBottom: 8 } }}>
           {msg.text}
@@ -461,7 +476,7 @@ export function CenterLog(p: ITabProps & { runs?: ICRun[]; runsErr?: string }): 
                 </div>
               </div>
               <DefaultButton text={open === r.at ? '접기' : '자세히'} onClick={() => setOpen(open === r.at ? undefined : r.at)} styles={{ root: { minWidth: 0, height: 28 } }} />
-              {canRollback(r) && !(r.status === 'running' && Date.now() - Date.parse(r.at) < CENTER_LOCK_MS) && <DefaultButton text="되돌리기" disabled={!!busy || !data.canWrite} onClick={() => {
+              {canRollback(r) && !p.tamper && !(r.status === 'running' && Date.now() - Date.parse(r.at) < CENTER_LOCK_MS) && <DefaultButton text="되돌리기" disabled={!!busy || !data.canWrite} onClick={() => {
                     setDelCreated(false);
                     setAsk(r);
                   }} styles={{ root: { minWidth: 0, height: 28 } }} />}

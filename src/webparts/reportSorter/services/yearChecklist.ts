@@ -237,7 +237,8 @@ export const YEAR_STEPS: IYearStep[] = [
       '담당자가 바뀌거나 떠나면 앱 담당자에서 빼는 것과 별도로 Microsoft Entra 관리 센터에서 그 계정의 관리자 역할을 직접 회수합니다.',
       '비상용 전역 관리자 계정은 앱에서 건드리지 않습니다(앱도 관리자 역할 계정을 보호합니다).',
       '떠나신 분이 혼자 소유자인 팀·그룹은 지우기 전에 다른 선생님을 소유자로 넣고, 앱 설정의 담임·담당자 명단에서도 바꿉니다.',
-      '메일 그룹 명령에는 Exchange 관리자 역할과 PC의 ExchangeOnlineManagement 모듈이 필요합니다.'
+      '메일 그룹 명령에는 Exchange 관리자 역할과 PC의 ExchangeOnlineManagement 모듈이 필요합니다.',
+      "관리센터 기록은 '00. 앱 설정/관리자 기록' 폴더에 있고, 앱이 이 폴더를 관리자·담당자만 편집하게 맞춥니다. 관리자·담당자를 바꾼 뒤에는 SharePoint 사이트 소유자인 관리자가 관리센터를 한 번 열어야 폴더 권한이 새 명단으로 바뀝니다."
     ],
     optional: true
   },
@@ -594,7 +595,7 @@ export const EXTRA_SCOPES: { scope: string; why: string }[] = [
   { scope: 'AdministrativeUnit.ReadWrite.All', why: '담임 비밀번호 권한 맞추기 — 반별 관리 단위(관리자)' },
   { scope: 'RoleManagement.ReadWrite.Directory', why: '담임 비밀번호 권한 맞추기 — 담임에게 반 범위 역할 주기(관리자)' },
   { scope: 'User-PasswordProfile.ReadWrite.All', why: '우리 반 › 계정 비밀번호(담임), 학생 계정 대표 비밀번호 초기화(관리자), M365 간편 관리센터 비밀번호 초기화' },
-  { scope: 'AllSites.FullControl', why: 'SharePoint 파일 권한 바꾸기(시험 감독 채널 파일 보기 권한 등, SharePoint 위임 권한·관리자 동의)' },
+  { scope: 'AllSites.FullControl', why: 'SharePoint 파일 권한 바꾸기(시험 감독 채널 파일 보기 권한, 관리센터 기록 폴더를 관리자·담당자만 편집 등, SharePoint 위임 권한·관리자 동의)' },
   { scope: 'Sites.Read.All', why: '✨ Copilot 단추(Copilot 라이선스 있는 선생님, 아래 6개·Chat.Read와 함께)' },
   { scope: 'Mail.Read', why: '✨ Copilot 단추' },
   { scope: 'People.Read.All', why: '✨ Copilot 단추' },
