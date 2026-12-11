@@ -13,6 +13,7 @@ import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
 import { Segment } from './LookupView';
 import { AppComboBox } from './Combo';
+import { AcctIntro, DropZone, More, StepTitle, SubTitle, TemplateBar } from './AccountShared';
 import {
   IDirStudent,
   ISaGroup,
@@ -75,6 +76,9 @@ import {
  * 1 명단 올리기 → 2 학교 계정 읽기 → 3 미리 보기 확인 → 4 라이선스·비밀번호 → 5 한 명 먼저 → 모두 바꾸기 → (기록) 다시 확인·되돌리기
  */
 
+
+/** 1단계 '지금 값을 채운 양식' 단추 글자(선생님 화면과 같은 자리) */
+const FILLED_TEXT = '지금 학생 명단을 채운 양식';
 interface IProps {
   data: IAppData;
   graph: Graph;
@@ -145,7 +149,7 @@ export async function uploadTemplateBook(): Promise<ArrayBuffer> {
 export async function accountListBook(list: IAccountList): Promise<ArrayBuffer> {
   const ExcelJS = await loadExcelJS();
   const wb = new ExcelJS.Workbook();
-  // 맨 앞 시트 = 올리기 양식(고쳐서 그대로 '1. 새 학년도 학생 명단 올리기'에 올림. 올릴 때 앱은 학생 명단 모양의 첫 시트를 읽음)
+  // 맨 앞 시트 = 올리기 양식(고쳐서 그대로 '2. 고쳐서 올리기'에 올림. 올릴 때 앱은 학생 명단 모양의 첫 시트를 읽음)
   addUploadSheets(wb, list.upload);
   const num = (v: string): number | string => (/^\d+$/.test(v) ? Number(v) : v);
   const thin = { style: 'thin' as const };
@@ -232,7 +236,6 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
   const [createUnmatched, setCreateUnmatched] = React.useState(false);
   /** 지금 학생 계정 명단 받기 상태 */
   const [list, setList] = React.useState<{ busy?: string; err?: string; msg?: string }>({});
-  const [dragOver, setDragOver] = React.useState(false);
   const [acceptByName, setAcceptByName] = React.useState(false);
   const [skuId, setSkuId] = React.useState<string>('');
   const [password, setPassword] = React.useState('');
@@ -246,7 +249,6 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
   const [runPlan, setRunPlan] = React.useState<ISaPlan | undefined>();
   const [history, setHistory] = React.useState<ISaHistory | undefined>();
   const [confirm, confirmEl] = useConfirm();
-  const inputRef = React.useRef<HTMLInputElement>(null);
 
   const call: SaCall = React.useCallback(<T,>(m: string, p: string, b?: unknown) => graph.call<T>(m, p, b, undefined, SA_SCOPES), [graph]);
   const loadHistory = React.useCallback(
@@ -312,7 +314,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       // 이 화면에서 받은 '계정 자세히'·반별 지급 명단·결과 시트를 올리기 양식 대신 올린 경우(지금 학년·반이 그대로라 막는다)
       const head = rows.slice(0, 30).find((r) => detectKind([r]) === 'student') || [];
       if (head.some((h) => /^(확인할점|기본메일|처음비밀번호|받은확인|새계정|할일)/.test(String(h).replace(/[\s()]/g, '')))) {
-        setReadErr([`${f.name}: 이 시트는 '지금 학생 계정 명단 받기'의 확인용 시트(계정 자세히·반별 지급 명단·결과)입니다. 첫 시트 '${UPLOAD_SHEET}'에 새 학년·반·번호를 채워 올려 주세요.`]);
+        setReadErr([`${f.name}: 이 시트는 '${FILLED_TEXT}'의 확인용 시트(계정 자세히·반별 지급 명단·결과)입니다. 첫 시트 '${UPLOAD_SHEET}'에 새 학년·반·번호를 채워 올려 주세요.`]);
         return;
       }
       const r = readStudents(rows);
@@ -586,7 +588,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       audit('admin', '학생 계정 명단 받기', rows.length);
       setList({
         msg: [
-          `@${dom} 학생 계정 ${rows.length}개를 받았습니다. 첫 시트 '${UPLOAD_SHEET}'는 아래 '1. 새 학년도 학생 명단 올리기'와 같은 양식이라, 새 학년·반·번호를 채우고 졸업생 줄을 지운 뒤 그대로 올리면 됩니다(지금 학생 ${out.upload.length}명). '계정 자세히' 시트는 관리자용, 반별 시트는 담임께 나눠 줄 지급 명단입니다.`,
+          `@${dom} 학생 계정 ${rows.length}개를 받았습니다. 첫 시트 '${UPLOAD_SHEET}'는 아래 '2. 고쳐서 올리기'에 그대로 올리는 양식이라, 새 학년·반·번호를 채우고 졸업생 줄을 지운 뒤 그대로 올리면 됩니다(지금 학생 ${out.upload.length}명). '계정 자세히' 시트는 관리자용, 반별 시트는 담임께 나눠 줄 지급 명단입니다.`,
           out.prefixes.length ? `주소 학년도가 섞여 있어(${out.prefixes.map((x) => `${x}_`).join(', ')}) 반별 시트를 학년도마다 따로 만들었습니다(시트 이름 앞 두 자리).` : '',
           out.uploadOtherYear ? `가장 많은 주소 학년도(${out.uploadPrefix ? `${out.uploadPrefix}_` : '앞자리 없음'})가 아닌 계정 ${out.uploadOtherYear}개는 올리기 양식에서 뺐습니다(졸업생이거나 이미 새 주소로 바뀐 학생일 수 있음, '계정 자세히' 시트에는 있음). 그 학생이 계속 다니면 양식 맨 아래에 줄을 더해 '지난 계정'에 그 주소를 적어 주세요.` : '',
           !out.uploadPrefix ? '계정 주소에 학년도 앞자리(예: 26_)가 없어 반별 지급 명단 시트는 만들지 않았습니다.' : out.excluded ? `로그인이 막혔거나 학번 모양이 아닌 계정 ${out.excluded}개는 반별 지급 명단에서 뺐습니다('계정 자세히' 시트에는 있음).` : '',
@@ -648,16 +650,48 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
 
   return (
     <div>
-      <p className={styles.muted} style={{ marginTop: 0 }}>
-        새 학년도 학생 명단으로 ① 신입생 계정 만들기 ② 재학생 계정 주소 바꾸기(예: 26_10101 → 27_20101) ③ 반 그룹 옮기기를 한 번에 합니다. 계정을 지우지 않고 주소만 바꾸므로 메일·파일·Teams 기록은 그대로입니다.
-      </p>
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 }}>
-        <DefaultButton iconProps={{ iconName: 'Download' }} text="지금 학생 계정 명단 받기" onClick={() => downloadList().catch(() => undefined)} disabled={!!list.busy || !!busy || !!progress} />
-        <span className={styles.muted} style={{ wordBreak: 'keep-all' }}>
-          지금 학생을 아래 올리기 양식으로 채워 받습니다(새 학년·반·번호만 채워 다시 올리면 됨). 관리자용 계정 자세히·반별 지급 명단 시트도 함께 들어 있고, 비밀번호는 없습니다. 읽기만 합니다.
-        </span>
-      </div>
-      {list.busy && <Spinner size={SpinnerSize.small} label={list.busy} labelPosition="right" styles={{ root: { justifyContent: 'flex-start', marginBottom: 8 }, label: { wordBreak: 'keep-all' } }} />}
+      <AcctIntro
+        what="새 학년도 학생 명단으로 신입생 계정 만들기, 재학생 계정 주소 바꾸기(예: 26_10101 → 27_20101), 반 그룹·라이선스 옮기기를 한 번에 합니다. 계정을 지우지 않고 주소만 바꾸므로 메일·파일·Teams 기록은 그대로입니다."
+        steps={['양식 받기', '고쳐서 올리기', '학교 계정 읽기', '미리 보기 확인', '라이선스·비밀번호', '바꾸기']}
+      >
+        <div>바꾼 내용은 기록에 남아 되돌릴 수 있습니다.</div>
+      </AcctIntro>
+      <More
+        title="주소를 바꾸면 달라지는 점"
+        items={[
+          '로그인은 새 주소로만 됩니다. 옛 주소는 메일을 받는 별칭으로 남습니다.',
+          '학생 OneDrive 주소가 바뀌어 예전에 공유한 링크·즐겨찾기가 끊깁니다. 반영에 몇 시간 걸릴 수 있어 방학 중(2월 말)에 하는 것이 좋습니다.',
+          'OneNote 전자 필기장은 닫았다 다시 열어야 하고, OneDrive 동기화가 잠시 오류를 낼 수 있습니다.',
+          "권장 순서: 이 화면에서 학생 계정을 먼저 바꾸고, 그다음 '새 학년도 한 번에 바꾸기'로 명단을 바꿉니다(새 명단의 계정 칸은 새 주소로).",
+          "학교 PC·태블릿의 Teams·Office 앱은 새 주소로 다시 로그인해야 하고, Authenticator 앱은 계정을 다시 등록해야 합니다. 결과 엑셀의 '학생 안내' 시트를 나눠 주세요.",
+          "3월에 전입생·추가 입학생이 생기면 같은 화면에서 그 학생이 들어간 명단으로 다시 하면 됩니다(이미 된 학생은 '그대로')."
+        ]}
+      />
+      <More
+        title="이 기능을 쓰지 말아야 하는 경우"
+        items={[
+          'School Data Sync(SDS)로 학생 계정·반을 자동으로 맞추는 학교: SDS가 다시 덮어씁니다.',
+          '교육청이 계정을 함께 관리하는 통합 테넌트: 교육청에 먼저 문의하세요.',
+          "그룹으로 라이선스를 자동으로 주는 학교: '새 계정 라이선스'를 '넣지 않음'으로 두세요.",
+          '졸업생 계정은 지우지 않습니다. 정해진 기간 뒤 관리 센터에서 로그인 차단·삭제하고 라이선스를 회수해 주세요.'
+        ]}
+      />
+      {test && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
+          테스트 주소에서는 학생 계정·그룹을 실제로 바꾸지 않습니다. 미리 보기는 실제 자료로 만들고, 바꾸기는 &apos;시험(바꾸지 않음)&apos;으로만 기록합니다.
+        </MessageBar>
+      )}
+
+      <StepTitle n={1}>양식 받기</StepTitle>
+      <TemplateBar
+        onBlank={() => downloadTemplate().catch(() => undefined)}
+        onFilled={() => downloadList().catch(() => undefined)}
+        filledText={FILLED_TEXT}
+        busy={list.busy}
+        busyText={list.busy}
+        filledDisabled={!!busy || !!progress}
+        note={`'${FILLED_TEXT}'은 지금 학생이 채워진 양식이라 새 학년·반·번호만 채우고 졸업생 줄을 지운 뒤 올리면 됩니다. 관리자용 계정 자세히·반별 지급 명단 시트도 함께 들어 있고, 비밀번호는 없습니다. 읽기만 합니다.`}
+      />
       {list.err && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setList({})} styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
           {list.err}
@@ -668,107 +702,46 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
           {list.msg}
         </MessageBar>
       )}
-      <details style={{ marginBottom: 8 }}>
-        <summary>주소를 바꾸면 달라지는 점</summary>
-        <ul className={styles.muted} style={{ margin: '4px 0' }}>
-          <li>로그인은 새 주소로만 됩니다. 옛 주소는 메일을 받는 별칭으로 남습니다.</li>
-          <li>학생 OneDrive 주소가 바뀌어 예전에 공유한 링크·즐겨찾기가 끊깁니다. 반영에 몇 시간 걸릴 수 있어 방학 중(2월 말)에 하는 것이 좋습니다.</li>
-          <li>OneNote 전자 필기장은 닫았다 다시 열어야 하고, OneDrive 동기화가 잠시 오류를 낼 수 있습니다.</li>
-          <li>권장 순서: 이 화면에서 학생 계정을 먼저 바꾸고, 그다음 &apos;새 학년도 한 번에 바꾸기&apos;로 명단을 바꿉니다(새 명단의 계정 칸은 새 주소로).</li>
-          <li>학교 PC·태블릿의 Teams·Office 앱은 새 주소로 다시 로그인해야 하고, Authenticator 앱은 계정을 다시 등록해야 합니다. 결과 엑셀의 &apos;학생 안내&apos; 시트를 나눠 주세요.</li>
-          <li>3월에 전입생·추가 입학생이 생기면 같은 화면에서 그 학생이 들어간 명단으로 다시 하면 됩니다(이미 된 학생은 &apos;그대로&apos;).</li>
-        </ul>
-      </details>
-      <details style={{ marginBottom: 8 }}>
-        <summary>이 기능을 쓰지 말아야 하는 경우</summary>
-        <ul className={styles.muted} style={{ margin: '4px 0' }}>
-          <li>School Data Sync(SDS)로 학생 계정·반을 자동으로 맞추는 학교: SDS가 다시 덮어씁니다.</li>
-          <li>교육청이 계정을 함께 관리하는 통합 테넌트: 교육청에 먼저 문의하세요.</li>
-          <li>그룹으로 라이선스를 자동으로 주는 학교: &apos;새 계정 라이선스&apos;를 &apos;넣지 않음&apos;으로 두세요.</li>
-          <li>졸업생 계정은 지우지 않습니다. 정해진 기간 뒤 관리 센터에서 로그인 차단·삭제하고 라이선스를 회수해 주세요.</li>
-        </ul>
-      </details>
-      {test && (
-        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 } }}>
-          테스트 주소에서는 학생 계정·그룹을 실제로 바꾸지 않습니다. 미리 보기는 실제 자료로 만들고, 바꾸기는 &apos;시험(바꾸지 않음)&apos;으로만 기록합니다.
-        </MessageBar>
-      )}
 
-      <h4>1. 새 학년도 학생 명단 올리기</h4>
-      <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end', flexWrap: 'wrap' }}>
-        <Dropdown label="학년도" selectedKey={year} options={[defaultYear - 1, defaultYear, defaultYear + 1].map((y) => ({ key: y, text: `${y}학년도` }))} onChange={(_, o) => o && setYear(Number(o.key))} styles={{ root: { width: 140 } }} />
-        <DefaultButton text="📥 빈 양식 받기" onClick={() => downloadTemplate().catch(() => undefined)} />
-      </div>
-      <div
-        className={`${styles.drop} ${dragOver ? styles.active : ''}`}
-        role="button"
-        tabIndex={0}
-        aria-label="학생 명단 엑셀 고르기"
-        aria-disabled={!!progress || !!busy}
-        style={{ marginTop: 8, opacity: progress || busy ? 0.6 : 1 }}
-        onClick={() => !progress && !busy && inputRef.current && inputRef.current.click()}
-        onKeyDown={(e) => {
-          if ((e.key === 'Enter' || e.key === ' ') && !progress && !busy) {
-            e.preventDefault();
-            if (inputRef.current) inputRef.current.click();
-          }
-        }}
-        onDragOver={(e) => {
-          e.preventDefault();
-          const locked = !!progress || !!busy;
-          e.dataTransfer.dropEffect = locked ? 'none' : 'copy';
-          if (!locked && !dragOver) setDragOver(true);
-        }}
-        onDragLeave={(e) => {
-          // 안쪽 글자 위로 옮길 때는 끄지 않는다
-          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false);
-        }}
-        onDrop={(e) => {
-          e.preventDefault();
-          setDragOver(false);
-          if (progress || busy) return;
-          const fs = e.dataTransfer.files;
-          if (!fs || !fs.length) return;
-          if (fs.length > 1) {
-            setReadErr([`파일을 ${fs.length}개 놓았습니다. 학생 명단 엑셀 한 개만 놓아 주세요.`]);
-            return;
-          }
-          addFile(fs[0]).catch(() => undefined);
-        }}
-      >
-        <div className={styles.dropIcon}>{dragOver ? '📥' : '🎓'}</div>
-        <div>
-          <b>{file ? '다른 학생 명단 엑셀을 여기로 끌어 놓으세요' : '학생 명단 엑셀을 여기로 끌어 놓으세요'}</b>
-        </div>
-        <div className={styles.muted}>또는 눌러서 고르기 · .xlsx</div>
-        {file && (
-          <div style={{ marginTop: 4 }}>
-            📄 {file.name} · {file.list.length}명
-          </div>
-        )}
+      <StepTitle n={2}>고쳐서 올리기</StepTitle>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 }}>
+        <span style={{ wordBreak: 'keep-all' }}>새 학년도</span>
+        <Dropdown
+          ariaLabel="새 학년도"
+          selectedKey={year}
+          options={[defaultYear - 1, defaultYear, defaultYear + 1].map((y) => ({ key: y, text: `${y}학년도` }))}
+          onChange={(_, o) => o && setYear(Number(o.key))}
+          styles={{ root: { width: 140 } }}
+        />
       </div>
       {year !== defaultYear && (
-        <p className={styles.badText}>
+        <p className={styles.badText} style={{ wordBreak: 'keep-all' }}>
           ⚠ 보통은 {defaultYear}학년도입니다. 새 주소 앞자리가 {String(year % 100).padStart(2, '0')}_로 만들어집니다.
         </p>
       )}
-      <input
-        ref={inputRef}
-        type="file"
-        accept=".xlsx,.xlsm"
-        aria-label="학생 명단 엑셀 파일"
-        style={{ display: 'none' }}
-        onChange={(e) => {
-          const f = e.target.files && e.target.files[0];
-          e.target.value = '';
-          if (f) addFile(f).catch(() => undefined);
-        }}
+      <DropZone
+        icon="🎓"
+        title={file ? '다른 학생 명단 엑셀을 여기로 끌어 놓으세요' : '학생 명단 엑셀을 여기로 끌어 놓으세요'}
+        hint="또는 눌러서 고르기 · .xlsx"
+        label="학생 명단 엑셀 고르기"
+        disabled={!!progress || !!busy}
+        onFile={(f) => addFile(f).catch(() => undefined)}
+        onMany={(n) => setReadErr([`파일을 ${n}개 놓았습니다. 학생 명단 엑셀 한 개만 놓아 주세요.`])}
+      >
+        {file && (
+          <div style={{ marginTop: 4, wordBreak: 'keep-all' }}>
+            📄 {file.name} · {file.list.length}명
+          </div>
+        )}
+      </DropZone>
+      <More
+        title="올리는 엑셀에 있어야 할 열"
+        items={[
+          "위 1단계에서 받은 양식을 쓰면 열이 맞습니다.",
+          '꼭 있어야 할 열: 학번(또는 학년·반·번호), 이름',
+          "있으면 더 정확한 열: '지난 학번' 또는 '지난 계정'(재학생의 작년 계정을 정확히 찾음). 없으면 작년 한 학년 아래 같은 이름으로 찾지만, 다른 학생일 수 있어 확인 후에만 바꿉니다(재학생이 있으면 꼭 넣어 주세요)."
+        ]}
       />
-      <ul className={styles.muted} style={{ margin: '6px 0' }}>
-        <li>&apos;📥 빈 양식 받기&apos;나 위 &apos;지금 학생 계정 명단 받기&apos;로 받은 파일을 쓰면 열이 맞습니다. 받은 명단은 새 학년·반·번호만 채우고 졸업생 줄을 지운 뒤 올리면 됩니다.</li>
-        <li>꼭 있어야 할 열: 학번(또는 학년·반·번호), 이름</li>
-        <li>있으면 더 정확한 열: &apos;지난 학번&apos; 또는 &apos;지난 계정&apos;(재학생의 작년 계정을 정확히 찾음). 없으면 작년 한 학년 아래 같은 이름으로 찾지만, 다른 학생일 수 있어 확인 후에만 바꿉니다(재학생이 있으면 꼭 넣어 주세요).</li>
-      </ul>
       {prevCols && !prevCols.id && !prevCols.mail && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline>
           &apos;지난 학번&apos;·&apos;지난 계정&apos; 열이 없어 이름으로 찾습니다. 이름으로만 찾은 학생은 미리 보기에서 꼭 확인해 주세요.
@@ -797,7 +770,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
 
       {file && (
         <>
-          <h4>2. 학교 계정 읽기</h4>
+          <StepTitle n={3}>학교 계정 읽기</StepTitle>
           <PrimaryButton text={src ? '다시 읽기' : '학교 계정 읽고 미리 보기'} onClick={() => load().catch(() => undefined)} disabled={!!busy || !!progress} />
           <span className={styles.muted} style={{ marginLeft: 8 }}>
             읽기만 합니다. 처음이면 권한 동의 창이 뜰 수 있습니다.
@@ -818,7 +791,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
 
       {src && file && (
         <>
-          <h4>3. 미리 보기 확인</h4>
+          <StepTitle n={4}>미리 보기 확인</StepTitle>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <TextField label="계정 도메인" value={domain} onChange={(_, v) => setDomain(v || '')} errorMessage={domainErr} styles={{ root: { width: 240 } }} />
             <Dropdown
@@ -876,7 +849,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
             </MessageBar>
           )}
 
-          <h4>반 그룹</h4>
+          <SubTitle>반 그룹</SubTitle>
           <div className={styles.tableWrap}>
             <table className={styles.table}>
               <thead>
@@ -968,7 +941,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
 
           {(plan.licenses.length > 0 || plan.columnIssues.length > 0 || short.length > 0) && (
             <>
-              <h4>라이선스·&apos;반 그룹&apos; 칸</h4>
+              <SubTitle>라이선스·&apos;반 그룹&apos; 칸</SubTitle>
               {plan.licenses.length > 0 && (
                 <p style={{ margin: '4px 0', wordBreak: 'keep-all' }}>
                   라이선스 바꿀 재학생 {plan.licenses.length}명: 넣기 {plan.licenses.reduce((t, l) => t + l.add.length, 0)}개 · 빼기 {plan.licenses.reduce((t, l) => t + l.remove.length, 0)}개
@@ -994,7 +967,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
             </>
           )}
 
-          <h4>학생</h4>
+          <SubTitle>학생</SubTitle>
           <Segment
             items={[
               { key: 'all' as const, text: `전체 ${plan.students.length}` },
@@ -1058,7 +1031,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
             </details>
           )}
 
-          <h4>4. 라이선스·비밀번호</h4>
+          <StepTitle n={5}>라이선스·비밀번호</StepTitle>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
             <Dropdown
               label="새 계정 라이선스"
@@ -1086,14 +1059,14 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
             새 계정과 (고른 경우) 재학생 계정에 같은 대표 비밀번호를 넣고, 처음 로그인할 때 학생이 스스로 바꾸게 합니다. 대표 비밀번호는 저장하지 않으니 바꿀 때마다 입력해 주세요(8자 이상, 대문자·소문자·숫자·기호 중 3가지). 학교 이름·연도처럼 쉬운 말은 Microsoft가 거절할 수 있습니다.
           </p>
 
-          <h4>5. 바꾸기</h4>
-          <div style={{ fontWeight: 600 }}>① 한 명 먼저 바꿔 보기</div>
+          <StepTitle n={6}>바꾸기</StepTitle>
+          <div style={{ fontWeight: 600 }}>가. 한 명 먼저 바꿔 보기</div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
             <AppComboBox label="먼저 해 볼 학생" options={trialOptions} selectedKey={trialId} onChange={(_, o) => setTrialId(o ? String(o.key) : '')} styles={{ root: { minWidth: 300 } }} />
             <DefaultButton text="한 명만 바꾸기" disabled={!trialId || !!progress || !!busy} onClick={() => doRun(true).catch(() => undefined)} />
           </div>
-          <p className={styles.muted}>바꾼 뒤 그 학생 계정으로 새 주소 로그인이 되는지, 옛 주소로 보낸 메일이 오는지 확인하고(아래 기록의 「다시 확인」), 괜찮으면 ②로 넘어가세요.</p>
-          <div style={{ fontWeight: 600, marginTop: 8 }}>② 모두 바꾸기</div>
+          <p className={styles.muted}>바꾼 뒤 그 학생 계정으로 새 주소 로그인이 되는지, 옛 주소로 보낸 메일이 오는지 확인하고(아래 기록의 「다시 확인」), 괜찮으면 &apos;나. 모두 바꾸기&apos;로 넘어가세요.</p>
+          <div style={{ fontWeight: 600, marginTop: 8 }}>나. 모두 바꾸기</div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
             <PrimaryButton
               text={`모두 바꾸기 (${counts.rename + counts.create}명)`}
@@ -1108,8 +1081,8 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
               <Checkbox styles={{ root: { marginTop: 4 } }} label="한 명 먼저 해 보지 않고 바로 하기" checked={skipTrial} onChange={(_, v) => setSkipTrial(!!v)} />
             </details>
           )}
-          {!trialOk && <p className={styles.muted}>먼저 ①로 한 명을 바꿔 보고 실패 없이 끝나면 &apos;모두 바꾸기&apos;가 켜집니다.</p>}
-          {needPw && !password && <p className={styles.muted}>4단계에서 학교 대표 비밀번호를 입력해야 바꿀 수 있습니다.</p>}
+          {!trialOk && <p className={styles.muted}>먼저 &apos;가. 한 명 먼저 바꿔 보기&apos;로 한 명을 바꿔 보고 실패 없이 끝나면 &apos;모두 바꾸기&apos;가 켜집니다.</p>}
+          {needPw && !password && <p className={styles.muted}>5단계에서 학교 대표 비밀번호를 입력해야 바꿀 수 있습니다.</p>}
         </>
       )}
 
@@ -1123,7 +1096,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
 
       {run && (
         <>
-          <h4>결과{run.trial ? '(한 명 먼저)' : ''}</h4>
+          <StepTitle>결과{run.trial ? '(한 명 먼저)' : ''}</StepTitle>
           <MessageBar messageBarType={run.status === 'done' && !run.items.some((x) => x.warn) ? MessageBarType.success : MessageBarType.warning} isMultiline>
             {run.test ? '시험(바꾸지 않음): ' : ''}
             완료 {run.items.filter((x) => x.status === 'done').length} · 실패 {run.items.filter((x) => x.status === 'failed').length} · 덜 됨(라이선스·비밀번호) {run.items.filter((x) => x.warn).length} · 건너뜀{' '}
@@ -1162,7 +1135,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
 
       {history && history.runs.length > 0 && (
         <>
-          <h4>바꾼 기록</h4>
+          <StepTitle>바꾼 기록</StepTitle>
           <div className={styles.tableWrap}>
             <table className={styles.table}>
               <thead>

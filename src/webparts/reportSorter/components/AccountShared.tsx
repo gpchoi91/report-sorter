@@ -5,6 +5,7 @@ import styles from './ReportSorter.module.scss';
 /**
  * 선생님 계정(M365)·학생 계정(M365) 화면이 함께 쓰는 모양(1.86.0).
  * 순서: 설명(AcctIntro) → 1. 양식 받기(TemplateBar) → 2. 고쳐서 올리기(DropZone) → 3. 미리 보기 확인 → 4. 바꾸기 → 바꾼 기록(StepTitle, 번호 없음).
+ * 학생 화면(1.88.1)은 3. 학교 계정 읽기·5. 라이선스·비밀번호가 더 있고, 단계 안 작은 제목은 SubTitle.
  * 학생 화면처럼 단계가 더 있으면 번호를 이어 붙이고, 그 화면에만 있는 것(한 명 먼저 등)은 그 화면에 둔다.
  */
 
@@ -73,6 +74,16 @@ export function StepTitle(p: { n?: number; children: React.ReactNode; right?: Re
   );
 }
 
+/** 단계 안 작은 제목(반 그룹 / 학생 / 결과) */
+export function SubTitle(p: { children: React.ReactNode; right?: React.ReactNode }): React.ReactElement {
+  return (
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginTop: 12, marginBottom: 4 }}>
+      <h4 style={{ margin: 0, fontSize: 14, wordBreak: 'keep-all' }}>{p.children}</h4>
+      {p.right}
+    </div>
+  );
+}
+
 /** 엑셀 끌어 놓기 칸(누르면 파일 고르기) */
 export function DropZone(p: {
   icon: string;
@@ -84,6 +95,8 @@ export function DropZone(p: {
   children?: React.ReactNode;
   /** 받는 파일(기본 .xlsx,.xlsm) */
   accept?: string;
+  /** 여러 파일을 놓았을 때(주면 받지 않고 이것만 부름, 없으면 첫 파일) */
+  onMany?: (n: number) => void;
 }): React.ReactElement {
   const [over, setOver] = React.useState(false);
   const ref = React.useRef<HTMLInputElement>(null);
@@ -98,6 +111,7 @@ export function DropZone(p: {
         tabIndex={0}
         aria-label={p.label}
         aria-disabled={p.disabled || undefined}
+        style={p.disabled ? { opacity: 0.6, cursor: 'default' } : undefined}
         onClick={pick}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
@@ -107,14 +121,21 @@ export function DropZone(p: {
         }}
         onDragOver={(e) => {
           e.preventDefault();
-          setOver(true);
+          e.dataTransfer.dropEffect = p.disabled ? 'none' : 'copy';
+          if (!p.disabled && !over) setOver(true);
         }}
-        onDragLeave={() => setOver(false)}
+        onDragLeave={(e) => {
+          // 안쪽 글자 위로 옮길 때는 끄지 않는다
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false);
+        }}
         onDrop={(e) => {
           e.preventDefault();
           setOver(false);
-          const f = e.dataTransfer.files && e.dataTransfer.files[0];
-          if (f && !p.disabled) p.onFile(f);
+          if (p.disabled) return;
+          const fs = e.dataTransfer.files;
+          if (!fs || !fs.length) return;
+          if (fs.length > 1 && p.onMany) return p.onMany(fs.length);
+          p.onFile(fs[0]);
         }}
       >
         <div className={styles.dropIcon}>{over ? '📥' : p.icon}</div>
@@ -130,6 +151,8 @@ export function DropZone(p: {
         ref={ref}
         type="file"
         accept={p.accept || '.xlsx,.xlsm'}
+        aria-label={p.label}
+        tabIndex={-1}
         style={{ display: 'none' }}
         onChange={(e) => {
           const f = e.target.files && e.target.files[0];
