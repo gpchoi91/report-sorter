@@ -640,6 +640,7 @@
 // 대화상자는 앱 바깥 층에 그려져 색 변수를 따로 둔다
 .reqDialog {
   --rs-text: #242424; --rs-muted: #616161; --rs-sub: #f5f5f5; --rs-border: #d6d6d6; --rs-accent: #5b5fc7;
+  --rs-card: #ffffff; --rs-line: #eceff5; --rs-grid: #d4d8e5;
   .reqChips button { background: #f3f2f9; border-color: #d6d6e8; color: #333; }
 }
 
@@ -2408,7 +2409,9 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .mcScript { margin-top: 10px; border: 1px solid var(--rs-border); border-radius: var(--rs-radius-sm, 6px); padding: 8px 10px; background: var(--rs-sub); }
 .mcScript pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; margin: 6px 0; background: var(--rs-card); padding: 6px 8px; border-radius: 4px; }
 .mcPw { font-size: 15px; letter-spacing: 1px; user-select: all; }
-.mcTypeBox { display: block; margin-top: 4px; width: 120px; padding: 4px 8px; font-size: 15px; border: 1px solid var(--rs-border); border-radius: 4px; background: var(--rs-card); color: var(--rs-text); }
+// 확인 창(앱 바깥 층)에서도 보이도록 색을 직접 적음
+.mcTypeBox { display: block; margin-top: 4px; width: 120px; padding: 4px 8px; font-size: 15px; border: 1px solid #8a8886; border-radius: 4px; background: #ffffff; color: #242424; }
+.mcTypeBox:focus { outline: none; border-color: #5b5fc7; box-shadow: 0 0 0 1px #5b5fc7; }
 .mcRun { border: 1px solid var(--rs-border); border-radius: var(--rs-radius-sm, 6px); padding: 8px 10px; margin-bottom: 8px; background: var(--rs-card); }
 .mcRunHead { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 
