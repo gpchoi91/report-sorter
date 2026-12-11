@@ -308,6 +308,7 @@ function ChangeTab(p: ITabProps): React.ReactElement {
     setResult(undefined);
     setTrial(undefined);
     setBusy('지금 값을 읽어 미리 보기를 만드는 중…');
+    setPlan(undefined);
     pwAcc.current = [];
     try {
       // 고른 뒤 바뀐 값(다른 관리자·지난 실행)을 반영해 계정을 새로 읽는다
@@ -721,6 +722,7 @@ export function ResultBox({ r, onShowPw }: { r: ICApplyResult; onShowPw?: () => 
         {r.simulated ? `시험으로 ${r.simulated}개를 기록했습니다(실제로 바꾸지 않음).` : `${r.ok}개를 했습니다.`}
         {r.failed ? ` ${r.failed}개는 하지 못했습니다.` : ''}
       </b>
+      {r.saveFailed && <div>⚠ 결과 기록을 저장하지 못했습니다. 기록 탭의 되돌리기가 정확하지 않을 수 있으니 잠시 뒤 새로 고침해 확인해 주세요.</div>}
       {r.stoppedForRights && <div>권한 오류가 이어져 중간에 멈췄습니다. 로그인한 계정의 관리자 역할을 확인해 주세요.</div>}
       {fails.length > 0 && (
         <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>

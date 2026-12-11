@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Checkbox, DefaultButton, Dialog, DialogFooter, DialogType, IComboBoxOption, MessageBar, MessageBarType, PrimaryButton, SearchBox, Spinner, SpinnerSize, TextField } from '@fluentui/react';
+import { Checkbox, DefaultButton, Dialog, DialogFooter, DialogType, Dropdown, IComboBoxOption, MessageBar, MessageBarType, PrimaryButton, SearchBox, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { AppComboBox } from './Combo';
 import { saveBlob, XLSX_TYPE } from '../services/download';
@@ -7,7 +7,7 @@ import { writeTemplate } from '../services/newYearTemplate';
 import { isoDate } from '../services/dates';
 import { friendlyError } from '../services/graph';
 import { ISaSku, skuName } from '../services/studentAccounts';
-import { CenterCall, ICGroup, ICUser, addTargets, groupBlockReason, isMailOnlyGroup, licenseNames, loadGroupUserIds, matchPasted, passwordRows, searchCenterUsers, userTags } from '../services/m365Center';
+import { CenterCall, ICGroup, ICUser, addTargets, isStudent, groupBlockReason, isMailOnlyGroup, licenseNames, loadGroupUserIds, matchPasted, passwordRows, searchCenterUsers, userTags } from '../services/m365Center';
 
 /** 관리센터 여러 탭이 함께 쓰는 학교 자료 */
 export interface ICenterData {
@@ -147,6 +147,7 @@ export function TargetPicker(p: { data: ICenterData; list: ICUser[]; onChange: (
   const { data } = p;
   const [q, setQ] = React.useState('');
   const [gid, setGid] = React.useState<string | undefined>();
+  const [who, setWho] = React.useState<'all' | 'student' | 'staff'>('all');
   const [busy, setBusy] = React.useState(false);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [pasteOn, setPasteOn] = React.useState(false);
@@ -183,9 +184,12 @@ export function TargetPicker(p: { data: ICenterData; list: ICUser[]; onChange: (
       const ids = await loadGroupUserIds(data.call, g.id);
       const byId: { [id: string]: ICUser } = {};
       data.users.forEach((u) => (byId[u.id] = u));
-      const list = ids.map((id) => byId[id]).filter((u) => !!u);
-      if (!list.length) setMsg({ ok: false, text: `'${g.displayName}'에 사람 회원이 없습니다(그룹 안의 그룹은 넣지 않습니다).` });
-      else add(list, `'${g.displayName}' 회원`);
+      const all = ids.map((id) => byId[id]).filter((u) => !!u);
+      const list = who === 'all' ? all : all.filter((u) => (who === 'student') === isStudent(u));
+      const skipped = all.length - list.length;
+      if (!all.length) setMsg({ ok: false, text: `'${g.displayName}'에 사람 회원이 없습니다(그룹 안의 그룹은 넣지 않습니다).` });
+      else if (!list.length) setMsg({ ok: false, text: `'${g.displayName}'에 ${who === 'student' ? '학생' : '학생이 아닌'} 회원이 없습니다.` });
+      else add(list, `'${g.displayName}' ${who === 'student' ? '학생 ' : who === 'staff' ? '학생 아닌 ' : ''}회원${skipped ? `(${skipped}명은 고른 종류가 아니라 뺌)` : ''}`);
     } catch (e) {
       setMsg({ ok: false, text: `그룹 회원을 읽지 못했습니다. ${friendlyError(e)}` });
     } finally {
@@ -202,8 +206,8 @@ export function TargetPicker(p: { data: ICenterData; list: ICUser[]; onChange: (
         <div style={{ flex: '1 1 260px', minWidth: 220 }}>
           <SearchBox placeholder="이름·메일·부서로 찾기" value={q} onChange={(_, v) => setQ(v || '')} disabled={p.disabled} aria-label="계정 찾기" />
         </div>
-        <div style={{ flex: '1 1 260px', minWidth: 220, display: 'flex', gap: 6, alignItems: 'flex-end' }}>
-          <div style={{ flex: 1 }}>
+        <div style={{ flex: '1 1 260px', minWidth: 220, display: 'flex', gap: 6, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+          <div style={{ flex: '1 1 200px' }}>
             <AppComboBox
               allowFreeform
               autoComplete="on"
@@ -214,6 +218,18 @@ export function TargetPicker(p: { data: ICenterData; list: ICUser[]; onChange: (
               onChange={(_, o) => setGid(o ? String(o.key) : undefined)}
             />
           </div>
+          <Dropdown
+            ariaLabel="넣을 회원 종류"
+            selectedKey={who}
+            disabled={p.disabled}
+            options={[
+              { key: 'all', text: '모두' },
+              { key: 'student', text: '학생만' },
+              { key: 'staff', text: '학생 아닌 계정만' }
+            ]}
+            onChange={(_, o) => o && setWho(o.key as 'all' | 'student' | 'staff')}
+            styles={{ root: { minWidth: 130 } }}
+          />
           <DefaultButton text="회원 넣기" disabled={!gid || busy || p.disabled} onClick={() => addGroup().catch(() => undefined)} />
         </div>
       </div>
@@ -321,7 +337,9 @@ export function PasswordDialog(p: { list: { name: string; upn: string; password:
   const [copied, setCopied] = React.useState(false);
   const [saved, setSaved] = React.useState(false);
   const [err, setErr] = React.useState<string | undefined>();
-  const text = p.list.map((x) => `${x.name}\t${x.upn}\t${x.password}`).join('\n');
+  // 계정 주소(학번) 순으로 나눠 주기 쉽게
+  const list = p.list.slice().sort((a, b) => a.upn.localeCompare(b.upn));
+  const text = list.map((x) => `${x.name}\t${x.upn}\t${x.password}`).join('\n');
   const copy = (): void => {
     try {
       const done = (): void => setCopied(true);
@@ -334,7 +352,7 @@ export function PasswordDialog(p: { list: { name: string; upn: string; password:
   const download = async (): Promise<void> => {
     try {
       const buf = await writeTemplate(
-        [{ name: '임시 비밀번호', rows: passwordRows(p.list, p.force), headRow: 1 }],
+        [{ name: '임시 비밀번호', rows: passwordRows(list, p.force), headRow: 1 }],
         false,
         '임시 비밀번호',
         ['이 파일에는 비밀번호가 들어 있습니다. 본인에게 전달한 뒤 지워 주세요.', p.force ? '첫 로그인 때 새 비밀번호로 바꾸게 됩니다.' : ''].filter((x) => !!x),
@@ -358,7 +376,18 @@ export function PasswordDialog(p: { list: { name: string; upn: string; password:
       <div className={styles.mcWarn} style={{ marginBottom: 8, wordBreak: 'keep-all' }}>
         ⚠ 단체 채팅방·메일로 한꺼번에 보내지 말고 본인에게만 전해 주세요. 받은 엑셀 파일은 다 전한 뒤 지워 주세요.
       </div>
-      <div className={styles.tableWrap} style={{ maxHeight: 320, overflow: 'auto' }}>
+      <div className={styles.mcPwCards}>
+        {list.map((x) => (
+          <div key={x.upn} className={styles.mcPwCard}>
+            <b>{x.name}</b>{' '}
+            <span className={styles.muted}>
+              <Upn v={x.upn} />
+            </span>
+            <code className={styles.mcPw}>{x.password}</code>
+          </div>
+        ))}
+      </div>
+      <div className={`${styles.tableWrap} ${styles.mcPwTable}`} style={{ maxHeight: 320, overflow: 'auto' }}>
         <table className={styles.table}>
           <thead>
             <tr>
@@ -368,7 +397,7 @@ export function PasswordDialog(p: { list: { name: string; upn: string; password:
             </tr>
           </thead>
           <tbody>
-            {p.list.map((x) => (
+            {list.map((x) => (
               <tr key={x.upn}>
                 <td className={styles.mcName}>{x.name}</td>
                 <td className={styles.mcMail}>

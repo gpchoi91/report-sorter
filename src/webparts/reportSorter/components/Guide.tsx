@@ -184,7 +184,7 @@ export function FeaturePivot(p: {
         overflowAriaLabel="탭 더 보기"
         overflowBehavior={p.overflow && !p.wrap ? 'menu' : undefined}
         styles={p.wrap ? { root: { display: 'flex', flexWrap: 'wrap', whiteSpace: 'normal' } } : undefined}
-        className={menu ? styles.pivotMenu : undefined}
+        className={menu ? styles.pivotMenu : p.wrap ? styles.pivotWrap : undefined}
       >
         {tabs.map((t) => (
           <PivotItem

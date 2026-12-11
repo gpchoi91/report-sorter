@@ -403,7 +403,7 @@ function m365Route(u: string): Response | undefined {
   const gm = /^\/groups\/(tg|info|dl|roleg)\/(members|owners)/.exec(u);
   if (gm) return json({ value: gm[2] === 'owners' ? [{ id: 'u-me' }] : gm[1] === 'info' ? [{ id: 'u-me' }, { id: 'park' }, { id: 'adm' }] : [{ id: 'u-me' }, { id: 'kim' }, { id: 'lee' }, { id: 'park' }] });
   if (/^\/users\/[^/]+\/manager/.test(u)) return /users\/kim\//.test(u) ? json({ id: 'lee', displayName: '이바다' }) : json({ error: { code: 'Request_ResourceNotFound', message: 'x' } }, 404);
-  if (/^\/directoryRoles\/[^/]+\/members/.test(u)) return json({ value: [{ '@odata.type': '#microsoft.graph.user', id: 'adm' }] });
+  if (/^\/directoryRoles\/[^/]+\/members/.test(u)) return json({ value: [{ '@odata.type': '#microsoft.graph.user', id: 'adm' }, { '@odata.type': '#microsoft.graph.user', id: 'u-me' }] });
   if (u.indexOf('/directoryRoles') === 0) return json({ value: [{ id: 'r-ga', displayName: 'Global Administrator', roleTemplateId: '62e90394-69f5-4237-9190-012177145e10' }] });
   if (u.indexOf('/roleManagement/directory/roleEligibilitySchedules') === 0) return json({ value: [] });
   return undefined;
