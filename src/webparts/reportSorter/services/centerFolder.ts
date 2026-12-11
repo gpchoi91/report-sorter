@@ -111,3 +111,20 @@ export async function secureCenterFolder(d: ICenterFolderDeps, loc: IStoreLocati
     return { ...out, error: why };
   }
 }
+
+/**
+ * 폴더가 이미 따로 잠겨 있고(상속 끊김) 나도 편집 권한 명단에 있는지.
+ * 사이트 소유자가 아닌 담당자는 권한을 맞추지 못하므로, 이미 잠겨 있으면 그대로 써도 된다.
+ */
+export async function centerFolderLocked(d: ICenterFolderDeps, loc: IStoreLocation): Promise<boolean> {
+  try {
+    const f = await centerFolder(d, loc);
+    const it = await d.call<{ sharepointIds?: { listId: string; listItemId: string; siteUrl: string } }>('GET', `/drives/${f.driveId}/items/${f.id}?$select=sharepointIds`);
+    if (!it || !it.sharepointIds || !it.sharepointIds.siteUrl) return false;
+    const { siteUrl, listId, listItemId } = it.sharepointIds;
+    const u = await d.sp<{ HasUniqueRoleAssignments?: boolean }>(siteUrl, 'GET', `web/lists(guid'${listId}')/items(${listItemId})?$select=HasUniqueRoleAssignments`);
+    return !!(u && u.HasUniqueRoleAssignments);
+  } catch {
+    return false;
+  }
+}

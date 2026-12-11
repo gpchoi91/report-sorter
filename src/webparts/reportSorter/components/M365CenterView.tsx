@@ -52,14 +52,27 @@ import {
 } from '../services/m365Center';
 import { ConfirmRun, GroupMulti, ICenterData, PasswordDialog, ScriptBox, SkuChecks, TargetPicker, UserPick, when } from './M365Parts';
 import { CenterLog, NewGroupTab, NewUserTab } from './M365Create';
+import { EnrollTab } from './M365Enroll';
+import { clearEnrollTodoCache } from './EnrollTodoBox';
 
-type Tab = 'change' | 'newUser' | 'newGroup' | 'log';
+type Tab = 'change' | 'enroll' | 'newUser' | 'newGroup' | 'log';
+
+/** 다른 탭(학적변동 계정)에서 계정 바꾸기 탭을 미리 채워 열 때 */
+export interface IChangePreset {
+  n: number;
+  targets: ICUser[];
+  on: { [k in TaskKey]?: boolean };
+  t?: Partial<ICTasks>;
+  signIn?: 'block' | 'allow';
+  revoke?: boolean;
+  note?: string;
+}
 
 /**
  * 🧰 M365 간편 관리센터(1.87.0): 관리자·담당자만.
  * 계정을 골라 그룹·라이선스·연락처·관리자·비밀번호·로그인·삭제를 바꾸고, 계정·그룹을 만든다.
  */
-export function M365CenterView(props: { data: IAppData; graph: Graph; manager: boolean; allowed: string[] }): React.ReactElement {
+export function M365CenterView(props: { data: IAppData; graph: Graph; manager: boolean; allowed: string[]; enrollLink?: string; openTab?: { key: string; n: number } }): React.ReactElement {
   const { data, graph } = props;
   const test = isTestEnv();
   const me = React.useMemo(
@@ -74,7 +87,12 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
   const [runs, setRuns] = React.useState<ICRun[] | undefined>();
   const [runsErr, setRunsErr] = React.useState<string | undefined>();
   const firstTab = useFirstTab('m365') as Tab;
-  const [tab, setTab] = React.useState<Tab>(firstTab);
+  const okTab = (k?: string): k is Tab => ['change', 'enroll', 'newUser', 'newGroup', 'log'].indexOf(String(k)) >= 0;
+  const [tab, setTab] = React.useState<Tab>(props.openTab && okTab(props.openTab.key) ? props.openTab.key : firstTab);
+  React.useEffect(() => {
+    if (props.openTab && okTab(props.openTab.key)) setTab(props.openTab.key);
+  }, [props.openTab && props.openTab.n]);
+  const [preset, setPreset] = React.useState<IChangePreset | undefined>();
   const [busyAny, setBusyAny] = React.useState(false);
   useLeaveGuard(busyAny);
   const loc = data.settingsLoc;
@@ -189,6 +207,7 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
     users && groups ? { users, groups, groupMap, skus, me, call, test, canWrite: graph.canAskScopes, loadSkus: graph.canAskScopes ? loadSkus : undefined } : undefined;
   const runningOther = runs ? othersRunning(runs, me.mail) : undefined;
   const after = async (): Promise<void> => {
+    clearEnrollTodoCache();
     await Promise.all([loadRuns().catch(() => undefined), loadAll().catch(() => undefined)]);
   };
 
@@ -236,12 +255,32 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
           {loadErr}
         </MessageBar>
       )}
-      <FeaturePivot feature="m365" selected={tab} onSelect={(k) => !busyAny && setTab(k as Tab)} suffix={{ log: runs && runs.length ? ` (${runs.length})` : '' }} headersOnly wrap />
+      <FeaturePivot feature="m365" selected={tab} onSelect={(k) => {
+          if (busyAny) return;
+          setPreset(undefined);
+          setTab(k as Tab);
+        }} suffix={{ log: runs && runs.length ? ` (${runs.length})` : '' }} headersOnly wrap />
       <div className={styles.lookupBody}>
         {!cd ? (
           !loadErr && <Spinner size={SpinnerSize.medium} label="학교 계정·그룹·라이선스를 읽는 중…" />
         ) : tab === 'change' ? (
-          <ChangeTab data={cd} deps={deps} onBusy={setBusyAny} onDone={after} />
+          <ChangeTab data={cd} deps={deps} onBusy={setBusyAny} onDone={after} preset={preset} />
+        ) : tab === 'enroll' ? (
+          <EnrollTab
+            data={cd}
+            deps={deps}
+            onBusy={setBusyAny}
+            onDone={after}
+            graph={graph}
+            app={data}
+            runs={runs || []}
+            enrollLink={props.enrollLink}
+            allowed={props.allowed}
+            onPrefill={(x) => {
+              setPreset({ ...x, n: Date.now() });
+              setTab('change');
+            }}
+          />
         ) : tab === 'newUser' ? (
           <NewUserTab data={cd} deps={deps} onBusy={setBusyAny} onDone={after} />
         ) : tab === 'newGroup' ? (
@@ -293,7 +332,7 @@ const TASK_TITLE: Record<TaskKey, string> = {
   del: '🗑️ 계정 삭제'
 };
 
-function ChangeTab(p: ITabProps): React.ReactElement {
+function ChangeTab(p: ITabProps & { preset?: IChangePreset }): React.ReactElement {
   const { data } = p;
   const [targets, setTargets] = React.useState<ICUser[]>([]);
   const [on, setOn] = React.useState<{ [k in TaskKey]?: boolean }>({});
@@ -361,6 +400,20 @@ function ChangeTab(p: ITabProps): React.ReactElement {
 
   const working = !!busy;
   React.useEffect(() => p.onBusy(working), [working]);
+  // 학적변동 계정 탭에서 넘어온 할 일을 채운다(미리 보기·실행은 직접)
+  const [presetNote, setPresetNote] = React.useState<string | undefined>();
+  React.useEffect(() => {
+    const x = p.preset;
+    if (!x) return;
+    setTargets(x.targets);
+    setOn(x.on);
+    setT({ ...emptyTasks(), ...(x.t || {}) });
+    if (x.signIn) setSignIn(x.signIn);
+    if (x.revoke !== undefined) setRevoke(x.revoke);
+    setPresetNote(x.note);
+    setResult(undefined);
+    setNote(undefined);
+  }, [p.preset && p.preset.n]);
 
   /** 미리 보기에 필요한 지금 값(고른 그룹 회원·소유자, 관리자) 읽기 */
   const makeContext = async (list: ICUser[], tk: ICTasks, withRoles?: { [id: string]: string[] }): Promise<ICContext> => {
@@ -507,6 +560,11 @@ function ChangeTab(p: ITabProps): React.ReactElement {
 
   return (
     <div>
+      {presetNote && (
+        <MessageBar messageBarType={MessageBarType.info} isMultiline onDismiss={() => setPresetNote(undefined)} styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
+          {presetNote}
+        </MessageBar>
+      )}
       <h4 className={styles.mySetHead}>① 바꿀 계정 고르기</h4>
       <TargetPicker data={data} list={targets} onChange={setTargets} disabled={working} roles={roles} />
 

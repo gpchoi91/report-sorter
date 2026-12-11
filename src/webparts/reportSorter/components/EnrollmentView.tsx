@@ -23,11 +23,15 @@ import {
   IEnrollPrivacy,
   enrollHiddenFields,
   enrollPrivacy,
+  effectiveAdmins,
+  m365Managers,
   enrollManagerAmbiguous, enrollManagerUnchecked, enrollManagers, fileLink, isAdmin, isEnrollManager, saveSettingsAs } from '../services/config';
 import { audit } from '../services/audit';
 import { ManagerPicker } from './ManagerPicker';
 import { Graph, friendlyError, isStatus } from '../services/graph';
 import { shortName } from '../services/classify';
+import { enrollNotifyHtml, notifyTargets } from '../services/enrollAccounts';
+import { clearEnrollTodoCache } from './EnrollTodoBox';
 import {
   EnrollmentStore,
   FIELD_LABEL,
@@ -791,6 +795,25 @@ function InputTab(
     setMsg(w.length ? { type: MessageBarType.warning, text: `${text}\n⚠️ ${w.join('\n⚠️ ')}` } : { type: MessageBarType.success, text });
   };
 
+  const notifyAccountTodo = async (x: IEnrollEntry): Promise<string | undefined> => {
+    if (!parseId(x.id) || !x.name.trim()) return undefined;
+    const myMail = data.me.mail || data.me.userPrincipalName || '';
+    const to = notifyTargets(m365Managers(data.settings), effectiveAdmins(props.config, data.settings), myMail);
+    if (!to.length) return undefined;
+    const html = enrollNotifyHtml(x, featureLink(props.appLink, 'm365:enroll'));
+    let ok = 0;
+    for (const mail of to) {
+      try {
+        const u = await graph.call<{ id: string }>('GET', `/users/${encodeURIComponent(mail)}?$select=id`);
+        await graph.sendOneOnOne(data.me.id, u.id, html);
+        ok++;
+      } catch {
+        /* 다음 분께 */
+      }
+    }
+    return ok ? `📨 계정 담당자 ${ok}분께 학생 계정 할 일을 알렸습니다.` : '⚠️ 계정 담당자에게 알림을 보내지 못했습니다(관리센터 처음 화면에는 그대로 뜹니다).';
+  };
+
   const doSave = async (): Promise<void> => {
     setSaving(true);
     try {
@@ -806,8 +829,13 @@ function InputTab(
       } else {
         const row = await store.add(e);
         audit('enrollment', `학적변동 입력(${e.kind})`, 1, `${e.id} ${e.name}`);
+        clearEnrollTodoCache();
         props.setPending([...pending, { ...e }]);
         done(`${e.name} 학생(${e.kind})을 엑셀 ${row}행에 기록했습니다.`);
+        // M365 간편 관리센터 담당자(없으면 관리자)에게 계정 할 일을 1:1 채팅으로 알린다(1.89.0). 실패해도 기록은 그대로
+        notifyAccountTodo({ ...e })
+          .then((n) => n && setMsg((m) => (m && m.type !== MessageBarType.error ? { ...m, text: `${m.text}\n${n}` } : m)))
+          .catch(() => undefined);
       }
       props.onChanged();
       reset();

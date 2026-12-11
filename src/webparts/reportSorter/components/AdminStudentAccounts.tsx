@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { loadPrimaryPassword, savePrimaryPassword } from '../services/primaryPassword';
 import type * as ExcelJSType from 'exceljs';
 import { Checkbox, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
@@ -82,6 +83,8 @@ const FILLED_TEXT = '지금 학생 명단을 채운 양식';
 interface IProps {
   data: IAppData;
   graph: Graph;
+  /** 관리자·M365 담당자 메일(대표 비밀번호 폴더 권한) */
+  allowed?: string[];
 }
 
 interface ISources {
@@ -239,6 +242,22 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
   const [acceptByName, setAcceptByName] = React.useState(false);
   const [skuId, setSkuId] = React.useState<string>('');
   const [password, setPassword] = React.useState('');
+  // 저장해 둔 학교 대표 비밀번호(관리자 기록 폴더, 1.89.0)를 미리 채운다
+  const [savedPw, setSavedPw] = React.useState('');
+  const [keepPw, setKeepPw] = React.useState(false);
+  React.useEffect(() => {
+    let live = true;
+    loadPrimaryPassword(graph, data.settingsLoc)
+      .then((v) => {
+        if (!live || !v) return;
+        setSavedPw(v);
+        setPassword((cur) => cur || v);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [graph, data.settingsLoc]);
   const [resetPassword, setResetPassword] = React.useState(true);
   const [filter, setFilter] = React.useState<SaAction | 'all'>('all');
   const [trialId, setTrialId] = React.useState<string>('');
@@ -473,6 +492,12 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
     }
     setErr(undefined);
     setMsg(undefined);
+    if (pwNeeded && keepPw && password !== savedPw) {
+      await savePrimaryPassword(graph, data.settingsLoc, password, data.me.displayName, props.allowed || [], data.me.mail || data.me.userPrincipalName || '').then(
+        () => setSavedPw(password),
+        (e) => setMsg(e instanceof Error ? e.message : String(e))
+      );
+    }
     setProgress({ done: 0, total: 1, text: '시작하는 중…' });
     try {
       const r = await applySaPlan(
@@ -1052,11 +1077,19 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
               styles={{ root: { width: 260 } }}
             />
           </div>
+          {!!password && password !== savedPw && (
+            <Checkbox
+              styles={{ root: { marginTop: 6 } }}
+              label={savedPw ? '바꾼 비밀번호를 대표 비밀번호로 저장(다음에도 이 값으로 채움)' : '이 비밀번호를 대표 비밀번호로 저장(다음에도 자동으로 채움)'}
+              checked={keepPw}
+              onChange={(_, v) => setKeepPw(!!v)}
+            />
+          )}
           {src.skus.length === 0 && <p className={styles.badText}>라이선스 목록을 읽지 못했습니다. 새 계정은 라이선스 없이 만들어집니다(관리 센터에서 넣을 수 있음).</p>}
           {src.skus.length > 0 && !skuId && counts.create > 0 && <p className={styles.badText}>학생용 라이선스를 찾지 못해 &apos;넣지 않음&apos;으로 두었습니다. 넣을 라이선스를 골라 주세요.</p>}
           <Checkbox styles={{ root: { marginTop: 8 } }} label={`주소 바꾸는 재학생 ${counts.rename}명의 비밀번호도 대표 비밀번호로 초기화하기`} checked={resetPassword} onChange={(_, v) => setResetPassword(!!v)} />
           <p className={styles.muted}>
-            새 계정과 (고른 경우) 재학생 계정에 같은 대표 비밀번호를 넣고, 처음 로그인할 때 학생이 스스로 바꾸게 합니다. 대표 비밀번호는 저장하지 않으니 바꿀 때마다 입력해 주세요(8자 이상, 대문자·소문자·숫자·기호 중 3가지). 학교 이름·연도처럼 쉬운 말은 Microsoft가 거절할 수 있습니다.
+            새 계정과 (고른 경우) 재학생 계정에 같은 대표 비밀번호를 넣고, 처음 로그인할 때 학생이 스스로 바꾸게 합니다. 저장해 둔 대표 비밀번호가 있으면 미리 채워집니다(관리자·담당자만 여는 ‘관리자 기록’ 폴더에 저장). 비밀번호는 8자 이상, 대문자·소문자·숫자·기호 중 3가지여야 합니다. 학교 이름·연도처럼 쉬운 말은 Microsoft가 거절할 수 있습니다.
           </p>
 
           <StepTitle n={6}>바꾸기</StepTitle>

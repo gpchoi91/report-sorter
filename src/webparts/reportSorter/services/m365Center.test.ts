@@ -704,8 +704,8 @@ describe('기능 설정', () => {
     expect(row.apply({}, [{ name: 'a', email: 'a@x' }]).m365).toEqual({ managers: [{ name: 'a', email: 'a@x' }] });
   });
   it('기능 탭·새 학년도 체크리스트 항목이 있다', () => {
-    expect(FEATURE_TABS.m365.map((x) => x.key)).toEqual(['change', 'newUser', 'newGroup', 'log']);
-    expect(YEAR_STEPS.filter((s) => s.feature === 'm365').map((s) => s.id).sort()).toEqual(['graduates', 'staffM365']);
+    expect(FEATURE_TABS.m365.map((x) => x.key)).toEqual(['change', 'enroll', 'newUser', 'newGroup', 'log']);
+    expect(YEAR_STEPS.filter((s) => s.feature === 'm365').map((s) => s.id).sort()).toEqual(['enrollAccounts', 'graduates', 'staffM365']);
   });
   it('화면은 FEATURE_NO_ALL로 모두 사용 선택지를 숨기고, 처음 화면에 기능이 붙어 있다', () => {
     const rs = fs.readFileSync(path.join(COMPONENTS, 'ReportSorter.tsx'), 'utf8');
