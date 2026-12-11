@@ -3,12 +3,13 @@ import styles from './ReportSorter.module.scss';
 import { Graph } from '../services/graph';
 import { IAppData } from '../services/config';
 import { currentSchoolYear } from '../services/classify';
-import { EnrollmentStore } from '../services/enrollment';
+import { EnrollmentStore, isNoYearSheet } from '../services/enrollment';
 import { readJson } from '../services/store';
 import { isTestEnv } from '../services/env';
 import { CENTER_FOLDER } from '../services/centerFolder';
+import { loadEnrollMarks } from '../services/enrollMarks';
 import { CENTER_HISTORY_FILE, CenterCall, ICHistory, loadCenterUsers, runsOf } from '../services/m365Center';
-import { IEaItem, actionable, enrollTodo, studentDomain, studentNameFormat, studentPrefix } from '../services/enrollAccounts';
+import { IEaItem, actionable, aliasesOf, enrollTodo, studentDomain, studentNameFormat, studentPrefix } from '../services/enrollAccounts';
 
 /**
  * 처음 화면 맨 위 칸(관리자·M365 간편 관리센터 담당자만, 1.89.0): 학적변동 계정 할 일 건수.
@@ -28,6 +29,7 @@ export function EnrollTodoBox(props: { graph: Graph; data: IAppData; enrollLink?
   React.useEffect(() => {
     if (!props.enrollLink) return;
     let live = true;
+    setFailed(false);
     const key = `${props.enrollLink}|${data.me.id}`;
     if (cache && cache.key === key && Date.now() - cache.at < CACHE_MS) {
       setItems(cache.items);
@@ -36,13 +38,22 @@ export function EnrollTodoBox(props: { graph: Graph; data: IAppData; enrollLink?
     const year = currentSchoolYear();
     const call: CenterCall = (m, p, b, h, s) => graph.call(m, p, b, h, s);
     (async (): Promise<IEaItem[]> => {
-      const book = await new EnrollmentStore(graph, props.enrollLink!).load(undefined, { year });
+      // 새 학년도 초 올해 시트가 아직 없으면 할 일 없음
+      const book = await new EnrollmentStore(graph, props.enrollLink!).load(undefined, { year }).catch((e) => {
+        if (isNoYearSheet(e)) return { rows: [] as { kind: string; id: string; name: string; outDate: string; inDate: string; row: number }[] };
+        throw e;
+      });
       const rows = book.rows.map((r) => ({ kind: r.kind, id: r.id, name: r.name, outDate: r.outDate, inDate: r.inDate, row: r.row }));
       // 올해 기록이 없으면 학교 계정은 읽지 않는다(처음 화면을 가볍게)
       if (!rows.some((r) => r.kind && r.name)) return [];
-      const [users, hist] = await Promise.all([loadCenterUsers(call), readJson<ICHistory>(graph, data.settingsLoc, `${CENTER_FOLDER}/${CENTER_HISTORY_FILE}`).catch(() => undefined)]);
+      const [users, hist, marks] = await Promise.all([
+        loadCenterUsers(call),
+        readJson<ICHistory>(graph, data.settingsLoc, `${CENTER_FOLDER}/${CENTER_HISTORY_FILE}`).catch(() => undefined),
+        // 표시 파일을 못 읽으면 처리한 줄이 다시 뜨므로 '읽지 못함'으로 보인다
+        loadEnrollMarks(graph, data.settingsLoc)
+      ]);
       const my = (data.me.userPrincipalName || '').split('@')[1] || '';
-      return enrollTodo({ rows, users, groups: [], runs: runsOf(hist), prefix: studentPrefix(users, year), domain: studentDomain(users, my), nameFormat: studentNameFormat(users), now: Date.now(), test: isTestEnv() });
+      return enrollTodo({ rows, users, groups: [], runs: runsOf(hist), prefix: studentPrefix(users, year), domain: studentDomain(users, my), nameFormat: studentNameFormat(users), now: Date.now(), test: isTestEnv(), done: Object.keys(marks.marks), aliases: aliasesOf(marks.marks) });
     })()
       .then((list) => {
         cache = { key, at: Date.now(), items: list };
@@ -60,7 +71,7 @@ export function EnrollTodoBox(props: { graph: Graph; data: IAppData; enrollLink?
   if (failed)
     return (
       <div className={`${styles.section} ${styles.setukAskBox}`} role="region" aria-label="학적변동 계정 할 일">
-        <span className={styles.muted}>🔄 학적변동 계정 할 일을 읽지 못했습니다(학적변동 기록 파일이나 학교 계정 목록).</span>{' '}
+        <span className={styles.muted}>🔄 학적변동 계정 할 일을 읽지 못했습니다(학적변동 기록 파일, 학교 계정 목록 또는 처리 표시 파일).</span>{' '}
         <button type="button" className={styles.pillBtn} onClick={props.onOpen}>
           🧰 관리센터에서 확인
         </button>

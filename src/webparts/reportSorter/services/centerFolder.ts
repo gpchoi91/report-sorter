@@ -113,17 +113,26 @@ export async function secureCenterFolder(d: ICenterFolderDeps, loc: IStoreLocati
 }
 
 /**
- * 폴더가 이미 따로 잠겨 있고(상속 끊김) 나도 편집 권한 명단에 있는지.
- * 사이트 소유자가 아닌 담당자는 권한을 맞추지 못하므로, 이미 잠겨 있으면 그대로 써도 된다.
+ * 폴더가 이미 따로 잠겨 있고(상속 끊김) 권한이 사이트 소유자 그룹과 관리자·담당자(allowed)뿐인지.
+ * 사이트 소유자가 아닌 담당자는 권한을 맞추지 못하므로, 이미 이렇게 잠겨 있으면 그대로 써도 된다.
+ * 권한 목록을 읽지 못하거나 다른 사람·그룹이 있으면 false(비밀번호를 두지 않음).
  */
-export async function centerFolderLocked(d: ICenterFolderDeps, loc: IStoreLocation): Promise<boolean> {
+export async function centerFolderLocked(d: ICenterFolderDeps, loc: IStoreLocation, allowed: string[]): Promise<boolean> {
+  const want = allowed.map(lower).filter((x) => /@/.test(x));
   try {
     const f = await centerFolder(d, loc);
     const it = await d.call<{ sharepointIds?: { listId: string; listItemId: string; siteUrl: string } }>('GET', `/drives/${f.driveId}/items/${f.id}?$select=sharepointIds`);
     if (!it || !it.sharepointIds || !it.sharepointIds.siteUrl) return false;
     const { siteUrl, listId, listItemId } = it.sharepointIds;
-    const u = await d.sp<{ HasUniqueRoleAssignments?: boolean }>(siteUrl, 'GET', `web/lists(guid'${listId}')/items(${listItemId})?$select=HasUniqueRoleAssignments`);
-    return !!(u && u.HasUniqueRoleAssignments);
+    const item = `web/lists(guid'${listId}')/items(${listItemId})`;
+    const u = await d.sp<{ HasUniqueRoleAssignments?: boolean }>(siteUrl, 'GET', `${item}?$select=HasUniqueRoleAssignments`);
+    if (!u || !u.HasUniqueRoleAssignments) return false;
+    const owner = await d.sp<{ Id: number }>(siteUrl, 'GET', 'web/associatedownergroup?$select=Id');
+    const list = await d.sp<{ value?: IRoleAssignment[] }>(siteUrl, 'GET', `${item}/roleassignments?$expand=Member&$select=PrincipalId,Member/Email,Member/PrincipalType,Member/LoginName`);
+    const now = (list && list.value) || [];
+    if (!now.length) return false;
+    const mailOf = (r: IRoleAssignment): string => lower((r.Member && r.Member.Email) || String((r.Member && r.Member.LoginName) || '').split('|').pop());
+    return now.every((r) => r.PrincipalId === owner.Id || (!!r.Member && r.Member.PrincipalType === 1 && want.indexOf(mailOf(r)) >= 0));
   } catch {
     return false;
   }
