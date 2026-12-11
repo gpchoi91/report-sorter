@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" width="192" height="192">
+  <rect width="192" height="192" fill="#2f5fc0"/>
+  <!-- 말풍선 하나 + 큰 종이비행기(보내기): Teams 기본 채팅(겹친 말풍선)과 구분 -->
+  <path d="M52 36h88a20 20 0 0 1 20 20v52a20 20 0 0 1-20 20H88l-30 26v-26h-6a20 20 0 0 1-20-20V56a20 20 0 0 1 20-20z" fill="#ffffff"/>
+  <path d="M60 84L134 54L112 114L98 92z" fill="#2f5fc0"/>
+  <path d="M98 92L134 54" stroke="#ffffff" stroke-width="5" stroke-linecap="round"/>
+</svg>

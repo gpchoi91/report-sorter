@@ -12,13 +12,18 @@ import { APP_VERSION } from '../src/webparts/reportSorter/services/version';
 import { IGuardLog, guardLogs, onGuardLog } from '../src/webparts/reportSorter/services/testGuard';
 import { app, nestedAppAuth } from '@microsoft/teams-js';
 import { MsalTokenProvider, initTeams, loadWebConfig, loginErrorText } from './auth';
+import { SINGLE_APP_IDS, SINGLE_APPS, singleAppOf } from '../src/webparts/reportSorter/services/singleApp';
 
 // 테스트 주소(…/staging/)는 VITE_APP_ENV=test 로 빌드한다(.github/workflows/pages.yml)
 setAppEnv(import.meta.env.VITE_APP_ENV === 'test' ? 'test' : 'production');
 if (isTestEnv()) document.title = `[테스트] ${document.title}`;
 
-/** 이 환경의 주소(운영: …/report-sorter/, 테스트: …/report-sorter/staging/) */
-const WEB_URL = new URL('./', window.location.href).href.split('?')[0];
+/** 기능 하나만 여는 전용 Teams 앱(?app=chat = 「선생님께 채팅」 앱, teams/chat-app/manifest.json) */
+const ONLY = singleAppOf(window.location.search);
+if (ONLY) document.title = document.title.replace(/^(\[테스트\] )?.*$/, `$1${SINGLE_APPS[ONLY].title}`);
+
+/** 이 환경의 주소(운영: …/report-sorter/, 테스트: …/report-sorter/staging/). 전용 앱이면 ?app=도 붙인다 */
+const WEB_URL = new URL('./', window.location.href).href.split('?')[0] + (ONLY ? `?app=${ONLY}` : '');
 
 /** 테스트 환경은 보고서 폴더·예약 알림 목록을 (테스트) 이름으로 따로 쓴다 */
 const CONFIG: IAppConfig = isTestEnv()
@@ -64,8 +69,8 @@ function App(): React.ReactElement {
   const [inTeams, setInTeams] = React.useState(false);
   const [notice, setNotice] = React.useState<string>();
   const [appLink, setAppLink] = React.useState<string>(
-    // Teams 밖에서 열면 개인 앱(테스트용 zip)의 바로가기를 쓴다
-    'https://teams.microsoft.com/l/entity/92f5d9ee-09a7-4bf6-8dc9-db72b1b07c45/reportSorterWeb'
+    // Teams 밖에서 열면 개인 앱(테스트용 zip)의 바로가기를 쓴다. 전용 앱은 Teams 밖이면 이 웹 주소(?app=)를 쓴다
+    ONLY ? WEB_URL : 'https://teams.microsoft.com/l/entity/92f5d9ee-09a7-4bf6-8dc9-db72b1b07c45/reportSorterWeb'
   );
   const [dark, setDark] = React.useState<boolean>(
     () => !!window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
@@ -98,6 +103,8 @@ function App(): React.ReactElement {
         if (teams.page.subPageId) setInitialFeature(teams.page.subPageId);
         const appId = teams.app.appId ? teams.app.appId.toString() : '';
         if (appId && teams.page.id) setAppLink(`https://teams.microsoft.com/l/entity/${appId}/${encodeURIComponent(teams.page.id)}`);
+        // 전용 앱인데 Teams가 앱 id를 알려 주지 않으면(일부 모바일) 매니페스트 id로(teams/chat-app, teams/chat-test-app)
+        else if (ONLY) setAppLink(`https://teams.microsoft.com/l/entity/${isTestEnv() ? SINGLE_APP_IDS.test : SINGLE_APP_IDS.production}/${SINGLE_APPS[ONLY].entityId}`);
         try {
           app.registerOnThemeChangeHandler((t) => setDark(t !== 'default'));
         } catch {
@@ -182,6 +189,7 @@ function App(): React.ReactElement {
       appLink={appLink}
       initialFeature={initialFeature}
       onSignOut={inTeams ? undefined : () => void signOut()}
+      only={ONLY}
     />
   );
 }

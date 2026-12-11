@@ -1,0 +1,42 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/teams/v1.17/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.17",
+  "version": "1.0.0",
+  "id": "5dabbcd6-7d9c-42d1-8ed8-e321b64dbcf3",
+  "developer": {
+    "name": "대진고등학교",
+    "websiteUrl": "https://gpchoi91.github.io/report-sorter/staging/?app=chat",
+    "privacyUrl": "https://gpchoi91.github.io/report-sorter/staging/?app=chat",
+    "termsOfUseUrl": "https://gpchoi91.github.io/report-sorter/staging/?app=chat"
+  },
+  "name": {
+    "short": "선생님께 채팅(테스트)",
+    "full": "선생님께 채팅 보내기(테스트) - 새 버전 점검용, 관리자 전용"
+  },
+  "description": {
+    "short": "선생님께 채팅 앱의 새 버전을 운영 전에 점검하는 테스트 앱",
+    "full": "「선생님께 채팅」 앱의 새 버전을 먼저 띄워 보는 테스트 앱입니다. 채팅·채널 알림은 '나와의 채팅'으로만 가고, 저장은 (테스트) 폴더에만 합니다. 관리자만 씁니다."
+  },
+  "icons": {
+    "color": "color.png",
+    "outline": "outline.png"
+  },
+  "accentColor": "#C19C00",
+  "staticTabs": [
+    {
+      "entityId": "chatSend",
+      "name": "선생님께 채팅(테스트)",
+      "contentUrl": "https://gpchoi91.github.io/report-sorter/staging/?app=chat",
+      "websiteUrl": "https://gpchoi91.github.io/report-sorter/staging/?app=chat",
+      "scopes": [
+        "personal"
+      ]
+    }
+  ],
+  "permissions": [
+    "identity"
+  ],
+  "validDomains": [
+    "gpchoi91.github.io"
+  ]
+}
