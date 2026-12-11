@@ -2036,3 +2036,43 @@ describe('바꾸기: 라이선스', () => {
     expect(byName('둘').assignedLicenses).toEqual([{ skuId: 'A1' }]);
   });
 });
+
+describe('검토 1회차: 반 그룹 칸·라이선스 칸 안전', () => {
+  const sec21 = grp('2학년 1반');
+  const old11 = grp('1학년 1반');
+  const a = acct(up(26, '10101'), '김하나', { assignedLicenses: [{ skuId: 'A1' }], usageLocation: 'KR' });
+  test("'반 그룹' 칸에 동적 그룹을 적으면 그 학생 그룹은 건드리지 않음(옛 반에서도 안 뺌)", () => {
+    const dyn = grp('2학년 1반 자동', { groupTypes: ['DynamicMembership'], mail: `299@${D}` });
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '반 그룹': '2학년 1반 자동' })], dir: [a], allGroups: [sec21, old11, dyn], groupOf: { '2-1': sec21, '1-1': old11 }, members: { [sec21.id]: [], [old11.id]: [mem(a)], [dyn.id]: [] } }));
+    expect(p.groups.some((g) => g.remove.some((x) => x.userId === a.id) || g.add.some((x) => x.userId === a.id))).toBe(false);
+    expect(p.columnIssues[0].kind).toBe('group');
+  });
+  test("'반 그룹' 칸에만 나온 그룹은 넣기만(그 그룹의 다른 학생은 빼지 않음)", () => {
+    const g3 = grp('3학년 5반');
+    const other = acct(up(26, '30501'), '삼학년');
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '반 그룹': '3학년 5반' })], dir: [a, other], allGroups: [sec21, g3], groupOf: { '2-1': sec21 }, members: { [sec21.id]: [], [g3.id]: [mem(other)] } }));
+    const op = p.groups.find((g) => g.groupId === g3.id);
+    expect(op && op.add.length).toBe(1);
+    expect(op && op.remove.length).toBe(0);
+  });
+  test('새 계정 라이선스 칸을 못 알아보면 화면 기본 라이선스도 넣지 않음', () => {
+    const skus = [{ skuId: 'A1', skuPartNumber: 'STANDARDWOFFPACK_STUDENT' }];
+    const p = buildPlan(input({ list: [ny(1, 1, 1, '새', { 라이선스: 'A5 모름' })], skus }));
+    expect(itemsOf(p).find((x) => x.kind === 'create')?.licAdd).toEqual([]);
+    expect(p.columnIssues[0].text).toContain('라이선스 없이');
+  });
+  test('같은 라이선스를 직접·그룹으로 둘 다 받았으면 직접 것만 빼고 경고하지 않음', () => {
+    const skus = [{ skuId: 'A1', skuPartNumber: 'STANDARDWOFFPACK_STUDENT' }];
+    const b = acct(up(26, '10101'), '김하나', { assignedLicenses: [{ skuId: 'A1' }], licenseAssignmentStates: [{ skuId: 'A1' }, { skuId: 'A1', assignedByGroup: 'g' }] });
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: b.userPrincipalName, 라이선스: '없음' })], dir: [b], skus }));
+    expect(p.licenses[0].remove).toEqual(['A1']);
+    expect(p.columnIssues).toEqual([]);
+  });
+  test('명령 파일: 못 찾음(couldn\'t be found)은 성공으로 세지 않음', () => {
+    const dl = grp('201', { mail: `201@${D}`, mailEnabled: true, securityEnabled: false });
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName })], dir: [a], groupOf: { '2-1': dl }, members: { [dl.id]: [] } }));
+    const sc = exchangeScript(p) as string;
+    expect(sc).not.toMatch(/couldn't be found\|not found"\) \{ \$script:ok/);
+    expect(sc).toMatch(/isn't a member\|is not a member"\) \{ \$script:ok\+\+/);
+  });
+});

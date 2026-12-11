@@ -353,7 +353,45 @@ export async function applySaPlan(deps: ISaDeps, plan: ISaPlan, opts: ISaOptions
     await save();
   }
 
-  // 2) 새 계정 만들기 + 라이선스
+  // 2) 재학생 라이선스: 넣기·빼기를 한 번에(한쪽만 되는 일이 없게). 새 계정보다 먼저, 빼기만 하는 학생부터(남는 수량을 먼저 확보)
+  await pool(
+    items.filter((x) => x.kind === 'license').sort((x, y) => Number(!!(x.licAdd || []).length) - Number(!!(y.licAdd || []).length)),
+    3,
+    async (it) => {
+      if (deps.test) setItem(it, { status: 'simulated' });
+      else {
+        try {
+          if (it.noLocation) await deps.call('PATCH', `/users/${it.userId}`, { usageLocation: opts.usageLocation || 'KR' });
+          await deps.call('POST', `/users/${it.userId}/assignLicense`, { addLicenses: (it.licAdd || []).map((skuId) => ({ skuId, disabledPlans: [] })), removeLicenses: it.licRemove || [] });
+          setItem(it, { status: 'done' });
+        } catch (e) {
+          // 응답만 끊겼을 수 있다: 다시 읽어 원하는 대로면 된 것으로
+          let ok = false;
+          if (isTransient(e)) {
+            try {
+              const u = await deps.call<{ assignedLicenses?: { skuId: string }[]; licenseAssignmentStates?: { skuId: string; assignedByGroup?: string }[] }>(
+                'GET',
+                `/users/${it.userId}?$select=assignedLicenses,licenseAssignmentStates`
+              );
+              const has = (u.assignedLicenses || []).map((l) => lower(l.skuId));
+              // 뺀 것은 '직접 받은 것'이 없어졌는지로 본다(같은 라이선스를 그룹으로도 받으면 목록에는 남음)
+              const direct = (x: string): boolean =>
+                u.licenseAssignmentStates ? u.licenseAssignmentStates.some((t) => lower(t.skuId) === lower(x) && !t.assignedByGroup) : has.indexOf(lower(x)) >= 0;
+              ok = (it.licAdd || []).every((x) => has.indexOf(lower(x)) >= 0) && (it.licRemove || []).every((x) => !direct(x));
+            } catch {
+              ok = false;
+            }
+          }
+          if (ok) setItem(it, { status: 'done' });
+          else setItem(it, { status: 'failed', error: saErrText(e) });
+        }
+      }
+      tick(it.label);
+      await save();
+    }
+  );
+
+  // 2-1) 새 계정 만들기 + 라이선스
   await pool(
     items.filter((x) => x.kind === 'create'),
     3,
@@ -406,38 +444,6 @@ export async function applySaPlan(deps: ISaDeps, plan: ISaPlan, opts: ISaOptions
             addNote(it, `계정은 만들었지만 라이선스를 넣지 못했습니다: ${saErrText(e)}`, true);
             break;
           }
-        }
-      }
-      tick(it.label);
-      await save();
-    }
-  );
-
-  // 2-1) 재학생 라이선스: 넣기·빼기를 한 번에(한쪽만 되는 일이 없게)
-  await pool(
-    items.filter((x) => x.kind === 'license'),
-    3,
-    async (it) => {
-      if (deps.test) setItem(it, { status: 'simulated' });
-      else {
-        try {
-          if (it.noLocation) await deps.call('PATCH', `/users/${it.userId}`, { usageLocation: opts.usageLocation || 'KR' });
-          await deps.call('POST', `/users/${it.userId}/assignLicense`, { addLicenses: (it.licAdd || []).map((skuId) => ({ skuId, disabledPlans: [] })), removeLicenses: it.licRemove || [] });
-          setItem(it, { status: 'done' });
-        } catch (e) {
-          // 응답만 끊겼을 수 있다: 다시 읽어 원하는 대로면 된 것으로
-          let ok = false;
-          if (isTransient(e)) {
-            try {
-              const u = await deps.call<{ assignedLicenses?: { skuId: string }[] }>('GET', `/users/${it.userId}?$select=assignedLicenses`);
-              const has = (u.assignedLicenses || []).map((l) => lower(l.skuId));
-              ok = (it.licAdd || []).every((x) => has.indexOf(lower(x)) >= 0) && (it.licRemove || []).every((x) => has.indexOf(lower(x)) < 0);
-            } catch {
-              ok = false;
-            }
-          }
-          if (ok) setItem(it, { status: 'done' });
-          else setItem(it, { status: 'failed', error: saErrText(e) });
         }
       }
       tick(it.label);
@@ -740,7 +746,8 @@ export function exchangeScript(plan: ISaPlan, run?: ISaRun, now: Date = new Date
   const L: string[] = [
     `# 학생 반 메일 그룹 회원 바꾸기 (${plan.year}학년도, ${stamp} 만듦)`,
     '# 메일 그룹(배포 목록)은 Microsoft가 웹 앱에서 회원을 바꾸지 못하게 막아 두어, 이 명령 파일로 바꿉니다.',
-    "# 1) 앱에서 '모두 바꾸기'를 먼저 끝냅니다(새 주소·새 계정이 있어야 넣을 수 있음). 새 계정은 만든 뒤 30분쯤 지나서 실행합니다.",
+    "# 1) 앱에서 '모두 바꾸기'를 먼저 끝내고 30분쯤 지나서 실행합니다(바뀐 주소·새 계정이 Exchange에 퍼져야 찾을 수 있음).",
+    '#    \'찾을 수 없음(couldn\'t be found)\' 실패가 나오면 조금 더 기다렸다가 같은 파일을 다시 실행합니다.',
     '# 2) Exchange 관리자(또는 전역 관리자) 계정으로 Windows PowerShell을 열고, 처음 한 번만: Install-Module ExchangeOnlineManagement -Scope CurrentUser',
     '# 3) 이 파일을 실행합니다: powershell -ExecutionPolicy Bypass -File "이 파일 경로"  (또는 내용을 복사해 붙여 넣기)',
     '# 같은 파일을 두 번 실행해도 됩니다(이미 넣은·뺀 회원은 건너뜀).',
@@ -756,7 +763,7 @@ export function exchangeScript(plan: ISaPlan, run?: ISaRun, now: Date = new Date
     '}',
     'function Remove-M($g, $m) {',
     '  try { Remove-DistributionGroupMember -Identity $g -Member $m -BypassSecurityGroupManagerCheck -Confirm:$false -ErrorAction Stop; $script:ok++ }',
-    "  catch { if ($_.Exception.Message -match \"isn't a member|is not a member|couldn't be found|not found\") { $script:ok++ } else { $script:bad++; Write-Warning \"빼기 실패: $g → $m : $($_.Exception.Message)\" } }",
+    "  catch { if ($_.Exception.Message -match \"isn't a member|is not a member\") { $script:ok++ } else { $script:bad++; Write-Warning \"빼기 실패: $g → $m : $($_.Exception.Message)\" } }",
     '}',
     ''
   ];

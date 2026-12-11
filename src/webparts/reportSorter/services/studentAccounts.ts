@@ -328,7 +328,7 @@ export interface ISaPlan {
   /** 라이선스 바꾸기(재학생) */
   licenses: ISaLicOp[];
   /** '라이선스'·'반 그룹' 칸을 알아보지 못한 학생(그 학생은 그 일만 하지 않음) */
-  columnIssues: { id: string; name: string; text: string }[];
+  columnIssues: { id: string; name: string; text: string; kind: 'group' | 'license' }[];
 }
 
 export interface ISaPlanInput {
@@ -610,8 +610,15 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
     const gtext = groupColOf(src);
     if (gtext && active(st)) {
       const g = findGroupByText(allGroups, gtext);
-      if (!g) {
-        columnIssues.push({ id: st.id, name: st.name, text: `'반 그룹' 칸의 '${gtext}' 그룹을 찾지 못해 이 학생의 그룹은 바꾸지 않습니다(반 그룹 모양의 그룹 메일 주소·이름으로 적어 주세요).` });
+      const bad = !g
+        ? `'반 그룹' 칸의 '${gtext}' 그룹을 찾지 못해 이 학생의 그룹은 바꾸지 않습니다(반 그룹 모양의 그룹 메일 주소·이름으로 적어 주세요).`
+        : groupProblem(g)
+          ? `'반 그룹' 칸: ${groupProblem(g)} 이 학생의 그룹은 바꾸지 않습니다.`
+          : Object.keys(input.groupOf).filter((k) => input.groupOf[k] && (input.groupOf[k] as ISaGroup).id === g.id).length > 1
+            ? `'반 그룹' 칸의 '${g.displayName}'을 여러 반에 골라 두어 이 학생의 그룹은 바꾸지 않습니다.`
+            : '';
+      if (bad || !g) {
+        columnIssues.push({ id: st.id, name: st.name, text: bad, kind: 'group' });
         if (st.userId) groupHold[st.userId] = true;
       } else {
         overrideOf[st.id] = g;
@@ -620,11 +627,18 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
     }
     const ltext = licColOf(src);
     if (ltext && active(st)) {
-      if (!skus.length) columnIssues.push({ id: st.id, name: st.name, text: "라이선스 목록을 읽지 못해 '라이선스' 칸은 적용하지 않습니다." });
-      else {
+      // 새 계정은 칸을 못 알아보면 화면 기본 라이선스도 넣지 않는다(적은 것과 다른 라이선스가 들어가지 않게)
+      const fresh = st.action === 'create';
+      const tail = fresh ? '이 새 계정은 라이선스 없이 만듭니다(관리 센터나 다음 실행에서 넣어 주세요).' : '이 학생의 라이선스는 바꾸지 않습니다.';
+      if (!skus.length) {
+        columnIssues.push({ id: st.id, name: st.name, text: `라이선스 목록을 읽지 못해 '라이선스' 칸은 적용하지 않습니다. ${tail}`, kind: 'license' });
+        if (fresh) st.licWant = [];
+      } else {
         const r = parseLicenses(ltext, skus);
-        if (r.unknown.length) columnIssues.push({ id: st.id, name: st.name, text: `'라이선스' 칸의 ${r.unknown.map((x) => `'${x}'`).join(', ')}을(를) 학교 구독에서 찾지 못해 이 학생의 라이선스는 바꾸지 않습니다.` });
-        else st.licWant = r.ids;
+        if (r.unknown.length) {
+          columnIssues.push({ id: st.id, name: st.name, text: `'라이선스' 칸의 ${r.unknown.map((x) => `'${x}'`).join(', ')}을(를) 학교 구독에서 찾지 못했습니다. ${tail}`, kind: 'license' });
+          if (fresh) st.licWant = [];
+        } else st.licWant = r.ids;
       }
     }
   });
@@ -643,11 +657,12 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
     const byGroup = (x: string): boolean => states.some((t) => lower(t.skuId) === lower(x) && !!t.assignedByGroup);
     const unwanted = ((d && d.assignedLicenses) || []).map((l) => l.skuId).filter((x) => want.indexOf(lower(x)) < 0);
     const remove = unwanted.filter(direct);
-    const stuck = unwanted.filter(byGroup);
+    const stuck = unwanted.filter((x) => byGroup(x) && !states.some((t) => lower(t.skuId) === lower(x) && !t.assignedByGroup));
     if (stuck.length)
       columnIssues.push({
         id: st.id,
         name: st.name,
+        kind: 'license',
         text: `그룹으로 받은 라이선스(${stuck.map((x) => { const k = skus.find((u) => lower(u.skuId) === lower(x)); return k ? skuName(k) : x.slice(0, 8); }).join(', ')})는 학생 계정에서 뺄 수 없어 그대로 둡니다(라이선스를 주는 그룹에서 빼야 함).`
       });
     if (add.length || remove.length) licenses.push({ id: st.id, name: st.name, userId: st.userId, upn: st.toUpn, add, remove, noLocation: (add.length > 0 && !(d && d.usageLocation)) || undefined });
@@ -687,11 +702,11 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
   /** 학생이 들어갈 그룹: '반 그룹' 칸 → 그 반 그룹. 칸을 못 알아본 학생은 그룹 작업 없음 */
   const groupFor = (s: ISaStudent): ISaGroup | undefined => {
     if (s.userId && groupHold[s.userId]) return undefined;
-    if (!s.userId && columnIssues.some((x) => x.id === s.id && /반 그룹/.test(x.text))) return undefined;
+    if (!s.userId && columnIssues.some((x) => x.id === s.id && x.kind === 'group')) return undefined;
     return overrideOf[s.id] || input.groupOf[classKey(s.grade, s.cls)];
   };
   // 살펴볼 그룹: 반마다 고른 그룹 + '반 그룹' 칸에 적힌 그룹
-  const todo: { g: number; c: number; grp: ISaGroup }[] = [];
+  const todo: { g: number; c: number; grp: ISaGroup; addOnly?: boolean }[] = [];
   const done: { [gid: string]: boolean } = {};
   classes
     .map((k) => k.split('-').map(Number))
@@ -710,14 +725,15 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
       if (!done[grp.id]) todo.push({ g, c, grp });
       done[grp.id] = true;
     });
+  // '반 그룹' 칸에만 나온 그룹(어느 반 그룹으로도 고르지 않음)은 넣기만 한다(다른 회원은 건드리지 않음)
   Object.keys(overrideOf).forEach((sid) => {
     const grp = overrideOf[sid];
     if (done[grp.id]) return;
     done[grp.id] = true;
     const k = classOfGroup(grp);
-    todo.push({ g: k ? k.grade : 0, c: k ? k.cls : 0, grp });
+    todo.push({ g: k ? k.grade : 0, c: k ? k.cls : 0, grp, addOnly: true });
   });
-  todo.forEach(({ g, c, grp }) => {
+  todo.forEach(({ g, c, grp, addOnly }) => {
     const problem = groupProblem(grp);
     if (problem) {
       groupIssues.push({ grade: g, cls: c, text: problem });
@@ -735,7 +751,7 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
     // 빼는 회원: 이번에 찾은 학생(다른 그룹으로 감), 졸업·전출 목록 학생, 또는 못 찾은 학생이 하나도 없을 때만.
     // 못 찾은 학생이 남아 있으면 누구 계정인지 모르는 회원은 그대로 둔다(그 학생이 반 그룹에서 빠지지 않게)
     const removable = (id: string): boolean => !!matchedIds[id] || !!leftIds[id] || !unresolved;
-    const remove = now.filter((m) => !wantIds[m.id] && !hold[m.id] && removable(m.id)).map((m) => ({ userId: m.id, upn: m.userPrincipalName, name: m.displayName || m.userPrincipalName }));
+    const remove = (addOnly ? [] : now).filter((m) => !wantIds[m.id] && !hold[m.id] && removable(m.id)).map((m) => ({ userId: m.id, upn: m.userPrincipalName, name: m.displayName || m.userPrincipalName }));
     const ex = groupViaExchange(grp);
     if (add.length || remove.length) groups.push({ grade: g, cls: c, groupId: grp.id, groupName: grp.displayName, add, remove, exchange: ex || undefined, groupMail: grp.mail });
   });

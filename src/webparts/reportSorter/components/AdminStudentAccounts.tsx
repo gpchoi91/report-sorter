@@ -24,7 +24,7 @@ import {
   buildPlan,
   classKey,
   domainProblem,
-  groupEditable,
+  groupProblem,
   groupViaExchange,
   guessDomain,
   guessNameFormat,
@@ -363,8 +363,8 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       const auto = matchGroups(groups);
       const pick: { [k: string]: string } = {};
       Object.keys(auto).forEach((k) => {
-        // 회원을 바꿀 수 있는 그룹이 하나뿐이면 그것(메일 그룹·동적 그룹은 빼고)
-        const ok = auto[k].filter(groupEditable);
+        // 회원을 바꿀 수 있는 그룹(앱이 직접 또는 메일 그룹 명령 파일)이 하나뿐이면 그것. 여럿이면 직접 고르게(동적·동기화 그룹은 빼고)
+        const ok = auto[k].filter((g) => !groupProblem(g));
         if (ok.length === 1) pick[k] = ok[0].id;
         else if (!ok.length && auto[k].length === 1) pick[k] = auto[k][0].id;
       });
@@ -449,7 +449,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
         c.groupAdd || c.groupRemove ? `• 반 그룹 넣기 ${c.groupAdd}명 · 빼기 ${c.groupRemove}명` : '',
         c.license ? `• 라이선스 바꾸기 ${c.license}명 (넣기 ${p.licenses.reduce((t, l) => t + l.add.length, 0)}개 · 빼기 ${p.licenses.reduce((t, l) => t + l.remove.length, 0)}개)` : '',
         c.exAdd || c.exRemove ? `• 메일 그룹 넣기 ${c.exAdd}명 · 빼기 ${c.exRemove}명은 앱이 바꾸지 않습니다. 끝난 뒤 '메일 그룹 명령 파일'로 바꿔 주세요.` : '',
-        !trial && short.length ? `• ⚠ 라이선스가 모자랍니다: ${short.map((x) => `${x.name} ${x.need - x.free}개`).join(', ')}` : '',
+        !trial && short.length ? `• ⚠ 라이선스가 모자랍니다: ${short.map((x) => `${x.name} ${x.need - x.free}개`).join(', ')} (졸업생 라이선스를 먼저 회수해 주세요)` : '',
         !trial && counts.unmatched + counts.conflict ? `• 못 찾음·확인 필요 ${counts.unmatched + counts.conflict}명은 건너뜁니다.` : '',
         !trial && unpicked ? `• 그룹을 정하지 않은 반 ${unpicked}개는 그룹 작업을 하지 않습니다.` : '',
         ym ? `• ⚠ 지금 계정 주소가 대부분 ${ym.seen}로 시작합니다. ${year}학년도가 맞는지 확인해 주세요(보통 ${ym.expected}).` : '',
@@ -941,7 +941,11 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
           {(counts.exAdd > 0 || counts.exRemove > 0) && (
             <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginTop: 6 } }}>
               <div>
-                메일 그룹(배포 목록) 넣기 {counts.exAdd}명 · 빼기 {counts.exRemove}명은 Microsoft가 웹 앱에서 바꾸지 못하게 막아 두어, 명령 파일로 바꿉니다. &apos;모두 바꾸기&apos;를 먼저 끝낸 뒤(새 계정은 30분쯤 뒤) 이 파일을 Exchange 관리자 계정으로 실행해 주세요. 파일 맨 위에 실행 방법이 있고, -Undo를 붙이면 되돌립니다.
+                메일 그룹(배포 목록) 넣기 {counts.exAdd}명 · 빼기 {counts.exRemove}명은 Microsoft가 웹 앱에서 바꾸지 못하게 막아 두어, 명령 파일로 바꿉니다.{' '}
+                {counts.create + counts.rename > 0
+                  ? "'모두 바꾸기'를 먼저 끝내고 30분쯤 지나서 이 파일을 Exchange 관리자 계정으로 실행해 주세요(주소가 바뀌어야 새 주소로 찾을 수 있음)."
+                  : '바꿀 계정 주소가 없으니 바로 이 파일을 Exchange 관리자 계정으로 실행하면 됩니다.'}{' '}
+                파일 맨 위에 실행 방법이 있고, -Undo를 붙이면 되돌립니다.
               </div>
               <DefaultButton styles={{ root: { marginTop: 6 } }} text="📜 메일 그룹 명령 파일 받기" onClick={() => downloadScript()} />
             </MessageBar>

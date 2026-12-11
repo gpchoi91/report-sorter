@@ -117,6 +117,9 @@ export function groupBlock(g: IAcctGroup): string | undefined {
   const types = g.groupTypes || [];
   if (g.mailEnabled && g.securityEnabled && types.indexOf('Unified') < 0 && types.indexOf('DynamicMembership') < 0 && !g.membershipRule && !g.onPremisesSyncEnabled)
     return `'${g.displayName}'은 메일 사용 보안 그룹이라 Microsoft 365가 앱에서 회원을 바꾸지 못하게 합니다. Exchange 관리 센터 › 받는 사람 › 그룹에서 바꿔 주세요.`;
+  // 배포 목록(메일 그룹)도 Graph로 회원을 바꿀 수 없다(학생 쪽 groupProblem은 명령 파일로 처리하므로 여기서 막는다)
+  if (g.mailEnabled && !g.securityEnabled && types.indexOf('Unified') < 0 && types.indexOf('DynamicMembership') < 0 && !g.membershipRule && !g.onPremisesSyncEnabled)
+    return `'${g.displayName}'은 메일 그룹(배포 목록)이라 Microsoft 365가 앱에서 회원을 바꾸지 못하게 합니다. Exchange 관리 센터 › 받는 사람 › 그룹에서 바꿔 주세요.`;
   return groupProblem(g);
 }
 export const groupManaged = (g: IAcctGroup): boolean => !groupBlock(g);
