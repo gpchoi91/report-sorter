@@ -157,6 +157,73 @@ describe('Graph.call 다시 시도', () => {
     (global as unknown as { setTimeout: unknown }).setTimeout = realTimeout;
   });
 
+  it('엑셀 세션(1.90.2): 그동안 그 파일 workbook 요청에 세션 머리글이 붙고, 겹치면 하나를 같이 쓰고, 끝나면 닫는다', async () => {
+    const seen: { url: string; sid?: string }[] = [];
+    global.fetch = jest.fn(async (u: unknown, init: RequestInit) => {
+      const url = String(u);
+      seen.push({ url, sid: (init.headers as Record<string, string>)['workbook-session-id'] });
+      return res({ status: 200, body: /createSession$/.test(url) ? { id: 'S1' } : { v: 1 } });
+    }) as unknown as typeof fetch;
+    const g = new Graph({ getToken: async () => 't' });
+    await Promise.all([
+      g.withWorkbookSession('d', 'F1', async () => {
+        await g.call('GET', '/drives/d/items/F1/workbook/worksheets/a/usedRange');
+        await g.call('GET', '/drives/d/items/F2/workbook/worksheets/a/usedRange');
+      }),
+      g.withWorkbookSession('d', 'F1', () => g.call('PATCH', "/drives/d/items/F1/workbook/worksheets/a/range(address='A1')", { values: [[1]] }))
+    ]);
+    await g.call('GET', '/drives/d/items/F1/workbook/worksheets/a/usedRange');
+    expect(seen.filter((x) => /createSession$/.test(x.url)).length).toBe(1);
+    expect(seen.filter((x) => /closeSession$/.test(x.url)).map((x) => x.sid)).toEqual(['S1']);
+    const ws = seen.filter((x) => /worksheets/.test(x.url));
+    expect(ws.filter((x) => /F2/.test(x.url)).map((x) => x.sid)).toEqual([undefined]);
+    expect(ws.filter((x) => /F1/.test(x.url)).map((x) => x.sid)).toEqual(['S1', 'S1', undefined]);
+  });
+
+  it('엑셀 세션을 못 열면 세션 없이 그대로 한다', async () => {
+    global.fetch = jest.fn(async (u: unknown) =>
+      /createSession$/.test(String(u)) ? res({ status: 403, body: { error: { message: 'denied' } } }) : res({ status: 200, body: { v: 1 } })
+    ) as unknown as typeof fetch;
+    const g = new Graph({ getToken: async () => 't' });
+    await expect(g.withWorkbookSession('d', 'F1', () => g.call('GET', '/drives/d/items/F1/workbook/worksheets/a/usedRange'))).resolves.toEqual({ v: 1 });
+  });
+
+  it('엑셀 세션이 끊기면(404 세션 없음) 세션 없이 한 번 다시 보내고 그 뒤로는 세션 없이', async () => {
+    const seen: (string | undefined)[] = [];
+    global.fetch = jest.fn(async (u: unknown, init: RequestInit) => {
+      const url = String(u);
+      const sid = (init.headers as Record<string, string>)['workbook-session-id'];
+      if (/createSession$/.test(url)) return res({ status: 201, body: { id: 'S1' } });
+      if (/closeSession$/.test(url)) return res({ status: 204, body: {} });
+      seen.push(sid);
+      return sid ? res({ status: 404, body: { error: { code: 'InvalidSessionNotFound', message: 'session not found' } } }) : res({ status: 200, body: { v: 1 } });
+    }) as unknown as typeof fetch;
+    const g = new Graph({ getToken: async () => 't' });
+    await g.withWorkbookSession('d', 'F1', async () => {
+      await expect(g.call('PATCH', "/drives/d/items/F1/workbook/worksheets/a/range(address='A1')", { values: [[1]] })).resolves.toEqual({ v: 1 });
+      await g.call('GET', '/drives/d/items/F1/workbook/worksheets/a/usedRange');
+    });
+    expect(seen).toEqual(['S1', undefined, undefined]);
+  });
+
+  it('엑셀 세션 안의 일반 404(없는 표 등)는 세션을 버리지 않는다', async () => {
+    const seen: (string | undefined)[] = [];
+    global.fetch = jest.fn(async (u: unknown, init: RequestInit) => {
+      const url = String(u);
+      const sid = (init.headers as Record<string, string>)['workbook-session-id'];
+      if (/createSession$/.test(url)) return res({ status: 201, body: { id: 'S1' } });
+      if (/closeSession$/.test(url)) return res({ status: 204, body: {} });
+      seen.push(sid);
+      return /tables/.test(url) ? res({ status: 404, body: { error: { code: 'ItemNotFound', message: 'not found' } } }) : res({ status: 200, body: { v: 1 } });
+    }) as unknown as typeof fetch;
+    const g = new Graph({ getToken: async () => 't' });
+    await g.withWorkbookSession('d', 'F1', async () => {
+      await expect(g.call('GET', '/drives/d/items/F1/workbook/tables/T1/columns')).rejects.toMatchObject({ status: 404 });
+      await g.call('GET', '/drives/d/items/F1/workbook/worksheets/a/usedRange');
+    });
+    expect(seen).toEqual(['S1', 'S1']);
+  });
+
   it('401이면 토큰을 새로 받아 한 번 다시 보낸다', async () => {
     const tokens: (boolean | undefined)[] = [];
     const g = new Graph({ getToken: async (_r, force) => { tokens.push(force); return force ? 'new' : 'old'; } });

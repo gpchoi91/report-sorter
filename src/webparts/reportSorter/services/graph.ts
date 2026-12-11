@@ -62,6 +62,12 @@ export interface IChatAttachment {
   name: string;
 }
 
+/** 저절로 붙인 엑셀 세션이 만료·끊겼다는 응답인가(일반 404·5xx는 아님: 세션을 버리면 원래 문제로 돌아가고 POST가 두 번 갈 수 있음) */
+export function isSessionGone(status: number, code: string, msg: string): boolean {
+  if (status !== 400 && status !== 404 && status !== 410) return false;
+  return /session/i.test(code) || (/session/i.test(msg) && !/itemNotFound/i.test(code));
+}
+
 export class GraphError extends Error {
   public status: number;
   public code?: string;
@@ -185,20 +191,41 @@ export class Graph {
       ...(body !== undefined && !isBinary(body) ? { 'Content-Type': 'application/json' } : {}),
       ...(headers || {})
     };
+    // 그 엑셀 파일에 세션이 열려 있으면 같은 세션으로(방금 쓴 내용이 바로 보이게, 1.90.2)
+    let ws: { id?: string } | undefined;
+    if (!extraHeaders['workbook-session-id']) {
+      const wm = /\/items\/([^/?]+)\/workbook\//.exec(url);
+      if (wm) {
+        let key = wm[1];
+        try {
+          key = decodeURIComponent(key);
+        } catch {
+          /* 그대로 */
+        }
+        ws = this.wbSessions[key];
+      }
+    }
+    let sessionDropped = false;
     const payload = body === undefined ? undefined : isBinary(body) ? toBlob(body) : JSON.stringify(body);
     // 네트워크가 끊겼을 때 다시 보내도 안전한 요청.
     // POST(채팅·일정 만들기)와 '이름 바꿔 저장' 업로드는 두 번 처리되면 중복이 생겨 다시 보내지 않는다
     const isPost = method.toUpperCase() === 'POST';
     const idempotent = !isPost && url.indexOf('conflictBehavior=rename') < 0;
     // 서버가 처리했을 수도 있는 응답(502·504)은 다시 보내도 안전한 요청만 다시
-    const retryable = (st: number): boolean => (idempotent ? RETRY_STATUS.indexOf(st) >= 0 : st === 423 || st === 429 || st === 503);
+    // 엑셀 세션 열기·닫기는 다시 보내지 않는다(못 열면 세션 없이 하면 되고, 잠김 안내가 두 배로 늦어지지 않게)
+    const sessionOp = /\/workbook\/(createSession|closeSession)$/.test(url.split('?')[0]);
+    const retryable = (st: number): boolean =>
+      !sessionOp && (idempotent ? RETRY_STATUS.indexOf(st) >= 0 : st === 423 || st === 429 || st === 503);
     let refreshed = false;
     for (let attempt = 0; ; attempt++) {
       // 토큰은 매번 새로 받는다(오래 기다리는 사이 만료될 수 있음)
       const token = await this.token(scopes, refreshed && attempt > 0);
+      // 세션 머리글은 보낼 때마다 다시 본다(세션이 끊겨 세션 없이 바꿨을 수 있음)
+      const autoSid = ws && ws.id ? ws.id : undefined;
+      const sessHeader: Record<string, string> = autoSid ? { 'workbook-session-id': autoSid } : {};
       let res: Response;
       try {
-        res = await fetch(url, { method, headers: { Authorization: `Bearer ${token}`, ...extraHeaders }, body: payload });
+        res = await fetch(url, { method, headers: { Authorization: `Bearer ${token}`, ...extraHeaders, ...sessHeader }, body: payload });
       } catch {
         if (idempotent && attempt < MAX_RETRY) {
           await sleep(retryDelay(attempt));
@@ -218,12 +245,20 @@ export class Graph {
       if (!res.ok) {
         let msg = `${res.status} ${res.statusText}`;
         let code: string | undefined;
+        let innerCode = '';
         try {
           const j = await res.json();
           code = j?.error?.code;
+          if (j?.error?.innerError?.code) innerCode = j.error.innerError.code;
           msg = j?.error?.message || msg;
         } catch {
           /* 본문 없음 */
+        }
+        // 저절로 붙인 엑셀 세션이 만료·끊겼으면 세션 없이 한 번 다시(1.90.2)
+        if (autoSid && ws && !sessionDropped && isSessionGone(res.status, `${code || ''} ${innerCode}`, msg)) {
+          sessionDropped = true;
+          if (ws.id === autoSid) ws.id = undefined;
+          continue;
         }
         throw new GraphError(res.status, msg, code);
       }
@@ -375,6 +410,42 @@ export class Graph {
   }
 
   // ---------- 엑셀(Workbook) ----------
+
+  /** 열려 있는 엑셀 세션(파일 id → 세션). 같은 파일을 쓰는 일이 겹치면 하나를 같이 쓴다 */
+  private wbSessions: { [itemId: string]: { id?: string; n: number; ready: Promise<string | undefined> } } = {};
+
+  /**
+   * 엑셀 파일 하나에 '바뀐 내용이 저장되는' 세션을 열고 fn을 실행한 뒤 닫는다(1.90.2).
+   * 세션 없이 보내면 요청마다 다른 서버 사본을 볼 수 있어, 방금 쓴 줄이 안 보여 중복으로 쓰거나 잘못 실패로 볼 수 있다.
+   * 그동안 그 파일의 workbook 요청에는 세션 머리글이 저절로 붙는다. 세션을 못 열면 세션 없이 한다.
+   */
+  public async withWorkbookSession<T>(driveId: string, itemId: string, fn: () => Promise<T>): Promise<T> {
+    let s = this.wbSessions[itemId];
+    if (!s) {
+      const ns: { id?: string; n: number; ready: Promise<string | undefined> } = { n: 0, ready: Promise.resolve(undefined) };
+      ns.ready = this.call<{ id?: string }>('POST', `/drives/${driveId}/items/${itemId}/workbook/createSession`, { persistChanges: true }).then(
+        (r) => {
+          ns.id = (r && r.id) || undefined;
+          return ns.id;
+        },
+        () => undefined
+      );
+      s = ns;
+      this.wbSessions[itemId] = s;
+    }
+    s.n++;
+    const id = await s.ready;
+    try {
+      return await fn();
+    } finally {
+      s.n--;
+      if (s.n === 0 && this.wbSessions[itemId] === s) {
+        delete this.wbSessions[itemId];
+        // 닫기는 기다리지 않는다(끝난 일의 단추가 늦게 풀리지 않게). 못 닫아도 몇 분 뒤 저절로 닫힌다
+        if (id) this.call('POST', `/drives/${driveId}/items/${itemId}/workbook/closeSession`, {}, { 'workbook-session-id': id }).catch(() => undefined);
+      }
+    }
+  }
 
   public async addTableRows(driveId: string, itemId: string, table: string, rows: (string | number)[][]): Promise<void> {
     await this.call('POST', `/drives/${driveId}/items/${itemId}/workbook/tables/${encodeURIComponent(table)}/rows/add`, {
@@ -815,6 +886,18 @@ export function friendlyError(e: unknown): string {
 export function isStudentAccount(upn?: string): boolean {
   return /^\d/.test((upn || '').trim());
 }
+
+/** 엑셀 세션 안에서 fn(가짜 Graph처럼 세션을 모르면 그냥 fn) */
+export function inWorkbookSession<T>(graph: unknown, driveId: string, itemId: string, fn: () => Promise<T>): Promise<T> {
+  const g = graph as Partial<Pick<Graph, 'withWorkbookSession'>>;
+  return typeof g.withWorkbookSession === 'function' ? g.withWorkbookSession(driveId, itemId, fn) : fn();
+}
+
+/** 단위 시험(jest) 중인지: 기다리는 시간을 줄인다 */
+export const IN_UNIT_TEST = typeof process !== 'undefined' && !!process.env && !!process.env.JEST_WORKER_ID;
+/** 쓴 줄이 덜 보일 때 다시 읽기 전 기다리는 시간(ms). 시험에서 줄인다 */
+export const readback = { waitMs: IN_UNIT_TEST ? 1 : 800 };
+export const readbackSleep = (i: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, readback.waitMs * (i + 1)));
 
 /** 목록 조회를 @odata.nextLink 끝까지 따라가 모두 모은다({ value } 모양 그대로) */
 export async function getAllPages<V>(

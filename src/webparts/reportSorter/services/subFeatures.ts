@@ -4,12 +4,20 @@ import { IFeatureState } from './config';
  * 다른 기능 안의 탭으로 옮긴 기능(1.81): 처음 화면 타일은 없고, 켜기·끄기(설정 features.{key})는 그 탭에 그대로 쓴다.
  * 예전 바로가기('circular:번호', 'survey')와 세션에 남은 기능 이름은 부모 기능의 그 탭으로 연다.
  */
-export const SUB_FEATURES: { [key: string]: { parent: string; tab: string } } = {
+export const SUB_FEATURES: { [key: string]: { parent: string; tab: string; stateKey?: string } } = {
   circular: { parent: 'chat', tab: 'circular' },
-  survey: { parent: 'upload', tab: 'survey' }
+  survey: { parent: 'upload', tab: 'survey' },
+  // 1.90.2: '보고서 확인하기'는 우리 반 › 보고서 탭과 같은 내용이라 탭으로 합침.
+  // 켜기·끄기는 새 칸(features.homeroomTab)에: 예전 타일을 '숨김'으로 둔 학교에서 우리 반의 보고서 탭까지 사라지지 않게
+  homeroom: { parent: 'myclass', tab: 'reports', stateKey: 'homeroomTab' }
 };
 
 export const isSub = (k: string): boolean => !!k && Object.prototype.hasOwnProperty.call(SUB_FEATURES, k);
+
+/** 켜기·끄기를 적는 설정 칸 이름(features.{이것}) */
+export function subStateKey(k: string): string {
+  return (isSub(k) && SUB_FEATURES[k].stateKey) || k;
+}
 
 /** 열 기능 이름(탭으로 옮긴 기능이면 부모 기능) */
 export function parentOf(k: string): string {

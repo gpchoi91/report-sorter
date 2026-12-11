@@ -1,4 +1,4 @@
-import { Graph, IDriveItem, getAllPages } from './graph';
+import { Graph, IDriveItem, getAllPages, inWorkbookSession } from './graph';
 import { classFolderPath } from './classFolder';
 import { IHomeroom, findStudentRefs, toClassCode, toStudentId, yearFolderName } from './classify';
 import { LOG_COLUMNS, LOG_TABLE, cellLink, cellText, loadWorkbook } from './excelSplit';
@@ -154,6 +154,8 @@ export async function cancelNotSubmitted(
   const code = toClassCode(hr.grade, hr.cls);
   const item = await graph.getItemByPath(driveId, `${await classFolderPath(graph, driveId, root, year, hr)}/${code} 참여기록.xlsx`);
   if (!item) return 0;
+  // 읽고 고치기를 한 엑셀 세션 안에서(1.90.2)
+  return inWorkbookSession(graph, driveId, item.id, async () => {
   const cols = await graph.tableColumns(driveId, item.id, LOG_TABLE);
   const ci = (n: string): number => cols.indexOf(n);
   const stCol = ci('제출 상태');
@@ -176,4 +178,5 @@ export async function cancelNotSubmitted(
     if (await graph.setTableCell(driveId, item.id, LOG_TABLE, typeof idx === 'number' ? idx : i, stCol, STATUS_CANCELED, match)) n++;
   }
   return n;
+  });
 }

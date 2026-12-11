@@ -1,4 +1,4 @@
-import { Graph, friendlyError, isStatus } from './graph';
+import { Graph, IN_UNIT_TEST, friendlyError, inWorkbookSession, isStatus } from './graph';
 import { IAppConfig, IAppData, IAppSettings, fileLink, scheduleFilePath } from './config';
 import { IStoreLocation } from './store';
 import { colName, rangeStart } from './enrollment';
@@ -281,6 +281,8 @@ interface IUsed {
 }
 
 const CHUNK = 400;
+/** 바꾼 뒤 확인이 다를 때 한 번 더 읽기 전 기다리는 시간(ms, 시험에서 줄임) */
+export const verifyWait = { ms: IN_UNIT_TEST ? 1 : 3000 };
 
 class Book {
   public warnings: string[] = [];
@@ -667,10 +669,19 @@ export async function applyPlan(
         throw e;
       }
       touch(sref);
-      const wb = await loadWorkbook('schedule.xlsx', await downloadRef(graph, sref));
-      const sc = parseSchedule(wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w) })));
-      const t = sc.teacher ? sc.teacher.rows.length : 0;
-      const c = sc.cls ? sc.cls.rows.length : 0;
+      const count = async (): Promise<{ t: number; c: number }> => {
+        const wb = await loadWorkbook('schedule.xlsx', await downloadRef(graph, sref));
+        const sc = parseSchedule(wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w) })));
+        return { t: sc.teacher ? sc.teacher.rows.length : 0, c: sc.cls ? sc.cls.rows.length : 0 };
+      };
+      let n = await count();
+      // 바로 받으면 옛 내용이 올 수 있어, 다르면 잠깐 기다렸다 한 번 더 받아 본다(1.90.2)
+      for (let i = 0; i < 2 && (n.t !== plan.schedule.expect.teachers || n.c !== plan.schedule.expect.classes); i++) {
+        await new Promise((resolve) => setTimeout(resolve, verifyWait.ms * (i + 1)));
+        n = await count();
+      }
+      const t = n.t;
+      const c = n.c;
       if (t !== plan.schedule.expect.teachers || c !== plan.schedule.expect.classes)
         throw new Error(`바꾼 시간표를 다시 읽어 보니 교사 ${t}명·학급 ${c}개입니다(미리 본 것: 교사 ${plan.schedule.expect.teachers}명·학급 ${plan.schedule.expect.classes}개).`);
       done.push(`시간표 엑셀을 새 파일 내용으로 바꿨습니다(교사 ${t}명, 학급 ${c}개).`);
@@ -680,19 +691,30 @@ export async function applyPlan(
     // 4) 명단 시트 교체 + 확인
     if (plan.roster && now.roster) {
       const rref = now.roster;
+      const rplan = plan.roster;
       const book = new Book(graph, rref);
-      for (const sp of plan.roster.sheets) {
-        step(`'${sp.sheet}' 시트 바꾸는 중… (${sp.rows.length}줄)`);
-        await book.replace(sp, () => touch(rref));
-        done.push(`'${sp.sheet}' 시트를 새 내용 ${sp.rows.length}줄로 바꿨습니다.`);
-        parts.push({ homeroom: '담임 명단', student: '학생 명단', course: '수업(이동반 편성)', enroll: '수업(학생편성현황)' }[sp.kind]);
-      }
-      warnings.push(...book.warnings);
-      step('바꾼 명단을 다시 읽어 확인하는 중…');
-      const vw: string[] = [];
-      const bad = await verifyRoster(book, cfg, plan.roster, vw);
-      if (bad) throw new Error(`바꾼 뒤 다시 읽어 보니 ${bad}`);
-      warnings.push(...vw);
+      // 시트 바꾸기와 다시 읽어 확인하기를 한 엑셀 세션 안에서(방금 쓴 내용이 바로 보이게, 1.90.2)
+      await inWorkbookSession(graph, rref.driveId, rref.id, async () => {
+        for (const sp of rplan.sheets) {
+          step(`'${sp.sheet}' 시트 바꾸는 중… (${sp.rows.length}줄)`);
+          await book.replace(sp, () => touch(rref));
+          done.push(`'${sp.sheet}' 시트를 새 내용 ${sp.rows.length}줄로 바꿨습니다.`);
+          parts.push({ homeroom: '담임 명단', student: '학생 명단', course: '수업(이동반 편성)', enroll: '수업(학생편성현황)' }[sp.kind]);
+        }
+        warnings.push(...book.warnings);
+        step('바꾼 명단이 맞게 들어갔는지 확인하는 중…');
+        let vw: string[] = [];
+        let bad = await verifyRoster(book, cfg, rplan, vw);
+        // 다르게 보이면 바로 되돌리지 않고, 잠깐씩 기다렸다 두 번 더 읽어 그래도 다를 때만 되돌린다
+        for (let i = 0; bad && i < 2; i++) {
+          step('저장이 반영되기를 잠시 기다리는 중… (잠시만 기다려 주세요)');
+          await new Promise((resolve) => setTimeout(resolve, verifyWait.ms * (i + 1)));
+          vw = [];
+          bad = await verifyRoster(book, cfg, rplan, vw);
+        }
+        if (bad) throw new Error(`명단을 바꾼 뒤 확인해 보니 ${bad}`);
+        warnings.push(...vw);
+      });
       done.push('명단 엑셀을 다시 읽어 쓴 내용과 담임·학생·수업 수가 미리 본 것과 같음을 확인했습니다.');
     }
   } catch (e) {

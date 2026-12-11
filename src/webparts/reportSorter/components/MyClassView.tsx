@@ -14,7 +14,7 @@ import { IHomeroom, classKey, currentSchoolYear, shortName, toStudentId } from '
 import { HomeroomView } from './HomeroomView';
 import { ChatPreview } from './MyClassPreview';
 import { historyOf } from '../services/newYearApply';
-import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab, useFirstTabAfterCheck } from './Guide';
+import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab, useFirstTabAfterCheck, useTabName } from './Guide';
 import { useConfirm } from './Confirm';
 import { Sheet } from './Sheet';
 import { WeekTable } from './ScheduleView';
@@ -55,6 +55,7 @@ import { MyClassNotify } from './MyClassNotify';
 import { MyClassAsks } from './MyClassAsks';
 import { MyClassPassword } from './MyClassPassword';
 import { MyClassDirect } from './MyClassDirect';
+import { ISubOpen, ISubState, SubAdminNote, SubPaused } from './SubFeature';
 
 export interface IMyClassProps {
   data: IAppData;
@@ -64,6 +65,10 @@ export interface IMyClassProps {
   appLink?: string;
   /** 바로가기 뒤 글(지금은 쓰지 않음) */
   openArg?: string;
+  /** 보고서 탭 상태(관리 › 기능 켜기·끄기의 '보고서 확인하기', 1.90.2부터 이 탭) */
+  reports?: ISubState;
+  /** 처음 열 탭(예전 '보고서 확인하기' 바로가기·관리 화면에서 열 때) */
+  openTab?: ISubOpen;
 }
 
 type Tab = 'timetable' | 'students' | 'reports' | 'teachers' | 'notify' | 'asks' | 'password' | 'chat';
@@ -163,9 +168,14 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
   const ry = rosterYearOf(historyOf(data.settings), nowYear);
   const year = ry.year;
   const isHr = !!hr;
-  const show: { [k: string]: boolean } = { timetable: isHr, students: isHr, reports: isHr, teachers: isHr, notify: isHr, asks: isHr, password: isHr, chat: isHr };
+  const rp: ISubState = props.reports || { state: 'open' };
+  const show: { [k: string]: boolean } = { timetable: isHr, students: isHr, reports: isHr && rp.state !== 'hidden', teachers: isHr, notify: isHr, asks: isHr, password: isHr, chat: isHr };
+  const rpName = useTabName('myclass', 'reports');
   const first = useFirstTab('myclass', show) as Tab;
-  const [tab, setTab] = React.useState<Tab>(first);
+  const [tab, setTab] = React.useState<Tab>(props.openTab && show.reports ? 'reports' : first);
+  React.useEffect(() => {
+    if (props.openTab && show.reports) setTab('reports');
+  }, [props.openTab && props.openTab.n, show.reports]);
   React.useEffect(() => {
     if (show[tab] === false) setTab(first);
   }, [isHr, first]);
@@ -346,7 +356,14 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
         )}
         {ctx && tab === 'timetable' && <TimetableTab ctx={ctx} />}
         {ctx && tab === 'students' && !detailErr && <StudentsTab ctx={ctx} reload={loadDetail} />}
-        {hr && tab === 'reports' && <HomeroomView key={classKey(hr.grade, hr.cls)} data={data} graph={props.graph} config={props.config} embedded={{ grade: hr.grade, cls: hr.cls }} />}
+        {hr && tab === 'reports' && show.reports && (rp.state === 'paused' ? (
+          <SubPaused name={rpName} note={rp.note} />
+        ) : (
+          <>
+            {rp.adminView && <SubAdminNote name={rpName} view={rp.adminView} />}
+            <HomeroomView key={classKey(hr.grade, hr.cls)} data={data} graph={props.graph} config={props.config} embedded={{ grade: hr.grade, cls: hr.cls }} />
+          </>
+        ))}
         {ctx && tab === 'teachers' && <TeachersTab ctx={ctx} onChat={() => pickTab('chat')} />}
         {ctx && (tab === 'notify' || tab === 'chat') && <EnrollPending ctx={ctx} />}
         {ctx && tab === 'notify' && <MyClassNotify ctx={ctx} />}
