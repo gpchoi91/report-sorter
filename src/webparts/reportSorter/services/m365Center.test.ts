@@ -733,7 +733,8 @@ describe('검토 1회차 보완', () => {
     const run: ICRun = JSON.parse(JSON.stringify(r.run));
     run.status = 'running';
     run.rows[1].steps.forEach((s) => delete s.result);
-    const d2 = fakeDeps({ hist: { runs: [run] }, get: (pp) => (pp.indexOf('/users/b') === 0 ? { id: 'b', assignedLicenses: [] } : { id: 'a', assignedLicenses: [{ skuId: SKU_A }] }), fail: (m, pp) => (m === 'DELETE' && pp.indexOf('/members/b/') > 0 ? err(404) : undefined) });
+    await expect(rollbackCenterRun(fakeDeps({ hist: { runs: [run] } }), run.at)).rejects.toThrow('진행 중');
+    const d2 = fakeDeps({ now: new Date(Date.parse(run.at) + CENTER_LOCK_MS + 1000), hist: { runs: [run] }, get: (pp) => (pp.indexOf('/users/b') === 0 ? { id: 'b', assignedLicenses: [] } : { id: 'a', assignedLicenses: [{ skuId: SKU_A }] }), fail: (m, pp) => (m === 'DELETE' && pp.indexOf('/members/b/') > 0 ? err(404) : undefined) });
     expect(canRollback(run)).toBe(true);
     const back = await rollbackCenterRun(d2, run.at);
     const calls = d2.log.map((x) => `${x.m} ${x.p}`);
@@ -820,5 +821,63 @@ describe('검토 1회차 보완', () => {
     const r = await createCenterUsers(d, list, { domain: 'school.kr', licenses: [], groups: [], password: { mode: 'random', force: true } }, { groups, skus });
     expect(r.stoppedForRights).toBe(true);
     expect(d.log.filter((x) => x.p === '/users').length).toBe(3);
+  });
+});
+
+describe('검토 2회차 보완', () => {
+  it('계정 만들기: 같은 비밀번호 여러 명은 첫 로그인 바꾸기 필수, 막는 그룹은 오류', () => {
+    const o = { domain: 'school.kr', licenses: [], groups: ['role', 'dl', 'g1'], password: { mode: 'same' as const, same: 'Daejin2027!', force: false } };
+    const p = newUserProblems([{ name: '가', local: 'ga' }, { name: '나', local: 'na' }], o, [], skus, groups);
+    expect(p.all.join()).toContain('첫 로그인');
+    expect(p.all.join()).toContain('관리자 역할');
+    expect(p.all.join()).toContain('메일 그룹');
+    expect(p.all.join()).not.toContain('그룹g1');
+  });
+  it('되돌리기: 내 계정·관리자 라이선스는 회수하지 않고, 역할·동적 그룹에는 다시 넣지 않는다', async () => {
+    const tt = tasks({ licAdd: [SKU_A], groupRemove: ['g1'] });
+    const d = fakeDeps();
+    const r = await applyCenterPlan(d, buildCenterPlan([u('a')], tt, ctx({ members: { g1: ['a'] } })), tt, { summary: 's' });
+    d.log.length = 0;
+    const back = await rollbackCenterRun(d, r.run.at, { deleteCreated: false, roles: { a: ['사용자 관리자'] }, groups: { g1: g('g1', { isAssignableToRole: true }) } });
+    expect(back.skipped).toBe(2);
+    expect(d.log.filter((x) => x.m !== 'GET')).toEqual([]);
+  });
+  it('사흘 지난 끊긴 기록은 결과 없는 단계를 되돌리지 않는다', () => {
+    const run: ICRun = { at: '2020-01-01T00:00:00Z', by: 'a', byMail: 'a@x', kind: 'change', summary: '', status: 'running', rows: [{ userId: 'a', name: 'a', upn: 'a', steps: [{ kind: 'groupAdd', label: 'x', ref: 'g1' }] }] };
+    expect(canRollback(run)).toBe(false);
+  });
+  it('되돌리기 끝 저장은 다시 읽은 목록에 이 기록만 바꾼다', async () => {
+    const tt = tasks({ signIn: 'block' });
+    const d = fakeDeps({ get: () => ({ id: 'a', accountEnabled: false }) });
+    const r = await applyCenterPlan(d, buildCenterPlan([u('a')], tt, ctx()), tt, { summary: 's' });
+    const other: ICRun = { at: '2026-12-11T00:30:00Z', by: 'b', byMail: 'b@x', kind: 'change', summary: '다른', status: 'done', rows: [] };
+    const load0 = d.loadHistory;
+    let calls = 0;
+    // 되돌리는 사이 다른 관리자 기록이 더해졌다고 치자(두 번째 읽기부터 보임)
+    d.loadHistory = async () => {
+      const h = await load0();
+      return calls++ === 0 ? h : { runs: [other].concat(h!.runs) };
+    };
+    await rollbackCenterRun(d, r.run.at);
+    const last = d.saved[d.saved.length - 1].runs;
+    expect(last.some((x) => x.summary === '다른')).toBe(true);
+    expect(last.find((x) => x.at === r.run.at)!.rolledBackAt).toBeTruthy();
+  });
+  it('저장을 못 하면 알린다', async () => {
+    const tt = tasks({ signIn: 'block' });
+    const d = fakeDeps();
+    let n = 0;
+    const save0 = d.saveHistory;
+    d.saveHistory = async (hh) => {
+      if (n++ === 0) return save0(hh);
+      throw err(503);
+    };
+    const r = await applyCenterPlan(d, buildCenterPlan([u('a')], tt, ctx()), tt, { summary: 's' });
+    expect(r.saveFailed).toBe(true);
+  });
+  it('학생과 학생 아닌 계정이 섞이면 위험한 일에 알림', () => {
+    const p = buildCenterPlan([u('26_10101'), u('kim')], tasks({ password: { mode: 'random', force: true } }), ctx());
+    expect(p.warnings.join()).toContain('섞여');
+    expect(buildCenterPlan([u('a')], tasks({ licRemove: [SKU_A] }), ctx()).warnings.join()).not.toContain('30일');
   });
 });

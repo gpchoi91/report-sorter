@@ -20,6 +20,7 @@ import {
   newUserProblems,
   rollbackCenterRun,
   CENTER_SCOPES,
+  CENTER_LOCK_MS,
   adminRolesOnly,
   loadRoleHolders
 } from '../services/m365Center';
@@ -82,7 +83,7 @@ export function NewUserTab(p: ITabProps): React.ReactElement {
 
   const list = rows.filter((r) => r.name.trim() || r.local.trim() || (r.department || '').trim() || (r.jobTitle || '').trim());
   const opts = { domain, licenses: lic, groups: grp, manager: mgr ? { id: mgr.id, name: mgr.displayName } : undefined, password: { mode: pwMode, same: pwSame, force } };
-  const probs = newUserProblems(list, opts, data.users, data.skus);
+  const probs = newUserProblems(list, opts, data.users, data.skus, data.groupMap);
   const rowProbs = (i: number): string[] => {
     const at = list.indexOf(rows[i]);
     return at >= 0 ? probs[at] || [] : [];
@@ -406,16 +407,16 @@ export function CenterLog(p: ITabProps & { runs?: ICRun[]; runsErr?: string }): 
       const roles = await loadRoleHolders(data.call, CENTER_SCOPES)
         .then((x) => adminRolesOnly(x))
         .catch(() => undefined);
-      if (!roles && run.rows.some((row) => row.steps.some((s) => s.kind === 'signIn' && !s.enabledBefore)))
+      if (!roles && !data.test)
         throw new Error('관리자 역할이 있는 계정을 확인하지 못해 멈췄습니다(아무것도 되돌리지 않음). 잠시 뒤 다시 해 주세요.');
       setBusy('되돌리는 중… 끝날 때까지 이 화면을 닫지 마세요.');
-      const r = await rollbackCenterRun(p.deps(), run.at, { deleteCreated: run.kind !== 'change' && delCreated, roles });
+      const r = await rollbackCenterRun(p.deps(), run.at, { deleteCreated: run.kind !== 'change' && delCreated, roles, groups: data.groupMap });
       audit('m365', `관리센터 되돌리기${data.test ? '(테스트)' : ''}`, r.ok + r.simulated, r.failed ? `실패 ${r.failed}` : undefined);
       setMsg({
         ok: !r.failed,
         text: r.simulated
           ? `시험 기록 ${r.simulated}개를 되돌린 것으로 표시했습니다.`
-          : `${r.ok}개를 되돌렸습니다.${r.skipped ? ` ${r.skipped}개는 그사이 누가 다시 바꿔 두어 그대로 두었습니다.` : ''}${r.failed ? ` ${r.failed}개는 되돌리지 못했습니다(자세히 보기).` : ''}`
+          : `${r.ok}개를 되돌렸습니다.${r.skipped ? ` ${r.skipped}개는 그사이 바뀌었거나 보호하는 계정·그룹이라 그대로 두었습니다(자세히 보기).` : ''}${r.failed ? ` ${r.failed}개는 되돌리지 못했습니다(자세히 보기).` : ''}${r.saveFailed ? ' 되돌린 결과를 기록에 저장하지 못했습니다. 새로 고침해 확인해 주세요.' : ''}`
       });
       setOpen(run.at);
       await p.onDone();
@@ -460,7 +461,7 @@ export function CenterLog(p: ITabProps & { runs?: ICRun[]; runsErr?: string }): 
                 </div>
               </div>
               <DefaultButton text={open === r.at ? '접기' : '자세히'} onClick={() => setOpen(open === r.at ? undefined : r.at)} styles={{ root: { minWidth: 0, height: 28 } }} />
-              {canRollback(r) && <DefaultButton text="되돌리기" disabled={!!busy || !data.canWrite} onClick={() => {
+              {canRollback(r) && !(r.status === 'running' && Date.now() - Date.parse(r.at) < CENTER_LOCK_MS) && <DefaultButton text="되돌리기" disabled={!!busy || !data.canWrite} onClick={() => {
                     setDelCreated(false);
                     setAsk(r);
                   }} styles={{ root: { minWidth: 0, height: 28 } }} />}
@@ -515,6 +516,7 @@ export function CenterLog(p: ITabProps & { runs?: ICRun[]; runsErr?: string }): 
             '그사이 누가 다시 바꾼 값은 덮어쓰지 않습니다.'
           ]}
           okDisabled={ask.kind !== 'change' && !delCreated}
+          typeCount={ask.rows.length >= 10 ? ask.rows.length : undefined}
           danger={ask.kind !== 'change' && delCreated}
           extra={
             ask.kind !== 'change' ? (
