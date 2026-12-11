@@ -107,6 +107,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
   React.useEffect(() => {
     let live = true;
     setRowsErr(undefined);
+    setPrevErr(undefined);
     if (!p.enrollLink) {
       setRows([]);
       setRowsErr('학적변동 엑셀이 연결되어 있지 않습니다. ⚙️ 관리 › 파일·연결에서 학적변동 엑셀을 연결하면 전입·전출 학생이 여기에 저절로 뜹니다. 아래 「학생 명단과 맞춰 보기」는 그대로 쓸 수 있습니다.');
@@ -118,7 +119,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
         if (!live) return;
         setRows(r.rows);
         setPrevErr(r.prevErr);
-        if (r.noSheet) setRowsErr(`학적변동 엑셀에 ${year}학년도 시트가 아직 없습니다. 학적변동 기능에서 올해 기록을 시작하면 여기에 뜹니다.${r.rows.length ? ` 지난 ${year - 1}학년도에 남은 막기·삭제는 아래에 보입니다.` : ''}`);
+        if (r.noSheet) setRowsErr(`학적변동 엑셀에 ${year}학년도 시트가 아직 없습니다. 학적변동 기능에서 올해 기록을 시작하면 여기에 뜹니다.${r.rows.length ? ` 지난 ${year - 1}학년도에 남은 로그인 막기·계정 삭제가 있으면 아래에 보입니다.` : ''}`);
       })
       .catch((e) => {
         if (!live) return;
@@ -161,20 +162,31 @@ export function EnrollTab(p: IProps): React.ReactElement {
   const [memberN, setMemberN] = React.useState(0);
   const [memberBusy, setMemberBusy] = React.useState(false);
   const [memberErr, setMemberErr] = React.useState<string[]>([]);
+  const usersRef = React.useRef<ICUser[] | undefined>();
   React.useEffect(() => {
     let live = true;
     const ids = rows ? classGroupsToCheck(rows, data.groups) : [];
-    // 읽는 동안은 회원 확인을 건너뛴다(방금 만든 학생이 옛 회원 목록 때문에 '반 그룹 넣기'로 깜빡이지 않게)
-    setMembers({});
+    // 계정 목록이 바뀌었으면(만들기·바꾸기 뒤) 읽는 동안 회원 확인을 건너뛴다(옛 회원 목록 때문에 방금 넣은 학생이 '반 그룹 넣기'로 깜빡이지 않게).
+    // '다시 확인'일 때는 앞 값을 둔 채 읽는다(안내가 닫혔다 열리지 않게)
+    if (usersRef.current !== data.users) {
+      usersRef.current = data.users;
+      setMembers({});
+    }
     setMemberErr([]);
-    if (!ids.length) return;
+    if (!ids.length) {
+      setMembers({});
+      return;
+    }
     setMemberBusy(true);
     Promise.all(ids.map((id) => loadGroupUserIds(data.call, id).then((m) => [id, m] as const, () => [id, undefined] as const)))
       .then((list) => {
         if (!live) return;
-        const m: { [groupId: string]: string[] | undefined } = {};
-        list.forEach(([id, v]) => (m[id] = v));
-        setMembers(m);
+        setMembers((old) => {
+          const m: { [groupId: string]: string[] | undefined } = {};
+          // 읽기에 실패한 그룹은 앞 값을 둔다
+          list.forEach(([id, v]) => (m[id] = v || old[id]));
+          return m;
+        });
         setMemberErr(list.filter(([, v]) => !v).map(([id]) => (data.groupMap[id] ? data.groupMap[id].displayName : id)));
       })
       .catch(() => undefined)
@@ -206,6 +218,8 @@ export function EnrollTab(p: IProps): React.ReactElement {
     setRosterErr(undefined);
     setRosterAll(false);
     try {
+      // 명단 맞춰 보기는 올해 기록만(지난 학년도 학번은 3월에 바뀌어 올해 계정과 섞이면 안 됨)
+      const thisYear = (rows || []).filter((r) => !r.year);
       if (!app.students.length) throw new Error('학생 명단을 읽지 못했습니다(⚙️ 관리 › 파일·연결의 학생 명단을 확인해 주세요).');
       const keys: { [k: string]: ICGroup } = {};
       app.students.forEach((s) => {
@@ -215,7 +229,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
       const members: { [id: string]: string[] } = {};
       for (const id of Object.keys(keys)) members[id] = await loadGroupUserIds(data.call, id).catch(() => undefined as unknown as string[]);
       Object.keys(members).forEach((k) => !members[k] && delete members[k]);
-      setRoster(rosterCheck(app.students, { ...input, rows: [] }, members, items.map((x) => rosterKey(x.id, x.name)).concat(enrollKeys(rows || [])), enrollInIds(rows || [])));
+      setRoster(rosterCheck(app.students, { ...input, rows: [] }, members, items.map((x) => rosterKey(x.id, x.name)).concat(enrollKeys(thisYear)), enrollInIds(thisYear)));
     } catch (e) {
       setRosterErr(e instanceof Error ? e.message : friendlyError(e));
     } finally {
@@ -509,7 +523,13 @@ export function EnrollTab(p: IProps): React.ReactElement {
   React.useEffect(() => {
     const x = it ? presetFor(it) : undefined;
     setChg(x && sel ? { key: sel, preset: { ...x, n: Date.now() } } : undefined);
-  }, [sel, !!(cur && cur.mark), it ? it.action : '', it && it.action === 'unblock' ? skuNow : '']);
+  }, [sel, !!(cur && cur.mark), it && it.action === 'unblock' ? skuNow : '']);
+  // 고른 채로 할 일이 새로 생겼을 때(회원 확인이 늦게 끝나 '반 그룹 넣기'가 됨 등)만 채운다. 있는 칸(실행 결과)은 지우지 않는다
+  React.useEffect(() => {
+    if (chg || !it || !sel) return;
+    const x = presetFor(it);
+    if (x) setChg({ key: sel, preset: { ...x, n: Date.now() } });
+  }, [it ? it.action : '']);
 
   const prefillExtra = (users: ICUser[]): void =>
     p.onPrefill({ targets: users, on: { signIn: true }, signIn: 'block', revoke: true, note: `명단에 없는 학생 계정 ${users.length}개의 로그인 막기를 채웠습니다. 전출·졸업 학생이 맞는지 확인한 뒤 실행해 주세요.` });
@@ -602,7 +622,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
       )}
       {memberErr.length > 0 && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }} actions={<DefaultButton text="다시 확인" disabled={anyBusy || memberBusy} onClick={() => setMemberN((n) => n + 1)} />}>
-          반 그룹({memberErr.join(', ')}) 회원을 읽지 못해, 전입생이 반 그룹에 들어 있는지 확인하지 못했습니다.
+          반 그룹({memberErr.join(', ')})의 회원을 읽지 못했습니다. 그래서 전입생이 반 그룹에 들어갔는지 알 수 없고, &apos;👥 반 그룹 넣기&apos; 할 일이 빠져 보일 수 있습니다.
         </MessageBar>
       )}
       {rowsErr && (
@@ -624,9 +644,17 @@ export function EnrollTab(p: IProps): React.ReactElement {
           {rowsErr ? '보일 학적변동 기록이 없습니다.' : '올해 학적변동 기록이 아직 없습니다. 학적변동 기능에 기록되면 여기에 뜹니다.'}
         </MessageBar>
       ) : !shown.length ? (
-        <MessageBar messageBarType={MessageBarType.success} isMultiline>
-          ✔ 남은 할 일이 없습니다. 끝낸 학생은 위 &apos;처리한 것도 보기&apos;를 켜면 볼 수 있습니다.
-        </MessageBar>
+        memberBusy ? (
+          <Spinner size={SpinnerSize.small} label="반 그룹 회원을 확인하는 중…" labelPosition="right" style={{ justifyContent: 'flex-start' }} />
+        ) : prevErr || memberErr.length ? (
+          <MessageBar messageBarType={MessageBarType.info} isMultiline>
+            지금 보이는 할 일은 없습니다. 위 안내처럼 확인하지 못한 부분이 있으니 &apos;다시 읽기&apos;로 확인해 주세요. 끝낸 학생은 &apos;처리한 것도 보기&apos;를 켜면 볼 수 있습니다.
+          </MessageBar>
+        ) : (
+          <MessageBar messageBarType={MessageBarType.success} isMultiline>
+            ✔ 남은 할 일이 없습니다. 끝낸 학생은 위 &apos;처리한 것도 보기&apos;를 켜면 볼 수 있습니다.
+          </MessageBar>
+        )
       ) : (
         <div className={styles.tableWrap}>
           <table className={`${styles.table} ${styles.eaList}`}>
@@ -988,7 +1016,10 @@ function MailGroupGuide(p: { group?: ICGroup; upn: string; busy: boolean; onRech
         <li>
           &apos;계정&apos; 탭의 &apos;그룹 관리&apos; › &apos;멤버십 할당&apos;에서 <b>{g ? g.displayName : '반 그룹'}</b>을 체크하고 &apos;추가&apos;를 누릅니다.
         </li>
-        <li>여기로 돌아와 &apos;넣었는지 다시 확인&apos;을 누릅니다. 들어간 것이 확인되면 &apos;처리됨&apos;으로 바뀝니다(보통 몇 분, 길면 30분쯤 걸립니다. 넣은 것이 확실하면 &apos;이미 처리함&apos;을 체크해도 됩니다).</li>
+        <li>
+          여기로 돌아와 &apos;넣었는지 다시 확인&apos;을 누릅니다. 들어간 것이 확인되면 이 줄은 목록에서 빠지고, &apos;처리한 것도 보기&apos;를 켜면 &apos;✔ 처리됨&apos;으로 보입니다. 반영에 보통 몇 분, 길면 30분쯤 걸립니다. 넣은 것이
+          확실하면 &apos;이미 처리함&apos;을 체크해도 됩니다.
+        </li>
       </ol>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
         <DefaultButton

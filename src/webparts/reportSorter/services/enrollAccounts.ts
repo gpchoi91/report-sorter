@@ -332,7 +332,7 @@ const CARRY_ACTIONS: EaAction[] = ['block', 'hold', 'delete', 'wait'];
 export function classGroupsToCheck(rows: IEaRow[], groups: ICGroup[]): string[] {
   const out: { [id: string]: boolean } = {};
   rows.forEach((r) => {
-    if (IN_KINDS.indexOf(String(r.kind || '').trim()) < 0) return;
+    if (r.year || IN_KINDS.indexOf(String(r.kind || '').trim()) < 0) return;
     const p = parseId(String(r.id || '').trim());
     if (!p) return;
     const g = classGroup(groups, p.grade, p.cls).group;
@@ -413,7 +413,8 @@ export function enrollTodo(inp: IEaInput): IEaItem[] {
         // 이미 지운 계정(관리센터 기록)이면 같은 학번·이름을 받은 다른 학생 때문에 다시 묻지 않는다
         if (deletedUpn(inp.runs, want, inp.test)) return;
         // 이 학번을 받은 전입생 줄이 따로 있으면 그 학생 계정이다
-        const reused = Object.keys(latest).some((k2) => k2 !== k && latest[k2].id === id && IN_KINDS.indexOf(latest[k2].kind) >= 0);
+        // (지난 학년도 줄은 같은 학년도이거나 그보다 나중 줄만: 해마다 학번을 다시 쓰므로)
+        const reused = Object.keys(latest).some((k2) => k2 !== k && latest[k2].id === id && IN_KINDS.indexOf(latest[k2].kind) >= 0 && (latest[k2].year || 0) >= (r.year || 0) && !(r.year === undefined && latest[k2].year));
         if (reused) return;
         const other = cands.find((u) => lower(u.userPrincipalName) === want && enabled(u));
         if (other) out.push({ ...base, date, action: 'check', user: other, problem: `${want} 계정의 이름이 '${other.displayName}'(으)로 학적변동 기록(${name})과 다릅니다. 같은 학생인지 확인해 주세요.` });
@@ -452,10 +453,22 @@ export function enrollTodo(inp: IEaInput): IEaItem[] {
     });
   // 가장 나중 줄을 정한 뒤에 뺀다(표시한 줄 때문에 앞 줄이 되살아나지 않게)
   // 지난 학년도 줄은 막기·삭제(와 그 기다림)만 넘긴다: 3월에 학번이 바뀌어 만들기·확인은 새 명단 맞춰 보기로
-  return bad
-    .concat(out)
-    .filter((x) => !isDone(inp.done, x))
-    .filter((x) => !x.year || CARRY_ACTIONS.indexOf(x.action) >= 0);
+  const carried = out.filter((x) => !x.year || CARRY_ACTIONS.indexOf(x.action) >= 0);
+  // 올해 새 학번으로 재입학·편입한 같은 이름 학생이 있으면, 지난 학년도 계정을 막거나 지우지 말고 먼저 확인(다시 쓸 계정일 수 있음)
+  const backNow = Object.keys(latest)
+    .map((k) => latest[k])
+    .filter((r) => !r.year && IN_KINDS.indexOf(r.kind) >= 0);
+  const checked = carried.map((x): IEaItem => {
+    if (!x.year || x.action === 'wait') return x;
+    const back = backNow.find((r) => nameOf(r.name) === nameOf(x.name) && r.id !== x.id);
+    if (!back) return x;
+    return {
+      ...x,
+      action: 'check',
+      problem: `올해 ${back.id} ${back.name} 학생의 ${back.kind} 기록이 있습니다. 같은 학생이면 이 계정(${x.user ? x.user.userPrincipalName : x.id})을 지우지 말고 다시 쓰는 편이 낫습니다. 다른 학생이면 계정 바꾸기 탭에서 직접 막기·삭제해 주세요.`
+    };
+  });
+  return bad.concat(checked).filter((x) => !isDone(inp.done, x));
 }
 
 

@@ -892,7 +892,7 @@ export async function loadEnrollTodoRows(graph: Graph, link: string, year: numbe
       .load(undefined, { year: year - 1 })
       .then(pick)
       .catch((e) => {
-        if (!isNoYearSheet(e)) prevErr = `지난 ${year - 1}학년도 학적변동 기록을 읽지 못해, 그때 남은 막기·삭제가 빠져 보일 수 있습니다. ${friendlyError(e)}`;
+        if (!isNoYearSheet(e)) prevErr = `지난 ${year - 1}학년도 학적변동 기록을 읽지 못했습니다. 그때 남은 '로그인 막기·계정 삭제' 할 일이 빠져 보일 수 있습니다. ${friendlyError(e)}`;
         return [] as IEnrollTodoRow[];
       })
   ]);

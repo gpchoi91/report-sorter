@@ -102,6 +102,18 @@ describe('학적변동 계정: 할 일 만들기', () => {
     expect(markKey(row('휴학', '10101', '김하나', { year: 2025 }))).not.toBe(markKey(row('휴학', '10101', '김하나')));
     expect(markKey(row('전출', '10101', '김하나', { outDate: '2026-02-20', year: 2025 }))).toBe(markKey(row('전출', '10101', '김하나', { outDate: '2026-02-20' })));
   });
+  it('지난 학년도 전출 학생이 올해 새 학번으로 재입학했으면 막기 대신 확인 필요', () => {
+    const rows = [row('전출', '10101', '김하나', { outDate: '2026-02-20', year: 2025, row: 80 }), row('재입학', '20107', '김하나', { row: 5 })];
+    const r = enrollTodo(base({ rows })).filter((x) => x.id === '10101');
+    expect(r[0].action).toBe('check');
+    expect(r[0].problem).toMatch(/재입학/);
+  });
+  it('올해 전출 학생의 학번을 지난 학년도 전입생이 썼어도 올해 확인 필요는 그대로', () => {
+    const rows = [row('전입', '20199', '옛학생', { inDate: '2025-09-01', year: 2025 }), row('전출', '20199', '새학생', { outDate: '2026-05-01' })];
+    const us = users.concat([u('z', '26_20199@school.kr', '20199 엉뚱이')]);
+    const r = enrollTodo(base({ rows, users: us })).filter((x) => x.name === '새학생');
+    expect(r[0]).toMatchObject({ action: 'check' });
+  });
   it('전입: 같은 주소를 다른 학생 계정이 쓰면 만들지 않고 확인 필요', () => {
     const r = enrollTodo(base({ rows: [row('전입', '20105', '새학생')] }));
     expect(r[0].action).toBe('check');
