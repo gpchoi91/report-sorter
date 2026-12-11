@@ -67,6 +67,8 @@ export interface IEaItem {
   since?: string;
   /** 이 날부터 삭제 가능(YYYY-MM-DD) */
   deleteFrom?: string;
+  /** 이 할 일이 나온 학적변동 줄의 markKey('이미 처리함' 표시용) */
+  mark?: string;
 }
 
 export interface IEaInput {
@@ -81,7 +83,7 @@ export interface IEaInput {
   now: number;
   /** 테스트 주소: 시험 기록도 막은 날로 친다 */
   test?: boolean;
-  /** '이미 처리함'으로 표시한 줄(markKey) — 할 일에서 뺀다 */
+  /** '이미 처리함'으로 표시한 할 일(`${markKey}#${action}`) — 그 단계만 뺀다(막기를 표시해도 30일 뒤 삭제는 다시 뜬다) */
   done?: string[];
 }
 
@@ -292,6 +294,10 @@ export function latestRows(rows: IEaRow[]): { [key: string]: IEaRow } {
   return last;
 }
 
+/** '이미 처리함' 표시 열쇠(줄 + 그때 할 일) */
+export const doneKey = (x: Pick<IEaItem, 'mark' | 'action'>): string => `${x.mark || ''}#${x.action}`;
+export const isDone = (done: string[] | undefined, x: Pick<IEaItem, 'mark' | 'action'>): boolean => !!done && !!x.mark && done.indexOf(doneKey(x)) >= 0;
+
 /** 학적변동 기록 → 할 일. 같은 학생(학번+이름)은 가장 나중 줄(날짜 → 행 순)만 본다 */
 export function enrollTodo(inp: IEaInput): IEaItem[] {
   const ix = index(inp.users);
@@ -306,8 +312,7 @@ export function enrollTodo(inp: IEaInput): IEaItem[] {
     const name = String(r.name || '').trim();
     if (!r.kind || !name) return;
     const kind = String(r.kind).trim();
-    if (inp.done && inp.done.indexOf(markKey(r)) >= 0) return;
-    const at = { key: `bad:${r.row || id}:${name}`, id, name, kind, date: r.inDate || r.outDate, grade: 0, cls: 0, action: 'check' as const, source: 'enroll' as const };
+    const at = { key: `bad:${r.row || id}:${name}`, mark: markKey(r), id, name, kind, date: r.inDate || r.outDate, grade: 0, cls: 0, action: 'check' as const, source: 'enroll' as const };
     if (known.indexOf(kind) < 0) {
       bad.push({ ...at, problem: `구분 '${kind}'은(는) 앱이 아는 구분(${known.join('·')})이 아니라 계정을 바꾸지 않습니다. 필요하면 계정 바꾸기 탭에서 직접 해 주세요.` });
       return;
@@ -331,7 +336,6 @@ export function enrollTodo(inp: IEaInput): IEaItem[] {
     .sort()
     .forEach((k) => {
       const r = latest[k];
-      if (inp.done && inp.done.indexOf(markKey(r)) >= 0) return;
       const id = r.id;
       const p = parseId(id)!;
       const name = r.name;
@@ -341,7 +345,7 @@ export function enrollTodo(inp: IEaInput): IEaItem[] {
       const same = pickSame(cands, name, want);
       const twins = cands.filter((u) => sameName(u, name));
       const more = twins.length > 1 ? `같은 학번·이름 계정이 ${twins.length}개입니다(${twins.map((u) => u.userPrincipalName).join(', ')}). 나머지 계정도 확인해 주세요.` : undefined;
-      const base = { key: `e:${k}`, id, name, kind: r.kind, grade: p.grade, cls: p.cls, source: 'enroll' as const };
+      const base = { key: `e:${k}`, id, name, kind: r.kind, grade: p.grade, cls: p.cls, source: 'enroll' as const, mark: markKey(r) };
       if (IN_KINDS.indexOf(r.kind) >= 0) {
         const date = r.inDate || r.outDate;
         if (same) {
@@ -395,8 +399,10 @@ export function enrollTodo(inp: IEaInput): IEaItem[] {
       const why = b ? undefined : '관리센터에서 막은 기록이 없어 전출·자퇴일부터 셉니다.';
       out.push({ ...base, date, action: from <= inp.now ? 'delete' : 'wait', user: same, since, deleteFrom: isoDay(from), note: [why, more].filter((x) => !!x).join(' ') || undefined });
     });
-  return bad.concat(out);
+  // 가장 나중 줄을 정한 뒤에 뺀다(표시한 줄 때문에 앞 줄이 되살아나지 않게)
+  return bad.concat(out).filter((x) => !isDone(inp.done, x));
 }
+
 
 /** 학번|이름 */
 export const rosterKey = (id: string, name: unknown): string => `${id}|${nameOf(name)}`;

@@ -243,15 +243,28 @@ describe('학적변동 계정: 이미 처리함 표시(1.90.0)', () => {
   it('표시한 줄은 할 일에서 빠지고, 같은 학생의 다른 학적변동 줄은 그대로', () => {
     const a = row('전입', '20128', '정넷', { inDate: '2026-06-01', row: 2 });
     expect(enrollTodo(base({ rows: [a] }))).toHaveLength(1);
-    expect(enrollTodo(base({ rows: [a], done: [markKey(a)] }))).toHaveLength(0);
+    expect(enrollTodo(base({ rows: [a], done: [markKey(a)] }))).toHaveLength(1); // 단계 없이 줄만으로는 빼지 않음
+    expect(enrollTodo(base({ rows: [a], done: [`${markKey(a)}#create`] }))).toHaveLength(0);
     // 날짜가 다른 줄(다른 학적변동)은 같은 표시로 빠지지 않음
     const b = { ...a, inDate: '2026-07-01' };
     expect(markKey(b)).not.toBe(markKey(a));
-    expect(enrollTodo(base({ rows: [b], done: [markKey(a)] }))).toHaveLength(1);
+    expect(enrollTodo(base({ rows: [b], done: [`${markKey(a)}#create`] }))).toHaveLength(1);
     // 학번이 잘못된 줄(확인 필요)도 표시로 뺄 수 있음
     const bad = row('전입', '2128', '정넷', { inDate: '2026-06-01', row: 3 });
     expect(enrollTodo(base({ rows: [bad] }))).toHaveLength(1);
-    expect(enrollTodo(base({ rows: [bad], done: [markKey(bad)] }))).toHaveLength(0);
+    expect(enrollTodo(base({ rows: [bad], done: [`${markKey(bad)}#check`] }))).toHaveLength(0);
+  });
+  it('가장 나중 줄을 표시해도 앞 줄(전입)이 되살아나지 않음', () => {
+    const inn = row('전입', '20105', '이둘', { inDate: '2026-03-02', row: 2 });
+    const out = row('전출', '20105', '이둘', { outDate: '2026-05-02', row: 5 });
+    const r = enrollTodo(base({ rows: [inn, out] }));
+    expect(r.map((x) => x.action)).toEqual(['block']);
+    expect(enrollTodo(base({ rows: [inn, out], done: [`${markKey(out)}#block`] }))).toHaveLength(0);
+  });
+  it('막기를 표시해도 다음 단계(30일 뒤 삭제)는 다시 뜸', () => {
+    const out = row('전출', '20106', '박셋', { outDate: '2026-03-02', row: 5 });
+    const r = enrollTodo(base({ rows: [out], done: [`${markKey(out)}#block`] }));
+    expect(r.map((x) => x.action)).toEqual(['delete']);
   });
   it('목록 열쇠와 학생마다 가장 나중 줄', () => {
     const r1 = row('전출', '20105', '이둘', { outDate: '2026-03-02', row: 2 });

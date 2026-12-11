@@ -44,7 +44,8 @@ export function EnrollTodoBox(props: { graph: Graph; data: IAppData; enrollLink?
       const [users, hist, marks] = await Promise.all([
         loadCenterUsers(call),
         readJson<ICHistory>(graph, data.settingsLoc, `${CENTER_FOLDER}/${CENTER_HISTORY_FILE}`).catch(() => undefined),
-        loadEnrollMarks(graph, data.settingsLoc).catch(() => ({ marks: {} }))
+        // 표시 파일을 못 읽으면 처리한 줄이 다시 뜨므로 '읽지 못함'으로 보인다
+        loadEnrollMarks(graph, data.settingsLoc)
       ]);
       const my = (data.me.userPrincipalName || '').split('@')[1] || '';
       return enrollTodo({ rows, users, groups: [], runs: runsOf(hist), prefix: studentPrefix(users, year), domain: studentDomain(users, my), nameFormat: studentNameFormat(users), now: Date.now(), test: isTestEnv(), done: Object.keys(marks.marks) });

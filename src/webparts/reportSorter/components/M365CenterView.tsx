@@ -404,6 +404,8 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
 
   const working = !!busy;
   React.useEffect(() => p.onBusy(working), [working]);
+  // 학적변동 계정 탭 안에서 다른 학생을 고르면 사라지므로, 사라질 때 바쁨을 푼다
+  React.useEffect(() => () => p.onBusy(false), []);
   // 학적변동 계정 탭에서 넘어온 할 일을 채운다(미리 보기·실행은 직접)
   const [presetNote, setPresetNote] = React.useState<string | undefined>();
   React.useEffect(() => {
