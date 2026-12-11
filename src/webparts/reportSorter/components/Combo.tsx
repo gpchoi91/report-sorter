@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ComboBox, IComboBoxProps } from '@fluentui/react';
+import { ComboBox, IComboBox, IComboBoxProps } from '@fluentui/react';
 
 /**
  * 앱에서 쓰는 ComboBox(이름 고르기 등)는 모두 이것으로 쓴다.
@@ -10,13 +10,24 @@ import { ComboBox, IComboBoxProps } from '@fluentui/react';
  *  - 목록 높이는 360px까지(넘치면 스크롤)
  * 로 연다. (services/uiRules.test.ts가 Fluent ComboBox를 바로 쓰는 곳이 없는지 확인한다)
  */
-export function AppComboBox(props: IComboBoxProps): React.ReactElement {
+export function AppComboBox(props: IComboBoxProps & { openOnType?: boolean }): React.ReactElement {
+  const { openOnType, ...rest } = props;
   const s = (props.styles || {}) as Record<string, unknown>;
+  const ref = React.useRef<IComboBox>(null);
+  // Fluent ComboBox는 글자를 적어도 목록을 펼치지 않는다. openOnType이면 적는 대로 목록을 펼친다
+  const typed = openOnType
+    ? (t: string): void => {
+        if (props.onInputValueChange) props.onInputValueChange(t);
+        if (t && ref.current) ref.current.focus(true);
+      }
+    : props.onInputValueChange;
   return (
     <ComboBox
       useComboBoxAsMenuWidth
       dropdownMaxWidth={480}
-      {...props}
+      {...rest}
+      componentRef={openOnType ? ref : props.componentRef}
+      onInputValueChange={typed}
       calloutProps={{ calloutMinWidth: 200, ...(props.calloutProps || {}) }}
       comboBoxOptionStyles={{
         optionText: { whiteSpace: 'normal', overflow: 'visible', textOverflow: 'clip', wordBreak: 'keep-all' },
