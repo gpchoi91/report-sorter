@@ -49,6 +49,7 @@ export function EnrollTodoBox(props: { graph: Graph; data: IAppData; enrollLink?
         loadEnrollMarks(graph, data.settingsLoc)
       ]);
       const my = (data.me.userPrincipalName || '').split('@')[1] || '';
+      // 처음 화면은 가볍게: 반 그룹 회원은 읽지 않아 '반 그룹 넣기'는 여기 건수에 들지 않는다(관리센터 학적변동 계정 탭에서 보임)
       return enrollTodo({ rows, users, groups: [], runs: runsOf(hist), prefix: studentPrefix(users, year), domain: studentDomain(users, my), nameFormat: studentNameFormat(users), now: Date.now(), test: isTestEnv(), done: Object.keys(marks.marks), aliases: aliasesOf(marks.marks) });
     })()
       .then((list) => {

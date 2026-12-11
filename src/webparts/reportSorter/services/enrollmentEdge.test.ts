@@ -246,16 +246,42 @@ describe('학적변동 오류 상황: 중복·동시성', () => {
     expect(b.closed).toEqual(['s1']);
   });
 
-  it('02-2 세션을 못 열고 쓴 줄이 계속 빈 줄로 보여도 다른 줄에 또 쓰지 않고 확인해 달라고 한다', async () => {
+  it('02-2 세션을 못 열고 쓴 줄이 계속 빈 줄로 보여도 다른 줄에 또 쓰지 않고 확인해 달라는 경고만 남긴다', async () => {
     const b = new FakeBook();
     b.staleWithoutSession = true;
     b.noSession = true;
     const s = mk(b);
     s.readbackWait = 1;
     await s.load();
-    await expect(s.add(ent({ id: '10430', name: '테스트3' }))).rejects.toThrow(/3행에 썼지만 저장됐는지 확인하지 못했습니다/);
+    expect(await s.add(ent({ id: '10430', name: '테스트3' }))).toBe(3);
+    expect(s.takeWarnings().join()).toMatch(/3행에 썼지만 저장됐는지 바로 확인하지 못했습니다/);
     const named = [3, 4, 5, 6, 7].filter((r) => b.rowVals(SHEET, r)[2] === '테스트3');
     expect(named).toEqual([3]);
+  });
+
+  it('02-3 쓴 줄이 덜 반영돼 일부 칸만 보여도(구분만) 남의 줄로 보지 않는다', async () => {
+    const b = new FakeBook();
+    const s = mk(b);
+    s.readbackWait = 1;
+    await s.load();
+    let reads = 0;
+    b.gate = async (op) => {
+      // 쓴 뒤 첫 다시 읽기에서는 학번·성명이 아직 안 보이는 것처럼
+      if (op === 'readRow' && ++reads === 2) {
+        const r = b.sheets[SHEET][2];
+        if (r) {
+          const keep = [r[2], r[3]];
+          r[2] = null;
+          r[3] = null;
+          setTimeout(() => {
+            r[2] = keep[0];
+            r[3] = keep[1];
+          }, 0);
+        }
+      }
+    };
+    expect(await s.add(ent({ id: '10430', name: '테스트3' }))).toBe(3);
+    expect([3, 4, 5].filter((r) => b.rowVals(SHEET, r)[2] === '테스트3')).toEqual([3]);
   });
 
   it('03 같은 화면에서 저장 버튼을 빠르게 두 번(add 동시 호출): 차례로 써서 두 명 모두 남는다', async () => {

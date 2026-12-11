@@ -804,19 +804,23 @@ export class EnrollmentStore {
         if (isStatus(err, 403) && denied++ < 1) continue;
         throw err;
       }
-      const mine = (c: IEnrollEntry | undefined): boolean => !!c && c.id === e.id.trim() && c.name === e.name.trim() && c.kind === e.kind.trim();
+      // 줄을 가리는 칸(구분·학번·성명) 가운데 엑셀에 있는 칸만 견준다
+      const keyF = (['kind', 'id', 'name'] as const).filter((f) => this.cols[f] !== undefined);
+      const mine = (c: IEnrollEntry | undefined): boolean => !!c && keyF.every((f) => c[f] === e[f].trim());
+      // 남의 줄: 값이 있는 칸이 내 값과 다르다(빈 칸은 아직 덜 반영된 것으로 본다)
+      const other = (c: IEnrollEntry | undefined): boolean => !!c && keyF.some((f) => c[f] !== '' && c[f] !== e[f].trim());
       let cur = await this.readRow(row);
-      // 방금 쓴 줄이 아직 빈 줄로 보이면 엑셀 반영이 늦은 것: 잠깐 기다렸다 다시 본다.
-      // 끝내 비어 보여도 다른 줄에 또 쓰지 않는다(같은 학생이 여러 줄 생기는 것 막기). 남의 내용이 보일 때만 다음 줄로
-      for (let i = 0; !cur && i < 3; i++) {
+      // 방금 쓴 줄이 아직 비었거나 덜 보이면 엑셀 반영이 늦은 것: 잠깐 기다렸다 다시 본다.
+      // 끝내 확인 못 해도 다른 줄에 또 쓰지 않는다(같은 학생이 여러 줄 생기는 것 막기). 남의 내용이 보일 때만 다음 줄로
+      for (let i = 0; !mine(cur) && !other(cur) && i < 3; i++) {
         await new Promise((resolve) => setTimeout(resolve, this.readbackWait * (i + 1)));
         cur = await this.readRow(row);
       }
       if (mine(cur)) break;
-      if (!cur) {
-        throw new Error(
-          `엑셀 ${row}행에 썼지만 저장됐는지 확인하지 못했습니다. 중복을 막으려고 다시 쓰지 않았습니다. 화면을 새로 읽어 ${row}행을 확인하고, 없을 때만 다시 기록해 주세요.`
-        );
+      if (!other(cur)) {
+        // 대개 실제로는 써져 있다: 성공으로 돌려 알림·기록은 이어 가고, 확인해 달라는 경고만 남긴다
+        this.warnings.push(`엑셀 ${row}행에 썼지만 저장됐는지 바로 확인하지 못했습니다. 잠시 뒤 '학적변동 엑셀 열기'로 ${row}행을 확인하고, 없을 때만 다시 기록해 주세요.`);
+        break;
       }
       used.add(row);
       if (++clashes >= 5) throw new Error('다른 분과 동시에 입력이 겹쳐 저장하지 못했습니다. 새로 읽은 뒤 다시 해 주세요.');
@@ -859,8 +863,8 @@ export class EnrollmentStore {
 }
 
 /**
- * 학적변동 계정 할 일에 쓸 줄: 올해 시트 + 지난 학년도 시트의 전출·자퇴·휴학(막기·삭제가 남을 수 있는 것, 1.90.1).
- * 올해 시트가 없으면 noSheet. 지난 학년도 시트는 없거나 못 읽어도 그냥 넘어간다.
+ * 학적변동 계정 할 일에 쓸 줄: 올해 시트 + 지난 학년도 시트(year 표시, 1.90.1).
+ * 올해 시트가 없으면 noSheet. 지난 학년도 시트가 없으면 그냥 넘어가고, 못 읽으면 prevErr.
  */
 export interface IEnrollTodoRow {
   kind: string;
@@ -873,8 +877,9 @@ export interface IEnrollTodoRow {
   year?: number;
 }
 
-export async function loadEnrollTodoRows(graph: Graph, link: string, year: number): Promise<{ rows: IEnrollTodoRow[]; noSheet: boolean }> {
+export async function loadEnrollTodoRows(graph: Graph, link: string, year: number): Promise<{ rows: IEnrollTodoRow[]; noSheet: boolean; prevErr?: string }> {
   const pick = (b: IEnrollBook): IEnrollTodoRow[] => b.rows.map((r) => ({ kind: r.kind, id: r.id, name: r.name, outDate: r.outDate, inDate: r.inDate, row: r.row }));
+  let prevErr: string | undefined;
   const [cur, prev] = await Promise.all([
     new EnrollmentStore(graph, link).load(undefined, { year }).then(
       (b) => ({ rows: pick(b), noSheet: false }),
@@ -886,11 +891,14 @@ export async function loadEnrollTodoRows(graph: Graph, link: string, year: numbe
     new EnrollmentStore(graph, link)
       .load(undefined, { year: year - 1 })
       .then(pick)
-      .catch(() => [] as IEnrollTodoRow[])
+      .catch((e) => {
+        if (!isNoYearSheet(e)) prevErr = `지난 ${year - 1}학년도 학적변동 기록을 읽지 못해, 그때 남은 막기·삭제가 빠져 보일 수 있습니다. ${friendlyError(e)}`;
+        return [] as IEnrollTodoRow[];
+      })
   ]);
-  // 지난 학년도는 전출·자퇴·휴학만(막기·삭제가 남을 수 있는 것). 전입 만들기는 학번이 바뀌어 넘기지 않는다
-  const carried: IEnrollTodoRow[] = prev.filter((r) => OUT_KINDS.indexOf(String(r.kind || '').trim()) >= 0).map((r) => ({ ...r, year: year - 1 }));
-  return { rows: carried.concat(cur.rows), noSheet: cur.noSheet };
+  // 지난 학년도 줄도 모두 넘긴다(재입학 등 '가장 나중 줄'을 바르게 고르려고). 할 일은 막기·삭제(와 기다림)만 남는다(enrollTodo)
+  const carried: IEnrollTodoRow[] = prev.map((r) => ({ ...r, year: year - 1 }));
+  return { rows: carried.concat(cur.rows), noSheet: cur.noSheet, prevErr };
 }
 
 // ---------------------------------------------------------------- Teams 채널 알림

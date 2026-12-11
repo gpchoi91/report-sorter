@@ -103,6 +103,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
   const [rows, setRows] = React.useState<IEaRow[] | undefined>();
   const [rowsErr, setRowsErr] = React.useState<string | undefined>();
   const [readN, setReadN] = React.useState(0);
+  const [prevErr, setPrevErr] = React.useState<string | undefined>();
   React.useEffect(() => {
     let live = true;
     setRowsErr(undefined);
@@ -116,6 +117,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
       .then((r) => {
         if (!live) return;
         setRows(r.rows);
+        setPrevErr(r.prevErr);
         if (r.noSheet) setRowsErr(`학적변동 엑셀에 ${year}학년도 시트가 아직 없습니다. 학적변동 기능에서 올해 기록을 시작하면 여기에 뜹니다.${r.rows.length ? ` 지난 ${year - 1}학년도에 남은 막기·삭제는 아래에 보입니다.` : ''}`);
       })
       .catch((e) => {
@@ -158,13 +160,14 @@ export function EnrollTab(p: IProps): React.ReactElement {
   const [members, setMembers] = React.useState<{ [groupId: string]: string[] | undefined }>({});
   const [memberN, setMemberN] = React.useState(0);
   const [memberBusy, setMemberBusy] = React.useState(false);
+  const [memberErr, setMemberErr] = React.useState<string[]>([]);
   React.useEffect(() => {
     let live = true;
     const ids = rows ? classGroupsToCheck(rows, data.groups) : [];
-    if (!ids.length) {
-      setMembers({});
-      return;
-    }
+    // 읽는 동안은 회원 확인을 건너뛴다(방금 만든 학생이 옛 회원 목록 때문에 '반 그룹 넣기'로 깜빡이지 않게)
+    setMembers({});
+    setMemberErr([]);
+    if (!ids.length) return;
     setMemberBusy(true);
     Promise.all(ids.map((id) => loadGroupUserIds(data.call, id).then((m) => [id, m] as const, () => [id, undefined] as const)))
       .then((list) => {
@@ -172,6 +175,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
         const m: { [groupId: string]: string[] | undefined } = {};
         list.forEach(([id, v]) => (m[id] = v));
         setMembers(m);
+        setMemberErr(list.filter(([, v]) => !v).map(([id]) => (data.groupMap[id] ? data.groupMap[id].displayName : id)));
       })
       .catch(() => undefined)
       .then(() => live && setMemberBusy(false))
@@ -265,7 +269,8 @@ export function EnrollTab(p: IProps): React.ReactElement {
       .sort(byRow)
       .forEach((r) => {
         const x = mk(r, out.length + 1);
-        if (x.item && !x.mark) out.push(x);
+        // '이미 처리함'으로 표시한 줄도 넣는다(처리한 것도 보기에서 표시를 지울 수 있게)
+        if (x.item) out.push(x);
       });
     rosterAdd.forEach((x) => out.push({ no: out.length + 1, key: x.key, item: x, kind: '명단', id: x.id, name: x.name, date: '', latest: true, user: x.user }));
     return out;
@@ -494,7 +499,6 @@ export function EnrollTab(p: IProps): React.ReactElement {
     return undefined;
   };
   const anyBusy = !!busy || rosterBusy || childBusy || !!markBusy;
-  void memberBusy;
   React.useEffect(() => {
     p.onBusy(anyBusy);
     anyBusyRef.current = anyBusy;
@@ -505,7 +509,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
   React.useEffect(() => {
     const x = it ? presetFor(it) : undefined;
     setChg(x && sel ? { key: sel, preset: { ...x, n: Date.now() } } : undefined);
-  }, [sel, !!(cur && cur.mark), it && it.action === 'unblock' ? skuNow : '']);
+  }, [sel, !!(cur && cur.mark), it ? it.action : '', it && it.action === 'unblock' ? skuNow : '']);
 
   const prefillExtra = (users: ICUser[]): void =>
     p.onPrefill({ targets: users, on: { signIn: true }, signIn: 'block', revoke: true, note: `명단에 없는 학생 계정 ${users.length}개의 로그인 막기를 채웠습니다. 전출·졸업 학생이 맞는지 확인한 뒤 실행해 주세요.` });
@@ -522,7 +526,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
     if (!a) return { cls: styles.eaOk, text: `✔ 처리됨${x.user ? ` · ${x.user.userPrincipalName.split('@')[0]}` : ''}` };
     if (a.action === 'create') return { cls: styles.eaNew, text: '🆕 계정 만들기' };
     if (a.action === 'unblock') return { cls: styles.eaNew, text: '🔓 로그인 풀기' };
-    if (a.action === 'group') return { cls: styles.eaNew, text: '👥 반 그룹 넣기 남음' };
+    if (a.action === 'group') return { cls: styles.eaNew, text: '👥 반 그룹 넣기' };
     if (a.action === 'block') return { cls: styles.eaBlk, text: '🔒 로그인 막기·라이선스 회수' };
     if (a.action === 'hold') return { cls: styles.eaHold, text: '🔒 로그인만 막기(휴학)' };
     if (a.action === 'delete') return { cls: styles.eaDel, text: `🗑 삭제 가능(막은 지 ${DELETE_WAIT_DAYS}일 지남)` };
@@ -591,6 +595,16 @@ export function EnrollTab(p: IProps): React.ReactElement {
           {marksErr}
         </MessageBar>
       )}
+      {prevErr && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }} actions={<DefaultButton text="다시 읽기" disabled={anyBusy} onClick={() => setReadN((n) => n + 1)} />}>
+          {prevErr}
+        </MessageBar>
+      )}
+      {memberErr.length > 0 && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }} actions={<DefaultButton text="다시 확인" disabled={anyBusy || memberBusy} onClick={() => setMemberN((n) => n + 1)} />}>
+          반 그룹({memberErr.join(', ')}) 회원을 읽지 못해, 전입생이 반 그룹에 들어 있는지 확인하지 못했습니다.
+        </MessageBar>
+      )}
       {rowsErr && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }} actions={p.enrollLink ? <DefaultButton text="다시 읽기" disabled={anyBusy} onClick={() => setReadN((n) => n + 1)} /> : undefined}>
           {rowsErr}
@@ -611,7 +625,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
         </MessageBar>
       ) : !shown.length ? (
         <MessageBar messageBarType={MessageBarType.success} isMultiline>
-          ✔ 할 일이 없습니다. 처리한 줄은 위 &apos;처리한 것도 보기&apos;를 켜면 보입니다.
+          ✔ 남은 할 일이 없습니다. 끝낸 학생은 위 &apos;처리한 것도 보기&apos;를 켜면 볼 수 있습니다.
         </MessageBar>
       ) : (
         <div className={styles.tableWrap}>
@@ -641,7 +655,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
                     </td>
                     <td data-label="구분">
                       {x.kind}
-                      {x.year && <div className={styles.muted} style={{ fontSize: 12 }}>{x.year}학년도</div>}
+                      {x.year && <div className={styles.muted}>지난 {x.year}학년도</div>}
                     </td>
                     <td data-label="학번" className={styles.eaNoWrap}>
                       {pid ? `${pid.grade}학년 ${pid.cls}반 ${pid.num}번` : x.id || '—'}
@@ -802,7 +816,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
 
             {chg && chg.key === sel && cur.latest && !cur.mark && <ChangeTab key={chg.key} data={data} deps={p.deps} onBusy={setChildBusy} onDone={p.onDone} preset={chg.preset} embedded />}
             {it && !canCreate && !chg && it.action === 'wait' && <p style={{ margin: 0, wordBreak: 'keep-all' }}>{it.deleteFrom ? `${it.deleteFrom}부터 삭제할 수 있습니다${it.since ? `(${it.since.slice(0, 10)}에 막음)` : ''}.` : `${it.date}이(가) 되면 할 일이 뜹니다.`}</p>}
-            {it && !canCreate && !chg && it.action === 'group' && (
+            {it && !canCreate && !chg && it.action === 'group' && it.groupId && data.groupMap[it.groupId] && isMailOnlyGroup(data.groupMap[it.groupId]) && (
               <MailGroupGuide
                 group={it.groupId ? data.groupMap[it.groupId] : undefined}
                 upn={it.user ? it.user.userPrincipalName : ''}
@@ -966,15 +980,15 @@ function MailGroupGuide(p: { group?: ICGroup; upn: string; busy: boolean; onRech
   return (
     <div style={{ wordBreak: 'keep-all' }}>
       <p style={{ marginTop: 0 }}>
-        계정({p.upn})은 있지만 <b>{gName}</b>에 아직 들어 있지 않습니다. 이 그룹은 메일 그룹(배포 목록)이라 Microsoft가 앱에서 회원을 바꾸지 못하게 막아 두었습니다(전역 관리자도 같습니다). 관리 센터에서 넣어 주세요.
+        계정({p.upn})은 있지만 <b>{gName}</b>에는 아직 들어 있지 않습니다. 이 그룹은 앱에서 넣을 수 없어(Microsoft가 막아 둔 메일 그룹), Microsoft 365 관리 센터에서 직접 넣어 주셔야 합니다.
       </p>
       <ol style={{ margin: '0 0 8px', paddingLeft: 20 }}>
         <li>&apos;계정 주소 복사&apos;를 누릅니다.</li>
-        <li>&apos;관리 센터 열기&apos;를 눌러 활성 사용자에서 주소를 붙여 넣어 찾고, 학생 이름을 누릅니다.</li>
+        <li>&apos;관리 센터 열기&apos;를 눌러 활성 사용자 목록에서 복사한 주소를 붙여 넣어 학생을 찾고, 이름을 누릅니다.</li>
         <li>
-          계정 탭의 &apos;그룹 관리&apos; → &apos;멤버십 할당&apos;에서 <b>{g ? g.displayName : '반 그룹'}</b>을 체크하고 &apos;추가&apos;를 누릅니다.
+          &apos;계정&apos; 탭의 &apos;그룹 관리&apos; › &apos;멤버십 할당&apos;에서 <b>{g ? g.displayName : '반 그룹'}</b>을 체크하고 &apos;추가&apos;를 누릅니다.
         </li>
-        <li>여기로 돌아와 &apos;넣었는지 다시 확인&apos;을 누릅니다. 들어간 것이 보이면 이 줄이 &apos;처리됨&apos;으로 바뀝니다(반영까지 몇 분 걸릴 수 있습니다).</li>
+        <li>여기로 돌아와 &apos;넣었는지 다시 확인&apos;을 누릅니다. 들어간 것이 확인되면 &apos;처리됨&apos;으로 바뀝니다(보통 몇 분, 길면 30분쯤 걸립니다. 넣은 것이 확실하면 &apos;이미 처리함&apos;을 체크해도 됩니다).</li>
       </ol>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
         <DefaultButton

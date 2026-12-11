@@ -93,6 +93,15 @@ describe('학적변동 계정: 할 일 만들기', () => {
     expect(r).toHaveLength(1);
     expect(r[0]).toMatchObject({ action: 'block', year: 2025 });
   });
+  it('지난 학년도 전출 뒤 재입학한 학생은 막으라고 하지 않는다(가장 나중 줄을 학년도부터 견줌)', () => {
+    const rows = [row('전출', '10101', '김하나', { outDate: '2026-02-20', year: 2025, row: 80 }), row('재입학', '10101', '김하나', { row: 5 })];
+    expect(enrollTodo(base({ rows }))).toHaveLength(0);
+    // 날짜가 비어도 올해 줄이 이긴다
+    expect(latestRows([row('휴학', '10101', '김하나', { year: 2025, row: 80 }), row('재입학', '10101', '김하나', { row: 5 })])['e:10101|김하나'].kind).toBe('재입학');
+    // 날짜 없는 지난 학년도 줄의 표시 열쇠는 올해 같은 줄과 다르다
+    expect(markKey(row('휴학', '10101', '김하나', { year: 2025 }))).not.toBe(markKey(row('휴학', '10101', '김하나')));
+    expect(markKey(row('전출', '10101', '김하나', { outDate: '2026-02-20', year: 2025 }))).toBe(markKey(row('전출', '10101', '김하나', { outDate: '2026-02-20' })));
+  });
   it('전입: 같은 주소를 다른 학생 계정이 쓰면 만들지 않고 확인 필요', () => {
     const r = enrollTodo(base({ rows: [row('전입', '20105', '새학생')] }));
     expect(r[0].action).toBe('check');

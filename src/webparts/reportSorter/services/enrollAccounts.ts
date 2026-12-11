@@ -181,7 +181,7 @@ export function classGroup(groups: ICGroup[], grade: number, cls: number): { gro
   if (pick.length !== 1 && mailLike.length > 1) pick = mailLike;
   if (pick.length === 1) {
     const g = pick[0];
-    if (isMailOnlyGroup(g)) return { group: g, note: `'${g.displayName}'은 메일 그룹이라 앱이 넣지 못합니다. 만든 뒤 이 학생이 '반 그룹 넣기 남음'으로 남고, 관리 센터에서 넣는 방법을 안내합니다.` };
+    if (isMailOnlyGroup(g)) return { group: g, note: `'${g.displayName}'은 앱에서 넣을 수 없는 메일 그룹입니다. 만든 뒤 이 학생이 '반 그룹 넣기'로 남고, 관리 센터에서 넣는 방법을 안내합니다.` };
     const why = groupBlockReason(g);
     return why ? { note: why } : { group: g };
   }
@@ -263,6 +263,10 @@ export function deletedUpn(runs: ICRun[], upn: string, test?: boolean): boolean 
 }
 /** 같은 학생의 두 줄 중 뒤 줄인지: 두 날짜를 다 읽을 수 있을 때만 날짜로, 아니면 행 순서로 */
 export function laterRow(r: IEaRow, cur: IEaRow): boolean {
+  // 학년도가 다르면 올해 줄(year 없음)이, 지난 학년도끼리는 나중 학년도가 뒤
+  const ry = r.year || 0;
+  const cy = cur.year || 0;
+  if (ry !== cy) return ry === 0 || (cy !== 0 && ry > cy);
   const d = rowDay(r);
   const cd = rowDay(cur);
   if (okDay(d) && okDay(cd) && d !== cd) return d > cd;
@@ -283,7 +287,11 @@ export function allowedAt(runs: ICRun[], userId: string, test?: boolean): string
 }
 
 /** '이미 처리함' 표시 열쇠: 같은 학생이라도 다른 학적변동(구분·날짜가 다른 줄)은 따로 */
-export const markKey = (r: IEaRow): string => [String(r.id || '').trim(), nameOf(r.name), String(r.kind || '').trim(), String(r.inDate || '').trim(), String(r.outDate || '').trim()].join('|');
+export const markKey = (r: IEaRow): string => {
+  const k = [String(r.id || '').trim(), nameOf(r.name), String(r.kind || '').trim(), String(r.inDate || '').trim(), String(r.outDate || '').trim()].join('|');
+  // 날짜가 둘 다 빈 지난 학년도 줄은 올해 같은 줄과 겹치지 않게 학년도를 붙인다(날짜가 있으면 그 해에 표시한 열쇠 그대로)
+  return r.year && !String(r.inDate || '').trim() && !String(r.outDate || '').trim() ? `${k}|y${r.year}` : k;
+};
 /** 학적변동 한 줄이 할 일 목록에서 쓰는 열쇠(IEaItem.key) */
 export function rowItemKey(r: IEaRow): string {
   const id = String(r.id || '').trim();
