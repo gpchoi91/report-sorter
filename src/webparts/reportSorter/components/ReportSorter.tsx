@@ -10,7 +10,7 @@ import { dailyPoolSync } from '../services/dutyPoolSync';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, createTheme, Theme } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IReportSorterProps } from './IReportSorterProps';
-import { DEFAULT_CONFIG, IAppData, REQUEST_AUTO_OFF, effectiveAdmins, featureState, loadAppData, nameOnlyAdminMatch, needsRequestAutoOff, orderFeatures, saveSettingsAs, settingsUnavailable } from '../services/config';
+import { DEFAULT_CONFIG, IAppData, REQUEST_AUTO_OFF, effectiveAdmins, FEATURE_NO_ALL, featureState, isM365Manager, loadAppData, nameOnlyAdminMatch, needsRequestAutoOff, orderFeatures, saveSettingsAs, settingsUnavailable } from '../services/config';
 import { friendlyError } from '../services/graph';
 import { AdminView, DEFAULT_SOON } from './AdminView';
 import { shortName } from '../services/classify';
@@ -31,6 +31,7 @@ import { ClassChangeView } from './ClassChangeView';
 import { EnrollmentView } from './EnrollmentView';
 import { DutyView } from './DutyView';
 import { TrainingView } from './TrainingView';
+import { M365CenterView } from './M365CenterView';
 import { RoomsView } from './RoomsView';
 import { TodayCard, TODAY_BOXES } from './TodayCard';
 import { SetukAskBox } from './SetukAskBox';
@@ -44,7 +45,7 @@ import { Guide, GuideContext, HelpToggle, Rich } from './Guide';
 import { isoDate } from '../services/dates';
 import { featureName } from '../services/guides';
 
-type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'myclass' | 'lookup' | 'schedule' | 'duty' | 'circular' | 'rooms' | 'survey' | 'training' | 'admin';
+type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'myclass' | 'lookup' | 'schedule' | 'duty' | 'circular' | 'rooms' | 'survey' | 'training' | 'm365' | 'admin';
 
 export const APP_NAME = '대진고 편의 기능';
 
@@ -166,6 +167,15 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     who: '모든 선생님(연수 등록은 부서 담당자)',
     desc: '부서에서 안내한 필수·선택 연수를 확인하고 연수증(PDF)을 올립니다. 담당자는 선생님별 제출 현황을 보고 안 낸 분께 알립니다.',
     color: '#7a4fa3'
+  },
+  {
+    key: 'm365',
+    icon: '🧰',
+    title: 'M365 간편 관리센터',
+    who: '관리자·담당자',
+    desc: '학교 Microsoft 365 계정을 골라 그룹·라이선스·연락처·관리자·비밀번호·로그인을 한 번에 바꾸고, 계정과 그룹을 만듭니다. 바꾸기 전 값은 기록에 남아 되돌릴 수 있습니다.',
+    color: '#2b6f6a',
+    managersOnly: true
   },
   {
     key: 'admin',
@@ -469,7 +479,10 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     ? homeHomonymLines({ meUnknown: !!myWho && myWho.unknown, card: cardHom, access: access ? access.notes : [], meMsg: HOMONYM_ME_MSG, sharedMsg: `${HOMONYM_TAG}: ${HOMONYM_SHARED_MSG}` })
     : [];
   /** 담당자가 있는 기능: 그 기능의 담당자인지 */
-  const managerOf = (key: Role): boolean => (key === 'classChange' ? manager : key === 'duty' ? dutyManager : key === 'training' ? trainingManager : false);
+  // M365 간편 관리센터 담당자(이메일로만)
+  const m365Manager = !!data && isM365Manager(data.settings, data.me.mail || data.me.userPrincipalName || '');
+  const managerOf = (key: Role): boolean =>
+    key === 'classChange' ? manager : key === 'duty' ? dutyManager : key === 'training' ? trainingManager : key === 'm365' ? m365Manager : false;
   /** 학교 계정 목록을 읽는 중이라 담당자인지 아직 모름(타일 '확인 중') */
   const pendingOf = (key: Role): boolean => !!access && (key === 'classChange' ? access.pending.classChange : key === 'duty' ? access.pending.duty : false);
   /** 타일 상태: open = 쓸 수 있음, paused = '점검 중' 회색 타일, checking = 담당자 확인 중, hidden = 안 보임 */
@@ -1035,7 +1048,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             config={props.config}
             appName={APP_NAME}
             appLink={props.appLink}
-            features={ordered.filter((f) => f.key !== 'admin').map((f) => ({ key: f.key, icon: f.icon, title: f.title, who: f.who, desc: f.desc, color: f.color, managed: f.key === 'classChange' || f.key === 'duty' || f.key === 'training' }))}
+            features={ordered.filter((f) => f.key !== 'admin').map((f) => ({ key: f.key, icon: f.icon, title: f.title, who: f.who, desc: f.desc, color: f.color, managed: f.key === 'classChange' || f.key === 'duty' || f.key === 'training' || f.key === 'm365', noAll: FEATURE_NO_ALL.indexOf(f.key) >= 0 }))}
             subFeatures={FEATURES.filter((f) => isSub(f.key)).map((f) => ({ key: f.key, icon: f.icon, title: f.title, parent: FEATURE_TITLES[parentOf(f.key)], parentKey: parentOf(f.key) }))}
             tileDefaults={TILE_DEFAULTS}
             nameDefaults={FEATURE_TITLES}
@@ -1107,6 +1120,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             onSettings={(settings) => setData((d) => (d ? { ...d, settings } : d))}
           />
         )}
+        {data && feature && role === 'm365' && <M365CenterView data={data} graph={props.graph} manager={m365Manager && !admin} />}
         {data && feature && role === 'rooms' && (
           <RoomsView data={data} graph={props.graph} config={props.config} appName={APP_NAME} appLink={props.appLink} onSettings={(settings) => setData((d) => (d ? { ...d, settings } : d))} />
         )}

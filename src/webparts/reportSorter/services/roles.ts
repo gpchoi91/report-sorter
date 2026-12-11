@@ -1,4 +1,4 @@
-import { IAppConfig, IAppData, IAppSettings, IPerson, adminList, classChangeManagers, enrollManagers } from './config';
+import { IAppConfig, IAppData, IAppSettings, IPerson, adminList, classChangeManagers, enrollManagers, m365Managers } from './config';
 import { DUTY_KINDS, dutyManagers } from './duty';
 import { deptList, deptManagers, withManagers } from './training';
 
@@ -48,6 +48,13 @@ export function roleRows(config: IAppConfig, data: Pick<IAppData, 'settings'>): 
         duty: { ...(s.duty || {}), managers: { ...((s.duty && s.duty.managers) || {}), [k.key]: l } }
       })
     })),
+    {
+      key: 'm365.managers',
+      role: 'M365 간편 관리센터 담당자',
+      desc: '🧰 M365 간편 관리센터 타일이 보이는 선생님입니다(관리자는 늘 씀). 계정 그룹·라이선스·비밀번호·연락처를 바꾸고 계정·그룹을 만듭니다. 실제로 바꾸려면 그 계정에 Microsoft 365 사용자 관리자 등 역할도 있어야 합니다.',
+      list: m365Managers(data.settings),
+      apply: (s: IAppSettings, l: IPerson[]): IAppSettings => ({ ...s, m365: { ...(s.m365 || {}), managers: l } })
+    },
     // 연수증 제출: 부서별 연수 담당자(부서는 연수증 제출 › 부서·담당자에서 만듦)
     ...deptList(data.settings, true).map((d) => ({
       key: `training.managers.${d.id}`,
