@@ -93,6 +93,8 @@ export interface ISubFeatureInfo {
   parent: string;
   /** 들어 있는 기능 key */
   parentKey: string;
+  /** 켜기·끄기를 적는 설정 칸(없으면 key) */
+  stateKey?: string;
 }
 
 export interface IFeatureInfo {
@@ -394,7 +396,7 @@ function FeaturesTab(props: IProps): React.ReactElement {
   const { data } = props;
   const subs = props.subFeatures || [];
   // 켜기·끄기를 정하는 기능 = 타일 기능 + 다른 기능 안 탭
-  const allKeys = props.features.map((f) => f.key).concat(subs.map((f) => f.key));
+  const allKeys = props.features.map((f) => f.key).concat(subs.map((f) => f.stateKey || f.key));
   const [draft, setDraft] = React.useState<{ [k: string]: IFeatureState }>(() => {
     const d: { [k: string]: IFeatureState } = {};
     allKeys.forEach((k) => (d[k] = fromChoice(featureState(data.settings, k), choiceOf(featureState(data.settings, k)))));
@@ -543,18 +545,19 @@ function FeaturesTab(props: IProps): React.ReactElement {
               </thead>
               <tbody>
                 {subs.map((f) => {
-                  const v = draft[f.key];
+                  const sk = f.stateKey || f.key;
+                  const v = draft[sk];
                   return (
                     <tr key={f.key}>
                       <td style={{ whiteSpace: 'nowrap' }}>
                         {f.icon} <b>{f.title}</b>
-                        {props.onOpen && featureState(data.settings, f.key).mode === 'admin' && (
+                        {props.onOpen && featureState(data.settings, sk).mode === 'admin' && (
                           <Link style={{ marginLeft: 8 }} onClick={() => props.onOpen && props.onOpen(f.key)}>
                             열기 →
                           </Link>
                         )}
                         <div>
-                          <LastChange settings={data.settings} k={`features.${f.key}`} />
+                          <LastChange settings={data.settings} k={`features.${sk}`} />
                         </div>
                       </td>
                       <td>
@@ -568,7 +571,7 @@ function FeaturesTab(props: IProps): React.ReactElement {
                       <td>
                         <div className={styles.segment}>
                           {CHOICES.filter((c) => c.key !== 'managers' || choiceOf(v) === 'managers').map((c) => (
-                            <button key={c.key} type="button" title={c.tip} className={choiceOf(v) === c.key ? styles.segOn : ''} onClick={() => setDraft({ ...draft, [f.key]: fromChoice(v, c.key) })}>
+                            <button key={c.key} type="button" title={c.tip} className={choiceOf(v) === c.key ? styles.segOn : ''} onClick={() => setDraft({ ...draft, [sk]: fromChoice(v, c.key) })}>
                               {c.text}
                             </button>
                           ))}
@@ -580,7 +583,7 @@ function FeaturesTab(props: IProps): React.ReactElement {
                           value={v.note || ''}
                           placeholder="예: 12월 10일까지 점검합니다"
                           disabled={choiceOf(v) !== 'paused'}
-                          onChange={(_, t) => setDraft({ ...draft, [f.key]: { ...v, note: t || '' } })}
+                          onChange={(_, t) => setDraft({ ...draft, [sk]: { ...v, note: t || '' } })}
                         />
                       </td>
                     </tr>

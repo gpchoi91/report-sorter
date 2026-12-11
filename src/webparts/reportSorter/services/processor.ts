@@ -346,8 +346,8 @@ export function buildChatHtml(c: IChatInfo): string {
     body +
     (note ? `<p>💬 ${esc(note).replace(/\n/g, '<br>')}</p>` : '') +
     (c.appLink
-      ? `<p>👉 <a href="${esc(c.appLink)}">대진고 편의 기능 › 보고서 확인하기</a>에서 우리 반 보고서를 zip으로 내려받을 수 있습니다.</p>`
-      : `<p>대진고 편의 기능 › 보고서 확인하기에서 zip으로 내려받을 수 있습니다.</p>`) +
+      ? `<p>👉 <a href="${esc(c.appLink)}">대진고 편의 기능 › 우리 반 › 보고서</a>에서 우리 반 보고서를 zip으로 내려받을 수 있습니다.</p>`
+      : `<p>대진고 편의 기능 › 우리 반 › 보고서에서 zip으로 내려받을 수 있습니다.</p>`) +
     `<p style="color:#888;font-size:12px">※ 이 메시지는 대진고 편의 기능 앱에서 자동으로 보낸 알림입니다. 답장하지 않으셔도 됩니다.</p>`
   );
 }

@@ -24,7 +24,7 @@ import { MyClassView } from './MyClassView';
 import { LookupView } from './LookupView';
 import { SendChatView } from './SendChatView';
 import { pollIdFromArg } from '../services/poll';
-import { isSub, parentOf, subTabState } from '../services/subFeatures';
+import { isSub, parentOf, subStateKey, subTabState } from '../services/subFeatures';
 import { belongsTo, SINGLE_APPS, singleLink } from '../services/singleApp';
 import { ScheduleView } from './ScheduleView';
 import { ClassChangeView } from './ClassChangeView';
@@ -519,7 +519,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   };
   const ordered = [...orderFeatures(FEATURES.filter((f) => f.key !== 'admin' && !isSub(f.key)), data && data.settings.featureOrder), ...FEATURES.filter((f) => f.key === 'admin')].map(withText);
   /** 탭으로 옮긴 기능의 상태: open = 탭이 보이고 씀, paused = 탭에 '점검 중' 안내, hidden = 탭 없음 */
-  const subState = (key: string): { state: 'open' | 'paused' | 'hidden'; note?: string } => (data ? subTabState(featureState(data.settings, key), admin) : { state: 'hidden' });
+  const subState = (key: string): { state: 'open' | 'paused' | 'hidden'; note?: string } => (data ? subTabState(featureState(data.settings, subStateKey(key)), admin) : { state: 'hidden' });
   // 처음 화면은 관리자 순서 위에 내 순서를 얹는다(⚙️ 관리는 늘 끝)
   const features = homeOrder(ordered, myOrder).filter((f) => tileState(f) !== 'hidden');
   const myList = features.filter((f) => f.key !== 'admin');
@@ -1063,7 +1063,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             appName={APP_NAME}
             appLink={props.appLink}
             features={ordered.filter((f) => f.key !== 'admin').map((f) => ({ key: f.key, icon: f.icon, title: f.title, who: f.who, desc: f.desc, color: f.color, managed: f.key === 'classChange' || f.key === 'duty' || f.key === 'training' || f.key === 'm365', noAll: FEATURE_NO_ALL.indexOf(f.key) >= 0 }))}
-            subFeatures={FEATURES.filter((f) => isSub(f.key)).map((f) => ({ key: f.key, icon: f.icon, title: f.title, parent: FEATURE_TITLES[parentOf(f.key)], parentKey: parentOf(f.key) }))}
+            subFeatures={FEATURES.filter((f) => isSub(f.key)).map((f) => ({ key: f.key, icon: f.icon, title: f.title, parent: FEATURE_TITLES[parentOf(f.key)], parentKey: parentOf(f.key), stateKey: subStateKey(f.key) }))}
             tileDefaults={TILE_DEFAULTS}
             nameDefaults={FEATURE_TITLES}
             defaultOrder={FEATURES.filter((f) => f.key !== 'admin' && !isSub(f.key)).map((f) => f.key)}
@@ -1087,7 +1087,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
         {data && feature && role === 'homeroom' && <HomeroomView data={data} graph={props.graph} config={props.config} />}
         {viewData && feature && role === 'lookup' && <LookupView data={viewData} graph={props.graph} config={props.config} />}
         {data && feature && role === 'myclass' && (
-          <MyClassView data={data} graph={props.graph} config={props.config} appName={APP_NAME} appLink={props.appLink} openArg={linkFeature === 'myclass' ? linkArg || undefined : undefined} />
+          <MyClassView data={data} graph={props.graph} config={props.config} appName={APP_NAME} appLink={props.appLink} openArg={linkFeature === 'myclass' ? linkArg || undefined : undefined} reports={subState('homeroom')} openTab={subTab && subTab.key === 'homeroom' ? subTab : undefined} />
         )}
         {data && feature && role === 'chat' && (
           <SendChatView
