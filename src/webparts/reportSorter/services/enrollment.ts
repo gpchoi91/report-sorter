@@ -858,6 +858,41 @@ export class EnrollmentStore {
   }
 }
 
+/**
+ * 학적변동 계정 할 일에 쓸 줄: 올해 시트 + 지난 학년도 시트의 전출·자퇴·휴학(막기·삭제가 남을 수 있는 것, 1.90.1).
+ * 올해 시트가 없으면 noSheet. 지난 학년도 시트는 없거나 못 읽어도 그냥 넘어간다.
+ */
+export interface IEnrollTodoRow {
+  kind: string;
+  id: string;
+  name: string;
+  outDate: string;
+  inDate: string;
+  row?: number;
+  /** 지난 학년도 시트에서 넘어온 줄이면 그 학년도 */
+  year?: number;
+}
+
+export async function loadEnrollTodoRows(graph: Graph, link: string, year: number): Promise<{ rows: IEnrollTodoRow[]; noSheet: boolean }> {
+  const pick = (b: IEnrollBook): IEnrollTodoRow[] => b.rows.map((r) => ({ kind: r.kind, id: r.id, name: r.name, outDate: r.outDate, inDate: r.inDate, row: r.row }));
+  const [cur, prev] = await Promise.all([
+    new EnrollmentStore(graph, link).load(undefined, { year }).then(
+      (b) => ({ rows: pick(b), noSheet: false }),
+      (e) => {
+        if (isNoYearSheet(e)) return { rows: [] as IEnrollTodoRow[], noSheet: true };
+        throw e;
+      }
+    ),
+    new EnrollmentStore(graph, link)
+      .load(undefined, { year: year - 1 })
+      .then(pick)
+      .catch(() => [] as IEnrollTodoRow[])
+  ]);
+  // 지난 학년도는 전출·자퇴·휴학만(막기·삭제가 남을 수 있는 것). 전입 만들기는 학번이 바뀌어 넘기지 않는다
+  const carried: IEnrollTodoRow[] = prev.filter((r) => OUT_KINDS.indexOf(String(r.kind || '').trim()) >= 0).map((r) => ({ ...r, year: year - 1 }));
+  return { rows: carried.concat(cur.rows), noSheet: cur.noSheet };
+}
+
 // ---------------------------------------------------------------- Teams 채널 알림
 
 export const CHANNEL_SCOPES = ['ChannelMessage.Send', 'Team.ReadBasic.All', 'Channel.ReadBasic.All'].map(

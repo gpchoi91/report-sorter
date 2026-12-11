@@ -6,7 +6,8 @@ import { ISaSku, NameFormat, classKey, displayNameOf, idOfUpn, isStudentUpn, mat
 /**
  * M365 간편 관리센터 › 🔄 학적변동 계정(1.89.0)
  * 학적변동 엑셀(전입·편입·재입학·전출·자퇴·휴학)과 학교 계정을 견주어 할 일을 만든다(순수 함수).
- *  - 전입·편입·재입학: 계정이 없으면 만들기(주소 {학년도}_{학번}@, 반 그룹, 학생 라이선스), 막혀 있으면 풀기
+ *  - 전입·편입·재입학: 계정이 없으면 만들기(주소 {학년도}_{학번}@, 반 그룹, 학생 라이선스), 막혀 있으면 풀기,
+ *    계정이 있어도 반 그룹(메일 그룹 포함)에 없으면 '반 그룹 넣기'(회원을 읽은 그룹만)
  *  - 전출·자퇴: 로그인 막기 + 라이선스 회수 → 막은 날부터 30일 뒤 삭제
  *  - 휴학: 로그인 막기
  * 할 일은 따로 저장하지 않는다. 처리하면 계정 상태가 바뀌어 저절로 목록에서 빠진다.
@@ -15,11 +16,12 @@ import { ISaSku, NameFormat, classKey, displayNameOf, idOfUpn, isStudentUpn, mat
 export const DELETE_WAIT_DAYS = 30;
 const DAY = 24 * 60 * 60 * 1000;
 
-export type EaAction = 'create' | 'unblock' | 'block' | 'hold' | 'delete' | 'wait' | 'check';
+export type EaAction = 'create' | 'unblock' | 'group' | 'block' | 'hold' | 'delete' | 'wait' | 'check';
 
 export const EA_ACTION_TEXT: Record<EaAction, string> = {
   create: '계정 만들기',
   unblock: '로그인 풀기',
+  group: '반 그룹 넣기',
   block: '로그인 막기·라이선스 회수',
   hold: '로그인 막기(휴학)',
   delete: '계정 삭제',
@@ -35,6 +37,8 @@ export interface IEaRow {
   outDate: string;
   inDate: string;
   row?: number;
+  /** 지난 학년도 시트에서 넘어온 줄이면 그 학년도(1.90.1). 막기·삭제가 남은 것만 할 일로 남는다 */
+  year?: number;
 }
 
 export interface IEaItem {
@@ -69,6 +73,8 @@ export interface IEaItem {
   deleteFrom?: string;
   /** 이 할 일이 나온 학적변동 줄의 markKey('이미 처리함' 표시용) */
   mark?: string;
+  /** 지난 학년도 기록에서 넘어온 할 일이면 그 학년도 */
+  year?: number;
 }
 
 export interface IEaInput {
@@ -87,6 +93,8 @@ export interface IEaInput {
   aliases?: { [studentKey: string]: string };
   /** '이미 처리함'으로 표시한 할 일(`${markKey}#${action}`) — 그 단계만 뺀다(막기를 표시해도 30일 뒤 삭제는 다시 뜬다) */
   done?: string[];
+  /** 반 그룹의 사용자 회원(그룹 id → 사용자 id). 읽은 그룹만 들어 있고, 없으면 회원 확인을 건너뛴다(1.90.1) */
+  members?: { [groupId: string]: string[] | undefined };
 }
 
 const lower = (s?: unknown): string => String(s || '').trim().toLowerCase();
@@ -173,7 +181,7 @@ export function classGroup(groups: ICGroup[], grade: number, cls: number): { gro
   if (pick.length !== 1 && mailLike.length > 1) pick = mailLike;
   if (pick.length === 1) {
     const g = pick[0];
-    if (isMailOnlyGroup(g)) return { group: g, note: `'${g.displayName}'은 메일 그룹이라 만든 뒤 PowerShell 명령으로 넣어야 합니다(명령을 보여 드립니다).` };
+    if (isMailOnlyGroup(g)) return { group: g, note: `'${g.displayName}'은 메일 그룹이라 앱이 넣지 못합니다. 만든 뒤 이 학생이 '반 그룹 넣기 남음'으로 남고, 관리 센터에서 넣는 방법을 안내합니다.` };
     const why = groupBlockReason(g);
     return why ? { note: why } : { group: g };
   }
@@ -281,7 +289,7 @@ export function rowItemKey(r: IEaRow): string {
   const id = String(r.id || '').trim();
   const name = String(r.name || '').trim();
   const kind = String(r.kind || '').trim();
-  if (IN_KINDS.concat(OUT_KINDS).indexOf(kind) < 0 || !parseId(id)) return `bad:${r.row || id}:${name}`;
+  if (IN_KINDS.concat(OUT_KINDS).indexOf(kind) < 0 || !parseId(id)) return `bad:${r.year ? `${r.year}-` : ''}${r.row || id}:${name}`;
   return `e:${id}|${nameOf(name)}`;
 }
 /** 학생(학번|이름)마다 가장 나중 줄 */
@@ -309,6 +317,22 @@ export function aliasesOf(marks: { [key: string]: { upn?: string } } | undefined
 export const doneKey = (x: Pick<IEaItem, 'mark' | 'action'>): string => `${x.mark || ''}#${x.action}`;
 export const isDone = (done: string[] | undefined, x: Pick<IEaItem, 'mark' | 'action'>): boolean => !!done && !!x.mark && done.indexOf(doneKey(x)) >= 0;
 
+/** 지난 학년도에서 넘어온 줄이 남길 할 일 */
+const CARRY_ACTIONS: EaAction[] = ['block', 'hold', 'delete', 'wait'];
+
+/** 회원을 읽어 볼 반 그룹: 전입·편입·재입학 학생 반의 그룹(앱이 하나로 정한 것만) */
+export function classGroupsToCheck(rows: IEaRow[], groups: ICGroup[]): string[] {
+  const out: { [id: string]: boolean } = {};
+  rows.forEach((r) => {
+    if (IN_KINDS.indexOf(String(r.kind || '').trim()) < 0) return;
+    const p = parseId(String(r.id || '').trim());
+    if (!p) return;
+    const g = classGroup(groups, p.grade, p.cls).group;
+    if (g) out[g.id] = true;
+  });
+  return Object.keys(out);
+}
+
 /** 학적변동 기록 → 할 일. 같은 학생(학번+이름)은 가장 나중 줄(날짜 → 행 순)만 본다 */
 export function enrollTodo(inp: IEaInput): IEaItem[] {
   const ix = index(inp.users);
@@ -323,7 +347,7 @@ export function enrollTodo(inp: IEaInput): IEaItem[] {
     const name = String(r.name || '').trim();
     if (!r.kind || !name) return;
     const kind = String(r.kind).trim();
-    const at = { key: `bad:${r.row || id}:${name}`, mark: markKey(r), id, name, kind, date: r.inDate || r.outDate, grade: 0, cls: 0, action: 'check' as const, source: 'enroll' as const };
+    const at = { key: `bad:${r.year ? `${r.year}-` : ''}${r.row || id}:${name}`, year: r.year, mark: markKey(r), id, name, kind, date: r.inDate || r.outDate, grade: 0, cls: 0, action: 'check' as const, source: 'enroll' as const };
     if (known.indexOf(kind) < 0) {
       bad.push({ ...at, problem: `구분 '${kind}'은(는) 앱이 아는 구분(${known.join('·')})이 아니라 계정을 바꾸지 않습니다. 필요하면 계정 바꾸기 탭에서 직접 해 주세요.` });
       return;
@@ -358,11 +382,17 @@ export function enrollTodo(inp: IEaInput): IEaItem[] {
       const same = pickSame(cands, name, want) || (alias ? inp.users.find((u) => lower(u.userPrincipalName) === lower(alias)) : undefined);
       const twins = cands.filter((u) => sameName(u, name));
       const more = twins.length > 1 ? `같은 학번·이름 계정이 ${twins.length}개입니다(${twins.map((u) => u.userPrincipalName).join(', ')}). 나머지 계정도 확인해 주세요.` : undefined;
-      const base = { key: `e:${k}`, id, name, kind: r.kind, grade: p.grade, cls: p.cls, source: 'enroll' as const, mark: markKey(r) };
+      const base = { key: `e:${k}`, id, name, kind: r.kind, grade: p.grade, cls: p.cls, source: 'enroll' as const, mark: markKey(r), year: r.year };
       if (IN_KINDS.indexOf(r.kind) >= 0) {
         const date = r.inDate || r.outDate;
         if (same) {
-          if (enabled(same)) return;
+          if (enabled(same)) {
+            // 반 그룹에 실제로 들어 있는지(메일 그룹은 앱이 못 넣어 관리 센터에서 넣은 뒤 여기서 확인된다)
+            const g = classGroup(inp.groups, p.grade, p.cls).group;
+            const mem = g && inp.members ? inp.members[g.id] : undefined;
+            if (g && mem && mem.indexOf(same.id) < 0) out.push({ ...base, date, action: 'group', user: same, groupId: g.id });
+            return;
+          }
           const old = lower(same.userPrincipalName) !== want ? ` 주소가 ${same.userPrincipalName}(으)로 지금 학년도 주소(${want})와 다릅니다. 주소는 학생 계정 화면에서 바꿀 수 있습니다.` : '';
           out.push({ ...base, date, action: 'unblock', user: same, note: `계정이 있지만 로그인이 막혀 있습니다. 로그인을 풀고 라이선스를 다시 줍니다.${old}` });
           return;
@@ -413,8 +443,14 @@ export function enrollTodo(inp: IEaInput): IEaItem[] {
       out.push({ ...base, date, action: from <= inp.now ? 'delete' : 'wait', user: same, since, deleteFrom: isoDay(from), note: [why, more].filter((x) => !!x).join(' ') || undefined });
     });
   // 가장 나중 줄을 정한 뒤에 뺀다(표시한 줄 때문에 앞 줄이 되살아나지 않게)
-  return bad.concat(out).filter((x) => !isDone(inp.done, x));
+  // 지난 학년도 줄은 막기·삭제(와 그 기다림)만 넘긴다: 3월에 학번이 바뀌어 만들기·확인은 새 명단 맞춰 보기로
+  return bad
+    .concat(out)
+    .filter((x) => !isDone(inp.done, x))
+    .filter((x) => !x.year || CARRY_ACTIONS.indexOf(x.action) >= 0);
 }
+
+
 
 
 /** 학번|이름 */
