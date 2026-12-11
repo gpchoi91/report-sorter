@@ -7,6 +7,7 @@ import { EnrollmentStore } from '../services/enrollment';
 import { readJson } from '../services/store';
 import { isTestEnv } from '../services/env';
 import { CENTER_FOLDER } from '../services/centerFolder';
+import { loadEnrollMarks } from '../services/enrollMarks';
 import { CENTER_HISTORY_FILE, CenterCall, ICHistory, loadCenterUsers, runsOf } from '../services/m365Center';
 import { IEaItem, actionable, enrollTodo, studentDomain, studentNameFormat, studentPrefix } from '../services/enrollAccounts';
 
@@ -40,9 +41,13 @@ export function EnrollTodoBox(props: { graph: Graph; data: IAppData; enrollLink?
       const rows = book.rows.map((r) => ({ kind: r.kind, id: r.id, name: r.name, outDate: r.outDate, inDate: r.inDate, row: r.row }));
       // 올해 기록이 없으면 학교 계정은 읽지 않는다(처음 화면을 가볍게)
       if (!rows.some((r) => r.kind && r.name)) return [];
-      const [users, hist] = await Promise.all([loadCenterUsers(call), readJson<ICHistory>(graph, data.settingsLoc, `${CENTER_FOLDER}/${CENTER_HISTORY_FILE}`).catch(() => undefined)]);
+      const [users, hist, marks] = await Promise.all([
+        loadCenterUsers(call),
+        readJson<ICHistory>(graph, data.settingsLoc, `${CENTER_FOLDER}/${CENTER_HISTORY_FILE}`).catch(() => undefined),
+        loadEnrollMarks(graph, data.settingsLoc).catch(() => ({ marks: {} }))
+      ]);
       const my = (data.me.userPrincipalName || '').split('@')[1] || '';
-      return enrollTodo({ rows, users, groups: [], runs: runsOf(hist), prefix: studentPrefix(users, year), domain: studentDomain(users, my), nameFormat: studentNameFormat(users), now: Date.now(), test: isTestEnv() });
+      return enrollTodo({ rows, users, groups: [], runs: runsOf(hist), prefix: studentPrefix(users, year), domain: studentDomain(users, my), nameFormat: studentNameFormat(users), now: Date.now(), test: isTestEnv(), done: Object.keys(marks.marks) });
     })()
       .then((list) => {
         cache = { key, at: Date.now(), items: list };

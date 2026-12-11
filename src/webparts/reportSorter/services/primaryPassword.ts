@@ -17,6 +17,12 @@ export interface IPrimaryPassword {
   at?: string;
 }
 
+/** 저장한 대표 비밀번호와 저장한 분·때 */
+export async function loadPrimaryPasswordInfo(graph: Graph, loc: IStoreLocation): Promise<IPrimaryPassword | undefined> {
+  const v = await readJson<IPrimaryPassword>(graph, loc, PRIMARY_PW_FILE).catch(() => undefined);
+  return v && typeof v.password === 'string' && v.password ? v : undefined;
+}
+
 export async function loadPrimaryPassword(graph: Graph, loc: IStoreLocation): Promise<string> {
   const v = await readJson<IPrimaryPassword>(graph, loc, PRIMARY_PW_FILE).catch(() => undefined);
   return v && typeof v.password === 'string' ? v.password : '';

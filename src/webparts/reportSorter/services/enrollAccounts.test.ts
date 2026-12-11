@@ -10,6 +10,9 @@ import {
   enrollKeys,
   enrollNotifyHtml,
   enrollTodo,
+  latestRows,
+  markKey,
+  rowItemKey,
   notifyTargets,
   rosterCheck,
   studentDomain,
@@ -233,5 +236,31 @@ describe('학적변동 계정: 2회차 검토 회귀', () => {
     expect(enrollInIds(inRows)).toEqual(['30101']);
     expect(rosterCheck(students, base({ users: us }), {}, [], []).extra.map((x) => x.user.id)).toContain('z');
     expect(rosterCheck(students, base({ users: us }), {}, [], enrollInIds(inRows)).extra.map((x) => x.user.id)).not.toContain('z');
+  });
+});
+
+describe('학적변동 계정: 이미 처리함 표시(1.90.0)', () => {
+  it('표시한 줄은 할 일에서 빠지고, 같은 학생의 다른 학적변동 줄은 그대로', () => {
+    const a = row('전입', '20128', '정넷', { inDate: '2026-06-01', row: 2 });
+    expect(enrollTodo(base({ rows: [a] }))).toHaveLength(1);
+    expect(enrollTodo(base({ rows: [a], done: [markKey(a)] }))).toHaveLength(0);
+    // 날짜가 다른 줄(다른 학적변동)은 같은 표시로 빠지지 않음
+    const b = { ...a, inDate: '2026-07-01' };
+    expect(markKey(b)).not.toBe(markKey(a));
+    expect(enrollTodo(base({ rows: [b], done: [markKey(a)] }))).toHaveLength(1);
+    // 학번이 잘못된 줄(확인 필요)도 표시로 뺄 수 있음
+    const bad = row('전입', '2128', '정넷', { inDate: '2026-06-01', row: 3 });
+    expect(enrollTodo(base({ rows: [bad] }))).toHaveLength(1);
+    expect(enrollTodo(base({ rows: [bad], done: [markKey(bad)] }))).toHaveLength(0);
+  });
+  it('목록 열쇠와 학생마다 가장 나중 줄', () => {
+    const r1 = row('전출', '20105', '이둘', { outDate: '2026-03-02', row: 2 });
+    const r2 = row('재입학', '20105', '이둘', { inDate: '2026-05-01', row: 3 });
+    expect(rowItemKey(r1)).toBe(rowItemKey(r2));
+    expect(rowItemKey(row('모름', '20105', '이둘', { row: 4 }))).toMatch(/^bad:/);
+    const last = latestRows([r1, r2]);
+    expect(last[rowItemKey(r1)].row).toBe(3);
+    const items = enrollTodo(base({ rows: [row('전입', '20128', '정넷', { inDate: '2026-06-01', row: 2 })] }));
+    expect(items[0].key).toBe(rowItemKey(row('전입', '20128', '정넷', { row: 9 })));
   });
 });

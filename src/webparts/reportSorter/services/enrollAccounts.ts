@@ -81,6 +81,8 @@ export interface IEaInput {
   now: number;
   /** 테스트 주소: 시험 기록도 막은 날로 친다 */
   test?: boolean;
+  /** '이미 처리함'으로 표시한 줄(markKey) — 할 일에서 뺀다 */
+  done?: string[];
 }
 
 const lower = (s?: unknown): string => String(s || '').trim().toLowerCase();
@@ -248,7 +250,7 @@ export function deletedUpn(runs: ICRun[], upn: string, test?: boolean): boolean 
   return runs.some((r) => !r.rolledBackAt && !(r.test && !test) && r.rows.some((row) => lower(row.upn) === want && row.steps.some((s) => s.kind === 'delete' && (s.result === 'ok' || s.result === 'simulated'))));
 }
 /** 같은 학생의 두 줄 중 뒤 줄인지: 두 날짜를 다 읽을 수 있을 때만 날짜로, 아니면 행 순서로 */
-function laterRow(r: IEaRow, cur: IEaRow): boolean {
+export function laterRow(r: IEaRow, cur: IEaRow): boolean {
   const d = rowDay(r);
   const cd = rowDay(cur);
   if (okDay(d) && okDay(cd) && d !== cd) return d > cd;
@@ -268,6 +270,28 @@ export function allowedAt(runs: ICRun[], userId: string, test?: boolean): string
   return at;
 }
 
+/** '이미 처리함' 표시 열쇠: 같은 학생이라도 다른 학적변동(구분·날짜가 다른 줄)은 따로 */
+export const markKey = (r: IEaRow): string => [String(r.id || '').trim(), nameOf(r.name), String(r.kind || '').trim(), String(r.inDate || '').trim(), String(r.outDate || '').trim()].join('|');
+/** 학적변동 한 줄이 할 일 목록에서 쓰는 열쇠(IEaItem.key) */
+export function rowItemKey(r: IEaRow): string {
+  const id = String(r.id || '').trim();
+  const name = String(r.name || '').trim();
+  const kind = String(r.kind || '').trim();
+  if (IN_KINDS.concat(OUT_KINDS).indexOf(kind) < 0 || !parseId(id)) return `bad:${r.row || id}:${name}`;
+  return `e:${id}|${nameOf(name)}`;
+}
+/** 학생(학번|이름)마다 가장 나중 줄 */
+export function latestRows(rows: IEaRow[]): { [key: string]: IEaRow } {
+  const last: { [k: string]: IEaRow } = {};
+  rows.forEach((r) => {
+    const k = rowItemKey(r);
+    if (k.indexOf('e:') !== 0) return;
+    const row = { ...r, kind: String(r.kind).trim(), id: String(r.id).trim() };
+    if (!last[k] || laterRow(row, last[k])) last[k] = row;
+  });
+  return last;
+}
+
 /** 학적변동 기록 → 할 일. 같은 학생(학번+이름)은 가장 나중 줄(날짜 → 행 순)만 본다 */
 export function enrollTodo(inp: IEaInput): IEaItem[] {
   const ix = index(inp.users);
@@ -282,6 +306,7 @@ export function enrollTodo(inp: IEaInput): IEaItem[] {
     const name = String(r.name || '').trim();
     if (!r.kind || !name) return;
     const kind = String(r.kind).trim();
+    if (inp.done && inp.done.indexOf(markKey(r)) >= 0) return;
     const at = { key: `bad:${r.row || id}:${name}`, id, name, kind, date: r.inDate || r.outDate, grade: 0, cls: 0, action: 'check' as const, source: 'enroll' as const };
     if (known.indexOf(kind) < 0) {
       bad.push({ ...at, problem: `구분 '${kind}'은(는) 앱이 아는 구분(${known.join('·')})이 아니라 계정을 바꾸지 않습니다. 필요하면 계정 바꾸기 탭에서 직접 해 주세요.` });
@@ -306,6 +331,7 @@ export function enrollTodo(inp: IEaInput): IEaItem[] {
     .sort()
     .forEach((k) => {
       const r = latest[k];
+      if (inp.done && inp.done.indexOf(markKey(r)) >= 0) return;
       const id = r.id;
       const p = parseId(id)!;
       const name = r.name;

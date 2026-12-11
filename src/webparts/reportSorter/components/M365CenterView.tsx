@@ -332,7 +332,11 @@ const TASK_TITLE: Record<TaskKey, string> = {
   del: '🗑️ 계정 삭제'
 };
 
-function ChangeTab(p: ITabProps & { preset?: IChangePreset }): React.ReactElement {
+/**
+ * 계정 바꾸기. embedded(학적변동 계정 탭 안): 대상 고르기를 숨기고 채워 넘긴 할 일 칸만 보인다.
+ * 미리 보기·관리자 역할 확인·기록·되돌리기는 그대로.
+ */
+export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: boolean }): React.ReactElement {
   const { data } = p;
   const [targets, setTargets] = React.useState<ICUser[]>([]);
   const [on, setOn] = React.useState<{ [k in TaskKey]?: boolean }>({});
@@ -565,15 +569,19 @@ function ChangeTab(p: ITabProps & { preset?: IChangePreset }): React.ReactElemen
           {presetNote}
         </MessageBar>
       )}
-      <h4 className={styles.mySetHead}>① 바꿀 계정 고르기</h4>
-      <TargetPicker data={data} list={targets} onChange={setTargets} disabled={working} roles={roles} />
+      {!p.embedded && (
+        <>
+          <h4 className={styles.mySetHead}>① 바꿀 계정 고르기</h4>
+          <TargetPicker data={data} list={targets} onChange={setTargets} disabled={working} roles={roles} />
 
-      <h4 className={styles.mySetHead}>② 할 일 고르기</h4>
-      <div className={styles.muted} style={{ marginBottom: 6, wordBreak: 'keep-all' }}>
-        여러 가지를 함께 고를 수 있습니다. 계정 삭제는 따로만 합니다.
-      </div>
+          <h4 className={styles.mySetHead}>② 할 일 고르기</h4>
+          <div className={styles.muted} style={{ marginBottom: 6, wordBreak: 'keep-all' }}>
+            여러 가지를 함께 고를 수 있습니다. 계정 삭제는 따로만 합니다.
+          </div>
+        </>
+      )}
       <div className={styles.mcTasks}>
-        {TASK_KEYS.map((k) => (
+        {TASK_KEYS.filter((k) => !p.embedded || !!(p.preset && p.preset.on[k])).map((k) => (
           <div key={k} className={`${styles.mcTask} ${on[k] ? styles.mcTaskOn : ''} ${k === 'del' ? styles.mcTaskDanger : ''}`}>
             <Checkbox label={TASK_TITLE[k]} checked={!!on[k]} disabled={working} onChange={(_, c) => toggle(k, !!c)} styles={{ text: { fontWeight: 600 } }} />
             {on[k] && k === 'group' && (
@@ -679,7 +687,7 @@ function ChangeTab(p: ITabProps & { preset?: IChangePreset }): React.ReactElemen
       </div>
 
       <div style={{ marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-        <PrimaryButton text="③ 미리 보기 만들기" disabled={working || !targets.length || targets.length > CENTER_MAX_TARGETS} onClick={() => preview().catch(() => undefined)} />
+        <PrimaryButton text={p.embedded ? '미리 보기 만들기' : '③ 미리 보기 만들기'} disabled={working || !targets.length || targets.length > CENTER_MAX_TARGETS} onClick={() => preview().catch(() => undefined)} />
         {!targets.length && <span className={styles.muted}>먼저 계정을 골라 주세요.</span>}
       </div>
       {busy && (
