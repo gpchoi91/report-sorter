@@ -185,6 +185,12 @@ export class Graph {
       ...(body !== undefined && !isBinary(body) ? { 'Content-Type': 'application/json' } : {}),
       ...(headers || {})
     };
+    // 그 엑셀 파일에 세션이 열려 있으면 같은 세션으로(방금 쓴 내용이 바로 보이게, 1.90.2)
+    if (!extraHeaders['workbook-session-id']) {
+      const wm = /\/items\/([^/?]+)\/workbook\//.exec(url);
+      const ws = wm ? this.wbSessions[decodeURIComponent(wm[1])] : undefined;
+      if (ws && ws.id) extraHeaders['workbook-session-id'] = ws.id;
+    }
     const payload = body === undefined ? undefined : isBinary(body) ? toBlob(body) : JSON.stringify(body);
     // 네트워크가 끊겼을 때 다시 보내도 안전한 요청.
     // POST(채팅·일정 만들기)와 '이름 바꿔 저장' 업로드는 두 번 처리되면 중복이 생겨 다시 보내지 않는다
@@ -375,6 +381,38 @@ export class Graph {
   }
 
   // ---------- 엑셀(Workbook) ----------
+
+  /** 열려 있는 엑셀 세션(파일 id → 세션). 같은 파일을 쓰는 일이 겹치면 하나를 같이 쓴다 */
+  private wbSessions: { [itemId: string]: { id?: string; n: number; ready: Promise<string | undefined> } } = {};
+
+  /**
+   * 엑셀 파일 하나에 '바뀐 내용이 저장되는' 세션을 열고 fn을 실행한 뒤 닫는다(1.90.2).
+   * 세션 없이 보내면 요청마다 다른 서버 사본을 볼 수 있어, 방금 쓴 줄이 안 보여 중복으로 쓰거나 잘못 실패로 볼 수 있다.
+   * 그동안 그 파일의 workbook 요청에는 세션 머리글이 저절로 붙는다. 세션을 못 열면 세션 없이 한다.
+   */
+  public async withWorkbookSession<T>(driveId: string, itemId: string, fn: () => Promise<T>): Promise<T> {
+    let s = this.wbSessions[itemId];
+    if (!s) {
+      const ready = this.call<{ id?: string }>('POST', `/drives/${driveId}/items/${itemId}/workbook/createSession`, { persistChanges: true }).then(
+        (r) => (r && r.id) || undefined,
+        () => undefined
+      );
+      s = { n: 0, ready };
+      this.wbSessions[itemId] = s;
+    }
+    s.n++;
+    const id = await s.ready;
+    s.id = id;
+    try {
+      return await fn();
+    } finally {
+      s.n--;
+      if (s.n === 0 && this.wbSessions[itemId] === s) {
+        delete this.wbSessions[itemId];
+        if (id) await this.call('POST', `/drives/${driveId}/items/${itemId}/workbook/closeSession`, {}, { 'workbook-session-id': id }).catch(() => undefined);
+      }
+    }
+  }
 
   public async addTableRows(driveId: string, itemId: string, table: string, rows: (string | number)[][]): Promise<void> {
     await this.call('POST', `/drives/${driveId}/items/${itemId}/workbook/tables/${encodeURIComponent(table)}/rows/add`, {
@@ -817,6 +855,18 @@ export function isStudentAccount(upn?: string): boolean {
 }
 
 /** 목록 조회를 @odata.nextLink 끝까지 따라가 모두 모은다({ value } 모양 그대로) */
+/** 엑셀 세션 안에서 fn(가짜 Graph처럼 세션을 모르면 그냥 fn) */
+export function inWorkbookSession<T>(graph: unknown, driveId: string, itemId: string, fn: () => Promise<T>): Promise<T> {
+  const g = graph as Partial<Pick<Graph, 'withWorkbookSession'>>;
+  return typeof g.withWorkbookSession === 'function' ? g.withWorkbookSession(driveId, itemId, fn) : fn();
+}
+
+/** 쓴 줄이 덜 보일 때 다시 읽기 전 기다리는 시간(ms). 시험에서 줄인다 */
+/** 단위 시험(jest) 중인지: 기다리는 시간을 줄인다 */
+export const IN_UNIT_TEST = typeof process !== 'undefined' && !!process.env && !!process.env.JEST_WORKER_ID;
+export const readback = { waitMs: IN_UNIT_TEST ? 1 : 800 };
+export const readbackSleep = (i: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, readback.waitMs * (i + 1)));
+
 export async function getAllPages<V>(
   graph: Pick<Graph, 'call'>,
   path: string,

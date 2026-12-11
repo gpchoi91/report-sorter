@@ -55,12 +55,16 @@ interface IHooks {
   failPatch?: (file: string, sheet: string, n: number) => boolean;
   /** 읽기 사이에 await를 끼워 두 사용자의 요청이 서로 끼어들게 */
   yieldReads?: boolean;
+  /** 세션 없는 엑셀처럼: 쓴 뒤 그 시트를 n번 읽을 때까지는 쓰기 전 내용이 보인다(1.90.2) */
+  lag?: number;
 }
 
 /** usedRange·range 읽기/쓰기·행 삭제까지 흉내 내는 가짜 Graph */
 function fakeGraph(files: Files, hooks: IHooks = {}): { graph: Graph; writes: { file: string; sheet: string; addr: string }[]; files: Files } {
   const writes: { file: string; sheet: string; addr: string }[] = [];
   const counts: { [f: string]: number } = {};
+  const lagLeft: { [k: string]: number } = {};
+  const lagSnap: { [k: string]: Cell[][] } = {};
   const idOf = (name: string): string => `id-${Object.keys(files).indexOf(name)}`;
   const nameOf = (id: string): string => Object.keys(files)[Number(id.slice(3))];
   const tick = (): Promise<void> => (hooks.yieldReads ? new Promise((resolve) => setTimeout(resolve, 0)) : Promise.resolve());
@@ -71,8 +75,11 @@ function fakeGraph(files: Files, hooks: IHooks = {}): { graph: Graph; writes: { 
       if (!m) return {};
       const file = nameOf(m[1]);
       const sheet = decodeURIComponent(m[2]);
-      const rows = files[file][sheet];
-      if (!rows) throw new Error('ItemNotFound');
+      const live = files[file][sheet];
+      if (!live) throw new Error('ItemNotFound');
+      const lk = `${file}|${sheet}`;
+      const lagged = method === 'GET' && lagLeft[lk] > 0 ? (lagLeft[lk]--, lagSnap[lk]) : undefined;
+      const rows = lagged || live;
       if (method === 'GET' && m[3].indexOf('usedRange') === 0) {
         const snap = JSON.parse(JSON.stringify(rows));
         await tick();
@@ -96,6 +103,10 @@ function fakeGraph(files: Files, hooks: IHooks = {}): { graph: Graph; writes: { 
       }
       if (method === 'PATCH' && m[3].indexOf('format') < 0) {
         const ck = `${file}|${sheet}`;
+        if (hooks.lag) {
+          lagSnap[ck] = lagLeft[ck] > 0 ? lagSnap[ck] : JSON.parse(JSON.stringify(live));
+          lagLeft[ck] = hooks.lag;
+        }
         counts[ck] = (counts[ck] || 0) + 1;
         if (hooks.beforePatch) await hooks.beforePatch(file, sheet, counts[ck], files);
         if (hooks.failPatch && hooks.failPatch(file, sheet, counts[ck])) throw new Error('429 TooManyRequests');
@@ -184,6 +195,34 @@ const putReq = (f: Files, r: Omit<IDutyRequest, 'row'>): void => {
   });
   fileReqs(f).push(row);
 };
+
+describe('지도 당번: 쓴 뒤 늦게 보이는 엑셀(1.90.2)', () => {
+  it('변경 요청을 한 번 보내면 쓴 줄이 늦게 보여도 한 줄만 생긴다', async () => {
+    const { graph, files } = make({ lag: 2 });
+    const s = await open(graph);
+    const r = await s.addRequest(base({ id: 'R1', to: '이나' }));
+    expect(r.row).toBe(2);
+    expect(fileReqs(files).filter((x) => x[0] === 'R1').length).toBe(1);
+  });
+  it('요청 취소·거절도 늦게 보이는 동안 다른 분이 처리했다고 하지 않는다', async () => {
+    const { graph, files } = make();
+    const s = await open(graph);
+    const r = await s.addRequest(base({ id: 'R1', to: '이나' }));
+    const g2 = make({ lag: 2 }, chapelRoster());
+    // 같은 파일 내용으로 늦게 보이는 Graph를 새로 만들어 이어서 취소
+    Object.keys(files).forEach((k) => (g2.files[k] = files[k]));
+    const s2 = await open(g2.graph);
+    await expect(s2.cancel({ ...r }, '김가', 't')).resolves.toMatchObject({ status: '취소' });
+    expect(statusInFile(files, 2)).toBe('취소');
+  });
+  it('수락도 늦게 보이는 동안 실패하지 않는다', async () => {
+    const { graph, files } = make({ lag: 1 });
+    const s = await open(graph);
+    const r = await s.addRequest(base({ id: 'R1', to: '이나' }));
+    await expect(s.accept(r, '관리', 't', '')).resolves.toMatchObject({ status: '수락' });
+    expect(fileRoster(files)[1][4]).toBe('이나');
+  });
+});
 
 describe('지도 당번 경계: 1.59.0 재검증(겹침 계열)', () => {
   it('[재검증] B→A 맞바꾸기 대기 중 C가 A의 같은 날을 요청하면 겹침으로 잡힌다', () => {

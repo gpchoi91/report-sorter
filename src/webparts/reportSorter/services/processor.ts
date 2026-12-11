@@ -1,5 +1,5 @@
 import { IHomonymLink, homonymEmail, knownMailOf } from './names';
-import { Graph, IDriveItem, getAllPages, isStatus } from './graph';
+import { Graph, IDriveItem, getAllPages, inWorkbookSession, isStatus } from './graph';
 import { classFolderPath } from './classFolder';
 import {
   IHomeroom,
@@ -485,6 +485,17 @@ export async function appendLog(
       if (!existing) throw e;
     }
   }
+  // 열 더하기·있는 줄 읽기·새 줄 더하기를 한 엑셀 세션 안에서(연달아 올려도 앞에 더한 줄이 보여 두 번 적지 않게, 1.90.2)
+  const file = existing;
+  return inWorkbookSession(o.graph, o.driveId, file.id, () => appendToLog(o, file, rows, force));
+}
+
+async function appendToLog(
+  o: Pick<IRunOptions, 'graph' | 'driveId' | 'onLog'>,
+  existing: IDriveItem,
+  rows: (string | number)[][],
+  force: boolean
+): Promise<ILogAppend> {
   let cols = await o.graph.tableColumns(o.driveId, existing.id, LOG_TABLE);
   const missingCols = LOG_COLUMNS.filter((c) => cols.indexOf(c) < 0);
   for (const m of missingCols) await o.graph.addTableColumn(o.driveId, existing.id, LOG_TABLE, m);
