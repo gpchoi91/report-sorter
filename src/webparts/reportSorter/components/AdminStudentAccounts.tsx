@@ -909,7 +909,16 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
                   .filter((op) => classKeys.indexOf(classKey(op.grade, op.cls)) < 0 || groupPick[classKey(op.grade, op.cls)] !== op.groupId)
                   .map((op) => (
                     <tr key={op.groupId}>
-                      <td style={nowrap}>&apos;반 그룹&apos; 칸</td>
+                      <td style={nowrap}>
+                        {groupPick[classKey(op.grade, op.cls)] === op.groupId && classKeys.indexOf(classKey(op.grade, op.cls)) < 0 ? (
+                          <>
+                            {op.grade}학년 {op.cls}반
+                            <div className={styles.muted}>새 명단에 없는 반</div>
+                          </>
+                        ) : (
+                          <>&apos;반 그룹&apos; 칸에 적은 그룹</>
+                        )}
+                      </td>
                       <td>
                         {op.groupName}
                         {op.groupMail ? ` (${op.groupMail})` : ''}

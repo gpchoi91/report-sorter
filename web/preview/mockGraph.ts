@@ -319,13 +319,16 @@ function studentAccountRoute(u: string): Response | undefined {
       for (let c = 1; c <= 3; c++)
         for (let n = 1; n <= 10; n++) {
           const id = `${g}${pad(c)}${pad(n)}`;
-          v.push({ id: `s${id}`, userPrincipalName: `26_${id}@school.kr`, displayName: STUDENTS[(n + c) % STUDENTS.length], accountEnabled: !(g === 1 && c === 2 && n === 4) });
+          v.push({ id: `s${id}`, userPrincipalName: `26_${id}@school.kr`, displayName: STUDENTS[(n + c) % STUDENTS.length], accountEnabled: !(g === 1 && c === 2 && n === 4), usageLocation: 'KR', assignedLicenses: n === 9 ? [] : [{ skuId: 'sku-s' }] });
         }
     return json({ value: v });
   }
   if (u.indexOf('/groups?') === 0 && u.indexOf('groupTypes') > 0) {
     const v: unknown[] = [];
-    for (let g = 1; g <= 3; g++) for (let c = 1; c <= 3; c++) v.push({ id: `cg${g}${c}`, displayName: `${g}학년 ${c}반`, securityEnabled: true, mailEnabled: false, groupTypes: [] });
+    // 2학년은 110@ 모양 메일 그룹(배포 목록)으로(1.87.0 미리보기: 명령 파일)
+    for (let g = 1; g <= 3; g++)
+      for (let c = 1; c <= 3; c++)
+        v.push(g === 2 ? { id: `cg${g}${c}`, displayName: `${g}0${c}`, mail: `${g}0${c}@school.kr`, securityEnabled: false, mailEnabled: true, groupTypes: [] } : { id: `cg${g}${c}`, displayName: `${g}학년 ${c}반`, securityEnabled: true, mailEnabled: false, groupTypes: [] });
     v.push({ id: 'cg11b', displayName: '1-1 학부모 안내', mailEnabled: true, securityEnabled: false, groupTypes: [] });
     // 선생님 그룹(1.86.0 미리보기)
     v.push({ id: 'tg1', displayName: '교직원', mail: 'staff@school.kr', securityEnabled: false, mailEnabled: true, groupTypes: ['Unified'], resourceProvisioningOptions: ['Team'] });

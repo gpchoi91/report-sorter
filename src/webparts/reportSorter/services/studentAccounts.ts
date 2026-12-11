@@ -31,7 +31,7 @@ export interface IDirStudent {
   /** 지금 계정에 있는 라이선스(구독 id) */
   assignedLicenses?: { skuId: string }[];
   /** 라이선스를 어떻게 받았는지(assignedByGroup이 있으면 그룹으로 받은 것: 개인에게서 뺄 수 없음) */
-  licenseAssignmentStates?: { skuId: string; assignedByGroup?: string | null }[];
+  licenseAssignmentStates?: { skuId: string; assignedByGroup?: string }[];
   createdDateTime?: string;
 }
 
@@ -47,6 +47,22 @@ export interface ISaGroup {
   /** 'Team'이 있으면 Teams 팀에 연결된 그룹 */
   resourceProvisioningOptions?: string[];
 }
+const SKU_NAMES: { [k: string]: string } = {
+  STANDARDWOFFPACK_STUDENT: 'Office 365 A1 (학생)',
+  STANDARDWOFFPACK_IW_STUDENT: 'Office 365 A1 Plus (학생)',
+  M365EDU_A1_STUDENT: 'Microsoft 365 A1 (학생)',
+  ENTERPRISEPACKPLUS_STUDENT: 'Office 365 A3 (학생)',
+  M365EDU_A3_STUDENT: 'Microsoft 365 A3 (학생)',
+  M365EDU_A3_STUUSEBNFT: 'Microsoft 365 A3 학생 사용 혜택',
+  ENTERPRISEPREMIUM_STUDENT: 'Office 365 A5 (학생)',
+  M365EDU_A5_STUDENT: 'Microsoft 365 A5 (학생)',
+  STANDARDWOFFPACK_FACULTY: 'Office 365 A1 (교직원)',
+  STANDARDWOFFPACK_IW_FACULTY: 'Office 365 A1 Plus (교직원)',
+  M365EDU_A3_FACULTY: 'Microsoft 365 A3 (교직원)',
+  ENTERPRISEPACKPLUS_FACULTY: 'Office 365 A3 (교직원)'
+};
+export const skuName = (s: Pick<ISaSku, 'skuPartNumber'>): string => SKU_NAMES[s.skuPartNumber] || s.skuPartNumber;
+
 /** Teams 팀에 연결된 그룹인지 */
 export const isTeamGroup = (g: ISaGroup): boolean => (g.resourceProvisioningOptions || []).indexOf('Team') >= 0;
 
@@ -686,6 +702,11 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
         if (list.some((s) => s.grade === g && s.cls === c)) groupIssues.push({ grade: g, cls: c, text: `${g}학년 ${c}반 그룹을 찾지 못했습니다(그룹 작업 없음).` });
         return;
       }
+      if (dupGroups[grp.id]) {
+        groupIssues.push({ grade: g, cls: c, text: `'${grp.displayName}' 그룹을 여러 반에 골랐습니다. 반마다 다른 그룹을 골라 주세요(이 그룹은 바꾸지 않음).` });
+        done[grp.id] = true;
+        return;
+      }
       if (!done[grp.id]) todo.push({ g, c, grp });
       done[grp.id] = true;
     });
@@ -700,10 +721,6 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
     const problem = groupProblem(grp);
     if (problem) {
       groupIssues.push({ grade: g, cls: c, text: problem });
-      return;
-    }
-    if (dupGroups[grp.id]) {
-      groupIssues.push({ grade: g, cls: c, text: `'${grp.displayName}' 그룹을 여러 반에 골랐습니다. 반마다 다른 그룹을 골라 주세요(이 그룹은 바꾸지 않음).` });
       return;
     }
     const want = students.filter((s) => active(s) && groupFor(s) === grp);
@@ -841,21 +858,6 @@ export interface ISaSku {
   enabled: number;
   consumed: number;
 }
-const SKU_NAMES: { [k: string]: string } = {
-  STANDARDWOFFPACK_STUDENT: 'Office 365 A1 (학생)',
-  STANDARDWOFFPACK_IW_STUDENT: 'Office 365 A1 Plus (학생)',
-  M365EDU_A1_STUDENT: 'Microsoft 365 A1 (학생)',
-  ENTERPRISEPACKPLUS_STUDENT: 'Office 365 A3 (학생)',
-  M365EDU_A3_STUDENT: 'Microsoft 365 A3 (학생)',
-  M365EDU_A3_STUUSEBNFT: 'Microsoft 365 A3 학생 사용 혜택',
-  ENTERPRISEPREMIUM_STUDENT: 'Office 365 A5 (학생)',
-  M365EDU_A5_STUDENT: 'Microsoft 365 A5 (학생)',
-  STANDARDWOFFPACK_FACULTY: 'Office 365 A1 (교직원)',
-  STANDARDWOFFPACK_IW_FACULTY: 'Office 365 A1 Plus (교직원)',
-  M365EDU_A3_FACULTY: 'Microsoft 365 A3 (교직원)',
-  ENTERPRISEPACKPLUS_FACULTY: 'Office 365 A3 (교직원)'
-};
-export const skuName = (s: Pick<ISaSku, 'skuPartNumber'>): string => SKU_NAMES[s.skuPartNumber] || s.skuPartNumber;
 export const skuLabel = (s: ISaSku): string => `${skuName(s)} · 남은 ${Math.max(0, s.enabled - s.consumed)}개`;
 /** 학생용 라이선스를 앞으로 */
 export function sortSkus(list: ISaSku[]): ISaSku[] {
