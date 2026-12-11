@@ -136,6 +136,8 @@ export interface IAppSettings {
     /** 생년월일·세부사유를 누구에게 보일지(1.62.0). 없으면 모든 선생님(예전 동작) */
     privacy?: IEnrollPrivacy;
   };
+  /** 🧰 M365 간편 관리센터(1.86.0): 관리자 말고도 쓸 담당자(이메일로 판정) */
+  m365?: { managers?: IPerson[] };
   /** 시험 감독 알림(수업 변경 안내 안 탭, 담당자 같음): 감독배정표를 올릴 채널 */
   exam?: {
     channel?: { teamId: string; channelId: string; teamName: string; channelName: string };
@@ -343,7 +345,7 @@ export function mergePeople(mine: IPerson[], start: IPerson[] | undefined, lates
 
 /** 사람 목록 칸(관리자·담당자): 칸 경로 */
 function peoplePaths(s: IAppSettings): string[][] {
-  const out: string[][] = [['admins'], ['classChangeManagers'], ['enrollment', 'managers']];
+  const out: string[][] = [['admins'], ['classChangeManagers'], ['enrollment', 'managers'], ['m365', 'managers']];
   const kinds = Object.keys((s.duty && s.duty.managers) || {});
   kinds.forEach((k) => out.push(['duty', 'managers', k]));
   Object.keys((s.training && s.training.managers) || {}).forEach((k) => out.push(['training', 'managers', k]));
@@ -560,7 +562,9 @@ export const DEFAULT_FEATURE: { [key: string]: IFeatureState } = {
   rooms: { mode: 'admin', hide: true },
   survey: { mode: 'admin', hide: true },
   training: { mode: 'admin', hide: true },
-  myclass: { mode: 'admin', hide: true }
+  myclass: { mode: 'admin', hide: true },
+  // M365 간편 관리센터는 관리자·담당자만(사용자 요청 2026-12-11, '모두 사용'은 고를 수 없음)
+  m365: { mode: 'managers' }
 };
 
 /** 관리자가 정한 순서대로(정하지 않은 기능은 기본 순서로 뒤에) */
@@ -574,13 +578,30 @@ export function orderFeatures<T extends { key: string }>(list: T[], order?: stri
 }
 
 const MODES: FeatureMode[] = ['all', 'managers', 'admin', 'off'];
+/** M365 간편 관리센터 담당자 */
+export function m365Managers(settings: IAppSettings): IPerson[] {
+  const l = settings.m365 && settings.m365.managers;
+  return Array.isArray(l) ? l.filter((p) => p && typeof p === 'object') : [];
+}
+/** 내가 M365 간편 관리센터 담당자인지(이메일이 같아야 함. 이름만 같은 분은 아님) */
+export function isM365Manager(settings: IAppSettings, myMail: string): boolean {
+  const me = String(myMail || '').trim().toLowerCase();
+  return !!me && m365Managers(settings).some((p) => String(p.email || '').trim().toLowerCase() === me);
+}
+
+/** 기능마다 고를 수 없는 상태('모두 사용' 등) */
+export const FEATURE_NO_ALL = ['m365'];
+
 export function featureState(settings: IAppSettings, key: string): IFeatureState {
   const saved = settings.features && settings.features[key];
   // 손으로 고치다 깨진 값({} 등, mode가 없거나 틀림)은 없는 것으로 본다
   const ok = !!saved && typeof saved === 'object' && MODES.indexOf(saved.mode) >= 0;
   const st = (ok ? saved : undefined) || DEFAULT_FEATURE[key] || { mode: 'all' };
   // 예전 '끔'은 '관리자만'으로 본다(끔 선택지는 1.9.3에서 뺌)
-  return st.mode === 'off' ? { ...st, mode: 'admin' } : st;
+  if (st.mode === 'off') return { ...st, mode: 'admin' };
+  // 관리자·담당자만 쓰는 기능은 '모두 사용'으로 저장돼 있어도 관리자·담당자만
+  if (st.mode === 'all' && FEATURE_NO_ALL.indexOf(key) >= 0) return { ...st, mode: 'managers' };
+  return st;
 }
 
 /** 설정 저장 + 바뀐 항목 기록 */

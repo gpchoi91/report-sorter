@@ -1,0 +1,699 @@
+import * as React from 'react';
+import { Checkbox, ChoiceGroup, DefaultButton, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize, TextField } from '@fluentui/react';
+import styles from './ReportSorter.module.scss';
+import { IAppData } from '../services/config';
+import { Graph, friendlyError } from '../services/graph';
+import { shortName } from '../services/classify';
+import { isTestEnv } from '../services/env';
+import { readJson, writeJson } from '../services/store';
+import { audit } from '../services/audit';
+import { useLeaveGuard } from './useLeaveGuard';
+import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab } from './Guide';
+import {
+  CENTER_HISTORY_FILE,
+  CENTER_MAX_TARGETS,
+  CENTER_SCOPES,
+  CONTACT_FIELDS,
+  CONTACT_LABEL,
+  CenterCall,
+  ContactField,
+  ICApplyResult,
+  ICContext,
+  ICDeps,
+  ICGroup,
+  ICHistory,
+  ICPlan,
+  ICRow,
+  ICRun,
+  ICStep,
+  ICTasks,
+  ICUser,
+  adminRolesOnly,
+  applyCenterPlan,
+  buildCenterPlan,
+  doRows,
+  emptyTasks,
+  ensureCenterScopes,
+  loadCenterGroups,
+  loadCenterSkus,
+  loadCenterUsers,
+  loadGroupOwnerIds,
+  loadGroupUserIds,
+  loadManagers,
+  loadRoleHolders,
+  othersRunning,
+  planScripts,
+  runsOf,
+  samePlanShape,
+  summaryOf
+} from '../services/m365Center';
+import { ConfirmRun, GroupMulti, ICenterData, PasswordDialog, ScriptBox, SkuChecks, TargetPicker, UserPick, when } from './M365Parts';
+import { CenterLog, NewGroupTab, NewUserTab } from './M365Create';
+
+type Tab = 'change' | 'newUser' | 'newGroup' | 'log';
+
+/**
+ * 🧰 M365 간편 관리센터(1.86.0): 관리자·담당자만.
+ * 계정을 골라 그룹·라이선스·연락처·관리자·비밀번호·로그인·삭제를 바꾸고, 계정·그룹을 만든다.
+ */
+export function M365CenterView(props: { data: IAppData; graph: Graph; manager: boolean }): React.ReactElement {
+  const { data, graph } = props;
+  const test = isTestEnv();
+  const me = React.useMemo(
+    () => ({ id: data.me.id, name: shortName(data.me.displayName), mail: (data.me.mail || data.me.userPrincipalName || '').toLowerCase() }),
+    [data.me]
+  );
+  const call = React.useCallback<CenterCall>((m, p, b, h, s) => graph.call(m, p, b, h, s), [graph]);
+  const [users, setUsers] = React.useState<ICUser[] | undefined>();
+  const [groups, setGroups] = React.useState<ICGroup[] | undefined>();
+  const [skus, setSkus] = React.useState<ICenterData['skus']>([]);
+  const [loadErr, setLoadErr] = React.useState<string | undefined>();
+  const [runs, setRuns] = React.useState<ICRun[] | undefined>();
+  const [runsErr, setRunsErr] = React.useState<string | undefined>();
+  const firstTab = useFirstTab('m365') as Tab;
+  const [tab, setTab] = React.useState<Tab>(firstTab);
+  const [busyAny, setBusyAny] = React.useState(false);
+  useLeaveGuard(busyAny);
+  const loc = data.settingsLoc;
+
+  const loadAll = React.useCallback(async (): Promise<{ users: ICUser[]; groups: ICGroup[] }> => {
+    setLoadErr(undefined);
+    try {
+      const [u, g, s] = await Promise.all([loadCenterUsers(call), loadCenterGroups(call), loadCenterSkus(call).catch(() => [])]);
+      setUsers(u);
+      setGroups(g);
+      setSkus(s);
+      return { users: u, groups: g };
+    } catch (e) {
+      const msg = `Microsoft 365 계정·그룹 목록을 읽지 못했습니다. ${friendlyError(e)}`;
+      setLoadErr(msg);
+      throw new Error(msg);
+    }
+  }, [call]);
+  const loadRuns = React.useCallback(async (): Promise<ICRun[]> => {
+    setRunsErr(undefined);
+    try {
+      const r = runsOf(await readJson<ICHistory>(graph, loc, CENTER_HISTORY_FILE));
+      setRuns(r);
+      return r;
+    } catch (e) {
+      setRunsErr(`관리센터 기록을 읽지 못했습니다. ${friendlyError(e)}`);
+      throw e;
+    }
+  }, [graph, loc]);
+  React.useEffect(() => {
+    loadAll().catch(() => undefined);
+    loadRuns().catch(() => undefined);
+  }, [loadAll, loadRuns]);
+
+  const deps = (onProgress?: (d: number, t: number) => void): ICDeps => ({
+    call,
+    loadHistory: () => readJson<ICHistory>(graph, loc, CENTER_HISTORY_FILE),
+    saveHistory: (h) => writeJson(graph, loc, CENTER_HISTORY_FILE, h),
+    me,
+    test,
+    onProgress
+  });
+  const groupMap = React.useMemo(() => {
+    const m: { [id: string]: ICGroup } = {};
+    (groups || []).forEach((g) => (m[g.id] = g));
+    return m;
+  }, [groups]);
+  const cd: ICenterData | undefined = users && groups ? { users, groups, groupMap, skus, me, call, test, canWrite: graph.canAskScopes } : undefined;
+  const runningOther = runs ? othersRunning(runs, me.mail) : undefined;
+  const after = async (): Promise<void> => {
+    await Promise.all([loadRuns().catch(() => undefined), loadAll().catch(() => undefined)]);
+  };
+
+  return (
+    <div>
+      <div className={styles.lookupHead}>
+        <div>
+          <FeatureTitle feature="m365" icon="🧰" name="M365 간편 관리센터" />
+          <FeatureIntro feature="m365" />
+        </div>
+        <div className={styles.detailBtns}>
+          <button type="button" className={styles.pillBtn} disabled={busyAny} onClick={() => after().catch(() => undefined)} aria-label="새로 고침" title="계정·그룹·라이선스를 다시 읽습니다">
+            🔄<span className={styles.trHidePhone}> 새로 고침</span>
+          </button>
+        </div>
+      </div>
+      <Guide id="m365" manager={props.manager} />
+      {!graph.canAskScopes && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 } }}>
+          이 기능은 Teams 앱(웹 버전)에서만 실행할 수 있습니다. SharePoint 페이지에서는 미리 보기까지만 됩니다.
+        </MessageBar>
+      )}
+      {test && (
+        <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
+          테스트 주소입니다. 계정·그룹·라이선스는 실제로 바꾸지 않고, 바꾼 것처럼 &apos;시험&apos; 기록만 남깁니다.
+        </MessageBar>
+      )}
+      {runningOther && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 } }}>
+          {runningOther.by} 선생님이 {when(runningOther.at)}에 시작한 관리센터 작업이 아직 진행 중일 수 있습니다. 30분이 지나면 다시 할 수 있습니다.
+        </MessageBar>
+      )}
+      {loadErr && (
+        <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginBottom: 8 } }} actions={<DefaultButton text="다시 읽기" onClick={() => loadAll().catch(() => undefined)} />}>
+          {loadErr}
+        </MessageBar>
+      )}
+      <FeaturePivot feature="m365" selected={tab} onSelect={(k) => !busyAny && setTab(k as Tab)} suffix={{ log: runs && runs.length ? ` (${runs.length})` : '' }} headersOnly />
+      <div className={styles.lookupBody}>
+        {!cd ? (
+          !loadErr && <Spinner size={SpinnerSize.medium} label="학교 계정·그룹·라이선스를 읽는 중…" />
+        ) : tab === 'change' ? (
+          <ChangeTab data={cd} deps={deps} onBusy={setBusyAny} onDone={after} />
+        ) : tab === 'newUser' ? (
+          <NewUserTab data={cd} deps={deps} onBusy={setBusyAny} onDone={after} />
+        ) : tab === 'newGroup' ? (
+          <NewGroupTab data={cd} deps={deps} onBusy={setBusyAny} onDone={after} />
+        ) : (
+          <CenterLog data={cd} runs={runs} runsErr={runsErr} deps={deps} onBusy={setBusyAny} onDone={after} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+export interface ITabProps {
+  data: ICenterData;
+  deps: (onProgress?: (d: number, t: number) => void) => ICDeps;
+  onBusy: (b: boolean) => void;
+  onDone: () => Promise<void>;
+}
+
+/** 단계 한 줄 모양 */
+export function StepLine({ s }: { s: ICStep }): React.ReactElement {
+  const icon = s.state === 'do' ? '✅' : s.state === 'same' ? '＝' : '⛔';
+  return (
+    <div className={`${styles.mcStep} ${s.state === 'blocked' ? styles.mcBlocked : s.state === 'same' ? styles.mcSame : ''}`}>
+      <span aria-hidden="true">{icon}</span>{' '}
+      <span className={styles.srOnly}>{s.state === 'do' ? '할 일' : s.state === 'same' ? '그대로' : '막힘'}</span>
+      <b>{s.label}</b>
+      {s.state === 'do' && (s.before || s.after) && (
+        <span>
+          {' '}
+          {s.before !== undefined && <span className={styles.muted}>{s.before} → </span>}
+          {s.after}
+        </span>
+      )}
+      {s.note && <span className={styles.muted}> — {s.note}</span>}
+      {s.warn && s.state === 'do' && <div className={styles.mcWarn}>⚠ {s.warn}</div>}
+    </div>
+  );
+}
+
+const TASK_KEYS = ['group', 'license', 'contact', 'manager', 'signIn', 'password', 'del'] as const;
+type TaskKey = (typeof TASK_KEYS)[number];
+const TASK_TITLE: Record<TaskKey, string> = {
+  group: '👥 그룹 넣기·빼기',
+  license: '🪪 라이선스 주기·회수',
+  contact: '📇 연락처(부서·직책·전화·사무실)',
+  manager: '🧑‍💼 관리자(상사)',
+  signIn: '🚪 로그인 막기·풀기',
+  password: '🔑 비밀번호 초기화',
+  del: '🗑️ 계정 삭제'
+};
+
+function ChangeTab(p: ITabProps): React.ReactElement {
+  const { data } = p;
+  const [targets, setTargets] = React.useState<ICUser[]>([]);
+  const [on, setOn] = React.useState<{ [k in TaskKey]?: boolean }>({});
+  const [t, setT] = React.useState<ICTasks>(emptyTasks());
+  const [contact, setContact] = React.useState<{ [f in ContactField]?: { on: boolean; v: string } }>({});
+  const [mgrMode, setMgrMode] = React.useState<'set' | 'clear'>('set');
+  const [mgr, setMgr] = React.useState<ICUser | undefined>();
+  const [pwMode, setPwMode] = React.useState<'random' | 'same'>('random');
+  const [pwSame, setPwSame] = React.useState('');
+  const [pwForce, setPwForce] = React.useState(true);
+  const [signIn, setSignIn] = React.useState<'block' | 'allow'>('block');
+  const [revoke, setRevoke] = React.useState(true);
+  const [plan, setPlan] = React.useState<{ plan: ICPlan; tasks: ICTasks; ctx: ICContext } | undefined>();
+  const [off, setOff] = React.useState<{ [id: string]: boolean }>({});
+  const [busy, setBusy] = React.useState<string | undefined>();
+  const [progress, setProgress] = React.useState<{ done: number; total: number } | undefined>();
+  const [note, setNote] = React.useState<{ ok: boolean; text: string } | undefined>();
+  const [ask, setAsk] = React.useState<'one' | 'all' | undefined>();
+  const [trial, setTrial] = React.useState<{ id: string; ok: boolean } | undefined>();
+  const [result, setResult] = React.useState<ICApplyResult | undefined>();
+  const [pwShow, setPwShow] = React.useState<{ list: ICApplyResult['passwords']; force: boolean } | undefined>();
+  const [roles, setRoles] = React.useState<{ [id: string]: string[] } | undefined>();
+  const lock = React.useRef(false);
+  const resultRef = React.useRef<HTMLDivElement>(null);
+
+  // 대상이나 할 일을 바꾸면 미리 보기는 다시 만들어야 한다
+  const tasks = React.useMemo((): ICTasks => {
+    const x: ICTasks = emptyTasks();
+    if (on.del) return { ...x, del: true };
+    if (on.group) {
+      x.groupAdd = t.groupAdd;
+      x.groupRemove = t.groupRemove;
+    }
+    if (on.license) {
+      x.licAdd = t.licAdd;
+      x.licRemove = t.licRemove;
+    }
+    if (on.contact) {
+      const c: Partial<Record<ContactField, string>> = {};
+      CONTACT_FIELDS.forEach((f) => {
+        const v = contact[f];
+        if (v && v.on) c[f] = v.v;
+      });
+      if (Object.keys(c).length) x.contact = c;
+    }
+    if (on.manager && (mgrMode === 'clear' || mgr)) x.manager = mgrMode === 'clear' ? null : { id: mgr!.id, name: mgr!.displayName };
+    if (on.signIn) {
+      x.signIn = signIn;
+      x.revoke = signIn === 'block' && revoke;
+    }
+    if (on.password) x.password = { mode: pwMode, same: pwMode === 'same' ? pwSame : undefined, force: pwForce };
+    return x;
+  }, [on, t, contact, mgrMode, mgr, signIn, revoke, pwMode, pwSame, pwForce]);
+  const sig = JSON.stringify(tasks) + targets.map((u) => u.id).join();
+  const lastSig = React.useRef('');
+  React.useEffect(() => {
+    if (lastSig.current && lastSig.current !== sig) {
+      setPlan(undefined);
+      setTrial(undefined);
+    }
+    lastSig.current = sig;
+  }, [sig]);
+
+  const working = !!busy;
+  React.useEffect(() => p.onBusy(working), [working]);
+
+  /** 미리 보기에 필요한 지금 값(고른 그룹 회원·소유자, 관리자) 읽기 */
+  const makeContext = async (list: ICUser[], tk: ICTasks, withRoles?: { [id: string]: string[] }): Promise<ICContext> => {
+    const gids = tk.groupAdd.concat(tk.groupRemove);
+    const members: ICContext['members'] = {};
+    const owners: NonNullable<ICContext['owners']> = {};
+    for (const g of gids) {
+      members[g] = await loadGroupUserIds(data.call, g);
+      if (tk.groupRemove.indexOf(g) >= 0) owners[g] = await loadGroupOwnerIds(data.call, g);
+    }
+    const managers = tk.manager !== undefined ? await loadManagers(data.call, list.map((u) => u.id)) : undefined;
+    return { me: data.me, groups: data.groupMap, members, owners, skus: data.skus, managers, roles: withRoles || roles };
+  };
+
+  const preview = async (): Promise<void> => {
+    setNote(undefined);
+    setResult(undefined);
+    setTrial(undefined);
+    setBusy('지금 값을 읽어 미리 보기를 만드는 중…');
+    try {
+      const ctx = await makeContext(targets, tasks);
+      setPlan({ plan: buildCenterPlan(targets, tasks, ctx), tasks, ctx });
+      setOff({});
+    } catch (e) {
+      setNote({ ok: false, text: `미리 보기를 만들지 못했습니다. ${friendlyError(e)}` });
+    } finally {
+      setBusy(undefined);
+    }
+  };
+
+  const run = async (mode: 'one' | 'all'): Promise<void> => {
+    if (lock.current || !plan) return;
+    lock.current = true;
+    setAsk(undefined);
+    setNote(undefined);
+    setResult(undefined);
+    try {
+      setBusy('권한을 확인하는 중… (처음이면 동의 창이 뜹니다)');
+      await ensureCenterScopes(data.call);
+      setBusy('관리자 역할이 있는 계정과 지금 값을 다시 확인하는 중…');
+      let r: { [id: string]: string[] } | undefined;
+      try {
+        r = adminRolesOnly(await loadRoleHolders(data.call, CENTER_SCOPES));
+        setRoles(r);
+      } catch {
+        r = roles;
+      }
+      const fresh = await loadCenterUsers(data.call);
+      const byId: { [id: string]: ICUser } = {};
+      fresh.forEach((u) => (byId[u.id] = u));
+      const list = plan.plan.rows.map((row) => byId[row.user.id]).filter((u) => !!u);
+      const ctx = await makeContext(list, plan.tasks, r);
+      const again = buildCenterPlan(list, plan.tasks, ctx);
+      // 한 명 먼저: 할 일이 있는 첫 사람만
+      const first = doRows(plan.plan, off)[0];
+      const offNow: { [id: string]: boolean } = { ...off };
+      if (mode === 'one' && first) plan.plan.rows.forEach((row) => row.user.id !== first.user.id && (offNow[row.user.id] = true));
+      if (list.length !== plan.plan.rows.length || !samePlanShape(plan.plan, again, offNow)) {
+        setPlan({ plan: again, tasks: plan.tasks, ctx });
+        setTrial(undefined);
+        setNote({ ok: false, text: '미리 본 뒤 계정·그룹 값이 바뀌었거나 관리자 역할이 있는 계정이 있어 미리 보기를 새로 만들었습니다. 아무것도 바꾸지 않았습니다. 새 미리 보기를 확인하고 다시 눌러 주세요.' });
+        return;
+      }
+      setBusy(mode === 'one' ? '한 명 먼저 해 보는 중…' : '바꾸는 중… 끝날 때까지 이 화면을 닫지 마세요.');
+      const res = await applyCenterPlan(p.deps((done, total) => setProgress({ done, total })), again, plan.tasks, {
+        off: offNow,
+        summary: `${summaryOf(plan.tasks, data.groupMap, data.skus)}${mode === 'one' ? ' (한 명 먼저)' : ''}`
+      });
+      setResult(res);
+      if (res.passwords.length) setPwShow({ list: res.passwords, force: !!(plan.tasks.password && plan.tasks.password.force) });
+      audit('m365', `관리센터 ${plan.tasks.del ? '계정 삭제' : '계정 바꾸기'}${data.test ? '(테스트)' : ''}`, res.ok + res.simulated, res.failed ? `실패 ${res.failed}` : undefined);
+      if (mode === 'one' && first) setTrial({ id: first.user.id, ok: res.failed === 0 });
+      else setTrial(undefined);
+      // 한 명 먼저 한 사람은 다시 미리 보기를 만들면 '그대로'가 된다
+      await p.onDone();
+      if (mode === 'all') setPlan(undefined);
+      else {
+        const ctx2 = await makeContext(list, plan.tasks, r).catch(() => ctx);
+        const fresh2 = await loadCenterUsers(data.call).catch(() => fresh);
+        const by2: { [id: string]: ICUser } = {};
+        fresh2.forEach((u) => (by2[u.id] = u));
+        const keep = list.map((u) => by2[u.id]).filter((u) => !!u);
+        setPlan({ plan: buildCenterPlan(keep, plan.tasks, ctx2), tasks: plan.tasks, ctx: ctx2 });
+        // 먼저 해 본 사람은 '모두 바꾸기'에서 빼 둔다(비밀번호를 두 번 바꾸지 않게)
+        if (first) setOff({ ...off, [first.user.id]: true });
+      }
+    } catch (e) {
+      setNote({ ok: false, text: e instanceof Error ? e.message : friendlyError(e) });
+    } finally {
+      setBusy(undefined);
+      setProgress(undefined);
+      // eslint-disable-next-line require-atomic-updates
+      lock.current = false;
+      setTimeout(() => resultRef.current && resultRef.current.scrollIntoView && resultRef.current.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 50);
+    }
+  };
+
+  const editable = data.groups.filter((g) => !g.membershipRule);
+  const rowsDo = plan ? doRows(plan.plan, off) : [];
+  const stepsDo = rowsDo.reduce((n, r) => n + r.steps.filter((s) => s.state === 'do').length, 0);
+  const scripts = plan ? planScripts(plan.plan, plan.tasks, data.groupMap) : [];
+  const needTrial = rowsDo.length > 1 && !(trial && trial.ok);
+  const toggle = (k: TaskKey, v: boolean): void => setOn((o) => (k === 'del' && v ? { del: true } : { ...o, [k]: v, ...(v ? { del: false } : {}) }));
+
+  return (
+    <div>
+      <h4 className={styles.mySetHead}>① 바꿀 계정 고르기</h4>
+      <TargetPicker data={data} list={targets} onChange={setTargets} disabled={working} roles={roles} />
+
+      <h4 className={styles.mySetHead}>② 할 일 고르기</h4>
+      <div className={styles.muted} style={{ marginBottom: 6, wordBreak: 'keep-all' }}>
+        여러 가지를 함께 고를 수 있습니다. 계정 삭제는 따로만 합니다.
+      </div>
+      <div className={styles.mcTasks}>
+        {TASK_KEYS.map((k) => (
+          <div key={k} className={`${styles.mcTask} ${on[k] ? styles.mcTaskOn : ''} ${k === 'del' ? styles.mcTaskDanger : ''}`}>
+            <Checkbox label={TASK_TITLE[k]} checked={!!on[k]} disabled={working} onChange={(_, c) => toggle(k, !!c)} styles={{ text: { fontWeight: 600 } }} />
+            {on[k] && k === 'group' && (
+              <div className={styles.mcTaskBody}>
+                <GroupMulti label="넣을 그룹" groups={editable} value={t.groupAdd} onChange={(v) => setT({ ...t, groupAdd: v })} disabled={working} />
+                <GroupMulti label="뺄 그룹" groups={editable} value={t.groupRemove} onChange={(v) => setT({ ...t, groupRemove: v })} disabled={working} />
+                <div className={styles.muted} style={{ fontSize: 12 }}>동적 그룹(규칙으로 회원이 정해지는 그룹)은 목록에 없습니다.</div>
+              </div>
+            )}
+            {on[k] && k === 'license' && (
+              <div className={styles.mcTaskBody}>
+                <div className={styles.mcSub}>줄 라이선스</div>
+                <SkuChecks skus={data.skus} value={t.licAdd} onChange={(v) => setT({ ...t, licAdd: v })} disabled={working} />
+                <div className={styles.mcSub}>회수할 라이선스</div>
+                <SkuChecks skus={data.skus} value={t.licRemove} onChange={(v) => setT({ ...t, licRemove: v })} showLeft={false} disabled={working} />
+              </div>
+            )}
+            {on[k] && k === 'contact' && (
+              <div className={styles.mcTaskBody}>
+                <div className={styles.muted} style={{ fontSize: 12, wordBreak: 'keep-all' }}>
+                  바꿀 칸만 체크합니다. 체크하고 비워 두면 그 값을 지웁니다. 고른 계정 모두 같은 값이 됩니다.
+                </div>
+                {CONTACT_FIELDS.map((f) => {
+                  const v = contact[f] || { on: false, v: '' };
+                  return (
+                    <div key={f} className={styles.mcField}>
+                      <Checkbox label={CONTACT_LABEL[f]} checked={v.on} disabled={working} onChange={(_, c) => setContact({ ...contact, [f]: { ...v, on: !!c } })} styles={{ root: { minWidth: 130 } }} />
+                      <TextField
+                        value={v.v}
+                        disabled={!v.on || working}
+                        placeholder={v.on ? '(비우면 지움)' : ''}
+                        ariaLabel={CONTACT_LABEL[f]}
+                        onChange={(_, x) => setContact({ ...contact, [f]: { on: true, v: x || '' } })}
+                        styles={{ root: { flex: 1, minWidth: 160 } }}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            {on[k] && k === 'manager' && (
+              <div className={styles.mcTaskBody}>
+                <ChoiceGroup
+                  selectedKey={mgrMode}
+                  disabled={working}
+                  options={[
+                    { key: 'set', text: '이 분으로 정하기' },
+                    { key: 'clear', text: '관리자 지우기' }
+                  ]}
+                  onChange={(_, o) => o && setMgrMode(o.key as 'set' | 'clear')}
+                />
+                {mgrMode === 'set' && <UserPick label="관리자(상사)" users={data.users} value={mgr && mgr.id} onChange={setMgr} disabled={working} />}
+              </div>
+            )}
+            {on[k] && k === 'signIn' && (
+              <div className={styles.mcTaskBody}>
+                <ChoiceGroup
+                  selectedKey={signIn}
+                  disabled={working}
+                  options={[
+                    { key: 'block', text: '로그인 막기(계정은 그대로 둠)' },
+                    { key: 'allow', text: '로그인 풀기' }
+                  ]}
+                  onChange={(_, o) => o && setSignIn(o.key as 'block' | 'allow')}
+                />
+                {signIn === 'block' && <Checkbox label="이미 로그인된 기기에서도 로그아웃시키기" checked={revoke} disabled={working} onChange={(_, c) => setRevoke(!!c)} />}
+              </div>
+            )}
+            {on[k] && k === 'password' && (
+              <div className={styles.mcTaskBody}>
+                <ChoiceGroup
+                  selectedKey={pwMode}
+                  disabled={working}
+                  options={[
+                    { key: 'random', text: '사람마다 다른 임시 비밀번호(추천)' },
+                    { key: 'same', text: '모두 같은 비밀번호' }
+                  ]}
+                  onChange={(_, o) => o && setPwMode(o.key as 'random' | 'same')}
+                />
+                {pwMode === 'same' && (
+                  <TextField label="비밀번호" type="password" canRevealPassword revealPasswordAriaLabel="비밀번호 보기" value={pwSame} onChange={(_, v) => setPwSame(v || '')} disabled={working} autoComplete="new-password" description="8자 이상, 대문자·소문자·숫자·기호 가운데 3가지 이상" />
+                )}
+                <Checkbox label="첫 로그인 때 새 비밀번호로 바꾸게 하기" checked={pwForce} disabled={working} onChange={(_, c) => setPwForce(!!c)} />
+                <div className={styles.muted} style={{ fontSize: 12, wordBreak: 'keep-all' }}>
+                  바꾼 비밀번호는 실행 결과 창에서 한 번만 보이고 앱에는 남지 않습니다. 되돌릴 수 없습니다.
+                </div>
+              </div>
+            )}
+            {on[k] && k === 'del' && (
+              <div className={styles.mcTaskBody}>
+                <div className={styles.mcWarn} style={{ wordBreak: 'keep-all' }}>
+                  계정을 지우면 메일·OneDrive·Teams를 쓸 수 없게 됩니다. 30일 안에는 기록 탭의 &apos;되돌리기&apos;로 되살릴 수 있고, 30일이 지나면 완전히 지워집니다. 잠시 못 쓰게만 하려면 &apos;로그인 막기&apos;를 써 주세요.
+                </div>
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+
+      <div style={{ marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+        <PrimaryButton text="③ 미리 보기 만들기" disabled={working || !targets.length || targets.length > CENTER_MAX_TARGETS} onClick={() => preview().catch(() => undefined)} />
+        {!targets.length && <span className={styles.muted}>먼저 계정을 골라 주세요.</span>}
+      </div>
+      {busy && (
+        <div style={{ marginTop: 8 }}>
+          {progress ? (
+            <ProgressIndicator label={busy} description={`${progress.done} / ${progress.total}명`} percentComplete={progress.total ? progress.done / progress.total : 0} />
+          ) : (
+            <Spinner size={SpinnerSize.small} label={busy} labelPosition="right" style={{ justifyContent: 'flex-start' }} />
+          )}
+        </div>
+      )}
+      {note && (
+        <MessageBar messageBarType={note.ok ? MessageBarType.success : MessageBarType.error} isMultiline onDismiss={() => setNote(undefined)} styles={{ root: { marginTop: 8 }, text: { wordBreak: 'keep-all' } }}>
+          {note.text}
+        </MessageBar>
+      )}
+
+      {plan && (
+        <PlanView
+          plan={plan.plan}
+          off={off}
+          setOff={setOff}
+          disabled={working}
+          scripts={scripts}
+          trial={trial}
+          rowsDo={rowsDo.length}
+          stepsDo={stepsDo}
+          needTrial={needTrial}
+          canWrite={data.canWrite}
+          onOne={() => setAsk('one')}
+          onAll={() => setAsk('all')}
+          del={!!plan.tasks.del}
+        />
+      )}
+      <div ref={resultRef}>{result && <ResultBox r={result} onShowPw={() => setPwShow({ list: result.passwords, force: !!(plan && plan.tasks.password && plan.tasks.password.force) })} />}</div>
+      {ask && plan && (
+        <ConfirmRun
+          title={ask === 'one' ? '한 명 먼저 해 볼까요?' : plan.tasks.del ? `계정 ${rowsDo.length}개를 지울까요?` : `${rowsDo.length}명을 바꿀까요?`}
+          lines={[
+            ask === 'one' ? `${rowsDo[0] ? rowsDo[0].user.displayName : ''} 한 명만 먼저 바꿔 봅니다. 잘 되면 나머지를 바꿀 수 있습니다.` : `할 일 ${stepsDo}개: ${summaryOf(plan.tasks, data.groupMap, data.skus)}`,
+            '바꾸기 전 값은 기록에 남아 기록 탭에서 되돌릴 수 있습니다(비밀번호는 되돌릴 수 없음).',
+            ...(data.test ? ['테스트 주소라 실제로는 바꾸지 않고 시험 기록만 남깁니다.'] : [])
+          ]}
+          danger={!!plan.tasks.del}
+          typeCount={ask === 'all' && (plan.tasks.del || rowsDo.length >= 10) ? rowsDo.length : undefined}
+          okText={ask === 'one' ? '한 명 먼저 하기' : plan.tasks.del ? '지우기' : '바꾸기'}
+          onOk={() => run(ask).catch(() => undefined)}
+          onDismiss={() => setAsk(undefined)}
+        />
+      )}
+      {pwShow && <PasswordDialog list={pwShow.list} force={pwShow.force} onDismiss={() => setPwShow(undefined)} />}
+    </div>
+  );
+}
+
+function PlanView(p: {
+  plan: ICPlan;
+  off: { [id: string]: boolean };
+  setOff: (o: { [id: string]: boolean }) => void;
+  disabled: boolean;
+  scripts: string[];
+  trial?: { id: string; ok: boolean };
+  rowsDo: number;
+  stepsDo: number;
+  needTrial: boolean;
+  canWrite: boolean;
+  del: boolean;
+  onOne: () => void;
+  onAll: () => void;
+}): React.ReactElement {
+  const { plan } = p;
+  const blocked = plan.rows.reduce((n, r) => n + r.steps.filter((s) => s.state === 'blocked').length, 0);
+  const same = plan.rows.reduce((n, r) => n + r.steps.filter((s) => s.state === 'same').length, 0);
+  const [onlyDo, setOnlyDo] = React.useState(plan.rows.length > 30);
+  const rows: ICRow[] = onlyDo ? plan.rows.filter((r) => r.steps.some((s) => s.state !== 'same')) : plan.rows;
+  const err = plan.errors.length > 0;
+  return (
+    <div style={{ marginTop: 12 }}>
+      <h4 className={styles.mySetHead}>④ 미리 보기</h4>
+      {plan.errors.map((x, i) => (
+        <MessageBar key={i} messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginBottom: 6 }, text: { wordBreak: 'keep-all' } }}>
+          {x}
+        </MessageBar>
+      ))}
+      {plan.warnings.map((x, i) => (
+        <MessageBar key={i} messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 6 }, text: { wordBreak: 'keep-all' } }}>
+          {x}
+        </MessageBar>
+      ))}
+      <div className={styles.mcSummary}>
+        <span>
+          ✅ 할 일 <b>{p.stepsDo}</b>개({p.rowsDo}명)
+        </span>
+        <span>＝ 그대로 {same}개</span>
+        <span>⛔ 막힘 {blocked}개</span>
+        {plan.rows.length > 10 && <Checkbox label="그대로인 사람 숨기기" checked={onlyDo} onChange={(_, c) => setOnlyDo(!!c)} />}
+      </div>
+      <div className={styles.tableWrap} style={{ maxHeight: 520, overflow: 'auto' }}>
+        <table className={styles.table}>
+          <thead>
+            <tr>
+              <th style={{ width: 36 }}>포함</th>
+              <th>계정</th>
+              <th>할 일</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => {
+              const has = r.steps.some((s) => s.state === 'do');
+              return (
+                <tr key={r.user.id} style={p.off[r.user.id] ? { opacity: 0.5 } : undefined}>
+                  <td>
+                    <Checkbox
+                      ariaLabel={`${r.user.displayName} 포함`}
+                      checked={has && !p.off[r.user.id]}
+                      disabled={!has || p.disabled}
+                      onChange={(_, c) => p.setOff({ ...p.off, [r.user.id]: !c })}
+                    />
+                  </td>
+                  <td className={styles.mcName}>
+                    {r.user.displayName}
+                    <div className={styles.muted} style={{ fontSize: 12, overflowWrap: 'anywhere' }}>
+                      {r.user.userPrincipalName}
+                    </div>
+                    {r.tags.map((x) => (
+                      <span key={x} className={styles.mcTag}>
+                        {x}
+                      </span>
+                    ))}
+                    {p.trial && p.trial.id === r.user.id && <span className={styles.mcTag}>{p.trial.ok ? '먼저 해 봄 ✓' : '먼저 해 봄 · 실패 있음'}</span>}
+                  </td>
+                  <td>
+                    {r.steps.map((s, i) => (
+                      <StepLine key={i} s={s} />
+                    ))}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {p.scripts.map((s, i) => (
+        <ScriptBox key={i} title="메일 그룹 회원 바꾸기(PowerShell)" script={s} />
+      ))}
+      <div style={{ marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+        {p.rowsDo > 1 && <DefaultButton text="한 명 먼저 해 보기" disabled={p.disabled || err || !p.canWrite} onClick={p.onOne} />}
+        <PrimaryButton
+          text={p.del ? `${p.rowsDo}개 계정 지우기` : `${p.rowsDo}명 바꾸기`}
+          disabled={p.disabled || err || !p.rowsDo || p.needTrial || !p.canWrite}
+          onClick={p.onAll}
+          styles={p.del ? { root: { background: '#b3261e', borderColor: '#b3261e' } } : undefined}
+        />
+        {p.needTrial && p.rowsDo > 1 && (
+          <span className={styles.muted} style={{ wordBreak: 'keep-all' }}>
+            {p.trial && !p.trial.ok ? '먼저 해 본 계정에 실패가 있었습니다. 아래 결과를 확인하고 다시 한 명 먼저 해 보세요.' : '여러 명이면 한 명 먼저 해 보고 문제가 없을 때 모두 바꿀 수 있습니다.'}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function ResultBox({ r, onShowPw }: { r: ICApplyResult; onShowPw?: () => void }): React.ReactElement {
+  const fails = r.run.rows.reduce((a, row) => a.concat(row.steps.filter((s) => s.result === 'fail').map((s) => ({ name: row.name, label: s.label, error: s.error || '' }))), [] as { name: string; label: string; error: string }[]);
+  const notes = r.run.rows.reduce((a, row) => a.concat(row.steps.filter((s) => s.result === 'ok' && s.error).map((s) => `${row.name}: ${s.error}`)), [] as string[]);
+  return (
+    <MessageBar messageBarType={r.failed ? MessageBarType.warning : MessageBarType.success} isMultiline styles={{ root: { marginTop: 10 }, text: { wordBreak: 'keep-all' } }}>
+      <b>
+        {r.simulated ? `시험으로 ${r.simulated}개를 기록했습니다(실제로 바꾸지 않음).` : `${r.ok}개를 했습니다.`}
+        {r.failed ? ` ${r.failed}개는 하지 못했습니다.` : ''}
+      </b>
+      {r.stoppedForRights && <div>권한 오류가 이어져 중간에 멈췄습니다. 로그인한 계정의 관리자 역할을 확인해 주세요.</div>}
+      {fails.length > 0 && (
+        <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+          {fails.slice(0, 30).map((f, i) => (
+            <li key={i}>
+              {f.name} · {f.label}: {f.error}
+            </li>
+          ))}
+          {fails.length > 30 && <li>그 밖에 {fails.length - 30}개(기록 탭에서 모두 볼 수 있음)</li>}
+        </ul>
+      )}
+      {notes.map((n, i) => (
+        <div key={i}>⚠ {n}</div>
+      ))}
+      {r.passwords.length > 0 && onShowPw && (
+        <div style={{ marginTop: 6 }}>
+          <DefaultButton text="🔑 임시 비밀번호 다시 보기" onClick={onShowPw} />
+          <span className={styles.muted}> 이 화면을 떠나면 다시 볼 수 없습니다.</span>
+        </div>
+      )}
+      <div className={styles.muted} style={{ marginTop: 4 }}>
+        Microsoft 365에 반영되기까지 몇 분 걸릴 수 있습니다. 결과와 되돌리기는 기록 탭에 있습니다.
+      </div>
+    </MessageBar>
+  );
+}

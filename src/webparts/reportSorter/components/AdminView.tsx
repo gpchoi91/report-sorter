@@ -106,6 +106,8 @@ export interface IFeatureInfo {
   color?: string;
   /** 담당자가 있는 기능이면 '관리자·담당자' 선택지를 보여 준다 */
   managed?: boolean;
+  /** '모두 사용'을 고를 수 없는 기능(M365 간편 관리센터) */
+  noAll?: boolean;
 }
 
 import { PollView } from './PollView';
@@ -167,6 +169,7 @@ const FEATURE_NAME: { [k: string]: string } = {
   rooms: '특별실 예약',
   survey: '설문 결과 모으기',
   myclass: '우리 반',
+  m365: 'M365 간편 관리센터',
   admin: '관리'
 };
 
@@ -494,7 +497,7 @@ function FeaturesTab(props: IProps): React.ReactElement {
                   </td>
                   <td>
                     <div className={styles.segment}>
-                      {CHOICES.filter((c) => c.key !== 'managers' || f.managed).map((c) => (
+                      {CHOICES.filter((c) => (c.key !== 'managers' || f.managed) && !(c.key === 'all' && f.noAll)).map((c) => (
                         <button
                           key={c.key}
                           type="button"
@@ -646,7 +649,7 @@ const WHO_OPTIONS: { key: GuideWho; text: string }[] = [
   { key: 'admin', text: '관리자만' }
 ];
 /** 담당자가 있어 '관리자·담당자만' 줄이 뜻이 있는 기능 */
-const MANAGED_GUIDES = ['classChange', 'enrollment', 'duty', 'training'];
+const MANAGED_GUIDES = ['classChange', 'enrollment', 'duty', 'training', 'm365'];
 type Viewer = 'teacher' | 'manager' | 'admin';
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 

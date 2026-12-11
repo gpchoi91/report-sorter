@@ -179,7 +179,7 @@ export const YEAR_STEPS: IYearStep[] = [
     id: 'managers',
     group: 'people',
     title: '담당자 모두 새로 정하기',
-    what: '관리자, 수업 변경·시험 감독 안내 담당자, 학적변동 입력 담당자, 지도 당번(경건반·중식·정문) 담당자, 부서별 연수 담당자를 새 업무 분장대로 바꿉니다. 바꾸지 않는 역할도 한 번씩 확인합니다.',
+    what: '관리자, 수업 변경·시험 감독 안내 담당자, 학적변동 입력 담당자, M365 간편 관리센터 담당자, 지도 당번(경건반·중식·정문) 담당자, 부서별 연수 담당자를 새 업무 분장대로 바꿉니다. 바꾸지 않는 역할도 한 번씩 확인합니다.',
     where: '⚙️ 관리 › 담당자·권한',
     go: { tab: 'people' },
     cautions: [
@@ -202,9 +202,33 @@ export const YEAR_STEPS: IYearStep[] = [
     id: 'graduates',
     group: 'accounts',
     title: '졸업생 계정 정리',
-    what: '졸업생 계정을 학교 방침대로(일정 기간 뒤 로그인 차단·삭제, 라이선스 회수) 정리합니다. 학생 계정(M365) 화면이 졸업생을 3학년 반 그룹에서 빼고 목록으로 보여 주지만, 계정을 지우지는 않습니다.',
-    where: 'Microsoft 365 관리 센터 › 사용자',
-    cautions: ['신입생 라이선스가 모자라면 졸업생 라이선스를 먼저 회수합니다.', '지우기 전에 학생에게 OneDrive 자료를 옮기도록 미리 안내합니다. 지운 계정은 30일이 지나면 되살릴 수 없습니다.'],
+    what: '졸업생 계정을 학교 방침대로(일정 기간 뒤 로그인 막기·삭제, 라이선스 회수) 정리합니다. 학생 계정(M365) 화면이 졸업생을 3학년 반 그룹에서 빼고 목록으로 보여 주고, 🧰 M365 간편 관리센터에서 졸업생 반 그룹 회원을 한꺼번에 넣어 로그인 막기·라이선스 회수·삭제를 합니다.',
+    where: 'M365 간편 관리센터 › 계정 바꾸기',
+    feature: 'm365',
+    featureTab: 'change',
+    perms: '실행 때 User.ReadWrite.All·GroupMember.ReadWrite.All·Group.ReadWrite.All·LicenseAssignment.ReadWrite.All·User-PasswordProfile.ReadWrite.All·RoleManagement.Read.Directory 동의(처음 한 번은 전역 관리자). 실행 계정에 사용자 관리자 이상 역할.',
+    cautions: [
+      '신입생 라이선스가 모자라면 졸업생 라이선스를 먼저 회수합니다.',
+      '지우기 전에 학생에게 OneDrive 자료를 옮기도록 미리 안내합니다. 지운 계정은 관리센터 기록에서 30일 안에만 되살릴 수 있습니다. 잠시 못 쓰게만 하려면 로그인 막기를 씁니다.',
+      '여러 명이면 한 명 먼저 해 보고 모두 바꿉니다. 삭제는 계정 수를 적어야 실행됩니다.'
+    ],
+    optional: true
+  },
+  {
+    id: 'staffM365',
+    group: 'accounts',
+    title: '오신·떠나신 교직원 계정',
+    what: '새로 오신 교직원 계정을 만들고(라이선스·부서 그룹·관리자 함께), 떠나신 분 계정은 로그인 막기·라이선스 회수·그룹 빼기 뒤 학교 방침대로 지웁니다. 부서가 바뀐 분은 부서 그룹과 연락처(부서·직책·내선)를 함께 고칩니다.',
+    where: 'M365 간편 관리센터 › 계정 만들기',
+    feature: 'm365',
+    featureTab: 'newUser',
+    perms: '졸업생 계정 정리와 같습니다.',
+    cautions: [
+      '임시 비밀번호는 만들 때 창에서 한 번만 보이고 앱에 남지 않습니다. 엑셀로 받았다면 전달한 뒤 지웁니다.',
+      '관리자 역할이 있는 계정·내 계정·학교 서버 동기화 계정은 앱이 비밀번호·로그인·삭제를 막습니다. 그런 계정은 Microsoft 365 관리 센터에서 바꿉니다.',
+      '메일 그룹(배포 목록)은 앱에서 회원을 바꿀 수 없어 화면에 나오는 PowerShell 명령을 씁니다.',
+      'M365 간편 관리센터 담당자를 두었다면 그 계정에도 사용자 관리자 등 역할이 있어야 실제로 바뀝니다.'
+    ],
     optional: true
   },
 
@@ -550,9 +574,11 @@ export const EXTRA_SCOPES: { scope: string; why: string }[] = [
   { scope: 'Calendars.ReadWrite', why: '📅 모임 예약(모임 만들기·바쁜 시간 보기)' },
   { scope: 'Calendars.ReadWrite.Shared', why: '학교 학사력 바로 읽기(모든 선생님)·학사력 일정 넣기(관리자). 관리자 동의를 한 번 받으면 선생님은 따로 할 일 없음' },
   { scope: 'Sites.Manage.All', why: '예약 알림 목록 처음 만들기(관리자, 한 번)' },
-  { scope: 'User.ReadWrite.All', why: '선생님·학생 M365 계정 정보 바꾸기(관리자)' },
-  { scope: 'GroupMember.ReadWrite.All', why: '학생 반 그룹 옮기기(관리자)' },
-  { scope: 'LicenseAssignment.ReadWrite.All', why: '신입생 라이선스 주기(관리자)' },
+  { scope: 'User.ReadWrite.All', why: '선생님·학생 M365 계정 정보 바꾸기, M365 간편 관리센터(관리자·담당자)' },
+  { scope: 'GroupMember.ReadWrite.All', why: '학생 반 그룹 옮기기, 관리센터 그룹 넣기·빼기(관리자·담당자)' },
+  { scope: 'Group.ReadWrite.All', why: '관리센터 그룹 만들기·되돌리기(관리자·담당자)' },
+  { scope: 'LicenseAssignment.ReadWrite.All', why: '신입생 라이선스 주기, 관리센터 라이선스 주기·회수(관리자·담당자)' },
+  { scope: 'RoleManagement.Read.Directory', why: '관리센터: 관리자 역할이 있는 계정 알아보기(보호용, 읽기만)' },
   { scope: 'AdministrativeUnit.ReadWrite.All', why: '담임 비밀번호 권한 맞추기 — 반별 관리 단위(관리자)' },
   { scope: 'RoleManagement.ReadWrite.Directory', why: '담임 비밀번호 권한 맞추기 — 담임에게 반 범위 역할 주기(관리자)' },
   { scope: 'User-PasswordProfile.ReadWrite.All', why: '우리 반 › 계정 비밀번호(담임), 학생 계정 대표 비밀번호 초기화(관리자)' },
