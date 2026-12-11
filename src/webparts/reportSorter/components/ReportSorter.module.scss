@@ -2458,6 +2458,9 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .eaHold { background: var(--rs-warn-soft); color: var(--rs-warn); }
 .eaWait { background: var(--rs-info-soft); color: var(--rs-accent); }
 .eaOk { background: var(--rs-sub); color: var(--rs-muted); }
+// 처리 끝난 줄(‘처리한 것도 보기’를 켰을 때): 흐리게
+.eaDone > td { opacity: 0.7; }
+.eaDone.eaSel > td { opacity: 1; }
 .eaPanel { border: 2px solid var(--rs-accent); border-radius: 10px; padding: 12px 14px; background: var(--rs-card); }
 .eaPanelDanger { border-color: var(--rs-bad); }
 .eaGrid { display: grid; grid-template-columns: 120px minmax(0, 520px); gap: 8px 12px; align-items: center; }

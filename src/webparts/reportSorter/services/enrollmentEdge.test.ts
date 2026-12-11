@@ -87,7 +87,32 @@ class FakeBook {
     return { id: 'i1', driveId: 'd1', webUrl: 'https://x/f' };
   }
 
-  public async call(method: string, path: string, body?: { values?: Cell[][]; options?: Record<string, unknown> }): Promise<unknown> {
+  /** 세션 없이 읽으면 쓰기가 늦게 보이는 엑셀 재현: 세션 없는 줄 읽기는 처음 상태(빈 줄)를 본다 */
+  public staleWithoutSession = false;
+  /** 세션 만들기 실패 재현 */
+  public noSession = false;
+  public sessions: string[] = [];
+  public closed: string[] = [];
+  /** 세션 없이 쓴 칸(읽기에 안 보임) */
+  private hiddenRows = new Set<string>();
+
+  public async call(
+    method: string,
+    path: string,
+    body?: { values?: Cell[][]; options?: Record<string, unknown> },
+    headers?: Record<string, string>
+  ): Promise<unknown> {
+    const sid = headers && headers['workbook-session-id'];
+    if (/workbook\/createSession$/.test(path)) {
+      if (this.noSession) throw new GraphError(403, 'denied');
+      const id = 's' + (this.sessions.length + 1);
+      this.sessions.push(id);
+      return { id };
+    }
+    if (/workbook\/closeSession$/.test(path)) {
+      this.closed.push(sid || '');
+      return undefined;
+    }
     if (path.indexOf('/shares/') === 0)
       return {
         id: 'i1',
@@ -138,7 +163,7 @@ class FakeBook {
       const c1 = m[3].charCodeAt(0) - 65;
       if (method === 'GET') {
         await this.tick('readRow');
-        const r = this.sheets[sh][row - 1] || [];
+        const r = !sid && this.hiddenRows.has(`${sh}!${row}`) ? [] : this.sheets[sh][row - 1] || [];
         const out: Cell[] = [];
         const fs: Cell[] = [];
         for (let c = c0; c <= c1; c++) {
@@ -155,6 +180,7 @@ class FakeBook {
       while (g.length < row) g.push([]);
       const r = (g[row - 1] = g[row - 1] || []);
       const vals = (body && body.values && body.values[0]) || [];
+      if (this.staleWithoutSession && !sid) this.hiddenRows.add(`${sh}!${row}`);
       for (let c = c0; c <= c1; c++) {
         r[c] = vals[c - c0] as Cell;
         delete this.formulas[`${sh}!${row}:${c}`];
@@ -204,6 +230,58 @@ describe('학적변동 오류 상황: 중복·동시성', () => {
     await Promise.all([a.add(ent({ id: '10301', name: 'A학생' })), c.add(ent({ id: '10302', name: 'B학생' }))]);
     const names = [3, 4].map((r) => b.rowVals(SHEET, r)[2]);
     expect(names.sort()).toEqual(['A학생', 'B학생']);
+  });
+
+  it('02-1 엑셀이 세션 없는 쓰기를 늦게 보여 줘도 세션으로 써서 한 번 누르면 한 줄만(1.90.1)', async () => {
+    const b = new FakeBook();
+    b.staleWithoutSession = true;
+    const s = mk(b);
+    s.readbackWait = 1;
+    await s.load();
+    const row = await s.add(ent({ id: '10430', name: '테스트3' }));
+    expect(row).toBe(3);
+    const named = [3, 4, 5, 6, 7].filter((r) => b.rowVals(SHEET, r)[2] === '테스트3');
+    expect(named).toEqual([3]);
+    expect(b.sessions).toEqual(['s1']);
+    expect(b.closed).toEqual(['s1']);
+  });
+
+  it('02-2 세션을 못 열고 쓴 줄이 계속 빈 줄로 보여도 다른 줄에 또 쓰지 않고 확인해 달라는 경고만 남긴다', async () => {
+    const b = new FakeBook();
+    b.staleWithoutSession = true;
+    b.noSession = true;
+    const s = mk(b);
+    s.readbackWait = 1;
+    await s.load();
+    expect(await s.add(ent({ id: '10430', name: '테스트3' }))).toBe(3);
+    expect(s.takeWarnings().join()).toMatch(/3행에 썼지만 저장됐는지 바로 확인하지 못했습니다/);
+    const named = [3, 4, 5, 6, 7].filter((r) => b.rowVals(SHEET, r)[2] === '테스트3');
+    expect(named).toEqual([3]);
+  });
+
+  it('02-3 쓴 줄이 덜 반영돼 일부 칸만 보여도(구분만) 남의 줄로 보지 않는다', async () => {
+    const b = new FakeBook();
+    const s = mk(b);
+    s.readbackWait = 1;
+    await s.load();
+    let reads = 0;
+    b.gate = async (op) => {
+      // 쓴 뒤 첫 다시 읽기에서는 학번·성명이 아직 안 보이는 것처럼
+      if (op === 'readRow' && ++reads === 2) {
+        const r = b.sheets[SHEET][2];
+        if (r) {
+          const keep = [r[2], r[3]];
+          r[2] = null;
+          r[3] = null;
+          setTimeout(() => {
+            r[2] = keep[0];
+            r[3] = keep[1];
+          }, 0);
+        }
+      }
+    };
+    expect(await s.add(ent({ id: '10430', name: '테스트3' }))).toBe(3);
+    expect([3, 4, 5].filter((r) => b.rowVals(SHEET, r)[2] === '테스트3')).toEqual([3]);
   });
 
   it('03 같은 화면에서 저장 버튼을 빠르게 두 번(add 동시 호출): 차례로 써서 두 명 모두 남는다', async () => {

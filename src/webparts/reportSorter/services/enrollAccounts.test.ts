@@ -7,6 +7,7 @@ import {
   aliasesOf,
   blockedAt,
   classGroup,
+  classGroupsToCheck,
   enrollInIds,
   enrollKeys,
   enrollNotifyHtml,
@@ -51,7 +52,7 @@ describe('학적변동 계정: 학교 규칙 읽기', () => {
     const dl = [g('d201', '2-1 반 메일', { mail: '201@school.kr', mailEnabled: true, securityEnabled: false })];
     const r = classGroup(dl, 2, 1);
     expect(r.group!.id).toBe('d201');
-    expect(r.note).toMatch(/PowerShell/);
+    expect(r.note).toMatch(/관리 센터/);
     expect(classGroup(groups, 3, 5).note).toMatch(/찾지 못했습니다/);
     const two = [g('x', '2학년 1반'), g('y', '2학년 1반 팀')];
     expect(classGroup(two, 2, 1).group).toBeUndefined();
@@ -68,6 +69,50 @@ describe('학적변동 계정: 할 일 만들기', () => {
     expect(enrollTodo(base({ rows: [row('전입', '20105', '이 둘')] }))).toHaveLength(0);
     const r = enrollTodo(base({ rows: [row('재입학', '20106', '박셋')] }));
     expect(r[0].action).toBe('unblock');
+  });
+  it('전입: 계정이 있어도 반 그룹(메일 그룹 포함) 회원이 아니면 반 그룹 넣기, 회원이면 할 일 없음(1.90.1)', () => {
+    const rows = [row('전입', '20105', '이둘', { inDate: '2026-06-01' })];
+    // 회원을 못 읽었으면(members 없음) 예전처럼 할 일 없음
+    expect(enrollTodo(base({ rows }))).toHaveLength(0);
+    const r = enrollTodo(base({ rows, members: { g201: ['x'] } }));
+    expect(r).toHaveLength(1);
+    expect(r[0]).toMatchObject({ action: 'group', groupId: 'g201' });
+    expect(r[0].user!.id).toBe('b');
+    expect(enrollTodo(base({ rows, members: { g201: ['b'] } }))).toHaveLength(0);
+    // 메일 그룹 반 그룹도 같다
+    const dl = [g('d201', '2-1 반 메일', { mail: '201@school.kr', mailEnabled: true, securityEnabled: false })];
+    expect(enrollTodo(base({ rows, groups: dl, members: { d201: [] } }))[0]).toMatchObject({ action: 'group', groupId: 'd201' });
+    // '이미 처리함'으로 표시하면 빠진다
+    const k = `${markKey(rows[0])}#group`;
+    expect(enrollTodo(base({ rows, members: { g201: [] }, done: [k] }))).toHaveLength(0);
+    // 읽어 볼 그룹: 전입류 학생 반만
+    expect(classGroupsToCheck([rows[0], row('전출', '10101', '김하나')], groups)).toEqual(['g201']);
+  });
+  it('지난 학년도에서 넘어온 줄은 막기·삭제·기다림만 남긴다(1.90.1)', () => {
+    const r = enrollTodo(base({ rows: [row('전출', '10101', '김하나', { outDate: '2026-02-20', year: 2025 }), row('전입', '20128', '정넷', { inDate: '2026-02-01', year: 2025 })] }));
+    expect(r).toHaveLength(1);
+    expect(r[0]).toMatchObject({ action: 'block', year: 2025 });
+  });
+  it('지난 학년도 전출 뒤 재입학한 학생은 막으라고 하지 않는다(가장 나중 줄을 학년도부터 견줌)', () => {
+    const rows = [row('전출', '10101', '김하나', { outDate: '2026-02-20', year: 2025, row: 80 }), row('재입학', '10101', '김하나', { row: 5 })];
+    expect(enrollTodo(base({ rows }))).toHaveLength(0);
+    // 날짜가 비어도 올해 줄이 이긴다
+    expect(latestRows([row('휴학', '10101', '김하나', { year: 2025, row: 80 }), row('재입학', '10101', '김하나', { row: 5 })])['e:10101|김하나'].kind).toBe('재입학');
+    // 날짜 없는 지난 학년도 줄의 표시 열쇠는 올해 같은 줄과 다르다
+    expect(markKey(row('휴학', '10101', '김하나', { year: 2025 }))).not.toBe(markKey(row('휴학', '10101', '김하나')));
+    expect(markKey(row('전출', '10101', '김하나', { outDate: '2026-02-20', year: 2025 }))).toBe(markKey(row('전출', '10101', '김하나', { outDate: '2026-02-20' })));
+  });
+  it('지난 학년도 전출 학생이 올해 새 학번으로 재입학했으면 막기 대신 확인 필요', () => {
+    const rows = [row('전출', '10101', '김하나', { outDate: '2026-02-20', year: 2025, row: 80 }), row('재입학', '20107', '김하나', { row: 5 })];
+    const r = enrollTodo(base({ rows })).filter((x) => x.id === '10101');
+    expect(r[0].action).toBe('check');
+    expect(r[0].problem).toMatch(/재입학/);
+  });
+  it('올해 전출 학생의 학번을 지난 학년도 전입생이 썼어도 올해 확인 필요는 그대로', () => {
+    const rows = [row('전입', '20199', '옛학생', { inDate: '2025-09-01', year: 2025 }), row('전출', '20199', '새학생', { outDate: '2026-05-01' })];
+    const us = users.concat([u('z', '26_20199@school.kr', '20199 엉뚱이')]);
+    const r = enrollTodo(base({ rows, users: us })).filter((x) => x.name === '새학생');
+    expect(r[0]).toMatchObject({ action: 'check' });
   });
   it('전입: 같은 주소를 다른 학생 계정이 쓰면 만들지 않고 확인 필요', () => {
     const r = enrollTodo(base({ rows: [row('전입', '20105', '새학생')] }));

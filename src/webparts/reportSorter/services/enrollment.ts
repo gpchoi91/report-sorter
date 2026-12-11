@@ -478,14 +478,53 @@ export class EnrollmentStore {
   private queue: Promise<unknown> = Promise.resolve();
   /** 쓰기 중 생긴 경고(시트 보호를 다시 걸지 못함, 열이 없어 못 쓴 칸 등). takeWarnings로 가져간다 */
   private warnings: string[] = [];
+  /**
+   * 쓰기 한 번(빈 줄 확인 → 쓰기 → 다시 읽어 확인) 동안 쓰는 엑셀 세션.
+   * 세션 없이 보내면 요청마다 다른 서버 사본을 볼 수 있어, 방금 쓴 줄이 빈 줄로 읽혀
+   * '겹쳤다'고 잘못 보고 다음 줄에 또 쓰는 일이 생긴다(1.90.1: 한 번 눌렀는데 같은 학생 3줄).
+   */
+  private session: string | undefined;
+  /** 쓴 줄이 아직 빈 줄로 읽힐 때 다시 읽기 전 기다리는 시간(ms, 시험에서 줄임) */
+  public readbackWait = 800;
 
   constructor(private graph: Graph, private shareUrl: string) {}
+
+  /** 엑셀(workbook) 요청: 세션이 열려 있으면 그 세션으로 */
+  private wb<T>(method: string, path: string, body?: unknown): Promise<T> {
+    return this.session
+      ? this.graph.call<T>(method, path, body, { 'workbook-session-id': this.session })
+      : this.graph.call<T>(method, path, body);
+  }
+
+  /**
+   * 바뀐 내용이 저장되는 엑셀 세션을 열고 fn을 실행한 뒤 닫는다(serial 안에서만 부른다).
+   * 세션을 못 열면(권한·일시 오류) 예전처럼 세션 없이 한다.
+   */
+  private async withSession<T>(fn: () => Promise<T>): Promise<T> {
+    const b = this.book;
+    if (this.session || !b) return fn();
+    const id = await this.graph
+      .call<{ id?: string }>('POST', `${this.base(b)}/createSession`, { persistChanges: true })
+      .then((r) => (r && r.id) || undefined)
+      .catch(() => undefined);
+    this.session = id;
+    try {
+      return await fn();
+    } finally {
+      this.session = undefined;
+      if (id) await this.graph.call('POST', `${this.base(b)}/closeSession`, {}, { 'workbook-session-id': id }).catch(() => undefined);
+    }
+  }
 
   /** 쌓인 경고를 꺼내고 비운다 */
   public takeWarnings(): string[] {
     const w = Array.from(new Set(this.warnings));
     this.warnings = [];
     return w;
+  }
+
+  private serialSession<T>(fn: () => Promise<T>): Promise<T> {
+    return this.serial(() => this.withSession(fn));
   }
 
   private serial<T>(fn: () => Promise<T>): Promise<T> {
@@ -597,8 +636,10 @@ export class EnrollmentStore {
     const b = this.book!;
     if (b.pickCell) {
       const cell = b.pickCell;
-      await this.withUnprotected(STATUS_SHEET, () =>
-        this.graph.call('PATCH', `${this.ws(b, STATUS_SHEET)}/range(address='${cell}')`, { values: [[name]] })
+      await this.serial(() =>
+        this.withSession(() =>
+          this.withUnprotected(STATUS_SHEET, () => this.wb('PATCH', `${this.ws(b, STATUS_SHEET)}/range(address='${cell}')`, { values: [[name]] }))
+        )
       );
     }
     return this.load(name);
@@ -622,7 +663,7 @@ export class EnrollmentStore {
    */
   private async readRowFull(row: number): Promise<{ e: IEnrollEntry | undefined; any: boolean; formula: boolean[] }> {
     const b = this.book!;
-    const r = await this.graph.call<{ values: Cell[][]; formulas?: Cell[][] }>(
+    const r = await this.wb<{ values: Cell[][]; formulas?: Cell[][] }>(
       'GET',
       `${this.ws(b, b.sheet)}/range(address='${this.address(row)}')?$select=values,formulas`
     );
@@ -655,11 +696,11 @@ export class EnrollmentStore {
   private async withUnprotected<T>(sheet: string, fn: () => Promise<T>): Promise<T> {
     const b = this.book!;
     const getProt = (): Promise<{ protected: boolean; options?: Record<string, unknown> } | undefined> =>
-      this.graph.call<{ protected: boolean; options?: Record<string, unknown> }>('GET', `${this.ws(b, sheet)}/protection`).catch(() => undefined);
+      this.wb<{ protected: boolean; options?: Record<string, unknown> }>('GET', `${this.ws(b, sheet)}/protection`).catch(() => undefined);
     const prot = await getProt();
     if (!prot || !prot.protected) return fn();
     try {
-      await this.graph.call('POST', `${this.ws(b, sheet)}/protection/unprotect`, {});
+      await this.wb('POST', `${this.ws(b, sheet)}/protection/unprotect`, {});
     } catch (e) {
       // 그사이 다른 분이 먼저 풀었으면 그대로 진행(끝나면 다시 건다)
       const again = await getProt();
@@ -677,10 +718,10 @@ export class EnrollmentStore {
     } finally {
       const url = `${this.ws(b, sheet)}/protection/protect`;
       const options = { ...(prot.options || {}) };
-      const ok = await this.graph.call('POST', url, { options }).then(
+      const ok = await this.wb('POST', url, { options }).then(
         () => true,
         () =>
-          this.graph.call('POST', url, {}).then(
+          this.wb('POST', url, {}).then(
             () => true,
             // 다른 분이 이미 다시 걸었으면 괜찮다
             () => getProt().then((now) => !!now && now.protected)
@@ -714,7 +755,7 @@ export class EnrollmentStore {
     await this.withUnprotected(b.sheet, async () => {
       for (const p of parts) {
         const addr = this.address(row, b.firstCol + p.c0, b.firstCol + p.c0 + p.vals.length - 1);
-        await this.graph.call('PATCH', `${this.ws(b, b.sheet)}/range(address='${addr}')`, { values: [p.vals] });
+        await this.wb('PATCH', `${this.ws(b, b.sheet)}/range(address='${addr}')`, { values: [p.vals] });
       }
     });
     if (e) {
@@ -737,7 +778,7 @@ export class EnrollmentStore {
    * 내 것이 아니면(덮어쓰였으면) 그 줄은 그분 것으로 두고 다음 빈 줄에 다시 쓴다.
    */
   public add(e: IEnrollEntry): Promise<number> {
-    return this.serial(() => this.addNow(e));
+    return this.serial(() => this.withSession(() => this.addNow(e)));
   }
 
   private async addNow(e: IEnrollEntry): Promise<number> {
@@ -763,8 +804,24 @@ export class EnrollmentStore {
         if (isStatus(err, 403) && denied++ < 1) continue;
         throw err;
       }
-      const cur = await this.readRow(row);
-      if (cur && cur.id === e.id.trim() && cur.name === e.name.trim() && cur.kind === e.kind.trim()) break;
+      // 줄을 가리는 칸(구분·학번·성명) 가운데 엑셀에 있는 칸만 견준다
+      const keyF = (['kind', 'id', 'name'] as const).filter((f) => this.cols[f] !== undefined);
+      const mine = (c: IEnrollEntry | undefined): boolean => !!c && keyF.every((f) => c[f] === e[f].trim());
+      // 남의 줄: 값이 있는 칸이 내 값과 다르다(빈 칸은 아직 덜 반영된 것으로 본다)
+      const other = (c: IEnrollEntry | undefined): boolean => !!c && keyF.some((f) => c[f] !== '' && c[f] !== e[f].trim());
+      let cur = await this.readRow(row);
+      // 방금 쓴 줄이 아직 비었거나 덜 보이면 엑셀 반영이 늦은 것: 잠깐 기다렸다 다시 본다.
+      // 끝내 확인 못 해도 다른 줄에 또 쓰지 않는다(같은 학생이 여러 줄 생기는 것 막기). 남의 내용이 보일 때만 다음 줄로
+      for (let i = 0; !mine(cur) && !other(cur) && i < 3; i++) {
+        await new Promise((resolve) => setTimeout(resolve, this.readbackWait * (i + 1)));
+        cur = await this.readRow(row);
+      }
+      if (mine(cur)) break;
+      if (!other(cur)) {
+        // 대개 실제로는 써져 있다: 성공으로 돌려 알림·기록은 이어 가고, 확인해 달라는 경고만 남긴다
+        this.warnings.push(`엑셀 ${row}행에 썼지만 저장됐는지 바로 확인하지 못했습니다. 잠시 뒤 '학적변동 엑셀 열기'로 ${row}행을 확인하고, 없을 때만 다시 기록해 주세요.`);
+        break;
+      }
       used.add(row);
       if (++clashes >= 5) throw new Error('다른 분과 동시에 입력이 겹쳐 저장하지 못했습니다. 새로 읽은 뒤 다시 해 주세요.');
     }
@@ -781,7 +838,7 @@ export class EnrollmentStore {
 
   /** 기존 줄 고치기(e가 없으면 지우기). 그 줄이 그사이 바뀌었으면 오류 */
   public update(old: IEnrollRow, e: IEnrollEntry | undefined): Promise<void> {
-    return this.serial(async () => {
+    return this.serialSession(async () => {
       const b = this.book!;
       if (e) this.checkLength(e);
       await this.ensureSame(old);
@@ -792,17 +849,56 @@ export class EnrollmentStore {
 
   /** 나이스 처리 표시만 바꾼다(그 칸 하나만 쓴다) */
   public setNeis(old: IEnrollRow, neis: string): Promise<void> {
-    return this.serial(async () => {
+    return this.serialSession(async () => {
       const b = this.book!;
       const c = this.cols.neis;
       if (c === undefined) throw new Error("엑셀에 '나이스 처리여부' 열이 없어 표시할 수 없습니다. 관리자에게 엑셀 머리글을 확인해 달라고 해 주세요.");
       await this.ensureSame(old);
       await this.withUnprotected(b.sheet, () =>
-        this.graph.call('PATCH', `${this.ws(b, b.sheet)}/range(address='${this.address(old.row, c, c)}')`, { values: [[neis]] })
+        this.wb('PATCH', `${this.ws(b, b.sheet)}/range(address='${this.address(old.row, c, c)}')`, { values: [[neis]] })
       );
       b.rows = b.rows.map((r) => (r.row === old.row ? { ...r, neis } : r));
     });
   }
+}
+
+/**
+ * 학적변동 계정 할 일에 쓸 줄: 올해 시트 + 지난 학년도 시트(year 표시, 1.90.1).
+ * 올해 시트가 없으면 noSheet. 지난 학년도 시트가 없으면 그냥 넘어가고, 못 읽으면 prevErr.
+ */
+export interface IEnrollTodoRow {
+  kind: string;
+  id: string;
+  name: string;
+  outDate: string;
+  inDate: string;
+  row?: number;
+  /** 지난 학년도 시트에서 넘어온 줄이면 그 학년도 */
+  year?: number;
+}
+
+export async function loadEnrollTodoRows(graph: Graph, link: string, year: number): Promise<{ rows: IEnrollTodoRow[]; noSheet: boolean; prevErr?: string }> {
+  const pick = (b: IEnrollBook): IEnrollTodoRow[] => b.rows.map((r) => ({ kind: r.kind, id: r.id, name: r.name, outDate: r.outDate, inDate: r.inDate, row: r.row }));
+  let prevErr: string | undefined;
+  const [cur, prev] = await Promise.all([
+    new EnrollmentStore(graph, link).load(undefined, { year }).then(
+      (b) => ({ rows: pick(b), noSheet: false }),
+      (e) => {
+        if (isNoYearSheet(e)) return { rows: [] as IEnrollTodoRow[], noSheet: true };
+        throw e;
+      }
+    ),
+    new EnrollmentStore(graph, link)
+      .load(undefined, { year: year - 1 })
+      .then(pick)
+      .catch((e) => {
+        if (!isNoYearSheet(e)) prevErr = `지난 ${year - 1}학년도 학적변동 기록을 읽지 못했습니다. 그때 남은 '로그인 막기·계정 삭제' 할 일이 빠져 보일 수 있습니다. ${friendlyError(e)}`;
+        return [] as IEnrollTodoRow[];
+      })
+  ]);
+  // 지난 학년도 줄도 모두 넘긴다(재입학 등 '가장 나중 줄'을 바르게 고르려고). 할 일은 막기·삭제(와 기다림)만 남는다(enrollTodo)
+  const carried: IEnrollTodoRow[] = prev.map((r) => ({ ...r, year: year - 1 }));
+  return { rows: carried.concat(cur.rows), noSheet: cur.noSheet, prevErr };
 }
 
 // ---------------------------------------------------------------- Teams 채널 알림

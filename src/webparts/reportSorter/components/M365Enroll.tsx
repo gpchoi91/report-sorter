@@ -5,7 +5,7 @@ import { Graph, friendlyError } from '../services/graph';
 import { IAppData } from '../services/config';
 import { audit } from '../services/audit';
 import { currentSchoolYear } from '../services/classify';
-import { EnrollmentStore, IN_KINDS, isNoYearSheet, parseId } from '../services/enrollment';
+import { IN_KINDS, loadEnrollTodoRows, parseId } from '../services/enrollment';
 import { IPrimaryPassword, loadPrimaryPasswordInfo, savePrimaryPassword } from '../services/primaryPassword';
 import { IEnrollMark, IEnrollMarks, loadEnrollMarks, setEnrollMark } from '../services/enrollMarks';
 import { clearEnrollTodoCache } from './EnrollTodoBox';
@@ -34,6 +34,7 @@ import {
   IEaRow,
   IRosterCheck,
   classGroup,
+  classGroupsToCheck,
   directSkus,
   enrollInIds,
   enrollKeys,
@@ -88,6 +89,8 @@ interface IListRow {
   markKey?: string;
   mark?: IEnrollMark;
   user?: ICUser;
+  /** 지난 학년도에서 넘어온 줄이면 그 학년도 */
+  year?: number;
 }
 
 /**
@@ -100,21 +103,28 @@ export function EnrollTab(p: IProps): React.ReactElement {
   const [rows, setRows] = React.useState<IEaRow[] | undefined>();
   const [rowsErr, setRowsErr] = React.useState<string | undefined>();
   const [readN, setReadN] = React.useState(0);
+  const [prevErr, setPrevErr] = React.useState<string | undefined>();
   React.useEffect(() => {
     let live = true;
     setRowsErr(undefined);
+    setPrevErr(undefined);
     if (!p.enrollLink) {
       setRows([]);
       setRowsErr('학적변동 엑셀이 연결되어 있지 않습니다. ⚙️ 관리 › 파일·연결에서 학적변동 엑셀을 연결하면 전입·전출 학생이 여기에 저절로 뜹니다. 아래 「학생 명단과 맞춰 보기」는 그대로 쓸 수 있습니다.');
       return;
     }
-    new EnrollmentStore(graph, p.enrollLink)
-      .load(undefined, { year })
-      .then((b) => live && setRows(b.rows.map((r) => ({ kind: r.kind, id: r.id, name: r.name, outDate: r.outDate, inDate: r.inDate, row: r.row }))))
+    // 올해 시트 + 지난 학년도의 전출·자퇴·휴학(막기·삭제가 남은 것만 할 일로, 1.90.1)
+    loadEnrollTodoRows(graph, p.enrollLink, year)
+      .then((r) => {
+        if (!live) return;
+        setRows(r.rows);
+        setPrevErr(r.prevErr);
+        if (r.noSheet) setRowsErr(`학적변동 엑셀에 ${year}학년도 시트가 아직 없습니다. 학적변동 기능에서 올해 기록을 시작하면 여기에 뜹니다.${r.rows.length ? ` 지난 ${year - 1}학년도에 남은 로그인 막기·계정 삭제가 있으면 아래에 보입니다.` : ''}`);
+      })
       .catch((e) => {
         if (!live) return;
         setRows([]);
-        setRowsErr(isNoYearSheet(e) ? `학적변동 엑셀에 ${year}학년도 시트가 아직 없습니다. 학적변동 기능에서 올해 기록을 시작하면 여기에 뜹니다.` : `학적변동 엑셀을 읽지 못했습니다. ${friendlyError(e)}`);
+        setRowsErr(`학적변동 엑셀을 읽지 못했습니다. ${friendlyError(e)}`);
       });
     return () => {
       live = false;
@@ -147,9 +157,48 @@ export function EnrollTab(p: IProps): React.ReactElement {
   const domain = React.useMemo(() => studentDomain(data.users, myDomain), [data.users, myDomain]);
   const nameFormat = React.useMemo(() => studentNameFormat(data.users), [data.users]);
   const aliases = React.useMemo(() => aliasesOf(marks), [marks]);
-  const input = { users: data.users, groups: data.groups, runs: p.runs, prefix, domain, nameFormat, now: Date.now(), test: data.test, aliases };
+  // 전입생 반 그룹의 실제 회원(메일 그룹도 읽기는 됨): 계정은 있는데 반 그룹에 없으면 '반 그룹 넣기'로 남긴다(1.90.1)
+  const [members, setMembers] = React.useState<{ [groupId: string]: string[] | undefined }>({});
+  const [memberN, setMemberN] = React.useState(0);
+  const [memberBusy, setMemberBusy] = React.useState(false);
+  const [memberErr, setMemberErr] = React.useState<string[]>([]);
+  const usersRef = React.useRef<ICUser[] | undefined>();
+  React.useEffect(() => {
+    let live = true;
+    const ids = rows ? classGroupsToCheck(rows, data.groups) : [];
+    // 계정 목록이 바뀌었으면(만들기·바꾸기 뒤) 읽는 동안 회원 확인을 건너뛴다(옛 회원 목록 때문에 방금 넣은 학생이 '반 그룹 넣기'로 깜빡이지 않게).
+    // '다시 확인'일 때는 앞 값을 둔 채 읽는다(안내가 닫혔다 열리지 않게)
+    if (usersRef.current !== data.users) {
+      usersRef.current = data.users;
+      setMembers({});
+    }
+    setMemberErr([]);
+    if (!ids.length) {
+      setMembers({});
+      return;
+    }
+    setMemberBusy(true);
+    Promise.all(ids.map((id) => loadGroupUserIds(data.call, id).then((m) => [id, m] as const, () => [id, undefined] as const)))
+      .then((list) => {
+        if (!live) return;
+        setMembers((old) => {
+          const m: { [groupId: string]: string[] | undefined } = {};
+          // 읽기에 실패한 그룹은 앞 값을 둔다
+          list.forEach(([id, v]) => (m[id] = v || old[id]));
+          return m;
+        });
+        setMemberErr(list.filter(([, v]) => !v).map(([id]) => (data.groupMap[id] ? data.groupMap[id].displayName : id)));
+      })
+      .catch(() => undefined)
+      .then(() => live && setMemberBusy(false))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [rows, data.groups, data.users, memberN]);
+  const input = { users: data.users, groups: data.groups, runs: p.runs, prefix, domain, nameFormat, now: Date.now(), test: data.test, aliases, members };
   // 표시와 상관없이 모든 할 일(목록에 '직접 처리함'으로 보이게), 할 일 셈은 표시한 것을 뺀다
-  const rawItems = React.useMemo(() => (rows ? enrollTodo({ ...input, rows }) : []), [rows, data.users, data.groups, p.runs, prefix, domain, nameFormat, data.test, aliases]);
+  const rawItems = React.useMemo(() => (rows ? enrollTodo({ ...input, rows }) : []), [rows, data.users, data.groups, p.runs, prefix, domain, nameFormat, data.test, aliases, members]);
   const markOf = (x: IEaItem): IEnrollMark | undefined => (marks && x.mark && x.action !== 'wait' ? marks[doneKey(x)] : undefined);
   const items = React.useMemo(() => rawItems.filter((x) => !markOf(x)), [rawItems, marks]);
   // 주소 앞자리가 올해 학년도와 다르면(학생 계정 전환 전후) 만들기 전에 확인
@@ -169,6 +218,8 @@ export function EnrollTab(p: IProps): React.ReactElement {
     setRosterErr(undefined);
     setRosterAll(false);
     try {
+      // 명단 맞춰 보기는 올해 기록만(지난 학년도 학번은 3월에 바뀌어 올해 계정과 섞이면 안 됨)
+      const thisYear = (rows || []).filter((r) => !r.year);
       if (!app.students.length) throw new Error('학생 명단을 읽지 못했습니다(⚙️ 관리 › 파일·연결의 학생 명단을 확인해 주세요).');
       const keys: { [k: string]: ICGroup } = {};
       app.students.forEach((s) => {
@@ -178,7 +229,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
       const members: { [id: string]: string[] } = {};
       for (const id of Object.keys(keys)) members[id] = await loadGroupUserIds(data.call, id).catch(() => undefined as unknown as string[]);
       Object.keys(members).forEach((k) => !members[k] && delete members[k]);
-      setRoster(rosterCheck(app.students, { ...input, rows: [] }, members, items.map((x) => rosterKey(x.id, x.name)).concat(enrollKeys(rows || [])), enrollInIds(rows || [])));
+      setRoster(rosterCheck(app.students, { ...input, rows: [] }, members, items.map((x) => rosterKey(x.id, x.name)).concat(enrollKeys(thisYear)), enrollInIds(thisYear)));
     } catch (e) {
       setRosterErr(e instanceof Error ? e.message : friendlyError(e));
     } finally {
@@ -196,32 +247,44 @@ export function EnrollTab(p: IProps): React.ReactElement {
     const itemBy: { [k: string]: IEaItem } = {};
     rawItems.forEach((x) => (itemBy[x.key] = x));
     const last = latestRows(rows || []);
-    const out: IListRow[] = (rows || [])
-      .filter((r) => r.kind && String(r.name || '').trim())
-      .slice()
-      .sort((a, b) => (a.row || 0) - (b.row || 0))
-      .map((r, i) => {
-        const k = rowItemKey(r);
-        const latest = k.indexOf('bad:') === 0 || (!!last[k] && last[k].row === r.row);
-        const id = String(r.id || '').trim();
-        const name = String(r.name || '').trim();
-        const user = data.users.find((u) => isStudentUpn(u.userPrincipalName) && idOfUpn(u.userPrincipalName) === id && sameName(u, name));
-        const isIn = IN_KINDS.indexOf(String(r.kind).trim()) >= 0;
-        const item = latest ? itemBy[k] : undefined;
-        return {
-          no: i + 1,
-          key: `row:${r.row !== undefined ? r.row : i}`,
-          row: r,
-          item,
-          kind: String(r.kind).trim(),
-          id,
-          name,
-          date: (isIn ? r.inDate || r.outDate : r.outDate || r.inDate) || '',
-          latest,
-          markKey: item && item.mark && item.action !== 'wait' ? doneKey(item) : undefined,
-          mark: item ? markOf(item) : undefined,
-          user
-        };
+    const mk = (r: IEaRow, no: number): IListRow => {
+      const k = rowItemKey(r);
+      const latest = k.indexOf('bad:') === 0 || (!!last[k] && last[k].row === r.row && last[k].year === r.year);
+      const id = String(r.id || '').trim();
+      const name = String(r.name || '').trim();
+      const user = data.users.find((u) => isStudentUpn(u.userPrincipalName) && idOfUpn(u.userPrincipalName) === id && sameName(u, name));
+      const isIn = IN_KINDS.indexOf(String(r.kind).trim()) >= 0;
+      const item = latest ? itemBy[k] : undefined;
+      return {
+        no,
+        key: `row:${r.year ? `${r.year}-` : ''}${r.row !== undefined ? r.row : no}`,
+        row: r,
+        item,
+        kind: String(r.kind).trim(),
+        id,
+        name,
+        date: (isIn ? r.inDate || r.outDate : r.outDate || r.inDate) || '',
+        latest,
+        markKey: item && item.mark && item.action !== 'wait' ? doneKey(item) : undefined,
+        mark: item ? markOf(item) : undefined,
+        user,
+        year: r.year
+      };
+    };
+    const byRow = (a: IEaRow, b: IEaRow): number => (a.row || 0) - (b.row || 0);
+    const valid = (rows || []).filter((r) => r.kind && String(r.name || '').trim());
+    const out: IListRow[] = valid
+      .filter((r) => !r.year)
+      .sort(byRow)
+      .map((r, i) => mk(r, i + 1));
+    // 지난 학년도 줄: 막기·삭제가 남은 것만, 올해 목록 뒤에(처리하면 저절로 빠진다)
+    valid
+      .filter((r) => !!r.year)
+      .sort(byRow)
+      .forEach((r) => {
+        const x = mk(r, out.length + 1);
+        // '이미 처리함'으로 표시한 줄도 넣는다(처리한 것도 보기에서 표시를 지울 수 있게)
+        if (x.item) out.push(x);
       });
     rosterAdd.forEach((x) => out.push({ no: out.length + 1, key: x.key, item: x, kind: '명단', id: x.id, name: x.name, date: '', latest: true, user: x.user }));
     return out;
@@ -241,6 +304,11 @@ export function EnrollTab(p: IProps): React.ReactElement {
   // 엑셀을 다시 읽으면 줄 번호가 밀릴 수 있어 고른 것을 비운다
   React.useEffect(() => setSel(undefined), [readN]);
   const cur = list.find((x) => x.key === sel);
+  // 처리 끝난 줄(직접 처리함·처리됨·계정 없음·건너뜀)은 기본으로 숨긴다(1.90.1). 고른 줄은 끝나도 그대로 보인다
+  const [showDone, setShowDone] = React.useState(false);
+  const isOpen = (x: IListRow): boolean => x.latest && !x.mark && !!x.item;
+  const doneN = list.filter((x) => !isOpen(x)).length;
+  const shown = showDone ? list : list.filter((x) => isOpen(x) || x.key === sel);
   const it = cur && !cur.mark ? cur.item : undefined;
 
   // ② 계정 만들기 칸(고른 학생 한 명)
@@ -354,7 +422,8 @@ export function EnrollTab(p: IProps): React.ReactElement {
             setNote(`계정은 ${upn}(으)로 만들었지만 '이미 처리함' 표시를 저장하지 못했습니다. 같은 학생을 다시 만들지 않도록 목록에서 '이미 처리함'을 직접 체크해 주세요. ${friendlyError(e)}`)
           );
       }
-      if (g && isMailOnlyGroup(g) && ok) setScripts([{ title: `'${g.displayName}'에 넣기(Exchange PowerShell)`, script: exchangeMemberScript(g, [upn], true) }]);
+      // 메일 그룹은 앱이 못 넣는다: 목록이 다시 읽히면 이 학생이 '반 그룹 넣기'로 남고 관리 센터 안내가 뜬다
+      if (g && isMailOnlyGroup(g) && ok) setMemberN((n) => n + 1);
       audit('m365', `학적변동 계정 만들기${data.test ? '(테스트)' : ''}`, ok ? 1 : 0, `${x.id} ${x.name}`);
     } catch (e) {
       setNote(e instanceof Error ? e.message : friendlyError(e));
@@ -435,6 +504,12 @@ export function EnrollTab(p: IProps): React.ReactElement {
       return { targets: [u], on: { signIn: true, license: need }, t: { licAdd: need ? [skuNow] : [] }, signIn: 'allow', note: `로그인 풀기${need ? '와 학생 라이선스 주기' : ''}를 채웠습니다.` };
     }
     if (x.action === 'delete') return { targets: [u], on: { del: true }, note: `막은 지 ${DELETE_WAIT_DAYS}일이 지나 지울 수 있는 계정입니다.` };
+    if (x.action === 'group') {
+      const g = x.groupId ? data.groupMap[x.groupId] : undefined;
+      // 메일 그룹은 아래 관리 센터 안내로(앱에서 회원을 바꿀 수 없음)
+      if (!g || isMailOnlyGroup(g)) return undefined;
+      return { targets: [u], on: { group: true }, t: { groupAdd: [g.id] }, note: `'${g.displayName}' 반 그룹에 넣기를 채웠습니다.` };
+    }
     return undefined;
   };
   const anyBusy = !!busy || rosterBusy || childBusy || !!markBusy;
@@ -449,6 +524,12 @@ export function EnrollTab(p: IProps): React.ReactElement {
     const x = it ? presetFor(it) : undefined;
     setChg(x && sel ? { key: sel, preset: { ...x, n: Date.now() } } : undefined);
   }, [sel, !!(cur && cur.mark), it && it.action === 'unblock' ? skuNow : '']);
+  // 고른 채로 할 일이 새로 생겼을 때(회원 확인이 늦게 끝나 '반 그룹 넣기'가 됨 등)만 채운다. 있는 칸(실행 결과)은 지우지 않는다
+  React.useEffect(() => {
+    if (chg || !it || !sel) return;
+    const x = presetFor(it);
+    if (x) setChg({ key: sel, preset: { ...x, n: Date.now() } });
+  }, [it ? it.action : '']);
 
   const prefillExtra = (users: ICUser[]): void =>
     p.onPrefill({ targets: users, on: { signIn: true }, signIn: 'block', revoke: true, note: `명단에 없는 학생 계정 ${users.length}개의 로그인 막기를 채웠습니다. 전출·졸업 학생이 맞는지 확인한 뒤 실행해 주세요.` });
@@ -465,6 +546,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
     if (!a) return { cls: styles.eaOk, text: `✔ 처리됨${x.user ? ` · ${x.user.userPrincipalName.split('@')[0]}` : ''}` };
     if (a.action === 'create') return { cls: styles.eaNew, text: '🆕 계정 만들기' };
     if (a.action === 'unblock') return { cls: styles.eaNew, text: '🔓 로그인 풀기' };
+    if (a.action === 'group') return { cls: styles.eaNew, text: '👥 반 그룹 넣기' };
     if (a.action === 'block') return { cls: styles.eaBlk, text: '🔒 로그인 막기·라이선스 회수' };
     if (a.action === 'hold') return { cls: styles.eaHold, text: '🔒 로그인만 막기(휴학)' };
     if (a.action === 'delete') return { cls: styles.eaDel, text: `🗑 삭제 가능(막은 지 ${DELETE_WAIT_DAYS}일 지남)` };
@@ -472,7 +554,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
     return { cls: styles.eaBlk, text: '❗ 앱이 정하지 못함: 확인' };
   };
   const canMark = (x: IListRow): boolean => !!x.row && x.latest && !!x.markKey && !marksErr;
-  const sum = (['check', 'create', 'block', 'hold', 'unblock', 'delete'] as EaAction[]).filter((a) => byAction(a).length).map((a) => `${EA_ACTION_TEXT[a]} ${byAction(a).length}`);
+  const sum = (['check', 'create', 'unblock', 'group', 'block', 'hold', 'delete'] as EaAction[]).filter((a) => byAction(a).length).map((a) => `${EA_ACTION_TEXT[a]} ${byAction(a).length}`);
   const waitN = byAction('wait').length;
   // 다른 주소로 직접 만든 계정(표시에 적힌 주소)은 '명단에 없는 계정'으로 막자고 하지 않는다
   const aliasUpns = Object.keys(aliases).map((k) => aliases[k].toLowerCase());
@@ -533,6 +615,16 @@ export function EnrollTab(p: IProps): React.ReactElement {
           {marksErr}
         </MessageBar>
       )}
+      {prevErr && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }} actions={<DefaultButton text="다시 읽기" disabled={anyBusy} onClick={() => setReadN((n) => n + 1)} />}>
+          {prevErr}
+        </MessageBar>
+      )}
+      {memberErr.length > 0 && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }} actions={<DefaultButton text="다시 확인" disabled={anyBusy || memberBusy} onClick={() => setMemberN((n) => n + 1)} />}>
+          반 그룹({memberErr.join(', ')})의 회원을 읽지 못했습니다. 그래서 전입생이 반 그룹에 들어갔는지 알 수 없고, &apos;👥 반 그룹 넣기&apos; 할 일이 빠져 보일 수 있습니다.
+        </MessageBar>
+      )}
       {rowsErr && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }} actions={p.enrollLink ? <DefaultButton text="다시 읽기" disabled={anyBusy} onClick={() => setReadN((n) => n + 1)} /> : undefined}>
           {rowsErr}
@@ -544,12 +636,25 @@ export function EnrollTab(p: IProps): React.ReactElement {
         <DefaultButton text="다시 읽기" disabled={anyBusy || !p.enrollLink} onClick={() => setReadN((n) => n + 1)} styles={{ root: { height: 26, minWidth: 0, padding: '0 8px', marginLeft: 6, fontSize: 12 } }} />
       </h4>
       <div className={styles.muted} style={{ marginTop: -2, marginBottom: 6 }}>
-        학적변동 엑셀에 적힌 순서입니다. 한 명을 고르면 아래 칸이 채워집니다.
+        학적변동 엑셀에 적힌 순서입니다(번호도 엑셀 순서). 한 명을 고르면 아래 칸이 채워집니다.
       </div>
+      {doneN > 0 && <Checkbox styles={{ root: { margin: '2px 0 8px' } }} label={`처리한 것도 보기 (${doneN})`} checked={showDone} onChange={(_, c) => setShowDone(!!c)} />}
       {!list.length ? (
         <MessageBar messageBarType={MessageBarType.success} isMultiline>
           {rowsErr ? '보일 학적변동 기록이 없습니다.' : '올해 학적변동 기록이 아직 없습니다. 학적변동 기능에 기록되면 여기에 뜹니다.'}
         </MessageBar>
+      ) : !shown.length ? (
+        memberBusy ? (
+          <Spinner size={SpinnerSize.small} label="반 그룹 회원을 확인하는 중…" labelPosition="right" style={{ justifyContent: 'flex-start' }} />
+        ) : prevErr || memberErr.length ? (
+          <MessageBar messageBarType={MessageBarType.info} isMultiline>
+            지금 보이는 할 일은 없습니다. 위 안내처럼 확인하지 못한 부분이 있으니 &apos;다시 읽기&apos;로 확인해 주세요. 끝낸 학생은 &apos;처리한 것도 보기&apos;를 켜면 볼 수 있습니다.
+          </MessageBar>
+        ) : (
+          <MessageBar messageBarType={MessageBarType.success} isMultiline>
+            ✔ 남은 할 일이 없습니다. 끝낸 학생은 위 &apos;처리한 것도 보기&apos;를 켜면 볼 수 있습니다.
+          </MessageBar>
+        )
       ) : (
         <div className={styles.tableWrap}>
           <table className={`${styles.table} ${styles.eaList}`}>
@@ -565,18 +670,21 @@ export function EnrollTab(p: IProps): React.ReactElement {
               </tr>
             </thead>
             <tbody>
-              {list.map((x) => {
+              {shown.map((x) => {
                 const st = status(x);
                 const pid = parseId(x.id);
                 return (
-                  <tr key={x.key} className={x.key === sel ? styles.eaSel : undefined} onClick={() => !anyBusy && setSel(x.key)}>
+                  <tr key={x.key} className={[x.key === sel ? styles.eaSel : '', isOpen(x) ? '' : styles.eaDone].filter((c) => !!c).join(' ') || undefined} onClick={() => !anyBusy && setSel(x.key)}>
                     <td className={styles.eaPickCell}>
                       <label className={styles.eaPickLab}>
                         <input type="radio" name="eaPick" aria-label={`${x.no}번 ${x.name} 고르기`} checked={x.key === sel} disabled={anyBusy} onChange={() => setSel(x.key)} className={styles.eaRadio} />
                         <span className={styles.eaNo}>{x.no}</span>
                       </label>
                     </td>
-                    <td data-label="구분">{x.kind}</td>
+                    <td data-label="구분">
+                      {x.kind}
+                      {x.year && <div className={styles.muted}>지난 {x.year}학년도</div>}
+                    </td>
                     <td data-label="학번" className={styles.eaNoWrap}>
                       {pid ? `${pid.grade}학년 ${pid.cls}반 ${pid.num}번` : x.id || '—'}
                       {pid && <span className={styles.muted}> ({x.id})</span>}
@@ -736,6 +844,14 @@ export function EnrollTab(p: IProps): React.ReactElement {
 
             {chg && chg.key === sel && cur.latest && !cur.mark && <ChangeTab key={chg.key} data={data} deps={p.deps} onBusy={setChildBusy} onDone={p.onDone} preset={chg.preset} embedded />}
             {it && !canCreate && !chg && it.action === 'wait' && <p style={{ margin: 0, wordBreak: 'keep-all' }}>{it.deleteFrom ? `${it.deleteFrom}부터 삭제할 수 있습니다${it.since ? `(${it.since.slice(0, 10)}에 막음)` : ''}.` : `${it.date}이(가) 되면 할 일이 뜹니다.`}</p>}
+            {it && !canCreate && !chg && it.action === 'group' && it.groupId && data.groupMap[it.groupId] && isMailOnlyGroup(data.groupMap[it.groupId]) && (
+              <MailGroupGuide
+                group={it.groupId ? data.groupMap[it.groupId] : undefined}
+                upn={it.user ? it.user.userPrincipalName : ''}
+                busy={memberBusy}
+                onRecheck={() => setMemberN((n) => n + 1)}
+              />
+            )}
             {it && !canCreate && !chg && it.action === 'check' && <p className={styles.muted} style={{ margin: 0, wordBreak: 'keep-all' }}>앱이 정하지 못했습니다. 계정 바꾸기 탭에서 직접 처리하거나, 처리했으면 &apos;이미 처리함&apos;을 체크해 주세요.</p>}
 
             {canMark(cur) && !cur.mark && (
@@ -877,6 +993,53 @@ function ExtraList(p: { list: IRosterCheck['extra']; disabled: boolean; onPrefil
         </table>
       </div>
       <DefaultButton style={{ marginTop: 6 }} text={`선택한 ${chosen.length}개 로그인 막기 준비 →`} disabled={!chosen.length || p.disabled} onClick={() => p.onPrefill(chosen)} />
+    </div>
+  );
+}
+
+/**
+ * 메일 그룹(배포 목록) 반 그룹에 넣는 안내(1.90.1).
+ * Microsoft가 웹 앱(Graph)에서 메일 그룹 회원을 바꾸지 못하게 막아 두어(전역 관리자도 같음) 관리 센터에서 넣고, 앱은 회원을 읽어 확인한다.
+ */
+function MailGroupGuide(p: { group?: ICGroup; upn: string; busy: boolean; onRecheck: () => void }): React.ReactElement {
+  const [copied, setCopied] = React.useState<boolean | undefined>();
+  const g = p.group;
+  const gName = g ? `${g.displayName}${g.mail ? `(${g.mail})` : ''}` : '반 그룹';
+  return (
+    <div style={{ wordBreak: 'keep-all' }}>
+      <p style={{ marginTop: 0 }}>
+        계정({p.upn})은 있지만 <b>{gName}</b>에는 아직 들어 있지 않습니다. 이 그룹은 앱에서 넣을 수 없어(Microsoft가 막아 둔 메일 그룹), Microsoft 365 관리 센터에서 직접 넣어 주셔야 합니다.
+      </p>
+      <ol style={{ margin: '0 0 8px', paddingLeft: 20 }}>
+        <li>&apos;계정 주소 복사&apos;를 누릅니다.</li>
+        <li>&apos;관리 센터 열기&apos;를 눌러 활성 사용자 목록에서 복사한 주소를 붙여 넣어 학생을 찾고, 이름을 누릅니다.</li>
+        <li>
+          &apos;계정&apos; 탭의 &apos;그룹 관리&apos; › &apos;멤버십 할당&apos;에서 <b>{g ? g.displayName : '반 그룹'}</b>을 체크하고 &apos;추가&apos;를 누릅니다.
+        </li>
+        <li>
+          여기로 돌아와 &apos;넣었는지 다시 확인&apos;을 누릅니다. 들어간 것이 확인되면 이 줄은 목록에서 빠지고, &apos;처리한 것도 보기&apos;를 켜면 &apos;✔ 처리됨&apos;으로 보입니다. 반영에 보통 몇 분, 길면 30분쯤 걸립니다. 넣은 것이
+          확실하면 &apos;이미 처리함&apos;을 체크해도 됩니다.
+        </li>
+      </ol>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+        <DefaultButton
+          text={copied ? '복사함 ✓' : '계정 주소 복사'}
+          disabled={!p.upn}
+          onClick={() => {
+            if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(p.upn).then(() => setCopied(true), () => setCopied(false));
+            else setCopied(false);
+          }}
+        />
+        <DefaultButton text="관리 센터 열기 ↗" href="https://admin.microsoft.com/#/users" target="_blank" />
+        <PrimaryButton text={p.busy ? '확인하는 중…' : '넣었는지 다시 확인'} disabled={p.busy} onClick={p.onRecheck} />
+      </div>
+      {copied === false && <div className={styles.mcErr}>복사하지 못했습니다. 주소를 직접 골라 복사해 주세요: {p.upn}</div>}
+      {g && (
+        <details style={{ marginTop: 8 }}>
+          <summary>여러 명을 한꺼번에 넣을 때(PowerShell)</summary>
+          <ScriptBox title={`'${g.displayName}'에 넣기(Exchange PowerShell)`} script={exchangeMemberScript(g, [p.upn], true)} />
+        </details>
+      )}
     </div>
   );
 }
