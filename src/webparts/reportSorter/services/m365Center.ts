@@ -1,7 +1,7 @@
 import { friendlyError, silentScopes } from './graph';
 import { consentError } from './accountSync';
 import { checkPassword } from './classPassword';
-import { ISaGroup, ISaSku, groupProblem, isStudentUpn, isTeamGroup, skuName, sortSkus } from './studentAccounts';
+import { ISaGroup, ISaSku, groupProblem, groupViaExchange, isStudentUpn, isTeamGroup, skuName, sortSkus } from './studentAccounts';
 
 /**
  * ⚙️ 관리 › 🧰 M365 간편 관리센터(1.86.0)
@@ -206,7 +206,11 @@ export function contactBody(v: Partial<ContactValues>, phonesBefore?: string[]):
 export function groupBlockReason(g: ICGroup | undefined): string | undefined {
   if (!g) return '그룹을 찾지 못했습니다(그사이 지워졌을 수 있음).';
   if (g.isAssignableToRole) return `'${g.displayName}'은 관리자 역할을 줄 수 있는 그룹이라 앱에서 회원을 바꾸지 않습니다. Microsoft Entra 관리 센터에서 바꿔 주세요.`;
-  return groupProblem(g);
+  const p = groupProblem(g);
+  if (p) return p;
+  // 배포 목록·메일 사용 보안 그룹은 Graph로 회원을 바꿀 수 없다(학생 계정 화면은 명령 파일로 따로 처리)
+  if (groupViaExchange(g)) return `'${g.displayName}'은 메일 그룹이라 Microsoft 365가 앱에서 회원을 바꾸지 못하게 합니다. Exchange 관리 센터 › 받는 사람 › 그룹에서 바꿔 주세요.`;
+  return undefined;
 }
 
 /** 메일 그룹(배포 목록·메일 사용 보안 그룹)인지: Exchange에서만 회원을 바꿀 수 있다 */
