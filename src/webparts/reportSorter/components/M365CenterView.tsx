@@ -53,7 +53,7 @@ import { CenterLog, NewGroupTab, NewUserTab } from './M365Create';
 type Tab = 'change' | 'newUser' | 'newGroup' | 'log';
 
 /**
- * 🧰 M365 간편 관리센터(1.86.0): 관리자·담당자만.
+ * 🧰 M365 간편 관리센터(1.87.0): 관리자·담당자만.
  * 계정을 골라 그룹·라이선스·연락처·관리자·비밀번호·로그인·삭제를 바꾸고, 계정·그룹을 만든다.
  */
 export function M365CenterView(props: { data: IAppData; graph: Graph; manager: boolean }): React.ReactElement {

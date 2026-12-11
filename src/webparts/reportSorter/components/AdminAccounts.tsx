@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Checkbox, DefaultButton, Dialog, DialogFooter, DialogType, Link, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IAppData } from '../services/config';
-import { Graph, friendlyError } from '../services/graph';
+import { Graph, friendlyError, silentScopes } from '../services/graph';
 import { shortName } from '../services/classify';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { HELP_SHEET } from '../services/newYearTemplate';
@@ -39,10 +39,14 @@ import {
   loadAcctUsers,
   othersRunning,
   parseAcctSheets,
+  needsAccess,
   rollbackAcctRun,
   runsOf,
-  samePlan
+  samePlan,
+  staffAccounts
 } from '../services/accountSync';
+import { IAccessChange, IAccessData, SKU_READ_SCOPES, accessEmpty, loadAccess } from '../services/m365Ops';
+import { AcctIntro, DropZone, More, StepTitle, TemplateBar } from './AccountShared';
 
 interface IProps {
   data: IAppData;
@@ -51,12 +55,70 @@ interface IProps {
 
 const MAX_FILE = 10 * 1024 * 1024;
 
-/** 바뀌는 칸별 사람 수(부서 2명 · 내선 3명) */
+/** 바뀌는 칸별 사람 수(부서 2명 · 내선 3명 · 그룹 4명) */
 function fieldSummary(list: IAcctChange[]): string {
-  return ACCT_FIELDS.map((f) => [f, list.filter((c) => f in c.after).length] as [AcctField, number])
+  const parts = ACCT_FIELDS.map((f) => [FIELD_LABEL[f], list.filter((c) => f in c.after).length] as [string, number]);
+  parts.push(['그룹', list.filter((c) => !!c.access && (c.access.groupsAdd.length + c.access.groupsRemove.length > 0)).length]);
+  parts.push(['라이선스', list.filter((c) => !!c.access && (c.access.licAdd.length + c.access.licRemove.length > 0)).length]);
+  return parts
     .filter((x) => x[1] > 0)
-    .map((x) => `${FIELD_LABEL[x[0]]} ${x[1]}명`)
+    .map((x) => `${x[0]} ${x[1]}명`)
     .join(' · ');
+}
+
+const licRemovers = (list: IAcctChange[]): number => list.filter((c) => !!c.access && c.access.licRemove.length > 0).length;
+
+/** 빠지는 그룹·라이선스별 사람 수(많은 순) */
+function removals(list: IAcctChange[]): { label: string; n: number }[] {
+  const n: { [k: string]: number } = {};
+  list.forEach((c) => {
+    if (!c.access) return;
+    c.access.groupsRemove.forEach((g) => (n[`그룹 '${g.name}'에서 빠짐`] = (n[`그룹 '${g.name}'에서 빠짐`] || 0) + 1));
+    c.access.licRemove.forEach((l) => (n[`라이선스 '${l.name}' 빠짐`] = (n[`라이선스 '${l.name}' 빠짐`] || 0) + 1));
+  });
+  return Object.keys(n)
+    .map((label) => ({ label, n: n[label] }))
+    .sort((a, b) => b.n - a.n);
+}
+
+const MARK: { [k: string]: string } = { ok: '', simulated: ' 🧪', fail: ' ❌' };
+const UMARK: { [k: string]: string } = { ok: ' ↩️', simulated: ' ↩️🧪', fail: ' ❌되돌리기', none: '' };
+
+/** 그룹·라이선스 넣기·빼기 줄(+ 넣기, − 빼기) */
+function AccessLines(p: { access?: IAccessChange }): React.ReactElement | null {
+  const a = p.access;
+  if (!a || accessEmpty(a)) return null;
+  const item = (x: { name: string; r?: string; u?: string }): string => `${x.name}${x.r ? MARK[x.r] || '' : ''}${x.u ? UMARK[x.u] || '' : ''}`;
+  const row = (label: string, add: { name: string; r?: string; u?: string }[], remove: { name: string; r?: string; u?: string }[]): React.ReactElement | null =>
+    add.length || remove.length ? (
+      <div style={{ wordBreak: 'keep-all', overflowWrap: 'anywhere' }}>
+        <span className={styles.muted}>{label}</span>
+        {add.length > 0 && (
+          <span>
+            {' '}
+            <b style={{ color: 'var(--rs-ok, #107c10)' }}>
+              <span aria-hidden="true">+ </span>넣기
+            </b>{' '}
+            {add.map(item).join(' · ')}
+          </span>
+        )}
+        {remove.length > 0 && (
+          <span>
+            {' '}
+            <b style={{ color: 'var(--rs-warn)' }}>
+              <span aria-hidden="true">− </span>빼기
+            </b>{' '}
+            {remove.map(item).join(' · ')}
+          </span>
+        )}
+      </div>
+    ) : null;
+  return (
+    <>
+      {row('그룹', a.groupsAdd, a.groupsRemove)}
+      {row('라이선스', a.licAdd, a.licRemove)}
+    </>
+  );
 }
 
 const shown = (v: string | undefined): string => (v ? v : '(비어 있음)');
@@ -139,13 +201,14 @@ export function AdminAccounts(props: IProps): React.ReactElement {
   const [applied, setApplied] = React.useState<IAcctApplyResult | undefined>();
   const [undone, setUndone] = React.useState<IAcctRollbackResult | undefined>();
   const [open, setOpen] = React.useState<string | undefined>();
-  const [dragOver, setDragOver] = React.useState(false);
   const [blankClears, setBlankClears] = React.useState(false);
   const [showMissing, setShowMissing] = React.useState(false);
   const [reading, setReading] = React.useState(false);
   const [tplBusy, setTplBusy] = React.useState<'blank' | 'filled' | undefined>();
   const [tplMsg, setTplMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
-  const inputRef = React.useRef<HTMLInputElement>(null);
+  const [access, setAccess] = React.useState<IAccessData | undefined>();
+  const [accessBusy, setAccessBusy] = React.useState(false);
+  const [licOk, setLicOk] = React.useState(false);
   const resultRef = React.useRef<HTMLDivElement>(null);
   const lock = React.useRef(false);
   const working = !!busy && !reading;
@@ -185,10 +248,45 @@ export function AdminAccounts(props: IProps): React.ReactElement {
     loadRuns().catch(() => undefined);
   }, [loadUsers, loadRuns]);
 
+  /** 엑셀에 적힌 선생님 계정 id(그룹을 읽을 사람) */
+  const rowIds = React.useCallback((parsed: IAcctParsed, list: IAcctUser[]): string[] => {
+    const by: { [m: string]: string } = {};
+    list.forEach((u) => {
+      [u.mail, u.userPrincipalName].forEach((m) => {
+        if (m) by[m.toLowerCase()] = u.id;
+      });
+    });
+    return parsed.rows.filter((r) => !!r.groups).map((r) => by[r.mail]).filter((x) => !!x);
+  }, []);
+
+  const accessReq = React.useRef(0);
+  /** 그룹·라이선스 읽기. ask면 라이선스 권한 동의 창을 띄울 수 있다(단추를 눌렀을 때만). 늦게 온 옛 응답은 버린다 */
+  const readAccess = React.useCallback(
+    async (ids: string[], ask?: boolean): Promise<IAccessData> => {
+      const n = ++accessReq.current;
+      setAccessBusy(true);
+      try {
+        const a = await loadAccess(call, ids, ask && graph.canAskScopes ? SKU_READ_SCOPES : silentScopes(SKU_READ_SCOPES));
+        if (n === accessReq.current) setAccess(a);
+        return a;
+      } finally {
+        if (n === accessReq.current) setAccessBusy(false);
+      }
+    },
+    [call, graph]
+  );
+
+  // 그룹·라이선스 칸이 있는 엑셀이면 그룹·라이선스를 읽는다
+  React.useEffect(() => {
+    if (file && users && needsAccess(file.parsed)) readAccess(rowIds(file.parsed, users)).catch(() => undefined);
+  }, [file, users, readAccess, rowIds]);
+
   // 계정 목록이 늦게 오면(또는 다시 읽으면) 미리 보기를 다시 만든다
   React.useEffect(() => {
-    if (file && users) setPlan(buildAcctPlan(file.parsed, users, { blankClears }));
-  }, [file, users, blankClears]);
+    if (!file || !users) return;
+    if (needsAccess(file.parsed) && !access) return;
+    setPlan(buildAcctPlan(file.parsed, users, { blankClears, access, meId: me.id, skipIds: off }));
+  }, [file, users, blankClears, access, me.id, off]);
 
   const deps = (): IAcctDeps => ({
     call,
@@ -229,6 +327,11 @@ export function AdminAccounts(props: IProps): React.ReactElement {
       setOff({});
       setBlankClears(false);
       setShowMissing(false);
+      setLicOk(false);
+      accessReq.current++;
+      setAccessBusy(false);
+      setAccess(undefined);
+      setPlan(undefined);
       setFile({ name: f.name, parsed: parseAcctSheets(sheets) });
     } catch (e) {
       setFile(undefined);
@@ -248,6 +351,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
   const closeAsk = (): void => {
     setAsk(undefined);
     setTyped('');
+    setLicOk(false);
   };
 
   const runApply = async (): Promise<void> => {
@@ -258,10 +362,13 @@ export function AdminAccounts(props: IProps): React.ReactElement {
     setApplied(undefined);
     setUndone(undefined);
     try {
+      const withAccess = picked.some((c) => !accessEmpty(c.access));
       setBusy('Microsoft 365 사용자 정보 변경 권한을 확인하는 중… (처음이면 동의 창이 뜹니다)');
-      await ensureWriteScope(call);
+      await ensureWriteScope(call, withAccess);
       setBusy('지금 값을 다시 읽어 미리 보기와 맞는지 확인하는 중…');
-      const fresh = buildAcctPlan(file.parsed, await loadUsers(), { blankClears });
+      const freshUsers = await loadUsers();
+      const freshAccess = needsAccess(file.parsed) ? await readAccess(rowIds(file.parsed, freshUsers)) : undefined;
+      const fresh = buildAcctPlan(file.parsed, freshUsers, { blankClears, access: freshAccess, meId: me.id, skipIds: off });
       const freshPicked = fresh.changes.filter((c) => !off[c.userId]);
       setPlan(fresh);
       if (!samePlan(picked, freshPicked)) {
@@ -272,7 +379,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
       const r = await applyAcctPlan(deps(), freshPicked);
       setApplied(r);
       clearTeacherCache();
-      audit('admin', `계정 정보 바꾸기${test ? '(테스트)' : ''}`, r.ok + r.simulated + r.unverified, r.failed ? `실패 ${r.failed}` : undefined);
+      audit('admin', `계정 정보 바꾸기${test ? '(테스트)' : ''}`, r.ok + r.simulated + r.unverified + r.partial, r.failed || r.partial ? `실패 ${r.failed}, 일부 ${r.partial}` : undefined);
       await Promise.all([loadRuns().catch(() => undefined), loadUsers().catch(() => undefined)]);
       setOpen(r.run.at);
     } catch (e) {
@@ -296,7 +403,10 @@ export function AdminAccounts(props: IProps): React.ReactElement {
     setUndone(undefined);
     try {
       setBusy('권한을 확인하는 중…');
-      await ensureWriteScope(call);
+      await ensureWriteScope(
+        call,
+        run.items.some((i) => !accessEmpty(i.access))
+      );
       setBusy('바꾸기 전 값으로 되돌리는 중… 끝날 때까지 이 화면을 닫지 마세요.');
       const r = await rollbackAcctRun(deps(), run.at);
       setUndone(r);
@@ -316,17 +426,34 @@ export function AdminAccounts(props: IProps): React.ReactElement {
     }
   };
 
+  /** 그룹·라이선스 권한 받기(단추를 눌렀을 때만 동의 창) → 다시 읽기 */
+  const grantAccess = (): void => {
+    setNote(undefined);
+    ensureWriteScope(call, true)
+      .then(() => readAccess(file && users ? rowIds(file.parsed, users) : users ? staffAccounts(users).map((u) => u.id) : [], true))
+      .then((a) => {
+        if (!a.skuError && !a.groupError) setTplMsg({ ok: true, text: '그룹·라이선스를 읽을 수 있게 되었습니다. 지금 값을 채운 양식을 다시 받으면 그룹·라이선스 칸도 들어갑니다.' });
+      })
+      .catch((e) => setNote({ ok: false, text: e instanceof Error ? e.message : friendlyError(e) }));
+  };
+
   const downloadTemplate = async (filled: boolean): Promise<void> => {
     setTplMsg(undefined);
     setTplBusy(filled ? 'filled' : 'blank');
     try {
       const list = filled ? users || (await loadUsers()) : undefined;
-      const buf = await buildAcctTemplate(list);
+      // 지금 값 양식은 그룹·라이선스도 채운다(권한이 없으면 그 칸만 빼고, 아래 '권한 받기' 단추로 안내)
+      // 올린 파일의 미리 보기용 읽기(access)는 건드리지 않는다
+      const acc = list ? await loadAccess(call, staffAccounts(list).map((u) => u.id), silentScopes(SKU_READ_SCOPES)) : undefined;
+      const buf = await buildAcctTemplate(list, acc);
       saveBlob(new Blob([buf], { type: XLSX_TYPE }), acctTemplateName(filled));
+      const lost = acc ? [acc.groupError ? '그룹' : '', acc.skuError ? '라이선스' : ''].filter((x) => !!x) : [];
       setTplMsg({
-        ok: true,
+        ok: !lost.length,
         text: filled
-          ? `'${acctTemplateName(true)}'을(를) 내려받았습니다. 바꿀 칸만 고쳐 올리면 됩니다(그대로 둔 칸은 바뀌지 않음).`
+          ? `'${acctTemplateName(true)}'을(를) 내려받았습니다. 바꿀 칸만 고쳐 올리면 됩니다(그대로 둔 칸은 바뀌지 않음).${
+              lost.length ? ` ${lost.join('·')}을(를) 읽지 못해 그 칸은 빠졌습니다. ${acc ? acc.skuError || acc.groupError : ''}` : ''
+            }`
           : `'${acctTemplateName(false)}'을(를) 내려받았습니다. 적는 방법은 파일 안 '작성 방법' 시트에 있습니다.`
       });
     } catch (e) {
@@ -342,12 +469,27 @@ export function AdminAccounts(props: IProps): React.ReactElement {
 
   return (
     <div>
-      <p className={styles.muted} style={{ marginTop: 0, wordBreak: 'keep-all' }}>
-        엑셀로 선생님들의 Microsoft 365 계정 정보(부서·직책·내선·사무실)를 한꺼번에 바꿉니다. Teams·Outlook 프로필에 보이는 값입니다. 순서: ① 양식 받기 → ② 고쳐서 올리기 → ③ 미리 보기 확인 → ④ 바꾸기. 바꾸기 전 값은 기록에 남아 되돌릴 수 있습니다.
-      </p>
-      {!graph.canAskScopes && (
-        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 } }}>
-          이 기능은 Teams 앱(웹 버전)에서만 쓸 수 있습니다. SharePoint 페이지에서는 미리 보기까지만 됩니다.
+      <AcctIntro
+        what="엑셀로 선생님들의 Microsoft 365 계정 정보(부서·직책·내선·사무실)와 그룹·라이선스를 한꺼번에 바꿉니다. 부서 등은 Teams·Outlook 프로필에 보이는 값입니다."
+        steps={['양식 받기', '고쳐서 올리기', '미리 보기 확인', '바꾸기']}
+      >
+        <div>바꾸기 전 값은 기록에 남아 되돌릴 수 있습니다.</div>
+      </AcctIntro>
+      <More
+        title="그룹·라이선스 칸 적는 법"
+        items={[
+          '그룹은 Teams 팀·메일 모임 같은 묶음, 라이선스는 Office 프로그램 사용권입니다.',
+          <>
+            칸에는 그 선생님이 가질 <b>전체 목록</b>을 쉼표(,)로 나눠 적습니다. 새로 적은 것은 넣고, 지금 있는데 지운 것은 뺍니다. 모두 빼려면 하이픈( - ) 하나만 적습니다.
+          </>,
+          "양식을 받은 뒤 새로 들어간 그룹·라이선스는 빼지 않습니다(양식의 '처음 그룹'·'처음 라이선스' 칸으로 압니다).",
+          "앱이 바꾸지 못하는 것(자동으로 채워지는 그룹, 학교 서버 그룹, 메일 그룹, 관리자 역할 그룹, Teams 수업 팀, 그룹으로 받은 라이선스)은 엑셀에 써도 바뀌지 않고 양식의 '참고' 칸에만 보입니다.",
+          '라이선스를 빼면 메일·OneDrive 자료가 30일 뒤 지워질 수 있습니다. 30일 안에 되돌리면 그대로입니다.'
+        ]}
+      />
+            {!graph.canAskScopes && (
+        <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
+          SharePoint 페이지에서는 미리 보기까지만 됩니다. 바꾸기는 Teams 앱(웹 버전)에서 합니다.
         </MessageBar>
       )}
       {test && (
@@ -356,29 +498,31 @@ export function AdminAccounts(props: IProps): React.ReactElement {
         </MessageBar>
       )}
       {runningOther && (
-        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 } }}>
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
           {runningOther.by} 선생님이 {when(runningOther.at)}에 시작한 계정 정보 바꾸기가 아직 진행 중일 수 있습니다. 30분이 지나면 다시 할 수 있습니다.
         </MessageBar>
       )}
 
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 8 }}>
-        <span className={styles.muted} style={{ whiteSpace: 'nowrap' }}>
-          📥 양식 받기:
-        </span>
-        <DefaultButton text="빈 양식" disabled={!!tplBusy} onClick={() => downloadTemplate(false).catch(() => undefined)} styles={{ root: { minWidth: 0, padding: '0 10px', height: 28 }, label: { whiteSpace: 'nowrap', fontWeight: 400 } }} />
-        <DefaultButton
-          text="지금 값을 채운 양식"
-          disabled={!!tplBusy || (!users && !usersErr)}
-          onClick={() => downloadTemplate(true).catch(() => undefined)}
-          styles={{ root: { minWidth: 0, padding: '0 10px', height: 28 }, label: { whiteSpace: 'nowrap', fontWeight: 400 } }}
-        />
-        {tplBusy && <Spinner size={SpinnerSize.xSmall} label="만드는 중…" labelPosition="right" />}
-      </div>
-      <div className={styles.muted} style={{ marginBottom: 8, wordBreak: 'keep-all' }}>
-        &apos;지금 값을 채운 양식&apos;에는 교직원 계정의 지금 값이 들어 있어 바꿀 칸만 고치면 됩니다. 빈 칸은 지금 값 그대로 둡니다. 값을 지우려면 그 칸에 하이픈(<b> - </b>) 하나만 적어 주세요.
-      </div>
+      <StepTitle n={1}>양식 받기</StepTitle>
+      <TemplateBar
+        busy={tplBusy}
+        filledDisabled={!users && !usersErr}
+        onBlank={() => downloadTemplate(false).catch(() => undefined)}
+        onFilled={() => downloadTemplate(true).catch(() => undefined)}
+        note={
+          <>
+            &apos;지금 값을 채운 양식&apos;에는 선생님 계정의 지금 값(그룹·라이선스 포함)이 들어 있어 바꿀 칸만 고치면 됩니다. 빈 칸은 지금 값 그대로 둡니다. 값을 지우려면 그 칸에 하이픈(<b> - </b>) 하나만 적어 주세요.
+          </>
+        }
+      />
       {tplMsg && (
-        <MessageBar messageBarType={tplMsg.ok ? MessageBarType.success : MessageBarType.error} isMultiline onDismiss={() => setTplMsg(undefined)} styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
+        <MessageBar
+          messageBarType={tplMsg.ok ? MessageBarType.success : MessageBarType.warning}
+          isMultiline
+          onDismiss={() => setTplMsg(undefined)}
+          styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}
+          actions={!tplMsg.ok && graph.canAskScopes ? <DefaultButton text="그룹·라이선스 권한 받기" disabled={!!busy || accessBusy} onClick={grantAccess} /> : undefined}
+        >
           {tplMsg.text}
         </MessageBar>
       )}
@@ -387,84 +531,91 @@ export function AdminAccounts(props: IProps): React.ReactElement {
         <MessageBar
           messageBarType={MessageBarType.error}
           isMultiline
-          styles={{ root: { marginBottom: 8 } }}
+          styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}
           actions={<DefaultButton text="다시 읽기" onClick={() => loadUsers().catch(() => undefined)} />}
         >
           {usersErr}
         </MessageBar>
       )}
 
-      <div
-        className={`${styles.drop} ${dragOver ? styles.active : ''}`}
-        role="button"
-        tabIndex={0}
-        aria-label="선생님 계정 정보 엑셀 고르기"
-        onClick={() => !busy && inputRef.current?.click()}
-        onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && !busy && inputRef.current?.click()}
-        onDragOver={(e) => {
-          e.preventDefault();
-          setDragOver(true);
-        }}
-        onDragLeave={() => setDragOver(false)}
-        onDrop={(e) => {
-          e.preventDefault();
-          setDragOver(false);
-          const f = e.dataTransfer.files && e.dataTransfer.files[0];
-          if (f && !busy) readFile(f).catch(() => undefined);
-        }}
-      >
-        <div className={styles.dropIcon}>{dragOver ? '📥' : '👩‍🏫'}</div>
-        <div>
-          <b>선생님 계정 정보 엑셀을 여기로 끌어 놓으세요</b>
-        </div>
-        <div className={styles.muted}>또는 눌러서 고르기 · 메일 · 부서 · 직책 · 내선 · 사무실</div>
-      </div>
-      <input
-        ref={inputRef}
-        type="file"
-        accept=".xlsx,.xlsm"
-        style={{ display: 'none' }}
-        onChange={(e) => {
-          const f = e.target.files && e.target.files[0];
-          e.target.value = '';
-          if (f) readFile(f).catch(() => undefined);
+      <StepTitle n={2}>고쳐서 올리기</StepTitle>
+      <DropZone
+        icon="👩‍🏫"
+        title="선생님 계정 정보 엑셀을 여기로 끌어 놓으세요"
+        hint="또는 눌러서 고르기 · 메일 · 부서 · 직책 · 내선 · 사무실 · 그룹 · 라이선스"
+        label="선생님 계정 정보 엑셀 고르기"
+        disabled={!!busy}
+        onFile={(f) => {
+          readFile(f).catch(() => undefined);
         }}
       />
       {readErr && (
-        <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 8 } }}>
+        <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 8 }, text: { wordBreak: 'keep-all' } }}>
           {readErr}
         </MessageBar>
       )}
 
       {file && (
-        <div style={{ marginTop: 12 }}>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-            <b style={{ wordBreak: 'keep-all', overflowWrap: 'anywhere' }}>미리 보기 · {file.name}</b>
-            <DefaultButton
-              text="올린 파일 빼기"
-              disabled={!!busy}
-              onClick={() => {
-                setFile(undefined);
-                setPlan(undefined);
-                setOff({});
-                setBlankClears(false);
-                setNote(undefined);
-              }}
-              styles={{ root: { minWidth: 0, height: 28, padding: '0 10px' } }}
-            />
-          </div>
+        <div>
+          <StepTitle
+            n={3}
+            right={
+              <>
+                <span className={styles.muted} style={{ overflowWrap: 'anywhere' }}>
+                  {file.name}
+                </span>
+                <DefaultButton
+                  text="올린 파일 빼기"
+                  disabled={!!busy}
+                  onClick={() => {
+                    setFile(undefined);
+                    setPlan(undefined);
+                    setOff({});
+                    setBlankClears(false);
+                    setNote(undefined);
+                  }}
+                  styles={{ root: { minWidth: 0, height: 28, padding: '0 10px' } }}
+                />
+              </>
+            }
+          >
+            미리 보기 확인
+          </StepTitle>
           {file.parsed.sheet && (
             <div className={styles.muted} style={{ wordBreak: 'keep-all' }}>
-              &apos;{file.parsed.sheet}&apos; 시트 · 바꿀 칸: {file.parsed.fields.map((f) => FIELD_LABEL[f]).join('·') || '없음'}
+              &apos;{file.parsed.sheet}&apos; 시트 · 바꿀 칸: {file.parsed.fields.map((f) => FIELD_LABEL[f]).concat((file.parsed.access || []).map((k) => (k === 'groups' ? '그룹' : '라이선스'))).join('·') || '없음'}
             </div>
           )}
-          {!plan && !usersErr && <Spinner size={SpinnerSize.small} label="Microsoft 365 계정 목록을 읽는 중…" labelPosition="right" styles={{ root: { justifyContent: 'flex-start', marginTop: 6 } }} />}
+          {!plan && !usersErr && (
+            <Spinner
+              size={SpinnerSize.small}
+              label={accessBusy ? '그룹·라이선스를 읽는 중…' : 'Microsoft 365 계정 목록을 읽는 중…'}
+              labelPosition="right"
+              styles={{ root: { justifyContent: 'flex-start', marginTop: 6 } }}
+            />
+          )}
+          {access && (access.skuError || access.groupError) && file && needsAccess(file.parsed) && (
+            <MessageBar
+              messageBarType={MessageBarType.warning}
+              isMultiline
+              styles={{ root: { marginTop: 8 }, text: { wordBreak: 'keep-all' } }}
+              actions={
+                graph.canAskScopes ? (
+                  <DefaultButton text="그룹·라이선스 권한 받기" disabled={!!busy || accessBusy} onClick={grantAccess} />
+                ) : undefined
+              }
+            >
+              {access.groupError ? `그룹을 읽지 못했습니다. ${access.groupError} ` : ''}
+              {access.skuError ? `라이선스를 읽지 못했습니다. ${access.skuError}` : ''}
+              {' '}처음 한 번은 권한 동의가 필요합니다(전역 관리자).
+            </MessageBar>
+          )}
           {plan && (
             <>
               <div style={{ marginTop: 6, wordBreak: 'keep-all' }}>
                 바뀌는 선생님 <b>{plan.changes.length}명</b>
                 {plan.changes.length > 0 && <>({fieldSummary(plan.changes)})</>} · 이미 같아 그대로 {plan.same}명
-                {errors > 0 && <> · 고칠 줄 {errors}줄</>}
+                {errors > 0 && <> · 엑셀에서 고칠 줄 {errors}줄</>}
               </div>
               <Issues list={plan.issues} />
               {(plan.keptBlank > 0 || blankClears) && (
@@ -473,7 +624,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
                     <Checkbox label="빈 칸은 지우기" checked={blankClears} disabled={!!busy} onChange={(_, v) => setBlankClears(!!v)} />
                     <div className={styles.muted} style={{ fontSize: 12, marginLeft: 28, wordBreak: 'keep-all' }}>
                       {blankClears
-                        ? `엑셀의 빈 칸 ${clearCount}개가 Microsoft 365에서도 지워집니다(표에서 '(비어 있음)'으로 바뀌는 줄). 하이픈( - )은 칸마다, 이 선택은 엑셀의 모든 빈 칸에 적용됩니다.`
+                        ? `엑셀의 빈 칸 ${clearCount}개가 Microsoft 365에서도 지워집니다(표에서 '(비어 있음)'으로 바뀌는 줄). 하이픈( - )은 적은 칸만 지우고, 이 선택을 켜면 엑셀의 빈 칸 전부를 지웁니다. 그룹·라이선스 칸은 이 선택과 상관없이 빈 칸이면 그대로입니다.`
                         : `지금은 빈 칸이라 예전 값이 남는 칸이 ${plan.keptBlank}개입니다. 새 학년도에 부장에서 내려온 선생님 직책처럼 비워야 할 값이 있으면 켜 주세요('지금 값을 채운 양식'으로 전체를 맞출 때).`}
                     </div>
                   </div>
@@ -481,7 +632,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
               )}
               {plan.missing.length > 0 && (
                 <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginTop: 8 }, text: { wordBreak: 'keep-all' } }}>
-                  엑셀에 없는 교직원 계정 {plan.missing.length}개는 그대로 둡니다(전출·휴직 선생님 정보도 남음).{' '}
+                  엑셀에 없는 선생님 계정 {plan.missing.length}개는 바꾸지 않고 그대로 둡니다. 전출·휴직 선생님도 여기 들어갑니다.{' '}
                   <Link onClick={() => setShowMissing(!showMissing)} aria-expanded={showMissing}>
                     {showMissing ? '접기' : '목록 보기'}
                   </Link>
@@ -540,6 +691,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
                           </td>
                           <td>
                             <ChangeLines before={c.before} after={c.after} />
+                            <AccessLines access={c.access} />
                           </td>
                         </tr>
                       ))}
@@ -548,22 +700,28 @@ export function AdminAccounts(props: IProps): React.ReactElement {
                 </div>
               )}
               {plan.changes.length === 0 && !hasAcctErrors(plan) && (
-                <MessageBar messageBarType={MessageBarType.success} styles={{ root: { marginTop: 8 } }}>
+                <MessageBar messageBarType={MessageBarType.success} styles={{ root: { marginTop: 8 }, text: { wordBreak: 'keep-all' } }}>
                   엑셀의 값이 모두 지금 Microsoft 365 값과 같습니다. 바꿀 것이 없습니다.
                 </MessageBar>
               )}
+              {plan.changes.length > 0 && <StepTitle n={4}>바꾸기</StepTitle>}
               {plan.changes.length > 0 && (
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginTop: 10 }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
                   <PrimaryButton
                     text={`선생님 ${picked.length}명 계정 정보 바꾸기`}
                     disabled={!!busy || !picked.length || !!runningOther || !graph.canAskScopes}
                     onClick={() => {
                       setTyped('');
+                      setLicOk(false);
                       setAsk({ kind: 'apply' });
                     }}
                   />
                   <span className={styles.muted} style={{ wordBreak: 'keep-all' }}>
-                    {!picked.length ? '바꿀 선생님을 한 명 이상 골라 주세요.' : '처음 한 번은 Microsoft 권한 동의 창이 뜹니다. 처음 쓸 때는 1~2명만 골라 바꾸고 되돌리기까지 해 본 뒤 전체를 바꾸면 안전합니다.'}
+                    {!graph.canAskScopes
+                      ? 'Teams 앱에서 열어야 바꿀 수 있습니다.'
+                      : !picked.length
+                        ? '바꿀 선생님을 한 명 이상 골라 주세요.'
+                        : '처음에는 1~2명만 골라 바꾸고 되돌리기까지 해 본 뒤 전체를 바꾸면 안전합니다. 처음 한 번은 Microsoft 권한 동의 창이 뜹니다.'}
                   </span>
                 </div>
               )}
@@ -574,7 +732,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
 
       <div ref={resultRef}>
         {busy && (
-          <div style={{ marginTop: 10 }}>
+          <div style={{ marginTop: 10 }} role="status" aria-live="polite">
             <Spinner size={SpinnerSize.small} label={progress && progress.total ? `${busy} (${progress.done}/${progress.total})` : busy} labelPosition="right" styles={{ root: { justifyContent: 'flex-start' }, label: { wordBreak: 'keep-all' } }} />
           </div>
         )}
@@ -585,12 +743,13 @@ export function AdminAccounts(props: IProps): React.ReactElement {
         )}
         {applied && (
           <MessageBar
-            messageBarType={applied.failed || applied.unverified ? MessageBarType.warning : MessageBarType.success}
+            messageBarType={applied.failed || applied.unverified || applied.partial ? MessageBarType.warning : MessageBarType.success}
             isMultiline
             styles={{ root: { marginTop: 10 }, text: { wordBreak: 'keep-all' } }}
           >
             {applied.ok > 0 && <div>✅ {applied.ok}명의 계정 정보를 바꿨습니다.</div>}
             {applied.simulated > 0 && <div>🧪 테스트 주소라 {applied.simulated}명은 바꾼 것처럼 기록만 남겼습니다(실제로는 그대로).</div>}
+            {applied.partial > 0 && <div>⚠ {applied.partial}명은 일부만 바뀌었습니다(그룹·라이선스 중 ❌ 표시). 아래 기록의 &apos;자세히&apos;에서 까닭을 볼 수 있습니다.</div>}
             {applied.unverified > 0 && <div>⏳ {applied.unverified}명은 바꿨지만 바로 확인되지 않았습니다. 몇 분 뒤 Microsoft 365 관리 센터에서 확인해 주세요.</div>}
             {applied.failed > 0 && <div>❌ {applied.failed}명은 바꾸지 못했습니다. 아래 기록의 &apos;자세히&apos;에서 까닭을 볼 수 있습니다.</div>}
             {applied.stoppedForRights && <div>권한 오류가 이어져 나머지는 하지 않았습니다. 로그인한 계정에 사용자 관리자(또는 전역 관리자) 역할이 있는지 확인해 주세요.</div>}
@@ -608,9 +767,9 @@ export function AdminAccounts(props: IProps): React.ReactElement {
         )}
       </div>
 
-      <h3 style={{ marginTop: 18, marginBottom: 6 }}>바꾼 기록</h3>
+      <StepTitle>바꾼 기록</StepTitle>
       {runsErr && (
-        <MessageBar messageBarType={MessageBarType.error} isMultiline actions={<DefaultButton text="다시 읽기" onClick={() => loadRuns().catch(() => undefined)} />}>
+        <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ text: { wordBreak: 'keep-all' } }} actions={<DefaultButton text="다시 읽기" onClick={() => loadRuns().catch(() => undefined)} />}>
           {runsErr}
         </MessageBar>
       )}
@@ -649,6 +808,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
                         ) : (
                           <span>
                             {r.items.length}명 중 {n('ok') + n('unverified')}명 바뀜
+                            {n('partial') > 0 && `, ${n('partial')}명 일부만`}
                             {n('simulated') > 0 && `, ${n('simulated')}명 테스트`}
                             {n('fail') > 0 && `, ${n('fail')}명 실패`}
                             {r.items.some((i) => i.undo === 'skipped') && !r.rolledBackAt && ` · 되돌리기 건너뜀 ${r.items.filter((i) => i.undo === 'skipped').length}명`}
@@ -707,19 +867,35 @@ export function AdminAccounts(props: IProps): React.ReactElement {
           <div style={{ lineHeight: 1.55, wordBreak: 'keep-all' }}>
             <div>
               <b>선생님 {picked.length}명</b>의 Microsoft 365 계정 정보를 바꿉니다({fieldSummary(picked)}).
-              {blankClears && <b> 빈 칸을 지우는 설정이 켜져 있습니다.</b>}
+              {blankClears && clearCount > 0 && <b> &apos;빈 칸은 지우기&apos;가 켜져 있어 빈 칸 {clearCount}개가 지워집니다.</b>}
               {test ? ' 테스트 주소라 내 계정만 실제로 바뀝니다.' : ' Teams·Outlook 프로필에 바로 반영되기 시작합니다.'}
             </div>
             <div>바꾸기 전 값은 기록에 남아 &apos;되돌리기&apos;로 돌릴 수 있습니다.</div>
+            {removals(picked).length > 0 && (
+              <div id="acct-remove-box" style={{ background: 'var(--rs-warn-soft)', padding: '6px 8px', borderRadius: 6, margin: '6px 0' }}>
+                <b>빠지는 것</b>
+                <ul style={{ margin: '2px 0 6px', paddingLeft: 18 }}>
+                  {removals(picked).map((x) => (
+                    <li key={x.label}>
+                      {x.label} — {x.n}명
+                    </li>
+                  ))}
+                </ul>
+                {licRemovers(picked) > 0 && <div style={{ fontSize: 12 }}>라이선스를 모두 빼면 30일 뒤 메일·OneDrive 자료가 지워질 수 있습니다(30일 안에 되돌리면 그대로).</div>}
+                <Checkbox label="빠지는 그룹·라이선스와 사람 수를 확인했습니다" checked={licOk} onChange={(_, v) => setLicOk(!!v)} />
+              </div>
+            )}
             <TextField
               label={`확인을 위해 바꿀 선생님 수(${needCount})를 입력해 주세요`}
               placeholder={`예: ${needCount}`}
               value={typed}
               onChange={(_, v) => setTyped(v || '')}
               autoFocus
-              errorMessage={typed.trim() && !countOk ? `${needCount}을(를) 입력해 주세요.` : undefined}
+              errorMessage={
+                typed.trim() && !countOk ? `${needCount}을(를) 입력해 주세요.` : countOk && removals(picked).length && !licOk ? '위의 확인 상자를 눌러 주세요.' : undefined
+              }
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && countOk) runApply().catch(() => undefined);
+                if (e.key === 'Enter' && countOk && (licOk || !removals(picked).length)) runApply().catch(() => undefined);
               }}
             />
           </div>
@@ -730,6 +906,14 @@ export function AdminAccounts(props: IProps): React.ReactElement {
               {when(ask.run.at)}에 {ask.run.by} 선생님이 바꾼 {ask.run.items.length}명의 계정 정보를 바꾸기 전 값으로 되돌립니다.
             </div>
             <div style={{ marginTop: 6 }}>그사이 누가 다시 고친 항목은 덮어쓰지 않고 그대로 둡니다. 같은 분을 나중에 또 바꾼 기록이 있으면 나중 기록부터 되돌려 주세요.</div>
+            {ask.run.items.some((i) => !!i.access && (i.access.groupsRemove.length > 0 || i.access.licRemove.length > 0)) && (
+              <div style={{ marginTop: 6 }}>
+                뺀 그룹·라이선스는 다시 넣습니다. Teams 팀에 다시 넣어도 비공개·공유 채널은 다시 넣어 주어야 합니다.
+                {Date.now() - Date.parse(ask.run.at) > 30 * 24 * 3600 * 1000 && ask.run.items.some((i) => !!i.access && i.access.licRemove.length > 0) && (
+                  <b> 라이선스를 뺀 지 30일이 지나 메일·OneDrive 자료는 이미 지워졌을 수 있습니다.</b>
+                )}
+              </div>
+            )}
             <TextField
               label="확인을 위해 '되돌리기'를 입력해 주세요"
               value={typed}
@@ -742,7 +926,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
           </div>
         )}
         <DialogFooter>
-          {ask && ask.kind === 'apply' && <PrimaryButton text="바꾸기" disabled={!countOk} onClick={() => runApply().catch(() => undefined)} />}
+          {ask && ask.kind === 'apply' && <PrimaryButton text="바꾸기" disabled={!countOk || (removals(picked).length > 0 && !licOk)} onClick={() => runApply().catch(() => undefined)} />}
           {ask && ask.kind === 'rollback' && <PrimaryButton text="되돌리기" disabled={typed.trim() !== '되돌리기'} onClick={() => runRollback(ask.run).catch(() => undefined)} />}
           <DefaultButton text="닫기" onClick={closeAsk} />
         </DialogFooter>
@@ -753,6 +937,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
 
 const RESULT_TEXT: { [k: string]: string } = {
   ok: '✅ 바꿈',
+  partial: '⚠ 일부만 바꿈',
   unverified: '⏳ 바꿈(반영 확인 못 함)',
   simulated: '🧪 테스트(그대로)',
   fail: '❌ 못 바꿈'
@@ -787,6 +972,7 @@ function RunDetail({ run }: { run: IAcctRun }): React.ReactElement {
               </td>
               <td>
                 <ChangeLines before={i.before} after={i.after} />
+                <AccessLines access={i.access} />
               </td>
               <td style={{ wordBreak: 'keep-all' }}>
                 <div>{i.result ? RESULT_TEXT[i.result] : '❔ 모름(끝나지 않음)'}</div>
