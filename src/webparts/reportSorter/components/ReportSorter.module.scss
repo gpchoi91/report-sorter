@@ -2433,3 +2433,11 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   .mcPwCard { border: 1px solid var(--rs-border); border-radius: 6px; padding: 6px 8px; margin-bottom: 6px; background: var(--rs-card); }
   .mcPwCard .mcPw { display: block; font-size: 17px; margin-top: 2px; }
 }
+
+// 학적변동 계정(1.89.0): 만들 계정 표는 폰에서 학생마다 카드로
+@media (max-width: 600px) {
+  .eaCards thead { display: none; }
+  .eaCards tr { display: block; border-bottom: 1px solid var(--rs-grid); padding: 6px 0; }
+  .eaCards td { display: block; border: 0 !important; padding: 2px 4px; }
+  .eaCards td :global(.ms-TextField), .eaCards td :global(.ms-Dropdown-container) { min-width: 0 !important; width: 100%; }
+}

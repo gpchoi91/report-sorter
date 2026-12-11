@@ -34,8 +34,7 @@ import {
   TILE_WHO_MAX,
   clampText,
   noEmailPeople,
-  unresolvedAdmins
-} from '../services/config';
+  unresolvedAdmins, effectiveAdmins, m365Managers } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { isTestEnv } from '../services/env';
 import { shortName } from '../services/classify';
@@ -1868,7 +1867,14 @@ function NewYearArea(props: IProps & { initialPart?: string }): React.ReactEleme
         />
       </div>
       {part === 'students' ? (
-        <AdminStudentAccounts data={props.data} graph={props.graph} />
+        <AdminStudentAccounts
+          data={props.data}
+          graph={props.graph}
+          allowed={effectiveAdmins(props.config, props.data.settings)
+            .concat(m365Managers(props.data.settings))
+            .map((x) => x.email || '')
+            .filter((x) => !!x)}
+        />
       ) : part === 'accounts' ? (
         <AdminAccounts data={props.data} graph={props.graph} />
       ) : part === 'year' ? (

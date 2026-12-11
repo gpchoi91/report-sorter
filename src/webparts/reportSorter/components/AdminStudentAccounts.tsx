@@ -83,6 +83,8 @@ const FILLED_TEXT = '지금 학생 명단을 채운 양식';
 interface IProps {
   data: IAppData;
   graph: Graph;
+  /** 관리자·M365 담당자 메일(대표 비밀번호 폴더 권한) */
+  allowed?: string[];
 }
 
 interface ISources {
@@ -491,9 +493,9 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
     setErr(undefined);
     setMsg(undefined);
     if (pwNeeded && keepPw && password !== savedPw) {
-      await savePrimaryPassword(graph, data.settingsLoc, password, data.me.displayName).then(
+      await savePrimaryPassword(graph, data.settingsLoc, password, data.me.displayName, props.allowed || []).then(
         () => setSavedPw(password),
-        () => undefined
+        (e) => setMsg(e instanceof Error ? e.message : String(e))
       );
     }
     setProgress({ done: 0, total: 1, text: '시작하는 중…' });
@@ -1087,7 +1089,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
           {src.skus.length > 0 && !skuId && counts.create > 0 && <p className={styles.badText}>학생용 라이선스를 찾지 못해 &apos;넣지 않음&apos;으로 두었습니다. 넣을 라이선스를 골라 주세요.</p>}
           <Checkbox styles={{ root: { marginTop: 8 } }} label={`주소 바꾸는 재학생 ${counts.rename}명의 비밀번호도 대표 비밀번호로 초기화하기`} checked={resetPassword} onChange={(_, v) => setResetPassword(!!v)} />
           <p className={styles.muted}>
-            새 계정과 (고른 경우) 재학생 계정에 같은 대표 비밀번호를 넣고, 처음 로그인할 때 학생이 스스로 바꾸게 합니다. 저장해 둔 대표 비밀번호가 있으면 미리 채워집니다(관리자·담당자만 여는 '관리자 기록' 폴더에 저장). 비밀번호는 8자 이상, 대문자·소문자·숫자·기호 중 3가지여야 합니다. 학교 이름·연도처럼 쉬운 말은 Microsoft가 거절할 수 있습니다.
+            새 계정과 (고른 경우) 재학생 계정에 같은 대표 비밀번호를 넣고, 처음 로그인할 때 학생이 스스로 바꾸게 합니다. 저장해 둔 대표 비밀번호가 있으면 미리 채워집니다(관리자·담당자만 여는 ‘관리자 기록’ 폴더에 저장). 비밀번호는 8자 이상, 대문자·소문자·숫자·기호 중 3가지여야 합니다. 학교 이름·연도처럼 쉬운 말은 Microsoft가 거절할 수 있습니다.
           </p>
 
           <StepTitle n={6}>바꾸기</StepTitle>

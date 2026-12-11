@@ -68,13 +68,46 @@ describe('학적변동 계정: 할 일 만들기', () => {
     expect(r[0].action).toBe('check');
     expect(r[0].problem).toMatch(/이둘|20105 이둘/);
   });
-  it('전입: 학번이 5자리가 아니면 확인 필요, 전출의 잘못된 학번은 무시', () => {
-    const r = enrollTodo(base({ rows: [row('전입', '2128', '가'), row('전출', 'x', '나')] }));
+  it('학번이 5자리가 아니면(전입·전출 모두) 확인 필요, 같은 이름 계정을 알려 줌', () => {
+    const r = enrollTodo(base({ rows: [row('전입', '2128', '가'), row('전출', 'x', '김하나')] }));
+    expect(r.map((x) => x.action)).toEqual(['check', 'check']);
+    expect(r[1].problem).toMatch(/26_10101/);
+  });
+  it('모르는 구분(복학·퇴학·오타)은 막기·삭제로 가지 않고 확인 필요', () => {
+    const r = enrollTodo(base({ rows: [row('퇴학', '10101', '김하나', { outDate: '2026-06-01' })] }));
     expect(r).toHaveLength(1);
     expect(r[0].action).toBe('check');
+    expect(r[0].problem).toMatch(/구분/);
+  });
+  it('날짜를 못 읽으면 확인 필요, 전출일이 아직이면 기다림', () => {
+    let r = enrollTodo(base({ rows: [row('전출', '10101', '김하나', { outDate: '3월2일' })] }));
+    expect(r[0].action).toBe('check');
+    r = enrollTodo(base({ rows: [row('전출', '10101', '김하나', { outDate: '2026-07-01' })] }));
+    expect(r[0].action).toBe('wait');
+    expect(actionable(r)).toHaveLength(0);
+  });
+  it('전출한 학생의 학번을 전입생이 받으면 두 학생 모두 할 일(앞 학생 막기 + 새 학생은 주소 겹침 확인)', () => {
+    const r = enrollTodo(base({ rows: [row('전출', '20105', '이둘', { outDate: '2026-05-01', row: 3 }), row('전입', '20105', '새학생', { inDate: '2026-05-02', row: 4 })] }));
+    expect(r.map((x) => [x.name, x.action]).sort()).toEqual([
+      ['새학생', 'check'],
+      ['이둘', 'block']
+    ]);
+  });
+  it('휴학 뒤 관리센터에서 로그인을 풀었으면(복학) 다시 막자고 하지 않음', () => {
+    const allow: ICRun = {
+      at: '2026-06-05T00:00:00.000Z',
+      by: 'a',
+      byMail: 'a@s',
+      kind: 'change',
+      summary: '',
+      status: 'done',
+      rows: [{ userId: 'b', name: '이둘', upn: '26_20105@school.kr', steps: [{ kind: 'signIn', label: '로그인 풀기', after: '로그인 됨', result: 'ok' }] }]
+    };
+    expect(enrollTodo(base({ rows: [row('휴학', '20105', '이둘', { outDate: '2026-05-01' })] }))[0].action).toBe('hold');
+    expect(enrollTodo(base({ rows: [row('휴학', '20105', '이둘', { outDate: '2026-05-01' })], runs: [allow] }))).toHaveLength(0);
   });
   it('전출·자퇴: 로그인 되면 막기, 휴학은 막기만', () => {
-    const r = enrollTodo(base({ rows: [row('전출', '10101', '김하나', { outDate: '2026-06-01' }), row('휴학', '20105', '이둘')] }));
+    const r = enrollTodo(base({ rows: [row('전출', '10101', '김하나', { outDate: '2026-06-01' }), row('휴학', '20105', '이둘', { outDate: '2026-06-01' })] }));
     expect(r.map((x) => [x.id, x.action])).toEqual([
       ['10101', 'block'],
       ['20105', 'hold']
@@ -82,7 +115,7 @@ describe('학적변동 계정: 할 일 만들기', () => {
   });
   it('전출: 막혔지만 라이선스가 남아 있으면 다시 회수', () => {
     const us = users.map((x) => (x.id === 'c' ? { ...x, assignedLicenses: [{ skuId: 'STU' }] } : x));
-    expect(enrollTodo(base({ users: us, rows: [row('자퇴', '20106', '박셋')] }))[0].action).toBe('block');
+    expect(enrollTodo(base({ users: us, rows: [row('자퇴', '20106', '박셋', { outDate: '2026-06-01' })] }))[0].action).toBe('block');
   });
   it('전출: 막은 날(관리센터 기록, 없으면 전출일자)부터 30일 뒤 삭제', () => {
     const run = (at: string, rolled?: boolean): ICRun => ({
@@ -103,14 +136,19 @@ describe('학적변동 계정: 할 일 만들기', () => {
     r = enrollTodo(base({ rows: [row('전출', '20106', '박셋', { outDate: '2026-01-01' })], runs: [run(recent, true)] }));
     expect(r[0].action).toBe('delete');
     expect(blockedAt([run(recent)], 'c')).toBe(recent);
-    expect(actionable(enrollTodo(base({ rows: [row('전출', '20106', '박셋')], runs: [run(recent)] })))).toHaveLength(0);
+    expect(actionable(enrollTodo(base({ rows: [row('전출', '20106', '박셋', { outDate: '2026-01-01' })], runs: [run(recent)] })))).toHaveLength(0);
+    // 휴학으로 오래전에 막아 둔 학생이 전출하면 30일은 전출일부터
+    const old = run('2026-01-01T00:00:00.000Z');
+    r = enrollTodo(base({ rows: [row('전출', '20106', '박셋', { outDate: '2026-06-01' })], runs: [old] }));
+    expect(r[0].action).toBe('wait');
+    expect(r[0].deleteFrom).toBe('2026-07-01');
   });
   it('같은 학번은 가장 나중 기록만(전출 뒤 재입학)', () => {
     const r = enrollTodo(base({ rows: [row('전출', '20106', '박셋', { outDate: '2026-03-10', row: 3 }), row('재입학', '20106', '박셋', { inDate: '2026-05-01', row: 4 })] }));
     expect(r[0].action).toBe('unblock');
   });
   it('전출: 계정 이름이 기록과 다르면 확인 필요(다른 학생 계정을 막지 않음)', () => {
-    const r = enrollTodo(base({ rows: [row('전출', '10101', '홍길동')] }));
+    const r = enrollTodo(base({ rows: [row('전출', '10101', '홍길동', { outDate: '2026-06-01' })] }));
     expect(r[0].action).toBe('check');
     expect(r[0].problem).toMatch(/다릅니다/);
   });
@@ -135,6 +173,9 @@ describe('학적변동 계정: 명단 맞춰 보기', () => {
       ['20128', 'create']
     ]);
     expect(r.extra.map((x) => x.user.id)).toEqual(['b']);
+    // 반 그룹 메일 같은 3자리 주소 계정은 학생으로 보지 않음
+    const r3 = rosterCheck(students, base({ users: users.concat([u('m', '26_101@school.kr', '1학년 1반')]) }), {}, []);
+    expect(r3.extra.map((x) => x.user.id)).toEqual(['b']);
     expect(r.wrongGroup.map((x) => x.user.id)).toEqual(['a']);
     // 학적변동 할 일에 이미 있는 학번은 빼고, 읽지 않은 그룹은 판단하지 않음
     const r2 = rosterCheck(students, base(), {}, ['20128']);

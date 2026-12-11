@@ -53,6 +53,7 @@ import {
 import { ConfirmRun, GroupMulti, ICenterData, PasswordDialog, ScriptBox, SkuChecks, TargetPicker, UserPick, when } from './M365Parts';
 import { CenterLog, NewGroupTab, NewUserTab } from './M365Create';
 import { EnrollTab } from './M365Enroll';
+import { clearEnrollTodoCache } from './EnrollTodoBox';
 
 type Tab = 'change' | 'enroll' | 'newUser' | 'newGroup' | 'log';
 
@@ -206,6 +207,7 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
     users && groups ? { users, groups, groupMap, skus, me, call, test, canWrite: graph.canAskScopes, loadSkus: graph.canAskScopes ? loadSkus : undefined } : undefined;
   const runningOther = runs ? othersRunning(runs, me.mail) : undefined;
   const after = async (): Promise<void> => {
+    clearEnrollTodoCache();
     await Promise.all([loadRuns().catch(() => undefined), loadAll().catch(() => undefined)]);
   };
 
@@ -273,6 +275,7 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
             app={data}
             runs={runs || []}
             enrollLink={props.enrollLink}
+            allowed={props.allowed}
             onPrefill={(x) => {
               setPreset({ ...x, n: Date.now() });
               setTab('change');
