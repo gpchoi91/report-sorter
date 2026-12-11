@@ -68,6 +68,19 @@ function fieldSummary(list: IAcctChange[]): string {
 
 const licRemovers = (list: IAcctChange[]): number => list.filter((c) => !!c.access && c.access.licRemove.length > 0).length;
 
+/** 빠지는 그룹·라이선스별 사람 수(많은 순) */
+function removals(list: IAcctChange[]): { label: string; n: number }[] {
+  const n: { [k: string]: number } = {};
+  list.forEach((c) => {
+    if (!c.access) return;
+    c.access.groupsRemove.forEach((g) => (n[`그룹 '${g.name}'에서 빠짐`] = (n[`그룹 '${g.name}'에서 빠짐`] || 0) + 1));
+    c.access.licRemove.forEach((l) => (n[`라이선스 '${l.name}' 빠짐`] = (n[`라이선스 '${l.name}' 빠짐`] || 0) + 1));
+  });
+  return Object.keys(n)
+    .map((label) => ({ label, n: n[label] }))
+    .sort((a, b) => b.n - a.n);
+}
+
 const MARK: { [k: string]: string } = { ok: '', simulated: ' 🧪', fail: ' ❌' };
 const UMARK: { [k: string]: string } = { ok: ' ↩️', simulated: ' ↩️🧪', fail: ' ❌되돌리기', none: '' };
 
@@ -83,13 +96,19 @@ function AccessLines(p: { access?: IAccessChange }): React.ReactElement | null {
         {add.length > 0 && (
           <span>
             {' '}
-            <b style={{ color: 'var(--rs-ok, #107c10)' }}>+ 넣기</b> {add.map(item).join(', ')}
+            <b style={{ color: 'var(--rs-ok, #107c10)' }}>
+              <span aria-hidden="true">+ </span>넣기
+            </b>{' '}
+            {add.map(item).join(' · ')}
           </span>
         )}
         {remove.length > 0 && (
           <span>
             {' '}
-            <b style={{ color: 'var(--rs-warn)' }}>− 빼기</b> {remove.map(item).join(', ')}
+            <b style={{ color: 'var(--rs-warn)' }}>
+              <span aria-hidden="true">− </span>빼기
+            </b>{' '}
+            {remove.map(item).join(' · ')}
           </span>
         )}
       </div>
@@ -240,16 +259,18 @@ export function AdminAccounts(props: IProps): React.ReactElement {
     return parsed.rows.filter((r) => !!r.groups).map((r) => by[r.mail]).filter((x) => !!x);
   }, []);
 
-  /** 그룹·라이선스 읽기. ask면 라이선스 권한 동의 창을 띄울 수 있다(단추를 눌렀을 때만) */
+  const accessReq = React.useRef(0);
+  /** 그룹·라이선스 읽기. ask면 라이선스 권한 동의 창을 띄울 수 있다(단추를 눌렀을 때만). 늦게 온 옛 응답은 버린다 */
   const readAccess = React.useCallback(
     async (ids: string[], ask?: boolean): Promise<IAccessData> => {
+      const n = ++accessReq.current;
       setAccessBusy(true);
       try {
         const a = await loadAccess(call, ids, ask && graph.canAskScopes ? SKU_READ_SCOPES : silentScopes(SKU_READ_SCOPES));
-        setAccess(a);
+        if (n === accessReq.current) setAccess(a);
         return a;
       } finally {
-        setAccessBusy(false);
+        if (n === accessReq.current) setAccessBusy(false);
       }
     },
     [call, graph]
@@ -264,8 +285,8 @@ export function AdminAccounts(props: IProps): React.ReactElement {
   React.useEffect(() => {
     if (!file || !users) return;
     if (needsAccess(file.parsed) && !access) return;
-    setPlan(buildAcctPlan(file.parsed, users, { blankClears, access, meId: me.id }));
-  }, [file, users, blankClears, access, me.id]);
+    setPlan(buildAcctPlan(file.parsed, users, { blankClears, access, meId: me.id, skipIds: off }));
+  }, [file, users, blankClears, access, me.id, off]);
 
   const deps = (): IAcctDeps => ({
     call,
@@ -307,6 +328,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
       setBlankClears(false);
       setShowMissing(false);
       setLicOk(false);
+      accessReq.current++;
       setAccess(undefined);
       setPlan(undefined);
       setFile({ name: f.name, parsed: parseAcctSheets(sheets) });
@@ -344,7 +366,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
       setBusy('지금 값을 다시 읽어 미리 보기와 맞는지 확인하는 중…');
       const freshUsers = await loadUsers();
       const freshAccess = needsAccess(file.parsed) ? await readAccess(rowIds(file.parsed, freshUsers)) : undefined;
-      const fresh = buildAcctPlan(file.parsed, freshUsers, { blankClears, access: freshAccess, meId: me.id });
+      const fresh = buildAcctPlan(file.parsed, freshUsers, { blankClears, access: freshAccess, meId: me.id, skipIds: off });
       const freshPicked = fresh.changes.filter((c) => !off[c.userId]);
       setPlan(fresh);
       if (!samePlan(picked, freshPicked)) {
@@ -402,13 +424,24 @@ export function AdminAccounts(props: IProps): React.ReactElement {
     }
   };
 
+  /** 그룹·라이선스 권한 받기(단추를 눌렀을 때만 동의 창) → 다시 읽기 */
+  const grantAccess = (): void => {
+    setNote(undefined);
+    ensureWriteScope(call, true)
+      .then(() => readAccess(file && users ? rowIds(file.parsed, users) : users ? staffAccounts(users).map((u) => u.id) : [], true))
+      .then((a) => {
+        if (!a.skuError && !a.groupError) setTplMsg({ ok: true, text: '그룹·라이선스를 읽을 수 있게 되었습니다. 지금 값을 채운 양식을 다시 받으면 그룹·라이선스 칸도 들어갑니다.' });
+      })
+      .catch((e) => setNote({ ok: false, text: e instanceof Error ? e.message : friendlyError(e) }));
+  };
+
   const downloadTemplate = async (filled: boolean): Promise<void> => {
     setTplMsg(undefined);
     setTplBusy(filled ? 'filled' : 'blank');
     try {
       const list = filled ? users || (await loadUsers()) : undefined;
-      // 지금 값 양식은 그룹·라이선스도 채운다(처음이면 라이선스 읽기 권한 동의 창)
-      const acc = list ? await readAccess(staffAccounts(list).map((u) => u.id), true) : undefined;
+      // 지금 값 양식은 그룹·라이선스도 채운다(권한이 없으면 그 칸만 빼고, 아래 '권한 받기' 단추로 안내)
+      const acc = list ? await readAccess(staffAccounts(list).map((u) => u.id)) : undefined;
       const buf = await buildAcctTemplate(list, acc);
       saveBlob(new Blob([buf], { type: XLSX_TYPE }), acctTemplateName(filled));
       const lost = acc ? [acc.groupError ? '그룹' : '', acc.skuError ? '라이선스' : ''].filter((x) => !!x) : [];
@@ -416,7 +449,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
         ok: !lost.length,
         text: filled
           ? `'${acctTemplateName(true)}'을(를) 내려받았습니다. 바꿀 칸만 고쳐 올리면 됩니다(그대로 둔 칸은 바뀌지 않음).${
-              lost.length ? ` ${lost.join('·')}을(를) 읽지 못해 그 칸은 빠졌습니다(${acc ? acc.skuError || acc.groupError : ''}).` : ''
+              lost.length ? ` ${lost.join('·')}을(를) 읽지 못해 그 칸은 빠졌습니다. ${acc ? acc.skuError || acc.groupError : ''}` : ''
             }`
           : `'${acctTemplateName(false)}'을(를) 내려받았습니다. 적는 방법은 파일 안 '작성 방법' 시트에 있습니다.`
       });
@@ -439,15 +472,21 @@ export function AdminAccounts(props: IProps): React.ReactElement {
       >
         <div>바꾸기 전 값은 기록에 남아 되돌릴 수 있습니다.</div>
       </AcctIntro>
-      <More title="그룹·라이선스 칸 적는 법">
-        <div>그 선생님이 가질 <b>전체 목록</b>을 쉼표(,)로 나눠 적습니다. 새로 적은 것은 넣고, 지금 있는데 지운 것은 뺍니다.</div>
-        <div>칸이 비어 있으면 그대로 둡니다. 모두 빼려면 하이픈( - ) 하나만 적습니다.</div>
-        <div>동적 그룹·학교 서버 그룹·메일 그룹(배포 목록)·관리자 역할 그룹·Teams 수업 팀, 그룹으로 받은 라이선스는 앱이 바꾸지 않습니다(양식의 &apos;참고&apos; 칸에 보임).</div>
-        <div>라이선스를 빼면 메일·OneDrive 자료가 30일 뒤 지워질 수 있습니다. 30일 안에 되돌리면 그대로입니다.</div>
-      </More>
+      <More
+        title="그룹·라이선스 칸 적는 법"
+        items={[
+          '그룹은 Teams 팀·메일 모임 같은 묶음, 라이선스는 Office 프로그램 사용권입니다.',
+          <>
+            칸에는 그 선생님이 가질 <b>전체 목록</b>을 쉼표(,)로 나눠 적습니다. 새로 적은 것은 넣고, 지금 있는데 지운 것은 뺍니다. 모두 빼려면 하이픈( - ) 하나만 적습니다.
+          </>,
+          "양식을 받은 뒤 새로 들어간 그룹·라이선스는 빼지 않습니다(양식의 '처음 그룹'·'처음 라이선스' 칸으로 압니다).",
+          "앱이 바꾸지 못하는 것(자동으로 채워지는 그룹, 학교 서버 그룹, 메일 그룹, 관리자 역할 그룹, Teams 수업 팀, 그룹으로 받은 라이선스)은 엑셀에 써도 바뀌지 않고 양식의 '참고' 칸에만 보입니다.",
+          '라이선스를 빼면 메일·OneDrive 자료가 30일 뒤 지워질 수 있습니다. 30일 안에 되돌리면 그대로입니다.'
+        ]}
+      />
             {!graph.canAskScopes && (
-        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 } }}>
-          이 기능은 Teams 앱(웹 버전)에서만 쓸 수 있습니다. SharePoint 페이지에서는 미리 보기까지만 됩니다.
+        <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginBottom: 8 } }}>
+          SharePoint 페이지에서는 미리 보기까지만 됩니다. 바꾸기는 Teams 앱(웹 버전)에서 합니다.
         </MessageBar>
       )}
       {test && (
@@ -473,7 +512,13 @@ export function AdminAccounts(props: IProps): React.ReactElement {
         }
       />
       {tplMsg && (
-        <MessageBar messageBarType={tplMsg.ok ? MessageBarType.success : MessageBarType.error} isMultiline onDismiss={() => setTplMsg(undefined)} styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
+        <MessageBar
+          messageBarType={tplMsg.ok ? MessageBarType.success : MessageBarType.warning}
+          isMultiline
+          onDismiss={() => setTplMsg(undefined)}
+          styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}
+          actions={!tplMsg.ok && graph.canAskScopes ? <DefaultButton text="그룹·라이선스 권한 받기" disabled={!!busy || accessBusy} onClick={grantAccess} /> : undefined}
+        >
           {tplMsg.text}
         </MessageBar>
       )}
@@ -509,7 +554,10 @@ export function AdminAccounts(props: IProps): React.ReactElement {
       {file && (
         <div style={{ marginTop: 12 }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-            <h3 style={{ margin: 0, fontSize: 15, wordBreak: 'keep-all', overflowWrap: 'anywhere' }}>2. 미리 보기 확인 · {file.name}</h3>
+            <h3 style={{ margin: 0, fontSize: 15, wordBreak: 'keep-all', overflowWrap: 'anywhere' }}>2. 미리 보기 확인</h3>
+            <span className={styles.muted} style={{ overflowWrap: 'anywhere' }}>
+              {file.name}
+            </span>
             <DefaultButton
               text="올린 파일 빼기"
               disabled={!!busy}
@@ -543,15 +591,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
               styles={{ root: { marginTop: 8 }, text: { wordBreak: 'keep-all' } }}
               actions={
                 graph.canAskScopes ? (
-                  <DefaultButton
-                    text="그룹·라이선스 권한 받기"
-                    disabled={!!busy || accessBusy}
-                    onClick={() => {
-                      ensureWriteScope(call, true)
-                        .then(() => readAccess(users ? rowIds(file.parsed, users) : [], true))
-                        .catch((e) => setNote({ ok: false, text: e instanceof Error ? e.message : friendlyError(e) }));
-                    }}
-                  />
+                  <DefaultButton text="그룹·라이선스 권한 받기" disabled={!!busy || accessBusy} onClick={grantAccess} />
                 ) : undefined
               }
             >
@@ -654,8 +694,9 @@ export function AdminAccounts(props: IProps): React.ReactElement {
                   엑셀의 값이 모두 지금 Microsoft 365 값과 같습니다. 바꿀 것이 없습니다.
                 </MessageBar>
               )}
+              {plan.changes.length > 0 && <StepTitle n={3}>바꾸기</StepTitle>}
               {plan.changes.length > 0 && (
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginTop: 10 }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
                   <PrimaryButton
                     text={`선생님 ${picked.length}명 계정 정보 바꾸기`}
                     disabled={!!busy || !picked.length || !!runningOther || !graph.canAskScopes}
@@ -665,7 +706,11 @@ export function AdminAccounts(props: IProps): React.ReactElement {
                     }}
                   />
                   <span className={styles.muted} style={{ wordBreak: 'keep-all' }}>
-                    {!picked.length ? '바꿀 선생님을 한 명 이상 골라 주세요.' : '처음 한 번은 Microsoft 권한 동의 창이 뜹니다. 처음 쓸 때는 1~2명만 골라 바꾸고 되돌리기까지 해 본 뒤 전체를 바꾸면 안전합니다.'}
+                    {!graph.canAskScopes
+                      ? '이 화면은 Teams 앱(웹 버전)에서만 바꿀 수 있습니다.'
+                      : !picked.length
+                        ? '바꿀 선생님을 한 명 이상 골라 주세요.'
+                        : '처음에는 1~2명만 골라 바꾸고 되돌리기까지 해 본 뒤 전체를 바꾸면 안전합니다. 처음 한 번은 Microsoft 권한 동의 창이 뜹니다.'}
                   </span>
                 </div>
               )}
@@ -676,7 +721,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
 
       <div ref={resultRef}>
         {busy && (
-          <div style={{ marginTop: 10 }}>
+          <div style={{ marginTop: 10 }} role="status" aria-live="polite">
             <Spinner size={SpinnerSize.small} label={progress && progress.total ? `${busy} (${progress.done}/${progress.total})` : busy} labelPosition="right" styles={{ root: { justifyContent: 'flex-start' }, label: { wordBreak: 'keep-all' } }} />
           </div>
         )}
@@ -815,13 +860,18 @@ export function AdminAccounts(props: IProps): React.ReactElement {
               {test ? ' 테스트 주소라 내 계정만 실제로 바뀝니다.' : ' Teams·Outlook 프로필에 바로 반영되기 시작합니다.'}
             </div>
             <div>바꾸기 전 값은 기록에 남아 &apos;되돌리기&apos;로 돌릴 수 있습니다.</div>
-            {licRemovers(picked) > 0 && (
-              <div style={{ background: 'var(--rs-warn-soft)', padding: '6px 8px', borderRadius: 6, margin: '6px 0' }}>
-                <Checkbox
-                  label={`선생님 ${licRemovers(picked)}명의 라이선스를 뺍니다. 메일·OneDrive를 쓰는 라이선스를 모두 빼면 30일 뒤 자료가 지워질 수 있음을 확인했습니다.`}
-                  checked={licOk}
-                  onChange={(_, v) => setLicOk(!!v)}
-                />
+            {removals(picked).length > 0 && (
+              <div id="acct-remove-box" style={{ background: 'var(--rs-warn-soft)', padding: '6px 8px', borderRadius: 6, margin: '6px 0' }}>
+                <b>빠지는 것</b>
+                <ul style={{ margin: '2px 0 6px', paddingLeft: 18 }}>
+                  {removals(picked).map((x) => (
+                    <li key={x.label}>
+                      {x.label} — {x.n}명
+                    </li>
+                  ))}
+                </ul>
+                {licRemovers(picked) > 0 && <div style={{ fontSize: 12 }}>라이선스를 모두 빼면 30일 뒤 메일·OneDrive 자료가 지워질 수 있습니다(30일 안에 되돌리면 그대로).</div>}
+                <Checkbox label="빠지는 그룹·라이선스와 사람 수를 확인했습니다" checked={licOk} onChange={(_, v) => setLicOk(!!v)} />
               </div>
             )}
             <TextField
@@ -830,9 +880,11 @@ export function AdminAccounts(props: IProps): React.ReactElement {
               value={typed}
               onChange={(_, v) => setTyped(v || '')}
               autoFocus
-              errorMessage={typed.trim() && !countOk ? `${needCount}을(를) 입력해 주세요.` : undefined}
+              errorMessage={
+                typed.trim() && !countOk ? `${needCount}을(를) 입력해 주세요.` : countOk && removals(picked).length && !licOk ? '위의 확인 상자를 눌러 주세요.' : undefined
+              }
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && countOk && (licOk || !licRemovers(picked))) runApply().catch(() => undefined);
+                if (e.key === 'Enter' && countOk && (licOk || !removals(picked).length)) runApply().catch(() => undefined);
               }}
             />
           </div>
@@ -843,6 +895,14 @@ export function AdminAccounts(props: IProps): React.ReactElement {
               {when(ask.run.at)}에 {ask.run.by} 선생님이 바꾼 {ask.run.items.length}명의 계정 정보를 바꾸기 전 값으로 되돌립니다.
             </div>
             <div style={{ marginTop: 6 }}>그사이 누가 다시 고친 항목은 덮어쓰지 않고 그대로 둡니다. 같은 분을 나중에 또 바꾼 기록이 있으면 나중 기록부터 되돌려 주세요.</div>
+            {ask.run.items.some((i) => !!i.access && (i.access.groupsRemove.length > 0 || i.access.licRemove.length > 0)) && (
+              <div style={{ marginTop: 6 }}>
+                뺀 그룹·라이선스는 다시 넣습니다. Teams 팀에 다시 넣어도 비공개·공유 채널은 다시 넣어 주어야 합니다.
+                {Date.now() - Date.parse(ask.run.at) > 30 * 24 * 3600 * 1000 && ask.run.items.some((i) => !!i.access && i.access.licRemove.length > 0) && (
+                  <b> 라이선스를 뺀 지 30일이 지나 메일·OneDrive 자료는 이미 지워졌을 수 있습니다.</b>
+                )}
+              </div>
+            )}
             <TextField
               label="확인을 위해 '되돌리기'를 입력해 주세요"
               value={typed}
@@ -855,7 +915,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
           </div>
         )}
         <DialogFooter>
-          {ask && ask.kind === 'apply' && <PrimaryButton text="바꾸기" disabled={!countOk || (licRemovers(picked) > 0 && !licOk)} onClick={() => runApply().catch(() => undefined)} />}
+          {ask && ask.kind === 'apply' && <PrimaryButton text="바꾸기" disabled={!countOk || (removals(picked).length > 0 && !licOk)} onClick={() => runApply().catch(() => undefined)} />}
           {ask && ask.kind === 'rollback' && <PrimaryButton text="되돌리기" disabled={typed.trim() !== '되돌리기'} onClick={() => runRollback(ask.run).catch(() => undefined)} />}
           <DefaultButton text="닫기" onClick={closeAsk} />
         </DialogFooter>

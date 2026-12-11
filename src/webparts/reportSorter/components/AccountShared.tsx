@@ -29,7 +29,9 @@ export function TemplateBar(p: {
   onFilled: () => void;
   /** 지금 값을 채운 양식 단추 글자(기본 '지금 값을 채운 양식') */
   filledText?: string;
-  busy?: 'blank' | 'filled';
+  busy?: string | boolean;
+  /** 만드는 중 글자(기본 '만드는 중…') */
+  busyText?: string;
   disabled?: boolean;
   filledDisabled?: boolean;
   /** 단추 줄 끝에 붙는 것(예: 학년도 고르기) */
@@ -45,7 +47,7 @@ export function TemplateBar(p: {
         <DefaultButton text="빈 양식" disabled={!!p.busy || p.disabled} onClick={p.onBlank} styles={SMALL} />
         <DefaultButton text={p.filledText || '지금 값을 채운 양식'} disabled={!!p.busy || p.disabled || p.filledDisabled} onClick={p.onFilled} styles={SMALL} />
         {p.extra}
-        {p.busy && <Spinner size={SpinnerSize.xSmall} label="만드는 중…" labelPosition="right" />}
+        {p.busy && <Spinner size={SpinnerSize.xSmall} label={p.busyText || '만드는 중…'} labelPosition="right" />}
       </div>
       {p.note && (
         <div className={styles.muted} style={{ marginTop: 4, wordBreak: 'keep-all' }}>
@@ -70,7 +72,7 @@ export function StepTitle(p: { n?: number; children: React.ReactNode; right?: Re
 }
 
 /** 엑셀 끌어 놓기 칸(누르면 파일 고르기) */
-export function DropZone(p: { icon: string; title: string; hint: string; label: string; disabled?: boolean; onFile: (f: File) => void }): React.ReactElement {
+export function DropZone(p: { icon: string; title: string; hint: string; label: string; disabled?: boolean; onFile: (f: File) => void; children?: React.ReactNode }): React.ReactElement {
   const [over, setOver] = React.useState(false);
   const ref = React.useRef<HTMLInputElement>(null);
   const pick = (): void => {
@@ -104,10 +106,13 @@ export function DropZone(p: { icon: string; title: string; hint: string; label: 
         }}
       >
         <div className={styles.dropIcon}>{over ? '📥' : p.icon}</div>
-        <div>
+        <div style={{ wordBreak: 'keep-all' }}>
           <b>{p.title}</b>
         </div>
-        <div className={styles.muted}>{p.hint}</div>
+        <div className={styles.muted} style={{ wordBreak: 'keep-all' }}>
+          {p.hint}
+        </div>
+        {p.children}
       </div>
       <input
         ref={ref}
@@ -124,14 +129,26 @@ export function DropZone(p: { icon: string; title: string; hint: string; label: 
   );
 }
 
-/** ▶ 접는 안내 */
-export function More(p: { title: string; children: React.ReactNode }): React.ReactElement {
+/** ▶ 접는 안내. items를 주면 글머리표 목록으로 */
+export function More(p: { title: string; children?: React.ReactNode; items?: React.ReactNode[] }): React.ReactElement {
   return (
     <details style={{ marginBottom: 6 }}>
-      <summary style={{ cursor: 'pointer', wordBreak: 'keep-all' }}>{p.title}</summary>
+      <summary style={{ cursor: 'pointer', wordBreak: 'keep-all', padding: '4px 0' }}>{p.title}</summary>
       <div className={styles.muted} style={{ margin: '4px 0 0 16px', wordBreak: 'keep-all', lineHeight: 1.55 }}>
+        {p.items && (
+          <ul style={{ margin: 0, paddingLeft: 18 }}>
+            {p.items.map((x, i) => (
+              <li key={i}>{x}</li>
+            ))}
+          </ul>
+        )}
         {p.children}
       </div>
     </details>
   );
+}
+
+/** 단추·안내 한 줄(줄바꿈 되는 가로 줄) */
+export function ActionRow(p: { children: React.ReactNode; style?: React.CSSProperties }): React.ReactElement {
+  return <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', ...p.style }}>{p.children}</div>;
 }

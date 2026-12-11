@@ -21,6 +21,8 @@ export const DEFAULT_USAGE_LOCATION = 'KR';
 export interface IAcctGroup extends ISaGroup {
   isAssignableToRole?: boolean | null;
   creationOptions?: string[];
+  /** 그룹 기반 라이선스 */
+  assignedLicenses?: { skuId: string }[];
 }
 
 export interface ILicState {
@@ -52,6 +54,8 @@ export interface IGroupRef {
   id: string;
   name: string;
   team?: boolean;
+  /** 라이선스를 주는 그룹(빼면 라이선스도 없어질 수 있음) */
+  lic?: boolean;
   /** 실행 결과 */
   r?: 'ok' | 'fail' | 'simulated';
   err?: string;
@@ -110,6 +114,9 @@ export const isClassTeam = (g: IAcctGroup): boolean => (g.creationOptions || [])
 export function groupBlock(g: IAcctGroup): string | undefined {
   if (g.isAssignableToRole) return `'${g.displayName}'은 관리자 역할을 줄 수 있는 그룹이라 앱에서 회원을 바꾸지 않습니다(Microsoft 365 관리 센터에서 바꿔 주세요).`;
   if (isClassTeam(g)) return `'${g.displayName}'은 Teams 수업 팀이라 앱에서 넣고 빼지 않습니다. Teams에서 바꿔 주세요.`;
+  const types = g.groupTypes || [];
+  if (g.mailEnabled && g.securityEnabled && types.indexOf('Unified') < 0 && types.indexOf('DynamicMembership') < 0 && !g.membershipRule && !g.onPremisesSyncEnabled)
+    return `'${g.displayName}'은 메일 사용 보안 그룹이라 Microsoft 365가 앱에서 회원을 바꾸지 못하게 합니다. Exchange 관리 센터 › 받는 사람 › 그룹에서 바꿔 주세요.`;
   return groupProblem(g);
 }
 export const groupManaged = (g: IAcctGroup): boolean => !groupBlock(g);
@@ -139,7 +146,8 @@ export function indexGroups(groups: IAcctGroup[]): IGroupIndex {
 /** 엑셀·양식에 적는 그룹 이름: 이름이 겹치면 메일, 메일도 없으면 id */
 export function groupLabel(g: IAcctGroup, idx: IGroupIndex): string {
   const same = idx.byKey[key(g.displayName)] || [];
-  if (same.length <= 1) return g.displayName;
+  // 이름에 나눔 글자(쉼표 등)가 있거나 이름이 겹치면 메일, 메일도 없으면 id
+  if (same.length <= 1 && !/[,;\n\r，；、]/.test(g.displayName) && !GUID.test(g.displayName.trim())) return g.displayName;
   return g.mail ? g.mail.toLowerCase() : g.id;
 }
 
@@ -198,6 +206,12 @@ export interface IAccessPlanResult {
   access?: IAccessChange;
   errors: string[];
   warnings: string[];
+  /** 읽지 못해 이번에는 바꾸지 않은 칸(줄 오류로 만들지 않고 화면에 한 번만 알림) */
+  skipped: AccessKind[];
+  /** 이 사람 계획에서 라이선스가 빠져 남는 수(구독 id → 개수) */
+  freed: { [skuId: string]: number };
+  /** 이 사람 계획에서 새로 쓰는 수 */
+  used: { [skuId: string]: number };
 }
 
 /** 남은 라이선스 수(계획 전체에서 함께 줄여 간다) */
@@ -209,24 +223,61 @@ export function skuLeft(skus: ISaSku[]): SkuLeft {
   return out;
 }
 
+export interface IPlanAccessOpts {
+  /** 남은 라이선스 수. 주면 모자랄 때 오류(계획에 쓰면 그만큼 줄인다). 없으면 세지 않음 */
+  left?: SkuLeft;
+  /** 양식을 받을 때의 목록(있으면 그때 있던 것 중 지운 것만 뺀다. 그 뒤 새로 생긴 것은 그대로) */
+  base?: { groups?: string[]; licenses?: string[] };
+  /** 내 계정(라이선스 빼기를 막는다) */
+  isMe?: boolean;
+}
+
+/** 이름 목록 → 찾은 그룹 id(찾지 못한 것은 버림) */
+function groupIdsOf(names: string[] | undefined, idx: IGroupIndex): string[] | undefined {
+  if (!names) return undefined;
+  const out: string[] = [];
+  names.forEach((t) => {
+    const g = findGroup(t, idx).group;
+    if (g) out.push(g.id.toLowerCase());
+  });
+  return out;
+}
+
+function skuIdsOf(names: string[] | undefined, skus: ISaSku[]): string[] | undefined {
+  if (!names) return undefined;
+  const out: string[] = [];
+  names.forEach((t) => {
+    const s = findSku(t, skus).sku;
+    if (s) out.push(s.skuId.toLowerCase());
+  });
+  return out;
+}
+
 /**
  * 한 사람의 그룹·라이선스 계획.
- * groups·licenses: 엑셀 칸(undefined = 빈 칸이라 그대로, [] = '-'라 모두 빼기)
+ * cells.groups·licenses: 엑셀 칸(undefined = 빈 칸이라 그대로, [] = '-'라 모두 빼기)
  */
 export function planAccess(
   u: { id: string } & ILicUser,
   cells: { groups?: string[]; licenses?: string[] },
   data: IAccessData | undefined,
   idx: IGroupIndex | undefined,
-  left: SkuLeft
+  o: IPlanAccessOpts = {}
 ): IAccessPlanResult {
   const errors: string[] = [];
   const warnings: string[] = [];
+  const skipped: AccessKind[] = [];
+  const freed: { [k: string]: number } = {};
+  const used: { [k: string]: number } = {};
   const out: IAccessChange = { groupsAdd: [], groupsRemove: [], licAdd: [], licRemove: [] };
+  const done = (): IAccessPlanResult =>
+    errors.length ? { errors, warnings: [], skipped, freed: {}, used: {} } : { access: accessEmpty(out) ? undefined : out, errors, warnings, skipped, freed, used };
   if (cells.groups) {
-    if (!data || !idx || data.groupError) errors.push(`그룹을 읽지 못해 그룹을 바꿀 수 없습니다. ${(data && data.groupError) || ''}`.trim());
+    if (!data || !idx || data.groupError) skipped.push('groups');
+    else if (!data.memberOf[u.id]) errors.push('이 분이 속한 그룹을 읽지 못했습니다. 화면을 새로 고쳐 다시 올려 주세요.');
     else {
-      const now = (data.memberOf[u.id] || []).map((x) => x.toLowerCase());
+      const now = data.memberOf[u.id].map((x) => x.toLowerCase());
+      const base = groupIdsOf(o.base && o.base.groups, idx);
       const want: { [id: string]: IAcctGroup } = {};
       cells.groups.forEach((t) => {
         const f = findGroup(t, idx);
@@ -244,22 +295,38 @@ export function planAccess(
           const g = want[id];
           if (now.indexOf(id) < 0 && groupManaged(g)) out.groupsAdd.push({ id: g.id, name: g.displayName, team: isTeamGroup(g) || undefined });
         });
+        const newer: string[] = [];
         now.forEach((id) => {
           const g = idx.byId[id];
           if (!g || want[id] || !groupManaged(g)) return;
+          // 양식을 받은 뒤 새로 들어간 그룹은 빼지 않는다
+          if (base && base.indexOf(id) < 0) {
+            newer.push(g.displayName);
+            return;
+          }
           out.groupsRemove.push({ id: g.id, name: g.displayName, team: isTeamGroup(g) || undefined });
         });
-        if (!cells.groups.length && out.groupsRemove.length) warnings.push(`그룹 칸이 '-'라 앱이 바꿀 수 있는 그룹 ${out.groupsRemove.length}개에서 모두 뺍니다.`);
-        const teams = out.groupsRemove.filter((g) => g.team).map((g) => g.name);
-        if (teams.length) warnings.push(`Teams 팀 ${teams.map((n) => `'${n}'`).join(', ')}에서도 빠집니다(팀 소유자이면 빼지 않음).`);
+        if (newer.length) warnings.push(`양식을 받은 뒤 새로 들어간 그룹 ${newer.map((n) => `'${n}'`).join(', ')}은(는) 그대로 둡니다.`);
+        if (!cells.groups.length && out.groupsRemove.length) warnings.push(`그룹 칸이 '-'라 그룹 ${out.groupsRemove.length}개에서 모두 뺍니다.`);
+        if (out.groupsRemove.some((g) => g.team)) warnings.push('Teams 팀에서도 빠집니다(팀 소유자는 그대로).');
+        const licGroups = out.groupsRemove.filter((g) => {
+          const full = idx.byId[g.id.toLowerCase()];
+          return !!full && !!full.assignedLicenses && full.assignedLicenses.length > 0;
+        });
+        if (licGroups.length) {
+          warnings.push(`${licGroups.map((g) => `'${g.name}'`).join(', ')}은(는) 라이선스를 주는 그룹입니다. 빼면 그 라이선스도 없어질 수 있습니다.`);
+          licGroups.forEach((g) => (g.lic = true));
+        }
       }
     }
   }
   if (cells.licenses) {
-    if (!data || data.skuError) errors.push(`라이선스 목록을 읽지 못해 라이선스를 바꿀 수 없습니다. ${(data && data.skuError) || ''}`.trim());
+    if (!data || data.skuError) skipped.push('licenses');
+    else if (u.licenseAssignmentStates === undefined && (u.assignedLicenses || []).length) errors.push('이 분의 라이선스 상태(직접·그룹)를 읽지 못했습니다. 화면을 새로 고쳐 다시 올려 주세요.');
     else {
       const direct = directLicenses(u);
       const byGroup = groupLicenses(u);
+      const base = skuIdsOf(o.base && o.base.licenses, data.skus);
       const want: { [id: string]: ISaSku } = {};
       const lerr: string[] = [];
       cells.licenses.forEach((t) => {
@@ -268,39 +335,46 @@ export function planAccess(
         else want[f.sku.skuId.toLowerCase()] = f.sku;
       });
       errors.push(...lerr);
-      if (!lerr.length) {
+      if (!errors.length) {
+        const left = o.left;
         Object.keys(want).forEach((id) => {
           if (direct[id] || byGroup.indexOf(id) >= 0) return;
           const s = want[id];
-          if ((left[id] || 0) <= 0) {
-            errors.push(`라이선스 '${skuName(s)}'이(가) 남아 있지 않습니다(남은 ${Math.max(0, s.enabled - s.consumed)}개를 앞 줄에서 다 씀). 다른 분 라이선스를 빼거나 더 사야 합니다.`);
+          if (left && (left[id] || 0) - (used[id] || 0) <= 0) {
+            errors.push(`라이선스 '${skuName(s)}'이(가) 모자랍니다(학교에 남은 ${Math.max(0, s.enabled - s.consumed)}개를 다른 분이 먼저 씀). 다른 분 라이선스를 빼거나 더 사야 합니다.`);
             return;
           }
-          left[id] = (left[id] || 0) - 1;
+          used[id] = (used[id] || 0) + 1;
           out.licAdd.push({ skuId: s.skuId, name: skuName(s) });
         });
+        const newer: string[] = [];
         Object.keys(direct).forEach((id) => {
           if (want[id]) return;
           const s = data.skus.find((x) => x.skuId.toLowerCase() === id);
-          out.licRemove.push({ skuId: s ? s.skuId : id, name: s ? skuName(s) : id, disabledPlans: direct[id].length ? direct[id] : undefined });
-          left[id] = (left[id] || 0) + 1;
+          const name = s ? skuName(s) : id;
+          if (base && base.indexOf(id) < 0) {
+            newer.push(name);
+            return;
+          }
+          out.licRemove.push({ skuId: s ? s.skuId : id, name, disabledPlans: direct[id].length ? direct[id] : undefined });
+          // 그룹으로도 받고 있으면 빼도 계속 쓰므로 남는 수가 늘지 않는다
+          if (byGroup.indexOf(id) < 0) freed[id] = (freed[id] || 0) + 1;
         });
+        if (newer.length) warnings.push(`양식을 받은 뒤 새로 받은 라이선스 ${newer.map((n) => `'${n}'`).join(', ')}은(는) 그대로 둡니다.`);
         if (out.licRemove.length) {
-          warnings.push(
-            `라이선스 ${out.licRemove.map((l) => `'${l.name}'`).join(', ')}을(를) 뺍니다. 메일·OneDrive를 쓰는 라이선스를 모두 빼면 30일 뒤 그 자료가 지워질 수 있습니다(30일 안에 되돌리면 그대로).`
-          );
+          if (o.isMe) errors.push('내 계정의 라이선스는 여기서 뺄 수 없습니다(빼면 이 앱에 못 들어와 되돌릴 수도 없음). Microsoft 365 관리 센터에서 해 주세요.');
+          warnings.push(`라이선스 ${out.licRemove.map((l) => `'${l.name}'`).join(', ')}을(를) 뺍니다. 모두 빼면 30일 뒤 메일·OneDrive 자료가 지워질 수 있습니다.`);
           const still = out.licRemove.filter((l) => byGroup.indexOf(l.skuId.toLowerCase()) >= 0).map((l) => `'${l.name}'`);
           if (still.length) warnings.push(`${still.join(', ')}은(는) 그룹으로도 받고 있어 빼도 계속 쓸 수 있습니다.`);
         }
         if (out.licAdd.length && !String(u.usageLocation || '').trim()) {
           out.usageLocation = DEFAULT_USAGE_LOCATION;
-          warnings.push('계정의 사용 위치(국가)가 비어 있어 라이선스를 주기 전에 대한민국(KR)으로 정합니다.');
+          warnings.push('사용 위치(국가)가 비어 있어 라이선스를 주기 전에 대한민국(KR)으로 정합니다.');
         }
       }
     }
   }
-  if (errors.length) return { errors, warnings: [] };
-  return { access: accessEmpty(out) ? undefined : out, errors, warnings };
+  return done();
 }
 
 /** 미리 보기 비교용 문자열(samePlan) */
@@ -326,7 +400,7 @@ export function cloneAccess(a?: IAccessChange): IAccessChange | undefined {
 
 type Call = <T>(method: string, path: string, body?: unknown, headers?: Record<string, string>, scopes?: string[]) => Promise<T>;
 
-export const GROUP_SELECT = 'id,displayName,mail,mailEnabled,securityEnabled,groupTypes,membershipRule,onPremisesSyncEnabled,resourceProvisioningOptions,isAssignableToRole,creationOptions';
+export const GROUP_SELECT = 'id,displayName,mail,mailEnabled,securityEnabled,groupTypes,membershipRule,onPremisesSyncEnabled,resourceProvisioningOptions,isAssignableToRole,creationOptions,assignedLicenses';
 
 async function pages<V>(call: Call, path: string, scopes?: string[]): Promise<V[]> {
   const out: V[] = [];
@@ -377,7 +451,8 @@ export async function loadAccess(call: Call, userIds: string[], skuScopes?: stri
   const err = (e: unknown): string => {
     const m = (e as { message?: string }).message || String(e);
     const st = (e as { status?: number }).status;
-    if (st === 401 || st === 403 || /consent|interaction_required|AADSTS65001|login_required/i.test(m)) return "권한 동의가 필요합니다. 위쪽 '그룹·라이선스 권한 받기'를 눌러 주세요.";
+    if (st === 401 || st === 403 || /consent|interaction_required|AADSTS65001|login_required|user_cancelled|popup/i.test(m))
+      return "권한 동의가 필요합니다. '그룹·라이선스 권한 받기'를 눌러 주세요(처음 한 번은 전역 관리자가 '조직을 대신하여 동의'에 체크).";
     return m;
   };
   await Promise.all([
@@ -466,15 +541,19 @@ async function removeMember(deps: IAccessRunDeps, gid: string, uid: string): Pro
   }
 }
 
-/** Teams 팀 소유자인지(팀에서 빼기 전에 확인: 소유자는 빼지 않는다) */
-async function isOwner(deps: IAccessRunDeps, gid: string, uid: string): Promise<boolean> {
+/** 그룹 소유자인지(빼기 전에 확인: 소유자는 빼지 않는다). 확인 못 하면 'unknown'(빼지 않음) */
+async function ownerState(deps: IAccessRunDeps, gid: string, uid: string): Promise<'owner' | 'no' | 'unknown'> {
   try {
     const l = await pages<{ id: string }>(deps.call, `/groups/${encodeURIComponent(gid)}/owners?$select=id&$top=999`);
-    return l.some((o) => o.id === uid);
+    return l.some((o) => o.id === uid) ? 'owner' : 'no';
   } catch {
-    return true; // 모르면 빼지 않는다
+    return 'unknown';
   }
 }
+const ownerMsg = (name: string, st: 'owner' | 'unknown', undo?: boolean): string =>
+  st === 'owner'
+    ? `'${name}' 팀의 소유자라 앱에서 ${undo ? '다시 ' : ''}빼지 않았습니다. Teams에서 소유자를 풀고 빼 주세요.`
+    : `'${name}' 팀의 소유자인지 확인하지 못해 ${undo ? '다시 ' : ''}빼지 않았습니다. 잠시 뒤 다시 해 주세요.`;
 
 export interface IAccessRunOut {
   /** 하나라도 성공(테스트면 simulated) */
@@ -499,7 +578,7 @@ export async function runAccess(deps: IAccessRunDeps, uid: string, a: IAccessCha
     if (status(e) === 403) out.rights = true;
   };
   if (deps.test) {
-    [...a.groupsAdd, ...a.groupsRemove, ...a.licAdd, ...a.licRemove].forEach((x) => (x.r = 'simulated'));
+    [...a.groupsAdd, ...a.groupsRemove, ...a.licAdd, ...a.licRemove].forEach((x) => (x.r = x.r === 'fail' ? 'fail' : 'simulated'));
     out.any = true;
     return out;
   }
@@ -512,27 +591,32 @@ export async function runAccess(deps: IAccessRunDeps, uid: string, a: IAccessCha
       fail(g, e, `'${g.name}' 그룹에 넣기`);
     }
   }
-  if (a.licAdd.length || a.licRemove.length) {
+  const adds = a.licAdd.filter((l) => l.r !== 'fail');
+  if (adds.length < a.licAdd.length) out.failed = true;
+  if (adds.length || a.licRemove.length) {
     try {
       await deps.call(
         'POST',
         `/users/${encodeURIComponent(uid)}/assignLicense`,
-        { addLicenses: a.licAdd.map((l) => ({ skuId: l.skuId, disabledPlans: [] })), removeLicenses: a.licRemove.map((l) => l.skuId) },
+        { addLicenses: adds.map((l) => ({ skuId: l.skuId, disabledPlans: [] })), removeLicenses: a.licRemove.map((l) => l.skuId) },
         undefined,
         deps.scopes
       );
-      [...a.licAdd, ...a.licRemove].forEach((l) => (l.r = 'ok'));
+      [...adds, ...a.licRemove].forEach((l) => (l.r = 'ok'));
       out.any = true;
     } catch (e) {
-      [...a.licAdd, ...a.licRemove].forEach((l) => fail(l, e, '라이선스 바꾸기'));
+      [...adds, ...a.licRemove].forEach((l) => fail(l, e, '라이선스 바꾸기'));
     }
   }
   for (const g of a.groupsRemove) {
-    if (g.team && (await isOwner(deps, g.id, uid))) {
-      g.r = 'fail';
-      g.err = `'${g.name}' 팀의 소유자라 앱에서 빼지 않았습니다. Teams에서 소유자를 풀고 빼 주세요.`;
-      out.failed = true;
-      continue;
+    if (g.team) {
+      const st = await ownerState(deps, g.id, uid);
+      if (st !== 'no') {
+        g.r = 'fail';
+        g.err = ownerMsg(g.name, st);
+        out.failed = true;
+        continue;
+      }
     }
     try {
       await removeMember(deps, g.id, uid);
@@ -593,6 +677,15 @@ export async function undoAccess(
       g.u = 'none';
       out.none++;
       continue;
+    }
+    if (g.team) {
+      const st = await ownerState(deps, g.id, uid);
+      if (st !== 'no') {
+        g.u = 'fail';
+        out.fail++;
+        out.notes.push(ownerMsg(g.name, st, true));
+        continue;
+      }
     }
     try {
       await removeMember(deps, g.id, uid);

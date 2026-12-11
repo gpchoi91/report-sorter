@@ -315,13 +315,16 @@ describe('그룹 계획', () => {
   it('27. Teams 팀에서 빼면 경고', async () => {
     const f = new Fake([user('a')], { a: ['g-staff'] });
     const p = await planOf(f, [row('a', '1학년부', '')]);
-    expect(warns(p).join()).toContain("Teams 팀 '교직원'");
+    expect(warns(p).join()).toContain('Teams 팀에서도 빠집니다');
   });
-  it('28. 그룹을 못 읽었으면 그룹 칸이 있는 줄은 오류', async () => {
-    const f = new Fake([user('a')]);
+  it('28. 그룹을 못 읽었으면 그룹 칸만 건너뛰고(경고 한 번) 부서는 바꾼다', async () => {
+    const f = new Fake([user('a'), user('b')]);
     f.fail['GET /groups?'] = { status: 403 };
-    const p = await planOf(f, [row('a', '교직원', '')]);
-    expect(errs(p).join()).toContain('그룹을 읽지 못해');
+    const p = await planOf(f, [['선생a', 'a@school.kr', '연구부', '', '', '', '교직원', ''], row('b', '교직원', '')]);
+    expect(errs(p)).toEqual([]);
+    expect(warns(p).filter((w) => w.indexOf('그룹을(를) 읽지 못해') >= 0)).toHaveLength(1);
+    expect(p.changes.map((c) => c.userId)).toEqual(['a']);
+    expect(p.changes[0].access).toBeUndefined();
   });
   it('29. 그룹 계획은 부서 바꾸기와 함께 한 줄로', async () => {
     const f = new Fake([user('a')]);
@@ -344,7 +347,7 @@ describe('라이선스 계획', () => {
     const f = new Fake([user('a', { assignedLicenses: [], licenseAssignmentStates: [] }), user('b', { assignedLicenses: [], licenseAssignmentStates: [] }), user('c', { assignedLicenses: [], licenseAssignmentStates: [] })]);
     const p = await planOf(f, [row('a', '', 'Office 365 A1 (교직원)'), row('b', '', 'Office 365 A1 (교직원)'), row('c', '', 'Office 365 A1 (교직원)')]);
     expect(p.changes).toHaveLength(2);
-    expect(errs(p).join()).toContain('남아 있지 않습니다');
+    expect(errs(p).join()).toContain('모자랍니다');
   });
   it('32. 앞 줄에서 뺀 라이선스는 뒤 줄이 쓸 수 있다', async () => {
     const f = new Fake([user('a', { assignedLicenses: [{ skuId: 'sku-a3' }], licenseAssignmentStates: [{ skuId: 'sku-a3' }] }), user('b', { assignedLicenses: [], licenseAssignmentStates: [] })]);
@@ -372,23 +375,25 @@ describe('라이선스 계획', () => {
     const f = new Fake([user('a')]);
     expect(errs(await planOf(f, [row('a', '', 'A5 교사용')])).join()).toContain('찾지 못했습니다');
   });
-  it('37. 라이선스를 못 읽었으면(동의 전) 라이선스 칸이 있는 줄은 오류, 그룹만 적은 줄은 된다', async () => {
+  it('37. 라이선스를 못 읽었으면(동의 전) 라이선스 칸만 건너뛰고 그룹은 바꾼다', async () => {
     const f = new Fake([user('a'), user('b')]);
     f.fail['GET /subscribedSkus'] = { status: 403 };
     const p = await planOf(f, [row('a', '', 'POWER_BI_STANDARD'), row('b', '교직원', '')]);
-    expect(errs(p).join()).toContain('라이선스 목록을 읽지 못해');
+    expect(errs(p)).toEqual([]);
+    expect(warns(p).join()).toContain('권한 동의');
     expect(p.changes.map((c) => c.userId)).toEqual(['b']);
   });
-  it('38. 내 계정 라이선스를 빼면 경고', async () => {
+  it('38. 내 계정 라이선스 빼기는 막는다(앱에 못 들어와 되돌릴 수 없음)', async () => {
     const f = new Fake([user('me')]);
     const p = await planOf(f, [row('me', '', '-')], 'me');
-    expect(warns(p).join()).toContain('내 계정');
+    expect(errs(p).join()).toContain('내 계정');
+    expect(p.changes).toHaveLength(0);
   });
   it('39. 남은 수 계산: enabled − consumed, 음수는 0', () => {
     expect(skuLeft([{ skuId: 'A', skuPartNumber: 'A', enabled: 1, consumed: 5 }])).toEqual({ a: 0 });
   });
   it('40. planAccess: 빈 칸 둘이면 아무것도 안 함', () => {
-    expect(planAccess({ id: 'a' }, {}, undefined, undefined, {})).toEqual({ access: undefined, errors: [], warnings: [] });
+    expect(planAccess({ id: 'a' }, {}, undefined, undefined)).toEqual({ access: undefined, errors: [], warnings: [], skipped: [], freed: {}, used: {} });
   });
 });
 
@@ -403,7 +408,7 @@ describe('미리 보기 비교·양식', () => {
   it('42. 지금 값 양식에 바꿀 수 있는 그룹·직접 라이선스, 참고 칸에 나머지', async () => {
     const f = new Fake([user('a', { licenseAssignmentStates: [{ skuId: 'sku-a1' }, { skuId: 'sku-x', assignedByGroup: 'g' }] })], { a: ['g-staff', 'g-dyn', 'g-dupA'] });
     const rows = acctTemplateRows(Object.values(f.users), await f.access());
-    expect(rows[0].slice(6)).toEqual(['그룹', '라이선스', '참고(앱이 바꾸지 않는 그룹·라이선스)']);
+    expect(rows[0].slice(6)).toEqual(['그룹', '라이선스', '참고(앱이 바꾸지 않는 그룹·라이선스)', '처음 그룹(고치지 마세요)', '처음 라이선스(고치지 마세요)']);
     expect(rows[1][6].split(', ').sort()).toEqual(['research1@school.kr', '교직원']);
     expect(rows[1][7]).toBe('Office 365 A1 (교직원)');
     expect(rows[1][8]).toContain('자동 그룹');
@@ -610,5 +615,136 @@ describe('오류 문구', () => {
     f.fail['GET /groups?'] = { status: 403 };
     const a = await f.access();
     expect(a.groupError).toContain('권한 동의');
+  });
+});
+
+// ---------------------------------------------------------------- 1회차 검토 뒤 더한 시험
+
+describe('검토 1회차 보강', () => {
+  it('66. 처음 목록 칸이 있으면 양식을 받은 뒤 새로 들어간 그룹은 빼지 않는다', async () => {
+    const f = new Fake([user('a')], { a: ['g-1'] });
+    const access = await f.access();
+    const rows = acctTemplateRows(Object.values(f.users), access);
+    f.members['g-staff'] = ['a']; // 양식을 받은 뒤 교직원 팀에 들어감
+    rows[1][6] = '2학년부'; // 1학년부 → 2학년부로 고침
+    const p = buildAcctPlan(parseAcctSheets([{ name: 's', rows }]), Object.values(f.users), { access: await f.access() });
+    const a = p.changes[0].access!;
+    expect(a.groupsRemove.map((g) => g.id)).toEqual(['g-1']);
+    expect(a.groupsAdd.map((g) => g.id)).toEqual(['g-2']);
+    expect(warns(p).join()).toContain("새로 들어간 그룹 '교직원'");
+  });
+  it('67. 처음 라이선스 칸: 양식 뒤 새로 받은 라이선스도 그대로', async () => {
+    const f = new Fake([user('a')]);
+    const rows = acctTemplateRows(Object.values(f.users), await f.access());
+    f.users.a.assignedLicenses = [{ skuId: 'sku-a1' }, { skuId: 'sku-x' }];
+    f.users.a.licenseAssignmentStates = [{ skuId: 'sku-a1' }, { skuId: 'sku-x' }];
+    const p = buildAcctPlan(parseAcctSheets([{ name: 's', rows }]), Object.values(f.users), { access: await f.access() });
+    expect(p.changes).toHaveLength(0); // sku-x는 처음 목록에 없어 빼지 않음
+  });
+  it('68. 처음 목록 칸은 머리글로 알아본다', () => {
+    expect(headerField('처음 그룹(고치지 마세요)')).toBe('groupsBase');
+    expect(headerField('처음 라이선스(고치지 마세요)')).toBe('licensesBase');
+  });
+  it('69. 빼는 줄이 주는 줄보다 아래에 있어도 남은 수로 센다', async () => {
+    const f = new Fake([user('b', { assignedLicenses: [], licenseAssignmentStates: [] }), user('a', { assignedLicenses: [{ skuId: 'sku-a3' }], licenseAssignmentStates: [{ skuId: 'sku-a3' }] })]);
+    const p = await planOf(f, [row('b', '', 'M365EDU_A3_FACULTY'), row('a', '', '-')]);
+    expect(errs(p)).toEqual([]);
+  });
+  it('70. 그룹으로도 받는 라이선스는 빼도 남은 수가 늘지 않는다', async () => {
+    const f = new Fake([
+      user('a', { assignedLicenses: [{ skuId: 'sku-a3' }], licenseAssignmentStates: [{ skuId: 'sku-a3' }, { skuId: 'sku-a3', assignedByGroup: 'g' }] }),
+      user('b', { assignedLicenses: [], licenseAssignmentStates: [] })
+    ]);
+    const p = await planOf(f, [row('a', '', '-'), row('b', '', 'M365EDU_A3_FACULTY')]);
+    expect(errs(p).join()).toContain('모자랍니다');
+  });
+  it('71. 오류가 난 분이 쓰려던 라이선스는 다른 분 몫으로 남는다', async () => {
+    const f = new Fake([user('a', { assignedLicenses: [], licenseAssignmentStates: [] }), user('b', { assignedLicenses: [], licenseAssignmentStates: [] })]);
+    f.skus.find((s) => s.skuId === 'sku-a1')!.consumed = 99; // 1개 남음
+    const p = await planOf(f, [row('a', '없는부', 'Office 365 A1 (교직원)'), row('b', '', 'Office 365 A1 (교직원)')]);
+    expect(p.changes.map((c) => c.userId)).toEqual(['b']);
+  });
+  it('72. 체크를 푼 분은 라이선스 수 계산에서 뺀다', async () => {
+    const f = new Fake([user('a', { assignedLicenses: [], licenseAssignmentStates: [] }), user('b', { assignedLicenses: [], licenseAssignmentStates: [] })]);
+    f.skus.find((s) => s.skuId === 'sku-a1')!.consumed = 99;
+    const parsed = sheetOf([row('a', '', 'Office 365 A1 (교직원)'), row('b', '', 'Office 365 A1 (교직원)')]);
+    const users = Object.values(f.users);
+    const access = await f.access();
+    expect(errs(buildAcctPlan(parsed, users, { access }))).toHaveLength(1);
+    expect(errs(buildAcctPlan(parsed, users, { access, skipIds: { a: true } }))).toEqual([]);
+  });
+  it('73. 실행은 라이선스를 빼는 분을 먼저 한다', async () => {
+    const f = new Fake([user('b', { assignedLicenses: [], licenseAssignmentStates: [] }), user('a', { assignedLicenses: [{ skuId: 'sku-a3' }], licenseAssignmentStates: [{ skuId: 'sku-a3' }] })]);
+    const p = await planOf(f, [row('b', '', 'M365EDU_A3_FACULTY'), row('a', '', '-')]);
+    f.skus.find((s) => s.skuId === 'sku-a3')!.consumed = 10;
+    const orig = f.call;
+    f.call = async <T,>(m: string, path: string, body?: unknown): Promise<T> => {
+      if (path === '/users/a/assignLicense') f.skus.find((s) => s.skuId === 'sku-a3')!.consumed = 9;
+      return orig<T>(m, path, body);
+    };
+    const r = await applyAcctPlan(f.deps(), p.changes);
+    expect(r.ok).toBe(2);
+    const order = f.log.filter((l) => l.indexOf('assignLicense') > 0);
+    expect(order).toEqual(['POST /users/a/assignLicense', 'POST /users/b/assignLicense']);
+  });
+  it('74. 사용 위치를 못 정하면 라이선스 주기를 하지 않고 까닭을 적는다', async () => {
+    const f = new Fake([user('a', { usageLocation: null, assignedLicenses: [], licenseAssignmentStates: [] })]);
+    const p = await planOf(f, [row('a', '', 'POWER_BI_STANDARD')]);
+    f.fail['PATCH /users/a'] = { status: 400, message: 'bad' };
+    await applyAcctPlan(f.deps(), p.changes);
+    expect(f.log.some((l) => l.indexOf('assignLicense') > 0)).toBe(false);
+    expect(f.history!.runs[0].items[0].error).toContain('사용 위치');
+  });
+  it('75. 메일 사용 보안 그룹은 따로 알린다', () => {
+    expect(groupBlock(G('m', '반 메일', { mailEnabled: true, securityEnabled: true }))).toContain('메일 사용 보안 그룹');
+  });
+  it('76. 쉼표가 든 그룹 이름은 양식에 메일(없으면 id)로 적어 다시 올려도 맞는다', async () => {
+    const f = new Fake([user('a')], { a: ['g-comma'] });
+    f.groups = f.groups.concat([G('g-comma', '1,2학년 교사', { mail: 'onetwo@school.kr' })]);
+    const access = await f.access();
+    const rows = acctTemplateRows(Object.values(f.users), access);
+    expect(rows[1][6]).toBe('onetwo@school.kr');
+    const p = buildAcctPlan(parseAcctSheets([{ name: 's', rows }]), Object.values(f.users), { access });
+    expect(errs(p)).toEqual([]);
+    expect(p.changes).toHaveLength(0);
+  });
+  it('77. 되돌릴 때도 팀 소유자가 되었으면 빼지 않는다', async () => {
+    const f = new Fake([user('a')]);
+    await applied(f, [row('a', '교직원', '')]);
+    f.owners['g-staff'] = ['a'];
+    const r = await rollbackAcctRun(f.deps(), f.history!.runs[0].at);
+    expect(f.groupsOf('a')).toEqual(['g-staff']);
+    expect(r.failed).toBe(1);
+    expect(f.history!.runs[0].items[0].undoNote).toContain('소유자');
+  });
+  it('78. 팀 소유자 확인을 못 하면 빼지 않는다', async () => {
+    const f = new Fake([user('a')], { a: ['g-staff'] });
+    f.fail['GET /groups/g-staff/owners'] = { status: 503 };
+    await applied(f, [row('a', '-', '')]);
+    expect(f.groupsOf('a')).toEqual(['g-staff']);
+    expect(f.history!.runs[0].items[0].error).toContain('확인하지 못해');
+  });
+  it('79. 라이선스를 주는 그룹에서 빼면 경고하고 확인 대상(lic)으로 표시', async () => {
+    const f = new Fake([user('a')], { a: ['g-lic'] });
+    f.groups = f.groups.concat([G('g-lic', 'A3 교사', { assignedLicenses: [{ skuId: 'sku-a3' }] })]);
+    const p = await planOf(f, [row('a', '-', '')]);
+    expect(p.changes[0].access!.groupsRemove[0].lic).toBe(true);
+    expect(warns(p).join()).toContain('라이선스를 주는 그룹');
+  });
+  it('80. 라이선스 상태를 못 읽은 계정은 라이선스를 바꾸지 않는다', async () => {
+    const f = new Fake([user('a', { licenseAssignmentStates: undefined })]);
+    const p = await planOf(f, [row('a', '', '-')]);
+    expect(errs(p).join()).toContain('라이선스 상태');
+  });
+  it('81. 그룹을 읽지 못한 계정(memberOf 없음)은 오류', () => {
+    const p = planAccess({ id: 'z' }, { groups: ['교직원'] }, { groups: GROUPS, memberOf: {}, skus: SKUS }, indexGroups(GROUPS));
+    expect(p.errors.join()).toContain('속한 그룹을 읽지 못했습니다');
+  });
+  it('82. 되돌리면 사용 위치는 그대로 둔다고 적는다', async () => {
+    const f = new Fake([user('a', { usageLocation: null, assignedLicenses: [], licenseAssignmentStates: [] })]);
+    await applied(f, [row('a', '', 'POWER_BI_STANDARD')]);
+    await rollbackAcctRun(f.deps(), f.history!.runs[0].at);
+    expect(f.history!.runs[0].items[0].undoNote).toContain('사용 위치');
+    expect(f.lic('a')).toEqual([]);
   });
 });

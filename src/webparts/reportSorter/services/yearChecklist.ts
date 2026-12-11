@@ -139,7 +139,7 @@ export const YEAR_STEPS: IYearStep[] = [
     what: "새 업무 분장 엑셀을 올려 M365 계정의 부서·직책·내선·사무실과 그룹·라이선스를 한 번에 바꿉니다. '지금 값을 채운 양식'을 받아 고쳐 올리면 미리 보기로 지금 값과 비교한 뒤 반영하고, 잘못되면 되돌립니다.",
     where: '⚙️ 관리 › 새 학년도·학생 자료 › 선생님 계정(M365)',
     go: { tab: 'newYear', part: 'accounts' },
-    perms: '처음 실행 때 Graph 위임 권한 User.ReadWrite.All(그룹·라이선스를 바꾸면 GroupMember.ReadWrite.All·LicenseAssignment.ReadWrite.All도) 동의(전역 관리자가 ‘조직을 대신하여 동의’). 실행하는 계정에 사용자 관리자 이상 역할(그룹은 그룹 관리자, 라이선스는 라이선스 관리자로도 됨).',
+    perms: '처음 실행 때 Graph 위임 권한 User.ReadWrite.All(그룹·라이선스를 바꾸면 GroupMember.ReadWrite.All·LicenseAssignment.ReadWrite.All도) 동의(전역 관리자가 ‘조직을 대신하여 동의’). 실행하는 계정에 사용자 관리자 이상 역할(그룹·라이선스 바꾸기도 이 역할로 됨).',
     cautions: [
       '빈 칸은 그대로, ‘-’는 지우기입니다.',
       '그룹·라이선스 칸은 그 선생님이 가질 전체 목록입니다. 목록에서 지운 그룹·라이선스는 빠집니다(동적·메일·역할 그룹, Teams 수업 팀, 그룹으로 받은 라이선스는 앱이 건드리지 않음).',
