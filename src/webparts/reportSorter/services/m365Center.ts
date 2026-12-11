@@ -1655,6 +1655,9 @@ const roleName = (n: string): string => ROLE_KO[n] || n;
  * 역할마다 회원을 쪽 넘김으로 읽고($expand는 20명까지만 줌), 역할을 받은 그룹은 그 회원까지 펼친다.
  * 대기 중(PIM) 역할도 읽을 수 있으면 넣는다(라이선스가 없으면 조용히 건너뜀).
  */
+function isBadRequest(e: unknown): boolean {
+  return !!e && typeof e === 'object' && (e as { status?: number }).status === 400;
+}
 export async function loadRoleHolders(call: CenterCall, scopes?: string[]): Promise<{ [userId: string]: string[] }> {
   const c: CenterCall = (m, p, b, h) => call(m, p, b, h, scopes);
   const out: { [userId: string]: string[] } = {};
@@ -1662,22 +1665,44 @@ export async function loadRoleHolders(call: CenterCall, scopes?: string[]): Prom
     const l = (out[id] = out[id] || []);
     if (l.indexOf(name) < 0) l.push(name);
   };
+  /** 학교(테넌트)에 따라 $top·$select·형 변환을 받지 않아 400이 날 수 있어, 그때는 더 단순한 주소로 다시 읽는다 */
+  const pages = async <T,>(paths: string[]): Promise<T[]> => {
+    let last: unknown;
+    for (const p of paths) {
+      try {
+        return await allPages<T>(c, p);
+      } catch (e) {
+        last = e;
+        if (!isBadRequest(e)) throw e;
+      }
+    }
+    throw last;
+  };
   const groupsSeen: { [id: string]: boolean } = {};
   const expandGroup = async (gid: string, name: string): Promise<void> => {
     if (groupsSeen[`${gid}/${name}`]) return;
     groupsSeen[`${gid}/${name}`] = true;
-    const mem = await allPages<{ id: string }>(c, `/groups/${enc(gid)}/transitiveMembers/microsoft.graph.user?$select=id&$top=999`);
-    mem.forEach((m) => add(m.id, name));
+    const g = enc(gid);
+    const mem = await pages<{ id: string; '@odata.type'?: string }>([
+      `/groups/${g}/transitiveMembers/microsoft.graph.user?$select=id&$top=999`,
+      `/groups/${g}/transitiveMembers?$select=id`,
+      `/groups/${g}/transitiveMembers`
+    ]);
+    mem.forEach((m) => {
+      const t = String(m['@odata.type'] || '');
+      if (!t || /user$/i.test(t)) add(m.id, name);
+    });
   };
   type Obj = { id: string; '@odata.type'?: string };
-  const roles = await allPages<{ id: string; displayName: string; roleTemplateId?: string }>(c, '/directoryRoles?$select=id,displayName,roleTemplateId');
+  const roles = await pages<{ id: string; displayName: string; roleTemplateId?: string }>(['/directoryRoles?$select=id,displayName,roleTemplateId', '/directoryRoles']);
   const byTemplate: { [t: string]: string } = {};
   roles.forEach((r) => {
     if (r.roleTemplateId) byTemplate[r.roleTemplateId] = roleName(r.displayName);
   });
   await pool(roles, 4, async (role) => {
     const name = roleName(role.displayName);
-    const mem = await allPages<Obj>(c, `/directoryRoles/${enc(role.id)}/members?$select=id&$top=999`);
+    // 역할 회원 목록은 $top을 받지 않는다(400). $select만 쓰고, 그것도 안 되면 그냥 읽는다
+    const mem = await pages<Obj>([`/directoryRoles/${enc(role.id)}/members?$select=id`, `/directoryRoles/${enc(role.id)}/members`]);
     for (const m of mem) {
       const t = String(m['@odata.type'] || '');
       if (/group$/i.test(t)) await expandGroup(m.id, name);

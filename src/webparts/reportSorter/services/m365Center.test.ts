@@ -801,7 +801,7 @@ describe('검토 1회차 보완', () => {
   it('관리자 역할: 역할마다 쪽 넘김, 역할 그룹은 회원까지, 대기 역할 표시', async () => {
     const pages: { [p: string]: unknown } = {
       '/directoryRoles?$select=id,displayName,roleTemplateId': { value: [{ id: 'r1', displayName: 'User Administrator', roleTemplateId: 't1' }] },
-      '/directoryRoles/r1/members?$select=id&$top=999': { value: [{ '@odata.type': '#microsoft.graph.user', id: 'u1' }, { '@odata.type': '#microsoft.graph.group', id: 'rg' }], '@odata.nextLink': 'next1' },
+      '/directoryRoles/r1/members?$select=id': { value: [{ '@odata.type': '#microsoft.graph.user', id: 'u1' }, { '@odata.type': '#microsoft.graph.group', id: 'rg' }], '@odata.nextLink': 'next1' },
       next1: { value: [{ '@odata.type': '#microsoft.graph.user', id: 'u2' }] },
       '/groups/rg/transitiveMembers/microsoft.graph.user?$select=id&$top=999': { value: [{ id: 'u3' }] },
       '/roleManagement/directory/roleEligibilitySchedules?$select=principalId,roleDefinitionId&$expand=principal': { value: [{ principalId: 'u4', roleDefinitionId: 't1', principal: { id: 'u4', '@odata.type': '#microsoft.graph.user' } }] }
@@ -816,6 +816,31 @@ describe('검토 1회차 보완', () => {
     expect(r.u3).toEqual(['사용자 관리자']);
     expect(r.u4).toEqual(['사용자 관리자(대기)']);
     expect(adminRolesOnly({ x: ['디렉터리 읽기 권한자(대기)'] })).toEqual({});
+  });
+  it('관리자 역할: 쿼리 옵션을 받지 않아 400이 나면 더 단순한 주소로 다시 읽는다', async () => {
+    const pages: { [p: string]: unknown } = {
+      '/directoryRoles': { value: [{ id: 'r1', displayName: 'Global Administrator', roleTemplateId: 't1' }] },
+      '/directoryRoles/r1/members': { value: [{ '@odata.type': '#microsoft.graph.user', id: 'u1' }, { '@odata.type': '#microsoft.graph.group', id: 'rg' }] },
+      '/groups/rg/transitiveMembers?$select=id': { value: [{ '@odata.type': '#microsoft.graph.user', id: 'u3' }, { '@odata.type': '#microsoft.graph.group', id: 'g2' }] }
+    };
+    const seen: string[] = [];
+    const call = async <T,>(m: string, p: string): Promise<T> => {
+      seen.push(p);
+      if (p.indexOf('roleEligibility') >= 0) throw err(403);
+      if (!(p in pages)) throw err(400);
+      return pages[p] as T;
+    };
+    const r = await loadRoleHolders(call);
+    expect(r.u1).toEqual(['전역 관리자']);
+    expect(r.u3).toEqual(['전역 관리자']);
+    expect(r.g2).toBeUndefined();
+    expect(seen).toContain('/directoryRoles/r1/members?$select=id');
+  });
+  it('관리자 역할: 400이 아닌 오류(권한 없음)는 다시 읽지 않고 그대로 알린다', async () => {
+    const call = async <T,>(): Promise<T> => {
+      throw err(403);
+    };
+    await expect(loadRoleHolders(call)).rejects.toMatchObject({ status: 403 });
   });
   it('계정 만들기: 처음부터 권한 오류가 3번 이어지면 멈춘다', async () => {
     const d = fakeDeps({ fail: (m, p) => (m === 'POST' && p === '/users' ? err(403) : undefined) });

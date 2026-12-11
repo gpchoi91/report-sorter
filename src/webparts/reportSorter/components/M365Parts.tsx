@@ -368,7 +368,7 @@ export function PasswordDialog(p: { list: { name: string; upn: string; password:
     <Dialog
       hidden={false}
       onDismiss={p.onDismiss}
-      modalProps={{ isBlocking: true }}
+      modalProps={{ isBlocking: true, className: styles.reqDialog }}
       minWidth={340}
       maxWidth={720}
       dialogContentProps={{ type: DialogType.normal, title: '🔑 임시 비밀번호', subText: '이 창을 닫으면 다시 볼 수 없습니다. 복사하거나 엑셀로 받아 본인에게 따로 전해 주세요.' }}
@@ -441,7 +441,7 @@ export function ConfirmRun(p: {
   const need = p.typeCount !== undefined ? String(p.typeCount) : '';
   const ok = !need || typed.replace(/\D/g, '') === need;
   return (
-    <Dialog hidden={false} onDismiss={p.onDismiss} modalProps={{ isBlocking: true }} minWidth={320} maxWidth={560} dialogContentProps={{ type: DialogType.normal, title: p.title }}>
+    <Dialog hidden={false} onDismiss={p.onDismiss} modalProps={{ isBlocking: true, className: styles.reqDialog }} minWidth={320} maxWidth={560} dialogContentProps={{ type: DialogType.normal, title: p.title }}>
       <ul style={{ margin: 0, paddingLeft: 18, wordBreak: 'keep-all' }}>
         {p.lines.map((l, i) => (
           <li key={i}>{l}</li>
