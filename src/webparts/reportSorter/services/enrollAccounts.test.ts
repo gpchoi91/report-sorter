@@ -1,0 +1,158 @@
+import { ICGroup, ICRun, ICUser, newUserProblems } from './m365Center';
+import {
+  DELETE_WAIT_DAYS,
+  IEaInput,
+  IEaRow,
+  actionable,
+  blockedAt,
+  classGroup,
+  enrollNotifyHtml,
+  enrollTodo,
+  notifyTargets,
+  rosterCheck,
+  studentDomain,
+  studentNameFormat,
+  studentPrefix,
+  studentSku
+} from './enrollAccounts';
+
+const DAY = 24 * 60 * 60 * 1000;
+const NOW = Date.parse('2026-06-10T03:00:00Z');
+const u = (id: string, upn: string, name: string, x: Partial<ICUser> = {}): ICUser => ({ id, userPrincipalName: upn, displayName: name, accountEnabled: true, ...x });
+const g = (id: string, name: string, x: Partial<ICGroup> = {}): ICGroup => ({ id, displayName: name, securityEnabled: true, mailEnabled: false, groupTypes: [], ...x });
+const row = (kind: string, id: string, name: string, x: Partial<IEaRow> = {}): IEaRow => ({ kind, id, name, inDate: '', outDate: '', ...x });
+
+const users: ICUser[] = [
+  u('a', '26_10101@school.kr', '10101 김하나', { assignedLicenses: [{ skuId: 'STU' }] }),
+  u('b', '26_20105@school.kr', '20105 이둘', { assignedLicenses: [{ skuId: 'STU' }] }),
+  u('c', '26_20106@school.kr', '20106 박셋', { accountEnabled: false }),
+  u('t', 'teacher@school.kr', '최선생', { assignedLicenses: [{ skuId: 'FAC' }] })
+];
+const groups: ICGroup[] = [g('g201', '2학년 1반', { mail: '201@school.kr', groupTypes: ['Unified'], mailEnabled: true }), g('g101', '1학년 1반')];
+const base = (x: Partial<IEaInput> = {}): IEaInput => ({ rows: [], users, groups, runs: [], prefix: '26', domain: 'school.kr', nameFormat: 'idName', now: NOW, ...x });
+
+describe('학적변동 계정: 학교 규칙 읽기', () => {
+  it('주소 앞자리·도메인·표시 이름 형식·학생 라이선스를 지금 학생 계정에서 읽는다', () => {
+    expect(studentPrefix(users, 2027)).toBe('26');
+    expect(studentPrefix([], 2027)).toBe('27');
+    expect(studentDomain(users, 'x.kr')).toBe('school.kr');
+    expect(studentNameFormat(users)).toBe('idName');
+    expect(studentNameFormat([u('a', '26_10101@s.kr', '김하나')])).toBe('name');
+    expect(studentSku(users, [{ skuId: 'FAC', skuPartNumber: 'STANDARDWOFFPACK_FACULTY', enabled: 9, consumed: 1 }, { skuId: 'STU', skuPartNumber: 'STANDARDWOFFPACK_STUDENT', enabled: 9, consumed: 1 }])).toBe('STU');
+  });
+  it('반 그룹: 메일 주소가 반 모양(201@)인 그룹을 고르고, 메일 그룹이면 명령 안내', () => {
+    expect(classGroup(groups, 2, 1).group!.id).toBe('g201');
+    const dl = [g('d201', '2-1 반 메일', { mail: '201@school.kr', mailEnabled: true, securityEnabled: false })];
+    const r = classGroup(dl, 2, 1);
+    expect(r.group!.id).toBe('d201');
+    expect(r.note).toMatch(/PowerShell/);
+    expect(classGroup(groups, 3, 5).note).toMatch(/찾지 못했습니다/);
+    const two = [g('x', '2학년 1반'), g('y', '2학년 1반 팀')];
+    expect(classGroup(two, 2, 1).group).toBeUndefined();
+  });
+});
+
+describe('학적변동 계정: 할 일 만들기', () => {
+  it('전입: 계정이 없으면 26_학번 주소·반 그룹·표시 이름을 채운다', () => {
+    const r = enrollTodo(base({ rows: [row('전입', '20128', '정넷', { inDate: '2026-06-01' })] }));
+    expect(r).toHaveLength(1);
+    expect(r[0]).toMatchObject({ action: 'create', local: '26_20128', display: '20128 정넷', groupId: 'g201', grade: 2, cls: 1, date: '2026-06-01' });
+  });
+  it('전입: 이미 계정이 있고 로그인 되면 할 일 없음, 막혀 있으면 풀기', () => {
+    expect(enrollTodo(base({ rows: [row('전입', '20105', '이 둘')] }))).toHaveLength(0);
+    const r = enrollTodo(base({ rows: [row('재입학', '20106', '박셋')] }));
+    expect(r[0].action).toBe('unblock');
+  });
+  it('전입: 같은 주소를 다른 학생 계정이 쓰면 만들지 않고 확인 필요', () => {
+    const r = enrollTodo(base({ rows: [row('전입', '20105', '새학생')] }));
+    expect(r[0].action).toBe('check');
+    expect(r[0].problem).toMatch(/이둘|20105 이둘/);
+  });
+  it('전입: 학번이 5자리가 아니면 확인 필요, 전출의 잘못된 학번은 무시', () => {
+    const r = enrollTodo(base({ rows: [row('전입', '2128', '가'), row('전출', 'x', '나')] }));
+    expect(r).toHaveLength(1);
+    expect(r[0].action).toBe('check');
+  });
+  it('전출·자퇴: 로그인 되면 막기, 휴학은 막기만', () => {
+    const r = enrollTodo(base({ rows: [row('전출', '10101', '김하나', { outDate: '2026-06-01' }), row('휴학', '20105', '이둘')] }));
+    expect(r.map((x) => [x.id, x.action])).toEqual([
+      ['10101', 'block'],
+      ['20105', 'hold']
+    ]);
+  });
+  it('전출: 막혔지만 라이선스가 남아 있으면 다시 회수', () => {
+    const us = users.map((x) => (x.id === 'c' ? { ...x, assignedLicenses: [{ skuId: 'STU' }] } : x));
+    expect(enrollTodo(base({ users: us, rows: [row('자퇴', '20106', '박셋')] }))[0].action).toBe('block');
+  });
+  it('전출: 막은 날(관리센터 기록, 없으면 전출일자)부터 30일 뒤 삭제', () => {
+    const run = (at: string, rolled?: boolean): ICRun => ({
+      at,
+      by: 'a',
+      byMail: 'a@s',
+      kind: 'change',
+      summary: '',
+      status: 'done',
+      rolledBackAt: rolled ? at : undefined,
+      rows: [{ userId: 'c', name: '박셋', upn: '26_20106@school.kr', steps: [{ kind: 'signIn', label: '로그인 막기', after: '막힘', result: 'ok' }] }]
+    });
+    const recent = new Date(NOW - 5 * DAY).toISOString();
+    let r = enrollTodo(base({ rows: [row('전출', '20106', '박셋', { outDate: '2026-01-01' })], runs: [run(recent)] }));
+    expect(r[0].action).toBe('wait');
+    expect(r[0].deleteFrom).toBe(new Date(NOW + (DELETE_WAIT_DAYS - 5) * DAY).toISOString().slice(0, 10));
+    // 되돌린 기록은 막은 날이 아님 → 전출일자로
+    r = enrollTodo(base({ rows: [row('전출', '20106', '박셋', { outDate: '2026-01-01' })], runs: [run(recent, true)] }));
+    expect(r[0].action).toBe('delete');
+    expect(blockedAt([run(recent)], 'c')).toBe(recent);
+    expect(actionable(enrollTodo(base({ rows: [row('전출', '20106', '박셋')], runs: [run(recent)] })))).toHaveLength(0);
+  });
+  it('같은 학번은 가장 나중 기록만(전출 뒤 재입학)', () => {
+    const r = enrollTodo(base({ rows: [row('전출', '20106', '박셋', { outDate: '2026-03-10', row: 3 }), row('재입학', '20106', '박셋', { inDate: '2026-05-01', row: 4 })] }));
+    expect(r[0].action).toBe('unblock');
+  });
+  it('전출: 계정 이름이 기록과 다르면 확인 필요(다른 학생 계정을 막지 않음)', () => {
+    const r = enrollTodo(base({ rows: [row('전출', '10101', '홍길동')] }));
+    expect(r[0].action).toBe('check');
+    expect(r[0].problem).toMatch(/다릅니다/);
+  });
+  it('만들기 검사: 학생 주소는 학적변동 탭(student)에서만 허용', () => {
+    const o = { domain: 'school.kr', licenses: [], groups: [], password: { mode: 'random' as const, force: true } };
+    const n = [{ name: '정넷', local: '26_20128' }];
+    expect(newUserProblems(n, o, users, [])[0]).toEqual(expect.arrayContaining([expect.stringMatching(/학생 계정 화면/)]));
+    expect(newUserProblems(n, { ...o, student: true }, users, [])[0]).toBeUndefined();
+  });
+});
+
+describe('학적변동 계정: 명단 맞춰 보기', () => {
+  it('명단에 없는 계정, 계정 없는 학생, 반 그룹에 빠진 학생', () => {
+    const students = [
+      { grade: 1, cls: 1, num: 1, name: '김하나' },
+      { grade: 2, cls: 1, num: 28, name: '정넷' },
+      { grade: 2, cls: 1, num: 6, name: '박셋' }
+    ];
+    const r = rosterCheck(students, base(), { g101: [], g201: [] }, []);
+    expect(r.missing.map((x) => [x.id, x.action])).toEqual([
+      ['20106', 'unblock'],
+      ['20128', 'create']
+    ]);
+    expect(r.extra.map((x) => x.user.id)).toEqual(['b']);
+    expect(r.wrongGroup.map((x) => x.user.id)).toEqual(['a']);
+    // 학적변동 할 일에 이미 있는 학번은 빼고, 읽지 않은 그룹은 판단하지 않음
+    const r2 = rosterCheck(students, base(), {}, ['20128']);
+    expect(r2.missing.map((x) => x.id)).toEqual(['20106']);
+    expect(r2.wrongGroup).toHaveLength(0);
+  });
+});
+
+describe('학적변동 계정: 알림', () => {
+  it('담당자(없으면 관리자)에게, 나는 빼고', () => {
+    expect(notifyTargets([{ email: 'M@s.kr' }, { email: 'me@s.kr' }], [{ email: 'adm@s.kr' }], 'ME@s.kr')).toEqual(['m@s.kr']);
+    expect(notifyTargets([], [{ email: 'adm@s.kr' }], 'me@s.kr')).toEqual(['adm@s.kr']);
+  });
+  it('채팅 글: 반·이름·할 일·바로가기(글자는 이스케이프)', () => {
+    const h = enrollNotifyHtml({ kind: '전입', id: '20128', name: '<정넷>' }, 'https://x/?feature=m365:enroll');
+    expect(h).toMatch(/2학년 1반 &lt;정넷&gt;\(20128\)/);
+    expect(h).toMatch(/계정을 만들어/);
+    expect(h).toMatch(/href="https:\/\/x\//);
+    expect(enrollNotifyHtml({ kind: '휴학', id: '20128', name: 'a' })).toMatch(/로그인을 막아/);
+  });
+});

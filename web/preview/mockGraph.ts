@@ -259,10 +259,20 @@ async function wbModel(roster: ArrayBuffer): Promise<{ [sheet: string]: string[]
     const wb = await loadWorkbook('r.xlsx', roster);
     book = {};
     wb.worksheets.forEach((w) => (book![w.name] = sheetToRows(w)));
+    // 학적변동 계정 탭 미리보기(1.89.0): 올해 학적변동 시트
+    book['2026학년도 학적변동'] = [
+      [],
+      ['', '구분', '학번', '성명', '생년월일', '전', '현', '전출일자(자퇴일자)', '전입일자', '세부사유', '나이스 처리여부', '담임교사'],
+      ['', '전입', '20211', '신입생', '', '서울고', '대진고', '', '2026.06.01.', '거주지 이전', '', ''],
+      ['', '전출', '10101', '이서연', '', '대진고', '부산고', '2026.05.20.', '', '거주지 이전', '', ''],
+      ['', '휴학', '30105', '강서준', '', '', '', '2026.05.02.', '', '질병', '', ''],
+      ['', '자퇴', '10204', '강서준', '', '', '', '2026.03.20.', '', '개인 사유', '', '']
+    ];
   }
   return book;
 }
 async function workbook(u: string, method: string, roster: ArrayBuffer, body: unknown): Promise<Response | undefined> {
+  if (/\/workbook\/worksheets\?/.test(u) && u.indexOf('/drives/') === 0) return json({ value: Object.keys(await wbModel(roster)).map((name) => ({ name })) });
   const m = /\/workbook\/worksheets\/([^/]+)\/(.*)$/.exec(u.split('?')[0]);
   if (!m) return undefined;
   const sheet = decodeURIComponent(m[1]).replace(/''/g, "'");
@@ -386,7 +396,9 @@ function m365Route(u: string): Response | undefined {
         t('han', '한솔', '교무부', { accountEnabled: false }),
         t('adm', '정관리', '정보부'),
         t('newbie', '오새봄', '', { usageLocation: null, assignedLicenses: [], licenseAssignmentStates: [] }),
-        { id: 's10101', displayName: '강민준', userPrincipalName: '26_10101@school.kr', accountEnabled: true, usageLocation: 'KR', assignedLicenses: [{ skuId: 'sku-s' }] }
+        { id: 's10101', displayName: '강민준', userPrincipalName: '26_10101@school.kr', accountEnabled: true, usageLocation: 'KR', assignedLicenses: [{ skuId: 'sku-s' }] },
+        { id: 's30105', displayName: '강서준', userPrincipalName: '26_30105@school.kr', accountEnabled: true, usageLocation: 'KR', assignedLicenses: [{ skuId: 'sku-s' }] },
+        { id: 's10204', displayName: '강서준', userPrincipalName: '26_10204@school.kr', accountEnabled: false, usageLocation: 'KR', assignedLicenses: [] }
       ]
     });
   }
@@ -397,7 +409,9 @@ function m365Route(u: string): Response | undefined {
         { id: 'info', displayName: '정보부', mail: 'info@school.kr', groupTypes: ['Unified'], mailEnabled: true, securityEnabled: false, resourceProvisioningOptions: ['Team'] },
         { id: 'dl', displayName: '전체 교사 메일', mail: 'all@school.kr', mailEnabled: true, securityEnabled: false, groupTypes: [] },
         { id: 'dyn', displayName: '모든 학생(자동)', groupTypes: ['DynamicMembership'], membershipRule: 'x', securityEnabled: true },
-        { id: 'roleg', displayName: '관리자 그룹', securityEnabled: true, mailEnabled: false, groupTypes: [], isAssignableToRole: true }
+        { id: 'roleg', displayName: '관리자 그룹', securityEnabled: true, mailEnabled: false, groupTypes: [], isAssignableToRole: true },
+        { id: 'c202', displayName: '2-2반', mail: '202@school.kr', mailEnabled: true, securityEnabled: false, groupTypes: [] },
+        { id: 'c101', displayName: '1학년 1반', mail: '101@school.kr', groupTypes: ['Unified'], mailEnabled: true, securityEnabled: false }
       ]
     });
   const gm = /^\/groups\/(tg|info|dl|roleg)\/(members|owners)/.exec(u);

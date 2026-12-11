@@ -1,0 +1,372 @@
+import { IStudent } from './classify';
+import { IN_KINDS, parseId, studentId } from './enrollment';
+import { ICGroup, ICRun, ICUser, groupBlockReason, isMailOnlyGroup } from './m365Center';
+import { ISaSku, NameFormat, classKey, displayNameOf, idOfUpn, isStudentUpn, matchGroups } from './studentAccounts';
+
+/**
+ * M365 간편 관리센터 › 🔄 학적변동 계정(1.89.0)
+ * 학적변동 엑셀(전입·편입·재입학·전출·자퇴·휴학)과 학교 계정을 견주어 할 일을 만든다(순수 함수).
+ *  - 전입·편입·재입학: 계정이 없으면 만들기(주소 {학년도}_{학번}@, 반 그룹, 학생 라이선스), 막혀 있으면 풀기
+ *  - 전출·자퇴: 로그인 막기 + 라이선스 회수 → 막은 날부터 30일 뒤 삭제
+ *  - 휴학: 로그인 막기
+ * 할 일은 따로 저장하지 않는다. 처리하면 계정 상태가 바뀌어 저절로 목록에서 빠진다.
+ */
+
+export const DELETE_WAIT_DAYS = 30;
+const DAY = 24 * 60 * 60 * 1000;
+
+export type EaAction = 'create' | 'unblock' | 'block' | 'hold' | 'delete' | 'wait' | 'check';
+
+export const EA_ACTION_TEXT: Record<EaAction, string> = {
+  create: '계정 만들기',
+  unblock: '로그인 풀기',
+  block: '로그인 막기·라이선스 회수',
+  hold: '로그인 막기(휴학)',
+  delete: '계정 삭제',
+  wait: '삭제 기다림',
+  check: '확인 필요'
+};
+
+/** 학적변동 엑셀 한 줄(필요한 칸만) */
+export interface IEaRow {
+  kind: string;
+  id: string;
+  name: string;
+  outDate: string;
+  inDate: string;
+  row?: number;
+}
+
+export interface IEaItem {
+  key: string;
+  id: string;
+  name: string;
+  /** 학적변동 구분(전입 등). 명단 맞춰 보기에서 온 것은 '명단' */
+  kind: string;
+  /** 전입일자·전출일자(YYYY-MM-DD) */
+  date: string;
+  grade: number;
+  cls: number;
+  action: EaAction;
+  source: 'enroll' | 'roster';
+  /** 지금 계정(만들기 말고는 있음) */
+  user?: ICUser;
+  /** 만들 계정 주소 @ 앞 */
+  local?: string;
+  /** 만들 계정 표시 이름 */
+  display?: string;
+  /** 넣을 반 그룹 */
+  groupId?: string;
+  /** 반 그룹에 대한 알림(못 찾음·여럿·메일 그룹) */
+  groupNote?: string;
+  /** 알아 둘 점 */
+  note?: string;
+  /** 이것 때문에 할 수 없음 */
+  problem?: string;
+  /** 로그인을 막은 날(ISO) */
+  since?: string;
+  /** 이 날부터 삭제 가능(YYYY-MM-DD) */
+  deleteFrom?: string;
+}
+
+export interface IEaInput {
+  rows: IEaRow[];
+  users: ICUser[];
+  groups: ICGroup[];
+  runs: ICRun[];
+  /** 계정 주소 앞자리(학년도 두 자리, 예 '26'). 빈 글자면 앞자리 없이 학번만 */
+  prefix: string;
+  domain: string;
+  nameFormat: NameFormat;
+  now: number;
+  /** 테스트 주소: 시험 기록도 막은 날로 친다 */
+  test?: boolean;
+}
+
+const lower = (s?: unknown): string => String(s || '').trim().toLowerCase();
+/** 표시 이름에서 학번(26_10101·10101)과 빈칸·괄호를 뺀 이름 */
+export const nameOf = (s?: unknown): string =>
+  String(s || '')
+    .replace(/(?:\d{2}_)?\d{5}/g, '')
+    .replace(/\(.*?\)/g, '')
+    .replace(/\s/g, '')
+    .toLowerCase();
+export const sameName = (u: Pick<ICUser, 'displayName'>, name: string): boolean => !!nameOf(name) && nameOf(u.displayName) === nameOf(name);
+/** 줄의 날짜(전입류는 전입일자, 나머지는 전출일자) */
+const rowDay = (r: IEaRow): string => (IN_KINDS.indexOf(r.kind) >= 0 ? r.inDate || r.outDate : r.outDate || r.inDate) || '';
+const enabled = (u: ICUser): boolean => u.accountEnabled !== false;
+const isoDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+
+/** 학생 계정 주소 앞자리: 로그인 되는 학생 계정에서 가장 많이 쓰는 것(없으면 학년도 두 자리) */
+export function studentPrefix(users: ICUser[], year: number): string {
+  const n: { [p: string]: number } = {};
+  users.forEach((u) => {
+    if (!enabled(u) || !isStudentUpn(u.userPrincipalName)) return;
+    const m = /^(?:(\d{2})_)?\d{5}@/.exec(lower(u.userPrincipalName));
+    if (!m) return;
+    const p = m[1] || '';
+    n[p] = (n[p] || 0) + 1;
+  });
+  const best = Object.keys(n).sort((a, b) => n[b] - n[a] || (a < b ? 1 : -1))[0];
+  return best !== undefined ? best : String(year % 100).padStart(2, '0');
+}
+
+/** 학생 계정 도메인: 학생 계정에서 가장 많이 쓰는 것 */
+export function studentDomain(users: ICUser[], fallback: string): string {
+  const n: { [d: string]: number } = {};
+  users.forEach((u) => {
+    if (!isStudentUpn(u.userPrincipalName)) return;
+    const d = lower(u.userPrincipalName).split('@')[1];
+    if (d) n[d] = (n[d] || 0) + 1;
+  });
+  return Object.keys(n).sort((a, b) => n[b] - n[a])[0] || lower(fallback);
+}
+
+/** 학생 표시 이름 형식(학번 이름 / 이름) */
+export function studentNameFormat(users: ICUser[]): NameFormat {
+  let withId = 0;
+  let all = 0;
+  users.forEach((u) => {
+    const id = isStudentUpn(u.userPrincipalName) ? idOfUpn(u.userPrincipalName) : undefined;
+    if (!id) return;
+    all++;
+    if (u.displayName.indexOf(id) >= 0) withId++;
+  });
+  return all && withId > all / 2 ? 'idName' : 'name';
+}
+
+/** 학생 라이선스: 학생 계정이 직접 받은 것 중 가장 많은 것(없으면 이름에 STUDENT가 있는 것) */
+export function studentSku(users: ICUser[], skus: ISaSku[]): string | undefined {
+  const have: { [id: string]: boolean } = {};
+  skus.forEach((s) => (have[s.skuId] = true));
+  const n: { [id: string]: number } = {};
+  users.forEach((u) => {
+    if (!isStudentUpn(u.userPrincipalName)) return;
+    const byGroup: { [id: string]: boolean } = {};
+    (u.licenseAssignmentStates || []).forEach((st) => st.assignedByGroup && (byGroup[st.skuId] = true));
+    (u.assignedLicenses || []).forEach((l) => {
+      if (have[l.skuId] && !byGroup[l.skuId]) n[l.skuId] = (n[l.skuId] || 0) + 1;
+    });
+  });
+  const best = Object.keys(n).sort((a, b) => n[b] - n[a])[0];
+  if (best) return best;
+  const st = skus.find((s) => /STUDENT|STUUSE/.test(s.skuPartNumber));
+  return st ? st.skuId : undefined;
+}
+
+/** 메일 주소가 반 모양(201@)인지 */
+export const isClassMail = (g: Pick<ICGroup, 'mail'>, grade: number, cls: number): boolean => lower(g.mail).indexOf(`${grade}${String(cls).padStart(2, '0')}@`) === 0;
+
+/** 반 그룹: 메일 주소가 반 모양(201@)인 그룹을 먼저, 그다음 앱에서 회원을 바꿀 수 있는 그룹 */
+export function classGroup(groups: ICGroup[], grade: number, cls: number): { group?: ICGroup; note?: string } {
+  const all = (matchGroups(groups)[classKey(grade, cls)] || []) as ICGroup[];
+  if (!all.length) return { note: `${grade}학년 ${cls}반 그룹을 찾지 못했습니다. 만든 뒤 그룹은 따로 넣어 주세요.` };
+  const mailLike = all.filter((g) => isClassMail(g, grade, cls));
+  let pick = mailLike.length === 1 ? mailLike : all.filter((g) => !groupBlockReason(g));
+  if (pick.length !== 1 && mailLike.length > 1) pick = mailLike;
+  if (pick.length === 1) {
+    const g = pick[0];
+    if (isMailOnlyGroup(g)) return { group: g, note: `'${g.displayName}'은 메일 그룹이라 만든 뒤 PowerShell 명령으로 넣어야 합니다(명령을 보여 드립니다).` };
+    const why = groupBlockReason(g);
+    return why ? { note: why } : { group: g };
+  }
+  return { note: `${grade}학년 ${cls}반 그룹이 여러 개입니다(${all.map((g) => g.displayName).join(', ')}). 넣을 그룹을 골라 주세요.` };
+}
+
+/** 관리센터 기록에서 이 계정의 로그인을 막은 가장 최근 때(되돌린 기록은 뺌) */
+export function blockedAt(runs: ICRun[], userId: string, test?: boolean): string | undefined {
+  let at: string | undefined;
+  runs.forEach((r) => {
+    if (r.rolledBackAt || (r.test && !test)) return;
+    r.rows.forEach((row) => {
+      if (row.userId !== userId) return;
+      const hit = row.steps.some((s) => s.kind === 'signIn' && s.after === '막힘' && (s.result === 'ok' || s.result === 'simulated'));
+      if (hit && (!at || r.at > at)) at = r.at;
+    });
+  });
+  return at;
+}
+
+/** 직접 받은 라이선스(그룹으로 받은 것은 개인에게서 뺄 수 없음) */
+export function directSkus(u: ICUser): string[] {
+  const byGroup: { [id: string]: boolean } = {};
+  (u.licenseAssignmentStates || []).forEach((st) => st.assignedByGroup && (byGroup[st.skuId] = true));
+  return (u.assignedLicenses || []).map((l) => l.skuId).filter((id) => !byGroup[id]);
+}
+
+interface IIndex {
+  byId: { [id: string]: ICUser[] };
+  taken: { [addr: string]: ICUser };
+}
+function index(users: ICUser[]): IIndex {
+  const byId: IIndex['byId'] = {};
+  const taken: IIndex['taken'] = {};
+  users.forEach((u) => {
+    taken[lower(u.userPrincipalName)] = u;
+    if (u.mail) taken[lower(u.mail)] = u;
+    (u.proxyAddresses || []).forEach((p) => (taken[lower(p.replace(/^smtp:/i, ''))] = u));
+    if (!isStudentUpn(u.userPrincipalName)) return;
+    const id = idOfUpn(u.userPrincipalName);
+    if (id) (byId[id] = byId[id] || []).push(u);
+  });
+  return { byId, taken };
+}
+
+/** 학번 계정 중 이름이 같은 것(주소 앞자리가 지금 것 → 로그인 되는 것 순) */
+function pickSame(list: ICUser[], name: string, want: string): ICUser | undefined {
+  const same = list.filter((u) => sameName(u, name));
+  same.sort((a, b) => (lower(b.userPrincipalName) === want ? 1 : 0) - (lower(a.userPrincipalName) === want ? 1 : 0) || (enabled(b) ? 1 : 0) - (enabled(a) ? 1 : 0));
+  return same[0];
+}
+
+/** 만들 계정 한 명(전입·명단에서 빠진 학생 공통) */
+function createItem(base: Omit<IEaItem, 'action'>, inp: IEaInput, ix: IIndex): IEaItem {
+  const local = inp.prefix ? `${inp.prefix}_${base.id}` : base.id;
+  const upn = `${local}@${lower(inp.domain)}`;
+  const it: IEaItem = { ...base, action: 'create', local, display: displayNameOf(inp.nameFormat, base.id, base.name.trim()) };
+  const other = ix.taken[upn];
+  if (other) {
+    it.action = 'check';
+    it.user = other;
+    it.problem = `${upn}을(를) '${other.displayName}' 계정이 쓰고 있습니다. 전출·졸업한 학생 계정이면 먼저 정리(삭제)한 뒤 만들어 주세요.`;
+    return it;
+  }
+  const g = classGroup(inp.groups, base.grade, base.cls);
+  if (g.group) it.groupId = g.group.id;
+  if (g.note) it.groupNote = g.note;
+  const twin = inp.users.filter((u) => isStudentUpn(u.userPrincipalName) && sameName(u, base.name));
+  if (twin.length) it.note = `같은 이름 학생 계정이 있습니다(${twin.map((u) => u.userPrincipalName).join(', ')}). 재입학한 같은 학생이면 그 계정을 다시 쓰는 편이 나을 수 있습니다.`;
+  return it;
+}
+
+/** 학적변동 기록 → 할 일. 같은 학번은 가장 나중 줄(날짜 → 행 순)만 본다 */
+export function enrollTodo(inp: IEaInput): IEaItem[] {
+  const ix = index(inp.users);
+  const latest: { [id: string]: IEaRow } = {};
+  const bad: IEaItem[] = [];
+  inp.rows.forEach((r) => {
+    const id = String(r.id || '').trim();
+    if (!r.kind || !String(r.name || '').trim()) return;
+    if (!parseId(id)) {
+      if (IN_KINDS.indexOf(r.kind) >= 0)
+        bad.push({ key: `bad:${r.row || id}:${r.name}`, id, name: r.name, kind: r.kind, date: r.inDate || r.outDate, grade: 0, cls: 0, action: 'check', source: 'enroll', problem: '학번이 5자리(학년1+반2+번호2)가 아니라 계정 주소를 정할 수 없습니다. 학적변동 기록의 학번을 고쳐 주세요.' });
+      return;
+    }
+    const cur = latest[id];
+    const d = rowDay(r);
+    const cd = cur ? rowDay(cur) : '';
+    if (!cur || d > cd || (d === cd && (r.row || 0) >= (cur.row || 0))) latest[id] = r;
+  });
+  const out: IEaItem[] = [];
+  Object.keys(latest)
+    .sort()
+    .forEach((id) => {
+      const r = latest[id];
+      const p = parseId(id)!;
+      const name = r.name.trim();
+      const local = inp.prefix ? `${inp.prefix}_${id}` : id;
+      const want = `${local}@${lower(inp.domain)}`;
+      const cands = ix.byId[id] || [];
+      const same = pickSame(cands, name, want);
+      const base = { key: `e:${id}`, id, name, kind: r.kind, grade: p.grade, cls: p.cls, source: 'enroll' as const };
+      if (IN_KINDS.indexOf(r.kind) >= 0) {
+        const date = r.inDate || r.outDate;
+        if (same) {
+          if (enabled(same)) return;
+          out.push({ ...base, date, action: 'unblock', user: same, note: '계정이 있지만 로그인이 막혀 있습니다. 로그인을 풀고 라이선스를 다시 줍니다.' });
+          return;
+        }
+        out.push(createItem({ ...base, date }, inp, ix));
+        return;
+      }
+      const date = r.outDate || r.inDate;
+      if (!same) {
+        const other = cands.find((u) => lower(u.userPrincipalName) === want && enabled(u));
+        if (other) out.push({ ...base, date, action: 'check', user: other, problem: `${want} 계정의 이름이 '${other.displayName}'(으)로 학적변동 기록(${name})과 다릅니다. 같은 학생인지 확인해 주세요.` });
+        return;
+      }
+      if (r.kind === '휴학') {
+        if (enabled(same)) out.push({ ...base, date, action: 'hold', user: same });
+        return;
+      }
+      if (enabled(same) || directSkus(same).length) {
+        out.push({ ...base, date, action: 'block', user: same, note: enabled(same) ? undefined : '로그인은 막혀 있지만 라이선스가 남아 있습니다.' });
+        return;
+      }
+      const since = blockedAt(inp.runs, same.id, inp.test) || (date ? `${date}T00:00:00.000Z` : undefined);
+      const from = since ? Date.parse(since) + DELETE_WAIT_DAYS * DAY : inp.now;
+      out.push({ ...base, date, action: from <= inp.now ? 'delete' : 'wait', user: same, since, deleteFrom: isoDay(from) });
+    });
+  return bad.concat(out);
+}
+
+export interface IRosterCheck {
+  /** 명단에는 있는데 계정이 없거나 막힌 학생 */
+  missing: IEaItem[];
+  /** 지금 앞자리 학생 계정인데 명단에 없거나 이름이 다른 계정(로그인 되는 것만) */
+  extra: { user: ICUser; why: string }[];
+  /** 반 그룹에 없는 학생 */
+  wrongGroup: { user: ICUser; group: ICGroup; grade: number; cls: number }[];
+}
+
+/**
+ * 학생 명단 ↔ 학교 계정 맞춰 보기. members = 반 그룹 id → 사용자 id 목록(읽은 그룹만)
+ * 학적변동 할 일에 이미 있는 학번(skip)은 missing에 넣지 않는다.
+ */
+export function rosterCheck(students: IStudent[], inp: IEaInput, members: { [groupId: string]: string[] }, skip: string[] = []): IRosterCheck {
+  const ix = index(inp.users);
+  const res: IRosterCheck = { missing: [], extra: [], wrongGroup: [] };
+  const roster: { [id: string]: IStudent } = {};
+  students.forEach((s) => (roster[studentId(s)] = s));
+  Object.keys(roster)
+    .sort()
+    .forEach((id) => {
+      const s = roster[id];
+      const local = inp.prefix ? `${inp.prefix}_${id}` : id;
+      const want = `${local}@${lower(inp.domain)}`;
+      const same = pickSame(ix.byId[id] || [], s.name, want);
+      const base = { key: `r:${id}`, id, name: s.name.trim(), kind: '명단', date: '', grade: s.grade, cls: s.cls, source: 'roster' as const };
+      if (!same) {
+        if (skip.indexOf(id) < 0) res.missing.push(createItem(base, inp, ix));
+        return;
+      }
+      if (!enabled(same)) {
+        if (skip.indexOf(id) < 0) res.missing.push({ ...base, action: 'unblock', user: same, note: '명단에 있는데 로그인이 막혀 있습니다.' });
+        return;
+      }
+      const g = classGroup(inp.groups, s.grade, s.cls).group;
+      if (g && members[g.id] && members[g.id].indexOf(same.id) < 0) res.wrongGroup.push({ user: same, group: g, grade: s.grade, cls: s.cls });
+    });
+  const pre = inp.prefix ? `${inp.prefix}_` : '';
+  inp.users.forEach((u) => {
+    if (!enabled(u) || !isStudentUpn(u.userPrincipalName)) return;
+    const upn = lower(u.userPrincipalName);
+    if (pre ? upn.indexOf(pre) !== 0 : /^\d{2}_/.test(upn)) return;
+    const id = idOfUpn(upn);
+    if (!id) return;
+    const s = roster[id];
+    if (!s) res.extra.push({ user: u, why: '학생 명단에 없는 학번입니다(전출·자퇴·졸업 학생 계정일 수 있음).' });
+    else if (!sameName(u, s.name)) res.extra.push({ user: u, why: `명단의 ${id}은(는) '${s.name}' 학생인데 계정 이름이 다릅니다.` });
+  });
+  return res;
+}
+
+/** 처음 화면 칸에 셀 할 일 수(기다림·확인 필요는 빼고, 실제로 누를 수 있는 것만) */
+export const actionable = (items: IEaItem[]): IEaItem[] => items.filter((x) => x.action !== 'wait' && !(x.action === 'check' && !x.problem));
+
+/** 학적변동 할 일을 알릴 사람(관리센터 담당자, 없으면 관리자) */
+export function notifyTargets(managers: { email?: string }[], admins: { email?: string }[], myMail: string): string[] {
+  const me = lower(myMail);
+  const from = managers.filter((p) => p.email).length ? managers : admins;
+  return Array.from(new Set(from.map((p) => lower(p.email)).filter((x) => /@/.test(x) && x !== me)));
+}
+
+/** 학적변동 기록 때 담당자에게 보낼 채팅(학생 이름은 1:1 채팅에만) */
+export function enrollNotifyHtml(e: { kind: string; id: string; name: string }, link?: string): string {
+  const esc = (s: string): string => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const p = parseId(e.id);
+  const who = `${p ? `${p.grade}학년 ${p.cls}반 ` : ''}${esc(e.name)}(${esc(e.id)})`;
+  const what = IN_KINDS.indexOf(e.kind) >= 0 ? '계정을 만들어 주세요' : e.kind === '휴학' ? '로그인을 막아 주세요' : '로그인을 막고 라이선스를 회수해 주세요';
+  const go = link ? ` <a href="${esc(link)}">학적변동 계정 열기</a>` : '';
+  return `🔄 <b>학적변동 ${esc(e.kind)}</b>: ${who} 학생이 기록되었습니다. M365 간편 관리센터 › 학적변동 계정에서 ${what}.${go}`;
+}

@@ -10,7 +10,7 @@ import { dailyPoolSync } from '../services/dutyPoolSync';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, createTheme, Theme } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IReportSorterProps } from './IReportSorterProps';
-import { DEFAULT_CONFIG, IAppData, REQUEST_AUTO_OFF, effectiveAdmins, FEATURE_NO_ALL, m365Managers, featureState, isM365Manager, loadAppData, nameOnlyAdminMatch, needsRequestAutoOff, orderFeatures, saveSettingsAs, settingsUnavailable } from '../services/config';
+import { DEFAULT_CONFIG, IAppData, REQUEST_AUTO_OFF, effectiveAdmins, fileLink, FEATURE_NO_ALL, m365Managers, featureState, isM365Manager, loadAppData, nameOnlyAdminMatch, needsRequestAutoOff, orderFeatures, saveSettingsAs, settingsUnavailable } from '../services/config';
 import { friendlyError } from '../services/graph';
 import { AdminView, DEFAULT_SOON } from './AdminView';
 import { shortName } from '../services/classify';
@@ -35,6 +35,7 @@ import { M365CenterView } from './M365CenterView';
 import { RoomsView } from './RoomsView';
 import { TodayCard, TODAY_BOXES } from './TodayCard';
 import { SetukAskBox } from './SetukAskBox';
+import { EnrollTodoBox } from './EnrollTodoBox';
 import { Sheet } from './Sheet';
 import { useDragSort } from './DragSort';
 import { cleanKeys, homeOrder, nextMyOrder, tileSizeOf } from '../services/homeTiles';
@@ -312,6 +313,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     }
   });
   /** 부모 기능 안에서 처음 열 탭(바로가기·관리 화면 '열기 →'로 탭으로 옮긴 기능을 열 때). n = 같은 탭을 다시 열 때도 바뀌게 */
+  // M365 간편 관리센터를 특정 탭으로 열기(처음 화면 학적변동 칸·채팅 바로가기 'm365:enroll')
+  const [m365Tab, setM365Tab] = React.useState<{ key: string; n: number } | undefined>(() => (linkFeature === 'm365' && linkArg ? { key: linkArg, n: 0 } : undefined));
   const [subTab, setSubTab] = React.useState<{ key: string; n: number } | undefined>(() => (linkFeature && isSub(linkFeature) ? { key: linkFeature, n: 0 } : undefined));
 
   const load = React.useCallback(() => {
@@ -765,6 +768,17 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             )}
             {/* 세특 부탁은 '오늘 한눈에'를 접거나 꺼도 보이게 따로(받았을 때만, 모두 쓰면 사라짐) */}
             <SetukAskBox graph={props.graph} data={data} myName={myName} />
+            {(admin || m365Manager) && canUse('m365') && (
+              <EnrollTodoBox
+                graph={props.graph}
+                data={data}
+                enrollLink={fileLink(props.config, data.settings, 'enroll')}
+                onOpen={() => {
+                  choose('m365');
+                  setM365Tab({ key: 'enroll', n: Date.now() });
+                }}
+              />
+            )}
             <TodayCard
               graph={props.graph}
               config={props.config}
@@ -1124,6 +1138,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             data={data}
             graph={props.graph}
             manager={m365Manager && !admin}
+            enrollLink={fileLink(props.config, data.settings, 'enroll')}
+            openTab={m365Tab}
             allowed={effectiveAdmins(props.config, data.settings)
               .concat(m365Managers(data.settings))
               .map((x) => x.email || '')

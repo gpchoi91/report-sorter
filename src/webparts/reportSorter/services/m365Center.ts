@@ -1222,6 +1222,8 @@ export interface INewUserOpts {
   manager?: IPersonRef;
   password: { mode: 'random' | 'same'; same?: string; force: boolean };
   usageLocation?: string;
+  /** 학적변동 계정 탭: 학생(학번 주소) 계정을 만든다 */
+  student?: boolean;
 }
 
 export const LOCAL_RE = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/i;
@@ -1271,7 +1273,7 @@ export function newUserProblems(
     else if (!LOCAL_RE.test(local)) p.push('계정 주소는 영문·숫자·. _ - 만 쓸 수 있고, 맨 앞·뒤는 영문·숫자여야 합니다.');
     else if (taken[`${local}@${domain}`]) p.push(`${local}@${domain}은(는) 이미 있는 주소입니다.`);
     else if (seen[local] !== undefined) p.push(`${seen[local] + 1}번째 줄과 주소가 같습니다.`);
-    if (local && isStudentUpn(`${local}@x`)) p.push('학번 모양 주소는 학생 계정 화면(새 학년도·학생 자료 › 학생 계정)에서 만들어 주세요.');
+    if (local && !o.student && isStudentUpn(`${local}@x`)) p.push('학번 모양 주소는 학생 계정 화면(새 학년도·학생 자료 › 학생 계정)에서 만들어 주세요.');
     if (String(n.department || '').length > CONTACT_MAX.department) p.push('부서가 너무 깁니다.');
     if (String(n.jobTitle || '').length > CONTACT_MAX.jobTitle) p.push('직책이 너무 깁니다.');
     if (o.password.mode === 'same' && local.length >= 3 && lower(o.password.same).indexOf(local) >= 0) p.push('비밀번호에 계정 이름이 들어 있습니다.');

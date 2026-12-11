@@ -1,0 +1,81 @@
+import * as React from 'react';
+import styles from './ReportSorter.module.scss';
+import { Graph } from '../services/graph';
+import { IAppData } from '../services/config';
+import { currentSchoolYear } from '../services/classify';
+import { EnrollmentStore } from '../services/enrollment';
+import { readJson } from '../services/store';
+import { CENTER_FOLDER } from '../services/centerFolder';
+import { CENTER_HISTORY_FILE, CenterCall, ICHistory, loadCenterUsers, runsOf } from '../services/m365Center';
+import { IEaItem, actionable, enrollTodo, studentDomain, studentNameFormat, studentPrefix } from '../services/enrollAccounts';
+
+/**
+ * 처음 화면 맨 위 칸(관리자·M365 간편 관리센터 담당자만, 1.89.0): 학적변동 계정 할 일 건수.
+ * 누르면 M365 간편 관리센터 › 학적변동 계정 탭으로 간다. 할 일이 없거나 읽지 못하면 그리지 않는다.
+ */
+export function EnrollTodoBox(props: { graph: Graph; data: IAppData; enrollLink?: string; onOpen: () => void }): React.ReactElement | null {
+  const { graph, data } = props;
+  const [items, setItems] = React.useState<IEaItem[] | undefined>();
+  React.useEffect(() => {
+    if (!props.enrollLink) return;
+    let live = true;
+    const year = currentSchoolYear();
+    const call: CenterCall = (m, p, b, h, s) => graph.call(m, p, b, h, s);
+    Promise.all([
+      new EnrollmentStore(graph, props.enrollLink).load(undefined, { year }),
+      loadCenterUsers(call),
+      readJson<ICHistory>(graph, data.settingsLoc, `${CENTER_FOLDER}/${CENTER_HISTORY_FILE}`).catch(() => undefined)
+    ])
+      .then(([book, users, hist]) => {
+        if (!live) return;
+        const rows = book.rows.map((r) => ({ kind: r.kind, id: r.id, name: r.name, outDate: r.outDate, inDate: r.inDate, row: r.row }));
+        const my = (data.me.userPrincipalName || '').split('@')[1] || '';
+        setItems(
+          enrollTodo({ rows, users, groups: [], runs: runsOf(hist), prefix: studentPrefix(users, year), domain: studentDomain(users, my), nameFormat: studentNameFormat(users), now: Date.now() })
+        );
+      })
+      .catch(() => live && setItems([]));
+    return () => {
+      live = false;
+    };
+  }, [graph, props.enrollLink, data.settingsLoc]);
+  if (!items) return null;
+  const todo = actionable(items);
+  if (!todo.length) return null;
+  const n = (a: IEaItem['action']): number => todo.filter((x) => x.action === a).length;
+  const parts = [
+    n('create') ? `만들기 ${n('create')}` : '',
+    n('unblock') ? `로그인 풀기 ${n('unblock')}` : '',
+    n('block') ? `막기·회수 ${n('block')}` : '',
+    n('hold') ? `휴학 막기 ${n('hold')}` : '',
+    n('delete') ? `삭제 ${n('delete')}` : '',
+    n('check') ? `확인 ${n('check')}` : ''
+  ].filter((x) => !!x);
+  return (
+    <div className={`${styles.section} ${styles.setukAskBox}`} role="region" aria-label="학적변동 계정 할 일">
+      <h4>
+        🔄 학적변동 계정 할 일 <span className={styles.muted}>({todo.length}건)</span>
+      </h4>
+      <ul className={styles.todayList}>
+        {todo.slice(0, 5).map((x) => (
+          <li key={x.key}>
+            <b>
+              {x.grade ? `${x.grade}-${x.cls} ` : ''}
+              {x.name}
+            </b>{' '}
+            <span className={styles.muted}>
+              · {x.kind} · {x.action === 'create' ? '계정 만들기' : x.action === 'unblock' ? '로그인 풀기' : x.action === 'block' ? '로그인 막기·라이선스 회수' : x.action === 'hold' ? '로그인 막기' : x.action === 'delete' ? '계정 삭제' : '확인 필요'}
+            </span>
+          </li>
+        ))}
+        {todo.length > 5 && <li className={styles.muted}>외 {todo.length - 5}건</li>}
+      </ul>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 4 }}>
+        <button type="button" className={styles.pillBtn} onClick={props.onOpen}>
+          🧰 학적변동 계정 열기
+        </button>
+        <span className={styles.muted}>{parts.join(' · ')}</span>
+      </div>
+    </div>
+  );
+}
