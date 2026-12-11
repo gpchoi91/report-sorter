@@ -4,6 +4,7 @@ import {
   IEaInput,
   IEaRow,
   actionable,
+  aliasesOf,
   blockedAt,
   classGroup,
   enrollInIds,
@@ -275,5 +276,18 @@ describe('학적변동 계정: 이미 처리함 표시(1.90.0)', () => {
     expect(last[rowItemKey(r1)].row).toBe(3);
     const items = enrollTodo(base({ rows: [row('전입', '20128', '정넷', { inDate: '2026-06-01', row: 2 })] }));
     expect(items[0].key).toBe(rowItemKey(row('전입', '20128', '정넷', { row: 9 })));
+  });
+});
+
+describe('학적변동 계정: 다른 주소로 만든 계정(2회차 검토)', () => {
+  it('표시에 적힌 주소로 만든 전입생이 전출하면 그 계정을 막자고 함', () => {
+    const us = users.concat([u('h', 'hong1@school.kr', '홍길동')]);
+    const inn = row('전입', '20130', '홍길동', { inDate: '2026-03-02', row: 2 });
+    const out = row('전출', '20130', '홍길동', { outDate: '2026-05-02', row: 3 });
+    expect(enrollTodo(base({ users: us, rows: [inn, out] }))).toHaveLength(0);
+    const marks = { [`${markKey(inn)}#create`]: { upn: 'hong1@school.kr' } };
+    expect(aliasesOf(marks)).toEqual({ '20130|홍길동': 'hong1@school.kr' });
+    const r = enrollTodo(base({ users: us, rows: [inn, out], aliases: aliasesOf(marks) }));
+    expect(r.map((x) => [x.action, x.user && x.user.id])).toEqual([['block', 'h']]);
   });
 });

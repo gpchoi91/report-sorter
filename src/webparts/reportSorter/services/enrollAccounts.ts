@@ -83,6 +83,8 @@ export interface IEaInput {
   now: number;
   /** 테스트 주소: 시험 기록도 막은 날로 친다 */
   test?: boolean;
+  /** 앱이 채운 주소와 다르게 만든 계정(학번|이름 → 실제 주소, '이미 처리함' 표시에 적힌 것) */
+  aliases?: { [studentKey: string]: string };
   /** '이미 처리함'으로 표시한 할 일(`${markKey}#${action}`) — 그 단계만 뺀다(막기를 표시해도 30일 뒤 삭제는 다시 뜬다) */
   done?: string[];
 }
@@ -294,6 +296,15 @@ export function latestRows(rows: IEaRow[]): { [key: string]: IEaRow } {
   return last;
 }
 
+/** 표시 파일에서 '다른 주소로 만든 계정' 모으기: 열쇠 앞 두 칸(학번|이름) → upn */
+export function aliasesOf(marks: { [key: string]: { upn?: string } } | undefined): { [studentKey: string]: string } {
+  const out: { [k: string]: string } = {};
+  Object.keys(marks || {}).forEach((k) => {
+    const m = marks![k];
+    if (m && m.upn) out[k.split('|').slice(0, 2).join('|')] = m.upn;
+  });
+  return out;
+}
 /** '이미 처리함' 표시 열쇠(줄 + 그때 할 일) */
 export const doneKey = (x: Pick<IEaItem, 'mark' | 'action'>): string => `${x.mark || ''}#${x.action}`;
 export const isDone = (done: string[] | undefined, x: Pick<IEaItem, 'mark' | 'action'>): boolean => !!done && !!x.mark && done.indexOf(doneKey(x)) >= 0;
@@ -342,7 +353,9 @@ export function enrollTodo(inp: IEaInput): IEaItem[] {
       const local = inp.prefix ? `${inp.prefix}_${id}` : id;
       const want = `${local}@${lower(inp.domain)}`;
       const cands = ix.byId[id] || [];
-      const same = pickSame(cands, name, want);
+      // 다른 주소로 만든 계정(표시에 적힌 주소)도 같은 학생 계정으로 본다
+      const alias = inp.aliases && inp.aliases[`${id}|${nameOf(name)}`];
+      const same = pickSame(cands, name, want) || (alias ? inp.users.find((u) => lower(u.userPrincipalName) === lower(alias)) : undefined);
       const twins = cands.filter((u) => sameName(u, name));
       const more = twins.length > 1 ? `같은 학번·이름 계정이 ${twins.length}개입니다(${twins.map((u) => u.userPrincipalName).join(', ')}). 나머지 계정도 확인해 주세요.` : undefined;
       const base = { key: `e:${k}`, id, name, kind: r.kind, grade: p.grade, cls: p.cls, source: 'enroll' as const, mark: markKey(r) };

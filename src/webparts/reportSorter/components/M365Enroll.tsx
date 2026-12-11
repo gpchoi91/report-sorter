@@ -37,6 +37,7 @@ import {
   directSkus,
   enrollInIds,
   enrollKeys,
+  aliasesOf,
   doneKey,
   enrollTodo,
   latestRows,
@@ -145,9 +146,10 @@ export function EnrollTab(p: IProps): React.ReactElement {
   const prefix = React.useMemo(() => studentPrefix(data.users, year), [data.users, year]);
   const domain = React.useMemo(() => studentDomain(data.users, myDomain), [data.users, myDomain]);
   const nameFormat = React.useMemo(() => studentNameFormat(data.users), [data.users]);
-  const input = { users: data.users, groups: data.groups, runs: p.runs, prefix, domain, nameFormat, now: Date.now(), test: data.test };
+  const aliases = React.useMemo(() => aliasesOf(marks), [marks]);
+  const input = { users: data.users, groups: data.groups, runs: p.runs, prefix, domain, nameFormat, now: Date.now(), test: data.test, aliases };
   // 표시와 상관없이 모든 할 일(목록에 '직접 처리함'으로 보이게), 할 일 셈은 표시한 것을 뺀다
-  const rawItems = React.useMemo(() => (rows ? enrollTodo({ ...input, rows }) : []), [rows, data.users, data.groups, p.runs, prefix, domain, nameFormat, data.test]);
+  const rawItems = React.useMemo(() => (rows ? enrollTodo({ ...input, rows }) : []), [rows, data.users, data.groups, p.runs, prefix, domain, nameFormat, data.test, aliases]);
   const markOf = (x: IEaItem): IEnrollMark | undefined => (marks && x.mark && x.action !== 'wait' ? marks[doneKey(x)] : undefined);
   const items = React.useMemo(() => rawItems.filter((x) => !markOf(x)), [rawItems, marks]);
   // 주소 앞자리가 올해 학년도와 다르면(학생 계정 전환 전후) 만들기 전에 확인
@@ -226,12 +228,16 @@ export function EnrollTab(p: IProps): React.ReactElement {
   }, [rows, rawItems, rosterAdd, marks, data.users]);
 
   const [sel, setSel] = React.useState<string | undefined>();
+  const anyBusyRef = React.useRef(false);
+  const [anyBusyNow, setAnyBusyNow] = React.useState(false);
   // 처음엔 할 일이 있는 첫 줄을 골라 둔다
   React.useEffect(() => {
     if (sel && list.some((x) => x.key === sel)) return;
+    // 실행 중에는 고른 줄을 바꾸지 않는다(끝난 뒤 다시 정함)
+    if (anyBusyRef.current) return;
     const first = list.find((x) => x.item && x.item.action !== 'wait');
     setSel(first ? first.key : undefined);
-  }, [list]);
+  }, [list, anyBusyNow]);
   // 엑셀을 다시 읽으면 줄 번호가 밀릴 수 있어 고른 것을 비운다
   React.useEffect(() => setSel(undefined), [readN]);
   const cur = list.find((x) => x.key === sel);
@@ -340,10 +346,14 @@ export function EnrollTab(p: IProps): React.ReactElement {
       if (shown.length) setPwShow(shown);
       const upn = `${val(x).local.trim().toLowerCase()}@${domain}`;
       // 앱이 채운 주소와 다르게 만들었으면 앱이 계정을 못 찾으므로 '이미 처리함'으로 저절로 표시
-      if (ok && x.mark && val(x).local.trim().toLowerCase() !== String(x.local || '').toLowerCase())
-        await setEnrollMark(graph, app.settingsLoc, doneKey(x), { by: app.me.displayName, at: new Date().toISOString(), note: `${upn}(으)로 만듦` })
+      if (ok && x.mark && val(x).local.trim().toLowerCase() !== String(x.local || '').toLowerCase()) {
+        const part = r.run.rows.some((row) => row.steps.some((st) => st.result === 'fail')) ? ' · 일부 단계(라이선스·그룹) 실패, 계정 바꾸기에서 확인' : '';
+        await setEnrollMark(graph, app.settingsLoc, doneKey(x), { by: app.me.displayName, at: new Date().toISOString(), note: `${upn}(으)로 만듦${part}`, upn })
           .then((m) => setMarks(m.marks))
-          .catch(() => undefined);
+          .catch((e) =>
+            setNote(`계정은 ${upn}(으)로 만들었지만 '이미 처리함' 표시를 저장하지 못했습니다. 같은 학생을 다시 만들지 않도록 목록에서 '이미 처리함'을 직접 체크해 주세요. ${friendlyError(e)}`)
+          );
+      }
       if (g && isMailOnlyGroup(g) && ok) setScripts([{ title: `'${g.displayName}'에 넣기(Exchange PowerShell)`, script: exchangeMemberScript(g, [upn], true) }]);
       audit('m365', `학적변동 계정 만들기${data.test ? '(테스트)' : ''}`, ok ? 1 : 0, `${x.id} ${x.name}`);
     } catch (e) {
@@ -428,13 +438,17 @@ export function EnrollTab(p: IProps): React.ReactElement {
     return undefined;
   };
   const anyBusy = !!busy || rosterBusy || childBusy || !!markBusy;
-  React.useEffect(() => p.onBusy(anyBusy), [anyBusy]);
+  React.useEffect(() => {
+    p.onBusy(anyBusy);
+    anyBusyRef.current = anyBusy;
+    setAnyBusyNow(anyBusy);
+  }, [anyBusy]);
   // 고른 줄이 바뀔 때만 새로 채운다(실행 뒤 할 일이 바뀌어도 결과를 그대로 보이게)
   const [chg, setChg] = React.useState<{ key: string; preset: IChangePreset } | undefined>();
   React.useEffect(() => {
     const x = it ? presetFor(it) : undefined;
     setChg(x && sel ? { key: sel, preset: { ...x, n: Date.now() } } : undefined);
-  }, [sel, !!(cur && cur.mark), skuNow]);
+  }, [sel, !!(cur && cur.mark), it && it.action === 'unblock' ? skuNow : '']);
 
   const prefillExtra = (users: ICUser[]): void =>
     p.onPrefill({ targets: users, on: { signIn: true }, signIn: 'block', revoke: true, note: `명단에 없는 학생 계정 ${users.length}개의 로그인 막기를 채웠습니다. 전출·졸업 학생이 맞는지 확인한 뒤 실행해 주세요.` });
@@ -447,6 +461,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
     if (!x.latest) return { cls: styles.eaOk, text: '↪ 더 나중 기록이 있어 건너뜀' };
     if (x.mark) return { cls: styles.eaOk, text: '☑ 직접 처리함' };
     const a = x.item;
+    if (!a && !x.user && x.row && IN_KINDS.indexOf(x.kind) < 0) return { cls: styles.eaOk, text: '✔ 계정 없음(지웠거나 다른 주소)' };
     if (!a) return { cls: styles.eaOk, text: `✔ 처리됨${x.user ? ` · ${x.user.userPrincipalName.split('@')[0]}` : ''}` };
     if (a.action === 'create') return { cls: styles.eaNew, text: '🆕 계정 만들기' };
     if (a.action === 'unblock') return { cls: styles.eaNew, text: '🔓 로그인 풀기' };
@@ -457,7 +472,11 @@ export function EnrollTab(p: IProps): React.ReactElement {
     return { cls: styles.eaBlk, text: '❗ 앱이 정하지 못함: 확인' };
   };
   const canMark = (x: IListRow): boolean => !!x.row && x.latest && !!x.markKey && !marksErr;
-  const sum = (['check', 'create', 'block', 'hold', 'unblock', 'delete', 'wait'] as EaAction[]).filter((a) => byAction(a).length).map((a) => `${EA_ACTION_TEXT[a]} ${byAction(a).length}`);
+  const sum = (['check', 'create', 'block', 'hold', 'unblock', 'delete'] as EaAction[]).filter((a) => byAction(a).length).map((a) => `${EA_ACTION_TEXT[a]} ${byAction(a).length}`);
+  const waitN = byAction('wait').length;
+  // 다른 주소로 직접 만든 계정(표시에 적힌 주소)은 '명단에 없는 계정'으로 막자고 하지 않는다
+  const aliasUpns = Object.keys(aliases).map((k) => aliases[k].toLowerCase());
+  const extraNow = roster ? roster.extra.filter((x) => aliasUpns.indexOf(x.user.userPrincipalName.toLowerCase()) < 0) : [];
   const v = it && canCreate ? val(it) : undefined;
   const cands = it ? classGroupOptions(data.groups, it.grade, it.cls) : [];
 
@@ -504,21 +523,25 @@ export function EnrollTab(p: IProps): React.ReactElement {
       </div>
 
       {sum.length > 0 && (
-        <div className={styles.eaSum}>📌 지금 할 일: {sum.join(' · ')}</div>
+        <div className={styles.eaSum}>
+          📌 지금 할 일: {sum.join(' · ')}
+          {waitN ? <span className={styles.muted}> (날짜를 기다리는 {waitN}건 따로)</span> : null}
+        </div>
       )}
       {marksErr && (
-        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }} actions={<DefaultButton text="다시 읽기" onClick={() => setReadN((n) => n + 1)} />}>
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }} actions={<DefaultButton text="다시 읽기" disabled={anyBusy} onClick={() => setReadN((n) => n + 1)} />}>
           {marksErr}
         </MessageBar>
       )}
       {rowsErr && (
-        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }} actions={p.enrollLink ? <DefaultButton text="다시 읽기" onClick={() => setReadN((n) => n + 1)} /> : undefined}>
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }} actions={p.enrollLink ? <DefaultButton text="다시 읽기" disabled={anyBusy} onClick={() => setReadN((n) => n + 1)} /> : undefined}>
           {rowsErr}
         </MessageBar>
       )}
 
       <h4 className={styles.mySetHead}>
-        ① {year}학년도 학적변동 목록
+        ① {year}학년도 학적변동 목록{' '}
+        <DefaultButton text="다시 읽기" disabled={anyBusy || !p.enrollLink} onClick={() => setReadN((n) => n + 1)} styles={{ root: { height: 26, minWidth: 0, padding: '0 8px', marginLeft: 6, fontSize: 12 } }} />
       </h4>
       <div className={styles.muted} style={{ marginTop: -2, marginBottom: 6 }}>
         학적변동 엑셀에 적힌 순서입니다. 한 명을 고르면 아래 칸이 채워집니다.
@@ -546,7 +569,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
                 const st = status(x);
                 const pid = parseId(x.id);
                 return (
-                  <tr key={x.key} className={x.key === sel ? styles.eaSel : undefined} aria-selected={x.key === sel} onClick={() => !anyBusy && setSel(x.key)}>
+                  <tr key={x.key} className={x.key === sel ? styles.eaSel : undefined} onClick={() => !anyBusy && setSel(x.key)}>
                     <td className={styles.eaPickCell}>
                       <label className={styles.eaPickLab}>
                         <input type="radio" name="eaPick" aria-label={`${x.no}번 ${x.name} 고르기`} checked={x.key === sel} disabled={anyBusy} onChange={() => setSel(x.key)} className={styles.eaRadio} />
@@ -754,7 +777,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
       )}
       {roster && (
         <div style={{ marginTop: 8 }}>
-          {!roster.missing.length && !roster.extra.length && !roster.wrongGroup.length && <MessageBar messageBarType={MessageBarType.success}>명단과 학교 계정이 모두 맞습니다.</MessageBar>}
+          {!roster.missing.length && !extraNow.length && !roster.wrongGroup.length && <MessageBar messageBarType={MessageBarType.success}>명단과 학교 계정이 모두 맞습니다.</MessageBar>}
           {roster.missing.length > 0 && rosterAdd.length > 0 && <p style={{ wordBreak: 'keep-all' }}>명단에 있는데 계정이 없거나 막힌 학생 {roster.missing.length}명을 위 목록 끝에 붙였습니다.</p>}
           {roster.missing.length > 0 && !rosterAdd.length && (
             <MessageBar
@@ -766,7 +789,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
               계정이 없거나 막힌 학생이 {roster.missing.length}명입니다. 새 학년도라면 ⚙️ 관리 › 새 학년도·학생 자료 › 학생 계정에서 한꺼번에 하세요.
             </MessageBar>
           )}
-          {roster.extra.length > 0 && <ExtraList list={roster.extra} disabled={!!busy || !data.canWrite} onPrefill={prefillExtra} />}
+          {extraNow.length > 0 && <ExtraList list={extraNow} disabled={anyBusy || !data.canWrite} onPrefill={prefillExtra} />}
           {roster.wrongGroup.length > 0 && (
             <div className={styles.mcTask} style={{ marginTop: 10 }}>
               <div className={styles.mcSub}>반 그룹에 빠진 학생 ({roster.wrongGroup.length}명)</div>

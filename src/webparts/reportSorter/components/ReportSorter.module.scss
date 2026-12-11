@@ -2479,7 +2479,7 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   .eaSpacer { display: none; }
   .eaList thead { display: none; }
   .eaList, .eaList tbody { display: block; }
-  .eaList tr { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; padding: 8px 4px; border-bottom: 1px solid var(--rs-grid); }
+  .eaList tr { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 8px; padding: 8px 4px; border-bottom: 1px solid var(--rs-grid); }
   .eaList td { display: block; border: 0 !important; padding: 0 4px; }
   .eaList td.eaPickCell { grid-row: span 6; }
   .eaList td.eaNoWrap { white-space: normal; }
@@ -2487,4 +2487,5 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   .eaList tr.eaSel td:first-child { box-shadow: none; }
   .eaList tr.eaSel { box-shadow: inset 3px 0 var(--rs-accent); }
   .eaPickLab { min-height: 44px; }
+  .eaBadge { white-space: normal; word-break: keep-all; overflow-wrap: anywhere; }
 }

@@ -13,6 +13,8 @@ export interface IEnrollMark {
   by: string;
   at: string;
   note?: string;
+  /** 앱이 채운 주소와 다르게 만든 계정 주소(나중 전출 때 이 계정을 막도록) */
+  upn?: string;
 }
 export interface IEnrollMarks {
   marks: { [key: string]: IEnrollMark };
