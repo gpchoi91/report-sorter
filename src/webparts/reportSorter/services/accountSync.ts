@@ -278,7 +278,7 @@ export function parseAcctSheets(sheets: IAcctSheet[]): IAcctParsed {
       issues: [
         {
           level: 'error',
-          text: "메일 칸과 바꿀 칸(부서·직책·내선·사무실·그룹·라이선스 중 하나 이상)이 있는 머리글 줄을 찾지 못했습니다. '빈 양식 받기'로 받은 양식에 적어 올려 주세요."
+          text: "메일 칸과 바꿀 칸(부서·직책·내선·사무실·그룹·라이선스 중 하나 이상)이 있는 머리글 줄을 찾지 못했습니다. '빈 양식'으로 받은 양식에 적어 올려 주세요."
         }
       ]
     };
