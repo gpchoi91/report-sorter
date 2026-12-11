@@ -2367,3 +2367,53 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   gap: 6px 12px;
   margin: 6px 0;
 }
+
+// ---------- 🧰 M365 간편 관리센터(1.86.0) ----------
+.mcPickRow { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+.mcFound { margin-top: 6px; border: 1px solid var(--rs-border); border-radius: var(--rs-radius-sm, 6px); padding: 6px 8px; max-height: 280px; overflow: auto; background: var(--rs-card); }
+.mcFoundRow { display: flex; gap: 8px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--rs-line); }
+.mcFoundRow:last-of-type { border-bottom: none; }
+.mcHead { display: flex; align-items: center; gap: 8px; margin: 10px 0 6px; flex-wrap: wrap; }
+.mcTag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--rs-sub);
+  color: var(--rs-text);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.mcName { min-width: 120px; word-break: keep-all; overflow-wrap: anywhere; }
+.mcWrap { word-break: keep-all; overflow-wrap: anywhere; }
+.mcTasks { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 8px; align-items: start; }
+.mcTask { border: 1px solid var(--rs-border); border-radius: var(--rs-radius-sm, 6px); padding: 8px 10px; background: var(--rs-card); }
+.mcTaskOn { border-color: var(--rs-accent); box-shadow: 0 0 0 1px var(--rs-accent) inset; }
+.mcTaskDanger.mcTaskOn { border-color: var(--rs-bad); box-shadow: 0 0 0 1px var(--rs-bad) inset; }
+.mcTaskBody { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.mcSub { font-weight: 600; margin-top: 4px; }
+.mcField { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.mcSummary { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; margin: 4px 0 8px; }
+.mcStep { padding: 2px 0; word-break: keep-all; overflow-wrap: anywhere; }
+.mcSame { color: var(--rs-muted); }
+.mcBlocked { color: var(--rs-bad); }
+.mcWarn { color: var(--rs-warn); font-size: 13px; background: var(--rs-warn-soft); border-radius: 6px; padding: 2px 8px; margin-top: 2px; }
+.mcErr { color: var(--rs-bad); font-size: 12px; margin-top: 2px; word-break: keep-all; }
+.mcScript { margin-top: 10px; border: 1px solid var(--rs-border); border-radius: var(--rs-radius-sm, 6px); padding: 8px 10px; background: var(--rs-sub); }
+.mcScript pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; margin: 6px 0; background: var(--rs-card); padding: 6px 8px; border-radius: 4px; }
+.mcPw { font-size: 15px; letter-spacing: 1px; user-select: all; }
+.mcTypeBox { display: block; margin-top: 4px; width: 120px; padding: 4px 8px; font-size: 15px; border: 1px solid var(--rs-border); border-radius: 4px; background: var(--rs-card); color: var(--rs-text); }
+.mcRun { border: 1px solid var(--rs-border); border-radius: var(--rs-radius-sm, 6px); padding: 8px 10px; margin-bottom: 8px; background: var(--rs-card); }
+.mcRunHead { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+/* 메일 주소 칸: 단어 중간에서 끊지 않음(@ 앞에서만 줄바꿈), 좁은 화면은 표를 옆으로 밀어 봄 */
+.mcMail { min-width: 150px; word-break: keep-all; }
+.mcPwBtns { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; margin-top: 16px; }
+@media (max-width: 560px) {
+  .mcPwBtns { flex-direction: column-reverse; align-items: stretch; }
+  .mcPwBtns :global(.ms-Button) { width: 100%; }
+}
+.mcStepHead { display: block; }
+.mcStepChange { display: block; padding-left: 22px; }

@@ -26,7 +26,8 @@ document.body.style.background = dark ? '#1f1f1f' : '#f5f5f5';
     if (url.indexOf('graph.microsoft.com') < 0) return real(input, init);
     return route(url, (init && init.method) || 'GET', roster, q, init && init.body);
   };
-  const graph = new Graph({ getToken: async () => 'preview' });
+  // ?scopes=1: 실행 때 권한 받기(getTokenFor)가 되는 앱처럼(관리센터 실행 단추 확인용)
+  const graph = new Graph(q.get('scopes') === '1' ? { getToken: async () => 'preview', getTokenFor: async () => 'preview', getTokenSilentFor: async () => 'preview' } : { getToken: async () => 'preview' });
   createRoot(document.getElementById('root')!).render(
     <ReportSorter graph={graph} config={DEFAULT_CONFIG} isDarkTheme={dark} appLink="" initialFeature={q.get('feature') || undefined} only={singleAppOf(window.location.search)} />
   );

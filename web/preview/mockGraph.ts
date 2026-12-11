@@ -359,6 +359,56 @@ function studentAccountRoute(u: string): Response | undefined {
   return undefined;
 }
 
+/** M365 간편 관리센터 미리보기: 교직원·학생 몇 명, 그룹, 관리자 */
+function m365Route(u: string): Response | undefined {
+  if (u.indexOf('/users?') === 0 && u.indexOf('licenseAssignmentStates') > 0) {
+    const t = (id: string, name: string, dept: string, extra: object = {}): object => ({
+      id,
+      displayName: name,
+      userPrincipalName: `${id}@school.kr`,
+      mail: `${id}@school.kr`,
+      department: dept,
+      jobTitle: '교사',
+      businessPhones: ['032-000-0000'],
+      accountEnabled: true,
+      usageLocation: 'KR',
+      assignedLicenses: [{ skuId: 'sku-f' }],
+      licenseAssignmentStates: [{ skuId: 'sku-f', assignedByGroup: null }],
+      ...extra
+    });
+    return json({
+      value: [
+        t('u-me', '최기쁨', '정보부', { userPrincipalName: 'me@school.kr', mail: 'me@school.kr' }),
+        t('kim', '김하늘', '교무부'),
+        t('lee', '이바다', '연구부', { jobTitle: '부장' }),
+        t('park', '박구름', '정보부', { assignedLicenses: [{ skuId: 'sku-f' }], licenseAssignmentStates: [{ skuId: 'sku-f', assignedByGroup: 'tg' }] }),
+        t('choi', '최별', '행정실', { onPremisesSyncEnabled: true }),
+        t('han', '한솔', '교무부', { accountEnabled: false }),
+        t('adm', '정관리', '정보부'),
+        t('newbie', '오새봄', '', { usageLocation: null, assignedLicenses: [], licenseAssignmentStates: [] }),
+        { id: 's10101', displayName: '강민준', userPrincipalName: '26_10101@school.kr', accountEnabled: true, usageLocation: 'KR', assignedLicenses: [{ skuId: 'sku-s' }] }
+      ]
+    });
+  }
+  if (u.indexOf('/groups?') === 0 && u.indexOf('isAssignableToRole') > 0)
+    return json({
+      value: [
+        { id: 'tg', displayName: '교직원', mail: 'teachers@school.kr', securityEnabled: true, mailEnabled: false, groupTypes: [] },
+        { id: 'info', displayName: '정보부', mail: 'info@school.kr', groupTypes: ['Unified'], mailEnabled: true, securityEnabled: false, resourceProvisioningOptions: ['Team'] },
+        { id: 'dl', displayName: '전체 교사 메일', mail: 'all@school.kr', mailEnabled: true, securityEnabled: false, groupTypes: [] },
+        { id: 'dyn', displayName: '모든 학생(자동)', groupTypes: ['DynamicMembership'], membershipRule: 'x', securityEnabled: true },
+        { id: 'roleg', displayName: '관리자 그룹', securityEnabled: true, mailEnabled: false, groupTypes: [], isAssignableToRole: true }
+      ]
+    });
+  const gm = /^\/groups\/(tg|info|dl|roleg)\/(members|owners)/.exec(u);
+  if (gm) return json({ value: gm[2] === 'owners' ? [{ id: 'u-me' }] : gm[1] === 'info' ? [{ id: 'u-me' }, { id: 'park' }, { id: 'adm' }] : [{ id: 'u-me' }, { id: 'kim' }, { id: 'lee' }, { id: 'park' }] });
+  if (/^\/users\/[^/]+\/manager/.test(u)) return /users\/kim\//.test(u) ? json({ id: 'lee', displayName: '이바다' }) : json({ error: { code: 'Request_ResourceNotFound', message: 'x' } }, 404);
+  if (/^\/directoryRoles\/[^/]+\/members/.test(u)) return json({ value: [{ '@odata.type': '#microsoft.graph.user', id: 'adm' }] });
+  if (u.indexOf('/directoryRoles') === 0) return json({ value: [{ id: 'r-ga', displayName: 'Global Administrator', roleTemplateId: '62e90394-69f5-4237-9190-012177145e10' }] });
+  if (u.indexOf('/roleManagement/directory/roleEligibilitySchedules') === 0) return json({ value: [] });
+  return undefined;
+}
+
 export async function route(url: string, method: string, roster: ArrayBuffer, q: URLSearchParams, rawBody?: unknown): Promise<Response> {
   const u = decodeURIComponent(url.replace(/^https:\/\/graph\.microsoft\.com\/(v1\.0|beta)/, ''));
   if (q.get('log')) console.log('URL ' + u);
@@ -372,7 +422,7 @@ export async function route(url: string, method: string, roster: ArrayBuffer, q:
   if (method !== 'GET') studentAccountWrite(u, method, body);
   const cr = calendarRoute(u, method);
   if (cr) return cr;
-  const tr = method === 'GET' ? studentAccountRoute(u) || trainingRoute(u) || askRoute(u) : undefined;
+  const tr = method === 'GET' ? m365Route(u) || studentAccountRoute(u) || trainingRoute(u) || askRoute(u) : undefined;
   if (tr) return tr;
   if (method !== 'GET') return json({ id: 'x', name: q.get('fail') === 'write' ? '' : '보관본.xlsx', webUrl: 'https://example.com' });
   if (u.indexOf('/me?') === 0 || u === '/me') return json(ME);

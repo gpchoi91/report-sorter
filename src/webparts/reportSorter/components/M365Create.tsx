@@ -1,0 +1,531 @@
+import * as React from 'react';
+import { Checkbox, ChoiceGroup, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize, TextField } from '@fluentui/react';
+import styles from './ReportSorter.module.scss';
+import { friendlyError } from '../services/graph';
+import { audit } from '../services/audit';
+import {
+  GROUP_KIND_TEXT,
+  ICApplyResult,
+  ICRun,
+  ICUser,
+  INewGroup,
+  INewUser,
+  NewGroupKind,
+  canRollback,
+  createCenterGroup,
+  createCenterUsers,
+  ensureCenterScopes,
+  newGroupProblems,
+  newGroupScript,
+  newUserProblems,
+  rollbackCenterRun,
+  CENTER_SCOPES,
+  adminRolesOnly,
+  loadRoleHolders
+} from '../services/m365Center';
+import { isStudentUpn } from '../services/studentAccounts';
+import { ConfirmRun, GroupMulti, PasswordDialog, ScriptBox, SkuChecks, TargetPicker, UserPick, when } from './M365Parts';
+import { ITabProps, ResultBox } from './M365CenterView';
+
+/** 학교 계정 도메인 후보(교직원 계정에서 많이 쓰는 순) */
+export function staffDomains(users: ICUser[]): string[] {
+  const count: { [d: string]: number } = {};
+  users.forEach((u) => {
+    const d = (u.userPrincipalName.split('@')[1] || '').toLowerCase();
+    if (!d || /onmicrosoft\.com$/.test(d) || /#ext#/i.test(u.userPrincipalName)) return;
+    count[d] = (count[d] || 0) + (isStudentUpn(u.userPrincipalName) ? 0.01 : 1);
+  });
+  const all = Object.keys(count).sort((a, b) => count[b] - count[a]);
+  users.forEach((u) => {
+    const d = (u.userPrincipalName.split('@')[1] || '').toLowerCase();
+    if (d && /onmicrosoft\.com$/.test(d) && all.indexOf(d) < 0) all.push(d);
+  });
+  return all;
+}
+
+/** 엑셀에서 붙여 넣은 줄(이름 ⇥ 계정 ⇥ 부서 ⇥ 직책) */
+export function parsePasted(text: string, domain: string): INewUser[] {
+  return String(text || '')
+    .split(/\r?\n/)
+    .map((l) => l.split('\t').map((x) => x.trim()))
+    .filter((c) => c.some((x) => !!x))
+    .filter((c) => !/^이름$/.test(c[0]))
+    .map((c) => {
+      const acct = (c[1] || '').toLowerCase();
+      const local = acct.indexOf('@') > 0 && acct.split('@')[1] === domain.toLowerCase() ? acct.split('@')[0] : acct.replace(/@.*$/, '');
+      return { name: c[0] || '', local, department: c[2] || '', jobTitle: c[3] || '' };
+    });
+}
+
+const blank = (): INewUser => ({ name: '', local: '', department: '', jobTitle: '' });
+
+export function NewUserTab(p: ITabProps): React.ReactElement {
+  const { data } = p;
+  const domains = React.useMemo(() => staffDomains(data.users), [data.users]);
+  const [domain, setDomain] = React.useState(domains[0] || '');
+  const [rows, setRows] = React.useState<INewUser[]>([blank()]);
+  const [paste, setPaste] = React.useState('');
+  const [lic, setLic] = React.useState<string[]>([]);
+  const [grp, setGrp] = React.useState<string[]>([]);
+  const [mgr, setMgr] = React.useState<ICUser | undefined>();
+  const [pwMode, setPwMode] = React.useState<'random' | 'same'>('random');
+  const [pwSame, setPwSame] = React.useState('');
+  const [force, setForce] = React.useState(true);
+  const [ask, setAsk] = React.useState(false);
+  const [busy, setBusy] = React.useState<string | undefined>();
+  const [progress, setProgress] = React.useState<{ done: number; total: number } | undefined>();
+  const [note, setNote] = React.useState<string | undefined>();
+  const [result, setResult] = React.useState<ICApplyResult | undefined>();
+  const [pwShow, setPwShow] = React.useState(false);
+  const lock = React.useRef(false);
+  React.useEffect(() => p.onBusy(!!busy), [busy]);
+
+  const list = rows.filter((r) => r.name.trim() || r.local.trim() || (r.department || '').trim() || (r.jobTitle || '').trim());
+  const opts = { domain, licenses: lic, groups: grp, manager: mgr ? { id: mgr.id, name: mgr.displayName } : undefined, password: { mode: pwMode, same: pwSame, force } };
+  const probs = newUserProblems(list, opts, data.users, data.skus);
+  const rowProbs = (i: number): string[] => {
+    const at = list.indexOf(rows[i]);
+    return at >= 0 ? probs[at] || [] : [];
+  };
+  const bad = probs.all.length > 0 || list.some((_, i) => (probs[i] || []).length > 0);
+  const set = (i: number, k: keyof INewUser, v: string): void => setRows(rows.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
+  const editable = data.groups.filter((g) => !g.membershipRule);
+
+  const create = async (): Promise<void> => {
+    if (lock.current) return;
+    lock.current = true;
+    setAsk(false);
+    setNote(undefined);
+    setResult(undefined);
+    try {
+      setBusy('권한을 확인하는 중… (처음이면 동의 창이 뜹니다)');
+      await ensureCenterScopes(data.call);
+      setBusy('계정을 만드는 중… 끝날 때까지 이 화면을 닫지 마세요.');
+      const r = await createCenterUsers(p.deps((done, total) => setProgress({ done, total })), list, opts, { groups: data.groupMap, skus: data.skus });
+      setResult(r);
+      if (r.passwords.length) setPwShow(true);
+      audit('m365', `관리센터 계정 만들기${data.test ? '(테스트)' : ''}`, r.passwords.length, r.failed ? `실패 ${r.failed}` : undefined);
+      const made = r.run.rows.filter((x) => x.steps[0].result === 'ok' || x.steps[0].result === 'simulated').map((x) => x.upn);
+      setRows((cur) => {
+        const left = cur.filter((x) => made.indexOf(`${x.local.trim().toLowerCase()}@${domain.toLowerCase()}`) < 0);
+        return left.length ? left : [blank()];
+      });
+      await p.onDone();
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : friendlyError(e));
+    } finally {
+      setBusy(undefined);
+      setProgress(undefined);
+      // eslint-disable-next-line require-atomic-updates
+      lock.current = false;
+    }
+  };
+
+  return (
+    <div>
+      <p className={styles.muted} style={{ marginTop: 0, wordBreak: 'keep-all' }}>
+        교직원 계정을 만듭니다. 학생 계정(학번 주소)은 ⚙️ 관리 › 새 학년도·학생 자료 › 학생 계정에서 만들어 주세요.
+      </p>
+      <div className={styles.mcPickRow}>
+        <Dropdown
+          label="계정 도메인"
+          selectedKey={domain}
+          options={domains.map((d) => ({ key: d, text: `@${d}` }))}
+          onChange={(_, o) => o && setDomain(String(o.key))}
+          disabled={!!busy}
+          styles={{ root: { minWidth: 240 } }}
+        />
+      </div>
+      <h4 className={styles.mySetHead}>만들 계정</h4>
+      <div className={styles.tableWrap}>
+        <table className={styles.table}>
+          <thead>
+            <tr>
+              <th>이름</th>
+              <th>계정 주소</th>
+              <th>부서</th>
+              <th>직책</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r, i) => (
+              <tr key={i}>
+                <td>
+                  <TextField value={r.name} ariaLabel={`${i + 1}번째 이름`} onChange={(_, v) => set(i, 'name', v || '')} disabled={!!busy} />
+                </td>
+                <td>
+                  <TextField value={r.local} ariaLabel={`${i + 1}번째 계정 주소`} suffix={`@${domain}`} onChange={(_, v) => set(i, 'local', (v || '').trim())} disabled={!!busy} styles={{ root: { minWidth: 220 } }} />
+                  {rowProbs(i).map((x, j) => (
+                    <div key={j} className={styles.mcErr}>
+                      {x}
+                    </div>
+                  ))}
+                </td>
+                <td>
+                  <TextField value={r.department} ariaLabel={`${i + 1}번째 부서`} onChange={(_, v) => set(i, 'department', v || '')} disabled={!!busy} />
+                </td>
+                <td>
+                  <TextField value={r.jobTitle} ariaLabel={`${i + 1}번째 직책`} onChange={(_, v) => set(i, 'jobTitle', v || '')} disabled={!!busy} />
+                </td>
+                <td>
+                  <button type="button" className={styles.chipX} aria-label={`${i + 1}번째 줄 지우기`} title="줄 지우기" disabled={!!busy || rows.length === 1} onClick={() => setRows(rows.filter((_, j) => j !== i))}>
+                    ✕
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div style={{ marginTop: 6, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <DefaultButton text="+ 줄 더하기" disabled={!!busy || rows.length >= 100} onClick={() => setRows(rows.concat([blank()]))} />
+      </div>
+      <details style={{ marginTop: 6 }}>
+        <summary>엑셀에서 여러 명 붙여 넣기</summary>
+        <TextField
+          multiline
+          rows={4}
+          value={paste}
+          onChange={(_, v) => setPaste(v || '')}
+          placeholder={'엑셀에서 이름 · 계정 주소 · 부서 · 직책 네 칸을 복사해 붙여 넣습니다.\n예) 홍길동	gildong	교무부	교사'}
+          disabled={!!busy}
+        />
+        <DefaultButton
+          text="표에 넣기"
+          disabled={!paste.trim() || !!busy}
+          styles={{ root: { marginTop: 4 } }}
+          onClick={() => {
+            const add = parsePasted(paste, domain).slice(0, 100);
+            const kept = rows.filter((r) => r.name.trim() || r.local.trim());
+            setRows(kept.concat(add).slice(0, 100));
+            setPaste('');
+          }}
+        />
+      </details>
+
+      <h4 className={styles.mySetHead}>모두에게 함께</h4>
+      <div className={styles.mcTasks}>
+        <div className={styles.mcTask}>
+          <div className={styles.mcSub}>🪪 라이선스</div>
+          <SkuChecks skus={data.skus} value={lic} onChange={setLic} disabled={!!busy} onLoad={data.loadSkus} />
+        </div>
+        <div className={styles.mcTask}>
+          <GroupMulti label="👥 넣을 그룹" groups={editable} value={grp} onChange={setGrp} disabled={!!busy} />
+          <UserPick label="🧑‍💼 관리자(상사)" users={data.users} value={mgr && mgr.id} onChange={setMgr} disabled={!!busy} />
+        </div>
+        <div className={styles.mcTask}>
+          <div className={styles.mcSub}>🔑 처음 비밀번호</div>
+          <ChoiceGroup
+            selectedKey={pwMode}
+            disabled={!!busy}
+            options={[
+              { key: 'random', text: '사람마다 다른 임시 비밀번호(추천)' },
+              { key: 'same', text: '모두 같은 비밀번호' }
+            ]}
+            onChange={(_, o) => o && setPwMode(o.key as 'random' | 'same')}
+          />
+          {pwMode === 'same' && <TextField type="password" canRevealPassword revealPasswordAriaLabel="비밀번호 보기" ariaLabel="비밀번호" value={pwSame} onChange={(_, v) => setPwSame(v || '')} disabled={!!busy} autoComplete="new-password" />}
+          <Checkbox label="첫 로그인 때 새 비밀번호로 바꾸게 하기" checked={force} disabled={!!busy} onChange={(_, c) => setForce(!!c)} />
+        </div>
+      </div>
+      {(list.length ? probs.all : []).map((x, i) => (
+        <MessageBar key={i} messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 6 } }}>
+          {x}
+        </MessageBar>
+      ))}
+      <div style={{ marginTop: 10 }}>
+        <PrimaryButton text={`계정 ${list.length}개 만들기`} disabled={!!busy || bad || !list.length || !data.canWrite} onClick={() => setAsk(true)} />
+      </div>
+      {busy && (
+        <div style={{ marginTop: 8 }}>
+          {progress ? <ProgressIndicator label={busy} description={`${progress.done} / ${progress.total}명`} percentComplete={progress.total ? progress.done / progress.total : 0} /> : <Spinner size={SpinnerSize.small} label={busy} labelPosition="right" style={{ justifyContent: 'flex-start' }} />}
+        </div>
+      )}
+      {note && (
+        <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setNote(undefined)} styles={{ root: { marginTop: 8 } }}>
+          {note}
+        </MessageBar>
+      )}
+      {result && <ResultBox r={result} onShowPw={() => setPwShow(true)} />}
+      {ask && (
+        <ConfirmRun
+          title={`계정 ${list.length}개를 만들까요?`}
+          lines={[
+            list
+              .slice(0, 5)
+              .map((x) => `${x.name.trim()}(${x.local.trim().toLowerCase()}@${domain})`)
+              .join(', ') + (list.length > 5 ? ` 외 ${list.length - 5}명` : ''),
+            lic.length ? `라이선스 ${lic.length}개를 함께 줍니다.` : '라이선스는 주지 않습니다(나중에 계정 바꾸기에서 줄 수 있음).',
+            '만든 비밀번호는 다음 창에서 한 번만 보입니다.',
+            ...(data.test ? ['테스트 주소라 실제로 만들지 않고 시험 기록만 남깁니다.'] : [])
+          ]}
+          okText="만들기"
+          onOk={() => create().catch(() => undefined)}
+          onDismiss={() => setAsk(false)}
+        />
+      )}
+      {pwShow && result && <PasswordDialog list={result.passwords} force={force} onDismiss={() => setPwShow(false)} />}
+    </div>
+  );
+}
+
+export function NewGroupTab(p: ITabProps): React.ReactElement {
+  const { data } = p;
+  const [g, setG] = React.useState<INewGroup>({ kind: 'security', name: '', alias: '', description: '', privateGroup: true });
+  const [members, setMembers] = React.useState<ICUser[]>([]);
+  const [ask, setAsk] = React.useState(false);
+  const [busy, setBusy] = React.useState<string | undefined>();
+  const [note, setNote] = React.useState<string | undefined>();
+  const [result, setResult] = React.useState<ICApplyResult | undefined>();
+  const lock = React.useRef(false);
+  React.useEffect(() => p.onBusy(!!busy), [busy]);
+  const probs = newGroupProblems(g, data.groups, data.users);
+  const mailOnly = g.kind === 'distribution' || g.kind === 'mailSecurity';
+  const domain = staffDomains(data.users)[0] || '';
+
+  const create = async (): Promise<void> => {
+    if (lock.current) return;
+    lock.current = true;
+    setAsk(false);
+    setNote(undefined);
+    setResult(undefined);
+    try {
+      setBusy('권한을 확인하는 중… (처음이면 동의 창이 뜹니다)');
+      await ensureCenterScopes(data.call);
+      setBusy('그룹을 만드는 중…');
+      const r = await createCenterGroup(
+        p.deps(),
+        g,
+        members.map((u) => ({ id: u.id, name: u.displayName, upn: u.userPrincipalName }))
+      );
+      setResult(r);
+      audit('m365', `관리센터 그룹 만들기${data.test ? '(테스트)' : ''}`, 1, g.name.slice(0, 40));
+      if (r.run.rows[0].steps[0].result !== 'fail') {
+        setG({ ...g, name: '', alias: '', description: '' });
+        setMembers([]);
+      }
+      await p.onDone();
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : friendlyError(e));
+    } finally {
+      setBusy(undefined);
+      // eslint-disable-next-line require-atomic-updates
+      lock.current = false;
+    }
+  };
+
+  return (
+    <div>
+      <ChoiceGroup
+        label="그룹 종류"
+        selectedKey={g.kind}
+        disabled={!!busy}
+        options={(Object.keys(GROUP_KIND_TEXT) as NewGroupKind[]).map((k) => ({ key: k, text: GROUP_KIND_TEXT[k] }))}
+        onChange={(_, o) => o && setG({ ...g, kind: o.key as NewGroupKind })}
+      />
+      <div className={styles.mcTasks} style={{ marginTop: 8 }}>
+        <div className={styles.mcTask}>
+          <TextField label="그룹 이름" required value={g.name} onChange={(_, v) => setG({ ...g, name: v || '' })} disabled={!!busy} />
+          {g.kind !== 'security' && (
+            <TextField label="메일 주소" required value={g.alias} suffix={domain ? `@${domain}` : undefined} onChange={(_, v) => setG({ ...g, alias: (v || '').trim() })} disabled={!!busy} />
+          )}
+          <TextField label="설명(선택)" multiline rows={2} value={g.description} onChange={(_, v) => setG({ ...g, description: v || '' })} disabled={!!busy} />
+          {g.kind === 'm365' && <Checkbox label="비공개(초대한 사람만 들어옴)" checked={g.privateGroup !== false} onChange={(_, c) => setG({ ...g, privateGroup: !!c })} disabled={!!busy} styles={{ root: { marginTop: 6 } }} />}
+          <div className={styles.muted} style={{ fontSize: 12, marginTop: 6, wordBreak: 'keep-all' }}>
+            소유자는 나({data.me.name})로 정해집니다. 동적 그룹(규칙으로 회원이 정해지는 그룹)은 Microsoft Entra 관리 센터에서 만들어 주세요.
+          </div>
+        </div>
+      </div>
+      <h4 className={styles.mySetHead}>처음 회원(선택)</h4>
+      <TargetPicker data={data} list={members} onChange={setMembers} disabled={!!busy} />
+      {(g.name.trim() || g.alias.trim() ? probs : []).map((x, i) => (
+        <MessageBar key={i} messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 6 } }}>
+          {x}
+        </MessageBar>
+      ))}
+      {mailOnly ? (
+        !probs.length && (
+          <ScriptBox
+            title="메일 그룹은 Graph로 만들 수 없어 Exchange PowerShell로 만듭니다"
+            script={newGroupScript(
+              g,
+              members.map((u) => u.userPrincipalName),
+              data.me.mail
+            )}
+          />
+        )
+      ) : (
+        <div style={{ marginTop: 10 }}>
+          <PrimaryButton text="그룹 만들기" disabled={!!busy || probs.length > 0 || !data.canWrite} onClick={() => setAsk(true)} />
+        </div>
+      )}
+      {busy && <Spinner size={SpinnerSize.small} label={busy} labelPosition="right" style={{ justifyContent: 'flex-start', marginTop: 8 }} />}
+      {note && (
+        <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setNote(undefined)} styles={{ root: { marginTop: 8 } }}>
+          {note}
+        </MessageBar>
+      )}
+      {result && <ResultBox r={result} />}
+      {ask && (
+        <ConfirmRun
+          title={`'${g.name.trim()}' 그룹을 만들까요?`}
+          lines={[
+            g.kind === 'm365' ? `Microsoft 365 그룹 · ${g.alias.toLowerCase()}@${domain}` : '보안 그룹(메일 없음)',
+            `처음 회원 ${members.length}명`,
+            ...(data.test ? ['테스트 주소라 실제로 만들지 않고 시험 기록만 남깁니다.'] : [])
+          ]}
+          okText="만들기"
+          onOk={() => create().catch(() => undefined)}
+          onDismiss={() => setAsk(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+export function CenterLog(p: ITabProps & { runs?: ICRun[]; runsErr?: string }): React.ReactElement {
+  const { data } = p;
+  const [open, setOpen] = React.useState<string | undefined>();
+  const [ask, setAsk] = React.useState<ICRun | undefined>();
+  const [delCreated, setDelCreated] = React.useState(false);
+  const [busy, setBusy] = React.useState<string | undefined>();
+  const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
+  const lock = React.useRef(false);
+  React.useEffect(() => p.onBusy(!!busy), [busy]);
+
+  const undo = async (run: ICRun): Promise<void> => {
+    if (lock.current) return;
+    lock.current = true;
+    setAsk(undefined);
+    setMsg(undefined);
+    try {
+      setBusy('권한을 확인하는 중…');
+      await ensureCenterScopes(data.call);
+      // 되돌리기에도 실행과 같은 보호: 관리자 역할 계정은 로그인을 다시 막거나 지우지 않는다
+      const roles = await loadRoleHolders(data.call, CENTER_SCOPES)
+        .then((x) => adminRolesOnly(x))
+        .catch(() => undefined);
+      if (!roles && run.rows.some((row) => row.steps.some((s) => s.kind === 'signIn' && !s.enabledBefore)))
+        throw new Error('관리자 역할이 있는 계정을 확인하지 못해 멈췄습니다(아무것도 되돌리지 않음). 잠시 뒤 다시 해 주세요.');
+      setBusy('되돌리는 중… 끝날 때까지 이 화면을 닫지 마세요.');
+      const r = await rollbackCenterRun(p.deps(), run.at, { deleteCreated: run.kind !== 'change' && delCreated, roles });
+      audit('m365', `관리센터 되돌리기${data.test ? '(테스트)' : ''}`, r.ok + r.simulated, r.failed ? `실패 ${r.failed}` : undefined);
+      setMsg({
+        ok: !r.failed,
+        text: r.simulated
+          ? `시험 기록 ${r.simulated}개를 되돌린 것으로 표시했습니다.`
+          : `${r.ok}개를 되돌렸습니다.${r.skipped ? ` ${r.skipped}개는 그사이 누가 다시 바꿔 두어 그대로 두었습니다.` : ''}${r.failed ? ` ${r.failed}개는 되돌리지 못했습니다(자세히 보기).` : ''}`
+      });
+      setOpen(run.at);
+      await p.onDone();
+    } catch (e) {
+      setMsg({ ok: false, text: e instanceof Error ? e.message : friendlyError(e) });
+    } finally {
+      setBusy(undefined);
+      // eslint-disable-next-line require-atomic-updates
+      lock.current = false;
+    }
+  };
+
+  if (p.runsErr) return <MessageBar messageBarType={MessageBarType.error}>{p.runsErr}</MessageBar>;
+  if (!p.runs) return <Spinner size={SpinnerSize.small} label="기록을 읽는 중…" />;
+  const resultText = (s: { result?: string }): string => (s.result === 'ok' ? '✅' : s.result === 'simulated' ? '🧪' : s.result === 'fail' ? '❌' : '…');
+  const undoText = (u?: string): string => (u === 'ok' ? '↩ 되돌림' : u === 'simulated' ? '↩ 시험' : u === 'fail' ? '↩ 실패' : u === 'skipped' ? '↩ 건너뜀' : u === 'none' ? '↩ 할 것 없음' : '');
+  return (
+    <div>
+      <p className={styles.muted} style={{ marginTop: 0, wordBreak: 'keep-all' }}>
+        최근 20번까지 남습니다(시험 기록은 5번). 되돌리기는 그사이 누가 다시 바꾼 값을 덮어쓰지 않습니다. 비밀번호는 되돌릴 수 없고, 지운 계정은 30일 안에만 되살릴 수 있습니다.
+      </p>
+      {msg && (
+        <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.warning} isMultiline onDismiss={() => setMsg(undefined)} styles={{ root: { marginBottom: 8 } }}>
+          {msg.text}
+        </MessageBar>
+      )}
+      {busy && <Spinner size={SpinnerSize.small} label={busy} labelPosition="right" style={{ justifyContent: 'flex-start', marginBottom: 8 }} />}
+      {!p.runs.length && <div className={styles.muted}>아직 기록이 없습니다.</div>}
+      {p.runs.map((r) => {
+        const all = r.rows.reduce((a, row) => a.concat(row.steps), [] as ICRun['rows'][number]['steps']);
+        const fail = all.filter((s) => s.result === 'fail').length;
+        return (
+          <div key={r.at} className={styles.mcRun}>
+            <div className={styles.mcRunHead}>
+              <div style={{ flex: 1, minWidth: 0, wordBreak: 'keep-all' }}>
+                <b>{r.summary || (r.kind === 'createUser' ? '계정 만들기' : r.kind === 'createGroup' ? '그룹 만들기' : '계정 바꾸기')}</b>
+                {r.test && <span className={styles.mcTag}>시험</span>}
+                {r.status === 'running' && !r.rolledBackAt && <span className={styles.mcTag}>진행 중이었음</span>}
+                {r.rolledBackAt && <span className={styles.mcTag}>되돌림 · {r.rolledBackBy}</span>}
+                <div className={styles.muted} style={{ fontSize: 12 }}>
+                  {when(r.at)} · {r.by} · {r.rows.length}{r.kind === 'createGroup' ? '개 그룹' : '명'} · 한 일 {all.length - fail}개{fail ? ` · 실패 ${fail}개` : ''}
+                </div>
+              </div>
+              <DefaultButton text={open === r.at ? '접기' : '자세히'} onClick={() => setOpen(open === r.at ? undefined : r.at)} styles={{ root: { minWidth: 0, height: 28 } }} />
+              {canRollback(r) && <DefaultButton text="되돌리기" disabled={!!busy || !data.canWrite} onClick={() => {
+                    setDelCreated(false);
+                    setAsk(r);
+                  }} styles={{ root: { minWidth: 0, height: 28 } }} />}
+            </div>
+            {open === r.at && (
+              <div className={styles.tableWrap} style={{ maxHeight: 360, overflow: 'auto', marginTop: 6 }}>
+                <table className={styles.table}>
+                  <tbody>
+                    {r.rows.map((row, i) => (
+                      <tr key={i}>
+                        <td className={styles.mcName}>
+                          {row.name}
+                          <div className={styles.muted} style={{ fontSize: 12, overflowWrap: 'anywhere' }}>
+                            {row.upn}
+                          </div>
+                        </td>
+                        <td>
+                          {row.steps.map((s, j) => (
+                            <div key={j} className={styles.mcStep}>
+                              {resultText(s)} {s.label}
+                              {s.after && <span className={styles.muted}> {s.before ? `${s.before} → ` : ''}{s.after}</span>}
+                              {s.error && <div className={s.result === 'fail' ? styles.mcErr : styles.mcWarn}>{s.error}</div>}
+                              {s.undo && (
+                                <div className={styles.muted} style={{ fontSize: 12 }}>
+                                  {undoText(s.undo)}
+                                  {s.undoNote ? ` · ${s.undoNote}` : ''}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        );
+      })}
+      {ask && (
+        <ConfirmRun
+          title="이 기록을 되돌릴까요?"
+          lines={[
+            `${when(ask.at)} · ${ask.summary}`,
+            ask.kind === 'change'
+              ? '넣은 그룹·라이선스는 빼고, 뺀 것은 다시 넣고, 바꾼 값은 바꾸기 전 값으로 돌립니다. 지운 계정은 되살립니다.'
+              : ask.kind === 'createUser'
+                ? '만든 계정을 지웁니다(함께 준 라이선스·그룹도 사라짐). 아래를 체크해야 되돌릴 수 있습니다.'
+                : '만든 그룹을 지웁니다. 보안 그룹은 지우면 되살릴 수 없습니다. 아래를 체크해야 되돌릴 수 있습니다.',
+            ...(ask.status === 'running' ? ['끝까지 기록되지 않은 작업이라, 결과가 안 적힌 것은 지금 값을 보고 한 것만 되돌립니다.'] : []),
+            '그사이 누가 다시 바꾼 값은 덮어쓰지 않습니다.'
+          ]}
+          okDisabled={ask.kind !== 'change' && !delCreated}
+          danger={ask.kind !== 'change' && delCreated}
+          extra={
+            ask.kind !== 'change' ? (
+              <Checkbox label={ask.kind === 'createUser' ? '만든 계정 지우기(30일 안에 되살릴 수 있음)' : '만든 그룹 지우기'} checked={delCreated} onChange={(_, c) => setDelCreated(!!c)} styles={{ root: { marginTop: 8 } }} />
+            ) : undefined
+          }
+          okText="되돌리기"
+          onOk={() => undo(ask).catch(() => undefined)}
+          onDismiss={() => setAsk(undefined)}
+        />
+      )}
+    </div>
+  );
+}
