@@ -452,10 +452,22 @@ export function buildAcctPlan(parsed: IAcctParsed, users: IAcctUser[], opts: IAc
   const left = skuLeft(opts.access ? opts.access.skus : []);
   const skippedKinds: { [k: string]: boolean } = {};
   if (opts.access) {
+    // 실제로 바꿀 수 있는 줄(오류 없는 줄)에서 빠지는 수만 더한다
+    const seen: { [id: string]: number } = {};
     parsed.rows.forEach((r) => {
       const f = by[r.mail] || [];
-      if (f.length !== 1 || !r.licenses || (opts.skipIds && opts.skipIds[f[0].id])) return;
-      const pa = planAccess(f[0], { licenses: r.licenses }, opts.access, idx, { base: { licenses: r.licensesBase }, isMe: f[0].id === opts.meId });
+      if (f.length === 1) seen[f[0].id] = (seen[f[0].id] || 0) + 1;
+    });
+    parsed.rows.forEach((r) => {
+      const f = by[r.mail] || [];
+      if (f.length !== 1 || !r.licenses || seen[f[0].id] > 1 || (opts.skipIds && opts.skipIds[f[0].id])) return;
+      const u = f[0];
+      if (/#EXT#/i.test(u.userPrincipalName) || isStudentAccount(u.userPrincipalName) || u.onPremisesSyncEnabled) return;
+      const pa = planAccess(u, { groups: r.groups, licenses: r.licenses }, opts.access, idx, {
+        base: { groups: r.groupsBase, licenses: r.licensesBase },
+        isMe: u.id === opts.meId
+      });
+      if (pa.errors.length) return;
       Object.keys(pa.freed).forEach((k) => (left[k] = (left[k] || 0) + pa.freed[k]));
     });
   }
@@ -530,6 +542,8 @@ export function buildAcctPlan(parsed: IAcctParsed, users: IAcctUser[], opts: IAc
     }
     if (!Object.keys(after).length && !access) {
       same++;
+      // 바꿀 것은 없어도 알릴 것(빠진 그룹 다시 안 넣음 등)은 보여 준다
+      accWarn.forEach((w) => issues.push({ level: 'warn', row: r.row, mail: r.mail, text: `${label}: ${w}` }));
       return;
     }
     const phones = Array.isArray(u.businessPhones) ? u.businessPhones.filter((p) => !!p) : [];
@@ -877,7 +891,10 @@ export async function applyAcctPlan(deps: IAcctDeps, changes: IAcctChange[]): Pr
   };
   // 라이선스를 빼는 분을 먼저 끝낸 뒤 주는 분을 한다(미리 보기도 빠지는 수를 먼저 더해 셈)
   const frees = (it: IAcctItem): boolean => !!it.access && (it.access.licRemove.length > 0 || it.access.groupsRemove.some((g) => !!g.lic));
-  await pool(run.items.filter(frees), 3, one);
+  const takes = (it: IAcctItem): boolean => !!it.access && it.access.licAdd.length > 0;
+  // ① 빼기만 하는 분 → ② 빼고 받는 분(바꿔 끼우기) → ③ 나머지
+  await pool(run.items.filter((it) => frees(it) && !takes(it)), 3, one);
+  await pool(run.items.filter((it) => frees(it) && takes(it)), 3, one);
   await pool(run.items.filter((it) => !frees(it)), 3, one);
   await saving;
   const patched = run.items.filter((i) => i.fieldsResult === 'ok' && Object.keys(i.after).length > 0);
@@ -939,7 +956,7 @@ export async function rollbackAcctRun(deps: IAcctDeps, at: string): Promise<IAcc
   let done = 0;
   const touched: { [id: string]: boolean } = {};
   if (deps.onProgress) deps.onProgress(0, total);
-  await pool(run.items, 3, async (it) => {
+  const undoOne = async (it: IAcctItem): Promise<void> => {
     try {
       if (it.result === 'fail') {
         it.undo = 'none';
@@ -1007,8 +1024,8 @@ export async function rollbackAcctRun(deps: IAcctDeps, at: string): Promise<IAcc
       }
       const any = (k: string): boolean => fieldUndo === k;
       if (any('fail') || acc.fail) it.undo = 'fail';
+      else if (any('skipped')) it.undo = 'skipped'; // 그룹 등은 되돌렸어도 다시 되돌릴 수 있게 남긴다
       else if (any('ok') || acc.ok) it.undo = 'ok';
-      else if (any('skipped')) it.undo = 'skipped';
       else if (any('simulated') || acc.simulated) it.undo = 'simulated';
       else {
         it.undo = 'none';
@@ -1022,7 +1039,11 @@ export async function rollbackAcctRun(deps: IAcctDeps, at: string): Promise<IAcc
       done++;
       if (deps.onProgress) deps.onProgress(done, total);
     }
-  });
+  };
+  // 준 라이선스를 거두는 분을 먼저(자리를 비워야 뺐던 분께 다시 줄 수 있음)
+  const gave = (it: IAcctItem): boolean => !!it.access && it.access.licAdd.some((l) => l.r === 'ok');
+  await pool(run.items.filter(gave), 3, undoOne);
+  await pool(run.items.filter((it) => !gave(it)), 3, undoOne);
   const all = (k: IAcctItem['undo']): number => run.items.filter((i) => i.undo === k).length;
   const c = (k: IAcctItem['undo']): number => run.items.filter((i) => i.undo === k && touched[i.userId]).length;
   delete run.rollingBack;
@@ -1050,12 +1071,13 @@ export const ACCT_HELP = [
   "한 줄에 선생님 한 분씩 적습니다. '메일'은 꼭 적어야 합니다(학교 Microsoft 365 계정 메일). 앱은 메일로 계정을 찾고, 이름은 확인용으로만 씁니다.",
   '부서·직책·내선·사무실 중 바꿀 칸만 적습니다. 빈 칸은 지금 값을 그대로 둡니다.',
   "값을 지우려면 그 칸에 - (빼기 표시) 하나만 적습니다.",
-  '바꾸지 않을 항목은 칸(열)을 통째로 지워도 됩니다. 메일 칸은 지우지 않습니다.',
+  "바꾸지 않을 항목은 칸(열)을 통째로 지워도 됩니다. 메일 칸과 '처음' 칸은 지우지 않습니다.",
   '내선은 전화번호 하나만 적습니다(예: 032-000-0000 또는 123).',
   "그룹·라이선스 칸에는 그 선생님이 가질 '전체 목록'을 쉼표(,)로 나눠 적습니다. 목록에 새로 적은 것은 넣고, 지금 있는데 목록에서 지운 것은 뺍니다.",
   "그룹·라이선스 칸이 비어 있으면 그대로 둡니다('빈 칸은 지우기'를 골라도 그대로). 모두 빼려면 - 하나만 적습니다.",
   "그룹·라이선스 이름은 '지금 값을 채운 양식'에 적힌 이름 그대로 적습니다. 이름이 같은 그룹이 여럿이면 그룹 메일 주소로 적습니다.",
-  "'처음 그룹'·'처음 라이선스' 칸은 양식을 받을 때의 목록입니다. 고치지 않습니다. 양식을 받은 뒤 새로 들어간 그룹·라이선스는 이 칸에 없어서 빼지 않고 그대로 둡니다.",
+  "'처음 그룹'·'처음 라이선스' 칸은 양식을 받을 때의 목록입니다. 고치거나 지우지 않습니다. 양식을 받은 뒤 새로 들어간 것은 빼지 않고, 그사이 빠진 것은 다시 넣지 않습니다.",
+  "'처음' 칸이 없는 엑셀(빈 양식 등)은 그룹·라이선스를 넣기만 하고 빼지는 않습니다. 빼려면 '지금 값을 채운 양식'을 받아 고칩니다.",
   "동적 그룹·학교 서버에서 받아 오는 그룹·메일 그룹(배포 목록)·관리자 역할 그룹·Teams 수업 팀, 그룹으로 받은 라이선스는 앱이 바꾸지 않습니다('참고' 칸에 보임, 앱은 참고 칸을 읽지 않음).",
   '라이선스를 빼면 메일·OneDrive를 쓰는 라이선스가 없어질 때 30일 뒤 그 자료가 지워질 수 있습니다. 미리 보기에서 꼭 확인합니다.',
   '올리면 지금 Microsoft 365 값과 비교한 미리 보기가 먼저 나옵니다. 확인을 눌러야 실제로 바뀌고, 바꾸기 전 값은 기록에 남아 되돌릴 수 있습니다.',

@@ -329,6 +329,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
       setShowMissing(false);
       setLicOk(false);
       accessReq.current++;
+      setAccessBusy(false);
       setAccess(undefined);
       setPlan(undefined);
       setFile({ name: f.name, parsed: parseAcctSheets(sheets) });
@@ -350,6 +351,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
   const closeAsk = (): void => {
     setAsk(undefined);
     setTyped('');
+    setLicOk(false);
   };
 
   const runApply = async (): Promise<void> => {
@@ -441,7 +443,8 @@ export function AdminAccounts(props: IProps): React.ReactElement {
     try {
       const list = filled ? users || (await loadUsers()) : undefined;
       // 지금 값 양식은 그룹·라이선스도 채운다(권한이 없으면 그 칸만 빼고, 아래 '권한 받기' 단추로 안내)
-      const acc = list ? await readAccess(staffAccounts(list).map((u) => u.id)) : undefined;
+      // 올린 파일의 미리 보기용 읽기(access)는 건드리지 않는다
+      const acc = list ? await loadAccess(call, staffAccounts(list).map((u) => u.id), silentScopes(SKU_READ_SCOPES)) : undefined;
       const buf = await buildAcctTemplate(list, acc);
       saveBlob(new Blob([buf], { type: XLSX_TYPE }), acctTemplateName(filled));
       const lost = acc ? [acc.groupError ? '그룹' : '', acc.skuError ? '라이선스' : ''].filter((x) => !!x) : [];
@@ -485,7 +488,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
         ]}
       />
             {!graph.canAskScopes && (
-        <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginBottom: 8 } }}>
+        <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
           SharePoint 페이지에서는 미리 보기까지만 됩니다. 바꾸기는 Teams 앱(웹 버전)에서 합니다.
         </MessageBar>
       )}
@@ -495,11 +498,12 @@ export function AdminAccounts(props: IProps): React.ReactElement {
         </MessageBar>
       )}
       {runningOther && (
-        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 } }}>
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
           {runningOther.by} 선생님이 {when(runningOther.at)}에 시작한 계정 정보 바꾸기가 아직 진행 중일 수 있습니다. 30분이 지나면 다시 할 수 있습니다.
         </MessageBar>
       )}
 
+      <StepTitle n={1}>양식 받기</StepTitle>
       <TemplateBar
         busy={tplBusy}
         filledDisabled={!users && !usersErr}
@@ -507,7 +511,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
         onFilled={() => downloadTemplate(true).catch(() => undefined)}
         note={
           <>
-            &apos;지금 값을 채운 양식&apos;에는 교직원 계정의 지금 값(그룹·라이선스 포함)이 들어 있어 바꿀 칸만 고치면 됩니다. 빈 칸은 지금 값 그대로 둡니다. 값을 지우려면 그 칸에 하이픈(<b> - </b>) 하나만 적어 주세요.
+            &apos;지금 값을 채운 양식&apos;에는 선생님 계정의 지금 값(그룹·라이선스 포함)이 들어 있어 바꿀 칸만 고치면 됩니다. 빈 칸은 지금 값 그대로 둡니다. 값을 지우려면 그 칸에 하이픈(<b> - </b>) 하나만 적어 주세요.
           </>
         }
       />
@@ -527,14 +531,14 @@ export function AdminAccounts(props: IProps): React.ReactElement {
         <MessageBar
           messageBarType={MessageBarType.error}
           isMultiline
-          styles={{ root: { marginBottom: 8 } }}
+          styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}
           actions={<DefaultButton text="다시 읽기" onClick={() => loadUsers().catch(() => undefined)} />}
         >
           {usersErr}
         </MessageBar>
       )}
 
-      <StepTitle n={1}>엑셀 올리기</StepTitle>
+      <StepTitle n={2}>고쳐서 올리기</StepTitle>
       <DropZone
         icon="👩‍🏫"
         title="선생님 계정 정보 엑셀을 여기로 끌어 놓으세요"
@@ -546,31 +550,37 @@ export function AdminAccounts(props: IProps): React.ReactElement {
         }}
       />
       {readErr && (
-        <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 8 } }}>
+        <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 8 }, text: { wordBreak: 'keep-all' } }}>
           {readErr}
         </MessageBar>
       )}
 
       {file && (
-        <div style={{ marginTop: 12 }}>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-            <h3 style={{ margin: 0, fontSize: 15, wordBreak: 'keep-all', overflowWrap: 'anywhere' }}>2. 미리 보기 확인</h3>
-            <span className={styles.muted} style={{ overflowWrap: 'anywhere' }}>
-              {file.name}
-            </span>
-            <DefaultButton
-              text="올린 파일 빼기"
-              disabled={!!busy}
-              onClick={() => {
-                setFile(undefined);
-                setPlan(undefined);
-                setOff({});
-                setBlankClears(false);
-                setNote(undefined);
-              }}
-              styles={{ root: { minWidth: 0, height: 28, padding: '0 10px' } }}
-            />
-          </div>
+        <div>
+          <StepTitle
+            n={3}
+            right={
+              <>
+                <span className={styles.muted} style={{ overflowWrap: 'anywhere' }}>
+                  {file.name}
+                </span>
+                <DefaultButton
+                  text="올린 파일 빼기"
+                  disabled={!!busy}
+                  onClick={() => {
+                    setFile(undefined);
+                    setPlan(undefined);
+                    setOff({});
+                    setBlankClears(false);
+                    setNote(undefined);
+                  }}
+                  styles={{ root: { minWidth: 0, height: 28, padding: '0 10px' } }}
+                />
+              </>
+            }
+          >
+            미리 보기 확인
+          </StepTitle>
           {file.parsed.sheet && (
             <div className={styles.muted} style={{ wordBreak: 'keep-all' }}>
               &apos;{file.parsed.sheet}&apos; 시트 · 바꿀 칸: {file.parsed.fields.map((f) => FIELD_LABEL[f]).concat((file.parsed.access || []).map((k) => (k === 'groups' ? '그룹' : '라이선스'))).join('·') || '없음'}
@@ -605,7 +615,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
               <div style={{ marginTop: 6, wordBreak: 'keep-all' }}>
                 바뀌는 선생님 <b>{plan.changes.length}명</b>
                 {plan.changes.length > 0 && <>({fieldSummary(plan.changes)})</>} · 이미 같아 그대로 {plan.same}명
-                {errors > 0 && <> · 고칠 줄 {errors}줄</>}
+                {errors > 0 && <> · 엑셀에서 고칠 줄 {errors}줄</>}
               </div>
               <Issues list={plan.issues} />
               {(plan.keptBlank > 0 || blankClears) && (
@@ -614,7 +624,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
                     <Checkbox label="빈 칸은 지우기" checked={blankClears} disabled={!!busy} onChange={(_, v) => setBlankClears(!!v)} />
                     <div className={styles.muted} style={{ fontSize: 12, marginLeft: 28, wordBreak: 'keep-all' }}>
                       {blankClears
-                        ? `엑셀의 빈 칸 ${clearCount}개가 Microsoft 365에서도 지워집니다(표에서 '(비어 있음)'으로 바뀌는 줄). 하이픈( - )은 칸마다, 이 선택은 엑셀의 모든 빈 칸에 적용됩니다.`
+                        ? `엑셀의 빈 칸 ${clearCount}개가 Microsoft 365에서도 지워집니다(표에서 '(비어 있음)'으로 바뀌는 줄). 하이픈( - )은 적은 칸만 지우고, 이 선택을 켜면 엑셀의 빈 칸 전부를 지웁니다. 그룹·라이선스 칸은 이 선택과 상관없이 빈 칸이면 그대로입니다.`
                         : `지금은 빈 칸이라 예전 값이 남는 칸이 ${plan.keptBlank}개입니다. 새 학년도에 부장에서 내려온 선생님 직책처럼 비워야 할 값이 있으면 켜 주세요('지금 값을 채운 양식'으로 전체를 맞출 때).`}
                     </div>
                   </div>
@@ -622,7 +632,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
               )}
               {plan.missing.length > 0 && (
                 <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginTop: 8 }, text: { wordBreak: 'keep-all' } }}>
-                  엑셀에 없는 교직원 계정 {plan.missing.length}개는 그대로 둡니다(전출·휴직 선생님 정보도 남음).{' '}
+                  엑셀에 없는 선생님 계정 {plan.missing.length}개는 바꾸지 않고 그대로 둡니다. 전출·휴직 선생님도 여기 들어갑니다.{' '}
                   <Link onClick={() => setShowMissing(!showMissing)} aria-expanded={showMissing}>
                     {showMissing ? '접기' : '목록 보기'}
                   </Link>
@@ -690,11 +700,11 @@ export function AdminAccounts(props: IProps): React.ReactElement {
                 </div>
               )}
               {plan.changes.length === 0 && !hasAcctErrors(plan) && (
-                <MessageBar messageBarType={MessageBarType.success} styles={{ root: { marginTop: 8 } }}>
+                <MessageBar messageBarType={MessageBarType.success} styles={{ root: { marginTop: 8 }, text: { wordBreak: 'keep-all' } }}>
                   엑셀의 값이 모두 지금 Microsoft 365 값과 같습니다. 바꿀 것이 없습니다.
                 </MessageBar>
               )}
-              {plan.changes.length > 0 && <StepTitle n={3}>바꾸기</StepTitle>}
+              {plan.changes.length > 0 && <StepTitle n={4}>바꾸기</StepTitle>}
               {plan.changes.length > 0 && (
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
                   <PrimaryButton
@@ -702,12 +712,13 @@ export function AdminAccounts(props: IProps): React.ReactElement {
                     disabled={!!busy || !picked.length || !!runningOther || !graph.canAskScopes}
                     onClick={() => {
                       setTyped('');
+                      setLicOk(false);
                       setAsk({ kind: 'apply' });
                     }}
                   />
                   <span className={styles.muted} style={{ wordBreak: 'keep-all' }}>
                     {!graph.canAskScopes
-                      ? '이 화면은 Teams 앱(웹 버전)에서만 바꿀 수 있습니다.'
+                      ? 'Teams 앱에서 열어야 바꿀 수 있습니다.'
                       : !picked.length
                         ? '바꿀 선생님을 한 명 이상 골라 주세요.'
                         : '처음에는 1~2명만 골라 바꾸고 되돌리기까지 해 본 뒤 전체를 바꾸면 안전합니다. 처음 한 번은 Microsoft 권한 동의 창이 뜹니다.'}
@@ -758,7 +769,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
 
       <StepTitle>바꾼 기록</StepTitle>
       {runsErr && (
-        <MessageBar messageBarType={MessageBarType.error} isMultiline actions={<DefaultButton text="다시 읽기" onClick={() => loadRuns().catch(() => undefined)} />}>
+        <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ text: { wordBreak: 'keep-all' } }} actions={<DefaultButton text="다시 읽기" onClick={() => loadRuns().catch(() => undefined)} />}>
           {runsErr}
         </MessageBar>
       )}
@@ -856,7 +867,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
           <div style={{ lineHeight: 1.55, wordBreak: 'keep-all' }}>
             <div>
               <b>선생님 {picked.length}명</b>의 Microsoft 365 계정 정보를 바꿉니다({fieldSummary(picked)}).
-              {blankClears && <b> 빈 칸을 지우는 설정이 켜져 있습니다.</b>}
+              {blankClears && clearCount > 0 && <b> &apos;빈 칸은 지우기&apos;가 켜져 있어 빈 칸 {clearCount}개가 지워집니다.</b>}
               {test ? ' 테스트 주소라 내 계정만 실제로 바뀝니다.' : ' Teams·Outlook 프로필에 바로 반영되기 시작합니다.'}
             </div>
             <div>바꾸기 전 값은 기록에 남아 &apos;되돌리기&apos;로 돌릴 수 있습니다.</div>

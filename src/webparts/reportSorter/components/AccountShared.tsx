@@ -4,7 +4,8 @@ import styles from './ReportSorter.module.scss';
 
 /**
  * 선생님 계정(M365)·학생 계정(M365) 화면이 함께 쓰는 모양(1.86.0).
- * 순서: 설명(AcctIntro) → 양식 받기 줄(TemplateBar) → 1. 엑셀 올리기(StepTitle + DropZone) → 2. 미리 보기 → 3. 바꾸기 → 바꾼 기록
+ * 순서: 설명(AcctIntro) → 1. 양식 받기(TemplateBar) → 2. 고쳐서 올리기(DropZone) → 3. 미리 보기 확인 → 4. 바꾸기 → 바꾼 기록(StepTitle, 번호 없음).
+ * 학생 화면처럼 단계가 더 있으면 번호를 이어 붙이고, 그 화면에만 있는 것(한 명 먼저 등)은 그 화면에 둔다.
  */
 
 /** 맨 위 설명: 한 줄 소개 + 순서 */
@@ -34,16 +35,17 @@ export function TemplateBar(p: {
   busyText?: string;
   disabled?: boolean;
   filledDisabled?: boolean;
-  /** 단추 줄 끝에 붙는 것(예: 학년도 고르기) */
+  /** 단추 줄 앞에 붙는 것(예: 학년도 고르기) */
+  lead?: React.ReactNode;
+  /** 단추 줄 끝에 붙는 것 */
   extra?: React.ReactNode;
   note?: React.ReactNode;
 }): React.ReactElement {
   return (
     <div style={{ marginBottom: 8 }}>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-        <span className={styles.muted} style={{ whiteSpace: 'nowrap' }}>
-          📥 양식 받기:
-        </span>
+        {p.lead}
+        <span aria-hidden="true">📥</span>
         <DefaultButton text="빈 양식" disabled={!!p.busy || p.disabled} onClick={p.onBlank} styles={SMALL} />
         <DefaultButton text={p.filledText || '지금 값을 채운 양식'} disabled={!!p.busy || p.disabled || p.filledDisabled} onClick={p.onFilled} styles={SMALL} />
         {p.extra}
@@ -72,7 +74,17 @@ export function StepTitle(p: { n?: number; children: React.ReactNode; right?: Re
 }
 
 /** 엑셀 끌어 놓기 칸(누르면 파일 고르기) */
-export function DropZone(p: { icon: string; title: string; hint: string; label: string; disabled?: boolean; onFile: (f: File) => void; children?: React.ReactNode }): React.ReactElement {
+export function DropZone(p: {
+  icon: string;
+  title: string;
+  hint: string;
+  label: string;
+  disabled?: boolean;
+  onFile: (f: File) => void;
+  children?: React.ReactNode;
+  /** 받는 파일(기본 .xlsx,.xlsm) */
+  accept?: string;
+}): React.ReactElement {
   const [over, setOver] = React.useState(false);
   const ref = React.useRef<HTMLInputElement>(null);
   const pick = (): void => {
@@ -117,7 +129,7 @@ export function DropZone(p: { icon: string; title: string; hint: string; label: 
       <input
         ref={ref}
         type="file"
-        accept=".xlsx,.xlsm"
+        accept={p.accept || '.xlsx,.xlsm'}
         style={{ display: 'none' }}
         onChange={(e) => {
           const f = e.target.files && e.target.files[0];

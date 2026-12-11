@@ -232,26 +232,30 @@ export interface IPlanAccessOpts {
   isMe?: boolean;
 }
 
-/** 이름 목록 → 찾은 그룹 id(찾지 못한 것은 버림) */
-function groupIdsOf(names: string[] | undefined, idx: IGroupIndex): string[] | undefined {
+/** 처음 목록 이름 → id. 못 찾은 이름은 lost에 */
+function groupIdsOf(names: string[] | undefined, idx: IGroupIndex, lost: string[]): string[] | undefined {
   if (!names) return undefined;
   const out: string[] = [];
   names.forEach((t) => {
     const g = findGroup(t, idx).group;
     if (g) out.push(g.id.toLowerCase());
+    else lost.push(t);
   });
   return out;
 }
 
-function skuIdsOf(names: string[] | undefined, skus: ISaSku[]): string[] | undefined {
+function skuIdsOf(names: string[] | undefined, skus: ISaSku[], lost: string[]): string[] | undefined {
   if (!names) return undefined;
   const out: string[] = [];
   names.forEach((t) => {
     const s = findSku(t, skus).sku;
     if (s) out.push(s.skuId.toLowerCase());
+    else lost.push(t);
   });
   return out;
 }
+
+const NO_BASE = "'처음 그룹'·'처음 라이선스' 칸이 없는 엑셀이라";
 
 /**
  * 한 사람의 그룹·라이선스 계획.
@@ -277,7 +281,10 @@ export function planAccess(
     else if (!data.memberOf[u.id]) errors.push('이 분이 속한 그룹을 읽지 못했습니다. 화면을 새로 고쳐 다시 올려 주세요.');
     else {
       const now = data.memberOf[u.id].map((x) => x.toLowerCase());
-      const base = groupIdsOf(o.base && o.base.groups, idx);
+      const lost: string[] = [];
+      const base = groupIdsOf(o.base && o.base.groups, idx, lost);
+      if (lost.length) warnings.push(`'처음 그룹' 칸의 ${lost.map((n) => `'${n}'`).join(', ')}을(를) 찾지 못했습니다(이름이 바뀌었거나 지워진 그룹). 이 그룹은 빼지 않습니다.`);
+      if (!base && !cells.groups.length) errors.push(`${NO_BASE} 그룹 칸의 '-'(모두 빼기)는 쓸 수 없습니다. '지금 값을 채운 양식'을 받아 고쳐 올려 주세요.`);
       const want: { [id: string]: IAcctGroup } = {};
       cells.groups.forEach((t) => {
         const f = findGroup(t, idx);
@@ -291,14 +298,24 @@ export function planAccess(
         want[g.id.toLowerCase()] = g;
       });
       if (!errors.length) {
+        const gone: string[] = [];
         Object.keys(want).forEach((id) => {
           const g = want[id];
-          if (now.indexOf(id) < 0 && groupManaged(g)) out.groupsAdd.push({ id: g.id, name: g.displayName, team: isTeamGroup(g) || undefined });
+          if (now.indexOf(id) >= 0 || !groupManaged(g)) return;
+          // 양식을 받을 때 있었는데 지금 없는 그룹: 그사이 누가 뺀 것이라 다시 넣지 않는다
+          if (base && base.indexOf(id) >= 0) {
+            gone.push(g.displayName);
+            return;
+          }
+          out.groupsAdd.push({ id: g.id, name: g.displayName, team: isTeamGroup(g) || undefined });
         });
+        if (gone.length) warnings.push(`양식을 받은 뒤 빠진 그룹 ${gone.map((n) => `'${n}'`).join(', ')}은(는) 다시 넣지 않습니다(넣으려면 '처음 그룹' 칸에서 지우고 올리기).`);
         const newer: string[] = [];
         now.forEach((id) => {
           const g = idx.byId[id];
           if (!g || want[id] || !groupManaged(g)) return;
+          // 처음 목록이 없는 엑셀(빈 양식 등)은 넣기만 한다
+          if (!base) return;
           // 양식을 받은 뒤 새로 들어간 그룹은 빼지 않는다
           if (base && base.indexOf(id) < 0) {
             newer.push(g.displayName);
@@ -317,6 +334,8 @@ export function planAccess(
           warnings.push(`${licGroups.map((g) => `'${g.name}'`).join(', ')}은(는) 라이선스를 주는 그룹입니다. 빼면 그 라이선스도 없어질 수 있습니다.`);
           licGroups.forEach((g) => (g.lic = true));
         }
+        if (o.isMe && out.groupsRemove.length)
+          errors.push('내 계정은 여기서 그룹을 뺄 수 없습니다(라이선스·앱 설정 폴더 권한을 잃으면 되돌릴 수도 없음). Microsoft 365 관리 센터에서 해 주세요.');
       }
     }
   }
@@ -326,7 +345,10 @@ export function planAccess(
     else {
       const direct = directLicenses(u);
       const byGroup = groupLicenses(u);
-      const base = skuIdsOf(o.base && o.base.licenses, data.skus);
+      const lostL: string[] = [];
+      const base = skuIdsOf(o.base && o.base.licenses, data.skus, lostL);
+      if (lostL.length) warnings.push(`'처음 라이선스' 칸의 ${lostL.map((n) => `'${n}'`).join(', ')}을(를) 찾지 못했습니다. 이 라이선스는 빼지 않습니다.`);
+      if (!base && !cells.licenses.length) errors.push(`${NO_BASE} 라이선스 칸의 '-'(모두 빼기)는 쓸 수 없습니다. '지금 값을 채운 양식'을 받아 고쳐 올려 주세요.`);
       const want: { [id: string]: ISaSku } = {};
       const lerr: string[] = [];
       cells.licenses.forEach((t) => {
@@ -337,9 +359,14 @@ export function planAccess(
       errors.push(...lerr);
       if (!errors.length) {
         const left = o.left;
+        const goneL: string[] = [];
         Object.keys(want).forEach((id) => {
           if (direct[id] || byGroup.indexOf(id) >= 0) return;
           const s = want[id];
+          if (base && base.indexOf(id) >= 0) {
+            goneL.push(skuName(s));
+            return;
+          }
           if (left && (left[id] || 0) - (used[id] || 0) <= 0) {
             errors.push(`라이선스 '${skuName(s)}'이(가) 모자랍니다(학교에 남은 ${Math.max(0, s.enabled - s.consumed)}개를 다른 분이 먼저 씀). 다른 분 라이선스를 빼거나 더 사야 합니다.`);
             return;
@@ -347,9 +374,10 @@ export function planAccess(
           used[id] = (used[id] || 0) + 1;
           out.licAdd.push({ skuId: s.skuId, name: skuName(s) });
         });
+        if (goneL.length) warnings.push(`양식을 받은 뒤 빠진 라이선스 ${goneL.map((n) => `'${n}'`).join(', ')}은(는) 다시 주지 않습니다.`);
         const newer: string[] = [];
         Object.keys(direct).forEach((id) => {
-          if (want[id]) return;
+          if (want[id] || !base) return;
           const s = data.skus.find((x) => x.skuId.toLowerCase() === id);
           const name = s ? skuName(s) : id;
           if (base && base.indexOf(id) < 0) {
@@ -391,7 +419,7 @@ export function accessKey(a?: IAccessChange): string {
 /** 실행 기록에 넣을 깨끗한 사본(결과 칸 없이) */
 export function cloneAccess(a?: IAccessChange): IAccessChange | undefined {
   if (!a) return undefined;
-  const g = (l: IGroupRef[]): IGroupRef[] => l.map((x) => ({ id: x.id, name: x.name, team: x.team }));
+  const g = (l: IGroupRef[]): IGroupRef[] => l.map((x) => ({ id: x.id, name: x.name, team: x.team, lic: x.lic }));
   const s = (l: ILicRef[]): ILicRef[] => l.map((x) => ({ skuId: x.skuId, name: x.name, disabledPlans: x.disabledPlans }));
   return { groupsAdd: g(a.groupsAdd), groupsRemove: g(a.groupsRemove), licAdd: s(a.licAdd), licRemove: s(a.licRemove), usageLocation: a.usageLocation };
 }
