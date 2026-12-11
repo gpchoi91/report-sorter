@@ -135,12 +135,17 @@ export const YEAR_STEPS: IYearStep[] = [
   {
     id: 'teacherAccounts',
     group: 'people',
-    title: '선생님 계정 정보 일괄 반영(부서·직책·내선·사무실)',
-    what: '새 업무 분장 엑셀을 올려 M365 계정의 부서·직책·내선·사무실을 한 번에 바꿉니다. 미리 보기로 지금 값과 비교한 뒤 반영하고, 잘못되면 되돌립니다.',
+    title: '선생님 계정 정보 일괄 반영(부서·직책·내선·사무실·그룹·라이선스)',
+    what: "새 업무 분장 엑셀을 올려 M365 계정의 부서·직책·내선·사무실과 그룹·라이선스를 한 번에 바꿉니다. '지금 값을 채운 양식'을 받아 고쳐 올리면 미리 보기로 지금 값과 비교한 뒤 반영하고, 잘못되면 되돌립니다.",
     where: '⚙️ 관리 › 새 학년도·학생 자료 › 선생님 계정(M365)',
     go: { tab: 'newYear', part: 'accounts' },
-    perms: '처음 실행 때 Graph 위임 권한 User.ReadWrite.All 동의(전역 관리자가 ‘조직을 대신하여 동의’). 실행하는 계정에 사용자 관리자 이상 역할.',
-    cautions: ['빈 칸은 그대로, ‘-’는 지우기입니다.', 'Teams 안에서 동의 창이 안 뜨면 PC 브라우저에서 앱을 열어 실행합니다.'],
+    perms: '처음 실행 때 Graph 위임 권한 User.ReadWrite.All(그룹·라이선스를 바꾸면 GroupMember.ReadWrite.All·LicenseAssignment.ReadWrite.All도) 동의(전역 관리자가 ‘조직을 대신하여 동의’). 실행하는 계정에 사용자 관리자 이상 역할(그룹·라이선스 바꾸기도 이 역할로 됨).',
+    cautions: [
+      '빈 칸은 그대로, ‘-’는 지우기입니다.',
+      '그룹·라이선스 칸은 그 선생님이 가질 전체 목록입니다. 목록에서 지운 그룹·라이선스는 빠집니다(동적·메일·역할 그룹, Teams 수업 팀, 그룹으로 받은 라이선스는 앱이 건드리지 않음).',
+      '라이선스를 빼면 메일·OneDrive 자료가 30일 뒤 지워질 수 있습니다. 떠나신 선생님은 자료를 옮긴 뒤 빼고, 잘못 뺐으면 30일 안에 되돌립니다.',
+      'Teams 안에서 동의 창이 안 뜨면 PC 브라우저에서 앱을 열어 실행합니다.'
+    ],
     pendingNote: '이 화면은 만드는 중입니다. 생기기 전에는 Microsoft 365 관리 센터 › 사용자에서 한 분씩 고칩니다.'
   },
   {
@@ -551,8 +556,8 @@ export const EXTRA_SCOPES: { scope: string; why: string }[] = [
   { scope: 'Calendars.ReadWrite.Shared', why: '학교 학사력 바로 읽기(모든 선생님)·학사력 일정 넣기(관리자). 관리자 동의를 한 번 받으면 선생님은 따로 할 일 없음' },
   { scope: 'Sites.Manage.All', why: '예약 알림 목록 처음 만들기(관리자, 한 번)' },
   { scope: 'User.ReadWrite.All', why: '선생님·학생 M365 계정 정보 바꾸기(관리자)' },
-  { scope: 'GroupMember.ReadWrite.All', why: '학생 반 그룹 옮기기(관리자)' },
-  { scope: 'LicenseAssignment.ReadWrite.All', why: '신입생 라이선스 주기(관리자)' },
+  { scope: 'GroupMember.ReadWrite.All', why: '학생 반 그룹 옮기기, 선생님 그룹 넣기·빼기(관리자)' },
+  { scope: 'LicenseAssignment.ReadWrite.All', why: '신입생·선생님 라이선스 주기·빼기, 라이선스 이름 읽기(관리자)' },
   { scope: 'AdministrativeUnit.ReadWrite.All', why: '담임 비밀번호 권한 맞추기 — 반별 관리 단위(관리자)' },
   { scope: 'RoleManagement.ReadWrite.Directory', why: '담임 비밀번호 권한 맞추기 — 담임에게 반 범위 역할 주기(관리자)' },
   { scope: 'User-PasswordProfile.ReadWrite.All', why: '우리 반 › 계정 비밀번호(담임), 학생 계정 대표 비밀번호 초기화(관리자)' },
