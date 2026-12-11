@@ -2388,7 +2388,7 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 }
 .mcName { min-width: 120px; word-break: keep-all; overflow-wrap: anywhere; }
 .mcWrap { word-break: keep-all; overflow-wrap: anywhere; }
-.mcTasks { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 8px; }
+.mcTasks { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 8px; align-items: start; }
 .mcTask { border: 1px solid var(--rs-border); border-radius: var(--rs-radius-sm, 6px); padding: 8px 10px; background: var(--rs-card); }
 .mcTaskOn { border-color: var(--rs-accent); box-shadow: 0 0 0 1px var(--rs-accent) inset; }
 .mcTaskDanger.mcTaskOn { border-color: var(--rs-bad); box-shadow: 0 0 0 1px var(--rs-bad) inset; }
@@ -2407,3 +2407,13 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .mcTypeBox { display: block; margin-top: 4px; width: 120px; padding: 4px 8px; font-size: 15px; border: 1px solid var(--rs-border); border-radius: 4px; background: var(--rs-card); color: var(--rs-text); }
 .mcRun { border: 1px solid var(--rs-border); border-radius: var(--rs-radius-sm, 6px); padding: 8px 10px; margin-bottom: 8px; background: var(--rs-card); }
 .mcRunHead { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+/* 메일 주소 칸: 단어 중간에서 끊지 않음(@ 앞에서만 줄바꿈), 좁은 화면은 표를 옆으로 밀어 봄 */
+.mcMail { min-width: 150px; word-break: keep-all; }
+.mcPwBtns { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; margin-top: 16px; }
+@media (max-width: 560px) {
+  .mcPwBtns { flex-direction: column-reverse; align-items: stretch; }
+  .mcPwBtns :global(.ms-Button) { width: 100%; }
+}
+.mcStepHead { display: block; }
+.mcStepChange { display: block; padding-left: 22px; }

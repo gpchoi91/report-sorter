@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Checkbox, ChoiceGroup, DefaultButton, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IAppData } from '../services/config';
-import { Graph, friendlyError } from '../services/graph';
+import { Graph, friendlyError, silentScopes } from '../services/graph';
 import { shortName } from '../services/classify';
 import { isTestEnv } from '../services/env';
 import { readJson, writeJson } from '../services/store';
@@ -119,7 +119,12 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
     (groups || []).forEach((g) => (m[g.id] = g));
     return m;
   }, [groups]);
-  const cd: ICenterData | undefined = users && groups ? { users, groups, groupMap, skus, me, call, test, canWrite: graph.canAskScopes } : undefined;
+  const loadSkus = async (): Promise<void> => {
+    await ensureCenterScopes(call);
+    setSkus(await loadCenterSkus(call, CENTER_SCOPES));
+  };
+  const cd: ICenterData | undefined =
+    users && groups ? { users, groups, groupMap, skus, me, call, test, canWrite: graph.canAskScopes, loadSkus: graph.canAskScopes ? loadSkus : undefined } : undefined;
   const runningOther = runs ? othersRunning(runs, me.mail) : undefined;
   const after = async (): Promise<void> => {
     await Promise.all([loadRuns().catch(() => undefined), loadAll().catch(() => undefined)]);
@@ -134,7 +139,7 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
         </div>
         <div className={styles.detailBtns}>
           <button type="button" className={styles.pillBtn} disabled={busyAny} onClick={() => after().catch(() => undefined)} aria-label="새로 고침" title="계정·그룹·라이선스를 다시 읽습니다">
-            🔄<span className={styles.trHidePhone}> 새로 고침</span>
+            🔄 새로 고침
           </button>
         </div>
       </div>
@@ -159,7 +164,7 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
           {loadErr}
         </MessageBar>
       )}
-      <FeaturePivot feature="m365" selected={tab} onSelect={(k) => !busyAny && setTab(k as Tab)} suffix={{ log: runs && runs.length ? ` (${runs.length})` : '' }} headersOnly />
+      <FeaturePivot feature="m365" selected={tab} onSelect={(k) => !busyAny && setTab(k as Tab)} suffix={{ log: runs && runs.length ? ` (${runs.length})` : '' }} headersOnly wrap />
       <div className={styles.lookupBody}>
         {!cd ? (
           !loadErr && <Spinner size={SpinnerSize.medium} label="학교 계정·그룹·라이선스를 읽는 중…" />
@@ -193,8 +198,7 @@ export function StepLine({ s }: { s: ICStep }): React.ReactElement {
       <span className={styles.srOnly}>{s.state === 'do' ? '할 일' : s.state === 'same' ? '그대로' : '막힘'}</span>
       <b>{s.label}</b>
       {s.state === 'do' && (s.before || s.after) && (
-        <span>
-          {' '}
+        <span className={styles.mcStepChange}>
           {s.before !== undefined && <span className={styles.muted}>{s.before} → </span>}
           {s.after}
         </span>
@@ -242,6 +246,8 @@ function ChangeTab(p: ITabProps): React.ReactElement {
   const [roles, setRoles] = React.useState<{ [id: string]: string[] } | undefined>();
   const lock = React.useRef(false);
   const resultRef = React.useRef<HTMLDivElement>(null);
+  // 같은 미리 보기에서 바꾼 비밀번호(한 명 먼저 + 모두 바꾸기)를 모아 둔다(화면에만, 저장 안 함)
+  const pwAcc = React.useRef<ICApplyResult['passwords']>([]);
 
   // 대상이나 할 일을 바꾸면 미리 보기는 다시 만들어야 한다
   const tasks = React.useMemo((): ICTasks => {
@@ -302,10 +308,28 @@ function ChangeTab(p: ITabProps): React.ReactElement {
     setResult(undefined);
     setTrial(undefined);
     setBusy('지금 값을 읽어 미리 보기를 만드는 중…');
+    pwAcc.current = [];
     try {
-      const ctx = await makeContext(targets, tasks);
-      setPlan({ plan: buildCenterPlan(targets, tasks, ctx), tasks, ctx });
+      // 고른 뒤 바뀐 값(다른 관리자·지난 실행)을 반영해 계정을 새로 읽는다
+      const fresh = await loadCenterUsers(data.call);
+      const byId: { [id: string]: ICUser } = {};
+      fresh.forEach((u) => (byId[u.id] = u));
+      const list = targets.map((u) => byId[u.id]).filter((u) => !!u);
+      const gone = targets.length - list.length;
+      // 빠진 계정 때문에 미리 보기가 곧바로 지워지지 않게 비교 값을 맞춰 둔다
+      lastSig.current = JSON.stringify(tasks) + list.map((u) => u.id).join();
+      setTargets(list);
+      // 관리자 역할은 동의를 이미 받았으면 창 없이 읽어 미리 보기에 바로 보인다
+      let r = roles;
+      if (!r && data.canWrite && !data.test)
+        r = await loadRoleHolders(data.call, silentScopes(CENTER_SCOPES))
+          .then((x) => adminRolesOnly(x))
+          .catch(() => undefined);
+      if (r) setRoles(r);
+      const ctx = await makeContext(list, tasks, r);
+      setPlan({ plan: buildCenterPlan(list, tasks, ctx), tasks, ctx });
       setOff({});
+      if (gone) setNote({ ok: false, text: `고른 계정 가운데 ${gone}개는 그사이 지워졌거나 찾을 수 없어 뺐습니다.` });
     } catch (e) {
       setNote({ ok: false, text: `미리 보기를 만들지 못했습니다. ${friendlyError(e)}` });
     } finally {
@@ -327,8 +351,20 @@ function ChangeTab(p: ITabProps): React.ReactElement {
       try {
         r = adminRolesOnly(await loadRoleHolders(data.call, CENTER_SCOPES));
         setRoles(r);
-      } catch {
+      } catch (e) {
+        // 막아야 할 계정을 모르면 위험한 일은 하지 않는다
+        const risky = !!(plan.tasks.password || plan.tasks.signIn === 'block' || plan.tasks.del || plan.tasks.licRemove.length);
+        if (risky) throw new Error(`관리자 역할이 있는 계정을 확인하지 못해 멈췄습니다(아무것도 바꾸지 않음). 잠시 뒤 다시 해 주세요. ${friendlyError(e)}`);
         r = roles;
+      }
+      if (r && !data.test) {
+        const mine = (r[data.me.id] || []).filter((x) => !/\(대기\)$/.test(x));
+        if (!mine.length)
+          throw new Error(
+            (r[data.me.id] || []).length
+              ? '내 관리자 역할이 대기 상태입니다. Microsoft Entra(Privileged Identity Management)에서 역할을 활성화한 뒤 다시 해 주세요.'
+              : '내 계정에 관리자 역할(사용자 관리자 등)이 없어 바꿀 수 없습니다. 전역 관리자에게 역할을 받아 주세요.'
+          );
       }
       const fresh = await loadCenterUsers(data.call);
       const byId: { [id: string]: ICUser } = {};
@@ -352,22 +388,31 @@ function ChangeTab(p: ITabProps): React.ReactElement {
         summary: `${summaryOf(plan.tasks, data.groupMap, data.skus)}${mode === 'one' ? ' (한 명 먼저)' : ''}`
       });
       setResult(res);
-      if (res.passwords.length) setPwShow({ list: res.passwords, force: !!(plan.tasks.password && plan.tasks.password.force) });
+      if (res.passwords.length) {
+        const ids = res.passwords.map((x) => x.userId);
+        pwAcc.current = pwAcc.current.filter((x) => ids.indexOf(x.userId) < 0).concat(res.passwords);
+        setPwShow({ list: pwAcc.current.slice(), force: !!(plan.tasks.password && plan.tasks.password.force) });
+      }
       audit('m365', `관리센터 ${plan.tasks.del ? '계정 삭제' : '계정 바꾸기'}${data.test ? '(테스트)' : ''}`, res.ok + res.simulated, res.failed ? `실패 ${res.failed}` : undefined);
       if (mode === 'one' && first) setTrial({ id: first.user.id, ok: res.failed === 0 });
       else setTrial(undefined);
       // 한 명 먼저 한 사람은 다시 미리 보기를 만들면 '그대로'가 된다
       await p.onDone();
+      const fresh3 = await loadCenterUsers(data.call).catch(() => undefined);
+      if (fresh3) {
+        const by3: { [id: string]: ICUser } = {};
+        fresh3.forEach((u) => (by3[u.id] = u));
+        setTargets((cur) => cur.map((u) => by3[u.id]).filter((u) => !!u));
+      }
       if (mode === 'all') setPlan(undefined);
       else {
         const ctx2 = await makeContext(list, plan.tasks, r).catch(() => ctx);
-        const fresh2 = await loadCenterUsers(data.call).catch(() => fresh);
         const by2: { [id: string]: ICUser } = {};
-        fresh2.forEach((u) => (by2[u.id] = u));
+        (fresh3 || fresh).forEach((u) => (by2[u.id] = u));
         const keep = list.map((u) => by2[u.id]).filter((u) => !!u);
         setPlan({ plan: buildCenterPlan(keep, plan.tasks, ctx2), tasks: plan.tasks, ctx: ctx2 });
-        // 먼저 해 본 사람은 '모두 바꾸기'에서 빼 둔다(비밀번호를 두 번 바꾸지 않게)
-        if (first) setOff({ ...off, [first.user.id]: true });
+        // 먼저 해 본 사람이 잘 됐으면 '모두 바꾸기'에서 빼 둔다(비밀번호를 두 번 바꾸지 않게). 실패했으면 다시 할 수 있게 둔다
+        if (first && res.failed === 0) setOff({ ...off, [first.user.id]: true });
       }
     } catch (e) {
       setNote({ ok: false, text: e instanceof Error ? e.message : friendlyError(e) });
@@ -410,7 +455,7 @@ function ChangeTab(p: ITabProps): React.ReactElement {
             {on[k] && k === 'license' && (
               <div className={styles.mcTaskBody}>
                 <div className={styles.mcSub}>줄 라이선스</div>
-                <SkuChecks skus={data.skus} value={t.licAdd} onChange={(v) => setT({ ...t, licAdd: v })} disabled={working} />
+                <SkuChecks skus={data.skus} value={t.licAdd} onChange={(v) => setT({ ...t, licAdd: v })} disabled={working} onLoad={data.loadSkus} />
                 <div className={styles.mcSub}>회수할 라이선스</div>
                 <SkuChecks skus={data.skus} value={t.licRemove} onChange={(v) => setT({ ...t, licRemove: v })} showLeft={false} disabled={working} />
               </div>
@@ -418,8 +463,13 @@ function ChangeTab(p: ITabProps): React.ReactElement {
             {on[k] && k === 'contact' && (
               <div className={styles.mcTaskBody}>
                 <div className={styles.muted} style={{ fontSize: 12, wordBreak: 'keep-all' }}>
-                  바꿀 칸만 체크합니다. 체크하고 비워 두면 그 값을 지웁니다. 고른 계정 모두 같은 값이 됩니다.
+                  바꿀 칸만 체크합니다. 체크하고 비워 두면 그 값을 지웁니다. 고른 계정 모두 같은 값이 됩니다. 사람마다 다른 값은 관리 › 새 학년도·학생 자료의 &apos;선생님 계정 정보&apos; 엑셀로 바꿔 주세요.
                 </div>
+                {contact.mobilePhone && contact.mobilePhone.on && (
+                  <div className={styles.mcWarn} style={{ wordBreak: 'keep-all' }}>
+                    ⚠ 휴대전화는 Teams·Outlook 프로필 카드로 학생을 포함한 학교 전체에 보입니다. 꼭 필요할 때만 넣어 주세요.
+                  </div>
+                )}
                 {CONTACT_FIELDS.map((f) => {
                   const v = contact[f] || { on: false, v: '' };
                   return (
@@ -533,7 +583,7 @@ function ChangeTab(p: ITabProps): React.ReactElement {
           del={!!plan.tasks.del}
         />
       )}
-      <div ref={resultRef}>{result && <ResultBox r={result} onShowPw={() => setPwShow({ list: result.passwords, force: !!(plan && plan.tasks.password && plan.tasks.password.force) })} />}</div>
+      <div ref={resultRef}>{result && <ResultBox r={result} onShowPw={() => setPwShow({ list: pwAcc.current.length ? pwAcc.current.slice() : result.passwords, force: !!(plan && plan.tasks.password && plan.tasks.password.force) })} />}</div>
       {ask && plan && (
         <ConfirmRun
           title={ask === 'one' ? '한 명 먼저 해 볼까요?' : plan.tasks.del ? `계정 ${rowsDo.length}개를 지울까요?` : `${rowsDo.length}명을 바꿀까요?`}

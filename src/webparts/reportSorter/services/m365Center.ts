@@ -66,8 +66,11 @@ export interface ICGroup extends ISaGroup {
   visibility?: string | null;
   /** 관리자 역할을 줄 수 있는 그룹(권한 있는 역할 관리자만 회원을 바꿈) */
   isAssignableToRole?: boolean | null;
+  /** 그룹 기반 라이선스(이 그룹 회원이면 받는 라이선스) */
+  assignedLicenses?: { skuId: string }[] | null;
 }
-export const CGROUP_SELECT = 'id,displayName,mail,mailEnabled,securityEnabled,groupTypes,membershipRule,onPremisesSyncEnabled,resourceProvisioningOptions,description,visibility,isAssignableToRole';
+export const CGROUP_SELECT =
+  'id,displayName,mail,mailEnabled,securityEnabled,groupTypes,membershipRule,onPremisesSyncEnabled,resourceProvisioningOptions,description,visibility,isAssignableToRole,assignedLicenses';
 
 export type ContactField = 'department' | 'jobTitle' | 'businessPhones' | 'mobilePhone' | 'officeLocation';
 export const CONTACT_FIELDS: ContactField[] = ['department', 'jobTitle', 'businessPhones', 'mobilePhone', 'officeLocation'];
@@ -218,7 +221,8 @@ const psq = (s: string): string => `'${String(s || '').replace(/'/g, "''")}'`;
 export function exchangeMemberScript(g: ICGroup, upns: string[], add: boolean): string {
   const id = psq(g.mail || g.displayName);
   const verb = add ? 'Add-DistributionGroupMember' : 'Remove-DistributionGroupMember';
-  const lines = ['Connect-ExchangeOnline'].concat(upns.map((u) => `${verb} -Identity ${id} -Member ${psq(u)}${add ? '' : ' -Confirm:$false'}`));
+  // 그룹 소유자가 아니어도(Exchange 관리자면) 바꿀 수 있게 -BypassSecurityGroupManagerCheck
+  const lines = ['Connect-ExchangeOnline'].concat(upns.map((u) => `${verb} -Identity ${id} -Member ${psq(u)} -BypassSecurityGroupManagerCheck${add ? '' : ' -Confirm:$false'}`));
   return lines.join('\n');
 }
 
@@ -281,6 +285,33 @@ export function licenseSource(u: ICUser, skuId: string): { has: boolean; direct:
  * 대상 × 할 일 → 사람마다 할 일 줄.
  * 이미 그런 것은 '그대로', 앱에서 하면 안 되는 것은 '막힘'(이유와 함께).
  */
+const joinWarn = (...w: (string | undefined)[]): string | undefined => w.filter((x) => !!x).join(' ') || undefined;
+
+/** 그룹 기반 라이선스 그룹이면 넣기·빼기 때 알림 */
+export function groupLicWarn(g: ICGroup | undefined, skus: ISaSku[], add: boolean): string | undefined {
+  const lic = (g && g.assignedLicenses) || [];
+  if (!lic.length) return undefined;
+  const names = lic.map((l) => skuTitle(skus, l.skuId)).join(', ');
+  return add
+    ? `이 그룹은 라이선스(${names})를 주는 그룹이라 라이선스도 함께 받습니다(남은 수가 모자라면 받지 못함).`
+    : `이 그룹으로 받은 라이선스(${names})도 함께 회수됩니다(메일·OneDrive는 30일 유예 뒤 지워질 수 있음).`;
+}
+
+/** 비밀번호에 계정 이름(@ 앞, 3자 이상)이 들어 있는지 */
+export function hasAccountName(pw: string, upn: string): boolean {
+  const id = lower(upn).split('@')[0];
+  return id.length >= 3 && String(pw || '').toLowerCase().indexOf(id) >= 0;
+}
+
+/** 학생 계정에 교직원용, 교직원 계정에 학생용 라이선스를 주려 하는지 */
+export function skuMismatch(u: ICUser, sku: ISaSku | undefined): string | undefined {
+  const part = String((sku && sku.skuPartNumber) || '').toUpperCase();
+  if (!part) return undefined;
+  if (isStudent(u) && /FAC/.test(part)) return '학생 계정에 교직원용 라이선스를 주려 합니다. 맞는지 확인해 주세요.';
+  if (!isStudent(u) && !isGuest(u) && /STU/.test(part)) return '교직원 계정에 학생용 라이선스를 주려 합니다. 맞는지 확인해 주세요.';
+  return undefined;
+}
+
 export function buildCenterPlan(targets: ICUser[], t: ICTasks, ctx: ICContext): ICPlan {
   const errors = taskErrors(t, ctx);
   const warnings: string[] = [];
@@ -321,7 +352,7 @@ export function buildCenterPlan(targets: ICUser[], t: ICTasks, ctx: ICContext): 
         else if ((left[id] || 0) <= 0) block(s, '남은 라이선스가 모자랍니다. 다른 계정에서 회수하거나 더 사야 합니다.');
         else {
           left[id] = (left[id] || 0) - 1;
-          steps.push({ ...s, state: 'do' });
+          steps.push({ ...s, state: 'do', warn: skuMismatch(u, skuOf(ctx.skus, id)) });
         }
       });
       if (!u.usageLocation && addable.length && !guest && steps.some((x) => x.kind === 'licAdd' && x.state === 'do')) {
@@ -355,7 +386,12 @@ export function buildCenterPlan(targets: ICUser[], t: ICTasks, ctx: ICContext): 
       const isMember = (ctx.members[gid] || []).indexOf(u.id) >= 0;
       if (isMember) steps.push({ ...s, state: 'same', note: '이미 회원입니다.' });
       else if (why) block(s, why);
-      else steps.push({ ...s, state: 'do', warn: g && isTeamGroup(g) ? 'Teams 팀에 연결된 그룹이라 팀 회원으로도 들어갑니다.' : undefined });
+      else
+        steps.push({
+          ...s,
+          state: 'do',
+          warn: joinWarn(g && isTeamGroup(g) ? 'Teams 팀에 연결된 그룹이라 팀 회원으로도 들어갑니다(Teams에 보이기까지 몇 시간 걸릴 수 있음).' : undefined, groupLicWarn(g, ctx.skus, true))
+        });
     });
     t.groupRemove.forEach((gid) => {
       const g = ctx.groups[gid];
@@ -369,7 +405,10 @@ export function buildCenterPlan(targets: ICUser[], t: ICTasks, ctx: ICContext): 
         steps.push({
           ...s,
           state: 'do',
-          warn: owner ? '이 그룹의 소유자이기도 합니다. 회원에서만 빠지고 소유자는 그대로입니다.' : g && isTeamGroup(g) ? 'Teams 팀에서도 빠집니다.' : undefined
+          warn: joinWarn(
+            owner ? '이 그룹의 소유자이기도 합니다. 회원에서만 빠지고 소유자는 그대로입니다.' : g && isTeamGroup(g) ? 'Teams 팀에서도 빠집니다.' : undefined,
+            groupLicWarn(g, ctx.skus, false)
+          )
         });
     });
 
@@ -394,7 +433,18 @@ export function buildCenterPlan(targets: ICUser[], t: ICTasks, ctx: ICContext): 
       };
       if (!fields.length) steps.push({ ...s, before: undefined, after: undefined, state: 'same', note: '이미 같은 값입니다.' });
       else if (synced) block(s, '학교 서버(Active Directory)에서 받아 오는 계정이라 연락처를 여기서 바꿀 수 없습니다.');
-      else steps.push({ ...s, state: 'do', contactBefore: before, contactAfter: after, phonesBefore: u.businessPhones || [] });
+      else
+        steps.push({
+          ...s,
+          state: 'do',
+          contactBefore: before,
+          contactAfter: after,
+          phonesBefore: u.businessPhones || [],
+          warn:
+            admin && (fields.indexOf('businessPhones') >= 0 || fields.indexOf('mobilePhone') >= 0)
+              ? '관리자 역할이 있는 계정의 전화번호는 전역 관리자만 바꿀 수 있어 실패할 수 있습니다.'
+              : undefined
+        });
     }
 
     // 관리자(상사)
@@ -432,7 +482,7 @@ export function buildCenterPlan(targets: ICUser[], t: ICTasks, ctx: ICContext): 
       else if (admin) block(s, '관리자 역할이 있는 계정은 앱에서 비밀번호를 초기화하지 않습니다.');
       else if (synced) block(s, '학교 서버(Active Directory)에서 받아 오는 계정이라 학교 서버에서 바꿔 주세요.');
       else if (guest) block(s, '게스트 계정은 다른 기관 계정이라 비밀번호를 바꿀 수 없습니다.');
-      else if (t.password.mode === 'same' && (checkPassword(t.password.same || '', u.userPrincipalName) || '').indexOf('계정 이름') >= 0)
+      else if (t.password.mode === 'same' && hasAccountName(t.password.same || '', u.userPrincipalName))
         block(s, '비밀번호에 이 계정 이름이 들어 있어 쓸 수 없습니다.');
       else steps.push({ ...s, state: 'do' });
     }
@@ -442,6 +492,8 @@ export function buildCenterPlan(targets: ICUser[], t: ICTasks, ctx: ICContext): 
   const anyDo = (k: CStepKind): boolean => rows.some((r) => r.steps.some((x) => x.kind === k && x.state === 'do'));
   if (t.password && anyDo('password')) warnings.push('비밀번호 초기화는 되돌릴 수 없습니다. 바뀐 비밀번호는 실행 결과 창에서 한 번만 보이고 앱에는 남지 않습니다.');
   if (t.signIn === 'block' && t.revoke && anyDo('signIn')) warnings.push('로그인을 막으면 이미 로그인된 기기에서도 로그아웃됩니다.');
+  if (t.password && t.password.mode === 'same' && !t.password.force && targets.length > 1)
+    errors.push('여러 명에게 같은 비밀번호를 줄 때는 \'첫 로그인 때 바꾸기\'를 꼭 켜 주세요(서로의 계정에 들어갈 수 있음).');
   if (rows.length > CENTER_MAX_TARGETS) errors.push(`한 번에 ${CENTER_MAX_TARGETS}명까지 바꿀 수 있습니다. 나눠서 해 주세요.`);
   const mail = t.groupAdd.concat(t.groupRemove).map((g) => ctx.groups[g]).filter((g) => g && isMailOnlyGroup(g)) as ICGroup[];
   mail.forEach((g) => warnings.push(`'${g.displayName}'은(는) 메일 그룹이라 앱에서 회원을 바꿀 수 없습니다. 아래 'PowerShell 명령'으로 바꿔 주세요.`));
@@ -488,12 +540,10 @@ const DG = '23456789';
 const SY = '!@#$%*?';
 function rnd(n: number): number {
   const c = (typeof globalThis !== 'undefined' ? (globalThis as { crypto?: { getRandomValues?: (a: Uint32Array) => Uint32Array } }).crypto : undefined) || undefined;
-  if (c && c.getRandomValues) {
-    const a = new Uint32Array(1);
-    c.getRandomValues(a);
-    return a[0] % n;
-  }
-  return Math.floor(Math.random() * n);
+  if (!c || !c.getRandomValues) throw new Error('이 브라우저에서는 안전한 임시 비밀번호를 만들 수 없습니다. 최신 브라우저(Edge·Chrome)나 Teams에서 해 주세요.');
+  const a = new Uint32Array(1);
+  c.getRandomValues(a);
+  return a[0] % n;
 }
 /** 읽기 쉬운 임시 비밀번호(헷갈리는 0·O·1·l·I 없음, 대·소문자·숫자·기호 모두, 12자) */
 export function tempPassword(): string {
@@ -558,7 +608,8 @@ export function trimRuns(list: ICRun[]): ICRun[] {
   let real = 0;
   let test = 0;
   return sorted.filter((r) => {
-    if (r.status === 'running' || r.rollingBack) return true;
+    // 진행 중인 것은 남긴다(하루가 지난 것은 끊긴 것으로 보고 보통 기록처럼 센다)
+    if ((r.status === 'running' && Date.now() - Date.parse(r.at) < 24 * 3600 * 1000) || r.rollingBack) return true;
     if (r.test) return ++test <= CENTER_KEEP_TEST;
     return ++real <= CENTER_KEEP;
   });
@@ -576,11 +627,51 @@ export function othersRunning(list: ICRun[], meMail: string, now: number = Date.
   });
 }
 
+/** 저장이 겹치지 않게: 저장 중에 또 부르면 끝난 뒤 마지막 모습으로 한 번만 더 */
+function coalescedSaver(d: ICDeps, base: () => ICRun[], run: ICRun): { save: () => void; idle: () => Promise<void> } {
+  let busy: Promise<void> | undefined;
+  let dirty = false;
+  const loop = async (): Promise<void> => {
+    while (dirty) {
+      dirty = false;
+      const snap: ICRun = JSON.parse(JSON.stringify(run));
+      await d.saveHistory({ runs: upsertRun(base(), snap) }).catch(() => undefined);
+    }
+    busy = undefined;
+  };
+  return {
+    save: () => {
+      dirty = true;
+      if (!busy) busy = loop();
+    },
+    idle: async () => {
+      while (busy) await busy;
+    }
+  };
+}
+
+async function saveTwice(d: ICDeps, list: ICRun[]): Promise<boolean> {
+  for (let i = 0; i < 2; i++) {
+    try {
+      await d.saveHistory({ runs: list });
+      return true;
+    } catch {
+      if (i === 0) await (d.sleep ? d.sleep(1500) : new Promise<void>((resolve) => setTimeout(resolve, 1500)));
+    }
+  }
+  return false;
+}
+
+/** 끝 기록을 못 남긴 실행(창이 닫힘 등)에서 결과가 안 적힌 단계: 했을 수도 있어 지금 값과 견주어 되돌린다 */
+const maybeDone = (r: ICRun, s: ICRunStep): boolean => r.status === 'running' && !s.result && !r.test;
+
 const UNDOABLE: CStepKind[] = ['licAdd', 'licRemove', 'groupAdd', 'groupRemove', 'contact', 'manager', 'signIn', 'delete', 'createUser', 'createGroup'];
 /** 되돌릴 것이 있는 기록인지 */
 export function canRollback(r: ICRun): boolean {
   if (r.rolledBackAt) return false;
-  return r.rows.some((row) => row.steps.some((s) => (s.result === 'ok' || s.result === 'simulated') && s.undo !== 'ok' && s.undo !== 'simulated' && UNDOABLE.indexOf(s.kind) >= 0));
+  return r.rows.some((row) =>
+    row.steps.some((s) => (s.result === 'ok' || s.result === 'simulated' || maybeDone(r, s)) && s.undo !== 'ok' && s.undo !== 'simulated' && s.undo !== 'none' && UNDOABLE.indexOf(s.kind) >= 0)
+  );
 }
 
 export function summaryOf(t: ICTasks, groups: { [id: string]: ICGroup }, skus: ISaSku[]): string {
@@ -793,11 +884,8 @@ export async function applyCenterPlan(d: ICDeps, plan: ICPlan, tasks: ICTasks, o
   let done = 0;
   let rights = 0;
   let stopped = false;
-  let saving: Promise<void> = Promise.resolve();
-  const midSave = (): void => {
-    const snap: ICRun = JSON.parse(JSON.stringify(run));
-    saving = saving.then(() => d.saveHistory({ runs: upsertRun(list, snap) }).catch(() => undefined));
-  };
+  const saver = coalescedSaver(d, () => list, run);
+  const midSave = saver.save;
   const anyOk = (): boolean => run.rows.some((r) => r.steps.some((s) => s.result === 'ok'));
   if (d.onProgress) d.onProgress(0, total);
   await pool(run.rows, 3, async (row) => {
@@ -835,18 +923,16 @@ export async function applyCenterPlan(d: ICDeps, plan: ICPlan, tasks: ICTasks, o
     }
     done++;
     if (d.onProgress) d.onProgress(done, total);
-    if (done % 10 === 0 && done < total) midSave();
+    // 한 사람이 끝날 때마다 기록(저장 중이면 끝난 뒤 한 번 더). 창이 닫혀도 한 일까지는 되돌릴 수 있다
+    if (done < total) midSave();
   });
-  await saving;
+  await saver.idle();
   const all = run.rows.reduce((a, r) => a.concat(r.steps), [] as ICRunStep[]);
   const count = (k: CResult): number => all.filter((s) => s.result === k).length;
   run.status = count('fail') === all.length ? 'failed' : 'done';
   list = upsertRun(list, run);
-  try {
-    await d.saveHistory({ runs: list });
-  } catch {
-    /* '하는 중' 기록(바꾸기 전 값)은 남아 있어 되돌릴 수 있다 */
-  }
+  // 마지막 저장이 안 되면 한 번 더. 그래도 안 되면 '하는 중' 기록이 남고, 되돌리기는 지금 값과 견주어 한다
+  await saveTwice(d, list);
   // 바뀐 값이 들어가기까지 잠깐 걸릴 수 있어 확인은 화면에서 다시 읽을 때 한다
   const passwords = run.rows.filter((r) => pw[r.userId]).map((r) => ({ userId: r.userId, name: r.name, upn: r.upn, password: pw[r.userId] }));
   return { run, ok: count('ok'), failed: count('fail'), simulated: count('simulated'), passwords, stoppedForRights: stopped || undefined };
@@ -878,35 +964,58 @@ async function readManager(d: ICDeps, id: string): Promise<IPersonRef | null | u
   }
 }
 
-async function undoStep(d: ICDeps, row: ICRunRow, s: ICRunStep, opts: { deleteCreated: boolean }): Promise<void> {
+interface IUndoOpts {
+  deleteCreated: boolean;
+  /** 결과가 안 적힌 단계(했는지 모름): 지금 값을 보고 판단 */
+  maybe?: boolean;
+  /** 이 계정을 막거나 지우면 안 되는 이유(내 계정·관리자 역할) */
+  guard?: string;
+}
+
+async function hasLicense(d: ICDeps, id: string, sku: string): Promise<boolean | undefined> {
+  const cur = await readUser(d, id);
+  return cur ? (cur.assignedLicenses || []).some((l) => l.skuId === sku) : undefined;
+}
+
+async function undoStep(d: ICDeps, row: ICRunRow, s: ICRunStep, opts: IUndoOpts): Promise<void> {
   const u = `/users/${enc(row.userId)}`;
   const done = (k: CUndo, note?: string): void => {
     s.undo = k;
     s.undoNote = note;
   };
+  // 그룹 만들기 기록: row.userId가 만든 그룹, 단계 ref가 회원
+  const groupRow = row.steps.some((x) => x.kind === 'createGroup');
+  if (opts.maybe && !row.userId) return done('none', '하기 전에 끊겼습니다.');
   switch (s.kind) {
     case 'usage':
       return done('none', '사용 위치는 그대로 둡니다.');
     case 'password':
       return done('none', '비밀번호는 되돌릴 수 없습니다.');
     case 'licAdd':
+      if (opts.maybe && (await hasLicense(d, row.userId, s.ref || '')) === false) return done('none', '하기 전에 끊겼습니다.');
       await d.call('POST', `${u}/assignLicense`, { addLicenses: [], removeLicenses: [s.ref] }, undefined, W);
       return done('ok');
     case 'licRemove':
+      if (opts.maybe && (await hasLicense(d, row.userId, s.ref || '')) === true) return done('none', '하기 전에 끊겼습니다.');
       await d.call('POST', `${u}/assignLicense`, { addLicenses: [{ skuId: s.ref, disabledPlans: s.disabledPlans || [] }], removeLicenses: [] }, undefined, W);
       return done('ok');
-    case 'groupAdd':
+    case 'groupAdd': {
+      const g = groupRow ? row.userId : s.ref || '';
+      const m = groupRow ? s.ref || '' : row.userId;
       try {
-        await d.call('DELETE', `/groups/${enc(s.ref || '')}/members/${enc(row.userId)}/$ref`, undefined, undefined, W);
+        await d.call('DELETE', `/groups/${enc(g)}/members/${enc(m)}/$ref`, undefined, undefined, W);
       } catch (e) {
         if (st(e) !== 404) throw e;
+        if (opts.maybe) return done('none', '하기 전에 끊겼습니다.');
       }
       return done('ok');
+    }
     case 'groupRemove':
       try {
         await d.call('POST', `/groups/${enc(s.ref || '')}/members/$ref`, ref(row.userId), undefined, W);
       } catch (e) {
         if (!(st(e) === 400 && /already exist/i.test(msgOf(e)))) throw e;
+        if (opts.maybe) return done('none', '하기 전에 끊겼습니다.');
       }
       return done('ok');
     case 'contact': {
@@ -945,6 +1054,7 @@ async function undoStep(d: ICDeps, row: ICRunRow, s: ICRunStep, opts: { deleteCr
       const now = cur.accountEnabled !== false;
       if (now === !!s.enabledBefore) return done('none', '이미 바꾸기 전 상태입니다.');
       if (now !== !!s.enabledAfter) return done('skipped', '그사이 누가 다시 바꿔 두었습니다.');
+      if (!s.enabledBefore && opts.guard) return done('skipped', `${opts.guard} 로그인을 다시 막지 않습니다.`);
       await d.call('PATCH', u, { accountEnabled: !!s.enabledBefore }, undefined, W);
       return done('ok');
     }
@@ -952,6 +1062,7 @@ async function undoStep(d: ICDeps, row: ICRunRow, s: ICRunStep, opts: { deleteCr
       try {
         await d.call('POST', `/directory/deletedItems/${enc(row.userId)}/restore`, undefined, undefined, W);
       } catch (e) {
+        if (st(e) === 404 && opts.maybe && (await readUser(d, row.userId))) return done('none', '지우기 전에 끊겼습니다.');
         if (st(e) === 404) return done('fail', '지운 항목에서 찾지 못했습니다(30일이 지났거나 이미 되살림).');
         throw e;
       }
@@ -959,6 +1070,7 @@ async function undoStep(d: ICDeps, row: ICRunRow, s: ICRunStep, opts: { deleteCr
     case 'createUser':
     case 'createGroup':
       if (!opts.deleteCreated) return done('none', '만든 것은 그대로 둡니다.');
+      if (s.kind === 'createUser' && opts.guard) return done('skipped', `${opts.guard} 지우지 않습니다.`);
       try {
         await d.call('DELETE', s.kind === 'createUser' ? u : `/groups/${enc(row.userId)}`, undefined, undefined, W);
       } catch (e) {
@@ -974,13 +1086,19 @@ async function undoStep(d: ICDeps, row: ICRunRow, s: ICRunStep, opts: { deleteCr
  * 되돌리기: 한 사람 안에서는 거꾸로(빼기 → 넣기 순). 그사이 누가 다시 바꾼 값은 덮어쓰지 않는다.
  * 만들기 기록은 deleteCreated일 때만 만든 계정·그룹을 지운다(그 안의 라이선스·그룹은 함께 사라짐).
  */
-export async function rollbackCenterRun(d: ICDeps, at: string, opts: { deleteCreated: boolean } = { deleteCreated: false }): Promise<ICRollbackResult> {
+export async function rollbackCenterRun(
+  d: ICDeps,
+  at: string,
+  opts: { deleteCreated: boolean; roles?: { [userId: string]: string[] } } = { deleteCreated: false }
+): Promise<ICRollbackResult> {
   let list = runsOf(await d.loadHistory());
   const other = othersRunning(list, d.me.mail, nowMs(d));
   if (other) throw new Error(`${other.by} 선생님이 시작한 관리센터 작업이 아직 진행 중일 수 있습니다. 30분 뒤 다시 해 주세요.`);
   const found = list.find((r) => r.at === at);
   if (!found) throw new Error('되돌릴 기록을 찾지 못했습니다. 화면을 새로 고쳐 주세요.');
   if (found.rolledBackAt) throw new Error(`이미 ${found.rolledBackBy || ''} 선생님이 되돌린 기록입니다.`);
+  if (d.test && !found.test) throw new Error('테스트 주소에서는 실제 기록을 되돌리지 않습니다.');
+  if (found.kind !== 'change' && !opts.deleteCreated) throw new Error("만들기 기록은 '만든 것 지우기'를 골라야 되돌릴 수 있습니다.");
   const run: ICRun = JSON.parse(JSON.stringify(found));
   run.rollingBack = true;
   run.rollStartedAt = nowIso(d);
@@ -998,16 +1116,19 @@ export async function rollbackCenterRun(d: ICDeps, at: string, opts: { deleteCre
   await pool(run.rows, 3, async (row) => {
     const created = row.steps.find((s) => s.kind === 'createUser' || s.kind === 'createGroup');
     const steps = created && opts.deleteCreated ? [created] : row.steps.slice().reverse();
+    const roles = (opts.roles && opts.roles[row.userId]) || [];
+    const guard = row.userId && row.userId === d.me.id ? '내 계정이라' : roles.length ? `관리자 역할(${roles.join(', ')})이 있는 계정이라` : undefined;
     for (const s of steps) {
-      if (s.result !== 'ok' && s.result !== 'simulated') continue;
-      if (s.undo === 'ok' || s.undo === 'simulated') continue;
+      const maybe = maybeDone(run, s);
+      if (s.result !== 'ok' && s.result !== 'simulated' && !maybe) continue;
+      if (s.undo === 'ok' || s.undo === 'simulated' || (maybe && s.undo === 'none')) continue;
       touched.push(s);
       if (s.result === 'simulated' || run.test || d.test) {
         s.undo = 'simulated';
         continue;
       }
       try {
-        await undoStep(d, row, s, opts);
+        await undoStep(d, row, s, { deleteCreated: opts.deleteCreated, maybe, guard });
       } catch (e) {
         s.undo = 'fail';
         s.undoNote = centerError(e, s.kind);
@@ -1027,11 +1148,7 @@ export async function rollbackCenterRun(d: ICDeps, at: string, opts: { deleteCre
     run.rolledBackBy = d.me.name;
   }
   list = list.map((r) => (r.at === at ? run : r));
-  try {
-    await d.saveHistory({ runs: list });
-  } catch {
-    /* 되돌리기는 끝남 */
-  }
+  await saveTwice(d, list);
   return { run, ok: c('ok'), failed: c('fail'), skipped: c('skipped'), simulated: c('simulated') };
 }
 
@@ -1154,7 +1271,10 @@ export async function createCenterUsers(
   }
   const pw: { [upn: string]: string } = {};
   let done = 0;
+  let rights = 0;
+  let stopped = false;
   const started = nowMs(d);
+  const saver = coalescedSaver(d, () => hist, run);
   if (d.onProgress) d.onProgress(0, run.rows.length);
   // 만들기는 한 명씩(같은 주소 겹침·요청 과다 방지)
   for (let i = 0; i < run.rows.length; i++) {
@@ -1164,6 +1284,11 @@ export async function createCenterUsers(
     for (const s of row.steps) {
       if (d.test) {
         s.result = 'simulated';
+        continue;
+      }
+      if (stopped) {
+        s.result = 'fail';
+        s.error = '권한 오류가 이어져 멈췄습니다(하지 않음).';
         continue;
       }
       if (s.kind !== 'createUser' && !row.userId) {
@@ -1188,6 +1313,7 @@ export async function createCenterUsers(
           }
           pw[row.upn] = password;
           s.result = 'ok';
+          rights = 0;
           // 새 계정이 다른 곳(라이선스·그룹)에 보이기까지 잠깐 걸린다
           if (row.steps.length > 1) await wait(d, 1500);
           continue;
@@ -1211,23 +1337,23 @@ export async function createCenterUsers(
       } catch (e) {
         s.result = 'fail';
         s.error = centerError(e, s.kind);
+        // 처음부터 만들기가 권한 오류(403)로 3번 이어지면 나머지는 하지 않는다
+        if (s.kind === 'createUser' && st(e) === 403 && ++rights >= 3 && !run.rows.some((r) => r.steps[0].result === 'ok')) stopped = true;
       }
     }
     done++;
     if (d.onProgress) d.onProgress(done, run.rows.length);
-    if (done % 5 === 0) d.saveHistory({ runs: upsertRun(hist, JSON.parse(JSON.stringify(run))) }).catch(() => undefined);
+    // 한 명마다 기록(만든 계정 id를 잃지 않게)
+    if (done < run.rows.length) saver.save();
   }
+  await saver.idle();
   const all = run.rows.reduce((a, r) => a.concat(r.steps), [] as ICRunStep[]);
   const count = (k: CResult): number => all.filter((s) => s.result === k).length;
   run.status = run.rows.every((r) => r.steps[0].result === 'fail') ? 'failed' : 'done';
   hist = upsertRun(hist, run);
-  try {
-    await d.saveHistory({ runs: hist });
-  } catch {
-    /* 만든 계정은 화면 결과에 보인다 */
-  }
+  await saveTwice(d, hist);
   const passwords = run.rows.filter((r) => pw[r.upn] && (r.steps[0].result === 'ok' || r.steps[0].result === 'simulated')).map((r) => ({ userId: r.userId, name: r.name, upn: r.upn, password: pw[r.upn] }));
-  return { run, ok: count('ok'), failed: count('fail'), simulated: count('simulated'), passwords };
+  return { run, ok: count('ok'), failed: count('fail'), simulated: count('simulated'), passwords, stoppedForRights: stopped || undefined };
 }
 
 // ---------------------------------------------------------------- 그룹 만들기
@@ -1321,7 +1447,7 @@ export async function createCenterGroup(d: ICDeps, g: INewGroup, members: { id: 
         if (st(e) && st(e)! >= 400 && st(e)! < 500) throw e;
         // 응답만 끊겼을 수 있다: 방금 생긴 같은 이름 그룹을 찾는다
         await wait(d, 2000);
-        const found = await d.call<{ value: { id: string; createdDateTime?: string }[] }>('GET', `/groups?$filter=displayName eq '${name.replace(/'/g, "''")}'&$select=id,createdDateTime`);
+        const found = await d.call<{ value: { id: string; createdDateTime?: string }[] }>('GET', `/groups?$filter=${enc(`displayName eq '${name.replace(/'/g, "''")}'`)}&$select=id,createdDateTime`);
         const hit = (found.value || []).find((x) => x.createdDateTime && Date.parse(x.createdDateTime) >= started - 2 * 60 * 1000);
         if (!hit) throw e;
         // eslint-disable-next-line require-atomic-updates
@@ -1333,6 +1459,8 @@ export async function createCenterGroup(d: ICDeps, g: INewGroup, members: { id: 
       first.error = centerError(e, 'createGroup');
     }
     if (row.userId) {
+      // 만든 그룹 id를 먼저 기록(회원 넣는 중 끊겨도 그룹을 찾아 지울 수 있게)
+      await d.saveHistory({ runs: upsertRun(hist, JSON.parse(JSON.stringify(run))) }).catch(() => undefined);
       await wait(d, 1500);
       await pool(row.steps.slice(1), 3, async (s) => {
         let tries = 0;
@@ -1367,11 +1495,7 @@ export async function createCenterGroup(d: ICDeps, g: INewGroup, members: { id: 
   const count = (k: CResult): number => row.steps.filter((s) => s.result === k).length;
   run.status = row.steps[0].result === 'fail' ? 'failed' : 'done';
   hist = upsertRun(hist, run);
-  try {
-    await d.saveHistory({ runs: hist });
-  } catch {
-    /* 그룹은 만들어짐 */
-  }
+  await saveTwice(d, hist);
   return { run, ok: count('ok'), failed: count('fail'), simulated: count('simulated'), passwords: [], groupId: row.userId || undefined };
 }
 
@@ -1405,10 +1529,13 @@ export async function loadGroupOwnerIds(call: CenterCall, groupId: string): Prom
   }
 }
 
-export async function loadCenterSkus(call: CenterCall): Promise<ISaSku[]> {
+export async function loadCenterSkus(call: CenterCall, scopes?: string[]): Promise<ISaSku[]> {
   const r = await call<{ value: (ISaSku & { prepaidUnits?: { enabled: number }; consumedUnits?: number; capabilityStatus?: string; appliesTo?: string })[] }>(
     'GET',
-    '/subscribedSkus?$select=skuId,skuPartNumber,prepaidUnits,consumedUnits,capabilityStatus,appliesTo'
+    '/subscribedSkus?$select=skuId,skuPartNumber,prepaidUnits,consumedUnits,capabilityStatus,appliesTo',
+    undefined,
+    undefined,
+    scopes
   );
   return sortSkus(
     (r.value || [])
@@ -1456,15 +1583,54 @@ const ROLE_KO: { [k: string]: string } = {
   'Directory Readers': '디렉터리 읽기 권한자'
 };
 const roleName = (n: string): string => ROLE_KO[n] || n;
-/** 관리자 역할이 있는 계정(활성 역할 기준). 권한(RoleManagement.Read.Directory)이 필요해 실행 때 읽는다 */
+/**
+ * 관리자 역할이 있는 계정. 권한(RoleManagement.Read.Directory)이 필요해 실행 때 읽는다.
+ * 역할마다 회원을 쪽 넘김으로 읽고($expand는 20명까지만 줌), 역할을 받은 그룹은 그 회원까지 펼친다.
+ * 대기 중(PIM) 역할도 읽을 수 있으면 넣는다(라이선스가 없으면 조용히 건너뜀).
+ */
 export async function loadRoleHolders(call: CenterCall, scopes?: string[]): Promise<{ [userId: string]: string[] }> {
-  const r = await call<{ value: { displayName: string; members?: { id: string }[] }[] }>('GET', '/directoryRoles?$select=id,displayName&$expand=members($select=id)', undefined, undefined, scopes);
+  const c: CenterCall = (m, p, b, h) => call(m, p, b, h, scopes);
   const out: { [userId: string]: string[] } = {};
-  (r.value || []).forEach((role) =>
-    (role.members || []).forEach((m) => {
-      (out[m.id] = out[m.id] || []).push(roleName(role.displayName));
-    })
-  );
+  const add = (id: string, name: string): void => {
+    const l = (out[id] = out[id] || []);
+    if (l.indexOf(name) < 0) l.push(name);
+  };
+  const groupsSeen: { [id: string]: boolean } = {};
+  const expandGroup = async (gid: string, name: string): Promise<void> => {
+    if (groupsSeen[`${gid}/${name}`]) return;
+    groupsSeen[`${gid}/${name}`] = true;
+    const mem = await allPages<{ id: string }>(c, `/groups/${enc(gid)}/transitiveMembers/microsoft.graph.user?$select=id&$top=999`);
+    mem.forEach((m) => add(m.id, name));
+  };
+  type Obj = { id: string; '@odata.type'?: string };
+  const roles = await allPages<{ id: string; displayName: string; roleTemplateId?: string }>(c, '/directoryRoles?$select=id,displayName,roleTemplateId');
+  const byTemplate: { [t: string]: string } = {};
+  roles.forEach((r) => {
+    if (r.roleTemplateId) byTemplate[r.roleTemplateId] = roleName(r.displayName);
+  });
+  await pool(roles, 4, async (role) => {
+    const name = roleName(role.displayName);
+    const mem = await allPages<Obj>(c, `/directoryRoles/${enc(role.id)}/members?$select=id&$top=999`);
+    for (const m of mem) {
+      const t = String(m['@odata.type'] || '');
+      if (/group$/i.test(t)) await expandGroup(m.id, name);
+      else if (!t || /user$/i.test(t)) add(m.id, name);
+    }
+  });
+  try {
+    const el = await allPages<{ principalId: string; roleDefinitionId: string; principal?: Obj }>(
+      c,
+      '/roleManagement/directory/roleEligibilitySchedules?$select=principalId,roleDefinitionId&$expand=principal'
+    );
+    for (const e of el) {
+      const name = `${byTemplate[e.roleDefinitionId] || '관리자 역할'}(대기)`;
+      const t = String((e.principal && e.principal['@odata.type']) || '');
+      if (/group$/i.test(t)) await expandGroup(e.principalId, name);
+      else if (!/servicePrincipal$/i.test(t)) add(e.principalId, name);
+    }
+  } catch {
+    /* PIM(Entra ID P2)이 없거나 읽을 수 없음 */
+  }
   return out;
 }
 /** 막을 필요가 없는 역할(읽기 전용 등) */
@@ -1472,7 +1638,7 @@ const HARMLESS = ['디렉터리 읽기 권한자', 'Directory Synchronization Ac
 export function adminRolesOnly(map: { [userId: string]: string[] }): { [userId: string]: string[] } {
   const out: { [userId: string]: string[] } = {};
   Object.keys(map).forEach((id) => {
-    const r = map[id].filter((x) => HARMLESS.indexOf(x) < 0);
+    const r = map[id].filter((x) => HARMLESS.indexOf(x.replace(/\(대기\)$/, '')) < 0);
     if (r.length) out[id] = r;
   });
   return out;
@@ -1493,6 +1659,52 @@ export function searchCenterUsers(users: ICUser[], q: string, max: number = 30):
       return sa - sb || String(a.displayName || '').localeCompare(String(b.displayName || ''), 'ko');
     })
     .slice(0, max);
+}
+
+/**
+ * 붙여 넣은 목록으로 찾기: 줄·쉼표·띄어쓰기로 나눈 낱말마다
+ * - 메일 주소(계정 주소·메일·별칭)와 같으면 그 계정
+ * - @ 없는 글자는 계정 이름(@ 앞)과 같거나 '_뒤'가 같으면(예: 30101 → 26_30101@…) 그 계정, 여럿이면 '헷갈림'
+ * - 끝이 *이면 앞부분이 같은 계정 모두(예: 24_* → 2024학년도 입학생)
+ */
+export function matchPasted(users: ICUser[], text: string): { found: ICUser[]; missing: string[]; ambiguous: string[] } {
+  const words = String(text || '')
+    .split(/[\s,;]+/)
+    .map((w) => w.trim().replace(/^['"<(]+|['">)]+$/g, ''))
+    .filter((w) => !!w);
+  const found: ICUser[] = [];
+  const seen: { [id: string]: boolean } = {};
+  const missing: string[] = [];
+  const ambiguous: string[] = [];
+  const push = (u: ICUser): void => {
+    if (seen[u.id]) return;
+    seen[u.id] = true;
+    found.push(u);
+  };
+  const local = (u: ICUser): string => lower(u.userPrincipalName).split('@')[0];
+  words.forEach((w0) => {
+    const w = lower(w0);
+    let hit: ICUser[];
+    if (/\*$/.test(w)) {
+      const pre = w.slice(0, -1);
+      hit = pre.length >= 2 ? users.filter((u) => local(u).indexOf(pre) === 0 && !isGuest(u)) : [];
+      if (!hit.length) missing.push(w0);
+      hit.forEach(push);
+      return;
+    }
+    if (w.indexOf('@') > 0) {
+      hit = users.filter(
+        (u) => lower(u.userPrincipalName) === w || lower(u.mail) === w || (u.proxyAddresses || []).some((p) => lower(p).replace(/^smtp:/, '') === w)
+      );
+    } else {
+      hit = users.filter((u) => local(u) === w);
+      if (!hit.length) hit = users.filter((u) => local(u).split('_').slice(-1)[0] === w && local(u).indexOf('_') > 0);
+    }
+    if (hit.length === 1) push(hit[0]);
+    else if (hit.length > 1) ambiguous.push(w0);
+    else missing.push(w0);
+  });
+  return { found, missing, ambiguous };
 }
 
 /** 대상 목록에 더하기(겹치면 한 번). 몇 명이 새로 들어갔는지도 */

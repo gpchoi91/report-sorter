@@ -202,7 +202,7 @@ export const YEAR_STEPS: IYearStep[] = [
     id: 'graduates',
     group: 'accounts',
     title: '졸업생 계정 정리',
-    what: '졸업생 계정을 학교 방침대로(일정 기간 뒤 로그인 막기·삭제, 라이선스 회수) 정리합니다. 학생 계정(M365) 화면이 졸업생을 3학년 반 그룹에서 빼고 목록으로 보여 주고, 🧰 M365 간편 관리센터에서 졸업생 반 그룹 회원을 한꺼번에 넣어 로그인 막기·라이선스 회수·삭제를 합니다.',
+    what: '졸업생 계정을 학교 방침대로(일정 기간 뒤 로그인 막기·삭제, 라이선스 회수) 정리합니다. 🧰 M365 간편 관리센터에서 졸업생을 고릅니다(학생 계정 화면이 3학년 반 그룹에서 빼기 전이면 반 그룹 회원 넣기, 뺀 뒤면 ‘주소·학번 목록 붙여 넣기’에 24_* 처럼 입학 연도를 적기). 그다음 로그인 막기 → 유예 기간 → 라이선스 회수·삭제 순서로 정리합니다.',
     where: 'M365 간편 관리센터 › 계정 바꾸기',
     feature: 'm365',
     featureTab: 'change',
@@ -210,7 +210,8 @@ export const YEAR_STEPS: IYearStep[] = [
     cautions: [
       '신입생 라이선스가 모자라면 졸업생 라이선스를 먼저 회수합니다.',
       '지우기 전에 학생에게 OneDrive 자료를 옮기도록 미리 안내합니다. 지운 계정은 관리센터 기록에서 30일 안에만 되살릴 수 있습니다. 잠시 못 쓰게만 하려면 로그인 막기를 씁니다.',
-      '여러 명이면 한 명 먼저 해 보고 모두 바꿉니다. 삭제는 계정 수를 적어야 실행됩니다.'
+      '여러 명이면 한 명 먼저 해 보고 모두 바꿉니다. 삭제는 계정 수를 적어야 실행됩니다.',
+      '관리센터 기록은 최근 20번만 남습니다. 지운 계정을 앱에서 되살리려면 그 기록이 밀려나기 전(30일 안)에 해야 하고, 밀려났으면 Microsoft 365 관리 센터 › 삭제된 사용자에서 되살립니다.'
     ],
     optional: true
   },
@@ -227,7 +228,11 @@ export const YEAR_STEPS: IYearStep[] = [
       '임시 비밀번호는 만들 때 창에서 한 번만 보이고 앱에 남지 않습니다. 엑셀로 받았다면 전달한 뒤 지웁니다.',
       '관리자 역할이 있는 계정·내 계정·학교 서버 동기화 계정은 앱이 비밀번호·로그인·삭제를 막습니다. 그런 계정은 Microsoft 365 관리 센터에서 바꿉니다.',
       '메일 그룹(배포 목록)은 앱에서 회원을 바꿀 수 없어 화면에 나오는 PowerShell 명령을 씁니다.',
-      'M365 간편 관리센터 담당자를 두었다면 그 계정에도 사용자 관리자 등 역할이 있어야 실제로 바뀝니다.'
+      'M365 간편 관리센터 담당자를 두었다면 그 계정에도 사용자 관리자 등 역할이 있어야 실제로 바뀝니다. 앱 담당자 지정은 화면을 보이게만 하고, 실제 권한은 Microsoft Entra 역할입니다.',
+      '담당자가 바뀌거나 떠나면 앱 담당자에서 빼는 것과 별도로 Microsoft Entra 관리 센터에서 그 계정의 관리자 역할을 직접 회수합니다.',
+      '비상용 전역 관리자 계정은 앱에서 건드리지 않습니다(앱도 관리자 역할 계정을 보호합니다).',
+      '떠나신 분이 혼자 소유자인 팀·그룹은 지우기 전에 다른 선생님을 소유자로 넣고, 앱 설정의 담임·담당자 명단에서도 바꿉니다.',
+      '메일 그룹 명령에는 Exchange 관리자 역할과 PC의 ExchangeOnlineManagement 모듈이 필요합니다.'
     ],
     optional: true
   },
@@ -581,7 +586,7 @@ export const EXTRA_SCOPES: { scope: string; why: string }[] = [
   { scope: 'RoleManagement.Read.Directory', why: '관리센터: 관리자 역할이 있는 계정 알아보기(보호용, 읽기만)' },
   { scope: 'AdministrativeUnit.ReadWrite.All', why: '담임 비밀번호 권한 맞추기 — 반별 관리 단위(관리자)' },
   { scope: 'RoleManagement.ReadWrite.Directory', why: '담임 비밀번호 권한 맞추기 — 담임에게 반 범위 역할 주기(관리자)' },
-  { scope: 'User-PasswordProfile.ReadWrite.All', why: '우리 반 › 계정 비밀번호(담임), 학생 계정 대표 비밀번호 초기화(관리자)' },
+  { scope: 'User-PasswordProfile.ReadWrite.All', why: '우리 반 › 계정 비밀번호(담임), 학생 계정 대표 비밀번호 초기화(관리자), M365 간편 관리센터 비밀번호 초기화' },
   { scope: 'AllSites.FullControl', why: 'SharePoint 파일 권한 바꾸기(시험 감독 채널 파일 보기 권한 등, SharePoint 위임 권한·관리자 동의)' },
   { scope: 'Sites.Read.All', why: '✨ Copilot 단추(Copilot 라이선스 있는 선생님, 아래 6개·Chat.Read와 함께)' },
   { scope: 'Mail.Read', why: '✨ Copilot 단추' },

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Checkbox, DefaultButton, Dialog, DialogFooter, DialogType, IComboBoxOption, MessageBar, MessageBarType, PrimaryButton, SearchBox, Spinner, SpinnerSize } from '@fluentui/react';
+import { Checkbox, DefaultButton, Dialog, DialogFooter, DialogType, IComboBoxOption, MessageBar, MessageBarType, PrimaryButton, SearchBox, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { AppComboBox } from './Combo';
 import { saveBlob, XLSX_TYPE } from '../services/download';
@@ -7,7 +7,7 @@ import { writeTemplate } from '../services/newYearTemplate';
 import { isoDate } from '../services/dates';
 import { friendlyError } from '../services/graph';
 import { ISaSku, skuName } from '../services/studentAccounts';
-import { CenterCall, ICGroup, ICUser, addTargets, groupBlockReason, isMailOnlyGroup, licenseNames, loadGroupUserIds, passwordRows, searchCenterUsers, userTags } from '../services/m365Center';
+import { CenterCall, ICGroup, ICUser, addTargets, groupBlockReason, isMailOnlyGroup, licenseNames, loadGroupUserIds, matchPasted, passwordRows, searchCenterUsers, userTags } from '../services/m365Center';
 
 /** 관리센터 여러 탭이 함께 쓰는 학교 자료 */
 export interface ICenterData {
@@ -19,12 +19,27 @@ export interface ICenterData {
   call: CenterCall;
   test: boolean;
   canWrite: boolean;
+  /** 권한 동의를 받고 라이선스 목록 다시 읽기 */
+  loadSkus?: () => Promise<void>;
 }
 
 export const when = (iso: string): string => {
   const d = new Date(iso);
   return isNaN(d.getTime()) ? iso : `${isoDate(d)} ${d.toTimeString().slice(0, 5)}`;
 };
+
+/** 메일 주소: 단어 중간에서 끊지 않고 @ 앞에서만 줄을 바꾼다 */
+export function Upn(p: { v: string }): React.ReactElement {
+  const i = p.v.indexOf('@');
+  if (i <= 0) return <span style={{ whiteSpace: 'nowrap' }}>{p.v}</span>;
+  return (
+    <span>
+      <span style={{ whiteSpace: 'nowrap' }}>{p.v.slice(0, i)}</span>
+      <wbr />
+      <span style={{ whiteSpace: 'nowrap' }}>{p.v.slice(i)}</span>
+    </span>
+  );
+}
 
 const userText = (u: ICUser): string => `${u.displayName} · ${u.userPrincipalName}${u.department ? ` · ${u.department}` : ''}`;
 
@@ -58,8 +73,32 @@ export function GroupMulti(p: { label: string; groups: ICGroup[]; value: string[
 }
 
 /** 라이선스 여러 개 고르기(남은 수와 함께) */
-export function SkuChecks(p: { skus: ISaSku[]; value: string[]; onChange: (v: string[]) => void; showLeft?: boolean; disabled?: boolean }): React.ReactElement {
-  if (!p.skus.length) return <div className={styles.muted}>학교 라이선스(구독)를 읽지 못했거나 없습니다.</div>;
+export function SkuChecks(p: { skus: ISaSku[]; value: string[]; onChange: (v: string[]) => void; showLeft?: boolean; disabled?: boolean; onLoad?: () => Promise<void> }): React.ReactElement {
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState<string | undefined>();
+  if (!p.skus.length)
+    return (
+      <div>
+        <div className={styles.muted} style={{ wordBreak: 'keep-all' }}>
+          학교 라이선스(구독) 목록은 권한 동의를 받은 뒤에 읽을 수 있습니다.
+        </div>
+        {p.onLoad && (
+          <DefaultButton
+            text={busy ? '읽는 중…' : '권한 받고 라이선스 목록 읽기'}
+            disabled={busy || p.disabled}
+            styles={{ root: { marginTop: 4 } }}
+            onClick={() => {
+              setBusy(true);
+              setErr(undefined);
+              p.onLoad!()
+                .catch((e) => setErr(`읽지 못했습니다. ${friendlyError(e)}`))
+                .finally(() => setBusy(false));
+            }}
+          />
+        )}
+        {err && <div className={styles.mcErr}>{err}</div>}
+      </div>
+    );
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
       {p.skus.map((s) => (
@@ -110,7 +149,11 @@ export function TargetPicker(p: { data: ICenterData; list: ICUser[]; onChange: (
   const [gid, setGid] = React.useState<string | undefined>();
   const [busy, setBusy] = React.useState(false);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
-  const found = q.trim() ? searchCenterUsers(data.users, q, 30) : [];
+  const [pasteOn, setPasteOn] = React.useState(false);
+  const [paste, setPaste] = React.useState('');
+  const hits = q.trim() ? searchCenterUsers(data.users, q, 31) : [];
+  const found = hits.slice(0, 30);
+  const more = hits.length > 30;
   const has: { [id: string]: boolean } = {};
   p.list.forEach((u) => (has[u.id] = true));
   const add = (more: ICUser[], what: string): void => {
@@ -120,6 +163,16 @@ export function TargetPicker(p: { data: ICenterData; list: ICUser[]; onChange: (
       ok: r.over === 0,
       text: `${what}: ${r.added}명을 넣었습니다${more.length - r.added - r.over > 0 ? `(이미 있는 ${more.length - r.added - r.over}명 빼고)` : ''}.${r.over ? ` 한 번에 ${p.list.length + r.added}명까지라 ${r.over}명은 넣지 못했습니다.` : ''}`
     });
+  };
+  const addPasted = (): void => {
+    const r = matchPasted(data.users, paste);
+    if (r.found.length) add(r.found, '붙여 넣은 목록');
+    const bad: string[] = [];
+    if (r.missing.length) bad.push(`못 찾음 ${r.missing.length}개: ${r.missing.slice(0, 10).join(', ')}${r.missing.length > 10 ? ' …' : ''}`);
+    if (r.ambiguous.length) bad.push(`여러 계정과 맞아 넣지 않음 ${r.ambiguous.length}개(전체 주소로 적어 주세요): ${r.ambiguous.slice(0, 10).join(', ')}${r.ambiguous.length > 10 ? ' …' : ''}`);
+    if (bad.length) setMsg({ ok: false, text: `${r.found.length ? `${r.found.length}명은 넣었습니다. ` : ''}${bad.join(' / ')}` });
+    else if (!r.found.length) setMsg({ ok: false, text: '붙여 넣은 목록에서 찾은 계정이 없습니다.' });
+    else setPaste('');
   };
   const addGroup = async (): Promise<void> => {
     const g = gid ? data.groupMap[gid] : undefined;
@@ -164,13 +217,35 @@ export function TargetPicker(p: { data: ICenterData; list: ICUser[]; onChange: (
           <DefaultButton text="회원 넣기" disabled={!gid || busy || p.disabled} onClick={() => addGroup().catch(() => undefined)} />
         </div>
       </div>
+      <div style={{ marginTop: 6 }}>
+        <button type="button" className={styles.linkBtn} aria-expanded={pasteOn} onClick={() => setPasteOn(!pasteOn)} disabled={p.disabled}>
+          {pasteOn ? '▾' : '▸'} 주소·학번 목록 붙여 넣기
+        </button>
+      </div>
+      {pasteOn && (
+        <div style={{ marginTop: 4 }}>
+          <TextField
+            multiline
+            rows={4}
+            value={paste}
+            disabled={p.disabled}
+            onChange={(_, v) => setPaste(v || '')}
+            ariaLabel="주소·학번 목록"
+            placeholder={'엑셀에서 복사해 붙여 넣으세요. 한 줄에 하나씩(쉼표·띄어쓰기로 나눠도 됨)\n예: kim@학교주소, 26_30101, 30101(학번만 적으면 같은 학번이 하나일 때만)\n24_* 처럼 끝에 *를 붙이면 그렇게 시작하는 계정 모두(예: 2024학년도 입학생)'}
+          />
+          <DefaultButton text="목록의 계정 넣기" disabled={!paste.trim() || p.disabled} onClick={addPasted} styles={{ root: { marginTop: 4 } }} />
+        </div>
+      )}
       {busy && <Spinner size={SpinnerSize.small} label="그룹 회원을 읽는 중…" labelPosition="right" style={{ justifyContent: 'flex-start', marginTop: 6 }} />}
       {found.length > 0 && (
         <div className={styles.mcFound}>
           {found.map((u) => (
             <div key={u.id} className={styles.mcFoundRow}>
               <div style={{ flex: 1, minWidth: 0, wordBreak: 'keep-all', overflowWrap: 'anywhere' }}>
-                <b>{u.displayName}</b> <span className={styles.muted}>{u.userPrincipalName}</span>
+                <b>{u.displayName}</b>{' '}
+                <span className={styles.muted}>
+                  <Upn v={u.userPrincipalName} />
+                </span>
                 {u.department && <span className={styles.muted}> · {u.department}</span>}
                 {userTags(u, { me: data.me, roles: p.roles }).map((t) => (
                   <span key={t} className={styles.mcTag}>
@@ -181,6 +256,7 @@ export function TargetPicker(p: { data: ICenterData; list: ICUser[]; onChange: (
               <DefaultButton text={has[u.id] ? '넣음' : '+ 넣기'} disabled={has[u.id] || p.disabled} onClick={() => add([u], u.displayName)} styles={{ root: { minWidth: 0, height: 28 } }} />
             </div>
           ))}
+          {more && <div className={styles.muted} style={{ fontSize: 12, marginTop: 4, wordBreak: 'keep-all' }}>30명까지만 보입니다. 더 좁혀 찾거나, 그룹 회원 넣기·목록 붙여 넣기를 써 주세요.</div>}
           {found.filter((u) => !has[u.id]).length > 1 && (
             <DefaultButton text={`찾은 ${found.filter((u) => !has[u.id]).length}명 모두 넣기`} disabled={p.disabled} onClick={() => add(found, '찾은 계정')} styles={{ root: { marginTop: 6 } }} />
           )}
@@ -220,7 +296,9 @@ export function TargetPicker(p: { data: ICenterData; list: ICUser[]; onChange: (
                       </span>
                     ))}
                   </td>
-                  <td className={styles.mcWrap}>{u.userPrincipalName}</td>
+                  <td className={styles.mcMail}>
+                    <Upn v={u.userPrincipalName} />
+                  </td>
                   <td className={styles.mcWrap}>{[u.department, u.jobTitle].filter((x) => !!x).join(' · ')}</td>
                   <td className={styles.mcWrap}>{licenseNames(u, data.skus) || <span className={styles.muted}>없음</span>}</td>
                   <td>
@@ -277,6 +355,9 @@ export function PasswordDialog(p: { list: { name: string; upn: string; password:
       maxWidth={720}
       dialogContentProps={{ type: DialogType.normal, title: '🔑 임시 비밀번호', subText: '이 창을 닫으면 다시 볼 수 없습니다. 복사하거나 엑셀로 받아 본인에게 따로 전해 주세요.' }}
     >
+      <div className={styles.mcWarn} style={{ marginBottom: 8, wordBreak: 'keep-all' }}>
+        ⚠ 단체 채팅방·메일로 한꺼번에 보내지 말고 본인에게만 전해 주세요. 받은 엑셀 파일은 다 전한 뒤 지워 주세요.
+      </div>
       <div className={styles.tableWrap} style={{ maxHeight: 320, overflow: 'auto' }}>
         <table className={styles.table}>
           <thead>
@@ -290,7 +371,9 @@ export function PasswordDialog(p: { list: { name: string; upn: string; password:
             {p.list.map((x) => (
               <tr key={x.upn}>
                 <td className={styles.mcName}>{x.name}</td>
-                <td className={styles.mcWrap}>{x.upn}</td>
+                <td className={styles.mcMail}>
+                  <Upn v={x.upn} />
+                </td>
                 <td>
                   <code className={styles.mcPw}>{x.password}</code>
                 </td>
@@ -304,17 +387,27 @@ export function PasswordDialog(p: { list: { name: string; upn: string; password:
           {err}
         </MessageBar>
       )}
-      <DialogFooter>
+      <div className={styles.mcPwBtns}>
         <DefaultButton text={copied ? '복사함 ✓' : '모두 복사'} onClick={copy} />
         <DefaultButton text={saved ? '받음 ✓' : '엑셀로 받기'} onClick={() => download().catch(() => undefined)} />
         <PrimaryButton text="다 전했습니다(닫기)" onClick={p.onDismiss} />
-      </DialogFooter>
+      </div>
     </Dialog>
   );
 }
 
 /** 확인 창(숫자를 적어야 실행되는 위험한 일 포함) */
-export function ConfirmRun(p: { title: string; lines: string[]; danger?: boolean; typeCount?: number; extra?: React.ReactNode; okText: string; onOk: () => void; onDismiss: () => void }): React.ReactElement {
+export function ConfirmRun(p: {
+  title: string;
+  lines: string[];
+  danger?: boolean;
+  typeCount?: number;
+  extra?: React.ReactNode;
+  okText: string;
+  okDisabled?: boolean;
+  onOk: () => void;
+  onDismiss: () => void;
+}): React.ReactElement {
   const [typed, setTyped] = React.useState('');
   const need = p.typeCount !== undefined ? String(p.typeCount) : '';
   const ok = !need || typed.replace(/\D/g, '') === need;
@@ -336,7 +429,7 @@ export function ConfirmRun(p: { title: string; lines: string[]; danger?: boolean
       )}
       <DialogFooter>
         <DefaultButton text="취소" onClick={p.onDismiss} />
-        <PrimaryButton text={p.okText} disabled={!ok} onClick={p.onOk} styles={p.danger ? { root: { background: '#b3261e', borderColor: '#b3261e' }, rootHovered: { background: '#8c1d18', borderColor: '#8c1d18' } } : undefined} />
+        <PrimaryButton text={p.okText} disabled={!ok || !!p.okDisabled} onClick={p.onOk} styles={p.danger ? { root: { background: '#b3261e', borderColor: '#b3261e' }, rootHovered: { background: '#8c1d18', borderColor: '#8c1d18' } } : undefined} />
       </DialogFooter>
     </Dialog>
   );

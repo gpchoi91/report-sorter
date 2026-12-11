@@ -18,7 +18,10 @@ import {
   newGroupProblems,
   newGroupScript,
   newUserProblems,
-  rollbackCenterRun
+  rollbackCenterRun,
+  CENTER_SCOPES,
+  adminRolesOnly,
+  loadRoleHolders
 } from '../services/m365Center';
 import { isStudentUpn } from '../services/studentAccounts';
 import { ConfirmRun, GroupMulti, PasswordDialog, ScriptBox, SkuChecks, TargetPicker, UserPick, when } from './M365Parts';
@@ -205,7 +208,7 @@ export function NewUserTab(p: ITabProps): React.ReactElement {
       <div className={styles.mcTasks}>
         <div className={styles.mcTask}>
           <div className={styles.mcSub}>🪪 라이선스</div>
-          <SkuChecks skus={data.skus} value={lic} onChange={setLic} disabled={!!busy} />
+          <SkuChecks skus={data.skus} value={lic} onChange={setLic} disabled={!!busy} onLoad={data.loadSkus} />
         </div>
         <div className={styles.mcTask}>
           <GroupMulti label="👥 넣을 그룹" groups={editable} value={grp} onChange={setGrp} disabled={!!busy} />
@@ -226,7 +229,7 @@ export function NewUserTab(p: ITabProps): React.ReactElement {
           <Checkbox label="첫 로그인 때 새 비밀번호로 바꾸게 하기" checked={force} disabled={!!busy} onChange={(_, c) => setForce(!!c)} />
         </div>
       </div>
-      {probs.all.map((x, i) => (
+      {(list.length ? probs.all : []).map((x, i) => (
         <MessageBar key={i} messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 6 } }}>
           {x}
         </MessageBar>
@@ -336,7 +339,7 @@ export function NewGroupTab(p: ITabProps): React.ReactElement {
       </div>
       <h4 className={styles.mySetHead}>처음 회원(선택)</h4>
       <TargetPicker data={data} list={members} onChange={setMembers} disabled={!!busy} />
-      {probs.map((x, i) => (
+      {(g.name.trim() || g.alias.trim() ? probs : []).map((x, i) => (
         <MessageBar key={i} messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 6 } }}>
           {x}
         </MessageBar>
@@ -399,8 +402,14 @@ export function CenterLog(p: ITabProps & { runs?: ICRun[]; runsErr?: string }): 
     try {
       setBusy('권한을 확인하는 중…');
       await ensureCenterScopes(data.call);
+      // 되돌리기에도 실행과 같은 보호: 관리자 역할 계정은 로그인을 다시 막거나 지우지 않는다
+      const roles = await loadRoleHolders(data.call, CENTER_SCOPES)
+        .then((x) => adminRolesOnly(x))
+        .catch(() => undefined);
+      if (!roles && run.rows.some((row) => row.steps.some((s) => s.kind === 'signIn' && !s.enabledBefore)))
+        throw new Error('관리자 역할이 있는 계정을 확인하지 못해 멈췄습니다(아무것도 되돌리지 않음). 잠시 뒤 다시 해 주세요.');
       setBusy('되돌리는 중… 끝날 때까지 이 화면을 닫지 마세요.');
-      const r = await rollbackCenterRun(p.deps(), run.at, { deleteCreated: run.kind !== 'change' && delCreated });
+      const r = await rollbackCenterRun(p.deps(), run.at, { deleteCreated: run.kind !== 'change' && delCreated, roles });
       audit('m365', `관리센터 되돌리기${data.test ? '(테스트)' : ''}`, r.ok + r.simulated, r.failed ? `실패 ${r.failed}` : undefined);
       setMsg({
         ok: !r.failed,
@@ -497,9 +506,15 @@ export function CenterLog(p: ITabProps & { runs?: ICRun[]; runsErr?: string }): 
           title="이 기록을 되돌릴까요?"
           lines={[
             `${when(ask.at)} · ${ask.summary}`,
-            ask.kind === 'change' ? '넣은 그룹·라이선스는 빼고, 뺀 것은 다시 넣고, 바꾼 값은 바꾸기 전 값으로 돌립니다. 지운 계정은 되살립니다.' : '만든 계정·그룹은 아래를 체크해야 지웁니다.',
+            ask.kind === 'change'
+              ? '넣은 그룹·라이선스는 빼고, 뺀 것은 다시 넣고, 바꾼 값은 바꾸기 전 값으로 돌립니다. 지운 계정은 되살립니다.'
+              : ask.kind === 'createUser'
+                ? '만든 계정을 지웁니다(함께 준 라이선스·그룹도 사라짐). 아래를 체크해야 되돌릴 수 있습니다.'
+                : '만든 그룹을 지웁니다. 보안 그룹은 지우면 되살릴 수 없습니다. 아래를 체크해야 되돌릴 수 있습니다.',
+            ...(ask.status === 'running' ? ['끝까지 기록되지 않은 작업이라, 결과가 안 적힌 것은 지금 값을 보고 한 것만 되돌립니다.'] : []),
             '그사이 누가 다시 바꾼 값은 덮어쓰지 않습니다.'
           ]}
+          okDisabled={ask.kind !== 'change' && !delCreated}
           danger={ask.kind !== 'change' && delCreated}
           extra={
             ask.kind !== 'change' ? (

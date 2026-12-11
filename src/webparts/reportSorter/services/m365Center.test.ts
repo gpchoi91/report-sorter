@@ -41,6 +41,11 @@ import {
   runsOf,
   samePlanShape,
   searchCenterUsers,
+  matchPasted,
+  loadRoleHolders,
+  groupLicWarn,
+  hasAccountName,
+  skuMismatch,
   summaryOf,
   taskErrors,
   tempPassword,
@@ -142,7 +147,7 @@ describe('미리 보기: 그룹', () => {
   });
   it('PowerShell 명령은 작은따옴표를 이스케이프한다', () => {
     const s = exchangeMemberScript(g('x', { displayName: "O'Neil 그룹" }), ["o'n@school.kr"], false);
-    expect(s).toContain("-Identity 'O''Neil 그룹' -Member 'o''n@school.kr' -Confirm:$false");
+    expect(s).toContain("-Identity 'O''Neil 그룹' -Member 'o''n@school.kr' -BypassSecurityGroupManagerCheck -Confirm:$false");
     expect(s.split('\n')[0]).toBe('Connect-ExchangeOnline');
   });
 });
@@ -577,9 +582,8 @@ describe('계정 만들기', () => {
     const d = fakeDeps();
     const r = await createCenterUsers(d, [{ name: '홍', local: 'hong' }], base, { groups, skus });
     d.log.length = 0;
-    const keep = await rollbackCenterRun(d, r.run.at, { deleteCreated: false });
-    expect(d.log.filter((x) => x.m === 'DELETE' && x.p.indexOf('/users/') === 0 && x.p.indexOf('$ref') < 0)).toEqual([]);
-    expect(keep.run.rolledBackAt).toBeTruthy();
+    await expect(rollbackCenterRun(d, r.run.at, { deleteCreated: false })).rejects.toThrow('만든 것 지우기');
+    expect(d.log.filter((x) => x.m !== 'GET')).toEqual([]);
   });
   it('되돌리기에서 지우기를 고르면 계정만 지운다', async () => {
     const d = fakeDeps();
@@ -639,10 +643,11 @@ describe('기록·도우미', () => {
   const r = (at: string, extra: Partial<ICRun> = {}): ICRun => ({ at, by: 'a', byMail: 'a@x', kind: 'change', summary: '', status: 'done', rows: [], ...extra });
   it('실제 20개·시험 5개까지, 진행 중은 남긴다', () => {
     const list = Array.from({ length: 30 }, (_, i) => r(`2026-01-${String(i + 1).padStart(2, '0')}`)).concat(Array.from({ length: 8 }, (_, i) => r(`2025-02-0${i + 1}`, { test: true })));
-    const out = trimRuns(list.concat([r('2020-01-01', { status: 'running' })]));
+    const recent = new Date(Date.now() - 60 * 1000).toISOString();
+    const out = trimRuns(list.concat([r(recent, { status: 'running' }), r('2020-01-01', { status: 'running' })]));
     expect(out.filter((x) => !x.test && x.status !== 'running')).toHaveLength(CENTER_KEEP);
     expect(out.filter((x) => x.test)).toHaveLength(5);
-    expect(out.some((x) => x.status === 'running')).toBe(true);
+    expect(out.filter((x) => x.status === 'running').map((x) => x.at)).toEqual([recent]);
     expect(upsertRun(out, r('2026-01-30', { summary: 'new' })).filter((x) => x.at === '2026-01-30')).toHaveLength(1);
   });
   it('깨진 기록은 빈 목록', () => {
@@ -706,5 +711,114 @@ describe('기능 설정', () => {
     expect(rs).toContain("role === 'm365' && <M365CenterView");
     expect(rs).toContain("key === 'm365' ? m365Manager");
     expect(fs.readFileSync(path.join(COMPONENTS, 'AdminView.tsx'), 'utf8')).toContain("!(c.key === 'all' && f.noAll)");
+  });
+});
+
+// ---------------------------------------------------------------- 검토 1회차 보완
+
+describe('검토 1회차 보완', () => {
+  it('그룹 만들기 기록은 만든 것 지우기를 골라야만 되돌리고, 회원 되돌리기 경로는 그룹/회원 순서', async () => {
+    const d = fakeDeps();
+    const r = await createCenterGroup(d, { kind: 'security', name: '새그룹', alias: '' }, [{ id: 'a', name: 'A', upn: 'a@school.kr' }]);
+    await expect(rollbackCenterRun(d, r.run.at)).rejects.toThrow('만든 것 지우기');
+    // 만든 그룹 id가 회원 넣기 전에 기록된다
+    expect(d.saved.some((h) => h.runs[0].rows[0].userId === 'grp-new' && !h.runs[0].rows[0].steps[1].result)).toBe(true);
+  });
+  it('끝 기록을 못 남긴 실행도 결과 없는 단계를 지금 값과 견주어 되돌린다', async () => {
+    const tt = tasks({ groupAdd: ['g1'], licAdd: [SKU_A] });
+    const d = fakeDeps();
+    const p = buildCenterPlan([u('a'), u('b')], tt, ctx({ members: { g1: [] } }));
+    const r = await applyCenterPlan(d, p, tt, { summary: 's' });
+    // a는 끝났고 b는 결과가 안 적힌 채 '하는 중'으로 남았다고 치자
+    const run: ICRun = JSON.parse(JSON.stringify(r.run));
+    run.status = 'running';
+    run.rows[1].steps.forEach((s) => delete s.result);
+    const d2 = fakeDeps({ hist: { runs: [run] }, get: (pp) => (pp.indexOf('/users/b') === 0 ? { id: 'b', assignedLicenses: [] } : { id: 'a', assignedLicenses: [{ skuId: SKU_A }] }), fail: (m, pp) => (m === 'DELETE' && pp.indexOf('/members/b/') > 0 ? err(404) : undefined) });
+    expect(canRollback(run)).toBe(true);
+    const back = await rollbackCenterRun(d2, run.at);
+    const calls = d2.log.map((x) => `${x.m} ${x.p}`);
+    expect(calls).toContain('DELETE /groups/g1/members/a/$ref');
+    expect(calls).toContain('DELETE /groups/g1/members/b/$ref');
+    // b는 라이선스가 없으니(하기 전에 끊김) 회수하지 않는다
+    expect(calls.filter((c) => c === 'POST /users/b/assignLicense')).toHaveLength(0);
+    expect(back.run.rows[1].steps.every((s) => s.undo === 'none')).toBe(true);
+    expect(back.run.status).toBe('done');
+    expect(back.run.rolledBackAt).toBeTruthy();
+  });
+  it('한 사람이 끝날 때마다 기록한다', async () => {
+    const tt = tasks({ signIn: 'block' });
+    const d = fakeDeps();
+    await applyCenterPlan(d, buildCenterPlan([u('a'), u('b'), u('c')], tt, ctx()), tt, { summary: 's' });
+    expect(d.saved.length).toBeGreaterThanOrEqual(3);
+  });
+  it('되돌리기: 관리자 역할·내 계정은 로그인을 다시 막지 않는다', async () => {
+    const tt = tasks({ signIn: 'allow' });
+    const d = fakeDeps({ get: () => ({ id: 'a', accountEnabled: true }) });
+    const r = await applyCenterPlan(d, buildCenterPlan([u('a', { accountEnabled: false })], tt, ctx()), tt, { summary: 's' });
+    d.log.length = 0;
+    const back = await rollbackCenterRun(d, r.run.at, { deleteCreated: false, roles: { a: ['사용자 관리자'] } });
+    expect(back.skipped).toBe(1);
+    expect(d.log.some((x) => x.m === 'PATCH')).toBe(false);
+  });
+  it('테스트 주소에서는 실제 기록을 되돌리지 않는다', async () => {
+    const tt = tasks({ signIn: 'block' });
+    const d = fakeDeps();
+    const r = await applyCenterPlan(d, buildCenterPlan([u('a')], tt, ctx()), tt, { summary: 's' });
+    const d2 = fakeDeps({ test: true, hist: { runs: [r.run] } });
+    await expect(rollbackCenterRun(d2, r.run.at)).rejects.toThrow('테스트 주소');
+  });
+  it('여러 명에게 같은 비밀번호는 첫 로그인 바꾸기를 꼭 켠다', () => {
+    const tt = tasks({ password: { mode: 'same', same: 'Daejin2027!', force: false } });
+    expect(buildCenterPlan([u('a'), u('b')], tt, ctx()).errors.join()).toContain('첫 로그인');
+    expect(buildCenterPlan([u('a')], tt, ctx()).errors).toEqual([]);
+    expect(hasAccountName('xKim123!', 'kim@s.kr')).toBe(true);
+    expect(hasAccountName('Daejin2027!', 'ab@s.kr')).toBe(false);
+  });
+  it('그룹 기반 라이선스 그룹·학생/교직원 라이선스 어긋남·관리자 전화 경고', () => {
+    const lg = g('lg', { assignedLicenses: [{ skuId: SKU_A }] });
+    expect(groupLicWarn(lg, skus, true)).toContain('라이선스');
+    expect(groupLicWarn(lg, skus, false)).toContain('회수');
+    expect(groupLicWarn(groups.g1, skus, true)).toBeUndefined();
+    expect(skuMismatch(u('26_10101'), skus[0])).toContain('교직원용');
+    expect(skuMismatch(u('kim'), { skuId: 's', skuPartNumber: 'STANDARDWOFFPACK_STUDENT', enabled: 1, consumed: 0 })).toContain('학생용');
+    expect(skuMismatch(u('kim'), skus[0])).toBeUndefined();
+    const p = buildCenterPlan([u('a')], tasks({ contact: { mobilePhone: '010-1234-5678' } }), ctx({ roles: { a: ['전역 관리자'] } }));
+    expect(stepsOf(p, 'a')[0].warn).toContain('전역 관리자');
+  });
+  it('메일 그룹 명령은 소유자 확인을 건너뛴다', () => {
+    expect(exchangeMemberScript(groups.dl, ['a@school.kr'], true)).toContain('-BypassSecurityGroupManagerCheck');
+  });
+  it('목록 붙여 넣기: 주소·학번·접두*·헷갈림', () => {
+    const list = [u('kim'), u('26_30101'), u('25_30101'), u('24_30102'), u('24_30103'), u('lee', { mail: 'lee.t@school.kr' })];
+    const r = matchPasted(list, 'kim@school.kr, lee.t@school.kr\n30101\n30102 24_*\nnobody');
+    expect(r.found.map((x) => x.id)).toEqual(['kim', 'lee', '24_30102', '24_30103']);
+    expect(r.ambiguous).toEqual(['30101']);
+    expect(r.missing).toEqual(['nobody']);
+  });
+  it('관리자 역할: 역할마다 쪽 넘김, 역할 그룹은 회원까지, 대기 역할 표시', async () => {
+    const pages: { [p: string]: unknown } = {
+      '/directoryRoles?$select=id,displayName,roleTemplateId': { value: [{ id: 'r1', displayName: 'User Administrator', roleTemplateId: 't1' }] },
+      '/directoryRoles/r1/members?$select=id&$top=999': { value: [{ '@odata.type': '#microsoft.graph.user', id: 'u1' }, { '@odata.type': '#microsoft.graph.group', id: 'rg' }], '@odata.nextLink': 'next1' },
+      next1: { value: [{ '@odata.type': '#microsoft.graph.user', id: 'u2' }] },
+      '/groups/rg/transitiveMembers/microsoft.graph.user?$select=id&$top=999': { value: [{ id: 'u3' }] },
+      '/roleManagement/directory/roleEligibilitySchedules?$select=principalId,roleDefinitionId&$expand=principal': { value: [{ principalId: 'u4', roleDefinitionId: 't1', principal: { id: 'u4', '@odata.type': '#microsoft.graph.user' } }] }
+    };
+    const call = async <T,>(m: string, p: string): Promise<T> => {
+      if (!(p in pages)) throw err(404);
+      return pages[p] as T;
+    };
+    const r = await loadRoleHolders(call);
+    expect(r.u1).toEqual(['사용자 관리자']);
+    expect(r.u2).toEqual(['사용자 관리자']);
+    expect(r.u3).toEqual(['사용자 관리자']);
+    expect(r.u4).toEqual(['사용자 관리자(대기)']);
+    expect(adminRolesOnly({ x: ['디렉터리 읽기 권한자(대기)'] })).toEqual({});
+  });
+  it('계정 만들기: 처음부터 권한 오류가 3번 이어지면 멈춘다', async () => {
+    const d = fakeDeps({ fail: (m, p) => (m === 'POST' && p === '/users' ? err(403) : undefined) });
+    const list = Array.from({ length: 6 }, (_, i) => ({ name: `n${i}`, local: `n${i}` }));
+    const r = await createCenterUsers(d, list, { domain: 'school.kr', licenses: [], groups: [], password: { mode: 'random', force: true } }, { groups, skus });
+    expect(r.stoppedForRights).toBe(true);
+    expect(d.log.filter((x) => x.p === '/users').length).toBe(3);
   });
 });
