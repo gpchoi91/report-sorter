@@ -21,6 +21,8 @@ export interface ICenterData {
   canWrite: boolean;
   /** 권한 동의를 받고 라이선스 목록 다시 읽기 */
   loadSkus?: () => Promise<void>;
+  /** 바꾸기를 실행기가 대신 함(내 계정에 관리자 역할 없음, 관리 › 실행기 자동 작업에서 켬) */
+  viaRunner?: boolean;
 }
 
 export const when = (iso: string): string => {

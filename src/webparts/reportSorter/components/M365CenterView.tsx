@@ -58,6 +58,8 @@ import { MailRunBox } from './MailRun';
 import { GroupMembersTab } from './M365GroupMembers';
 import { IMailOp } from '../services/exoRunner';
 import { clearEnrollTodoCache } from './EnrollTodoBox';
+import { useCenterRunner } from './centerRunner';
+import { CENTER_OPS_PER_JOB } from '../services/graphRunner';
 
 type Tab = 'change' | 'enroll' | 'groupMembers' | 'newUser' | 'newGroup' | 'log';
 
@@ -83,7 +85,10 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
     () => ({ id: data.me.id, name: shortName(data.me.displayName), mail: (data.me.mail || data.me.userPrincipalName || '').toLowerCase() }),
     [data.me]
   );
-  const call = React.useCallback<CenterCall>((m, p, b, h, s) => graph.call(m, p, b, h, s), [graph]);
+  const direct = React.useCallback<CenterCall>((m, p, b, h, s) => graph.call(m, p, b, h, s), [graph]);
+  // 실행기 자동 작업 '간편 관리센터 대신 실행'이 켜져 있고 내 계정에 활성 관리자 역할이 없으면 바꾸기는 실행기가 대신 한다
+  const runner = useCenterRunner(graph, data, direct);
+  const call = runner ? runner.call : direct;
   const [users, setUsers] = React.useState<ICUser[] | undefined>();
   const [groups, setGroups] = React.useState<ICGroup[] | undefined>();
   const [skus, setSkus] = React.useState<ICenterData['skus']>([]);
@@ -187,7 +192,8 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
     me,
     test,
     onProgress,
-    checkHistory
+    checkHistory,
+    parallel: runner ? CENTER_OPS_PER_JOB : undefined
   });
   /** 믿을 수 없는 기록을 따로 남기고 새로 시작 */
   const resetHistory = async (): Promise<void> => {
@@ -208,7 +214,7 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
     setSkus(await loadCenterSkus(call, CENTER_SCOPES));
   };
   const cd: ICenterData | undefined =
-    users && groups ? { users, groups, groupMap, skus, me, call, test, canWrite: graph.canAskScopes, loadSkus: graph.canAskScopes ? loadSkus : undefined } : undefined;
+    users && groups ? { users, groups, groupMap, skus, me, call, test, canWrite: graph.canAskScopes, loadSkus: graph.canAskScopes ? loadSkus : undefined, viaRunner: !!runner } : undefined;
   const runningOther = runs ? othersRunning(runs, me.mail) : undefined;
   const after = async (): Promise<void> => {
     clearEnrollTodoCache();
@@ -232,6 +238,11 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
       {!graph.canAskScopes && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 } }}>
           이 기능은 Teams 앱(웹 버전)에서만 실행할 수 있습니다. SharePoint 페이지에서는 미리 보기까지만 됩니다.
+        </MessageBar>
+      )}
+      {runner && (
+        <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
+          선생님 계정에 문제가 있는 것이 아닙니다. 관리자 역할이 없는 계정이라 &apos;바꾸기&apos;는 학교 실행기가 대신 합니다. 한 번에 1~3분 걸리니 기다려 주세요. 새 비밀번호는 첫 로그인 때 꼭 바꾸게 됩니다. 관리자 역할이 있는 계정과 이 앱의 관리자·담당자 계정, Azure에서 실행기 권한이 있는 분의 계정은 실행기로 바꿀 수 없습니다.
         </MessageBar>
       )}
       {test && (
@@ -512,7 +523,7 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
         if (risky) throw new Error(`관리자 역할이 있는 계정을 확인하지 못해 멈췄습니다(아무것도 바꾸지 않음). 잠시 뒤 다시 해 주세요. ${friendlyError(e)}`);
         r = roles;
       }
-      if (r && !data.test) {
+      if (r && !data.test && !data.viaRunner) {
         const mine = (r[data.me.id] || []).filter((x) => !/\(대기\)$/.test(x));
         if (!mine.length)
           throw new Error(

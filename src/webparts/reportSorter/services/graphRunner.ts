@@ -1,0 +1,734 @@
+import { CENTER_FOLDER } from './centerFolder';
+import { ARM, AUTOMATION_API, IRunnerConfig, IRunnerDeps, armBase, bufText, newJobId } from './exoRunner';
+import { GRAPH_RUNBOOK_NAME, GRAPH_RUNBOOK_VERSION, graphRunbookScript } from './graphRunbook';
+
+/**
+ * 실행기 자동 작업(2026-12-12 사용자 요청): 메일 그룹 실행기와 같은 Azure Automation 계정에 runbook을 하나 더(rs-graph-tasks) 두고
+ * 관리 ID(앱 전용 Graph·SharePoint 권한)로 다음 일을 한다. 기능마다 켜기/끄기와 요일·시각(관리 › 실행기 자동 작업).
+ *  ① au: 담임 비밀번호 권한(반별 관리 단위)을 '담임 비밀번호 권한 목표.json'에 맞춤(밤마다)
+ *  ② folder: '관리자 기록' 폴더를 관리자·담당자만 편집하게(주 1회, 사이트 소유자 없이)
+ *  ③ graduates: 관리자가 명단을 확인해 승인한 졸업생 계정만 막기 → 정한 날 삭제
+ *  ④ calendar: 학사력 공개 ICS를 읽어 설정 폴더 '학사력.json'에(Power Automate 흐름 대신)
+ *  ⑤ center: 간편 관리센터 담당자가 Entra 관리자 역할 없이 쓰기(실행기가 관리자 계정은 막고 대신 바꿈)
+ *
+ * 켜기/끄기·요일·시각은 Automation 변수 RsTaskConfig가 진짜 값(구독 소유자·기여자만 바꿀 수 있음, 실행기가 이 값을 봄).
+ * 화면 표시용으로 같은 값을 '관리자 기록/실행기 자동 작업.json'에 둔다.
+ */
+
+export const TASK_VARIABLE = 'RsTaskConfig';
+export const TASK_FILE = `${CENTER_FOLDER}/실행기 자동 작업.json`;
+export const resultFile = (task: TaskKey): string => `${CENTER_FOLDER}/실행기 결과 - ${task}.json`;
+export const DEFAULT_STUDENT_PATTERN = '^(?:\\d{2}_)?\\d{3,5}@';
+/** Microsoft Graph 앱 */
+export const GRAPH_APP_ID = '00000003-0000-0000-c000-000000000000';
+/** Office 365 SharePoint Online 앱 */
+export const SPO_APP_ID = '00000003-0000-0ff1-ce00-000000000000';
+/** 실행기(관리 ID)에 주는 Graph 앱 권한 */
+export const GRAPH_APP_ROLES = [
+  'User.ReadWrite.All',
+  'Group.ReadWrite.All',
+  'AdministrativeUnit.ReadWrite.All',
+  'RoleManagement.ReadWrite.Directory',
+  'User-PasswordProfile.ReadWrite.All',
+  'Directory.Read.All',
+  'Sites.Selected'
+];
+export const SPO_APP_ROLES = ['Sites.Selected'];
+const S = (x: string): string => `https://graph.microsoft.com/${x}`;
+/** 설정 때만(전역 관리자): 관리 ID에 앱 권한 주기 + 사이트 하나에만 권한 주기 */
+export const TASK_SETUP_SCOPES = [S('AppRoleAssignment.ReadWrite.All'), S('Application.Read.All'), S('Sites.FullControl.All')];
+/** 한 작업에 보내는 간편 관리센터 요청 수 상한(runbook과 같게) */
+export const CENTER_OPS_PER_JOB = 400;
+/** 작업 매개변수 크기 상한(Azure 제한보다 넉넉히 작게) */
+export const CENTER_BYTES_PER_JOB = 200 * 1024;
+
+export type TaskKey = 'au' | 'folder' | 'graduates' | 'calendar' | 'center';
+export const TASK_KEYS: TaskKey[] = ['au', 'folder', 'graduates', 'calendar', 'center'];
+
+export interface ITaskSched {
+  on: boolean;
+  /** 0=일 … 6=토 */
+  days: number[];
+  /** 'HH:MM'(한국 시각) */
+  time: string;
+}
+
+export interface ITaskMeta {
+  key: TaskKey;
+  icon: string;
+  name: string;
+  desc: string;
+  /** 예약 실행이 있는 기능(관리센터는 누를 때만) */
+  scheduled: boolean;
+  def: ITaskSched;
+}
+
+const EVERY = [0, 1, 2, 3, 4, 5, 6];
+export const TASK_META: ITaskMeta[] = [
+  {
+    key: 'au',
+    icon: '🔑',
+    name: '담임 비밀번호 권한 맞추기',
+    desc: '반별 관리 단위의 학생·담임 권한을 지금 학생 명단에 맞춥니다. 학생 계정을 못 찾은 반은 빼기를 미루고, 한 번에 많이 빠지면 멈춥니다.',
+    scheduled: true,
+    def: { on: false, days: EVERY, time: '02:00' }
+  },
+  {
+    key: 'folder',
+    icon: '🔒',
+    name: '관리자 기록 폴더 권한 맞추기',
+    desc: "'00. 앱 설정/관리자 기록' 폴더를 관리자·간편 관리센터 담당자만 편집하게 맞춥니다(사이트 소유자가 없어도).",
+    scheduled: true,
+    def: { on: false, days: [1], time: '02:30' }
+  },
+  {
+    key: 'graduates',
+    icon: '🎓',
+    name: '졸업생 계정 정리',
+    desc: '관리자가 명단을 확인하고 승인한 졸업생 계정만 정한 날 로그인을 막고 라이선스를 회수한 뒤, 삭제 날짜에 지웁니다(지운 뒤 30일 안에는 되살릴 수 있음).',
+    scheduled: true,
+    def: { on: false, days: EVERY, time: '03:00' }
+  },
+  {
+    key: 'calendar',
+    icon: '📅',
+    name: '학사력 파일 만들기',
+    desc: "학사력 공개 일정 주소(ICS)를 읽어 앱 설정 폴더의 '학사력.json'을 새로 만듭니다(예전 Power Automate 흐름 대신).",
+    scheduled: true,
+    def: { on: false, days: EVERY, time: '06:30' }
+  },
+  {
+    key: 'center',
+    icon: '🧰',
+    name: '간편 관리센터 대신 실행',
+    desc: '간편 관리센터 담당자가 Entra 관리자 역할 없이도 바꿀 수 있게 실행기가 대신 바꿉니다. 관리자 역할이 있는 계정·역할 그룹은 실행기가 막습니다.',
+    scheduled: false,
+    def: { on: false, days: [], time: '00:00' }
+  }
+];
+export const metaOf = (k: TaskKey): ITaskMeta => TASK_META.filter((m) => m.key === k)[0];
+
+export interface ITaskConfig {
+  v: 1;
+  features: { [k in TaskKey]: ITaskSched };
+  /** 실행기가 바꿀 수 있는 학생 계정 주소 모양 */
+  studentPattern: string;
+  /** 학사력 공개 ICS 주소 */
+  icsUrl?: string;
+  /** 관리자(메일, 소문자): 졸업생 명단을 믿는 기준 */
+  admins: string[];
+  /** 간편 관리센터 담당자(메일, 소문자) */
+  managers: string[];
+  /** 실행기가 대신 바꾸지 않을 계정(메일, 관리자·담당자 말고 더: Azure 구독 소유자 등) */
+  protect: string[];
+  driveId: string;
+  /** '관리자 기록' 폴더 id */
+  adminFolderId: string;
+  /** 앱 설정 폴더 id(학사력.json) */
+  settingsFolderId: string;
+  runbookVersion?: number;
+  savedAt?: string;
+  savedBy?: string;
+}
+
+export const DAY_NAMES = ['일', '월', '화', '수', '목', '금', '토'];
+const DAY_EN = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const lower = (s?: unknown): string => String(s || '').trim().toLowerCase();
+const st = (e: unknown): number | undefined => (e as { status?: number })?.status;
+const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+export function cleanTime(t: unknown): string {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(t || '').trim());
+  if (!m) return '';
+  const h = Number(m[1]);
+  const mi = Number(m[2]);
+  if (h > 23 || mi > 59) return '';
+  return `${String(h).padStart(2, '0')}:${String(mi).padStart(2, '0')}`;
+}
+
+export function cleanSched(x: unknown, def: ITaskSched): ITaskSched {
+  const o = (x && typeof x === 'object' ? x : {}) as Partial<ITaskSched>;
+  const days = Array.isArray(o.days) ? Array.from(new Set(o.days.map(Number).filter((d) => d >= 0 && d <= 6 && Math.floor(d) === d))).sort() : def.days.slice();
+  return { on: o.on === true, days, time: cleanTime(o.time) || def.time };
+}
+
+const cleanMails = (xs: unknown): string[] =>
+  Array.from(new Set((Array.isArray(xs) ? xs : []).map(lower).filter((m) => /^[^@\s]+@[^@\s]+$/.test(m)))).sort();
+
+/** 저장된 값 다듬기(모르는 값은 기본값, 꺼짐) */
+export function cleanTaskConfig(x: unknown): ITaskConfig {
+  const o = (x && typeof x === 'object' ? x : {}) as Partial<ITaskConfig>;
+  const f = (o.features || {}) as { [k: string]: unknown };
+  const features = {} as ITaskConfig['features'];
+  TASK_META.forEach((m) => (features[m.key] = cleanSched(f[m.key], m.def)));
+  return {
+    v: 1,
+    features,
+    studentPattern: String(o.studentPattern || '').trim() || DEFAULT_STUDENT_PATTERN,
+    icsUrl: /^https:\/\/\S+$/.test(String(o.icsUrl || '').trim()) ? String(o.icsUrl).trim() : undefined,
+    admins: cleanMails(o.admins),
+    managers: cleanMails(o.managers),
+    protect: cleanMails(o.protect),
+    driveId: String(o.driveId || ''),
+    adminFolderId: String(o.adminFolderId || ''),
+    settingsFolderId: String(o.settingsFolderId || ''),
+    runbookVersion: typeof o.runbookVersion === 'number' ? o.runbookVersion : undefined,
+    savedAt: o.savedAt ? String(o.savedAt) : undefined,
+    savedBy: o.savedBy ? String(o.savedBy) : undefined
+  };
+}
+
+/** 저장 전 확인할 것 */
+export function taskConfigProblems(c: ITaskConfig): string[] {
+  const e: string[] = [];
+  if (!c.driveId || !c.adminFolderId || !c.settingsFolderId) e.push('앱 설정 폴더를 찾지 못했습니다.');
+  if (!c.admins.length) e.push('관리자 메일이 없습니다(관리 › 관리자에서 확인).');
+  try {
+    RegExp(c.studentPattern).test('');
+  } catch {
+    e.push('학생 계정 주소 모양이 올바른 정규식이 아닙니다.');
+  }
+  TASK_META.forEach((m) => {
+    const s = c.features[m.key];
+    if (m.scheduled && s.on && !s.days.length) e.push(`${m.name}: 요일을 하나 이상 골라 주세요.`);
+  });
+  if (c.features.calendar.on && !c.icsUrl) e.push('학사력 파일 만들기: 학사력 공개 일정 주소(https://…ics)가 없습니다. 관리 › 파일·연결의 학교 학사력에서 넣어 주세요.');
+  return e;
+}
+
+/** '월·수·금 02:00' 같은 글 */
+export function schedText(s: ITaskSched): string {
+  if (!s.days.length) return '요일 없음';
+  const days = s.days.length === 7 ? '매일' : s.days.length === 5 && [1, 2, 3, 4, 5].every((d) => s.days.indexOf(d) >= 0) ? '평일' : s.days.map((d) => DAY_NAMES[d]).join('·');
+  return `${days} ${s.time}`;
+}
+
+// ---------------------------------------------------------------- Azure 예약
+
+export const scheduleName = (k: TaskKey): string => `rs-task-${k}`;
+/** 예약 설명에 요일·시각을 넣어 두고 바뀌었는지 본다 */
+export const scheduleSig = (s: ITaskSched): string => `rs:${s.days.join('')}@${s.time}`;
+
+/** 처음 실행 시각: 지금부터 10분 뒤 이후의 그 시각(한국 시각, +09:00) */
+export function firstStart(s: ITaskSched, now: Date): string {
+  const kst = new Date(now.getTime() + 9 * 3600e3);
+  const [h, mi] = s.time.split(':').map(Number);
+  for (let add = 0; add < 9; add++) {
+    const d = new Date(Date.UTC(kst.getUTCFullYear(), kst.getUTCMonth(), kst.getUTCDate() + add, h, mi));
+    const utc = d.getTime() - 9 * 3600e3;
+    if (utc >= now.getTime() + 10 * 60e3) {
+      const y = d.getUTCFullYear();
+      const mo = String(d.getUTCMonth() + 1).padStart(2, '0');
+      const da = String(d.getUTCDate()).padStart(2, '0');
+      return `${y}-${mo}-${da}T${s.time}:00+09:00`;
+    }
+  }
+  throw new Error('시작 시각을 정하지 못했습니다.');
+}
+
+export function scheduleBody(k: TaskKey, s: ITaskSched, now: Date, timeZone: string): unknown {
+  return {
+    name: scheduleName(k),
+    properties: {
+      description: scheduleSig(s),
+      startTime: firstStart(s, now),
+      interval: 1,
+      frequency: 'Week',
+      timeZone,
+      advancedSchedule: { weekDays: s.days.map((d) => DAY_EN[d]) }
+    }
+  };
+}
+
+const arm = <T>(d: IRunnerDeps, method: string, url: string, body?: unknown, headers?: Record<string, string>, raw?: boolean): Promise<T> =>
+  d.call<T>(method, url, body, headers, ['https://management.azure.com/user_impersonation'], raw);
+
+interface IJobSchedule {
+  properties?: { jobScheduleId?: string; schedule?: { name?: string }; runbook?: { name?: string }; parameters?: { [k: string]: string } };
+}
+interface ISchedule {
+  properties?: { description?: string; isEnabled?: boolean; nextRun?: string; frequency?: string };
+}
+
+async function listJobSchedules(d: IRunnerDeps, c: IRunnerConfig): Promise<IJobSchedule[]> {
+  const out: IJobSchedule[] = [];
+  let url: string | undefined = `${armBase(c)}/jobSchedules?api-version=${AUTOMATION_API}`;
+  for (let i = 0; url && i < 20; i++) {
+    const r: { value?: IJobSchedule[]; nextLink?: string } = await arm(d, 'GET', url);
+    (r.value || []).forEach((x) => out.push(x));
+    url = r.nextLink;
+  }
+  return out;
+}
+
+export interface ISchedState {
+  exists: boolean;
+  enabled: boolean;
+  sig?: string;
+  nextRun?: string;
+  linked: boolean;
+}
+
+/** 예약 상태(실행 권한만 있어도 읽을 수 있음) */
+export async function readSchedules(d: IRunnerDeps, c: IRunnerConfig): Promise<{ [k: string]: ISchedState }> {
+  const links = await listJobSchedules(d, c);
+  const out: { [k: string]: ISchedState } = {};
+  for (const m of TASK_META.filter((x) => x.scheduled)) {
+    const linked = links.some((l) => l.properties && l.properties.schedule && l.properties.schedule.name === scheduleName(m.key) && l.properties.runbook && l.properties.runbook.name === GRAPH_RUNBOOK_NAME);
+    try {
+      const s = await arm<ISchedule>(d, 'GET', `${armBase(c)}/schedules/${scheduleName(m.key)}?api-version=${AUTOMATION_API}`);
+      const p = s.properties || {};
+      out[m.key] = { exists: true, enabled: p.isEnabled !== false, sig: p.description, nextRun: p.nextRun, linked };
+    } catch (e) {
+      if (st(e) !== 404) throw e;
+      out[m.key] = { exists: false, enabled: false, linked };
+    }
+  }
+  return out;
+}
+
+/**
+ * 예약 맞추기: 켠 기능은 요일·시각이 바뀌었으면 새로 만들고(옛 연결은 지움) 켬, 끈 기능은 예약을 끔(지우지 않음).
+ * 요일·시각은 Azure가 바꾸기를 받지 않아 지우고 다시 만든다.
+ */
+export async function syncSchedules(d: IRunnerDeps, c: IRunnerConfig, tc: ITaskConfig, rand?: () => number): Promise<string[]> {
+  const now = d.now ? d.now() : new Date();
+  const notes: string[] = [];
+  const links = await listJobSchedules(d, c);
+  const cur = await readSchedules(d, c);
+  for (const m of TASK_META.filter((x) => x.scheduled)) {
+    const s = tc.features[m.key];
+    const name = scheduleName(m.key);
+    const url = `${armBase(c)}/schedules/${name}?api-version=${AUTOMATION_API}`;
+    const now0 = cur[m.key];
+    if (!s.on || !s.days.length) {
+      if (now0.exists && now0.enabled) await arm(d, 'PATCH', url, { properties: { isEnabled: false } });
+      continue;
+    }
+    const mine = links.filter((l) => l.properties && l.properties.schedule && l.properties.schedule.name === name);
+    if (!now0.exists || now0.sig !== scheduleSig(s)) {
+      for (const l of mine) {
+        const id = l.properties && l.properties.jobScheduleId;
+        if (id) await arm(d, 'DELETE', `${armBase(c)}/jobSchedules/${id}?api-version=${AUTOMATION_API}`).catch(() => undefined);
+      }
+      if (now0.exists) await arm(d, 'DELETE', url).catch((e) => (st(e) === 404 ? undefined : Promise.reject(e)));
+      try {
+        await arm(d, 'PUT', url, scheduleBody(m.key, s, now, 'Asia/Seoul'));
+      } catch (e) {
+        if (st(e) !== 400) throw e;
+        await arm(d, 'PUT', url, scheduleBody(m.key, s, now, 'Korea Standard Time'));
+      }
+      await linkSchedule(d, c, m.key, rand);
+      notes.push(`${m.name}: ${schedText(s)}`);
+      continue;
+    }
+    if (!now0.linked) await linkSchedule(d, c, m.key, rand);
+    if (!now0.enabled) await arm(d, 'PATCH', url, { properties: { isEnabled: true } });
+  }
+  return notes;
+}
+
+async function linkSchedule(d: IRunnerDeps, c: IRunnerConfig, k: TaskKey, rand?: () => number): Promise<void> {
+  await arm(d, 'PUT', `${armBase(c)}/jobSchedules/${newJobId(rand)}?api-version=${AUTOMATION_API}`, {
+    properties: { schedule: { name: scheduleName(k) }, runbook: { name: GRAPH_RUNBOOK_NAME }, parameters: { Task: k, Scheduled: '1' } }
+  });
+}
+
+// ---------------------------------------------------------------- 설정(구독 소유자 + 전역 관리자, 한 번)
+
+export async function writeTaskVariable(d: IRunnerDeps, c: IRunnerConfig, tc: ITaskConfig): Promise<void> {
+  const v = { ...tc };
+  delete v.savedAt;
+  delete v.savedBy;
+  await arm(d, 'PUT', `${armBase(c)}/variables/${TASK_VARIABLE}?api-version=${AUTOMATION_API}`, {
+    name: TASK_VARIABLE,
+    properties: { value: JSON.stringify(JSON.stringify(v)), isEncrypted: false, description: '대진고 편의 기능: 실행기 자동 작업 켜기/끄기·요일·시각·관리자' }
+  });
+}
+
+/** 실행기에 저장된 값(구독 소유자·기여자만 읽힘). 없으면 undefined */
+export async function readTaskVariable(d: IRunnerDeps, c: IRunnerConfig): Promise<ITaskConfig | undefined> {
+  try {
+    const r = await arm<{ properties?: { value?: string } }>(d, 'GET', `${armBase(c)}/variables/${TASK_VARIABLE}?api-version=${AUTOMATION_API}`);
+    let v: unknown = r.properties && r.properties.value;
+    for (let i = 0; i < 2 && typeof v === 'string'; i++) v = JSON.parse(v as string);
+    return v ? cleanTaskConfig(v) : undefined;
+  } catch (e) {
+    if (st(e) === 404) return undefined;
+    throw e;
+  }
+}
+
+/** 올라가 있는 자동 작업 runbook 버전(없으면 0) */
+export async function graphRunbookVersion(d: IRunnerDeps, c: IRunnerConfig): Promise<number> {
+  try {
+    const buf = await arm<ArrayBuffer | string>(d, 'GET', `${armBase(c)}/runbooks/${GRAPH_RUNBOOK_NAME}/content?api-version=${AUTOMATION_API}`, undefined, undefined, true);
+    const m = /RS_RUNBOOK_VERSION=(\d+)/.exec(bufText(buf));
+    return m ? Number(m[1]) : 0;
+  } catch (e) {
+    if (st(e) === 404) return 0;
+    throw e;
+  }
+}
+
+export async function ensureGraphRunbook(d: IRunnerDeps, c: IRunnerConfig): Promise<void> {
+  const sleep = d.sleep || defaultSleep;
+  if ((await graphRunbookVersion(d, c)) === GRAPH_RUNBOOK_VERSION) return;
+  const rb = `${armBase(c)}/runbooks/${GRAPH_RUNBOOK_NAME}`;
+  await arm(d, 'PUT', `${rb}?api-version=${AUTOMATION_API}`, {
+    location: c.location,
+    properties: { runbookType: 'PowerShell', logVerbose: false, logProgress: false, draft: {}, description: `report-sorter runner tasks v${GRAPH_RUNBOOK_VERSION}` }
+  });
+  const script = graphRunbookScript();
+  const body = typeof Blob !== 'undefined' ? new Blob([script], { type: 'text/powershell' }) : script;
+  await arm(d, 'PUT', `${rb}/draft/content?api-version=${AUTOMATION_API}`, body, { 'Content-Type': 'text/powershell' });
+  let lastErr: unknown;
+  for (let i = 0; i < 6; i++) {
+    await sleep(i ? 5000 : 2000);
+    try {
+      await arm(d, 'POST', `${rb}/publish?api-version=${AUTOMATION_API}`);
+    } catch (e) {
+      lastErr = e;
+      continue;
+    }
+    for (let j = 0; j < 12; j++) {
+      await sleep(5000);
+      if ((await graphRunbookVersion(d, c)) === GRAPH_RUNBOOK_VERSION) return;
+    }
+  }
+  throw lastErr || new Error('자동 작업 실행 프로그램을 게시하지 못했습니다. 잠시 뒤 다시 눌러 주세요.');
+}
+
+interface IAppRole {
+  id: string;
+  value?: string;
+  allowedMemberTypes?: string[];
+}
+interface ISpFull {
+  id: string;
+  appId?: string;
+  appRoles?: IAppRole[];
+}
+
+const setup = <T>(d: IRunnerDeps, method: string, path: string, body?: unknown): Promise<T> => d.call<T>(method, path, body, undefined, TASK_SETUP_SCOPES);
+
+/** 관리 ID에 Graph·SharePoint 앱 권한 주기. 새로 준 권한 이름 */
+export async function ensureTaskPermissions(d: IRunnerDeps, principalId: string): Promise<string[]> {
+  const sleep = d.sleep || defaultSleep;
+  let has: { value?: { appRoleId: string; resourceId: string }[] } | undefined;
+  for (let i = 0; i < 12; i++) {
+    try {
+      has = await setup(d, 'GET', `/servicePrincipals/${principalId}/appRoleAssignments?$top=999`);
+      break;
+    } catch (e) {
+      if (st(e) !== 404 || i === 11) throw e;
+      await sleep(5000);
+    }
+  }
+  const cur = (has && has.value) || [];
+  const added: string[] = [];
+  for (const [appId, roles] of [
+    [GRAPH_APP_ID, GRAPH_APP_ROLES],
+    [SPO_APP_ID, SPO_APP_ROLES]
+  ] as [string, string[]][]) {
+    const r = await setup<{ value?: ISpFull[] }>(d, 'GET', `/servicePrincipals?$filter=appId eq '${appId}'&$select=id,appId,appRoles`);
+    const sp = r.value && r.value[0];
+    if (!sp) throw new Error(appId === GRAPH_APP_ID ? '학교 테넌트에서 Microsoft Graph 앱을 찾지 못했습니다.' : '학교 테넌트에서 SharePoint Online 앱을 찾지 못했습니다.');
+    for (const name of roles) {
+      const role = (sp.appRoles || []).filter((x) => x.value === name && (!x.allowedMemberTypes || x.allowedMemberTypes.indexOf('Application') >= 0))[0];
+      if (!role) throw new Error(`앱 권한 '${name}'을(를) 찾지 못했습니다.`);
+      if (cur.some((a) => a.appRoleId === role.id && a.resourceId === sp.id)) continue;
+      for (let i = 0; ; i++) {
+        try {
+          await setup(d, 'POST', `/servicePrincipals/${principalId}/appRoleAssignments`, { principalId, resourceId: sp.id, appRoleId: role.id });
+          break;
+        } catch (e) {
+          const m = String((e as Error).message || '');
+          if (/already exists|conflict/i.test(m)) break;
+          if (i >= 11 || (st(e) !== 400 && st(e) !== 404)) throw e;
+          await sleep(5000);
+        }
+      }
+      added.push(name);
+    }
+  }
+  return added;
+}
+
+/** 앱 설정 폴더가 있는 사이트 하나에만 실행기 권한(전체 제어) 주기 */
+export async function ensureSiteGrant(d: IRunnerDeps, driveId: string, principalId: string): Promise<'added' | 'had'> {
+  const drive = await setup<{ sharePointIds?: { siteId?: string }; parentReference?: { siteId?: string } }>(d, 'GET', `/drives/${driveId}?$select=sharePointIds,parentReference`);
+  const raw = (drive.sharePointIds && drive.sharePointIds.siteId) || (drive.parentReference && drive.parentReference.siteId) || '';
+  if (!raw) throw new Error('앱 설정 폴더가 있는 사이트를 찾지 못했습니다.');
+  const siteId = encodeURIComponent(raw);
+  const sp = await setup<{ appId?: string; displayName?: string }>(d, 'GET', `/servicePrincipals/${principalId}?$select=appId,displayName`);
+  if (!sp.appId) throw new Error('실행기(관리 ID)를 찾지 못했습니다.');
+  const cur = await setup<{ value?: { id: string; roles?: string[]; grantedToIdentitiesV2?: { application?: { id?: string } }[]; grantedToIdentities?: { application?: { id?: string } }[] }[] }>(
+    d,
+    'GET',
+    `/sites/${siteId}/permissions`
+  );
+  const mine = (cur.value || []).filter((p) =>
+    (p.grantedToIdentitiesV2 || p.grantedToIdentities || []).some((g) => g.application && lower(g.application.id) === lower(sp.appId))
+  );
+  if (mine.some((p) => (p.roles || []).indexOf('fullcontrol') >= 0)) return 'had';
+  if (mine.length) {
+    await setup(d, 'PATCH', `/sites/${siteId}/permissions/${mine[0].id}`, { roles: ['fullcontrol'] });
+    return 'added';
+  }
+  await setup(d, 'POST', `/sites/${siteId}/permissions`, { roles: ['fullcontrol'], grantedToIdentities: [{ application: { id: sp.appId, displayName: sp.displayName || 'rs-mail-runner' } }] });
+  return 'added';
+}
+
+// ---------------------------------------------------------------- 작업 실행·결과
+
+export interface ITaskOut {
+  ok: boolean;
+  stage?: string;
+  error?: string;
+  [k: string]: unknown;
+}
+
+const b64 = (s: string): string => btoa(encodeURIComponent(s).replace(/%([0-9A-F]{2})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16))));
+
+export async function startTaskJob(d: IRunnerDeps, c: IRunnerConfig, task: TaskKey | 'check', input?: unknown, rand?: () => number): Promise<string> {
+  const jobId = newJobId(rand);
+  const parameters: { [k: string]: string } = { Task: task, Scheduled: '0' };
+  if (input !== undefined) parameters.InputB64 = b64(JSON.stringify(input));
+  await arm(d, 'PUT', `${armBase(c)}/jobs/${jobId}?api-version=${AUTOMATION_API}`, { properties: { runbook: { name: GRAPH_RUNBOOK_NAME }, parameters } });
+  return jobId;
+}
+
+/** 출력에서 마지막 'RS_GRAPH:{…}' 줄 */
+export function parseTaskOutput(text: string): ITaskOut | undefined {
+  const lines = String(text || '').split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const at = lines[i].indexOf('RS_GRAPH:');
+    if (at < 0) continue;
+    try {
+      const j = JSON.parse(lines[i].slice(at + 'RS_GRAPH:'.length));
+      return j && typeof j === 'object' ? ({ ...j, ok: !!j.ok } as ITaskOut) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 작업이 끝날 때까지 기다려 결과를 돌려준다. 마감까지 안 끝나면 undefined(작업은 Azure에서 계속 돎).
+ */
+export async function waitTaskJob(d: IRunnerDeps, c: IRunnerConfig, jobId: string, opts: { waitMs: number; every?: number; onTick?: (status: string, ms: number) => void }): Promise<ITaskOut | undefined> {
+  const sleep = d.sleep || defaultSleep;
+  const now = (): number => (d.now ? d.now() : new Date()).getTime();
+  const start = now();
+  let hard = 0;
+  for (;;) {
+    let status = '';
+    try {
+      const j = await arm<{ properties?: { status?: string; exception?: string } }>(d, 'GET', `${armBase(c)}/jobs/${jobId}?api-version=${AUTOMATION_API}`);
+      hard = 0;
+      status = String((j.properties && j.properties.status) || '');
+      if (/^(Completed|Failed|Stopped|Suspended)$/.test(status)) {
+        for (let t = 0; t < 4; t++) {
+          if (t) await sleep(3000);
+          try {
+            const buf = await arm<ArrayBuffer | string>(d, 'GET', `${armBase(c)}/jobs/${jobId}/output?api-version=${AUTOMATION_API}`, undefined, undefined, true);
+            const out = parseTaskOutput(bufText(buf));
+            if (out) return out;
+          } catch {
+            // 다시
+          }
+        }
+        const ex = j.properties && j.properties.exception;
+        return { ok: false, stage: 'job', error: `작업이 '${status}' 상태로 끝나 결과를 읽지 못했습니다${ex ? `(${String(ex).slice(0, 200)})` : ''}.` };
+      }
+    } catch (e) {
+      const s = st(e);
+      if (s === 401 || s === 403 || s === 404) {
+        hard++;
+        if (hard >= 3) throw e;
+      }
+    }
+    if (opts.onTick) opts.onTick(status, now() - start);
+    if (now() - start >= opts.waitMs) return undefined;
+    await sleep(opts.every || 5000);
+  }
+}
+
+/** 실행기 결과 글(영어 까닭 → 한국어) */
+export function taskErrorText(e?: string): string {
+  const m = String(e || '');
+  if (!m) return '';
+  if (/feature off/.test(m)) return '이 기능이 꺼져 있습니다(관리 › 실행기 자동 작업에서 켜기).';
+  if (/^config/.test(m)) return '실행기 설정 값을 읽지 못했습니다. 관리 › 실행기 자동 작업에서 다시 설정해 주세요.';
+  if (/want file missing/.test(m)) return "담임 비밀번호 권한 목표 파일이 없습니다. 관리 화면을 한 번 열면 앱이 만듭니다.";
+  if (/not an admin or manager|not an admin/.test(m)) return '목표·명단 파일을 관리자(담당자)가 아닌 분이 마지막으로 고쳐 실행하지 않았습니다. 관리 화면에서 다시 저장해 주세요.';
+  if (/over the limit|too many accounts/.test(m)) return '졸업생 정리 명단이 너무 많습니다(진행 중 600명까지).';
+  if (/no ics url/.test(m)) return '학사력 공개 일정 주소가 없습니다.';
+  if (/ics fetch/.test(m)) return `학사력 공개 일정 주소를 읽지 못했습니다(${m.slice(0, 120)}).`;
+  if (/not a calendar/.test(m)) return '학사력 공개 일정 주소의 내용이 일정(ICS)이 아닙니다.';
+  if (/Forbidden|403|Authorization_RequestDenied|accessDenied/i.test(m)) return `실행기 권한이 아직 퍼지지 않았거나 없습니다. 길면 1시간 뒤 다시 해 보고, 그래도 안 되면 '다시 설정하기'를 눌러 주세요. (${m.slice(0, 120)})`;
+  return m.slice(0, 300);
+}
+
+// ---------------------------------------------------------------- ⑤ 간편 관리센터 대신 실행
+
+export interface ICenterOp {
+  m: string;
+  p: string;
+  b?: unknown;
+}
+export interface ICenterOpResult {
+  i: number;
+  s: number;
+  b?: unknown;
+  e?: string;
+}
+
+/** 요청 묶음을 작업 크기에 맞게 나눈다(개수·크기) */
+export function splitCenterOps(ops: ICenterOp[], maxOps: number = CENTER_OPS_PER_JOB, maxBytes: number = CENTER_BYTES_PER_JOB): number[][] {
+  const out: number[][] = [];
+  let cur: number[] = [];
+  let bytes = 0;
+  ops.forEach((o, i) => {
+    const n = JSON.stringify(o).length * 4;
+    if (cur.length && (cur.length >= maxOps || bytes + n > maxBytes)) {
+      out.push(cur);
+      cur = [];
+      bytes = 0;
+    }
+    cur.push(i);
+    bytes += n;
+  });
+  if (cur.length) out.push(cur);
+  return out;
+}
+
+/** Graph 경로를 실행기가 받는 모양으로('/v1.0' 앞부분·주소 빼기). 실행기가 못 받는 모양이면 undefined */
+export function centerPath(path: string): string | undefined {
+  let p = String(path || '');
+  p = p.replace(/^https:\/\/graph\.microsoft\.com\/v1\.0/i, '');
+  if (!/^\//.test(p) || /^https?:/i.test(p)) return undefined;
+  return p;
+}
+
+type AnyCall = <T>(method: string, path: string, body?: unknown, headers?: Record<string, string>, scopes?: string[]) => Promise<T>;
+
+export interface IRunnerCenterOpts {
+  /** 요청을 모으는 시간 */
+  gatherMs?: number;
+  /** 작업 하나 실행(결과는 ops 순서 번호 i) */
+  run: (ops: ICenterOp[]) => Promise<ICenterOpResult[]>;
+  /** 실행기 결과를 받지 못했을 때 오류 */
+  makeError: (status: number, message: string) => Error;
+  setTimer?: (fn: () => void, ms: number) => unknown;
+}
+
+/**
+ * 간편 관리센터용 호출: 읽기(GET)는 내 로그인으로 그대로, 바꾸기는 잠깐 모아 실행기 작업 하나로 보낸다.
+ * 실행기가 거절한 요청은 403(까닭은 '실행기가 막음: …')으로 돌려줘 기존 오류 처리를 그대로 쓴다.
+ */
+export function runnerCenterCall(base: AnyCall, o: IRunnerCenterOpts): AnyCall {
+  let queue: { op: ICenterOp; ok: (v: unknown) => void; no: (e: unknown) => void }[] = [];
+  let timer = false;
+  const setT = o.setTimer || ((fn: () => void, ms: number) => setTimeout(fn, ms));
+  const flush = async (): Promise<void> => {
+    timer = false;
+    const batch = queue;
+    queue = [];
+    if (!batch.length) return;
+    let parts: number[][];
+    try {
+      parts = splitCenterOps(batch.map((x) => x.op));
+    } catch (e) {
+      batch.forEach((x) => x.no(e));
+      return;
+    }
+    for (const idx of parts) {
+      const part = idx.map((i) => batch[i]);
+      let res: ICenterOpResult[];
+      try {
+        res = await o.run(part.map((x) => x.op));
+      } catch (e) {
+        part.forEach((x) => x.no(e));
+        continue;
+      }
+      part.forEach((x, i) => {
+        const r = res.filter((y) => y.i === i)[0];
+        if (!r) x.no(o.makeError(0, '실행기 결과에 이 요청이 없습니다(바뀌었는지 모름).'));
+        else if (r.s >= 200 && r.s < 300) x.ok(r.b === undefined ? {} : r.b);
+        else x.no(o.makeError(r.s, String(r.e || `실행기 오류 ${r.s}`)));
+      });
+    }
+  };
+  return <T>(method: string, path: string, body?: unknown, headers?: Record<string, string>, scopes?: string[]): Promise<T> => {
+    const m = String(method || 'GET').toUpperCase();
+    if (m === 'GET') return base<T>(method, path, body, headers, scopes);
+    const p = centerPath(path);
+    if (!p) return Promise.reject(o.makeError(400, '실행기로 보낼 수 없는 요청입니다.'));
+    const send = forceFirstChange(body);
+    return new Promise<T>((resolve, reject) => {
+      queue.push({ op: { m, p, ...(send === undefined ? {} : { b: send }) }, ok: resolve as (v: unknown) => void, no: reject });
+      if (!timer) {
+        timer = true;
+        setT(() => {
+          flush().catch(() => undefined);
+        }, o.gatherMs === undefined ? 1500 : o.gatherMs);
+      }
+    });
+  };
+}
+
+/**
+ * 실행기로 보낸 비밀번호는 실행 권한이 있는 분이 Azure 작업 기록에서 볼 수 있어, 첫 로그인 때 꼭 바꾸게 한다.
+ */
+export function forceFirstChange(body: unknown): unknown {
+  if (!body || typeof body !== 'object') return body;
+  const b = body as { passwordProfile?: { password?: string } };
+  if (!b.passwordProfile || !b.passwordProfile.password) return body;
+  return { ...b, passwordProfile: { ...b.passwordProfile, forceChangePasswordNextSignIn: true } };
+}
+
+/** 실행기 결과 줄을 요청 결과로 */
+export function centerResults(out: ITaskOut | undefined, n: number): ICenterOpResult[] {
+  if (!out) throw new Error('실행기 작업이 아직 끝나지 않아 결과를 모릅니다(바뀌었는지 모름). 몇 분 뒤 계정을 다시 확인한 다음 필요한 것만 다시 해 주세요.');
+  // 설정·입력·꺼짐 단계에서 멈춘 것만 '하지 않음'이 확실하다
+  if (!out.ok && /^(config|input|off)$/.test(String(out.stage || ''))) throw new Error(`실행기가 실행하지 않았습니다(아무것도 바꾸지 않음): ${taskErrorText(out.error)}`);
+  if (!out.ok) throw new Error(`실행기 작업이 중간에 끝나 바뀌었는지 모릅니다. 계정을 다시 확인한 다음 필요한 것만 다시 해 주세요. (${taskErrorText(out.error)})`);
+  const raw = Array.isArray(out.results) ? (out.results as unknown[]) : out.results ? [out.results] : [];
+  return raw
+    .filter((r): r is { i: unknown; s: unknown; b?: unknown; e?: unknown } => !!r && typeof r === 'object')
+    .map((r) => ({ i: Number(r.i), s: Number(r.s), ...(r.b ? { b: r.b } : {}), ...(r.e ? { e: String(r.e) } : {}) }))
+    .filter((r) => isFinite(r.i) && r.i >= 0 && r.i < n);
+}
+
+/** ARM 주소인지(시험용) */
+export const isArm = (u: string): boolean => String(u).indexOf(ARM) === 0;
+
+const armErrorText = (e: unknown): string => {
+  const s = st(e);
+  if (s === 403 || /AuthorizationFailed/i.test(String((e as Error).message || ''))) return "실행 권한이 없습니다. 관리자에게 '관리 › 메일 그룹 자동 실행 › 실행 권한 맞추기'를 부탁해 주세요.";
+  return String((e as Error).message || e).slice(0, 200);
+};
+
+/** 간편 관리센터 바꾸기 묶음을 실행기 작업 하나로(끝날 때까지 기다림, 최대 15분) */
+export async function runCenterJob(d: IRunnerDeps, c: IRunnerConfig, ops: ICenterOp[]): Promise<ICenterOpResult[]> {
+  let job: string;
+  try {
+    job = await startTaskJob(d, c, 'center', ops);
+  } catch (e) {
+    throw new Error(`실행기에 작업을 보내지 못했습니다(아무것도 바꾸지 않음). ${armErrorText(e)}`);
+  }
+  let out: ITaskOut | undefined;
+  try {
+    out = await waitTaskJob(d, c, job, { waitMs: 15 * 60 * 1000 });
+  } catch (e) {
+    throw new Error(`실행기 결과를 읽지 못했습니다(바뀌었는지 모름). ${armErrorText(e)}`);
+  }
+  return centerResults(out, ops.length);
+}
+
+
+/** 실행기로 대신 바꿀 때 내 로그인으로 읽기만 하는 권한(쓰기 권한 동의를 받지 않게) */
+export const CENTER_READ_SCOPES = [S('User.Read.All'), S('GroupMember.Read.All'), S('Directory.Read.All'), S('RoleManagement.Read.Directory')];

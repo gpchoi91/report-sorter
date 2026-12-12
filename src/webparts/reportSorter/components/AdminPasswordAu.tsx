@@ -8,6 +8,7 @@ import { isTestEnv } from '../services/env';
 import { useConfirm } from './Confirm';
 import { Segment } from './LookupView';
 import { exportClasses } from '../services/studentExport';
+import { readAuWant } from '../services/auWant';
 import { IAuApplyResult, IAuPlan, IClassWant, ROLES, RoleKey, applyAu, loadAus, planAu, planIsEmpty, resolveIds, roleOf } from '../services/classPassword';
 
 /** 지금 명단(학생 계정·담임 메일)으로 반별 할 일 목록 */
@@ -35,6 +36,24 @@ export function wantFromData(data: Pick<IAppData, 'students' | 'homerooms'>): { 
 export function AdminPasswordAu(props: { data: IAppData; graph: Graph }): React.ReactElement {
   const { data, graph } = props;
   const [role, setRole] = React.useState<RoleKey>('password');
+  // 실행기 자동 맞추기에서 고른 역할과 같게 시작(다르면 밤마다 서로 되돌림). 그사이 직접 고르면 덮지 않음
+  const touched = React.useRef(false);
+  const [fromRunner, setFromRunner] = React.useState(false);
+  React.useEffect(() => {
+    let live = true;
+    readAuWant(graph, data.settingsLoc)
+      .then((w) => {
+        const r = w && ROLES.find((x) => x.id === w.roleId);
+        if (live && r && !touched.current) {
+          setRole(r.key);
+          setFromRunner(true);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [graph, data.settingsLoc]);
   const [plan, setPlan] = React.useState<IAuPlan | undefined>();
   const [busy, setBusy] = React.useState<string | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
@@ -130,6 +149,7 @@ export function AdminPasswordAu(props: { data: IAppData; graph: Graph }): React.
           items={ROLES.map((r) => ({ key: r.key, text: r.name }))}
           value={role}
           onChange={(k) => {
+            touched.current = true;
             setRole(k as RoleKey);
             setPlan(undefined);
             setRes(undefined);
@@ -137,6 +157,11 @@ export function AdminPasswordAu(props: { data: IAppData; graph: Graph }): React.
         />
       </div>
       <p className={styles.muted}>{roleOf(role).note}. 비밀번호 관리자로 바꾸기가 막히면(권한 없음) 기술 지원 관리자로 다시 맞춰 보세요.</p>
+      {fromRunner && (
+        <p className={styles.muted} style={{ wordBreak: 'keep-all' }}>
+          관리 › 실행기 자동 작업에서 고른 역할로 시작했습니다. 여기서 다른 역할로 맞추면 밤마다 실행기가 그 역할로 되돌리니, 바꾸려면 실행기 쪽 역할도 함께 바꿔 주세요.
+        </p>
+      )}
       {noTeacherMail.length > 0 && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
           담임 명단에 이메일이 없어 권한을 줄 수 없는 반: {noTeacherMail.join(', ')}. 담임 명단에 이메일을 넣어 주세요.
