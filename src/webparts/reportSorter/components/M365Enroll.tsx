@@ -298,7 +298,8 @@ export function EnrollTab(p: IProps): React.ReactElement {
     if (sel && list.some((x) => x.key === sel)) return;
     // 실행 중에는 고른 줄을 바꾸지 않는다(끝난 뒤 다시 정함)
     if (anyBusyRef.current) return;
-    const first = list.find((x) => x.item && x.item.action !== 'wait');
+    // 이미 처리함·처리 끝난 줄은 고르지 않는다(고른 줄은 '처리한 것도 보기'를 꺼도 보이므로, 1.90.3)
+    const first = list.find((x) => x.latest && !x.mark && x.item && x.item.action !== 'wait');
     setSel(first ? first.key : undefined);
   }, [list, anyBusyNow]);
   // 엑셀을 다시 읽으면 줄 번호가 밀릴 수 있어 고른 것을 비운다
