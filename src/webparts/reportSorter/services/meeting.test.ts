@@ -128,7 +128,7 @@ describe('모임 예약', () => {
     };
     const r = await loadAvailability(graph as never, ['a@x', 'b@x', 'c@x'], '2026-12-08');
     expect(r.why['a@x']).toBe('일정을 가져오지 못했습니다');
-    expect(r.why['b@x']).toMatch(/공유 권한/);
+    expect(r.why['b@x']).toMatch(/공유하지 않은/);
     expect(r.why['c@x']).toBe('일정을 가져오지 못했습니다');
     expect(r.noMailbox).toEqual([]);
   });
@@ -145,6 +145,8 @@ describe('모임 예약', () => {
     expect(calendarErr(new GraphError(403, 'Access is denied'))).toMatch(/Calendars\.ReadWrite/);
     expect(calendarErr(new Error('AADSTS65001: consent'))).toMatch(/관리자 동의/);
     expect(calendarErr(new Error('그냥'))).toBe('그냥');
+    expect(calendarErr(new GraphError(401, 'MailboxNotEnabledForRESTAPI'))).toMatch(/메일함이 없어/);
+    expect(calendarErr(new GraphError(404, 'REST API is not yet supported for this mailbox.', 'MailboxNotEnabledForRESTAPI'))).toMatch(/메일함이 없어/);
   });
 
   it('교시 칸이 Outlook 30분 칸과 빈틈없이 맞는다', () => {

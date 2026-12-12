@@ -199,6 +199,9 @@ export function firstFree(avail: { [email: string]: Avail[] }, minutes: number, 
 /** 권한 문제면 관리자가 할 일을 알려 준다 */
 export function calendarErr(e: unknown): string {
   const m = (e as Error).message || String(e);
+  const code = (e as { code?: string }).code || '';
+  if (/MailboxNotEnabled|ErrorNonExistentMailbox|mailbox is either inactive/i.test(`${code} ${m}`))
+    return `지금 로그인한 계정에 Outlook 메일함이 없어 일정을 쓸 수 없습니다. 평소 쓰는 계정(메일함이 있는 계정)으로 로그인해 주세요. (${m})`;
   if (isStatus(e, 403) || isStatus(e, 401) || /consent|AADSTS65001|AADSTS90094|interaction_required|Forbidden|InsufficientPrivileges|ErrorAccessDenied/i.test(m))
     return `일정을 다룰 권한이 없습니다. 관리자가 Entra 관리 센터 › 앱 등록 › '대진고 편의 기능' › API 권한에 Microsoft Graph 위임 권한 Calendars.ReadWrite를 추가하고 '관리자 동의'를 눌러 주세요. 그 뒤 앱을 완전히 닫았다 다시 열어 주세요. (${m})`;
   if (/user_cancelled|popup_window_error|BrowserAuthError/i.test(m)) return `권한 확인 창이 닫혀 진행하지 못했습니다. 다시 눌러 주세요. (${m})`;
@@ -236,9 +239,9 @@ function isNoMailbox(err: ScheduleErr): boolean {
 export function scheduleWhy(err: ScheduleErr): string {
   if (isNoMailbox(err)) return WHY_NO_MAILBOX;
   const c = (err && err.responseCode) || '';
-  if (/^Error(NoFreeBusyAccess|AccessDenied)$/.test(c)) return '일정 공유 권한이 없어 읽지 못했습니다(본인 또는 관리자 설정)';
+  if (/^Error(NoFreeBusyAccess|AccessDenied)$/.test(c)) return '일정을 공유하지 않은 분입니다';
   if (/^Error(ServerBusy|TimeoutExpired|MailboxLogonFailed|MailboxMoveInProgress|ServiceDiscoveryFailed|ProxyRequestProcessingFailed)$/.test(c))
-    return '잠시 응답이 없어 읽지 못했습니다. 잠시 뒤 다시 열어 주세요';
+    return '응답이 늦어 읽지 못했습니다(잠시 뒤 다시 열면 됩니다)';
   return '일정을 가져오지 못했습니다';
 }
 

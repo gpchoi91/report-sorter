@@ -147,13 +147,13 @@ export function MeetingSheet(props: IProps): React.ReactElement {
   const [result, setResult] = React.useState<{ joinUrl?: string; webLink?: string; sent?: INotifyResult; notifyErr?: string }>();
 
   // 부모가 다시 그려질 때마다 새 배열이 와도 같은 사람이면 다시 읽지 않는다
-  const who = attendees.map((t) => `${t.name}|${t.email.toLowerCase()}`).join(',');
+  const who = attendees.map((t) => `${t.name}|${t.email.toLowerCase()}|${(t.upn || '').toLowerCase()}`).join(',');
   const people = React.useMemo(
     () =>
       [{ name: myName, email: myEmail, upn: (me.userPrincipalName || '').toLowerCase(), me: true }].concat(
         attendees.map((t) => ({ name: t.name, email: t.email.toLowerCase(), upn: (t.upn || '').toLowerCase(), me: false }))
       ),
-    [who, myName, myEmail]
+    [who, myName, myEmail, me.userPrincipalName]
   );
   const set = (patch: Partial<IMeetingDraft>): void => setD((x) => ({ ...x, ...patch }));
 
@@ -169,7 +169,6 @@ export function MeetingSheet(props: IProps): React.ReactElement {
     if (!availOn || !/^\d{4}-\d{2}-\d{2}$/.test(d.date)) return;
     let live = true;
     setAvailBusy(true);
-    setWhy({ why: {}, code: {}, noMailbox: [] });
     setAvailErr(undefined);
     loadAvailability(
       graph,
@@ -325,7 +324,8 @@ export function MeetingSheet(props: IProps): React.ReactElement {
       {phase === 'done' && result ? (
         <div>
           <MessageBar messageBarType={(result.sent && result.sent.fail.length) || result.notifyErr ? MessageBarType.warning : MessageBarType.success} isMultiline>
-            <b>{d.title}</b> 모임을 만들었습니다 ({meetingWhen(d)}). {attendees.length}명께 Outlook 초대가 갔습니다.
+            <b>{d.title}</b> 모임을 만들었습니다 ({meetingWhen(d)}). {attendees.length - invitesMissed.length}명께 Outlook 초대가 갔습니다.
+            {invitesMissed.length > 0 && ` ${invitesMissed.map((p) => p.name).join(', ')} 선생님은 Outlook 메일함이 없어 초대가 가지 않았을 수 있습니다.`}
             {result.sent && ` 채팅 알림${hasMessage && withMessage ? '(입력 칸 메시지와 함께)' : ''} ${result.sent.ok}명.`}
             {result.sent && result.sent.fail.length > 0 && ` 채팅을 못 보낸 분: ${result.sent.fail.join(', ')}`}
             {result.notifyErr && ` 다만 채팅 알림은 보내지 못했습니다: ${result.notifyErr} 모임을 다시 만들지 말고, 필요하면 채팅으로 따로 알려 주세요.`}
@@ -481,10 +481,10 @@ export function MeetingSheet(props: IProps): React.ReactElement {
                           <tr key={p.email}>
                             <td
                               className={styles.mtWho}
-                              title={why.why[p.email] ? `${p.email}\n${why.why[p.email]}${why.code[p.email] ? ` (${why.code[p.email]})` : ''}` : p.email}
+                              title={why.why[p.email] ? `${p.email}\n${why.why[p.email]}${why.code[p.email] && why.code[p.email] !== 'empty' ? ` (${why.code[p.email]})` : ''}` : p.email}
                             >
                               {p.me ? '나' : p.name}
-                              {why.why[p.email] && <span className={styles.muted}> ⚠</span>}
+                              {why.why[p.email] && <span aria-label="일정을 읽지 못함"> ⚠</span>}
                             </td>
                             {cols.map((i) => cell(avail[p.email] ? avail[p.email][i] : '?', i, `${p.email}${i}`))}
                           </tr>
@@ -495,7 +495,7 @@ export function MeetingSheet(props: IProps): React.ReactElement {
                 </div>
                 <div className={styles.mtLegend}>
                   <span className={`${styles.mtKey} ${styles.mtA2}`} /> 바쁨 <span className={`${styles.mtKey} ${styles.mtA1}`} /> 미정 <span className={`${styles.mtKey} ${styles.mtA3}`} /> 부재중{' '}
-                  <span className={`${styles.mtKey} ${styles.mtAx}`} /> 알 수 없음{unknownPeople.length > 0 && '(⚠ 일정을 읽지 못한 분)'} <span className={`${styles.mtKey} ${styles.mtSel}`} /> 고른 시간 · 칸을 누르면 그 시각으로 바뀝니다.
+                  <span className={`${styles.mtKey} ${styles.mtAx}`} /> 알 수 없음{unknownPeople.length > 0 && !many && ' (이름 옆 ⚠ = 일정을 읽지 못한 분)'} <span className={`${styles.mtKey} ${styles.mtSel}`} /> 고른 시간 · 칸을 누르면 그 시각으로 바뀝니다.
                 </div>
                 {!problem &&
                   (busyNow.length ? (
@@ -504,7 +504,7 @@ export function MeetingSheet(props: IProps): React.ReactElement {
                       {suggest && (
                         <>
                           {' '}
-                          · {unknownPeople.length ? '읽은 분이 모두 비는 시간' : '모두 비는 시간'} <b>{suggest}</b> <Link onClick={() => set({ start: suggest })}>이 시간으로</Link>
+                          · {unknownPeople.length ? '일정을 읽은 분 기준, 모두 비는 시간' : '모두 비는 시간'} <b>{suggest}</b> <Link onClick={() => set({ start: suggest })}>이 시간으로</Link>
                         </>
                       )}
                     </MessageBar>
@@ -515,7 +515,9 @@ export function MeetingSheet(props: IProps): React.ReactElement {
                   ))}
                 {unknownPeople.length > 0 && (
                   <MessageBar messageBarType={allUnknown ? MessageBarType.warning : MessageBarType.info} isMultiline>
-                    {allUnknown ? 'Outlook 일정을 하나도 읽지 못했습니다.' : `Outlook 일정을 확인하지 못한 분이 있습니다(${unknownPeople.length}명). 이 분들은 직접 확인해 주세요.`}
+                    <div>
+                      <b>{allUnknown ? 'Outlook 일정을 하나도 읽지 못했습니다. 모두 직접 확인해 주세요.' : 'Outlook 일정을 확인하지 못한 분이 있습니다. 이 분들은 직접 확인해 주세요.'}</b>
+                    </div>
                     {byWhy.map((g) => (
                       <div key={g.why}>
                         · {g.why}: <b>{g.names.slice(0, 8).join(', ')}</b>
@@ -524,7 +526,7 @@ export function MeetingSheet(props: IProps): React.ReactElement {
                     ))}
                     {invitesMissed.length > 0 && (
                       <div>
-                        메일함이 없는 계정에는 Outlook 초대가 가지 않습니다. 같은 이름의 다른 계정(평소 쓰는 계정)이 있으면 그 계정을 골라 주세요.
+                        메일함이 없는 계정에는 Outlook 초대가 가지 않습니다. 받는 분을 다시 고를 때 같은 이름의 다른 계정(평소 쓰는 계정)이 있으면 그 계정을 골라 주세요.
                       </div>
                     )}
                   </MessageBar>
