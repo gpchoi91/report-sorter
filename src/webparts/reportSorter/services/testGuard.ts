@@ -375,6 +375,11 @@ export class TestGuard {
       return this.block('다른 선생님 계정 정보');
     }
     if (seg[0] === 'me' && seg.length === 1 && m === 'PATCH') return pass;
+    // 관리자(매니저) 연결(1.96.0): 테스트 주소에서는 누구 계정이든 바꾸지 않고 된 것처럼
+    if ((seg[0] === 'users' || seg[0] === 'me') && path.indexOf('/manager/') >= 0 && (m === 'PUT' || m === 'DELETE' || m === 'POST')) {
+      addLog('skipped', `관리자(매니저) ${m === 'DELETE' ? '지우기' : '바꾸기'}(${decode(seg[1] || 'me')})는 하지 않음`);
+      return { kind: 'fake', value: undefined };
+    }
 
     // ---- 파일 공유 초대: 실제 선생님께 초대(메일)가 가므로 하지 않는다 ----
     if (m === 'POST' && /\/invite$/.test(path)) {

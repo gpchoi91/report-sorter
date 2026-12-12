@@ -29,8 +29,8 @@ import {
   MailOk
 } from './m365Ops';
 
-export type AcctField = 'department' | 'jobTitle' | 'businessPhones' | 'officeLocation' | 'surname' | 'givenName' | 'displayName';
-export const ACCT_FIELDS: AcctField[] = ['department', 'jobTitle', 'businessPhones', 'officeLocation', 'surname', 'givenName', 'displayName'];
+export type AcctField = 'department' | 'jobTitle' | 'businessPhones' | 'officeLocation' | 'surname' | 'givenName' | 'displayName' | 'manager';
+export const ACCT_FIELDS: AcctField[] = ['department', 'jobTitle', 'businessPhones', 'officeLocation', 'surname', 'givenName', 'displayName', 'manager'];
 export const FIELD_LABEL: Record<AcctField, string> = {
   department: '부서',
   jobTitle: '직함',
@@ -38,10 +38,11 @@ export const FIELD_LABEL: Record<AcctField, string> = {
   officeLocation: '사무실',
   surname: '성',
   givenName: '이름(성 빼고)',
-  displayName: '표시 이름'
+  displayName: '표시 이름',
+  manager: '관리자(매니저)'
 };
 /** Microsoft 365가 받는 최대 글자 수 */
-export const FIELD_MAX: Record<AcctField, number> = { department: 64, jobTitle: 128, businessPhones: 64, officeLocation: 128, surname: 64, givenName: 64, displayName: 256 };
+export const FIELD_MAX: Record<AcctField, number> = { department: 64, jobTitle: 128, businessPhones: 64, officeLocation: 128, surname: 64, givenName: 64, displayName: 256, manager: 256 };
 /** 지울 수 없는 칸(Microsoft 365가 꼭 있어야 하는 값) */
 const NO_CLEAR: AcctField[] = ['displayName'];
 
@@ -49,7 +50,8 @@ export const USER_WRITE_SCOPE = 'https://graph.microsoft.com/User.ReadWrite.All'
 export const ACCT_HISTORY_FILE = '계정 정보 바꾸기 기록.json';
 export const ACCT_SHEET = '선생님 계정 정보';
 /** 1.94: '이름' 칸은 표시 이름과 겹쳐 뺌(예전 양식의 '이름'·'이름(확인용)' 칸은 확인용으로만 읽음) */
-export const ACCT_HEADERS = ['메일', '성', '이름(성 빼고)', '표시 이름', '부서', '직함', '사무실 전화', '사무실'];
+/** 1.96: '관리자(매니저)' 칸 = 그 분의 관리자(상사) 메일. 일반 PATCH가 아니라 manager 연결로 바꾼다 */
+export const ACCT_HEADERS = ['메일', '성', '이름(성 빼고)', '표시 이름', '부서', '직함', '사무실 전화', '사무실', '관리자(매니저)'];
 /** 그룹·라이선스 칸(1.86.0)과 앱이 읽지 않는 참고 칸 */
 export const ACCT_ACCESS_HEADERS = ['그룹', '라이선스'];
 export const ACCT_NOTE_HEADER = '참고(앱이 바꾸지 않는 그룹·라이선스)';
@@ -85,7 +87,21 @@ export interface IAcctUser {
   usageLocation?: string | null;
   assignedLicenses?: { skuId: string; disabledPlans?: string[] }[] | null;
   licenseAssignmentStates?: ILicState[] | null;
+  /** 관리자(매니저). undefined = 읽지 못함(모름), null = 없음 */
+  manager?: IAcctManager | null;
 }
+
+export interface IAcctManager {
+  id: string;
+  mail?: string | null;
+  userPrincipalName?: string | null;
+  displayName?: string | null;
+}
+
+/** 관리자(매니저) 메일(소문자). 모르면·없으면 '' */
+export const managerMail = (m: IAcctManager | null | undefined): string => (m ? String(m.mail || m.userPrincipalName || '').trim().toLowerCase() : '');
+/** 한 사람을 다시 읽을 때 관리자도 함께 */
+export const MANAGER_EXPAND = '$expand=manager($select=id,mail,userPrincipalName,displayName)';
 
 export const USER_SELECT =
   'id,displayName,givenName,surname,mail,userPrincipalName,department,jobTitle,businessPhones,officeLocation,accountEnabled,onPremisesSyncEnabled,usageLocation,assignedLicenses,licenseAssignmentStates';
@@ -143,6 +159,8 @@ export interface IAcctChange {
   beforePhones?: string[];
   /** 그룹·라이선스 넣기·빼기 */
   access?: IAccessChange;
+  /** 관리자 메일 → 계정 id(바꿀 관리자·바꾸기 전 관리자, 되돌릴 때도 씀) */
+  managerIds?: { [mail: string]: string };
   warnings: string[];
 }
 
@@ -169,6 +187,8 @@ export interface IAcctItem {
   before: AcctValues;
   after: Partial<AcctValues>;
   beforePhones?: string[];
+  /** 관리자 메일 → 계정 id */
+  managerIds?: { [mail: string]: string };
   /** 그룹·라이선스(각 항목에 결과·되돌리기 결과가 붙는다) */
   access?: IAccessChange;
   result?: AcctResult;
@@ -216,6 +236,7 @@ export function headerField(h: string): AcctField | AccessKind | 'groupsBase' | 
   if (/^(학교)?(이메일|메일|e-?mail|계정|아이디|upn|메일주소|이메일주소|학교메일|계정메일)$/.test(t)) return 'mail';
   if (/^(이름|이름확인용|성명|교사|교사명|선생님|성함)$/.test(t)) return 'name';
   if (/^(표시이름|표시명|displayname)$/.test(t)) return 'displayName';
+  if (/^(관리자|관리자매니저|매니저|매니저관리자|상사|관리자메일|매니저메일|상사메일|관리자매니저메일|manager|managermail)$/.test(t)) return 'manager';
   if (/^(성|성씨|surname|lastname)$/.test(t)) return 'surname';
   if (/^(이름성빼고|이름성제외|성뺀이름|이름만|givenname|firstname)$/.test(t)) return 'givenName';
   // '사무실 전화'처럼 전화가 들어가면 사무실보다 내선이 먼저
@@ -295,7 +316,7 @@ export function parseAcctSheets(sheets: IAcctSheet[]): IAcctParsed {
       issues: [
         {
           level: 'error',
-          text: "메일 칸과 바꿀 칸(부서·직함·사무실 전화·사무실·성·이름(성 빼고)·표시 이름·그룹·라이선스 중 하나 이상)이 있는 머리글 줄을 찾지 못했습니다. '빈 양식'으로 받은 양식에 적어 올려 주세요."
+          text: "메일 칸과 바꿀 칸(부서·직함·사무실 전화·사무실·성·이름(성 빼고)·표시 이름·관리자(매니저)·그룹·라이선스 중 하나 이상)이 있는 머리글 줄을 찾지 못했습니다. '빈 양식'으로 받은 양식에 적어 올려 주세요."
         }
       ]
     };
@@ -348,7 +369,7 @@ export function parseAcctSheets(sheets: IAcctSheet[]): IAcctParsed {
         return;
       }
       if (/\[object Object\]|^#(N\/A|REF!|VALUE!|DIV\/0!|NAME\?|NULL!|NUM!)$/.test(v)) broken = FIELD_LABEL[f];
-      set[f] = isClearMark(v) ? '' : v;
+      set[f] = isClearMark(v) ? '' : f === 'manager' ? cleanMail(v) : v;
       if (set[f] === '' && NO_CLEAR.indexOf(f) >= 0) delete set[f];
     });
     // 그룹·라이선스: 줄바꿈도 나누는 표시라 원래 글자로 나눈다
@@ -390,6 +411,10 @@ export function parseAcctSheets(sheets: IAcctSheet[]): IAcctParsed {
       issues.push({ level: 'error', row: rowNo, mail, text: `엑셀 ${rowNo}줄(${name || mail}): ${broken} 칸이 수식 오류입니다. 값으로 붙여넣기 해 주세요.` });
       return;
     }
+    if (set.manager && !MAIL_RE.test(set.manager)) {
+      issues.push({ level: 'error', row: rowNo, mail, text: `엑셀 ${rowNo}줄(${name || mail}): 관리자(매니저) 칸 '${set.manager}'은(는) 메일 주소 모양이 아닙니다. 관리자의 학교 메일을 적어 주세요.` });
+      return;
+    }
     fields.forEach((f) => {
       const v = set[f];
       if (v && v.length > FIELD_MAX[f]) {
@@ -403,7 +428,7 @@ export function parseAcctSheets(sheets: IAcctSheet[]): IAcctParsed {
   issues.forEach((x) => {
     if (x.level === 'error' && x.mail) bad[x.mail] = true;
   });
-  if (!fields.length && !access.length) issues.push({ level: 'error', text: '바꿀 칸(부서·직함·사무실 전화·사무실·성·이름(성 빼고)·표시 이름·그룹·라이선스)이 없습니다.' });
+  if (!fields.length && !access.length) issues.push({ level: 'error', text: '바꿀 칸(부서·직함·사무실 전화·사무실·성·이름(성 빼고)·표시 이름·관리자(매니저)·그룹·라이선스)이 없습니다.' });
   if (hiddenSkipped) issues.push({ level: 'warn', text: `숨긴 줄 ${hiddenSkipped}개는 건너뛰었습니다. 바꾸려면 엑셀에서 숨기기·필터를 풀고 다시 올려 주세요.` });
   return {
     sheet: pick.name,
@@ -428,7 +453,8 @@ export function valuesOf(u: IAcctUser): AcctValues {
     officeLocation: String(u.officeLocation || '').trim(),
     surname: String(u.surname || '').trim(),
     givenName: String(u.givenName || '').trim(),
-    displayName: String(u.displayName || '').trim()
+    displayName: String(u.displayName || '').trim(),
+    manager: managerMail(u.manager)
   };
 }
 
@@ -547,6 +573,33 @@ export function buildAcctPlan(parsed: IAcctParsed, users: IAcctUser[], opts: IAc
       if (opts.blankClears) after[f] = '';
       else keptBlank++;
     });
+    // 관리자(매니저): 메일로 계정을 찾아 id를 남긴다(바꾸기·되돌리기에 씀)
+    let managerIds: { [mail: string]: string } | undefined;
+    if ('manager' in r.set && u.manager === undefined) {
+      delete after.manager;
+      issues.push({ level: 'warn', row: r.row, mail: r.mail, text: `${label}: 지금 관리자(매니저)를 읽지 못해 관리자 칸은 바꾸지 않습니다(다른 칸은 바꿈).` });
+    }
+    if ('manager' in after) {
+      const mm = after.manager as string;
+      if (mm) {
+        const cand = (by[mm] || []).filter((x, i, a) => a.indexOf(x) === i);
+        const problem = !cand.length
+          ? `관리자(매니저) ${mm} 계정을 Microsoft 365에서 찾지 못했습니다.`
+          : cand.length > 1
+            ? `관리자(매니저) ${mm}을(를) 쓰는 계정이 ${cand.length}개라 정할 수 없습니다.`
+            : cand[0].id === u.id
+              ? '자기 자신을 관리자(매니저)로 정할 수 없습니다.'
+              : /#EXT#/i.test(cand[0].userPrincipalName)
+                ? `관리자(매니저) ${mm}은(는) 학교 밖 손님(게스트) 계정입니다.`
+                : '';
+        if (problem) {
+          issues.push({ level: 'error', row: r.row, mail: r.mail, text: `${label}: ${problem}` });
+          return;
+        }
+        managerIds = { [mm]: cand[0].id };
+      }
+      if (u.manager) managerIds = { ...(managerIds || {}), [before.manager]: u.manager.id };
+    }
     let access: IAccessChange | undefined;
     const accWarn: string[] = [];
     if (r.groups || r.licenses) {
@@ -586,7 +639,7 @@ export function buildAcctPlan(parsed: IAcctParsed, users: IAcctUser[], opts: IAc
     if (opts.blankClears && !Object.keys(r.set).length && r.blank.length && !r.groups && !r.licenses) warnings.push('엑셀의 칸이 모두 비어 있어 이 분의 값이 모두 지워집니다.');
     warnings.push(...accWarn);
     warnings.forEach((w) => issues.push({ level: 'warn', row: r.row, mail: r.mail, text: `${label}: ${w}` }));
-    changes.push({ row: r.row, name: r.name, mail: r.mail, userId: u.id, displayName: u.displayName, before, after, beforePhones: phones.length > 1 ? phones : undefined, access, warnings });
+    changes.push({ row: r.row, name: r.name, mail: r.mail, userId: u.id, displayName: u.displayName, before, after, beforePhones: phones.length > 1 ? phones : undefined, access, managerIds, warnings });
   });
   // 엑셀에 없는 교직원(오류로 빠진 줄의 메일도 '있음'으로 본다)
   const listed: { [mail: string]: boolean } = {};
@@ -620,6 +673,7 @@ export function patchBody(after: Partial<AcctValues>, usageLocation?: string): R
   if (usageLocation) b.usageLocation = usageLocation;
   (Object.keys(after) as AcctField[]).forEach((f) => {
     const v = after[f] as string;
+    if (f === 'manager') return; // 관리자는 PATCH가 아니라 manager 연결(setManager)
     if (f === 'businessPhones') b.businessPhones = v ? [v] : [];
     else b[f] = v || null;
   });
@@ -723,8 +777,8 @@ export function consentError(e: unknown): string {
   return `권한을 받지 못했습니다. ${friendlyError(e)}`;
 }
 
-/** 모든 학교 계정의 지금 값 */
-export async function loadAcctUsers(call: IAcctDeps['call']): Promise<IAcctUser[]> {
+/** 모든 학교 계정의 지금 값(관리자(매니저)까지. 관리자를 못 읽으면 manager는 undefined로 둔다) */
+export async function loadAcctUsers(call: IAcctDeps['call'], withManager: boolean = true): Promise<IAcctUser[]> {
   const out: IAcctUser[] = [];
   let next: string | undefined = `/users?$select=${USER_SELECT}&$top=999`;
   for (let i = 0; next && i < 50; i++) {
@@ -732,8 +786,55 @@ export async function loadAcctUsers(call: IAcctDeps['call']): Promise<IAcctUser[
     out.push(...(page.value || []));
     next = page['@odata.nextLink'];
   }
+  if (withManager) await loadManagers(call, out);
   return out;
 }
+
+/**
+ * 관리자(매니저)를 한꺼번에 읽어 users에 붙인다(없으면 null). 실패하면 그대로(undefined = 모름) 두고 false.
+ * $expand와 함께면 한 쪽이 100명까지라 쪽을 넘긴다.
+ */
+export async function loadManagers<U extends { id: string; manager?: IAcctManager | null }>(call: IAcctDeps['call'], users: U[]): Promise<boolean> {
+  const got: { [id: string]: IAcctManager | null } = {};
+  try {
+    let next: string | undefined = `/users?$select=id&${MANAGER_EXPAND}&$top=100`;
+    for (let i = 0; next && i < 300; i++) {
+      const page: { value: { id: string; manager?: IAcctManager | null }[]; '@odata.nextLink'?: string } = await call('GET', next);
+      (page.value || []).forEach((v) => (got[v.id] = v.manager && v.manager.id ? v.manager : null));
+      next = page['@odata.nextLink'];
+    }
+    if (next) return false;
+  } catch {
+    return false;
+  }
+  users.forEach((u) => {
+    if (u.id in got) u.manager = got[u.id];
+  });
+  return true;
+}
+
+/** 관리자(매니저) 바꾸기: 메일이 있으면 그 계정으로 정하고, ''이면 지운다(이미 없으면 그대로) */
+export async function setManager(call: IAcctDeps['call'], userId: string, mail: string, ids: { [mail: string]: string } | undefined, scopes?: string[]): Promise<void> {
+  const path = `/users/${encodeURIComponent(userId)}/manager/$ref`;
+  if (mail) {
+    const id = ids && ids[mail];
+    if (!id) throw new Error(`관리자(매니저) ${mail} 계정을 찾지 못했습니다.`);
+    await call('PUT', path, { '@odata.id': `https://graph.microsoft.com/v1.0/users/${encodeURIComponent(id)}` }, undefined, scopes);
+    return;
+  }
+  try {
+    await call('DELETE', path, undefined, undefined, scopes);
+  } catch (e) {
+    if ((e as { status?: number }).status !== 404) throw e;
+  }
+}
+
+/** 관리자 칸을 뺀 값(PATCH로 바꾸는 칸만) */
+const withoutManager = (a: Partial<AcctValues>): Partial<AcctValues> => {
+  const o = { ...a };
+  delete o.manager;
+  return o;
+};
 
 /** 쓰기 권한 토큰은 조용히만 받는다(바꾸는 도중 동의·로그인 창이 여러 개 뜨지 않게). 동의는 ensureWriteScope에서 */
 const WRITE = silentScopes([USER_WRITE_SCOPE]);
@@ -767,7 +868,9 @@ export async function ensureWriteScope(call: IAcctDeps['call'], withAccess?: boo
 
 async function readUser(deps: IAcctDeps, id: string): Promise<IAcctUser | undefined> {
   try {
-    return await deps.call<IAcctUser>('GET', `/users/${encodeURIComponent(id)}?$select=${USER_SELECT}`);
+    const u = await deps.call<IAcctUser>('GET', `/users/${encodeURIComponent(id)}?$select=${USER_SELECT}&${MANAGER_EXPAND}`);
+    if (u && u.manager === undefined) u.manager = null;
+    return u;
   } catch {
     return undefined;
   }
@@ -839,6 +942,7 @@ export async function applyAcctPlan(deps: IAcctDeps, changes: IAcctChange[]): Pr
       before: c.before,
       after: c.after,
       beforePhones: c.beforePhones,
+      managerIds: c.managerIds,
       access: accessEmpty(c.access) ? undefined : cloneAccess(c.access)
     }))
   };
@@ -871,11 +975,15 @@ export async function applyAcctPlan(deps: IAcctDeps, changes: IAcctChange[]): Pr
     const anyOk = (): boolean => run.items.some((x) => x !== it && (x.result === 'ok' || x.result === 'partial' || x.result === 'unverified'));
     // 1) 부서·직책·내선·사무실(+ 라이선스를 주려고 정하는 사용 위치)
     const loc = it.access && it.access.usageLocation && !deps.test ? it.access.usageLocation : undefined;
+    const plain = withoutManager(it.after);
+    const mgr = 'manager' in it.after;
     if (Object.keys(it.after).length || loc) {
-      if (deps.test && !isMe(deps, it.userId)) it.fieldsResult = 'simulated';
+      if (deps.test && (!isMe(deps, it.userId) || !Object.keys(plain).length)) it.fieldsResult = 'simulated';
       else {
         try {
-          await deps.call('PATCH', `/users/${encodeURIComponent(it.userId)}`, patchBody(it.after, loc), undefined, WRITE);
+          if (Object.keys(plain).length || loc) await deps.call('PATCH', `/users/${encodeURIComponent(it.userId)}`, patchBody(plain, loc), undefined, WRITE);
+          // 관리자(매니저): 테스트 주소에서는 내 계정도 바꾸지 않는다
+          if (mgr && !deps.test) await setManager(deps.call, it.userId, it.after.manager as string, it.managerIds, WRITE);
           it.fieldsResult = 'ok';
         } catch (e) {
           it.fieldsResult = 'fail';
@@ -927,7 +1035,7 @@ export async function applyAcctPlan(deps: IAcctDeps, changes: IAcctChange[]): Pr
   await pool(run.items.filter((it) => !frees(it)), 3, one);
   await saving;
   const patched = run.items.filter((i) => i.fieldsResult === 'ok' && Object.keys(i.after).length > 0);
-  const bad = await verify(deps, patched, (i) => i.after);
+  const bad = await verify(deps, patched, (i) => (deps.test ? withoutManager(i.after) : i.after));
   bad.forEach((i) => {
     i.fieldsResult = 'unverified';
     if (i.result === 'ok') i.result = 'unverified';
@@ -1026,7 +1134,8 @@ export async function rollbackAcctRun(deps: IAcctDeps, at: string): Promise<IAcc
             const body = patchBody(back);
             if ('businessPhones' in back && it.beforePhones && it.beforePhones.length > 1 && back.businessPhones === it.before.businessPhones) body.businessPhones = it.beforePhones;
             try {
-              await deps.call('PATCH', `/users/${encodeURIComponent(it.userId)}`, body, undefined, WRITE);
+              if (Object.keys(body).length) await deps.call('PATCH', `/users/${encodeURIComponent(it.userId)}`, body, undefined, WRITE);
+              if ('manager' in back) await setManager(deps.call, it.userId, back.manager as string, it.managerIds, WRITE);
               fieldUndo = 'ok';
               if (changedSince.length) notes.push(`${changedSince.join('·')}은(는) 그사이 누가 다시 바꿔 두어 그대로 두었습니다.`);
             } catch (e) {
@@ -1099,11 +1208,12 @@ export async function rollbackAcctRun(deps: IAcctDeps, at: string): Promise<IAcc
 
 export const ACCT_HELP = [
   "한 줄에 선생님 한 분씩 적습니다. '메일'은 꼭 적어야 합니다(학교 Microsoft 365 계정 메일). 앱은 메일로 계정을 찾습니다.",
-  '부서·직함·사무실 전화(내선)·사무실·성·이름(성 빼고)·표시 이름 중 바꿀 칸만 적습니다. 빈 칸은 지금 값을 그대로 둡니다. 이름은 표시 이름 칸에서 바꿉니다(따로 이름 칸은 없음). 예전 양식의 이름·직책·내선 칸도 그대로 읽습니다.',
+  '부서·직함·사무실 전화(내선)·사무실·성·이름(성 빼고)·표시 이름·관리자(매니저) 중 바꿀 칸만 적습니다. 빈 칸은 지금 값을 그대로 둡니다. 이름은 표시 이름 칸에서 바꿉니다(따로 이름 칸은 없음). 예전 양식의 이름·직책·내선 칸도 그대로 읽습니다.',
   "'표시 이름'은 Teams·Outlook과 이 앱의 선생님 목록에 보이는 이름입니다. 바꾸면 앱 곳곳의 선생님 이름도 바뀌니(시간표·명단의 이름과 같아야 함) 꼭 필요할 때만 바꿉니다. 표시 이름은 지울 수 없습니다.",
   "값을 지우려면 그 칸에 - (빼기 표시) 하나만 적습니다.",
   "바꾸지 않을 항목은 칸(열)을 통째로 지워도 됩니다. 메일 칸과 '처음' 칸은 지우지 않습니다.",
   '사무실 전화는 전화번호 하나만 적습니다(예: 032-000-0000 또는 123).',
+  "'관리자(매니저)' 칸에는 그 선생님의 관리자(상사, Teams·Outlook 조직도에 보임)의 학교 메일을 적습니다. 관리자를 없애려면 - 하나만 적습니다.",
   "그룹·라이선스 칸에는 그 선생님이 가질 '전체 목록'을 쉼표(,)로 나눠 적습니다. 목록에 새로 적은 것은 넣고, 지금 있는데 목록에서 지운 것은 뺍니다.",
   "그룹·라이선스 칸이 비어 있으면 그대로 둡니다('빈 칸은 지우기'를 골라도 그대로). 모두 빼려면 - 하나만 적습니다.",
   "그룹·라이선스 이름은 '지금 값을 채운 양식'에 적힌 이름 그대로 적습니다. 이름이 같은 그룹이 여럿이면 그룹 메일 주소로 적습니다.",
@@ -1135,7 +1245,7 @@ export function acctTemplateRows(users?: IAcctUser[], access?: IAccessData, mail
     const idx = access ? indexGroups(access.groups) : undefined;
     staffAccounts(users).forEach((u) => {
       const v = valuesOf(u);
-      const row = [(u.mail || u.userPrincipalName || '').toLowerCase(), v.surname, v.givenName, v.displayName, v.department, v.jobTitle, v.businessPhones, v.officeLocation];
+      const row = [(u.mail || u.userPrincipalName || '').toLowerCase(), v.surname, v.givenName, v.displayName, v.department, v.jobTitle, v.businessPhones, v.officeLocation, v.manager];
       if (access && idx && (withG || withL)) {
         const c = accessCells(u, withG ? access : { ...access, memberOf: {} }, idx, mailOk);
         if (withG) row.push(c.groups);
