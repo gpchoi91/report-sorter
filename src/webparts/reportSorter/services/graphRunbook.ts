@@ -18,7 +18,7 @@ export const GRAD_FILE = '졸업생 계정 정리.json';
 
 export const GRAPH_RUNBOOK_NAME = 'rs-graph-tasks';
 /** 메일 그룹 runbook(1~5)과 겹치지 않게 6부터 */
-export const GRAPH_RUNBOOK_VERSION = 7;
+export const GRAPH_RUNBOOK_VERSION = 8;
 
 const SCRIPT = String.raw`<#
   __NAME__  RS_RUNBOOK_VERSION=__VERSION__
@@ -153,7 +153,8 @@ function G-All([string]$path) {
   return ,$out.ToArray()
 }
 
-function Sp([string]$siteUrl, [string]$method, [string]$path, $body) {
+# not 'Sp': in Windows PowerShell 'sp' is an alias of Set-ItemProperty and aliases win over functions
+function Sp-Call([string]$siteUrl, [string]$method, [string]$path, $body) {
   $origin = ([uri]$siteUrl).GetLeftPart([UriPartial]::Authority)
   $extra = @{ 'Accept' = 'application/json;odata=nometadata'; 'Content-Type' = 'application/json;odata=nometadata' }
   return Invoke-Api $method ($siteUrl.TrimEnd('/') + '/_api/' + $path) $body $origin $extra
@@ -456,27 +457,27 @@ function Task-Folder() {
   if ($it.s -ge 400 -or $it.s -eq 0) { return @{ ok = $false; error = ('folder unreadable: ' + $it.e) } }
   $site = [string]$it.b.sharepointIds.siteUrl
   $item = "web/lists(guid'" + [string]$it.b.sharepointIds.listId + "')/items(" + [string]$it.b.sharepointIds.listItemId + ')'
-  $owner = Sp $site 'GET' 'web/associatedownergroup?$select=Id' $null
-  $full = Sp $site 'GET' 'web/roledefinitions/getbytype(5)?$select=Id' $null
-  $edit = Sp $site 'GET' 'web/roledefinitions/getbytype(3)?$select=Id' $null
+  $owner = Sp-Call $site 'GET' 'web/associatedownergroup?$select=Id' $null
+  $full = Sp-Call $site 'GET' 'web/roledefinitions/getbytype(5)?$select=Id' $null
+  $edit = Sp-Call $site 'GET' 'web/roledefinitions/getbytype(3)?$select=Id' $null
   foreach ($x in @($owner, $full, $edit)) { if ($x.s -ge 400 -or $x.s -eq 0) { return @{ ok = $false; error = ('site unreadable: ' + $x.e) } } }
   $res = @{ ok = $true; broke = $false; added = @(); removed = @(); failed = @() }
-  $u = Sp $site 'GET' ($item + '?$select=HasUniqueRoleAssignments') $null
+  $u = Sp-Call $site 'GET' ($item + '?$select=HasUniqueRoleAssignments') $null
   if ($u.s -ge 400 -or $u.s -eq 0) { return @{ ok = $false; error = ('item unreadable: ' + $u.e) } }
   if (-not $u.b.HasUniqueRoleAssignments) {
-    $b = Sp $site 'POST' ($item + '/breakroleinheritance(copyRoleAssignments=false,clearSubscopes=true)') $null
+    $b = Sp-Call $site 'POST' ($item + '/breakroleinheritance(copyRoleAssignments=false,clearSubscopes=true)') $null
     if ($b.s -ge 400 -or $b.s -eq 0) { return @{ ok = $false; error = ('break inheritance: ' + $b.e) } }
     $res.broke = $true
   }
-  $ra = Sp $site 'GET' ($item + '/roleassignments?$expand=Member&$select=PrincipalId,Member/Email,Member/PrincipalType,Member/LoginName') $null
+  $ra = Sp-Call $site 'GET' ($item + '/roleassignments?$expand=Member&$select=PrincipalId,Member/Email,Member/PrincipalType,Member/LoginName') $null
   if ($ra.s -ge 400 -or $ra.s -eq 0) { return @{ ok = $false; error = ('rights unreadable: ' + $ra.e) } }
   $now = @($ra.b.value)
   $ownerId = [int]$owner.b.Id
   if (-not ($now | Where-Object { [int]$_.PrincipalId -eq $ownerId })) {
-    $x = Sp $site 'POST' ($item + '/roleassignments/addroleassignment(principalid=' + $ownerId + ',roledefid=' + [int]$full.b.Id + ')') $null
+    $x = Sp-Call $site 'POST' ($item + '/roleassignments/addroleassignment(principalid=' + $ownerId + ',roledefid=' + [int]$full.b.Id + ')') $null
     if ($x.s -ge 400 -or $x.s -eq 0) {
       Start-Sleep -Seconds 5
-      $x = Sp $site 'POST' ($item + '/roleassignments/addroleassignment(principalid=' + $ownerId + ',roledefid=' + [int]$full.b.Id + ')') $null
+      $x = Sp-Call $site 'POST' ($item + '/roleassignments/addroleassignment(principalid=' + $ownerId + ',roledefid=' + [int]$full.b.Id + ')') $null
       if ($x.s -ge 400 -or $x.s -eq 0) { $res.failed += ('owner group: ' + $x.e); $res.ownerMissing = $true }
     }
   }
@@ -495,9 +496,9 @@ function Task-Folder() {
   $addFailed = $false
   foreach ($mail in $allowed) {
     if ($kept -contains $mail) { continue }
-    $eu = Sp $site 'POST' 'web/ensureuser' @{ logonName = ('i:0#.f|membership|' + $mail) }
+    $eu = Sp-Call $site 'POST' 'web/ensureuser' @{ logonName = ('i:0#.f|membership|' + $mail) }
     if ($eu.s -ge 400 -or $eu.s -eq 0) { $res.failed += ('ensure ' + $mail + ': ' + $eu.e); $addFailed = $true; continue }
-    $x = Sp $site 'POST' ($item + '/roleassignments/addroleassignment(principalid=' + [int]$eu.b.Id + ',roledefid=' + [int]$edit.b.Id + ')') $null
+    $x = Sp-Call $site 'POST' ($item + '/roleassignments/addroleassignment(principalid=' + [int]$eu.b.Id + ',roledefid=' + [int]$edit.b.Id + ')') $null
     if ($x.s -ge 400 -or $x.s -eq 0) { $res.failed += ('add ' + $mail + ': ' + $x.e); $addFailed = $true } else { $res.added += $mail }
   }
   if ($addFailed) { $res.heldRemove = @($drop).Count }
@@ -505,7 +506,7 @@ function Task-Folder() {
     foreach ($r in $drop) {
       $who = ''
       if ($r.Member) { $who = [string]$r.Member.Email; if (-not $who) { $who = [string]$r.Member.LoginName } }
-      $x = Sp $site 'DELETE' ($item + '/roleassignments/getbyprincipalid(' + [int]$r.PrincipalId + ')') $null
+      $x = Sp-Call $site 'DELETE' ($item + '/roleassignments/getbyprincipalid(' + [int]$r.PrincipalId + ')') $null
       if ($x.s -ge 400 -or $x.s -eq 0) { $res.failed += ('remove ' + $who + ': ' + $x.e) } else { $res.removed += $who }
     }
   }
@@ -819,7 +820,7 @@ function Task-Check() {
     $it = G 'GET' ('/drives/' + $script:cfg.driveId + '/items/' + $script:cfg.adminFolderId + '?$select=id,sharepointIds') $null
     if ($it.s -ge 400 -or $it.s -eq 0) { $res.site = ('graph: ' + $it.e); $res.ok = $false }
     else {
-      $w = Sp ([string]$it.b.sharepointIds.siteUrl) 'GET' 'web?$select=Title' $null
+      $w = Sp-Call ([string]$it.b.sharepointIds.siteUrl) 'GET' 'web?$select=Title' $null
       if ($w.s -ge 400 -or $w.s -eq 0) { $res.site = ('sharepoint: ' + $w.e); $res.ok = $false } else { $res.site = 'ok' }
     }
   } catch { $res.site = [string]$_.Exception.Message; $res.ok = $false }
