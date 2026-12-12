@@ -21,6 +21,7 @@ import {
 } from '../services/exoRunner';
 import { loadRunnerConfig, refreshRun, runMailOps } from '../services/exoRunnerStore';
 import { ConfirmRun, ScriptBox, Upn } from './M365Parts';
+import { useLeaveGuard } from './useLeaveGuard';
 
 /** 실행기 설정 읽기(없으면 undefined, 읽는 중이면 loading) */
 export function useRunnerConfig(graph: Graph, app: Pick<IAppData, 'settingsLoc'>): { cfg?: IRunnerConfig; loading: boolean; error?: string } {
@@ -168,6 +169,8 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
   // 실행기가 맡는 그룹 모양(예: 110@)에 맞는 것만. 나머지는 명령으로
   const ops = React.useMemo(() => all.filter((o) => groupAllowed(cfg, o.g)), [all, cfg]);
   const outside = all.length - ops.length;
+  // 실행 중 창을 닫으면 결과를 못 받고(묶음이 여럿이면 남은 묶음이 시작되지 않음)
+  useLeaveGuard(!!busy);
   const onBusy = p.onBusy;
   React.useEffect(() => {
     if (onBusy) onBusy(!!busy);
@@ -211,7 +214,8 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
           ...me,
           source: kind === 'undo' ? `${p.source} 되돌리기` : p.source,
           title: (kind === 'undo' ? `되돌리기: ${p.title}` : kind === 'retry' ? `다시: ${p.title}` : p.title).slice(0, 160),
-          undoOf: kind === 'undo' ? recs.map((r) => r.id) : undefined
+          undoOf: kind === 'undo' ? recs.map((r) => r.id) : undefined,
+          retryOf: kind === 'retry' && recs.length ? recs[0].id : undefined
         },
         { allowed: p.allowed, onTick: (t) => setBusy(t) }
       );
@@ -312,14 +316,24 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
             >
               {pending
                 ? `아직 끝나지 않았습니다(${summaryText(rec)}). Azure에서 계속 실행됩니다. 잠시 뒤 '결과 다시 읽기'를 눌러 주세요.`
-                : `${last.simulated ? '시험으로 기록했습니다(테스트 주소). ' : '끝났습니다. '}${summaryText(rec)}`}
+                : `${last.simulated ? '시험으로 기록했습니다(테스트 주소). ' : s.fail || s.skipped ? '끝났지만 실패가 있습니다. ' : '끝났습니다. '}${summaryText(rec)}`}
+              {!pending && compact && (s.fail > 0 || s.skipped > 0) && (
+                <div>
+                  {rec.results
+                    .filter((x) => x.r === 'fail' || x.r === 'skipped')
+                    .slice(0, 3)
+                    .map((x) => (
+                      <div key={x.i}>{stateText(x)}</div>
+                    ))}
+                </div>
+              )}
               {!pending && last.error && (
                 <details>
                   <summary>자세한 오류</summary>
                   {last.error}
                 </details>
               )}
-              {!pending && s.fail > 0 && <div>{NEW_ACCOUNT_WAIT}</div>}
+              {!pending && rec.results.some((x) => x.r === 'fail' && /couldn.?t be found|could not be found|couldn.?t find|ManagementObjectNotFound/i.test(x.e || '')) && <div>{NEW_ACCOUNT_WAIT}</div>}
             </MessageBar>
           )}
           {undoRec && !(pending && pendingRec && pendingRec.rec.id === undoRec.id) && (

@@ -72,18 +72,30 @@ export async function resetRunLog(graph: Graph, loc: IStoreLocation): Promise<vo
   await writeJson(graph, loc, RUNNER_LOG_FILE, { v: 1, runs: [] });
 }
 
-/** 최신 기록을 다시 읽어 이 기록만 넣고(다른 분 기록을 덮지 않게) 저장 */
-export async function saveRun(graph: Graph, loc: IStoreLocation, rec: IMailRunRec, also?: (log: IMailRunLog) => IMailRunLog): Promise<void> {
-  const log = await loadRunLog(graph, loc);
-  let next = upsertRun(log, rec);
-  if (also) next = also(next);
-  await writeJson(graph, loc, RUNNER_LOG_FILE, next);
+/** 이 창 안에서 기록 저장을 한 줄로 세운다(읽고-고쳐-쓰기가 겹쳐 서로 덮지 않게) */
+let queue: Promise<unknown> = Promise.resolve();
+function serial<T>(fn: () => Promise<T>): Promise<T> {
+  const p = queue.then(fn, fn);
+  queue = p.catch(() => undefined);
+  return p;
 }
 
-async function removeRun(graph: Graph, loc: IStoreLocation, id: string): Promise<void> {
-  const log = await loadRunLog(graph, loc);
-  if (!log.runs.some((r) => r.id === id)) return;
-  await writeJson(graph, loc, RUNNER_LOG_FILE, { ...log, runs: log.runs.filter((r) => r.id !== id) });
+/** 최신 기록을 다시 읽어 이 기록만 넣고(다른 분 기록을 덮지 않게) 저장 */
+export function saveRun(graph: Graph, loc: IStoreLocation, rec: IMailRunRec, also?: (log: IMailRunLog) => IMailRunLog): Promise<void> {
+  return serial(async () => {
+    const log = await loadRunLog(graph, loc);
+    let next = upsertRun(log, rec);
+    if (also) next = also(next);
+    await writeJson(graph, loc, RUNNER_LOG_FILE, next);
+  });
+}
+
+function removeRun(graph: Graph, loc: IStoreLocation, id: string): Promise<void> {
+  return serial(async () => {
+    const log = await loadRunLog(graph, loc);
+    if (!log.runs.some((r) => r.id === id)) return;
+    await writeJson(graph, loc, RUNNER_LOG_FILE, { ...log, runs: log.runs.filter((r) => r.id !== id) });
+  });
 }
 
 // ---------------------------------------------------------------- 파일 지키기
@@ -138,6 +150,8 @@ export interface IRunMeta {
   title: string;
   /** 되돌리는 기록 id들(실패한 것만 다시 한 기록까지 함께 되돌림) */
   undoOf?: string[];
+  /** '실패한 것만 다시'일 때 처음 기록 id(되돌릴 때 함께 묶음) */
+  retryOf?: string;
 }
 
 export interface IRunOutcome {
@@ -186,10 +200,15 @@ export function undoMarker(rec: IMailRunRec): ((log: IMailRunLog) => IMailRunLog
   return (log) => ({ ...log, runs: log.runs.map((r) => (ids.indexOf(r.id) >= 0 ? { ...r, undoneBy: rec.id } : r)) });
 }
 
-function tickText(running: boolean, ms: number, part: string): string {
+function tickText(running: boolean, ms: number, part: string, many: boolean): string {
   const min = Math.floor(ms / 60000);
-  return `${running ? 'Exchange에서 바꾸는 중' : 'Azure가 실행기를 준비하는 중'}${part}… ${min ? `${min}분 지남` : '방금 시작'}(보통 1~3분). 이 화면을 닫아도 Azure에서 계속됩니다.`;
+  return `${running ? 'Exchange에서 바꾸는 중' : 'Azure가 실행기를 준비하는 중'}${part}… ${min ? `${min}분 지남` : '방금 시작'}(보통 1~3분). ${
+    many ? '묶음을 차례로 돌리니 끝날 때까지 이 화면을 닫지 마세요(닫으면 남은 묶음은 시작되지 않음).' : '이 화면을 닫아도 Azure에서 계속됩니다.'
+  }`;
 }
+
+/** 이 단계 오류면 남은 묶음도 똑같이 실패하므로 시작하지 않는다 */
+const STOP_STAGES = ['connect', 'config', 'input'];
 
 /**
  * 작업을 하나씩 차례로: 시작하지 않은 묶음은 시작하고(시작할 때마다 기록), 끝날 때까지 기다린다.
@@ -202,12 +221,13 @@ async function drive(
   start: IMailRunRec,
   outs: (IRunnerJobOut | undefined)[],
   d: IRunnerDeps,
-  opts: { deadline: number; allowStart: boolean; onTick?: (text: string) => void },
+  opts: { waitMs: number; allowStart: boolean; latest?: () => Promise<IMailRunRec | undefined>; onTick?: (text: string) => void },
   warnings: string[]
 ): Promise<IRunOutcome> {
   let rec: IMailRunRec = { ...start, jobs: start.jobs.slice() };
   const idx = chunksOf(rec);
   const many = idx.length > 1;
+  const now = (): number => (d.now ? d.now().getTime() : Date.now());
   const save = async (what: string): Promise<void> => {
     await saveRun(graph, loc, rec).catch((e) => warnings.push(`${what} 기록을 저장하지 못했습니다(실행은 계속): ${armError(e)}`));
   };
@@ -219,6 +239,14 @@ async function drive(
         rec = { ...rec, results: mergeResults(idx, outs) };
         await save('중간');
         return { rec, pending: true, warnings, resumable: true };
+      }
+      if (opts.latest) {
+        // 다른 창이 그새 이 묶음을 시작했으면 두 번 시작하지 않는다
+        const cur = await opts.latest();
+        if (cur && (cur.jobs.length !== rec.jobs.length || cur.status !== 'running')) {
+          warnings.push('다른 창에서 이미 이어서 하고 있습니다. 잠시 뒤 결과를 다시 읽어 주세요.');
+          return { rec: cur, pending: cur.status === 'running', warnings };
+        }
       }
       const id = newJobId();
       try {
@@ -243,8 +271,9 @@ async function drive(
     let out: IRunnerJobOut | undefined;
     try {
       out = await waitJob(d, cfg, rec.jobs[i], {
-        deadline: opts.deadline,
-        onTick: (stt, ms) => opts.onTick && opts.onTick(tickText(stt === 'Running', ms, part))
+        // 마감은 묶음마다 따로
+        deadline: now() + opts.waitMs,
+        onTick: (stt, ms) => opts.onTick && opts.onTick(tickText(stt === 'Running', ms, part, many))
       });
     } catch (e) {
       warnings.push(`작업 상태를 읽지 못했습니다(작업은 Azure에서 계속될 수 있음): ${armError(e)}`);
@@ -257,6 +286,10 @@ async function drive(
     }
     // eslint-disable-next-line require-atomic-updates
     outs[i] = out;
+    if (!out.ok && STOP_STAGES.indexOf(String(out.stage)) >= 0) {
+      for (let k = i + 1; k < idx.length; k++) if (!outs[k]) outs[k] = { ok: false, stage: 'start', error: '앞 묶음이 같은 오류로 멈춰 시작하지 않았습니다(아무것도 바꾸지 않음).' };
+      break;
+    }
     if (i < idx.length - 1) {
       rec = { ...rec, results: mergeResults(idx, outs) };
       await save('중간');
@@ -300,6 +333,7 @@ export async function runMailOps(
     chunks: chunkIndexes(ops),
     status: 'running',
     ...(undoOf ? { undoOf } : {}),
+    ...(meta.retryOf ? { retryOf: meta.retryOf } : {}),
     ...(opts.dry ? { dry: true } : {})
   };
 
@@ -319,7 +353,7 @@ export async function runMailOps(
   }
   const now = (): number => (d.now ? d.now().getTime() : Date.now());
   try {
-    return await drive(graph, loc, cfg, base, [], d, { deadline: now() + (opts.waitMs === undefined ? RUNNER_WAIT_MS : opts.waitMs), allowStart: true, onTick: opts.onTick }, warnings);
+    return await drive(graph, loc, cfg, base, [], d, { waitMs: opts.waitMs === undefined ? RUNNER_WAIT_MS : opts.waitMs, allowStart: true, onTick: opts.onTick }, warnings);
   } catch (e) {
     // 작업을 하나도 만들지 못함: 빈 기록을 지운다
     await removeRun(graph, loc, base.id).catch(() => undefined);
@@ -366,7 +400,21 @@ export async function refreshRun(
     return { rec: done, pending: false, warnings };
   }
   try {
-    return await drive(graph, loc, cfg, rec, outs, d, { deadline: now() + (opts.waitMs === undefined ? 60 * 1000 : opts.waitMs), allowStart: !!opts.resume, onTick: opts.onTick }, warnings);
+    return await drive(
+      graph,
+      loc,
+      cfg,
+      rec,
+      outs,
+      d,
+      {
+        waitMs: opts.waitMs === undefined ? (opts.resume ? RUNNER_WAIT_MS : 60 * 1000) : opts.waitMs,
+        allowStart: !!opts.resume,
+        latest: async () => (await loadRunLog(graph, loc)).runs.find((r) => r.id === rec.id),
+        onTick: opts.onTick
+      },
+      warnings
+    );
   } catch (e) {
     warnings.push(armError(e));
     return { rec, pending: true, warnings };

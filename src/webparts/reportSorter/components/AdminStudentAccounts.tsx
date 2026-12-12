@@ -16,7 +16,7 @@ import { Segment } from './LookupView';
 import { AppComboBox } from './Combo';
 import { AcctIntro, DropZone, More, StepTitle, SubTitle, TemplateBar } from './AccountShared';
 import { MailRunBox } from './MailRun';
-import { isPureDistribution } from '../services/exoRunner';
+import { isRunnerGroup } from '../services/exoRunner';
 import {
   IDirStudent,
   ISaGroup,
@@ -585,7 +585,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
     if (!mailPlan || !src) return undefined;
     const byId: { [id: string]: ISaGroup } = {};
     src.groups.forEach((g) => (byId[g.id] = g));
-    return exchangeOps(mailPlan, mailPlan === runPlan ? run : undefined, (id) => !!byId[id] && isPureDistribution(byId[id]));
+    return exchangeOps(mailPlan, mailPlan === runPlan ? run : undefined, (id) => !!byId[id] && isRunnerGroup(byId[id]));
   }, [mailPlan, runPlan, run, src]);
   /** 만들거나 주소를 바꿀 학생이 있으면 '모두 바꾸기'(시험 아닌 실행)가 끝난 뒤에만 */
   const mailWait = !!plan && !!counts && counts.create + counts.rename > 0 && !(run && !run.trial && run.status !== 'running');
@@ -996,7 +996,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
                 fallback={<DefaultButton text="📜 메일 그룹 명령 파일 받기" onClick={() => downloadScript()} />}
                 leftover={
                   mailOps.leftover.length
-                    ? `${mailOps.leftover.join(', ')}은(는) 메일 사용 보안 그룹이라 자동으로 바꾸지 않습니다. 명령 파일로 바꿔 주세요.`
+                    ? `${mailOps.leftover.join(', ')}은(는) 자동으로 바꿀 수 없는 그룹이라 명령 파일로 바꿔 주세요.`
                     : mailOps.skipped
                       ? `만들기에 실패한 계정 ${mailOps.skipped}개는 넣지 않습니다.`
                       : undefined

@@ -175,3 +175,44 @@ describe('파일 지키기', () => {
     await expect(runMailOps(graph, loc, cfg, [add('110@s.kr', 'a@s.kr')], meInfo, { deps: a.d, allowed: ['admin@s.kr'] })).resolves.toBeDefined();
   });
 });
+
+describe('2회차 보완', () => {
+  it('연결 오류면 남은 묶음을 시작하지 않는다', async () => {
+    const ops: IMailOp[] = [];
+    for (let i = 0; i < 450; i++) ops.push(add('110@s.kr', `s${i}@s.kr`));
+    const a = azure();
+    const d = {
+      ...a.d,
+      call: async <T,>(method: string, path: string, body?: unknown): Promise<T> => {
+        if (/\/output/.test(path)) return 'RS_RESULT:{"ok":false,"stage":"connect","error":"UnAuthorized"}' as unknown as T;
+        return a.d.call<T>(method, path, body);
+      }
+    };
+    const out = await runMailOps(graph, loc, cfg, ops, meInfo, { deps: d });
+    expect(a.order).toHaveLength(1);
+    expect(out.rec.status).toBe('failed');
+    expect(out.rec.results!.every((r) => r.r === 'fail')).toBe(true);
+  });
+  it('이어서 하기 전에 다른 창이 이미 시작했으면 두 번 시작하지 않는다', async () => {
+    const ops: IMailOp[] = [];
+    for (let i = 0; i < 450; i++) ops.push(add('110@s.kr', `s${i}@s.kr`));
+    const a = azure({ failStart: (n) => n === 2 });
+    const out = await runMailOps(graph, loc, cfg, ops, meInfo, { deps: a.d });
+    const stale = { ...out.rec, status: 'running' as const };
+    // 저장된 기록은 작업이 둘(다른 창이 이미 이어서 함)
+    files[RUNNER_LOG_FILE] = { v: 1, runs: [{ ...stale, jobs: stale.jobs.concat(['other']) }] };
+    const r = await refreshRun(graph, loc, cfg, stale, { deps: a.d, resume: true });
+    expect(a.order).toHaveLength(1);
+    expect(r.warnings.join()).toContain('다른 창');
+  });
+  it('되돌리기 기록은 처음 기록과 다시 한 기록을 함께 되돌림 표시', async () => {
+    const a = azure();
+    const first = await runMailOps(graph, loc, cfg, [add('110@s.kr', 'a@s.kr')], meInfo, { deps: a.d });
+    const retry = await runMailOps(graph, loc, cfg, [add('110@s.kr', 'b@s.kr')], { ...meInfo, retryOf: first.rec.id }, { deps: a.d });
+    expect(retry.rec.retryOf).toBe(first.rec.id);
+    await runMailOps(graph, loc, cfg, [rem('110@s.kr', 'a@s.kr'), rem('110@s.kr', 'b@s.kr')], { ...meInfo, undoOf: [first.rec.id, retry.rec.id] }, { deps: a.d });
+    const lg = log();
+    expect(lg.runs.find((x) => x.id === first.rec.id)!.undoneBy).toBeDefined();
+    expect(lg.runs.find((x) => x.id === retry.rec.id)!.undoneBy).toBeDefined();
+  });
+});

@@ -747,7 +747,7 @@ function exchangeAddrs(plan: ISaPlan, run?: ISaRun): { finalUpn: { [uid: string]
 
 /**
  * 메일 그룹 자동 실행기(1.91.0)로 보낼 건: 명령 파일과 같은 주소·같은 건너뜀 규칙.
- * pure(groupId)가 false인 그룹(메일 사용 보안 그룹 등)은 leftover로 돌려준다(명령 파일로).
+ * pure(groupId)가 false인 그룹(동기화·동적 그룹 등)은 leftover로 돌려준다(명령 파일로).
  */
 export function exchangeOps(plan: ISaPlan, run: ISaRun | undefined, pure: (groupId: string) => boolean): { ops: IMailOp[]; leftover: string[]; skipped: number } {
   const ops: IMailOp[] = [];

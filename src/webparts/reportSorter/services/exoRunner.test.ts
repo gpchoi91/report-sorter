@@ -25,7 +25,7 @@ import {
   failedOps,
   finalStatus,
   friendlyExo,
-  isPureDistribution,
+  isRunnerGroup,
   jobFinished,
   mergeResults,
   newJobId,
@@ -173,12 +173,12 @@ describe('기록 파일', () => {
 describe('그룹·설정 검사', () => {
   it.each([
     [{ mailEnabled: true, securityEnabled: false, groupTypes: [] }, true],
-    [{ mailEnabled: true, securityEnabled: true, groupTypes: [] }, false],
+    [{ mailEnabled: true, securityEnabled: true, groupTypes: [] }, true],
     [{ mailEnabled: true, securityEnabled: false, groupTypes: ['Unified'] }, false],
     [{ mailEnabled: false, securityEnabled: true, groupTypes: [] }, false],
     [{ mailEnabled: true, securityEnabled: false, groupTypes: ['DynamicMembership'], membershipRule: 'x' }, false],
     [{ mailEnabled: true, securityEnabled: false, onPremisesSyncEnabled: true }, false]
-  ])('순수 메일 그룹만 %#', (g, ok) => expect(isPureDistribution(g)).toBe(ok));
+  ])('메일 그룹·메일 사용 보안 그룹(동적·동기화·M365 제외) %#', (g, ok) => expect(isRunnerGroup(g)).toBe(ok));
   it('설정 값', () => {
     expect(configProblems(cfg)).toEqual([]);
     expect(configProblems({ ...cfg, subscriptionId: '' }).join()).toContain('구독');
@@ -195,7 +195,7 @@ describe('그룹·설정 검사', () => {
     expect(armError({ status: 404, message: 'x' })).toContain('다시 설정');
     expect(armError(new Error('AADSTS65001 consent'))).toContain('동의');
     expect(friendlyExo("Couldn't find object \"x\"")).toContain('30분');
-    expect(friendlyExo('not allowed type: MailUniversalSecurityGroup')).toContain('보안 그룹');
+    expect(friendlyExo('not allowed type: MailUniversalSecurityGroup')).toContain('그룹 종류');
     expect(friendlyExo('group not allowed')).toContain('주소 모양');
     expect(friendlyExo('member not in school')).toContain('학교 도메인');
   });
@@ -207,9 +207,9 @@ describe('runbook', () => {
     expect(runbookVersionOf(ps)).toBe(RUNBOOK_VERSION);
     expect(runbookVersionOf('nothing')).toBe(0);
   });
-  it('관리 ID로 연결하고, 순수 메일 그룹만, 넣기 실패한 회원은 빼지 않는다', () => {
+  it('관리 ID로 연결하고, 메일 그룹 종류만, 넣기 실패한 회원은 빼지 않는다', () => {
     expect(ps).toContain('Connect-ExchangeOnline -ManagedIdentity -Organization $Organization');
-    expect(ps).toContain("-eq 'MailUniversalDistributionGroup'");
+    expect(ps).toContain("@('MailUniversalDistributionGroup', 'MailUniversalSecurityGroup') -contains");
     expect(ps).toContain("$addBad.ContainsKey(([string]$o.m).ToLower())");
     expect(ps).toContain('-BypassSecurityGroupManagerCheck');
     expect(ps).not.toMatch(/Remove-Mailbox|Set-Mailbox|New-|Invoke-Expression|iex /);
@@ -217,6 +217,12 @@ describe('runbook', () => {
   it('Windows PowerShell의 ConvertFrom-Json 배열 덩어리를 foreach로 푼다', () => {
     expect(ps).toContain('foreach ($x in $parsed) { $ops += $x }');
     expect(ps).not.toContain('@($json | ConvertFrom-Json)');
+  });
+  it('ASCII만(Automation이 인코딩을 잘못 읽어도 깨지지 않게)', () => expect(ps.split('').every((c) => c.charCodeAt(0) < 128)).toBe(true));
+  it('학교 도메인을 못 읽으면 멈춘다·빼기에서 못 찾음은 이미 빠짐으로 적지 않는다', () => {
+    expect(ps).toContain('accepted domains unreadable');
+    expect(ps).not.toContain('$domains.Count -gt 0 -and');
+    expect(ps).toMatch(/isn.t a member\|is not a member\|not a member of\"\) \{ Set-R \$i 'already'/);
   });
   it('결과 줄은 RS_RESULT: 로 시작', () => expect(ps).toContain("Write-Output ('RS_RESULT:'"));
   it('괄호·중괄호 짝이 맞다(문자열·주석 밖)', () => {

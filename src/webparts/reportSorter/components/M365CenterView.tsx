@@ -407,7 +407,9 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
     lastSig.current = sig;
   }, [sig]);
 
-  const working = !!busy;
+  // 메일 그룹 실행 중에도 바쁨(본 계획 바꾸기·탭 옮기기를 막음). 둘을 합쳐 한 번에 알린다
+  const [mailBusy, setMailBusy] = React.useState(false);
+  const working = !!busy || mailBusy;
   React.useEffect(() => p.onBusy(working), [working]);
   // 학적변동 계정 탭 안에서 다른 학생을 고르면 사라지므로, 사라질 때 바쁨을 푼다
   React.useEffect(() => () => p.onBusy(false), []);
@@ -565,8 +567,8 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
   const editable = data.groups.filter((g) => !g.membershipRule);
   const rowsDo = plan ? doRows(plan.plan, off) : [];
   const stepsDo = rowsDo.reduce((n, r) => n + r.steps.filter((s) => s.state === 'do').length, 0);
-  const scripts = plan ? planScripts(plan.plan, plan.tasks, data.groupMap) : [];
-  const mail = plan ? planMailOps(plan.plan, plan.tasks, data.groupMap) : { ops: [], leftover: [] };
+  const scripts = plan ? planScripts(plan.plan, plan.tasks, data.groupMap, off) : [];
+  const mail = plan ? planMailOps(plan.plan, plan.tasks, data.groupMap, off) : { ops: [], leftover: [] };
   const needTrial = rowsDo.length > 1 && !(trial && trial.ok);
   const toggle = (k: TaskKey, v: boolean): void => setOn((o) => (k === 'del' && v ? { del: true } : { ...o, [k]: v, ...(v ? { del: false } : {}) }));
 
@@ -723,7 +725,7 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
           mail={mail}
           runner={p.runner}
           summary={plan ? summaryOf(plan.tasks, data.groupMap, data.skus) : ''}
-          onMailBusy={p.onBusy}
+          onMailBusy={setMailBusy}
           trial={trial}
           rowsDo={rowsDo.length}
           stepsDo={stepsDo}
@@ -862,7 +864,7 @@ function PlanView(p: {
               ))}
             </>
           }
-          leftover={p.mail.leftover.length ? `${p.mail.leftover.join(', ')}은(는) 메일 사용 보안 그룹이라 자동으로 바꾸지 않습니다. 아래 PowerShell 명령으로 바꿔 주세요.` : undefined}
+          leftover={p.mail.leftover.length ? `${p.mail.leftover.join(', ')}은(는) 자동으로 바꿀 수 없는 그룹이라 아래 PowerShell 명령으로 바꿔 주세요.` : undefined}
           disabled={p.disabled}
           onBusy={p.onMailBusy}
         />

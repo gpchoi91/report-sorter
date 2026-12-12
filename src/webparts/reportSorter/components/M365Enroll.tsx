@@ -54,7 +54,7 @@ import {
 } from '../services/enrollAccounts';
 import { ConfirmRun, PasswordDialog, ScriptBox, Upn } from './M365Parts';
 import { MailRunBox, runnerUsable, useRunnerConfig } from './MailRun';
-import { IMailOp, isPureDistribution } from '../services/exoRunner';
+import { IMailOp, groupAllowed, isRunnerGroup } from '../services/exoRunner';
 import { ChangeTab, IChangePreset, ITabProps, ResultBox } from './M365CenterView';
 
 type Prefill = Omit<IChangePreset, 'n'>;
@@ -1035,7 +1035,7 @@ function MailGroupGuide(p: {
   const usable = runnerUsable(p.graph, cfg);
   const g = p.group;
   const gName = g ? `${g.displayName}${g.mail ? `(${g.mail})` : ''}` : '반 그룹';
-  const pure = !!g && !!g.mail && isPureDistribution(g);
+  const pure = !!g && !!g.mail && isRunnerGroup(g) && groupAllowed(cfg, g.mail);
   const ops: IMailOp[] = pure && g && g.mail && p.upn ? [{ g: g.mail, m: p.upn, op: 'add', name: p.name, gName: g.displayName }] : [];
   const manual = (
     <>
@@ -1060,7 +1060,7 @@ function MailGroupGuide(p: {
           }}
         />
         <DefaultButton text="관리 센터 열기 ↗" href="https://admin.microsoft.com/#/users" target="_blank" />
-        {!usable && <PrimaryButton text={p.busy ? '확인하는 중…' : '넣었는지 다시 확인'} disabled={p.busy} onClick={p.onRecheck} />}
+        <PrimaryButton text={p.busy ? '확인하는 중…' : '넣었는지 다시 확인'} disabled={p.busy} onClick={p.onRecheck} />
       </div>
       {copied === false && <div className={styles.mcErr}>복사하지 못했습니다. 주소를 직접 골라 복사해 주세요: {p.upn}</div>}
     </>
@@ -1072,7 +1072,7 @@ function MailGroupGuide(p: {
         <p style={{ marginTop: 0 }}>
           {added ? (
             <>
-              <b>{gName}</b>에 넣었습니다. 반 그룹 회원 목록에 보이면(보통 1~2분) 이 줄은 저절로 처리됨이 됩니다.
+              <b>{gName}</b>에 넣었습니다. 1~2분 뒤 이 줄이 자동으로 사라집니다.
             </>
           ) : (
             <>
@@ -1102,9 +1102,11 @@ function MailGroupGuide(p: {
             }
           }}
         />
+        {added && (
         <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           <DefaultButton styles={{ root: { minHeight: 32 } }} text={p.busy ? '확인하는 중…' : '들어갔는지 다시 확인'} disabled={p.busy} onClick={p.onRecheck} />
         </div>
+        )}
         <details style={{ marginTop: 8 }}>
           <summary>관리 센터에서 직접 넣기</summary>
           {manual}
@@ -1118,7 +1120,7 @@ function MailGroupGuide(p: {
         계정(<Upn v={p.upn} />)은 있지만 <b>{gName}</b>에는 아직 들어 있지 않습니다.{' '}
         {pure
           ? "이 그룹은 앱에서 넣을 수 없어(Microsoft가 막아 둔 메일 그룹), Microsoft 365 관리 센터에서 직접 넣어 주셔야 합니다. 관리자가 '⚙️ 관리 › 메일 그룹 자동 실행'을 한 번 설정하면 앱에서 단추 하나로 넣을 수 있습니다."
-          : '이 그룹은 메일 사용 보안 그룹이라 앱과 자동 실행기가 넣지 않습니다. Microsoft 365 관리 센터에서 직접 넣어 주셔야 합니다.'}
+          : '이 그룹은 자동 실행기가 맡는 반 그룹 모양이 아니라서 Microsoft 365 관리 센터에서 직접 넣어 주셔야 합니다.'}
       </p>
       {manual}
       {g && script && (

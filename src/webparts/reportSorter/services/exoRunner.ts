@@ -9,7 +9,7 @@ import { CENTER_FOLDER } from './centerFolder';
  *
  *  - 누가 실행할 수 있나: Azure 권한(구독 소유자·기여자, 또는 실행기에 'Automation Operator' 역할을 받은 분)만.
  *    앱이 비밀 값(키·웹후크 주소)을 갖고 있지 않고, 앱을 쓰는 분의 로그인으로 Azure에 직접 작업을 만든다.
- *  - 실행기가 할 수 있는 일: 순수 메일 그룹(MailUniversalDistributionGroup)의 회원 넣기·빼기만(메일 사용 보안 그룹은 막음).
+ *  - 실행기가 할 수 있는 일: 반 그룹 주소 모양(기본 110@처럼 숫자)에 맞는 메일 그룹(배포 목록)·메일 사용 보안 그룹의 회원 넣기·빼기만.
  *  - 설정(관리 › 메일 그룹 자동 실행): 리소스 그룹·Automation 계정(관리 ID)·Exchange 모듈·runbook을 앱이 만들고,
  *    관리 ID에 Exchange.ManageAsApp 권한과 Exchange 관리자 역할을 준다(구독 소유자 + 전역 관리자가 한 번).
  *  - 기록: '00. 앱 설정/관리자 기록/메일 그룹 실행 기록.json'(관리자·담당자만 편집하는 폴더). 되돌리기는 실제로 바뀐 것만 반대로.
@@ -41,7 +41,7 @@ export const EXO_MODULE_VERSION = '3.5.0';
 export const EXO_MODULE = 'ExchangeOnlineManagement';
 export const RUNBOOK_NAME = 'rs-mail-group-members';
 /** runbook 내용을 바꾸면 올린다 → 설정 화면이 '실행기 새로 고치기'를 띄움 */
-export const RUNBOOK_VERSION = 2;
+export const RUNBOOK_VERSION = 3;
 export const RUNNER_DEFAULTS = { resourceGroup: 'rs-report-sorter', account: 'rs-mail-runner', location: 'koreacentral' };
 
 export const RUNNER_FILE = `${CENTER_FOLDER}/메일 그룹 자동 실행기.json`;
@@ -139,6 +139,8 @@ export interface IMailRunRec {
   undoOf?: string;
   /** 이 기록을 되돌린 기록 id */
   undoneBy?: string;
+  /** '실패한 것만 다시'로 만든 기록이면 처음 기록 id */
+  retryOf?: string;
   finishedAt?: string;
 }
 
@@ -150,10 +152,11 @@ export interface IMailRunLog {
 // ---------------------------------------------------------------- 순수 함수
 
 /**
- * 실행기로 바꿀 수 있는 그룹인지: 순수 메일 그룹(배포 목록)만.
- * 메일 사용 보안 그룹은 권한을 주는 데 쓰일 수 있어 자동 실행하지 않는다(PowerShell 명령으로).
+ * 실행기로 바꿀 수 있는 그룹 종류인지: Exchange 메일 그룹(배포 목록·메일 사용 보안 그룹, 동적·동기화 제외).
+ * 어느 그룹을 바꿀지는 주소 모양(groupAllowed, 실행기의 RsGroupPattern)으로 다시 제한한다
+ * — 반 그룹 모양이 아닌 메일 사용 보안 그룹(파일·팀 권한에 쓰일 수 있음)은 PowerShell 명령으로.
  */
-export function isPureDistribution(g: {
+export function isRunnerGroup(g: {
   mailEnabled?: boolean | null;
   securityEnabled?: boolean | null;
   groupTypes?: string[] | null;
@@ -162,7 +165,7 @@ export function isPureDistribution(g: {
 }): boolean {
   const t = g.groupTypes || [];
   if (t.indexOf('Unified') >= 0 || t.indexOf('DynamicMembership') >= 0 || g.membershipRule || g.onPremisesSyncEnabled) return false;
-  return !!g.mailEnabled && !g.securityEnabled;
+  return !!g.mailEnabled;
 }
 
 const lower = (s?: string | null): string => String(s || '').trim().toLowerCase();
@@ -411,6 +414,8 @@ export function armError(e: unknown): string {
   const err = e as { status?: number; message?: string; code?: string };
   const raw = String((err && err.message) || e || '');
   const st = err && err.status;
+  if (/AADSTS(65001|90094|90095)|admin(istrator)? (approval|consent)/i.test(raw))
+    return "이 권한은 관리자 승인이 필요합니다. 전역 관리자가 같은 단추를 눌러 동의 창에서 '조직을 대신하여 동의'에 체크하고 수락하면, 그 뒤로는 다른 선생님도 쓸 수 있습니다.";
   if (/AADSTS|consent|interaction_required|user_cancelled|popup/i.test(raw) && !st)
     return `Azure 권한 동의를 받지 못했습니다. 다시 눌러 뜨는 창에서 수락해 주세요. Teams 안에서 창이 뜨지 않으면 PC 브라우저에서 앱을 열어 주세요. (${raw.slice(0, 160)})`;
   if (st === 401) return 'Azure 로그인이 만료되었습니다. 앱을 새로 고친 뒤 다시 해 주세요.';
@@ -437,9 +442,10 @@ export function friendlyExo(e: string): string {
   const s = String(e || '');
   if (/group not allowed/i.test(s)) return '실행기가 맡는 반 그룹 주소 모양이 아닙니다(PowerShell 명령으로 바꿔 주세요).';
   if (/member not in school/i.test(s)) return '학교 도메인 계정이 아니라 넣거나 빼지 않았습니다.';
+  if (/accepted domains unreadable/i.test(s)) return '실행기가 학교 도메인 목록을 읽지 못해 멈췄습니다(Exchange 권한 확인 필요). 관리 › 메일 그룹 자동 실행에서 시험 실행해 주세요.';
   if (/pattern variable missing/i.test(s)) return "실행기 설정(반 그룹 주소 모양)이 없습니다. 관리 › 메일 그룹 자동 실행에서 '다시 설정하기'를 눌러 주세요.";
   if (/couldn.?t be found|could not be found|couldn.?t find|not found/i.test(s)) return 'Exchange에서 계정이나 그룹을 아직 찾지 못했습니다(새로 만들거나 주소를 바꾼 계정은 Exchange에 퍼지는 데 30분쯤 걸림). 조금 뒤 \'실패한 것만 다시\'를 눌러 주세요.';
-  if (/not allowed type|보안 그룹|security group/i.test(s)) return '메일 사용 보안 그룹은 자동 실행하지 않습니다(PowerShell 명령으로).';
+  if (/not allowed type/i.test(s)) return '실행기가 바꿀 수 없는 그룹 종류입니다(PowerShell 명령으로 바꿔 주세요).';
   if (/access ?denied|not authorized|unauthorized|forbidden/i.test(s)) return 'Exchange 권한이 없습니다(실행기에 Exchange 관리자 역할이 반영되지 않았을 수 있음, 최대 1시간).';
   return s.slice(0, 200);
 }
@@ -455,9 +461,8 @@ export function runbookScript(): string {
   return [
     '<#',
     `  ${RUNBOOK_NAME}  RS_RUNBOOK_VERSION=${RUNBOOK_VERSION}`,
-    '  대진고 편의 기능(report-sorter) 앱이 만든 실행기입니다. 앱의 관리 › 메일 그룹 자동 실행에서 관리합니다.',
-    '  하는 일: 메일 그룹(배포 목록)의 회원 넣기·빼기만. 메일 사용 보안 그룹·Microsoft 365 그룹은 바꾸지 않습니다.',
-    '  직접 고치면 앱이 다음에 설정을 확인할 때 다시 덮어씁니다.',
+    '  Created by the report-sorter app (Admin > Mail group runner). Do not edit: the app overwrites it.',
+    '  Only adds/removes members of class mail groups (distribution or mail-enabled security) matching RsGroupPattern.',
     '#>',
     'param(',
     '  [Parameter(Mandatory = $true)][string]$OpsB64,',
@@ -475,7 +480,7 @@ export function runbookScript(): string {
     '}',
     'try {',
     '  $json = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($OpsB64))',
-    '  # Windows PowerShell의 ConvertFrom-Json은 배열을 한 덩어리로 내보내므로 foreach로 풀어 담는다',
+    '  # Windows PowerShell ConvertFrom-Json emits an array as one object: unwrap with foreach',
     '  $parsed = ConvertFrom-Json -InputObject $json',
     '  $ops = @()',
     '  foreach ($x in $parsed) { $ops += $x }',
@@ -484,7 +489,7 @@ export function runbookScript(): string {
     '  return',
     '}',
     `if ($ops.Count -gt ${600}) { Out-Result @{ ok = $false; stage = 'input'; error = 'too many (max ${600})' }; return }`,
-    '# 바꿀 수 있는 그룹 주소 모양: 구독 소유자만 바꾸는 Automation 변수(실행 권한만 있는 분은 넓힐 수 없음)',
+    '# Allowed group address pattern: an Automation variable only subscription owners can change',
     'try {',
     `  $pat = [string](Get-AutomationVariable -Name '${'RsGroupPattern'}')`,
     "  if (-not $pat) { throw 'empty' }",
@@ -492,9 +497,10 @@ export function runbookScript(): string {
     "  Out-Result @{ ok = $false; stage = 'config'; error = 'group pattern variable missing' }",
     '  return',
     '}',
-    '# 회원은 학교 도메인 계정만',
+    '# Members must be in a school (accepted) domain',
     '$domains = @{}',
     'try { foreach ($d in @(Get-AcceptedDomain -ErrorAction Stop)) { $domains[([string]$d.DomainName).ToLower()] = $true } } catch { }',
+    "if ($domains.Count -eq 0) { Out-Result @{ ok = $false; stage = 'config'; error = 'accepted domains unreadable' }; try { Disconnect-ExchangeOnline -Confirm:$false | Out-Null } catch { }; return }",
     "$dry = ($DryRun -eq '1' -or $DryRun -eq 'True')",
     "$mailRe = '^[^@\\s''\"`;|&<>]+@[^@\\s''\"`;|&<>]+\\.[^@\\s''\"`;|&<>]+$'",
     '$groups = @{}',
@@ -503,7 +509,7 @@ export function runbookScript(): string {
     '  if (-not $groups.ContainsKey($k)) {',
     '    try {',
     '      $d = Get-DistributionGroup -Identity $g -ErrorAction Stop',
-    "      $groups[$k] = @{ ok = ([string]$d.RecipientTypeDetails -eq 'MailUniversalDistributionGroup'); type = [string]$d.RecipientTypeDetails }",
+    "      $groups[$k] = @{ ok = (@('MailUniversalDistributionGroup', 'MailUniversalSecurityGroup') -contains [string]$d.RecipientTypeDetails); type = [string]$d.RecipientTypeDetails }",
     '    } catch {',
     '      $groups[$k] = @{ ok = $false; type = \'notfound\'; err = [string]$_.Exception.Message }',
     '    }',
@@ -518,7 +524,7 @@ export function runbookScript(): string {
     "  if (-not ([string]$o.g -match $mailRe) -or -not ([string]$o.m -match $mailRe)) { return 'bad address' }",
     "  if (-not ([string]$o.g -match $pat)) { return 'group not allowed' }",
     "  $md = ([string]$o.m).Split('@')[1].ToLower()",
-    "  if ($domains.Count -gt 0 -and -not $domains.ContainsKey($md)) { return 'member not in school' }",
+    "  if (-not $domains.ContainsKey($md)) { return 'member not in school' }",
     '  $gi = Get-G ([string]$o.g)',
     "  if ($gi.type -eq 'notfound') { return ('group not found: ' + $gi.err) }",
     "  if (-not $gi.ok) { return ('not allowed type: ' + $gi.type) }",
@@ -544,15 +550,17 @@ export function runbookScript(): string {
     '  for ($t = 0; $t -lt 3; $t++) {',
     '    try {',
     '      Remove-DistributionGroupMember -Identity ([string]$o.g) -Member ([string]$o.m) -BypassSecurityGroupManagerCheck -Confirm:$false -ErrorAction Stop | Out-Null',
-    "      Set-R $i 'ok' $null; return",
+    "      Set-R $i 'ok' $null; return 'ok'",
     '    } catch {',
     '      $msg = [string]$_.Exception.Message',
-    '      # 그룹에 없거나 계정이 지워져 없으면: 이미 빠진 것',
-    "      if ($msg -match \"isn.t a member|is not a member|not a member|couldn.?t be found|could not be found|couldn.?t find|ManagementObjectNotFound\") { Set-R $i 'already' $null; return }",
+    "      if ($msg -match \"isn.t a member|is not a member|not a member of\") { Set-R $i 'already' $null; return 'ok' }",
+    '      # member not found (address just changed?): wait and retry, never report as already removed',
+    "      if ($msg -match \"couldn.?t be found|could not be found|couldn.?t find|ManagementObjectNotFound\") { Set-R $i 'fail' $msg; return 'notfound' }",
     "      if ($t -lt 2 -and $msg -match $busyRe) { Start-Sleep -Seconds 20; continue }",
-    "      Set-R $i 'fail' $msg; return",
+    "      Set-R $i 'fail' $msg; return 'fail'",
     '    }',
     '  }',
+    "  return 'fail'",
     '}',
     '$adds = @()',
     '$removes = @()',
@@ -563,7 +571,7 @@ export function runbookScript(): string {
     "  if ($dry) { try { Get-Recipient -Identity ([string]$o.m) -ErrorAction Stop | Out-Null; Set-R $i 'dry' $null } catch { Set-R $i 'fail' ([string]$_.Exception.Message) }; continue }",
     "  if ($o.op -eq 'add') { $adds += $i } else { $removes += $i }",
     '}',
-    '# 넣기: 찾지 못한 계정(방금 만들거나 주소를 바꿈)은 몇 분 기다렸다가 다시(최대 3번)',
+    '# Adds: accounts not found yet (just created or renamed) are retried after a few minutes (max 3 rounds)',
     '$wait = @()',
     "foreach ($i in $adds) { $r = Do-Add $i $ops[$i]; if ($r -eq 'notfound') { $wait += $i } }",
     'for ($round = 0; $round -lt 3 -and $wait.Count -gt 0; $round++) {',
@@ -573,11 +581,18 @@ export function runbookScript(): string {
     '  $wait = $again',
     '}',
     "foreach ($i in $adds) { if ($res[$i].r -eq 'fail') { $addBad[([string]$ops[$i].m).ToLower()] = $true } }",
-    '# 빼기: 같은 작업에서 넣기에 실패한 회원은 빼지 않는다',
+    '# Removes: skip members whose add failed in this job (never leave a student in no class group)',
+    '$wait = @()',
     'foreach ($i in $removes) {',
     '  $o = $ops[$i]',
     "  if ($addBad.ContainsKey(([string]$o.m).ToLower())) { Set-R $i 'skipped' $null; continue }",
-    '  Do-Remove $i $o',
+    "  $r = Do-Remove $i $o; if ($r -eq 'notfound') { $wait += $i }",
+    '}',
+    'for ($round = 0; $round -lt 3 -and $wait.Count -gt 0; $round++) {',
+    '  Start-Sleep -Seconds 120',
+    '  $again = @()',
+    "  foreach ($i in $wait) { $r = Do-Remove $i $ops[$i]; if ($r -eq 'notfound') { $again += $i } }",
+    '  $wait = $again',
     '}',
     '$list = @()',
     'for ($i = 0; $i -lt $ops.Count; $i++) { if ($res.ContainsKey($i)) { $list += $res[$i] } }',
@@ -810,7 +825,7 @@ export async function ensureRunbook(d: IRunnerDeps, c: IRunnerConfig): Promise<v
   const rb = `${armBase(c)}/runbooks/${RUNBOOK_NAME}`;
   await arm(d, 'PUT', `${rb}?api-version=${AUTOMATION_API}`, {
     location: c.location,
-    properties: { runbookType: 'PowerShell', logVerbose: false, logProgress: false, description: `대진고 편의 기능 메일 그룹 회원 넣기·빼기 v${RUNBOOK_VERSION}` }
+    properties: { runbookType: 'PowerShell', logVerbose: false, logProgress: false, draft: {}, description: `report-sorter mail group members v${RUNBOOK_VERSION}` }
   });
   const body = typeof Blob !== 'undefined' ? new Blob([runbookScript()], { type: 'text/powershell' }) : runbookScript();
   await arm(d, 'PUT', `${rb}/draft/content?api-version=${AUTOMATION_API}`, body, { 'Content-Type': 'text/powershell' });
@@ -984,12 +999,18 @@ export async function syncOperators(
 
 /** 작업 하나 만들기 */
 export async function startJob(d: IRunnerDeps, c: IRunnerConfig, ops: IMailOp[], dry: boolean, jobId: string): Promise<void> {
-  await arm(d, 'PUT', `${armBase(c)}/jobs/${jobId}?api-version=${AUTOMATION_API}`, {
-    properties: {
-      runbook: { name: RUNBOOK_NAME },
-      parameters: { OpsB64: encodeOps(ops), Organization: c.organization, DryRun: dry ? '1' : '0' }
-    }
-  });
+  try {
+    await arm(d, 'PUT', `${armBase(c)}/jobs/${jobId}?api-version=${AUTOMATION_API}`, {
+      properties: {
+        runbook: { name: RUNBOOK_NAME },
+        parameters: { OpsB64: encodeOps(ops), Organization: c.organization, DryRun: dry ? '1' : '0' }
+      }
+    });
+  } catch (e) {
+    // 응답이 끊겨 같은 이름으로 다시 보낸 경우: 이미 만들어진 작업(이름은 앱이 만든 GUID라 다른 작업과 겹치지 않음)
+    if (st(e) === 409 && !/MissingSubscriptionRegistration|NotRegistered/i.test(String((e as Error).message || ''))) return;
+    throw e;
+  }
 }
 
 export interface IJobRead {
@@ -1006,7 +1027,7 @@ export interface IJobRead {
  */
 export async function readJob(d: IRunnerDeps, c: IRunnerConfig, jobId: string): Promise<IJobRead> {
   const sleep = d.sleep || defaultSleep;
-  const j = await arm<{ properties?: { status?: string; exception?: string } }>(d, 'GET', `${armBase(c)}/jobs/${jobId}?api-version=${AUTOMATION_API}`);
+  const j = await arm<{ properties?: { status?: string; exception?: string; endTime?: string } }>(d, 'GET', `${armBase(c)}/jobs/${jobId}?api-version=${AUTOMATION_API}`);
   const status = String((j.properties && j.properties.status) || '');
   const finished = jobFinished(status);
   if (!finished) return { status };
@@ -1022,7 +1043,10 @@ export async function readJob(d: IRunnerDeps, c: IRunnerConfig, jobId: string): 
     }
   }
   if (out) return { status, finished: finished === 'done' ? 'done' : 'failed', out, exception };
-  if (finished === 'done') return { status };
+  // 정상 끝인데 결과 줄이 없음: 출력이 늦게 붙는 수가 있어 5분까지는 '아직', 그 뒤엔 '결과 모름'으로 확정
+  const ended = j.properties && j.properties.endTime ? Date.parse(j.properties.endTime) : NaN;
+  const nowMs = d.now ? d.now().getTime() : Date.now();
+  if (finished === 'done' && !(ended && nowMs - ended > 5 * 60 * 1000)) return { status };
   return {
     status,
     finished: 'failed',
