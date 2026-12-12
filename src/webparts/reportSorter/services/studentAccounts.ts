@@ -131,7 +131,11 @@ export function matchGroups(groups: ISaGroup[]): { [k: string]: ISaGroup[] } {
 
 const lower = (s?: string): string => String(s || '').trim().toLowerCase();
 const normKey = (s: string): string => String(s || '').replace(/[\s_·.()]/g, '').toLowerCase();
-const nameKey = (s: string): string => String(s || '').replace(/\s/g, '').replace(/\(.*?\)/g, '').replace(/\[.*?\]/g, '');
+const nameKey = (s: string): string => {
+  const t = String(s || '').replace(/\s/g, '');
+  const k = t.replace(/\(.*?\)|（.*?）/g, '').replace(/\[.*?\]/g, '');
+  return k || t.replace(/[[\]()（）]/g, '');
+};
 /** 표시 이름에서 학번·주소 앞부분(10101, 26_10101)을 뺀 이름(이름 속 '김민준2' 같은 숫자는 남김) */
 const dispName = (s: string): string =>
   nameKey(
@@ -172,14 +176,27 @@ export function guessDomain(students: IStudent[], dir: IDirStudent[], myUpn: str
 }
 
 /** 표시 이름 형식 */
-export type NameFormat = 'name' | 'idName';
+export type NameFormat = 'name' | 'idName' | 'className';
+/** 학번(5자리) → 'N학년 N반'·'N번' */
+const classOfId = (id: string): { g: number; c: number; n: number } => ({ g: Number(id.slice(0, 1)), c: Number(id.slice(1, 3)), n: Number(id.slice(3, 5)) });
 export function displayNameOf(fmt: NameFormat, id: string, name: string): string {
+  if (fmt === 'className' && /^\d{5}$/.test(id)) {
+    const k = classOfId(id);
+    return `[${k.g}학년 ${k.c}반 ${k.n}번]${name}`;
+  }
   return fmt === 'idName' ? `${id} ${name}` : name;
 }
+/** 'className' 형식 학교의 새 계정 성 칸('[N학년 N반]') */
+export const classSurnameOf = (id: string): string => {
+  const k = classOfId(id);
+  return `[${k.g}학년 ${k.c}반]`;
+};
 
 /** 지금 학생 계정 표시 이름이 '학번 이름' 꼴이 많은지 보고 형식을 고른다 */
 export function guessNameFormat(dir: IDirStudent[]): NameFormat {
   let withId = 0;
+  const bracket = dir.filter((d) => /^\[\d\s*학년\s*\d{1,2}\s*반\s*\d{1,2}\s*번\]/.test(String(d.displayName || '').trim())).length;
+  if (dir.length && bracket > dir.length / 2) return 'className';
   dir.forEach((d) => {
     const id = idOfUpn(d.userPrincipalName);
     if (id && d.displayName.indexOf(id) >= 0) withId++;
@@ -240,7 +257,9 @@ export function rosterNameOf(surname: string, given: string, display: string): s
     .replace(/(?:\d{2}_)?\d{5}/g, ' ')
     .replace(/\d+\s*(학년|반|번)/g, ' ')
     .replace(/\s+/g, '');
-  if (/[가-힣]/.test(dn)) return dn;
+  // 표시 이름 괄호 속 학적 표시(전출·휴학 등)는 남겨 명단 읽기에서 알아보게
+  const st = /[(（]\s*(전출|전학|자퇴|휴학|퇴학|유예|면제|제적)\s*[)）]/.exec(String(display || ''));
+  if (/[가-힣]/.test(dn)) return st ? `${dn}(${st[1]})` : dn;
   if (/^[가-힣]{1,2}$/.test(sn) && /^[가-힣]{1,4}$/.test(gn)) return gn.indexOf(sn) === 0 && gn.length >= 3 ? gn : sn + gn;
   return gn || sn + gn;
 }
@@ -717,6 +736,8 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
     if (bad) {
       s.action = 'conflict';
       s.why = bad;
+    } else if (s.action === 'keep' && idOfUpn(s.toUpn) && idOfUpn(s.toUpn) !== s.id && !s.why) {
+      s.why = `주소를 그대로 둡니다(주소 속 학번 ${idOfUpn(s.toUpn)}, 새 학번 ${s.id}). 새 학번 주소로 바꾸려면 '새 계정' 칸을 고치거나 비워 주세요.`;
     } else if (s.customUpn && (s.action === 'rename' || s.action === 'create') && idOfUpn(s.toUpn) !== s.id) {
       s.why = `'새 계정' ${s.toUpn}의 학번이 학년·반·번호로 만든 학번(${s.id})과 다릅니다. 맞는지 확인해 주세요.`;
     }
@@ -847,18 +868,29 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
       if (st.action === 'rename') {
         if (p.displayName === undefined) st.toDisplay = reclassText(st.toDisplay, st.grade, st.cls, st.num);
       } else if (same('displayName')) {
-        const v = reclassText(renameDisplay(curDir.displayName, idOfUpn(curDir.userPrincipalName) || '', st.id), st.grade, st.cls, st.num).replace(/\s+/g, ' ').trim();
-        if (v && v !== curProf.displayName) p.displayName = v;
+        // 주소(속 학번)를 그대로 두므로 표시 이름의 학번도 그대로 두고 'N학년 N반 N번'만 고침
+        const v = reclassText(curDir.displayName, st.grade, st.cls, st.num).replace(/\s+/g, ' ').trim();
+        if (v && v !== curProf.displayName) {
+          p.displayName = v;
+          st.toDisplay = v;
+        }
       }
       if (same('surname') && curProf.surname) {
         const v = reclassText(curProf.surname, st.grade, st.cls, st.num);
         if (v !== curProf.surname) p.surname = v;
       }
-      if (st.action === 'keep' && same('department') && /^\d\s*학년\s*\d{1,2}\s*반$/.test(curProf.department)) {
-        const v = `${st.grade}학년 ${st.cls}반`;
+      if (st.action === 'keep' && same('department') && curProf.department) {
+        const v = /^\d\s*학년\s*\d{1,2}\s*반$/.test(curProf.department) ? `${st.grade}학년 ${st.cls}반` : reclassText(curProf.department, st.grade, st.cls, st.num);
         if (v.replace(/\s/g, '') !== curProf.department.replace(/\s/g, '')) p.department = v;
       }
       if (Object.keys(p).length) st.profile = p;
+    }
+    // '[N학년 N반 N번]이름' 형식 학교의 새 계정: 비운 성은 '[N학년 N반]', 비운 이름(성 빼고)은 학생 이름
+    if (st.action === 'create' && input.nameFormat === 'className' && /^\d{5}$/.test(st.id)) {
+      const p: SaProfile = { ...(st.profile || {}) };
+      if (p.surname === undefined) p.surname = classSurnameOf(st.id);
+      if (p.givenName === undefined) p.givenName = st.name;
+      st.profile = p;
     }
     const extra = extraColOf(src);
     if (extra.length && active(st)) {

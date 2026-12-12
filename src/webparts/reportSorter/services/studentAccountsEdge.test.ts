@@ -26,6 +26,8 @@ import {
   withRosterName,
   rosterNameOf,
   reclassText,
+  displayNameOf,
+  guessNameFormat,
   newMailProblem,
   yearMismatch
 } from './studentAccounts';
@@ -2452,10 +2454,11 @@ describe('1.94.0 검토 1회차: 반이 바뀐 학생의 표시 이름·성·부
     expect(p.students[0].toDisplay).toBe('[2학년 3반 5번]강민규');
     expect(p.profiles![0].after).toEqual({ surname: '[2학년 3반]' });
   });
-  test('학번이 든 표시 이름은 주소를 그대로 둬도 새 학번으로', () => {
+  test('주소를 그대로 두면 표시 이름 속 학번도 그대로(주소와 맞게), 알림', () => {
     const a = acct(up(26, '10101'), '10101 김하나');
     const p = buildPlan(input({ list: read([['2', '3', '5', '', '', '10101 김하나', a.userPrincipalName, '10101', a.userPrincipalName]]), dir: [a] }));
-    expect(p.profiles![0].after.displayName).toBe('20305 김하나');
+    expect((p.profiles || []).some((x) => 'displayName' in x.after)).toBe(false);
+    expect(p.students[0].why).toMatch(/주소를 그대로 둡니다/);
   });
   test('직접 고쳐 적은 값은 그대로 씀, 수식 글자는 막음', () => {
     const a = acct(up(26, '10101'), '[1학년 1반 1번]강민규', { surname: '[1학년 1반]' } as never);
@@ -2485,5 +2488,33 @@ describe('1.94.0 검토 1회차: 일부 학생 명단으로 다른 학년 반으
     const old = p.groups.find((x) => x.groupId === g11.id);
     expect(old && old.remove.map((m) => m.userId)).toEqual([a.id]);
     expect(p.groups.find((x) => x.groupId === g21.id)!.add.map((m) => m.userId)).toEqual([a.id]);
+  });
+});
+
+describe('1.94.0 검토 2회차', () => {
+  const H = ['학년', '반', '번호', '성', '이름(성 빼고)', '표시 이름', '새 계정', '지난 학번', '지난 계정'];
+  const read = (rows: string[][]): INyStudent[] => readStudents(withRosterName([H, ...rows])).list;
+  test('[학년 반 번호]이름 학교: 형식을 알아보고 새 계정도 그 모양(성 [N학년 N반])', () => {
+    const a = acct(up(26, '10101'), '[1학년 1반 1번]강민규');
+    expect(guessNameFormat([a])).toBe('className');
+    expect(displayNameOf('className', '10203', '김새')).toBe('[1학년 2반 3번]김새');
+    const p = buildPlan(input({ nameFormat: 'className', list: read([['1', '2', '3', '', '김새', '', '', '', '']]), dir: [a] }));
+    expect(p.students[0].action).toBe('create');
+    expect(p.students[0].toDisplay).toBe('[1학년 2반 3번]김새');
+    expect(p.students[0].profile).toMatchObject({ surname: '[1학년 2반]', givenName: '김새' });
+  });
+  test('표시 이름의 (전출)·(휴학) 표시는 학생 이름에 남김', () => {
+    expect(rosterNameOf('', '', '[1학년 1반 1번]강민규(전출)')).toBe('강민규(전출)');
+  });
+  test('받은 명단: 주소를 그대로 둔 학생은 표시 이름의 반으로, 앞자리가 달라도 반 그룹에 있으면 양식에 넣음', () => {
+    const g23 = grp('2학년 3반');
+    const old = acct(up(26, '10101'), '[2학년 3반 5번]강민규');
+    const n1 = acct(up(27, '10101'), '[1학년 1반 1번]새내기');
+    const n2 = acct(up(27, '10102'), '[1학년 1반 2번]새둘');
+    const l = accountList([old, n1, n2], [g23], { [g23.id]: [{ id: old.id }] }, [], D);
+    expect(l.uploadPrefix).toBe('27');
+    const r = l.upload.find((x) => x[5] === '[2학년 3반 5번]강민규');
+    expect(r && r[7]).toBe('20305');
+    expect(r && r[16]).toContain('지금 2학년 3반 5번');
   });
 });

@@ -133,7 +133,7 @@ export function addUploadSheets(wb: ExcelBook, rows: string[][], part?: boolean)
   UPLOAD_HEADERS.forEach((_, i) => {
     if (i >= 3) ws.getColumn(i + 1).numFmt = '@';
   });
-  [6, 5, 6, 10, 12, 22, 30, 10, 30, 26, 30, 30, 10, 12, 12, 14, 50].forEach((w, i) => (ws.getColumn(i + 1).width = w));
+  [6, 5, 6, 12, 14, 24, 30, 10, 30, 26, 30, 30, 10, 12, 12, 14, 50].forEach((w, i) => (ws.getColumn(i + 1).width = w));
   const head = ws.getRow(1);
   head.font = { bold: true };
   head.eachCell((cell, col) => {
@@ -452,6 +452,25 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       skus: src.skus
     });
   }, [file, src, domain, groupPick, year, nameFormat, manual, createUnmatched, acceptByName, rosterIsNew, data.students]);
+  /** 바뀌는 학생(주소·새 계정, 또는 주소 그대로라도 계정 정보·반 그룹·라이선스가 바뀌는 학생) */
+  const touched: { [id: string]: string } = {};
+  if (plan) {
+    const uidToSid: { [uid: string]: string } = {};
+    plan.students.forEach((s) => {
+      if (s.userId) uidToSid[s.userId] = s.id;
+      if (s.action === 'rename') touched[s.id] = '주소 바꾸기';
+      else if (s.action === 'create') touched[s.id] = '새로 만들기';
+    });
+    (plan.profiles || []).forEach((x) => (touched[x.id] = touched[x.id] || '주소 그대로 · 계정 정보'));
+    (plan.licenses || []).forEach((x) => (touched[x.id] = touched[x.id] || '주소 그대로 · 라이선스'));
+    plan.groups.forEach((g) =>
+      g.add.concat(g.remove).forEach((m) => {
+        const sid = m.userId ? uidToSid[m.userId] : undefined;
+        if (sid) touched[sid] = touched[sid] || '주소 그대로 · 반 그룹';
+      })
+    );
+  }
+  const touchedCount = Object.keys(touched).length;
   // '추가 그룹' 칸의 그룹은 회원을 아직 안 읽었으면 읽는다(이미 든 학생은 넣기에서 빼려고)
   const extraIds = plan ? plan.groups.map((g) => g.groupId).filter((id) => src && !src.members[id]) : [];
   const extraKey = extraIds.join(',');
@@ -531,7 +550,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
         !trial && !trialDone && !historyTrial ? '\n⚠ 한 명 먼저 해 보지 않고 바로 합니다.' : '',
         test ? '\n테스트 주소라 실제로는 바꾸지 않고 시험으로만 기록합니다.' : '\n주소·그룹·라이선스·만든 계정은 되돌릴 수 있습니다(비밀번호는 제외).'
       ].filter((x) => x);
-      if (!(await confirm(lines.join('\n'), trial ? '한 명 바꾸기' : `${c.rename + c.create}명 바꾸기`))) return;
+      if (!(await confirm(lines.join('\n'), trial ? '한 명 바꾸기' : `${touchedCount}명 바꾸기`))) return;
     }
     setErr(undefined);
     setMsg(undefined);
@@ -713,7 +732,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
   };
 
   const shown = plan ? plan.students.filter((s) => filter === 'all' || s.action === filter).sort((a, b) => a.grade - b.grade || a.cls - b.cls || a.num - b.num) : [];
-  const trialOptions = plan ? plan.students.filter((s) => s.action === 'rename' || s.action === 'create').map((s) => ({ key: s.id, text: `${s.id} ${s.name} (${s.action === 'rename' ? '주소 바꾸기' : '새로 만들기'})` })) : [];
+  const trialOptions = plan ? plan.students.filter((s) => !!touched[s.id]).map((s) => ({ key: s.id, text: `${s.id} ${s.name} (${touched[s.id]})` })) : [];
 
   const pickCell = (s: ISaStudent): React.ReactNode => {
     if (s.action !== 'unmatched' && s.action !== 'conflict' && !manual[s.id]) return undefined;
@@ -802,7 +821,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
         busy={list.busy}
         busyText={list.busy}
         filledDisabled={!!busy || !!progress}
-        note={`'${FILLED_TEXT}'은 지금 학생이 채워진 양식이라 새 학년·반·번호를 채우고(주소를 바꿀 학생은 '새 계정' 칸도) 졸업생 줄을 지운 뒤 올리면 됩니다. '새 계정'은 지금 주소가 들어 있어 그대로 두면 주소를 바꾸지 않고, 비우면 앱이 새 학년도 학번 규칙으로 정합니다. '지금 값 채울 그룹'에서 그룹을 고르면 그 그룹 학생만 받습니다(올리면 일부 학생 명단으로 읽음). 관리자용 계정 자세히·반별 지급 명단 시트도 함께 들어 있고, 비밀번호는 없습니다. 읽기만 합니다.`}
+        note={`'${FILLED_TEXT}'에 새 학년·반·번호를 채우고 졸업생 줄을 지운 뒤 올립니다. '새 계정'에는 지금 주소가 들어 있어 그대로 두면 주소가 안 바뀌고, 비우면 앱이 새 학년도 주소로 정합니다. 그룹을 고르면 그 그룹 학생만 받습니다(일부 학생 명단). 비밀번호는 없습니다.`}
       />
       {list.err && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setList({})} styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
@@ -911,7 +930,8 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
               selectedKey={nameFormat}
               options={[
                 { key: 'name', text: '이름만 (홍길동)' },
-                { key: 'idName', text: '학번 이름 (10101 홍길동)' }
+                { key: 'idName', text: '학번 이름 (10101 홍길동)' },
+                { key: 'className', text: '[학년 반 번호]이름 ([1학년 1반 1번]홍길동, 성은 [1학년 1반])' }
               ]}
               onChange={(_, o) => o && setNameFormat(o.key as NameFormat)}
               styles={{ root: { width: 240 } }}
@@ -1244,7 +1264,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
           <div style={{ fontWeight: 600, marginTop: 8 }}>나. 모두 바꾸기</div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
             <PrimaryButton
-              text={`모두 바꾸기 (${counts.rename + counts.create}명)`}
+              text={`모두 바꾸기 (${touchedCount}명)`}
               ariaLabel={`학생 ${counts.rename + counts.create}명 계정 모두 바꾸기`}
               disabled={!canAll}
               onClick={() => doRun(false).catch(() => undefined)}

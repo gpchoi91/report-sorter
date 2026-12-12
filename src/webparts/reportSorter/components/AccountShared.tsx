@@ -223,8 +223,13 @@ export function TemplateGroupPick(p: {
         onMenuOpen={p.onOpen}
         onFocus={p.onOpen}
         onChange={(_, o) => p.onChange(o ? String(o.key) : '')}
-        styles={{ root: { width: '100%', maxWidth: 360, minWidth: 200 }, container: { flex: '1 1 220px' } }}
+        styles={{ root: { width: '100%', maxWidth: 480, minWidth: 200 }, container: { flex: '1 1 220px' } }}
       />
+      {p.value && (p.groups || []).some((g) => g.id === p.value) && (
+        <span className={styles.muted} style={{ flex: '1 1 100%', wordBreak: 'keep-all', overflowWrap: 'anywhere' }}>
+          고른 그룹: {((p.groups || []).find((g) => g.id === p.value) || { displayName: '' }).displayName}
+        </span>
+      )}
       {p.loading && <Spinner size={SpinnerSize.xSmall} label="그룹을 읽는 중…" labelPosition="right" />}
       {p.error && (
         <span className={styles.badText}>

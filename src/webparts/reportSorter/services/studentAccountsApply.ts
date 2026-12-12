@@ -1039,7 +1039,10 @@ export const UPLOAD_SHEET = '학생 명단(올리기 양식)';
 export const UPLOAD_HELP = [
   '한 줄에 학생 한 명씩, 새 학년도(바꾼 뒤) 학년·반·번호와 성·이름(성 빼고)·표시 이름을 적습니다. 학년·반·번호는 숫자만 적습니다. 학번(예: 20305)은 앱이 학년·반·번호로 만듭니다.',
   "학생 이름: 따로 '이름' 칸은 없습니다. 성·이름(성 빼고)이 한글이면 성+이름으로, 아니면 표시 이름에서 학번·[ ]·( ) 안 글자를 뺀 이름으로 학생을 알아봅니다. 새 학생은 성·이름(성 빼고)이나 표시 이름 중 하나는 꼭 적습니다.",
-  "'새 계정': 이 학생이 쓸 로그인 주소입니다(예: 26_20305@학교 도메인, 아이디만 적으면 학교 도메인을 붙임). 지금 값을 채운 양식에는 지금 주소가 들어 있어 그대로 두면 주소를 바꾸지 않습니다. 새 학년도 주소로 바꾸려면 새 주소를 적고, 칸을 비우면 앱이 {학년도 뒤 두 자리}_{학번} 규칙으로 정합니다. 앱이 학생 계정으로 알아보도록 '26_20305' 또는 '20305' 모양(숫자 학번)이어야 합니다.",
+  "'새 계정': 바꾼 뒤 이 학생이 쓸 로그인 주소입니다(예: 27_20305@학교 도메인, 아이디만 적으면 학교 도메인을 붙임). 비우면 앱이 새 학년도 앞자리와 학번으로 정합니다(예: 27_20305).",
+  "받은 양식의 '새 계정'에는 지금 주소가 들어 있어, 그대로 두면 주소를 바꾸지 않습니다(반 그룹·표시 이름 속 학년·반·번호는 새 반으로 바꿈).",
+  "'새 계정'은 숫자 학번 모양(27_20305 또는 20305)만 됩니다. 앱이 이 모양으로 학생 계정을 알아보기 때문입니다. 학번이 새 학년·반·번호와 다르면 미리 보기에 알림이 나오고, 지금 다른 학생이 쓰는 주소는 줄 수 없습니다.",
+  "회색 칸(지난 학번·지난 계정)은 지금 계정을 찾는 칸이라 고치지 않습니다.",
   "재학생: '지난 학번'(지금 학번, 예: 10305)이나 '지난 계정'(지금 로그인 주소)을 꼭 남겨 둡니다. 이 칸으로 지금 계정을 정확히 찾아 주소만 바꿉니다(메일·파일은 그대로).",
   "신입생·전입생: 맨 아래에 줄을 더해 학년·반·번호·이름만 적고 '지난 학번'·'지난 계정'은 비워 둡니다. 새 계정을 만듭니다.",
   "'지금 학생 명단을 채운 양식'으로 받은 파일은 지금 학생이 미리 채워져 있습니다. 학년·반·번호 칸을 새 반 편성대로 채우고(주소도 바꾸려면 '새 계정' 칸도), 졸업생·전출생 줄은 지웁니다. 그룹을 골라 받은 양식(시트 이름에 '일부')은 일부 학생 명단으로 읽어, 명단에 없는 학생은 반 그룹에서 빼지 않습니다. 학년·반·번호가 빈 줄이 있으면 올릴 때 막힙니다.",
@@ -1084,11 +1087,14 @@ export function accountList(
     .sort((a, b) => count[b] - count[a] || (a < b ? 1 : -1))[0];
   const rows = students
     .map((u) => {
-      const id = idOfUpn(u.userPrincipalName) || '';
-      const five = /^\d{5}$/.test(id);
-      const g = five ? Number(id[0]) : 0;
-      const c = five ? Number(id.slice(1, 3)) : 0;
-      const n = five ? Number(id.slice(3)) : 0;
+      const addrId = idOfUpn(u.userPrincipalName) || '';
+      const five = /^\d{5}$/.test(addrId);
+      // 표시 이름에 'N학년 N반 N번'이 있으면 그것이 지금 반(주소를 그대로 둔 학교는 주소 속 학번이 옛 반일 수 있음)
+      const dk = /(\d)\s*학년\s*(\d{1,2})\s*반\s*(\d{1,2})\s*번/.exec(String(u.displayName || ''));
+      const g = dk ? Number(dk[1]) : five ? Number(addrId[0]) : 0;
+      const c = dk ? Number(dk[2]) : five ? Number(addrId.slice(1, 3)) : 0;
+      const n = dk ? Number(dk[3]) : five ? Number(addrId.slice(3)) : 0;
+      const id = dk ? `${g}${String(c).padStart(2, '0')}${String(n).padStart(2, '0')}` : addrId;
       // 배포 목록은 같은 반의 다른 그룹(보안·Microsoft 365)이 있으면 빼고(학부모 안내 메일 그룹 등), 그 반 그룹이 배포 목록뿐이면(110@ 같은 반 메일 그룹) 넣는다
       const isDl = (x: ISaGroup): boolean => !!x.mailEnabled && !x.securityEnabled && (x.groupTypes || []).indexOf('Unified') < 0;
       const mine = groupsOf[u.id] || [];
@@ -1125,7 +1131,7 @@ export function accountList(
       if (main && !pre) notes.push('학년도 없는 주소');
       if (!five) notes.push('학번이 5자리가 아님');
       // 올리기 양식에는 로그인 막힌 학생(휴학 등)도 넣는다(빠지면 복학 때 새 계정을 또 만들 수 있음). 지급 명단에는 뺀다
-      const usable = five && g >= 1 && g <= 3 && c >= 1 && n >= 1;
+      const usable = (five || !!dk) && g >= 1 && g <= 3 && c >= 1 && n >= 1;
       const handOut = usable && !!pre && u.accountEnabled !== false;
       return {
         pre,
@@ -1133,6 +1139,7 @@ export function accountList(
         c,
         handOut,
         usable,
+        inClass: gs.length > 0,
         licKnown: !!skus.length && lic.every((x) => x.indexOf('(이름 모름') !== 0),
         prof: profileOfDir(u),
         disp: String(u.displayName || '').trim(),
@@ -1181,7 +1188,7 @@ export function accountList(
   });
   // 올리기 양식: 지금 학년도 주소(앞자리가 없는 학교는 전부)·로그인되는 학번 모양 계정. 새 학년도 학년·반·번호는 비워 둔다(그대로 올려 잘못 바뀌지 않게)
   const upload = rows
-    .filter((r) => r.usable && (main ? r.pre === main : !r.pre))
+    .filter((r) => r.usable && ((main ? r.pre === main : !r.pre) || r.inClass))
     .map((r) => {
       const [g, c, n, id, , upn] = r.row;
       const rest = r.row[12].split(', ').filter((x) => x && x !== '로그인 막힘');
@@ -1192,6 +1199,6 @@ export function accountList(
       // 표시 이름·새 계정은 지금 값(그대로 두면 바뀌지 않음, 주소 바꾸는 학생의 옛 표시 이름은 새 학번으로 앱이 고침)
       return ['', '', '', p.surname, p.givenName, r.disp, upn, id, upn, '', '', r.licKnown ? r.row[9] : '', p.jobTitle, '', p.officeLocation, p.businessPhones, note];
     });
-  const uploadOtherYear = rows.filter((r) => r.usable && !(main ? r.pre === main : !r.pre)).length;
+  const uploadOtherYear = rows.filter((r) => r.usable && !r.inClass && !(main ? r.pre === main : !r.pre)).length;
   return { rows: rows.map((r) => r.row), sheets, excluded: rows.filter((r) => !r.handOut).length, prefixes: many ? pres : [], upload, uploadOtherYear, uploadPrefix: main || '' };
 }
