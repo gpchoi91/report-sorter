@@ -369,3 +369,16 @@ describe('2회차: 예약 늦음·졸업생 지울 날', () => {
   });
 });
 
+
+describe('runbook 함수 이름', () => {
+  // Windows PowerShell 5.1 기본 별칭(별칭이 함수보다 먼저 불림: 'Sp' 함수가 Set-ItemProperty로 불린 사고, 1.97.3)
+  const ALIASES = (
+    '% ? ac asnp cat cd chdir clc clear clhy cli clp cls clv cnsn compare copy cp cpi cpp curl cvpa dbp del diff dir dnsn ebp echo epal epcsv epsn erase etsn exsn fc fhx fl foreach ft fw ' +
+    'gal gbp gc gci gcm gcs gdr ghy gi gjb gl gm gmo gp gps gpv group gsn gsnp gsv gu gv gwmi h history icm iex ihy ii ipal ipcsv ipmo ipsn irm ise iwmi iwr kill lp ls man md measure mi mount move mp mv nal ndr ni nmo npssc nsn nv ogv oh popd ps pushd pwd r rbp rcjb rcsn rd rdr ren ri rjb rm rmdir rmo rni rnp rp rsn rsnp rujb rv rvpa rwmi sajb sal saps sasv sbp sc select set shcm si sl sleep sls sort sp spjb spps spsv start sujb sv swmi tee trcm type wget where wjb write'
+  ).split(' ');
+  test('기본 별칭과 같은 이름의 함수가 없음', () => {
+    const names = (graphRunbookScript().match(/^function ([A-Za-z-]+)/gm) || []).map((x) => x.slice(9).toLowerCase());
+    expect(names.length).toBeGreaterThan(10);
+    expect(names.filter((n) => ALIASES.indexOf(n) >= 0)).toEqual([]);
+  });
+});
