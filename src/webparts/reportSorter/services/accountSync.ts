@@ -1027,6 +1027,7 @@ export async function rollbackAcctRun(deps: IAcctDeps, at: string): Promise<IAcc
         }
         acc = await undoAccess({ call: deps.call, scopes: ACCESS_WRITE, test: sim }, it.userId, it.access, now, sim, !it.result);
         notes.push(...acc.notes);
+        if ((it.access.mailAdd || []).length || (it.access.mailRemove || []).length) notes.push('메일 그룹은 여기서 되돌리지 않습니다(메일 그룹 실행 기록에서 되돌림).');
         if (it.access.usageLocation && acc.ok) notes.push(`사용 위치(${it.access.usageLocation})는 그대로 둡니다.`);
       }
       const any = (k: string): boolean => fieldUndo === k;

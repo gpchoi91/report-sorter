@@ -726,6 +726,28 @@ export function groupAllowed(cfg: Pick<IRunnerConfig, 'groupPattern' | 'allowGro
   }
 }
 
+/** 관리자가 고른 허용 그룹인지(반 그룹 모양은 보지 않음, v4 실행기부터) */
+export function allowListed(cfg: Pick<IRunnerConfig, 'allowGroups' | 'runbookVersion'> | undefined, mail: string): boolean {
+  return !!cfg && (cfg.runbookVersion || 0) >= ALLOW_RUNBOOK && (cfg.allowGroups || []).indexOf(lower(mail)) >= 0;
+}
+
+/** 실행기에 저장된 허용 그룹(Automation 변수). 없으면 [] — 설정 파일 값이 아니라 이것을 기준으로 다시 설정한다 */
+export async function readAllowVariable(d: IRunnerDeps, c: IRunnerConfig): Promise<string[]> {
+  try {
+    const r = await arm<{ properties?: { value?: string } }>(d, 'GET', `${armBase(c)}/variables/${ALLOW_VARIABLE}?api-version=${AUTOMATION_API}`);
+    const raw = r && r.properties && r.properties.value;
+    let v = '';
+    try {
+      v = String(JSON.parse(String(raw || '""')) || '');
+    } catch {
+      v = '';
+    }
+    return cleanAllow(v.split(';'));
+  } catch {
+    return [];
+  }
+}
+
 /** 반 그룹 모양에 맞는 주소인지(허용 목록 제외) */
 export function patternMatches(cfg: Pick<IRunnerConfig, 'groupPattern'> | undefined, mail: string): boolean {
   return groupAllowed(cfg ? { groupPattern: cfg.groupPattern } : undefined, mail);

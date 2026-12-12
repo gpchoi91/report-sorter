@@ -457,3 +457,21 @@ describe('1.92.0 허용 그룹(반 그룹 말고 바꿔도 되는 메일 그룹)
     expect((calls[1].b as { properties: { value: string } }).properties.value).toBe(JSON.stringify(''));
   });
 });
+
+describe('1.92.0 검토 2회차', () => {
+  it('allowListed: 허용 목록만(반 그룹 모양은 아님), v4부터', async () => {
+    const { allowListed } = await import('./exoRunner');
+    const c4 = { allowGroups: ['teach@s.kr'], runbookVersion: 4 };
+    expect(allowListed(c4, 'TEACH@s.kr')).toBe(true);
+    expect(allowListed(c4, '110@s.kr')).toBe(false);
+    expect(allowListed({ ...c4, runbookVersion: 3 }, 'teach@s.kr')).toBe(false);
+    expect(allowListed(undefined, 'teach@s.kr')).toBe(false);
+  });
+  it('readAllowVariable: 실행기 변수 값을 읽고, 없거나 못 읽으면 빈 목록', async () => {
+    const { readAllowVariable } = await import('./exoRunner');
+    const ok = { call: async () => ({ properties: { value: JSON.stringify('b@s.kr;A@s.kr;bad') } }) } as never;
+    expect(await readAllowVariable(ok, cfg)).toEqual(['a@s.kr', 'b@s.kr']);
+    const missing = { call: async () => { throw Object.assign(new Error('nf'), { status: 404 }); } } as never;
+    expect(await readAllowVariable(missing, cfg)).toEqual([]);
+  });
+});

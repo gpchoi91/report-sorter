@@ -46,7 +46,7 @@ import {
   staffAccounts
 } from '../services/accountSync';
 import { IAccessChange, IAccessData, MailOk, SKU_READ_SCOPES, accessEmpty, loadAccess } from '../services/m365Ops';
-import { IMailOp, groupAllowed } from '../services/exoRunner';
+import { IMailOp, allowListed } from '../services/exoRunner';
 import { MailRunBox, runnerUsable, useRunnerConfig } from './MailRun';
 import { AcctIntro, DropZone, More, StepTitle, TemplateBar } from './AccountShared';
 
@@ -234,11 +234,15 @@ export function AdminAccounts(props: IProps): React.ReactElement {
   // 메일 그룹 자동 실행기에서 허용한 메일 그룹은 그룹 칸에서 바꿀 수 있다(실행 뒤 따로 바꿈)
   const runner = useRunnerConfig(graph, data);
   const mailOk = React.useMemo<MailOk | undefined>(
-    () => (runnerUsable(graph, runner.cfg) ? (g) => !!g.mail && groupAllowed(runner.cfg, g.mail) : undefined),
+    // 선생님 화면은 관리자가 허용 그룹으로 고른 메일 그룹만(반 그룹 모양 110@ 등 학생 반 그룹은 담임이 들어 있어도 건드리지 않음)
+    () => (runnerUsable(graph, runner.cfg) ? (g) => !!g.mail && allowListed(runner.cfg, g.mail) : undefined),
     [graph, runner.cfg]
   );
   /** 바꾸기 뒤 메일 그룹 자동 실행기로 바꿀 건 */
   const [mailOps, setMailOps] = React.useState<{ key: string; ops: IMailOp[] } | undefined>();
+  const [mailDone, setMailDone] = React.useState(false);
+  // 메일 그룹을 아직 바꾸지 않았는데 화면을 떠나면 상자가 사라진다
+  useLeaveGuard(!!mailOps && !mailDone);
   const loc = data.settingsLoc;
 
   const loadUsers = React.useCallback(async (): Promise<IAcctUser[]> => {
@@ -409,6 +413,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
         if (it.result && it.result !== 'fail') done[it.userId] = true;
       });
       const mops = teacherMailOps(freshPicked.filter((c) => done[c.userId]));
+      setMailDone(false);
       setMailOps(mops.length ? { key: r.run.at, ops: mops } : undefined);
       clearTeacherCache();
       audit('admin', `계정 정보 바꾸기${test ? '(테스트)' : ''}`, r.ok + r.simulated + r.unverified + r.partial, r.failed || r.partial ? `실패 ${r.failed}, 일부 ${r.partial}` : undefined);
@@ -438,7 +443,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
       setBusy('권한을 확인하는 중…');
       await ensureWriteScope(
         call,
-        run.items.some((i) => !accessEmpty(i.access))
+        run.items.some((i) => !!i.access && (i.access.groupsAdd.length + i.access.groupsRemove.length + i.access.licAdd.length + i.access.licRemove.length > 0))
       );
       setBusy('바꾸기 전 값으로 되돌리는 중… 끝날 때까지 이 화면을 닫지 마세요.');
       const r = await rollbackAcctRun(deps(), run.at);
@@ -781,6 +786,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
             styles={{ root: { marginTop: 10 }, text: { wordBreak: 'keep-all' } }}
           >
             {applied.ok > 0 && <div>✅ {applied.ok}명의 계정 정보를 바꿨습니다.</div>}
+            {mailOps && !mailDone && <div>📬 메일 그룹 {mailOps.ops.length}건은 아직 바뀌지 않았습니다. 아래 상자에서 &apos;앱에서 바로 바꾸기&apos;를 눌러야 끝납니다.</div>}
             {applied.simulated > 0 && <div>🧪 테스트 주소라 {applied.simulated}명은 바꾼 것처럼 기록만 남겼습니다(실제로는 그대로).</div>}
             {applied.partial > 0 && <div>⚠ {applied.partial}명은 일부만 바뀌었습니다(그룹·라이선스 중 ❌ 표시). 아래 기록의 &apos;자세히&apos;에서 까닭을 볼 수 있습니다.</div>}
             {applied.unverified > 0 && <div>⏳ {applied.unverified}명은 바꿨지만 바로 확인되지 않았습니다. 몇 분 뒤 Microsoft 365 관리 센터에서 확인해 주세요.</div>}
@@ -797,12 +803,14 @@ export function AdminAccounts(props: IProps): React.ReactElement {
             allowed={props.allowed}
             ops={mailOps.ops}
             source="선생님 계정 정보"
-            title="📬 선생님 메일 그룹 회원 바꾸기"
+            title="📬 메일 그룹 회원 바꾸기"
+            onDone={() => setMailDone(true)}
             fallback={
-              <div className={styles.muted} style={{ wordBreak: 'keep-all', marginTop: 6 }}>
-                Exchange 관리 센터(admin.exchange.microsoft.com) › 받는 사람 › 그룹에서 그룹을 열어 구성원을 넣고 빼 주세요. 자동 실행기를 쓰려면 ⚙️ 관리 › 메일 그룹 자동 실행에서 실행기를 만들고 이 그룹을
-                &apos;반 그룹 말고 바꿔도 되는 메일 그룹&apos;에 골라 둡니다. 메일 그룹은 위 계정 기록의 되돌리기로 돌아가지 않으니, 되돌릴 때는 메일 그룹 실행 기록에서 되돌립니다.
-              </div>
+              <ol className={styles.muted} style={{ wordBreak: 'keep-all', margin: '6px 0 0', paddingLeft: 20 }}>
+                <li>직접 바꾸기: Exchange 관리 센터(admin.exchange.microsoft.com)에서 그룹을 찾아 구성원을 넣고 뺍니다.</li>
+                <li>앱에서 바꾸려면: ⚙️ 관리 › 메일 그룹 자동 실행에서 이 그룹을 &apos;바꿔도 되는 메일 그룹&apos;으로 골라 둡니다.</li>
+                <li>되돌리기: 메일 그룹은 계정 기록이 아니라 메일 그룹 실행 기록에서 되돌립니다.</li>
+              </ol>
             }
           />
         )}

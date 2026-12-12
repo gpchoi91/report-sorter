@@ -36,6 +36,7 @@ import {
   ensurePatternVariable,
   ensureAllowVariable,
   cleanAllow,
+  readAllowVariable,
   isRunnerGroup,
   patternMatches,
   ALLOW_MAX,
@@ -127,10 +128,10 @@ export function AdminMailRunner(props: IProps): React.ReactElement {
       <h4 className={styles.mySetHead}>📬 메일 그룹 자동 실행</h4>
       <p style={{ marginTop: 0, wordBreak: 'keep-all' }}>
         반 그룹(110@·201@ 같은 <b>메일 그룹·배포 목록</b>)은 Microsoft가 웹 앱에서 회원을 바꾸지 못하게 막아 두어, 지금까지는 PowerShell 명령이나 관리 센터에서 직접 넣어야 했습니다. 학교 Azure 구독에 작은
-        실행기(Azure Automation)를 한 번 만들어 두면, 학생 계정 학년 전환·🧰 간편 관리센터·🔄 학적변동 계정 화면에서 <b>&apos;앱에서 바로 바꾸기&apos;</b> 단추 하나로 넣고 뺄 수 있습니다.
+        실행기(Azure Automation)를 한 번 만들어 두면, 학생 계정 학년 전환·선생님 계정·🧰 간편 관리센터·🔄 학적변동 계정 화면에서 <b>&apos;앱에서 바로 바꾸기&apos;</b> 단추 하나로 넣고 뺄 수 있습니다.
       </p>
       <ul className={styles.muted} style={{ marginTop: 0, paddingLeft: 18, wordBreak: 'keep-all' }}>
-        <li>실행기는 반 그룹 주소 모양(기본: 110@처럼 숫자 3~4자리)에 맞는 메일 그룹·메일 사용 보안 그룹의 회원 넣기·빼기만 합니다. 다른 그룹은 바꾸지 않습니다.</li>
+        <li>실행기는 반 그룹 주소 모양(기본: 110@처럼 숫자 3~4자리)에 맞는 메일 그룹과, 아래 &apos;반 그룹 말고 바꿔도 되는 메일 그룹&apos;에 고른 그룹의 회원 넣기·빼기만 합니다. 다른 그룹은 바꾸지 않습니다.</li>
         <li>앱은 비밀 키를 갖고 있지 않습니다. 실행하는 분의 로그인으로 Azure에 작업을 만들고, 이 실행기에 권한을 받은 분(아래 &apos;실행 권한&apos;)과 구독 소유자만 실행할 수 있습니다.</li>
         <li>비용: Azure Automation은 한 달 500분까지 무료이고, 한 번에 1~3분 걸립니다(학교 사용량이면 사실상 0원).</li>
         <li>모든 실행은 &apos;00. 앱 설정/관리자 기록/메일 그룹 실행 기록.json&apos;에 남고, 아래 실행 기록에서 되돌릴 수 있습니다.</li>
@@ -270,7 +271,7 @@ function SetupPanel(p: { graph: Graph; data: IAppData; config: IAppConfig; cfg?:
       location: String(form.location),
       organization: String(form.organization).trim().toLowerCase(),
       groupPattern: String(form.groupPattern || DEFAULT_GROUP_PATTERN).trim(),
-      allowGroups: cleanAllow(p.cfg && p.cfg.allowGroups)
+      allowGroups: []
     };
     const mark = (k: string, s: StepState, note?: string): void => setSteps((x) => ({ ...x, [k]: { s, note } }));
     SETUP_STEPS.forEach((s) => mark(s.key, 'wait'));
@@ -311,6 +312,8 @@ function SetupPanel(p: { graph: Graph; data: IAppData; config: IAppConfig; cfg?:
       mark(cur, 'run');
       setBusy(`${stepLabel('variable')} 중…`);
       await ensurePatternVariable(d, c);
+      // 허용 그룹은 설정 파일(담당자도 고칠 수 있음)이 아니라 실행기에 이미 저장된 값을 그대로 쓴다(새 실행기면 비움)
+      c.allowGroups = await readAllowVariable(d, c);
       await ensureAllowVariable(d, c);
       mark(cur, 'ok', c.allowGroups && c.allowGroups.length ? `${c.groupPattern} + 허용 그룹 ${c.allowGroups.length}개` : c.groupPattern);
       cur = 'runbook';
@@ -541,12 +544,17 @@ function AllowGroups(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig; 
       <div className={styles.muted} style={{ wordBreak: 'keep-all' }}>
         실행기는 반 그룹 주소 모양({cfg.groupPattern || DEFAULT_GROUP_PATTERN})의 메일 그룹만 바꿉니다. 선생님 부서·업무 메일 그룹도 앱(선생님 계정·간편 관리센터·학생 계정 &apos;추가 그룹&apos;)에서 바로 바꾸려면 여기서 골라 두세요.
       </div>
-      <ul className={styles.muted} style={{ margin: '4px 0', paddingLeft: 18, wordBreak: 'keep-all' }}>
-        <li>고른 그룹은 실행 권한이 있는 관리자·담당자 누구나 회원을 넣고 뺄 수 있게 됩니다. 관리자 권한·앱 설정 폴더·중요한 파일 권한에 쓰는 그룹은 고르지 마세요.</li>
-        <li>고르지 않은 메일 그룹은 앱이 바꾸지 않고 Exchange 관리 센터·PowerShell로 안내합니다.</li>
-        <li>목록에는 메일 그룹(배포 목록·메일 사용 보안 그룹)만 나옵니다. Microsoft 365 그룹·동적 그룹·학교 서버에서 받아 오는 그룹은 앱이 직접 바꾸거나 바꿀 수 없어 나오지 않습니다.</li>
-        <li>저장은 Azure 구독 소유자만 할 수 있습니다.</li>
-      </ul>
+      <div className={styles.mcWarn} style={{ margin: '4px 0' }}>
+        ⚠ 고른 그룹은 관리자·담당자 누구나 회원을 넣고 뺄 수 있게 됩니다. 관리자 권한·중요한 파일에 쓰는 그룹은 고르지 마세요.
+      </div>
+      <details>
+        <summary className={styles.muted}>자세히</summary>
+        <ul className={styles.muted} style={{ margin: '4px 0', paddingLeft: 18, wordBreak: 'keep-all' }}>
+          <li>고르지 않은 메일 그룹은 앱이 바꾸지 않고 Exchange 관리 센터·명령 파일로 안내합니다.</li>
+          <li>앱이 바꿀 수 없는 그룹(동적 그룹·학교 서버에서 받아 오는 그룹)과 앱이 직접 바꾸는 Microsoft 365 그룹은 목록에 나오지 않습니다.</li>
+          <li>저장은 Azure 구독 소유자만 할 수 있습니다.</li>
+        </ul>
+      </details>
       {cur.length > 0 ? (
         <ul style={{ margin: '6px 0', paddingLeft: 18 }}>
           {cur.map((m) => (
@@ -581,7 +589,7 @@ function AllowGroups(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig; 
                   <div key={m} style={{ display: 'flex', gap: 6, alignItems: 'flex-start', padding: '3px 0', wordBreak: 'keep-all' }}>
                     <Checkbox checked={!!pick[m]} disabled={!!busy} onChange={(_, v) => setPick({ ...pick, [m]: !!v })} ariaLabel={`목록에 없는 그룹 ${m}`} />
                     <span className={styles.badText}>
-                      <Upn v={m} /> — 지금 메일 그룹 목록에 없습니다(지워졌거나 주소가 바뀜). 체크를 풀어 빼 주세요.
+                      <Upn v={m} /> — 목록에 없는 주소입니다. 체크를 풀어 빼 주세요.
                     </span>
                   </div>
                 ))}
@@ -597,7 +605,9 @@ function AllowGroups(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig; 
                 ))}
               </div>
               <div className={styles.muted}>
-                {pickedKeys.length}개 고름{tooMany ? ` — 최대 ${ALLOW_MAX}개까지만 됩니다.` : ''}
+                {pickedKeys.length}개 고름
+                {tooMany && <span className={styles.badText}> — 최대 {ALLOW_MAX}개까지만 됩니다.</span>}
+                {groups && !changed && <span> · 바뀐 것이 없습니다.</span>}
               </div>
             </>
           )}
@@ -672,7 +682,17 @@ function RunnerStatus(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig;
         text: m.state === 'ready' ? `Exchange 모듈 준비됨(${m.version || ''})` : m.state === 'importing' ? 'Exchange 모듈을 넣는 중(잠시 뒤 다시 확인)' : `Exchange 모듈 없음·실패${m.error ? `: ${m.error}` : ''} → 다시 설정하기`
       });
       const v = await publishedRunbookVersion(d, cfg);
-      out.push({ ok: v === RUNBOOK_VERSION, text: v === RUNBOOK_VERSION ? `실행기 v${v} 게시됨` : v ? `실행기 v${v}(새 버전 v${RUNBOOK_VERSION} 있음) → 다시 설정하기` : '실행기가 게시되지 않음 → 다시 설정하기' });
+      out.push({
+        ok: v >= 3,
+        text:
+          v === RUNBOOK_VERSION
+            ? `실행기 v${v} 게시됨`
+            : v >= 3
+              ? `실행기 v${v} 게시됨(반 그룹은 그대로 됨. 허용 그룹을 쓰려면 아래 '그룹 고르기' › '저장'으로 v${RUNBOOK_VERSION}이 올라감)`
+              : v
+                ? `실행기 v${v}(새 버전 v${RUNBOOK_VERSION} 있음) → 다시 설정하기`
+                : '실행기가 게시되지 않음 → 다시 설정하기'
+      });
     } catch (e) {
       const st = (e as { status?: number }).status;
       out.push({ ok: false, text: st === 403 ? '모듈·실행기 상태는 구독 소유자만 볼 수 있습니다(실행 권한만 있으면 실행에는 문제 없음).' : armError(e) });
