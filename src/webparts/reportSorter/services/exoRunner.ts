@@ -496,11 +496,12 @@ export function friendlyExo(e: string): string {
   const s = String(e || '');
   if (/bad op/i.test(s)) return "실행기가 예전 버전이라 하지 못했습니다. 구독 소유자가 관리 › 메일 그룹 자동 실행에서 '다시 설정하기'를 눌러 주세요.";
   if (/create failed/i.test(s)) return '그룹을 만들지 못해 넣지 않았습니다.';
+  if (/tag not set, group left/i.test(s)) return '그룹을 만들었지만 앱 표시를 붙이지 못했고 다시 지우지도 못했습니다. Exchange 관리 센터에서 그 그룹을 지운 뒤 다시 만들어 주세요.';
   if (/tag not set/i.test(s)) return '그룹을 만들었지만 앱 표시를 붙이지 못해 다시 지웠습니다. 잠시 뒤 다시 만들어 주세요.';
   if (/reserved address/i.test(s)) return '관리용으로 남겨 둔 주소라 만들지 않았습니다.';
-  if (/group not empty/i.test(s)) return '그룹에 회원이 남아 있어 지우지 않았습니다(그 뒤 넣은 회원이 있음).';
+  if (/group not empty/i.test(s)) return `빼지 못한 회원이나 그 뒤 넣은 회원이 남아 그룹을 지우지 않았습니다. 회원을 뺀 뒤 ${CREATED_DELETE_DAYS}일 안에 되돌리기를 다시 누르거나 Exchange 관리 센터에서 지워 주세요.`;
   if (/too old to delete/i.test(s)) return `만든 지 ${CREATED_DELETE_DAYS}일이 지나 앱에서 지우지 않았습니다(Exchange 관리 센터에서 지워 주세요).`;
-  if (/group exists/i.test(s)) return '같은 주소나 이름의 그룹·계정이 이미 있습니다. 다른 주소로 만들어 주세요.';
+  if (/group exists/i.test(s)) return '같은 주소나 이름의 그룹·계정이 이미 있습니다. 다른 이름이나 주소로 만들어 주세요.';
   if (/not created by app/i.test(s)) return '앱이 만든 그룹이 아니라 지우지 않았습니다.';
   if (/bad group name|bad kind|domain not accepted/i.test(s)) return '그룹 이름·종류·주소 도메인이 맞지 않아 만들지 않았습니다.';
   if (/group not allowed/i.test(s)) return '실행기가 맡는 반 그룹 주소 모양이 아닙니다(PowerShell 명령으로 바꿔 주세요).';
@@ -576,7 +577,7 @@ export function runbookScript(): string {
     '  if (-not $groups.ContainsKey($k)) {',
     '    try {',
     '      $d = Get-DistributionGroup -Identity $g -ErrorAction Stop',
-    `      $groups[$k] = @{ ok = (@('MailUniversalDistributionGroup', 'MailUniversalSecurityGroup') -contains [string]$d.RecipientTypeDetails); type = [string]$d.RecipientTypeDetails; mine = ([string]$d.CustomAttribute15 -eq '${CREATED_TAG}'); age = ((Get-Date).ToUniversalTime() - ([datetime]$d.WhenCreatedUTC)).TotalHours }`,
+    `      $groups[$k] = @{ ok = (@('MailUniversalDistributionGroup', 'MailUniversalSecurityGroup') -contains [string]$d.RecipientTypeDetails); type = [string]$d.RecipientTypeDetails; mine = ([string]$d.CustomAttribute15 -eq '${CREATED_TAG}'); age = ((Get-Date).ToUniversalTime() - ([datetime]$d.WhenCreatedUTC)).TotalHours; name = [string]$d.DisplayName }`,
     '    } catch {',
     '      $groups[$k] = @{ ok = $false; type = \'notfound\'; err = [string]$_.Exception.Message }',
     '    }',
@@ -600,6 +601,7 @@ export function runbookScript(): string {
     "  if ($created.ContainsKey($gk) -and $o.op -ne 'delete') { return $null }",
     "  if ($o.op -eq 'delete') {",
     '    $gi = Get-G ([string]$o.g)',
+    "    if ($gi.type -eq 'notfound') { $groups.Remove($gk); return $null }",
     `    if (-not $gi.ok -or -not $gi.mine) { return 'not created by app' }`,
     `    if ($gi.age -gt ${CREATED_DELETE_DAYS * 24}) { return 'too old to delete' }`,
     '    return $null',
@@ -623,10 +625,16 @@ export function runbookScript(): string {
     "  $gd = $g.Split('@')[1].ToLower(); $alias = $g.Split('@')[0]",
     "  if (-not $domains.ContainsKey($gd)) { Set-R $i 'fail' 'domain not accepted'; return }",
     "  if (-not $domains.ContainsKey(([string]$o.m).Split('@')[1].ToLower())) { Set-R $i 'fail' 'member not in school'; return }",
-    "  if (-not $n -or $n.Length -gt 64 -or $n.IndexOfAny([char[]]'<>;|`\"\\*?') -ge 0 -or $n -match '[\x00-\x1f]' -or -not ($alias -match '^[A-Za-z0-9][A-Za-z0-9._-]*$')) { Set-R $i 'fail' 'bad group name'; return }",
+    "  if (-not $n -or $n.Length -gt 64 -or $n.IndexOfAny([char[]]'<>;|`\"\\*?') -ge 0 -or $n -match '[\\x00-\\x1f]' -or -not ($alias -match '^[A-Za-z0-9][A-Za-z0-9._-]*$')) { Set-R $i 'fail' 'bad group name'; return }",
     "  if ($reserved.ContainsKey($alias.ToLower())) { Set-R $i 'fail' 'reserved address'; return }",
     "  if (-not ($k -eq 'distribution' -or $k -eq 'security')) { Set-R $i 'fail' 'bad kind'; return }",
-    "  try { Get-Recipient -Identity $g -ErrorAction Stop | Out-Null; Set-R $i 'fail' 'group exists'; return } catch { }",
+    '  $exists = $false; try { Get-Recipient -Identity $g -ErrorAction Stop | Out-Null; $exists = $true } catch { }',
+    '  if ($exists) {',
+    `    # a retry after the group was really made (result lost): same name, our tag, made within ${CREATED_GRACE_HOURS} hours = done`,
+    '    $groups.Remove($g.ToLower()); $ge = Get-G $g',
+    `    if ($ge.ok -and $ge.mine -and $ge.age -le ${CREATED_GRACE_HOURS} -and $ge.name -eq $n) { $createFailed.Remove($g.ToLower()); $created[$g.ToLower()] = $true; Set-R $i 'ok' $null; return }`,
+    "    Set-R $i 'fail' 'group exists'; return",
+    '  }',
     "  if ($dry) { $createFailed.Remove($g.ToLower()); $created[$g.ToLower()] = $true; Set-R $i 'dry' $null; return }",
     '  try {',
     "    $type = 'Distribution'; if ($k -eq 'security') { $type = 'Security' }",
@@ -641,13 +649,12 @@ export function runbookScript(): string {
     '  for ($t = 0; $t -lt 6 -and -not $tagged; $t++) {',
     `    try { Set-DistributionGroup -Identity $g -CustomAttribute15 '${CREATED_TAG}' -BypassSecurityGroupManagerCheck -ErrorAction Stop | Out-Null; $tagged = $true } catch { Start-Sleep -Seconds 10 }`,
     '  }',
-    "  if ([string]$o.d) { try { Set-DistributionGroup -Identity $g -Description ([string]$o.d) -BypassSecurityGroupManagerCheck -ErrorAction Stop | Out-Null } catch { try { Set-Group -Identity $g -Notes ([string]$o.d) -BypassSecurityGroupManagerCheck -ErrorAction Stop | Out-Null } catch { } } }",
     '  if (-not $tagged) {',
     '    # without the tag the app could not manage or undo it: remove it again',
-    '    try { Remove-DistributionGroup -Identity $g -BypassSecurityGroupManagerCheck -Confirm:$false -ErrorAction Stop | Out-Null } catch { }',
-    "    Set-R $i 'fail' 'tag not set'",
+    "    try { Remove-DistributionGroup -Identity $g -BypassSecurityGroupManagerCheck -Confirm:$false -ErrorAction Stop | Out-Null; Set-R $i 'fail' 'tag not set' } catch { Set-R $i 'fail' 'tag not set, group left' }",
     '    return',
     '  }',
+    "  if ([string]$o.d) { try { Set-DistributionGroup -Identity $g -Description ([string]$o.d) -BypassSecurityGroupManagerCheck -ErrorAction Stop | Out-Null } catch { try { Set-Group -Identity $g -Notes ([string]$o.d) -BypassSecurityGroupManagerCheck -ErrorAction Stop | Out-Null } catch { } } }",
     '  $createFailed.Remove($g.ToLower())',
     '  $created[$g.ToLower()] = $true',
     '  $groups.Remove($g.ToLower())',
@@ -655,6 +662,11 @@ export function runbookScript(): string {
     '}',
     'function Do-Delete([int]$i, $o) {',
     "  try { $left = @(Get-DistributionGroupMember -Identity ([string]$o.g) -ResultSize 1 -ErrorAction Stop) } catch { Set-R $i 'fail' ([string]$_.Exception.Message); return }",
+    '  # members just removed can stay listed for a few seconds',
+    '  for ($t = 0; $t -lt 3 -and $left.Count -gt 0; $t++) {',
+    '    Start-Sleep -Seconds 15',
+    "    try { $left = @(Get-DistributionGroupMember -Identity ([string]$o.g) -ResultSize 1 -ErrorAction Stop) } catch { Set-R $i 'fail' ([string]$_.Exception.Message); return }",
+    '  }',
     "  if ($left.Count -gt 0) { Set-R $i 'fail' 'group not empty'; return }",
     '  try {',
     '    Remove-DistributionGroup -Identity ([string]$o.g) -BypassSecurityGroupManagerCheck -Confirm:$false -ErrorAction Stop | Out-Null',

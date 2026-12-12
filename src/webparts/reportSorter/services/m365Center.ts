@@ -1485,8 +1485,8 @@ export type NewGroupKind = 'security' | 'm365' | 'distribution' | 'mailSecurity'
 export const GROUP_KIND_TEXT: Record<NewGroupKind, string> = {
   security: '보안 그룹(권한·라이선스·앱 대상 묶음, 메일 없음)',
   m365: 'Microsoft 365 그룹(공유 메일함·일정·파일, 나중에 Teams 팀으로 만들 수 있음)',
-  distribution: '메일 그룹(배포 목록, 메일 보내기용) — PowerShell로 만들기',
-  mailSecurity: '메일 사용 보안 그룹 — PowerShell로 만들기'
+  distribution: '메일 그룹(배포 목록, 메일 보내기용) — 메일 그룹 자동 실행기로 만들기',
+  mailSecurity: '메일 사용 보안 그룹 — 메일 그룹 자동 실행기로 만들기'
 };
 export interface INewGroup {
   kind: NewGroupKind;

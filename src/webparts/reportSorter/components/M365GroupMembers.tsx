@@ -124,7 +124,7 @@ export function GroupMembersTab(p: { data: ICenterData; disabled?: boolean; onPi
             {others > 0 && <span className={styles.muted}> · 앱 계정 목록에 없는 회원 {others}명은 여기서 빼지 않습니다</span>}
           </div>
           {members.length === 0 ? (
-            <p className={styles.muted}>뺄 사람 회원이 없습니다.</p>
+            <p className={styles.muted}>회원이 없습니다.</p>
           ) : (
             <>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 6 }}>

@@ -478,6 +478,18 @@ describe('1.92.0 검토 2회차', () => {
 });
 
 describe('1.95.0 메일 그룹 만들기·지우기', () => {
+  it('runbook 본문에 제어 문자가 없고, 다시 만들기·지우기 재확인이 있음', () => {
+    const ps = runbookScript();
+    // eslint-disable-next-line no-control-regex
+    expect(ps).not.toMatch(/[\x00-\x08\x0b\x0c\x0e-\x1f]/);
+    expect(ps).toContain("'[\\x00-\\x1f]'");
+    expect(ps).toContain('tag not set, group left');
+    expect(ps).toContain('$ge.name -eq $n');
+    expect(ps).toContain("if ($gi.type -eq 'notfound') { $groups.Remove($gk); return $null }");
+    expect(ps).toContain('Start-Sleep -Seconds 15');
+    expect(friendlyExo('tag not set, group left')).toContain('Exchange 관리 센터');
+    expect(friendlyExo('group not empty')).toContain('빼지 못한 회원');
+  });
   const create: IMailOp = { g: 'club@s.kr', m: 'me@s.kr', op: 'create', gName: '동아리', kind: 'distribution', desc: '설명' };
   const add = (m: string): IMailOp => ({ g: 'club@s.kr', m, op: 'add' });
   it('opProblem: 이름·종류·주소 모양 검사', () => {

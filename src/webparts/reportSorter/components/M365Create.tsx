@@ -29,7 +29,7 @@ import { isStudentUpn } from '../services/studentAccounts';
 import { ConfirmRun, GroupMulti, PasswordDialog, ScriptBox, SkuChecks, TargetPicker, UserPick, when } from './M365Parts';
 import { ITabProps, ResultBox } from './M365CenterView';
 import { MailRunBox } from './MailRun';
-import { CREATED_DELETE_DAYS, IMailOp } from '../services/exoRunner';
+import { CREATED_DELETE_DAYS, IMailOp, RUNNER_MAX_PER_JOB } from '../services/exoRunner';
 
 /** 학교 계정 도메인 후보(교직원 계정에서 많이 쓰는 순) */
 export function staffDomains(users: ICUser[]): string[] {
@@ -393,6 +393,8 @@ export function NewGroupTab(p: ITabProps): React.ReactElement {
   /** 메일 그룹 상자를 새로 시작할 때만 올림(실행 중 상자가 다시 만들어지지 않게) */
   const [boxN, setBoxN] = React.useState(0);
   const [runBusy, setRunBusy] = React.useState(false);
+  /** 만들기 결과: true = 만들어짐(같은 주소로 다시 만들면 안 됨), false = 못 만듦·되돌려 지움 */
+  const [made, setMade] = React.useState<boolean | undefined>();
   const locked = !!busy || !!mailRun;
   const mailOps = React.useMemo((): IMailOp[] => {
     if (!mailOnly || !domain) return [];
@@ -404,7 +406,12 @@ export function NewGroupTab(p: ITabProps): React.ReactElement {
   }, [mailOnly, domain, g.kind, g.alias, g.name, g.description, members, data.me.mail, data.me.name]);
   const shownOps = mailRun ? mailRun.ops : mailOps;
   const ownerMissing = mailOnly && !data.me.mail;
-  const shownProbs = mailRun ? [] : probs.concat(ownerMissing ? ['내 계정에 메일 주소가 없어 메일 그룹 소유자로 정할 수 없습니다. 메일이 있는 관리자 계정으로 만들어 주세요.'] : []);
+  const shownProbs = mailRun
+    ? []
+    : probs.concat(
+        ownerMissing ? ['내 계정에 메일 주소가 없어 메일 그룹 소유자로 정할 수 없습니다. 메일이 있는 관리자 계정으로 만들어 주세요.'] : [],
+        mailOnly && mailOps.length > RUNNER_MAX_PER_JOB ? [`메일 그룹은 처음 회원을 ${RUNNER_MAX_PER_JOB - 1}명까지 함께 넣을 수 있습니다. 나머지는 만든 뒤 학생·선생님 계정 화면에서 넣어 주세요.`] : []
+      );
 
   const create = async (): Promise<void> => {
     if (lock.current) return;
@@ -495,7 +502,13 @@ export function NewGroupTab(p: ITabProps): React.ReactElement {
               setRunBusy(b);
               p.onBusy(b);
             }}
-            onDone={() => {
+            onDone={(rec) => {
+              const ci = rec.ops.findIndex((o) => o.op === 'create' || o.op === 'delete');
+              const r = ci >= 0 ? (rec.results || []).find((x) => x.i === ci) : undefined;
+              if (r && ci >= 0) {
+                const ok = r.r === 'ok' || r.r === 'already';
+                setMade(rec.ops[ci].op === 'create' ? ok : !ok);
+              }
               p.onDone().catch(() => undefined);
             }}
           />
@@ -522,23 +535,28 @@ export function NewGroupTab(p: ITabProps): React.ReactElement {
       )}
       {result && <ResultBox r={result} />}
       {mailRun && !busy && !runBusy && (
-        <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <DefaultButton
-            text="고쳐서 다시 만들기"
-            onClick={() => {
-              setMailRun(undefined);
-              setBoxN(boxN + 1);
-            }}
-          />
+        <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          {made === false && (
+            <DefaultButton
+              text="고쳐서 다시 만들기"
+              onClick={() => {
+                setMailRun(undefined);
+                setMade(undefined);
+                setBoxN(boxN + 1);
+              }}
+            />
+          )}
           <DefaultButton
             text="다른 그룹 만들기"
             onClick={() => {
               setMailRun(undefined);
+              setMade(undefined);
               setBoxN(boxN + 1);
               setG({ ...g, name: '', alias: '', description: '' });
               setMembers([]);
             }}
           />
+          <span style={{ fontSize: 12, color: '#605e5c' }}>다른 탭에 다녀오면 이 결과 상자는 사라집니다. 그 뒤 되돌리기는 관리 › 메일 그룹 자동 실행의 실행 기록에서 할 수 있습니다.</span>
         </div>
       )}
       {ask && (

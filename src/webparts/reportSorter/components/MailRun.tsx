@@ -184,11 +184,12 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
   const outside = all.length - ops.length;
   const needUpgrade = !!cfg && Object.keys(creating).length > 0 && !canCreate(cfg);
   // 실행 중 창을 닫으면 결과를 못 받고(묶음이 여럿이면 남은 묶음이 시작되지 않음)
-  useLeaveGuard(!!busy);
+  useLeaveGuard(!!busy || !!pendingRec);
   const onBusy = p.onBusy;
+  // 결과를 아직 다 받지 못한 기록이 있을 때도 '바쁨'(그동안 상자를 새로 만들면 되돌리기 정보가 사라짐)
   React.useEffect(() => {
-    if (onBusy) onBusy(!!busy);
-  }, [!!busy]);
+    if (onBusy) onBusy(!!busy || !!pendingRec);
+  }, [!!busy, !!pendingRec]);
   React.useEffect(
     () => () => {
       if (onBusy) onBusy(false);

@@ -1116,7 +1116,7 @@ function RunLog(p: { graph: Graph; data: IAppData; cfg: IRunnerConfig; allowed: 
       {undo && (
         <ConfirmRun
           title="메일 그룹 바꾼 것 되돌리기"
-          lines={[`'${undo.title}'${group(undo).length > 1 ? `(다시 한 ${group(undo).length - 1}번 포함)` : ''}에서 실제로 바뀐 ${groupUndo(undo).length}건을 반대로 되돌립니다(뺀 회원은 다시 넣고, 넣은 회원은 뺍니다).`, '그 뒤에 다른 곳에서 바꾼 회원이면 그 변경도 함께 되돌려질 수 있습니다.']}
+          lines={[`'${undo.title}'${group(undo).length > 1 ? `(다시 한 ${group(undo).length - 1}번 포함)` : ''}에서 실제로 바뀐 ${groupUndo(undo).length}건을 반대로 되돌립니다(뺀 회원은 다시 넣고, 넣은 회원은 빼고, 앱에서 만든 메일 그룹은 지웁니다).`, '그 뒤에 다른 곳에서 바꾼 회원이면 그 변경도 함께 되돌려질 수 있습니다.']}
           okText="되돌리기"
           danger
           onOk={() => doUndo(undo).catch(() => undefined)}
