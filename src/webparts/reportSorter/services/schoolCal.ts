@@ -30,8 +30,10 @@ interface IOutlookEvent {
  */
 export function storedEvents(x: unknown): ICalEvent[] | undefined {
   if (!x) return undefined;
-  const o = x as { events?: ICalEvent[]; value?: IOutlookEvent[]; body?: { value?: IOutlookEvent[] } };
+  const o = x as { events?: ICalEvent[]; value?: IOutlookEvent[]; body?: { value?: IOutlookEvent[] }; ics?: string };
   if (Array.isArray(o.events)) return o.events;
+  // 실행기 자동 작업(학사력 파일 만들기)이 공개 ICS를 그대로 저장한 것
+  if (typeof o.ics === 'string') return parseIcs(o.ics);
   const list: IOutlookEvent[] | undefined = Array.isArray(x) ? (x as IOutlookEvent[]) : o.value || (o.body && o.body.value);
   if (!Array.isArray(list)) return undefined;
   const out: ICalEvent[] = [];

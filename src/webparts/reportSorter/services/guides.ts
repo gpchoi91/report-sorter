@@ -591,6 +591,7 @@ export const FEATURE_TABS: { [feature: string]: ITabDef[] } = {
     { key: 'yearList', name: '새 학년도 체크리스트' },
     { key: 'newYear', name: '새 학년도·학생 자료' },
     { key: 'mailRunner', name: '메일 그룹 자동 실행' },
+    { key: 'runnerTasks', name: '실행기 자동 작업', after: 'mailRunner' },
     { key: 'academic', name: '학사력 일정 넣기' },
     { key: 'auto', name: '알림·자동화' },
     { key: 'log', name: '사용 기록' },

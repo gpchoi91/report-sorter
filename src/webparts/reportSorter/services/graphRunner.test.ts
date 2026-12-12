@@ -1,0 +1,324 @@
+import {
+  CENTER_OPS_PER_JOB,
+  DEFAULT_STUDENT_PATTERN,
+  ICenterOp,
+  ICenterOpResult,
+  ITaskConfig,
+  TASK_META,
+  centerPath,
+  centerResults,
+  cleanTaskConfig,
+  firstStart,
+  parseTaskOutput,
+  runnerCenterCall,
+  scheduleBody,
+  scheduleName,
+  scheduleSig,
+  schedText,
+  splitCenterOps,
+  syncSchedules,
+  taskConfigProblems,
+  taskErrorText
+} from './graphRunner';
+import { GRAPH_RUNBOOK_NAME, GRAPH_RUNBOOK_VERSION, RUNBOOK_TEXT, graphRunbookScript } from './graphRunbook';
+import { IRunnerConfig, IRunnerDeps } from './exoRunner';
+import { addGradBatch, activeGradIds, cancelBatch, cleanGradFile, gradCandidates, gradDateProblem, gradStateText, kstDay, removeFromBatch, IGradFile } from './graduates';
+import { auWantChanged } from './auWant';
+import { storedEvents } from './schoolCal';
+import { ICUser } from './m365Center';
+import { centerError, runnerRefusedText } from './m365Center';
+
+const base = (): ITaskConfig =>
+  cleanTaskConfig({ admins: ['A@x.kr'], driveId: 'd', adminFolderId: 'f', settingsFolderId: 's', features: { au: { on: true, days: [1, 3], time: '2:00' } } });
+
+describe('실행기 자동 작업 설정', () => {
+  test('모르는 값은 기본값·꺼짐, 시각·요일 다듬기', () => {
+    const c = base();
+    expect(c.features.au).toEqual({ on: true, days: [1, 3], time: '02:00' });
+    expect(c.features.folder.on).toBe(false);
+    expect(c.features.folder.days).toEqual([1]);
+    expect(c.admins).toEqual(['a@x.kr']);
+    expect(c.studentPattern).toBe(DEFAULT_STUDENT_PATTERN);
+    const bad = cleanTaskConfig({ features: { au: { on: 'yes', days: [9, -1, 2, 2, 1.5], time: '25:00' } }, icsUrl: 'http://x' });
+    expect(bad.features.au).toEqual({ on: false, days: [2], time: '02:00' });
+    expect(bad.icsUrl).toBeUndefined();
+  });
+  test('저장 전 확인', () => {
+    const c = base();
+    expect(taskConfigProblems(c)).toEqual([]);
+    c.features.au.days = [];
+    expect(taskConfigProblems(c).join()).toMatch(/요일/);
+    const d = base();
+    d.features.calendar.on = true;
+    expect(taskConfigProblems(d).join()).toMatch(/학사력/);
+    const e = base();
+    e.admins = [];
+    e.studentPattern = '(';
+    expect(taskConfigProblems(e).length).toBe(2);
+  });
+  test('요일 글', () => {
+    expect(schedText({ on: true, days: [0, 1, 2, 3, 4, 5, 6], time: '02:00' })).toBe('매일 02:00');
+    expect(schedText({ on: true, days: [1, 2, 3, 4, 5], time: '06:30' })).toBe('평일 06:30');
+    expect(schedText({ on: true, days: [1, 5], time: '03:00' })).toBe('월·금 03:00');
+  });
+  test('기능 5개, 관리센터만 예약 없음, 폴더 기본은 주 1회', () => {
+    expect(TASK_META.map((m) => m.key)).toEqual(['au', 'folder', 'graduates', 'calendar', 'center']);
+    expect(TASK_META.filter((m) => !m.scheduled).map((m) => m.key)).toEqual(['center']);
+    expect(TASK_META.filter((m) => m.key === 'folder')[0].def.days.length).toBe(1);
+  });
+});
+
+describe('예약 시각', () => {
+  test('처음 실행은 10분 뒤 이후의 그 한국 시각', () => {
+    // 한국 2026-12-12 01:55 → 02:00은 10분이 안 남아 다음 날
+    const now = new Date('2026-12-11T16:55:00Z');
+    expect(firstStart({ on: true, days: [1], time: '02:00' }, now)).toBe('2026-12-13T02:00:00+09:00');
+    expect(firstStart({ on: true, days: [1], time: '03:00' }, now)).toBe('2026-12-12T03:00:00+09:00');
+    // 한국 23:00 → 06:30은 다음 날
+    expect(firstStart({ on: true, days: [1], time: '06:30' }, new Date('2026-12-12T14:00:00Z'))).toBe('2026-12-13T06:30:00+09:00');
+  });
+  test('예약 내용: 매주·요일 영어 이름·설명에 요일·시각', () => {
+    const b = scheduleBody('folder', { on: true, days: [1], time: '02:30' }, new Date('2026-12-12T00:00:00Z'), 'Asia/Seoul') as { properties: Record<string, unknown> };
+    expect(b.properties.frequency).toBe('Week');
+    expect(b.properties.advancedSchedule).toEqual({ weekDays: ['Monday'] });
+    expect(b.properties.description).toBe('rs:1@02:30');
+    expect(scheduleName('au')).toBe('rs-task-au');
+  });
+});
+
+const rc: IRunnerConfig = { v: 1, subscriptionId: 'sub', resourceGroup: 'rg', account: 'acc', location: 'koreacentral', organization: 'x.onmicrosoft.com', principalId: 'pid' };
+
+function fakeArm(state: { schedules: { [n: string]: { description: string; isEnabled: boolean } }; links: { id: string; schedule: string }[] }): { d: IRunnerDeps; log: string[] } {
+  const log: string[] = [];
+  const call = async <T,>(method: string, url: string, body?: unknown): Promise<T> => {
+    const path = url.replace(/^https:\/\/management\.azure\.com\/subscriptions\/sub\/resourceGroups\/rg\/providers\/Microsoft\.Automation\/automationAccounts\/acc/, '').replace(/\?.*$/, '');
+    log.push(`${method} ${path}`);
+    let m = /^\/schedules\/([^/]+)$/.exec(path);
+    if (m) {
+      const n = m[1];
+      if (method === 'GET') {
+        if (!state.schedules[n]) throw Object.assign(new Error('nf'), { status: 404 });
+        return { properties: state.schedules[n] } as unknown as T;
+      }
+      if (method === 'PUT') state.schedules[n] = { description: String((body as { properties: { description: string } }).properties.description), isEnabled: true };
+      if (method === 'PATCH') state.schedules[n].isEnabled = !!(body as { properties: { isEnabled: boolean } }).properties.isEnabled;
+      if (method === 'DELETE') {
+        delete state.schedules[n];
+        state.links = state.links.filter((l) => l.schedule !== n);
+      }
+      return {} as T;
+    }
+    if (path === '/jobSchedules' && method === 'GET')
+      return { value: state.links.map((l) => ({ properties: { jobScheduleId: l.id, schedule: { name: l.schedule }, runbook: { name: GRAPH_RUNBOOK_NAME } } })) } as unknown as T;
+    m = /^\/jobSchedules\/([^/]+)$/.exec(path);
+    if (m) {
+      if (method === 'PUT') state.links.push({ id: m[1], schedule: String((body as { properties: { schedule: { name: string } } }).properties.schedule.name) });
+      if (method === 'DELETE') state.links = state.links.filter((l) => l.id !== m![1]);
+      return {} as T;
+    }
+    throw new Error(`unexpected ${method} ${path}`);
+  };
+  return { d: { call: call as IRunnerDeps['call'], sleep: async () => undefined, now: () => new Date('2026-12-12T00:00:00Z') }, log };
+}
+
+describe('예약 맞추기', () => {
+  test('켠 기능은 예약·연결을 만들고, 그대로면 다시 만들지 않음, 끄면 예약만 끔', async () => {
+    const state = { schedules: {} as { [n: string]: { description: string; isEnabled: boolean } }, links: [] as { id: string; schedule: string }[] };
+    const { d, log } = fakeArm(state);
+    const c = base();
+    await syncSchedules(d, rc, c);
+    expect(state.schedules['rs-task-au']).toEqual({ description: scheduleSig(c.features.au), isEnabled: true });
+    expect(state.links.filter((l) => l.schedule === 'rs-task-au').length).toBe(1);
+    expect(state.schedules['rs-task-folder']).toBeUndefined();
+    log.length = 0;
+    await syncSchedules(d, rc, c);
+    expect(log.filter((l) => /^(PUT|DELETE|PATCH)/.test(l))).toEqual([]);
+    // 요일 바꾸면 지우고 새로(연결은 하나만)
+    c.features.au.days = [2];
+    await syncSchedules(d, rc, c);
+    expect(state.schedules['rs-task-au'].description).toBe('rs:2@02:00');
+    expect(state.links.filter((l) => l.schedule === 'rs-task-au').length).toBe(1);
+    // 끄기
+    c.features.au.on = false;
+    await syncSchedules(d, rc, c);
+    expect(state.schedules['rs-task-au'].isEnabled).toBe(false);
+    // 다시 켜기(같은 요일·시각): 예약만 켬
+    c.features.au.on = true;
+    log.length = 0;
+    await syncSchedules(d, rc, c);
+    expect(state.schedules['rs-task-au'].isEnabled).toBe(true);
+    expect(log.filter((l) => /^PUT/.test(l))).toEqual([]);
+  });
+});
+
+describe('작업 결과', () => {
+  test('마지막 RS_GRAPH 줄', () => {
+    expect(parseTaskOutput('x\nRS_GRAPH:{"ok":true,"events":3}\n')).toEqual({ ok: true, events: 3 });
+    expect(parseTaskOutput('RS_GRAPH:{"ok":1}\nRS_GRAPH:{"ok":false,"error":"feature off"}')).toEqual({ ok: false, error: 'feature off' });
+    expect(parseTaskOutput('nothing')).toBeUndefined();
+    expect(parseTaskOutput('RS_GRAPH:{broken')).toBeUndefined();
+  });
+  test('까닭 글', () => {
+    expect(taskErrorText('feature off')).toMatch(/꺼져/);
+    expect(taskErrorText('want file edited by someone who is not an admin or manager')).toMatch(/관리자/);
+  });
+});
+
+describe('runbook', () => {
+  test('ASCII만, 이름·버전·한글 base64 바꿔 넣음', () => {
+    const s = graphRunbookScript();
+    expect(s.split('').every((ch) => ch.charCodeAt(0) < 128)).toBe(true);
+    expect(s).toContain(`${GRAPH_RUNBOOK_NAME}  RS_RUNBOOK_VERSION=${GRAPH_RUNBOOK_VERSION}`);
+    expect(s).not.toMatch(/__K_|__NAME__|__VERSION__/);
+    Object.keys(RUNBOOK_TEXT).forEach((k) => {
+      const b = Buffer.from(RUNBOOK_TEXT[k], 'utf8').toString('base64');
+      expect(s).toContain(b);
+    });
+    expect(s).toContain('\r\n');
+    expect(GRAPH_RUNBOOK_VERSION).toBeGreaterThanOrEqual(6);
+  });
+});
+
+describe('간편 관리센터 대신 실행', () => {
+  test('경로 다듬기', () => {
+    expect(centerPath('/users/1')).toBe('/users/1');
+    expect(centerPath('https://graph.microsoft.com/v1.0/groups/1/members/$ref')).toBe('/groups/1/members/$ref');
+    expect(centerPath('https://evil.example/x')).toBeUndefined();
+  });
+  test('나누기: 개수·크기', () => {
+    const ops: ICenterOp[] = Array.from({ length: CENTER_OPS_PER_JOB + 5 }, (_, i) => ({ m: 'PATCH', p: `/users/${i}` }));
+    const parts = splitCenterOps(ops);
+    expect(parts.map((p) => p.length)).toEqual([CENTER_OPS_PER_JOB, 5]);
+    const big: ICenterOp[] = [{ m: 'PATCH', p: '/a', b: 'x'.repeat(30000) }, { m: 'PATCH', p: '/b', b: 'x'.repeat(30000) }];
+    expect(splitCenterOps(big, 400, 200000).length).toBe(2);
+  });
+  test('읽기는 그대로, 바꾸기는 모아서 작업 하나로·실패는 상태 코드로', async () => {
+    const reads: string[] = [];
+    const baseCall = async <T,>(m: string, p: string): Promise<T> => {
+      reads.push(`${m} ${p}`);
+      return { value: [] } as unknown as T;
+    };
+    const jobs: ICenterOp[][] = [];
+    let fire: (() => void) | undefined;
+    const call = runnerCenterCall(baseCall, {
+      run: async (ops) => {
+        jobs.push(ops);
+        return ops.map((o, i): ICenterOpResult => (o.p === '/users/bad' ? { i, s: 403, e: 'runner refused: admin role' } : { i, s: o.m === 'POST' ? 201 : 204, b: o.m === 'POST' ? { id: 'new' } : undefined }));
+      },
+      makeError: (s, m) => Object.assign(new Error(m), { status: s }),
+      setTimer: (fn) => {
+        fire = fn;
+      }
+    });
+    await call('GET', '/users?$top=1');
+    expect(reads).toEqual(['GET /users?$top=1']);
+    const a = call('PATCH', '/users/1', { department: 'x' });
+    const b = call('POST', '/users', { displayName: 'n' });
+    const c = call('PATCH', '/users/bad', { department: 'x' });
+    expect(jobs.length).toBe(0);
+    fire!();
+    await expect(a).resolves.toEqual({});
+    await expect(b).resolves.toEqual({ id: 'new' });
+    await expect(c).rejects.toMatchObject({ status: 403 });
+    expect(jobs.length).toBe(1);
+    expect(jobs[0].map((o) => o.p)).toEqual(['/users/1', '/users', '/users/bad']);
+  });
+  test('작업이 실패하면 모두 실패, 결과가 빠진 건 상태 모름', async () => {
+    let fire: (() => void) | undefined;
+    const call = runnerCenterCall(async <T,>() => ({}) as T, {
+      run: async () => [{ i: 0, s: 204 }],
+      makeError: (s, m) => Object.assign(new Error(m), { status: s }),
+      setTimer: (fn) => {
+        fire = fn;
+      }
+    });
+    const a = call('DELETE', '/users/1');
+    const b = call('DELETE', '/users/2');
+    fire!();
+    await expect(a).resolves.toEqual({});
+    await expect(b).rejects.toThrow(/모름/);
+  });
+  test('결과 줄 읽기', () => {
+    expect(() => centerResults(undefined, 1)).toThrow(/끝나지/);
+    expect(() => centerResults({ ok: false, error: 'feature off' }, 1)).toThrow(/꺼져/);
+    expect(centerResults({ ok: true, results: { i: 0, s: 204 } }, 1)).toEqual([{ i: 0, s: 204 }]);
+    expect(centerResults({ ok: true, results: [{ i: 5, s: 204 }, { i: 0, s: 403, e: 'x' }] }, 1)).toEqual([{ i: 0, s: 403, e: 'x' }]);
+  });
+  test('실행기가 막은 까닭은 한국어로', () => {
+    expect(runnerRefusedText('runner refused: admin role')).toMatch(/관리자 역할/);
+    expect(centerError(Object.assign(new Error('runner refused: dynamic group'), { status: 403 }))).toMatch(/동적/);
+  });
+});
+
+const u = (upn: string, name: string, extra: Partial<ICUser> = {}): ICUser => ({ id: `00000000-0000-0000-0000-${String(Math.abs(hash(upn))).padStart(12, '0').slice(0, 12)}`, displayName: name, userPrincipalName: upn, accountEnabled: true, ...extra });
+function hash(s: string): number {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+  return h;
+}
+
+describe('졸업생 계정 정리', () => {
+  const users = [
+    u('27_10101@x.kr', '김가'),
+    u('27_10102@x.kr', '김나'),
+    u('27_20101@x.kr', '이다'),
+    u('26_30101@x.kr', '박졸'),
+    u('26_30102@x.kr', '이다'),
+    u('25_30101@x.kr', '오래'),
+    u('teacher@x.kr', '선생'),
+    u('26_30103@x.kr', '동기', { onPremisesSyncEnabled: true })
+  ];
+  test('지금 앞자리보다 오래된 학생 계정만, 같은 이름 재학생 표시', () => {
+    const r = gradCandidates(users, 2027, ['김가', '김나', '이다'], { v: 1, batches: [] });
+    expect(r.prefix).toBe('27');
+    expect(r.list.map((x) => x.user.userPrincipalName)).toEqual(['25_30101@x.kr', '26_30101@x.kr', '26_30102@x.kr']);
+    expect(r.list.filter((x) => x.nameInRoster).map((x) => x.user.userPrincipalName)).toEqual(['26_30102@x.kr']);
+  });
+  test('학년 전환 전(모두 같은 앞자리)에는 후보 없음', () => {
+    expect(gradCandidates([u('26_10101@x.kr', 'a'), u('26_30101@x.kr', 'b')], 2026, [], { v: 1, batches: [] }).list).toEqual([]);
+  });
+  test('날짜 규칙', () => {
+    expect(gradDateProblem('2026-12-12', '2027-01-11', '2026-12-12')).toBeUndefined();
+    expect(gradDateProblem('2026-12-11', '2027-01-11', '2026-12-12')).toMatch(/오늘/);
+    expect(gradDateProblem('2026-12-12', '2026-12-10', '2026-12-12')).toMatch(/뒤/);
+    expect(gradDateProblem('2026-12-12', '2026-12-15', '2026-12-12')).toMatch(/7일/);
+    expect(kstDay(Date.parse('2026-12-11T16:00:00Z'))).toBe('2026-12-12');
+  });
+  test('묶음 더하기·빼기·취소', () => {
+    const b = { id: 'b1', approvedBy: '관리', approvedByMail: 'a@x', approvedAt: '2026-12-12', blockOn: '2026-12-12', deleteOn: '2027-01-11' };
+    const us = users.slice(3, 5).map((x) => ({ id: x.id, upn: x.userPrincipalName, name: x.displayName }));
+    let f: IGradFile = addGradBatch({ v: 1, batches: [] }, { ...b, users: us });
+    expect(Object.keys(activeGradIds(f)).length).toBe(2);
+    expect(() => addGradBatch(f, { ...b, id: 'b2', users: us })).toThrow(/이미/);
+    f = removeFromBatch(f, 'b1', us[0].id);
+    expect(Object.keys(activeGradIds(f))).toEqual([us[1].id]);
+    f = cancelBatch(f, 'b1', '관리', 'now');
+    expect(activeGradIds(f)).toEqual({});
+    const again = cleanGradFile(JSON.parse(JSON.stringify(f)));
+    expect(again.batches[0].cancelled).toBe(true);
+    expect(cleanGradFile({ batches: [{ blockOn: 'x', deleteOn: '2027-01-01', users: [] }] }).batches).toEqual([]);
+  });
+  test('상태 글', () => {
+    const b = { id: 'b', approvedBy: '', approvedByMail: '', approvedAt: '', blockOn: '2026-12-20', deleteOn: '2027-01-20', users: [], removed: [] };
+    expect(gradStateText(b, undefined, '2026-12-12')).toMatch(/12-20 막기/);
+    expect(gradStateText(b, { blockedAt: 'x' }, '2026-12-21')).toMatch(/지움 예정/);
+    expect(gradStateText(b, { deletedAt: '2027-01-20T00:00:00Z' }, '2027-01-21')).toMatch(/되살리기/);
+    expect(gradStateText(b, { error: 'address changed since approval' }, '2027-01-21')).toMatch(/주소가 바뀌어/);
+  });
+});
+
+describe('담임 권한 목표·학사력 파일', () => {
+  test('명단·역할이 바뀌었을 때만 다시 씀(순서·대소문자 무시)', () => {
+    const cls = [{ grade: 1, cls: 1, students: ['A@x', 'b@x'], teachers: ['t@x'] }];
+    expect(auWantChanged(undefined, cls, 'r')).toBe(true);
+    const cur = { v: 1 as const, roleId: 'r', classes: [{ grade: 1, cls: 1, students: ['b@x', 'a@x'], teachers: ['T@x'] }] };
+    expect(auWantChanged(cur, cls, 'r')).toBe(false);
+    expect(auWantChanged(cur, cls, 'r2')).toBe(true);
+    expect(auWantChanged(cur, [{ ...cls[0], students: ['a@x'] }], 'r')).toBe(true);
+  });
+  test('실행기가 저장한 ICS 학사력.json 읽기', () => {
+    const ics = ['BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'DTSTART;VALUE=DATE:20270302', 'DTEND;VALUE=DATE:20270303', 'SUMMARY:입학식', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+    const ev = storedEvents({ v: 1, source: 'runner', at: 'x', ics });
+    expect(ev).toEqual([{ start: '2027-03-02', end: '2027-03-02', name: '입학식' }]);
+  });
+});

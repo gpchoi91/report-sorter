@@ -1,0 +1,543 @@
+import * as React from 'react';
+import { Checkbox, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, Toggle } from '@fluentui/react';
+import styles from './ReportSorter.module.scss';
+import { IAppConfig, IAppData, IAppSettings, effectiveAdmins, m365Managers, saveSettingsAs } from '../services/config';
+import { Graph, friendlyError } from '../services/graph';
+import { audit } from '../services/audit';
+import { isTestEnv } from '../services/env';
+import { readJson, writeJson } from '../services/store';
+import { centerFolder } from '../services/centerFolder';
+import { ARM, ARM_SCOPES, IRunnerConfig, armError } from '../services/exoRunner';
+import { loadRunnerConfig, runnerDeps } from '../services/exoRunnerStore';
+import {
+  DAY_NAMES,
+  ISchedState,
+  ITaskConfig,
+  ITaskOut,
+  TASK_FILE,
+  TASK_META,
+  TASK_SETUP_SCOPES,
+  TaskKey,
+  cleanTaskConfig,
+  ensureGraphRunbook,
+  ensureSiteGrant,
+  ensureTaskPermissions,
+  readSchedules,
+  resultFile,
+  schedText,
+  scheduleSig,
+  startTaskJob,
+  syncSchedules,
+  taskConfigProblems,
+  taskErrorText,
+  waitTaskJob,
+  writeTaskVariable
+} from '../services/graphRunner';
+import { GRAPH_RUNBOOK_VERSION } from '../services/graphRunbook';
+import { ROLES } from '../services/classPassword';
+import { readAuWant, syncAuWant } from '../services/auWant';
+import { wantFromData } from './AdminPasswordAu';
+import { AdminGraduates } from './AdminGraduates';
+import { SubTitle } from './AccountShared';
+import { useLeaveGuard } from './useLeaveGuard';
+import { useConfirm } from './Confirm';
+import { shortStamp } from '../services/dates';
+
+interface IProps {
+  graph: Graph;
+  data: IAppData;
+  config: IAppConfig;
+  onSettings: (s: IAppSettings) => void;
+}
+
+const lower = (s?: unknown): string => String(s || '').trim().toLowerCase();
+const mails = (xs: { email?: string }[]): string[] => Array.from(new Set(xs.map((x) => lower(x.email)).filter((m) => m.indexOf('@') > 0))).sort();
+const stamp = (iso?: string): string => (iso ? shortStamp(new Date(iso)) : '');
+const TIMES = Array.from({ length: 48 }, (_, i) => `${String(Math.floor(i / 2)).padStart(2, '0')}:${i % 2 ? '30' : '00'}`);
+const JOB_WAIT_MS = 12 * 60 * 1000;
+const num = (x: unknown): number => (typeof x === 'number' && isFinite(x) ? x : 0);
+const sigOf = (t: ITaskConfig): unknown => TASK_META.map((m) => [m.key, t.features[m.key].on, t.features[m.key].days.join(''), t.features[m.key].time]);
+
+/** 화면에 보일 마지막 결과(실행기가 '관리자 기록/실행기 결과 - …json'에 남긴 것) */
+interface IResult extends ITaskOut {
+  at?: string;
+  scheduled?: boolean;
+}
+
+/** 관리자가 관리 화면을 열 때: 담임 권한 맞추기가 켜져 있으면 명단으로 목표 파일을 맞춰 둔다 */
+export function useAuWantAutoSync(graph: Graph, data: IAppData): void {
+  const key = `${data.students.length}|${data.homerooms.length}|${data.rosterError || ''}`;
+  React.useEffect(() => {
+    if (isTestEnv() || data.rosterError || !data.students.length) return;
+    let live = true;
+    readJson<ITaskConfig>(graph, data.settingsLoc, TASK_FILE)
+      .then((t) => {
+        if (!live || !t || !cleanTaskConfig(t).features.au.on) return undefined;
+        return syncAuWant(graph, data.settingsLoc, data, wantFromData(data).want);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [graph, data.settingsLoc, key]);
+}
+
+/**
+ * 관리 › 실행기 자동 작업: 메일 그룹 실행기(같은 Azure Automation 계정)에 자동 작업 runbook을 더 두고
+ * 기능마다 켜기/끄기·요일·시각을 정한다. 켜기/끄기·요일·시각 저장은 Azure 구독 소유자만(실행기가 그 값을 믿음).
+ */
+export function AdminGraphRunner(props: IProps): React.ReactElement {
+  const { graph, data, config } = props;
+  const d = React.useMemo(() => runnerDeps(graph), [graph]);
+  const [rc, setRc] = React.useState<IRunnerConfig | undefined>();
+  const [saved, setSaved] = React.useState<ITaskConfig | undefined>();
+  const [draft, setDraft] = React.useState<ITaskConfig | undefined>();
+  const [scheds, setScheds] = React.useState<{ [k: string]: ISchedState } | undefined>();
+  const [results, setResults] = React.useState<{ [k: string]: IResult | undefined }>({});
+  const [loading, setLoading] = React.useState(true);
+  const [loadErr, setLoadErr] = React.useState<string | undefined>();
+  const [busy, setBusy] = React.useState<string | undefined>();
+  const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
+  const [runs, setRuns] = React.useState<{ [k: string]: string | undefined }>({});
+  const lock = React.useRef(false);
+  useLeaveGuard(!!busy);
+
+  const admins = React.useMemo(() => mails(effectiveAdmins(config, data.settings)), [config, data.settings]);
+  const managers = React.useMemo(() => mails(m365Managers(data.settings)), [data.settings]);
+  const me = lower(data.me.mail || data.me.userPrincipalName);
+  const iAmAdmin = admins.indexOf(me) >= 0;
+
+  const loadResults = React.useCallback(async (): Promise<void> => {
+    const out: { [k: string]: IResult | undefined } = {};
+    await Promise.all(
+      TASK_META.filter((m) => m.scheduled).map((m) =>
+        readJson<IResult>(graph, data.settingsLoc, resultFile(m.key))
+          .then((r) => (out[m.key] = r))
+          .catch(() => undefined)
+      )
+    );
+    setResults(out);
+  }, [graph, data.settingsLoc]);
+
+  const reload = React.useCallback(() => {
+    setLoading(true);
+    setLoadErr(undefined);
+    Promise.all([loadRunnerConfig(graph, data.settingsLoc, true), readJson<ITaskConfig>(graph, data.settingsLoc, TASK_FILE)])
+      .then(([c, t]) => {
+        setRc(c);
+        const tc = t ? cleanTaskConfig(t) : undefined;
+        setSaved(tc);
+        setDraft(tc || cleanTaskConfig({}));
+        if (c && tc) readSchedules(d, c).then(setScheds).catch(() => setScheds(undefined));
+        return loadResults();
+      })
+      .catch((e) => setLoadErr(`설정을 읽지 못했습니다: ${friendlyError(e)}`))
+      .finally(() => setLoading(false));
+  }, [graph, data.settingsLoc, d, loadResults]);
+  React.useEffect(reload, [reload]);
+
+  /** 저장할 값(폴더·관리자·학사력 주소는 지금 값으로) */
+  const build = async (base: ITaskConfig): Promise<ITaskConfig> => {
+    const folder = await centerFolder({ call: (m, p, b) => graph.call(m, p, b), sp: (u, m, p, b) => graph.sp(u, m, p, b) }, data.settingsLoc);
+    const url = data.settings.schoolCal && data.settings.schoolCal.url ? data.settings.schoolCal.url.trim() : undefined;
+    return cleanTaskConfig({
+      ...base,
+      admins,
+      managers,
+      icsUrl: url,
+      driveId: data.settingsLoc.driveId,
+      adminFolderId: folder.id,
+      settingsFolderId: data.settingsLoc.folderId || '',
+      runbookVersion: GRAPH_RUNBOOK_VERSION,
+      savedAt: new Date().toISOString(),
+      savedBy: data.me.displayName
+    });
+  };
+
+  /** 학사력 파일 만들기를 켜면 앱이 '학사력.json'을 예비로 읽게 표시 */
+  const markCalendarFile = async (tc: ITaskConfig): Promise<void> => {
+    if (!tc.features.calendar.on || (data.settings.schoolCal && data.settings.schoolCal.file)) return;
+    const next = await saveSettingsAs(graph, data, { ...data.settings, schoolCal: { ...(data.settings.schoolCal || {}), file: new Date().toISOString() } }, 'schoolCal', data.me.displayName);
+    props.onSettings(next);
+  };
+
+  const ownerError = (e: unknown): string => {
+    const st = (e as { status?: number }).status;
+    if (st === 403 || /AuthorizationFailed/i.test(String((e as Error).message || '')))
+      return '이 계정은 실행기 설정을 바꿀 수 없습니다. 켜기/끄기·요일·시각은 Azure 구독 소유자 계정으로 저장해 주세요(실행기가 그 값만 믿습니다).';
+    return st !== undefined ? armError(e) : friendlyError(e);
+  };
+
+  /** 처음 한 번(또는 다시): runbook·권한·사이트 권한·설정·예약 */
+  const setup = async (): Promise<void> => {
+    if (lock.current || !rc || !draft) return;
+    if (!rc.principalId) {
+      setMsg({ ok: false, text: '메일 그룹 실행기의 관리 ID를 모릅니다. 관리 › 메일 그룹 자동 실행에서 다시 설정하기를 먼저 해 주세요.' });
+      return;
+    }
+    lock.current = true;
+    setMsg(undefined);
+    let step = '';
+    try {
+      step = '권한 동의';
+      setBusy("Azure 권한 창이 뜨면 수락해 주세요.");
+      await graph.call('GET', `${ARM}/subscriptions?api-version=2022-12-01`, undefined, undefined, ARM_SCOPES);
+      setBusy("Microsoft 365 권한 창: 체크하지 말고 '수락'만 눌러 주세요(전역 관리자, 이 계정에만 필요).");
+      await graph.call('GET', '/organization?$select=id', undefined, undefined, TASK_SETUP_SCOPES);
+      step = '실행 프로그램 올리기';
+      setBusy('자동 작업 실행 프로그램을 올리는 중… (1~3분)');
+      await ensureGraphRunbook(d, rc);
+      step = '실행기 권한 주기';
+      setBusy('실행기에 Microsoft 365 권한을 주는 중…');
+      const added = await ensureTaskPermissions(d, rc.principalId);
+      step = '앱 설정 사이트 권한 주기';
+      setBusy('실행기에 앱 설정 사이트(이 사이트 하나만) 권한을 주는 중…');
+      await ensureSiteGrant(d, data.settingsLoc.driveId, rc.principalId);
+      step = '설정 저장';
+      setBusy('켜기/끄기·요일·시각을 실행기에 저장하는 중…');
+      const tc = await build(draft);
+      const probs = taskConfigProblems(tc);
+      if (probs.length) throw new Error(probs.join(' '));
+      await writeTaskVariable(d, rc, tc);
+      step = '예약 맞추기';
+      await syncSchedules(d, rc, tc);
+      await writeJson(graph, data.settingsLoc, TASK_FILE, tc);
+      await markCalendarFile(tc).catch(() => undefined);
+      setSaved(tc);
+      setDraft(tc);
+      readSchedules(d, rc).then(setScheds).catch(() => undefined);
+      audit('admin', '실행기 자동 작업 설정');
+      setMsg({
+        ok: true,
+        text: `준비했습니다.${added.length ? ` 새로 준 권한: ${added.join(', ')}. 권한이 퍼지는 데 길면 1시간 걸릴 수 있어, 바로 '지금 실행'이 권한 오류로 실패하면 잠시 뒤 다시 해 주세요.` : ''}`
+      });
+    } catch (e) {
+      const st = (e as { status?: number }).status;
+      const raw = String((e as Error).message || e);
+      const text =
+        (st === 403 || /Authorization_RequestDenied|Insufficient privileges/i.test(raw)) && step !== '설정 저장' && step !== '예약 맞추기' && step !== '실행 프로그램 올리기'
+          ? 'Microsoft 365 전역 관리자 계정이어야 합니다.'
+          : ownerError(e);
+      setMsg({ ok: false, text: `'${step}' 단계에서 멈췄습니다. ${text} 다시 누르면 된 단계는 건너뛰고 이어서 합니다.` });
+    } finally {
+      // eslint-disable-next-line require-atomic-updates
+      lock.current = false;
+      setBusy(undefined);
+    }
+  };
+
+  /** 켜기/끄기·요일·시각 저장 */
+  const save = async (): Promise<void> => {
+    if (lock.current || !rc || !draft) return;
+    lock.current = true;
+    setMsg(undefined);
+    setBusy('저장하는 중…');
+    try {
+      const tc = await build(draft);
+      const probs = taskConfigProblems(tc);
+      if (probs.length) throw new Error(probs.join(' '));
+      await writeTaskVariable(d, rc, tc);
+      await syncSchedules(d, rc, tc);
+      await writeJson(graph, data.settingsLoc, TASK_FILE, tc);
+      await markCalendarFile(tc).catch(() => undefined);
+      if (tc.features.au.on) await syncAuWant(graph, data.settingsLoc, data, wantFromData(data).want).catch(() => undefined);
+      setSaved(tc);
+      setDraft(tc);
+      readSchedules(d, rc).then(setScheds).catch(() => undefined);
+      audit('admin', '실행기 자동 작업 켜기/끄기·예약 저장');
+      setMsg({ ok: true, text: '저장했습니다. 끈 기능은 예약도 멈췄습니다.' });
+    } catch (e) {
+      setMsg({ ok: false, text: ownerError(e) });
+    } finally {
+      // eslint-disable-next-line require-atomic-updates
+      lock.current = false;
+      setBusy(undefined);
+    }
+  };
+
+  /** 지금 실행(실행 권한이 있는 관리자·담당자) */
+  const runNow = async (k: TaskKey | 'check', input?: unknown): Promise<void> => {
+    if (lock.current || !rc) return;
+    lock.current = true;
+    setRuns((r) => ({ ...r, [k]: '작업을 보내는 중…' }));
+    try {
+      if (k === 'au') await syncAuWant(graph, data.settingsLoc, data, wantFromData(data).want).catch(() => undefined);
+      const job = await startTaskJob(d, rc, k, input);
+      const out = await waitTaskJob(d, rc, job, {
+        waitMs: JOB_WAIT_MS,
+        onTick: (s, ms) => setRuns((r) => ({ ...r, [k]: `실행 중… ${s || '대기'} (${Math.round(ms / 1000)}초, 보통 1~3분)` }))
+      });
+      setRuns((r) => ({ ...r, [k]: out ? (out.ok ? '✔ 끝났습니다.' : `✖ ${taskErrorText(out.error)}`) : '아직 끝나지 않았습니다. Azure에서 계속 돌고 있으니 잠시 뒤 새로 고쳐 결과를 보세요.' }));
+      if (k === 'check' && out) setRuns((r) => ({ ...r, check: checkText(out) }));
+      audit('admin', `실행기 자동 작업 지금 실행: ${k}`);
+      await loadResults();
+    } catch (e) {
+      setRuns((r) => ({ ...r, [k]: `✖ ${armError(e)}` }));
+    } finally {
+      // eslint-disable-next-line require-atomic-updates
+      lock.current = false;
+    }
+  };
+
+  const dirty = !!draft && !!saved && JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved));
+  const setFeat = (k: TaskKey, patch: Partial<ITaskConfig['features'][TaskKey]>): void =>
+    setDraft((t) => (t ? { ...t, features: { ...t.features, [k]: { ...t.features[k], ...patch } } } : t));
+
+  return (
+    <div>
+      <h4 className={styles.mySetHead}>🤖 실행기 자동 작업</h4>
+      <p style={{ marginTop: 0, wordBreak: 'keep-all' }}>
+        메일 그룹 자동 실행기(학교 Azure 구독의 Azure Automation)가 정해 둔 요일·시각에 아래 일을 대신 합니다. 기능마다 켜고 끌 수 있고, 끄면 예약도 멈춥니다. 모든 결과는 &apos;00. 앱 설정/관리자
+        기록&apos;에 남습니다.
+      </p>
+      <ul className={styles.muted} style={{ marginTop: 0, paddingLeft: 18, wordBreak: 'keep-all' }}>
+        <li>켜기/끄기·요일·시각은 Azure 구독 소유자만 저장할 수 있습니다(실행기는 그 값만 믿음). &apos;지금 실행&apos;은 실행 권한을 받은 관리자·담당자도 누를 수 있습니다.</li>
+        <li>실행기는 관리자 역할이 있는 계정, 동기화 계정, 역할 그룹은 바꾸지 않습니다.</li>
+        <li>비용: Azure Automation 한 달 무료 500분 안에서 돕니다(작업 한 번에 1~3분).</li>
+      </ul>
+      {isTestEnv() && (
+        <MessageBar messageBarType={MessageBarType.info} isMultiline>
+          테스트 주소에서는 실행기를 설정하거나 실행하지 않습니다. 운영 주소에서 해 주세요.
+        </MessageBar>
+      )}
+      {loading && <Spinner size={SpinnerSize.small} label="설정을 읽는 중…" labelPosition="right" style={{ justifyContent: 'flex-start' }} />}
+      {loadErr && <MessageBar messageBarType={MessageBarType.error}>{loadErr}</MessageBar>}
+      {!loading && !loadErr && !rc && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          먼저 관리 › 메일 그룹 자동 실행에서 실행기를 만들어 주세요. 같은 실행기에 자동 작업을 더합니다.
+        </MessageBar>
+      )}
+      {!loading && !loadErr && rc && draft && (
+        <>
+          <div className={styles.personCard} style={{ marginTop: 8 }}>
+            <SubTitle>{saved ? '실행기 상태' : '자동 작업 준비하기(처음 한 번)'}</SubTitle>
+            {!saved && (
+              <ol style={{ marginTop: 0, paddingLeft: 20, wordBreak: 'keep-all' }}>
+                <li>
+                  Azure 구독 <b>소유자</b>이면서 Microsoft 365 <b>전역 관리자</b>인 계정으로 아래에서 켤 기능과 요일·시각을 고른 뒤 &apos;자동 작업 준비하기&apos;를 누릅니다.
+                </li>
+                <li>Microsoft 365 권한 창이 한 번 뜹니다. 체크하지 말고 수락만 합니다. 실행기에 계정·그룹·관리 단위 권한과 앱 설정 사이트 하나의 권한을 줍니다.</li>
+              </ol>
+            )}
+            {saved && (
+              <div className={styles.muted}>
+                마지막 저장: {saved.savedBy} · {stamp(saved.savedAt)} · 실행 프로그램 v{saved.runbookVersion || '?'}
+                {saved.runbookVersion !== GRAPH_RUNBOOK_VERSION ? ` (새 버전 v${GRAPH_RUNBOOK_VERSION}: '다시 설정하기'를 눌러 주세요)` : ''}
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
+              <PrimaryButton text={saved ? '다시 설정하기' : '자동 작업 준비하기'} disabled={!!busy || isTestEnv() || !graph.canAskScopes} onClick={setup} />
+              {saved && <DefaultButton text="연결 확인" disabled={!!busy || !!runs.check && /실행 중|보내는/.test(runs.check) || isTestEnv()} onClick={() => runNow('check')} />}
+              {saved && <DefaultButton text="새로 고치기" disabled={!!busy} onClick={reload} />}
+            </div>
+            {runs.check && <div className={styles.muted} style={{ marginTop: 6 }}>{runs.check}</div>}
+          </div>
+
+          {TASK_META.map((m) => {
+            const f = draft.features[m.key];
+            const s = scheds && scheds[m.key];
+            const res = results[m.key];
+            const on = saved && saved.features[m.key].on;
+            return (
+              <div key={m.key} className={styles.personCard}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                  <h4 style={{ margin: 0 }}>
+                    {m.icon} {m.name}
+                  </h4>
+                  <Toggle
+                    checked={f.on}
+                    onText="켬"
+                    offText="끔"
+                    disabled={!!busy}
+                    onChange={(_, v) => setFeat(m.key, { on: !!v })}
+                    styles={{ root: { margin: 0 } }}
+                    aria-label={`${m.name} 켜기`}
+                  />
+                </div>
+                <p className={styles.muted} style={{ margin: '4px 0 8px' }}>
+                  {m.desc}
+                </p>
+                {m.scheduled && (
+                  <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <span>요일</span>
+                    {DAY_NAMES.map((n, i) => (
+                      <Checkbox
+                        key={n}
+                        label={n}
+                        checked={f.days.indexOf(i) >= 0}
+                        disabled={!!busy || !f.on}
+                        onChange={(_, c) => setFeat(m.key, { days: (c ? f.days.concat([i]) : f.days.filter((x) => x !== i)).sort() })}
+                      />
+                    ))}
+                    <Dropdown
+                      ariaLabel="시각"
+                      selectedKey={f.time}
+                      options={TIMES.indexOf(f.time) >= 0 ? TIMES.map((t) => ({ key: t, text: t })) : [{ key: f.time, text: f.time }].concat(TIMES.map((t) => ({ key: t, text: t })))}
+                      onChange={(_, o) => o && setFeat(m.key, { time: String(o.key) })}
+                      disabled={!!busy || !f.on}
+                      styles={{ root: { width: 100 } }}
+                    />
+                    <span className={styles.muted}>주 {f.days.length}번</span>
+                  </div>
+                )}
+                {m.scheduled && saved && (
+                  <div className={styles.muted} style={{ marginTop: 6 }}>
+                    {on
+                      ? `예약: ${schedText(saved.features[m.key])}${s ? (s.exists && s.enabled && s.sig === scheduleSig(saved.features[m.key]) ? (s.nextRun ? ` · 다음 ${stamp(s.nextRun)}` : '') : ' · 예약이 맞지 않습니다(저장을 다시 눌러 주세요)') : ''}`
+                      : '꺼져 있음(예약 멈춤)'}
+                    {res && res.at ? ` · 마지막 실행 ${stamp(res.at)}${res.scheduled ? '(예약)' : ''}: ${resultText(m.key, res)}` : ''}
+                  </div>
+                )}
+                {m.key === 'au' && <AuExtra graph={graph} data={data} busy={!!busy} canForce={!!on && !!res && num(res.bigMoveHeld) > 0} onForce={() => runNow('au', { force: true })} />}
+                {m.key === 'calendar' && !(data.settings.schoolCal && data.settings.schoolCal.url) && (
+                  <div className={styles.badText} style={{ marginTop: 6 }}>
+                    학사력 공개 일정 주소(ICS)가 없습니다. 관리 › 파일·연결의 &apos;학교 학사력&apos;에서 Outlook 게시 주소를 넣은 뒤 저장해 주세요.
+                  </div>
+                )}
+                {m.key === 'calendar' && (
+                  <div className={styles.muted} style={{ marginTop: 6 }}>
+                    이 기능을 켜고 결과가 정상이면, 예전 Power Automate &apos;학사력.json&apos; 흐름은 꺼도 됩니다.
+                  </div>
+                )}
+                {m.key === 'center' && (
+                  <div className={styles.muted} style={{ marginTop: 6 }}>
+                    켜 두면 관리자 역할이 없는 담당자가 🧰 간편 관리센터에서 &apos;바꾸기&apos;를 누를 때 실행기가 대신 바꿉니다(한 번에 1~3분씩 더 걸림). 관리자 역할이 있는 분은 지금처럼 바로 바꿉니다. 실행 권한은
+                    관리 › 메일 그룹 자동 실행 › &apos;실행 권한 맞추기&apos;로 담당자에게 줍니다.
+                  </div>
+                )}
+                {m.key === 'graduates' && <AdminGraduates graph={graph} data={data} iAmAdmin={iAmAdmin} featureOn={!!on} onChanged={loadResults} />}
+                {m.scheduled && saved && (
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 8 }}>
+                    <DefaultButton text="지금 실행" disabled={!!busy || !on || isTestEnv() || (!!runs[m.key] && /실행 중|보내는/.test(runs[m.key] || ''))} onClick={() => runNow(m.key)} />
+                    {runs[m.key] && <span className={styles.muted}>{runs[m.key]}</span>}
+                  </div>
+                )}
+                {res && m.scheduled && <ResultDetail k={m.key} r={res} />}
+              </div>
+            );
+          })}
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', position: 'sticky', bottom: 0, padding: '8px 0', background: 'var(--rs-bg, transparent)' }}>
+            {saved && <PrimaryButton text="켜기/끄기·요일·시각 저장" disabled={!!busy || !dirty || isTestEnv()} onClick={save} />}
+            {saved && dirty && <span className={styles.badText}>저장하지 않은 바뀐 내용이 있습니다.</span>}
+            {busy && <Spinner size={SpinnerSize.small} label={busy} labelPosition="right" />}
+          </div>
+          {msg && (
+            <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.error} isMultiline>
+              {msg.text}
+            </MessageBar>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+
+function checkText(out: ITaskOut): string {
+  const roles = Array.isArray(out.graphRoles) ? (out.graphRoles as string[]) : [];
+  const site = String(out.site || '');
+  const parts = [`실행기 Microsoft 365 권한 ${roles.length}개`, site === 'ok' ? '앱 설정 사이트 읽기 정상' : `앱 설정 사이트: ${site.slice(0, 160)}`];
+  return `${out.ok ? '✔' : '✖'} ${parts.join(' · ')}`;
+}
+
+
+/** 마지막 결과 한 줄 */
+export function resultText(k: TaskKey, r: IResult): string {
+  if (!r.ok && r.error) return `✖ ${taskErrorText(String(r.error))}`;
+  const failed = Array.isArray(r.failed) ? r.failed.length : 0;
+  if (k === 'au') {
+    const big = num(r.bigMoveHeld);
+    return `${failed ? '✖' : '✔'} 새 관리 단위 ${num(r.created)} · 학생 넣기 ${num(r.added)} · 빼기 ${num(r.removed)} · 담임 권한 주기 ${num(r.rolesAdded)} · 거두기 ${num(r.rolesRemoved)}${
+      num(r.heldRemove) ? ` · 빼기 미룸 ${num(r.heldRemove)}` : ''
+    }${big ? ` · 한 번에 ${big}명이 빠지게 되어 멈춤(아래 '많이 빠져도 맞추기')` : ''}${failed ? ` · 실패 ${failed}` : ''}`;
+  }
+  if (k === 'folder') {
+    const added = Array.isArray(r.added) ? r.added.length : 0;
+    const removed = Array.isArray(r.removed) ? r.removed.length : 0;
+    return `${failed ? '✖' : '✔'} ${r.broke ? '상속 끊음 · ' : ''}편집 권한 주기 ${added} · 빼기 ${removed}${failed ? ` · 실패 ${failed}` : ''}`;
+  }
+  if (k === 'graduates') {
+    const c = (r.counts || {}) as { [k: string]: number };
+    return `${r.ok ? '✔' : '✖'} 막음 ${num(c.blocked)} · 지움 ${num(c.deleted)} · 기다림 ${num(c.waiting)}${num(c.skipped) ? ` · 건드리지 않음 ${num(c.skipped)}` : ''}${num(c.failed) ? ` · 실패 ${num(c.failed)}` : ''}`;
+  }
+  if (k === 'calendar') return r.ok ? `✔ 학사력 일정 ${num(r.events)}개` : '✖';
+  return r.ok ? '✔' : '✖';
+}
+
+function ResultDetail(p: { k: TaskKey; r: IResult }): React.ReactElement | null {
+  const { r } = p;
+  const lines: string[] = [];
+  if (Array.isArray(r.failed)) (r.failed as unknown[]).slice(0, 20).forEach((x) => lines.push(`실패: ${String(x)}`));
+  if (p.k === 'au' && num(r.missing)) lines.push(`학생·담임 계정을 찾지 못한 주소 ${num(r.missing)}개(그 반은 빼기를 미룸)`);
+  if (p.k === 'au' && num(r.refused)) lines.push(`학생 계정 모양이 아니거나 관리자인 주소 ${num(r.refused)}개는 넣지 않음`);
+  if (p.k === 'au' && Array.isArray(r.duplicates) && r.duplicates.length) lines.push(`같은 반 관리 단위가 두 개 이상: ${(r.duplicates as string[]).join(', ')}(첫 것만 맞춤)`);
+  if (!lines.length) return null;
+  return (
+    <details style={{ marginTop: 6 }}>
+      <summary className={styles.muted}>자세히</summary>
+      <ul className={styles.muted} style={{ margin: '4px 0', paddingLeft: 18 }}>
+        {lines.map((l, i) => (
+          <li key={i}>{l}</li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+/** ① 담임 권한: 역할 고르기·목표 파일 상태·많이 빠져도 맞추기 */
+function AuExtra(p: { graph: Graph; data: IAppData; busy: boolean; canForce: boolean; onForce: () => void }): React.ReactElement {
+  const [ask, askEl] = useConfirm();
+  const { graph, data } = p;
+  const [cur, setCur] = React.useState<{ roleId: string; at?: string; by?: string; n: number } | undefined>();
+  const [note, setNote] = React.useState<string | undefined>();
+  const [working, setWorking] = React.useState(false);
+  const load = React.useCallback(() => {
+    readAuWant(graph, data.settingsLoc)
+      .then((w) => setCur(w ? { roleId: w.roleId, at: w.at, by: w.by, n: (w.classes || []).length } : undefined))
+      .catch(() => undefined);
+  }, [graph, data.settingsLoc]);
+  React.useEffect(load, [load]);
+  const write = async (roleId?: string): Promise<void> => {
+    setWorking(true);
+    setNote(undefined);
+    try {
+      const r = await syncAuWant(graph, data.settingsLoc, data, wantFromData(data).want, roleId);
+      setNote(r === 'skipped' ? '학생 명단을 읽지 못해 목표를 쓰지 않았습니다.' : r === 'same' ? '이미 지금 명단과 같습니다.' : '지금 명단으로 목표를 저장했습니다. 다음 실행 때 맞춥니다.');
+      load();
+    } catch (e) {
+      setNote(`저장하지 못했습니다. ${friendlyError(e)}`);
+    } finally {
+      setWorking(false);
+    }
+  };
+  return (
+    <div style={{ marginTop: 8 }}>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+        <Dropdown
+          label="담임에게 줄 역할"
+          selectedKey={(cur && cur.roleId) || ROLES[0].id}
+          options={ROLES.map((r) => ({ key: r.id, text: `${r.name} — ${r.note}` }))}
+          onChange={(_, o) => o && write(String(o.key))}
+          disabled={p.busy || working || isTestEnv()}
+          styles={{ root: { minWidth: 280, maxWidth: '100%' }, dropdownItem: { height: 'auto', whiteSpace: 'normal' }, title: { whiteSpace: 'normal', height: 'auto' } }}
+        />
+        <DefaultButton text="지금 명단으로 목표 다시 쓰기" disabled={p.busy || working || isTestEnv()} onClick={() => write()} />
+        {p.canForce && (
+          <DefaultButton
+            text="많이 빠져도 맞추기"
+            disabled={p.busy || working || isTestEnv()}
+            onClick={async () => {
+              if (await ask('지난 실행에서 한 번에 많은 학생이 관리 단위에서 빠지게 되어 멈췄습니다. 새 학년도 명단으로 바꾼 직후라면 정상입니다. 명단이 맞는지 확인했다면 이번 한 번만 모두 맞춥니다.', '모두 맞추기')) p.onForce();
+            }}
+          />
+        )}
+      </div>
+      {askEl}
+      <div className={styles.muted} style={{ marginTop: 4 }}>
+        {cur ? `목표: ${cur.n}개 반 · ${cur.by || ''} ${stamp(cur.at)} 저장` : '목표 파일이 아직 없습니다. 기능을 켜고 저장하면 만듭니다.'} · 관리 화면을 열 때 명단이 바뀌었으면 앱이 목표를 다시 씁니다.
+      </div>
+      {note && <div className={styles.muted}>{note}</div>}
+    </div>
+  );
+}
+

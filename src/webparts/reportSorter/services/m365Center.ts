@@ -772,6 +772,8 @@ export interface ICDeps {
   onProgress?: (done: number, total: number) => void;
   /** 기록 파일을 관리자·담당자가 아닌 분이 고쳤으면 그 까닭(실행·되돌리기를 막음) */
   checkHistory?: () => Promise<string | undefined>;
+  /** 한꺼번에 처리할 사람 수(실행기로 대신 바꿀 때는 크게: 요청을 모아 작업 하나로 보냄) */
+  parallel?: number;
 }
 
 const nowIso = (d: ICDeps): string => (d.now ? d.now() : new Date()).toISOString();
@@ -782,10 +784,25 @@ const msgOf = (e: unknown): string => String((e as { message?: string })?.messag
 const enc = encodeURIComponent;
 const ref = (id: string): { '@odata.id': string } => ({ '@odata.id': `https://graph.microsoft.com/v1.0/directoryObjects/${id}` });
 
+/** 실행기가 막은 까닭 */
+export function runnerRefusedText(m: string): string {
+  const why = m.replace(/^runner refused: /, '');
+  if (/admin role/.test(why)) return '실행기가 막았습니다: 관리자 역할이 있는 계정은 대신 바꾸지 않습니다(관리자 역할이 있는 분이 직접 바꿔 주세요).';
+  if (/synced/.test(why)) return '실행기가 막았습니다: 학교 서버(Active Directory)에서 받아 오는 계정·그룹입니다.';
+  if (/runner itself/.test(why)) return '실행기가 막았습니다: 실행기 자신입니다.';
+  if (/role-assignable/.test(why)) return '실행기가 막았습니다: 관리자 역할을 줄 수 있는 그룹입니다.';
+  if (/dynamic/.test(why)) return '실행기가 막았습니다: 동적 그룹은 회원을 바꿀 수 없습니다.';
+  if (/30 days/.test(why)) return '실행기가 막았습니다: 만든 지 30일이 넘은 그룹은 대신 지우지 않습니다.';
+  if (/not found/.test(why)) return '계정이나 그룹을 찾지 못했습니다(그사이 지워졌을 수 있음).';
+  return `실행기가 막았습니다: ${why}`;
+}
+
 /** 실패를 관리자가 알아들을 말로 */
 export function centerError(e: unknown, kind?: CStepKind): string {
   const s = st(e);
   const m = msgOf(e);
+  // 실행기(대신 실행)가 지킴 규칙으로 막은 요청
+  if (/^runner refused: /.test(m)) return runnerRefusedText(m);
   if (s === 403 || /Authorization_RequestDenied|Insufficient privileges/i.test(m)) {
     if (kind === 'password') return '이 계정의 비밀번호를 바꿀 권한이 없습니다. 관리자 역할이 있는 계정이면 전역 관리자만 바꿀 수 있습니다.';
     if (kind === 'groupAdd' || kind === 'groupRemove') return '이 그룹 회원을 바꿀 권한이 없습니다. 로그인한 계정에 그룹 관리자(또는 사용자 관리자) 역할이 있는지 확인해 주세요.';
@@ -963,7 +980,7 @@ export async function applyCenterPlan(d: ICDeps, plan: ICPlan, tasks: ICTasks, o
   const midSave = saver.save;
   const anyOk = (): boolean => run.rows.some((r) => r.steps.some((s) => s.result === 'ok'));
   if (d.onProgress) d.onProgress(0, total);
-  await pool(run.rows, 3, async (row) => {
+  await pool(run.rows, d.parallel || 3, async (row) => {
     let usageFailed = false;
     for (const s of row.steps) {
       if (stopped) {
@@ -1197,7 +1214,7 @@ export async function rollbackCenterRun(
   let done = 0;
   const touched: ICRunStep[] = [];
   if (d.onProgress) d.onProgress(0, total);
-  await pool(run.rows, 3, async (row) => {
+  await pool(run.rows, d.parallel || 3, async (row) => {
     const created = row.steps.find((s) => s.kind === 'createUser' || s.kind === 'createGroup');
     const steps = created && opts.deleteCreated ? [created] : row.steps.slice().reverse();
     const roles = (opts.roles && opts.roles[row.userId]) || [];
@@ -1594,7 +1611,7 @@ export async function createCenterGroup(d: ICDeps, g: INewGroup, members: { id: 
       // 만든 그룹 id를 먼저 기록(회원 넣는 중 끊겨도 그룹을 찾아 지울 수 있게)
       await d.saveHistory({ runs: upsertRun(hist, JSON.parse(JSON.stringify(run))) }).catch(() => undefined);
       await wait(d, 1500);
-      await pool(row.steps.slice(1), 3, async (s) => {
+      await pool(row.steps.slice(1), d.parallel || 3, async (s) => {
         let tries = 0;
         for (;;) {
           try {

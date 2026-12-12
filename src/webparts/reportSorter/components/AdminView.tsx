@@ -116,6 +116,7 @@ import { roleRows } from '../services/roles';
 import { AdminYearChecklist } from './AdminYearChecklist';
 import { NewYearTab } from './AdminNewYear';
 import { AdminAccounts } from './AdminAccounts';
+import { AdminGraphRunner, useAuWantAutoSync } from './AdminGraphRunner';
 import { AdminMailRunner } from './AdminMailRunner';
 import { AdminAcademic } from './AdminAcademic';
 import { AdminStudentAccounts } from './AdminStudentAccounts';
@@ -154,7 +155,7 @@ interface IProps {
   onSettings: (s: IAppSettings) => void;
 }
 
-type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'dutyPool' | 'subjects' | 'homonyms' | 'polls' | 'files' | 'yearList' | 'newYear' | 'mailRunner' | 'academic' | 'auto' | 'log' | 'home' | 'check';
+type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'dutyPool' | 'subjects' | 'homonyms' | 'polls' | 'files' | 'yearList' | 'newYear' | 'mailRunner' | 'runnerTasks' | 'academic' | 'auto' | 'log' | 'home' | 'check';
 
 const FEATURE_NAME: { [k: string]: string } = {
   chat: '채팅 보내기',
@@ -194,6 +195,8 @@ export function AdminView(props: IProps): React.ReactElement {
   const [nyPart, setNyPart] = React.useState<string | undefined>();
   // 이메일 없이 이름만 적힌 관리자 항목은 동명이인 권한 상승을 막으려고 적용하지 않는다
   const bareAdmins = unresolvedAdmins(props.config, props.data);
+  // 실행기 담임 권한 맞추기가 켜져 있으면 명단이 바뀐 것을 목표 파일에 반영
+  useAuWantAutoSync(props.graph, props.data);
   // 새 학년도 바꾸기가 생년월일·전화를 반별 학생 상세 파일로 저장하게 우리 반 쓰기 함수를 등록
   React.useEffect(() => {
     setDetailWriter(makeDetailWriter(props.graph, props.data.settingsLoc));
@@ -217,7 +220,7 @@ export function AdminView(props: IProps): React.ReactElement {
           if (k !== tab) setNyPart(undefined);
           setTab(k as Tab);
         }}
-        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', dutyPool: 'Contact', subjects: 'BulletedTreeList', homonyms: 'ContactLink', polls: 'BarChartVertical', files: 'Link', yearList: 'CheckList', newYear: 'Education', mailRunner: 'Mail', academic: 'Calendar', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
+        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', dutyPool: 'Contact', subjects: 'BulletedTreeList', homonyms: 'ContactLink', polls: 'BarChartVertical', files: 'Link', yearList: 'CheckList', newYear: 'Education', mailRunner: 'Mail', runnerTasks: 'Robot', academic: 'Calendar', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
         wrap
       />
       <div className={styles.lookupBody}>
@@ -251,6 +254,7 @@ export function AdminView(props: IProps): React.ReactElement {
         )}
         {tab === 'newYear' && <NewYearArea {...props} initialPart={nyPart} />}
         {tab === 'mailRunner' && <AdminMailRunner graph={props.graph} data={props.data} config={props.config} />}
+        {tab === 'runnerTasks' && <AdminGraphRunner graph={props.graph} data={props.data} config={props.config} onSettings={props.onSettings} />}
         {tab === 'academic' && <AdminAcademic data={props.data} graph={props.graph} onSettings={props.onSettings} />}
         {tab === 'auto' && <AutoTab {...props} />}
         {tab === 'log' && <LogTab {...props} />}
