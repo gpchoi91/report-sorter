@@ -33,6 +33,11 @@ export interface IDirStudent {
   /** 라이선스를 어떻게 받았는지(assignedByGroup이 있으면 그룹으로 받은 것: 개인에게서 뺄 수 없음) */
   licenseAssignmentStates?: { skuId: string; assignedByGroup?: string }[];
   createdDateTime?: string;
+  givenName?: string;
+  surname?: string;
+  jobTitle?: string;
+  officeLocation?: string;
+  businessPhones?: string[];
 }
 
 export interface ISaGroup {
@@ -214,6 +219,93 @@ const LIC_COL = ['라이선스', '라이센스', 'license', '라이선스이름'
 export const groupColOf = (s: INyStudent): string => rawOf(s, GROUP_COL);
 /** 올린 명단의 '라이선스' 칸(비면 '') */
 export const licColOf = (s: INyStudent): string => rawOf(s, LIC_COL);
+
+/** 계정 정보 칸(1.93.0): 성·이름(성 빼고)·표시 이름·직함·부서·사무실·사무실 전화. 비우면 그대로(표시 이름·부서는 앱이 정한 값) */
+export type SaProfileField = 'surname' | 'givenName' | 'displayName' | 'jobTitle' | 'department' | 'officeLocation' | 'businessPhones';
+export const SA_PROFILE_FIELDS: SaProfileField[] = ['surname', 'givenName', 'displayName', 'jobTitle', 'department', 'officeLocation', 'businessPhones'];
+export const SA_PROFILE_LABEL: Record<SaProfileField, string> = {
+  surname: '성',
+  givenName: '이름(성 빼고)',
+  displayName: '표시 이름',
+  jobTitle: '직함',
+  department: '부서',
+  officeLocation: '사무실',
+  businessPhones: '사무실 전화'
+};
+/** Microsoft 365가 받는 최대 글자 수 */
+export const SA_PROFILE_MAX: Record<SaProfileField, number> = { surname: 64, givenName: 64, displayName: 256, jobTitle: 128, department: 64, officeLocation: 128, businessPhones: 64 };
+const PROFILE_COL: Record<SaProfileField, string[]> = {
+  surname: ['성', '성씨'].map(normKey),
+  givenName: ['이름(성 빼고)', '이름(성 제외)', '성 뺀 이름', '이름만'].map(normKey),
+  displayName: ['표시 이름', '표시이름', '표시명'].map(normKey),
+  jobTitle: ['직함', '직책', '직위'].map(normKey),
+  department: ['부서', '소속 부서'].map(normKey),
+  officeLocation: ['사무실', '사무실 위치'].map(normKey),
+  businessPhones: ['사무실 전화', '사무실 전화(내선)', '내선', '내선 번호'].map(normKey)
+};
+export type SaProfile = Partial<Record<SaProfileField, string>>;
+/** 올린 명단의 계정 정보 칸(적은 칸만) */
+export function profileColOf(s: INyStudent): SaProfile {
+  const out: SaProfile = {};
+  SA_PROFILE_FIELDS.forEach((f) => {
+    const v = rawOf(s, PROFILE_COL[f]).replace(/\s+/g, ' ').trim();
+    if (v) out[f] = v;
+  });
+  return out;
+}
+/** 두 글자 성(이 성으로 시작하는 3~5글자 이름은 두 글자를 성으로) */
+const TWO_SURNAMES = ['남궁', '황보', '제갈', '선우', '독고', '사공', '서문', '동방', '어금', '망절', '장곡'];
+/** 3글자 이름에서도 두 글자 성으로 보는 성(한 글자 성+이름으로 읽힐 일이 드문 것) */
+const TWO_SURNAMES_3 = ['남궁', '제갈', '독고'];
+/** 학생 이름을 성·이름으로 나누기. 한글 2~3글자는 첫 글자를 성으로(두 글자 성은 목록대로),
+ *  4~5글자는 두 글자 성 목록에 있을 때만 나누고 아니면 비워 둠(외국식 이름 등을 잘못 나누지 않게) */
+export function splitKoreanName(name: string): { surname: string; givenName: string } {
+  const n = String(name || '').replace(/\s+/g, '').trim();
+  if (!/^[가-힣]{2,5}$/.test(n)) return { surname: '', givenName: '' };
+  const two = n.slice(0, 2);
+  if (n.length >= 4) return TWO_SURNAMES.indexOf(two) >= 0 ? { surname: two, givenName: n.slice(2) } : { surname: '', givenName: '' };
+  if (n.length === 3 && TWO_SURNAMES_3.indexOf(two) >= 0) return { surname: two, givenName: n.slice(2) };
+  return { surname: n.slice(0, 1), givenName: n.slice(1) };
+}
+
+/** 계정 정보 칸의 지우기 표시('-', '–', '없음') */
+export const isProfileClear = (v: string): boolean => /^(?:-|–|—|없음)$/.test(String(v || '').trim());
+/** 지금 계정의 계정 정보(사무실 전화는 첫 번호) */
+export function profileOfDir(d: IDirStudent): Record<SaProfileField, string> {
+  const phones = (d.businessPhones || []).filter((x) => !!x);
+  const out: Record<SaProfileField, string> = {
+    surname: String(d.surname || '').trim(),
+    givenName: String(d.givenName || '').trim(),
+    displayName: String(d.displayName || '').trim(),
+    jobTitle: String(d.jobTitle || '').trim(),
+    department: String(d.department || '').trim(),
+    officeLocation: String(d.officeLocation || '').trim(),
+    businessPhones: String(phones[0] || '').trim()
+  };
+  // 양식 값과 같은 방식으로 공백 정리(그대로 올렸을 때 '바뀜'으로 잡히지 않게)
+  (Object.keys(out) as SaProfileField[]).forEach((f) => (out[f] = out[f].replace(/\s+/g, ' ').trim()));
+  return out;
+}
+/** Graph PATCH·POST 본문(사무실 전화는 목록, 빈 값은 지우기) */
+export function profileBody(p: SaProfile): Record<string, unknown> {
+  const b: Record<string, unknown> = {};
+  (Object.keys(p) as SaProfileField[]).forEach((f) => {
+    const v = p[f] || '';
+    if (f === 'businessPhones') b.businessPhones = v ? [v] : [];
+    else b[f] = v || null;
+  });
+  return b;
+}
+
+/** 계정 정보 바꾸기(이미 있는 계정: 적은 칸 중 지금 값과 다른 것만) */
+export interface ISaProfileOp {
+  id: string;
+  name: string;
+  userId: string;
+  upn: string;
+  before: SaProfile;
+  after: SaProfile;
+}
 /** 라이선스 칸의 '없음'(모두 회수) */
 export const LIC_NONE = /^(없음|회수|빼기|없앰|-|—|x|none)$/i;
 
@@ -290,6 +382,8 @@ export interface ISaStudent {
   extraGroups?: string[];
   /** '라이선스' 칸이 있을 때 원하는 라이선스(구독 id). undefined = 바꾸지 않음(새 계정은 화면에서 고른 것) */
   licWant?: string[];
+  /** 계정 정보 칸에 적은 값(성·이름·표시 이름·직함·부서·사무실·사무실 전화) */
+  profile?: SaProfile;
 }
 
 /** 라이선스 바꾸기(재학생: 원하는 것만 남김. 새 계정은 만들 때 넣음) */
@@ -336,8 +430,10 @@ export interface ISaPlan {
   grades: number[];
   /** 라이선스 바꾸기(재학생) */
   licenses: ISaLicOp[];
-  /** '라이선스'·'반 그룹'·'추가 그룹' 칸을 알아보지 못한 학생(그 학생은 그 일만 하지 않음) */
-  columnIssues: { id: string; name: string; text: string; kind: 'group' | 'license' | 'extra' }[];
+  /** 계정 정보 바꾸기(이미 있는 계정) */
+  profiles?: ISaProfileOp[];
+  /** '라이선스'·'반 그룹'·'추가 그룹'·계정 정보 칸을 알아보지 못한 학생(그 학생은 그 일만 하지 않음) */
+  columnIssues: { id: string; name: string; text: string; kind: 'group' | 'license' | 'extra' | 'profile' }[];
 }
 
 export interface ISaPlanInput {
@@ -623,6 +719,43 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
   const extraOf: { [id: string]: ISaGroup[] } = {};
   students.forEach((st, i) => {
     const src = list[i];
+    const prof = profileColOf(src);
+    const curDir = st.userId ? byIdKey[st.userId] : undefined;
+    const curProf = curDir ? profileOfDir(curDir) : undefined;
+    if (Object.keys(prof).length && active(st) && st.synced && st.action !== 'create') {
+      // 받은 양식은 지금 값이 채워져 있으니, 지금 값과 다른 칸이 있을 때만 알림
+      if (!curProf || (Object.keys(prof) as SaProfileField[]).some((f) => prof[f] !== curProf[f])) columnIssues.push({ id: st.id, name: st.name, text: '학교 서버(온프레미스)에서 동기화되는 계정이라 계정 정보 칸(성·이름·표시 이름·직함·부서·사무실·사무실 전화)은 여기서 바꾸지 않습니다.', kind: 'profile' });
+    } else if (Object.keys(prof).length && active(st)) {
+      (Object.keys(prof) as SaProfileField[]).forEach((f) => {
+        const v = String(prof[f]);
+        if (v.length > SA_PROFILE_MAX[f]) {
+          columnIssues.push({ id: st.id, name: st.name, text: `'${SA_PROFILE_LABEL[f]}' 칸이 너무 깁니다(${SA_PROFILE_MAX[f]}자까지). 이 칸은 바꾸지 않습니다.`, kind: 'profile' });
+          delete prof[f];
+        } else if (isProfileClear(v)) {
+          // '-'는 지우기(표시 이름은 지울 수 없어 무시)
+          if (f === 'displayName') delete prof[f];
+          else prof[f] = '';
+        }
+      });
+      // 주소 바꾸는 학생: 표시 이름 칸이 옛 표시 이름 그대로면(현황 목록 복사) 새 학번 표시 이름으로
+      if (st.action === 'rename' && prof.displayName !== undefined && prof.displayName === String(st.fromDisplay || '').replace(/\s+/g, ' ').trim()) delete prof.displayName;
+      // 명단 이름이 한글이면 표시 이름에도 그 이름이 그대로 있어야 함(학번만·영문만 적은 값도 막음)
+      if (prof.displayName && (/[가-힣]/.test(st.name) || /[가-힣]/.test(dispName(prof.displayName))) && dispName(prof.displayName) !== nameKey(st.name)) {
+        columnIssues.push({
+          id: st.id,
+          name: st.name,
+          text: `'표시 이름' 칸(${prof.displayName})에 명단 이름(${st.name})이 그대로 들어 있지 않아 바꾸지 않습니다. 앱이 표시 이름으로 학생 계정을 찾기 때문입니다(학번·괄호 안 글자는 붙여도 됩니다).`,
+          kind: 'profile'
+        });
+        delete prof.displayName;
+      }
+      // 주소 바꾸는 학생: '부서' 칸이 옛 반(지금 계정 값)과 같으면 현황 목록을 그대로 올린 것 → 새 반으로
+      if (st.action === 'rename' && prof.department !== undefined && prof.department === String(st.fromDepartment || '').trim()) delete prof.department;
+      if (Object.keys(prof).length) {
+        st.profile = prof;
+        if (prof.displayName) st.toDisplay = prof.displayName;
+      }
+    }
     const extra = extraColOf(src);
     if (extra.length && active(st)) {
       extra.forEach((t) => {
@@ -796,7 +929,35 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
     if (add.length || remove.length) groups.push({ grade: g, cls: c, groupId: grp.id, groupName: grp.displayName, add, remove, exchange: ex || undefined, groupMail: grp.mail });
   });
 
-  return { year, domain, students, groups, groupIssues, leaving, grades, licenses, columnIssues };
+  // 계정 정보 칸: 이미 있는 계정은 지금 값과 다른 칸만(주소 바꾸는 학생의 표시 이름·부서는 주소 바꾸기에서 함께)
+  const dirById: { [id: string]: IDirStudent } = {};
+  input.dir.forEach((d) => (dirById[d.id] = d));
+  const profiles: ISaProfileOp[] = [];
+  students
+    .filter((s) => !!s.profile && !!s.userId && (s.action === 'keep' || s.action === 'rename'))
+    .forEach((s) => {
+      const d = dirById[s.userId as string];
+      if (!d) return;
+      const cur = profileOfDir(d);
+      const phones = (d.businessPhones || []).filter((x) => !!x);
+      const before: SaProfile = {};
+      const after: SaProfile = {};
+      (Object.keys(s.profile as SaProfile) as SaProfileField[]).forEach((f) => {
+        if (s.action === 'rename' && (f === 'displayName' || f === 'department')) return;
+        const v = (s.profile as SaProfile)[f] as string;
+        if (f === 'businessPhones' && phones.length > 1 && v !== cur[f]) {
+          columnIssues.push({ id: s.id, name: s.name, text: `지금 사무실 전화 번호가 ${phones.length}개라(${phones.join(', ')}) '사무실 전화' 칸은 바꾸지 않습니다. 관리 센터에서 바꿔 주세요.`, kind: 'profile' });
+          return;
+        }
+        if (v !== cur[f]) {
+          after[f] = v;
+          before[f] = cur[f];
+        }
+      });
+      if (Object.keys(after).length) profiles.push({ id: s.id, name: s.name, userId: s.userId as string, upn: s.toUpn, before, after });
+    });
+
+  return { year, domain, students, groups, groupIssues, leaving, grades, licenses, profiles, columnIssues };
 }
 
 /** 주소 바꾸기 순서: 새 주소를 지금 쓰는 계정이 먼저 비켜야 한다. 돌아 물리면 cycle */
@@ -827,12 +988,12 @@ export function renameOrder(students: ISaStudent[]): { order: ISaStudent[]; cycl
 /** 한 학생만 먼저 해 보기: 그 학생의 계정 작업과 그 학생이 걸린 그룹 넣기·빼기만 남긴다 */
 export function restrictPlan(plan: ISaPlan, id: string): ISaPlan {
   const s = plan.students.find((x) => x.id === id);
-  if (!s) return { ...plan, students: [], groups: [], leaving: [], licenses: [] };
+  if (!s) return { ...plan, students: [], groups: [], leaving: [], licenses: [], profiles: [] };
   const mine = (u: { userId?: string; upn: string }): boolean => (s.userId ? u.userId === s.userId : false) || lower(u.upn) === s.toUpn || (!!s.fromUpn && lower(u.upn) === lower(s.fromUpn));
   const groups = plan.groups
     .map((g) => ({ ...g, add: g.add.filter(mine), remove: g.remove.filter(mine) }))
     .filter((g) => g.add.length || g.remove.length);
-  return { ...plan, students: [s], groups, leaving: [], licenses: (plan.licenses || []).filter((l) => l.id === s.id) };
+  return { ...plan, students: [s], groups, leaving: [], licenses: (plan.licenses || []).filter((l) => l.id === s.id), profiles: (plan.profiles || []).filter((l) => l.id === s.id) };
 }
 
 export interface ISaCounts {
@@ -849,6 +1010,8 @@ export interface ISaCounts {
   exRemove: number;
   /** 라이선스 바꿀 재학생 */
   license: number;
+  /** 계정 정보(성·이름·직함 등) 바꿀 재학생 */
+  profile: number;
   /** 이름만으로 찾아 주소를 바꾸는 학생 */
   byName: number;
   /** 못 찾아 새로 만드는 2·3학년 */
@@ -869,6 +1032,7 @@ export function planCounts(p: ISaPlan): ISaCounts {
     exAdd: p.groups.filter((g) => g.exchange).reduce((t, g) => t + g.add.length, 0),
     exRemove: p.groups.filter((g) => g.exchange).reduce((t, g) => t + g.remove.length, 0),
     license: (p.licenses || []).length,
+    profile: (p.profiles || []).length,
     byName: p.students.filter((s) => s.byName && s.action === 'rename').length,
     transfer: p.students.filter((s) => s.transfer && s.action === 'create').length,
     byNameHeld: p.students.filter((s) => s.byName && s.action === 'unmatched').length

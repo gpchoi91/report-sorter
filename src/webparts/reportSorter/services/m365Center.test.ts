@@ -35,6 +35,7 @@ import {
   newGroupProblems,
   newGroupScript,
   newUserBody,
+  newUserDisplay,
   newUserProblems,
   othersRunning,
   planScripts,
@@ -535,6 +536,12 @@ describe('계정 만들기', () => {
     expect(p[5].join()).toContain('학생 계정');
     expect(p.all.join()).toContain('2개만 남아');
   });
+  it('1.93.0 성·이름·사무실·사무실 전화, 표시 이름을 비우면 성+이름', () => {
+    const b = newUserBody({ name: '', surname: '홍', givenName: '길동', local: 'gd', officeLocation: '교무실', businessPhones: '123', jobTitle: '교사' }, base, 'Pw1!aaaa');
+    expect(b).toMatchObject({ displayName: '홍길동', surname: '홍', givenName: '길동', officeLocation: '교무실', businessPhones: ['123'], jobTitle: '교사' });
+    const p = newUserProblems([{ name: '', local: 'gd2' }], { ...base, licenses: [] }, [], []);
+    expect(p[0].join()).toContain('표시 이름');
+  });
   it('요청 본문', () => {
     const b = newUserBody({ name: ' 홍길동 ', local: 'Gildong', department: '교무부' }, base, 'Pw1!aaaa');
     expect(b).toEqual({
@@ -980,3 +987,45 @@ describe('관리센터 기록 폴더 지키기', () => {
     expect(d.log).toEqual([]);
   });
 });
+
+describe('1.93.0 계정 만들기 붙여 넣기', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+  const { parsePasted } = require('../components/M365Create') as typeof import('../components/M365Create');
+  test('8칸 새 순서', () => {
+    const r = parsePasted('홍\t길동\t홍길동\tgildong@s.kr\t교무부\t교사\t교무실\t123', 's.kr');
+    expect(r[0]).toMatchObject({ surname: '홍', givenName: '길동', name: '홍길동', local: 'gildong', department: '교무부', jobTitle: '교사', officeLocation: '교무실', businessPhones: '123' });
+  });
+  test('머리글 없이 4칸 이하는 예전 순서', () => {
+    const r = parsePasted('홍길동\tgildong\t교무부\t교사', 's.kr');
+    expect(r[0]).toMatchObject({ name: '홍길동', local: 'gildong', department: '교무부', jobTitle: '교사', surname: '' });
+  });
+  test('머리글 줄이 있으면 머리글대로(4칸이어도)', () => {
+    const r = parsePasted('성\t이름\t표시 이름\t계정 주소\n홍\t길동\t홍길동\tgildong', 's.kr');
+    expect(r).toHaveLength(1);
+    expect(r[0]).toMatchObject({ surname: '홍', givenName: '길동', name: '홍길동', local: 'gildong' });
+    const old = parsePasted('이름\t메일\t부서\n홍길동\tgildong@s.kr\t교무부', 's.kr');
+    expect(old[0]).toMatchObject({ name: '홍길동', local: 'gildong', department: '교무부' });
+  });
+  test("성이 '성'인 분의 줄은 머리글로 버리지 않음", () => {
+    const r = parsePasted('성\t민수\t성민수\tminsu\t교무부', 's.kr');
+    expect(r).toHaveLength(1);
+    expect(r[0]).toMatchObject({ surname: '성', givenName: '민수', local: 'minsu' });
+  });
+});
+
+describe('1.93.0 검토 2회차: 계정 만들기', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+  const { parsePasted } = require('../components/M365Create') as typeof import('../components/M365Create');
+  test("'전화번호' 머리글은 사무실 전화로 읽지 않음, 끝 빈 칸은 칸 수에서 뺌", () => {
+    const r = parsePasted('성\t이름\t계정\t전화번호\n홍\t길동\tgildong\t010-1234-5678', 's.kr');
+    expect(r[0]).toMatchObject({ surname: '홍', givenName: '길동', local: 'gildong', businessPhones: '' });
+    const o = parsePasted('홍길동\tgildong\t교무부\t교사\t', 's.kr');
+    expect(o[0]).toMatchObject({ name: '홍길동', local: 'gildong' });
+    expect(parsePasted('이름\n홍길동', 's.kr')).toHaveLength(1);
+  });
+  test('표시 이름을 비우면 한글은 붙여, 영문은 이름 성 순서로', () => {
+    expect(newUserDisplay({ name: '', surname: '홍', givenName: '길동' })).toBe('홍길동');
+    expect(newUserDisplay({ name: '', surname: 'Smith', givenName: 'John' })).toBe('John Smith');
+  });
+});
+

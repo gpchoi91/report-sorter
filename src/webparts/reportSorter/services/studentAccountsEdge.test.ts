@@ -21,6 +21,8 @@ import {
   restrictPlan,
   rosterLooksNew,
   targetUpn,
+  profileBody,
+  splitKoreanName,
   yearMismatch
 } from './studentAccounts';
 import {
@@ -40,6 +42,7 @@ import {
   accountListRows,
   checkAlias,
   itemsOf,
+  createBody,
   loadClassGroups,
   loadDirStudents,
   loadSkus,
@@ -536,6 +539,11 @@ interface IUser {
   userPrincipalName: string;
   displayName: string;
   mail?: string;
+  surname?: string;
+  givenName?: string;
+  jobTitle?: string;
+  officeLocation?: string;
+  businessPhones?: string[];
   department?: string;
   proxyAddresses?: string[];
   createdDateTime?: string;
@@ -591,6 +599,9 @@ function handle(f: IFake, m: string, p: string, b: unknown, newId: () => string)
     if ('department' in body) u.department = body.department === null ? undefined : body.department;
     if (body.mail && !f.mailNoop) u.mail = body.mail;
     if ((b as { usageLocation?: string }).usageLocation) u.usageLocation = (b as { usageLocation: string }).usageLocation;
+    ['surname', 'givenName', 'jobTitle', 'officeLocation', 'businessPhones'].forEach((k) => {
+      if (k in (b as object)) (u as unknown as Record<string, unknown>)[k] = (b as Record<string, unknown>)[k] === null ? undefined : (b as Record<string, unknown>)[k];
+    });
     return undefined;
   }
   if (m === 'GET' && (mm = /^\/users\/([^/?]+)\?/.exec(p))) {
@@ -1709,9 +1720,9 @@ describe('올리기 양식: 받은 명단을 고쳐 그대로 올리기', () => 
       ['', '', '', '이둘', '20101', b.userPrincipalName],
       ['', '', '', '박셋', '30101', c.userPrincipalName]
     ]);
-    expect(l.upload[0][9]).toContain('지금 1학년 3반 5번');
-    expect(l.upload[2][9]).toContain('졸업이면 이 줄 지우기');
-    expect(l.upload[0][9]).not.toContain('졸업');
+    expect(l.upload[0][16]).toContain('지금 1학년 3반 5번');
+    expect(l.upload[2][16]).toContain('졸업이면 이 줄 지우기');
+    expect(l.upload[0][16]).not.toContain('졸업');
   });
   test('그대로 올리면(학년·반·번호 빈칸) 막힘: 잘못 바뀌지 않음', () => {
     const r = readStudents(sheet(listOf([a, b]).upload));
@@ -1719,7 +1730,7 @@ describe('올리기 양식: 받은 명단을 고쳐 그대로 올리기', () => 
     expect(r.issues.some((i) => i.level === 'error' && /비었거나/.test(i.text))).toBe(true);
   });
   test('새 학년·반·번호를 채우고 졸업생 줄을 지우면 지난 계정으로 정확히 찾아 주소를 바꿈', () => {
-    const up1 = listOf([a, b, c]).upload.filter((r) => !/졸업/.test(r[9]));
+    const up1 = listOf([a, b, c]).upload.filter((r) => !/졸업/.test(r[16]));
     const filled = up1.map((r) => (r[4] === '10305' ? ['2', '4', '7', ...r.slice(3)] : ['3', '2', '9', ...r.slice(3)]));
     // 신입생 한 줄 더하기
     filled.push(['1', '1', '1', '최신입', '', '', '']);
@@ -1768,9 +1779,9 @@ describe('올리기 양식: 받은 명단을 고쳐 그대로 올리기', () => 
     const off = u(up(26, '10102'), '쉼', { accountEnabled: false });
     const l = listOf([a, off]);
     expect(l.upload.map((r) => r[3])).toEqual(['쉼', '김하나']);
-    expect(l.upload[0][9]).toContain('로그인 막힘');
-    expect(l.upload[0][9]).not.toMatch(/로그인 막힘.*로그인 막힘/);
-    expect(l.upload[0][9]).not.toMatch(/, ,|, $|^, /);
+    expect(l.upload[0][16]).toContain('로그인 막힘');
+    expect(l.upload[0][16]).not.toMatch(/로그인 막힘.*로그인 막힘/);
+    expect(l.upload[0][16]).not.toMatch(/, ,|, $|^, /);
     expect(l.sheets.reduce((x, sh) => x + sh.rows.length, 0)).toBe(1);
   });
   test('양식 머리글 중 학년·반·번호·이름 말고는 앱이 아는 칸 이름과 겹치지 않음(나중에 별칭이 늘어도 잡히게)', () => {
@@ -2217,3 +2228,137 @@ describe("1.92.0 '추가 그룹' 칸(여러 그룹 넣기)", () => {
     expect(p.groups.find((g) => g.groupId === staff.id)?.add.length).toBe(1);
   });
 });
+
+describe('1.93.0 계정 정보 칸(성·이름·표시 이름·직함·부서·사무실·사무실 전화)', () => {
+  test('양식에 일곱 칸이 있고 학생 명단으로 알아봄', () => {
+    ['성', '이름(성 빼고)', '표시 이름', '직함', '부서', '사무실', '사무실 전화'].forEach((h) => expect(UPLOAD_HEADERS).toContain(h));
+    expect(detectKind([UPLOAD_HEADERS.slice()])).toBe('student');
+  });
+  test('그대로인 학생: 적은 칸 중 다른 값만 바꾸기, 표시 이름·부서도', () => {
+    const a = acct(up(27, '20101'), '20101 김하나', { department: '2학년 1반', jobTitle: '학생' } as never);
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 성: '김', '이름(성 빼고)': '하나', '표시 이름': '김하나', 직함: '학생', 부서: '방송부', '사무실 전화': '123' })], dir: [a] }));
+    expect(p.students[0].action).toBe('keep');
+    expect(p.profiles).toHaveLength(1);
+    expect(p.profiles![0].after).toEqual({ surname: '김', givenName: '하나', displayName: '김하나', department: '방송부', businessPhones: '123' });
+    expect(p.profiles![0].before.department).toBe('2학년 1반');
+  });
+  test('주소 바꾸는 학생: 표시 이름·부서는 주소 바꾸기에서, 나머지는 계정 정보로', () => {
+    const a = acct(up(26, '10101'), '10101 김하나');
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '표시 이름': '김하나(2-1)', 부서: '학생회', 성: '김' })], dir: [a] }));
+    expect(p.students[0].action).toBe('rename');
+    expect(p.students[0].toDisplay).toBe('김하나(2-1)');
+    expect(p.profiles![0].after).toEqual({ surname: '김' });
+    const it = itemsOf(p).find((x) => x.kind === 'rename');
+    expect(it?.after?.department).toBe('학생회');
+  });
+  test('너무 긴 칸은 알림하고 그 칸만 뺌', () => {
+    const a = acct(up(27, '20101'), '20101 김하나');
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 성: 'x'.repeat(65), 직함: '반장' })], dir: [a] }));
+    expect(p.columnIssues[0].kind).toBe('profile');
+    expect(p.profiles![0].after).toEqual({ jobTitle: '반장' });
+  });
+  test('새 계정은 적은 값으로 만듦(비우면 학생·반 부서)', () => {
+    const b = createBody({ toUpn: '27_10101@d', toDisplay: '김새', grade: 1, cls: 1, profile: { surname: '김', givenName: '새', jobTitle: '반장', businessPhones: '1' } }, 'Pw!12345', 'KR');
+    expect(b).toMatchObject({ surname: '김', givenName: '새', jobTitle: '반장', department: '1학년 1반', businessPhones: ['1'] });
+    expect(createBody({ toUpn: '27_10101@d', toDisplay: '새', grade: 1, cls: 1 }, 'Pw!12345', 'KR')).toMatchObject({ jobTitle: '학생' });
+  });
+  test('바꾸고 되돌리면 원래 값, 그사이 누가 고친 칸은 그대로', async () => {
+    const a = acct(up(27, '20101'), '20101 김하나', { department: '2학년 1반' });
+    const f = mkFake({ users: { [a.id]: { userPrincipalName: a.userPrincipalName, displayName: a.displayName, department: '2학년 1반', createdDateTime: '2026-03-01T00:00:00Z' } }, members: {} });
+    const plan = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 성: '김', 부서: '방송부' })], dir: [a] }));
+    const r = await applySaPlan(depsOf(f), plan, { password: PW, resetPassword: false });
+    expect(r.items.find((x) => x.kind === 'profile')?.status).toBe('done');
+    expect(f.users[a.id]).toMatchObject({ surname: '김', department: '방송부' });
+    f.users[a.id].department = '학생회';
+    await rollbackSaRun(depsOf(f), r.at, { deleteCreated: false });
+    expect(f.users[a.id].surname).toBeUndefined();
+    expect(f.users[a.id].department).toBe('학생회');
+  });
+  test('미리 본 뒤 누가 고친 칸은 바꾸지 않음', async () => {
+    const a = acct(up(27, '20101'), '20101 김하나', { department: '2학년 1반' });
+    const f = mkFake({ users: { [a.id]: { userPrincipalName: a.userPrincipalName, displayName: a.displayName, department: '2학년 1반', createdDateTime: '2026-03-01T00:00:00Z' } }, members: {} });
+    const plan = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 부서: '방송부' })], dir: [a] }));
+    f.users[a.id].department = '학생회';
+    const r = await applySaPlan(depsOf(f), plan, { password: PW, resetPassword: false });
+    const it = r.items.find((x) => x.kind === 'profile');
+    expect(it?.status).toBe('skipped');
+    expect(f.users[a.id].department).toBe('학생회');
+  });
+});
+
+describe('1.93.0 검토 1회차: 계정 정보 칸 예외', () => {
+  test("'-'는 지우기(표시 이름은 무시)", () => {
+    const a = acct(up(27, '20101'), '20101 김하나', { jobTitle: '반장', officeLocation: '3층' } as never);
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 직함: '-', 사무실: '없음', '표시 이름': '-' })], dir: [a] }));
+    expect(p.profiles![0].after).toEqual({ jobTitle: '', officeLocation: '' });
+    expect(profileBody(p.profiles![0].after)).toEqual({ jobTitle: null, officeLocation: null });
+  });
+  test('표시 이름에 명단 이름이 없으면 알리고 바꾸지 않음(학번·괄호는 괜찮음)', () => {
+    const a = acct(up(27, '20101'), '20101 김하나');
+    const bad = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '표시 이름': '3학년 김하나' })], dir: [a] }));
+    expect(bad.columnIssues.some((x) => x.kind === 'profile' && /표시 이름/.test(x.text))).toBe(true);
+    expect(bad.profiles || []).toHaveLength(0);
+    const ok = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '표시 이름': '20101 김하나(방송부)' })], dir: [a] }));
+    expect(ok.profiles![0].after.displayName).toBe('20101 김하나(방송부)');
+  });
+  test('주소 바꾸는 학생의 부서 칸이 옛 반 그대로면 새 반으로', () => {
+    const a = acct(up(26, '10101'), '10101 김하나', { department: '1학년 1반' } as never);
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 부서: '1학년 1반' })], dir: [a] }));
+    expect(p.students[0].action).toBe('rename');
+    expect(itemsOf(p).find((x) => x.kind === 'rename')?.after?.department).toBe('2학년 1반');
+  });
+  test('사무실 전화가 여러 개인 계정은 전화 칸을 바꾸지 않고 알림', () => {
+    const a = acct(up(27, '20101'), '20101 김하나', { businessPhones: ['111', '222'] } as never);
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '사무실 전화': '333', 직함: '반장' })], dir: [a] }));
+    expect(p.profiles![0].after).toEqual({ jobTitle: '반장' });
+    expect(p.columnIssues.some((x) => /사무실 전화 번호가 2개/.test(x.text))).toBe(true);
+  });
+  test('동기화 계정은 계정 정보 칸을 바꾸지 않고 알림', () => {
+    const a = acct(up(27, '20101'), '20101 김하나', { onPremisesSyncEnabled: true } as never);
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 직함: '반장' })], dir: [a] }));
+    expect(p.profiles || []).toHaveLength(0);
+    expect(p.columnIssues.some((x) => x.kind === 'profile' && /동기화/.test(x.text))).toBe(true);
+  });
+  test('성·이름 나누기: 두 글자 성, 4글자 이름', () => {
+    expect(splitKoreanName('김민준')).toEqual({ surname: '김', givenName: '민준' });
+    expect(splitKoreanName('이 산')).toEqual({ surname: '이', givenName: '산' });
+    expect(splitKoreanName('남궁민수')).toEqual({ surname: '남궁', givenName: '민수' });
+    expect(splitKoreanName('황보람')).toEqual({ surname: '황', givenName: '보람' });
+    expect(splitKoreanName('제갈민')).toEqual({ surname: '제갈', givenName: '민' });
+    expect(splitKoreanName('선우진')).toEqual({ surname: '선', givenName: '우진' });
+    expect(splitKoreanName('김수한무')).toEqual({ surname: '', givenName: '' });
+    expect(splitKoreanName('John')).toEqual({ surname: '', givenName: '' });
+  });
+  test('새 계정: 성·이름 칸을 비우면 명단 이름으로 나눠 채움, 적은 값이 먼저', () => {
+    expect(createBody({ toUpn: '27_10101@d', toDisplay: '새', grade: 1, cls: 1, name: '남궁민수' }, 'Pw!12345', 'KR')).toMatchObject({ surname: '남궁', givenName: '민수' });
+    const b = createBody({ toUpn: '27_10101@d', toDisplay: '새', grade: 1, cls: 1, name: '김민준', profile: { givenName: '민' } }, 'Pw!12345', 'KR');
+    expect(b.givenName).toBe('민');
+    expect(b.surname).toBeUndefined();
+  });
+});
+
+describe('1.93.0 검토 2회차', () => {
+  test('표시 이름에 학번만 적으면 바꾸지 않음', () => {
+    const a = acct(up(27, '20101'), '20101 김하나');
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '표시 이름': '20101' })], dir: [a] }));
+    expect(p.profiles || []).toHaveLength(0);
+    expect(p.columnIssues.some((x) => /표시 이름/.test(x.text))).toBe(true);
+  });
+  test('주소 바꾸는 학생의 표시 이름 칸이 옛 표시 이름 그대로면 새 학번 표시 이름으로', () => {
+    const a = acct(up(26, '10101'), '10101 김하나');
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '표시 이름': '10101 김하나' })], dir: [a] }));
+    expect(p.students[0].action).toBe('rename');
+    expect(p.students[0].toDisplay).not.toBe('10101 김하나');
+  });
+  test('지금 값과 공백만 다른 칸은 바뀜으로 보지 않음', () => {
+    const a = acct(up(27, '20101'), '20101 김하나', { officeLocation: '본관  3층' } as never);
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 사무실: '본관 3층' })], dir: [a] }));
+    expect(p.profiles || []).toHaveLength(0);
+  });
+  test('동기화 계정도 지금 값 그대로면 알리지 않음', () => {
+    const a = acct(up(27, '20101'), '20101 김하나', { onPremisesSyncEnabled: true, jobTitle: '학생' } as never);
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 직함: '학생' })], dir: [a] }));
+    expect(p.columnIssues.filter((x) => x.kind === 'profile')).toHaveLength(0);
+  });
+});
+

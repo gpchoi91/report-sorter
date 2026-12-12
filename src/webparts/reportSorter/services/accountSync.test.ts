@@ -352,7 +352,10 @@ describe('지금 값과 비교(미리 보기)', () => {
       department: '',
       jobTitle: '',
       businessPhones: '',
-      officeLocation: ''
+      officeLocation: '',
+      surname: '',
+      givenName: '',
+      displayName: '선생a'
     });
   });
 
@@ -374,7 +377,7 @@ describe('PATCH 본문·계획 비교', () => {
     mail: 'a@school.kr',
     userId: 'a',
     displayName: 'a',
-    before: { department: before, jobTitle: '', businessPhones: '', officeLocation: '' },
+    before: { department: before, jobTitle: '', businessPhones: '', officeLocation: '', surname: '', givenName: '', displayName: 'a' },
     after: { department: after },
     warnings: []
   });
@@ -538,7 +541,7 @@ describe('바꾸기 실행', () => {
   it('57. 지우기도 실제로 비운다', async () => {
     const t = new FakeTenant([user('a')]);
     await applyAcctPlan(t.deps(), changesFor(t, [['선생a', 'a@school.kr', '-', '', '-', '-']]));
-    expect(valuesOf(t.users.a)).toEqual({ department: '', jobTitle: '교사', businessPhones: '', officeLocation: '' });
+    expect(valuesOf(t.users.a)).toEqual({ department: '', jobTitle: '교사', businessPhones: '', officeLocation: '', surname: '', givenName: '', displayName: '선생a' });
   });
 });
 
@@ -576,7 +579,7 @@ describe('되돌리기', () => {
     expect(r.ok).toBe(1);
     expect(t.users.a.department).toBe('교무부');
     expect(t.users.a.jobTitle).toBe('교감');
-    expect(t.history!.runs[0].items[0].undoNote).toContain('직책');
+    expect(t.history!.runs[0].items[0].undoNote).toContain('직함');
   });
 
   it('61. 바꾸지 못했던 분은 되돌릴 것 없음', async () => {
@@ -760,7 +763,7 @@ describe('양식', () => {
   it('78. 지금 값 양식 줄 모양', () => {
     const rows = acctTemplateRows([user('a', { mail: null })]);
     expect(rows[0]).toEqual(H);
-    expect(rows[1]).toEqual(['선생a', 'a@school.kr', '교무부', '교사', '100', '본관 교무실']);
+    expect(rows[1]).toEqual(['선생a', 'a@school.kr', '교무부', '교사', '100', '본관 교무실', '', '', '선생a']);
   });
 });
 
@@ -999,3 +1002,10 @@ describe('2차 검토 반영', () => {
 
 // 타입만 쓰는 import가 지워지지 않게
 export type _T = AcctValues;
+
+describe('1.93.0 검토 2회차: 예전·새 머리글', () => {
+  test('예전 양식(이름·직책·내선)과 새 양식(이름(확인용)·직함·사무실 전화) 모두 읽음', () => {
+    expect(['이름', '메일', '부서', '직책', '내선', '사무실'].map(headerField)).toEqual(['name', 'mail', 'department', 'jobTitle', 'businessPhones', 'officeLocation']);
+    expect(['이름(확인용)', '직함', '사무실 전화', '성', '이름(성 빼고)', '표시 이름'].map(headerField)).toEqual(['name', 'jobTitle', 'businessPhones', 'surname', 'givenName', 'displayName']);
+  });
+});

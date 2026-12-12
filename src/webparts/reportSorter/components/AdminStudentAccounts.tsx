@@ -25,6 +25,8 @@ import {
   ISaStudent,
   NameFormat,
   SaAction,
+  SaProfileField,
+  SA_PROFILE_LABEL,
   buildPlan,
   classKey,
   classOfGroup,
@@ -128,7 +130,7 @@ export function addUploadSheets(wb: ExcelBook, rows: string[][]): void {
   UPLOAD_HEADERS.forEach((_, i) => {
     if (i >= 3) ws.getColumn(i + 1).numFmt = '@';
   });
-  [6, 5, 6, 12, 10, 32, 26, 30, 50].forEach((w, i) => (ws.getColumn(i + 1).width = w));
+  [6, 5, 6, 12, 10, 32, 26, 30, 30, 8, 14, 18, 10, 12, 12, 14, 50].forEach((w, i) => (ws.getColumn(i + 1).width = w));
   const head = ws.getRow(1);
   head.font = { bold: true };
   head.eachCell((cell, col) => {
@@ -497,7 +499,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
     if (!plan || !counts) return;
     const p = trial ? restrictPlan(plan, trialId) : plan;
     const c = planCounts(p);
-    if (!c.create && !c.rename && !c.groupAdd && !c.groupRemove && !c.license) return setErr(c.exAdd || c.exRemove ? "앱이 바로 바꿀 것은 없습니다. 메일 그룹은 아래 '📬 메일 그룹 회원 바꾸기'에서 바꿔 주세요." : '바꿀 것이 없습니다.');
+    if (!c.create && !c.rename && !c.groupAdd && !c.groupRemove && !c.license && !c.profile) return setErr(c.exAdd || c.exRemove ? "앱이 바로 바꿀 것은 없습니다. 메일 그룹은 아래 '📬 메일 그룹 회원 바꾸기'에서 바꿔 주세요." : '바꿀 것이 없습니다.');
     const pwNeeded = needsPassword(p, resetPassword);
     if (pwNeeded && passwordProblem(password)) return setErr(`학교 대표 비밀번호: ${passwordProblem(password)}`);
     if (!force) {
@@ -509,6 +511,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
         c.rename ? `• 계정 주소 바꾸기 ${c.rename}명${c.byName ? ` (이 가운데 이름으로만 찾은 학생 ${c.byName}명)` : ''}` : '',
         c.create ? `• 새 계정 만들기 ${c.create}명${c.transfer ? ` (못 찾아 새로 만드는 2·3학년 ${c.transfer}명)` : ''} · 라이선스: ${sku ? skuLabel(sku) : '넣지 않음'}` : '',
         c.groupAdd || c.groupRemove ? `• 반 그룹 넣기 ${c.groupAdd}명 · 빼기 ${c.groupRemove}명` : '',
+        c.profile ? `• 계정 정보(성·이름·직함 등) 바꾸기 ${c.profile}명` : '',
         c.license ? `• 라이선스 바꾸기 ${c.license}명 (넣기 ${p.licenses.reduce((t, l) => t + l.add.length, 0)}개 · 빼기 ${p.licenses.reduce((t, l) => t + l.remove.length, 0)}개)` : '',
         c.exAdd || c.exRemove ? `• 메일 그룹 넣기 ${c.exAdd}명 · 빼기 ${c.exRemove}명은 끝난 뒤 아래 '📬 메일 그룹 회원 바꾸기'에서 바꿉니다.` : '',
         !trial && short.length ? `• ⚠ 라이선스가 모자랍니다: ${short.map((x) => `${x.name} ${x.need - x.free}개`).join(', ')} (졸업생 라이선스를 먼저 회수해 주세요)` : '',
@@ -567,6 +570,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       days >= 3 ? `⚠ 바꾼 지 ${days}일이 지났습니다. 학생들이 이미 새 주소로 쓰고 있으면 다시 혼란스러울 수 있습니다.` : '',
       `• 계정 주소 ${n('rename')}명을 옛 주소로(그사이 다시 바뀐 계정은 건너뜀)`,
       `• 반 그룹: 넣은 ${n('groupAdd')}명 빼고, 뺀 ${n('groupRemove')}명 다시 넣기`,
+      n('profile') ? `• 계정 정보(성·이름·직함 등) ${n('profile')}명을 바꾸기 전 값으로(그사이 다시 바뀐 칸은 그대로)` : '',
       created ? `• 이번에 만든 계정 ${created}개 지우기 — 학생이 이미 쓰기 시작했다면 그 학생의 메일·파일도 함께 사라집니다(30일 안에는 관리 센터에서 복구 가능)` : '',
       '• 비밀번호 초기화는 되돌릴 수 없습니다.',
       '• 되돌린 학생은 다시 옛 주소로 로그인해야 합니다. 새 주소는 그 학생 계정에 남아, 같은 주소를 다른 학생에게 주려면 학교 전산 담당자의 정리가 필요할 수 있습니다.'
@@ -714,7 +718,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       </div>
     </div>
   );
-  const canAll = !!counts && !progress && !busy && (counts.create > 0 || counts.rename > 0 || counts.groupAdd > 0 || counts.groupRemove > 0 || counts.license > 0) && trialOk && !(needPw && pwProblem);
+  const canAll = !!counts && !progress && !busy && (counts.create > 0 || counts.rename > 0 || counts.groupAdd > 0 || counts.groupRemove > 0 || counts.license > 0 || counts.profile > 0) && trialOk && !(needPw && pwProblem);
 
   return (
     <div>
@@ -892,6 +896,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
             {stat('👥', `반 그룹 넣기 (빼기 ${counts.groupRemove})`, counts.groupAdd)}
             {counts.exAdd + counts.exRemove > 0 && stat('📜', `메일 그룹 넣기 (빼기 ${counts.exRemove}, 명령 파일)`, counts.exAdd)}
             {counts.license > 0 && stat('🔑', '라이선스 바꾸기', counts.license)}
+            {counts.profile > 0 && stat('🪪', '계정 정보 바꾸기', counts.profile)}
           </div>
           {counts.unmatched + counts.conflict > 0 && (
             <MessageBar messageBarType={MessageBarType.warning} isMultiline>
@@ -1047,6 +1052,32 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
                   ))}
                 </MessageBar>
               )}
+            </>
+          )}
+
+          {(plan.profiles || []).length > 0 && (
+            <>
+              <SubTitle>계정 정보 바꾸기</SubTitle>
+              <p style={{ margin: '4px 0', wordBreak: 'keep-all' }}>
+                양식의 성·이름·표시 이름·직함·부서·사무실·사무실 전화 칸을 적은 재학생 {(plan.profiles || []).length}명의 값을 바꿉니다. 새 계정은 만들 때 적은 값으로 만듭니다. 칸에 '-'만 적으면 그 칸을 지웁니다(표시 이름은 지울 수 없음). 바꾼 뒤 기록에서 되돌릴 수 있습니다.
+              </p>
+              <details>
+                <summary>바뀌는 값 보기 ({(plan.profiles || []).length}명)</summary>
+                <ul style={{ margin: '4px 0', paddingLeft: 18, wordBreak: 'keep-all', maxHeight: 300, overflow: 'auto' }}>
+                  {(plan.profiles || []).map((x) => (
+                    <li key={x.id}>
+                      {x.id} {x.name}
+                      <ul style={{ margin: '2px 0 4px', paddingLeft: 16 }}>
+                        {(Object.keys(x.after) as SaProfileField[]).map((f) => (
+                          <li key={f}>
+                            {SA_PROFILE_LABEL[f]}: {x.before[f] || '(빈 칸)'} → {x.after[f] || '(지움)'}
+                          </li>
+                        ))}
+                      </ul>
+                    </li>
+                  ))}
+                </ul>
+              </details>
             </>
           )}
 
@@ -1245,7 +1276,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
                     <td style={nowrap}>{r.byName || r.by}</td>
                     <td>
                       {r.year}학년도{r.trial ? ' · 한 명 먼저' : ''}
-                      {r.test ? ' · 시험' : ''} · 주소 바꿈 {r.items.filter((x) => x.kind === 'rename').length}명 · 새 계정 {r.items.filter((x) => x.kind === 'create').length}명 · 그룹 넣고 빼기 {r.items.filter((x) => x.kind === 'groupAdd' || x.kind === 'groupRemove').length}건
+                      {r.test ? ' · 시험' : ''} · 주소 바꿈 {r.items.filter((x) => x.kind === 'rename').length}명 · 새 계정 {r.items.filter((x) => x.kind === 'create').length}명 · 계정 정보 {r.items.filter((x) => x.kind === 'profile').length}명 · 그룹 넣고 빼기 {r.items.filter((x) => x.kind === 'groupAdd' || x.kind === 'groupRemove').length}건
                     </td>
                     <td style={nowrap}>{r.rolledBackAt ? '되돌림' : r.status === 'running' ? '끝나지 않음' : r.status === 'done' ? '끝남' : '일부 실패'}</td>
                     <td style={nowrap}>

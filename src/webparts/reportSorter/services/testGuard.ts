@@ -369,7 +369,7 @@ export class TestGuard {
       return pass;
     }
 
-    // ---- 계정 정보(부서·직책·내선·사무실, 1.76.0): 내 계정만 실제로 바꾼다 ----
+    // ---- 계정 정보(성·이름·표시 이름·부서·직함·사무실 전화·사무실, 1.76.0·1.93.0): 내 계정만 실제로 바꾼다 ----
     if (seg[0] === 'users' && seg.length === 2 && m === 'PATCH') {
       if (await this.isMe(decode(seg[1] || ''))) return pass;
       return this.block('다른 선생님 계정 정보');
