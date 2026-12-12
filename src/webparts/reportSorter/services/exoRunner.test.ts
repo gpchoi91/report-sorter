@@ -9,6 +9,7 @@ import {
   MANAGE_AS_APP_ROLE,
   RUNBOOK_VERSION,
   armBase,
+  canDrop,
   bufText,
   armError,
   chunkIndexes,
@@ -521,9 +522,9 @@ describe('1.95.0 메일 그룹 만들기·지우기', () => {
     expect(u.map((o) => `${o.op}:${o.g}:${o.m}`)).toEqual(['remove:club@s.kr:a@s.kr', 'delete:club@s.kr:me@s.kr']);
     expect(undoOps({ ops, results: [{ i: 0, r: 'fail' }, { i: 1, r: 'fail' }] })).toEqual([]);
   });
-  it('runbook v5: 만들기·표시·지우기 검사, ASCII만', () => {
+  it('runbook v5+: 만들기·표시·지우기 검사, ASCII만', () => {
     const ps = runbookScript();
-    expect(RUNBOOK_VERSION).toBe(5);
+    expect(RUNBOOK_VERSION).toBeGreaterThanOrEqual(5);
     expect(ps).toContain('New-DistributionGroup');
     expect(ps).toContain("-CustomAttribute15 'report-sorter'");
     expect(ps).toContain("return 'not created by app'");
@@ -544,5 +545,33 @@ describe('1.95.0 메일 그룹 만들기·지우기', () => {
     const many = [create].concat(Array.from({ length: 600 }, (_, i) => add(`u${i}@s.kr`)));
     expect(opsErrors(many).join()).toContain('처음 회원');
     expect(opsErrors([create, add('a@s.kr')])).toEqual([]);
+  });
+});
+
+describe('1.97.3 메일 그룹 지우기(drop, runbook v6)', () => {
+  const drop: IMailOp = { g: 'Club@s.kr', m: 'Me@s.kr', op: 'drop', x: '11111111-2222-3333-4444-555555555555', gName: '동아리' };
+  it('주소·id 검사, 인코딩에 id, 한 작업에 맨 뒤, 되돌리기 없음', () => {
+    expect(opProblem(drop)).toBeUndefined();
+    expect(opProblem({ ...drop, x: 'bad id' })).toContain('id');
+    const json = JSON.parse(decodeURIComponent(escape(atob(encodeOps([drop])))));
+    expect(json).toEqual([{ g: 'club@s.kr', m: 'me@s.kr', op: 'drop', x: '11111111-2222-3333-4444-555555555555' }]);
+    const ops: IMailOp[] = [drop, { g: 'a@s.kr', m: 'b@s.kr', op: 'add' }];
+    expect(normalizeOps(ops).map((o) => o.op)).toEqual(['add', 'drop']);
+    expect(chunkIndexes(ops)).toEqual([[1, 0]]);
+    expect(undoOps({ ops: [drop], results: [{ i: 0, r: 'ok' }] })).toEqual([]);
+  });
+  it('v6부터만, runbook에 동기화·id 확인과 Do-Drop', () => {
+    expect(canDrop({ runbookVersion: 5 })).toBe(false);
+    expect(canDrop({ runbookVersion: 6 })).toBe(true);
+    const ps = runbookScript();
+    expect(runbookVersionOf(ps)).toBe(6);
+    expect(ps).toContain("return 'synced group'");
+    expect(ps).toContain("return 'different group'");
+    expect(ps).toContain('function Do-Drop');
+    expect(ps.indexOf('foreach ($i in $deletes)')).toBeLessThan(ps.indexOf('foreach ($i in $drops)'));
+    // eslint-disable-next-line no-control-regex
+    expect(/[^\x00-\x7f]/.test(ps)).toBe(false);
+    expect(friendlyExo('synced group')).toContain('동기화');
+    expect(friendlyExo('different group')).toContain('다시 골라');
   });
 });

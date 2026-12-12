@@ -41,9 +41,11 @@ export const EXO_MODULE_VERSION = '3.5.0';
 export const EXO_MODULE = 'ExchangeOnlineManagement';
 export const RUNBOOK_NAME = 'rs-mail-group-members';
 /** runbook 내용을 바꾸면 올린다 → 설정 화면이 '실행기 새로 고치기'를 띄움 */
-export const RUNBOOK_VERSION = 5;
+export const RUNBOOK_VERSION = 6;
 /** 메일 그룹 만들기·(앱이 만든 그룹만) 지우기를 하는 runbook 버전(1.95.0) */
 export const CREATE_RUNBOOK = 5;
+/** 아무 메일 그룹 지우기(drop, 1.97.3 간편 관리센터 그룹 삭제)를 하는 runbook 버전 */
+export const DROP_RUNBOOK = 6;
 /** 앱이 만든 메일 그룹 표시(Exchange CustomAttribute15). 이 표시가 있는 그룹만 앱이 지운다 */
 export const CREATED_TAG = 'report-sorter';
 /** 앱이 만든 그룹을 지울 수 있는 기간(만들기 되돌리기용, 회원이 없을 때만) */
@@ -108,8 +110,10 @@ export interface IMailOp {
   g: string;
   /** 회원 계정 주소(UPN). 만들기(create)는 소유자 */
   m: string;
-  /** add·remove = 회원 넣기·빼기, create = 메일 그룹 만들기(1.95.0), delete = 앱이 만든 메일 그룹 지우기(만들기 되돌리기) */
-  op: 'add' | 'remove' | 'create' | 'delete';
+  /** add·remove = 회원 넣기·빼기, create = 메일 그룹 만들기(1.95.0), delete = 앱이 만든 메일 그룹 지우기(만들기 되돌리기), drop = 고른 메일 그룹 지우기(1.97.3, 되살릴 수 없음) */
+  op: 'add' | 'remove' | 'create' | 'delete' | 'drop';
+  /** drop: 고른 그룹의 id(실행기가 그 주소의 그룹이 같은 그룹인지 확인) */
+  x?: string;
   /** 화면·기록용 이름 */
   name?: string;
   /** 화면·기록용 그룹 이름(만들기는 이 이름으로 만듦) */
@@ -196,7 +200,8 @@ const EMAIL = /^[^@\s'"`;|&<>]+@[^@\s'"`;|&<>]+\.[^@\s'"`;|&<>]+$/;
 
 /** 실행기에 보낼 수 있는 건인지(주소 모양). 실행기도 같은 검사를 한 번 더 한다 */
 export function opProblem(o: IMailOp): string | undefined {
-  if (o.op !== 'add' && o.op !== 'remove' && o.op !== 'create' && o.op !== 'delete') return '넣기·빼기·만들기가 아닙니다.';
+  if (o.op !== 'add' && o.op !== 'remove' && o.op !== 'create' && o.op !== 'delete' && o.op !== 'drop') return '넣기·빼기·만들기가 아닙니다.';
+  if (o.op === 'drop' && o.x && !/^[0-9a-f-]{36}$/i.test(String(o.x))) return '지울 그룹 id 모양이 아닙니다.';
   if (o.op === 'create') {
     const n = String(o.gName || '').trim();
     if (!n) return '만들 그룹 이름이 없습니다.';
@@ -224,7 +229,7 @@ export function normalizeOps(ops: IMailOp[]): IMailOp[] {
   });
   return out
     .filter((o) => o.op === 'create')
-    .concat(out.filter((o) => o.op === 'add'), out.filter((o) => o.op === 'remove'), out.filter((o) => o.op === 'delete'));
+    .concat(out.filter((o) => o.op === 'add'), out.filter((o) => o.op === 'remove'), out.filter((o) => o.op === 'delete'), out.filter((o) => o.op === 'drop'));
 }
 
 /** 이 목록에서 만드는(create) 그룹 주소 */
@@ -237,6 +242,11 @@ export function creatingGroups(ops: IMailOp[]): { [g: string]: boolean } {
 /** 실행기가 메일 그룹을 만들 수 있는 버전인지 */
 export function canCreate(cfg: Pick<IRunnerConfig, 'runbookVersion'> | undefined): boolean {
   return !!cfg && (cfg.runbookVersion || 0) >= CREATE_RUNBOOK;
+}
+
+/** 실행기가 아무 메일 그룹이나 지울 수 있는 버전인지(1.97.3) */
+export function canDrop(cfg: Pick<IRunnerConfig, 'runbookVersion'> | undefined): boolean {
+  return !!cfg && (cfg.runbookVersion || 0) >= DROP_RUNBOOK;
 }
 
 /** 같은 학생을 한 그룹에 넣고 빼는 건이 함께 있으면(서로 지움) 오류 */
@@ -252,9 +262,9 @@ export function conflictingOps(ops: IMailOp[]): string[] {
  */
 export function chunkIndexes(ops: IMailOp[], size: number = RUNNER_CHUNK): number[][] {
   const order4 = (c: number[]): number[] =>
-    (['create', 'add', 'remove', 'delete'] as IMailOp['op'][]).reduce((acc: number[], k) => acc.concat(c.filter((i) => ops[i].op === k)), []);
+    (['create', 'add', 'remove', 'delete', 'drop'] as IMailOp['op'][]).reduce((acc: number[], k) => acc.concat(c.filter((i) => ops[i].op === k)), []);
   // 만들기·지우기가 있으면 한 작업에(만든 뒤 넣기, 뺀 뒤 지우기). 처음 회원은 RUNNER_MAX_PER_JOB까지
-  if (ops.some((o) => o.op === 'create' || o.op === 'delete')) return [order4(ops.map((_, i) => i))];
+  if (ops.some((o) => o.op === 'create' || o.op === 'delete' || o.op === 'drop')) return [order4(ops.map((_, i) => i))];
   const byMember: { [m: string]: number[] } = {};
   const order: string[] = [];
   ops.forEach((o, i) => {
@@ -286,7 +296,13 @@ export function chunkOps(ops: IMailOp[], size: number = RUNNER_CHUNK): IMailOp[]
 /** 실행기 매개변수(JSON을 base64로: Automation이 JSON 모양 매개변수를 객체로 바꾸는 일을 피함) */
 export function encodeOps(ops: IMailOp[]): string {
   const json = JSON.stringify(
-    ops.map((o) => (o.op === 'create' ? { g: lower(o.g), m: lower(o.m), op: o.op, n: String(o.gName || '').trim(), k: o.kind, d: String(o.desc || '').trim().slice(0, 500) } : { g: lower(o.g), m: lower(o.m), op: o.op }))
+    ops.map((o) =>
+      o.op === 'create'
+        ? { g: lower(o.g), m: lower(o.m), op: o.op, n: String(o.gName || '').trim(), k: o.kind, d: String(o.desc || '').trim().slice(0, 500) }
+        : o.op === 'drop'
+          ? { g: lower(o.g), m: lower(o.m), op: o.op, x: lower(o.x) }
+          : { g: lower(o.g), m: lower(o.m), op: o.op }
+    )
   );
   // UTF-8 바이트 문자열로 바꿔 base64(TextEncoder가 없는 곳에서도)
   const bin = encodeURIComponent(json).replace(/%([0-9A-F]{2})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)));
@@ -502,6 +518,8 @@ export function friendlyExo(e: string): string {
   if (/group not empty/i.test(s)) return `빼지 못한 회원이나 그 뒤 넣은 회원이 남아 그룹을 지우지 않았습니다. 회원을 뺀 뒤 ${CREATED_DELETE_DAYS}일 안에 되돌리기를 다시 누르거나 Exchange 관리 센터에서 지워 주세요.`;
   if (/too old to delete/i.test(s)) return `만든 지 ${CREATED_DELETE_DAYS}일이 지나 앱에서 지우지 않았습니다(Exchange 관리 센터에서 지워 주세요).`;
   if (/group exists/i.test(s)) return '같은 주소나 이름의 그룹·계정이 이미 있습니다. 다른 이름이나 주소로 만들어 주세요.';
+  if (/synced group/i.test(s)) return '학교 서버(온-프레미스)에서 동기화된 그룹이라 지우지 않았습니다. 학교 서버에서 지워 주세요.';
+  if (/different group/i.test(s)) return '그 주소의 그룹이 고른 그룹과 달라 지우지 않았습니다. 화면을 새로 고쳐 다시 골라 주세요.';
   if (/not created by app/i.test(s)) return '앱이 만든 그룹이 아니라 지우지 않았습니다.';
   if (/bad group name|bad kind|domain not accepted/i.test(s)) return '그룹 이름·종류·주소 도메인이 맞지 않아 만들지 않았습니다.';
   if (/group not allowed/i.test(s)) return '실행기가 맡는 반 그룹 주소 모양이 아닙니다(PowerShell 명령으로 바꿔 주세요).';
@@ -528,6 +546,7 @@ export function runbookScript(): string {
     '  Created by the report-sorter app (Admin > Mail group runner). Do not edit: the app overwrites it.',
     '  Adds/removes members of mail groups (distribution or mail-enabled security) matching RsGroupPattern or listed in RsGroupAllow.',
     `  Creates mail groups in a school domain (tagged CustomAttribute15 = ${CREATED_TAG}); deletes only empty tagged groups created within ${CREATED_DELETE_DAYS} days.`,
+    '  drop = delete a chosen mail group (any, not synced; the object id must match). Cannot be undone.',
     '#>',
     'param(',
     '  [Parameter(Mandatory = $true)][string]$OpsB64,',
@@ -577,7 +596,7 @@ export function runbookScript(): string {
     '  if (-not $groups.ContainsKey($k)) {',
     '    try {',
     '      $d = Get-DistributionGroup -Identity $g -ErrorAction Stop',
-    `      $groups[$k] = @{ ok = (@('MailUniversalDistributionGroup', 'MailUniversalSecurityGroup') -contains [string]$d.RecipientTypeDetails); type = [string]$d.RecipientTypeDetails; mine = ([string]$d.CustomAttribute15 -eq '${CREATED_TAG}'); age = ((Get-Date).ToUniversalTime() - ([datetime]$d.WhenCreatedUTC)).TotalHours; name = [string]$d.DisplayName }`,
+    `      $groups[$k] = @{ ok = (@('MailUniversalDistributionGroup', 'MailUniversalSecurityGroup') -contains [string]$d.RecipientTypeDetails); type = [string]$d.RecipientTypeDetails; mine = ([string]$d.CustomAttribute15 -eq '${CREATED_TAG}'); age = ((Get-Date).ToUniversalTime() - ([datetime]$d.WhenCreatedUTC)).TotalHours; name = [string]$d.DisplayName; synced = [bool]$d.IsDirSynced; oid = ([string]$d.ExternalDirectoryObjectId).ToLower() }`,
     '    } catch {',
     '      $groups[$k] = @{ ok = $false; type = \'notfound\'; err = [string]$_.Exception.Message }',
     '    }',
@@ -591,14 +610,22 @@ export function runbookScript(): string {
     '$createFailed = @{}',
     `$reserved = @{}; foreach ($r in @(${RESERVED_ALIASES.map((x) => `'${x}'`).join(', ')})) { $reserved[$r] = $true }`,
     'function Test-Op($o) {',
-    "  if (-not ($o.op -eq 'add' -or $o.op -eq 'remove' -or $o.op -eq 'delete')) { return 'bad op' }",
+    "  if (-not ($o.op -eq 'add' -or $o.op -eq 'remove' -or $o.op -eq 'delete' -or $o.op -eq 'drop')) { return 'bad op' }",
     "  if (-not ([string]$o.g -match $mailRe) -or -not ([string]$o.m -match $mailRe)) { return 'bad address' }",
     "  $md = ([string]$o.m).Split('@')[1].ToLower()",
     "  if (-not $domains.ContainsKey($md)) { return 'member not in school' }",
     '  $gk = ([string]$o.g).ToLower()',
     "  if ($createFailed.ContainsKey($gk)) { return 'create failed' }",
     '  # a group created in this job: known to be ours (it may not be readable for a few seconds)',
-    "  if ($created.ContainsKey($gk) -and $o.op -ne 'delete') { return $null }",
+    "  if ($created.ContainsKey($gk) -and $o.op -ne 'delete' -and $o.op -ne 'drop') { return $null }",
+    "  if ($o.op -eq 'drop') {",
+    '    $gi = Get-G ([string]$o.g)',
+    "    if ($gi.type -eq 'notfound') { $groups.Remove($gk); return ('group not found: ' + $gi.err) }",
+    "    if (-not $gi.ok) { return ('not allowed type: ' + $gi.type) }",
+    "    if ($gi.synced) { return 'synced group' }",
+    "    if ([string]$o.x -and ([string]$o.x).ToLower() -ne $gi.oid) { return 'different group' }",
+    '    return $null',
+    '  }',
     "  if ($o.op -eq 'delete') {",
     '    $gi = Get-G ([string]$o.g)',
     "    if ($gi.type -eq 'notfound') { $groups.Remove($gk); return $null }",
@@ -676,6 +703,16 @@ export function runbookScript(): string {
     "    if ($msg -match 'couldn.?t be found|could not be found|ManagementObjectNotFound') { Set-R $i 'already' $null } else { Set-R $i 'fail' $msg }",
     '  }',
     '}',
+    '# Drop: delete a chosen mail group (checked in Test-Op: exists, mail group type, not synced, same object id)',
+    'function Do-Drop([int]$i, $o) {',
+    '  try {',
+    '    Remove-DistributionGroup -Identity ([string]$o.g) -BypassSecurityGroupManagerCheck -Confirm:$false -ErrorAction Stop | Out-Null',
+    "    Set-R $i 'ok' $null",
+    '  } catch {',
+    '    $msg = [string]$_.Exception.Message',
+    "    if ($msg -match 'couldn.?t be found|could not be found|ManagementObjectNotFound') { Set-R $i 'already' $null } else { Set-R $i 'fail' $msg }",
+    '  }',
+    '}',
     "$busyRe = 'throttl|budget|server busy|try again|temporar|timed? ?out'",
     'function Do-Add([int]$i, $o) {',
     '  for ($t = 0; $t -lt 3; $t++) {',
@@ -711,6 +748,7 @@ export function runbookScript(): string {
     '$adds = @()',
     '$removes = @()',
     '$deletes = @()',
+    '$drops = @()',
     '# Creates first (members are added to them below)',
     "for ($i = 0; $i -lt $ops.Count; $i++) { if ($ops[$i].op -eq 'create') { Do-Create $i $ops[$i] } }",
     'for ($i = 0; $i -lt $ops.Count; $i++) {',
@@ -720,7 +758,7 @@ export function runbookScript(): string {
     '  $p = Test-Op $o',
     "  if ($p) { Set-R $i 'fail' $p; if ($o.op -eq 'add') { $addBad[([string]$o.m).ToLower()] = $true }; continue }",
     "  if ($dry) { try { Get-Recipient -Identity ([string]$o.m) -ErrorAction Stop | Out-Null; Set-R $i 'dry' $null } catch { Set-R $i 'fail' ([string]$_.Exception.Message) }; continue }",
-    "  if ($o.op -eq 'add') { $adds += $i } elseif ($o.op -eq 'delete') { $deletes += $i } else { $removes += $i }",
+    "  if ($o.op -eq 'add') { $adds += $i } elseif ($o.op -eq 'delete') { $deletes += $i } elseif ($o.op -eq 'drop') { $drops += $i } else { $removes += $i }",
     '}',
     '# Adds: accounts not found yet (just created or renamed) are retried after a few minutes (max 3 rounds)',
     '$wait = @()',
@@ -747,6 +785,8 @@ export function runbookScript(): string {
     '}',
     '# Deletes last (undo of a create: members were removed above)',
     'foreach ($i in $deletes) { Do-Delete $i $ops[$i] }',
+    '# Drops last (chosen groups to delete; cannot be undone)',
+    'foreach ($i in $drops) { Do-Drop $i $ops[$i] }',
     '$list = @()',
     'for ($i = 0; $i -lt $ops.Count; $i++) { if ($res.ContainsKey($i)) { $list += $res[$i] } }',
     "if ($ops.Count -eq 0) { try { Get-AcceptedDomain -ErrorAction Stop | Select-Object -First 1 | Out-Null } catch { Out-Result @{ ok = $false; stage = 'check'; error = [string]$_.Exception.Message }; return } }",

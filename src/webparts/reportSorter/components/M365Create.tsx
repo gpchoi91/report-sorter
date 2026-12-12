@@ -176,9 +176,6 @@ export function NewUserTab(p: ITabProps): React.ReactElement {
 
   return (
     <div>
-      <p className={styles.muted} style={{ marginTop: 0, wordBreak: 'keep-all' }}>
-        교직원 계정을 만듭니다. 학생 계정(학번 주소)은 ⚙️ 관리 › 새 학년도·학생 자료 › 학생 계정에서 만들어 주세요.
-      </p>
       <div className={styles.mcPickRow}>
         <Dropdown
           label="계정 도메인"
@@ -601,7 +598,7 @@ export function CenterLog(p: ITabProps & { runs?: ICRun[]; runsErr?: string; tam
       if (!roles && !data.test)
         throw new Error('관리자 역할이 있는 계정을 확인하지 못해 멈췄습니다(아무것도 되돌리지 않음). 잠시 뒤 다시 해 주세요.');
       setBusy('되돌리는 중… 끝날 때까지 이 화면을 닫지 마세요.');
-      const r = await rollbackCenterRun(p.deps(), run.at, { deleteCreated: run.kind !== 'change' && delCreated, roles, groups: data.groupMap });
+      const r = await rollbackCenterRun(p.deps(), run.at, { deleteCreated: run.kind !== 'change' && run.kind !== 'deleteGroup' && delCreated, roles, groups: data.groupMap });
       audit('m365', `관리센터 되돌리기${data.test ? '(테스트)' : ''}`, r.ok + r.simulated, r.failed ? `실패 ${r.failed}` : undefined);
       setMsg({
         ok: !r.failed,
@@ -658,12 +655,12 @@ export function CenterLog(p: ITabProps & { runs?: ICRun[]; runsErr?: string; tam
           <div key={r.at} className={styles.mcRun}>
             <div className={styles.mcRunHead}>
               <div style={{ flex: 1, minWidth: 0, wordBreak: 'keep-all' }}>
-                <b>{r.summary || (r.kind === 'createUser' ? '계정 만들기' : r.kind === 'createGroup' ? '그룹 만들기' : '계정 바꾸기')}</b>
+                <b>{r.summary || (r.kind === 'createUser' ? '계정 만들기' : r.kind === 'createGroup' ? '그룹 만들기' : r.kind === 'deleteGroup' ? '그룹 지우기' : '계정 바꾸기')}</b>
                 {r.test && <span className={styles.mcTag}>시험</span>}
                 {r.status === 'running' && !r.rolledBackAt && <span className={styles.mcTag}>진행 중이었음</span>}
                 {r.rolledBackAt && <span className={styles.mcTag}>되돌림 · {r.rolledBackBy}</span>}
                 <div className={styles.muted} style={{ fontSize: 12 }}>
-                  {when(r.at)} · {r.by} · {r.rows.length}{r.kind === 'createGroup' ? '개 그룹' : '명'} · 한 일 {all.length - fail}개{fail ? ` · 실패 ${fail}개` : ''}
+                  {when(r.at)} · {r.by} · {r.rows.length}{r.kind === 'createGroup' || r.kind === 'deleteGroup' ? '개 그룹' : '명'} · 한 일 {all.length - fail}개{fail ? ` · 실패 ${fail}개` : ''}
                 </div>
               </div>
               <DefaultButton text={open === r.at ? '접기' : '자세히'} onClick={() => setOpen(open === r.at ? undefined : r.at)} styles={{ root: { minWidth: 0, height: 28 } }} />
@@ -713,7 +710,9 @@ export function CenterLog(p: ITabProps & { runs?: ICRun[]; runsErr?: string; tam
           title="이 기록을 되돌릴까요?"
           lines={[
             `${when(ask.at)} · ${ask.summary}`,
-            ask.kind === 'change'
+            ask.kind === 'deleteGroup'
+              ? '지운 Microsoft 365 그룹을 되살립니다(지운 지 30일 안). 회원·팀·사이트가 돌아오기까지 몇 분~하루 걸릴 수 있습니다.'
+              : ask.kind === 'change'
               ? '넣은 그룹·라이선스는 빼고, 뺀 것은 다시 넣고, 바꾼 값은 바꾸기 전 값으로 돌립니다. 지운 계정은 되살립니다.'
               : ask.kind === 'createUser'
                 ? '만든 계정을 지웁니다(함께 준 라이선스·그룹도 사라짐). 아래를 체크해야 되돌릴 수 있습니다.'
@@ -721,11 +720,11 @@ export function CenterLog(p: ITabProps & { runs?: ICRun[]; runsErr?: string; tam
             ...(ask.status === 'running' ? ['끝까지 기록되지 않은 작업이라, 결과가 안 적힌 것은 지금 값을 보고 한 것만 되돌립니다.'] : []),
             '그사이 누가 다시 바꾼 값은 덮어쓰지 않습니다.'
           ]}
-          okDisabled={ask.kind !== 'change' && !delCreated}
+          okDisabled={ask.kind !== 'change' && ask.kind !== 'deleteGroup' && !delCreated}
           typeCount={ask.rows.length >= 10 ? ask.rows.length : undefined}
-          danger={ask.kind !== 'change' && delCreated}
+          danger={ask.kind !== 'change' && ask.kind !== 'deleteGroup' && delCreated}
           extra={
-            ask.kind !== 'change' ? (
+            ask.kind !== 'change' && ask.kind !== 'deleteGroup' ? (
               <Checkbox label={ask.kind === 'createUser' ? '만든 계정 지우기(30일 안에 되살릴 수 있음)' : '만든 그룹 지우기'} checked={delCreated} onChange={(_, c) => setDelCreated(!!c)} styles={{ root: { marginTop: 8 } }} />
             ) : undefined
           }

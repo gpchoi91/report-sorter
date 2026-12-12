@@ -203,10 +203,10 @@ describe('학적변동 계정: 할 일 만들기', () => {
     expect(r[0].action).toBe('check');
     expect(r[0].problem).toMatch(/다릅니다/);
   });
-  it('만들기 검사: 학생 주소는 학적변동 탭(student)에서만 허용', () => {
+  it('만들기 검사: 학번 주소도 계정 만들기 탭에서 만들 수 있다(1.97.3)', () => {
     const o = { domain: 'school.kr', licenses: [], groups: [], password: { mode: 'random' as const, force: true } };
     const n = [{ name: '정넷', local: '26_20128' }];
-    expect(newUserProblems(n, o, users, [])[0]).toEqual(expect.arrayContaining([expect.stringMatching(/학생 계정 화면/)]));
+    expect(newUserProblems(n, o, users, [])[0]).toBeUndefined();
     expect(newUserProblems(n, { ...o, student: true }, users, [])[0]).toBeUndefined();
   });
 });

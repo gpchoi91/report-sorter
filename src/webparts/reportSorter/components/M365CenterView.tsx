@@ -52,10 +52,11 @@ import {
   summaryOf
 } from '../services/m365Center';
 import { ConfirmRun, GroupMulti, ICenterData, PasswordDialog, ScriptBox, SkuChecks, TargetPicker, UserPick, when } from './M365Parts';
-import { CenterLog, NewGroupTab, NewUserTab } from './M365Create';
+import { CenterLog, NewUserTab } from './M365Create';
 import { EnrollTab } from './M365Enroll';
 import { MailRunBox } from './MailRun';
 import { GroupMembersTab } from './M365GroupMembers';
+import { GroupMakeDeleteTab } from './M365GroupDelete';
 import { IMailOp } from '../services/exoRunner';
 import { clearEnrollTodoCache } from './EnrollTodoBox';
 import { useCenterRunner } from './centerRunner';
@@ -314,7 +315,7 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
         ) : tab === 'newUser' ? (
           <NewUserTab data={cd} deps={deps} onBusy={setBusyAny} onDone={after} />
         ) : tab === 'newGroup' ? (
-          <NewGroupTab data={cd} deps={deps} onBusy={setBusyAny} onDone={after} runner={{ graph: props.graph, app: props.data, allowed: props.allowed }} />
+          <GroupMakeDeleteTab data={cd} deps={deps} onBusy={setBusyAny} onDone={after} runner={{ graph: props.graph, app: props.data, allowed: props.allowed }} />
         ) : (
           <CenterLog data={cd} runs={runs} runsErr={runsErr} deps={deps} onBusy={setBusyAny} onDone={after} tamper={tamper} onReset={resetHistory} />
         )}

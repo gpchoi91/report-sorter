@@ -12,6 +12,7 @@ import {
   IRunnerConfig,
   NEW_ACCOUNT_WAIT,
   canCreate,
+  canDrop,
   combineRecs,
   creatingGroups,
   failedOps,
@@ -100,7 +101,7 @@ export function MailOpsTable(p: { ops: IMailOp[]; results?: IMailOpResult[]; max
                     <Upn v={o.m} />
                   </div>
                 </td>
-                <td style={{ whiteSpace: 'nowrap' }}>{o.op === 'add' ? '넣기' : o.op === 'remove' ? '빼기' : o.op === 'create' ? '그룹 만들기(소유자)' : '그룹 지우기'}</td>
+                <td style={{ whiteSpace: 'nowrap' }}>{o.op === 'add' ? '넣기' : o.op === 'remove' ? '빼기' : o.op === 'create' ? '그룹 만들기(소유자)' : o.op === 'drop' ? '그룹 지우기(되살릴 수 없음)' : '그룹 지우기'}</td>
                 {p.results && (
                   <td style={{ wordBreak: 'keep-all' }} className={r && (r.r === 'fail' || r.r === 'skipped') ? styles.badText : undefined}>
                     {stateText(r)}
@@ -178,11 +179,11 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
   // 그룹 만들기(1.95.0): 실행기 v5부터. 만드는 그룹에 넣는 건은 그 그룹을 함께 만들 때만
   const creating = React.useMemo(() => creatingGroups(all), [all]);
   const ops = React.useMemo(
-    () => all.filter((o) => (o.op === 'create' || o.op === 'delete' ? canCreate(cfg) : groupAllowed(cfg, o.g) || (canCreate(cfg) && !!creating[o.g.toLowerCase()]))),
+    () => all.filter((o) => (o.op === 'drop' ? canDrop(cfg) : o.op === 'create' || o.op === 'delete' ? canCreate(cfg) : groupAllowed(cfg, o.g) || (canCreate(cfg) && !!creating[o.g.toLowerCase()]))),
     [all, cfg, creating]
   );
   const outside = all.length - ops.length;
-  const needUpgrade = !!cfg && Object.keys(creating).length > 0 && !canCreate(cfg);
+  const needUpgrade = !!cfg && ((Object.keys(creating).length > 0 && !canCreate(cfg)) || (all.some((o) => o.op === 'drop') && !canDrop(cfg)));
   // 실행 중 창을 닫으면 결과를 못 받고(묶음이 여럿이면 남은 묶음이 시작되지 않음)
   useLeaveGuard(!!busy || !!pendingRec);
   const onBusy = p.onBusy;
@@ -301,7 +302,7 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
       {p.leftover && <div className={styles.mcWarn}>⚠ {p.leftover}</div>}
       {!loading && usable && needUpgrade && (
         <div className={styles.mcWarn}>
-          ⚠ 실행기가 예전 버전이라 메일 그룹을 만들지 못합니다. 구독 소유자가 &apos;⚙️ 관리 › 실행기 자동 작업&apos;에서 &apos;실행기 다시 설정하기&apos;를 한 번 누르면 앱에서 바로 만들 수 있습니다. 지금은 아래 명령으로 만들어 주세요.
+          ⚠ 실행기가 예전 버전이라 메일 그룹을 {all.some((o) => o.op === 'drop') ? '지우지' : '만들지'} 못합니다. 구독 소유자가 &apos;⚙️ 관리 › 실행기 자동 작업&apos;에서 &apos;실행기 다시 설정하기&apos;를 한 번 누르면 앱에서 바로 할 수 있습니다. 지금은 아래 명령으로 해 주세요.
         </div>
       )}
       {!loading && usable && outside > 0 && !needUpgrade && (
