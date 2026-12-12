@@ -337,7 +337,11 @@ function DeptEditor(props: IProps): React.ReactElement {
     // 부서 공간 번호(id)는 그대로 둔다(이름을 바꿔도 부서 공간이 이어지게)
     const clean = (draft || []).map((d) => ({ ...d, name: d.name.trim(), people: d.people })).filter((d) => d.name);
     // 번호 없는 부서는 같은 이름의 옛 부서 공간 번호를 이어 받는다(자동으로 되돌린 뒤 다시 저장해도 부서 공간이 이어지게)
-    save({ ...data.settings, deptGroups: withDeptIds(clean, idsByName(data.settings)) }, '부서 묶음').catch(() => undefined);
+    const groups = withDeptIds(clean, idsByName(data.settings));
+    // 부서 공간 설정에 적어 둔 이름도 새 이름으로(나중에 번호를 이어 줄 때 옛 이름으로 남의 자료가 붙지 않게)
+    const spaces = { ...(data.settings.deptSpaces || {}) };
+    groups.forEach((g) => g.id && spaces[g.id] && (spaces[g.id] = { ...spaces[g.id], name: g.name }));
+    save({ ...data.settings, deptGroups: groups, ...(data.settings.deptSpaces ? { deptSpaces: spaces } : {}) }, '부서 묶음').catch(() => undefined);
   };
   const reset = async (): Promise<void> => {
     const spacesOn = Object.keys(data.settings.deptSpaces || {}).some((k) => !!data.settings.deptSpaces && !!data.settings.deptSpaces[k] && data.settings.deptSpaces[k].on);

@@ -205,3 +205,23 @@ describe('2회차: 동시 저장·확인·새 학년도', () => {
     expect(out[1].id).not.toBe('dabc');
   });
 });
+
+describe('2회차 검토 반영', () => {
+  it('숨긴 기능은 처음 화면 표시도 끈다', () => {
+    const d = { ...emptyDept(), hidden: { notice: true, duties: true }, notices: [{ id: '1', title: 'a', body: '', by: '', email: 'o@s.kr', at: '2026-03-02' }], duties: [{ id: 'a', name: '김', email: 'kim@s.kr', work: 'x' }] };
+    expect(deptBadge(d, 'kim@s.kr', undefined)).toEqual({ fresh: 0, confirm: false });
+  });
+  it('지난 공지 지우기는 이 기기 날짜로 비교한다', () => {
+    const at = new Date();
+    at.setHours(0, 30, 0, 0);
+    const today = new Date();
+    const iso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    const n = { ...emptyDept(), notices: [{ id: '1', title: '오늘 새벽', body: '', by: '', email: '', at: at.toISOString() }] };
+    expect(clearOldNotices(n, iso).notices.length).toBe(1);
+  });
+  it('두 관리자가 같은 선생님 줄을 동시에 더해도 한 줄만', () => {
+    const latest: IDutyRow[] = [{ id: 'x1', name: '김', email: 'kim@s.kr', work: '' }];
+    const mine: IDutyRow[] = [{ id: 'y1', name: '김', email: 'KIM@s.kr', work: '' }];
+    expect(mergeDutyRows(latest, [], mine).map((r) => r.id)).toEqual(['x1']);
+  });
+});

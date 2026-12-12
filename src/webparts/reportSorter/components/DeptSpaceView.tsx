@@ -57,6 +57,8 @@ interface IProps {
   /** 지금 내가 열 수 있는 기능인지 */
   canOpen: (key: string) => boolean;
   onOpenFeature: (key: string) => void;
+  /** 부서 관리 화면에 저장하지 않은 변경이 있는지(위쪽 '← 처음 화면'으로 나갈 때 묻게) */
+  onDirty?: (dirty: boolean) => void;
 }
 
 type Page = 'home' | DeptTile | 'manage';
@@ -98,15 +100,18 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
   const loadNo = React.useRef(0);
   /** 부서 관리 화면에 저장하지 않은 변경이 있는지(나갈 때 묻기) */
   const dirtyRef = React.useRef(false);
-  const clearDirty = (): void => {
-    dirtyRef.current = false;
+  const setDirtyRef = (d: boolean): void => {
+    dirtyRef.current = d;
+    if (props.onDirty) props.onDirty(d);
   };
-  React.useEffect(
-    () => () => {
+  const clearDirty = (): void => setDirtyRef(false);
+  React.useEffect(() => {
+    alive.current = true;
+    return () => {
       alive.current = false;
-    },
-    []
-  );
+      if (props.onDirty) props.onDirty(false);
+    };
+  }, []);
 
   const load = React.useCallback(() => {
     const no = ++loadNo.current;
@@ -172,10 +177,14 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
           if (alive.current) setDoc(back.doc);
           break;
         }
-        if (attempt === 2) throw new Error('다른 선생님과 동시에 저장되어 반영되지 않았습니다. 잠시 뒤 다시 눌러 주세요.');
+        if (attempt === 2) {
+          if (alive.current && back.doc) setDoc(back.doc);
+          throw new Error('다른 선생님과 동시에 저장되어 반영되지 않았습니다. 지금 내용을 확인하고 다시 눌러 주세요.');
+        }
       }
-      audit('dept', `${dept.name}: ${done}`);
-      if (alive.current) setMsg({ ok: true, text: done });
+      audit('dept', `${dept.name}: ${done || '내 업무 확인'}`);
+      // 빈 글이면 안내를 띄우지 않는다(내 업무 확인은 위 상자가 바로 바뀜)
+      if (alive.current && done) setMsg({ ok: true, text: done });
       return true;
     } catch (e) {
       if (alive.current) setMsg({ ok: false, text: `저장하지 못했습니다: ${(e as Error).message}` });
@@ -218,6 +227,11 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
       <button type="button" className={styles.linkBtn} disabled={busy} onClick={() => reload()} title="다른 선생님이 바꾼 내용을 다시 읽습니다">
         🔄 새로 읽기
       </button>
+      {msg && (
+        <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.error} isMultiline styles={{ root: { flexBasis: '100%' } }} onDismiss={() => setMsg(undefined)}>
+          {msg.text}
+        </MessageBar>
+      )}
     </div>
   );
 
@@ -226,7 +240,7 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
       {err && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline>
           {err}{' '}
-          <button type="button" className={styles.linkBtn} onClick={load}>
+          <button type="button" className={styles.linkBtn} onClick={() => reload()}>
             다시 읽기
           </button>
         </MessageBar>
@@ -293,7 +307,7 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
       )}
       {doc && page === 'notice' && (
         <>
-          {title('📢', '부서 공지')}
+          {title('📢', '공지')}
           <NoticePage doc={doc} canManage={canManage} busy={busy} myName={myName} myMail={myMail} save={save} />
         </>
       )}
@@ -324,12 +338,10 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
       {doc && page === 'manage' && canManage && (
         <>
           {title('⚙️', '관리')}
-          <ManagePage doc={doc} dept={dept} features={props.features} busy={busy} save={save} onDirty={(d) => {
-            dirtyRef.current = d;
-          }} />
+          <ManagePage doc={doc} dept={dept} features={props.features} busy={busy} save={save} onDirty={setDirtyRef} />
         </>
       )}
-      {msg && (
+      {msg && page === 'home' && (
         <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.error} isMultiline styles={{ root: { marginTop: 8 } }}>
           {msg.text}
         </MessageBar>
@@ -447,7 +459,7 @@ function NoticeEditor(p: { init: IDeptNotice; busy: boolean; myName: string; myM
         return { ...d, notices: d.notices.map((x) => (x.id === n.id ? n : x)) };
       },
       isNew ? '공지를 올렸습니다.' : '공지를 고쳤습니다.',
-      (d) => d.notices.some((x) => x.id === n.id && x.title === n.title && x.body === n.body)
+      (d) => d.notices.some((x) => x.id === n.id && x.title === n.title && x.body === n.body && !!x.pin === !!n.pin)
     );
     if (done) p.onClose();
   };
@@ -485,7 +497,7 @@ function DutiesPage(p: { doc: IDeptData; canManage: boolean; busy: boolean; myMa
         const r = confirmDuty(d, p.myMail, seen, new Date().toISOString());
         return r.ok ? r.doc : '그사이 내 업무가 바뀌었습니다. 바뀐 업무를 읽고 다시 눌러 주세요.';
       },
-      '내 업무를 확인했습니다.',
+      '',
       (d) => {
         const r = myDutyRow(d.duties, p.myMail);
         return !!r && !!r.okAt && r.okWork === seen;
@@ -524,8 +536,11 @@ function DutiesPage(p: { doc: IDeptData; canManage: boolean; busy: boolean; myMa
               <tbody>
                 {rows.map((r) => (
                   <tr key={r.id} style={mine && r.id === mine.id ? { fontWeight: 600 } : undefined}>
-                    <td style={{ whiteSpace: 'nowrap' }}>{r.name}</td>
-                    <td style={KW}>{r.work || <span className={styles.muted}>(비어 있음)</span>}</td>
+                    <td style={{ whiteSpace: 'nowrap' }}>
+                      {r.name}
+                      {mine && r.id === mine.id ? ' (나)' : ''}
+                    </td>
+                    <td style={{ ...KW, minWidth: 160 }}>{r.work || <span className={styles.muted}>(비어 있음)</span>}</td>
                     <td style={{ whiteSpace: 'nowrap' }}>{STATE_TEXT[dutyState(r)]}</td>
                   </tr>
                 ))}
@@ -602,7 +617,15 @@ function ManagePage(p: { doc: IDeptData; dept: IDeptSpace; features: IDeptLinkab
     setRowErr(undefined);
     const mine = rows.map((r) => ({ ...r, name: r.name.trim(), work: r.work.trim().slice(0, MAX_WORK) }));
     const start = startRows.current;
-    const ok = await p.save((d) => ({ ...d, duties: mergeDutyRows(d.duties, start, mine) }), '업무 분장 표를 저장했습니다.');
+    const startSig: { [id: string]: string } = {};
+    start.forEach((r) => (startSig[r.id] = `${r.name}\n${r.work}`));
+    // 내가 고친 줄이 저장 뒤에도 그대로인지(그사이 선생님 '확인' 저장에 덮이지 않았는지)
+    const changed = mine.filter((r) => startSig[r.id] !== `${r.name}\n${r.work}`);
+    const ok = await p.save(
+      (d) => ({ ...d, duties: mergeDutyRows(d.duties, start, mine) }),
+      '업무 분장 표를 저장했습니다.',
+      (d) => changed.every((r) => d.duties.some((x) => (x.id === r.id || (!!r.email && lower(x.email) === lower(r.email))) && x.work === r.work))
+    );
     if (ok) {
       // 저장한 표를 기준으로(곧 새 파일 내용으로 맞춰짐)
       markSaved(mine);
@@ -669,6 +692,7 @@ function ManagePage(p: { doc: IDeptData; dept: IDeptSpace; features: IDeptLinkab
               placeholder="선생님 이름"
               description="계정 없음(확인 못 함)"
               value={r.name}
+              disabled={p.busy}
               onChange={(_, v) => setRows(rows.map((x, j) => (j === i ? { ...x, name: v || '' } : x)))}
               styles={{ root: { width: 140 } }}
             />
@@ -681,13 +705,15 @@ function ManagePage(p: { doc: IDeptData; dept: IDeptSpace; features: IDeptLinkab
             autoAdjustHeight
             rows={2}
             maxLength={MAX_WORK}
+            disabled={p.busy}
             onChange={(_, v) => setRows(rows.map((x, j) => (j === i ? { ...x, work: v || '' } : x)))}
-            styles={{ root: { flex: 1, minWidth: 200 } }}
+            styles={{ root: { flex: 1, minWidth: 160 } }}
           />
           <button
             type="button"
             className={styles.ceBtn}
             title="줄 지우기"
+            disabled={p.busy}
             aria-label={`${r.name} 줄 지우기`}
             onClick={async () => {
               if (await ask(`${r.name || '(이름 없음)'} 선생님 줄을 지울까요?`, '지우기')) setRows(rows.filter((_, j) => j !== i));
@@ -706,7 +732,7 @@ function ManagePage(p: { doc: IDeptData; dept: IDeptSpace; features: IDeptLinkab
         </MessageBar>
       )}
       <div className={styles.groupRow} style={{ marginTop: 8 }}>
-        <DefaultButton text="＋ 이름 적어서 줄 더하기" onClick={() => setRows(rows.concat({ id: newRowId(), name: '', work: '' }))} />
+        <DefaultButton text="＋ 이름 적어서 줄 더하기" disabled={p.busy} onClick={() => setRows(rows.concat({ id: newRowId(), name: '', work: '' }))} />
         <span className={styles.spacer} />
         {rowsDirty && <span className={styles.muted}>저장하지 않은 변경이 있습니다.</span>}
         <PrimaryButton text="업무 분장 표 저장" disabled={p.busy || !rowsDirty} onClick={() => saveRows()} />
@@ -719,7 +745,8 @@ function ManagePage(p: { doc: IDeptData; dept: IDeptSpace; features: IDeptLinkab
           disabled={p.busy || rowsDirty || !doc.duties.some((r) => r.okAt)}
           title={rowsDirty ? '업무 분장 표를 먼저 저장해 주세요' : undefined}
           onClick={async () => {
-            if (await ask('모든 선생님의 ‘확인’ 표시를 지울까요? 선생님들은 업무를 다시 확인해야 합니다.', '다시 받기')) await p.save(resetConfirms, '업무 확인 표시를 모두 지웠습니다. 선생님들께 다시 확인해 달라고 알려 주세요.');
+            if (await ask('모든 선생님의 ‘확인’ 표시를 지울까요? 선생님들은 업무를 다시 확인해야 합니다.', '다시 받기'))
+              await p.save(resetConfirms, '업무 확인 표시를 모두 지웠습니다. 선생님들께 다시 확인해 달라고 알려 주세요.', (d) => d.duties.every((r) => !r.okAt));
           }}
         />
         <DefaultButton
@@ -734,7 +761,7 @@ function ManagePage(p: { doc: IDeptData; dept: IDeptSpace; features: IDeptLinkab
 
       <h3 className={styles.mySetHead}>👥 부서 인원·부서 관리자</h3>
       <p style={{ ...KW, margin: '0 0 4px' }}>
-        부서 인원({dept.people.length}명): {dept.people.length ? dept.people.map((x) => x.name).join(', ') : <span className={styles.muted}>없음</span>}
+        부서 인원 {dept.people.length}명: {dept.people.length ? dept.people.map((x) => x.name).join(', ') : <span className={styles.muted}>없음</span>}
       </p>
       <p style={{ ...KW, margin: '0 0 4px' }}>
         부서 관리자: {dept.managers.length ? dept.managers.map((x) => x.name).join(', ') : <span className={styles.muted}>없음(학교 관리자만)</span>}

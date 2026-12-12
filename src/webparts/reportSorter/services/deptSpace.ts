@@ -1,4 +1,5 @@
 import type { IAppSettings, IDeptSetting, IPerson } from './config';
+import { isoDate } from './dates';
 
 /**
  * 부서 공간(2.1.0): 부서마다 처음 화면 타일 하나. 그 부서 선생님(과 관리자)에게만 보인다.
@@ -302,6 +303,8 @@ export function mergeDutyRows(latest: IDutyRow[], start: IDutyRow[], mine: IDuty
     const cur = latestById[r.id];
     // 남이 이미 지운 줄을 내가 손대지 않았으면 되살리지 않는다
     if (was && !cur && was.name === r.name && was.work === r.work) return;
+    // 내가 새로 더한 줄인데 그사이 다른 분이 같은 선생님 줄을 더했으면 겹치지 않게 버린다
+    if (!was && r.email && latest.some((x) => lower(x.email) === lower(r.email))) return;
     const changed = !was || was.name !== r.name || was.work !== r.work || lower(was.email) !== lower(r.email);
     const base = cur || r;
     out.push(changed ? { ...base, name: r.name, email: r.email, work: r.work } : base);
@@ -319,14 +322,17 @@ export function resetConfirms(d: IDeptData): IDeptData {
 
 /** 고정하지 않은 공지 중 before(YYYY-MM-DD)보다 앞에 올린 것을 지운다 */
 export function clearOldNotices(d: IDeptData, before: string): IDeptData {
-  return { ...d, notices: d.notices.filter((n) => n.pin || !n.at || n.at.slice(0, 10) >= before) };
+  // 올린 시각은 UTC 글자라 학교(이 기기) 날짜로 바꿔 비교한다(오늘 아침 공지를 어제 것으로 보지 않게)
+  return { ...d, notices: d.notices.filter((n) => n.pin || !n.at || isNaN(new Date(n.at).getTime()) || isoDate(new Date(n.at)) >= before) };
 }
 
 /** 처음 화면 부서 타일 한 줄: 새 공지 수(seenAt 뒤에 올린 남의 공지), 내 업무 확인이 필요한지 */
 export function deptBadge(d: IDeptData, myMail: string, seenAt: string | undefined): { fresh: number; confirm: boolean } {
   const me = lower(myMail);
-  const fresh = d.notices.filter((n) => (!seenAt || n.at > seenAt) && lower(n.email) !== me).length;
+  const hid = d.hidden || {};
+  // 부서 관리자가 숨긴 기능은 처음 화면에도 표시하지 않는다(들어가서 지울 수 없으니)
+  const fresh = hid.notice ? 0 : d.notices.filter((n) => (!seenAt || n.at > seenAt) && lower(n.email) !== me).length;
   const row = myDutyRow(d.duties, myMail);
   const st = row ? dutyState(row) : 'none';
-  return { fresh, confirm: st === 'todo' || st === 'changed' };
+  return { fresh, confirm: !hid.duties && (st === 'todo' || st === 'changed') };
 }

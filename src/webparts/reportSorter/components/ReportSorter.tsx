@@ -46,6 +46,7 @@ import { isoDate } from '../services/dates';
 import { featureName } from '../services/guides';
 import { IDeptData, cleanDept, deptBadge, deptFile, myDeptSpaces, openableDept } from '../services/deptSpace';
 import { DeptSpaceView } from './DeptSpaceView';
+import { useConfirm } from './Confirm';
 
 type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'myclass' | 'lookup' | 'schedule' | 'duty' | 'circular' | 'rooms' | 'survey' | 'training' | 'm365' | 'admin';
 
@@ -333,6 +334,12 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
       return undefined;
     }
   });
+  // 부서 관리 화면에 저장하지 않은 변경이 있으면 위쪽 '← 처음 화면'으로 나갈 때 묻는다
+  const deptDirty = React.useRef(false);
+  const [askLeave, leaveConfirmEl] = useConfirm();
+  const clearDeptDirty = (): void => {
+    deptDirty.current = false;
+  };
   /** 부서 공간의 '자주 쓰는 기능'으로 연 기능: 돌아갈 부서 */
   const [backDept, setBackDept] = React.useState<string | undefined>();
   const setDeptOpen = (id: string | undefined): void => {
@@ -484,6 +491,11 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     }
   };
 
+  const goHome = async (): Promise<void> => {
+    if (deptDirty.current && !(await askLeave('부서 관리에서 저장하지 않은 변경이 있습니다. 저장하지 않고 나갈까요?', '나가기'))) return;
+    clearDeptDirty();
+    choose(undefined);
+  };
   const myName = data ? shortName(data.me.displayName) : '';
   // 권한 판정(담당자 타일·내 반·맨 위 안내)은 기능 안과 같은 학교 계정 목록으로 한곳에서(services/access.ts)
   const access = React.useMemo(() => (data ? homeAccess(props.config, data, myName, school) : undefined), [data, school, props.config, myName]);
@@ -737,7 +749,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               </span>
             </div>
           ) : (
-          <button type="button" className={styles.brand} onClick={() => choose(undefined)} title="처음 화면으로">
+          <button type="button" className={styles.brand} onClick={() => goHome()} title="처음 화면으로">
             <span className={styles.logo}>
               <img src={LOGO_URI} alt="" />
             </span>
@@ -754,7 +766,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               </button>
             )}
             {(feature || (dept && !role)) && !only && (
-              <button type="button" className={styles.navBtn} onClick={() => choose(undefined)} title="처음 화면으로">
+              <button type="button" className={styles.navBtn} onClick={() => goHome()} title="처음 화면으로">
                 ← 처음 화면
               </button>
             )}
@@ -805,6 +817,9 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               admin={admin}
               features={ordered.filter((f) => f.key !== 'admin').map((f) => ({ key: f.key, icon: f.icon, title: f.title, color: f.color }))}
               canOpen={canUse}
+              onDirty={(d) => {
+                deptDirty.current = d;
+              }}
               onOpenFeature={(key) => {
                 if (!canUse(key)) return;
                 const from = dept.id;
@@ -814,7 +829,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             />
           </ViewBoundary>
         )}
-        {data && !role && !dept && (
+        {data && !role && !dept && deptOpen && school.status === 'loading' && <Spinner size={SpinnerSize.large} label={ACCOUNTS_LOADING_MSG} />}
+        {data && !role && !dept && !(deptOpen && school.status === 'loading') && (
           <ViewBoundary onHome={load}>
             <div className={styles.welcome}>
               <div>
@@ -1268,6 +1284,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
           </ViewBoundary>
         )}
       </div>
+      {leaveConfirmEl}
       </GuideContext.Provider>
     </ThemeProvider>
   );

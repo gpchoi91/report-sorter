@@ -5,7 +5,7 @@ import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, IDeptSetting, IPers
 import { Graph } from '../services/graph';
 import { shortName } from '../services/classify';
 import { ITeacher, NO_DEPT, byDepartment, loadTeacherList, teacherSource } from '../services/teachers';
-import { DEPT_ICON, DEPT_ICONS, IDeptSpaceSetting, idsByName, lower, withDeptIds } from '../services/deptSpace';
+import { DEPT_ICON, DEPT_ICONS, IDeptSpaceSetting, deptSpaces, idsByName, lower, withDeptIds } from '../services/deptSpace';
 import { addedPeople, notifyNewManagers } from '../services/handover';
 import { featureLink } from '../services/enrollment';
 import { PersonPicker } from './PersonPicker';
@@ -113,13 +113,16 @@ export function DeptSpacesTab(props: IProps): React.ReactElement {
       if (JSON.stringify(was) === JSON.stringify(now)) return;
       changes[`deptSpaces.${id}`] = { by, at };
       const add = addedPeople(was, now);
-      if (add.length) added.push({ id, name: (clean.find((g) => g.id === id) as IDeptSetting).name, people: add });
+      // 켠 부서만 알린다(꺼진 부서는 알림 링크로 열 수 없으니)
+      if (add.length && nextSpaces[id] && nextSpaces[id].on) added.push({ id, name: (clean.find((g) => g.id === id) as IDeptSetting).name, people: add });
     });
     setBusy(true);
     try {
       const r = await saveSettingsAs(graph, data, { ...data.settings, changes, deptGroups: clean, deptSpaces: nextSpaces }, 'deptSpaces', by);
       props.onSettings(r);
-      setGroups(clean);
+      // 다른 관리자가 그사이 바꾼 것까지 합친 결과로 화면을 맞춘다(다음 저장에서 그 변경을 지우지 않게)
+      setGroups(withDeptIds((r.deptGroups || clean).map((d) => ({ ...d, people: d.people.slice() })), idsByName(r)));
+      setSpaces({ ...(r.deptSpaces || {}) });
       setDirty(false);
       const on = clean.filter((g) => nextSpaces[g.id as string] && nextSpaces[g.id as string].on).map((g) => g.name);
       audit('admin', '부서 공간 바꿈', on.length, on.join(', '));
@@ -164,7 +167,7 @@ export function DeptSpacesTab(props: IProps): React.ReactElement {
           const managers = sp.managers || [];
           const acct = accountPeople(g.name);
           return (
-            <div key={id} className={styles.txBox} style={sp.on ? undefined : { opacity: 0.75 }}>
+            <div key={id} className={styles.txBox}>
               <div className={styles.groupRow} style={{ margin: 0 }}>
                 <Toggle checked={!!sp.on} onText="켬" offText="끔" ariaLabel={`${g.name} 부서 공간 켜기`} onChange={(_, v) => setSpace(id, { on: !!v })} styles={{ root: { margin: 0 } }} />
                 <AppComboBox
@@ -175,9 +178,9 @@ export function DeptSpacesTab(props: IProps): React.ReactElement {
                   styles={{ root: { width: 74 } }}
                 />
                 <b style={{ fontSize: 16 }}>{g.name}</b>
-                {!sp.on && <span className={styles.muted}>꺼짐</span>}
+                {!sp.on && <b className={styles.muted}>꺼짐</b>}
                 <span className={styles.spacer} />
-                {props.onOpenDept && data.settings.deptSpaces && data.settings.deptSpaces[id] && data.settings.deptSpaces[id].on && (
+                {props.onOpenDept && deptSpaces(data.settings).some((d) => d.id === id && d.on) && (
                   <DefaultButton text="부서 공간 열기 →" disabled={dirty} title={dirty ? '먼저 저장해 주세요' : undefined} onClick={() => props.onOpenDept && props.onOpenDept(id)} />
                 )}
               </div>
@@ -228,7 +231,7 @@ export function DeptSpacesTab(props: IProps): React.ReactElement {
           <span className={styles.spacer} />
           <Checkbox label="새 부서 관리자에게 채팅으로 알리기" checked={notify} onChange={(_, v) => setNotify(!!v)} />
           {dirty && <span className={styles.muted}>저장하지 않은 변경이 있습니다.</span>}
-          <PrimaryButton text={busy ? '저장하는 중...' : '부서 공간 저장'} disabled={busy || !dirty} onClick={() => save()} />
+          <PrimaryButton text={busy ? '저장하는 중...' : '부서 공간 저장'} disabled={busy || !groups.length || !(dirty || !hasSaved)} onClick={() => save()} />
         </div>
       )}
       {groups && <p className={styles.muted} style={{ margin: '4px 0 0', fontSize: 13 }}>더한 부서는 교과·부서 묶음 탭의 부서 명단에도 함께 생깁니다.</p>}
