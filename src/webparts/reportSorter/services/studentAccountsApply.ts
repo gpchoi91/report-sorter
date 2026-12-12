@@ -1,3 +1,4 @@
+import { IMailOp } from './exoRunner';
 import { IDirStudent, ISaGroup, ISaPlan, ISaSku, ISaStudent, classOfGroup, idOfUpn, isStudentUpn, renameOrder, skuName, sortSkus } from './studentAccounts';
 
 /**
@@ -727,15 +728,8 @@ export async function rollbackSaRun(deps: ISaDeps, at: string, opts: { deleteCre
 
 const psq = (v: string): string => `'${String(v).replace(/'/g, "''")}'`;
 
-/**
- * 메일 그룹(배포 목록·메일 사용 보안 그룹) 회원 바꾸기 Exchange PowerShell 명령 파일.
- * 앱의 '모두 바꾸기'가 끝난 뒤 실행한다(새 주소·새 계정이 있어야 넣을 수 있음). 실행 결과가 있으면 실제 주소로 적는다.
- * 맨 아래에 되돌리기 명령을 주석으로 넣는다. 비밀번호는 넣지 않는다.
- */
-export function exchangeScript(plan: ISaPlan, run?: ISaRun, now: Date = new Date()): string | undefined {
-  const ops = plan.groups.filter((g) => g.exchange && g.groupMail && (g.add.length || g.remove.length));
-  if (!ops.length) return undefined;
-  // 회원의 바꾼 뒤 주소: 주소를 바꾸는 학생은 새 주소(실행 결과에서 실패했으면 옛 주소)
+/** 메일 그룹 회원을 바꿀 때 쓸 주소: 주소를 바꾸는 학생은 새 주소(실행 결과에서 실패했으면 옛 주소), 만들기 실패한 계정 표시 */
+function exchangeAddrs(plan: ISaPlan, run?: ISaRun): { finalUpn: { [uid: string]: string }; failedCreate: { [upn: string]: boolean } } {
   const finalUpn: { [uid: string]: string } = {};
   plan.students.forEach((s) => {
     if (s.userId && (s.action === 'rename' || s.action === 'keep')) finalUpn[s.userId] = s.toUpn;
@@ -748,6 +742,47 @@ export function exchangeScript(plan: ISaPlan, run?: ISaRun, now: Date = new Date
       });
   const failedCreate: { [upn: string]: boolean } = {};
   if (run) run.items.filter((x) => x.kind === 'create' && x.status === 'failed').forEach((x) => (failedCreate[lower(x.after && x.after.upn)] = true));
+  return { finalUpn, failedCreate };
+}
+
+/**
+ * 메일 그룹 자동 실행기(1.91.0)로 보낼 건: 명령 파일과 같은 주소·같은 건너뜀 규칙.
+ * pure(groupId)가 false인 그룹(메일 사용 보안 그룹 등)은 leftover로 돌려준다(명령 파일로).
+ */
+export function exchangeOps(plan: ISaPlan, run: ISaRun | undefined, pure: (groupId: string) => boolean): { ops: IMailOp[]; leftover: string[]; skipped: number } {
+  const ops: IMailOp[] = [];
+  const leftover: string[] = [];
+  let skipped = 0;
+  const { finalUpn, failedCreate } = exchangeAddrs(plan, run);
+  plan.groups
+    .filter((g) => g.exchange && g.groupMail && (g.add.length || g.remove.length))
+    .forEach((g) => {
+      if (!pure(g.groupId)) {
+        leftover.push(g.groupName);
+        return;
+      }
+      const gm = g.groupMail as string;
+      g.add.forEach((m) => {
+        if (failedCreate[lower(m.upn)]) {
+          skipped++;
+          return;
+        }
+        ops.push({ g: gm, gName: g.groupName, m: (m.userId && finalUpn[m.userId]) || m.upn, name: m.name, op: 'add' });
+      });
+      g.remove.forEach((m) => ops.push({ g: gm, gName: g.groupName, m: finalUpn[m.userId] || m.upn, name: m.name, op: 'remove' }));
+    });
+  return { ops, leftover, skipped };
+}
+
+/**
+ * 메일 그룹(배포 목록·메일 사용 보안 그룹) 회원 바꾸기 Exchange PowerShell 명령 파일.
+ * 앱의 '모두 바꾸기'가 끝난 뒤 실행한다(새 주소·새 계정이 있어야 넣을 수 있음). 실행 결과가 있으면 실제 주소로 적는다.
+ * 맨 아래에 되돌리기 명령을 주석으로 넣는다. 비밀번호는 넣지 않는다.
+ */
+export function exchangeScript(plan: ISaPlan, run?: ISaRun, now: Date = new Date()): string | undefined {
+  const ops = plan.groups.filter((g) => g.exchange && g.groupMail && (g.add.length || g.remove.length));
+  if (!ops.length) return undefined;
+  const { finalUpn, failedCreate } = exchangeAddrs(plan, run);
   const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
   const L: string[] = [
     `# 학생 반 메일 그룹 회원 바꾸기 (${plan.year}학년도, ${stamp} 만듦)`,

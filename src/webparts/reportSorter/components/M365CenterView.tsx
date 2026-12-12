@@ -46,6 +46,7 @@ import {
   loadRoleHolders,
   othersRunning,
   planScripts,
+  planMailOps,
   runsOf,
   samePlanShape,
   summaryOf
@@ -53,6 +54,8 @@ import {
 import { ConfirmRun, GroupMulti, ICenterData, PasswordDialog, ScriptBox, SkuChecks, TargetPicker, UserPick, when } from './M365Parts';
 import { CenterLog, NewGroupTab, NewUserTab } from './M365Create';
 import { EnrollTab } from './M365Enroll';
+import { MailRunBox } from './MailRun';
+import { IMailOp } from '../services/exoRunner';
 import { clearEnrollTodoCache } from './EnrollTodoBox';
 
 type Tab = 'change' | 'enroll' | 'newUser' | 'newGroup' | 'log';
@@ -264,7 +267,7 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
         {!cd ? (
           !loadErr && <Spinner size={SpinnerSize.medium} label="학교 계정·그룹·라이선스를 읽는 중…" />
         ) : tab === 'change' ? (
-          <ChangeTab data={cd} deps={deps} onBusy={setBusyAny} onDone={after} preset={preset} />
+          <ChangeTab data={cd} deps={deps} onBusy={setBusyAny} onDone={after} preset={preset} runner={{ graph: props.graph, app: props.data }} />
         ) : tab === 'enroll' ? (
           <EnrollTab
             data={cd}
@@ -295,6 +298,8 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
 
 export interface ITabProps {
   data: ICenterData;
+  /** 메일 그룹 자동 실행기(1.91.0)에 쓰는 Graph·앱 정보 */
+  runner?: { graph: Graph; app: IAppData };
   deps: (onProgress?: (d: number, t: number) => void) => ICDeps;
   onBusy: (b: boolean) => void;
   onDone: () => Promise<void>;
@@ -561,6 +566,7 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
   const rowsDo = plan ? doRows(plan.plan, off) : [];
   const stepsDo = rowsDo.reduce((n, r) => n + r.steps.filter((s) => s.state === 'do').length, 0);
   const scripts = plan ? planScripts(plan.plan, plan.tasks, data.groupMap) : [];
+  const mail = plan ? planMailOps(plan.plan, plan.tasks, data.groupMap) : { ops: [], leftover: [] };
   const needTrial = rowsDo.length > 1 && !(trial && trial.ok);
   const toggle = (k: TaskKey, v: boolean): void => setOn((o) => (k === 'del' && v ? { del: true } : { ...o, [k]: v, ...(v ? { del: false } : {}) }));
 
@@ -714,6 +720,10 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
           setOff={setOff}
           disabled={working}
           scripts={scripts}
+          mail={mail}
+          runner={p.runner}
+          summary={plan ? summaryOf(plan.tasks, data.groupMap, data.skus) : ''}
+          onMailBusy={p.onBusy}
           trial={trial}
           rowsDo={rowsDo.length}
           stepsDo={stepsDo}
@@ -751,6 +761,10 @@ function PlanView(p: {
   setOff: (o: { [id: string]: boolean }) => void;
   disabled: boolean;
   scripts: string[];
+  mail: { ops: IMailOp[]; leftover: string[] };
+  runner?: { graph: Graph; app: IAppData };
+  summary: string;
+  onMailBusy: (b: boolean) => void;
   trial?: { id: string; ok: boolean };
   rowsDo: number;
   stepsDo: number;
@@ -832,9 +846,27 @@ function PlanView(p: {
           </tbody>
         </table>
       </div>
-      {p.scripts.map((s, i) => (
-        <ScriptBox key={i} title="메일 그룹 회원 바꾸기(PowerShell)" script={s} />
-      ))}
+      {p.runner && p.scripts.length > 0 ? (
+        <MailRunBox
+          graph={p.runner.graph}
+          app={p.runner.app}
+          ops={p.mail.ops}
+          source="간편 관리센터"
+          title={`메일 그룹: ${p.summary}`.slice(0, 120)}
+          fallback={
+            <>
+              {p.scripts.map((s, i) => (
+                <ScriptBox key={i} title="메일 그룹 회원 바꾸기(PowerShell)" script={s} />
+              ))}
+            </>
+          }
+          leftover={p.mail.leftover.length ? `${p.mail.leftover.join(', ')}은(는) 메일 사용 보안 그룹이라 자동으로 바꾸지 않습니다. 아래 PowerShell 명령으로 바꿔 주세요.` : undefined}
+          disabled={p.disabled}
+          onBusy={p.onMailBusy}
+        />
+      ) : (
+        p.scripts.map((s, i) => <ScriptBox key={i} title="메일 그룹 회원 바꾸기(PowerShell)" script={s} />)
+      )}
       <div style={{ marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
         {p.rowsDo > 1 && <DefaultButton text="한 명 먼저 해 보기" disabled={p.disabled || err || !p.canWrite} onClick={p.onOne} />}
         <PrimaryButton

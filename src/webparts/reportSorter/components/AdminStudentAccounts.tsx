@@ -15,6 +15,8 @@ import { useConfirm } from './Confirm';
 import { Segment } from './LookupView';
 import { AppComboBox } from './Combo';
 import { AcctIntro, DropZone, More, StepTitle, SubTitle, TemplateBar } from './AccountShared';
+import { MailRunBox } from './MailRun';
+import { isPureDistribution } from '../services/exoRunner';
 import {
   IDirStudent,
   ISaGroup,
@@ -61,6 +63,7 @@ import {
   accountList,
   applySaPlan,
   exchangeScript,
+  exchangeOps,
   loadClassGroups,
   loadDirStudents,
   loadMembers,
@@ -576,6 +579,18 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
     }
   };
 
+  /** 메일 그룹 자동 실행기(1.91.0)로 보낼 건: 명령 파일과 같은 계획·주소 */
+  const mailPlan = run && runPlan && !run.trial ? runPlan : plan;
+  const mailOps = React.useMemo(() => {
+    if (!mailPlan || !src) return undefined;
+    const byId: { [id: string]: ISaGroup } = {};
+    src.groups.forEach((g) => (byId[g.id] = g));
+    return exchangeOps(mailPlan, mailPlan === runPlan ? run : undefined, (id) => !!byId[id] && isPureDistribution(byId[id]));
+  }, [mailPlan, runPlan, run, src]);
+  /** 만들거나 주소를 바꿀 학생이 있으면 '모두 바꾸기'(시험 아닌 실행)가 끝난 뒤에만 */
+  const mailWait = !!plan && !!counts && counts.create + counts.rename > 0 && !(run && !run.trial && run.status !== 'running');
+  const mailKey = `${mailPlan ? mailPlan.year : ''}|${run ? run.at : ''}`;
+
   /** 메일 그룹(배포 목록) 명령 파일: 실행한 뒤면 그 결과의 실제 주소로 */
   const downloadScript = (): void => {
     const usePlan = run && runPlan && !run.trial ? runPlan : plan;
@@ -962,6 +977,32 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
               </div>
               <DefaultButton styles={{ root: { marginTop: 6 } }} text="📜 메일 그룹 명령 파일 받기" onClick={() => downloadScript()} />
             </MessageBar>
+          )}
+          {(counts.exAdd > 0 || counts.exRemove > 0) && mailOps && (
+            <>
+              {mailWait && (
+                <div className={styles.muted} style={{ marginTop: 6, wordBreak: 'keep-all' }}>
+                  📬 아래 &apos;앱에서 바로 바꾸기&apos;는 &apos;모두 바꾸기&apos;가 끝난 뒤 눌러 주세요(새 계정·새 주소가 있어야 넣을 수 있음). 찾을 수 없다는 실패가 나오면 30분쯤 뒤 &apos;실패한 것만 다시&apos;를 누릅니다.
+                </div>
+              )}
+              <MailRunBox
+                key={mailKey}
+                graph={graph}
+                app={data}
+                ops={mailOps.ops}
+                source="학생 계정 전환"
+                title={`${(run && runPlan && !run.trial ? runPlan : plan).year}학년도 학생 반 메일 그룹 바꾸기`}
+                fallback={<DefaultButton text="📜 메일 그룹 명령 파일 받기" onClick={() => downloadScript()} />}
+                leftover={
+                  mailOps.leftover.length
+                    ? `${mailOps.leftover.join(', ')}은(는) 메일 사용 보안 그룹이라 자동으로 바꾸지 않습니다. 명령 파일로 바꿔 주세요.`
+                    : mailOps.skipped
+                      ? `만들기에 실패한 계정 ${mailOps.skipped}개는 넣지 않습니다.`
+                      : undefined
+                }
+                disabled={mailWait || !!busy}
+              />
+            </>
           )}
 
           {(plan.licenses.length > 0 || plan.columnIssues.length > 0 || short.length > 0) && (

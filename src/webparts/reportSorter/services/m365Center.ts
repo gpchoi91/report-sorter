@@ -1,5 +1,6 @@
 import { friendlyError, silentScopes } from './graph';
 import { consentError } from './accountSync';
+import { IMailOp, isPureDistribution } from './exoRunner';
 import { checkPassword } from './classPassword';
 import { ISaGroup, ISaSku, groupProblem, groupViaExchange, isStudentUpn, isTeamGroup, skuName, sortSkus } from './studentAccounts';
 
@@ -505,7 +506,13 @@ export function buildCenterPlan(targets: ICUser[], t: ICTasks, ctx: ICContext): 
     errors.push('여러 명에게 같은 비밀번호를 줄 때는 \'첫 로그인 때 바꾸기\'를 꼭 켜 주세요(서로의 계정에 들어갈 수 있음).');
   if (rows.length > CENTER_MAX_TARGETS) errors.push(`한 번에 ${CENTER_MAX_TARGETS}명까지 바꿀 수 있습니다. 나눠서 해 주세요.`);
   const mail = t.groupAdd.concat(t.groupRemove).map((g) => ctx.groups[g]).filter((g) => g && isMailOnlyGroup(g)) as ICGroup[];
-  mail.forEach((g) => warnings.push(`'${g.displayName}'은(는) 메일 그룹이라 앱에서 회원을 바꿀 수 없습니다. 아래 'PowerShell 명령'으로 바꿔 주세요.`));
+  mail.forEach((g) =>
+    warnings.push(
+      isPureDistribution(g)
+        ? `'${g.displayName}'은(는) 메일 그룹이라 이 표의 '바꾸기'로는 바뀌지 않습니다. 아래 '📬 메일 그룹 회원 바꾸기'에서 따로 바꿔 주세요.`
+        : `'${g.displayName}'은(는) 메일 사용 보안 그룹이라 앱에서 회원을 바꿀 수 없습니다. 아래 'PowerShell 명령'으로 바꿔 주세요.`
+    )
+  );
   return { rows, errors, warnings };
 }
 
@@ -528,6 +535,30 @@ export function planScripts(p: ICPlan, t: ICTasks, groups: { [id: string]: ICGro
     if (g && isMailOnlyGroup(g) && upns(gid, 'groupRemove').length) out.push(exchangeMemberScript(g, upns(gid, 'groupRemove'), false));
   });
   return out;
+}
+
+/**
+ * 메일 그룹 회원 바꾸기 건(1.91.0, 자동 실행기용): 순수 메일 그룹(배포 목록)만.
+ * 메일 사용 보안 그룹은 자동 실행하지 않아 leftover(그룹 이름)로 돌려준다(PowerShell 명령으로).
+ */
+export function planMailOps(p: ICPlan, t: ICTasks, groups: { [id: string]: ICGroup }): { ops: IMailOp[]; leftover: string[] } {
+  const ops: IMailOp[] = [];
+  const leftover: string[] = [];
+  const rows = (gid: string, kind: CStepKind): ICRow[] => p.rows.filter((r) => r.steps.some((s) => s.kind === kind && s.ref === gid && s.state === 'blocked'));
+  const each = (gid: string, kind: CStepKind, op: 'add' | 'remove'): void => {
+    const g = groups[gid];
+    if (!g || !isMailOnlyGroup(g)) return;
+    const list = rows(gid, kind);
+    if (!list.length) return;
+    if (!g.mail || !isPureDistribution(g)) {
+      if (leftover.indexOf(g.displayName) < 0) leftover.push(g.displayName);
+      return;
+    }
+    list.forEach((r) => ops.push({ g: g.mail as string, gName: g.displayName, m: r.user.userPrincipalName, name: r.user.displayName, op }));
+  };
+  t.groupAdd.forEach((gid) => each(gid, 'groupAdd', 'add'));
+  t.groupRemove.forEach((gid) => each(gid, 'groupRemove', 'remove'));
+  return { ops, leftover };
 }
 
 /** 실행 직전 다시 만든 계획이 미리 본 것과 같은지(할 일 줄의 종류·대상·상태) */
