@@ -33,6 +33,10 @@ import {
   isMailOnlyGroup,
   licenseSource,
   newGroupProblems,
+  deleteGroupCheck,
+  deleteCenterGroup,
+  delGroupKind,
+  dropGroupOp,
   newGroupScript,
   newUserBody,
   newUserDisplay,
@@ -513,7 +517,7 @@ describe('되돌리기', () => {
 describe('계정 만들기', () => {
   const users = [u('kim', { proxyAddresses: ['smtp:old@school.kr'] })];
   const base = { domain: 'school.kr', licenses: [SKU_A], groups: ['g1'], password: { mode: 'random' as const, force: true } };
-  it('주소 모양·겹침·학번 모양·라이선스 수를 검사한다', () => {
+  it('주소 모양·겹침·학번 주소 허용·라이선스 수를 검사한다', () => {
     const p = newUserProblems(
       [
         { name: '가', local: 'kim' },
@@ -533,7 +537,7 @@ describe('계정 만들기', () => {
     expect(p[2].join()).toContain('영문');
     expect(p[3]).toBeUndefined();
     expect(p[4].join()).toContain('4번째 줄');
-    expect(p[5].join()).toContain('학생 계정');
+    expect(p[5]).toBeUndefined(); // 1.97.3: 학번 주소도 여기서 만든다
     expect(p.all.join()).toContain('2개만 남아');
   });
   it('1.93.0 성·이름·사무실·사무실 전화, 표시 이름을 비우면 성+이름', () => {
@@ -1037,5 +1041,53 @@ describe('1.95.0 그룹 회원 빼기·메일 그룹 이름', () => {
     expect(newGroupProblems({ kind: 'mailSecurity', name: 'a;b', alias: 'zz1' }, [], []).join()).toContain('쓸 수 없습니다');
     expect(newGroupProblems({ kind: 'security', name: 'a;b', alias: '' }, [], [])).toEqual([]);
     expect(newGroupProblems({ kind: 'distribution', name: '관리', alias: 'admin' }, [], []).join()).toContain('관리용');
+  });
+});
+
+describe('1.97.3 그룹 지우기', () => {
+  const m365 = g('m1', { groupTypes: ['Unified'], mailEnabled: true, securityEnabled: false, mail: 'club@school.kr' });
+  const sec = g('s1');
+  const dl = g('d1', { mailEnabled: true, securityEnabled: false, mail: 'dl@school.kr' });
+  it('막기·경고·되살림 여부', () => {
+    expect(deleteGroupCheck(undefined).block).toBeTruthy();
+    expect(deleteGroupCheck(g('x', { onPremisesSyncEnabled: true })).block).toContain('동기화');
+    expect(deleteGroupCheck(g('x', { isAssignableToRole: true })).block).toContain('관리자 역할');
+    expect(deleteGroupCheck(m365).restorable).toBe(true);
+    expect(deleteGroupCheck(m365).warns.join()).toContain('30일');
+    expect(deleteGroupCheck(sec).restorable).toBe(false);
+    expect(deleteGroupCheck(dl).warns.join()).toContain('실행기');
+    expect(delGroupKind(dl)).toBe('mail');
+    const lic = deleteGroupCheck(g('l', { assignedLicenses: [{ skuId: SKU_A }] }), { members: 30 });
+    expect(lic.strong.join()).toContain('30명');
+    expect(deleteGroupCheck(sec, {}, () => true).strong.join()).toContain('반 그룹');
+    expect(dropGroupOp(dl, { name: '나', mail: 'Me@school.kr' })).toEqual({ g: 'dl@school.kr', m: 'me@school.kr', op: 'drop', x: 'd1', name: '나', gName: '그룹d1' });
+  });
+  it('M365 그룹: 기록 먼저, 지우고, 되돌리기는 되살리기', async () => {
+    const d = fakeDeps();
+    const r = await deleteCenterGroup(d, m365, { members: 3 });
+    expect(d.saved[0].runs[0].status).toBe('running');
+    expect(d.log.map((x) => `${x.m} ${x.p}`)).toEqual(['DELETE /groups/m1']);
+    expect(r.ok).toBe(1);
+    expect(canRollback(r.run)).toBe(true);
+    d.log.length = 0;
+    await rollbackCenterRun(d, r.run.at);
+    expect(d.log.map((x) => `${x.m} ${x.p}`)).toEqual(['POST /directory/deletedItems/m1/restore']);
+  });
+  it('보안 그룹은 되돌리기 없음, 메일 그룹은 Graph로 지우지 않음, 테스트는 시험만', async () => {
+    const d = fakeDeps();
+    const r = await deleteCenterGroup(d, sec);
+    expect(canRollback(r.run)).toBe(false);
+    await expect(deleteCenterGroup(fakeDeps(), dl)).rejects.toThrow('실행기');
+    await expect(deleteCenterGroup(fakeDeps(), g('x', { onPremisesSyncEnabled: true }))).rejects.toThrow('동기화');
+    const t = fakeDeps({ test: true });
+    const rt = await deleteCenterGroup(t, m365);
+    expect(t.log).toEqual([]);
+    expect(rt.simulated).toBe(1);
+  });
+  it('없는 그룹(404)은 실패로 기록', async () => {
+    const d = fakeDeps({ fail: (m) => (m === 'DELETE' ? err(404, 'not found') : undefined) });
+    const r = await deleteCenterGroup(d, sec);
+    expect(r.failed).toBe(1);
+    expect(r.run.status).toBe('failed');
   });
 });

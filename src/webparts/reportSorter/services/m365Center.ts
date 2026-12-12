@@ -101,7 +101,7 @@ export interface ICTasks {
 }
 export const emptyTasks = (): ICTasks => ({ groupAdd: [], groupRemove: [], licAdd: [], licRemove: [] });
 
-export type CStepKind = 'usage' | 'licAdd' | 'licRemove' | 'groupAdd' | 'groupRemove' | 'contact' | 'manager' | 'signIn' | 'password' | 'delete' | 'createUser' | 'createGroup';
+export type CStepKind = 'usage' | 'licAdd' | 'licRemove' | 'groupAdd' | 'groupRemove' | 'contact' | 'manager' | 'signIn' | 'password' | 'delete' | 'createUser' | 'createGroup' | 'deleteGroup';
 export type CStepState = 'do' | 'same' | 'blocked';
 export type CResult = 'ok' | 'fail' | 'simulated';
 export type CUndo = 'ok' | 'fail' | 'skipped' | 'none' | 'simulated';
@@ -616,7 +616,7 @@ export interface ICRunRow {
   upn: string;
   steps: ICRunStep[];
 }
-export type CRunKind = 'change' | 'createUser' | 'createGroup';
+export type CRunKind = 'change' | 'createUser' | 'createGroup' | 'deleteGroup';
 export interface ICRun {
   at: string;
   by: string;
@@ -735,7 +735,7 @@ const MAYBE_MS = 72 * 3600 * 1000;
 const maybeDone = (r: ICRun, s: ICRunStep, now: number = Date.now()): boolean =>
   r.status === 'running' && !s.result && !r.test && now - Date.parse(r.at) < MAYBE_MS;
 
-const UNDOABLE: CStepKind[] = ['licAdd', 'licRemove', 'groupAdd', 'groupRemove', 'contact', 'manager', 'signIn', 'delete', 'createUser', 'createGroup'];
+const UNDOABLE: CStepKind[] = ['licAdd', 'licRemove', 'groupAdd', 'groupRemove', 'contact', 'manager', 'signIn', 'delete', 'createUser', 'createGroup', 'deleteGroup'];
 /** 되돌릴 것이 있는 기록인지 */
 export function canRollback(r: ICRun): boolean {
   if (r.rolledBackAt) return false;
@@ -1165,6 +1165,21 @@ async function undoStep(d: ICDeps, row: ICRunRow, s: ICRunStep, opts: IUndoOpts)
         throw e;
       }
       return done('ok', '계정을 되살렸습니다. 라이선스·그룹이 돌아오기까지 몇 분 걸릴 수 있습니다.');
+    case 'deleteGroup':
+      // Microsoft 365 그룹만 30일 안에 되살릴 수 있다(보안 그룹은 지우면 바로 사라짐)
+      if (s.ref !== 'm365') return done('none', '보안 그룹은 지우면 되살릴 수 없습니다.');
+      try {
+        await d.call('POST', `/directory/deletedItems/${enc(row.userId)}/restore`, undefined, undefined, W);
+      } catch (e) {
+        if (st(e) === 404 && opts.maybe) return done('none', '지우기 전에 끊겼습니다.');
+        if (st(e) === 404) {
+          // 지운 그룹 목록에서 먼저 되살렸을 수 있다
+          const live = await d.call('GET', `/groups/${enc(row.userId)}?$select=id`).then(() => true, () => false);
+          return live ? done('none', '이미 되살아 있습니다.') : done('fail', '지운 항목에서 찾지 못했습니다(30일이 지났거나 이미 되살림).');
+        }
+        throw e;
+      }
+      return done('ok', '그룹을 되살렸습니다. 회원·팀·사이트가 돌아오기까지 몇 분~하루 걸릴 수 있습니다.');
     case 'createUser':
     case 'createGroup':
       if (!opts.deleteCreated) return done('none', '만든 것은 그대로 둡니다.');
@@ -1199,7 +1214,7 @@ export async function rollbackCenterRun(
   if (d.test && !found.test) throw new Error('테스트 주소에서는 실제 기록을 되돌리지 않습니다.');
   if (found.status === 'running' && nowMs(d) - Date.parse(found.at) < CENTER_LOCK_MS)
     throw new Error('아직 진행 중일 수 있는 작업입니다(다른 창에서 하는 중일 수 있음). 끝난 뒤나 30분 뒤에 되돌려 주세요.');
-  if (found.kind !== 'change' && !opts.deleteCreated) throw new Error("만들기 기록은 '만든 것 지우기'를 골라야 되돌릴 수 있습니다.");
+  if (found.kind !== 'change' && found.kind !== 'deleteGroup' && !opts.deleteCreated) throw new Error("만들기 기록은 '만든 것 지우기'를 골라야 되돌릴 수 있습니다.");
   const run: ICRun = JSON.parse(JSON.stringify(found));
   run.rollingBack = true;
   run.rollStartedAt = nowIso(d);
@@ -1286,7 +1301,7 @@ export interface INewUserOpts {
   manager?: IPersonRef;
   password: { mode: 'random' | 'same'; same?: string; force: boolean };
   usageLocation?: string;
-  /** 학적변동 계정 탭: 학생(학번 주소) 계정을 만든다 */
+  /** 학적변동 계정 탭에서 만든다(검사는 같음) */
   student?: boolean;
 }
 
@@ -1341,7 +1356,6 @@ export function newUserProblems(
     else if (!LOCAL_RE.test(local)) p.push('계정 주소는 영문·숫자·. _ - 만 쓸 수 있고, 맨 앞·뒤는 영문·숫자여야 합니다.');
     else if (taken[`${local}@${domain}`]) p.push(`${local}@${domain}은(는) 이미 있는 주소입니다.`);
     else if (seen[local] !== undefined) p.push(`${seen[local] + 1}번째 줄과 주소가 같습니다.`);
-    if (local && !o.student && isStudentUpn(`${local}@x`)) p.push('학번 모양 주소는 학생 계정 화면(새 학년도·학생 자료 › 학생 계정)에서 만들어 주세요.');
     if (String(n.department || '').length > CONTACT_MAX.department) p.push('부서가 너무 깁니다.');
     if (String(n.jobTitle || '').length > CONTACT_MAX.jobTitle) p.push('직책이 너무 깁니다.');
     if (o.password.mode === 'same' && local.length >= 3 && lower(o.password.same).indexOf(local) >= 0) p.push('비밀번호에 계정 이름이 들어 있습니다.');
@@ -1646,6 +1660,141 @@ export async function createCenterGroup(d: ICDeps, g: INewGroup, members: { id: 
   hist = upsertRun(hist, run);
   const saved = await saveTwice(d, hist);
   return { run, ok: count('ok'), failed: count('fail'), simulated: count('simulated'), passwords: [], saveFailed: !saved || undefined, groupId: row.userId || undefined };
+}
+
+// ---------------------------------------------------------------- 그룹 지우기(1.97.3)
+
+export type DelGroupKind = 'm365' | 'mail' | 'security';
+/** 지울 그룹 종류: Microsoft 365 그룹(30일 안 되살림) · 메일 그룹(실행기, 되살릴 수 없음) · 보안 그룹(Graph, 되살릴 수 없음) */
+export function delGroupKind(g: ICGroup): DelGroupKind {
+  if ((g.groupTypes || []).indexOf('Unified') >= 0) return 'm365';
+  return isMailOnlyGroup(g) ? 'mail' : 'security';
+}
+export const DEL_KIND_TEXT: Record<DelGroupKind, string> = {
+  m365: 'Microsoft 365 그룹',
+  mail: '메일 그룹',
+  security: '보안 그룹'
+};
+
+export interface IDelGroupInfo {
+  members?: number;
+  owners?: string[];
+  siteUrl?: string;
+}
+
+/**
+ * 지우기 전 검사. block = 여기서 지우지 않음, warns = 확인 창에 보일 안내, strong = 한 번 더 체크해야 하는 경고.
+ */
+export function deleteGroupCheck(
+  g: ICGroup | undefined,
+  info: IDelGroupInfo = {},
+  isClass?: (g: ICGroup) => boolean
+): { block?: string; warns: string[]; strong: string[]; restorable: boolean } {
+  const warns: string[] = [];
+  const strong: string[] = [];
+  if (!g) return { block: '그룹을 찾지 못했습니다(그사이 지워졌을 수 있음).', warns, strong, restorable: false };
+  if (g.onPremisesSyncEnabled) return { block: `'${g.displayName}'은 학교 서버(온-프레미스)에서 동기화된 그룹이라 여기서 지울 수 없습니다. 학교 서버에서 지워 주세요.`, warns, strong, restorable: false };
+  if (g.isAssignableToRole) return { block: `'${g.displayName}'은 관리자 역할을 줄 수 있는 그룹이라 앱에서 지우지 않습니다. Microsoft Entra 관리 센터에서 지워 주세요.`, warns, strong, restorable: false };
+  const kind = delGroupKind(g);
+  if (kind === 'mail' && !g.mail) return { block: `'${g.displayName}'은 메일 주소를 읽지 못해 지울 수 없습니다.`, warns, strong, restorable: false };
+  const lic = (g.assignedLicenses || []).length;
+  if (lic)
+    strong.push(`이 그룹으로 라이선스 ${lic}개를 주고 있습니다(회원 ${info.members !== undefined ? `${info.members}명` : '?'}). 이 그룹으로만 라이선스를 받는 회원은 지운 뒤 메일·Teams·OneDrive를 못 씁니다.`);
+  if (isClass && isClass(g)) strong.push('학생 반 그룹입니다. 반 메일·학생 계정 화면·학적변동 계정이 이 그룹을 씁니다.');
+  if (isTeamGroup(g)) warns.push('연결된 Teams 팀(채널·대화·파일)도 함께 지워집니다.');
+  if (kind === 'm365') warns.push(`SharePoint 사이트${info.siteUrl ? `(${info.siteUrl})` : ''}·그룹 메일함·일정·플래너도 함께 지워집니다. Microsoft 365 그룹은 30일 안에 되살릴 수 있습니다.`);
+  else if (kind === 'mail') warns.push('메일 그룹은 Azure 실행기로 지웁니다. 지우면 되살릴 수 없습니다(같은 주소로 새로 만들어 회원을 다시 넣어야 함).');
+  else warns.push('보안 그룹은 지우면 되살릴 수 없습니다. 이 그룹으로 준 파일·사이트·앱 권한도 함께 사라집니다.');
+  if ((g.groupTypes || []).indexOf('DynamicMembership') >= 0 || g.membershipRule) warns.push('동적 그룹(규칙으로 회원이 정해짐)입니다.');
+  return { warns, strong, restorable: kind === 'm365' };
+}
+
+/** 지우기 확인 창에 보일 회원 수·소유자·사이트 */
+export async function loadDelGroupInfo(call: CenterCall, g: ICGroup): Promise<IDelGroupInfo> {
+  const out: IDelGroupInfo = {};
+  await Promise.all([
+    allPages<{ id: string }>(call, `/groups/${enc(g.id)}/members?$select=id&$top=999`)
+      .then((x) => (out.members = x.length))
+      .catch(() => undefined),
+    allPages<{ displayName?: string }>(call, `/groups/${enc(g.id)}/owners?$select=displayName&$top=999`)
+      .then((x) => (out.owners = x.map((o) => String(o.displayName || '')).filter((n) => !!n)))
+      .catch(() => undefined),
+    delGroupKind(g) === 'm365'
+      ? call<{ webUrl?: string }>('GET', `/groups/${enc(g.id)}/sites/root?$select=webUrl`)
+          .then((x) => (out.siteUrl = x.webUrl || undefined))
+          .catch(() => undefined)
+      : Promise.resolve(undefined)
+  ]);
+  return out;
+}
+
+/** 실행기로 지울 메일 그룹 건(op drop, 회원 칸은 지운 사람) */
+export function dropGroupOp(g: ICGroup, me: { name: string; mail: string }): IMailOp {
+  return { g: lower(g.mail), m: lower(me.mail), op: 'drop', x: g.id, name: me.name, gName: g.displayName };
+}
+
+/**
+ * Microsoft 365 그룹·보안 그룹 지우기(Graph). 기록을 먼저 남기고 지운다.
+ * Microsoft 365 그룹은 기록의 '되돌리기'나 지운 그룹 목록에서 30일 안에 되살린다. 메일 그룹은 실행기(dropGroupOp)로.
+ */
+export async function deleteCenterGroup(d: ICDeps, g: ICGroup, info: IDelGroupInfo = {}): Promise<ICApplyResult> {
+  const kind = delGroupKind(g);
+  if (kind === 'mail') throw new Error('메일 그룹은 Azure 실행기로 지웁니다.');
+  const chk = deleteGroupCheck(g, info);
+  if (chk.block) throw new Error(chk.block);
+  await guardHistory(d);
+  const list0 = runsOf(await d.loadHistory());
+  const other = othersRunning(list0, d.me.mail, nowMs(d));
+  if (other) throw new Error(`${other.by} 선생님이 시작한 관리센터 작업이 아직 진행 중일 수 있습니다. 30분 뒤 다시 해 주세요.`);
+  const step: ICRunStep = {
+    kind: 'deleteGroup',
+    ref: kind,
+    label: `그룹 지우기 · ${DEL_KIND_TEXT[kind]}`,
+    before: `회원 ${info.members !== undefined ? `${info.members}명` : '?'}${(g.assignedLicenses || []).length ? ' · 그룹 라이선스' : ''}${isTeamGroup(g) ? ' · Teams 팀' : ''}`,
+    after: kind === 'm365' ? '지움(30일 안에 되살릴 수 있음)' : '지움(되살릴 수 없음)'
+  };
+  // 되살릴 수 없는 보안 그룹은 처음부터 되돌리기 단추가 뜨지 않게(끊긴 기록 포함)
+  if (kind !== 'm365') {
+    step.undo = 'none';
+    step.undoNote = '보안 그룹은 지우면 되살릴 수 없습니다.';
+  }
+  const row: ICRunRow = { userId: g.id, name: g.displayName, upn: g.mail || '', steps: [step] };
+  const run: ICRun = { at: nowIso(d), by: d.me.name, byMail: d.me.mail, kind: 'deleteGroup', summary: `그룹 지우기 · ${g.displayName}`, test: d.test || undefined, status: 'running', rows: [row] };
+  let hist = upsertRun(list0, run);
+  try {
+    await d.saveHistory({ runs: hist });
+  } catch (e) {
+    throw new Error(`기록을 남기지 못해 아무것도 지우지 않았습니다. ${friendlyError(e)}`);
+  }
+  if (d.test) step.result = 'simulated';
+  else {
+    try {
+      await d.call('DELETE', `/groups/${enc(g.id)}`, undefined, undefined, W);
+      step.result = 'ok';
+    } catch (e) {
+      step.result = 'fail';
+      step.error = st(e) === 404 ? '그룹을 찾지 못했습니다(이미 지워졌을 수 있음).' : centerError(e, 'deleteGroup');
+    }
+  }
+  run.status = step.result === 'fail' ? 'failed' : 'done';
+  hist = upsertRun(hist, run);
+  const saved = await saveTwice(d, hist);
+  return { run, ok: step.result === 'ok' ? 1 : 0, failed: step.result === 'fail' ? 1 : 0, simulated: step.result === 'simulated' ? 1 : 0, passwords: [], saveFailed: !saved || undefined };
+}
+
+export interface IDeletedGroup {
+  id: string;
+  displayName: string;
+  mail?: string | null;
+  deletedDateTime?: string | null;
+}
+/** 지운 Microsoft 365 그룹(30일 안, 되살릴 수 있는 것) */
+export async function loadDeletedGroups(call: CenterCall): Promise<IDeletedGroup[]> {
+  const list = await allPages<IDeletedGroup>(call, '/directory/deletedItems/microsoft.graph.group?$select=id,displayName,mail,deletedDateTime&$top=100', 10);
+  return list.sort((a, b) => String(b.deletedDateTime || '').localeCompare(String(a.deletedDateTime || '')));
+}
+export async function restoreDeletedGroup(call: CenterCall, id: string): Promise<void> {
+  await call('POST', `/directory/deletedItems/${enc(id)}/restore`, undefined, undefined, W);
 }
 
 // ---------------------------------------------------------------- 읽기
