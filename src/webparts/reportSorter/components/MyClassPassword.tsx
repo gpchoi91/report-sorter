@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Checkbox, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
+import { Checkbox, Link, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IMyClassCtx } from './MyClassView';
 import { isActive } from '../services/myClass';
@@ -96,7 +96,7 @@ export function MyClassPassword({ ctx }: { ctx: IMyClassCtx }): React.ReactEleme
       )}
       <div className={styles.filterRow} style={{ alignItems: 'flex-end' }}>
         <TextField
-          label="바꿀 비밀번호(학교 대표 비밀번호)"
+          label="바꿀 비밀번호"
           type={show ? 'text' : 'password'}
           value={pw}
           onChange={(_, v) => setPw(v || '')}
@@ -113,7 +113,14 @@ export function MyClassPassword({ ctx }: { ctx: IMyClassCtx }): React.ReactEleme
           여러 학생이 같은 비밀번호를 계속 쓰게 됩니다. 이 비밀번호를 아는 다른 학생이 친구 계정으로 로그인할 수 있으니 되도록 켜 두세요.
         </MessageBar>
       )}
-      <p className={styles.muted}>8자 이상, 대문자·소문자·숫자·기호 가운데 3가지 이상. 학교에서 정한 비밀번호를 모르면 관리자에게 물어 주세요.</p>
+      <p className={styles.muted}>8자 이상, 대문자·소문자·숫자·기호 가운데 3가지 이상.</p>
+      <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginTop: 4 } }}>
+        학생들의 SEN스쿨 계정(000@senedu.kr)은 여기서 바꾸지 않습니다. 학생이 직접{' '}
+        <Link href="https://senedu.kr/" target="_blank" rel="noopener noreferrer">
+          SEN스쿨(senedu.kr)
+        </Link>
+        에 들어가 아이디 찾기와 비밀번호 재설정을 해 주세요.
+      </MessageBar>
 
       <div className={styles.filterRow} style={{ marginTop: 8 }}>
         <Checkbox
