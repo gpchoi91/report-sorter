@@ -216,7 +216,8 @@ describe('runbook', () => {
     expect(ps).toContain("@('MailUniversalDistributionGroup', 'MailUniversalSecurityGroup') -contains");
     expect(ps).toContain("$addBad.ContainsKey(([string]$o.m).ToLower())");
     expect(ps).toContain('-BypassSecurityGroupManagerCheck');
-    expect(ps).not.toMatch(/Remove-Mailbox|Set-Mailbox|New-|Invoke-Expression|iex /);
+    // 만드는 것은 메일 그룹뿐(1.95.0), 사서함·계정은 건드리지 않음
+    expect(ps).not.toMatch(/Remove-Mailbox|Set-Mailbox|New-(?!DistributionGroup )|Invoke-Expression|iex /);
   });
   it('Windows PowerShell의 ConvertFrom-Json 배열 덩어리를 foreach로 푼다', () => {
     expect(ps).toContain('foreach ($x in $parsed) { $ops += $x }');
@@ -440,9 +441,9 @@ describe('1.92.0 허용 그룹(반 그룹 말고 바꿔도 되는 메일 그룹)
   });
   it('runbook v4: 허용 목록 변수를 읽고(없어도 계속) 그룹 검사에 씀, ASCII만', () => {
     const ps = runbookScript();
-    expect(RUNBOOK_VERSION).toBe(4);
+    expect(RUNBOOK_VERSION).toBeGreaterThanOrEqual(4);
     expect(ps).toContain("Get-AutomationVariable -Name 'RsGroupAllow'");
-    expect(ps).toContain('$allow.ContainsKey(([string]$o.g).ToLower())');
+    expect(ps).toContain('$allow.ContainsKey($gk)');
     expect(ps.indexOf("Get-AutomationVariable -Name 'RsGroupAllow'")).toBeLessThan(ps.indexOf('function Test-Op'));
     expect(Array.from(ps).every((ch) => ch.charCodeAt(0) < 128)).toBe(true);
   });
@@ -473,5 +474,75 @@ describe('1.92.0 검토 2회차', () => {
     expect(await readAllowVariable(ok, cfg)).toEqual(['a@s.kr', 'b@s.kr']);
     const missing = { call: async () => { throw Object.assign(new Error('nf'), { status: 404 }); } } as never;
     expect(await readAllowVariable(missing, cfg)).toEqual([]);
+  });
+});
+
+describe('1.95.0 메일 그룹 만들기·지우기', () => {
+  it('runbook 본문에 제어 문자가 없고, 다시 만들기·지우기 재확인이 있음', () => {
+    const ps = runbookScript();
+    // eslint-disable-next-line no-control-regex
+    expect(ps).not.toMatch(/[\x00-\x08\x0b\x0c\x0e-\x1f]/);
+    expect(ps).toContain("'[\\x00-\\x1f]'");
+    expect(ps).toContain('tag not set, group left');
+    expect(ps).toContain('$ge.name -eq $n');
+    expect(ps).toContain("if ($gi.type -eq 'notfound') { $groups.Remove($gk); return $null }");
+    expect(ps).toContain('Start-Sleep -Seconds 15');
+    expect(friendlyExo('tag not set, group left')).toContain('Exchange 관리 센터');
+    expect(friendlyExo('group not empty')).toContain('빼지 못한 회원');
+  });
+  const create: IMailOp = { g: 'club@s.kr', m: 'me@s.kr', op: 'create', gName: '동아리', kind: 'distribution', desc: '설명' };
+  const add = (m: string): IMailOp => ({ g: 'club@s.kr', m, op: 'add' });
+  it('opProblem: 이름·종류·주소 모양 검사', () => {
+    expect(opProblem(create)).toBeUndefined();
+    expect(opProblem({ ...create, gName: '' })).toContain('이름');
+    expect(opProblem({ ...create, gName: 'a;b' })).toContain('쓸 수 없는');
+    expect(opProblem({ ...create, kind: undefined })).toContain('종류');
+    expect(opProblem({ ...create, g: '한글@s.kr' })).toBeDefined();
+    expect(opProblem({ g: 'club@s.kr', m: 'me@s.kr', op: 'delete' })).toBeUndefined();
+    expect(opProblem({ ...create, g: 'admin@s.kr' })).toContain('관리용');
+    expect(opProblem({ ...create, gName: 'a*b' })).toContain('쓸 수 없는');
+  });
+  it('normalizeOps·chunkIndexes: 만들기 먼저, 지우기 나중, 한 작업에', () => {
+    const ops = normalizeOps([add('a@s.kr'), { g: 'x@s.kr', m: 'b@s.kr', op: 'remove' }, { g: 'old@s.kr', m: 'me@s.kr', op: 'delete' }, create]);
+    expect(ops.map((o) => o.op)).toEqual(['create', 'add', 'remove', 'delete']);
+    const c = chunkIndexes(ops, 2);
+    expect(c).toHaveLength(1);
+    expect(c[0].map((i) => ops[i].op)).toEqual(['create', 'add', 'remove', 'delete']);
+  });
+  it('encodeOps: 만들기는 이름·종류·설명을 함께', () => {
+    const b = encodeOps([create, add('a@s.kr')]);
+    const json = JSON.parse(decodeURIComponent(Array.from(atob(b)).map((ch) => `%${ch.charCodeAt(0).toString(16).padStart(2, '0')}`).join('')));
+    expect(json[0]).toEqual({ g: 'club@s.kr', m: 'me@s.kr', op: 'create', n: '동아리', k: 'distribution', d: '설명' });
+    expect(json[1]).toEqual({ g: 'club@s.kr', m: 'a@s.kr', op: 'add' });
+  });
+  it('undoOps: 넣은 회원 빼고 만든 그룹 지우기(지운 것은 되살리지 않음)', () => {
+    const ops = [create, add('a@s.kr'), { g: 'z@s.kr', m: 'me@s.kr', op: 'delete' as const }];
+    const u = undoOps({ ops, results: [{ i: 0, r: 'ok' }, { i: 1, r: 'ok' }, { i: 2, r: 'ok' }] });
+    expect(u.map((o) => `${o.op}:${o.g}:${o.m}`)).toEqual(['remove:club@s.kr:a@s.kr', 'delete:club@s.kr:me@s.kr']);
+    expect(undoOps({ ops, results: [{ i: 0, r: 'fail' }, { i: 1, r: 'fail' }] })).toEqual([]);
+  });
+  it('runbook v5: 만들기·표시·지우기 검사, ASCII만', () => {
+    const ps = runbookScript();
+    expect(RUNBOOK_VERSION).toBe(5);
+    expect(ps).toContain('New-DistributionGroup');
+    expect(ps).toContain("-CustomAttribute15 'report-sorter'");
+    expect(ps).toContain("return 'not created by app'");
+    expect(ps).toContain("'group not empty'");
+    expect(ps).toContain("'too old to delete'");
+    expect(ps).toContain("'create failed'");
+    expect(ps).toContain("Set-R $i 'fail' 'tag not set'");
+    expect(ps).toContain('Remove-DistributionGroup');
+    expect(ps.indexOf('Do-Create $i')).toBeLessThan(ps.indexOf('$p = Test-Op $o'));
+    expect(ps.indexOf('foreach ($i in $deletes)')).toBeGreaterThan(ps.indexOf('foreach ($i in $removes)'));
+    expect(Array.from(ps).every((ch) => ch.charCodeAt(0) < 128)).toBe(true);
+  });
+  it('friendlyExo: 이미 있음·앱이 만든 그룹 아님', () => {
+    expect(friendlyExo('group exists')).toContain('이미 있습니다');
+    expect(friendlyExo('not created by app')).toContain('앱이 만든 그룹이 아니라');
+  });
+  it('opsErrors: 만들기는 한 작업에 들어가는 만큼만', () => {
+    const many = [create].concat(Array.from({ length: 600 }, (_, i) => add(`u${i}@s.kr`)));
+    expect(opsErrors(many).join()).toContain('처음 회원');
+    expect(opsErrors([create, add('a@s.kr')])).toEqual([]);
   });
 });

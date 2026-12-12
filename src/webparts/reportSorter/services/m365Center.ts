@@ -1,6 +1,6 @@
 import { friendlyError, silentScopes } from './graph';
 import { consentError } from './accountSync';
-import { IMailOp, isRunnerGroup } from './exoRunner';
+import { IMailOp, RESERVED_ALIASES, isRunnerGroup } from './exoRunner';
 import { checkPassword } from './classPassword';
 import { ISaGroup, ISaSku, groupProblem, groupViaExchange, isStudentUpn, isTeamGroup, skuName, sortSkus } from './studentAccounts';
 
@@ -412,7 +412,8 @@ export function buildCenterPlan(targets: ICUser[], t: ICTasks, ctx: ICContext): 
           state: 'do',
           warn: joinWarn(
             owner ? '이 그룹의 소유자이기도 합니다. 회원에서만 빠지고 소유자는 그대로입니다.' : g && isTeamGroup(g) ? 'Teams 팀에서도 빠집니다.' : undefined,
-            groupLicWarn(g, ctx.skus, false)
+            groupLicWarn(g, ctx.skus, false),
+            u.id === ctx.me.id ? '내 계정입니다. 이 그룹으로 받던 권한(파일·팀·앱 담당 등)을 잃을 수 있습니다.' : undefined
           )
         });
     });
@@ -1484,8 +1485,8 @@ export type NewGroupKind = 'security' | 'm365' | 'distribution' | 'mailSecurity'
 export const GROUP_KIND_TEXT: Record<NewGroupKind, string> = {
   security: '보안 그룹(권한·라이선스·앱 대상 묶음, 메일 없음)',
   m365: 'Microsoft 365 그룹(공유 메일함·일정·파일, 나중에 Teams 팀으로 만들 수 있음)',
-  distribution: '메일 그룹(배포 목록, 메일 보내기용) — PowerShell로 만들기',
-  mailSecurity: '메일 사용 보안 그룹 — PowerShell로 만들기'
+  distribution: '메일 그룹(배포 목록, 메일 보내기용) — 메일 그룹 자동 실행기로 만들기',
+  mailSecurity: '메일 사용 보안 그룹 — 메일 그룹 자동 실행기로 만들기'
 };
 export interface INewGroup {
   kind: NewGroupKind;
@@ -1513,6 +1514,12 @@ export function newGroupProblems(g: INewGroup, groups: ICGroup[], users: ICUser[
     }
   }
   if (String(g.description || '').length > 1024) p.push('설명이 너무 깁니다.');
+  // 메일 그룹은 Exchange 이름 규칙(64자, 일부 기호 금지)
+  if ((g.kind === 'distribution' || g.kind === 'mailSecurity') && name) {
+    if (name.length > 64) p.push('메일 그룹 이름은 64자까지입니다.');
+    if (/[<>;|`"\\*?]/.test(name)) p.push('메일 그룹 이름에는 < > ; | ` " \\ * ? 를 쓸 수 없습니다.');
+    if (RESERVED_ALIASES.indexOf(alias) >= 0) p.push(`'${alias}'은 관리용으로 남겨 둔 주소라 만들 수 없습니다.`);
+  }
   return p;
 }
 

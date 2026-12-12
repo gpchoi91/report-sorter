@@ -24,7 +24,8 @@ import {
   readJob,
   startJob,
   upsertRun,
-  waitJob
+  waitJob,
+  RUNNER_MAX_PER_JOB
 } from './exoRunner';
 
 /**
@@ -171,6 +172,8 @@ export function opsErrors(ops: IMailOp[]): string[] {
     const p = opProblem(o);
     if (p) e.push(`${o.name || o.m}: ${p}`);
   });
+  if (ops.some((o) => o.op === 'create' || o.op === 'delete') && ops.length > RUNNER_MAX_PER_JOB)
+    e.push(`그룹 만들기는 처음 회원을 한 번에 ${RUNNER_MAX_PER_JOB - 1}명까지 넣을 수 있습니다. 나머지는 만든 뒤 넣어 주세요.`);
   const c = conflictingOps(ops);
   if (c.length) e.push(`같은 그룹에 넣고 빼는 건이 함께 있습니다: ${c.slice(0, 5).join(', ')}`);
   return e;

@@ -55,10 +55,11 @@ import { ConfirmRun, GroupMulti, ICenterData, PasswordDialog, ScriptBox, SkuChec
 import { CenterLog, NewGroupTab, NewUserTab } from './M365Create';
 import { EnrollTab } from './M365Enroll';
 import { MailRunBox } from './MailRun';
+import { GroupMembersTab } from './M365GroupMembers';
 import { IMailOp } from '../services/exoRunner';
 import { clearEnrollTodoCache } from './EnrollTodoBox';
 
-type Tab = 'change' | 'enroll' | 'newUser' | 'newGroup' | 'log';
+type Tab = 'change' | 'enroll' | 'groupMembers' | 'newUser' | 'newGroup' | 'log';
 
 /** 다른 탭(학적변동 계정)에서 계정 바꾸기 탭을 미리 채워 열 때 */
 export interface IChangePreset {
@@ -90,7 +91,7 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
   const [runs, setRuns] = React.useState<ICRun[] | undefined>();
   const [runsErr, setRunsErr] = React.useState<string | undefined>();
   const firstTab = useFirstTab('m365') as Tab;
-  const okTab = (k?: string): k is Tab => ['change', 'enroll', 'newUser', 'newGroup', 'log'].indexOf(String(k)) >= 0;
+  const okTab = (k?: string): k is Tab => ['change', 'enroll', 'groupMembers', 'newUser', 'newGroup', 'log'].indexOf(String(k)) >= 0;
   const [tab, setTab] = React.useState<Tab>(props.openTab && okTab(props.openTab.key) ? props.openTab.key : firstTab);
   React.useEffect(() => {
     if (props.openTab && okTab(props.openTab.key)) setTab(props.openTab.key);
@@ -284,10 +285,25 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
               setTab('change');
             }}
           />
+        ) : tab === 'groupMembers' ? (
+          <GroupMembersTab
+            data={cd}
+            disabled={busyAny}
+            onPick={(g, users) => {
+              setPreset({
+                n: Date.now(),
+                targets: users,
+                on: { group: true },
+                t: { groupRemove: [g.id] },
+                note: `'${g.displayName}' 그룹에서 ${users.length}명 빼기를 채웠습니다. '미리 보기'로 확인한 뒤 실행해 주세요.`
+              });
+              setTab('change');
+            }}
+          />
         ) : tab === 'newUser' ? (
           <NewUserTab data={cd} deps={deps} onBusy={setBusyAny} onDone={after} />
         ) : tab === 'newGroup' ? (
-          <NewGroupTab data={cd} deps={deps} onBusy={setBusyAny} onDone={after} />
+          <NewGroupTab data={cd} deps={deps} onBusy={setBusyAny} onDone={after} runner={{ graph: props.graph, app: props.data, allowed: props.allowed }} />
         ) : (
           <CenterLog data={cd} runs={runs} runsErr={runsErr} deps={deps} onBusy={setBusyAny} onDone={after} tamper={tamper} onReset={resetHistory} />
         )}

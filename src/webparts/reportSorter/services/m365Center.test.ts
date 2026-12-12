@@ -711,7 +711,7 @@ describe('기능 설정', () => {
     expect(row.apply({}, [{ name: 'a', email: 'a@x' }]).m365).toEqual({ managers: [{ name: 'a', email: 'a@x' }] });
   });
   it('기능 탭·새 학년도 체크리스트 항목이 있다', () => {
-    expect(FEATURE_TABS.m365.map((x) => x.key)).toEqual(['change', 'enroll', 'newUser', 'newGroup', 'log']);
+    expect(FEATURE_TABS.m365.map((x) => x.key)).toEqual(['change', 'enroll', 'groupMembers', 'newUser', 'newGroup', 'log']);
     expect(YEAR_STEPS.filter((s) => s.feature === 'm365').map((s) => s.id).sort()).toEqual(['enrollAccounts', 'graduates', 'staffM365']);
   });
   it('화면은 FEATURE_NO_ALL로 모두 사용 선택지를 숨기고, 처음 화면에 기능이 붙어 있다', () => {
@@ -1029,3 +1029,12 @@ describe('1.93.0 검토 2회차: 계정 만들기', () => {
   });
 });
 
+
+describe('1.95.0 그룹 회원 빼기·메일 그룹 이름', () => {
+  it('메일 그룹 이름은 64자·기호 제한', () => {
+    expect(newGroupProblems({ kind: 'distribution', name: 'a'.repeat(65), alias: 'zz1' }, [], []).join()).toContain('64자');
+    expect(newGroupProblems({ kind: 'mailSecurity', name: 'a;b', alias: 'zz1' }, [], []).join()).toContain('쓸 수 없습니다');
+    expect(newGroupProblems({ kind: 'security', name: 'a;b', alias: '' }, [], [])).toEqual([]);
+    expect(newGroupProblems({ kind: 'distribution', name: '관리', alias: 'admin' }, [], []).join()).toContain('관리용');
+  });
+});
