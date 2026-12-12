@@ -54,6 +54,8 @@ export interface IMeetingDraft {
 export interface IAttendee {
   name: string;
   email: string;
+  /** 로그인 주소(메일 주소와 다를 수 있음, 일정 다시 묻기용) */
+  upn?: string;
 }
 
 export interface IMeetingResult {
@@ -212,18 +214,32 @@ interface IScheduleInfo {
 export interface IAvailResult {
   /** 이메일(소문자) → 칸별 상태 */
   avail: { [email: string]: Avail[] };
-  /** 일정을 읽지 못한 분의 이유(쉬운 말) */
+  /** 일정을 읽지 못한 분의 이유(쉬운 말, 짧게) */
   why: { [email: string]: string };
+  /** 읽지 못한 분의 Outlook 오류 코드(툴팁용) */
+  code: { [email: string]: string };
+  /** 메일함이 없어 Outlook 초대가 가지 않을 분 */
+  noMailbox: string[];
 }
 
-/** getSchedule 항목 오류를 쉬운 말로 */
-export function scheduleWhy(err: { message?: string; responseCode?: string } | undefined): string {
-  const m = `${(err && err.responseCode) || ''} ${(err && err.message) || ''}`;
-  if (/MailRecipientNotFound|NonExistentMailbox|not found|doesn't have a mailbox|no mailbox|not exist|찾을 수 없/i.test(m))
-    return '이 계정에 Outlook 사서함이 없습니다(Exchange 라이선스가 없거나 다른 주소를 씀)';
-  if (/AccessDenied|not authorized|permission|권한/i.test(m)) return '이 분이 일정 공유를 막아 두었습니다';
-  if (/Timeout|ServerBusy|temporar|unavailable/i.test(m)) return 'Outlook 서버가 바빠 읽지 못했습니다. 잠시 뒤 다시 열어 주세요';
-  return `Outlook이 일정을 알려 주지 않았습니다${err && (err.responseCode || err.message) ? ` (${err.responseCode || err.message})` : ''}`;
+export const WHY_NO_MAILBOX = 'Outlook 메일함이 없는 계정입니다';
+
+type ScheduleErr = { message?: string; responseCode?: string } | undefined;
+
+function isNoMailbox(err: ScheduleErr): boolean {
+  const c = (err && err.responseCode) || '';
+  const m = (err && err.message) || '';
+  return /^Error(MailRecipientNotFound|NonExistentMailbox|InvalidSmtpAddress|RecipientNotFound)$/.test(c) || /doesn't have a mailbox|recipient couldn't be found|no mailbox/i.test(m);
+}
+
+/** getSchedule 항목 오류를 쉬운 말로(오류 코드 기준, 모르는 코드는 짧은 공통 문구) */
+export function scheduleWhy(err: ScheduleErr): string {
+  if (isNoMailbox(err)) return WHY_NO_MAILBOX;
+  const c = (err && err.responseCode) || '';
+  if (/^Error(NoFreeBusyAccess|AccessDenied)$/.test(c)) return '일정 공유 권한이 없어 읽지 못했습니다(본인 또는 관리자 설정)';
+  if (/^Error(ServerBusy|TimeoutExpired|MailboxLogonFailed|MailboxMoveInProgress|ServiceDiscoveryFailed|ProxyRequestProcessingFailed)$/.test(c))
+    return '잠시 응답이 없어 읽지 못했습니다. 잠시 뒤 다시 열어 주세요';
+  return '일정을 가져오지 못했습니다';
 }
 
 async function askSchedule(graph: Pick<Graph, 'call'>, part: string[], date: string): Promise<IScheduleInfo[]> {
@@ -242,61 +258,69 @@ async function askSchedule(graph: Pick<Graph, 'call'>, part: string[], date: str
   return (r && r.value) || [];
 }
 
-/** 응답 줄을 물은 주소에 맞춘다(scheduleId가 물은 주소와 다르면 같은 순서의 주소로) */
-function matchRows(part: string[], rows: IScheduleInfo[]): { email: string; row: IScheduleInfo }[] {
-  return rows
-    .map((row, i) => {
-      const id = (row.scheduleId || '').toLowerCase();
-      return { email: part.indexOf(id) >= 0 ? id : part[i] || '', row };
-    })
-    .filter((x) => !!x.email);
+/**
+ * 응답 줄을 물은 주소에 맞춘다. scheduleId로 먼저 맞추고,
+ * 줄 수가 물은 수와 같을 때만 남은 줄을 남은 주소에 순서대로 맞춘다
+ */
+export function matchRows(part: string[], rows: IScheduleInfo[]): { [email: string]: IScheduleInfo } {
+  const out: { [email: string]: IScheduleInfo } = {};
+  const rest: number[] = [];
+  rows.forEach((row, i) => {
+    const id = (row.scheduleId || '').trim().toLowerCase();
+    if (part.indexOf(id) >= 0 && !out[id]) out[id] = row;
+    else rest.push(i);
+  });
+  const left = part.filter((e) => !out[e]);
+  if (rows.length === part.length && left.length === rest.length) rest.forEach((i, k) => (out[left[k]] = rows[i]));
+  return out;
+}
+
+const ok = (row: IScheduleInfo | undefined): boolean => !!row && !row.error && !!row.availabilityView;
+
+/** 20명씩 묻는다 */
+async function askAll(graph: Pick<Graph, 'call'>, list: string[], date: string): Promise<{ [email: string]: IScheduleInfo }> {
+  const out: { [email: string]: IScheduleInfo } = {};
+  for (let i = 0; i < list.length; i += 20) {
+    const part = list.slice(i, i + 20);
+    const got = matchRows(part, await askSchedule(graph, part, date));
+    part.forEach((e) => (out[e] = got[e] || { error: { message: 'empty' } }));
+  }
+  return out;
 }
 
 /**
  * 선생님들의 그날 바쁜 시간(Outlook). 20명씩 나눠 묻는다.
- * 읽지 못한 분은 계정의 실제 메일 주소(mail)로 한 번 더 묻고, 그래도 안 되면 이유를 why에 남긴다
+ * 읽지 못한 분은 다른 주소(로그인 주소 upn)가 있으면 그 주소로 한 번 더 묻고(이것도 20명씩), 그래도 안 되면 이유를 why에 남긴다
  */
-export async function loadAvailability(graph: Pick<Graph, 'call'>, emails: string[], date: string): Promise<IAvailResult> {
-  const avail: { [email: string]: Avail[] } = {};
-  const why: { [email: string]: string } = {};
-  const list = emails.map((e) => (e || '').trim().toLowerCase()).filter((e, i, a) => !!e && a.indexOf(e) === i);
-  const failed: { email: string; err?: { message?: string; responseCode?: string } }[] = [];
-  for (let i = 0; i < list.length; i += 20) {
-    const part = list.slice(i, i + 20);
-    for (const { email, row } of matchRows(part, await askSchedule(graph, part, date))) {
-      if (row.error || !row.availabilityView) failed.push({ email, err: row.error || { message: 'empty' } });
-      else avail[email] = parseAvailability(row.availabilityView);
+export async function loadAvailability(graph: Pick<Graph, 'call'>, people: (string | { email: string; upn?: string })[], date: string): Promise<IAvailResult> {
+  const low = (x?: string): string => (x || '').trim().toLowerCase();
+  const alt: { [email: string]: string } = {};
+  const list: string[] = [];
+  people.forEach((p) => {
+    const e = low(typeof p === 'string' ? p : p.email);
+    if (!e || list.indexOf(e) >= 0) return;
+    list.push(e);
+    const u = typeof p === 'string' ? '' : low(p.upn);
+    if (u && u !== e) alt[e] = u;
+  });
+  const res: IAvailResult = { avail: {}, why: {}, code: {}, noMailbox: [] };
+  const first = await askAll(graph, list, date);
+  const failed = list.filter((e) => !ok(first[e]));
+  const retry = failed.filter((e) => !!alt[e]).map((e) => alt[e]);
+  const second = retry.length ? await askAll(graph, retry.filter((e, i, a) => a.indexOf(e) === i), date).catch(() => ({}) as { [email: string]: IScheduleInfo }) : {};
+  list.forEach((e) => {
+    const row = ok(first[e]) ? first[e] : alt[e] && ok(second[alt[e]]) ? second[alt[e]] : undefined;
+    if (row) {
+      res.avail[e] = parseAvailability(row.availabilityView);
+      return;
     }
-    part.filter((e) => !avail[e] && !failed.some((f) => f.email === e)).forEach((e) => failed.push({ email: e }));
-  }
-  // 다시 묻기: 디렉터리의 실제 메일 주소가 다르면 그 주소로
-  for (const f of failed) {
-    let mail = '';
-    let noMail = false;
-    try {
-      const u = await graph.call<{ mail?: string | null; userPrincipalName?: string }>('GET', `/users/${encodeURIComponent(f.email)}?$select=mail,userPrincipalName`);
-      mail = ((u && u.mail) || '').toLowerCase();
-      noMail = !!u && !u.mail;
-    } catch {
-      // 계정을 못 찾으면 첫 오류 이유를 쓴다
-    }
-    if (mail && mail !== f.email) {
-      try {
-        const rows = await askSchedule(graph, [mail], date);
-        const row = rows[0];
-        if (row && !row.error && row.availabilityView) {
-          avail[f.email] = parseAvailability(row.availabilityView);
-          continue;
-        }
-        if (row) f.err = row.error || f.err;
-      } catch {
-        // 첫 오류 이유를 쓴다
-      }
-    }
-    avail[f.email] = parseAvailability(undefined);
-    why[f.email] = noMail ? '이 계정에 Outlook 사서함(메일 주소)이 없습니다. Exchange Online 라이선스가 없는 계정일 수 있습니다' : scheduleWhy(f.err);
-  }
-  return { avail, why };
+    const err = (first[e] && first[e].error) || undefined;
+    res.avail[e] = parseAvailability(undefined);
+    res.why[e] = scheduleWhy(err);
+    res.code[e] = (err && (err.responseCode || err.message)) || '';
+    if (isNoMailbox(err)) res.noMailbox.push(e);
+  });
+  return res;
 }
 
 /** 내 일정에 모임을 만든다(받는 분께 Outlook 초대가 감) */

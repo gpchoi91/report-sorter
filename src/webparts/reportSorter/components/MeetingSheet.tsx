@@ -27,6 +27,7 @@ import {
   draftProblem,
   firstFree,
   fromMin,
+  IAvailResult,
   loadAvailability,
   meetingHtml,
   meetingWhen,
@@ -137,7 +138,7 @@ export function MeetingSheet(props: IProps): React.ReactElement {
   const [grid, setGrid] = React.useState<IScheduleGrid | null>();
   const [availOn, setAvailOn] = React.useState(false);
   const [avail, setAvail] = React.useState<{ [email: string]: Avail[] }>();
-  const [why, setWhy] = React.useState<{ [email: string]: string }>({});
+  const [why, setWhy] = React.useState<Pick<IAvailResult, 'why' | 'code' | 'noMailbox'>>({ why: {}, code: {}, noMailbox: [] });
   const [availErr, setAvailErr] = React.useState<string>();
   const [availBusy, setAvailBusy] = React.useState(false);
   const [phase, setPhase] = React.useState<'edit' | 'saving' | 'done'>('edit');
@@ -148,7 +149,10 @@ export function MeetingSheet(props: IProps): React.ReactElement {
   // 부모가 다시 그려질 때마다 새 배열이 와도 같은 사람이면 다시 읽지 않는다
   const who = attendees.map((t) => `${t.name}|${t.email.toLowerCase()}`).join(',');
   const people = React.useMemo(
-    () => [{ name: myName, email: myEmail, me: true }].concat(attendees.map((t) => ({ name: t.name, email: t.email.toLowerCase(), me: false }))),
+    () =>
+      [{ name: myName, email: myEmail, upn: (me.userPrincipalName || '').toLowerCase(), me: true }].concat(
+        attendees.map((t) => ({ name: t.name, email: t.email.toLowerCase(), upn: (t.upn || '').toLowerCase(), me: false }))
+      ),
     [who, myName, myEmail]
   );
   const set = (patch: Partial<IMeetingDraft>): void => setD((x) => ({ ...x, ...patch }));
@@ -165,21 +169,22 @@ export function MeetingSheet(props: IProps): React.ReactElement {
     if (!availOn || !/^\d{4}-\d{2}-\d{2}$/.test(d.date)) return;
     let live = true;
     setAvailBusy(true);
+    setWhy({ why: {}, code: {}, noMailbox: [] });
     setAvailErr(undefined);
     loadAvailability(
       graph,
-      people.map((p) => p.email),
+      people.map((p) => ({ email: p.email, upn: p.upn })),
       d.date
     )
       .then((a) => {
         if (!live) return;
         setAvail(a.avail);
-        setWhy(a.why);
+        setWhy({ why: a.why, code: a.code, noMailbox: a.noMailbox });
       })
       .catch((e) => {
         if (!live) return;
         setAvail(undefined);
-        setWhy({});
+        setWhy({ why: {}, code: {}, noMailbox: [] });
         setAvailErr(calendarErr(e));
         setAvailOn(false);
       })
@@ -195,7 +200,20 @@ export function MeetingSheet(props: IProps): React.ReactElement {
   const busyNow = avail ? busyAt(avail, d.start, d.minutes) : [];
   const nameOf = (email: string): string => (people.find((p) => p.email === email) || { name: email }).name;
   // 일정을 읽지 못한 분(이유와 함께)
-  const unknownPeople = avail ? people.filter((p) => !!why[p.email]) : [];
+  const unknownPeople = avail ? people.filter((p) => !!why.why[p.email]) : [];
+  const allUnknown = unknownPeople.length > 0 && unknownPeople.length === people.length;
+  // 이유별로 묶기(같은 이유는 한 줄)
+  const byWhy: { why: string; names: string[] }[] = [];
+  unknownPeople.forEach((p) => {
+    const w = why.why[p.email];
+    let g = byWhy.find((x) => x.why === w);
+    if (!g) {
+      g = { why: w, names: [] };
+      byWhy.push(g);
+    }
+    g.names.push(p.me ? '나' : p.name);
+  });
+  const invitesMissed = people.filter((p) => !p.me && why.noMailbox.indexOf(p.email) >= 0);
   // 고른 시각 뒤로 가장 가까운 빈 시간, 없으면 아침 8시부터
   const suggest = avail && busyNow.length ? firstFree(avail, d.minutes, toMin(d.start)) || firstFree(avail, d.minutes, 8 * 60) : undefined;
 
@@ -246,9 +264,9 @@ export function MeetingSheet(props: IProps): React.ReactElement {
   const periods = grid ? grid.periods : 0;
   // 같은 이름 선생님이면 이메일(담임 명단·연결표)로 괄호 이름을 정해 그 줄을 쓴다(모르면 줄 없음)
   const knownNames = grid ? appTeacherNames(data).concat(grid.rows.map((r) => r.name)) : [];
-  const rowOf = (p: { name: string; email: string }): ReturnType<typeof myRow> => {
+  const rowOf = (p: { name: string; email: string; upn?: string }): ReturnType<typeof myRow> => {
     if (!grid) return undefined;
-    const w = resolveMyName({ displayName: p.name, mail: p.email }, knownNames, data.homerooms, homonymLinks(data.settings));
+    const w = resolveMyName({ displayName: p.name, mail: p.email, userPrincipalName: p.upn }, knownNames, data.homerooms, homonymLinks(data.settings));
     return w.unknown ? undefined : myRow(grid, w.name, w.homonyms);
   };
   const classes = (p: { name: string; email: string }): { [p: number]: string } => {
@@ -461,9 +479,12 @@ export function MeetingSheet(props: IProps): React.ReactElement {
                       ) : (
                         shown.map((p) => (
                           <tr key={p.email}>
-                            <td className={styles.mtWho} title={why[p.email] ? `${p.email}: ${why[p.email]}` : p.email}>
+                            <td
+                              className={styles.mtWho}
+                              title={why.why[p.email] ? `${p.email}\n${why.why[p.email]}${why.code[p.email] ? ` (${why.code[p.email]})` : ''}` : p.email}
+                            >
                               {p.me ? '나' : p.name}
-                              {why[p.email] && <span className={styles.muted}> (못 읽음)</span>}
+                              {why.why[p.email] && <span className={styles.muted}> ⚠</span>}
                             </td>
                             {cols.map((i) => cell(avail[p.email] ? avail[p.email][i] : '?', i, `${p.email}${i}`))}
                           </tr>
@@ -474,19 +495,8 @@ export function MeetingSheet(props: IProps): React.ReactElement {
                 </div>
                 <div className={styles.mtLegend}>
                   <span className={`${styles.mtKey} ${styles.mtA2}`} /> 바쁨 <span className={`${styles.mtKey} ${styles.mtA1}`} /> 미정 <span className={`${styles.mtKey} ${styles.mtA3}`} /> 부재중{' '}
-                  <span className={`${styles.mtKey} ${styles.mtAx}`} /> 알 수 없음 <span className={`${styles.mtKey} ${styles.mtSel}`} /> 고른 시간 · 칸을 누르면 그 시각으로 바뀝니다.
+                  <span className={`${styles.mtKey} ${styles.mtAx}`} /> 알 수 없음{unknownPeople.length > 0 && '(⚠ 일정을 읽지 못한 분)'} <span className={`${styles.mtKey} ${styles.mtSel}`} /> 고른 시간 · 칸을 누르면 그 시각으로 바뀝니다.
                 </div>
-                {unknownPeople.length > 0 && (
-                  <MessageBar messageBarType={MessageBarType.info} isMultiline>
-                    Outlook 일정을 읽지 못한 분{unknownPeople.length > 1 ? `(${unknownPeople.length}명)` : ''}:
-                    {unknownPeople.slice(0, 5).map((p) => (
-                      <div key={p.email}>
-                        · <b>{p.me ? '나' : p.name}</b> ({p.email}) — {why[p.email]}
-                      </div>
-                    ))}
-                    {unknownPeople.length > 5 && <div>· 그 밖에 {unknownPeople.length - 5}명</div>}
-                  </MessageBar>
-                )}
                 {!problem &&
                   (busyNow.length ? (
                     <MessageBar messageBarType={MessageBarType.warning} isMultiline>
@@ -494,17 +504,31 @@ export function MeetingSheet(props: IProps): React.ReactElement {
                       {suggest && (
                         <>
                           {' '}
-                          · 모두 비는 시간 <b>{suggest}</b> <Link onClick={() => set({ start: suggest })}>이 시간으로</Link>
+                          · {unknownPeople.length ? '읽은 분이 모두 비는 시간' : '모두 비는 시간'} <b>{suggest}</b> <Link onClick={() => set({ start: suggest })}>이 시간으로</Link>
                         </>
                       )}
                     </MessageBar>
-                  ) : (
+                  ) : allUnknown ? undefined : (
                     <p className={styles.okText}>
-                      {unknownPeople.length
-                        ? `✅ 일정을 읽은 분은 고른 시간에 모두 비어 있습니다(읽지 못한 ${unknownPeople.length}명은 확인 필요).`
-                        : '✅ 고른 시간에 모두 Outlook 일정이 비어 있습니다.'}
+                      {unknownPeople.length ? '일정을 확인한 분은 고른 시간에 모두 비어 있습니다.' : '✅ 고른 시간에 모두 Outlook 일정이 비어 있습니다.'}
                     </p>
                   ))}
+                {unknownPeople.length > 0 && (
+                  <MessageBar messageBarType={allUnknown ? MessageBarType.warning : MessageBarType.info} isMultiline>
+                    {allUnknown ? 'Outlook 일정을 하나도 읽지 못했습니다.' : `Outlook 일정을 확인하지 못한 분이 있습니다(${unknownPeople.length}명). 이 분들은 직접 확인해 주세요.`}
+                    {byWhy.map((g) => (
+                      <div key={g.why}>
+                        · {g.why}: <b>{g.names.slice(0, 8).join(', ')}</b>
+                        {g.names.length > 8 ? ` 외 ${g.names.length - 8}명` : ''}
+                      </div>
+                    ))}
+                    {invitesMissed.length > 0 && (
+                      <div>
+                        메일함이 없는 계정에는 Outlook 초대가 가지 않습니다. 같은 이름의 다른 계정(평소 쓰는 계정)이 있으면 그 계정을 골라 주세요.
+                      </div>
+                    )}
+                  </MessageBar>
+                )}
               </>
             )}
           </div>
