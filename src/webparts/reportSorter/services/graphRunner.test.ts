@@ -4,7 +4,11 @@ import {
   ICenterOp,
   ICenterOpResult,
   ITaskConfig,
+  TASK_KEYS,
   TASK_META,
+  cleanDutyFiles,
+  dutyErrorText,
+  dutyLinkSig,
   centerPath,
   centerResults,
   cleanTaskConfig,
@@ -25,7 +29,7 @@ import { GRAPH_RUNBOOK_NAME, GRAPH_RUNBOOK_VERSION, RUNBOOK_TEXT, graphRunbookSc
 import { IRunnerConfig, IRunnerDeps } from './exoRunner';
 import { addGradBatch, activeGradIds, cancelBatch, cleanGradFile, gradCandidates, gradDateProblem, gradStateText, kstDay, removeFromBatch, IGradFile } from './graduates';
 import { auWantChanged } from './auWant';
-import { staleRun } from '../components/AdminGraphRunner';
+import { resultText, staleRun } from '../components/AdminGraphRunner';
 import { storedEvents } from './schoolCal';
 import { ICUser } from './m365Center';
 import { centerError, runnerRefusedText } from './m365Center';
@@ -63,8 +67,9 @@ describe('실행기 자동 작업 설정', () => {
     expect(schedText({ on: true, days: [1, 2, 3, 4, 5], time: '06:30' })).toBe('평일 06:30');
     expect(schedText({ on: true, days: [1, 5], time: '03:00' })).toBe('월·금 03:00');
   });
-  test('기능 5개, 관리센터만 예약 없음, 폴더 기본은 주 1회', () => {
-    expect(TASK_META.map((m) => m.key)).toEqual(['au', 'folder', 'graduates', 'calendar', 'center']);
+  test('기능 6개(2.0.0 지도 당번 더함), 관리센터만 예약 없음, 폴더 기본은 주 1회', () => {
+    expect(TASK_META.map((m) => m.key)).toEqual(['au', 'folder', 'graduates', 'calendar', 'duty', 'center']);
+    expect(TASK_KEYS).toEqual(TASK_META.map((m) => m.key));
     expect(TASK_META.filter((m) => !m.scheduled).map((m) => m.key)).toEqual(['center']);
     expect(TASK_META.filter((m) => m.key === 'folder')[0].def.days.length).toBe(1);
   });
@@ -380,5 +385,58 @@ describe('runbook 함수 이름', () => {
     const names = (graphRunbookScript().match(/^function ([A-Za-z-]+)/gm) || []).map((x) => x.slice(9).toLowerCase());
     expect(names.length).toBeGreaterThan(10);
     expect(names.filter((n) => ALIASES.indexOf(n) >= 0)).toEqual([]);
+  });
+});
+
+describe('2.0.0 지도 당번 선생님 명단 맞추기', () => {
+  test('당번표 연결 다듬기: 모양이 이상한 값은 버림, 비면 undefined', () => {
+    expect(cleanDutyFiles(undefined)).toBeUndefined();
+    expect(cleanDutyFiles({ chapel: { link: 'https://x/s', driveId: 'b!abc', itemId: '01AB' }, lunch: { link: 'http://x', driveId: 'd', itemId: 'i' }, 'bad key': {} })).toEqual({
+      chapel: { link: 'https://x/s', driveId: 'b!abc', itemId: '01AB' }
+    });
+    expect(cleanTaskConfig({ dutyFiles: { gate: { link: 'https://x', driveId: "d'x", itemId: 'i' } } }).dutyFiles).toBeUndefined();
+  });
+  test('지도 당번 결과 한 줄: 멈춤·건너뜀·같은 이름이 보임', () => {
+    expect(resultText('duty', { ok: true, kinds: 0 })).toContain('할 일이 없습니다');
+    const t = resultText('duty', {
+      ok: false,
+      kinds: 3,
+      changes: [{ kind: 'chapel', added: ['가', '나'], removed: ['다'], renamed: 0 }],
+      held: [{ kind: 'lunch', removed: 9, before: 20 }],
+      kindErrors: [{ kind: 'gate', error: 'no header' }],
+      unresolved: ['김영수(t1@x)']
+    });
+    expect(t.startsWith('✖')).toBe(true);
+    expect(t).toContain('경건반 2명 더함·1명 뺌');
+    expect(t).toContain('많이 빠져도 맞추기');
+    expect(t).toContain('못 한 지도: 정문지도');
+    expect(t).toContain('같은 이름 선생님 1명');
+    expect(resultText('duty', { ok: true, kinds: 1, skipped: [{ kind: 'chapel', why: 'empty' }] }).startsWith('△')).toBe(true);
+  });
+  test('옛 실행 프로그램에서는 지도 당번을 켜고 저장할 수 없음', () => {
+    const c = cleanTaskConfig({ driveId: 'd', adminFolderId: 'a', settingsFolderId: 's', admins: ['a@x'], features: { duty: { on: true, days: [1], time: '05:30' } }, runbookVersion: 8 });
+    expect(taskConfigProblems(c).join(' ')).toContain('자동 작업 다시 준비하기');
+    expect(taskConfigProblems({ ...c, runbookVersion: 9 }).join(' ')).not.toContain('지도 당번');
+  });
+  test('링크 견주기: 설정 링크와 저장한 링크가 같으면 같은 글', () => {
+    expect(dutyLinkSig({ lunch: ' https://a ', chapel: '' })).toBe(dutyLinkSig({ lunch: { link: 'https://a' } }));
+    expect(dutyLinkSig({ lunch: 'https://a' })).not.toBe(dutyLinkSig({ lunch: { link: 'https://b' } }));
+    expect(dutyLinkSig(undefined)).toBe('');
+  });
+  test('지도 하나 실패 까닭은 한국어로', () => {
+    expect(dutyErrorText('group not found: t@x')).toContain('t@x');
+    expect(dutyErrorText('link changed')).toContain('다시');
+    expect(dutyErrorText('no header')).toContain('이름');
+    expect(dutyErrorText('something weird')).not.toContain('weird');
+    expect(dutyErrorText('same file: lunch')).toContain('같은 엑셀');
+    expect(taskErrorText('unknown task')).toContain('자동 작업 다시 준비하기');
+  });
+  test('runbook에 지도 당번 작업·한글 상수(base64)·행 수가 들어감', () => {
+    const t = graphRunbookScript();
+    expect(t).toContain("'duty' { $res = Task-Duty $inp }");
+    expect(t).toContain('$DUTY_ROWS = 300');
+    expect(t).not.toContain('__K_');
+    expect(t).not.toContain('__DUTY_ROWS__');
+    expect(Array.from(t).every((ch) => ch.charCodeAt(0) < 128)).toBe(true);
   });
 });

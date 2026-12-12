@@ -6,7 +6,6 @@ import { DigestButton } from './DigestButton';
 import { userCanSave, userGet, userSaveFailed, userSet } from '../services/store';
 import { featureLink } from '../services/enrollment';
 import { dailyDigestRefresh } from '../services/todayDigest';
-import { dailyPoolSync } from '../services/dutyPoolSync';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, createTheme, Theme } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IReportSorterProps } from './IReportSorterProps';
@@ -362,14 +361,6 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     if (only) return;
     dailyDigestRefresh({ graph: props.graph, config: props.config, data, link: featureLink(props.appLink, 'today') }).catch(() => undefined);
   }, [dataReady]);
-  // 지도 당번 선생님: 하루 처음 연 관리자·담당자가 그룹 명단을 각 지도 엑셀 '선생님' 시트에 맞춘다(다를 때만).
-  // 쓰기 경로라 계정 목록을 다 읽은 뒤 같은 목록으로 판정한다
-  const schoolDone = school.status !== 'loading';
-  React.useEffect(() => {
-    if (!data || !schoolDone) return;
-    // (전용 앱에서도 돈다: 아침 채팅과 달리 링크를 만들지 않고 다를 때만 쓰는 맞추기라 어느 앱에서 해도 같다)
-    dailyPoolSync(props.graph, props.config, data, shortName(data.me.displayName), false, school).catch(() => undefined);
-  }, [dataReady, schoolDone]);
 
   // 선생님마다 처음 화면에서 닫아 둔 기능(사용자 설정에 저장)
   const [myHidden, setMyHidden] = React.useState<string[]>([]);

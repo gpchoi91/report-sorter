@@ -2,7 +2,7 @@
  * 실행기 자동 작업 runbook(PowerShell 5.1, 모듈 없이 관리 ID 토큰으로 Graph·SharePoint REST를 부른다).
  * 메일 그룹 runbook(rs-mail-group-members, Exchange)과 섞지 않고 따로 둔다(권한 범위가 다름).
  *
- * 매개변수: Task(au|folder|graduates|calendar|center|check), InputB64(base64 JSON, 작업마다 다름), Scheduled('1' = 예약 실행)
+ * 매개변수: Task(au|folder|graduates|calendar|duty|center|check), InputB64(base64 JSON, 작업마다 다름), Scheduled('1' = 예약 실행)
  * 설정: Automation 변수 RsTaskConfig(JSON, 구독 소유자·기여자만 바꿀 수 있음). 기능을 끄면(features.X.on=false) 그 작업은 하지 않는다.
  * 결과: 출력 마지막 줄 'RS_GRAPH:{json}' + '관리자 기록/실행기 결과 - {Task}.json'(예약 실행도 화면에서 볼 수 있게).
  *
@@ -10,6 +10,8 @@
  */
 import { AU_MARK } from './classPassword';
 import { CAL_FILE } from './schoolCal';
+import { SETTINGS_FILE } from './config';
+import { DUTY_KINDS, KIND_SHEET_ROWS, TEACHER_SHEET, dutyFileOf } from './duty';
 
 /** 담임 비밀번호 권한 목표(앱이 쓰고 실행기가 읽음, 관리자 기록 폴더) */
 export const AU_WANT_FILE = '담임 비밀번호 권한 목표.json';
@@ -18,13 +20,14 @@ export const GRAD_FILE = '졸업생 계정 정리.json';
 
 export const GRAPH_RUNBOOK_NAME = 'rs-graph-tasks';
 /** 메일 그룹 runbook(1~5)과 겹치지 않게 6부터 */
-export const GRAPH_RUNBOOK_VERSION = 8;
+export const GRAPH_RUNBOOK_VERSION = 9;
 
 const SCRIPT = String.raw`<#
   __NAME__  RS_RUNBOOK_VERSION=__VERSION__
   Created by the report-sorter app (Admin > Runner tasks). Do not edit: the app overwrites it.
   Tasks: au (homeroom password rights), folder (admin record folder rights), graduates (approved graduate accounts),
-         calendar (public ICS -> settings file), center (guarded Graph writes for the M365 center), check.
+         calendar (public ICS -> settings file), duty (duty excel teacher lists from groups),
+         center (guarded Graph writes for the M365 center), check.
 #>
 param(
   [Parameter(Mandatory = $true)][string]$Task,
@@ -44,6 +47,11 @@ $RESULT_PREFIX = (K '__K_RESULT__')
 $K_STUDENT = (K '__K_STUDENT__')
 $K_GRADE = (K '__K_GRADE__')
 $K_CLASS = (K '__K_CLASS__')
+$FILE_SETTINGS = (K '__K_FILESETTINGS__')
+$K_TEACHER = (K '__K_TEACHER__')
+$K_NAMEHEAD = (K '__K_NAMEHEAD__')
+$DUTY_KINDS = @(ConvertFrom-Json -InputObject (K '__K_DUTYKINDS__'))
+$DUTY_ROWS = __DUTY_ROWS__
 $MAX_CENTER_OPS = 400
 $MAX_GRAD = 600
 
@@ -678,6 +686,253 @@ function Cal-FromIcs([string]$url) {
   return @{ ok = $true; events = $n; from = 'ics' }
 }
 
+# ---------------------------------------------------------------- duty: teacher lists of the duty excel files
+# Same rules as the app (Admin > duty teachers): groups + added - removed, only t-number accounts, never write an empty list,
+# only the teacher sheet (A:B) of each kind's file, the duty roster itself is never touched.
+$USER_SEL = '$select=id,displayName,mail,userPrincipalName,accountEnabled'
+function Name-Norm([string]$n) { if ($null -eq $n) { return '' }; return $n.Replace([string][char]0xFF08, '(').Replace([string][char]0xFF09, ')') }
+function Name-Base([string]$n) { return ((Name-Norm $n) -replace ('\(.*\)|' + $K_TEACHER + '|\s'), '') }
+function Name-Paren([string]$n) { $m = [regex]::Match((Name-Norm $n), '\(([^)]*)\)'); if ($m.Success) { return ($m.Groups[1].Value -replace '\s', '') }; return '' }
+function Name-Key([string]$n) { $b = Name-Base $n; $p = Name-Paren $n; if ($p) { return ($b + '(' + $p + ')') }; return $b }
+function Short-Name([string]$d) {
+  $t = ([string]$d) -replace ('\s*[(\[{' + [string][char]0xFF08 + '].*$'), ''
+  $t = $t.Trim()
+  if ($t) { return $t }
+  return ([string]$d).Trim()
+}
+function U-Mail($u) { if ($u.mail) { return [string]$u.mail }; return [string]$u.userPrincipalName }
+function Duty-Key($t) { $m = Low ([string]$t.email); if ($m) { return $m }; return (Low ([string]$t.name)) }
+
+function Duty-File($k, $links) {
+  $link = ''
+  try { if ($links) { $link = ([string]$links.($k.key)).Trim() } } catch { $link = '' }
+  if ($link) {
+    # a shared link is trusted only as saved by the subscription owner (RsTaskConfig), never resolved from the settings file
+    $ref = $null
+    try { if ($script:cfg.dutyFiles) { $ref = $script:cfg.dutyFiles.($k.key) } } catch { $ref = $null }
+    if ($ref -and ([string]$ref.link).Trim() -eq $link -and $ref.driveId -and $ref.itemId) { return @{ d = [string]$ref.driveId; i = [string]$ref.itemId } }
+    throw 'link changed'
+  }
+  $r = G 'GET' ((Item-Path $script:cfg.settingsFolderId $k.file) + '?$select=id') $null
+  if ($r.s -eq 404) { throw 'no file' }
+  if ($r.s -ge 400 -or $r.s -eq 0) { throw ('read file: ' + $r.s + ' ' + $r.e) }
+  return @{ d = [string]$script:cfg.driveId; i = [string]$r.b.id }
+}
+
+function Duty-Range($f, [string]$addr) {
+  return ('/drives/' + $f.d + '/items/' + $f.i + '/workbook/worksheets/' + [uri]::EscapeDataString($K_TEACHER) + '/range(address=''' + $addr + ''')')
+}
+
+# teacher sheet rows: @{ rows = @(@{ name; email }); span = last used data row count }
+function Duty-Sheet($f) {
+  $r = G 'GET' ((Duty-Range $f ('A1:B' + [string]($DUTY_ROWS + 1))) + '?$select=values') $null
+  if ($r.s -eq 404) { throw ('no sheet: ' + $r.e) }
+  if ($r.s -ge 400 -or $r.s -eq 0) { throw ('read sheet: ' + $r.s + ' ' + $r.e) }
+  $vals = @($r.b.values)
+  # the app writes from row 2 under the header; a sheet without it is not touched
+  if ($vals.Count -eq 0 -or ([string]@($vals[0])[0]).Trim() -ne $K_NAMEHEAD) { throw 'no header' }
+  $start = 1
+  $rows = New-Object System.Collections.ArrayList
+  $span = 0
+  for ($i = $start; $i -lt $vals.Count; $i++) {
+    $row = @($vals[$i])
+    $nm = ''
+    $em = ''
+    if ($row.Count -gt 0 -and $null -ne $row[0]) { $nm = ([string]$row[0]).Trim() }
+    if ($row.Count -gt 1 -and $null -ne $row[1]) { $em = ([string]$row[1]).Trim() }
+    if ($nm -or $em) { $span = $i - $start + 1 }
+    if ($nm) { [void]$rows.Add(@{ name = $nm; email = $em }) }
+  }
+  return @{ rows = $rows.ToArray(); span = $span }
+}
+
+function Duty-Members($p) {
+  $users = New-Object System.Collections.ArrayList
+  $groups = @(@($p.groups) | Where-Object { $_ -and $_.mail })
+  # a group entry without an address must not turn into 'every account in the school'
+  if (@(@($p.groups) | Where-Object { $_ }).Count -gt $groups.Count) { throw 'group without mail' }
+  if ($groups.Count -gt 0) {
+    foreach ($g in $groups) {
+      $mail = ([string]$g.mail).Trim()
+      $q = G 'GET' ('/groups?$select=id&$filter=' + [uri]::EscapeDataString("mail eq '" + $mail.Replace("'", "''") + "'")) $null
+      if ($q.s -ge 400 -or $q.s -eq 0) { throw ('group read: ' + $q.s + ' ' + $q.e) }
+      $gs = @(@($q.b.value) | Where-Object { $_ -and $_.id })
+      if ($gs.Count -eq 0) { throw ('group not found: ' + $mail) }
+      foreach ($u in (G-All ('/groups/' + $gs[0].id + '/transitiveMembers/microsoft.graph.user?' + $USER_SEL + '&$top=999'))) { [void]$users.Add($u) }
+    }
+  } else {
+    foreach ($u in (G-All ('/users?' + $USER_SEL + '&$top=999'))) { [void]$users.Add($u) }
+  }
+  $seen = @{}
+  $uniq = New-Object System.Collections.ArrayList
+  foreach ($u in $users) { $id = [string]$u.id; if ($id -and -not $seen.ContainsKey($id)) { $seen[$id] = $true; [void]$uniq.Add($u) } }
+  $inc = @()
+  foreach ($x in @($p.include)) { if ($x) { $e = Low ([string]$x.email); if ($e) { $inc += $e } } }
+  foreach ($e in $inc) {
+    $have = $false
+    foreach ($u in $uniq) { if ((Low (U-Mail $u)) -eq $e) { $have = $true; break } }
+    if ($have) { continue }
+    $r = G 'GET' ('/users/' + [uri]::EscapeDataString($e) + '?' + $USER_SEL) $null
+    # a deleted account is skipped; any other error stops this kind (never drop someone because a read failed)
+    if ($r.s -eq 404) { continue }
+    if ($r.s -ge 400 -or $r.s -eq 0) { throw ('user read: ' + $r.s + ' ' + $r.e) }
+    if ($r.b -and $r.b.id -and -not $seen.ContainsKey([string]$r.b.id)) { $seen[[string]$r.b.id] = $true; [void]$uniq.Add($r.b) }
+  }
+  $ex = @()
+  foreach ($x in @($p.exclude)) { $e = Low ([string]$x); if ($e) { $ex += $e } }
+  $out = New-Object System.Collections.ArrayList
+  foreach ($u in $uniq) {
+    $mail = U-Mail $u
+    $lm = Low $mail
+    $upn = Low ([string]$u.userPrincipalName)
+    if ($inc -notcontains $lm) {
+      if ($u.accountEnabled -eq $false) { continue }
+      if ($upn.IndexOf('@') -lt 0 -or $upn.IndexOf('#ext#') -ge 0 -or $upn -match '^\d') { continue }
+    }
+    if ($ex -contains $lm) { continue }
+    if ($lm -and $lm -notmatch '^t\d+@') { continue }
+    [void]$out.Add(@{ name = (Short-Name ([string]$u.displayName)); email = $mail })
+  }
+  return ,$out.ToArray()
+}
+
+# a paren name ('Kim(Korean)') written for this account in the rows
+function Find-Paren([string]$mail, [string]$base, $rows) {
+  if (-not $mail) { return '' }
+  foreach ($x in @($rows)) {
+    if (-not $x) { continue }
+    $n = [string]$x.name
+    if ((Low ([string]$x.email)) -eq $mail -and (Name-Base $n) -eq $base -and (Name-Paren $n)) { return (Name-Key $n) }
+  }
+  return ''
+}
+
+# names to write: keep the paren name already in the sheets for that account; same-name teachers take it from the link table;
+# unknown same-name teachers keep the plain name and are reported
+function Duty-Names($list, $sheet, $links) {
+  $byBase = @{}
+  foreach ($t in @($list)) {
+    $b = Name-Base $t.name
+    $m = Low ([string]$t.email)
+    if (-not $byBase.ContainsKey($b)) { $byBase[$b] = @() }
+    if ($m -and $byBase[$b] -notcontains $m) { $byBase[$b] += $m }
+  }
+  $paren = @{}
+  foreach ($x in (@($sheet) + @($links))) {
+    if (-not $x) { continue }
+    $n = [string]$x.name
+    $pp = Name-Paren $n
+    if (-not $pp) { continue }
+    $b = Name-Base $n
+    if (-not $paren.ContainsKey($b)) { $paren[$b] = @() }
+    if ($paren[$b] -notcontains $pp) { $paren[$b] += $pp }
+  }
+  $unresolved = New-Object System.Collections.ArrayList
+  $people = New-Object System.Collections.ArrayList
+  foreach ($t in @($list)) {
+    $b = Name-Base $t.name
+    $m = Low ([string]$t.email)
+    $name = [string]$t.name
+    $fs = Find-Paren $m $b $sheet
+    if ($fs) { $name = $fs }
+    elseif (-not (Name-Paren $name) -and ((@($byBase[$b]).Count -gt 1) -or ($paren.ContainsKey($b) -and @($paren[$b]).Count -ge 2))) {
+      $fl = Find-Paren $m $b $links
+      if ($fl) { $name = $fl }
+      else { $un = $name + '(' + [string]$t.email + ')'; if ($unresolved -notcontains $un) { [void]$unresolved.Add($un) } }
+    }
+    [void]$people.Add(@{ name = $name; email = [string]$t.email })
+  }
+  $sorted = @($people.ToArray() | Sort-Object -Culture 'ko-KR' -Property @{ Expression = { [string]$_.name } })
+  return @{ people = $sorted; unresolved = $unresolved.ToArray() }
+}
+
+function Duty-Write($f, $people, [int]$span) {
+  $rows = New-Object System.Collections.ArrayList
+  foreach ($t in @($people | Select-Object -First $DUTY_ROWS)) { [void]$rows.Add(@([string]$t.name, [string]$t.email)) }
+  $n = [Math]::Min($DUTY_ROWS, [Math]::Max($rows.Count, $span))
+  while ($rows.Count -lt $n) { [void]$rows.Add(@('', '')) }
+  $r = G 'PATCH' (Duty-Range $f ('A2:B' + [string]($n + 1))) @{ values = $rows.ToArray() }
+  if ($r.s -ge 400 -or $r.s -eq 0) { throw ('write sheet: ' + $r.s + ' ' + $r.e) }
+}
+
+function Task-Duty($inp) {
+  if (-not $script:cfg.settingsFolderId) { return @{ ok = $false; error = 'no settings file (folder)' } }
+  $st = $null
+  try { $st = Read-JsonFile $script:cfg.settingsFolderId $FILE_SETTINGS } catch { return @{ ok = $false; error = ('no settings file: ' + [string]$_.Exception.Message) } }
+  if ($st.missing -or $null -eq $st.body) { return @{ ok = $false; error = 'no settings file' } }
+  $set = $st.body
+  $pools = $null
+  $links = $null
+  $hom = @()
+  try { if ($set.duty) { $pools = $set.duty.pool } } catch { }
+  try { if ($set.files) { $links = $set.files.duty } } catch { }
+  try { $hom = @(@($set.homonyms) | Where-Object { $_ -and $_.name -and $_.email }) } catch { $hom = @() }
+  $changes = New-Object System.Collections.ArrayList
+  $skipped = New-Object System.Collections.ArrayList
+  $kindErrors = New-Object System.Collections.ArrayList
+  $unres = New-Object System.Collections.ArrayList
+  $held = New-Object System.Collections.ArrayList
+  # 'force' lifts the big-drop stop only for the kinds the admin confirmed
+  $forceKinds = @()
+  try { if ($inp -and $inp.force -eq $true) { $forceKinds = @(@($inp.kinds) | ForEach-Object { [string]$_ }) } } catch { $forceKinds = @() }
+  $work = New-Object System.Collections.ArrayList
+  $files = @{}
+  foreach ($k in $DUTY_KINDS) {
+    $p = $null
+    try { if ($pools) { $p = $pools.($k.key) } } catch { $p = $null }
+    if (-not $p -or (@(@($p.groups) | Where-Object { $_ }).Count -eq 0 -and @(@($p.include) | Where-Object { $_ }).Count -eq 0)) { continue }
+    try {
+      $f = Duty-File $k $links
+      $fk = $f.d + '/' + $f.i
+      # two kinds pointing at one file would overwrite each other every run
+      if ($files.ContainsKey($fk)) { throw ('same file: ' + $files[$fk]) }
+      $files[$fk] = $k.key
+      $sh = Duty-Sheet $f
+      [void]$work.Add(@{ k = $k; p = $p; f = $f; old = @($sh.rows); span = [int]$sh.span })
+    } catch {
+      $msg = [string]$_.Exception.Message
+      if ($msg -eq 'no file') { [void]$skipped.Add(@{ kind = $k.key; why = 'no file' }) }
+      else { [void]$kindErrors.Add(@{ kind = $k.key; error = $msg }) }
+    }
+  }
+  foreach ($w in $work) {
+    try {
+      $list = Duty-Members $w.p
+      # this kind's own sheet first, so a paren name written for this duty wins over another duty's
+      $ref = @($w.old)
+      foreach ($o in $work) { if ($o.k.key -ne $w.k.key) { $ref += @($o.old) } }
+      $named = Duty-Names $list $ref $hom
+      foreach ($u in @($named.unresolved)) { if ($u -and $unres -notcontains $u) { [void]$unres.Add($u) } }
+      $people = @($named.people)
+      # never empty a list because a group could not be read
+      if ($people.Count -eq 0) { [void]$skipped.Add(@{ kind = $w.k.key; why = 'empty' }); continue }
+      $old = @($w.old)
+      $oldKeys = @($old | ForEach-Object { Duty-Key $_ })
+      $newKeys = @($people | ForEach-Object { Duty-Key $_ })
+      $added = @($people | Where-Object { $oldKeys -notcontains (Duty-Key $_) } | ForEach-Object { [string]$_.name })
+      $removed = @($old | Where-Object { $newKeys -notcontains (Duty-Key $_) } | ForEach-Object { [string]$_.name })
+      $renamed = 0
+      foreach ($t in $people) { foreach ($o in $old) { if ((Duty-Key $o) -eq (Duty-Key $t) -and ([string]$o.name) -cne ([string]$t.name)) { $renamed++ } } }
+      if ($added.Count -eq 0 -and $removed.Count -eq 0 -and $renamed -eq 0) { continue }
+      # a wrong group can shrink the list at once: stop unless confirmed ('force')
+      if (($forceKinds -notcontains $w.k.key) -and $removed.Count -ge 5 -and $removed.Count -gt [Math]::Floor($old.Count * 0.3)) {
+        [void]$held.Add(@{ kind = $w.k.key; removed = $removed.Count; before = $old.Count; after = $people.Count })
+        continue
+      }
+      Duty-Write $w.f $people $w.span
+      [void]$changes.Add(@{ kind = $w.k.key; added = $added; removed = $removed; renamed = $renamed; total = $people.Count })
+    } catch { [void]$kindErrors.Add(@{ kind = $w.k.key; error = [string]$_.Exception.Message }) }
+  }
+  # keep the last 30 runs that changed something (the app used to keep this log)
+  $hist = New-Object System.Collections.ArrayList
+  if ($changes.Count -gt 0) { [void]$hist.Add(@{ at = (IsoNow); changes = $changes.ToArray() }) }
+  try {
+    $prev = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + 'duty.json')
+    if (-not $prev.missing -and $prev.appOnly -and $prev.body.history) { foreach ($h in @($prev.body.history)) { if ($h -and $hist.Count -lt 30) { [void]$hist.Add($h) } } }
+  } catch { [void]$hist.Add(@{ at = (IsoNow); note = 'history unreadable' }) }
+  return @{ ok = ($kindErrors.Count -eq 0); kinds = ($work.Count + $kindErrors.Count + @($skipped | Where-Object { $_.why -eq 'no file' }).Count); changes = $changes.ToArray(); skipped = $skipped.ToArray(); kindErrors = $kindErrors.ToArray(); held = $held.ToArray(); unresolved = $unres.ToArray(); history = $hist.ToArray() }
+}
+
 # ---------------------------------------------------------------- center: guarded Graph writes
 $PATCH_KEYS = @('usageLocation', 'accountEnabled', 'passwordProfile', 'department', 'jobTitle', 'businessPhones', 'mobilePhone', 'officeLocation', 'givenName', 'surname', 'displayName', 'country')
 $CREATE_USER_KEYS = @('accountEnabled', 'displayName', 'mailNickname', 'userPrincipalName', 'usageLocation', 'passwordProfile', 'department', 'jobTitle', 'surname', 'givenName', 'officeLocation', 'businessPhones', 'mobilePhone', 'country')
@@ -830,7 +1085,7 @@ function Task-Check() {
 # ---------------------------------------------------------------- main
 function Main() {
   try { Load-Config } catch { Out-Result @{ ok = $false; stage = 'config'; error = ('config: ' + [string]$_.Exception.Message) }; return }
-  $known = @('au', 'folder', 'graduates', 'calendar', 'center', 'check')
+  $known = @('au', 'folder', 'graduates', 'calendar', 'duty', 'center', 'check')
   if ($known -notcontains $Task) { Out-Result @{ ok = $false; stage = 'input'; error = 'unknown task' }; return }
   if ($Task -ne 'check' -and -not (Feature-On $Task)) {
     $off = @{ ok = $false; stage = 'off'; error = 'feature off' }
@@ -849,6 +1104,7 @@ function Main() {
       'folder' { $res = Task-Folder }
       'graduates' { $res = Task-Graduates }
       'calendar' { $res = Task-Calendar }
+      'duty' { $res = Task-Duty $inp }
       'center' { $res = Task-Center $inp }
       'check' { $res = Task-Check }
     }
@@ -856,7 +1112,12 @@ function Main() {
   if ($Task -eq 'graduates' -and $null -eq $res.items) {
     try { $old = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + 'graduates.json'); if (-not $old.missing -and $old.appOnly -and $old.body.items) { $res.items = $old.body.items } } catch { }
   }
+  if ($Task -eq 'duty' -and $null -eq $res.history) {
+    try { $old = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + 'duty.json'); if (-not $old.missing -and $old.appOnly -and $old.body.history) { $res.history = @($old.body.history) } } catch { }
+  }
   if ($Task -ne 'center' -and $Task -ne 'check') { Save-Result $Task $res }
+  # the log stays in the result file; the job output carries only this run
+  if ($Task -eq 'duty' -and $res.history) { $res.Remove('history') }
   Out-Result $res
 }
 
@@ -873,7 +1134,11 @@ export const RUNBOOK_TEXT: { [k: string]: string } = {
   RESULT: '실행기 결과 - ',
   STUDENT: '학생 ',
   GRADE: '학년 ',
-  CLASS: '반'
+  CLASS: '반',
+  FILESETTINGS: SETTINGS_FILE,
+  TEACHER: TEACHER_SHEET,
+  NAMEHEAD: '이름',
+  DUTYKINDS: JSON.stringify(DUTY_KINDS.map((k) => ({ key: k.key, file: dutyFileOf(k) })))
 };
 
 function b64Utf8(s: string): string {
@@ -883,7 +1148,7 @@ function b64Utf8(s: string): string {
 
 /** runbook 내용(버전 표시 포함, ASCII만) */
 export function graphRunbookScript(): string {
-  let out = SCRIPT.replace('__NAME__', GRAPH_RUNBOOK_NAME).replace('__VERSION__', String(GRAPH_RUNBOOK_VERSION));
+  let out = SCRIPT.replace('__NAME__', GRAPH_RUNBOOK_NAME).replace('__VERSION__', String(GRAPH_RUNBOOK_VERSION)).replace('__DUTY_ROWS__', String(KIND_SHEET_ROWS));
   Object.keys(RUNBOOK_TEXT).forEach((k) => {
     out = out.split(`__K_${k}__`).join(b64Utf8(RUNBOOK_TEXT[k]));
   });
