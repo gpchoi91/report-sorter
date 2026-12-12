@@ -2518,3 +2518,42 @@ describe('1.94.0 검토 2회차', () => {
     expect(r && r[16]).toContain('지금 2학년 3반 5번');
   });
 });
+
+describe('1.94.1 그룹으로 받은 라이선스는 학생 양식 참고 칸에', () => {
+  const g11 = grp('1학년 1반');
+  const skus = [
+    { skuId: 'A1', skuPartNumber: 'STANDARDWOFFPACK_STUDENT' },
+    { skuId: 'FF', skuPartNumber: 'FLOW_FREE' }
+  ];
+  const rowOf = (states: { skuId: string; assignedByGroup?: string }[]): string[] => {
+    const a: IDirStudent = {
+      ...acct(up(26, '10101'), '[1학년 1반 1번]김하나'),
+      accountEnabled: true,
+      assignedLicenses: Array.from(new Set(states.map((x) => x.skuId))).map((skuId) => ({ skuId })),
+      licenseAssignmentStates: states
+    };
+    return accountList([a], [g11], {}, skus, D).upload[0];
+  };
+  test('그룹으로만 받은 것은 라이선스 칸을 비우고 참고 칸에 적음', () => {
+    const r = rowOf([{ skuId: 'A1', assignedByGroup: 'lg' }, { skuId: 'FF', assignedByGroup: 'lg' }]);
+    expect(r[11]).toBe('');
+    expect(r[16]).toContain('그룹으로 받은 라이선스');
+  });
+  test('직접 받은 것은 라이선스 칸에, 직접+그룹이면 직접으로 봄', () => {
+    const r = rowOf([{ skuId: 'A1' }, { skuId: 'A1', assignedByGroup: 'lg' }, { skuId: 'FF', assignedByGroup: 'lg' }]);
+    expect(r[11]).not.toBe('');
+    expect(r[11].split(', ').length).toBe(1);
+    expect(r[16]).toContain('그룹으로 받은 라이선스');
+  });
+  test('직접 받은 것만 적은 칸을 올리면 그룹으로 받은 것은 알림 없이 그대로', () => {
+    const L = [
+      { skuId: 'A1-ID', skuPartNumber: 'STANDARDWOFFPACK_STUDENT', enabled: 100, consumed: 90 },
+      { skuId: 'A3-ID', skuPartNumber: 'M365EDU_A3_STUDENT', enabled: 10, consumed: 10 }
+    ];
+    const st = (extra: Partial<IDirStudent>): IDirStudent => acct(up(26, '10101'), '김하나', { usageLocation: 'KR', ...extra });
+    const planOf = (lic: string, a: IDirStudent): ISaPlan => buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 라이선스: lic })], dir: [a], skus: L }));
+    const p = planOf('Office 365 A1 (학생)', st({ assignedLicenses: [{ skuId: 'A1-ID' }, { skuId: 'A3-ID' }], licenseAssignmentStates: [{ skuId: 'A1-ID' }, { skuId: 'A3-ID', assignedByGroup: 'g1' }] }));
+    expect(p.licenses).toEqual([]);
+    expect(p.columnIssues.filter((x) => x.kind === 'license')).toEqual([]);
+  });
+});

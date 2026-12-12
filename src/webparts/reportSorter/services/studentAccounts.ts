@@ -960,7 +960,8 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
     const unwanted = ((d && d.assignedLicenses) || []).map((l) => l.skuId).filter((x) => want.indexOf(lower(x)) < 0);
     const remove = unwanted.filter(direct);
     const stuck = unwanted.filter((x) => byGroup(x) && !states.some((t) => lower(t.skuId) === lower(x) && !t.assignedByGroup));
-    if (stuck.length)
+    // 양식의 라이선스 칸은 직접 받은 것만 채우므로(그룹으로 받은 것은 참고 칸), '없음'처럼 모두 빼려 할 때만 알린다
+    if (stuck.length && !want.length)
       columnIssues.push({
         id: st.id,
         name: st.name,
