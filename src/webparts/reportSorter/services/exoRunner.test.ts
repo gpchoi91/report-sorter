@@ -487,6 +487,8 @@ describe('1.95.0 메일 그룹 만들기·지우기', () => {
     expect(opProblem({ ...create, kind: undefined })).toContain('종류');
     expect(opProblem({ ...create, g: '한글@s.kr' })).toBeDefined();
     expect(opProblem({ g: 'club@s.kr', m: 'me@s.kr', op: 'delete' })).toBeUndefined();
+    expect(opProblem({ ...create, g: 'admin@s.kr' })).toContain('관리용');
+    expect(opProblem({ ...create, gName: 'a*b' })).toContain('쓸 수 없는');
   });
   it('normalizeOps·chunkIndexes: 만들기 먼저, 지우기 나중, 한 작업에', () => {
     const ops = normalizeOps([add('a@s.kr'), { g: 'x@s.kr', m: 'b@s.kr', op: 'remove' }, { g: 'old@s.kr', m: 'me@s.kr', op: 'delete' }, create]);
@@ -513,6 +515,10 @@ describe('1.95.0 메일 그룹 만들기·지우기', () => {
     expect(ps).toContain('New-DistributionGroup');
     expect(ps).toContain("-CustomAttribute15 'report-sorter'");
     expect(ps).toContain("return 'not created by app'");
+    expect(ps).toContain("'group not empty'");
+    expect(ps).toContain("'too old to delete'");
+    expect(ps).toContain("'create failed'");
+    expect(ps).toContain("Set-R $i 'fail' 'tag not set'");
     expect(ps).toContain('Remove-DistributionGroup');
     expect(ps.indexOf('Do-Create $i')).toBeLessThan(ps.indexOf('$p = Test-Op $o'));
     expect(ps.indexOf('foreach ($i in $deletes)')).toBeGreaterThan(ps.indexOf('foreach ($i in $removes)'));

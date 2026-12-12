@@ -290,7 +290,12 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
 
   return (
     <div className={compact ? undefined : styles.mcScript} style={compact ? { marginTop: 6 } : { background: 'var(--rs-card)' }}>
-      {!compact && <b style={{ wordBreak: 'keep-all' }}>📬 {p.heading || '메일 그룹 회원 바꾸기'}{all.length ? ` (${all.length}건)` : ''}</b>}
+      {!compact && (
+        <b style={{ wordBreak: 'keep-all' }}>
+          📬 {p.heading || '메일 그룹 회원 바꾸기'}
+          {Object.keys(creating).length ? (all.length > 1 ? ` (처음 회원 ${all.length - 1}명)` : '') : all.length ? ` (${all.length}건)` : ''}
+        </b>
+      )}
       {!compact && ops.length > 0 && <MailOpsTable ops={rec ? rec.ops : ops} results={rec ? rec.results : undefined} />}
       {p.leftover && <div className={styles.mcWarn}>⚠ {p.leftover}</div>}
       {!loading && usable && needUpgrade && (

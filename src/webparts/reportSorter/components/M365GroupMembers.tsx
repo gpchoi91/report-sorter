@@ -70,16 +70,19 @@ export function GroupMembersTab(p: { data: ICenterData; disabled?: boolean; onPi
   );
   const picked = (members || []).filter((u) => pick[u.id]);
   const over = picked.length > CENTER_MAX_TARGETS;
+  // '모두 고르기'는 내 계정을 빼고(나를 빼면 이 그룹으로 받던 권한을 잃을 수 있어 직접 고르게)
   const setAll = (v: boolean): void => {
     const next = { ...pick };
-    shown.forEach((u) => (next[u.id] = v));
+    shown.forEach((u) => (next[u.id] = v && u.id !== data.me.id));
     setPick(next);
   };
+  const LIMIT = 300;
+  const rows = shown.slice(0, LIMIT);
 
   return (
     <div>
       <div className={styles.muted} style={{ wordBreak: 'keep-all', marginBottom: 6 }}>
-        그룹을 고르면 지금 회원이 보입니다. 뺄 사람을 고른 뒤 &apos;빼기 미리 보기&apos;를 누르면 &apos;계정 바꾸기&apos;에서 미리 보고 뺍니다(한 명 먼저 해 보기·기록·되돌리기 그대로). 메일 그룹은 메일 그룹 자동 실행기로 뺍니다.
+        그룹을 고르면 지금 회원이 보입니다. 뺄 사람을 고른 뒤 &apos;빼기 미리 보기&apos;를 누르면 &apos;계정 바꾸기&apos;에서 미리 보고 뺍니다(한 명 먼저 해 보기·기록·되돌리기 그대로). 메일 그룹은 메일 그룹 자동 실행기가 맡는 그룹(반 그룹·허용 그룹)이면 앱에서 바로, 아니면 안내된 명령으로 뺍니다.
       </div>
       <div className={styles.mcPickRow}>
         <div style={{ flex: '1 1 320px', minWidth: 240 }}>
@@ -117,8 +120,8 @@ export function GroupMembersTab(p: { data: ICenterData; disabled?: boolean; onPi
       {g && !block && members && (
         <div style={{ marginTop: 8 }}>
           <div style={{ wordBreak: 'keep-all' }}>
-            <b>{g.displayName}</b> 회원 {members.length}명{isMailOnlyGroup(g) ? ' · 메일 그룹(자동 실행기로 뺌)' : ''}
-            {others > 0 && <span className={styles.muted}> · 사람이 아닌 회원(그룹·기기 등) {others}개는 여기서 빼지 않습니다</span>}
+            <b>{g.displayName}</b> 회원 {members.length}명{isMailOnlyGroup(g) ? ' · 메일 그룹' : ''}
+            {others > 0 && <span className={styles.muted}> · 앱 계정 목록에 없는 회원 {others}명은 여기서 빼지 않습니다</span>}
           </div>
           {members.length === 0 ? (
             <p className={styles.muted}>뺄 사람 회원이 없습니다.</p>
@@ -133,7 +136,7 @@ export function GroupMembersTab(p: { data: ICenterData; disabled?: boolean; onPi
               </div>
               <div className={styles.tableWrap} style={{ marginTop: 6, maxHeight: 420, overflowY: 'auto' }}>
                 <table className={styles.table}>
-                  <thead>
+                  <thead style={{ position: 'sticky', top: 0, zIndex: 1 }}>
                     <tr>
                       <th style={{ width: 44 }}>
                         <span className={styles.srOnly}>고르기</span>
@@ -144,12 +147,15 @@ export function GroupMembersTab(p: { data: ICenterData; disabled?: boolean; onPi
                     </tr>
                   </thead>
                   <tbody>
-                    {shown.map((u) => (
+                    {rows.map((u) => (
                       <tr key={u.id}>
                         <td>
                           <Checkbox ariaLabel={`${u.displayName} 고르기`} checked={!!pick[u.id]} onChange={(_, v) => setPick({ ...pick, [u.id]: !!v })} />
                         </td>
-                        <td style={{ wordBreak: 'keep-all' }}>{u.displayName}</td>
+                        <td style={{ wordBreak: 'keep-all' }}>
+                          {u.displayName}
+                          {u.id === data.me.id && <span className={styles.mcTag}>나</span>}
+                        </td>
                         <td className={styles.mcMail} style={{ overflowWrap: 'anywhere' }}>
                           {u.userPrincipalName}
                         </td>
@@ -159,6 +165,11 @@ export function GroupMembersTab(p: { data: ICenterData; disabled?: boolean; onPi
                   </tbody>
                 </table>
               </div>
+              {shown.length > LIMIT && (
+                <div className={styles.muted} style={{ marginTop: 4 }}>
+                  {LIMIT}명까지 보입니다. 나머지는 위 찾기 칸으로 찾아 주세요(&apos;찾은 N명 모두 고르기&apos;는 보이지 않는 회원도 고릅니다).
+                </div>
+              )}
               {over && (
                 <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 8 } }}>
                   한 번에 {CENTER_MAX_TARGETS}명까지 뺄 수 있습니다. 나눠서 해 주세요.

@@ -1035,5 +1035,6 @@ describe('1.95.0 그룹 회원 빼기·메일 그룹 이름', () => {
     expect(newGroupProblems({ kind: 'distribution', name: 'a'.repeat(65), alias: 'zz1' }, [], []).join()).toContain('64자');
     expect(newGroupProblems({ kind: 'mailSecurity', name: 'a;b', alias: 'zz1' }, [], []).join()).toContain('쓸 수 없습니다');
     expect(newGroupProblems({ kind: 'security', name: 'a;b', alias: '' }, [], [])).toEqual([]);
+    expect(newGroupProblems({ kind: 'distribution', name: '관리', alias: 'admin' }, [], []).join()).toContain('관리용');
   });
 });
