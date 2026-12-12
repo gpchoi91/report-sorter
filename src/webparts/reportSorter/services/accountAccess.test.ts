@@ -428,11 +428,11 @@ describe('미리 보기 비교·양식', () => {
   it('42. 지금 값 양식에 바꿀 수 있는 그룹·직접 라이선스, 참고 칸에 나머지', async () => {
     const f = new Fake([user('a', { licenseAssignmentStates: [{ skuId: 'sku-a1' }, { skuId: 'sku-x', assignedByGroup: 'g' }] })], { a: ['g-staff', 'g-dyn', 'g-dupA'] });
     const rows = acctTemplateRows(Object.values(f.users), await f.access());
-    expect(rows[0].slice(9)).toEqual(['그룹', '라이선스', '참고(앱이 바꾸지 않는 그룹·라이선스)', '처음 그룹(고치지 마세요)', '처음 라이선스(고치지 마세요)']);
-    expect(rows[1][9].split(', ').sort()).toEqual(['research1@school.kr', '교직원']);
-    expect(rows[1][10]).toBe('Office 365 A1 (교직원)');
-    expect(rows[1][11]).toContain('자동 그룹');
-    expect(rows[1][11]).toContain('POWER_BI_STANDARD');
+    expect(rows[0].slice(8)).toEqual(['그룹', '라이선스', '참고(앱이 바꾸지 않는 그룹·라이선스)', '처음 그룹(고치지 마세요)', '처음 라이선스(고치지 마세요)']);
+    expect(rows[1][8].split(', ').sort()).toEqual(['research1@school.kr', '교직원']);
+    expect(rows[1][9]).toBe('Office 365 A1 (교직원)');
+    expect(rows[1][10]).toContain('자동 그룹');
+    expect(rows[1][10]).toContain('POWER_BI_STANDARD');
   });
   it('43. 라이선스를 못 읽으면 지금 값 양식에서 라이선스 칸을 뺀다', async () => {
     const f = new Fake([user('a')]);
@@ -646,7 +646,7 @@ describe('검토 1회차 보강', () => {
     const access = await f.access();
     const rows = acctTemplateRows(Object.values(f.users), access);
     f.members['g-staff'] = ['a']; // 양식을 받은 뒤 교직원 팀에 들어감
-    rows[1][9] = '2학년부'; // 1학년부 → 2학년부로 고침
+    rows[1][8] = '2학년부'; // 1학년부 → 2학년부로 고침
     const p = buildAcctPlan(parseAcctSheets([{ name: 's', rows }]), Object.values(f.users), { access: await f.access() });
     const a = p.changes[0].access!;
     expect(a.groupsRemove.map((g) => g.id)).toEqual(['g-1']);
@@ -723,7 +723,7 @@ describe('검토 1회차 보강', () => {
     f.groups = f.groups.concat([G('g-comma', '1,2학년 교사', { mail: 'onetwo@school.kr' })]);
     const access = await f.access();
     const rows = acctTemplateRows(Object.values(f.users), access);
-    expect(rows[1][9]).toBe('onetwo@school.kr');
+    expect(rows[1][8]).toBe('onetwo@school.kr');
     const p = buildAcctPlan(parseAcctSheets([{ name: 's', rows }]), Object.values(f.users), { access });
     expect(errs(p)).toEqual([]);
     expect(p.changes).toHaveLength(0);
@@ -920,8 +920,8 @@ describe('1.92.0 메일 그룹 자동 실행기(허용한 메일 그룹)', () =>
   it('지금 값 양식: 허용한 메일 그룹은 그룹 칸에(참고 칸 아님)', async () => {
     const f = new Fake([user('a')], { a: ['g-dl'] });
     const rows = acctTemplateRows(Object.values(f.users), await f.access(), okDl);
-    expect(rows[1][9]).toContain('안내 메일');
-    expect(rows[1][11] || '').not.toContain('안내 메일');
+    expect(rows[1][8]).toContain('안내 메일');
+    expect(rows[1][10] || '').not.toContain('안내 메일');
   });
 });
 

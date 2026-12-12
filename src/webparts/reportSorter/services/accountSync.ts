@@ -189,6 +189,8 @@ export interface IAcctItem {
   beforePhones?: string[];
   /** 관리자 메일 → 계정 id */
   managerIds?: { [mail: string]: string };
+  /** 관리자(매니저) 바꾸기 결과(실패면 다른 칸만 바뀜) */
+  managerResult?: AcctResult;
   /** 그룹·라이선스(각 항목에 결과·되돌리기 결과가 붙는다) */
   access?: IAccessChange;
   result?: AcctResult;
@@ -412,8 +414,8 @@ export function parseAcctSheets(sheets: IAcctSheet[]): IAcctParsed {
       return;
     }
     if (set.manager && !MAIL_RE.test(set.manager)) {
-      issues.push({ level: 'error', row: rowNo, mail, text: `엑셀 ${rowNo}줄(${name || mail}): 관리자(매니저) 칸 '${set.manager}'은(는) 메일 주소 모양이 아닙니다. 관리자의 학교 메일을 적어 주세요.` });
-      return;
+      issues.push({ level: 'warn', row: rowNo, mail, text: `엑셀 ${rowNo}줄(${name || mail}): 관리자(매니저) 칸 '${set.manager}'은(는) 메일 주소 모양이 아니라 관리자 칸만 바꾸지 않습니다. 매니저의 학교 메일을 적어 주세요.` });
+      delete set.manager;
     }
     fields.forEach((f) => {
       const v = set[f];
@@ -526,6 +528,7 @@ export function buildAcctPlan(parsed: IAcctParsed, users: IAcctUser[], opts: IAc
   let same = 0;
   let keptBlank = 0;
   const seenIds: { [id: string]: boolean } = {};
+  let managerUnknown = 0;
   parsed.rows.forEach((r) => {
     const label = `엑셀 ${r.row}줄(${r.name || r.mail})`;
     const found = by[r.mail] || [];
@@ -569,36 +572,48 @@ export function buildAcctPlan(parsed: IAcctParsed, users: IAcctUser[], opts: IAc
       if (v !== before[f] && v !== cleanValue(String(before[f] || ''))) after[f] = v;
     });
     (r.blank || []).forEach((f) => {
-      if (!before[f] || NO_CLEAR.indexOf(f) >= 0) return;
+      // 관리자(매니저)는 사람 연결이라 그룹처럼 빈 칸이면 늘 그대로('-'로만 지움)
+      if (!before[f] || NO_CLEAR.indexOf(f) >= 0 || f === 'manager') return;
       if (opts.blankClears) after[f] = '';
       else keptBlank++;
     });
     // 관리자(매니저): 메일로 계정을 찾아 id를 남긴다(바꾸기·되돌리기에 씀)
     let managerIds: { [mail: string]: string } | undefined;
     if ('manager' in r.set && u.manager === undefined) {
+      // 같은 까닭이라 줄마다 알리지 않고 끝에 한 번에
       delete after.manager;
-      issues.push({ level: 'warn', row: r.row, mail: r.mail, text: `${label}: 지금 관리자(매니저)를 읽지 못해 관리자 칸은 바꾸지 않습니다(다른 칸은 바꿈).` });
+      managerUnknown++;
     }
     if ('manager' in after) {
       const mm = after.manager as string;
+      let problem = '';
       if (mm) {
         const cand = (by[mm] || []).filter((x, i, a) => a.indexOf(x) === i);
-        const problem = !cand.length
-          ? `관리자(매니저) ${mm} 계정을 Microsoft 365에서 찾지 못했습니다.`
+        problem = !cand.length
+          ? `관리자(매니저) ${mm} 계정을 Microsoft 365에서 찾지 못했습니다. 학교 메일이 맞는지 확인해 주세요.`
           : cand.length > 1
-            ? `관리자(매니저) ${mm}을(를) 쓰는 계정이 ${cand.length}개라 정할 수 없습니다.`
+            ? `관리자(매니저) ${mm}을(를) 쓰는 계정이 ${cand.length}개라 누구인지 정할 수 없습니다.`
             : cand[0].id === u.id
               ? '자기 자신을 관리자(매니저)로 정할 수 없습니다.'
               : /#EXT#/i.test(cand[0].userPrincipalName)
                 ? `관리자(매니저) ${mm}은(는) 학교 밖 손님(게스트) 계정입니다.`
-                : '';
-        if (problem) {
-          issues.push({ level: 'error', row: r.row, mail: r.mail, text: `${label}: ${problem}` });
-          return;
+                : isStudentAccount(cand[0].userPrincipalName)
+                  ? `관리자(매니저) ${mm}은(는) 학생 계정입니다.`
+                  : cand[0].accountEnabled === false
+                    ? `관리자(매니저) ${mm}은(는) 로그인이 막힌(사용 중지) 계정입니다.`
+                    : '';
+        if (!problem && u.manager && u.manager.id === cand[0].id) delete after.manager; // 로그인 주소로 적은 같은 사람
+        else if (!problem) {
+          // 지금 값과 같은 모양(메일, 없으면 로그인 주소)으로 기록해 확인·되돌리기가 맞게
+          const norm = managerMail(cand[0]);
+          after.manager = norm;
+          managerIds = { [norm]: cand[0].id };
         }
-        managerIds = { [mm]: cand[0].id };
       }
-      if (u.manager) managerIds = { ...(managerIds || {}), [before.manager]: u.manager.id };
+      if (problem) {
+        delete after.manager;
+        issues.push({ level: 'warn', row: r.row, mail: r.mail, text: `${label}: ${problem} 관리자 칸만 바꾸지 않습니다(다른 칸은 바꿈).` });
+      } else if ('manager' in after && u.manager) managerIds = { ...(managerIds || {}), [before.manager]: u.manager.id };
     }
     let access: IAccessChange | undefined;
     const accWarn: string[] = [];
@@ -651,6 +666,7 @@ export function buildAcctPlan(parsed: IAcctParsed, users: IAcctUser[], opts: IAc
   const missing = staffAccounts(users)
     .filter((u) => !seenIds[u.id] && !listed[(u.mail || '').toLowerCase()] && !listed[u.userPrincipalName.toLowerCase()])
     .map((u) => ({ name: u.displayName, mail: (u.mail || u.userPrincipalName).toLowerCase() }));
+  if (managerUnknown) issues.push({ level: 'warn', text: `지금 관리자(매니저)를 읽지 못해 ${managerUnknown}명의 관리자 칸은 바꾸지 않습니다(다른 칸은 바꿈). 잠시 뒤 '다시 읽기'를 누르고 다시 올리면 바뀝니다.` });
   const sk = Object.keys(skippedKinds).map((k) => (k === 'groups' ? '그룹' : '라이선스'));
   if (sk.length) {
     const why = opts.access ? [opts.access.groupError, opts.access.skuError].filter((x) => !!x)[0] || '' : '';
@@ -982,8 +998,19 @@ export async function applyAcctPlan(deps: IAcctDeps, changes: IAcctChange[]): Pr
       else {
         try {
           if (Object.keys(plain).length || loc) await deps.call('PATCH', `/users/${encodeURIComponent(it.userId)}`, patchBody(plain, loc), undefined, WRITE);
-          // 관리자(매니저): 테스트 주소에서는 내 계정도 바꾸지 않는다
-          if (mgr && !deps.test) await setManager(deps.call, it.userId, it.after.manager as string, it.managerIds, WRITE);
+          // 관리자(매니저): 테스트 주소에서는 내 계정도 바꾸지 않는다. 실패해도 위 칸은 바뀐 것으로(되돌리기에 남게)
+          if (mgr && !deps.test) {
+            try {
+              await setManager(deps.call, it.userId, it.after.manager as string, it.managerIds, WRITE);
+              it.managerResult = 'ok';
+            } catch (e) {
+              it.managerResult = 'fail';
+              if (!Object.keys(plain).length && !loc) throw e;
+              errs.push(`관리자(매니저)를 바꾸지 못했습니다: ${patchError(e, anyOk())}`);
+              if ((e as { status?: number }).status === 403) rights = true;
+              parts.push('fail');
+            }
+          }
           it.fieldsResult = 'ok';
         } catch (e) {
           it.fieldsResult = 'fail';
@@ -1035,7 +1062,7 @@ export async function applyAcctPlan(deps: IAcctDeps, changes: IAcctChange[]): Pr
   await pool(run.items.filter((it) => !frees(it)), 3, one);
   await saving;
   const patched = run.items.filter((i) => i.fieldsResult === 'ok' && Object.keys(i.after).length > 0);
-  const bad = await verify(deps, patched, (i) => (deps.test ? withoutManager(i.after) : i.after));
+  const bad = await verify(deps, patched, (i) => (deps.test || i.managerResult === 'fail' ? withoutManager(i.after) : i.after));
   bad.forEach((i) => {
     i.fieldsResult = 'unverified';
     if (i.result === 'ok') i.result = 'unverified';
@@ -1213,7 +1240,7 @@ export const ACCT_HELP = [
   "값을 지우려면 그 칸에 - (빼기 표시) 하나만 적습니다.",
   "바꾸지 않을 항목은 칸(열)을 통째로 지워도 됩니다. 메일 칸과 '처음' 칸은 지우지 않습니다.",
   '사무실 전화는 전화번호 하나만 적습니다(예: 032-000-0000 또는 123).',
-  "'관리자(매니저)' 칸에는 그 선생님의 관리자(상사, Teams·Outlook 조직도에 보임)의 학교 메일을 적습니다. 관리자를 없애려면 - 하나만 적습니다.",
+  "'관리자(매니저)' 칸에는 그 선생님의 매니저(윗사람, 예: 부장님)의 학교 메일을 적습니다. Teams·Outlook 조직도에 보입니다. 앱의 관리자나 Microsoft 365 관리자 역할과는 다릅니다. 매니저를 없애려면 - 하나만 적습니다('빈 칸은 지우기'를 골라도 빈 칸은 그대로). 자기 자신·학생·손님(게스트)·로그인이 막힌 계정은 매니저로 정할 수 없습니다.",
   "그룹·라이선스 칸에는 그 선생님이 가질 '전체 목록'을 쉼표(,)로 나눠 적습니다. 목록에 새로 적은 것은 넣고, 지금 있는데 목록에서 지운 것은 뺍니다.",
   "그룹·라이선스 칸이 비어 있으면 그대로 둡니다('빈 칸은 지우기'를 골라도 그대로). 모두 빼려면 - 하나만 적습니다.",
   "그룹·라이선스 이름은 '지금 값을 채운 양식'에 적힌 이름 그대로 적습니다. 이름이 같은 그룹이 여럿이면 그룹 메일 주소로 적습니다.",
@@ -1234,7 +1261,9 @@ export const ACCT_HELP = [
 export function acctTemplateRows(users?: IAcctUser[], access?: IAccessData, mailOk?: MailOk): string[][] {
   const withG = !users || (!!access && !access.groupError);
   const withL = !users || (!!access && !access.skuError);
-  const head = ACCT_HEADERS.slice();
+  // 관리자(매니저)를 못 읽었으면 그 칸을 뺀다(빈 칸이 '관리자 없음'으로 읽히지 않게)
+  const withM = !users || staffAccounts(users).every((u) => u.manager !== undefined);
+  const head = ACCT_HEADERS.filter((h) => withM || h !== FIELD_LABEL.manager);
   if (withG) head.push(ACCT_ACCESS_HEADERS[0]);
   if (withL) head.push(ACCT_ACCESS_HEADERS[1]);
   if (users && (withG || withL)) head.push(ACCT_NOTE_HEADER);
@@ -1245,7 +1274,7 @@ export function acctTemplateRows(users?: IAcctUser[], access?: IAccessData, mail
     const idx = access ? indexGroups(access.groups) : undefined;
     staffAccounts(users).forEach((u) => {
       const v = valuesOf(u);
-      const row = [(u.mail || u.userPrincipalName || '').toLowerCase(), v.surname, v.givenName, v.displayName, v.department, v.jobTitle, v.businessPhones, v.officeLocation, v.manager];
+      const row = [(u.mail || u.userPrincipalName || '').toLowerCase(), v.surname, v.givenName, v.displayName, v.department, v.jobTitle, v.businessPhones, v.officeLocation].concat(withM ? [v.manager] : []);
       if (access && idx && (withG || withL)) {
         const c = accessCells(u, withG ? access : { ...access, memberOf: {} }, idx, mailOk);
         if (withG) row.push(c.groups);

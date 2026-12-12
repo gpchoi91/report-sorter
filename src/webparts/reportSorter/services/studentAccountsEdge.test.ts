@@ -2736,10 +2736,28 @@ describe('1.96.0 학생 관리자(매니저) 칸', () => {
     expect(setup({}, { 관리자: '담임' }).plan.columnIssues.map((x) => x.text).join()).toContain('메일 주소 모양이 아니');
     const none = setup({ people: undefined });
     expect(none.plan.columnIssues.some((x) => /학교 계정 목록을 읽지 못해/.test(x.text))).toBe(true);
-    expect(none.plan.managers).toEqual([]);
+    expect((none.plan.managers || []).map((m) => m.after)).toEqual(['']);
     const a = acct(up(26, '10101'), '김하나');
     const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 새계정: a.userPrincipalName, 관리자: T2 })], dir: [a], people: people() }));
     expect(p.columnIssues.map((x) => x.text).join()).toContain('지금 관리자(매니저)를 읽지 못해');
+  });
+  test('지금 관리자 그대로(로그인 주소로 적어도)면 검사·바꾸기 없음, 지우기는 계정 목록 없이도', () => {
+    const a = acct(up(26, '10101'), '김하나', { manager: { id: 'g1', mail: 'guest@other.kr' } });
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 새계정: a.userPrincipalName, 관리자: 'guest@other.kr' })], dir: [a], people: people() }));
+    expect(p.columnIssues).toEqual([]);
+    expect(p.managers).toEqual([]);
+    const b = acct(up(26, '10101'), '김하나', { manager: { id: 't1', mail: T, userPrincipalName: 't1.upn@' + D } });
+    const pp = people();
+    pp[0].userPrincipalName = 't1.upn@' + D;
+    const p2 = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: b.userPrincipalName, 새계정: b.userPrincipalName, 관리자: 'mailto:T1.UPN@' + D })], dir: [b], people: pp }));
+    expect(p2.managers).toEqual([]);
+    const p3 = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: b.userPrincipalName, 새계정: b.userPrincipalName, 관리자: '-' })], dir: [b] }));
+    expect(p3.columnIssues).toEqual([]);
+    expect((p3.managers || []).map((m) => m.after)).toEqual(['']);
+    const off = people();
+    off[1].accountEnabled = false;
+    const p4 = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: b.userPrincipalName, 새계정: b.userPrincipalName, 관리자: T2 })], dir: [b], people: off }));
+    expect(p4.columnIssues.map((x) => x.text).join()).toContain('로그인이 막힌');
   });
   test('받은 양식에 지금 관리자, 새 계정에 국가 또는 지역', () => {
     const a = acct(up(26, '10101'), '김하나', { manager: { id: 't1', mail: T } });

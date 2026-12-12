@@ -76,7 +76,6 @@ import {
   loadGroupUserIds,
   loadClassGroups,
   loadDirPeople,
-  loadDirStudents,
   loadMembers,
   loadSkus,
   needsPassword,
@@ -553,7 +552,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
         c.create ? `• 새 계정 만들기 ${c.create}명${c.transfer ? ` (못 찾아 새로 만드는 2·3학년 ${c.transfer}명)` : ''} · 라이선스: ${sku ? skuLabel(sku) : '넣지 않음'}` : '',
         c.groupAdd || c.groupRemove ? `• 반 그룹 넣기 ${c.groupAdd}명 · 빼기 ${c.groupRemove}명` : '',
         c.profile ? `• 계정 정보(성·이름·직함 등) 바꾸기 ${c.profile}명` : '',
-        c.manager ? `• 관리자(매니저) 바꾸기 ${c.manager}명` : '',
+        c.manager ? `• 관리자(매니저) 바꾸기 ${c.manager}명${(p.managers || []).some((x) => !x.after) ? `(지우기 ${(p.managers || []).filter((x) => !x.after).length}명 포함)` : ''}` : '',
         c.license ? `• 라이선스 바꾸기 ${c.license}명 (넣기 ${p.licenses.reduce((t, l) => t + l.add.length, 0)}개 · 빼기 ${p.licenses.reduce((t, l) => t + l.remove.length, 0)}개)` : '',
         c.exAdd || c.exRemove ? `• 메일 그룹 넣기 ${c.exAdd}명 · 빼기 ${c.exRemove}명은 끝난 뒤 아래 '📬 메일 그룹 회원 바꾸기'에서 바꿉니다.` : '',
         !trial && short.length ? `• ⚠ 라이선스가 모자랍니다: ${short.map((x) => `${x.name} ${x.need - x.free}개`).join(', ')} (졸업생 라이선스를 먼저 회수해 주세요)` : '',
@@ -613,7 +612,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       `• 계정 주소 ${n('rename')}명을 옛 주소로(그사이 다시 바뀐 계정은 건너뜀)`,
       `• 반 그룹: 넣은 ${n('groupAdd')}명 빼고, 뺀 ${n('groupRemove')}명 다시 넣기`,
       n('profile') ? `• 계정 정보(성·이름·직함 등) ${n('profile')}명을 바꾸기 전 값으로(그사이 다시 바뀐 칸은 그대로)` : '',
-      n('manager') ? `• 관리자(매니저) ${n('manager')}명을 예전 관리자로(그사이 다시 바뀐 분은 그대로)` : '',
+      n('manager') ? `• 관리자(매니저) ${n('manager')}명을 예전 관리자로(그사이 다시 바뀐 학생은 그대로)` : '',
       created ? `• 이번에 만든 계정 ${created}개 지우기 — 학생이 이미 쓰기 시작했다면 그 학생의 메일·파일도 함께 사라집니다(30일 안에는 관리 센터에서 복구 가능)` : '',
       '• 비밀번호 초기화는 되돌릴 수 없습니다.',
       '• 되돌린 학생은 다시 옛 주소로 로그인해야 합니다. 새 주소는 그 학생 계정에 남아, 같은 주소를 다른 학생에게 주려면 학교 전산 담당자의 정리가 필요할 수 있습니다.'
@@ -700,7 +699,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
     const read: SaCall = <T,>(m: string, p: string, b?: unknown): Promise<T> => graph.call<T>(m, p, b);
     try {
       setList({ busy: '지금 학생 계정·반 그룹을 읽는 중…' });
-      const [dirAll, groups, skus] = await Promise.all([loadDirStudents(read), loadClassGroups(read), loadSkus(read, true).catch(() => [] as ISaSku[])]);
+      const [{ students: dirAll }, groups, skus] = await Promise.all([loadDirPeople(read), loadClassGroups(read), loadSkus(read, true).catch(() => [] as ISaSku[])]);
       // 그룹을 골랐으면 그 그룹 학생만(그룹 속 그룹까지)
       const pickName = tplGroup ? ((tplGroups.list || []).find((g) => g.id === tplGroup) || { displayName: '고른 그룹' }).displayName : '';
       let dir = dirAll;
@@ -1179,11 +1178,13 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
                 양식의 &apos;관리자(매니저)&apos; 칸에 적은 메일의 선생님을 학생 {(plan.managers || []).length}명의 관리자로 정합니다(새 계정은 만든 뒤). &apos;-&apos;만 적으면 관리자를 지웁니다. 바꾼 뒤 기록에서 되돌릴 수 있습니다.
               </p>
               <details>
-                <summary>바뀌는 관리자 보기 ({(plan.managers || []).length}명)</summary>
+                <summary>
+                  바뀌는 관리자 펼쳐서 확인 ({(plan.managers || []).length}명{(plan.managers || []).some((x) => !x.after) ? `, 지우기 ${(plan.managers || []).filter((x) => !x.after).length}명` : ''})
+                </summary>
                 <ul style={{ margin: '4px 0', paddingLeft: 18, wordBreak: 'keep-all', overflowWrap: 'anywhere', maxHeight: 300, overflow: 'auto' }}>
                   {(plan.managers || []).map((x) => (
                     <li key={x.id}>
-                      {x.id} {x.name}: {x.userId ? x.before || '(없음)' : '(새 계정)'} → {x.after || '(지움)'}
+                      {x.id} {x.name}: {x.userId ? x.before || '(없음)' : '새 계정'} → {x.after ? `${x.afterName ? `${x.afterName} ` : ''}${x.after}` : '(매니저 지움)'}
                     </li>
                   ))}
                 </ul>
@@ -1402,7 +1403,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
                     <td style={nowrap}>{r.byName || r.by}</td>
                     <td>
                       {r.year}학년도{r.trial ? ' · 한 명 먼저' : ''}
-                      {r.test ? ' · 시험' : ''} · 주소 바꿈 {r.items.filter((x) => x.kind === 'rename').length}명 · 새 계정 {r.items.filter((x) => x.kind === 'create').length}명 · 계정 정보 {r.items.filter((x) => x.kind === 'profile').length}명{r.items.some((x) => x.kind === 'manager') ? ` · 관리자 ${r.items.filter((x) => x.kind === 'manager').length}명` : ''} · 그룹 넣고 빼기 {r.items.filter((x) => x.kind === 'groupAdd' || x.kind === 'groupRemove').length}건
+                      {r.test ? ' · 시험' : ''} · 주소 바꿈 {r.items.filter((x) => x.kind === 'rename').length}명 · 새 계정 {r.items.filter((x) => x.kind === 'create').length}명 · 계정 정보 {r.items.filter((x) => x.kind === 'profile').length}명{r.items.some((x) => x.kind === 'manager') ? ` · 관리자(매니저) ${r.items.filter((x) => x.kind === 'manager').length}명` : ''} · 그룹 넣고 빼기 {r.items.filter((x) => x.kind === 'groupAdd' || x.kind === 'groupRemove').length}건
                     </td>
                     <td style={nowrap}>{r.rolledBackAt ? '되돌림' : r.status === 'running' ? '끝나지 않음' : r.status === 'done' ? '끝남' : '일부 실패'}</td>
                     <td style={nowrap}>

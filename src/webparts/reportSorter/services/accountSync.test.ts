@@ -783,8 +783,9 @@ describe('양식', () => {
 
   it('78. 지금 값 양식 줄 모양', () => {
     const rows = acctTemplateRows([user('a', { mail: null })]);
-    expect(rows[0]).toEqual(ACCT_HEADERS);
-    expect(rows[1]).toEqual(['a@school.kr', '', '', '선생a', '교무부', '교사', '100', '본관 교무실', '']);
+    expect(rows[0]).toEqual(ACCT_HEADERS.slice(0, 8));
+    expect(rows[1]).toEqual(['a@school.kr', '', '', '선생a', '교무부', '교사', '100', '본관 교무실']);
+    expect(acctTemplateRows([user('a', { mail: null, manager: null })])[1]).toEqual(['a@school.kr', '', '', '선생a', '교무부', '교사', '100', '본관 교무실', '']);
   });
 });
 
@@ -1067,15 +1068,56 @@ describe('1.96.0 관리자(매니저) 칸', () => {
     expect(t.managerCalls).toEqual([{ method: 'DELETE', id: 'a', to: undefined }]);
     expect(t.users.a.manager).toBeNull();
   });
-  test('없는 계정·자기 자신·메일 모양 아님은 오류, 관리자를 못 읽은 분은 그 칸만 건너뜀', () => {
+  test('없는 계정·자기 자신·메일 모양 아님·학생은 관리자 칸만 건너뜀, 관리자를 못 읽은 분은 한 번에 알림', () => {
     const t = tenant();
-    const p = plan(t, [['a@school.kr', '', 'nobody@school.kr'], ['b@school.kr', '', 'b@school.kr'], ['c@school.kr', '교무부2', 'boss@school.kr'], ['boss@school.kr', '', '홍길동']]);
-    const e = errs(p).join('\n');
-    expect(e).toContain('nobody@school.kr 계정을 Microsoft 365에서 찾지 못했습니다');
-    expect(e).toContain('자기 자신');
-    expect(e).toContain("'홍길동'은(는) 메일 주소 모양이 아닙니다");
-    expect(warns(p).join('\n')).toContain('지금 관리자(매니저)를 읽지 못해');
-    expect(p.changes.map((c) => [c.mail, c.after])).toEqual([['c@school.kr', { department: '교무부2' }]]);
+    t.users.s = user('s', { userPrincipalName: '24_10101@school.kr', mail: '24_10101@school.kr' });
+    const p = plan(t, [['a@school.kr', '부서a', 'nobody@school.kr'], ['b@school.kr', '', 'b@school.kr'], ['c@school.kr', '교무부2', 'boss@school.kr'], ['boss@school.kr', '', '홍길동'], ['boss2@school.kr', '', '24_10101@school.kr']]);
+    expect(errs(p)).toEqual([]);
+    const w = warns(p).join('\n');
+    expect(w).toContain('nobody@school.kr 계정을 Microsoft 365에서 찾지 못했습니다');
+    expect(w).toContain('자기 자신');
+    expect(w).toContain("'홍길동'은(는) 메일 주소 모양이 아니라");
+    expect(w).toContain('학생 계정입니다');
+    expect(w).toContain('1명의 관리자 칸은 바꾸지 않습니다');
+    expect(p.changes.map((c) => [c.mail, c.after])).toEqual([['a@school.kr', { department: '부서a' }], ['c@school.kr', { department: '교무부2' }]]);
+  });
+  test('로그인 주소로 적어도 같은 사람이면 바꾸지 않고, 다르면 메일 모양으로 기록해 확인·되돌리기가 맞음', async () => {
+    const t = tenant();
+    t.users.boss2 = { ...t.users.boss2, userPrincipalName: 'b2.upn@school.kr', mail: 'boss2@school.kr' };
+    t.users.boss = { ...t.users.boss, userPrincipalName: 'boss.upn@school.kr' };
+    const p = plan(t, [['a@school.kr', '', 'BOSS.UPN@school.kr'], ['b@school.kr', '', 'b2.upn@school.kr']]);
+    expect(p.same).toBe(1);
+    expect(p.changes.map((c) => c.after)).toEqual([{ manager: 'boss2@school.kr' }]);
+    const r = await applyAcctPlan(t.deps(), p.changes);
+    expect(r.ok).toBe(1);
+    expect(r.unverified).toBe(0);
+    const back = await rollbackAcctRun(t.deps(), r.run.at);
+    expect(back.ok).toBe(1);
+    expect(t.users.b.manager).toBeNull();
+  });
+  test('다른 칸은 바뀌고 관리자만 실패하면 일부 성공, 되돌리기에 다른 칸도 남음. 빈 칸 지우기는 관리자를 지우지 않음', async () => {
+    const t = tenant();
+    const p = plan(t, [['a@school.kr', '새부서', 'boss2@school.kr']]);
+    const call = t.call;
+    t.call = async <T,>(m: string, path: string, b?: unknown, h?: Record<string, string>, sc?: string[]): Promise<T> => {
+      if (/manager/.test(path) && m !== 'GET') throw Object.assign(new Error('x'), { status: 400 });
+      return call<T>(m, path, b, h, sc);
+    };
+    const r = await applyAcctPlan(t.deps(), p.changes);
+    expect(r.partial).toBe(1);
+    expect(r.run.items[0].error).toContain('관리자(매니저)를 바꾸지 못했습니다');
+    // eslint-disable-next-line require-atomic-updates
+    t.call = call;
+    const back = await rollbackAcctRun(t.deps(), r.run.at);
+    expect(back.ok).toBe(1);
+    expect(t.users.a.department).toBe('교무부');
+    const p2 = buildAcctPlan(parse([HM, ['a@school.kr', '', '']]), Object.keys(t.users).map((k) => t.users[k]), { blankClears: true });
+    expect(p2.changes.map((c) => Object.keys(c.after))).toEqual([['department']]);
+  });
+  test('관리자를 못 읽은 지금 값 양식에는 관리자 칸이 없음', () => {
+    const rows = acctTemplateRows([user('x'), user('y', { manager: null })]);
+    expect(rows[0]).not.toContain('관리자(매니저)');
+    expect(rows[1]).toHaveLength(8);
   });
   test('테스트 주소: 관리자는 누구 계정이든 바꾸지 않음', async () => {
     const t = tenant();
@@ -1087,6 +1129,7 @@ describe('1.96.0 관리자(매니저) 칸', () => {
   });
   test('지금 값 양식에 관리자 메일, 관리자를 한꺼번에 읽기(쪽 넘김)', async () => {
     const t = tenant();
+    delete t.users.c;
     const rows = acctTemplateRows(Object.keys(t.users).map((k) => t.users[k]));
     expect(rows[0][8]).toBe('관리자(매니저)');
     expect(rows.find((r) => r[0] === 'a@school.kr')![8]).toBe('boss@school.kr');

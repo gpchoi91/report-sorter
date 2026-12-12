@@ -48,6 +48,7 @@ export interface ISaPerson {
   mail?: string | null;
   userPrincipalName?: string | null;
   displayName?: string | null;
+  accountEnabled?: boolean | null;
 }
 /** 관리자 메일(소문자, 없거나 모르면 '') */
 export const personMail = (p: ISaPerson | null | undefined): string => (p ? String(p.mail || p.userPrincipalName || '').trim().toLowerCase() : '');
@@ -503,6 +504,7 @@ export interface ISaStudent {
   /** '관리자(매니저)' 칸: 관리자 메일('' = 지우기), 찾은 계정 id */
   manager?: string;
   managerId?: string;
+  managerName?: string;
 }
 
 /** 관리자(매니저) 바꾸기(1.96.0). userId가 없으면 이번에 만드는 계정(만든 뒤 정함) */
@@ -515,6 +517,8 @@ export interface ISaManagerOp {
   beforeId?: string;
   after: string;
   afterId?: string;
+  /** 새 관리자 이름(미리 보기) */
+  afterName?: string;
 }
 
 /** 라이선스 바꾸기(재학생: 원하는 것만 남김. 새 계정은 만들 때 넣음) */
@@ -945,31 +949,39 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
     const mraw = rawOf(src, MANAGER_COL).replace(/\s+/g, '');
     if (mraw && active(st)) {
       const clear = isProfileClear(mraw);
-      const mm = clear ? '' : mraw.toLowerCase();
-      const found = mm ? (input.people || []).filter((u) => lower(u.mail || '') === mm || lower(u.userPrincipalName || '') === mm) : [];
+      // 엑셀 하이퍼링크 복사(mailto:, 이름 <메일>)도 메일만
+      const mm = clear ? '' : (/<([^>]+)>/.exec(mraw) || [])[1] ? lower((/<([^>]+)>/.exec(mraw) || [])[1]).replace(/^mailto:/, '') : lower(mraw).replace(/^mailto:/, '');
       const curMgr = curDir ? curDir.manager : undefined;
-      const problem =
-        st.synced && st.action !== 'create'
-          ? curMgr !== undefined && personMail(curMgr) === mm
-            ? ''
-            : '학교 서버(온프레미스)에서 동기화되는 계정이라 관리자(매니저)는 여기서 바꾸지 않습니다.'
+      // 지금 값 양식을 그대로 올린 학생(지금 관리자와 같음)은 검사 없이 넘어간다
+      const same = !!curDir && curMgr !== undefined && personMail(curMgr) === mm && st.action !== 'create';
+      const found = mm ? (input.people || []).filter((u) => lower(u.mail || '') === mm || lower(u.userPrincipalName || '') === mm) : [];
+      const problem = same
+        ? ''
+        : st.synced && st.action !== 'create'
+          ? '학교 서버(온프레미스)에서 동기화되는 계정이라 관리자(매니저)는 여기서 바꾸지 않습니다.'
           : !clear && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mm)
-            ? `'관리자(매니저)' 칸(${mraw})은 메일 주소 모양이 아니라 바꾸지 않습니다. 관리자의 학교 메일을 적어 주세요.`
-            : !input.people
-              ? '학교 계정 목록을 읽지 못해 관리자(매니저)는 바꾸지 않습니다.'
+            ? `'관리자(매니저)' 칸(${mraw})은 메일 주소 모양이 아니라 바꾸지 않습니다. 담임 등 선생님의 학교 메일을 적어 주세요.`
+            : !clear && !input.people
+              ? '학교 계정 목록을 읽지 못해 관리자(매니저)는 바꾸지 않습니다. 잠시 뒤 다시 읽어 올려 주세요.'
               : mm && !found.length
-                ? `관리자(매니저) ${mm} 계정을 찾지 못해 바꾸지 않습니다.`
+                ? `관리자(매니저) ${mm} 계정을 찾지 못해 바꾸지 않습니다. 학교 메일이 맞는지 확인해 주세요.`
                 : found.length > 1
-                  ? `관리자(매니저) ${mm}을(를) 쓰는 계정이 여럿이라 바꾸지 않습니다.`
+                  ? `관리자(매니저) ${mm}을(를) 쓰는 계정이 여럿이라 누구인지 정할 수 없어 바꾸지 않습니다.`
                   : found.length && st.userId && found[0].id === st.userId
                     ? '자기 자신을 관리자(매니저)로 정할 수 없습니다.'
                     : found.length && isStudentUpn(String(found[0].userPrincipalName || ''))
                       ? `관리자(매니저) ${mm}은(는) 학생 계정입니다. 선생님 메일을 적어 주세요.`
-                      : '';
+                      : found.length && found[0].accountEnabled === false
+                        ? `관리자(매니저) ${mm}은(는) 로그인이 막힌(사용 중지) 계정이라 바꾸지 않습니다.`
+                        : '';
       if (problem) columnIssues.push({ id: st.id, name: st.name, text: problem, kind: 'profile' });
-      else if (!(st.synced && st.action !== 'create')) {
-        st.manager = mm;
-        if (found.length) st.managerId = found[0].id;
+      else if (!same) {
+        // 지금 값과 같은 모양(메일, 없으면 로그인 주소)으로
+        st.manager = found.length ? personMail(found[0]) : mm;
+        if (found.length) {
+          st.managerId = found[0].id;
+          st.managerName = String(found[0].displayName || '');
+        }
       }
     }
     const extra = extraColOf(src);
@@ -1190,18 +1202,18 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
     .forEach((s) => {
       const after = s.manager as string;
       if (s.action === 'create') {
-        if (after) managers.push({ id: s.id, name: s.name, upn: s.toUpn, before: '', after, afterId: s.managerId });
+        if (after) managers.push({ id: s.id, name: s.name, upn: s.toUpn, before: '', after, afterId: s.managerId, afterName: s.managerName });
         return;
       }
       const d = s.userId ? dirById[s.userId] : undefined;
       if (!d) return;
       if (d.manager === undefined) {
-        columnIssues.push({ id: s.id, name: s.name, text: '지금 관리자(매니저)를 읽지 못해 관리자 칸은 바꾸지 않습니다.', kind: 'profile' });
+        columnIssues.push({ id: s.id, name: s.name, text: '지금 관리자(매니저)를 읽지 못해 관리자 칸은 바꾸지 않습니다. 잠시 뒤 다시 읽어 올려 주세요.', kind: 'profile' });
         return;
       }
       const before = personMail(d.manager);
-      if (before === after) return;
-      managers.push({ id: s.id, name: s.name, userId: d.id, upn: s.toUpn, before, beforeId: d.manager ? d.manager.id : undefined, after, afterId: s.managerId });
+      if (before === after || (!!d.manager && !!s.managerId && d.manager.id === s.managerId)) return;
+      managers.push({ id: s.id, name: s.name, userId: d.id, upn: s.toUpn, before, beforeId: d.manager ? d.manager.id : undefined, after, afterId: s.managerId, afterName: s.managerName });
     });
 
   return { year, domain, students, groups, groupIssues, leaving, grades, licenses, profiles, managers, columnIssues };
