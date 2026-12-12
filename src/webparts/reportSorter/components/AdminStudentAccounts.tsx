@@ -35,6 +35,8 @@ import {
   groupViaExchange,
   guessDomain,
   guessNameFormat,
+  groupLicenseNotes,
+  groupLicensedSchool,
   hasPrevColumns,
   isTeamGroup,
   licenseShort,
@@ -256,6 +258,8 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
   const [list, setList] = React.useState<{ busy?: string; err?: string; msg?: string }>({});
   const [acceptByName, setAcceptByName] = React.useState(false);
   const [skuId, setSkuId] = React.useState<string>('');
+  /** 학생 라이선스를 그룹으로 주는 학교로 보임(새 계정 라이선스 기본 '넣지 않음') */
+  const [groupLic, setGroupLic] = React.useState(false);
   const [password, setPassword] = React.useState('');
   // 저장해 둔 학교 대표 비밀번호(관리자 기록 폴더, 1.89.0)를 미리 채운다
   const [savedPw, setSavedPw] = React.useState('');
@@ -413,8 +417,10 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       if (!keepResult) setGroupPick(pick);
       setDomain((d) => d || guessDomain(data.students, dir, data.me.userPrincipalName));
       setNameFormat(guessNameFormat(dir));
-      // 학생용 라이선스가 없으면 '넣지 않음'으로 두고 직접 고르게
-      if (!skuId) setSkuId(skus[0] && /STUDENT|STUUSE/.test(skus[0].skuPartNumber) ? skus[0].skuId : '');
+      // 그룹으로 라이선스를 주는 학교면 '넣지 않음'(새 계정은 그룹에서 받음), 아니면 학생용 라이선스. 없으면 '넣지 않음'으로 두고 직접 고르게
+      const viaGroup = groupLicensedSchool(dir);
+      setGroupLic(viaGroup);
+      if (!skuId) setSkuId(viaGroup ? '' : skus[0] && /STUDENT|STUUSE/.test(skus[0].skuPartNumber) ? skus[0].skuId : '');
     } catch (e) {
       setErr(isConsentError(e) ? CONSENT_TEXT : isRoleError(e) ? ROLE_TEXT : `읽지 못했습니다: ${friendlyError(e)}`);
     } finally {
@@ -495,6 +501,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
   }, [extraKey]);
   const counts = plan ? planCounts(plan) : undefined;
   const short = plan && src ? licenseShort(plan, src.skus, skuId || undefined) : [];
+  const licGroupNotes = plan && src ? groupLicenseNotes(plan, src.dir, src.allGroups, skuId || undefined, src.members) : [];
   /** 앱이 바꾸는 그룹에서 빠지고 메일 그룹(명령 파일)으로 들어가는 학생 수 */
   const mixedMove = plan
     ? (() => {
@@ -712,6 +719,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
           out.prefixes.length ? `주소 학년도가 섞여 있어(${out.prefixes.map((x) => `${x}_`).join(', ')}) 반별 시트를 학년도마다 따로 만들었습니다(시트 이름 앞 두 자리).` : '',
           out.uploadOtherYear ? `가장 많은 주소 학년도(${out.uploadPrefix ? `${out.uploadPrefix}_` : '앞자리 없음'})가 아닌 계정 ${out.uploadOtherYear}개는 올리기 양식에서 뺐습니다(졸업생이거나 이미 새 주소로 바뀐 학생일 수 있음, '계정 자세히' 시트에는 있음). 그 학생이 계속 다니면 양식 맨 아래에 줄을 더해 '지난 계정'에 그 주소를 적어 주세요.` : '',
           !out.uploadPrefix ? '계정 주소에 학년도 앞자리(예: 26_)가 없어 반별 지급 명단 시트는 만들지 않았습니다.' : out.excluded ? `로그인이 막혔거나 학번 모양이 아닌 계정 ${out.excluded}개는 반별 지급 명단에서 뺐습니다('계정 자세히' 시트에는 있음).` : '',
+          out.uploadGroupLic ? `라이선스를 그룹으로 받은 학생 ${out.uploadGroupLic}명은 그 라이선스가 '라이선스' 칸이 아니라 '참고' 칸 맨 앞에 적혀 있습니다(앱이 바꾸지 않음, 그대로 올리면 라이선스는 그대로).` : '',
           '비밀번호는 Microsoft 365에서 읽을 수 없어 들어 있지 않습니다.',
           skus.length ? '' : '라이선스 이름은 읽지 못해 개수만 적었습니다.',
           '개인정보이니 다 쓴 뒤 지워 주세요.'
@@ -792,7 +800,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
         items={[
           'School Data Sync(SDS)로 학생 계정·반을 자동으로 맞추는 학교: SDS가 다시 덮어씁니다.',
           '교육청이 계정을 함께 관리하는 통합 테넌트: 교육청에 먼저 문의하세요.',
-          "그룹으로 라이선스를 자동으로 주는 학교: '새 계정 라이선스'를 '넣지 않음'으로 두세요.",
+          "그룹으로 라이선스를 주는 학교: 앱이 그런 학교로 보면 '새 계정 라이선스'를 '넣지 않음'으로 둡니다. 라이선스를 주는 그룹이 반 그룹이 아니면 새 계정 줄의 '추가 그룹' 칸에 그 그룹을 적어 주세요(동적 그룹은 적지 않음).",
           '졸업생 계정은 지우지 않습니다. 정해진 기간 뒤 관리 센터에서 로그인 차단·삭제하고 라이선스를 회수해 주세요.'
         ]}
       />
@@ -1087,13 +1095,27 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
             </>
           )}
 
-          {(plan.licenses.length > 0 || plan.columnIssues.length > 0 || short.length > 0) && (
+          {(plan.licenses.length > 0 || plan.columnIssues.length > 0 || short.length > 0 || licGroupNotes.length > 0) && (
             <>
               <SubTitle>라이선스·&apos;반 그룹&apos; 칸</SubTitle>
+              {licGroupNotes.map((t) => (
+                <MessageBar key={t} messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 4 }, text: { wordBreak: 'keep-all' } }}>
+                  {t}
+                </MessageBar>
+              ))}
+              {groupLic && src.allGroups.length > 0 && src.allGroups.every((g) => g.assignedLicenses === undefined) && (
+                <p className={styles.muted}>그룹이 주는 라이선스를 읽지 못해 라이선스 그룹 알림은 건너뜁니다.</p>
+              )}
               {plan.licenses.length > 0 && (
                 <p style={{ margin: '4px 0', wordBreak: 'keep-all' }}>
                   라이선스 바꿀 재학생 {plan.licenses.length}명: 넣기 {plan.licenses.reduce((t, l) => t + l.add.length, 0)}개 · 빼기 {plan.licenses.reduce((t, l) => t + l.remove.length, 0)}개
-                  {plan.licenses.some((l) => l.add.length === 0 && l.remove.length > 0 && l.remove.length === (src.dir.find((d) => d.id === l.userId)?.assignedLicenses || []).length) && (
+                  {plan.licenses.some((l) => {
+                    // 직접 받은 것을 모두 빼고 그룹으로 받은 라이선스도 없는 학생만(그룹으로 계속 받는 라이선스가 있으면 자료가 지워지지 않음)
+                    const d = src.dir.find((x) => x.id === l.userId);
+                    const own = (d && d.assignedLicenses) || [];
+                    const keepsByGroup = !!d && (d.licenseAssignmentStates || []).some((t) => !!t.assignedByGroup);
+                    return l.add.length === 0 && l.remove.length > 0 && !keepsByGroup && own.every((x) => l.remove.some((r) => r.toLowerCase() === x.skuId.toLowerCase()));
+                  }) && (
                     <span className={styles.badText}> · 라이선스를 모두 빼는 학생이 있습니다(30일 뒤 메일·OneDrive 자료가 지워질 수 있음)</span>
                   )}
                 </p>
@@ -1248,7 +1270,10 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
             />
           )}
           {src.skus.length === 0 && <p className={styles.badText}>라이선스 목록을 읽지 못했습니다. 새 계정은 라이선스 없이 만들어집니다(관리 센터에서 넣을 수 있음).</p>}
-          {src.skus.length > 0 && !skuId && counts.create > 0 && <p className={styles.badText}>학생용 라이선스를 찾지 못해 &apos;넣지 않음&apos;으로 두었습니다. 넣을 라이선스를 골라 주세요.</p>}
+          {src.skus.length > 0 && !skuId && counts.create > 0 && groupLic && (
+            <p className={styles.muted}>학생 라이선스를 그룹으로 주는 학교로 보여 &apos;넣지 않음&apos;으로 두었습니다. 새 계정은 라이선스를 주는 그룹에 들어가면 그 그룹에서 라이선스를 받습니다.</p>
+          )}
+          {src.skus.length > 0 && !skuId && counts.create > 0 && !groupLic && <p className={styles.badText}>학생용 라이선스를 찾지 못해 &apos;넣지 않음&apos;으로 두었습니다. 넣을 라이선스를 골라 주세요.</p>}
           <Checkbox styles={{ root: { marginTop: 8 } }} label={`주소 바꾸는 재학생 ${counts.rename}명의 비밀번호도 대표 비밀번호로 초기화하기`} checked={resetPassword} onChange={(_, v) => setResetPassword(!!v)} />
           <p className={styles.muted}>
             새 계정과 (고른 경우) 재학생 계정에 같은 대표 비밀번호를 넣고, 처음 로그인할 때 학생이 스스로 바꾸게 합니다. 저장해 둔 대표 비밀번호가 있으면 미리 채워집니다(관리자·담당자만 여는 ‘관리자 기록’ 폴더에 저장). 비밀번호는 8자 이상, 대문자·소문자·숫자·기호 중 3가지여야 합니다. 학교 이름·연도처럼 쉬운 말은 Microsoft가 거절할 수 있습니다.

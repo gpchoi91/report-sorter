@@ -29,6 +29,8 @@ import {
   displayNameOf,
   guessNameFormat,
   newMailProblem,
+  groupLicenseNotes,
+  groupLicensedSchool,
   yearMismatch
 } from './studentAccounts';
 import {
@@ -2516,5 +2518,130 @@ describe('1.94.0 검토 2회차', () => {
     const r = l.upload.find((x) => x[5] === '[2학년 3반 5번]강민규');
     expect(r && r[7]).toBe('20305');
     expect(r && r[16]).toContain('지금 2학년 3반 5번');
+  });
+});
+
+describe('1.94.1 그룹으로 받은 라이선스는 학생 양식 참고 칸에', () => {
+  const g11 = grp('1학년 1반');
+  const skus = [
+    { skuId: 'A1', skuPartNumber: 'STANDARDWOFFPACK_STUDENT' },
+    { skuId: 'FF', skuPartNumber: 'FLOW_FREE' }
+  ];
+  const rowOf = (states: { skuId: string; assignedByGroup?: string }[]): string[] => {
+    const a: IDirStudent = {
+      ...acct(up(26, '10101'), '[1학년 1반 1번]김하나'),
+      accountEnabled: true,
+      assignedLicenses: Array.from(new Set(states.map((x) => x.skuId))).map((skuId) => ({ skuId })),
+      licenseAssignmentStates: states
+    };
+    return accountList([a], [g11], {}, skus, D).upload[0];
+  };
+  test('그룹으로만 받은 것은 라이선스 칸을 비우고 참고 칸에 적음', () => {
+    const r = rowOf([{ skuId: 'A1', assignedByGroup: 'lg' }, { skuId: 'FF', assignedByGroup: 'lg' }]);
+    expect(r[11]).toBe('');
+    expect(r[16]).toContain('그룹으로 받은 라이선스');
+  });
+  test('직접 받은 것은 라이선스 칸에, 직접+그룹이면 직접으로 봄', () => {
+    const r = rowOf([{ skuId: 'A1' }, { skuId: 'A1', assignedByGroup: 'lg' }, { skuId: 'FF', assignedByGroup: 'lg' }]);
+    expect(r[11]).toBe('Office 365 A1 (학생)');
+    expect(r[16]).toContain('그룹으로 받은 라이선스');
+  });
+  test('직접 받은 것만 적은 칸을 올리면 그룹으로 받은 것은 알림 없이 그대로', () => {
+    const L = [
+      { skuId: 'A1-ID', skuPartNumber: 'STANDARDWOFFPACK_STUDENT', enabled: 100, consumed: 90 },
+      { skuId: 'A3-ID', skuPartNumber: 'M365EDU_A3_STUDENT', enabled: 10, consumed: 10 }
+    ];
+    const st = (extra: Partial<IDirStudent>): IDirStudent => acct(up(26, '10101'), '김하나', { usageLocation: 'KR', ...extra });
+    const planOf = (lic: string, a: IDirStudent): ISaPlan => buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 라이선스: lic })], dir: [a], skus: L }));
+    const p = planOf('Office 365 A1 (학생)', st({ assignedLicenses: [{ skuId: 'A1-ID' }, { skuId: 'A3-ID' }], licenseAssignmentStates: [{ skuId: 'A1-ID' }, { skuId: 'A3-ID', assignedByGroup: 'g1' }] }));
+    expect(p.licenses).toEqual([]);
+    expect(p.columnIssues.filter((x) => x.kind === 'license')).toEqual([]);
+  });
+});
+
+describe('1.94.1 검토 1회차: 그룹 라이선스 알림·기본값', () => {
+  const A1 = { skuId: 'A1-ID', skuPartNumber: 'STANDARDWOFFPACK_STUDENT', enabled: 100, consumed: 90 };
+  const A3 = { skuId: 'A3-ID', skuPartNumber: 'M365EDU_A3_STUDENT', enabled: 10, consumed: 10 };
+  const skus = [A1, A3];
+  const planOf = (lic: string, a: IDirStudent): ISaPlan => buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 라이선스: lic })], dir: [a], skus }));
+  const both = (): IDirStudent =>
+    acct(up(26, '10101'), '김하나', { usageLocation: 'KR', assignedLicenses: [{ skuId: 'A1-ID' }], licenseAssignmentStates: [{ skuId: 'A1-ID', assignedByGroup: 'lg' }] });
+  test('칸을 고쳐 다른 라이선스를 넣으면 그룹 라이선스가 남는다고 알림', () => {
+    const p = planOf('Microsoft 365 A3 (학생)', both());
+    expect(p.licenses[0].add).toEqual(['A3-ID']);
+    expect(p.columnIssues.some((x) => x.kind === 'license' && x.text.includes('그룹으로 받은'))).toBe(true);
+  });
+  test('직접+그룹 둘 다 받은 학생에게 없음: 직접만 회수, 알림 없음', () => {
+    const a = acct(up(26, '10101'), '김하나', { usageLocation: 'KR', assignedLicenses: [{ skuId: 'A1-ID' }], licenseAssignmentStates: [{ skuId: 'A1-ID' }, { skuId: 'A1-ID', assignedByGroup: 'lg' }] });
+    const p = planOf('없음', a);
+    expect(p.licenses[0].remove).toEqual(['A1-ID']);
+    expect(p.columnIssues.filter((x) => x.kind === 'license')).toEqual([]);
+  });
+  test('상태 줄이 없는 라이선스는 직접으로 보고 칸에서 지우면 회수(양식과 같은 기준)', () => {
+    const a = acct(up(26, '10101'), '김하나', { usageLocation: 'KR', assignedLicenses: [{ skuId: 'A1-ID' }, { skuId: 'A3-ID' }], licenseAssignmentStates: [{ skuId: 'A1-ID', assignedByGroup: 'lg' }] });
+    expect(planOf('Office 365 A1 (학생)', a).licenses[0].remove).toEqual(['A3-ID']);
+  });
+  test('그룹으로 주는 학교 알아보기', () => {
+    const g = (i: number): IDirStudent => acct(up(26, `1010${i}`), 'x', { assignedLicenses: [{ skuId: 'A1-ID' }], licenseAssignmentStates: [{ skuId: 'A1-ID', assignedByGroup: 'lg' }] });
+    const d = (i: number): IDirStudent => acct(up(26, `1020${i}`), 'x', { assignedLicenses: [{ skuId: 'A1-ID' }], licenseAssignmentStates: [{ skuId: 'A1-ID' }] });
+    expect(groupLicensedSchool([g(1), g(2), d(1)])).toBe(true);
+    expect(groupLicensedSchool([g(1), d(1), d(2)])).toBe(false);
+    expect(groupLicensedSchool([acct(up(26, '10101'), 'x')])).toBe(false);
+  });
+  test('계정 자세히 시트는 그룹 라이선스에 (그룹)을 붙이고, 받은 학생 수를 셈', () => {
+    const a: IDirStudent = { ...acct(up(26, '10101'), '[1학년 1반 1번]김하나'), accountEnabled: true, assignedLicenses: [{ skuId: 'A1-ID' }], licenseAssignmentStates: [{ skuId: 'A1-ID', assignedByGroup: 'lg' }] };
+    const l = accountList([a], [grp('1학년 1반')], {}, skus, D);
+    expect(l.rows[0][9]).toBe('Office 365 A1 (학생)(그룹)');
+    expect(l.uploadGroupLic).toBe(1);
+    expect(l.upload[0][16].indexOf('그룹으로 받은 라이선스')).toBe(0);
+  });
+  describe('groupLicenseNotes', () => {
+    const lg = grp('1학년 1반', { assignedLicenses: [{ skuId: 'A1-ID' }] });
+    const ng = grp('2학년 1반');
+    const a = acct(up(26, '10101'), '김하나', { assignedLicenses: [{ skuId: 'A1-ID' }], licenseAssignmentStates: [{ skuId: 'A1-ID', assignedByGroup: lg.id }] });
+    const mk = (groups: ISaGroup[], groupOf: { [k: string]: ISaGroup }): ISaPlan =>
+      buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName }), ny(1, 1, 1, '새')], dir: [a], allGroups: groups, groupOf, members: { [lg.id]: [mem(a)], [ng.id]: [] } }));
+    test('라이선스 주는 옛 반 그룹에서 빠지고 새 반 그룹은 안 주면 알림', () => {
+      const p = mk([lg, ng], { '1-1': lg, '2-1': ng });
+      const t = groupLicenseNotes(p, [a], [lg, ng]);
+      expect(t.length).toBe(1);
+      expect(t[0]).toContain('회수');
+    });
+    test('새 반 그룹도 같은 라이선스를 주면 알림 없음', () => {
+      const ng2 = grp('2학년 1반', { assignedLicenses: [{ skuId: 'A1-ID' }] });
+      const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName }), ny(1, 1, 1, '새')], dir: [a], allGroups: [lg, ng2], groupOf: { '1-1': lg, '2-1': ng2 }, members: { [lg.id]: [mem(a)], [ng2.id]: [] } }));
+      expect(groupLicenseNotes(p, [a], [lg, ng2])).toEqual([]);
+    });
+    test('라이선스 주는 그룹이 하나도 없으면 알림 없음', () => {
+      const p = mk([grp('1학년 1반'), ng], { '1-1': grp('1학년 1반'), '2-1': ng });
+      expect(groupLicenseNotes(p, [a], [grp('1학년 1반'), ng])).toEqual([]);
+    });
+    test('넣지 않음으로 만드는 새 계정이 라이선스 그룹에 안 들어가면 알림, 라이선스를 고르면 없음', () => {
+      const p = buildPlan(input({ list: [ny(1, 1, 5, '새사람')], dir: [], allGroups: [lg, ng], groupOf: { '1-1': ng }, members: { [ng.id]: [] } }));
+      expect(p.students[0].action).toBe('create');
+      expect(groupLicenseNotes(p, [a], [lg, ng]).some((x) => x.includes('새 계정 1명') && x.includes("'1학년 1반'"))).toBe(true);
+      expect(groupLicenseNotes(p, [a], [lg, ng], 'A1-ID')).toEqual([]);
+    });
+    test('학생이 받지 않는 라이선스 그룹(선생님 그룹)은 세지 않음', () => {
+      const tg = grp('교직원', { assignedLicenses: [{ skuId: 'T-ID' }] });
+      const p = buildPlan(input({ list: [ny(1, 1, 5, '새사람')], dir: [], allGroups: [tg, ng], groupOf: { '1-1': ng }, members: { [ng.id]: [] } }));
+      expect(groupLicenseNotes(p, [a], [tg, ng])).toEqual([]);
+    });
+    test('동적 라이선스 그룹이면 추가 그룹 안내 대신 규칙 안내', () => {
+      const dg = grp('학생 전체', { assignedLicenses: [{ skuId: 'A1-ID' }], groupTypes: ['DynamicMembership'], membershipRule: '(user.userPrincipalName -startsWith "26_")' });
+      const b = acct(up(26, '10102'), '이둘', { assignedLicenses: [{ skuId: 'A1-ID' }], licenseAssignmentStates: [{ skuId: 'A1-ID', assignedByGroup: dg.id }] });
+      const p = buildPlan(input({ list: [ny(1, 1, 5, '새사람'), ny(2, 1, 2, '이둘', { 지난계정: b.userPrincipalName })], dir: [b], allGroups: [dg, ng], groupOf: { '1-1': ng }, members: { [ng.id]: [] } }));
+      const t = groupLicenseNotes(p, [b], [dg, ng]);
+      expect(t.some((x) => x.includes('추가 그룹'))).toBe(false);
+      expect(t.some((x) => x.includes('규칙에 맞으면'))).toBe(true);
+      expect(t.some((x) => x.includes('규칙이 주소'))).toBe(true);
+    });
+    test('이미 다른 라이선스 그룹 회원이면(반영 늦음) 회수 알림 없음', () => {
+      const ng2 = grp('2학년 1반', { assignedLicenses: [{ skuId: 'A1-ID' }] });
+      const b = acct(up(26, '10101'), '김하나', { assignedLicenses: [{ skuId: 'A1-ID' }], licenseAssignmentStates: [{ skuId: 'A1-ID', assignedByGroup: lg.id }, { skuId: 'X', assignedByGroup: ng2.id }] });
+      const members = { [lg.id]: [mem(b)], [ng2.id]: [mem(b)] };
+      const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: b.userPrincipalName }), ny(1, 1, 1, '새')], dir: [b], allGroups: [lg, ng2], groupOf: { '1-1': lg, '2-1': ng2 }, members }));
+      expect(groupLicenseNotes(p, [b], [lg, ng2], 'A1-ID', members)).toEqual([]);
+    });
   });
 });

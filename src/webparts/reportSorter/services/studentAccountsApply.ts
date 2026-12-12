@@ -1,5 +1,6 @@
 import { IMailOp } from './exoRunner';
-import { IDirStudent, ISaGroup, ISaPlan, ISaSku, ISaStudent, SaProfile, SaProfileField, SA_PROFILE_LABEL, classOfGroup, idOfUpn, isStudentUpn, profileBody, profileOfDir, renameOrder, skuName, sortSkus, splitKoreanName } from './studentAccounts';
+import { isStatus } from './graph';
+import { IDirStudent, ISaGroup, ISaPlan, ISaSku, ISaStudent, SaProfile, SaProfileField, SA_PROFILE_LABEL, classOfGroup, idOfUpn, isStudentUpn, licViaGroupOnly, profileBody, profileOfDir, renameOrder, skuName, sortSkus, splitKoreanName } from './studentAccounts';
 
 /**
  * 학생 계정(M365) 실제 바꾸기·되돌리기.
@@ -936,7 +937,14 @@ export async function loadClassGroups(call: SaCall): Promise<ISaGroup[]> {
 
 /** 학교의 모든 그룹('추가 그룹' 칸을 찾을 때) */
 export async function loadAllGroups(call: SaCall): Promise<ISaGroup[]> {
-  return allPages<ISaGroup>(call, '/groups?$select=id,displayName,mail,mailEnabled,securityEnabled,groupTypes,membershipRule,onPremisesSyncEnabled,resourceProvisioningOptions&$top=999');
+  const sel = 'id,displayName,mail,mailEnabled,securityEnabled,groupTypes,membershipRule,onPremisesSyncEnabled,resourceProvisioningOptions';
+  // 그룹이 주는 라이선스도 함께(못 읽으면 빼고 다시 읽음: 라이선스 알림만 빠짐)
+  try {
+    return await allPages<ISaGroup>(call, `/groups?$select=${sel},assignedLicenses&$top=999`);
+  } catch (e) {
+    if (!isStatus(e, 400)) throw e;
+    return allPages<ISaGroup>(call, `/groups?$select=${sel}&$top=999`);
+  }
 }
 
 /** 그룹 안 사람(그룹 속 그룹까지)의 계정 id. 양식 받기에서 그룹을 골라 그 사람만 채울 때 */
@@ -1018,6 +1026,8 @@ export interface IAccountList {
   upload: string[][];
   /** 주소 학년도(앞자리)가 달라 올리기 양식에서 뺀 계정 수(지난 학년도 졸업생·이미 바꾼 계정 등) */
   uploadOtherYear: number;
+  /** 올리기 양식에서 그룹으로만 받은 라이선스가 있어 참고 칸에 적은 학생 수 */
+  uploadGroupLic?: number;
   /** 올리기 양식에 넣은 학년도 앞자리('' = 앞자리 없는 학교) */
   uploadPrefix: string;
 }
@@ -1049,7 +1059,7 @@ export const UPLOAD_HELP = [
   "'반 그룹': 비워 두면 새 반의 반 그룹(예: 1학년 10반 → 110@ 메일 그룹)에 넣고 옛 반 그룹에서 뺍니다. 다른 그룹에 넣을 학생만 그 그룹 메일 주소(예: 110@학교 도메인 또는 110)를 적습니다.",
   "'추가 그룹': 반 그룹 말고 더 넣을 그룹(동아리·학년 전체·방과후 등)을 적습니다. 여럿이면 쉼표(,)로 나눕니다(예: grade1@daejin.sen.hs.kr, 과학동아리). 그룹 메일 주소나 정확한 그룹 이름으로 적고(이름에 쉼표가 있으면 메일 주소로), 적은 그룹에 넣기만 합니다(다른 회원은 빼지 않음). 메일 그룹은 반 그룹 모양이거나 관리 › 메일 그룹 자동 실행에서 허용한 그룹이면 자동 실행기로, 아니면 명령 파일로 넣습니다.",
   "'성'·'이름(성 빼고)'·'표시 이름'·'직함'·'부서'·'사무실'·'사무실 전화': 학생 계정의 정보를 바꿉니다. 비워 두면 그대로 둡니다(표시 이름은 화면의 이름 형식, 부서는 '1학년 3반', 직함은 새 계정이면 '학생'). 적은 칸만 바꾸고, 적은 값이 앱이 정하는 값보다 먼저입니다. 칸을 지우려면 '-'를 적습니다(표시 이름은 지울 수 없고, 새 계정·주소 바꾸는 학생의 부서·새 계정의 직함은 '-'면 앱이 정하는 값). 새 계정은 성·이름을 비우면 명단 이름으로 나눠 채웁니다(남궁·황보 같은 두 글자 성은 목록대로, 그 밖의 4글자 이름은 비움). 표시 이름에는 학생 이름이 그대로 들어가야 합니다(예: 김민준, 20305 김민준, [1학년 1반 1번]김민준). 받은 양식에는 부서 말고는 지금 값이 채워져 있습니다. 반이 바뀐 학생의 표시 이름·성을 그대로 두면 그 안의 학번과 'N학년 N반 N번'을 앱이 새 값으로 고치고, 부서가 'N학년 N반' 모양이면 새 반으로 바꿉니다(미리 보기에서 확인). 수식(=…)은 값으로 붙여넣기 합니다.",
-  "'라이선스': 비워 두면 지금 라이선스를 그대로 둡니다(새 계정은 화면에서 고른 라이선스). 적으면 적은 라이선스만 남깁니다(여럿이면 쉼표로 나눔, 예: Office 365 A1 (학생)). '없음'이라고 적으면 모두 회수합니다. 그룹으로 받은 라이선스는 여기서 뺄 수 없습니다.",
+  "'라이선스': 비워 두면 지금 라이선스를 그대로 둡니다(새 계정은 화면에서 고른 라이선스). 적으면 적은 라이선스만 남깁니다(여럿이면 쉼표로 나눔, 예: Office 365 A1 (학생)). '없음'이라고 적으면 직접 받은 라이선스를 모두 회수합니다. 그룹으로 받은 라이선스는 이 칸에 채우지 않고 '참고' 칸에 보이며, 앱이 넣거나 빼지 않습니다(라이선스를 주는 그룹에서 관리).",
   "'참고(앱이 읽지 않음)' 칸은 지금 반·지금 그룹·확인할 점을 적어 둔 칸입니다. 고치거나 지워도 됩니다.",
   '머리글(색칠된 첫 줄) 이름은 바꾸거나 지우지 않습니다. 다른 파일에서 복사할 때는 값으로 붙여넣기(붙여넣기 › 값만 붙여넣기) 합니다.',
   '이 파일에는 학생 개인정보(이름·계정)가 들어갑니다. 올린 뒤에는 내 컴퓨터의 파일을 지우고, 메신저·메일로 주고받지 않습니다.'
@@ -1108,7 +1118,12 @@ export function accountList(
         .sort((a, b) => (a.displayName < b.displayName ? -1 : 1));
       // 라이선스 이름을 못 읽었으면(구독 목록 권한 없음) 개수만
       const owned = u.assignedLicenses || [];
-      const lic = !skus.length ? (owned.length ? [`있음 ${owned.length}개`] : []) : owned.map((l) => skuOf[lower(l.skuId)] || `(이름 모름 ${l.skuId.slice(0, 8)})`);
+      // 그룹으로만 받은 라이선스(앱이 학생에게서 빼거나 넣지 않음): 올리기 양식에서는 라이선스 칸이 아니라 참고 칸에, '계정 자세히' 시트에는 '(그룹)'을 붙여
+      const viaGroupOnly = (x: string): boolean => licViaGroupOnly(u, x);
+      const nameOf = (x: string): string => skuOf[lower(x)] || `(이름 모름 ${x.slice(0, 8)})`;
+      const lic = !skus.length ? (owned.length ? [`있음 ${owned.length}개`] : []) : owned.map((l) => `${nameOf(l.skuId)}${viaGroupOnly(l.skuId) ? '(그룹)' : ''}`);
+      const licDirect = owned.filter((l) => !viaGroupOnly(l.skuId)).map((l) => nameOf(l.skuId));
+      const licGroup = owned.filter((l) => viaGroupOnly(l.skuId)).map((l) => nameOf(l.skuId));
       // 학번 뒤 이름만(표시 이름이 '10101 김하나'·'26_10101'이어도)
       const name = String(u.displayName || '')
         .replace(/(\d{2}_)?\d+/g, (m: string) => (/^(\d{2}_)?\d{5}$/.test(m) ? '' : m))
@@ -1140,7 +1155,9 @@ export function accountList(
         handOut,
         usable,
         inClass: gs.length > 0,
-        licKnown: !!skus.length && lic.every((x) => x.indexOf('(이름 모름') !== 0),
+        licKnown: !!skus.length && licDirect.every((x) => x.indexOf('(이름 모름') !== 0),
+        licDirect,
+        licGroup: skus.length ? licGroup : [],
         prof: profileOfDir(u),
         disp: String(u.displayName || '').trim(),
         mismatch: notes.indexOf('학번 반과 그룹 반이 다름') >= 0,
@@ -1187,18 +1204,18 @@ export function accountList(
     );
   });
   // 올리기 양식: 지금 학년도 주소(앞자리가 없는 학교는 전부)·로그인되는 학번 모양 계정. 새 학년도 학년·반·번호는 비워 둔다(그대로 올려 잘못 바뀌지 않게)
-  const upload = rows
-    .filter((r) => r.usable && ((main ? r.pre === main : !r.pre) || r.inClass))
+  const uploadSrc = rows.filter((r) => r.usable && ((main ? r.pre === main : !r.pre) || r.inClass));
+  const upload = uploadSrc
     .map((r) => {
       const [g, c, n, id, , upn] = r.row;
       const rest = r.row[12].split(', ').filter((x) => x && x !== '로그인 막힘');
-      const note = [`지금 ${g}학년 ${c}반 ${n}번`, r.row[7] ? `지금 그룹 ${r.row[7]}` : '', g === '3' ? '졸업이면 이 줄 지우기' : '', r.row[10] === '막힘' ? '휴학 등으로 로그인 막힘: 다니지 않으면 이 줄 지우기' : '', ...rest].filter((x) => x).join(', ');
+      const note = [r.licGroup.length ? `그룹으로 받은 라이선스(앱이 바꾸지 않음): ${r.licGroup.join(', ')}` : '', `지금 ${g}학년 ${c}반 ${n}번`, r.row[7] ? `지금 그룹 ${r.row[7]}` : '', g === '3' ? '졸업이면 이 줄 지우기' : '', r.row[10] === '막힘' ? '휴학 등으로 로그인 막힘: 다니지 않으면 이 줄 지우기' : '', ...rest].filter((x) => x).join(', ');
       // 라이선스는 이름을 모두 알 때만 지금 값으로 채운다(그대로 두면 바뀌지 않음). 반 그룹은 비워 새 반 그룹으로
       // 계정 정보는 성·이름·직함·사무실·사무실 전화만 지금 값으로(표시 이름·부서는 옛 학번·옛 반이 남지 않게 비움)
       const p = r.prof;
       // 표시 이름·새 계정은 지금 값(그대로 두면 바뀌지 않음, 주소 바꾸는 학생의 옛 표시 이름은 새 학번으로 앱이 고침)
-      return ['', '', '', p.surname, p.givenName, r.disp, upn, id, upn, '', '', r.licKnown ? r.row[9] : '', p.jobTitle, '', p.officeLocation, p.businessPhones, note];
+      return ['', '', '', p.surname, p.givenName, r.disp, upn, id, upn, '', '', r.licKnown ? r.licDirect.join(', ') : '', p.jobTitle, '', p.officeLocation, p.businessPhones, note];
     });
   const uploadOtherYear = rows.filter((r) => r.usable && !r.inClass && !(main ? r.pre === main : !r.pre)).length;
-  return { rows: rows.map((r) => r.row), sheets, excluded: rows.filter((r) => !r.handOut).length, prefixes: many ? pres : [], upload, uploadOtherYear, uploadPrefix: main || '' };
+  return { rows: rows.map((r) => r.row), sheets, excluded: rows.filter((r) => !r.handOut).length, prefixes: many ? pres : [], upload, uploadOtherYear, uploadPrefix: main || '', uploadGroupLic: uploadSrc.filter((r) => r.licGroup.length > 0).length };
 }
