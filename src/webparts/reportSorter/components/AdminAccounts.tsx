@@ -45,12 +45,16 @@ import {
   samePlan,
   staffAccounts
 } from '../services/accountSync';
-import { IAccessChange, IAccessData, SKU_READ_SCOPES, accessEmpty, loadAccess } from '../services/m365Ops';
+import { IAccessChange, IAccessData, MailOk, SKU_READ_SCOPES, accessEmpty, loadAccess } from '../services/m365Ops';
+import { IMailOp, groupAllowed } from '../services/exoRunner';
+import { MailRunBox, runnerUsable, useRunnerConfig } from './MailRun';
 import { AcctIntro, DropZone, More, StepTitle, TemplateBar } from './AccountShared';
 
 interface IProps {
   data: IAppData;
   graph: Graph;
+  /** 관리자·간편 관리센터 담당자 메일(메일 그룹 자동 실행기) */
+  allowed?: string[];
 }
 
 const MAX_FILE = 10 * 1024 * 1024;
@@ -64,6 +68,18 @@ function fieldSummary(list: IAcctChange[]): string {
     .filter((x) => x[1] > 0)
     .map((x) => `${x[0]} ${x[1]}명`)
     .join(' · ');
+}
+
+/** 실행기가 바꿀 선생님 메일 그룹 회원 변경 */
+function teacherMailOps(list: IAcctChange[]): IMailOp[] {
+  const out: IMailOp[] = [];
+  list.forEach((c) => {
+    const a = c.access;
+    if (!a || !c.mail) return;
+    (a.mailAdd || []).forEach((g) => g.mail && out.push({ g: g.mail, gName: g.name, m: c.mail, name: c.displayName, op: 'add' }));
+    (a.mailRemove || []).forEach((g) => g.mail && out.push({ g: g.mail, gName: g.name, m: c.mail, name: c.displayName, op: 'remove' }));
+  });
+  return out;
 }
 
 const licRemovers = (list: IAcctChange[]): number => list.filter((c) => !!c.access && c.access.licRemove.length > 0).length;
@@ -215,6 +231,14 @@ export function AdminAccounts(props: IProps): React.ReactElement {
   useLeaveGuard(working);
 
   const call = React.useCallback<IAcctDeps['call']>((m, p, b, h, s) => graph.call(m, p, b, h, s), [graph]);
+  // 메일 그룹 자동 실행기에서 허용한 메일 그룹은 그룹 칸에서 바꿀 수 있다(실행 뒤 따로 바꿈)
+  const runner = useRunnerConfig(graph, data);
+  const mailOk = React.useMemo<MailOk | undefined>(
+    () => (runnerUsable(graph, runner.cfg) ? (g) => !!g.mail && groupAllowed(runner.cfg, g.mail) : undefined),
+    [graph, runner.cfg]
+  );
+  /** 바꾸기 뒤 메일 그룹 자동 실행기로 바꿀 건 */
+  const [mailOps, setMailOps] = React.useState<{ key: string; ops: IMailOp[] } | undefined>();
   const loc = data.settingsLoc;
 
   const loadUsers = React.useCallback(async (): Promise<IAcctUser[]> => {
@@ -285,8 +309,8 @@ export function AdminAccounts(props: IProps): React.ReactElement {
   React.useEffect(() => {
     if (!file || !users) return;
     if (needsAccess(file.parsed) && !access) return;
-    setPlan(buildAcctPlan(file.parsed, users, { blankClears, access, meId: me.id, skipIds: off }));
-  }, [file, users, blankClears, access, me.id, off]);
+    setPlan(buildAcctPlan(file.parsed, users, { blankClears, access, meId: me.id, skipIds: off, mailOk }));
+  }, [file, users, blankClears, access, me.id, off, mailOk]);
 
   const deps = (): IAcctDeps => ({
     call,
@@ -361,6 +385,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
     setNote(undefined);
     setApplied(undefined);
     setUndone(undefined);
+    setMailOps(undefined);
     try {
       const withAccess = picked.some((c) => !accessEmpty(c.access));
       setBusy('Microsoft 365 사용자 정보 변경 권한을 확인하는 중… (처음이면 동의 창이 뜹니다)');
@@ -368,7 +393,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
       setBusy('지금 값을 다시 읽어 미리 보기와 맞는지 확인하는 중…');
       const freshUsers = await loadUsers();
       const freshAccess = needsAccess(file.parsed) ? await readAccess(rowIds(file.parsed, freshUsers)) : undefined;
-      const fresh = buildAcctPlan(file.parsed, freshUsers, { blankClears, access: freshAccess, meId: me.id, skipIds: off });
+      const fresh = buildAcctPlan(file.parsed, freshUsers, { blankClears, access: freshAccess, meId: me.id, skipIds: off, mailOk });
       const freshPicked = fresh.changes.filter((c) => !off[c.userId]);
       setPlan(fresh);
       if (!samePlan(picked, freshPicked)) {
@@ -378,6 +403,8 @@ export function AdminAccounts(props: IProps): React.ReactElement {
       setBusy('계정 정보를 바꾸는 중… 끝날 때까지 이 화면을 닫지 마세요.');
       const r = await applyAcctPlan(deps(), freshPicked);
       setApplied(r);
+      const mops = teacherMailOps(freshPicked);
+      setMailOps(mops.length ? { key: r.run.at, ops: mops } : undefined);
       clearTeacherCache();
       audit('admin', `계정 정보 바꾸기${test ? '(테스트)' : ''}`, r.ok + r.simulated + r.unverified + r.partial, r.failed || r.partial ? `실패 ${r.failed}, 일부 ${r.partial}` : undefined);
       await Promise.all([loadRuns().catch(() => undefined), loadUsers().catch(() => undefined)]);
@@ -445,7 +472,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
       // 지금 값 양식은 그룹·라이선스도 채운다(권한이 없으면 그 칸만 빼고, 아래 '권한 받기' 단추로 안내)
       // 올린 파일의 미리 보기용 읽기(access)는 건드리지 않는다
       const acc = list ? await loadAccess(call, staffAccounts(list).map((u) => u.id), silentScopes(SKU_READ_SCOPES)) : undefined;
-      const buf = await buildAcctTemplate(list, acc);
+      const buf = await buildAcctTemplate(list, acc, mailOk);
       saveBlob(new Blob([buf], { type: XLSX_TYPE }), acctTemplateName(filled));
       const lost = acc ? [acc.groupError ? '그룹' : '', acc.skuError ? '라이선스' : ''].filter((x) => !!x) : [];
       setTplMsg({
@@ -755,6 +782,9 @@ export function AdminAccounts(props: IProps): React.ReactElement {
             {applied.stoppedForRights && <div>권한 오류가 이어져 나머지는 하지 않았습니다. 로그인한 계정에 사용자 관리자(또는 전역 관리자) 역할이 있는지 확인해 주세요.</div>}
             <div className={styles.muted}>Teams·Outlook 프로필에는 반영까지 최대 하루 걸릴 수 있습니다. 다른 선생님 앱의 선생님 목록은 앱을 다시 열면 새 값으로 보입니다.</div>
           </MessageBar>
+        )}
+        {mailOps && (
+          <MailRunBox key={mailOps.key} graph={graph} app={data} allowed={props.allowed} ops={mailOps.ops} source="선생님 계정 정보" title="📬 선생님 메일 그룹 회원 바꾸기" />
         )}
         {undone && (
           <MessageBar messageBarType={undone.failed ? MessageBarType.warning : MessageBarType.success} isMultiline styles={{ root: { marginTop: 10 }, text: { wordBreak: 'keep-all' } }}>

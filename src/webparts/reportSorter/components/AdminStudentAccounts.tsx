@@ -27,6 +27,7 @@ import {
   SaAction,
   buildPlan,
   classKey,
+  classOfGroup,
   domainProblem,
   groupProblem,
   groupViaExchange,
@@ -64,6 +65,7 @@ import {
   applySaPlan,
   exchangeScript,
   exchangeOps,
+  loadAllGroups,
   loadClassGroups,
   loadDirStudents,
   loadMembers,
@@ -93,6 +95,8 @@ interface IProps {
 interface ISources {
   dir: IDirStudent[];
   groups: ISaGroup[];
+  /** 학교의 모든 그룹('추가 그룹' 칸) */
+  allGroups: ISaGroup[];
   skus: ISaSku[];
   members: { [id: string]: { id: string; userPrincipalName: string; displayName?: string }[] };
 }
@@ -383,7 +387,8 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       setBusy('권한을 확인하는 중…(처음이면 동의 창이 뜹니다)');
       await call('GET', '/me?$select=id');
       setBusy('학교 학생 계정·반 그룹·라이선스를 읽는 중…');
-      const [dir, groups, skus] = await Promise.all([loadDirStudents(call), loadClassGroups(call), loadSkus(call).catch(() => [] as ISaSku[])]);
+      const [dir, allGroups, skus] = await Promise.all([loadDirStudents(call), loadAllGroups(call), loadSkus(call).catch(() => [] as ISaSku[])]);
+      const groups = allGroups.filter((g) => !!classOfGroup(g));
       const auto = matchGroups(groups);
       const pick: { [k: string]: string } = {};
       Object.keys(auto).forEach((k) => {
@@ -394,7 +399,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       });
       setBusy('반 그룹의 지금 회원을 읽는 중…');
       const members = await loadMembers(call, groups.map((g) => g.id));
-      setSrc({ dir, groups, skus, members });
+      setSrc({ dir, groups, allGroups, skus, members });
       if (!keepResult) setGroupPick(pick);
       setDomain((d) => d || guessDomain(data.students, dir, data.me.userPrincipalName));
       setNameFormat(guessNameFormat(dir));
@@ -431,10 +436,32 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       acceptByName,
       rosterIsNew,
       excludeRows: file.moved,
-      allGroups: src.groups,
+      allGroups: src.allGroups,
       skus: src.skus
     });
   }, [file, src, domain, groupPick, year, nameFormat, manual, createUnmatched, acceptByName, rosterIsNew, data.students]);
+  // '추가 그룹' 칸의 그룹은 회원을 아직 안 읽었으면 읽는다(이미 든 학생은 넣기에서 빼려고)
+  const extraIds = plan ? plan.groups.map((g) => g.groupId).filter((id) => src && !src.members[id]) : [];
+  const extraKey = extraIds.join(',');
+  React.useEffect(() => {
+    if (!extraIds.length || !src) return undefined;
+    let live = true;
+    loadMembers(call, extraIds)
+      .then((m) => live && setSrc((x) => (x ? { ...x, members: { ...x.members, ...m } } : x)))
+      .catch(() => {
+        // 못 읽으면 빈 목록으로 두고 넣기만 함(이미 든 학생은 '이미 있음'으로 끝남)
+        if (!live) return;
+        setSrc((x) => {
+          if (!x) return x;
+          const m = { ...x.members };
+          extraIds.forEach((id) => (m[id] = m[id] || []));
+          return { ...x, members: m };
+        });
+      });
+    return () => {
+      live = false;
+    };
+  }, [extraKey]);
   const counts = plan ? planCounts(plan) : undefined;
   const short = plan && src ? licenseShort(plan, src.skus, skuId || undefined) : [];
   /** 앱이 바꾸는 그룹에서 빠지고 메일 그룹(명령 파일)으로 들어가는 학생 수 */
@@ -469,7 +496,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
     if (!plan || !counts) return;
     const p = trial ? restrictPlan(plan, trialId) : plan;
     const c = planCounts(p);
-    if (!c.create && !c.rename && !c.groupAdd && !c.groupRemove && !c.license) return setErr(c.exAdd || c.exRemove ? "앱이 바꿀 것은 없습니다. 메일 그룹은 '메일 그룹 명령 파일 받기'로 바꿔 주세요." : '바꿀 것이 없습니다.');
+    if (!c.create && !c.rename && !c.groupAdd && !c.groupRemove && !c.license) return setErr(c.exAdd || c.exRemove ? "앱이 바로 바꿀 것은 없습니다. 메일 그룹은 아래 '📬 메일 그룹 회원 바꾸기'에서 바꿔 주세요." : '바꿀 것이 없습니다.');
     const pwNeeded = needsPassword(p, resetPassword);
     if (pwNeeded && passwordProblem(password)) return setErr(`학교 대표 비밀번호: ${passwordProblem(password)}`);
     if (!force) {
@@ -482,7 +509,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
         c.create ? `• 새 계정 만들기 ${c.create}명${c.transfer ? ` (못 찾아 새로 만드는 2·3학년 ${c.transfer}명)` : ''} · 라이선스: ${sku ? skuLabel(sku) : '넣지 않음'}` : '',
         c.groupAdd || c.groupRemove ? `• 반 그룹 넣기 ${c.groupAdd}명 · 빼기 ${c.groupRemove}명` : '',
         c.license ? `• 라이선스 바꾸기 ${c.license}명 (넣기 ${p.licenses.reduce((t, l) => t + l.add.length, 0)}개 · 빼기 ${p.licenses.reduce((t, l) => t + l.remove.length, 0)}개)` : '',
-        c.exAdd || c.exRemove ? `• 메일 그룹 넣기 ${c.exAdd}명 · 빼기 ${c.exRemove}명은 앱이 바꾸지 않습니다. 끝난 뒤 '메일 그룹 명령 파일'로 바꿔 주세요.` : '',
+        c.exAdd || c.exRemove ? `• 메일 그룹 넣기 ${c.exAdd}명 · 빼기 ${c.exRemove}명은 끝난 뒤 아래 '📬 메일 그룹 회원 바꾸기'에서 바꿉니다.` : '',
         !trial && short.length ? `• ⚠ 라이선스가 모자랍니다: ${short.map((x) => `${x.name} ${x.need - x.free}개`).join(', ')} (졸업생 라이선스를 먼저 회수해 주세요)` : '',
         !trial && counts.unmatched + counts.conflict ? `• 못 찾음·확인 필요 ${counts.unmatched + counts.conflict}명은 건너뜁니다.` : '',
         !trial && unpicked ? `• 그룹을 정하지 않은 반 ${unpicked}개는 그룹 작업을 하지 않습니다.` : '',
@@ -584,7 +611,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
   const mailOps = React.useMemo(() => {
     if (!mailPlan || !src) return undefined;
     const byId: { [id: string]: ISaGroup } = {};
-    src.groups.forEach((g) => (byId[g.id] = g));
+    src.allGroups.forEach((g) => (byId[g.id] = g));
     return exchangeOps(mailPlan, mailPlan === runPlan ? run : undefined, (id) => !!byId[id] && isRunnerGroup(byId[id]));
   }, [mailPlan, runPlan, run, src]);
   /** 만들거나 주소를 바꿀 학생이 있으면 '모두 바꾸기'(시험 아닌 실행)가 끝난 뒤에만 */
@@ -921,7 +948,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
                           styles={{ root: { minWidth: 260 } }}
                         />
                         {cands.length > 1 && !groupPick[k] ? <div className={styles.badText}>같은 반 이름의 그룹이 {cands.length}개입니다. 하나를 골라 주세요.</div> : issue && <div className={styles.badText}>{issue.text}</div>}
-                        {op && op.exchange && <div className={styles.muted}>📜 메일 그룹이라 아래 &apos;메일 그룹 명령 파일&apos;로 바꿉니다.</div>}
+                        {op && op.exchange && <div className={styles.muted}>📬 메일 그룹이라 아래 &apos;메일 그룹 회원 바꾸기&apos;에서 바꿉니다.</div>}
                       </td>
                       <td>{op ? op.add.length : 0}</td>
                       <td>{op ? op.remove.length : 0}</td>
@@ -939,13 +966,13 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
                             <div className={styles.muted}>새 명단에 없는 반</div>
                           </>
                         ) : (
-                          <>&apos;반 그룹&apos; 칸에 적은 그룹</>
+                          <>&apos;반 그룹&apos;·&apos;추가 그룹&apos; 칸에 적은 그룹(넣기만)</>
                         )}
                       </td>
                       <td>
                         {op.groupName}
                         {op.groupMail ? ` (${op.groupMail})` : ''}
-                        {op.exchange && <div className={styles.muted}>📜 메일 그룹이라 아래 &apos;메일 그룹 명령 파일&apos;로 바꿉니다.</div>}
+                        {op.exchange && <div className={styles.muted}>📬 메일 그룹이라 아래 &apos;메일 그룹 회원 바꾸기&apos;에서 바꿉니다.</div>}
                       </td>
                       <td>{op.add.length}</td>
                       <td>{op.remove.length}</td>
@@ -963,19 +990,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
 
           {mixedMove > 0 && (
             <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginTop: 6 } }}>
-              앱이 바로 바꾸는 그룹에서 빠지고 메일 그룹으로 옮겨 가는 학생이 {mixedMove}명 있습니다. &apos;모두 바꾸기&apos;가 끝난 뒤 메일 그룹 명령 파일을 실행하기 전까지는 이 학생들이 어느 반 그룹에도 없습니다. 바꾼 뒤 바로 명령 파일을 실행해 주세요.
-            </MessageBar>
-          )}
-          {(counts.exAdd > 0 || counts.exRemove > 0) && (
-            <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginTop: 6 } }}>
-              <div>
-                메일 그룹(배포 목록) 넣기 {counts.exAdd}명 · 빼기 {counts.exRemove}명은 Microsoft가 웹 앱에서 바꾸지 못하게 막아 두어, 명령 파일로 바꿉니다.{' '}
-                {counts.create + counts.rename > 0
-                  ? "'모두 바꾸기'를 먼저 끝내고 30분쯤 지나서 이 파일을 Exchange 관리자 계정으로 실행해 주세요(주소가 바뀌어야 새 주소로 찾을 수 있음)."
-                  : '바꿀 계정 주소가 없으니 바로 이 파일을 Exchange 관리자 계정으로 실행하면 됩니다.'}{' '}
-                파일 맨 위에 실행 방법이 있고, -Undo를 붙이면 되돌립니다.
-              </div>
-              <DefaultButton styles={{ root: { marginTop: 6 } }} text="📜 메일 그룹 명령 파일 받기" onClick={() => downloadScript()} />
+              앱이 바로 바꾸는 그룹에서 빠지고 메일 그룹으로 옮겨 가는 학생이 {mixedMove}명 있습니다. &apos;모두 바꾸기&apos;가 끝난 뒤 아래 메일 그룹 회원 바꾸기를 하기 전까지는 이 학생들이 어느 반 그룹에도 없습니다. 바꾼 뒤 바로 &apos;앱에서 바로 바꾸기&apos;(또는 명령 파일)로 바꿔 주세요.
             </MessageBar>
           )}
           {(counts.exAdd > 0 || counts.exRemove > 0) && mailOps && (

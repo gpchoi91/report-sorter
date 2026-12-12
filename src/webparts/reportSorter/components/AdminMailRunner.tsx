@@ -3,7 +3,7 @@
  * 설정은 구독 소유자 + 전역 관리자가 한 번(단추 하나로 단계를 차례로), 그 뒤로는 관리자·간편 관리센터 담당자가 앱에서 단추로 실행.
  */
 import * as React from 'react';
-import { DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
+import { Checkbox, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData, effectiveAdmins, m365Managers } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
@@ -34,6 +34,12 @@ import {
   ensureExoRole,
   ensureModule,
   ensurePatternVariable,
+  ensureAllowVariable,
+  cleanAllow,
+  isRunnerGroup,
+  patternMatches,
+  ALLOW_MAX,
+  ALLOW_RUNBOOK,
   ensureProvider,
   ensureResourceGroup,
   ensureRunbook,
@@ -169,6 +175,7 @@ export function AdminMailRunner(props: IProps): React.ReactElement {
               }}
             />
           )}
+          {cfg && !setupOpen && <AllowGroups d={d} cfg={cfg} graph={graph} data={data} onSaved={setCfg} />}
           {cfg && <Operators d={d} cfg={cfg} graph={graph} data={data} config={config} />}
           {cfg && <RunLog graph={graph} data={data} cfg={cfg} allowed={allowed} />}
         </>
@@ -262,7 +269,8 @@ function SetupPanel(p: { graph: Graph; data: IAppData; config: IAppConfig; cfg?:
       account: String(form.account).trim(),
       location: String(form.location),
       organization: String(form.organization).trim().toLowerCase(),
-      groupPattern: String(form.groupPattern || DEFAULT_GROUP_PATTERN).trim()
+      groupPattern: String(form.groupPattern || DEFAULT_GROUP_PATTERN).trim(),
+      allowGroups: cleanAllow(p.cfg && p.cfg.allowGroups)
     };
     const mark = (k: string, s: StepState, note?: string): void => setSteps((x) => ({ ...x, [k]: { s, note } }));
     SETUP_STEPS.forEach((s) => mark(s.key, 'wait'));
@@ -303,7 +311,8 @@ function SetupPanel(p: { graph: Graph; data: IAppData; config: IAppConfig; cfg?:
       mark(cur, 'run');
       setBusy(`${stepLabel('variable')} 중…`);
       await ensurePatternVariable(d, c);
-      mark(cur, 'ok', c.groupPattern);
+      await ensureAllowVariable(d, c);
+      mark(cur, 'ok', c.allowGroups && c.allowGroups.length ? `${c.groupPattern} + 허용 그룹 ${c.allowGroups.length}개` : c.groupPattern);
       cur = 'runbook';
       mark(cur, 'run');
       setBusy(`${stepLabel('runbook')} 중…`);
@@ -434,6 +443,146 @@ function SetupPanel(p: { graph: Graph; data: IAppData; config: IAppConfig; cfg?:
           onOk={() => build().catch(() => undefined)}
           onDismiss={() => setRetarget(false)}
         />
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- 허용 그룹(반 그룹 말고)
+
+interface IMailGroupRow {
+  id: string;
+  displayName: string;
+  mail: string;
+  securityEnabled?: boolean;
+}
+
+/** 반 그룹 주소 모양이 아니어도 실행기가 바꿔도 되는 메일 그룹(선생님 부서·업무 그룹 등) 고르기. Automation 변수라 구독 소유자만 저장 */
+function AllowGroups(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig; graph: Graph; data: IAppData; onSaved: (c: IRunnerConfig) => void }): React.ReactElement {
+  const { d, cfg } = p;
+  const cur = cleanAllow(cfg.allowGroups);
+  const [open, setOpen] = React.useState(false);
+  const [groups, setGroups] = React.useState<IMailGroupRow[] | undefined>();
+  const [pick, setPick] = React.useState<{ [mail: string]: boolean }>({});
+  const [q, setQ] = React.useState('');
+  const [busy, setBusy] = React.useState<string | undefined>();
+  const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
+  useLeaveGuard(!!busy && busy !== 'load');
+
+  const load = async (): Promise<void> => {
+    setOpen(true);
+    setMsg(undefined);
+    setBusy('load');
+    try {
+      const rows: IMailGroupRow[] = [];
+      let url: string | undefined = '/groups?$select=id,displayName,mail,mailEnabled,securityEnabled,groupTypes,membershipRule,onPremisesSyncEnabled&$top=999';
+      for (let i = 0; url && i < 50; i++) {
+        const r: { value?: (IMailGroupRow & { mailEnabled?: boolean; groupTypes?: string[]; membershipRule?: string; onPremisesSyncEnabled?: boolean })[]; '@odata.nextLink'?: string } = await p.graph.call('GET', url);
+        (r.value || []).forEach((g) => {
+          if (g.mail && isRunnerGroup(g) && !patternMatches(cfg, g.mail)) rows.push({ id: g.id, displayName: g.displayName || g.mail, mail: g.mail.toLowerCase(), securityEnabled: g.securityEnabled });
+        });
+        url = r['@odata.nextLink'];
+      }
+      rows.sort((a, b) => a.displayName.localeCompare(b.displayName, 'ko'));
+      setGroups(rows);
+      const m: { [mail: string]: boolean } = {};
+      cur.forEach((x) => (m[x] = true));
+      setPick(m);
+    } catch (e) {
+      setMsg({ ok: false, text: friendlyError(e) });
+    }
+    setBusy(undefined);
+  };
+
+  const chosen = cleanAllow(Object.keys(pick).filter((k) => pick[k]));
+  const changed = chosen.join(';') !== cur.join(';');
+
+  const save = async (): Promise<void> => {
+    if (chosen.length > ALLOW_MAX) return;
+    setMsg(undefined);
+    const next: IRunnerConfig = { ...cfg, allowGroups: chosen };
+    try {
+      setBusy('실행기에 허용 그룹을 저장하는 중…');
+      await ensureAllowVariable(d, next);
+      if ((cfg.runbookVersion || 0) < RUNBOOK_VERSION) {
+        setBusy('허용 그룹을 읽는 새 실행 프로그램을 올리는 중…(1~2분)');
+        await ensureRunbook(d, next);
+        next.runbookVersion = RUNBOOK_VERSION;
+      }
+      forgetRunnerConfig();
+      await saveRunnerConfig(p.graph, p.data.settingsLoc, next);
+      audit('admin', `메일 그룹 자동 실행기 허용 그룹 ${chosen.length}개`);
+      p.onSaved(next);
+      setOpen(false);
+      setMsg({ ok: true, text: `저장했습니다. 이제 이 ${chosen.length}개 그룹도 앱에서 바로 바꿀 수 있습니다.` });
+    } catch (e) {
+      const st = (e as { status?: number }).status;
+      setMsg({ ok: false, text: st === 403 ? 'Azure 구독 소유자(또는 Automation 계정 기여자)만 저장할 수 있습니다. 구독 소유자 계정으로 다시 해 주세요.' : armError(e) });
+    }
+    setBusy(undefined);
+  };
+
+  const ql = q.trim().toLowerCase();
+  const shown = (groups || []).filter((g) => !ql || g.displayName.toLowerCase().indexOf(ql) >= 0 || g.mail.indexOf(ql) >= 0);
+  const v4 = (cfg.runbookVersion || 0) >= ALLOW_RUNBOOK;
+  return (
+    <div className={styles.mcRun} style={{ marginTop: 8 }}>
+      <SubTitle>반 그룹 말고 바꿔도 되는 메일 그룹</SubTitle>
+      <div className={styles.muted} style={{ wordBreak: 'keep-all' }}>
+        실행기는 반 그룹 주소 모양({cfg.groupPattern || DEFAULT_GROUP_PATTERN})의 메일 그룹만 바꿉니다. 선생님 부서·업무 메일 그룹처럼 다른 그룹도 앱(선생님 계정·간편 관리센터)에서 바로 바꾸려면 여기서 골라 두세요. 고르지 않은 그룹은
+        지금처럼 PowerShell 명령으로 안내합니다. 파일·팀 권한에 쓰는 메일 사용 보안 그룹은 꼭 필요한 것만 고르세요.
+      </div>
+      {cur.length > 0 ? (
+        <ul style={{ margin: '6px 0', paddingLeft: 18 }}>
+          {cur.map((m) => (
+            <li key={m} style={{ wordBreak: 'keep-all' }}>
+              <Upn v={m} />
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <div style={{ margin: '6px 0' }}>아직 고른 그룹이 없습니다.</div>
+      )}
+      {cur.length > 0 && !v4 && (
+        <div className={styles.badText} style={{ wordBreak: 'keep-all' }}>
+          실행기가 예전 버전이라 위 그룹은 아직 바꾸지 못합니다. 구독 소유자가 &apos;그룹 고르기&apos; › &apos;저장&apos;을 한 번 눌러 주세요.
+        </div>
+      )}
+      {!open && <DefaultButton text="그룹 고르기" disabled={!!busy || isTestEnv() || !p.graph.canAskScopes} onClick={() => load().catch(() => undefined)} />}
+      {open && (
+        <div style={{ marginTop: 6 }}>
+          {busy === 'load' && <Spinner size={SpinnerSize.small} label="메일 그룹을 읽는 중…" labelPosition="right" style={{ justifyContent: 'flex-start' }} />}
+          {groups && (
+            <>
+              <TextField placeholder="이름·주소로 찾기" value={q} onChange={(_, v) => setQ(v || '')} styles={{ root: { maxWidth: 360 } }} />
+              <div style={{ maxHeight: 320, overflowY: 'auto', margin: '6px 0', border: '1px solid var(--rs-grid, #ddd)', borderRadius: 6, padding: 6 }}>
+                {shown.length === 0 && <div className={styles.muted}>맞는 메일 그룹이 없습니다.</div>}
+                {shown.map((g) => (
+                  <div key={g.id} style={{ display: 'flex', gap: 6, alignItems: 'flex-start', padding: '3px 0', wordBreak: 'keep-all' }}>
+                    <Checkbox checked={!!pick[g.mail]} disabled={!!busy} onChange={(_, v) => setPick({ ...pick, [g.mail]: !!v })} ariaLabel={g.displayName} />
+                    <span>
+                      {g.displayName} <Upn v={g.mail} />
+                      {g.securityEnabled ? <span className={styles.muted}> · 메일 사용 보안 그룹</span> : null}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              <div className={styles.muted}>
+                {chosen.length}개 고름{chosen.length > ALLOW_MAX ? ` — 최대 ${ALLOW_MAX}개까지만 됩니다.` : ''}
+              </div>
+            </>
+          )}
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
+            <PrimaryButton text="저장(구독 소유자)" disabled={!!busy || !groups || !changed || chosen.length > ALLOW_MAX} onClick={() => save().catch(() => undefined)} />
+            <DefaultButton text="닫기" disabled={!!busy && busy !== 'load'} onClick={() => setOpen(false)} />
+          </div>
+        </div>
+      )}
+      {busy && busy !== 'load' && <Spinner size={SpinnerSize.small} label={busy} labelPosition="right" style={{ justifyContent: 'flex-start', marginTop: 6 }} />}
+      {msg && (
+        <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.error} isMultiline styles={{ root: { marginTop: 6 }, text: { wordBreak: 'keep-all' } }}>
+          {msg.text}
+        </MessageBar>
       )}
     </div>
   );

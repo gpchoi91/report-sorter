@@ -41,7 +41,7 @@ export const EXO_MODULE_VERSION = '3.5.0';
 export const EXO_MODULE = 'ExchangeOnlineManagement';
 export const RUNBOOK_NAME = 'rs-mail-group-members';
 /** runbook 내용을 바꾸면 올린다 → 설정 화면이 '실행기 새로 고치기'를 띄움 */
-export const RUNBOOK_VERSION = 3;
+export const RUNBOOK_VERSION = 4;
 export const RUNNER_DEFAULTS = { resourceGroup: 'rs-report-sorter', account: 'rs-mail-runner', location: 'koreacentral' };
 
 export const RUNNER_FILE = `${CENTER_FOLDER}/메일 그룹 자동 실행기.json`;
@@ -57,6 +57,12 @@ export const RUNNER_WAIT_MS = 30 * 60 * 1000;
 export const DEFAULT_GROUP_PATTERN = '^[0-9]{3,4}@';
 /** Automation 변수 이름(구독 소유자만 바꿀 수 있어, 실행 권한만 있는 분이 허용 범위를 넓힐 수 없음) */
 export const PATTERN_VARIABLE = 'RsGroupPattern';
+/** 반 그룹 모양이 아니어도 실행기가 바꿔도 되는 메일 그룹 주소 목록(';'로 이음, 1.92.0 runbook v4부터) */
+export const ALLOW_VARIABLE = 'RsGroupAllow';
+/** 허용 그룹 최대 개수 */
+export const ALLOW_MAX = 200;
+/** 허용 목록을 읽는 runbook 버전 */
+export const ALLOW_RUNBOOK = 4;
 /** 앱이 만든 리소스 표시(이 표시가 없는 같은 이름 계정은 건드리지 않음) */
 export const RUNNER_TAG = 'report-sorter mail group runner';
 /** 새 계정·바꾼 주소를 기다리는 안내(여러 화면에서 같은 말) */
@@ -82,6 +88,8 @@ export interface IRunnerConfig {
   checkedAt?: string;
   /** 실행기가 바꿀 수 있는 그룹 주소 모양(정규식, Automation 변수에도 같은 값) */
   groupPattern?: string;
+  /** 반 그룹 모양이 아니어도 바꿔도 되는 메일 그룹 주소(소문자, Automation 변수 RsGroupAllow에도 같은 값) */
+  allowGroups?: string[];
 }
 
 /** 메일 그룹 회원 바꾸기 한 건 */
@@ -462,7 +470,7 @@ export function runbookScript(): string {
     '<#',
     `  ${RUNBOOK_NAME}  RS_RUNBOOK_VERSION=${RUNBOOK_VERSION}`,
     '  Created by the report-sorter app (Admin > Mail group runner). Do not edit: the app overwrites it.',
-    '  Only adds/removes members of class mail groups (distribution or mail-enabled security) matching RsGroupPattern.',
+    '  Only adds/removes members of mail groups (distribution or mail-enabled security) matching RsGroupPattern or listed in RsGroupAllow.',
     '#>',
     'param(',
     '  [Parameter(Mandatory = $true)][string]$OpsB64,',
@@ -497,6 +505,9 @@ export function runbookScript(): string {
     "  Out-Result @{ ok = $false; stage = 'config'; error = 'group pattern variable missing' }",
     '  return',
     '}',
+    '# Extra allowed group addresses (optional): another Automation variable, separated by ;',
+    '$allow = @{}',
+    `try { foreach ($a in ([string](Get-AutomationVariable -Name '${'RsGroupAllow'}')).Split(';')) { $t = $a.Trim().ToLower(); if ($t) { $allow[$t] = $true } } } catch { }`,
     '# Members must be in a school (accepted) domain',
     '$domains = @{}',
     'try { foreach ($d in @(Get-AcceptedDomain -ErrorAction Stop)) { $domains[([string]$d.DomainName).ToLower()] = $true } } catch { }',
@@ -522,7 +533,7 @@ export function runbookScript(): string {
     'function Test-Op($o) {',
     "  if (-not ($o.op -eq 'add' -or $o.op -eq 'remove')) { return 'bad op' }",
     "  if (-not ([string]$o.g -match $mailRe) -or -not ([string]$o.m -match $mailRe)) { return 'bad address' }",
-    "  if (-not ([string]$o.g -match $pat)) { return 'group not allowed' }",
+    "  if (-not (([string]$o.g -match $pat) -or $allow.ContainsKey(([string]$o.g).ToLower()))) { return 'group not allowed' }",
     "  $md = ([string]$o.m).Split('@')[1].ToLower()",
     "  if (-not $domains.ContainsKey($md)) { return 'member not in school' }",
     '  $gi = Get-G ([string]$o.g)',
@@ -667,7 +678,7 @@ export const SETUP_STEPS: ISetupStep[] = [
   { key: 'rg', label: '리소스 그룹 만들기' },
   { key: 'account', label: '실행기 계정 만들기' },
   { key: 'module', label: 'Exchange 연결 도구 넣기(5~15분)' },
-  { key: 'variable', label: '바꿀 수 있는 반 그룹 주소 모양 저장' },
+  { key: 'variable', label: '바꿀 수 있는 그룹(반 그룹 주소 모양·허용 그룹) 저장' },
   { key: 'runbook', label: '실행 프로그램 올리기' },
   { key: 'exoPerm', label: '실행기에 메일 그룹 변경 권한 주기' },
   { key: 'exoRole', label: '실행기에 Exchange 관리자 역할 주기' },
@@ -690,14 +701,43 @@ export function patternProblem(p: string | undefined): string | undefined {
   return undefined;
 }
 
-/** 실행기로 바꿀 수 있는 그룹 주소인지(앱 쪽 미리 거르기, 실행기도 같은 검사) */
-export function groupAllowed(cfg: Pick<IRunnerConfig, 'groupPattern'> | undefined, mail: string): boolean {
+/** 허용 그룹 주소 목록 다듬기(소문자·주소 모양·중복 없음·최대 개수) */
+export function cleanAllow(list: (string | null | undefined)[] | undefined): string[] {
+  const seen: { [k: string]: boolean } = {};
+  const out: string[] = [];
+  (list || []).forEach((x) => {
+    const v = lower(x);
+    if (!v || !EMAIL.test(v) || seen[v] || out.length >= ALLOW_MAX) return;
+    seen[v] = true;
+    out.push(v);
+  });
+  return out.sort();
+}
+
+/** 실행기로 바꿀 수 있는 그룹 주소인지(앱 쪽 미리 거르기, 실행기도 같은 검사): 반 그룹 모양 또는 허용 목록(v4 실행기부터) */
+export function groupAllowed(cfg: Pick<IRunnerConfig, 'groupPattern' | 'allowGroups' | 'runbookVersion'> | undefined, mail: string): boolean {
+  const m = lower(mail);
+  if (cfg && (cfg.runbookVersion || 0) >= ALLOW_RUNBOOK && (cfg.allowGroups || []).indexOf(m) >= 0) return true;
   const p = (cfg && cfg.groupPattern) || DEFAULT_GROUP_PATTERN;
   try {
-    return new RegExp(p, 'i').test(String(mail || '').trim());
+    return new RegExp(p, 'i').test(m);
   } catch {
     return false;
   }
+}
+
+/** 반 그룹 모양에 맞는 주소인지(허용 목록 제외) */
+export function patternMatches(cfg: Pick<IRunnerConfig, 'groupPattern'> | undefined, mail: string): boolean {
+  return groupAllowed(cfg ? { groupPattern: cfg.groupPattern } : undefined, mail);
+}
+
+/** Automation 변수에 허용 그룹 주소 목록 저장(';'로 이음, 비면 빈 값) */
+export async function ensureAllowVariable(d: IRunnerDeps, c: IRunnerConfig): Promise<void> {
+  const v = cleanAllow(c.allowGroups).join(';');
+  await arm(d, 'PUT', `${armBase(c)}/variables/${ALLOW_VARIABLE}?api-version=${AUTOMATION_API}`, {
+    name: ALLOW_VARIABLE,
+    properties: { value: JSON.stringify(v), isEncrypted: false, description: '대진고 편의 기능: 반 그룹 모양이 아니어도 메일 그룹 자동 실행기가 바꿔도 되는 그룹 주소(;로 구분)' }
+  });
 }
 
 /** Automation 변수에 그룹 주소 모양 저장 */

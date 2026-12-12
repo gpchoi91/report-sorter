@@ -202,6 +202,13 @@ export const prevMailOf = (s: INyStudent): string => {
   return v.indexOf('@') > 0 ? v : '';
 };
 const GROUP_COL = ['반그룹', '그룹', '반그룹메일', '그룹메일', '메일그룹'].map(normKey);
+const EXTRA_COL = ['추가그룹', '더넣을그룹', '추가그룹메일', '다른그룹'].map(normKey);
+/** 올린 명단의 '추가 그룹' 칸(여러 그룹: 쉼표·줄바꿈·세미콜론으로 나눔) */
+export const extraColOf = (s: INyStudent): string[] =>
+  rawOf(s, EXTRA_COL)
+    .split(/[,;\n]+/)
+    .map((x) => x.trim())
+    .filter((x) => !!x);
 const LIC_COL = ['라이선스', '라이센스', 'license', '라이선스이름'].map(normKey);
 /** 올린 명단의 '반 그룹' 칸(비면 '') */
 export const groupColOf = (s: INyStudent): string => rawOf(s, GROUP_COL);
@@ -279,6 +286,8 @@ export interface ISaStudent {
   synced?: boolean;
   /** '반 그룹' 칸으로 정한 그룹(반 그룹 대신) */
   groupOverride?: string;
+  /** '추가 그룹' 칸으로 더 넣는 그룹(메일 주소 또는 이름) */
+  extraGroups?: string[];
   /** '라이선스' 칸이 있을 때 원하는 라이선스(구독 id). undefined = 바꾸지 않음(새 계정은 화면에서 고른 것) */
   licWant?: string[];
 }
@@ -327,8 +336,8 @@ export interface ISaPlan {
   grades: number[];
   /** 라이선스 바꾸기(재학생) */
   licenses: ISaLicOp[];
-  /** '라이선스'·'반 그룹' 칸을 알아보지 못한 학생(그 학생은 그 일만 하지 않음) */
-  columnIssues: { id: string; name: string; text: string; kind: 'group' | 'license' }[];
+  /** '라이선스'·'반 그룹'·'추가 그룹' 칸을 알아보지 못한 학생(그 학생은 그 일만 하지 않음) */
+  columnIssues: { id: string; name: string; text: string; kind: 'group' | 'license' | 'extra' }[];
 }
 
 export interface ISaPlanInput {
@@ -605,8 +614,20 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
   /** '반 그룹' 칸을 못 알아본 학생: 그 학생의 그룹은 건드리지 않음 */
   const groupHold: { [id: string]: boolean } = {};
   const overrideOf: { [id: string]: ISaGroup } = {};
+  /** '추가 그룹' 칸: 넣기만 하는 그룹(빼지 않음) */
+  const extraOf: { [id: string]: ISaGroup[] } = {};
   students.forEach((st, i) => {
     const src = list[i];
+    const extra = extraColOf(src);
+    if (extra.length && active(st)) {
+      extra.forEach((t) => {
+        const g = findGroupByText(allGroups, t);
+        const bad = !g ? `'추가 그룹' 칸의 '${t}' 그룹을 찾지 못해 이 그룹에는 넣지 않습니다(그룹 메일 주소나 정확한 이름으로 적어 주세요).` : groupProblem(g) ? `'추가 그룹' 칸: ${groupProblem(g)}` : '';
+        if (bad || !g) columnIssues.push({ id: st.id, name: st.name, text: bad, kind: 'extra' });
+        else if (!(extraOf[st.id] || []).some((x) => x.id === g.id)) (extraOf[st.id] = extraOf[st.id] || []).push(g);
+      });
+      if (extraOf[st.id]) st.extraGroups = extraOf[st.id].map((g) => g.mail || g.displayName);
+    }
     const gtext = groupColOf(src);
     if (gtext && active(st)) {
       const g = findGroupByText(allGroups, gtext);
@@ -725,21 +746,28 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
       if (!done[grp.id]) todo.push({ g, c, grp });
       done[grp.id] = true;
     });
-  // '반 그룹' 칸에만 나온 그룹(어느 반 그룹으로도 고르지 않음)은 넣기만 한다(다른 회원은 건드리지 않음)
-  Object.keys(overrideOf).forEach((sid) => {
-    const grp = overrideOf[sid];
+  // '반 그룹'·'추가 그룹' 칸에만 나온 그룹(어느 반 그룹으로도 고르지 않음)은 넣기만 한다(다른 회원은 건드리지 않음)
+  const onlyAdd = (grp: ISaGroup): void => {
     if (done[grp.id]) return;
     done[grp.id] = true;
     const k = classOfGroup(grp);
     todo.push({ g: k ? k.grade : 0, c: k ? k.cls : 0, grp, addOnly: true });
+  };
+  Object.keys(overrideOf).forEach((sid) => onlyAdd(overrideOf[sid]));
+  Object.keys(extraOf).forEach((sid) => {
+    if (groupHold[students.find((x) => x.id === sid)?.userId || '']) return;
+    extraOf[sid].forEach(onlyAdd);
   });
+  /** 이 학생이 이 그룹에 있어야 하나: 반 그룹(또는 '반 그룹' 칸) + '추가 그룹' 칸 */
+  const wants = (s: ISaStudent, grp: ISaGroup): boolean =>
+    groupFor(s) === grp || (!(s.userId && groupHold[s.userId]) && (extraOf[s.id] || []).some((x) => x.id === grp.id));
   todo.forEach(({ g, c, grp, addOnly }) => {
     const problem = groupProblem(grp);
     if (problem) {
       groupIssues.push({ grade: g, cls: c, text: problem });
       return;
     }
-    const want = students.filter((s) => active(s) && groupFor(s) === grp);
+    const want = students.filter((s) => active(s) && wants(s, grp));
     const now = (input.members[grp.id] || []).filter((m) => isStudentUpn(m.userPrincipalName));
     const nowIds: { [id: string]: boolean } = {};
     now.forEach((m) => (nowIds[m.id] = true));

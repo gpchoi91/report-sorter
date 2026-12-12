@@ -12,6 +12,10 @@ import {
   bufText,
   armError,
   chunkIndexes,
+  cleanAllow,
+  ensureAllowVariable,
+  groupAllowed,
+  patternMatches,
   chunkOps,
   cleanLog,
   combineRecs,
@@ -417,5 +421,39 @@ describe('작업 실행(가짜 Azure)', () => {
     const w = await waitJobs(f.d, cfg, ['j']);
     expect(w.pending).toBe(false);
     expect(w.outs[0]!.ok).toBe(true);
+  });
+});
+
+describe('1.92.0 허용 그룹(반 그룹 말고 바꿔도 되는 메일 그룹)', () => {
+  const x = { cleanAllow, groupAllowed, patternMatches, ensureAllowVariable };
+  it('cleanAllow: 소문자·주소 모양만·중복 없음·정렬', () => {
+    expect(x.cleanAllow([' Teach@S.kr ', 'teach@s.kr', 'bad', "a'b@s.kr", '', undefined, 'art@s.kr'])).toEqual(['art@s.kr', 'teach@s.kr']);
+  });
+  it('groupAllowed: 반 그룹 모양 또는 허용 목록(v4 실행기부터)', () => {
+    const c4 = { groupPattern: '^[0-9]{3,4}@', allowGroups: ['teach@s.kr'], runbookVersion: 4 };
+    expect(x.groupAllowed(c4, '110@s.kr')).toBe(true);
+    expect(x.groupAllowed(c4, 'Teach@S.kr')).toBe(true);
+    expect(x.groupAllowed(c4, 'other@s.kr')).toBe(false);
+    expect(x.groupAllowed({ ...c4, runbookVersion: 3 }, 'teach@s.kr')).toBe(false);
+    expect(x.patternMatches(c4, 'teach@s.kr')).toBe(false);
+    expect(x.patternMatches(c4, '201@s.kr')).toBe(true);
+  });
+  it('runbook v4: 허용 목록 변수를 읽고(없어도 계속) 그룹 검사에 씀, ASCII만', () => {
+    const ps = runbookScript();
+    expect(RUNBOOK_VERSION).toBe(4);
+    expect(ps).toContain("Get-AutomationVariable -Name 'RsGroupAllow'");
+    expect(ps).toContain('$allow.ContainsKey(([string]$o.g).ToLower())');
+    expect(ps.indexOf("Get-AutomationVariable -Name 'RsGroupAllow'")).toBeLessThan(ps.indexOf('function Test-Op'));
+    expect(Array.from(ps).every((ch) => ch.charCodeAt(0) < 128)).toBe(true);
+  });
+  it('ensureAllowVariable: ;로 이은 값을 JSON 문자열로 저장(비면 빈 값)', async () => {
+    const calls: { m: string; p: string; b: unknown }[] = [];
+    const d = { call: async (m: string, p: string, b?: unknown) => { calls.push({ m, p, b }); return {}; } } as never;
+    await x.ensureAllowVariable(d, { ...cfg, allowGroups: ['b@s.kr', 'A@s.kr'] });
+    await x.ensureAllowVariable(d, { ...cfg });
+    expect(calls[0].m).toBe('PUT');
+    expect(calls[0].p).toContain('/variables/RsGroupAllow?');
+    expect((calls[0].b as { properties: { value: string } }).properties.value).toBe(JSON.stringify('a@s.kr;b@s.kr'));
+    expect((calls[1].b as { properties: { value: string } }).properties.value).toBe(JSON.stringify(''));
   });
 });

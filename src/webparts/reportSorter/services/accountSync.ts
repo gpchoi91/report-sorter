@@ -25,7 +25,8 @@ import {
   runAccess,
   skuLeft,
   splitList,
-  undoAccess
+  undoAccess,
+  MailOk
 } from './m365Ops';
 
 export type AcctField = 'department' | 'jobTitle' | 'businessPhones' | 'officeLocation';
@@ -442,6 +443,8 @@ export interface IAcctPlanOpts {
   meId?: string;
   /** 미리 보기에서 체크를 푼 계정(라이선스 수 계산에서 뺀다) */
   skipIds?: { [userId: string]: boolean };
+  /** 메일 그룹 자동 실행기로 바꿔도 되는 그룹 */
+  mailOk?: MailOk;
 }
 
 export function buildAcctPlan(parsed: IAcctParsed, users: IAcctUser[], opts: IAcctPlanOpts = {}): IAcctPlan {
@@ -465,7 +468,8 @@ export function buildAcctPlan(parsed: IAcctParsed, users: IAcctUser[], opts: IAc
       if (/#EXT#/i.test(u.userPrincipalName) || isStudentAccount(u.userPrincipalName) || u.onPremisesSyncEnabled) return;
       const pa = planAccess(u, { groups: r.groups, licenses: r.licenses }, opts.access, idx, {
         base: { groups: r.groupsBase, licenses: r.licensesBase },
-        isMe: u.id === opts.meId
+        isMe: u.id === opts.meId,
+        mailOk: opts.mailOk
       });
       if (pa.errors.length) return;
       Object.keys(pa.freed).forEach((k) => (left[k] = (left[k] || 0) + pa.freed[k]));
@@ -529,7 +533,8 @@ export function buildAcctPlan(parsed: IAcctParsed, users: IAcctUser[], opts: IAc
       const pa = planAccess(u, { groups: r.groups, licenses: r.licenses }, opts.access, idx, {
         left: counted ? left : undefined,
         base: { groups: r.groupsBase, licenses: r.licensesBase },
-        isMe: u.id === opts.meId
+        isMe: u.id === opts.meId,
+        mailOk: opts.mailOk
       });
       pa.skipped.forEach((k) => (skippedKinds[k] = true));
       if (counted) Object.keys(pa.used).forEach((k) => (left[k] = (left[k] || 0) - pa.used[k]));
@@ -1078,7 +1083,9 @@ export const ACCT_HELP = [
   "그룹·라이선스 이름은 '지금 값을 채운 양식'에 적힌 이름 그대로 적습니다. 이름이 같은 그룹이 여럿이면 그룹 메일 주소로 적습니다.",
   "'처음 그룹'·'처음 라이선스' 칸은 양식을 받을 때의 목록입니다. 고치거나 지우지 않습니다. 양식을 받은 뒤 새로 들어간 것은 빼지 않고, 그사이 빠진 것은 다시 넣지 않습니다.",
   "'처음' 칸이 없는 엑셀(빈 양식 등)은 그룹·라이선스를 넣기만 하고 빼지는 않습니다. 빼려면 '지금 값을 채운 양식'을 받아 고칩니다.",
-  "동적 그룹·학교 서버에서 받아 오는 그룹·메일 그룹(배포 목록)·관리자 역할 그룹·Teams 수업 팀, 그룹으로 받은 라이선스는 앱이 바꾸지 않습니다('참고' 칸에 보임, 앱은 참고 칸을 읽지 않음).",
+  "여러 그룹에 한꺼번에 넣으려면 그룹 칸에 그룹 이름을 쉼표로 이어 적습니다(예: 교무부, 1학년 담임, 과학과). 여러 선생님을 한 번에 올려도 됩니다.",
+  "메일 그룹(배포 목록)·메일 사용 보안 그룹은 관리 › 메일 그룹 자동 실행에서 '바꿔도 되는 그룹'으로 고른 것만, 바꾸기가 끝난 뒤 '📬 메일 그룹 회원 바꾸기'에서 자동 실행기로 바꿉니다. 고르지 않은 메일 그룹은 앱이 바꾸지 않습니다.",
+  "동적 그룹·학교 서버에서 받아 오는 그룹·관리자 역할 그룹·Teams 수업 팀, 그룹으로 받은 라이선스는 앱이 바꾸지 않습니다('참고' 칸에 보임, 앱은 참고 칸을 읽지 않음).",
   '라이선스를 빼면 메일·OneDrive를 쓰는 라이선스가 없어질 때 30일 뒤 그 자료가 지워질 수 있습니다. 미리 보기에서 꼭 확인합니다.',
   '올리면 지금 Microsoft 365 값과 비교한 미리 보기가 먼저 나옵니다. 확인을 눌러야 실제로 바뀌고, 바꾸기 전 값은 기록에 남아 되돌릴 수 있습니다.',
   "머리글(색칠된 줄)의 이름은 바꾸지 않습니다. 다른 파일에서 복사할 때는 값으로 붙여넣기 합니다."
@@ -1088,7 +1095,7 @@ export const ACCT_HELP = [
  * 양식 줄. 빈 양식은 그룹·라이선스 칸까지, 지금 값을 채운 양식은 access(읽은 그룹·라이선스)가 있을 때만
  * 그 칸을 넣는다(못 읽은 칸은 빼서 '빈 칸 = 그대로'로 잘못 읽히지 않게).
  */
-export function acctTemplateRows(users?: IAcctUser[], access?: IAccessData): string[][] {
+export function acctTemplateRows(users?: IAcctUser[], access?: IAccessData, mailOk?: MailOk): string[][] {
   const withG = !users || (!!access && !access.groupError);
   const withL = !users || (!!access && !access.skuError);
   const head = ACCT_HEADERS.slice();
@@ -1104,7 +1111,7 @@ export function acctTemplateRows(users?: IAcctUser[], access?: IAccessData): str
       const v = valuesOf(u);
       const row = [u.displayName || '', (u.mail || u.userPrincipalName || '').toLowerCase(), v.department, v.jobTitle, v.businessPhones, v.officeLocation];
       if (access && idx && (withG || withL)) {
-        const c = accessCells(u, withG ? access : { ...access, memberOf: {} }, idx);
+        const c = accessCells(u, withG ? access : { ...access, memberOf: {} }, idx, mailOk);
         if (withG) row.push(c.groups);
         if (withL) row.push(c.licenses);
         // 못 읽은 쪽 참고는 넣지 않는다
@@ -1133,9 +1140,9 @@ export function staffAccounts(users: IAcctUser[]): IAcctUser[] {
 export const acctTemplateName = (filled: boolean): string => (filled ? '선생님 계정 정보(지금 값).xlsx' : '선생님 계정 정보 양식.xlsx');
 
 /** 양식 엑셀(빈 양식 또는 지금 값을 채운 양식). 모든 칸 글자 서식(내선 앞 0 보존) */
-export async function buildAcctTemplate(users?: IAcctUser[], access?: IAccessData): Promise<ArrayBuffer> {
+export async function buildAcctTemplate(users?: IAcctUser[], access?: IAccessData, mailOk?: MailOk): Promise<ArrayBuffer> {
   return writeTemplate(
-    [{ name: ACCT_SHEET, rows: acctTemplateRows(users, access), headRow: 1 }],
+    [{ name: ACCT_SHEET, rows: acctTemplateRows(users, access, mailOk), headRow: 1 }],
     false,
     users ? '선생님 계정 정보(지금 Microsoft 365 값)' : '선생님 계정 정보 양식',
     ACCT_HELP,
