@@ -253,6 +253,23 @@ export function profileColOf(s: INyStudent): SaProfile {
   });
   return out;
 }
+/** 두 글자 성(이 성으로 시작하는 3~5글자 이름은 두 글자를 성으로) */
+const TWO_SURNAMES = ['남궁', '황보', '제갈', '선우', '독고', '사공', '서문', '동방', '어금', '망절', '장곡'];
+/** 3글자 이름에서도 두 글자 성으로 보는 성(한 글자 성+이름으로 읽힐 일이 드문 것) */
+const TWO_SURNAMES_3 = ['남궁', '황보', '제갈', '독고'];
+/** 학생 이름을 성·이름으로 나누기. 한글 2~3글자는 첫 글자를 성으로(두 글자 성은 목록대로),
+ *  4~5글자는 두 글자 성 목록에 있을 때만 나누고 아니면 비워 둠(외국식 이름 등을 잘못 나누지 않게) */
+export function splitKoreanName(name: string): { surname: string; givenName: string } {
+  const n = String(name || '').replace(/\s+/g, '').trim();
+  if (!/^[가-힣]{2,5}$/.test(n)) return { surname: '', givenName: '' };
+  const two = n.slice(0, 2);
+  if (n.length >= 4) return TWO_SURNAMES.indexOf(two) >= 0 ? { surname: two, givenName: n.slice(2) } : { surname: '', givenName: '' };
+  if (n.length === 3 && TWO_SURNAMES_3.indexOf(two) >= 0) return { surname: two, givenName: n.slice(2) };
+  return { surname: n.slice(0, 1), givenName: n.slice(1) };
+}
+
+/** 계정 정보 칸의 지우기 표시('-', '–', '없음') */
+export const isProfileClear = (v: string): boolean => /^(?:-|–|—|없음)$/.test(String(v || '').trim());
 /** 지금 계정의 계정 정보(사무실 전화는 첫 번호) */
 export function profileOfDir(d: IDirStudent): Record<SaProfileField, string> {
   const phones = (d.businessPhones || []).filter((x) => !!x);
@@ -700,13 +717,31 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
   students.forEach((st, i) => {
     const src = list[i];
     const prof = profileColOf(src);
-    if (Object.keys(prof).length && active(st)) {
+    if (Object.keys(prof).length && active(st) && st.synced && st.action !== 'create') {
+      columnIssues.push({ id: st.id, name: st.name, text: '학교 서버(온프레미스)에서 동기화되는 계정이라 계정 정보 칸(성·이름·표시 이름·직함·부서·사무실·사무실 전화)은 여기서 바꾸지 않습니다.', kind: 'profile' });
+    } else if (Object.keys(prof).length && active(st)) {
       (Object.keys(prof) as SaProfileField[]).forEach((f) => {
-        if (String(prof[f]).length > SA_PROFILE_MAX[f]) {
+        const v = String(prof[f]);
+        if (v.length > SA_PROFILE_MAX[f]) {
           columnIssues.push({ id: st.id, name: st.name, text: `'${SA_PROFILE_LABEL[f]}' 칸이 너무 깁니다(${SA_PROFILE_MAX[f]}자까지). 이 칸은 바꾸지 않습니다.`, kind: 'profile' });
           delete prof[f];
+        } else if (isProfileClear(v)) {
+          // '-'는 지우기(표시 이름은 지울 수 없어 무시)
+          if (f === 'displayName') delete prof[f];
+          else prof[f] = '';
         }
       });
+      if (prof.displayName && /[가-힣]/.test(dispName(prof.displayName)) && dispName(prof.displayName) !== nameKey(st.name)) {
+        columnIssues.push({
+          id: st.id,
+          name: st.name,
+          text: `'표시 이름' 칸(${prof.displayName})에 명단 이름(${st.name})이 그대로 들어 있지 않아 바꾸지 않습니다. 앱이 표시 이름으로 학생 계정을 찾기 때문입니다(학번·괄호 안 글자는 붙여도 됩니다).`,
+          kind: 'profile'
+        });
+        delete prof.displayName;
+      }
+      // 주소 바꾸는 학생: '부서' 칸이 옛 반(지금 계정 값)과 같으면 현황 목록을 그대로 올린 것 → 새 반으로
+      if (st.action === 'rename' && prof.department !== undefined && prof.department === String(st.fromDepartment || '').trim()) delete prof.department;
       if (Object.keys(prof).length) {
         st.profile = prof;
         if (prof.displayName) st.toDisplay = prof.displayName;
@@ -895,11 +930,16 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
       const d = dirById[s.userId as string];
       if (!d) return;
       const cur = profileOfDir(d);
+      const phones = (d.businessPhones || []).filter((x) => !!x);
       const before: SaProfile = {};
       const after: SaProfile = {};
       (Object.keys(s.profile as SaProfile) as SaProfileField[]).forEach((f) => {
         if (s.action === 'rename' && (f === 'displayName' || f === 'department')) return;
         const v = (s.profile as SaProfile)[f] as string;
+        if (f === 'businessPhones' && phones.length > 1 && v !== cur[f]) {
+          columnIssues.push({ id: s.id, name: s.name, text: `지금 사무실 전화 번호가 ${phones.length}개라(${phones.join(', ')}) '사무실 전화' 칸은 바꾸지 않습니다. 관리 센터에서 바꿔 주세요.`, kind: 'profile' });
+          return;
+        }
         if (v !== cur[f]) {
           after[f] = v;
           before[f] = cur[f];

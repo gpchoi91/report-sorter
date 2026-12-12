@@ -9,7 +9,7 @@ import { IN_KINDS, loadEnrollTodoRows, parseId } from '../services/enrollment';
 import { IPrimaryPassword, loadPrimaryPasswordInfo, savePrimaryPassword } from '../services/primaryPassword';
 import { IEnrollMark, IEnrollMarks, loadEnrollMarks, setEnrollMark } from '../services/enrollMarks';
 import { clearEnrollTodoCache } from './EnrollTodoBox';
-import { classOfGroupName, idOfUpn, isStudentUpn, skuName } from '../services/studentAccounts';
+import { classOfGroupName, idOfUpn, isStudentUpn, skuName, splitKoreanName } from '../services/studentAccounts';
 import { checkPassword } from '../services/classPassword';
 import {
   ICApplyResult,
@@ -75,13 +75,6 @@ interface IEdit {
   groupId?: string;
   surname?: string;
   givenName?: string;
-}
-
-/** 학생 이름을 성·이름으로 나누기(한글 이름은 첫 글자를 성으로. 두 글자 성은 고쳐 쓰면 됨) */
-export function splitKoreanName(name: string): { surname: string; givenName: string } {
-  const n = String(name || '').replace(/\s+/g, '').trim();
-  if (/^[가-힣]{2,5}$/.test(n)) return { surname: n.slice(0, 1), givenName: n.slice(1) };
-  return { surname: '', givenName: '' };
 }
 
 type PwMode = 'same' | 'custom' | 'random';
@@ -791,8 +784,11 @@ export function EnrollTab(p: IProps): React.ReactElement {
                 <div className={styles.eaGrid}>
                   <span className={styles.eaLab}>성</span>
                   <TextField value={v.surname} ariaLabel="성" onChange={(_, t) => setVal(it.key, 'surname', t || '')} disabled={!!busy} />
-                  <span className={styles.eaLab}>이름</span>
-                  <TextField value={v.givenName} ariaLabel="이름(성 빼고)" onChange={(_, t) => setVal(it.key, 'givenName', t || '')} disabled={!!busy} />
+                  <span className={styles.eaLab}>이름(성 빼고)</span>
+                  <div>
+                    <TextField value={v.givenName} ariaLabel="이름(성 빼고)" onChange={(_, t) => setVal(it.key, 'givenName', t || '')} disabled={!!busy} />
+                    <div className={styles.muted}>성·이름은 명단 이름으로 미리 나눴습니다. 두 글자 성(남궁·황보 등)이나 4글자 이름은 맞는지 확인해 주세요.</div>
+                  </div>
                   <span className={styles.eaLab}>표시 이름</span>
                   <TextField value={v.display} ariaLabel="표시 이름" onChange={(_, t) => setVal(it.key, 'display', t || '')} disabled={!!busy} />
                   <span className={styles.eaLab}>계정 아이디</span>

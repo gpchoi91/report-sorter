@@ -45,30 +45,60 @@ export function staffDomains(users: ICUser[]): string[] {
   return all;
 }
 
-/** 붙여 넣기 칸 순서(1.93.0): 성 ⇥ 이름 ⇥ 표시 이름 ⇥ 계정 ⇥ 부서 ⇥ 직함 ⇥ 사무실 ⇥ 사무실 전화. 4칸 이하는 예전 순서(표시 이름 ⇥ 계정 ⇥ 부서 ⇥ 직책) */
-export const PASTE_COLS = ['성', '이름', '표시 이름', '계정 주소', '부서', '직함', '사무실', '사무실 전화'];
+const blank = (): INewUser => ({ surname: '', givenName: '', name: '', local: '', department: '', jobTitle: '', officeLocation: '', businessPhones: '' });
+const filled = (r: INewUser): boolean => [r.surname, r.givenName, r.name, r.local, r.department, r.jobTitle, r.officeLocation, r.businessPhones].some((x) => !!String(x || '').trim());
+
+/** 붙여 넣기 칸 순서(1.93.0): 성 ⇥ 이름(성 빼고) ⇥ 표시 이름 ⇥ 계정 ⇥ 부서 ⇥ 직함 ⇥ 사무실 ⇥ 사무실 전화. 머리글 줄이 있으면 머리글대로, 없고 4칸 이하면 예전 순서(표시 이름 ⇥ 계정 ⇥ 부서 ⇥ 직함) */
+export const PASTE_COLS = ['성', '이름(성 빼고)', '표시 이름', '계정 주소', '부서', '직함', '사무실', '사무실 전화'];
+const OLD_COLS = ['표시 이름', '계정 주소', '부서', '직함'];
+
+type PasteKey = keyof INewUser;
+const NEW_KEYS: PasteKey[] = ['surname', 'givenName', 'name', 'local', 'department', 'jobTitle', 'officeLocation', 'businessPhones'];
+const OLD_KEYS: PasteKey[] = ['name', 'local', 'department', 'jobTitle'];
+/** 머리글 칸 → 칸 이름('이름'은 성 칸이 같이 있으면 성 뺀 이름, 아니면 표시 이름) */
+function headKey(h: string, withSurname: boolean): PasteKey | undefined {
+  const k = String(h || '').replace(/[\s()（）·]/g, '');
+  if (/^(성|성씨)$/.test(k)) return 'surname';
+  if (/^(이름성빼고|이름성제외|성뺀이름|이름만)$/.test(k)) return 'givenName';
+  if (/^(표시이름|표시명)$/.test(k)) return 'name';
+  if (/^이름$/.test(k)) return withSurname ? 'givenName' : 'name';
+  if (/^(계정|계정주소|아이디|id|메일|메일주소|로그인주소|upn)$/i.test(k)) return 'local';
+  if (/^(부서|소속부서)$/.test(k)) return 'department';
+  if (/^(직함|직책|직위)$/.test(k)) return 'jobTitle';
+  if (/^(사무실|사무실위치)$/.test(k)) return 'officeLocation';
+  if (/^(사무실전화|사무실전화내선|내선|내선번호|전화|전화번호)$/.test(k)) return 'businessPhones';
+  return undefined;
+}
+/** 머리글 줄이면 칸마다 칸 이름(두 칸 이상 알아볼 때만 머리글로 봄) */
+function headerOf(c: string[]): (PasteKey | undefined)[] | undefined {
+  const withSurname = c.some((x) => headKey(x, false) === 'surname');
+  const keys = c.map((x) => headKey(x, withSurname));
+  return keys.filter((x) => !!x).length >= 2 ? keys : undefined;
+}
 
 /** 엑셀에서 붙여 넣은 줄 */
 export function parsePasted(text: string, domain: string): INewUser[] {
-  const lines = String(text || '')
+  let lines = String(text || '')
     .split(/\r?\n/)
     .map((l) => l.split('\t').map((x) => x.trim()))
-    .filter((c) => c.some((x) => !!x))
-    .filter((c) => !/^(이름|성|표시\s*이름)$/.test(c[0]));
-  const wide = lines.some((c) => c.length > 4);
+    .filter((c) => c.some((x) => !!x));
+  const firstHead = lines.length ? headerOf(lines[0]) : undefined;
+  // 머리글 줄은 모두 빼고(여러 번 복사한 경우), 첫 줄이 머리글이면 그 순서로 읽음
+  lines = lines.filter((c) => !headerOf(c));
+  const keys: (PasteKey | undefined)[] = firstHead || (lines.some((c) => c.length > 4) ? NEW_KEYS : OLD_KEYS);
   const localOf = (a: string): string => {
     const acct = (a || '').toLowerCase();
     return acct.indexOf('@') > 0 && acct.split('@')[1] === domain.toLowerCase() ? acct.split('@')[0] : acct.replace(/@.*$/, '');
   };
-  return lines.map((c) =>
-    wide
-      ? { surname: c[0] || '', givenName: c[1] || '', name: c[2] || '', local: localOf(c[3]), department: c[4] || '', jobTitle: c[5] || '', officeLocation: c[6] || '', businessPhones: c[7] || '' }
-      : { name: c[0] || '', local: localOf(c[1]), department: c[2] || '', jobTitle: c[3] || '' }
-  );
+  return lines.map((c) => {
+    const r = blank();
+    keys.forEach((k, i) => {
+      if (!k || !c[i]) return;
+      r[k] = k === 'local' ? localOf(c[i]) : c[i];
+    });
+    return r;
+  });
 }
-
-const blank = (): INewUser => ({ surname: '', givenName: '', name: '', local: '', department: '', jobTitle: '', officeLocation: '', businessPhones: '' });
-const filled = (r: INewUser): boolean => [r.surname, r.givenName, r.name, r.local, r.department, r.jobTitle, r.officeLocation, r.businessPhones].some((x) => !!String(x || '').trim());
 
 export function NewUserTab(p: ITabProps): React.ReactElement {
   const { data } = p;
@@ -76,6 +106,7 @@ export function NewUserTab(p: ITabProps): React.ReactElement {
   const [domain, setDomain] = React.useState(domains[0] || '');
   const [rows, setRows] = React.useState<INewUser[]>([blank()]);
   const [paste, setPaste] = React.useState('');
+  const [moreOpen, setMoreOpen] = React.useState(false);
   const [lic, setLic] = React.useState<string[]>([]);
   const [grp, setGrp] = React.useState<string[]>([]);
   const [mgr, setMgr] = React.useState<ICUser | undefined>();
@@ -92,6 +123,9 @@ export function NewUserTab(p: ITabProps): React.ReactElement {
   React.useEffect(() => p.onBusy(!!busy), [busy]);
 
   const list = rows.filter(filled);
+  /** 부서·직함·사무실·사무실 전화 칸(좁은 화면에서 표가 너무 넓어지지 않게 기본은 접음, 값이 있으면 펼침) */
+  const moreFilled = rows.some((r) => [r.department, r.jobTitle, r.officeLocation, r.businessPhones].some((x) => !!String(x || '').trim()));
+  const more = moreOpen || moreFilled;
   const opts = { domain, licenses: lic, groups: grp, manager: mgr ? { id: mgr.id, name: mgr.displayName } : undefined, password: { mode: pwMode, same: pwSame, force } };
   const probs = newUserProblems(list, opts, data.users, data.skus, data.groupMap);
   const rowProbs = (i: number): string[] => {
@@ -153,13 +187,21 @@ export function NewUserTab(p: ITabProps): React.ReactElement {
           <thead>
             <tr>
               <th>성</th>
-              <th>이름</th>
-              <th>표시 이름</th>
+              <th>
+                이름<span className={styles.muted} style={{ display: 'block', fontSize: 11, fontWeight: 400 }}>(성 빼고)</span>
+              </th>
+              <th>
+                표시 이름<span className={styles.muted} style={{ display: 'block', fontSize: 11, fontWeight: 400 }}>(비우면 성+이름)</span>
+              </th>
               <th>계정 주소</th>
-              <th>부서</th>
-              <th>직함</th>
-              <th>사무실</th>
-              <th>사무실 전화</th>
+              {more && (
+                <>
+                  <th>부서</th>
+                  <th>직함</th>
+                  <th>사무실</th>
+                  <th>사무실 전화</th>
+                </>
+              )}
               <th />
             </tr>
           </thead>
@@ -190,18 +232,22 @@ export function NewUserTab(p: ITabProps): React.ReactElement {
                     </div>
                   ))}
                 </td>
-                <td>
-                  <TextField value={r.department} ariaLabel={`${i + 1}번째 부서`} onChange={(_, v) => set(i, 'department', v || '')} disabled={!!busy} />
-                </td>
-                <td>
-                  <TextField value={r.jobTitle} ariaLabel={`${i + 1}번째 직함`} onChange={(_, v) => set(i, 'jobTitle', v || '')} disabled={!!busy} />
-                </td>
-                <td>
-                  <TextField value={r.officeLocation} ariaLabel={`${i + 1}번째 사무실`} onChange={(_, v) => set(i, 'officeLocation', v || '')} disabled={!!busy} />
-                </td>
-                <td>
-                  <TextField value={r.businessPhones} ariaLabel={`${i + 1}번째 사무실 전화`} onChange={(_, v) => set(i, 'businessPhones', v || '')} disabled={!!busy} styles={{ root: { minWidth: 100 } }} />
-                </td>
+                {more && (
+                  <>
+                    <td>
+                      <TextField value={r.department} ariaLabel={`${i + 1}번째 부서`} onChange={(_, v) => set(i, 'department', v || '')} disabled={!!busy} />
+                    </td>
+                    <td>
+                      <TextField value={r.jobTitle} ariaLabel={`${i + 1}번째 직함`} onChange={(_, v) => set(i, 'jobTitle', v || '')} disabled={!!busy} />
+                    </td>
+                    <td>
+                      <TextField value={r.officeLocation} ariaLabel={`${i + 1}번째 사무실`} onChange={(_, v) => set(i, 'officeLocation', v || '')} disabled={!!busy} />
+                    </td>
+                    <td>
+                      <TextField value={r.businessPhones} ariaLabel={`${i + 1}번째 사무실 전화`} onChange={(_, v) => set(i, 'businessPhones', v || '')} disabled={!!busy} styles={{ root: { minWidth: 100 } }} />
+                    </td>
+                  </>
+                )}
                 <td>
                   <button type="button" className={styles.chipX} aria-label={`${i + 1}번째 줄 지우기`} title="줄 지우기" disabled={!!busy || rows.length === 1} onClick={() => setRows(rows.filter((_, j) => j !== i))}>
                     ✕
@@ -214,15 +260,32 @@ export function NewUserTab(p: ITabProps): React.ReactElement {
       </div>
       <div style={{ marginTop: 6, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         <DefaultButton text="+ 줄 더하기" disabled={!!busy || rows.length >= 100} onClick={() => setRows(rows.concat([blank()]))} />
+        <DefaultButton
+          text={more ? '부서·직함·사무실·사무실 전화 칸 접기' : '부서·직함·사무실·사무실 전화도 적기'}
+          title={moreFilled ? '적은 값이 있어 접을 수 없습니다' : undefined}
+          disabled={!!busy || moreFilled}
+          onClick={() => setMoreOpen(!more)}
+        />
       </div>
       <details style={{ marginTop: 6 }}>
         <summary>엑셀에서 여러 명 붙여 넣기</summary>
+        <p className={styles.muted} style={{ margin: '4px 0' }}>
+          엑셀에서 아래 순서의 칸을 복사해 붙여 넣습니다. 머리글 줄(성·이름·계정 주소 등)까지 함께 복사하면 그 머리글대로 읽습니다.
+        </p>
+        <ol style={{ margin: '0 0 4px', paddingLeft: 22 }}>
+          {PASTE_COLS.map((c) => (
+            <li key={c}>{c}</li>
+          ))}
+        </ol>
+        <p className={styles.muted} style={{ margin: '0 0 4px' }}>
+          머리글 없이 4칸 이하만 붙이면 예전 순서({OLD_COLS.join(' · ')})로 읽습니다. 붙인 뒤 표에서 칸이 맞는지 꼭 확인합니다.
+        </p>
         <TextField
           multiline
           rows={4}
           value={paste}
           onChange={(_, v) => setPaste(v || '')}
-          placeholder={'엑셀에서 성 · 이름 · 표시 이름 · 계정 주소 · 부서 · 직함 · 사무실 · 사무실 전화 순서로 복사해 붙여 넣습니다(표시 이름은 비우면 성+이름).\n예) 홍	길동	홍길동	gildong	교무부	교사	교무실	123'}
+          placeholder={'예) 홍	길동	홍길동	gildong	교무부	교사	교무실	123'}
           disabled={!!busy}
         />
         <DefaultButton

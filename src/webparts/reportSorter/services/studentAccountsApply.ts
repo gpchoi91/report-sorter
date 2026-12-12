@@ -1,5 +1,5 @@
 import { IMailOp } from './exoRunner';
-import { IDirStudent, ISaGroup, ISaPlan, ISaSku, ISaStudent, SaProfile, SaProfileField, SA_PROFILE_LABEL, classOfGroup, idOfUpn, isStudentUpn, profileBody, profileOfDir, renameOrder, skuName, sortSkus } from './studentAccounts';
+import { IDirStudent, ISaGroup, ISaPlan, ISaSku, ISaStudent, SaProfile, SaProfileField, SA_PROFILE_LABEL, classOfGroup, idOfUpn, isStudentUpn, profileBody, profileOfDir, renameOrder, skuName, sortSkus, splitKoreanName } from './studentAccounts';
 
 /**
  * 학생 계정(M365) 실제 바꾸기·되돌리기.
@@ -200,8 +200,10 @@ export class SaBusyError extends Error {
 
 const PROFILE_SELECT = 'surname,givenName,displayName,jobTitle,department,officeLocation,businessPhones';
 /** 새 계정 만들기 본문 */
-export function createBody(s: Pick<ISaStudent, 'toUpn' | 'toDisplay' | 'grade' | 'cls' | 'profile'>, password: string, usageLocation: string): Record<string, unknown> {
-  const p = s.profile || {};
+export function createBody(s: Pick<ISaStudent, 'toUpn' | 'toDisplay' | 'grade' | 'cls' | 'profile'> & { name?: string }, password: string, usageLocation: string): Record<string, unknown> {
+  // 성·이름 칸을 둘 다 비웠으면 명단 이름으로 나눠 채움(학적변동 계정 만들기와 같게)
+  const sp = s.profile && (s.profile.surname !== undefined || s.profile.givenName !== undefined) ? undefined : splitKoreanName(s.name || '');
+  const p: SaProfile = { ...(sp && sp.surname ? sp : {}), ...(s.profile || {}) };
   const b: Record<string, unknown> = {
     accountEnabled: true,
     displayName: s.toDisplay,
@@ -1027,7 +1029,7 @@ export const UPLOAD_HELP = [
   "'지금 학생 명단을 채운 양식'으로 받은 파일은 지금 학생이 미리 채워져 있습니다. 학년·반·번호 칸만 새 반 편성대로 채우고, 졸업생·전출생 줄은 지웁니다. 학년·반·번호가 빈 줄이 있으면 올릴 때 막힙니다.",
   "'반 그룹': 비워 두면 새 반의 반 그룹(예: 1학년 10반 → 110@ 메일 그룹)에 넣고 옛 반 그룹에서 뺍니다. 다른 그룹에 넣을 학생만 그 그룹 메일 주소(예: 110@학교 도메인 또는 110)를 적습니다.",
   "'추가 그룹': 반 그룹 말고 더 넣을 그룹(동아리·학년 전체·방과후 등)을 적습니다. 여럿이면 쉼표(,)로 나눕니다(예: grade1@daejin.sen.hs.kr, 과학동아리). 그룹 메일 주소나 정확한 그룹 이름으로 적고(이름에 쉼표가 있으면 메일 주소로), 적은 그룹에 넣기만 합니다(다른 회원은 빼지 않음). 메일 그룹은 반 그룹 모양이거나 관리 › 메일 그룹 자동 실행에서 허용한 그룹이면 자동 실행기로, 아니면 명령 파일로 넣습니다.",
-  "'성'·'이름(성 빼고)'·'표시 이름'·'직함'·'부서'·'사무실'·'사무실 전화': 학생 계정의 정보를 바꿉니다. 비워 두면 그대로 둡니다(표시 이름은 화면의 이름 형식, 부서는 '1학년 3반', 직함은 새 계정이면 '학생'). 적은 칸만 바꾸고, 적은 값은 표시 이름·부서보다 먼저 씁니다(예: 성 김, 이름 민준, 표시 이름 김민준).",
+  "'성'·'이름(성 빼고)'·'표시 이름'·'직함'·'부서'·'사무실'·'사무실 전화': 학생 계정의 정보를 바꿉니다. 비워 두면 그대로 둡니다(표시 이름은 화면의 이름 형식, 부서는 '1학년 3반', 직함은 새 계정이면 '학생'). 적은 칸만 바꾸고, 적은 값이 앱이 정하는 값보다 먼저입니다. 칸을 지우려면 '-'를 적습니다(표시 이름은 지울 수 없음). 표시 이름에는 명단 이름이 그대로 들어가야 합니다(예: 김민준, 20305 김민준). 받은 양식에는 성·이름·직함·사무실·사무실 전화가 지금 값으로 채워져 있습니다.",
   "'라이선스': 비워 두면 지금 라이선스를 그대로 둡니다(새 계정은 화면에서 고른 라이선스). 적으면 적은 라이선스만 남깁니다(여럿이면 쉼표로 나눔, 예: Office 365 A1 (학생)). '없음'이라고 적으면 모두 회수합니다. 그룹으로 받은 라이선스는 여기서 뺄 수 없습니다.",
   "'참고(앱이 읽지 않음)' 칸은 지금 반·지금 그룹·확인할 점을 적어 둔 칸입니다. 고치거나 지워도 됩니다.",
   '머리글(색칠된 첫 줄) 이름은 바꾸거나 지우지 않습니다. 다른 파일에서 복사할 때는 값으로 붙여넣기(붙여넣기 › 값만 붙여넣기) 합니다.',
@@ -1116,6 +1118,7 @@ export function accountList(
         handOut,
         usable,
         licKnown: !!skus.length && lic.every((x) => x.indexOf('(이름 모름') !== 0),
+        prof: profileOfDir(u),
         mismatch: notes.indexOf('학번 반과 그룹 반이 다름') >= 0,
         // 지금 학년도 주소 먼저, 그다음 학번 순
         key: [prefixOf(u) === main ? 0 : 1, g || 9, c || 99, n || 99, id, lower(u.userPrincipalName)],
@@ -1167,7 +1170,9 @@ export function accountList(
       const rest = r.row[12].split(', ').filter((x) => x && x !== '로그인 막힘');
       const note = [`지금 ${g}학년 ${c}반 ${n}번`, r.row[7] ? `지금 그룹 ${r.row[7]}` : '', g === '3' ? '졸업이면 이 줄 지우기' : '', r.row[10] === '막힘' ? '휴학 등으로 로그인 막힘: 다니지 않으면 이 줄 지우기' : '', ...rest].filter((x) => x).join(', ');
       // 라이선스는 이름을 모두 알 때만 지금 값으로 채운다(그대로 두면 바뀌지 않음). 반 그룹은 비워 새 반 그룹으로
-      return ['', '', '', name, id, upn, '', '', r.licKnown ? r.row[9] : '', '', '', '', '', '', '', '', note];
+      // 계정 정보는 성·이름·직함·사무실·사무실 전화만 지금 값으로(표시 이름·부서는 옛 학번·옛 반이 남지 않게 비움)
+      const p = r.prof;
+      return ['', '', '', name, id, upn, '', '', r.licKnown ? r.row[9] : '', p.surname, p.givenName, '', p.jobTitle, '', p.officeLocation, p.businessPhones, note];
     });
   const uploadOtherYear = rows.filter((r) => r.usable && !(main ? r.pre === main : !r.pre)).length;
   return { rows: rows.map((r) => r.row), sheets, excluded: rows.filter((r) => !r.handOut).length, prefixes: many ? pres : [], upload, uploadOtherYear, uploadPrefix: main || '' };

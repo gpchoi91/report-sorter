@@ -579,7 +579,7 @@ describe('되돌리기', () => {
     expect(r.ok).toBe(1);
     expect(t.users.a.department).toBe('교무부');
     expect(t.users.a.jobTitle).toBe('교감');
-    expect(t.history!.runs[0].items[0].undoNote).toContain('직책');
+    expect(t.history!.runs[0].items[0].undoNote).toContain('직함');
   });
 
   it('61. 바꾸지 못했던 분은 되돌릴 것 없음', async () => {

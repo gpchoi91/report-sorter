@@ -33,8 +33,8 @@ export type AcctField = 'department' | 'jobTitle' | 'businessPhones' | 'officeLo
 export const ACCT_FIELDS: AcctField[] = ['department', 'jobTitle', 'businessPhones', 'officeLocation', 'surname', 'givenName', 'displayName'];
 export const FIELD_LABEL: Record<AcctField, string> = {
   department: '부서',
-  jobTitle: '직책',
-  businessPhones: '내선',
+  jobTitle: '직함',
+  businessPhones: '사무실 전화',
   officeLocation: '사무실',
   surname: '성',
   givenName: '이름(성 빼고)',
@@ -48,7 +48,7 @@ const NO_CLEAR: AcctField[] = ['displayName'];
 export const USER_WRITE_SCOPE = 'https://graph.microsoft.com/User.ReadWrite.All';
 export const ACCT_HISTORY_FILE = '계정 정보 바꾸기 기록.json';
 export const ACCT_SHEET = '선생님 계정 정보';
-export const ACCT_HEADERS = ['이름', '메일', '부서', '직책', '내선', '사무실', '성', '이름(성 빼고)', '표시 이름'];
+export const ACCT_HEADERS = ['이름(확인용)', '메일', '부서', '직함', '사무실 전화', '사무실', '성', '이름(성 빼고)', '표시 이름'];
 /** 그룹·라이선스 칸(1.86.0)과 앱이 읽지 않는 참고 칸 */
 export const ACCT_ACCESS_HEADERS = ['그룹', '라이선스'];
 export const ACCT_NOTE_HEADER = '참고(앱이 바꾸지 않는 그룹·라이선스)';
@@ -213,7 +213,7 @@ export function headerField(h: string): AcctField | AccessKind | 'groupsBase' | 
   if (/^(그룹|소속그룹|그룹소속|그룹팀|팀그룹|그룹명|그룹이름|그룹목록|보안그룹|groups?)$/.test(t)) return 'groups';
   if (/^(라이선스|라이센스|라이선스목록|라이센스목록|사용권|licenses?)$/.test(t)) return 'licenses';
   if (/^(학교)?(이메일|메일|e-?mail|계정|아이디|upn|메일주소|이메일주소|학교메일|계정메일)$/.test(t)) return 'mail';
-  if (/^(이름|성명|교사|교사명|선생님|성함)$/.test(t)) return 'name';
+  if (/^(이름|이름확인용|성명|교사|교사명|선생님|성함)$/.test(t)) return 'name';
   if (/^(표시이름|표시명|displayname)$/.test(t)) return 'displayName';
   if (/^(성|성씨|surname|lastname)$/.test(t)) return 'surname';
   if (/^(이름성빼고|이름성제외|성뺀이름|이름만|givenname|firstname)$/.test(t)) return 'givenName';
@@ -294,7 +294,7 @@ export function parseAcctSheets(sheets: IAcctSheet[]): IAcctParsed {
       issues: [
         {
           level: 'error',
-          text: "메일 칸과 바꿀 칸(부서·직책·내선·사무실·그룹·라이선스 중 하나 이상)이 있는 머리글 줄을 찾지 못했습니다. '빈 양식'으로 받은 양식에 적어 올려 주세요."
+          text: "메일 칸과 바꿀 칸(부서·직함·사무실 전화·사무실·성·이름(성 빼고)·표시 이름·그룹·라이선스 중 하나 이상)이 있는 머리글 줄을 찾지 못했습니다. '빈 양식'으로 받은 양식에 적어 올려 주세요."
         }
       ]
     };
@@ -402,7 +402,7 @@ export function parseAcctSheets(sheets: IAcctSheet[]): IAcctParsed {
   issues.forEach((x) => {
     if (x.level === 'error' && x.mail) bad[x.mail] = true;
   });
-  if (!fields.length && !access.length) issues.push({ level: 'error', text: '바꿀 칸(부서·직책·내선·사무실·그룹·라이선스)이 없습니다.' });
+  if (!fields.length && !access.length) issues.push({ level: 'error', text: '바꿀 칸(부서·직함·사무실 전화·사무실·성·이름(성 빼고)·표시 이름·그룹·라이선스)이 없습니다.' });
   if (hiddenSkipped) issues.push({ level: 'warn', text: `숨긴 줄 ${hiddenSkipped}개는 건너뛰었습니다. 바꾸려면 엑셀에서 숨기기·필터를 풀고 다시 올려 주세요.` });
   return {
     sheet: pick.name,
@@ -1097,11 +1097,11 @@ export async function rollbackAcctRun(deps: IAcctDeps, at: string): Promise<IAcc
 
 export const ACCT_HELP = [
   "한 줄에 선생님 한 분씩 적습니다. '메일'은 꼭 적어야 합니다(학교 Microsoft 365 계정 메일). 앱은 메일로 계정을 찾고, 이름은 확인용으로만 씁니다.",
-  '부서·직책(직함)·내선(사무실 전화)·사무실·성·이름(성 빼고)·표시 이름 중 바꿀 칸만 적습니다. 빈 칸은 지금 값을 그대로 둡니다.',
+  '부서·직함·사무실 전화(내선)·사무실·성·이름(성 빼고)·표시 이름 중 바꿀 칸만 적습니다. 빈 칸은 지금 값을 그대로 둡니다. 첫 칸 이름(확인용)은 맞는 선생님인지 보는 칸이라 고쳐도 바뀌지 않습니다(바꾸려면 표시 이름 칸). 예전 양식의 직책·내선 칸도 그대로 읽습니다.',
   "'표시 이름'은 Teams·Outlook과 이 앱의 선생님 목록에 보이는 이름입니다. 바꾸면 앱 곳곳의 선생님 이름도 바뀌니(시간표·명단의 이름과 같아야 함) 꼭 필요할 때만 바꿉니다. 표시 이름은 지울 수 없습니다.",
   "값을 지우려면 그 칸에 - (빼기 표시) 하나만 적습니다.",
   "바꾸지 않을 항목은 칸(열)을 통째로 지워도 됩니다. 메일 칸과 '처음' 칸은 지우지 않습니다.",
-  '내선은 전화번호 하나만 적습니다(예: 032-000-0000 또는 123).',
+  '사무실 전화는 전화번호 하나만 적습니다(예: 032-000-0000 또는 123).',
   "그룹·라이선스 칸에는 그 선생님이 가질 '전체 목록'을 쉼표(,)로 나눠 적습니다. 목록에 새로 적은 것은 넣고, 지금 있는데 목록에서 지운 것은 뺍니다.",
   "그룹·라이선스 칸이 비어 있으면 그대로 둡니다('빈 칸은 지우기'를 골라도 그대로). 모두 빼려면 - 하나만 적습니다.",
   "그룹·라이선스 이름은 '지금 값을 채운 양식'에 적힌 이름 그대로 적습니다. 이름이 같은 그룹이 여럿이면 그룹 메일 주소로 적습니다.",

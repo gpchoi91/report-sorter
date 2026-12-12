@@ -986,3 +986,28 @@ describe('관리센터 기록 폴더 지키기', () => {
     expect(d.log).toEqual([]);
   });
 });
+
+describe('1.93.0 계정 만들기 붙여 넣기', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+  const { parsePasted } = require('../components/M365Create') as typeof import('../components/M365Create');
+  test('8칸 새 순서', () => {
+    const r = parsePasted('홍\t길동\t홍길동\tgildong@s.kr\t교무부\t교사\t교무실\t123', 's.kr');
+    expect(r[0]).toMatchObject({ surname: '홍', givenName: '길동', name: '홍길동', local: 'gildong', department: '교무부', jobTitle: '교사', officeLocation: '교무실', businessPhones: '123' });
+  });
+  test('머리글 없이 4칸 이하는 예전 순서', () => {
+    const r = parsePasted('홍길동\tgildong\t교무부\t교사', 's.kr');
+    expect(r[0]).toMatchObject({ name: '홍길동', local: 'gildong', department: '교무부', jobTitle: '교사', surname: '' });
+  });
+  test('머리글 줄이 있으면 머리글대로(4칸이어도)', () => {
+    const r = parsePasted('성\t이름\t표시 이름\t계정 주소\n홍\t길동\t홍길동\tgildong', 's.kr');
+    expect(r).toHaveLength(1);
+    expect(r[0]).toMatchObject({ surname: '홍', givenName: '길동', name: '홍길동', local: 'gildong' });
+    const old = parsePasted('이름\t메일\t부서\n홍길동\tgildong@s.kr\t교무부', 's.kr');
+    expect(old[0]).toMatchObject({ name: '홍길동', local: 'gildong', department: '교무부' });
+  });
+  test("성이 '성'인 분의 줄은 머리글로 버리지 않음", () => {
+    const r = parsePasted('성\t민수\t성민수\tminsu\t교무부', 's.kr');
+    expect(r).toHaveLength(1);
+    expect(r[0]).toMatchObject({ surname: '성', givenName: '민수', local: 'minsu' });
+  });
+});

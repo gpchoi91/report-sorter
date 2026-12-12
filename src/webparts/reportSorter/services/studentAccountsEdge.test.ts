@@ -21,6 +21,8 @@ import {
   restrictPlan,
   rosterLooksNew,
   targetUpn,
+  profileBody,
+  splitKoreanName,
   yearMismatch
 } from './studentAccounts';
 import {
@@ -2281,5 +2283,55 @@ describe('1.93.0 계정 정보 칸(성·이름·표시 이름·직함·부서·�
     const it = r.items.find((x) => x.kind === 'profile');
     expect(it?.status).toBe('skipped');
     expect(f.users[a.id].department).toBe('학생회');
+  });
+});
+
+describe('1.93.0 검토 1회차: 계정 정보 칸 예외', () => {
+  test("'-'는 지우기(표시 이름은 무시)", () => {
+    const a = acct(up(27, '20101'), '20101 김하나', { jobTitle: '반장', officeLocation: '3층' } as never);
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 직함: '-', 사무실: '없음', '표시 이름': '-' })], dir: [a] }));
+    expect(p.profiles![0].after).toEqual({ jobTitle: '', officeLocation: '' });
+    expect(profileBody(p.profiles![0].after)).toEqual({ jobTitle: null, officeLocation: null });
+  });
+  test('표시 이름에 명단 이름이 없으면 알리고 바꾸지 않음(학번·괄호는 괜찮음)', () => {
+    const a = acct(up(27, '20101'), '20101 김하나');
+    const bad = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '표시 이름': '3학년 김하나' })], dir: [a] }));
+    expect(bad.columnIssues.some((x) => x.kind === 'profile' && /표시 이름/.test(x.text))).toBe(true);
+    expect(bad.profiles || []).toHaveLength(0);
+    const ok = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '표시 이름': '20101 김하나(방송부)' })], dir: [a] }));
+    expect(ok.profiles![0].after.displayName).toBe('20101 김하나(방송부)');
+  });
+  test('주소 바꾸는 학생의 부서 칸이 옛 반 그대로면 새 반으로', () => {
+    const a = acct(up(26, '10101'), '10101 김하나', { department: '1학년 1반' } as never);
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 부서: '1학년 1반' })], dir: [a] }));
+    expect(p.students[0].action).toBe('rename');
+    expect(itemsOf(p).find((x) => x.kind === 'rename')?.after?.department).toBe('2학년 1반');
+  });
+  test('사무실 전화가 여러 개인 계정은 전화 칸을 바꾸지 않고 알림', () => {
+    const a = acct(up(27, '20101'), '20101 김하나', { businessPhones: ['111', '222'] } as never);
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '사무실 전화': '333', 직함: '반장' })], dir: [a] }));
+    expect(p.profiles![0].after).toEqual({ jobTitle: '반장' });
+    expect(p.columnIssues.some((x) => /사무실 전화 번호가 2개/.test(x.text))).toBe(true);
+  });
+  test('동기화 계정은 계정 정보 칸을 바꾸지 않고 알림', () => {
+    const a = acct(up(27, '20101'), '20101 김하나', { onPremisesSyncEnabled: true } as never);
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 직함: '반장' })], dir: [a] }));
+    expect(p.profiles || []).toHaveLength(0);
+    expect(p.columnIssues.some((x) => x.kind === 'profile' && /동기화/.test(x.text))).toBe(true);
+  });
+  test('성·이름 나누기: 두 글자 성, 4글자 이름', () => {
+    expect(splitKoreanName('김민준')).toEqual({ surname: '김', givenName: '민준' });
+    expect(splitKoreanName('이 산')).toEqual({ surname: '이', givenName: '산' });
+    expect(splitKoreanName('남궁민수')).toEqual({ surname: '남궁', givenName: '민수' });
+    expect(splitKoreanName('황보민')).toEqual({ surname: '황보', givenName: '민' });
+    expect(splitKoreanName('선우진')).toEqual({ surname: '선', givenName: '우진' });
+    expect(splitKoreanName('김수한무')).toEqual({ surname: '', givenName: '' });
+    expect(splitKoreanName('John')).toEqual({ surname: '', givenName: '' });
+  });
+  test('새 계정: 성·이름 칸을 비우면 명단 이름으로 나눠 채움, 적은 값이 먼저', () => {
+    expect(createBody({ toUpn: '27_10101@d', toDisplay: '새', grade: 1, cls: 1, name: '남궁민수' }, 'Pw!12345', 'KR')).toMatchObject({ surname: '남궁', givenName: '민수' });
+    const b = createBody({ toUpn: '27_10101@d', toDisplay: '새', grade: 1, cls: 1, name: '김민준', profile: { givenName: '민' } }, 'Pw!12345', 'KR');
+    expect(b.givenName).toBe('민');
+    expect(b.surname).toBeUndefined();
   });
 });

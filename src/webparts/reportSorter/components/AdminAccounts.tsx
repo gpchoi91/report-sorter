@@ -508,7 +508,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
   return (
     <div>
       <AcctIntro
-        what="엑셀로 선생님들의 Microsoft 365 계정 정보(부서·직책·내선·사무실)와 그룹·라이선스를 한꺼번에 바꿉니다. 부서 등은 Teams·Outlook 프로필에 보이는 값입니다."
+        what="엑셀로 선생님들의 Microsoft 365 계정 정보(성·이름·표시 이름·부서·직함·사무실 전화·사무실)와 그룹·라이선스를 한꺼번에 바꿉니다. 부서 등은 Teams·Outlook 프로필에 보이는 값입니다."
         steps={['양식 받기', '고쳐서 올리기', '미리 보기 확인', '바꾸기']}
       >
         <div>바꾸기 전 값은 기록에 남아 되돌릴 수 있습니다.</div>
@@ -580,7 +580,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
       <DropZone
         icon="👩‍🏫"
         title="선생님 계정 정보 엑셀을 여기로 끌어 놓으세요"
-        hint="또는 눌러서 고르기 · 메일 · 부서 · 직책 · 내선 · 사무실 · 그룹 · 라이선스"
+        hint="또는 눌러서 고르기 · 메일 · 성 · 이름 · 표시 이름 · 부서 · 직함 · 사무실 전화 · 사무실 · 그룹 · 라이선스"
         label="선생님 계정 정보 엑셀 고르기"
         disabled={!!busy}
         onFile={(f) => {
@@ -663,7 +663,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
                     <div className={styles.muted} style={{ fontSize: 12, marginLeft: 28, wordBreak: 'keep-all' }}>
                       {blankClears
                         ? `엑셀의 빈 칸 ${clearCount}개가 Microsoft 365에서도 지워집니다(표에서 '(비어 있음)'으로 바뀌는 줄). 하이픈( - )은 적은 칸만 지우고, 이 선택을 켜면 엑셀의 빈 칸 전부를 지웁니다. 그룹·라이선스 칸은 이 선택과 상관없이 빈 칸이면 그대로입니다.`
-                        : `지금은 빈 칸이라 예전 값이 남는 칸이 ${plan.keptBlank}개입니다. 새 학년도에 부장에서 내려온 선생님 직책처럼 비워야 할 값이 있으면 켜 주세요('지금 값을 채운 양식'으로 전체를 맞출 때).`}
+                        : `지금은 빈 칸이라 예전 값이 남는 칸이 ${plan.keptBlank}개입니다. 새 학년도에 부장에서 내려온 선생님 직함처럼 비워야 할 값이 있으면 켜 주세요('지금 값을 채운 양식'으로 전체를 맞출 때).`}
                     </div>
                   </div>
                 </div>

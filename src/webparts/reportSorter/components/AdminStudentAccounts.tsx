@@ -130,7 +130,7 @@ export function addUploadSheets(wb: ExcelBook, rows: string[][]): void {
   UPLOAD_HEADERS.forEach((_, i) => {
     if (i >= 3) ws.getColumn(i + 1).numFmt = '@';
   });
-  [6, 5, 6, 12, 10, 32, 26, 30, 30, 8, 12, 14, 10, 12, 12, 14, 50].forEach((w, i) => (ws.getColumn(i + 1).width = w));
+  [6, 5, 6, 12, 10, 32, 26, 30, 30, 8, 14, 18, 10, 12, 12, 14, 50].forEach((w, i) => (ws.getColumn(i + 1).width = w));
   const head = ws.getRow(1);
   head.font = { bold: true };
   head.eachCell((cell, col) => {
@@ -1057,19 +1057,23 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
 
           {(plan.profiles || []).length > 0 && (
             <>
-              <SubTitle>계정 정보 칸(성·이름·표시 이름·직함·부서·사무실·사무실 전화)</SubTitle>
+              <SubTitle>계정 정보 바꾸기</SubTitle>
               <p style={{ margin: '4px 0', wordBreak: 'keep-all' }}>
-                계정 정보를 바꿀 재학생 {(plan.profiles || []).length}명. 새 계정은 만들 때 적은 값으로 만듭니다. 바꾼 뒤 기록에서 되돌릴 수 있습니다.
+                양식의 성·이름·표시 이름·직함·부서·사무실·사무실 전화 칸을 적은 재학생 {(plan.profiles || []).length}명의 값을 바꿉니다. 새 계정은 만들 때 적은 값으로 만듭니다. 바꾼 뒤 기록에서 되돌릴 수 있습니다.
               </p>
               <details>
                 <summary>바뀌는 값 보기</summary>
                 <ul style={{ margin: '4px 0', paddingLeft: 18, wordBreak: 'keep-all' }}>
                   {(plan.profiles || []).map((x) => (
                     <li key={x.id}>
-                      {x.id} {x.name}:{' '}
-                      {(Object.keys(x.after) as SaProfileField[])
-                        .map((f) => `${SA_PROFILE_LABEL[f]} '${x.before[f] || '(빈 칸)'}' → '${x.after[f]}'`)
-                        .join(', ')}
+                      {x.id} {x.name}
+                      <ul style={{ margin: '2px 0 4px', paddingLeft: 16 }}>
+                        {(Object.keys(x.after) as SaProfileField[]).map((f) => (
+                          <li key={f}>
+                            {SA_PROFILE_LABEL[f]}: {x.before[f] || '(빈 칸)'} → {x.after[f] || '(지움)'}
+                          </li>
+                        ))}
+                      </ul>
                     </li>
                   ))}
                 </ul>
