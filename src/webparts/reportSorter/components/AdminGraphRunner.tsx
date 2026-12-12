@@ -106,6 +106,9 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   const [schedErr, setSchedErr] = React.useState(false);
   const [schedNonce, setSchedNonce] = React.useState(0);
   const latestRef = React.useRef<IAppSettings | undefined>();
+  React.useEffect(() => {
+    latestRef.current = undefined;
+  }, [data.settings]);
   const lock = React.useRef(false);
 
   const admins = React.useMemo(() => mails(effectiveAdmins(config, data.settings)), [config, data.settings]);
@@ -341,15 +344,28 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     }
   };
 
-  const icsNow = data.settings.schoolCal && data.settings.schoolCal.url ? data.settings.schoolCal.url.trim() : undefined;
-  const calNow = data.settings.academicSync && data.settings.academicSync.mailbox ? data.settings.academicSync.mailbox.trim().toLowerCase() : '';
-  const metaDirty =
-    !!saved &&
-    (admins.join(',') !== (saved.admins || []).join(',') ||
-      managers.join(',') !== (saved.managers || []).join(',') ||
-      (icsNow || '') !== (saved.icsUrl || '') ||
-      calNow !== (saved.calMailbox || '') ||
-      ((data.settings.academicSync && data.settings.academicSync.calendarId) || '') !== (saved.calId || ''));
+  // 지금 값도 저장할 때와 같은 규칙(cleanTaskConfig)으로 다듬어 견준다(주소 모양·대소문자·순서 차이로 늘 '다름'이 되지 않게)
+  // 저장 때 읽은 최신 설정(화면 설정이 바뀌면 버림): 저장한 값과 견줄 기준
+  const curSettings = latestRef.current || data.settings;
+  const now = cleanTaskConfig({
+    admins,
+    managers,
+    icsUrl: curSettings.schoolCal && curSettings.schoolCal.url,
+    calMailbox: curSettings.academicSync && curSettings.academicSync.mailbox,
+    calId: curSettings.academicSync && curSettings.academicSync.calendarId
+  });
+  const icsNow = now.icsUrl;
+  const calNow = now.calMailbox || '';
+  const icsRejected = !!(curSettings.schoolCal && curSettings.schoolCal.url && curSettings.schoolCal.url.trim()) && !icsNow;
+  const diffs: string[] = !saved
+    ? []
+    : [
+        now.admins.join(',') !== (saved.admins || []).join(',') ? '앱 관리자 명단' : '',
+        now.managers.join(',') !== (saved.managers || []).join(',') ? '담당자 명단' : '',
+        (icsNow || '') !== (saved.icsUrl || '') ? '학사력 공개 주소' : '',
+        calNow !== (saved.calMailbox || '') || (now.calId || '') !== (saved.calId || '') ? '학사력 계정' : ''
+      ].filter(Boolean);
+  const metaDirty = diffs.length > 0;
   const dirty = !!draft && !!saved && (metaDirty || JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved)));
   useLeaveGuard(!!busy || dirty);
   const featDirty = (k: TaskKey): boolean => !!draft && !!saved && JSON.stringify(sigOf({ ...saved, features: { ...saved.features, [k]: draft.features[k] } })) !== JSON.stringify(sigOf(saved));
@@ -450,7 +466,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
           )}
           {metaDirty && saved && saved.runbookVersion === GRAPH_RUNBOOK_VERSION && (
             <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
-              앱 관리자·담당자 명단(또는 학사력 계정·주소)이 실행기에 저장된 것과 다릅니다. 실행기는 저장된 옛 값을 계속 믿습니다(폴더 권한·졸업생 명단 승인·보호 계정·학사력). Azure 구독 소유자 계정으로 아래 &apos;켜기/끄기·요일·시각 저장&apos;을 눌러 주세요.
+              {diffs.join('·')}이(가) 실행기에 저장된 것과 다릅니다. 실행기는 저장된 옛 값을 계속 믿습니다(폴더 권한·졸업생 명단 승인·보호 계정·학사력). Azure 구독 소유자 계정으로 아래 &apos;켜기/끄기·요일·시각 저장&apos;을 눌러 주세요.
               관리자가 바뀔 때는 떠나는 분이 새 관리자를 구독 소유자로 먼저 추가해 두어야 합니다.
             </MessageBar>
           )}
@@ -533,6 +549,11 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
                     학사력 계정이 정해지지 않았습니다. 관리 › 학사력 일정 넣기에서 학사력 계정을 정하거나, 관리 › 파일·연결의 &apos;학교 학사력&apos;에 Outlook 게시 주소를 넣어 주세요.
                   </div>
                 )}
+                {m.key === 'calendar' && icsRejected && (
+                  <div className={styles.badText} style={{ marginTop: 6 }}>
+                    관리 › 파일·연결의 학사력 공개 주소 모양이 올바르지 않아(https://로 시작하고 빈칸이 없어야 함) 실행기에 넣지 않았습니다.
+                  </div>
+                )}
                 {m.key === 'calendar' && (calNow || icsNow) && (
                   <div className={styles.muted} style={{ marginTop: 6, wordBreak: 'keep-all' }}>
                     {saved && saved.runbookVersion !== GRAPH_RUNBOOK_VERSION
@@ -592,7 +613,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
               {saved && dirty && (
                 <span className={styles.badText} style={{ wordBreak: 'keep-all' }} role="status">
                   {metaDirty && !(draft && JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved)))
-                    ? '앱 관리자·담당자 명단이나 학사력 주소가 바뀌어 저장이 필요합니다(실행기는 저장한 값만 믿습니다).'
+                    ? `${diffs.join('·')}이(가) 바뀌어 저장이 필요합니다(실행기는 저장한 값만 믿습니다).`
                     : '저장하지 않은 바뀐 내용이 있습니다.'}
                 </span>
               )}
