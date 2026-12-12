@@ -581,14 +581,15 @@ export function buildAcctPlan(parsed: IAcctParsed, users: IAcctUser[], opts: IAc
     let managerIds: { [mail: string]: string } | undefined;
     if ('manager' in r.set && u.manager === undefined) {
       // 같은 까닭이라 줄마다 알리지 않고 끝에 한 번에
+      if ('manager' in after) managerUnknown++;
       delete after.manager;
-      managerUnknown++;
     }
     if ('manager' in after) {
       const mm = after.manager as string;
       let problem = '';
-      if (mm) {
-        const cand = (by[mm] || []).filter((x, i, a) => a.indexOf(x) === i);
+      const cand = mm ? (by[mm] || []).filter((x, i, a) => a.indexOf(x) === i) : [];
+      if (mm && cand.length === 1 && u.manager && u.manager.id === cand[0].id) delete after.manager; // 로그인 주소로 적은 지금 매니저
+      else if (mm) {
         problem = !cand.length
           ? `관리자(매니저) ${mm} 계정을 Microsoft 365에서 찾지 못했습니다. 학교 메일이 맞는지 확인해 주세요.`
           : cand.length > 1
@@ -602,8 +603,7 @@ export function buildAcctPlan(parsed: IAcctParsed, users: IAcctUser[], opts: IAc
                   : cand[0].accountEnabled === false
                     ? `관리자(매니저) ${mm}은(는) 로그인이 막힌(사용 중지) 계정입니다.`
                     : '';
-        if (!problem && u.manager && u.manager.id === cand[0].id) delete after.manager; // 로그인 주소로 적은 같은 사람
-        else if (!problem) {
+        if (!problem) {
           // 지금 값과 같은 모양(메일, 없으면 로그인 주소)으로 기록해 확인·되돌리기가 맞게
           const norm = managerMail(cand[0]);
           after.manager = norm;
@@ -1005,7 +1005,7 @@ export async function applyAcctPlan(deps: IAcctDeps, changes: IAcctChange[]): Pr
               it.managerResult = 'ok';
             } catch (e) {
               it.managerResult = 'fail';
-              if (!Object.keys(plain).length && !loc) throw e;
+              if (!Object.keys(plain).length && !loc) throw Object.assign(new Error(`관리자(매니저)를 바꾸지 못했습니다: ${patchError(e, anyOk())}`), { status: (e as { status?: number }).status });
               errs.push(`관리자(매니저)를 바꾸지 못했습니다: ${patchError(e, anyOk())}`);
               if ((e as { status?: number }).status === 403) rights = true;
               parts.push('fail');
@@ -1014,7 +1014,7 @@ export async function applyAcctPlan(deps: IAcctDeps, changes: IAcctChange[]): Pr
           it.fieldsResult = 'ok';
         } catch (e) {
           it.fieldsResult = 'fail';
-          errs.push(patchError(e, anyOk()));
+          errs.push(it.managerResult === 'fail' ? String((e as Error).message) : patchError(e, anyOk()));
           if ((e as { status?: number }).status === 403) rights = true;
         }
       }
@@ -1240,7 +1240,7 @@ export const ACCT_HELP = [
   "값을 지우려면 그 칸에 - (빼기 표시) 하나만 적습니다.",
   "바꾸지 않을 항목은 칸(열)을 통째로 지워도 됩니다. 메일 칸과 '처음' 칸은 지우지 않습니다.",
   '사무실 전화는 전화번호 하나만 적습니다(예: 032-000-0000 또는 123).',
-  "'관리자(매니저)' 칸에는 그 선생님의 매니저(윗사람, 예: 부장님)의 학교 메일을 적습니다. Teams·Outlook 조직도에 보입니다. 앱의 관리자나 Microsoft 365 관리자 역할과는 다릅니다. 매니저를 없애려면 - 하나만 적습니다('빈 칸은 지우기'를 골라도 빈 칸은 그대로). 자기 자신·학생·손님(게스트)·로그인이 막힌 계정은 매니저로 정할 수 없습니다.",
+  "'관리자(매니저)' 칸에는 그 선생님의 매니저(윗사람, 예: 부장님)의 학교 메일을 적습니다. Teams·Outlook 조직도에 보입니다. 앱 관리자나 Microsoft 365 관리자 역할과는 다릅니다. 매니저를 없애려면 '-' 하나만 적습니다('빈 칸은 지우기'를 골라도 빈 칸은 그대로). 자기 자신·학생·손님(게스트)·로그인이 막힌 계정은 매니저로 정할 수 없습니다.",
   "그룹·라이선스 칸에는 그 선생님이 가질 '전체 목록'을 쉼표(,)로 나눠 적습니다. 목록에 새로 적은 것은 넣고, 지금 있는데 목록에서 지운 것은 뺍니다.",
   "그룹·라이선스 칸이 비어 있으면 그대로 둡니다('빈 칸은 지우기'를 골라도 그대로). 모두 빼려면 - 하나만 적습니다.",
   "그룹·라이선스 이름은 '지금 값을 채운 양식'에 적힌 이름 그대로 적습니다. 이름이 같은 그룹이 여럿이면 그룹 메일 주소로 적습니다.",

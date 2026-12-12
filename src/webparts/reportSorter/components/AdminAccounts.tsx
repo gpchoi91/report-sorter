@@ -151,7 +151,7 @@ function ChangeLines(p: { before: AcctValues; after: Partial<AcctValues> }): Rea
     <>
       {ACCT_FIELDS.filter((f) => f in p.after).map((f) => (
         <div key={f} style={{ wordBreak: 'keep-all', overflowWrap: 'anywhere' }}>
-          <span className={styles.muted}>{FIELD_LABEL[f]}</span> {f === 'manager' ? p.before[f] || '(없음)' : shown(p.before[f])} → <b>{f === 'manager' ? p.after[f] || '(매니저 지움)' : shown(p.after[f])}</b>
+          <span className={styles.muted}>{FIELD_LABEL[f]}</span> {f === 'manager' ? p.before[f] || '(없음)' : shown(p.before[f])} → <b>{f === 'manager' ? p.after[f] || '(지움)' : shown(p.after[f])}</b>
         </div>
       ))}
     </>
@@ -509,7 +509,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
         ok: !lost.length,
         text: filled
           ? `${pickName ? `'${pickName}' 그룹 선생님 ${staffAccounts(list || []).length}명만 담았습니다. ` : ''}'${acctTemplateName(true)}'을(를) 내려받았습니다. 바꿀 칸만 고쳐 올리면 됩니다(그대로 둔 칸은 바뀌지 않음).${
-              lost.length ? ` ${lost.join('·')}을(를) 읽지 못해 그 칸은 빠졌습니다. ${acc ? acc.skuError || acc.groupError || '' : ''}` : ''
+              lost.length ? ` ${lost.join('·')} 칸을 읽지 못해 그 칸은 빠졌습니다. ${acc ? acc.skuError || acc.groupError || '' : ''}` : ''
             }`
           : `'${acctTemplateName(false)}'을(를) 내려받았습니다. 적는 방법은 파일 안 '작성 방법' 시트에 있습니다.`
       });
@@ -819,7 +819,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
             {applied.ok > 0 && <div>✅ {applied.ok}명의 계정 정보를 바꿨습니다.</div>}
             {mailOps && !mailDone && <div>📬 메일 그룹 {mailOps.ops.length}건은 아직 바뀌지 않았습니다. 아래 상자에서 &apos;앱에서 바로 바꾸기&apos;를 눌러야 끝납니다.</div>}
             {applied.simulated > 0 && <div>🧪 테스트 주소라 {applied.simulated}명은 바꾼 것처럼 기록만 남겼습니다(실제로는 그대로).</div>}
-            {applied.partial > 0 && <div>⚠ {applied.partial}명은 일부만 바뀌었습니다(그룹·라이선스 중 ❌ 표시). 아래 기록의 &apos;자세히&apos;에서 까닭을 볼 수 있습니다.</div>}
+            {applied.partial > 0 && <div>⚠ {applied.partial}명은 일부만 바뀌었습니다(관리자(매니저)·그룹·라이선스 중 실패한 것). 아래 기록의 &apos;자세히&apos;에서 까닭을 볼 수 있습니다.</div>}
             {applied.unverified > 0 && <div>⏳ {applied.unverified}명은 바꿨지만 바로 확인되지 않았습니다. 몇 분 뒤 Microsoft 365 관리 센터에서 확인해 주세요.</div>}
             {applied.failed > 0 && <div>❌ {applied.failed}명은 바꾸지 못했습니다. 아래 기록의 &apos;자세히&apos;에서 까닭을 볼 수 있습니다.</div>}
             {applied.stoppedForRights && <div>권한 오류가 이어져 나머지는 하지 않았습니다. 로그인한 계정에 사용자 관리자(또는 전역 관리자) 역할이 있는지 확인해 주세요.</div>}

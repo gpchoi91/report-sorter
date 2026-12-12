@@ -962,7 +962,7 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
           : !clear && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mm)
             ? `'관리자(매니저)' 칸(${mraw})은 메일 주소 모양이 아니라 바꾸지 않습니다. 담임 등 선생님의 학교 메일을 적어 주세요.`
             : !clear && !input.people
-              ? '학교 계정 목록을 읽지 못해 관리자(매니저)는 바꾸지 않습니다. 잠시 뒤 다시 읽어 올려 주세요.'
+              ? '학교 계정 목록을 읽지 못해 관리자(매니저)는 바꾸지 않습니다. 잠시 뒤 \'다시 읽기\'를 누르고 다시 올려 주세요.'
               : mm && !found.length
                 ? `관리자(매니저) ${mm} 계정을 찾지 못해 바꾸지 않습니다. 학교 메일이 맞는지 확인해 주세요.`
                 : found.length > 1
@@ -1208,7 +1208,7 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
       const d = s.userId ? dirById[s.userId] : undefined;
       if (!d) return;
       if (d.manager === undefined) {
-        columnIssues.push({ id: s.id, name: s.name, text: '지금 관리자(매니저)를 읽지 못해 관리자 칸은 바꾸지 않습니다. 잠시 뒤 다시 읽어 올려 주세요.', kind: 'profile' });
+        columnIssues.push({ id: s.id, name: s.name, text: '지금 관리자(매니저)를 읽지 못해 관리자(매니저) 칸은 바꾸지 않습니다. 잠시 뒤 \'다시 읽기\'를 누르고 다시 올려 주세요.', kind: 'profile' });
         return;
       }
       const before = personMail(d.manager);

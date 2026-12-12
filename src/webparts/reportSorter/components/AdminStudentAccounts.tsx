@@ -612,7 +612,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       `• 계정 주소 ${n('rename')}명을 옛 주소로(그사이 다시 바뀐 계정은 건너뜀)`,
       `• 반 그룹: 넣은 ${n('groupAdd')}명 빼고, 뺀 ${n('groupRemove')}명 다시 넣기`,
       n('profile') ? `• 계정 정보(성·이름·직함 등) ${n('profile')}명을 바꾸기 전 값으로(그사이 다시 바뀐 칸은 그대로)` : '',
-      n('manager') ? `• 관리자(매니저) ${n('manager')}명을 예전 관리자로(그사이 다시 바뀐 학생은 그대로)` : '',
+      n('manager') ? `• 관리자(매니저) ${n('manager')}명을 예전 값으로(그사이 다시 바뀐 학생은 그대로)` : '',
       created ? `• 이번에 만든 계정 ${created}개 지우기 — 학생이 이미 쓰기 시작했다면 그 학생의 메일·파일도 함께 사라집니다(30일 안에는 관리 센터에서 복구 가능)` : '',
       '• 비밀번호 초기화는 되돌릴 수 없습니다.',
       '• 되돌린 학생은 다시 옛 주소로 로그인해야 합니다. 새 주소는 그 학생 계정에 남아, 같은 주소를 다른 학생에게 주려면 학교 전산 담당자의 정리가 필요할 수 있습니다.'
@@ -721,6 +721,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       audit('admin', '학생 계정 명단 받기', rows.length);
       setList({
         msg: [
+          dir.some((u) => u.manager === undefined) ? '관리자(매니저)를 읽지 못해 그 칸은 비어 있습니다(그대로 올리면 바뀌지 않음).' : '',
           tplGroup ? `'${pickName}' 그룹 학생만 담았습니다. 올리면 일부 학생 명단으로 읽어, 명단에 없는 학생은 반 그룹에서 빼지 않습니다.` : '',
           `@${dom} 학생 계정 ${rows.length}개를 받았습니다. 첫 시트 '${UPLOAD_SHEET}'는 아래 '2. 고쳐서 올리기'에 그대로 올리는 양식이라, 새 학년·반·번호를 채우고 졸업생 줄을 지운 뒤 그대로 올리면 됩니다(지금 학생 ${out.upload.length}명). '계정 자세히' 시트는 관리자용, 반별 시트는 담임께 나눠 줄 지급 명단입니다.`,
           out.prefixes.length ? `주소 학년도가 섞여 있어(${out.prefixes.map((x) => `${x}_`).join(', ')}) 반별 시트를 학년도마다 따로 만들었습니다(시트 이름 앞 두 자리).` : '',
@@ -1174,17 +1175,17 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
           {(plan.managers || []).length > 0 && (
             <>
               <SubTitle>관리자(매니저) 바꾸기</SubTitle>
-              <p style={{ margin: '4px 0', wordBreak: 'keep-all' }}>
-                양식의 &apos;관리자(매니저)&apos; 칸에 적은 메일의 선생님을 학생 {(plan.managers || []).length}명의 관리자로 정합니다(새 계정은 만든 뒤). &apos;-&apos;만 적으면 관리자를 지웁니다. 바꾼 뒤 기록에서 되돌릴 수 있습니다.
+              <p style={{ margin: '4px 0', wordBreak: 'keep-all', overflowWrap: 'anywhere' }}>
+                양식의 &apos;관리자(매니저)&apos; 칸에 적은 메일의 선생님을 학생 {(plan.managers || []).length}명의 관리자(매니저)로 정합니다(새 계정은 만든 뒤). &apos;-&apos; 하나만 적으면 관리자(매니저)를 지웁니다. 바꾼 뒤 기록에서 되돌릴 수 있습니다.
               </p>
               <details>
-                <summary>
-                  바뀌는 관리자 펼쳐서 확인 ({(plan.managers || []).length}명{(plan.managers || []).some((x) => !x.after) ? `, 지우기 ${(plan.managers || []).filter((x) => !x.after).length}명` : ''})
+                <summary style={{ wordBreak: 'keep-all', overflowWrap: 'anywhere' }}>
+                  바뀌는 관리자(매니저) 펼쳐서 확인 ({(plan.managers || []).length}명{(plan.managers || []).some((x) => !x.after) ? `, 지우기 ${(plan.managers || []).filter((x) => !x.after).length}명` : ''})
                 </summary>
                 <ul style={{ margin: '4px 0', paddingLeft: 18, wordBreak: 'keep-all', overflowWrap: 'anywhere', maxHeight: 300, overflow: 'auto' }}>
                   {(plan.managers || []).map((x) => (
                     <li key={x.id}>
-                      {x.id} {x.name}: {x.userId ? x.before || '(없음)' : '새 계정'} → {x.after ? `${x.afterName ? `${x.afterName} ` : ''}${x.after}` : '(매니저 지움)'}
+                      {x.id} {x.name}: {x.userId ? x.before || '(없음)' : '새 계정'} → {x.after ? `${x.afterName ? `${x.afterName} ` : ''}${x.after}` : '(지움)'}
                     </li>
                   ))}
                 </ul>
