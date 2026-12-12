@@ -242,7 +242,7 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
       )}
       {runner && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
-          관리자 역할이 없는 계정이라 &apos;바꾸기&apos;는 학교 실행기가 대신 합니다. 한 번에 1~3분 걸리니 기다려 주세요. 새 비밀번호는 첫 로그인 때 꼭 바꾸게 됩니다. 관리자 역할이 있는 계정과 이 앱의 관리자·담당자 계정은 실행기가 바꾸지 않습니다.
+          선생님 계정에 문제가 있는 것이 아닙니다. 관리자 역할이 없는 계정이라 &apos;바꾸기&apos;는 학교 실행기가 대신 합니다. 한 번에 1~3분 걸리니 기다려 주세요. 새 비밀번호는 첫 로그인 때 꼭 바꾸게 됩니다. 관리자 역할이 있는 계정과 이 앱의 관리자·담당자 계정, Azure에서 실행기 권한이 있는 분의 계정은 실행기로 바꿀 수 없습니다.
         </MessageBar>
       )}
       {test && (

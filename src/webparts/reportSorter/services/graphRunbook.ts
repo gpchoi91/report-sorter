@@ -188,6 +188,18 @@ function Item-Path([string]$folderId, [string]$name) {
   return '/drives/' + $script:cfg.driveId + '/items/' + $folderId + ':/' + [uri]::EscapeDataString($name)
 }
 
+# The runner's own app id (from its Graph token), to tell files it wrote itself
+function Own-AppId() {
+  if ($script:ownApp) { return $script:ownApp }
+  try {
+    $p = (Get-Token $GRAPH).Split('.')[1].Replace('-', '+').Replace('_', '/')
+    while ($p.Length % 4) { $p += '=' }
+    $j = ConvertFrom-Json -InputObject ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($p)))
+    $script:ownApp = Low ([string]$j.appid)
+  } catch { $script:ownApp = '' }
+  return $script:ownApp
+}
+
 # Read a JSON file in a folder: @{ missing; by (last modified email, '' if an app); body; at }
 function Read-JsonFile([string]$folderId, [string]$name) {
   $base = Item-Path $folderId $name
@@ -197,7 +209,8 @@ function Read-JsonFile([string]$folderId, [string]$name) {
   $by = ''
   try { if ($m.b.lastModifiedBy.user) { $by = Low ([string]$m.b.lastModifiedBy.user.email) } } catch { }
   $appOnly = $false
-  try { if (-not $m.b.lastModifiedBy.user -and $m.b.lastModifiedBy.application) { $appOnly = $true } } catch { }
+  # written by this runner: the application is the runner's own app id (SharePoint may also fill a 'user' display name)
+  try { $own = Own-AppId; if ($own -and $m.b.lastModifiedBy.application -and (Low ([string]$m.b.lastModifiedBy.application.id)) -eq $own -and -not ($m.b.lastModifiedBy.user -and $m.b.lastModifiedBy.user.email)) { $appOnly = $true } } catch { }
   $c = G 'GET' ('/drives/' + $script:cfg.driveId + '/items/' + $m.b.id + '/content') $null
   if ($c.s -ge 400 -or $c.s -eq 0) { throw ('read ' + $name + ': ' + $c.s + ' ' + $c.e) }
   $obj = $c.b
@@ -461,7 +474,11 @@ function Task-Folder() {
   $ownerId = [int]$owner.b.Id
   if (-not ($now | Where-Object { [int]$_.PrincipalId -eq $ownerId })) {
     $x = Sp $site 'POST' ($item + '/roleassignments/addroleassignment(principalid=' + $ownerId + ',roledefid=' + [int]$full.b.Id + ')') $null
-    if ($x.s -ge 400 -or $x.s -eq 0) { $res.failed += ('owner group: ' + $x.e) }
+    if ($x.s -ge 400 -or $x.s -eq 0) {
+      Start-Sleep -Seconds 5
+      $x = Sp $site 'POST' ($item + '/roleassignments/addroleassignment(principalid=' + $ownerId + ',roledefid=' + [int]$full.b.Id + ')') $null
+      if ($x.s -ge 400 -or $x.s -eq 0) { $res.failed += ('owner group: ' + $x.e); $res.ownerMissing = $true }
+    }
   }
   # who already has rights (match e-mail or the login name tail)
   $kept = @()
@@ -529,8 +546,12 @@ function Task-Graduates() {
     if (-not $b -or $b.cancelled -eq $true) { continue }
     $blockOn = [string]$b.blockOn; $deleteOn = [string]$b.deleteOn
     if (-not ($blockOn -match '^\d{4}-\d{2}-\d{2}$') -or -not ($deleteOn -match '^\d{4}-\d{2}-\d{2}$')) { continue }
-    # at least 7 days between blocking and deleting (checked here too, not only in the app)
-    if ($deleteOn -lt ([DateTime]::ParseExact($blockOn, 'yyyy-MM-dd', $null).AddDays(7).ToString('yyyy-MM-dd'))) { continue }
+    # only batches an app admin approved
+    if ((People 'admins') -notcontains (Low ([string]$b.approvedByMail))) { continue }
+    # at least 7 days between blocking and deleting (checked here too, not only in the app); a bad date skips only this batch
+    $minDelete = ''
+    try { $minDelete = [DateTime]::ParseExact($blockOn, 'yyyy-MM-dd', $null).AddDays(7).ToString('yyyy-MM-dd'); [void][DateTime]::ParseExact($deleteOn, 'yyyy-MM-dd', $null) } catch { continue }
+    if ($deleteOn -lt $minDelete) { continue }
     $off = @{}; foreach ($x in @($b.removed)) { $off[[string]$x] = $true }
     foreach ($s in @($b.users)) {
       if (-not $s) { continue }
@@ -569,10 +590,11 @@ function Task-Graduates() {
         }
         $st.licAt = IsoNow
       }
-      # delete only on a later run than the block (a blocked day at least), on or after the delete day
-      $blockedDay = ''
-      try { $blockedDay = [DateTime]::Parse([string]$st.blockedAt).ToUniversalTime().AddHours(9).ToString('yyyy-MM-dd') } catch { $blockedDay = $today }
-      if ($today -ge $deleteOn -and $blockedDay -lt $today) {
+      # delete only on or after the delete day AND at least 7 days after the runner really blocked it
+      $deleteFrom = ''
+      try { $deleteFrom = [DateTime]::Parse([string]$st.blockedAt).ToUniversalTime().AddHours(9).AddDays(7).ToString('yyyy-MM-dd') } catch { $deleteFrom = '9999-12-31' }
+      if ($today -lt $deleteOn -or $today -lt $deleteFrom) { $done.waiting++ }
+      else {
         $r = G 'DELETE' ('/users/' + $id) $null
         if ($r.s -eq 404) { $st.goneAt = IsoNow }
         elseif ($r.s -ge 400 -or $r.s -eq 0) { $st.error = ('delete: ' + $r.e); $done.failed++ }
@@ -600,8 +622,10 @@ function Task-Calendar() {
   if (-not $txt) { if ($r.Content -is [byte[]]) { $txt = [Text.Encoding]::UTF8.GetString($r.Content) } else { $txt = [string]$r.Content } }
   if ($txt.Length -gt 0 -and [int][char]$txt[0] -eq 65279) { $txt = $txt.Substring(1) }
   if ($txt.Length -gt 8000000) { return @{ ok = $false; error = 'ics too large' } }
-  if ($txt.IndexOf('BEGIN:VCALENDAR') -lt 0) { return @{ ok = $false; error = 'not a calendar' } }
+  if ($txt.IndexOf('BEGIN:VCALENDAR') -lt 0 -or $txt.IndexOf('END:VCALENDAR') -lt 0) { return @{ ok = $false; error = 'not a calendar' } }
   $n = ([regex]::Matches($txt, 'BEGIN:VEVENT')).Count
+  # never replace a good file with an empty calendar
+  if ($n -eq 0) { return @{ ok = $false; error = 'calendar has no events' } }
   Write-JsonFile $script:cfg.settingsFolderId $FILE_CAL @{ v = 1; source = 'runner'; at = (IsoNow); ics = $txt }
   return @{ ok = $true; events = $n }
 }

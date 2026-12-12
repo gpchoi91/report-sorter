@@ -9,6 +9,7 @@ import { readJson, writeJson } from '../services/store';
 import { centerFolder } from '../services/centerFolder';
 import { ARM, ARM_SCOPES, IRunnerConfig, armError } from '../services/exoRunner';
 import { loadRunnerConfig, runnerDeps } from '../services/exoRunnerStore';
+import { listOperators } from '../services/exoRunner';
 import {
   DAY_NAMES,
   ISchedState,
@@ -99,8 +100,8 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   const [busy, setBusy] = React.useState<string | undefined>();
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [runs, setRuns] = React.useState<{ [k: string]: string | undefined }>({});
+  const [schedErr, setSchedErr] = React.useState(false);
   const lock = React.useRef(false);
-  useLeaveGuard(!!busy);
 
   const admins = React.useMemo(() => mails(effectiveAdmins(config, data.settings)), [config, data.settings]);
   const managers = React.useMemo(() => mails(m365Managers(data.settings)), [data.settings]);
@@ -128,7 +129,16 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
         const tc = t ? cleanTaskConfig(t) : undefined;
         setSaved(tc);
         setDraft(tc || cleanTaskConfig({}));
-        if (c && tc) readSchedules(d, c).then(setScheds).catch(() => setScheds(undefined));
+        if (c && tc)
+          readSchedules(d, c)
+            .then((x) => {
+              setScheds(x);
+              setSchedErr(false);
+            })
+            .catch(() => {
+              setScheds(undefined);
+              setSchedErr(true);
+            });
         return loadResults();
       })
       .catch((e) => setLoadErr(`설정을 읽지 못했습니다: ${friendlyError(e)}`))
@@ -136,14 +146,49 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   }, [graph, data.settingsLoc, d, loadResults]);
   React.useEffect(reload, [reload]);
 
-  /** 저장할 값(폴더·관리자·학사력 주소는 지금 값으로) */
+  const ownerError = (e: unknown): string => {
+    const st = (e as { status?: number }).status;
+    if (st === 403 || /AuthorizationFailed/i.test(String((e as Error).message || '')))
+      return '이 계정은 실행기 설정을 바꿀 수 없습니다. 켜기/끄기·요일·시각은 Azure 구독 소유자 계정으로 저장해 주세요(실행기가 그 값만 믿습니다).';
+    return st !== undefined ? armError(e) : friendlyError(e);
+  };
+
+  /** Azure에서 실행기에 권한이 있는 분(소유자·기여자 등) 계정: 대신 실행으로 이분들 비밀번호를 바꾸면 실행기를 손에 넣을 수 있어 보호 */
+  const azurePeople = async (): Promise<string[]> => {
+    if (!rc) return [];
+    const ops = await listOperators(d, rc);
+    const out: string[] = [];
+    for (const o of ops) {
+      const t = String(o.principalType || '').toLowerCase();
+      if (t === 'user') {
+        const u = await graph.call<{ userPrincipalName?: string; mail?: string }>('GET', `/users/${o.principalId}?$select=userPrincipalName,mail`).catch(() => undefined);
+        if (u) [u.userPrincipalName, u.mail].forEach((m) => m && out.push(lower(m)));
+      } else if (t === 'group') {
+        const g = await graph.call<{ value?: { userPrincipalName?: string; mail?: string }[] }>(
+          'GET',
+          `/groups/${o.principalId}/transitiveMembers/microsoft.graph.user?$select=userPrincipalName,mail&$top=999`
+        );
+        (g.value || []).forEach((u) => [u.userPrincipalName, u.mail].forEach((m) => m && out.push(lower(m))));
+      }
+    }
+    return Array.from(new Set(out)).sort();
+  };
+
+  /** 저장할 값(폴더·관리자·학사력 주소·보호 계정은 지금 값으로) */
   const build = async (base: ITaskConfig): Promise<ITaskConfig> => {
+    let protect: string[];
+    try {
+      protect = await azurePeople();
+    } catch (e) {
+      throw new Error(`Azure에서 실행기 권한이 있는 분을 읽지 못해 저장하지 않았습니다(이분들 계정을 보호해야 함). ${ownerError(e)}`);
+    }
     const folder = await centerFolder({ call: (m, p, b) => graph.call(m, p, b), sp: (u, m, p, b) => graph.sp(u, m, p, b) }, data.settingsLoc);
     const url = data.settings.schoolCal && data.settings.schoolCal.url ? data.settings.schoolCal.url.trim() : undefined;
     return cleanTaskConfig({
       ...base,
       admins,
       managers,
+      protect,
       icsUrl: url,
       driveId: data.settingsLoc.driveId,
       adminFolderId: folder.id,
@@ -161,18 +206,12 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     props.onSettings(next);
   };
 
-  const ownerError = (e: unknown): string => {
-    const st = (e as { status?: number }).status;
-    if (st === 403 || /AuthorizationFailed/i.test(String((e as Error).message || '')))
-      return '이 계정은 실행기 설정을 바꿀 수 없습니다. 켜기/끄기·요일·시각은 Azure 구독 소유자 계정으로 저장해 주세요(실행기가 그 값만 믿습니다).';
-    return st !== undefined ? armError(e) : friendlyError(e);
-  };
 
   /** 처음 한 번(또는 다시): runbook·권한·사이트 권한·설정·예약 */
   const setup = async (): Promise<void> => {
     if (lock.current || !rc || !draft) return;
     if (!rc.principalId) {
-      setMsg({ ok: false, text: '메일 그룹 실행기의 관리 ID를 모릅니다. 관리 › 메일 그룹 자동 실행에서 다시 설정하기를 먼저 해 주세요.' });
+      setMsg({ ok: false, text: "메일 그룹 자동 실행기를 아직 찾지 못했습니다. 관리 › 메일 그룹 자동 실행에서 '다시 설정하기'를 먼저 눌러 주세요." });
       return;
     }
     lock.current = true;
@@ -287,6 +326,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   const metaDirty =
     !!saved && (admins.join(',') !== (saved.admins || []).join(',') || managers.join(',') !== (saved.managers || []).join(',') || (icsNow || '') !== (saved.icsUrl || ''));
   const dirty = !!draft && !!saved && (metaDirty || JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved)));
+  useLeaveGuard(!!busy || dirty);
   const featDirty = (k: TaskKey): boolean => !!draft && !!saved && JSON.stringify(sigOf({ ...saved, features: { ...saved.features, [k]: draft.features[k] } })) !== JSON.stringify(sigOf(saved));
   const setFeat = (k: TaskKey, patch: Partial<ITaskConfig['features'][TaskKey]>): void =>
     setDraft((t) => (t ? { ...t, features: { ...t.features, [k]: { ...t.features[k], ...patch } } } : t));
@@ -299,7 +339,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
         기록&apos;에 남습니다.
       </p>
       <ul className={styles.muted} style={{ marginTop: 0, paddingLeft: 18, wordBreak: 'keep-all' }}>
-        <li>켜기/끄기·요일·시각은 Azure 구독 소유자만 저장할 수 있습니다(실행기는 그 값만 믿음). &apos;지금 실행&apos;은 실행 권한을 받은 관리자·담당자도 누를 수 있습니다.</li>
+        <li>켜기/끄기·요일·시각은 Azure 구독 소유자만 저장할 수 있습니다(실행기는 저장된 값만 따릅니다). &apos;지금 실행&apos;은 실행 권한을 받은 관리자·담당자도 누를 수 있습니다.</li>
         <li>실행기는 관리자 역할이 있는 계정, 이 앱의 관리자·담당자 계정, 동기화 계정, 역할 그룹은 바꾸지 않습니다. 관리자 역할을 읽지 못하면 위험한 일(비밀번호·막기·삭제)은 하지 않고 멈춥니다.</li>
         <li>비용: 대부분 Azure Automation 한 달 무료 500분 안에서 돕니다(작업 한 번에 1~3분).</li>
       </ul>
@@ -338,6 +378,16 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
               {saved && <DefaultButton text="연결 확인" disabled={!!busy || !!runs.check && /실행 중|보내는/.test(runs.check) || isTestEnv()} onClick={() => runNow('check')} />}
               {saved && <DefaultButton text="새로 고치기" disabled={!!busy} onClick={reload} />}
             </div>
+            {!graph.canAskScopes && !isTestEnv() && (
+              <div className={styles.muted} style={{ marginTop: 6 }}>
+                이 화면에서는 Microsoft 권한 창을 띄울 수 없어 준비할 수 없습니다. Teams 앱(웹)에서 열어 주세요.
+              </div>
+            )}
+            {saved && (
+              <div className={styles.muted} style={{ marginTop: 6, wordBreak: 'keep-all' }}>
+                보호 계정(Azure에서 실행기 권한이 있는 분) {saved.protect.length}명은 실행기가 바꾸지 않습니다. Azure 소유자·기여자가 바뀌면 다시 저장해 주세요.
+              </div>
+            )}
             {runs.check && (
               <div className={styles.muted} style={{ marginTop: 6 }} role="status">
                 {runs.check}
@@ -345,6 +395,12 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
             )}
           </div>
 
+          {metaDirty && (
+            <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
+              앱 관리자·담당자 명단(또는 학사력 주소)이 실행기에 저장된 것과 다릅니다. 실행기는 저장된 옛 명단을 계속 믿습니다(폴더 권한·졸업생 명단 승인·보호 계정). Azure 구독 소유자 계정으로 아래 &apos;저장&apos;을 눌러 주세요.
+              관리자가 바뀔 때는 떠나는 분이 새 관리자를 구독 소유자로 먼저 추가해 두어야 합니다.
+            </MessageBar>
+          )}
           {TASK_META.map((m) => {
             const f = draft.features[m.key];
             const s = scheds && scheds[m.key];
@@ -371,7 +427,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
                   {m.desc}
                 </p>
                 {m.scheduled && (
-                  <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }} role="group" aria-label={`${m.name} 실행 요일·시각`}>
                     <span>요일</span>
                     {DAY_NAMES.map((n, i) => (
                       <Checkbox
@@ -385,24 +441,37 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
                     ))}
                     <span>시각</span>
                     <Dropdown
-                      ariaLabel="시각"
+                      ariaLabel={`${m.name} 실행 시각`}
                       selectedKey={f.time}
                       options={TIMES.indexOf(f.time) >= 0 ? TIMES.map((t) => ({ key: t, text: t })) : [{ key: f.time, text: f.time }].concat(TIMES.map((t) => ({ key: t, text: t })))}
                       onChange={(_, o) => o && setFeat(m.key, { time: String(o.key) })}
                       disabled={!!busy || !f.on}
                       styles={{ root: { width: 100 } }}
                     />
-                    <span className={styles.muted}>{!f.on ? '꺼져 있으면 요일·시각을 바꿀 수 없습니다' : f.days.length === 7 ? '매일' : `매주 ${f.days.length}일`}</span>
+                    <span className={styles.muted}>{!f.on
+                        ? '꺼져 있으면 요일·시각을 바꿀 수 없습니다'
+                        : f.days.length === 0
+                          ? ''
+                          : f.days.length === 7
+                            ? '매일'
+                            : `매주 ${f.days.map((i) => DAY_NAMES[i]).join('·')}요일`}
+                    </span>
+                    {f.on && !f.days.length && <span className={styles.badText}>요일을 하나 이상 골라 주세요.</span>}
                   </div>
                 )}
                 {m.scheduled && saved && (
                   <div className={styles.muted} style={{ marginTop: 6, wordBreak: 'keep-all' }}>
                     <div>
                       {on
-                        ? `예약: ${schedText(saved.features[m.key])}${s ? (s.exists && s.enabled && s.sig === scheduleSig(saved.features[m.key]) ? (s.nextRun ? ` · 다음 실행 ${stamp(s.nextRun)}` : '') : ' · 예약이 맞지 않습니다(저장을 다시 눌러 주세요)') : ''}`
+                        ? `예약: ${schedText(saved.features[m.key])}${s ? (s.exists && s.enabled && s.sig === scheduleSig(saved.features[m.key]) ? (s.nextRun ? ` · 다음 실행 ${stamp(s.nextRun)}` : '') : ' · 예약이 실행기와 다릅니다(위의 \'다시 설정하기\'를 눌러 주세요)') : ''}`
                         : '꺼져 있음(예약 멈춤)'}
                     </div>
                     {res && res.at && <div>{`마지막 실행 ${stamp(res.at)}${res.scheduled ? '(예약)' : '(지금 실행)'}: ${resultText(m.key, res)}`}</div>}
+                    {on && schedErr && <div className={styles.badText}>예약 상태를 읽지 못했습니다. Azure 구독이 멈췄거나 실행기에 문제가 있을 수 있으니 &apos;연결 확인&apos;을 눌러 보세요.</div>}
+                    {on && staleRun(saved.features[m.key], saved.savedAt, res && res.at) && (
+                      <div className={styles.badText}>예약대로 돌지 않은 것 같습니다(마지막 결과가 오래됨). &apos;연결 확인&apos;을 누르거나 Azure 구독 상태를 확인해 주세요.</div>
+                    )}
+                    {m.key === 'au' && res && res.wantAt ? <div>{`맞춘 기준: ${stamp(String(res.wantAt))}에 저장한 학생·담임 명단`}</div> : null}
                   </div>
                 )}
                 {m.key === 'au' && <AuExtra graph={graph} data={data} busy={!!busy} canForce={!!on && !!res && num(res.bigMoveHeld) > 0} onForce={() => runNow('au', { force: true })} />}
@@ -443,26 +512,31 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
               position: 'sticky',
               bottom: 0,
               zIndex: 1,
-              padding: '8px 10px',
+              padding: '8px 10px calc(8px + env(safe-area-inset-bottom))',
               background: 'var(--rs-card, #fff)',
               borderTop: '1px solid var(--rs-grid, #ddd)'
             }}
           >
             {msg && (
-              <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.error} isMultiline onDismiss={() => setMsg(undefined)} styles={{ root: { marginBottom: 6 } }}>
+              <MessageBar
+                messageBarType={msg.ok ? MessageBarType.success : MessageBarType.error}
+                isMultiline
+                onDismiss={() => setMsg(undefined)}
+                styles={{ root: { marginBottom: 6, maxHeight: 160, overflowY: 'auto' } }}
+              >
                 {msg.text}
               </MessageBar>
             )}
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
               {saved && <PrimaryButton text="켜기/끄기·요일·시각 저장" disabled={!!busy || !dirty || isTestEnv()} onClick={save} />}
               {saved && dirty && (
-                <span className={styles.badText} style={{ wordBreak: 'keep-all' }}>
+                <span className={styles.badText} style={{ wordBreak: 'keep-all' }} role="status">
                   {metaDirty && !(draft && JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved)))
                     ? '앱 관리자·담당자 명단이나 학사력 주소가 바뀌어 저장이 필요합니다(실행기는 저장한 값만 믿습니다).'
                     : '저장하지 않은 바뀐 내용이 있습니다.'}
                 </span>
               )}
-              {saved && !dirty && !busy && <span className={styles.muted}>저장한 값으로 돌고 있습니다.</span>}
+              {saved && !dirty && !busy && <span className={styles.muted}>저장한 값과 화면이 같습니다.</span>}
               {busy && (
                 <span role="status">
                   <Spinner size={SpinnerSize.small} label={busy} labelPosition="right" />
@@ -476,6 +550,21 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   );
 }
 
+
+/** 켠 기능의 마지막 결과가 예약 간격의 2배보다 오래되었는지(저장한 지 하루 넘었을 때만) */
+export function staleRun(f: { days: number[] }, savedAt: string | undefined, lastAt: string | undefined, now: number = Date.now()): boolean {
+  if (!f.days.length || !savedAt || now - Date.parse(savedAt) < 36 * 3600e3) return false;
+  const sorted = f.days.slice().sort();
+  let gap = 1;
+  sorted.forEach((d, i) => {
+    const next = i + 1 < sorted.length ? sorted[i + 1] : sorted[0] + 7;
+    gap = Math.max(gap, next - d);
+  });
+  const limit = (gap * 2 + 1) * 86400e3;
+  const last = lastAt ? Date.parse(lastAt) : NaN;
+  if (!isFinite(last)) return now - Date.parse(savedAt) > limit;
+  return now - last > limit;
+}
 
 function checkText(out: ITaskOut): string {
   const roles = Array.isArray(out.graphRoles) ? (out.graphRoles as string[]) : [];
@@ -507,14 +596,14 @@ export function resultText(k: TaskKey, r: IResult): string {
   if (k === 'folder') {
     const added = Array.isArray(r.added) ? r.added.length : 0;
     const removed = Array.isArray(r.removed) ? r.removed.length : 0;
-    return `${failed ? '✖' : '✔'} ${r.broke ? '상속 끊음 · ' : ''}편집 권한 주기 ${added}명 · 빼기 ${removed}명${num(r.heldRemove) ? ' · 넣기 실패가 있어 빼기 미룸' : ''}${failed ? ` · 실패 ${failed}건` : ''}`;
+    return `${failed ? '✖' : '✔'} ${r.broke ? '권한 상속 해제 · ' : ''}${r.ownerMissing ? '사이트 소유자 그룹을 다시 넣지 못함(사이트 소유자가 확인 필요) · ' : ''}편집 권한 주기 ${added}명 · 빼기 ${removed}명${num(r.heldRemove) ? ' · 넣기 실패가 있어 빼기 미룸' : ''}${failed ? ` · 실패 ${failed}건` : ''}`;
   }
   if (k === 'graduates') {
     const c = (r.counts || {}) as { [k: string]: number };
     return `${r.ok ? '✔' : '✖'} 막음 ${num(c.blocked)}명 · 지움 ${num(c.deleted)}명 · 기다림 ${num(c.waiting)}명${num(c.skipped) ? ` · 건드리지 않음 ${num(c.skipped)}명` : ''}${num(c.failed) ? ` · 실패 ${num(c.failed)}명` : ''}`;
   }
-  if (k === 'calendar') return r.ok ? `✔ 학사력 일정 ${num(r.events)}개` : '✖';
-  return r.ok ? '✔' : '✖';
+  if (k === 'calendar') return r.ok ? `✔ 학사력 일정 ${num(r.events)}개` : '✖ 실패(까닭을 받지 못함). \'지금 실행\'으로 다시 해 보세요.';
+  return r.ok ? '✔ 정상' : '✖ 실패';
 }
 
 function ResultDetail(p: { k: TaskKey; r: IResult }): React.ReactElement | null {
@@ -587,7 +676,7 @@ function AuExtra(p: { graph: Graph; data: IAppData; busy: boolean; canForce: boo
       </div>
       {askEl}
       <div className={styles.muted} style={{ marginTop: 4 }}>
-        {cur ? `목표: ${cur.n}개 반 · ${cur.by || ''} ${stamp(cur.at)} 저장` : '목표 파일이 아직 없습니다. 기능을 켜고 저장하면 만듭니다.'} · 관리 화면을 열 때 명단이 바뀌었으면 앱이 목표를 다시 씁니다.
+        고르면 바로 저장되고, 실행은 이 기능을 켜고 저장한 뒤 다음 예약 때입니다. {cur ? `담임 권한 목표: ${cur.n}개 반 · ${cur.by || ''} ${stamp(cur.at)} 저장` : '목표 파일이 아직 없습니다. 기능을 켜고 저장하면 만듭니다.'} · 관리 화면을 열 때 명단이 바뀌었으면 앱이 목표를 다시 씁니다.
       </div>
       {note && <div className={styles.muted}>{note}</div>}
     </div>

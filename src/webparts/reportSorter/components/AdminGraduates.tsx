@@ -119,7 +119,8 @@ export function AdminGraduates(p: { graph: Graph; data: IAppData; iAmAdmin: bool
       if (p.onChanged) p.onChanged();
       return true;
     } catch (e) {
-      setNote({ ok: false, text: `저장하지 못했습니다. ${(e as Error).message && !(e as { status?: number }).status ? (e as Error).message : friendlyError(e)}` });
+      const m = String((e as Error).message || '');
+      setNote({ ok: false, text: `저장하지 못했습니다. ${m && !(e as { status?: number }).status && /[가-힣]/.test(m) ? m : friendlyError(e)}` });
       return false;
     } finally {
       setBusy(undefined);
@@ -165,11 +166,11 @@ export function AdminGraduates(p: { graph: Graph; data: IAppData; iAmAdmin: bool
           today={today}
           disabled={disabled}
           onRemove={async (id, name) => {
-            if (await ask(`${name} 학생을 정리 명단에서 뺄까요?\n• 이미 막은 계정은 빼도 로그인이 다시 풀리지 않습니다. 필요하면 간편 관리센터에서 풀어 주세요.`, '명단에서 빼기'))
+            if (await ask(`${name} 학생을 정리 명단에서 뺄까요?\n• 이미 막은 계정은 빼도 로그인이 다시 풀리지 않고 거둔 라이선스도 돌아오지 않습니다. 필요하면 간편 관리센터에서 풀고 라이선스를 다시 주세요.`, '명단에서 빼기'))
               await change((f) => removeFromBatch(f, b.id, id), '명단에서 빼기');
           }}
           onCancel={async () => {
-            if (await ask(`${b.approvedBy} 선생님이 승인한 묶음(${b.users.length - b.removed.length}명)을 모두 취소할까요?\n• 아직 지우지 않은 계정은 지우지 않습니다.\n• 이미 막은 계정은 다시 풀리지 않습니다.`, '묶음 취소', { cancelText: '닫기' }))
+            if (await ask(`${b.approvedBy} 선생님이 승인한 묶음(${b.users.length - b.removed.length}명)을 모두 취소할까요?\n• 아직 지우지 않은 계정은 지우지 않습니다.\n• 이미 막은 계정은 다시 풀리지 않고 거둔 라이선스도 돌아오지 않습니다.`, '묶음 취소', { cancelText: '닫기' }))
               await change((f) => cancelBatch(f, b.id, data.me.displayName, new Date().toISOString()), '묶음 취소');
           }}
         />
@@ -192,6 +193,7 @@ export function AdminGraduates(p: { graph: Graph; data: IAppData; iAmAdmin: bool
                   <th>
                     <Checkbox
                       ariaLabel="모두 고르기"
+                      disabled={!cands.list.some(canPick)}
                       checked={cands.list.some(canPick) && cands.list.filter(canPick).every((x) => pick[x.user.id])}
                       onChange={(_, c) => {
                         const n: { [id: string]: boolean } = {};
@@ -212,10 +214,12 @@ export function AdminGraduates(p: { graph: Graph; data: IAppData; iAmAdmin: bool
                     <td>
                       <Checkbox ariaLabel={x.user.displayName} checked={!!pick[x.user.id] && canPick(x)} disabled={!canPick(x)} onChange={(_, c) => setPick({ ...pick, [x.user.id]: !!c })} />
                     </td>
-                    <td>{x.user.displayName}</td>
+                    <td style={{ wordBreak: 'keep-all', whiteSpace: 'nowrap' }}>{x.user.displayName}</td>
                     <td style={{ wordBreak: 'break-all' }}>{x.user.userPrincipalName}</td>
                     <td>{x.user.accountEnabled === false ? '막힘' : '가능'}</td>
-                    <td className={x.inRoster || x.nameInRoster ? styles.badText : styles.muted}>{candNote(x)}</td>
+                    <td className={x.inRoster || x.nameInRoster ? styles.badText : styles.muted} style={{ wordBreak: 'keep-all', minWidth: 160 }}>
+                      {candNote(x)}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -224,6 +228,9 @@ export function AdminGraduates(p: { graph: Graph; data: IAppData; iAmAdmin: bool
           <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end', marginTop: 8 }}>
             <TextField label="로그인 막는 날" type="date" value={blockOn} onChange={(_, v) => setBlockOn(v || '')} disabled={disabled} styles={{ root: { width: 170 } }} />
             <TextField label="계정 지우는 날" type="date" value={deleteOn} onChange={(_, v) => setDeleteOn(v || '')} disabled={disabled} styles={{ root: { width: 170 } }} />
+          </div>
+          <div className={styles.muted} style={{ wordBreak: 'keep-all' }}>
+            막는 날부터 로그인이 막히고 라이선스를 거둡니다. 지우는 날(실제로 막은 날에서 7일 이상 지난 뒤)에 계정이 지워지고, 지운 뒤 30일 안에는 되살릴 수 있습니다. 승인해도 지우는 날 전까지는 이 화면에서 뺄 수 있습니다.
           </div>
           {dateErr && (
             <div className={styles.badText} role="alert">
@@ -238,6 +245,8 @@ export function AdminGraduates(p: { graph: Graph; data: IAppData; iAmAdmin: bool
             disabled={disabled || !chosen.length}
           />
           <PrimaryButton style={{ marginTop: 8 }} text={`${chosen.length}명 정리 승인하기`} disabled={disabled || !chosen.length || !!dateErr || !checked} onClick={() => setConfirm(true)} />
+          {!checked && chosen.length > 0 && <div className={styles.muted}>위 확인란을 체크하면 누를 수 있습니다.</div>}
+          {!p.featureOn && <div className={styles.badText}>이 기능이 꺼져 있어 승인해도 실행기가 처리하지 않습니다(위에서 켜고 저장해야 함).</div>}
         </div>
       )}
       {confirm && (
@@ -287,7 +296,7 @@ function Batch(p: {
   return (
     <details className={styles.mcRun} style={{ marginTop: 8 }}>
       <summary style={{ wordBreak: 'keep-all' }}>
-        {b.approvedBy} 선생님 승인({b.approvedAt.slice(0, 10)}) · {users.length}명 · {b.blockOn} 막기 → {b.deleteOn} 지우기 · {status}
+        <span className={stopped ? styles.badText : undefined}>{status}</span> · {b.approvedBy} 선생님 승인({b.approvedAt.slice(0, 10)}) · {users.length}명 · {b.blockOn} 막기 → {b.deleteOn} 지우기
       </summary>
       <div style={{ overflowX: 'auto' }}>
         <table className={styles.table}>
@@ -306,12 +315,13 @@ function Batch(p: {
               const deletedOnly = !!(s && s.deletedAt);
               return (
                 <tr key={u.id}>
-                  <td>{u.name}</td>
+                  <td style={{ wordBreak: 'keep-all', whiteSpace: 'nowrap' }}>{u.name}</td>
                   <td style={{ wordBreak: 'break-all' }}>{u.upn}</td>
                   <td style={{ wordBreak: 'keep-all' }}>{gradStateText(b, s, p.today)}</td>
                   <td>
                     <DefaultButton
                       text={deletedOnly ? '되살렸으면 명단에서 빼기' : '명단에서 빼기'}
+                      ariaLabel={`${u.name} ${deletedOnly ? '되살렸으면 ' : ''}정리 명단에서 빼기`}
                       disabled={p.disabled}
                       onClick={() => p.onRemove(u.id, u.name)}
                     />

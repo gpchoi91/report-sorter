@@ -170,7 +170,12 @@ export function gradStateText(b: IGradBatch, s: IGradState | undefined, today: s
   if (s && s.deletedAt) return `지움(${s.deletedAt.slice(0, 10)}, 30일 안 되살리기 가능)`;
   if (s && s.goneAt) return '이미 없음';
   if (s && s.error) return `멈춤: ${gradErrorText(s.error)}`;
-  if (s && s.blockedAt) return `막음 → ${b.deleteOn} 지움 예정`;
+  if (s && s.blockedAt) {
+    // 실제로 막은 날에서 7일 지나야 지움
+    const t = Date.parse(s.blockedAt);
+    const from = isFinite(t) ? kstDay(t, 7) : b.deleteOn;
+    return `막음 → ${from > b.deleteOn ? from : b.deleteOn} 지움 예정`;
+  }
   if (today < b.blockOn) return `${b.blockOn} 막기 예정`;
   return '다음 실행 때 막음';
 }
@@ -181,6 +186,7 @@ export function gradErrorText(e: string): string {
   if (/admin role/.test(e)) return '관리자 역할이 있는 계정';
   if (/synced/.test(e)) return '학교 서버 동기화 계정';
   if (/app admin or manager/.test(e)) return '앱 관리자·담당자 계정';
+  if (/calendar has no events/.test(e)) return '학사력에 일정이 하나도 없어 예전 파일을 그대로 둠';
   if (/re-enabled/.test(e)) return '막은 뒤 누가 로그인을 다시 풀어 멈춤(확인 뒤 명단에서 빼거나 다시 막기)';
   if (/over the limit/.test(e)) return '명단이 너무 많아 이번엔 건너뜀';
   return e.slice(0, 120);

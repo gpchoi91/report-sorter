@@ -25,6 +25,7 @@ import { GRAPH_RUNBOOK_NAME, GRAPH_RUNBOOK_VERSION, RUNBOOK_TEXT, graphRunbookSc
 import { IRunnerConfig, IRunnerDeps } from './exoRunner';
 import { addGradBatch, activeGradIds, cancelBatch, cleanGradFile, gradCandidates, gradDateProblem, gradStateText, kstDay, removeFromBatch, IGradFile } from './graduates';
 import { auWantChanged } from './auWant';
+import { staleRun } from '../components/AdminGraphRunner';
 import { storedEvents } from './schoolCal';
 import { ICUser } from './m365Center';
 import { centerError, runnerRefusedText } from './m365Center';
@@ -350,3 +351,21 @@ describe('담임 권한 목표·학사력 파일', () => {
     expect(ev).toEqual([{ start: '2027-03-02', end: '2027-03-02', name: '입학식' }]);
   });
 });
+
+describe('2회차: 예약 늦음·졸업생 지울 날', () => {
+  test('예약 간격 2배보다 결과가 오래되면 늦음', () => {
+    const now = Date.parse('2026-12-20T00:00:00Z');
+    const saved = '2026-12-01T00:00:00Z';
+    expect(staleRun({ days: [0, 1, 2, 3, 4, 5, 6] }, saved, '2026-12-19T17:00:00Z', now)).toBe(false);
+    expect(staleRun({ days: [0, 1, 2, 3, 4, 5, 6] }, saved, '2026-12-15T00:00:00Z', now)).toBe(true);
+    expect(staleRun({ days: [1] }, saved, '2026-12-08T00:00:00Z', now)).toBe(false);
+    expect(staleRun({ days: [1] }, '2026-12-19T12:00:00Z', undefined, now)).toBe(false);
+    expect(staleRun({ days: [1] }, saved, undefined, now)).toBe(true);
+  });
+  test('막은 날에서 7일 뒤가 지우는 날보다 늦으면 그날로 표시', () => {
+    const b = { id: 'b', approvedBy: '', approvedByMail: '', approvedAt: '', blockOn: '2026-12-01', deleteOn: '2026-12-08', users: [], removed: [] };
+    expect(gradStateText(b, { blockedAt: '2026-12-12T01:00:00Z' }, '2026-12-12')).toMatch(/2026-12-19 지움 예정/);
+    expect(gradStateText(b, { blockedAt: '2026-11-20T01:00:00Z' }, '2026-12-01')).toMatch(/2026-12-08 지움 예정/);
+  });
+});
+
