@@ -48,7 +48,8 @@ const NO_CLEAR: AcctField[] = ['displayName'];
 export const USER_WRITE_SCOPE = 'https://graph.microsoft.com/User.ReadWrite.All';
 export const ACCT_HISTORY_FILE = '계정 정보 바꾸기 기록.json';
 export const ACCT_SHEET = '선생님 계정 정보';
-export const ACCT_HEADERS = ['이름(확인용)', '메일', '부서', '직함', '사무실 전화', '사무실', '성', '이름(성 빼고)', '표시 이름'];
+/** 1.94: '이름' 칸은 표시 이름과 겹쳐 뺌(예전 양식의 '이름'·'이름(확인용)' 칸은 확인용으로만 읽음) */
+export const ACCT_HEADERS = ['메일', '성', '이름(성 빼고)', '표시 이름', '부서', '직함', '사무실 전화', '사무실'];
 /** 그룹·라이선스 칸(1.86.0)과 앱이 읽지 않는 참고 칸 */
 export const ACCT_ACCESS_HEADERS = ['그룹', '라이선스'];
 export const ACCT_NOTE_HEADER = '참고(앱이 바꾸지 않는 그룹·라이선스)';
@@ -1097,8 +1098,8 @@ export async function rollbackAcctRun(deps: IAcctDeps, at: string): Promise<IAcc
 // ---------------------------------------------------------------- 양식
 
 export const ACCT_HELP = [
-  "한 줄에 선생님 한 분씩 적습니다. '메일'은 꼭 적어야 합니다(학교 Microsoft 365 계정 메일). 앱은 메일로 계정을 찾고, 이름은 확인용으로만 씁니다.",
-  '부서·직함·사무실 전화(내선)·사무실·성·이름(성 빼고)·표시 이름 중 바꿀 칸만 적습니다. 빈 칸은 지금 값을 그대로 둡니다. 첫 칸 이름(확인용)은 맞는 선생님인지 보는 칸이라 고쳐도 바뀌지 않습니다(바꾸려면 표시 이름 칸). 예전 양식의 직책·내선 칸도 그대로 읽습니다.',
+  "한 줄에 선생님 한 분씩 적습니다. '메일'은 꼭 적어야 합니다(학교 Microsoft 365 계정 메일). 앱은 메일로 계정을 찾습니다.",
+  '부서·직함·사무실 전화(내선)·사무실·성·이름(성 빼고)·표시 이름 중 바꿀 칸만 적습니다. 빈 칸은 지금 값을 그대로 둡니다. 이름은 표시 이름 칸에서 바꿉니다(따로 이름 칸은 없음). 예전 양식의 이름·직책·내선 칸도 그대로 읽습니다.',
   "'표시 이름'은 Teams·Outlook과 이 앱의 선생님 목록에 보이는 이름입니다. 바꾸면 앱 곳곳의 선생님 이름도 바뀌니(시간표·명단의 이름과 같아야 함) 꼭 필요할 때만 바꿉니다. 표시 이름은 지울 수 없습니다.",
   "값을 지우려면 그 칸에 - (빼기 표시) 하나만 적습니다.",
   "바꾸지 않을 항목은 칸(열)을 통째로 지워도 됩니다. 메일 칸과 '처음' 칸은 지우지 않습니다.",
@@ -1134,7 +1135,7 @@ export function acctTemplateRows(users?: IAcctUser[], access?: IAccessData, mail
     const idx = access ? indexGroups(access.groups) : undefined;
     staffAccounts(users).forEach((u) => {
       const v = valuesOf(u);
-      const row = [u.displayName || '', (u.mail || u.userPrincipalName || '').toLowerCase(), v.department, v.jobTitle, v.businessPhones, v.officeLocation, v.surname, v.givenName, v.displayName];
+      const row = [(u.mail || u.userPrincipalName || '').toLowerCase(), v.surname, v.givenName, v.displayName, v.department, v.jobTitle, v.businessPhones, v.officeLocation];
       if (access && idx && (withG || withL)) {
         const c = accessCells(u, withG ? access : { ...access, memberOf: {} }, idx, mailOk);
         if (withG) row.push(c.groups);

@@ -23,6 +23,12 @@ import {
   targetUpn,
   profileBody,
   splitKoreanName,
+  withRosterName,
+  rosterNameOf,
+  reclassText,
+  displayNameOf,
+  guessNameFormat,
+  newMailProblem,
   yearMismatch
 } from './studentAccounts';
 import {
@@ -45,6 +51,7 @@ import {
   createBody,
   loadClassGroups,
   loadDirStudents,
+  loadGroupUserIds,
   loadSkus,
   needsPassword,
   othersRunning,
@@ -1701,7 +1708,7 @@ describe('올리기 양식: 받은 명단을 고쳐 그대로 올리기', () => 
   const c = u(up(26, '30101'), '박셋');
   const listOf = (dir: IDirStudent[]): ReturnType<typeof accountList> => accountList(dir, [g11], {}, skus, D);
   /** 엑셀 시트 줄처럼(머리글 + 줄) */
-  const sheet = (rows: string[][]): string[][] => [UPLOAD_HEADERS.slice(), ...rows];
+  const sheet = (rows: string[][]): string[][] => withRosterName([UPLOAD_HEADERS.slice(), ...rows]);
 
   test('머리글은 앱이 학생 명단으로 알아봄(빈 양식도)', () => {
     expect(detectKind(sheet([]))).toBe('student');
@@ -1713,12 +1720,12 @@ describe('올리기 양식: 받은 명단을 고쳐 그대로 올리기', () => 
     expect(h).not.toContain('계정');
     expect(UPLOAD_HEADERS.join(' ') + UPLOAD_HELP.join(' ')).not.toMatch(/비밀번호/);
   });
-  test('받은 명단: 새 학년·반·번호는 비우고 이름·지난 학번·지난 계정을 채움, 학번 순', () => {
+  test('받은 명단: 새 학년·반·번호는 비우고 표시 이름·새 계정(지금 주소)·지난 학번·지난 계정을 채움, 학번 순', () => {
     const l = listOf([c, b, a]);
-    expect(l.upload.map((r) => r.slice(0, 6))).toEqual([
-      ['', '', '', '김하나', '10305', a.userPrincipalName],
-      ['', '', '', '이둘', '20101', b.userPrincipalName],
-      ['', '', '', '박셋', '30101', c.userPrincipalName]
+    expect(l.upload.map((r) => r.slice(0, 9))).toEqual([
+      ['', '', '', '', '', '10305 김하나', a.userPrincipalName, '10305', a.userPrincipalName],
+      ['', '', '', '', '', '이둘', b.userPrincipalName, '20101', b.userPrincipalName],
+      ['', '', '', '', '', '박셋', c.userPrincipalName, '30101', c.userPrincipalName]
     ]);
     expect(l.upload[0][16]).toContain('지금 1학년 3반 5번');
     expect(l.upload[2][16]).toContain('졸업이면 이 줄 지우기');
@@ -1731,9 +1738,10 @@ describe('올리기 양식: 받은 명단을 고쳐 그대로 올리기', () => 
   });
   test('새 학년·반·번호를 채우고 졸업생 줄을 지우면 지난 계정으로 정확히 찾아 주소를 바꿈', () => {
     const up1 = listOf([a, b, c]).upload.filter((r) => !/졸업/.test(r[16]));
-    const filled = up1.map((r) => (r[4] === '10305' ? ['2', '4', '7', ...r.slice(3)] : ['3', '2', '9', ...r.slice(3)]));
+    // '새 계정' 칸을 비우면 앱이 새 학년도 규칙으로 정함
+    const filled = up1.map((r) => (r[7] === '10305' ? ['2', '4', '7', ...r.slice(3, 6), '', ...r.slice(7)] : ['3', '2', '9', ...r.slice(3, 6), '', ...r.slice(7)]));
     // 신입생 한 줄 더하기
-    filled.push(['1', '1', '1', '최신입', '', '', '']);
+    filled.push(['1', '1', '1', '최', '신입', '', '', '', '']);
     const rows = sheet(filled);
     expect(detectKind(rows)).toBe('student');
     const r = readStudents(rows);
@@ -1752,25 +1760,25 @@ describe('올리기 양식: 받은 명단을 고쳐 그대로 올리기', () => 
     expect(p.students.some((s) => s.fromUpn === c.userPrincipalName)).toBe(false);
   });
   test('엑셀이 학번을 숫자로 읽어도(10305) 지난 학번으로 찾음', () => {
-    const r = readStudents(sheet([['2', '4', '7', '김하나', '10305', '', '']]));
+    const r = readStudents(sheet([['2', '4', '7', '', '', '김하나', '', '10305', '']]));
     const p = buildPlan(input({ list: r.list, dir: [a], acceptByName: false }));
     expect(p.students[0].action).toBe('rename');
     expect(p.students[0].fromUpn).toBe(a.userPrincipalName);
   });
   test('지난 계정과 이름이 다르면(줄 밀림) 바꾸지 않음', () => {
-    const r = readStudents(sheet([['2', '4', '7', '이둘', '', a.userPrincipalName, '']]));
+    const r = readStudents(sheet([['2', '4', '7', '', '', '이둘', '', '', a.userPrincipalName]]));
     const p = buildPlan(input({ list: r.list, dir: [a, b], acceptByName: false }));
     expect(p.students[0].action).toBe('conflict');
   });
   test('참고 칸에 "전출" 같은 글이 있어도 전출로 보지 않음(읽지 않는 칸)', () => {
-    const r = readStudents(sheet([['2', '4', '7', '김하나', '10305', '', '', '', '전출 예정 확인']]));
+    const r = readStudents(sheet([['2', '4', '7', '', '', '김하나', '', '10305', '', '', '', '', '', '', '', '', '전출 예정 확인']]));
     expect(r.issues.some((i) => /전출/.test(i.text))).toBe(false);
   });
   test('지난 학년도 주소·학번 모양 아닌 계정은 양식에서 빼고, 뺀 수를 알려 줌', () => {
     const old = u(up(25, '30109'), '졸업생');
     const odd = u(`26_1010@${D}`, '네자리');
     const l = listOf([a, b, old, odd]);
-    expect(l.upload.map((r) => r[3])).toEqual(['김하나', '이둘']);
+    expect(l.upload.map((r) => r[5])).toEqual(['10305 김하나', '이둘']);
     expect(l.rows.length).toBe(4);
     expect(l.uploadOtherYear).toBe(1);
     expect(l.uploadPrefix).toBe('26');
@@ -1778,26 +1786,26 @@ describe('올리기 양식: 받은 명단을 고쳐 그대로 올리기', () => 
   test('로그인 막힌 학생(휴학 등)은 양식에 넣고 참고 칸에 알림(빠지면 복학 때 새 계정이 또 생김), 지급 명단에서는 뺌', () => {
     const off = u(up(26, '10102'), '쉼', { accountEnabled: false });
     const l = listOf([a, off]);
-    expect(l.upload.map((r) => r[3])).toEqual(['쉼', '김하나']);
+    expect(l.upload.map((r) => r[5])).toEqual(['쉼', '10305 김하나']);
     expect(l.upload[0][16]).toContain('로그인 막힘');
     expect(l.upload[0][16]).not.toMatch(/로그인 막힘.*로그인 막힘/);
     expect(l.upload[0][16]).not.toMatch(/, ,|, $|^, /);
     expect(l.sheets.reduce((x, sh) => x + sh.rows.length, 0)).toBe(1);
   });
-  test('양식 머리글 중 학년·반·번호·이름 말고는 앱이 아는 칸 이름과 겹치지 않음(나중에 별칭이 늘어도 잡히게)', () => {
-    expect(UPLOAD_HEADERS.slice(0, 4).map((h) => fieldOfHeader(h))).toEqual(['grade', 'cls', 'num', 'name']);
-    expect(UPLOAD_HEADERS.slice(4).every((h) => fieldOfHeader(h) === undefined)).toBe(true);
+  test('양식 머리글 중 학년·반·번호 말고는 앱이 아는 칸 이름과 겹치지 않음(나중에 별칭이 늘어도 잡히게)', () => {
+    expect(UPLOAD_HEADERS.slice(0, 3).map((h) => fieldOfHeader(h))).toEqual(['grade', 'cls', 'num']);
+    expect(UPLOAD_HEADERS.slice(3).every((h) => fieldOfHeader(h) === undefined)).toBe(true);
   });
   test('전환 중(27_이 더 많음): 양식은 27_ 학생만, 26_ 학생 수를 따로 알려 줌', () => {
     const n1 = u(up(27, '20101'), '가'), n2 = u(up(27, '20102'), '나');
     const l = listOf([a, n1, n2]);
     expect(l.uploadPrefix).toBe('27');
-    expect(l.upload.map((r) => r[3])).toEqual(['가', '나']);
+    expect(l.upload.map((r) => r[5])).toEqual(['가', '나']);
     expect(l.uploadOtherYear).toBe(1);
   });
   test('주소에 학년도가 없는 학교(10101@)도 양식을 채움', () => {
     const l = listOf([u(`10101@${D}`, '김가'), u(`20202@${D}`, '이나')]);
-    expect(l.upload.map((r) => r[4])).toEqual(['10101', '20202']);
+    expect(l.upload.map((r) => r[7])).toEqual(['10101', '20202']);
   });
   test('다른 도메인 계정은 양식에 없음', () => {
     const l = listOf([a, u('26_10109@other.kr', '남의')]);
@@ -2232,7 +2240,7 @@ describe("1.92.0 '추가 그룹' 칸(여러 그룹 넣기)", () => {
 describe('1.93.0 계정 정보 칸(성·이름·표시 이름·직함·부서·사무실·사무실 전화)', () => {
   test('양식에 일곱 칸이 있고 학생 명단으로 알아봄', () => {
     ['성', '이름(성 빼고)', '표시 이름', '직함', '부서', '사무실', '사무실 전화'].forEach((h) => expect(UPLOAD_HEADERS).toContain(h));
-    expect(detectKind([UPLOAD_HEADERS.slice()])).toBe('student');
+    expect(detectKind(withRosterName([UPLOAD_HEADERS.slice()]))).toBe('student');
   });
   test('그대로인 학생: 적은 칸 중 다른 값만 바꾸기, 표시 이름·부서도', () => {
     const a = acct(up(27, '20101'), '20101 김하나', { department: '2학년 1반', jobTitle: '학생' } as never);
@@ -2295,7 +2303,7 @@ describe('1.93.0 검토 1회차: 계정 정보 칸 예외', () => {
   });
   test('표시 이름에 명단 이름이 없으면 알리고 바꾸지 않음(학번·괄호는 괜찮음)', () => {
     const a = acct(up(27, '20101'), '20101 김하나');
-    const bad = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '표시 이름': '3학년 김하나' })], dir: [a] }));
+    const bad = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '표시 이름': '김하나 학생' })], dir: [a] }));
     expect(bad.columnIssues.some((x) => x.kind === 'profile' && /표시 이름/.test(x.text))).toBe(true);
     expect(bad.profiles || []).toHaveLength(0);
     const ok = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '표시 이름': '20101 김하나(방송부)' })], dir: [a] }));
@@ -2362,3 +2370,151 @@ describe('1.93.0 검토 2회차', () => {
   });
 });
 
+
+describe('1.94.0 학생 양식: 이름 칸 없이 성·이름·표시 이름, 새 계정 칸, 일부 학생 명단', () => {
+  const H = ['학년', '반', '번호', '성', '이름(성 빼고)', '표시 이름', '새 계정', '지난 학번', '지난 계정'];
+  const read = (rows: string[][]): INyStudent[] => readStudents(withRosterName([H, ...rows])).list;
+  test('학생 이름 만들기: 한글 성·이름, 표시 이름의 [ ]·학번 빼기', () => {
+    expect(rosterNameOf('김', '민준', '')).toBe('김민준');
+    expect(rosterNameOf('[1학년 1반]', '강민규', '[1학년 1반 1번]강민규')).toBe('강민규');
+    expect(rosterNameOf('', '', '20305 김하나')).toBe('김하나');
+    expect(rosterNameOf('', '', '1학년 1반 1번 강민규')).toBe('강민규');
+    expect(rosterNameOf('Smith', 'John', '')).toBe('John');
+  });
+  test("예전 양식('이름' 칸 있음)은 그대로 둠", () => {
+    const rows = [['학년', '반', '번호', '이름', '표시 이름'], ['1', '1', '1', '김가', '김나']];
+    expect(withRosterName(rows)).toEqual(rows);
+  });
+  test('표시 이름이 [반 번호]이름 모양인 학교도 지난 계정으로 찾음', () => {
+    const a = acct(up(27, '10101'), '[1학년 1반 1번]강민규', { surname: '[1학년 1반]', givenName: '강민규' } as never);
+    const l = read([['1', '1', '1', '[1학년 1반]', '강민규', '[1학년 1반 1번]강민규', a.userPrincipalName, '10101', a.userPrincipalName]]);
+    expect(l[0].name).toBe('강민규');
+    const p = buildPlan(input({ list: l, dir: [a] }));
+    expect(p.students[0].action).toBe('keep');
+    expect(p.profiles || []).toHaveLength(0);
+  });
+  test("'새 계정' 칸: 지금 주소면 그대로, 다른 주소면 그 주소로, 아이디만 적으면 도메인을 붙임", () => {
+    const a = acct(up(26, '10101'), '김하나');
+    const keep = buildPlan(input({ list: read([['2', '1', '1', '김', '하나', '', a.userPrincipalName, '', a.userPrincipalName]]), dir: [a] }));
+    expect(keep.students[0].action).toBe('keep');
+    const mv = buildPlan(input({ list: read([['2', '1', '1', '김', '하나', '', '20101', '', a.userPrincipalName]]), dir: [a] }));
+    expect(mv.students[0].action).toBe('rename');
+    expect(mv.students[0].toUpn).toBe(`20101@${D}`);
+    const neu = buildPlan(input({ list: read([['1', '1', '2', '이', '신입', '', `27_10199@${D}`, '', '']]), dir: [a] }));
+    expect(neu.students[0].action).toBe('create');
+    expect(neu.students[0].toUpn).toBe(`27_10199@${D}`);
+  });
+  test("'새 계정' 칸이 학생 계정 모양이 아니거나 다른 도메인이면 막음", () => {
+    expect(newMailProblem(`minjun@${D}`, D)).toMatch(/학생 계정 모양/);
+    expect(newMailProblem('27_10101@other.kr', D)).toMatch(/도메인/);
+    expect(newMailProblem(`27_10101@${D}`, D)).toBe('');
+    const a = acct(up(26, '10101'), '김하나');
+    const p = buildPlan(input({ list: read([['2', '1', '1', '김', '하나', '', 'kim', '', a.userPrincipalName]]), dir: [a] }));
+    expect(p.students[0].action).toBe('conflict');
+  });
+  test('일부 학생 명단: 명단에 없는 학생은 반 그룹에서 빼지 않고 졸업·전출 목록도 없음', () => {
+    const a = acct(up(27, '10101'), '김하나');
+    const b = acct(up(27, '10102'), '이둘');
+    const g = grp('1학년 1반');
+    const base = { list: read([['1', '1', '1', '김', '하나', '', a.userPrincipalName, '', a.userPrincipalName]]), dir: [a, b], groupOf: { '1-1': g }, members: { [g.id]: [mem(a), mem(b)] }, current: [{ grade: 1, cls: 1, num: 2, name: '이둘', email: b.userPrincipalName }] as never };
+    const full = buildPlan(input(base));
+    expect(full.groups.some((x) => x.remove.some((m) => m.userId === b.id))).toBe(true);
+    const part = buildPlan(input({ ...base, partial: true }));
+    expect(part.groups.some((x) => x.remove.some((m) => m.userId === b.id))).toBe(false);
+    expect(part.leaving).toEqual([]);
+  });
+  test('그룹 사람 읽기: 그룹 속 그룹까지, 사람만', async () => {
+    const call = (async (_m: string, p: string) => {
+      expect(p).toContain('/groups/g1/transitiveMembers');
+      return { value: [{ id: 'u1', '@odata.type': '#microsoft.graph.user' }, { id: 'g2', '@odata.type': '#microsoft.graph.group' }, { id: 'u2' }] };
+    }) as never;
+    expect(await loadGroupUserIds(call, 'g1')).toEqual({ u1: true, u2: true });
+  });
+});
+
+describe('1.94.0 검토 1회차: 반이 바뀐 학생의 표시 이름·성·부서', () => {
+  const H = ['학년', '반', '번호', '성', '이름(성 빼고)', '표시 이름', '새 계정', '지난 학번', '지난 계정'];
+  const read = (rows: string[][]): INyStudent[] => readStudents(withRosterName([H, ...rows])).list;
+  test('reclassText: 띄어쓰기 모양을 지키며 학년·반·번호를 바꿈', () => {
+    expect(reclassText('[1학년 1반 1번]강민규', 2, 3, 5)).toBe('[2학년 3반 5번]강민규');
+    expect(reclassText('[1학년 1반]', 2, 3, 5)).toBe('[2학년 3반]');
+    expect(reclassText('1학년1반1번 강민규', 2, 10, 12)).toBe('2학년10반12번 강민규');
+    expect(reclassText('강민규', 2, 3, 5)).toBe('강민규');
+  });
+  test('주소를 그대로 둔 학생도 [반 번호] 표시 이름·성·반 부서를 새 반으로', () => {
+    const a = acct(up(26, '10101'), '[1학년 1반 1번]강민규', { surname: '[1학년 1반]', givenName: '강민규', department: '1학년 1반' } as never);
+    const p = buildPlan(input({ list: read([['2', '3', '5', '[1학년 1반]', '강민규', '[1학년 1반 1번]강민규', a.userPrincipalName, '10101', a.userPrincipalName]]), dir: [a] }));
+    expect(p.students[0].action).toBe('keep');
+    expect(p.profiles![0].after).toEqual({ displayName: '[2학년 3반 5번]강민규', surname: '[2학년 3반]', department: '2학년 3반' });
+  });
+  test('주소를 바꾸는 학생은 새 표시 이름에도 새 반이 들어감', () => {
+    const a = acct(up(26, '10101'), '[1학년 1반 1번]강민규', { surname: '[1학년 1반]', givenName: '강민규' } as never);
+    const p = buildPlan(input({ list: read([['2', '3', '5', '[1학년 1반]', '강민규', '[1학년 1반 1번]강민규', '', '10101', a.userPrincipalName]]), dir: [a] }));
+    expect(p.students[0].action).toBe('rename');
+    expect(p.students[0].toDisplay).toBe('[2학년 3반 5번]강민규');
+    expect(p.profiles![0].after).toEqual({ surname: '[2학년 3반]' });
+  });
+  test('주소를 그대로 두면 표시 이름 속 학번도 그대로(주소와 맞게), 알림', () => {
+    const a = acct(up(26, '10101'), '10101 김하나');
+    const p = buildPlan(input({ list: read([['2', '3', '5', '', '', '10101 김하나', a.userPrincipalName, '10101', a.userPrincipalName]]), dir: [a] }));
+    expect((p.profiles || []).some((x) => 'displayName' in x.after)).toBe(false);
+    expect(p.students[0].why).toMatch(/주소를 그대로 둡니다/);
+  });
+  test('직접 고쳐 적은 값은 그대로 씀, 수식 글자는 막음', () => {
+    const a = acct(up(26, '10101'), '[1학년 1반 1번]강민규', { surname: '[1학년 1반]' } as never);
+    const p = buildPlan(input({ list: read([['2', '3', '5', '=A1', '강민규', '[2학년 3반 5번]강민규(반장)', a.userPrincipalName, '10101', a.userPrincipalName]]), dir: [a] }));
+    expect(p.profiles![0].after.displayName).toBe('[2학년 3반 5번]강민규(반장)');
+    expect(p.columnIssues.some((x) => /수식/.test(x.text))).toBe(true);
+  });
+  test("'새 계정' 학번이 학년·반·번호와 다르면 알림만", () => {
+    const a = acct(up(26, '10101'), '김하나');
+    const p = buildPlan(input({ list: read([['2', '3', '5', '김', '하나', '', `27_20399@${D}`, '', a.userPrincipalName]]), dir: [a] }));
+    expect(p.students[0].action).toBe('rename');
+    expect(p.students[0].why).toMatch(/학번이/);
+  });
+  test('학생 이름: 표시 이름의 구분 숫자(김민준2)를 지킴, 이름 칸에 전체 이름이 든 계정', () => {
+    expect(rosterNameOf('김', '민준', '20305 김민준2')).toBe('김민준2');
+    expect(rosterNameOf('강', '강민규', '')).toBe('강민규');
+  });
+});
+
+describe('1.94.0 검토 1회차: 일부 학생 명단으로 다른 학년 반으로 옮김', () => {
+  test('옛 반 그룹(명단에 없는 학년)에서도 그 학생만 뺌', () => {
+    const a = acct(up(26, '10101'), '김하나');
+    const b = acct(up(26, '10102'), '이둘');
+    const g11 = grp('1학년 1반');
+    const g21 = grp('2학년 1반');
+    const p = buildPlan(input({ partial: true, list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName })], dir: [a, b], groupOf: { '1-1': g11, '2-1': g21 }, members: { [g11.id]: [mem(a), mem(b)], [g21.id]: [] } }));
+    const old = p.groups.find((x) => x.groupId === g11.id);
+    expect(old && old.remove.map((m) => m.userId)).toEqual([a.id]);
+    expect(p.groups.find((x) => x.groupId === g21.id)!.add.map((m) => m.userId)).toEqual([a.id]);
+  });
+});
+
+describe('1.94.0 검토 2회차', () => {
+  const H = ['학년', '반', '번호', '성', '이름(성 빼고)', '표시 이름', '새 계정', '지난 학번', '지난 계정'];
+  const read = (rows: string[][]): INyStudent[] => readStudents(withRosterName([H, ...rows])).list;
+  test('[학년 반 번호]이름 학교: 형식을 알아보고 새 계정도 그 모양(성 [N학년 N반])', () => {
+    const a = acct(up(26, '10101'), '[1학년 1반 1번]강민규');
+    expect(guessNameFormat([a])).toBe('className');
+    expect(displayNameOf('className', '10203', '김새')).toBe('[1학년 2반 3번]김새');
+    const p = buildPlan(input({ nameFormat: 'className', list: read([['1', '2', '3', '', '김새', '', '', '', '']]), dir: [a] }));
+    expect(p.students[0].action).toBe('create');
+    expect(p.students[0].toDisplay).toBe('[1학년 2반 3번]김새');
+    expect(p.students[0].profile).toMatchObject({ surname: '[1학년 2반]', givenName: '김새' });
+  });
+  test('표시 이름의 (전출)·(휴학) 표시는 학생 이름에 남김', () => {
+    expect(rosterNameOf('', '', '[1학년 1반 1번]강민규(전출)')).toBe('강민규(전출)');
+  });
+  test('받은 명단: 주소를 그대로 둔 학생은 표시 이름의 반으로, 앞자리가 달라도 반 그룹에 있으면 양식에 넣음', () => {
+    const g23 = grp('2학년 3반');
+    const old = acct(up(26, '10101'), '[2학년 3반 5번]강민규');
+    const n1 = acct(up(27, '10101'), '[1학년 1반 1번]새내기');
+    const n2 = acct(up(27, '10102'), '[1학년 1반 2번]새둘');
+    const l = accountList([old, n1, n2], [g23], { [g23.id]: [{ id: old.id }] }, [], D);
+    expect(l.uploadPrefix).toBe('27');
+    const r = l.upload.find((x) => x[5] === '[2학년 3반 5번]강민규');
+    expect(r && r[7]).toBe('20305');
+    expect(r && r[16]).toContain('지금 2학년 3반 5번');
+  });
+});

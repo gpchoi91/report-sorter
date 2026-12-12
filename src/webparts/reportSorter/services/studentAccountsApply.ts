@@ -939,6 +939,16 @@ export async function loadAllGroups(call: SaCall): Promise<ISaGroup[]> {
   return allPages<ISaGroup>(call, '/groups?$select=id,displayName,mail,mailEnabled,securityEnabled,groupTypes,membershipRule,onPremisesSyncEnabled,resourceProvisioningOptions&$top=999');
 }
 
+/** 그룹 안 사람(그룹 속 그룹까지)의 계정 id. 양식 받기에서 그룹을 골라 그 사람만 채울 때 */
+export async function loadGroupUserIds(call: SaCall, groupId: string): Promise<{ [id: string]: boolean }> {
+  const all = await allPages<{ id: string; '@odata.type'?: string }>(call, `/groups/${groupId}/transitiveMembers?$select=id&$top=999`);
+  const out: { [id: string]: boolean } = {};
+  all.forEach((m) => {
+    if (!m['@odata.type'] || m['@odata.type'] === '#microsoft.graph.user') out[m.id] = true;
+  });
+  return out;
+}
+
 export async function loadMembers(call: SaCall, groupIds: string[]): Promise<{ [id: string]: { id: string; userPrincipalName: string; displayName?: string }[] }> {
   const out: { [id: string]: { id: string; userPrincipalName: string; displayName?: string }[] } = {};
   const ids = groupIds.slice();
@@ -1017,20 +1027,28 @@ export interface IAccountList {
  * 학년·반·번호는 새 학년도 값을 적는 칸(학번은 앱이 만듦: 학번 열을 두면 학년·반·번호와 따로 고쳐 어긋나기 쉬움).
  * 지난 학번·지난 계정은 재학생의 지금 계정을 정확히 찾는 칸. 마지막 열은 앱이 읽지 않는 참고 칸.
  */
-export const UPLOAD_HEADERS = ['학년', '반', '번호', '이름', '지난 학번', '지난 계정', '반 그룹', '추가 그룹', '라이선스', '성', '이름(성 빼고)', '표시 이름', '직함', '부서', '사무실', '사무실 전화', '참고(앱이 읽지 않음)'];
+/** 1.94: '이름' 칸 없이 성·이름(성 빼고)·표시 이름으로(학생 이름은 앱이 이 칸들로 만듦), '새 계정' 칸으로 주소를 정함 */
+export const UPLOAD_HEADERS = ['학년', '반', '번호', '성', '이름(성 빼고)', '표시 이름', '새 계정', '지난 학번', '지난 계정', '반 그룹', '추가 그룹', '라이선스', '직함', '부서', '사무실', '사무실 전화', '참고(앱이 읽지 않음)'];
 /** 비워도 되는 바꾸기 칸(반 그룹·추가 그룹·라이선스·계정 정보) */
-export const UPLOAD_OPTIONAL = ['반 그룹', '추가 그룹', '라이선스', '성', '이름(성 빼고)', '표시 이름', '직함', '부서', '사무실', '사무실 전화'];
-/** 올리기 양식에서 새 학년도 값을 적는 열 수(앞에서부터) */
-export const UPLOAD_NEW_COLS = 4;
+export const UPLOAD_OPTIONAL = ['성', '이름(성 빼고)', '표시 이름', '새 계정', '반 그룹', '추가 그룹', '라이선스', '직함', '부서', '사무실', '사무실 전화'];
+/** 올리기 양식에서 새 학년도 값을 적는 열 수(앞에서부터: 학년·반·번호) */
+export const UPLOAD_NEW_COLS = 3;
+/** 그룹을 골라 받은 일부 학생 양식의 시트 이름(올리면 '일부 학생 명단'으로 읽음) */
+export const UPLOAD_SHEET_PART = '학생 명단(올리기 양식, 일부)';
 export const UPLOAD_SHEET = '학생 명단(올리기 양식)';
 export const UPLOAD_HELP = [
-  '한 줄에 학생 한 명씩, 새 학년도(바꾼 뒤) 학년·반·번호·이름을 적습니다. 학년·반·번호는 숫자만 적습니다. 학번(예: 20305)과 새 계정 주소는 앱이 만듭니다.',
+  '한 줄에 학생 한 명씩, 새 학년도(바꾼 뒤) 학년·반·번호와 성·이름(성 빼고)·표시 이름을 적습니다. 학년·반·번호는 숫자만 적습니다. 학번(예: 20305)은 앱이 학년·반·번호로 만듭니다.',
+  "학생 이름: 따로 '이름' 칸은 없습니다. 성·이름(성 빼고)이 한글이면 성+이름으로, 아니면 표시 이름에서 학번·[ ]·( ) 안 글자를 뺀 이름으로 학생을 알아봅니다. 새 학생은 성·이름(성 빼고)이나 표시 이름 중 하나는 꼭 적습니다.",
+  "'새 계정': 바꾼 뒤 이 학생이 쓸 로그인 주소입니다(예: 27_20305@학교 도메인, 아이디만 적으면 학교 도메인을 붙임). 비우면 앱이 새 학년도 앞자리와 학번으로 정합니다(예: 27_20305).",
+  "받은 양식의 '새 계정'에는 지금 주소가 들어 있어, 그대로 두면 주소를 바꾸지 않습니다(반 그룹·표시 이름 속 학년·반·번호는 새 반으로 바꿈).",
+  "'새 계정'은 숫자 학번 모양(27_20305 또는 20305)만 됩니다. 앱이 이 모양으로 학생 계정을 알아보기 때문입니다. 학번이 새 학년·반·번호와 다르면 미리 보기에 알림이 나오고, 지금 다른 학생이 쓰는 주소는 줄 수 없습니다.",
+  "회색 칸(지난 학번·지난 계정)은 지금 계정을 찾는 칸이라 고치지 않습니다.",
   "재학생: '지난 학번'(지금 학번, 예: 10305)이나 '지난 계정'(지금 로그인 주소)을 꼭 남겨 둡니다. 이 칸으로 지금 계정을 정확히 찾아 주소만 바꿉니다(메일·파일은 그대로).",
   "신입생·전입생: 맨 아래에 줄을 더해 학년·반·번호·이름만 적고 '지난 학번'·'지난 계정'은 비워 둡니다. 새 계정을 만듭니다.",
-  "'지금 학생 명단을 채운 양식'으로 받은 파일은 지금 학생이 미리 채워져 있습니다. 학년·반·번호 칸만 새 반 편성대로 채우고, 졸업생·전출생 줄은 지웁니다. 학년·반·번호가 빈 줄이 있으면 올릴 때 막힙니다.",
+  "'지금 학생 명단을 채운 양식'으로 받은 파일은 지금 학생이 미리 채워져 있습니다. 학년·반·번호 칸을 새 반 편성대로 채우고(주소도 바꾸려면 '새 계정' 칸도), 졸업생·전출생 줄은 지웁니다. 그룹을 골라 받은 양식(시트 이름에 '일부')은 일부 학생 명단으로 읽어, 명단에 없는 학생은 반 그룹에서 빼지 않습니다. 학년·반·번호가 빈 줄이 있으면 올릴 때 막힙니다.",
   "'반 그룹': 비워 두면 새 반의 반 그룹(예: 1학년 10반 → 110@ 메일 그룹)에 넣고 옛 반 그룹에서 뺍니다. 다른 그룹에 넣을 학생만 그 그룹 메일 주소(예: 110@학교 도메인 또는 110)를 적습니다.",
   "'추가 그룹': 반 그룹 말고 더 넣을 그룹(동아리·학년 전체·방과후 등)을 적습니다. 여럿이면 쉼표(,)로 나눕니다(예: grade1@daejin.sen.hs.kr, 과학동아리). 그룹 메일 주소나 정확한 그룹 이름으로 적고(이름에 쉼표가 있으면 메일 주소로), 적은 그룹에 넣기만 합니다(다른 회원은 빼지 않음). 메일 그룹은 반 그룹 모양이거나 관리 › 메일 그룹 자동 실행에서 허용한 그룹이면 자동 실행기로, 아니면 명령 파일로 넣습니다.",
-  "'성'·'이름(성 빼고)'·'표시 이름'·'직함'·'부서'·'사무실'·'사무실 전화': 학생 계정의 정보를 바꿉니다. 비워 두면 그대로 둡니다(표시 이름은 화면의 이름 형식, 부서는 '1학년 3반', 직함은 새 계정이면 '학생'). 적은 칸만 바꾸고, 적은 값이 앱이 정하는 값보다 먼저입니다. 칸을 지우려면 '-'를 적습니다(표시 이름은 지울 수 없고, 새 계정·주소 바꾸는 학생의 부서·새 계정의 직함은 '-'면 앱이 정하는 값). 새 계정은 성·이름을 비우면 명단 이름으로 나눠 채웁니다(남궁·황보 같은 두 글자 성은 목록대로, 그 밖의 4글자 이름은 비움). 표시 이름에는 명단 이름이 그대로 들어가야 합니다(예: 김민준, 20305 김민준). 받은 양식에는 성·이름·직함·사무실·사무실 전화가 지금 값으로 채워져 있습니다.",
+  "'성'·'이름(성 빼고)'·'표시 이름'·'직함'·'부서'·'사무실'·'사무실 전화': 학생 계정의 정보를 바꿉니다. 비워 두면 그대로 둡니다(표시 이름은 화면의 이름 형식, 부서는 '1학년 3반', 직함은 새 계정이면 '학생'). 적은 칸만 바꾸고, 적은 값이 앱이 정하는 값보다 먼저입니다. 칸을 지우려면 '-'를 적습니다(표시 이름은 지울 수 없고, 새 계정·주소 바꾸는 학생의 부서·새 계정의 직함은 '-'면 앱이 정하는 값). 새 계정은 성·이름을 비우면 명단 이름으로 나눠 채웁니다(남궁·황보 같은 두 글자 성은 목록대로, 그 밖의 4글자 이름은 비움). 표시 이름에는 학생 이름이 그대로 들어가야 합니다(예: 김민준, 20305 김민준, [1학년 1반 1번]김민준). 받은 양식에는 부서 말고는 지금 값이 채워져 있습니다. 반이 바뀐 학생의 표시 이름·성을 그대로 두면 그 안의 학번과 'N학년 N반 N번'을 앱이 새 값으로 고치고, 부서가 'N학년 N반' 모양이면 새 반으로 바꿉니다(미리 보기에서 확인). 수식(=…)은 값으로 붙여넣기 합니다.",
   "'라이선스': 비워 두면 지금 라이선스를 그대로 둡니다(새 계정은 화면에서 고른 라이선스). 적으면 적은 라이선스만 남깁니다(여럿이면 쉼표로 나눔, 예: Office 365 A1 (학생)). '없음'이라고 적으면 모두 회수합니다. 그룹으로 받은 라이선스는 여기서 뺄 수 없습니다.",
   "'참고(앱이 읽지 않음)' 칸은 지금 반·지금 그룹·확인할 점을 적어 둔 칸입니다. 고치거나 지워도 됩니다.",
   '머리글(색칠된 첫 줄) 이름은 바꾸거나 지우지 않습니다. 다른 파일에서 복사할 때는 값으로 붙여넣기(붙여넣기 › 값만 붙여넣기) 합니다.',
@@ -1069,11 +1087,14 @@ export function accountList(
     .sort((a, b) => count[b] - count[a] || (a < b ? 1 : -1))[0];
   const rows = students
     .map((u) => {
-      const id = idOfUpn(u.userPrincipalName) || '';
-      const five = /^\d{5}$/.test(id);
-      const g = five ? Number(id[0]) : 0;
-      const c = five ? Number(id.slice(1, 3)) : 0;
-      const n = five ? Number(id.slice(3)) : 0;
+      const addrId = idOfUpn(u.userPrincipalName) || '';
+      const five = /^\d{5}$/.test(addrId);
+      // 표시 이름에 'N학년 N반 N번'이 있으면 그것이 지금 반(주소를 그대로 둔 학교는 주소 속 학번이 옛 반일 수 있음)
+      const dk = /(\d)\s*학년\s*(\d{1,2})\s*반\s*(\d{1,2})\s*번/.exec(String(u.displayName || ''));
+      const g = dk ? Number(dk[1]) : five ? Number(addrId[0]) : 0;
+      const c = dk ? Number(dk[2]) : five ? Number(addrId.slice(1, 3)) : 0;
+      const n = dk ? Number(dk[3]) : five ? Number(addrId.slice(3)) : 0;
+      const id = dk ? `${g}${String(c).padStart(2, '0')}${String(n).padStart(2, '0')}` : addrId;
       // 배포 목록은 같은 반의 다른 그룹(보안·Microsoft 365)이 있으면 빼고(학부모 안내 메일 그룹 등), 그 반 그룹이 배포 목록뿐이면(110@ 같은 반 메일 그룹) 넣는다
       const isDl = (x: ISaGroup): boolean => !!x.mailEnabled && !x.securityEnabled && (x.groupTypes || []).indexOf('Unified') < 0;
       const mine = groupsOf[u.id] || [];
@@ -1110,7 +1131,7 @@ export function accountList(
       if (main && !pre) notes.push('학년도 없는 주소');
       if (!five) notes.push('학번이 5자리가 아님');
       // 올리기 양식에는 로그인 막힌 학생(휴학 등)도 넣는다(빠지면 복학 때 새 계정을 또 만들 수 있음). 지급 명단에는 뺀다
-      const usable = five && g >= 1 && g <= 3 && c >= 1 && n >= 1;
+      const usable = (five || !!dk) && g >= 1 && g <= 3 && c >= 1 && n >= 1;
       const handOut = usable && !!pre && u.accountEnabled !== false;
       return {
         pre,
@@ -1118,8 +1139,10 @@ export function accountList(
         c,
         handOut,
         usable,
+        inClass: gs.length > 0,
         licKnown: !!skus.length && lic.every((x) => x.indexOf('(이름 모름') !== 0),
         prof: profileOfDir(u),
+        disp: String(u.displayName || '').trim(),
         mismatch: notes.indexOf('학번 반과 그룹 반이 다름') >= 0,
         // 지금 학년도 주소 먼저, 그다음 학번 순
         key: [prefixOf(u) === main ? 0 : 1, g || 9, c || 99, n || 99, id, lower(u.userPrincipalName)],
@@ -1165,16 +1188,17 @@ export function accountList(
   });
   // 올리기 양식: 지금 학년도 주소(앞자리가 없는 학교는 전부)·로그인되는 학번 모양 계정. 새 학년도 학년·반·번호는 비워 둔다(그대로 올려 잘못 바뀌지 않게)
   const upload = rows
-    .filter((r) => r.usable && (main ? r.pre === main : !r.pre))
+    .filter((r) => r.usable && ((main ? r.pre === main : !r.pre) || r.inClass))
     .map((r) => {
-      const [g, c, n, id, name, upn] = r.row;
+      const [g, c, n, id, , upn] = r.row;
       const rest = r.row[12].split(', ').filter((x) => x && x !== '로그인 막힘');
       const note = [`지금 ${g}학년 ${c}반 ${n}번`, r.row[7] ? `지금 그룹 ${r.row[7]}` : '', g === '3' ? '졸업이면 이 줄 지우기' : '', r.row[10] === '막힘' ? '휴학 등으로 로그인 막힘: 다니지 않으면 이 줄 지우기' : '', ...rest].filter((x) => x).join(', ');
       // 라이선스는 이름을 모두 알 때만 지금 값으로 채운다(그대로 두면 바뀌지 않음). 반 그룹은 비워 새 반 그룹으로
       // 계정 정보는 성·이름·직함·사무실·사무실 전화만 지금 값으로(표시 이름·부서는 옛 학번·옛 반이 남지 않게 비움)
       const p = r.prof;
-      return ['', '', '', name, id, upn, '', '', r.licKnown ? r.row[9] : '', p.surname, p.givenName, '', p.jobTitle, '', p.officeLocation, p.businessPhones, note];
+      // 표시 이름·새 계정은 지금 값(그대로 두면 바뀌지 않음, 주소 바꾸는 학생의 옛 표시 이름은 새 학번으로 앱이 고침)
+      return ['', '', '', p.surname, p.givenName, r.disp, upn, id, upn, '', '', r.licKnown ? r.row[9] : '', p.jobTitle, '', p.officeLocation, p.businessPhones, note];
     });
-  const uploadOtherYear = rows.filter((r) => r.usable && !(main ? r.pre === main : !r.pre)).length;
+  const uploadOtherYear = rows.filter((r) => r.usable && !r.inClass && !(main ? r.pre === main : !r.pre)).length;
   return { rows: rows.map((r) => r.row), sheets, excluded: rows.filter((r) => !r.handOut).length, prefixes: many ? pres : [], upload, uploadOtherYear, uploadPrefix: main || '' };
 }

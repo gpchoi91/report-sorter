@@ -39,7 +39,8 @@ import {
 
 // ---------------------------------------------------------------- 도우미
 
-const H = ACCT_HEADERS;
+// 예전(1.93) 머리글 순서로 적은 양식도 그대로 읽는지 함께 본다
+const H = ['이름', '메일', '부서', '직책', '내선', '사무실', '성', '이름(성 빼고)', '표시 이름'];
 const sheet = (rows: string[][], name = ACCT_SHEET): { name: string; rows: string[][] }[] => [{ name, rows }];
 const parse = (rows: string[][]): ReturnType<typeof parseAcctSheets> => parseAcctSheets(sheet(rows));
 const errs = (p: { issues: { level: string; text: string }[] }): string[] => p.issues.filter((x) => x.level === 'error').map((x) => x.text);
@@ -732,7 +733,7 @@ describe('양식', () => {
     const ExcelJS = await loadExcelJS();
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(buf);
-    wb.getWorksheet(ACCT_SHEET)!.addRow(['김가', 'a@school.kr', '연구부', '', '0123', '']);
+    wb.getWorksheet(ACCT_SHEET)!.addRow(['a@school.kr', '', '', '', '연구부', '', '0123', '']);
     const back = await readBack((await wb.xlsx.writeBuffer()) as ArrayBuffer);
     expect(back.map((s) => s.name)).toEqual([ACCT_SHEET, HELP_SHEET]);
     const p = parseAcctSheets(back.filter((s) => s.name !== HELP_SHEET));
@@ -762,8 +763,8 @@ describe('양식', () => {
 
   it('78. 지금 값 양식 줄 모양', () => {
     const rows = acctTemplateRows([user('a', { mail: null })]);
-    expect(rows[0]).toEqual(H);
-    expect(rows[1]).toEqual(['선생a', 'a@school.kr', '교무부', '교사', '100', '본관 교무실', '', '', '선생a']);
+    expect(rows[0]).toEqual(ACCT_HEADERS);
+    expect(rows[1]).toEqual(['a@school.kr', '', '', '선생a', '교무부', '교사', '100', '본관 교무실']);
   });
 });
 
