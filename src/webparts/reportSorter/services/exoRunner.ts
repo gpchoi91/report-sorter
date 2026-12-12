@@ -10,7 +10,7 @@ import { CENTER_FOLDER } from './centerFolder';
  *  - 누가 실행할 수 있나: Azure 권한(구독 소유자·기여자, 또는 실행기에 'Automation Operator' 역할을 받은 분)만.
  *    앱이 비밀 값(키·웹후크 주소)을 갖고 있지 않고, 앱을 쓰는 분의 로그인으로 Azure에 직접 작업을 만든다.
  *  - 실행기가 할 수 있는 일: 반 그룹 주소 모양(기본 110@처럼 숫자)에 맞는 메일 그룹(배포 목록)·메일 사용 보안 그룹의 회원 넣기·빼기만.
- *  - 설정(관리 › 메일 그룹 자동 실행): 리소스 그룹·Automation 계정(관리 ID)·Exchange 모듈·runbook을 앱이 만들고,
+ *  - 설정(관리 › 실행기 자동 작업): 리소스 그룹·Automation 계정(관리 ID)·Exchange 모듈·runbook을 앱이 만들고,
  *    관리 ID에 Exchange.ManageAsApp 권한과 Exchange 관리자 역할을 준다(구독 소유자 + 전역 관리자가 한 번).
  *  - 기록: '00. 앱 설정/관리자 기록/메일 그룹 실행 기록.json'(관리자·담당자만 편집하는 폴더). 되돌리기는 실제로 바뀐 것만 반대로.
  *  - 실행기를 못 쓰면(설정 전·권한 없음·SharePoint 웹파트) 예전처럼 PowerShell 명령을 보여 준다.
@@ -474,8 +474,8 @@ export function armError(e: unknown): string {
     return `Azure 권한 동의를 받지 못했습니다. 다시 눌러 뜨는 창에서 수락해 주세요. Teams 안에서 창이 뜨지 않으면 PC 브라우저에서 앱을 열어 주세요. (${raw.slice(0, 160)})`;
   if (st === 401) return 'Azure 로그인이 만료되었습니다. 앱을 새로 고친 뒤 다시 해 주세요.';
   if (st === 403 || /AuthorizationFailed/i.test(raw))
-    return "이 계정에는 메일 그룹 자동 실행기를 쓸 Azure 권한이 없습니다. 관리자에게 '관리 › 메일 그룹 자동 실행 › 실행 권한 맞추기'를 부탁해 주세요.";
-  if (st === 404 || /ResourceNotFound|ResourceGroupNotFound|NotFound/i.test(raw)) return '메일 그룹 자동 실행기를 찾지 못했습니다(지워졌거나 이름이 바뀜). 관리자가 관리 › 메일 그룹 자동 실행에서 다시 설정해야 합니다.';
+    return "이 계정에는 메일 그룹 자동 실행기를 쓸 Azure 권한이 없습니다. 관리자에게 '관리 › 실행기 자동 작업 › 실행 권한 맞추기'를 부탁해 주세요.";
+  if (st === 404 || /ResourceNotFound|ResourceGroupNotFound|NotFound/i.test(raw)) return '메일 그룹 자동 실행기를 찾지 못했습니다(지워졌거나 이름이 바뀜). 관리자가 관리 › 실행기 자동 작업에서 다시 설정해야 합니다.';
   if (st === 409 && /MissingSubscriptionRegistration|NotRegistered/i.test(raw)) return 'Azure 구독에 Automation 서비스가 아직 등록되지 않았습니다. 잠시 뒤 다시 해 주세요.';
   if (st === 429 || st === 503 || st === 504) return 'Azure가 잠시 바쁩니다. 1~2분 뒤 다시 해 주세요.';
   return raw ? `Azure 오류: ${raw.slice(0, 300)}` : 'Azure 오류가 났습니다.';
@@ -494,7 +494,7 @@ export function stateText(r?: IMailOpResult): string {
 /** Exchange 영어 오류를 짧은 한국어로 */
 export function friendlyExo(e: string): string {
   const s = String(e || '');
-  if (/bad op/i.test(s)) return "실행기가 예전 버전이라 하지 못했습니다. 구독 소유자가 관리 › 메일 그룹 자동 실행에서 '다시 설정하기'를 눌러 주세요.";
+  if (/bad op/i.test(s)) return "실행기가 예전 버전이라 하지 못했습니다. 구독 소유자가 관리 › 실행기 자동 작업에서 '다시 설정하기'를 눌러 주세요.";
   if (/create failed/i.test(s)) return '그룹을 만들지 못해 넣지 않았습니다.';
   if (/tag not set, group left/i.test(s)) return '그룹을 만들었지만 앱 표시를 붙이지 못했고 다시 지우지도 못했습니다. Exchange 관리 센터에서 그 그룹을 지운 뒤 다시 만들어 주세요.';
   if (/tag not set/i.test(s)) return '그룹을 만들었지만 앱 표시를 붙이지 못해 다시 지웠습니다. 잠시 뒤 다시 만들어 주세요.';
@@ -506,8 +506,8 @@ export function friendlyExo(e: string): string {
   if (/bad group name|bad kind|domain not accepted/i.test(s)) return '그룹 이름·종류·주소 도메인이 맞지 않아 만들지 않았습니다.';
   if (/group not allowed/i.test(s)) return '실행기가 맡는 반 그룹 주소 모양이 아닙니다(PowerShell 명령으로 바꿔 주세요).';
   if (/member not in school/i.test(s)) return '학교 도메인 계정이 아니라 넣거나 빼지 않았습니다.';
-  if (/accepted domains unreadable/i.test(s)) return '실행기가 학교 도메인 목록을 읽지 못해 멈췄습니다(Exchange 권한 확인 필요). 관리 › 메일 그룹 자동 실행에서 시험 실행해 주세요.';
-  if (/pattern variable missing/i.test(s)) return "실행기 설정(반 그룹 주소 모양)이 없습니다. 관리 › 메일 그룹 자동 실행에서 '다시 설정하기'를 눌러 주세요.";
+  if (/accepted domains unreadable/i.test(s)) return '실행기가 학교 도메인 목록을 읽지 못해 멈췄습니다(Exchange 권한 확인 필요). 관리 › 실행기 자동 작업에서 시험 실행해 주세요.';
+  if (/pattern variable missing/i.test(s)) return "실행기 설정(반 그룹 주소 모양)이 없습니다. 관리 › 실행기 자동 작업에서 '다시 설정하기'를 눌러 주세요.";
   if (/couldn.?t be found|could not be found|couldn.?t find|not found/i.test(s)) return 'Exchange에서 계정이나 그룹을 아직 찾지 못했습니다(새로 만들거나 주소를 바꾼 계정은 Exchange에 퍼지는 데 30분쯤 걸림). 조금 뒤 \'실패한 것만 다시\'를 눌러 주세요.';
   if (/not allowed type/i.test(s)) return '실행기가 바꿀 수 없는 그룹 종류입니다(PowerShell 명령으로 바꿔 주세요).';
   if (/access ?denied|not authorized|unauthorized|forbidden/i.test(s)) return 'Exchange 권한이 없습니다(실행기에 Exchange 관리자 역할이 반영되지 않았을 수 있음, 최대 1시간).';

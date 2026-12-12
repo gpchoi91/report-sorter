@@ -839,7 +839,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
             fallback={
               <ol className={styles.muted} style={{ wordBreak: 'keep-all', margin: '6px 0 0', paddingLeft: 20 }}>
                 <li>직접 바꾸기: Exchange 관리 센터(admin.exchange.microsoft.com)에서 그룹을 찾아 구성원을 넣고 뺍니다.</li>
-                <li>앱에서 바꾸려면: ⚙️ 관리 › 메일 그룹 자동 실행에서 이 그룹을 &apos;바꿔도 되는 메일 그룹&apos;으로 골라 둡니다.</li>
+                <li>앱에서 바꾸려면: ⚙️ 관리 › 실행기 자동 작업에서 이 그룹을 &apos;바꿔도 되는 메일 그룹&apos;으로 골라 둡니다.</li>
                 <li>되돌리기: 메일 그룹은 계정 기록이 아니라 메일 그룹 실행 기록에서 되돌립니다.</li>
               </ol>
             }
@@ -1000,7 +1000,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
               {when(ask.run.at)}에 {ask.run.by} 선생님이 바꾼 {ask.run.items.length}명의 계정 정보를 바꾸기 전 값으로 되돌립니다.
             </div>
             {ask.run.items.some((i) => !!i.access && ((i.access.mailAdd || []).length > 0 || (i.access.mailRemove || []).length > 0)) && (
-              <div style={{ marginTop: 6 }}>📬 메일 그룹 넣기·빼기는 여기서 되돌리지 않습니다. ⚙️ 관리 › 메일 그룹 자동 실행의 실행 기록에서 되돌려 주세요.</div>
+              <div style={{ marginTop: 6 }}>📬 메일 그룹 넣기·빼기는 여기서 되돌리지 않습니다. ⚙️ 관리 › 실행기 자동 작업의 실행 기록에서 되돌려 주세요.</div>
             )}
             <div style={{ marginTop: 6 }}>그사이 누가 다시 고친 항목은 덮어쓰지 않고 그대로 둡니다. 같은 분을 나중에 또 바꾼 기록이 있으면 나중 기록부터 되돌려 주세요.</div>
             {ask.run.items.some((i) => !!i.access && (i.access.groupsRemove.length > 0 || i.access.licRemove.length > 0)) && (

@@ -8,7 +8,8 @@ import { isTestEnv } from '../services/env';
 import { readJson, writeJson } from '../services/store';
 import { centerFolder } from '../services/centerFolder';
 import { ARM, ARM_SCOPES, IRunnerConfig, armError } from '../services/exoRunner';
-import { loadRunnerConfig, runnerDeps } from '../services/exoRunnerStore';
+import { runnerDeps } from '../services/exoRunnerStore';
+import { MailGroupPart, RunnerCommon, useMailRunner } from './AdminMailRunner';
 import { listOperators } from '../services/exoRunner';
 import {
   DAY_NAMES,
@@ -90,7 +91,9 @@ export function useAuWantAutoSync(graph: Graph, data: IAppData): void {
 export function AdminGraphRunner(props: IProps): React.ReactElement {
   const { graph, data, config } = props;
   const d = React.useMemo(() => runnerDeps(graph), [graph]);
-  const [rc, setRc] = React.useState<IRunnerConfig | undefined>();
+  // 실행기(Azure Automation) 하나를 메일 그룹·자동 작업이 함께 씀
+  const mr = useMailRunner(graph, data, config);
+  const rc: IRunnerConfig | undefined = mr.cfg;
   const [saved, setSaved] = React.useState<ITaskConfig | undefined>();
   const [draft, setDraft] = React.useState<ITaskConfig | undefined>();
   const [scheds, setScheds] = React.useState<{ [k: string]: ISchedState } | undefined>();
@@ -123,28 +126,36 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   const reload = React.useCallback(() => {
     setLoading(true);
     setLoadErr(undefined);
-    Promise.all([loadRunnerConfig(graph, data.settingsLoc, true), readJson<ITaskConfig>(graph, data.settingsLoc, TASK_FILE)])
-      .then(([c, t]) => {
-        setRc(c);
+    readJson<ITaskConfig>(graph, data.settingsLoc, TASK_FILE)
+      .then((t) => {
         const tc = t ? cleanTaskConfig(t) : undefined;
         setSaved(tc);
         setDraft(tc || cleanTaskConfig({}));
-        if (c && tc)
-          readSchedules(d, c)
-            .then((x) => {
-              setScheds(x);
-              setSchedErr(false);
-            })
-            .catch(() => {
-              setScheds(undefined);
-              setSchedErr(true);
-            });
         return loadResults();
       })
       .catch((e) => setLoadErr(`설정을 읽지 못했습니다: ${friendlyError(e)}`))
       .finally(() => setLoading(false));
-  }, [graph, data.settingsLoc, d, loadResults]);
+  }, [graph, data.settingsLoc, loadResults]);
   React.useEffect(reload, [reload]);
+  const hasSaved = !!saved;
+  React.useEffect(() => {
+    if (!rc || !hasSaved) return undefined;
+    let live = true;
+    readSchedules(d, rc)
+      .then((x) => {
+        if (!live) return;
+        setScheds(x);
+        setSchedErr(false);
+      })
+      .catch(() => {
+        if (!live) return;
+        setScheds(undefined);
+        setSchedErr(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, [d, rc, hasSaved]);
 
   const ownerError = (e: unknown): string => {
     const st = (e as { status?: number }).status;
@@ -217,7 +228,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   const setup = async (): Promise<void> => {
     if (lock.current || !rc || !draft) return;
     if (!rc.principalId) {
-      setMsg({ ok: false, text: "메일 그룹 자동 실행기를 아직 찾지 못했습니다. 관리 › 메일 그룹 자동 실행에서 '다시 설정하기'를 먼저 눌러 주세요." });
+      setMsg({ ok: false, text: "메일 그룹 자동 실행기를 아직 찾지 못했습니다. 관리 › 실행기 자동 작업에서 '다시 설정하기'를 먼저 눌러 주세요." });
       return;
     }
     lock.current = true;
@@ -346,12 +357,13 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     <div>
       <h4 className={styles.mySetHead}>🤖 실행기 자동 작업</h4>
       <p style={{ marginTop: 0, wordBreak: 'keep-all' }}>
-        메일 그룹 자동 실행기(학교 Azure 구독의 Azure Automation)가 정해 둔 요일·시각에 아래 일을 대신 합니다. 기능마다 켜고 끌 수 있고, 끄면 예약도 멈춥니다. 모든 결과는 &apos;00. 앱 설정/관리자
-        기록&apos;에 남습니다.
+        학교 Azure 구독에 만든 실행기(Azure Automation) 하나가 메일 그룹 넣기·빼기와, 정해 둔 요일·시각의 아래 일을 대신 합니다. 자동 작업은 기능마다 켜고 끌 수 있고, 끄면 예약도 멈춥니다. 모든 결과는
+        &apos;00. 앱 설정/관리자 기록&apos;에 남습니다.
       </p>
       <ul className={styles.muted} style={{ marginTop: 0, paddingLeft: 18, wordBreak: 'keep-all' }}>
         <li>켜기/끄기·요일·시각은 Azure 구독 소유자만 저장할 수 있습니다(실행기는 저장된 값만 따릅니다). &apos;지금 실행&apos;은 실행 권한을 받은 관리자·담당자도 누를 수 있습니다.</li>
         <li>실행기는 관리자 역할이 있는 계정, 이 앱의 관리자·담당자 계정, 동기화 계정, 역할 그룹은 바꾸지 않습니다. 관리자 역할을 읽지 못하면 위험한 일(비밀번호·막기·삭제)은 하지 않고 멈춥니다.</li>
+        <li>앱은 비밀 키를 갖고 있지 않습니다. 실행하는 분의 로그인으로 Azure에 작업을 만들고, 실행 권한을 받은 분과 구독 소유자만 실행할 수 있습니다.</li>
         <li>비용: 대부분 Azure Automation 한 달 무료 500분 안에서 돕니다(작업 한 번에 1~3분).</li>
       </ul>
       {isTestEnv() && (
@@ -359,14 +371,23 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
           테스트 주소에서는 실행기를 설정하거나 실행하지 않습니다. 운영 주소에서 해 주세요.
         </MessageBar>
       )}
-      {loading && <Spinner size={SpinnerSize.small} label="설정을 읽는 중…" labelPosition="right" style={{ justifyContent: 'flex-start' }} />}
+      <h4 className={styles.mySetHead} style={{ marginTop: 12 }}>
+        ⚙️ 실행기
+      </h4>
+      <RunnerCommon graph={graph} data={data} config={config} st={mr} />
+      <h4 className={styles.mySetHead} style={{ marginTop: 16 }}>
+        📬 메일 그룹 넣기·빼기
+      </h4>
+      <div className={styles.personCard}>
+        <MailGroupPart graph={graph} data={data} st={mr} />
+      </div>
+      <h4 className={styles.mySetHead} style={{ marginTop: 16 }}>
+        ⏰ 예약 자동 작업
+      </h4>
+      {(loading || mr.loading) && <Spinner size={SpinnerSize.small} label="설정을 읽는 중…" labelPosition="right" style={{ justifyContent: 'flex-start' }} />}
       {loadErr && <MessageBar messageBarType={MessageBarType.error}>{loadErr}</MessageBar>}
-      {!loading && !loadErr && !rc && (
-        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-          먼저 관리 › 메일 그룹 자동 실행에서 실행기를 만들어 주세요. 같은 실행기에 자동 작업을 더합니다.
-        </MessageBar>
-      )}
-      {!loading && !loadErr && rc && draft && (
+      {!loading && !mr.loading && !loadErr && !rc && <div className={styles.muted}>위 ⚙️ 실행기에서 실행기를 먼저 만들어 주세요. 같은 실행기에 자동 작업을 더합니다.</div>}
+      {!loading && !mr.loading && !loadErr && rc && draft && (
         <>
           <div className={styles.personCard} style={{ marginTop: 8 }}>
             <SubTitle>{saved ? '실행기 상태' : '자동 작업 준비하기(처음 한 번)'}</SubTitle>
@@ -504,7 +525,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
                 {m.key === 'center' && (
                   <div className={styles.muted} style={{ marginTop: 6 }}>
                     켜 두면 관리자 역할이 없는 담당자가 🧰 간편 관리센터에서 &apos;바꾸기&apos;를 누를 때 실행기가 대신 바꿉니다(한 번에 1~3분씩 더 걸림). 관리자 역할이 있는 분은 지금처럼 바로 바꿉니다. 실행 권한은
-                    관리 › 메일 그룹 자동 실행 › &apos;실행 권한 맞추기&apos;로 담당자에게 줍니다.
+                    관리 › 실행기 자동 작업 › &apos;실행 권한 맞추기&apos;로 담당자에게 줍니다.
                   </div>
                 )}
                 {m.key === 'graduates' && <AdminGraduates graph={graph} data={data} iAmAdmin={iAmAdmin} featureOn={!!on} onChanged={loadResults} />}

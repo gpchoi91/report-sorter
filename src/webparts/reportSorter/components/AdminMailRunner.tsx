@@ -1,5 +1,5 @@
 /**
- * 관리 › 메일 그룹 자동 실행(1.91.0): 반 메일 그룹(배포 목록) 회원을 앱 단추로 바꾸게 해 주는 Azure 실행기 설정·상태·실행 권한·실행 기록.
+ * 관리 › 실행기 자동 작업(1.91.0): 반 메일 그룹(배포 목록) 회원을 앱 단추로 바꾸게 해 주는 Azure 실행기 설정·상태·실행 권한·실행 기록.
  * 설정은 구독 소유자 + 전역 관리자가 한 번(단추 하나로 단계를 차례로), 그 뒤로는 관리자·간편 관리센터 담당자가 앱에서 단추로 실행.
  */
 import * as React from 'react';
@@ -84,13 +84,23 @@ const stamp = (iso?: string): string => {
   return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 };
 
-export function AdminMailRunner(props: IProps): React.ReactElement {
-  const { graph, data, config } = props;
-  const d = React.useMemo(() => runnerDeps(graph), [graph]);
+export interface IMailRunnerState {
+  cfg?: IRunnerConfig;
+  setCfg: (c: IRunnerConfig | undefined) => void;
+  loading: boolean;
+  loadErr?: string;
+  folderNote?: string;
+  cfgTamper?: string;
+  setCfgTamper: (s: string | undefined) => void;
+  allowed: string[];
+  reload: () => void;
+}
+
+/** 실행기(Azure Automation) 설정 읽기: 메일 그룹·자동 작업이 함께 쓰는 실행기 하나 */
+export function useMailRunner(graph: Graph, data: IAppData, config: IAppConfig): IMailRunnerState {
   const [cfg, setCfg] = React.useState<IRunnerConfig | undefined>();
   const [loading, setLoading] = React.useState(true);
   const [loadErr, setLoadErr] = React.useState<string | undefined>();
-  const [setupOpen, setSetupOpen] = React.useState(false);
   const [folderNote, setFolderNote] = React.useState<string | undefined>();
   const [cfgTamper, setCfgTamper] = React.useState<string | undefined>();
   const allowed = React.useMemo(() => allowedOf(config, data), [config, data.settings]);
@@ -122,45 +132,37 @@ export function AdminMailRunner(props: IProps): React.ReactElement {
       .finally(() => setLoading(false));
   }, [graph, data.settingsLoc, allowedKey]);
   React.useEffect(reload, [reload]);
+  return { cfg, setCfg, loading, loadErr, folderNote, cfgTamper, setCfgTamper, allowed, reload };
+}
 
+/** 실행기 공통: 만들기·다시 설정하기·상태·실행 권한(관리 › 실행기 자동 작업 맨 위) */
+export function RunnerCommon(p: { graph: Graph; data: IAppData; config: IAppConfig; st: IMailRunnerState }): React.ReactElement {
+  const { graph, data, config, st } = p;
+  const d = React.useMemo(() => runnerDeps(graph), [graph]);
+  const [setupOpen, setSetupOpen] = React.useState(false);
+  const { cfg } = st;
   return (
     <div>
-      <h4 className={styles.mySetHead}>📬 메일 그룹 자동 실행</h4>
-      <p style={{ marginTop: 0, wordBreak: 'keep-all' }}>
-        반 그룹(110@·201@ 같은 <b>메일 그룹·배포 목록</b>)은 Microsoft가 웹 앱에서 회원을 바꾸지 못하게 막아 두어, 지금까지는 PowerShell 명령이나 관리 센터에서 직접 넣어야 했습니다. 학교 Azure 구독에 작은
-        실행기(Azure Automation)를 한 번 만들어 두면, 학생 계정 학년 전환·선생님 계정·🧰 간편 관리센터·🔄 학적변동 계정 화면에서 <b>&apos;앱에서 바로 바꾸기&apos;</b> 단추 하나로 넣고 뺄 수 있습니다.
-      </p>
-      <ul className={styles.muted} style={{ marginTop: 0, paddingLeft: 18, wordBreak: 'keep-all' }}>
-        <li>실행기는 반 그룹 주소 모양(기본: 110@처럼 숫자 3~4자리)에 맞는 메일 그룹과, 아래 &apos;반 그룹 말고 바꿔도 되는 메일 그룹&apos;에 고른 그룹의 회원 넣기·빼기만 합니다. 다른 그룹은 바꾸지 않습니다.</li>
-        <li>앱은 비밀 키를 갖고 있지 않습니다. 실행하는 분의 로그인으로 Azure에 작업을 만들고, 이 실행기에 권한을 받은 분(아래 &apos;실행 권한&apos;)과 구독 소유자만 실행할 수 있습니다.</li>
-        <li>비용: Azure Automation은 한 달 500분까지 무료이고, 한 번에 1~3분 걸립니다(학교 사용량이면 사실상 0원).</li>
-        <li>모든 실행은 &apos;00. 앱 설정/관리자 기록/메일 그룹 실행 기록.json&apos;에 남고, 아래 실행 기록에서 되돌릴 수 있습니다.</li>
-      </ul>
-      {isTestEnv() && (
-        <MessageBar messageBarType={MessageBarType.info} isMultiline>
-          테스트 주소에서는 실행기를 만들거나 실행하지 않습니다(실행하면 바꾸지 않고 시험 기록만 남김). 운영 주소에서 설정해 주세요.
-        </MessageBar>
-      )}
       {!graph.canAskScopes && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
           SharePoint 웹파트 화면에서는 Azure 권한을 받을 수 없습니다. Teams 앱이나 웹 주소로 열어 주세요.
         </MessageBar>
       )}
-      {folderNote && (
+      {st.folderNote && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-          설정·기록이 있는 &apos;관리자 기록&apos; 폴더를 관리자·담당자만 고칠 수 있게 맞추지 못했습니다. 사이트 소유자 계정으로 이 화면을 한 번 열어 주세요. ({folderNote})
+          설정·기록이 있는 &apos;관리자 기록&apos; 폴더를 관리자·담당자만 고칠 수 있게 맞추지 못했습니다. 사이트 소유자 계정으로 이 화면을 한 번 열거나, 아래 🔒 폴더 권한 맞추기를 켜 주세요. ({st.folderNote})
         </MessageBar>
       )}
-      {cfgTamper && (
+      {st.cfgTamper && (
         <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline>
-          {cfgTamper}
+          {st.cfgTamper}
         </MessageBar>
       )}
-      {loading && <Spinner size={SpinnerSize.small} label="설정을 읽는 중…" labelPosition="right" style={{ justifyContent: 'flex-start' }} />}
-      {loadErr && <MessageBar messageBarType={MessageBarType.error}>{loadErr}</MessageBar>}
-      {!loading && !loadErr && (
+      {st.loading && <Spinner size={SpinnerSize.small} label="실행기 설정을 읽는 중…" labelPosition="right" style={{ justifyContent: 'flex-start' }} />}
+      {st.loadErr && <MessageBar messageBarType={MessageBarType.error}>{st.loadErr}</MessageBar>}
+      {!st.loading && !st.loadErr && (
         <>
-          {cfg && !setupOpen && <RunnerStatus d={d} cfg={cfg} onSetup={() => setSetupOpen(true)} graph={graph} data={data} onSaved={setCfg} />}
+          {cfg && !setupOpen && <RunnerStatus d={d} cfg={cfg} onSetup={() => setSetupOpen(true)} graph={graph} data={data} onSaved={st.setCfg} />}
           {(!cfg || setupOpen) && (
             <SetupPanel
               graph={graph}
@@ -168,19 +170,36 @@ export function AdminMailRunner(props: IProps): React.ReactElement {
               config={config}
               cfg={cfg}
               onCancel={cfg ? () => setSetupOpen(false) : undefined}
-              allowed={allowed}
+              allowed={st.allowed}
               onDone={(c) => {
-                setCfg(c);
-                setCfgTamper(undefined);
+                st.setCfg(c);
+                st.setCfgTamper(undefined);
                 setSetupOpen(false);
               }}
             />
           )}
-          {cfg && !setupOpen && <AllowGroups d={d} cfg={cfg} graph={graph} data={data} onSaved={setCfg} />}
           {cfg && <Operators d={d} cfg={cfg} graph={graph} data={data} config={config} />}
-          {cfg && <RunLog graph={graph} data={data} cfg={cfg} allowed={allowed} />}
         </>
       )}
+    </div>
+  );
+}
+
+/** 📬 메일 그룹 넣기·빼기: 허용 그룹·실행 기록(실행기 자동 작업의 한 기능) */
+export function MailGroupPart(p: { graph: Graph; data: IAppData; st: IMailRunnerState }): React.ReactElement {
+  const { graph, data, st } = p;
+  const d = React.useMemo(() => runnerDeps(graph), [graph]);
+  const { cfg } = st;
+  return (
+    <div>
+      <p className={styles.muted} style={{ margin: '4px 0 8px', wordBreak: 'keep-all' }}>
+        반 그룹(110@·201@ 같은 메일 그룹·배포 목록)은 Microsoft가 웹 앱에서 회원을 바꾸지 못하게 막아 두어, 실행기가 대신 넣고 뺍니다. 학생 계정 학년 전환·선생님 계정·🧰 간편 관리센터·🔄 학적변동 계정 화면의
+        &apos;앱에서 바로 바꾸기&apos; 단추로 씁니다. 예약 없이 누를 때만 돌고, 반 그룹 주소 모양(기본: 110@처럼 숫자 3~4자리)과 아래에서 고른 그룹만 바꿉니다. 모든 실행은 &apos;00. 앱 설정/관리자 기록/메일 그룹 실행
+        기록.json&apos;에 남고 아래 실행 기록에서 되돌릴 수 있습니다.
+      </p>
+      {!cfg && !st.loading && <div className={styles.muted}>위에서 실행기를 먼저 만들어 주세요.</div>}
+      {cfg && <AllowGroups d={d} cfg={cfg} graph={graph} data={data} onSaved={st.setCfg} />}
+      {cfg && <RunLog graph={graph} data={data} cfg={cfg} allowed={st.allowed} />}
     </div>
   );
 }
@@ -1049,7 +1068,7 @@ function RunLog(p: { graph: Graph; data: IAppData; cfg: IRunnerConfig; allowed: 
       )}
       {tamper && (
         <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { margin: '6px 0' } }}>
-          {tamper.replace(' 관리 › 메일 그룹 자동 실행에서 확인해 주세요.', '')} 아래 기록을 확인한 뒤 &apos;기록 새로 시작&apos;을 눌러 주세요(되돌리기는 기록을 믿을 수 있을 때만).
+          {tamper.replace(' 관리 › 실행기 자동 작업에서 확인해 주세요.', '')} 아래 기록을 확인한 뒤 &apos;기록 새로 시작&apos;을 눌러 주세요(되돌리기는 기록을 믿을 수 있을 때만).
           <div style={{ marginTop: 6 }}>
             <DefaultButton text="기록 새로 시작" disabled={!!busy} onClick={() => setAskReset(true)} />
           </div>

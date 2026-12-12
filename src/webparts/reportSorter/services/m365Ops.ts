@@ -91,7 +91,7 @@ export interface IAccessChange {
 export const accessEmpty = (a?: IAccessChange): boolean =>
   !a || (!a.groupsAdd.length && !a.groupsRemove.length && !a.licAdd.length && !a.licRemove.length && !(a.mailAdd || []).length && !(a.mailRemove || []).length);
 
-/** 메일 그룹 자동 실행기로 바꿔도 되는 그룹인지(관리 › 메일 그룹 자동 실행에서 허용한 그룹). 화면이 실행기 설정으로 만든다 */
+/** 메일 그룹 자동 실행기로 바꿔도 되는 그룹인지(관리 › 실행기 자동 작업에서 허용한 그룹). 화면이 실행기 설정으로 만든다 */
 export type MailOk = (g: IAcctGroup) => boolean;
 
 // ---------------------------------------------------------------- 칸 읽기
@@ -129,10 +129,10 @@ export function groupBlock(g: IAcctGroup, mailOk?: MailOk): string | undefined {
   if (isClassTeam(g)) return `'${g.displayName}'은 Teams 수업 팀이라 앱에서 넣고 빼지 않습니다. Teams에서 바꿔 주세요.`;
   const types = g.groupTypes || [];
   if (g.mailEnabled && g.securityEnabled && types.indexOf('Unified') < 0 && types.indexOf('DynamicMembership') < 0 && !g.membershipRule && !g.onPremisesSyncEnabled)
-    return `'${g.displayName}'은 메일 사용 보안 그룹이라 Microsoft 365가 앱에서 회원을 바꾸지 못하게 합니다. Exchange 관리 센터 › 받는 사람 › 그룹에서 바꾸거나, 관리 › 메일 그룹 자동 실행에서 이 그룹을 허용해 주세요.`;
+    return `'${g.displayName}'은 메일 사용 보안 그룹이라 Microsoft 365가 앱에서 회원을 바꾸지 못하게 합니다. Exchange 관리 센터 › 받는 사람 › 그룹에서 바꾸거나, 관리 › 실행기 자동 작업에서 이 그룹을 허용해 주세요.`;
   // 배포 목록(메일 그룹)도 Graph로 회원을 바꿀 수 없다(학생 쪽 groupProblem은 명령 파일로 처리하므로 여기서 막는다)
   if (g.mailEnabled && !g.securityEnabled && types.indexOf('Unified') < 0 && types.indexOf('DynamicMembership') < 0 && !g.membershipRule && !g.onPremisesSyncEnabled)
-    return `'${g.displayName}'은 메일 그룹(배포 목록)이라 Microsoft 365가 앱에서 회원을 바꾸지 못하게 합니다. Exchange 관리 센터 › 받는 사람 › 그룹에서 바꾸거나, 관리 › 메일 그룹 자동 실행에서 이 그룹을 허용해 주세요.`;
+    return `'${g.displayName}'은 메일 그룹(배포 목록)이라 Microsoft 365가 앱에서 회원을 바꾸지 못하게 합니다. Exchange 관리 센터 › 받는 사람 › 그룹에서 바꾸거나, 관리 › 실행기 자동 작업에서 이 그룹을 허용해 주세요.`;
   return groupProblem(g);
 }
 export const groupManaged = (g: IAcctGroup, mailOk?: MailOk): boolean => !groupBlock(g, mailOk);

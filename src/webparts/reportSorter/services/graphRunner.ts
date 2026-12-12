@@ -720,7 +720,7 @@ export const isArm = (u: string): boolean => String(u).indexOf(ARM) === 0;
 
 const armErrorText = (e: unknown): string => {
   const s = st(e);
-  if (s === 403 || /AuthorizationFailed/i.test(String((e as Error).message || ''))) return "실행 권한이 없습니다. 관리자에게 '관리 › 메일 그룹 자동 실행 › 실행 권한 맞추기'를 부탁해 주세요.";
+  if (s === 403 || /AuthorizationFailed/i.test(String((e as Error).message || ''))) return "실행 권한이 없습니다. 관리자에게 '관리 › 실행기 자동 작업 › 실행 권한 맞추기'를 부탁해 주세요.";
   return String((e as Error).message || e).slice(0, 200);
 };
 

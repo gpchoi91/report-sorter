@@ -556,7 +556,7 @@ export function NewGroupTab(p: ITabProps): React.ReactElement {
               setMembers([]);
             }}
           />
-          <span style={{ fontSize: 12, color: '#605e5c' }}>다른 탭에 다녀오면 이 결과 상자는 사라집니다. 그 뒤 되돌리기는 관리 › 메일 그룹 자동 실행의 실행 기록에서 할 수 있습니다.</span>
+          <span style={{ fontSize: 12, color: '#605e5c' }}>다른 탭에 다녀오면 이 결과 상자는 사라집니다. 그 뒤 되돌리기는 관리 › 실행기 자동 작업의 실행 기록에서 할 수 있습니다.</span>
         </div>
       )}
       {ask && (
