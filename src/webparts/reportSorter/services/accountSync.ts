@@ -29,16 +29,26 @@ import {
   MailOk
 } from './m365Ops';
 
-export type AcctField = 'department' | 'jobTitle' | 'businessPhones' | 'officeLocation';
-export const ACCT_FIELDS: AcctField[] = ['department', 'jobTitle', 'businessPhones', 'officeLocation'];
-export const FIELD_LABEL: Record<AcctField, string> = { department: '부서', jobTitle: '직책', businessPhones: '내선', officeLocation: '사무실' };
+export type AcctField = 'department' | 'jobTitle' | 'businessPhones' | 'officeLocation' | 'surname' | 'givenName' | 'displayName';
+export const ACCT_FIELDS: AcctField[] = ['department', 'jobTitle', 'businessPhones', 'officeLocation', 'surname', 'givenName', 'displayName'];
+export const FIELD_LABEL: Record<AcctField, string> = {
+  department: '부서',
+  jobTitle: '직책',
+  businessPhones: '내선',
+  officeLocation: '사무실',
+  surname: '성',
+  givenName: '이름(성 빼고)',
+  displayName: '표시 이름'
+};
 /** Microsoft 365가 받는 최대 글자 수 */
-export const FIELD_MAX: Record<AcctField, number> = { department: 64, jobTitle: 128, businessPhones: 64, officeLocation: 128 };
+export const FIELD_MAX: Record<AcctField, number> = { department: 64, jobTitle: 128, businessPhones: 64, officeLocation: 128, surname: 64, givenName: 64, displayName: 256 };
+/** 지울 수 없는 칸(Microsoft 365가 꼭 있어야 하는 값) */
+const NO_CLEAR: AcctField[] = ['displayName'];
 
 export const USER_WRITE_SCOPE = 'https://graph.microsoft.com/User.ReadWrite.All';
 export const ACCT_HISTORY_FILE = '계정 정보 바꾸기 기록.json';
 export const ACCT_SHEET = '선생님 계정 정보';
-export const ACCT_HEADERS = ['이름', '메일', '부서', '직책', '내선', '사무실'];
+export const ACCT_HEADERS = ['이름', '메일', '부서', '직책', '내선', '사무실', '성', '이름(성 빼고)', '표시 이름'];
 /** 그룹·라이선스 칸(1.86.0)과 앱이 읽지 않는 참고 칸 */
 export const ACCT_ACCESS_HEADERS = ['그룹', '라이선스'];
 export const ACCT_NOTE_HEADER = '참고(앱이 바꾸지 않는 그룹·라이선스)';
@@ -67,6 +77,8 @@ export interface IAcctUser {
   jobTitle?: string | null;
   businessPhones?: string[] | null;
   officeLocation?: string | null;
+  givenName?: string | null;
+  surname?: string | null;
   accountEnabled?: boolean | null;
   onPremisesSyncEnabled?: boolean | null;
   usageLocation?: string | null;
@@ -75,7 +87,7 @@ export interface IAcctUser {
 }
 
 export const USER_SELECT =
-  'id,displayName,mail,userPrincipalName,department,jobTitle,businessPhones,officeLocation,accountEnabled,onPremisesSyncEnabled,usageLocation,assignedLicenses,licenseAssignmentStates';
+  'id,displayName,givenName,surname,mail,userPrincipalName,department,jobTitle,businessPhones,officeLocation,accountEnabled,onPremisesSyncEnabled,usageLocation,assignedLicenses,licenseAssignmentStates';
 
 export interface IAcctRow {
   /** 엑셀 줄 번호(1부터) */
@@ -202,6 +214,9 @@ export function headerField(h: string): AcctField | AccessKind | 'groupsBase' | 
   if (/^(라이선스|라이센스|라이선스목록|라이센스목록|사용권|licenses?)$/.test(t)) return 'licenses';
   if (/^(학교)?(이메일|메일|e-?mail|계정|아이디|upn|메일주소|이메일주소|학교메일|계정메일)$/.test(t)) return 'mail';
   if (/^(이름|성명|교사|교사명|선생님|성함)$/.test(t)) return 'name';
+  if (/^(표시이름|표시명|displayname)$/.test(t)) return 'displayName';
+  if (/^(성|성씨|surname|lastname)$/.test(t)) return 'surname';
+  if (/^(이름성빼고|이름성제외|성뺀이름|이름만|givenname|firstname)$/.test(t)) return 'givenName';
   // '사무실 전화'처럼 전화가 들어가면 사무실보다 내선이 먼저
   if (/내선|전화/.test(t)) return PERSONAL_PHONE.test(t) ? undefined : 'businessPhones';
   if (/^(부서|소속|업무부서|소속부서|부서명)$/.test(t)) return 'department';
@@ -333,6 +348,7 @@ export function parseAcctSheets(sheets: IAcctSheet[]): IAcctParsed {
       }
       if (/\[object Object\]|^#(N\/A|REF!|VALUE!|DIV\/0!|NAME\?|NULL!|NUM!)$/.test(v)) broken = FIELD_LABEL[f];
       set[f] = isClearMark(v) ? '' : v;
+      if (set[f] === '' && NO_CLEAR.indexOf(f) >= 0) delete set[f];
     });
     // 그룹·라이선스: 줄바꿈도 나누는 표시라 원래 글자로 나눈다
     const lists: { groups?: string[]; licenses?: string[] } = {};
@@ -408,7 +424,10 @@ export function valuesOf(u: IAcctUser): AcctValues {
     department: String(u.department || '').trim(),
     jobTitle: String(u.jobTitle || '').trim(),
     businessPhones: String(phones[0] || '').trim(),
-    officeLocation: String(u.officeLocation || '').trim()
+    officeLocation: String(u.officeLocation || '').trim(),
+    surname: String(u.surname || '').trim(),
+    givenName: String(u.givenName || '').trim(),
+    displayName: String(u.displayName || '').trim()
   };
 }
 
@@ -522,7 +541,7 @@ export function buildAcctPlan(parsed: IAcctParsed, users: IAcctUser[], opts: IAc
       if (v !== before[f]) after[f] = v;
     });
     (r.blank || []).forEach((f) => {
-      if (!before[f]) return;
+      if (!before[f] || NO_CLEAR.indexOf(f) >= 0) return;
       if (opts.blankClears) after[f] = '';
       else keptBlank++;
     });
@@ -553,6 +572,7 @@ export function buildAcctPlan(parsed: IAcctParsed, users: IAcctUser[], opts: IAc
     }
     const phones = Array.isArray(u.businessPhones) ? u.businessPhones.filter((p) => !!p) : [];
     const warnings: string[] = [];
+    if (after.displayName) warnings.push(`표시 이름이 '${before.displayName}' → '${after.displayName}'(으)로 바뀝니다. 시간표·명단의 선생님 이름과 같아야 앱이 그 선생님을 찾습니다.`);
     if (r.name && !sameName(r.name, u.displayName)) warnings.push(`엑셀 이름 '${r.name}'과 계정 이름 '${u.displayName}'이 다릅니다. 메일이 맞는지 확인해 주세요.`);
     if (u.accountEnabled === false) warnings.push('로그인이 막힌(사용 중지) 계정입니다.');
     if (after.businessPhones) {
@@ -1077,7 +1097,8 @@ export async function rollbackAcctRun(deps: IAcctDeps, at: string): Promise<IAcc
 
 export const ACCT_HELP = [
   "한 줄에 선생님 한 분씩 적습니다. '메일'은 꼭 적어야 합니다(학교 Microsoft 365 계정 메일). 앱은 메일로 계정을 찾고, 이름은 확인용으로만 씁니다.",
-  '부서·직책·내선·사무실 중 바꿀 칸만 적습니다. 빈 칸은 지금 값을 그대로 둡니다.',
+  '부서·직책(직함)·내선(사무실 전화)·사무실·성·이름(성 빼고)·표시 이름 중 바꿀 칸만 적습니다. 빈 칸은 지금 값을 그대로 둡니다.',
+  "'표시 이름'은 Teams·Outlook과 이 앱의 선생님 목록에 보이는 이름입니다. 바꾸면 앱 곳곳의 선생님 이름도 바뀌니(시간표·명단의 이름과 같아야 함) 꼭 필요할 때만 바꿉니다. 표시 이름은 지울 수 없습니다.",
   "값을 지우려면 그 칸에 - (빼기 표시) 하나만 적습니다.",
   "바꾸지 않을 항목은 칸(열)을 통째로 지워도 됩니다. 메일 칸과 '처음' 칸은 지우지 않습니다.",
   '내선은 전화번호 하나만 적습니다(예: 032-000-0000 또는 123).',
@@ -1112,7 +1133,7 @@ export function acctTemplateRows(users?: IAcctUser[], access?: IAccessData, mail
     const idx = access ? indexGroups(access.groups) : undefined;
     staffAccounts(users).forEach((u) => {
       const v = valuesOf(u);
-      const row = [u.displayName || '', (u.mail || u.userPrincipalName || '').toLowerCase(), v.department, v.jobTitle, v.businessPhones, v.officeLocation];
+      const row = [u.displayName || '', (u.mail || u.userPrincipalName || '').toLowerCase(), v.department, v.jobTitle, v.businessPhones, v.officeLocation, v.surname, v.givenName, v.displayName];
       if (access && idx && (withG || withL)) {
         const c = accessCells(u, withG ? access : { ...access, memberOf: {} }, idx, mailOk);
         if (withG) row.push(c.groups);

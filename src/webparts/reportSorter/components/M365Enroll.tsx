@@ -73,6 +73,15 @@ interface IEdit {
   local?: string;
   display?: string;
   groupId?: string;
+  surname?: string;
+  givenName?: string;
+}
+
+/** 학생 이름을 성·이름으로 나누기(한글 이름은 첫 글자를 성으로. 두 글자 성은 고쳐 쓰면 됨) */
+export function splitKoreanName(name: string): { surname: string; givenName: string } {
+  const n = String(name || '').replace(/\s+/g, '').trim();
+  if (/^[가-힣]{2,5}$/.test(n)) return { surname: n.slice(0, 1), givenName: n.slice(1) };
+  return { surname: '', givenName: '' };
 }
 
 type PwMode = 'same' | 'custom' | 'random';
@@ -351,13 +360,27 @@ export function EnrollTab(p: IProps): React.ReactElement {
 
   const val = (x: IEaItem): Required<IEdit> => {
     const e = edit[x.key] || {};
-    return { local: e.local !== undefined ? e.local : x.local || '', display: e.display !== undefined ? e.display : x.display || '', groupId: e.groupId !== undefined ? e.groupId : x.groupId || '' };
+    const sp = splitKoreanName(x.name);
+    return {
+      local: e.local !== undefined ? e.local : x.local || '',
+      display: e.display !== undefined ? e.display : x.display || '',
+      groupId: e.groupId !== undefined ? e.groupId : x.groupId || '',
+      surname: e.surname !== undefined ? e.surname : sp.surname,
+      givenName: e.givenName !== undefined ? e.givenName : sp.givenName
+    };
   };
   const setVal = (key: string, k: keyof IEdit, v: string): void => setEdit((c) => ({ ...c, [key]: { ...(c[key] || {}), [k]: v } }));
   const chosen = canCreate && it ? [it] : [];
   const pwValue = pwMode === 'same' ? savedPw : pwMode === 'custom' ? pwCustom : '';
   const opts = (gid: string): INewUserOpts => ({ domain, licenses: skuNow ? [skuNow] : [], groups: gid ? [gid] : [], password: { mode: pwMode === 'random' ? 'random' : 'same', same: pwValue, force }, student: true });
-  const asNew = (x: IEaItem): INewUser => ({ name: val(x).display, local: val(x).local, department: `${x.grade}학년 ${x.cls}반`, jobTitle: '학생' });
+  const asNew = (x: IEaItem): INewUser => ({
+    name: val(x).display,
+    local: val(x).local,
+    department: `${x.grade}학년 ${x.cls}반`,
+    jobTitle: '학생',
+    surname: val(x).surname,
+    givenName: val(x).givenName
+  });
   const probs = newUserProblems(chosen.map(asNew), { ...opts(''), groups: [] }, data.users, data.skus, data.groupMap);
   const groupErr = (x: IEaItem): string | undefined => {
     const g = val(x).groupId ? data.groupMap[val(x).groupId] : undefined;
@@ -766,7 +789,11 @@ export function EnrollTab(p: IProps): React.ReactElement {
                   </MessageBar>
                 )}
                 <div className={styles.eaGrid}>
+                  <span className={styles.eaLab}>성</span>
+                  <TextField value={v.surname} ariaLabel="성" onChange={(_, t) => setVal(it.key, 'surname', t || '')} disabled={!!busy} />
                   <span className={styles.eaLab}>이름</span>
+                  <TextField value={v.givenName} ariaLabel="이름(성 빼고)" onChange={(_, t) => setVal(it.key, 'givenName', t || '')} disabled={!!busy} />
+                  <span className={styles.eaLab}>표시 이름</span>
                   <TextField value={v.display} ariaLabel="표시 이름" onChange={(_, t) => setVal(it.key, 'display', t || '')} disabled={!!busy} />
                   <span className={styles.eaLab}>계정 아이디</span>
                   <div>

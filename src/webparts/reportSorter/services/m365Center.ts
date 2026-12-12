@@ -1241,12 +1241,22 @@ export async function rollbackCenterRun(
 // ---------------------------------------------------------------- 계정 만들기
 
 export interface INewUser {
+  /** 표시 이름(비우면 성+이름) */
   name: string;
   /** 계정 주소 @ 앞부분 */
   local: string;
   department?: string;
   jobTitle?: string;
+  /** 성·이름(성 빼고)·사무실·사무실 전화(1.93.0) */
+  surname?: string;
+  givenName?: string;
+  officeLocation?: string;
+  businessPhones?: string;
 }
+
+/** 표시 이름: 적은 값, 없으면 성+이름 */
+export const newUserDisplay = (n: Pick<INewUser, 'name' | 'surname' | 'givenName'>): string =>
+  String(n.name || '').trim() || `${String(n.surname || '').trim()}${String(n.givenName || '').trim()}`;
 export interface INewUserOpts {
   domain: string;
   licenses: string[];
@@ -1297,10 +1307,14 @@ export function newUserProblems(
   const seen: { [k: string]: number } = {};
   list.forEach((n, i) => {
     const p: string[] = [];
-    const name = String(n.name || '').trim();
+    const name = newUserDisplay(n);
     const local = lower(n.local);
-    if (!name) p.push('이름을 적어 주세요.');
-    if (name.length > 256) p.push('이름이 너무 깁니다.');
+    if (!name) p.push('표시 이름(또는 성·이름)을 적어 주세요.');
+    if (name.length > 256) p.push('표시 이름이 너무 깁니다.');
+    if (String(n.surname || '').trim().length > 64) p.push('성이 너무 깁니다.');
+    if (String(n.givenName || '').trim().length > 64) p.push('이름이 너무 깁니다.');
+    if (String(n.officeLocation || '').length > CONTACT_MAX.officeLocation) p.push('사무실이 너무 깁니다.');
+    if (String(n.businessPhones || '').length > CONTACT_MAX.businessPhones) p.push('사무실 전화가 너무 깁니다.');
     if (!local) p.push('계정 주소(@ 앞)를 적어 주세요.');
     else if (!LOCAL_RE.test(local)) p.push('계정 주소는 영문·숫자·. _ - 만 쓸 수 있고, 맨 앞·뒤는 영문·숫자여야 합니다.');
     else if (taken[`${local}@${domain}`]) p.push(`${local}@${domain}은(는) 이미 있는 주소입니다.`);
@@ -1320,7 +1334,7 @@ export function newUserBody(n: INewUser, o: INewUserOpts, password: string): Rec
   const local = lower(n.local);
   const b: Record<string, unknown> = {
     accountEnabled: true,
-    displayName: String(n.name).trim(),
+    displayName: newUserDisplay(n),
     mailNickname: local.replace(/[^a-z0-9._-]/g, ''),
     userPrincipalName: `${local}@${lower(o.domain)}`,
     usageLocation: o.usageLocation || 'KR',
@@ -1328,6 +1342,10 @@ export function newUserBody(n: INewUser, o: INewUserOpts, password: string): Rec
   };
   if (n.department && n.department.trim()) b.department = n.department.trim();
   if (n.jobTitle && n.jobTitle.trim()) b.jobTitle = n.jobTitle.trim();
+  if (n.surname && n.surname.trim()) b.surname = n.surname.trim();
+  if (n.givenName && n.givenName.trim()) b.givenName = n.givenName.trim();
+  if (n.officeLocation && n.officeLocation.trim()) b.officeLocation = n.officeLocation.trim();
+  if (n.businessPhones && n.businessPhones.trim()) b.businessPhones = [n.businessPhones.trim()];
   return b;
 }
 
@@ -1357,7 +1375,7 @@ export async function createCenterUsers(
     status: 'running',
     rows: list.map((n) => ({
       userId: '',
-      name: String(n.name).trim(),
+      name: newUserDisplay(n),
       upn: `${lower(n.local)}@${domain}`,
       steps: ([{ kind: 'createUser', label: '계정 만들기', after: `${lower(n.local)}@${domain}` }] as ICRunStep[])
         .concat(o.licenses.map((id) => ({ kind: 'licAdd' as CStepKind, ref: id, label: `라이선스 주기 · ${skuTitle(names.skus, id)}` })))

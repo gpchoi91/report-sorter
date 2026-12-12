@@ -18,6 +18,7 @@ import {
   newGroupProblems,
   newGroupScript,
   newUserProblems,
+  newUserDisplay,
   rollbackCenterRun,
   CENTER_SCOPES,
   CENTER_LOCK_MS,
@@ -44,21 +45,30 @@ export function staffDomains(users: ICUser[]): string[] {
   return all;
 }
 
-/** 엑셀에서 붙여 넣은 줄(이름 ⇥ 계정 ⇥ 부서 ⇥ 직책) */
+/** 붙여 넣기 칸 순서(1.93.0): 성 ⇥ 이름 ⇥ 표시 이름 ⇥ 계정 ⇥ 부서 ⇥ 직함 ⇥ 사무실 ⇥ 사무실 전화. 4칸 이하는 예전 순서(표시 이름 ⇥ 계정 ⇥ 부서 ⇥ 직책) */
+export const PASTE_COLS = ['성', '이름', '표시 이름', '계정 주소', '부서', '직함', '사무실', '사무실 전화'];
+
+/** 엑셀에서 붙여 넣은 줄 */
 export function parsePasted(text: string, domain: string): INewUser[] {
-  return String(text || '')
+  const lines = String(text || '')
     .split(/\r?\n/)
     .map((l) => l.split('\t').map((x) => x.trim()))
     .filter((c) => c.some((x) => !!x))
-    .filter((c) => !/^이름$/.test(c[0]))
-    .map((c) => {
-      const acct = (c[1] || '').toLowerCase();
-      const local = acct.indexOf('@') > 0 && acct.split('@')[1] === domain.toLowerCase() ? acct.split('@')[0] : acct.replace(/@.*$/, '');
-      return { name: c[0] || '', local, department: c[2] || '', jobTitle: c[3] || '' };
-    });
+    .filter((c) => !/^(이름|성|표시\s*이름)$/.test(c[0]));
+  const wide = lines.some((c) => c.length > 4);
+  const localOf = (a: string): string => {
+    const acct = (a || '').toLowerCase();
+    return acct.indexOf('@') > 0 && acct.split('@')[1] === domain.toLowerCase() ? acct.split('@')[0] : acct.replace(/@.*$/, '');
+  };
+  return lines.map((c) =>
+    wide
+      ? { surname: c[0] || '', givenName: c[1] || '', name: c[2] || '', local: localOf(c[3]), department: c[4] || '', jobTitle: c[5] || '', officeLocation: c[6] || '', businessPhones: c[7] || '' }
+      : { name: c[0] || '', local: localOf(c[1]), department: c[2] || '', jobTitle: c[3] || '' }
+  );
 }
 
-const blank = (): INewUser => ({ name: '', local: '', department: '', jobTitle: '' });
+const blank = (): INewUser => ({ surname: '', givenName: '', name: '', local: '', department: '', jobTitle: '', officeLocation: '', businessPhones: '' });
+const filled = (r: INewUser): boolean => [r.surname, r.givenName, r.name, r.local, r.department, r.jobTitle, r.officeLocation, r.businessPhones].some((x) => !!String(x || '').trim());
 
 export function NewUserTab(p: ITabProps): React.ReactElement {
   const { data } = p;
@@ -81,7 +91,7 @@ export function NewUserTab(p: ITabProps): React.ReactElement {
   const lock = React.useRef(false);
   React.useEffect(() => p.onBusy(!!busy), [busy]);
 
-  const list = rows.filter((r) => r.name.trim() || r.local.trim() || (r.department || '').trim() || (r.jobTitle || '').trim());
+  const list = rows.filter(filled);
   const opts = { domain, licenses: lic, groups: grp, manager: mgr ? { id: mgr.id, name: mgr.displayName } : undefined, password: { mode: pwMode, same: pwSame, force } };
   const probs = newUserProblems(list, opts, data.users, data.skus, data.groupMap);
   const rowProbs = (i: number): string[] => {
@@ -142,10 +152,14 @@ export function NewUserTab(p: ITabProps): React.ReactElement {
         <table className={styles.table}>
           <thead>
             <tr>
+              <th>성</th>
               <th>이름</th>
+              <th>표시 이름</th>
               <th>계정 주소</th>
               <th>부서</th>
-              <th>직책</th>
+              <th>직함</th>
+              <th>사무실</th>
+              <th>사무실 전화</th>
               <th />
             </tr>
           </thead>
@@ -153,7 +167,20 @@ export function NewUserTab(p: ITabProps): React.ReactElement {
             {rows.map((r, i) => (
               <tr key={i}>
                 <td>
-                  <TextField value={r.name} ariaLabel={`${i + 1}번째 이름`} onChange={(_, v) => set(i, 'name', v || '')} disabled={!!busy} />
+                  <TextField value={r.surname} ariaLabel={`${i + 1}번째 성`} onChange={(_, v) => set(i, 'surname', v || '')} disabled={!!busy} styles={{ root: { minWidth: 56 } }} />
+                </td>
+                <td>
+                  <TextField value={r.givenName} ariaLabel={`${i + 1}번째 이름(성 빼고)`} onChange={(_, v) => set(i, 'givenName', v || '')} disabled={!!busy} styles={{ root: { minWidth: 80 } }} />
+                </td>
+                <td>
+                  <TextField
+                    value={r.name}
+                    ariaLabel={`${i + 1}번째 표시 이름`}
+                    placeholder={`${r.surname || ''}${r.givenName || ''}`}
+                    onChange={(_, v) => set(i, 'name', v || '')}
+                    disabled={!!busy}
+                    styles={{ root: { minWidth: 110 } }}
+                  />
                 </td>
                 <td>
                   <TextField value={r.local} ariaLabel={`${i + 1}번째 계정 주소`} suffix={`@${domain}`} onChange={(_, v) => set(i, 'local', (v || '').trim())} disabled={!!busy} styles={{ root: { minWidth: 220 } }} />
@@ -167,7 +194,13 @@ export function NewUserTab(p: ITabProps): React.ReactElement {
                   <TextField value={r.department} ariaLabel={`${i + 1}번째 부서`} onChange={(_, v) => set(i, 'department', v || '')} disabled={!!busy} />
                 </td>
                 <td>
-                  <TextField value={r.jobTitle} ariaLabel={`${i + 1}번째 직책`} onChange={(_, v) => set(i, 'jobTitle', v || '')} disabled={!!busy} />
+                  <TextField value={r.jobTitle} ariaLabel={`${i + 1}번째 직함`} onChange={(_, v) => set(i, 'jobTitle', v || '')} disabled={!!busy} />
+                </td>
+                <td>
+                  <TextField value={r.officeLocation} ariaLabel={`${i + 1}번째 사무실`} onChange={(_, v) => set(i, 'officeLocation', v || '')} disabled={!!busy} />
+                </td>
+                <td>
+                  <TextField value={r.businessPhones} ariaLabel={`${i + 1}번째 사무실 전화`} onChange={(_, v) => set(i, 'businessPhones', v || '')} disabled={!!busy} styles={{ root: { minWidth: 100 } }} />
                 </td>
                 <td>
                   <button type="button" className={styles.chipX} aria-label={`${i + 1}번째 줄 지우기`} title="줄 지우기" disabled={!!busy || rows.length === 1} onClick={() => setRows(rows.filter((_, j) => j !== i))}>
@@ -189,7 +222,7 @@ export function NewUserTab(p: ITabProps): React.ReactElement {
           rows={4}
           value={paste}
           onChange={(_, v) => setPaste(v || '')}
-          placeholder={'엑셀에서 이름 · 계정 주소 · 부서 · 직책 네 칸을 복사해 붙여 넣습니다.\n예) 홍길동	gildong	교무부	교사'}
+          placeholder={'엑셀에서 성 · 이름 · 표시 이름 · 계정 주소 · 부서 · 직함 · 사무실 · 사무실 전화 순서로 복사해 붙여 넣습니다(표시 이름은 비우면 성+이름).\n예) 홍	길동	홍길동	gildong	교무부	교사	교무실	123'}
           disabled={!!busy}
         />
         <DefaultButton
@@ -198,7 +231,7 @@ export function NewUserTab(p: ITabProps): React.ReactElement {
           styles={{ root: { marginTop: 4 } }}
           onClick={() => {
             const add = parsePasted(paste, domain).slice(0, 100);
-            const kept = rows.filter((r) => r.name.trim() || r.local.trim());
+            const kept = rows.filter(filled);
             setRows(kept.concat(add).slice(0, 100));
             setPaste('');
           }}
@@ -255,7 +288,7 @@ export function NewUserTab(p: ITabProps): React.ReactElement {
           lines={[
             list
               .slice(0, 5)
-              .map((x) => `${x.name.trim()}(${x.local.trim().toLowerCase()}@${domain})`)
+              .map((x) => `${newUserDisplay(x)}(${x.local.trim().toLowerCase()}@${domain})`)
               .join(', ') + (list.length > 5 ? ` 외 ${list.length - 5}명` : ''),
             lic.length ? `라이선스 ${lic.length}개를 함께 줍니다.` : '라이선스는 주지 않습니다(나중에 계정 바꾸기에서 줄 수 있음).',
             '만든 비밀번호는 다음 창에서 한 번만 보입니다.',

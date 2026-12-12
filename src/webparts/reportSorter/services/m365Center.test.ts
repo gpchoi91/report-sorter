@@ -535,6 +535,12 @@ describe('계정 만들기', () => {
     expect(p[5].join()).toContain('학생 계정');
     expect(p.all.join()).toContain('2개만 남아');
   });
+  it('1.93.0 성·이름·사무실·사무실 전화, 표시 이름을 비우면 성+이름', () => {
+    const b = newUserBody({ name: '', surname: '홍', givenName: '길동', local: 'gd', officeLocation: '교무실', businessPhones: '123', jobTitle: '교사' }, base, 'Pw1!aaaa');
+    expect(b).toMatchObject({ displayName: '홍길동', surname: '홍', givenName: '길동', officeLocation: '교무실', businessPhones: ['123'], jobTitle: '교사' });
+    const p = newUserProblems([{ name: '', local: 'gd2' }], { ...base, licenses: [] }, [], []);
+    expect(p[0].join()).toContain('표시 이름');
+  });
   it('요청 본문', () => {
     const b = newUserBody({ name: ' 홍길동 ', local: 'Gildong', department: '교무부' }, base, 'Pw1!aaaa');
     expect(b).toEqual({

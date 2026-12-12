@@ -1,5 +1,5 @@
 import { IMailOp } from './exoRunner';
-import { IDirStudent, ISaGroup, ISaPlan, ISaSku, ISaStudent, classOfGroup, idOfUpn, isStudentUpn, renameOrder, skuName, sortSkus } from './studentAccounts';
+import { IDirStudent, ISaGroup, ISaPlan, ISaSku, ISaStudent, SaProfile, SaProfileField, SA_PROFILE_LABEL, classOfGroup, idOfUpn, isStudentUpn, profileBody, profileOfDir, renameOrder, skuName, sortSkus } from './studentAccounts';
 
 /**
  * 학생 계정(M365) 실제 바꾸기·되돌리기.
@@ -24,7 +24,7 @@ export const SA_KEEP_TEST = 5;
 
 export type SaCall = <T>(method: string, path: string, body?: unknown) => Promise<T>;
 
-export type SaItemKind = 'rename' | 'create' | 'groupAdd' | 'groupRemove' | 'license';
+export type SaItemKind = 'rename' | 'create' | 'groupAdd' | 'groupRemove' | 'license' | 'profile';
 export interface ISaItem {
   kind: SaItemKind;
   /** '학번 이름'(학생 작업) 또는 그룹 이름 */
@@ -50,6 +50,9 @@ export interface ISaItem {
   licRemove?: string[];
   /** 라이선스 넣기 전에 사용 위치(국가)를 넣어야 함 */
   noLocation?: boolean;
+  /** 계정 정보(성·이름·표시 이름·직함·부서·사무실·사무실 전화): 바꾸기 전·뒤 값(바꾸는 칸만) */
+  pBefore?: SaProfile;
+  pAfter?: SaProfile;
 }
 
 export interface ISaRun {
@@ -150,13 +153,16 @@ export function itemsOf(plan: ISaPlan): ISaItem[] {
       label: `${s.id} ${s.name}`,
       userId: s.userId,
       before: { upn: s.fromUpn, mail: s.fromMail, displayName: s.fromDisplay, department: s.fromDepartment },
-      after: { upn: s.toUpn, mail: s.toUpn, displayName: s.toDisplay, department: `${s.grade}학년 ${s.cls}반` },
+      after: { upn: s.toUpn, mail: s.toUpn, displayName: s.toDisplay, department: (s.profile && s.profile.department) || `${s.grade}학년 ${s.cls}반` },
       status: 'todo'
     })
   );
   plan.students
     .filter((s) => s.action === 'create')
     .forEach((s) => items.push({ kind: 'create', label: `${s.id} ${s.name}`, after: { upn: s.toUpn, displayName: s.toDisplay }, licAdd: s.licWant, status: 'todo' }));
+  (plan.profiles || []).forEach((p) =>
+    items.push({ kind: 'profile', label: `${p.id} ${p.name}`, userId: p.userId, pBefore: { ...p.before }, pAfter: { ...p.after }, after: { upn: p.upn }, status: 'todo' })
+  );
   (plan.licenses || []).forEach((l) =>
     items.push({ kind: 'license', label: `${l.id} ${l.name}`, userId: l.userId, licAdd: l.add, licRemove: l.remove, noLocation: l.noLocation, after: { upn: l.upn }, status: 'todo' })
   );
@@ -192,18 +198,25 @@ export class SaBusyError extends Error {
   }
 }
 
+const PROFILE_SELECT = 'surname,givenName,displayName,jobTitle,department,officeLocation,businessPhones';
 /** 새 계정 만들기 본문 */
-export function createBody(s: Pick<ISaStudent, 'toUpn' | 'toDisplay' | 'grade' | 'cls'>, password: string, usageLocation: string): Record<string, unknown> {
-  return {
+export function createBody(s: Pick<ISaStudent, 'toUpn' | 'toDisplay' | 'grade' | 'cls' | 'profile'>, password: string, usageLocation: string): Record<string, unknown> {
+  const p = s.profile || {};
+  const b: Record<string, unknown> = {
     accountEnabled: true,
     displayName: s.toDisplay,
     mailNickname: s.toUpn.split('@')[0],
     userPrincipalName: s.toUpn,
     usageLocation,
-    jobTitle: '학생',
-    department: `${s.grade}학년 ${s.cls}반`,
+    jobTitle: p.jobTitle || '학생',
+    department: p.department || `${s.grade}학년 ${s.cls}반`,
     passwordProfile: { password, forceChangePasswordNextSignIn: true }
   };
+  if (p.surname) b.surname = p.surname;
+  if (p.givenName) b.givenName = p.givenName;
+  if (p.officeLocation) b.officeLocation = p.officeLocation;
+  if (p.businessPhones) b.businessPhones = [p.businessPhones];
+  return b;
 }
 
 /** 비밀번호가 필요한지(새 계정이 있거나, 초기화를 켜고 주소 바꿀 학생이 있을 때) */
@@ -353,6 +366,37 @@ export async function applySaPlan(deps: ISaDeps, plan: ISaPlan, opts: ISaOptions
     tick(it.label);
     await save();
   }
+
+  // 1-1) 계정 정보(성·이름·표시 이름·직함·부서·사무실·사무실 전화): 미리 볼 때 값과 지금 값이 같은 칸만 바꾼다(그사이 누가 고친 칸은 덮어쓰지 않음)
+  await pool(
+    items.filter((x) => x.kind === 'profile'),
+    3,
+    async (it) => {
+      if (deps.test) setItem(it, { status: 'simulated' });
+      else {
+        try {
+          const want = it.pAfter || {};
+          const fields = Object.keys(want) as SaProfileField[];
+          const u = await deps.call<IDirStudent>('GET', `/users/${it.userId}?$select=${PROFILE_SELECT}`);
+          const cur = profileOfDir(u);
+          const send: SaProfile = {};
+          const moved: string[] = [];
+          fields.forEach((f) => {
+            if (cur[f] === want[f]) return;
+            if (it.pBefore && cur[f] !== (it.pBefore[f] || '')) moved.push(f);
+            else send[f] = want[f];
+          });
+          if (Object.keys(send).length) await deps.call('PATCH', `/users/${it.userId}`, profileBody(send));
+          setItem(it, { status: Object.keys(send).length || !moved.length ? 'done' : 'skipped' });
+          if (moved.length) addNote(it, `그사이 누가 ${moved.map((f) => SA_PROFILE_LABEL[f as SaProfileField]).join('·')}을(를) 바꿔 두어 그 칸은 덮어쓰지 않음`, true);
+        } catch (e) {
+          setItem(it, { status: 'failed', error: saErrText(e) });
+        }
+      }
+      tick(it.label);
+      await save();
+    }
+  );
 
   // 2) 재학생 라이선스: 넣기·빼기를 한 번에(한쪽만 되는 일이 없게). 새 계정보다 먼저, 빼기만 하는 학생부터(남는 수량을 먼저 확보)
   await pool(
@@ -656,6 +700,29 @@ export async function rollbackSaRun(deps: ISaDeps, at: string, opts: { deleteCre
     tick(it.label);
     await save();
   }
+  // 계정 정보: 지금 값이 이번에 넣은 값인 칸만 바꾸기 전 값으로
+  for (const it of todo.filter((x) => x.kind === 'profile')) {
+    try {
+      const u = await deps.call<IDirStudent>('GET', `/users/${it.userId}?$select=${PROFILE_SELECT}`);
+      const cur = profileOfDir(u);
+      const a = it.pAfter || {};
+      const b = it.pBefore || {};
+      const back: SaProfile = {};
+      const moved: string[] = [];
+      (Object.keys(a) as SaProfileField[]).forEach((f) => {
+        if (cur[f] === (b[f] || '')) return;
+        if (cur[f] === a[f]) back[f] = b[f] || '';
+        else moved.push(SA_PROFILE_LABEL[f]);
+      });
+      if (Object.keys(back).length) await deps.call('PATCH', `/users/${it.userId}`, profileBody(back));
+      Object.assign(it, { status: 'rolledBack', error: undefined, note: moved.length ? `그사이 누가 ${moved.join('·')}을(를) 다시 바꿔 두어 그대로 둠` : it.note });
+    } catch (e) {
+      if (statusOf(e) === 404) Object.assign(it, { status: 'rolledBack', error: undefined, note: '계정이 지워져 있어 되돌릴 것 없음' });
+      else Object.assign(it, { status: 'rollbackFailed', error: saErrText(e) });
+    }
+    tick(it.label);
+    await save();
+  }
   // 주소: 바꾼 순서의 반대로
   for (const it of todo.filter((x) => x.kind === 'rename').reverse()) {
     try {
@@ -856,7 +923,7 @@ async function allPages<V>(call: SaCall, path: string): Promise<V[]> {
 }
 
 export async function loadDirStudents(call: SaCall): Promise<IDirStudent[]> {
-  const all = await allPages<IDirStudent>(call, '/users?$select=id,userPrincipalName,displayName,mail,department,accountEnabled,usageLocation,proxyAddresses,onPremisesSyncEnabled,assignedLicenses,licenseAssignmentStates,createdDateTime&$top=999');
+  const all = await allPages<IDirStudent>(call, '/users?$select=id,userPrincipalName,displayName,mail,department,givenName,surname,jobTitle,officeLocation,businessPhones,accountEnabled,usageLocation,proxyAddresses,onPremisesSyncEnabled,assignedLicenses,licenseAssignmentStates,createdDateTime&$top=999');
   return all.filter((u) => isStudentUpn(u.userPrincipalName));
 }
 
@@ -947,9 +1014,9 @@ export interface IAccountList {
  * 학년·반·번호는 새 학년도 값을 적는 칸(학번은 앱이 만듦: 학번 열을 두면 학년·반·번호와 따로 고쳐 어긋나기 쉬움).
  * 지난 학번·지난 계정은 재학생의 지금 계정을 정확히 찾는 칸. 마지막 열은 앱이 읽지 않는 참고 칸.
  */
-export const UPLOAD_HEADERS = ['학년', '반', '번호', '이름', '지난 학번', '지난 계정', '반 그룹', '추가 그룹', '라이선스', '참고(앱이 읽지 않음)'];
-/** 비워도 되는 바꾸기 칸(반 그룹·추가 그룹·라이선스) */
-export const UPLOAD_OPTIONAL = ['반 그룹', '추가 그룹', '라이선스'];
+export const UPLOAD_HEADERS = ['학년', '반', '번호', '이름', '지난 학번', '지난 계정', '반 그룹', '추가 그룹', '라이선스', '성', '이름(성 빼고)', '표시 이름', '직함', '부서', '사무실', '사무실 전화', '참고(앱이 읽지 않음)'];
+/** 비워도 되는 바꾸기 칸(반 그룹·추가 그룹·라이선스·계정 정보) */
+export const UPLOAD_OPTIONAL = ['반 그룹', '추가 그룹', '라이선스', '성', '이름(성 빼고)', '표시 이름', '직함', '부서', '사무실', '사무실 전화'];
 /** 올리기 양식에서 새 학년도 값을 적는 열 수(앞에서부터) */
 export const UPLOAD_NEW_COLS = 4;
 export const UPLOAD_SHEET = '학생 명단(올리기 양식)';
@@ -960,6 +1027,7 @@ export const UPLOAD_HELP = [
   "'지금 학생 명단을 채운 양식'으로 받은 파일은 지금 학생이 미리 채워져 있습니다. 학년·반·번호 칸만 새 반 편성대로 채우고, 졸업생·전출생 줄은 지웁니다. 학년·반·번호가 빈 줄이 있으면 올릴 때 막힙니다.",
   "'반 그룹': 비워 두면 새 반의 반 그룹(예: 1학년 10반 → 110@ 메일 그룹)에 넣고 옛 반 그룹에서 뺍니다. 다른 그룹에 넣을 학생만 그 그룹 메일 주소(예: 110@학교 도메인 또는 110)를 적습니다.",
   "'추가 그룹': 반 그룹 말고 더 넣을 그룹(동아리·학년 전체·방과후 등)을 적습니다. 여럿이면 쉼표(,)로 나눕니다(예: grade1@daejin.sen.hs.kr, 과학동아리). 그룹 메일 주소나 정확한 그룹 이름으로 적고(이름에 쉼표가 있으면 메일 주소로), 적은 그룹에 넣기만 합니다(다른 회원은 빼지 않음). 메일 그룹은 반 그룹 모양이거나 관리 › 메일 그룹 자동 실행에서 허용한 그룹이면 자동 실행기로, 아니면 명령 파일로 넣습니다.",
+  "'성'·'이름(성 빼고)'·'표시 이름'·'직함'·'부서'·'사무실'·'사무실 전화': 학생 계정의 정보를 바꿉니다. 비워 두면 그대로 둡니다(표시 이름은 화면의 이름 형식, 부서는 '1학년 3반', 직함은 새 계정이면 '학생'). 적은 칸만 바꾸고, 적은 값은 표시 이름·부서보다 먼저 씁니다(예: 성 김, 이름 민준, 표시 이름 김민준).",
   "'라이선스': 비워 두면 지금 라이선스를 그대로 둡니다(새 계정은 화면에서 고른 라이선스). 적으면 적은 라이선스만 남깁니다(여럿이면 쉼표로 나눔, 예: Office 365 A1 (학생)). '없음'이라고 적으면 모두 회수합니다. 그룹으로 받은 라이선스는 여기서 뺄 수 없습니다.",
   "'참고(앱이 읽지 않음)' 칸은 지금 반·지금 그룹·확인할 점을 적어 둔 칸입니다. 고치거나 지워도 됩니다.",
   '머리글(색칠된 첫 줄) 이름은 바꾸거나 지우지 않습니다. 다른 파일에서 복사할 때는 값으로 붙여넣기(붙여넣기 › 값만 붙여넣기) 합니다.',
@@ -1099,7 +1167,7 @@ export function accountList(
       const rest = r.row[12].split(', ').filter((x) => x && x !== '로그인 막힘');
       const note = [`지금 ${g}학년 ${c}반 ${n}번`, r.row[7] ? `지금 그룹 ${r.row[7]}` : '', g === '3' ? '졸업이면 이 줄 지우기' : '', r.row[10] === '막힘' ? '휴학 등으로 로그인 막힘: 다니지 않으면 이 줄 지우기' : '', ...rest].filter((x) => x).join(', ');
       // 라이선스는 이름을 모두 알 때만 지금 값으로 채운다(그대로 두면 바뀌지 않음). 반 그룹은 비워 새 반 그룹으로
-      return ['', '', '', name, id, upn, '', '', r.licKnown ? r.row[9] : '', note];
+      return ['', '', '', name, id, upn, '', '', r.licKnown ? r.row[9] : '', '', '', '', '', '', '', '', note];
     });
   const uploadOtherYear = rows.filter((r) => r.usable && !(main ? r.pre === main : !r.pre)).length;
   return { rows: rows.map((r) => r.row), sheets, excluded: rows.filter((r) => !r.handOut).length, prefixes: many ? pres : [], upload, uploadOtherYear, uploadPrefix: main || '' };

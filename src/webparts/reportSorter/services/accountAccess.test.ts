@@ -21,8 +21,8 @@ import {
 } from './m365Ops';
 import { ISaSku } from './studentAccounts';
 
-const HEAD = ACCT_HEADERS.concat(['그룹', '라이선스', '처음 그룹', '처음 라이선스']);
-const HEAD_NOBASE = ACCT_HEADERS.concat(['그룹', '라이선스']);
+const HEAD = ACCT_HEADERS.slice(0, 6).concat(['그룹', '라이선스', '처음 그룹', '처음 라이선스']);
+const HEAD_NOBASE = ACCT_HEADERS.slice(0, 6).concat(['그룹', '라이선스']);
 const errs = (p: { issues: { level: string; text: string }[] }): string[] => p.issues.filter((x) => x.level === 'error').map((x) => x.text);
 const warns = (p: { issues: { level: string; text: string }[] }): string[] => p.issues.filter((x) => x.level === 'warn').map((x) => x.text);
 
@@ -427,11 +427,11 @@ describe('미리 보기 비교·양식', () => {
   it('42. 지금 값 양식에 바꿀 수 있는 그룹·직접 라이선스, 참고 칸에 나머지', async () => {
     const f = new Fake([user('a', { licenseAssignmentStates: [{ skuId: 'sku-a1' }, { skuId: 'sku-x', assignedByGroup: 'g' }] })], { a: ['g-staff', 'g-dyn', 'g-dupA'] });
     const rows = acctTemplateRows(Object.values(f.users), await f.access());
-    expect(rows[0].slice(6)).toEqual(['그룹', '라이선스', '참고(앱이 바꾸지 않는 그룹·라이선스)', '처음 그룹(고치지 마세요)', '처음 라이선스(고치지 마세요)']);
-    expect(rows[1][6].split(', ').sort()).toEqual(['research1@school.kr', '교직원']);
-    expect(rows[1][7]).toBe('Office 365 A1 (교직원)');
-    expect(rows[1][8]).toContain('자동 그룹');
-    expect(rows[1][8]).toContain('POWER_BI_STANDARD');
+    expect(rows[0].slice(9)).toEqual(['그룹', '라이선스', '참고(앱이 바꾸지 않는 그룹·라이선스)', '처음 그룹(고치지 마세요)', '처음 라이선스(고치지 마세요)']);
+    expect(rows[1][9].split(', ').sort()).toEqual(['research1@school.kr', '교직원']);
+    expect(rows[1][10]).toBe('Office 365 A1 (교직원)');
+    expect(rows[1][11]).toContain('자동 그룹');
+    expect(rows[1][11]).toContain('POWER_BI_STANDARD');
   });
   it('43. 라이선스를 못 읽으면 지금 값 양식에서 라이선스 칸을 뺀다', async () => {
     const f = new Fake([user('a')]);
@@ -441,7 +441,7 @@ describe('미리 보기 비교·양식', () => {
     expect(rows[0]).toContain('그룹');
   });
   it('44. 빈 양식에는 그룹·라이선스 칸이 있고 참고 칸은 없다', () => {
-    expect(acctTemplateRows()[0]).toEqual(HEAD_NOBASE);
+    expect(acctTemplateRows()[0]).toEqual(ACCT_HEADERS.concat(['그룹', '라이선스']));
   });
   it('45. 지금 값 양식을 그대로 올리면 바꿀 것이 없다', async () => {
     const f = new Fake([user('a'), user('b')], { a: ['g-staff', 'g-dupB'], b: ['g-1'] });
@@ -613,7 +613,7 @@ describe('되돌리기', () => {
   it('63. 1.86.0 전 기록(그룹·라이선스 없음)도 예전처럼 되돌린다', async () => {
     const f = new Fake([user('a', { department: '연구부' })]);
     f.history = {
-      runs: [{ at: '2026-12-10T09:00:00Z', by: '관리자', byMail: 'x@school.kr', status: 'done', items: [{ userId: 'a', mail: 'a@school.kr', name: 'a', before: { department: '교무부', jobTitle: '교사', businessPhones: '100', officeLocation: '교무실' }, after: { department: '연구부' }, result: 'ok' }] }]
+      runs: [{ at: '2026-12-10T09:00:00Z', by: '관리자', byMail: 'x@school.kr', status: 'done', items: [{ userId: 'a', mail: 'a@school.kr', name: 'a', before: { department: '교무부', jobTitle: '교사', businessPhones: '100', officeLocation: '교무실' } as never, after: { department: '연구부' }, result: 'ok' }] }]
     };
     const r = await rollbackAcctRun(f.deps(), '2026-12-10T09:00:00Z');
     expect(r.ok).toBe(1);
@@ -645,7 +645,7 @@ describe('검토 1회차 보강', () => {
     const access = await f.access();
     const rows = acctTemplateRows(Object.values(f.users), access);
     f.members['g-staff'] = ['a']; // 양식을 받은 뒤 교직원 팀에 들어감
-    rows[1][6] = '2학년부'; // 1학년부 → 2학년부로 고침
+    rows[1][9] = '2학년부'; // 1학년부 → 2학년부로 고침
     const p = buildAcctPlan(parseAcctSheets([{ name: 's', rows }]), Object.values(f.users), { access: await f.access() });
     const a = p.changes[0].access!;
     expect(a.groupsRemove.map((g) => g.id)).toEqual(['g-1']);
@@ -722,7 +722,7 @@ describe('검토 1회차 보강', () => {
     f.groups = f.groups.concat([G('g-comma', '1,2학년 교사', { mail: 'onetwo@school.kr' })]);
     const access = await f.access();
     const rows = acctTemplateRows(Object.values(f.users), access);
-    expect(rows[1][6]).toBe('onetwo@school.kr');
+    expect(rows[1][9]).toBe('onetwo@school.kr');
     const p = buildAcctPlan(parseAcctSheets([{ name: 's', rows }]), Object.values(f.users), { access });
     expect(errs(p)).toEqual([]);
     expect(p.changes).toHaveLength(0);
@@ -919,7 +919,30 @@ describe('1.92.0 메일 그룹 자동 실행기(허용한 메일 그룹)', () =>
   it('지금 값 양식: 허용한 메일 그룹은 그룹 칸에(참고 칸 아님)', async () => {
     const f = new Fake([user('a')], { a: ['g-dl'] });
     const rows = acctTemplateRows(Object.values(f.users), await f.access(), okDl);
-    expect(rows[1][6]).toContain('안내 메일');
-    expect(rows[1][8] || '').not.toContain('안내 메일');
+    expect(rows[1][9]).toContain('안내 메일');
+    expect(rows[1][11] || '').not.toContain('안내 메일');
+  });
+});
+
+describe('1.93.0 성·이름(성 빼고)·표시 이름 칸', () => {
+  const H = ['이름', '메일', '성', '이름(성 빼고)', '표시 이름'];
+  const parse = (rows: string[][]): ReturnType<typeof parseAcctSheets> => parseAcctSheets([{ name: '선생님 계정 정보', rows: [H].concat(rows) }]);
+  it('머리글을 알아보고 바뀐 칸만 바꾼다', async () => {
+    const f = new Fake([user('a', { surname: '선', givenName: '생a' } as never)]);
+    const p = buildAcctPlan(parse([['선생a', 'a@school.kr', '김', '생a', '김선생']]), Object.values(f.users), { access: await f.access() });
+    expect(errs(p)).toEqual([]);
+    expect(p.changes[0].after).toEqual({ surname: '김', displayName: '김선생' });
+    expect(warns(p).join()).toContain('표시 이름');
+  });
+  it('표시 이름은 - 나 빈 칸 지우기로도 지우지 않는다', async () => {
+    const f = new Fake([user('a')]);
+    const p = buildAcctPlan(parse([['선생a', 'a@school.kr', '', '', '-']]), Object.values(f.users), { access: await f.access(), blankClears: true });
+    expect(p.changes.every((c) => !('displayName' in c.after))).toBe(true);
+  });
+  it('지금 값 양식에 성·이름·표시 이름이 들어간다', async () => {
+    const f = new Fake([user('a', { surname: '선', givenName: '생a' } as never)]);
+    const rows = acctTemplateRows(Object.values(f.users), await f.access());
+    expect(rows[0].slice(6, 9)).toEqual(['성', '이름(성 빼고)', '표시 이름']);
+    expect(rows[1].slice(6, 9)).toEqual(['선', '생a', '선생a']);
   });
 });

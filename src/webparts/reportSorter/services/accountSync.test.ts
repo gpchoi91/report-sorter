@@ -352,7 +352,10 @@ describe('지금 값과 비교(미리 보기)', () => {
       department: '',
       jobTitle: '',
       businessPhones: '',
-      officeLocation: ''
+      officeLocation: '',
+      surname: '',
+      givenName: '',
+      displayName: '선생a'
     });
   });
 
@@ -374,7 +377,7 @@ describe('PATCH 본문·계획 비교', () => {
     mail: 'a@school.kr',
     userId: 'a',
     displayName: 'a',
-    before: { department: before, jobTitle: '', businessPhones: '', officeLocation: '' },
+    before: { department: before, jobTitle: '', businessPhones: '', officeLocation: '', surname: '', givenName: '', displayName: 'a' },
     after: { department: after },
     warnings: []
   });
@@ -538,7 +541,7 @@ describe('바꾸기 실행', () => {
   it('57. 지우기도 실제로 비운다', async () => {
     const t = new FakeTenant([user('a')]);
     await applyAcctPlan(t.deps(), changesFor(t, [['선생a', 'a@school.kr', '-', '', '-', '-']]));
-    expect(valuesOf(t.users.a)).toEqual({ department: '', jobTitle: '교사', businessPhones: '', officeLocation: '' });
+    expect(valuesOf(t.users.a)).toEqual({ department: '', jobTitle: '교사', businessPhones: '', officeLocation: '', surname: '', givenName: '', displayName: '선생a' });
   });
 });
 
@@ -760,7 +763,7 @@ describe('양식', () => {
   it('78. 지금 값 양식 줄 모양', () => {
     const rows = acctTemplateRows([user('a', { mail: null })]);
     expect(rows[0]).toEqual(H);
-    expect(rows[1]).toEqual(['선생a', 'a@school.kr', '교무부', '교사', '100', '본관 교무실']);
+    expect(rows[1]).toEqual(['선생a', 'a@school.kr', '교무부', '교사', '100', '본관 교무실', '', '', '선생a']);
   });
 });
 
