@@ -51,6 +51,23 @@ export interface ISaGroup {
   onPremisesSyncEnabled?: boolean;
   /** 'Team'이 있으면 Teams 팀에 연결된 그룹 */
   resourceProvisioningOptions?: string[];
+  /** 이 그룹이 회원에게 주는 라이선스(그룹 기반 라이선스) */
+  assignedLicenses?: { skuId: string }[] | null;
+}
+
+/** 이 라이선스를 그룹으로만 받았는지(직접 받은 것이 함께 있으면 직접으로 봄, 받은 방법을 못 읽었으면 직접으로 봄) */
+export function licViaGroupOnly(u: Pick<IDirStudent, 'licenseAssignmentStates'>, skuId: string): boolean {
+  const states = u.licenseAssignmentStates || [];
+  const k = String(skuId || '').toLowerCase();
+  return states.some((t) => String(t.skuId).toLowerCase() === k && !!t.assignedByGroup) && !states.some((t) => String(t.skuId).toLowerCase() === k && !t.assignedByGroup);
+}
+
+/** 학생 라이선스를 그룹으로 주는 학교로 보이는지(라이선스 있는 학생 계정의 절반 넘게가 모두 그룹으로만 받음) */
+export function groupLicensedSchool(dir: IDirStudent[]): boolean {
+  const withLic = dir.filter((u) => (u.assignedLicenses || []).length > 0);
+  if (!withLic.length) return false;
+  const viaGroup = withLic.filter((u) => (u.assignedLicenses || []).every((l) => licViaGroupOnly(u, l.skuId))).length;
+  return viaGroup * 2 > withLic.length;
 }
 const SKU_NAMES: { [k: string]: string } = {
   STANDARDWOFFPACK_STUDENT: 'Office 365 A1 (학생)',
@@ -954,14 +971,12 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
     const want = st.licWant.map(lower);
     const add = st.licWant.filter((x) => cur.indexOf(lower(x)) < 0);
     // 그룹으로 받은 라이선스는 개인에게서 뺄 수 없다(그 그룹에서 빼야 함): 직접 받은 것만 뺀다
-    const states = (d && d.licenseAssignmentStates) || [];
-    const direct = (x: string): boolean => !states.length || states.some((t) => lower(t.skuId) === lower(x) && !t.assignedByGroup);
-    const byGroup = (x: string): boolean => states.some((t) => lower(t.skuId) === lower(x) && !!t.assignedByGroup);
+    const direct = (x: string): boolean => !d || !licViaGroupOnly(d, x);
     const unwanted = ((d && d.assignedLicenses) || []).map((l) => l.skuId).filter((x) => want.indexOf(lower(x)) < 0);
     const remove = unwanted.filter(direct);
-    const stuck = unwanted.filter((x) => byGroup(x) && !states.some((t) => lower(t.skuId) === lower(x) && !t.assignedByGroup));
-    // 양식의 라이선스 칸은 직접 받은 것만 채우므로(그룹으로 받은 것은 참고 칸), '없음'처럼 모두 빼려 할 때만 알린다
-    if (stuck.length && !want.length)
+    const stuck = unwanted.filter((x) => !direct(x));
+    // 양식의 라이선스 칸은 직접 받은 것만 채우므로(그룹으로 받은 것은 참고 칸), 채운 값 그대로면 알리지 않고 '없음'이거나 칸을 고쳐 바뀌는 것이 있을 때만 알린다
+    if (stuck.length && (!want.length || add.length || remove.length))
       columnIssues.push({
         id: st.id,
         name: st.name,
@@ -1265,4 +1280,65 @@ export function yearMismatch(plan: ISaPlan): { expected: string; seen: string } 
   const keys = Object.keys(count).sort((a, b) => count[b] - count[a]);
   if (!keys.length || keys[0] === exp) return undefined;
   return { expected: exp, seen: keys[0] };
+}
+
+/**
+ * 그룹으로 라이선스를 주는 학교의 미리 보기 알림.
+ * - 라이선스를 주는 그룹에서 빠지는데, 같은 라이선스를 다른 그룹(남는 그룹·새로 들어가는 그룹)이나 직접으로 받지 못하는 학생
+ * - 화면 라이선스를 '넣지 않음'으로 만들면서 라이선스를 주는 그룹 어디에도 들어가지 않는 새 계정
+ */
+export function groupLicenseNotes(plan: ISaPlan, dir: IDirStudent[], groups: ISaGroup[], newSku?: string): string[] {
+  const lower = (x: string): string => String(x || '').toLowerCase();
+  const licOf: { [gid: string]: string[] } = {};
+  groups.forEach((g) => {
+    const l = (g.assignedLicenses || []).map((x) => lower(x.skuId));
+    if (l.length) licOf[g.id] = l;
+  });
+  if (!Object.keys(licOf).length) return [];
+  const byId: { [id: string]: IDirStudent } = {};
+  dir.forEach((u) => (byId[u.id] = u));
+  const leaving: { [uid: string]: string[] } = {};
+  const joining: { [key: string]: string[] } = {};
+  (plan.groups || []).forEach((op) => {
+    if (op.remove.length && licOf[op.groupId]) op.remove.forEach((r) => (leaving[r.userId] = (leaving[r.userId] || []).concat(op.groupId)));
+    if (licOf[op.groupId]) op.add.forEach((a) => {
+      const k = a.userId || lower(a.upn);
+      joining[k] = (joining[k] || []).concat(licOf[op.groupId]);
+    });
+  });
+  const lose: { name: string; group: string }[] = [];
+  // 계속 다니는 학생만(졸업·전출로 반 그룹에서 빠지는 학생은 라이선스가 빠져도 됨)
+  const staying: { [uid: string]: boolean } = {};
+  plan.students.forEach((s) => {
+    if (s.userId && (s.action === 'keep' || s.action === 'rename')) staying[s.userId] = true;
+  });
+  Object.keys(leaving).forEach((uid) => {
+    const u = byId[uid];
+    if (!u || !staying[uid]) return;
+    const states = u.licenseAssignmentStates || [];
+    const gone = leaving[uid];
+    const skusFromGone = states.filter((t) => t.assignedByGroup && gone.indexOf(t.assignedByGroup) >= 0).map((t) => lower(t.skuId));
+    const still = (sku: string): boolean =>
+      states.some((t) => lower(t.skuId) === sku && (!t.assignedByGroup || gone.indexOf(t.assignedByGroup) < 0)) || (joining[uid] || []).indexOf(sku) >= 0;
+    if (skusFromGone.some((x) => !still(x))) {
+      const g = groups.find((x) => x.id === gone[0]);
+      lose.push({ name: u.displayName, group: g ? g.displayName : gone[0] });
+    }
+  });
+  const out: string[] = [];
+  if (lose.length)
+    out.push(
+      `라이선스를 주는 그룹에서 빠지면서 같은 라이선스를 다른 그룹으로 받지 못하는 학생 ${lose.length}명은 그 라이선스가 회수됩니다(예: ${lose
+        .slice(0, 3)
+        .map((x) => `${x.name} ← ${x.group}`)
+        .join(', ')}). 새 반 그룹에도 같은 라이선스를 걸었는지 관리 센터에서 확인해 주세요.`
+    );
+  if (!newSku) {
+    const fresh = plan.students.filter((s) => s.action === 'create' && !(s.licWant && s.licWant.length) && !(joining[lower(s.toUpn)] || []).length);
+    if (fresh.length)
+      out.push(
+        `새 계정 ${fresh.length}명은 라이선스를 주는 그룹에 들어가지 않아 라이선스 없이 만들어집니다. 그 그룹을 양식의 '추가 그룹' 칸에 적거나, 아래 '새 계정 라이선스'를 골라 주세요.`
+      );
+  }
+  return out;
 }
