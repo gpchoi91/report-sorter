@@ -8,7 +8,7 @@ import { GRAPH_RUNBOOK_NAME, GRAPH_RUNBOOK_VERSION, graphRunbookScript } from '.
  *  ① au: 담임 비밀번호 권한(반별 관리 단위)을 '담임 비밀번호 권한 목표.json'에 맞춤(밤마다)
  *  ② folder: '관리자 기록' 폴더를 관리자·담당자만 편집하게(주 1회, 사이트 소유자 없이)
  *  ③ graduates: 관리자가 명단을 확인해 승인한 졸업생 계정만 막기 → 정한 날 삭제
- *  ④ calendar: 학사력 공개 ICS를 읽어 설정 폴더 '학사력.json'에(Power Automate 흐름 대신)
+ *  ④ calendar: 학사력 계정 일정(Calendars.Read, 1.97.1) 또는 공개 ICS를 읽어 설정 폴더 '학사력.json'에(Power Automate 흐름 대신)
  *  ⑤ center: 간편 관리센터 담당자가 Entra 관리자 역할 없이 쓰기(실행기가 관리자 계정은 막고 대신 바꿈)
  *
  * 켜기/끄기·요일·시각은 Automation 변수 RsTaskConfig가 진짜 값(구독 소유자·기여자만 바꿀 수 있음, 실행기가 이 값을 봄).
@@ -31,7 +31,9 @@ export const GRAPH_APP_ROLES = [
   'RoleManagement.ReadWrite.Directory',
   'User-PasswordProfile.ReadWrite.All',
   'Directory.Read.All',
-  'Sites.Selected'
+  'Sites.Selected',
+  // ④ 학사력 계정 일정을 바로 읽기(1.97.1)
+  'Calendars.Read'
 ];
 export const SPO_APP_ROLES = ['Sites.Selected'];
 const S = (x: string): string => `https://graph.microsoft.com/${x}`;
@@ -93,7 +95,7 @@ export const TASK_META: ITaskMeta[] = [
     key: 'calendar',
     icon: '📅',
     name: '학사력 파일 만들기',
-    desc: "학사력 공개 일정 주소(ICS)를 읽어 앱 설정 폴더의 '학사력.json'을 새로 만듭니다(예전 Power Automate 흐름 대신).",
+    desc: "학사력 계정 일정을 바로 읽어(없으면 학사력 공개 일정 주소) 앱 설정 폴더의 '학사력.json'을 새로 만듭니다(예전 Power Automate 흐름 대신).",
     scheduled: true,
     def: { on: false, days: EVERY, time: '06:30' }
   },
@@ -115,6 +117,9 @@ export interface ITaskConfig {
   studentPattern: string;
   /** 학사력 공개 ICS 주소 */
   icsUrl?: string;
+  /** 학사력 계정(관리 › 학사력 일정 넣기에서 정한 계정)과 일정 id: 실행기가 바로 읽음(공개 주소보다 먼저) */
+  calMailbox?: string;
+  calId?: string;
   /** 관리자(메일, 소문자): 졸업생 명단을 믿는 기준 */
   admins: string[];
   /** 간편 관리센터 담당자(메일, 소문자) */
@@ -166,6 +171,8 @@ export function cleanTaskConfig(x: unknown): ITaskConfig {
     features,
     studentPattern: String(o.studentPattern || '').trim() || DEFAULT_STUDENT_PATTERN,
     icsUrl: /^https:\/\/\S+$/.test(String(o.icsUrl || '').trim()) ? String(o.icsUrl).trim() : undefined,
+    calMailbox: /^[^@\s/]+@[^@\s/]+$/.test(String(o.calMailbox || '').trim()) ? String(o.calMailbox).trim().toLowerCase() : undefined,
+    calId: /^[A-Za-z0-9_=+/-]+$/.test(String(o.calId || '')) ? String(o.calId) : undefined,
     admins: cleanMails(o.admins),
     managers: cleanMails(o.managers),
     protect: cleanMails(o.protect),
@@ -192,7 +199,8 @@ export function taskConfigProblems(c: ITaskConfig): string[] {
     const s = c.features[m.key];
     if (m.scheduled && s.on && !s.days.length) e.push(`${m.name}: 요일을 하나 이상 골라 주세요.`);
   });
-  if (c.features.calendar.on && !c.icsUrl) e.push('학사력 파일 만들기: 학사력 공개 일정 주소(https://…ics)가 없습니다. 관리 › 파일·연결의 학교 학사력에서 넣어 주세요.');
+  if (c.features.calendar.on && !c.icsUrl && !c.calMailbox)
+    e.push('학사력 파일 만들기: 학사력 계정(관리 › 학사력 일정 넣기)이나 학사력 공개 일정 주소(관리 › 파일·연결의 학교 학사력)가 없습니다.');
   return e;
 }
 
@@ -561,14 +569,18 @@ export function taskErrorText(e?: string): string {
   const m = String(e || '');
   if (!m) return '';
   if (/feature off/.test(m)) return '이 기능이 꺼져 있습니다(관리 › 실행기 자동 작업에서 켜기).';
-  if (/^config/.test(m)) return '실행기 설정 값을 읽지 못했습니다. 관리 › 실행기 자동 작업에서 다시 설정해 주세요.';
+  if (/^config/.test(m)) return "실행기 설정 값을 읽지 못했습니다. 관리 › 실행기 자동 작업 › ② 예약 자동 작업의 '자동 작업 다시 준비하기'를 눌러 주세요.";
   if (/want file missing/.test(m)) return "담임 비밀번호 권한 목표 파일이 없습니다. 관리 화면을 한 번 열면 앱이 만듭니다.";
   if (/not an admin or manager|not an admin/.test(m)) return '목표·명단 파일을 관리자(담당자)가 아닌 분이 마지막으로 고쳐 실행하지 않았습니다. 관리 화면에서 다시 저장해 주세요.';
   if (/over the limit|too many accounts/.test(m)) return '졸업생 정리 명단이 너무 많습니다(진행 중 600명까지).';
-  if (/no ics url/.test(m)) return '학사력 공개 일정 주소가 없습니다.';
+  if (/calendar read/.test(m))
+    return `학사력 계정 일정을 읽지 못했습니다. 방금 다시 준비했다면 권한이 퍼지는 데 길면 1시간 걸리니 그 뒤 '지금 실행'을 다시 해 보세요. 아직이라면 이 버전에서 실행기 권한(Calendars.Read)이 늘었으니 ⏰ 예약 자동 작업의 '자동 작업 다시 준비하기'를 눌러 주세요(구독 소유자·전역 관리자). 학사력 일정이 다른 계정에서 공유받은 일정이면 학사력 계정 자신의 일정을 골라 주세요. (${m.slice(0, 120)})`;
+  if (/no calendar account/.test(m)) return '학사력 계정이 정해지지 않았습니다(관리 › 학사력 일정 넣기).';
+  if (/calendar has no events/.test(m)) return '학사력에 일정이 하나도 없어 예전 파일을 그대로 두었습니다.';
+  if (/no ics url/.test(m)) return "학사력 계정·공개 일정 주소가 없거나, 실행 프로그램이 옛 버전입니다. ② 예약 자동 작업의 '자동 작업 다시 준비하기'를 눌러 주세요.";
   if (/ics fetch/.test(m)) return `학사력 공개 일정 주소를 읽지 못했습니다(${m.slice(0, 120)}).`;
   if (/not a calendar/.test(m)) return '학사력 공개 일정 주소의 내용이 일정(ICS)이 아닙니다.';
-  if (/Forbidden|403|Authorization_RequestDenied|accessDenied/i.test(m)) return `실행기 권한이 아직 퍼지지 않았거나 없습니다. 길면 1시간 뒤 다시 해 보고, 그래도 안 되면 '다시 설정하기'를 눌러 주세요. (${m.slice(0, 120)})`;
+  if (/Forbidden|403|Authorization_RequestDenied|accessDenied/i.test(m)) return `실행기 권한이 아직 퍼지지 않았거나 없습니다. 길면 1시간 뒤 다시 해 보고, 그래도 안 되면 ⏰ 예약 자동 작업의 '자동 작업 다시 준비하기'를 눌러 주세요. (${m.slice(0, 120)})`;
   return m.slice(0, 300);
 }
 
@@ -708,7 +720,7 @@ export const isArm = (u: string): boolean => String(u).indexOf(ARM) === 0;
 
 const armErrorText = (e: unknown): string => {
   const s = st(e);
-  if (s === 403 || /AuthorizationFailed/i.test(String((e as Error).message || ''))) return "실행 권한이 없습니다. 관리자에게 '관리 › 메일 그룹 자동 실행 › 실행 권한 맞추기'를 부탁해 주세요.";
+  if (s === 403 || /AuthorizationFailed/i.test(String((e as Error).message || ''))) return "실행 권한이 없습니다. 관리자에게 '관리 › 실행기 자동 작업 › 실행 권한 맞추기'를 부탁해 주세요.";
   return String((e as Error).message || e).slice(0, 200);
 };
 

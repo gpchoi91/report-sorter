@@ -114,7 +114,7 @@ export function runnerTamper(meta: IFileMeta | undefined, allowed: string[] | un
   if (!u || !u.email || !allowed || !allowed.length) return undefined;
   const ok = allowed.map((x) => String(x || '').trim().toLowerCase()).filter((x) => !!x);
   if (ok.indexOf(u.email.trim().toLowerCase()) >= 0) return undefined;
-  return `${what} 파일을 관리자·담당자가 아닌 분(${u.displayName || u.email})이 마지막으로 고쳐 실행을 멈췄습니다. 관리 › 메일 그룹 자동 실행에서 확인해 주세요.`;
+  return `${what} 파일을 관리자·담당자가 아닌 분(${u.displayName || u.email})이 마지막으로 고쳐 실행을 멈췄습니다. 관리 › 실행기 자동 작업에서 확인해 주세요.`;
 }
 
 function filePath(loc: IStoreLocation, rel: string): string {

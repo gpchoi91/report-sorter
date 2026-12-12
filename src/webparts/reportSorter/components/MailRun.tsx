@@ -301,7 +301,7 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
       {p.leftover && <div className={styles.mcWarn}>⚠ {p.leftover}</div>}
       {!loading && usable && needUpgrade && (
         <div className={styles.mcWarn}>
-          ⚠ 실행기가 예전 버전이라 메일 그룹을 만들지 못합니다. 구독 소유자가 &apos;⚙️ 관리 › 메일 그룹 자동 실행&apos;에서 &apos;다시 설정하기&apos;를 한 번 누르면 앱에서 바로 만들 수 있습니다. 지금은 아래 명령으로 만들어 주세요.
+          ⚠ 실행기가 예전 버전이라 메일 그룹을 만들지 못합니다. 구독 소유자가 &apos;⚙️ 관리 › 실행기 자동 작업&apos;에서 &apos;실행기 다시 설정하기&apos;를 한 번 누르면 앱에서 바로 만들 수 있습니다. 지금은 아래 명령으로 만들어 주세요.
         </div>
       )}
       {!loading && usable && outside > 0 && !needUpgrade && (
@@ -364,7 +364,7 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
           {undoRec && !(pending && pendingRec && pendingRec.rec.id === undoRec.id) && (
             <MessageBar messageBarType={summarize(undoRec).fail ? MessageBarType.warning : MessageBarType.success} isMultiline styles={{ root: { marginTop: 8 } }}>
               되돌렸습니다: {summaryText(undoRec)}
-              {summarize(undoRec).fail ? ' — 실패한 건은 관리 › 메일 그룹 자동 실행 › 실행 기록에서 확인해 주세요.' : ''}
+              {summarize(undoRec).fail ? ' — 실패한 건은 관리 › 실행기 자동 작업 › 실행 기록에서 확인해 주세요.' : ''}
             </MessageBar>
           )}
           {warn.map((w, i) => (
@@ -400,7 +400,7 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
             <div className={styles.muted} style={{ marginTop: 6, wordBreak: 'keep-all' }}>
               {cfg
                 ? '이 화면(SharePoint 웹파트)에서는 자동 실행기를 쓸 수 없습니다. Teams 앱이나 웹 주소로 열면 단추 하나로 바뀝니다. 지금은 아래 명령으로 바꿔 주세요.'
-                : "관리자가 '⚙️ 관리 › 메일 그룹 자동 실행'을 한 번 설정하면 앱에서 단추 하나로 바뀝니다. 지금은 아래 명령으로 바꿔 주세요."}
+                : "관리자가 '⚙️ 관리 › 실행기 자동 작업'을 한 번 설정하면 앱에서 단추 하나로 바뀝니다. 지금은 아래 명령으로 바꿔 주세요."}
             </div>
           )}
           {fallback}

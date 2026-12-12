@@ -117,7 +117,6 @@ import { AdminYearChecklist } from './AdminYearChecklist';
 import { NewYearTab } from './AdminNewYear';
 import { AdminAccounts } from './AdminAccounts';
 import { AdminGraphRunner, useAuWantAutoSync } from './AdminGraphRunner';
-import { AdminMailRunner } from './AdminMailRunner';
 import { AdminAcademic } from './AdminAcademic';
 import { AdminStudentAccounts } from './AdminStudentAccounts';
 /** 선택 칸 글자가 잘리지 않게(줄바꿈) */
@@ -220,7 +219,7 @@ export function AdminView(props: IProps): React.ReactElement {
           if (k !== tab) setNyPart(undefined);
           setTab(k as Tab);
         }}
-        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', dutyPool: 'Contact', subjects: 'BulletedTreeList', homonyms: 'ContactLink', polls: 'BarChartVertical', files: 'Link', yearList: 'CheckList', newYear: 'Education', mailRunner: 'Mail', runnerTasks: 'Robot', academic: 'Calendar', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
+        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', dutyPool: 'Contact', subjects: 'BulletedTreeList', homonyms: 'ContactLink', polls: 'BarChartVertical', files: 'Link', yearList: 'CheckList', newYear: 'Education', runnerTasks: 'Robot', academic: 'Calendar', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
         wrap
       />
       <div className={styles.lookupBody}>
@@ -247,14 +246,13 @@ export function AdminView(props: IProps): React.ReactElement {
             onOpenFeature={props.onOpenFeature}
             onGo={(t, part) => {
               setNyPart(t === 'newYear' ? part : undefined);
-              setTab(t as Tab);
+              setTab((t === 'mailRunner' ? 'runnerTasks' : t) as Tab);
               if (typeof window !== 'undefined' && window.scrollTo) window.scrollTo(0, 0);
             }}
           />
         )}
         {tab === 'newYear' && <NewYearArea {...props} initialPart={nyPart} />}
-        {tab === 'mailRunner' && <AdminMailRunner graph={props.graph} data={props.data} config={props.config} />}
-        {tab === 'runnerTasks' && <AdminGraphRunner graph={props.graph} data={props.data} config={props.config} onSettings={props.onSettings} />}
+        {(tab === 'runnerTasks' || tab === 'mailRunner') && <AdminGraphRunner graph={props.graph} data={props.data} config={props.config} onSettings={props.onSettings} />}
         {tab === 'academic' && <AdminAcademic data={props.data} graph={props.graph} onSettings={props.onSettings} />}
         {tab === 'auto' && <AutoTab {...props} />}
         {tab === 'log' && <LogTab {...props} />}
