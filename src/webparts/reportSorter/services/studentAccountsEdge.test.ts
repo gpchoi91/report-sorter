@@ -1709,9 +1709,9 @@ describe('올리기 양식: 받은 명단을 고쳐 그대로 올리기', () => 
       ['', '', '', '이둘', '20101', b.userPrincipalName],
       ['', '', '', '박셋', '30101', c.userPrincipalName]
     ]);
-    expect(l.upload[0][8]).toContain('지금 1학년 3반 5번');
-    expect(l.upload[2][8]).toContain('졸업이면 이 줄 지우기');
-    expect(l.upload[0][8]).not.toContain('졸업');
+    expect(l.upload[0][9]).toContain('지금 1학년 3반 5번');
+    expect(l.upload[2][9]).toContain('졸업이면 이 줄 지우기');
+    expect(l.upload[0][9]).not.toContain('졸업');
   });
   test('그대로 올리면(학년·반·번호 빈칸) 막힘: 잘못 바뀌지 않음', () => {
     const r = readStudents(sheet(listOf([a, b]).upload));
@@ -1719,7 +1719,7 @@ describe('올리기 양식: 받은 명단을 고쳐 그대로 올리기', () => 
     expect(r.issues.some((i) => i.level === 'error' && /비었거나/.test(i.text))).toBe(true);
   });
   test('새 학년·반·번호를 채우고 졸업생 줄을 지우면 지난 계정으로 정확히 찾아 주소를 바꿈', () => {
-    const up1 = listOf([a, b, c]).upload.filter((r) => !/졸업/.test(r[8]));
+    const up1 = listOf([a, b, c]).upload.filter((r) => !/졸업/.test(r[9]));
     const filled = up1.map((r) => (r[4] === '10305' ? ['2', '4', '7', ...r.slice(3)] : ['3', '2', '9', ...r.slice(3)]));
     // 신입생 한 줄 더하기
     filled.push(['1', '1', '1', '최신입', '', '', '']);
@@ -1768,9 +1768,9 @@ describe('올리기 양식: 받은 명단을 고쳐 그대로 올리기', () => 
     const off = u(up(26, '10102'), '쉼', { accountEnabled: false });
     const l = listOf([a, off]);
     expect(l.upload.map((r) => r[3])).toEqual(['쉼', '김하나']);
-    expect(l.upload[0][8]).toContain('로그인 막힘');
-    expect(l.upload[0][8]).not.toMatch(/로그인 막힘.*로그인 막힘/);
-    expect(l.upload[0][8]).not.toMatch(/, ,|, $|^, /);
+    expect(l.upload[0][9]).toContain('로그인 막힘');
+    expect(l.upload[0][9]).not.toMatch(/로그인 막힘.*로그인 막힘/);
+    expect(l.upload[0][9]).not.toMatch(/, ,|, $|^, /);
     expect(l.sheets.reduce((x, sh) => x + sh.rows.length, 0)).toBe(1);
   });
   test('양식 머리글 중 학년·반·번호·이름 말고는 앱이 아는 칸 이름과 겹치지 않음(나중에 별칭이 늘어도 잡히게)', () => {
@@ -2099,5 +2099,121 @@ describe('검토 2회차', () => {
     const before = f.calls.length;
     await rollbackSaRun(depsOf(f), r.at, { deleteCreated: true });
     expect(f.calls.slice(before).some((c) => /assignLicense/.test(c))).toBe(true);
+  });
+});
+
+describe("1.92.0 '추가 그룹' 칸(여러 그룹 넣기)", () => {
+  const sec21 = grp('2학년 1반');
+  const old11 = grp('1학년 1반');
+  const club = grp('방송반', { mail: `club@${D}`, mailEnabled: true, securityEnabled: false });
+  const sci = grp('과학 동아리', { mail: `sci@${D}`, mailEnabled: true, securityEnabled: false });
+  const a = acct(up(26, '10101'), '김하나');
+  const other = acct(up(26, '10102'), '다른');
+  test('양식 머리글에 추가 그룹 칸이 있고 학생 명단으로 알아봄', () => {
+    expect(UPLOAD_HEADERS).toContain('추가 그룹');
+    expect(UPLOAD_HELP.join(' ')).toContain('추가 그룹');
+  });
+  test('쉼표로 여러 그룹: 반 그룹에 더해 각 그룹에 넣기만(그 그룹의 다른 회원은 빼지 않음)', () => {
+    const p = buildPlan(
+      input({
+        list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '추가 그룹': `club@${D}, 과학 동아리` })],
+        dir: [a, other],
+        allGroups: [sec21, old11, club, sci],
+        groupOf: { '2-1': sec21, '1-1': old11 },
+        members: { [sec21.id]: [], [old11.id]: [mem(a)], [club.id]: [mem(other)], [sci.id]: [] }
+      })
+    );
+    const of = (id: string): ISaPlan['groups'][number] | undefined => p.groups.find((g) => g.groupId === id);
+    expect(of(sec21.id)?.add.length).toBe(1);
+    expect(of(club.id)?.add.length).toBe(1);
+    expect(of(club.id)?.remove.length).toBe(0);
+    expect(of(sci.id)?.add.length).toBe(1);
+    expect(p.students[0].extraGroups).toEqual([`club@${D}`, `sci@${D}`]);
+    expect(p.columnIssues).toEqual([]);
+  });
+  test('세미콜론·줄바꿈도 나눔, 같은 그룹 두 번은 한 번만', () => {
+    const p = buildPlan(
+      input({
+        list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '추가 그룹': `club@${D};club\n과학 동아리` })],
+        dir: [a],
+        allGroups: [sec21, club, sci],
+        groupOf: { '2-1': sec21 },
+        members: { [sec21.id]: [mem(a)], [club.id]: [], [sci.id]: [] }
+      })
+    );
+    expect(p.groups.find((g) => g.groupId === club.id)?.add.length).toBe(1);
+    expect(p.students[0].extraGroups).toEqual([`club@${D}`, `sci@${D}`]);
+  });
+  test('못 찾은 추가 그룹은 알림만, 반 그룹은 그대로 바꿈', () => {
+    const p = buildPlan(
+      input({
+        list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '추가 그룹': '없는그룹' })],
+        dir: [a],
+        allGroups: [sec21, old11],
+        groupOf: { '2-1': sec21, '1-1': old11 },
+        members: { [sec21.id]: [], [old11.id]: [mem(a)] }
+      })
+    );
+    expect(p.columnIssues[0].kind).toBe('extra');
+    expect(p.columnIssues[0].text).toContain('없는그룹');
+    expect(p.groups.find((g) => g.groupId === sec21.id)?.add.length).toBe(1);
+  });
+  test("'반 그룹' 칸을 못 알아본 학생은 추가 그룹에도 넣지 않음", () => {
+    const p = buildPlan(
+      input({
+        list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '반 그룹': '없는반', '추가 그룹': `club@${D}` })],
+        dir: [a],
+        allGroups: [sec21, club],
+        groupOf: { '2-1': sec21 },
+        members: { [sec21.id]: [], [club.id]: [] }
+      })
+    );
+    expect(p.groups.some((g) => g.add.some((x) => x.userId === a.id))).toBe(false);
+  });
+  test('이미 그 그룹에 있으면 넣을 것 없음', () => {
+    const p = buildPlan(
+      input({
+        list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '추가 그룹': `club@${D}` })],
+        dir: [a],
+        allGroups: [sec21, club],
+        groupOf: { '2-1': sec21 },
+        members: { [sec21.id]: [mem(a)], [club.id]: [mem(a)] }
+      })
+    );
+    expect(p.groups.find((g) => g.groupId === club.id)).toBeUndefined();
+  });
+  test("'반 그룹' 칸은 반 그룹에서만, '추가 그룹' 칸은 학교 전체 그룹에서 찾음", () => {
+    const team = grp('2학년 1반', { id: 'g-team', mail: `team21@${D}`, mailEnabled: true, groupTypes: ['Unified'] });
+    const p = buildPlan(
+      input({
+        list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '반 그룹': '2학년 1반', '추가 그룹': `club@${D}` })],
+        dir: [a],
+        allGroups: [sec21],
+        extraGroups: [sec21, team, club],
+        groupOf: { '2-1': sec21 },
+        members: { [sec21.id]: [], [club.id]: [], [team.id]: [] }
+      })
+    );
+    expect(p.columnIssues).toEqual([]);
+    expect(p.groups.find((g) => g.groupId === sec21.id)?.add.length).toBe(1);
+    expect(p.groups.find((g) => g.groupId === club.id)?.add.length).toBe(1);
+  });
+  test("새 계정도 '반 그룹' 칸을 못 알아보면 추가 그룹에 넣지 않음", () => {
+    const p = buildPlan(input({ list: [ny(1, 1, 1, '새학생', { '반 그룹': '없는반', '추가 그룹': `club@${D}` })], allGroups: [club], members: { [club.id]: [] } }));
+    expect(p.groups.find((g) => g.groupId === club.id)).toBeUndefined();
+  });
+  test('추가 그룹이 보안 그룹이면 알림(넣기는 함)', () => {
+    const staff = grp('교직원 보안');
+    const p = buildPlan(
+      input({
+        list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '추가 그룹': '교직원 보안' })],
+        dir: [a],
+        allGroups: [sec21, staff],
+        groupOf: { '2-1': sec21 },
+        members: { [sec21.id]: [mem(a)], [staff.id]: [] }
+      })
+    );
+    expect(p.columnIssues[0].text).toContain('보안 그룹');
+    expect(p.groups.find((g) => g.groupId === staff.id)?.add.length).toBe(1);
   });
 });

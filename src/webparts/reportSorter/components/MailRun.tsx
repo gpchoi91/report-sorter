@@ -280,7 +280,7 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
       {!compact && ops.length > 0 && <MailOpsTable ops={rec ? rec.ops : ops} results={rec ? rec.results : undefined} />}
       {p.leftover && <div className={styles.mcWarn}>⚠ {p.leftover}</div>}
       {!loading && usable && outside > 0 && (
-        <div className={styles.mcWarn}>⚠ {outside}건은 자동 실행기가 맡는 반 그룹 모양이 아니라서 아래 PowerShell 명령으로 바꿔 주세요.</div>
+        <div className={styles.mcWarn}>⚠ {outside}건은 자동 실행기가 바꿔도 되는 그룹(반 그룹 모양·관리에서 허용한 그룹)이 아니라서 아래 안내대로 직접 바꿔 주세요.</div>
       )}
 
       {loading && <Spinner size={SpinnerSize.small} label="자동 실행기 설정을 확인하는 중…" labelPosition="right" style={{ justifyContent: 'flex-start', marginTop: 6 }} />}
@@ -301,7 +301,7 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
           {busy && <Spinner size={SpinnerSize.small} label={busy} labelPosition="right" style={{ justifyContent: 'flex-start', marginTop: 8 }} />}
           {err && (
             <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 8 } }}>
-              앱에서 바꾸지 못했습니다. 아래 PowerShell 명령으로 바꿔 주세요.
+              앱에서 바꾸지 못했습니다. 아래 안내대로 직접 바꿔 주세요.
               <details>
                 <summary>자세한 오류</summary>
                 {err}
@@ -362,7 +362,7 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
           {fallback && (err || outside > 0) && fallback}
           {fallback && !err && !outside && !compact && (
             <details style={{ marginTop: 8 }}>
-              <summary>PowerShell 명령으로 하기(직접 할 때)</summary>
+              <summary>직접 바꾸는 방법</summary>
               {fallback}
             </details>
           )}
@@ -390,7 +390,7 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
               ? [`이번에 실제로 바뀐 ${undoList.length}건을 반대로 되돌립니다(뺀 회원은 다시 넣고, 넣은 회원은 뺍니다).`, '이미 그렇게 되어 있던 건은 건드리지 않습니다.']
               : [
                   `${ask === 'retry' ? retryList.length : ops.length}건을 지금 바꿉니다. 보통 1~3분(많으면 더) 걸리고, 끝나면 되돌릴 수 있습니다.`,
-                  '새 반 그룹에 못 넣은 학생은 옛 반 그룹에서 빼지 않습니다.'
+                  '넣기에 실패한 회원은 이번 작업에서 빼지도 않습니다(어느 그룹에도 없게 되지 않도록).'
                 ]
           }
           okText={ask === 'undo' ? '되돌리기' : '바꾸기'}

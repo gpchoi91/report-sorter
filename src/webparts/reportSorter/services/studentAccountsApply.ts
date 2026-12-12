@@ -861,8 +861,12 @@ export async function loadDirStudents(call: SaCall): Promise<IDirStudent[]> {
 }
 
 export async function loadClassGroups(call: SaCall): Promise<ISaGroup[]> {
-  const all = await allPages<ISaGroup>(call, '/groups?$select=id,displayName,mail,mailEnabled,securityEnabled,groupTypes,membershipRule,onPremisesSyncEnabled,resourceProvisioningOptions&$top=999');
-  return all.filter((g) => !!classOfGroup(g));
+  return (await loadAllGroups(call)).filter((g) => !!classOfGroup(g));
+}
+
+/** 학교의 모든 그룹('추가 그룹' 칸을 찾을 때) */
+export async function loadAllGroups(call: SaCall): Promise<ISaGroup[]> {
+  return allPages<ISaGroup>(call, '/groups?$select=id,displayName,mail,mailEnabled,securityEnabled,groupTypes,membershipRule,onPremisesSyncEnabled,resourceProvisioningOptions&$top=999');
 }
 
 export async function loadMembers(call: SaCall, groupIds: string[]): Promise<{ [id: string]: { id: string; userPrincipalName: string; displayName?: string }[] }> {
@@ -943,9 +947,9 @@ export interface IAccountList {
  * 학년·반·번호는 새 학년도 값을 적는 칸(학번은 앱이 만듦: 학번 열을 두면 학년·반·번호와 따로 고쳐 어긋나기 쉬움).
  * 지난 학번·지난 계정은 재학생의 지금 계정을 정확히 찾는 칸. 마지막 열은 앱이 읽지 않는 참고 칸.
  */
-export const UPLOAD_HEADERS = ['학년', '반', '번호', '이름', '지난 학번', '지난 계정', '반 그룹', '라이선스', '참고(앱이 읽지 않음)'];
-/** 비워도 되는 바꾸기 칸(반 그룹·라이선스) */
-export const UPLOAD_OPTIONAL = ['반 그룹', '라이선스'];
+export const UPLOAD_HEADERS = ['학년', '반', '번호', '이름', '지난 학번', '지난 계정', '반 그룹', '추가 그룹', '라이선스', '참고(앱이 읽지 않음)'];
+/** 비워도 되는 바꾸기 칸(반 그룹·추가 그룹·라이선스) */
+export const UPLOAD_OPTIONAL = ['반 그룹', '추가 그룹', '라이선스'];
 /** 올리기 양식에서 새 학년도 값을 적는 열 수(앞에서부터) */
 export const UPLOAD_NEW_COLS = 4;
 export const UPLOAD_SHEET = '학생 명단(올리기 양식)';
@@ -955,6 +959,7 @@ export const UPLOAD_HELP = [
   "신입생·전입생: 맨 아래에 줄을 더해 학년·반·번호·이름만 적고 '지난 학번'·'지난 계정'은 비워 둡니다. 새 계정을 만듭니다.",
   "'지금 학생 명단을 채운 양식'으로 받은 파일은 지금 학생이 미리 채워져 있습니다. 학년·반·번호 칸만 새 반 편성대로 채우고, 졸업생·전출생 줄은 지웁니다. 학년·반·번호가 빈 줄이 있으면 올릴 때 막힙니다.",
   "'반 그룹': 비워 두면 새 반의 반 그룹(예: 1학년 10반 → 110@ 메일 그룹)에 넣고 옛 반 그룹에서 뺍니다. 다른 그룹에 넣을 학생만 그 그룹 메일 주소(예: 110@학교 도메인 또는 110)를 적습니다.",
+  "'추가 그룹': 반 그룹 말고 더 넣을 그룹(동아리·학년 전체·방과후 등)을 적습니다. 여럿이면 쉼표(,)로 나눕니다(예: grade1@daejin.sen.hs.kr, 과학동아리). 그룹 메일 주소나 정확한 그룹 이름으로 적고(이름에 쉼표가 있으면 메일 주소로), 적은 그룹에 넣기만 합니다(다른 회원은 빼지 않음). 메일 그룹은 반 그룹 모양이거나 관리 › 메일 그룹 자동 실행에서 허용한 그룹이면 자동 실행기로, 아니면 명령 파일로 넣습니다.",
   "'라이선스': 비워 두면 지금 라이선스를 그대로 둡니다(새 계정은 화면에서 고른 라이선스). 적으면 적은 라이선스만 남깁니다(여럿이면 쉼표로 나눔, 예: Office 365 A1 (학생)). '없음'이라고 적으면 모두 회수합니다. 그룹으로 받은 라이선스는 여기서 뺄 수 없습니다.",
   "'참고(앱이 읽지 않음)' 칸은 지금 반·지금 그룹·확인할 점을 적어 둔 칸입니다. 고치거나 지워도 됩니다.",
   '머리글(색칠된 첫 줄) 이름은 바꾸거나 지우지 않습니다. 다른 파일에서 복사할 때는 값으로 붙여넣기(붙여넣기 › 값만 붙여넣기) 합니다.',
@@ -1094,7 +1099,7 @@ export function accountList(
       const rest = r.row[12].split(', ').filter((x) => x && x !== '로그인 막힘');
       const note = [`지금 ${g}학년 ${c}반 ${n}번`, r.row[7] ? `지금 그룹 ${r.row[7]}` : '', g === '3' ? '졸업이면 이 줄 지우기' : '', r.row[10] === '막힘' ? '휴학 등으로 로그인 막힘: 다니지 않으면 이 줄 지우기' : '', ...rest].filter((x) => x).join(', ');
       // 라이선스는 이름을 모두 알 때만 지금 값으로 채운다(그대로 두면 바뀌지 않음). 반 그룹은 비워 새 반 그룹으로
-      return ['', '', '', name, id, upn, '', r.licKnown ? r.row[9] : '', note];
+      return ['', '', '', name, id, upn, '', '', r.licKnown ? r.row[9] : '', note];
     });
   const uploadOtherYear = rows.filter((r) => r.usable && !(main ? r.pre === main : !r.pre)).length;
   return { rows: rows.map((r) => r.row), sheets, excluded: rows.filter((r) => !r.handOut).length, prefixes: many ? pres : [], upload, uploadOtherYear, uploadPrefix: main || '' };

@@ -45,12 +45,16 @@ import {
   samePlan,
   staffAccounts
 } from '../services/accountSync';
-import { IAccessChange, IAccessData, SKU_READ_SCOPES, accessEmpty, loadAccess } from '../services/m365Ops';
+import { IAccessChange, IAccessData, MailOk, SKU_READ_SCOPES, accessEmpty, loadAccess } from '../services/m365Ops';
+import { IMailOp, allowListed } from '../services/exoRunner';
+import { MailRunBox, runnerUsable, useRunnerConfig } from './MailRun';
 import { AcctIntro, DropZone, More, StepTitle, TemplateBar } from './AccountShared';
 
 interface IProps {
   data: IAppData;
   graph: Graph;
+  /** 관리자·간편 관리센터 담당자 메일(메일 그룹 자동 실행기) */
+  allowed?: string[];
 }
 
 const MAX_FILE = 10 * 1024 * 1024;
@@ -66,6 +70,18 @@ function fieldSummary(list: IAcctChange[]): string {
     .join(' · ');
 }
 
+/** 실행기가 바꿀 선생님 메일 그룹 회원 변경 */
+function teacherMailOps(list: IAcctChange[]): IMailOp[] {
+  const out: IMailOp[] = [];
+  list.forEach((c) => {
+    const a = c.access;
+    if (!a || !c.mail) return;
+    (a.mailAdd || []).forEach((g) => g.mail && out.push({ g: g.mail, gName: g.name, m: c.mail, name: c.displayName, op: 'add' }));
+    (a.mailRemove || []).forEach((g) => g.mail && out.push({ g: g.mail, gName: g.name, m: c.mail, name: c.displayName, op: 'remove' }));
+  });
+  return out;
+}
+
 const licRemovers = (list: IAcctChange[]): number => list.filter((c) => !!c.access && c.access.licRemove.length > 0).length;
 
 /** 빠지는 그룹·라이선스별 사람 수(많은 순) */
@@ -73,7 +89,7 @@ function removals(list: IAcctChange[]): { label: string; n: number }[] {
   const n: { [k: string]: number } = {};
   list.forEach((c) => {
     if (!c.access) return;
-    c.access.groupsRemove.forEach((g) => (n[`그룹 '${g.name}'에서 빠짐`] = (n[`그룹 '${g.name}'에서 빠짐`] || 0) + 1));
+    c.access.groupsRemove.concat(c.access.mailRemove || []).forEach((g) => (n[`그룹 '${g.name}'에서 빠짐`] = (n[`그룹 '${g.name}'에서 빠짐`] || 0) + 1));
     c.access.licRemove.forEach((l) => (n[`라이선스 '${l.name}' 빠짐`] = (n[`라이선스 '${l.name}' 빠짐`] || 0) + 1));
   });
   return Object.keys(n)
@@ -215,6 +231,18 @@ export function AdminAccounts(props: IProps): React.ReactElement {
   useLeaveGuard(working);
 
   const call = React.useCallback<IAcctDeps['call']>((m, p, b, h, s) => graph.call(m, p, b, h, s), [graph]);
+  // 메일 그룹 자동 실행기에서 허용한 메일 그룹은 그룹 칸에서 바꿀 수 있다(실행 뒤 따로 바꿈)
+  const runner = useRunnerConfig(graph, data);
+  const mailOk = React.useMemo<MailOk | undefined>(
+    // 선생님 화면은 관리자가 허용 그룹으로 고른 메일 그룹만(반 그룹 모양 110@ 등 학생 반 그룹은 담임이 들어 있어도 건드리지 않음)
+    () => (runnerUsable(graph, runner.cfg) ? (g) => !!g.mail && allowListed(runner.cfg, g.mail) : undefined),
+    [graph, runner.cfg]
+  );
+  /** 바꾸기 뒤 메일 그룹 자동 실행기로 바꿀 건 */
+  const [mailOps, setMailOps] = React.useState<{ key: string; ops: IMailOp[] } | undefined>();
+  const [mailDone, setMailDone] = React.useState(false);
+  // 메일 그룹을 아직 바꾸지 않았는데 화면을 떠나면 상자가 사라진다
+  useLeaveGuard(!!mailOps && !mailDone);
   const loc = data.settingsLoc;
 
   const loadUsers = React.useCallback(async (): Promise<IAcctUser[]> => {
@@ -285,8 +313,8 @@ export function AdminAccounts(props: IProps): React.ReactElement {
   React.useEffect(() => {
     if (!file || !users) return;
     if (needsAccess(file.parsed) && !access) return;
-    setPlan(buildAcctPlan(file.parsed, users, { blankClears, access, meId: me.id, skipIds: off }));
-  }, [file, users, blankClears, access, me.id, off]);
+    setPlan(buildAcctPlan(file.parsed, users, { blankClears, access, meId: me.id, skipIds: off, mailOk }));
+  }, [file, users, blankClears, access, me.id, off, mailOk]);
 
   const deps = (): IAcctDeps => ({
     call,
@@ -361,6 +389,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
     setNote(undefined);
     setApplied(undefined);
     setUndone(undefined);
+    setMailOps(undefined);
     try {
       const withAccess = picked.some((c) => !accessEmpty(c.access));
       setBusy('Microsoft 365 사용자 정보 변경 권한을 확인하는 중… (처음이면 동의 창이 뜹니다)');
@@ -368,7 +397,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
       setBusy('지금 값을 다시 읽어 미리 보기와 맞는지 확인하는 중…');
       const freshUsers = await loadUsers();
       const freshAccess = needsAccess(file.parsed) ? await readAccess(rowIds(file.parsed, freshUsers)) : undefined;
-      const fresh = buildAcctPlan(file.parsed, freshUsers, { blankClears, access: freshAccess, meId: me.id, skipIds: off });
+      const fresh = buildAcctPlan(file.parsed, freshUsers, { blankClears, access: freshAccess, meId: me.id, skipIds: off, mailOk });
       const freshPicked = fresh.changes.filter((c) => !off[c.userId]);
       setPlan(fresh);
       if (!samePlan(picked, freshPicked)) {
@@ -378,6 +407,14 @@ export function AdminAccounts(props: IProps): React.ReactElement {
       setBusy('계정 정보를 바꾸는 중… 끝날 때까지 이 화면을 닫지 마세요.');
       const r = await applyAcctPlan(deps(), freshPicked);
       setApplied(r);
+      // 계정 바꾸기가 실패했거나(권한 오류로 멈춰) 하지 않은 분은 메일 그룹도 바꾸지 않는다
+      const done: { [id: string]: boolean } = {};
+      r.run.items.forEach((it) => {
+        if (it.result && it.result !== 'fail') done[it.userId] = true;
+      });
+      const mops = teacherMailOps(freshPicked.filter((c) => done[c.userId]));
+      setMailDone(false);
+      setMailOps(mops.length ? { key: r.run.at, ops: mops } : undefined);
       clearTeacherCache();
       audit('admin', `계정 정보 바꾸기${test ? '(테스트)' : ''}`, r.ok + r.simulated + r.unverified + r.partial, r.failed || r.partial ? `실패 ${r.failed}, 일부 ${r.partial}` : undefined);
       await Promise.all([loadRuns().catch(() => undefined), loadUsers().catch(() => undefined)]);
@@ -401,11 +438,12 @@ export function AdminAccounts(props: IProps): React.ReactElement {
     setNote(undefined);
     setApplied(undefined);
     setUndone(undefined);
+    setMailOps(undefined);
     try {
       setBusy('권한을 확인하는 중…');
       await ensureWriteScope(
         call,
-        run.items.some((i) => !accessEmpty(i.access))
+        run.items.some((i) => !!i.access && (i.access.groupsAdd.length + i.access.groupsRemove.length + i.access.licAdd.length + i.access.licRemove.length > 0))
       );
       setBusy('바꾸기 전 값으로 되돌리는 중… 끝날 때까지 이 화면을 닫지 마세요.');
       const r = await rollbackAcctRun(deps(), run.at);
@@ -445,7 +483,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
       // 지금 값 양식은 그룹·라이선스도 채운다(권한이 없으면 그 칸만 빼고, 아래 '권한 받기' 단추로 안내)
       // 올린 파일의 미리 보기용 읽기(access)는 건드리지 않는다
       const acc = list ? await loadAccess(call, staffAccounts(list).map((u) => u.id), silentScopes(SKU_READ_SCOPES)) : undefined;
-      const buf = await buildAcctTemplate(list, acc);
+      const buf = await buildAcctTemplate(list, acc, mailOk);
       saveBlob(new Blob([buf], { type: XLSX_TYPE }), acctTemplateName(filled));
       const lost = acc ? [acc.groupError ? '그룹' : '', acc.skuError ? '라이선스' : ''].filter((x) => !!x) : [];
       setTplMsg({
@@ -748,6 +786,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
             styles={{ root: { marginTop: 10 }, text: { wordBreak: 'keep-all' } }}
           >
             {applied.ok > 0 && <div>✅ {applied.ok}명의 계정 정보를 바꿨습니다.</div>}
+            {mailOps && !mailDone && <div>📬 메일 그룹 {mailOps.ops.length}건은 아직 바뀌지 않았습니다. 아래 상자에서 &apos;앱에서 바로 바꾸기&apos;를 눌러야 끝납니다.</div>}
             {applied.simulated > 0 && <div>🧪 테스트 주소라 {applied.simulated}명은 바꾼 것처럼 기록만 남겼습니다(실제로는 그대로).</div>}
             {applied.partial > 0 && <div>⚠ {applied.partial}명은 일부만 바뀌었습니다(그룹·라이선스 중 ❌ 표시). 아래 기록의 &apos;자세히&apos;에서 까닭을 볼 수 있습니다.</div>}
             {applied.unverified > 0 && <div>⏳ {applied.unverified}명은 바꿨지만 바로 확인되지 않았습니다. 몇 분 뒤 Microsoft 365 관리 센터에서 확인해 주세요.</div>}
@@ -755,6 +794,25 @@ export function AdminAccounts(props: IProps): React.ReactElement {
             {applied.stoppedForRights && <div>권한 오류가 이어져 나머지는 하지 않았습니다. 로그인한 계정에 사용자 관리자(또는 전역 관리자) 역할이 있는지 확인해 주세요.</div>}
             <div className={styles.muted}>Teams·Outlook 프로필에는 반영까지 최대 하루 걸릴 수 있습니다. 다른 선생님 앱의 선생님 목록은 앱을 다시 열면 새 값으로 보입니다.</div>
           </MessageBar>
+        )}
+        {mailOps && (
+          <MailRunBox
+            key={mailOps.key}
+            graph={graph}
+            app={data}
+            allowed={props.allowed}
+            ops={mailOps.ops}
+            source="선생님 계정 정보"
+            title="📬 메일 그룹 회원 바꾸기"
+            onDone={() => setMailDone(true)}
+            fallback={
+              <ol className={styles.muted} style={{ wordBreak: 'keep-all', margin: '6px 0 0', paddingLeft: 20 }}>
+                <li>직접 바꾸기: Exchange 관리 센터(admin.exchange.microsoft.com)에서 그룹을 찾아 구성원을 넣고 뺍니다.</li>
+                <li>앱에서 바꾸려면: ⚙️ 관리 › 메일 그룹 자동 실행에서 이 그룹을 &apos;바꿔도 되는 메일 그룹&apos;으로 골라 둡니다.</li>
+                <li>되돌리기: 메일 그룹은 계정 기록이 아니라 메일 그룹 실행 기록에서 되돌립니다.</li>
+              </ol>
+            }
+          />
         )}
         {undone && (
           <MessageBar messageBarType={undone.failed ? MessageBarType.warning : MessageBarType.success} isMultiline styles={{ root: { marginTop: 10 }, text: { wordBreak: 'keep-all' } }}>
@@ -871,6 +929,11 @@ export function AdminAccounts(props: IProps): React.ReactElement {
               {test ? ' 테스트 주소라 내 계정만 실제로 바뀝니다.' : ' Teams·Outlook 프로필에 바로 반영되기 시작합니다.'}
             </div>
             <div>바꾸기 전 값은 기록에 남아 &apos;되돌리기&apos;로 돌릴 수 있습니다.</div>
+            {teacherMailOps(picked).length > 0 && (
+              <div style={{ marginTop: 4 }}>
+                📬 메일 그룹 {teacherMailOps(picked).length}건은 계정 정보를 바꾼 뒤 아래에 나오는 &apos;선생님 메일 그룹 회원 바꾸기&apos;에서 &apos;앱에서 바로 바꾸기&apos;를 눌러 따로 바꿉니다(되돌리기도 그 실행 기록에서).
+              </div>
+            )}
             {removals(picked).length > 0 && (
               <div id="acct-remove-box" style={{ background: 'var(--rs-warn-soft)', padding: '6px 8px', borderRadius: 6, margin: '6px 0' }}>
                 <b>빠지는 것</b>
@@ -905,6 +968,9 @@ export function AdminAccounts(props: IProps): React.ReactElement {
             <div>
               {when(ask.run.at)}에 {ask.run.by} 선생님이 바꾼 {ask.run.items.length}명의 계정 정보를 바꾸기 전 값으로 되돌립니다.
             </div>
+            {ask.run.items.some((i) => !!i.access && ((i.access.mailAdd || []).length > 0 || (i.access.mailRemove || []).length > 0)) && (
+              <div style={{ marginTop: 6 }}>📬 메일 그룹 넣기·빼기는 여기서 되돌리지 않습니다. ⚙️ 관리 › 메일 그룹 자동 실행의 실행 기록에서 되돌려 주세요.</div>
+            )}
             <div style={{ marginTop: 6 }}>그사이 누가 다시 고친 항목은 덮어쓰지 않고 그대로 둡니다. 같은 분을 나중에 또 바꾼 기록이 있으면 나중 기록부터 되돌려 주세요.</div>
             {ask.run.items.some((i) => !!i.access && (i.access.groupsRemove.length > 0 || i.access.licRemove.length > 0)) && (
               <div style={{ marginTop: 6 }}>

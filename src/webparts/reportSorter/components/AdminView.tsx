@@ -1881,7 +1881,14 @@ function NewYearArea(props: IProps & { initialPart?: string }): React.ReactEleme
             .filter((x) => !!x)}
         />
       ) : part === 'accounts' ? (
-        <AdminAccounts data={props.data} graph={props.graph} />
+        <AdminAccounts
+          data={props.data}
+          graph={props.graph}
+          allowed={effectiveAdmins(props.config, props.data.settings)
+            .concat(m365Managers(props.data.settings))
+            .map((x) => x.email || '')
+            .filter((x) => !!x)}
+        />
       ) : part === 'year' ? (
         <NewYearTab key={mid || 0} data={props.data} graph={props.graph} config={props.config} onSettings={props.onSettings} initialYear={mid} midYear={!!mid} />
       ) : (

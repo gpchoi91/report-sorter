@@ -6,6 +6,7 @@
  *  - 실행·되돌리기는 accountSync의 applyAcctPlan·rollbackAcctRun 안에서 한 사람씩 함께 한다
  */
 import { ISaGroup, ISaSku, groupProblem, isTeamGroup, skuName } from './studentAccounts';
+import { isRunnerGroup } from './exoRunner';
 
 const S = (x: string): string => `https://graph.microsoft.com/${x}`;
 /** 그룹·라이선스까지 바꿀 때 받는 권한(학생 계정 학년 전환과 같은 권한이라 한 번 동의하면 함께 쓴다) */
@@ -53,6 +54,8 @@ export interface IAccessData {
 export interface IGroupRef {
   id: string;
   name: string;
+  /** 메일 그룹(자동 실행기로 바꿈)의 메일 주소 */
+  mail?: string;
   team?: boolean;
   /** 라이선스를 주는 그룹(빼면 라이선스도 없어질 수 있음) */
   lic?: boolean;
@@ -80,9 +83,16 @@ export interface IAccessChange {
   licRemove: ILicRef[];
   /** 라이선스를 주려고 비어 있던 사용 위치를 정함 */
   usageLocation?: string;
+  /** 메일 그룹(배포 목록·메일 사용 보안 그룹): 앱이 바로 바꾸지 않고 메일 그룹 자동 실행기로(실행 뒤 따로) */
+  mailAdd?: IGroupRef[];
+  mailRemove?: IGroupRef[];
 }
 
-export const accessEmpty = (a?: IAccessChange): boolean => !a || (!a.groupsAdd.length && !a.groupsRemove.length && !a.licAdd.length && !a.licRemove.length);
+export const accessEmpty = (a?: IAccessChange): boolean =>
+  !a || (!a.groupsAdd.length && !a.groupsRemove.length && !a.licAdd.length && !a.licRemove.length && !(a.mailAdd || []).length && !(a.mailRemove || []).length);
+
+/** 메일 그룹 자동 실행기로 바꿔도 되는 그룹인지(관리 › 메일 그룹 자동 실행에서 허용한 그룹). 화면이 실행기 설정으로 만든다 */
+export type MailOk = (g: IAcctGroup) => boolean;
 
 // ---------------------------------------------------------------- 칸 읽기
 
@@ -109,20 +119,23 @@ const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Teams 수업 팀(교육용 Teams에서 만든 팀): 앱에서 넣고 빼지 않는다 */
 export const isClassTeam = (g: IAcctGroup): boolean => (g.creationOptions || []).some((o) => /classassignments/i.test(o));
+/** 이 메일 그룹은 앱이 아니라 자동 실행기로 바꾼다 */
+export const mailRoute = (g: IAcctGroup, mailOk?: MailOk): boolean => !!mailOk && !!g.mail && !g.isAssignableToRole && !isClassTeam(g) && isRunnerGroup(g) && mailOk(g);
 
 /** 앱이 회원을 바꾸지 않는 그룹이면 그 이유 */
-export function groupBlock(g: IAcctGroup): string | undefined {
+export function groupBlock(g: IAcctGroup, mailOk?: MailOk): string | undefined {
+  if (mailRoute(g, mailOk)) return undefined;
   if (g.isAssignableToRole) return `'${g.displayName}'은 관리자 역할을 줄 수 있는 그룹이라 앱에서 회원을 바꾸지 않습니다(Microsoft 365 관리 센터에서 바꿔 주세요).`;
   if (isClassTeam(g)) return `'${g.displayName}'은 Teams 수업 팀이라 앱에서 넣고 빼지 않습니다. Teams에서 바꿔 주세요.`;
   const types = g.groupTypes || [];
   if (g.mailEnabled && g.securityEnabled && types.indexOf('Unified') < 0 && types.indexOf('DynamicMembership') < 0 && !g.membershipRule && !g.onPremisesSyncEnabled)
-    return `'${g.displayName}'은 메일 사용 보안 그룹이라 Microsoft 365가 앱에서 회원을 바꾸지 못하게 합니다. Exchange 관리 센터 › 받는 사람 › 그룹에서 바꿔 주세요.`;
+    return `'${g.displayName}'은 메일 사용 보안 그룹이라 Microsoft 365가 앱에서 회원을 바꾸지 못하게 합니다. Exchange 관리 센터 › 받는 사람 › 그룹에서 바꾸거나, 관리 › 메일 그룹 자동 실행에서 이 그룹을 허용해 주세요.`;
   // 배포 목록(메일 그룹)도 Graph로 회원을 바꿀 수 없다(학생 쪽 groupProblem은 명령 파일로 처리하므로 여기서 막는다)
   if (g.mailEnabled && !g.securityEnabled && types.indexOf('Unified') < 0 && types.indexOf('DynamicMembership') < 0 && !g.membershipRule && !g.onPremisesSyncEnabled)
-    return `'${g.displayName}'은 메일 그룹(배포 목록)이라 Microsoft 365가 앱에서 회원을 바꾸지 못하게 합니다. Exchange 관리 센터 › 받는 사람 › 그룹에서 바꿔 주세요.`;
+    return `'${g.displayName}'은 메일 그룹(배포 목록)이라 Microsoft 365가 앱에서 회원을 바꾸지 못하게 합니다. Exchange 관리 센터 › 받는 사람 › 그룹에서 바꾸거나, 관리 › 메일 그룹 자동 실행에서 이 그룹을 허용해 주세요.`;
   return groupProblem(g);
 }
-export const groupManaged = (g: IAcctGroup): boolean => !groupBlock(g);
+export const groupManaged = (g: IAcctGroup, mailOk?: MailOk): boolean => !groupBlock(g, mailOk);
 
 /** 그룹 이름(또는 메일·id) → 그룹 찾기용 */
 export interface IGroupIndex {
@@ -233,6 +246,8 @@ export interface IPlanAccessOpts {
   base?: { groups?: string[]; licenses?: string[] };
   /** 내 계정(라이선스 빼기를 막는다) */
   isMe?: boolean;
+  /** 메일 그룹 자동 실행기로 바꿔도 되는 그룹 */
+  mailOk?: MailOk;
 }
 
 /** 처음 목록 이름 → id. 못 찾은 이름은 lost에 */
@@ -296,7 +311,7 @@ export function planAccess(
           return;
         }
         const g = f.group;
-        const block = groupBlock(g);
+        const block = groupBlock(g, o.mailOk);
         if (block && now.indexOf(g.id.toLowerCase()) < 0) errors.push(block);
         want[g.id.toLowerCase()] = g;
       });
@@ -304,19 +319,20 @@ export function planAccess(
         const gone: string[] = [];
         Object.keys(want).forEach((id) => {
           const g = want[id];
-          if (now.indexOf(id) >= 0 || !groupManaged(g)) return;
+          if (now.indexOf(id) >= 0 || !groupManaged(g, o.mailOk)) return;
           // 양식을 받을 때 있었는데 지금 없는 그룹: 그사이 누가 뺀 것이라 다시 넣지 않는다
           if (base && base.indexOf(id) >= 0) {
             gone.push(g.displayName);
             return;
           }
-          out.groupsAdd.push({ id: g.id, name: g.displayName, team: isTeamGroup(g) || undefined });
+          if (mailRoute(g, o.mailOk)) (out.mailAdd = out.mailAdd || []).push({ id: g.id, name: g.displayName, mail: g.mail as string });
+          else out.groupsAdd.push({ id: g.id, name: g.displayName, team: isTeamGroup(g) || undefined });
         });
         if (gone.length) warnings.push(`양식을 받은 뒤 빠진 그룹 ${gone.map((n) => `'${n}'`).join(', ')}은(는) 다시 넣지 않습니다(넣으려면 '처음 그룹' 칸에서 지우고 올리기).`);
         const newer: string[] = [];
         now.forEach((id) => {
           const g = idx.byId[id];
-          if (!g || want[id] || !groupManaged(g)) return;
+          if (!g || want[id] || !groupManaged(g, o.mailOk)) return;
           // 처음 목록이 없는 엑셀(빈 양식 등)은 넣기만 한다
           if (!base) return;
           // 양식을 받은 뒤 새로 들어간 그룹은 빼지 않는다
@@ -324,12 +340,13 @@ export function planAccess(
             newer.push(g.displayName);
             return;
           }
-          out.groupsRemove.push({ id: g.id, name: g.displayName, team: isTeamGroup(g) || undefined });
+          if (mailRoute(g, o.mailOk)) (out.mailRemove = out.mailRemove || []).push({ id: g.id, name: g.displayName, mail: g.mail as string });
+          else out.groupsRemove.push({ id: g.id, name: g.displayName, team: isTeamGroup(g) || undefined });
         });
         if (newer.length) warnings.push(`양식을 받은 뒤 새로 들어간 그룹 ${newer.map((n) => `'${n}'`).join(', ')}은(는) 그대로 둡니다.`);
-        if (!cells.groups.length && out.groupsRemove.length) warnings.push(`그룹 칸이 '-'라 그룹 ${out.groupsRemove.length}개에서 모두 뺍니다.`);
+        if (!cells.groups.length && out.groupsRemove.length + (out.mailRemove || []).length) warnings.push(`그룹 칸이 '-'라 그룹 ${out.groupsRemove.length + (out.mailRemove || []).length}개에서 모두 뺍니다.`);
         if (out.groupsRemove.some((g) => g.team)) warnings.push('Teams 팀에서도 빠집니다(팀 소유자는 그대로).');
-        const licGroups = out.groupsRemove.filter((g) => {
+        const licGroups = out.groupsRemove.concat(out.mailRemove || []).filter((g) => {
           const full = idx.byId[g.id.toLowerCase()];
           return !!full && !!full.assignedLicenses && full.assignedLicenses.length > 0;
         });
@@ -337,7 +354,8 @@ export function planAccess(
           warnings.push(`${licGroups.map((g) => `'${g.name}'`).join(', ')}은(는) 라이선스를 주는 그룹입니다. 빼면 그 라이선스도 없어질 수 있습니다.`);
           licGroups.forEach((g) => (g.lic = true));
         }
-        if (o.isMe && out.groupsRemove.length)
+        if ((out.mailAdd || []).length || (out.mailRemove || []).length) warnings.push('메일 그룹은 바꾸기가 끝난 뒤 아래 \'📬 메일 그룹 회원 바꾸기\'에서 바꿉니다.');
+        if (o.isMe && (out.groupsRemove.length || (out.mailRemove || []).length))
           errors.push('내 계정은 여기서 그룹을 뺄 수 없습니다(라이선스·앱 설정 폴더 권한을 잃으면 되돌릴 수도 없음). Microsoft 365 관리 센터에서 해 주세요.');
       }
     }
@@ -416,7 +434,7 @@ export function accessKey(a?: IAccessChange): string {
       .map((x) => (x.id || x.skuId || '').toLowerCase())
       .sort()
       .join(',');
-  return `g+${ids(a.groupsAdd)}|g-${ids(a.groupsRemove)}|l+${ids(a.licAdd)}|l-${ids(a.licRemove)}|${a.usageLocation || ''}`;
+  return `g+${ids(a.groupsAdd)}|g-${ids(a.groupsRemove)}|l+${ids(a.licAdd)}|l-${ids(a.licRemove)}|${a.usageLocation || ''}|m+${ids(a.mailAdd || [])}|m-${ids(a.mailRemove || [])}`;
 }
 
 /** 실행 기록에 넣을 깨끗한 사본(결과 칸 없이) */
@@ -424,7 +442,8 @@ export function cloneAccess(a?: IAccessChange): IAccessChange | undefined {
   if (!a) return undefined;
   const g = (l: IGroupRef[]): IGroupRef[] => l.map((x) => ({ id: x.id, name: x.name, team: x.team, lic: x.lic }));
   const s = (l: ILicRef[]): ILicRef[] => l.map((x) => ({ skuId: x.skuId, name: x.name, disabledPlans: x.disabledPlans }));
-  return { groupsAdd: g(a.groupsAdd), groupsRemove: g(a.groupsRemove), licAdd: s(a.licAdd), licRemove: s(a.licRemove), usageLocation: a.usageLocation };
+  const m = (l?: IGroupRef[]): IGroupRef[] | undefined => (l && l.length ? l.map((x) => ({ id: x.id, name: x.name, mail: x.mail })) : undefined);
+  return { groupsAdd: g(a.groupsAdd), groupsRemove: g(a.groupsRemove), licAdd: s(a.licAdd), licRemove: s(a.licRemove), usageLocation: a.usageLocation, mailAdd: m(a.mailAdd), mailRemove: m(a.mailRemove) };
 }
 
 // ---------------------------------------------------------------- 읽기
@@ -510,12 +529,12 @@ export async function loadAccess(call: Call, userIds: string[], skuScopes?: stri
 }
 
 /** 양식 '그룹'·'라이선스'·'참고' 칸 값 */
-export function accessCells(u: { id: string } & ILicUser, data: IAccessData, idx: IGroupIndex): { groups: string; licenses: string; note: string } {
+export function accessCells(u: { id: string } & ILicUser, data: IAccessData, idx: IGroupIndex, mailOk?: MailOk): { groups: string; licenses: string; note: string } {
   const notes: string[] = [];
   const mine = (data.memberOf[u.id] || []).map((id) => idx.byId[id.toLowerCase()]).filter((g) => !!g) as IAcctGroup[];
   const sortKo = (a: string, b: string): number => a.localeCompare(b, 'ko');
-  const groups = mine.filter(groupManaged).map((g) => groupLabel(g, idx)).sort(sortKo);
-  const fixed = mine.filter((g) => !groupManaged(g)).map((g) => g.displayName).sort(sortKo);
+  const groups = mine.filter((g) => groupManaged(g, mailOk)).map((g) => groupLabel(g, idx)).sort(sortKo);
+  const fixed = mine.filter((g) => !groupManaged(g, mailOk)).map((g) => g.displayName).sort(sortKo);
   if (fixed.length) notes.push(`바꿀 수 없는 그룹: ${fixed.join(', ')}`);
   const direct = directLicenses(u);
   const name = (id: string): string => {
@@ -779,6 +798,8 @@ export function accessLines(a?: IAccessChange): { label: string; add: string[]; 
   if (!a) return [];
   const out: { label: string; add: string[]; remove: string[] }[] = [];
   if (a.groupsAdd.length || a.groupsRemove.length) out.push({ label: '그룹', add: a.groupsAdd.map((g) => g.name), remove: a.groupsRemove.map((g) => g.name) });
+  if ((a.mailAdd || []).length || (a.mailRemove || []).length)
+    out.push({ label: '메일 그룹(자동 실행기)', add: (a.mailAdd || []).map((g) => g.name), remove: (a.mailRemove || []).map((g) => g.name) });
   if (a.licAdd.length || a.licRemove.length) out.push({ label: '라이선스', add: a.licAdd.map((l) => l.name), remove: a.licRemove.map((l) => l.name) });
   return out;
 }

@@ -866,3 +866,60 @@ describe('검토 2회차 보강', () => {
     expect(f.history!.runs[0].items[0].access!.groupsRemove[0].lic).toBe(true);
   });
 });
+
+describe('1.92.0 메일 그룹 자동 실행기(허용한 메일 그룹)', () => {
+  const okDl = (g: IAcctGroup): boolean => g.mail === 'dl@school.kr';
+  async function planMail(f: Fake, rows: string[][]): Promise<ReturnType<typeof buildAcctPlan>> {
+    const access = await f.access();
+    const idx = indexGroups(access.groups);
+    const filled = rows.map((r) => {
+      if (r.length !== 8) return r;
+      const u = f.users[r[1].split('@')[0]];
+      const c = u ? accessCells(u, access, idx, okDl) : { groups: '', licenses: '' };
+      return r.concat([c.groups, c.licenses]);
+    });
+    return buildAcctPlan(sheetOf(filled), Object.keys(f.users).map((k) => f.users[k]), { access, mailOk: okDl });
+  }
+  it('허용한 메일 그룹을 새로 적으면 오류가 아니라 실행기로 넣기', async () => {
+    const f = new Fake([user('a')], { a: ['g-1'] });
+    const p = await planMail(f, [row('a', '1학년부, dl@school.kr', '')]);
+    expect(errs(p)).toEqual([]);
+    const a = p.changes[0].access!;
+    expect(a.groupsAdd).toEqual([]);
+    expect((a.mailAdd || []).map((g) => g.mail)).toEqual(['dl@school.kr']);
+  });
+  it('목록에서 지우면 실행기로 빼기(앱이 Graph로 빼지 않음)', async () => {
+    const f = new Fake([user('a')], { a: ['g-1', 'g-dl'] });
+    const p = await planMail(f, [row('a', '1학년부', '')]);
+    const a = p.changes[0].access!;
+    expect(a.groupsRemove).toEqual([]);
+    expect((a.mailRemove || []).map((g) => g.mail)).toEqual(['dl@school.kr']);
+  });
+  it('허용하지 않은 메일 그룹은 지금처럼 오류(앱이 못 바꿈)', async () => {
+    const f = new Fake([user('a')], {});
+    const p = await planOf(f, [row('a', '안내 메일', '')]);
+    expect(errs(p).length).toBeGreaterThan(0);
+    expect(p.changes).toHaveLength(0);
+  });
+  it('여러 그룹을 쉼표로 한 번에: 일반 그룹은 앱이, 메일 그룹은 실행기가', async () => {
+    const f = new Fake([user('a')], {});
+    const p = await planMail(f, [row('a', '1학년부, 2학년부, dl@school.kr', '')]);
+    const a = p.changes[0].access!;
+    expect(a.groupsAdd.map((g) => g.id).sort()).toEqual(['g-1', 'g-2']);
+    expect((a.mailAdd || []).length).toBe(1);
+  });
+  it('메일 그룹만 바뀌는 분은 실제 주소에서 바꾼 것으로 기록(테스트로 잘못 기록되지 않음), Graph로는 아무것도 안 함', async () => {
+    const f = new Fake([user('a')], { a: ['g-1'] });
+    const p = await planMail(f, [row('a', '1학년부, dl@school.kr', '')]);
+    const r = await applyAcctPlan(f.deps(), p.changes);
+    expect(r.run.items[0].result).toBe('ok');
+    expect(r.simulated).toBe(0);
+    expect(f.members['g-dl'] || []).not.toContain('a');
+  });
+  it('지금 값 양식: 허용한 메일 그룹은 그룹 칸에(참고 칸 아님)', async () => {
+    const f = new Fake([user('a')], { a: ['g-dl'] });
+    const rows = acctTemplateRows(Object.values(f.users), await f.access(), okDl);
+    expect(rows[1][6]).toContain('안내 메일');
+    expect(rows[1][8] || '').not.toContain('안내 메일');
+  });
+});
