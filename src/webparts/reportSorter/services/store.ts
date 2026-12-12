@@ -64,6 +64,8 @@ export interface IUserData {
   myTileOrder?: string[];
   /** 1:1 대화에서 저장한 메시지(최근 것이 앞) */
   savedMsgs?: ISavedMsg[];
+  /** 부서 공간: 부서 id → 부서 공지를 마지막으로 본 때(처음 화면 '새 공지' 표시) */
+  deptSeen?: { [id: string]: string };
 }
 
 let cache: IUserData = {};

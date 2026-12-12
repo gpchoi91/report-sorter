@@ -12,6 +12,7 @@ import { settingFromTree, subjectTree } from '../services/subjects';
 import { PersonPicker } from './PersonPicker';
 import { useConfirm } from './Confirm';
 import { audit } from '../services/audit';
+import { idsByName, withDeptIds } from '../services/deptSpace';
 
 interface IProps {
   graph: Graph;
@@ -285,7 +286,7 @@ function DeptEditor(props: IProps): React.ReactElement {
   const ds = useDragSort();
   const { graph, data, config } = props;
   const saved = data.settings.deptGroups;
-  const [draft, setDraft] = React.useState<IDeptSetting[] | undefined>(() => (saved && saved.length ? saved.map((d) => ({ name: d.name, people: d.people.slice() })) : undefined));
+  const [draft, setDraft] = React.useState<IDeptSetting[] | undefined>(() => (saved && saved.length ? saved.map((d) => ({ ...d, name: d.name, people: d.people.slice() })) : undefined));
   const [teachers, setTeachers] = React.useState<ITeacher[]>();
   const [pick, setPick] = React.useState<number>();
   const [busy, setBusy] = React.useState(false);
@@ -333,11 +334,18 @@ function DeptEditor(props: IProps): React.ReactElement {
     }
   };
   const saveDraft = (): void => {
-    const clean = (draft || []).map((d) => ({ name: d.name.trim(), people: d.people })).filter((d) => d.name);
-    save({ ...data.settings, deptGroups: clean }, '부서 묶음').catch(() => undefined);
+    // 부서 공간 번호(id)는 그대로 둔다(이름을 바꿔도 부서 공간이 이어지게)
+    const clean = (draft || []).map((d) => ({ ...d, name: d.name.trim(), people: d.people })).filter((d) => d.name);
+    // 번호 없는 부서는 같은 이름의 옛 부서 공간 번호를 이어 받는다(자동으로 되돌린 뒤 다시 저장해도 부서 공간이 이어지게)
+    const groups = withDeptIds(clean, idsByName(data.settings));
+    // 부서 공간 설정에 적어 둔 이름도 새 이름으로(나중에 번호를 이어 줄 때 옛 이름으로 남의 자료가 붙지 않게)
+    const spaces = { ...(data.settings.deptSpaces || {}) };
+    groups.forEach((g) => g.id && spaces[g.id] && (spaces[g.id] = { ...spaces[g.id], name: g.name }));
+    save({ ...data.settings, deptGroups: groups, ...(data.settings.deptSpaces ? { deptSpaces: spaces } : {}) }, '부서 묶음').catch(() => undefined);
   };
   const reset = async (): Promise<void> => {
-    if (!(await ask('관리자가 정한 부서 묶음을 지우고, 계정에 적힌 부서로 되돌릴까요?', '자동으로 되돌리기'))) return;
+    const spacesOn = Object.keys(data.settings.deptSpaces || {}).some((k) => !!data.settings.deptSpaces && !!data.settings.deptSpaces[k] && data.settings.deptSpaces[k].on);
+    if (!(await ask(`관리자가 정한 부서 묶음을 지우고, 계정에 적힌 부서로 되돌릴까요?${spacesOn ? ' 켜 둔 부서 공간 타일이 잠시 사라집니다. 같은 이름 부서로 다시 저장하면(관리 › 부서 공간 또는 이 탭) 부서 공지·업무 분장이 다시 이어집니다.' : ''}`, '자동으로 되돌리기'))) return;
     const next = { ...data.settings };
     delete next.deptGroups;
     await save(next, '부서 묶음(자동으로 되돌림)');
@@ -346,7 +354,10 @@ function DeptEditor(props: IProps): React.ReactElement {
   const reload = async (): Promise<void> => {
     if (!teachers) return;
     if (dirty && !(await ask('지금 고친 내용을 버리고 계정의 부서로 다시 불러올까요?', '다시 불러오기'))) return;
-    change(fromAccounts(teachers));
+    // 같은 이름 부서는 부서 공간 번호(id)를 이어 받는다
+    const ids: { [name: string]: string } = {};
+    (draft || []).forEach((d) => d.id && !ids[d.name.trim()] && (ids[d.name.trim()] = d.id));
+    change(fromAccounts(teachers).map((d) => (ids[d.name] ? { ...d, id: ids[d.name] } : d)));
   };
 
   const inAny: { [mail: string]: boolean } = {};
@@ -383,7 +394,7 @@ function DeptEditor(props: IProps): React.ReactElement {
               title="부서 지우기"
               aria-label={`${d.name} 부서 지우기`}
               onClick={async () => {
-                if (await ask(`'${d.name || '(이름 없음)'}' 부서를 지울까요?`, '지우기')) change(draft.filter((_, j) => j !== i));
+                if (await ask(`'${d.name || '(이름 없음)'}' 부서를 지울까요?${d.id && data.settings.deptSpaces && data.settings.deptSpaces[d.id] && data.settings.deptSpaces[d.id].on ? ' 이 부서의 부서 공간 타일도 사라집니다(부서 공지·업무 분장 파일은 남습니다).' : ''}`, '지우기')) change(draft.filter((_, j) => j !== i));
               }}
             >
               🗑

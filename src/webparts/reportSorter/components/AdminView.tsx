@@ -52,6 +52,7 @@ import { ensureRemindColumns } from '../services/dutyRemind';
 import { ManagerPicker } from './ManagerPicker';
 import { DutyPoolPanel, SourceEditor } from './DutyPool';
 import { SubjectsTab } from './AdminSubjects';
+import { DeptSpacesTab } from './AdminDeptSpaces';
 import { HomonymsTab } from './AdminHomonyms';
 import { AdminMyClass } from './AdminMyClass';
 import { Segment } from './LookupView';
@@ -152,9 +153,11 @@ interface IProps {
   canOpen?: (key: string) => boolean;
   onOpenFeature?: (key: string) => void;
   onSettings: (s: IAppSettings) => void;
+  /** 관리 › 부서 공간의 '부서 공간 열기' */
+  onOpenDept?: (id: string) => void;
 }
 
-type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'dutyPool' | 'subjects' | 'homonyms' | 'polls' | 'files' | 'yearList' | 'newYear' | 'mailRunner' | 'runnerTasks' | 'academic' | 'auto' | 'log' | 'home' | 'check';
+type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'dutyPool' | 'subjects' | 'deptSpaces' | 'homonyms' | 'polls' | 'files' | 'yearList' | 'newYear' | 'mailRunner' | 'runnerTasks' | 'academic' | 'auto' | 'log' | 'home' | 'check';
 
 const FEATURE_NAME: { [k: string]: string } = {
   chat: '채팅 보내기',
@@ -172,6 +175,7 @@ const FEATURE_NAME: { [k: string]: string } = {
   survey: '설문 결과 모으기',
   myclass: '우리 반',
   m365: 'M365 간편 관리센터',
+  dept: '부서 공간',
   admin: '관리'
 };
 
@@ -219,7 +223,7 @@ export function AdminView(props: IProps): React.ReactElement {
           if (k !== tab) setNyPart(undefined);
           setTab(k as Tab);
         }}
-        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', dutyPool: 'Contact', subjects: 'BulletedTreeList', homonyms: 'ContactLink', polls: 'BarChartVertical', files: 'Link', yearList: 'CheckList', newYear: 'Education', runnerTasks: 'Robot', academic: 'Calendar', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
+        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', dutyPool: 'Contact', subjects: 'BulletedTreeList', deptSpaces: 'Org', homonyms: 'ContactLink', polls: 'BarChartVertical', files: 'Link', yearList: 'CheckList', newYear: 'Education', runnerTasks: 'Robot', academic: 'Calendar', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
         wrap
       />
       <div className={styles.lookupBody}>
@@ -230,6 +234,7 @@ export function AdminView(props: IProps): React.ReactElement {
         {tab === 'teachers' && <TeachersTab {...props} />}
         {tab === 'dutyPool' && <DutyPoolPanel data={props.data} graph={props.graph} config={props.config} onSettings={props.onSettings} kinds={DUTY_KINDS} syncAll />}
         {tab === 'subjects' && <SubjectsTab {...props} />}
+        {tab === 'deptSpaces' && <DeptSpacesTab {...props} />}
         {tab === 'homonyms' && <HomonymsTab {...props} />}
         {tab === 'polls' && <PollView graph={props.graph} data={props.data} config={props.config} appLink={props.appLink} allMode />}
         {tab === 'files' && <FilesTab {...props} />}
