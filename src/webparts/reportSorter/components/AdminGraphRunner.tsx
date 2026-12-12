@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Checkbox, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, Toggle } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { IAppConfig, IAppData, IAppSettings, effectiveAdmins, m365Managers, saveSettingsAs } from '../services/config';
+import { IAppConfig, IAppData, IAppSettings, effectiveAdmins, m365Managers, peekSettings, saveSettingsAs } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { audit } from '../services/audit';
 import { isTestEnv } from '../services/env';
@@ -183,13 +183,19 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
       throw new Error(`Azure에서 실행기 권한이 있는 분을 읽지 못해 저장하지 않았습니다(이분들 계정을 보호해야 함). ${ownerError(e)}`);
     }
     const folder = await centerFolder({ call: (m, p, b) => graph.call(m, p, b), sp: (u, m, p, b) => graph.sp(u, m, p, b) }, data.settingsLoc);
-    const url = data.settings.schoolCal && data.settings.schoolCal.url ? data.settings.schoolCal.url.trim() : undefined;
+    // 화면에 들고 있는 값이 아니라 설정 폴더의 최신 값(다른 탭에서 방금 저장한 학사력 주소 등)
+    const latest = (await peekSettings(graph, data.settingsLoc).catch(() => undefined)) || data.settings;
+    const cal = latest.schoolCal || data.settings.schoolCal;
+    const url = cal && cal.url ? cal.url.trim() : undefined;
+    const sync = latest.academicSync || data.settings.academicSync;
     return cleanTaskConfig({
       ...base,
       admins,
       managers,
       protect,
       icsUrl: url,
+      calMailbox: sync && sync.mailbox ? sync.mailbox.trim().toLowerCase() : undefined,
+      calId: sync && sync.calendarId ? sync.calendarId : undefined,
       driveId: data.settingsLoc.driveId,
       adminFolderId: folder.id,
       settingsFolderId: data.settingsLoc.folderId || '',
@@ -323,8 +329,13 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   };
 
   const icsNow = data.settings.schoolCal && data.settings.schoolCal.url ? data.settings.schoolCal.url.trim() : undefined;
+  const calNow = data.settings.academicSync && data.settings.academicSync.mailbox ? data.settings.academicSync.mailbox.trim().toLowerCase() : '';
   const metaDirty =
-    !!saved && (admins.join(',') !== (saved.admins || []).join(',') || managers.join(',') !== (saved.managers || []).join(',') || (icsNow || '') !== (saved.icsUrl || ''));
+    !!saved &&
+    (admins.join(',') !== (saved.admins || []).join(',') ||
+      managers.join(',') !== (saved.managers || []).join(',') ||
+      (icsNow || '') !== (saved.icsUrl || '') ||
+      calNow !== (saved.calMailbox || ''));
   const dirty = !!draft && !!saved && (metaDirty || JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved)));
   useLeaveGuard(!!busy || dirty);
   const featDirty = (k: TaskKey): boolean => !!draft && !!saved && JSON.stringify(sigOf({ ...saved, features: { ...saved.features, [k]: draft.features[k] } })) !== JSON.stringify(sigOf(saved));
@@ -475,9 +486,14 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
                   </div>
                 )}
                 {m.key === 'au' && <AuExtra graph={graph} data={data} busy={!!busy} canForce={!!on && !!res && num(res.bigMoveHeld) > 0} onForce={() => runNow('au', { force: true })} />}
-                {m.key === 'calendar' && !(data.settings.schoolCal && data.settings.schoolCal.url) && (
+                {m.key === 'calendar' && !calNow && !icsNow && (
                   <div className={styles.badText} style={{ marginTop: 6 }}>
-                    학사력 공개 일정 주소(ICS)가 없습니다. 관리 › 파일·연결의 &apos;학교 학사력&apos;에서 Outlook 게시 주소를 넣은 뒤 저장해 주세요.
+                    학사력 계정이 정해지지 않았습니다. 관리 › 학사력 일정 넣기에서 학사력 계정을 정하거나, 관리 › 파일·연결의 &apos;학교 학사력&apos;에 Outlook 게시 주소를 넣어 주세요.
+                  </div>
+                )}
+                {m.key === 'calendar' && (calNow || icsNow) && (
+                  <div className={styles.muted} style={{ marginTop: 6, wordBreak: 'keep-all' }}>
+                    {calNow ? `학사력 계정(${calNow}) 일정을 실행기가 바로 읽습니다(비공개 일정 제외).${icsNow ? ' 못 읽으면 공개 일정 주소를 씁니다.' : ''}` : '학사력 공개 일정 주소(ICS)를 읽습니다.'}
                   </div>
                 )}
                 {m.key === 'calendar' && (
@@ -602,7 +618,10 @@ export function resultText(k: TaskKey, r: IResult): string {
     const c = (r.counts || {}) as { [k: string]: number };
     return `${r.ok ? '✔' : '✖'} 막음 ${num(c.blocked)}명 · 지움 ${num(c.deleted)}명 · 기다림 ${num(c.waiting)}명${num(c.skipped) ? ` · 건드리지 않음 ${num(c.skipped)}명` : ''}${num(c.failed) ? ` · 실패 ${num(c.failed)}명` : ''}`;
   }
-  if (k === 'calendar') return r.ok ? `✔ 학사력 일정 ${num(r.events)}개` : '✖ 실패(까닭을 받지 못함). \'지금 실행\'으로 다시 해 보세요.';
+ if (k === 'calendar')
+    return r.ok
+      ? `✔ 학사력 일정 ${num(r.events)}개(${r.from === 'account' ? '학사력 계정에서' : '공개 주소에서'})${r.accountError ? ` · 학사력 계정은 못 읽음: ${taskErrorText(String(r.accountError))}` : ''}`
+      : '✖ 실패(까닭을 받지 못함). \'지금 실행\'으로 다시 해 보세요.';
   return r.ok ? '✔ 정상' : '✖ 실패';
 }
 

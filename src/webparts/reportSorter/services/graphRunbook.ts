@@ -18,7 +18,7 @@ export const GRAD_FILE = '졸업생 계정 정리.json';
 
 export const GRAPH_RUNBOOK_NAME = 'rs-graph-tasks';
 /** 메일 그룹 runbook(1~5)과 겹치지 않게 6부터 */
-export const GRAPH_RUNBOOK_VERSION = 6;
+export const GRAPH_RUNBOOK_VERSION = 7;
 
 const SCRIPT = String.raw`<#
   __NAME__  RS_RUNBOOK_VERSION=__VERSION__
@@ -610,10 +610,57 @@ function Task-Graduates() {
 }
 
 # ---------------------------------------------------------------- calendar: public ICS -> settings file
+# Read the school calendar account directly (app permission Calendars.Read); private events are left out
+function Cal-FromMailbox() {
+  $mb = Low ([string]$script:cfg.calMailbox)
+  if (-not ($mb -match '^[^@\s/]+@[^@\s/]+$')) { return @{ ok = $false; error = 'no calendar account' } }
+  $base = '/users/' + [uri]::EscapeDataString($mb) + '/calendar'
+  $cid = [string]$script:cfg.calId
+  if ($cid) { if (-not ($cid -match '^[A-Za-z0-9_=+/-]+$')) { return @{ ok = $false; error = 'bad calendar id' } }; $base = '/users/' + [uri]::EscapeDataString($mb) + '/calendars/' + [uri]::EscapeDataString($cid) }
+  $now = Kst
+  $from = $now.AddDays(-180).ToString('yyyy-MM-dd') + 'T00:00:00'
+  $to = $now.AddDays(400).ToString('yyyy-MM-dd') + 'T00:00:00'
+  $next = $GRAPH + '/v1.0' + $base + '/calendarView?startDateTime=' + $from + '&endDateTime=' + $to + '&$select=subject,isAllDay,isCancelled,start,end,sensitivity&$top=500'
+  $events = New-Object System.Collections.ArrayList
+  $guard = 0
+  while ($next -and $guard -lt 60) {
+    $guard++
+    $r = Invoke-Api 'GET' $next $null $GRAPH @{ 'Prefer' = 'outlook.timezone="Korea Standard Time"' }
+    if ($r.s -ge 400 -or $r.s -eq 0) { return @{ ok = $false; error = ('calendar read: ' + $r.s + ' ' + $r.e) } }
+    foreach ($e in @($r.b.value)) {
+      if (-not $e -or -not $e.subject -or $e.isCancelled -eq $true) { continue }
+      if ($e.sensitivity -and [string]$e.sensitivity -ne 'normal') { continue }
+      $st = ([string]$e.start.dateTime).Substring(0, 10)
+      $en = ([string]$e.end.dateTime)
+      if ($en.Length -ge 10) { $en = $en.Substring(0, 10) } else { $en = $st }
+      if ($e.isAllDay -eq $true -and $en -gt $st) { $en = [DateTime]::ParseExact($en, 'yyyy-MM-dd', $null).AddDays(-1).ToString('yyyy-MM-dd') }
+      elseif ($en -gt $st -and ([string]$e.end.dateTime).Substring(11, 8) -eq '00:00:00') { $en = [DateTime]::ParseExact($en, 'yyyy-MM-dd', $null).AddDays(-1).ToString('yyyy-MM-dd') }
+      if ($en -lt $st) { $en = $st }
+      [void]$events.Add(@{ start = $st; end = $en; name = ([string]$e.subject).Trim() })
+    }
+    $next = [string]$r.b.'@odata.nextLink'
+  }
+  if ($events.Count -eq 0) { return @{ ok = $false; error = 'calendar has no events' } }
+  Write-JsonFile $script:cfg.settingsFolderId $FILE_CAL @{ v = 1; source = 'runner'; from = 'account'; at = (IsoNow); by = 'runner'; events = @($events) }
+  return @{ ok = $true; events = $events.Count; from = 'account' }
+}
+
 function Task-Calendar() {
-  $url = [string]$script:cfg.icsUrl
-  if (-not ($url -match '^https://[^\s]+$')) { return @{ ok = $false; error = 'no ics url' } }
   if (-not $script:cfg.settingsFolderId) { return @{ ok = $false; error = 'no settings folder' } }
+  $url = [string]$script:cfg.icsUrl
+  $hasIcs = ($url -match '^https://[^\s]+$')
+  $acct = $null
+  if ($script:cfg.calMailbox) {
+    $acct = Cal-FromMailbox
+    if ($acct.ok -or -not $hasIcs) { return $acct }
+  }
+  if (-not $hasIcs) { return @{ ok = $false; error = 'no ics url' } }
+  $res = Cal-FromIcs $url
+  if ($acct -and $res.ok) { $res.accountError = $acct.error }
+  return $res
+}
+
+function Cal-FromIcs([string]$url) {
   try { $r = Invoke-WebRequest -Uri $url -UseBasicParsing -MaximumRedirection 3 -TimeoutSec 60 } catch { return @{ ok = $false; error = ('ics fetch: ' + [string]$_.Exception.Message) } }
   try { if ($r.BaseResponse.ResponseUri -and $r.BaseResponse.ResponseUri.Scheme -ne 'https') { return @{ ok = $false; error = 'ics fetch: redirected away from https' } } } catch { }
   # read the bytes as UTF-8 (PowerShell 5.1 decodes text without a charset as ISO-8859-1)
@@ -626,8 +673,8 @@ function Task-Calendar() {
   $n = ([regex]::Matches($txt, 'BEGIN:VEVENT')).Count
   # never replace a good file with an empty calendar
   if ($n -eq 0) { return @{ ok = $false; error = 'calendar has no events' } }
-  Write-JsonFile $script:cfg.settingsFolderId $FILE_CAL @{ v = 1; source = 'runner'; at = (IsoNow); ics = $txt }
-  return @{ ok = $true; events = $n }
+  Write-JsonFile $script:cfg.settingsFolderId $FILE_CAL @{ v = 1; source = 'runner'; from = 'ics'; at = (IsoNow); ics = $txt }
+  return @{ ok = $true; events = $n; from = 'ics' }
 }
 
 # ---------------------------------------------------------------- center: guarded Graph writes
