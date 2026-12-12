@@ -567,6 +567,7 @@ export const FEATURE_TABS: { [feature: string]: ITabDef[] } = {
   m365: [
     { key: 'change', name: '계정 바꾸기' },
     { key: 'enroll', name: '🔄 학적변동 계정', note: '전입·전출·자퇴·휴학 학생 계정 할 일' },
+    { key: 'groupMembers', name: '그룹 회원 빼기', note: '그룹을 골라 회원을 보고 뺄 사람을 고름' },
     { key: 'newUser', name: '계정 만들기' },
     { key: 'newGroup', name: '그룹 만들기' },
     { key: 'log', name: '기록·되돌리기', note: '뒤에 (기록 수)가 붙음' }

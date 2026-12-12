@@ -1513,6 +1513,11 @@ export function newGroupProblems(g: INewGroup, groups: ICGroup[], users: ICUser[
     }
   }
   if (String(g.description || '').length > 1024) p.push('설명이 너무 깁니다.');
+  // 메일 그룹은 Exchange 이름 규칙(64자, 일부 기호 금지)
+  if ((g.kind === 'distribution' || g.kind === 'mailSecurity') && name) {
+    if (name.length > 64) p.push('메일 그룹 이름은 64자까지입니다.');
+    if (/[<>;|`"\\]/.test(name)) p.push('메일 그룹 이름에는 < > ; | ` " \\ 를 쓸 수 없습니다.');
+  }
   return p;
 }
 

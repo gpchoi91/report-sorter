@@ -11,7 +11,9 @@ import {
   IMailRunRec,
   IRunnerConfig,
   NEW_ACCOUNT_WAIT,
+  canCreate,
   combineRecs,
+  creatingGroups,
   failedOps,
   groupAllowed,
   normalizeOps,
@@ -98,7 +100,7 @@ export function MailOpsTable(p: { ops: IMailOp[]; results?: IMailOpResult[]; max
                     <Upn v={o.m} />
                   </div>
                 </td>
-                <td style={{ whiteSpace: 'nowrap' }}>{o.op === 'add' ? '넣기' : '빼기'}</td>
+                <td style={{ whiteSpace: 'nowrap' }}>{o.op === 'add' ? '넣기' : o.op === 'remove' ? '빼기' : o.op === 'create' ? '그룹 만들기(소유자)' : '그룹 지우기'}</td>
                 {p.results && (
                   <td style={{ wordBreak: 'keep-all' }} className={r && (r.r === 'fail' || r.r === 'skipped') ? styles.badText : undefined}>
                     {stateText(r)}
@@ -143,6 +145,12 @@ interface IBoxProps {
   /** 실행 중 알림(다른 탭으로 못 가게 할 때) */
   onBusy?: (busy: boolean) => void;
   onDone?: (rec: IMailRunRec) => void;
+  /** 상자 제목(기본 '메일 그룹 회원 바꾸기') */
+  heading?: string;
+  /** 실행 단추 글(기본 '앱에서 바로 바꾸기 (N건)') */
+  runText?: string;
+  /** 실행 확인 창 설명(기본: 넣기·빼기 안내) */
+  confirmLines?: string[];
 }
 
 const errText = (e: unknown): string => String((e as Error).message || e);
@@ -167,8 +175,14 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
   const started = React.useRef(false);
   const all = React.useMemo(() => normalizeOps(p.ops), [p.ops]);
   // 실행기가 맡는 그룹 모양(예: 110@)에 맞는 것만. 나머지는 명령으로
-  const ops = React.useMemo(() => all.filter((o) => groupAllowed(cfg, o.g)), [all, cfg]);
+  // 그룹 만들기(1.95.0): 실행기 v5부터. 만드는 그룹에 넣는 건은 그 그룹을 함께 만들 때만
+  const creating = React.useMemo(() => creatingGroups(all), [all]);
+  const ops = React.useMemo(
+    () => all.filter((o) => (o.op === 'create' || o.op === 'delete' ? canCreate(cfg) : groupAllowed(cfg, o.g) || (canCreate(cfg) && !!creating[o.g.toLowerCase()]))),
+    [all, cfg, creating]
+  );
   const outside = all.length - ops.length;
+  const needUpgrade = !!cfg && Object.keys(creating).length > 0 && !canCreate(cfg);
   // 실행 중 창을 닫으면 결과를 못 받고(묶음이 여럿이면 남은 묶음이 시작되지 않음)
   useLeaveGuard(!!busy);
   const onBusy = p.onBusy;
@@ -276,10 +290,15 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
 
   return (
     <div className={compact ? undefined : styles.mcScript} style={compact ? { marginTop: 6 } : { background: 'var(--rs-card)' }}>
-      {!compact && <b style={{ wordBreak: 'keep-all' }}>📬 메일 그룹 회원 바꾸기{all.length ? ` (${all.length}건)` : ''}</b>}
+      {!compact && <b style={{ wordBreak: 'keep-all' }}>📬 {p.heading || '메일 그룹 회원 바꾸기'}{all.length ? ` (${all.length}건)` : ''}</b>}
       {!compact && ops.length > 0 && <MailOpsTable ops={rec ? rec.ops : ops} results={rec ? rec.results : undefined} />}
       {p.leftover && <div className={styles.mcWarn}>⚠ {p.leftover}</div>}
-      {!loading && usable && outside > 0 && (
+      {!loading && usable && needUpgrade && (
+        <div className={styles.mcWarn}>
+          ⚠ 실행기가 예전 버전이라 메일 그룹을 만들지 못합니다. 구독 소유자가 &apos;⚙️ 관리 › 메일 그룹 자동 실행&apos;에서 &apos;다시 설정하기&apos;를 한 번 누르면 앱에서 바로 만들 수 있습니다. 지금은 아래 명령으로 만들어 주세요.
+        </div>
+      )}
+      {!loading && usable && outside > 0 && !needUpgrade && (
         <div className={styles.mcWarn}>⚠ {outside}건은 자동 실행기가 바꿔도 되는 그룹(반 그룹 모양·관리에서 허용한 그룹)이 아니라서 아래 안내대로 직접 바꿔 주세요.</div>
       )}
 
@@ -291,7 +310,7 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
             <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
               <PrimaryButton
                 styles={btn}
-                text={compact ? (ops[0].op === 'add' ? '앱에서 바로 넣기' : '앱에서 바로 빼기') : `앱에서 바로 바꾸기 (${ops.length}건)`}
+                text={p.runText || (compact ? (ops[0].op === 'add' ? '앱에서 바로 넣기' : '앱에서 바로 빼기') : `앱에서 바로 바꾸기 (${ops.length}건)`)}
                 disabled={!!busy || p.disabled}
                 onClick={() => (p.noConfirm ? run(ops, 'run') : setAsk('run'))}
               />
@@ -384,10 +403,15 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
 
       {ask && (
         <ConfirmRun
-          title={ask === 'undo' ? '메일 그룹 바꾼 것 되돌리기' : '메일 그룹 회원 바꾸기'}
+          title={ask === 'undo' ? '메일 그룹 바꾼 것 되돌리기' : p.heading || '메일 그룹 회원 바꾸기'}
           lines={
             ask === 'undo'
-              ? [`이번에 실제로 바뀐 ${undoList.length}건을 반대로 되돌립니다(뺀 회원은 다시 넣고, 넣은 회원은 뺍니다).`, '이미 그렇게 되어 있던 건은 건드리지 않습니다.']
+              ? [
+                  `이번에 실제로 바뀐 ${undoList.length}건을 반대로 되돌립니다(뺀 회원은 다시 넣고, 넣은 회원은 뺍니다${undoList.some((o) => o.op === 'delete') ? ', 만든 그룹은 지웁니다' : ''}).`,
+                  '이미 그렇게 되어 있던 건은 건드리지 않습니다.'
+                ]
+              : ask === 'run' && p.confirmLines
+              ? p.confirmLines
               : [
                   `${ask === 'retry' ? retryList.length : ops.length}건을 지금 바꿉니다. 보통 1~3분(많으면 더) 걸리고, 끝나면 되돌릴 수 있습니다.`,
                   '넣기에 실패한 회원은 이번 작업에서 빼지도 않습니다(어느 그룹에도 없게 되지 않도록).'

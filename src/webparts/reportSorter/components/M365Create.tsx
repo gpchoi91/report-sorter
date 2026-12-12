@@ -28,6 +28,8 @@ import {
 import { isStudentUpn } from '../services/studentAccounts';
 import { ConfirmRun, GroupMulti, PasswordDialog, ScriptBox, SkuChecks, TargetPicker, UserPick, when } from './M365Parts';
 import { ITabProps, ResultBox } from './M365CenterView';
+import { MailRunBox } from './MailRun';
+import { IMailOp } from '../services/exoRunner';
 
 /** 학교 계정 도메인 후보(교직원 계정에서 많이 쓰는 순) */
 export function staffDomains(users: ICUser[]): string[] {
@@ -386,6 +388,17 @@ export function NewGroupTab(p: ITabProps): React.ReactElement {
   const probs = newGroupProblems(g, data.groups, data.users);
   const mailOnly = g.kind === 'distribution' || g.kind === 'mailSecurity';
   const domain = staffDomains(data.users)[0] || '';
+  /** 메일 그룹 만들기(1.95.0): 실행기로 만들고 처음 회원까지. 시작하면 그 내용으로 고정(만든 뒤 목록이 새로 읽혀도 결과가 남게) */
+  const [mailRun, setMailRun] = React.useState<{ ops: IMailOp[]; name: string } | undefined>();
+  const mailOps = React.useMemo((): IMailOp[] => {
+    if (!mailOnly || !domain) return [];
+    const addr = `${g.alias.trim().toLowerCase()}@${domain}`;
+    const owner = String(data.me.mail || '').toLowerCase();
+    const name = g.name.trim();
+    const first: IMailOp = { g: addr, m: owner, op: 'create', name: data.me.name, gName: name, kind: g.kind === 'mailSecurity' ? 'security' : 'distribution', desc: (g.description || '').trim() || undefined };
+    return [first].concat(members.map((u): IMailOp => ({ g: addr, m: u.userPrincipalName.toLowerCase(), op: 'add', name: u.displayName, gName: name })));
+  }, [mailOnly, domain, g.kind, g.alias, g.name, g.description, members, data.me.mail, data.me.name]);
+  const shownOps = mailRun ? mailRun.ops : mailOps;
 
   const create = async (): Promise<void> => {
     if (lock.current) return;
@@ -448,7 +461,37 @@ export function NewGroupTab(p: ITabProps): React.ReactElement {
         </MessageBar>
       ))}
       {mailOnly ? (
-        !probs.length && (
+        (mailRun || !probs.length) &&
+        (p.runner ? (
+          <MailRunBox
+            key={mailRun ? 'run' : shownOps.map((o) => `${o.op}${o.g}${o.m}${o.gName}${o.kind}`).join('|')}
+            graph={p.runner.graph}
+            app={p.runner.app}
+            allowed={p.runner.allowed}
+            ops={shownOps}
+            source="간편 관리센터"
+            title={`메일 그룹 만들기: ${(mailRun ? mailRun.name : g.name.trim()).slice(0, 80)}`}
+            heading="메일 그룹 만들기"
+            runText={`앱에서 바로 만들기${shownOps.length > 1 ? ` (처음 회원 ${shownOps.length - 1}명)` : ''}`}
+            confirmLines={[
+              `'${mailRun ? mailRun.name : g.name.trim()}' ${g.kind === 'mailSecurity' ? '메일 사용 보안 그룹' : '메일 그룹'}(${shownOps[0] ? shownOps[0].g : ''})을 만들고 처음 회원 ${Math.max(0, shownOps.length - 1)}명을 넣습니다. 소유자는 나(${data.me.name})입니다.`,
+              '보통 1~3분 걸립니다. 끝난 뒤 되돌리면 넣은 회원을 빼고 만든 그룹을 지웁니다.'
+            ]}
+            scriptTitle="메일 그룹 만들기(Exchange PowerShell)"
+            script={newGroupScript(
+              g,
+              members.map((u) => u.userPrincipalName),
+              data.me.mail
+            )}
+            disabled={!data.canWrite}
+            onStarted={() => setMailRun({ ops: shownOps, name: mailRun ? mailRun.name : g.name.trim() })}
+            onBusy={p.onBusy}
+            onDone={(rec) => {
+              audit('m365', `관리센터 메일 그룹 만들기${rec.simulated ? '(테스트)' : ''}`, 1, (mailRun ? mailRun.name : g.name.trim()).slice(0, 40));
+              p.onDone().catch(() => undefined);
+            }}
+          />
+        ) : (
           <ScriptBox
             title="메일 그룹은 Graph로 만들 수 없어 Exchange PowerShell로 만듭니다"
             script={newGroupScript(
@@ -457,7 +500,7 @@ export function NewGroupTab(p: ITabProps): React.ReactElement {
               data.me.mail
             )}
           />
-        )
+        ))
       ) : (
         <div style={{ marginTop: 10 }}>
           <PrimaryButton text="그룹 만들기" disabled={!!busy || probs.length > 0 || !data.canWrite} onClick={() => setAsk(true)} />
@@ -470,6 +513,18 @@ export function NewGroupTab(p: ITabProps): React.ReactElement {
         </MessageBar>
       )}
       {result && <ResultBox r={result} />}
+      {mailRun && !busy && (
+        <div style={{ marginTop: 8 }}>
+          <DefaultButton
+            text="다른 그룹 만들기"
+            onClick={() => {
+              setMailRun(undefined);
+              setG({ ...g, name: '', alias: '', description: '' });
+              setMembers([]);
+            }}
+          />
+        </div>
+      )}
       {ask && (
         <ConfirmRun
           title={`'${g.name.trim()}' 그룹을 만들까요?`}
