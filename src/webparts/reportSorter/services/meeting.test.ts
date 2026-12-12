@@ -1,4 +1,4 @@
-import { Avail, DAY_COLUMNS, DAY_START, DAY_END, STEP, busyAt, calendarErr, draftProblem, eventBody, firstFree, loadAvailability, localStamp, meetingHtml, meetingWhen, parseAvailability, slotCount, slotsOf, weekdayIndex } from './meeting';
+import { Avail, DAY_COLUMNS, DAY_START, DAY_END, STEP, busyAt, calendarErr, draftProblem, eventBody, firstFree, loadAvailability, localStamp, meetingHtml, meetingWhen, matchRows, parseAvailability, scheduleWhy, slotCount, WHY_NO_MAILBOX, slotsOf, weekdayIndex } from './meeting';
 import { GraphError } from './graph';
 
 const d = { title: ' 협의 ', date: '2026-12-08', start: '15:00', minutes: 30, online: true, location: '협의실', note: '자료 <확인>\n둘째 줄' };
@@ -66,7 +66,11 @@ describe('모임 예약', () => {
       call: async (_m: string, _p: string, body?: unknown, _h?: Record<string, string>, scopes?: string[]): Promise<unknown> => {
         const b = body as { schedules: string[] };
         calls.push({ body: b, scopes });
-        return { value: b.schedules.map((s, i) => (i === 0 ? { scheduleId: s.toUpperCase(), error: { message: 'x' } } : { scheduleId: s, availabilityView: '2'.repeat(16) })) };
+        return {
+          value: b.schedules.map((s, i) =>
+            i === 0 ? { scheduleId: s.toUpperCase(), error: { responseCode: 'ErrorMailRecipientNotFound', message: 'x' } } : { scheduleId: s, availabilityView: '2'.repeat(16) }
+          )
+        };
       }
     };
     const emails = Array.from({ length: 25 }, (_, i) => `t${i}@x`).concat('T1@x');
@@ -74,15 +78,75 @@ describe('모임 예약', () => {
     expect(calls.length).toBe(2);
     expect(calls[0].body.schedules.length).toBe(20);
     expect(calls[0].scopes).toEqual(['https://graph.microsoft.com/Calendars.ReadWrite']);
-    expect(Object.keys(r).length).toBe(25);
-    expect(r['t0@x'][0]).toBe('?');
-    expect(r['t1@x'][0]).toBe('2');
+    expect(Object.keys(r.avail).length).toBe(25);
+    expect(r.avail['t0@x'][0]).toBe('?');
+    expect(r.why['t0@x']).toBe(WHY_NO_MAILBOX);
+    expect(r.code['t0@x']).toBe('ErrorMailRecipientNotFound');
+    expect(r.noMailbox).toEqual(['t0@x', 't20@x']);
+    expect(r.avail['t1@x'][0]).toBe('2');
+    expect(r.why['t1@x']).toBeUndefined();
+  });
+
+  it('못 읽은 분은 로그인 주소(upn)로 묶어서 한 번 더 묻는다', async () => {
+    const asked: string[][] = [];
+    const graph = {
+      call: async (_m: string, _p: string, body?: unknown): Promise<unknown> => {
+        const b = body as { schedules: string[] };
+        asked.push(b.schedules);
+        return {
+          value: b.schedules.map((s) =>
+            s.indexOf('upn') === 0 ? { scheduleId: s, availabilityView: '0'.repeat(18) } : { scheduleId: s, error: { responseCode: 'ErrorMailRecipientNotFound' } }
+          )
+        };
+      }
+    };
+    const r = await loadAvailability(
+      graph as never,
+      [{ email: 'a@x', upn: 'upn-a@x' }, { email: 'b@x', upn: 'B@x' }, { email: 'c@x', upn: 'upn-c@x' }],
+      '2026-12-08'
+    );
+    expect(asked).toEqual([['a@x', 'b@x', 'c@x'], ['upn-a@x', 'upn-c@x']]);
+    expect(r.avail['a@x'][0]).toBe('0');
+    expect(r.why['a@x']).toBeUndefined();
+    expect(r.why['b@x']).toBe(WHY_NO_MAILBOX);
+    expect(r.noMailbox).toEqual(['b@x']);
+  });
+
+  it('줄 짝짓기: scheduleId 먼저, 줄 수가 같을 때만 순서로', () => {
+    expect(Object.keys(matchRows(['a@x', 'b@x'], [{ scheduleId: 'alias@x', availabilityView: '2' }, { scheduleId: 'A@x', availabilityView: '0' }])).sort()).toEqual(['a@x', 'b@x']);
+    const m = matchRows(['a@x', 'b@x'], [{ scheduleId: 'alias@x', availabilityView: '2' }, { scheduleId: 'A@x', availabilityView: '0' }]);
+    expect(m['a@x'].availabilityView).toBe('0');
+    expect(m['b@x'].availabilityView).toBe('2');
+    // 줄이 빠지면 순서로 맞추지 않는다
+    const n = matchRows(['a@x', 'b@x', 'c@x'], [{ scheduleId: 'alias@x', availabilityView: '2' }, { scheduleId: 'c@x', availabilityView: '0' }]);
+    expect(Object.keys(n)).toEqual(['c@x']);
+  });
+
+  it('빈 응답·모르는 오류는 짧은 공통 문구', async () => {
+    const graph = {
+      call: async (): Promise<unknown> => ({ value: [{ scheduleId: 'a@x' }, { scheduleId: 'b@x', error: { responseCode: 'ErrorNoFreeBusyAccess' } }] })
+    };
+    const r = await loadAvailability(graph as never, ['a@x', 'b@x', 'c@x'], '2026-12-08');
+    expect(r.why['a@x']).toBe('일정을 가져오지 못했습니다');
+    expect(r.why['b@x']).toMatch(/공유하지 않은/);
+    expect(r.why['c@x']).toBe('일정을 가져오지 못했습니다');
+    expect(r.noMailbox).toEqual([]);
+  });
+
+  it('getSchedule 오류를 쉬운 말로', () => {
+    expect(scheduleWhy({ responseCode: 'ErrorMailRecipientNotFound' })).toBe(WHY_NO_MAILBOX);
+    expect(scheduleWhy({ message: "The recipient couldn't be found" })).toBe(WHY_NO_MAILBOX);
+    expect(scheduleWhy({ responseCode: 'ErrorServerBusy' })).toMatch(/잠시/);
+    expect(scheduleWhy({ responseCode: 'ErrorItemNotFound', message: 'not found' })).toBe('일정을 가져오지 못했습니다');
+    expect(scheduleWhy(undefined)).toBe('일정을 가져오지 못했습니다');
   });
 
   it('권한 오류 안내', () => {
     expect(calendarErr(new GraphError(403, 'Access is denied'))).toMatch(/Calendars\.ReadWrite/);
     expect(calendarErr(new Error('AADSTS65001: consent'))).toMatch(/관리자 동의/);
     expect(calendarErr(new Error('그냥'))).toBe('그냥');
+    expect(calendarErr(new GraphError(401, 'MailboxNotEnabledForRESTAPI'))).toMatch(/메일함이 없어/);
+    expect(calendarErr(new GraphError(404, 'REST API is not yet supported for this mailbox.', 'MailboxNotEnabledForRESTAPI'))).toMatch(/메일함이 없어/);
   });
 
   it('교시 칸이 Outlook 30분 칸과 빈틈없이 맞는다', () => {
