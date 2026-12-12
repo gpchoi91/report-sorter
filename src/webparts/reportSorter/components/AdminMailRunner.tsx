@@ -467,6 +467,7 @@ function AllowGroups(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig; 
   const [q, setQ] = React.useState('');
   const [busy, setBusy] = React.useState<string | undefined>();
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
+  const [askClose, setAskClose] = React.useState(false);
   useLeaveGuard(!!busy && busy !== 'load');
 
   const load = async (): Promise<void> => {
@@ -494,11 +495,21 @@ function AllowGroups(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig; 
     setBusy(undefined);
   };
 
-  const chosen = cleanAllow(Object.keys(pick).filter((k) => pick[k]));
-  const changed = chosen.join(';') !== cur.join(';');
+  const pickedKeys = Object.keys(pick).filter((k) => pick[k]);
+  const chosen = cleanAllow(pickedKeys);
+  const tooMany = pickedKeys.length > ALLOW_MAX;
+  const v4 = (cfg.runbookVersion || 0) >= ALLOW_RUNBOOK;
+  /** 예전 실행기(v3)에 허용 그룹이 남아 있으면 바꾸지 않아도 저장(새 실행 프로그램 올리기) */
+  const changed = chosen.join(';') !== cur.join(';') || (!v4 && cur.length > 0);
+  /** 지금 목록에 없는(지워졌거나 주소가 바뀌었거나 반 그룹 모양이 된) 허용 주소 */
+  const missing = groups ? cur.filter((m) => !groups.some((g) => g.mail === m)) : [];
+  const close = (): void => {
+    if (chosen.join(';') !== cur.join(';')) setAskClose(true);
+    else setOpen(false);
+  };
 
   const save = async (): Promise<void> => {
-    if (chosen.length > ALLOW_MAX) return;
+    if (tooMany) return;
     setMsg(undefined);
     const next: IRunnerConfig = { ...cfg, allowGroups: chosen };
     try {
@@ -514,7 +525,7 @@ function AllowGroups(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig; 
       audit('admin', `메일 그룹 자동 실행기 허용 그룹 ${chosen.length}개`);
       p.onSaved(next);
       setOpen(false);
-      setMsg({ ok: true, text: `저장했습니다. 이제 이 ${chosen.length}개 그룹도 앱에서 바로 바꿀 수 있습니다.` });
+      setMsg({ ok: true, text: chosen.length ? `저장했습니다. 이제 이 ${chosen.length}개 그룹도 앱에서 바로 바꿀 수 있습니다.` : '허용 그룹을 모두 뺐습니다. 이제 반 그룹 모양의 메일 그룹만 바꿉니다.' });
     } catch (e) {
       const st = (e as { status?: number }).status;
       setMsg({ ok: false, text: st === 403 ? 'Azure 구독 소유자(또는 Automation 계정 기여자)만 저장할 수 있습니다. 구독 소유자 계정으로 다시 해 주세요.' : armError(e) });
@@ -524,14 +535,18 @@ function AllowGroups(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig; 
 
   const ql = q.trim().toLowerCase();
   const shown = (groups || []).filter((g) => !ql || g.displayName.toLowerCase().indexOf(ql) >= 0 || g.mail.indexOf(ql) >= 0);
-  const v4 = (cfg.runbookVersion || 0) >= ALLOW_RUNBOOK;
   return (
     <div className={styles.mcRun} style={{ marginTop: 8 }}>
       <SubTitle>반 그룹 말고 바꿔도 되는 메일 그룹</SubTitle>
       <div className={styles.muted} style={{ wordBreak: 'keep-all' }}>
-        실행기는 반 그룹 주소 모양({cfg.groupPattern || DEFAULT_GROUP_PATTERN})의 메일 그룹만 바꿉니다. 선생님 부서·업무 메일 그룹처럼 다른 그룹도 앱(선생님 계정·간편 관리센터)에서 바로 바꾸려면 여기서 골라 두세요. 고르지 않은 그룹은
-        지금처럼 PowerShell 명령으로 안내합니다. 파일·팀 권한에 쓰는 메일 사용 보안 그룹은 꼭 필요한 것만 고르세요.
+        실행기는 반 그룹 주소 모양({cfg.groupPattern || DEFAULT_GROUP_PATTERN})의 메일 그룹만 바꿉니다. 선생님 부서·업무 메일 그룹도 앱(선생님 계정·간편 관리센터·학생 계정 &apos;추가 그룹&apos;)에서 바로 바꾸려면 여기서 골라 두세요.
       </div>
+      <ul className={styles.muted} style={{ margin: '4px 0', paddingLeft: 18, wordBreak: 'keep-all' }}>
+        <li>고른 그룹은 실행 권한이 있는 관리자·담당자 누구나 회원을 넣고 뺄 수 있게 됩니다. 관리자 권한·앱 설정 폴더·중요한 파일 권한에 쓰는 그룹은 고르지 마세요.</li>
+        <li>고르지 않은 메일 그룹은 앱이 바꾸지 않고 Exchange 관리 센터·PowerShell로 안내합니다.</li>
+        <li>목록에는 메일 그룹(배포 목록·메일 사용 보안 그룹)만 나옵니다. Microsoft 365 그룹·동적 그룹·학교 서버에서 받아 오는 그룹은 앱이 직접 바꾸거나 바꿀 수 없어 나오지 않습니다.</li>
+        <li>저장은 Azure 구독 소유자만 할 수 있습니다.</li>
+      </ul>
       {cur.length > 0 ? (
         <ul style={{ margin: '6px 0', paddingLeft: 18 }}>
           {cur.map((m) => (
@@ -548,18 +563,32 @@ function AllowGroups(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig; 
           실행기가 예전 버전이라 위 그룹은 아직 바꾸지 못합니다. 구독 소유자가 &apos;그룹 고르기&apos; › &apos;저장&apos;을 한 번 눌러 주세요.
         </div>
       )}
-      {!open && <DefaultButton text="그룹 고르기" disabled={!!busy || isTestEnv() || !p.graph.canAskScopes} onClick={() => load().catch(() => undefined)} />}
+      {!open && (
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <DefaultButton text="그룹 고르기" disabled={!!busy || isTestEnv() || !p.graph.canAskScopes} onClick={() => load().catch(() => undefined)} />
+          {isTestEnv() && <span className={styles.muted}>테스트 주소에서는 고를 수 없습니다.</span>}
+          {!isTestEnv() && !p.graph.canAskScopes && <span className={styles.muted}>Teams 앱이나 브라우저에서 앱을 열어 주세요.</span>}
+        </div>
+      )}
       {open && (
         <div style={{ marginTop: 6 }}>
           {busy === 'load' && <Spinner size={SpinnerSize.small} label="메일 그룹을 읽는 중…" labelPosition="right" style={{ justifyContent: 'flex-start' }} />}
           {groups && (
             <>
-              <TextField placeholder="이름·주소로 찾기" value={q} onChange={(_, v) => setQ(v || '')} styles={{ root: { maxWidth: 360 } }} />
-              <div style={{ maxHeight: 320, overflowY: 'auto', margin: '6px 0', border: '1px solid var(--rs-grid, #ddd)', borderRadius: 6, padding: 6 }}>
+              <TextField ariaLabel="메일 그룹 이름·주소로 찾기" placeholder="이름·주소로 찾기" value={q} onChange={(_, v) => setQ(v || '')} styles={{ root: { maxWidth: 360 } }} />
+              <div role="group" aria-label="바꿔도 되는 메일 그룹 고르기" style={{ maxHeight: 320, overflowY: 'auto', margin: '6px 0', border: '1px solid var(--rs-grid, #ddd)', borderRadius: 6, padding: 6 }}>
+                {missing.map((m) => (
+                  <div key={m} style={{ display: 'flex', gap: 6, alignItems: 'flex-start', padding: '3px 0', wordBreak: 'keep-all' }}>
+                    <Checkbox checked={!!pick[m]} disabled={!!busy} onChange={(_, v) => setPick({ ...pick, [m]: !!v })} ariaLabel={`목록에 없는 그룹 ${m}`} />
+                    <span className={styles.badText}>
+                      <Upn v={m} /> — 지금 메일 그룹 목록에 없습니다(지워졌거나 주소가 바뀜). 체크를 풀어 빼 주세요.
+                    </span>
+                  </div>
+                ))}
                 {shown.length === 0 && <div className={styles.muted}>맞는 메일 그룹이 없습니다.</div>}
                 {shown.map((g) => (
                   <div key={g.id} style={{ display: 'flex', gap: 6, alignItems: 'flex-start', padding: '3px 0', wordBreak: 'keep-all' }}>
-                    <Checkbox checked={!!pick[g.mail]} disabled={!!busy} onChange={(_, v) => setPick({ ...pick, [g.mail]: !!v })} ariaLabel={g.displayName} />
+                    <Checkbox checked={!!pick[g.mail]} disabled={!!busy} onChange={(_, v) => setPick({ ...pick, [g.mail]: !!v })} ariaLabel={`${g.displayName} ${g.mail}`} />
                     <span>
                       {g.displayName} <Upn v={g.mail} />
                       {g.securityEnabled ? <span className={styles.muted}> · 메일 사용 보안 그룹</span> : null}
@@ -568,15 +597,28 @@ function AllowGroups(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig; 
                 ))}
               </div>
               <div className={styles.muted}>
-                {chosen.length}개 고름{chosen.length > ALLOW_MAX ? ` — 최대 ${ALLOW_MAX}개까지만 됩니다.` : ''}
+                {pickedKeys.length}개 고름{tooMany ? ` — 최대 ${ALLOW_MAX}개까지만 됩니다.` : ''}
               </div>
             </>
           )}
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
-            <PrimaryButton text="저장(구독 소유자)" disabled={!!busy || !groups || !changed || chosen.length > ALLOW_MAX} onClick={() => save().catch(() => undefined)} />
-            <DefaultButton text="닫기" disabled={!!busy && busy !== 'load'} onClick={() => setOpen(false)} />
+            {!groups && busy !== 'load' && <DefaultButton text="다시 읽기" onClick={() => load().catch(() => undefined)} />}
+            <PrimaryButton text="저장" disabled={!!busy || !groups || !changed || tooMany} onClick={() => save().catch(() => undefined)} />
+            <DefaultButton text="닫기" disabled={!!busy && busy !== 'load'} onClick={close} />
           </div>
         </div>
+      )}
+      {askClose && (
+        <ConfirmRun
+          title="저장하지 않고 닫을까요?"
+          lines={['고른 그룹을 저장하지 않았습니다. 닫으면 고른 것이 사라집니다.']}
+          okText="닫기"
+          onOk={() => {
+            setAskClose(false);
+            setOpen(false);
+          }}
+          onDismiss={() => setAskClose(false)}
+        />
       )}
       {busy && busy !== 'load' && <Spinner size={SpinnerSize.small} label={busy} labelPosition="right" style={{ justifyContent: 'flex-start', marginTop: 6 }} />}
       {msg && (

@@ -344,9 +344,9 @@ export function planAccess(
           else out.groupsRemove.push({ id: g.id, name: g.displayName, team: isTeamGroup(g) || undefined });
         });
         if (newer.length) warnings.push(`양식을 받은 뒤 새로 들어간 그룹 ${newer.map((n) => `'${n}'`).join(', ')}은(는) 그대로 둡니다.`);
-        if (!cells.groups.length && out.groupsRemove.length) warnings.push(`그룹 칸이 '-'라 그룹 ${out.groupsRemove.length}개에서 모두 뺍니다.`);
+        if (!cells.groups.length && out.groupsRemove.length + (out.mailRemove || []).length) warnings.push(`그룹 칸이 '-'라 그룹 ${out.groupsRemove.length + (out.mailRemove || []).length}개에서 모두 뺍니다.`);
         if (out.groupsRemove.some((g) => g.team)) warnings.push('Teams 팀에서도 빠집니다(팀 소유자는 그대로).');
-        const licGroups = out.groupsRemove.filter((g) => {
+        const licGroups = out.groupsRemove.concat(out.mailRemove || []).filter((g) => {
           const full = idx.byId[g.id.toLowerCase()];
           return !!full && !!full.assignedLicenses && full.assignedLicenses.length > 0;
         });

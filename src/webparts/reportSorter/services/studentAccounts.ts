@@ -366,6 +366,8 @@ export interface ISaPlanInput {
   acceptByName?: boolean;
   /** '반 그룹' 칸 값을 찾을 그룹들(읽은 반 그룹 전부) */
   allGroups?: ISaGroup[];
+  /** '추가 그룹' 칸 값을 찾을 그룹들(학교 전체 그룹, 없으면 allGroups) */
+  extraGroups?: ISaGroup[];
   /** '라이선스' 칸 이름을 찾을 구독 목록 */
   skus?: Pick<ISaSku, 'skuId' | 'skuPartNumber'>[];
 }
@@ -614,6 +616,9 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
   /** '반 그룹' 칸을 못 알아본 학생: 그 학생의 그룹은 건드리지 않음 */
   const groupHold: { [id: string]: boolean } = {};
   const overrideOf: { [id: string]: ISaGroup } = {};
+  /** '반 그룹' 칸을 못 알아본 학생(새 계정 포함, 학번 기준): '추가 그룹'에도 넣지 않음 */
+  const holdStudent: { [id: string]: boolean } = {};
+  const extraWarned: { [id: string]: boolean } = {};
   /** '추가 그룹' 칸: 넣기만 하는 그룹(빼지 않음) */
   const extraOf: { [id: string]: ISaGroup[] } = {};
   students.forEach((st, i) => {
@@ -621,10 +626,16 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
     const extra = extraColOf(src);
     if (extra.length && active(st)) {
       extra.forEach((t) => {
-        const g = findGroupByText(allGroups, t);
+        const g = findGroupByText(input.extraGroups || allGroups, t);
         const bad = !g ? `'추가 그룹' 칸의 '${t}' 그룹을 찾지 못해 이 그룹에는 넣지 않습니다(그룹 메일 주소나 정확한 이름으로 적어 주세요).` : groupProblem(g) ? `'추가 그룹' 칸: ${groupProblem(g)}` : '';
         if (bad || !g) columnIssues.push({ id: st.id, name: st.name, text: bad, kind: 'extra' });
-        else if (!(extraOf[st.id] || []).some((x) => x.id === g.id)) (extraOf[st.id] = extraOf[st.id] || []).push(g);
+        else if (!(extraOf[st.id] || []).some((x) => x.id === g.id)) {
+          (extraOf[st.id] = extraOf[st.id] || []).push(g);
+          if (g.securityEnabled && !classOfGroup(g) && !extraWarned[g.id]) {
+            extraWarned[g.id] = true;
+            columnIssues.push({ id: st.id, name: st.name, text: `'추가 그룹' 칸의 '${g.displayName}'은 보안 그룹이라, 넣으면 그 그룹에 걸린 파일·팀·라이선스 권한도 받습니다. 학생이 들어가도 되는 그룹인지 확인해 주세요(넣기는 합니다).`, kind: 'extra' });
+          }
+        }
       });
       if (extraOf[st.id]) st.extraGroups = extraOf[st.id].map((g) => g.mail || g.displayName);
     }
@@ -641,6 +652,7 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
       if (bad || !g) {
         columnIssues.push({ id: st.id, name: st.name, text: st.action === 'create' ? `${bad} 새 계정은 반 그룹 없이 만들어지니 칸을 고쳐 다시 미리 보기를 만들어 주세요.` : bad, kind: 'group' });
         if (st.userId) groupHold[st.userId] = true;
+        holdStudent[st.id] = true;
       } else {
         overrideOf[st.id] = g;
         st.groupOverride = g.mail || g.displayName;
@@ -755,12 +767,12 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
   };
   Object.keys(overrideOf).forEach((sid) => onlyAdd(overrideOf[sid]));
   Object.keys(extraOf).forEach((sid) => {
-    if (groupHold[students.find((x) => x.id === sid)?.userId || '']) return;
+    if (holdStudent[sid]) return;
     extraOf[sid].forEach(onlyAdd);
   });
   /** 이 학생이 이 그룹에 있어야 하나: 반 그룹(또는 '반 그룹' 칸) + '추가 그룹' 칸 */
   const wants = (s: ISaStudent, grp: ISaGroup): boolean =>
-    groupFor(s) === grp || (!(s.userId && groupHold[s.userId]) && (extraOf[s.id] || []).some((x) => x.id === grp.id));
+    groupFor(s) === grp || (!holdStudent[s.id] && !(s.userId && groupHold[s.userId]) && (extraOf[s.id] || []).some((x) => x.id === grp.id));
   todo.forEach(({ g, c, grp, addOnly }) => {
     const problem = groupProblem(grp);
     if (problem) {

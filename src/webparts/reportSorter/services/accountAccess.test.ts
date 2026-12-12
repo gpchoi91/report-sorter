@@ -908,6 +908,14 @@ describe('1.92.0 메일 그룹 자동 실행기(허용한 메일 그룹)', () =>
     expect(a.groupsAdd.map((g) => g.id).sort()).toEqual(['g-1', 'g-2']);
     expect((a.mailAdd || []).length).toBe(1);
   });
+  it('메일 그룹만 바뀌는 분은 실제 주소에서 바꾼 것으로 기록(테스트로 잘못 기록되지 않음), Graph로는 아무것도 안 함', async () => {
+    const f = new Fake([user('a')], { a: ['g-1'] });
+    const p = await planMail(f, [row('a', '1학년부, dl@school.kr', '')]);
+    const r = await applyAcctPlan(f.deps(), p.changes);
+    expect(r.run.items[0].result).toBe('ok');
+    expect(r.simulated).toBe(0);
+    expect(f.members['g-dl'] || []).not.toContain('a');
+  });
   it('지금 값 양식: 허용한 메일 그룹은 그룹 칸에(참고 칸 아님)', async () => {
     const f = new Fake([user('a')], { a: ['g-dl'] });
     const rows = acctTemplateRows(Object.values(f.users), await f.access(), okDl);

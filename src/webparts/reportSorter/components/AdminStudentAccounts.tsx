@@ -436,7 +436,8 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       acceptByName,
       rosterIsNew,
       excludeRows: file.moved,
-      allGroups: src.allGroups,
+      allGroups: src.groups,
+      extraGroups: src.allGroups,
       skus: src.skus
     });
   }, [file, src, domain, groupPick, year, nameFormat, manual, createUnmatched, acceptByName, rosterIsNew, data.students]);

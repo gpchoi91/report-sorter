@@ -880,6 +880,8 @@ export async function applyAcctPlan(deps: IAcctDeps, changes: IAcctChange[]): Pr
       });
       if (r.rights) rights = true;
     }
+    // 메일 그룹만 바뀌는 분: 앱이 바꿀 것은 없고 메일 그룹은 실행 뒤 자동 실행기로(기록은 바꾼 것으로)
+    if (!parts.length && it.access && ((it.access.mailAdd || []).length || (it.access.mailRemove || []).length)) parts.push(deps.test ? 'simulated' : 'ok');
     const okN = parts.filter((p) => p === 'ok').length;
     const simN = parts.filter((p) => p === 'simulated').length;
     const failN = parts.filter((p) => p === 'fail').length;
