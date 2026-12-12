@@ -201,7 +201,7 @@ const EMAIL = /^[^@\s'"`;|&<>]+@[^@\s'"`;|&<>]+\.[^@\s'"`;|&<>]+$/;
 /** 실행기에 보낼 수 있는 건인지(주소 모양). 실행기도 같은 검사를 한 번 더 한다 */
 export function opProblem(o: IMailOp): string | undefined {
   if (o.op !== 'add' && o.op !== 'remove' && o.op !== 'create' && o.op !== 'delete' && o.op !== 'drop') return '넣기·빼기·만들기가 아닙니다.';
-  if (o.op === 'drop' && o.x && !/^[0-9a-f-]{36}$/i.test(String(o.x))) return '지울 그룹 id 모양이 아닙니다.';
+  if (o.op === 'drop' && !/^[0-9a-f-]{36}$/i.test(String(o.x || ''))) return '지울 그룹 id 모양이 아닙니다.';
   if (o.op === 'create') {
     const n = String(o.gName || '').trim();
     if (!n) return '만들 그룹 이름이 없습니다.';
@@ -615,10 +615,11 @@ export function runbookScript(): string {
     '  $gk = ([string]$o.g).ToLower()',
     "  if ($o.op -eq 'drop') {",
     '    $gi = Get-G ([string]$o.g)',
-    "    if ($gi.type -eq 'notfound') { $groups.Remove($gk); return ('group not found: ' + $gi.err) }",
+    '    # already gone (e.g. retry after it was deleted): Do-Drop reports already',
+    "    if ($gi.type -eq 'notfound') { $groups.Remove($gk); return $null }",
     "    if (-not $gi.ok) { return ('not allowed type: ' + $gi.type) }",
     "    if ($gi.synced) { return 'synced group' }",
-    "    if ([string]$o.x -and ([string]$o.x).ToLower() -ne $gi.oid) { return 'different group' }",
+    "    if (-not [string]$o.x -or ([string]$o.x).ToLower() -ne $gi.oid) { return 'different group' }",
     '    return $null',
     '  }',
     "  $md = ([string]$o.m).Split('@')[1].ToLower()",

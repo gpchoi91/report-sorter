@@ -1172,7 +1172,11 @@ async function undoStep(d: ICDeps, row: ICRunRow, s: ICRunStep, opts: IUndoOpts)
         await d.call('POST', `/directory/deletedItems/${enc(row.userId)}/restore`, undefined, undefined, W);
       } catch (e) {
         if (st(e) === 404 && opts.maybe) return done('none', '지우기 전에 끊겼습니다.');
-        if (st(e) === 404) return done('fail', '지운 항목에서 찾지 못했습니다(30일이 지났거나 이미 되살림).');
+        if (st(e) === 404) {
+          // 지운 그룹 목록에서 먼저 되살렸을 수 있다
+          const live = await d.call('GET', `/groups/${enc(row.userId)}?$select=id`).then(() => true, () => false);
+          return live ? done('none', '이미 되살아 있습니다.') : done('fail', '지운 항목에서 찾지 못했습니다(30일이 지났거나 이미 되살림).');
+        }
         throw e;
       }
       return done('ok', '그룹을 되살렸습니다. 회원·팀·사이트가 돌아오기까지 몇 분~하루 걸릴 수 있습니다.');
@@ -1749,6 +1753,11 @@ export async function deleteCenterGroup(d: ICDeps, g: ICGroup, info: IDelGroupIn
     before: `회원 ${info.members !== undefined ? `${info.members}명` : '?'}${(g.assignedLicenses || []).length ? ' · 그룹 라이선스' : ''}${isTeamGroup(g) ? ' · Teams 팀' : ''}`,
     after: kind === 'm365' ? '지움(30일 안에 되살릴 수 있음)' : '지움(되살릴 수 없음)'
   };
+  // 되살릴 수 없는 보안 그룹은 처음부터 되돌리기 단추가 뜨지 않게(끊긴 기록 포함)
+  if (kind !== 'm365') {
+    step.undo = 'none';
+    step.undoNote = '보안 그룹은 지우면 되살릴 수 없습니다.';
+  }
   const row: ICRunRow = { userId: g.id, name: g.displayName, upn: g.mail || '', steps: [step] };
   const run: ICRun = { at: nowIso(d), by: d.me.name, byMail: d.me.mail, kind: 'deleteGroup', summary: `그룹 지우기 · ${g.displayName}`, test: d.test || undefined, status: 'running', rows: [row] };
   let hist = upsertRun(list0, run);
@@ -1766,11 +1775,6 @@ export async function deleteCenterGroup(d: ICDeps, g: ICGroup, info: IDelGroupIn
       step.result = 'fail';
       step.error = st(e) === 404 ? '그룹을 찾지 못했습니다(이미 지워졌을 수 있음).' : centerError(e, 'deleteGroup');
     }
-  }
-  // 되살릴 수 없는 보안 그룹은 되돌리기 단추가 뜨지 않게
-  if (step.result !== 'fail' && kind !== 'm365') {
-    step.undo = 'none';
-    step.undoNote = '보안 그룹은 지우면 되살릴 수 없습니다.';
   }
   run.status = step.result === 'fail' ? 'failed' : 'done';
   hist = upsertRun(hist, run);

@@ -105,7 +105,7 @@ export function DeleteGroupTab(p: ITabProps): React.ReactElement {
       data.groups
         .slice()
         .sort((a, b) => (a.displayName || '').localeCompare(b.displayName || '', 'ko'))
-        .map((x) => ({ key: x.id, text: `${x.displayName}${x.mail ? ` (${x.mail})` : ''}` })),
+        .map((x) => ({ key: x.id, text: `${x.displayName}${x.mail ? ` (${x.mail})` : ''} · ${DEL_KIND_TEXT[delGroupKind(x)]}${x.description ? ` · ${x.description.slice(0, 60)}` : ''}` })),
     [data.groups]
   );
 
@@ -251,7 +251,7 @@ export function DeleteGroupTab(p: ITabProps): React.ReactElement {
           </div>
         </div>
       )}
-      {chk && chk.block && (
+      {chk && chk.block && !mailRun && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 8 }, text: { wordBreak: 'keep-all' } }}>
           {chk.block}
         </MessageBar>

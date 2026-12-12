@@ -417,15 +417,15 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
                   `이번에 실제로 바뀐 ${undoList.length}건을 반대로 되돌립니다(뺀 회원은 다시 넣고, 넣은 회원은 뺍니다${undoList.some((o) => o.op === 'delete') ? ', 만든 그룹은 지웁니다' : ''}).`,
                   '이미 그렇게 되어 있던 건은 건드리지 않습니다.'
                 ]
-              : ask === 'run' && p.confirmLines
+              : (ask === 'run' || all.some((o) => o.op === 'drop')) && p.confirmLines
               ? p.confirmLines
               : [
                   `${ask === 'retry' ? retryList.length : ops.length}건을 지금 바꿉니다. 보통 1~3분(많으면 더) 걸리고, 끝나면 되돌릴 수 있습니다.`,
                   '넣기에 실패한 회원은 이번 작업에서 빼지도 않습니다(어느 그룹에도 없게 되지 않도록).'
                 ]
           }
-          okText={ask === 'undo' ? '되돌리기' : '바꾸기'}
-          danger={ask === 'undo'}
+          okText={ask === 'undo' ? '되돌리기' : all.some((o) => o.op === 'drop') ? '지우기' : '바꾸기'}
+          danger={ask === 'undo' || all.some((o) => o.op === 'drop')}
           onOk={() => run(ask === 'undo' ? undoList : ask === 'retry' ? retryList : ops, ask).catch(() => undefined)}
           onDismiss={() => setAsk(undefined)}
         />
