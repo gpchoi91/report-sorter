@@ -2323,7 +2323,8 @@ describe('1.93.0 검토 1회차: 계정 정보 칸 예외', () => {
     expect(splitKoreanName('김민준')).toEqual({ surname: '김', givenName: '민준' });
     expect(splitKoreanName('이 산')).toEqual({ surname: '이', givenName: '산' });
     expect(splitKoreanName('남궁민수')).toEqual({ surname: '남궁', givenName: '민수' });
-    expect(splitKoreanName('황보민')).toEqual({ surname: '황보', givenName: '민' });
+    expect(splitKoreanName('황보람')).toEqual({ surname: '황', givenName: '보람' });
+    expect(splitKoreanName('제갈민')).toEqual({ surname: '제갈', givenName: '민' });
     expect(splitKoreanName('선우진')).toEqual({ surname: '선', givenName: '우진' });
     expect(splitKoreanName('김수한무')).toEqual({ surname: '', givenName: '' });
     expect(splitKoreanName('John')).toEqual({ surname: '', givenName: '' });
@@ -2335,3 +2336,29 @@ describe('1.93.0 검토 1회차: 계정 정보 칸 예외', () => {
     expect(b.surname).toBeUndefined();
   });
 });
+
+describe('1.93.0 검토 2회차', () => {
+  test('표시 이름에 학번만 적으면 바꾸지 않음', () => {
+    const a = acct(up(27, '20101'), '20101 김하나');
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '표시 이름': '20101' })], dir: [a] }));
+    expect(p.profiles || []).toHaveLength(0);
+    expect(p.columnIssues.some((x) => /표시 이름/.test(x.text))).toBe(true);
+  });
+  test('주소 바꾸는 학생의 표시 이름 칸이 옛 표시 이름 그대로면 새 학번 표시 이름으로', () => {
+    const a = acct(up(26, '10101'), '10101 김하나');
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '표시 이름': '10101 김하나' })], dir: [a] }));
+    expect(p.students[0].action).toBe('rename');
+    expect(p.students[0].toDisplay).not.toBe('10101 김하나');
+  });
+  test('지금 값과 공백만 다른 칸은 바뀜으로 보지 않음', () => {
+    const a = acct(up(27, '20101'), '20101 김하나', { officeLocation: '본관  3층' } as never);
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 사무실: '본관 3층' })], dir: [a] }));
+    expect(p.profiles || []).toHaveLength(0);
+  });
+  test('동기화 계정도 지금 값 그대로면 알리지 않음', () => {
+    const a = acct(up(27, '20101'), '20101 김하나', { onPremisesSyncEnabled: true, jobTitle: '학생' } as never);
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 직함: '학생' })], dir: [a] }));
+    expect(p.columnIssues.filter((x) => x.kind === 'profile')).toHaveLength(0);
+  });
+});
+

@@ -1002,3 +1002,10 @@ describe('2차 검토 반영', () => {
 
 // 타입만 쓰는 import가 지워지지 않게
 export type _T = AcctValues;
+
+describe('1.93.0 검토 2회차: 예전·새 머리글', () => {
+  test('예전 양식(이름·직책·내선)과 새 양식(이름(확인용)·직함·사무실 전화) 모두 읽음', () => {
+    expect(['이름', '메일', '부서', '직책', '내선', '사무실'].map(headerField)).toEqual(['name', 'mail', 'department', 'jobTitle', 'businessPhones', 'officeLocation']);
+    expect(['이름(확인용)', '직함', '사무실 전화', '성', '이름(성 빼고)', '표시 이름'].map(headerField)).toEqual(['name', 'jobTitle', 'businessPhones', 'surname', 'givenName', 'displayName']);
+  });
+});

@@ -1059,11 +1059,11 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
             <>
               <SubTitle>계정 정보 바꾸기</SubTitle>
               <p style={{ margin: '4px 0', wordBreak: 'keep-all' }}>
-                양식의 성·이름·표시 이름·직함·부서·사무실·사무실 전화 칸을 적은 재학생 {(plan.profiles || []).length}명의 값을 바꿉니다. 새 계정은 만들 때 적은 값으로 만듭니다. 바꾼 뒤 기록에서 되돌릴 수 있습니다.
+                양식의 성·이름·표시 이름·직함·부서·사무실·사무실 전화 칸을 적은 재학생 {(plan.profiles || []).length}명의 값을 바꿉니다. 새 계정은 만들 때 적은 값으로 만듭니다. 칸에 '-'만 적으면 그 칸을 지웁니다(표시 이름은 지울 수 없음). 바꾼 뒤 기록에서 되돌릴 수 있습니다.
               </p>
               <details>
-                <summary>바뀌는 값 보기</summary>
-                <ul style={{ margin: '4px 0', paddingLeft: 18, wordBreak: 'keep-all' }}>
+                <summary>바뀌는 값 보기 ({(plan.profiles || []).length}명)</summary>
+                <ul style={{ margin: '4px 0', paddingLeft: 18, wordBreak: 'keep-all', maxHeight: 300, overflow: 'auto' }}>
                   {(plan.profiles || []).map((x) => (
                     <li key={x.id}>
                       {x.id} {x.name}

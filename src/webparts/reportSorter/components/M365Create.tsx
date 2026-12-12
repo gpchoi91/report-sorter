@@ -66,7 +66,8 @@ function headKey(h: string, withSurname: boolean): PasteKey | undefined {
   if (/^(부서|소속부서)$/.test(k)) return 'department';
   if (/^(직함|직책|직위)$/.test(k)) return 'jobTitle';
   if (/^(사무실|사무실위치)$/.test(k)) return 'officeLocation';
-  if (/^(사무실전화|사무실전화내선|내선|내선번호|전화|전화번호)$/.test(k)) return 'businessPhones';
+  // '전화'·'전화번호'만 있는 칸은 휴대전화일 수 있어 읽지 않음(사무실 전화·내선만)
+  if (/^(사무실전화|사무실전화내선|내선|내선번호)$/.test(k)) return 'businessPhones';
   return undefined;
 }
 /** 머리글 줄이면 칸마다 칸 이름(두 칸 이상 알아볼 때만 머리글로 봄) */
@@ -80,8 +81,13 @@ function headerOf(c: string[]): (PasteKey | undefined)[] | undefined {
 export function parsePasted(text: string, domain: string): INewUser[] {
   let lines = String(text || '')
     .split(/\r?\n/)
-    .map((l) => l.split('\t').map((x) => x.trim()))
-    .filter((c) => c.some((x) => !!x));
+    .map((l) => {
+      const c = l.split('\t').map((x) => x.trim());
+      while (c.length && !c[c.length - 1]) c.pop(); // 끝의 빈 칸은 칸 수에 넣지 않음
+      return c;
+    })
+    .filter((c) => c.some((x) => !!x))
+    .filter((c) => !(c.length === 1 && /^(이름|표시\s*이름|성명)$/.test(c[0])));
   const firstHead = lines.length ? headerOf(lines[0]) : undefined;
   // 머리글 줄은 모두 빼고(여러 번 복사한 경우), 첫 줄이 머리글이면 그 순서로 읽음
   lines = lines.filter((c) => !headerOf(c));
@@ -191,7 +197,7 @@ export function NewUserTab(p: ITabProps): React.ReactElement {
                 이름<span className={styles.muted} style={{ display: 'block', fontSize: 11, fontWeight: 400 }}>(성 빼고)</span>
               </th>
               <th>
-                표시 이름<span className={styles.muted} style={{ display: 'block', fontSize: 11, fontWeight: 400 }}>(비우면 성+이름)</span>
+                표시 이름<span className={styles.muted} style={{ display: 'block', fontSize: 11, fontWeight: 400 }}>(비우면 성+이름으로 만듦)</span>
               </th>
               <th>계정 주소</th>
               {more && (
@@ -261,11 +267,11 @@ export function NewUserTab(p: ITabProps): React.ReactElement {
       <div style={{ marginTop: 6, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         <DefaultButton text="+ 줄 더하기" disabled={!!busy || rows.length >= 100} onClick={() => setRows(rows.concat([blank()]))} />
         <DefaultButton
-          text={more ? '부서·직함·사무실·사무실 전화 칸 접기' : '부서·직함·사무실·사무실 전화도 적기'}
-          title={moreFilled ? '적은 값이 있어 접을 수 없습니다' : undefined}
+          text={more ? '더 적는 칸 접기' : '부서·직함 등 더 적기'}
           disabled={!!busy || moreFilled}
           onClick={() => setMoreOpen(!more)}
         />
+        {moreFilled && <span className={styles.muted} style={{ alignSelf: 'center' }}>부서·직함·사무실·사무실 전화에 적은 값이 있어 접을 수 없습니다.</span>}
       </div>
       <details style={{ marginTop: 6 }}>
         <summary>엑셀에서 여러 명 붙여 넣기</summary>
@@ -278,14 +284,14 @@ export function NewUserTab(p: ITabProps): React.ReactElement {
           ))}
         </ol>
         <p className={styles.muted} style={{ margin: '0 0 4px' }}>
-          머리글 없이 4칸 이하만 붙이면 예전 순서({OLD_COLS.join(' · ')})로 읽습니다. 붙인 뒤 표에서 칸이 맞는지 꼭 확인합니다.
+          예) 홍 · 길동 · 홍길동 · gildong · 교무부 · 교사 · 교무실 · 123. 머리글 없이 4칸 이하만 붙이면 예전 순서({OLD_COLS.join(' · ')})로 읽습니다. 붙인 뒤 표에서 칸이 맞는지 꼭 확인합니다.
         </p>
         <TextField
           multiline
           rows={4}
           value={paste}
           onChange={(_, v) => setPaste(v || '')}
-          placeholder={'예) 홍	길동	홍길동	gildong	교무부	교사	교무실	123'}
+          placeholder="여기에 붙여 넣기"
           disabled={!!busy}
         />
         <DefaultButton

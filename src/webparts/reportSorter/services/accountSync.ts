@@ -254,8 +254,8 @@ export function cleanMail(v: string): string {
 /** 내선 값 모양 확인(숫자·+·-·괄호·공백만). 아니면 경고 문구 */
 export function phoneWarning(v: string): string | undefined {
   if (!v) return undefined;
-  if (!/^[0-9+\-() .~#*]+$/.test(v) && !/^(내선|ext\.?)\s*[0-9\- ]+$/i.test(v)) return `내선 '${v}'에 숫자가 아닌 글자가 있습니다. 전화번호 칸에 그대로 저장됩니다.`;
-  if (!/\d/.test(v)) return `내선 '${v}'에 숫자가 없습니다.`;
+  if (!/^[0-9+\-() .~#*]+$/.test(v) && !/^(내선|ext\.?)\s*[0-9\- ]+$/i.test(v)) return `사무실 전화 '${v}'에 숫자가 아닌 글자가 있습니다. 전화번호 칸에 그대로 저장됩니다.`;
+  if (!/\d/.test(v)) return `사무실 전화 '${v}'에 숫자가 없습니다.`;
   return undefined;
 }
 
@@ -538,7 +538,8 @@ export function buildAcctPlan(parsed: IAcctParsed, users: IAcctUser[], opts: IAc
     const after: Partial<AcctValues> = {};
     (Object.keys(r.set) as AcctField[]).forEach((f) => {
       const v = r.set[f] as string;
-      if (v !== before[f]) after[f] = v;
+      // 지금 값도 엑셀 값처럼 정리해 견줌(전각·겹친 공백만 다른 값을 '바뀜'으로 보지 않게)
+      if (v !== before[f] && v !== cleanValue(String(before[f] || ''))) after[f] = v;
     });
     (r.blank || []).forEach((f) => {
       if (!before[f] || NO_CLEAR.indexOf(f) >= 0) return;
@@ -580,7 +581,7 @@ export function buildAcctPlan(parsed: IAcctParsed, users: IAcctUser[], opts: IAc
       if (w) warnings.push(w);
     }
     if ('businessPhones' in after && phones.length > 1)
-      warnings.push(after.businessPhones ? `내선이 ${phones.length}개(${phones.join(', ')}) 있습니다. 바꾸면 하나만 남습니다.` : `내선 ${phones.length}개(${phones.join(', ')})가 모두 지워집니다.`);
+      warnings.push(after.businessPhones ? `사무실 전화가 ${phones.length}개(${phones.join(', ')}) 있습니다. 바꾸면 하나만 남습니다.` : `사무실 전화 ${phones.length}개(${phones.join(', ')})가 모두 지워집니다.`);
     if (opts.blankClears && !Object.keys(r.set).length && r.blank.length && !r.groups && !r.licenses) warnings.push('엑셀의 칸이 모두 비어 있어 이 분의 값이 모두 지워집니다.');
     warnings.push(...accWarn);
     warnings.forEach((w) => issues.push({ level: 'warn', row: r.row, mail: r.mail, text: `${label}: ${w}` }));

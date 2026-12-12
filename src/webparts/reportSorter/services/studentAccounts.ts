@@ -256,7 +256,7 @@ export function profileColOf(s: INyStudent): SaProfile {
 /** 두 글자 성(이 성으로 시작하는 3~5글자 이름은 두 글자를 성으로) */
 const TWO_SURNAMES = ['남궁', '황보', '제갈', '선우', '독고', '사공', '서문', '동방', '어금', '망절', '장곡'];
 /** 3글자 이름에서도 두 글자 성으로 보는 성(한 글자 성+이름으로 읽힐 일이 드문 것) */
-const TWO_SURNAMES_3 = ['남궁', '황보', '제갈', '독고'];
+const TWO_SURNAMES_3 = ['남궁', '제갈', '독고'];
 /** 학생 이름을 성·이름으로 나누기. 한글 2~3글자는 첫 글자를 성으로(두 글자 성은 목록대로),
  *  4~5글자는 두 글자 성 목록에 있을 때만 나누고 아니면 비워 둠(외국식 이름 등을 잘못 나누지 않게) */
 export function splitKoreanName(name: string): { surname: string; givenName: string } {
@@ -273,7 +273,7 @@ export const isProfileClear = (v: string): boolean => /^(?:-|–|—|없음)$/.t
 /** 지금 계정의 계정 정보(사무실 전화는 첫 번호) */
 export function profileOfDir(d: IDirStudent): Record<SaProfileField, string> {
   const phones = (d.businessPhones || []).filter((x) => !!x);
-  return {
+  const out: Record<SaProfileField, string> = {
     surname: String(d.surname || '').trim(),
     givenName: String(d.givenName || '').trim(),
     displayName: String(d.displayName || '').trim(),
@@ -282,6 +282,9 @@ export function profileOfDir(d: IDirStudent): Record<SaProfileField, string> {
     officeLocation: String(d.officeLocation || '').trim(),
     businessPhones: String(phones[0] || '').trim()
   };
+  // 양식 값과 같은 방식으로 공백 정리(그대로 올렸을 때 '바뀜'으로 잡히지 않게)
+  (Object.keys(out) as SaProfileField[]).forEach((f) => (out[f] = out[f].replace(/\s+/g, ' ').trim()));
+  return out;
 }
 /** Graph PATCH·POST 본문(사무실 전화는 목록, 빈 값은 지우기) */
 export function profileBody(p: SaProfile): Record<string, unknown> {
@@ -717,8 +720,11 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
   students.forEach((st, i) => {
     const src = list[i];
     const prof = profileColOf(src);
+    const curDir = st.userId ? byIdKey[st.userId] : undefined;
+    const curProf = curDir ? profileOfDir(curDir) : undefined;
     if (Object.keys(prof).length && active(st) && st.synced && st.action !== 'create') {
-      columnIssues.push({ id: st.id, name: st.name, text: '학교 서버(온프레미스)에서 동기화되는 계정이라 계정 정보 칸(성·이름·표시 이름·직함·부서·사무실·사무실 전화)은 여기서 바꾸지 않습니다.', kind: 'profile' });
+      // 받은 양식은 지금 값이 채워져 있으니, 지금 값과 다른 칸이 있을 때만 알림
+      if (!curProf || (Object.keys(prof) as SaProfileField[]).some((f) => prof[f] !== curProf[f])) columnIssues.push({ id: st.id, name: st.name, text: '학교 서버(온프레미스)에서 동기화되는 계정이라 계정 정보 칸(성·이름·표시 이름·직함·부서·사무실·사무실 전화)은 여기서 바꾸지 않습니다.', kind: 'profile' });
     } else if (Object.keys(prof).length && active(st)) {
       (Object.keys(prof) as SaProfileField[]).forEach((f) => {
         const v = String(prof[f]);
@@ -731,7 +737,10 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
           else prof[f] = '';
         }
       });
-      if (prof.displayName && /[가-힣]/.test(dispName(prof.displayName)) && dispName(prof.displayName) !== nameKey(st.name)) {
+      // 주소 바꾸는 학생: 표시 이름 칸이 옛 표시 이름 그대로면(현황 목록 복사) 새 학번 표시 이름으로
+      if (st.action === 'rename' && prof.displayName !== undefined && prof.displayName === String(st.fromDisplay || '').replace(/\s+/g, ' ').trim()) delete prof.displayName;
+      // 명단 이름이 한글이면 표시 이름에도 그 이름이 그대로 있어야 함(학번만·영문만 적은 값도 막음)
+      if (prof.displayName && (/[가-힣]/.test(st.name) || /[가-힣]/.test(dispName(prof.displayName))) && dispName(prof.displayName) !== nameKey(st.name)) {
         columnIssues.push({
           id: st.id,
           name: st.name,

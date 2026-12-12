@@ -787,7 +787,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
                   <span className={styles.eaLab}>이름(성 빼고)</span>
                   <div>
                     <TextField value={v.givenName} ariaLabel="이름(성 빼고)" onChange={(_, t) => setVal(it.key, 'givenName', t || '')} disabled={!!busy} />
-                    <div className={styles.muted}>성·이름은 명단 이름으로 미리 나눴습니다. 두 글자 성(남궁·황보 등)이나 4글자 이름은 맞는지 확인해 주세요.</div>
+                    <div className={styles.muted}>성·이름은 명단 이름으로 미리 나눴습니다. 남궁·황보 같은 두 글자 성이나 네 글자 이름은 맞는지 확인해 주세요. 표시 이름은 성·이름을 고쳐도 저절로 바뀌지 않으니 따로 고칩니다.</div>
                   </div>
                   <span className={styles.eaLab}>표시 이름</span>
                   <TextField value={v.display} ariaLabel="표시 이름" onChange={(_, t) => setVal(it.key, 'display', t || '')} disabled={!!busy} />

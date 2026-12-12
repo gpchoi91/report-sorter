@@ -35,6 +35,7 @@ import {
   newGroupProblems,
   newGroupScript,
   newUserBody,
+  newUserDisplay,
   newUserProblems,
   othersRunning,
   planScripts,
@@ -1011,3 +1012,20 @@ describe('1.93.0 계정 만들기 붙여 넣기', () => {
     expect(r[0]).toMatchObject({ surname: '성', givenName: '민수', local: 'minsu' });
   });
 });
+
+describe('1.93.0 검토 2회차: 계정 만들기', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+  const { parsePasted } = require('../components/M365Create') as typeof import('../components/M365Create');
+  test("'전화번호' 머리글은 사무실 전화로 읽지 않음, 끝 빈 칸은 칸 수에서 뺌", () => {
+    const r = parsePasted('성\t이름\t계정\t전화번호\n홍\t길동\tgildong\t010-1234-5678', 's.kr');
+    expect(r[0]).toMatchObject({ surname: '홍', givenName: '길동', local: 'gildong', businessPhones: '' });
+    const o = parsePasted('홍길동\tgildong\t교무부\t교사\t', 's.kr');
+    expect(o[0]).toMatchObject({ name: '홍길동', local: 'gildong' });
+    expect(parsePasted('이름\n홍길동', 's.kr')).toHaveLength(1);
+  });
+  test('표시 이름을 비우면 한글은 붙여, 영문은 이름 성 순서로', () => {
+    expect(newUserDisplay({ name: '', surname: '홍', givenName: '길동' })).toBe('홍길동');
+    expect(newUserDisplay({ name: '', surname: 'Smith', givenName: 'John' })).toBe('John Smith');
+  });
+});
+

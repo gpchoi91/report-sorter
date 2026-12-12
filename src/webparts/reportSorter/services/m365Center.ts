@@ -1255,8 +1255,12 @@ export interface INewUser {
 }
 
 /** 표시 이름: 적은 값, 없으면 성+이름 */
-export const newUserDisplay = (n: Pick<INewUser, 'name' | 'surname' | 'givenName'>): string =>
-  String(n.name || '').trim() || `${String(n.surname || '').trim()}${String(n.givenName || '').trim()}`;
+export const newUserDisplay = (n: Pick<INewUser, 'name' | 'surname' | 'givenName'>): string => {
+  const s = String(n.surname || '').trim();
+  const g = String(n.givenName || '').trim();
+  // 한글 이름은 붙여 쓰고(홍길동), 영문 등은 이름 성 순서로 띄움(John Smith)
+  return String(n.name || '').trim() || (/^[가-힣]*$/.test(s + g) ? `${s}${g}` : [g, s].filter((x) => !!x).join(' '));
+};
 export interface INewUserOpts {
   domain: string;
   licenses: string[];
