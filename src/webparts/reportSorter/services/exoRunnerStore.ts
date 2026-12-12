@@ -10,11 +10,13 @@ import {
   IRunnerJobOut,
   RUNNER_FILE,
   RUNNER_LOG_FILE,
+  RUNNER_WAIT_MS,
   armError,
-  chunkOps,
+  chunkIndexes,
   cleanLog,
   conflictingOps,
   finalStatus,
+  friendlyExo,
   mergeResults,
   newJobId,
   normalizeOps,
@@ -22,7 +24,7 @@ import {
   readJob,
   startJob,
   upsertRun,
-  waitJobs
+  waitJob
 } from './exoRunner';
 
 /**
@@ -34,15 +36,17 @@ export function runnerDeps(graph: Graph): IRunnerDeps {
   return { call: <T,>(m: string, p: string, b?: unknown, h?: Record<string, string>, s?: string[], raw?: boolean) => graph.call<T>(m, p, b, h, s, raw) };
 }
 
-let cache: { key: string; p: Promise<IRunnerConfig | undefined> } | undefined;
+const CACHE_MS = 5 * 60 * 1000;
+let cache: { key: string; at: number; p: Promise<IRunnerConfig | undefined> } | undefined;
 const locKey = (loc: IStoreLocation): string => `${loc.driveId}|${loc.folderId || loc.path || ''}`;
+const st = (e: unknown): number | undefined => (e as { status?: number })?.status;
 
-/** 저장된 실행기 설정(없으면 undefined). 한 번 읽은 것은 앱을 닫을 때까지 같이 쓴다 */
+/** 저장된 실행기 설정(없으면 undefined). 한 번 읽은 것은 5분 동안 같이 쓴다 */
 export function loadRunnerConfig(graph: Graph, loc: IStoreLocation, fresh?: boolean): Promise<IRunnerConfig | undefined> {
   const key = locKey(loc);
-  if (!fresh && cache && cache.key === key) return cache.p;
+  if (!fresh && cache && cache.key === key && Date.now() - cache.at < CACHE_MS) return cache.p;
   const p = readJson<IRunnerConfig>(graph, loc, RUNNER_FILE).then((c) => (c && c.subscriptionId && c.account && c.resourceGroup && c.organization ? c : undefined));
-  cache = { key, p };
+  cache = { key, at: Date.now(), p };
   // 읽기 실패는 다음에 다시 읽게
   p.catch(() => {
     if (cache && cache.p === p) cache = undefined;
@@ -52,7 +56,7 @@ export function loadRunnerConfig(graph: Graph, loc: IStoreLocation, fresh?: bool
 
 export async function saveRunnerConfig(graph: Graph, loc: IStoreLocation, c: IRunnerConfig): Promise<void> {
   await writeJson(graph, loc, RUNNER_FILE, c);
-  cache = { key: locKey(loc), p: Promise.resolve(c) };
+  cache = { key: locKey(loc), at: Date.now(), p: Promise.resolve(c) };
 }
 
 export function forgetRunnerConfig(): void {
@@ -63,6 +67,11 @@ export async function loadRunLog(graph: Graph, loc: IStoreLocation): Promise<IMa
   return cleanLog(await readJson<IMailRunLog>(graph, loc, RUNNER_LOG_FILE));
 }
 
+/** 기록 새로 시작(관리자·담당자가 아닌 분이 고친 기록을 버릴 때) */
+export async function resetRunLog(graph: Graph, loc: IStoreLocation): Promise<void> {
+  await writeJson(graph, loc, RUNNER_LOG_FILE, { v: 1, runs: [] });
+}
+
 /** 최신 기록을 다시 읽어 이 기록만 넣고(다른 분 기록을 덮지 않게) 저장 */
 export async function saveRun(graph: Graph, loc: IStoreLocation, rec: IMailRunRec, also?: (log: IMailRunLog) => IMailRunLog): Promise<void> {
   const log = await loadRunLog(graph, loc);
@@ -70,6 +79,57 @@ export async function saveRun(graph: Graph, loc: IStoreLocation, rec: IMailRunRe
   if (also) next = also(next);
   await writeJson(graph, loc, RUNNER_LOG_FILE, next);
 }
+
+async function removeRun(graph: Graph, loc: IStoreLocation, id: string): Promise<void> {
+  const log = await loadRunLog(graph, loc);
+  if (!log.runs.some((r) => r.id === id)) return;
+  await writeJson(graph, loc, RUNNER_LOG_FILE, { ...log, runs: log.runs.filter((r) => r.id !== id) });
+}
+
+// ---------------------------------------------------------------- 파일 지키기
+
+export interface IFileMeta {
+  lastModifiedBy?: { user?: { email?: string; displayName?: string } };
+}
+
+/**
+ * 설정·기록 파일을 관리자·담당자가 아닌 분이 마지막으로 고쳤으면 믿지 않는다
+ * (설정은 어느 Azure 구독에 작업을 보낼지, 기록은 되돌릴 때 누구를 어느 그룹에 넣고 뺄지를 정하기 때문).
+ */
+export function runnerTamper(meta: IFileMeta | undefined, allowed: string[] | undefined, what: string): string | undefined {
+  const u = meta && meta.lastModifiedBy && meta.lastModifiedBy.user;
+  if (!u || !u.email || !allowed || !allowed.length) return undefined;
+  const ok = allowed.map((x) => String(x || '').trim().toLowerCase()).filter((x) => !!x);
+  if (ok.indexOf(u.email.trim().toLowerCase()) >= 0) return undefined;
+  return `${what} 파일을 관리자·담당자가 아닌 분(${u.displayName || u.email})이 마지막으로 고쳐 실행을 멈췄습니다. 관리 › 메일 그룹 자동 실행에서 확인해 주세요.`;
+}
+
+function filePath(loc: IStoreLocation, rel: string): string {
+  const f = rel
+    .split('/')
+    .map((x) => encodeURIComponent(x))
+    .join('/');
+  return loc.folderId ? `/drives/${loc.driveId}/items/${loc.folderId}:/${f}:` : `/drives/${loc.driveId}/root:/${encodeURI(loc.path || '')}/${f}:`;
+}
+
+/** 파일을 마지막으로 고친 분 확인(없는 파일은 통과). 문제가 있으면 까닭 */
+export async function fileTamper(graph: Graph, loc: IStoreLocation, rel: string, allowed: string[] | undefined, what: string): Promise<string | undefined> {
+  if (!allowed || !allowed.length) return undefined;
+  try {
+    const meta = await graph.call<IFileMeta>('GET', `${filePath(loc, rel)}?$select=lastModifiedBy`);
+    return runnerTamper(meta, allowed, what);
+  } catch (e) {
+    if (st(e) === 404) return undefined;
+    throw new Error(`${what} 파일을 확인하지 못했습니다. ${armError(e)}`);
+  }
+}
+
+async function checkFile(graph: Graph, loc: IStoreLocation, rel: string, allowed: string[] | undefined, what: string): Promise<void> {
+  const why = await fileTamper(graph, loc, rel, allowed, what);
+  if (why) throw new Error(why);
+}
+
+// ---------------------------------------------------------------- 실행
 
 export interface IRunMeta {
   by: string;
@@ -86,6 +146,8 @@ export interface IRunOutcome {
   pending: boolean;
   /** 기록 저장 실패 등(실행은 됨) */
   warnings: string[];
+  /** 시작한 작업은 다 끝났지만 아직 시작하지 않은 묶음이 남음('이어서 하기'로 계속) */
+  resumable?: boolean;
 }
 
 /** 넘기기 전 검사: 잘못된 건·서로 지우는 건 */
@@ -100,9 +162,115 @@ export function opsErrors(ops: IMailOp[]): string[] {
   return e;
 }
 
+export function chunksOf(rec: Pick<IMailRunRec, 'ops' | 'chunks'>): number[][] {
+  return rec.chunks && rec.chunks.length ? rec.chunks : chunkIndexes(rec.ops);
+}
+
+/** 결과가 다 모였을 때 기록 마무리 */
+export function settle(rec: IMailRunRec, outs: (IRunnerJobOut | undefined)[], at?: string): IMailRunRec {
+  const results = mergeResults(chunksOf(rec), outs);
+  const next: IMailRunRec = { ...rec, results, finishedAt: at || new Date().toISOString() };
+  next.status = finalStatus(next, outs);
+  const firstErr = outs.find((o) => o && !o.ok);
+  if (firstErr) {
+    const label = firstErr.stage === 'connect' ? 'Exchange 연결 실패' : firstErr.stage === 'config' ? '실행기 설정 오류' : firstErr.stage === 'start' ? '작업 시작 실패' : '실행기 오류';
+    next.error = `${label}: ${friendlyExo(firstErr.error || '')}`.trim();
+  } else delete next.error;
+  return next;
+}
+
+/** 되돌리기 기록이 모두 성공했을 때만 원래 기록에 '되돌림' 표시 */
+export function undoMarker(rec: IMailRunRec): ((log: IMailRunLog) => IMailRunLog) | undefined {
+  if (!rec.undoOf || rec.status !== 'done') return undefined;
+  const ids = rec.undoOf.split(',').filter((x) => !!x);
+  return (log) => ({ ...log, runs: log.runs.map((r) => (ids.indexOf(r.id) >= 0 ? { ...r, undoneBy: rec.id } : r)) });
+}
+
+function tickText(running: boolean, ms: number, part: string): string {
+  const min = Math.floor(ms / 60000);
+  return `${running ? 'Exchange에서 바꾸는 중' : 'Azure가 실행기를 준비하는 중'}${part}… ${min ? `${min}분 지남` : '방금 시작'}(보통 1~3분). 이 화면을 닫아도 Azure에서 계속됩니다.`;
+}
+
 /**
- * 실행: 작업 만들기 → '하는 중' 기록 → 결과 기다리기 → 결과 기록.
- * 첫 작업을 만들지 못하면(권한 없음 등) 아무것도 기록하지 않고 throw(화면은 PowerShell 명령으로 안내).
+ * 작업을 하나씩 차례로: 시작하지 않은 묶음은 시작하고(시작할 때마다 기록), 끝날 때까지 기다린다.
+ * 마감까지 끝나지 않으면 끝난 묶음 결과만 적고 pending.
+ */
+async function drive(
+  graph: Graph,
+  loc: IStoreLocation,
+  cfg: IRunnerConfig,
+  start: IMailRunRec,
+  outs: (IRunnerJobOut | undefined)[],
+  d: IRunnerDeps,
+  opts: { deadline: number; allowStart: boolean; onTick?: (text: string) => void },
+  warnings: string[]
+): Promise<IRunOutcome> {
+  let rec: IMailRunRec = { ...start, jobs: start.jobs.slice() };
+  const idx = chunksOf(rec);
+  const many = idx.length > 1;
+  const save = async (what: string): Promise<void> => {
+    await saveRun(graph, loc, rec).catch((e) => warnings.push(`${what} 기록을 저장하지 못했습니다(실행은 계속): ${armError(e)}`));
+  };
+  for (let i = 0; i < idx.length; i++) {
+    if (outs[i]) continue;
+    const part = many ? ` (${i + 1}/${idx.length})` : '';
+    if (i >= rec.jobs.length) {
+      if (!opts.allowStart) {
+        rec = { ...rec, results: mergeResults(idx, outs) };
+        await save('중간');
+        return { rec, pending: true, warnings, resumable: true };
+      }
+      const id = newJobId();
+      try {
+        if (opts.onTick) opts.onTick(`Azure에 작업을 만드는 중${part}…`);
+        await startJob(
+          d,
+          cfg,
+          idx[i].map((k) => rec.ops[k]),
+          !!rec.dry,
+          id
+        );
+      } catch (e) {
+        if (i === 0 && !rec.jobs.length) throw new Error(armError(e));
+        const err = armError(e);
+        // eslint-disable-next-line require-atomic-updates
+        for (let k = i; k < idx.length; k++) outs[k] = { ok: false, stage: 'start', error: err };
+        break;
+      }
+      rec = { ...rec, jobs: rec.jobs.concat([id]) };
+      await save("'하는 중'");
+    }
+    let out: IRunnerJobOut | undefined;
+    try {
+      out = await waitJob(d, cfg, rec.jobs[i], {
+        deadline: opts.deadline,
+        onTick: (stt, ms) => opts.onTick && opts.onTick(tickText(stt === 'Running', ms, part))
+      });
+    } catch (e) {
+      warnings.push(`작업 상태를 읽지 못했습니다(작업은 Azure에서 계속될 수 있음): ${armError(e)}`);
+      out = undefined;
+    }
+    if (!out) {
+      rec = { ...rec, results: mergeResults(idx, outs), status: 'running' };
+      await save('중간');
+      return { rec, pending: true, warnings };
+    }
+    // eslint-disable-next-line require-atomic-updates
+    outs[i] = out;
+    if (i < idx.length - 1) {
+      rec = { ...rec, results: mergeResults(idx, outs) };
+      await save('중간');
+    }
+  }
+  rec = settle(rec, outs);
+  const mark = undoMarker(rec);
+  await saveRun(graph, loc, rec, mark).catch((e) => warnings.push(`결과 기록을 저장하지 못했습니다: ${armError(e)}`));
+  return { rec, pending: false, warnings };
+}
+
+/**
+ * 실행: 검사 → '하는 중' 기록 먼저 저장(못 하면 시작하지 않음) → 묶음마다 작업 만들고 기다리기 → 결과 기록.
+ * 첫 작업을 만들지 못하면(권한 없음 등) 기록을 지우고 throw(화면은 PowerShell 명령으로 안내).
  * 테스트 주소에서는 Azure를 부르지 않고 '시험'으로만 기록한다.
  */
 export async function runMailOps(
@@ -111,7 +279,7 @@ export async function runMailOps(
   cfg: IRunnerConfig,
   rawOps: IMailOp[],
   meta: IRunMeta,
-  opts: { dry?: boolean; deps?: IRunnerDeps; waitMs?: number; onTick?: (text: string) => void } = {}
+  opts: { dry?: boolean; deps?: IRunnerDeps; waitMs?: number; allowed?: string[]; onTick?: (text: string) => void } = {}
 ): Promise<IRunOutcome> {
   const ops = normalizeOps(rawOps);
   const bad = opsErrors(ops);
@@ -119,6 +287,7 @@ export async function runMailOps(
   if (!ops.length) throw new Error('바꿀 메일 그룹 회원이 없습니다.');
   const d = opts.deps || runnerDeps(graph);
   const warnings: string[] = [];
+  const undoOf = meta.undoOf && meta.undoOf.length ? meta.undoOf.join(',') : undefined;
   const base: IMailRunRec = {
     id: newJobId(),
     at: new Date().toISOString(),
@@ -128,88 +297,78 @@ export async function runMailOps(
     title: meta.title,
     ops,
     jobs: [],
+    chunks: chunkIndexes(ops),
     status: 'running',
-    ...(meta.undoOf && meta.undoOf.length ? { undoOf: meta.undoOf.join(',') } : {})
+    ...(undoOf ? { undoOf } : {}),
+    ...(opts.dry ? { dry: true } : {})
   };
-  const markUndo = (log: IMailRunLog): IMailRunLog =>
-    meta.undoOf && meta.undoOf.length ? { ...log, runs: log.runs.map((r) => ((meta.undoOf as string[]).indexOf(r.id) >= 0 ? { ...r, undoneBy: base.id } : r)) } : log;
 
   if (isTestEnv()) {
     const rec: IMailRunRec = { ...base, simulated: true, status: 'done', results: ops.map((_, i) => ({ i, r: 'dry' as const })), finishedAt: new Date().toISOString() };
-    await saveRun(graph, loc, rec, markUndo).catch((e) => warnings.push(`기록을 저장하지 못했습니다: ${armError(e)}`));
+    await saveRun(graph, loc, rec, undoMarker(rec)).catch((e) => warnings.push(`기록을 저장하지 못했습니다: ${armError(e)}`));
     return { rec, pending: false, warnings };
   }
 
-  const chunks = chunkOps(ops);
-  const jobs: string[] = [];
-  let startErr: string | undefined;
-  for (let i = 0; i < chunks.length; i++) {
-    const id = newJobId();
-    try {
-      if (opts.onTick) opts.onTick(chunks.length > 1 ? `Azure에 작업을 만드는 중… (${i + 1}/${chunks.length})` : 'Azure에 작업을 만드는 중…');
-      await startJob(d, cfg, chunks[i], !!opts.dry, id);
-      jobs.push(id);
-    } catch (e) {
-      if (i === 0) throw new Error(armError(e));
-      startErr = armError(e);
-      break;
-    }
-  }
-  let rec: IMailRunRec = { ...base, jobs };
-  await saveRun(graph, loc, rec).catch((e) => warnings.push(`'하는 중' 기록을 저장하지 못했습니다(실행은 계속): ${armError(e)}`));
+  await checkFile(graph, loc, RUNNER_FILE, opts.allowed, '메일 그룹 자동 실행기 설정');
+  if (undoOf) await checkFile(graph, loc, RUNNER_LOG_FILE, opts.allowed, '메일 그룹 실행 기록');
 
-  const w = await waitJobs(d, cfg, jobs, {
-    waitMs: opts.waitMs,
-    onTick: (status, ms) => {
-      if (!opts.onTick) return;
-      const run = status.filter((s) => s === 'Running').length;
-      const min = Math.floor(ms / 60000);
-      opts.onTick(
-        `${run ? 'Exchange에서 바꾸는 중' : 'Azure가 실행기를 준비하는 중'}… ${min ? `${min}분 지남` : '방금 시작'}(보통 1~3분, 새로 만든 계정은 Exchange에 퍼질 때까지 몇 분 더). 이 화면을 닫아도 Azure에서 계속됩니다.`
-      );
-    }
-  });
-  const outs: (IRunnerJobOut | undefined)[] = chunks.map((_, i) => (i < jobs.length ? w.outs[i] : { ok: false, stage: 'start', error: startErr || '작업을 만들지 못했습니다.' }));
-  if (w.pending) {
-    // 끝난 작업 결과만 먼저 적는다(끝나지 않은 건은 결과 없음)
-    const partial = mergeResults(chunks, outs, ops);
-    rec = { ...rec, results: partial, status: 'running' };
-    await saveRun(graph, loc, rec, markUndo).catch((e) => warnings.push(`기록을 저장하지 못했습니다: ${armError(e)}`));
-    return { rec, pending: true, warnings };
+  try {
+    await saveRun(graph, loc, base);
+  } catch (e) {
+    throw new Error(`실행 기록을 저장하지 못해 시작하지 않았습니다(기록이 없으면 되돌릴 수 없어서). ${armError(e)}`);
   }
-  const results = mergeResults(chunks, outs, ops);
-  rec = { ...rec, results, status: 'running', finishedAt: new Date().toISOString() };
-  rec.status = finalStatus(rec, outs);
-  const firstErr = outs.find((o) => o && !o.ok);
-  if (firstErr) rec.error = `${firstErr.stage === 'connect' ? 'Exchange 연결 실패' : '실행기 오류'}: ${firstErr.error || ''}`.trim();
-  await saveRun(graph, loc, rec, markUndo).catch((e) => warnings.push(`결과 기록을 저장하지 못했습니다: ${armError(e)}`));
-  return { rec, pending: false, warnings };
+  const now = (): number => (d.now ? d.now().getTime() : Date.now());
+  try {
+    return await drive(graph, loc, cfg, base, [], d, { deadline: now() + (opts.waitMs === undefined ? RUNNER_WAIT_MS : opts.waitMs), allowStart: true, onTick: opts.onTick }, warnings);
+  } catch (e) {
+    // 작업을 하나도 만들지 못함: 빈 기록을 지운다
+    await removeRun(graph, loc, base.id).catch(() => undefined);
+    throw e;
+  }
 }
 
-/** '하는 중' 기록의 결과를 Azure에서 다시 읽는다(끝났으면 기록을 고쳐 저장) */
-export async function refreshRun(graph: Graph, loc: IStoreLocation, cfg: IRunnerConfig, rec: IMailRunRec, deps?: IRunnerDeps): Promise<IMailRunRec> {
-  if (rec.status !== 'running' || rec.simulated || !rec.jobs.length) return rec;
-  const d = deps || runnerDeps(graph);
-  const outs: (IRunnerJobOut | undefined)[] = [];
-  for (let i = 0; i < rec.jobs.length; i++) {
-    const r = await readJob(d, cfg, rec.jobs[i]);
-    outs.push(r.finished ? r.out || { ok: false, stage: 'job', error: r.exception || `작업이 '${r.status}' 상태로 끝났습니다.` } : undefined);
+const OLD_JOB_MS = 2 * 24 * 60 * 60 * 1000;
+
+/**
+ * '하는 중' 기록의 결과를 Azure에서 다시 읽는다. 시작하지 않은 묶음은 resume일 때만 이어서 시작한다
+ * (다른 창에서 아직 돌고 있을 수 있어 저절로 시작하지 않음). 끝났으면 기록을 고쳐 저장한다. 권한 오류(401·403)는 throw.
+ */
+export async function refreshRun(
+  graph: Graph,
+  loc: IStoreLocation,
+  cfg: IRunnerConfig,
+  rec: IMailRunRec,
+  opts: { deps?: IRunnerDeps; waitMs?: number; allowed?: string[]; resume?: boolean; onTick?: (text: string) => void } = {}
+): Promise<IRunOutcome> {
+  const warnings: string[] = [];
+  if (rec.status !== 'running' || rec.simulated) return { rec, pending: false, warnings };
+  const d = opts.deps || runnerDeps(graph);
+  const now = (): number => (d.now ? d.now().getTime() : Date.now());
+  const idx = chunksOf(rec);
+  const outs: (IRunnerJobOut | undefined)[] = idx.map(() => undefined);
+  if (opts.resume && rec.jobs.length < idx.length) await checkFile(graph, loc, RUNNER_FILE, opts.allowed, '메일 그룹 자동 실행기 설정');
+  for (let i = 0; i < rec.jobs.length && i < idx.length; i++) {
+    try {
+      const r = await readJob(d, cfg, rec.jobs[i]);
+      if (r.finished) outs[i] = r.out;
+    } catch (e) {
+      const s = st(e);
+      if (s === 401 || s === 403) throw new Error(armError(e));
+      if (s === 404 && now() - Date.parse(rec.at) > OLD_JOB_MS) {
+        outs[i] = { ok: false, stage: 'job', error: "Azure에 이 작업 기록이 없습니다(오래되어 지워졌을 수 있음). 결과를 알 수 없어 '실패한 것만 다시'로 다시 해 주세요(이미 된 건은 '이미 되어 있음'으로 나옴)." };
+      }
+    }
   }
-  const all = chunkOps(rec.ops);
-  const fullOuts = all.map((_, i) => (i < outs.length ? outs[i] : { ok: false, stage: 'start', error: '작업을 만들지 못했습니다.' }));
-  if (fullOuts.some((o) => !o)) {
-    // 일부만 끝남: 끝난 것만 결과에 넣어 둔다
-    const partial = mergeResults(all, fullOuts, rec.ops);
-    if (partial.length === (rec.results || []).length) return rec;
-    const mid: IMailRunRec = { ...rec, results: partial };
-    await saveRun(graph, loc, mid);
-    return mid;
+  if (!rec.jobs.length && now() - Date.parse(rec.at) > 60 * 60 * 1000) {
+    // 작업을 만들기 전에 끊긴 기록(1시간 지남): 아무것도 바뀌지 않았다
+    const done = settle(rec, idx.map(() => ({ ok: false, stage: 'start', error: '작업을 만들기 전에 멈췄습니다(아무것도 바꾸지 않음).' })));
+    await saveRun(graph, loc, done).catch((e) => warnings.push(`결과 기록을 저장하지 못했습니다: ${armError(e)}`));
+    return { rec: done, pending: false, warnings };
   }
-  const results = mergeResults(all, fullOuts, rec.ops);
-  const next: IMailRunRec = { ...rec, results, finishedAt: new Date().toISOString(), status: 'running' };
-  next.status = finalStatus(next, fullOuts);
-  const firstErr = fullOuts.find((o) => o && !o.ok);
-  if (firstErr) next.error = `${firstErr.stage === 'connect' ? 'Exchange 연결 실패' : '실행기 오류'}: ${firstErr.error || ''}`.trim();
-  await saveRun(graph, loc, next);
-  return next;
+  try {
+    return await drive(graph, loc, cfg, rec, outs, d, { deadline: now() + (opts.waitMs === undefined ? 60 * 1000 : opts.waitMs), allowStart: !!opts.resume, onTick: opts.onTick }, warnings);
+  } catch (e) {
+    warnings.push(armError(e));
+    return { rec, pending: true, warnings };
+  }
 }

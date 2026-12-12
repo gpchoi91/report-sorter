@@ -11,6 +11,7 @@ import {
   armBase,
   bufText,
   armError,
+  chunkIndexes,
   chunkOps,
   cleanLog,
   combineRecs,
@@ -104,11 +105,11 @@ describe('매개변수·결과', () => {
   });
   it('쪼갠 결과를 전체 번호로 합치고, 끝나지 않은 작업은 비워 둔다', () => {
     const all = normalizeOps([add('2@s.kr', 'a@s.kr'), add('2@s.kr', 'b@s.kr'), rem('1@s.kr', 'a@s.kr'), rem('1@s.kr', 'b@s.kr')]);
-    const chunks = chunkOps(all, 2);
+    const chunks = chunkIndexes(all, 2);
     expect(chunks).toHaveLength(2);
-    const r1 = mergeResults(chunks, [{ ok: true, results: [{ i: 0, r: 'ok' }, { i: 1, r: 'skipped' }] }, undefined], all);
+    const r1 = mergeResults(chunks, [{ ok: true, results: [{ i: 0, r: 'ok' }, { i: 1, r: 'skipped' }] }, undefined]);
     expect(r1).toHaveLength(2);
-    const r2 = mergeResults(chunks, [{ ok: true, results: [{ i: 0, r: 'ok' }] }, { ok: false, error: 'boom', results: [] }], all);
+    const r2 = mergeResults(chunks, [{ ok: true, results: [{ i: 0, r: 'ok' }] }, { ok: false, error: 'boom', results: [] }]);
     expect(r2).toHaveLength(4);
     expect(r2.filter((r) => r.r === 'fail').length).toBe(3);
     expect(r2.find((r) => r.r === 'fail' && r.e === 'boom')).toBeDefined();
@@ -195,6 +196,8 @@ describe('그룹·설정 검사', () => {
     expect(armError(new Error('AADSTS65001 consent'))).toContain('동의');
     expect(friendlyExo("Couldn't find object \"x\"")).toContain('30분');
     expect(friendlyExo('not allowed type: MailUniversalSecurityGroup')).toContain('보안 그룹');
+    expect(friendlyExo('group not allowed')).toContain('주소 모양');
+    expect(friendlyExo('member not in school')).toContain('학교 도메인');
   });
 });
 
@@ -387,7 +390,9 @@ describe('작업 실행(가짜 Azure)', () => {
   it('실패로 끝나고 결과 줄이 없으면 작업 오류', async () => {
     const f = fake((c) => (c.path.indexOf('/output') >= 0 ? new ArrayBuffer(0) : { properties: { status: 'Failed', exception: 'module missing' } }));
     const w = await waitJobs(f.d, cfg, ['j']);
-    expect(w.outs[0]).toEqual({ ok: false, stage: 'job', error: 'module missing' });
+    expect(w.outs[0]!.ok).toBe(false);
+    expect(w.outs[0]!.stage).toBe('job');
+    expect(w.outs[0]!.error).toContain('module missing');
   });
   it('시간 안에 안 끝나면 pending(작업은 Azure에서 계속)', async () => {
     let t = 0;

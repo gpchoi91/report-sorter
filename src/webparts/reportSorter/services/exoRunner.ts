@@ -41,16 +41,26 @@ export const EXO_MODULE_VERSION = '3.5.0';
 export const EXO_MODULE = 'ExchangeOnlineManagement';
 export const RUNBOOK_NAME = 'rs-mail-group-members';
 /** runbook 내용을 바꾸면 올린다 → 설정 화면이 '실행기 새로 고치기'를 띄움 */
-export const RUNBOOK_VERSION = 1;
+export const RUNBOOK_VERSION = 2;
 export const RUNNER_DEFAULTS = { resourceGroup: 'rs-report-sorter', account: 'rs-mail-runner', location: 'koreacentral' };
 
 export const RUNNER_FILE = `${CENTER_FOLDER}/메일 그룹 자동 실행기.json`;
 export const RUNNER_LOG_FILE = `${CENTER_FOLDER}/메일 그룹 실행 기록.json`;
 export const RUNNER_LOG_KEEP = 60;
 /** 작업 하나에 넣는 최대 건수(작업 매개변수 크기·시간 여유) */
-export const RUNNER_CHUNK = 300;
+export const RUNNER_CHUNK = 400;
+/** 실행기가 한 작업에서 받는 최대 건수(runbook도 같은 값으로 막음) */
+export const RUNNER_MAX_PER_JOB = 600;
 /** 결과를 기다리는 최대 시간(이후엔 Azure에서 계속 돌고, 기록을 다시 열면 결과를 읽는다) */
-export const RUNNER_WAIT_MS = 25 * 60 * 1000;
+export const RUNNER_WAIT_MS = 30 * 60 * 1000;
+/** 반 그룹 주소 모양 기본값(110@·201@·1010@): 실행기는 이 모양의 메일 그룹만 바꾼다 */
+export const DEFAULT_GROUP_PATTERN = '^[0-9]{3,4}@';
+/** Automation 변수 이름(구독 소유자만 바꿀 수 있어, 실행 권한만 있는 분이 허용 범위를 넓힐 수 없음) */
+export const PATTERN_VARIABLE = 'RsGroupPattern';
+/** 앱이 만든 리소스 표시(이 표시가 없는 같은 이름 계정은 건드리지 않음) */
+export const RUNNER_TAG = 'report-sorter mail group runner';
+/** 새 계정·바꾼 주소를 기다리는 안내(여러 화면에서 같은 말) */
+export const NEW_ACCOUNT_WAIT = "방금 만들었거나 주소를 바꾼 계정은 Exchange에 퍼지는 데 몇 분~30분 걸립니다. '찾지 못함' 실패가 나오면 30분쯤 뒤 '실패한 것만 다시'를 눌러 주세요.";
 
 export type RunnerCall = <T>(method: string, path: string, body?: unknown, headers?: Record<string, string>, scopes?: string[], raw?: boolean) => Promise<T>;
 
@@ -70,6 +80,8 @@ export interface IRunnerConfig {
   setupBy?: string;
   /** 시험 실행(연결 확인)이 성공한 때 */
   checkedAt?: string;
+  /** 실행기가 바꿀 수 있는 그룹 주소 모양(정규식, Automation 변수에도 같은 값) */
+  groupPattern?: string;
 }
 
 /** 메일 그룹 회원 바꾸기 한 건 */
@@ -112,13 +124,17 @@ export interface IMailRunRec {
   source: string;
   title: string;
   ops: IMailOp[];
-  /** Azure 작업 이름(쪼갠 순서대로) */
+  /** Azure 작업 이름(시작한 순서대로, 작업은 하나씩 차례로) */
   jobs: string[];
+  /** 작업마다 맡은 건 번호(ops 번호). 없으면(옛 기록) chunkOps로 다시 계산 */
+  chunks?: number[][];
   status: RunStatus;
   results?: IMailOpResult[];
   error?: string;
   /** 시험 주소에서 바꾸지 않고 기록만 */
   simulated?: boolean;
+  /** Exchange에서 바꾸지 않고 확인만(DryRun) */
+  dry?: boolean;
   /** 이 기록이 되돌린 기록 id(여럿이면 쉼표로) */
   undoOf?: string;
   /** 이 기록을 되돌린 기록 id */
@@ -183,21 +199,21 @@ export function conflictingOps(ops: IMailOp[]): string[] {
 
 /**
  * 작업 나누기: 한 학생의 넣기·빼기는 같은 작업에 둔다(실행기가 '넣기 실패 → 빼지 않음'을 한 작업 안에서만 지킴).
- * 결과 번호(i)는 각 작업 안 번호라, 합칠 때 offset을 더한다.
+ * 돌려주는 것은 작업마다 맡은 건 번호(ops 번호), 작업 안에서도 넣기 먼저.
  */
-export function chunkOps(ops: IMailOp[], size: number = RUNNER_CHUNK): IMailOp[][] {
-  const byMember: { [m: string]: IMailOp[] } = {};
+export function chunkIndexes(ops: IMailOp[], size: number = RUNNER_CHUNK): number[][] {
+  const byMember: { [m: string]: number[] } = {};
   const order: string[] = [];
-  ops.forEach((o) => {
+  ops.forEach((o, i) => {
     const k = lower(o.m);
     if (!byMember[k]) {
       byMember[k] = [];
       order.push(k);
     }
-    byMember[k].push(o);
+    byMember[k].push(i);
   });
-  const chunks: IMailOp[][] = [];
-  let cur: IMailOp[] = [];
+  const chunks: number[][] = [];
+  let cur: number[] = [];
   order.forEach((k) => {
     const list = byMember[k];
     if (cur.length && cur.length + list.length > size) {
@@ -207,8 +223,11 @@ export function chunkOps(ops: IMailOp[], size: number = RUNNER_CHUNK): IMailOp[]
     cur = cur.concat(list);
   });
   if (cur.length) chunks.push(cur);
-  // 각 작업 안에서도 넣기 먼저
-  return chunks.map((c) => c.filter((o) => o.op === 'add').concat(c.filter((o) => o.op === 'remove')));
+  return chunks.map((c) => c.filter((i) => ops[i].op === 'add').concat(c.filter((i) => ops[i].op === 'remove')));
+}
+
+export function chunkOps(ops: IMailOp[], size: number = RUNNER_CHUNK): IMailOp[][] {
+  return chunkIndexes(ops, size).map((c) => c.map((i) => ops[i]));
 }
 
 /** 실행기 매개변수(JSON을 base64로: Automation이 JSON 모양 매개변수를 객체로 바꾸는 일을 피함) */
@@ -246,27 +265,22 @@ export function parseJobOutput(text: string): IRunnerJobOut | undefined {
 }
 
 /**
- * 쪼갠 작업 결과를 전체 번호로 합친다. 아직 끝나지 않은 작업(outs[i] 없음)의 건은 결과를 넣지 않는다(기다리는 중).
+ * 작업별 결과를 전체 번호로 합친다. 아직 끝나지 않은 작업(outs[i] 없음)의 건은 결과를 넣지 않는다(기다리는 중).
  * 끝난 작업에 결과 줄이 없는 건은 실패(까닭: 작업 오류).
  */
-export function mergeResults(chunks: IMailOp[][], outs: (IRunnerJobOut | undefined)[], allOps: IMailOp[]): IMailOpResult[] {
-  const key = (o: IMailOp): string => `${o.op}|${lower(o.g)}|${lower(o.m)}`;
-  const index: { [k: string]: number } = {};
-  allOps.forEach((o, i) => (index[key(o)] = i));
-  const res: (IMailOpResult | undefined)[] = allOps.map(() => undefined);
-  chunks.forEach((c, ci) => {
+export function mergeResults(chunkIdx: number[][], outs: (IRunnerJobOut | undefined)[]): IMailOpResult[] {
+  const res: IMailOpResult[] = [];
+  chunkIdx.forEach((c, ci) => {
     const out = outs[ci];
     if (!out) return;
     const byI: { [i: number]: IMailOpResult } = {};
     (out.results || []).forEach((r) => (byI[r.i] = r));
-    c.forEach((o, j) => {
-      const at = index[key(o)];
-      if (at === undefined) return;
+    c.forEach((at, j) => {
       const r = byI[j];
-      res[at] = r ? { i: at, r: r.r, ...(r.e ? { e: r.e } : {}) } : { i: at, r: 'fail', e: out.error || '결과를 받지 못했습니다.' };
+      res.push(r ? { i: at, r: r.r, ...(r.e ? { e: r.e } : {}) } : { i: at, r: 'fail', e: out.error || '결과를 받지 못했습니다.' });
     });
   });
-  return res.filter((r): r is IMailOpResult => !!r);
+  return res.sort((a, b) => a.i - b.i);
 }
 
 export interface IRunSummary {
@@ -421,6 +435,9 @@ export function stateText(r?: IMailOpResult): string {
 /** Exchange 영어 오류를 짧은 한국어로 */
 export function friendlyExo(e: string): string {
   const s = String(e || '');
+  if (/group not allowed/i.test(s)) return '실행기가 맡는 반 그룹 주소 모양이 아닙니다(PowerShell 명령으로 바꿔 주세요).';
+  if (/member not in school/i.test(s)) return '학교 도메인 계정이 아니라 넣거나 빼지 않았습니다.';
+  if (/pattern variable missing/i.test(s)) return "실행기 설정(반 그룹 주소 모양)이 없습니다. 관리 › 메일 그룹 자동 실행에서 '다시 설정하기'를 눌러 주세요.";
   if (/couldn.?t be found|could not be found|couldn.?t find|not found/i.test(s)) return 'Exchange에서 계정이나 그룹을 아직 찾지 못했습니다(새로 만들거나 주소를 바꾼 계정은 Exchange에 퍼지는 데 30분쯤 걸림). 조금 뒤 \'실패한 것만 다시\'를 눌러 주세요.';
   if (/not allowed type|보안 그룹|security group/i.test(s)) return '메일 사용 보안 그룹은 자동 실행하지 않습니다(PowerShell 명령으로).';
   if (/access ?denied|not authorized|unauthorized|forbidden/i.test(s)) return 'Exchange 권한이 없습니다(실행기에 Exchange 관리자 역할이 반영되지 않았을 수 있음, 최대 1시간).';
@@ -466,7 +483,18 @@ export function runbookScript(): string {
     "  Out-Result @{ ok = $false; stage = 'input'; error = 'bad input' }",
     '  return',
     '}',
-    "if ($ops.Count -gt 500) { Out-Result @{ ok = $false; stage = 'input'; error = 'too many (max 500)' }; return }",
+    `if ($ops.Count -gt ${600}) { Out-Result @{ ok = $false; stage = 'input'; error = 'too many (max ${600})' }; return }`,
+    '# 바꿀 수 있는 그룹 주소 모양: 구독 소유자만 바꾸는 Automation 변수(실행 권한만 있는 분은 넓힐 수 없음)',
+    'try {',
+    `  $pat = [string](Get-AutomationVariable -Name '${'RsGroupPattern'}')`,
+    "  if (-not $pat) { throw 'empty' }",
+    '} catch {',
+    "  Out-Result @{ ok = $false; stage = 'config'; error = 'group pattern variable missing' }",
+    '  return',
+    '}',
+    '# 회원은 학교 도메인 계정만',
+    '$domains = @{}',
+    'try { foreach ($d in @(Get-AcceptedDomain -ErrorAction Stop)) { $domains[([string]$d.DomainName).ToLower()] = $true } } catch { }',
     "$dry = ($DryRun -eq '1' -or $DryRun -eq 'True')",
     "$mailRe = '^[^@\\s''\"`;|&<>]+@[^@\\s''\"`;|&<>]+\\.[^@\\s''\"`;|&<>]+$'",
     '$groups = @{}',
@@ -488,20 +516,42 @@ export function runbookScript(): string {
     'function Test-Op($o) {',
     "  if (-not ($o.op -eq 'add' -or $o.op -eq 'remove')) { return 'bad op' }",
     "  if (-not ([string]$o.g -match $mailRe) -or -not ([string]$o.m -match $mailRe)) { return 'bad address' }",
+    "  if (-not ([string]$o.g -match $pat)) { return 'group not allowed' }",
+    "  $md = ([string]$o.m).Split('@')[1].ToLower()",
+    "  if ($domains.Count -gt 0 -and -not $domains.ContainsKey($md)) { return 'member not in school' }",
     '  $gi = Get-G ([string]$o.g)',
     "  if ($gi.type -eq 'notfound') { return ('group not found: ' + $gi.err) }",
     "  if (-not $gi.ok) { return ('not allowed type: ' + $gi.type) }",
     '  return $null',
     '}',
+    "$busyRe = 'throttl|budget|server busy|try again|temporar|timed? ?out'",
     'function Do-Add([int]$i, $o) {',
-    '  try {',
-    '    Add-DistributionGroupMember -Identity ([string]$o.g) -Member ([string]$o.m) -BypassSecurityGroupManagerCheck -ErrorAction Stop',
-    "    Set-R $i 'ok' $null; return 'ok'",
-    '  } catch {',
-    '    $msg = [string]$_.Exception.Message',
-    "    if ($msg -match 'already a member') { Set-R $i 'already' $null; return 'ok' }",
-    "    if ($msg -match \"couldn.?t be found|could not be found|couldn.?t find|ManagementObjectNotFound\") { Set-R $i 'fail' $msg; return 'notfound' }",
-    "    Set-R $i 'fail' $msg; return 'fail'",
+    '  for ($t = 0; $t -lt 3; $t++) {',
+    '    try {',
+    '      Add-DistributionGroupMember -Identity ([string]$o.g) -Member ([string]$o.m) -BypassSecurityGroupManagerCheck -ErrorAction Stop | Out-Null',
+    "      Set-R $i 'ok' $null; return 'ok'",
+    '    } catch {',
+    '      $msg = [string]$_.Exception.Message',
+    "      if ($msg -match 'already a member') { Set-R $i 'already' $null; return 'ok' }",
+    "      if ($msg -match \"couldn.?t be found|could not be found|couldn.?t find|ManagementObjectNotFound\") { Set-R $i 'fail' $msg; return 'notfound' }",
+    "      if ($t -lt 2 -and $msg -match $busyRe) { Start-Sleep -Seconds 20; continue }",
+    "      Set-R $i 'fail' $msg; return 'fail'",
+    '    }',
+    '  }',
+    "  return 'fail'",
+    '}',
+    'function Do-Remove([int]$i, $o) {',
+    '  for ($t = 0; $t -lt 3; $t++) {',
+    '    try {',
+    '      Remove-DistributionGroupMember -Identity ([string]$o.g) -Member ([string]$o.m) -BypassSecurityGroupManagerCheck -Confirm:$false -ErrorAction Stop | Out-Null',
+    "      Set-R $i 'ok' $null; return",
+    '    } catch {',
+    '      $msg = [string]$_.Exception.Message',
+    '      # 그룹에 없거나 계정이 지워져 없으면: 이미 빠진 것',
+    "      if ($msg -match \"isn.t a member|is not a member|not a member|couldn.?t be found|could not be found|couldn.?t find|ManagementObjectNotFound\") { Set-R $i 'already' $null; return }",
+    "      if ($t -lt 2 -and $msg -match $busyRe) { Start-Sleep -Seconds 20; continue }",
+    "      Set-R $i 'fail' $msg; return",
+    '    }',
     '  }',
     '}',
     '$adds = @()',
@@ -527,13 +577,7 @@ export function runbookScript(): string {
     'foreach ($i in $removes) {',
     '  $o = $ops[$i]',
     "  if ($addBad.ContainsKey(([string]$o.m).ToLower())) { Set-R $i 'skipped' $null; continue }",
-    '  try {',
-    '    Remove-DistributionGroupMember -Identity ([string]$o.g) -Member ([string]$o.m) -BypassSecurityGroupManagerCheck -Confirm:$false -ErrorAction Stop',
-    "    Set-R $i 'ok' $null",
-    '  } catch {',
-    '    $msg = [string]$_.Exception.Message',
-    "    if ($msg -match \"isn't a member|is not a member|not a member\") { Set-R $i 'already' $null } else { Set-R $i 'fail' $msg }",
-    '  }',
+    '  Do-Remove $i $o',
     '}',
     '$list = @()',
     'for ($i = 0; $i -lt $ops.Count; $i++) { if ($res.ContainsKey($i)) { $list += $res[$i] } }',
@@ -603,15 +647,52 @@ export interface ISetupStep {
 }
 
 export const SETUP_STEPS: ISetupStep[] = [
-  { key: 'provider', label: 'Azure 구독에 Automation 서비스 등록' },
+  { key: 'consent', label: '권한 동의 받기(Azure·Microsoft 365)' },
+  { key: 'provider', label: 'Azure 구독에 자동 실행 서비스 켜기' },
   { key: 'rg', label: '리소스 그룹 만들기' },
-  { key: 'account', label: 'Automation 계정(관리 ID) 만들기' },
-  { key: 'module', label: 'Exchange Online 모듈 넣기(5~15분)' },
-  { key: 'runbook', label: '실행기(runbook) 올리기' },
-  { key: 'exoPerm', label: '관리 ID에 Exchange.ManageAsApp 권한 주기' },
-  { key: 'exoRole', label: '관리 ID에 Exchange 관리자 역할 주기' },
+  { key: 'account', label: '실행기 계정 만들기' },
+  { key: 'module', label: 'Exchange 연결 도구 넣기(5~15분)' },
+  { key: 'variable', label: '바꿀 수 있는 반 그룹 주소 모양 저장' },
+  { key: 'runbook', label: '실행 프로그램 올리기' },
+  { key: 'exoPerm', label: '실행기에 메일 그룹 변경 권한 주기' },
+  { key: 'exoRole', label: '실행기에 Exchange 관리자 역할 주기' },
   { key: 'save', label: '설정 저장' }
 ];
+
+/** 반 그룹 주소 모양 검사(정규식) */
+export function patternProblem(p: string | undefined): string | undefined {
+  const v = String(p || '').trim();
+  if (!v) return '바꿀 수 있는 반 그룹 주소 모양을 적어 주세요.';
+  if (v.length > 200) return '주소 모양이 너무 깁니다.';
+  if (!/^\^/.test(v) || v.indexOf('@') < 0) return "주소 모양은 '^'로 시작하고 '@'를 넣어 주세요(예: ^[0-9]{3,4}@).";
+  try {
+    // eslint-disable-next-line no-new
+    new RegExp(v);
+  } catch {
+    return '주소 모양(정규식)이 올바르지 않습니다.';
+  }
+  if (/^\^\.[*+]|^\^\[\^?\]|\.\*@/.test(v)) return '모든 그룹이 맞는 모양은 쓸 수 없습니다.';
+  return undefined;
+}
+
+/** 실행기로 바꿀 수 있는 그룹 주소인지(앱 쪽 미리 거르기, 실행기도 같은 검사) */
+export function groupAllowed(cfg: Pick<IRunnerConfig, 'groupPattern'> | undefined, mail: string): boolean {
+  const p = (cfg && cfg.groupPattern) || DEFAULT_GROUP_PATTERN;
+  try {
+    return new RegExp(p, 'i').test(String(mail || '').trim());
+  } catch {
+    return false;
+  }
+}
+
+/** Automation 변수에 그룹 주소 모양 저장 */
+export async function ensurePatternVariable(d: IRunnerDeps, c: IRunnerConfig): Promise<void> {
+  const v = (c.groupPattern || DEFAULT_GROUP_PATTERN).trim();
+  await arm(d, 'PUT', `${armBase(c)}/variables/${PATTERN_VARIABLE}?api-version=${AUTOMATION_API}`, {
+    name: PATTERN_VARIABLE,
+    properties: { value: JSON.stringify(v), isEncrypted: false, description: '대진고 편의 기능: 메일 그룹 자동 실행기가 바꿀 수 있는 그룹 주소 모양' }
+  });
+}
 
 export async function ensureProvider(d: IRunnerDeps, sub: string): Promise<void> {
   const sleep = d.sleep || defaultSleep;
@@ -635,10 +716,11 @@ export async function ensureResourceGroup(d: IRunnerDeps, c: IRunnerConfig): Pro
   } catch (e) {
     if (st(e) !== 404) throw e;
   }
-  await arm(d, 'PUT', url, { location: c.location, tags: { purpose: 'report-sorter mail group runner' } });
+  await arm(d, 'PUT', url, { location: c.location, tags: { purpose: RUNNER_TAG } });
 }
 
 interface IAccountRes {
+  tags?: { [k: string]: string };
   identity?: { type?: string; principalId?: string };
   properties?: { state?: string };
 }
@@ -653,10 +735,12 @@ export async function ensureAccount(d: IRunnerDeps, c: IRunnerConfig): Promise<s
   } catch (e) {
     if (st(e) !== 404) throw e;
   }
+  if (cur && !(cur.tags && cur.tags.purpose === RUNNER_TAG))
+    throw new Error(`같은 이름(${c.account})의 Automation 계정이 이미 있지만 이 앱이 만든 것이 아닙니다. 다른 이름을 적어 주세요.`);
   if (!cur || !cur.identity || !cur.identity.principalId || !/SystemAssigned/.test(cur.identity.type || '')) {
     const body = cur
       ? { identity: { type: cur.identity && /UserAssigned/.test(cur.identity.type || '') ? 'SystemAssigned, UserAssigned' : 'SystemAssigned' } }
-      : { location: c.location, identity: { type: 'SystemAssigned' }, properties: { sku: { name: 'Basic' }, publicNetworkAccess: true }, tags: { purpose: 'report-sorter mail group runner' } };
+      : { location: c.location, identity: { type: 'SystemAssigned' }, properties: { sku: { name: 'Basic' }, publicNetworkAccess: true }, tags: { purpose: RUNNER_TAG } };
     cur = await arm<IAccountRes>(d, cur ? 'PATCH' : 'PUT', url, body);
   }
   for (let i = 0; i < 24 && !(cur && cur.identity && cur.identity.principalId); i++) {
@@ -692,7 +776,7 @@ export async function ensureModule(d: IRunnerDeps, c: IRunnerConfig, onWait?: (t
   const sleep = d.sleep || defaultSleep;
   let cur = await moduleState(d, c);
   if (cur.state === 'ready' && cur.version === EXO_MODULE_VERSION) return;
-  if (cur.state !== 'importing') {
+  if (cur.state !== 'importing' || (cur.version && cur.version !== EXO_MODULE_VERSION)) {
     await arm(d, 'PUT', `${armBase(c)}/modules/${EXO_MODULE}?api-version=${AUTOMATION_API}`, {
       properties: { contentLink: { uri: `https://www.powershellgallery.com/api/v2/package/${EXO_MODULE}/${EXO_MODULE_VERSION}` } }
     });
@@ -701,7 +785,7 @@ export async function ensureModule(d: IRunnerDeps, c: IRunnerConfig, onWait?: (t
   for (let i = 0; i < 240; i++) {
     await sleep(5000);
     cur = await moduleState(d, c);
-    if (cur.state === 'ready') return;
+    if (cur.state === 'ready' && cur.version === EXO_MODULE_VERSION) return;
     if (cur.state === 'failed') throw new Error(`Exchange 모듈을 넣지 못했습니다: ${cur.error || '까닭 모름'}. 다시 눌러 주세요.`);
     if (onWait) onWait(`Exchange 모듈을 넣는 중… ${Math.round((Date.now() - start) / 60000)}분 지남(보통 5~15분, 이 화면을 닫아도 Azure에서 계속됩니다)`);
   }
@@ -754,6 +838,21 @@ interface ISp {
   displayName?: string;
 }
 
+/** 방금 만든 관리 ID가 디렉터리에 퍼지기 전 400/404면 기다렸다 다시(최대 1분) */
+async function postRetry(d: IRunnerDeps, path: string, body: unknown): Promise<void> {
+  const sleep = d.sleep || defaultSleep;
+  for (let i = 0; ; i++) {
+    try {
+      await d.call('POST', path, body, undefined, RUNNER_SETUP_SCOPES);
+      return;
+    } catch (e) {
+      const s = st(e);
+      if (i >= 11 || (s !== 400 && s !== 404) || /already exists|conflict/i.test(String((e as Error).message || ''))) throw e;
+      await sleep(5000);
+    }
+  }
+}
+
 /** 관리 ID에 Exchange.ManageAsApp(앱 전용으로 Exchange 쓰기) 주기 */
 export async function ensureExoPermission(d: IRunnerDeps, principalId: string): Promise<'added' | 'had'> {
   const sleep = d.sleep || defaultSleep;
@@ -772,7 +871,7 @@ export async function ensureExoPermission(d: IRunnerDeps, principalId: string): 
     }
   }
   if (((has && has.value) || []).some((a) => a.appRoleId === MANAGE_AS_APP_ROLE && a.resourceId === exoSp.id)) return 'had';
-  await d.call('POST', `/servicePrincipals/${principalId}/appRoleAssignments`, { principalId, resourceId: exoSp.id, appRoleId: MANAGE_AS_APP_ROLE }, undefined, RUNNER_SETUP_SCOPES);
+  await postRetry(d, `/servicePrincipals/${principalId}/appRoleAssignments`, { principalId, resourceId: exoSp.id, appRoleId: MANAGE_AS_APP_ROLE });
   return 'added';
 }
 
@@ -787,7 +886,7 @@ export async function ensureExoRole(d: IRunnerDeps, principalId: string): Promis
   );
   if ((r.value || []).some((a) => a.roleDefinitionId === EXCHANGE_ADMIN_ROLE && (a.directoryScopeId || '/') === '/')) return 'had';
   try {
-    await d.call('POST', '/roleManagement/directory/roleAssignments', { principalId, roleDefinitionId: EXCHANGE_ADMIN_ROLE, directoryScopeId: '/' }, undefined, RUNNER_SETUP_SCOPES);
+    await postRetry(d, '/roleManagement/directory/roleAssignments', { principalId, roleDefinitionId: EXCHANGE_ADMIN_ROLE, directoryScopeId: '/' });
   } catch (e) {
     // 거의 동시에 다른 관리자가 준 경우
     if (st(e) === 409 || /already exists|conflict/i.test(String((e as Error).message || ''))) return 'had';
@@ -801,6 +900,7 @@ export interface IOperator {
   assignmentId: string;
   principalId: string;
   roleName: 'operator' | 'owner' | 'contributor' | 'other';
+  principalType?: string;
   /** 이 범위에 직접 준 것인지(위에서 물려받은 것은 앱이 빼지 않음) */
   direct: boolean;
 }
@@ -814,7 +914,7 @@ const ROLE_NAMES: { [id: string]: IOperator['roleName'] } = {
 /** 실행기에 권한이 있는 분(Azure 역할 할당) */
 export async function listOperators(d: IRunnerDeps, c: IRunnerConfig): Promise<IOperator[]> {
   const scope = armBase(c).slice(ARM.length);
-  const r = await arm<{ value?: { id: string; properties: { principalId: string; roleDefinitionId: string; scope: string } }[] }>(
+  const r = await arm<{ value?: { id: string; properties: { principalId: string; roleDefinitionId: string; scope: string; principalType?: string } }[] }>(
     d,
     'GET',
     `${armBase(c)}/providers/Microsoft.Authorization/roleAssignments?api-version=${AUTH_API}&$filter=atScope()`
@@ -825,6 +925,7 @@ export async function listOperators(d: IRunnerDeps, c: IRunnerConfig): Promise<I
       assignmentId: a.id,
       principalId: a.properties.principalId,
       roleName: ROLE_NAMES[rid] || 'other',
+      principalType: a.properties.principalType,
       direct: lower(a.properties.scope) === lower(scope)
     };
   });
@@ -834,7 +935,14 @@ export async function listOperators(d: IRunnerDeps, c: IRunnerConfig): Promise<I
  * 실행 권한 맞추기: 사람(개체 id) 목록에 Automation Operator를 주고, 이 실행기에 직접 준 Operator 가운데 목록에 없는 분은 뺀다.
  * 소유자·기여자 역할이나 위에서 물려받은 역할은 건드리지 않는다.
  */
-export async function syncOperators(d: IRunnerDeps, c: IRunnerConfig, want: string[], rand?: () => number): Promise<{ added: string[]; removed: string[]; failed: string[] }> {
+export async function syncOperators(
+  d: IRunnerDeps,
+  c: IRunnerConfig,
+  want: string[],
+  rand?: () => number,
+  /** false면 빼기는 하지 않음(명단 일부를 확인하지 못했을 때) */
+  allowRemove: boolean = true
+): Promise<{ added: string[]; removed: string[]; failed: string[] }> {
   const cur = await listOperators(d, c);
   const ops = cur.filter((x) => x.roleName === 'operator');
   const wantSet: { [id: string]: boolean } = {};
@@ -860,7 +968,8 @@ export async function syncOperators(d: IRunnerDeps, c: IRunnerConfig, want: stri
     }
   }
   for (const x of ops) {
-    if (wantSet[x.principalId] || !x.direct) continue;
+    // 앱이 사람에게 준 역할만 뺀다(그룹·서비스 주체에 직접 준 것은 그대로)
+    if (!allowRemove || wantSet[x.principalId] || !x.direct || (x.principalType && x.principalType !== 'User')) continue;
     try {
       await arm(d, 'DELETE', `${ARM}${x.assignmentId}?api-version=${AUTH_API}`);
       removed.push(x.principalId);
@@ -883,57 +992,101 @@ export async function startJob(d: IRunnerDeps, c: IRunnerConfig, ops: IMailOp[],
   });
 }
 
-/** 작업 상태와(끝났으면) 결과 */
-export async function readJob(d: IRunnerDeps, c: IRunnerConfig, jobId: string): Promise<{ status: string; finished?: 'done' | 'failed'; out?: IRunnerJobOut; exception?: string }> {
+export interface IJobRead {
+  status: string;
+  /** 끝났고 결과(또는 결과 없음 확정)가 있음 */
+  finished?: 'done' | 'failed';
+  out?: IRunnerJobOut;
+  exception?: string;
+}
+
+/**
+ * 작업 상태와(끝났으면) 결과. 끝났는데 결과 줄을 못 읽으면 몇 번 다시 읽고,
+ * 그래도 없으면: 정상 끝(Completed)은 '아직'으로 두고(다음에 다시 읽음), 실패로 끝난 작업은 '결과 모름'으로 확정.
+ */
+export async function readJob(d: IRunnerDeps, c: IRunnerConfig, jobId: string): Promise<IJobRead> {
+  const sleep = d.sleep || defaultSleep;
   const j = await arm<{ properties?: { status?: string; exception?: string } }>(d, 'GET', `${armBase(c)}/jobs/${jobId}?api-version=${AUTOMATION_API}`);
   const status = String((j.properties && j.properties.status) || '');
   const finished = jobFinished(status);
   if (!finished) return { status };
-  let out: IRunnerJobOut | undefined;
-  try {
-    const buf = await arm<ArrayBuffer | string>(d, 'GET', `${armBase(c)}/jobs/${jobId}/output?api-version=${AUTOMATION_API}`, undefined, undefined, true);
-    out = parseJobOutput(bufText(buf));
-  } catch {
-    out = undefined;
-  }
   const exception = j.properties && j.properties.exception ? String(j.properties.exception) : undefined;
-  return { status, finished: out ? (finished === 'done' ? 'done' : 'failed') : finished, out, exception };
+  let out: IRunnerJobOut | undefined;
+  for (let t = 0; t < 3 && !out; t++) {
+    if (t) await sleep(3000);
+    try {
+      const buf = await arm<ArrayBuffer | string>(d, 'GET', `${armBase(c)}/jobs/${jobId}/output?api-version=${AUTOMATION_API}`, undefined, undefined, true);
+      out = parseJobOutput(bufText(buf));
+    } catch {
+      out = undefined;
+    }
+  }
+  if (out) return { status, finished: finished === 'done' ? 'done' : 'failed', out, exception };
+  if (finished === 'done') return { status };
+  return {
+    status,
+    finished: 'failed',
+    exception,
+    out: { ok: false, stage: 'job', error: `작업이 '${status}' 상태로 끝나 결과를 알 수 없습니다${exception ? `(${exception.slice(0, 200)})` : ''}. '실패한 것만 다시'는 안전합니다(이미 된 건은 '이미 되어 있음'으로 나옴).` }
+  };
 }
 
-/** 여러 작업이 모두 끝날 때까지 기다린다(최대 waitMs). 끝나지 않은 작업은 undefined */
+/** 작업 하나가 끝날 때까지 기다린다(마감 시각까지). 같은 권한·없음 오류가 3번 이어지면 멈춘다 */
+export async function waitJob(
+  d: IRunnerDeps,
+  c: IRunnerConfig,
+  jobId: string,
+  opts: { deadline: number; every?: number; onTick?: (status: string, elapsedMs: number) => void }
+): Promise<IRunnerJobOut | undefined> {
+  const sleep = d.sleep || defaultSleep;
+  const now = (): number => (d.now ? d.now().getTime() : Date.now());
+  const start = now();
+  let hard = 0;
+  let status = 'New';
+  for (;;) {
+    try {
+      const r = await readJob(d, c, jobId);
+      hard = 0;
+      status = r.status;
+      if (r.finished) return r.out;
+    } catch (e) {
+      const s = st(e);
+      if (s === 401 || s === 403 || s === 404) {
+        hard++;
+        if (hard >= 3) throw new Error(armError(e));
+      }
+      // 잠깐의 오류는 다음 번에 다시 읽는다(작업은 Azure에서 계속 돈다)
+    }
+    if (opts.onTick) opts.onTick(status, now() - start);
+    if (now() >= opts.deadline) return undefined;
+    await sleep(opts.every || 5000);
+  }
+}
+
+/** 여러 작업을 기다린다(시험·옛 호출용). 끝나지 않은 작업은 undefined */
 export async function waitJobs(
   d: IRunnerDeps,
   c: IRunnerConfig,
   jobs: string[],
   opts: { waitMs?: number; every?: number; onTick?: (status: string[], elapsedMs: number) => void } = {}
-): Promise<{ outs: (IRunnerJobOut | undefined)[]; pending: boolean; errors: string[] }> {
-  const sleep = d.sleep || defaultSleep;
+): Promise<{ outs: (IRunnerJobOut | undefined)[]; pending: boolean }> {
   const now = (): number => (d.now ? d.now().getTime() : Date.now());
-  const start = now();
-  const outs: (IRunnerJobOut | undefined)[] = jobs.map(() => undefined);
-  const done: boolean[] = jobs.map(() => false);
-  const errors: string[] = jobs.map(() => '');
-  const status: string[] = jobs.map(() => 'New');
-  for (;;) {
-    for (let i = 0; i < jobs.length; i++) {
-      if (done[i]) continue;
-      try {
-        const r = await readJob(d, c, jobs[i]);
-        status[i] = r.status;
-        if (r.finished) {
-          done[i] = true;
-          outs[i] = r.out || { ok: false, stage: 'job', error: r.exception || `작업이 '${r.status}' 상태로 끝났습니다.` };
-        }
-      } catch (e) {
-        // 잠깐의 오류는 다음 번에 다시 읽는다(작업은 Azure에서 계속 돈다)
-        errors[i] = armError(e);
-      }
+  const deadline = now() + (opts.waitMs === undefined ? RUNNER_WAIT_MS : opts.waitMs);
+  const outs: (IRunnerJobOut | undefined)[] = [];
+  for (let i = 0; i < jobs.length; i++) {
+    outs.push(
+      await waitJob(d, c, jobs[i], {
+        deadline,
+        every: opts.every,
+        onTick: (stt, ms) => opts.onTick && opts.onTick(jobs.map((_, k) => (k < i ? 'Completed' : k === i ? stt : 'New')), ms)
+      })
+    );
+    if (!outs[i]) {
+      while (outs.length < jobs.length) outs.push(undefined);
+      return { outs, pending: true };
     }
-    if (done.every((x) => x)) return { outs, pending: false, errors: errors.filter((x) => x) };
-    if (opts.onTick) opts.onTick(status.slice(), now() - start);
-    if (now() - start >= (opts.waitMs === undefined ? RUNNER_WAIT_MS : opts.waitMs)) return { outs, pending: true, errors: errors.filter((x) => x) };
-    await sleep(opts.every || 5000);
   }
+  return { outs, pending: false };
 }
 
 /** 결과가 다 모였을 때 기록 상태 */

@@ -5,8 +5,21 @@ import { Graph } from '../services/graph';
 import { IAppData } from '../services/config';
 import { audit } from '../services/audit';
 import { isTestEnv } from '../services/env';
-import { IMailOp, IMailOpResult, IMailRunRec, IRunnerConfig, combineRecs, failedOps, normalizeOps, stateText, summarize, undoOps } from '../services/exoRunner';
-import { loadRunnerConfig, runMailOps } from '../services/exoRunnerStore';
+import {
+  IMailOp,
+  IMailOpResult,
+  IMailRunRec,
+  IRunnerConfig,
+  NEW_ACCOUNT_WAIT,
+  combineRecs,
+  failedOps,
+  groupAllowed,
+  normalizeOps,
+  stateText,
+  summarize,
+  undoOps
+} from '../services/exoRunner';
+import { loadRunnerConfig, refreshRun, runMailOps } from '../services/exoRunnerStore';
 import { ConfirmRun, ScriptBox, Upn } from './M365Parts';
 
 /** 실행기 설정 읽기(없으면 undefined, 읽는 중이면 loading) */
@@ -109,6 +122,8 @@ interface IBoxProps {
   source: string;
   /** 기록 제목 */
   title: string;
+  /** 관리자·담당자 메일(설정·기록 파일을 다른 분이 고쳤는지 확인) */
+  allowed?: string[];
   /** 실행기를 못 쓸 때(또는 직접 하고 싶을 때) 보여 줄 PowerShell 명령 */
   script?: string;
   scriptTitle?: string;
@@ -121,9 +136,15 @@ interface IBoxProps {
   autoStart?: boolean;
   /** 확인 창 없이 실행(한 건짜리) */
   noConfirm?: boolean;
+  /** 한 건짜리: 제목·표 없이 단추와 결과만 */
+  compact?: boolean;
+  onStarted?: () => void;
+  /** 실행 중 알림(다른 탭으로 못 가게 할 때) */
   onBusy?: (busy: boolean) => void;
   onDone?: (rec: IMailRunRec) => void;
 }
+
+const errText = (e: unknown): string => String((e as Error).message || e);
 
 /**
  * 메일 그룹 회원 바꾸기 상자(1.91.0): 실행기가 설정돼 있으면 '앱에서 바로 바꾸기' 단추,
@@ -137,17 +158,39 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
   /** 이 상자에서 한 기록(처음 + 실패한 것만 다시…) */
   const [recs, setRecs] = React.useState<IMailRunRec[]>([]);
   const [undoRec, setUndoRec] = React.useState<IMailRunRec | undefined>();
-  const [pending, setPending] = React.useState(false);
+  /** 아직 끝나지 않은 기록(결과 다시 읽기) */
+  const [pendingRec, setPendingRec] = React.useState<{ rec: IMailRunRec; resumable?: boolean } | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
   const [warn, setWarn] = React.useState<string[]>([]);
   const lock = React.useRef(false);
   const started = React.useRef(false);
-  const ops = React.useMemo(() => normalizeOps(p.ops), [p.ops]);
+  const all = React.useMemo(() => normalizeOps(p.ops), [p.ops]);
+  // 실행기가 맡는 그룹 모양(예: 110@)에 맞는 것만. 나머지는 명령으로
+  const ops = React.useMemo(() => all.filter((o) => groupAllowed(cfg, o.g)), [all, cfg]);
+  const outside = all.length - ops.length;
+  const onBusy = p.onBusy;
+  React.useEffect(() => {
+    if (onBusy) onBusy(!!busy);
+  }, [!!busy]);
+  React.useEffect(
+    () => () => {
+      if (onBusy) onBusy(false);
+    },
+    []
+  );
   const me = { by: p.app.me.displayName, email: (p.app.me.mail || p.app.me.userPrincipalName || '').toLowerCase() };
 
-  const setBusyBoth = (b: string | undefined): void => {
-    setBusy(b);
-    if (p.onBusy) p.onBusy(!!b);
+  const put = (rec: IMailRunRec, isUndo: boolean): void => {
+    if (isUndo) setUndoRec(rec);
+    else setRecs((prev) => (prev.some((r) => r.id === rec.id) ? prev.map((r) => (r.id === rec.id ? rec : r)) : prev.concat([rec])));
+  };
+  const finish = (rec: IMailRunRec): void => {
+    if (!p.onDone) return;
+    try {
+      p.onDone(rec);
+    } catch {
+      // 화면 쪽 후속 처리 오류는 결과 표시를 막지 않는다
+    }
   };
 
   const run = async (list: IMailOp[], kind: 'run' | 'retry' | 'undo'): Promise<void> => {
@@ -156,7 +199,8 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
     setAsk(undefined);
     setErr(undefined);
     setWarn([]);
-    setBusyBoth('Azure 권한을 확인하는 중… (처음이면 동의 창이 뜹니다)');
+    setBusy('Azure 권한을 확인하는 중… (처음이면 동의 창이 뜹니다)');
+    if (p.onStarted) p.onStarted();
     try {
       const out = await runMailOps(
         p.graph,
@@ -166,23 +210,43 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
         {
           ...me,
           source: kind === 'undo' ? `${p.source} 되돌리기` : p.source,
-          title: kind === 'undo' ? `되돌리기: ${p.title}` : kind === 'retry' ? `다시: ${p.title}` : p.title,
+          title: (kind === 'undo' ? `되돌리기: ${p.title}` : kind === 'retry' ? `다시: ${p.title}` : p.title).slice(0, 160),
           undoOf: kind === 'undo' ? recs.map((r) => r.id) : undefined
         },
-        { onTick: (t) => setBusyBoth(t) }
+        { allowed: p.allowed, onTick: (t) => setBusy(t) }
       );
-      if (kind === 'undo') setUndoRec(out.rec);
-      else setRecs(recs.concat([out.rec]));
-      setPending(out.pending);
+      put(out.rec, kind === 'undo');
+      setPendingRec(out.pending ? { rec: out.rec, resumable: out.resumable } : undefined);
       setWarn(out.warnings);
       audit('m365', kind === 'undo' ? '메일 그룹 자동 실행 되돌리기' : '메일 그룹 자동 실행', list.length, p.source);
-      if (p.onDone) p.onDone(out.rec);
+      if (!out.pending) finish(out.rec);
     } catch (e) {
-      setErr(String((e as Error).message || e));
+      setErr(errText(e));
     } finally {
       // eslint-disable-next-line require-atomic-updates
       lock.current = false;
-      setBusyBoth(undefined);
+      setBusy(undefined);
+    }
+  };
+
+  const reread = async (resume: boolean): Promise<void> => {
+    if (lock.current || !cfg || !pendingRec) return;
+    lock.current = true;
+    setErr(undefined);
+    setBusy('결과를 다시 읽는 중…');
+    try {
+      const out = await refreshRun(p.graph, p.app.settingsLoc, cfg, pendingRec.rec, { allowed: p.allowed, resume, onTick: (t) => setBusy(t) });
+      const isUndo = !!pendingRec.rec.undoOf;
+      put(out.rec, isUndo);
+      setPendingRec(out.pending ? { rec: out.rec, resumable: out.resumable } : undefined);
+      setWarn(out.warnings);
+      if (!out.pending) finish(out.rec);
+    } catch (e) {
+      setErr(errText(e));
+    } finally {
+      // eslint-disable-next-line require-atomic-updates
+      lock.current = false;
+      setBusy(undefined);
     }
   };
 
@@ -191,41 +255,53 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
       started.current = true;
       run(ops, 'run').catch(() => undefined);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.autoStart, usable, ops.length]);
 
-  if (!ops.length && !p.script && !p.fallback) return null;
+  if (!all.length && !p.script && !p.fallback) return null;
   const comb = recs.length ? combineRecs(recs) : undefined;
   const rec = comb ? { ops: comb.ops, results: comb.results } : undefined;
   const last = recs.length ? recs[recs.length - 1] : undefined;
   const s = rec ? summarize(rec) : undefined;
+  const pending = !!pendingRec;
   const undoList =
     comb && last && !last.simulated && !undoRec ? undoOps({ ops: comb.ops, results: comb.ops.map((_, i) => ({ i, r: comb.changed[i] ? ('ok' as const) : ('already' as const) })) }) : [];
   const retryList = rec && !undoRec ? failedOps(rec) : [];
   const fallback = p.fallback || (p.script ? <ScriptBox title={p.scriptTitle || '메일 그룹 회원 바꾸기(PowerShell)'} script={p.script} /> : null);
+  const compact = !!p.compact && ops.length === 1;
+  const btn = { root: { minHeight: 32 } };
 
   return (
-    <div className={styles.mcScript} style={{ background: 'var(--rs-card)' }}>
-      <b style={{ wordBreak: 'keep-all' }}>📬 메일 그룹 회원 바꾸기{ops.length ? ` (${ops.length}건)` : ''}</b>
-      {ops.length > 0 && <MailOpsTable ops={rec ? rec.ops : ops} results={rec ? rec.results : undefined} />}
+    <div className={compact ? undefined : styles.mcScript} style={compact ? { marginTop: 6 } : { background: 'var(--rs-card)' }}>
+      {!compact && <b style={{ wordBreak: 'keep-all' }}>📬 메일 그룹 회원 바꾸기{all.length ? ` (${all.length}건)` : ''}</b>}
+      {!compact && ops.length > 0 && <MailOpsTable ops={rec ? rec.ops : ops} results={rec ? rec.results : undefined} />}
       {p.leftover && <div className={styles.mcWarn}>⚠ {p.leftover}</div>}
+      {!loading && usable && outside > 0 && (
+        <div className={styles.mcWarn}>⚠ {outside}건은 자동 실행기가 맡는 반 그룹 모양이 아니라서 아래 PowerShell 명령으로 바꿔 주세요.</div>
+      )}
 
       {loading && <Spinner size={SpinnerSize.small} label="자동 실행기 설정을 확인하는 중…" labelPosition="right" style={{ justifyContent: 'flex-start', marginTop: 6 }} />}
 
       {!loading && usable && ops.length > 0 && (
         <>
-          {!rec && (
+          {!rec && !busy && (
             <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-              <PrimaryButton text={`앱에서 바로 바꾸기 (${ops.length}건)`} disabled={!!busy || p.disabled} onClick={() => (p.noConfirm ? run(ops, 'run') : setAsk('run'))} />
-              <span className={styles.muted} style={{ wordBreak: 'keep-all' }}>
-                학교 Azure의 메일 그룹 자동 실행기가 Exchange에서 바꿉니다{isTestEnv() ? ' (테스트 주소: 바꾸지 않고 시험 기록만)' : ''}.
-              </span>
+              <PrimaryButton
+                styles={btn}
+                text={compact ? (ops[0].op === 'add' ? '앱에서 바로 넣기' : '앱에서 바로 빼기') : `앱에서 바로 바꾸기 (${ops.length}건)`}
+                disabled={!!busy || p.disabled}
+                onClick={() => (p.noConfirm ? run(ops, 'run') : setAsk('run'))}
+              />
+              {isTestEnv() && <span className={styles.muted}>테스트 주소: 바꾸지 않고 시험 기록만 남깁니다.</span>}
             </div>
           )}
           {busy && <Spinner size={SpinnerSize.small} label={busy} labelPosition="right" style={{ justifyContent: 'flex-start', marginTop: 8 }} />}
           {err && (
             <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 8 } }}>
-              {err}
+              앱에서 바꾸지 못했습니다. 아래 PowerShell 명령으로 바꿔 주세요.
+              <details>
+                <summary>자세한 오류</summary>
+                {err}
+              </details>
             </MessageBar>
           )}
           {rec && s && last && (
@@ -235,11 +311,18 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
               styles={{ root: { marginTop: 8 } }}
             >
               {pending
-                ? `아직 끝나지 않았습니다(${summaryText(rec)}). Azure에서 계속 실행되니, 잠시 뒤 관리 › 메일 그룹 자동 실행 › 실행 기록에서 결과를 확인해 주세요.`
-                : `${last.simulated ? '시험으로 기록했습니다(테스트 주소). ' : '끝났습니다. '}${summaryText(rec)}${last.error ? ` — ${last.error}` : ''}`}
+                ? `아직 끝나지 않았습니다(${summaryText(rec)}). Azure에서 계속 실행됩니다. 잠시 뒤 '결과 다시 읽기'를 눌러 주세요.`
+                : `${last.simulated ? '시험으로 기록했습니다(테스트 주소). ' : '끝났습니다. '}${summaryText(rec)}`}
+              {!pending && last.error && (
+                <details>
+                  <summary>자세한 오류</summary>
+                  {last.error}
+                </details>
+              )}
+              {!pending && s.fail > 0 && <div>{NEW_ACCOUNT_WAIT}</div>}
             </MessageBar>
           )}
-          {undoRec && (
+          {undoRec && !(pending && pendingRec && pendingRec.rec.id === undoRec.id) && (
             <MessageBar messageBarType={summarize(undoRec).fail ? MessageBarType.warning : MessageBarType.success} isMultiline styles={{ root: { marginTop: 8 } }}>
               되돌렸습니다: {summaryText(undoRec)}
               {summarize(undoRec).fail ? ' — 실패한 건은 관리 › 메일 그룹 자동 실행 › 실행 기록에서 확인해 주세요.' : ''}
@@ -250,19 +333,20 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
               ⚠ {w}
             </div>
           ))}
-          {rec && !pending && !busy && (retryList.length > 0 || undoList.length > 0) && (
+          {pending && !busy && pendingRec && (
             <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              {retryList.length > 0 && <PrimaryButton text={`실패한 것만 다시 (${retryList.length}건)`} disabled={!!busy || p.disabled} onClick={() => setAsk('retry')} />}
-              {undoList.length > 0 && <DefaultButton text={`되돌리기 (${undoList.length}건)`} disabled={!!busy || p.disabled} onClick={() => setAsk('undo')} />}
+              <PrimaryButton styles={btn} text="결과 다시 읽기" onClick={() => reread(false).catch(() => undefined)} />
+              {pendingRec.resumable && <DefaultButton styles={btn} text="남은 것 이어서 하기" onClick={() => reread(true).catch(() => undefined)} />}
             </div>
           )}
-          {err && fallback && (
-            <details style={{ marginTop: 8 }} open>
-              <summary>PowerShell 명령으로 하기</summary>
-              {fallback}
-            </details>
+          {rec && !pending && !busy && (retryList.length > 0 || undoList.length > 0) && (
+            <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {retryList.length > 0 && <PrimaryButton styles={btn} text={`실패한 것만 다시 (${retryList.length}건)`} disabled={p.disabled} onClick={() => setAsk('retry')} />}
+              {undoList.length > 0 && <DefaultButton styles={btn} text={`되돌리기 (${undoList.length}건)`} disabled={p.disabled} onClick={() => setAsk('undo')} />}
+            </div>
           )}
-          {!err && fallback && (
+          {fallback && (err || outside > 0) && fallback}
+          {fallback && !err && !outside && !compact && (
             <details style={{ marginTop: 8 }}>
               <summary>PowerShell 명령으로 하기(직접 할 때)</summary>
               {fallback}
@@ -271,13 +355,13 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
         </>
       )}
 
-      {!loading && !usable && (
+      {!loading && (!usable || !ops.length) && (
         <>
-          {ops.length > 0 && (
+          {all.length > 0 && !usable && (
             <div className={styles.muted} style={{ marginTop: 6, wordBreak: 'keep-all' }}>
               {cfg
                 ? '이 화면(SharePoint 웹파트)에서는 자동 실행기를 쓸 수 없습니다. Teams 앱이나 웹 주소로 열면 단추 하나로 바뀝니다. 지금은 아래 명령으로 바꿔 주세요.'
-                : "관리자가 '⚙️ 관리 › 메일 그룹 자동 실행'을 한 번 설정하면, 이 명령 없이 앱에서 단추 하나로 바뀝니다. 지금은 아래 명령으로 바꿔 주세요."}
+                : "관리자가 '⚙️ 관리 › 메일 그룹 자동 실행'을 한 번 설정하면 앱에서 단추 하나로 바뀝니다. 지금은 아래 명령으로 바꿔 주세요."}
             </div>
           )}
           {fallback}
@@ -291,10 +375,8 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
             ask === 'undo'
               ? [`이번에 실제로 바뀐 ${undoList.length}건을 반대로 되돌립니다(뺀 회원은 다시 넣고, 넣은 회원은 뺍니다).`, '이미 그렇게 되어 있던 건은 건드리지 않습니다.']
               : [
-                  `${ask === 'retry' ? retryList.length : ops.length}건을 학교 Azure의 자동 실행기로 Exchange에서 바꿉니다(넣기 먼저, 빼기 나중).`,
-                  '새 반 그룹에 넣지 못한 학생은 옛 반 그룹에서 빼지 않습니다.',
-                  '보통 1~3분 걸리고, 방금 만들었거나 주소를 바꾼 계정은 Exchange에 퍼질 때까지 몇 분 더 기다렸다가 다시 넣어 봅니다.',
-                  '끝난 뒤 이 자리나 관리 › 메일 그룹 자동 실행 › 실행 기록에서 되돌릴 수 있습니다.'
+                  `${ask === 'retry' ? retryList.length : ops.length}건을 지금 바꿉니다. 보통 1~3분(많으면 더) 걸리고, 끝나면 되돌릴 수 있습니다.`,
+                  '새 반 그룹에 못 넣은 학생은 옛 반 그룹에서 빼지 않습니다.'
                 ]
           }
           okText={ask === 'undo' ? '되돌리기' : '바꾸기'}

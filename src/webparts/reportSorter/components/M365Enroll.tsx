@@ -850,7 +850,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
               </>
             )}
 
-            {chg && chg.key === sel && cur.latest && !cur.mark && <ChangeTab key={chg.key} data={data} deps={p.deps} onBusy={setChildBusy} onDone={p.onDone} preset={chg.preset} embedded runner={{ graph, app }} />}
+            {chg && chg.key === sel && cur.latest && !cur.mark && <ChangeTab key={chg.key} data={data} deps={p.deps} onBusy={setChildBusy} onDone={p.onDone} preset={chg.preset} embedded runner={{ graph, app, allowed: p.allowed }} />}
             {it && !canCreate && !chg && it.action === 'wait' && <p style={{ margin: 0, wordBreak: 'keep-all' }}>{it.deleteFrom ? `${it.deleteFrom}부터 삭제할 수 있습니다${it.since ? `(${it.since.slice(0, 10)}에 막음)` : ''}.` : `${it.date}이(가) 되면 할 일이 뜹니다.`}</p>}
             {it && !canCreate && !chg && it.action === 'group' && it.groupId && data.groupMap[it.groupId] && isMailOnlyGroup(data.groupMap[it.groupId]) && (
               <MailGroupGuide
@@ -862,8 +862,9 @@ export function EnrollTab(p: IProps): React.ReactElement {
                 name={it.name}
                 busy={memberBusy}
                 autoStart={!!it.user && autoMail === it.user.userPrincipalName.toLowerCase()}
+                allowed={p.allowed}
                 onRecheck={() => setMemberN((n) => n + 1)}
-                onRunBusy={setChildBusy}
+                onStarted={() => setAutoMail(undefined)}
               />
             )}
             {it && !canCreate && !chg && it.action === 'check' && <p className={styles.muted} style={{ margin: 0, wordBreak: 'keep-all' }}>앱이 정하지 못했습니다. 계정 바꾸기 탭에서 직접 처리하거나, 처리했으면 &apos;이미 처리함&apos;을 체크해 주세요.</p>}
@@ -1024,10 +1025,12 @@ function MailGroupGuide(p: {
   name: string;
   busy: boolean;
   autoStart?: boolean;
+  allowed?: string[];
   onRecheck: () => void;
-  onRunBusy: (b: boolean) => void;
+  onStarted: () => void;
 }): React.ReactElement {
   const [copied, setCopied] = React.useState<boolean | undefined>();
+  const [added, setAdded] = React.useState(false);
   const { cfg } = useRunnerConfig(p.graph, p.app);
   const usable = runnerUsable(p.graph, cfg);
   const g = p.group;
@@ -1067,7 +1070,16 @@ function MailGroupGuide(p: {
     return (
       <div style={{ wordBreak: 'keep-all' }}>
         <p style={{ marginTop: 0 }}>
-          계정({p.upn})은 있지만 <b>{gName}</b>에는 아직 들어 있지 않습니다. 이 그룹은 메일 그룹이라 학교 Azure의 자동 실행기로 넣습니다.
+          {added ? (
+            <>
+              <b>{gName}</b>에 넣었습니다. 반 그룹 회원 목록에 보이면(보통 1~2분) 이 줄은 저절로 처리됨이 됩니다.
+            </>
+          ) : (
+            <>
+              계정(<Upn v={p.upn} />
+              )은 있지만 <b>{gName}</b>에는 아직 들어 있지 않습니다. 메일 그룹이라 앱이 학교 Azure의 자동 실행기로 넣습니다.
+            </>
+          )}
         </p>
         <MailRunBox
           graph={p.graph}
@@ -1077,17 +1089,21 @@ function MailGroupGuide(p: {
           title={`${p.name} → ${g ? g.displayName : '반 그룹'} 넣기`}
           script={script}
           scriptTitle={g ? `'${g.displayName}'에 넣기(Exchange PowerShell)` : undefined}
+          allowed={p.allowed}
           noConfirm
+          compact
           autoStart={p.autoStart}
-          onBusy={p.onRunBusy}
+          onStarted={p.onStarted}
           onDone={(r) => {
             // Exchange에서 넣은 것이 Microsoft 365(Graph) 회원 목록에 보이기까지 잠깐 걸린다
-            if (r.results && r.results.some((x) => x.r === 'ok' || x.r === 'already' || x.r === 'dry')) setTimeout(p.onRecheck, 15000);
+            if (r.results && r.results.some((x) => x.r === 'ok' || x.r === 'already' || x.r === 'dry')) {
+              setAdded(true);
+              setTimeout(p.onRecheck, 15000);
+            }
           }}
         />
         <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-          <DefaultButton text={p.busy ? '확인하는 중…' : '들어갔는지 다시 확인'} disabled={p.busy} onClick={p.onRecheck} />
-          <span className={styles.muted}>넣은 뒤 반 그룹 회원 목록에 보이기까지 1~2분 걸릴 수 있습니다.</span>
+          <DefaultButton styles={{ root: { minHeight: 32 } }} text={p.busy ? '확인하는 중…' : '들어갔는지 다시 확인'} disabled={p.busy} onClick={p.onRecheck} />
         </div>
         <details style={{ marginTop: 8 }}>
           <summary>관리 센터에서 직접 넣기</summary>
@@ -1099,7 +1115,7 @@ function MailGroupGuide(p: {
   return (
     <div style={{ wordBreak: 'keep-all' }}>
       <p style={{ marginTop: 0 }}>
-        계정({p.upn})은 있지만 <b>{gName}</b>에는 아직 들어 있지 않습니다.{' '}
+        계정(<Upn v={p.upn} />)은 있지만 <b>{gName}</b>에는 아직 들어 있지 않습니다.{' '}
         {pure
           ? "이 그룹은 앱에서 넣을 수 없어(Microsoft가 막아 둔 메일 그룹), Microsoft 365 관리 센터에서 직접 넣어 주셔야 합니다. 관리자가 '⚙️ 관리 › 메일 그룹 자동 실행'을 한 번 설정하면 앱에서 단추 하나로 넣을 수 있습니다."
           : '이 그룹은 메일 사용 보안 그룹이라 앱과 자동 실행기가 넣지 않습니다. Microsoft 365 관리 센터에서 직접 넣어 주셔야 합니다.'}

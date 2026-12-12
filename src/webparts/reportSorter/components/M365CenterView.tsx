@@ -267,7 +267,7 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
         {!cd ? (
           !loadErr && <Spinner size={SpinnerSize.medium} label="학교 계정·그룹·라이선스를 읽는 중…" />
         ) : tab === 'change' ? (
-          <ChangeTab data={cd} deps={deps} onBusy={setBusyAny} onDone={after} preset={preset} runner={{ graph: props.graph, app: props.data }} />
+          <ChangeTab data={cd} deps={deps} onBusy={setBusyAny} onDone={after} preset={preset} runner={{ graph: props.graph, app: props.data, allowed: props.allowed }} />
         ) : tab === 'enroll' ? (
           <EnrollTab
             data={cd}
@@ -299,7 +299,7 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
 export interface ITabProps {
   data: ICenterData;
   /** 메일 그룹 자동 실행기(1.91.0)에 쓰는 Graph·앱 정보 */
-  runner?: { graph: Graph; app: IAppData };
+  runner?: { graph: Graph; app: IAppData; allowed?: string[] };
   deps: (onProgress?: (d: number, t: number) => void) => ICDeps;
   onBusy: (b: boolean) => void;
   onDone: () => Promise<void>;
@@ -762,7 +762,7 @@ function PlanView(p: {
   disabled: boolean;
   scripts: string[];
   mail: { ops: IMailOp[]; leftover: string[] };
-  runner?: { graph: Graph; app: IAppData };
+  runner?: { graph: Graph; app: IAppData; allowed?: string[] };
   summary: string;
   onMailBusy: (b: boolean) => void;
   trial?: { id: string; ok: boolean };
@@ -848,8 +848,10 @@ function PlanView(p: {
       </div>
       {p.runner && p.scripts.length > 0 ? (
         <MailRunBox
+          key={p.mail.ops.map((o) => `${o.op}${o.g}${o.m}`).join('|')}
           graph={p.runner.graph}
           app={p.runner.app}
+          allowed={p.runner.allowed}
           ops={p.mail.ops}
           source="간편 관리센터"
           title={`메일 그룹: ${p.summary}`.slice(0, 120)}

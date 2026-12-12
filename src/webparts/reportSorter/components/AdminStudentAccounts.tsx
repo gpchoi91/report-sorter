@@ -989,6 +989,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
                 key={mailKey}
                 graph={graph}
                 app={data}
+                allowed={props.allowed}
                 ops={mailOps.ops}
                 source="학생 계정 전환"
                 title={`${(run && runPlan && !run.trial ? runPlan : plan).year}학년도 학생 반 메일 그룹 바꾸기`}

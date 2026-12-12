@@ -11,6 +11,9 @@ import { audit } from '../services/audit';
 import { isTestEnv } from '../services/env';
 import { secureCenterFolder } from '../services/centerFolder';
 import {
+  ARM,
+  ARM_SCOPES,
+  DEFAULT_GROUP_PATTERN,
   EXO_MODULE_VERSION,
   IMailRunRec,
   IOperator,
@@ -18,6 +21,9 @@ import {
   ISubscription,
   RUNBOOK_VERSION,
   RUNNER_DEFAULTS,
+  RUNNER_FILE,
+  RUNNER_LOG_FILE,
+  RUNNER_SETUP_SCOPES,
   SETUP_STEPS,
   armBase,
   armError,
@@ -26,6 +32,7 @@ import {
   ensureExoPermission,
   ensureExoRole,
   ensureModule,
+  ensurePatternVariable,
   ensureProvider,
   ensureResourceGroup,
   ensureRunbook,
@@ -34,15 +41,17 @@ import {
   listSubscriptions,
   moduleState,
   newJobId,
+  patternProblem,
   publishedRunbookVersion,
   startJob,
+  summarize,
   syncOperators,
   undoOps,
   waitJobs
 } from '../services/exoRunner';
-import { loadRunLog, loadRunnerConfig, refreshRun, runMailOps, runnerDeps, saveRunnerConfig } from '../services/exoRunnerStore';
+import { fileTamper, forgetRunnerConfig, loadRunLog, loadRunnerConfig, refreshRun, resetRunLog, runMailOps, runnerDeps, saveRunnerConfig } from '../services/exoRunnerStore';
 import { MailOpsTable, summaryText } from './MailRun';
-import { ConfirmRun } from './M365Parts';
+import { ConfirmRun, Upn } from './M365Parts';
 import { SubTitle } from './AccountShared';
 import { useLeaveGuard } from './useLeaveGuard';
 
@@ -73,16 +82,36 @@ export function AdminMailRunner(props: IProps): React.ReactElement {
   const [loading, setLoading] = React.useState(true);
   const [loadErr, setLoadErr] = React.useState<string | undefined>();
   const [setupOpen, setSetupOpen] = React.useState(false);
+  const [folderNote, setFolderNote] = React.useState<string | undefined>();
+  const [cfgTamper, setCfgTamper] = React.useState<string | undefined>();
+  const allowed = React.useMemo(() => allowedOf(config, data), [config, data.settings]);
+  const allowedKey = allowed.join();
+  // '관리자 기록' 폴더를 관리자·담당자만 편집하게(사이트 소유자만 맞출 수 있음, 못 맞추면 알림)
+  React.useEffect(() => {
+    if (isTestEnv() || !allowed.length) return undefined;
+    let live = true;
+    secureCenterFolder({ call: (m, pth, b) => graph.call(m, pth, b), sp: (u, m, pth, b) => graph.sp(u, m, pth, b) }, data.settingsLoc, allowed)
+      .then((r) => live && setFolderNote(r.ok ? undefined : r.error))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [graph, data.settingsLoc, allowedKey]);
   const reload = React.useCallback(() => {
     setLoading(true);
     loadRunnerConfig(graph, data.settingsLoc, true)
       .then((c) => {
         setCfg(c);
         setLoadErr(undefined);
+        if (c) {
+          fileTamper(graph, data.settingsLoc, RUNNER_FILE, allowed, '메일 그룹 자동 실행기 설정')
+            .then((why) => setCfgTamper(why ? `${why} 설정 값을 확인한 뒤 '다시 설정하기'로 다시 저장해 주세요.` : undefined))
+            .catch(() => undefined);
+        }
       })
       .catch((e) => setLoadErr(`설정을 읽지 못했습니다: ${friendlyError(e)}`))
       .finally(() => setLoading(false));
-  }, [graph, data.settingsLoc]);
+  }, [graph, data.settingsLoc, allowedKey]);
   React.useEffect(reload, [reload]);
 
   return (
@@ -108,6 +137,16 @@ export function AdminMailRunner(props: IProps): React.ReactElement {
           SharePoint 웹파트 화면에서는 Azure 권한을 받을 수 없습니다. Teams 앱이나 웹 주소로 열어 주세요.
         </MessageBar>
       )}
+      {folderNote && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          설정·기록이 있는 &apos;관리자 기록&apos; 폴더를 관리자·담당자만 고칠 수 있게 맞추지 못했습니다. 사이트 소유자 계정으로 이 화면을 한 번 열어 주세요. ({folderNote})
+        </MessageBar>
+      )}
+      {cfgTamper && (
+        <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline>
+          {cfgTamper}
+        </MessageBar>
+      )}
       {loading && <Spinner size={SpinnerSize.small} label="설정을 읽는 중…" labelPosition="right" style={{ justifyContent: 'flex-start' }} />}
       {loadErr && <MessageBar messageBarType={MessageBarType.error}>{loadErr}</MessageBar>}
       {!loading && !loadErr && (
@@ -120,29 +159,47 @@ export function AdminMailRunner(props: IProps): React.ReactElement {
               config={config}
               cfg={cfg}
               onCancel={cfg ? () => setSetupOpen(false) : undefined}
+              allowed={allowed}
               onDone={(c) => {
                 setCfg(c);
+                setCfgTamper(undefined);
                 setSetupOpen(false);
               }}
             />
           )}
           {cfg && <Operators d={d} cfg={cfg} graph={graph} data={data} config={config} />}
-          {cfg && <RunLog graph={graph} data={data} cfg={cfg} />}
+          {cfg && <RunLog graph={graph} data={data} cfg={cfg} allowed={allowed} />}
         </>
       )}
     </div>
   );
 }
 
+/** 관리자·간편 관리센터 담당자 메일 */
+function allowedOf(config: IAppConfig, data: IAppData): string[] {
+  const seen: { [m: string]: boolean } = {};
+  return effectiveAdmins(config, data.settings)
+    .concat(m365Managers(data.settings))
+    .map((x) => String(x.email || '').trim().toLowerCase())
+    .filter((m) => {
+      if (!m || seen[m]) return false;
+      seen[m] = true;
+      return true;
+    });
+}
+
 // ---------------------------------------------------------------- 만들기
 
-function SetupPanel(p: { graph: Graph; data: IAppData; config: IAppConfig; cfg?: IRunnerConfig; onCancel?: () => void; onDone: (c: IRunnerConfig) => void }): React.ReactElement {
+function SetupPanel(p: { graph: Graph; data: IAppData; config: IAppConfig; cfg?: IRunnerConfig; allowed: string[]; onCancel?: () => void; onDone: (c: IRunnerConfig) => void }): React.ReactElement {
   const { graph, data } = p;
   const d = React.useMemo(() => runnerDeps(graph), [graph]);
   const [subs, setSubs] = React.useState<ISubscription[] | undefined>();
   const [form, setForm] = React.useState<Partial<IRunnerConfig>>(
-    p.cfg ? { ...p.cfg } : { resourceGroup: RUNNER_DEFAULTS.resourceGroup, account: RUNNER_DEFAULTS.account, location: RUNNER_DEFAULTS.location }
+    p.cfg
+      ? { ...p.cfg, groupPattern: p.cfg.groupPattern || DEFAULT_GROUP_PATTERN }
+      : { resourceGroup: RUNNER_DEFAULTS.resourceGroup, account: RUNNER_DEFAULTS.account, location: RUNNER_DEFAULTS.location, groupPattern: DEFAULT_GROUP_PATTERN }
   );
+  const [retarget, setRetarget] = React.useState(false);
   const [busy, setBusy] = React.useState<string | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
   const [steps, setSteps] = React.useState<{ [k: string]: { s: StepState; note?: string } }>({});
@@ -169,11 +226,19 @@ function SetupPanel(p: { graph: Graph; data: IAppData; config: IAppConfig; cfg?:
     }
   };
 
-  const problems = configProblems(form);
+  const patErr = patternProblem(form.groupPattern);
+  const problems = configProblems(form).concat(patErr ? [patErr] : []);
+  /** 이미 설정한 실행기와 다른 곳(구독·리소스 그룹·계정)으로 바꾸는지 */
+  const moved =
+    !!p.cfg &&
+    (p.cfg.subscriptionId !== form.subscriptionId ||
+      p.cfg.resourceGroup.toLowerCase() !== String(form.resourceGroup || '').trim().toLowerCase() ||
+      p.cfg.account.toLowerCase() !== String(form.account || '').trim().toLowerCase());
 
   const build = async (): Promise<void> => {
     if (lock.current || problems.length) return;
     lock.current = true;
+    setRetarget(false);
     setErr(undefined);
     const c: IRunnerConfig = {
       v: 1,
@@ -182,15 +247,23 @@ function SetupPanel(p: { graph: Graph; data: IAppData; config: IAppConfig; cfg?:
       resourceGroup: String(form.resourceGroup).trim(),
       account: String(form.account).trim(),
       location: String(form.location),
-      organization: String(form.organization).trim().toLowerCase()
+      organization: String(form.organization).trim().toLowerCase(),
+      groupPattern: String(form.groupPattern || DEFAULT_GROUP_PATTERN).trim()
     };
     const mark = (k: string, s: StepState, note?: string): void => setSteps((x) => ({ ...x, [k]: { s, note } }));
     SETUP_STEPS.forEach((s) => mark(s.key, 'wait'));
     let cur = '';
     try {
+      cur = 'consent';
+      mark(cur, 'run');
+      setBusy('권한 동의를 받는 중… (동의 창이 뜨면 수락해 주세요)');
+      // 필요한 동의를 처음에 한꺼번에 받는다(중간 단계에서 창이 뜨지 않게)
+      await graph.call('GET', `${ARM}/subscriptions?api-version=2022-12-01`, undefined, undefined, ARM_SCOPES);
+      await graph.call('GET', '/organization?$select=id', undefined, undefined, RUNNER_SETUP_SCOPES);
+      mark(cur, 'ok');
       cur = 'provider';
       mark(cur, 'run');
-      setBusy('Azure 권한을 확인하는 중… (처음이면 동의 창이 뜹니다)');
+      setBusy('Azure 구독에 자동 실행 서비스를 켜는 중…');
       await ensureProvider(d, c.subscriptionId);
       mark(cur, 'ok');
       cur = 'rg';
@@ -211,6 +284,11 @@ function SetupPanel(p: { graph: Graph; data: IAppData; config: IAppConfig; cfg?:
         mark('module', 'run', t);
       });
       mark(cur, 'ok', `버전 ${EXO_MODULE_VERSION}`);
+      cur = 'variable';
+      mark(cur, 'run');
+      setBusy('반 그룹 주소 모양을 저장하는 중…');
+      await ensurePatternVariable(d, c);
+      mark(cur, 'ok', c.groupPattern);
       cur = 'runbook';
       mark(cur, 'run');
       setBusy('실행기(runbook)를 올리는 중…');
@@ -219,25 +297,22 @@ function SetupPanel(p: { graph: Graph; data: IAppData; config: IAppConfig; cfg?:
       mark(cur, 'ok');
       cur = 'exoPerm';
       mark(cur, 'run');
-      setBusy('관리 ID에 Exchange 권한을 주는 중… (전역 관리자 동의 창이 뜰 수 있습니다)');
+      setBusy('실행기에 메일 그룹 변경 권한을 주는 중…');
       const a = await ensureExoPermission(d, c.principalId);
       mark(cur, 'ok', a === 'had' ? '이미 있음' : '줌');
       cur = 'exoRole';
       mark(cur, 'run');
-      setBusy('관리 ID에 Exchange 관리자 역할을 주는 중…');
+      setBusy('실행기에 Exchange 관리자 역할을 주는 중…');
       const r = await ensureExoRole(d, c.principalId);
       mark(cur, 'ok', r === 'had' ? '이미 있음' : '줌');
       cur = 'save';
       mark(cur, 'run');
       setBusy('설정을 저장하는 중…');
-      // '관리자 기록' 폴더를 관리자·담당자만 편집하게(못 맞춰도 저장: 비밀 값은 없음)
-      const allowed = effectiveAdmins(p.config, data.settings)
-        .concat(m365Managers(data.settings))
-        .map((x) => x.email || '')
-        .filter((x) => !!x);
-      await secureCenterFolder({ call: (m, pth, b) => graph.call(m, pth, b), sp: (u, m, pth, b) => graph.sp(u, m, pth, b) }, data.settingsLoc, allowed).catch(() => undefined);
+      // '관리자 기록' 폴더를 관리자·담당자만 편집하게(못 맞춰도 저장: 비밀 값은 없음, 화면 위에 알림)
+      await secureCenterFolder({ call: (m, pth, b) => graph.call(m, pth, b), sp: (u, m, pth, b) => graph.sp(u, m, pth, b) }, data.settingsLoc, p.allowed).catch(() => undefined);
       c.setupAt = new Date().toISOString();
       c.setupBy = data.me.displayName;
+      forgetRunnerConfig();
       await saveRunnerConfig(graph, data.settingsLoc, c);
       mark(cur, 'ok');
       audit('admin', '메일 그룹 자동 실행기 설정');
@@ -259,8 +334,8 @@ function SetupPanel(p: { graph: Graph; data: IAppData; config: IAppConfig; cfg?:
       <SubTitle>{p.cfg ? '실행기 다시 설정·새로 고치기' : '실행기 만들기(처음 한 번)'}</SubTitle>
       <ol style={{ marginTop: 0, paddingLeft: 20, wordBreak: 'keep-all' }}>
         <li>Azure 구독 <b>소유자</b>이면서 Microsoft 365 <b>전역 관리자</b>인 계정으로 합니다(설정할 때만).</li>
-        <li>&apos;Azure 구독 불러오기&apos;를 누르고 구독을 고른 뒤 &apos;자동 실행기 만들기&apos;를 누릅니다. 동의 창이 두세 번 뜨면 수락합니다(전역 관리자 창에서는 &apos;조직을 대신하여 동의&apos;).</li>
-        <li>모두 끝나면 아래 &apos;시험 실행&apos;으로 연결을 확인합니다. Exchange 권한이 퍼지는 데 길면 1시간 걸릴 수 있습니다.</li>
+        <li>&apos;Azure 구독 불러오기&apos;를 누르고 구독을 고른 뒤 &apos;자동 실행기 만들기&apos;를 누릅니다. 처음에 동의 창이 두세 번 뜨면 수락합니다. 다 만드는 데 10~20분 걸립니다.</li>
+        <li>끝나면 &apos;시험 실행&apos;으로 연결을 확인하고, &apos;실행 권한 맞추기&apos;를 누릅니다. 시험 실행이 실패하면 Exchange 권한이 퍼질 때까지(길면 1시간) 기다렸다 다시 합니다.</li>
       </ol>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
         <DefaultButton text={subs ? 'Azure 구독 다시 불러오기' : 'Azure 구독 불러오기'} disabled={!!busy || isTestEnv() || !graph.canAskScopes} onClick={() => loadSubs()} />
@@ -272,17 +347,28 @@ function SetupPanel(p: { graph: Graph; data: IAppData; config: IAppConfig; cfg?:
             options={subs.map((s) => ({ key: s.subscriptionId, text: `${s.displayName} (${s.subscriptionId.slice(0, 8)}…)` }))}
             onChange={(_, o) => o && setForm({ ...form, subscriptionId: String(o.key), subscriptionName: (subs.find((s) => s.subscriptionId === o.key) || { displayName: '' }).displayName })}
             disabled={running}
-            styles={{ root: { minWidth: 260 } }}
+            styles={{ root: { minWidth: 260, maxWidth: '100%' } }}
           />
         )}
       </div>
       {(subs || p.cfg) && (
+        <details style={{ marginTop: 6 }} open={problems.length > 0 || undefined}>
+          <summary>자세한 설정(보통 그대로 두세요)</summary>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
-          <TextField label="리소스 그룹" value={form.resourceGroup || ''} onChange={(_, v) => setForm({ ...form, resourceGroup: v || '' })} disabled={running} styles={{ root: { width: 200 } }} />
-          <TextField label="Automation 계정 이름" value={form.account || ''} onChange={(_, v) => setForm({ ...form, account: v || '' })} disabled={running} styles={{ root: { width: 200 } }} />
-          <Dropdown label="지역" selectedKey={form.location} options={LOCATIONS} onChange={(_, o) => o && setForm({ ...form, location: String(o.key) })} disabled={running} styles={{ root: { width: 200 } }} />
-          <TextField label="학교 테넌트 기본 도메인" value={form.organization || ''} onChange={(_, v) => setForm({ ...form, organization: v || '' })} disabled={running} styles={{ root: { width: 260 } }} />
+          <TextField label="리소스 그룹" value={form.resourceGroup || ''} onChange={(_, v) => setForm({ ...form, resourceGroup: v || '' })} disabled={running} styles={{ root: { width: 200, maxWidth: '100%' } }} />
+          <TextField label="Automation 계정 이름" value={form.account || ''} onChange={(_, v) => setForm({ ...form, account: v || '' })} disabled={running} styles={{ root: { width: 200, maxWidth: '100%' } }} />
+          <Dropdown label="지역" selectedKey={form.location} options={LOCATIONS} onChange={(_, o) => o && setForm({ ...form, location: String(o.key) })} disabled={running} styles={{ root: { width: 200, maxWidth: '100%' } }} />
+          <TextField label="학교 테넌트 기본 도메인" value={form.organization || ''} onChange={(_, v) => setForm({ ...form, organization: v || '' })} disabled={running} styles={{ root: { width: 260, maxWidth: '100%' } }} />
+          <TextField
+            label="바꿀 수 있는 반 그룹 주소 모양"
+            description="실행기는 이 모양의 메일 그룹만 바꿉니다(기본: 110@·201@처럼 숫자 3~4자리)."
+            value={form.groupPattern || ''}
+            onChange={(_, v) => setForm({ ...form, groupPattern: v || '' })}
+            disabled={running}
+            styles={{ root: { width: 260, maxWidth: '100%' } }}
+          />
         </div>
+        </details>
       )}
       {(subs || p.cfg) && problems.length > 0 && (
         <ul className={styles.badText} style={{ margin: '6px 0', paddingLeft: 18 }}>
@@ -312,9 +398,25 @@ function SetupPanel(p: { graph: Graph; data: IAppData; config: IAppConfig; cfg?:
         </MessageBar>
       )}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
-        <PrimaryButton text={p.cfg ? '다시 설정하기' : '자동 실행기 만들기'} disabled={!!busy || problems.length > 0 || isTestEnv() || !graph.canAskScopes} onClick={() => build()} />
+        <PrimaryButton
+          text={p.cfg ? '다시 설정하기' : '자동 실행기 만들기'}
+          disabled={!!busy || problems.length > 0 || isTestEnv() || !graph.canAskScopes}
+          onClick={() => (moved ? setRetarget(true) : build().catch(() => undefined))}
+        />
         {p.onCancel && <DefaultButton text="닫기" disabled={running} onClick={p.onCancel} />}
       </div>
+      {retarget && p.cfg && (
+        <ConfirmRun
+          title="다른 실행기로 바꿀까요?"
+          lines={[
+            `지금 실행기(${p.cfg.subscriptionName || p.cfg.subscriptionId} · ${p.cfg.resourceGroup} · ${p.cfg.account})가 아닌 곳에 새로 만들고, 앱은 앞으로 새 실행기만 씁니다.`,
+            '예전 실행기는 지우지 않습니다. 필요 없으면 Azure Portal에서 지워 주세요. 실행 권한은 새 실행기에 다시 맞춰야 합니다.'
+          ]}
+          okText="새로 만들기"
+          onOk={() => build().catch(() => undefined)}
+          onDismiss={() => setRetarget(false)}
+        />
+      )}
     </div>
   );
 }
@@ -379,12 +481,16 @@ function RunnerStatus(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig;
     <div className={styles.mcRun} style={{ marginTop: 8 }}>
       <SubTitle>실행기</SubTitle>
       <div style={{ wordBreak: 'keep-all' }}>
-        구독 <b>{cfg.subscriptionName || cfg.subscriptionId}</b> · 리소스 그룹 <b>{cfg.resourceGroup}</b> · Automation 계정 <b>{cfg.account}</b> ({cfg.location}) · 테넌트 {cfg.organization}
+        {cfg.checkedAt ? `✔ 준비됨 · 마지막 시험 실행 성공 ${stamp(cfg.checkedAt)}` : "만들었습니다. 아직 시험 실행 전입니다. '시험 실행'을 눌러 주세요."}
+        {cfg.setupBy ? <span className={styles.muted}> · {cfg.setupBy}님이 {stamp(cfg.setupAt)}에 설정</span> : null}
       </div>
-      <div className={styles.muted} style={{ fontSize: 12 }}>
-        {cfg.setupBy ? `${cfg.setupBy}님이 ${stamp(cfg.setupAt)}에 설정` : ''}
-        {cfg.checkedAt ? ` · 마지막 시험 실행 성공 ${stamp(cfg.checkedAt)}` : ' · 아직 시험 실행 전'}
-      </div>
+      <details>
+        <summary className={styles.muted}>Azure 정보</summary>
+        <div className={styles.muted} style={{ wordBreak: 'keep-all', fontSize: 12 }}>
+          구독 {cfg.subscriptionName || cfg.subscriptionId} · 리소스 그룹 {cfg.resourceGroup} · Automation 계정 {cfg.account} ({cfg.location}) · 테넌트 {cfg.organization} · 반 그룹 주소 모양{' '}
+          {cfg.groupPattern || DEFAULT_GROUP_PATTERN}
+        </div>
+      </details>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
         <PrimaryButton text="시험 실행(연결 확인)" disabled={!!busy || isTestEnv() || !p.graph.canAskScopes} onClick={() => setAsk(true)} />
         <DefaultButton text="상태 확인" disabled={!!busy || !p.graph.canAskScopes} onClick={() => check()} />
@@ -445,6 +551,7 @@ function Operators(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig; gr
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [ask, setAsk] = React.useState(false);
 
+  /** 메일 → 계정 id. 없는 계정(404)만 건너뛰고, 다른 오류는 멈춘다(권한을 잘못 빼지 않게) */
   const resolveIds = async (): Promise<{ [mail: string]: string }> => {
     const out: { [mail: string]: string } = {};
     for (const x of people) {
@@ -452,8 +559,8 @@ function Operators(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig; gr
       try {
         const u = await graph.call<{ id: string }>('GET', `/users/${encodeURIComponent(m)}?$select=id`);
         out[m] = u.id;
-      } catch {
-        /* 계정 없음 */
+      } catch (e) {
+        if ((e as { status?: number }).status !== 404) throw new Error(`${x.name}님 계정을 확인하지 못했습니다. ${friendlyError(e)}`);
       }
     }
     setIds(out);
@@ -479,12 +586,14 @@ function Operators(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig; gr
     try {
       const map = await resolveIds();
       const want = people.map((x) => map[String(x.email).trim().toLowerCase()]).filter((x) => !!x);
-      const r = await syncOperators(d, cfg, want);
+      const missing = people.length - want.length;
+      // 못 찾은 분이 있으면 빼기는 하지 않는다(그분이 이미 받은 권한일 수 있음)
+      const r = await syncOperators(d, cfg, want, undefined, !missing);
       setOps(await listOperators(d, cfg));
       audit('admin', '메일 그룹 자동 실행 권한 맞추기', r.added.length + r.removed.length);
       setMsg({
         ok: !r.failed.length,
-        text: `준 분 ${r.added.length}명 · 뺀 분 ${r.removed.length}명${r.failed.length ? ` · 실패 ${r.failed.length}명(구독 소유자 계정인지 확인)` : ''}. Azure 권한이 퍼지는 데 몇 분 걸릴 수 있습니다.`
+        text: `준 분 ${r.added.length}명 · 뺀 분 ${r.removed.length}명${r.failed.length ? ` · 실패 ${r.failed.length}명(구독 소유자 계정인지 확인)` : ''}${missing ? ` · 계정을 못 찾은 분 ${missing}명(이번에는 아무 권한도 빼지 않음)` : ''}. Azure 권한이 퍼지는 데 몇 분 걸릴 수 있습니다.`
       });
     } catch (e) {
       setMsg({ ok: false, text: armError(e) });
@@ -525,11 +634,11 @@ function Operators(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig; gr
                   <td style={{ wordBreak: 'keep-all' }}>
                     {x.name}
                     <div className={styles.muted} style={{ fontSize: 12 }}>
-                      {m}
+                      <Upn v={m} />
                     </div>
                   </td>
                   <td style={{ wordBreak: 'keep-all' }}>{x.role}</td>
-                  <td style={{ wordBreak: 'keep-all' }}>{ops ? has(m) || '계정 못 찾음' : '—'}</td>
+                  <td style={{ wordBreak: 'keep-all' }}>{ops ? has(m) || '계정 못 찾음' : '아직 확인 안 함'}</td>
                 </tr>
               );
             })}
@@ -564,8 +673,11 @@ function Operators(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig; gr
 
 // ---------------------------------------------------------------- 실행 기록
 
-function RunLog(p: { graph: Graph; data: IAppData; cfg: IRunnerConfig }): React.ReactElement {
+function RunLog(p: { graph: Graph; data: IAppData; cfg: IRunnerConfig; allowed: string[] }): React.ReactElement {
   const { graph, data, cfg } = p;
+  const [more, setMore] = React.useState(false);
+  const [tamper, setTamper] = React.useState<string | undefined>();
+  const [askReset, setAskReset] = React.useState(false);
   const [runs, setRuns] = React.useState<IMailRunRec[] | undefined>();
   const [busy, setBusy] = React.useState<string | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
@@ -578,6 +690,7 @@ function RunLog(p: { graph: Graph; data: IAppData; cfg: IRunnerConfig }): React.
     try {
       const log = await loadRunLog(graph, data.settingsLoc);
       setRuns(log.runs);
+      setTamper(await fileTamper(graph, data.settingsLoc, RUNNER_LOG_FILE, p.allowed, '메일 그룹 실행 기록').catch(() => undefined));
     } catch (e) {
       setErr(`실행 기록을 읽지 못했습니다: ${friendlyError(e)}`);
     }
@@ -586,13 +699,28 @@ function RunLog(p: { graph: Graph; data: IAppData; cfg: IRunnerConfig }): React.
     load().catch(() => undefined);
   }, [load]);
 
-  const refresh = async (r: IMailRunRec): Promise<void> => {
+  const reset = async (): Promise<void> => {
+    setAskReset(false);
+    setBusy('기록을 새로 시작하는 중…');
+    try {
+      await resetRunLog(graph, data.settingsLoc);
+      audit('admin', '메일 그룹 실행 기록 새로 시작');
+      await load();
+    } catch (e) {
+      setErr(`기록을 새로 시작하지 못했습니다: ${friendlyError(e)}`);
+    }
+    setBusy(undefined);
+  };
+
+  const refresh = async (r: IMailRunRec, resume: boolean): Promise<void> => {
     if (lock.current) return;
     lock.current = true;
     setBusy('Azure에서 결과를 읽는 중…');
     setErr(undefined);
     try {
-      await refreshRun(graph, data.settingsLoc, cfg, r);
+      const out = await refreshRun(graph, data.settingsLoc, cfg, r, { allowed: p.allowed, resume, onTick: (t) => setBusy(t) });
+      if (out.warnings.length) setErr(out.warnings.join(' / '));
+      if (out.resumable) setErr("시작한 작업은 끝났고, 아직 시작하지 않은 묶음이 남았습니다. '남은 것 이어서 하기'를 눌러 주세요.");
       await load();
     } catch (e) {
       setErr(armError(e));
@@ -616,7 +744,7 @@ function RunLog(p: { graph: Graph; data: IAppData; cfg: IRunnerConfig }): React.
         cfg,
         undoOps(r),
         { by: data.me.displayName, email: (data.me.mail || data.me.userPrincipalName || '').toLowerCase(), source: `${r.source} 되돌리기`, title: `되돌리기: ${r.title}`, undoOf: [r.id] },
-        { onTick: (t) => setBusy(t) }
+        { allowed: p.allowed, onTick: (t) => setBusy(t) }
       );
       audit('admin', '메일 그룹 자동 실행 되돌리기', r.ops.length, r.source);
       await load();
@@ -640,9 +768,19 @@ function RunLog(p: { graph: Graph; data: IAppData; cfg: IRunnerConfig }): React.
           {err}
         </MessageBar>
       )}
-      {(runs || []).map((r) => {
+      {tamper && (
+        <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { margin: '6px 0' } }}>
+          {tamper.replace(' 관리 › 메일 그룹 자동 실행에서 확인해 주세요.', '')} 아래 기록을 확인한 뒤 &apos;기록 새로 시작&apos;을 눌러 주세요(되돌리기는 기록을 믿을 수 있을 때만).
+          <div style={{ marginTop: 6 }}>
+            <DefaultButton text="기록 새로 시작" disabled={!!busy} onClick={() => setAskReset(true)} />
+          </div>
+        </MessageBar>
+      )}
+      {(runs || []).slice(0, more ? 60 : 10).map((r) => {
         const u = undoOps(r);
-        const canUndo = !r.simulated && r.status !== 'running' && !r.undoneBy && !r.undoOf && u.length > 0;
+        const canUndo = !tamper && !r.simulated && r.status !== 'running' && !r.undoneBy && !r.undoOf && u.length > 0;
+        const st = summarize(r);
+        const resumable = r.status === 'running' && !r.simulated && r.jobs.length < (r.chunks ? r.chunks.length : 1) && st.pending > 0;
         return (
           <div key={r.id} style={{ borderTop: '1px solid var(--rs-border)', padding: '6px 0' }}>
             <div className={styles.mcRunHead}>
@@ -654,18 +792,35 @@ function RunLog(p: { graph: Graph; data: IAppData; cfg: IRunnerConfig }): React.
             </div>
             <div style={{ wordBreak: 'keep-all' }} className={r.status === 'failed' ? styles.badText : undefined}>
               {r.status === 'running' ? '⏳ 실행 중 또는 결과 확인 전' : r.status === 'failed' ? '⚠ 일부 실패' : '✔ 끝남'} · {summaryText(r)}
-              {r.error ? ` — ${r.error}` : ''}
               {r.undoneBy ? ' · 되돌림' : ''}
             </div>
+            {r.error && (
+              <details>
+                <summary className={styles.muted}>자세한 오류</summary>
+                <div style={{ wordBreak: 'keep-all' }}>{r.error}</div>
+              </details>
+            )}
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
-              <DefaultButton text={open === r.id ? '접기' : '자세히'} onClick={() => setOpen(open === r.id ? undefined : r.id)} styles={{ root: { minWidth: 0, height: 26 } }} />
-              {r.status === 'running' && !r.simulated && <DefaultButton text="결과 읽기" disabled={!!busy} onClick={() => refresh(r)} styles={{ root: { minWidth: 0, height: 26 } }} />}
-              {canUndo && <DefaultButton text={`되돌리기 (${u.length}건)`} disabled={!!busy || isTestEnv()} onClick={() => setUndo(r)} styles={{ root: { minWidth: 0, height: 26 } }} />}
+              <DefaultButton text={open === r.id ? '접기' : '자세히'} onClick={() => setOpen(open === r.id ? undefined : r.id)} styles={{ root: { minWidth: 0, minHeight: 32 } }} />
+              {r.status === 'running' && !r.simulated && <DefaultButton text="결과 다시 읽기" disabled={!!busy} onClick={() => refresh(r, false)} styles={{ root: { minWidth: 0, minHeight: 32 } }} />}
+              {resumable && <DefaultButton text="남은 것 이어서 하기" disabled={!!busy || !!tamper} onClick={() => refresh(r, true)} styles={{ root: { minWidth: 0, minHeight: 32 } }} />}
+              {canUndo && <DefaultButton text={`되돌리기 (${u.length}건)`} disabled={!!busy || isTestEnv()} onClick={() => setUndo(r)} styles={{ root: { minWidth: 0, minHeight: 32 } }} />}
             </div>
             {open === r.id && <MailOpsTable ops={r.ops} results={r.results} max={50} />}
           </div>
         );
       })}
+      {runs && runs.length > 10 && <DefaultButton text={more ? '최근 10개만' : `더 보기 (${runs.length}개)`} onClick={() => setMore(!more)} styles={{ root: { marginTop: 6 } }} />}
+      {askReset && (
+        <ConfirmRun
+          title="기록 새로 시작"
+          lines={['메일 그룹 실행 기록을 모두 비우고 새로 시작합니다. 지금 기록으로는 되돌리기를 할 수 없게 됩니다.', '메일 그룹 회원은 바뀌지 않습니다.']}
+          okText="새로 시작"
+          danger
+          onOk={() => reset().catch(() => undefined)}
+          onDismiss={() => setAskReset(false)}
+        />
+      )}
       {undo && (
         <ConfirmRun
           title="메일 그룹 바꾼 것 되돌리기"
