@@ -1695,7 +1695,7 @@ export function deleteGroupCheck(
   if (kind === 'mail' && !g.mail) return { block: `'${g.displayName}'은 메일 주소를 읽지 못해 지울 수 없습니다.`, warns, strong, restorable: false };
   const lic = (g.assignedLicenses || []).length;
   if (lic)
-    strong.push(`이 그룹으로 라이선스 ${lic}개를 주고 있습니다. 지우면 회원${info.members !== undefined ? ` ${info.members}명` : ''}이 다른 곳에서 받지 않는 한 라이선스를 잃어 메일·Teams·OneDrive를 못 쓰게 됩니다.`);
+    strong.push(`이 그룹으로 라이선스 ${lic}개를 주고 있습니다(회원 ${info.members !== undefined ? `${info.members}명` : '?'}). 이 그룹으로만 라이선스를 받는 회원은 지운 뒤 메일·Teams·OneDrive를 못 씁니다.`);
   if (isClass && isClass(g)) strong.push('학생 반 그룹입니다. 반 메일·학생 계정 화면·학적변동 계정이 이 그룹을 씁니다.');
   if (isTeamGroup(g)) warns.push('연결된 Teams 팀(채널·대화·파일)도 함께 지워집니다.');
   if (kind === 'm365') warns.push(`SharePoint 사이트${info.siteUrl ? `(${info.siteUrl})` : ''}·그룹 메일함·일정·플래너도 함께 지워집니다. Microsoft 365 그룹은 30일 안에 되살릴 수 있습니다.`);

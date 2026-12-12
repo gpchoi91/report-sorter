@@ -91,7 +91,10 @@ export function DeleteGroupTab(p: ITabProps): React.ReactElement {
   const [restoreAsk, setRestoreAsk] = React.useState<IDeletedGroup | undefined>();
   const [restoreMsg, setRestoreMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const lock = React.useRef(false);
-  React.useEffect(() => p.onBusy(!!busy), [busy]);
+  const reqN = React.useRef(0);
+  React.useEffect(() => {
+    p.onBusy(!!busy);
+  }, [busy]);
   const g = gid ? data.groupMap[gid] : undefined;
   const chk = gid ? deleteGroupCheck(g, info || {}, isClass) : undefined;
   const kind = g ? delGroupKind(g) : undefined;
@@ -114,10 +117,12 @@ export function DeleteGroupTab(p: ITabProps): React.ReactElement {
     const x = id ? data.groupMap[id] : undefined;
     if (!x) return;
     setInfoBusy(true);
+    // 그룹을 빨리 바꿔 고르면 앞 그룹의 회원 수가 뒤에 오지 않게
+    const n = ++reqN.current;
     loadDelGroupInfo(data.call, x)
-      .then((r) => setInfo(r))
-      .catch(() => setInfo({}))
-      .finally(() => setInfoBusy(false));
+      .then((r) => n === reqN.current && setInfo(r))
+      .catch(() => n === reqN.current && setInfo({}))
+      .finally(() => n === reqN.current && setInfoBusy(false));
   };
 
   const open = (): void => {
@@ -146,6 +151,7 @@ export function DeleteGroupTab(p: ITabProps): React.ReactElement {
       if (!r.failed) {
         setGid(undefined);
         setInfo(undefined);
+        setDeleted(undefined);
       }
       await p.onDone();
     } catch (e) {
@@ -199,7 +205,7 @@ export function DeleteGroupTab(p: ITabProps): React.ReactElement {
   return (
     <div>
       <div className={styles.muted} style={{ wordBreak: 'keep-all', marginBottom: 6 }}>
-        지울 그룹을 고르면 종류·회원 수·연결된 팀과 사이트가 보입니다. Microsoft 365 그룹은 지운 뒤 30일 안에 되살릴 수 있고, 보안 그룹·메일 그룹(메일 사용 보안 그룹 포함)은 지우면 되살릴 수 없습니다. 메일 그룹은 Azure 실행기가 지웁니다.
+        지울 그룹을 고르면 종류·회원 수·연결된 팀과 사이트가 보입니다. Microsoft 365 그룹은 지운 뒤 30일 안에 되살릴 수 있고, 보안 그룹·메일 그룹(메일 사용 보안 그룹 포함)은 지우면 되살릴 수 없습니다. 메일 그룹은 Azure 실행기가 지우고, 그 결과는 관리 › 실행기 자동 작업의 실행 기록에 남습니다(여기 기록·되돌리기에는 Microsoft 365 그룹·보안 그룹만).
       </div>
       <div className={styles.mcPickRow}>
         <div style={{ flex: '1 1 320px', minWidth: 240 }}>
@@ -284,8 +290,8 @@ export function DeleteGroupTab(p: ITabProps): React.ReactElement {
               setRunBusy(b);
               p.onBusy(b);
             }}
-            onDone={() => {
-              audit('m365', '관리센터 메일 그룹 지우기', 1, mailRun.name.slice(0, 40));
+            onDone={(rec) => {
+              if ((rec.results || []).some((x) => x.r === 'ok')) audit('m365', '관리센터 메일 그룹 지우기', 1, rec.ops[0] ? String(rec.ops[0].gName || '').slice(0, 40) : '');
               p.onDone().catch(() => undefined);
             }}
           />
