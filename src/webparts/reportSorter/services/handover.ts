@@ -51,5 +51,7 @@ export function managerFeature(settingsKey: string): string {
   if (settingsKey === 'classChangeManagers') return 'classChange';
   if (settingsKey.indexOf('enrollment') === 0) return 'enrollment';
   if (settingsKey.indexOf('duty') === 0) return 'duty';
+  // 부서 관리자: 알림 링크는 그 부서 공간으로('dept:{id}')
+  if (settingsKey.indexOf('deptSpaces.') === 0) return `dept:${settingsKey.slice('deptSpaces.'.length)}`;
   return settingsKey.split('.')[0];
 }

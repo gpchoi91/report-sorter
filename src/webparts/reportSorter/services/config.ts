@@ -12,6 +12,7 @@ import { ISchoolCalSettings } from './schoolCal';
 import { IAcademicSyncSettings } from './academicSync';
 import { envName, isTestEnv } from './env';
 import type { ITrainingSettings } from './training';
+import type { IDeptSpaceSetting } from './deptSpace';
 import type { INyHistory } from './newYearApply';
 
 export interface IAppConfig {
@@ -89,6 +90,8 @@ export interface IPerson {
 export interface IDeptSetting {
   name: string;
   people: IPerson[];
+  /** 부서 공간(2.1.0)에서 쓰는 바뀌지 않는 번호. 부서 이름을 바꿔도 부서 공간 설정·내용이 그대로 이어진다 */
+  id?: string;
 }
 
 export interface ISubjectSetting {
@@ -115,6 +118,8 @@ export interface IAppSettings {
   subjectGroups?: ISubjectSetting[];
   /** 받는 선생님 고르기 › 부서별: 관리자가 정한 부서 › 선생님. 없으면 계정의 부서 */
   deptGroups?: IDeptSetting[];
+  /** 부서 공간(2.1.0): 부서 묶음 id → 켜기·아이콘·부서 관리자 */
+  deptSpaces?: { [id: string]: IDeptSpaceSetting };
   /** 같은 이름 선생님 연결표: 괄호 이름('김영수(국어)') → 계정. 담임 명단에 이메일이 없는 분을 관리자가 정한다 */
   homonyms?: { name: string; email: string; account?: string }[];
   /** 선생님 명단 출처(채팅 보내기·담당자 고르기). 없으면 config.teacherGroupMail */

@@ -1,6 +1,7 @@
 import { IAppConfig, IAppData, IAppSettings, IPerson, adminList, classChangeManagers, enrollManagers, m365Managers } from './config';
 import { DUTY_KINDS, dutyManagers } from './duty';
 import { deptList, deptManagers, withManagers } from './training';
+import { deptSpaces } from './deptSpace';
 
 export interface IRoleRow {
   /** 설정 키(settings.changes의 열쇠와 같음) */
@@ -62,6 +63,19 @@ export function roleRows(config: IAppConfig, data: Pick<IAppData, 'settings'>): 
       desc: `연수증 제출에서 ${d.name} 연수를 등록하고, 제출 현황을 보고, 안 낸 분께 독촉합니다.`,
       list: deptManagers(data.settings, d.id),
       apply: (s: IAppSettings, l: IPerson[]): IAppSettings => withManagers(s, d.id, l)
-    }))
+    })),
+    // 부서 공간(2.1.0): 켠 부서의 부서 관리자(부서 인원은 관리 › 부서 공간)
+    ...deptSpaces(data.settings)
+      .filter((d) => d.on)
+      .map((d) => ({
+        key: `deptSpaces.${d.id}`,
+        role: `${d.name} 부서 관리자`,
+        desc: `${d.name} 부서 공간 안 ⚙️ 부서 관리에서 부서 공지·업무 분장·보일 기능을 정합니다. 부서 인원은 관리 › 부서 공간에서 바꿉니다.`,
+        list: d.managers,
+        apply: (s: IAppSettings, l: IPerson[]): IAppSettings => ({
+          ...s,
+          deptSpaces: { ...(s.deptSpaces || {}), [d.id]: { ...((s.deptSpaces && s.deptSpaces[d.id]) || {}), managers: l } }
+        })
+      }))
   ];
 }

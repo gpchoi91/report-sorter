@@ -112,13 +112,19 @@ const SETTINGS = {
   },
   notice: { text: '12월 15일(월)까지 2학기 활동 보고서를 올려 주세요.', tone: 'info' },
   neis: { key: 'preview-key' },
-  academicSync: { mailbox: 'calendar@school.kr', calendarName: '일정' }
+  academicSync: { mailbox: 'calendar@school.kr', calendarName: '일정' },
+  // 부서 공간 미리보기
+  deptGroups: [
+    { id: 'dgyomu', name: '교무부', people: [{ name: '김하늘', email: 't0@school.kr' }, { name: '정새봄', email: 't3@school.kr' }, { name: '최기쁨', email: ME.mail }] },
+    { id: 'dinfo', name: '교육정보부', people: [{ name: '박구름', email: 't2@school.kr' }, { name: '최기쁨', email: ME.mail }] }
+  ],
+  deptSpaces: { dgyomu: { on: true, icon: '📘', managers: [{ name: '최기쁨', email: ME.mail }] }, dinfo: { on: true, icon: '💻' } }
 };
 
 /** 새 학년도 체크리스트 미리보기: 기록 파일을 메모리에 저장했다 돌려준다 */
 const MEMORY: { [name: string]: string } = {};
 function memoryFile(u: string, method: string, raw: unknown): Response | undefined {
-  const m = /(새 학년도 체크리스트[^:/]*\.json):\/content/.exec(u);
+  const m = /(새 학년도 체크리스트[^:/]*\.json|부서 공간\/[a-z0-9]+\.json):\/content/.exec(decodeURIComponent(u));
   if (!m) return undefined;
   if (method === 'PUT') {
     MEMORY[m[1]] =
