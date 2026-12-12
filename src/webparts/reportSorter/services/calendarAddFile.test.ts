@@ -99,4 +99,25 @@ describe('학사력 추가 실행 파일 - PowerShell 문법', () => {
       expect(out).toBe('0');
     });
   });
+  (pwsh ? it : it.skip)('cmd의 PowerShell 줄: 표시 줄 없으면 9, 본문의 exit 2는 그대로 2', () => {
+    const full = buildAddFile('calendar@daejin.sen.hs.kr', '학사력')!;
+    const psLine = full.split('\r\n').find((l) => l.startsWith('powershell.exe'))!;
+    const cmd = psLine.slice(psLine.indexOf('-Command "') + 10, -1);
+    const run = (content: string): number => {
+      const file = `${os.tmpdir()}/rs-cal-head-${process.pid}.cmd`;
+      fs.writeFileSync(file, content, 'utf8');
+      try {
+        cp.execFileSync(pwsh!, ['-NoProfile', '-Command', cmd], { env: { ...process.env, RS_SELF: file }, stdio: 'ignore', timeout: 30000 });
+        return 0;
+      } catch (e) {
+        return (e as { status: number }).status;
+      } finally {
+        fs.unlinkSync(file);
+      }
+    };
+    expect(run(full.replace('#__RS_PS__#', '#__XX__#'))).toBe(9);
+    const head = full.slice(0, full.indexOf('#__RS_PS__#'));
+    expect(run(head + '#__RS_PS__#\r\ntry { exit 2 } catch { }\r\nexit 0\r\n')).toBe(2);
+    expect(run(head + '#__RS_PS__#\r\nWrite-Host \'한글\'\r\nexit 0\r\n')).toBe(0);
+  });
 });

@@ -787,27 +787,13 @@ export function AdminAcademic(props: IProps): React.ReactElement {
           <h4 style={{ marginTop: 0 }}>🖥️ 선생님 Outlook에 학사력 넣어 드리기</h4>
           {cur!.calendarId ? (
             <div className={styles.muted}>
-              ①에서 고른 일정({cur!.calendarName || '기본이 아닌 일정'})이 학사력 계정의 기본 일정이 아니어서 이 파일을 만들 수 없습니다. 파일은 학사력 계정의 기본 일정만 넣을 수 있습니다.
+              ①에서 고른 일정({cur!.calendarName || '기본이 아닌 일정'})이 학사력 계정의 기본 일정이 아니어서 파일을 만들 수 없습니다. 기본 일정을 쓰신다면 ①의 &lsquo;바꾸기&rsquo;에서 기본 일정을 다시 골라 저장해 주세요.
             </div>
           ) : !canMakeAddFile(cur!.mailbox) ? (
-            <div className={styles.muted}>학사력 계정 주소에 파일에 쓸 수 없는 글자가 있어 파일을 만들 수 없습니다.</div>
+            <div className={styles.muted}>학사력 계정 주소에 쓸 수 없는 기호(% &apos; 공백 등)가 있어 파일을 만들 수 없습니다. 주소를 확인해 주세요.</div>
           ) : (
             <>
-              <p style={{ margin: '0 0 8px' }}>
-                이 파일을 선생님께 보내 드리세요. 선생님이 두 번 누르면 Outlook 일정 왼쪽 &lsquo;공유 일정&rsquo;에 학사력이 들어갑니다. 이미 있으면 그대로 둡니다.
-              </p>
-              <ul className={styles.muted} style={{ margin: '0 0 8px', paddingLeft: 18 }}>
-                <li>먼저 확인: 학사력 계정이 전 교직원(또는 그 선생님)에게 일정을 공유해 두었어야 합니다.</li>
-                <li>보내는 법: 팀 게시물이나 채팅에 첨부합니다. 선생님은 내려받은 파일을 두 번 누릅니다. 창이 뜰 때까지 10초쯤 걸릴 수 있습니다.</li>
-                <li>
-                  경고가 뜨면: 내려받을 때 &lsquo;유지&rsquo;, 열 때 &lsquo;실행&rsquo;을 누릅니다. 파란 &lsquo;Windows의 PC 보호&rsquo; 창은 &lsquo;추가 정보&rsquo; › &lsquo;실행&rsquo;, Outlook이 &lsquo;허용&rsquo;을 물으면 &lsquo;허용&rsquo;입니다.
-                </li>
-                <li>
-                  예전(클래식) Outlook에서만 됩니다. 새 Outlook·웹·휴대폰·Mac은 일정 › &lsquo;일정 추가&rsquo; › &lsquo;디렉터리에서 추가&rsquo;에 <span style={{ whiteSpace: 'nowrap' }}>{cur!.mailbox}</span>를 넣어 직접 추가합니다(파일을 열면 이 방법도 안내합니다).
-                </li>
-                <li>학사력 계정을 바꾸면 이 파일을 다시 받아, 예전에 올린 파일과 바꿔 주세요.</li>
-                {test && <li>테스트 주소에서도 파일은 ①의 학사력 계정 주소로 만들어집니다(내 일정 &lsquo;{TEST_CAL_NAME}&rsquo;이 아님).</li>}
-              </ul>
+              <p style={{ margin: '0 0 8px' }}>이 파일을 선생님께 보내 드리면, 선생님이 두 번 눌러(더블클릭) Outlook 일정 왼쪽 &lsquo;공유 일정&rsquo;에 학사력을 넣을 수 있습니다.</p>
               <DefaultButton
                 text={`📥 '${ADD_FILE_NAME}' 받기`}
                 onClick={() => {
@@ -815,6 +801,21 @@ export function AdminAcademic(props: IProps): React.ReactElement {
                   if (b) saveBlob(b, ADD_FILE_NAME);
                 }}
               />
+              <ol style={{ margin: '10px 0 6px', paddingLeft: 22 }}>
+                <li>먼저 학사력 계정이 전 교직원(또는 그 선생님)에게 일정을 공유했는지 확인합니다.</li>
+                <li>받은 파일을 팀 게시물이나 채팅에 올립니다. 메일 첨부는 Outlook이 막습니다.</li>
+                <li>
+                  선생님께 이렇게 알립니다: &ldquo;첨부한 &lsquo;학사력 추가&rsquo; 파일을 내려받아 두 번 눌러 주세요. 검은 창이 10초쯤 뜨지만 닫지 마세요. 경고가 뜨면 &lsquo;유지&rsquo;·&lsquo;실행&rsquo;·&lsquo;허용&rsquo;을 눌러 주세요.&rdquo;
+                </li>
+              </ol>
+              <div className={styles.muted}>참고</div>
+              <ul className={styles.muted} style={{ margin: '2px 0 0', paddingLeft: 18 }}>
+                <li>예전(클래식) Outlook에서만 됩니다. 새 Outlook·웹·휴대폰·Mac은 일정 › &lsquo;일정 추가&rsquo; › &lsquo;디렉터리에서 추가&rsquo;에 학사력 계정 주소를 넣어 직접 추가합니다. 파일을 열면 이 방법도 안내합니다.</li>
+                <li>파란 &lsquo;Windows의 PC 보호&rsquo; 창은 &lsquo;추가 정보&rsquo; › &lsquo;실행&rsquo;입니다.</li>
+                <li>안 될 때: 선생님이 찍어 보내신 창 아래 &lsquo;확인용&rsquo; 줄로 어느 단계에서 막혔는지 알 수 있습니다. 검은 창에 영어만 나오면 학교 보안 프로그램이 막은 것일 수 있습니다. 자세한 기록은 그 PC의 %TEMP%\school-calendar-add.log에 남습니다.</li>
+                <li>학사력 계정을 바꾸면 이 파일을 다시 받아, 예전에 올린 파일과 바꿔 주세요.</li>
+                {test && <li>테스트 주소에서도 파일은 ①의 학사력 계정 주소로 만들어집니다(내 일정 &lsquo;{TEST_CAL_NAME}&rsquo;이 아님).</li>}
+              </ul>
             </>
           )}
         </div>
