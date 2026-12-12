@@ -1,4 +1,4 @@
-import { Avail, DAY_COLUMNS, DAY_START, DAY_END, STEP, busyAt, calendarErr, draftProblem, eventBody, firstFree, loadAvailability, localStamp, meetingHtml, meetingWhen, parseAvailability, slotCount, slotsOf, weekdayIndex } from './meeting';
+import { Avail, DAY_COLUMNS, DAY_START, DAY_END, STEP, busyAt, calendarErr, draftProblem, eventBody, firstFree, loadAvailability, localStamp, meetingHtml, meetingWhen, parseAvailability, scheduleWhy, slotCount, slotsOf, weekdayIndex } from './meeting';
 import { GraphError } from './graph';
 
 const d = { title: ' 협의 ', date: '2026-12-08', start: '15:00', minutes: 30, online: true, location: '협의실', note: '자료 <확인>\n둘째 줄' };
@@ -63,7 +63,8 @@ describe('모임 예약', () => {
   it('바쁜 시간을 20명씩 묻는다', async () => {
     const calls: { body: { schedules: string[] }; scopes?: string[] }[] = [];
     const graph = {
-      call: async (_m: string, _p: string, body?: unknown, _h?: Record<string, string>, scopes?: string[]): Promise<unknown> => {
+      call: async (m: string, _p: string, body?: unknown, _h?: Record<string, string>, scopes?: string[]): Promise<unknown> => {
+        if (m === 'GET') return { mail: null, userPrincipalName: 't0@x' };
         const b = body as { schedules: string[] };
         calls.push({ body: b, scopes });
         return { value: b.schedules.map((s, i) => (i === 0 ? { scheduleId: s.toUpperCase(), error: { message: 'x' } } : { scheduleId: s, availabilityView: '2'.repeat(16) })) };
@@ -74,9 +75,51 @@ describe('모임 예약', () => {
     expect(calls.length).toBe(2);
     expect(calls[0].body.schedules.length).toBe(20);
     expect(calls[0].scopes).toEqual(['https://graph.microsoft.com/Calendars.ReadWrite']);
-    expect(Object.keys(r).length).toBe(25);
-    expect(r['t0@x'][0]).toBe('?');
-    expect(r['t1@x'][0]).toBe('2');
+    expect(Object.keys(r.avail).length).toBe(25);
+    expect(r.avail['t0@x'][0]).toBe('?');
+    expect(r.why['t0@x']).toMatch(/사서함/);
+    expect(r.avail['t1@x'][0]).toBe('2');
+    expect(r.why['t1@x']).toBeUndefined();
+  });
+
+  it('못 읽은 분은 실제 메일 주소로 한 번 더 묻는다', async () => {
+    const asked: string[][] = [];
+    const graph = {
+      call: async (m: string, _p: string, body?: unknown): Promise<unknown> => {
+        if (m === 'GET') return { mail: 'Real@x', userPrincipalName: 'upn@x' };
+        const b = body as { schedules: string[] };
+        asked.push(b.schedules);
+        return {
+          value: b.schedules.map((s) =>
+            s === 'real@x' ? { scheduleId: s, availabilityView: '0'.repeat(18) } : { scheduleId: s, error: { responseCode: 'ErrorMailRecipientNotFound', message: 'nope' } }
+          )
+        };
+      }
+    };
+    const r = await loadAvailability(graph as never, ['upn@x'], '2026-12-08');
+    expect(asked).toEqual([['upn@x'], ['real@x']]);
+    expect(r.avail['upn@x'][0]).toBe('0');
+    expect(r.why['upn@x']).toBeUndefined();
+  });
+
+  it('scheduleId가 달라도 순서로 맞추고, 빈 응답·조회 실패는 이유를 남긴다', async () => {
+    const graph = {
+      call: async (m: string, _p: string, body?: unknown): Promise<unknown> => {
+        if (m === 'GET') throw new Error('404');
+        const b = body as { schedules: string[] };
+        return { value: [{ scheduleId: 'alias@x', availabilityView: '2'.repeat(18) }, { scheduleId: b.schedules[1], error: { responseCode: 'ErrorAccessDenied' } }] };
+      }
+    };
+    const r = await loadAvailability(graph as never, ['a@x', 'b@x', 'c@x'], '2026-12-08');
+    expect(r.avail['a@x'][0]).toBe('2');
+    expect(r.why['b@x']).toMatch(/공유/);
+    expect(r.why['c@x']).toMatch(/알려 주지 않았/);
+  });
+
+  it('getSchedule 오류를 쉬운 말로', () => {
+    expect(scheduleWhy({ responseCode: 'ErrorMailRecipientNotFound' })).toMatch(/사서함/);
+    expect(scheduleWhy({ message: 'ServerBusy' })).toMatch(/바빠/);
+    expect(scheduleWhy(undefined)).toBe('Outlook이 일정을 알려 주지 않았습니다');
   });
 
   it('권한 오류 안내', () => {

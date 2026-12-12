@@ -206,33 +206,97 @@ export function calendarErr(e: unknown): string {
 interface IScheduleInfo {
   scheduleId?: string;
   availabilityView?: string;
-  error?: { message?: string };
+  error?: { message?: string; responseCode?: string };
 }
 
-/** 선생님들의 그날 바쁜 시간(Outlook). 20명씩 나눠 묻는다 */
-export async function loadAvailability(graph: Pick<Graph, 'call'>, emails: string[], date: string): Promise<{ [email: string]: Avail[] }> {
-  const out: { [email: string]: Avail[] } = {};
-  const list = emails.map((e) => e.toLowerCase()).filter((e, i, a) => !!e && a.indexOf(e) === i);
+export interface IAvailResult {
+  /** 이메일(소문자) → 칸별 상태 */
+  avail: { [email: string]: Avail[] };
+  /** 일정을 읽지 못한 분의 이유(쉬운 말) */
+  why: { [email: string]: string };
+}
+
+/** getSchedule 항목 오류를 쉬운 말로 */
+export function scheduleWhy(err: { message?: string; responseCode?: string } | undefined): string {
+  const m = `${(err && err.responseCode) || ''} ${(err && err.message) || ''}`;
+  if (/MailRecipientNotFound|NonExistentMailbox|not found|doesn't have a mailbox|no mailbox|not exist|찾을 수 없/i.test(m))
+    return '이 계정에 Outlook 사서함이 없습니다(Exchange 라이선스가 없거나 다른 주소를 씀)';
+  if (/AccessDenied|not authorized|permission|권한/i.test(m)) return '이 분이 일정 공유를 막아 두었습니다';
+  if (/Timeout|ServerBusy|temporar|unavailable/i.test(m)) return 'Outlook 서버가 바빠 읽지 못했습니다. 잠시 뒤 다시 열어 주세요';
+  return `Outlook이 일정을 알려 주지 않았습니다${err && (err.responseCode || err.message) ? ` (${err.responseCode || err.message})` : ''}`;
+}
+
+async function askSchedule(graph: Pick<Graph, 'call'>, part: string[], date: string): Promise<IScheduleInfo[]> {
+  const r = await graph.call<{ value: IScheduleInfo[] }>(
+    'POST',
+    '/me/calendar/getSchedule',
+    {
+      schedules: part,
+      startTime: { dateTime: localStamp(date, DAY_START), timeZone: KST },
+      endTime: { dateTime: localStamp(date, DAY_END), timeZone: KST },
+      availabilityViewInterval: STEP
+    },
+    { Prefer: `outlook.timezone="${KST}"` },
+    CALENDAR_SCOPES
+  );
+  return (r && r.value) || [];
+}
+
+/** 응답 줄을 물은 주소에 맞춘다(scheduleId가 물은 주소와 다르면 같은 순서의 주소로) */
+function matchRows(part: string[], rows: IScheduleInfo[]): { email: string; row: IScheduleInfo }[] {
+  return rows
+    .map((row, i) => {
+      const id = (row.scheduleId || '').toLowerCase();
+      return { email: part.indexOf(id) >= 0 ? id : part[i] || '', row };
+    })
+    .filter((x) => !!x.email);
+}
+
+/**
+ * 선생님들의 그날 바쁜 시간(Outlook). 20명씩 나눠 묻는다.
+ * 읽지 못한 분은 계정의 실제 메일 주소(mail)로 한 번 더 묻고, 그래도 안 되면 이유를 why에 남긴다
+ */
+export async function loadAvailability(graph: Pick<Graph, 'call'>, emails: string[], date: string): Promise<IAvailResult> {
+  const avail: { [email: string]: Avail[] } = {};
+  const why: { [email: string]: string } = {};
+  const list = emails.map((e) => (e || '').trim().toLowerCase()).filter((e, i, a) => !!e && a.indexOf(e) === i);
+  const failed: { email: string; err?: { message?: string; responseCode?: string } }[] = [];
   for (let i = 0; i < list.length; i += 20) {
     const part = list.slice(i, i + 20);
-    const r = await graph.call<{ value: IScheduleInfo[] }>(
-      'POST',
-      '/me/calendar/getSchedule',
-      {
-        schedules: part,
-        startTime: { dateTime: localStamp(date, DAY_START), timeZone: KST },
-        endTime: { dateTime: localStamp(date, DAY_END), timeZone: KST },
-        availabilityViewInterval: STEP
-      },
-      { Prefer: `outlook.timezone="${KST}"` },
-      CALENDAR_SCOPES
-    );
-    for (const s of r.value || []) {
-      const id = (s.scheduleId || '').toLowerCase();
-      if (id) out[id] = parseAvailability(s.error ? undefined : s.availabilityView);
+    for (const { email, row } of matchRows(part, await askSchedule(graph, part, date))) {
+      if (row.error || !row.availabilityView) failed.push({ email, err: row.error || { message: 'empty' } });
+      else avail[email] = parseAvailability(row.availabilityView);
     }
+    part.filter((e) => !avail[e] && !failed.some((f) => f.email === e)).forEach((e) => failed.push({ email: e }));
   }
-  return out;
+  // 다시 묻기: 디렉터리의 실제 메일 주소가 다르면 그 주소로
+  for (const f of failed) {
+    let mail = '';
+    let noMail = false;
+    try {
+      const u = await graph.call<{ mail?: string | null; userPrincipalName?: string }>('GET', `/users/${encodeURIComponent(f.email)}?$select=mail,userPrincipalName`);
+      mail = ((u && u.mail) || '').toLowerCase();
+      noMail = !!u && !u.mail;
+    } catch {
+      // 계정을 못 찾으면 첫 오류 이유를 쓴다
+    }
+    if (mail && mail !== f.email) {
+      try {
+        const rows = await askSchedule(graph, [mail], date);
+        const row = rows[0];
+        if (row && !row.error && row.availabilityView) {
+          avail[f.email] = parseAvailability(row.availabilityView);
+          continue;
+        }
+        if (row) f.err = row.error || f.err;
+      } catch {
+        // 첫 오류 이유를 쓴다
+      }
+    }
+    avail[f.email] = parseAvailability(undefined);
+    why[f.email] = noMail ? '이 계정에 Outlook 사서함(메일 주소)이 없습니다. Exchange Online 라이선스가 없는 계정일 수 있습니다' : scheduleWhy(f.err);
+  }
+  return { avail, why };
 }
 
 /** 내 일정에 모임을 만든다(받는 분께 Outlook 초대가 감) */

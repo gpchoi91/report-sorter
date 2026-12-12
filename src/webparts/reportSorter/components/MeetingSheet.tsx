@@ -137,6 +137,7 @@ export function MeetingSheet(props: IProps): React.ReactElement {
   const [grid, setGrid] = React.useState<IScheduleGrid | null>();
   const [availOn, setAvailOn] = React.useState(false);
   const [avail, setAvail] = React.useState<{ [email: string]: Avail[] }>();
+  const [why, setWhy] = React.useState<{ [email: string]: string }>({});
   const [availErr, setAvailErr] = React.useState<string>();
   const [availBusy, setAvailBusy] = React.useState(false);
   const [phase, setPhase] = React.useState<'edit' | 'saving' | 'done'>('edit');
@@ -170,10 +171,15 @@ export function MeetingSheet(props: IProps): React.ReactElement {
       people.map((p) => p.email),
       d.date
     )
-      .then((a) => live && setAvail(a))
+      .then((a) => {
+        if (!live) return;
+        setAvail(a.avail);
+        setWhy(a.why);
+      })
       .catch((e) => {
         if (!live) return;
         setAvail(undefined);
+        setWhy({});
         setAvailErr(calendarErr(e));
         setAvailOn(false);
       })
@@ -188,6 +194,8 @@ export function MeetingSheet(props: IProps): React.ReactElement {
   const day = weekdayIndex(d.date);
   const busyNow = avail ? busyAt(avail, d.start, d.minutes) : [];
   const nameOf = (email: string): string => (people.find((p) => p.email === email) || { name: email }).name;
+  // 일정을 읽지 못한 분(이유와 함께)
+  const unknownPeople = avail ? people.filter((p) => !!why[p.email]) : [];
   // 고른 시각 뒤로 가장 가까운 빈 시간, 없으면 아침 8시부터
   const suggest = avail && busyNow.length ? firstFree(avail, d.minutes, toMin(d.start)) || firstFree(avail, d.minutes, 8 * 60) : undefined;
 
@@ -453,7 +461,10 @@ export function MeetingSheet(props: IProps): React.ReactElement {
                       ) : (
                         shown.map((p) => (
                           <tr key={p.email}>
-                            <td className={styles.mtWho}>{p.me ? '나' : p.name}</td>
+                            <td className={styles.mtWho} title={why[p.email] ? `${p.email}: ${why[p.email]}` : p.email}>
+                              {p.me ? '나' : p.name}
+                              {why[p.email] && <span className={styles.muted}> (못 읽음)</span>}
+                            </td>
                             {cols.map((i) => cell(avail[p.email] ? avail[p.email][i] : '?', i, `${p.email}${i}`))}
                           </tr>
                         ))
@@ -465,6 +476,17 @@ export function MeetingSheet(props: IProps): React.ReactElement {
                   <span className={`${styles.mtKey} ${styles.mtA2}`} /> 바쁨 <span className={`${styles.mtKey} ${styles.mtA1}`} /> 미정 <span className={`${styles.mtKey} ${styles.mtA3}`} /> 부재중{' '}
                   <span className={`${styles.mtKey} ${styles.mtAx}`} /> 알 수 없음 <span className={`${styles.mtKey} ${styles.mtSel}`} /> 고른 시간 · 칸을 누르면 그 시각으로 바뀝니다.
                 </div>
+                {unknownPeople.length > 0 && (
+                  <MessageBar messageBarType={MessageBarType.info} isMultiline>
+                    Outlook 일정을 읽지 못한 분{unknownPeople.length > 1 ? `(${unknownPeople.length}명)` : ''}:
+                    {unknownPeople.slice(0, 5).map((p) => (
+                      <div key={p.email}>
+                        · <b>{p.me ? '나' : p.name}</b> ({p.email}) — {why[p.email]}
+                      </div>
+                    ))}
+                    {unknownPeople.length > 5 && <div>· 그 밖에 {unknownPeople.length - 5}명</div>}
+                  </MessageBar>
+                )}
                 {!problem &&
                   (busyNow.length ? (
                     <MessageBar messageBarType={MessageBarType.warning} isMultiline>
@@ -477,7 +499,11 @@ export function MeetingSheet(props: IProps): React.ReactElement {
                       )}
                     </MessageBar>
                   ) : (
-                    <p className={styles.okText}>✅ 고른 시간에 모두 Outlook 일정이 비어 있습니다.</p>
+                    <p className={styles.okText}>
+                      {unknownPeople.length
+                        ? `✅ 일정을 읽은 분은 고른 시간에 모두 비어 있습니다(읽지 못한 ${unknownPeople.length}명은 확인 필요).`
+                        : '✅ 고른 시간에 모두 Outlook 일정이 비어 있습니다.'}
+                    </p>
                   ))}
               </>
             )}
