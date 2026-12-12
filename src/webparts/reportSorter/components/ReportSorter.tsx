@@ -3,7 +3,7 @@ import { directKey, readSchoolCalendar } from '../services/academicSync';
 import { setDirectCalendar } from '../services/schoolCal';
 import { myDepts } from '../services/training';
 import { DigestButton } from './DigestButton';
-import { userCanSave, userGet, userSaveFailed, userSet } from '../services/store';
+import { readJson, userCanSave, userGet, userSaveFailed, userSet } from '../services/store';
 import { featureLink } from '../services/enrollment';
 import { dailyDigestRefresh } from '../services/todayDigest';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, createTheme, Theme } from '@fluentui/react';
@@ -44,7 +44,7 @@ import { tileVars } from './tint';
 import { Guide, GuideContext, HelpToggle, Rich } from './Guide';
 import { isoDate } from '../services/dates';
 import { featureName } from '../services/guides';
-import { myDeptSpaces } from '../services/deptSpace';
+import { IDeptData, cleanDept, deptBadge, deptFile, myDeptSpaces, openableDept } from '../services/deptSpace';
 import { DeptSpaceView } from './DeptSpaceView';
 
 type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'myclass' | 'lookup' | 'schedule' | 'duty' | 'circular' | 'rooms' | 'survey' | 'training' | 'm365' | 'admin';
@@ -306,8 +306,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     // 채널 알림의 바로가기로 열면 그 기능으로 바로 간다(탭으로 옮긴 기능은 부모 기능으로)
     if (linkFeature && isSub(linkFeature)) return parentOf(linkFeature) as Role;
     if (linkFeature && FEATURES.some((f) => f.key === linkFeature)) return linkFeature as Role;
-    // 'today' = 처음 화면의 오늘 한눈에
-    if (linkFeature === 'today') return undefined;
+    // 'today' = 처음 화면의 오늘 한눈에, 'dept:{id}' = 부서 공간
+    if (linkFeature === 'today' || linkFeature === 'dept') return undefined;
     try {
       const saved = sessionStorage.getItem(ROLE_KEY) || '';
       return (parentOf(saved) as Role) || undefined;
@@ -318,7 +318,14 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   // 부서 공간(2.1.0): 열린 부서 id. 바로가기 'dept:{id}'로도 연다
   const [deptOpen, setDeptOpenRaw] = React.useState<string | undefined>(() => {
     if (only) return undefined;
-    if (linkFeature === 'dept') return linkArg || undefined;
+    if (linkFeature === 'dept') {
+      try {
+        sessionStorage.removeItem(ROLE_KEY);
+      } catch {
+        /* 무시 */
+      }
+      return linkArg || undefined;
+    }
     if (linkFeature) return undefined;
     try {
       return sessionStorage.getItem(DEPT_KEY) || undefined;
@@ -326,6 +333,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
       return undefined;
     }
   });
+  /** 부서 공간의 '자주 쓰는 기능'으로 연 기능: 돌아갈 부서 */
+  const [backDept, setBackDept] = React.useState<string | undefined>();
   const setDeptOpen = (id: string | undefined): void => {
     setDeptOpenRaw(id);
     try {
@@ -460,6 +469,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
       return;
     }
     setDeptOpen(undefined);
+    setBackDept(undefined);
     // 탭으로 옮긴 기능은 부모 기능의 그 탭으로
     const sub = pick && isSub(pick) ? pick : undefined;
     setSubTab(sub ? { key: sub, n: Date.now() } : undefined);
@@ -556,12 +566,37 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const shownTiles = features.filter((f) => myHidden.indexOf(f.key) < 0);
   // 부서 공간 타일: 켠 부서 중 내가 속한 부서(관리자는 모두)
   const myMailLower = data ? (data.me.mail || data.me.userPrincipalName || '').trim().toLowerCase() : '';
-  const deptTiles = data && !only ? myDeptSpaces(data.settings, myMailLower, admin) : [];
-  const dept = deptOpen ? deptTiles.find((d) => d.id === deptOpen) : undefined;
+  const deptTiles = data && !only ? myDeptSpaces(data.settings, myMailLower) : [];
+  // 관리자는 내 부서가 아니어도 켠 부서를 연다(관리 › 부서 공간의 '열기')
+  const dept = data && deptOpen && !only ? openableDept(data.settings, deptOpen, myMailLower, admin) : undefined;
+  // 처음 화면 부서 타일의 '새 공지·내 업무 확인' 표시: 처음 화면에 올 때마다 내 부서 파일을 읽는다
+  const [deptDocs, setDeptDocs] = React.useState<{ [id: string]: IDeptData }>({});
+  const deptIdsKey = deptTiles.map((d) => d.id).join();
+  const onHome = !!data && !role && !deptOpen;
+  React.useEffect(() => {
+    if (!onHome || !data || !deptIdsKey) return undefined;
+    let live = true;
+    deptIdsKey.split(',').forEach((id) => {
+      readJson<unknown>(props.graph, data.settingsLoc, deptFile(id))
+        .then((raw) => live && setDeptDocs((m) => ({ ...m, [id]: cleanDept(raw) })))
+        .catch(() => undefined);
+    });
+    return () => {
+      live = false;
+    };
+  }, [onHome, deptIdsKey, data && data.settingsLoc]);
+  const deptDesc = (id: string, name: string): string => {
+    const d = deptDocs[id];
+    const seen = (userGet('deptSeen') || {})[id];
+    const b = d ? deptBadge(d, myMailLower, seen) : undefined;
+    const parts = b ? [b.fresh ? `📢 새 공지 ${b.fresh}개` : '', b.confirm ? '📋 내 업무를 확인해 주세요' : ''].filter(Boolean) : [];
+    return parts.length ? parts.join(' · ') : `${name} 선생님만 보는 부서 공지·업무 분장`;
+  };
+  const backDeptName = backDept && data ? (openableDept(data.settings, backDept, myMailLower, admin) || { name: '' }).name : '';
   // 처음 화면 타일 줄: 기능 → 부서 공간 → ⚙️ 관리(늘 끝)
   const gridTiles = [
     ...shownTiles.filter((f) => f.key !== 'admin'),
-    ...deptTiles.map((d) => ({ key: `dept:${d.id}` as Role, icon: d.icon, title: d.name, who: '부서 공간', desc: `${d.name} 선생님만 보는 부서 공지·업무 분장·자주 쓰는 기능`, color: '#3f6fb5' })),
+    ...deptTiles.map((d) => ({ key: `dept:${d.id}` as Role, icon: d.icon, title: d.name, who: '부서 공간', desc: deptDesc(d.id, d.name), color: '#3f6fb5' })),
     ...shownTiles.filter((f) => f.key === 'admin')
   ];
   const dragTiles = shownTiles.filter((f) => f.key !== 'admin');
@@ -638,12 +673,12 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     } else if (role === 'admin') setLinkNote('관리 화면은 관리자만 열 수 있습니다.');
     choose(undefined);
   }, [data, role, feature, school.status]);
-  // 열 수 없는 부서 공간(꺼짐·부서 인원 아님)이면 처음 화면으로
+  // 열 수 없는 부서 공간(꺼짐·부서 인원 아님)이면 처음 화면으로(관리자 판정이 끝날 때까지 기다림)
   React.useEffect(() => {
-    if (!data || !deptOpen || dept || role) return;
+    if (!data || !deptOpen || dept || role || school.status === 'loading') return;
     setLinkNote('그 부서 공간은 지금 열 수 없습니다(꺼져 있거나 부서 인원이 아닙니다).');
     setDeptOpen(undefined);
-  }, [data, deptOpen, dept, role]);
+  }, [data, deptOpen, dept, role, school.status]);
   // 바로가기로 연 탭이 숨김이면 부모 기능 첫 탭 대신 처음 화면에서 알린다
   React.useEffect(() => {
     if (!(data && feature && subTab && feature.key === parentOf(subTab.key))) return;
@@ -713,6 +748,11 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
           </button>
           )}
           <nav className={styles.nav}>
+            {feature && !only && backDept && backDeptName && (
+              <button type="button" className={styles.navBtn} onClick={() => choose(`dept:${backDept}` as Role)} title={`${backDeptName} 부서 공간으로`}>
+                ← {backDeptName}
+              </button>
+            )}
             {(feature || (dept && !role)) && !only && (
               <button type="button" className={styles.navBtn} onClick={() => choose(undefined)} title="처음 화면으로">
                 ← 처음 화면
@@ -765,7 +805,12 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               admin={admin}
               features={ordered.filter((f) => f.key !== 'admin').map((f) => ({ key: f.key, icon: f.icon, title: f.title, color: f.color }))}
               canOpen={canUse}
-              onOpenFeature={(key) => canUse(key) && choose(key as Role)}
+              onOpenFeature={(key) => {
+                if (!canUse(key)) return;
+                const from = dept.id;
+                choose(key as Role);
+                setBackDept(from);
+              }}
             />
           </ViewBoundary>
         )}
@@ -913,6 +958,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                   <span>
                     ↕ <span className={styles.arrangeLong}>타일을 </span>끌어서 옮기기 · <b>나에게만</b>
                     <span className={styles.arrangeKbd}> · 키보드: 타일로 이동한 뒤 화살표 키, Esc는 완료</span>
+                    {deptTiles.length > 0 && <span> · 부서 타일은 기능 타일 뒤에 그대로 있습니다</span>}
                     {(settingsUnavailable() || !userCanSave() || userSaveFailed()) && <span className={styles.arrangeWarn}> · 지금은 설정을 저장할 수 없어 이 창에서만 유지됩니다</span>}
                   </span>
                   <span className={styles.arrangeBtns}>
@@ -1130,6 +1176,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             canOpen={canUse}
             onOpenFeature={(key) => (isSub(key) ? subState(key).state === 'open' : canUse(key)) && choose(key as Role)}
             onSettings={(settings) => setData((d) => (d ? { ...d, settings } : d))}
+            onOpenDept={(id) => choose(`dept:${id}` as Role)}
           />
         )}
         {data && feature && role === 'upload' && (

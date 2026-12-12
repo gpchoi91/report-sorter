@@ -12,6 +12,7 @@ import { settingFromTree, subjectTree } from '../services/subjects';
 import { PersonPicker } from './PersonPicker';
 import { useConfirm } from './Confirm';
 import { audit } from '../services/audit';
+import { idsByName, withDeptIds } from '../services/deptSpace';
 
 interface IProps {
   graph: Graph;
@@ -335,11 +336,12 @@ function DeptEditor(props: IProps): React.ReactElement {
   const saveDraft = (): void => {
     // 부서 공간 번호(id)는 그대로 둔다(이름을 바꿔도 부서 공간이 이어지게)
     const clean = (draft || []).map((d) => ({ ...d, name: d.name.trim(), people: d.people })).filter((d) => d.name);
-    save({ ...data.settings, deptGroups: clean }, '부서 묶음').catch(() => undefined);
+    // 번호 없는 부서는 같은 이름의 옛 부서 공간 번호를 이어 받는다(자동으로 되돌린 뒤 다시 저장해도 부서 공간이 이어지게)
+    save({ ...data.settings, deptGroups: withDeptIds(clean, idsByName(data.settings)) }, '부서 묶음').catch(() => undefined);
   };
   const reset = async (): Promise<void> => {
     const spacesOn = Object.keys(data.settings.deptSpaces || {}).some((k) => !!data.settings.deptSpaces && !!data.settings.deptSpaces[k] && data.settings.deptSpaces[k].on);
-    if (!(await ask(`관리자가 정한 부서 묶음을 지우고, 계정에 적힌 부서로 되돌릴까요?${spacesOn ? ' 켜 둔 부서 공간 타일이 모두 사라집니다(관리 › 부서 공간에서 다시 켜야 합니다).' : ''}`, '자동으로 되돌리기'))) return;
+    if (!(await ask(`관리자가 정한 부서 묶음을 지우고, 계정에 적힌 부서로 되돌릴까요?${spacesOn ? ' 켜 둔 부서 공간 타일이 잠시 사라집니다. 같은 이름 부서로 다시 저장하면(관리 › 부서 공간 또는 이 탭) 부서 공지·업무 분장이 다시 이어집니다.' : ''}`, '자동으로 되돌리기'))) return;
     const next = { ...data.settings };
     delete next.deptGroups;
     await save(next, '부서 묶음(자동으로 되돌림)');

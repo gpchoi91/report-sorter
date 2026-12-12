@@ -1,5 +1,5 @@
 import { IAppSettings } from './config';
-import { applyOp, cleanDept, deptSpaces, dutyState, emptyDept, isDeptManager, isDeptMember, myDeptSpaces, sortNotices, syncDutyRows, validId, withDeptIds } from './deptSpace';
+import { applyOp, cleanDept, clearOldNotices, confirmDuty, deptBadge, deptSpaces, dutyCounts, dutyState, emptyDept, idsByName, isDeptManager, isDeptMember, mergeDutyRows, myDeptSpaces, myDutyRow, openableDept, resetConfirms, sortNotices, syncDutyRows, validId, withDeptIds, IDutyRow } from './deptSpace';
 import { roleRows } from './roles';
 import { YEAR_STEPS } from './yearChecklist';
 import { FEATURE_TABS } from './guides';
@@ -20,11 +20,15 @@ describe('부서 공간 목록·권한', () => {
     expect(deptSpaces(settings()).map((d) => d.id)).toEqual(['dabc', 'dinfo']);
   });
   it('켠 부서만, 내가 속한 부서만 보인다(이메일 대소문자 무시)', () => {
-    expect(myDeptSpaces(settings(), 'lee@s.kr', false).map((d) => d.name)).toEqual(['교무부']);
-    expect(myDeptSpaces(settings(), 'park@s.kr', false)).toEqual([]);
+    expect(myDeptSpaces(settings(), 'lee@s.kr').map((d) => d.name)).toEqual(['교무부']);
+    expect(myDeptSpaces(settings(), 'park@s.kr')).toEqual([]);
   });
-  it('관리자는 켠 부서 모두', () => {
-    expect(myDeptSpaces(settings(), 'x@s.kr', true).map((d) => d.id)).toEqual(['dabc']);
+  it('관리자도 처음 화면 타일은 자기 부서만, 열기는 켠 부서 모두', () => {
+    expect(myDeptSpaces(settings(), 'x@s.kr')).toEqual([]);
+    expect(openableDept(settings(), 'dabc', 'x@s.kr', true)).toBeTruthy();
+    expect(openableDept(settings(), 'dinfo', 'x@s.kr', true)).toBeUndefined();
+    expect(openableDept(settings(), 'dabc', 'x@s.kr', false)).toBeUndefined();
+    expect(openableDept(settings(), 'dabc', 'kim@s.kr', false)).toBeTruthy();
   });
   it('부서 관리자는 인원이 아니어도 부서 사람', () => {
     const d = deptSpaces(settings())[0];
@@ -34,7 +38,7 @@ describe('부서 공간 목록·권한', () => {
   });
   it('빈 이메일은 아무 부서에도 속하지 않는다', () => {
     const s = settings({ deptGroups: [{ id: 'dabc', name: '교무부', people: [{ name: '이름만' }] }] });
-    expect(myDeptSpaces(s, '', false)).toEqual([]);
+    expect(myDeptSpaces(s, '')).toEqual([]);
   });
   it('깨진 설정에도 멈추지 않는다', () => {
     const s = { deptGroups: [undefined, { id: 'dabc', name: '  ', people: [] }, { id: 'BAD ID', name: 'x', people: [] }], deptSpaces: { dabc: undefined } } as unknown as IAppSettings;
@@ -99,10 +103,10 @@ describe('부서 자료 파일', () => {
 
 describe('업무 분장', () => {
   it('확인 상태', () => {
-    expect(dutyState({ id: '1', name: 'a', work: '' })).toBe('none');
-    expect(dutyState({ id: '1', name: 'a', work: 'x' })).toBe('todo');
-    expect(dutyState({ id: '1', name: 'a', work: 'x', okAt: 't', okWork: 'x' })).toBe('ok');
-    expect(dutyState({ id: '1', name: 'a', work: 'y', okAt: 't', okWork: 'x' })).toBe('changed');
+    expect(dutyState({ id: '1', name: 'a', email: 'a@s.kr', work: '' })).toBe('none');
+    expect(dutyState({ id: '1', name: 'a', email: 'a@s.kr', work: 'x' })).toBe('todo');
+    expect(dutyState({ id: '1', name: 'a', email: 'a@s.kr', work: 'x', okAt: 't', okWork: 'x' })).toBe('ok');
+    expect(dutyState({ id: '1', name: 'a', email: 'a@s.kr', work: 'y', okAt: 't', okWork: 'x' })).toBe('changed');
   });
   it('부서 인원에 맞춰 빠진 분만 더하고 있던 줄은 그대로', () => {
     const rows = syncDutyRows([{ id: '1', name: '김교무', email: 'KIM@s.kr', work: '교육과정' }], [{ name: '김교무', email: 'kim@s.kr' }, { name: '이교무', email: 'lee@s.kr' }]);
@@ -129,5 +133,75 @@ describe('관리·새 학년도·인수인계에 들어 있다', () => {
   });
   it('부서 관리자 알림 링크는 그 부서 공간', () => {
     expect(managerFeature('deptSpaces.dabc')).toBe('dept:dabc');
+  });
+});
+
+describe('2회차: 동시 저장·확인·새 학년도', () => {
+  const rows = (): IDutyRow[] => [
+    { id: 'a', name: '김', email: 'kim@s.kr', work: '교육과정' },
+    { id: 'b', name: '이', email: 'lee@s.kr', work: '학적' },
+    { id: 'c', name: '겸임', work: '시간표' }
+  ];
+  it('본 업무와 지금 업무가 같을 때만 확인', () => {
+    const d = { ...emptyDept(), duties: rows() };
+    expect(confirmDuty(d, 'KIM@s.kr', '교육과정', 't').ok).toBe(true);
+    expect(confirmDuty(d, 'kim@s.kr', '옛 업무', 't').ok).toBe(false);
+    expect(confirmDuty(d, '', '시간표', 't').ok).toBe(false);
+  });
+  it('내 메일이 비면 계정 없는 줄을 내 줄로 잡지 않는다', () => {
+    expect(myDutyRow(rows(), '')).toBeUndefined();
+  });
+  it('확인 수는 업무와 계정이 있는 줄만', () => {
+    const r = rows();
+    r[0].okAt = 't';
+    r[0].okWork = '교육과정';
+    expect(dutyCounts(r)).toEqual({ ok: 1, need: 2 });
+    expect(dutyState(r[2])).toBe('noAccount');
+  });
+  it('표 저장은 내가 바꾼 줄만 얹는다(남이 더한 줄·확인은 그대로)', () => {
+    const start = rows();
+    const latest = rows().concat({ id: 'd', name: '박', email: 'park@s.kr', work: '남이 더함' });
+    latest[1] = { ...latest[1], okAt: 't', okWork: '학적' };
+    const mine = [{ ...start[0], work: '교육과정·평가' }, start[1]];
+    const out = mergeDutyRows(latest, start, mine);
+    expect(out.map((r) => r.id)).toEqual(['a', 'b', 'd']);
+    expect(out[0].work).toBe('교육과정·평가');
+    expect(out[1].okAt).toBe('t');
+  });
+  it('남이 지운 줄은 손대지 않았으면 되살리지 않는다', () => {
+    const start = rows();
+    const latest = rows().filter((r) => r.id !== 'b');
+    expect(mergeDutyRows(latest, start, start).map((r) => r.id)).toEqual(['a', 'c']);
+  });
+  it('확인 모두 다시 받기·지난 공지 지우기(고정은 남김)', () => {
+    const d = { ...emptyDept(), duties: [{ id: 'a', name: '김', email: 'k', work: 'x', okAt: 't', okWork: 'x' }] };
+    expect(resetConfirms(d).duties[0].okAt).toBeUndefined();
+    const n = { ...emptyDept(), notices: [
+      { id: '1', title: '옛', body: '', by: '', email: '', at: '2026-03-01T00:00:00Z' },
+      { id: '2', title: '고정', body: '', by: '', email: '', at: '2026-03-01T00:00:00Z', pin: true },
+      { id: '3', title: '새', body: '', by: '', email: '', at: '2027-03-02T00:00:00Z' }
+    ] };
+    expect(clearOldNotices(n, '2027-03-01').notices.map((x) => x.id)).toEqual(['2', '3']);
+  });
+  it('처음 화면 표시: 본 뒤 올라온 남의 공지 수, 내 업무 확인 필요', () => {
+    const d = { ...emptyDept(), notices: [
+      { id: '1', title: 'a', body: '', by: '', email: 'other@s.kr', at: '2026-03-02' },
+      { id: '2', title: 'b', body: '', by: '', email: 'kim@s.kr', at: '2026-03-03' },
+      { id: '3', title: 'c', body: '', by: '', email: 'other@s.kr', at: '2026-02-01' }
+    ], duties: rows() };
+    expect(deptBadge(d, 'kim@s.kr', '2026-03-01')).toEqual({ fresh: 1, confirm: true });
+    expect(deptBadge(d, 'nobody@s.kr', undefined)).toEqual({ fresh: 3, confirm: false });
+  });
+  it('공지가 너무 많으면 고정 공지는 남긴다', () => {
+    const many = Array.from({ length: 205 }, (_, i) => ({ id: `n${i}`, title: 't', at: `2026-01-01T00:00:${String(i % 60).padStart(2, '0')}Z`, pin: i === 0 }));
+    const d = cleanDept({ notices: many });
+    expect(d.notices.length).toBe(200);
+    expect(d.notices.some((n) => n.id === 'n0')).toBe(true);
+  });
+  it('번호가 없어진 부서는 같은 이름의 옛 번호를 이어 받는다', () => {
+    const s = settings({ deptSpaces: { dabc: { on: true, name: '교무부' } } });
+    const out = withDeptIds([{ name: '교무부', people: [] }, { name: '새부서', people: [] }], idsByName(s));
+    expect(out[0].id).toBe('dabc');
+    expect(out[1].id).not.toBe('dabc');
   });
 });

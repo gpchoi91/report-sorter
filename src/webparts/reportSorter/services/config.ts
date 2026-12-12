@@ -354,6 +354,8 @@ function peoplePaths(s: IAppSettings): string[][] {
   const kinds = Object.keys((s.duty && s.duty.managers) || {});
   kinds.forEach((k) => out.push(['duty', 'managers', k]));
   Object.keys((s.training && s.training.managers) || {}).forEach((k) => out.push(['training', 'managers', k]));
+  // 부서 공간 부서 관리자(두 관리자가 동시에 고쳐도 넣고 뺀 것만 합쳐지게)
+  Object.keys(s.deptSpaces || {}).forEach((k) => out.push(['deptSpaces', k, 'managers']));
   return out;
 }
 function getAt(o: unknown, path: string[]): unknown {

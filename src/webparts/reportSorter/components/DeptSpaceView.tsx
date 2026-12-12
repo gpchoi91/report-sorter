@@ -3,9 +3,9 @@ import { Checkbox, DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spi
 import styles from './ReportSorter.module.scss';
 import { IAppData } from '../services/config';
 import { Graph } from '../services/graph';
-import { readJson, writeJson } from '../services/store';
+import { readText, userGet, userSet, writeJson } from '../services/store';
 import { shortName } from '../services/classify';
-import { shortStamp } from '../services/dates';
+import { isoDate, shortStamp } from '../services/dates';
 import { audit } from '../services/audit';
 import {
   DEPT_TILES,
@@ -19,12 +19,18 @@ import {
   MAX_WORK,
   applyOp,
   cleanDept,
+  clearOldNotices,
+  confirmDuty,
   deptFile,
+  dutyCounts,
   dutyState,
   emptyDept,
   isDeptManager,
   lower,
+  mergeDutyRows,
+  myDutyRow,
   newRowId,
+  resetConfirms,
   sortNotices,
   syncDutyRows
 } from '../services/deptSpace';
@@ -46,7 +52,7 @@ interface IProps {
   dept: IDeptSpace;
   /** 학교 관리자 */
   admin: boolean;
-  /** 바로가기로 고를 수 있는 기능(처음 화면 기능) */
+  /** 자주 쓰는 기능으로 고를 수 있는 기능(처음 화면 기능) */
   features: IDeptLinkable[];
   /** 지금 내가 열 수 있는 기능인지 */
   canOpen: (key: string) => boolean;
@@ -54,6 +60,26 @@ interface IProps {
 }
 
 type Page = 'home' | DeptTile | 'manage';
+
+/** 단어 중간에서 줄이 바뀌지 않게(긴 글) */
+const KW: React.CSSProperties = { whiteSpace: 'pre-wrap', wordBreak: 'keep-all', overflowWrap: 'break-word' };
+
+/** 저장할 때 op가 글자를 돌려주면 저장하지 않고 그 글을 알린다 */
+type Op = (d: IDeptData) => IDeptData | string;
+type Saver = (op: Op, done: string, verify?: (d: IDeptData) => boolean) => Promise<boolean>;
+
+const wait = (ms: number): Promise<void> => new Promise((resolve) => window.setTimeout(resolve, ms));
+
+/** 부서 파일 읽기: 없으면 빈 자료, 깨진 JSON이면 { broken } */
+async function readDept(graph: Graph, data: IAppData, id: string): Promise<{ doc?: IDeptData; broken?: string }> {
+  const text = await readText(graph, data.settingsLoc, deptFile(id));
+  if (text === undefined || !text.trim()) return { doc: emptyDept() };
+  try {
+    return { doc: cleanDept(JSON.parse(text)) };
+  } catch {
+    return { broken: text };
+  }
+}
 
 /** 부서 공간: 부서 안 미니 처음 화면 + 부서 공지·업무 분장·자주 쓰는 기능·부서 관리 */
 export function DeptSpaceView(props: IProps): React.ReactElement {
@@ -64,37 +90,113 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
   const [page, setPage] = React.useState<Page>('home');
   const [doc, setDoc] = React.useState<IDeptData | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
+  const [broken, setBroken] = React.useState<string | undefined>();
   const [busy, setBusy] = React.useState(false);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string }>();
+  const [ask, confirmEl] = useConfirm();
+  const alive = React.useRef(true);
+  const loadNo = React.useRef(0);
+  /** 부서 관리 화면에 저장하지 않은 변경이 있는지(나갈 때 묻기) */
+  const dirtyRef = React.useRef(false);
+  const clearDirty = (): void => {
+    dirtyRef.current = false;
+  };
+  React.useEffect(
+    () => () => {
+      alive.current = false;
+    },
+    []
+  );
 
   const load = React.useCallback(() => {
+    const no = ++loadNo.current;
     setErr(undefined);
+    setBroken(undefined);
     setDoc(undefined);
-    readJson<unknown>(graph, data.settingsLoc, deptFile(dept.id))
-      .then((raw) => setDoc(raw === undefined ? emptyDept() : cleanDept(raw)))
-      .catch((e) => setErr(`부서 자료를 읽지 못했습니다: ${(e as Error).message}`));
+    readDept(graph, data, dept.id)
+      .then((r) => {
+        if (!alive.current || no !== loadNo.current) return;
+        if (r.broken !== undefined) setBroken(r.broken);
+        else setDoc(r.doc);
+      })
+      .catch((e) => alive.current && no === loadNo.current && setErr(`부서 자료를 읽지 못했습니다: ${(e as Error).message}`));
   }, [graph, data.settingsLoc, dept.id]);
   React.useEffect(load, [load]);
-  React.useEffect(() => {
-    setPage('home');
-    setMsg(undefined);
-  }, [dept.id]);
 
-  /** 최신 파일을 다시 읽어 바꿀 것만 얹어 저장(다른 분이 그사이 올린 것을 지우지 않게) */
-  const save = async (op: (d: IDeptData) => IDeptData, what: string): Promise<boolean> => {
+  const go = async (p: Page): Promise<void> => {
+    if (dirtyRef.current && !(await ask('저장하지 않은 변경이 있습니다. 저장하지 않고 나갈까요?', '나가기'))) return;
+    clearDirty();
+    setMsg(undefined);
+    setPage(p);
+    if (p === 'notice') {
+      // 공지를 본 때(처음 화면 '새 공지' 표시를 지움)
+      const seen = { ...(userGet('deptSeen') || {}) };
+      seen[dept.id] = new Date().toISOString();
+      userSet('deptSeen', seen);
+    }
+  };
+  const reload = async (): Promise<void> => {
+    if (dirtyRef.current && !(await ask('저장하지 않은 변경이 있습니다. 버리고 새로 읽을까요?', '새로 읽기'))) return;
+    clearDirty();
+    load();
+  };
+
+  /**
+   * 최신 파일을 다시 읽어 바꿀 것만 얹어 저장한다(다른 분이 그사이 올린 것을 지우지 않게).
+   * 여러 분이 거의 동시에 저장하면 늦게 쓴 쪽만 남을 수 있어, 쓴 뒤 다시 읽어 내 변경이 들어 있는지 보고 없으면 다시 얹는다(최대 3번).
+   */
+  const save: Saver = async (op, done, verify) => {
     setBusy(true);
     setMsg(undefined);
     try {
-      const raw = await readJson<unknown>(graph, data.settingsLoc, deptFile(dept.id));
-      const next = applyOp(raw === undefined ? emptyDept() : cleanDept(raw), op, myName);
-      await writeJson(graph, data.settingsLoc, deptFile(dept.id), next);
-      setDoc(next);
-      audit('dept', `${dept.name} ${what}`);
-      setMsg({ ok: true, text: `${what}을(를) 저장했습니다.` });
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const r = await readDept(graph, data, dept.id);
+        if (r.broken !== undefined) throw new Error('부서 자료 파일이 깨져 있습니다. 부서 공간을 다시 열어 주세요.');
+        const out = op(r.doc || emptyDept());
+        if (typeof out === 'string') {
+          if (alive.current) {
+            setDoc(r.doc);
+            setMsg({ ok: false, text: out });
+          }
+          return false;
+        }
+        const next = applyOp(out, (d) => d, myName);
+        await writeJson(graph, data.settingsLoc, deptFile(dept.id), next);
+        if (!verify) {
+          if (alive.current) setDoc(next);
+          break;
+        }
+        await wait(400 + Math.floor(Math.random() * 600));
+        const back = await readDept(graph, data, dept.id);
+        if (back.doc && verify(back.doc)) {
+          if (alive.current) setDoc(back.doc);
+          break;
+        }
+        if (attempt === 2) throw new Error('다른 선생님과 동시에 저장되어 반영되지 않았습니다. 잠시 뒤 다시 눌러 주세요.');
+      }
+      audit('dept', `${dept.name}: ${done}`);
+      if (alive.current) setMsg({ ok: true, text: done });
       return true;
     } catch (e) {
-      setMsg({ ok: false, text: `저장하지 못했습니다: ${(e as Error).message}` });
+      if (alive.current) setMsg({ ok: false, text: `저장하지 못했습니다: ${(e as Error).message}` });
       return false;
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  };
+
+  /** 깨진 파일: 원래 글을 보관 파일로 남기고 빈 자료로 새로 시작(부서 관리자·관리자) */
+  const restart = async (): Promise<void> => {
+    if (broken === undefined) return;
+    if (!(await ask('부서 자료 파일이 깨져 읽을 수 없습니다. 원래 파일은 ‘깨진 파일’로 따로 남기고 빈 자료로 새로 시작할까요?', '새로 시작'))) return;
+    setBusy(true);
+    try {
+      await writeJson(graph, data.settingsLoc, deptFile(dept.id).replace(/\.json$/, ` 깨진 파일 ${isoDate()}.json`), { raw: broken, savedAt: new Date().toISOString() });
+      await writeJson(graph, data.settingsLoc, deptFile(dept.id), applyOp(emptyDept(), (d) => d, myName));
+      audit('dept', `${dept.name}: 깨진 자료 파일 새로 시작`);
+      load();
+    } catch (e) {
+      setErr(`새로 시작하지 못했습니다: ${(e as Error).message}`);
     } finally {
       setBusy(false);
     }
@@ -104,17 +206,18 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
   const links = ((doc && doc.links) || []).filter((k) => props.features.some((f) => f.key === k) && props.canOpen(k));
   const tiles = DEPT_TILES.filter((t) => shown(t.key) && (t.key !== 'links' || links.length > 0));
 
-  const back = (
-    <button type="button" className={styles.folderBtn} onClick={() => { setPage('home'); setMsg(undefined); }}>
-      ← {dept.name} 처음
-    </button>
-  );
   const title = (icon: string, t: string): React.ReactElement => (
     <div className={styles.groupRow} style={{ marginBottom: 8 }}>
-      {back}
+      <button type="button" className={styles.folderBtn} onClick={() => go('home')}>
+        ← {dept.name} 처음
+      </button>
       <h2 style={{ margin: 0, fontSize: 20 }}>
         {icon} {dept.name} {t}
       </h2>
+      <span className={styles.spacer} />
+      <button type="button" className={styles.linkBtn} disabled={busy} onClick={() => reload()} title="다른 선생님이 바꾼 내용을 다시 읽습니다">
+        🔄 새로 읽기
+      </button>
     </div>
   );
 
@@ -128,7 +231,19 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
           </button>
         </MessageBar>
       )}
-      {!doc && !err && <Spinner size={SpinnerSize.large} label="부서 자료를 불러오는 중..." />}
+      {broken !== undefined && (
+        <MessageBar messageBarType={MessageBarType.error} isMultiline>
+          {dept.name} 부서 자료 파일이 깨져 읽을 수 없습니다.{' '}
+          {canManage ? (
+            <button type="button" className={styles.linkBtn} disabled={busy} onClick={() => restart()}>
+              빈 자료로 새로 시작(원래 파일은 보관)
+            </button>
+          ) : (
+            '부서 관리자에게 알려 주세요.'
+          )}
+        </MessageBar>
+      )}
+      {!doc && !err && broken === undefined && <Spinner size={SpinnerSize.large} label="부서 자료를 불러오는 중..." />}
       {doc && page === 'home' && (
         <>
           <div className={styles.welcome}>
@@ -136,20 +251,25 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
               <h2>
                 {dept.icon} {dept.name}
               </h2>
-              <p className={styles.muted} style={{ whiteSpace: 'pre-wrap' }}>
+              <p className={styles.muted} style={KW}>
                 {doc.intro || `${dept.name} 선생님들만 보는 공간입니다.`}
               </p>
             </div>
+            <div className={styles.welcomeBtns}>
+              <button type="button" className={styles.folderBtn} onClick={() => reload()} title="다른 선생님이 바꾼 내용을 다시 읽습니다">
+                🔄 새로 읽기
+              </button>
+            </div>
           </div>
-          {props.admin && !dept.people.some((p) => lower(p.email) === myMail) && !isDeptManager(dept, myMail) && (
+          {props.admin && !dept.people.some((p) => !!myMail && lower(p.email) === myMail) && !isDeptManager(dept, myMail) && (
             <MessageBar messageBarType={MessageBarType.info} isMultiline>
               관리자라서 이 부서 공간을 볼 수 있습니다(부서 인원은 아님).
             </MessageBar>
           )}
-          <PinnedNotices doc={doc} onMore={() => setPage('notice')} show={shown('notice')} />
+          <PinnedNotices doc={doc} onMore={() => go('notice')} show={shown('notice')} />
           <div className={styles.roleGrid}>
             {tiles.map((t) => (
-              <button key={t.key} type="button" className={styles.roleCard} style={tileVars('#3f6fb5')} onClick={() => setPage(t.key)}>
+              <button key={t.key} type="button" className={styles.roleCard} style={tileVars('#3f6fb5')} onClick={() => go(t.key)}>
                 <div className={styles.icon} aria-hidden="true">
                   {t.icon}
                 </div>
@@ -158,17 +278,17 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
               </button>
             ))}
             {canManage && (
-              <button type="button" className={styles.roleCard} style={tileVars('#4a5668')} onClick={() => setPage('manage')}>
+              <button type="button" className={styles.roleCard} style={tileVars('#4a5668')} onClick={() => go('manage')}>
                 <div className={styles.icon} aria-hidden="true">
                   ⚙️
                 </div>
                 <h2>{dept.name} 관리</h2>
                 <div className={styles.who}>부서 관리자</div>
-                <p>부서 처음 화면 소개 글, 보일 기능, 자주 쓰는 기능, 업무 분장 표를 정합니다.</p>
+                <p>소개 글·보일 기능·업무 분장 표를 정합니다.</p>
               </button>
             )}
-            {!tiles.length && !canManage && <p className={styles.muted}>아직 이 부서 공간에 보일 기능이 없습니다.</p>}
           </div>
+          {!tiles.length && !canManage && <p className={styles.muted}>아직 이 부서 공간에 보일 기능이 없습니다. 부서 관리자에게 알려 주세요.</p>}
         </>
       )}
       {doc && page === 'notice' && (
@@ -180,7 +300,7 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
       {doc && page === 'duties' && (
         <>
           {title('📋', '업무 분장')}
-          <DutiesPage doc={doc} dept={dept} canManage={canManage} busy={busy} myMail={myMail} save={save} />
+          <DutiesPage doc={doc} canManage={canManage} busy={busy} myMail={myMail} save={save} />
         </>
       )}
       {doc && page === 'links' && (
@@ -204,7 +324,9 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
       {doc && page === 'manage' && canManage && (
         <>
           {title('⚙️', '관리')}
-          <ManagePage doc={doc} dept={dept} features={props.features} busy={busy} save={save} />
+          <ManagePage doc={doc} dept={dept} features={props.features} busy={busy} save={save} onDirty={(d) => {
+            dirtyRef.current = d;
+          }} />
         </>
       )}
       {msg && (
@@ -212,6 +334,7 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
           {msg.text}
         </MessageBar>
       )}
+      {confirmEl}
     </div>
   );
 }
@@ -222,15 +345,15 @@ function tileSummary(k: DeptTile, doc: IDeptData, myMail: string, linkCount: num
     return n ? `공지 ${n}개 · 최근: ${sortNotices(doc.notices)[0].title || '(제목 없음)'}` : '아직 공지가 없습니다.';
   }
   if (k === 'duties') {
-    const mine = doc.duties.find((r) => lower(r.email) === myMail);
+    const mine = myDutyRow(doc.duties, myMail);
     if (!mine) return doc.duties.length ? `부서 선생님 ${doc.duties.length}명의 업무를 봅니다.` : '아직 업무 분장 표가 없습니다.';
     const st = dutyState(mine);
     return st === 'todo' ? '내 업무를 확인해 주세요.' : st === 'changed' ? '내 업무가 바뀌었습니다. 다시 확인해 주세요.' : st === 'ok' ? '내 업무를 확인했습니다 ✔' : '내 업무가 아직 비어 있습니다.';
   }
-  return `바로가기 ${linkCount}개`;
+  return `자주 쓰는 기능 ${linkCount}개`;
 }
 
-/** 부서 처음 화면 맨 위: 고정한 공지 */
+/** 부서 처음 화면 맨 위: 고정한 공지(글은 자르지 않음) */
 function PinnedNotices(p: { doc: IDeptData; show: boolean; onMore: () => void }): React.ReactElement | null {
   if (!p.show) return null;
   const pins = sortNotices(p.doc.notices).filter((n) => n.pin);
@@ -238,25 +361,22 @@ function PinnedNotices(p: { doc: IDeptData; show: boolean; onMore: () => void })
   return (
     <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginBottom: 8 } }}>
       {pins.slice(0, 3).map((n) => (
-        <div key={n.id}>
-          📌 <b>{n.title}</b>
-          {n.body && <span style={{ whiteSpace: 'pre-wrap' }}> — {n.body.length > 120 ? `${n.body.slice(0, 120)}…` : n.body}</span>}
+        <div key={n.id} style={{ ...KW, marginBottom: 4 }}>
+          📌 <b>{n.title || '(제목 없음)'}</b>
+          {n.body && <div>{n.body}</div>}
         </div>
       ))}
       <button type="button" className={styles.linkBtn} onClick={p.onMore}>
-        공지 모두 보기
+        공지 모두 보기{pins.length > 3 ? `(고정 공지 ${pins.length}개)` : ''}
       </button>
     </MessageBar>
   );
 }
 
-type Saver = (op: (d: IDeptData) => IDeptData, what: string) => Promise<boolean>;
-
 function NoticePage(p: { doc: IDeptData; canManage: boolean; busy: boolean; myName: string; myMail: string; save: Saver }): React.ReactElement {
   const [edit, setEdit] = React.useState<IDeptNotice | undefined>();
   const [ask, confirmEl] = useConfirm();
   const list = sortNotices(p.doc.notices);
-  const mineOrManager = (n: IDeptNotice): boolean => p.canManage || lower(n.email) === p.myMail;
   return (
     <div>
       {p.canManage && (
@@ -264,11 +384,11 @@ function NoticePage(p: { doc: IDeptData; canManage: boolean; busy: boolean; myNa
           <PrimaryButton text="＋ 새 공지" disabled={p.busy} onClick={() => setEdit({ id: '', title: '', body: '', by: p.myName, email: p.myMail, at: '' })} />
         </div>
       )}
-      {!list.length && <p className={styles.muted}>아직 공지가 없습니다.{p.canManage ? ' ‘＋ 새 공지’로 올려 주세요.' : ''}</p>}
+      {!list.length && <p className={styles.muted}>{p.canManage ? '아직 공지가 없습니다. ‘＋ 새 공지’로 올려 주세요.' : '아직 공지가 없습니다.'}</p>}
       {list.map((n) => (
-        <div key={n.id} className={styles.txBox} style={{ display: 'block' }}>
+        <div key={n.id} className={styles.txBox}>
           <div className={styles.groupRow} style={{ margin: 0 }}>
-            <b style={{ fontSize: 16 }}>
+            <b style={{ fontSize: 16, ...KW }}>
               {n.pin ? '📌 ' : ''}
               {n.title || '(제목 없음)'}
             </b>
@@ -278,15 +398,15 @@ function NoticePage(p: { doc: IDeptData; canManage: boolean; busy: boolean; myNa
               {n.editedAt ? ' (고침)' : ''}
             </span>
           </div>
-          {n.body && <p style={{ whiteSpace: 'pre-wrap', wordBreak: 'keep-all', overflowWrap: 'break-word', margin: '6px 0 0' }}>{n.body}</p>}
-          {mineOrManager(n) && p.canManage && (
+          {n.body && <p style={{ ...KW, margin: '6px 0 0' }}>{n.body}</p>}
+          {p.canManage && (
             <div className={styles.groupRow} style={{ marginTop: 6 }}>
               <DefaultButton text="고치기" disabled={p.busy} onClick={() => setEdit(n)} />
               <DefaultButton
                 text="지우기"
                 disabled={p.busy}
                 onClick={async () => {
-                  if (await ask(`‘${n.title || '(제목 없음)'}’ 공지를 지울까요?`, '지우기')) await p.save((d) => ({ ...d, notices: d.notices.filter((x) => x.id !== n.id) }), '공지 지우기');
+                  if (await ask(`‘${n.title || '(제목 없음)'}’ 공지를 지울까요?`, '지우기')) await p.save((d) => ({ ...d, notices: d.notices.filter((x) => x.id !== n.id) }), '공지를 지웠습니다.');
                 }}
               />
             </div>
@@ -311,19 +431,23 @@ function NoticeEditor(p: { init: IDeptNotice; busy: boolean; myName: string; myM
     p.onClose();
   };
   const ok = (title.trim() || body.trim()) && !p.busy;
+  // 새 공지 번호는 창을 연 때 한 번만 정한다(다시 시도해도 같은 공지)
+  const newId = React.useRef(newRowId());
   const submit = async (): Promise<void> => {
     const now = new Date().toISOString();
     const isNew = !p.init.id;
     const n: IDeptNotice = isNew
-      ? { id: newRowId(), title: title.trim(), body: body.trim(), pin: pin || undefined, by: p.myName, email: p.myMail, at: now }
+      ? { id: newId.current, title: title.trim(), body: body.trim(), pin: pin || undefined, by: p.myName, email: p.myMail, at: now }
       : { ...p.init, title: title.trim(), body: body.trim(), pin: pin || undefined, editedAt: now };
     const done = await p.save(
       (d) => {
-        if (isNew) return { ...d, notices: [n].concat(d.notices) };
+        if (isNew) return d.notices.some((x) => x.id === n.id) ? d : { ...d, notices: [n].concat(d.notices) };
         // 그사이 지워진 공지는 다시 살리지 않는다
+        if (!d.notices.some((x) => x.id === n.id)) return '그사이 다른 분이 이 공지를 지웠습니다.';
         return { ...d, notices: d.notices.map((x) => (x.id === n.id ? n : x)) };
       },
-      isNew ? '공지 올리기' : '공지 고치기'
+      isNew ? '공지를 올렸습니다.' : '공지를 고쳤습니다.',
+      (d) => d.notices.some((x) => x.id === n.id && x.title === n.title && x.body === n.body)
     );
     if (done) p.onClose();
   };
@@ -348,37 +472,45 @@ function NoticeEditor(p: { init: IDeptNotice; busy: boolean; myName: string; myM
   );
 }
 
-function DutiesPage(p: { doc: IDeptData; dept: IDeptSpace; canManage: boolean; busy: boolean; myMail: string; save: Saver }): React.ReactElement {
+const STATE_TEXT: { [k: string]: string } = { ok: '✔ 확인', changed: '↻ 바뀜(확인 전)', todo: '확인 전', none: '-', noAccount: '계정 없음' };
+
+function DutiesPage(p: { doc: IDeptData; canManage: boolean; busy: boolean; myMail: string; save: Saver }): React.ReactElement {
   const rows = p.doc.duties;
-  const mine = rows.find((r) => lower(r.email) === p.myMail);
-  const confirmMine = (): Promise<boolean> =>
-    p.save(
-      (d) => ({
-        ...d,
-        duties: d.duties.map((r) => (lower(r.email) === p.myMail ? { ...r, okAt: new Date().toISOString(), okWork: r.work } : r))
-      }),
-      '내 업무 확인'
+  const mine = myDutyRow(rows, p.myMail);
+  const st = mine ? dutyState(mine) : 'none';
+  const confirmMine = (): Promise<boolean> => {
+    const seen = mine ? mine.work : '';
+    return p.save(
+      (d) => {
+        const r = confirmDuty(d, p.myMail, seen, new Date().toISOString());
+        return r.ok ? r.doc : '그사이 내 업무가 바뀌었습니다. 바뀐 업무를 읽고 다시 눌러 주세요.';
+      },
+      '내 업무를 확인했습니다.',
+      (d) => {
+        const r = myDutyRow(d.duties, p.myMail);
+        return !!r && !!r.okAt && r.okWork === seen;
+      }
     );
-  const okCount = rows.filter((r) => dutyState(r) === 'ok').length;
-  const needCount = rows.filter((r) => dutyState(r) !== 'none').length;
+  };
+  const c = dutyCounts(rows);
   return (
     <div>
-      {mine && dutyState(mine) !== 'none' && (
-        <MessageBar messageBarType={dutyState(mine) === 'ok' ? MessageBarType.success : MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 } }}>
+      {mine && st !== 'none' && (
+        <MessageBar messageBarType={st === 'ok' ? MessageBarType.success : MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 } }}>
           <b>내 업무</b>
-          <div style={{ whiteSpace: 'pre-wrap', margin: '4px 0' }}>{mine.work}</div>
-          {dutyState(mine) === 'ok' ? (
+          <div style={{ ...KW, margin: '4px 0' }}>{mine.work}</div>
+          {st === 'ok' ? (
             <span>✔ {mine.okAt ? shortStamp(new Date(mine.okAt)) : ''}에 확인했습니다.</span>
           ) : (
-            <PrimaryButton text={dutyState(mine) === 'changed' ? '바뀐 업무 확인했습니다' : '내 업무 확인했습니다'} disabled={p.busy} onClick={() => confirmMine()} />
+            <PrimaryButton text={st === 'changed' ? '바뀐 업무 확인했습니다' : '내 업무 확인했습니다'} disabled={p.busy} onClick={() => confirmMine()} />
           )}
         </MessageBar>
       )}
-      {!rows.length && <p className={styles.muted}>아직 업무 분장 표가 없습니다.{p.canManage ? ' ⚙️ 부서 관리 › 업무 분장 표에서 만듭니다.' : ''}</p>}
+      {!rows.length && <p className={styles.muted}>{p.canManage ? '아직 업무 분장 표가 없습니다. ⚙️ 부서 관리 › 업무 분장 표에서 만듭니다.' : '아직 업무 분장 표가 없습니다.'}</p>}
       {rows.length > 0 && (
         <>
           <p className={styles.muted} style={{ margin: '0 0 6px' }}>
-            확인한 선생님 {okCount}/{needCount}명
+            업무가 적힌 선생님 {c.need}명 중 {c.ok}명 확인
           </p>
           <div style={{ overflowX: 'auto' }}>
             <table className={styles.table}>
@@ -390,16 +522,13 @@ function DutiesPage(p: { doc: IDeptData; dept: IDeptSpace; canManage: boolean; b
                 </tr>
               </thead>
               <tbody>
-                {rows.map((r) => {
-                  const st = dutyState(r);
-                  return (
-                    <tr key={r.id} style={lower(r.email) === p.myMail ? { fontWeight: 600 } : undefined}>
-                      <td style={{ whiteSpace: 'nowrap' }}>{r.name}</td>
-                      <td style={{ whiteSpace: 'pre-wrap', wordBreak: 'keep-all', overflowWrap: 'break-word' }}>{r.work || <span className={styles.muted}>(비어 있음)</span>}</td>
-                      <td style={{ whiteSpace: 'nowrap' }}>{st === 'ok' ? '✔ 확인' : st === 'changed' ? '↻ 바뀜' : st === 'todo' ? '아직' : ''}</td>
-                    </tr>
-                  );
-                })}
+                {rows.map((r) => (
+                  <tr key={r.id} style={mine && r.id === mine.id ? { fontWeight: 600 } : undefined}>
+                    <td style={{ whiteSpace: 'nowrap' }}>{r.name}</td>
+                    <td style={KW}>{r.work || <span className={styles.muted}>(비어 있음)</span>}</td>
+                    <td style={{ whiteSpace: 'nowrap' }}>{STATE_TEXT[dutyState(r)]}</td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
@@ -409,21 +538,50 @@ function DutiesPage(p: { doc: IDeptData; dept: IDeptSpace; canManage: boolean; b
   );
 }
 
-function ManagePage(p: { doc: IDeptData; dept: IDeptSpace; features: IDeptLinkable[]; busy: boolean; save: Saver }): React.ReactElement {
+const shownKeys = (h: { [k: string]: boolean } | undefined): string[] =>
+  Object.keys(h || {})
+    .filter((k) => !!(h as { [k: string]: boolean })[k])
+    .sort();
+const rowSig = (rows: IDutyRow[]): string => JSON.stringify(rows.map((r) => [r.id, r.name, r.email, r.work]));
+
+function ManagePage(p: { doc: IDeptData; dept: IDeptSpace; features: IDeptLinkable[]; busy: boolean; save: Saver; onDirty: (d: boolean) => void }): React.ReactElement {
   const { doc, dept } = p;
   const [intro, setIntro] = React.useState(doc.intro || '');
   const [hidden, setHidden] = React.useState<{ [k: string]: boolean }>(doc.hidden || {});
   const [links, setLinks] = React.useState<string[]>(doc.links || []);
   const [rows, setRows] = React.useState<IDutyRow[]>(doc.duties);
+  // 화면을 연 때의 표(저장 때 내가 바꾼 줄만 골라 얹으려고)
+  const startRows = React.useRef<IDutyRow[]>(doc.duties);
+  const markSaved = (saved: IDutyRow[]): void => {
+    startRows.current = saved;
+    setRows(saved);
+  };
+  const [rowErr, setRowErr] = React.useState<string | undefined>();
   const [ask, confirmEl] = useConfirm();
-  const startRows = React.useRef(JSON.stringify(doc.duties.map((r) => [r.id, r.name, r.email, r.work])));
-  const rowsDirty = JSON.stringify(rows.map((r) => [r.id, r.name, r.email, r.work])) !== startRows.current;
-  const setDirty = intro !== (doc.intro || '') || JSON.stringify(hidden) !== JSON.stringify(doc.hidden || {}) || JSON.stringify(links) !== JSON.stringify(doc.links || []);
+  const rowsDirty = rowSig(rows) !== rowSig(startRows.current);
+  const setDirty =
+    intro.trim() !== (doc.intro || '') || JSON.stringify(shownKeys(hidden)) !== JSON.stringify(shownKeys(doc.hidden)) || JSON.stringify(links) !== JSON.stringify(doc.links || []);
   useLeaveGuard(rowsDirty || setDirty);
+  React.useEffect(() => {
+    p.onDirty(rowsDirty || setDirty);
+  }, [rowsDirty, setDirty]);
+  React.useEffect(
+    () => () => {
+      p.onDirty(false);
+    },
+    []
+  );
+  // 저장한 뒤(또는 표를 고치지 않은 동안) 새 파일 내용으로 표를 맞춘다
+  React.useEffect(() => {
+    if (rowSig(rows) !== rowSig(startRows.current)) return;
+    if (rows === doc.duties) return;
+    startRows.current = doc.duties;
+    setRows(doc.duties);
+  }, [doc.duties, rows]);
 
   const saveScreen = (): void => {
     const h: { [k: string]: boolean } = {};
-    Object.keys(hidden).forEach((k) => hidden[k] && (h[k] = true));
+    shownKeys(hidden).forEach((k) => (h[k] = true));
     p.save(
       (d) => {
         const n: IDeptData = { ...d, links: links.slice() };
@@ -433,28 +591,22 @@ function ManagePage(p: { doc: IDeptData; dept: IDeptSpace; features: IDeptLinkab
         else delete n.hidden;
         return n;
       },
-      '부서 처음 화면 설정'
+      '부서 처음 화면 설정을 저장했습니다.'
     ).catch(() => undefined);
   };
   const saveRows = async (): Promise<void> => {
-    const ok = await p.save(
-      (d) => {
-        // 그사이 선생님이 누른 '확인'은 살리고, 업무 글이 바뀐 줄은 다시 확인하게 둔다(dutyState가 okWork와 비교)
-        const byId: { [id: string]: IDutyRow } = {};
-        d.duties.forEach((r) => (byId[r.id] = r));
-        return {
-          ...d,
-          duties: rows
-            .filter((r) => r.name.trim())
-            .map((r) => {
-              const cur = byId[r.id];
-              return { ...r, name: r.name.trim(), work: r.work.slice(0, MAX_WORK), okAt: cur ? cur.okAt : r.okAt, okWork: cur ? cur.okWork : r.okWork };
-            })
-        };
-      },
-      '업무 분장 표'
-    );
-    if (ok) startRows.current = JSON.stringify(rows.map((r) => [r.id, r.name, r.email, r.work]));
+    if (rows.some((r) => !r.name.trim())) {
+      setRowErr('이름이 빈 줄이 있습니다. 이름을 적거나 줄을 지워 주세요.');
+      return;
+    }
+    setRowErr(undefined);
+    const mine = rows.map((r) => ({ ...r, name: r.name.trim(), work: r.work.trim().slice(0, MAX_WORK) }));
+    const start = startRows.current;
+    const ok = await p.save((d) => ({ ...d, duties: mergeDutyRows(d.duties, start, mine) }), '업무 분장 표를 저장했습니다.');
+    if (ok) {
+      // 저장한 표를 기준으로(곧 새 파일 내용으로 맞춰짐)
+      markSaved(mine);
+    }
   };
   const missing = dept.people.filter((pp) => !rows.some((r) => (pp.email ? lower(r.email) === lower(pp.email) : r.name === pp.name)));
   const left = rows.filter((r) => r.email && !dept.people.some((pp) => lower(pp.email) === lower(r.email)));
@@ -474,7 +626,7 @@ function ManagePage(p: { doc: IDeptData; dept: IDeptSpace; features: IDeptLinkab
         ))}
       </div>
       <div style={{ margin: '10px 0 4px' }}>
-        <b>🔗 자주 쓰는 기능(바로가기)</b>
+        <b>🔗 자주 쓰는 기능</b>
         <span className={styles.muted}> — 고른 기능 중 그 선생님이 쓸 수 있는 것만 보입니다.</span>
       </div>
       <div className={styles.todayPick}>
@@ -491,12 +643,12 @@ function ManagePage(p: { doc: IDeptData; dept: IDeptSpace; features: IDeptLinkab
       </div>
 
       <h3 className={styles.mySetHead}>📋 업무 분장 표</h3>
-      <p className={styles.muted} style={{ marginTop: 0 }}>
+      <p className={styles.muted} style={{ ...KW, marginTop: 0 }}>
         선생님마다 맡은 업무를 적습니다. 업무 글을 바꾸면 그 선생님은 다시 ‘확인’을 눌러야 합니다.
       </p>
       {missing.length > 0 && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginBottom: 6 } }}>
-          부서 인원 중 표에 없는 분: {missing.map((x) => x.name).join(', ')}{' '}
+          <span style={KW}>부서 인원 중 표에 없는 분: {missing.map((x) => x.name).join(', ')}</span>{' '}
           <button type="button" className={styles.linkBtn} onClick={() => setRows(syncDutyRows(rows, dept.people))}>
             표에 더하기
           </button>
@@ -504,12 +656,23 @@ function ManagePage(p: { doc: IDeptData; dept: IDeptSpace; features: IDeptLinkab
       )}
       {left.length > 0 && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 6 } }}>
-          지금 부서 인원이 아닌 분: {left.map((x) => x.name).join(', ')} — 떠나셨으면 줄을 지워 주세요.
+          <span style={KW}>지금 부서 인원이 아닌 분: {left.map((x) => x.name).join(', ')} — 떠나셨으면 줄을 지워 주세요.</span>
         </MessageBar>
       )}
       {rows.map((r, i) => (
         <div key={r.id} className={styles.txBox} style={{ display: 'flex', gap: 8, alignItems: 'flex-start', flexWrap: 'wrap', marginTop: 8 }}>
-          <TextField ariaLabel="선생님 이름" value={r.name} disabled={!!r.email} onChange={(_, v) => setRows(rows.map((x, j) => (j === i ? { ...x, name: v || '' } : x)))} styles={{ root: { width: 130 } }} />
+          {r.email ? (
+            <b style={{ minWidth: 90, paddingTop: 6 }}>{r.name}</b>
+          ) : (
+            <TextField
+              ariaLabel="선생님 이름"
+              placeholder="선생님 이름"
+              description="계정 없음(확인 못 함)"
+              value={r.name}
+              onChange={(_, v) => setRows(rows.map((x, j) => (j === i ? { ...x, name: v || '' } : x)))}
+              styles={{ root: { width: 140 } }}
+            />
+          )}
           <TextField
             ariaLabel={`${r.name} 맡은 업무`}
             placeholder="맡은 업무(여러 줄 가능)"
@@ -534,18 +697,46 @@ function ManagePage(p: { doc: IDeptData; dept: IDeptSpace; features: IDeptLinkab
           </button>
         </div>
       ))}
+      <p className={styles.muted} style={{ ...KW, margin: '6px 0 0', fontSize: 13 }}>
+        부서 인원은 ‘표에 더하기’로 넣습니다. 부서 밖 분(예: 겸임)은 이름만 적어 넣을 수 있지만 계정이 없어 그분이 직접 ‘확인’을 누를 수는 없습니다.
+      </p>
+      {rowErr && (
+        <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 6 } }}>
+          {rowErr}
+        </MessageBar>
+      )}
       <div className={styles.groupRow} style={{ marginTop: 8 }}>
-        <DefaultButton text="＋ 줄 더하기(부서 밖 선생님)" onClick={() => setRows(rows.concat({ id: newRowId(), name: '', work: '' }))} />
+        <DefaultButton text="＋ 이름 적어서 줄 더하기" onClick={() => setRows(rows.concat({ id: newRowId(), name: '', work: '' }))} />
         <span className={styles.spacer} />
         {rowsDirty && <span className={styles.muted}>저장하지 않은 변경이 있습니다.</span>}
         <PrimaryButton text="업무 분장 표 저장" disabled={p.busy || !rowsDirty} onClick={() => saveRows()} />
       </div>
 
+      <h3 className={styles.mySetHead}>🗓️ 새 학년도 정리</h3>
+      <div className={styles.groupRow}>
+        <DefaultButton
+          text="업무 확인 모두 다시 받기"
+          disabled={p.busy || rowsDirty || !doc.duties.some((r) => r.okAt)}
+          title={rowsDirty ? '업무 분장 표를 먼저 저장해 주세요' : undefined}
+          onClick={async () => {
+            if (await ask('모든 선생님의 ‘확인’ 표시를 지울까요? 선생님들은 업무를 다시 확인해야 합니다.', '다시 받기')) await p.save(resetConfirms, '업무 확인 표시를 모두 지웠습니다. 선생님들께 다시 확인해 달라고 알려 주세요.');
+          }}
+        />
+        <DefaultButton
+          text="고정 안 한 지난 공지 지우기"
+          disabled={p.busy || !doc.notices.some((n) => !n.pin)}
+          onClick={async () => {
+            const before = isoDate();
+            if (await ask('오늘보다 앞에 올린 공지 중 고정하지 않은 것을 모두 지울까요? 되돌릴 수 없습니다.', '지우기')) await p.save((d) => clearOldNotices(d, before), '지난 공지를 지웠습니다.');
+          }}
+        />
+      </div>
+
       <h3 className={styles.mySetHead}>👥 부서 인원·부서 관리자</h3>
-      <p style={{ margin: '0 0 4px' }}>
+      <p style={{ ...KW, margin: '0 0 4px' }}>
         부서 인원({dept.people.length}명): {dept.people.length ? dept.people.map((x) => x.name).join(', ') : <span className={styles.muted}>없음</span>}
       </p>
-      <p style={{ margin: '0 0 4px' }}>
+      <p style={{ ...KW, margin: '0 0 4px' }}>
         부서 관리자: {dept.managers.length ? dept.managers.map((x) => x.name).join(', ') : <span className={styles.muted}>없음(학교 관리자만)</span>}
       </p>
       <p className={styles.muted} style={{ margin: 0 }}>

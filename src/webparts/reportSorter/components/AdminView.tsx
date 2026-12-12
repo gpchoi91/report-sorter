@@ -153,6 +153,8 @@ interface IProps {
   canOpen?: (key: string) => boolean;
   onOpenFeature?: (key: string) => void;
   onSettings: (s: IAppSettings) => void;
+  /** 관리 › 부서 공간의 '부서 공간 열기' */
+  onOpenDept?: (id: string) => void;
 }
 
 type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'dutyPool' | 'subjects' | 'deptSpaces' | 'homonyms' | 'polls' | 'files' | 'yearList' | 'newYear' | 'mailRunner' | 'runnerTasks' | 'academic' | 'auto' | 'log' | 'home' | 'check';
