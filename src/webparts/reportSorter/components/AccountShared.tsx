@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { DefaultButton, IButtonStyles, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { AppComboBox } from './Combo';
 
 /**
  * 선생님 계정(M365)·학생 계정(M365) 화면이 함께 쓰는 모양(1.86.0).
@@ -186,4 +187,45 @@ export function More(p: { title: string; children?: React.ReactNode; items?: Rea
 /** 단추·안내 한 줄(줄바꿈 되는 가로 줄) */
 export function ActionRow(p: { children: React.ReactNode; style?: React.CSSProperties }): React.ReactElement {
   return <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', ...p.style }}>{p.children}</div>;
+}
+
+/** 양식 받기 옆 '어느 그룹' 고르기(1.94): 고르면 그 그룹 사람만 지금 값을 채운 양식에 넣음. 목록은 처음 펼칠 때 읽음 */
+export function TemplateGroupPick(p: {
+  groups?: { id: string; displayName: string; mail?: string | null }[];
+  loading?: boolean;
+  error?: string;
+  value: string;
+  disabled?: boolean;
+  onOpen: () => void;
+  onChange: (id: string) => void;
+}): React.ReactElement {
+  const opts = [{ key: '', text: '전체' }].concat(
+    (p.groups || [])
+      .slice()
+      .sort((a, b) => a.displayName.localeCompare(b.displayName, 'ko'))
+      .map((g) => ({ key: g.id, text: g.mail ? `${g.displayName} (${g.mail})` : g.displayName }))
+  );
+  // 고른 그룹이 목록을 읽기 전이라도 보이게
+  return (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+      <span className={styles.muted} style={{ fontSize: 13 }}>
+        채울 사람
+      </span>
+      <AppComboBox
+        ariaLabel="지금 값을 채울 그룹"
+        options={opts}
+        selectedKey={p.value}
+        allowFreeform={false}
+        autoComplete="on"
+        openOnType
+        disabled={p.disabled}
+        placeholder={p.loading ? '그룹 목록을 읽는 중…' : '전체'}
+        onMenuOpen={p.onOpen}
+        onFocus={p.onOpen}
+        onChange={(_, o) => p.onChange(o ? String(o.key) : '')}
+        styles={{ root: { width: 260 } }}
+      />
+      {p.error && <span className={styles.badText}>{p.error}</span>}
+    </span>
+  );
 }

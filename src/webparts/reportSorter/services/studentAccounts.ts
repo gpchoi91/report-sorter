@@ -131,7 +131,7 @@ export function matchGroups(groups: ISaGroup[]): { [k: string]: ISaGroup[] } {
 
 const lower = (s?: string): string => String(s || '').trim().toLowerCase();
 const normKey = (s: string): string => String(s || '').replace(/[\s_·.()]/g, '').toLowerCase();
-const nameKey = (s: string): string => String(s || '').replace(/\s/g, '').replace(/\(.*?\)/g, '');
+const nameKey = (s: string): string => String(s || '').replace(/\s/g, '').replace(/\(.*?\)/g, '').replace(/\[.*?\]/g, '');
 /** 표시 이름에서 학번·주소 앞부분(10101, 26_10101)을 뺀 이름(이름 속 '김민준2' 같은 숫자는 남김) */
 const dispName = (s: string): string => nameKey(String(s || '').replace(/(?:\d{2}_)?\d{5}/g, ''));
 
@@ -202,6 +202,36 @@ export const prevIdOf = (s: INyStudent): string => {
   const v = rawOf(s, PREV_ID).replace(/\s/g, '');
   return /^\d{5}$/.test(v) ? v : '';
 };
+const NEW_MAIL = ['새계정', '새계정주소', '새주소', '새메일', '새로그인주소'].map(normKey);
+/** 올린 명단의 '새 계정' 칸(소문자, 아이디만 적으면 학교 도메인을 붙임). 비면 '' */
+export const newMailOf = (s: INyStudent, domain: string): string => {
+  const v = lower(rawOf(s, NEW_MAIL)).replace(/\s/g, '');
+  if (!v) return '';
+  return v.indexOf('@') >= 0 ? v : `${v}@${lower(domain)}`;
+};
+/** '새 계정' 칸 값 문제(없으면 '') */
+export function newMailProblem(upn: string, domain: string): string {
+  const [local, dom] = upn.split('@');
+  if (!local || !dom || upn.split('@').length !== 2) return `'새 계정' ${upn}이 메일 주소 모양이 아닙니다.`;
+  if (dom !== lower(domain)) return `'새 계정' ${upn}의 도메인이 학생 계정 도메인(@${lower(domain)})과 다릅니다.`;
+  if (!/^(?:\d{2}_)?\d{3,5}$/.test(local)) return `'새 계정' ${upn}이 학생 계정 모양(예: 26_20305@${lower(domain)} 또는 20305@${lower(domain)})이 아닙니다. 앱은 이 모양으로 학생 계정을 알아봅니다.`;
+  if (!/^[a-z0-9][a-z0-9._-]*$/.test(local) || /\.\.|\.$/.test(local) || local.length > 64) return `'새 계정' ${upn}에 쓸 수 없는 글자가 있습니다(영문 소문자·숫자·밑줄·점·빼기만).`;
+  return '';
+}
+/** 명단 이름이 없는 양식(1.94: '이름' 칸 없이 성·이름(성 빼고)·표시 이름만)에서 학생 이름 만들기.
+ *  성·이름이 한글이면 성+이름, 아니면 표시 이름에서 학번·[…]·(…)를 뺀 한글, 그래도 없으면 이름(성 빼고) */
+export function rosterNameOf(surname: string, given: string, display: string): string {
+  const sn = String(surname || '').replace(/\s/g, '');
+  const gn = String(given || '').replace(/\s/g, '');
+  if (/^[가-힣]{1,2}$/.test(sn) && /^[가-힣]{1,4}$/.test(gn)) return sn + gn;
+  const dn = String(display || '')
+    .replace(/\[.*?\]|\(.*?\)|（.*?）/g, ' ')
+    .replace(/(?:\d{2}_)?\d{5}/g, ' ')
+    .replace(/\d+\s*(학년|반|번)/g, ' ')
+    .replace(/\s+/g, '');
+  if (/[가-힣]/.test(dn)) return dn;
+  return gn || sn + gn;
+}
 export const prevMailOf = (s: INyStudent): string => {
   const v = lower(rawOf(s, PREV_MAIL));
   return v.indexOf('@') > 0 ? v : '';
@@ -243,6 +273,29 @@ const PROFILE_COL: Record<SaProfileField, string[]> = {
   officeLocation: ['사무실', '사무실 위치'].map(normKey),
   businessPhones: ['사무실 전화', '사무실 전화(내선)', '내선', '내선 번호'].map(normKey)
 };
+/** 올린 시트에 '이름' 칸이 없고 성·이름(성 빼고)·표시 이름 칸이 있으면 '이름' 칸을 더해 채운 줄(있으면 그대로) */
+export function withRosterName(rows: string[][]): string[][] {
+  const at = rows.slice(0, 30).findIndex((r) => {
+    const k = (r || []).map((x) => normKey(String(x || '')));
+    return k.indexOf('학년') >= 0 && k.indexOf('반') >= 0 && k.indexOf('번호') >= 0;
+  });
+  if (at < 0) return rows;
+  const H = rows[at].map((x) => normKey(String(x || '')));
+  if (['이름', '성명', '학생명', '학생이름'].some((n) => H.indexOf(n) >= 0)) return rows;
+  const col = (keys: string[]): number => H.findIndex((h) => keys.indexOf(h) >= 0);
+  const cs = col(PROFILE_COL.surname);
+  const cg = col(PROFILE_COL.givenName);
+  const cd = col(PROFILE_COL.displayName);
+  if (cs < 0 && cg < 0 && cd < 0) return rows;
+  const v = (r: string[], c: number): string => (c >= 0 ? String((r || [])[c] || '').trim() : '');
+  return rows.map((r, i) => {
+    if (i < at) return r;
+    if (i === at) return (r || []).concat(['이름']);
+    const row = (r || []).slice();
+    while (row.length < rows[at].length) row.push('');
+    return row.concat([rosterNameOf(v(r, cs), v(r, cg), v(r, cd))]);
+  });
+}
 export type SaProfile = Partial<Record<SaProfileField, string>>;
 /** 올린 명단의 계정 정보 칸(적은 칸만) */
 export function profileColOf(s: INyStudent): SaProfile {
@@ -372,6 +425,8 @@ export interface ISaStudent {
   byName?: boolean;
   /** 못 찾아 새로 만드는 2·3학년(전입생) */
   transfer?: boolean;
+  /** 새 주소를 '새 계정' 칸에서 정함(1.94) */
+  customUpn?: boolean;
   /** 같은 이름 등 고를 수 있는 계정(unmatched일 때) */
   candidates?: IDirStudent[];
   /** 학교 서버에서 동기화되는 계정 */
@@ -456,6 +511,8 @@ export interface ISaPlanInput {
   createUnmatched?: boolean;
   /** 앱 명단이 이미 새 학년도로 바뀜(명단으로 지난해 학생을 찾지 않음) */
   rosterIsNew?: boolean;
+  /** 일부 학생만 올린 명단(그룹을 골라 받은 양식 등): 명단에 없는 학생을 반 그룹에서 빼지 않고 졸업·전출 목록도 만들지 않음 */
+  partial?: boolean;
   /** 하지 않을 엑셀 줄(전출·자퇴·휴학 등으로 적힌 줄) */
   excludeRows?: number[];
   /** 이름으로만 찾은 2·3학년도 바꾸기(기본: 바꾸지 않고 '못 찾음'에 후보로 남김) */
@@ -511,7 +568,8 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
     name: s.name,
     row: s.row,
     action: 'unmatched',
-    toUpn: targetUpn(year, s.id, domain),
+    toUpn: newMailOf(s, domain) || targetUpn(year, s.id, domain),
+    customUpn: !!newMailOf(s, domain) || undefined,
     toDisplay: displayNameOf(input.nameFormat, s.id, s.name)
   });
   const found = (base: ISaStudent, d: IDirStudent, how: string, byName?: boolean): ISaStudent => ({
@@ -641,6 +699,14 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
         s.why = `새 주소 ${u}가 여러 학생에게 겹칩니다(학번 중복).`;
       });
   });
+  // '새 계정' 칸 값이 주소 모양이 아니면 막음
+  students.forEach((s) => {
+    const bad = s.customUpn && (s.action === 'rename' || s.action === 'create') ? newMailProblem(s.toUpn, domain) : '';
+    if (bad) {
+      s.action = 'conflict';
+      s.why = bad;
+    }
+  });
   // 이름 없는 경우 대비: 학생 계정이 아닌 계정을 찾았으면 막음(선생님 계정 주소를 바꾸면 안 됨)
   students.forEach((s) => {
     if ((s.action === 'rename' || s.action === 'keep') && s.fromUpn && !isStudentUpn(s.fromUpn)) {
@@ -697,6 +763,7 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
   });
   const leaving: ISaGraduate[] = [];
   current.forEach((c) => {
+    if (input.partial) return; // 일부 학생 명단: 명단에 없는 학생은 모름
     const d = c.email ? dirOfMail(c.email) : undefined;
     if (d && !taken[d.id] && grades.indexOf(c.grade + 1) < 0 && c.grade < 3) return; // 다음 학년 명단을 안 올린 학년은 모름
     if (d && !taken[d.id]) {
@@ -923,7 +990,7 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
     const add = want.filter((s) => !s.userId || !nowIds[s.userId]).map((s) => ({ userId: s.userId, upn: s.toUpn, name: s.name }));
     // 빼는 회원: 이번에 찾은 학생(다른 그룹으로 감), 졸업·전출 목록 학생, 또는 못 찾은 학생이 하나도 없을 때만.
     // 못 찾은 학생이 남아 있으면 누구 계정인지 모르는 회원은 그대로 둔다(그 학생이 반 그룹에서 빠지지 않게)
-    const removable = (id: string): boolean => !!matchedIds[id] || !!leftIds[id] || !unresolved;
+    const removable = (id: string): boolean => !!matchedIds[id] || (!input.partial && (!!leftIds[id] || !unresolved));
     const remove = (addOnly ? [] : now).filter((m) => !wantIds[m.id] && !hold[m.id] && removable(m.id)).map((m) => ({ userId: m.id, upn: m.userPrincipalName, name: m.displayName || m.userPrincipalName }));
     const ex = groupViaExchange(grp);
     if (add.length || remove.length) groups.push({ grade: g, cls: c, groupId: grp.id, groupName: grp.displayName, add, remove, exchange: ex || undefined, groupMail: grp.mail });

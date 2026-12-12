@@ -14,7 +14,7 @@ import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
 import { Segment } from './LookupView';
 import { AppComboBox } from './Combo';
-import { AcctIntro, DropZone, More, StepTitle, SubTitle, TemplateBar } from './AccountShared';
+import { AcctIntro, DropZone, More, StepTitle, SubTitle, TemplateBar, TemplateGroupPick } from './AccountShared';
 import { MailRunBox } from './MailRun';
 import { isRunnerGroup } from '../services/exoRunner';
 import {
@@ -44,6 +44,7 @@ import {
   restrictPlan,
   rosterLooksNew,
   skuLabel,
+  withRosterName,
   yearMismatch
 } from '../services/studentAccounts';
 import {
@@ -60,6 +61,7 @@ import {
   UPLOAD_NEW_COLS,
   UPLOAD_OPTIONAL,
   UPLOAD_SHEET,
+  UPLOAD_SHEET_PART,
   SA_SCOPES,
   SaBusyError,
   SaCall,
@@ -68,6 +70,7 @@ import {
   exchangeScript,
   exchangeOps,
   loadAllGroups,
+  loadGroupUserIds,
   loadClassGroups,
   loadDirStudents,
   loadMembers,
@@ -122,15 +125,15 @@ const ROLE_TEXT = '이 계정에 학생 계정을 바꿀 역할이 없습니다.
 type ExcelBook = ExcelJSType.Workbook;
 
 /** '학생 명단(올리기 양식)' 시트 + '작성 방법' 시트. rows가 비면 빈 양식 */
-export function addUploadSheets(wb: ExcelBook, rows: string[][]): void {
-  const ws = wb.addWorksheet(UPLOAD_SHEET);
+export function addUploadSheets(wb: ExcelBook, rows: string[][], part?: boolean): void {
+  const ws = wb.addWorksheet(part ? UPLOAD_SHEET_PART : UPLOAD_SHEET);
   ws.addRow(UPLOAD_HEADERS);
   rows.forEach((r) => ws.addRow(r));
   // 학년·반·번호는 숫자로 적게 두고, 이름·학번·계정·참고는 글자(10101이 숫자로 바뀌지 않게)
   UPLOAD_HEADERS.forEach((_, i) => {
     if (i >= 3) ws.getColumn(i + 1).numFmt = '@';
   });
-  [6, 5, 6, 12, 10, 32, 26, 30, 30, 8, 14, 18, 10, 12, 12, 14, 50].forEach((w, i) => (ws.getColumn(i + 1).width = w));
+  [6, 5, 6, 10, 12, 22, 30, 10, 30, 26, 30, 30, 10, 12, 12, 14, 50].forEach((w, i) => (ws.getColumn(i + 1).width = w));
   const head = ws.getRow(1);
   head.font = { bold: true };
   head.eachCell((cell, col) => {
@@ -158,11 +161,11 @@ export async function uploadTemplateBook(): Promise<ArrayBuffer> {
 /**
  * 지금 학생 계정 명단(지급 명단): '전체'(관리자용, 모든 열) + 반별 시트(나눠 줄 열만: 로그인되는 학번 모양 계정). 비밀번호는 없음
  */
-export async function accountListBook(list: IAccountList): Promise<ArrayBuffer> {
+export async function accountListBook(list: IAccountList, part?: boolean): Promise<ArrayBuffer> {
   const ExcelJS = await loadExcelJS();
   const wb = new ExcelJS.Workbook();
   // 맨 앞 시트 = 올리기 양식(고쳐서 그대로 '2. 고쳐서 올리기'에 올림. 올릴 때 앱은 학생 명단 모양의 첫 시트를 읽음)
-  addUploadSheets(wb, list.upload);
+  addUploadSheets(wb, list.upload, part);
   const num = (v: string): number | string => (/^\d+$/.test(v) ? Number(v) : v);
   const thin = { style: 'thin' as const };
   const sheet = (name: string, headers: string[], rows: (string | number)[][], widths: number[], textCols: number[], handOut: boolean): void => {
@@ -235,7 +238,10 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
   const test = isTestEnv();
   const defaultYear = nextSchoolYear();
   const [year, setYear] = React.useState(defaultYear);
-  const [file, setFile] = React.useState<{ name: string; list: INyStudent[]; moved: number[]; warns: string[] } | undefined>();
+  const [file, setFile] = React.useState<{ name: string; part?: boolean; list: INyStudent[]; moved: number[]; warns: string[] } | undefined>();
+  /** 양식 받기: 지금 값을 채울 그룹(비면 전체) */
+  const [tplGroup, setTplGroup] = React.useState('');
+  const [tplGroups, setTplGroups] = React.useState<{ list?: ISaGroup[]; busy?: boolean; err?: string }>({});
   const [readErr, setReadErr] = React.useState<string[]>([]);
   const [busy, setBusy] = React.useState<string | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
@@ -320,15 +326,16 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       // 엑셀이 '(2)'를 붙이는 등 이름이 조금 바뀌어도 앞부분으로 찾는다
       const named = wb.worksheets.find((w) => w.name.replace(/\s/g, '').indexOf('학생명단(올리기') === 0);
       let rows: string[][] | undefined;
+      // 1.94 양식은 '이름' 칸 없이 성·이름(성 빼고)·표시 이름으로 학생 이름을 만든다(예전 양식은 그대로)
       if (named) {
-        rows = sheetToRows(named);
+        rows = withRosterName(sheetToRows(named));
         if (detectKind(rows) !== 'student') {
-          setReadErr([`${f.name}: '${UPLOAD_SHEET}' 시트의 머리글(학년·반·번호·이름)을 찾지 못했습니다. 머리글 줄을 지우거나 이름을 바꾸지 않았는지 확인해 주세요.`]);
+          setReadErr([`${f.name}: '${UPLOAD_SHEET}' 시트의 머리글(학년·반·번호·성·이름(성 빼고)·표시 이름)을 찾지 못했습니다. 머리글 줄을 지우거나 이름을 바꾸지 않았는지 확인해 주세요.`]);
           return;
         }
       } else {
         for (const w of wb.worksheets) {
-          const r = sheetToRows(w);
+          const r = withRosterName(sheetToRows(w));
           if (detectKind(r) === 'student') {
             rows = r;
             break;
@@ -341,12 +348,12 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       }
       // 이 화면에서 받은 '계정 자세히'·반별 지급 명단·결과 시트를 올리기 양식 대신 올린 경우(지금 학년·반이 그대로라 막는다)
       const head = rows.slice(0, 30).find((r) => detectKind([r]) === 'student') || [];
-      if (head.some((h) => /^(확인할점|기본메일|처음비밀번호|받은확인|새계정|할일)/.test(String(h).replace(/[\s()]/g, '')))) {
+      if (head.some((h) => /^(확인할점|기본메일|처음비밀번호|받은확인|할일)/.test(String(h).replace(/[\s()]/g, '')))) {
         setReadErr([`${f.name}: 이 시트는 '${FILLED_TEXT}'의 확인용 시트(계정 자세히·반별 지급 명단·결과)입니다. 첫 시트 '${UPLOAD_SHEET}'에 새 학년·반·번호를 채워 올려 주세요.`]);
         return;
       }
       const r = readStudents(rows);
-      // '계정 메일이 없는 학생' 알림은 명단 엑셀용이라 뺀다(이 화면은 새 계정 주소를 학번으로 만듦)
+      // '계정 메일이 없는 학생' 알림은 명단 엑셀용이라 뺀다(이 화면은 '새 계정' 칸이나 학번으로 주소를 정함)
       const issues: INyIssue[] = r.issues.concat(checkStudents(r.list)).filter((i) => !(i.level === 'warn' && /^계정 메일이 없는 학생/.test(i.text)));
       // 줄 번호는 줄이지 않고 이어진 것은 '2~340'처럼 묶어 모두 보인다
       const ranges = (rs: number[]): string => {
@@ -370,7 +377,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       }
       // 전출·자퇴·휴학 등으로 적힌 줄은 기본으로 하지 않는다(직접 고르면 진행)
       const movedIssue = issues.find((i) => i.level === 'warn' && /전출·자퇴·휴학/.test(i.text));
-      setFile({ name: f.name, list: r.list, moved: (movedIssue && movedIssue.rows) || [], warns: issues.filter((i) => i.level === 'warn').map(rowText) });
+      setFile({ name: f.name, part: !!named && /일부/.test(named.name), list: r.list, moved: (movedIssue && movedIssue.rows) || [], warns: issues.filter((i) => i.level === 'warn').map(rowText) });
       setManual({});
     } catch (e) {
       setReadErr([`${f.name}: 읽지 못했습니다(${friendlyError(e)}). 암호가 걸린 파일이면 암호를 풀고 올려 주세요.`]);
@@ -437,6 +444,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       createUnmatched,
       acceptByName,
       rosterIsNew,
+      partial: file.part || undefined,
       excludeRows: file.moved,
       allGroups: src.groups,
       extraGroups: src.allGroups,
@@ -634,6 +642,16 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
     audit('admin', '학생 반 메일 그룹 명령 파일 받기', usePlan.groups.filter((g) => g.exchange).length);
   };
 
+  /** 양식 받기 그룹 목록(처음 펼칠 때 한 번 읽음) */
+  const openTplGroups = (): void => {
+    if (tplGroups.list || tplGroups.busy) return;
+    setTplGroups({ busy: true });
+    const read: SaCall = <T,>(m: string, p: string, b?: unknown): Promise<T> => graph.call<T>(m, p, b);
+    loadAllGroups(read)
+      .then((l) => setTplGroups({ list: l }))
+      .catch((e) => setTplGroups({ err: `그룹 목록을 읽지 못했습니다(${friendlyError(e)})` }));
+  };
+
   const downloadTemplate = async (): Promise<void> => {
     try {
       saveBlob(new Blob([await uploadTemplateBook()], { type: XLSX_TYPE }), '학생 계정 새 학년도 학생 명단 양식.xlsx');
@@ -647,7 +665,16 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
     const read: SaCall = <T,>(m: string, p: string, b?: unknown): Promise<T> => graph.call<T>(m, p, b);
     try {
       setList({ busy: '지금 학생 계정·반 그룹을 읽는 중…' });
-      const [dir, groups, skus] = await Promise.all([loadDirStudents(read), loadClassGroups(read), loadSkus(read, true).catch(() => [] as ISaSku[])]);
+      const [dirAll, groups, skus] = await Promise.all([loadDirStudents(read), loadClassGroups(read), loadSkus(read, true).catch(() => [] as ISaSku[])]);
+      // 그룹을 골랐으면 그 그룹 학생만(그룹 속 그룹까지)
+      const pickName = tplGroup ? ((tplGroups.list || []).find((g) => g.id === tplGroup) || { displayName: '고른 그룹' }).displayName : '';
+      let dir = dirAll;
+      if (tplGroup) {
+        setList({ busy: `'${pickName}' 그룹 사람을 읽는 중…` });
+        const ids = await loadGroupUserIds(read, tplGroup);
+        dir = dirAll.filter((u) => ids[u.id]);
+        if (!dir.length) return setList({ err: `'${pickName}' 그룹에 학생 계정(학번 모양 주소)이 없습니다.` });
+      }
       setList({ busy: '반 그룹 회원을 읽는 중…' });
       const members = await loadMembers(read, groups.map((g) => g.id));
       const dom = guessDomain(data.students, dir, data.me.userPrincipalName);
@@ -656,10 +683,11 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       if (!rows.length) return setList({ err: `학생 계정(학번 모양 주소, @${dom})을 찾지 못했습니다.` });
       const d = new Date();
       const stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-      saveBlob(new Blob([await accountListBook(out)], { type: XLSX_TYPE }), `학생 계정 명단 ${stamp}.xlsx`);
+      saveBlob(new Blob([await accountListBook(out, !!tplGroup)], { type: XLSX_TYPE }), `학생 계정 명단${tplGroup ? ` (${pickName.replace(/[\\/:*?"<>|]/g, ' ')})` : ''} ${stamp}.xlsx`);
       audit('admin', '학생 계정 명단 받기', rows.length);
       setList({
         msg: [
+          tplGroup ? `'${pickName}' 그룹 학생만 담았습니다. 올리면 일부 학생 명단으로 읽어, 명단에 없는 학생은 반 그룹에서 빼지 않습니다.` : '',
           `@${dom} 학생 계정 ${rows.length}개를 받았습니다. 첫 시트 '${UPLOAD_SHEET}'는 아래 '2. 고쳐서 올리기'에 그대로 올리는 양식이라, 새 학년·반·번호를 채우고 졸업생 줄을 지운 뒤 그대로 올리면 됩니다(지금 학생 ${out.upload.length}명). '계정 자세히' 시트는 관리자용, 반별 시트는 담임께 나눠 줄 지급 명단입니다.`,
           out.prefixes.length ? `주소 학년도가 섞여 있어(${out.prefixes.map((x) => `${x}_`).join(', ')}) 반별 시트를 학년도마다 따로 만들었습니다(시트 이름 앞 두 자리).` : '',
           out.uploadOtherYear ? `가장 많은 주소 학년도(${out.uploadPrefix ? `${out.uploadPrefix}_` : '앞자리 없음'})가 아닌 계정 ${out.uploadOtherYear}개는 올리기 양식에서 뺐습니다(졸업생이거나 이미 새 주소로 바뀐 학생일 수 있음, '계정 자세히' 시트에는 있음). 그 학생이 계속 다니면 양식 맨 아래에 줄을 더해 '지난 계정'에 그 주소를 적어 주세요.` : '',
@@ -756,13 +784,24 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
 
       <StepTitle n={1}>양식 받기</StepTitle>
       <TemplateBar
+        lead={
+          <TemplateGroupPick
+            groups={tplGroups.list}
+            loading={tplGroups.busy}
+            error={tplGroups.err}
+            value={tplGroup}
+            disabled={!!list.busy}
+            onOpen={openTplGroups}
+            onChange={setTplGroup}
+          />
+        }
         onBlank={() => downloadTemplate().catch(() => undefined)}
         onFilled={() => downloadList().catch(() => undefined)}
         filledText={FILLED_TEXT}
         busy={list.busy}
         busyText={list.busy}
         filledDisabled={!!busy || !!progress}
-        note={`'${FILLED_TEXT}'은 지금 학생이 채워진 양식이라 새 학년·반·번호만 채우고 졸업생 줄을 지운 뒤 올리면 됩니다. 관리자용 계정 자세히·반별 지급 명단 시트도 함께 들어 있고, 비밀번호는 없습니다. 읽기만 합니다.`}
+        note={`'${FILLED_TEXT}'은 지금 학생이 채워진 양식이라 새 학년·반·번호를 채우고(주소를 바꿀 학생은 '새 계정' 칸도) 졸업생 줄을 지운 뒤 올리면 됩니다. '새 계정'은 지금 주소가 들어 있어 그대로 두면 주소를 바꾸지 않고, 비우면 앱이 새 학년도 학번 규칙으로 정합니다. '채울 사람'에서 그룹을 고르면 그 그룹 학생만 받습니다(올리면 일부 학생 명단으로 읽음). 관리자용 계정 자세히·반별 지급 명단 시트도 함께 들어 있고, 비밀번호는 없습니다. 읽기만 합니다.`}
       />
       {list.err && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setList({})} styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
@@ -1126,6 +1165,14 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
             <Checkbox label="못 찾은 2·3학년 학생도 새 계정 만들기(전입생, 같은 이름 계정이 있는 학생은 빼고)" checked={createUnmatched} onChange={(_, v) => setCreateUnmatched(!!v)} />
             <DefaultButton iconProps={{ iconName: 'Download' }} text="미리 보기 엑셀 받기" onClick={() => download().catch(() => undefined)} />
           </div>
+          {file && (
+            <Checkbox
+              label="일부 학생 명단으로 읽기(명단에 없는 학생은 반 그룹에서 빼지 않고, 졸업·전출 목록도 만들지 않음)"
+              checked={!!file.part}
+              onChange={(_, v) => setFile({ ...file, part: !!v })}
+              styles={{ root: { marginBottom: 6 } }}
+            />
+          )}
           {plan.leaving.length > 0 && (
             <details style={{ marginTop: 8 }}>
               <summary>새 명단에 없는 학생 계정 {plan.leaving.length}개(졸업·전출 예상): 지우거나 막지 않음</summary>

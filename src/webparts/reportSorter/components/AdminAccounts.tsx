@@ -48,7 +48,9 @@ import {
 import { IAccessChange, IAccessData, MailOk, SKU_READ_SCOPES, accessEmpty, loadAccess } from '../services/m365Ops';
 import { IMailOp, allowListed } from '../services/exoRunner';
 import { MailRunBox, runnerUsable, useRunnerConfig } from './MailRun';
-import { AcctIntro, DropZone, More, StepTitle, TemplateBar } from './AccountShared';
+import { AcctIntro, DropZone, More, StepTitle, TemplateBar, TemplateGroupPick } from './AccountShared';
+import { ISaGroup } from '../services/studentAccounts';
+import { loadAllGroups, loadGroupUserIds } from '../services/studentAccountsApply';
 
 interface IProps {
   data: IAppData;
@@ -221,6 +223,16 @@ export function AdminAccounts(props: IProps): React.ReactElement {
   const [showMissing, setShowMissing] = React.useState(false);
   const [reading, setReading] = React.useState(false);
   const [tplBusy, setTplBusy] = React.useState<'blank' | 'filled' | undefined>();
+  /** 양식 받기: 지금 값을 채울 그룹(비면 전체) */
+  const [tplGroup, setTplGroup] = React.useState('');
+  const [tplGroups, setTplGroups] = React.useState<{ list?: ISaGroup[]; busy?: boolean; err?: string }>({});
+  const openTplGroups = (): void => {
+    if (tplGroups.list || tplGroups.busy) return;
+    setTplGroups({ busy: true });
+    loadAllGroups(<T,>(m: string, p: string, b?: unknown): Promise<T> => graph.call<T>(m, p, b))
+      .then((l) => setTplGroups({ list: l }))
+      .catch((e) => setTplGroups({ err: `그룹 목록을 읽지 못했습니다(${friendlyError(e)})` }));
+  };
   const [tplMsg, setTplMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [access, setAccess] = React.useState<IAccessData | undefined>();
   const [accessBusy, setAccessBusy] = React.useState(false);
@@ -479,7 +491,14 @@ export function AdminAccounts(props: IProps): React.ReactElement {
     setTplMsg(undefined);
     setTplBusy(filled ? 'filled' : 'blank');
     try {
-      const list = filled ? users || (await loadUsers()) : undefined;
+      let list = filled ? users || (await loadUsers()) : undefined;
+      // 그룹을 골랐으면 그 그룹 사람만(그룹 속 그룹까지)
+      const pickName = tplGroup ? ((tplGroups.list || []).find((g) => g.id === tplGroup) || { displayName: '고른 그룹' }).displayName : '';
+      if (list && tplGroup) {
+        const ids = await loadGroupUserIds(<T,>(m: string, p: string, b?: unknown): Promise<T> => graph.call<T>(m, p, b), tplGroup);
+        list = list.filter((u) => ids[u.id]);
+        if (!staffAccounts(list).length) throw new Error(`'${pickName}' 그룹에 선생님 계정이 없습니다.`);
+      }
       // 지금 값 양식은 그룹·라이선스도 채운다(권한이 없으면 그 칸만 빼고, 아래 '권한 받기' 단추로 안내)
       // 올린 파일의 미리 보기용 읽기(access)는 건드리지 않는다
       const acc = list ? await loadAccess(call, staffAccounts(list).map((u) => u.id), silentScopes(SKU_READ_SCOPES)) : undefined;
@@ -489,7 +508,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
       setTplMsg({
         ok: !lost.length,
         text: filled
-          ? `'${acctTemplateName(true)}'을(를) 내려받았습니다. 바꿀 칸만 고쳐 올리면 됩니다(그대로 둔 칸은 바뀌지 않음).${
+          ? `${pickName ? `'${pickName}' 그룹 선생님 ${staffAccounts(list || []).length}명만 담았습니다. ` : ''}'${acctTemplateName(true)}'을(를) 내려받았습니다. 바꿀 칸만 고쳐 올리면 됩니다(그대로 둔 칸은 바뀌지 않음).${
               lost.length ? ` ${lost.join('·')}을(를) 읽지 못해 그 칸은 빠졌습니다. ${acc ? acc.skuError || acc.groupError : ''}` : ''
             }`
           : `'${acctTemplateName(false)}'을(를) 내려받았습니다. 적는 방법은 파일 안 '작성 방법' 시트에 있습니다.`
@@ -543,6 +562,17 @@ export function AdminAccounts(props: IProps): React.ReactElement {
 
       <StepTitle n={1}>양식 받기</StepTitle>
       <TemplateBar
+        lead={
+          <TemplateGroupPick
+            groups={tplGroups.list}
+            loading={tplGroups.busy}
+            error={tplGroups.err}
+            value={tplGroup}
+            disabled={!!tplBusy}
+            onOpen={openTplGroups}
+            onChange={setTplGroup}
+          />
+        }
         busy={tplBusy}
         filledDisabled={!users && !usersErr}
         onBlank={() => downloadTemplate(false).catch(() => undefined)}
