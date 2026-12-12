@@ -13,6 +13,8 @@ import { MailGroupPart, RunnerCommon, useMailRunner } from './AdminMailRunner';
 import { listOperators } from '../services/exoRunner';
 import {
   DAY_NAMES,
+  DUTY_RUNBOOK_VERSION,
+  IDutyFileRef,
   ISchedState,
   ITaskConfig,
   ITaskOut,
@@ -21,6 +23,8 @@ import {
   TASK_SETUP_SCOPES,
   TaskKey,
   cleanTaskConfig,
+  dutyErrorText,
+  dutyLinkSig,
   ensureGraphRunbook,
   ensureSiteGrant,
   ensureTaskPermissions,
@@ -44,6 +48,7 @@ import { SubTitle } from './AccountShared';
 import { useLeaveGuard } from './useLeaveGuard';
 import { useConfirm } from './Confirm';
 import { shortStamp } from '../services/dates';
+import { DUTY_KINDS } from '../services/duty';
 
 interface IProps {
   graph: Graph;
@@ -90,6 +95,7 @@ export function useAuWantAutoSync(graph: Graph, data: IAppData): void {
  */
 export function AdminGraphRunner(props: IProps): React.ReactElement {
   const { graph, data, config } = props;
+  const [askDuty, askDutyEl] = useConfirm();
   const d = React.useMemo(() => runnerDeps(graph), [graph]);
   // 실행기(Azure Automation) 하나를 메일 그룹·자동 작업이 함께 씀
   const mr = useMailRunner(graph, data, config);
@@ -207,8 +213,23 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     const cal = latest.schoolCal;
     const url = cal && cal.url ? cal.url.trim() : undefined;
     const sync = latest.academicSync;
+    // 공유 링크로 정한 당번표는 실행기가 링크를 못 열 수도 있어 저장 때 파일 id를 찾아 둔다(링크가 바뀌면 다시 저장)
+    const dutyLinks = (latest.files && latest.files.duty) || {};
+    const dutyFiles: { [kind: string]: IDutyFileRef } = {};
+    for (const k of DUTY_KINDS) {
+      const link = (dutyLinks[k.key] || '').trim();
+      if (!link) continue;
+      try {
+        const f = await graph.resolveShare(link);
+        dutyFiles[k.key] = { link, driveId: f.driveId, itemId: f.id };
+      } catch (e) {
+        if (base.features.duty && base.features.duty.on)
+          throw new Error(`관리 › 파일·연결의 ${k.short} 당번표 링크를 열지 못해 저장하지 않았습니다. ${friendlyError(e)}`);
+      }
+    }
     return cleanTaskConfig({
       ...base,
+      dutyFiles,
       admins,
       managers,
       protect,
@@ -332,7 +353,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
         waitMs: JOB_WAIT_MS,
         onTick: (s, ms) => setRuns((r) => ({ ...r, [k]: `실행 중… ${s || '대기'} (${Math.round(ms / 1000)}초, 보통 1~3분)` }))
       });
-      setRuns((r) => ({ ...r, [k]: out ? (out.ok ? '✔ 끝났습니다.' : `✖ ${taskErrorText(out.error)}`) : '아직 끝나지 않았습니다. Azure에서 계속 돌고 있으니 잠시 뒤 새로 고쳐 결과를 보세요.' }));
+      setRuns((r) => ({ ...r, [k]: out ? (k === 'duty' && !out.error ? resultText('duty', out as IResult) : out.ok ? '✔ 끝났습니다.' : `✖ ${taskErrorText(out.error)}`) : '아직 끝나지 않았습니다. Azure에서 계속 돌고 있으니 잠시 뒤 새로 고쳐 결과를 보세요.' }));
       if (k === 'check' && out) setRuns((r) => ({ ...r, check: checkText(out) }));
       audit('admin', `실행기 자동 작업 지금 실행: ${k}`);
       await loadResults();
@@ -363,7 +384,8 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
         now.admins.join(',') !== (saved.admins || []).join(',') ? '앱 관리자 명단' : '',
         now.managers.join(',') !== (saved.managers || []).join(',') ? '담당자 명단' : '',
         (icsNow || '') !== (saved.icsUrl || '') ? '학사력 공개 주소' : '',
-        calNow !== (saved.calMailbox || '') || (now.calId || '') !== (saved.calId || '') ? '학사력 계정' : ''
+        calNow !== (saved.calMailbox || '') || (now.calId || '') !== (saved.calId || '') ? '학사력 계정' : '',
+        saved.features.duty && saved.features.duty.on && dutyLinkSig(curSettings.files && curSettings.files.duty) !== dutyLinkSig(saved.dutyFiles) ? '당번표 링크' : ''
       ].filter(Boolean);
   const metaDirty = diffs.length > 0;
   const dirty = !!draft && !!saved && (metaDirty || JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved)));
@@ -374,6 +396,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
 
   return (
     <div>
+      {askDutyEl}
       <h4 className={styles.mySetHead}>🤖 실행기 자동 작업</h4>
       <p style={{ marginTop: 0, wordBreak: 'keep-all' }}>
         학교 Azure 구독에 만든 실행기(Azure Automation) 하나가 메일 그룹 넣기·빼기와, 정해 둔 요일·시각의 아래 일을 대신 합니다. 자동 작업은 기능마다 켜고 끌 수 있고, 끄면 예약도 멈춥니다. 모든 결과는
@@ -566,6 +589,24 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
                     &apos;마지막 실행&apos;이 ✔로 며칠 나온 뒤에는 예전 Power Automate &apos;학사력.json&apos; 흐름을 지워도 됩니다. 불안하면 먼저 끄기만 해 두세요.
                   </div>
                 )}
+                {m.key === 'duty' && (
+                  <div className={styles.muted} style={{ marginTop: 6, wordBreak: 'keep-all' }}>
+                    그룹·더한 분·뺀 분은 관리 › 지도 당번 선생님에서 정합니다. 한 지도에서 한꺼번에 많은 분이 빠지게 되면(5명 이상이면서 30% 넘게) 실수를 막으려고 바꾸지 않고 멈춥니다.
+                    {saved && (saved.runbookVersion || 0) < DUTY_RUNBOOK_VERSION ? " '자동 작업 다시 준비하기'를 누른 뒤부터 켤 수 있습니다." : ''}
+                  </div>
+                )}
+                {m.key === 'duty' && on && res && Array.isArray(res.held) && res.held.length > 0 && (
+                  <div style={{ marginTop: 8 }}>
+                    <DefaultButton
+                      text="많이 빠져도 맞추기"
+                      disabled={!!busy || isTestEnv()}
+                      onClick={async () => {
+                        if (await askDuty('지난 실행에서 한 지도의 당번 선생님이 한꺼번에 많이 빠지게 되어 멈췄습니다. 관리 › 지도 당번 선생님의 그룹이 맞는지 확인하셨다면, 멈춘 지도만 이번 한 번 명단을 그대로 맞춥니다.', '명단 맞추기'))
+                          runNow('duty', { force: true, kinds: (res.held as { kind: string }[]).map((h) => h.kind) }).catch(() => undefined);
+                      }}
+                    />
+                  </div>
+                )}
                 {m.key === 'center' && (
                   <div className={styles.muted} style={{ marginTop: 6 }}>
                     켜 두면 관리자 역할이 없는 담당자가 🧰 간편 관리센터에서 &apos;바꾸기&apos;를 누를 때 실행기가 대신 바꿉니다(한 번에 1~3분씩 더 걸림). 관리자 역할이 있는 분은 지금처럼 바로 바꿉니다. 실행 권한은
@@ -662,6 +703,26 @@ function checkText(out: ITaskOut): string {
 }
 
 
+interface IDutyChange {
+  kind: string;
+  added?: string[];
+  removed?: string[];
+  renamed?: number;
+}
+const dutyName = (k: string): string => {
+  const d = DUTY_KINDS.filter((x) => x.key === k)[0];
+  return d ? d.short : k;
+};
+/** '경건반 2명 더함·1명 뺌·이름 고침 1명' */
+const dutyChangeText = (c: IDutyChange): string => {
+  const parts = [
+    c.added && c.added.length ? `${c.added.length}명 더함` : '',
+    c.removed && c.removed.length ? `${c.removed.length}명 뺌` : '',
+    num(c.renamed) ? `이름 고침 ${num(c.renamed)}명` : ''
+  ].filter(Boolean);
+  return `${dutyName(c.kind)} ${parts.join('·')}`;
+};
+
 /** 마지막 결과 한 줄 */
 export function resultText(k: TaskKey, r: IResult): string {
   if (!r.ok && r.error) return `✖ ${taskErrorText(String(r.error))}`;
@@ -687,8 +748,26 @@ export function resultText(k: TaskKey, r: IResult): string {
     return r.ok
       ? `✔ 학사력 일정 ${num(r.events)}개(${r.from === 'account' ? '학사력 계정에서' : '공개 주소에서'})${r.accountError ? ` · 학사력 계정은 못 읽음: ${taskErrorText(String(r.accountError))}` : ''}`
       : '✖ 실패(까닭을 받지 못함). \'지금 실행\'으로 다시 해 보세요.';
+  if (k === 'duty') {
+    const changes = Array.isArray(r.changes) ? (r.changes as IDutyChange[]) : [];
+    const errs = Array.isArray(r.kindErrors) ? (r.kindErrors as { kind: string }[]) : [];
+    const held = Array.isArray(r.held) ? (r.held as { kind: string }[]) : [];
+    const skipped = Array.isArray(r.skipped) ? (r.skipped as { kind: string }[]) : [];
+    const un = Array.isArray(r.unresolved) ? r.unresolved.length : 0;
+    if (!num(r.kinds)) return '✔ 그룹을 정해 둔 지도가 없어 할 일이 없습니다(관리 › 지도 당번 선생님에서 그룹 정하기).';
+    const mark = errs.length || held.length ? '✖' : skipped.length || un ? '△' : '✔';
+    const parts = [
+      changes.length ? changes.map(dutyChangeText).join(' · ') : '바꾼 지도 없음(엑셀 명단이 그룹과 같음)',
+      held.length ? `많은 분이 빠지게 되어 멈춘 지도: ${held.map((h) => dutyName(h.kind)).join(', ')}(아래 '많이 빠져도 맞추기')` : '',
+      errs.length ? `못 한 지도: ${errs.map((e) => dutyName(e.kind)).join(', ')}(까닭은 '자세히'에서 확인)` : '',
+      skipped.length ? `그대로 둔 지도: ${skipped.map((x) => dutyName(x.kind)).join(', ')}(까닭은 '자세히'에서 확인)` : '',
+      un ? `계정을 연결해야 하는 같은 이름 선생님 ${un}명` : ''
+    ].filter(Boolean);
+    return `${mark} ${parts.join(' · ')}`;
+  }
   return r.ok ? '✔ 정상' : '✖ 실패';
 }
+
 
 function ResultDetail(p: { k: TaskKey; r: IResult }): React.ReactElement | null {
   const { r } = p;
@@ -697,6 +776,31 @@ function ResultDetail(p: { k: TaskKey; r: IResult }): React.ReactElement | null 
   if (p.k === 'au' && num(r.missing)) lines.push(`학생·담임 계정을 찾지 못한 주소 ${num(r.missing)}개(그 반은 빼기를 미룸)`);
   if (p.k === 'au' && num(r.refused)) lines.push(`학생 계정 모양이 아니거나 관리자인 주소 ${num(r.refused)}개는 넣지 않음`);
   if (p.k === 'au' && Array.isArray(r.duplicates) && r.duplicates.length) lines.push(`같은 반 관리 단위가 두 개 이상: ${(r.duplicates as string[]).join(', ')}(첫 것만 맞춤)`);
+  if (p.k === 'duty') {
+    ((Array.isArray(r.changes) ? r.changes : []) as IDutyChange[]).forEach((c) => {
+      const parts: string[] = [];
+      if (c.added && c.added.length) parts.push(`더한 분 ${c.added.join(', ')}`);
+      if (c.removed && c.removed.length) parts.push(`뺀 분 ${c.removed.join(', ')}`);
+      if (num(c.renamed)) parts.push(`이름 고침 ${num(c.renamed)}명`);
+      lines.push(`${dutyName(c.kind)}: ${parts.join(' / ')}`);
+    });
+    ((Array.isArray(r.held) ? r.held : []) as { kind: string; removed?: number; before?: number; after?: number }[]).forEach((h) =>
+      lines.push(`${dutyName(h.kind)}: ${num(h.before)}명에서 ${num(h.removed)}명이 빠지게 되어 바꾸지 않았습니다. 그룹이 맞으면 '많이 빠져도 맞추기'를 눌러 주세요.`)
+    );
+    ((Array.isArray(r.kindErrors) ? r.kindErrors : []) as { kind: string; error?: string }[]).forEach((e) => lines.push(`${dutyName(e.kind)}: ${dutyErrorText(e.error)}`));
+    ((Array.isArray(r.skipped) ? r.skipped : []) as { kind: string; why?: string }[]).forEach((x) =>
+      lines.push(
+        `${dutyName(x.kind)}: ${x.why === 'no file' ? '당번표 엑셀이 아직 없어 건너뛰었습니다(지도 당번 화면에서 먼저 만들기).' : '그룹에서 읽은 명단이 비어 엑셀을 그대로 두었습니다. 관리 › 지도 당번 선생님에서 그룹을 확인해 주세요.'}`
+      )
+    );
+    if (Array.isArray(r.unresolved) && r.unresolved.length)
+      lines.push(`${(r.unresolved as string[]).join(', ')}: 같은 이름 선생님이 있어 구분하지 못하고 기본 이름으로 넣었습니다. 관리 › 같은 이름 선생님에서 계정을 연결해 주세요.`);
+    // 이번 실행에 바뀐 것이 있으면 기록 맨 앞이 이번 실행이라 건너뜀
+    const hasNow = Array.isArray(r.changes) && r.changes.length > 0;
+    ((Array.isArray(r.history) ? r.history : []) as { at?: string; changes?: IDutyChange[] }[]).slice(hasNow ? 1 : 0, hasNow ? 6 : 5).forEach((h) => {
+      if (h && h.at && Array.isArray(h.changes)) lines.push(`예전 ${stamp(h.at)}: ${h.changes.map(dutyChangeText).join(' · ')}`);
+    });
+  }
   if (!lines.length) return null;
   return (
     <details style={{ marginTop: 6 }}>

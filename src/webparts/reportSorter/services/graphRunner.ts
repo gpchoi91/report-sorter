@@ -10,6 +10,7 @@ import { GRAPH_RUNBOOK_NAME, GRAPH_RUNBOOK_VERSION, graphRunbookScript } from '.
  *  ③ graduates: 관리자가 명단을 확인해 승인한 졸업생 계정만 막기 → 정한 날 삭제
  *  ④ calendar: 학사력 계정 일정(Calendars.Read, 1.97.1) 또는 공개 ICS를 읽어 설정 폴더 '학사력.json'에(Power Automate 흐름 대신)
  *  ⑤ center: 간편 관리센터 담당자가 Entra 관리자 역할 없이 쓰기(실행기가 관리자 계정은 막고 대신 바꿈)
+ *  ⑥ duty: 지도 당번 선생님 명단(관리 › 지도 당번 선생님의 그룹·더한 분·뺀 분)을 지도별 당번표 '선생님' 시트에 맞춤(2.0.0, 예전 '하루 한 번 자동 반영' 대신)
  *
  * 켜기/끄기·요일·시각은 Automation 변수 RsTaskConfig가 진짜 값(구독 소유자·기여자만 바꿀 수 있음, 실행기가 이 값을 봄).
  * 화면 표시용으로 같은 값을 '관리자 기록/실행기 자동 작업.json'에 둔다.
@@ -44,8 +45,11 @@ export const CENTER_OPS_PER_JOB = 400;
 /** 작업 매개변수 크기 상한(Azure 제한보다 넉넉히 작게) */
 export const CENTER_BYTES_PER_JOB = 200 * 1024;
 
-export type TaskKey = 'au' | 'folder' | 'graduates' | 'calendar' | 'center';
-export const TASK_KEYS: TaskKey[] = ['au', 'folder', 'graduates', 'calendar', 'center'];
+/** 지도 당번 명단 맞추기(duty)를 아는 runbook 버전(2.0.0) */
+export const DUTY_RUNBOOK_VERSION = 9;
+
+export type TaskKey = 'au' | 'folder' | 'graduates' | 'calendar' | 'duty' | 'center';
+export const TASK_KEYS: TaskKey[] = ['au', 'folder', 'graduates', 'calendar', 'duty', 'center'];
 
 export interface ITaskSched {
   on: boolean;
@@ -100,6 +104,14 @@ export const TASK_META: ITaskMeta[] = [
     def: { on: false, days: EVERY, time: '06:30' }
   },
   {
+    key: 'duty',
+    icon: '🧑‍🏫',
+    name: '지도 당번 선생님 명단 맞추기',
+    desc: "관리 › 지도 당번 선생님에서 정한 그룹·더한 분·뺀 분으로 명단을 다시 만들어, 지도별 당번표 엑셀 '선생님' 시트와 다를 때만 고쳐 씁니다. 짜 둔 당번표는 바꾸지 않고, 명단이 비면 쓰지 않습니다.",
+    scheduled: true,
+    def: { on: false, days: EVERY, time: '05:30' }
+  },
+  {
     key: 'center',
     icon: '🧰',
     name: '간편 관리센터 대신 실행',
@@ -120,6 +132,8 @@ export interface ITaskConfig {
   /** 학사력 계정(관리 › 학사력 일정 넣기에서 정한 계정)과 일정 id: 실행기가 바로 읽음(공개 주소보다 먼저) */
   calMailbox?: string;
   calId?: string;
+  /** 공유 링크로 정한 당번표(관리 › 파일·연결): 저장 때 앱이 찾아 둔 파일 id. 링크가 바뀌면 다시 저장해야 함 */
+  dutyFiles?: { [kind: string]: IDutyFileRef };
   /** 관리자(메일, 소문자): 졸업생 명단을 믿는 기준 */
   admins: string[];
   /** 간편 관리센터 담당자(메일, 소문자) */
@@ -134,6 +148,43 @@ export interface ITaskConfig {
   runbookVersion?: number;
   savedAt?: string;
   savedBy?: string;
+}
+
+export interface IDutyFileRef {
+  link: string;
+  driveId: string;
+  itemId: string;
+}
+
+/** 당번표 연결 다듬기(지도 키 → 링크·파일 id, 모양이 이상한 값은 버림) */
+export function cleanDutyFiles(x: unknown): { [kind: string]: IDutyFileRef } | undefined {
+  if (!x || typeof x !== 'object') return undefined;
+  const out: { [kind: string]: IDutyFileRef } = {};
+  Object.keys(x as object)
+    .sort()
+    .forEach((k) => {
+      const v = (x as { [k: string]: Partial<IDutyFileRef> })[k];
+      if (!/^[a-z]{2,20}$/.test(k) || !v) return;
+      const link = String(v.link || '').trim();
+      const driveId = String(v.driveId || '');
+      const itemId = String(v.itemId || '');
+      if (/^https:\/\/\S+$/.test(link) && /^[A-Za-z0-9!_.-]+$/.test(driveId) && /^[A-Za-z0-9!_.-]+$/.test(itemId)) out[k] = { link, driveId, itemId };
+    });
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** 견주기용: 지도 키 → 링크(빈 링크 뺌) */
+export function dutyLinkSig(x: { [kind: string]: string | { link?: string } | undefined } | undefined): string {
+  if (!x) return '';
+  return Object.keys(x)
+    .sort()
+    .map((k) => {
+      const v = x[k];
+      const l = (typeof v === 'string' ? v : v && v.link ? v.link : '').trim();
+      return l ? `${k}=${l}` : '';
+    })
+    .filter(Boolean)
+    .join('|');
 }
 
 export const DAY_NAMES = ['일', '월', '화', '수', '목', '금', '토'];
@@ -173,6 +224,7 @@ export function cleanTaskConfig(x: unknown): ITaskConfig {
     icsUrl: /^https:\/\/\S+$/.test(String(o.icsUrl || '').trim()) ? String(o.icsUrl).trim() : undefined,
     calMailbox: /^[^@\s/]+@[^@\s/]+$/.test(String(o.calMailbox || '').trim()) ? String(o.calMailbox).trim().toLowerCase() : undefined,
     calId: /^[A-Za-z0-9_=+/-]+$/.test(String(o.calId || '')) ? String(o.calId) : undefined,
+    dutyFiles: cleanDutyFiles(o.dutyFiles),
     admins: cleanMails(o.admins),
     managers: cleanMails(o.managers),
     protect: cleanMails(o.protect),
@@ -199,6 +251,8 @@ export function taskConfigProblems(c: ITaskConfig): string[] {
     const s = c.features[m.key];
     if (m.scheduled && s.on && !s.days.length) e.push(`${m.name}: 요일을 하나 이상 골라 주세요.`);
   });
+  if (c.features.duty.on && (c.runbookVersion || 0) < DUTY_RUNBOOK_VERSION)
+    e.push("지도 당번 선생님 명단 맞추기: 실행기에 올라간 실행 프로그램이 옛 버전입니다. 먼저 '자동 작업 다시 준비하기'를 눌러 주세요(그때 함께 저장됩니다).");
   if (c.features.calendar.on && !c.icsUrl && !c.calMailbox)
     e.push('학사력 파일 만들기: 학사력 계정(관리 › 학사력 일정 넣기)이나 학사력 공개 일정 주소(관리 › 파일·연결의 학교 학사력)가 없습니다.');
   return e;
@@ -580,8 +634,27 @@ export function taskErrorText(e?: string): string {
   if (/no ics url/.test(m)) return "학사력 계정·공개 일정 주소가 없거나, 실행 프로그램이 옛 버전입니다. ② 예약 자동 작업의 '자동 작업 다시 준비하기'를 눌러 주세요.";
   if (/ics fetch/.test(m)) return `학사력 공개 일정 주소를 읽지 못했습니다(${m.slice(0, 120)}).`;
   if (/not a calendar/.test(m)) return '학사력 공개 일정 주소의 내용이 일정(ICS)이 아닙니다.';
+  if (/unknown task/.test(m)) return "실행기에 올라간 실행 프로그램이 옛 버전이라 이 기능을 모릅니다. ② 예약 자동 작업의 '자동 작업 다시 준비하기'를 눌러 주세요(구독 소유자·전역 관리자).";
+  if (/no settings file/.test(m)) return "앱 설정 파일('편의 기능 설정.json')을 읽지 못했습니다.";
   if (/Forbidden|403|Authorization_RequestDenied|accessDenied/i.test(m)) return `실행기 권한이 아직 퍼지지 않았거나 없습니다. 길면 1시간 뒤 다시 해 보고, 그래도 안 되면 ⏰ 예약 자동 작업의 '자동 작업 다시 준비하기'를 눌러 주세요. (${m.slice(0, 120)})`;
   return m.slice(0, 300);
+}
+
+/** ⑥ 지도 당번: 지도 하나의 실패 까닭(runbook 영어 → 한국어) */
+export function dutyErrorText(e?: string): string {
+  const m = String(e || '');
+  const g = /^group not found: (.*)$/.exec(m);
+  if (g) return `그룹(${g[1]})을 찾지 못해 바꾸지 않았습니다. 관리 › 지도 당번 선생님에서 그룹을 확인해 주세요.`;
+  if (/^group without mail/.test(m)) return '주소가 없는 그룹이 들어 있어 바꾸지 않았습니다. 관리 › 지도 당번 선생님에서 그룹을 다시 골라 주세요.';
+  const s = /^same file: (\w+)/.exec(m);
+  if (s) return '다른 지도와 같은 엑셀 파일로 정해져 있어 바꾸지 않았습니다. 관리 › 파일·연결에서 지도마다 다른 파일을 골라 주세요.';
+  if (/^link changed/.test(m)) return "당번표 공유 링크가 실행기에 저장된 것과 달라 바꾸지 않았습니다. 관리 › 실행기 자동 작업에서 '저장'을 다시 눌러 주세요(학교 Azure 구독 소유자).";
+  if (/^no sheet/.test(m)) return "당번표에 '선생님' 시트가 없어 바꾸지 않았습니다.";
+  if (/^no header/.test(m)) return "당번표 '선생님' 시트 첫 칸(A1)이 '이름'이 아니라 바꾸지 않았습니다. 머리글 줄을 되살려 주세요.";
+  if (/^user read/.test(m)) return '더한 선생님 계정을 읽지 못해 이번에는 바꾸지 않았습니다. 다음 실행 때 다시 합니다.';
+  if (/^(read|write) sheet: 423|EditModeCannotAcquireLock|resourceLocked/i.test(m)) return '누가 엑셀을 고치는 중이라 쓰지 못했습니다. 다음 실행 때 다시 합니다.';
+  if (/Forbidden|403|accessDenied/i.test(m)) return "실행기가 이 당번표에 쓸 권한이 없습니다. 앱 설정 사이트 밖의 파일이면 앱 설정 폴더로 옮겨 주세요. 방금 '자동 작업 다시 준비하기'를 했다면 약 1시간 뒤 다시 해 보세요.";
+  return "알 수 없는 까닭으로 바꾸지 않았습니다. '지금 실행'으로 다시 해 보세요.";
 }
 
 // ---------------------------------------------------------------- ⑤ 간편 관리센터 대신 실행
