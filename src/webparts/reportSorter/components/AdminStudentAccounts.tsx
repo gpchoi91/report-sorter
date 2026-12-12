@@ -501,7 +501,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
   }, [extraKey]);
   const counts = plan ? planCounts(plan) : undefined;
   const short = plan && src ? licenseShort(plan, src.skus, skuId || undefined) : [];
-  const licGroupNotes = plan && src ? groupLicenseNotes(plan, src.dir, src.allGroups, skuId || undefined) : [];
+  const licGroupNotes = plan && src ? groupLicenseNotes(plan, src.dir, src.allGroups, skuId || undefined, src.members) : [];
   /** 앱이 바꾸는 그룹에서 빠지고 메일 그룹(명령 파일)으로 들어가는 학생 수 */
   const mixedMove = plan
     ? (() => {
@@ -800,7 +800,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
         items={[
           'School Data Sync(SDS)로 학생 계정·반을 자동으로 맞추는 학교: SDS가 다시 덮어씁니다.',
           '교육청이 계정을 함께 관리하는 통합 테넌트: 교육청에 먼저 문의하세요.',
-          "그룹으로 라이선스를 주는 학교: 앱이 알아보면 '새 계정 라이선스'를 '넣지 않음'으로 둡니다. 라이선스를 주는 그룹이 반 그룹이 아니면 신입생 줄의 '추가 그룹' 칸에 그 그룹을 적어 주세요.",
+          "그룹으로 라이선스를 주는 학교: 앱이 그런 학교로 보면 '새 계정 라이선스'를 '넣지 않음'으로 둡니다. 라이선스를 주는 그룹이 반 그룹이 아니면 새 계정 줄의 '추가 그룹' 칸에 그 그룹을 적어 주세요(동적 그룹은 적지 않음).",
           '졸업생 계정은 지우지 않습니다. 정해진 기간 뒤 관리 센터에서 로그인 차단·삭제하고 라이선스를 회수해 주세요.'
         ]}
       />
@@ -1099,10 +1099,13 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
             <>
               <SubTitle>라이선스·&apos;반 그룹&apos; 칸</SubTitle>
               {licGroupNotes.map((t) => (
-                <MessageBar key={t} messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 4 } }}>
+                <MessageBar key={t} messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 4 }, text: { wordBreak: 'keep-all' } }}>
                   {t}
                 </MessageBar>
               ))}
+              {groupLic && src.allGroups.length > 0 && src.allGroups.every((g) => g.assignedLicenses === undefined) && (
+                <p className={styles.muted}>그룹이 주는 라이선스를 읽지 못해 라이선스 그룹 알림은 건너뜁니다.</p>
+              )}
               {plan.licenses.length > 0 && (
                 <p style={{ margin: '4px 0', wordBreak: 'keep-all' }}>
                   라이선스 바꿀 재학생 {plan.licenses.length}명: 넣기 {plan.licenses.reduce((t, l) => t + l.add.length, 0)}개 · 빼기 {plan.licenses.reduce((t, l) => t + l.remove.length, 0)}개

@@ -1287,39 +1287,66 @@ export function yearMismatch(plan: ISaPlan): { expected: string; seen: string } 
  * - 라이선스를 주는 그룹에서 빠지는데, 같은 라이선스를 다른 그룹(남는 그룹·새로 들어가는 그룹)이나 직접으로 받지 못하는 학생
  * - 화면 라이선스를 '넣지 않음'으로 만들면서 라이선스를 주는 그룹 어디에도 들어가지 않는 새 계정
  */
-export function groupLicenseNotes(plan: ISaPlan, dir: IDirStudent[], groups: ISaGroup[], newSku?: string): string[] {
+/** 그룹 이름 몇 개('가', '나') */
+const groupNames = (xs: ISaGroup[]): string => xs.slice(0, 3).map((g) => `'${g.displayName}'`).join(', ');
+
+export function groupLicenseNotes(plan: ISaPlan, dir: IDirStudent[], groups: ISaGroup[], newSku?: string, members?: { [groupId: string]: { id: string }[] }): string[] {
   const lower = (x: string): string => String(x || '').toLowerCase();
+  // 학생이 실제로 라이선스를 받고 있는 그룹만(선생님 라이선스 그룹 등은 빼고)
+  const studentLicGroup: { [gid: string]: boolean } = {};
+  const studentSku: { [sku: string]: boolean } = {};
+  dir.forEach((u) =>
+    (u.licenseAssignmentStates || []).forEach((t) => {
+      if (!t.assignedByGroup) return;
+      studentLicGroup[t.assignedByGroup] = true;
+      studentSku[lower(t.skuId)] = true;
+    })
+  );
+  // 라이선스를 주는 모든 그룹(새 학년도 반 그룹처럼 아직 학생이 없는 그룹도, 넣기·남기 판단용)
   const licOf: { [gid: string]: string[] } = {};
   groups.forEach((g) => {
     const l = (g.assignedLicenses || []).map((x) => lower(x.skuId));
     if (l.length) licOf[g.id] = l;
   });
-  if (!Object.keys(licOf).length) return [];
+  // 안내에 이름을 적는 그룹: 학생이 지금 라이선스를 받고 있는 그룹
+  const licGroups = groups.filter((g) => !!licOf[g.id] && studentLicGroup[g.id]);
+  if (!licGroups.length) return [];
+  const dynamic = (g: ISaGroup): boolean => (g.groupTypes || []).indexOf('DynamicMembership') >= 0 || !!g.membershipRule;
   const byId: { [id: string]: IDirStudent } = {};
   dir.forEach((u) => (byId[u.id] = u));
   const leaving: { [uid: string]: string[] } = {};
   const joining: { [key: string]: string[] } = {};
   (plan.groups || []).forEach((op) => {
     if (op.remove.length && licOf[op.groupId]) op.remove.forEach((r) => (leaving[r.userId] = (leaving[r.userId] || []).concat(op.groupId)));
-    if (licOf[op.groupId]) op.add.forEach((a) => {
-      const k = a.userId || lower(a.upn);
-      joining[k] = (joining[k] || []).concat(licOf[op.groupId]);
-    });
+    if (licOf[op.groupId])
+      op.add.forEach((a) => {
+        const k = a.userId || lower(a.upn);
+        joining[k] = (joining[k] || []).concat(licOf[op.groupId]);
+      });
   });
-  const lose: { name: string; group: string }[] = [];
+  // 지금 회원이고 빠지지 않는 라이선스 그룹(라이선스 반영이 늦어 받은 방법에 아직 안 보이는 경우)
+  const memberOf = (uid: string, gone: string[]): string[] => {
+    const out: string[] = [];
+    Object.keys(licOf).forEach((gid) => {
+      if (gone.indexOf(gid) < 0 && ((members && members[gid]) || []).some((m) => m.id === uid)) out.push(...licOf[gid]);
+    });
+    return out;
+  };
   // 계속 다니는 학생만(졸업·전출로 반 그룹에서 빠지는 학생은 라이선스가 빠져도 됨)
   const staying: { [uid: string]: boolean } = {};
   plan.students.forEach((s) => {
     if (s.userId && (s.action === 'keep' || s.action === 'rename')) staying[s.userId] = true;
   });
+  const lose: { name: string; group: string }[] = [];
   Object.keys(leaving).forEach((uid) => {
     const u = byId[uid];
     if (!u || !staying[uid]) return;
     const states = u.licenseAssignmentStates || [];
     const gone = leaving[uid];
     const skusFromGone = states.filter((t) => t.assignedByGroup && gone.indexOf(t.assignedByGroup) >= 0).map((t) => lower(t.skuId));
+    const kept = memberOf(uid, gone);
     const still = (sku: string): boolean =>
-      states.some((t) => lower(t.skuId) === sku && (!t.assignedByGroup || gone.indexOf(t.assignedByGroup) < 0)) || (joining[uid] || []).indexOf(sku) >= 0;
+      states.some((t) => lower(t.skuId) === sku && (!t.assignedByGroup || gone.indexOf(t.assignedByGroup) < 0)) || (joining[uid] || []).indexOf(sku) >= 0 || kept.indexOf(sku) >= 0;
     if (skusFromGone.some((x) => !still(x))) {
       const g = groups.find((x) => x.id === gone[0]);
       lose.push({ name: u.displayName, group: g ? g.displayName : gone[0] });
@@ -1330,15 +1357,25 @@ export function groupLicenseNotes(plan: ISaPlan, dir: IDirStudent[], groups: ISa
     out.push(
       `라이선스를 주는 그룹에서 빠지면서 같은 라이선스를 다른 그룹으로 받지 못하는 학생 ${lose.length}명은 그 라이선스가 회수됩니다(예: ${lose
         .slice(0, 3)
-        .map((x) => `${x.name} ← ${x.group}`)
+        .map((x) => `${x.name}(${x.group} 그룹에서 빠짐)`)
         .join(', ')}). 새 반 그룹에도 같은 라이선스를 걸었는지 관리 센터에서 확인해 주세요.`
     );
   if (!newSku) {
-    const fresh = plan.students.filter((s) => s.action === 'create' && !(s.licWant && s.licWant.length) && !(joining[lower(s.toUpn)] || []).length);
-    if (fresh.length)
+    const fresh = plan.students.filter((s) => s.action === 'create' && !(s.licWant && s.licWant.length) && !(joining[lower(s.toUpn)] || []).some((x) => studentSku[x]));
+    const dyn = licGroups.filter(dynamic);
+    const fixed = licGroups.filter((g) => !dynamic(g));
+    if (fresh.length && fixed.length)
       out.push(
-        `새 계정 ${fresh.length}명은 라이선스를 주는 그룹에 들어가지 않아 라이선스 없이 만들어집니다. 그 그룹을 양식의 '추가 그룹' 칸에 적거나, 아래 '새 계정 라이선스'를 골라 주세요.`
+        `새 계정 ${fresh.length}명은 학생 라이선스를 주는 그룹(${groupNames(fixed)})에 들어가지 않아 라이선스 없이 만들어집니다. 그 그룹을 양식의 '추가 그룹' 칸에 적거나, 아래 '새 계정 라이선스'를 골라 주세요.${
+          dyn.length ? ` (동적 그룹 ${groupNames(dyn)}은 규칙에 맞으면 자동으로 받습니다.)` : ''
+        }`
       );
+    else if (fresh.length && dyn.length) out.push(`새 계정 ${fresh.length}명은 동적 그룹 ${groupNames(dyn)}의 규칙에 맞으면 그 그룹에서 라이선스를 자동으로 받습니다. 새 주소가 규칙에 맞는지 확인해 주세요.`);
   }
+  // 동적 라이선스 그룹의 규칙이 주소·부서 등을 보면 주소·계정 정보 바꾸기로 빠질 수 있음
+  const changes = plan.students.some((s) => s.action === 'rename') || (plan.profiles || []).length > 0;
+  const risky = licGroups.filter((g) => dynamic(g) && /userPrincipalName|mail|department|jobTitle|displayName|officeLocation/i.test(g.membershipRule || ''));
+  if (changes && risky.length)
+    out.push(`학생 라이선스를 주는 동적 그룹 ${groupNames(risky)}의 규칙이 주소·부서 등을 봅니다. 주소·계정 정보를 바꾼 뒤에도 규칙에 맞는지 확인해 주세요(규칙: ${String(risky[0].membershipRule).slice(0, 120)}).`);
   return out;
 }

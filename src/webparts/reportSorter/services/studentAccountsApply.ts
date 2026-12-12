@@ -1,4 +1,5 @@
 import { IMailOp } from './exoRunner';
+import { isStatus } from './graph';
 import { IDirStudent, ISaGroup, ISaPlan, ISaSku, ISaStudent, SaProfile, SaProfileField, SA_PROFILE_LABEL, classOfGroup, idOfUpn, isStudentUpn, licViaGroupOnly, profileBody, profileOfDir, renameOrder, skuName, sortSkus, splitKoreanName } from './studentAccounts';
 
 /**
@@ -941,7 +942,7 @@ export async function loadAllGroups(call: SaCall): Promise<ISaGroup[]> {
   try {
     return await allPages<ISaGroup>(call, `/groups?$select=${sel},assignedLicenses&$top=999`);
   } catch (e) {
-    if (!/\b400\b|Bad ?Request|assignedLicenses/i.test(String((e as Error)?.message || e))) throw e;
+    if (!isStatus(e, 400)) throw e;
     return allPages<ISaGroup>(call, `/groups?$select=${sel}&$top=999`);
   }
 }

@@ -2619,8 +2619,29 @@ describe('1.94.1 검토 1회차: 그룹 라이선스 알림·기본값', () => {
     test('넣지 않음으로 만드는 새 계정이 라이선스 그룹에 안 들어가면 알림, 라이선스를 고르면 없음', () => {
       const p = buildPlan(input({ list: [ny(1, 1, 5, '새사람')], dir: [], allGroups: [lg, ng], groupOf: { '1-1': ng }, members: { [ng.id]: [] } }));
       expect(p.students[0].action).toBe('create');
-      expect(groupLicenseNotes(p, [], [lg, ng]).some((x) => x.includes('새 계정 1명'))).toBe(true);
-      expect(groupLicenseNotes(p, [], [lg, ng], 'A1-ID')).toEqual([]);
+      expect(groupLicenseNotes(p, [a], [lg, ng]).some((x) => x.includes('새 계정 1명') && x.includes("'1학년 1반'"))).toBe(true);
+      expect(groupLicenseNotes(p, [a], [lg, ng], 'A1-ID')).toEqual([]);
+    });
+    test('학생이 받지 않는 라이선스 그룹(선생님 그룹)은 세지 않음', () => {
+      const tg = grp('교직원', { assignedLicenses: [{ skuId: 'T-ID' }] });
+      const p = buildPlan(input({ list: [ny(1, 1, 5, '새사람')], dir: [], allGroups: [tg, ng], groupOf: { '1-1': ng }, members: { [ng.id]: [] } }));
+      expect(groupLicenseNotes(p, [a], [tg, ng])).toEqual([]);
+    });
+    test('동적 라이선스 그룹이면 추가 그룹 안내 대신 규칙 안내', () => {
+      const dg = grp('학생 전체', { assignedLicenses: [{ skuId: 'A1-ID' }], groupTypes: ['DynamicMembership'], membershipRule: '(user.userPrincipalName -startsWith "26_")' });
+      const b = acct(up(26, '10102'), '이둘', { assignedLicenses: [{ skuId: 'A1-ID' }], licenseAssignmentStates: [{ skuId: 'A1-ID', assignedByGroup: dg.id }] });
+      const p = buildPlan(input({ list: [ny(1, 1, 5, '새사람'), ny(2, 1, 2, '이둘', { 지난계정: b.userPrincipalName })], dir: [b], allGroups: [dg, ng], groupOf: { '1-1': ng }, members: { [ng.id]: [] } }));
+      const t = groupLicenseNotes(p, [b], [dg, ng]);
+      expect(t.some((x) => x.includes('추가 그룹'))).toBe(false);
+      expect(t.some((x) => x.includes('규칙에 맞으면'))).toBe(true);
+      expect(t.some((x) => x.includes('규칙이 주소'))).toBe(true);
+    });
+    test('이미 다른 라이선스 그룹 회원이면(반영 늦음) 회수 알림 없음', () => {
+      const ng2 = grp('2학년 1반', { assignedLicenses: [{ skuId: 'A1-ID' }] });
+      const b = acct(up(26, '10101'), '김하나', { assignedLicenses: [{ skuId: 'A1-ID' }], licenseAssignmentStates: [{ skuId: 'A1-ID', assignedByGroup: lg.id }, { skuId: 'X', assignedByGroup: ng2.id }] });
+      const members = { [lg.id]: [mem(b)], [ng2.id]: [mem(b)] };
+      const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: b.userPrincipalName }), ny(1, 1, 1, '새')], dir: [b], allGroups: [lg, ng2], groupOf: { '1-1': lg, '2-1': ng2 }, members }));
+      expect(groupLicenseNotes(p, [b], [lg, ng2], 'A1-ID', members)).toEqual([]);
     });
   });
 });
