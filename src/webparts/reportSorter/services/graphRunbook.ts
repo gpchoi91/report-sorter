@@ -119,7 +119,8 @@ function Invoke-Api([string]$method, [string]$url, $body, [string]$res, [hashtab
       $msg = Read-ErrorText $_
       $wait = 0
       try { $wait = [int]([string]$_.Exception.Response.Headers['Retry-After']) } catch { $wait = 0 }
-      if (($s -eq 429 -or $s -eq 502 -or $s -eq 503 -or $s -eq 504 -or $s -eq 0) -and $t -lt 3) {
+      $again = ($s -eq 429) -or (($s -eq 502 -or $s -eq 503 -or $s -eq 504 -or $s -eq 0) -and $method -ne 'POST')
+      if ($again -and $t -lt 3) {
         $w = 5 * ($t + 1)
         if ($wait -gt 0) { $w = [Math]::Min(60, $wait) }
         Start-Sleep -Seconds $w
@@ -226,21 +227,29 @@ function Tenant-Admins() {
   if ($null -ne $script:tenantAdmins) { return $script:tenantAdmins }
   $set = @{}
   foreach ($a in (G-All '/roleManagement/directory/roleAssignments')) { if ([string]$a.directoryScopeId -eq '/') { $set[[string]$a.principalId] = $true } }
-  try { foreach ($a in (G-All '/roleManagement/directory/roleEligibilitySchedules')) { if ([string]$a.directoryScopeId -eq '/') { $set[[string]$a.principalId] = $true } } } catch { }
+  try { foreach ($a in (G-All '/roleManagement/directory/roleEligibilitySchedules')) { if ([string]$a.directoryScopeId -eq '/') { $set[[string]$a.principalId] = $true } } }
+  catch { if (-not ([string]$_.Exception.Message -match 'licen|P2|AadPremium|PIM')) { throw } }
   $script:tenantAdmins = $set
   return $set
 }
 
 $script:userGuard = @{}
+# app admins, managers and extra protected accounts (Azure owners etc.) from the config
+function Is-Protected([string]$upn, [string]$mail) {
+  $list = @((Allowed-Editors)) + @((People 'protect'))
+  $a = Low $upn; $b = Low $mail
+  return (($a -and $list -contains $a) -or ($b -and $list -contains $b))
+}
 # Why this user must not be changed by the runner ('' = ok). Unreadable -> refuse.
 function User-Guard([string]$id) {
   if ($script:userGuard.ContainsKey($id)) { return $script:userGuard[$id] }
   $why = ''
   try {
-    $u = G 'GET' ('/users/' + $id + '?$select=id,userPrincipalName,onPremisesSyncEnabled') $null
+    $u = G 'GET' ('/users/' + $id + '?$select=id,userPrincipalName,mail,onPremisesSyncEnabled') $null
     if ($u.s -eq 404) { $why = 'user not found' }
     elseif ($u.s -ge 400 -or $u.s -eq 0) { $why = 'user unreadable: ' + $u.e }
     elseif ($u.b.onPremisesSyncEnabled -eq $true) { $why = 'synced from on-premises' }
+    elseif (Is-Protected ([string]$u.b.userPrincipalName) ([string]$u.b.mail)) { $why = 'app admin or manager' }
     elseif ($script:myId -and $id -eq $script:myId) { $why = 'runner itself' }
     else {
       $adm = Tenant-Admins
@@ -256,6 +265,7 @@ function User-Guard([string]$id) {
 }
 
 $script:groupGuard = @{}
+$script:groupInfo = @{}
 function Group-Guard([string]$id) {
   if ($script:groupGuard.ContainsKey($id)) { return $script:groupGuard[$id] }
   $why = ''
@@ -265,6 +275,7 @@ function Group-Guard([string]$id) {
   elseif ($g.b.isAssignableToRole -eq $true) { $why = 'role-assignable group' }
   elseif ($g.b.membershipRule -or (@($g.b.groupTypes) -contains 'DynamicMembership')) { $why = 'dynamic group' }
   elseif ($g.b.onPremisesSyncEnabled -eq $true) { $why = 'synced group' }
+  if ($g.s -lt 300 -and $g.s -gt 0) { $script:groupInfo[$id] = $g.b }
   $script:groupGuard[$id] = $why
   return $why
 }
@@ -332,7 +343,9 @@ function Plan-Au($classes, $aus, [hashtable]$idOf, [hashtable]$admins, [string]$
     $hasRole = @{}
     foreach ($r in $curRoles) { if ([string]$r.roleDefinitionId -eq $roleId) { $hasRole[[string]$r.principalId] = $true } }
     $addRoles = @(); foreach ($id in $tIds.Keys) { if (-not $hasRole.ContainsKey($id)) { $addRoles += $id } }
-    $removeRoles = @(); foreach ($r in $curRoles) { if (-not $tIds.ContainsKey([string]$r.principalId) -or [string]$r.roleDefinitionId -ne $roleId) { $removeRoles += [string]$r.id } }
+    $removeRoles = @()
+    # no teacher (or a teacher account not found): keep the current homeroom rights instead of taking them all away
+    if ($tIds.Count -gt 0 -and $tMissing.Count -eq 0) { foreach ($r in $curRoles) { if (-not $tIds.ContainsKey([string]$r.principalId) -or [string]$r.roleDefinitionId -ne $roleId) { $removeRoles += [string]$r.id } } }
     $auId = ''; if ($cur) { $auId = $cur.id }
     [void]$plan.Add(@{ key = $k; grade = [int]$w.grade; cls = [int]$w.cls; auId = $auId; create = ($null -eq $cur); add = $add; remove = $remove; held = ($removeAll.Count - $remove.Count); addRoles = $addRoles; removeRoles = $removeRoles; missing = ($missing + $tMissing); refused = $refused })
   }
@@ -356,10 +369,9 @@ function Task-Au($inp) {
   $studentRe = [string]$script:cfg.studentPattern
   if (-not $studentRe) { $studentRe = '^(?:\d{2}_)?\d{3,5}@' }
   $idOf = @{}
-  foreach ($u in (G-All '/users?$select=id,userPrincipalName,mail&$top=999')) {
-    $up = Low ([string]$u.userPrincipalName); if ($up -and -not $idOf.ContainsKey($up)) { $idOf[$up] = [string]$u.id }
-    $ml = Low ([string]$u.mail); if ($ml -and -not $idOf.ContainsKey($ml)) { $idOf[$ml] = [string]$u.id }
-  }
+  $all = G-All '/users?$select=id,userPrincipalName,mail&$top=999'
+  foreach ($u in $all) { $up = Low ([string]$u.userPrincipalName); if ($up -and -not $idOf.ContainsKey($up)) { $idOf[$up] = [string]$u.id } }
+  foreach ($u in $all) { $ml = Low ([string]$u.mail); if ($ml -and -not $idOf.ContainsKey($ml)) { $idOf[$ml] = [string]$u.id } }
   $admins = Tenant-Admins
   $aus = @()
   foreach ($a in (G-All '/directory/administrativeUnits?$select=id,displayName,description&$top=999')) {
@@ -377,11 +389,19 @@ function Task-Au($inp) {
   $force = $false
   try { if ($inp -and $inp.force -eq $true) { $force = $true } } catch { }
   $curTotal = 0; foreach ($a in $aus) { $curTotal += @($a.members).Count }
-  $removeTotal = 0; foreach ($c in $p.classes) { $removeTotal += @($c.remove).Count }
-  $bigMove = ($removeTotal -gt 30 -and $removeTotal -gt [Math]::Floor($curTotal * 0.3))
-  $held = 0
-  $res = @{ ok = $true; created = 0; added = 0; removed = 0; rolesAdded = 0; rolesRemoved = 0; heldRemove = 0; missing = 0; refused = 0; failed = @(); duplicates = @($p.duplicates) }
-  if ($bigMove -and -not $force) { $res.bigMoveHeld = $removeTotal }
+  $removeTotal = 0; $roleOut = 0; $curRolesN = 0
+  foreach ($c in $p.classes) { $removeTotal += @($c.remove).Count; $roleOut += @($c.removeRoles).Count }
+  foreach ($a in $aus) { $curRolesN += @($a.roles).Count }
+  $bigMove = ($removeTotal -gt 30 -and $removeTotal -gt [Math]::Floor($curTotal * 0.3)) -or ($roleOut -gt 5 -and $roleOut -gt [Math]::Floor($curRolesN * 0.3))
+  $res = @{ ok = $true; created = 0; added = 0; removed = 0; rolesAdded = 0; rolesRemoved = 0; heldRemove = 0; missing = 0; refused = 0; failed = @(); duplicates = @($p.duplicates); heldClasses = @() }
+  foreach ($c in $p.classes) { if ([int]$c.held -gt 0) { $res.heldClasses += $c.key } }
+  if ($bigMove -and -not $force) {
+    # a big change (usually right after the new school year roster): change nothing until an admin confirms
+    $res.bigMoveHeld = $removeTotal
+    $res.bigMoveRoles = $roleOut
+    $res.wantAt = $f.at
+    return $res
+  }
   foreach ($c in $p.classes) {
     $res.missing += @($c.missing).Count
     $res.refused += @($c.refused).Count
@@ -397,12 +417,10 @@ function Task-Au($inp) {
       $r = G 'POST' ('/directory/administrativeUnits/' + $auId + '/members/$ref') @{ '@odata.id' = ($GRAPH + '/v1.0/directoryObjects/' + $id) }
       if ($r.s -lt 300 -and $r.s -gt 0) { $res.added++ } elseif ($r.e -match 'already exist') { } else { $res.failed += ($c.key + ' add ' + $id + ': ' + $r.e) }
     }
-    if (-not $bigMove -or $force) {
-      foreach ($id in @($c.remove)) {
-        $r = G 'DELETE' ('/directory/administrativeUnits/' + $auId + '/members/' + $id + '/$ref') $null
-        if (($r.s -lt 300 -and $r.s -gt 0) -or $r.s -eq 404) { $res.removed++ } else { $res.failed += ($c.key + ' remove ' + $id + ': ' + $r.e) }
-      }
-    } else { $res.heldRemove += @($c.remove).Count }
+    foreach ($id in @($c.remove)) {
+      $r = G 'DELETE' ('/directory/administrativeUnits/' + $auId + '/members/' + $id + '/$ref') $null
+      if (($r.s -lt 300 -and $r.s -gt 0) -or $r.s -eq 404) { $res.removed++ } else { $res.failed += ($c.key + ' remove ' + $id + ': ' + $r.e) }
+    }
     foreach ($id in @($c.addRoles)) {
       $r = G 'POST' '/roleManagement/directory/roleAssignments' @{ roleDefinitionId = $roleId; principalId = $id; directoryScopeId = ('/administrativeUnits/' + $auId) }
       if ($r.s -lt 300 -and $r.s -gt 0) { $res.rolesAdded++ } elseif ($r.e -match 'already exist|conflict') { } else { $res.failed += ($c.key + ' role ' + $id + ': ' + $r.e) }
@@ -445,22 +463,34 @@ function Task-Folder() {
     $x = Sp $site 'POST' ($item + '/roleassignments/addroleassignment(principalid=' + $ownerId + ',roledefid=' + [int]$full.b.Id + ')') $null
     if ($x.s -ge 400 -or $x.s -eq 0) { $res.failed += ('owner group: ' + $x.e) }
   }
+  # who already has rights (match e-mail or the login name tail)
   $kept = @()
+  $drop = @()
   foreach ($r in $now) {
     if ([int]$r.PrincipalId -eq $ownerId) { continue }
     $isPerson = ($r.Member -and [int]$r.Member.PrincipalType -eq 1)
-    $mail = ''
-    if ($r.Member) { $mail = Low ([string]$r.Member.Email); if (-not $mail) { $mail = Low (([string]$r.Member.LoginName).Split('|')[-1]) } }
-    if ($isPerson -and $allowed -contains $mail) { $kept += $mail; continue }
-    $x = Sp $site 'DELETE' ($item + '/roleassignments/getbyprincipalid(' + [int]$r.PrincipalId + ')') $null
-    if ($x.s -ge 400 -or $x.s -eq 0) { $res.failed += ('remove ' + $mail + ': ' + $x.e) } else { if ($mail) { $res.removed += $mail } else { $res.removed += [string]$r.Member.LoginName } }
+    $mail = ''; $login = ''
+    if ($r.Member) { $mail = Low ([string]$r.Member.Email); $login = Low (([string]$r.Member.LoginName).Split('|')[-1]) }
+    if ($isPerson -and (($mail -and $allowed -contains $mail) -or ($login -and $allowed -contains $login))) { if ($mail) { $kept += $mail }; if ($login) { $kept += $login }; continue }
+    $drop += $r
   }
+  # add first; take anyone away only when every admin and manager has rights (never lock everyone out)
+  $addFailed = $false
   foreach ($mail in $allowed) {
     if ($kept -contains $mail) { continue }
     $eu = Sp $site 'POST' 'web/ensureuser' @{ logonName = ('i:0#.f|membership|' + $mail) }
-    if ($eu.s -ge 400 -or $eu.s -eq 0) { $res.failed += ('ensure ' + $mail + ': ' + $eu.e); continue }
+    if ($eu.s -ge 400 -or $eu.s -eq 0) { $res.failed += ('ensure ' + $mail + ': ' + $eu.e); $addFailed = $true; continue }
     $x = Sp $site 'POST' ($item + '/roleassignments/addroleassignment(principalid=' + [int]$eu.b.Id + ',roledefid=' + [int]$edit.b.Id + ')') $null
-    if ($x.s -ge 400 -or $x.s -eq 0) { $res.failed += ('add ' + $mail + ': ' + $x.e) } else { $res.added += $mail }
+    if ($x.s -ge 400 -or $x.s -eq 0) { $res.failed += ('add ' + $mail + ': ' + $x.e); $addFailed = $true } else { $res.added += $mail }
+  }
+  if ($addFailed) { $res.heldRemove = @($drop).Count }
+  else {
+    foreach ($r in $drop) {
+      $who = ''
+      if ($r.Member) { $who = [string]$r.Member.Email; if (-not $who) { $who = [string]$r.Member.LoginName } }
+      $x = Sp $site 'DELETE' ($item + '/roleassignments/getbyprincipalid(' + [int]$r.PrincipalId + ')') $null
+      if ($x.s -ge 400 -or $x.s -eq 0) { $res.failed += ('remove ' + $who + ': ' + $x.e) } else { $res.removed += $who }
+    }
   }
   if (@($res.failed).Count -gt 0) { $res.ok = $false }
   return $res
@@ -478,35 +508,40 @@ function Direct-Licenses($u) {
 }
 
 function Task-Graduates() {
-  $f = Read-JsonFile $script:cfg.adminFolderId $FILE_GRAD
-  if ($f.missing) { return @{ ok = $true; note = 'no list'; items = @{} } }
-  if ((People 'admins') -notcontains $f.by) { return @{ ok = $false; error = 'graduate list edited by someone who is not an admin'; by = $f.by } }
-  $studentRe = [string]$script:cfg.studentPattern
-  if (-not $studentRe) { $studentRe = '^(?:\d{2}_)?\d{3,5}@' }
+  # previous per-account state: trusted only when the runner itself wrote it
   $prev = @{}
+  $prevItems = @{}
   try {
     $old = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + 'graduates.json')
-    if (-not $old.missing -and $old.body.items) { foreach ($p in $old.body.items.PSObject.Properties) { $prev[$p.Name] = $p.Value } }
+    if (-not $old.missing -and $old.appOnly -and $old.body.items) { $prevItems = $old.body.items; foreach ($p in $old.body.items.PSObject.Properties) { $prev[$p.Name] = $p.Value } }
   } catch { }
-  $today = (Kst).ToString('yyyy-MM-dd')
+  $f = Read-JsonFile $script:cfg.adminFolderId $FILE_GRAD
+  if ($f.missing) { return @{ ok = $true; note = 'no list'; items = $prevItems } }
+  if ((People 'admins') -notcontains $f.by) { return @{ ok = $false; error = 'graduate list edited by someone who is not an admin'; by = $f.by; items = $prevItems } }
+  $studentRe = [string]$script:cfg.studentPattern
+  if (-not $studentRe) { $studentRe = '^(?:\d{2}_)?\d{3,5}@' }
+  $now = Kst
+  $today = $now.ToString('yyyy-MM-dd')
   $items = @{}
   $count = 0
   $done = @{ blocked = 0; deleted = 0; failed = 0; waiting = 0; skipped = 0 }
   foreach ($b in @($f.body.batches)) {
     if (-not $b -or $b.cancelled -eq $true) { continue }
     $blockOn = [string]$b.blockOn; $deleteOn = [string]$b.deleteOn
-    if (-not ($blockOn -match '^\d{4}-\d{2}-\d{2}$') -or -not ($deleteOn -match '^\d{4}-\d{2}-\d{2}$') -or $deleteOn -lt $blockOn) { continue }
+    if (-not ($blockOn -match '^\d{4}-\d{2}-\d{2}$') -or -not ($deleteOn -match '^\d{4}-\d{2}-\d{2}$')) { continue }
+    # at least 7 days between blocking and deleting (checked here too, not only in the app)
+    if ($deleteOn -lt ([DateTime]::ParseExact($blockOn, 'yyyy-MM-dd', $null).AddDays(7).ToString('yyyy-MM-dd'))) { continue }
     $off = @{}; foreach ($x in @($b.removed)) { $off[[string]$x] = $true }
     foreach ($s in @($b.users)) {
       if (-not $s) { continue }
       $id = [string]$s.id
       if (-not ($id -match '^[0-9a-fA-F-]{36}$') -or $off.ContainsKey($id) -or $items.ContainsKey($id)) { continue }
-      $count++
-      if ($count -gt $MAX_GRAD) { break }
       $st = @{ upn = Low ([string]$s.upn); batch = [string]$b.id }
-      if ($prev.ContainsKey($id)) { foreach ($k in @('blockedAt', 'licAt', 'deletedAt', 'goneAt')) { if ($prev[$id].$k) { $st[$k] = [string]$prev[$id].$k } } }
+      if ($prev.ContainsKey($id)) { foreach ($k in @('blockedAt', 'licAt', 'deletedAt', 'goneAt', 'lic')) { if ($prev[$id].$k) { $st[$k] = $prev[$id].$k } } }
       $items[$id] = $st
       if ($st.deletedAt -or $st.goneAt) { continue }
+      $count++
+      if ($count -gt $MAX_GRAD) { $st.error = 'over the limit'; continue }
       if ($today -lt $blockOn) { $done.waiting++; continue }
       $u = G 'GET' ('/users/' + $id + '?$select=id,userPrincipalName,accountEnabled,assignedLicenses,licenseAssignmentStates,onPremisesSyncEnabled') $null
       if ($u.s -eq 404) { $st.goneAt = IsoNow; continue }
@@ -516,6 +551,8 @@ function Task-Graduates() {
       if (-not ($upn -match $studentRe)) { $st.error = 'not a student account'; $done.skipped++; continue }
       $why = User-Guard $id
       if ($why) { $st.error = $why; $done.skipped++; continue }
+      # someone signed the account back in after the runner blocked it: stop and let an admin look
+      if ($st.blockedAt -and $u.b.accountEnabled -eq $true) { $st.error = 're-enabled after block'; $done.skipped++; continue }
       $st.Remove('error')
       if (-not $st.blockedAt) {
         $r = G 'PATCH' ('/users/' + $id) @{ accountEnabled = $false }
@@ -528,10 +565,14 @@ function Task-Graduates() {
         if (@($lic).Count -gt 0) {
           $r = G 'POST' ('/users/' + $id + '/assignLicense') @{ addLicenses = @(); removeLicenses = @($lic) }
           if ($r.s -ge 400 -or $r.s -eq 0) { $st.error = ('license: ' + $r.e); $done.failed++; continue }
+          $st.lic = @($lic)
         }
         $st.licAt = IsoNow
       }
-      if ($today -ge $deleteOn) {
+      # delete only on a later run than the block (a blocked day at least), on or after the delete day
+      $blockedDay = ''
+      try { $blockedDay = [DateTime]::Parse([string]$st.blockedAt).ToUniversalTime().AddHours(9).ToString('yyyy-MM-dd') } catch { $blockedDay = $today }
+      if ($today -ge $deleteOn -and $blockedDay -lt $today) {
         $r = G 'DELETE' ('/users/' + $id) $null
         if ($r.s -eq 404) { $st.goneAt = IsoNow }
         elseif ($r.s -ge 400 -or $r.s -eq 0) { $st.error = ('delete: ' + $r.e); $done.failed++ }
@@ -539,6 +580,8 @@ function Task-Graduates() {
       }
     }
   }
+  # keep the state of accounts no longer in the list (removed after a restore etc.)
+  foreach ($k in $prev.Keys) { if (-not $items.ContainsKey($k)) { $items[$k] = $prev[$k] } }
   $res = @{ ok = ($done.failed -eq 0); items = $items; counts = $done; listAt = $f.at }
   if ($count -gt $MAX_GRAD) { $res.ok = $false; $res.error = 'too many accounts (max ' + $MAX_GRAD + ')' }
   return $res
@@ -550,8 +593,12 @@ function Task-Calendar() {
   if (-not ($url -match '^https://[^\s]+$')) { return @{ ok = $false; error = 'no ics url' } }
   if (-not $script:cfg.settingsFolderId) { return @{ ok = $false; error = 'no settings folder' } }
   try { $r = Invoke-WebRequest -Uri $url -UseBasicParsing -MaximumRedirection 3 -TimeoutSec 60 } catch { return @{ ok = $false; error = ('ics fetch: ' + [string]$_.Exception.Message) } }
+  try { if ($r.BaseResponse.ResponseUri -and $r.BaseResponse.ResponseUri.Scheme -ne 'https') { return @{ ok = $false; error = 'ics fetch: redirected away from https' } } } catch { }
+  # read the bytes as UTF-8 (PowerShell 5.1 decodes text without a charset as ISO-8859-1)
   $txt = ''
-  if ($r.Content -is [byte[]]) { $txt = [Text.Encoding]::UTF8.GetString($r.Content) } else { $txt = [string]$r.Content }
+  try { $ms = New-Object IO.MemoryStream; $r.RawContentStream.Position = 0; $r.RawContentStream.CopyTo($ms); $txt = [Text.Encoding]::UTF8.GetString($ms.ToArray()) } catch { $txt = '' }
+  if (-not $txt) { if ($r.Content -is [byte[]]) { $txt = [Text.Encoding]::UTF8.GetString($r.Content) } else { $txt = [string]$r.Content } }
+  if ($txt.Length -gt 0 -and [int][char]$txt[0] -eq 65279) { $txt = $txt.Substring(1) }
   if ($txt.Length -gt 8000000) { return @{ ok = $false; error = 'ics too large' } }
   if ($txt.IndexOf('BEGIN:VCALENDAR') -lt 0) { return @{ ok = $false; error = 'not a calendar' } }
   $n = ([regex]::Matches($txt, 'BEGIN:VEVENT')).Count
@@ -560,17 +607,30 @@ function Task-Calendar() {
 }
 
 # ---------------------------------------------------------------- center: guarded Graph writes
-$PATCH_KEYS = @('usageLocation', 'accountEnabled', 'passwordProfile', 'department', 'jobTitle', 'businessPhones', 'mobilePhone', 'officeLocation', 'givenName', 'surname', 'displayName', 'companyName', 'employeeId')
-$CREATE_USER_KEYS = @('accountEnabled', 'displayName', 'mailNickname', 'userPrincipalName', 'usageLocation', 'passwordProfile', 'department', 'jobTitle', 'surname', 'givenName', 'officeLocation', 'businessPhones', 'mobilePhone', 'companyName', 'employeeId')
+$PATCH_KEYS = @('usageLocation', 'accountEnabled', 'passwordProfile', 'department', 'jobTitle', 'businessPhones', 'mobilePhone', 'officeLocation', 'givenName', 'surname', 'displayName', 'country')
+$CREATE_USER_KEYS = @('accountEnabled', 'displayName', 'mailNickname', 'userPrincipalName', 'usageLocation', 'passwordProfile', 'department', 'jobTitle', 'surname', 'givenName', 'officeLocation', 'businessPhones', 'mobilePhone', 'country')
 $CREATE_GROUP_KEYS = @('displayName', 'mailNickname', 'mailEnabled', 'securityEnabled', 'groupTypes', 'visibility', 'description', 'owners@odata.bind', 'members@odata.bind')
 $GUID = '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})'
 
 function Keys-Of($b) { if ($null -eq $b) { return @() }; return @($b.PSObject.Properties | ForEach-Object { $_.Name }) }
 function Ref-Id($b) {
   $v = [string]$b.'@odata.id'
-  $m = [regex]::Match($v, ('^https://graph\.microsoft\.com/v1\.0/(?:directoryObjects|users)/' + $GUID + '$'))
+  $m = [regex]::Match($v, ('^https://graph\.microsoft\.com/v1\.0/(?:directoryObjects|users)/' + $GUID + '\z'))
   if ($m.Success) { return $m.Groups[1].Value }
   return ''
+}
+
+# Security groups can carry Azure or app rights: members other than students only in Microsoft 365 groups or groups made in the last 30 days
+function Member-Rule([string]$gid, [string]$uid) {
+  $g = $script:groupInfo[$gid]
+  if (-not $g) { return 'group unreadable' }
+  if (@($g.groupTypes) -contains 'Unified') { return '' }
+  try { if (([DateTime]::UtcNow - [DateTime]::Parse([string]$g.createdDateTime).ToUniversalTime()).TotalDays -le 30) { return '' } } catch { }
+  $u = G 'GET' ('/users/' + $uid + '?$select=userPrincipalName') $null
+  $re = [string]$script:cfg.studentPattern
+  if (-not $re) { $re = '^(?:\d{2}_)?\d{3,5}@' }
+  if ($u.s -lt 300 -and $u.s -gt 0 -and ((Low ([string]$u.b.userPrincipalName)) -match $re)) { return '' }
+  return 'security group member must be a student'
 }
 
 # '' = allowed, else the reason. Pure apart from the guard lookups.
@@ -579,7 +639,7 @@ function Check-Op($o) {
   $p = [string]$o.p
   $b = $o.b
   if ($p -match '[?#]' -or $p -match '\.\.') { return 'bad path' }
-  $x = [regex]::Match($p, ('^/users/' + $GUID + '$'))
+  $x = [regex]::Match($p, ('^/users/' + $GUID + '\z'))
   if ($x.Success) {
     $id = $x.Groups[1].Value
     if ($m -eq 'PATCH') {
@@ -589,20 +649,22 @@ function Check-Op($o) {
     if ($m -eq 'DELETE') { return (User-Guard $id) }
     return 'method not allowed'
   }
-  $x = [regex]::Match($p, ('^/users/' + $GUID + '/(assignLicense|revokeSignInSessions)$'))
+  $x = [regex]::Match($p, ('^/users/' + $GUID + '/(assignLicense|revokeSignInSessions)\z'))
   if ($x.Success) { if ($m -ne 'POST') { return 'method not allowed' }; return (User-Guard $x.Groups[1].Value) }
-  $x = [regex]::Match($p, ('^/users/' + $GUID + '/manager/\$ref$'))
+  $x = [regex]::Match($p, ('^/users/' + $GUID + '/manager/\$ref\z'))
   if ($x.Success) {
     if ($m -eq 'PUT') { if (-not (Ref-Id $b)) { return 'bad manager' } } elseif ($m -ne 'DELETE') { return 'method not allowed' }
     return (User-Guard $x.Groups[1].Value)
   }
-  $x = [regex]::Match($p, ('^/directory/deletedItems/' + $GUID + '/restore$'))
+  $x = [regex]::Match($p, ('^/directory/deletedItems/' + $GUID + '/restore\z'))
   if ($x.Success) {
     if ($m -ne 'POST') { return 'method not allowed' }
     $d = G 'GET' ('/directory/deletedItems/' + $x.Groups[1].Value) $null
     if ($d.s -eq 404) { return '' }
     if ($d.s -ge 400 -or $d.s -eq 0) { return ('deleted item unreadable: ' + $d.e) }
     if (-not ([string]$d.b.'@odata.type' -match 'user')) { return 'only users can be restored' }
+    if (Is-Protected ([string]$d.b.userPrincipalName) ([string]$d.b.mail)) { return 'app admin or manager' }
+    if ((Tenant-Admins).ContainsKey($x.Groups[1].Value)) { return 'admin role' }
     return ''
   }
   if ($p -eq '/users') {
@@ -615,11 +677,11 @@ function Check-Op($o) {
     foreach ($k in (Keys-Of $b)) { if ($CREATE_GROUP_KEYS -notcontains $k) { return ('field not allowed: ' + $k) } }
     if ($b.isAssignableToRole -eq $true) { return 'role-assignable group' }
     foreach ($k in @('owners@odata.bind', 'members@odata.bind')) {
-      foreach ($v in @($b.$k)) { if ($v -and -not ([string]$v -match ('^https://graph\.microsoft\.com/v1\.0/(?:users|directoryObjects)/' + $GUID + '$'))) { return 'bad owner or member' } }
+      foreach ($v in @($b.$k)) { if ($v -and -not ([string]$v -match ('^https://graph\.microsoft\.com/v1\.0/(?:users|directoryObjects)/' + $GUID + '\z'))) { return 'bad owner or member' } }
     }
     return ''
   }
-  $x = [regex]::Match($p, ('^/groups/' + $GUID + '$'))
+  $x = [regex]::Match($p, ('^/groups/' + $GUID + '\z'))
   if ($x.Success) {
     if ($m -ne 'DELETE') { return 'method not allowed' }
     $why = Group-Guard $x.Groups[1].Value
@@ -628,21 +690,25 @@ function Check-Op($o) {
     try { if (([DateTime]::UtcNow - [DateTime]::Parse([string]$g.b.createdDateTime).ToUniversalTime()).TotalDays -gt 30) { return 'only groups made in the last 30 days can be deleted' } } catch { return 'group age unknown' }
     return ''
   }
-  $x = [regex]::Match($p, ('^/groups/' + $GUID + '/members/\$ref$'))
+  $x = [regex]::Match($p, ('^/groups/' + $GUID + '/members/\$ref\z'))
   if ($x.Success) {
     if ($m -ne 'POST') { return 'method not allowed' }
     $why = Group-Guard $x.Groups[1].Value
     if ($why) { return $why }
     $mid = Ref-Id $b
     if (-not $mid) { return 'bad member' }
-    return (User-Guard $mid)
+    $why = User-Guard $mid
+    if ($why) { return $why }
+    return (Member-Rule $x.Groups[1].Value $mid)
   }
-  $x = [regex]::Match($p, ('^/groups/' + $GUID + '/members/' + $GUID + '/\$ref$'))
+  $x = [regex]::Match($p, ('^/groups/' + $GUID + '/members/' + $GUID + '/\$ref\z'))
   if ($x.Success) {
     if ($m -ne 'DELETE') { return 'method not allowed' }
     $why = Group-Guard $x.Groups[1].Value
     if ($why) { return $why }
-    return (User-Guard $x.Groups[2].Value)
+    $why = User-Guard $x.Groups[2].Value
+    if ($why) { return $why }
+    return (Member-Rule $x.Groups[1].Value $x.Groups[2].Value)
   }
   return 'request not allowed'
 }
@@ -655,7 +721,7 @@ function Task-Center($ops) {
     $o = $list[$i]
     $why = ''
     try { $why = Check-Op $o } catch { $why = 'guard failed: ' + [string]$_.Exception.Message }
-    if ($why) { [void]$out.Add(@{ i = $i; s = 403; e = ('runner refused: ' + $why) }); continue }
+    if ($why) { [void]$out.Add(@{ i = $i; s = 422; e = ('runner refused: ' + $why) }); continue }
     $r = G ([string]$o.m) ([string]$o.p) $o.b
     $item = @{ i = $i; s = [int]$r.s }
     if ($r.e) { $item.e = [string]$r.e }
@@ -664,6 +730,7 @@ function Task-Center($ops) {
       # a new account or group made by the runner is not an admin: allow the next steps without a slow check
       $script:userGuard[[string]$r.b.id] = ''
       $script:groupGuard[[string]$r.b.id] = ''
+      if ($o.p -eq '/groups') { $script:groupInfo[[string]$r.b.id] = @{ groupTypes = @($o.b.groupTypes); createdDateTime = (IsoNow) } }
     }
     if ($script:userGuard.Count -gt 5000) { $script:userGuard = @{} }
     [void]$out.Add($item)
@@ -674,7 +741,9 @@ function Task-Center($ops) {
 # ---------------------------------------------------------------- check
 function Task-Check() {
   $me = Who-Am-I
-  $res = @{ ok = $true; graphRoles = @($me.roles); site = '' }
+  $res = @{ ok = $true; graphRoles = @($me.roles); site = ''; pim = 'ok' }
+  try { [void](Tenant-Admins) } catch { $res.pim = [string]$_.Exception.Message; $res.ok = $false }
+  try { $kids = G 'GET' ('/drives/' + $script:cfg.driveId + '/items/' + $script:cfg.adminFolderId + '/children?$select=name&$top=5') $null; if ($kids.s -ge 400 -or $kids.s -eq 0) { $res.folder = $kids.e; $res.ok = $false } else { $res.folder = 'ok' } } catch { $res.folder = [string]$_.Exception.Message; $res.ok = $false }
   try {
     $it = G 'GET' ('/drives/' + $script:cfg.driveId + '/items/' + $script:cfg.adminFolderId + '?$select=id,sharepointIds') $null
     if ($it.s -ge 400 -or $it.s -eq 0) { $res.site = ('graph: ' + $it.e); $res.ok = $false }
@@ -712,6 +781,9 @@ function Main() {
       'check' { $res = Task-Check }
     }
   } catch { $res = @{ ok = $false; stage = 'run'; error = [string]$_.Exception.Message } }
+  if ($Task -eq 'graduates' -and $null -eq $res.items) {
+    try { $old = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + 'graduates.json'); if (-not $old.missing -and $old.appOnly -and $old.body.items) { $res.items = $old.body.items } } catch { }
+  }
   if ($Task -ne 'center' -and $Task -ne 'check') { Save-Result $Task $res }
   Out-Result $res
 }

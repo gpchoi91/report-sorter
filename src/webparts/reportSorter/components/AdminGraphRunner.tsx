@@ -233,6 +233,10 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     setMsg(undefined);
     setBusy('저장하는 중…');
     try {
+      if (saved && saved.runbookVersion !== GRAPH_RUNBOOK_VERSION) {
+        setBusy('새 실행 프로그램을 올리는 중… (1~3분)');
+        await ensureGraphRunbook(d, rc);
+      }
       const tc = await build(draft);
       const probs = taskConfigProblems(tc);
       if (probs.length) throw new Error(probs.join(' '));
@@ -279,7 +283,11 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     }
   };
 
-  const dirty = !!draft && !!saved && JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved));
+  const icsNow = data.settings.schoolCal && data.settings.schoolCal.url ? data.settings.schoolCal.url.trim() : undefined;
+  const metaDirty =
+    !!saved && (admins.join(',') !== (saved.admins || []).join(',') || managers.join(',') !== (saved.managers || []).join(',') || (icsNow || '') !== (saved.icsUrl || ''));
+  const dirty = !!draft && !!saved && (metaDirty || JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved)));
+  const featDirty = (k: TaskKey): boolean => !!draft && !!saved && JSON.stringify(sigOf({ ...saved, features: { ...saved.features, [k]: draft.features[k] } })) !== JSON.stringify(sigOf(saved));
   const setFeat = (k: TaskKey, patch: Partial<ITaskConfig['features'][TaskKey]>): void =>
     setDraft((t) => (t ? { ...t, features: { ...t.features, [k]: { ...t.features[k], ...patch } } } : t));
 
@@ -292,8 +300,8 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
       </p>
       <ul className={styles.muted} style={{ marginTop: 0, paddingLeft: 18, wordBreak: 'keep-all' }}>
         <li>켜기/끄기·요일·시각은 Azure 구독 소유자만 저장할 수 있습니다(실행기는 그 값만 믿음). &apos;지금 실행&apos;은 실행 권한을 받은 관리자·담당자도 누를 수 있습니다.</li>
-        <li>실행기는 관리자 역할이 있는 계정, 동기화 계정, 역할 그룹은 바꾸지 않습니다.</li>
-        <li>비용: Azure Automation 한 달 무료 500분 안에서 돕니다(작업 한 번에 1~3분).</li>
+        <li>실행기는 관리자 역할이 있는 계정, 이 앱의 관리자·담당자 계정, 동기화 계정, 역할 그룹은 바꾸지 않습니다. 관리자 역할을 읽지 못하면 위험한 일(비밀번호·막기·삭제)은 하지 않고 멈춥니다.</li>
+        <li>비용: 대부분 Azure Automation 한 달 무료 500분 안에서 돕니다(작업 한 번에 1~3분).</li>
       </ul>
       {isTestEnv() && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline>
@@ -330,7 +338,11 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
               {saved && <DefaultButton text="연결 확인" disabled={!!busy || !!runs.check && /실행 중|보내는/.test(runs.check) || isTestEnv()} onClick={() => runNow('check')} />}
               {saved && <DefaultButton text="새로 고치기" disabled={!!busy} onClick={reload} />}
             </div>
-            {runs.check && <div className={styles.muted} style={{ marginTop: 6 }}>{runs.check}</div>}
+            {runs.check && (
+              <div className={styles.muted} style={{ marginTop: 6 }} role="status">
+                {runs.check}
+              </div>
+            )}
           </div>
 
           {TASK_META.map((m) => {
@@ -351,8 +363,9 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
                     disabled={!!busy}
                     onChange={(_, v) => setFeat(m.key, { on: !!v })}
                     styles={{ root: { margin: 0 } }}
-                    aria-label={`${m.name} 켜기`}
+                    aria-label={m.name}
                   />
+                  {featDirty(m.key) && <span className={styles.badText}>저장해야 적용됩니다</span>}
                 </div>
                 <p className={styles.muted} style={{ margin: '4px 0 8px' }}>
                   {m.desc}
@@ -364,11 +377,13 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
                       <Checkbox
                         key={n}
                         label={n}
+                        ariaLabel={`${n}요일`}
                         checked={f.days.indexOf(i) >= 0}
                         disabled={!!busy || !f.on}
                         onChange={(_, c) => setFeat(m.key, { days: (c ? f.days.concat([i]) : f.days.filter((x) => x !== i)).sort() })}
                       />
                     ))}
+                    <span>시각</span>
                     <Dropdown
                       ariaLabel="시각"
                       selectedKey={f.time}
@@ -377,15 +392,17 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
                       disabled={!!busy || !f.on}
                       styles={{ root: { width: 100 } }}
                     />
-                    <span className={styles.muted}>주 {f.days.length}번</span>
+                    <span className={styles.muted}>{!f.on ? '꺼져 있으면 요일·시각을 바꿀 수 없습니다' : f.days.length === 7 ? '매일' : `매주 ${f.days.length}일`}</span>
                   </div>
                 )}
                 {m.scheduled && saved && (
-                  <div className={styles.muted} style={{ marginTop: 6 }}>
-                    {on
-                      ? `예약: ${schedText(saved.features[m.key])}${s ? (s.exists && s.enabled && s.sig === scheduleSig(saved.features[m.key]) ? (s.nextRun ? ` · 다음 ${stamp(s.nextRun)}` : '') : ' · 예약이 맞지 않습니다(저장을 다시 눌러 주세요)') : ''}`
-                      : '꺼져 있음(예약 멈춤)'}
-                    {res && res.at ? ` · 마지막 실행 ${stamp(res.at)}${res.scheduled ? '(예약)' : ''}: ${resultText(m.key, res)}` : ''}
+                  <div className={styles.muted} style={{ marginTop: 6, wordBreak: 'keep-all' }}>
+                    <div>
+                      {on
+                        ? `예약: ${schedText(saved.features[m.key])}${s ? (s.exists && s.enabled && s.sig === scheduleSig(saved.features[m.key]) ? (s.nextRun ? ` · 다음 실행 ${stamp(s.nextRun)}` : '') : ' · 예약이 맞지 않습니다(저장을 다시 눌러 주세요)') : ''}`
+                        : '꺼져 있음(예약 멈춤)'}
+                    </div>
+                    {res && res.at && <div>{`마지막 실행 ${stamp(res.at)}${res.scheduled ? '(예약)' : '(지금 실행)'}: ${resultText(m.key, res)}`}</div>}
                   </div>
                 )}
                 {m.key === 'au' && <AuExtra graph={graph} data={data} busy={!!busy} canForce={!!on && !!res && num(res.bigMoveHeld) > 0} onForce={() => runNow('au', { force: true })} />}
@@ -409,23 +426,50 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
                 {m.scheduled && saved && (
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 8 }}>
                     <DefaultButton text="지금 실행" disabled={!!busy || !on || isTestEnv() || (!!runs[m.key] && /실행 중|보내는/.test(runs[m.key] || ''))} onClick={() => runNow(m.key)} />
-                    {runs[m.key] && <span className={styles.muted}>{runs[m.key]}</span>}
+                    {runs[m.key] && (
+                      <span className={styles.muted} role="status">
+                        {runs[m.key]}
+                      </span>
+                    )}
+                    {!on && <span className={styles.muted}>켜고 저장해야 실행할 수 있습니다.</span>}
                   </div>
                 )}
                 {res && m.scheduled && <ResultDetail k={m.key} r={res} />}
               </div>
             );
           })}
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', position: 'sticky', bottom: 0, padding: '8px 0', background: 'var(--rs-bg, transparent)' }}>
-            {saved && <PrimaryButton text="켜기/끄기·요일·시각 저장" disabled={!!busy || !dirty || isTestEnv()} onClick={save} />}
-            {saved && dirty && <span className={styles.badText}>저장하지 않은 바뀐 내용이 있습니다.</span>}
-            {busy && <Spinner size={SpinnerSize.small} label={busy} labelPosition="right" />}
+          <div
+            style={{
+              position: 'sticky',
+              bottom: 0,
+              zIndex: 1,
+              padding: '8px 10px',
+              background: 'var(--rs-card, #fff)',
+              borderTop: '1px solid var(--rs-grid, #ddd)'
+            }}
+          >
+            {msg && (
+              <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.error} isMultiline onDismiss={() => setMsg(undefined)} styles={{ root: { marginBottom: 6 } }}>
+                {msg.text}
+              </MessageBar>
+            )}
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              {saved && <PrimaryButton text="켜기/끄기·요일·시각 저장" disabled={!!busy || !dirty || isTestEnv()} onClick={save} />}
+              {saved && dirty && (
+                <span className={styles.badText} style={{ wordBreak: 'keep-all' }}>
+                  {metaDirty && !(draft && JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved)))
+                    ? '앱 관리자·담당자 명단이나 학사력 주소가 바뀌어 저장이 필요합니다(실행기는 저장한 값만 믿습니다).'
+                    : '저장하지 않은 바뀐 내용이 있습니다.'}
+                </span>
+              )}
+              {saved && !dirty && !busy && <span className={styles.muted}>저장한 값으로 돌고 있습니다.</span>}
+              {busy && (
+                <span role="status">
+                  <Spinner size={SpinnerSize.small} label={busy} labelPosition="right" />
+                </span>
+              )}
+            </div>
           </div>
-          {msg && (
-            <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.error} isMultiline>
-              {msg.text}
-            </MessageBar>
-          )}
         </>
       )}
     </div>
@@ -436,7 +480,14 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
 function checkText(out: ITaskOut): string {
   const roles = Array.isArray(out.graphRoles) ? (out.graphRoles as string[]) : [];
   const site = String(out.site || '');
-  const parts = [`실행기 Microsoft 365 권한 ${roles.length}개`, site === 'ok' ? '앱 설정 사이트 읽기 정상' : `앱 설정 사이트: ${site.slice(0, 160)}`];
+  const pim = String(out.pim || '');
+  const folder = String(out.folder || '');
+  const parts = [
+    `실행기 Microsoft 365 권한 ${roles.length}개`,
+    site === 'ok' ? '앱 설정 사이트 읽기·쓰기 정상' : `앱 설정 사이트: ${site.slice(0, 160)}`,
+    folder === 'ok' ? '관리자 기록 폴더 정상' : folder ? `관리자 기록 폴더: ${folder.slice(0, 160)}` : '',
+    pim === 'ok' ? '관리자 역할 읽기 정상' : pim ? `관리자 역할 읽기 실패(위험한 일은 멈춤): ${pim.slice(0, 160)}` : ''
+  ].filter(Boolean);
   return `${out.ok ? '✔' : '✖'} ${parts.join(' · ')}`;
 }
 
@@ -447,18 +498,20 @@ export function resultText(k: TaskKey, r: IResult): string {
   const failed = Array.isArray(r.failed) ? r.failed.length : 0;
   if (k === 'au') {
     const big = num(r.bigMoveHeld);
-    return `${failed ? '✖' : '✔'} 새 관리 단위 ${num(r.created)} · 학생 넣기 ${num(r.added)} · 빼기 ${num(r.removed)} · 담임 권한 주기 ${num(r.rolesAdded)} · 거두기 ${num(r.rolesRemoved)}${
-      num(r.heldRemove) ? ` · 빼기 미룸 ${num(r.heldRemove)}` : ''
-    }${big ? ` · 한 번에 ${big}명이 빠지게 되어 멈춤(아래 '많이 빠져도 맞추기')` : ''}${failed ? ` · 실패 ${failed}` : ''}`;
+    return `${failed ? '✖' : '✔'} 새 관리 단위 ${num(r.created)}개 · 학생 넣기 ${num(r.added)}명 · 빼기 ${num(r.removed)}명 · 담임 권한 주기 ${num(r.rolesAdded)}명 · 거두기 ${num(r.rolesRemoved)}명${
+      num(r.heldRemove) ? ` · 빼기 미룸 ${num(r.heldRemove)}명` : ''
+    }${big || num(r.bigMoveRoles) ? ` · 한 번에 학생 ${big}명·담임 권한 ${num(r.bigMoveRoles)}개가 빠지게 되어 아무것도 바꾸지 않고 멈춤(아래 '많이 빠져도 맞추기')` : ''}${
+      Array.isArray(r.heldClasses) && r.heldClasses.length ? ` · 빼기 미룬 반 ${(r.heldClasses as string[]).join(', ')}` : ''
+    }${failed ? ` · 실패 ${failed}건` : ''}`;
   }
   if (k === 'folder') {
     const added = Array.isArray(r.added) ? r.added.length : 0;
     const removed = Array.isArray(r.removed) ? r.removed.length : 0;
-    return `${failed ? '✖' : '✔'} ${r.broke ? '상속 끊음 · ' : ''}편집 권한 주기 ${added} · 빼기 ${removed}${failed ? ` · 실패 ${failed}` : ''}`;
+    return `${failed ? '✖' : '✔'} ${r.broke ? '상속 끊음 · ' : ''}편집 권한 주기 ${added}명 · 빼기 ${removed}명${num(r.heldRemove) ? ' · 넣기 실패가 있어 빼기 미룸' : ''}${failed ? ` · 실패 ${failed}건` : ''}`;
   }
   if (k === 'graduates') {
     const c = (r.counts || {}) as { [k: string]: number };
-    return `${r.ok ? '✔' : '✖'} 막음 ${num(c.blocked)} · 지움 ${num(c.deleted)} · 기다림 ${num(c.waiting)}${num(c.skipped) ? ` · 건드리지 않음 ${num(c.skipped)}` : ''}${num(c.failed) ? ` · 실패 ${num(c.failed)}` : ''}`;
+    return `${r.ok ? '✔' : '✖'} 막음 ${num(c.blocked)}명 · 지움 ${num(c.deleted)}명 · 기다림 ${num(c.waiting)}명${num(c.skipped) ? ` · 건드리지 않음 ${num(c.skipped)}명` : ''}${num(c.failed) ? ` · 실패 ${num(c.failed)}명` : ''}`;
   }
   if (k === 'calendar') return r.ok ? `✔ 학사력 일정 ${num(r.events)}개` : '✖';
   return r.ok ? '✔' : '✖';
@@ -514,14 +567,14 @@ function AuExtra(p: { graph: Graph; data: IAppData; busy: boolean; canForce: boo
     <div style={{ marginTop: 8 }}>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
         <Dropdown
-          label="담임에게 줄 역할"
+          label="담임에게 줄 역할(자기 반 학생에게만)"
           selectedKey={(cur && cur.roleId) || ROLES[0].id}
           options={ROLES.map((r) => ({ key: r.id, text: `${r.name} — ${r.note}` }))}
           onChange={(_, o) => o && write(String(o.key))}
           disabled={p.busy || working || isTestEnv()}
-          styles={{ root: { minWidth: 280, maxWidth: '100%' }, dropdownItem: { height: 'auto', whiteSpace: 'normal' }, title: { whiteSpace: 'normal', height: 'auto' } }}
+          styles={{ root: { width: '100%', maxWidth: 420 }, dropdownItem: { height: 'auto', whiteSpace: 'normal' }, title: { whiteSpace: 'normal', height: 'auto' } }}
         />
-        <DefaultButton text="지금 명단으로 목표 다시 쓰기" disabled={p.busy || working || isTestEnv()} onClick={() => write()} />
+        <DefaultButton text="지금 학생·담임 명단으로 목표 다시 쓰기" disabled={p.busy || working || isTestEnv()} onClick={() => write()} />
         {p.canForce && (
           <DefaultButton
             text="많이 빠져도 맞추기"

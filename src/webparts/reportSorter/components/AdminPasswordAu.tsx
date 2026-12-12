@@ -8,6 +8,7 @@ import { isTestEnv } from '../services/env';
 import { useConfirm } from './Confirm';
 import { Segment } from './LookupView';
 import { exportClasses } from '../services/studentExport';
+import { readAuWant } from '../services/auWant';
 import { IAuApplyResult, IAuPlan, IClassWant, ROLES, RoleKey, applyAu, loadAus, planAu, planIsEmpty, resolveIds, roleOf } from '../services/classPassword';
 
 /** 지금 명단(학생 계정·담임 메일)으로 반별 할 일 목록 */
@@ -35,6 +36,19 @@ export function wantFromData(data: Pick<IAppData, 'students' | 'homerooms'>): { 
 export function AdminPasswordAu(props: { data: IAppData; graph: Graph }): React.ReactElement {
   const { data, graph } = props;
   const [role, setRole] = React.useState<RoleKey>('password');
+  // 실행기 자동 맞추기에서 고른 역할과 같게 시작(다르면 밤마다 서로 되돌림)
+  React.useEffect(() => {
+    let live = true;
+    readAuWant(graph, data.settingsLoc)
+      .then((w) => {
+        const r = w && ROLES.find((x) => x.id === w.roleId);
+        if (live && r) setRole(r.key);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [graph, data.settingsLoc]);
   const [plan, setPlan] = React.useState<IAuPlan | undefined>();
   const [busy, setBusy] = React.useState<string | undefined>();
   const [err, setErr] = React.useState<string | undefined>();

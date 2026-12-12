@@ -9,6 +9,7 @@ import {
   centerResults,
   cleanTaskConfig,
   firstStart,
+  forceFirstChange,
   parseTaskOutput,
   runnerCenterCall,
   scheduleBody,
@@ -243,6 +244,15 @@ describe('간편 관리센터 대신 실행', () => {
     expect(() => centerResults({ ok: false, error: 'feature off' }, 1)).toThrow(/꺼져/);
     expect(centerResults({ ok: true, results: { i: 0, s: 204 } }, 1)).toEqual([{ i: 0, s: 204 }]);
     expect(centerResults({ ok: true, results: [{ i: 5, s: 204 }, { i: 0, s: 403, e: 'x' }] }, 1)).toEqual([{ i: 0, s: 403, e: 'x' }]);
+    expect(() => centerResults({ ok: false, stage: 'off', error: 'feature off' }, 1)).toThrow(/아무것도 바꾸지 않음/);
+    expect(() => centerResults({ ok: false, stage: 'run', error: 'boom' }, 1)).toThrow(/바뀌었는지 모릅니다/);
+  });
+  test('실행기로 보내는 비밀번호는 첫 로그인 때 꼭 바꾸게', () => {
+    expect(forceFirstChange({ passwordProfile: { password: 'Aa1!xxxx', forceChangePasswordNextSignIn: false } })).toEqual({
+      passwordProfile: { password: 'Aa1!xxxx', forceChangePasswordNextSignIn: true }
+    });
+    expect(forceFirstChange({ department: 'x' })).toEqual({ department: 'x' });
+    expect(forceFirstChange(undefined)).toBeUndefined();
   });
   test('실행기가 막은 까닭은 한국어로', () => {
     expect(runnerRefusedText('runner refused: admin role')).toMatch(/관리자 역할/);
@@ -273,6 +283,24 @@ describe('졸업생 계정 정리', () => {
     expect(r.prefix).toBe('27');
     expect(r.list.map((x) => x.user.userPrincipalName)).toEqual(['25_30101@x.kr', '26_30101@x.kr', '26_30102@x.kr']);
     expect(r.list.filter((x) => x.nameInRoster).map((x) => x.user.userPrincipalName)).toEqual(['26_30102@x.kr']);
+  });
+  test('지난 학년도 3학년은 likely, 지금 명단 주소는 inRoster, 지운 계정은 빠짐', () => {
+    const r = gradCandidates(users, 2027, [], { v: 1, batches: [] }, ['26_30102@X.kr']);
+    const by = (upn: string) => r.list.find((x) => x.user.userPrincipalName === upn)!;
+    expect(by('26_30101@x.kr').likely).toBe(true);
+    expect(by('25_30101@x.kr').likely).toBe(false);
+    expect(by('26_30102@x.kr').inRoster).toBe(true);
+    const gone = users[3].id;
+    const r2 = gradCandidates(users, 2027, [], { v: 1, batches: [] }, [], { [gone]: { deletedAt: '2027-03-01' } });
+    expect(r2.list.some((x) => x.user.id === gone)).toBe(false);
+  });
+  test('지운 계정은 진행 중 명단에서 빠져 다시 담을 수 있음', () => {
+    const b = { id: 'b1', approvedBy: '관리', approvedByMail: 'a@x', approvedAt: '2026-12-12', blockOn: '2026-12-12', deleteOn: '2027-01-11' };
+    const us = users.slice(3, 4).map((x) => ({ id: x.id, upn: x.userPrincipalName, name: x.displayName }));
+    const f = addGradBatch({ v: 1, batches: [] }, { ...b, users: us });
+    const st = { [us[0].id]: { deletedAt: 'x' } };
+    expect(activeGradIds(f, st)).toEqual({});
+    expect(addGradBatch(f, { ...b, id: 'b2', users: us }, st).batches.length).toBe(2);
   });
   test('학년 전환 전(모두 같은 앞자리)에는 후보 없음', () => {
     expect(gradCandidates([u('26_10101@x.kr', 'a'), u('26_30101@x.kr', 'b')], 2026, [], { v: 1, batches: [] }).list).toEqual([]);

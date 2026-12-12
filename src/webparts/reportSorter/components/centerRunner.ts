@@ -21,19 +21,25 @@ export function readOnlyCall(direct: CenterCall): CenterCall {
  */
 export function useCenterRunner(graph: Graph, data: Pick<IAppData, 'settingsLoc' | 'me'>, direct: CenterCall): { call: CenterCall } | undefined {
   const [state, setState] = React.useState<{ call: CenterCall } | undefined>();
+  // direct가 그리기마다 새로 만들어져도 다시 읽지 않게(화면 깜빡임 방지)
+  const directRef = React.useRef(direct);
+  directRef.current = direct;
   React.useEffect(() => {
+    const viaRef: CenterCall = (m, p, b, h, s) => directRef.current(m, p, b, h, s);
     if (isTestEnv() || !graph.canAskScopes) return undefined;
     let live = true;
     (async () => {
       const [t, rc] = await Promise.all([readJson<ITaskConfig>(graph, data.settingsLoc, TASK_FILE), loadRunnerConfig(graph, data.settingsLoc)]);
       if (!t || !rc || !cleanTaskConfig(t).features.center.on) return;
-      const roles = await loadRoleHolders(direct, silentScopes(CENTER_READ_SCOPES))
+      const roles = await loadRoleHolders(viaRef, silentScopes(CENTER_READ_SCOPES))
         .then(adminRolesOnly)
         .catch(() => undefined);
-      const mine = roles ? (roles[data.me.id] || []).filter((x) => !/\(대기\)$/.test(x)) : [];
+      // 역할을 읽지 못하면 실행기로 보내지 않음(지금처럼 내 권한으로, 막히면 그 오류가 보임)
+      if (!roles) return;
+      const mine = (roles[data.me.id] || []).filter((x) => !/\(대기\)$/.test(x));
       if (mine.length) return;
       const d = runnerDeps(graph);
-      const call = runnerCenterCall(readOnlyCall(direct), {
+      const call = runnerCenterCall(readOnlyCall(viaRef), {
         run: (ops) => runCenterJob(d, rc, ops),
         makeError: (s, m) => (s ? new GraphError(s, m) : new Error(m))
       }) as CenterCall;
@@ -42,6 +48,6 @@ export function useCenterRunner(graph: Graph, data: Pick<IAppData, 'settingsLoc'
     return () => {
       live = false;
     };
-  }, [graph, data.settingsLoc, data.me.id, direct]);
+  }, [graph, data.settingsLoc, data.me.id]);
   return state;
 }

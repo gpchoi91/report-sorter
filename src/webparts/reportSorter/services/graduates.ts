@@ -56,6 +56,10 @@ export interface IGradState {
 export interface IGradCandidate {
   user: ICUser;
   prefix: string;
+  /** 바로 앞 학년도 앞자리의 3학년 계정(졸업생일 가능성이 큼, 처음부터 고름) */
+  likely: boolean;
+  /** 지금 명단의 학생 계정과 같은 주소(재학생, 고를 수 없음) */
+  inRoster: boolean;
   /** 지금 명단에 같은 이름 학생이 있음(재학생일 수 있어 기본 해제) */
   nameInRoster: boolean;
   /** 이미 승인된 묶음에 있음 */
@@ -83,32 +87,52 @@ export function kstDay(ms: number, addDays: number = 0): string {
   return new Date(ms + 9 * 3600e3 + addDays * 86400e3).toISOString().slice(0, 10);
 }
 
-/** 아직 살아 있는(취소 안 됨·명단에서 안 뺌) 묶음 계정 id → 묶음 id */
-export function activeGradIds(f: IGradFile): { [id: string]: string } {
+const finished = (s?: IGradState): boolean => !!(s && (s.deletedAt || s.goneAt));
+
+/** 아직 진행 중인(취소 안 됨·명단에서 안 뺌·아직 안 지움) 묶음 계정 id → 묶음 id */
+export function activeGradIds(f: IGradFile, states: { [id: string]: IGradState } = {}): { [id: string]: string } {
   const out: { [id: string]: string } = {};
   f.batches.forEach((b) => {
     if (b.cancelled) return;
-    b.users.forEach((u) => b.removed.indexOf(u.id) < 0 && !out[u.id] && (out[u.id] = b.id));
+    b.users.forEach((u) => b.removed.indexOf(u.id) < 0 && !finished(states[u.id]) && !out[u.id] && (out[u.id] = b.id));
   });
   return out;
 }
 
 /** 졸업생 후보(앞자리가 지금보다 오래된 학생 계정) */
-export function gradCandidates(users: ICUser[], year: number, rosterNames: string[], f: IGradFile): { prefix: string; list: IGradCandidate[] } {
+export function gradCandidates(
+  users: ICUser[],
+  year: number,
+  rosterNames: string[],
+  f: IGradFile,
+  rosterMails: string[] = [],
+  states: { [id: string]: IGradState } = {}
+): { prefix: string; list: IGradCandidate[] } {
   const cur = studentPrefix(users, year);
+  const mails: { [m: string]: boolean } = {};
+  rosterMails.forEach((m) => m && (mails[lower(m)] = true));
   const names: { [n: string]: boolean } = {};
   rosterNames.forEach((n) => {
     const k = nameOf(n);
     if (k) names[k] = true;
   });
-  const active = activeGradIds(f);
+  const active = activeGradIds(f, states);
   const list: IGradCandidate[] = [];
+  const prevPrefix = String(Number(cur) - 1).padStart(2, '0');
   if (!/^\d{2}$/.test(cur)) return { prefix: cur, list };
   users.forEach((u) => {
     if (u.onPremisesSyncEnabled || !isStudentUpn(u.userPrincipalName)) return;
-    const m = /^(\d{2})_\d{3,5}@/.exec(lower(u.userPrincipalName));
+    const m = /^(\d{2})_(\d)\d{2,4}@/.exec(lower(u.userPrincipalName));
     if (!m || Number(m[1]) >= Number(cur)) return;
-    list.push({ user: u, prefix: m[1], nameInRoster: !!names[nameOf(u.displayName)], inBatch: active[u.id] });
+    if (states[u.id] && finished(states[u.id])) return;
+    list.push({
+      user: u,
+      prefix: m[1],
+      likely: m[1] === prevPrefix && m[2] === '3',
+      inRoster: !!mails[lower(u.userPrincipalName)] || !!(u.mail && mails[lower(u.mail)]),
+      nameInRoster: !!names[nameOf(u.displayName)],
+      inBatch: active[u.id]
+    });
   });
   list.sort((a, b) => (a.prefix < b.prefix ? -1 : a.prefix > b.prefix ? 1 : lower(a.user.userPrincipalName) < lower(b.user.userPrincipalName) ? -1 : 1));
   return { prefix: cur, list };
@@ -118,13 +142,13 @@ export function gradDateProblem(blockOn: string, deleteOn: string, today: string
   if (!DAY.test(blockOn) || !DAY.test(deleteOn)) return '날짜를 골라 주세요.';
   if (blockOn < today) return '막는 날은 오늘이나 그 뒤여야 합니다.';
   if (deleteOn < blockOn) return '지우는 날은 막는 날과 같거나 뒤여야 합니다.';
-  if (deleteOn < kstDay(Date.parse(`${blockOn}T00:00:00+09:00`), 7)) return '막은 뒤 7일 이상 지나서 지우게 해 주세요(그사이 잘못 고른 계정을 찾을 수 있게).';
+  if (deleteOn < kstDay(Date.parse(`${blockOn}T00:00:00Z`) - 9 * 3600e3, 7)) return '막은 뒤 7일 이상 지나서 지우게 해 주세요(그사이 잘못 고른 계정을 찾을 수 있게).';
   return undefined;
 }
 
 /** 새 묶음 더하기 */
-export function addGradBatch(f: IGradFile, b: Omit<IGradBatch, 'removed'>): IGradFile {
-  const active = activeGradIds(f);
+export function addGradBatch(f: IGradFile, b: Omit<IGradBatch, 'removed'>, states: { [id: string]: IGradState } = {}): IGradFile {
+  const active = activeGradIds(f, states);
   const users = b.users.filter((u) => !active[u.id]);
   if (!users.length) throw new Error('고른 계정이 모두 이미 정리 명단에 있습니다.');
   const total = Object.keys(active).length + users.length;
@@ -155,6 +179,9 @@ export function gradErrorText(e: string): string {
   if (/address changed/.test(e)) return '승인 뒤 계정 주소가 바뀌어 건드리지 않음';
   if (/not a student/.test(e)) return '학생 계정 모양이 아님';
   if (/admin role/.test(e)) return '관리자 역할이 있는 계정';
-  if (/synced/.test(e)) return '온프레미스 동기화 계정';
+  if (/synced/.test(e)) return '학교 서버 동기화 계정';
+  if (/app admin or manager/.test(e)) return '앱 관리자·담당자 계정';
+  if (/re-enabled/.test(e)) return '막은 뒤 누가 로그인을 다시 풀어 멈춤(확인 뒤 명단에서 빼거나 다시 막기)';
+  if (/over the limit/.test(e)) return '명단이 너무 많아 이번엔 건너뜀';
   return e.slice(0, 120);
 }

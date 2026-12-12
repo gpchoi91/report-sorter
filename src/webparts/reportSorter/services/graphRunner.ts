@@ -119,6 +119,8 @@ export interface ITaskConfig {
   admins: string[];
   /** 간편 관리센터 담당자(메일, 소문자) */
   managers: string[];
+  /** 실행기가 대신 바꾸지 않을 계정(메일, 관리자·담당자 말고 더: Azure 구독 소유자 등) */
+  protect: string[];
   driveId: string;
   /** '관리자 기록' 폴더 id */
   adminFolderId: string;
@@ -166,6 +168,7 @@ export function cleanTaskConfig(x: unknown): ITaskConfig {
     icsUrl: /^https:\/\/\S+$/.test(String(o.icsUrl || '').trim()) ? String(o.icsUrl).trim() : undefined,
     admins: cleanMails(o.admins),
     managers: cleanMails(o.managers),
+    protect: cleanMails(o.protect),
     driveId: String(o.driveId || ''),
     adminFolderId: String(o.adminFolderId || ''),
     settingsFolderId: String(o.settingsFolderId || ''),
@@ -189,7 +192,7 @@ export function taskConfigProblems(c: ITaskConfig): string[] {
     const s = c.features[m.key];
     if (m.scheduled && s.on && !s.days.length) e.push(`${m.name}: 요일을 하나 이상 골라 주세요.`);
   });
-  if (c.features.calendar.on && !c.icsUrl) e.push('학사력 파일 만들기: 학사력 공개 일정 주소(https://…ics)가 없습니다. 관리 › 학사력 설정에서 넣어 주세요.');
+  if (c.features.calendar.on && !c.icsUrl) e.push('학사력 파일 만들기: 학사력 공개 일정 주소(https://…ics)가 없습니다. 관리 › 파일·연결의 학교 학사력에서 넣어 주세요.');
   return e;
 }
 
@@ -561,6 +564,7 @@ export function taskErrorText(e?: string): string {
   if (/^config/.test(m)) return '실행기 설정 값을 읽지 못했습니다. 관리 › 실행기 자동 작업에서 다시 설정해 주세요.';
   if (/want file missing/.test(m)) return "담임 비밀번호 권한 목표 파일이 없습니다. 관리 화면을 한 번 열면 앱이 만듭니다.";
   if (/not an admin or manager|not an admin/.test(m)) return '목표·명단 파일을 관리자(담당자)가 아닌 분이 마지막으로 고쳐 실행하지 않았습니다. 관리 화면에서 다시 저장해 주세요.';
+  if (/over the limit|too many accounts/.test(m)) return '졸업생 정리 명단이 너무 많습니다(진행 중 600명까지).';
   if (/no ics url/.test(m)) return '학사력 공개 일정 주소가 없습니다.';
   if (/ics fetch/.test(m)) return `학사력 공개 일정 주소를 읽지 못했습니다(${m.slice(0, 120)}).`;
   if (/not a calendar/.test(m)) return '학사력 공개 일정 주소의 내용이 일정(ICS)이 아닙니다.';
@@ -634,7 +638,14 @@ export function runnerCenterCall(base: AnyCall, o: IRunnerCenterOpts): AnyCall {
     const batch = queue;
     queue = [];
     if (!batch.length) return;
-    for (const idx of splitCenterOps(batch.map((x) => x.op))) {
+    let parts: number[][];
+    try {
+      parts = splitCenterOps(batch.map((x) => x.op));
+    } catch (e) {
+      batch.forEach((x) => x.no(e));
+      return;
+    }
+    for (const idx of parts) {
       const part = idx.map((i) => batch[i]);
       let res: ICenterOpResult[];
       try {
@@ -656,8 +667,9 @@ export function runnerCenterCall(base: AnyCall, o: IRunnerCenterOpts): AnyCall {
     if (m === 'GET') return base<T>(method, path, body, headers, scopes);
     const p = centerPath(path);
     if (!p) return Promise.reject(o.makeError(400, '실행기로 보낼 수 없는 요청입니다.'));
+    const send = forceFirstChange(body);
     return new Promise<T>((resolve, reject) => {
-      queue.push({ op: { m, p, ...(body === undefined ? {} : { b: body }) }, ok: resolve as (v: unknown) => void, no: reject });
+      queue.push({ op: { m, p, ...(send === undefined ? {} : { b: send }) }, ok: resolve as (v: unknown) => void, no: reject });
       if (!timer) {
         timer = true;
         setT(() => {
@@ -668,10 +680,22 @@ export function runnerCenterCall(base: AnyCall, o: IRunnerCenterOpts): AnyCall {
   };
 }
 
+/**
+ * 실행기로 보낸 비밀번호는 실행 권한이 있는 분이 Azure 작업 기록에서 볼 수 있어, 첫 로그인 때 꼭 바꾸게 한다.
+ */
+export function forceFirstChange(body: unknown): unknown {
+  if (!body || typeof body !== 'object') return body;
+  const b = body as { passwordProfile?: { password?: string } };
+  if (!b.passwordProfile || !b.passwordProfile.password) return body;
+  return { ...b, passwordProfile: { ...b.passwordProfile, forceChangePasswordNextSignIn: true } };
+}
+
 /** 실행기 결과 줄을 요청 결과로 */
 export function centerResults(out: ITaskOut | undefined, n: number): ICenterOpResult[] {
-  if (!out) throw new Error('실행기 작업이 아직 끝나지 않아 결과를 모릅니다. 잠시 뒤 계정을 다시 확인해 주세요.');
-  if (!out.ok) throw new Error(`실행기가 실행하지 않았습니다: ${taskErrorText(out.error)}`);
+  if (!out) throw new Error('실행기 작업이 아직 끝나지 않아 결과를 모릅니다(바뀌었는지 모름). 몇 분 뒤 계정을 다시 확인한 다음 필요한 것만 다시 해 주세요.');
+  // 설정·입력·꺼짐 단계에서 멈춘 것만 '하지 않음'이 확실하다
+  if (!out.ok && /^(config|input|off)$/.test(String(out.stage || ''))) throw new Error(`실행기가 실행하지 않았습니다(아무것도 바꾸지 않음): ${taskErrorText(out.error)}`);
+  if (!out.ok) throw new Error(`실행기 작업이 중간에 끝나 바뀌었는지 모릅니다. 계정을 다시 확인한 다음 필요한 것만 다시 해 주세요. (${taskErrorText(out.error)})`);
   const raw = Array.isArray(out.results) ? (out.results as unknown[]) : out.results ? [out.results] : [];
   return raw
     .filter((r): r is { i: unknown; s: unknown; b?: unknown; e?: unknown } => !!r && typeof r === 'object')
