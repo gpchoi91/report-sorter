@@ -53,6 +53,8 @@ import {
   studentSku
 } from '../services/enrollAccounts';
 import { ConfirmRun, PasswordDialog, ScriptBox, Upn } from './M365Parts';
+import { MailRunBox, runnerUsable, useRunnerConfig } from './MailRun';
+import { IMailOp, groupAllowed, isRunnerGroup } from '../services/exoRunner';
 import { ChangeTab, IChangePreset, ITabProps, ResultBox } from './M365CenterView';
 
 type Prefill = Omit<IChangePreset, 'n'>;
@@ -161,6 +163,8 @@ export function EnrollTab(p: IProps): React.ReactElement {
   const [members, setMembers] = React.useState<{ [groupId: string]: string[] | undefined }>({});
   const [memberN, setMemberN] = React.useState(0);
   const [memberBusy, setMemberBusy] = React.useState(false);
+  /** 방금 만든 계정(메일 그룹 자동 넣기를 바로 시작) */
+  const [autoMail, setAutoMail] = React.useState<string | undefined>();
   const [memberErr, setMemberErr] = React.useState<string[]>([]);
   const usersRef = React.useRef<ICUser[] | undefined>();
   React.useEffect(() => {
@@ -423,8 +427,12 @@ export function EnrollTab(p: IProps): React.ReactElement {
             setNote(`계정은 ${upn}(으)로 만들었지만 '이미 처리함' 표시를 저장하지 못했습니다. 같은 학생을 다시 만들지 않도록 목록에서 '이미 처리함'을 직접 체크해 주세요. ${friendlyError(e)}`)
           );
       }
-      // 메일 그룹은 앱이 못 넣는다: 목록이 다시 읽히면 이 학생이 '반 그룹 넣기'로 남고 관리 센터 안내가 뜬다
-      if (g && isMailOnlyGroup(g) && ok) setMemberN((n) => n + 1);
+      // 메일 그룹은 Graph로 못 넣는다: 목록이 다시 읽히면 이 학생이 '반 그룹 넣기'로 남고,
+      // 자동 실행기가 있으면 그 자리에서 바로 넣기 시작(1.91.0), 없으면 관리 센터 안내가 뜬다
+      if (g && isMailOnlyGroup(g) && ok) {
+        setAutoMail(upn);
+        setMemberN((n) => n + 1);
+      }
       audit('m365', `학적변동 계정 만들기${data.test ? '(테스트)' : ''}`, ok ? 1 : 0, `${x.id} ${x.name}`);
     } catch (e) {
       setNote(e instanceof Error ? e.message : friendlyError(e));
@@ -843,14 +851,21 @@ export function EnrollTab(p: IProps): React.ReactElement {
               </>
             )}
 
-            {chg && chg.key === sel && cur.latest && !cur.mark && <ChangeTab key={chg.key} data={data} deps={p.deps} onBusy={setChildBusy} onDone={p.onDone} preset={chg.preset} embedded />}
+            {chg && chg.key === sel && cur.latest && !cur.mark && <ChangeTab key={chg.key} data={data} deps={p.deps} onBusy={setChildBusy} onDone={p.onDone} preset={chg.preset} embedded runner={{ graph, app, allowed: p.allowed }} />}
             {it && !canCreate && !chg && it.action === 'wait' && <p style={{ margin: 0, wordBreak: 'keep-all' }}>{it.deleteFrom ? `${it.deleteFrom}부터 삭제할 수 있습니다${it.since ? `(${it.since.slice(0, 10)}에 막음)` : ''}.` : `${it.date}이(가) 되면 할 일이 뜹니다.`}</p>}
             {it && !canCreate && !chg && it.action === 'group' && it.groupId && data.groupMap[it.groupId] && isMailOnlyGroup(data.groupMap[it.groupId]) && (
               <MailGroupGuide
+                key={`${it.key}|${it.user ? it.user.userPrincipalName : ''}`}
+                graph={graph}
+                app={app}
                 group={it.groupId ? data.groupMap[it.groupId] : undefined}
                 upn={it.user ? it.user.userPrincipalName : ''}
+                name={it.name}
                 busy={memberBusy}
+                autoStart={!!it.user && autoMail === it.user.userPrincipalName.toLowerCase()}
+                allowed={p.allowed}
                 onRecheck={() => setMemberN((n) => n + 1)}
+                onStarted={() => setAutoMail(undefined)}
               />
             )}
             {it && !canCreate && !chg && it.action === 'check' && <p className={styles.muted} style={{ margin: 0, wordBreak: 'keep-all' }}>앱이 정하지 못했습니다. 계정 바꾸기 탭에서 직접 처리하거나, 처리했으면 &apos;이미 처리함&apos;을 체크해 주세요.</p>}
@@ -1000,17 +1015,31 @@ function ExtraList(p: { list: IRosterCheck['extra']; disabled: boolean; onPrefil
 
 /**
  * 메일 그룹(배포 목록) 반 그룹에 넣는 안내(1.90.1).
- * Microsoft가 웹 앱(Graph)에서 메일 그룹 회원을 바꾸지 못하게 막아 두어(전역 관리자도 같음) 관리 센터에서 넣고, 앱은 회원을 읽어 확인한다.
+ * Microsoft가 웹 앱(Graph)에서 메일 그룹 회원을 바꾸지 못하게 막아 두어(전역 관리자도 같음),
+ * 1.91.0부터 메일 그룹 자동 실행기가 설정돼 있으면 '앱에서 바로 넣기'(Azure 실행기), 아니면 관리 센터에서 넣고 앱은 회원을 읽어 확인한다.
  */
-function MailGroupGuide(p: { group?: ICGroup; upn: string; busy: boolean; onRecheck: () => void }): React.ReactElement {
+function MailGroupGuide(p: {
+  graph: Graph;
+  app: IAppData;
+  group?: ICGroup;
+  upn: string;
+  name: string;
+  busy: boolean;
+  autoStart?: boolean;
+  allowed?: string[];
+  onRecheck: () => void;
+  onStarted: () => void;
+}): React.ReactElement {
   const [copied, setCopied] = React.useState<boolean | undefined>();
+  const [added, setAdded] = React.useState(false);
+  const { cfg } = useRunnerConfig(p.graph, p.app);
+  const usable = runnerUsable(p.graph, cfg);
   const g = p.group;
   const gName = g ? `${g.displayName}${g.mail ? `(${g.mail})` : ''}` : '반 그룹';
-  return (
-    <div style={{ wordBreak: 'keep-all' }}>
-      <p style={{ marginTop: 0 }}>
-        계정({p.upn})은 있지만 <b>{gName}</b>에는 아직 들어 있지 않습니다. 이 그룹은 앱에서 넣을 수 없어(Microsoft가 막아 둔 메일 그룹), Microsoft 365 관리 센터에서 직접 넣어 주셔야 합니다.
-      </p>
+  const pure = !!g && !!g.mail && isRunnerGroup(g) && groupAllowed(cfg, g.mail);
+  const ops: IMailOp[] = pure && g && g.mail && p.upn ? [{ g: g.mail, m: p.upn, op: 'add', name: p.name, gName: g.displayName }] : [];
+  const manual = (
+    <>
       <ol style={{ margin: '0 0 8px', paddingLeft: 20 }}>
         <li>&apos;계정 주소 복사&apos;를 누릅니다.</li>
         <li>&apos;관리 센터 열기&apos;를 눌러 활성 사용자 목록에서 복사한 주소를 붙여 넣어 학생을 찾고, 이름을 누릅니다.</li>
@@ -1035,10 +1064,70 @@ function MailGroupGuide(p: { group?: ICGroup; upn: string; busy: boolean; onRech
         <PrimaryButton text={p.busy ? '확인하는 중…' : '넣었는지 다시 확인'} disabled={p.busy} onClick={p.onRecheck} />
       </div>
       {copied === false && <div className={styles.mcErr}>복사하지 못했습니다. 주소를 직접 골라 복사해 주세요: {p.upn}</div>}
-      {g && (
+    </>
+  );
+  const script = g ? exchangeMemberScript(g, [p.upn], true) : undefined;
+  if (usable && pure) {
+    return (
+      <div style={{ wordBreak: 'keep-all' }}>
+        <p style={{ marginTop: 0 }}>
+          {added ? (
+            <>
+              <b>{gName}</b>에 넣었습니다. 1~2분 뒤 이 줄이 자동으로 사라집니다.
+            </>
+          ) : (
+            <>
+              계정(<Upn v={p.upn} />
+              )은 있지만 <b>{gName}</b>에는 아직 들어 있지 않습니다. 메일 그룹이라 앱이 학교 Azure의 자동 실행기로 넣습니다.
+            </>
+          )}
+        </p>
+        <MailRunBox
+          graph={p.graph}
+          app={p.app}
+          ops={ops}
+          source="학적변동 계정"
+          title={`${p.name} → ${g ? g.displayName : '반 그룹'} 넣기`}
+          script={script}
+          scriptTitle={g ? `'${g.displayName}'에 넣기(Exchange PowerShell)` : undefined}
+          allowed={p.allowed}
+          noConfirm
+          compact
+          autoStart={p.autoStart}
+          onStarted={p.onStarted}
+          onDone={(r) => {
+            // Exchange에서 넣은 것이 Microsoft 365(Graph) 회원 목록에 보이기까지 잠깐 걸린다
+            if (r.results && r.results.some((x) => x.r === 'ok' || x.r === 'already' || x.r === 'dry')) {
+              setAdded(true);
+              setTimeout(p.onRecheck, 15000);
+            }
+          }}
+        />
+        {added && (
+        <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <DefaultButton styles={{ root: { minHeight: 32 } }} text={p.busy ? '확인하는 중…' : '들어갔는지 다시 확인'} disabled={p.busy} onClick={p.onRecheck} />
+        </div>
+        )}
+        <details style={{ marginTop: 8 }}>
+          <summary>관리 센터에서 직접 넣기</summary>
+          {manual}
+        </details>
+      </div>
+    );
+  }
+  return (
+    <div style={{ wordBreak: 'keep-all' }}>
+      <p style={{ marginTop: 0 }}>
+        계정(<Upn v={p.upn} />)은 있지만 <b>{gName}</b>에는 아직 들어 있지 않습니다.{' '}
+        {pure
+          ? "이 그룹은 앱에서 넣을 수 없어(Microsoft가 막아 둔 메일 그룹), Microsoft 365 관리 센터에서 직접 넣어 주셔야 합니다. 관리자가 '⚙️ 관리 › 메일 그룹 자동 실행'을 한 번 설정하면 앱에서 단추 하나로 넣을 수 있습니다."
+          : '이 그룹은 자동 실행기가 맡는 반 그룹 모양이 아니라서 Microsoft 365 관리 센터에서 직접 넣어 주셔야 합니다.'}
+      </p>
+      {manual}
+      {g && script && (
         <details style={{ marginTop: 8 }}>
           <summary>여러 명을 한꺼번에 넣을 때(PowerShell)</summary>
-          <ScriptBox title={`'${g.displayName}'에 넣기(Exchange PowerShell)`} script={exchangeMemberScript(g, [p.upn], true)} />
+          <ScriptBox title={`'${g.displayName}'에 넣기(Exchange PowerShell)`} script={script} />
         </details>
       )}
     </div>
