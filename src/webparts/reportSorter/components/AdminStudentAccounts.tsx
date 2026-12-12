@@ -372,7 +372,8 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
         const errs = issues.filter((i) => i.level === 'error').map(rowText);
         // 받은 명단을 새 학년·반·번호를 다 채우지 않고 올린 경우
         const blankHint = errs.some((t) => /비었거나/.test(t)) && head.some((h) => String(h).replace(/\s/g, '') === '지난학번') ? [`받은 명단 파일이면 모든 줄에 새 학년·반·번호를 빠짐없이 채우고, 졸업생·전출생 줄은 지운 뒤 다시 올려 주세요.`] : [];
-        setReadErr(errs.concat(blankHint, r.list.length || errs.length ? [] : ['학생 줄이 없습니다.']));
+        const nameHint = errs.some((t) => /이름/.test(t)) && head.some((h) => String(h).replace(/\s/g, '') === '표시이름') ? [`이 양식에는 따로 '이름' 칸이 없습니다. 모든 학생 줄에 성·이름(성 빼고)이나 표시 이름 중 하나를 적어 주세요.`] : [];
+        setReadErr(errs.concat(blankHint, nameHint, r.list.length || errs.length ? [] : ['학생 줄이 없습니다.']));
         return;
       }
       // 전출·자퇴·휴학 등으로 적힌 줄은 기본으로 하지 않는다(직접 고르면 진행)
@@ -751,7 +752,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
   return (
     <div>
       <AcctIntro
-        what="새 학년도 학생 명단으로 신입생 계정 만들기, 재학생 계정 주소 바꾸기(예: 26_10101 → 27_20101), 반 그룹·라이선스 옮기기를 한 번에 합니다. 계정을 지우지 않고 주소만 바꾸므로 메일·파일·Teams 기록은 그대로입니다."
+        what="새 학년도 학생 명단으로 신입생 계정 만들기, 재학생 계정 주소 바꾸기(양식의 '새 계정' 칸대로, 예: 26_10101 → 27_20101), 반 그룹·라이선스 옮기기를 한 번에 합니다. 계정을 지우지 않고 주소만 바꾸므로 메일·파일·Teams 기록은 그대로입니다."
         steps={['양식 받기', '고쳐서 올리기', '학교 계정 읽기', '미리 보기 확인', '라이선스·비밀번호', '바꾸기']}
       >
         <div>바꾼 내용은 기록에 남아 되돌릴 수 있습니다.</div>
@@ -797,11 +798,11 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
         }
         onBlank={() => downloadTemplate().catch(() => undefined)}
         onFilled={() => downloadList().catch(() => undefined)}
-        filledText={FILLED_TEXT}
+        filledText={tplGroup ? `'${((tplGroups.list || []).find((g) => g.id === tplGroup) || { displayName: '고른' }).displayName}' 그룹만 채운 양식` : FILLED_TEXT}
         busy={list.busy}
         busyText={list.busy}
         filledDisabled={!!busy || !!progress}
-        note={`'${FILLED_TEXT}'은 지금 학생이 채워진 양식이라 새 학년·반·번호를 채우고(주소를 바꿀 학생은 '새 계정' 칸도) 졸업생 줄을 지운 뒤 올리면 됩니다. '새 계정'은 지금 주소가 들어 있어 그대로 두면 주소를 바꾸지 않고, 비우면 앱이 새 학년도 학번 규칙으로 정합니다. '채울 사람'에서 그룹을 고르면 그 그룹 학생만 받습니다(올리면 일부 학생 명단으로 읽음). 관리자용 계정 자세히·반별 지급 명단 시트도 함께 들어 있고, 비밀번호는 없습니다. 읽기만 합니다.`}
+        note={`'${FILLED_TEXT}'은 지금 학생이 채워진 양식이라 새 학년·반·번호를 채우고(주소를 바꿀 학생은 '새 계정' 칸도) 졸업생 줄을 지운 뒤 올리면 됩니다. '새 계정'은 지금 주소가 들어 있어 그대로 두면 주소를 바꾸지 않고, 비우면 앱이 새 학년도 학번 규칙으로 정합니다. '지금 값 채울 그룹'에서 그룹을 고르면 그 그룹 학생만 받습니다(올리면 일부 학생 명단으로 읽음). 관리자용 계정 자세히·반별 지급 명단 시트도 함께 들어 있고, 비밀번호는 없습니다. 읽기만 합니다.`}
       />
       {list.err && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setList({})} styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
@@ -1098,7 +1099,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
             <>
               <SubTitle>계정 정보 바꾸기</SubTitle>
               <p style={{ margin: '4px 0', wordBreak: 'keep-all' }}>
-                양식의 성·이름·표시 이름·직함·부서·사무실·사무실 전화 칸을 적은 재학생 {(plan.profiles || []).length}명의 값을 바꿉니다. 새 계정은 만들 때 적은 값으로 만듭니다. 칸에 '-'만 적으면 그 칸을 지웁니다(표시 이름은 지울 수 없음). 바꾼 뒤 기록에서 되돌릴 수 있습니다.
+                양식의 성·이름(성 빼고)·표시 이름·직함·부서·사무실·사무실 전화 칸을 적은 재학생과, 반이 바뀌어 표시 이름·성의 학년·반·번호와 반 부서를 새 값으로 고치는 재학생 {(plan.profiles || []).length}명의 값을 바꿉니다. 새 계정은 만들 때 적은 값으로 만듭니다. 칸에 '-'만 적으면 그 칸을 지웁니다(표시 이름은 지울 수 없음). 바꾼 뒤 기록에서 되돌릴 수 있습니다.
               </p>
               <details>
                 <summary>바뀌는 값 보기 ({(plan.profiles || []).length}명)</summary>
@@ -1166,12 +1167,17 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
             <DefaultButton iconProps={{ iconName: 'Download' }} text="미리 보기 엑셀 받기" onClick={() => download().catch(() => undefined)} />
           </div>
           {file && (
-            <Checkbox
-              label="일부 학생 명단으로 읽기(명단에 없는 학생은 반 그룹에서 빼지 않고, 졸업·전출 목록도 만들지 않음)"
-              checked={!!file.part}
-              onChange={(_, v) => setFile({ ...file, part: !!v })}
-              styles={{ root: { marginBottom: 6 } }}
-            />
+            <div style={{ marginBottom: 6 }}>
+              <Checkbox label="일부 학생 명단으로 읽기" checked={!!file.part} onChange={(_, v) => setFile({ ...file, part: !!v })} />
+              <div className={styles.muted} style={{ wordBreak: 'keep-all', marginLeft: 28 }}>
+                켜면 명단에 없는 학생은 반 그룹에서 빼지 않고 졸업·전출 목록도 만들지 않습니다(명단 학생이 옮겨 간 옛 반 그룹에서는 뺌). 그룹을 골라 받은 양식은 저절로 켜집니다.
+              </div>
+              {!file.part && plan.groups.reduce((n, g) => n + g.remove.length, 0) > Math.max(30, file.list.length) && (
+                <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 4 }, text: { wordBreak: 'keep-all' } }}>
+                  반 그룹에서 뺄 학생({plan.groups.reduce((n, g) => n + g.remove.length, 0)}명)이 올린 명단({file.list.length}명)보다 많습니다. 일부 학생만 올린 명단이면 위 &apos;일부 학생 명단으로 읽기&apos;를 켜 주세요.
+                </MessageBar>
+              )}
+            </div>
           )}
           {plan.leaving.length > 0 && (
             <details style={{ marginTop: 8 }}>

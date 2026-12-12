@@ -207,9 +207,9 @@ export function TemplateGroupPick(p: {
   );
   // 고른 그룹이 목록을 읽기 전이라도 보이게
   return (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', flex: '1 1 100%', minWidth: 0 }}>
       <span className={styles.muted} style={{ fontSize: 13 }}>
-        채울 사람
+        지금 값 채울 그룹
       </span>
       <AppComboBox
         ariaLabel="지금 값을 채울 그룹"
@@ -223,9 +223,14 @@ export function TemplateGroupPick(p: {
         onMenuOpen={p.onOpen}
         onFocus={p.onOpen}
         onChange={(_, o) => p.onChange(o ? String(o.key) : '')}
-        styles={{ root: { width: 260 } }}
+        styles={{ root: { width: '100%', maxWidth: 360, minWidth: 200 }, container: { flex: '1 1 220px' } }}
       />
-      {p.error && <span className={styles.badText}>{p.error}</span>}
+      {p.loading && <Spinner size={SpinnerSize.xSmall} label="그룹을 읽는 중…" labelPosition="right" />}
+      {p.error && (
+        <span className={styles.badText}>
+          {p.error} <DefaultButton text="다시 읽기" onClick={p.onOpen} styles={SMALL} />
+        </span>
+      )}
     </span>
   );
 }

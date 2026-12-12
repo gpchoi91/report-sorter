@@ -527,7 +527,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
   return (
     <div>
       <AcctIntro
-        what="엑셀로 선생님들의 Microsoft 365 계정 정보(성·이름·표시 이름·부서·직함·사무실 전화·사무실)와 그룹·라이선스를 한꺼번에 바꿉니다. 부서 등은 Teams·Outlook 프로필에 보이는 값입니다."
+        what="엑셀로 선생님들의 Microsoft 365 계정 정보(성·이름(성 빼고)·표시 이름·부서·직함·사무실 전화·사무실)와 그룹·라이선스를 한꺼번에 바꿉니다. 부서 등은 Teams·Outlook 프로필에 보이는 값입니다."
         steps={['양식 받기', '고쳐서 올리기', '미리 보기 확인', '바꾸기']}
       >
         <div>바꾸기 전 값은 기록에 남아 되돌릴 수 있습니다.</div>
@@ -574,6 +574,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
           />
         }
         busy={tplBusy}
+        filledText={tplGroup ? `'${((tplGroups.list || []).find((g) => g.id === tplGroup) || { displayName: '고른' }).displayName}' 그룹만 채운 양식` : undefined}
         filledDisabled={!users && !usersErr}
         onBlank={() => downloadTemplate(false).catch(() => undefined)}
         onFilled={() => downloadTemplate(true).catch(() => undefined)}
@@ -610,7 +611,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
       <DropZone
         icon="👩‍🏫"
         title="선생님 계정 정보 엑셀을 여기로 끌어 놓으세요"
-        hint="또는 눌러서 고르기 · 메일 · 성 · 이름 · 표시 이름 · 부서 · 직함 · 사무실 전화 · 사무실 · 그룹 · 라이선스"
+        hint="또는 눌러서 고르기 · 메일 · 성 · 이름(성 빼고) · 표시 이름 · 부서 · 직함 · 사무실 전화 · 사무실 · 그룹 · 라이선스"
         label="선생님 계정 정보 엑셀 고르기"
         disabled={!!busy}
         onFile={(f) => {

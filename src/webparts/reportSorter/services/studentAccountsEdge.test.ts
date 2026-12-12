@@ -25,6 +25,7 @@ import {
   splitKoreanName,
   withRosterName,
   rosterNameOf,
+  reclassText,
   newMailProblem,
   yearMismatch
 } from './studentAccounts';
@@ -2300,7 +2301,7 @@ describe('1.93.0 검토 1회차: 계정 정보 칸 예외', () => {
   });
   test('표시 이름에 명단 이름이 없으면 알리고 바꾸지 않음(학번·괄호는 괜찮음)', () => {
     const a = acct(up(27, '20101'), '20101 김하나');
-    const bad = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '표시 이름': '3학년 김하나' })], dir: [a] }));
+    const bad = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '표시 이름': '김하나 학생' })], dir: [a] }));
     expect(bad.columnIssues.some((x) => x.kind === 'profile' && /표시 이름/.test(x.text))).toBe(true);
     expect(bad.profiles || []).toHaveLength(0);
     const ok = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, '표시 이름': '20101 김하나(방송부)' })], dir: [a] }));
@@ -2426,5 +2427,63 @@ describe('1.94.0 학생 양식: 이름 칸 없이 성·이름·표시 이름, �
       return { value: [{ id: 'u1', '@odata.type': '#microsoft.graph.user' }, { id: 'g2', '@odata.type': '#microsoft.graph.group' }, { id: 'u2' }] };
     }) as never;
     expect(await loadGroupUserIds(call, 'g1')).toEqual({ u1: true, u2: true });
+  });
+});
+
+describe('1.94.0 검토 1회차: 반이 바뀐 학생의 표시 이름·성·부서', () => {
+  const H = ['학년', '반', '번호', '성', '이름(성 빼고)', '표시 이름', '새 계정', '지난 학번', '지난 계정'];
+  const read = (rows: string[][]): INyStudent[] => readStudents(withRosterName([H, ...rows])).list;
+  test('reclassText: 띄어쓰기 모양을 지키며 학년·반·번호를 바꿈', () => {
+    expect(reclassText('[1학년 1반 1번]강민규', 2, 3, 5)).toBe('[2학년 3반 5번]강민규');
+    expect(reclassText('[1학년 1반]', 2, 3, 5)).toBe('[2학년 3반]');
+    expect(reclassText('1학년1반1번 강민규', 2, 10, 12)).toBe('2학년10반12번 강민규');
+    expect(reclassText('강민규', 2, 3, 5)).toBe('강민규');
+  });
+  test('주소를 그대로 둔 학생도 [반 번호] 표시 이름·성·반 부서를 새 반으로', () => {
+    const a = acct(up(26, '10101'), '[1학년 1반 1번]강민규', { surname: '[1학년 1반]', givenName: '강민규', department: '1학년 1반' } as never);
+    const p = buildPlan(input({ list: read([['2', '3', '5', '[1학년 1반]', '강민규', '[1학년 1반 1번]강민규', a.userPrincipalName, '10101', a.userPrincipalName]]), dir: [a] }));
+    expect(p.students[0].action).toBe('keep');
+    expect(p.profiles![0].after).toEqual({ displayName: '[2학년 3반 5번]강민규', surname: '[2학년 3반]', department: '2학년 3반' });
+  });
+  test('주소를 바꾸는 학생은 새 표시 이름에도 새 반이 들어감', () => {
+    const a = acct(up(26, '10101'), '[1학년 1반 1번]강민규', { surname: '[1학년 1반]', givenName: '강민규' } as never);
+    const p = buildPlan(input({ list: read([['2', '3', '5', '[1학년 1반]', '강민규', '[1학년 1반 1번]강민규', '', '10101', a.userPrincipalName]]), dir: [a] }));
+    expect(p.students[0].action).toBe('rename');
+    expect(p.students[0].toDisplay).toBe('[2학년 3반 5번]강민규');
+    expect(p.profiles![0].after).toEqual({ surname: '[2학년 3반]' });
+  });
+  test('학번이 든 표시 이름은 주소를 그대로 둬도 새 학번으로', () => {
+    const a = acct(up(26, '10101'), '10101 김하나');
+    const p = buildPlan(input({ list: read([['2', '3', '5', '', '', '10101 김하나', a.userPrincipalName, '10101', a.userPrincipalName]]), dir: [a] }));
+    expect(p.profiles![0].after.displayName).toBe('20305 김하나');
+  });
+  test('직접 고쳐 적은 값은 그대로 씀, 수식 글자는 막음', () => {
+    const a = acct(up(26, '10101'), '[1학년 1반 1번]강민규', { surname: '[1학년 1반]' } as never);
+    const p = buildPlan(input({ list: read([['2', '3', '5', '=A1', '강민규', '[2학년 3반 5번]강민규(반장)', a.userPrincipalName, '10101', a.userPrincipalName]]), dir: [a] }));
+    expect(p.profiles![0].after.displayName).toBe('[2학년 3반 5번]강민규(반장)');
+    expect(p.columnIssues.some((x) => /수식/.test(x.text))).toBe(true);
+  });
+  test("'새 계정' 학번이 학년·반·번호와 다르면 알림만", () => {
+    const a = acct(up(26, '10101'), '김하나');
+    const p = buildPlan(input({ list: read([['2', '3', '5', '김', '하나', '', `27_20399@${D}`, '', a.userPrincipalName]]), dir: [a] }));
+    expect(p.students[0].action).toBe('rename');
+    expect(p.students[0].why).toMatch(/학번이/);
+  });
+  test('학생 이름: 표시 이름의 구분 숫자(김민준2)를 지킴, 이름 칸에 전체 이름이 든 계정', () => {
+    expect(rosterNameOf('김', '민준', '20305 김민준2')).toBe('김민준2');
+    expect(rosterNameOf('강', '강민규', '')).toBe('강민규');
+  });
+});
+
+describe('1.94.0 검토 1회차: 일부 학생 명단으로 다른 학년 반으로 옮김', () => {
+  test('옛 반 그룹(명단에 없는 학년)에서도 그 학생만 뺌', () => {
+    const a = acct(up(26, '10101'), '김하나');
+    const b = acct(up(26, '10102'), '이둘');
+    const g11 = grp('1학년 1반');
+    const g21 = grp('2학년 1반');
+    const p = buildPlan(input({ partial: true, list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName })], dir: [a, b], groupOf: { '1-1': g11, '2-1': g21 }, members: { [g11.id]: [mem(a), mem(b)], [g21.id]: [] } }));
+    const old = p.groups.find((x) => x.groupId === g11.id);
+    expect(old && old.remove.map((m) => m.userId)).toEqual([a.id]);
+    expect(p.groups.find((x) => x.groupId === g21.id)!.add.map((m) => m.userId)).toEqual([a.id]);
   });
 });
