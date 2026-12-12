@@ -1,6 +1,7 @@
 import { IMailOp } from './exoRunner';
+import { loadManagers, setManager, MANAGER_EXPAND } from './accountSync';
 import { isStatus } from './graph';
-import { IDirStudent, ISaGroup, ISaPlan, ISaSku, ISaStudent, SaProfile, SaProfileField, SA_PROFILE_LABEL, classOfGroup, idOfUpn, isStudentUpn, licViaGroupOnly, profileBody, profileOfDir, renameOrder, skuName, sortSkus, splitKoreanName } from './studentAccounts';
+import { IDirStudent, ISaGroup, ISaPerson, ISaPlan, ISaSku, ISaStudent, SaProfile, SaProfileField, SA_PROFILE_LABEL, classOfGroup, idOfUpn, isStudentUpn, licViaGroupOnly, personMail, profileBody, profileOfDir, renameOrder, skuName, sortSkus, splitKoreanName } from './studentAccounts';
 
 /**
  * 학생 계정(M365) 실제 바꾸기·되돌리기.
@@ -25,7 +26,7 @@ export const SA_KEEP_TEST = 5;
 
 export type SaCall = <T>(method: string, path: string, body?: unknown) => Promise<T>;
 
-export type SaItemKind = 'rename' | 'create' | 'groupAdd' | 'groupRemove' | 'license' | 'profile';
+export type SaItemKind = 'rename' | 'create' | 'groupAdd' | 'groupRemove' | 'license' | 'profile' | 'manager';
 export interface ISaItem {
   kind: SaItemKind;
   /** '학번 이름'(학생 작업) 또는 그룹 이름 */
@@ -54,6 +55,10 @@ export interface ISaItem {
   /** 계정 정보(성·이름·표시 이름·직함·부서·사무실·사무실 전화): 바꾸기 전·뒤 값(바꾸는 칸만) */
   pBefore?: SaProfile;
   pAfter?: SaProfile;
+  /** 관리자(매니저): 바꾸기 전·뒤 메일(''= 없음)과 계정 id */
+  mBefore?: string;
+  mAfter?: string;
+  mIds?: { [mail: string]: string };
 }
 
 export interface ISaRun {
@@ -164,6 +169,12 @@ export function itemsOf(plan: ISaPlan): ISaItem[] {
   (plan.profiles || []).forEach((p) =>
     items.push({ kind: 'profile', label: `${p.id} ${p.name}`, userId: p.userId, pBefore: { ...p.before }, pAfter: { ...p.after }, after: { upn: p.upn }, status: 'todo' })
   );
+  (plan.managers || []).forEach((m) => {
+    const ids: { [mail: string]: string } = {};
+    if (m.before && m.beforeId) ids[m.before] = m.beforeId;
+    if (m.after && m.afterId) ids[m.after] = m.afterId;
+    items.push({ kind: 'manager', label: `${m.id} ${m.name}`, userId: m.userId, mBefore: m.before, mAfter: m.after, mIds: ids, after: { upn: m.upn }, status: 'todo' });
+  });
   (plan.licenses || []).forEach((l) =>
     items.push({ kind: 'license', label: `${l.id} ${l.name}`, userId: l.userId, licAdd: l.add, licRemove: l.remove, noLocation: l.noLocation, after: { upn: l.upn }, status: 'todo' })
   );
@@ -211,6 +222,8 @@ export function createBody(s: Pick<ISaStudent, 'toUpn' | 'toDisplay' | 'grade' |
     mailNickname: s.toUpn.split('@')[0],
     userPrincipalName: s.toUpn,
     usageLocation,
+    // 연락처의 '국가 또는 지역'(1.96.0): 사용 위치가 대한민국이면 함께
+    ...(String(usageLocation || '').toUpperCase() === 'KR' ? { country: '대한민국' } : {}),
     jobTitle: p.jobTitle || '학생',
     department: p.department || `${s.grade}학년 ${s.cls}반`,
     passwordProfile: { password, forceChangePasswordNextSignIn: true }
@@ -500,6 +513,51 @@ export async function applySaPlan(deps: ISaDeps, plan: ISaPlan, opts: ISaOptions
     }
   );
 
+  // 2-2) 관리자(매니저): 새 계정은 만든 뒤. 지금 관리자가 미리 볼 때 값일 때만 바꾼다(그사이 누가 고쳤으면 덮어쓰지 않음)
+  await pool(
+    items.filter((x) => x.kind === 'manager'),
+    3,
+    async (it) => {
+      const upn = lower(it.after && it.after.upn);
+      if (!it.userId && createdId[upn]) setItem(it, { userId: createdId[upn] });
+      if (deps.test) setItem(it, { status: 'simulated' });
+      else if (!it.userId || failedUser[upn]) setItem(it, { status: 'skipped', error: '계정 만들기가 실패해 관리자도 정하지 않음' });
+      else if (items.some((x) => x.kind === 'rename' && x.userId === it.userId && x.status === 'failed')) setItem(it, { status: 'skipped', error: '주소 바꾸기가 실패해 관리자도 바꾸지 않음' });
+      else {
+        const fresh = !!createdId[upn] && createdId[upn] === it.userId;
+        for (let k = 0; ; k++) {
+          try {
+            if (!fresh) {
+              const u = await deps.call<IDirStudent>('GET', `/users/${it.userId}?$select=id&${MANAGER_EXPAND}`);
+              const cur = personMail(u.manager);
+              if (cur === (it.mAfter || '')) {
+                setItem(it, { status: 'skipped', note: '이미 그 관리자였음' });
+                break;
+              }
+              if (cur !== (it.mBefore || '')) {
+                setItem(it, { status: 'skipped', note: `그사이 누가 관리자를 ${cur || '(없음)'}(으)로 바꿔 두어 덮어쓰지 않음`, warn: true });
+                break;
+              }
+            }
+            await setManager(deps.call, it.userId as string, it.mAfter || '', it.mIds);
+            setItem(it, { status: 'done' });
+            break;
+          } catch (e) {
+            // 막 만든 계정이 아직 안 퍼졌으면 기다렸다 다시
+            if (fresh && statusOf(e) === 404 && k < waits.length) {
+              await sleep(waits[k]);
+              continue;
+            }
+            setItem(it, { status: 'failed', error: `관리자(매니저): ${saErrText(e)}` });
+            break;
+          }
+        }
+      }
+      tick(it.label);
+      await save();
+    }
+  );
+
   // 3) 그룹: 넣기 먼저, 빼기 나중(넣기가 실패한 학생은 옛 반에서 빼지 않음)
   const addFailed: { [uid: string]: boolean } = {};
   await pool(
@@ -727,6 +785,31 @@ export async function rollbackSaRun(deps: ISaDeps, at: string, opts: { deleteCre
     tick(it.label);
     await save();
   }
+  // 관리자(매니저): 지금 관리자가 이번에 정한 관리자일 때만 예전 관리자로
+  for (const it of todo.filter((x) => x.kind === 'manager')) {
+    try {
+      if (!it.userId) Object.assign(it, { status: 'rolledBack', note: '계정을 만들지 못해 되돌릴 것 없음' });
+      else {
+        const u = await deps.call<IDirStudent>('GET', `/users/${it.userId}?$select=id&${MANAGER_EXPAND}`);
+        const cur = personMail(u.manager);
+        if (cur === (it.mBefore || '')) Object.assign(it, { status: 'rolledBack', error: undefined });
+        else if (cur === (it.mAfter || '')) {
+          try {
+            await setManager(deps.call, it.userId, it.mBefore || '', it.mIds);
+            Object.assign(it, { status: 'rolledBack', error: undefined });
+          } catch (e) {
+            // 학생 계정은 방금 읽었으니 404는 예전 관리자 계정이 없어진 것
+            Object.assign(it, { status: 'rollbackFailed', error: statusOf(e) === 404 ? `예전 관리자(매니저) ${it.mBefore} 계정을 찾지 못해 되돌리지 못했습니다.` : saErrText(e) });
+          }
+        } else Object.assign(it, { status: 'rolledBack', error: undefined, note: `그사이 누가 관리자를 ${cur || '(없음)'}(으)로 바꿔 두어 그대로 둠` });
+      }
+    } catch (e) {
+      if (statusOf(e) === 404) Object.assign(it, { status: 'rolledBack', error: undefined, note: '계정이 지워져 있어 되돌릴 것 없음' });
+      else Object.assign(it, { status: 'rollbackFailed', error: saErrText(e) });
+    }
+    tick(it.label);
+    await save();
+  }
   // 주소: 바꾼 순서의 반대로
   for (const it of todo.filter((x) => x.kind === 'rename').reverse()) {
     try {
@@ -926,8 +1009,20 @@ async function allPages<V>(call: SaCall, path: string): Promise<V[]> {
   return out;
 }
 
+const DIR_SELECT = 'id,userPrincipalName,displayName,mail,department,givenName,surname,jobTitle,officeLocation,businessPhones,accountEnabled,usageLocation,proxyAddresses,onPremisesSyncEnabled,assignedLicenses,licenseAssignmentStates,createdDateTime';
+/** 학생 계정(관리자(매니저)까지)과 관리자 칸을 찾을 학교 계정 전체. 관리자를 못 읽으면 manager는 undefined(관리자 칸은 바꾸지 않음) */
+export async function loadDirPeople(call: SaCall): Promise<{ students: IDirStudent[]; people: ISaPerson[] }> {
+  const all = await allPages<IDirStudent>(call, `/users?$select=${DIR_SELECT}&$top=999`);
+  await loadManagers(call, all);
+  return {
+    students: all.filter((u) => isStudentUpn(u.userPrincipalName)),
+    people: all.filter((u) => !/#EXT#/i.test(u.userPrincipalName)).map((u) => ({ id: u.id, mail: u.mail, userPrincipalName: u.userPrincipalName, displayName: u.displayName, accountEnabled: u.accountEnabled }))
+  };
+}
+
+/** 학생 계정만(관리자는 읽지 않음, manager = undefined) */
 export async function loadDirStudents(call: SaCall): Promise<IDirStudent[]> {
-  const all = await allPages<IDirStudent>(call, '/users?$select=id,userPrincipalName,displayName,mail,department,givenName,surname,jobTitle,officeLocation,businessPhones,accountEnabled,usageLocation,proxyAddresses,onPremisesSyncEnabled,assignedLicenses,licenseAssignmentStates,createdDateTime&$top=999');
+  const all = await allPages<IDirStudent>(call, `/users?$select=${DIR_SELECT}&$top=999`);
   return all.filter((u) => isStudentUpn(u.userPrincipalName));
 }
 
@@ -1038,9 +1133,9 @@ export interface IAccountList {
  * 지난 학번·지난 계정은 재학생의 지금 계정을 정확히 찾는 칸. 마지막 열은 앱이 읽지 않는 참고 칸.
  */
 /** 1.94: '이름' 칸 없이 성·이름(성 빼고)·표시 이름으로(학생 이름은 앱이 이 칸들로 만듦), '새 계정' 칸으로 주소를 정함 */
-export const UPLOAD_HEADERS = ['학년', '반', '번호', '성', '이름(성 빼고)', '표시 이름', '새 계정', '지난 학번', '지난 계정', '반 그룹', '추가 그룹', '라이선스', '직함', '부서', '사무실', '사무실 전화', '참고(앱이 읽지 않음)'];
+export const UPLOAD_HEADERS = ['학년', '반', '번호', '성', '이름(성 빼고)', '표시 이름', '새 계정', '지난 학번', '지난 계정', '반 그룹', '추가 그룹', '라이선스', '직함', '부서', '사무실', '사무실 전화', '관리자(매니저)', '참고(앱이 읽지 않음)'];
 /** 비워도 되는 바꾸기 칸(반 그룹·추가 그룹·라이선스·계정 정보) */
-export const UPLOAD_OPTIONAL = ['성', '이름(성 빼고)', '표시 이름', '새 계정', '반 그룹', '추가 그룹', '라이선스', '직함', '부서', '사무실', '사무실 전화'];
+export const UPLOAD_OPTIONAL = ['성', '이름(성 빼고)', '표시 이름', '새 계정', '반 그룹', '추가 그룹', '라이선스', '직함', '부서', '사무실', '사무실 전화', '관리자(매니저)'];
 /** 올리기 양식에서 새 학년도 값을 적는 열 수(앞에서부터: 학년·반·번호) */
 export const UPLOAD_NEW_COLS = 3;
 /** 그룹을 골라 받은 일부 학생 양식의 시트 이름(올리면 '일부 학생 명단'으로 읽음) */
@@ -1059,6 +1154,7 @@ export const UPLOAD_HELP = [
   "'반 그룹': 비워 두면 새 반의 반 그룹(예: 1학년 10반 → 110@ 메일 그룹)에 넣고 옛 반 그룹에서 뺍니다. 다른 그룹에 넣을 학생만 그 그룹 메일 주소(예: 110@학교 도메인 또는 110)를 적습니다.",
   "'추가 그룹': 반 그룹 말고 더 넣을 그룹(동아리·학년 전체·방과후 등)을 적습니다. 여럿이면 쉼표(,)로 나눕니다(예: grade1@daejin.sen.hs.kr, 과학동아리). 그룹 메일 주소나 정확한 그룹 이름으로 적고(이름에 쉼표가 있으면 메일 주소로), 적은 그룹에 넣기만 합니다(다른 회원은 빼지 않음). 메일 그룹은 반 그룹 모양이거나 관리 › 메일 그룹 자동 실행에서 허용한 그룹이면 자동 실행기로, 아니면 명령 파일로 넣습니다.",
   "'성'·'이름(성 빼고)'·'표시 이름'·'직함'·'부서'·'사무실'·'사무실 전화': 학생 계정의 정보를 바꿉니다. 비워 두면 그대로 둡니다(표시 이름은 화면의 이름 형식, 부서는 '1학년 3반', 직함은 새 계정이면 '학생'). 적은 칸만 바꾸고, 적은 값이 앱이 정하는 값보다 먼저입니다. 칸을 지우려면 '-'를 적습니다(표시 이름은 지울 수 없고, 새 계정·주소 바꾸는 학생의 부서·새 계정의 직함은 '-'면 앱이 정하는 값). 새 계정은 성·이름을 비우면 명단 이름으로 나눠 채웁니다(남궁·황보 같은 두 글자 성은 목록대로, 그 밖의 4글자 이름은 비움). 표시 이름에는 학생 이름이 그대로 들어가야 합니다(예: 김민준, 20305 김민준, [1학년 1반 1번]김민준). 받은 양식에는 부서 말고는 지금 값이 채워져 있습니다. 반이 바뀐 학생의 표시 이름·성을 그대로 두면 그 안의 학번과 'N학년 N반 N번'을 앱이 새 값으로 고치고, 부서가 'N학년 N반' 모양이면 새 반으로 바꿉니다(미리 보기에서 확인). 수식(=…)은 값으로 붙여넣기 합니다.",
+  "'관리자(매니저)': 그 학생의 매니저(담임 선생님)의 학교 메일을 적습니다(Teams·Outlook 조직도에 보임, 앱 관리자나 Microsoft 365 관리자 역할과는 다름). 한 반 학생에게는 같은 담임 메일을 적습니다(한 칸에 적고 아래로 끌어 채우기). 선생님 메일은 선생님 계정 양식의 '메일' 칸에서 볼 수 있습니다. 비워 두면 그대로 두고, '-' 하나만 적으면 매니저를 지웁니다. 새 계정은 만든 뒤 정합니다. 학생·로그인이 막힌 계정은 매니저로 정할 수 없습니다. 받은 양식에는 지금 매니저가 채워져 있습니다(읽지 못했으면 비어 있고, 그대로 올리면 바뀌지 않음).",
   "'라이선스': 비워 두면 지금 라이선스를 그대로 둡니다(새 계정은 화면에서 고른 라이선스). 적으면 적은 라이선스만 남깁니다(여럿이면 쉼표로 나눔, 예: Office 365 A1 (학생)). '없음'이라고 적으면 직접 받은 라이선스를 모두 회수합니다. 그룹으로 받은 라이선스는 이 칸에 채우지 않고 '참고' 칸에 보이며, 앱이 넣거나 빼지 않습니다(라이선스를 주는 그룹에서 관리).",
   "'참고(앱이 읽지 않음)' 칸은 지금 반·지금 그룹·확인할 점을 적어 둔 칸입니다. 고치거나 지워도 됩니다.",
   '머리글(색칠된 첫 줄) 이름은 바꾸거나 지우지 않습니다. 다른 파일에서 복사할 때는 값으로 붙여넣기(붙여넣기 › 값만 붙여넣기) 합니다.',
@@ -1159,6 +1255,7 @@ export function accountList(
         licDirect,
         licGroup: skus.length ? licGroup : [],
         prof: profileOfDir(u),
+        mgr: personMail(u.manager),
         disp: String(u.displayName || '').trim(),
         mismatch: notes.indexOf('학번 반과 그룹 반이 다름') >= 0,
         // 지금 학년도 주소 먼저, 그다음 학번 순
@@ -1214,7 +1311,7 @@ export function accountList(
       // 계정 정보는 성·이름·직함·사무실·사무실 전화만 지금 값으로(표시 이름·부서는 옛 학번·옛 반이 남지 않게 비움)
       const p = r.prof;
       // 표시 이름·새 계정은 지금 값(그대로 두면 바뀌지 않음, 주소 바꾸는 학생의 옛 표시 이름은 새 학번으로 앱이 고침)
-      return ['', '', '', p.surname, p.givenName, r.disp, upn, id, upn, '', '', r.licKnown ? r.licDirect.join(', ') : '', p.jobTitle, '', p.officeLocation, p.businessPhones, note];
+      return ['', '', '', p.surname, p.givenName, r.disp, upn, id, upn, '', '', r.licKnown ? r.licDirect.join(', ') : '', p.jobTitle, '', p.officeLocation, p.businessPhones, r.mgr, note];
     });
   const uploadOtherYear = rows.filter((r) => r.usable && !r.inClass && !(main ? r.pre === main : !r.pre)).length;
   return { rows: rows.map((r) => r.row), sheets, excluded: rows.filter((r) => !r.handOut).length, prefixes: many ? pres : [], upload, uploadOtherYear, uploadPrefix: main || '', uploadGroupLic: uploadSrc.filter((r) => r.licGroup.length > 0).length };

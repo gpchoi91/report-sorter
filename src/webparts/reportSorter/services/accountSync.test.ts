@@ -57,7 +57,8 @@ function user(id: string, o: Partial<IAcctUser> = {}): IAcctUser {
     businessPhones: o.businessPhones === undefined ? ['100'] : o.businessPhones,
     officeLocation: o.officeLocation === undefined ? '본관 교무실' : o.officeLocation,
     accountEnabled: o.accountEnabled === undefined ? true : o.accountEnabled,
-    onPremisesSyncEnabled: o.onPremisesSyncEnabled === undefined ? null : o.onPremisesSyncEnabled
+    onPremisesSyncEnabled: o.onPremisesSyncEnabled === undefined ? null : o.onPremisesSyncEnabled,
+    ...('manager' in o ? { manager: o.manager } : {})
   };
 }
 
@@ -97,7 +98,25 @@ class FakeTenant {
       ...o
     };
   }
+  public managerCalls: { method: string; id: string; to?: string }[] = [];
   public call = async <T,>(method: string, path: string, body?: unknown, _h?: Record<string, string>, scopes?: string[]): Promise<T> => {
+    const mg = /^\/users\/([^/?]+)\/manager\/\$ref$/.exec(path);
+    if (mg) {
+      const id = decodeURIComponent(mg[1]);
+      const ref = String(((body || {}) as { '@odata.id'?: string })['@odata.id'] || '');
+      const to = ref ? decodeURIComponent(ref.split('/').pop() || '') : undefined;
+      this.managerCalls.push({ method, id, to });
+      if (this.fail[id]) throw Object.assign(new Error('x'), { status: this.fail[id].status });
+      const cur = this.users[id];
+      if (method === 'DELETE') {
+        if (!cur.manager) throw Object.assign(new Error('nf'), { status: 404 });
+        this.users[id] = { ...cur, manager: null };
+      } else {
+        const t = this.users[to as string];
+        this.users[id] = { ...cur, manager: { id: t.id, mail: t.mail, userPrincipalName: t.userPrincipalName, displayName: t.displayName } };
+      }
+      return undefined as unknown as T;
+    }
     const m = /^\/users\/([^?]+)/.exec(path);
     if (method === 'GET' && path.indexOf('/users?') === 0) return { value: Object.keys(this.users).map((k) => this.users[k]) } as unknown as T;
     if (method === 'GET' && path.indexOf('/me') === 0) return { id: this.meId } as unknown as T;
@@ -356,7 +375,8 @@ describe('지금 값과 비교(미리 보기)', () => {
       officeLocation: '',
       surname: '',
       givenName: '',
-      displayName: '선생a'
+      displayName: '선생a',
+      manager: ''
     });
   });
 
@@ -378,7 +398,7 @@ describe('PATCH 본문·계획 비교', () => {
     mail: 'a@school.kr',
     userId: 'a',
     displayName: 'a',
-    before: { department: before, jobTitle: '', businessPhones: '', officeLocation: '', surname: '', givenName: '', displayName: 'a' },
+    before: { department: before, jobTitle: '', businessPhones: '', officeLocation: '', surname: '', givenName: '', displayName: 'a', manager: '' },
     after: { department: after },
     warnings: []
   });
@@ -542,7 +562,7 @@ describe('바꾸기 실행', () => {
   it('57. 지우기도 실제로 비운다', async () => {
     const t = new FakeTenant([user('a')]);
     await applyAcctPlan(t.deps(), changesFor(t, [['선생a', 'a@school.kr', '-', '', '-', '-']]));
-    expect(valuesOf(t.users.a)).toEqual({ department: '', jobTitle: '교사', businessPhones: '', officeLocation: '', surname: '', givenName: '', displayName: '선생a' });
+    expect(valuesOf(t.users.a)).toEqual({ department: '', jobTitle: '교사', businessPhones: '', officeLocation: '', surname: '', givenName: '', displayName: '선생a', manager: '' });
   });
 });
 
@@ -763,8 +783,9 @@ describe('양식', () => {
 
   it('78. 지금 값 양식 줄 모양', () => {
     const rows = acctTemplateRows([user('a', { mail: null })]);
-    expect(rows[0]).toEqual(ACCT_HEADERS);
+    expect(rows[0]).toEqual(ACCT_HEADERS.slice(0, 8));
     expect(rows[1]).toEqual(['a@school.kr', '', '', '선생a', '교무부', '교사', '100', '본관 교무실']);
+    expect(acctTemplateRows([user('a', { mail: null, manager: null })])[1]).toEqual(['a@school.kr', '', '', '선생a', '교무부', '교사', '100', '본관 교무실', '']);
   });
 });
 
@@ -1008,5 +1029,126 @@ describe('1.93.0 검토 2회차: 예전·새 머리글', () => {
   test('예전 양식(이름·직책·내선)과 새 양식(이름(확인용)·직함·사무실 전화) 모두 읽음', () => {
     expect(['이름', '메일', '부서', '직책', '내선', '사무실'].map(headerField)).toEqual(['name', 'mail', 'department', 'jobTitle', 'businessPhones', 'officeLocation']);
     expect(['이름(확인용)', '직함', '사무실 전화', '성', '이름(성 빼고)', '표시 이름'].map(headerField)).toEqual(['name', 'jobTitle', 'businessPhones', 'surname', 'givenName', 'displayName']);
+  });
+});
+
+describe('1.96.0 관리자(매니저) 칸', () => {
+  const HM = ['메일', '부서', '관리자(매니저)'];
+  const mgr = (u: IAcctUser): IAcctUser['manager'] => ({ id: u.id, mail: u.mail, userPrincipalName: u.userPrincipalName, displayName: u.displayName });
+  const tenant = (): FakeTenant => {
+    const boss = user('boss', { manager: null });
+    const boss2 = user('boss2', { manager: null });
+    return new FakeTenant([boss, boss2, user('a', { manager: mgr(boss) }), user('b', { manager: null }), user('c', { manager: undefined })]);
+  };
+  const plan = (t: FakeTenant, rows: string[][]): ReturnType<typeof buildAcctPlan> => buildAcctPlan(parse([HM].concat(rows)), Object.keys(t.users).map((k) => t.users[k]));
+  test('머리글: 관리자·매니저·상사 모두 관리자 칸', () => {
+    expect(['관리자(매니저)', '관리자', '매니저', '상사', 'Manager', '관리자 메일'].map(headerField)).toEqual(['manager', 'manager', 'manager', 'manager', 'manager', 'manager']);
+  });
+  test('바꾸기·되돌리기: PATCH가 아니라 manager 연결, 되돌리면 예전 관리자로', async () => {
+    const t = tenant();
+    const p = plan(t, [['a@school.kr', '', 'BOSS2@school.kr'], ['b@school.kr', '', 'boss@school.kr']]);
+    expect(errs(p)).toEqual([]);
+    expect(p.changes.map((c) => c.after)).toEqual([{ manager: 'boss2@school.kr' }, { manager: 'boss@school.kr' }]);
+    const r = await applyAcctPlan(t.deps(), p.changes);
+    expect(r.ok).toBe(2);
+    expect(t.patches).toHaveLength(0);
+    expect(t.users.a.manager && t.users.a.manager.id).toBe('boss2');
+    expect(t.users.b.manager && t.users.b.manager.id).toBe('boss');
+    const back = await rollbackAcctRun(t.deps(), r.run.at);
+    expect(back.ok).toBe(2);
+    expect(t.users.a.manager && t.users.a.manager.id).toBe('boss');
+    expect(t.users.b.manager).toBeNull();
+  });
+  test("'-'는 관리자 지우기, 없던 분은 바꿀 것 없음", async () => {
+    const t = tenant();
+    const p = plan(t, [['a@school.kr', '', '-'], ['b@school.kr', '', '-']]);
+    expect(p.changes.map((c) => c.mail)).toEqual(['a@school.kr']);
+    expect(p.same).toBe(1);
+    await applyAcctPlan(t.deps(), p.changes);
+    expect(t.managerCalls).toEqual([{ method: 'DELETE', id: 'a', to: undefined }]);
+    expect(t.users.a.manager).toBeNull();
+  });
+  test('없는 계정·자기 자신·메일 모양 아님·학생은 관리자 칸만 건너뜀, 관리자를 못 읽은 분은 한 번에 알림', () => {
+    const t = tenant();
+    t.users.s = user('s', { userPrincipalName: '24_10101@school.kr', mail: '24_10101@school.kr' });
+    const p = plan(t, [['a@school.kr', '부서a', 'nobody@school.kr'], ['b@school.kr', '', 'b@school.kr'], ['c@school.kr', '교무부2', 'boss@school.kr'], ['boss@school.kr', '', '홍길동'], ['boss2@school.kr', '', '24_10101@school.kr']]);
+    expect(errs(p)).toEqual([]);
+    const w = warns(p).join('\n');
+    expect(w).toContain('nobody@school.kr 계정을 Microsoft 365에서 찾지 못했습니다');
+    expect(w).toContain('자기 자신');
+    expect(w).toContain("'홍길동'은(는) 메일 주소 모양이 아니라");
+    expect(w).toContain('학생 계정입니다');
+    expect(w).toContain('1명의 관리자 칸은 바꾸지 않습니다');
+    expect(p.changes.map((c) => [c.mail, c.after])).toEqual([['a@school.kr', { department: '부서a' }], ['c@school.kr', { department: '교무부2' }]]);
+  });
+  test('로그인 주소로 적어도 같은 사람이면 바꾸지 않고, 다르면 메일 모양으로 기록해 확인·되돌리기가 맞음', async () => {
+    const t = tenant();
+    t.users.boss2 = { ...t.users.boss2, userPrincipalName: 'b2.upn@school.kr', mail: 'boss2@school.kr' };
+    t.users.boss = { ...t.users.boss, userPrincipalName: 'boss.upn@school.kr' };
+    const p = plan(t, [['a@school.kr', '', 'BOSS.UPN@school.kr'], ['b@school.kr', '', 'b2.upn@school.kr']]);
+    expect(p.same).toBe(1);
+    expect(p.changes.map((c) => c.after)).toEqual([{ manager: 'boss2@school.kr' }]);
+    const r = await applyAcctPlan(t.deps(), p.changes);
+    expect(r.ok).toBe(1);
+    expect(r.unverified).toBe(0);
+    const back = await rollbackAcctRun(t.deps(), r.run.at);
+    expect(back.ok).toBe(1);
+    expect(t.users.b.manager).toBeNull();
+  });
+  test('다른 칸은 바뀌고 관리자만 실패하면 일부 성공, 되돌리기에 다른 칸도 남음. 빈 칸 지우기는 관리자를 지우지 않음', async () => {
+    const t = tenant();
+    const p = plan(t, [['a@school.kr', '새부서', 'boss2@school.kr']]);
+    const call = t.call;
+    t.call = async <T,>(m: string, path: string, b?: unknown, h?: Record<string, string>, sc?: string[]): Promise<T> => {
+      if (/manager/.test(path) && m !== 'GET') throw Object.assign(new Error('x'), { status: 400 });
+      return call<T>(m, path, b, h, sc);
+    };
+    const r = await applyAcctPlan(t.deps(), p.changes);
+    expect(r.partial).toBe(1);
+    expect(r.run.items[0].error).toContain('관리자(매니저)를 바꾸지 못했습니다');
+    // eslint-disable-next-line require-atomic-updates
+    t.call = call;
+    const back = await rollbackAcctRun(t.deps(), r.run.at);
+    expect(back.ok).toBe(1);
+    expect(t.users.a.department).toBe('교무부');
+    const p2 = buildAcctPlan(parse([HM, ['a@school.kr', '', '']]), Object.keys(t.users).map((k) => t.users[k]), { blankClears: true });
+    expect(p2.changes.map((c) => Object.keys(c.after))).toEqual([['department']]);
+  });
+  test('관리자를 못 읽은 지금 값 양식에는 관리자 칸이 없음', () => {
+    const rows = acctTemplateRows([user('x'), user('y', { manager: null })]);
+    expect(rows[0]).not.toContain('관리자(매니저)');
+    expect(rows[1]).toHaveLength(8);
+  });
+  test('테스트 주소: 관리자는 누구 계정이든 바꾸지 않음', async () => {
+    const t = tenant();
+    t.meId = 'a';
+    const p = plan(t, [['a@school.kr', '', 'boss2@school.kr']]);
+    const r = await applyAcctPlan(t.deps({ test: true }), p.changes);
+    expect(r.simulated).toBe(1);
+    expect(t.managerCalls).toHaveLength(0);
+  });
+  test('지금 값 양식에 관리자 메일, 관리자를 한꺼번에 읽기(쪽 넘김)', async () => {
+    const t = tenant();
+    delete t.users.c;
+    const rows = acctTemplateRows(Object.keys(t.users).map((k) => t.users[k]));
+    expect(rows[0][8]).toBe('관리자(매니저)');
+    expect(rows.find((r) => r[0] === 'a@school.kr')![8]).toBe('boss@school.kr');
+    const calls: string[] = [];
+    const call = async <T,>(m: string, path: string): Promise<T> => {
+      calls.push(path);
+      if (path.indexOf('$expand=manager') >= 0) {
+        if (path.indexOf('page2') >= 0) return { value: [{ id: 'y', manager: { id: 'x', mail: 'X@s.kr' } }] } as unknown as T;
+        return { value: [{ id: 'x' }], '@odata.nextLink': 'https://graph.microsoft.com/v1.0/users?page2&$expand=manager' } as unknown as T;
+      }
+      return { value: [user('x'), user('y')] } as unknown as T;
+    };
+    const list = await loadAcctUsers(call);
+    expect(list.map((u) => u.manager === null ? 'none' : u.manager ? u.manager.mail : 'unknown')).toEqual(['none', 'X@s.kr']);
+    expect(valuesOf(list[1]).manager).toBe('x@s.kr');
+    const bad = await loadAcctUsers(async <T,>(m: string, path: string): Promise<T> => {
+      if (path.indexOf('$expand') >= 0) throw new Error('no');
+      return { value: [user('x')] } as unknown as T;
+    });
+    expect(bad[0].manager).toBeUndefined();
   });
 });

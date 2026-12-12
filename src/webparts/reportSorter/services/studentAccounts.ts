@@ -38,7 +38,21 @@ export interface IDirStudent {
   jobTitle?: string;
   officeLocation?: string;
   businessPhones?: string[];
+  /** 관리자(매니저, 1.96.0). undefined = 읽지 못함, null = 없음 */
+  manager?: ISaPerson | null;
 }
+
+/** 학교 계정 한 명(관리자(매니저) 칸을 찾을 때) */
+export interface ISaPerson {
+  id: string;
+  mail?: string | null;
+  userPrincipalName?: string | null;
+  displayName?: string | null;
+  accountEnabled?: boolean | null;
+}
+/** 관리자 메일(소문자, 없거나 모르면 '') */
+export const personMail = (p: ISaPerson | null | undefined): string => (p ? String(p.mail || p.userPrincipalName || '').trim().toLowerCase() : '');
+const MANAGER_COL = ['관리자(매니저)', '관리자', '매니저', '상사', '관리자 메일', '매니저 메일', 'manager'].map((x) => String(x).replace(/[\s_·.()]/g, '').toLowerCase());
 
 export interface ISaGroup {
   id: string;
@@ -487,6 +501,24 @@ export interface ISaStudent {
   licWant?: string[];
   /** 계정 정보 칸에 적은 값(성·이름·표시 이름·직함·부서·사무실·사무실 전화) */
   profile?: SaProfile;
+  /** '관리자(매니저)' 칸: 관리자 메일('' = 지우기), 찾은 계정 id */
+  manager?: string;
+  managerId?: string;
+  managerName?: string;
+}
+
+/** 관리자(매니저) 바꾸기(1.96.0). userId가 없으면 이번에 만드는 계정(만든 뒤 정함) */
+export interface ISaManagerOp {
+  id: string;
+  name: string;
+  userId?: string;
+  upn: string;
+  before: string;
+  beforeId?: string;
+  after: string;
+  afterId?: string;
+  /** 새 관리자 이름(미리 보기) */
+  afterName?: string;
 }
 
 /** 라이선스 바꾸기(재학생: 원하는 것만 남김. 새 계정은 만들 때 넣음) */
@@ -535,6 +567,8 @@ export interface ISaPlan {
   licenses: ISaLicOp[];
   /** 계정 정보 바꾸기(이미 있는 계정) */
   profiles?: ISaProfileOp[];
+  /** 관리자(매니저) 바꾸기 */
+  managers?: ISaManagerOp[];
   /** '라이선스'·'반 그룹'·'추가 그룹'·계정 정보 칸을 알아보지 못한 학생(그 학생은 그 일만 하지 않음) */
   columnIssues: { id: string; name: string; text: string; kind: 'group' | 'license' | 'extra' | 'profile' }[];
 }
@@ -571,6 +605,8 @@ export interface ISaPlanInput {
   extraGroups?: ISaGroup[];
   /** '라이선스' 칸 이름을 찾을 구독 목록 */
   skus?: Pick<ISaSku, 'skuId' | 'skuPartNumber'>[];
+  /** '관리자(매니저)' 칸 메일을 찾을 학교 계정 전체(없으면 관리자 칸은 바꾸지 않음) */
+  people?: ISaPerson[];
 }
 
 /** 학생 계정 모양: 학번(3~5자리) 또는 '학년도2자리_학번'으로 시작하는 주소(숫자로 시작하는 교직원 계정은 아님) */
@@ -909,6 +945,45 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
       if (p.givenName === undefined) p.givenName = st.name;
       st.profile = p;
     }
+    // '관리자(매니저)' 칸(1.96.0): 메일로 계정을 찾는다. '-'는 지우기
+    const mraw = rawOf(src, MANAGER_COL).replace(/\s+/g, '');
+    if (mraw && active(st)) {
+      const clear = isProfileClear(mraw);
+      // 엑셀 하이퍼링크 복사(mailto:, 이름 <메일>)도 메일만
+      const mm = clear ? '' : (/<([^>]+)>/.exec(mraw) || [])[1] ? lower((/<([^>]+)>/.exec(mraw) || [])[1]).replace(/^mailto:/, '') : lower(mraw).replace(/^mailto:/, '');
+      const curMgr = curDir ? curDir.manager : undefined;
+      // 지금 값 양식을 그대로 올린 학생(지금 관리자와 같음)은 검사 없이 넘어간다
+      const same = !!curDir && curMgr !== undefined && personMail(curMgr) === mm && st.action !== 'create';
+      const found = mm ? (input.people || []).filter((u) => lower(u.mail || '') === mm || lower(u.userPrincipalName || '') === mm) : [];
+      const problem = same
+        ? ''
+        : st.synced && st.action !== 'create'
+          ? '학교 서버(온프레미스)에서 동기화되는 계정이라 관리자(매니저)는 여기서 바꾸지 않습니다.'
+          : !clear && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mm)
+            ? `'관리자(매니저)' 칸(${mraw})은 메일 주소 모양이 아니라 바꾸지 않습니다. 담임 등 선생님의 학교 메일을 적어 주세요.`
+            : !clear && !input.people
+              ? '학교 계정 목록을 읽지 못해 관리자(매니저)는 바꾸지 않습니다. 잠시 뒤 \'다시 읽기\'를 누르고 다시 올려 주세요.'
+              : mm && !found.length
+                ? `관리자(매니저) ${mm} 계정을 찾지 못해 바꾸지 않습니다. 학교 메일이 맞는지 확인해 주세요.`
+                : found.length > 1
+                  ? `관리자(매니저) ${mm}을(를) 쓰는 계정이 여럿이라 누구인지 정할 수 없어 바꾸지 않습니다.`
+                  : found.length && st.userId && found[0].id === st.userId
+                    ? '자기 자신을 관리자(매니저)로 정할 수 없습니다.'
+                    : found.length && isStudentUpn(String(found[0].userPrincipalName || ''))
+                      ? `관리자(매니저) ${mm}은(는) 학생 계정입니다. 선생님 메일을 적어 주세요.`
+                      : found.length && found[0].accountEnabled === false
+                        ? `관리자(매니저) ${mm}은(는) 로그인이 막힌(사용 중지) 계정이라 바꾸지 않습니다.`
+                        : '';
+      if (problem) columnIssues.push({ id: st.id, name: st.name, text: problem, kind: 'profile' });
+      else if (!same) {
+        // 지금 값과 같은 모양(메일, 없으면 로그인 주소)으로
+        st.manager = found.length ? personMail(found[0]) : mm;
+        if (found.length) {
+          st.managerId = found[0].id;
+          st.managerName = String(found[0].displayName || '');
+        }
+      }
+    }
     const extra = extraColOf(src);
     if (extra.length && active(st)) {
       extra.forEach((t) => {
@@ -1120,7 +1195,28 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
       if (Object.keys(after).length) profiles.push({ id: s.id, name: s.name, userId: s.userId as string, upn: s.toUpn, before, after });
     });
 
-  return { year, domain, students, groups, groupIssues, leaving, grades, licenses, profiles, columnIssues };
+  // 관리자(매니저): 이미 있는 계정은 지금 관리자와 다를 때만, 새 계정은 적은 관리자가 있을 때만(만든 뒤 정함)
+  const managers: ISaManagerOp[] = [];
+  students
+    .filter((s) => s.manager !== undefined && (s.action === 'keep' || s.action === 'rename' || s.action === 'create'))
+    .forEach((s) => {
+      const after = s.manager as string;
+      if (s.action === 'create') {
+        if (after) managers.push({ id: s.id, name: s.name, upn: s.toUpn, before: '', after, afterId: s.managerId, afterName: s.managerName });
+        return;
+      }
+      const d = s.userId ? dirById[s.userId] : undefined;
+      if (!d) return;
+      if (d.manager === undefined) {
+        columnIssues.push({ id: s.id, name: s.name, text: '지금 관리자(매니저)를 읽지 못해 관리자(매니저) 칸은 바꾸지 않습니다. 잠시 뒤 \'다시 읽기\'를 누르고 다시 올려 주세요.', kind: 'profile' });
+        return;
+      }
+      const before = personMail(d.manager);
+      if (before === after || (!!d.manager && !!s.managerId && d.manager.id === s.managerId)) return;
+      managers.push({ id: s.id, name: s.name, userId: d.id, upn: s.toUpn, before, beforeId: d.manager ? d.manager.id : undefined, after, afterId: s.managerId, afterName: s.managerName });
+    });
+
+  return { year, domain, students, groups, groupIssues, leaving, grades, licenses, profiles, managers, columnIssues };
 }
 
 /** 주소 바꾸기 순서: 새 주소를 지금 쓰는 계정이 먼저 비켜야 한다. 돌아 물리면 cycle */
@@ -1151,12 +1247,12 @@ export function renameOrder(students: ISaStudent[]): { order: ISaStudent[]; cycl
 /** 한 학생만 먼저 해 보기: 그 학생의 계정 작업과 그 학생이 걸린 그룹 넣기·빼기만 남긴다 */
 export function restrictPlan(plan: ISaPlan, id: string): ISaPlan {
   const s = plan.students.find((x) => x.id === id);
-  if (!s) return { ...plan, students: [], groups: [], leaving: [], licenses: [], profiles: [] };
+  if (!s) return { ...plan, students: [], groups: [], leaving: [], licenses: [], profiles: [], managers: [] };
   const mine = (u: { userId?: string; upn: string }): boolean => (s.userId ? u.userId === s.userId : false) || lower(u.upn) === s.toUpn || (!!s.fromUpn && lower(u.upn) === lower(s.fromUpn));
   const groups = plan.groups
     .map((g) => ({ ...g, add: g.add.filter(mine), remove: g.remove.filter(mine) }))
     .filter((g) => g.add.length || g.remove.length);
-  return { ...plan, students: [s], groups, leaving: [], licenses: (plan.licenses || []).filter((l) => l.id === s.id), profiles: (plan.profiles || []).filter((l) => l.id === s.id) };
+  return { ...plan, students: [s], groups, leaving: [], licenses: (plan.licenses || []).filter((l) => l.id === s.id), profiles: (plan.profiles || []).filter((l) => l.id === s.id), managers: (plan.managers || []).filter((l) => l.id === s.id) };
 }
 
 export interface ISaCounts {
@@ -1175,6 +1271,8 @@ export interface ISaCounts {
   license: number;
   /** 계정 정보(성·이름·직함 등) 바꿀 재학생 */
   profile: number;
+  /** 관리자(매니저) 바꿀 학생(새 계정 포함) */
+  manager: number;
   /** 이름만으로 찾아 주소를 바꾸는 학생 */
   byName: number;
   /** 못 찾아 새로 만드는 2·3학년 */
@@ -1196,6 +1294,7 @@ export function planCounts(p: ISaPlan): ISaCounts {
     exRemove: p.groups.filter((g) => g.exchange).reduce((t, g) => t + g.remove.length, 0),
     license: (p.licenses || []).length,
     profile: (p.profiles || []).length,
+    manager: (p.managers || []).length,
     byName: p.students.filter((s) => s.byName && s.action === 'rename').length,
     transfer: p.students.filter((s) => s.transfer && s.action === 'create').length,
     byNameHeld: p.students.filter((s) => s.byName && s.action === 'unmatched').length

@@ -550,6 +550,7 @@ describe('계정 만들기', () => {
       mailNickname: 'gildong',
       userPrincipalName: 'gildong@school.kr',
       usageLocation: 'KR',
+      country: '대한민국',
       passwordProfile: { password: 'Pw1!aaaa', forceChangePasswordNextSignIn: true },
       department: '교무부'
     });

@@ -1343,6 +1343,8 @@ export function newUserBody(n: INewUser, o: INewUserOpts, password: string): Rec
     mailNickname: local.replace(/[^a-z0-9._-]/g, ''),
     userPrincipalName: `${local}@${lower(o.domain)}`,
     usageLocation: o.usageLocation || 'KR',
+    // 연락처의 '국가 또는 지역'(1.96.0): 사용 위치가 대한민국이면 함께
+    ...(String(o.usageLocation || 'KR').toUpperCase() === 'KR' ? { country: '대한민국' } : {}),
     passwordProfile: { password, forceChangePasswordNextSignIn: !!o.password.force }
   };
   if (n.department && n.department.trim()) b.department = n.department.trim();

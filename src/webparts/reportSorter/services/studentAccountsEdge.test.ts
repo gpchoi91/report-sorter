@@ -5,6 +5,7 @@ import {
   IDirStudent,
   ISaGroup,
   ISaPlan,
+  ISaPerson,
   ISaPlanInput,
   buildPlan,
   classOfGroup,
@@ -547,6 +548,7 @@ describe('반 그룹', () => {
 interface IUser {
   userPrincipalName: string;
   displayName: string;
+  manager?: { id: string; mail?: string; userPrincipalName?: string } | null;
   mail?: string;
   surname?: string;
   givenName?: string;
@@ -593,6 +595,20 @@ function fakeCall(f: IFake): SaCall {
 }
 function handle(f: IFake, m: string, p: string, b: unknown, newId: () => string): unknown {
   let mm: RegExpExecArray | null;
+  if ((m === 'PUT' || m === 'DELETE') && (mm = /^\/users\/([^/?]+)\/manager\/\$ref$/.exec(p))) {
+    const u = f.users[decodeURIComponent(mm[1])];
+    if (!u) throw E(404, 'Resource does not exist');
+    if (m === 'DELETE') {
+      if (!u.manager) throw E(404, 'nf');
+      u.manager = null;
+      return undefined;
+    }
+    const to = decodeURIComponent(String((b as { '@odata.id': string })['@odata.id']).split('/').pop() as string);
+    const t = f.users[to];
+    if (!t) throw E(404, 'Resource does not exist');
+    u.manager = { id: to, mail: t.mail || t.userPrincipalName, userPrincipalName: t.userPrincipalName };
+    return undefined;
+  }
   if (m === 'PATCH' && (mm = /^\/users\/([^/?]+)$/.exec(p))) {
     const u = f.users[mm[1]];
     if (!u) throw E(404, 'Resource does not exist');
@@ -1729,9 +1745,9 @@ describe('올리기 양식: 받은 명단을 고쳐 그대로 올리기', () => 
       ['', '', '', '', '', '이둘', b.userPrincipalName, '20101', b.userPrincipalName],
       ['', '', '', '', '', '박셋', c.userPrincipalName, '30101', c.userPrincipalName]
     ]);
-    expect(l.upload[0][16]).toContain('지금 1학년 3반 5번');
-    expect(l.upload[2][16]).toContain('졸업이면 이 줄 지우기');
-    expect(l.upload[0][16]).not.toContain('졸업');
+    expect(l.upload[0][17]).toContain('지금 1학년 3반 5번');
+    expect(l.upload[2][17]).toContain('졸업이면 이 줄 지우기');
+    expect(l.upload[0][17]).not.toContain('졸업');
   });
   test('그대로 올리면(학년·반·번호 빈칸) 막힘: 잘못 바뀌지 않음', () => {
     const r = readStudents(sheet(listOf([a, b]).upload));
@@ -1739,7 +1755,7 @@ describe('올리기 양식: 받은 명단을 고쳐 그대로 올리기', () => 
     expect(r.issues.some((i) => i.level === 'error' && /비었거나/.test(i.text))).toBe(true);
   });
   test('새 학년·반·번호를 채우고 졸업생 줄을 지우면 지난 계정으로 정확히 찾아 주소를 바꿈', () => {
-    const up1 = listOf([a, b, c]).upload.filter((r) => !/졸업/.test(r[16]));
+    const up1 = listOf([a, b, c]).upload.filter((r) => !/졸업/.test(r[17]));
     // '새 계정' 칸을 비우면 앱이 새 학년도 규칙으로 정함
     const filled = up1.map((r) => (r[7] === '10305' ? ['2', '4', '7', ...r.slice(3, 6), '', ...r.slice(7)] : ['3', '2', '9', ...r.slice(3, 6), '', ...r.slice(7)]));
     // 신입생 한 줄 더하기
@@ -1789,9 +1805,9 @@ describe('올리기 양식: 받은 명단을 고쳐 그대로 올리기', () => 
     const off = u(up(26, '10102'), '쉼', { accountEnabled: false });
     const l = listOf([a, off]);
     expect(l.upload.map((r) => r[5])).toEqual(['쉼', '10305 김하나']);
-    expect(l.upload[0][16]).toContain('로그인 막힘');
-    expect(l.upload[0][16]).not.toMatch(/로그인 막힘.*로그인 막힘/);
-    expect(l.upload[0][16]).not.toMatch(/, ,|, $|^, /);
+    expect(l.upload[0][17]).toContain('로그인 막힘');
+    expect(l.upload[0][17]).not.toMatch(/로그인 막힘.*로그인 막힘/);
+    expect(l.upload[0][17]).not.toMatch(/, ,|, $|^, /);
     expect(l.sheets.reduce((x, sh) => x + sh.rows.length, 0)).toBe(1);
   });
   test('양식 머리글 중 학년·반·번호 말고는 앱이 아는 칸 이름과 겹치지 않음(나중에 별칭이 늘어도 잡히게)', () => {
@@ -2517,7 +2533,7 @@ describe('1.94.0 검토 2회차', () => {
     expect(l.uploadPrefix).toBe('27');
     const r = l.upload.find((x) => x[5] === '[2학년 3반 5번]강민규');
     expect(r && r[7]).toBe('20305');
-    expect(r && r[16]).toContain('지금 2학년 3반 5번');
+    expect(r && r[17]).toContain('지금 2학년 3반 5번');
   });
 });
 
@@ -2539,12 +2555,12 @@ describe('1.94.1 그룹으로 받은 라이선스는 학생 양식 참고 칸에
   test('그룹으로만 받은 것은 라이선스 칸을 비우고 참고 칸에 적음', () => {
     const r = rowOf([{ skuId: 'A1', assignedByGroup: 'lg' }, { skuId: 'FF', assignedByGroup: 'lg' }]);
     expect(r[11]).toBe('');
-    expect(r[16]).toContain('그룹으로 받은 라이선스');
+    expect(r[17]).toContain('그룹으로 받은 라이선스');
   });
   test('직접 받은 것은 라이선스 칸에, 직접+그룹이면 직접으로 봄', () => {
     const r = rowOf([{ skuId: 'A1' }, { skuId: 'A1', assignedByGroup: 'lg' }, { skuId: 'FF', assignedByGroup: 'lg' }]);
     expect(r[11]).toBe('Office 365 A1 (학생)');
-    expect(r[16]).toContain('그룹으로 받은 라이선스');
+    expect(r[17]).toContain('그룹으로 받은 라이선스');
   });
   test('직접 받은 것만 적은 칸을 올리면 그룹으로 받은 것은 알림 없이 그대로', () => {
     const L = [
@@ -2593,7 +2609,7 @@ describe('1.94.1 검토 1회차: 그룹 라이선스 알림·기본값', () => {
     const l = accountList([a], [grp('1학년 1반')], {}, skus, D);
     expect(l.rows[0][9]).toBe('Office 365 A1 (학생)(그룹)');
     expect(l.uploadGroupLic).toBe(1);
-    expect(l.upload[0][16].indexOf('그룹으로 받은 라이선스')).toBe(0);
+    expect(l.upload[0][17].indexOf('그룹으로 받은 라이선스')).toBe(0);
   });
   describe('groupLicenseNotes', () => {
     const lg = grp('1학년 1반', { assignedLicenses: [{ skuId: 'A1-ID' }] });
@@ -2643,5 +2659,111 @@ describe('1.94.1 검토 1회차: 그룹 라이선스 알림·기본값', () => {
       const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: b.userPrincipalName }), ny(1, 1, 1, '새')], dir: [b], allGroups: [lg, ng2], groupOf: { '1-1': lg, '2-1': ng2 }, members }));
       expect(groupLicenseNotes(p, [b], [lg, ng2], 'A1-ID', members)).toEqual([]);
     });
+  });
+});
+
+describe('1.96.0 학생 관리자(매니저) 칸', () => {
+  const T = 'teacher@' + D;
+  const T2 = 'teacher2@' + D;
+  const people = (): ISaPerson[] => [
+    { id: 't1', mail: T, userPrincipalName: T },
+    { id: 't2', mail: T2, userPrincipalName: T2 },
+    { id: 'u-' + up(26, '10101'), userPrincipalName: up(26, '10101') }
+  ];
+  const setup = (over: Partial<ISaPlanInput> = {}, rawA: { [k: string]: string } = { '관리자(매니저)': T2 }): { f: IFake; plan: ISaPlan; a: IDirStudent; b: IDirStudent } => {
+    const a = acct(up(26, '10101'), '김하나', { manager: { id: 't1', mail: T } });
+    const b = acct(up(26, '10201'), '이둘', { manager: { id: 't1', mail: T } });
+    const f = mkFake({
+      users: {
+        [a.id]: { userPrincipalName: a.userPrincipalName, displayName: a.displayName, manager: { id: 't1', mail: T }, createdDateTime: '2026-03-01T00:00:00Z' },
+        [b.id]: { userPrincipalName: b.userPrincipalName, displayName: b.displayName, manager: { id: 't1', mail: T }, createdDateTime: '2026-03-01T00:00:00Z' },
+        t1: { userPrincipalName: T, displayName: '담임' },
+        t2: { userPrincipalName: T2, displayName: '부담임' }
+      }
+    });
+    const plan = buildPlan(
+      input({
+        list: [
+          ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 새계정: a.userPrincipalName, ...rawA }),
+          ny(2, 2, 1, '이둘', { 지난계정: b.userPrincipalName, 새계정: b.userPrincipalName, 관리자: '-' }),
+          ny(1, 1, 1, '새학생', { 매니저: T.toUpperCase() })
+        ],
+        dir: [a, b],
+        people: people(),
+        ...over
+      })
+    );
+    return { f, plan, a, b };
+  };
+  test('계획: 바뀌는 학생만, 새 계정은 만든 뒤, - 는 지우기', () => {
+    const { plan } = setup();
+    expect(plan.columnIssues).toEqual([]);
+    expect((plan.managers || []).map((m) => [m.name, m.before, m.after, !!m.userId])).toEqual([
+      ['김하나', T, T2, true],
+      ['이둘', T, '', true],
+      ['새학생', '', T, false]
+    ]);
+    expect(planCounts(plan).manager).toBe(3);
+    expect(itemsOf(plan).filter((x) => x.kind === 'manager')).toHaveLength(3);
+  });
+  test('바꾸기·되돌리기(새 계정은 만든 뒤 관리자를 정함)', async () => {
+    const { f, plan, a, b } = setup();
+    const r = await applySaPlan(depsOf(f), plan, { password: PW, resetPassword: false });
+    const ms = r.items.filter((x) => x.kind === 'manager');
+    expect(ms.map((x) => x.status)).toEqual(['done', 'done', 'done']);
+    expect(f.users[a.id].manager).toMatchObject({ id: 't2' });
+    expect(f.users[b.id].manager).toBeNull();
+    const nid = Object.keys(f.users).find((k) => f.users[k].displayName.indexOf('새학생') >= 0) as string;
+    expect(f.users[nid].manager).toMatchObject({ id: 't1' });
+    await rollbackSaRun(depsOf(f), r.at, { deleteCreated: false });
+    expect(f.users[a.id].manager).toMatchObject({ id: 't1' });
+    expect(f.users[b.id].manager).toMatchObject({ id: 't1' });
+    expect(f.users[nid].manager).toBeNull();
+  });
+  test('그사이 누가 바꾼 관리자는 덮어쓰지 않음, 테스트 주소는 바꾸지 않음', async () => {
+    const { f, plan, a } = setup();
+    f.users[a.id].manager = { id: 't2', mail: T2 };
+    const r = await applySaPlan(depsOf(f), plan, { password: PW, resetPassword: false });
+    expect(r.items.find((x) => x.kind === 'manager' && x.userId === a.id)).toMatchObject({ status: 'skipped', note: '이미 그 관리자였음' });
+    const g = setup();
+    const r2 = await applySaPlan(depsOf(g.f, { test: true }), g.plan, { password: PW, resetPassword: false });
+    expect(r2.items.filter((x) => x.kind === 'manager').map((x) => x.status)).toEqual(['simulated', 'simulated', 'simulated']);
+    expect(g.f.calls.filter((c) => /manager/.test(c) && !/^GET/.test(c))).toEqual([]);
+  });
+  test('못 찾는 메일·학생 계정·메일 모양 아님·학교 계정 목록 없음·지금 관리자 모름은 그 칸만 건너뜀', () => {
+    expect(setup({}, { 관리자: 'nobody@' + D }).plan.columnIssues.map((x) => x.text).join()).toContain('찾지 못해');
+    expect(setup({}, { 관리자: up(26, '10101') }).plan.columnIssues.map((x) => x.text).join()).toMatch(/자기 자신|학생 계정/);
+    expect(setup({}, { 관리자: '담임' }).plan.columnIssues.map((x) => x.text).join()).toContain('메일 주소 모양이 아니');
+    const none = setup({ people: undefined });
+    expect(none.plan.columnIssues.some((x) => /학교 계정 목록을 읽지 못해/.test(x.text))).toBe(true);
+    expect((none.plan.managers || []).map((m) => m.after)).toEqual(['']);
+    const a = acct(up(26, '10101'), '김하나');
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 새계정: a.userPrincipalName, 관리자: T2 })], dir: [a], people: people() }));
+    expect(p.columnIssues.map((x) => x.text).join()).toContain('지금 관리자(매니저)를 읽지 못해');
+  });
+  test('지금 관리자 그대로(로그인 주소로 적어도)면 검사·바꾸기 없음, 지우기는 계정 목록 없이도', () => {
+    const a = acct(up(26, '10101'), '김하나', { manager: { id: 'g1', mail: 'guest@other.kr' } });
+    const p = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: a.userPrincipalName, 새계정: a.userPrincipalName, 관리자: 'guest@other.kr' })], dir: [a], people: people() }));
+    expect(p.columnIssues).toEqual([]);
+    expect(p.managers).toEqual([]);
+    const b = acct(up(26, '10101'), '김하나', { manager: { id: 't1', mail: T, userPrincipalName: 't1.upn@' + D } });
+    const pp = people();
+    pp[0].userPrincipalName = 't1.upn@' + D;
+    const p2 = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: b.userPrincipalName, 새계정: b.userPrincipalName, 관리자: 'mailto:T1.UPN@' + D })], dir: [b], people: pp }));
+    expect(p2.managers).toEqual([]);
+    const p3 = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: b.userPrincipalName, 새계정: b.userPrincipalName, 관리자: '-' })], dir: [b] }));
+    expect(p3.columnIssues).toEqual([]);
+    expect((p3.managers || []).map((m) => m.after)).toEqual(['']);
+    const off = people();
+    off[1].accountEnabled = false;
+    const p4 = buildPlan(input({ list: [ny(2, 1, 1, '김하나', { 지난계정: b.userPrincipalName, 새계정: b.userPrincipalName, 관리자: T2 })], dir: [b], people: off }));
+    expect(p4.columnIssues.map((x) => x.text).join()).toContain('로그인이 막힌');
+  });
+  test('받은 양식에 지금 관리자, 새 계정에 국가 또는 지역', () => {
+    const a = acct(up(26, '10101'), '김하나', { manager: { id: 't1', mail: T } });
+    const l = accountList([a], [], {}, [], D);
+    expect(UPLOAD_HEADERS[16]).toBe('관리자(매니저)');
+    expect(l.upload[0][16]).toBe(T);
+    expect(createBody({ toUpn: up(27, '10101'), toDisplay: '김하나', grade: 1, cls: 1, name: '김하나' }, PW, 'KR').country).toBe('대한민국');
   });
 });
