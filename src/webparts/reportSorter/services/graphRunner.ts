@@ -574,13 +574,13 @@ export function taskErrorText(e?: string): string {
   if (/not an admin or manager|not an admin/.test(m)) return '목표·명단 파일을 관리자(담당자)가 아닌 분이 마지막으로 고쳐 실행하지 않았습니다. 관리 화면에서 다시 저장해 주세요.';
   if (/over the limit|too many accounts/.test(m)) return '졸업생 정리 명단이 너무 많습니다(진행 중 600명까지).';
   if (/calendar read/.test(m))
-    return `학사력 계정 일정을 읽지 못했습니다. 이 버전에서 실행기 권한(Calendars.Read)이 늘었으니 '다시 설정하기'를 눌러 주세요. 그래도 안 되면 학사력 계정 주소를 확인해 주세요. (${m.slice(0, 120)})`;
+    return `학사력 계정 일정을 읽지 못했습니다. 이 버전에서 실행기 권한(Calendars.Read)이 늘었으니 ⏰ 예약 자동 작업의 '자동 작업 다시 준비하기'를 눌러 주세요(구독 소유자·전역 관리자). 학사력 일정이 다른 계정에서 공유받은 일정이면 학사력 계정 자신의 일정을 골라 주세요. (${m.slice(0, 120)})`;
   if (/no calendar account/.test(m)) return '학사력 계정이 정해지지 않았습니다(관리 › 학사력 일정 넣기).';
   if (/calendar has no events/.test(m)) return '학사력에 일정이 하나도 없어 예전 파일을 그대로 두었습니다.';
   if (/no ics url/.test(m)) return '학사력 계정도 학사력 공개 일정 주소도 없습니다.';
   if (/ics fetch/.test(m)) return `학사력 공개 일정 주소를 읽지 못했습니다(${m.slice(0, 120)}).`;
   if (/not a calendar/.test(m)) return '학사력 공개 일정 주소의 내용이 일정(ICS)이 아닙니다.';
-  if (/Forbidden|403|Authorization_RequestDenied|accessDenied/i.test(m)) return `실행기 권한이 아직 퍼지지 않았거나 없습니다. 길면 1시간 뒤 다시 해 보고, 그래도 안 되면 '다시 설정하기'를 눌러 주세요. (${m.slice(0, 120)})`;
+  if (/Forbidden|403|Authorization_RequestDenied|accessDenied/i.test(m)) return `실행기 권한이 아직 퍼지지 않았거나 없습니다. 길면 1시간 뒤 다시 해 보고, 그래도 안 되면 ⏰ 예약 자동 작업의 '자동 작업 다시 준비하기'를 눌러 주세요. (${m.slice(0, 120)})`;
   return m.slice(0, 300);
 }
 

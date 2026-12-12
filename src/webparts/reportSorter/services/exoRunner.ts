@@ -494,7 +494,7 @@ export function stateText(r?: IMailOpResult): string {
 /** Exchange 영어 오류를 짧은 한국어로 */
 export function friendlyExo(e: string): string {
   const s = String(e || '');
-  if (/bad op/i.test(s)) return "실행기가 예전 버전이라 하지 못했습니다. 구독 소유자가 관리 › 실행기 자동 작업에서 '다시 설정하기'를 눌러 주세요.";
+  if (/bad op/i.test(s)) return "실행기가 예전 버전이라 하지 못했습니다. 구독 소유자가 관리 › 실행기 자동 작업에서 '실행기 다시 설정하기'를 눌러 주세요.";
   if (/create failed/i.test(s)) return '그룹을 만들지 못해 넣지 않았습니다.';
   if (/tag not set, group left/i.test(s)) return '그룹을 만들었지만 앱 표시를 붙이지 못했고 다시 지우지도 못했습니다. Exchange 관리 센터에서 그 그룹을 지운 뒤 다시 만들어 주세요.';
   if (/tag not set/i.test(s)) return '그룹을 만들었지만 앱 표시를 붙이지 못해 다시 지웠습니다. 잠시 뒤 다시 만들어 주세요.';
@@ -507,7 +507,7 @@ export function friendlyExo(e: string): string {
   if (/group not allowed/i.test(s)) return '실행기가 맡는 반 그룹 주소 모양이 아닙니다(PowerShell 명령으로 바꿔 주세요).';
   if (/member not in school/i.test(s)) return '학교 도메인 계정이 아니라 넣거나 빼지 않았습니다.';
   if (/accepted domains unreadable/i.test(s)) return '실행기가 학교 도메인 목록을 읽지 못해 멈췄습니다(Exchange 권한 확인 필요). 관리 › 실행기 자동 작업에서 시험 실행해 주세요.';
-  if (/pattern variable missing/i.test(s)) return "실행기 설정(반 그룹 주소 모양)이 없습니다. 관리 › 실행기 자동 작업에서 '다시 설정하기'를 눌러 주세요.";
+  if (/pattern variable missing/i.test(s)) return "실행기 설정(반 그룹 주소 모양)이 없습니다. 관리 › 실행기 자동 작업에서 '실행기 다시 설정하기'를 눌러 주세요.";
   if (/couldn.?t be found|could not be found|couldn.?t find|not found/i.test(s)) return 'Exchange에서 계정이나 그룹을 아직 찾지 못했습니다(새로 만들거나 주소를 바꾼 계정은 Exchange에 퍼지는 데 30분쯤 걸림). 조금 뒤 \'실패한 것만 다시\'를 눌러 주세요.';
   if (/not allowed type/i.test(s)) return '실행기가 바꿀 수 없는 그룹 종류입니다(PowerShell 명령으로 바꿔 주세요).';
   if (/access ?denied|not authorized|unauthorized|forbidden/i.test(s)) return 'Exchange 권한이 없습니다(실행기에 Exchange 관리자 역할이 반영되지 않았을 수 있음, 최대 1시간).';

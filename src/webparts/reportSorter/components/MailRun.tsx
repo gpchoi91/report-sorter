@@ -301,7 +301,7 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
       {p.leftover && <div className={styles.mcWarn}>⚠ {p.leftover}</div>}
       {!loading && usable && needUpgrade && (
         <div className={styles.mcWarn}>
-          ⚠ 실행기가 예전 버전이라 메일 그룹을 만들지 못합니다. 구독 소유자가 &apos;⚙️ 관리 › 실행기 자동 작업&apos;에서 &apos;다시 설정하기&apos;를 한 번 누르면 앱에서 바로 만들 수 있습니다. 지금은 아래 명령으로 만들어 주세요.
+          ⚠ 실행기가 예전 버전이라 메일 그룹을 만들지 못합니다. 구독 소유자가 &apos;⚙️ 관리 › 실행기 자동 작업&apos;에서 &apos;실행기 다시 설정하기&apos;를 한 번 누르면 앱에서 바로 만들 수 있습니다. 지금은 아래 명령으로 만들어 주세요.
         </div>
       )}
       {!loading && usable && outside > 0 && !needUpgrade && (

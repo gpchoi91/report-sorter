@@ -124,7 +124,7 @@ export function useMailRunner(graph: Graph, data: IAppData, config: IAppConfig):
         setLoadErr(undefined);
         if (c) {
           fileTamper(graph, data.settingsLoc, RUNNER_FILE, allowed, '메일 그룹 자동 실행기 설정')
-            .then((why) => setCfgTamper(why ? `${why} 설정 값을 확인한 뒤 '다시 설정하기'로 다시 저장해 주세요.` : undefined))
+            .then((why) => setCfgTamper(why ? `${why} 설정 값을 확인한 뒤 '실행기 다시 설정하기'로 다시 저장해 주세요.` : undefined))
             .catch(() => undefined);
         }
       })
@@ -150,7 +150,7 @@ export function RunnerCommon(p: { graph: Graph; data: IAppData; config: IAppConf
       )}
       {st.folderNote && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-          설정·기록이 있는 &apos;관리자 기록&apos; 폴더를 관리자·담당자만 고칠 수 있게 맞추지 못했습니다. 사이트 소유자 계정으로 이 화면을 한 번 열거나, 아래 🔒 폴더 권한 맞추기를 켜 주세요. ({st.folderNote})
+          설정·기록이 있는 &apos;관리자 기록&apos; 폴더를 관리자·담당자만 고칠 수 있게 맞추지 못했습니다. 사이트 소유자 계정으로 이 화면을 한 번 열거나, 아래 ⏰ 예약 자동 작업의 🔒 관리자 기록 폴더 권한 맞추기를 켜 주세요. ({st.folderNote})
         </MessageBar>
       )}
       {st.cfgTamper && (
@@ -451,7 +451,7 @@ function SetupPanel(p: { graph: Graph; data: IAppData; config: IAppConfig; cfg?:
       )}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
         <PrimaryButton
-          text={p.cfg ? '다시 설정하기' : '자동 실행기 만들기'}
+          text={p.cfg ? '실행기 다시 설정하기' : '실행기 만들기'}
           disabled={!!busy || problems.length > 0 || isTestEnv() || !graph.canAskScopes}
           onClick={() => (moved ? setRetarget(true) : build().catch(() => undefined))}
         />
@@ -712,8 +712,8 @@ function RunnerStatus(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig;
             : v >= 3
               ? `실행기 v${v} 게시됨(반 그룹 넣기·빼기는 그대로 됨. 간편 관리센터에서 메일 그룹을 만들려면 '다시 설정하기'로 v${RUNBOOK_VERSION}을 올려 주세요)`
               : v
-                ? `실행기 v${v}(새 버전 v${RUNBOOK_VERSION} 있음) → 다시 설정하기`
-                : '실행기가 게시되지 않음 → 다시 설정하기'
+                ? `실행기 v${v}(새 버전 v${RUNBOOK_VERSION} 있음) → 실행기 다시 설정하기`
+                : '실행기가 게시되지 않음 → 실행기 다시 설정하기'
       });
     } catch (e) {
       const st = (e as { status?: number }).status;
@@ -773,7 +773,7 @@ function RunnerStatus(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig;
           구독 소유자와 전역 관리자가 다른 분이면, 소유자가 실행기를 만든 뒤 전역 관리자가 여기서 &apos;Exchange 권한 주기&apos;를 누릅니다.
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <DefaultButton text="다시 설정하기" disabled={!!busy} onClick={p.onSetup} />
+          <DefaultButton text="실행기 다시 설정하기" disabled={!!busy} onClick={p.onSetup} />
           <DefaultButton text="Exchange 권한 주기(전역 관리자)" disabled={!!busy || !cfg.principalId || isTestEnv() || !p.graph.canAskScopes} onClick={() => grantExo().catch(() => undefined)} />
           <DefaultButton
             text="Azure Portal에서 보기 ↗"

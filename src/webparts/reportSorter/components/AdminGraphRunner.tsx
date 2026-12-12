@@ -104,6 +104,8 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [runs, setRuns] = React.useState<{ [k: string]: string | undefined }>({});
   const [schedErr, setSchedErr] = React.useState(false);
+  const [schedNonce, setSchedNonce] = React.useState(0);
+  const latestRef = React.useRef<IAppSettings | undefined>();
   const lock = React.useRef(false);
 
   const admins = React.useMemo(() => mails(effectiveAdmins(config, data.settings)), [config, data.settings]);
@@ -155,7 +157,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     return () => {
       live = false;
     };
-  }, [d, rc, hasSaved]);
+  }, [d, rc, hasSaved, schedNonce]);
 
   const ownerError = (e: unknown): string => {
     const st = (e as { status?: number }).status;
@@ -186,7 +188,8 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   };
 
   /** 저장할 값(폴더·관리자·학사력 주소·보호 계정은 지금 값으로) */
-  const build = async (base: ITaskConfig): Promise<ITaskConfig> => {
+  /** runbookVersion: 실제로 올린(권한까지 준) 실행 프로그램 버전. 저장만 할 때는 예전 값을 그대로 */
+  const build = async (base: ITaskConfig, runbookVersion: number | undefined): Promise<ITaskConfig> => {
     let protect: string[];
     try {
       protect = await azurePeople();
@@ -195,10 +198,12 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     }
     const folder = await centerFolder({ call: (m, p, b) => graph.call(m, p, b), sp: (u, m, p, b) => graph.sp(u, m, p, b) }, data.settingsLoc);
     // 화면에 들고 있는 값이 아니라 설정 폴더의 최신 값(다른 탭에서 방금 저장한 학사력 주소 등)
-    const latest = (await peekSettings(graph, data.settingsLoc).catch(() => undefined)) || data.settings;
-    const cal = latest.schoolCal || data.settings.schoolCal;
+    const peek = await peekSettings(graph, data.settingsLoc).catch(() => undefined);
+    const latest = peek || data.settings;
+    if (peek) latestRef.current = peek;
+    const cal = latest.schoolCal;
     const url = cal && cal.url ? cal.url.trim() : undefined;
-    const sync = latest.academicSync || data.settings.academicSync;
+    const sync = latest.academicSync;
     return cleanTaskConfig({
       ...base,
       admins,
@@ -210,7 +215,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
       driveId: data.settingsLoc.driveId,
       adminFolderId: folder.id,
       settingsFolderId: data.settingsLoc.folderId || '',
-      runbookVersion: GRAPH_RUNBOOK_VERSION,
+      runbookVersion,
       savedAt: new Date().toISOString(),
       savedBy: data.me.displayName
     });
@@ -218,8 +223,9 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
 
   /** 학사력 파일 만들기를 켜면 앱이 '학사력.json'을 예비로 읽게 표시 */
   const markCalendarFile = async (tc: ITaskConfig): Promise<void> => {
-    if (!tc.features.calendar.on || (data.settings.schoolCal && data.settings.schoolCal.file)) return;
-    const next = await saveSettingsAs(graph, data, { ...data.settings, schoolCal: { ...(data.settings.schoolCal || {}), file: new Date().toISOString() } }, 'schoolCal', data.me.displayName);
+    const base = latestRef.current || data.settings;
+    if (!tc.features.calendar.on || (base.schoolCal && base.schoolCal.file)) return;
+    const next = await saveSettingsAs(graph, data, { ...base, schoolCal: { ...(base.schoolCal || {}), file: new Date().toISOString() } }, 'schoolCal', data.me.displayName);
     props.onSettings(next);
   };
 
@@ -228,7 +234,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   const setup = async (): Promise<void> => {
     if (lock.current || !rc || !draft) return;
     if (!rc.principalId) {
-      setMsg({ ok: false, text: "메일 그룹 자동 실행기를 아직 찾지 못했습니다. 관리 › 실행기 자동 작업에서 '다시 설정하기'를 먼저 눌러 주세요." });
+      setMsg({ ok: false, text: "실행기를 아직 찾지 못했습니다. 위 ① 실행기 만들기에서 '실행기 다시 설정하기'를 먼저 눌러 주세요." });
       return;
     }
     lock.current = true;
@@ -251,7 +257,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
       await ensureSiteGrant(d, data.settingsLoc.driveId, rc.principalId);
       step = '설정 저장';
       setBusy('켜기/끄기·요일·시각을 실행기에 저장하는 중…');
-      const tc = await build(draft);
+      const tc = await build(draft, GRAPH_RUNBOOK_VERSION);
       const probs = taskConfigProblems(tc);
       if (probs.length) throw new Error(probs.join(' '));
       await writeTaskVariable(d, rc, tc);
@@ -289,11 +295,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     setMsg(undefined);
     setBusy('저장하는 중…');
     try {
-      if (saved && saved.runbookVersion !== GRAPH_RUNBOOK_VERSION) {
-        setBusy('새 실행 프로그램을 올리는 중… (1~3분)');
-        await ensureGraphRunbook(d, rc);
-      }
-      const tc = await build(draft);
+      const tc = await build(draft, saved ? saved.runbookVersion : undefined);
       const probs = taskConfigProblems(tc);
       if (probs.length) throw new Error(probs.join(' '));
       await writeTaskVariable(d, rc, tc);
@@ -346,7 +348,8 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     (admins.join(',') !== (saved.admins || []).join(',') ||
       managers.join(',') !== (saved.managers || []).join(',') ||
       (icsNow || '') !== (saved.icsUrl || '') ||
-      calNow !== (saved.calMailbox || ''));
+      calNow !== (saved.calMailbox || '') ||
+      ((data.settings.academicSync && data.settings.academicSync.calendarId) || '') !== (saved.calId || ''));
   const dirty = !!draft && !!saved && (metaDirty || JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved)));
   useLeaveGuard(!!busy || dirty);
   const featDirty = (k: TaskKey): boolean => !!draft && !!saved && JSON.stringify(sigOf({ ...saved, features: { ...saved.features, [k]: draft.features[k] } })) !== JSON.stringify(sigOf(saved));
@@ -360,19 +363,22 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
         학교 Azure 구독에 만든 실행기(Azure Automation) 하나가 메일 그룹 넣기·빼기와, 정해 둔 요일·시각의 아래 일을 대신 합니다. 자동 작업은 기능마다 켜고 끌 수 있고, 끄면 예약도 멈춥니다. 모든 결과는
         &apos;00. 앱 설정/관리자 기록&apos;에 남습니다.
       </p>
-      <ul className={styles.muted} style={{ marginTop: 0, paddingLeft: 18, wordBreak: 'keep-all' }}>
+      <details>
+        <summary className={styles.muted}>알아 두기(권한·안전·비용)</summary>
+      <ul className={styles.muted} style={{ marginTop: 4, paddingLeft: 18, wordBreak: 'keep-all' }}>
         <li>켜기/끄기·요일·시각은 Azure 구독 소유자만 저장할 수 있습니다(실행기는 저장된 값만 따릅니다). &apos;지금 실행&apos;은 실행 권한을 받은 관리자·담당자도 누를 수 있습니다.</li>
         <li>실행기는 관리자 역할이 있는 계정, 이 앱의 관리자·담당자 계정, 동기화 계정, 역할 그룹은 바꾸지 않습니다. 관리자 역할을 읽지 못하면 위험한 일(비밀번호·막기·삭제)은 하지 않고 멈춥니다.</li>
         <li>앱은 비밀 키를 갖고 있지 않습니다. 실행하는 분의 로그인으로 Azure에 작업을 만들고, 실행 권한을 받은 분과 구독 소유자만 실행할 수 있습니다.</li>
         <li>비용: 대부분 Azure Automation 한 달 무료 500분 안에서 돕니다(작업 한 번에 1~3분).</li>
       </ul>
+      </details>
       {isTestEnv() && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline>
           테스트 주소에서는 실행기를 설정하거나 실행하지 않습니다. 운영 주소에서 해 주세요.
         </MessageBar>
       )}
       <h4 className={styles.mySetHead} style={{ marginTop: 12 }}>
-        ⚙️ 실행기
+        ① ⚙️ 실행기 만들기
       </h4>
       <RunnerCommon graph={graph} data={data} config={config} st={mr} />
       <h4 className={styles.mySetHead} style={{ marginTop: 16 }}>
@@ -382,15 +388,15 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
         <MailGroupPart graph={graph} data={data} st={mr} />
       </div>
       <h4 className={styles.mySetHead} style={{ marginTop: 16 }}>
-        ⏰ 예약 자동 작업
+        ② ⏰ 예약 자동 작업
       </h4>
       {(loading || mr.loading) && <Spinner size={SpinnerSize.small} label="설정을 읽는 중…" labelPosition="right" style={{ justifyContent: 'flex-start' }} />}
       {loadErr && <MessageBar messageBarType={MessageBarType.error}>{loadErr}</MessageBar>}
-      {!loading && !mr.loading && !loadErr && !rc && <div className={styles.muted}>위 ⚙️ 실행기에서 실행기를 먼저 만들어 주세요. 같은 실행기에 자동 작업을 더합니다.</div>}
+      {!loading && !mr.loading && !loadErr && !mr.loadErr && !rc && <div className={styles.muted}>① 실행기를 먼저 만들어 주세요. 그다음 여기서 자동 작업을 준비합니다(같은 실행기에 더함).</div>}
       {!loading && !mr.loading && !loadErr && rc && draft && (
         <>
           <div className={styles.personCard} style={{ marginTop: 8 }}>
-            <SubTitle>{saved ? '실행기 상태' : '자동 작업 준비하기(처음 한 번)'}</SubTitle>
+            <SubTitle>{saved ? '자동 작업 준비 상태' : '자동 작업 준비하기(처음 한 번)'}</SubTitle>
             {!saved && (
               <ol style={{ marginTop: 0, paddingLeft: 20, wordBreak: 'keep-all' }}>
                 <li>
@@ -402,13 +408,23 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
             {saved && (
               <div className={styles.muted}>
                 마지막 저장: {saved.savedBy} · {stamp(saved.savedAt)} · 실행 프로그램 v{saved.runbookVersion || '?'}
-                {saved.runbookVersion !== GRAPH_RUNBOOK_VERSION ? ` (새 버전 v${GRAPH_RUNBOOK_VERSION}: '다시 설정하기'를 눌러 주세요)` : ''}
+                {saved.runbookVersion !== GRAPH_RUNBOOK_VERSION ? ` (새 버전 v${GRAPH_RUNBOOK_VERSION}: '자동 작업 다시 준비하기'를 눌러 주세요)` : ''}
               </div>
             )}
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
-              <PrimaryButton text={saved ? '다시 설정하기' : '자동 작업 준비하기'} disabled={!!busy || isTestEnv() || !graph.canAskScopes} onClick={setup} />
+              <PrimaryButton text={saved ? '자동 작업 다시 준비하기' : '자동 작업 준비하기'} disabled={!!busy || isTestEnv() || !graph.canAskScopes} onClick={setup} />
               {saved && <DefaultButton text="연결 확인" disabled={!!busy || !!runs.check && /실행 중|보내는/.test(runs.check) || isTestEnv()} onClick={() => runNow('check')} />}
-              {saved && <DefaultButton text="새로 고치기" disabled={!!busy} onClick={reload} />}
+              {saved && (
+                <DefaultButton
+                  text="새로 고치기"
+                  disabled={!!busy}
+                  onClick={() => {
+                    mr.reload();
+                    reload();
+                    setSchedNonce((n) => n + 1);
+                  }}
+                />
+              )}
             </div>
             {!graph.canAskScopes && !isTestEnv() && (
               <div className={styles.muted} style={{ marginTop: 6 }}>
@@ -439,7 +455,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
             const res = results[m.key];
             const on = saved && saved.features[m.key].on;
             return (
-              <div key={m.key} className={styles.personCard}>
+              <div key={m.key} className={styles.personCard} style={{ wordBreak: 'keep-all' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
                   <h4 style={{ margin: 0 }}>
                     {m.icon} {m.name}
@@ -495,7 +511,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
                   <div className={styles.muted} style={{ marginTop: 6, wordBreak: 'keep-all' }}>
                     <div>
                       {on
-                        ? `예약: ${schedText(saved.features[m.key])}${s ? (s.exists && s.enabled && s.sig === scheduleSig(saved.features[m.key]) ? (s.nextRun ? ` · 다음 실행 ${stamp(s.nextRun)}` : '') : ' · 예약이 실행기와 다릅니다(위의 \'다시 설정하기\'를 눌러 주세요)') : ''}`
+                        ? `예약: ${schedText(saved.features[m.key])}${s ? (s.exists && s.enabled && s.sig === scheduleSig(saved.features[m.key]) ? (s.nextRun ? ` · 다음 실행 ${stamp(s.nextRun)}` : '') : ' · 예약이 실행기와 다릅니다(위의 \'자동 작업 다시 준비하기\'를 눌러 주세요)') : ''}`
                         : '꺼져 있음(예약 멈춤)'}
                     </div>
                     {res && res.at && <div>{`마지막 실행 ${stamp(res.at)}${res.scheduled ? '(예약)' : '(지금 실행)'}: ${resultText(m.key, res)}`}</div>}
@@ -519,7 +535,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
                 )}
                 {m.key === 'calendar' && (
                   <div className={styles.muted} style={{ marginTop: 6 }}>
-                    이 기능을 켜고 결과가 정상이면, 예전 Power Automate &apos;학사력.json&apos; 흐름은 꺼도 됩니다.
+                    &apos;마지막 실행&apos;이 ✔로 며칠 나온 뒤에는 예전 Power Automate &apos;학사력.json&apos; 흐름을 지워도 됩니다. 불안하면 먼저 끄기만 해 두세요.
                   </div>
                 )}
                 {m.key === 'center' && (
@@ -639,7 +655,7 @@ export function resultText(k: TaskKey, r: IResult): string {
     const c = (r.counts || {}) as { [k: string]: number };
     return `${r.ok ? '✔' : '✖'} 막음 ${num(c.blocked)}명 · 지움 ${num(c.deleted)}명 · 기다림 ${num(c.waiting)}명${num(c.skipped) ? ` · 건드리지 않음 ${num(c.skipped)}명` : ''}${num(c.failed) ? ` · 실패 ${num(c.failed)}명` : ''}`;
   }
- if (k === 'calendar')
+  if (k === 'calendar')
     return r.ok
       ? `✔ 학사력 일정 ${num(r.events)}개(${r.from === 'account' ? '학사력 계정에서' : '공개 주소에서'})${r.accountError ? ` · 학사력 계정은 못 읽음: ${taskErrorText(String(r.accountError))}` : ''}`
       : '✖ 실패(까닭을 받지 못함). \'지금 실행\'으로 다시 해 보세요.';
