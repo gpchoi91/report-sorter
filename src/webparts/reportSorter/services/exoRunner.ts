@@ -475,7 +475,7 @@ export function armError(e: unknown): string {
   if (st === 401) return 'Azure 로그인이 만료되었습니다. 앱을 새로 고친 뒤 다시 해 주세요.';
   if (st === 403 || /AuthorizationFailed/i.test(raw))
     return "이 계정에는 메일 그룹 자동 실행기를 쓸 Azure 권한이 없습니다. 관리자에게 '관리 › 실행기 자동 작업 › 실행 권한 맞추기'를 부탁해 주세요.";
-  if (st === 404 || /ResourceNotFound|ResourceGroupNotFound|NotFound/i.test(raw)) return '메일 그룹 자동 실행기를 찾지 못했습니다(지워졌거나 이름이 바뀜). 관리자가 관리 › 실행기 자동 작업에서 다시 설정해야 합니다.';
+  if (st === 404 || /ResourceNotFound|ResourceGroupNotFound|NotFound/i.test(raw)) return "메일 그룹 자동 실행기를 찾지 못했습니다(지워졌거나 이름이 바뀜). 관리자가 관리 › 실행기 자동 작업 › ① 실행기에서 '실행기 다시 설정하기'를 눌러야 합니다.";
   if (st === 409 && /MissingSubscriptionRegistration|NotRegistered/i.test(raw)) return 'Azure 구독에 Automation 서비스가 아직 등록되지 않았습니다. 잠시 뒤 다시 해 주세요.';
   if (st === 429 || st === 503 || st === 504) return 'Azure가 잠시 바쁩니다. 1~2분 뒤 다시 해 주세요.';
   return raw ? `Azure 오류: ${raw.slice(0, 300)}` : 'Azure 오류가 났습니다.';

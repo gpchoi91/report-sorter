@@ -200,7 +200,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     // 화면에 들고 있는 값이 아니라 설정 폴더의 최신 값(다른 탭에서 방금 저장한 학사력 주소 등)
     const peek = await peekSettings(graph, data.settingsLoc).catch(() => undefined);
     const latest = peek || data.settings;
-    if (peek) latestRef.current = peek;
+    latestRef.current = peek;
     const cal = latest.schoolCal;
     const url = cal && cal.url ? cal.url.trim() : undefined;
     const sync = latest.academicSync;
@@ -378,7 +378,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
         </MessageBar>
       )}
       <h4 className={styles.mySetHead} style={{ marginTop: 12 }}>
-        ① ⚙️ 실행기 만들기
+        ① ⚙️ 실행기
       </h4>
       <RunnerCommon graph={graph} data={data} config={config} st={mr} />
       <h4 className={styles.mySetHead} style={{ marginTop: 16 }}>
@@ -443,9 +443,14 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
             )}
           </div>
 
-          {metaDirty && (
+          {saved && saved.runbookVersion !== GRAPH_RUNBOOK_VERSION && (
             <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
-              앱 관리자·담당자 명단(또는 학사력 주소)이 실행기에 저장된 것과 다릅니다. 실행기는 저장된 옛 명단을 계속 믿습니다(폴더 권한·졸업생 명단 승인·보호 계정). Azure 구독 소유자 계정으로 아래 &apos;저장&apos;을 눌러 주세요.
+              앱이 새 버전이 되어 실행 프로그램(v{GRAPH_RUNBOOK_VERSION})과 권한을 올려야 합니다. Azure 구독 소유자이면서 전역 관리자인 계정으로 위 &apos;자동 작업 다시 준비하기&apos;를 눌러 주세요. 그 전에는 새 기능(학사력 계정 바로 읽기 등)이 동작하지 않습니다.
+            </MessageBar>
+          )}
+          {metaDirty && saved && saved.runbookVersion === GRAPH_RUNBOOK_VERSION && (
+            <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
+              앱 관리자·담당자 명단(또는 학사력 계정·주소)이 실행기에 저장된 것과 다릅니다. 실행기는 저장된 옛 값을 계속 믿습니다(폴더 권한·졸업생 명단 승인·보호 계정·학사력). Azure 구독 소유자 계정으로 아래 &apos;켜기/끄기·요일·시각 저장&apos;을 눌러 주세요.
               관리자가 바뀔 때는 떠나는 분이 새 관리자를 구독 소유자로 먼저 추가해 두어야 합니다.
             </MessageBar>
           )}
@@ -530,7 +535,9 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
                 )}
                 {m.key === 'calendar' && (calNow || icsNow) && (
                   <div className={styles.muted} style={{ marginTop: 6, wordBreak: 'keep-all' }}>
-                    {calNow ? `학사력 계정(${calNow}) 일정을 실행기가 바로 읽습니다(비공개 일정 제외).${icsNow ? ' 못 읽으면 공개 일정 주소를 씁니다.' : ''}` : '학사력 공개 일정 주소(ICS)를 읽습니다.'}
+                    {saved && saved.runbookVersion !== GRAPH_RUNBOOK_VERSION
+                      ? "'자동 작업 다시 준비하기'를 누른 뒤부터 학사력 계정 일정을 실행기가 바로 읽습니다."
+                      : calNow ? `학사력 계정(${calNow}) 일정을 실행기가 바로 읽습니다(비공개 일정 제외).${icsNow ? ' 못 읽으면 공개 일정 주소를 씁니다.' : ''}` : '학사력 공개 일정 주소(ICS)를 읽습니다.'}
                   </div>
                 )}
                 {m.key === 'calendar' && (
@@ -575,7 +582,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
                 messageBarType={msg.ok ? MessageBarType.success : MessageBarType.error}
                 isMultiline
                 onDismiss={() => setMsg(undefined)}
-                styles={{ root: { marginBottom: 6, maxHeight: 160, overflowY: 'auto' } }}
+                styles={{ root: { marginBottom: 6, maxHeight: 110, overflowY: 'auto' } }}
               >
                 {msg.text}
               </MessageBar>
@@ -719,7 +726,7 @@ function AuExtra(p: { graph: Graph; data: IAppData; busy: boolean; canForce: boo
           disabled={p.busy || working || isTestEnv()}
           styles={{ root: { width: '100%', maxWidth: 420 }, dropdownItem: { height: 'auto', whiteSpace: 'normal' }, title: { whiteSpace: 'normal', height: 'auto' } }}
         />
-        <DefaultButton text="지금 학생·담임 명단으로 목표 다시 쓰기" disabled={p.busy || working || isTestEnv()} onClick={() => write()} />
+        <DefaultButton text="명단으로 목표 다시 쓰기" disabled={p.busy || working || isTestEnv()} onClick={() => write()} />
         {p.canForce && (
           <DefaultButton
             text="많이 빠져도 맞추기"

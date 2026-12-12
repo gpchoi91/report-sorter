@@ -384,7 +384,7 @@ function SetupPanel(p: { graph: Graph; data: IAppData; config: IAppConfig; cfg?:
           실행기(v{RUNBOOK_VERSION})는 반 그룹·허용 그룹의 회원 넣기·빼기와 함께, 간편 관리센터에서 학교 도메인의 메일 그룹을 새로 만들고(관리용 주소 제외) 만든 지 7일 안의 빈 그룹만 지울 수 있습니다. 실행 권한을 받은 관리자·담당자 모두 쓸 수 있습니다.
         </li>
         <li>
-          &apos;Azure 구독 불러오기&apos;를 누르고 구독을 고른 뒤 &apos;자동 실행기 만들기&apos;를 누릅니다. 처음에 동의 창이 두세 번 뜹니다. <b>Azure</b> 권한 창에서는 &apos;조직을 대신하여 동의&apos;에 체크하고(담당자
+          &apos;Azure 구독 불러오기&apos;를 누르고 구독을 고른 뒤 &apos;실행기 만들기&apos;를 누릅니다. 처음에 동의 창이 두세 번 뜹니다. <b>Azure</b> 권한 창에서는 &apos;조직을 대신하여 동의&apos;에 체크하고(담당자
           선생님도 쓰게), <b>Microsoft 365</b> 권한 창에서는 체크하지 말고 수락만 합니다. 다 만드는 데 10~20분 걸립니다.
         </li>
         <li>끝나면 &apos;시험 실행&apos;으로 연결을 확인하고, &apos;실행 권한 맞추기&apos;를 누릅니다. 시험 실행이 실패하면 Exchange 권한이 퍼질 때까지(길면 1시간) 기다렸다 다시 합니다.</li>
@@ -701,7 +701,7 @@ function RunnerStatus(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig;
       const m = await moduleState(d, cfg);
       out.push({
         ok: m.state === 'ready',
-        text: m.state === 'ready' ? `Exchange 모듈 준비됨(${m.version || ''})` : m.state === 'importing' ? 'Exchange 모듈을 넣는 중(잠시 뒤 다시 확인)' : `Exchange 모듈 없음·실패${m.error ? `: ${m.error}` : ''} → 다시 설정하기`
+        text: m.state === 'ready' ? `Exchange 모듈 준비됨(${m.version || ''})` : m.state === 'importing' ? 'Exchange 모듈을 넣는 중(잠시 뒤 다시 확인)' : `Exchange 모듈 없음·실패${m.error ? `: ${m.error}` : ''} → 실행기 다시 설정하기`
       });
       const v = await publishedRunbookVersion(d, cfg);
       out.push({
@@ -710,7 +710,7 @@ function RunnerStatus(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig;
           v === RUNBOOK_VERSION
             ? `실행기 v${v} 게시됨`
             : v >= 3
-              ? `실행기 v${v} 게시됨(반 그룹 넣기·빼기는 그대로 됨. 간편 관리센터에서 메일 그룹을 만들려면 '다시 설정하기'로 v${RUNBOOK_VERSION}을 올려 주세요)`
+              ? `실행기 v${v} 게시됨(반 그룹 넣기·빼기는 그대로 됨. 간편 관리센터에서 메일 그룹을 만들려면 '실행기 다시 설정하기'로 v${RUNBOOK_VERSION}을 올려 주세요)`
               : v
                 ? `실행기 v${v}(새 버전 v${RUNBOOK_VERSION} 있음) → 실행기 다시 설정하기`
                 : '실행기가 게시되지 않음 → 실행기 다시 설정하기'
@@ -741,7 +741,7 @@ function RunnerStatus(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig;
       } else
         setTest({
           ok: false,
-          text: `${o.stage === 'connect' ? 'Exchange 연결 실패' : '실행기 오류'}: ${o.error || ''} — 방금 설정했다면 Exchange 권한이 퍼지는 데 길면 1시간 걸립니다. 한 시간쯤 뒤 다시 해 보고, 그래도 안 되면 '다시 설정하기'를 눌러 주세요.`
+          text: `${o.stage === 'connect' ? 'Exchange 연결 실패' : '실행기 오류'}: ${o.error || ''} — 방금 설정했다면 Exchange 권한이 퍼지는 데 길면 1시간 걸립니다. 한 시간쯤 뒤 다시 해 보고, 그래도 안 되면 '실행기 다시 설정하기'를 눌러 주세요.`
         });
     } catch (e) {
       setTest({ ok: false, text: armError(e) });
