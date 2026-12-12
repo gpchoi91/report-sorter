@@ -13,6 +13,7 @@ import { readJson, writeJson } from '../services/store';
 import { hasNeis, neisRows } from '../services/neis';
 import { loadExcelJS, loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { saveBlob, XLSX_TYPE } from '../services/download';
+import { ADD_FILE_NAME, addFileBlob, canMakeAddFile } from '../services/calendarAddFile';
 import { isTestEnv } from '../services/env';
 import { useConfirm } from './Confirm';
 import { useLeaveGuard } from './useLeaveGuard';
@@ -570,6 +571,28 @@ export function AdminAcademic(props: IProps): React.ReactElement {
         )}
         <Note msg={targetMsg} />
       </div>
+
+      {hasTarget(cur) && canMakeAddFile(cur!.mailbox) && (
+        <div className={styles.personCard} style={{ marginTop: 12 }}>
+          <h4 style={{ marginTop: 0 }}>🖥️ 선생님 Outlook에 학사력 추가 파일</h4>
+          <p className={styles.muted} style={{ margin: '0 0 8px' }}>
+            예전(클래식) Outlook을 쓰시는 선생님은 이 파일을 두 번 누르기만 하면 Outlook 일정 › &lsquo;공유 일정&rsquo;에 학사력({cur!.mailbox})이 추가됩니다. 학사력 계정의 기본 일정을 추가하고, 이미 있으면 그대로 둡니다. 팀 게시물이나 채팅에 첨부해 나눠 주세요.
+          </p>
+          <ul className={styles.muted} style={{ margin: '0 0 8px', paddingLeft: 18 }}>
+            <li>처음 열 때 Windows가 &lsquo;열기 - 보안 경고&rsquo;를 띄우면 &lsquo;실행&rsquo;을 누르시면 됩니다. 파란 &lsquo;Windows의 PC 보호&rsquo; 창이 뜨면 &lsquo;추가 정보&rsquo; › &lsquo;실행&rsquo;입니다.</li>
+            <li>새 Outlook·웹·휴대폰에서는 이 파일로 넣을 수 없습니다(Microsoft가 막아 둠). 일정 › &lsquo;일정 추가&rsquo; › &lsquo;디렉터리에서 추가&rsquo;에 {cur!.mailbox}를 넣어 직접 추가합니다. 파일을 열면 이 방법도 함께 안내합니다.</li>
+            <li>학사력 계정이 그 선생님께(또는 전 교직원 그룹에) 일정을 공유해 두어야 합니다. 학사력 계정을 바꾸면 이 파일도 다시 받아 나눠 주세요.</li>
+          </ul>
+          <DefaultButton
+            text="파일 받기"
+            iconProps={{ iconName: 'Download' }}
+            onClick={() => {
+              const b = addFileBlob(cur!.mailbox || '', '학사력');
+              if (b) saveBlob(b, ADD_FILE_NAME);
+            }}
+          />
+        </div>
+      )}
 
       <div className={styles.personCard} style={{ marginTop: 12 }}>
         <h4 style={{ marginTop: 0 }}>② 넣을 일정 불러오기</h4>
