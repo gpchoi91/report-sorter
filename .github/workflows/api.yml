@@ -112,14 +112,25 @@ jobs:
           call() {
             body=$(curl -sS -m 60 -w '\n%{http_code}' -H "Authorization: Bearer $KEY" "$API_URL/v1/ops/$1")
             code=$(echo "$body" | tail -n1)
-            summary=$(echo "$body" | sed '$d' | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{try{const j=JSON.parse(t);const r=j.result;console.log(j.ok?("ok "+(Array.isArray(r)?r.length+"개":typeof r)):("오류: "+String(j.error).slice(0,200)))}catch{console.log("JSON 아님")}})')
+            summary=$(echo "$body" | sed '$d' | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{try{const j=JSON.parse(t);const r=j.result;console.log(j.ok?("ok "+(Array.isArray(r)?r.length+"개":typeof r)):/@|후보/.test(String(j.error))?"오류(내용 숨김)":("오류: "+String(j.error).slice(0,200)))}catch{console.log("JSON 아님")}})')
             echo "$1 → $code $summary"
-            [ "$code" = 200 ] || fail=1
+            [ "$code" = "${2:-200}" ] || fail=1
           }
+          # 키 종류만(이름·메일은 찍지 않음)
+          role=$(curl -sS -m 30 -H "Authorization: Bearer $KEY" "$API_URL/v1/key" | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{try{console.log(JSON.parse(t).result.role)}catch{console.log("?")}})')
+          echo "키 종류: $role"
+          # 이 키로 열린 작업 목록(작업 이름만)
+          curl -sS -m 60 -H "Authorization: Bearer $KEY" "$API_URL/v1/ops" | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{try{const n=JSON.parse(t).result.map(o=>o.name);console.log("열린 작업 "+n.length+"개: "+n.join(", "));if(process.argv[1]==="teacher"&&n.some(x=>x.startsWith("admin-"))){console.log("::error::선생님 키에 관리 작업이 열려 있음");process.exit(1)}}catch(e){console.log("목록 읽기 실패");process.exit(1)}})' "$role" || fail=1
           call me
           call "meals?date=$(TZ=Asia/Seoul date +%F)"
           call school-events
           call "teachers?q=%EC%B5%9C"
           call timetable
           call rooms
+          if [ "$role" = teacher ]; then
+            # 선생님 키로는 막혀야 하는 관리 작업(403이어야 통과)
+            call admin-settings 403
+            call admin-audit 403
+            call admin-keys 403
+          fi
           [ "$fail" = 0 ] || { echo "::error::실패한 작업이 있습니다"; exit 1; }
