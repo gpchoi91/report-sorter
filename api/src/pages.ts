@@ -1,0 +1,93 @@
+/** 키 만들기 화면과 피클에게 줄 사용 안내 */
+import { OPS } from './ops';
+
+export function guideText(base: string): string {
+  const lines = OPS.map((o) => {
+    const ps = Object.keys(o.params || {})
+      .map((k) => {
+        const p = (o.params || {})[k];
+        return `${k}${p.required ? '' : '?'}: ${p.type === 'array' ? `${p.items || 'string'}[]` : p.type} (${p.desc})`;
+      })
+      .join(', ');
+    const who = o.level === 'teacher' ? '' : ' [관리자용 키]';
+    return `- ${o.name}${who}${o.write ? ' (바꾸기·보내기)' : ''}: ${o.summary}${ps ? `\n    받는 값: ${ps}` : ''}`;
+  });
+  return [
+    '대진고 편의 기능 API 사용 안내',
+    '',
+    `주소: ${base}`,
+    '인증: 모든 요청에 헤더 Authorization: Bearer <접속 키> (금고에 저장한 키). 키는 rsa_(관리자용) 또는 rst_(선생님용)로 시작합니다.',
+    '키는 그 키를 만든 선생님 본인으로 움직입니다. 채팅·예약·투표·회람 확인은 그 선생님 이름으로 남습니다.',
+    '',
+    '부르는 법:',
+    `- GET ${base}/v1/ops : 이 키로 쓸 수 있는 작업 목록`,
+    `- POST ${base}/v1/ops/<작업 이름> , 본문은 JSON 객체(받는 값). 읽기 작업은 GET ?이름=값 도 됩니다.`,
+    '- 답: { "ok": true, "result": ... } 또는 { "ok": false, "error": "한국어 설명" }',
+    '- 날짜는 YYYY-MM-DD(한국 시각). 요일 번호는 0=월 … 4=금.',
+    '- 401에 "로그인이 만료"라고 나오면 키를 다시 만들어야 합니다(선생님께 알려 주세요).',
+    '- 409는 이름이 겹친다는 뜻이고 error에 후보가 있습니다. 선생님께 누구인지 여쭤보고 이메일로 다시 부르세요.',
+    '- send-chat, room-book처럼 보내거나 바꾸는 작업은 선생님이 원하신 내용인지 확인한 뒤 부르세요.',
+    '',
+    '작업:',
+    ...lines,
+    '',
+    `자세한 형식: ${base}/openapi.json`
+  ].join('\n');
+}
+
+export function setupHtml(test: boolean): string {
+  return `<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>편의 기능 API 키 만들기</title>
+<style>
+body{font-family:system-ui,-apple-system,"Malgun Gothic",sans-serif;max-width:560px;margin:32px auto;padding:0 16px;color:#222;line-height:1.6}
+h1{font-size:22px}.box{border:1px solid #ddd;border-radius:10px;padding:16px;margin:16px 0}
+label{display:block;margin:8px 0}button{font-size:16px;padding:8px 16px;border-radius:8px;border:1px solid #5b5fc7;background:#5b5fc7;color:#fff;cursor:pointer}
+button.alt{background:#fff;color:#5b5fc7}.code{font-size:28px;font-weight:700;letter-spacing:3px}
+.key{font-family:ui-monospace,Consolas,monospace;word-break:break-all;background:#f4f4f8;padding:10px;border-radius:6px}
+.warn{color:#a4262c}.muted{color:#666;font-size:14px}.hide{display:none}
+</style></head><body>
+<h1>편의 기능 API 키 만들기${test ? ' (테스트)' : ''}</h1>
+<p class="muted">피클 같은 AI 비서가 편의 기능 앱을 선생님 이름으로 쓰게 하는 접속 키를 만듭니다. 학교 Microsoft 계정으로 로그인한 그 선생님으로 움직입니다.</p>
+<div class="box" id="step1">
+  <label><input type="radio" name="kind" value="teacher" checked> 선생님용 키: 선생님이 앱에서 쓰는 기능(관리 기능 빼고)</label>
+  <label><input type="radio" name="kind" value="admin"> 관리자용 키: 관리 기능까지(앱 관리자만 만들 수 있음)</label>
+  <label>이름표(어디에 쓸 키인지, 예: 피클) <input id="label" maxlength="40" value="피클"></label>
+  <button id="go">Microsoft로 로그인</button>
+</div>
+<div class="box hide" id="step2">
+  <p>1. <a id="link" target="_blank" rel="noopener noreferrer">Microsoft 로그인 페이지</a>를 열고</p>
+  <p>2. 이 코드를 넣은 뒤 학교 계정으로 로그인하세요.</p>
+  <p class="code" id="ucode"></p>
+  <p class="muted" id="wait">로그인을 기다리는 중…</p>
+</div>
+<div class="box hide" id="step3">
+  <p><b>접속 키</b> (지금 한 번만 보입니다)</p>
+  <p class="key" id="key"></p>
+  <button id="copy">복사</button>
+  <p class="warn">이 키는 피클 금고에만 넣어 두세요. 채팅·메일·문서에 붙여 넣지 마세요. 잃어버리거나 새어 나간 것 같으면 새로 만들고 옛 키를 지우면 됩니다.</p>
+</div>
+<p class="warn" id="err"></p>
+<script>
+var $=function(i){return document.getElementById(i)};
+function post(u,b){return fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}).then(function(r){return r.json()})}
+$('go').onclick=function(){
+  $('err').textContent='';$('go').disabled=true;
+  var kind=document.querySelector('input[name=kind]:checked').value;
+  post('/setup/start',{kind:kind,label:$('label').value}).then(function(r){
+    if(!r.ok){$('err').textContent=r.error;$('go').disabled=false;return}
+    $('step1').classList.add('hide');$('step2').classList.remove('hide');
+    $('link').href=r.verificationUri;$('ucode').textContent=r.userCode;
+    var iv=Math.max(5,r.interval||5)*1000;
+    var tick=function(){post('/setup/poll',{flowId:r.flowId}).then(function(p){
+      if(!p.ok){$('err').textContent=p.error;$('wait').textContent='';return}
+      if(p.pending){setTimeout(tick,iv);return}
+      $('step2').classList.add('hide');$('step3').classList.remove('hide');$('key').textContent=p.key;
+    }).catch(function(){setTimeout(tick,iv)})};
+    setTimeout(tick,iv);
+  }).catch(function(e){$('err').textContent='연결하지 못했습니다: '+e;$('go').disabled=false});
+};
+$('copy').onclick=function(){navigator.clipboard.writeText($('key').textContent).then(function(){$('copy').textContent='복사됨'})};
+</script>
+</body></html>`;
+}

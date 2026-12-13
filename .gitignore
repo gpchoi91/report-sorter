@@ -37,3 +37,6 @@ obj
 # Styles Generated Code
 *.scss.ts
 web-dist
+
+# API 서버 빌드
+api-dist

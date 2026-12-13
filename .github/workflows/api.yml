@@ -1,0 +1,94 @@
+name: API 서버(피클 연결)
+
+# api/ (편의 기능 API) 시험과 Azure 함수 앱 배포.
+#  - PR·푸시: 시험과 빌드만 한다.
+#  - 배포: Actions › 'API 서버(피클 연결)' › Run workflow 로만(사람이 눌러야 올라감).
+#    mode=test 면 함수 앱이 테스트 환경((테스트) 폴더·나에게 보내기)으로, production 이면 운영으로 돈다.
+# 함수 앱 로그인은 OIDC(비밀번호 없음). 저장소 비밀값 AZURE_CLIENT_ID · AZURE_TENANT_ID · AZURE_SUBSCRIPTION_ID 필요(api/README.md).
+
+on:
+  pull_request:
+    paths: ['api/**', 'src/webparts/reportSorter/services/**', '.github/workflows/api.yml']
+  push:
+    branches: [main]
+    paths: ['api/**', 'src/webparts/reportSorter/services/**', '.github/workflows/api.yml']
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: '함수 앱 환경(test = 테스트, production = 운영)'
+        type: choice
+        options: [test, production]
+        default: test
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AZURE_FUNCTIONAPP_NAME: daejin-rs-api
+  AZURE_RESOURCE_GROUP: rs-report-sorter
+
+concurrency:
+  group: rs-api
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: 타입 확인
+        run: npx tsc -p api/tsconfig.json
+      - name: 시험
+        run: node api/test/run.mjs
+      - name: 묶기
+        run: node api/build.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: api-dist
+          path: api-dist
+          retention-days: 7
+
+  deploy:
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    environment: rs-api
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: api-dist
+          path: api-dist
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: 앱 설정(환경, 토큰 암호 키는 없을 때만 새로 만듦)
+        run: |
+          has=$(az functionapp config appsettings list -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_FUNCTIONAPP_NAME" --query "[?name=='RS_TOKEN_KEY'] | length(@)" -o tsv)
+          if [ "$has" = "0" ]; then
+            key=$(openssl rand -base64 32)
+            echo "::add-mask::$key"
+            az functionapp config appsettings set -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_FUNCTIONAPP_NAME" --settings "RS_TOKEN_KEY=$key" -o none
+            echo "RS_TOKEN_KEY를 새로 만들었습니다."
+          fi
+          az functionapp config appsettings set -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_FUNCTIONAPP_NAME" --settings "RS_APP_ENV=${{ inputs.mode }}" -o none
+          echo "RS_APP_ENV=${{ inputs.mode }}"
+      - uses: Azure/functions-action@v1
+        with:
+          app-name: ${{ env.AZURE_FUNCTIONAPP_NAME }}
+          package: api-dist
+      - name: 살아 있는지 확인
+        run: |
+          host=$(az functionapp show -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_FUNCTIONAPP_NAME" --query defaultHostName -o tsv)
+          for i in 1 2 3 4 5 6; do
+            if curl -fsS "https://$host/" ; then echo; exit 0; fi
+            sleep 10
+          done
+          echo "::error::https://$host/ 이 응답하지 않습니다"; exit 1
