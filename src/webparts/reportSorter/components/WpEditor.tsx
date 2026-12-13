@@ -1,6 +1,7 @@
 import * as React from 'react';
 import styles from './ReportSorter.module.scss';
 import { imageToDataUrl, sanitizeWp } from './wpHtml';
+import { columnEdges, ensureCols, fixTableWidth } from './wpTable';
 import { WP_SYMBOLS_FREQ, WP_SYMBOL_GROUPS, recentSymbols, rememberSymbol } from './wpSymbols';
 
 /** 주간 업무 계획 칸 하나의 입력 칸(굵게·색·형광펜·크기·정렬·목록·링크·표·그림) */
@@ -80,6 +81,8 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(functi
   const file = React.useRef<HTMLInputElement>(null);
   /** 눌러서 고른 그림(크기 바꾸기 틀을 그 위에 띄운다) */
   const [img, setImg] = React.useState<HTMLImageElement | undefined>();
+  /** 글쇠·누름이 들어간 표(칸 너비·줄 높이 손잡이를 띄운다) */
+  const [tab, setTab] = React.useState<HTMLTableElement | undefined>();
   const [, setTick] = React.useState(0);
 
   React.useImperativeHandle(ref, () => ({
@@ -98,11 +101,12 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(functi
     if (p.active === false) {
       setPop(undefined);
       setImg(undefined);
+      setTab(undefined);
     }
   }, [p.active]);
   // 그림을 고른 동안 화면이 움직이면 틀 자리를 다시 잡는다
   React.useEffect(() => {
-    if (!img) return undefined;
+    if (!img && !tab) return undefined;
     const re = (): void => setTick((n) => n + 1);
     window.addEventListener('scroll', re, true);
     window.addEventListener('resize', re);
@@ -110,11 +114,18 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(functi
       window.removeEventListener('scroll', re, true);
       window.removeEventListener('resize', re);
     };
-  }, [img]);
+  }, [img, tab]);
 
   const keep = (): void => {
     const s = window.getSelection();
-    if (s && s.rangeCount && box.current && box.current.contains(s.anchorNode)) range.current = s.getRangeAt(0).cloneRange();
+    if (s && s.rangeCount && box.current && box.current.contains(s.anchorNode)) {
+      range.current = s.getRangeAt(0).cloneRange();
+      // 글쇠가 표 안에 있으면 표 크기 손잡이를 띄운다
+      const n = s.anchorNode;
+      const e = n && (n.nodeType === 1 ? (n as Element) : n.parentElement);
+      const t = e ? (e.closest('table') as HTMLTableElement | null) : null;
+      setTab(t && box.current.contains(t) && !p.disabled ? t : undefined);
+    }
   };
   const restore = (): void => {
     const el = box.current;
@@ -288,6 +299,95 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(functi
     const r = img.getBoundingClientRect();
     return { left: r.left - o.left, top: r.top - o.top, width: r.width, height: r.height };
   })();
+  /** 고른 표의 칸 경계·줄 경계(편집기 테두리 기준) */
+  const tabBox = ((): { left: number; top: number; width: number; height: number; cols: number[]; rows: number[] } | undefined => {
+    const el = box.current;
+    if (!tab || !el || !el.contains(tab) || !el.parentElement || p.active === false) return undefined;
+    const o = el.parentElement.getBoundingClientRect();
+    const r = tab.getBoundingClientRect();
+    return {
+      left: r.left - o.left,
+      top: r.top - o.top,
+      width: r.width,
+      height: r.height,
+      cols: columnEdges(tab).map((x) => x - o.left),
+      rows: (Array.prototype.slice.call(tab.rows) as HTMLTableRowElement[]).map((tr) => tr.getBoundingClientRect().bottom - o.top)
+    };
+  })();
+  /** 칸 경계를 끌어 그 칸 너비를 바꾼다(표 전체 너비도 따라 바뀜) */
+  const startColDrag = (i: number, e: React.PointerEvent<HTMLDivElement>): void => {
+    if (!tab) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const t = tab;
+    const cols = ensureCols(t);
+    const col = cols[i];
+    if (!col) return;
+    const x0 = e.clientX;
+    const w0 = parseFloat(col.style.width) || 40;
+    const max = Math.max(200, (box.current ? box.current.clientWidth : 800) - 24);
+    const move = (ev: PointerEvent): void => {
+      const others = cols.reduce((a, c, k) => a + (k === i ? 0 : parseFloat(c.style.width) || 0), 0);
+      col.style.width = `${Math.round(Math.max(20, Math.min(max - others, w0 + ev.clientX - x0)))}px`;
+      fixTableWidth(t, cols);
+      setTick((n) => n + 1);
+    };
+    const up = (): void => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      changed();
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+  /** 줄 경계를 끌어 그 줄 높이를 바꾼다(글보다 낮게는 안 줄어듦) */
+  const startRowDrag = (i: number, e: React.PointerEvent<HTMLDivElement>): void => {
+    if (!tab) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const tr = tab.rows[i];
+    if (!tr) return;
+    const y0 = e.clientY;
+    const h0 = tr.getBoundingClientRect().height;
+    const move = (ev: PointerEvent): void => {
+      tr.style.height = `${Math.round(Math.max(18, Math.min(800, h0 + ev.clientY - y0)))}px`;
+      setTick((n) => n + 1);
+    };
+    const up = (): void => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      changed();
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+  /** 글쇠 바로 뒤가 표인가(표 앞 띄어쓰기·엔터로 표를 글자처럼 민다) */
+  const tableAfterCaret = (): HTMLTableElement | undefined => {
+    const s = window.getSelection();
+    if (!s || !s.rangeCount || !s.isCollapsed || !box.current) return undefined;
+    const n = s.anchorNode;
+    const off = s.anchorOffset;
+    if (!n || !box.current.contains(n)) return undefined;
+    let next: Node | null = null;
+    if (n.nodeType === 3) next = off >= (n.textContent || '').length ? n.nextSibling : null;
+    else next = n.childNodes[off] || null;
+    while (next && next.nodeType === 3 && !(next.textContent || '').length) next = next.nextSibling;
+    return next && next.nodeType === 1 && (next as Element).tagName === 'TABLE' ? (next as HTMLTableElement) : undefined;
+  };
+  const pushTable = (t: HTMLTableElement, what: 'space' | 'enter'): void => {
+    const node = what === 'space' ? document.createTextNode('\u00a0') : document.createElement('br');
+    if (t.parentNode) t.parentNode.insertBefore(node, t);
+    const s = window.getSelection();
+    if (s) {
+      const r = document.createRange();
+      r.setStartBefore(t);
+      r.collapse(true);
+      s.removeAllRanges();
+      s.addRange(r);
+    }
+    keep();
+    changed();
+  };
   const maxImgW = (): number => {
     const el = box.current;
     return el ? Math.max(60, el.clientWidth - 24) : 480;
@@ -534,10 +634,10 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(functi
               })
             }
           />
-          <button type="button" className={styles.folderBtn} onClick={() => insertHtml(`<table><tbody>${`<tr>${'<td><br></td>'.repeat(tbl.c)}</tr>`.repeat(tbl.r)}</tbody></table><div><br></div>`)}>
+          <button type="button" className={styles.folderBtn} onClick={() => insertHtml(`<div><table><tbody>${`<tr>${'<td><br></td>'.repeat(tbl.c)}</tr>`.repeat(tbl.r)}</tbody></table></div><div><br></div>`)}>
             넣기
           </button>
-          <span className={styles.muted}>칸을 끌어서 고르고 ‘셀 합치기’를 누르면 합쳐집니다. Word·엑셀에서 붙여 넣은 표의 합친 칸도 그대로 남습니다.</span>
+          <span className={styles.muted}>표를 누르면 칸 경계를 끌어 너비·높이를 바꿀 수 있고, 표 바로 앞에서 띄어쓰기·엔터를 누르면 표가 글자처럼 옮겨집니다. 칸을 끌어서 고르고 ‘셀 합치기’를 누르면 합쳐집니다. Word·엑셀에서 붙여 넣은 표의 합친 칸도 그대로 남습니다.</span>
         </div>
       )}
       <div
@@ -551,7 +651,10 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(functi
         style={{ minHeight: p.minHeight || 90 }}
         data-placeholder={p.placeholder || ''}
         onFocus={p.onFocus}
-        onInput={changed}
+        onInput={() => {
+          if (tab) setTick((n) => n + 1);
+          changed();
+        }}
         onKeyUp={keep}
         onMouseUp={keep}
         onBlur={keep}
@@ -559,9 +662,20 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(functi
         onClick={(e) => {
           const t = e.target as HTMLElement;
           setImg(t && t.tagName === 'IMG' && !p.disabled ? (t as HTMLImageElement) : undefined);
+          const tb = t ? (t.closest('table') as HTMLTableElement | null) : null;
+          setTab(tb && box.current && box.current.contains(tb) && !p.disabled ? tb : undefined);
         }}
         onKeyDown={(e) => {
           if (img) setImg(undefined);
+          // 표 바로 앞에서 띄어쓰기·엔터: 표를 글자처럼 오른쪽·아래로 민다
+          if ((e.key === ' ' || e.key === 'Enter') && !e.ctrlKey && !e.metaKey && !e.altKey && !e.nativeEvent.isComposing) {
+            const t = tableAfterCaret();
+            if (t) {
+              e.preventDefault();
+              pushTable(t, e.key === ' ' ? 'space' : 'enter');
+              return;
+            }
+          }
           // Word와 같은 단축키: Ctrl+= 아래첨자, Ctrl+Shift+= 윗첨자
           if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.code === 'Equal' || e.key === '=' || e.key === '+')) {
             e.preventDefault();
@@ -608,6 +722,30 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(functi
           addImages(fs).catch(() => undefined);
         }}
       />
+      {tabBox && (
+        <>
+          {tabBox.cols.map((x, i) => (
+            <div
+              key={`c${i}`}
+              className={styles.wpColGrip}
+              title="끌어서 칸 너비 바꾸기"
+              style={{ left: x - 4, top: tabBox.top, height: tabBox.height }}
+              onMouseDown={(e) => e.preventDefault()}
+              onPointerDown={(e) => startColDrag(i, e)}
+            />
+          ))}
+          {tabBox.rows.map((y, i) => (
+            <div
+              key={`r${i}`}
+              className={styles.wpRowGrip}
+              title="끌어서 줄 높이 바꾸기"
+              style={{ left: tabBox.left, top: y - 4, width: tabBox.width }}
+              onMouseDown={(e) => e.preventDefault()}
+              onPointerDown={(e) => startRowDrag(i, e)}
+            />
+          ))}
+        </>
+      )}
       {imgBox && (
         <>
           <div className={styles.wpImgFrame} style={{ left: imgBox.left, top: imgBox.top, width: imgBox.width, height: imgBox.height }}>

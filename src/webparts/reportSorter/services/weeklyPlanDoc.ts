@@ -176,8 +176,25 @@ interface IConv {
 }
 
 /** HTML 조각을 문단·표 XML 목록으로. prefix가 있으면 첫 문단 앞에 붙인다(부서 이름표) */
+/** 표 앞 띄어쓰기(글자처럼 민 자리) 개수: 앞 형제가 공백 글뿐일 때만 */
+export function leadSpaces(list: IHNode[], k: number): number {
+  let n = 0;
+  for (let i = k - 1; i >= 0; i--) {
+    const x = list[i];
+    if (x.tag !== '#text') break;
+    const t = x.text || '';
+    if (/[^\s\u00a0]/.test(t)) return 0;
+    // 글 칸에서 띄어쓰기를 이어 누르면 &nbsp;와 공백이 섞여 들어간다(&nbsp;는 공백으로 풀릴 수 있다)
+    n += (t.match(/[ \u00a0]/g) || []).length;
+  }
+  return n;
+}
+/** 띄어쓰기 한 칸 ≈ 4px = 60 twip */
+const SPACE_TWIP = 60;
+
 export function htmlToBlocks(html: string, conv: IConv, prefix?: string): string[] {
   const out: string[] = [];
+  let tableIndent = 0;
   let runs = '';
   let pStyle: IParaStyle = {};
   let pending = prefix || '';
@@ -245,7 +262,10 @@ export function htmlToBlocks(html: string, conv: IConv, prefix?: string): string
       return;
     }
     if (n.tag === 'table') {
-      out.push(tableXml(n, conv, Math.max(1200, conv.width - (my.indent || 0))));
+      const avail = Math.max(1200, conv.width - (my.indent || 0));
+      const ind = Math.min(Math.max(0, avail - 1200), tableIndent * SPACE_TWIP);
+      tableIndent = 0;
+      out.push(tableXml(n, conv, avail - ind, { indent: ind + (my.indent || 0), jc: ind ? undefined : my.align }));
       // 표 다음 문단이 표에 붙지 않게
       return;
     }
@@ -270,7 +290,8 @@ export function htmlToBlocks(html: string, conv: IConv, prefix?: string): string
     const keep = pStyle;
     const wasPre = preMode;
     if (n.tag === 'pre') preMode = true;
-    n.children.forEach((c) => {
+    n.children.forEach((c, k) => {
+      if (c.tag === 'table') tableIndent = leadSpaces(n.children, k);
       if (BLOCKS.indexOf(c.tag) >= 0) {
         block(c, runStyle, n.tag === 'li' ? { ...keep, hanging: 0 } : keep, n.tag === 'li' ? depth : depth);
         pStyle = n.tag === 'li' ? { ...keep, hanging: 0 } : keep;
@@ -281,7 +302,11 @@ export function htmlToBlocks(html: string, conv: IConv, prefix?: string): string
     pStyle = ps;
   };
   const root = parseHtml(html);
-  root.children.forEach((c) => (BLOCKS.indexOf(c.tag) >= 0 ? block(c, {}, {}, 0) : inline(c, {})));
+  root.children.forEach((c, k) => {
+    if (c.tag === 'table') tableIndent = leadSpaces(root.children, k);
+    if (BLOCKS.indexOf(c.tag) >= 0) block(c, {}, {}, 0);
+    else inline(c, {});
+  });
   flush();
   if (pending) out.unshift(pXml(pending, {}));
   return out;
@@ -320,7 +345,7 @@ function imageRun(n: IHNode, conv: IConv): string {
 }
 
 /** HTML 표 → Word 표(합친 칸: 가로 gridSpan, 세로 vMerge) */
-function tableXml(n: IHNode, conv: IConv, width: number): string {
+function tableXml(n: IHNode, conv: IConv, width: number, o: { indent?: number; jc?: string } = {}): string {
   const rows: IHNode[] = [];
   const collect = (x: IHNode): void =>
     x.children.forEach((c) => {
@@ -350,17 +375,30 @@ function tableXml(n: IHNode, conv: IConv, width: number): string {
       });
   });
   const cols = Math.max(1, ...grid.map((g) => g.length));
-  const colW = Math.floor(width / cols);
+  // 끌어서 정한 칸 너비(<col style="width: px">): 1px = 15 twip, 칸 너비를 넘으면 비율대로 줄인다
+  const cg = n.children.find((c) => c.tag === 'colgroup');
+  const px = cg ? cg.children.filter((c) => c.tag === 'col').map((c) => parseFloat((styleOf(c).width || '').replace(/px$/, '')) || 0) : [];
+  let ws: number[];
+  if (px.length === cols && px.every((v) => v > 0)) {
+    const tw = px.map((v) => Math.round(v * 15));
+    const sum = tw.reduce((a, b) => a + b, 0);
+    const k = sum > width ? width / sum : 1;
+    ws = tw.map((v) => Math.max(200, Math.floor(v * k)));
+  } else ws = new Array(cols).fill(Math.floor(width / cols));
+  const spanW = (c: number, span: number): number => ws.slice(c, c + span).reduce((a, b) => a + b, 0);
+  const total = ws.reduce((a, b) => a + b, 0);
   const border = '<w:tblBorders>' + ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((b) => `<w:${b} w:val="single" w:sz="4" w:space="0" w:color="808080"/>`).join('') + '</w:tblBorders>';
-  let x = `<w:tbl><w:tblPr><w:tblW w:w="${colW * cols}" w:type="dxa"/>${border}<w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="60" w:type="dxa"/><w:right w:w="60" w:type="dxa"/></w:tblCellMar></w:tblPr>`;
-  x += `<w:tblGrid>${'<w:gridCol w:w="' + colW + '"/>'.repeat(cols)}</w:tblGrid>`;
+  const place = (o.jc && o.jc !== 'left' && o.jc !== 'both' ? `<w:jc w:val="${o.jc}"/>` : '') + (o.indent ? `<w:tblInd w:w="${Math.round(o.indent)}" w:type="dxa"/>` : '');
+  let x = `<w:tbl><w:tblPr><w:tblW w:w="${total}" w:type="dxa"/>${place}${border}<w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="60" w:type="dxa"/><w:right w:w="60" w:type="dxa"/></w:tblCellMar></w:tblPr>`;
+  x += `<w:tblGrid>${ws.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>`;
   grid.forEach((g, r) => {
-    x += '<w:tr>';
+    const h = parseFloat((styleOf(rows[r]).height || '').replace(/px$/, '')) || 0;
+    x += h > 0 ? `<w:tr><w:trPr><w:trHeight w:val="${Math.round(Math.min(800, h) * 15)}" w:hRule="atLeast"/></w:trPr>` : '<w:tr>';
     let c = 0;
     while (c < cols) {
       const v = g[c];
       if (!v) {
-        x += `<w:tc><w:tcPr><w:tcW w:w="${colW}" w:type="dxa"/></w:tcPr><w:p/></w:tc>`;
+        x += `<w:tc><w:tcPr><w:tcW w:w="${ws[c]}" w:type="dxa"/></w:tcPr><w:p/></w:tc>`;
         c++;
         continue;
       }
@@ -373,14 +411,15 @@ function tableXml(n: IHNode, conv: IConv, width: number): string {
       }
       const css = styleOf(cell.node);
       const fill = hexColor(css['background-color'] || css.background);
-      let pr = `<w:tcW w:w="${colW * cell.span}" w:type="dxa"/>`;
+      const cw = spanW(cell.c, cell.span);
+      let pr = `<w:tcW w:w="${cw}" w:type="dxa"/>`;
       if (cell.span > 1) pr += `<w:gridSpan w:val="${cell.span}"/>`;
       if (cell.rowspan > 1) pr += top ? '<w:vMerge w:val="restart"/>' : '<w:vMerge/>';
       if (fill) pr += `<w:shd w:val="clear" w:color="auto" w:fill="${fill}"/>`;
       pr += '<w:vAlign w:val="center"/>';
       let body = '';
       if (top) {
-        const inner = htmlToBlocks(cellInnerHtml(cell.node), { ctx: conv.ctx, width: colW * cell.span - 120 });
+        const inner = htmlToBlocks(cellInnerHtml(cell.node), { ctx: conv.ctx, width: cw - 120 });
         body = inner.join('');
         if (cell.node.tag === 'th') body = body.replace(/<w:r>(<w:rPr>)?/g, (m0, p1) => (p1 ? '<w:r><w:rPr><w:b/>' : '<w:r><w:rPr><w:b/></w:rPr>'));
       }

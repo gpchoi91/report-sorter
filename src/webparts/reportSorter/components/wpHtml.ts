@@ -24,6 +24,8 @@ const KEEP = [
   'A',
   'IMG',
   'TABLE',
+  'COLGROUP',
+  'COL',
   'THEAD',
   'TBODY',
   'TR',
@@ -37,7 +39,7 @@ const KEEP = [
   'MARK'
 ];
 const DROP = ['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'FORM', 'INPUT', 'BUTTON', 'TEXTAREA', 'SELECT', 'LINK', 'META', 'SVG', 'MATH', 'TEMPLATE', 'TITLE', 'HEAD', 'XML'];
-const STYLE_KEEP = ['color', 'background-color', 'font-size', 'font-weight', 'font-style', 'text-decoration', 'text-decoration-line', 'text-align', 'width'];
+const STYLE_KEEP = ['color', 'background-color', 'font-size', 'font-weight', 'font-style', 'text-decoration', 'text-decoration-line', 'text-align', 'width', 'height', 'table-layout'];
 const FONT_SIZES = ['', '8pt', '10pt', '11pt', '14pt', '18pt', '24pt', '36pt'];
 
 function cleanStyle(el: HTMLElement, tag: string): string {
@@ -45,7 +47,11 @@ function cleanStyle(el: HTMLElement, tag: string): string {
   STYLE_KEEP.forEach((k) => {
     const v = el.style.getPropertyValue(k).trim();
     if (!v || /url\(|expression|javascript:/i.test(v)) return;
-    if (k === 'width' && tag !== 'IMG') return;
+    if (k === 'width' && tag !== 'IMG' && tag !== 'TABLE' && tag !== 'COL') return;
+    // 표 칸 너비·줄 높이(끌어서 바꾼 것)는 px만
+    if (k === 'width' && tag !== 'IMG' && !/^\d{1,4}(\.\d+)?px$/.test(v)) return;
+    if (k === 'height' && (['TR', 'TD', 'TH'].indexOf(tag) < 0 || !/^\d{1,4}(\.\d+)?px$/.test(v))) return;
+    if (k === 'table-layout' && (tag !== 'TABLE' || v !== 'fixed')) return;
     if (k === 'text-align' && ['P', 'DIV', 'TD', 'TH', 'LI', 'H1', 'H2', 'H3'].indexOf(tag) < 0) return;
     // Word에서 붙여 넣은 '검은색·흰 배경'은 기본값이라 뺀다
     if (k === 'background-color' && /^(transparent|white|#fff(fff)?|rgb\(255,\s*255,\s*255\)|rgba\(0,\s*0,\s*0,\s*0\))$/i.test(v)) return;
