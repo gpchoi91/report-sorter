@@ -144,10 +144,16 @@ jobs:
             call class-teachers 403
             call class-setuk-asks 403
             call setuk-asks-mine 403
+            call "course-overview?grade=2" 403
+            call duty-roster 403
+            call room-mine 403
           else
             call class-teachers "200 403 404 409"
             call class-setuk-asks "200 403 404 409"
             call setuk-asks-mine
+            call "course-overview?grade=2" "200 404"
+            call duty-roster
+            call room-mine
           fi
           if [ "$role" = teacher ]; then
             # 선생님 키로는 막혀야 하는 관리 작업(403이어야 통과)

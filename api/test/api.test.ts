@@ -429,9 +429,12 @@ test('우리 반 수강·선생님, 세특 부탁: 새 작업은 관리자용 �
     ['class-setuk-asks', 'myclass', false],
     ['class-setuk-ask-delete', 'myclass', true],
     ['setuk-asks-mine', undefined, false],
-    ['setuk-ask-done', undefined, true]
+    ['setuk-ask-done', undefined, true],
+    ['course-overview', 'lookup', false],
+    ['duty-roster', 'duty', false],
+    ['room-mine', 'rooms', false]
   ];
-  const open = { myclass: { mode: 'all' } };
+  const open = { myclass: { mode: 'all' }, lookup: { mode: 'all' }, duty: { mode: 'all' }, rooms: { mode: 'all' } };
   for (const [name, feature, write] of want) {
     const op = findOp(name)!;
     assert.ok(op, name);

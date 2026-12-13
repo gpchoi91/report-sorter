@@ -15,8 +15,8 @@ import { logKind } from '../../src/webparts/reportSorter/services/participants';
 import { classFolderPath } from '../../src/webparts/reportSorter/services/classFolder';
 import { checkPassword, resetPasswords } from '../../src/webparts/reportSorter/services/classPassword';
 import { audit } from '../../src/webparts/reportSorter/services/audit';
-import { ICourse, blockOrder, courseLabel, searchStudentsAll, teacherText } from '../../src/webparts/reportSorter/services/timetable';
-import { classSpread } from '../../src/webparts/reportSorter/services/courseStats';
+import { ICourse, blockOrder, courseLabel, searchStudentsAll, splitTeachers, teacherText } from '../../src/webparts/reportSorter/services/timetable';
+import { blockSummary, classBlockMatrix, classSpread, electives, subjectSummary } from '../../src/webparts/reportSorter/services/courseStats';
 import { appHomonyms, homonymLinks, mineOf, myTeacherName } from '../../src/webparts/reportSorter/services/names';
 import { IActivityMeta, IPlanItem, RECORD_AREAS, backupOriginals, buildPlan, notifyTeachers, runPlan } from '../../src/webparts/reportSorter/services/processor';
 import { TrainingReminders } from '../../src/webparts/reportSorter/services/trainingRemind';
@@ -26,11 +26,11 @@ import { loadMeals, loadSchoolEvents } from '../../src/webparts/reportSorter/ser
 import { ITeacher, loadTeacherList, messageHtml, searchTeachers, teacherSource } from '../../src/webparts/reportSorter/services/teachers';
 import { loadSchedule } from '../../src/webparts/reportSorter/services/scheduleSource';
 import { IScheduleGrid, dayNames, freeTeachers } from '../../src/webparts/reportSorter/services/schedule';
-import { DutyStore, dutiesOf } from '../../src/webparts/reportSorter/services/duty';
+import { DUTY_KINDS, DutyStore, addDays, dowOf, dutiesOf, kindOf, monthRange, slotsOf, sk } from '../../src/webparts/reportSorter/services/duty';
 import { CircularStore, hasConfirmed, isRecipient } from '../../src/webparts/reportSorter/services/circular';
 import { PollStore, canSeeResults, cleanChoices, isOpen, isOwner, isVoter, myVote, tally } from '../../src/webparts/reportSorter/services/poll';
 import { CERT_FILES_MAX, TrainingStore, certLabel, checkCertFile, isLate, isTarget, statusOf, submittedAt } from '../../src/webparts/reportSorter/services/training';
-import { RoomStore, mondayOf, visibleRooms } from '../../src/webparts/reportSorter/services/rooms';
+import { RoomStore, mondayOf, sameEmail, splitSlot, visibleRooms } from '../../src/webparts/reportSorter/services/rooms';
 import { DirectChat } from '../../src/webparts/reportSorter/services/directChat';
 import { readAuditMonth } from '../../src/webparts/reportSorter/services/audit';
 import { classRow, classTeachers, studentLines } from '../../src/webparts/reportSorter/services/myClass';
@@ -495,6 +495,42 @@ export const OPS: IOp[] = [
     }
   },
   {
+    name: 'duty-roster',
+    summary: '지도 당번 › 당번표(달별, 전체 선생님). month 없으면 이번 달, kind로 한 지도만(경건반·중식지도·정문지도). days=날짜마다 지도별 자리→선생님',
+    level: 'teacher',
+    feature: 'duty',
+    params: {
+      month: { type: 'string', desc: 'YYYY-MM(없으면 이번 달)' },
+      kind: { type: 'string', desc: '지도: chapel·lunch·gate 또는 경건반·중식지도·정문지도(없으면 전체)' }
+    },
+    run: async (ctx, a) => {
+      const month = str(a, 'month') || isoDate().slice(0, 7);
+      if (!/^\d{4}-\d{2}$/.test(month)) throw new ApiError(400, "'month'는 YYYY-MM 모양이어야 합니다.");
+      const k = str(a, 'kind');
+      const one = k ? kindOf(k) || DUTY_KINDS.find((x) => x.short === k) : undefined;
+      if (k && !one) throw new ApiError(400, `'kind'를 알 수 없습니다: ${k} (경건반·중식지도·정문지도 중 하나)`);
+      const kinds = (one ? [one] : DUTY_KINDS).map((x) => ({ kind: x, slots: slotsOf(ctx.data.settings, x) }));
+      const store = new DutyStore(ctx.graph, ctx.data.settingsLoc, ctx.data.settings.files && ctx.data.settings.files.duty);
+      const book = await store.load();
+      const { from, to } = monthRange(month);
+      const days = book ? book.days.filter((d) => d.date >= from && d.date <= to) : [];
+      return {
+        month,
+        kinds: kinds.map((x) => ({ key: x.kind.key, name: x.kind.name, slots: x.slots.map((s) => (s.desc ? { name: s.name, desc: s.desc } : { name: s.name })) })),
+        days: days.map((d) => {
+          const row: { [kind: string]: { [slot: string]: string } } = {};
+          for (const x of kinds) {
+            const cells: { [slot: string]: string } = {};
+            for (const s of x.slots) cells[s.name] = d.cells[sk(x.kind.key, s.name)] || '';
+            row[x.kind.name] = cells;
+          }
+          return { date: d.date, dow: dowOf(d.date), duties: row, ...(d.note ? { note: d.note } : {}) };
+        }),
+        ...(!days.length ? { note: book ? '이 달에는 당번이 아직 없습니다.' : '당번표 파일이 아직 없습니다.' } : {})
+      };
+    }
+  },
+  {
     name: 'send-chat',
     summary: '선생님께 Teams 1:1 채팅 보내기(내 이름으로). to: 이메일 또는 이름 목록',
     level: 'teacher',
@@ -698,6 +734,46 @@ export const OPS: IOp[] = [
     }
   },
   {
+    name: 'room-mine',
+    summary: '특별실 › 내 예약: 오늘부터 17주(약 4달) 안의 내 예약(숨긴 특별실 포함). 취소는 room-cancel에 room·date·period',
+    level: 'teacher',
+    feature: 'rooms',
+    run: async (ctx) => {
+      const store = new RoomStore(ctx.graph, ctx.data.settingsLoc);
+      const rooms = (ctx.data.settings.rooms && ctx.data.settings.rooms.list) || [];
+      const today = isoDate();
+      const start = mondayOf(today);
+      const jobs: { id: string; name: string; week: string }[] = [];
+      for (const r of rooms) for (let i = 0; i < 17; i++) jobs.push({ id: r.id, name: r.name, week: addDays(start, i * 7) });
+      const out: { room: string; roomName: string; date: string; dow: string; period: number; what: string; bookedAt: string }[] = [];
+      const failed: string[] = [];
+      let next = 0;
+      const worker = async (): Promise<void> => {
+        while (next < jobs.length) {
+          const j = jobs[next++];
+          try {
+            const w = await store.week(j.id, j.week);
+            for (const key of Object.keys(w.slots)) {
+              const b = w.slots[key];
+              const sl = splitSlot(key);
+              if (sameEmail(b.byEmail, ctx.myEmail) && sl.date >= today) out.push({ room: j.id, roomName: j.name, date: sl.date, dow: dowOf(sl.date), period: sl.period, what: b.what, bookedAt: b.at });
+            }
+          } catch (e) {
+            if (failed.indexOf(j.name) < 0) failed.push(j.name);
+          }
+        }
+      };
+      await Promise.all([0, 1, 2, 3, 4, 5].map(worker));
+      out.sort((x, y) => (x.date !== y.date ? (x.date < y.date ? -1 : 1) : x.period - y.period));
+      return {
+        from: today,
+        weeks: 17,
+        bookings: out,
+        ...(failed.length ? { failed, note: `일부 특별실 예약을 읽지 못했습니다: ${failed.join(', ')}` } : !out.length ? { note: '앞으로 17주 안에 잡힌 내 예약이 없습니다.' } : {})
+      };
+    }
+  },
+  {
     name: 'room-cancel',
     summary: '특별실 예약 취소(내 예약만, 관리자는 모든 예약)',
     level: 'teacher',
@@ -846,6 +922,32 @@ export const OPS: IOp[] = [
         })),
         ...(!list.length ? { note: '우리 반 학생이 듣는 수업을 찾지 못했습니다.' } : {}),
         ...(notes.length ? { notes } : {})
+      };
+    }
+  },
+  {
+    name: 'course-overview',
+    summary: '수업 조회 › 한눈에 보기(학년 전체 요약): 학생·반·선택 수업·블록·선생님 수, blocks=블록별(수업 수·듣는 학생·한 수업 평균·최소·최대), subjects=과목별(학생 많은 순), classBlocks=반×블록(그 반 학생들이 그 블록에서 듣는 서로 다른 수업 수·학생 수)',
+    level: 'teacher',
+    feature: 'lookup',
+    params: { grade: { type: 'integer', desc: '학년(1~3)', required: true } },
+    run: async (ctx, a) => {
+      const tt = ctx.data.timetable;
+      if (!tt) throw new ApiError(404, `수업·분반 정보를 읽지 못했습니다${ctx.data.timetableError ? `: ${ctx.data.timetableError}` : '.'}`);
+      const grade = int(a, 'grade');
+      const list = electives(tt, grade);
+      const students = tt.students.filter((s) => s.grade === grade);
+      const classes = students.map((s) => s.cls).filter((v, i, arr) => arr.indexOf(v) === i);
+      const teachers = list.reduce((acc: string[], c) => acc.concat(splitTeachers(c.teacher)), []).filter((t, i, arr) => !!t && arr.indexOf(t) === i);
+      const blocks = blockSummary(list);
+      const m = classBlockMatrix(tt, grade);
+      return {
+        grade,
+        totals: { students: students.length, classes: classes.length, electives: list.length, blocks: blocks.length, teachers: teachers.length },
+        blocks,
+        subjects: subjectSummary(list),
+        classBlocks: m.classes.map((cls) => ({ class: `${grade}-${cls}`, blocks: m.blocks.map((b) => ({ block: b, ...m.cell(cls, b) })) })),
+        ...(!list.length ? { note: `${grade}학년 선택 수업(이동반 편성)이 없습니다.` } : {})
       };
     }
   },
