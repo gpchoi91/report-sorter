@@ -3,7 +3,39 @@
  * 허용: 문단·줄바꿈·굵게/기울임/밑줄/취소선·색·형광펜·글자 크기·정렬·목록·링크·표(합친 칸)·그림(data: 또는 https)
  */
 
-const KEEP = ['P', 'DIV', 'BR', 'B', 'STRONG', 'I', 'EM', 'U', 'S', 'STRIKE', 'DEL', 'SUB', 'SUP', 'SPAN', 'UL', 'OL', 'LI', 'A', 'IMG', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TD', 'TH', 'H1', 'H2', 'H3', 'HR', 'BLOCKQUOTE', 'MARK'];
+const KEEP = [
+  'P',
+  'DIV',
+  'BR',
+  'B',
+  'STRONG',
+  'I',
+  'EM',
+  'U',
+  'S',
+  'STRIKE',
+  'DEL',
+  'SUB',
+  'SUP',
+  'SPAN',
+  'UL',
+  'OL',
+  'LI',
+  'A',
+  'IMG',
+  'TABLE',
+  'THEAD',
+  'TBODY',
+  'TR',
+  'TD',
+  'TH',
+  'H1',
+  'H2',
+  'H3',
+  'HR',
+  'BLOCKQUOTE',
+  'MARK'
+];
 const DROP = ['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'FORM', 'INPUT', 'BUTTON', 'TEXTAREA', 'SELECT', 'LINK', 'META', 'SVG', 'MATH', 'TEMPLATE', 'TITLE', 'HEAD', 'XML'];
 const STYLE_KEEP = ['color', 'background-color', 'font-size', 'font-weight', 'font-style', 'text-decoration', 'text-decoration-line', 'text-align', 'width'];
 const FONT_SIZES = ['', '8pt', '10pt', '11pt', '14pt', '18pt', '24pt', '36pt'];
@@ -129,4 +161,45 @@ export function imageToDataUrl(file: File, max: number = 1200): Promise<string> 
     };
     img.src = url;
   });
+}
+
+/**
+ * Copilot으로 글만 다듬을 때: 칸의 표·그림은 따로 떼어 두고(media) 나머지 글(text)만 넘긴다.
+ * 바꿀 때는 다듬은 글 뒤에 media를 그대로 붙인다.
+ */
+export function splitMedia(html: string): { text: string; media: string } {
+  const doc = new DOMParser().parseFromString(`<div id="r">${sanitizeWp(html)}</div>`, 'text/html');
+  const root = doc.getElementById('r');
+  if (!root) return { text: '', media: '' };
+  const media: string[] = [];
+  (Array.prototype.slice.call(root.querySelectorAll('table, img')) as Element[]).forEach((el) => {
+    if (el.parentElement && el.parentElement.closest('table')) return;
+    media.push(el.tagName === 'IMG' ? `<div>${el.outerHTML}</div>` : el.outerHTML);
+  });
+  (Array.prototype.slice.call(root.querySelectorAll('table, img')) as Element[]).forEach((el) => {
+    if (el.parentNode) el.parentNode.removeChild(el);
+  });
+  root.querySelectorAll('br').forEach((b) => b.replaceWith('\n'));
+  const lines: string[] = [];
+  const walk = (n: Node): void => {
+    if (n.nodeType === 3) {
+      lines.push(n.textContent || '');
+      return;
+    }
+    const el = n as Element;
+    const block = /^(DIV|P|LI|H[1-6]|UL|OL)$/.test(el.tagName || '');
+    if (block) lines.push('\n');
+    if (el.tagName === 'LI') lines.push('- ');
+    n.childNodes.forEach(walk);
+    if (block) lines.push('\n');
+  };
+  root.childNodes.forEach(walk);
+  const text = lines
+    .join('')
+    .split('\n')
+    .map((l) => l.replace(/\u00a0/g, ' ').trimEnd())
+    .filter((l, i, a) => l.trim() || (i > 0 && a[i - 1].trim()))
+    .join('\n')
+    .trim();
+  return { text, media: media.join('') };
 }
