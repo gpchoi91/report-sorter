@@ -24,17 +24,30 @@ const MARKS: { v: string; name: string }[] = [
   { v: '#f8cbad', name: '분홍' },
   { v: 'transparent', name: '없음' }
 ];
-const SIZES: { v: string; name: string }[] = [
-  { v: '9pt', name: '작게' },
-  { v: '11pt', name: '보통' },
-  { v: '14pt', name: '크게' },
-  { v: '18pt', name: '아주 크게' }
-];
 
-export const WpEditor = React.forwardRef<IWpEditorHandle, { initial: string; label: string; minHeight?: number; onChange?: () => void; disabled?: boolean }>(function WpEditor(p, ref) {
+export interface IWpEditorProps {
+  initial: string;
+  /** 칸 위 머리(빈 글이면 안 보임). 읽어 주는 이름으로도 씀 */
+  label: string;
+  minHeight?: number;
+  onChange?: () => void;
+  disabled?: boolean;
+  /** false면 글자 도구 대신 '누르면 글자 도구가 나와요'(누른 칸만 도구가 보임). 안 주면 늘 보임 */
+  active?: boolean;
+  onFocus?: () => void;
+  /** 있으면 도구 오른쪽에 'Copilot으로 다듬기' */
+  onCopilot?: () => void;
+  copilotBusy?: boolean;
+  /** 빈 칸에 흐리게 보이는 안내 */
+  placeholder?: string;
+}
+
+const SIZE_PT = ['9', '10', '11', '12', '14', '16', '18', '20'];
+
+export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(function WpEditor(p, ref) {
   const box = React.useRef<HTMLDivElement>(null);
   const range = React.useRef<Range | undefined>();
-  const [pop, setPop] = React.useState<'color' | 'mark' | 'size' | 'link' | 'table' | undefined>();
+  const [pop, setPop] = React.useState<'color' | 'mark' | 'link' | 'table' | undefined>();
   const [link, setLink] = React.useState('');
   const [tbl, setTbl] = React.useState({ r: 2, c: 3 });
   const [err, setErr] = React.useState<string | undefined>();
@@ -50,6 +63,11 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, { initial: string; lab
     if (box.current) box.current.innerHTML = sanitizeWp(p.initial);
     // 처음 한 번만(이후에는 setHtml)
   }, []);
+
+  // 다른 칸을 누르면 열어 둔 색·표·링크 창을 닫는다
+  React.useEffect(() => {
+    if (p.active === false) setPop(undefined);
+  }, [p.active]);
 
   const keep = (): void => {
     const s = window.getSelection();
@@ -140,17 +158,49 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, { initial: string; lab
       changed();
     }
   };
-  const btn = (label: React.ReactNode, title: string, on: () => void, st?: React.CSSProperties): React.ReactElement => (
-    <button
-      type="button"
-      className={styles.ceBtn}
-      title={title}
-      aria-label={title}
-      disabled={p.disabled}
-      style={st}
-      onMouseDown={(e) => e.preventDefault()}
-      onClick={on}
-    >
+  /** 끌어서 고른 칸 합치기: 같은 줄에서 이어진 칸은 가로로, 같은 열에서 이어진 칸은 세로로 */
+  const mergeCells = (): void => {
+    setErr(undefined);
+    const el = box.current;
+    const r = range.current;
+    const cells = el && r ? (Array.prototype.slice.call(el.querySelectorAll('td, th')) as HTMLTableCellElement[]).filter((c) => r.intersectsNode(c)) : [];
+    if (cells.length < 2) {
+      setErr('합칠 칸을 두 개 이상 끌어서 고른 뒤 눌러 주세요.');
+      return;
+    }
+    const table = cells[0].closest('table');
+    if (!table || cells.some((c) => c.closest('table') !== table)) {
+      setErr('같은 표 안의 칸만 합칠 수 있어요.');
+      return;
+    }
+    const rows: Element[] = [];
+    cells.forEach((c) => {
+      if (c.parentElement && rows.indexOf(c.parentElement) < 0) rows.push(c.parentElement);
+    });
+    const first = cells[0];
+    const moveIn = (c: HTMLTableCellElement): void => {
+      const has = (x: HTMLElement): boolean => !!(x.textContent || '').trim() || !!x.querySelector('img, table');
+      if (has(c)) {
+        if (has(first)) first.appendChild(document.createElement('br'));
+        while (c.firstChild) first.appendChild(c.firstChild);
+      }
+      if (c.parentNode) c.parentNode.removeChild(c);
+    };
+    if (rows.length === 1) {
+      first.colSpan = cells.reduce((n, c) => n + (c.colSpan || 1), 0);
+      cells.slice(1).forEach(moveIn);
+    } else if (rows.length === cells.length && cells.every((c) => c.cellIndex === first.cellIndex && (c.colSpan || 1) === (first.colSpan || 1))) {
+      first.rowSpan = cells.reduce((n, c) => n + (c.rowSpan || 1), 0);
+      cells.slice(1).forEach(moveIn);
+    } else {
+      setErr('가로 한 줄이나 세로 한 열로 이어진 칸만 합칠 수 있어요.');
+      return;
+    }
+    setPop(undefined);
+    changed();
+  };
+  const tool = (label: React.ReactNode, title: string, on: () => void, st?: React.CSSProperties): React.ReactElement => (
+    <button type="button" className={styles.wpTool} title={title} aria-label={title} disabled={p.disabled} style={st} onMouseDown={(e) => e.preventDefault()} onClick={on}>
       {label}
     </button>
   );
@@ -160,43 +210,73 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, { initial: string; lab
   };
   return (
     <div className={styles.wpEditor}>
-      <div className={styles.wpEdLabel}>{p.label}</div>
-      <div className={styles.wpTools}>
-        {btn('가', '굵게 (Ctrl+B)', () => exec('bold'), { fontWeight: 700 })}
-        {btn('가', '기울임 (Ctrl+I)', () => exec('italic'), { fontStyle: 'italic' })}
-        {btn('가', '밑줄 (Ctrl+U)', () => exec('underline'), { textDecoration: 'underline' })}
-        {btn('가', '취소선', () => exec('strikeThrough'), { textDecoration: 'line-through' })}
-        <span className={styles.wpSep} />
-        {btn(<span style={{ borderBottom: '3px solid #ff0000' }}>A</span>, '글자 색', () => toggle('color'))}
-        {btn(<span style={{ background: '#ffff00', padding: '0 3px' }}>A</span>, '형광펜', () => toggle('mark'))}
-        {btn('가↕', '글자 크기', () => toggle('size'))}
-        <span className={styles.wpSep} />
-        {btn('⯇', '왼쪽 맞춤', () => exec('justifyLeft'))}
-        {btn('≡', '가운데 맞춤', () => exec('justifyCenter'))}
-        {btn('⯈', '오른쪽 맞춤', () => exec('justifyRight'))}
-        {btn('•', '글머리 기호', () => exec('insertUnorderedList'))}
-        {btn('1.', '번호 목록', () => exec('insertOrderedList'))}
-        <span className={styles.wpSep} />
-        {btn('🔗', '링크', () => toggle('link'))}
-        {btn('▦', '표 넣기', () => toggle('table'))}
-        {btn('🖼️', '그림 넣기(붙여 넣기도 됩니다)', () => {
-          keep();
-          if (file.current) file.current.click();
-        })}
-        {btn('⌫', '서식 지우기', () => exec('removeFormat'))}
-        <input
-          ref={file}
-          type="file"
-          accept="image/png,image/jpeg,image/gif"
-          multiple
-          hidden
-          onChange={(e) => {
-            const fs = Array.prototype.slice.call(e.target.files || []) as File[];
-            e.target.value = '';
-            addImages(fs).catch(() => undefined);
-          }}
-        />
-      </div>
+      {p.label && <div className={styles.wpEdLabel}>{p.label}</div>}
+      {p.active === false ? (
+        <div className={styles.wpToolsHint}>누르면 글자 도구가 나와요</div>
+      ) : (
+        <div className={styles.wpTools}>
+          <select
+            className={styles.wpSize}
+            title="글자 크기"
+            aria-label="글자 크기"
+            disabled={p.disabled}
+            value=""
+            onMouseDown={keep}
+            onChange={(e) => {
+              if (e.target.value) fontSize(`${e.target.value}pt`);
+            }}
+          >
+            <option value="">크기</option>
+            {SIZE_PT.map((v) => (
+              <option key={v} value={v}>
+                {v}
+              </option>
+            ))}
+          </select>
+          {tool('가', '굵게 (Ctrl+B)', () => exec('bold'), {
+            fontWeight: 700
+          })}
+          {tool('가', '기울임 (Ctrl+I)', () => exec('italic'), {
+            fontStyle: 'italic'
+          })}
+          {tool('가', '밑줄 (Ctrl+U)', () => exec('underline'), {
+            textDecoration: 'underline'
+          })}
+          {tool(<span style={{ color: '#e03131' }}>A색</span>, '글자 색', () => toggle('color'))}
+          {tool('형광', '형광펜', () => toggle('mark'))}
+          <span className={styles.wpSep} />
+          {tool('왼쪽', '왼쪽 맞춤', () => exec('justifyLeft'))}
+          {tool('가운데', '가운데 맞춤', () => exec('justifyCenter'))}
+          {tool('• 목록', '글머리 기호', () => exec('insertUnorderedList'))}
+          {tool('1. 번호', '번호 목록', () => exec('insertOrderedList'))}
+          <span className={styles.wpSep} />
+          {tool('표', '표 넣기', () => toggle('table'))}
+          {tool('셀 합치기', '끌어서 고른 표 칸 합치기', mergeCells)}
+          {tool('이미지', '그림 넣기(붙여 넣기·끌어 놓기도 됩니다)', () => {
+            keep();
+            if (file.current) file.current.click();
+          })}
+          {tool('링크', '링크', () => toggle('link'))}
+          {tool('지우기', '서식 지우기', () => exec('removeFormat'))}
+          {p.onCopilot && (
+            <button type="button" className={`${styles.wpTool} ${styles.wpCopilotBtn}`} disabled={p.disabled || p.copilotBusy} onMouseDown={(e) => e.preventDefault()} onClick={p.onCopilot}>
+              {p.copilotBusy ? 'Copilot이 다듬는 중...' : 'Copilot으로 다듬기'}
+            </button>
+          )}
+          <input
+            ref={file}
+            type="file"
+            accept="image/png,image/jpeg,image/gif"
+            multiple
+            hidden
+            onChange={(e) => {
+              const fs = Array.prototype.slice.call(e.target.files || []) as File[];
+              e.target.value = '';
+              addImages(fs).catch(() => undefined);
+            }}
+          />
+        </div>
+      )}
       {pop === 'color' && (
         <div className={styles.wpPop}>
           {COLORS.map((c) => (
@@ -212,19 +292,12 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, { initial: string; lab
               type="button"
               className={styles.wpSwatch}
               title={c.name}
-              style={{ background: c.v === 'transparent' ? 'repeating-linear-gradient(45deg,#fff,#fff 4px,#ddd 4px,#ddd 8px)' : c.v }}
+              style={{
+                background: c.v === 'transparent' ? 'repeating-linear-gradient(45deg,#fff,#fff 4px,#ddd 4px,#ddd 8px)' : c.v
+              }}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => exec('hiliteColor', c.v)}
             />
-          ))}
-        </div>
-      )}
-      {pop === 'size' && (
-        <div className={styles.wpPop}>
-          {SIZES.map((s) => (
-            <button key={s.v} type="button" className={styles.folderBtn} style={{ fontSize: s.v }} onMouseDown={(e) => e.preventDefault()} onClick={() => fontSize(s.v)}>
-              {s.name}
-            </button>
           ))}
         </div>
       )}
@@ -250,17 +323,37 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, { initial: string; lab
       {pop === 'table' && (
         <div className={styles.wpPop}>
           줄
-          <input className={styles.wpNum} type="number" min={1} max={20} value={tbl.r} onChange={(e) => setTbl({ ...tbl, r: Math.max(1, Math.min(20, Number(e.target.value) || 1)) })} />
+          <input
+            className={styles.wpNum}
+            type="number"
+            min={1}
+            max={20}
+            value={tbl.r}
+            onChange={(e) =>
+              setTbl({
+                ...tbl,
+                r: Math.max(1, Math.min(20, Number(e.target.value) || 1))
+              })
+            }
+          />
           칸
-          <input className={styles.wpNum} type="number" min={1} max={8} value={tbl.c} onChange={(e) => setTbl({ ...tbl, c: Math.max(1, Math.min(8, Number(e.target.value) || 1)) })} />
-          <button
-            type="button"
-            className={styles.folderBtn}
-            onClick={() => insertHtml(`<table><tbody>${`<tr>${'<td><br></td>'.repeat(tbl.c)}</tr>`.repeat(tbl.r)}</tbody></table><div><br></div>`)}
-          >
+          <input
+            className={styles.wpNum}
+            type="number"
+            min={1}
+            max={8}
+            value={tbl.c}
+            onChange={(e) =>
+              setTbl({
+                ...tbl,
+                c: Math.max(1, Math.min(8, Number(e.target.value) || 1))
+              })
+            }
+          />
+          <button type="button" className={styles.folderBtn} onClick={() => insertHtml(`<table><tbody>${`<tr>${'<td><br></td>'.repeat(tbl.c)}</tr>`.repeat(tbl.r)}</tbody></table><div><br></div>`)}>
             넣기
           </button>
-          <span className={styles.muted}>칸 합치기는 Word·엑셀에서 만든 표를 붙여 넣으면 그대로 남습니다.</span>
+          <span className={styles.muted}>칸을 끌어서 고르고 ‘셀 합치기’를 누르면 합쳐집니다. Word·엑셀에서 붙여 넣은 표의 합친 칸도 그대로 남습니다.</span>
         </div>
       )}
       <div
@@ -272,6 +365,8 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, { initial: string; lab
         aria-multiline="true"
         aria-label={p.label}
         style={{ minHeight: p.minHeight || 90 }}
+        data-placeholder={p.placeholder || ''}
+        onFocus={p.onFocus}
         onInput={changed}
         onKeyUp={keep}
         onMouseUp={keep}

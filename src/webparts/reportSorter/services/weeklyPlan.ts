@@ -473,6 +473,25 @@ export function copilotPrompt(e: IWpEntry, request?: string): string {
   );
 }
 
+/** 요일 칸 하나만 Copilot으로 다듬기 */
+export function copilotDayPrompt(deptName: string, day: string, text: string, request?: string): string {
+  return (
+    `다음은 고등학교 ${deptName}의 주간 업무 계획 중 ${day} 칸입니다. 교직원 회의에서 보여 줄 수 있게 문장을 짧고 분명하게 다듬어 주세요. ` +
+    '일정·이름·숫자·장소는 바꾸거나 빼거나 새로 만들지 말고, 항목은 줄마다 "- "로 시작하세요. 다듬은 글만 쓰고 다른 설명은 붙이지 마세요.' +
+    (request && request.trim() ? `\n추가 요청: ${request.trim()}` : '') +
+    `\n\n${text}`
+  );
+}
+
+/** Copilot 한 칸 답 정리(인용 표시·굵게 표시·앞뒤 따옴표 빼기) */
+export function cleanCopilotText(answer: string): string {
+  return String(answer || '')
+    .replace(/\[\^?\d+\^?\]/g, '')
+    .replace(/\*\*/g, '')
+    .replace(/^\s*```[a-z]*\s*|\s*```\s*$/g, '')
+    .trim();
+}
+
 /** Copilot 답 → 요일별 글. 머리표를 못 찾으면 undefined */
 export function parseCopilot(answer: string): string[] | undefined {
   const clean = String(answer || '')

@@ -12,8 +12,8 @@ export { DOCX_TYPE };
 const FONT = 'Arial Unicode MS';
 const EA_FONT = '맑은 고딕';
 /** 표 너비(twip): A4 11909 - 여백 1440*2 ≈ 8820(예전 파일 960/7860) */
-const COL_DAY = 960;
-const COL_BODY = 7860;
+const COL_DAY = 1400;
+const COL_BODY = 7420;
 
 interface IRunStyle {
   b?: boolean;

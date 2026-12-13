@@ -15,9 +15,12 @@ import {
   WP_EVENT_LABEL,
   addDaysIso,
   canAssignDept,
+  canWriteDept,
   canPostWp,
   cellOf,
   combinedRows,
+  cleanCopilotText,
+  copilotDayPrompt,
   copilotPrompt,
   dayLabel,
   deadlineText,
@@ -49,9 +52,9 @@ import {
   wpPostTitle,
   wpSettings
 } from '../services/weeklyPlan';
-import { textToCellHtml } from '../services/weeklyHtml';
+import { htmlEmpty, textToCellHtml } from '../services/weeklyHtml';
 import { buildWeeklyDocx } from '../services/weeklyPlanDoc';
-import { sanitizeWp } from './wpHtml';
+import { sanitizeWp, splitMedia } from './wpHtml';
 import { IWpEditorHandle, WpEditor } from './WpEditor';
 import { ManagerPicker } from './ManagerPicker';
 import { Sheet } from './Sheet';
@@ -123,7 +126,13 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
       });
     const neis = settings.neis;
     if (hasCalendar(neis, settings.schoolCal)) {
-      loadCalendarEvents(neis, settings.schoolCal, monday, addDaysIso(monday, 4), storedCalLoader((rel) => readJson<IStoredCal>(graph, data.settingsLoc, rel), settings.schoolCal && settings.schoolCal.file))
+      loadCalendarEvents(
+        neis,
+        settings.schoolCal,
+        monday,
+        addDaysIso(monday, 4),
+        storedCalLoader((rel) => readJson<IStoredCal>(graph, data.settingsLoc, rel), settings.schoolCal && settings.schoolCal.file)
+      )
         .then((r) => {
           if (!alive) return;
           const out: { [d: string]: string[] } = {};
@@ -185,13 +194,7 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
               이번 주
             </button>
           )}
-          <input
-            type="date"
-            className={styles.wpInput}
-            aria-label="날짜로 주 고르기"
-            value={monday}
-            onChange={(e) => e.target.value && go(mondayOfIso(e.target.value, false))}
-          />
+          <input type="date" className={styles.wpInput} aria-label="날짜로 주 고르기" value={monday} onChange={(e) => e.target.value && go(mondayOfIso(e.target.value, false))} />
         </div>
         <div className={styles.wpTopBtns}>
           <button type="button" className={styles.folderBtn} onClick={() => setPresent(true)} disabled={!entries}>
@@ -231,7 +234,17 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
       {entries && tab === 'table' && <CombinedTable monday={monday} depts={depts} entries={entries} events={events} />}
       {entries && tab === 'dept' && <ByDept monday={monday} depts={shown} entries={entries} />}
       {entries && tab === 'day' && <ByDay monday={monday} depts={depts} entries={entries} events={events} />}
-      {tab === 'archive' && <Archive graph={graph} data={data} onOpen={(m) => { go(m).then(() => setTab('table')).catch(() => undefined); }} />}
+      {tab === 'archive' && (
+        <Archive
+          graph={graph}
+          data={data}
+          onOpen={(m) => {
+            go(m)
+              .then(() => setTab('table'))
+              .catch(() => undefined);
+          }}
+        />
+      )}
       {entries && tab === 'write' && writeDepts.length > 0 && (
         <Write
           key={monday}
@@ -251,9 +264,7 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
         />
       )}
       {tab === 'settings' && <Settings {...props} depts={depts} assign={assignDepts} myName={myName} myMail={myMail} />}
-      {posting && (
-        <PostSheet {...props} monday={monday} wordUrl={wordUrl} myName={myName} missing={missing.map((d) => d.name)} onClose={() => setPosting(false)} />
-      )}
+      {posting && <PostSheet {...props} monday={monday} wordUrl={wordUrl} myName={myName} missing={missing.map((d) => d.name)} onClose={() => setPosting(false)} />}
       {present && entries && <Present monday={monday} depts={shown} allDepts={depts} entries={entries} events={events} onClose={() => setPresent(false)} />}
       {tab !== 'write' && tab !== 'settings' && (
         <p className={styles.muted} style={{ marginTop: 12 }}>
@@ -521,7 +532,10 @@ function Archive(p: { graph: Graph; data: IAppData; onOpen: (monday: string) => 
     };
   }, []);
   // 학년도 폴더 주소
-  const yearsKey = (weeks || []).map(schoolYearOf).filter((y, i, a) => a.indexOf(y) === i).join();
+  const yearsKey = (weeks || [])
+    .map(schoolYearOf)
+    .filter((y, i, a) => a.indexOf(y) === i)
+    .join();
   React.useEffect(() => {
     if (!weeks) return undefined;
     let alive = true;
@@ -537,7 +551,14 @@ function Archive(p: { graph: Graph; data: IAppData; onOpen: (monday: string) => 
         );
         if (alive) setFolder({ label: f.label, years });
       })
-      .catch((e) => alive && setFolder({ label: `저장 위치를 열지 못했습니다. ${(e as Error).message || ''}`, years: {} }));
+      .catch(
+        (e) =>
+          alive &&
+          setFolder({
+            label: `저장 위치를 열지 못했습니다. ${(e as Error).message || ''}`,
+            years: {}
+          })
+      );
     return () => {
       alive = false;
     };
@@ -554,17 +575,24 @@ function Archive(p: { graph: Graph; data: IAppData; onOpen: (monday: string) => 
     }
   };
   if (!weeks) return <Spinner size={SpinnerSize.medium} label="보관함을 읽는 중..." />;
-  // 학년도 → 월 폴더 → 주
-  const groups: { year: number; months: { name: string; weeks: string[] }[] }[] = [];
-  weeks.forEach((w) => {
-    const y = schoolYearOf(w);
-    let g = groups.find((x) => x.year === y);
-    if (!g) groups.push((g = { year: y, months: [] }));
-    const mn = monthFolderName(w);
-    let m = g.months.find((x) => x.name === mn);
-    if (!m) g.months.push((m = { name: mn, weeks: [] }));
-    m.weeks.push(w);
-  });
+  // 학년도 → 월 폴더 → 주. 월·주는 날짜 순서(예전 폴더 파일 목록처럼), 학년도는 최근 것이 위
+  const groups: {
+    year: number;
+    months: { name: string; weeks: string[] }[];
+  }[] = [];
+  weeks
+    .slice()
+    .sort()
+    .forEach((w) => {
+      const y = schoolYearOf(w);
+      let g = groups.find((x) => x.year === y);
+      if (!g) groups.push((g = { year: y, months: [] }));
+      const mn = monthFolderName(w);
+      let m = g.months.find((x) => x.name === mn);
+      if (!m) g.months.push((m = { name: mn, weeks: [] }));
+      m.weeks.push(w);
+    });
+  groups.sort((a, b) => b.year - a.year);
   return (
     <div className={styles.wpArchive}>
       {folder && <p className={styles.muted}>Word 저장 위치: {folder.label}</p>}
@@ -581,7 +609,7 @@ function Archive(p: { graph: Graph; data: IAppData; onOpen: (monday: string) => 
             )}
           </div>
           {g.months.map((m) => (
-            <details key={m.name} className={styles.wpMonth} open={g === groups[0] && m === g.months[0]}>
+            <details key={m.name} className={styles.wpMonth} open={g === groups[0] && m === g.months[g.months.length - 1]}>
               <summary>
                 📁 {m.name} <span className={styles.muted}>({m.weeks.length}주)</span>
               </summary>
@@ -618,29 +646,61 @@ function Write(p: {
   onSaved: (e: IWpEntry, wordUrl?: string) => void;
 }): React.ReactElement {
   const { graph, data, monday } = p;
-  const [deptId, setDeptId] = React.useState(p.depts[0].id);
+  // 처음에는 내가 부장·담당자인 부서(관리자는 모든 부서를 쓸 수 있어 첫 부서가 잡히던 것을 고침)
+  const [deptId, setDeptId] = React.useState(() => (p.depts.find((d) => canWriteDept(d, p.myMail)) || p.depts[0]).id);
   const dept = p.depts.find((d) => d.id === deptId) || p.depts[0];
   const [entry, setEntry] = React.useState<IWpEntry | undefined | null>(null);
   const [ver, setVer] = React.useState(0);
   const [busy, setBusy] = React.useState<string | undefined>();
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string; url?: string } | undefined>();
   const [ai, setAi] = React.useState<{ text: string[] } | undefined>();
-  const [aiReq, setAiReq] = React.useState('');
+  /** 칸 하나 Copilot: 어느 칸, 다듬은 글, 떼어 둔 표·그림 */
+  const [dayAi, setDayAi] = React.useState<
+    | {
+        i: number;
+        text?: string;
+        media: string;
+        src: string;
+        busy?: boolean;
+        err?: string;
+      }
+    | undefined
+  >();
+  /** 보이는 칸(0~4 요일, 5 비고). 월요일은 늘 보이고 나머지는 '+ 요일 추가'나 내용이 있을 때 */
+  const [shown, setShown] = React.useState<number[]>([0]);
+  const [active, setActive] = React.useState(0);
+  const [addOpen, setAddOpen] = React.useState(false);
   const eds = React.useRef<(IWpEditorHandle | null)[]>([]);
+  /** 칸마다 마지막으로 아는 글(안 보이는 칸·새로 여는 칸의 처음 글) */
+  const cellsRef = React.useRef<string[]>(['', '', '', '', '', '']);
   const dirty = React.useRef(false);
   const [confirm, confirmEl] = useConfirm();
   const dates = weekDates(monday);
+  const label = (i: number): string => (i < 5 ? dayLabel(monday, i) : '비고');
   const setDirty = (d: boolean): void => {
     dirty.current = d;
     p.onDirty(d);
+  };
+  const withFilled = (base: number[], cells: string[]): number[] => {
+    const out = base.slice();
+    cells.forEach((h, i) => {
+      if (!htmlEmpty(h) && out.indexOf(i) < 0) out.push(i);
+    });
+    return out.sort((a, b) => a - b);
   };
   React.useEffect(() => {
     let alive = true;
     setEntry(null);
     setMsg(undefined);
+    setDayAi(undefined);
     readEntry(graph, data, monday, dept.id)
       .then((e) => {
         if (!alive) return;
+        const cells = e ? e.days.map((c) => c.html).concat(e.note.html) : ['', '', '', '', '', ''];
+        cellsRef.current = cells;
+        eds.current = [];
+        setShown(withFilled([0], cells));
+        setActive(0);
         setEntry(e);
         setVer((v) => v + 1);
         setDirty(false);
@@ -648,20 +708,51 @@ function Write(p: {
       .catch((e) => {
         if (!alive) return;
         setEntry(undefined);
-        setMsg({ ok: false, text: `읽지 못했습니다. ${(e as Error).message || ''}` });
+        setMsg({
+          ok: false,
+          text: `읽지 못했습니다. ${(e as Error).message || ''}`
+        });
       });
     return () => {
       alive = false;
     };
   }, [dept.id, monday]);
 
+  const cellHtml = (i: number): string => {
+    const ed = eds.current[i];
+    return shown.indexOf(i) >= 0 && ed ? ed.getHtml() : cellsRef.current[i] || '';
+  };
   const current = (): IWpEntry => {
-    const cells = [0, 1, 2, 3, 4, 5].map((i) => cellOf((eds.current[i] && eds.current[i]!.getHtml()) || ''));
-    return { v: 1, monday, deptId: dept.id, deptName: dept.name, days: cells.slice(0, 5), note: cells[5] };
+    const cells = [0, 1, 2, 3, 4, 5].map((i) => cellOf(cellHtml(i)));
+    return {
+      v: 1,
+      monday,
+      deptId: dept.id,
+      deptName: dept.name,
+      days: cells.slice(0, 5),
+      note: cells[5]
+    };
   };
   const fill = (cells: string[]): void => {
+    cellsRef.current = cells.slice();
     cells.forEach((h, i) => eds.current[i] && eds.current[i]!.setHtml(h));
+    setShown((s) => withFilled(s, cells));
     setDirty(true);
+  };
+  const addDay = (i: number): void => {
+    cellsRef.current[i] = cellsRef.current[i] || '';
+    setShown((s) => (s.indexOf(i) >= 0 ? s : s.concat(i).sort((a, b) => a - b)));
+    setActive(i);
+    setAddOpen(false);
+  };
+  const removeDay = async (i: number): Promise<void> => {
+    if (!htmlEmpty(cellHtml(i)) && !(await confirm(`${label(i)} 칸의 내용을 지우고 칸을 뺄까요?`, '빼기'))) return;
+    if (!htmlEmpty(cellHtml(i))) setDirty(true);
+    cellsRef.current[i] = '';
+    eds.current[i] = null;
+    if (dayAi && dayAi.i === i) setDayAi(undefined);
+    setShown((s) => s.filter((x) => x !== i));
+    setActive(0);
   };
   const pickDept = async (id: string): Promise<void> => {
     if (dirty.current && !(await confirm('저장하지 않은 내용이 있습니다. 저장하지 않고 다른 부서로 바꿀까요?', '바꾸기'))) return;
@@ -676,41 +767,91 @@ function Write(p: {
       else if (!entryEmpty(current()) && !(await confirm('지금 칸의 내용을 지난주 내용으로 바꿀까요?', '바꾸기'))) return;
       else fill(e.days.map((c) => c.html).concat(e.note.html));
     } catch (e) {
-      setMsg({ ok: false, text: `지난주 내용을 읽지 못했습니다. ${(e as Error).message || ''}` });
-    } finally {
-      setBusy(undefined);
-    }
-  };
-  const askCopilot = async (): Promise<void> => {
-    const cur = current();
-    if (entryEmpty(cur)) {
-      setMsg({ ok: false, text: '다듬을 내용이 없습니다. 먼저 칸을 채워 주세요.' });
-      return;
-    }
-    setBusy('Copilot이 다듬는 중... (몇십 초 걸릴 수 있습니다)');
-    setMsg(undefined);
-    try {
-      const a = await graph.askCopilot(copilotPrompt(cur, aiReq));
-      const parts = parseCopilot(a);
-      if (!parts) throw new Error('Copilot 답을 요일별로 나누지 못했습니다. 한 번 더 해 보세요.');
-      setAi({ text: parts });
-    } catch (e) {
-      const m = (e as Error).message || String(e);
       setMsg({
         ok: false,
-        text: /403|Forbidden|licen/i.test(m)
-          ? 'Copilot을 쓸 수 없습니다. Microsoft 365 Copilot 라이선스가 있는 계정(부장 선생님)만 쓸 수 있습니다.'
-          : `Copilot 요청에 실패했습니다.${m && m.charAt(0) !== '{' && m.length < 140 ? ` (${m})` : ''}`
+        text: `지난주 내용을 읽지 못했습니다. ${(e as Error).message || ''}`
       });
     } finally {
       setBusy(undefined);
     }
   };
+  const copilotErr = (e: unknown): string => {
+    const m = (e as Error).message || String(e);
+    return /403|Forbidden|licen/i.test(m)
+      ? 'Copilot을 쓸 수 없습니다. Microsoft 365 Copilot 라이선스가 있는 계정(부장 선생님)만 쓸 수 있습니다.'
+      : `Copilot 요청에 실패했습니다.${m && m.charAt(0) !== '{' && m.length < 140 ? ` (${m})` : ''}`;
+  };
+  const askCopilot = async (): Promise<void> => {
+    const cur = current();
+    if (entryEmpty(cur)) {
+      setMsg({
+        ok: false,
+        text: '다듬을 내용이 없습니다. 먼저 칸을 채워 주세요.'
+      });
+      return;
+    }
+    setBusy('Copilot이 한 주 전체를 다듬는 중... (몇십 초 걸릴 수 있습니다)');
+    setMsg(undefined);
+    try {
+      const a = await graph.askCopilot(copilotPrompt(cur));
+      const parts = parseCopilot(a);
+      if (!parts) throw new Error('Copilot 답을 요일별로 나누지 못했습니다. 한 번 더 해 보세요.');
+      setAi({ text: parts });
+    } catch (e) {
+      setMsg({ ok: false, text: copilotErr(e) });
+    } finally {
+      setBusy(undefined);
+    }
+  };
+  /** 칸 하나 다듬기(표·그림은 그대로 두고 글만) */
+  const askDay = async (i: number, request?: string, base?: { media: string; src: string }): Promise<void> => {
+    let parts = base;
+    if (!parts) {
+      const m = splitMedia(cellHtml(i));
+      parts = { media: m.media, src: m.text };
+    }
+    const src = parts.src;
+    if (!src.trim()) {
+      setDayAi({
+        i,
+        media: parts.media,
+        src: '',
+        err: '다듬을 글이 없습니다. 먼저 칸에 써 주세요.'
+      });
+      return;
+    }
+    setDayAi({ i, media: parts.media, src, busy: true });
+    try {
+      const a = await graph.askCopilot(copilotDayPrompt(dept.name, label(i), src, request));
+      const t = cleanCopilotText(a);
+      if (!t) throw new Error('Copilot이 빈 답을 보냈습니다. 한 번 더 해 보세요.');
+      setDayAi({ i, media: parts.media, src, text: t });
+    } catch (e) {
+      setDayAi({ i, media: parts.media, src, err: copilotErr(e) });
+    }
+  };
+  const applyDay = (): void => {
+    if (!dayAi || dayAi.text === undefined) return;
+    const h = textToCellHtml(dayAi.text) + dayAi.media;
+    cellsRef.current[dayAi.i] = h;
+    const ed = eds.current[dayAi.i];
+    if (ed) ed.setHtml(h);
+    setDayAi(undefined);
+    setDirty(true);
+  };
   const save = async (): Promise<void> => {
-    const e: IWpEntry = { ...current(), by: p.myName, byEmail: p.myMail, at: new Date().toISOString() };
+    const e: IWpEntry = {
+      ...current(),
+      by: p.myName,
+      byEmail: p.myMail,
+      at: new Date().toISOString()
+    };
     const big = e.days.concat(e.note).find((c) => c.html.length > WP_MAX_CELL);
     if (big) {
-      setMsg({ ok: false, text: '그림이 너무 커서 저장하지 못했습니다. 그림 수를 줄이거나 작은 그림으로 바꿔 주세요.' });
+      setMsg({
+        ok: false,
+        text: '그림이 너무 커서 저장하지 못했습니다. 그림 수를 줄이거나 작은 그림으로 바꿔 주세요.'
+      });
       return;
     }
     setBusy('저장하는 중...');
@@ -725,10 +866,19 @@ function Write(p: {
       const all = await loadWeek(graph, data, monday);
       all[e.deptId] = e;
       const f = await wordFolder(graph, data);
-      const doc = await buildWeeklyDocx({ monday, depts: p.allDepts, entries: all, events: p.events });
+      const doc = await buildWeeklyDocx({
+        monday,
+        depts: p.allDepts,
+        entries: all,
+        events: p.events
+      });
       const it = await uploadWord(graph, f, weekRelPath(monday), doc);
       p.onSaved(e, it.webUrl);
-      setMsg({ ok: true, text: `저장했습니다. Word 파일도 바꿨습니다: ${wordPathText(f, monday)}`, url: it.webUrl });
+      setMsg({
+        ok: true,
+        text: `저장했습니다. Word 파일도 바꿨습니다: ${wordPathText(f, monday)}`,
+        url: it.webUrl
+      });
     } catch (x) {
       const m = (x as Error).message || String(x);
       setMsg({
@@ -742,7 +892,8 @@ function Write(p: {
     }
   };
 
-  const initial = (i: number): string => (entry ? (i < 5 ? entry.days[i].html : entry.note.html) : '');
+  const hidden = [0, 1, 2, 3, 4, 5].filter((i) => shown.indexOf(i) < 0);
+  const hiddenEvents = hidden.filter((i) => i < 5 && (p.events[dates[i]] || []).length > 0);
   return (
     <div className={styles.wpWrite}>
       <div className={styles.wpWriteHead}>
@@ -757,40 +908,117 @@ function Write(p: {
         ) : (
           <b>{dept.name}</b>
         )}
-        <span className={styles.muted}>{entry ? `마지막 저장: ${stamp(entry)}` : entry === undefined ? '이 주에 아직 안 썼습니다' : ''}</span>
+        <span className={styles.muted}>
+          <b>{dept.name}</b> 계획을 쓰는 중 · {entry ? `마지막 저장: ${stamp(entry)}` : entry === undefined ? '이 주에 아직 안 썼습니다' : ''}
+        </span>
       </div>
       {entry === null ? (
         <Spinner size={SpinnerSize.medium} label="불러오는 중..." />
       ) : (
-        <div key={`${dept.id}-${ver}`} className={styles.wpEditors}>
-          {[0, 1, 2, 3, 4, 5].map((i) => (
-            <div key={i}>
-              <WpEditor
-                ref={(h) => {
-                  eds.current[i] = h;
-                }}
-                initial={initial(i)}
-                label={i < 5 ? dayLabel(monday, i) : '비고(기타)'}
-                minHeight={i < 5 ? 80 : 60}
-                disabled={!!busy}
-                onChange={() => setDirty(true)}
-              />
-              {i < 5 && (p.events[dates[i]] || []).length > 0 && <div className={styles.muted}>📌 {wpEventLine(p.events[dates[i]])} (통합 표에 자동으로 들어갑니다)</div>}
+        <div key={`${dept.id}-${ver}`} className={styles.wpWriteCard}>
+          {shown.map((i) => (
+            <div key={i} className={styles.wpWriteRow}>
+              <div className={`${styles.wpWriteDay} ${i === 5 ? styles.wpWriteNote : ''}`}>
+                {label(i)}
+                {i !== 0 && (
+                  <button type="button" className={styles.wpDayRemove} title={`${label(i)} 칸 빼기`} aria-label={`${label(i)} 칸 빼기`} disabled={!!busy} onClick={() => removeDay(i)}>
+                    ✕
+                  </button>
+                )}
+              </div>
+              <div className={styles.wpWriteCol}>
+                <WpEditor
+                  ref={(h) => {
+                    eds.current[i] = h;
+                  }}
+                  initial={cellsRef.current[i] || ''}
+                  label=""
+                  minHeight={i < 5 ? 200 : 150}
+                  disabled={!!busy}
+                  active={active === i}
+                  onFocus={() => setActive(i)}
+                  onCopilot={() => {
+                    askDay(i).catch(() => undefined);
+                  }}
+                  copilotBusy={!!(dayAi && dayAi.i === i && dayAi.busy)}
+                  placeholder={i < 5 ? '이날 할 일이 없으면 비워 두세요' : '기타 알릴 일이 없으면 비워 두세요'}
+                  onChange={() => setDirty(true)}
+                />
+                {dayAi && dayAi.i === i && !dayAi.busy && (
+                  <div className={styles.wpAiBox}>
+                    <div className={styles.wpAiHead}>Copilot이 다듬은 글 {dayAi.media ? '(표·이미지는 그대로 두고 글만 바뀌어요)' : ''}</div>
+                    {dayAi.err ? <div className={styles.wpErr}>{dayAi.err}</div> : <div className={styles.wpAiText}>{dayAi.text}</div>}
+                    <div className={styles.wpAiBtns}>
+                      {dayAi.text !== undefined && (
+                        <button type="button" className={`${styles.folderBtn} ${styles.wpPrimary}`} onClick={applyDay}>
+                          바꾸기
+                        </button>
+                      )}
+                      <button type="button" className={styles.folderBtn} onClick={() => setDayAi(undefined)}>
+                        그대로 두기
+                      </button>
+                      {dayAi.text !== undefined && (
+                        <button
+                          type="button"
+                          className={styles.folderBtn}
+                          onClick={() => {
+                            askDay(i, '지금보다 더 짧게 줄여 주세요.', {
+                              media: dayAi.media,
+                              src: dayAi.src
+                            }).catch(() => undefined);
+                          }}
+                        >
+                          더 짧게
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+                {i < 5 && (p.events[dates[i]] || []).length > 0 && <div className={styles.wpWriteEvent}>📌 {wpEventLine(p.events[dates[i]])}</div>}
+              </div>
             </div>
           ))}
+          {hidden.length > 0 && (
+            <div className={styles.wpAddRow}>
+              {addOpen ? (
+                <div className={styles.wpAddList}>
+                  {hidden.map((i) => (
+                    <button key={i} type="button" className={styles.folderBtn} onClick={() => addDay(i)}>
+                      + {label(i)}
+                    </button>
+                  ))}
+                  <button type="button" className={styles.linkBtn} onClick={() => setAddOpen(false)}>
+                    닫기
+                  </button>
+                </div>
+              ) : (
+                <button type="button" className={styles.folderBtn} disabled={!!busy} onClick={() => setAddOpen(true)}>
+                  + 요일 추가
+                </button>
+              )}
+              {hiddenEvents.length > 0 && (
+                <div className={styles.muted}>
+                  {hiddenEvents.map((i) => (
+                    <div key={i}>
+                      📌 {label(i)} {wpEventLine(p.events[dates[i]])}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
       <div className={styles.wpWriteBtns}>
-        <button type="button" className={styles.folderBtn} onClick={save} disabled={!!busy || entry === null}>
-          💾 저장(Word도 함께)
+        <button type="button" className={styles.folderBtn} onClick={askCopilot} disabled={!!busy || entry === null}>
+          한 주 전체 Copilot으로 다듬기
         </button>
         <button type="button" className={styles.folderBtn} onClick={lastWeek} disabled={!!busy || entry === null}>
-          ↩ 지난주 불러오기
+          지난주 내용 불러오기
         </button>
-        <button type="button" className={styles.folderBtn} onClick={askCopilot} disabled={!!busy || entry === null}>
-          ✨ Copilot으로 다듬기
+        <button type="button" className={`${styles.folderBtn} ${styles.wpPrimary}`} onClick={save} disabled={!!busy || entry === null}>
+          저장하고 Word에 반영
         </button>
-        <input className={styles.wpInput} style={{ minWidth: 220 }} placeholder="Copilot 추가 요청(예: 더 짧게)" value={aiReq} onChange={(e) => setAiReq(e.target.value)} disabled={!!busy} />
       </div>
       {busy && <Spinner size={SpinnerSize.small} label={busy} labelPosition="right" />}
       {msg && (
@@ -804,33 +1032,39 @@ function Write(p: {
         </MessageBar>
       )}
       <p className={styles.muted}>
-        저장하면 그 주의 모든 부서 내용을 모아 Word 파일({weekRelPath(monday).split('/').pop()})을 새로 만듭니다. 그림은 붙여 넣거나 🖼️로 넣고, 표는 Word·엑셀에서 복사해 붙여 넣으면 합친 칸까지 남습니다.
+        저장하면 그 주의 모든 부서 내용을 모아 Word 파일(
+        {weekRelPath(monday).split('/').pop()})을 새로 만듭니다. 그림은 붙여 넣거나 ‘이미지’로 넣고, 표는 Word·엑셀에서 복사해 붙여 넣으면 합친 칸까지 남습니다.
       </p>
       {ai && (
         <Sheet
-          title="✨ Copilot이 다듬은 내용"
+          title="한 주 전체 Copilot으로 다듬은 내용"
           onClose={() => setAi(undefined)}
           width={720}
           footer={
             <>
               <button type="button" className={styles.folderBtn} onClick={() => setAi(undefined)}>
-                취소
+                그대로 두기
               </button>
               <button
                 type="button"
-                className={styles.folderBtn}
+                className={`${styles.folderBtn} ${styles.wpPrimary}`}
                 onClick={() => {
                   fill(ai.text.map((t) => (t.trim() ? textToCellHtml(t) : '')));
                   setAi(undefined);
-                  setMsg({ ok: true, text: 'Copilot이 다듬은 내용을 칸에 넣었습니다. 확인한 뒤 저장해 주세요(글자 서식·그림은 빠졌을 수 있습니다).' });
+                  setMsg({
+                    ok: true,
+                    text: 'Copilot이 다듬은 내용을 칸에 넣었습니다. 확인한 뒤 저장해 주세요(글자 서식·그림은 빠졌을 수 있습니다).'
+                  });
                 }}
               >
-                칸에 넣기
+                바꾸기
               </button>
             </>
           }
         >
-          <p className={styles.muted}>일정·숫자가 바뀌지 않았는지 확인해 주세요. 넣으면 지금 칸의 서식·그림은 다듬은 글로 바뀝니다.</p>
+          <p className={styles.muted}>
+            일정·숫자가 바뀌지 않았는지 확인해 주세요. 바꾸면 지금 칸의 서식·그림은 다듬은 글로 바뀝니다. 요일마다 다듬으려면 칸의 ‘Copilot으로 다듬기’를 쓰세요(표·그림은 그대로 남습니다).
+          </p>
           {ai.text.map((t, i) => (
             <div key={i} style={{ marginBottom: 8 }}>
               <b>{i < 5 ? dayLabel(monday, i) : '비고'}</b>
@@ -846,7 +1080,14 @@ function Write(p: {
 
 // ---------------------------------------------------------------- 설정
 
-function Settings(p: IProps & { depts: IWpDept[]; assign: IWpDept[]; myName: string; myMail: string }): React.ReactElement {
+function Settings(
+  p: IProps & {
+    depts: IWpDept[];
+    assign: IWpDept[];
+    myName: string;
+    myMail: string;
+  }
+): React.ReactElement {
   const { graph, data, admin } = p;
   const wp = wpSettings(data.settings);
   const [order, setOrder] = React.useState<string[]>(() => p.depts.map((d) => d.id));
@@ -861,7 +1102,10 @@ function Settings(p: IProps & { depts: IWpDept[]; assign: IWpDept[]; myName: str
     return o;
   });
   const [folderUrl, setFolderUrl] = React.useState(wp.folderUrl || '');
-  const [dl, setDl] = React.useState({ dow: wp.deadline && typeof wp.deadline.dow === 'number' ? wp.deadline.dow : 4, time: (wp.deadline && wp.deadline.time) || '16:00' });
+  const [dl, setDl] = React.useState({
+    dow: wp.deadline && typeof wp.deadline.dow === 'number' ? wp.deadline.dow : 4,
+    time: (wp.deadline && wp.deadline.time) || '16:00'
+  });
   const [busy, setBusy] = React.useState(false);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [pick, setPick] = React.useState<IWpDept | undefined>();
@@ -889,18 +1133,27 @@ function Settings(p: IProps & { depts: IWpDept[]; assign: IWpDept[]; myName: str
       let s = withWp(data.settings, {
         order,
         folderUrl: folderUrl.trim() || undefined,
-        deadline: { dow: dl.dow, time: /^\d{1,2}:\d{2}$/.test(dl.time) ? dl.time : '16:00' }
+        deadline: {
+          dow: dl.dow,
+          time: /^\d{1,2}:\d{2}$/.test(dl.time) ? dl.time : '16:00'
+        }
       });
       order.forEach((id) => {
         const d = byId(id);
         const tag = (tags[id] || '').trim();
-        s = withWpDept(s, id, { tag: d && tag === d.name.replace(/부$/, '') ? undefined : tag || undefined, off: off[id] ? true : undefined });
+        s = withWpDept(s, id, {
+          tag: d && tag === d.name.replace(/부$/, '') ? undefined : tag || undefined,
+          off: off[id] ? true : undefined
+        });
       });
       const next = await saveSettingsAs(graph, data, s, 'weeklyPlan', p.myName);
       p.onSettings(next);
       setMsg({ ok: true, text: '설정을 저장했습니다.' });
     } catch (e) {
-      setMsg({ ok: false, text: `저장하지 못했습니다. ${(e as Error).message || ''}` });
+      setMsg({
+        ok: false,
+        text: `저장하지 못했습니다. ${(e as Error).message || ''}`
+      });
     } finally {
       setBusy(false);
     }
@@ -944,7 +1197,14 @@ function Settings(p: IProps & { depts: IWpDept[]; assign: IWpDept[]; myName: str
                 </td>
                 {admin && (
                   <td>
-                    <input className={styles.wpInput} style={{ width: 90 }} value={tags[d.id] || ''} maxLength={20} onChange={(e) => setTags({ ...tags, [d.id]: e.target.value })} aria-label={`${d.name} 이름표`} />
+                    <input
+                      className={styles.wpInput}
+                      style={{ width: 90 }}
+                      value={tags[d.id] || ''}
+                      maxLength={20}
+                      onChange={(e) => setTags({ ...tags, [d.id]: e.target.value })}
+                      aria-label={`${d.name} 이름표`}
+                    />
                   </td>
                 )}
                 {admin && (
@@ -972,7 +1232,8 @@ function Settings(p: IProps & { depts: IWpDept[]; assign: IWpDept[]; myName: str
         <>
           <h3>Word 저장 위치</h3>
           <p className={styles.muted}>
-            지금: {where || '확인 중...'}. 그 아래에 학년도 / 월 폴더(가. 3월 … 타. 2월) / (MMDD-MMDD)주간 업무 계획.docx로 저장하고, 없는 폴더는 처음 저장할 때 만듭니다. 바꾸려면 SharePoint 폴더의 공유 링크를 넣으세요(비우면 01. 교무기획부 / 주간 업무 계획).
+            지금: {where || '확인 중...'}. 그 아래에 학년도 / 월 폴더(가. 3월 … 타. 2월) / (MMDD-MMDD)주간 업무 계획.docx로 저장하고, 없는 폴더는 처음 저장할 때 만듭니다. 바꾸려면 SharePoint 폴더의
+            공유 링크를 넣으세요(비우면 01. 교무기획부 / 주간 업무 계획).
           </p>
           <TextField value={folderUrl} onChange={(_, v) => setFolderUrl(v || '')} placeholder="비우면 기본 위치" disabled={busy} />
           <h3>작성 마감</h3>
@@ -1032,7 +1293,12 @@ function Settings(p: IProps & { depts: IWpDept[]; assign: IWpDept[]; myName: str
           current={wp.posters || []}
           apply={(s, l) => withWp(s, { posters: l })}
           onSettings={p.onSettings}
-          onNotified={(r) => setMsg({ ok: !r.failed.length, text: `새로 들어온 ${r.sent}명께 채팅으로 알렸습니다.${r.failed.length ? ` (못 보냄: ${r.failed.join(', ')})` : ''}` })}
+          onNotified={(r) =>
+            setMsg({
+              ok: !r.failed.length,
+              text: `새로 들어온 ${r.sent}명께 채팅으로 알렸습니다.${r.failed.length ? ` (못 보냄: ${r.failed.join(', ')})` : ''}`
+            })
+          }
           onDismiss={() => setPosterPick(false)}
         />
       )}
@@ -1049,7 +1315,12 @@ function Settings(p: IProps & { depts: IWpDept[]; assign: IWpDept[]; myName: str
           current={pick.writers}
           apply={(s, l) => withWpDept(s, pick.id, { writers: l })}
           onSettings={p.onSettings}
-          onNotified={(r) => setMsg({ ok: !r.failed.length, text: `새로 들어온 ${r.sent}명께 채팅으로 알렸습니다.${r.failed.length ? ` (못 보냄: ${r.failed.join(', ')})` : ''}` })}
+          onNotified={(r) =>
+            setMsg({
+              ok: !r.failed.length,
+              text: `새로 들어온 ${r.sent}명께 채팅으로 알렸습니다.${r.failed.length ? ` (못 보냄: ${r.failed.join(', ')})` : ''}`
+            })
+          }
           onDismiss={() => setPick(undefined)}
         />
       )}
@@ -1059,7 +1330,15 @@ function Settings(p: IProps & { depts: IWpDept[]; assign: IWpDept[]; myName: str
 
 // ---------------------------------------------------------------- 채널에 올리기(학적변동 알림과 같은 배너 게시)
 
-function PostSheet(p: IProps & { monday: string; wordUrl?: string; myName: string; missing: string[]; onClose: () => void }): React.ReactElement {
+function PostSheet(
+  p: IProps & {
+    monday: string;
+    wordUrl?: string;
+    myName: string;
+    missing: string[];
+    onClose: () => void;
+  }
+): React.ReactElement {
   const { graph, data } = p;
   const wp = wpSettings(data.settings);
   const channel = wp.channel as IChannelRef | undefined;
@@ -1076,11 +1355,18 @@ function PostSheet(p: IProps & { monday: string; wordUrl?: string; myName: strin
   const [chEdit, setChEdit] = React.useState(false);
   const fileRef = React.useRef<HTMLInputElement>(null);
   const [confirm, confirmEl] = useConfirm();
-  const html = wpPostHtml({ text, viewUrl: withView ? viewUrl : undefined, wordUrl: withWord ? p.wordUrl : undefined });
+  const html = wpPostHtml({
+    text,
+    viewUrl: withView ? viewUrl : undefined,
+    wordUrl: withWord ? p.wordUrl : undefined
+  });
   const loadImage = async (f: File | undefined): Promise<void> => {
     if (!f) return;
     if (f.type && f.type.indexOf('image/') !== 0) {
-      setMsg({ ok: false, text: '그림 파일(jpg, png 등)만 배너 이미지로 쓸 수 있습니다.' });
+      setMsg({
+        ok: false,
+        text: '그림 파일(jpg, png 등)만 배너 이미지로 쓸 수 있습니다.'
+      });
       return;
     }
     try {
@@ -1113,13 +1399,21 @@ function PostSheet(p: IProps & { monday: string; wordUrl?: string; myName: strin
     setBusy(true);
     setMsg(undefined);
     try {
-      const r = await postToChannel(graph, channel, html, { title: title.trim() || undefined, image });
-      const how =
-        r === 'bannerImage' ? '배너 이미지와 함께' : r === 'bannerInlineImage' ? '색 배너에 이미지를 본문으로 넣어' : r === 'banner' ? '색 배너로' : '일반 게시로';
-      setMsg({ ok: true, text: test ? `테스트라 나와의 채팅으로 보냈습니다(${how}).` : `'${channel.channelName}' 채널에 ${how} 올렸습니다.` });
+      const r = await postToChannel(graph, channel, html, {
+        title: title.trim() || undefined,
+        image
+      });
+      const how = r === 'bannerImage' ? '배너 이미지와 함께' : r === 'bannerInlineImage' ? '색 배너에 이미지를 본문으로 넣어' : r === 'banner' ? '색 배너로' : '일반 게시로';
+      setMsg({
+        ok: true,
+        text: test ? `테스트라 나와의 채팅으로 보냈습니다(${how}).` : `'${channel.channelName}' 채널에 ${how} 올렸습니다.`
+      });
       setDone(true);
     } catch (e) {
-      setMsg({ ok: false, text: `올리지 못했습니다. 그 팀의 구성원인지 확인해 주세요. (${(e as Error).message || ''})` });
+      setMsg({
+        ok: false,
+        text: `올리지 못했습니다. 그 팀의 구성원인지 확인해 주세요. (${(e as Error).message || ''})`
+      });
     } finally {
       setBusy(false);
     }
@@ -1218,7 +1512,11 @@ function PostSheet(p: IProps & { monday: string; wordUrl?: string; myName: strin
           {title && <b>{title}</b>}
           <Html html={html} />
         </div>
-        {msg && <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.warning} isMultiline>{msg.text}</MessageBar>}
+        {msg && (
+          <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.warning} isMultiline>
+            {msg.text}
+          </MessageBar>
+        )}
       </div>
       {chEdit && (
         <ChannelPicker
