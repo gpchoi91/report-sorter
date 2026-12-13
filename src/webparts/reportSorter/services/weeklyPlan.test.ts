@@ -28,7 +28,7 @@ import {
 } from './weeklyPlan';
 import { htmlToText, htmlEmpty, parseHtml } from './weeklyHtml';
 import { splitEventNames } from './schoolCal';
-import { buildWeeklyXml, halfPoints, hexColor, htmlToBlocks, weeklyParts } from './weeklyPlanDoc';
+import { buildWeeklyXml, halfPoints, hexColor, htmlToBlocks, leadSpaces, weeklyParts } from './weeklyPlanDoc';
 import { IAppSettings } from './config';
 
 const settings = (): IAppSettings =>
@@ -223,6 +223,30 @@ describe('Word', () => {
     expect(b).toContain('<w:vertAlign w:val="subscript"/>');
     expect(b).toContain('<w:vertAlign w:val="superscript"/>');
     expect(b).toContain('※ ① ℃');
+  });
+  it('끌어서 정한 표 칸 너비·줄 높이와 표 앞 띄어쓰기가 Word에 간다', () => {
+    const conv = { ctx: new (class {
+      public rels: string[] = [];
+      public media: unknown[] = [];
+      public link(): string {
+        return 'rId9';
+      }
+      public image(): { id: string; n: number } {
+        return { id: 'rId9', n: 1 };
+      }
+    })() as never, width: 9000 };
+    const b = htmlToBlocks(
+      '<div>&nbsp;&nbsp;&nbsp;<table style="table-layout: fixed; width: 150px"><colgroup><col style="width: 100px"><col style="width: 50px"></colgroup><tbody><tr style="height: 40px"><td>a</td><td>b</td></tr></tbody></table></div>',
+      conv
+    ).join('');
+    expect(b).toContain('<w:gridCol w:w="1500"/><w:gridCol w:w="750"/>');
+    expect(b).toContain('<w:trHeight w:val="600" w:hRule="atLeast"/>');
+    expect(b).toContain('<w:tblInd w:w="180" w:type="dxa"/>');
+    expect(b).toContain('<w:tcW w:w="1500" w:type="dxa"/>');
+    // 칸 너비보다 넓으면 비율대로 줄인다
+    const wide = htmlToBlocks('<table><colgroup><col style="width: 900px"><col style="width: 900px"></colgroup><tr><td>a</td><td>b</td></tr></table>', conv).join('');
+    expect(wide).toContain('<w:gridCol w:w="4500"/><w:gridCol w:w="4500"/>');
+    expect(leadSpaces([{ tag: '#text', text: 'x\u00a0', attrs: {}, children: [] }], 1)).toBe(0);
   });
 });
 

@@ -107,6 +107,7 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
   const [present, setPresent] = React.useState(false);
   const [wordUrl, setWordUrl] = React.useState<string | undefined>();
   const [pdfUrl, setPdfUrl] = React.useState<string | undefined>();
+  const [pdfBusy, setPdfBusy] = React.useState(false);
   const [reload, setReload] = React.useState(0);
   const depts = React.useMemo(() => wpDepts(settings), [settings]);
   const shown = depts.filter((d) => !d.off);
@@ -239,6 +240,38 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
             <a className={styles.folderBtn} href={wordUrl} target="_blank" rel="noreferrer noopener">
               📄 이 주 Word
             </a>
+          )}
+          {wordUrl && pdfUrl && (
+            <a className={styles.folderBtn} href={pdfUrl} target="_blank" rel="noreferrer noopener" title="고칠 수 없는 PDF(저장할 때 같이 만듭니다)">
+              📕 이 주 PDF
+            </a>
+          )}
+          {wordUrl && pdfUrl === '' && (
+            <button
+              type="button"
+              className={styles.folderBtn}
+              disabled={pdfBusy}
+              title="이 주 PDF가 아직 없어 지금 Word로 만듭니다"
+              onClick={async () => {
+                // 팝업 막힘을 피하려고 창을 먼저 연다
+                const w = window.open('', '_blank');
+                setPdfBusy(true);
+                try {
+                  const f = await wordFolder(graph, data);
+                  const pdf = await makeWeekPdf(graph, f, monday);
+                  if (!pdf) throw new Error('이 주 Word 파일이 없습니다.');
+                  setPdfUrl(pdf.webUrl);
+                  if (w) w.location.href = pdf.webUrl;
+                } catch (e) {
+                  if (w) w.close();
+                  setErr(`PDF를 만들지 못했습니다. ${(e as Error).message || ''}`);
+                } finally {
+                  setPdfBusy(false);
+                }
+              }}
+            >
+              {pdfBusy ? 'PDF 만드는 중...' : '📕 이 주 PDF'}
+            </button>
           )}
         </div>
       </div>
