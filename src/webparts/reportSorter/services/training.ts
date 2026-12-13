@@ -390,6 +390,23 @@ export function trainingFolderPath(t: Pick<ITraining, 'no' | 'title' | 'year' | 
   return `${certRootPath()}/${t.year}학년도/${cleanName(t.deptName, 40)}/${trainingFolderName(t)}`;
 }
 
+/**
+ * 부서 연수증 폴더 후보 경로: 이 학년도에 그 부서로 만든 연수 폴더의 윗 폴더(부서 이름을 바꿔도 예전 폴더 이름 그대로) →
+ * 지금 부서 이름으로 만든 경로. 겹치지 않게
+ */
+export function deptFolderPaths(d: Pick<ITrainDept, 'id' | 'name'>, year: number, list: Pick<ITraining, 'deptId' | 'year' | 'no' | 'title' | 'deptName' | 'folderPath'>[]): string[] {
+  const out: string[] = [];
+  const add = (p: string): void => {
+    if (p && out.indexOf(p) < 0) out.push(p);
+  };
+  for (const t of list) {
+    if (t.deptId !== d.id || Number(t.year) !== year) continue;
+    add((t.folderPath || trainingFolderPath(t)).replace(/\/[^/]+$/, ''));
+  }
+  add(`${certRootPath()}/${year}학년도/${cleanName(d.name, 40)}`);
+  return out;
+}
+
 export function extOf(name: string): string {
   const m = /\.([a-z0-9]+)$/i.exec(name);
   return m ? m[1].toLowerCase() : '';
@@ -933,6 +950,15 @@ export class TrainingStore {
     } catch (e) {
       if (!isStatus(e, 404)) throw e;
     }
+  }
+
+  /** 부서 연수증 폴더 열기 주소: 후보 경로 중 처음 있는 폴더. 없으면 undefined */
+  public async deptFolderUrl(paths: string[]): Promise<string | undefined> {
+    for (const p of paths) {
+      const it = await this.graph.getItemByPath(this.certDriveId, p);
+      if (it && it.folder && it.webUrl) return it.webUrl;
+    }
+    return undefined;
   }
 
   /** 연수증 파일 정보(열기 주소). 지워졌으면 undefined */
