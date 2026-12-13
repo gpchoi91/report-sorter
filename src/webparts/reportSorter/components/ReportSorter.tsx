@@ -47,7 +47,7 @@ import { featureName } from '../services/guides';
 import { IDeptData, cleanDept, deptBadge, deptFile, myDeptSpaces, openableDept } from '../services/deptSpace';
 import { DeptSpaceView } from './DeptSpaceView';
 import { WeeklyPlanView } from './WeeklyPlanView';
-import { useConfirm } from './Confirm';
+import { useConfirm, useSaveConfirm } from './Confirm';
 
 type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'myclass' | 'lookup' | 'schedule' | 'duty' | 'circular' | 'rooms' | 'survey' | 'training' | 'm365' | 'admin';
 
@@ -345,6 +345,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     weeklyDirty.current = false;
   };
   const [askLeave, leaveConfirmEl] = useConfirm();
+  const [askSaveLeave, saveLeaveConfirmEl] = useSaveConfirm();
+  const weeklySave = React.useRef<(() => Promise<boolean>) | undefined>();
   const clearDeptDirty = (): void => {
     deptDirty.current = false;
   };
@@ -501,7 +503,10 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   };
 
   const goHome = async (): Promise<void> => {
-    if (weeklyDirty.current && !(await askLeave('주간 업무 계획에 저장하지 않은 내용이 있습니다. 저장하지 않고 나갈까요?', '나가기'))) return;
+    if (weeklyDirty.current) {
+      const c = await askSaveLeave('주간 업무 계획에 저장하지 않은 내용이 있습니다. 처음 화면으로 나갈까요?', '나가기');
+      if (c === 'cancel' || (c === 'save' && !(weeklySave.current && (await weeklySave.current())))) return;
+    }
     clearWeeklyDirty();
     if (deptDirty.current && !(await askLeave('부서 관리에서 저장하지 않은 변경이 있습니다. 저장하지 않고 나갈까요?', '나가기'))) return;
     clearDeptDirty();
@@ -853,6 +858,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               onDirty={(d) => {
                 weeklyDirty.current = d;
               }}
+              saveRef={weeklySave}
               onSettings={(settings) => setData((d) => (d ? { ...d, settings } : d))}
             />
           </ViewBoundary>
@@ -1324,6 +1330,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
         )}
       </div>
       {leaveConfirmEl}
+      {saveLeaveConfirmEl}
       </GuideContext.Provider>
     </ThemeProvider>
   );
