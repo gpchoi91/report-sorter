@@ -103,10 +103,19 @@ jobs:
           KEY: ${{ secrets.RS_SMOKE_KEY }}
         run: |
           if [ -z "$KEY" ]; then echo "RS_SMOKE_KEY 없음: 건너뜀"; exit 0; fi
-          call() { echo "== $1"; curl -sS -H "Authorization: Bearer $KEY" "$API_URL/v1/ops/$1" | head -c 1500; echo; }
+          # 저장소가 공개라 Actions 기록도 공개: 결과 내용(이름·명단)은 찍지 않고 성공 여부와 개수만
+          fail=0
+          call() {
+            body=$(curl -sS -w '\n%{http_code}' -H "Authorization: Bearer $KEY" "$API_URL/v1/ops/$1")
+            code=$(echo "$body" | tail -n1)
+            summary=$(echo "$body" | sed '$d' | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{try{const j=JSON.parse(t);const r=j.result;console.log(j.ok?("ok "+(Array.isArray(r)?r.length+"개":typeof r)):("오류: "+String(j.error).slice(0,200)))}catch{console.log("JSON 아님")}})')
+            echo "$1 → $code $summary"
+            [ "$code" = 200 ] || fail=1
+          }
           call me
           call "meals?date=$(TZ=Asia/Seoul date +%F)"
           call school-events
           call "teachers?q=%EC%B5%9C"
           call timetable
           call rooms
+          [ "$fail" = 0 ] || { echo "::error::실패한 작업이 있습니다"; exit 1; }
