@@ -1316,6 +1316,8 @@ export function ChannelPicker(props: {
   initial?: IChannelRef;
   onSave: (ch: IChannelRef) => Promise<void>;
   onDismiss: () => void;
+  /** 창 안내 글(기본: 학적변동 알림) */
+  subText?: string;
 }): React.ReactElement {
   const [teams, setTeams] = React.useState<{ id: string; displayName: string }[] | undefined>();
   const [teamId, setTeamId] = React.useState(props.initial ? props.initial.teamId : '');
@@ -1344,7 +1346,7 @@ export function ChannelPicker(props: {
     <Dialog
       hidden={false}
       onDismiss={props.onDismiss}
-      dialogContentProps={{ type: DialogType.normal, title: '알림 채널 정하기', subText: '학적변동 알림을 올릴 Teams 팀과 채널을 고릅니다. 입력 담당 선생님이 그 팀의 구성원이어야 글을 올릴 수 있습니다.' }}
+      dialogContentProps={{ type: DialogType.normal, title: '알림 채널 정하기', subText: props.subText || '학적변동 알림을 올릴 Teams 팀과 채널을 고릅니다. 입력 담당 선생님이 그 팀의 구성원이어야 글을 올릴 수 있습니다.' }}
       modalProps={{ isBlocking: true, className: styles.reqDialog }}
       minWidth={360}
     >

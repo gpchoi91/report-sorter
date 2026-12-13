@@ -46,6 +46,7 @@ import { isoDate } from '../services/dates';
 import { featureName } from '../services/guides';
 import { IDeptData, cleanDept, deptBadge, deptFile, myDeptSpaces, openableDept } from '../services/deptSpace';
 import { DeptSpaceView } from './DeptSpaceView';
+import { WeeklyPlanView } from './WeeklyPlanView';
 import { useConfirm } from './Confirm';
 
 type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'myclass' | 'lookup' | 'schedule' | 'duty' | 'circular' | 'rooms' | 'survey' | 'training' | 'm365' | 'admin';
@@ -299,7 +300,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const linkArg = linkCut >= 0 ? linkRaw.slice(linkCut + 1) : '';
   // 링크로 열었는데 열 수 없는 기능일 때 처음 화면에 한 줄 안내
   const [linkNote, setLinkNote] = React.useState<string | undefined>(() =>
-    linkFeature && linkFeature !== 'today' && linkFeature !== 'dept' && !FEATURES.some((f) => f.key === linkFeature) ? '링크의 기능을 찾지 못해 처음 화면을 열었습니다.' : undefined
+    linkFeature && linkFeature !== 'today' && linkFeature !== 'dept' && linkFeature !== 'weekly' && !FEATURES.some((f) => f.key === linkFeature) ? '링크의 기능을 찾지 못해 처음 화면을 열었습니다.' : undefined
   );
   const [role, setRole] = React.useState<Role | undefined>(() => {
     // 전용 앱은 늘 그 기능(처음 화면 없음)
@@ -308,7 +309,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     if (linkFeature && isSub(linkFeature)) return parentOf(linkFeature) as Role;
     if (linkFeature && FEATURES.some((f) => f.key === linkFeature)) return linkFeature as Role;
     // 'today' = 처음 화면의 오늘 한눈에, 'dept:{id}' = 부서 공간
-    if (linkFeature === 'today' || linkFeature === 'dept') return undefined;
+    if (linkFeature === 'today' || linkFeature === 'dept' || linkFeature === 'weekly') return undefined;
     try {
       const saved = sessionStorage.getItem(ROLE_KEY) || '';
       return (parentOf(saved) as Role) || undefined;
@@ -334,8 +335,15 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
       return undefined;
     }
   });
+  // 주간 업무 계획(처음 화면의 고정 버튼, 바로가기 'weekly:{월요일}'). 기능 목록에 넣지 않아 숨기기·순서 바꾸기가 안 된다
+  const [weeklyOpen, setWeeklyOpen] = React.useState<boolean>(() => !only && linkFeature === 'weekly');
+  const weeklyWeek = linkFeature === 'weekly' && /^\d{4}-\d{2}-\d{2}$/.test(linkArg) ? linkArg : undefined;
   // 부서 관리 화면에 저장하지 않은 변경이 있으면 위쪽 '← 처음 화면'으로 나갈 때 묻는다
   const deptDirty = React.useRef(false);
+  const weeklyDirty = React.useRef(false);
+  const clearWeeklyDirty = (): void => {
+    weeklyDirty.current = false;
+  };
   const [askLeave, leaveConfirmEl] = useConfirm();
   const clearDeptDirty = (): void => {
     deptDirty.current = false;
@@ -463,6 +471,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     // 전용 앱은 처음 화면·다른 기능으로 가지 않는다(못 여는 경우는 화면에 안내 카드)
     if (only && !(pick && belongsTo(only, pick))) return;
     setArrangingRaw(false);
+    setWeeklyOpen(false);
     // 부서 공간 타일('dept:{id}')
     if (pick && String(pick).indexOf('dept:') === 0) {
       setSubTab(undefined);
@@ -492,6 +501,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   };
 
   const goHome = async (): Promise<void> => {
+    if (weeklyDirty.current && !(await askLeave('주간 업무 계획에 저장하지 않은 내용이 있습니다. 저장하지 않고 나갈까요?', '나가기'))) return;
+    clearWeeklyDirty();
     if (deptDirty.current && !(await askLeave('부서 관리에서 저장하지 않은 변경이 있습니다. 저장하지 않고 나갈까요?', '나가기'))) return;
     clearDeptDirty();
     choose(undefined);
@@ -584,7 +595,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   // 처음 화면 부서 타일의 '새 공지·내 업무 확인' 표시: 처음 화면에 올 때마다 내 부서 파일을 읽는다
   const [deptDocs, setDeptDocs] = React.useState<{ [id: string]: IDeptData }>({});
   const deptIdsKey = deptTiles.map((d) => d.id).join();
-  const onHome = !!data && !role && !deptOpen;
+  const onHome = !!data && !role && !deptOpen && !weeklyOpen;
   React.useEffect(() => {
     if (!onHome || !data || !deptIdsKey) return undefined;
     let live = true;
@@ -755,7 +766,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             </span>
             <span>
               <span className={styles.brandName}>{APP_NAME}</span>
-              <span className={styles.brandSub}>{feature ? `${feature.icon} ${feature.title}` : dept && !role ? `${dept.icon} ${dept.name}` : '선생님 업무를 조금 더 편하게'}</span>
+              <span className={styles.brandSub}>{feature ? `${feature.icon} ${feature.title}` : dept && !role ? `${dept.icon} ${dept.name}` : weeklyOpen && !role ? '📅 주간 업무 계획' : '선생님 업무를 조금 더 편하게'}</span>
             </span>
           </button>
           )}
@@ -765,7 +776,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 ← {backDeptName}
               </button>
             )}
-            {(feature || (dept && !role)) && !only && (
+            {(feature || (dept && !role) || (weeklyOpen && !role)) && !only && (
               <button type="button" className={styles.navBtn} onClick={() => goHome()} title="처음 화면으로">
                 ← 처음 화면
               </button>
@@ -829,8 +840,25 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             />
           </ViewBoundary>
         )}
-        {data && !role && !dept && deptOpen && school.status === 'loading' && <Spinner size={SpinnerSize.large} label={ACCOUNTS_LOADING_MSG} />}
-        {data && !role && !dept && !(deptOpen && school.status === 'loading') && (
+        {data && !role && !dept && weeklyOpen && (
+          <ViewBoundary key="weekly" onHome={() => choose(undefined)}>
+            <WeeklyPlanView
+              graph={props.graph}
+              data={data}
+              config={props.config}
+              admin={admin}
+              appName={APP_NAME}
+              appLink={props.appLink}
+              initialWeek={weeklyWeek}
+              onDirty={(d) => {
+                weeklyDirty.current = d;
+              }}
+              onSettings={(settings) => setData((d) => (d ? { ...d, settings } : d))}
+            />
+          </ViewBoundary>
+        )}
+        {data && !role && !dept && !weeklyOpen && deptOpen && school.status === 'loading' && <Spinner size={SpinnerSize.large} label={ACCOUNTS_LOADING_MSG} />}
+        {data && !role && !dept && !weeklyOpen && !(deptOpen && school.status === 'loading') && (
           <ViewBoundary onHome={load}>
             <div className={styles.welcome}>
               <div>
@@ -841,6 +869,17 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 </p>
               </div>
               <div className={styles.welcomeBtns}>
+                <button
+                  type="button"
+                  className={styles.folderBtn}
+                  onClick={() => {
+                    setDeptOpen(undefined);
+                    setWeeklyOpen(true);
+                  }}
+                  title="이번 주 부서별 업무 계획을 봅니다. 부장·담당 선생님은 여기서 씁니다"
+                >
+                  📅 주간 업무 계획 확인 및 작성
+                </button>
                 <button type="button" className={styles.folderBtn} onClick={() => setMySettings(true)} title="처음 화면에 보일 기능, 오늘 한눈에 보일 칸, 아침 채팅을 정합니다(나에게만 적용)">
                   ⚙️ 내 설정
                 </button>

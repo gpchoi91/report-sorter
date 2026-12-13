@@ -36,6 +36,23 @@ import { readAuditMonth } from '../../src/webparts/reportSorter/services/audit';
 import { classRow, classTeachers, studentLines } from '../../src/webparts/reportSorter/services/myClass';
 import { readClubs } from '../../src/webparts/reportSorter/services/myClassStore';
 import { SetukAskStore, askClass, askProgress } from '../../src/webparts/reportSorter/services/setukAsk';
+import {
+  combinedRows,
+  dayLabel,
+  folderItem,
+  listWeeks,
+  loadWeek,
+  missingDepts,
+  mondayOfIso,
+  schoolYearOf,
+  validIso,
+  weekDates,
+  weekFileName,
+  weekRangeText,
+  weekRelPath,
+  wordFolder,
+  wpDepts
+} from '../../src/webparts/reportSorter/services/weeklyPlan';
 
 export type OpLevel = 'teacher' | 'adminKey' | 'admin';
 
@@ -527,6 +544,51 @@ export const OPS: IOp[] = [
           return { date: d.date, dow: dowOf(d.date), duties: row, ...(d.note ? { note: d.note } : {}) };
         }),
         ...(!days.length ? { note: book ? '이 달에는 당번이 아직 없습니다.' : '당번표 파일이 아직 없습니다.' } : {})
+      };
+    }
+  },
+  {
+    name: 'weekly-plan',
+    summary:
+      '주간 업무 계획 보기(읽기 전용). date가 든 주(토·일이면 다음 주, 없으면 이번 주). days=요일마다 부서별 계획 글, note=기타(비고), missing=마감 뒤 안 쓴 부서. weeks=true면 저장된 주 목록도',
+    level: 'teacher',
+    params: {
+      date: { type: 'string', desc: 'YYYY-MM-DD(없으면 오늘)' },
+      weeks: { type: 'boolean', desc: 'true면 저장된 주(월요일) 목록도 돌려줌' }
+    },
+    run: async (ctx, a) => {
+      const d = str(a, 'date') || isoDate();
+      if (!validIso(d)) throw new ApiError(400, "'date'는 YYYY-MM-DD 모양이어야 합니다.");
+      const monday = mondayOfIso(d);
+      const s = ctx.data.settings;
+      const depts = wpDepts(s).filter((x) => !x.off);
+      const entries = await loadWeek(ctx.graph, ctx.data, monday);
+      const rows = combinedRows(depts, entries);
+      const dates = weekDates(monday);
+      const item = (x: { deptId: string; tag: string; text: string }): { dept: string; tag: string; text: string } => ({
+        dept: (depts.find((y) => y.id === x.deptId) || { name: x.tag }).name,
+        tag: x.tag,
+        text: x.text
+      });
+      let word: { file: string; url?: string } = { file: weekFileName(monday) };
+      try {
+        const it = await folderItem(ctx.graph, await wordFolder(ctx.graph, ctx.data), weekRelPath(monday));
+        if (it) word = { file: word.file, url: it.webUrl };
+      } catch {
+        /* Word 주소는 못 찾아도 내용은 돌려준다 */
+      }
+      const wantWeeks = a.weeks === true || a.weeks === 'true';
+      return {
+        monday,
+        range: weekRangeText(monday),
+        schoolYear: schoolYearOf(monday),
+        depts: depts.map((x) => x.name),
+        days: dates.map((date, i) => ({ date, label: dayLabel(monday, i), items: rows.days[i].map(item) })),
+        note: rows.note.map(item),
+        missing: missingDepts(s, monday, entries).map((x) => x.name),
+        word,
+        ...(wantWeeks ? { weeks: await listWeeks(ctx.graph, ctx.data.settingsLoc).catch(() => []) } : {}),
+        ...(Object.keys(entries).length ? {} : { info: '이 주에는 아직 쓴 부서가 없습니다.' })
       };
     }
   },
@@ -1385,7 +1447,9 @@ export const TEACHER_KEY_OPS = [
   'setuk-ask-done',
   'course-overview',
   'duty-roster',
-  'room-mine'
+  'room-mine',
+  // 2026-12-13 선생님 요청: 주간 업무 계획 보기(읽기 전용, 쓰기 작업은 없음)
+  'weekly-plan'
 ];
 
 /**

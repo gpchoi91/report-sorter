@@ -12,6 +12,7 @@ import { ISchoolCalSettings } from './schoolCal';
 import { IAcademicSyncSettings } from './academicSync';
 import { envName, isTestEnv } from './env';
 import type { ITrainingSettings } from './training';
+import type { IWeeklyPlanSettings } from './weeklyPlan';
 import type { IDeptSpaceSetting } from './deptSpace';
 import type { INyHistory } from './newYearApply';
 
@@ -174,6 +175,8 @@ export interface IAppSettings {
   requestAutoApprove?: { [group: string]: boolean };
   /** 연수증 제출: 부서·부서별 담당자 */
   training?: ITrainingSettings;
+  /** 주간 업무 계획: 부서 순서·이름표·담당자, Word 저장 폴더, 마감 */
+  weeklyPlan?: IWeeklyPlanSettings;
   /** 관리자가 고친 설명(처음 화면 타일·기능 안 안내 상자). 기본값과 다른 것만 */
   texts?: ITexts;
   /** 새 학년도 바꾸기 기록(최근 10개, 보관본 위치 포함 → 되돌리기) */
@@ -356,6 +359,9 @@ function peoplePaths(s: IAppSettings): string[][] {
   Object.keys((s.training && s.training.managers) || {}).forEach((k) => out.push(['training', 'managers', k]));
   // 부서 공간 부서 관리자(두 관리자가 동시에 고쳐도 넣고 뺀 것만 합쳐지게)
   Object.keys(s.deptSpaces || {}).forEach((k) => out.push(['deptSpaces', k, 'managers']));
+  // 주간 업무 계획 부서 담당자
+  Object.keys((s.weeklyPlan && s.weeklyPlan.depts) || {}).forEach((k) => out.push(['weeklyPlan', 'depts', k, 'writers']));
+  out.push(['weeklyPlan', 'posters']);
   return out;
 }
 function getAt(o: unknown, path: string[]): unknown {
