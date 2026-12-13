@@ -1091,3 +1091,23 @@ describe('1.97.3 그룹 지우기', () => {
     expect(r.run.status).toBe('failed');
   });
 });
+
+describe('2.3.1 학생 계정 만들기 칸', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+  const { parseStudentPaste, studentNameParts } = require('../components/M365NewStudent') as typeof import('../components/M365NewStudent');
+  test('머리글 없으면 학번 · 이름 · 동아리(예전 순서)', () => {
+    const r = parseStudentPaste('20103\t홍길동\t방송부\n학번\t이름\n20104\t김철수', 's.kr');
+    expect(r).toHaveLength(2);
+    expect(r[0]).toMatchObject({ id: '20103', surname: '', givenName: '홍길동', club: '방송부' });
+    expect(studentNameParts(r[0])).toEqual({ surname: '홍', givenName: '길동', full: '홍길동' });
+  });
+  test('머리글 줄이 있으면 머리글대로', () => {
+    const r = parseStudentPaste('학번\t성\t이름\t표시 이름\t계정 주소\t직함\t사무실\t동아리\n20103\t남궁\t민수\t남궁민수(20103)\tminsu@s.kr\t반장\t2-1\t과학탐구', 's.kr');
+    expect(r).toHaveLength(1);
+    expect(r[0]).toEqual({ id: '20103', surname: '남궁', givenName: '민수', name: '남궁민수(20103)', local: 'minsu', jobTitle: '반장', office: '2-1', club: '과학탐구' });
+    expect(studentNameParts(r[0]).full).toBe('남궁민수');
+  });
+  test('성 칸이 비고 나눌 수 없는 이름은 그대로', () => {
+    expect(studentNameParts({ surname: '', givenName: 'Alex' })).toEqual({ surname: '', givenName: 'Alex', full: 'Alex' });
+  });
+});

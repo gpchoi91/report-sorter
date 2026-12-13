@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Checkbox, ChoiceGroup, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize, TextField } from '@fluentui/react';
+import { Checkbox, ChoiceGroup, DefaultButton, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { friendlyError } from '../services/graph';
 import { audit } from '../services/audit';
@@ -8,35 +8,91 @@ import { parseId } from '../services/enrollment';
 import { IPrimaryPassword, loadPrimaryPasswordInfo } from '../services/primaryPassword';
 import { displayNameOf, skuName, splitKoreanName } from '../services/studentAccounts';
 import { checkPassword } from '../services/classPassword';
-import { ICApplyResult, INewUser, INewUserOpts, createCenterUsers, ensureCenterScopes, groupBlockReason, isMailOnlyGroup, newUserProblems } from '../services/m365Center';
+import { ICApplyResult, ICUser, INewUser, INewUserOpts, createCenterUsers, ensureCenterScopes, groupBlockReason, isMailOnlyGroup, newUserProblems } from '../services/m365Center';
 import { classGroup, studentDomain, studentNameFormat, studentPrefix, studentSku } from '../services/enrollAccounts';
 import { cleanClubs, IClubEdit } from '../services/clubEdit';
 import { editClubs } from '../services/myClassStore';
-import { ConfirmRun, PasswordDialog } from './M365Parts';
+import { ConfirmRun, GroupMulti, PasswordDialog, SkuChecks, UserPick } from './M365Parts';
 import { ITabProps, ResultBox } from './M365CenterView';
 import { ClubInput, useClubDir } from './ClubInput';
 
-interface IRow {
+export interface IStudentRow {
   id: string;
+  /** 성(비우면 이름 칸에서 나눔) */
+  surname: string;
+  /** 이름(성 빼고). 성 칸이 비어 있으면 성까지 적은 이름으로 본다 */
+  givenName: string;
+  /** 표시 이름(비우면 학생 계정 규칙대로) */
   name: string;
+  /** 계정 주소 앞부분(비우면 앞자리_학번) */
+  local: string;
+  /** 직함(비우면 학생) */
+  jobTitle: string;
+  office: string;
   club: string;
 }
-const blank = (): IRow => ({ id: '', name: '', club: '' });
-const filled = (r: IRow): boolean => !!(r.id.trim() || r.name.trim() || r.club.trim());
+const blank = (): IStudentRow => ({ id: '', surname: '', givenName: '', name: '', local: '', jobTitle: '', office: '', club: '' });
+const filled = (r: IStudentRow): boolean => [r.id, r.surname, r.givenName, r.name, r.local, r.jobTitle, r.office, r.club].some((x) => !!String(x || '').trim());
 
-/** 붙여 넣은 줄(학번 ⇥ 이름 ⇥ 동아리). 머리글 줄은 뺀다 */
-export function parseStudentPaste(text: string): IRow[] {
-  return String(text || '')
-    .split(/\r?\n/)
-    .map((l) => l.split('\t').map((x) => x.trim()))
-    .filter((c) => c.some((x) => !!x))
-    .filter((c) => !/^학번$/.test((c[0] || '').replace(/\s/g, '')))
-    .map((c) => ({ id: (c[0] || '').replace(/\s/g, ''), name: c[1] || '', club: c[2] || '' }));
+/** 성·이름(성 빼고)과 전체 이름. 성 칸이 비면 이름 칸을 전체 이름으로 보고 나눈다 */
+export function studentNameParts(r: Pick<IStudentRow, 'surname' | 'givenName'>): { surname: string; givenName: string; full: string } {
+  const sn = String(r.surname || '').trim();
+  const gn = String(r.givenName || '').trim();
+  if (sn) return { surname: sn, givenName: gn, full: `${sn}${gn}` };
+  const sp = splitKoreanName(gn);
+  return sp.surname ? { surname: sp.surname, givenName: sp.givenName, full: gn } : { surname: '', givenName: gn, full: gn };
+}
+
+type StudentKey = keyof IStudentRow;
+/** 머리글 칸 → 칸 이름('이름'은 성 칸이 있으면 성 뺀 이름, 없으면 전체 이름이라 같은 칸) */
+function studentHeadKey(h: string): StudentKey | undefined {
+  const k = String(h || '').replace(/[\s()（）·]/g, '');
+  if (/^(학번)$/.test(k)) return 'id';
+  if (/^(성|성씨)$/.test(k)) return 'surname';
+  if (/^(이름|이름성빼고|성뺀이름|이름만|성명)$/.test(k)) return 'givenName';
+  if (/^(표시이름|표시명)$/.test(k)) return 'name';
+  if (/^(계정|계정주소|아이디|id|메일|메일주소|upn)$/i.test(k)) return 'local';
+  if (/^(직함|직책)$/.test(k)) return 'jobTitle';
+  if (/^(사무실|사무실위치|교실)$/.test(k)) return 'office';
+  if (/^(동아리|동아리명)$/.test(k)) return 'club';
+  return undefined;
 }
 
 /**
- * 계정 만들기 › 학생(학번·이름·동아리만 적으면 학생 계정 규칙대로): 주소는 다른 학생 계정과 같은 모양(앞자리_학번),
+ * 붙여 넣은 줄. 머리글 줄(학번·성·이름·표시 이름·계정 주소·직함·사무실·동아리)이 있으면 그 순서로 읽고,
+ * 없으면 학번 ⇥ 이름 ⇥ 동아리(예전 순서)로 읽는다
+ */
+export function parseStudentPaste(text: string, domain?: string): IStudentRow[] {
+  const lines = String(text || '')
+    .split(/\r?\n/)
+    .map((l) => l.split('\t').map((x) => x.trim()))
+    .filter((c) => c.some((x) => !!x));
+  const headOf = (c: string[]): (StudentKey | undefined)[] | undefined => {
+    const keys = c.map(studentHeadKey);
+    return keys.filter((x) => !!x).length >= 2 || keys[0] === 'id' ? keys : undefined;
+  };
+  const keys: (StudentKey | undefined)[] = (lines.length && headOf(lines[0])) || ['id', 'givenName', 'club'];
+  const dom = String(domain || '').toLowerCase();
+  return lines
+    .filter((c) => !headOf(c))
+    .map((c) => {
+      const r = blank();
+      keys.forEach((k, i) => {
+        if (!k || !c[i]) return;
+        if (k === 'id') r.id = c[i].replace(/\s/g, '');
+        else if (k === 'local') {
+          const a = c[i].toLowerCase();
+          r.local = a.indexOf('@') > 0 && (!dom || a.split('@')[1] === dom) ? a.split('@')[0] : a.replace(/@.*$/, '');
+        } else r[k] = c[i];
+      });
+      return r;
+    });
+}
+
+/**
+ * 계정 만들기 › 학생(학번·이름만 적으면 학생 계정 규칙대로): 주소는 다른 학생 계정과 같은 모양(앞자리_학번),
  * 표시 이름·부서(N학년 N반)·직함(학생)·학생 라이선스·반 그룹·학교 대표 비밀번호를 학적변동 계정과 같게 채운다.
+ * 성·표시 이름·계정 주소·직함·사무실은 비우면 자동값(흐리게 보임), 적으면 적은 값. 라이선스·그룹·상사는 모두에게 함께.
  * 만든 뒤 동아리를 학생 동아리 편성에 적는다(담당 교사는 동아리 목록에서 저절로).
  */
 export function NewStudentBox(p: ITabProps): React.ReactElement {
@@ -53,11 +109,15 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
   const [prefixOk, setPrefixOk] = React.useState(false);
   const clubs = useClubDir(graph, app);
 
-  const [rows, setRows] = React.useState<IRow[]>([blank()]);
+  const [rows, setRows] = React.useState<IStudentRow[]>([blank()]);
   const [paste, setPaste] = React.useState('');
-  const [sku, setSku] = React.useState<string | undefined>();
+  const [lic, setLic] = React.useState<string[] | undefined>();
   const defSku = React.useMemo(() => studentSku(data.users, data.skus), [data.users, data.skus]);
-  const skuNow = sku !== undefined ? sku : defSku || '';
+  /** 라이선스: 고르기 전에는 학생 라이선스 하나 */
+  const licNow = lic !== undefined ? lic : defSku ? [defSku] : [];
+  const [grp, setGrp] = React.useState<string[]>([]);
+  const [mgr, setMgr] = React.useState<ICUser | undefined>();
+  const editable = data.groups.filter((g) => !g.membershipRule);
   const [pwInfo, setPwInfo] = React.useState<IPrimaryPassword | undefined>();
   const [pwErr, setPwErr] = React.useState<string | undefined>();
   const [pwMode, setPwMode] = React.useState<'same' | 'random'>('same');
@@ -87,22 +147,25 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
   const savedPw = pwInfo ? pwInfo.password : '';
 
   const list = rows.filter(filled);
-  const local = (r: IRow): string => (prefix ? `${prefix}_${r.id.trim()}` : r.id.trim());
-  const asNew = (r: IRow): INewUser => {
+  const autoLocal = (r: IStudentRow): string => (prefix ? `${prefix}_${r.id.trim()}` : r.id.trim());
+  const local = (r: IStudentRow): string => (r.local.trim() ? r.local.trim().toLowerCase().replace(/@.*$/, '') : autoLocal(r).toLowerCase());
+  const autoName = (r: IStudentRow): string => displayNameOf(nameFormat, r.id.trim(), studentNameParts(r).full);
+  const fullName = (r: IStudentRow): string => studentNameParts(r).full;
+  const asNew = (r: IStudentRow): INewUser => {
     const k = parseId(r.id);
-    const sp = splitKoreanName(r.name.trim());
+    const sp = studentNameParts(r);
     return {
-      name: displayNameOf(nameFormat, r.id.trim(), r.name.trim()),
+      name: r.name.trim() || autoName(r),
       local: local(r),
       department: k ? `${k.grade}학년 ${k.cls}반` : '',
-      jobTitle: '학생',
+      jobTitle: r.jobTitle.trim() || '학생',
       surname: sp.surname,
       givenName: sp.givenName,
-      officeLocation: '',
+      officeLocation: r.office.trim(),
       businessPhones: ''
     };
   };
-  const groupOf = (r: IRow): { id: string; note?: string } => {
+  const groupOf = (r: IStudentRow): { id: string; note?: string } => {
     const k = parseId(r.id);
     if (!k) return { id: '' };
     const g = classGroup(data.groups, k.grade, k.cls);
@@ -112,12 +175,19 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
     return why ? { id: '', note: why } : { id: g.group.id, note: g.note };
   };
   const pwValue = pwMode === 'same' ? savedPw : '';
-  const opts = (gid: string): INewUserOpts => ({ domain, licenses: skuNow ? [skuNow] : [], groups: gid ? [gid] : [], password: { mode: pwMode, same: pwValue, force }, student: true });
+  const opts = (gid: string): INewUserOpts => ({
+    domain,
+    licenses: licNow,
+    groups: (gid ? [gid] : []).concat(grp.filter((x) => x !== gid)),
+    manager: mgr ? { id: mgr.id, name: mgr.displayName } : undefined,
+    password: { mode: pwMode, same: pwValue, force },
+    student: true
+  });
   const probs = newUserProblems(list.map(asNew), opts(''), data.users, data.skus, data.groupMap);
-  const ownProbs = (r: IRow): string[] => {
+  const ownProbs = (r: IStudentRow): string[] => {
     const out: string[] = [];
     if (!parseId(r.id)) out.push('학번은 다섯 자리(예: 20103)로 적어 주세요.');
-    if (!r.name.trim()) out.push('이름을 적어 주세요.');
+    if (!fullName(r)) out.push('이름을 적어 주세요.');
     if (list.filter((x) => x.id.trim() === r.id.trim()).length > 1) out.push('같은 학번이 두 줄 있습니다.');
     return out;
   };
@@ -128,7 +198,7 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
   const pwEmpty = pwMode === 'same' && !pwValue;
   const allProbs = probs.all.filter((m) => !(pwEmpty && m === checkPassword('')));
   const bad = !list.length || allProbs.length > 0 || list.some((r, i) => ownProbs(r).length > 0 || (probs[i] || []).length > 0) || pwEmpty || (prefixOff && !prefixOk);
-  const set = (i: number, k: keyof IRow, v: string): void => setRows(rows.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
+  const set = (i: number, k: keyof IStudentRow, v: string): void => setRows(rows.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
 
   const create = async (): Promise<void> => {
     if (lock.current) return;
@@ -143,7 +213,7 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
       await ensureCenterScopes(data.call);
       setBusy('계정을 만드는 중… 끝날 때까지 이 화면을 닫지 마세요.');
       // 반 그룹이 반마다 달라 반 그룹별로 나눠 만든다
-      const byGroup: { [gid: string]: IRow[] } = {};
+      const byGroup: { [gid: string]: IStudentRow[] } = {};
       todo.forEach((r) => (byGroup[groupOf(r).id] = (byGroup[groupOf(r).id] || []).concat([r])));
       const out: ICApplyResult[] = [];
       let done = 0;
@@ -163,7 +233,7 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
       const made = todo.filter((r) => madeUpn.indexOf(`${local(r).toLowerCase()}@${domain.toLowerCase()}`) >= 0);
       audit('m365', `학생 계정 만들기${data.test ? '(테스트)' : ''}`, made.length, out.some((r) => r.failed) ? `실패 ${out.reduce((a, r) => a + r.failed, 0)}` : undefined);
       // 동아리: 만든 학생만 학생 동아리 편성에 적는다
-      const edits: IClubEdit[] = made.filter((r) => cleanClubs([r.club]).length).map((r) => ({ id: r.id.trim(), name: r.name.trim(), mode: 'set', clubs: cleanClubs([r.club]) }));
+      const edits: IClubEdit[] = made.filter((r) => cleanClubs([r.club]).length).map((r) => ({ id: r.id.trim(), name: fullName(r), mode: 'set', clubs: cleanClubs([r.club]) }));
       if (edits.length && graph && app) {
         setBusy('동아리를 적는 중…');
         try {
@@ -193,7 +263,7 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
   return (
     <div>
       <p className={styles.muted} style={{ margin: '4px 0' }}>
-        학번·이름만 적으면 다른 학생 계정과 같은 모양으로 만듭니다(주소 {prefix ? `${prefix}_학번` : '학번'}@{domain}, 부서 N학년 N반, 직함 학생, 반 그룹). 동아리를 적으면 만든 뒤 학생 동아리 편성에 들어가고, 담당 선생님은 동아리 목록에서 저절로 맞춰집니다.
+        학번·이름만 적으면 다른 학생 계정과 같은 모양으로 만듭니다(주소 {prefix ? `${prefix}_학번` : '학번'}@{domain}, 부서 N학년 N반, 직함 학생, 반 그룹). 흐리게 보이는 칸은 자동값이고, 적으면 적은 값으로 만듭니다. 동아리를 적으면 만든 뒤 학생 동아리 편성에 들어가고, 담당 선생님은 동아리 목록에서 저절로 맞춰집니다.
       </p>
       {prefixOff && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 6 } }}>
@@ -207,9 +277,15 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
           <thead>
             <tr>
               <th>학번</th>
-              <th>이름</th>
+              <th>성</th>
+              <th>
+                이름<span className={styles.muted} style={{ display: 'block', fontSize: 11, fontWeight: 400 }}>(성 빼고)</span>
+              </th>
+              <th>표시 이름</th>
+              <th>계정 주소</th>
+              <th>직함</th>
+              <th>사무실</th>
               <th>동아리</th>
-              <th>만들 계정</th>
               <th />
             </tr>
           </thead>
@@ -217,36 +293,51 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
             {rows.map((r, i) => {
               const k = parseId(r.id);
               const g = groupOf(r);
+              const sp = studentNameParts(r);
               return (
                 <tr key={i}>
                   <td>
-                    <TextField value={r.id} ariaLabel={`${i + 1}번째 학번`} placeholder="20103" onChange={(_, v) => set(i, 'id', (v || '').replace(/\s/g, ''))} disabled={!!busy} styles={{ root: { minWidth: 80 } }} />
+                    <TextField value={r.id} ariaLabel={`${i + 1}번째 학번`} placeholder="20103" onChange={(_, v) => set(i, 'id', (v || '').replace(/\s/g, ''))} disabled={!!busy} styles={{ root: { minWidth: 72 } }} />
                   </td>
                   <td>
-                    <TextField value={r.name} ariaLabel={`${i + 1}번째 이름`} onChange={(_, v) => set(i, 'name', v || '')} disabled={!!busy} styles={{ root: { minWidth: 90 } }} />
+                    <TextField value={r.surname} ariaLabel={`${i + 1}번째 성`} placeholder={r.surname ? '' : sp.surname} onChange={(_, v) => set(i, 'surname', v || '')} disabled={!!busy} styles={{ root: { minWidth: 48 } }} />
                   </td>
                   <td>
-                    <ClubInput value={r.club} onChange={(v) => set(i, 'club', v)} dir={clubs.dir} disabled={!!busy} compact />
+                    <TextField value={r.givenName} ariaLabel={`${i + 1}번째 이름`} onChange={(_, v) => set(i, 'givenName', v || '')} disabled={!!busy} styles={{ root: { minWidth: 80 } }} />
                   </td>
                   <td>
-                    {k && r.name.trim() ? (
-                      <div style={{ fontSize: 12 }}>
-                        <div>
-                          {local(r).toLowerCase()}@{domain}
-                        </div>
-                        <div className={styles.muted}>
-                          {asNew(r).name} · {k.grade}학년 {k.cls}반{g.id && data.groupMap[g.id] ? ` · ${data.groupMap[g.id].displayName}` : ''}
-                        </div>
-                        {g.note && <div className={styles.mcWarn}>⚠ {g.note}</div>}
+                    <TextField value={r.name} ariaLabel={`${i + 1}번째 표시 이름`} placeholder={k && sp.full ? autoName(r) : ''} onChange={(_, v) => set(i, 'name', v || '')} disabled={!!busy} styles={{ root: { minWidth: 110 } }} />
+                  </td>
+                  <td>
+                    <TextField
+                      value={r.local}
+                      ariaLabel={`${i + 1}번째 계정 주소`}
+                      placeholder={k ? autoLocal(r).toLowerCase() : ''}
+                      suffix={`@${domain}`}
+                      onChange={(_, v) => set(i, 'local', (v || '').trim())}
+                      disabled={!!busy}
+                      styles={{ root: { minWidth: 200 } }}
+                    />
+                    {k && (
+                      <div className={styles.muted} style={{ fontSize: 12 }}>
+                        {k.grade}학년 {k.cls}반{g.id && data.groupMap[g.id] ? ` · ${data.groupMap[g.id].displayName}` : ''}
                       </div>
-                    ) : (
-                      <span className={styles.muted}>—</span>
                     )}
+                    {g.note && <div className={styles.mcWarn}>⚠ {g.note}</div>}
                     {rowProbs(i).map((x, j) => (
                       <div key={j} className={styles.mcErr}>
                         {x}
                       </div>
                     ))}
+                  </td>
+                  <td>
+                    <TextField value={r.jobTitle} ariaLabel={`${i + 1}번째 직함`} placeholder="학생" onChange={(_, v) => set(i, 'jobTitle', v || '')} disabled={!!busy} styles={{ root: { minWidth: 64 } }} />
+                  </td>
+                  <td>
+                    <TextField value={r.office} ariaLabel={`${i + 1}번째 사무실`} onChange={(_, v) => set(i, 'office', v || '')} disabled={!!busy} styles={{ root: { minWidth: 72 } }} />
+                  </td>
+                  <td>
+                    <ClubInput value={r.club} onChange={(v) => set(i, 'club', v)} dir={clubs.dir} disabled={!!busy} compact />
                   </td>
                   <td>
                     <button type="button" className={styles.chipX} aria-label={`${i + 1}번째 줄 지우기`} title="줄 지우기" disabled={!!busy || rows.length === 1} onClick={() => setRows(rows.filter((_, j) => j !== i))}>
@@ -266,7 +357,7 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
       <details style={{ marginTop: 6 }}>
         <summary>엑셀에서 여러 명 붙여 넣기</summary>
         <p className={styles.muted} style={{ margin: '4px 0' }}>
-          학번 · 이름 · 동아리 순서의 칸을 복사해 붙여 넣습니다(동아리는 비워도 됩니다).
+          학번 · 이름 · 동아리 순서의 칸을 복사해 붙여 넣습니다(동아리는 비워도 됩니다). 성·표시 이름·계정 주소·직함·사무실까지 넣으려면 머리글 줄(학번, 성, 이름, 표시 이름, 계정 주소, 직함, 사무실, 동아리)을 함께 복사하면 그 머리글대로 읽습니다.
         </p>
         <TextField multiline rows={4} value={paste} onChange={(_, v) => setPaste(v || '')} placeholder="여기에 붙여 넣기" disabled={!!busy} />
         <DefaultButton
@@ -274,7 +365,7 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
           disabled={!paste.trim() || !!busy}
           styles={{ root: { marginTop: 4 } }}
           onClick={() => {
-            setRows(rows.filter(filled).concat(parseStudentPaste(paste)).slice(0, 100));
+            setRows(rows.filter(filled).concat(parseStudentPaste(paste, domain)).slice(0, 100));
             setPaste('');
           }}
         />
@@ -283,15 +374,13 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
       <h4 className={styles.mySetHead}>모두에게 함께</h4>
       <div className={styles.mcTasks}>
         <div className={styles.mcTask}>
-          <div className={styles.mcSub}>🪪 학생 라이선스</div>
-          <Dropdown
-            ariaLabel="학생 라이선스"
-            selectedKey={skuNow}
-            options={[{ key: '', text: '주지 않음' }].concat(data.skus.map((s) => ({ key: s.skuId, text: `${skuName(s)} (남은 ${Math.max(0, (s.enabled || 0) - (s.consumed || 0))}개)` })))}
-            onChange={(_, o) => o && setSku(String(o.key))}
-            disabled={!!busy}
-          />
-          {!data.skus.length && data.loadSkus && <DefaultButton style={{ marginTop: 6 }} text="권한 받고 라이선스 목록 읽기" onClick={() => data.loadSkus && data.loadSkus().catch((e) => setNote(friendlyError(e)))} />}
+          <div className={styles.mcSub}>🪪 라이선스</div>
+          <SkuChecks skus={data.skus} value={licNow} onChange={setLic} disabled={!!busy} onLoad={data.loadSkus} />
+          {defSku && <div className={styles.muted} style={{ fontSize: 12, marginTop: 4 }}>처음에는 다른 학생 계정이 쓰는 라이선스가 골라져 있습니다.</div>}
+        </div>
+        <div className={styles.mcTask}>
+          <GroupMulti label="👥 넣을 그룹(반 그룹 말고 더)" groups={editable} value={grp} onChange={setGrp} disabled={!!busy} />
+          <UserPick label="🧑‍💼 관리자(상사)" users={data.users} value={mgr && mgr.id} onChange={setMgr} disabled={!!busy} />
         </div>
         <div className={styles.mcTask}>
           <div className={styles.mcSub}>🔑 처음 비밀번호</div>
@@ -340,9 +429,11 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
           lines={[
             list
               .slice(0, 5)
-              .map((r) => `${r.name.trim()}(${local(r).toLowerCase()}@${domain})`)
+              .map((r) => `${asNew(r).name}(${local(r)}@${domain})`)
               .join(', ') + (list.length > 5 ? ` 외 ${list.length - 5}명` : ''),
-            skuNow ? `라이선스: ${skuName(data.skus.find((s) => s.skuId === skuNow) || { skuPartNumber: skuNow })}` : '라이선스는 주지 않습니다.',
+            licNow.length ? `라이선스: ${licNow.map((id) => skuName(data.skus.find((s) => s.skuId === id) || { skuPartNumber: id })).join(', ')}` : '라이선스는 주지 않습니다.',
+            grp.length ? `반 그룹과 함께 넣을 그룹: ${grp.map((id) => (data.groupMap[id] ? data.groupMap[id].displayName : id)).join(', ')}` : '',
+            mgr ? `관리자(상사): ${mgr.displayName}` : '',
             pwMode === 'same' ? '처음 비밀번호는 학교 대표 비밀번호입니다.' : '만든 비밀번호는 다음 창에서 한 번만 보입니다.',
             list.some((r) => cleanClubs([r.club]).length) ? '만든 뒤 동아리를 학생 동아리 편성에 적습니다.' : '',
             ...(data.test ? ['테스트 주소라 실제로 만들지 않고 시험 기록만 남깁니다.'] : [])
