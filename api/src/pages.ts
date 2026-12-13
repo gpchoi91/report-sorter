@@ -6,7 +6,7 @@ export function guideText(base: string): string {
     const ps = Object.keys(o.params || {})
       .map((k) => {
         const p = (o.params || {})[k];
-        return `${k}${p.required ? '' : '?'}: ${p.type === 'array' ? `${p.items || 'string'}[]` : p.type} (${p.desc})`;
+        return `${k}${p.required ? '' : '?'}: ${p.type === 'array' ? (p.items === 'file' ? '{name, base64}[]' : `${p.items || 'string'}[]`) : p.type} (${p.desc})`;
       })
       .join(', ');
     const who = o.level === 'teacher' ? '' : ' [관리자용 키]';

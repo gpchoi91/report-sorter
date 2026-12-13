@@ -114,7 +114,8 @@ jobs:
             code=$(echo "$body" | tail -n1)
             summary=$(echo "$body" | sed '$d' | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{try{const j=JSON.parse(t);const r=j.result;console.log(j.ok?("ok "+(Array.isArray(r)?r.length+"개":typeof r)):/@|후보/.test(String(j.error))?"오류(내용 숨김)":("오류: "+String(j.error).slice(0,200)))}catch{console.log("JSON 아님")}})')
             echo "$1 → $code $summary"
-            [ "$code" = "${2:-200}" ] || fail=1
+            # 둘째 값: 통과로 볼 상태 코드(띄어 쓴 여럿, 기본 200)
+            case " ${2:-200} " in *" $code "*) ;; *) fail=1 ;; esac
           }
           # 키 종류만(이름·메일은 찍지 않음)
           role=$(curl -sS -m 30 -H "Authorization: Bearer $KEY" "$API_URL/v1/key" | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{try{console.log(JSON.parse(t).result.role)}catch{console.log("?")}})')
@@ -127,6 +128,14 @@ jobs:
           call "teachers?q=%EC%B5%9C"
           call timetable
           call rooms
+          # 담임·기능 설정에 따라 403(앱에서 꺼짐)·404(담임 반 없음)도 정상
+          call class-reports "200 403 404 409"
+          call "courses?mine=true" "200 403 404"
+          call trainings "200 403"
+          # 비밀번호를 주소에 넣으면 실행하지 않고 400(본문으로만)
+          pw=$(curl -sS -m 30 -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $KEY" "$API_URL/v1/ops/class-password-reset?password=x")
+          echo "class-password-reset(주소에 비밀번호) → $pw"
+          [ "$pw" = 400 ] || fail=1
           if [ "$role" = teacher ]; then
             # 선생님 키로는 막혀야 하는 관리 작업(403이어야 통과)
             call admin-settings 403

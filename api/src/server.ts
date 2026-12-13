@@ -99,12 +99,12 @@ function fail(res: http.ServerResponse, status: number, message: string): void {
   send(res, status, { ok: false, error: message });
 }
 
-async function readBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+async function readBody(req: http.IncomingMessage, max = MAX_BODY): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const c of req) {
     size += (c as Buffer).length;
-    if (size > MAX_BODY) throw new ApiError(413, '보낸 내용이 너무 큽니다.');
+    if (size > max) throw new ApiError(413, '보낸 내용이 너무 큽니다.');
     chunks.push(c as Buffer);
   }
   const text = Buffer.concat(chunks).toString('utf8').trim();
@@ -375,8 +375,9 @@ export function createServer(deps: IServerDeps): http.Server {
       if (method !== 'POST' && method !== 'GET') return fail(res, 405, 'GET 또는 POST로 불러 주세요.');
       const op = findOp(name);
       if (op && op.write && method !== 'POST') return fail(res, 405, '바꾸거나 보내는 작업은 POST로 불러 주세요.');
+      if (op && op.secret && op.secret.some((k) => url.searchParams.has(k))) return fail(res, 400, `'${op.secret.join("', '")}'은(는) 주소에 넣지 말고 본문(JSON)으로 보내 주세요.`);
       const args: Record<string, unknown> = Object.fromEntries(url.searchParams);
-      if (method === 'POST') Object.assign(args, await readBody(req));
+      if (method === 'POST') Object.assign(args, await readBody(req, (op && op.maxBody) || MAX_BODY));
       const result = await hooks.runOp(found.record, found.hash, name, args);
       return send(res, 200, { ok: true, result });
     }

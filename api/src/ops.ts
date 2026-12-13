@@ -7,7 +7,20 @@
  *  - admin     : 관리자용 키 + 그 계정이 지금 앱 관리자일 때만
  */
 import { ICtx, featureOpen, forgetAppData } from './context';
-import { DEFAULT_CONFIG } from '../../src/webparts/reportSorter/services/config';
+import { isTestEnv } from '../../src/webparts/reportSorter/services/env';
+import { IHomeroom, IStudent, currentSchoolYear, isUsableName, toStudentId } from '../../src/webparts/reportSorter/services/classify';
+import { subTabState } from '../../src/webparts/reportSorter/services/subFeatures';
+import { ILogRow, activityKey, normStudentId, readLog } from '../../src/webparts/reportSorter/services/activities';
+import { logKind } from '../../src/webparts/reportSorter/services/participants';
+import { classFolderPath } from '../../src/webparts/reportSorter/services/classFolder';
+import { checkPassword, resetPasswords } from '../../src/webparts/reportSorter/services/classPassword';
+import { audit } from '../../src/webparts/reportSorter/services/audit';
+import { ICourse, blockOrder, courseLabel, searchStudentsAll, teacherText } from '../../src/webparts/reportSorter/services/timetable';
+import { classSpread } from '../../src/webparts/reportSorter/services/courseStats';
+import { appHomonyms, homonymLinks, mineOf, myTeacherName } from '../../src/webparts/reportSorter/services/names';
+import { IActivityMeta, IPlanItem, RECORD_AREAS, backupOriginals, buildPlan, notifyTeachers, runPlan } from '../../src/webparts/reportSorter/services/processor';
+import { TrainingReminders } from '../../src/webparts/reportSorter/services/trainingRemind';
+import { DEFAULT_CONFIG, featureState } from '../../src/webparts/reportSorter/services/config';
 import { isoDate } from '../../src/webparts/reportSorter/services/dates';
 import { loadMeals, loadSchoolEvents } from '../../src/webparts/reportSorter/services/neis';
 import { ITeacher, loadTeacherList, messageHtml, searchTeachers, teacherSource } from '../../src/webparts/reportSorter/services/teachers';
@@ -16,7 +29,7 @@ import { IScheduleGrid, dayNames, freeTeachers } from '../../src/webparts/report
 import { DutyStore, dutiesOf } from '../../src/webparts/reportSorter/services/duty';
 import { CircularStore, hasConfirmed, isRecipient } from '../../src/webparts/reportSorter/services/circular';
 import { PollStore, canSeeResults, cleanChoices, isOpen, isOwner, isVoter, myVote, tally } from '../../src/webparts/reportSorter/services/poll';
-import { TrainingStore, isTarget, statusOf } from '../../src/webparts/reportSorter/services/training';
+import { CERT_FILES_MAX, TrainingStore, certLabel, checkCertFile, isLate, isTarget, statusOf, submittedAt } from '../../src/webparts/reportSorter/services/training';
 import { RoomStore, mondayOf, visibleRooms } from '../../src/webparts/reportSorter/services/rooms';
 import { DirectChat } from '../../src/webparts/reportSorter/services/directChat';
 import { readAuditMonth } from '../../src/webparts/reportSorter/services/audit';
@@ -27,7 +40,7 @@ export interface IParam {
   type: 'string' | 'integer' | 'boolean' | 'array';
   desc: string;
   required?: boolean;
-  items?: 'string' | 'integer';
+  items?: 'string' | 'integer' | 'file';
 }
 
 export interface IOp {
@@ -38,6 +51,10 @@ export interface IOp {
   level: OpLevel;
   /** 무언가를 바꾸거나 보내는 작업 */
   write?: boolean;
+  /** 본문 한도(파일을 받는 작업). 없으면 서버 기본값 */
+  maxBody?: number;
+  /** 주소(?…)에 넣으면 안 되는 값(비밀번호 등). 본문으로만 */
+  secret?: string[];
   params?: { [name: string]: IParam };
   run(ctx: ICtx, args: Args): Promise<unknown>;
 }
@@ -116,6 +133,210 @@ function neis(ctx: ICtx): NonNullable<ICtx['data']['settings']['neis']> {
 
 function personOf(ctx: ICtx): { name: string; email: string } {
   return { name: ctx.myName, email: ctx.myEmail };
+}
+
+
+const bool = (a: Args, k: string, def: boolean): boolean => {
+  const v = a[k];
+  if (v === undefined || v === null || v === '') return def;
+  if (typeof v === 'boolean') return v;
+  const t = String(v).trim().toLowerCase();
+  if (['true', '1', 'yes', 'y', '예', '네'].indexOf(t) >= 0) return true;
+  if (['false', '0', 'no', 'n', '아니오', '아니요'].indexOf(t) >= 0) return false;
+  throw new ApiError(400, `'${k}'은(는) true 또는 false여야 합니다.`);
+};
+
+/** 파일을 받는 작업의 본문 한도(base64는 원본보다 약 4/3배) */
+export const UPLOAD_FILE_MAX = 10 * 1024 * 1024;
+export const UPLOAD_TOTAL_MAX = 15 * 1024 * 1024;
+export const UPLOAD_FILES_MAX = 20;
+export const UPLOAD_BODY_MAX = 21 * 1024 * 1024;
+
+export interface IGotFile {
+  /** 폴더 경로 없이 파일 이름 */
+  name: string;
+  /** 보낸 경로(폴더가 있으면 '1학년 4반/홍길동.hwp') */
+  path: string;
+  data: ArrayBuffer;
+}
+
+/**
+ * files: [{ name, base64 }] (base64 대신 data·content도 받음. 'data:...;base64,' 머리는 떼어 냄).
+ * 이름의 '..'·앞쪽 '/'는 지운다. 크기·개수 한도를 넘으면 413/400.
+ */
+export function decodeFiles(a: Args, k = 'files', limits = { file: UPLOAD_FILE_MAX, total: UPLOAD_TOTAL_MAX, count: UPLOAD_FILES_MAX }): IGotFile[] {
+  const v = a[k];
+  if (!Array.isArray(v) || !v.length) throw new ApiError(400, `'${k}'에 [{ "name": "파일 이름.pdf", "base64": "..." }] 모양으로 파일을 넣어 주세요.`);
+  if (v.length > limits.count) throw new ApiError(400, `파일은 한 번에 ${limits.count}개까지 보낼 수 있습니다.`);
+  let total = 0;
+  return v.map((x, i) => {
+    const o = (x || {}) as Record<string, unknown>;
+    const raw = String(o.name || o.fileName || '').replace(/\\/g, '/');
+    const path = raw
+      .split('/')
+      .map((p) => p.trim())
+      .filter((p) => p && p !== '.' && p !== '..')
+      .join('/');
+    const name = path.split('/').pop() || '';
+    if (!name) throw new ApiError(400, `${i + 1}번째 파일에 'name'(파일 이름)이 없습니다.`);
+    let b64 = String(o.base64 || o.data || o.content || '').trim();
+    const m = /^data:[^,]*;base64,/i.exec(b64);
+    if (m) b64 = b64.slice(m[0].length);
+    b64 = b64.replace(/\s+/g, '');
+    if (!b64) throw new ApiError(400, `${name}: 'base64'(파일 내용)이 없습니다.`);
+    if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(b64)) throw new ApiError(400, `${name}: 파일 내용이 base64 모양이 아닙니다.`);
+    const buf = Buffer.from(b64.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+    if (!buf.length) throw new ApiError(400, `${name}: 빈 파일입니다.`);
+    if (buf.length > limits.file) throw new ApiError(413, `${name}: 파일 하나는 ${Math.round(limits.file / 1024 / 1024)}MB까지 보낼 수 있습니다.`);
+    total += buf.length;
+    if (total > limits.total) throw new ApiError(413, `파일을 모두 합쳐 ${Math.round(limits.total / 1024 / 1024)}MB까지 보낼 수 있습니다. 나눠서 보내 주세요.`);
+    const data = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.length) as ArrayBuffer;
+    return { name, path, data };
+  });
+}
+
+/** '2-3', '2학년 3반', '203' → 학년·반 */
+export function parseClass(t: string): { grade: number; cls: number } | undefined {
+  const s = String(t || '').replace(/\s/g, '');
+  let m = /^(\d)\D+(\d{1,2})\D*$/.exec(s);
+  if (m) return { grade: Number(m[1]), cls: Number(m[2]) };
+  m = /^(\d)(\d{2})$/.exec(s);
+  if (m) return { grade: Number(m[1]), cls: Number(m[2]) };
+  return undefined;
+}
+
+/** 담임 반 고르기. anyClass면(관리자 키+관리자) 담임 명단의 어느 반이든 */
+export function pickHomeroom(ctx: Pick<ICtx, 'access' | 'data'>, want: string, anyClass = false): IHomeroom {
+  const mine = ctx.access.myHomerooms || [];
+  if (want) {
+    const c = parseClass(want);
+    if (!c) throw new ApiError(400, `'class'는 '학년-반'(예: 2-3) 모양으로 적어 주세요.`);
+    const hit = mine.find((h) => h.grade === c.grade && h.cls === c.cls) || (anyClass ? ctx.data.homerooms.find((h) => h.grade === c.grade && h.cls === c.cls) : undefined);
+    if (!hit) throw new ApiError(403, `${c.grade}학년 ${c.cls}반은 이 선생님의 담임 반이 아닙니다.`);
+    return hit;
+  }
+  if (!mine.length) throw new ApiError(404, '담임 반이 없습니다.');
+  if (mine.length > 1) throw new ApiError(409, `담임 반이 둘 이상입니다. 'class'에 반을 적어 주세요: ${mine.map((h) => `${h.grade}-${h.cls}`).join(', ')}`);
+  return mine[0];
+}
+
+/** 다른 기능 안 탭(우리 반 › 보고서 등)이 이 선생님에게 열려 있는지 */
+function subTabOpen(ctx: Pick<ICtx, 'access' | 'data'>, stateKey: string, label: string): void {
+  const st = subTabState(featureState(ctx.data.settings, stateKey), ctx.access.admin);
+  if (st.state === 'hidden') throw new ApiError(403, `앱에서 '${label}'이(가) 꺼져 있습니다.`);
+  if (st.state === 'paused') throw new ApiError(403, `앱에서 '${label}'이(가) 점검 중입니다.${st.note ? ` (${st.note})` : ''}`);
+}
+
+const studentOut = (s: IStudent): { num: number; name: string } => ({ num: s.num, name: s.name });
+
+/**
+ * 우리 반 › 보고서 표와 같은 셈(HomeroomView의 SubmissionMatrix).
+ * 활동마다 낸 학생 수, 안 낸 학생, '활동 참여·보고서 미제출' 학생.
+ */
+export function reportMatrix(
+  roster: IStudent[],
+  logRows: ILogRow[]
+): {
+  students: number;
+  activities: { name: string; done: number; missing: { num: number; name: string }[]; joined: { num: number; name: string }[]; description?: string; areas?: string; teacher?: string }[];
+  notInRoster: number;
+  noStudentId: number;
+} {
+  const students = roster.slice().sort((a, b) => a.num - b.num);
+  const actName = new Map<string, string>();
+  logRows.forEach((r) => {
+    const k = activityKey(r.activity);
+    if (!actName.has(k)) actName.set(k, r.activity);
+  });
+  const rows = logRows.map((r) => ({ ...r, activity: actName.get(activityKey(r.activity)) || r.activity }));
+  const acts: string[] = [];
+  rows.forEach((r) => {
+    if (logKind(r.status, r.fileName) !== 'ignore' && acts.indexOf(r.activity) < 0) acts.push(r.activity);
+  });
+  const done = new Map<string, Set<string>>();
+  const joined = new Map<string, Set<string>>();
+  rows.forEach((r) => {
+    if (!r.studentId) return;
+    const kind = logKind(r.status, r.fileName);
+    if (kind === 'ignore') return;
+    const id = normStudentId(r.studentId);
+    const m = kind === 'missing' ? joined : done;
+    const set = m.get(r.activity) || new Set<string>();
+    set.add(id);
+    m.set(r.activity, set);
+  });
+  const rosterIds = new Set(students.map(toStudentId));
+  const outside = new Set(
+    rows.filter((r) => r.studentId && logKind(r.status, r.fileName) !== 'ignore' && !rosterIds.has(normStudentId(r.studentId))).map((r) => normStudentId(r.studentId))
+  );
+  return {
+    students: students.length,
+    activities: acts.map((a) => {
+      const d = done.get(a) || new Set<string>();
+      const j = joined.get(a) || new Set<string>();
+      const info = rows.find((r) => r.activity === a && (r.description || r.areas));
+      const by = rows.find((r) => r.activity === a && r.teacher);
+      return {
+        name: a,
+        done: students.filter((s) => d.has(toStudentId(s))).length,
+        missing: students.filter((s) => !d.has(toStudentId(s))).map(studentOut),
+        joined: students.filter((s) => !d.has(toStudentId(s)) && j.has(toStudentId(s))).map(studentOut),
+        ...(info && info.description ? { description: info.description } : {}),
+        ...(info && info.areas ? { areas: info.areas } : {}),
+        ...(by ? { teacher: by.teacher } : {})
+      };
+    }),
+    notInRoster: outside.size,
+    noStudentId: rows.filter((r) => !r.studentId).length
+  };
+}
+
+/**
+ * 비밀번호 바꿀 학생 고르기: '전체', 번호(3), 학번(20103), 이름. 모르는 것·겹치는 것은 400.
+ */
+export function pickStudents(roster: IStudent[], wants: string[]): IStudent[] {
+  if (!wants.length) throw new ApiError(400, "'students'에 학생(번호·학번·이름) 또는 '전체'를 적어 주세요.");
+  if (wants.some((w) => /^(전체|모두|all)$/i.test(w.replace(/\s/g, '')))) return roster.slice();
+  const out: IStudent[] = [];
+  const bad: string[] = [];
+  const dup: string[] = [];
+  wants.forEach((w0) => {
+    const w = w0.replace(/\s/g, '').replace(/번$/, '');
+    let hits: IStudent[];
+    if (/^\d{1,2}$/.test(w)) hits = roster.filter((s) => s.num === Number(w));
+    else if (/^\d{5}$/.test(w)) hits = roster.filter((s) => toStudentId(s) === w);
+    else {
+      hits = roster.filter((s) => s.name.replace(/\s/g, '') === w);
+      if (!hits.length) hits = roster.filter((s) => s.name.replace(/\s/g, '').indexOf(w) >= 0);
+    }
+    if (!hits.length) bad.push(w0);
+    else if (hits.length > 1) dup.push(`${w0}(${hits.map((s) => `${s.num}번 ${s.name}`).join(', ')})`);
+    else if (out.indexOf(hits[0]) < 0) out.push(hits[0]);
+  });
+  if (bad.length) throw new ApiError(400, `우리 반에서 찾지 못한 학생: ${bad.join(', ')}`);
+  if (dup.length) throw new ApiError(409, `여러 학생에 맞습니다. 번호로 적어 주세요: ${dup.join('; ')}`);
+  return out;
+}
+
+/** 수업 하나를 돌려줄 모양(학생↔수업이 서로 가리켜 JSON으로 못 바꾸므로 평평하게) */
+function courseOut(c: ICourse, withStudents: boolean): Record<string, unknown> {
+  return {
+    label: courseLabel(c),
+    grade: c.grade,
+    block: c.block,
+    section: c.section,
+    subject: c.subject,
+    teacher: teacherText(c),
+    room: c.room,
+    students: c.students.length,
+    classes: classSpread(c).map((x) => `${x.grade}-${x.cls}(${x.n}명)`),
+    ...(withStudents ? { roster: c.students.slice().sort((a, b) => (a.id < b.id ? -1 : 1)).map((s) => ({ id: s.id, name: s.name, email: s.email })) } : {})
+  };
+}
+
+/** 피클이 보낸 파일을 앱의 '보고서 올리기'가 읽는 File 모양으로 */
+function asFile(f: IGotFile): File {
+  return { name: f.name, size: f.data.byteLength, type: '', relPath: f.path, arrayBuffer: async () => f.data } as unknown as File;
 }
 
 export const OPS: IOp[] = [
@@ -377,15 +598,18 @@ export const OPS: IOp[] = [
   },
   {
     name: 'trainings',
-    summary: '제출할 연수증(올해 열린 연수)과 내 제출 여부',
+    summary: '연수증 낼 연수(올해 열린 연수)와 내 제출 여부. forMe=false는 대상이 아니어도 스스로 낼 수 있는 연수',
     level: 'teacher',
+    feature: 'training',
     params: { year: { type: 'integer', desc: '학년도(기본 올해)' } },
     run: async (ctx, a) => {
       const store = new TrainingStore(ctx.graph, ctx.data.settingsLoc, ctx.data.driveId);
-      const r = await store.listOpen(int(a, 'year', new Date().getFullYear()));
+      const r = await store.listOpen(int(a, 'year', currentSchoolYear()));
+      const forMe = (s: (typeof r.items)[number]): boolean => isTarget(s.t, ctx.myEmail) || !!submittedAt(s, ctx.myEmail);
       return r.items
-        .filter((s) => isTarget(s.t, ctx.myEmail))
+        .filter((s) => forMe(s) || s.t.target === 'all')
         .map((s) => ({
+          forMe: forMe(s),
           id: s.t.id,
           title: s.t.title,
           dept: s.t.deptName,
@@ -455,6 +679,281 @@ export const OPS: IOp[] = [
       return ctx.data.students
         .filter((s) => ctx.access.myClasses.indexOf(`${s.grade}-${s.cls}`) >= 0)
         .map((s) => ({ grade: s.grade, cls: s.cls, num: s.num, name: s.name, email: s.email }));
+    }
+  },
+  {
+    name: 'class-reports',
+    summary: "우리 반 › 보고서: 활동마다 낸 학생 수, 안 낸 학생, '활동 참여·보고서 미제출' 학생",
+    level: 'teacher',
+    feature: 'myclass',
+    params: {
+      class: { type: 'string', desc: '학년-반(담임 반이 둘 이상일 때, 예: 2-3)' },
+      year: { type: 'integer', desc: '학년도(올해 또는 지난해, 기본 올해)' },
+      activity: { type: 'string', desc: '이 활동만(이름 일부)' }
+    },
+    run: async (ctx, a) => {
+      subTabOpen(ctx, 'homeroomTab', '우리 반 › 보고서');
+      const hr = pickHomeroom(ctx, str(a, 'class'), ctx.keyRole === 'admin' && ctx.access.admin);
+      const thisYear = currentSchoolYear();
+      const year = int(a, 'year', thisYear);
+      if (year !== thisYear && year !== thisYear - 1) throw new ApiError(400, `학년도는 ${thisYear} 또는 ${thisYear - 1}만 볼 수 있습니다.`);
+      const rows = await readLog(ctx.graph, ctx.data.driveId, ctx.cfg.rootFolder, year, hr);
+      const roster = ctx.data.students.filter((s) => s.grade === hr.grade && s.cls === hr.cls);
+      const m = reportMatrix(roster, rows);
+      const want = str(a, 'activity').replace(/\s/g, '');
+      const activities = want ? m.activities.filter((x) => x.name.replace(/\s/g, '').indexOf(want) >= 0) : m.activities;
+      let folderUrl: string | undefined;
+      try {
+        const it = await ctx.graph.getItemByPath(ctx.data.driveId, await classFolderPath(ctx.graph, ctx.data.driveId, ctx.cfg.rootFolder, year, hr));
+        folderUrl = it && it.webUrl;
+      } catch {
+        folderUrl = undefined;
+      }
+      return {
+        class: `${hr.grade}-${hr.cls}`,
+        year,
+        students: m.students,
+        activities,
+        ...(m.notInRoster ? { notInRoster: m.notInRoster } : {}),
+        ...(m.noStudentId ? { noStudentId: m.noStudentId } : {}),
+        ...(folderUrl ? { folderUrl } : {}),
+        ...(!m.activities.length ? { note: `아직 ${year}학년도 참여기록이 없습니다.` } : {})
+      };
+    }
+  },
+  {
+    name: 'class-password-reset',
+    summary: '우리 반 학생 계정 비밀번호 바꾸기(담임 반 학생만). 새 비밀번호는 저장하지 않음',
+    level: 'teacher',
+    feature: 'myclass',
+    write: true,
+    secret: ['password'],
+    params: {
+      students: { type: 'array', items: 'string', desc: "번호(3)·학번(20103)·이름, 또는 '전체'", required: true },
+      password: { type: 'string', desc: '새 비밀번호(8자 이상, 대·소문자·숫자·기호 중 3가지). 본문(JSON)으로만', required: true },
+      mustChange: { type: 'boolean', desc: '다음 로그인 때 학생이 직접 바꾸게(기본 true, 앱 추천과 같음)' },
+      class: { type: 'string', desc: '학년-반(담임 반이 둘 이상일 때)' }
+    },
+    run: async (ctx, a) => {
+      const hr = pickHomeroom(ctx, str(a, 'class'));
+      const roster = ctx.data.students.filter((s) => s.grade === hr.grade && s.cls === hr.cls).sort((x, y) => x.num - y.num);
+      const picked = pickStudents(roster, list(a, 'students'));
+      const pw = typeof a.password === 'string' ? a.password : '';
+      const pwErr = checkPassword(pw);
+      if (pwErr) throw new ApiError(400, pwErr);
+      const noMail = picked.filter((s) => !s.email || s.email.indexOf('@') < 0);
+      const targets = picked.filter((s) => noMail.indexOf(s) < 0);
+      const idErr = targets.map((s) => (checkPassword(pw, s.email) ? `${s.num}번 ${s.name}` : '')).filter((x) => !!x);
+      if (idErr.length) throw new ApiError(400, `비밀번호에 학생 계정 이름이 들어 있습니다: ${idErr.join(', ')}`);
+      const force = bool(a, 'mustChange', true);
+      const r = targets.length ? await resetPasswords(ctx.graph, targets.map((s) => ({ email: s.email as string, name: s.name })), pw, force) : [];
+      const okN = r.filter((x) => x.ok).length;
+      if (r.length) audit('myclass', '학생 비밀번호 초기화', okN, `${hr.grade}-${hr.cls} (API)${r.length - okN ? ` 실패 ${r.length - okN}` : ''}`);
+      const numOf = (email: string): number => (targets.find((s) => s.email === email) || { num: 0 }).num;
+      return {
+        class: `${hr.grade}-${hr.cls}`,
+        changed: okN,
+        mustChange: force,
+        results: [
+          ...r.map((x) => ({ num: numOf(x.email), name: x.name, ok: x.ok, ...(x.error ? { error: x.error } : {}) })),
+          ...noMail.map((s) => ({ num: s.num, name: s.name, ok: false, error: '명단에 학생 계정 주소가 없습니다.' }))
+        ].sort((x, y) => x.num - y.num),
+        ...(isTestEnv() ? { test: '테스트 모드라 실제 비밀번호는 바꾸지 않았습니다.' } : {})
+      };
+    }
+  },
+  {
+    name: 'courses',
+    summary: '수업·분반 조회. q=학생(학번·이름·2-1-3)이면 그 학생 수업, mine=true면 내 수업, 아니면 grade(+block·subject)로 분반 명단',
+    level: 'teacher',
+    feature: 'lookup',
+    params: {
+      q: { type: 'string', desc: '학생 학번·이름·학년-반-번호' },
+      mine: { type: 'boolean', desc: '내가 가르치는 수업' },
+      grade: { type: 'integer', desc: '학년' },
+      block: { type: 'string', desc: "블록(A~H 또는 '공통')" },
+      subject: { type: 'string', desc: '과목·선생님·교실 이름 일부' },
+      withStudents: { type: 'boolean', desc: '수업마다 학생 명단도(기본: 수업이 3개 이하일 때만)' }
+    },
+    run: async (ctx, a) => {
+      const tt = ctx.data.timetable;
+      if (!tt) throw new ApiError(404, `수업·분반 정보를 읽지 못했습니다${ctx.data.timetableError ? `: ${ctx.data.timetableError}` : '.'}`);
+      const q = str(a, 'q');
+      if (q) {
+        const hits = searchStudentsAll(tt, q);
+        return {
+          found: hits.length,
+          students: hits.slice(0, 40).map((s) => ({
+            id: s.id,
+            name: s.name,
+            class: `${s.grade}-${s.cls}`,
+            num: s.num,
+            courses: s.courses
+              .slice()
+              .sort((x, y) => blockOrder(x.block) - blockOrder(y.block) || x.section - y.section)
+              .map((c) => ({ label: courseLabel(c), block: c.block, section: c.section, subject: c.subject, teacher: teacherText(c), room: c.room }))
+          }))
+        };
+      }
+      const mine = bool(a, 'mine', false);
+      const grade = a.grade !== undefined && a.grade !== '' ? int(a, 'grade') : undefined;
+      if (!mine && grade === undefined) throw new ApiError(400, "'q'(학생), 'mine'(내 수업) 또는 'grade'(학년) 가운데 하나를 적어 주세요.");
+      const me = myTeacherName(ctx.data);
+      const block = str(a, 'block').replace(/블록$/, '').toUpperCase();
+      const text = str(a, 'subject').replace(/\s/g, '');
+      const courses = tt.courses
+        .filter((c) => (mine ? !!mineOf(c.teacher, me) : true) && (grade === undefined || c.grade === grade))
+        .filter((c) => !block || c.block.toUpperCase() === block)
+        .filter((c) => !text || (c.subject + c.short + c.teacher + c.room).replace(/\s/g, '').indexOf(text) >= 0)
+        .sort((x, y) => x.grade - y.grade || blockOrder(x.block) - blockOrder(y.block) || x.section - y.section || (x.subject < y.subject ? -1 : 1));
+      const withStudents = bool(a, 'withStudents', courses.length <= 3);
+      return { found: courses.length, courses: courses.slice(0, 60).map((c) => courseOut(c, withStudents)), ...(tt.warnings.length ? { warnings: tt.warnings.slice(0, 5) } : {}) };
+    }
+  },
+  {
+    name: 'report-upload',
+    summary: '보고서 올리기: 학생 보고서 파일을 반 폴더에 나눠 저장하고 참여기록에 적은 뒤 담임께 알림(앱과 같음). preview=true면 저장하지 않고 나눌 반만 보여 줌',
+    level: 'teacher',
+    feature: 'upload',
+    write: true,
+    maxBody: UPLOAD_BODY_MAX,
+    params: {
+      activity: { type: 'string', desc: '활동명(반 폴더 안 폴더 이름)', required: true },
+      files: { type: 'array', items: 'file', desc: '[{ name: "1학년 4반/30415 홍길동.hwp", base64: "..." }] 파일 하나 10MB, 모두 15MB, 20개까지. zip·엑셀(반별로 나눔)도 됨', required: true },
+      preview: { type: 'boolean', desc: '저장하지 않고 어느 반·학생으로 나뉘는지만' },
+      year: { type: 'integer', desc: '학년도(기본 올해)' },
+      description: { type: 'string', desc: '활동 설명(참여기록에 적음)' },
+      areas: { type: 'array', items: 'string', desc: '생기부 영역(자율, 진로, 행동특성 및 특이사항)' },
+      remark: { type: 'string', desc: '비고' },
+      notify: { type: 'boolean', desc: '담임 선생님께 채팅 알림(기본 true, 앱과 같음)' },
+      note: { type: 'string', desc: '담임 알림에 덧붙일 말' }
+    },
+    run: async (ctx, a) => {
+      const activity = str(a, 'activity', true);
+      if (!isUsableName(activity)) throw new ApiError(400, `활동명 '${activity}'에는 폴더 이름으로 쓸 수 있는 글자가 없습니다.`);
+      const thisYear = currentSchoolYear();
+      const year = int(a, 'year', thisYear);
+      if (year !== thisYear && year !== thisYear - 1) throw new ApiError(400, `학년도는 ${thisYear} 또는 ${thisYear - 1}만 됩니다.`);
+      const files = decodeFiles(a);
+      const plan = await buildPlan(files.map(asFile), ctx.data.students);
+      const hasHr = (i: IPlanItem): boolean => !!i.grade && !!i.cls && ctx.data.homerooms.some((h) => h.grade === i.grade && h.cls === i.cls);
+      const ready = plan.items.filter(hasHr);
+      const skipped = plan.items.filter((i) => !hasHr(i)).map((i) => ({ file: i.fileName, why: !i.grade || !i.cls ? '반을 알 수 없음' : '담임 명단에 없는 반' }));
+      const byClass = new Map<string, { class: string; files: number; students: string[] }>();
+      ready.forEach((i) => {
+        const k = `${i.grade}-${i.cls}`;
+        const g = byClass.get(k) || { class: k, files: 0, students: [] };
+        g.files++;
+        i.students.forEach((s) => {
+          const t = `${toStudentId(s)} ${(s as IStudent).name || ''}`.trim();
+          if (g.students.indexOf(t) < 0) g.students.push(t);
+        });
+        byClass.set(k, g);
+      });
+      const planOut = { classes: Array.from(byClass.values()), ...(skipped.length ? { skipped } : {}), ...(plan.warnings && plan.warnings.length ? { warnings: plan.warnings } : {}) };
+      if (bool(a, 'preview', false)) return { preview: true, activity, year, ...planOut };
+      if (!ready.length) throw new ApiError(400, '반을 정할 수 있는 파일이 없습니다. 파일 이름에 학번이나 학생 이름을 넣거나, 반 이름 폴더 경로를 name에 적어 주세요.');
+      const areas = list(a, 'areas').filter((x) => RECORD_AREAS.indexOf(x) >= 0);
+      const meta: IActivityMeta = { description: str(a, 'description') || undefined, areas: areas.length ? areas : undefined, remark: str(a, 'remark') || undefined };
+      const log: string[] = [];
+      const onLog = (t: string, l?: string): void => {
+        if (l === 'error' || l === 'warn') log.push(t);
+      };
+      const results = await runPlan(ready, { graph: ctx.graph, driveId: ctx.data.driveId, rootFolder: ctx.cfg.rootFolder, year, activity, homerooms: ctx.data.homerooms, me: ctx.data.me, meta, onLog });
+      try {
+        await backupOriginals(
+          { graph: ctx.graph, driveId: ctx.data.driveId, rootFolder: ctx.cfg.rootFolder, year, activity, me: ctx.data.me, onLog },
+          files.map((f) => ({ path: f.path, data: async () => f.data }))
+        );
+      } catch (e) {
+        log.push(`원본 백업 실패: ${(e as Error).message}`);
+      }
+      if (bool(a, 'notify', true)) {
+        await notifyTeachers(
+          {
+            graph: ctx.graph,
+            homerooms: ctx.data.homerooms,
+            me: ctx.data.me,
+            note: str(a, 'note') || undefined,
+            onLog,
+            myClasses: ctx.access.myHomerooms,
+            homonyms: appHomonyms(ctx.data),
+            links: homonymLinks(ctx.data.settings)
+          },
+          [{ activity, meta, results }]
+        );
+      }
+      audit('upload', '보고서 올림', results.length, `${activity} (${results.length}개 반, API)`);
+      return {
+        activity,
+        year,
+        classes: results.map((r) => ({
+          class: `${r.grade}-${r.cls}`,
+          teacher: r.teacher,
+          uploaded: r.uploaded,
+          ...(r.already ? { already: r.already } : {}),
+          students: r.students,
+          notified: r.notified === 'self' ? '내 반이라 보내지 않음' : r.notifySkipped ? '새 파일이 없어 보내지 않음' : r.notified,
+          ...(r.folderUrl ? { folderUrl: r.folderUrl } : {}),
+          ...(r.errors.length ? { errors: r.errors } : {})
+        })),
+        ...(skipped.length ? { skipped } : {}),
+        ...(log.length ? { problems: log.slice(0, 30) } : {})
+      };
+    }
+  },
+  {
+    name: 'training-submit',
+    summary: '연수증 내기(PDF·jpg·png). id는 trainings에서. mode=add면 낸 파일에 더 붙이기',
+    level: 'teacher',
+    feature: 'training',
+    write: true,
+    maxBody: UPLOAD_BODY_MAX,
+    params: {
+      id: { type: 'string', desc: '연수 id(trainings 결과)', required: true },
+      files: { type: 'array', items: 'file', desc: '[{ name: "연수증.pdf", base64: "..." }] 파일 하나 10MB, 10개까지', required: true },
+      mode: { type: 'string', desc: "replace(기본, 예전 제출을 바꿈) 또는 add(더 붙이기)" },
+      year: { type: 'integer', desc: '학년도(기본 올해)' }
+    },
+    run: async (ctx, a) => {
+      const id = str(a, 'id', true);
+      const mode = str(a, 'mode') === 'add' ? 'add' : 'replace';
+      const files = decodeFiles(a, 'files', { file: UPLOAD_FILE_MAX, total: UPLOAD_TOTAL_MAX, count: CERT_FILES_MAX });
+      for (const f of files) {
+        const why = checkCertFile({ name: f.name, size: f.data.byteLength });
+        if (why) throw new ApiError(400, why);
+      }
+      const store = new TrainingStore(ctx.graph, ctx.data.settingsLoc, ctx.data.driveId);
+      const year = int(a, 'year', currentSchoolYear());
+      const s = (await store.listOpen(year)).items.find((x) => x.t.id === id);
+      if (!s) throw new ApiError(404, '그 연수를 찾지 못했습니다(지워졌거나 학년도가 다름). trainings로 다시 확인해 주세요.');
+      const mineNow = isTarget(s.t, ctx.myEmail) || !!submittedAt(s, ctx.myEmail);
+      if (!mineNow && s.t.target !== 'all') throw new ApiError(403, '이 연수의 대상이 아닙니다.');
+      if (s.t.closed) throw new ApiError(403, '담당자가 마감한 연수라 낼 수 없습니다.');
+      if ((s.t.year || year) < currentSchoolYear() - 1) throw new ApiError(403, '지난 학년도 연수라 낼 수 없습니다.');
+      const label = certLabel({ name: ctx.myName, email: ctx.myEmail }, (await teachers(ctx)).map((t) => ({ name: t.name, email: t.email })), homonymLinks(ctx.data.settings));
+      let r: Awaited<ReturnType<TrainingStore['submit']>>;
+      try {
+        r = await store.submit(s.t, { name: ctx.myName, email: ctx.myEmail, label }, files.map((f) => ({ name: f.name, data: f.data })), mode);
+      } catch (e) {
+        throw new ApiError(400, (e as Error).message || '연수증을 내지 못했습니다.');
+      }
+      audit('training', '연수증 냄', files.length, s.t.title.slice(0, 40));
+      try {
+        const today = isoDate();
+        const dates = (r.state.t.remindDates || []).filter((d) => d >= today);
+        if (dates.length) await new TrainingReminders(ctx.graph, ctx.cfg).clear(s.t.id, dates, ctx.myEmail);
+      } catch {
+        /* 독촉 지우기는 다음에(앱과 같음) */
+      }
+      return {
+        title: s.t.title,
+        mode,
+        files: r.sub.files.map((f) => ({ name: f.name, size: f.size })),
+        at: r.sub.at,
+        late: isLate(r.state.t, r.sub.at) || undefined,
+        myStatus: statusOf(r.state, ctx.myEmail)
+      };
     }
   },
   // ── 관리자 ──
@@ -534,7 +1033,12 @@ export const TEACHER_KEY_OPS = [
   'room-week',
   'room-book',
   'room-cancel',
-  'my-class'
+  'my-class',
+  'class-reports',
+  'class-password-reset',
+  'courses',
+  'report-upload',
+  'training-submit'
 ];
 
 /**
