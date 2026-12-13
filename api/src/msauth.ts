@@ -1,7 +1,9 @@
 /**
- * Microsoft 로그인(장치 코드)과 키마다의 위임 토큰.
+ * Microsoft 로그인(브라우저 리디렉션 + PKCE, 예비로 장치 코드)과 키마다의 위임 토큰.
+ * 리디렉션 주소({API}/setup/callback)는 앱 등록의 '모바일 및 데스크톱 애플리케이션' 플랫폼에 넣어야 한다(공용 클라이언트라 비밀 없이 코드를 바꾼다).
  * 편의 기능 웹 앱의 앱 등록(공용 클라이언트 흐름 허용 필요)을 그대로 쓴다 → 이미 관리자 동의된 권한 안에서만 움직인다.
  */
+import { createHash, randomBytes } from 'crypto';
 import { ITokenProvider } from '../../src/webparts/reportSorter/services/graph';
 
 export interface IAuthConfig {
@@ -58,6 +60,45 @@ export async function pollDeviceCode(cfg: IAuthConfig, deviceCode: string): Prom
   if (err === 'expired_token') throw new Error('로그인 시간이 지났습니다. 처음부터 다시 해 주세요.');
   if (err === 'authorization_declined') throw new Error('로그인을 취소하셨습니다.');
   throw new Error(`로그인하지 못했습니다: ${String(r.json.error_description || err || r.status)}`);
+}
+
+export interface IPkce {
+  verifier: string;
+  challenge: string;
+}
+
+export function newPkce(): IPkce {
+  const verifier = randomBytes(32).toString('base64url');
+  return { verifier, challenge: createHash('sha256').update(verifier).digest('base64url') };
+}
+
+/** 학교 계정 로그인 페이지 주소(인증 코드 흐름 + PKCE) */
+export function authorizeUrl(cfg: IAuthConfig, redirectUri: string, state: string, challenge: string): string {
+  const q = new URLSearchParams({
+    client_id: cfg.clientId,
+    response_type: 'code',
+    redirect_uri: redirectUri,
+    response_mode: 'query',
+    scope: SIGNIN_SCOPES,
+    state,
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+    prompt: 'select_account'
+  });
+  return `${LOGIN}/${cfg.tenantId}/oauth2/v2.0/authorize?${q.toString()}`;
+}
+
+export async function redeemCode(cfg: IAuthConfig, code: string, redirectUri: string, verifier: string): Promise<ITokenResult> {
+  const r = await form(`${LOGIN}/${cfg.tenantId}/oauth2/v2.0/token`, {
+    client_id: cfg.clientId,
+    grant_type: 'authorization_code',
+    code,
+    redirect_uri: redirectUri,
+    code_verifier: verifier,
+    scope: SIGNIN_SCOPES
+  });
+  if (r.status !== 200) throw new Error(`로그인을 마치지 못했습니다: ${String(r.json.error_description || r.json.error || r.status).split('\r\n')[0]}`);
+  return r.json as unknown as ITokenResult;
 }
 
 export async function redeemRefresh(cfg: IAuthConfig, refreshToken: string, scope: string): Promise<ITokenResult> {

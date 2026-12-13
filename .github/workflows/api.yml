@@ -83,7 +83,7 @@ jobs:
             az functionapp config appsettings set -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_FUNCTIONAPP_NAME" --settings "RS_TOKEN_KEY=$key" -o none
             echo "RS_TOKEN_KEY를 새로 만들었습니다."
           fi
-          az functionapp config appsettings set -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_FUNCTIONAPP_NAME" --settings "RS_APP_ENV=${{ inputs.mode }}" -o none
+          az functionapp config appsettings set -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_FUNCTIONAPP_NAME" --settings "RS_APP_ENV=${{ inputs.mode }}" "RS_PUBLIC_URL=$API_URL" -o none
           echo "RS_APP_ENV=${{ inputs.mode }}"
       - uses: Azure/functions-action@v1
         with:

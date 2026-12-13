@@ -149,6 +149,12 @@ async function withServer(fn: (base: string, calls: { op: string; args: unknown 
         assert.equal(code, 'dev');
         return ++polls < 2 ? 'pending' : { access_token: 'x.e30.y', refresh_token: 'rt', expires_in: 3600 };
       },
+      redeemCode: async (_c, code, redirectUri, verifier) => {
+        assert.equal(code, 'CODE');
+        assert.match(redirectUri, /\/setup\/callback$/);
+        assert.ok(verifier.length >= 43);
+        return { access_token: 'x.e30.y', refresh_token: 'rt', expires_in: 3600 };
+      },
       checkCreator: async (k) => {
         if (reject) throw Object.assign(new Error(reject), { status: 403 });
         assert.equal(k, kind);
@@ -178,7 +184,7 @@ const post = (u: string, b: unknown, key?: string): Promise<Response> =>
 
 test('키 만들기 흐름과 키로 부르기', async () => {
   await withServer(async (base, calls) => {
-    const s = await j(post(`${base}/setup/start`, { kind: 'teacher', label: '피클' }));
+    const s = await j(post(`${base}/setup/start`, { kind: 'teacher', label: '피클', mode: 'device' }));
     assert.equal(s.status, 200);
     assert.equal(s.body.userCode, 'ABCD');
     const p1 = await j(post(`${base}/setup/poll`, { flowId: s.body.flowId }));
@@ -210,7 +216,7 @@ test('키 만들기 흐름과 키로 부르기', async () => {
 test('관리자가 아니면 관리자용 키를 못 만듦(키도 안 생김)', async () => {
   await withServer(
     async (base) => {
-      const s = await j(post(`${base}/setup/start`, { kind: 'admin' }));
+      const s = await j(post(`${base}/setup/start`, { kind: 'admin', mode: 'device' }));
       await j(post(`${base}/setup/poll`, { flowId: s.body.flowId }));
       const p = await j(post(`${base}/setup/poll`, { flowId: s.body.flowId }));
       assert.equal(p.status, 403);
@@ -221,7 +227,35 @@ test('관리자가 아니면 관리자용 키를 못 만듦(키도 안 생김)',
   );
 });
 
-test('잘못된 본문과 없는 주소', async () => {
+test('브라우저 로그인(PKCE)으로 키 만들기', async () => {
+  await withServer(async (base) => {
+    const s = await j(post(`${base}/setup/start`, { kind: 'teacher', label: '피클' }));
+    assert.equal(s.status, 200);
+    const u = new URL(String(s.body.authorizeUrl));
+    assert.equal(u.host, 'login.microsoftonline.com');
+    assert.equal(u.searchParams.get('code_challenge_method'), 'S256');
+    assert.equal(u.searchParams.get('state'), s.body.flowId);
+    assert.match(String(u.searchParams.get('redirect_uri')), /^https:\/\/127\.0\.0\.1:\d+\/setup\/callback$/);
+    const redirect = `${base}/setup/callback`;
+    const r = await fetch(`${redirect}?code=CODE&state=${s.body.flowId}`);
+    assert.equal(r.status, 200);
+    const html = await r.text();
+    assert.match(html, /rst_[A-Za-z0-9_-]{43}/);
+    // 같은 state로 다시 오면 키 없음
+    const again = await fetch(`${redirect}?code=CODE&state=${s.body.flowId}`);
+    assert.equal(again.status, 404);
+    assert.doesNotMatch(await again.text(), /rst_/);
+    // 로그인 오류는 글자 그대로 보여 주지 않고 이스케이프
+    const s2 = await j(post(`${base}/setup/start`, { kind: 'teacher' }));
+    const bad = await fetch(`${base}/setup/callback?state=${s2.body.flowId}&error=access_denied&error_description=${encodeURIComponent('AADSTS53003: <b>x</b>')}`);
+    assert.equal(bad.status, 400);
+    const bt = await bad.text();
+    assert.match(bt, /AADSTS53003: &lt;b&gt;/);
+  });
+});
+
+test('잘못된 본문과 없는 주소'
+, async () => {
   await withServer(async (base) => {
     const r = await fetch(`${base}/setup/start`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '[1,2' });
     assert.equal(r.status, 400);

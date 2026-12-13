@@ -10,12 +10,12 @@
 import * as http from 'http';
 import { IStore, storeFromEnv } from './blob';
 import { IKeyRecord, KeyBook } from './keys';
-import { IAuthConfig, RefreshTokenProvider, pollDeviceCode, redeemRefresh, startDeviceCode, tokenClaims } from './msauth';
+import { IAuthConfig, ITokenResult, RefreshTokenProvider, authorizeUrl, newPkce, pollDeviceCode, redeemCode, redeemRefresh, startDeviceCode, tokenClaims } from './msauth';
 import { KeyRole, newId, roleOfKey, seal, tokenKeyFrom, unseal } from './secret';
 import { appConfig, buildCtx, forgetAppData, serial } from './context';
 import { ApiError, allowedOps, findOp, opAllowed } from './ops';
 import { openApi } from './openapi';
-import { guideText, setupHtml } from './pages';
+import { guideText, setupDoneHtml, setupHtml } from './pages';
 import { DEFAULT_CONFIG } from '../../src/webparts/reportSorter/services/config';
 import { isTestEnv } from '../../src/webparts/reportSorter/services/env';
 import { loadTeacherList, teacherSource } from '../../src/webparts/reportSorter/services/teachers';
@@ -32,6 +32,8 @@ export interface IServerDeps {
   store: IStore;
   tokenKey: Buffer;
   auth: IAuthConfig;
+  /** 밖에서 보이는 주소(앱 등록의 리디렉션 주소와 같아야 함). 없으면 요청의 Host로 */
+  publicUrl?: string;
   /** 테스트에서 Microsoft 로그인·앱 자료 읽기를 바꿔 끼운다 */
   hooks?: Partial<IHooks>;
 }
@@ -39,6 +41,7 @@ export interface IServerDeps {
 interface IHooks {
   startDeviceCode: typeof startDeviceCode;
   pollDeviceCode: typeof pollDeviceCode;
+  redeemCode: typeof redeemCode;
   /** 새 키를 만들어도 되는 사람인지(선생님 명단·관리자 확인). 안 되면 오류 */
   checkCreator(kind: KeyRole, refreshToken: string, auth: IAuthConfig): Promise<{ email: string; name: string; oid?: string }>;
   /** 작업 실행(키 확인이 끝난 뒤) */
@@ -48,9 +51,15 @@ interface IHooks {
 interface IFlow {
   kind: KeyRole;
   label?: string;
-  device: string;
+  /** 장치 코드(예비 방식) */
+  device?: string;
+  /** 브라우저 로그인: PKCE verifier(봉인)와 리디렉션 주소 */
+  verifier?: string;
+  redirectUri?: string;
   until: number;
 }
+
+const SETUP_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'";
 
 class Limiter {
   private hits: { [k: string]: number[] } = {};
@@ -125,6 +134,7 @@ function realHooks(book: KeyBook, auth: IAuthConfig): IHooks {
   return {
     startDeviceCode,
     pollDeviceCode,
+    redeemCode,
     checkCreator: (kind, refreshToken, a) =>
       serial(async () => {
         let rotated = refreshToken;
@@ -199,6 +209,14 @@ export function createServer(deps: IServerDeps): http.Server {
   const badKeyLimit = new Limiter(30, 10 * 60 * 1000);
 
   const flowName = (id: string): string => `flows/${id.replace(/[^A-Za-z0-9_-]/g, '')}.json`;
+  const publicBase = (req: http.IncomingMessage): string => (deps.publicUrl || baseUrl(req)).replace(/\/+$/, '');
+
+  /** 로그인 결과로 키 만들기(만들어도 되는 사람인지 확인 포함) */
+  async function makeKey(flow: IFlow, tok: ITokenResult): Promise<{ key: string; info: unknown }> {
+    if (!tok.refresh_token) throw new ApiError(502, 'Microsoft가 오래 쓰는 로그인(리프레시 토큰)을 주지 않았습니다.');
+    const who = await hooks.checkCreator(flow.kind, tok.refresh_token, deps.auth);
+    return book.create({ role: flow.kind, email: who.email, name: who.name, oid: who.oid || tokenClaims(tok.access_token).oid, label: flow.label, refreshToken: tok.refresh_token });
+  }
 
   async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const url = new URL(req.url || '/', 'http://x');
@@ -219,17 +237,51 @@ export function createServer(deps: IServerDeps): http.Server {
     if (method === 'GET' && path === '/openapi.json') return send(res, 200, openApi(baseUrl(req), API_VERSION));
     if (method === 'GET' && path === '/guide') return send(res, 200, guideText(baseUrl(req)), 'text/plain; charset=utf-8');
     if (method === 'GET' && path === '/setup') {
-      res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'");
+      res.setHeader('Content-Security-Policy', SETUP_CSP);
       return send(res, 200, setupHtml(isTestEnv()), 'text/html; charset=utf-8');
     }
 
-    // ── 키 만들기(Microsoft 장치 코드 로그인) ──
+    // ── 브라우저 로그인에서 돌아오는 곳 ──
+    if (method === 'GET' && path === '/setup/callback') {
+      res.setHeader('Content-Security-Policy', SETUP_CSP);
+      const page = (status: number, r: { key?: string; error?: string }): void => send(res, status, setupDoneHtml(isTestEnv(), r), 'text/html; charset=utf-8');
+      if (!setupLimit.ok(`callback:${clientIp(req)}`)) return page(429, { error: '잠시 뒤에 다시 해 주세요.' });
+      const id = url.searchParams.get('state') || '';
+      const raw = id ? await deps.store.get(flowName(id)) : undefined;
+      if (raw) await deps.store.remove(flowName(id));
+      if (url.searchParams.get('error')) {
+        const d = (url.searchParams.get('error_description') || url.searchParams.get('error') || '').split(/\r?\n/)[0].slice(0, 300);
+        return page(400, { error: `Microsoft 로그인이 막혔거나 취소됐습니다. ${d}` });
+      }
+      if (!raw) return page(404, { error: '로그인 과정을 찾지 못했습니다(이미 썼거나 시간이 지남). 처음부터 다시 해 주세요.' });
+      const flow = JSON.parse(raw) as IFlow;
+      const code = url.searchParams.get('code') || '';
+      if (flow.until < Date.now() || !flow.verifier || !flow.redirectUri || !code) return page(410, { error: '로그인 시간이 지났습니다. 처음부터 다시 해 주세요.' });
+      try {
+        const tok = await hooks.redeemCode(deps.auth, code, flow.redirectUri, unseal(flow.verifier, deps.tokenKey));
+        const made = await makeKey(flow, tok);
+        return page(200, { key: made.key });
+      } catch (e) {
+        const status = e instanceof ApiError ? e.status : 400;
+        return page(status, { error: (e as Error).message });
+      }
+    }
+
+    // ── 키 만들기(기본은 브라우저 로그인, mode=device면 장치 코드) ──
     if (method === 'POST' && (path === '/setup/start' || path === '/setup/poll')) {
       if (!setupLimit.ok(`${path}:${clientIp(req)}`) && path === '/setup/start') return fail(res, 429, '잠시 뒤에 다시 해 주세요.');
       const body = await readBody(req);
       if (path === '/setup/start') {
         const kind: KeyRole = body.kind === 'admin' ? 'admin' : 'teacher';
         const label = String(body.label || '').trim().slice(0, 40) || undefined;
+        if (body.mode !== 'device') {
+          const id = newId();
+          const pk = newPkce();
+          const redirectUri = `${publicBase(req)}/setup/callback`;
+          const flow: IFlow = { kind, label, verifier: seal(pk.verifier, deps.tokenKey), redirectUri, until: Date.now() + FLOW_TTL_MS };
+          await deps.store.put(flowName(id), JSON.stringify(flow));
+          return send(res, 200, { ok: true, flowId: id, authorizeUrl: authorizeUrl(deps.auth, redirectUri, id, pk.challenge) });
+        }
         const d = await hooks.startDeviceCode(deps.auth);
         const id = newId();
         const flow: IFlow = { kind, label, device: seal(d.device_code, deps.tokenKey), until: Date.now() + Math.min(FLOW_TTL_MS, d.expires_in * 1000) };
@@ -244,6 +296,7 @@ export function createServer(deps: IServerDeps): http.Server {
         await deps.store.remove(flowName(id));
         return fail(res, 410, '로그인 시간이 지났습니다. 처음부터 다시 해 주세요.');
       }
+      if (!flow.device) return fail(res, 400, '이 로그인 과정은 브라우저 로그인 방식입니다.');
       let tok;
       try {
         tok = await hooks.pollDeviceCode(deps.auth, unseal(flow.device, deps.tokenKey));
@@ -253,9 +306,7 @@ export function createServer(deps: IServerDeps): http.Server {
       }
       if (tok === 'pending') return send(res, 200, { ok: true, pending: true });
       await deps.store.remove(flowName(id));
-      if (!tok.refresh_token) throw new ApiError(502, 'Microsoft가 오래 쓰는 로그인(리프레시 토큰)을 주지 않았습니다.');
-      const who = await hooks.checkCreator(flow.kind, tok.refresh_token, deps.auth);
-      const made = await book.create({ role: flow.kind, email: who.email, name: who.name, oid: who.oid || tokenClaims(tok.access_token).oid, label: flow.label, refreshToken: tok.refresh_token });
+      const made = await makeKey(flow, tok);
       return send(res, 200, { ok: true, key: made.key, info: made.info });
     }
 
@@ -316,6 +367,7 @@ export function depsFromEnv(env: NodeJS.ProcessEnv = process.env): IServerDeps {
   return {
     store: storeFromEnv(env),
     tokenKey,
+    publicUrl: env.RS_PUBLIC_URL || undefined,
     auth: { tenantId: env.RS_TENANT_ID || DEFAULT_AUTH.tenantId, clientId: env.RS_CLIENT_ID || DEFAULT_AUTH.clientId }
   };
 }
