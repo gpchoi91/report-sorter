@@ -423,7 +423,7 @@ test('서버: 비밀번호는 주소에 못 넣음, 파일 받는 작업만 큰 
   });
 });
 
-test('우리 반 수강·선생님, 세특 부탁: 새 작업은 관리자용 키로만(2026-12-13)', () => {
+test('우리 반 수강·선생님, 세특 부탁 등: 선생님용 키에도 엶, 세특 부탁 지우기만 관리자용 키(2026-12-13)', () => {
   const want: [string, string | undefined, boolean][] = [
     ['class-teachers', 'myclass', false],
     ['class-setuk-asks', 'myclass', false],
@@ -441,9 +441,11 @@ test('우리 반 수강·선생님, 세특 부탁: 새 작업은 관리자용 �
     assert.equal(op.level, 'teacher', name);
     assert.equal(op.feature, feature, name);
     assert.equal(!!op.write, write, name);
-    assert.ok(TEACHER_KEY_OPS.indexOf(name) < 0, `${name}: 선생님용 키에는 아직 안 엶`);
+    const teacherOk = name !== 'class-setuk-ask-delete';
+    assert.equal(TEACHER_KEY_OPS.indexOf(name) >= 0, teacherOk, `${name}: 선생님용 키 허용 목록`);
     const r = opAllowed(fakeCtx('teacher', true, open), op);
-    assert.equal(!r.ok && r.status, 403, `${name}: 선생님용 키 403`);
+    if (teacherOk) assert.equal(r.ok, true, `${name}: 선생님용 키 됨`);
+    else assert.equal(!r.ok && r.status, 403, `${name}: 선생님용 키 403`);
     assert.equal(opAllowed(fakeCtx('admin', true, open), op).ok, true, `${name}: 관리자용 키 됨`);
   }
 });

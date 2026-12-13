@@ -1377,7 +1377,15 @@ export const TEACHER_KEY_OPS = [
   // class-password-reset: 선생님용 키로는 막음(2026-12-13 선생님 요청). 관리자용 키로만
   'courses',
   'report-upload',
-  'training-submit'
+  'training-submit',
+  // 2026-12-13 선생님 요청으로 엶(class-setuk-ask-delete는 관리자용 키로만)
+  'class-teachers',
+  'class-setuk-asks',
+  'setuk-asks-mine',
+  'setuk-ask-done',
+  'course-overview',
+  'duty-roster',
+  'room-mine'
 ];
 
 /**
