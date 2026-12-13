@@ -509,6 +509,35 @@ export const OPS: IOp[] = [
 ];
 
 /**
+ * 선생님용 키로 여는 작업(허용 목록). 여기 없는 작업은 관리자용 키로만 열린다.
+ * 새 작업을 만들면 기본은 관리자용 키 전용이고, 선생님께 열어도 되는지 정한 뒤에만 여기에 이름을 넣는다(2026-12-13 선생님 결정).
+ */
+export const TEACHER_KEY_OPS = [
+  'me',
+  'meals',
+  'school-events',
+  'teachers',
+  'students',
+  'homerooms',
+  'timetable',
+  'free-teachers',
+  'duties',
+  'send-chat',
+  'chats-recent',
+  'chat-messages',
+  'circulars',
+  'circular-confirm',
+  'polls',
+  'poll-vote',
+  'trainings',
+  'rooms',
+  'room-week',
+  'room-book',
+  'room-cancel',
+  'my-class'
+];
+
+/**
  * 선생님용 키로는 아예 안 여는 앱 기능(앱에서 열려 있는 선생님이라도).
  * 학적 변경(enrollment, 2026-12-13 선생님 요청), M365 간편 관리센터, 관리 탭.
  */
@@ -516,7 +545,9 @@ export const TEACHER_KEY_BLOCKED_FEATURES = ['enrollment', 'm365', 'admin'];
 
 /** 이 키·이 선생님에게 열린 작업 */
 export function opAllowed(ctx: ICtx, op: IOp): { ok: true } | { ok: false; status: number; why: string } {
-  if (op.level !== 'teacher' && ctx.keyRole !== 'admin') return { ok: false, status: 403, why: '선생님용 키로는 쓸 수 없는 작업입니다(관리자용 키 필요).' };
+  if (ctx.keyRole !== 'admin' && (op.level !== 'teacher' || TEACHER_KEY_OPS.indexOf(op.name) < 0)) {
+    return { ok: false, status: 403, why: '선생님용 키로는 쓸 수 없는 작업입니다(관리자용 키 필요).' };
+  }
   if (op.feature && ctx.keyRole !== 'admin' && TEACHER_KEY_BLOCKED_FEATURES.indexOf(op.feature) >= 0) {
     return { ok: false, status: 403, why: '선생님용 키로는 쓸 수 없는 기능입니다(관리자용 키 필요).' };
   }

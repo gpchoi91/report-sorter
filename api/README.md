@@ -19,6 +19,17 @@
 - 서버는 키 원문을 저장하지 않습니다(SHA-256 해시만). Microsoft 로그인(리프레시 토큰)은 `RS_TOKEN_KEY`로 AES-256-GCM 암호화해 함수 앱 저장소(Blob `rs-api` 컨테이너)에 둡니다.
 - 키가 새어 나간 것 같으면: 관리자용 키로 `admin-keys` → `admin-key-revoke`, 또는 그 키로 `DELETE /v1/key`. Microsoft 계정 비밀번호를 바꾸거나 로그인 세션을 끊어도 키가 멈춥니다.
 
+## 앱에 새 기능이 생기면
+
+API에 **저절로 들어가지 않습니다.** 앱의 흐름 상당 부분이 화면 코드에 있어서, 새 기능은 `api/src/ops.ts`에 작업으로 따로 만들어야 합니다.
+
+1. `api/src/ops.ts`의 `OPS`에 작업 추가: 이름, 설명, 앱 기능 키(`feature`), 받는 값(`params`), 바꾸거나 보내면 `write: true`. 앱 `services`의 함수를 그대로 부르고, 화면 전용 코드(File, canvas, saveBlob)는 서버용으로 옮긴다.
+2. **기본은 관리자용 키 전용.** 선생님께 열어도 된다고 정했을 때만 `TEACHER_KEY_OPS`에 이름을 넣는다. 학적 변경·M365·관리 기능은 넣어도 서버가 막는다(`TEACHER_KEY_BLOCKED_FEATURES`).
+3. `api/test/api.test.ts`에 권한 시험 추가 → `node api/test/run.mjs`.
+4. PR → Actions에서 테스트 모드로 배포해 확인 → 운영(선생님 확인 뒤).
+
+`/guide`와 `/openapi.json`은 `OPS`에서 저절로 만들어지므로 따로 고칠 필요가 없습니다.
+
 ## 부르는 법
 
 ```

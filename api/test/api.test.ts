@@ -10,7 +10,7 @@ import { hashKey, newApiKey, newTokenKey, roleOfKey, seal, tokenKeyFrom, unseal 
 import { DirStore, parseConnectionString, sharedKeySignature } from '../src/blob';
 import { KeyBook } from '../src/keys';
 import { createServer } from '../src/server';
-import { OPS, opAllowed, findOp } from '../src/ops';
+import { OPS, TEACHER_KEY_OPS, opAllowed, findOp } from '../src/ops';
 import { featureOpen, ICtx } from '../src/context';
 
 const tk = (): Buffer => tokenKeyFrom(newTokenKey()) as Buffer;
@@ -115,6 +115,18 @@ test('권한: 학적 변경·M365·관리 기능은 선생님용 키로 막힘(�
   assert.equal(opAllowed(fakeCtx('admin', true), fake).ok, true);
   for (const f of ['m365', 'admin']) assert.equal(opAllowed(fakeCtx('teacher', true), { ...fake, feature: f }).ok, false, f);
   assert.ok(!OPS.some((o) => o.feature === 'enrollment' && o.level === 'teacher' && opAllowed(fakeCtx('teacher', true), o).ok));
+});
+
+test('새 작업은 기본으로 관리자용 키 전용(선생님용은 허용 목록만)', () => {
+  const fresh = { name: 'brand-new', summary: '', level: 'teacher' as const, run: async () => 1 };
+  assert.equal(opAllowed(fakeCtx('teacher', true), fresh).ok, false);
+  assert.equal(opAllowed(fakeCtx('admin', false), fresh).ok, true);
+  for (const n of TEACHER_KEY_OPS) {
+    const op = findOp(n);
+    assert.ok(op, `허용 목록의 '${n}' 작업이 없음`);
+    assert.equal(op.level, 'teacher', `${n}: 관리자 작업은 허용 목록에 넣지 않음`);
+  }
+  for (const op of OPS) if (TEACHER_KEY_OPS.indexOf(op.name) < 0) assert.equal(opAllowed(fakeCtx('teacher', true), op).ok, false, op.name);
 });
 
 test('작업 이름이 겹치지 않고, 쓰기 작업은 표시됨', () => {
