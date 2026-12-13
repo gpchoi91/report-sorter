@@ -1,0 +1,136 @@
+name: API 서버(피클 연결)
+
+# api/ (편의 기능 API) 시험과 Azure 함수 앱 배포.
+#  - PR·푸시: 시험과 빌드만 한다.
+#  - 배포: Actions › 'API 서버(피클 연결)' › Run workflow 로만(사람이 눌러야 올라감).
+#    mode=test 면 함수 앱이 테스트 환경((테스트) 폴더·나에게 보내기)으로, production 이면 운영으로 돈다.
+# 함수 앱 로그인은 OIDC(비밀번호 없음). 저장소 비밀값 AZURE_CLIENT_ID · AZURE_TENANT_ID · AZURE_SUBSCRIPTION_ID 필요(api/README.md).
+
+on:
+  pull_request:
+    paths: ['api/**', 'src/webparts/reportSorter/services/**', '.github/workflows/api.yml']
+  push:
+    branches: [main]
+    paths: ['api/**', 'src/webparts/reportSorter/services/**', '.github/workflows/api.yml']
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: '함수 앱 환경(test = 테스트, production = 운영)'
+        type: choice
+        options: [test, production]
+        default: test
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AZURE_FUNCTIONAPP_NAME: daejin-rs-api
+  AZURE_RESOURCE_GROUP: rs-report-sorter
+  API_URL: https://daejin-rs-api-gqgrdha3bvf9gge0.koreacentral-01.azurewebsites.net
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: 타입 확인
+        run: npx tsc -p api/tsconfig.json
+      - name: 시험
+        run: node api/test/run.mjs
+      - name: 묶기
+        run: node api/build.mjs
+      - name: Node 실행 파일 함께 넣기(Flex 사용자 지정 처리기 이미지에 Node가 없음)
+        run: |
+          mkdir -p api-dist/bin
+          cp "$(command -v node)" api-dist/bin/node
+          ./api-dist/bin/node --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: api-dist
+          path: api-dist
+          retention-days: 7
+
+  deploy:
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    environment: rs-api
+    concurrency:
+      group: rs-api-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: api-dist
+          path: api-dist
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: 앱 설정(환경, 토큰 암호 키는 없을 때만 새로 만듦)
+        run: |
+          has=$(az functionapp config appsettings list -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_FUNCTIONAPP_NAME" --query "[?name=='RS_TOKEN_KEY'] | length(@)" -o tsv)
+          if [ "$has" = "0" ]; then
+            key=$(openssl rand -base64 32)
+            echo "::add-mask::$key"
+            az functionapp config appsettings set -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_FUNCTIONAPP_NAME" --settings "RS_TOKEN_KEY=$key" -o none
+            echo "RS_TOKEN_KEY를 새로 만들었습니다."
+          fi
+          az functionapp config appsettings set -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_FUNCTIONAPP_NAME" --settings "RS_APP_ENV=${{ inputs.mode }}" "RS_PUBLIC_URL=$API_URL" -o none
+          echo "RS_APP_ENV=${{ inputs.mode }}"
+      - uses: Azure/functions-action@v1
+        with:
+          app-name: ${{ env.AZURE_FUNCTIONAPP_NAME }}
+          package: api-dist
+      - name: 살아 있는지 확인
+        run: |
+          ok=0
+          for i in $(seq 1 10); do
+            if curl -fsS -m 30 "$API_URL/health" > /dev/null; then ok=1; break; fi
+            sleep 10
+          done
+          [ "$ok" = 1 ] || { echo "::error::$API_URL 이 응답하지 않습니다"; exit 1; }
+          curl -fsS -m 30 "$API_URL/"; echo
+          code=$(curl -s -m 30 -o /dev/null -w '%{http_code}' "$API_URL/v1/ops")
+          echo "키 없이 /v1/ops → $code"
+          [ "$code" = 401 ] || { echo "::error::키 없이 401이어야 합니다"; exit 1; }
+          curl -fsS -m 30 "$API_URL/setup" | grep -q '키 만들기' || { echo "::error::/setup 화면이 나오지 않습니다"; exit 1; }
+      - name: 시험 키로 읽기 작업 확인(저장소 비밀값 RS_SMOKE_KEY가 있을 때만)
+        env:
+          KEY: ${{ secrets.RS_SMOKE_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then echo "RS_SMOKE_KEY 없음: 건너뜀"; exit 0; fi
+          # 저장소가 공개라 Actions 기록도 공개: 결과 내용(이름·명단)은 찍지 않고 성공 여부와 개수만
+          fail=0
+          call() {
+            body=$(curl -sS -m 60 -w '\n%{http_code}' -H "Authorization: Bearer $KEY" "$API_URL/v1/ops/$1")
+            code=$(echo "$body" | tail -n1)
+            summary=$(echo "$body" | sed '$d' | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{try{const j=JSON.parse(t);const r=j.result;console.log(j.ok?("ok "+(Array.isArray(r)?r.length+"개":typeof r)):/@|후보/.test(String(j.error))?"오류(내용 숨김)":("오류: "+String(j.error).slice(0,200)))}catch{console.log("JSON 아님")}})')
+            echo "$1 → $code $summary"
+            [ "$code" = "${2:-200}" ] || fail=1
+          }
+          # 키 종류만(이름·메일은 찍지 않음)
+          role=$(curl -sS -m 30 -H "Authorization: Bearer $KEY" "$API_URL/v1/key" | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{try{console.log(JSON.parse(t).result.role)}catch{console.log("?")}})')
+          echo "키 종류: $role"
+          # 이 키로 열린 작업 목록(작업 이름만)
+          curl -sS -m 60 -H "Authorization: Bearer $KEY" "$API_URL/v1/ops" | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{try{const n=JSON.parse(t).result.map(o=>o.name);console.log("열린 작업 "+n.length+"개: "+n.join(", "));if(process.argv[1]==="teacher"&&n.some(x=>x.startsWith("admin-"))){console.log("::error::선생님 키에 관리 작업이 열려 있음");process.exit(1)}}catch(e){console.log("목록 읽기 실패");process.exit(1)}})' "$role" || fail=1
+          call me
+          call "meals?date=$(TZ=Asia/Seoul date +%F)"
+          call school-events
+          call "teachers?q=%EC%B5%9C"
+          call timetable
+          call rooms
+          if [ "$role" = teacher ]; then
+            # 선생님 키로는 막혀야 하는 관리 작업(403이어야 통과)
+            call admin-settings 403
+            call admin-audit 403
+            call admin-keys 403
+          fi
+          [ "$fail" = 0 ] || { echo "::error::실패한 작업이 있습니다"; exit 1; }
