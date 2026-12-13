@@ -19,10 +19,13 @@ import {
   missingDepts,
   canPostWp,
   wpPostHtml,
+  wpEventLine,
+  wpEventName,
   withWp,
   IWpEntry
 } from './weeklyPlan';
 import { htmlToText, htmlEmpty, parseHtml } from './weeklyHtml';
+import { splitEventNames } from './schoolCal';
 import { buildWeeklyXml, halfPoints, hexColor, htmlToBlocks, weeklyParts } from './weeklyPlanDoc';
 import { IAppSettings } from './config';
 
@@ -149,7 +152,7 @@ describe('Word', () => {
         gm: entry('gm', ['<div><b>굵게</b> <span style="color: rgb(0, 176, 240)">파랑</span></div><ul><li>항목</li></ul><a href="https://a.kr/x">링크</a>', '', '', '', '']),
         js: entry('js', ['', '<div style="text-align: center">가운데</div>', '', '', ''])
       },
-      events: { '2026-12-14': ['기말고사 3일차'] }
+      events: { '2026-12-14': ['자율22(12)', '자율20(3)'] }
     });
     const doc = String(parts['word/document.xml']);
     expect(doc).toContain('주간 업무 계획');
@@ -160,7 +163,7 @@ describe('Word', () => {
     expect(doc).toContain('<w:color w:val="00B0F0"/>');
     expect(doc).toContain('• ');
     expect(doc).toContain('<w:jc w:val="center"/><w:pPr>'.slice(0, 0) + '<w:jc w:val="center"/>');
-    expect(doc).toContain('기말고사 3일차');
+    expect(doc).toContain('학사일정 : 자율22(1,2), 자율20(3)');
     expect(String(parts['word/_rels/document.xml.rels'])).toContain('https://a.kr/x');
     expect(doc).toContain('<w:pgSz w:w="11909" w:h="16834"/>');
   });
@@ -197,5 +200,25 @@ describe('Word', () => {
     })() as never, width: 7000 }, '<w:r><w:t>TAG</w:t></w:r>');
     expect(b.join('')).toContain('TAG');
     expect(buildWeeklyXml({ monday: '2026-12-14', depts: [], entries: {} })).toContain('</w:document>');
+  });
+});
+
+describe('학사 일정 한 줄', () => {
+  it('학년 묶음을 쉼표로 풀고 한 줄로 잇는다', () => {
+    expect(wpEventName('자율22(12)')).toBe('자율22(1,2)');
+    expect(wpEventName('자율20(3)')).toBe('자율20(3)');
+    expect(wpEventName('자율23(1, 2)')).toBe('자율23(1,2)');
+    expect(wpEventName('모의고사(123)')).toBe('모의고사(1,2,3)');
+    expect(wpEventName('행사(45)')).toBe('행사(45)');
+    expect(wpEventLine(['자율22(12)', '자율20(3)'])).toBe('학사일정 : 자율22(1,2), 자율20(3)');
+    expect(wpEventLine([])).toBe('');
+    expect(wpEventLine(undefined)).toBe('');
+  });
+});
+
+describe('학사 일정 이름 나누기', () => {
+  it('괄호 안 쉼표는 나누지 않는다', () => {
+    expect(splitEventNames('겨울 방학식, 자율23(1, 2), 자율21(3)')).toEqual(['겨울 방학식', '자율23(1, 2)', '자율21(3)']);
+    expect(splitEventNames('')).toEqual([]);
   });
 });

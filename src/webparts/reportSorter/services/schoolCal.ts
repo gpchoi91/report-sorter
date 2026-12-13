@@ -210,7 +210,7 @@ export async function loadCalendarEvents(
   // 학사력 일정 넣기(1.75.0)로 NEIS 일정이 학사력에도 들어가므로, 같은 날 같은 일정은(띄어쓰기·학년 꼬리 달라도) 한 번만
   const add = (date: string, name: string, off: boolean): void => {
     const cur = ev[date];
-    const parts = name.split(', ').filter((x) => !!x.trim());
+    const parts = splitEventNames(name);
     if (!cur) {
       ev[date] = { date, name: '', off };
       parts.forEach((x) => addPart(ev[date], x));
@@ -274,6 +274,25 @@ export async function loadCalendarEvents(
   return { ev, warn, directFailed, calUnread: directFailed && !fallbackOk };
 }
 
+/**
+ * 날짜 하나에 ', '로 이어 붙인 일정 이름을 다시 나눈다. 괄호 안 쉼표('자율23(1, 2)')는 나누지 않는다.
+ */
+export function splitEventNames(joined: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let cur = '';
+  for (const ch of String(joined || '')) {
+    if (ch === '(' || ch === '[' || ch === '（') depth++;
+    else if ((ch === ')' || ch === ']' || ch === '）') && depth > 0) depth--;
+    if (ch === ',' && depth === 0) {
+      out.push(cur);
+      cur = '';
+    } else cur += ch;
+  }
+  out.push(cur);
+  return out.map((x) => x.trim()).filter(Boolean);
+}
+
 const GRADE_TAIL = /\s*\(\s*\d(\s*[·,]\s*\d)*\s*학년\s*\)\s*$/;
 const squash = (s: string): string => s.toLowerCase().replace(/[\s()[\]{}<>·.,:;'"‘’“”!?~\-_/\\|*#]/g, '');
 
@@ -292,7 +311,7 @@ export function sameEvent(a: string, b: string): boolean {
 
 function addPart(cur: INeisEvent, name: string): void {
   const n = name.trim();
-  const list = cur.name ? cur.name.split(', ') : [];
+  const list = cur.name ? splitEventNames(cur.name) : [];
   if (list.some((x) => sameEvent(x, n))) return;
   cur.name = cur.name ? `${cur.name}, ${n}` : n;
 }

@@ -6,12 +6,13 @@ import { IAppConfig, IAppData, IAppSettings, saveSettingsAs } from '../services/
 import { readJson } from '../services/store';
 import { shortName } from '../services/classify';
 import { isoDate } from '../services/dates';
-import { IStoredCal, hasCalendar, loadCalendarEvents, storedCalLoader } from '../services/schoolCal';
+import { IStoredCal, hasCalendar, loadCalendarEvents, splitEventNames, storedCalLoader } from '../services/schoolCal';
 import {
   IWpDept,
   IWpEntry,
   WP_DAYS,
   WP_MAX_CELL,
+  WP_EVENT_LABEL,
   addDaysIso,
   canAssignDept,
   canPostWp,
@@ -42,6 +43,8 @@ import {
   wordFolder,
   wordPathText,
   wpDepts,
+  wpEventLine,
+  wpEventName,
   wpPostHtml,
   wpPostTitle,
   wpSettings
@@ -126,10 +129,7 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
           const out: { [d: string]: string[] } = {};
           Object.keys(r.ev).forEach((d) => {
             const v = r.ev[d];
-            const names = String(v.name || '')
-              .split(/\s*[,·]\s*/)
-              .map((x) => x.trim())
-              .filter(Boolean);
+            const names = splitEventNames(String(v.name || ''));
             if (names.length) out[d] = names;
           });
           setEvents(out);
@@ -267,6 +267,27 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
   );
 }
 
+// ---------------------------------------------------------------- 학사 일정 한 줄
+
+/** '학사일정 : 자율22(1,2), 자율20(3)' 한 줄. 일정 하나는 중간에서 끊기지 않고, 칸이 좁으면 일정 사이에서만 줄이 바뀐다 */
+function EventLine(p: { names: string[] }): React.ReactElement {
+  const list = p.names.map(wpEventName).filter(Boolean);
+  return (
+    <div className={styles.wpEvent}>
+      <span className={styles.wpEventPart}>{WP_EVENT_LABEL.trim()}</span>{' '}
+      {list.map((t, i) => (
+        <React.Fragment key={`${i}-${t}`}>
+          <span className={styles.wpEventPart}>
+            {t}
+            {i < list.length - 1 ? ',' : ''}
+          </span>
+          {i < list.length - 1 ? ' ' : ''}
+        </React.Fragment>
+      ))}
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------- 통합 표(예전 Word 모양)
 
 function CombinedTable(p: { monday: string; depts: IWpDept[]; entries: { [id: string]: IWpEntry }; events: { [d: string]: string[] }; big?: boolean; only?: number }): React.ReactElement {
@@ -274,11 +295,7 @@ function CombinedTable(p: { monday: string; depts: IWpDept[]; entries: { [id: st
   const dates = weekDates(p.monday);
   const body = (items: typeof rows.note, ev: string[]): React.ReactElement => (
     <>
-      {ev.map((t) => (
-        <div key={t} className={styles.wpEvent}>
-          {t}
-        </div>
-      ))}
+      {ev.length > 0 && <EventLine names={ev} />}
       {items.map((it) => (
         <div key={it.deptId} className={styles.wpItem}>
           <span className={styles.wpTag}>&lt;{it.tag}&gt;</span>
@@ -389,11 +406,7 @@ function ByDay(p: { monday: string; depts: IWpDept[]; entries: { [id: string]: I
           </button>
         ))}
       </div>
-      {ev.map((t) => (
-        <div key={t} className={styles.wpEvent}>
-          📌 {t}
-        </div>
-      ))}
+      {ev.length > 0 && <EventLine names={ev} />}
       {items.map((it) => (
         <div key={it.deptId} className={styles.wpDayItem}>
           <div className={styles.wpTag}>&lt;{it.tag}&gt;</div>
@@ -762,7 +775,7 @@ function Write(p: {
                 disabled={!!busy}
                 onChange={() => setDirty(true)}
               />
-              {i < 5 && (p.events[dates[i]] || []).length > 0 && <div className={styles.muted}>📌 학사 일정: {(p.events[dates[i]] || []).join(', ')} (통합 표에 자동으로 들어갑니다)</div>}
+              {i < 5 && (p.events[dates[i]] || []).length > 0 && <div className={styles.muted}>📌 {wpEventLine(p.events[dates[i]])} (통합 표에 자동으로 들어갑니다)</div>}
             </div>
           ))}
         </div>

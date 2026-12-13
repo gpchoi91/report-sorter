@@ -5,7 +5,7 @@
 import { loadJSZip } from './zip';
 import { DOCX_TYPE, xmlText } from './handoverDoc';
 import { IHNode, parseHtml, styleOf } from './weeklyHtml';
-import { IWpDept, IWpEntry, combinedRows, dayLabel, schoolYearOf, weekRangeText } from './weeklyPlan';
+import { IWpDept, IWpEntry, combinedRows, dayLabel, schoolYearOf, weekRangeText, wpEventLine } from './weeklyPlan';
 
 export { DOCX_TYPE };
 
@@ -455,7 +455,8 @@ export function buildWeeklyXml(inp: IWpDocInput, ctx: Ctx = new Ctx()): string {
       const d = new Date(Number(monday.slice(0, 4)), Number(monday.slice(5, 7)) - 1, Number(monday.slice(8, 10)) + i);
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     })();
-    const ev = (inp.events && inp.events[date]) || [];
+    const line = wpEventLine(inp.events && inp.events[date]);
+    const ev = line ? [line] : [];
     tbl += '<w:tr><w:trPr><w:cantSplit/></w:trPr>' + dayCell(dayLabel(monday, i)) + cell(COL_BODY, deptBlocks(rows.days[i], ev)) + '</w:tr>';
   }
   tbl += '<w:tr>' + dayCell('기타') + cell(COL_BODY, deptBlocks(rows.note, [])) + '</w:tr>';
