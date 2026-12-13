@@ -2526,6 +2526,7 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .wpItem { margin-bottom: 8px; &:last-child { margin-bottom: 0; } }
 .wpTag { font-weight: 700; color: var(--rs-accent); margin-right: 4px; }
 .wpEvent { font-weight: 700; color: #1f4e79; margin-bottom: 4px; }
+.wpEventPart { white-space: nowrap; }
 .dark .wpEvent { color: #9cc3ec; }
 .wpBig { font-size: 22px; padding: 10px; .wpTable th, .wpTable td { padding: 12px 14px; } .wpDayCell { width: 14%; } }
 .wpList { display: flex; flex-direction: column; gap: 12px; }

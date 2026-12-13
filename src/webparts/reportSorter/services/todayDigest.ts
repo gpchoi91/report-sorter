@@ -13,7 +13,7 @@ import { loadSchedule } from './scheduleSource';
 import { DutyStore, dayLabel, rosterNames, slotDesc } from './duty';
 import { HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, appTeacherNames, homonymLinks, resolveMyName } from './names';
 import { hasNeis, loadMeals } from './neis';
-import { IStoredCal, hasCalendar, loadCalendarEvents, storedCalLoader } from './schoolCal';
+import { IStoredCal, hasCalendar, loadCalendarEvents, splitEventNames, storedCalLoader } from './schoolCal';
 import { offDayOf } from './holidays';
 import { isoDate } from './dates';
 import { pool } from './circular';
@@ -296,7 +296,7 @@ async function refreshNow(env: IDigestEnv, opt: { emails?: string[]; dates?: str
           v.duty = ds.some((d) => d.shared) ? lines.concat(HOMONYM_SHARED_MSG) : lines;
         }
       }
-      if (events && events[date]) v.events = events[date].name.split(', ');
+      if (events && events[date]) v.events = splitEventNames(events[date].name);
       const myFailed = dayFailed.filter((p) => s.parts.indexOf(p) >= 0);
       const html = digestHtml(date, s.parts, v, env.link, myFailed);
       const cur = mine.get(title);

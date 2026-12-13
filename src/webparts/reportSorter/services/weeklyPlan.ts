@@ -110,6 +110,20 @@ export function weekDates(monday: string): string[] {
 }
 
 /** '월(14일)' */
+/** 학사 일정 이름 다듬기: 학년 묶음 '(1, 2)'·'(12)' → '(1,2)' */
+export function wpEventName(name: string): string {
+  return String(name || '')
+    .trim()
+    .replace(/\(\s*([1-3](?:\s*[,·]?\s*[1-3]){1,2})\s*\)/g, (_m: string, d: string) => `(${d.replace(/[^1-3]/g, '').split('').join(',')})`);
+}
+
+/** 요일 칸 맨 위 한 줄: '학사일정 : 자율22(1,2), 자율20(3)' (일정이 없으면 '') */
+export const WP_EVENT_LABEL = '학사일정 : ';
+export function wpEventLine(names: string[] | undefined): string {
+  const list = (names || []).map(wpEventName).filter(Boolean);
+  return list.length ? WP_EVENT_LABEL + list.join(', ') : '';
+}
+
 export function dayLabel(monday: string, i: number): string {
   return `${WP_DAYS[i]}(${parseIso(addDaysIso(monday, i)).getDate()}일)`;
 }
