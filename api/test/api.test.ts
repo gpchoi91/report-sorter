@@ -458,6 +458,18 @@ test('우리 반 수강·선생님, 세특 부탁 등: 선생님용 키에도 �
 });
 
 
+test('주간 업무 계획 보기: 읽기 전용, 선생님용 키에도 엶(2026-12-13)', () => {
+  const op = findOp('weekly-plan')!;
+  assert.ok(op);
+  assert.equal(op.level, 'teacher');
+  assert.equal(op.feature, undefined);
+  assert.equal(!!op.write, false);
+  assert.ok(TEACHER_KEY_OPS.indexOf('weekly-plan') >= 0);
+  assert.equal(opAllowed(fakeCtx('teacher', true), op).ok, true);
+  assert.equal(opAllowed(fakeCtx('admin', true), op).ok, true);
+  assert.ok(!OPS.some((o) => /weekly/.test(o.name) && o.write), '주간 업무 계획 쓰기 작업은 없음');
+});
+
 /** Claude 커넥터: OAuth(동적 등록 + PKCE) → 학교 로그인 → 허락 → 토큰 → MCP */
 async function connectFlow(base: string, kind: 'teacher' | 'admin' | 'deny'): Promise<{ token?: string; redirect: string; clientId: string; verifier: string; code?: string }> {
   const reg = await j(post(`${base}/oauth/register`, { client_name: 'Claude', redirect_uris: ['https://claude.ai/api/mcp/auth_callback'] }));
