@@ -30,6 +30,7 @@ import { ConfirmRun, GroupMulti, PasswordDialog, ScriptBox, SkuChecks, TargetPic
 import { ITabProps, ResultBox } from './M365CenterView';
 import { MailRunBox } from './MailRun';
 import { CREATED_DELETE_DAYS, IMailOp, RUNNER_MAX_PER_JOB } from '../services/exoRunner';
+import { NewStudentBox } from './M365NewStudent';
 
 /** 학교 계정 도메인 후보(교직원 계정에서 많이 쓰는 순) */
 export function staffDomains(users: ICUser[]): string[] {
@@ -108,7 +109,7 @@ export function parsePasted(text: string, domain: string): INewUser[] {
   });
 }
 
-export function NewUserTab(p: ITabProps): React.ReactElement {
+function NewStaffBox(p: ITabProps): React.ReactElement {
   const { data } = p;
   const domains = React.useMemo(() => staffDomains(data.users), [data.users]);
   const [domain, setDomain] = React.useState(domains[0] || '');
@@ -368,6 +369,32 @@ export function NewUserTab(p: ITabProps): React.ReactElement {
         />
       )}
       {pwShow && result && <PasswordDialog list={result.passwords} force={force} onDismiss={() => setPwShow(false)} />}
+    </div>
+  );
+}
+
+/** 계정 만들기: 교사(교직원) / 학생 고르기. 학생은 학번·이름·동아리만 적으면 학생 계정 규칙대로 만든다 */
+export function NewUserTab(p: ITabProps): React.ReactElement {
+  const [kind, setKind] = React.useState<'staff' | 'student'>('staff');
+  const [busy, setBusy] = React.useState(false);
+  const onBusy = (b: boolean): void => {
+    setBusy(b);
+    p.onBusy(b);
+  };
+  return (
+    <div>
+      <ChoiceGroup
+        label="누구 계정을 만들까요?"
+        selectedKey={kind}
+        disabled={busy}
+        options={[
+          { key: 'staff', text: '교사·직원' },
+          { key: 'student', text: '학생' }
+        ]}
+        onChange={(_, o) => o && setKind(o.key as 'staff' | 'student')}
+        styles={{ flexContainer: { display: 'flex', gap: 16 } }}
+      />
+      {kind === 'student' ? <NewStudentBox {...p} onBusy={onBusy} /> : <NewStaffBox {...p} onBusy={onBusy} />}
     </div>
   );
 }

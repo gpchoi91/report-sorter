@@ -56,6 +56,9 @@ import { ConfirmRun, PasswordDialog, ScriptBox, Upn } from './M365Parts';
 import { MailRunBox, runnerUsable, useRunnerConfig } from './MailRun';
 import { IMailOp, groupAllowed, isRunnerGroup } from '../services/exoRunner';
 import { ChangeTab, IChangePreset, ITabProps, ResultBox } from './M365CenterView';
+import { ClubInput, useClubDir } from './ClubInput';
+import { cleanClubs } from '../services/clubEdit';
+import { editClubs } from '../services/myClassStore';
 
 type Prefill = Omit<IChangePreset, 'n'>;
 
@@ -332,6 +335,10 @@ export function EnrollTab(p: IProps): React.ReactElement {
   const [force, setForce] = React.useState(true);
   const [pwErr, setPwErr] = React.useState<string | undefined>();
   const [markNote, setMarkNote] = React.useState('');
+  const [clubDone, setClubDone] = React.useState<string | undefined>();
+  /** 만들 학생의 동아리(만든 뒤 학생 동아리 편성에 적음) */
+  const [clubText, setClubText] = React.useState('');
+  const clubs = useClubDir(graph, app);
   const [childBusy, setChildBusy] = React.useState(false);
   React.useEffect(() => {
     let live = true;
@@ -404,6 +411,8 @@ export function EnrollTab(p: IProps): React.ReactElement {
     setForce(true);
     setPrefixOk(false);
     setMarkNote('');
+    setClubText('');
+    setClubDone(undefined);
   }, [sel]);
 
   const create = async (): Promise<void> => {
@@ -450,6 +459,17 @@ export function EnrollTab(p: IProps): React.ReactElement {
         setMemberN((n) => n + 1);
       }
       audit('m365', `학적변동 계정 만들기${data.test ? '(테스트)' : ''}`, ok ? 1 : 0, `${x.id} ${x.name}`);
+      const want = cleanClubs([clubText]);
+      if (ok && want.length) {
+        setBusy('동아리를 적는 중…');
+        await editClubs(graph, app.settingsLoc, clubs.year, [{ id: x.id, name: x.name.trim(), mode: 'set', clubs: want }])
+          .then((c) => {
+            setClubText('');
+            setClubDone(`${x.name}의 동아리(${want.join(', ')})를 학생 동아리 편성에 적었습니다${c.newClubs.length ? `(동아리 목록에 새로 더함: ${c.newClubs.join(', ')})` : ''}.`);
+            clubs.reload();
+          })
+          .catch((e) => setNote(`계정은 만들었지만 동아리를 적지 못했습니다. 계정 바꾸기의 동아리 칸에서 다시 적어 주세요. ${friendlyError(e)}`));
+      }
     } catch (e) {
       setNote(e instanceof Error ? e.message : friendlyError(e));
     } finally {
@@ -824,6 +844,11 @@ export function EnrollTab(p: IProps): React.ReactElement {
                     />
                     {!data.skus.length && data.loadSkus && <DefaultButton style={{ marginTop: 6 }} text="권한 받고 라이선스 목록 읽기" onClick={() => data.loadSkus && data.loadSkus().catch((e) => setNote(friendlyError(e)))} />}
                   </div>
+                  <span className={styles.eaLab}>동아리</span>
+                  <div>
+                    <ClubInput value={clubText} onChange={setClubText} dir={clubs.dir} disabled={!!busy} />
+                    {clubs.err && <div className={styles.mcWarn}>⚠ {clubs.err}</div>}
+                  </div>
                   <span className={styles.eaLab}>처음 비밀번호</span>
                   <div>
                     <ChoiceGroup
@@ -913,6 +938,11 @@ export function EnrollTab(p: IProps): React.ReactElement {
           {note}
         </MessageBar>
       )}
+      {clubDone && (
+        <MessageBar messageBarType={MessageBarType.success} isMultiline onDismiss={() => setClubDone(undefined)} styles={{ root: { marginTop: 8 } }}>
+          {clubDone}
+        </MessageBar>
+      )}
       {results.map((r, i) => (
         <ResultBox key={i} r={r} onShowPw={() => setPwShow(results.reduce((a, x) => a.concat(x.passwords), [] as ICApplyResult['passwords']))} />
       ))}
@@ -969,7 +999,8 @@ export function EnrollTab(p: IProps): React.ReactElement {
             v.groupId && data.groupMap[v.groupId] ? `반 그룹: ${data.groupMap[v.groupId].displayName}` : '반 그룹에 넣지 않습니다.',
             skuNow ? `라이선스: ${skuName(data.skus.find((s) => s.skuId === skuNow) || { skuPartNumber: skuNow })}` : '라이선스는 주지 않습니다.',
             pwMode === 'same' ? '처음 비밀번호: 학교 대표 비밀번호' : pwMode === 'custom' ? '처음 비밀번호: 직접 적은 비밀번호' : '처음 비밀번호: 임시 비밀번호(만든 뒤 한 번만 보여 드림)',
-            force ? '첫 로그인 때 학생이 원하는 비밀번호로 바꿉니다.' : '첫 로그인 때 비밀번호를 바꾸게 하지 않습니다.'
+            force ? '첫 로그인 때 학생이 원하는 비밀번호로 바꿉니다.' : '첫 로그인 때 비밀번호를 바꾸게 하지 않습니다.',
+            ...(cleanClubs([clubText]).length ? [`동아리: ${cleanClubs([clubText]).join(', ')} (만든 뒤 학생 동아리 편성에 적음)`] : [])
           ]}
           okText="만들기"
           onOk={() => create().catch(() => undefined)}
