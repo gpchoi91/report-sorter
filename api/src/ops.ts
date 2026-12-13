@@ -33,6 +33,9 @@ import { CERT_FILES_MAX, TrainingStore, certLabel, checkCertFile, isLate, isTarg
 import { RoomStore, mondayOf, visibleRooms } from '../../src/webparts/reportSorter/services/rooms';
 import { DirectChat } from '../../src/webparts/reportSorter/services/directChat';
 import { readAuditMonth } from '../../src/webparts/reportSorter/services/audit';
+import { classRow, classTeachers, studentLines } from '../../src/webparts/reportSorter/services/myClass';
+import { readClubs } from '../../src/webparts/reportSorter/services/myClassStore';
+import { SetukAskStore, askClass, askProgress } from '../../src/webparts/reportSorter/services/setukAsk';
 
 export type OpLevel = 'teacher' | 'adminKey' | 'admin';
 
@@ -776,6 +779,183 @@ export const OPS: IOp[] = [
         ...(logUrl ? { logUrl } : {}),
         ...(!m.activities.length ? { note: `아직 ${year}학년도 참여기록이 없습니다.` } : {})
       };
+    }
+  },
+  {
+    name: 'class-teachers',
+    summary: "우리 반 › 수강·선생님. 기본은 선생님별(우리 반 학생이 듣는 수업·동아리 선생님과 듣는 학생). student에 번호·학번·이름을 주면 그 학생이 듣는 수업·선생님·강의실(학생별)",
+    level: 'teacher',
+    feature: 'myclass',
+    params: {
+      class: { type: 'string', desc: '학년-반(담임 반이 둘 이상일 때, 예: 2-3)' },
+      student: { type: 'string', desc: '이 학생만(번호 3·학번 20103·이름)' }
+    },
+    run: async (ctx, a) => {
+      const hr = pickHomeroom(ctx, str(a, 'class'), ctx.keyRole === 'admin' && ctx.access.admin);
+      const roster = ctx.data.students.filter((s) => s.grade === hr.grade && s.cls === hr.cls).sort((x, y) => x.num - y.num);
+      const tt = ctx.data.timetable;
+      const notes: string[] = [];
+      if (!tt) notes.push(`수업 명단(이동반 편성)을 읽지 못해 수업 선생님을 알 수 없습니다${ctx.data.timetableError ? `: ${ctx.data.timetableError}` : '.'}`);
+      let clubs: Awaited<ReturnType<typeof readClubs>> | undefined;
+      try {
+        clubs = await readClubs(ctx.graph, ctx.data.settingsLoc, currentSchoolYear());
+        if (!clubs) notes.push('동아리 편성이 아직 없어 동아리 선생님은 빠졌습니다.');
+      } catch {
+        notes.push('동아리 편성을 읽지 못해 동아리 선생님이 빠졌습니다.');
+      }
+      const clubList = clubs ? clubs.list : [];
+      const want = str(a, 'student');
+      if (want) {
+        const s = pickStudents(roster, [want])[0];
+        const lines = studentLines(tt, toStudentId(s), clubList);
+        return {
+          class: `${hr.grade}-${hr.cls}`,
+          student: { num: s.num, name: s.name, id: toStudentId(s) },
+          courses: lines.map((l) => ({ kind: l.kind, block: l.kind === 'club' ? '동아리' : l.course ? l.course.block : '', subject: l.subject, label: l.label, teacher: l.teacher, ...(l.room ? { room: l.room } : {}) })),
+          ...(!lines.length ? { note: '수강 명단에 이 학생 수업이 없습니다(1학년·전입생은 반 시간표를 보세요).' } : {}),
+          ...(notes.length ? { notes } : {})
+        };
+      }
+      let sched: Awaited<ReturnType<typeof loadSchedule>> | undefined;
+      try {
+        sched = await loadSchedule(ctx.graph, ctx.cfg, ctx.data);
+      } catch {
+        notes.push('시간표를 읽지 못해 반 시간표로 채우는 선생님(1학년·전입생 수업)은 빠졌을 수 있습니다.');
+      }
+      const ids = roster.map((s) => toStudentId(s));
+      const row = sched ? classRow(sched.cls, hr.grade, hr.cls) : undefined;
+      const teacherNames = sched && sched.teacher ? sched.teacher.rows.map((r) => r.name) : [];
+      const label = (id: string): string => {
+        const s = roster.find((x) => toStudentId(x) === id);
+        return s ? `${s.num} ${s.name}` : id;
+      };
+      const list = classTeachers(tt, ids, clubList, row, teacherNames);
+      return {
+        class: `${hr.grade}-${hr.cls}`,
+        students: roster.length,
+        teachers: list.map((t) => ({
+          name: t.name,
+          ...(t.email ? { email: t.email } : {}),
+          duties: t.duties.map((d) => ({
+            kind: d.kind,
+            subject: d.subject,
+            label: d.label,
+            count: d.students.length,
+            students: d.students.length === roster.length ? '반 전체' : d.students.map(label)
+          }))
+        })),
+        ...(!list.length ? { note: '우리 반 학생이 듣는 수업을 찾지 못했습니다.' } : {}),
+        ...(notes.length ? { notes } : {})
+      };
+    }
+  },
+  {
+    name: 'class-setuk-asks',
+    summary: '우리 반 › 세특 부탁 현황: 전출·전학 학생 세특을 부탁한 선생님마다 ✅ 작성했어요를 눌렀는지(done)·아직인지(pending). late=마감이 지났는데 아직인 선생님이 있음',
+    level: 'teacher',
+    feature: 'myclass',
+    params: {
+      class: { type: 'string', desc: '학년-반(담임 반이 둘 이상일 때)' },
+      year: { type: 'integer', desc: '학년도(기본 올해)' }
+    },
+    run: async (ctx, a) => {
+      const hr = pickHomeroom(ctx, str(a, 'class'), ctx.keyRole === 'admin' && ctx.access.admin);
+      const r = await new SetukAskStore(ctx.graph, ctx.data.settingsLoc).ofClass(hr.grade, hr.cls, int(a, 'year', currentSchoolYear()));
+      const today = isoDate();
+      return {
+        class: `${hr.grade}-${hr.cls}`,
+        asks: r.items.map((st) => {
+          const p = askProgress(st);
+          return {
+            id: st.ask.id,
+            student: st.ask.student,
+            kind: st.ask.kind,
+            ...(st.ask.date ? { date: st.ask.date } : {}),
+            due: st.ask.due,
+            late: p.pending.length > 0 && st.ask.due < today,
+            from: st.ask.from.name,
+            done: p.done.map((t) => ({ name: t.name, subjects: t.subjects, at: t.at })),
+            pending: p.pending.map((t) => ({ name: t.name, subjects: t.subjects }))
+          };
+        }),
+        ...(r.failed ? { failed: r.failed } : {}),
+        ...(!r.items.length ? { note: '아직 보낸 세특 부탁이 없습니다.' } : {})
+      };
+    }
+  },
+  {
+    name: 'class-setuk-ask-delete',
+    summary: '우리 반 세특 부탁 기록 지우기(받은 선생님 처음 화면에서도 사라짐, 이미 간 채팅은 그대로). id는 class-setuk-asks에서',
+    level: 'teacher',
+    feature: 'myclass',
+    write: true,
+    params: {
+      id: { type: 'string', desc: '부탁 id(class-setuk-asks 결과)', required: true },
+      class: { type: 'string', desc: '학년-반(담임 반이 둘 이상일 때)' }
+    },
+    run: async (ctx, a) => {
+      const hr = pickHomeroom(ctx, str(a, 'class'), ctx.keyRole === 'admin' && ctx.access.admin);
+      const id = str(a, 'id', true);
+      const c = askClass(id);
+      if (!c || c.grade !== hr.grade || c.cls !== hr.cls) throw new ApiError(403, `${hr.grade}학년 ${hr.cls}반의 세특 부탁이 아닙니다.`);
+      const n = await new SetukAskStore(ctx.graph, ctx.data.settingsLoc).remove(id);
+      if (!n) throw new ApiError(404, '그 세특 부탁을 찾지 못했습니다(이미 지워졌을 수 있음).');
+      audit('myclass', '세특 부탁 지우기', 1, `${hr.grade}-${hr.cls} (API)`);
+      return { id, removed: n };
+    }
+  },
+  {
+    name: 'setuk-asks-mine',
+    summary: '나에게 온 세특 부탁(처음 화면 ✍️ 세특 부탁 칸): 반·학생·과목·마감과 내가 ✅ 작성했어요를 눌렀는지(doneAt)',
+    level: 'teacher',
+    params: { all: { type: 'boolean', desc: '작성 표시한 것도(기본: 아직 안 쓴 것만)' } },
+    run: async (ctx, a) => {
+      const upn = (ctx.data.me.userPrincipalName || '').toLowerCase();
+      const r = await new SetukAskStore(ctx.graph, ctx.data.settingsLoc).mine([ctx.myEmail, upn], currentSchoolYear());
+      const today = isoDate();
+      const all = bool(a, 'all', false);
+      return r.items
+        .filter((x) => all || !x.doneAt)
+        .map((x) => ({
+          id: x.id,
+          class: `${x.grade}-${x.cls}`,
+          student: x.student.name,
+          kind: x.kind,
+          subjects: x.subjects,
+          due: x.due,
+          late: !x.doneAt && x.due < today,
+          from: x.from.name,
+          ...(x.doneAt ? { doneAt: x.doneAt } : {})
+        }));
+    }
+  },
+  {
+    name: 'setuk-ask-done',
+    summary: '나에게 온 세특 부탁에 ✅ 작성했어요 표시(done=false면 되돌리기). id는 setuk-asks-mine에서',
+    level: 'teacher',
+    write: true,
+    params: {
+      id: { type: 'string', desc: '부탁 id', required: true },
+      done: { type: 'boolean', desc: '작성했어요(기본 true), false=되돌리기' }
+    },
+    run: async (ctx, a) => {
+      const id = str(a, 'id', true);
+      const upn = (ctx.data.me.userPrincipalName || '').toLowerCase();
+      const me = { name: ctx.myName, email: ctx.myEmail, alt: upn };
+      const store = new SetukAskStore(ctx.graph, ctx.data.settingsLoc);
+      if (!bool(a, 'done', true)) {
+        await store.undoDone(id, me);
+        return { id, done: false };
+      }
+      let at: string;
+      try {
+        at = await store.markDone(id, me);
+      } catch (e) {
+        throw new ApiError(400, e instanceof Error ? e.message : String(e));
+      }
+      const c = askClass(id);
+      audit('myclass', '세특 작성했어요', 1, `${c ? `${c.grade}-${c.cls}` : ''} (API)`);
+      return { id, done: true, at };
     }
   },
   {
