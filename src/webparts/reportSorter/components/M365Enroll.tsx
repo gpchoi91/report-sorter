@@ -23,6 +23,7 @@ import {
   exchangeMemberScript,
   groupBlockReason,
   isMailOnlyGroup,
+  licenseGroupsFor,
   loadGroupUserIds,
   newUserProblems
 } from '../services/m365Center';
@@ -52,7 +53,7 @@ import {
   studentPrefix,
   studentSku
 } from '../services/enrollAccounts';
-import { ConfirmRun, PasswordDialog, ScriptBox, Upn } from './M365Parts';
+import { ConfirmRun, GroupMulti, PasswordDialog, ScriptBox, Upn } from './M365Parts';
 import { MailRunBox, runnerUsable, useRunnerConfig } from './MailRun';
 import { IMailOp, groupAllowed, isRunnerGroup } from '../services/exoRunner';
 import { ChangeTab, IChangePreset, ITabProps, ResultBox } from './M365CenterView';
@@ -327,6 +328,15 @@ export function EnrollTab(p: IProps): React.ReactElement {
   const [sku, setSku] = React.useState<string | undefined>();
   const defSku = React.useMemo(() => studentSku(data.users, data.skus), [data.users, data.skus]);
   const skuNow = sku !== undefined ? sku : defSku || '';
+  /** 반 그룹 말고 더 넣을 그룹(2.3.4): 고르기 전에는 학생 라이선스를 주는 그룹 */
+  const [grp, setGrp] = React.useState<string[] | undefined>();
+  const licGroups = React.useMemo(() => licenseGroupsFor(data.groups, skuNow), [data.groups, skuNow]);
+  const grpNow = grp !== undefined ? grp : licGroups.map((g) => g.id);
+  // 계정 바꾸기의 '넣을 그룹'과 같은 목록(메일 그룹은 만든 뒤 메일 그룹 실행기·명령으로 넣음)
+  const extraGroups = React.useMemo(() => data.groups.filter((g) => !g.membershipRule), [data.groups]);
+  const isMailId = (id: string): boolean => !!data.groupMap[id] && isMailOnlyGroup(data.groupMap[id]);
+  /** 만든 뒤 넣을 메일 그룹(만든 계정·그룹) */
+  const [mailAfter, setMailAfter] = React.useState<{ upn: string; name: string; groups: ICGroup[] } | undefined>();
   const [pwInfo, setPwInfo] = React.useState<IPrimaryPassword | undefined>();
   const [pwLoaded, setPwLoaded] = React.useState(false);
   const savedPw = pwInfo ? pwInfo.password : '';
@@ -372,7 +382,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
   const setVal = (key: string, k: keyof IEdit, v: string): void => setEdit((c) => ({ ...c, [key]: { ...(c[key] || {}), [k]: v } }));
   const chosen = canCreate && it ? [it] : [];
   const pwValue = pwMode === 'same' ? savedPw : pwMode === 'custom' ? pwCustom : '';
-  const opts = (gid: string): INewUserOpts => ({ domain, licenses: skuNow ? [skuNow] : [], groups: gid ? [gid] : [], password: { mode: pwMode === 'random' ? 'random' : 'same', same: pwValue, force }, student: true });
+  const opts = (gid: string): INewUserOpts => ({ domain, licenses: skuNow ? [skuNow] : [], groups: (gid ? [gid] : []).concat(grpNow.filter((x) => x !== gid && !isMailId(x))), password: { mode: pwMode === 'random' ? 'random' : 'same', same: pwValue, force }, student: true });
   const asNew = (x: IEaItem): INewUser => ({
     name: val(x).display,
     local: val(x).local,
@@ -381,7 +391,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
     surname: val(x).surname,
     givenName: val(x).givenName
   });
-  const probs = newUserProblems(chosen.map(asNew), { ...opts(''), groups: [] }, data.users, data.skus, data.groupMap);
+  const probs = newUserProblems(chosen.map(asNew), { ...opts(''), groups: grpNow.filter((x) => !isMailId(x)) }, data.users, data.skus, data.groupMap);
   const groupErr = (x: IEaItem): string | undefined => {
     const g = val(x).groupId ? data.groupMap[val(x).groupId] : undefined;
     return g && !isMailOnlyGroup(g) ? groupBlockReason(g) : undefined;
@@ -422,6 +432,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
     setNote(undefined);
     setResults([]);
     setScripts([]);
+    setMailAfter(undefined);
     const x = it;
     try {
       setBusy('권한을 확인하는 중… (처음이면 동의 창이 뜹니다)');
@@ -458,6 +469,9 @@ export function EnrollTab(p: IProps): React.ReactElement {
         setAutoMail(upn);
         setMemberN((n) => n + 1);
       }
+      // 더 넣을 그룹 가운데 메일 그룹은 Graph로 못 넣어 아래 상자(메일 그룹 실행기·명령)로 넣는다
+      const mailExtra = grpNow.filter((id) => id !== gid && (!g || id !== g.id) && isMailId(id)).map((id) => data.groupMap[id]);
+      setMailAfter(ok && mailExtra.length ? { upn, name: x.name, groups: mailExtra } : undefined);
       audit('m365', `학적변동 계정 만들기${data.test ? '(테스트)' : ''}`, ok ? 1 : 0, `${x.id} ${x.name}`);
       const want = cleanClubs([clubText]);
       if (ok && want.length) {
@@ -833,6 +847,13 @@ export function EnrollTab(p: IProps): React.ReactElement {
                     {it.groupNote && !(edit[it.key] && edit[it.key].groupId !== undefined) && <div className={styles.mcWarn}>⚠ {it.groupNote}</div>}
                     {groupErr(it) && <div className={styles.mcErr}>{groupErr(it)}</div>}
                   </div>
+                  <span className={styles.eaLab}>더 넣을 그룹</span>
+                  <div>
+                    <GroupMulti label="" groups={extraGroups} value={grpNow} onChange={setGrp} placeholder="반 그룹 말고 더 넣을 그룹(이름을 적어 찾기)" disabled={!!busy} />
+                    {grp === undefined && licGroups.length > 0 && (
+                      <div className={styles.muted}>학생 라이선스를 주는 그룹이라 미리 골랐습니다. 빼려면 목록에서 체크를 푸세요.</div>
+                    )}
+                  </div>
                   <span className={styles.eaLab}>라이선스</span>
                   <div>
                     <Dropdown
@@ -946,6 +967,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
       {results.map((r, i) => (
         <ResultBox key={i} r={r} onShowPw={() => setPwShow(results.reduce((a, x) => a.concat(x.passwords), [] as ICApplyResult['passwords']))} />
       ))}
+      {mailAfter && <ExtraMailGroups key={mailAfter.upn} graph={graph} app={app} upn={mailAfter.upn} name={mailAfter.name} groups={mailAfter.groups} allowed={p.allowed} />}
       {scripts.map((s, i) => (
         <ScriptBox key={i} title={s.title} script={s.script} />
       ))}
@@ -997,6 +1019,14 @@ export function EnrollTab(p: IProps): React.ReactElement {
           lines={[
             `${v.display} (${v.local.trim().toLowerCase()}@${domain})`,
             v.groupId && data.groupMap[v.groupId] ? `반 그룹: ${data.groupMap[v.groupId].displayName}` : '반 그룹에 넣지 않습니다.',
+            ...(grpNow.filter((x) => x !== v.groupId).length
+              ? [
+                  `더 넣을 그룹: ${grpNow
+                    .filter((x) => x !== v.groupId)
+                    .map((id) => (data.groupMap[id] ? `${data.groupMap[id].displayName}${isMailId(id) ? '(메일 그룹: 만든 뒤 아래 상자에서 넣음)' : ''}` : id))
+                    .join(', ')}`
+                ]
+              : []),
             skuNow ? `라이선스: ${skuName(data.skus.find((s) => s.skuId === skuNow) || { skuPartNumber: skuNow })}` : '라이선스는 주지 않습니다.',
             pwMode === 'same' ? '처음 비밀번호: 학교 대표 비밀번호' : pwMode === 'custom' ? '처음 비밀번호: 직접 적은 비밀번호' : '처음 비밀번호: 임시 비밀번호(만든 뒤 한 번만 보여 드림)',
             force ? '첫 로그인 때 학생이 원하는 비밀번호로 바꿉니다.' : '첫 로그인 때 비밀번호를 바꾸게 하지 않습니다.',
@@ -1063,6 +1093,33 @@ function ExtraList(p: { list: IRosterCheck['extra']; disabled: boolean; onPrefil
         </table>
       </div>
       <DefaultButton style={{ marginTop: 6 }} text={`선택한 ${chosen.length}개 로그인 막기 준비 →`} disabled={!chosen.length || p.disabled} onClick={() => p.onPrefill(chosen)} />
+    </div>
+  );
+}
+
+/**
+ * 더 넣을 그룹 가운데 메일 그룹(2.3.4): 계정을 만든 뒤 메일 그룹 실행기로 넣고, 실행기를 못 쓰면 Exchange 명령을 보여 준다.
+ * 새 계정이 Exchange에 보이기까지 몇 분 걸릴 수 있어 저절로 돌리지 않고 단추로 넣는다.
+ */
+function ExtraMailGroups(p: { graph: Graph; app: IAppData; upn: string; name: string; groups: ICGroup[]; allowed?: string[] }): React.ReactElement {
+  const ops: IMailOp[] = p.groups.filter((g) => !!g.mail && isRunnerGroup(g)).map((g) => ({ g: String(g.mail), m: p.upn, op: 'add', name: p.name, gName: g.displayName }));
+  const script = p.groups.map((g) => exchangeMemberScript(g, [p.upn], true)).join('\n\n');
+  return (
+    <div style={{ marginTop: 8, wordBreak: 'keep-all' }}>
+      <p style={{ margin: '0 0 6px' }}>
+        <b>{p.groups.map((g) => g.displayName).join(', ')}</b>은(는) 메일 그룹이라 계정을 만든 뒤 따로 넣습니다. 새 계정이 메일 쪽에 보이기까지 몇 분 걸릴 수 있으니, 실패하면 잠시 뒤 다시 넣어 주세요.
+      </p>
+      <MailRunBox
+        graph={p.graph}
+        app={p.app}
+        ops={ops}
+        source="학적변동 계정"
+        title={`${p.name} → 더 넣을 메일 그룹 넣기`}
+        heading="더 넣을 메일 그룹 넣기"
+        script={script}
+        scriptTitle="더 넣을 메일 그룹에 넣기(Exchange PowerShell)"
+        allowed={p.allowed}
+      />
     </div>
   );
 }

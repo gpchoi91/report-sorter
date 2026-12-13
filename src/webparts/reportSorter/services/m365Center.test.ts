@@ -31,6 +31,7 @@ import {
   exchangeMemberScript,
   groupBlockReason,
   isMailOnlyGroup,
+  licenseGroupsFor,
   licenseSource,
   newGroupProblems,
   deleteGroupCheck,
@@ -1109,5 +1110,25 @@ describe('2.3.1 학생 계정 만들기 칸', () => {
   });
   test('성 칸이 비고 나눌 수 없는 이름은 그대로', () => {
     expect(studentNameParts({ surname: '', givenName: 'Alex' })).toEqual({ surname: '', givenName: 'Alex', full: 'Alex' });
+  });
+});
+
+describe('2.3.4 학생 라이선스를 주는 그룹을 더 넣을 그룹으로 미리 고르기', () => {
+  const sec = (id: string, extra: Record<string, unknown> = {}): ICGroup =>
+    ({ id, displayName: id, mailEnabled: false, securityEnabled: true, groupTypes: [], ...extra }) as unknown as ICGroup;
+  const groups: ICGroup[] = [
+    sec('lic', { assignedLicenses: [{ skuId: 'A3S' }] }),
+    sec('other-lic', { assignedLicenses: [{ skuId: 'A1' }] }),
+    sec('dyn', { assignedLicenses: [{ skuId: 'A3S' }], membershipRule: 'user.department -eq "x"', groupTypes: ['DynamicMembership'] }),
+    sec('role', { assignedLicenses: [{ skuId: 'A3S' }], isAssignableToRole: true }),
+    sec('mail', { assignedLicenses: [{ skuId: 'A3S' }], mailEnabled: true, securityEnabled: true }),
+    sec('plain')
+  ];
+  test('그 라이선스를 주는 그룹(메일 그룹 포함), 동적·관리자 역할 그룹은 빼기', () => {
+    expect(licenseGroupsFor(groups, 'A3S').map((g) => g.id)).toEqual(['lic', 'mail']);
+    expect(licenseGroupsFor(groups, 'A1').map((g) => g.id)).toEqual(['other-lic']);
+  });
+  test('라이선스를 고르지 않으면 없음', () => {
+    expect(licenseGroupsFor(groups, '')).toEqual([]);
   });
 });
