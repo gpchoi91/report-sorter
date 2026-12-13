@@ -10,14 +10,15 @@ import { parseSchedule } from './schedule';
  * 반별 '학생 상세' 파일(그 반 담임·관리자만 권한)에만 쓰고, 그 쓰기는 우리 반 기능이 권한을 거는 함수를 등록했을 때만 한다.
  */
 
-export type NyKind = 'homeroom' | 'student' | 'course' | 'enroll' | 'club';
-export const NY_KINDS: NyKind[] = ['homeroom', 'student', 'course', 'enroll', 'club'];
+export type NyKind = 'homeroom' | 'student' | 'course' | 'enroll' | 'clubList' | 'club';
+export const NY_KINDS: NyKind[] = ['homeroom', 'student', 'course', 'enroll', 'clubList', 'club'];
 export const NY_LABEL: Record<NyKind | 'schedule', string> = {
   homeroom: '담임 명단',
   student: '학생 명단',
   course: '수업(이동반 편성)',
   enroll: '수업(학생편성현황)',
-  club: '동아리 명단',
+  clubList: '동아리 목록',
+  club: '학생 동아리 편성',
   schedule: '시간표'
 };
 
@@ -60,7 +61,8 @@ const ALIAS = {
   teacherEmail: ['담임이메일', '담임계정', '담임메일', '교사이메일'],
   club: ['동아리', '동아리명', '동아리이름', '창체동아리', '동아리부서'],
   clubTeacher: ['지도교사', '지도교사명', '담당교사', '동아리담당', '동아리교사', '지도선생님'],
-  clubTeacherEmail: ['지도교사이메일', '지도교사계정', '담당교사이메일']
+  clubTeacherEmail: ['지도교사이메일', '지도교사계정', '담당교사이메일', '담당교사계정'],
+  clubPlace: ['수업위치', '활동장소', '동아리장소', '장소', '동아리교실']
 };
 type Field = keyof typeof ALIAS;
 
@@ -94,6 +96,8 @@ const COURSE_TEACHER = ['교사', '담당 교사', '담당교사', '교사명'].
 const isCourseHead = (h: string[]): boolean => hasAll(h, ['학년', '블록', '이동반', '개설강의실']) && h.map(norm).some((x) => COURSE_TEACHER.indexOf(x) >= 0);
 const isEnrollHead = (h: string[]): boolean => hasAll(h, ['반', '번호', '개설강의실']) && has(h, 'name') && !hasAll(h, ['블록', '이동반']);
 const isClubHead = (h: string[]): boolean => has(h, 'club') && has(h, 'name') && (has(h, 'id') || (has(h, 'grade') && has(h, 'cls') && has(h, 'num')));
+/** 동아리 목록(2.3.0): 동아리마다 한 줄, 학생 칸 없음 */
+const isClubListHead = (h: string[]): boolean => has(h, 'club') && (has(h, 'clubTeacher') || has(h, 'clubPlace')) && !has(h, 'name') && !has(h, 'id');
 const isHomeroomHead = (h: string[]): boolean => has(h, 'grade') && has(h, 'cls') && has(h, 'teacher') && !has(h, 'name');
 const isStudentHead = (h: string[]): boolean =>
   has(h, 'name') && (has(h, 'id') || (has(h, 'grade') && has(h, 'cls') && has(h, 'num'))) && !hasAll(h, ['개설강의실']) && !has(h, 'club');
@@ -104,6 +108,7 @@ export function detectKind(rows: string[][]): NyKind | undefined {
     ['course', isCourseHead],
     ['enroll', isEnrollHead],
     ['club', isClubHead],
+    ['clubList', isClubListHead],
     ['homeroom', isHomeroomHead],
     ['student', isStudentHead]
   ];
@@ -135,8 +140,18 @@ export interface INyClub {
   id: string;
   name: string;
   club: string;
+  /** 2.2 이전 한 파일 모양으로 올리면 학생 줄마다 지도 교사가 있다(새 '학생 동아리 편성'에는 없음) */
   teacher: string;
   teacherEmail: string;
+  row: number;
+}
+
+/** 동아리 목록 한 줄(2.3.0) */
+export interface INyClubInfo {
+  club: string;
+  teacher: string;
+  teacherEmail: string;
+  place: string;
   row: number;
 }
 
@@ -302,7 +317,31 @@ export function readHomerooms(rows: string[][]): { list: INyHomeroom[]; issues: 
   return { list, issues };
 }
 
-/** 동아리 명단 시트 읽기(학번·이름·동아리명·지도 교사·지도 교사 이메일) */
+/** 동아리 목록 시트 읽기(동아리명·담당 교사·담당 교사 이메일·수업 위치) */
+export function readClubList(rows: string[][]): { list: INyClubInfo[]; issues: INyIssue[] } {
+  const h = headerRow(rows, isClubListHead);
+  if (h < 0) return { list: [], issues: [{ level: 'error', kind: 'clubList', text: "동아리 목록에서 '동아리명·담당 교사·수업 위치' 머리글을 찾지 못했습니다." }] };
+  const H = rows[h];
+  const c = { club: colOf(H, 'club'), teacher: colOf(H, 'clubTeacher'), email: colOf(H, 'clubTeacherEmail'), place: colOf(H, 'clubPlace') };
+  const list: INyClubInfo[] = [];
+  const bad: number[] = [];
+  for (let r = h + 1; r < rows.length; r++) {
+    const row = rows[r] || [];
+    const at = (i: number): string => (i >= 0 ? str(row[i]) : '');
+    const club = at(c.club);
+    const rest = at(c.teacher) || at(c.email) || at(c.place);
+    if (!club) {
+      if (rest) bad.push(r + 1);
+      continue;
+    }
+    list.push({ club, teacher: at(c.teacher), teacherEmail: at(c.email), place: at(c.place), row: r + 1 });
+  }
+  const issues: INyIssue[] = [];
+  if (bad.length) issues.push({ level: 'error', kind: 'clubList', text: `동아리명이 빈 줄이 ${bad.length}개 있습니다.`, rows: bad });
+  return { list, issues };
+}
+
+/** 학생 동아리 편성 시트 읽기(학번·이름·동아리명. 2.2 이전 모양이면 지도 교사·지도 교사 이메일도) */
 export function readClubs(rows: string[][]): { list: INyClub[]; issues: INyIssue[] } {
   const h = headerRow(rows, isClubHead);
   if (h < 0) return { list: [], issues: [{ level: 'error', kind: 'club', text: "동아리 명단에서 '학번·이름·동아리' 머리글을 찾지 못했습니다." }] };
@@ -435,7 +474,8 @@ export function checkHomerooms(list: INyHomeroom[], students?: INyStudent[]): IN
   return out;
 }
 
-export function checkClubs(list: INyClub[], students?: INyStudent[]): INyIssue[] {
+/** clubList: 함께 올린 동아리 목록. keepList: 지금 동아리 목록이 있어 그대로 씀(알림 안 함) */
+export function checkClubs(list: INyClub[], students?: INyStudent[], clubList?: INyClubInfo[], keepList?: boolean): INyIssue[] {
   const out: INyIssue[] = [];
   const two = dupGroups(list, (c) => c.id);
   if (two.length) out.push({ level: 'warn', kind: 'club', text: `두 동아리 이상에 들어간 학생이 ${two.length}명 있습니다(맞으면 그대로 두세요).`, rows: ([] as number[]).concat(...two.map((g) => g.map((c) => c.row))) });
@@ -447,8 +487,40 @@ export function checkClubs(list: INyClub[], students?: INyStudent[]): INyIssue[]
     const other = list.filter((c) => ids[c.id] !== undefined && ids[c.id] !== c.name.replace(/\s/g, ''));
     if (other.length) out.push({ level: 'error', kind: 'club', text: `학번은 있는데 이름이 학생 명단과 다른 줄이 ${other.length}개 있습니다(학번을 확인해 주세요).`, rows: other.map((c) => c.row) });
   }
+  if (clubList && clubList.length) {
+    // 담당 교사·수업 위치는 동아리 목록에서 붙는다
+    const known: { [k: string]: true } = {};
+    clubList.forEach((d) => (known[norm(d.club)] = true));
+    const unknown = list.filter((c) => !known[norm(c.club)]);
+    if (unknown.length)
+      out.push({
+        level: 'warn',
+        kind: 'club',
+        text: `동아리 목록에 없는 동아리 이름이 ${unknown.length}줄 있습니다(${Array.from(new Set(unknown.map((c) => c.club))).slice(0, 5).join(', ')}). 이름이 같은지 확인해 주세요. 그대로 두면 담당 교사 없이 보입니다.`,
+        rows: unknown.map((c) => c.row)
+      });
+  } else if (list.some((c) => !!c.teacher)) {
+    // 2.2 이전 한 파일 모양: 학생 줄의 지도 교사로 동아리 목록을 만든다
+    const noTeacher = list.filter((c) => !c.teacher);
+    if (noTeacher.length) out.push({ level: 'warn', kind: 'club', text: `지도 교사가 빈 줄이 ${noTeacher.length}개 있습니다.`, rows: noTeacher.map((c) => c.row) });
+  } else if (!keepList) {
+    out.push({ level: 'warn', kind: 'club', text: '동아리 목록을 함께 올리지 않아 담당 교사·수업 위치는 지금 동아리 목록을 그대로 씁니다.' });
+  }
+  return out;
+}
+
+/** 동아리 목록 검사: 같은 동아리가 두 줄, 담당 교사가 빈 동아리, 학교 계정에서 찾지 못한 이메일 */
+export function checkClubList(list: INyClubInfo[], knownEmail?: { [m: string]: true }): INyIssue[] {
+  const out: INyIssue[] = [];
+  const two = dupGroups(list, (c) => norm(c.club));
+  if (two.length)
+    out.push({ level: 'error', kind: 'clubList', text: `같은 동아리가 두 줄 이상 있습니다: ${two.map((g) => g[0].club).join(', ')}. 한 줄로 합쳐 주세요(담당 교사가 둘이면 쉼표로).`, rows: ([] as number[]).concat(...two.map((g) => g.map((c) => c.row))) });
   const noTeacher = list.filter((c) => !c.teacher);
-  if (noTeacher.length) out.push({ level: 'warn', kind: 'club', text: `지도 교사가 빈 줄이 ${noTeacher.length}개 있습니다.`, rows: noTeacher.map((c) => c.row) });
+  if (noTeacher.length) out.push({ level: 'warn', kind: 'clubList', text: `담당 교사가 빈 동아리가 ${noTeacher.length}개 있습니다.`, rows: noTeacher.map((c) => c.row) });
+  if (knownEmail) {
+    const gone = list.filter((c) => c.teacherEmail && c.teacherEmail.split(/[,;\s]+/).some((e) => !!e && !knownEmail[e.toLowerCase()]));
+    if (gone.length) out.push({ level: 'warn', kind: 'clubList', text: `학교 계정에서 찾지 못한 담당 교사 이메일이 ${gone.length}줄 있습니다. 오타인지 확인해 주세요.`, rows: gone.map((c) => c.row) });
+  }
   return out;
 }
 
@@ -692,8 +764,12 @@ export function enrollTerm(rows: string[][]): string | undefined {
 
 export const DETAIL_FOLDER = '우리 반';
 export const DETAIL_HEADERS = ['학년', '반', '번호', '이름', '학번', '계정', '생년월일', '학생 전화', '보호자 전화', '비고'];
+/** 2.2 이전 한 파일 모양(옛 양식으로 올려도 읽음) */
 export const CLUB_HEADERS = ['학번', '이름', '동아리명', '지도 교사', '지도 교사 이메일'];
-export const CLUB_FILE = '동아리 편성.xlsx';
+export const CLUB_LIST_HEADERS = ['동아리명', '담당 교사', '담당 교사 이메일', '수업 위치'];
+export const CLUB_MEMBER_HEADERS = ['학번', '이름', '동아리명'];
+export const CLUB_LIST_FILE = '동아리 목록.xlsx';
+export const CLUB_MEMBER_FILE = '학생 동아리 편성.xlsx';
 export const detailFileName = (g: number, c: number): string => `학생 상세 ${g}-${c}.xlsx`;
 
 export function detailRows(list: INyStudent[], g: number, c: number): string[][] {
@@ -703,29 +779,75 @@ export function detailRows(list: INyStudent[], g: number, c: number): string[][]
     .map((s) => [String(s.grade), String(s.cls), String(s.num), s.name, s.id, s.email || '', s.birth || '', s.phone || '', s.parentPhone || '', '']);
 }
 
-/** 한 학생의 지도 교사가 둘이면 '김영수, 이민지'처럼 한 줄로 합친다 */
-export function clubRows(list: INyClub[]): string[][] {
-  const by: { [k: string]: { c: INyClub; t: string[]; e: string[] } } = {};
+const splitList = (v: string, re: RegExp): string[] => v.split(re).map((x) => x.trim());
+
+/**
+ * 새 학년도 바꾸기에 쓸 동아리 두 파일의 줄(머리글 빼고, 2.3.0).
+ * - dir: 동아리 목록. 함께 올린 목록, 없으면 옛 한 파일 모양의 학생 줄 지도 교사로 만든다. 둘 다 없으면 undefined(지금 목록 그대로)
+ * - members: 학생 동아리 편성(학번 순, 같은 학생·동아리는 한 줄). 동아리 이름은 목록에 적힌 대로 맞춘다
+ * people: 학교 계정(이름·이메일). 담당 교사 이메일이 비면 이름이 한 분과만 맞을 때 채운다
+ */
+export function clubPlanRows(
+  list: INyClub[] | undefined,
+  dirList: INyClubInfo[] | undefined,
+  people: { name: string; email: string }[] = []
+): { dir?: string[][]; members?: string[][]; filled: number } {
+  const dirBy: { [k: string]: { club: string; t: string[]; e: string[]; place: string } } = {};
   const order: string[] = [];
-  list.forEach((c) => {
-    const k = `${c.id}|${c.club}`;
-    if (!by[k]) {
-      by[k] = { c, t: [], e: [] };
-      order.push(k);
-    }
-    c.teacher
-      .split(/\s*[,/·]\s*/)
+  const addTeachers = (d: { t: string[]; e: string[] }, names: string, emails: string): void => {
+    const es = splitList(emails, /[,;/]/);
+    splitList(names, /[,/·]/)
       .filter((x) => x)
       .forEach((t, i) => {
-        if (by[k].t.indexOf(t) >= 0) return;
-        by[k].t.push(t);
-        by[k].e.push((c.teacherEmail.split(/\s*[,/;]\s*/)[i] || '').trim());
+        if (d.t.indexOf(t) >= 0) return;
+        d.t.push(t);
+        d.e.push(es[i] || '');
       });
+  };
+  const put = (club: string): { club: string; t: string[]; e: string[]; place: string } => {
+    const k = norm(club);
+    if (!dirBy[k]) {
+      dirBy[k] = { club, t: [], e: [], place: '' };
+      order.push(k);
+    }
+    return dirBy[k];
+  };
+  if (dirList && dirList.length)
+    dirList.forEach((c) => {
+      if (dirBy[norm(c.club)]) return;
+      const d = put(c.club);
+      addTeachers(d, c.teacher, c.teacherEmail);
+      d.place = c.place;
+    });
+  else if (list && list.some((c) => !!c.teacher)) list.forEach((c) => addTeachers(put(c.club), c.teacher, c.teacherEmail));
+  let filled = 0;
+  const teachersOnly = people.filter((p) => !!p.email && !/^\d/.test(p.email));
+  order.forEach((k) => {
+    const d = dirBy[k];
+    d.e = d.e.map((e, i) => {
+      if (e) return e;
+      const hit = Array.from(new Set(teachersOnly.filter((p) => norm(p.name) === norm(d.t[i])).map((p) => p.email.toLowerCase())));
+      if (hit.length !== 1) return '';
+      filled++;
+      return hit[0];
+    });
   });
-  return order
-    .map((k) => by[k])
-    .sort((a, b) => (a.c.id < b.c.id ? -1 : a.c.id > b.c.id ? 1 : 0))
-    .map((x) => [x.c.id, x.c.name, x.c.club, x.t.join(', '), x.e.some((e) => e) ? x.e.join(', ') : '']);
+  const dir = order.length ? order.map((k) => dirBy[k]).map((d) => [d.club, d.t.join(', '), d.e.some((e) => e) ? d.e.join(', ') : '', d.place]) : undefined;
+  let members: string[][] | undefined;
+  if (list) {
+    const seen: { [k: string]: true } = {};
+    members = list
+      .slice()
+      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : a.row - b.row))
+      .map((c) => [c.id, c.name, dirBy[norm(c.club)] ? dirBy[norm(c.club)].club : c.club])
+      .filter((r) => {
+        const k = `${r[0]}|${norm(r[2])}`;
+        if (seen[k]) return false;
+        seen[k] = true;
+        return true;
+      });
+  }
+  return { dir, members, filled };
 }
 
 /**

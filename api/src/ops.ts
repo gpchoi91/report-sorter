@@ -937,9 +937,9 @@ export const OPS: IOp[] = [
       let clubs: Awaited<ReturnType<typeof readClubs>> | undefined;
       try {
         clubs = await readClubs(ctx.graph, ctx.data.settingsLoc, currentSchoolYear());
-        if (!clubs) notes.push('동아리 편성이 아직 없어 동아리 선생님은 빠졌습니다.');
+        if (!clubs) notes.push('학생 동아리 편성이 아직 없어 동아리 선생님은 빠졌습니다.');
       } catch {
-        notes.push('동아리 편성을 읽지 못해 동아리 선생님이 빠졌습니다.');
+        notes.push('동아리 목록·편성을 읽지 못해 동아리 선생님이 빠졌습니다.');
       }
       const clubList = clubs ? clubs.list : [];
       const want = str(a, 'student');

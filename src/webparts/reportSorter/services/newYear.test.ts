@@ -6,7 +6,9 @@ import {
   checkHomerooms,
   checkSchedule,
   checkStudents,
-  clubRows,
+  checkClubList,
+  clubPlanRows,
+  readClubList,
   detailRows,
   detectKind,
   diffRoster,
@@ -242,17 +244,61 @@ describe('새 학년도: 우리 반 파일', () => {
       ['1', '1', '2', '이두리', '10102', 'b@s.kr', '2010.04.05.', '010-2222-3333', '', '']
     ]);
   });
-  it('지도 교사가 둘이면 한 줄에 쉼표로', () => {
+  it('옛 한 파일 모양: 지도 교사 칸으로 동아리 목록을 만들고, 편성은 학생·동아리 한 줄씩', () => {
     const cl = readClubs([
       ['학번', '이름', '동아리명', '지도 교사', '지도 교사 이메일'],
       ['10102', '나', '밴드', '김영수', 'k@s.kr'],
       ['10102', '나', '밴드', '이민지', 'l@s.kr'],
       ['10101', '가', '과학', '박,최', 'p@s.kr, c@s.kr']
     ]).list;
-    expect(clubRows(cl)).toEqual([
-      ['10101', '가', '과학', '박, 최', 'p@s.kr, c@s.kr'],
-      ['10102', '나', '밴드', '김영수, 이민지', 'k@s.kr, l@s.kr']
+    const r = clubPlanRows(cl, undefined);
+    expect(r.dir).toEqual([
+      ['밴드', '김영수, 이민지', 'k@s.kr, l@s.kr', ''],
+      ['과학', '박, 최', 'p@s.kr, c@s.kr', '']
     ]);
+    expect(r.members).toEqual([
+      ['10101', '가', '과학'],
+      ['10102', '나', '밴드']
+    ]);
+  });
+  it('두 파일 모양: 목록의 동아리 이름에 맞추고, 비어 있는 담당 교사 이메일은 이름이 한 분과만 맞을 때 채움', () => {
+    const dir = readClubList([
+      ['동아리명', '담당 교사', '담당 교사 이메일', '수업 위치'],
+      ['로봇 공학', '김로봇', '', '과학실'],
+      ['방송', '박방송', 'b@s.kr', '방송실']
+    ]);
+    expect(dir.issues).toEqual([]);
+    const cl = readClubs([
+      ['학번', '이름', '동아리명'],
+      ['10101', '가', '로봇공학'],
+      ['10102', '나', '방송']
+    ]).list;
+    const r = clubPlanRows(cl, dir.list, [
+      { name: '김로봇', email: 'kim@s.kr' },
+      { name: '김로봇', email: '26_10101@s.kr' }
+    ]);
+    expect(r.dir).toEqual([
+      ['로봇 공학', '김로봇', 'kim@s.kr', '과학실'],
+      ['방송', '박방송', 'b@s.kr', '방송실']
+    ]);
+    expect(r.members).toEqual([
+      ['10101', '가', '로봇 공학'],
+      ['10102', '나', '방송']
+    ]);
+    expect(r.filled).toBe(1);
+    expect(checkClubs(cl, undefined, dir.list)).toEqual([]);
+    expect(checkClubs([{ ...cl[0], club: '없는동아리' }], undefined, dir.list).map((i) => i.text).join(' ')).toContain('동아리 목록에 없는');
+  });
+  it('동아리 목록 검사: 같은 동아리 두 줄은 오류, 담당 교사 빈 동아리·모르는 이메일은 경고', () => {
+    const dir = readClubList([
+      ['동아리명', '담당 교사', '담당 교사 이메일', '수업 위치'],
+      ['방송', '박방송', 'x@s.kr', ''],
+      ['방송', '김', '', ''],
+      ['로봇', '', '', '']
+    ]).list;
+    const is = checkClubList(dir, { 'b@s.kr': true });
+    expect(is.some((i) => i.level === 'error')).toBe(true);
+    expect(is.filter((i) => i.level === 'warn').length).toBeGreaterThanOrEqual(2);
   });
 });
 

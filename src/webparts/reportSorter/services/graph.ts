@@ -559,6 +559,32 @@ export class Graph {
     return undefined;
   }
 
+  /**
+   * 명단에 계정이 없는 학생(전입생 등)의 학교 계정 찾기(읽기만).
+   * guess(짐작한 주소)를 먼저 보고, 없으면 표시 이름이 학번·이름으로 시작하는 학생 계정 중 주소에 학번이 든 것.
+   * 이름이 맞는 학생 계정이 꼭 하나일 때만 그 주소(mail, 없으면 UPN)
+   */
+  public async findStudentAccount(id: string, name: string, guess?: string): Promise<string | undefined> {
+    const sq = (x: string): string => x.replace(/\s/g, '');
+    const fits = (d?: string): boolean => !!d && !!sq(name) && sq(d).indexOf(sq(name)) >= 0;
+    type U = { displayName?: string; mail?: string; userPrincipalName?: string };
+    if (guess) {
+      try {
+        const u = await this.call<U>('GET', `/users/${encodeURIComponent(guess)}?$select=displayName,mail,userPrincipalName`);
+        if (fits(u.displayName)) return u.mail || u.userPrincipalName;
+      } catch (e) {
+        if (!isStatus(e, 404)) throw e;
+      }
+    }
+    const q = (v: string): string => `startswith(displayName,'${v.replace(/'/g, "''")}')`;
+    const r = await this.call<{ value: U[] }>(
+      'GET',
+      `/users?$select=displayName,mail,userPrincipalName&$top=50&$filter=${encodeURIComponent(`${q(name.trim())} or ${q(id)}`)}`
+    );
+    const hit = r.value.filter((u) => isStudentAccount(u.userPrincipalName) && (u.userPrincipalName || '').split('@')[0].indexOf(id) >= 0 && fits(u.displayName));
+    return hit.length === 1 ? hit[0].mail || hit[0].userPrincipalName : undefined;
+  }
+
   /** 학교 계정 전체(부서·직함 포함, User.Read.All 필요) */
   public async listUsers(): Promise<IDirUser[]> {
     const out: IDirUser[] = [];

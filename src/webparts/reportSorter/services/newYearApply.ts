@@ -8,7 +8,9 @@ import { buildTimetable, findLabelValue } from './timetable';
 import { isTestEnv } from './env';
 import { pathMarked } from './testGuard';
 import { loadExcelJS, loadWorkbook, sheetToRows } from './excelSplit';
-import { CLUB_FILE, CLUB_HEADERS, DETAIL_FOLDER, DETAIL_HEADERS, getDetailWriter, targetHeader } from './newYear';
+import { CLUB_LIST_FILE, CLUB_LIST_HEADERS, CLUB_MEMBER_FILE, CLUB_MEMBER_HEADERS, DETAIL_FOLDER, DETAIL_HEADERS, getDetailWriter, targetHeader } from './newYear';
+import { CLUB_LIST_SHEET, CLUB_MEMBER_SHEET, clubListRows } from './myClass';
+import { readClubs } from './myClassStore';
 
 /**
  * 새 학년도 바꾸기의 쓰기: 보관본 만들기 → 명단 엑셀 시트 내용 교체(같은 파일, 엑셀 온라인 API) → 시간표 파일 내용 교체
@@ -44,7 +46,10 @@ export interface INyPlan {
   year: number;
   roster?: { ref: INyFileRef; sheets: INySheetPlan[]; expect: { homerooms?: number; students?: number; courses?: number } };
   schedule?: { ref: INyFileRef; buf: ArrayBuffer; expect: { teachers: number; classes: number } };
-  clubs?: string[][];
+  /** 동아리 목록 줄(머리글 빼고, 동아리명·담당 교사·담당 교사 이메일·수업 위치). 없으면 지금 목록 그대로 */
+  clubList?: string[][];
+  /** 학생 동아리 편성 줄(머리글 빼고, 학번·이름·동아리명) */
+  clubMembers?: string[][];
   details?: { grade: number; cls: number; rows: string[][] }[];
 }
 
@@ -744,15 +749,41 @@ export async function applyPlan(
   // 5) 동아리·학생 상세(명단·시간표가 끝난 뒤. 실패해도 위 결과는 그대로 두고 알림)
   let clubs = 0;
   let details = 0;
-  if (plan.clubs && plan.clubs.length) {
+  const clubAt = `앱 설정 폴더 › ${DETAIL_FOLDER} › ${plan.year}학년도`;
+  if (plan.clubList && plan.clubList.length) {
     try {
-      step('동아리 명단 저장하는 중…');
-      await writeInSettings(graph, data.settingsLoc, `${DETAIL_FOLDER}/${plan.year}학년도/${CLUB_FILE}`, await sheetBook(CLUB_HEADERS, plan.clubs, '동아리'));
-      clubs = plan.clubs.length;
-      done.push(`동아리 명단 ${clubs}줄을 앱 설정 폴더 › ${DETAIL_FOLDER} › ${plan.year}학년도 › ${CLUB_FILE}에 저장했습니다.`);
-      parts.push('동아리');
+      step('동아리 목록 저장하는 중…');
+      await writeInSettings(graph, data.settingsLoc, `${DETAIL_FOLDER}/${plan.year}학년도/${CLUB_LIST_FILE}`, await sheetBook(CLUB_LIST_HEADERS, plan.clubList, CLUB_LIST_SHEET));
+      done.push(`동아리 목록 ${plan.clubList.length}개를 ${clubAt} › ${CLUB_LIST_FILE}에 저장했습니다.`);
+      if (parts.indexOf('동아리') < 0) parts.push('동아리');
     } catch (e) {
-      warnings.push(`동아리 명단을 저장하지 못했습니다: ${friendlyError(e)}`);
+      warnings.push(`동아리 목록을 저장하지 못했습니다: ${friendlyError(e)}`);
+    }
+  }
+  if (plan.clubMembers && plan.clubMembers.length) {
+    try {
+      step('학생 동아리 편성 저장하는 중…');
+      await writeInSettings(graph, data.settingsLoc, `${DETAIL_FOLDER}/${plan.year}학년도/${CLUB_MEMBER_FILE}`, await sheetBook(CLUB_MEMBER_HEADERS, plan.clubMembers, CLUB_MEMBER_SHEET));
+      clubs = plan.clubMembers.length;
+      done.push(`학생 동아리 편성 ${clubs}줄을 ${clubAt} › ${CLUB_MEMBER_FILE}에 저장했습니다.`);
+      if (parts.indexOf('동아리') < 0) parts.push('동아리');
+    } catch (e) {
+      warnings.push(`학생 동아리 편성을 저장하지 못했습니다: ${friendlyError(e)}`);
+    }
+    // 목록을 함께 올리지 않았고 그 학년도 목록도 없으면 지난 학년도 동아리 목록을 옮겨 둔다(담당 교사·수업 위치가 비지 않게)
+    if (!(plan.clubList && plan.clubList.length) && !IN_UNIT_TEST) {
+      try {
+        const cur = await readClubs(graph, data.settingsLoc, plan.year);
+        if (!cur || !cur.dir.length) {
+          const prev = await readClubs(graph, data.settingsLoc, plan.year - 1);
+          if (prev && prev.dir.length) {
+            await writeInSettings(graph, data.settingsLoc, `${DETAIL_FOLDER}/${plan.year}학년도/${CLUB_LIST_FILE}`, await sheetBook(CLUB_LIST_HEADERS, clubListRows(prev.dir).slice(1), CLUB_LIST_SHEET));
+            done.push(`동아리 목록을 함께 올리지 않아 ${plan.year - 1}학년도 동아리 목록 ${prev.dir.length}개를 그대로 옮겼습니다(바뀐 동아리는 '학기 중 다시 올리기'에서 고칩니다).`);
+          } else warnings.push('동아리 목록이 없어 동아리 담당 교사·수업 위치가 비어 보입니다. 동아리 목록을 올려 주세요.');
+        }
+      } catch (e) {
+        warnings.push(`동아리 목록을 확인하지 못했습니다: ${friendlyError(e)}`);
+      }
     }
   }
   if (plan.details && plan.details.length) {

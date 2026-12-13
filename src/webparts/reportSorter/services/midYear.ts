@@ -1,5 +1,5 @@
 import { loadWorkbook, sheetToRows } from './excelSplit';
-import { CLUB_SHEET, DETAIL_SHEET, IClubRow, IStudentDetail, parseClubs, parseStudentDetails } from './myClass';
+import { CLUB_LIST_SHEET, CLUB_MEMBER_SHEET, CLUB_SHEET, DETAIL_SHEET, IClubInfo, IClubRow, IStudentDetail, clubKey, parseClubList, parseClubs, parseStudentDetails } from './myClass';
 import { detectKind, targetHeader } from './newYear';
 
 /**
@@ -25,6 +25,8 @@ const numOf = (v: string | undefined): number => {
 export interface IMidUpload {
   details: IStudentDetail[];
   clubs: IClubRow[];
+  /** 동아리 목록 시트(2.3.0): 적은 동아리만 더하거나 고침 */
+  clubList: IClubInfo[];
   /** 수강(학생편성현황 모양) 시트: 머리글 줄 포함 그대로 */
   enroll?: { rows: string[][]; from: string };
   /** 읽은 시트 설명(화면 표시) */
@@ -49,15 +51,23 @@ export async function readMidUpload(files: { name: string; buf: ArrayBuffer }[])
 }
 
 export function midUploadFromSheets(sheets: { file: string; sheet: string; rows: string[][] }[]): IMidUpload {
-  const out: IMidUpload = { details: [], clubs: [], used: [], warnings: [] };
+  const out: IMidUpload = { details: [], clubs: [], clubList: [], used: [], warnings: [] };
   const enrollParts: { rows: string[][]; from: string }[] = [];
   const other: string[] = [];
   for (const s of sheets) {
     const where = `${s.file} › ${s.sheet}`;
     const name = s.sheet.trim();
     const auto = detectKind(s.rows);
-    const kind: 'detail' | 'club' | 'enroll' | undefined =
-      auto === 'enroll' || name === ENROLL_SHEET ? 'enroll' : name === CLUB_SHEET || auto === 'club' ? 'club' : name === DETAIL_SHEET || auto === 'student' ? 'detail' : undefined;
+    const kind: 'detail' | 'club' | 'clubList' | 'enroll' | undefined =
+      auto === 'enroll' || name === ENROLL_SHEET
+        ? 'enroll'
+        : name === CLUB_LIST_SHEET || auto === 'clubList'
+          ? 'clubList'
+          : name === CLUB_MEMBER_SHEET || name === CLUB_SHEET || auto === 'club'
+            ? 'club'
+            : name === DETAIL_SHEET || auto === 'student'
+              ? 'detail'
+              : undefined;
     const hasData = s.rows.filter((r) => r.some((v) => String(v || '').trim())).length > 1;
     if (!kind) {
       if (hasData && (auto === 'course' || auto === 'homeroom')) other.push(where);
@@ -76,7 +86,13 @@ export function midUploadFromSheets(sheets: { file: string; sheet: string; rows:
         if (!r.list.length) continue;
         out.clubs.push(...r.list);
         out.warnings.push(...r.warnings);
-        out.used.push(`${where}: 동아리 ${r.list.length}줄`);
+        out.used.push(`${where}: 학생 동아리 ${r.list.length}줄`);
+      } else if (kind === 'clubList') {
+        const r = parseClubList(s.rows);
+        if (!r.list.length) continue;
+        out.clubList.push(...r.list);
+        out.warnings.push(...r.warnings.filter((w) => w.indexOf('담당 교사가 비어') < 0));
+        out.used.push(`${where}: 동아리 목록 ${r.list.length}개`);
       } else {
         if (targetHeader(s.rows, 'enroll') < 0) {
           out.warnings.push(`${where}: 수강 시트에서 '반·번호·성명·개설강의실' 머리글을 찾지 못해 건너뛰었습니다.`);
@@ -234,6 +250,51 @@ export function mergeClubList(prev: IClubRow[], upload: IClubRow[]): { list: ICl
     changes.push({ id, name, kind, before, after: clubText(mine) });
   }
   return { list, changes };
+}
+
+/** 동아리 목록 한 줄의 바뀜(학기 중 다시 올리기, 2.3.0) */
+export interface IClubDirChange {
+  club: string;
+  kind: 'add' | 'update' | 'same';
+  before: string;
+  after: string;
+}
+
+const dirText = (d: IClubInfo | undefined): string =>
+  d ? [d.teachers.map((t) => t.name).join(', ') || '담당 교사 없음', d.place].filter((x) => !!x).join(' · ') : '';
+
+/**
+ * 동아리 목록 합치기: 올린 동아리만 더하거나 고친다(비운 칸은 지금 값 그대로). 목록에 없는 동아리는 그대로.
+ * rows: 2.2 이전 모양으로 올린 학생 줄(지도 교사 있음). 목록에 없는 동아리는 그 지도 교사로 새 줄을 만든다.
+ */
+export function mergeClubDir(prev: IClubInfo[], upload: IClubInfo[], rows: IClubRow[] = []): { dir: IClubInfo[]; changes: IClubDirChange[] } {
+  const dir = prev.map((d) => ({ ...d, teachers: d.teachers.map((t) => ({ ...t })) }));
+  const changes: IClubDirChange[] = [];
+  const find = (club: string): IClubInfo | undefined => dir.filter((d) => clubKey(d.club) === clubKey(club))[0];
+  upload.forEach((u) => {
+    const cur = find(u.club);
+    if (!cur) {
+      const d = { club: u.club, teachers: u.teachers.map((t) => ({ ...t })), place: u.place || '' };
+      dir.push(d);
+      changes.push({ club: u.club, kind: 'add', before: '', after: dirText(d) });
+      return;
+    }
+    const before = dirText(cur);
+    if (u.teachers.length) {
+      // 이메일을 비워 올렸으면 같은 이름 선생님의 지금 이메일을 둔다
+      cur.teachers = u.teachers.map((t) => (t.email ? { ...t } : cur.teachers.filter((c) => c.name === t.name)[0] || { ...t }));
+    }
+    if (u.place) cur.place = u.place;
+    const after = dirText(cur);
+    changes.push({ club: cur.club, kind: before === after && JSON.stringify(cur.teachers) === JSON.stringify(prev.filter((p) => clubKey(p.club) === clubKey(cur.club))[0].teachers) ? 'same' : 'update', before, after });
+  });
+  rows.forEach((r) => {
+    if (!r.teachers.length || find(r.club)) return;
+    const d = { club: r.club, teachers: r.teachers.map((t) => ({ ...t })), place: r.place || '' };
+    dir.push(d);
+    changes.push({ club: r.club, kind: 'add', before: '', after: dirText(d) });
+  });
+  return { dir, changes };
 }
 
 // ---------------------------------------------------------------- 수강(학생편성현황) 합치기

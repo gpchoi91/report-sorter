@@ -118,9 +118,9 @@ export async function buildStudentExport(graph: Graph, config: IAppConfig, data:
   try {
     const r = await readClubs(graph, data.settingsLoc, year);
     clubs = r ? r.list : [];
-    if (!r) notes.push('동아리 편성이 아직 없어 동아리 칸은 비어 있습니다.');
+    if (!r) notes.push('학생 동아리 편성이 아직 없어 동아리 칸은 비어 있습니다.');
   } catch (e) {
-    notes.push(`동아리 편성을 읽지 못했습니다(동아리 칸 빈칸). ${friendlyError(e)}`);
+    notes.push(`동아리 목록·편성을 읽지 못했습니다(동아리 칸 빈칸). ${friendlyError(e)}`);
   }
 
   let moves: IEnrollMove[] | undefined;

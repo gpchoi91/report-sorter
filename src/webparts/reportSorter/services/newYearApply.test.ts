@@ -615,16 +615,19 @@ describe('새 학년도 바꾸기: 쓰다가 실패하면 자동 복구', () => 
 describe('새 학년도 바꾸기: 동아리·학생 상세·이어받기', () => {
   it('동아리 저장이 실패해도 명단 결과는 그대로 두고 알린다', async () => {
     const f = fake(sheetHr2(), { failClub: true });
-    const r = await run(f, { ...planHr(ROWS2, 2), clubs: [['10101', '가', '축구부', '김', '']] });
+    const r = await run(f, { ...planHr(ROWS2, 2), clubList: [['축구부', '김', '', '운동장']], clubMembers: [['10101', '가', '축구부']] });
     expect(r.ok).toBe(true);
-    expect(r.warnings.join(' ')).toContain('동아리 명단을 저장하지 못했습니다');
+    expect(r.warnings.join(' ')).toContain('동아리 목록을 저장하지 못했습니다');
+    expect(r.warnings.join(' ')).toContain('학생 동아리 편성을 저장하지 못했습니다');
   });
 
   it('동아리만 올려도 저장하고, 보관본이 없으니 되돌리기 대상이 아니다', async () => {
     const f = fake({});
-    const r = await run(f, { year: 2027, clubs: [['10101', '가', '축구부', '김', '']] });
+    const r = await run(f, { year: 2027, clubList: [['축구부', '김', '', '운동장']], clubMembers: [['10101', '가', '축구부']] });
     expect(r.ok).toBe(true);
-    expect(f.calls.some((c) => c.indexOf('UPLOAD 설정/우리 반/2027학년도/동아리 편성.xlsx') === 0)).toBe(true);
+    expect(f.calls.some((c) => c.indexOf('UPLOAD 설정/우리 반/2027학년도/동아리 목록.xlsx') === 0)).toBe(true);
+    expect(f.calls.some((c) => c.indexOf('UPLOAD 설정/우리 반/2027학년도/학생 동아리 편성.xlsx') === 0)).toBe(true);
+    expect(f.calls.some((c) => c.indexOf('UPLOAD 설정/우리 반/2027학년도/동아리 편성.xlsx') === 0)).toBe(false);
     expect(rollbackTarget([r.history!])).toBeUndefined();
   });
 

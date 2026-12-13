@@ -1,6 +1,6 @@
 import { loadExcelJS } from './excelSplit';
-import { CLUB_HEADERS, DETAIL_HEADERS, NY_LABEL, NyKind, detectKind, fieldOfHeader, isPiiHeader } from './newYear';
-import { CLUB_SHEET, DETAIL_SHEET } from './myClass';
+import { CLUB_LIST_HEADERS, CLUB_MEMBER_HEADERS, DETAIL_HEADERS, NY_LABEL, NyKind, detectKind, fieldOfHeader, isPiiHeader } from './newYear';
+import { CLUB_LIST_SHEET, CLUB_MEMBER_SHEET, DETAIL_SHEET } from './myClass';
 
 /**
  * 새 학년도 바꾸기에 올릴 빈 엑셀 양식. 머리글은 앱이 알아보는 이름(newYear.ts detectKind)과 같게 만든다.
@@ -8,14 +8,15 @@ import { CLUB_SHEET, DETAIL_SHEET } from './myClass';
  */
 export type NyTemplateKind = NyKind | 'schedule';
 
-export const TEMPLATE_KINDS: NyTemplateKind[] = ['homeroom', 'student', 'course', 'enroll', 'club', 'schedule'];
+export const TEMPLATE_KINDS: NyTemplateKind[] = ['homeroom', 'student', 'course', 'enroll', 'clubList', 'club', 'schedule'];
 
 export const DEFAULT_HEADERS: Record<NyKind, string[]> = {
   homeroom: ['학년', '반', '담임', '담임 이메일'],
   student: ['학년', '반', '번호', '이름', '계정', '생년월일', '학생 전화', '보호자 전화'],
   course: ['학년', '블록', '이동반', '과목', '개설강의실', '교사'],
   enroll: ['학년도', '학기', '학년', '반', '번호', '성명', '개설과목', '개설강의실'],
-  club: CLUB_HEADERS
+  clubList: CLUB_LIST_HEADERS,
+  club: CLUB_MEMBER_HEADERS
 };
 
 /** 시트 이름(엑셀 시트 이름은 31자, 괄호·대괄호 일부 못 씀) */
@@ -24,7 +25,8 @@ const SHEET: Record<NyKind, string> = {
   student: '학생 명단',
   course: '이동반 편성',
   enroll: '학생편성현황',
-  club: '동아리 명단'
+  clubList: '동아리 목록',
+  club: '학생 동아리 편성'
 };
 
 /** 양식 안 설명 시트 이름(올릴 때 이 시트는 자료로 보지 않음) */
@@ -68,10 +70,19 @@ const HELP: Record<NyTemplateKind, string[]> = {
     "개설강의실은 이동반 편성의 '개설강의실'과 같은 이름이어야 합니다.",
     '수업은 이동반 편성과 학생편성현황 두 파일을 함께 올려야 바뀝니다.'
   ],
+  clubList: [
+    '학기 초에 동아리가 정해지면 한 줄에 동아리 하나씩 적습니다.',
+    `담당 교사가 두 분이면 쉼표로 나눠 적습니다(예: 김가, 이나). ${SAME_NAME}`,
+    '담당 교사 이메일은 비워 두어도 됩니다. 학교 계정에 같은 이름 선생님이 한 분이면 앱이 채웁니다. 두 분이면 쉼표 순서대로 적습니다.',
+    '수업 위치에는 동아리 활동 교실을 적습니다(예: 과학실, 302호).',
+    "학생은 '학생 동아리 편성' 양식에 적습니다. 학생 쪽 동아리명은 이 목록의 동아리명과 같게 적어야 담당 교사·수업 위치가 붙습니다.",
+    '동아리 목록은 앱 설정 폴더에 따로 저장되고 모든 선생님이 볼 수 있습니다.'
+  ],
   club: [
-    '한 줄에 학생 한 명씩 적습니다. 학번은 5자리(예: 10101)입니다.',
-    `지도 교사가 두 분이면 쉼표로 나눠 적습니다(예: 김가, 이나). ${SAME_NAME}`,
-    '동아리 명단은 앱 설정 폴더에 따로 저장되고 모든 선생님이 볼 수 있습니다. 전화번호 같은 개인정보는 적지 않습니다.'
+    '한 줄에 학생 한 명씩 적습니다. 학번은 5자리(예: 10101)입니다. 두 동아리에 든 학생은 두 줄로 적습니다.',
+    "동아리명은 '동아리 목록'에 적은 이름과 같게 적습니다. 담당 교사·수업 위치는 동아리 목록에서 저절로 붙으므로 여기에는 적지 않습니다.",
+    '동아리 목록을 함께 올리지 않으면 지금 동아리 목록을 그대로 씁니다.',
+    '학생 동아리 편성은 앱 설정 폴더에 따로 저장되고 모든 선생님이 볼 수 있습니다. 전화번호 같은 개인정보는 적지 않습니다.'
   ],
   schedule: [
     "'교사' 시트는 선생님마다 한 줄, '학급' 시트는 반마다 한 줄입니다(예: 1-1).",
@@ -96,7 +107,7 @@ export function templatePii(h: string): boolean {
 /** 학생 양식에 옮겨도 되는 지금 명단 열(허용 목록) */
 const STUDENT_EXTRA = ['학번', '비고', '메모', '학적', '학적상태', '상태'];
 /** 담임 양식에 옮기면 다른 종류로 잘못 알아보는 열 */
-const HOMEROOM_SKIP = ['name', 'id', 'email', 'club', 'clubTeacher', 'clubTeacherEmail', 'num'];
+const HOMEROOM_SKIP = ['name', 'id', 'email', 'club', 'clubTeacher', 'clubTeacherEmail', 'clubPlace', 'num'];
 
 /**
  * 담임·학생 양식 머리글: 지금 명단 시트의 열 순서를 그대로 쓰고(지금 줄을 복사해 붙여도 맞게),
@@ -200,15 +211,16 @@ export async function buildTemplate(kind: NyTemplateKind, year: number, header?:
 
 /**
  * 관리 › 새 학년도·학생 자료 › 학기 중 다시 올리기 양식(1.72.1 → 1.77.0 한 파일로).
- * 시트 '학생'(학생 정보)·'수강'(선택 과목, 학생편성현황 모양)·'동아리'. 쓰는 시트만 채우면 되고, 적은 학생만 더하거나 고친다.
+ * 시트 '학생'(학생 정보)·'수강'(선택 과목, 학생편성현황 모양)·'학생 동아리'·'동아리 목록'(2.3.0). 쓰는 시트만 채우면 되고, 적은 학생·동아리만 더하거나 고친다.
  */
-export const MID_SHEETS = { detail: DETAIL_SHEET, enroll: '수강', club: CLUB_SHEET };
+export const MID_SHEETS = { detail: DETAIL_SHEET, enroll: '수강', club: CLUB_MEMBER_SHEET, clubList: CLUB_LIST_SHEET };
 const MID_HELP = [
   '전입생이 오거나 몇몇 학생 정보가 바뀌었을 때 그 학생만 적어 올립니다. 파일에 없는 학생은 그대로 두고 빠지지 않습니다.',
-  "쓰는 시트만 채웁니다. 예: 전입생 한 명이면 '학생'에 한 줄, '수강'에 그 학생 수업 수만큼, '동아리'에 한 줄.",
+  "쓰는 시트만 채웁니다. 예: 전입생 한 명이면 '학생'에 한 줄, '수강'에 그 학생 수업 수만큼, '학생 동아리'에 한 줄.",
   "학생: 한 줄에 학생 한 명. 학년·반·번호는 숫자만(또는 학번 5자리, 예: 10101). 생년월일은 2009.03.03.처럼 적습니다. 비워 둔 칸은 지금 값을 그대로 둡니다(지우지 않음).",
   "수강: 한 줄에 학생 한 명의 수업 하나(한 학생이 여러 줄). 개설강의실은 지금 이동반 편성의 '개설강의실'과 같은 이름이어야 수업 선생님과 연결됩니다. 올린 학생의 수강은 이 줄들로 통째로 바뀝니다(그 학생의 빠진 수업도 지워짐). 나이스 학생편성현황에서 그 학생 줄만 복사해 붙여도 됩니다.",
-  "동아리: 한 줄에 학생 한 명. 지도 교사가 두 분이면 쉼표로 나눠 적고(예: 김가, 이나), 지도 교사 이메일도 같은 순서로 적습니다. 올린 학생의 동아리만 바뀝니다.",
+  "학생 동아리: 한 줄에 학생 한 명(두 동아리면 두 줄). 동아리명은 동아리 목록과 같은 이름으로 적습니다. 담당 교사·수업 위치는 동아리 목록에서 붙습니다. 올린 학생의 동아리만 바뀝니다.",
+  "동아리 목록: 새 동아리가 생기거나 담당 교사·수업 위치가 바뀐 동아리만 적습니다. 적은 동아리만 더하거나 고치고, 비워 둔 칸은 지금 값을 그대로 둡니다. 담당 교사 이메일은 비워 두면 앱이 학교 계정에서 찾아 채웁니다.",
   '담임이 앱에서 적은 전화·비고·상담 기록과 명단 상태는 그대로 남습니다.',
   `${SAME_NAME}`,
   '이 파일에는 학생 개인정보가 들어갑니다. 올린 뒤에는 내 컴퓨터의 파일을 지우고, 메신저·메일로 주고받지 않습니다.'
@@ -223,7 +235,8 @@ export function midYearTemplateSheets(enrollHeader?: string[]): { name: string; 
   return [
     { name: MID_SHEETS.detail, rows: [DETAIL_HEADERS.slice()], headRow: 1 },
     { name: MID_SHEETS.enroll, rows: [enroll.slice()], headRow: 1 },
-    { name: MID_SHEETS.club, rows: [CLUB_HEADERS.slice()], headRow: 1 }
+    { name: MID_SHEETS.club, rows: [CLUB_MEMBER_HEADERS.slice()], headRow: 1 },
+    { name: MID_SHEETS.clubList, rows: [CLUB_LIST_HEADERS.slice()], headRow: 1 }
   ];
 }
 export async function buildMidYearTemplate(year: number, enrollHeader?: string[]): Promise<ArrayBuffer> {
