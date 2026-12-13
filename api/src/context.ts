@@ -7,7 +7,7 @@ import { DEFAULT_CONFIG, IAppConfig, IAppData, featureState, isAdmin, loadAppDat
 import { envName, isTestEnv, setAppEnv } from '../../src/webparts/reportSorter/services/env';
 import { Graph, ITokenProvider } from '../../src/webparts/reportSorter/services/graph';
 import { homeAccess } from '../../src/webparts/reportSorter/services/access';
-import { shortName } from '../../src/webparts/reportSorter/services/classify';
+import { IHomeroom, shortName } from '../../src/webparts/reportSorter/services/classify';
 import { isM365Manager } from '../../src/webparts/reportSorter/services/config';
 import { myDepts } from '../../src/webparts/reportSorter/services/training';
 import { KeyRole } from './secret';
@@ -26,6 +26,8 @@ export interface IAccess {
   training: boolean;
   /** 담임 반(학년-반) */
   myClasses: string[];
+  /** 담임 반(앱 명단의 줄 그대로) */
+  myHomerooms: IHomeroom[];
 }
 
 export interface ICtx {
@@ -76,7 +78,8 @@ export function accessOf(cfg: IAppConfig, data: IAppData): IAccess {
     duty: !!a && a.duty,
     m365: admin || isM365Manager(data.settings, mail),
     training,
-    myClasses: ((a && a.myClasses) || []).map((h) => `${h.grade}-${h.cls}`)
+    myClasses: ((a && a.myClasses) || []).map((h) => `${h.grade}-${h.cls}`),
+    myHomerooms: (a && a.myClasses) || []
   };
 }
 

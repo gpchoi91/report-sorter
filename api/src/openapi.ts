@@ -2,6 +2,12 @@
 import { IParam, OPS } from './ops';
 
 function schemaOf(p: IParam): Record<string, unknown> {
+  if (p.type === 'array' && p.items === 'file')
+    return {
+      type: 'array',
+      items: { type: 'object', required: ['name', 'base64'], properties: { name: { type: 'string', description: '파일 이름(폴더 경로 포함 가능)' }, base64: { type: 'string', description: '파일 내용(base64)' } } },
+      description: p.desc
+    };
   if (p.type === 'array') return { type: 'array', items: { type: p.items || 'string' }, description: p.desc };
   return { type: p.type, description: p.desc };
 }

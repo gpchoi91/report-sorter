@@ -10,7 +10,7 @@ import { hashKey, newApiKey, newTokenKey, roleOfKey, seal, tokenKeyFrom, unseal 
 import { DirStore, parseConnectionString, sharedKeySignature } from '../src/blob';
 import { KeyBook } from '../src/keys';
 import { createServer } from '../src/server';
-import { OPS, TEACHER_KEY_OPS, opAllowed, findOp } from '../src/ops';
+import { OPS, TEACHER_KEY_OPS, opAllowed, findOp, decodeFiles, parseClass, pickHomeroom, pickStudents, reportMatrix, UPLOAD_BODY_MAX } from '../src/ops';
 import { featureOpen, ICtx } from '../src/context';
 
 const tk = (): Buffer => tokenKeyFrom(newTokenKey()) as Buffer;
@@ -81,7 +81,7 @@ test('Blob 공유 키 서명: 문서의 문자열 모양', () => {
 function fakeCtx(keyRole: 'admin' | 'teacher', admin: boolean, features: Record<string, { mode: string }> = {}): ICtx {
   return {
     keyRole,
-    access: { admin, classChange: false, duty: false, m365: false, training: false, myClasses: [] },
+    access: { admin, classChange: false, duty: false, m365: false, training: false, myClasses: [], myHomerooms: [] },
     data: { settings: { features } }
   } as unknown as ICtx;
 }
@@ -292,5 +292,107 @@ test('잘못된 본문과 없는 주소'
     assert.match(await g.text(), /send-chat/);
     const o = (await (await fetch(`${base}/openapi.json`)).json()) as { paths: Record<string, unknown> };
     assert.ok(o.paths['/v1/ops/send-chat']);
+  });
+});
+
+test('피클용 선생님 기능: 우리 반 보고서·비밀번호, 수업·분반, 보고서 올리기, 연수증', () => {
+  const want: [string, string, boolean][] = [
+    ['class-reports', 'myclass', false],
+    ['class-password-reset', 'myclass', true],
+    ['courses', 'lookup', false],
+    ['report-upload', 'upload', true],
+    ['training-submit', 'training', true]
+  ];
+  for (const [name, feature, write] of want) {
+    const op = findOp(name)!;
+    assert.ok(op, name);
+    assert.equal(op.level, 'teacher', name);
+    assert.equal(op.feature, feature, name);
+    assert.equal(!!op.write, write, name);
+    assert.ok(TEACHER_KEY_OPS.indexOf(name) >= 0, `${name}: 선생님용 키에 열림`);
+  }
+  assert.deepEqual(findOp('class-password-reset')!.secret, ['password']);
+  assert.ok(findOp('report-upload')!.maxBody! > 256 * 1024);
+  // 기능이 앱에서 안 열려 있으면 선생님 키로도 안 됨(우리 반·연수는 기본이 관리자만)
+  assert.equal(opAllowed(fakeCtx('teacher', false), findOp('class-reports')!).ok, false);
+  assert.equal(opAllowed(fakeCtx('teacher', false), findOp('training-submit')!).ok, false);
+  assert.equal(opAllowed(fakeCtx('teacher', false), findOp('courses')!).ok, true);
+  assert.equal(opAllowed(fakeCtx('teacher', false), findOp('report-upload')!).ok, true);
+});
+
+test('담임 반 고르기: 내 반만, 둘이면 물어봄', () => {
+  assert.deepEqual(parseClass('2-3'), { grade: 2, cls: 3 });
+  assert.deepEqual(parseClass('2학년 3반'), { grade: 2, cls: 3 });
+  assert.deepEqual(parseClass('203'), { grade: 2, cls: 3 });
+  assert.equal(parseClass('반'), undefined);
+  const hr = (g: number, c: number) => ({ grade: g, cls: c, teacherName: 't' }) as never;
+  const ctx = (mine: unknown[]) => ({ access: { myHomerooms: mine }, data: { homerooms: [hr(1, 1), hr(2, 3), hr(3, 5)] } }) as never;
+  assert.equal(pickHomeroom(ctx([hr(2, 3)]), '').cls, 3);
+  assert.throws(() => pickHomeroom(ctx([]), ''), /담임 반이 없습니다/);
+  assert.throws(() => pickHomeroom(ctx([hr(2, 3), hr(3, 5)]), ''), /둘 이상/);
+  assert.equal(pickHomeroom(ctx([hr(2, 3), hr(3, 5)]), '3-5').grade, 3);
+  assert.throws(() => pickHomeroom(ctx([hr(2, 3)]), '1-1'), /담임 반이 아닙니다/);
+  // 관리자(관리자용 키)만 다른 반 보고서 보기
+  assert.equal(pickHomeroom(ctx([hr(2, 3)]), '1-1', true).grade, 1);
+});
+
+test('우리 반 보고서 셈: 낸·안 낸·활동만 한 학생, 띄어쓰기 다른 활동명은 하나', () => {
+  const st = (num: number, name: string) => ({ grade: 2, cls: 3, num, name });
+  const roster = [st(2, '나'), st(1, '가'), st(3, '다')];
+  const row = (id: string, activity: string, status = '', fileName = 'a.hwp') => ({ studentId: id, name: '', activity, when: '', teacher: '김선생', fileName, url: '', description: '', areas: '', remark: '', status });
+  const m = reportMatrix(roster, [
+    row('20301', '독서 토론'),
+    row('20302', '독서토론', '미제출(활동 참여)', ''),
+    row('20399', '독서 토론'),
+    row('20303', '진로', '나중에 제출함')
+  ]);
+  assert.equal(m.students, 3);
+  assert.equal(m.activities.length, 1, '취소·나중에 제출만 있는 활동은 빠짐');
+  const a = m.activities[0];
+  assert.equal(a.name, '독서 토론');
+  assert.equal(a.done, 1);
+  assert.deepEqual(a.missing.map((x) => x.num), [2, 3]);
+  assert.deepEqual(a.joined, [{ num: 2, name: '나' }]);
+  assert.equal(m.notInRoster, 1);
+});
+
+test('비밀번호 바꿀 학생 고르기', () => {
+  const st = (num: number, name: string) => ({ grade: 2, cls: 3, num, name, email: `s${num}@x` });
+  const roster = [st(1, '김가람'), st(2, '이나래'), st(3, '김가온')];
+  assert.equal(pickStudents(roster, ['전체']).length, 3);
+  assert.deepEqual(pickStudents(roster, ['2', '20303', '2번']).map((s) => s.num), [2, 3]);
+  assert.deepEqual(pickStudents(roster, ['이나래']).map((s) => s.num), [2]);
+  assert.throws(() => pickStudents(roster, ['김가']), /여러 학생/);
+  assert.throws(() => pickStudents(roster, ['박하늘']), /찾지 못한/);
+  assert.throws(() => pickStudents(roster, ['20401']), /찾지 못한/, '다른 반 학번은 안 됨');
+  assert.throws(() => pickStudents(roster, []), /students/);
+});
+
+test('파일 받기(base64): 머리 떼기, 경로 정리, 크기·개수 한도', () => {
+  const b = Buffer.from('안녕').toString('base64');
+  const f = decodeFiles({ files: [{ name: '../1학년 4반//가.hwp', base64: `data:application/octet-stream;base64,${b}` }] });
+  assert.equal(f[0].name, '가.hwp');
+  assert.equal(f[0].path, '1학년 4반/가.hwp');
+  assert.equal(Buffer.from(f[0].data).toString(), '안녕');
+  assert.throws(() => decodeFiles({}), /files/);
+  assert.throws(() => decodeFiles({ files: [{ name: 'a', base64: '!!' }] }), /base64/);
+  assert.throws(() => decodeFiles({ files: [{ name: 'a', base64: Buffer.alloc(11).toString('base64') }] }, 'files', { file: 10, total: 100, count: 5 }), /MB까지/);
+  assert.throws(() => decodeFiles({ files: [1, 2, 3].map((i) => ({ name: `${i}`, base64: b })) }, 'files', { file: 100, total: 100, count: 2 }), /2개까지/);
+});
+
+test('서버: 비밀번호는 주소에 못 넣음, 파일 받는 작업만 큰 본문 허용', async () => {
+  await withServer(async (base, calls) => {
+    const s = await j(post(`${base}/setup/start`, { label: '피클', mode: 'device' }));
+    await j(post(`${base}/setup/poll`, { flowId: s.body.flowId }));
+    const key = String((await j(post(`${base}/setup/poll`, { flowId: s.body.flowId }))).body.key);
+    const r1 = await j(post(`${base}/v1/ops/class-password-reset?password=Abcd1234!`, { students: ['1'] }, key));
+    assert.equal(r1.status, 400);
+    assert.equal(calls.length, 0);
+    const r2 = await j(post(`${base}/v1/ops/class-password-reset`, { students: ['1'], password: 'Abcd1234!' }, key));
+    assert.equal(r2.status, 200);
+    const big = 'A'.repeat(400 * 1024);
+    assert.equal((await j(post(`${base}/v1/ops/send-chat`, { to: ['a@x'], text: big }, key))).status, 413);
+    assert.equal((await j(post(`${base}/v1/ops/report-upload`, { activity: 'x', files: [{ name: 'a.hwp', base64: big }] }, key))).status, 200);
+    assert.ok(UPLOAD_BODY_MAX > 400 * 1024);
   });
 });
