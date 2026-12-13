@@ -27,6 +27,7 @@ permissions:
 env:
   AZURE_FUNCTIONAPP_NAME: daejin-rs-api
   AZURE_RESOURCE_GROUP: rs-report-sorter
+  API_URL: https://daejin-rs-api-gqgrdha3bvf9gge0.koreacentral-01.azurewebsites.net
 
 concurrency:
   group: rs-api
@@ -86,9 +87,26 @@ jobs:
           package: api-dist
       - name: 살아 있는지 확인
         run: |
-          host=$(az functionapp show -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_FUNCTIONAPP_NAME" --query defaultHostName -o tsv)
-          for i in 1 2 3 4 5 6; do
-            if curl -fsS "https://$host/" ; then echo; exit 0; fi
+          ok=0
+          for i in $(seq 1 12); do
+            if curl -fsS "$API_URL/health" > /dev/null; then ok=1; break; fi
             sleep 10
           done
-          echo "::error::https://$host/ 이 응답하지 않습니다"; exit 1
+          [ "$ok" = 1 ] || { echo "::error::$API_URL 이 응답하지 않습니다"; exit 1; }
+          curl -fsS "$API_URL/"; echo
+          code=$(curl -s -o /dev/null -w '%{http_code}' "$API_URL/v1/ops")
+          echo "키 없이 /v1/ops → $code"
+          [ "$code" = 401 ] || { echo "::error::키 없이 401이어야 합니다"; exit 1; }
+          curl -fsS "$API_URL/setup" | grep -q '키 만들기' || { echo "::error::/setup 화면이 나오지 않습니다"; exit 1; }
+      - name: 시험 키로 읽기 작업 확인(저장소 비밀값 RS_SMOKE_KEY가 있을 때만)
+        env:
+          KEY: ${{ secrets.RS_SMOKE_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then echo "RS_SMOKE_KEY 없음: 건너뜀"; exit 0; fi
+          call() { echo "== $1"; curl -sS -H "Authorization: Bearer $KEY" "$API_URL/v1/ops/$1" | head -c 1500; echo; }
+          call me
+          call "meals?date=$(TZ=Asia/Seoul date +%F)"
+          call school-events
+          call "teachers?q=%EC%B5%9C"
+          call timetable
+          call rooms
