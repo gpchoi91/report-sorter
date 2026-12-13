@@ -2,7 +2,7 @@
  * 실행기 자동 작업 runbook(PowerShell 5.1, 모듈 없이 관리 ID 토큰으로 Graph·SharePoint REST를 부른다).
  * 메일 그룹 runbook(rs-mail-group-members, Exchange)과 섞지 않고 따로 둔다(권한 범위가 다름).
  *
- * 매개변수: Task(au|folder|graduates|calendar|duty|center|check), InputB64(base64 JSON, 작업마다 다름), Scheduled('1' = 예약 실행)
+ * 매개변수: Task(au|folder|graduates|calendar|duty|roster|center|check), InputB64(base64 JSON, 작업마다 다름), Scheduled('1' = 예약 실행)
  * 설정: Automation 변수 RsTaskConfig(JSON, 구독 소유자·기여자만 바꿀 수 있음). 기능을 끄면(features.X.on=false) 그 작업은 하지 않는다.
  * 결과: 출력 마지막 줄 'RS_GRAPH:{json}' + '관리자 기록/실행기 결과 - {Task}.json'(예약 실행도 화면에서 볼 수 있게).
  *
@@ -12,6 +12,10 @@ import { AU_MARK } from './classPassword';
 import { CAL_FILE } from './schoolCal';
 import { SETTINGS_FILE } from './config';
 import { DUTY_KINDS, KIND_SHEET_ROWS, TEACHER_SHEET, dutyFileOf } from './duty';
+import { IN_KINDS, OUT_KINDS } from './enrollment';
+
+/** ⑦ 학생 명단 맞추기: 학적변동에 이 구분으로 빠진 학생은 명단에 그대로 둔다(돌아올 학생, 계정도 그대로) */
+export const ROSTER_KEEP_KINDS = ['휴학'];
 
 /** 담임 비밀번호 권한 목표(앱이 쓰고 실행기가 읽음, 관리자 기록 폴더) */
 export const AU_WANT_FILE = '담임 비밀번호 권한 목표.json';
@@ -20,14 +24,14 @@ export const GRAD_FILE = '졸업생 계정 정리.json';
 
 export const GRAPH_RUNBOOK_NAME = 'rs-graph-tasks';
 /** 메일 그룹 runbook(1~5)과 겹치지 않게 6부터 */
-export const GRAPH_RUNBOOK_VERSION = 9;
+export const GRAPH_RUNBOOK_VERSION = 10;
 
 const SCRIPT = String.raw`<#
   __NAME__  RS_RUNBOOK_VERSION=__VERSION__
   Created by the report-sorter app (Admin > Runner tasks). Do not edit: the app overwrites it.
   Tasks: au (homeroom password rights), folder (admin record folder rights), graduates (approved graduate accounts),
          calendar (public ICS -> settings file), duty (duty excel teacher lists from groups),
-         center (guarded Graph writes for the M365 center), check.
+         roster (enrollment changes -> student roster sheet), center (guarded Graph writes for the M365 center), check.
 #>
 param(
   [Parameter(Mandatory = $true)][string]$Task,
@@ -933,6 +937,249 @@ function Task-Duty($inp) {
   return @{ ok = ($kindErrors.Count -eq 0); kinds = ($work.Count + $kindErrors.Count + @($skipped | Where-Object { $_.why -eq 'no file' }).Count); changes = $changes.ToArray(); skipped = $skipped.ToArray(); kindErrors = $kindErrors.ToArray(); held = $held.ToArray(); unresolved = $unres.ToArray(); history = $hist.ToArray() }
 }
 
+# ---------------------------------------------------------------- roster: enrollment changes -> student roster sheet
+$RW = (ConvertFrom-Json -InputObject (K '__K_ROSTERWORDS__'))
+function Sq($s) { if ($null -eq $s) { return '' }; return (([string]$s) -replace '\s', '') }
+function Cell-Text($v) { if ($null -eq $v) { return '' }; return ([string]$v).Trim() }
+function Cell-Num($v) { $t = Cell-Text $v; $n = 0; if ([int]::TryParse($t, [ref]$n)) { return $n }; $d = 0.0; if ([double]::TryParse($t, [ref]$d)) { return [int][Math]::Floor($d) }; return 0 }
+function Cell-Date($v) {
+  if ($null -eq $v) { return '' }
+  if ($v -is [double] -or $v -is [int] -or $v -is [long] -or $v -is [decimal]) {
+    if ([double]$v -gt 1) { return ([DateTime]'1899-12-30').AddDays([Math]::Floor([double]$v)).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture) }
+    return ''
+  }
+  $m = [regex]::Match(([string]$v).Trim(), '(\d{4})\D+(\d{1,2})\D+(\d{1,2})')
+  if ($m.Success) { return ([int]$m.Groups[1].Value).ToString('0000') + '-' + ([int]$m.Groups[2].Value).ToString('00') + '-' + ([int]$m.Groups[3].Value).ToString('00') }
+  return ''
+}
+function Col-Name([int]$n) { $s = ''; while ($n -gt 0) { $r = ($n - 1) % 26; $s = [string][char](65 + $r) + $s; $n = [int][Math]::Floor(($n - 1) / 26) }; return $s }
+function Addr-Start([string]$a) {
+  $x = $a.Substring($a.LastIndexOf('!') + 1).Split(':')[0].Replace('$', '')
+  $m = [regex]::Match($x, '^([A-Z]+)(\d+)')
+  $col = 0
+  foreach ($ch in $m.Groups[1].Value.ToCharArray()) { $col = $col * 26 + ([int]$ch - 64) }
+  return @{ col = $col; row = [int]$m.Groups[2].Value }
+}
+function Wb-Sheet($f, [string]$sheet) { return ('/drives/' + $f.driveId + '/items/' + $f.itemId + '/workbook/worksheets/' + [uri]::EscapeDataString($sheet)) }
+function Wb-Used($f, [string]$sheet, [string]$what) {
+  $r = G 'GET' ((Wb-Sheet $f $sheet) + '/usedRange(valuesOnly=true)?$select=address,values') $null
+  if ($r.s -eq 404) { throw ('no ' + $what + ' sheet') }
+  if ($r.s -ge 400 -or $r.s -eq 0) { throw ('read ' + $what + ': ' + $r.s + ' ' + $r.e) }
+  return $r.b
+}
+function Wb-Do($f, [string]$sheet, [string]$method, [string]$tail, $body, [string]$what) {
+  $r = G $method ((Wb-Sheet $f $sheet) + $tail) $body
+  if ($r.s -ge 400 -or $r.s -eq 0) { throw ($what + ': ' + $r.s + ' ' + $r.e) }
+}
+function School-Year() { $k = Kst; if ($k.Month -ge 3) { return $k.Year }; return ($k.Year - 1) }
+function Five([int]$g, [int]$c, [int]$n) { return ([string]$g + $c.ToString('00') + $n.ToString('00')) }
+
+# the year's input sheet of the enrollment workbook (same rule as the app)
+function Enroll-Sheet($f, [int]$year) {
+  $r = G 'GET' ('/drives/' + $f.driveId + '/items/' + $f.itemId + '/workbook/worksheets?$select=name') $null
+  if ($r.s -ge 400 -or $r.s -eq 0) { throw ('read enroll: ' + $r.s + ' ' + $r.e) }
+  $names = @(@($r.b.value) | ForEach-Object { [string]$_.name })
+  foreach ($n in $names) { if (($n.Trim() -replace '\s+', ' ') -eq ([string]$year + $RW.yearWord + ' ' + $RW.enrollWord)) { return $n } }
+  $cand = @($names | Where-Object { (Sq $_).StartsWith([string]$year + $RW.yearWord) -and (Sq $_).IndexOf($RW.enrollWord) -gt 0 } | Sort-Object)
+  if ($cand.Count -gt 0) { return $cand[0] }
+  return ''
+}
+
+# latest effective record per student (id|name): @{ id; name; dir (in|out); kind; date }
+function Enroll-Latest($vals) {
+  $hr = -1; $ci = @{}
+  for ($r = 0; $r -lt [Math]::Min($vals.Count, 15) -and $hr -lt 0; $r++) {
+    $row = @($vals[$r])
+    $c0 = -1
+    for ($c = 0; $c -lt $row.Count; $c++) { if ((Sq $row[$c]) -eq $RW.kind) { $c0 = $c; break } }
+    if ($c0 -lt 0) { continue }
+    $found = @{ kind = $c0 }
+    for ($c = $c0; $c -lt [Math]::Min($row.Count, $c0 + 14); $c++) {
+      $t = Sq $row[$c]
+      if ($t -eq $RW.id -and -not $found.ContainsKey('id')) { $found.id = $c }
+      elseif (($t -eq $RW.name -or $t -eq $RW.name2) -and -not $found.ContainsKey('name')) { $found.name = $c }
+      elseif (($t.IndexOf($RW.outDate) -ge 0 -or $t.IndexOf($RW.outDate2) -ge 0) -and -not $found.ContainsKey('od')) { $found.od = $c }
+      elseif ($t.IndexOf($RW.inDate) -ge 0 -and -not $found.ContainsKey('dt')) { $found.dt = $c }
+    }
+    if ($found.ContainsKey('id') -and $found.ContainsKey('name')) { $hr = $r; $ci = $found }
+  }
+  if ($hr -lt 0) { throw 'no enroll header' }
+  $latest = @{}
+  for ($r = $hr + 1; $r -lt $vals.Count; $r++) {
+    $row = @($vals[$r])
+    $kind = Sq $row[$ci.kind]
+    $dir = ''
+    if (@($RW.inKinds) -contains $kind) { $dir = 'in' } elseif (@($RW.outKinds) -contains $kind) { $dir = 'out' } else { continue }
+    $id = ((Cell-Text $row[$ci.id]) -replace '\D', '')
+    if ($id.Length -gt 5) { $id = $id.Substring($id.Length - 5) }
+    if ($id -notmatch '^[1-3]\d{4}$') { continue }
+    $name = Cell-Text $row[$ci.name]
+    if (-not $name) { continue }
+    $od = ''; $id2 = ''
+    if ($ci.ContainsKey('od')) { $od = Cell-Date $row[$ci.od] }
+    if ($ci.ContainsKey('dt')) { $id2 = Cell-Date $row[$ci.dt] }
+    $date = $od; if ($dir -eq 'in') { $date = $id2; if (-not $date) { $date = $od } } elseif (-not $date) { $date = $id2 }
+    $key = $id + '|' + (Sq $name)
+    $p = $latest[$key]
+    $dk = $date; if (-not $dk) { $dk = '0000' }
+    if ($p) { $pk = $p.date; if (-not $pk) { $pk = '0000' }; if ($dk -lt $pk) { continue } }
+    $latest[$key] = @{ id = $id; name = $name; dir = $dir; kind = $kind; date = $date }
+  }
+  return $latest
+}
+
+# student rows of the roster sheet: @{ start; cols; rows = @(@{ r (sheet row); g; c; n; name; email }) }
+function Roster-Rows($used) {
+  $vals = @($used.values)
+  $st = Addr-Start ([string]$used.address)
+  $hr = -1; $ci = @{}
+  for ($r = 0; $r -lt [Math]::Min($vals.Count, 30) -and $hr -lt 0; $r++) {
+    $row = @($vals[$r]); $f = @{}
+    for ($c = 0; $c -lt $row.Count; $c++) {
+      $t = Sq $row[$c]
+      if ($t -eq $RW.grade -and -not $f.ContainsKey('g')) { $f.g = $c }
+      elseif ($t -eq $RW.cls -and -not $f.ContainsKey('c')) { $f.c = $c }
+      elseif ($t -eq $RW.num -and -not $f.ContainsKey('n')) { $f.n = $c }
+      elseif (($t -eq $RW.name2 -or $t -eq $RW.name) -and -not $f.ContainsKey('nm')) { $f.nm = $c }
+      elseif (($t -eq $RW.acct -or $t -eq $RW.mail) -and -not $f.ContainsKey('e')) { $f.e = $c }
+    }
+    if ($f.ContainsKey('g') -and $f.ContainsKey('c') -and $f.ContainsKey('n') -and $f.ContainsKey('nm')) { $hr = $r; $ci = $f }
+  }
+  if ($hr -lt 0) { throw 'no roster header' }
+  $rows = New-Object System.Collections.ArrayList
+  for ($r = $hr + 1; $r -lt $vals.Count; $r++) {
+    $row = @($vals[$r])
+    $g = Cell-Num $row[$ci.g]; $c = Cell-Num $row[$ci.c]; $n = Cell-Num $row[$ci.n]; $nm = Cell-Text $row[$ci.nm]
+    if ($g -lt 1 -or $g -gt 3 -or $c -lt 1 -or $n -lt 1 -or -not $nm) { continue }
+    $em = ''; if ($ci.ContainsKey('e')) { $em = Cell-Text $row[$ci.e] }
+    [void]$rows.Add(@{ r = $st.row + $r; g = $g; c = $c; n = $n; name = $nm; email = $em })
+  }
+  return @{ start = $st; cols = $ci; head = $st.row + $hr; rows = $rows }
+}
+
+# the student's school account: the usual address first, then a name search (one clear match only)
+function Find-StudentAcct([string]$id, [string]$name, $rows) {
+  $re = [string]$script:cfg.studentPattern
+  $fits = { param($u) $d = Sq $u.displayName; $n = Sq $name; return ($d -and $n -and $d.IndexOf($n) -ge 0 -and [regex]::IsMatch((Low ([string]$u.userPrincipalName)), $re)) }
+  $count = @{}
+  foreach ($x in $rows) {
+    $m = [regex]::Match((Low $x.email), '^([^@\s]*?)(\d{5})@([^@\s]+)$')
+    if (-not $m.Success -or $m.Groups[2].Value -ne (Five $x.g $x.c $x.n)) { continue }
+    $k = $m.Groups[1].Value + '|' + $m.Groups[3].Value
+    if ($count.ContainsKey($k)) { $count[$k]++ } else { $count[$k] = 1 }
+  }
+  $best = @($count.Keys | Sort-Object -Property @{ Expression = { $count[$_] }; Descending = $true }, @{ Expression = { $_ } }) | Select-Object -First 1
+  if ($best) {
+    $p = $best.Split('|')
+    $q = G 'GET' ('/users/' + [uri]::EscapeDataString($p[0] + $id + '@' + $p[1]) + '?$select=displayName,mail,userPrincipalName') $null
+    if ($q.s -eq 200 -and (& $fits $q.b)) { if ($q.b.mail) { return [string]$q.b.mail }; return [string]$q.b.userPrincipalName }
+  }
+  $flt = "startswith(displayName,'" + $name.Trim().Replace("'", "''") + "') or startswith(displayName,'" + $id + "')"
+  $s = G 'GET' ('/users?$select=displayName,mail,userPrincipalName&$top=50&$filter=' + [uri]::EscapeDataString($flt)) $null
+  if ($s.s -ge 400 -or $s.s -eq 0) { return '' }
+  $hit = @(@($s.b.value) | Where-Object { $_ -and ((Low ([string]$_.userPrincipalName)).Split('@')[0].IndexOf($id) -ge 0) -and (& $fits $_) })
+  if ($hit.Count -ne 1) { return '' }
+  if ($hit[0].mail) { return [string]$hit[0].mail }
+  return [string]$hit[0].userPrincipalName
+}
+
+function Task-Roster($inp) {
+  $rf = $script:cfg.rosterFile
+  $ef = $script:cfg.enrollFile
+  if (-not $rf -or -not $rf.driveId -or -not $rf.itemId -or -not $rf.sheet) { return @{ ok = $false; error = 'no roster file' } }
+  if (-not $ef -or -not $ef.driveId -or -not $ef.itemId) { return @{ ok = $false; error = 'no enroll file' } }
+  $force = $false
+  try { if ($inp -and $inp.force -eq $true) { $force = $true } } catch { $force = $false }
+  $year = School-Year
+  $today = (Kst).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+  $sheet = Enroll-Sheet $ef $year
+  if (-not $sheet) { return @{ ok = $true; year = $year; noSheet = $true; added = @(); removed = @() } }
+  $latest = Enroll-Latest @((Wb-Used $ef $sheet 'enroll').values)
+  $ro = Roster-Rows (Wb-Used $rf ([string]$rf.sheet) 'roster')
+  $rows = $ro.rows
+  $adds = New-Object System.Collections.ArrayList
+  $dels = New-Object System.Collections.ArrayList
+  $kept = 0; $future = 0
+  foreach ($key in @($latest.Keys | Sort-Object)) {
+    $m = $latest[$key]
+    if ($m.date -and $m.date -gt $today) { $future++; continue }
+    $same = @($rows | Where-Object { (Five $_.g $_.c $_.n) -eq $m.id -and (Sq $_.name) -eq (Sq $m.name) })
+    if ($m.dir -eq 'out') {
+      # leave of absence keeps the row (the student comes back and keeps the account)
+      if (@($RW.keepKinds) -contains $m.kind) { if ($same.Count -gt 0) { $kept++ }; continue }
+      foreach ($x in $same) { [void]$dels.Add(@{ r = $x.r; id = $m.id; name = $x.name; kind = $m.kind; date = $m.date }) }
+    } elseif ($same.Count -eq 0) {
+      [void]$adds.Add(@{ id = $m.id; name = $m.name; kind = $m.kind; date = $m.date; g = [int]$m.id.Substring(0, 1); c = [int]$m.id.Substring(1, 2); n = [int]$m.id.Substring(3, 2) })
+    }
+  }
+  $label = { param($x) ($x.id + ' ' + $x.name) }
+  if ($adds.Count -eq 0 -and $dels.Count -eq 0) { return @{ ok = $true; year = $year; added = @(); removed = @(); kept = $kept; future = $future } }
+  # a wrong file or sheet can look like many changes at once: stop unless confirmed ('force')
+  if (-not $force -and ($dels.Count -gt 10 -or $adds.Count -gt 20 -or ($rows.Count -gt 0 -and $dels.Count -gt [Math]::Floor($rows.Count * 0.1)))) {
+    return @{ ok = $true; year = $year; added = @(); removed = @(); kept = $kept; future = $future; held = @{ adds = $adds.Count; removes = $dels.Count; rows = $rows.Count } }
+  }
+  $sh = [string]$rf.sheet
+  $done = New-Object System.Collections.ArrayList
+  $gone = New-Object System.Collections.ArrayList
+  $noAcct = New-Object System.Collections.ArrayList
+  $failed = New-Object System.Collections.ArrayList
+  # deletes from the bottom so the row numbers above stay right
+  foreach ($d in @($dels | Sort-Object -Property @{ Expression = { [int]$_.r }; Descending = $true })) {
+    try {
+      Wb-Do $rf $sh 'POST' ('/range(address=''' + [string]$d.r + ':' + [string]$d.r + ''')/delete') @{ shift = 'Up' } 'delete row'
+      [void]$gone.Add((& $label $d))
+      $keep = New-Object System.Collections.ArrayList
+      $dropped = $false
+      foreach ($x in $rows) {
+        if (-not $dropped -and $x.r -eq $d.r) { $dropped = $true; continue }
+        if ($x.r -gt $d.r) { $x.r = $x.r - 1 }
+        [void]$keep.Add($x)
+      }
+      $rows = $keep
+    } catch { [void]$failed.Add((& $label $d) + ': ' + [string]$_.Exception.Message) }
+  }
+  $cols = $ro.cols
+  $c0 = $ro.start.col
+  $idx = @($cols.g, $cols.c, $cols.n, $cols.nm)
+  if ($cols.ContainsKey('e')) { $idx += $cols.e }
+  $lo = ($idx | Measure-Object -Minimum).Minimum
+  $hi = ($idx | Measure-Object -Maximum).Maximum
+  foreach ($a in @($adds | Sort-Object -Property @{ Expression = { [string]$_.id } })) {
+    try {
+      # under the class's last smaller number (or the end of the class, or the end of the sheet)
+      $cls = @($rows | Where-Object { $_.g -eq $a.g -and $_.c -eq $a.c })
+      $after = @($cls | Where-Object { $_.n -lt $a.n } | Sort-Object -Property @{ Expression = { [int]$_.r } })
+      $at = 0
+      if ($after.Count -gt 0) { $at = [int]$after[$after.Count - 1].r + 1 }
+      elseif ($cls.Count -gt 0) { $at = [int](@($cls | Sort-Object -Property @{ Expression = { [int]$_.r } })[0].r) }
+      elseif ($rows.Count -gt 0) { $at = [int](($rows | ForEach-Object { [int]$_.r } | Measure-Object -Maximum).Maximum) + 1 }
+      else { $at = [int]$ro.head + 1 }
+      $mail = ''
+      try { $mail = Find-StudentAcct $a.id $a.name $rows } catch { $mail = '' }
+      if (-not $mail) { [void]$noAcct.Add((& $label $a)) }
+      $vals = @()
+      for ($c = $lo; $c -le $hi; $c++) {
+        if ($c -eq $cols.g) { $vals += $a.g } elseif ($c -eq $cols.c) { $vals += $a.c } elseif ($c -eq $cols.n) { $vals += $a.n }
+        elseif ($c -eq $cols.nm) { $vals += $a.name } elseif ($cols.ContainsKey('e') -and $c -eq $cols.e) { if ($mail) { $vals += $mail } else { $vals += $null } }
+        else { $vals += $null }
+      }
+      Wb-Do $rf $sh 'POST' ('/range(address=''' + [string]$at + ':' + [string]$at + ''')/insert') @{ shift = 'Down' } 'insert row'
+      foreach ($x in $rows) { if ($x.r -ge $at) { $x.r = $x.r + 1 } }
+      $addr = (Col-Name ($c0 + $lo)) + [string]$at + ':' + (Col-Name ($c0 + $hi)) + [string]$at
+      Wb-Do $rf $sh 'PATCH' ('/range(address=''' + $addr + ''')') @{ values = @(,$vals) } 'write row'
+      [void]$rows.Add(@{ r = $at; g = $a.g; c = $a.c; n = $a.n; name = $a.name; email = $mail })
+      [void]$done.Add((& $label $a))
+    } catch { [void]$failed.Add((& $label $a) + ': ' + [string]$_.Exception.Message) }
+  }
+  $hist = New-Object System.Collections.ArrayList
+  if ($done.Count -gt 0 -or $gone.Count -gt 0) { [void]$hist.Add(@{ at = (IsoNow); added = $done.ToArray(); removed = $gone.ToArray() }) }
+  try {
+    $prev = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + 'roster.json')
+    if (-not $prev.missing -and $prev.appOnly -and $prev.body.history) { foreach ($h in @($prev.body.history)) { if ($h -and $hist.Count -lt 30) { [void]$hist.Add($h) } } }
+  } catch { }
+  return @{ ok = ($failed.Count -eq 0); year = $year; added = $done.ToArray(); removed = $gone.ToArray(); noAccount = $noAcct.ToArray(); failed = $failed.ToArray(); kept = $kept; future = $future; history = $hist.ToArray() }
+}
+
 # ---------------------------------------------------------------- center: guarded Graph writes
 $PATCH_KEYS = @('usageLocation', 'accountEnabled', 'passwordProfile', 'department', 'jobTitle', 'businessPhones', 'mobilePhone', 'officeLocation', 'givenName', 'surname', 'displayName', 'country')
 $CREATE_USER_KEYS = @('accountEnabled', 'displayName', 'mailNickname', 'userPrincipalName', 'usageLocation', 'passwordProfile', 'department', 'jobTitle', 'surname', 'givenName', 'officeLocation', 'businessPhones', 'mobilePhone', 'country')
@@ -1085,7 +1332,7 @@ function Task-Check() {
 # ---------------------------------------------------------------- main
 function Main() {
   try { Load-Config } catch { Out-Result @{ ok = $false; stage = 'config'; error = ('config: ' + [string]$_.Exception.Message) }; return }
-  $known = @('au', 'folder', 'graduates', 'calendar', 'duty', 'center', 'check')
+  $known = @('au', 'folder', 'graduates', 'calendar', 'duty', 'roster', 'center', 'check')
   if ($known -notcontains $Task) { Out-Result @{ ok = $false; stage = 'input'; error = 'unknown task' }; return }
   if ($Task -ne 'check' -and -not (Feature-On $Task)) {
     $off = @{ ok = $false; stage = 'off'; error = 'feature off' }
@@ -1105,6 +1352,7 @@ function Main() {
       'graduates' { $res = Task-Graduates }
       'calendar' { $res = Task-Calendar }
       'duty' { $res = Task-Duty $inp }
+      'roster' { $res = Task-Roster $inp }
       'center' { $res = Task-Center $inp }
       'check' { $res = Task-Check }
     }
@@ -1112,12 +1360,12 @@ function Main() {
   if ($Task -eq 'graduates' -and $null -eq $res.items) {
     try { $old = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + 'graduates.json'); if (-not $old.missing -and $old.appOnly -and $old.body.items) { $res.items = $old.body.items } } catch { }
   }
-  if ($Task -eq 'duty' -and $null -eq $res.history) {
-    try { $old = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + 'duty.json'); if (-not $old.missing -and $old.appOnly -and $old.body.history) { $res.history = @($old.body.history) } } catch { }
+  if (($Task -eq 'duty' -or $Task -eq 'roster') -and $null -eq $res.history) {
+    try { $old = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + $Task + '.json'); if (-not $old.missing -and $old.appOnly -and $old.body.history) { $res.history = @($old.body.history) } } catch { }
   }
   if ($Task -ne 'center' -and $Task -ne 'check') { Save-Result $Task $res }
   # the log stays in the result file; the job output carries only this run
-  if ($Task -eq 'duty' -and $res.history) { $res.Remove('history') }
+  if (($Task -eq 'duty' -or $Task -eq 'roster') -and $res.history) { $res.Remove('history') }
   Out-Result $res
 }
 
@@ -1138,7 +1386,27 @@ export const RUNBOOK_TEXT: { [k: string]: string } = {
   FILESETTINGS: SETTINGS_FILE,
   TEACHER: TEACHER_SHEET,
   NAMEHEAD: '이름',
-  DUTYKINDS: JSON.stringify(DUTY_KINDS.map((k) => ({ key: k.key, file: dutyFileOf(k) })))
+  DUTYKINDS: JSON.stringify(DUTY_KINDS.map((k) => ({ key: k.key, file: dutyFileOf(k) }))),
+  // ⑦ 학생 명단 맞추기(2.3.2): 학적변동 시트·명단 시트 머리글과 구분 낱말
+  ROSTERWORDS: JSON.stringify({
+    yearWord: '학년도',
+    enrollWord: '학적변동',
+    kind: '구분',
+    id: '학번',
+    name: '성명',
+    name2: '이름',
+    outDate: '전출일',
+    outDate2: '자퇴일',
+    inDate: '전입일',
+    inKinds: IN_KINDS,
+    outKinds: OUT_KINDS,
+    keepKinds: ROSTER_KEEP_KINDS,
+    grade: '학년',
+    cls: '반',
+    num: '번호',
+    acct: '계정',
+    mail: '이메일'
+  })
 };
 
 function b64Utf8(s: string): string {

@@ -7,6 +7,8 @@ import {
   TASK_KEYS,
   TASK_META,
   cleanDutyFiles,
+  cleanFileRef,
+  ROSTER_RUNBOOK_VERSION,
   dutyErrorText,
   dutyLinkSig,
   centerPath,
@@ -68,7 +70,7 @@ describe('실행기 자동 작업 설정', () => {
     expect(schedText({ on: true, days: [1, 5], time: '03:00' })).toBe('월·금 03:00');
   });
   test('기능 6개(2.0.0 지도 당번 더함), 관리센터만 예약 없음, 폴더 기본은 주 1회', () => {
-    expect(TASK_META.map((m) => m.key)).toEqual(['au', 'folder', 'graduates', 'calendar', 'duty', 'center']);
+    expect(TASK_META.map((m) => m.key)).toEqual(['au', 'folder', 'graduates', 'calendar', 'duty', 'roster', 'center']);
     expect(TASK_KEYS).toEqual(TASK_META.map((m) => m.key));
     expect(TASK_META.filter((m) => !m.scheduled).map((m) => m.key)).toEqual(['center']);
     expect(TASK_META.filter((m) => m.key === 'folder')[0].def.days.length).toBe(1);
@@ -438,5 +440,52 @@ describe('2.0.0 지도 당번 선생님 명단 맞추기', () => {
     expect(t).not.toContain('__K_');
     expect(t).not.toContain('__DUTY_ROWS__');
     expect(Array.from(t).every((ch) => ch.charCodeAt(0) < 128)).toBe(true);
+  });
+});
+
+describe('2.3.2 학생 명단 맞추기(학적변동)', () => {
+  const base = { driveId: 'd', adminFolderId: 'a', settingsFolderId: 's', admins: ['a@x'] };
+  test('파일 id 다듬기: 명단은 시트 이름이 있어야, 모양이 이상하면 버림', () => {
+    expect(cleanFileRef({ link: '', driveId: 'b!1', itemId: 'X1', sheet: '계정' }, true)).toEqual({ link: '', driveId: 'b!1', itemId: 'X1', sheet: '계정' });
+    expect(cleanFileRef({ link: '', driveId: 'b!1', itemId: 'X1' }, true)).toBeUndefined();
+    expect(cleanFileRef({ link: 'http://x', driveId: 'b', itemId: 'i' }, false)).toBeUndefined();
+    expect(cleanFileRef({ link: 'https://x/y', driveId: "b'", itemId: 'i' }, false)).toBeUndefined();
+    const c = cleanTaskConfig({ rosterFile: { driveId: 'b', itemId: 'i', sheet: '계정' }, enrollFile: { link: 'https://x/e', driveId: 'b', itemId: 'j' } });
+    expect(c.rosterFile && c.rosterFile.sheet).toBe('계정');
+    expect(c.enrollFile && c.enrollFile.link).toBe('https://x/e');
+    expect(c.features.roster.on).toBe(false);
+    expect(c.features.roster.time).toBe('05:00');
+  });
+  test('켜면 새 실행 프로그램·두 파일이 있어야 저장', () => {
+    const c = cleanTaskConfig({ ...base, features: { roster: { on: true, days: [1], time: '05:00' } }, runbookVersion: 9 });
+    const p = taskConfigProblems(c).join(' ');
+    expect(p).toContain('자동 작업 다시 준비하기');
+    expect(p).toContain('학적변동 엑셀');
+    const ok = cleanTaskConfig({ ...base, features: { roster: { on: true, days: [1], time: '05:00' } }, runbookVersion: ROSTER_RUNBOOK_VERSION, rosterFile: { driveId: 'b', itemId: 'i', sheet: '계정' }, enrollFile: { driveId: 'b', itemId: 'j' } });
+    expect(taskConfigProblems(ok)).toEqual([]);
+    expect(GRAPH_RUNBOOK_VERSION).toBeGreaterThanOrEqual(ROSTER_RUNBOOK_VERSION);
+  });
+  test('결과 글', () => {
+    expect(resultText('roster', { ok: true, added: ['10430 최학생30'], removed: ['10428 김학생'], noAccount: [] })).toBe('✔ 명단에 넣음 1명 · 뺌 1명');
+    expect(resultText('roster', { ok: true, added: [], removed: [], kept: 1 })).toContain('휴학');
+    expect(resultText('roster', { ok: true, added: ['a'], removed: [], noAccount: ['a'] })).toMatch(/^△/);
+    expect(resultText('roster', { ok: true, held: { adds: 3, removes: 12 } })).toContain('멈춤');
+    expect(resultText('roster', { ok: true, noSheet: true, year: 2027 })).toContain('2027학년도');
+    expect(resultText('roster', { ok: false, error: 'no roster header' })).toContain('머리글');
+    expect(taskErrorText('no enroll file')).toContain('저장');
+    expect(taskErrorText('write row: 423 locked')).toContain('고치는 중');
+  });
+  test('runbook에 명단 작업과 낱말(base64)이 들어감', () => {
+    const t = graphRunbookScript();
+    expect(t).toContain("'roster' { $res = Task-Roster $inp }");
+    expect(t).toContain("$known = @('au', 'folder', 'graduates', 'calendar', 'duty', 'roster', 'center', 'check')");
+    const words = JSON.parse(RUNBOOK_TEXT.ROSTERWORDS);
+    expect(words.inKinds).toEqual(['전입', '편입', '재입학']);
+    expect(words.keepKinds).toEqual(['휴학']);
+    expect(words.outKinds).toContain('자퇴');
+    // 줄 지우기는 아래부터, 넣기·지우기는 줄 단위(다른 칸이 어긋나지 않게)
+    expect(t).toContain("Descending = $true })) {");
+    expect(t).toContain("/delete') @{ shift = 'Up' }");
+    expect(t).toContain("/insert') @{ shift = 'Down' }");
   });
 });

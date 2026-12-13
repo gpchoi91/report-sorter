@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Checkbox, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, Toggle } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { IAppConfig, IAppData, IAppSettings, effectiveAdmins, m365Managers, peekSettings, saveSettingsAs } from '../services/config';
+import { IAppConfig, IAppData, IAppSettings, effectiveAdmins, fileLink, m365Managers, peekSettings, saveSettingsAs } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { audit } from '../services/audit';
 import { isTestEnv } from '../services/env';
@@ -15,7 +15,9 @@ import {
   DAY_NAMES,
   DUTY_RUNBOOK_VERSION,
   IDutyFileRef,
+  IRosterFileRef,
   ISchedState,
+  ROSTER_RUNBOOK_VERSION,
   ITaskConfig,
   ITaskOut,
   TASK_FILE,
@@ -64,6 +66,8 @@ const TIMES = Array.from({ length: 48 }, (_, i) => `${String(Math.floor(i / 2)).
 const JOB_WAIT_MS = 12 * 60 * 1000;
 const num = (x: unknown): number => (typeof x === 'number' && isFinite(x) ? x : 0);
 const sigOf = (t: ITaskConfig): unknown => TASK_META.map((m) => [m.key, t.features[m.key].on, t.features[m.key].days.join(''), t.features[m.key].time]);
+/** 학생 명단·학적변동 엑셀 링크 견주기(빈 링크는 기본 경로) */
+const rosterSig = (roster?: string, enroll?: string): string => `${(roster || '').trim()}|${(enroll || '').trim()}`;
 
 /** 화면에 보일 마지막 결과(실행기가 '관리자 기록/실행기 결과 - …json'에 남긴 것) */
 interface IResult extends ITaskOut {
@@ -196,6 +200,61 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     return Array.from(new Set(out)).sort();
   };
 
+  /** ⑦ 학생 명단·학적변동 엑셀 파일 id(켜져 있으면 못 찾을 때 저장하지 않음) */
+  const rosterRefs = async (latest: IAppSettings, strict: boolean): Promise<{ roster?: IRosterFileRef; enroll?: IRosterFileRef }> => {
+    const out: { roster?: IRosterFileRef; enroll?: IRosterFileRef } = {};
+    const siteOf = async (driveId: string): Promise<string> => {
+      const dr = await graph.call<{ sharePointIds?: { siteId?: string } }>('GET', `/drives/${driveId}?$select=sharePointIds`);
+      return lower(dr.sharePointIds && dr.sharePointIds.siteId);
+    };
+    const fail = (what: string, e: unknown): void => {
+      if (strict) throw new Error(`학생 명단 맞추기: ${what}을(를) 열지 못해 저장하지 않았습니다. ${friendlyError(e)}`);
+    };
+    let home = '';
+    try {
+      home = await siteOf(data.settingsLoc.driveId);
+    } catch {
+      home = '';
+    }
+    const sameSite = async (what: string, driveId: string): Promise<boolean> => {
+      if (!home) return true;
+      const s = await siteOf(driveId).catch(() => '');
+      if (s && s !== home) {
+        if (strict) throw new Error(`학생 명단 맞추기: ${what}이(가) 앱 설정 사이트 밖에 있어 실행기가 고칠 수 없습니다. 앱 설정 사이트 안의 파일로 정해 주세요(관리 › 파일·연결).`);
+        return false;
+      }
+      return true;
+    };
+    const rLink = (fileLink(config, latest, 'roster') || '').trim();
+    try {
+      let driveId = data.rosterDriveId;
+      let itemId = '';
+      if (rLink) {
+        const f = await graph.resolveShare(rLink);
+        driveId = f.driveId;
+        itemId = f.id;
+      } else {
+        const it = await graph.getItemByPath(data.rosterDriveId, config.rosterFilePath);
+        if (!it) throw new Error('파일이 없습니다.');
+        itemId = it.id;
+      }
+      if (await sameSite('학생 명단 엑셀', driveId)) out.roster = { link: rLink, driveId, itemId, sheet: config.studentSheet };
+    } catch (e) {
+      if (/앱 설정 사이트 밖/.test(String((e as Error).message))) throw e;
+      fail('학생 명단 엑셀', e);
+    }
+    const eLink = (fileLink(config, latest, 'enroll') || '').trim();
+    try {
+      if (!eLink) throw new Error('학적변동 엑셀 링크가 없습니다.');
+      const f = await graph.resolveShare(eLink);
+      if (await sameSite('학적변동 엑셀', f.driveId)) out.enroll = { link: eLink, driveId: f.driveId, itemId: f.id };
+    } catch (e) {
+      if (/앱 설정 사이트 밖/.test(String((e as Error).message))) throw e;
+      fail('학적변동 엑셀', e);
+    }
+    return out;
+  };
+
   /** 저장할 값(폴더·관리자·학사력 주소·보호 계정은 지금 값으로) */
   /** runbookVersion: 실제로 올린(권한까지 준) 실행 프로그램 버전. 저장만 할 때는 예전 값을 그대로 */
   const build = async (base: ITaskConfig, runbookVersion: number | undefined): Promise<ITaskConfig> => {
@@ -227,9 +286,14 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
           throw new Error(`관리 › 파일·연결의 ${k.short} 당번표 링크를 열지 못해 저장하지 않았습니다. ${friendlyError(e)}`);
       }
     }
+    // ⑦ 학생 명단·학적변동 엑셀도 저장 때 파일 id를 찾아 둔다(실행기는 이 값만 믿음). 앱 설정 사이트 밖이면 실행기가 못 씀
+    const rosterOn = !!(base.features.roster && base.features.roster.on);
+    const files = await rosterRefs(latest, rosterOn);
     return cleanTaskConfig({
       ...base,
       dutyFiles,
+      rosterFile: files.roster,
+      enrollFile: files.enroll,
       admins,
       managers,
       protect,
@@ -353,7 +417,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
         waitMs: JOB_WAIT_MS,
         onTick: (s, ms) => setRuns((r) => ({ ...r, [k]: `실행 중… ${s || '대기'} (${Math.round(ms / 1000)}초, 보통 1~3분)` }))
       });
-      setRuns((r) => ({ ...r, [k]: out ? (k === 'duty' && !out.error ? resultText('duty', out as IResult) : out.ok ? '✔ 끝났습니다.' : `✖ ${taskErrorText(out.error)}`) : '아직 끝나지 않았습니다. Azure에서 계속 돌고 있으니 잠시 뒤 새로 고쳐 결과를 보세요.' }));
+      setRuns((r) => ({ ...r, [k]: out ? ((k === 'duty' || k === 'roster') && !out.error ? resultText(k, out as IResult) : out.ok ? '✔ 끝났습니다.' : `✖ ${taskErrorText(out.error)}`) : '아직 끝나지 않았습니다. Azure에서 계속 돌고 있으니 잠시 뒤 새로 고쳐 결과를 보세요.' }));
       if (k === 'check' && out) setRuns((r) => ({ ...r, check: checkText(out) }));
       audit('admin', `실행기 자동 작업 지금 실행: ${k}`);
       await loadResults();
@@ -385,7 +449,10 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
         now.managers.join(',') !== (saved.managers || []).join(',') ? '담당자 명단' : '',
         (icsNow || '') !== (saved.icsUrl || '') ? '학사력 공개 주소' : '',
         calNow !== (saved.calMailbox || '') || (now.calId || '') !== (saved.calId || '') ? '학사력 계정' : '',
-        saved.features.duty && saved.features.duty.on && dutyLinkSig(curSettings.files && curSettings.files.duty) !== dutyLinkSig(saved.dutyFiles) ? '당번표 링크' : ''
+        saved.features.duty && saved.features.duty.on && dutyLinkSig(curSettings.files && curSettings.files.duty) !== dutyLinkSig(saved.dutyFiles) ? '당번표 링크' : '',
+        saved.features.roster && saved.features.roster.on && rosterSig(fileLink(config, curSettings, 'roster'), fileLink(config, curSettings, 'enroll')) !== rosterSig(saved.rosterFile && saved.rosterFile.link, saved.enrollFile && saved.enrollFile.link)
+          ? '학생 명단·학적변동 엑셀'
+          : ''
       ].filter(Boolean);
   const metaDirty = diffs.length > 0;
   const dirty = !!draft && !!saved && (metaDirty || JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved)));
@@ -607,6 +674,25 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
                     />
                   </div>
                 )}
+                {m.key === 'roster' && (
+                  <div className={styles.muted} style={{ marginTop: 6, wordBreak: 'keep-all' }}>
+                    학적변동 엑셀은 관리 › 파일·연결의 &apos;학적변동 엑셀&apos;, 학생 명단은 &apos;학생·담임 명단 엑셀&apos;의 &apos;{config.studentSheet}&apos; 시트입니다. 넣을 때는 같은 반 번호 순서 자리에 학년·반·번호·이름·계정만 적고, 지울 때는 그 줄을 지웁니다. 날짜가
+                    아직 오지 않은 기록과 휴학은 그대로 둡니다. 한 번에 많이 바뀌게 되면(넣기 20명·빼기 10명 넘게) 실수를 막으려고 멈춥니다.
+                    {saved && (saved.runbookVersion || 0) < ROSTER_RUNBOOK_VERSION ? " '자동 작업 다시 준비하기'를 누른 뒤부터 켤 수 있습니다." : ''}
+                  </div>
+                )}
+                {m.key === 'roster' && on && res && res.held ? (
+                  <div style={{ marginTop: 8 }}>
+                    <DefaultButton
+                      text="많아도 반영하기"
+                      disabled={!!busy || isTestEnv()}
+                      onClick={async () => {
+                        if (await askDuty('지난 실행에서 학생 명단이 한꺼번에 많이 바뀌게 되어 멈췄습니다. 학적변동 엑셀과 학생 명단 엑셀이 맞는 파일인지 확인하셨다면 이번 한 번 그대로 반영합니다.', '명단에 반영'))
+                          runNow('roster', { force: true }).catch(() => undefined);
+                      }}
+                    />
+                  </div>
+                ) : null}
                 {m.key === 'center' && (
                   <div className={styles.muted} style={{ marginTop: 6 }}>
                     켜 두면 관리자 역할이 없는 담당자가 🧰 간편 관리센터에서 &apos;바꾸기&apos;를 누를 때 실행기가 대신 바꿉니다(한 번에 1~3분씩 더 걸림). 관리자 역할이 있는 분은 지금처럼 바로 바꿉니다. 실행 권한은
@@ -765,8 +851,27 @@ export function resultText(k: TaskKey, r: IResult): string {
     ].filter(Boolean);
     return `${mark} ${parts.join(' · ')}`;
   }
+  if (k === 'roster') {
+    const added = Array.isArray(r.added) ? r.added.length : 0;
+    const removed = Array.isArray(r.removed) ? r.removed.length : 0;
+    const noAcct = Array.isArray(r.noAccount) ? r.noAccount.length : 0;
+    if (r.noSheet) return `✔ 학적변동 엑셀에 ${num(r.year)}학년도 시트가 아직 없어 할 일이 없습니다.`;
+    if (r.held) {
+      const h = r.held as { adds?: number; removes?: number };
+      return `✖ 넣기 ${num(h.adds)}명·빼기 ${num(h.removes)}명으로 한꺼번에 많이 바뀌게 되어 아무것도 바꾸지 않고 멈춤(아래 '많아도 반영하기')`;
+    }
+    const parts = [
+      added || removed ? `명단에 넣음 ${added}명 · 뺌 ${removed}명` : '바꿀 것 없음(명단이 학적변동과 맞음)',
+      num(r.kept) ? `휴학이라 그대로 둠 ${num(r.kept)}명` : '',
+      num(r.future) ? `날짜가 아직 안 된 기록 ${num(r.future)}건` : '',
+      noAcct ? `학교 계정을 못 찾아 계정 칸을 비워 둠 ${noAcct}명` : '',
+      failed ? `실패 ${failed}건` : ''
+    ].filter(Boolean);
+    return `${failed ? '✖' : noAcct ? '△' : '✔'} ${parts.join(' · ')}`;
+  }
   return r.ok ? '✔ 정상' : '✖ 실패';
 }
+
 
 
 function ResultDetail(p: { k: TaskKey; r: IResult }): React.ReactElement | null {
@@ -799,6 +904,16 @@ function ResultDetail(p: { k: TaskKey; r: IResult }): React.ReactElement | null 
     const hasNow = Array.isArray(r.changes) && r.changes.length > 0;
     ((Array.isArray(r.history) ? r.history : []) as { at?: string; changes?: IDutyChange[] }[]).slice(hasNow ? 1 : 0, hasNow ? 6 : 5).forEach((h) => {
       if (h && h.at && Array.isArray(h.changes)) lines.push(`예전 ${stamp(h.at)}: ${h.changes.map(dutyChangeText).join(' · ')}`);
+    });
+  }
+  if (p.k === 'roster') {
+    const list = (x: unknown): string[] => (Array.isArray(x) ? (x as unknown[]).map(String) : []);
+    if (list(r.added).length) lines.push(`명단에 넣은 학생: ${list(r.added).join(', ')}`);
+    if (list(r.removed).length) lines.push(`명단에서 뺀 학생: ${list(r.removed).join(', ')}`);
+    if (list(r.noAccount).length) lines.push(`학교 계정을 못 찾은 학생: ${list(r.noAccount).join(', ')}(계정을 만든 뒤 명단 '계정' 칸에 적어 주세요)`);
+    const hasNow = list(r.added).length + list(r.removed).length > 0;
+    ((Array.isArray(r.history) ? r.history : []) as { at?: string; added?: string[]; removed?: string[] }[]).slice(hasNow ? 1 : 0, hasNow ? 6 : 5).forEach((h) => {
+      if (h && h.at) lines.push(`예전 ${stamp(h.at)}: 넣음 ${list(h.added).join(', ') || '없음'} / 뺌 ${list(h.removed).join(', ') || '없음'}`);
     });
   }
   if (!lines.length) return null;
