@@ -255,8 +255,8 @@ export function wpPostTitle(monday: string): string {
   return `주간 업무 계획 (${weekRangeText(monday)})`;
 }
 
-/** 채널 게시 본문: 안내 글 + 앱에서 보기·Word 링크(https만) */
-export function wpPostHtml(o: { text: string; viewUrl?: string; wordUrl?: string }): string {
+/** 채널 게시 본문: 안내 글 + 앱에서 보기·PDF 링크(https만) */
+export function wpPostHtml(o: { text: string; viewUrl?: string; pdfUrl?: string }): string {
   const ok = (u?: string): u is string => !!u && /^https:\/\//i.test(u);
   const lines = o.text
     .split(/\r?\n/)
@@ -264,7 +264,7 @@ export function wpPostHtml(o: { text: string; viewUrl?: string; wordUrl?: string
     .join('');
   const links: string[] = [];
   if (ok(o.viewUrl)) links.push(`<a href="${escHtml(o.viewUrl)}">📅 앱에서 이번 주 보기</a>`);
-  if (ok(o.wordUrl)) links.push(`<a href="${escHtml(o.wordUrl)}">📄 Word 파일 열기</a>`);
+  if (ok(o.pdfUrl)) links.push(`<a href="${escHtml(o.pdfUrl)}">📄 PDF 파일 보기</a>`);
   return lines + (links.length ? `<p>${links.join(' &nbsp;|&nbsp; ')}</p>` : '');
 }
 
@@ -440,6 +440,29 @@ export async function uploadWord(graph: Graph, f: IWpFolder, rel: string, data: 
   const r = topRel(rel);
   if (f.folderId) return graph.uploadIn(f.driveId, f.folderId, r, data, 'replace');
   return graph.upload(f.driveId, `${f.path}/${r}`, data, 'replace');
+}
+
+/** 같은 폴더의 PDF(채널에는 고칠 수 없는 PDF 링크를 준다) */
+export function weekPdfRelPath(monday: string): string {
+  return weekRelPath(monday).replace(/\.docx$/i, '.pdf');
+}
+
+/** 그 주 Word를 PDF로 바꿔 같은 폴더에 저장(Word가 없으면 undefined) */
+export async function makeWeekPdf(graph: Graph, f: IWpFolder, monday: string, word?: IDriveItem): Promise<IDriveItem | undefined> {
+  const w = word || (await folderItem(graph, f, weekRelPath(monday)));
+  if (!w) return undefined;
+  const pdf = await graph.call<ArrayBuffer>('GET', `/drives/${f.driveId}/items/${w.id}/content?format=pdf`, undefined, undefined, undefined, true);
+  if (!pdf || !pdf.byteLength) throw new Error('PDF로 바꾸지 못했습니다.');
+  return uploadWord(graph, f, weekPdfRelPath(monday), pdf);
+}
+
+/** 채널 글에 붙일 파일: 그 주 폴더의 '첨부' 폴더에(같은 이름이면 새 이름으로) */
+export async function uploadWeekAttachment(graph: Graph, f: IWpFolder, monday: string, name: string, data: ArrayBuffer): Promise<IDriveItem> {
+  const safe = name.replace(/[\\/:*?"<>|#%]/g, '_').trim() || '첨부파일';
+  const dir = weekRelPath(monday).split('/').slice(0, -1).join('/');
+  const r = topRel(`${dir}/첨부/${safe}`);
+  if (f.folderId) return graph.uploadIn(f.driveId, f.folderId, r, data, 'rename');
+  return graph.upload(f.driveId, `${f.path}/${r}`, data, 'rename');
 }
 
 /** 사람에게 보일 저장 위치 */

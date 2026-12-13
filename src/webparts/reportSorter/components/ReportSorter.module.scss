@@ -2559,6 +2559,15 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .wpTools { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 4px 6px; border-bottom: 1px solid var(--rs-border); }
 .wpSep { width: 1px; height: 20px; background: var(--rs-border); margin: 0 4px; }
 .wpPop { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--rs-border); background: var(--rs-sub); }
+.wpSymPop { flex-direction: column; align-items: flex-start; }
+.wpSymRow { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
+.wpSymHead { font-size: 12px; color: var(--rs-muted); margin-right: 4px; }
+.wpSymGrid { display: grid; grid-template-columns: repeat(auto-fill, 30px); gap: 2px; width: 100%; max-height: 220px; overflow-y: auto; }
+.wpSym { width: 30px; height: 30px; border: 1px solid var(--rs-border); border-radius: 4px; background: var(--rs-card); color: inherit; font-size: 16px; line-height: 1; cursor: pointer; padding: 0; }
+.wpSym:hover { border-color: var(--rs-accent); }
+.wpSymTabs { display: flex; flex-wrap: wrap; gap: 4px; }
+.wpSymTabs button { border: 1px solid var(--rs-border); border-radius: 12px; background: none; color: inherit; padding: 2px 10px; font-size: 12px; cursor: pointer; }
+.wpSymTabs .wpSymTabOn { background: var(--rs-accent); border-color: var(--rs-accent); color: #fff; }
 .wpSwatch { width: 22px; height: 22px; border-radius: 4px; border: 1px solid var(--rs-border); cursor: pointer; padding: 0; }
 .wpBox {
   padding: 8px 10px; outline: none; line-height: 1.55; word-break: keep-all; overflow-wrap: anywhere;
@@ -2584,6 +2593,9 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .wpBannerTitle { position: absolute; left: 16px; bottom: 12px; color: #fff; font-size: 20px; font-weight: 800; text-shadow: 0 1px 4px rgba(0, 0, 0, .7); text-align: left; }
 .wpPreviewLabel { font-weight: 700; font-size: 13px; margin-top: 10px; }
 .wpPostPreview { border: 1px solid var(--rs-border); border-radius: 8px; padding: 10px 12px; margin: 4px 0 8px; background: var(--rs-sub); }
+.wpAttach { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0; }
+.wpAttachItem { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--rs-border); border-radius: 12px; padding: 2px 8px; font-size: 12px; background: var(--rs-sub); }
+.wpAttachItem button { border: 0; background: none; cursor: pointer; color: var(--rs-muted, #888); padding: 0 2px; }
 
 /* 주간 업무 계획 작성(시안 모양): 왼쪽 요일, 오른쪽 칸 */
 .wpWriteCard { background: var(--rs-card); border: 1px solid var(--rs-border); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }

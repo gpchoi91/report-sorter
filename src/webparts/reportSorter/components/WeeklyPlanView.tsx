@@ -27,6 +27,9 @@ import {
   deadlineText,
   entryEmpty,
   folderItem,
+  makeWeekPdf,
+  uploadWeekAttachment,
+  weekPdfRelPath,
   listWeeks,
   loadWeek,
   missingDepts,
@@ -65,6 +68,7 @@ import { reorder, useDragSort } from './DragSort';
 import { ChannelPicker } from './EnrollmentView';
 import { IBannerImage, IChannelRef, featureLink, postToChannel, prepareBannerImage } from '../services/enrollment';
 import { isTestEnv } from '../services/env';
+import { attachmentId } from '../services/teachers';
 
 type Tab = 'table' | 'dept' | 'day' | 'archive' | 'write' | 'settings';
 
@@ -102,6 +106,7 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
   const [events, setEvents] = React.useState<{ [date: string]: string[] }>({});
   const [present, setPresent] = React.useState(false);
   const [wordUrl, setWordUrl] = React.useState<string | undefined>();
+  const [pdfUrl, setPdfUrl] = React.useState<string | undefined>();
   const [reload, setReload] = React.useState(0);
   const depts = React.useMemo(() => wpDepts(settings), [settings]);
   const shown = depts.filter((d) => !d.off);
@@ -152,10 +157,20 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
         })
         .catch(() => alive && setEvents({}));
     } else setEvents({});
+    setPdfUrl(undefined);
     wordFolder(graph, data)
-      .then((f) => folderItem(graph, f, weekRelPath(monday)))
-      .then((it) => alive && setWordUrl(it ? it.webUrl : ''))
-      .catch(() => alive && setWordUrl(''));
+      .then(async (f) => {
+        const [w, pdf] = await Promise.all([folderItem(graph, f, weekRelPath(monday)), folderItem(graph, f, weekPdfRelPath(monday)).catch(() => undefined)]);
+        if (!alive) return;
+        setWordUrl(w ? w.webUrl : '');
+        setPdfUrl(pdf ? pdf.webUrl : '');
+      })
+      .catch(() => {
+        if (alive) {
+          setWordUrl('');
+          setPdfUrl('');
+        }
+      });
     return () => {
       alive = false;
     };
@@ -273,14 +288,15 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
           myMail={myMail}
           onDirty={setDirtyAll}
           saveRef={writeSave}
-          onSaved={(e, url) => {
+          onSaved={(e, url, pdf) => {
             setEntries((m) => ({ ...(m || {}), [e.deptId]: e }));
             if (url) setWordUrl(url);
+            if (pdf) setPdfUrl(pdf);
           }}
         />
       )}
       {tab === 'settings' && <Settings {...props} depts={depts} assign={assignDepts} myName={myName} myMail={myMail} />}
-      {posting && <PostSheet {...props} monday={monday} wordUrl={wordUrl} myName={myName} missing={missing.map((d) => d.name)} onClose={() => setPosting(false)} />}
+      {posting && <PostSheet {...props} monday={monday} wordUrl={wordUrl} pdfUrl={pdfUrl} onPdf={setPdfUrl} myName={myName} missing={missing.map((d) => d.name)} onClose={() => setPosting(false)} />}
       {present && entries && <Present monday={monday} depts={shown} allDepts={depts} entries={entries} events={events} onClose={() => setPresent(false)} />}
       {tab !== 'write' && tab !== 'settings' && (
         <p className={styles.muted} style={{ marginTop: 12 }}>
@@ -697,7 +713,7 @@ function Write(p: {
   onDirty: (d: boolean) => void;
   /** 밖(주 바꾸기·탭·처음 화면)에서 '저장하고 넘어가기'에 쓰는 저장 */
   saveRef?: React.MutableRefObject<(() => Promise<boolean>) | undefined>;
-  onSaved: (e: IWpEntry, wordUrl?: string) => void;
+  onSaved: (e: IWpEntry, wordUrl?: string, pdfUrl?: string) => void;
 }): React.ReactElement {
   const { graph, data, monday } = p;
   // 처음에는 내가 부장·담당자인 부서(관리자는 모든 부서를 쓸 수 있어 첫 부서가 잡히던 것을 고침)
@@ -938,7 +954,10 @@ function Write(p: {
         all = again;
       }
       if (!it) throw new Error('Word 파일을 만들지 못했습니다.');
-      p.onSaved(e, it.webUrl);
+      // 채널에 줄 PDF도 같은 폴더에(못 만들어도 저장은 된 것. 채널에 올릴 때 다시 만든다)
+      setBusy('PDF 파일을 만드는 중...');
+      const pdf = await makeWeekPdf(graph, f, monday, it).catch(() => undefined);
+      p.onSaved(e, it.webUrl, pdf && pdf.webUrl);
       setMsg({
         ok: true,
         text: `저장했습니다. Word 파일도 바꿨습니다: ${wordPathText(f, monday)}`,
@@ -1444,6 +1463,8 @@ function PostSheet(
   p: IProps & {
     monday: string;
     wordUrl?: string;
+    pdfUrl?: string;
+    onPdf: (url: string) => void;
     myName: string;
     missing: string[];
     onClose: () => void;
@@ -1456,7 +1477,9 @@ function PostSheet(
   const [title, setTitle] = React.useState(wpPostTitle(p.monday));
   const [text, setText] = React.useState(`${weekRangeText(p.monday)} 주간 업무 계획입니다.\n아래 링크에서 부서별 계획을 확인해 주세요.`);
   const [withView, setWithView] = React.useState(!!viewUrl);
-  const [withWord, setWithWord] = React.useState(!!p.wordUrl);
+  const [withPdf, setWithPdf] = React.useState(!!p.wordUrl);
+  const [files, setFiles] = React.useState<File[]>([]);
+  const attachRef = React.useRef<HTMLInputElement>(null);
   const [image, setImage] = React.useState<(IBannerImage & { dataUrl: string; name: string }) | undefined>();
   const [over, setOver] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
@@ -1468,7 +1491,8 @@ function PostSheet(
   const html = wpPostHtml({
     text,
     viewUrl: withView ? viewUrl : undefined,
-    wordUrl: withWord ? p.wordUrl : undefined
+    // 미리보기: PDF가 아직 없으면 올릴 때 만든다(미리보기 링크는 Word로 대신)
+    pdfUrl: withPdf ? p.pdfUrl || p.wordUrl : undefined
   });
   const loadImage = async (f: File | undefined): Promise<void> => {
     if (!f) return;
@@ -1509,9 +1533,31 @@ function PostSheet(
     setBusy(true);
     setMsg(undefined);
     try {
-      const r = await postToChannel(graph, channel, html, {
+      const f = withPdf || files.length ? await wordFolder(graph, data) : undefined;
+      // 올리는 때의 Word로 PDF를 새로 만든다(선생님들이 고칠 수 없게 Word 대신 PDF 링크)
+      let pdfUrl: string | undefined;
+      if (withPdf && f) {
+        setMsg({ ok: true, text: 'PDF 파일을 만드는 중...' });
+        const pdf = await makeWeekPdf(graph, f, p.monday);
+        if (!pdf) throw new Error('이 주 Word 파일이 없어 PDF를 만들 수 없습니다.');
+        pdfUrl = pdf.webUrl;
+        p.onPdf(pdf.webUrl);
+      }
+      const atts: { id: string; url: string; name: string }[] = [];
+      for (const x of files) {
+        if (!f) break;
+        setMsg({ ok: true, text: `첨부파일 올리는 중... (${x.name})` });
+        const it = await uploadWeekAttachment(graph, f, p.monday, x.name, await x.arrayBuffer());
+        const id = attachmentId(it.eTag);
+        if (!id) throw new Error(`첨부 정보를 만들지 못했습니다: ${x.name}`);
+        atts.push({ id, url: it.webUrl, name: it.name });
+      }
+      setMsg(undefined);
+      const body = wpPostHtml({ text, viewUrl: withView ? viewUrl : undefined, pdfUrl });
+      const r = await postToChannel(graph, channel, body, {
         title: title.trim() || undefined,
-        image
+        image,
+        files: atts.length ? atts : undefined
       });
       const how = r === 'bannerImage' ? '배너 이미지와 함께' : r === 'bannerInlineImage' ? '색 배너에 이미지를 본문으로 넣어' : r === 'banner' ? '색 배너로' : '일반 게시로';
       setMsg({
@@ -1611,16 +1657,44 @@ function PostSheet(
           <label>
             <input type="checkbox" checked={withView} disabled={!viewUrl || busy || done} onChange={(e) => setWithView(e.target.checked)} /> 앱에서 이번 주 보기 링크
           </label>
-          <label>
-            <input type="checkbox" checked={withWord} disabled={!p.wordUrl || busy || done} onChange={(e) => setWithWord(e.target.checked)} /> Word 파일 링크
+          <label title="선생님들이 고칠 수 없게 Word 대신 PDF로 링크합니다(올릴 때 지금 Word로 새로 만듭니다)">
+            <input type="checkbox" checked={withPdf} disabled={!p.wordUrl || busy || done} onChange={(e) => setWithPdf(e.target.checked)} /> PDF 파일 링크
           </label>
         </div>
+        <div className={styles.wpAttach}>
+          <button type="button" className={styles.folderBtn} disabled={busy || done} onClick={() => attachRef.current && attachRef.current.click()}>
+            📎 첨부파일 붙이기
+          </button>
+          <input
+            ref={attachRef}
+            type="file"
+            multiple
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              const list = e.target.files ? (Array.prototype.slice.call(e.target.files) as File[]) : [];
+              setFiles((old) => old.concat(list.filter((x) => !old.some((o) => o.name === x.name && o.size === x.size))));
+              e.target.value = '';
+            }}
+          />
+          {files.map((x, i) => (
+            <span key={`${x.name}${i}`} className={styles.wpAttachItem}>
+              📄 {x.name}
+              {!done && (
+                <button type="button" aria-label={`${x.name} 빼기`} disabled={busy} onClick={() => setFiles((old) => old.filter((_, j) => j !== i))}>
+                  ✕
+                </button>
+              )}
+            </span>
+          ))}
+          {!files.length && <span className={styles.muted}>파일은 그 주 폴더의 ‘첨부’ 폴더에 올리고 글에 붙입니다.</span>}
+        </div>
         {!viewUrl && <p className={styles.muted}>앱 링크를 몰라 앱 보기 링크는 넣을 수 없습니다(Teams 앱으로 열면 넣을 수 있습니다).</p>}
-        {!p.wordUrl && <p className={styles.muted}>이 주 Word 파일이 아직 없습니다. 부서에서 저장하면 만들어집니다.</p>}
+        {!p.wordUrl && <p className={styles.muted}>이 주 Word 파일이 아직 없습니다. 부서에서 저장하면 만들어지고, 그때 PDF 링크를 넣을 수 있습니다.</p>}
         <div className={styles.wpPreviewLabel}>미리보기</div>
         <div className={styles.wpPostPreview}>
           {title && <b>{title}</b>}
           <Html html={html} />
+          {files.length > 0 && <div className={styles.muted}>📎 {files.map((x) => x.name).join(', ')}</div>}
         </div>
         {msg && (
           <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.warning} isMultiline>
