@@ -96,3 +96,29 @@ export function useCopyFallback(): [(title: string, text: string) => void, React
   );
   return [(title, text) => setS({ title, text }), el];
 }
+
+export type SaveChoice = 'save' | 'discard' | 'cancel';
+
+/**
+ * 저장하지 않은 내용이 있을 때 묻는 창: '저장하고 {동작}'(주 단추) · '저장하지 않고 {동작}' · '취소'.
+ * verb 예: '바꾸기', '이동', '나가기'
+ */
+export function useSaveConfirm(): [(message: string, verb: string) => Promise<SaveChoice>, React.ReactElement] {
+  const [state, setState] = React.useState<{ message: string; verb: string; resolve: (c: SaveChoice) => void } | undefined>();
+  const ask = React.useCallback((message: string, verb: string) => new Promise<SaveChoice>((resolve) => setState({ message, verb, resolve })), []);
+  const close = (c: SaveChoice): void => {
+    if (state) state.resolve(c);
+    setState(undefined);
+  };
+  const el = (
+    <Dialog hidden={!state} onDismiss={() => close('cancel')} dialogContentProps={{ type: DialogType.normal, title: '확인' }} modalProps={{ isBlocking: true }} minWidth={360}>
+      <div style={{ whiteSpace: 'pre-line', wordBreak: 'keep-all', overflowWrap: 'anywhere', lineHeight: 1.55 }}>{state?.message || ''}</div>
+      <DialogFooter>
+        <PrimaryButton text={`저장하고 ${state?.verb || '계속'}`} onClick={() => close('save')} />
+        <DefaultButton text={`저장하지 않고 ${state?.verb || '계속'}`} onClick={() => close('discard')} />
+        <DefaultButton text="취소" onClick={() => close('cancel')} />
+      </DialogFooter>
+    </Dialog>
+  );
+  return [ask, el];
+}

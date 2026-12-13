@@ -31,7 +31,6 @@ import {
   missingDepts,
   mondayOfIso,
   monthFolderName,
-  moveOrder,
   myWriteDepts,
   parseCopilot,
   readEntry,
@@ -60,7 +59,8 @@ import { sanitizeWp, splitMedia } from './wpHtml';
 import { IWpEditorHandle, WpEditor } from './WpEditor';
 import { ManagerPicker } from './ManagerPicker';
 import { Sheet } from './Sheet';
-import { useConfirm } from './Confirm';
+import { useConfirm, useSaveConfirm } from './Confirm';
+import { reorder, useDragSort } from './DragSort';
 import { ChannelPicker } from './EnrollmentView';
 import { IBannerImage, IChannelRef, featureLink, postToChannel, prepareBannerImage } from '../services/enrollment';
 import { isTestEnv } from '../services/env';
@@ -78,6 +78,8 @@ interface IProps {
   initialWeek?: string;
   /** 작성 중 저장 안 한 내용(처음 화면으로 나갈 때 묻기) */
   onDirty?: (d: boolean) => void;
+  /** 밖에서 '저장하고 나가기'를 할 때 부르는 저장(작성 화면이 열려 있을 때만 채워짐). 저장에 성공하면 true */
+  saveRef?: React.MutableRefObject<(() => Promise<boolean>) | undefined>;
   onSettings: (s: IAppSettings) => void;
 }
 
@@ -111,7 +113,9 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
   };
   const canPost = canPostWp(settings, myMail, admin);
   const [posting, setPosting] = React.useState(false);
-  const [confirm, confirmEl] = useConfirm();
+  const [askSave, saveConfirmEl] = useSaveConfirm();
+  const writeSave = React.useRef<(() => Promise<boolean>) | undefined>();
+  if (props.saveRef) props.saveRef.current = () => (writeSave.current ? writeSave.current() : Promise.resolve(false));
 
   // 이 주 내용·학사 일정·Word 주소
   React.useEffect(() => {
@@ -156,13 +160,21 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
     };
   }, [monday, reload, data.settingsLoc]);
 
+  /** 저장하지 않은 내용이 있으면 '저장하고 / 저장하지 않고 / 취소'를 묻는다. 넘어가도 되면 true */
+  const leaveWrite = async (message: string, verb: string): Promise<boolean> => {
+    if (!dirty.current) return true;
+    const c = await askSave(message, verb);
+    if (c === 'cancel') return false;
+    if (c === 'save') return writeSave.current ? writeSave.current() : false;
+    return true;
+  };
   const go = async (m: string): Promise<void> => {
-    if (dirty.current && !(await confirm('저장하지 않은 내용이 있습니다. 저장하지 않고 다른 주로 갈까요?', '이동'))) return;
+    if (!(await leaveWrite('저장하지 않은 내용이 있습니다. 다른 주로 갈까요?', '이동'))) return;
     setDirtyAll(false);
     setMonday(m);
   };
   const changeTab = async (t: Tab): Promise<void> => {
-    if (tab === 'write' && t !== 'write' && dirty.current && !(await confirm('저장하지 않은 내용이 있습니다. 저장하지 않고 나갈까요?', '나가기'))) return;
+    if (tab === 'write' && t !== 'write' && !(await leaveWrite('저장하지 않은 내용이 있습니다. 작성 화면에서 나갈까요?', '나가기'))) return;
     if (t !== 'write') setDirtyAll(false);
     setTab(t);
   };
@@ -259,6 +271,7 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
           myName={myName}
           myMail={myMail}
           onDirty={setDirtyAll}
+          saveRef={writeSave}
           onSaved={(e, url) => {
             setEntries((m) => ({ ...(m || {}), [e.deptId]: e }));
             if (url) setWordUrl(url);
@@ -275,7 +288,7 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
           </button>
         </p>
       )}
-      {confirmEl}
+      {saveConfirmEl}
     </div>
   );
 }
@@ -645,6 +658,8 @@ function Write(p: {
   myName: string;
   myMail: string;
   onDirty: (d: boolean) => void;
+  /** 밖(주 바꾸기·탭·처음 화면)에서 '저장하고 넘어가기'에 쓰는 저장 */
+  saveRef?: React.MutableRefObject<(() => Promise<boolean>) | undefined>;
   onSaved: (e: IWpEntry, wordUrl?: string) => void;
 }): React.ReactElement {
   const { graph, data, monday } = p;
@@ -676,6 +691,7 @@ function Write(p: {
   /** 칸마다 마지막으로 아는 글(안 보이는 칸·새로 여는 칸의 처음 글) */
   const cellsRef = React.useRef<string[]>(['', '', '', '', '', '']);
   const dirty = React.useRef(false);
+  const [askSave, saveConfirmEl] = useSaveConfirm();
   const [confirm, confirmEl] = useConfirm();
   const dates = weekDates(monday);
   const label = (i: number): string => (i < 5 ? dayLabel(monday, i) : '비고');
@@ -756,8 +772,12 @@ function Write(p: {
     setShown((s) => s.filter((x) => x !== i));
     setActive(0);
   };
+  const selfSave = React.useRef<() => Promise<boolean>>();
   const pickDept = async (id: string): Promise<void> => {
-    if (dirty.current && !(await confirm('저장하지 않은 내용이 있습니다. 저장하지 않고 다른 부서로 바꿀까요?', '바꾸기'))) return;
+    if (dirty.current) {
+      const c = await askSave('저장하지 않은 내용이 있습니다. 다른 부서로 바꿀까요?', '바꾸기');
+      if (c === 'cancel' || (c === 'save' && !(selfSave.current && (await selfSave.current())))) return;
+    }
     setDeptId(id);
   };
   const lastWeek = async (): Promise<void> => {
@@ -841,7 +861,7 @@ function Write(p: {
     setDayAi(undefined);
     setDirty(true);
   };
-  const save = async (): Promise<void> => {
+  const save = async (): Promise<boolean> => {
     const e: IWpEntry = {
       ...current(),
       by: p.myName,
@@ -854,7 +874,7 @@ function Write(p: {
         ok: false,
         text: '그림이 너무 커서 저장하지 못했습니다. 그림 수를 줄이거나 작은 그림으로 바꿔 주세요.'
       });
-      return;
+      return false;
     }
     setBusy('저장하는 중...');
     setMsg(undefined);
@@ -884,6 +904,7 @@ function Write(p: {
         text: `저장했습니다. Word 파일도 바꿨습니다: ${wordPathText(f, monday)}`,
         url: it.webUrl
       });
+      return true;
     } catch (x) {
       const m = (x as Error).message || String(x);
       setMsg({
@@ -892,10 +913,20 @@ function Write(p: {
           ? `저장하지 못했습니다. ${m}`
           : `내용은 저장했지만 Word 파일을 바꾸지 못했습니다(그 폴더에 쓸 권한이 없거나 파일이 열려 있을 수 있습니다). 다시 저장하면 Word를 다시 만듭니다. (${m})`
       });
+      // 내용은 저장했으면(Word만 못 바꿈) 넘어가도 내용은 남는다
+      return !dirty.current;
     } finally {
       setBusy(undefined);
     }
   };
+  selfSave.current = save;
+  if (p.saveRef) p.saveRef.current = save;
+  React.useEffect(
+    () => () => {
+      if (p.saveRef) p.saveRef.current = undefined;
+    },
+    []
+  );
 
   const hidden = [0, 1, 2, 3, 4, 5].filter((i) => shown.indexOf(i) < 0);
   const hiddenEvents = hidden.filter((i) => i < 5 && (p.events[dates[i]] || []).length > 0);
@@ -1078,6 +1109,7 @@ function Write(p: {
           ))}
         </Sheet>
       )}
+      {saveConfirmEl}
       {confirmEl}
     </div>
   );
@@ -1164,6 +1196,7 @@ function Settings(
     }
   };
   const rows = admin ? order.map(byId).filter((d): d is IWpDept => !!d) : p.assign;
+  const ds = useDragSort();
   return (
     <div className={styles.wpSettings}>
       <h3>부서 · 발표 순서 · 담당자</h3>
@@ -1182,19 +1215,15 @@ function Settings(
           </tr>
         </thead>
         <tbody>
-          {rows.map((d) => {
-            const i = order.indexOf(d.id);
+          {rows.map((d, i) => {
             return (
-              <tr key={d.id}>
+              <tr key={d.id} ref={admin ? ds.rowRef('wpdept', i) : undefined} className={admin ? ds.rowClass('wpdept', i) : undefined}>
                 {admin && (
                   <td className={styles.wpOrderBtns}>
                     <span>{i + 1}</span>
-                    <button type="button" className={styles.ceBtn} title="위로" disabled={i <= 0 || busy} onClick={() => setOrder((o) => moveOrder(o, i, -1))}>
-                      ▲
-                    </button>
-                    <button type="button" className={styles.ceBtn} title="아래로" disabled={i >= order.length - 1 || busy} onClick={() => setOrder((o) => moveOrder(o, i, 1))}>
-                      ▼
-                    </button>
+                    {ds.handle('wpdept', i, rows.length, `${d.name} 순서`, (a, b) => {
+                      if (!busy) setOrder(reorder(rows.map((x) => x.id), a, b));
+                    })}
                   </td>
                 )}
                 <td>
