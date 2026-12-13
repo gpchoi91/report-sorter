@@ -11,6 +11,7 @@ import {
   checkTraining,
   cleanName,
   dday,
+  deptFolderPaths,
   deptList,
   deptManagers,
   deptNameTaken,
@@ -159,6 +160,17 @@ describe('채팅 문구', () => {
     expect(h).toMatch(/필수 연수/);
     expect(h).toMatch(/&quot;1&quot;/);
     expect(trainingHtml({ t: T(), kind: 'redo', from: '최', appName: '앱', reason: '<i>흐림' })).toMatch(/&lt;i&gt;흐림/);
+  });
+});
+
+describe('부서 연수증 폴더', () => {
+  const t = (o: Partial<ITraining>): ITraining => ({ id: 'x', year: 2026, deptId: 'd1', deptName: '연구부', no: 1, title: '성인지', ...o }) as ITraining;
+  test('예전 이름으로 만든 폴더가 먼저, 지금 이름 경로가 다음', () => {
+    const l = [t({ folderPath: '18. 연수증/2026학년도/옛연구부/1. 성인지' }), t({ id: 'y', no: 2, deptName: '옛연구부' }), t({ id: 'z', deptId: 'd2' }), t({ id: 'w', year: 2025 })];
+    expect(deptFolderPaths({ id: 'd1', name: '연구부' }, 2026, l)).toEqual(['18. 연수증/2026학년도/옛연구부', '18. 연수증/2026학년도/연구부']);
+  });
+  test('연수가 없으면 지금 이름 경로만', () => {
+    expect(deptFolderPaths({ id: 'd1', name: '연구/부' }, 2027, [])).toEqual(['18. 연수증/2027학년도/연구 부']);
   });
 });
 

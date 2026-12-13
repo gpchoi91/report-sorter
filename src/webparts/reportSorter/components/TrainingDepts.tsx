@@ -4,7 +4,7 @@ import styles from './ReportSorter.module.scss';
 import { IAppSettings, saveSettingsAs } from '../services/config';
 import { friendlyError } from '../services/graph';
 import { audit } from '../services/audit';
-import { DEPT_MAX, ITrainDept, deptList, deptManagers, deptNameTaken, newDeptId, withDept, withManagers } from '../services/training';
+import { DEPT_MAX, ITrainDept, deptFolderPaths, deptList, deptManagers, deptNameTaken, newDeptId, withDept, withManagers } from '../services/training';
 import { Sheet } from './Sheet';
 import { useConfirm } from './Confirm';
 import { ManagerPicker } from './ManagerPicker';
@@ -20,6 +20,23 @@ export function DeptTab({ ctx }: { ctx: ICtx }): React.ReactElement {
   const [pick, setPick] = React.useState<ITrainDept | undefined>();
   const [rename, setRename] = React.useState<{ id: string; name: string } | undefined>();
   const [confirm, confirmEl] = useConfirm();
+  // 부서마다 연수증 폴더 열기 주소: undefined = 읽는 중, '' = 아직 폴더 없음(또는 읽지 못함)
+  const [folders, setFolders] = React.useState<Record<string, string>>({});
+  const folderKey = JSON.stringify(depts.map((d) => [d.id, deptFolderPaths(d, ctx.year, ctx.list.map((x) => x.t))]));
+  React.useEffect(() => {
+    let alive = true;
+    const want = JSON.parse(folderKey) as [string, string[]][];
+    setFolders({});
+    Promise.all(
+      want.map(async ([id, paths]) => {
+        const url = await ctx.store.deptFolderUrl(paths).catch(() => undefined);
+        if (alive) setFolders((f) => ({ ...f, [id]: url || '' }));
+      })
+    ).catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [folderKey, ctx.store]);
 
   const save = async (next: IAppSettings, what: string): Promise<boolean> => {
     setBusy(true);
@@ -100,6 +117,7 @@ export function DeptTab({ ctx }: { ctx: ICtx }): React.ReactElement {
                 <th>부서</th>
                 <th>담당자</th>
                 <th>연수</th>
+                <th>연수증 폴더</th>
                 <th>바꾸기</th>
               </tr>
             </thead>
@@ -115,6 +133,17 @@ export function DeptTab({ ctx }: { ctx: ICtx }): React.ReactElement {
                     </td>
                     <td>{m.length ? m.map((p) => p.name).join(', ') : <span className={styles.muted}>없음</span>}</td>
                     <td className={styles.trNowrap}>{n}개</td>
+                    <td className={styles.trNowrap}>
+                      {folders[d.id] === undefined ? (
+                        <span className={styles.muted}>확인 중…</span>
+                      ) : folders[d.id] ? (
+                        <a className={styles.pillBtn} href={folders[d.id]} target="_blank" rel="noopener noreferrer" title={`${ctx.year}학년도 ${d.name} 연수증 폴더(SharePoint) 열기`}>
+                          📂 폴더 열기
+                        </a>
+                      ) : (
+                        <span className={styles.muted} title="이 부서로 연수를 등록하면 폴더가 생깁니다">아직 없음</span>
+                      )}
+                    </td>
                     <td>
                       <div className={styles.trBtnRow}>
                         <button type="button" className={styles.pillBtn} disabled={busy} onClick={() => setPick(d)}>
@@ -135,7 +164,7 @@ export function DeptTab({ ctx }: { ctx: ICtx }): React.ReactElement {
           </table>
         </div>
       )}
-      <p className={styles.muted}>부서를 지우는 대신 숨기면 예전 연수와 연수증은 그대로 남습니다. 부서 이름을 바꾸면 화면에는 새 이름이 보이지만, 이미 만든 SharePoint 폴더 이름은 그대로입니다.</p>
+      <p className={styles.muted}>📂 폴더 열기는 고른 학년도의 부서 연수증 폴더(SharePoint)를 엽니다. 폴더는 그 부서로 연수를 처음 등록할 때 생깁니다. 부서를 지우는 대신 숨기면 예전 연수와 연수증은 그대로 남습니다. 부서 이름을 바꾸면 화면에는 새 이름이 보이지만, 이미 만든 SharePoint 폴더 이름은 그대로입니다.</p>
       {pick && (
         <ManagerPicker
           graph={ctx.graph}
