@@ -115,11 +115,18 @@ async function resolveTeacher(ctx: ICtx, who: string): Promise<ITeacher> {
   throw new ApiError(409, `'${who}'에 맞는 선생님이 여러 분입니다. 이메일로 정확히 적어 주세요: ${hits.slice(0, 8).map((t) => `${t.displayName}(${t.email})`).join(', ')}`);
 }
 
-function gridRows(g: IScheduleGrid | undefined, name: string): unknown[] {
+/** 시간표 행 찾기. 반 시간표는 '1-4'·'104'·'1학년 4반'을 같은 반으로 본다 */
+export function gridRows(g: IScheduleGrid | undefined, name: string, byClass = false): unknown[] {
   if (!g) return [];
   const days = dayNames(g);
+  const want = byClass ? parseClass(name) : undefined;
+  const sameClass = (rowName: string): boolean => {
+    if (!want) return false;
+    const c = parseClass(rowName);
+    return !!c && c.grade === want.grade && c.cls === want.cls;
+  };
   return g.rows
-    .filter((r) => r.name === name || r.name.replace(/\s/g, '') === name.replace(/\s/g, ''))
+    .filter((r) => r.name === name || r.name.replace(/\s/g, '') === name.replace(/\s/g, '') || sameClass(r.name))
     .map((r) => ({
       name: r.name,
       periods: g.periods,
@@ -238,7 +245,20 @@ export function reportMatrix(
   logRows: ILogRow[]
 ): {
   students: number;
-  activities: { name: string; done: number; missing: { num: number; name: string }[]; joined: { num: number; name: string }[]; description?: string; areas?: string; teacher?: string }[];
+  activities: {
+    name: string;
+    done: number;
+    /** 보고서 냄(앱 ✔) */
+    submitted: { num: number; name: string }[];
+    /** 미제출 표시: 활동은 했지만 보고서 안 냄(앱 🙋) */
+    notSubmitted: { num: number; name: string }[];
+    /** 기록 없음: 이 활동 참여기록에 아무 줄도 없음(앱 −) */
+    noRecord: { num: number; name: string }[];
+    files: { name: string; url?: string; students: number[]; when?: string }[];
+    description?: string;
+    areas?: string;
+    teacher?: string;
+  }[];
   notInRoster: number;
   noStudentId: number;
 } {
@@ -276,11 +296,28 @@ export function reportMatrix(
       const j = joined.get(a) || new Set<string>();
       const info = rows.find((r) => r.activity === a && (r.description || r.areas));
       const by = rows.find((r) => r.activity === a && r.teacher);
+      // 앱 표의 ✔ 칸에 걸린 파일 링크와 같은 것(파일 하나에 학생 여럿이면 한 번만)
+      const numOf = new Map(students.map((s) => [toStudentId(s), s.num] as [string, number]));
+      const files: { name: string; url?: string; students: number[]; when?: string }[] = [];
+      rows.forEach((r) => {
+        if (r.activity !== a || !r.fileName || logKind(r.status, r.fileName) !== 'submitted') return;
+        const key = r.url || r.fileName;
+        let f = files.find((x) => (x.url || x.name) === key);
+        if (!f) {
+          f = { name: r.fileName, ...(r.url ? { url: r.url } : {}), students: [], ...(r.when ? { when: r.when } : {}) };
+          files.push(f);
+        }
+        const n = r.studentId ? numOf.get(normStudentId(r.studentId)) : undefined;
+        if (n && f.students.indexOf(n) < 0) f.students.push(n);
+      });
+      files.forEach((f) => f.students.sort((x, y) => x - y));
       return {
         name: a,
         done: students.filter((s) => d.has(toStudentId(s))).length,
-        missing: students.filter((s) => !d.has(toStudentId(s))).map(studentOut),
-        joined: students.filter((s) => !d.has(toStudentId(s)) && j.has(toStudentId(s))).map(studentOut),
+        submitted: students.filter((s) => d.has(toStudentId(s))).map(studentOut),
+        notSubmitted: students.filter((s) => !d.has(toStudentId(s)) && j.has(toStudentId(s))).map(studentOut),
+        noRecord: students.filter((s) => !d.has(toStudentId(s)) && !j.has(toStudentId(s))).map(studentOut),
+        files,
         ...(info && info.description ? { description: info.description } : {}),
         ...(info && info.areas ? { areas: info.areas } : {}),
         ...(by ? { teacher: by.teacher } : {})
@@ -361,7 +398,8 @@ export const OPS: IOp[] = [
     params: { date: { type: 'string', desc: 'YYYY-MM-DD' } },
     run: async (ctx, a) => {
       const d = date(a, 'date');
-      return { date: d, meals: await loadMeals(neis(ctx), d) };
+      const meals = await loadMeals(neis(ctx), d);
+      return { date: d, meals, ...(meals.length ? {} : { note: 'NEIS에 그날 급식 자료가 없습니다(시험·방학·휴일처럼 급식이 없는 날일 수 있음). 학사일정은 school-events로 확인' }) };
     }
   },
   {
@@ -416,14 +454,14 @@ export const OPS: IOp[] = [
   },
   {
     name: 'timetable',
-    summary: '시간표. name에 선생님 이름 또는 반(예: 1-3) — 없으면 내 시간표',
+    summary: "시간표. name에 선생님 이름 또는 반(1-3, 103, '1학년 3반' 모두 됨) — 없으면 내 시간표",
     level: 'teacher',
     feature: 'schedule',
-    params: { name: { type: 'string', desc: '선생님 이름 또는 반 이름' } },
+    params: { name: { type: 'string', desc: '선생님 이름 또는 반(예: 1-3)' } },
     run: async (ctx, a) => {
       const s = await loadSchedule(ctx.graph, ctx.cfg, ctx.data);
       const name = str(a, 'name') || ctx.myName;
-      const rows = [...gridRows(s.teacher, name), ...gridRows(s.cls, name)];
+      const rows = [...gridRows(s.teacher, name), ...gridRows(s.cls, name, true)];
       if (!rows.length) throw new ApiError(404, `시간표에서 '${name}'을(를) 찾지 못했습니다.`);
       return rows;
     }
@@ -683,7 +721,7 @@ export const OPS: IOp[] = [
   },
   {
     name: 'class-reports',
-    summary: "우리 반 › 보고서: 활동마다 낸 학생 수, 안 낸 학생, '활동 참여·보고서 미제출' 학생",
+    summary: "우리 반 › 보고서(앱 표와 같은 세 상태). 활동마다 submitted=보고서 냄(✔), notSubmitted=미제출 표시(활동은 했지만 보고서 안 냄, 🙋), noRecord=기록 없음(참여기록에 줄이 없음, −. '미제출'이라고 말하지 말 것). done=낸 학생 수. files=낸 파일 링크, folders=반 폴더의 활동 폴더(파일 수), logUrl=참여기록 엑셀",
     level: 'teacher',
     feature: 'myclass',
     params: {
@@ -702,10 +740,27 @@ export const OPS: IOp[] = [
       const m = reportMatrix(roster, rows);
       const want = str(a, 'activity').replace(/\s/g, '');
       const activities = want ? m.activities.filter((x) => x.name.replace(/\s/g, '').indexOf(want) >= 0) : m.activities;
+      // 앱 '활동 목록' 탭과 같은 것: 반 폴더 안 활동 폴더(최근 바뀐 순)와 파일 수, 참여기록 엑셀
       let folderUrl: string | undefined;
+      let logUrl: string | undefined;
+      let folders: { name: string; files: number; modified?: string; url?: string }[] | undefined;
       try {
         const it = await ctx.graph.getItemByPath(ctx.data.driveId, await classFolderPath(ctx.graph, ctx.data.driveId, ctx.cfg.rootFolder, year, hr));
         folderUrl = it && it.webUrl;
+        if (it) {
+          const kids = await ctx.graph.listChildren(ctx.data.driveId, it.id);
+          const log = kids.find((k) => !!k.file && /참여기록\.xlsx$/.test(k.name));
+          logUrl = log && log.webUrl;
+          folders = kids
+            .filter((k) => !!k.folder && (!want || k.name.replace(/\s/g, '').indexOf(want) >= 0))
+            .sort((x, y) => String(y.lastModifiedDateTime || '').localeCompare(String(x.lastModifiedDateTime || '')))
+            .map((k) => ({
+              name: k.name,
+              files: (k.folder && k.folder.childCount) || 0,
+              ...(k.lastModifiedDateTime ? { modified: k.lastModifiedDateTime } : {}),
+              ...(k.webUrl ? { url: k.webUrl } : {})
+            }));
+        }
       } catch {
         folderUrl = undefined;
       }
@@ -716,7 +771,9 @@ export const OPS: IOp[] = [
         activities,
         ...(m.notInRoster ? { notInRoster: m.notInRoster } : {}),
         ...(m.noStudentId ? { noStudentId: m.noStudentId } : {}),
+        ...(folders ? { folders } : {}),
         ...(folderUrl ? { folderUrl } : {}),
+        ...(logUrl ? { logUrl } : {}),
         ...(!m.activities.length ? { note: `아직 ${year}학년도 참여기록이 없습니다.` } : {})
       };
     }
