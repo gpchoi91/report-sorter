@@ -241,6 +241,42 @@ export function exchangeMemberScript(g: ICGroup, upns: string[], add: boolean): 
   return lines.join('\n');
 }
 
+/** (2.3.5) 만든 계정 하나와 그 계정을 넣을 메일 그룹들 */
+export interface IMailAfterItem {
+  upn: string;
+  name: string;
+  groups: ICGroup[];
+}
+
+/** 만든 계정 → 메일 그룹 넣기 건(실행기가 맡을 수 있는 모양만) */
+export function mailAfterOps(items: IMailAfterItem[]): IMailOp[] {
+  const out: IMailOp[] = [];
+  items.forEach((it) =>
+    it.groups.forEach((g) => {
+      if (!g.mail || !isRunnerGroup(g)) return;
+      if (out.some((o) => o.g.toLowerCase() === String(g.mail).toLowerCase() && o.m === it.upn.toLowerCase())) return;
+      out.push({ g: String(g.mail), m: it.upn.toLowerCase(), op: 'add', name: it.name, gName: g.displayName });
+    })
+  );
+  return out;
+}
+
+/** 실행기를 못 쓸 때 보여 줄 Exchange 명령(그룹마다 한 덩어리) */
+export function mailAfterScript(items: IMailAfterItem[]): string {
+  const byGroup: { [id: string]: { g: ICGroup; upns: string[] } } = {};
+  const order: string[] = [];
+  items.forEach((it) =>
+    it.groups.forEach((g) => {
+      if (!byGroup[g.id]) {
+        byGroup[g.id] = { g, upns: [] };
+        order.push(g.id);
+      }
+      if (byGroup[g.id].upns.indexOf(it.upn) < 0) byGroup[g.id].upns.push(it.upn);
+    })
+  );
+  return order.map((id) => exchangeMemberScript(byGroup[id].g, byGroup[id].upns, true)).join('\n\n');
+}
+
 /** 할 일 자체 검사 */
 export function taskErrors(t: ICTasks, ctx: Pick<ICContext, 'groups' | 'skus'>): string[] {
   const e: string[] = [];
@@ -520,7 +556,7 @@ export function buildCenterPlan(targets: ICUser[], t: ICTasks, ctx: ICContext): 
   mail.forEach((g) =>
     warnings.push(
       isRunnerGroup(g)
-        ? `'${g.displayName}'은(는) 메일 그룹이라 이 표의 '바꾸기'로는 바뀌지 않습니다. 아래 '📬 메일 그룹 회원 바꾸기'에서 따로 바꿔 주세요.`
+        ? `'${g.displayName}'은(는) 메일 그룹이라 앱(Graph)으로는 못 바꿔, 학교 Azure 실행기로 바꿉니다(아래 '📬 메일 그룹').`
         : `'${g.displayName}'은(는) 동기화·동적 그룹이라 앱에서 회원을 바꿀 수 없습니다. 아래 'PowerShell 명령'을 참고해 주세요.`
     )
   );

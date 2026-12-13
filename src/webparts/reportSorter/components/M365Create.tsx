@@ -15,6 +15,7 @@ import {
   createCenterGroup,
   createCenterUsers,
   ensureCenterScopes,
+  isMailOnlyGroup,
   newGroupProblems,
   newGroupScript,
   newUserProblems,
@@ -31,6 +32,8 @@ import { ITabProps, ResultBox } from './M365CenterView';
 import { MailRunBox } from './MailRun';
 import { CREATED_DELETE_DAYS, IMailOp, RUNNER_MAX_PER_JOB } from '../services/exoRunner';
 import { NewStudentBox } from './M365NewStudent';
+import { MailAfterCreate } from './M365MailAfter';
+import { IMailAfterItem } from '../services/m365Center';
 
 /** 학교 계정 도메인 후보(교직원 계정에서 많이 쓰는 순) */
 export function staffDomains(users: ICUser[]): string[] {
@@ -135,7 +138,10 @@ function NewStaffBox(p: ITabProps): React.ReactElement {
   /** 부서·직함·사무실·사무실 전화 칸(좁은 화면에서 표가 너무 넓어지지 않게 기본은 접음, 값이 있으면 펼침) */
   const moreFilled = rows.some((r) => [r.department, r.jobTitle, r.officeLocation, r.businessPhones].some((x) => !!String(x || '').trim()));
   const more = moreOpen || moreFilled;
-  const opts = { domain, licenses: lic, groups: grp, manager: mgr ? { id: mgr.id, name: mgr.displayName } : undefined, password: { mode: pwMode, same: pwSame, force } };
+  /** 메일 그룹은 앱(Graph)에서 못 넣어 만든 뒤 실행기로 넣는다(2.3.5) */
+  const isMailId = (id: string): boolean => !!data.groupMap[id] && isMailOnlyGroup(data.groupMap[id]);
+  const [mailAfter, setMailAfter] = React.useState<IMailAfterItem[] | undefined>();
+  const opts = { domain, licenses: lic, groups: grp.filter((x) => !isMailId(x)), manager: mgr ? { id: mgr.id, name: mgr.displayName } : undefined, password: { mode: pwMode, same: pwSame, force } };
   const probs = newUserProblems(list, opts, data.users, data.skus, data.groupMap);
   const rowProbs = (i: number): string[] => {
     const at = list.indexOf(rows[i]);
@@ -151,6 +157,7 @@ function NewStaffBox(p: ITabProps): React.ReactElement {
     setAsk(false);
     setNote(undefined);
     setResult(undefined);
+    setMailAfter(undefined);
     try {
       setBusy('권한을 확인하는 중… (처음이면 동의 창이 뜹니다)');
       await ensureCenterScopes(data.call);
@@ -160,6 +167,14 @@ function NewStaffBox(p: ITabProps): React.ReactElement {
       if (r.passwords.length) setPwShow(true);
       audit('m365', `관리센터 계정 만들기${data.test ? '(테스트)' : ''}`, r.passwords.length, r.failed ? `실패 ${r.failed}` : undefined);
       const made = r.run.rows.filter((x) => x.steps[0].result === 'ok' || x.steps[0].result === 'simulated').map((x) => x.upn);
+      const mailGroups = grp.filter(isMailId).map((id) => data.groupMap[id]);
+      if (mailGroups.length && made.length)
+        setMailAfter(
+          made.map((upn) => {
+            const u = list.find((x) => `${x.local.trim().toLowerCase()}@${domain.toLowerCase()}` === upn.toLowerCase());
+            return { upn: upn.toLowerCase(), name: u ? newUserDisplay(u) : upn, groups: mailGroups };
+          })
+        );
       setRows((cur) => {
         const left = cur.filter((x) => made.indexOf(`${x.local.trim().toLowerCase()}@${domain.toLowerCase()}`) < 0);
         return left.length ? left : [blank()];
@@ -315,6 +330,7 @@ function NewStaffBox(p: ITabProps): React.ReactElement {
         </div>
         <div className={styles.mcTask}>
           <GroupMulti label="👥 넣을 그룹" groups={editable} value={grp} onChange={setGrp} disabled={!!busy} />
+          {grp.some(isMailId) && <div className={styles.muted}>메일 그룹은 계정을 만든 뒤 실행기로 바로 넣습니다.</div>}
           <UserPick label="🧑‍💼 관리자(상사)" users={data.users} value={mgr && mgr.id} onChange={setMgr} disabled={!!busy} />
         </div>
         <div className={styles.mcTask}>
@@ -351,6 +367,7 @@ function NewStaffBox(p: ITabProps): React.ReactElement {
         </MessageBar>
       )}
       {result && <ResultBox r={result} onShowPw={() => setPwShow(true)} />}
+      {mailAfter && p.runner && <MailAfterCreate key={mailAfter.map((x) => x.upn).join()} graph={p.runner.graph} app={p.runner.app} items={mailAfter} source="간편 관리센터 계정 만들기" allowed={p.runner.allowed} autoStart />}
       {ask && (
         <ConfirmRun
           title={`계정 ${list.length}개를 만들까요?`}
@@ -360,9 +377,10 @@ function NewStaffBox(p: ITabProps): React.ReactElement {
               .map((x) => `${newUserDisplay(x)}(${x.local.trim().toLowerCase()}@${domain})`)
               .join(', ') + (list.length > 5 ? ` 외 ${list.length - 5}명` : ''),
             lic.length ? `라이선스 ${lic.length}개를 함께 줍니다.` : '라이선스는 주지 않습니다(나중에 계정 바꾸기에서 줄 수 있음).',
+            grp.length ? `넣을 그룹: ${grp.map((id) => (data.groupMap[id] ? `${data.groupMap[id].displayName}${isMailId(id) ? '(메일 그룹: 만든 뒤 실행기로 넣음)' : ''}` : id)).join(', ')}` : '',
             '만든 비밀번호는 다음 창에서 한 번만 보입니다.',
             ...(data.test ? ['테스트 주소라 실제로 만들지 않고 시험 기록만 남깁니다.'] : [])
-          ]}
+          ].filter((x) => !!x)}
           okText="만들기"
           onOk={() => create().catch(() => undefined)}
           onDismiss={() => setAsk(false)}

@@ -14,6 +14,8 @@ import { cleanClubs, IClubEdit } from '../services/clubEdit';
 import { editClubs } from '../services/myClassStore';
 import { ConfirmRun, GroupMulti, PasswordDialog, SkuChecks, UserPick } from './M365Parts';
 import { ITabProps, ResultBox } from './M365CenterView';
+import { MailAfterCreate } from './M365MailAfter';
+import { IMailAfterItem } from '../services/m365Center';
 import { ClubInput, useClubDir } from './ClubInput';
 
 export interface IStudentRow {
@@ -120,12 +122,15 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
   const licKey = licNow.join(',');
   const licGroups = React.useMemo(() => {
     const out: ICGroup[] = [];
-    licNow.forEach((sku) => licenseGroupsFor(data.groups, sku).forEach((g) => !isMailOnlyGroup(g) && out.indexOf(g) < 0 && out.push(g)));
+    licNow.forEach((sku) => licenseGroupsFor(data.groups, sku).forEach((g) => out.indexOf(g) < 0 && out.push(g)));
     return out;
   }, [data.groups, licKey]);
   const grpNow = grp !== undefined ? grp : licGroups.map((g) => g.id);
   const [mgr, setMgr] = React.useState<ICUser | undefined>();
   const editable = data.groups.filter((g) => !g.membershipRule);
+  /** 메일 그룹은 앱(Graph)에서 못 넣어 만든 뒤 실행기로 넣는다(2.3.5) */
+  const isMailId = (id: string): boolean => !!data.groupMap[id] && isMailOnlyGroup(data.groupMap[id]);
+  const [mailAfter, setMailAfter] = React.useState<IMailAfterItem[] | undefined>();
   const [pwInfo, setPwInfo] = React.useState<IPrimaryPassword | undefined>();
   const [pwErr, setPwErr] = React.useState<string | undefined>();
   const [pwMode, setPwMode] = React.useState<'same' | 'random'>('same');
@@ -173,12 +178,12 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
       businessPhones: ''
     };
   };
-  const groupOf = (r: IStudentRow): { id: string; note?: string } => {
+  const groupOf = (r: IStudentRow): { id: string; note?: string; mail?: ICGroup } => {
     const k = parseId(r.id);
     if (!k) return { id: '' };
     const g = classGroup(data.groups, k.grade, k.cls);
     if (!g.group) return { id: '', note: g.note };
-    if (isMailOnlyGroup(g.group)) return { id: '', note: `${g.group.displayName}은(는) 메일 그룹이라 만든 뒤 학적변동 계정 화면에서 넣습니다.` };
+    if (isMailOnlyGroup(g.group)) return { id: '', mail: g.group, note: `${g.group.displayName}은(는) 메일 그룹이라 만든 뒤 실행기로 바로 넣습니다.` };
     const why = groupBlockReason(g.group);
     return why ? { id: '', note: why } : { id: g.group.id, note: g.note };
   };
@@ -186,7 +191,7 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
   const opts = (gid: string): INewUserOpts => ({
     domain,
     licenses: licNow,
-    groups: (gid ? [gid] : []).concat(grpNow.filter((x) => x !== gid)),
+    groups: (gid ? [gid] : []).concat(grpNow.filter((x) => x !== gid && !isMailId(x))),
     manager: mgr ? { id: mgr.id, name: mgr.displayName } : undefined,
     password: { mode: pwMode, same: pwValue, force },
     student: true
@@ -215,6 +220,7 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
     setNote(undefined);
     setClubNote(undefined);
     setResults([]);
+    setMailAfter(undefined);
     const todo = list.slice();
     try {
       setBusy('권한을 확인하는 중… (처음이면 동의 창이 뜹니다)');
@@ -239,6 +245,16 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
       if (pws.length) setPwShow(pws);
       const madeUpn = out.reduce((a, r) => a.concat(r.run.rows.filter((x) => x.steps.length && (x.steps[0].result === 'ok' || x.steps[0].result === 'simulated')).map((x) => x.upn.toLowerCase())), [] as string[]);
       const made = todo.filter((r) => madeUpn.indexOf(`${local(r).toLowerCase()}@${domain.toLowerCase()}`) >= 0);
+      // 메일 그룹(반 메일 그룹·더 넣을 메일 그룹): 만든 계정을 실행기로 넣는다
+      const mailExtra = grpNow.filter(isMailId).map((id) => data.groupMap[id]);
+      const after: IMailAfterItem[] = made
+        .map((r) => {
+          const cg = groupOf(r).mail;
+          const gs = (cg ? [cg] : []).concat(mailExtra.filter((g) => !cg || g.id !== cg.id));
+          return { upn: `${local(r)}@${domain}`.toLowerCase(), name: asNew(r).name, groups: gs };
+        })
+        .filter((x) => x.groups.length > 0);
+      if (after.length) setMailAfter(after);
       audit('m365', `학생 계정 만들기${data.test ? '(테스트)' : ''}`, made.length, out.some((r) => r.failed) ? `실패 ${out.reduce((a, r) => a + r.failed, 0)}` : undefined);
       // 동아리: 만든 학생만 학생 동아리 편성에 적는다
       const edits: IClubEdit[] = made.filter((r) => cleanClubs([r.club]).length).map((r) => ({ id: r.id.trim(), name: fullName(r), mode: 'set', clubs: cleanClubs([r.club]) }));
@@ -331,7 +347,7 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
                         {k.grade}학년 {k.cls}반{g.id && data.groupMap[g.id] ? ` · ${data.groupMap[g.id].displayName}` : ''}
                       </div>
                     )}
-                    {g.note && <div className={styles.mcWarn}>⚠ {g.note}</div>}
+                    {g.note && (g.mail ? <div className={styles.muted} style={{ fontSize: 12 }}>📬 {g.note}</div> : <div className={styles.mcWarn}>⚠ {g.note}</div>)}
                     {rowProbs(i).map((x, j) => (
                       <div key={j} className={styles.mcErr}>
                         {x}
@@ -388,7 +404,7 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
         </div>
         <div className={styles.mcTask}>
           <GroupMulti label="👥 넣을 그룹(반 그룹 말고 더)" groups={editable} value={grpNow} onChange={setGrp} disabled={!!busy} />
-          {grp === undefined && licGroups.length > 0 && <div className={styles.muted}>고른 라이선스를 주는 그룹이라 미리 골랐습니다. 빼려면 목록에서 체크를 푸세요.</div>}
+          {grp === undefined && licGroups.length > 0 && <div className={styles.muted}>고른 라이선스를 주는 그룹이라 미리 골랐습니다. 빼려면 목록에서 체크를 푸세요. 메일 그룹은 만든 뒤 실행기로 넣습니다.</div>}
           <UserPick label="🧑‍💼 관리자(상사)" users={data.users} value={mgr && mgr.id} onChange={setMgr} disabled={!!busy} />
         </div>
         <div className={styles.mcTask}>
@@ -432,6 +448,7 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
       {results.map((r, i) => (
         <ResultBox key={i} r={r} onShowPw={r.passwords.length ? () => setPwShow(r.passwords) : undefined} />
       ))}
+      {mailAfter && graph && app && <MailAfterCreate key={mailAfter.map((x) => x.upn).join()} graph={graph} app={app} items={mailAfter} source="간편 관리센터 계정 만들기" allowed={p.runner && p.runner.allowed} autoStart />}
       {ask && (
         <ConfirmRun
           title={`학생 계정 ${list.length}개를 만들까요?`}
@@ -441,7 +458,8 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
               .map((r) => `${asNew(r).name}(${local(r)}@${domain})`)
               .join(', ') + (list.length > 5 ? ` 외 ${list.length - 5}명` : ''),
             licNow.length ? `라이선스: ${licNow.map((id) => skuName(data.skus.find((s) => s.skuId === id) || { skuPartNumber: id })).join(', ')}` : '라이선스는 주지 않습니다.',
-            grpNow.length ? `반 그룹과 함께 넣을 그룹: ${grpNow.map((id) => (data.groupMap[id] ? data.groupMap[id].displayName : id)).join(', ')}` : '',
+            grpNow.length ? `반 그룹과 함께 넣을 그룹: ${grpNow.map((id) => (data.groupMap[id] ? `${data.groupMap[id].displayName}${isMailId(id) ? '(메일 그룹: 만든 뒤 실행기로 넣음)' : ''}` : id)).join(', ')}` : '',
+            list.some((r) => !!groupOf(r).mail) ? '반 그룹이 메일 그룹이면 만든 뒤 실행기로 바로 넣습니다.' : '',
             mgr ? `관리자(상사): ${mgr.displayName}` : '',
             pwMode === 'same' ? '처음 비밀번호는 학교 대표 비밀번호입니다.' : '만든 비밀번호는 다음 창에서 한 번만 보입니다.',
             list.some((r) => cleanClubs([r.club]).length) ? '만든 뒤 동아리를 학생 동아리 편성에 적습니다.' : '',

@@ -56,7 +56,7 @@ import {
 import { ConfirmRun, GroupMulti, ICenterData, PasswordDialog, ScriptBox, SkuChecks, TargetPicker, UserPick, when } from './M365Parts';
 import { CenterLog, NewUserTab } from './M365Create';
 import { EnrollTab } from './M365Enroll';
-import { MailRunBox } from './MailRun';
+import { MailOpsTable, MailRunBox } from './MailRun';
 import { GroupMembersTab } from './M365GroupMembers';
 import { GroupMakeDeleteTab } from './M365GroupDelete';
 import { IMailOp } from '../services/exoRunner';
@@ -439,6 +439,8 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
 
   // 메일 그룹 실행 중에도 바쁨(본 계획 바꾸기·탭 옮기기를 막음). 둘을 합쳐 한 번에 알린다
   const [mailBusy, setMailBusy] = React.useState(false);
+  /** '바꾸기'와 함께 실행기로 바꾸는 메일 그룹 건(2.3.5): 미리 보기가 닫혀도 결과가 남게 시작할 때 고정 */
+  const [mailRun, setMailRun] = React.useState<{ ops: IMailOp[]; leftover: string[]; scripts: string[]; summary: string; n: number } | undefined>();
   // 🎨 동아리(학생 계정): 학생 동아리 편성 파일만 바꾼다(계정 미리 보기·실행과 따로)
   const [clubOn, setClubOn] = React.useState(false);
   const clubStudents = React.useMemo(() => {
@@ -525,6 +527,10 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
     setAsk(undefined);
     setNote(undefined);
     setResult(undefined);
+    // 메일 그룹 건은 모두 바꿀 때 함께(한 명 먼저는 Graph로 바꾸는 것만)
+    const mailNow = mode === 'all' ? planMailOps(plan.plan, plan.tasks, data.groupMap, off) : undefined;
+    const scriptsNow = mode === 'all' ? planScripts(plan.plan, plan.tasks, data.groupMap, off) : [];
+    if (mode === 'all') setMailRun(undefined);
     try {
       setBusy('권한을 확인하는 중… (처음이면 동의 창이 뜹니다)');
       await ensureCenterScopes(data.call);
@@ -570,6 +576,8 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
         summary: `${summaryOf(plan.tasks, data.groupMap, data.skus)}${mode === 'one' ? ' (한 명 먼저)' : ''}`
       });
       setResult(res);
+      if (mailNow && p.runner && (mailNow.ops.length || scriptsNow.length))
+        setMailRun({ ops: mailNow.ops, leftover: mailNow.leftover, scripts: scriptsNow, summary: summaryOf(plan.tasks, data.groupMap, data.skus), n: Date.now() });
       if (res.passwords.length) {
         const ids = res.passwords.map((x) => x.userId);
         pwAcc.current = pwAcc.current.filter((x) => ids.indexOf(x.userId) < 0).concat(res.passwords);
@@ -781,6 +789,7 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
           runner={p.runner}
           summary={plan ? summaryOf(plan.tasks, data.groupMap, data.skus) : ''}
           onMailBusy={setMailBusy}
+          mailWithRun={rowsDo.length > 0}
           trial={trial}
           rowsDo={rowsDo.length}
           stepsDo={stepsDo}
@@ -792,12 +801,36 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
         />
       )}
       <div ref={resultRef}>{result && <ResultBox r={result} onShowPw={() => setPwShow({ list: pwAcc.current.length ? pwAcc.current.slice() : result.passwords, force: !!(plan && plan.tasks.password && plan.tasks.password.force) })} />}</div>
+      {mailRun && p.runner && (
+        <MailRunBox
+          key={mailRun.n}
+          graph={p.runner.graph}
+          app={p.runner.app}
+          allowed={p.runner.allowed}
+          ops={mailRun.ops}
+          source="간편 관리센터"
+          title={`메일 그룹: ${mailRun.summary}`.slice(0, 120)}
+          heading="메일 그룹 회원 바꾸기(실행기)"
+          fallback={
+            <>
+              {mailRun.scripts.map((s, i) => (
+                <ScriptBox key={i} title="메일 그룹 회원 바꾸기(PowerShell)" script={s} />
+              ))}
+            </>
+          }
+          leftover={mailRun.leftover.length ? `${mailRun.leftover.join(', ')}은(는) 자동으로 바꿀 수 없는 그룹이라 아래 PowerShell 명령으로 바꿔 주세요.` : undefined}
+          onBusy={setMailBusy}
+          noConfirm
+          autoStart
+        />
+      )}
       {ask && plan && (
         <ConfirmRun
           title={ask === 'one' ? '한 명 먼저 해 볼까요?' : plan.tasks.del ? `계정 ${rowsDo.length}개를 지울까요?` : `${rowsDo.length}명을 바꿀까요?`}
           lines={[
             ask === 'one' ? `${rowsDo[0] ? rowsDo[0].user.displayName : ''} 한 명만 먼저 바꿔 봅니다. 잘 되면 나머지를 바꿀 수 있습니다.` : `할 일 ${stepsDo}개: ${summaryOf(plan.tasks, data.groupMap, data.skus)}`,
             '바꾸기 전 값은 기록에 남아 기록 탭에서 되돌릴 수 있습니다(비밀번호는 되돌릴 수 없음).',
+            ...(ask === 'all' && mail.ops.length ? [`메일 그룹 ${mail.ops.length}건은 바꾼 뒤 학교 Azure 실행기로 함께 바꿉니다.`] : []),
             ...(data.test ? ['테스트 주소라 실제로는 바꾸지 않고 시험 기록만 남깁니다.'] : [])
           ]}
           danger={!!plan.tasks.del}
@@ -822,6 +855,8 @@ function PlanView(p: {
   runner?: { graph: Graph; app: IAppData; allowed?: string[] };
   summary: string;
   onMailBusy: (b: boolean) => void;
+  /** 바꿀 것이 함께 있으면 메일 그룹은 '바꾸기'를 누를 때 실행기로 함께 바꾼다(2.3.5) */
+  mailWithRun?: boolean;
   trial?: { id: string; ok: boolean };
   rowsDo: number;
   stepsDo: number;
@@ -903,7 +938,12 @@ function PlanView(p: {
           </tbody>
         </table>
       </div>
-      {p.runner && p.scripts.length > 0 ? (
+      {p.runner && p.scripts.length > 0 && p.mailWithRun ? (
+        <div className={styles.mcScript} style={{ background: 'var(--rs-card)', wordBreak: 'keep-all' }}>
+          📬 메일 그룹 {p.mail.ops.length ? `${p.mail.ops.length}건` : ''}은 아래 &apos;바꾸기&apos;를 누르면 바꾼 뒤 학교 Azure 실행기로 함께 바꿉니다.
+          {p.mail.ops.length > 0 && <MailOpsTable ops={p.mail.ops} />}
+        </div>
+      ) : p.runner && p.scripts.length > 0 ? (
         <MailRunBox
           key={p.mail.ops.map((o) => `${o.op}${o.g}${o.m}`).join('|')}
           graph={p.runner.graph}

@@ -55,6 +55,7 @@ import {
 } from '../services/enrollAccounts';
 import { ConfirmRun, GroupMulti, PasswordDialog, ScriptBox, Upn } from './M365Parts';
 import { MailRunBox, runnerUsable, useRunnerConfig } from './MailRun';
+import { MailAfterCreate } from './M365MailAfter';
 import { IMailOp, groupAllowed, isRunnerGroup } from '../services/exoRunner';
 import { ChangeTab, IChangePreset, ITabProps, ResultBox } from './M365CenterView';
 import { ClubInput, useClubDir } from './ClubInput';
@@ -967,7 +968,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
       {results.map((r, i) => (
         <ResultBox key={i} r={r} onShowPw={() => setPwShow(results.reduce((a, x) => a.concat(x.passwords), [] as ICApplyResult['passwords']))} />
       ))}
-      {mailAfter && <ExtraMailGroups key={mailAfter.upn} graph={graph} app={app} upn={mailAfter.upn} name={mailAfter.name} groups={mailAfter.groups} allowed={p.allowed} />}
+      {mailAfter && <MailAfterCreate key={mailAfter.upn} graph={graph} app={app} items={[mailAfter]} source="학적변동 계정" allowed={p.allowed} autoStart />}
       {scripts.map((s, i) => (
         <ScriptBox key={i} title={s.title} script={s.script} />
       ))}
@@ -1023,7 +1024,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
               ? [
                   `더 넣을 그룹: ${grpNow
                     .filter((x) => x !== v.groupId)
-                    .map((id) => (data.groupMap[id] ? `${data.groupMap[id].displayName}${isMailId(id) ? '(메일 그룹: 만든 뒤 아래 상자에서 넣음)' : ''}` : id))
+                    .map((id) => (data.groupMap[id] ? `${data.groupMap[id].displayName}${isMailId(id) ? '(메일 그룹: 만든 뒤 실행기로 바로 넣음)' : ''}` : id))
                     .join(', ')}`
                 ]
               : []),
@@ -1093,33 +1094,6 @@ function ExtraList(p: { list: IRosterCheck['extra']; disabled: boolean; onPrefil
         </table>
       </div>
       <DefaultButton style={{ marginTop: 6 }} text={`선택한 ${chosen.length}개 로그인 막기 준비 →`} disabled={!chosen.length || p.disabled} onClick={() => p.onPrefill(chosen)} />
-    </div>
-  );
-}
-
-/**
- * 더 넣을 그룹 가운데 메일 그룹(2.3.4): 계정을 만든 뒤 메일 그룹 실행기로 넣고, 실행기를 못 쓰면 Exchange 명령을 보여 준다.
- * 새 계정이 Exchange에 보이기까지 몇 분 걸릴 수 있어 저절로 돌리지 않고 단추로 넣는다.
- */
-function ExtraMailGroups(p: { graph: Graph; app: IAppData; upn: string; name: string; groups: ICGroup[]; allowed?: string[] }): React.ReactElement {
-  const ops: IMailOp[] = p.groups.filter((g) => !!g.mail && isRunnerGroup(g)).map((g) => ({ g: String(g.mail), m: p.upn, op: 'add', name: p.name, gName: g.displayName }));
-  const script = p.groups.map((g) => exchangeMemberScript(g, [p.upn], true)).join('\n\n');
-  return (
-    <div style={{ marginTop: 8, wordBreak: 'keep-all' }}>
-      <p style={{ margin: '0 0 6px' }}>
-        <b>{p.groups.map((g) => g.displayName).join(', ')}</b>은(는) 메일 그룹이라 계정을 만든 뒤 따로 넣습니다. 새 계정이 메일 쪽에 보이기까지 몇 분 걸릴 수 있으니, 실패하면 잠시 뒤 다시 넣어 주세요.
-      </p>
-      <MailRunBox
-        graph={p.graph}
-        app={p.app}
-        ops={ops}
-        source="학적변동 계정"
-        title={`${p.name} → 더 넣을 메일 그룹 넣기`}
-        heading="더 넣을 메일 그룹 넣기"
-        script={script}
-        scriptTitle="더 넣을 메일 그룹에 넣기(Exchange PowerShell)"
-        allowed={p.allowed}
-      />
     </div>
   );
 }
