@@ -1,18 +1,28 @@
 import { Graph, IDriveItem, friendlyError, isStatus } from './graph';
-import { IClubChange, IDetailChange, mergeClubList, mergeDetailList } from './midYear';
+import { IClubChange, IClubDirChange, IDetailChange, mergeClubDir, mergeClubList, mergeDetailList } from './midYear';
 import { IStoreLocation } from './store';
+import { IClubEdit, IClubEditChange, IClubMember, applyClubEdits, canonicalClub } from './clubEdit';
 import { loadWorkbook, loadExcelJS, sheetToRows } from './excelSplit';
 import {
+  CLUB_LIST_SHEET,
+  CLUB_MEMBER_SHEET,
   CLUB_SHEET,
   COUNSEL_SHEET,
   DETAIL_DIR,
   DETAIL_SHEET,
   ICounsel,
+  IClubInfo,
   IClubRow,
   IStudentDetail,
   MYCLASS_DIR,
+  clubListPath,
+  clubListRows,
+  clubMemberPath,
+  clubMemberRows,
   clubPath,
-  clubRows,
+  joinClubs,
+  parseClubList,
+  splitClubRows,
   counselRows,
   detailPath,
   yearDir,
@@ -140,19 +150,74 @@ export async function saveDetail(
   }
 }
 
-export async function readClubs(graph: Graph, loc: IStoreLocation, year: number): Promise<{ list: IClubRow[]; warnings: string[]; item: IDriveItem; unread: number } | undefined> {
-  const it = await itemAt(graph, loc, clubPath(year));
-  if (!it) return undefined;
-  const wb = await readBook(graph, loc, it);
-  const ws = wb.getWorksheet(CLUB_SHEET) || wb.worksheets[0];
-  const rows = ws ? sheetToRows(ws) : [];
-  const parsed = ws ? parseClubs(rows) : { list: [], warnings: [] };
-  return { ...parsed, item: it, unread: Math.max(0, dataRows(rows) - parsed.list.length) };
+/** 동아리 자료(2.3.0): 동아리 목록 + 학생 동아리 편성을 붙인 것 */
+export interface IClubData {
+  /** 학생 줄마다 담당 교사·수업 위치를 붙인 것(우리 반·내보내기·API가 읽음) */
+  list: IClubRow[];
+  /** 동아리 목록 */
+  dir: IClubInfo[];
+  /** 학생 동아리 편성(학번·이름·동아리명) */
+  members: IClubMember[];
+  warnings: string[];
+  /** 자료가 있는데 읽지 못한 줄 수(저장하면 지워질 수 있어 저장을 막음) */
+  unread: number;
+  /** 새 두 파일 가운데 없는 것을 2.2 이전 '동아리 편성' 파일에서 읽었음(다음 저장 때 새 파일로 옮김) */
+  legacy: boolean;
+  listItem?: IDriveItem;
+  memberItem?: IDriveItem;
 }
 
-export async function saveClubs(graph: Graph, loc: IStoreLocation, year: number, list: IClubRow[]): Promise<IDriveItem> {
-  const buf = await textWorkbook([{ name: CLUB_SHEET, rows: clubRows(list), widths: [8, 10, 20, 20, 30] }]);
-  return writeAt(graph, loc, clubPath(year), buf);
+const more = (a: string[]): string => `${a.slice(0, 5).join(', ')}${a.length > 5 ? ` 외 ${a.length - 5}개` : ''}`;
+
+/**
+ * 동아리 목록·학생 동아리 편성 읽기. 새 파일이 없으면 2.2 이전 '동아리 편성' 한 파일에서 나눠 읽는다(그 파일은 고치지 않음).
+ * 셋 다 없으면 undefined.
+ */
+export async function readClubs(graph: Graph, loc: IStoreLocation, year: number): Promise<IClubData | undefined> {
+  const [li, mi] = await Promise.all([itemAt(graph, loc, clubListPath(year)), itemAt(graph, loc, clubMemberPath(year))]);
+  const old = li && mi ? undefined : await itemAt(graph, loc, clubPath(year));
+  if (!li && !mi && !old) return undefined;
+  const warnings: string[] = [];
+  let unread = 0;
+  let split: ReturnType<typeof splitClubRows> | undefined;
+  if (old) {
+    const wb = await readBook(graph, loc, old);
+    const ws = wb.getWorksheet(CLUB_SHEET) || wb.worksheets[0];
+    const rows = ws ? sheetToRows(ws) : [];
+    const parsed = ws ? parseClubs(rows) : { list: [], warnings: [] };
+    split = splitClubRows(parsed.list);
+    if (!mi) {
+      unread += Math.max(0, dataRows(rows) - parsed.list.length);
+      if (!li) warnings.push(...parsed.warnings);
+    }
+    if (!li && split.differ.length) warnings.push(`옛 동아리 편성에 담당 교사가 줄마다 다르게 적힌 동아리(첫 줄을 씀): ${more(split.differ)}`);
+  }
+  let dir: IClubInfo[] = split && !li ? split.dir : [];
+  if (li) {
+    const wb = await readBook(graph, loc, li);
+    const ws = wb.getWorksheet(CLUB_LIST_SHEET) || wb.worksheets[0];
+    const rows = ws ? sheetToRows(ws) : [];
+    if (ws && dataRows(rows)) {
+      const p = parseClubList(rows);
+      dir = p.list;
+      unread += p.unread;
+      warnings.push(...p.warnings.filter((w) => w.indexOf('빈 줄') < 0));
+    }
+  }
+  let members: IClubMember[] = split && !mi ? split.members : [];
+  if (mi) {
+    const wb = await readBook(graph, loc, mi);
+    const ws = wb.getWorksheet(CLUB_MEMBER_SHEET) || wb.worksheets[0];
+    const rows = ws ? sheetToRows(ws) : [];
+    if (ws && dataRows(rows)) {
+      const p = parseClubs(rows);
+      members = p.list.map((r) => ({ id: r.id, name: r.name, club: r.club }));
+      unread += Math.max(0, dataRows(rows) - p.list.length);
+    }
+  }
+  const j = joinClubs(members, dir);
+  if (j.unknown.length) warnings.push(`동아리 목록에 없는 동아리(담당 교사 없이 보임): ${more(j.unknown)}`);
+  return { list: j.list, dir, members, warnings, unread, legacy: !li || !mi, listItem: li, memberItem: mi };
 }
 
 /** 학생 정보 폴더(없으면 만듦) */
@@ -349,31 +414,87 @@ export async function mergeDetails(o: {
   return out;
 }
 
-/** 올린 학생의 동아리 줄만 바꾼다. 읽은 판(eTag)일 때만 덮어씀. dryRun이면 합쳐 보기만 */
-export async function mergeClubs(graph: Graph, loc: IStoreLocation, year: number, upload: IClubRow[], dryRun?: boolean): Promise<{ changes: IClubChange[]; total: number; saved: boolean }> {
-  const cur = await readClubs(graph, loc, year);
-  if (cur && cur.unread)
-    throw new Error(`지금 동아리 편성 파일에 앱이 읽지 못하는 줄(학번·동아리명이 빈 줄)이 ${cur.unread}줄 있어, 그 줄이 지워지지 않도록 저장하지 않습니다. 파일을 열어 그 줄을 고쳐 주세요.`);
-  const m = mergeClubList(cur ? cur.list : [], upload);
-  const work = m.changes.some((c) => c.kind === 'add' || c.kind === 'update');
-  if (dryRun || !work) return { changes: m.changes, total: m.list.length, saved: false };
-  const buf = await textWorkbook([{ name: CLUB_SHEET, rows: clubRows(m.list), widths: [8, 10, 20, 20, 30] }]);
-  if (cur) {
-    if (!cur.item.eTag) throw new Error('동아리 편성 파일의 판 정보를 받지 못해 덮어쓰지 않았습니다. 다시 해 주세요.');
+/** 파일 하나 쓰기: 읽은 판(eTag)일 때만 덮어쓰고, 없던 파일은 새로 만든다(그사이 생겼으면 덮지 않음) */
+async function writeGuarded(graph: Graph, loc: IStoreLocation, rel: string, label: string, base: IDriveItem | undefined, buf: ArrayBuffer): Promise<void> {
+  if (base) {
+    if (!base.eTag) throw new Error(`${label} 파일의 판 정보를 받지 못해 덮어쓰지 않았습니다. 다시 해 주세요.`);
     try {
-      await graph.call<IDriveItem>('PUT', `/drives/${loc.driveId}/items/${cur.item.id}/content`, buf, { 'If-Match': cur.item.eTag });
+      await graph.call<IDriveItem>('PUT', `/drives/${loc.driveId}/items/${base.id}/content`, buf, { 'If-Match': base.eTag });
     } catch (e) {
-      if (isStatus(e, 412)) throw new Error('그사이 다른 곳에서 동아리 편성 파일을 고쳤습니다. 다시 해 주세요.');
+      if (isStatus(e, 412)) throw new Error(`그사이 다른 곳에서 ${label} 파일을 고쳤습니다. 다시 해 주세요.`);
       throw e;
     }
-  } else {
-    try {
-      if (loc.folderId) await graph.uploadIn(loc.driveId, loc.folderId, clubPath(year), buf, 'fail');
-      else await graph.upload(loc.driveId, `${loc.path}/${clubPath(year)}`, buf, 'fail');
-    } catch (e) {
-      if (isStatus(e, 409)) throw new Error('그사이 동아리 편성 파일이 만들어졌습니다. 다시 해 주세요.');
-      throw e;
-    }
+    return;
   }
-  return { changes: m.changes, total: m.list.length, saved: true };
+  try {
+    if (loc.folderId) await graph.uploadIn(loc.driveId, loc.folderId, rel, buf, 'fail');
+    else await graph.upload(loc.driveId, `${loc.path}/${rel}`, buf, 'fail');
+  } catch (e) {
+    if (isStatus(e, 409)) throw new Error(`그사이 ${label} 파일이 만들어졌습니다. 다시 해 주세요.`);
+    throw e;
+  }
+}
+
+export const clubListBook = (dir: IClubInfo[]): Promise<ArrayBuffer> => textWorkbook([{ name: CLUB_LIST_SHEET, rows: clubListRows(dir), widths: [20, 16, 30, 16] }]);
+export const clubMemberBook = (members: IClubMember[]): Promise<ArrayBuffer> => textWorkbook([{ name: CLUB_MEMBER_SHEET, rows: clubMemberRows(members), widths: [8, 10, 20] }]);
+
+/**
+ * 동아리 목록·학생 동아리 편성 저장. 바뀐 파일(또는 아직 없는 파일)만 쓴다.
+ * 2.2 이전 '동아리 편성' 파일은 건드리지 않는다(새 두 파일이 생기면 앱은 그 파일을 읽지 않음).
+ */
+export async function writeClubFiles(graph: Graph, loc: IStoreLocation, year: number, cur: IClubData | undefined, dir: IClubInfo[], members: IClubMember[]): Promise<void> {
+  const same = (a: string[][], b: string[][]): boolean => JSON.stringify(a) === JSON.stringify(b);
+  if (!cur || !cur.listItem || !same(clubListRows(dir), clubListRows(cur.dir)))
+    await writeGuarded(graph, loc, clubListPath(year), '동아리 목록', cur ? cur.listItem : undefined, await clubListBook(dir));
+  if (!cur || !cur.memberItem || !same(clubMemberRows(members), clubMemberRows(cur.members)))
+    await writeGuarded(graph, loc, clubMemberPath(year), '학생 동아리 편성', cur ? cur.memberItem : undefined, await clubMemberBook(members));
+}
+
+const UNREAD_STOP = (n: number): string =>
+  `지금 동아리 목록·학생 동아리 편성 파일에 앱이 읽지 못하는 줄(학번·동아리명이 빈 줄)이 ${n}줄 있어, 그 줄이 지워지지 않도록 저장하지 않습니다. 파일을 열어 그 줄을 고쳐 주세요.`;
+
+/**
+ * 학생 몇 명의 동아리만 넣기·빼기·바꾸기(2.3.0, 관리센터). 담당 교사·수업 위치는 동아리 목록에서 붙는다.
+ * dryRun이면 미리 보기만. 다른 학생 줄은 그대로.
+ */
+export async function editClubs(
+  graph: Graph,
+  loc: IStoreLocation,
+  year: number,
+  edits: IClubEdit[],
+  dryRun?: boolean
+): Promise<{ changes: IClubEditChange[]; newClubs: string[]; saved: boolean }> {
+  const cur = await readClubs(graph, loc, year);
+  if (cur && cur.unread) throw new Error(UNREAD_STOP(cur.unread));
+  const dir = cur ? cur.dir : [];
+  const m = applyClubEdits(cur ? cur.members : [], dir, edits);
+  const work = m.changes.some((c) => c.kind === 'add' || c.kind === 'update');
+  if (dryRun || !work) return { changes: m.changes, newClubs: m.newClubs, saved: false };
+  // 목록에 없는 동아리는 목록에 새 줄로(담당 교사·수업 위치는 비워 두고 관리자가 채움)
+  const nextDir = dir.concat(m.newClubs.map((club) => ({ club, teachers: [], place: '' })));
+  await writeClubFiles(graph, loc, year, cur, nextDir, m.members);
+  return { changes: m.changes, newClubs: m.newClubs, saved: true };
+}
+
+/**
+ * 학기 중 다시 올리기: 올린 학생의 동아리 줄만 바꾸고(동아리 이름만 비교), 올린 동아리 목록 줄만 더하거나 고친다.
+ * 읽은 판(eTag)일 때만 덮어씀. dryRun이면 합쳐 보기만
+ */
+export async function mergeClubs(
+  graph: Graph,
+  loc: IStoreLocation,
+  year: number,
+  upload: IClubRow[],
+  dryRun?: boolean,
+  clubList: IClubInfo[] = []
+): Promise<{ changes: IClubChange[]; dirChanges: IClubDirChange[]; total: number; saved: boolean }> {
+  const cur = await readClubs(graph, loc, year);
+  if (cur && cur.unread) throw new Error(UNREAD_STOP(cur.unread));
+  const dirM = mergeClubDir(cur ? cur.dir : [], clubList, upload);
+  const bare = (l: { id: string; name: string; club: string }[]): IClubRow[] => l.map((r) => ({ id: r.id, name: r.name, club: canonicalClub(dirM.dir, r.club).club, teachers: [] }));
+  const m = mergeClubList(bare(cur ? cur.members : []), bare(upload));
+  const work = m.changes.some((c) => c.kind === 'add' || c.kind === 'update') || dirM.changes.some((c) => c.kind !== 'same');
+  if (dryRun || !work) return { changes: m.changes, dirChanges: dirM.changes, total: m.list.length, saved: false };
+  await writeClubFiles(graph, loc, year, cur, dirM.dir, m.list.map((r) => ({ id: r.id, name: r.name, club: r.club })));
+  return { changes: m.changes, dirChanges: dirM.changes, total: m.list.length, saved: true };
 }

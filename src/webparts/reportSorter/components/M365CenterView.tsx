@@ -3,7 +3,9 @@ import { Checkbox, ChoiceGroup, DefaultButton, MessageBar, MessageBarType, Prima
 import styles from './ReportSorter.module.scss';
 import { IAppData } from '../services/config';
 import { Graph, friendlyError, silentScopes } from '../services/graph';
-import { shortName } from '../services/classify';
+import { shortName, toStudentId } from '../services/classify';
+import { idOfUpn, isStudentUpn } from '../services/studentAccounts';
+import { ClubEditBox, plainStudentName } from './ClubInput';
 import { isTestEnv } from '../services/env';
 import { readJson, writeJson } from '../services/store';
 import { audit } from '../services/audit';
@@ -313,7 +315,7 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
             }}
           />
         ) : tab === 'newUser' ? (
-          <NewUserTab data={cd} deps={deps} onBusy={setBusyAny} onDone={after} />
+          <NewUserTab data={cd} deps={deps} onBusy={setBusyAny} onDone={after} runner={{ graph: props.graph, app: props.data, allowed: props.allowed }} />
         ) : tab === 'newGroup' ? (
           <GroupMakeDeleteTab data={cd} deps={deps} onBusy={setBusyAny} onDone={after} runner={{ graph: props.graph, app: props.data, allowed: props.allowed }} />
         ) : (
@@ -437,6 +439,19 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
 
   // 메일 그룹 실행 중에도 바쁨(본 계획 바꾸기·탭 옮기기를 막음). 둘을 합쳐 한 번에 알린다
   const [mailBusy, setMailBusy] = React.useState(false);
+  // 🎨 동아리(학생 계정): 학생 동아리 편성 파일만 바꾼다(계정 미리 보기·실행과 따로)
+  const [clubOn, setClubOn] = React.useState(false);
+  const clubStudents = React.useMemo(() => {
+    const app = p.runner && p.runner.app;
+    return targets
+      .filter((u) => isStudentUpn(u.userPrincipalName))
+      .map((u) => {
+        const id = idOfUpn(u.userPrincipalName) || '';
+        const r = app ? app.students.find((s) => toStudentId(s) === id) : undefined;
+        return { id, name: r ? r.name : plainStudentName(u.displayName) };
+      })
+      .filter((s) => /^\d{5}$/.test(s.id) && !!s.name);
+  }, [targets, p.runner && p.runner.app]);
   const working = !!busy || mailBusy;
   React.useEffect(() => p.onBusy(working), [working]);
   // 학적변동 계정 탭 안에서 다른 학생을 고르면 사라지므로, 사라질 때 바쁨을 푼다
@@ -724,6 +739,18 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
         ))}
       </div>
 
+      {!p.embedded && p.runner && targets.some((u) => isStudentUpn(u.userPrincipalName)) && (
+        <div className={styles.mcTasks} style={{ marginTop: 8 }}>
+          <div className={`${styles.mcTask} ${clubOn ? styles.mcTaskOn : ''}`}>
+            <Checkbox label="🎨 동아리 넣기·빼기·바꾸기(학생)" checked={clubOn} disabled={working} onChange={(_, c) => setClubOn(!!c)} styles={{ text: { fontWeight: 600 } }} />
+            {clubOn && (
+              <div className={styles.mcTaskBody}>
+                <ClubEditBox graph={p.runner.graph} app={p.runner.app} students={clubStudents} disabled={!!busy} onBusy={setMailBusy} />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
       <div style={{ marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
         <PrimaryButton text={p.embedded ? '미리 보기 만들기' : '③ 미리 보기 만들기'} disabled={working || !targets.length || targets.length > CENTER_MAX_TARGETS} onClick={() => preview().catch(() => undefined)} />
         {!targets.length && <span className={styles.muted}>먼저 계정을 골라 주세요.</span>}

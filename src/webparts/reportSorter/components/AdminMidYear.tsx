@@ -13,11 +13,11 @@ import { buildMidYearTemplate, midYearTemplateFileName } from '../services/newYe
 import { targetHeader } from '../services/newYear';
 import { INyFileRef, INyHistory, INyPlan, applyPlan, downloadRef, fileRef, historyOf, testBlocked, unfinished, withHistory } from '../services/newYearApply';
 import { IMergeDetailResult, mergeClubs, mergeDetails } from '../services/myClassStore';
-import { IClubChange, IEnrollMerge, IMidUpload, MidKind, enrollKeepsOthers, enrollLabel, mergeEnrollSheet, readMidUpload } from '../services/midYear';
+import { IClubChange, IClubDirChange, IEnrollMerge, IMidUpload, MidKind, enrollKeepsOthers, enrollLabel, mergeEnrollSheet, readMidUpload } from '../services/midYear';
 
 /**
  * ⚙️ 관리 › 새 학년도·학생 자료 › 학기 중 다시 올리기 › 학생 몇 명만 올리기(1.77.0).
- * 한 파일(시트 '학생'·'수강'·'동아리')에 적은 학생만 더하거나 고친다. 파일에 없는 학생은 그대로(사용자: 'N명 빠짐' 없이).
+ * 한 파일(시트 '학생'·'수강'·'학생 동아리'·'동아리 목록')에 적은 학생만 더하거나 고친다. 파일에 없는 학생은 그대로(사용자: 'N명 빠짐' 없이).
  * 수강은 학교 명단 엑셀의 학생편성현황 시트를 바꾸므로 새 학년도 바꾸기와 같은 방법(보관본 → 바꾸는 중 기록 → 바꾸기 → 다시 읽어 확인, 실패 시 자동 복구)으로 한다.
  */
 
@@ -58,7 +58,7 @@ export function AdminMidYear(props: {
   const [err, setErr] = React.useState<string | undefined>();
   const [up, setUp] = React.useState<(IMidUpload & { names: string[] }) | undefined>();
   const [details, setDetails] = React.useState<IMergeDetailResult[] | undefined>();
-  const [clubs, setClubs] = React.useState<{ changes: IClubChange[] } | string | undefined>();
+  const [clubs, setClubs] = React.useState<{ changes: IClubChange[]; dirChanges: IClubDirChange[] } | string | undefined>();
   const [enroll, setEnroll] = React.useState<{ m: IEnrollMerge; roster: IRoster } | string | undefined>();
   const [checking, setChecking] = React.useState(false);
   const [result, setResult] = React.useState<{ ok: boolean; lines: string[] } | undefined>();
@@ -130,14 +130,14 @@ export function AdminMidYear(props: {
             if (live()) setDetails(r);
           })
         );
-      if (u.clubs.length)
+      if (u.clubs.length || u.clubList.length)
         jobs.push(
-          mergeClubs(graph, data.settingsLoc, year, u.clubs, true).then(
+          mergeClubs(graph, data.settingsLoc, year, u.clubs, true, u.clubList).then(
             (r) => {
-              if (live()) setClubs({ changes: r.changes });
+              if (live()) setClubs({ changes: r.changes, dirChanges: r.dirChanges });
             },
             (e) => {
-              if (live()) setClubs(`지금 동아리 편성을 읽지 못했습니다. ${friendlyError(e)}`);
+              if (live()) setClubs(`지금 동아리 목록·편성을 읽지 못했습니다. ${friendlyError(e)}`);
             }
           )
         );
@@ -183,9 +183,9 @@ export function AdminMidYear(props: {
       if (bad) throw new Error(`'${bad.name}'은(는) 엑셀(.xlsx) 파일이 아닙니다. .xls 파일은 엑셀에서 .xlsx로 다시 저장해 올려 주세요.`);
       const files = await Promise.all(list.map(async (f) => ({ name: f.name, buf: await f.arrayBuffer() })));
       const u = await readMidUpload(files);
-      if (!u.details.length && !u.clubs.length && !u.enroll)
+      if (!u.details.length && !u.clubs.length && !u.clubList.length && !u.enroll)
         throw new Error(
-          `올린 파일에서 학생 정보·수강·동아리 줄을 찾지 못했습니다. 양식의 '학생'·'수강'·'동아리' 시트에 학생 줄을 적었는지 확인해 주세요.${u.warnings.length ? ` (${u.warnings.join(' ')})` : ''}`
+          `올린 파일에서 학생 정보·수강·동아리 줄을 찾지 못했습니다. 양식의 '학생'·'수강'·'학생 동아리'·'동아리 목록' 시트에 줄을 적었는지 확인해 주세요.${u.warnings.length ? ` (${u.warnings.join(' ')})` : ''}`
         );
       await preview({ ...u, names: list.map((f) => f.name) });
     } catch (e) {
@@ -219,12 +219,13 @@ export function AdminMidYear(props: {
   // ---- 미리 보기 요약
   const dChanges = (details || []).reduce<IMergeDetailResult['changes']>((a, r) => a.concat(r.changes), []);
   const cChanges = clubs && typeof clubs !== 'string' ? clubs.changes : [];
+  const dirChanges = clubs && typeof clubs !== 'string' ? clubs.dirChanges.filter((c) => c.kind !== 'same') : [];
   const eChanges = enroll && typeof enroll !== 'string' ? enroll.m.changes : [];
   const count = (l: { kind: MidKind }[], k: MidKind): number => l.filter((x) => x.kind === k).length;
   const dWork = dChanges.filter((c) => work(c.kind)).length;
   const cWork = cChanges.filter((c) => work(c.kind)).length;
   const eWork = eChanges.filter((c) => work(c.kind)).length;
-  const anyWork = dWork + cWork + eWork > 0;
+  const anyWork = dWork + cWork + eWork + dirChanges.length > 0;
   const summary = (l: { kind: MidKind }[]): string =>
     (['add', 'update', 'same', 'conflict'] as MidKind[])
       .filter((k) => count(l, k))
@@ -327,7 +328,8 @@ export function AdminMidYear(props: {
       dWork ? `• 학생 정보: ${summary(dChanges.filter((c) => work(c.kind)))}` : '',
       eWork ? `• 수강: ${eWork}명. 학교 명단 엑셀의 학생편성현황 시트에서 이 학생 줄만 바꾸고, 바꾸기 전 보관본을 남깁니다.` : '',
       unknown.length ? `• ${unknown.join(', ')}: 지금 수업 목록에 없는 강의실이 있어 수업 선생님이 연결되지 않습니다.` : '',
-      cWork ? `• 동아리: ${cWork}명` : '',
+      cWork ? `• 학생 동아리: ${cWork}명` : '',
+      dirChanges.length ? `• 동아리 목록: ${dirChanges.length}개(${dirChanges.map((c) => c.club).slice(0, 5).join(', ')}${dirChanges.length > 5 ? ' 등' : ''})` : '',
       skipped ? `• 건너뜀 ${skipped}건은 저장하지 않습니다.` : '',
       many ? `• 바뀌는 학생이 ${dWork + cWork + eWork}명입니다. 학교 전체 파일을 올린 것이 아닌지 확인해 주세요.` : '',
       '• 파일에 적지 않은 학생과 담임이 적은 전화·비고·상담 기록은 그대로 둡니다.'
@@ -347,7 +349,7 @@ export function AdminMidYear(props: {
         ok = false;
         lines.push(`수강: 저장하지 않았습니다. ${enroll}`);
       }
-      if (up.clubs.length && typeof clubs === 'string') {
+      if ((up.clubs.length || up.clubList.length) && typeof clubs === 'string') {
         ok = false;
         lines.push(`동아리: 저장하지 않았습니다. ${clubs}`);
       }
@@ -377,12 +379,13 @@ export function AdminMidYear(props: {
         if (bad.length) ok = false;
         audit('admin', bad.length ? '학기 중 다시 올리기: 학생 정보(일부 실패)' : '학기 중 다시 올리기: 학생 정보', done);
       }
-      if (cWork && !stop) {
+      if ((cWork || dirChanges.length) && !stop) {
         setBusy('동아리 저장하는 중…');
         try {
-          const r = await mergeClubs(graph, data.settingsLoc, year, up.clubs);
+          const r = await mergeClubs(graph, data.settingsLoc, year, up.clubs, false, up.clubList);
           const n = r.changes.filter((c) => work(c.kind)).length;
-          lines.push(r.saved ? `동아리: ${n}명을 저장했습니다.` : '동아리: 바뀌는 학생이 없습니다.');
+          const nd = r.dirChanges.filter((c) => c.kind !== 'same').length;
+          lines.push(r.saved ? `동아리: ${[n ? `학생 ${n}명` : '', nd ? `동아리 목록 ${nd}개` : ''].filter((x) => x).join(', ')}을 저장했습니다.` : '동아리: 바뀌는 것이 없습니다.');
           audit('admin', '학기 중 다시 올리기: 동아리', n);
         } catch (e) {
           ok = false;
@@ -437,7 +440,7 @@ export function AdminMidYear(props: {
           📂 작성한 엑셀 올리기
         </button>
       </div>
-      <p className={styles.muted}>양식의 &apos;학생&apos;·&apos;수강&apos;·&apos;동아리&apos; 시트 중 쓰는 시트만 채웁니다. 나이스 학생편성현황에서 그 학생 줄만 복사해 &apos;수강&apos; 시트에 붙여도 됩니다.</p>
+      <p className={styles.muted}>양식의 &apos;학생&apos;·&apos;수강&apos;·&apos;학생 동아리&apos;·&apos;동아리 목록&apos; 시트 중 쓰는 시트만 채웁니다. 동아리 담당 교사·수업 위치는 &apos;동아리 목록&apos; 시트에 동아리마다 한 줄로 적습니다. 나이스 학생편성현황에서 그 학생 줄만 복사해 &apos;수강&apos; 시트에 붙여도 됩니다.</p>
       {err && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setErr(undefined)}>
           {err}
@@ -578,11 +581,39 @@ export function AdminMidYear(props: {
             </>
           )}
 
-          {up.clubs.length > 0 && (
+          {up.clubList.length > 0 && clubs && typeof clubs !== 'string' && (
             <>
-              <h4 className={styles.midSub}>🎨 동아리 {cChanges.length ? `(${summary(cChanges)})` : ''}</h4>
+              <h4 className={styles.midSub}>📋 동아리 목록 {dirChanges.length ? `(바뀜 ${dirChanges.length}개)` : '(바뀌는 것 없음)'}</h4>
+              {dirChanges.length > 0 && (
+                <div className={styles.tableWrap}>
+                  <table className={styles.table}>
+                    <thead>
+                      <tr>
+                        <th>동아리</th>
+                        <th>지금</th>
+                        <th>바뀐 뒤</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {dirChanges.map((c) => (
+                        <tr key={c.club}>
+                          <td>{c.club}</td>
+                          <td>{c.before || <span className={styles.muted}>{c.kind === 'add' ? '새 동아리' : '없음'}</span>}</td>
+                          <td>{c.after}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          )}
+
+          {(up.clubs.length > 0 || (up.clubList.length > 0 && typeof clubs !== 'object')) && (
+            <>
+              <h4 className={styles.midSub}>🎨 학생 동아리 {cChanges.length ? `(${summary(cChanges)})` : ''}</h4>
               {clubs === undefined ? (
-                <span className={styles.muted}>지금 동아리 편성과 맞춰 보는 중…</span>
+                <span className={styles.muted}>지금 동아리 목록·편성과 맞춰 보는 중…</span>
               ) : typeof clubs === 'string' ? (
                 <MessageBar messageBarType={MessageBarType.warning} isMultiline>
                   {clubs}

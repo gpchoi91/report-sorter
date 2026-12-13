@@ -10,25 +10,36 @@ import { homonymBases, sameName, splitNameCell } from './names';
  *  - 학생 정보/학생 상세 {학년}-{반}.xlsx: 반마다 한 파일. 그 반 담임·관리자만 열 수 있게 권한을 따로 둔다(생년월일·전화 = 개인정보)
  *      시트 '학생': 학년|반|번호|이름|학번|계정|생년월일|학생 전화|보호자 전화|비고
  *      시트 '상담': 날짜|학번|이름|구분|내용|적은 사람
- *  - 동아리 편성.xlsx: 모든 선생님이 읽음. 시트 '동아리': 학번|이름|동아리명|지도 교사|지도 교사 이메일(여러 분이면 쉼표)
+ *  - 동아리 목록.xlsx: 모든 선생님이 읽음(2.3.0). 시트 '동아리 목록': 동아리명|담당 교사|담당 교사 이메일|수업 위치(교사 여러 분이면 쉼표)
+ *  - 학생 동아리 편성.xlsx: 모든 선생님이 읽음(2.3.0). 시트 '학생 동아리': 학번|이름|동아리명. 담당 교사·수업 위치는 목록에서 붙인다
+ *  - 동아리 편성.xlsx: 2.2 이전 한 파일(학번|이름|동아리명|지도 교사|지도 교사 이메일). 새 두 파일이 없을 때만 읽고, 앱은 이 파일에 쓰지 않는다
  * 여기 함수는 모두 순수 함수(엑셀·Graph는 화면·저장소 쪽에서).
  */
 
 export const MYCLASS_DIR = '우리 반';
 export const DETAIL_DIR = '학생 정보';
+/** 2.2 이전 한 파일(읽기만) */
 export const CLUB_FILE = '동아리 편성.xlsx';
+export const CLUB_LIST_FILE = '동아리 목록.xlsx';
+export const CLUB_MEMBER_FILE = '학생 동아리 편성.xlsx';
 export const DETAIL_SHEET = '학생';
 export const COUNSEL_SHEET = '상담';
 export const CLUB_SHEET = '동아리';
+export const CLUB_LIST_SHEET = '동아리 목록';
+export const CLUB_MEMBER_SHEET = '학생 동아리';
 export const DETAIL_HEAD = ['학년', '반', '번호', '이름', '학번', '계정', '생년월일', '학생 전화', '보호자 전화', '비고', '명단'];
 export const COUNSEL_HEAD = ['날짜', '학번', '이름', '구분', '내용', '적은 사람'];
 export const CLUB_HEAD = ['학번', '이름', '동아리명', '지도 교사', '지도 교사 이메일'];
+export const CLUB_LIST_HEAD = ['동아리명', '담당 교사', '담당 교사 이메일', '수업 위치'];
+export const CLUB_MEMBER_HEAD = ['학번', '이름', '동아리명'];
 
 export const detailFileName = (grade: number, cls: number): string => `학생 상세 ${grade}-${cls}.xlsx`;
 /** 학년도 폴더 이름('2026학년도') */
 export const yearDir = (year: number): string => `${year}학년도`;
 export const detailPath = (year: number, grade: number, cls: number): string => `${MYCLASS_DIR}/${yearDir(year)}/${DETAIL_DIR}/${detailFileName(grade, cls)}`;
 export const clubPath = (year: number): string => `${MYCLASS_DIR}/${yearDir(year)}/${CLUB_FILE}`;
+export const clubListPath = (year: number): string => `${MYCLASS_DIR}/${yearDir(year)}/${CLUB_LIST_FILE}`;
+export const clubMemberPath = (year: number): string => `${MYCLASS_DIR}/${yearDir(year)}/${CLUB_MEMBER_FILE}`;
 
 type Cell = string | number | boolean | Date | undefined | null; // eslint-disable-line @rushstack/no-new-null
 
@@ -232,6 +243,8 @@ export interface IClassStudent extends IStudentDetail {
   joined?: IRosterChange;
   /** 들어올 예정(날짜가 아직 안 됨): 반 학생으로 세지 않음 */
   coming?: IRosterChange;
+  /** 명단에 계정이 없어 학교 계정에서 찾아 붙인 주소 */
+  acctFound?: boolean;
 }
 
 export interface IRosterChange {
@@ -497,7 +510,10 @@ export interface IClubRow {
   id: string;
   name: string;
   club: string;
+  /** 담당 교사(2.3.0부터 동아리 목록에서 붙임) */
   teachers: IClubTeacher[];
+  /** 수업 위치(동아리 목록) */
+  place?: string;
 }
 
 /** '김영수, 이민지' / 'a@x, b@x' → 같은 순서로 짝짓기 */
@@ -519,7 +535,8 @@ export function parseClubs(rows: Cell[][]): { list: IClubRow[]; warnings: string
     name: col(H, '이름', '성명'),
     club: col(H, '동아리명', '동아리', '부서명'),
     teacher: col(H, '지도 교사', '지도교사', '담당 교사', '담당교사', '교사'),
-    email: col(H, '지도 교사 이메일', '지도교사 이메일', '교사 이메일', '이메일')
+    email: col(H, '지도 교사 이메일', '지도교사 이메일', '담당 교사 이메일', '담당교사 이메일', '교사 이메일', '이메일'),
+    place: col(H, '수업 위치', '수업위치', '장소', '활동 장소', '교실')
   };
   const list: IClubRow[] = [];
   const noTeacher: string[] = [];
@@ -531,10 +548,11 @@ export function parseClubs(rows: Cell[][]): { list: IClubRow[]; warnings: string
     if (!parseId(id) || !club) continue;
     const em = ci.email >= 0 ? str(row[ci.email]) : '';
     const teachers = ci.teacher >= 0 ? pairTeachers(str(row[ci.teacher]), em) : [];
-    if (!teachers.length && noTeacher.indexOf(club) < 0) noTeacher.push(club);
+    if (ci.teacher >= 0 && !teachers.length && noTeacher.indexOf(club) < 0) noTeacher.push(club);
     const emCount = em.trim() ? (/[,;]/.test(em) ? em.split(/[,;]/).length : em.trim().split(/[\s/]+/).length) : 0;
     if (emCount && teachers.length && emCount !== teachers.length && mismatch.indexOf(club) < 0) mismatch.push(club);
-    list.push({ id, name: ci.name >= 0 ? str(row[ci.name]) : '', club, teachers });
+    const place = ci.place >= 0 ? str(row[ci.place]) : '';
+    list.push({ id, name: ci.name >= 0 ? str(row[ci.name]) : '', club, teachers, ...(place ? { place } : {}) });
   }
   const more = (a: string[]): string => `${a.slice(0, 5).join(', ')}${a.length > 5 ? ` 외 ${a.length - 5}개` : ''}`;
   const warnings: string[] = [];
@@ -547,6 +565,134 @@ export function clubRows(list: IClubRow[]): string[][] {
   return [CLUB_HEAD.slice()].concat(
     list.map((c) => [c.id, c.name, c.club, c.teachers.map((t) => t.name).join(', '), c.teachers.some((t) => !!t.email) ? c.teachers.map((t) => t.email || '').join(', ') : ''])
   );
+}
+
+/** 동아리 목록 한 줄(2.3.0): 동아리마다 한 번 */
+export interface IClubInfo {
+  club: string;
+  teachers: IClubTeacher[];
+  place: string;
+}
+
+/** 동아리 이름 비교 열쇠(띄어쓰기·대소문자 무시) */
+export const clubKey = (club: string): string => squash(club).toLowerCase();
+
+/** 동아리 목록 시트 읽기: 동아리명|담당 교사|담당 교사 이메일|수업 위치. 같은 동아리가 두 줄이면 앞 줄을 쓴다 */
+export function parseClubList(rows: Cell[][]): { list: IClubInfo[]; warnings: string[]; unread: number } {
+  const h = findHeader(rows, (t) => t.indexOf('동아리명') >= 0 || (t.indexOf('동아리') >= 0 && t.indexOf('학번') < 0));
+  if (h < 0) throw new Error("동아리 목록 엑셀에서 '동아리명' 머리글을 찾지 못했습니다.");
+  const H = rows[h];
+  const ci = {
+    club: col(H, '동아리명', '동아리', '동아리 이름', '부서명'),
+    teacher: col(H, '담당 교사', '담당교사', '지도 교사', '지도교사', '교사'),
+    email: col(H, '담당 교사 이메일', '담당교사 이메일', '지도 교사 이메일', '지도교사 이메일', '교사 이메일', '이메일'),
+    place: col(H, '수업 위치', '수업위치', '장소', '활동 장소', '교실')
+  };
+  const list: IClubInfo[] = [];
+  const dup: string[] = [];
+  const noTeacher: string[] = [];
+  let unread = 0;
+  for (let r = h + 1; r < rows.length; r++) {
+    const row = rows[r] || [];
+    const club = str(row[ci.club]);
+    const t = ci.teacher >= 0 ? str(row[ci.teacher]) : '';
+    const em = ci.email >= 0 ? str(row[ci.email]) : '';
+    const place = ci.place >= 0 ? str(row[ci.place]) : '';
+    if (!club) {
+      if (t || em || place) unread++;
+      continue;
+    }
+    if (list.some((x) => clubKey(x.club) === clubKey(club))) {
+      if (dup.indexOf(club) < 0) dup.push(club);
+      continue;
+    }
+    const teachers = pairTeachers(t, em);
+    if (!teachers.length) noTeacher.push(club);
+    list.push({ club, teachers, place });
+  }
+  const more = (a: string[]): string => `${a.slice(0, 5).join(', ')}${a.length > 5 ? ` 외 ${a.length - 5}개` : ''}`;
+  const warnings: string[] = [];
+  if (dup.length) warnings.push(`동아리 목록에 두 번 적힌 동아리(앞 줄을 씀): ${more(dup)}`);
+  if (noTeacher.length) warnings.push(`담당 교사가 비어 있는 동아리: ${more(noTeacher)}`);
+  if (unread) warnings.push(`동아리명이 빈 줄 ${unread}개는 읽지 않았습니다.`);
+  return { list, warnings, unread };
+}
+
+export function clubListRows(list: IClubInfo[]): string[][] {
+  return [CLUB_LIST_HEAD.slice()].concat(
+    list.map((c) => [c.club, c.teachers.map((t) => t.name).join(', '), c.teachers.some((t) => !!t.email) ? c.teachers.map((t) => t.email || '').join(', ') : '', c.place || ''])
+  );
+}
+
+export function clubMemberRows(list: { id: string; name: string; club: string }[]): string[][] {
+  return [CLUB_MEMBER_HEAD.slice()].concat(list.map((c) => [c.id, c.name, c.club]));
+}
+
+/**
+ * 학생 편성에 동아리 목록의 담당 교사·수업 위치를 붙인다. 동아리 이름은 목록에 적힌 대로 맞춘다.
+ * unknown: 목록에 없는 동아리(학생 화면에는 담당 교사 없이 보임)
+ */
+export function joinClubs(members: { id: string; name: string; club: string }[], dir: IClubInfo[]): { list: IClubRow[]; unknown: string[] } {
+  const by: { [k: string]: IClubInfo } = {};
+  dir.forEach((d) => {
+    if (!by[clubKey(d.club)]) by[clubKey(d.club)] = d;
+  });
+  const unknown: string[] = [];
+  const list = members.map((m) => {
+    const d = by[clubKey(m.club)];
+    if (!d) {
+      if (unknown.indexOf(m.club) < 0) unknown.push(m.club);
+      return { id: m.id, name: m.name, club: m.club, teachers: [] };
+    }
+    return { id: m.id, name: m.name, club: d.club, teachers: d.teachers.map((t) => ({ ...t })), ...(d.place ? { place: d.place } : {}) };
+  });
+  return { list, unknown };
+}
+
+/**
+ * 2.2 이전 한 파일(학생 줄마다 지도 교사) → 동아리 목록 + 학생 편성.
+ * 동아리마다 지도 교사가 적힌 첫 줄을 쓰고, 줄마다 다르게 적힌 동아리는 differ로 알려 준다.
+ */
+export function splitClubRows(list: IClubRow[]): { dir: IClubInfo[]; members: { id: string; name: string; club: string }[]; differ: string[] } {
+  const dir: IClubInfo[] = [];
+  const differ: string[] = [];
+  const sig = (t: IClubTeacher[]): string => t.map((x) => `${squash(x.name)}/${lower(x.email)}`).join(',');
+  list.forEach((r) => {
+    const d = dir.filter((x) => clubKey(x.club) === clubKey(r.club))[0];
+    if (!d) {
+      dir.push({ club: r.club, teachers: r.teachers.map((t) => ({ ...t })), place: r.place || '' });
+      return;
+    }
+    if (!d.teachers.length && r.teachers.length) d.teachers = r.teachers.map((t) => ({ ...t }));
+    else if (r.teachers.length && sig(r.teachers) !== sig(d.teachers) && differ.indexOf(d.club) < 0) differ.push(d.club);
+    if (!d.place && r.place) d.place = r.place;
+  });
+  const members = list.map((r) => {
+    const d = dir.filter((x) => clubKey(x.club) === clubKey(r.club))[0];
+    return { id: r.id, name: r.name, club: d ? d.club : r.club };
+  });
+  return { dir, members, differ };
+}
+
+/** 이메일이 빈 담당 교사를 이름으로 찾아 채운다(같은 이름이 한 분일 때만). filled: 채운 수 */
+export function fillTeacherEmails(dir: IClubInfo[], people: { name: string; email?: string }[]): { dir: IClubInfo[]; filled: number; notFound: string[] } {
+  let filled = 0;
+  const notFound: string[] = [];
+  const out = dir.map((d) => ({
+    ...d,
+    teachers: d.teachers.map((t) => {
+      if (t.email) return t;
+      const hit = people.filter((p) => !!p.email && squash(p.name) === squash(t.name));
+      const emails = Array.from(new Set(hit.map((p) => lower(p.email))));
+      if (emails.length === 1) {
+        filled++;
+        return { name: t.name, email: emails[0] };
+      }
+      if (notFound.indexOf(t.name) < 0) notFound.push(t.name);
+      return t;
+    })
+  }));
+  return { dir: out, filled, notFound };
 }
 
 // ---------------------------------------------------------------- 우리 반에 들어오는 선생님
@@ -642,7 +788,7 @@ export function studentLines(tt: ITimetable | undefined, id: string, clubs: IClu
   const out: { kind: 'subject' | 'club'; subject: string; label: string; teacher: string; room?: string; course?: ICourse }[] = [];
   const s = tt && tt.byId[id];
   if (s) s.courses.forEach((c) => out.push({ kind: 'subject', subject: c.subject, label: c.block === COMMON_BLOCK ? '공통' : courseLabel(c), teacher: c.teacher, room: c.room, course: c }));
-  clubs.filter((c) => c.id === id).forEach((c) => out.push({ kind: 'club', subject: c.club, label: '동아리', teacher: c.teachers.map((t) => t.name).join(', ') }));
+  clubs.filter((c) => c.id === id).forEach((c) => out.push({ kind: 'club', subject: c.club, label: '동아리', teacher: c.teachers.map((t) => t.name).join(', '), ...(c.place ? { room: c.place } : {}) }));
   return out;
 }
 
@@ -923,3 +1069,42 @@ export function classTitle(h: Pick<IHomeroom, 'grade' | 'cls'> & { teacherName?:
 export function textHtml(text: string): string {
   return esc(text.trim()).replace(/\n/g, '<br>');
 }
+
+/* ── 명단에 계정이 없는 학생(전입생 등)의 학교 계정 찾기 ── */
+
+/**
+ * 같은 반(또는 학교) 학생들의 계정 주소 모양(예: 26_10415@학교)으로 학번 id 학생의 주소를 짐작한다.
+ * 학번과 앞부분이 맞는 주소가 가장 많은 모양을 쓴다. 모양을 모르면 undefined
+ */
+export function guessStudentUpn(list: { id: string; email?: string }[], id: string): string | undefined {
+  if (!/^\d{5}$/.test(id)) return undefined;
+  const count: { [k: string]: number } = {};
+  list.forEach((s) => {
+    const m = /^([^@\s]*?)(\d{5})@([^@\s]+)$/.exec((s.email || '').trim().toLowerCase());
+    if (!m || m[2] !== s.id) return;
+    const k = `${m[1]}\u0000${m[3]}`;
+    count[k] = (count[k] || 0) + 1;
+  });
+  const best = Object.keys(count).sort((a, b) => count[b] - count[a] || (a < b ? -1 : 1))[0];
+  if (!best) return undefined;
+  const [pre, domain] = best.split('\u0000');
+  return `${pre}${id}@${domain}`;
+}
+
+/** 찾은 계정의 표시 이름이 학생 이름과 맞는지(공백 무시, '10428 최학생'처럼 앞뒤 글자가 붙어도 됨) */
+export function accountNameFits(displayName: string | undefined, name: string): boolean {
+  const d = squash(displayName || '');
+  const n = squash(name || '');
+  return !!d && !!n && d.indexOf(n) >= 0;
+}
+
+/** 학교 계정에서 찾은 주소를 명단에 계정이 없는 학생에게 붙인다(key = 학번|이름). 붙인 학생은 acctFound */
+export function withFoundAccounts<T extends { id: string; name: string; email?: string }>(list: T[], found: { [key: string]: string }): (T & { acctFound?: boolean })[] {
+  return list.map((s) => {
+    if (s.email) return s;
+    const mail = found[`${s.id}|${squash(s.name)}`];
+    return mail ? { ...s, email: mail, acctFound: true } : s;
+  });
+}
+
+export const foundKey = (id: string, name: string): string => `${id}|${squash(name)}`;

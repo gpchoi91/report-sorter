@@ -35,6 +35,7 @@ import { DirectChat } from '../../src/webparts/reportSorter/services/directChat'
 import { readAuditMonth } from '../../src/webparts/reportSorter/services/audit';
 import { classRow, classTeachers, studentLines } from '../../src/webparts/reportSorter/services/myClass';
 import { readClubs } from '../../src/webparts/reportSorter/services/myClassStore';
+import { classRoster } from './classRoster';
 import { SetukAskStore, askClass, askProgress } from '../../src/webparts/reportSorter/services/setukAsk';
 import {
   combinedRows,
@@ -855,9 +856,16 @@ export const OPS: IOp[] = [
     level: 'teacher',
     run: async (ctx) => {
       if (!ctx.access.myClasses.length) throw new ApiError(404, '담임 반이 없습니다.');
-      return ctx.data.students
-        .filter((s) => ctx.access.myClasses.indexOf(`${s.grade}-${s.cls}`) >= 0)
-        .map((s) => ({ grade: s.grade, cls: s.cls, num: s.num, name: s.name, email: s.email }));
+      // 앱 우리 반과 같게: 학적변동(전입·전출)을 반영하고, 명단에 계정이 없는 학생은 학교 계정에서 찾는다
+      const out: { grade: number; cls: number; num: number; name: string; email?: string; acctFound?: boolean }[] = [];
+      const notes: string[] = [];
+      for (const k of ctx.access.myClasses) {
+        const [g, c] = k.split('-').map(Number);
+        const r = await classRoster(ctx, g, c);
+        r.list.forEach((s) => out.push({ grade: s.grade, cls: s.cls, num: s.num, name: s.name, email: s.email, ...(s.acctFound ? { acctFound: true } : {}) }));
+        r.notes.forEach((n) => notes.indexOf(n) < 0 && notes.push(n));
+      }
+      return notes.length ? { students: out, notes } : out;
     }
   },
   {
@@ -877,7 +885,7 @@ export const OPS: IOp[] = [
       const year = int(a, 'year', thisYear);
       if (year !== thisYear && year !== thisYear - 1) throw new ApiError(400, `학년도는 ${thisYear} 또는 ${thisYear - 1}만 볼 수 있습니다.`);
       const rows = await readLog(ctx.graph, ctx.data.driveId, ctx.cfg.rootFolder, year, hr);
-      const roster = ctx.data.students.filter((s) => s.grade === hr.grade && s.cls === hr.cls);
+      const roster = (await classRoster(ctx, hr.grade, hr.cls)).list;
       const m = reportMatrix(roster, rows);
       const want = str(a, 'activity').replace(/\s/g, '');
       const activities = want ? m.activities.filter((x) => x.name.replace(/\s/g, '').indexOf(want) >= 0) : m.activities;
@@ -930,16 +938,16 @@ export const OPS: IOp[] = [
     },
     run: async (ctx, a) => {
       const hr = pickHomeroom(ctx, str(a, 'class'), ctx.keyRole === 'admin' && ctx.access.admin);
-      const roster = ctx.data.students.filter((s) => s.grade === hr.grade && s.cls === hr.cls).sort((x, y) => x.num - y.num);
+      const roster = (await classRoster(ctx, hr.grade, hr.cls)).list;
       const tt = ctx.data.timetable;
       const notes: string[] = [];
       if (!tt) notes.push(`수업 명단(이동반 편성)을 읽지 못해 수업 선생님을 알 수 없습니다${ctx.data.timetableError ? `: ${ctx.data.timetableError}` : '.'}`);
       let clubs: Awaited<ReturnType<typeof readClubs>> | undefined;
       try {
         clubs = await readClubs(ctx.graph, ctx.data.settingsLoc, currentSchoolYear());
-        if (!clubs) notes.push('동아리 편성이 아직 없어 동아리 선생님은 빠졌습니다.');
+        if (!clubs) notes.push('학생 동아리 편성이 아직 없어 동아리 선생님은 빠졌습니다.');
       } catch {
-        notes.push('동아리 편성을 읽지 못해 동아리 선생님이 빠졌습니다.');
+        notes.push('동아리 목록·편성을 읽지 못해 동아리 선생님이 빠졌습니다.');
       }
       const clubList = clubs ? clubs.list : [];
       const want = str(a, 'student');
@@ -1137,7 +1145,7 @@ export const OPS: IOp[] = [
     },
     run: async (ctx, a) => {
       const hr = pickHomeroom(ctx, str(a, 'class'));
-      const roster = ctx.data.students.filter((s) => s.grade === hr.grade && s.cls === hr.cls).sort((x, y) => x.num - y.num);
+      const roster = (await classRoster(ctx, hr.grade, hr.cls)).list;
       const picked = pickStudents(roster, list(a, 'students'));
       const pw = typeof a.password === 'string' ? a.password : '';
       const pwErr = checkPassword(pw);
@@ -1157,7 +1165,7 @@ export const OPS: IOp[] = [
         mustChange: force,
         results: [
           ...r.map((x) => ({ num: numOf(x.email), name: x.name, ok: x.ok, ...(x.error ? { error: x.error } : {}) })),
-          ...noMail.map((s) => ({ num: s.num, name: s.name, ok: false, error: '명단에 학생 계정 주소가 없습니다.' }))
+          ...noMail.map((s) => ({ num: s.num, name: s.name, ok: false, error: '학교 계정을 찾지 못했습니다(관리자가 학적변동 계정에서 만들면 됩니다).' }))
         ].sort((x, y) => x.num - y.num),
         ...(isTestEnv() ? { test: '테스트 모드라 실제 비밀번호는 바꾸지 않았습니다.' } : {})
       };

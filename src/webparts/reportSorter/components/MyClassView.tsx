@@ -36,6 +36,9 @@ import {
   IRosterChange,
   RosterMark,
   applyEnrollment,
+  foundKey,
+  guessStudentUpn,
+  withFoundAccounts,
   rosterYearOf,
   unmatchedMoves,
   isActive,
@@ -113,6 +116,8 @@ export interface IMyClassCtx extends IMyClassProps {
   clubErr?: string;
   /** 시간표·동아리 다시 읽기 */
   retry: () => void;
+  /** 주소가 없는 학생 옆에 붙일 말(찾는 중·학교 계정 없음) */
+  acctNote: (st: IClassStudent) => string;
 }
 
 /** 선생님 계정 목록(처음 필요할 때 한 번) */
@@ -279,13 +284,46 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
     };
   }, [isHr, enrollN, year, ry.stale, fileLink(props.config, data.settings, 'enroll')]);
   const today = isoDate();
-  const allStudents = React.useMemo(
+  const baseStudents = React.useMemo(
     () =>
       hr
         ? applyEnrollment(mergeClassStudents(data.students, detail && detail.state === 'ok' ? detail.students : undefined, hr.grade, hr.cls), moves, hr.grade, hr.cls, today)
         : [],
     [data.students, detail, hr && hr.grade, hr && hr.cls, moves, today]
   );
+  // 명단(계정 시트)에 주소가 없는 학생(전입생 등)은 학교 계정에서 찾아 붙인다(찾으면 채팅·비밀번호·1:1 대화에서 고를 수 있음)
+  const [found, setFound] = React.useState<{ [key: string]: string }>({});
+  const [noAcct, setNoAcct] = React.useState<{ [key: string]: boolean }>({});
+  const lookFor = baseStudents.filter((s) => !s.email && !s.left && !s.staleOf && !s.mismatch);
+  const lookKey = lookFor.map((s) => foundKey(s.id, s.name)).join(',');
+  React.useEffect(() => {
+    if (!lookFor.length) return;
+    let alive = true;
+    const pool = data.students.filter((x) => !!x.email).map((x) => ({ id: toStudentId(x), email: x.email }));
+    Promise.all(
+      lookFor.map((s) =>
+        graph
+          .findStudentAccount(s.id, s.name, guessStudentUpn(pool, s.id))
+          .then((mail) => ({ k: foundKey(s.id, s.name), mail }))
+          .catch(() => ({ k: foundKey(s.id, s.name), mail: undefined as string | undefined, err: true }))
+      )
+    ).then((rs) => {
+      if (!alive) return;
+      const f: { [key: string]: string } = {};
+      const none: { [key: string]: boolean } = {};
+      rs.forEach((r) => {
+        if (r.mail) f[r.k] = r.mail;
+        else if (!(r as { err?: boolean }).err) none[r.k] = true;
+      });
+      setFound((o) => ({ ...o, ...f }));
+      setNoAcct((o) => ({ ...o, ...none }));
+    }, () => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [lookKey, data.students]);
+  const allStudents = React.useMemo(() => withFoundAccounts(baseStudents, found), [baseStudents, found]);
+  const acctNote = (st: IClassStudent): string => (st.email ? '' : noAcct[foundKey(st.id, st.name)] ? '학교 계정 없음' : '계정 찾는 중');
   // 빠진 학생·들어올 학생·이름 다른 상세 줄은 학생 탭에서만 보여 주고 알림·채팅·선생님 목록에서는 뺌
   const students = React.useMemo(() => allStudents.filter(isActive), [allStudents]);
   const since = addDays(today, -14);
@@ -310,7 +348,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
   const denyNotes = hrNotes.notes.filter((t) => t !== ACCOUNTS_LOADING_MSG);
 
   const ctx: IMyClassCtx | undefined = hr
-    ? { ...props, hr, year, clubs, clubErr, tt: data.timetable, sched, schedErr, students, allStudents, notifyStudents, classListAll, enrollState, moves, detailErr, retryEnroll: () => setEnrollN((n) => n + 1), detail, teachers, teacherErr, needTeachers, saveStudents, myName, row, teacherNames, classList, retry: () => setRetryN((n) => n + 1) }
+    ? { ...props, hr, year, clubs, clubErr, tt: data.timetable, sched, schedErr, students, allStudents, notifyStudents, classListAll, enrollState, moves, detailErr, retryEnroll: () => setEnrollN((n) => n + 1), detail, teachers, teacherErr, needTeachers, saveStudents, myName, row, teacherNames, classList, retry: () => setRetryN((n) => n + 1), acctNote }
     : undefined;
 
   return (
@@ -533,10 +571,11 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
   const [msg, setMsg] = React.useState<{ type: MessageBarType; text: string } | undefined>();
   const [q, setQ] = React.useState('');
   const counsels = detail && detail.state === 'ok' ? detail.counsels : [];
-  const clubOf = (id: string): string =>
+  // 화면에는 수업 위치(동아리 목록)도 함께, 내려받기 칸에는 동아리 이름만
+  const clubOf = (id: string, withPlace?: boolean): string =>
     clubs
       .filter((c) => c.id === id)
-      .map((c) => c.club)
+      .map((c) => (withPlace && c.place ? `${c.club}(${c.place})` : c.club))
       .join(', ');
   if (!detail)
     return <Spinner size={SpinnerSize.large} label="학생 정보를 불러오는 중..." />;
@@ -654,11 +693,12 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
                   <td>
                     <b>{s.name}</b>
                     {s.noRoster && !s.staleOf && !s.joined && !s.coming && <span className={styles.subLine}>계정 명단에 없음</span>}
+                    {s.acctFound && <span className={styles.subLine}>명단엔 없어 학교 계정에서 찾음</span>}
                     <RosterTag s={s} />
                     {s.staleOf && <span className={styles.subLine}>상세 파일에만 있음(같은 학번 계정 명단 이름: {s.staleOf})</span>}
                     {s.mismatch && <span className={styles.subLine}>상세 파일 이름이 {s.mismatch}이라 정보를 붙이지 않았습니다</span>}
                     {/* 휴대폰에서는 숨긴 칸(동아리·비고)을 이름 아래에 */}
-                    <span className={`${styles.showSm} ${styles.subLine}`}>{[clubOf(s.id), s.note].filter((x) => !!x).join(' · ')}</span>
+                    <span className={`${styles.showSm} ${styles.subLine}`}>{[clubOf(s.id, true), s.note].filter((x) => !!x).join(' · ')}</span>
                   </td>
                   <td className={styles.hideSm} style={{ overflowWrap: 'anywhere' }}>
                     {s.email || <span className={styles.muted}>—</span>}
@@ -668,7 +708,7 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
                   {has && (
                     <td style={{ whiteSpace: 'nowrap' }}>{s.parentPhone ? <a href={telHref(s.parentPhone)}>{s.parentPhone}</a> : <span className={styles.muted}>—</span>}</td>
                   )}
-                  <td className={styles.hideSm}>{clubOf(s.id) || <span className={styles.muted}>—</span>}</td>
+                  <td className={styles.hideSm}>{clubOf(s.id, true) || <span className={styles.muted}>—</span>}</td>
                   {has && <td className={`${styles.hideSm} ${styles.wrapCell}`}>{s.note}</td>}
                   {has && (
                     <td>
@@ -989,12 +1029,12 @@ function TeachersTab({ ctx, onChat }: { ctx: IMyClassCtx; onChat: () => void }):
       )}
       {ctx.clubErr && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-          동아리 편성을 읽지 못해 동아리 선생님이 빠졌습니다. {ctx.clubErr} <Link onClick={ctx.retry}>다시 시도</Link>
+          동아리 목록·편성을 읽지 못해 동아리 선생님이 빠졌습니다. {ctx.clubErr} <Link onClick={ctx.retry}>다시 시도</Link>
         </MessageBar>
       )}
       {clubs.length === 0 && !ctx.clubErr && (
         <p className={styles.muted} style={{ marginTop: 0 }}>
-          동아리 편성이 아직 없습니다. 관리자가 ⚙️ 관리 › 새 학년도·학생 자료 › 우리 반 학생 정보에서 동아리 편성을 올리면 동아리 선생님도 보입니다.
+          학생 동아리 편성이 아직 없습니다. 관리자가 ⚙️ 관리 › 새 학년도·학생 자료에서 동아리 목록과 학생 동아리 편성을 올리면 동아리 선생님도 보입니다.
         </p>
       )}
       <div className={styles.filterRow}>
@@ -1271,7 +1311,7 @@ function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
             <label key={s.id} className={styles.enCheck}>
               <input type="checkbox" checked={!!s.email && !off[sKey(s.id)]} disabled={!s.email} onChange={(e) => setOff({ ...off, [sKey(s.id)]: !e.target.checked })} />
               {s.num} {s.name}
-              {!s.email && <span className={styles.muted}> (계정 없음)</span>}
+              {!s.email && <span className={styles.muted}> ({ctx.acctNote(s)})</span>}
             </label>
           ))}
       </div>

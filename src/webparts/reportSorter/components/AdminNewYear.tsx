@@ -17,7 +17,8 @@ import { audit } from '../services/audit';
 import { useSchoolAccounts } from './useSchoolAccounts';
 import { isoDate } from '../services/dates';
 import {
-  CLUB_FILE,
+  CLUB_LIST_FILE,
+  CLUB_MEMBER_FILE,
   DETAIL_FOLDER,
   INyIssue,
   INySheet,
@@ -29,7 +30,9 @@ import {
   checkHomerooms,
   checkSchedule,
   checkStudents,
-  clubRows,
+  clubPlanRows,
+  readClubList,
+  checkClubList,
   detailRows,
   detectKind,
   diffRoster,
@@ -87,6 +90,7 @@ const PICK_OPTIONS: { key: Pick; text: string }[] = [
   { key: 'student', text: NY_LABEL.student },
   { key: 'course', text: NY_LABEL.course },
   { key: 'enroll', text: NY_LABEL.enroll },
+  { key: 'clubList', text: NY_LABEL.clubList },
   { key: 'club', text: NY_LABEL.club },
   { key: 'schedule', text: '시간표(파일 전체)' },
   { key: 'none', text: '쓰지 않음' }
@@ -235,26 +239,31 @@ export function NewYearTab(props: IProps): React.ReactElement {
     const coS = sheetOf('course');
     const enS = sheetOf('enroll');
     const clS = sheetOf('club');
+    const cdS = sheetOf('clubList');
     const hr0 = hrS ? readHomerooms(hrS.rows) : undefined;
     const st0 = stS ? readStudents(stS.rows) : undefined;
     const cl0 = clS ? readClubs(clS.rows) : undefined;
+    const cd0 = cdS ? readClubList(cdS.rows) : undefined;
     // 줄이 하나도 없는 파일은 그 자료를 바꾸지 않는다는 것을 알린다(빈 양식을 그대로 올린 경우, 디자이너 3회차)
     const none = (k: NyKind, label: string, n: number | undefined): void => {
       if (n === 0) issues.push({ level: 'warn', kind: k, text: `${label}에 줄이 하나도 없어 지금 ${label}은 그대로 둡니다. 빈 양식을 그대로 올리지 않았는지 확인해 주세요.` });
     };
     none('homeroom', '담임 명단', hr0 && hr0.list.length);
     none('student', '학생 명단', st0 && st0.list.length);
-    none('club', '동아리 명단', cl0 && cl0.list.length);
+    none('clubList', '동아리 목록', cd0 && cd0.list.length);
+    none('club', '학생 동아리 편성', cl0 && cl0.list.length);
     if (hr0) issues.push(...hr0.issues);
     if (st0) issues.push(...st0.issues);
     if (cl0) issues.push(...cl0.issues);
+    if (cd0) issues.push(...cd0.issues);
     // 빈 파일은 바꾸지 않으므로 미리 보기·확인창 계산에서도 뺀다(디자이너·확인자 4회차)
     const hr = hr0 && hr0.list.length ? hr0 : undefined;
     const st = st0 && st0.list.length ? st0 : undefined;
     const cl = cl0 && cl0.list.length ? cl0 : undefined;
+    const cd = cd0 && cd0.list.length ? cd0 : undefined;
     if (hr) issues.push(...checkHomerooms(hr.list, st ? st.list : undefined));
     if (st) issues.push(...checkStudents(st.list));
-    if (cl) issues.push(...checkClubs(cl.list, st ? st.list : undefined));
+    if (cl) issues.push(...checkClubs(cl.list, st ? st.list : undefined, cd ? cd.list : undefined));
     const ttStudents = st ? st.list : data.students;
     const co = checkCourses(coS && coS.rows, enS && enS.rows, ttStudents);
     issues.push(...co.issues);
@@ -293,8 +302,9 @@ export function NewYearTab(props: IProps): React.ReactElement {
       if (gone.length)
         issues.push({ level: 'warn', kind: 'homeroom', text: `학교 계정에서 찾지 못한 담임 이메일: ${gone.map((h) => `${h.grade}-${h.cls} ${h.teacherEmail}`).join(', ')}. 오타인지 확인해 주세요.`, rows: gone.map((h) => h.row) });
     }
+    if (cd) issues.push(...checkClubList(cd.list, ready ? known : undefined));
     const diff = diffRoster(data.homerooms, data.students, hr && hr.list, st && st.list);
-    return { issues, hr, st, cl, co, sc, coS, enS, scheduleFile, gridSheets, dropSheets, diff, ready, known };
+    return { issues, hr, st, cl, cd, co, sc, coS, enS, scheduleFile, gridSheets, dropSheets, diff, ready, known };
   }, [files, picks, data.homerooms, data.students, accounts, year]);
 
   // ----- 명단 엑셀 시트에 쓸 계획 -----
@@ -410,7 +420,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
   const errors = allIssues.filter((i) => i.level === 'error');
   const warns = allIssues.filter((i) => i.level === 'warn');
   const writer = getDetailWriter();
-  const hasWork = plan.sheets.length > 0 || !!model.scheduleFile || !!(model.cl && model.cl.list.length) || (!!details && !!writer);
+  const hasWork = plan.sheets.length > 0 || !!model.scheduleFile || !!(model.cl && model.cl.list.length) || !!(model.cd && model.cd.list.length) || (!!details && !!writer);
   const history = historyOf(data.settings);
   const last = rollbackTarget(history);
   const me0 = shortName(data.me.displayName);
@@ -441,7 +451,12 @@ export function NewYearTab(props: IProps): React.ReactElement {
       const buf = model.dropSheets.length || model.scheduleFile.sheets.some((x) => x.sheet.trim() === HELP_SHEET) ? await keepSheets(model.scheduleFile.buf, (n) => keep.indexOf(n) >= 0) : model.scheduleFile.buf;
       p.schedule = { ref: target.scheduleRef, buf, expect: { teachers: model.sc.teachers || 0, classes: model.sc.classes || 0 } };
     }
-    if (model.cl && model.cl.list.length) p.clubs = clubRows(model.cl.list);
+    if ((model.cl && model.cl.list.length) || (model.cd && model.cd.list.length)) {
+      const people = accounts && accounts.status === 'ready' ? accounts.list.map((a) => ({ name: a.name, email: a.email })) : [];
+      const c = clubPlanRows(model.cl ? model.cl.list : undefined, model.cd ? model.cd.list : undefined, people);
+      if (c.dir && c.dir.length) p.clubList = c.dir;
+      if (c.members && c.members.length) p.clubMembers = c.members;
+    }
     if (details && writer) p.details = details;
     return p;
   };
@@ -754,7 +769,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
           <b>새 학년도 엑셀 파일들을 여기로 끌어 놓으세요</b>
         </div>
         <div className={styles.muted}>또는 눌러서 고르기 · .xlsx 여러 개 한꺼번에 가능</div>
-        <div className={styles.muted}>담임 명단 · 학생 명단 · 이동반 편성 · 나이스 학생편성현황 · 시간표 · 동아리 명단</div>
+        <div className={styles.muted}>담임 명단 · 학생 명단 · 이동반 편성 · 나이스 학생편성현황 · 시간표 · 동아리 목록 · 학생 동아리 편성</div>
       </div>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginTop: 8 }}>
         <span className={styles.muted} style={{ whiteSpace: 'nowrap' }}>
@@ -953,9 +968,15 @@ export function NewYearTab(props: IProps): React.ReactElement {
                     <b>시간표 엑셀</b>을 &apos;{model.scheduleFile.name}&apos; 내용으로 바꿈(교사 {model.sc.teachers || 0}명, 학급 {model.sc.classes || 0}개)
                   </li>
                 )}
+                {model.cd && model.cd.list.length > 0 && (
+                  <li>
+                    <b>동아리 목록</b> {model.cd.list.length}개 → 앱 설정 폴더 › {DETAIL_FOLDER} › {year}학년도 › {CLUB_LIST_FILE}
+                  </li>
+                )}
                 {model.cl && model.cl.list.length > 0 && (
                   <li>
-                    <b>동아리 명단</b> {model.cl.list.length}줄 → 앱 설정 폴더 › {DETAIL_FOLDER} › {year}학년도 › {CLUB_FILE}
+                    <b>학생 동아리 편성</b> {model.cl.list.length}줄 → 앱 설정 폴더 › {DETAIL_FOLDER} › {year}학년도 › {CLUB_MEMBER_FILE}
+                    {!model.cd && model.cl.list.some((c) => !!c.teacher) && ' (옛 한 파일 모양이라 지도 교사 칸으로 동아리 목록도 만듦)'}
                   </li>
                 )}
                 {details && (
@@ -1084,7 +1105,8 @@ export function NewYearTab(props: IProps): React.ReactElement {
                     &apos;{s.sheet}&apos; 시트의 {s.blank!.map((b) => `'${b}'`).join(', ')} 열이 비워집니다
                   </li>
                 ))}
-              {model.cl && model.cl.list.length > 0 && <li>동아리 명단 {model.cl.list.length}줄 저장</li>}
+              {model.cd && model.cd.list.length > 0 && <li>동아리 목록 {model.cd.list.length}개 저장</li>}
+              {model.cl && model.cl.list.length > 0 && <li>학생 동아리 편성 {model.cl.list.length}줄 저장</li>}
               {resetSubjects && data.settings.subjectGroups && data.settings.subjectGroups.length > 0 && <li>채팅 교과 묶음을 지우고 새 시간표로 다시 만듦</li>}
             </ul>
             {early && (
