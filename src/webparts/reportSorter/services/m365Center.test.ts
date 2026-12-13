@@ -32,6 +32,8 @@ import {
   groupBlockReason,
   isMailOnlyGroup,
   licenseGroupsFor,
+  mailAfterOps,
+  mailAfterScript,
   licenseSource,
   newGroupProblems,
   deleteGroupCheck,
@@ -1130,5 +1132,27 @@ describe('2.3.4 학생 라이선스를 주는 그룹을 더 넣을 그룹으로 
   });
   test('라이선스를 고르지 않으면 없음', () => {
     expect(licenseGroupsFor(groups, '')).toEqual([]);
+  });
+});
+
+describe('2.3.5 계정을 만든 뒤 메일 그룹 넣기', () => {
+  const cls = { id: 'c', displayName: '2학년 1반', mail: '201@x.kr', mailEnabled: true, securityEnabled: false, groupTypes: [] };
+  const lic = { id: 'l', displayName: '09. 학생 그룹', mail: 'student@x.kr', mailEnabled: true, securityEnabled: false, groupTypes: [] };
+  const synced = { id: 's', displayName: '동기화', mail: 'sync@x.kr', mailEnabled: true, onPremisesSyncEnabled: true, groupTypes: [] };
+  it('만든 계정마다 메일 그룹 넣기 건을 만들고, 겹치면 한 번만', () => {
+    const ops = mailAfterOps([
+      { upn: 'A@x.kr', name: '가', groups: [cls, lic, lic] },
+      { upn: 'b@x.kr', name: '나', groups: [lic, synced] }
+    ]);
+    expect(ops.map((o) => `${o.op} ${o.g} ${o.m}`)).toEqual(['add 201@x.kr a@x.kr', 'add student@x.kr a@x.kr', 'add student@x.kr b@x.kr']);
+  });
+  it('명령은 그룹마다 한 덩어리(실행기가 못 맡는 그룹도 포함)', () => {
+    const s = mailAfterScript([
+      { upn: 'a@x.kr', name: '가', groups: [lic] },
+      { upn: 'b@x.kr', name: '나', groups: [lic, synced] }
+    ]);
+    expect(s.split('Connect-ExchangeOnline').length - 1).toBe(2);
+    expect(s).toContain("Add-DistributionGroupMember -Identity 'student@x.kr' -Member 'a@x.kr'");
+    expect(s).toContain("-Identity 'sync@x.kr' -Member 'b@x.kr'");
   });
 });
