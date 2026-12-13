@@ -44,6 +44,28 @@ button.alt{background:#fff;color:#5b5fc7}.code{font-size:28px;font-weight:700;le
 .warn{color:#a4262c}.muted{color:#666;font-size:14px}.hide{display:none}a.small{font-size:14px;color:#5b5fc7}
 </style>`;
 
+/** 관리자만 보는 키 종류 고르기(서버가 관리자일 때만 pendingId를 준다) */
+const CHOOSE_BOX = `<div class="box hide" id="choose">
+  <p>앱 관리자 계정이라 키 종류를 고를 수 있습니다.</p>
+  <p><button id="pickT">선생님용 키</button> 선생님이 앱에서 쓰는 기능(관리 기능 빼고)</p>
+  <p><button id="pickA" class="alt">관리자용 키</button> 관리 기능까지. 꼭 필요할 때만</p>
+</div>`;
+const CHOOSE_JS = `function showChoose(id){
+  $('choose').classList.remove('hide');
+  var go=function(kind){$('pickT').disabled=true;$('pickA').disabled=true;
+    post('/setup/choose',{pendingId:id,kind:kind}).then(function(r){
+      if(!r.ok){$('err').textContent=r.error;return}
+      $('choose').classList.add('hide');$('step3').classList.remove('hide');$('key').textContent=r.key;
+    }).catch(function(e){$('err').textContent='연결하지 못했습니다: '+e})};
+  $('pickT').onclick=function(){go('teacher')};$('pickA').onclick=function(){go('admin')};
+}`;
+const KEY_BOX = `<div class="box hide" id="step3">
+  <p><b>접속 키</b> (지금 한 번만 보입니다. 이 화면을 새로 고치면 사라집니다)</p>
+  <p class="key" id="key"></p>
+  <button id="copy">복사</button>
+  <p class="warn">이 키는 피클 금고에만 넣어 두세요. 채팅·메일·문서에 붙여 넣지 마세요. 잃어버리거나 새어 나간 것 같으면 새로 만들고 옛 키를 지우면 됩니다.</p>
+</div>`;
+
 function esc(t: string): string {
   return t.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string);
 }
@@ -56,8 +78,7 @@ ${STYLE}</head><body>
 <h1>편의 기능 API 키 만들기${test ? ' (테스트)' : ''}</h1>
 <p class="muted">피클 같은 AI 비서가 편의 기능 앱을 선생님 이름으로 쓰게 하는 접속 키를 만듭니다. 학교 Microsoft 계정으로 로그인한 그 선생님으로 움직입니다.</p>
 <div class="box" id="step1">
-  <label><input type="radio" name="kind" value="teacher" checked> 선생님용 키: 선생님이 앱에서 쓰는 기능(관리 기능 빼고)</label>
-  <label><input type="radio" name="kind" value="admin"> 관리자용 키: 관리 기능까지(앱 관리자만 만들 수 있음)</label>
+  <p class="muted">로그인하면 선생님용 키가 나옵니다. 앱 관리자 계정이면 로그인한 뒤 관리자용 키도 고를 수 있습니다.</p>
   <label>이름표(어디에 쓸 키인지, 예: 피클) <input id="label" maxlength="40" value="피클"></label>
   <button id="go">학교 계정으로 로그인</button>
   <p><a href="#" class="small" id="dev">다른 기기에서 코드로 로그인하기</a></p>
@@ -74,11 +95,13 @@ ${STYLE}</head><body>
   <button id="copy">복사</button>
   <p class="warn">이 키는 피클 금고에만 넣어 두세요. 채팅·메일·문서에 붙여 넣지 마세요. 잃어버리거나 새어 나간 것 같으면 새로 만들고 옛 키를 지우면 됩니다.</p>
 </div>
+${CHOOSE_BOX}
 <p class="warn" id="err"></p>
 <script>
 var $=function(i){return document.getElementById(i)};
 function post(u,b){return fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}).then(function(r){return r.json()})}
-function pick(){return {kind:document.querySelector('input[name=kind]:checked').value,label:$('label').value}}
+function pick(){return {label:$('label').value}}
+${CHOOSE_JS}
 $('go').onclick=function(){
   $('err').textContent='';$('go').disabled=true;
   post('/setup/start',pick()).then(function(r){
@@ -97,7 +120,9 @@ $('dev').onclick=function(ev){
     var tick=function(){post('/setup/poll',{flowId:r.flowId}).then(function(p){
       if(!p.ok){$('err').textContent=p.error;$('wait').textContent='';return}
       if(p.pending){setTimeout(tick,iv);return}
-      $('step2').classList.add('hide');$('step3').classList.remove('hide');$('key').textContent=p.key;
+      $('step2').classList.add('hide');
+      if(p.choose){showChoose(p.choose);return}
+      $('step3').classList.remove('hide');$('key').textContent=p.key;
     }).catch(function(){setTimeout(tick,iv)})};
     setTimeout(tick,iv);
   }).catch(function(e){$('err').textContent='연결하지 못했습니다: '+e;$('go').disabled=false});
@@ -108,19 +133,21 @@ $('copy').onclick=function(){navigator.clipboard.writeText($('key').textContent)
 }
 
 /** 브라우저 로그인에서 돌아온 뒤: 키를 한 번만 보여 주거나 무엇이 막혔는지 */
-export function setupDoneHtml(test: boolean, r: { key?: string; error?: string }): string {
-  const body = r.key
-    ? `<div class="box">
-  <p><b>접속 키</b> (지금 한 번만 보입니다. 이 화면을 새로 고치면 사라집니다)</p>
-  <p class="key" id="key">${esc(r.key)}</p>
-  <button id="copy">복사</button>
-  <p class="warn">이 키는 피클 금고에만 넣어 두세요. 채팅·메일·문서에 붙여 넣지 마세요. 잃어버리거나 새어 나간 것 같으면 새로 만들고 옛 키를 지우면 됩니다.</p>
-</div>
+export function setupDoneHtml(test: boolean, r: { key?: string; choose?: string; error?: string }): string {
+  const body = r.error
+    ? `<div class="box"><p class="warn">${esc(r.error)}</p><p><a href="/setup">처음으로</a></p></div>`
+    : `${CHOOSE_BOX}
+${KEY_BOX}
+<p class="warn" id="err"></p>
 <script>
+var $=function(i){return document.getElementById(i)};
+function post(u,b){return fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}).then(function(r){return r.json()})}
 history.replaceState(null,'',location.pathname);
-document.getElementById('copy').onclick=function(){navigator.clipboard.writeText(document.getElementById('key').textContent).then(function(){document.getElementById('copy').textContent='복사됨'})};
-</script>`
-    : `<div class="box"><p class="warn">${esc(r.error || '키를 만들지 못했습니다.')}</p><p><a href="/setup">처음으로</a></p></div>`;
+${CHOOSE_JS}
+var K=${JSON.stringify(r.key || '').replace(/</g, '\\u003c')},C=${JSON.stringify(r.choose || '').replace(/</g, '\\u003c')};
+if(K){$('step3').classList.remove('hide');$('key').textContent=K}else if(C){showChoose(C)}
+$('copy').onclick=function(){navigator.clipboard.writeText($('key').textContent).then(function(){$('copy').textContent='복사됨'})};
+</script>`;
   return `<!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>편의 기능 API 키</title>

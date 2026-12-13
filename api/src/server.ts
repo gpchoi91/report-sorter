@@ -42,14 +42,13 @@ interface IHooks {
   startDeviceCode: typeof startDeviceCode;
   pollDeviceCode: typeof pollDeviceCode;
   redeemCode: typeof redeemCode;
-  /** 새 키를 만들어도 되는 사람인지(선생님 명단·관리자 확인). 안 되면 오류 */
-  checkCreator(kind: KeyRole, refreshToken: string, auth: IAuthConfig): Promise<{ email: string; name: string; oid?: string }>;
+  /** 키를 만들어도 되는 사람인지(앱 관리자이거나 선생님 명단에 있어야 함)와 관리자인지. 안 되면 오류 */
+  checkCreator(refreshToken: string, auth: IAuthConfig): Promise<{ email: string; name: string; oid?: string; admin: boolean }>;
   /** 작업 실행(키 확인이 끝난 뒤) */
   runOp(rec: IKeyRecord, hash: string, name: string, args: Record<string, unknown>): Promise<unknown>;
 }
 
 interface IFlow {
-  kind: KeyRole;
   label?: string;
   /** 장치 코드(예비 방식) */
   device?: string;
@@ -58,6 +57,17 @@ interface IFlow {
   redirectUri?: string;
   until: number;
 }
+
+/** 로그인한 관리자가 키 종류를 고르기 전까지 잠깐 두는 것(리프레시 토큰은 봉인) */
+interface IPending {
+  label?: string;
+  rt: string;
+  email: string;
+  name: string;
+  oid?: string;
+  until: number;
+}
+const PENDING_TTL_MS = 10 * 60 * 1000;
 
 const SETUP_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'";
 
@@ -135,16 +145,15 @@ function realHooks(book: KeyBook, auth: IAuthConfig): IHooks {
     startDeviceCode,
     pollDeviceCode,
     redeemCode,
-    checkCreator: (kind, refreshToken, a) =>
+    checkCreator: (refreshToken, a) =>
       serial(async () => {
         let rotated = refreshToken;
         const p = new RefreshTokenProvider(a, refreshToken, (rt) => (rotated = rt));
         const cfg = appConfig();
         forgetAppData();
-        const ctx = await buildCtx(kind, `setup:${newId()}`, p, cfg);
+        const ctx = await buildCtx('admin', `setup:${newId()}`, p, cfg);
         forgetAppData();
         void rotated;
-        if (kind === 'admin' && !ctx.access.admin) throw new ApiError(403, '관리자용 키는 편의 기능 앱 관리자만 만들 수 있습니다.');
         if (!ctx.access.admin) {
           const list = await loadTeacherList(ctx.graph, teacherSource(cfg, ctx.data.settings, DEFAULT_CONFIG.teacherGroupMail), ctx.data.me.userPrincipalName);
           const me = ctx.myEmail;
@@ -152,7 +161,7 @@ function realHooks(book: KeyBook, auth: IAuthConfig): IHooks {
             throw new ApiError(403, '앱 선생님 명단에 있는 계정만 키를 만들 수 있습니다.');
           }
         }
-        return { email: ctx.myEmail, name: ctx.data.me.displayName, oid: ctx.data.me.id };
+        return { email: ctx.myEmail, name: ctx.data.me.displayName, oid: ctx.data.me.id, admin: !!ctx.access.admin };
       }),
     runOp: (rec, hash, name, args) =>
       serial(async () => {
@@ -211,11 +220,24 @@ export function createServer(deps: IServerDeps): http.Server {
   const flowName = (id: string): string => `flows/${id.replace(/[^A-Za-z0-9_-]/g, '')}.json`;
   const publicBase = (req: http.IncomingMessage): string => (deps.publicUrl || baseUrl(req)).replace(/\/+$/, '');
 
-  /** 로그인 결과로 키 만들기(만들어도 되는 사람인지 확인 포함) */
-  async function makeKey(flow: IFlow, tok: ITokenResult): Promise<{ key: string; info: unknown }> {
+  const pendingName = (id: string): string => `pending/${id.replace(/[^A-Za-z0-9_-]/g, '')}.json`;
+
+  /**
+   * 로그인 결과 처리. 키 종류는 서버가 정한다:
+   * 일반 선생님은 선생님용 키가 바로 나오고, 앱 관리자만 선생님용·관리자용 중 고른다(10분 안에).
+   */
+  async function afterLogin(flow: IFlow, tok: ITokenResult): Promise<{ key: string } | { choose: string }> {
     if (!tok.refresh_token) throw new ApiError(502, 'Microsoft가 오래 쓰는 로그인(리프레시 토큰)을 주지 않았습니다.');
-    const who = await hooks.checkCreator(flow.kind, tok.refresh_token, deps.auth);
-    return book.create({ role: flow.kind, email: who.email, name: who.name, oid: who.oid || tokenClaims(tok.access_token).oid, label: flow.label, refreshToken: tok.refresh_token });
+    const who = await hooks.checkCreator(tok.refresh_token, deps.auth);
+    const oid = who.oid || tokenClaims(tok.access_token).oid;
+    if (!who.admin) {
+      const made = await book.create({ role: 'teacher', email: who.email, name: who.name, oid, label: flow.label, refreshToken: tok.refresh_token });
+      return { key: made.key };
+    }
+    const id = newId();
+    const pend: IPending = { label: flow.label, rt: seal(tok.refresh_token, deps.tokenKey), email: who.email, name: who.name, oid, until: Date.now() + PENDING_TTL_MS };
+    await deps.store.put(pendingName(id), JSON.stringify(pend));
+    return { choose: id };
   }
 
   async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -244,7 +266,7 @@ export function createServer(deps: IServerDeps): http.Server {
     // ── 브라우저 로그인에서 돌아오는 곳 ──
     if (method === 'GET' && path === '/setup/callback') {
       res.setHeader('Content-Security-Policy', SETUP_CSP);
-      const page = (status: number, r: { key?: string; error?: string }): void => send(res, status, setupDoneHtml(isTestEnv(), r), 'text/html; charset=utf-8');
+      const page = (status: number, r: { key?: string; choose?: string; error?: string }): void => send(res, status, setupDoneHtml(isTestEnv(), r), 'text/html; charset=utf-8');
       if (!setupLimit.ok(`callback:${clientIp(req)}`)) return page(429, { error: '잠시 뒤에 다시 해 주세요.' });
       const id = url.searchParams.get('state') || '';
       const raw = id ? await deps.store.get(flowName(id)) : undefined;
@@ -259,8 +281,7 @@ export function createServer(deps: IServerDeps): http.Server {
       if (flow.until < Date.now() || !flow.verifier || !flow.redirectUri || !code) return page(410, { error: '로그인 시간이 지났습니다. 처음부터 다시 해 주세요.' });
       try {
         const tok = await hooks.redeemCode(deps.auth, code, flow.redirectUri, unseal(flow.verifier, deps.tokenKey));
-        const made = await makeKey(flow, tok);
-        return page(200, { key: made.key });
+        return page(200, await afterLogin(flow, tok));
       } catch (e) {
         const status = e instanceof ApiError ? e.status : 400;
         return page(status, { error: (e as Error).message });
@@ -272,19 +293,18 @@ export function createServer(deps: IServerDeps): http.Server {
       if (!setupLimit.ok(`${path}:${clientIp(req)}`) && path === '/setup/start') return fail(res, 429, '잠시 뒤에 다시 해 주세요.');
       const body = await readBody(req);
       if (path === '/setup/start') {
-        const kind: KeyRole = body.kind === 'admin' ? 'admin' : 'teacher';
         const label = String(body.label || '').trim().slice(0, 40) || undefined;
         if (body.mode !== 'device') {
           const id = newId();
           const pk = newPkce();
           const redirectUri = `${publicBase(req)}/setup/callback`;
-          const flow: IFlow = { kind, label, verifier: seal(pk.verifier, deps.tokenKey), redirectUri, until: Date.now() + FLOW_TTL_MS };
+          const flow: IFlow = { label, verifier: seal(pk.verifier, deps.tokenKey), redirectUri, until: Date.now() + FLOW_TTL_MS };
           await deps.store.put(flowName(id), JSON.stringify(flow));
           return send(res, 200, { ok: true, flowId: id, authorizeUrl: authorizeUrl(deps.auth, redirectUri, id, pk.challenge) });
         }
         const d = await hooks.startDeviceCode(deps.auth);
         const id = newId();
-        const flow: IFlow = { kind, label, device: seal(d.device_code, deps.tokenKey), until: Date.now() + Math.min(FLOW_TTL_MS, d.expires_in * 1000) };
+        const flow: IFlow = { label, device: seal(d.device_code, deps.tokenKey), until: Date.now() + Math.min(FLOW_TTL_MS, d.expires_in * 1000) };
         await deps.store.put(flowName(id), JSON.stringify(flow));
         return send(res, 200, { ok: true, flowId: id, userCode: d.user_code, verificationUri: d.verification_uri, interval: d.interval || 5, expiresIn: d.expires_in });
       }
@@ -306,8 +326,22 @@ export function createServer(deps: IServerDeps): http.Server {
       }
       if (tok === 'pending') return send(res, 200, { ok: true, pending: true });
       await deps.store.remove(flowName(id));
-      const made = await makeKey(flow, tok);
-      return send(res, 200, { ok: true, key: made.key, info: made.info });
+      return send(res, 200, { ok: true, ...(await afterLogin(flow, tok)) });
+    }
+
+    // ── 관리자가 키 종류 고르기 ──
+    if (method === 'POST' && path === '/setup/choose') {
+      if (!setupLimit.ok(`choose:${clientIp(req)}`)) return fail(res, 429, '잠시 뒤에 다시 해 주세요.');
+      const body = await readBody(req);
+      const id = String(body.pendingId || '');
+      const raw = id ? await deps.store.get(pendingName(id)) : undefined;
+      if (!raw) return fail(res, 404, '로그인 정보를 찾지 못했습니다(이미 썼거나 시간이 지남). 처음부터 다시 해 주세요.');
+      await deps.store.remove(pendingName(id));
+      const pend = JSON.parse(raw) as IPending;
+      if (pend.until < Date.now()) return fail(res, 410, '10분이 지났습니다. 처음부터 다시 해 주세요.');
+      const role: KeyRole = body.kind === 'admin' ? 'admin' : 'teacher';
+      const made = await book.create({ role, email: pend.email, name: pend.name, oid: pend.oid, label: pend.label, refreshToken: unseal(pend.rt, deps.tokenKey) });
+      return send(res, 200, { ok: true, key: made.key });
     }
 
     // ── 키가 필요한 곳 ──

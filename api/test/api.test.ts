@@ -155,10 +155,9 @@ async function withServer(fn: (base: string, calls: { op: string; args: unknown 
         assert.ok(verifier.length >= 43);
         return { access_token: 'x.e30.y', refresh_token: 'rt', expires_in: 3600 };
       },
-      checkCreator: async (k) => {
+      checkCreator: async () => {
         if (reject) throw Object.assign(new Error(reject), { status: 403 });
-        assert.equal(k, kind);
-        return { email: 'me@x', name: '나' };
+        return { email: 'me@x', name: '나', admin: kind === 'admin' };
       },
       runOp: async (rec, _h, op, args) => {
         calls.push({ op, args });
@@ -213,18 +212,47 @@ test('키 만들기 흐름과 키로 부르기', async () => {
   });
 });
 
-test('관리자가 아니면 관리자용 키를 못 만듦(키도 안 생김)', async () => {
+test('일반 선생님은 관리자용 키를 달라고 해도 선생님용만 받음', async () => {
+  await withServer(async (base) => {
+    const s = await j(post(`${base}/setup/start`, { kind: 'admin', mode: 'device' }));
+    await j(post(`${base}/setup/poll`, { flowId: s.body.flowId }));
+    const p = await j(post(`${base}/setup/poll`, { flowId: s.body.flowId }));
+    assert.match(String(p.body.key), /^rst_/);
+    assert.equal(p.body.choose, undefined);
+    // 고르기 단계는 관리자만 받는 id가 있어야 함
+    const c = await j(post(`${base}/setup/choose`, { pendingId: 'AAAAAAAAAAAAAAAAAAAAAA', kind: 'admin' }));
+    assert.equal(c.status, 404);
+    assert.equal(c.body.key, undefined);
+  });
+});
+
+test('명단에 없으면 키를 못 만듦', async () => {
   await withServer(
     async (base) => {
-      const s = await j(post(`${base}/setup/start`, { kind: 'admin', mode: 'device' }));
+      const s = await j(post(`${base}/setup/start`, { mode: 'device' }));
       await j(post(`${base}/setup/poll`, { flowId: s.body.flowId }));
       const p = await j(post(`${base}/setup/poll`, { flowId: s.body.flowId }));
       assert.equal(p.status, 403);
       assert.equal(p.body.key, undefined);
     },
-    'admin',
-    '관리자용 키는 편의 기능 앱 관리자만 만들 수 있습니다.'
+    'teacher',
+    '앱 선생님 명단에 있는 계정만 키를 만들 수 있습니다.'
   );
+});
+
+test('앱 관리자는 로그인한 뒤 키 종류를 고름', async () => {
+  await withServer(async (base) => {
+    const s = await j(post(`${base}/setup/start`, { label: '피클' }));
+    const r = await fetch(`${base}/setup/callback?code=CODE&state=${s.body.flowId}`);
+    const html = await r.text();
+    assert.doesNotMatch(html, /rs[at]_[A-Za-z0-9_-]{43}/);
+    const m = /C="([A-Za-z0-9_-]+)"/.exec(html);
+    assert.ok(m, '고르기 id가 있어야 함');
+    const c = await j(post(`${base}/setup/choose`, { pendingId: m![1], kind: 'admin' }));
+    assert.match(String(c.body.key), /^rsa_/);
+    // 한 번만
+    assert.equal((await j(post(`${base}/setup/choose`, { pendingId: m![1], kind: 'admin' }))).status, 404);
+  }, 'admin');
 });
 
 test('브라우저 로그인(PKCE)으로 키 만들기', async () => {
