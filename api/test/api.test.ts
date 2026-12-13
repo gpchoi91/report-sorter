@@ -10,7 +10,7 @@ import { hashKey, newApiKey, newTokenKey, roleOfKey, seal, tokenKeyFrom, unseal 
 import { DirStore, parseConnectionString, sharedKeySignature } from '../src/blob';
 import { KeyBook } from '../src/keys';
 import { createServer } from '../src/server';
-import { OPS, TEACHER_KEY_OPS, opAllowed, findOp, decodeFiles, parseClass, pickHomeroom, pickStudents, reportMatrix, UPLOAD_BODY_MAX } from '../src/ops';
+import { OPS, TEACHER_KEY_OPS, opAllowed, findOp, decodeFiles, parseClass, pickHomeroom, pickStudents, reportMatrix, gridRows, UPLOAD_BODY_MAX } from '../src/ops';
 import { featureOpen, ICtx } from '../src/context';
 
 const tk = (): Buffer => tokenKeyFrom(newTokenKey()) as Buffer;
@@ -359,9 +359,26 @@ test('우리 반 보고서 셈: 낸·안 낸·활동만 한 학생, 띄어쓰기
   const a = m.activities[0];
   assert.equal(a.name, '독서 토론');
   assert.equal(a.done, 1);
-  assert.deepEqual(a.missing.map((x) => x.num), [2, 3]);
-  assert.deepEqual(a.joined, [{ num: 2, name: '나' }]);
+  assert.deepEqual(a.submitted, [{ num: 1, name: '가' }]);
+  assert.deepEqual(a.notSubmitted, [{ num: 2, name: '나' }], '미제출 표시 = 활동은 했지만 안 냄');
+  assert.deepEqual(a.noRecord, [{ num: 3, name: '다' }], '기록 없음은 미제출과 따로');
+  assert.deepEqual(a.files, [{ name: 'a.hwp', students: [1] }], '명단 밖 학번 파일은 학생 번호 없이 한 번만');
   assert.equal(m.notInRoster, 1);
+});
+
+test('반 하나에 여러 학생이 든 파일은 한 번만, 학생 번호를 모아서', () => {
+  const st = (num: number) => ({ grade: 1, cls: 4, num, name: `s${num}` });
+  const row = (id: string) => ({ studentId: id, name: '', activity: '멘티', when: '2026-12-09 08:44', teacher: '', fileName: 'all_104.xlsx', url: 'https://x/all', description: '', areas: '', remark: '', status: '' });
+  const m = reportMatrix([st(1), st(2), st(3)], [row('10403'), row('10401')]);
+  assert.deepEqual(m.activities[0].files, [{ name: 'all_104.xlsx', url: 'https://x/all', students: [1, 3], when: '2026-12-09 08:44' }]);
+  assert.equal(m.activities[0].done, 2);
+});
+
+test('반 시간표는 1-4·104·1학년 4반 모두 같은 반', () => {
+  const g = { sheet: 's', title: 't', kind: 'class', periods: 7, rows: [{ name: '1학년 4반', slots: [] }, { name: '1학년 14반', slots: [] }] } as never;
+  for (const n of ['1-4', '104', '1학년 4반', '1학년4반', '1-4반']) assert.equal(gridRows(g, n, true).length, 1, n);
+  assert.equal(gridRows(g, '1-14', true).length, 1);
+  assert.equal(gridRows(g, '1-4').length, 0, '선생님 시간표에는 반 맞추기 안 함');
 });
 
 test('비밀번호 바꿀 학생 고르기', () => {

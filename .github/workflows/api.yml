@@ -130,6 +130,9 @@ jobs:
           call rooms
           # 담임·기능 설정에 따라 403(앱에서 꺼짐)·404(담임 반 없음)도 정상
           call class-reports "200 403 404 409"
+          # 우리 반 보고서 칸 이름만 확인(학생 이름은 찍지 않음)
+          curl -sS -m 90 -H "Authorization: Bearer $KEY" "$API_URL/v1/ops/class-reports" | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{try{const r=JSON.parse(t).result;if(!r||!r.activities){console.log("class-reports: 담임 반 없음/꺼짐");return}const a=r.activities[0]||{};console.log("class-reports 칸: "+Object.keys(r).join(",")+" / 활동 칸: "+Object.keys(a).join(","));if("missing" in a){console.log("::error::예전 missing 칸이 남아 있음");process.exit(1)}}catch(e){console.log("class-reports 읽기 실패")}})' || fail=1
+          call "timetable?name=1-4" "200 404"
           call "courses?mine=true" "200 403 404"
           call trainings "200 403"
           # 비밀번호를 주소에 넣으면 실행하지 않고 400(본문으로만)
