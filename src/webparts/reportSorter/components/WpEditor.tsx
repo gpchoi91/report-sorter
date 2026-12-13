@@ -44,6 +44,27 @@ export interface IWpEditorProps {
 
 const SIZE_PT = ['9', '10', '11', '12', '14', '16', '18', '20'];
 
+/** 글 칸 안에서 끄는 중인 것(그림이면 그 그림과, 끝나면 원래 칸에 바뀐 것을 알릴 함수) */
+let dragging: { img?: HTMLElement; done: () => void } | undefined;
+
+/** 놓은 자리(마우스 위치)의 글자 사이 위치 */
+function rangeAt(x: number, y: number): Range | undefined {
+  const d = document as unknown as {
+    caretRangeFromPoint?: (x: number, y: number) => Range | null;
+    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+  };
+  if (d.caretRangeFromPoint) return d.caretRangeFromPoint(x, y) || undefined;
+  if (d.caretPositionFromPoint) {
+    const pos = d.caretPositionFromPoint(x, y);
+    if (!pos) return undefined;
+    const r = document.createRange();
+    r.setStart(pos.offsetNode, pos.offset);
+    r.collapse(true);
+    return r;
+  }
+  return undefined;
+}
+
 export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(function WpEditor(p, ref) {
   const box = React.useRef<HTMLDivElement>(null);
   const range = React.useRef<Range | undefined>();
@@ -52,6 +73,9 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(functi
   const [tbl, setTbl] = React.useState({ r: 2, c: 3 });
   const [err, setErr] = React.useState<string | undefined>();
   const file = React.useRef<HTMLInputElement>(null);
+  /** 눌러서 고른 그림(크기 바꾸기 틀을 그 위에 띄운다) */
+  const [img, setImg] = React.useState<HTMLImageElement | undefined>();
+  const [, setTick] = React.useState(0);
 
   React.useImperativeHandle(ref, () => ({
     getHtml: () => sanitizeWp(box.current ? box.current.innerHTML : ''),
@@ -66,8 +90,22 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(functi
 
   // 다른 칸을 누르면 열어 둔 색·표·링크 창을 닫는다
   React.useEffect(() => {
-    if (p.active === false) setPop(undefined);
+    if (p.active === false) {
+      setPop(undefined);
+      setImg(undefined);
+    }
   }, [p.active]);
+  // 그림을 고른 동안 화면이 움직이면 틀 자리를 다시 잡는다
+  React.useEffect(() => {
+    if (!img) return undefined;
+    const re = (): void => setTick((n) => n + 1);
+    window.addEventListener('scroll', re, true);
+    window.addEventListener('resize', re);
+    return () => {
+      window.removeEventListener('scroll', re, true);
+      window.removeEventListener('resize', re);
+    };
+  }, [img]);
 
   const keep = (): void => {
     const s = window.getSelection();
@@ -208,6 +246,47 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(functi
     keep();
     setPop(pop === k ? undefined : k);
   };
+  /** 고른 그림의 자리(편집기 테두리 기준) */
+  const imgBox = ((): { left: number; top: number; width: number; height: number } | undefined => {
+    const el = box.current;
+    if (!img || !el || !el.contains(img) || !el.parentElement) return undefined;
+    const o = el.parentElement.getBoundingClientRect();
+    const r = img.getBoundingClientRect();
+    return { left: r.left - o.left, top: r.top - o.top, width: r.width, height: r.height };
+  })();
+  const maxImgW = (): number => {
+    const el = box.current;
+    return el ? Math.max(60, el.clientWidth - 24) : 480;
+  };
+  const setImgWidth = (w: number): void => {
+    if (!img) return;
+    img.style.width = `${Math.round(Math.max(40, Math.min(maxImgW(), w)))}px`;
+    img.style.removeProperty('height');
+    img.removeAttribute('height');
+    img.removeAttribute('width');
+    setTick((n) => n + 1);
+  };
+  const resizeImg = (w: number | 'orig'): void => {
+    if (!img) return;
+    setImgWidth(w === 'orig' ? img.naturalWidth || 480 : w);
+    changed();
+  };
+  const startResize = (e: React.PointerEvent<HTMLSpanElement>): void => {
+    if (!img) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const x0 = e.clientX;
+    const w0 = img.getBoundingClientRect().width;
+    const move = (ev: PointerEvent): void => setImgWidth(w0 + ev.clientX - x0);
+    const up = (): void => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      changed();
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+
   return (
     <div className={styles.wpEditor}>
       {p.label && <div className={styles.wpEdLabel}>{p.label}</div>}
@@ -372,13 +451,80 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(functi
         onMouseUp={keep}
         onBlur={keep}
         onPaste={onPaste}
+        onClick={(e) => {
+          const t = e.target as HTMLElement;
+          setImg(t && t.tagName === 'IMG' && !p.disabled ? (t as HTMLImageElement) : undefined);
+        }}
+        onKeyDown={() => {
+          if (img) setImg(undefined);
+        }}
+        onDragStart={(e) => {
+          // 글 칸 안의 그림·고른 글(표 포함)을 끄는 것: 복사가 아니라 옮기기
+          const t = e.target as HTMLElement;
+          dragging = { img: t && t.tagName === 'IMG' ? t : undefined, done: changed };
+          e.dataTransfer.effectAllowed = 'move';
+        }}
+        onDragEnd={() => {
+          dragging = undefined;
+        }}
+        onDragOver={(e) => {
+          if (dragging) e.dataTransfer.dropEffect = 'move';
+        }}
         onDrop={(e) => {
+          const d = dragging;
+          if (d) {
+            dragging = undefined;
+            if (!d.img) {
+              // 고른 글·표는 브라우저가 옮긴다(원래 자리에서 지움). 원래 칸에도 바뀐 것을 알린다
+              setTimeout(() => {
+                d.done();
+                changed();
+              }, 0);
+              return;
+            }
+            e.preventDefault();
+            const el = box.current;
+            const r = rangeAt(e.clientX, e.clientY);
+            if (el && r && el.contains(r.startContainer) && !d.img.contains(r.startContainer)) {
+              r.insertNode(d.img);
+              d.done();
+              changed();
+            }
+            return;
+          }
           const fs = Array.prototype.slice.call(e.dataTransfer.files || []).filter((f: File) => /^image\//.test(f.type)) as File[];
           if (!fs.length) return;
           e.preventDefault();
           addImages(fs).catch(() => undefined);
         }}
       />
+      {imgBox && (
+        <>
+          <div className={styles.wpImgFrame} style={{ left: imgBox.left, top: imgBox.top, width: imgBox.width, height: imgBox.height }}>
+            <span className={styles.wpImgHandle} title="끌어서 크기 바꾸기" onPointerDown={startResize} />
+          </div>
+          <div
+            className={styles.wpImgBar}
+            style={{ left: imgBox.left, top: Math.max(0, imgBox.top - 34) }}
+            onMouseDown={(e) => e.preventDefault()}
+            role="toolbar"
+            aria-label="그림 크기"
+          >
+            <button type="button" onClick={() => resizeImg(160)}>
+              작게
+            </button>
+            <button type="button" onClick={() => resizeImg(320)}>
+              중간
+            </button>
+            <button type="button" onClick={() => resizeImg('orig')}>
+              원래
+            </button>
+            <button type="button" onClick={() => setImg(undefined)} aria-label="크기 바꾸기 닫기">
+              ✕
+            </button>
+          </div>
+        </>
+      )}
       {err && <div className={styles.wpErr}>{err}</div>}
     </div>
   );
