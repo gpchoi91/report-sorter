@@ -214,6 +214,16 @@ export function groupBlockReason(g: ICGroup | undefined): string | undefined {
   return undefined;
 }
 
+/**
+ * 이 라이선스를 주는 그룹(그룹 기반 라이선스) 가운데 앱이 회원을 넣을 수 있는 그룹(2.3.4).
+ * 학생 계정을 만들 때 '더 넣을 그룹'에 미리 골라 둔다. 메일 그룹은 만든 뒤 메일 그룹 실행기(또는 명령)로 넣는다.
+ */
+export function licenseGroupsFor(groups: ICGroup[], skuId: string): ICGroup[] {
+  if (!skuId) return [];
+  // 메일 그룹도 고른다(만든 뒤 메일 그룹 실행기·명령으로 넣음). 동적 그룹·관리자 역할 그룹은 앱에서 넣지 않는다
+  return groups.filter((g) => (g.assignedLicenses || []).some((l) => l.skuId === skuId) && !g.membershipRule && (isMailOnlyGroup(g) || !groupBlockReason(g)));
+}
+
 /** 메일 그룹(배포 목록·메일 사용 보안 그룹)인지: Exchange에서만 회원을 바꿀 수 있다 */
 export function isMailOnlyGroup(g: ICGroup): boolean {
   const types = g.groupTypes || [];

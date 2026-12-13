@@ -8,7 +8,7 @@ import { parseId } from '../services/enrollment';
 import { IPrimaryPassword, loadPrimaryPasswordInfo } from '../services/primaryPassword';
 import { displayNameOf, skuName, splitKoreanName } from '../services/studentAccounts';
 import { checkPassword } from '../services/classPassword';
-import { ICApplyResult, ICUser, INewUser, INewUserOpts, createCenterUsers, ensureCenterScopes, groupBlockReason, isMailOnlyGroup, newUserProblems } from '../services/m365Center';
+import { ICApplyResult, ICGroup, ICUser, INewUser, INewUserOpts, createCenterUsers, ensureCenterScopes, groupBlockReason, isMailOnlyGroup, licenseGroupsFor, newUserProblems } from '../services/m365Center';
 import { classGroup, studentDomain, studentNameFormat, studentPrefix, studentSku } from '../services/enrollAccounts';
 import { cleanClubs, IClubEdit } from '../services/clubEdit';
 import { editClubs } from '../services/myClassStore';
@@ -115,7 +115,15 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
   const defSku = React.useMemo(() => studentSku(data.users, data.skus), [data.users, data.skus]);
   /** 라이선스: 고르기 전에는 학생 라이선스 하나 */
   const licNow = lic !== undefined ? lic : defSku ? [defSku] : [];
-  const [grp, setGrp] = React.useState<string[]>([]);
+  /** 반 그룹 말고 더 넣을 그룹: 고르기 전에는 고른 라이선스를 주는 그룹(2.3.4) */
+  const [grp, setGrp] = React.useState<string[] | undefined>();
+  const licKey = licNow.join(',');
+  const licGroups = React.useMemo(() => {
+    const out: ICGroup[] = [];
+    licNow.forEach((sku) => licenseGroupsFor(data.groups, sku).forEach((g) => !isMailOnlyGroup(g) && out.indexOf(g) < 0 && out.push(g)));
+    return out;
+  }, [data.groups, licKey]);
+  const grpNow = grp !== undefined ? grp : licGroups.map((g) => g.id);
   const [mgr, setMgr] = React.useState<ICUser | undefined>();
   const editable = data.groups.filter((g) => !g.membershipRule);
   const [pwInfo, setPwInfo] = React.useState<IPrimaryPassword | undefined>();
@@ -178,7 +186,7 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
   const opts = (gid: string): INewUserOpts => ({
     domain,
     licenses: licNow,
-    groups: (gid ? [gid] : []).concat(grp.filter((x) => x !== gid)),
+    groups: (gid ? [gid] : []).concat(grpNow.filter((x) => x !== gid)),
     manager: mgr ? { id: mgr.id, name: mgr.displayName } : undefined,
     password: { mode: pwMode, same: pwValue, force },
     student: true
@@ -379,7 +387,8 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
           {defSku && <div className={styles.muted} style={{ fontSize: 12, marginTop: 4 }}>처음에는 다른 학생 계정이 쓰는 라이선스가 골라져 있습니다.</div>}
         </div>
         <div className={styles.mcTask}>
-          <GroupMulti label="👥 넣을 그룹(반 그룹 말고 더)" groups={editable} value={grp} onChange={setGrp} disabled={!!busy} />
+          <GroupMulti label="👥 넣을 그룹(반 그룹 말고 더)" groups={editable} value={grpNow} onChange={setGrp} disabled={!!busy} />
+          {grp === undefined && licGroups.length > 0 && <div className={styles.muted}>고른 라이선스를 주는 그룹이라 미리 골랐습니다. 빼려면 목록에서 체크를 푸세요.</div>}
           <UserPick label="🧑‍💼 관리자(상사)" users={data.users} value={mgr && mgr.id} onChange={setMgr} disabled={!!busy} />
         </div>
         <div className={styles.mcTask}>
@@ -432,7 +441,7 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
               .map((r) => `${asNew(r).name}(${local(r)}@${domain})`)
               .join(', ') + (list.length > 5 ? ` 외 ${list.length - 5}명` : ''),
             licNow.length ? `라이선스: ${licNow.map((id) => skuName(data.skus.find((s) => s.skuId === id) || { skuPartNumber: id })).join(', ')}` : '라이선스는 주지 않습니다.',
-            grp.length ? `반 그룹과 함께 넣을 그룹: ${grp.map((id) => (data.groupMap[id] ? data.groupMap[id].displayName : id)).join(', ')}` : '',
+            grpNow.length ? `반 그룹과 함께 넣을 그룹: ${grpNow.map((id) => (data.groupMap[id] ? data.groupMap[id].displayName : id)).join(', ')}` : '',
             mgr ? `관리자(상사): ${mgr.displayName}` : '',
             pwMode === 'same' ? '처음 비밀번호는 학교 대표 비밀번호입니다.' : '만든 비밀번호는 다음 창에서 한 번만 보입니다.',
             list.some((r) => cleanClubs([r.club]).length) ? '만든 뒤 동아리를 학생 동아리 편성에 적습니다.' : '',
