@@ -861,13 +861,14 @@ export function resultText(k: TaskKey, r: IResult): string {
       return `✖ 넣기 ${num(h.adds)}명·빼기 ${num(h.removes)}명으로 한꺼번에 많이 바뀌게 되어 아무것도 바꾸지 않고 멈춤(아래 '많아도 반영하기')`;
     }
     const parts = [
-      added || removed ? `명단에 넣음 ${added}명 · 뺌 ${removed}명` : '바꿀 것 없음(명단이 학적변동과 맞음)',
+      added || removed ? `명단에 넣음 ${added}명 · 뺌 ${removed}명` : failed ? '넣거나 빼지 못함' : '바꿀 것 없음(명단이 학적변동과 맞음)',
       num(r.kept) ? `휴학이라 그대로 둠 ${num(r.kept)}명` : '',
       num(r.future) ? `날짜가 아직 안 된 기록 ${num(r.future)}건` : '',
       noAcct ? `학교 계정을 못 찾아 계정 칸을 비워 둠 ${noAcct}명` : '',
-      failed ? `실패 ${failed}건` : ''
+      failed ? `실패 ${failed}건` : '',
+      r.relockFailed ? "'계정' 시트 보호를 다시 걸지 못함(엑셀에서 시트 보호를 다시 걸어 주세요)" : ''
     ].filter(Boolean);
-    return `${failed ? '✖' : noAcct ? '△' : '✔'} ${parts.join(' · ')}`;
+    return `${failed || r.relockFailed ? '✖' : noAcct ? '△' : '✔'} ${parts.join(' · ')}`;
   }
   return r.ok ? '✔ 정상' : '✖ 실패';
 }

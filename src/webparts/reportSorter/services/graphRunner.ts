@@ -679,6 +679,7 @@ export function taskErrorText(e?: string): string {
   if (/^no roster file/.test(m)) return "학생 명단 엑셀이 실행기에 저장되어 있지 않습니다. 관리 › 실행기 자동 작업에서 '저장'을 다시 눌러 주세요.";
   if (/^no enroll file/.test(m)) return "학적변동 엑셀이 실행기에 저장되어 있지 않습니다. 관리 › 실행기 자동 작업에서 '저장'을 다시 눌러 주세요.";
   if (/^no roster sheet/.test(m)) return '학생 명단 엑셀에 명단 시트가 없습니다(시트 이름이 바뀌었으면 관리 › 실행기 자동 작업에서 다시 저장).';
+  if (/^roster sheet protected/.test(m)) return "학생 명단 '계정' 시트 보호에 암호가 걸려 있어 풀지 못해 바꾸지 않았습니다. 엑셀에서 암호 없이 보호를 다시 걸거나 보호를 풀어 주세요.";
   if (/^no roster header/.test(m)) return "학생 명단 시트에서 '학년·반·번호·이름' 머리글을 찾지 못해 바꾸지 않았습니다.";
   if (/^no enroll (header|sheet)/.test(m)) return "학적변동 시트에서 '구분·학번·성명' 머리글을 찾지 못해 바꾸지 않았습니다.";
   if (/EditModeCannotAcquireLock|resourceLocked|: 423/.test(m)) return '누가 엑셀을 고치는 중이라 쓰지 못했습니다. 다음 실행 때 다시 합니다.';

@@ -475,6 +475,28 @@ describe('2.3.2 학생 명단 맞추기(학적변동)', () => {
     expect(taskErrorText('no enroll file')).toContain('저장');
     expect(taskErrorText('write row: 423 locked')).toContain('고치는 중');
   });
+  test('2.3.3 실패가 있으면 바꿀 것 없음으로 보이지 않고, 보호를 못 다시 걸면 알림', () => {
+    const t = resultText('roster', { ok: false, added: [], removed: [], failed: ['10430 최학생30: insert row: 403'] });
+    expect(t).not.toContain('바꿀 것 없음');
+    expect(t).toBe('✖ 넣거나 빼지 못함 · 실패 1건');
+    expect(resultText('roster', { ok: true, added: ['a'], removed: [], relockFailed: true })).toMatch(/^✖.*시트 보호를 다시 걸어/);
+    expect(resultText('roster', { ok: true, added: [], removed: [] })).toBe('✔ 바꿀 것 없음(명단이 학적변동과 맞음)');
+    expect(taskErrorText('roster sheet protected: 400 x')).toContain('암호');
+  });
+  test('2.3.3 runbook은 시트 보호를 잠깐 풀고 쓰기 뒤에 반드시 다시 건다', () => {
+    const t = graphRunbookScript();
+    expect(t).toContain('function Wb-Unlock(');
+    expect(t).toContain('function Wb-Relock(');
+    const body = t.slice(t.indexOf('function Task-Roster('), t.indexOf('# ---------------------------------------------------------------- center'));
+    const unlock = body.indexOf('$lock = Wb-Unlock $rf $sh');
+    expect(unlock).toBeGreaterThan(0);
+    expect(body.indexOf("/delete')")).toBeGreaterThan(unlock);
+    expect(body.indexOf("/insert')")).toBeGreaterThan(unlock);
+    const fin = body.indexOf('} finally {');
+    expect(fin).toBeGreaterThan(body.indexOf("'write row'"));
+    expect(body.indexOf('Wb-Relock $rf $sh $lock')).toBeGreaterThan(fin);
+    expect(GRAPH_RUNBOOK_VERSION).toBe(11);
+  });
   test('runbook에 명단 작업과 낱말(base64)이 들어감', () => {
     const t = graphRunbookScript();
     expect(t).toContain("'roster' { $res = Task-Roster $inp }");
