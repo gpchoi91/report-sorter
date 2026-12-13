@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { Graph } from '../services/graph';
+import { Graph, IDriveItem } from '../services/graph';
 import { IAppConfig, IAppData, IAppSettings, saveSettingsAs } from '../services/config';
 import { readJson } from '../services/store';
 import { shortName } from '../services/classify';
@@ -41,6 +41,8 @@ import {
   weekDates,
   weekRangeText,
   weekRelPath,
+  weekStamp,
+  withMine,
   withWp,
   withWpDept,
   wordFolder,
@@ -863,16 +865,19 @@ function Write(p: {
       p.onSaved(e);
       setBusy('Word 파일을 만드는 중...');
       // 그사이 다른 부서가 저장한 것까지 다시 읽어 Word를 만든다
-      const all = await loadWeek(graph, data, monday);
-      all[e.deptId] = e;
+      // 모든 부서의 저장된 내용으로 만든다(부서마다 파일이 따로라 다른 부서 내용은 그대로 들어감)
+      let all = withMine(await loadWeek(graph, data, monday), e);
       const f = await wordFolder(graph, data);
-      const doc = await buildWeeklyDocx({
-        monday,
-        depts: p.allDepts,
-        entries: all,
-        events: p.events
-      });
-      const it = await uploadWord(graph, f, weekRelPath(monday), doc);
+      let it: IDriveItem | undefined;
+      // 만드는 사이에 다른 부서가 저장했으면 그것까지 넣어 다시 만든다(최대 3번)
+      for (let n = 0; n < 3; n++) {
+        const doc = await buildWeeklyDocx({ monday, depts: p.allDepts, entries: all, events: p.events });
+        it = await uploadWord(graph, f, weekRelPath(monday), doc);
+        const again = withMine(await loadWeek(graph, data, monday).catch(() => all), e);
+        if (weekStamp(again) === weekStamp(all)) break;
+        all = again;
+      }
+      if (!it) throw new Error('Word 파일을 만들지 못했습니다.');
       p.onSaved(e, it.webUrl);
       setMsg({
         ok: true,

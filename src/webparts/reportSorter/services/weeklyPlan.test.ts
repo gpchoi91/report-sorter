@@ -19,6 +19,8 @@ import {
   missingDepts,
   canPostWp,
   wpPostHtml,
+  weekStamp,
+  withMine,
   wpEventLine,
   wpEventName,
   withWp,
@@ -220,5 +222,24 @@ describe('학사 일정 이름 나누기', () => {
   it('괄호 안 쉼표는 나누지 않는다', () => {
     expect(splitEventNames('겨울 방학식, 자율23(1, 2), 자율21(3)')).toEqual(['겨울 방학식', '자율23(1, 2)', '자율21(3)']);
     expect(splitEventNames('')).toEqual([]);
+  });
+});
+
+describe('Word 다시 만들기(여러 부서 동시 저장)', () => {
+  const mk = (id: string, at: string, text: string) => ({ ...entry(id, [text, '', '', '', '']), at });
+  it('다시 읽은 목록에 다른 부서 내용은 그대로 두고 내 것만 최신으로 맞춘다', () => {
+    const other = mk('js', '2026-12-13T10:00:00Z', '연구부 일');
+    const mineOld = mk('gm', '2026-12-13T09:00:00Z', '옛 글');
+    const mine = mk('gm', '2026-12-13T10:05:00Z', '');
+    const all = withMine({ js: other, gm: mineOld }, mine);
+    expect(all.js).toBe(other);
+    expect(all.gm).toBe(mine);
+    expect(withMine({ js: other }, mine).gm).toBe(mine);
+  });
+  it('다른 부서가 그사이 저장하면 지문이 달라진다', () => {
+    const a = { gm: mk('gm', '1', ''), js: mk('js', '1', '') };
+    expect(weekStamp(a)).toBe(weekStamp({ js: a.js, gm: a.gm }));
+    expect(weekStamp({ ...a, js: mk('js', '2', '') })).not.toBe(weekStamp(a));
+    expect(weekStamp({ ...a, yg: mk('yg', '1', '') })).not.toBe(weekStamp(a));
   });
 });

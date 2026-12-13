@@ -371,6 +371,25 @@ export async function saveEntry(graph: Graph, loc: IStoreLocation, e: IWpEntry):
   await writeJson(graph, loc, entryRel(e.monday, e.deptId), e);
 }
 
+/**
+ * 그 주 내용의 지문(부서마다 저장 시각). Word를 만든 사이에 다른 부서가 저장했는지 견줄 때 쓴다.
+ * 부서마다 파일이 따로라 서로의 칸을 덮어쓰지는 않지만, 거의 같은 때 저장하면 먼저 만든 Word가 나중 것을 덮을 수 있어 다시 만든다.
+ */
+export function weekStamp(entries: { [deptId: string]: IWpEntry }): string {
+  return Object.keys(entries)
+    .sort()
+    .map((k) => `${k}@${entries[k].at || ''}`)
+    .join('|');
+}
+
+/** 다시 읽은 그 주 내용에 방금 저장한 내 부서 것을 맞춘다(목록이 아직 옛것이면 내 것을 씀) */
+export function withMine(all: { [deptId: string]: IWpEntry }, mine: IWpEntry): { [deptId: string]: IWpEntry } {
+  const cur = all[mine.deptId];
+  const out = { ...all };
+  if (!cur || (cur.at || '') < (mine.at || '')) out[mine.deptId] = mine;
+  return out;
+}
+
 export async function readEntry(graph: Graph, data: Pick<IAppData, 'settingsLoc' | 'settings'>, monday: string, deptId: string): Promise<IWpEntry | undefined> {
   const d = wpDepts(data.settings).find((x) => x.id === deptId);
   const raw = await readJson<unknown>(graph, data.settingsLoc, entryRel(monday, deptId));
