@@ -64,9 +64,11 @@ Actions › **API 서버(피클 연결)** › Run workflow (mode: test / product
 ```
 npx tsc -p api/tsconfig.json     타입 확인
 node api/test/run.mjs            시험
-node api/build.mjs               api-dist/ 만들기(서버 한 파일 + host.json)
+node api/build.mjs               api-dist/ 만들기(서버 한 파일 + host.json + start.sh)
 RS_STORE_DIR=/tmp/rs RS_TOKEN_KEY=$(openssl rand -base64 32) RS_APP_ENV=test node api-dist/server.js
 ```
+
+Flex 사용량의 사용자 지정 처리기 이미지에는 Node가 없어서, 배포 묶음에 Node 실행 파일(`bin/node`)을 함께 넣고 `start.sh`가 `/tmp`로 복사해 실행합니다.
 
 서버는 앱의 `src/webparts/reportSorter/services` 코드를 그대로 씁니다(서비스 모듈 상태 때문에 요청을 한 번에 하나씩 처리).
 업로드·시간표 바꾸기·M365 관리 같은, 화면 쪽에 흐름이 있는 기능은 다음 단계에서 서버용으로 옮겨 넣습니다.

@@ -1,16 +1,23 @@
 {
   "version": "2.0",
   "logging": {
-    "logLevel": { "default": "Warning", "Function": "Information" }
+    "logLevel": {
+      "default": "Warning",
+      "Function": "Information"
+    }
   },
   "extensions": {
-    "http": { "routePrefix": "" }
+    "http": {
+      "routePrefix": ""
+    }
   },
   "customHandler": {
     "description": {
-      "defaultExecutablePath": "node",
+      "defaultExecutablePath": "sh",
       "workingDirectory": "",
-      "arguments": ["server.js"]
+      "arguments": [
+        "start.sh"
+      ]
     },
     "enableForwardingHttpRequest": true
   },

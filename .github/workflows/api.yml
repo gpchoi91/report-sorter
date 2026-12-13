@@ -49,6 +49,11 @@ jobs:
         run: node api/test/run.mjs
       - name: 묶기
         run: node api/build.mjs
+      - name: Node 실행 파일 함께 넣기(Flex 사용자 지정 처리기 이미지에 Node가 없음)
+        run: |
+          mkdir -p api-dist/bin
+          cp "$(command -v node)" api-dist/bin/node
+          ./api-dist/bin/node --version
       - uses: actions/upload-artifact@v4
         with:
           name: api-dist
@@ -88,16 +93,16 @@ jobs:
       - name: 살아 있는지 확인
         run: |
           ok=0
-          for i in $(seq 1 12); do
-            if curl -fsS "$API_URL/health" > /dev/null; then ok=1; break; fi
+          for i in $(seq 1 10); do
+            if curl -fsS -m 30 "$API_URL/health" > /dev/null; then ok=1; break; fi
             sleep 10
           done
           [ "$ok" = 1 ] || { echo "::error::$API_URL 이 응답하지 않습니다"; exit 1; }
-          curl -fsS "$API_URL/"; echo
-          code=$(curl -s -o /dev/null -w '%{http_code}' "$API_URL/v1/ops")
+          curl -fsS -m 30 "$API_URL/"; echo
+          code=$(curl -s -m 30 -o /dev/null -w '%{http_code}' "$API_URL/v1/ops")
           echo "키 없이 /v1/ops → $code"
           [ "$code" = 401 ] || { echo "::error::키 없이 401이어야 합니다"; exit 1; }
-          curl -fsS "$API_URL/setup" | grep -q '키 만들기' || { echo "::error::/setup 화면이 나오지 않습니다"; exit 1; }
+          curl -fsS -m 30 "$API_URL/setup" | grep -q '키 만들기' || { echo "::error::/setup 화면이 나오지 않습니다"; exit 1; }
       - name: 시험 키로 읽기 작업 확인(저장소 비밀값 RS_SMOKE_KEY가 있을 때만)
         env:
           KEY: ${{ secrets.RS_SMOKE_KEY }}
@@ -106,7 +111,7 @@ jobs:
           # 저장소가 공개라 Actions 기록도 공개: 결과 내용(이름·명단)은 찍지 않고 성공 여부와 개수만
           fail=0
           call() {
-            body=$(curl -sS -w '\n%{http_code}' -H "Authorization: Bearer $KEY" "$API_URL/v1/ops/$1")
+            body=$(curl -sS -m 60 -w '\n%{http_code}' -H "Authorization: Bearer $KEY" "$API_URL/v1/ops/$1")
             code=$(echo "$body" | tail -n1)
             summary=$(echo "$body" | sed '$d' | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{try{const j=JSON.parse(t);const r=j.result;console.log(j.ok?("ok "+(Array.isArray(r)?r.length+"개":typeof r)):("오류: "+String(j.error).slice(0,200)))}catch{console.log("JSON 아님")}})')
             echo "$1 → $code $summary"
