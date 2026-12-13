@@ -2626,3 +2626,16 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   button { border: 0; background: transparent; padding: 3px 8px; border-radius: 4px; cursor: pointer; font-size: 12px; color: inherit; }
   button:hover { background: var(--rs-accent-soft); }
 }
+
+.wpDeptRows { border: 1px solid var(--rs-border); border-radius: 8px; overflow: hidden; }
+.wpDeptRow { display: grid; grid-template-columns: 90px minmax(0, 1fr); border-top: 1px solid var(--rs-border); &:first-child { border-top: 0; } }
+.wpDeptRowHead { background: var(--rs-sub); font-weight: 700; font-size: 13px; padding: 8px; display: flex; align-items: flex-start; justify-content: center; word-break: keep-all; }
+.wpDeptRowBody { padding: 8px 10px; min-width: 0; overflow-wrap: anywhere; }
+.wpBig .wpDeptRow { grid-template-columns: 140px minmax(0, 1fr); }
+@media (max-width: 600px) { .wpDeptRow { grid-template-columns: 64px minmax(0, 1fr); } }
+
+.wpAiReq { width: 100%; box-sizing: border-box; border: 1px solid var(--rs-border); border-radius: 6px; padding: 6px 8px; font: inherit; resize: vertical; margin: 4px 0; background: var(--rs-card); color: inherit; }
+.wpAiChips { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px;
+  button { border: 1px solid var(--rs-border); background: var(--rs-sub); border-radius: 12px; padding: 2px 10px; font-size: 12px; cursor: pointer; color: inherit; }
+  button:hover { background: var(--rs-accent-soft); }
+}

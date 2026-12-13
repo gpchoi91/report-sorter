@@ -480,14 +480,30 @@ export function missingDepts(s: IAppSettings, monday: string, entries: { [id: st
   return wpDepts(s).filter((d) => !d.off && entryEmpty(entries[d.id]));
 }
 
+/** 다듬는 방향: 추가 요청이 없으면 짧고 분명하게, 있으면 그 요청을 먼저 따르게 */
+function copilotAim(request?: string): string {
+  const base = '일정(날짜·시각)·이름·숫자·장소는 바꾸거나 빼지 말고, 항목은 줄마다 "- "로 시작하세요. ';
+  if (!request || !request.trim()) return `교직원 회의에서 보여 줄 수 있게 문장을 짧고 분명하게 다듬어 주세요. 새 일정이나 내용을 만들지 마세요. ${base}`;
+  return (
+    '아래 "추가 요청"을 가장 먼저 따라 다듬어 주세요. 요청에 따라 문체를 바꾸거나 내용을 보충해도 됩니다. ' +
+    `${base}근거·자료로 내용을 보충할 때는 확실한 것만 쓰고, 그 출처(기관·문서 이름)를 괄호에 함께 적어 주세요. `
+  );
+}
+
+function copilotRequest(request?: string): string {
+  return request && request.trim() ? `\n추가 요청: ${request.trim().slice(0, 500)}` : '';
+}
+
+/** 추가 요청 예시(누르면 칸에 들어간다) */
+export const COPILOT_EXAMPLES = ['과학자처럼 써 줘', '작성한 글에 근거를 찾아서 내용을 보충해 줘', '더 짧게 줄여 줘', '공손한 말투로 바꿔 줘'];
+
 /** Copilot에 보낼 부탁(요일 머리표를 지키게) */
 export function copilotPrompt(e: IWpEntry, request?: string): string {
   const parts = WP_DAYS.map((d, i) => `[${d}]\n${e.days[i].text || ''}`).concat(`[비고]\n${e.note.text || ''}`);
   return (
-    `다음은 고등학교 ${e.deptName}의 주간 업무 계획입니다. 교직원 회의에서 보여 줄 수 있게 문장을 짧고 분명하게 다듬어 주세요. ` +
-    '일정·이름·숫자·장소는 바꾸거나 빼거나 새로 만들지 말고, 항목은 줄마다 "- "로 시작하세요. ' +
+    `다음은 고등학교 ${e.deptName}의 주간 업무 계획입니다. ${copilotAim(request)}` +
     '반드시 [월] [화] [수] [목] [금] [비고] 머리표를 이 순서대로 그대로 두고, 내용이 없는 요일은 머리표만 남기세요. 다른 설명은 붙이지 마세요.' +
-    (request && request.trim() ? `\n추가 요청: ${request.trim()}` : '') +
+    copilotRequest(request) +
     `\n\n${parts.join('\n\n')}`
   );
 }
@@ -495,9 +511,9 @@ export function copilotPrompt(e: IWpEntry, request?: string): string {
 /** 요일 칸 하나만 Copilot으로 다듬기 */
 export function copilotDayPrompt(deptName: string, day: string, text: string, request?: string): string {
   return (
-    `다음은 고등학교 ${deptName}의 주간 업무 계획 중 ${day} 칸입니다. 교직원 회의에서 보여 줄 수 있게 문장을 짧고 분명하게 다듬어 주세요. ` +
-    '일정·이름·숫자·장소는 바꾸거나 빼거나 새로 만들지 말고, 항목은 줄마다 "- "로 시작하세요. 다듬은 글만 쓰고 다른 설명은 붙이지 마세요.' +
-    (request && request.trim() ? `\n추가 요청: ${request.trim()}` : '') +
+    `다음은 고등학교 ${deptName}의 주간 업무 계획 중 ${day} 칸입니다. ${copilotAim(request)}` +
+    '다듬은 글만 쓰고 다른 설명은 붙이지 마세요.' +
+    copilotRequest(request) +
     `\n\n${text}`
   );
 }

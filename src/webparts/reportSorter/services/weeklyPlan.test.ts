@@ -133,6 +133,11 @@ describe('Copilot', () => {
   it('머리표대로 돌려받는다', () => {
     const p = copilotPrompt(entry('gm', ['<div>회의</div>', '', '', '', '']));
     expect(p).toContain('[월]\n회의');
+    expect(p).toContain('짧고 분명하게');
+    const r = copilotPrompt(entry('gm', ['<div>회의</div>', '', '', '', '']), '과학자처럼 써 줘');
+    expect(r).toContain('추가 요청: 과학자처럼 써 줘');
+    expect(r).not.toContain('짧고 분명하게');
+    expect(r).toContain('[비고]');
     expect(parseCopilot('[월]\n- 회의\n[화]\n[수]\n[목]\n[금]\n- 행사[1]\n[비고]\n')).toEqual(['- 회의', '', '', '', '- 행사', '']);
     expect(parseCopilot('그냥 글')).toBeUndefined();
   });
