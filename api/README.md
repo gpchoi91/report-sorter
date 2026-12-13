@@ -42,6 +42,8 @@ POST /v1/ops/<작업 이름>          본문: JSON 객체(받는 값). 읽기 �
 - **파일 보내기**(`report-upload`, `training-submit`): `files: [{ "name": "30415 홍길동.hwp", "base64": "..." }]`. 파일 하나 10MB, 모두 15MB, 20개(연수증은 10개)까지. 이 작업만 본문 21MB까지 받고, 나머지는 256KB.
 - **비밀번호**(`class-password-reset`의 `password`)는 본문으로만. 주소(?password=)에 넣으면 실행하지 않고 400. 새 비밀번호는 어디에도 저장·기록하지 않고, 사용 기록에는 반과 바꾼 수만 남는다. 담임 반 학생만 바꿀 수 있고, **관리자용 키로만** 쓸 수 있다(선생님용 키는 403).
 
+- **우리 반 › 수강·선생님**(`class-teachers`), **세특 부탁**(`class-setuk-asks`·`class-setuk-ask-delete`, 받은 분의 `setuk-asks-mine`·`setuk-ask-done`), **수업 조회 › 한눈에 보기**(`course-overview`), **지도 당번 › 당번표**(`duty-roster`, 달별 전체), **특별실 › 내 예약**(`room-mine`, 취소는 기존 `room-cancel`): 2026-12-13에 붙이고 선생님 확인 뒤 선생님용 키에도 엶. 단 세특 부탁 지우기(`class-setuk-ask-delete`)는 **관리자용 키로만**. 수강·선생님의 학생 수는 앱 학생 명단 기준이라, 전입·전출을 반영한 앱 화면과 한두 명 다를 수 있다.
+
 작업 목록과 받는 값은 `/guide`에 늘 최신으로 나옵니다.
 
 ## 테스트와 운영

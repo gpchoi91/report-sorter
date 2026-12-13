@@ -139,6 +139,13 @@ jobs:
           pw=$(curl -sS -m 30 -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $KEY" "$API_URL/v1/ops/class-password-reset?password=x")
           echo "class-password-reset(주소에 비밀번호) → $pw"
           [ "$pw" = 400 ] || fail=1
+          # 우리 반 수강·선생님, 세특 부탁, 한눈에 보기, 당번표, 내 예약(2026-12-13): 두 키 모두 읽기(내용은 찍지 않음)
+          call class-teachers "200 403 404 409"
+          call class-setuk-asks "200 403 404 409"
+          call setuk-asks-mine
+          call "course-overview?grade=2" "200 403 404"
+          call duty-roster "200 403"
+          call room-mine "200 403"
           if [ "$role" = teacher ]; then
             # 선생님 키로는 막혀야 하는 관리 작업(403이어야 통과)
             call admin-settings 403

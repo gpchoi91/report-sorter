@@ -422,3 +422,30 @@ test('서버: 비밀번호는 주소에 못 넣음, 파일 받는 작업만 큰 
     assert.ok(UPLOAD_BODY_MAX > 400 * 1024);
   });
 });
+
+test('우리 반 수강·선생님, 세특 부탁 등: 선생님용 키에도 엶, 세특 부탁 지우기만 관리자용 키(2026-12-13)', () => {
+  const want: [string, string | undefined, boolean][] = [
+    ['class-teachers', 'myclass', false],
+    ['class-setuk-asks', 'myclass', false],
+    ['class-setuk-ask-delete', 'myclass', true],
+    ['setuk-asks-mine', undefined, false],
+    ['setuk-ask-done', undefined, true],
+    ['course-overview', 'lookup', false],
+    ['duty-roster', 'duty', false],
+    ['room-mine', 'rooms', false]
+  ];
+  const open = { myclass: { mode: 'all' }, lookup: { mode: 'all' }, duty: { mode: 'all' }, rooms: { mode: 'all' } };
+  for (const [name, feature, write] of want) {
+    const op = findOp(name)!;
+    assert.ok(op, name);
+    assert.equal(op.level, 'teacher', name);
+    assert.equal(op.feature, feature, name);
+    assert.equal(!!op.write, write, name);
+    const teacherOk = name !== 'class-setuk-ask-delete';
+    assert.equal(TEACHER_KEY_OPS.indexOf(name) >= 0, teacherOk, `${name}: 선생님용 키 허용 목록`);
+    const r = opAllowed(fakeCtx('teacher', true, open), op);
+    if (teacherOk) assert.equal(r.ok, true, `${name}: 선생님용 키 됨`);
+    else assert.equal(!r.ok && r.status, 403, `${name}: 선생님용 키 403`);
+    assert.equal(opAllowed(fakeCtx('admin', true, open), op).ok, true, `${name}: 관리자용 키 됨`);
+  }
+});
