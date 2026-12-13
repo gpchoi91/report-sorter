@@ -97,10 +97,11 @@ describe('부서·권한·순서', () => {
     expect(canPostWp(s2, 'head@x.kr', false)).toBe(false);
   });
   it('채널 글: 글은 이스케이프, 링크는 https만', () => {
-    const h = wpPostHtml({ text: '이번 주 <계획>\n확인', viewUrl: 'https://teams.microsoft.com/l/entity/x?context=%7B%7D', wordUrl: 'javascript:alert(1)' });
+    const h = wpPostHtml({ text: '이번 주 <계획>\n확인', viewUrl: 'https://teams.microsoft.com/l/entity/x?context=%7B%7D', pdfUrl: 'javascript:alert(1)' });
     expect(h).toContain('<p>이번 주 &lt;계획&gt;</p><p>확인</p>');
     expect(h).toContain('href="https://teams.microsoft.com/l/entity/x?context=%7B%7D"');
     expect(h).not.toContain('javascript');
+    expect(wpPostHtml({ text: 'x', pdfUrl: 'https://s.sharepoint.com/a.pdf' })).toContain('PDF 파일 보기');
   });
   it('통합 표는 부서 순서대로, 빈 칸은 뺀다', () => {
     const r = combinedRows(wpDepts(settings()), {
@@ -207,6 +208,21 @@ describe('Word', () => {
     })() as never, width: 7000 }, '<w:r><w:t>TAG</w:t></w:r>');
     expect(b.join('')).toContain('TAG');
     expect(buildWeeklyXml({ monday: '2026-12-14', depts: [], entries: {} })).toContain('</w:document>');
+  });
+  it('아래첨자·윗첨자·기호는 Word에 그대로 간다', () => {
+    const b = htmlToBlocks('<p>H<sub>2</sub>O, x<sup>2</sup> ※ ① ℃</p>', { ctx: new (class {
+      public rels: string[] = [];
+      public media: unknown[] = [];
+      public link(): string {
+        return 'rId9';
+      }
+      public image(): { id: string; n: number } {
+        return { id: 'rId9', n: 1 };
+      }
+    })() as never, width: 7000 }).join('');
+    expect(b).toContain('<w:vertAlign w:val="subscript"/>');
+    expect(b).toContain('<w:vertAlign w:val="superscript"/>');
+    expect(b).toContain('※ ① ℃');
   });
 });
 

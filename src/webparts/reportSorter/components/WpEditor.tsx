@@ -1,6 +1,7 @@
 import * as React from 'react';
 import styles from './ReportSorter.module.scss';
 import { imageToDataUrl, sanitizeWp } from './wpHtml';
+import { WP_SYMBOLS_FREQ, WP_SYMBOL_GROUPS, recentSymbols, rememberSymbol } from './wpSymbols';
 
 /** 주간 업무 계획 칸 하나의 입력 칸(굵게·색·형광펜·크기·정렬·목록·링크·표·그림) */
 export interface IWpEditorHandle {
@@ -68,7 +69,11 @@ function rangeAt(x: number, y: number): Range | undefined {
 export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(function WpEditor(p, ref) {
   const box = React.useRef<HTMLDivElement>(null);
   const range = React.useRef<Range | undefined>();
-  const [pop, setPop] = React.useState<'color' | 'mark' | 'link' | 'table' | undefined>();
+  const [pop, setPop] = React.useState<'color' | 'mark' | 'link' | 'table' | 'symbol' | undefined>();
+  /** 기호 창: 기타 기호를 펼쳤는지, 고른 종류 */
+  const [symMore, setSymMore] = React.useState(false);
+  const [symCat, setSymCat] = React.useState(0);
+  const [recent, setRecent] = React.useState<string[]>([]);
   const [link, setLink] = React.useState('');
   const [tbl, setTbl] = React.useState({ r: 2, c: 3 });
   const [err, setErr] = React.useState<string | undefined>();
@@ -143,6 +148,25 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(functi
     keep();
     changed();
   };
+  /** 아래첨자·윗첨자: <sub>/<sup>로 넣어야 저장·Word·PDF에 남는다(CSS 방식은 걸러짐) */
+  const script = (cmd: 'subscript' | 'superscript'): void => {
+    restore();
+    document.execCommand('styleWithCSS', false, 'false');
+    document.execCommand(cmd);
+    const el = box.current;
+    if (el) {
+      el.querySelectorAll<HTMLElement>('span[style*="vertical-align"]').forEach((sp) => {
+        const v = sp.style.verticalAlign;
+        if (v !== 'sub' && v !== 'super') return;
+        const t = document.createElement(v === 'sub' ? 'sub' : 'sup');
+        while (sp.firstChild) t.appendChild(sp.firstChild);
+        if (sp.parentNode) sp.parentNode.replaceChild(t, sp);
+      });
+    }
+    setPop(undefined);
+    keep();
+    changed();
+  };
   const fontSize = (v: string): void => {
     restore();
     document.execCommand('styleWithCSS', false, 'false');
@@ -159,6 +183,16 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(functi
       el.querySelectorAll<HTMLElement>('span[style*="xxx-large"], span[style*="-webkit-xxx-large"]').forEach((s) => (s.style.fontSize = v));
     }
     setPop(undefined);
+    changed();
+  };
+  /** 기호 넣기: 자주 쓰는 기호는 넣고 창을 닫고, 기타 기호 창은 여러 개를 이어 넣을 수 있게 열어 둔다 */
+  const insertSymbol = (ch: string): void => {
+    restore();
+    document.execCommand('insertText', false, ch);
+    keep();
+    rememberSymbol(ch);
+    setRecent(recentSymbols());
+    if (!symMore) setPop(undefined);
     changed();
   };
   const insertHtml = (h: string): void => {
@@ -321,6 +355,20 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(functi
           {tool('가', '밑줄 (Ctrl+U)', () => exec('underline'), {
             textDecoration: 'underline'
           })}
+          {tool(
+            <span>
+              x<sub>2</sub>
+            </span>,
+            '아래첨자 (Ctrl+=)',
+            () => script('subscript')
+          )}
+          {tool(
+            <span>
+              x<sup>2</sup>
+            </span>,
+            '윗첨자 (Ctrl+Shift+=)',
+            () => script('superscript')
+          )}
           {tool(<span style={{ color: '#e03131' }}>A색</span>, '글자 색', () => toggle('color'))}
           {tool('형광', '형광펜', () => toggle('mark'))}
           <span className={styles.wpSep} />
@@ -336,6 +384,11 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(functi
             if (file.current) file.current.click();
           })}
           {tool('링크', '링크', () => toggle('link'))}
+          {tool('Ω 기호', '기호 넣기(※ ○ ① → ℃ 같은 특수문자)', () => {
+            setRecent(recentSymbols());
+            setSymMore(false);
+            toggle('symbol');
+          })}
           {tool('지우기', '서식 지우기', () => exec('removeFormat'))}
           {p.onCopilot && (
             <button type="button" className={`${styles.wpTool} ${styles.wpCopilotBtn}`} disabled={p.disabled || p.copilotBusy} onMouseDown={(e) => e.preventDefault()} onClick={p.onCopilot}>
@@ -399,6 +452,58 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(functi
           </button>
         </div>
       )}
+      {pop === 'symbol' && (
+        <div className={`${styles.wpPop} ${styles.wpSymPop}`} onMouseDown={(e) => e.preventDefault()}>
+          {!symMore ? (
+            <>
+              {recent.length > 0 && (
+                <div className={styles.wpSymRow}>
+                  <span className={styles.wpSymHead}>최근</span>
+                  {recent.map((c) => (
+                    <button key={`r${c}`} type="button" className={styles.wpSym} title={c} onClick={() => insertSymbol(c)}>
+                      {c}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className={styles.wpSymGrid}>
+                {WP_SYMBOLS_FREQ.map((c) => (
+                  <button key={c} type="button" className={styles.wpSym} title={c} onClick={() => insertSymbol(c)}>
+                    {c}
+                  </button>
+                ))}
+              </div>
+              <button type="button" className={styles.folderBtn} onClick={() => setSymMore(true)}>
+                Ω 기타 기호...
+              </button>
+            </>
+          ) : (
+            <>
+              <div className={styles.wpSymTabs} role="tablist">
+                {WP_SYMBOL_GROUPS.map((g, i) => (
+                  <button key={g.name} type="button" role="tab" aria-selected={i === symCat} className={i === symCat ? styles.wpSymTabOn : undefined} onClick={() => setSymCat(i)}>
+                    {g.name}
+                  </button>
+                ))}
+              </div>
+              <div className={styles.wpSymGrid}>
+                {WP_SYMBOL_GROUPS[symCat].chars.map((c, i) => (
+                  <button key={`${c}${i}`} type="button" className={styles.wpSym} title={c} onClick={() => insertSymbol(c)}>
+                    {c}
+                  </button>
+                ))}
+              </div>
+              <span className={styles.muted}>누를 때마다 글 칸에 들어갑니다.</span>
+              <button type="button" className={styles.folderBtn} onClick={() => setSymMore(false)}>
+                자주 쓰는 기호
+              </button>
+              <button type="button" className={styles.folderBtn} onClick={() => setPop(undefined)}>
+                닫기
+              </button>
+            </>
+          )}
+        </div>
+      )}
       {pop === 'table' && (
         <div className={styles.wpPop}>
           줄
@@ -455,8 +560,13 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(functi
           const t = e.target as HTMLElement;
           setImg(t && t.tagName === 'IMG' && !p.disabled ? (t as HTMLImageElement) : undefined);
         }}
-        onKeyDown={() => {
+        onKeyDown={(e) => {
           if (img) setImg(undefined);
+          // Word와 같은 단축키: Ctrl+= 아래첨자, Ctrl+Shift+= 윗첨자
+          if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.code === 'Equal' || e.key === '=' || e.key === '+')) {
+            e.preventDefault();
+            script(e.shiftKey ? 'superscript' : 'subscript');
+          }
         }}
         onDragStart={(e) => {
           // 글 칸 안의 그림·고른 글(표 포함)을 끄는 것: 복사가 아니라 옮기기
