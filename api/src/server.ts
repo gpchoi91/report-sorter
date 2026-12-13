@@ -11,11 +11,13 @@ import * as http from 'http';
 import { IStore, storeFromEnv } from './blob';
 import { IKeyRecord, KeyBook } from './keys';
 import { IAuthConfig, ITokenResult, RefreshTokenProvider, authorizeUrl, newPkce, pollDeviceCode, redeemCode, redeemRefresh, startDeviceCode, tokenClaims } from './msauth';
-import { KeyRole, newId, roleOfKey, seal, tokenKeyFrom, unseal } from './secret';
+import { KeyRole, hashKey, newId, roleOfKey, sameText, seal, tokenKeyFrom, unseal } from './secret';
 import { appConfig, buildCtx, forgetAppData, serial } from './context';
-import { ApiError, allowedOps, findOp, opAllowed } from './ops';
+import { ApiError, OPS, allowedOps, findOp, opAllowed } from './ops';
+import { IOpInfo, handleRpc } from './mcp';
 import { openApi } from './openapi';
-import { guideText, setupDoneHtml, setupHtml } from './pages';
+import { connectHtml, guideText, setupDoneHtml, setupHtml } from './pages';
+import { createHash } from 'crypto';
 import { DEFAULT_CONFIG } from '../../src/webparts/reportSorter/services/config';
 import { isTestEnv } from '../../src/webparts/reportSorter/services/env';
 import { loadTeacherList, teacherSource } from '../../src/webparts/reportSorter/services/teachers';
@@ -48,8 +50,43 @@ interface IHooks {
   runOp(rec: IKeyRecord, hash: string, name: string, args: Record<string, unknown>): Promise<unknown>;
 }
 
+/** Claude 같은 MCP 클라이언트가 OAuth로 연결을 청한 내용 */
+interface IOAuthReq {
+  clientId: string;
+  clientName?: string;
+  redirectUri: string;
+  state?: string;
+  challenge: string;
+}
+
+/** 동적 등록한 MCP 클라이언트 */
+interface IOAuthClient {
+  name?: string;
+  redirectUris: string[];
+  /** client_secret을 달라고 한 클라이언트만(해시) */
+  secretHash?: string;
+  createdAt: string;
+}
+
+/** 우리 인증 코드(한 번만, 5분) */
+interface IOAuthCode {
+  key: string;
+  clientId: string;
+  redirectUri: string;
+  challenge: string;
+  until: number;
+}
+
+/** 커넥터가 돌아갈 수 있는 주소(Claude 웹·데스크톱). RS_MCP_REDIRECTS(쉼표)로 더할 수 있다 */
+export const MCP_REDIRECTS = ['https://claude.ai/api/mcp/auth_callback', 'https://claude.com/api/mcp/auth_callback'];
+const CODE_TTL_MS = 5 * 60 * 1000;
+/** MCP 본문 한도(파일 올리기 작업 한도에 맞춤) */
+const MCP_BODY = Math.max(MAX_BODY, ...OPS.map((o) => o.maxBody || 0)) + 64 * 1024;
+
 interface IFlow {
   label?: string;
+  /** Claude 커넥터 연결이면 그 요청 */
+  oauth?: IOAuthReq;
   /** 장치 코드(예비 방식) */
   device?: string;
   /** 브라우저 로그인: PKCE verifier(봉인)와 리디렉션 주소 */
@@ -65,6 +102,9 @@ interface IPending {
   email: string;
   name: string;
   oid?: string;
+  /** 커넥터 연결: 관리자인지와 돌아갈 곳 */
+  admin?: boolean;
+  oauth?: IOAuthReq;
   until: number;
 }
 const PENDING_TTL_MS = 10 * 60 * 1000;
@@ -84,13 +124,14 @@ class Limiter {
   }
 }
 
-function send(res: http.ServerResponse, status: number, body: unknown, type = 'application/json; charset=utf-8'): void {
+function send(res: http.ServerResponse, status: number, body: unknown, type = 'application/json; charset=utf-8', headers: Record<string, string> = {}): void {
   const text = typeof body === 'string' ? body : JSON.stringify(body, null, 1);
   res.writeHead(status, {
     'Content-Type': type,
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
-    'Referrer-Policy': 'no-referrer'
+    'Referrer-Policy': 'no-referrer',
+    ...headers
   });
   res.end(text);
 }
@@ -240,6 +281,69 @@ export function createServer(deps: IServerDeps): http.Server {
     return { choose: id };
   }
 
+  const clientName = (id: string): string => `oauth-clients/${id.replace(/[^A-Za-z0-9_-]/g, '')}.json`;
+  const codeName = (id: string): string => `oauth-codes/${id.replace(/[^A-Za-z0-9_-]/g, '')}.json`;
+  const redirectsOk = (): string[] =>
+    MCP_REDIRECTS.concat(
+      String(process.env.RS_MCP_REDIRECTS || '')
+        .split(',')
+        .map((x) => x.trim())
+        .filter((x) => /^https:\/\//.test(x))
+    );
+  const htmlPage = (res: http.ServerResponse, status: number, html: string): void => {
+    res.setHeader('Content-Security-Policy', SETUP_CSP);
+    send(res, status, html, 'text/html; charset=utf-8');
+  };
+  /** OAuth 오류(토큰·등록 주소용 JSON) */
+  const oauthFail = (res: http.ServerResponse, status: number, error: string, description: string): void => send(res, status, { error, error_description: description });
+  const backTo = (o: IOAuthReq, q: Record<string, string>): string => {
+    const u = new URL(o.redirectUri);
+    Object.keys(q).forEach((k) => u.searchParams.set(k, q[k]));
+    if (o.state) u.searchParams.set('state', o.state);
+    return u.toString();
+  };
+
+  /** 커넥터 연결: 학교 계정 로그인 뒤 허락 화면(관리자는 권한 종류를 고름) */
+  async function connectPage(res: http.ServerResponse, flow: IFlow, o: IOAuthReq, tok: ITokenResult): Promise<void> {
+    if (!tok.refresh_token) throw new ApiError(502, 'Microsoft가 오래 쓰는 로그인(리프레시 토큰)을 주지 않았습니다.');
+    const who = await hooks.checkCreator(tok.refresh_token, deps.auth);
+    const id = newId();
+    const pend: IPending = {
+      label: flow.label,
+      rt: seal(tok.refresh_token, deps.tokenKey),
+      email: who.email,
+      name: who.name,
+      oid: who.oid || tokenClaims(tok.access_token).oid,
+      admin: who.admin,
+      oauth: o,
+      until: Date.now() + PENDING_TTL_MS
+    };
+    await deps.store.put(pendingName(id), JSON.stringify(pend));
+    htmlPage(res, 200, connectHtml(isTestEnv(), { pendingId: id, name: who.name, email: who.email, admin: who.admin, client: o.clientName }));
+  }
+
+  /** 키로 누구인지 확인. 안 되면 답을 보내고 undefined */
+  async function keyOf(req: http.IncomingMessage, res: http.ServerResponse, headers: Record<string, string> = {}): Promise<{ record: IKeyRecord; hash: string } | undefined> {
+    const key = bearer(req);
+    const ip = clientIp(req);
+    const no = (status: number, msg: string): undefined => {
+      send(res, status, { ok: false, error: msg }, undefined, headers);
+      return undefined;
+    };
+    if (!key) return no(401, '접속 키가 없습니다. Authorization: Bearer <키> 로 보내 주세요.');
+    if (!roleOfKey(key)) {
+      badKeyLimit.ok(ip);
+      return no(401, '접속 키 모양이 맞지 않습니다.');
+    }
+    const found = await book.find(key);
+    if (!found) {
+      if (!badKeyLimit.ok(ip)) return no(429, '잘못된 키가 너무 많았습니다. 잠시 뒤에 다시 해 주세요.');
+      return no(401, '없는 키입니다(지웠거나 잘못 적음).');
+    }
+    if (!keyLimit.ok(found.hash)) return no(429, '요청이 너무 많습니다. 1분 뒤에 다시 해 주세요.');
+    return found;
+  }
+
   async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const url = new URL(req.url || '/', 'http://x');
     const path = url.pathname.replace(/\/+$/, '') || '/';
@@ -252,7 +356,8 @@ export function createServer(deps: IServerDeps): http.Server {
         env: isTestEnv() ? 'test' : 'production',
         openapi: `${baseUrl(req)}/openapi.json`,
         guide: `${baseUrl(req)}/guide`,
-        setup: `${baseUrl(req)}/setup`
+        setup: `${baseUrl(req)}/setup`,
+        mcp: `${baseUrl(req)}/mcp`
       });
     }
     if (method === 'GET' && path === '/health') return send(res, 200, { ok: true });
@@ -266,11 +371,14 @@ export function createServer(deps: IServerDeps): http.Server {
     // ── 브라우저 로그인에서 돌아오는 곳 ──
     if (method === 'GET' && path === '/setup/callback') {
       res.setHeader('Content-Security-Policy', SETUP_CSP);
-      const page = (status: number, r: { key?: string; choose?: string; error?: string }): void => send(res, status, setupDoneHtml(isTestEnv(), r), 'text/html; charset=utf-8');
-      if (!setupLimit.ok(`callback:${clientIp(req)}`)) return page(429, { error: '잠시 뒤에 다시 해 주세요.' });
+      const limited = !setupLimit.ok(`callback:${clientIp(req)}`);
       const id = url.searchParams.get('state') || '';
-      const raw = id ? await deps.store.get(flowName(id)) : undefined;
+      const raw = id && !limited ? await deps.store.get(flowName(id)) : undefined;
       if (raw) await deps.store.remove(flowName(id));
+      const isConnect = !!raw && !!(JSON.parse(raw) as IFlow).oauth;
+      const page = (status: number, r: { key?: string; choose?: string; error?: string }): void =>
+        send(res, status, isConnect ? connectHtml(isTestEnv(), { error: r.error || '연결하지 못했습니다.' }) : setupDoneHtml(isTestEnv(), r), 'text/html; charset=utf-8');
+      if (limited) return page(429, { error: '잠시 뒤에 다시 해 주세요.' });
       if (url.searchParams.get('error')) {
         const d = (url.searchParams.get('error_description') || url.searchParams.get('error') || '').split(/\r?\n/)[0].slice(0, 300);
         return page(400, { error: `Microsoft 로그인이 막혔거나 취소됐습니다. ${d}` });
@@ -281,6 +389,7 @@ export function createServer(deps: IServerDeps): http.Server {
       if (flow.until < Date.now() || !flow.verifier || !flow.redirectUri || !code) return page(410, { error: '로그인 시간이 지났습니다. 처음부터 다시 해 주세요.' });
       try {
         const tok = await hooks.redeemCode(deps.auth, code, flow.redirectUri, unseal(flow.verifier, deps.tokenKey));
+        if (flow.oauth) return await connectPage(res, flow, flow.oauth, tok);
         return page(200, await afterLogin(flow, tok));
       } catch (e) {
         const status = e instanceof ApiError ? e.status : 400;
@@ -336,29 +445,165 @@ export function createServer(deps: IServerDeps): http.Server {
       const id = String(body.pendingId || '');
       const raw = id ? await deps.store.get(pendingName(id)) : undefined;
       if (!raw) return fail(res, 404, '로그인 정보를 찾지 못했습니다(이미 썼거나 시간이 지남). 처음부터 다시 해 주세요.');
-      await deps.store.remove(pendingName(id));
       const pend = JSON.parse(raw) as IPending;
+      // 커넥터 연결용 로그인은 여기서 키로 바꾸지 않는다(허락 화면에서만)
+      if (pend.oauth) return fail(res, 404, '로그인 정보를 찾지 못했습니다. 처음부터 다시 해 주세요.');
+      await deps.store.remove(pendingName(id));
       if (pend.until < Date.now()) return fail(res, 410, '10분이 지났습니다. 처음부터 다시 해 주세요.');
       const role: KeyRole = body.kind === 'admin' ? 'admin' : 'teacher';
       const made = await book.create({ role, email: pend.email, name: pend.name, oid: pend.oid, label: pend.label, refreshToken: unseal(pend.rt, deps.tokenKey) });
       return send(res, 200, { ok: true, key: made.key });
     }
 
+    // ── Claude 커넥터(MCP + OAuth) ──
+    if (method === 'GET' && (path === '/.well-known/oauth-protected-resource' || path === '/.well-known/oauth-protected-resource/mcp')) {
+      const b = publicBase(req);
+      return send(res, 200, { resource: `${b}/mcp`, authorization_servers: [b], bearer_methods_supported: ['header'], scopes_supported: ['rs'], resource_name: '대진고 편의 기능' });
+    }
+    if (method === 'GET' && (path === '/.well-known/oauth-authorization-server' || path === '/.well-known/oauth-authorization-server/mcp')) {
+      const b = publicBase(req);
+      return send(res, 200, {
+        issuer: b,
+        authorization_endpoint: `${b}/oauth/authorize`,
+        token_endpoint: `${b}/oauth/token`,
+        registration_endpoint: `${b}/oauth/register`,
+        response_types_supported: ['code'],
+        grant_types_supported: ['authorization_code'],
+        code_challenge_methods_supported: ['S256'],
+        token_endpoint_auth_methods_supported: ['none', 'client_secret_post', 'client_secret_basic'],
+        scopes_supported: ['rs']
+      });
+    }
+    if (method === 'POST' && path === '/oauth/register') {
+      if (!setupLimit.ok(`register:${clientIp(req)}`)) return oauthFail(res, 429, 'slow_down', '잠시 뒤에 다시 해 주세요.');
+      const body = await readBody(req, 16 * 1024);
+      const uris = Array.isArray(body.redirect_uris) ? body.redirect_uris.map((u) => String(u)) : [];
+      const allowed = redirectsOk();
+      if (!uris.length || uris.some((u) => allowed.indexOf(u) < 0))
+        return oauthFail(res, 400, 'invalid_redirect_uri', `돌아갈 주소는 ${allowed.join(', ')} 만 됩니다.`);
+      const method0 = String(body.token_endpoint_auth_method || 'none');
+      const id = `rsc_${newId()}`;
+      const secret = method0 === 'none' ? undefined : `rss_${newId()}${newId()}`;
+      const name = String(body.client_name || '').slice(0, 60) || undefined;
+      const c: IOAuthClient = { name, redirectUris: uris, secretHash: secret ? hashKey(secret) : undefined, createdAt: new Date().toISOString() };
+      await deps.store.put(clientName(id), JSON.stringify(c));
+      return send(res, 201, {
+        client_id: id,
+        client_id_issued_at: Math.floor(Date.now() / 1000),
+        ...(secret ? { client_secret: secret, client_secret_expires_at: 0 } : {}),
+        client_name: name,
+        redirect_uris: uris,
+        grant_types: ['authorization_code'],
+        response_types: ['code'],
+        token_endpoint_auth_method: secret ? method0 : 'none'
+      });
+    }
+    if (method === 'GET' && path === '/oauth/authorize') {
+      const q = url.searchParams;
+      const bad = (msg: string): void => htmlPage(res, 400, connectHtml(isTestEnv(), { error: msg }));
+      if (!setupLimit.ok(`authorize:${clientIp(req)}`)) return bad('잠시 뒤에 다시 해 주세요.');
+      const clientId = q.get('client_id') || '';
+      const rawC = /^rsc_[A-Za-z0-9_-]+$/.test(clientId) ? await deps.store.get(clientName(clientId)) : undefined;
+      if (!rawC) return bad('등록되지 않은 연결 요청입니다.');
+      const client = JSON.parse(rawC) as IOAuthClient;
+      const redirectUri = q.get('redirect_uri') || (client.redirectUris.length === 1 ? client.redirectUris[0] : '');
+      if (client.redirectUris.indexOf(redirectUri) < 0 || redirectsOk().indexOf(redirectUri) < 0) return bad('돌아갈 주소가 맞지 않습니다.');
+      const o: IOAuthReq = { clientId, clientName: client.name, redirectUri, state: q.get('state') || undefined, challenge: q.get('code_challenge') || '' };
+      if (q.get('response_type') !== 'code') return send(res, 302, '', 'text/plain', { Location: backTo(o, { error: 'unsupported_response_type' }) });
+      if (!/^[A-Za-z0-9_-]{43}$/.test(o.challenge) || (q.get('code_challenge_method') || 'plain') !== 'S256')
+        return send(res, 302, '', 'text/plain', { Location: backTo(o, { error: 'invalid_request', error_description: 'PKCE(S256)가 필요합니다.' }) });
+      const id = newId();
+      const pk = newPkce();
+      const msRedirect = `${publicBase(req)}/setup/callback`;
+      const flow: IFlow = { label: `${o.clientName || 'Claude'} 커넥터`.slice(0, 40), oauth: o, verifier: seal(pk.verifier, deps.tokenKey), redirectUri: msRedirect, until: Date.now() + FLOW_TTL_MS };
+      await deps.store.put(flowName(id), JSON.stringify(flow));
+      return send(res, 302, '', 'text/plain', { Location: authorizeUrl(deps.auth, msRedirect, id, pk.challenge) });
+    }
+    if (method === 'POST' && path === '/oauth/approve') {
+      if (!setupLimit.ok(`approve:${clientIp(req)}`)) return fail(res, 429, '잠시 뒤에 다시 해 주세요.');
+      const body = await readBody(req);
+      const id = String(body.pendingId || '');
+      const raw = id ? await deps.store.get(pendingName(id)) : undefined;
+      if (!raw) return fail(res, 404, '로그인 정보를 찾지 못했습니다(이미 썼거나 시간이 지남). Claude에서 처음부터 다시 연결해 주세요.');
+      await deps.store.remove(pendingName(id));
+      const pend = JSON.parse(raw) as IPending;
+      if (!pend.oauth) return fail(res, 404, '로그인 정보를 찾지 못했습니다.');
+      if (pend.until < Date.now()) return fail(res, 410, '10분이 지났습니다. Claude에서 처음부터 다시 연결해 주세요.');
+      if (body.kind === 'deny') return send(res, 200, { ok: true, redirect: backTo(pend.oauth, { error: 'access_denied' }) });
+      const role: KeyRole = pend.admin && body.kind === 'admin' ? 'admin' : 'teacher';
+      const made = await book.create({ role, email: pend.email, name: pend.name, oid: pend.oid, label: pend.label, refreshToken: unseal(pend.rt, deps.tokenKey) });
+      const code = `${newId()}${newId()}`;
+      const c: IOAuthCode = { key: seal(made.key, deps.tokenKey), clientId: pend.oauth.clientId, redirectUri: pend.oauth.redirectUri, challenge: pend.oauth.challenge, until: Date.now() + CODE_TTL_MS };
+      await deps.store.put(codeName(code), JSON.stringify(c));
+      return send(res, 200, { ok: true, redirect: backTo(pend.oauth, { code }) });
+    }
+    if (method === 'POST' && path === '/oauth/token') {
+      const body = await readBody(req, 16 * 1024);
+      const basic = /^Basic\s+(\S+)$/i.exec(String(req.headers.authorization || ''));
+      let clientId = String(body.client_id || '');
+      let secret = body.client_secret === undefined ? undefined : String(body.client_secret);
+      if (basic) {
+        const [u, pw] = Buffer.from(basic[1], 'base64').toString('utf8').split(':');
+        clientId = decodeURIComponent(u || '');
+        secret = decodeURIComponent(pw || '');
+      }
+      if (body.grant_type !== 'authorization_code') return oauthFail(res, 400, 'unsupported_grant_type', '인증 코드 방식만 됩니다.');
+      const code = String(body.code || '');
+      const raw = /^[A-Za-z0-9_-]{20,}$/.test(code) ? await deps.store.get(codeName(code)) : undefined;
+      if (raw) await deps.store.remove(codeName(code));
+      if (!raw) return oauthFail(res, 400, 'invalid_grant', '코드가 없거나 이미 썼습니다.');
+      const c = JSON.parse(raw) as IOAuthCode;
+      const rawC = await deps.store.get(clientName(c.clientId));
+      const client = rawC ? (JSON.parse(rawC) as IOAuthClient) : undefined;
+      if (!client || clientId !== c.clientId) return oauthFail(res, 400, 'invalid_grant', '다른 클라이언트의 코드입니다.');
+      if (client.secretHash && (!secret || !sameText(hashKey(secret), client.secretHash))) return oauthFail(res, 401, 'invalid_client', '클라이언트 비밀값이 맞지 않습니다.');
+      if (c.until < Date.now()) return oauthFail(res, 400, 'invalid_grant', '코드 시간이 지났습니다.');
+      if (body.redirect_uri !== undefined && String(body.redirect_uri) !== c.redirectUri) return oauthFail(res, 400, 'invalid_grant', '돌아갈 주소가 다릅니다.');
+      const verifier = String(body.code_verifier || '');
+      if (!verifier || !sameText(createHash('sha256').update(verifier).digest('base64url'), c.challenge)) return oauthFail(res, 400, 'invalid_grant', 'PKCE 확인에 실패했습니다.');
+      return send(res, 200, { access_token: unseal(c.key, deps.tokenKey), token_type: 'Bearer', scope: 'rs' });
+    }
+    if (path === '/mcp') {
+      if (method !== 'POST') return send(res, 405, { ok: false, error: 'POST로 불러 주세요.' }, undefined, { Allow: 'POST' });
+      const found = await keyOf(req, res, { 'WWW-Authenticate': `Bearer resource_metadata="${publicBase(req)}/.well-known/oauth-protected-resource"` });
+      if (!found) return;
+      const chunks: Buffer[] = [];
+      let size = 0;
+      for await (const ch of req) {
+        size += (ch as Buffer).length;
+        if (size > MCP_BODY) return send(res, 413, { jsonrpc: '2.0', id: null, error: { code: -32600, message: '보낸 내용이 너무 큽니다.' } });
+        chunks.push(ch as Buffer);
+      }
+      let msg: unknown;
+      try {
+        msg = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      } catch {
+        return send(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'JSON이 아닙니다.' } });
+      }
+      const deps2 = {
+        serverName: 'daejin-rs',
+        version: API_VERSION,
+        exists: (n: string) => !!findOp(n),
+        listOps: async () => (await hooks.runOp(found.record, found.hash, 'ops', {})) as IOpInfo[],
+        runOp: (n: string, a: Record<string, unknown>) => hooks.runOp(found.record, found.hash, n, a)
+      };
+      const list = Array.isArray(msg) ? msg : [msg];
+      const out: Record<string, unknown>[] = [];
+      for (const m of list) {
+        const r = await handleRpc(m, deps2);
+        if (r) out.push(r);
+      }
+      if (!out.length) {
+        res.writeHead(202, { 'Cache-Control': 'no-store' });
+        return void res.end();
+      }
+      return send(res, 200, Array.isArray(msg) ? out : out[0]);
+    }
+
     // ── 키가 필요한 곳 ──
     if (path === '/v1/ops' || path.startsWith('/v1/ops/') || path === '/v1/key') {
-      const key = bearer(req);
-      const ip = clientIp(req);
-      if (!key) return fail(res, 401, '접속 키가 없습니다. Authorization: Bearer <키> 로 보내 주세요.');
-      if (!roleOfKey(key)) {
-        badKeyLimit.ok(ip);
-        return fail(res, 401, '접속 키 모양이 맞지 않습니다.');
-      }
-      const found = await book.find(key);
-      if (!found) {
-        if (!badKeyLimit.ok(ip)) return fail(res, 429, '잘못된 키가 너무 많았습니다. 잠시 뒤에 다시 해 주세요.');
-        return fail(res, 401, '없는 키입니다(지웠거나 잘못 적음).');
-      }
-      if (!keyLimit.ok(found.hash)) return fail(res, 429, '요청이 너무 많습니다. 1분 뒤에 다시 해 주세요.');
+      const found = await keyOf(req, res);
+      if (!found) return;
 
       if (path === '/v1/key' && method === 'DELETE') {
         await book.revoke(found.record.id);

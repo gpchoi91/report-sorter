@@ -102,6 +102,15 @@ jobs:
           echo "키 없이 /v1/ops → $code"
           [ "$code" = 401 ] || { echo "::error::키 없이 401이어야 합니다"; exit 1; }
           curl -fsS -m 30 "$API_URL/setup" | grep -q '키 만들기' || { echo "::error::/setup 화면이 나오지 않습니다"; exit 1; }
+          # Claude 커넥터(MCP): 안내 주소와 키 없이 401(+ 로그인 안내 헤더)
+          curl -fsS -m 30 "$API_URL/.well-known/oauth-protected-resource" | grep -q '/mcp"' || { echo "::error::oauth-protected-resource가 없습니다"; exit 1; }
+          curl -fsS -m 30 "$API_URL/.well-known/oauth-authorization-server" | grep -q 'oauth/token' || { echo "::error::oauth-authorization-server가 없습니다"; exit 1; }
+          hdr=$(curl -s -m 30 -D - -o /dev/null -X POST -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' "$API_URL/mcp")
+          echo "$hdr" | head -n1
+          echo "$hdr" | grep -qi '^www-authenticate: Bearer resource_metadata=' || { echo "::error::키 없이 /mcp가 로그인 안내(401)를 주지 않습니다"; exit 1; }
+          code=$(curl -s -m 30 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"redirect_uris":["https://evil.example/cb"]}' "$API_URL/oauth/register")
+          echo "다른 돌아갈 주소로 등록 → $code"
+          [ "$code" = 400 ] || { echo "::error::Claude 말고 다른 주소 등록이 막히지 않습니다"; exit 1; }
       - name: 시험 키로 읽기 작업 확인(저장소 비밀값 RS_SMOKE_KEY가 있을 때만)
         env:
           KEY: ${{ secrets.RS_SMOKE_KEY }}
@@ -146,6 +155,11 @@ jobs:
           call "course-overview?grade=2" "200 403 404"
           call duty-roster "200 403"
           call room-mine "200 403"
+          # Claude 커넥터(MCP)로도 같은 키가 됨(도구 수와 성공 여부만)
+          mcp() { curl -sS -m 60 -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d "$1" "$API_URL/mcp"; }
+          mcp '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}' | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{try{console.log("mcp initialize → "+JSON.parse(t).result.protocolVersion)}catch{console.log("::error::mcp initialize 실패");process.exit(1)}})' || fail=1
+          mcp '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{try{const n=JSON.parse(t).result.tools;console.log("mcp tools/list → 도구 "+n.length+"개");if(!n.length)process.exit(1)}catch{console.log("::error::mcp tools/list 실패");process.exit(1)}})' || fail=1
+          mcp '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"school-events","arguments":{}}}' | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{try{const r=JSON.parse(t).result;console.log("mcp tools/call school-events → "+(r.isError?"오류":"ok"));if(r.isError)process.exit(1)}catch{console.log("::error::mcp tools/call 실패");process.exit(1)}})' || fail=1
           if [ "$role" = teacher ]; then
             # 선생님 키로는 막혀야 하는 관리 작업(403이어야 통과)
             call admin-settings 403
