@@ -1035,7 +1035,7 @@ export const TEACHER_KEY_OPS = [
   'room-cancel',
   'my-class',
   'class-reports',
-  'class-password-reset',
+  // class-password-reset: 선생님용 키로는 막음(2026-12-13 선생님 요청). 관리자용 키로만
   'courses',
   'report-upload',
   'training-submit'
