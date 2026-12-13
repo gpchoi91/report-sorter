@@ -21,6 +21,7 @@ import {
   combinedRows,
   cleanCopilotText,
   copilotDayPrompt,
+  COPILOT_EXAMPLES,
   copilotPrompt,
   dayLabel,
   deadlineText,
@@ -386,20 +387,18 @@ function DeptWeek({ monday, dept, entry, big }: { monday: string; dept: IWpDept;
         </b>
         <span className={styles.muted}>{entryEmpty(entry) ? '아직 안 씀' : `작성: ${stamp(entry)}`}</span>
       </div>
-      <div className={styles.wpDeptGrid}>
+      <div className={styles.wpDeptRows}>
         {WP_DAYS.map((d, i) => (
-          <div key={d} className={styles.wpDeptCol}>
-            <div className={styles.wpColHead}>{dayLabel(monday, i)}</div>
-            {entry && entry.days[i].html ? <Html html={entry.days[i].html} /> : <span className={styles.muted}> </span>}
+          <div key={d} className={styles.wpDeptRow}>
+            <div className={styles.wpDeptRowHead}>{dayLabel(monday, i)}</div>
+            <div className={styles.wpDeptRowBody}>{entry && !htmlEmpty(entry.days[i].html) ? <Html html={entry.days[i].html} /> : <span className={styles.muted}>-</span>}</div>
           </div>
         ))}
-      </div>
-      {entry && entry.note.html && (
-        <div className={styles.wpNote}>
-          <div className={styles.wpColHead}>비고</div>
-          <Html html={entry.note.html} />
+        <div className={styles.wpDeptRow}>
+          <div className={styles.wpDeptRowHead}>비고</div>
+          <div className={styles.wpDeptRowBody}>{entry && !htmlEmpty(entry.note.html) ? <Html html={entry.note.html} /> : <span className={styles.muted}>-</span>}</div>
         </div>
-      )}
+      </div>
     </div>
   );
 }
@@ -648,6 +647,44 @@ function Archive(p: { graph: Graph; data: IAppData; onOpen: (monday: string) => 
 
 // ---------------------------------------------------------------- 작성
 
+/** Copilot으로 다듬기 전에 추가 요구사항을 적는 칸 */
+function AiAskBox(p: { value: string; week?: boolean; onChange: (v: string) => void; onGo: () => void; onCancel: () => void }): React.ReactElement {
+  return (
+    <div className={styles.wpAiBox}>
+      <div className={styles.wpAiHead}>{p.week ? '한 주 전체 Copilot으로 다듬기' : 'Copilot으로 다듬기'} · 추가 요구사항(비워 두면 짧고 분명하게 다듬어요)</div>
+      <textarea
+        className={styles.wpAiReq}
+        rows={2}
+        value={p.value}
+        maxLength={500}
+        placeholder="예: 과학자처럼 써 줘 / 작성한 글에 근거를 찾아서 내용을 보충해 줘"
+        aria-label="Copilot 추가 요구사항"
+        autoFocus
+        onChange={(e) => p.onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) p.onGo();
+          else if (e.key === 'Escape') p.onCancel();
+        }}
+      />
+      <div className={styles.wpAiChips}>
+        {COPILOT_EXAMPLES.map((x) => (
+          <button key={x} type="button" onClick={() => p.onChange(p.value.trim() ? `${p.value.trim()}, ${x}` : x)}>
+            + {x}
+          </button>
+        ))}
+      </div>
+      <div className={styles.wpAiBtns}>
+        <button type="button" className={`${styles.folderBtn} ${styles.wpPrimary}`} onClick={p.onGo}>
+          다듬기
+        </button>
+        <button type="button" className={styles.folderBtn} onClick={p.onCancel}>
+          취소
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function Write(p: {
   graph: Graph;
   data: IAppData;
@@ -683,6 +720,9 @@ function Write(p: {
       }
     | undefined
   >();
+  /** Copilot 추가 요청 칸: 어느 칸(-1이면 한 주 전체)과 적은 요청 */
+  const [aiAsk, setAiAsk] = React.useState<{ i: number; req: string } | undefined>();
+  const lastReq = React.useRef('');
   /** 보이는 칸(0~4 요일, 5 비고). 월요일은 늘 보이고 나머지는 '+ 요일 추가'나 내용이 있을 때 */
   const [shown, setShown] = React.useState<number[]>([0]);
   const [active, setActive] = React.useState(0);
@@ -803,7 +843,7 @@ function Write(p: {
       ? 'Copilot을 쓸 수 없습니다. Microsoft 365 Copilot 라이선스가 있는 계정(부장 선생님)만 쓸 수 있습니다.'
       : `Copilot 요청에 실패했습니다.${m && m.charAt(0) !== '{' && m.length < 140 ? ` (${m})` : ''}`;
   };
-  const askCopilot = async (): Promise<void> => {
+  const askCopilot = async (request?: string): Promise<void> => {
     const cur = current();
     if (entryEmpty(cur)) {
       setMsg({
@@ -815,7 +855,7 @@ function Write(p: {
     setBusy('Copilot이 한 주 전체를 다듬는 중... (몇십 초 걸릴 수 있습니다)');
     setMsg(undefined);
     try {
-      const a = await graph.askCopilot(copilotPrompt(cur));
+      const a = await graph.askCopilot(copilotPrompt(cur, request));
       const parts = parseCopilot(a);
       if (!parts) throw new Error('Copilot 답을 요일별로 나누지 못했습니다. 한 번 더 해 보세요.');
       setAi({ text: parts });
@@ -974,12 +1014,25 @@ function Write(p: {
                   active={active === i}
                   onFocus={() => setActive(i)}
                   onCopilot={() => {
-                    askDay(i).catch(() => undefined);
+                    setDayAi(undefined);
+                    setAiAsk({ i, req: lastReq.current });
                   }}
                   copilotBusy={!!(dayAi && dayAi.i === i && dayAi.busy)}
                   placeholder={i < 5 ? '이날 할 일이 없으면 비워 두세요' : '기타 알릴 일이 없으면 비워 두세요'}
                   onChange={() => setDirty(true)}
                 />
+                {aiAsk && aiAsk.i === i && (
+                  <AiAskBox
+                    value={aiAsk.req}
+                    onChange={(req) => setAiAsk({ i, req })}
+                    onCancel={() => setAiAsk(undefined)}
+                    onGo={() => {
+                      lastReq.current = aiAsk.req;
+                      setAiAsk(undefined);
+                      askDay(i, aiAsk.req).catch(() => undefined);
+                    }}
+                  />
+                )}
                 {dayAi && dayAi.i === i && !dayAi.busy && (
                   <div className={styles.wpAiBox}>
                     <div className={styles.wpAiHead}>Copilot이 다듬은 글 {dayAi.media ? '(표·이미지는 그대로 두고 글만 바뀌어요)' : ''}</div>
@@ -992,6 +1045,16 @@ function Write(p: {
                       )}
                       <button type="button" className={styles.folderBtn} onClick={() => setDayAi(undefined)}>
                         그대로 두기
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.folderBtn}
+                        onClick={() => {
+                          setDayAi(undefined);
+                          setAiAsk({ i, req: lastReq.current });
+                        }}
+                      >
+                        요구사항 바꿔 다시
                       </button>
                       {dayAi.text !== undefined && (
                         <button
@@ -1045,8 +1108,21 @@ function Write(p: {
           )}
         </div>
       )}
+      {aiAsk && aiAsk.i === -1 && (
+        <AiAskBox
+          week
+          value={aiAsk.req}
+          onChange={(req) => setAiAsk({ i: -1, req })}
+          onCancel={() => setAiAsk(undefined)}
+          onGo={() => {
+            lastReq.current = aiAsk.req;
+            setAiAsk(undefined);
+            askCopilot(aiAsk.req).catch(() => undefined);
+          }}
+        />
+      )}
       <div className={styles.wpWriteBtns}>
-        <button type="button" className={styles.folderBtn} onClick={askCopilot} disabled={!!busy || entry === null}>
+        <button type="button" className={styles.folderBtn} onClick={() => setAiAsk({ i: -1, req: lastReq.current })} disabled={!!busy || entry === null}>
           한 주 전체 Copilot으로 다듬기
         </button>
         <button type="button" className={styles.folderBtn} onClick={lastWeek} disabled={!!busy || entry === null}>
