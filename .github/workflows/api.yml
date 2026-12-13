@@ -141,5 +141,7 @@ jobs:
             call admin-settings 403
             call admin-audit 403
             call admin-keys 403
+            # 비밀번호 바꾸기는 선생님용 키로 막힘(주소에 비밀번호를 넣어 보내므로 실행되지는 않음)
+            curl -sS -m 60 -H "Authorization: Bearer $KEY" "$API_URL/v1/ops" | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{const n=JSON.parse(t).result.map(o=>o.name);if(n.includes("class-password-reset")){console.log("::error::선생님 키에 비밀번호 바꾸기가 열려 있음");process.exit(1)}console.log("선생님 키: 비밀번호 바꾸기 막힘 확인")})' || fail=1
           fi
           [ "$fail" = 0 ] || { echo "::error::실패한 작업이 있습니다"; exit 1; }

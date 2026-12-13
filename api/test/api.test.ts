@@ -309,8 +309,16 @@ test('피클용 선생님 기능: 우리 반 보고서·비밀번호, 수업·�
     assert.equal(op.level, 'teacher', name);
     assert.equal(op.feature, feature, name);
     assert.equal(!!op.write, write, name);
-    assert.ok(TEACHER_KEY_OPS.indexOf(name) >= 0, `${name}: 선생님용 키에 열림`);
+    if (name === 'class-password-reset') assert.ok(TEACHER_KEY_OPS.indexOf(name) < 0, '비밀번호 바꾸기는 선생님용 키에서 막힘');
+    else assert.ok(TEACHER_KEY_OPS.indexOf(name) >= 0, `${name}: 선생님용 키에 열림`);
   }
+  // 비밀번호 바꾸기: 앱에서 우리 반이 모두에게 열려 있어도 선생님용 키는 403, 관리자용 키는 됨
+  const open = { myclass: { mode: 'all' } };
+  const pw = findOp('class-password-reset')!;
+  const r = opAllowed(fakeCtx('teacher', true, open), pw);
+  assert.equal(r.ok, false);
+  assert.equal(!r.ok && r.status, 403);
+  assert.equal(opAllowed(fakeCtx('admin', true, open), pw).ok, true);
   assert.deepEqual(findOp('class-password-reset')!.secret, ['password']);
   assert.ok(findOp('report-upload')!.maxBody! > 256 * 1024);
   // 기능이 앱에서 안 열려 있으면 선생님 키로도 안 됨(우리 반·연수는 기본이 관리자만)
@@ -389,6 +397,7 @@ test('서버: 비밀번호는 주소에 못 넣음, 파일 받는 작업만 큰 
     assert.equal(r1.status, 400);
     assert.equal(calls.length, 0);
     const r2 = await j(post(`${base}/v1/ops/class-password-reset`, { students: ['1'], password: 'Abcd1234!' }, key));
+    // 이 시험 서버는 작업 실행(runOp)을 바꿔 끼워 권한 확인을 건너뛴다. 선생님용 키 403은 위 opAllowed 시험에서 본다
     assert.equal(r2.status, 200);
     const big = 'A'.repeat(400 * 1024);
     assert.equal((await j(post(`${base}/v1/ops/send-chat`, { to: ['a@x'], text: big }, key))).status, 413);
