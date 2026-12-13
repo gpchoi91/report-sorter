@@ -24,7 +24,7 @@ export const GRAD_FILE = '졸업생 계정 정리.json';
 
 export const GRAPH_RUNBOOK_NAME = 'rs-graph-tasks';
 /** 메일 그룹 runbook(1~5)과 겹치지 않게 6부터 */
-export const GRAPH_RUNBOOK_VERSION = 10;
+export const GRAPH_RUNBOOK_VERSION = 11;
 
 const SCRIPT = String.raw`<#
   __NAME__  RS_RUNBOOK_VERSION=__VERSION__
@@ -961,6 +961,25 @@ function Addr-Start([string]$a) {
   return @{ col = $col; row = [int]$m.Groups[2].Value }
 }
 function Wb-Sheet($f, [string]$sheet) { return ('/drives/' + $f.driveId + '/items/' + $f.itemId + '/workbook/worksheets/' + [uri]::EscapeDataString($sheet)) }
+# a sheet protected without a password: lift it for the writes, then put the same protection back
+function Wb-Unlock($f, [string]$sheet) {
+  $p = G 'GET' ((Wb-Sheet $f $sheet) + '/protection') $null
+  if ($p.s -ge 400 -or $p.s -eq 0 -or -not $p.b -or -not $p.b.protected) { return $null }
+  $u = G 'POST' ((Wb-Sheet $f $sheet) + '/protection/unprotect') @{}
+  if ($u.s -ge 400 -or $u.s -eq 0) {
+    $again = G 'GET' ((Wb-Sheet $f $sheet) + '/protection') $null
+    if ($again.s -ge 400 -or $again.s -eq 0 -or -not $again.b -or $again.b.protected) { throw ('roster sheet protected: ' + $u.s + ' ' + $u.e) }
+  }
+  $o = @{}
+  if ($p.b.options) { foreach ($q in $p.b.options.PSObject.Properties) { $o[$q.Name] = $q.Value } }
+  return @{ options = $o }
+}
+function Wb-Relock($f, [string]$sheet, $lock) {
+  if (-not $lock) { return $true }
+  $r = G 'POST' ((Wb-Sheet $f $sheet) + '/protection/protect') @{ options = $lock.options }
+  if ($r.s -ge 400 -or $r.s -eq 0) { $r = G 'POST' ((Wb-Sheet $f $sheet) + '/protection/protect') @{} }
+  return -not ($r.s -ge 400 -or $r.s -eq 0)
+}
 function Wb-Used($f, [string]$sheet, [string]$what) {
   $r = G 'GET' ((Wb-Sheet $f $sheet) + '/usedRange(valuesOnly=true)?$select=address,values') $null
   if ($r.s -eq 404) { throw ('no ' + $what + ' sheet') }
@@ -1123,6 +1142,9 @@ function Task-Roster($inp) {
   $gone = New-Object System.Collections.ArrayList
   $noAcct = New-Object System.Collections.ArrayList
   $failed = New-Object System.Collections.ArrayList
+  $relocked = $true
+  $lock = Wb-Unlock $rf $sh
+  try {
   # deletes from the bottom so the row numbers above stay right
   foreach ($d in @($dels | Sort-Object -Property @{ Expression = { [int]$_.r }; Descending = $true })) {
     try {
@@ -1171,13 +1193,17 @@ function Task-Roster($inp) {
       [void]$done.Add((& $label $a))
     } catch { [void]$failed.Add((& $label $a) + ': ' + [string]$_.Exception.Message) }
   }
+  } finally {
+    # always put the protection back, even when a write failed midway
+    $relocked = Wb-Relock $rf $sh $lock
+  }
   $hist = New-Object System.Collections.ArrayList
   if ($done.Count -gt 0 -or $gone.Count -gt 0) { [void]$hist.Add(@{ at = (IsoNow); added = $done.ToArray(); removed = $gone.ToArray() }) }
   try {
     $prev = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + 'roster.json')
     if (-not $prev.missing -and $prev.appOnly -and $prev.body.history) { foreach ($h in @($prev.body.history)) { if ($h -and $hist.Count -lt 30) { [void]$hist.Add($h) } } }
   } catch { }
-  return @{ ok = ($failed.Count -eq 0); year = $year; added = $done.ToArray(); removed = $gone.ToArray(); noAccount = $noAcct.ToArray(); failed = $failed.ToArray(); kept = $kept; future = $future; history = $hist.ToArray() }
+  return @{ ok = ($failed.Count -eq 0); year = $year; added = $done.ToArray(); removed = $gone.ToArray(); noAccount = $noAcct.ToArray(); failed = $failed.ToArray(); kept = $kept; future = $future; unlocked = ($null -ne $lock); relockFailed = (-not $relocked); history = $hist.ToArray() }
 }
 
 # ---------------------------------------------------------------- center: guarded Graph writes
