@@ -10,6 +10,7 @@ import { hashKey, newApiKey, newTokenKey, roleOfKey, seal, tokenKeyFrom, unseal 
 import { DirStore, parseConnectionString, sharedKeySignature } from '../src/blob';
 import { KeyBook } from '../src/keys';
 import { createServer } from '../src/server';
+import { createHash } from 'crypto';
 import { OPS, TEACHER_KEY_OPS, opAllowed, findOp, decodeFiles, parseClass, pickHomeroom, pickStudents, reportMatrix, gridRows, UPLOAD_BODY_MAX } from '../src/ops';
 import { featureOpen, ICtx } from '../src/context';
 
@@ -161,6 +162,12 @@ async function withServer(fn: (base: string, calls: { op: string; args: unknown 
       },
       runOp: async (rec, _h, op, args) => {
         calls.push({ op, args });
+        if (op === 'ops')
+          return [
+            { name: 'meals', summary: '급식', write: false, params: { date: { type: 'string', desc: '날짜' } } },
+            { name: 'send-chat', summary: '채팅 보내기', write: true, params: { to: { type: 'array', items: 'string', desc: '받는 분', required: true }, text: { type: 'string', desc: '글', required: true } } }
+          ];
+        if (op === 'school-events') throw Object.assign(new Error('이 선생님에게는 열려 있지 않습니다.'), { status: 403 });
         return { role: rec.role, op };
       }
     }
@@ -448,4 +455,109 @@ test('우리 반 수강·선생님, 세특 부탁 등: 선생님용 키에도 �
     else assert.equal(!r.ok && r.status, 403, `${name}: 선생님용 키 403`);
     assert.equal(opAllowed(fakeCtx('admin', true, open), op).ok, true, `${name}: 관리자용 키 됨`);
   }
+});
+
+
+/** Claude 커넥터: OAuth(동적 등록 + PKCE) → 학교 로그인 → 허락 → 토큰 → MCP */
+async function connectFlow(base: string, kind: 'teacher' | 'admin' | 'deny'): Promise<{ token?: string; redirect: string; clientId: string; verifier: string; code?: string }> {
+  const reg = await j(post(`${base}/oauth/register`, { client_name: 'Claude', redirect_uris: ['https://claude.ai/api/mcp/auth_callback'] }));
+  assert.equal(reg.status, 201);
+  const clientId = String(reg.body.client_id);
+  const verifier = 'v'.repeat(50);
+  const challenge = createHash('sha256').update(verifier).digest('base64url');
+  const q = new URLSearchParams({ response_type: 'code', client_id: clientId, redirect_uri: 'https://claude.ai/api/mcp/auth_callback', state: 'S1', code_challenge: challenge, code_challenge_method: 'S256' });
+  const a = await fetch(`${base}/oauth/authorize?${q}`, { redirect: 'manual' });
+  assert.equal(a.status, 302);
+  const ms = new URL(a.headers.get('location') || '');
+  assert.equal(ms.hostname, 'login.microsoftonline.com');
+  assert.match(ms.searchParams.get('redirect_uri') || '', /\/setup\/callback$/);
+  const cb = await fetch(`${base}/setup/callback?code=CODE&state=${ms.searchParams.get('state')}`);
+  const html = await cb.text();
+  assert.doesNotMatch(html, /rs[at]_[A-Za-z0-9_-]{43}/);
+  const m = /P="([A-Za-z0-9_-]+)"/.exec(html);
+  assert.ok(m, '허락 화면에 pendingId');
+  // 키 만들기 화면의 고르기로는 못 씀
+  assert.equal((await j(post(`${base}/setup/choose`, { pendingId: m![1], kind: 'admin' }))).status, 404);
+  return { clientId, verifier, ...(await approve(base, m![1], kind, clientId, verifier)) };
+}
+async function approve(base: string, pendingId: string, kind: string, clientId: string, verifier: string): Promise<{ token?: string; redirect: string; code?: string }> {
+  const ap = await j(post(`${base}/oauth/approve`, { pendingId, kind }));
+  assert.equal(ap.status, 200);
+  const back = new URL(String(ap.body.redirect));
+  assert.equal(`${back.origin}${back.pathname}`, 'https://claude.ai/api/mcp/auth_callback');
+  assert.equal(back.searchParams.get('state'), 'S1');
+  const code = back.searchParams.get('code') || undefined;
+  if (!code) return { redirect: back.toString() };
+  const tokenReq = (v: string): Promise<Response> =>
+    fetch(`${base}/oauth/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'authorization_code', code, client_id: clientId, redirect_uri: 'https://claude.ai/api/mcp/auth_callback', code_verifier: v }).toString()
+    });
+  const t = await j(tokenReq(verifier));
+  assert.equal(t.status, 200);
+  assert.equal(t.body.token_type, 'Bearer');
+  // 코드는 한 번만
+  assert.equal((await j(tokenReq(verifier))).body.error, 'invalid_grant');
+  return { token: String(t.body.access_token), redirect: back.toString(), code };
+}
+const rpc = (base: string, token: string | undefined, body: unknown): Promise<Response> =>
+  fetch(`${base}/mcp`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) });
+
+test('Claude 커넥터: OAuth로 연결하고 MCP 도구로 부르기(선생님)', async () => {
+  await withServer(async (base, calls) => {
+    const pr = await j(fetch(`${base}/.well-known/oauth-protected-resource`));
+    assert.match(String(pr.body.resource), /\/\/127\.0\.0\.1:\d+\/mcp$/);
+    const as = await j(fetch(`${base}/.well-known/oauth-authorization-server`));
+    assert.match(String(as.body.token_endpoint), /\/oauth\/token$/);
+    assert.deepEqual(as.body.code_challenge_methods_supported, ['S256']);
+    // 돌아갈 주소는 Claude만
+    assert.equal((await j(post(`${base}/oauth/register`, { redirect_uris: ['https://evil.example/cb'] }))).status, 400);
+    // 등록 안 된 클라이언트
+    assert.equal((await fetch(`${base}/oauth/authorize?client_id=rsc_nope&response_type=code`)).status, 400);
+
+    // 일반 선생님이 관리자용을 골라도 선생님용
+    const c = await connectFlow(base, 'admin');
+    assert.match(String(c.token), /^rst_/);
+
+    const no = await rpc(base, undefined, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+    assert.equal(no.status, 401);
+    assert.match(no.headers.get('www-authenticate') || '', /resource_metadata=".*\/\.well-known\/oauth-protected-resource"/);
+
+    const init = await j(rpc(base, c.token, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } }));
+    assert.equal((init.body.result as { protocolVersion: string }).protocolVersion, '2025-06-18');
+    const note = await rpc(base, c.token, { jsonrpc: '2.0', method: 'notifications/initialized' });
+    assert.equal(note.status, 202);
+    const tl = await j(rpc(base, c.token, { jsonrpc: '2.0', id: 2, method: 'tools/list' }));
+    const tools = (tl.body.result as { tools: { name: string; description: string; inputSchema: { required?: string[] }; annotations: { readOnlyHint: boolean } }[] }).tools;
+    assert.deepEqual(tools.map((t) => t.name), ['meals', 'send-chat']);
+    assert.equal(tools[0].annotations.readOnlyHint, true);
+    assert.match(tools[1].description, /확인을 받으세요/);
+    assert.deepEqual(tools[1].inputSchema.required, ['to', 'text']);
+
+    const call = await j(rpc(base, c.token, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'meals', arguments: { date: '2026-12-14' } } }));
+    const content = (call.body.result as { content: { text: string }[]; isError?: boolean }).content;
+    assert.deepEqual(JSON.parse(content[0].text), { role: 'teacher', op: 'meals' });
+    assert.deepEqual(calls[calls.length - 1], { op: 'meals', args: { date: '2026-12-14' } });
+    // 막힌 작업은 도구 오류로
+    const blocked = await j(rpc(base, c.token, { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'school-events', arguments: {} } }));
+    assert.equal((blocked.body.result as { isError: boolean }).isError, true);
+    // 없는 도구
+    const unknown = await j(rpc(base, c.token, { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'ops', arguments: {} } }));
+    assert.equal((unknown.body.error as { code: number }).code, -32602);
+    // 같은 토큰으로 기존 /v1도 됨(같은 키)
+    assert.equal((await j(fetch(`${base}/v1/key`, { headers: { Authorization: `Bearer ${c.token}` } }))).body.ok, true);
+  });
+});
+
+test('Claude 커넥터: 관리자는 고르고, 거절하면 코드 없음', async () => {
+  await withServer(async (base) => {
+    const a = await connectFlow(base, 'admin');
+    assert.match(String(a.token), /^rsa_/);
+    const t = await connectFlow(base, 'teacher');
+    assert.match(String(t.token), /^rst_/);
+    const d = await connectFlow(base, 'deny');
+    assert.equal(d.token, undefined);
+    assert.equal(new URL(d.redirect).searchParams.get('error'), 'access_denied');
+  }, 'admin');
 });

@@ -156,3 +156,42 @@ ${STYLE}</head><body>
 ${body}
 </body></html>`;
 }
+
+/** Claude 커넥터 연결: 학교 계정으로 로그인한 뒤 연결을 허락하는 화면(관리자는 권한 종류를 고름) */
+export function connectHtml(test: boolean, r: { pendingId?: string; name?: string; email?: string; admin?: boolean; client?: string; error?: string }): string {
+  const body = r.error
+    ? `<div class="box"><p class="warn">${esc(r.error)}</p><p class="muted">Claude 설정에서 커넥터 연결을 처음부터 다시 해 주세요.</p></div>`
+    : `<div class="box">
+  <p><b>${esc(r.client || 'Claude')}</b>이(가) 편의 기능 앱을 <b>${esc(r.name || '')}</b>(${esc(r.email || '')}) 선생님으로 쓰게 됩니다.</p>
+  <p class="muted">채팅 보내기·예약·투표처럼 바꾸거나 보내는 일은 선생님 이름으로 남습니다. 연결을 끊으려면 Claude 설정에서 커넥터를 지우세요.</p>
+  ${
+    r.admin
+      ? `<p><button id="pickT">선생님용으로 연결</button> 선생님이 앱에서 쓰는 기능(관리 기능 빼고)</p>
+  <p><button id="pickA" class="alt">관리자용으로 연결</button> 관리 기능까지. 꼭 필요할 때만</p>`
+      : `<p><button id="pickT">연결하기</button></p>`
+  }
+  <p><a href="#" class="small" id="deny">연결하지 않기</a></p>
+</div>
+<p class="warn" id="err"></p>
+<script>
+var $=function(i){return document.getElementById(i)};
+history.replaceState(null,'',location.pathname);
+var P=${JSON.stringify(r.pendingId || '').replace(/</g, '\\u003c')};
+function go(kind){
+  ['pickT','pickA'].forEach(function(i){if($(i))$(i).disabled=true});
+  fetch('/oauth/approve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pendingId:P,kind:kind})})
+    .then(function(r){return r.json()}).then(function(r){if(!r.ok){$('err').textContent=r.error;return}location.href=r.redirect})
+    .catch(function(e){$('err').textContent='연결하지 못했습니다: '+e});
+}
+$('pickT').onclick=function(){go('teacher')};
+if($('pickA'))$('pickA').onclick=function(){go('admin')};
+$('deny').onclick=function(ev){ev.preventDefault();go('deny')};
+</script>`;
+  return `<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>편의 기능 연결</title>
+${STYLE}</head><body>
+<h1>편의 기능 연결${test ? ' (테스트)' : ''}</h1>
+${body}
+</body></html>`;
+}

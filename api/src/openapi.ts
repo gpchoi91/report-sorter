@@ -1,7 +1,7 @@
 /** OpenAPI 3 설명서(작업 목록에서 만든다). 피클 같은 AI 비서가 읽고 부를 수 있게 */
 import { IParam, OPS } from './ops';
 
-function schemaOf(p: IParam): Record<string, unknown> {
+export function schemaOf(p: IParam): Record<string, unknown> {
   if (p.type === 'array' && p.items === 'file')
     return {
       type: 'array',

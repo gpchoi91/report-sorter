@@ -46,6 +46,18 @@ POST /v1/ops/<작업 이름>          본문: JSON 객체(받는 값). 읽기 �
 
 작업 목록과 받는 값은 `/guide`에 늘 최신으로 나옵니다.
 
+## Claude 커넥터로 연결 (MCP)
+
+Claude(claude.ai·데스크톱·모바일 앱)에서 키를 붙여 넣지 않고 **학교 계정 로그인만으로** 이 API를 쓰는 길입니다.
+
+- 주소: `<주소>/mcp` (Streamable HTTP, JSON-RPC). Claude 설정 › 커넥터 › **사용자 지정 커넥터 추가**에 이 주소만 넣으면 됩니다.
+- 로그인: Claude가 OAuth(인증 코드 + PKCE S256, 동적 클라이언트 등록)로 연결합니다. 학교 Microsoft 로그인 → 동의 화면(`연결하기`) → Claude로 돌아감. Microsoft 쪽은 `/setup/callback`을 그대로 쓰므로 **Entra 설정을 바꿀 필요가 없습니다.**
+- 권한: 키와 같습니다. 일반 선생님은 선생님용, 앱 관리자는 동의 화면에서 선생님용·관리자용을 고릅니다. 연결하면 그 계정 이름으로 `커넥터` 라벨이 붙은 키가 하나 생기고, Claude가 그 키를 토큰으로 씁니다. 끊으려면 `admin-key-revoke`나 그 토큰으로 `DELETE /v1/key`.
+- 도구: 그 키로 쓸 수 있는 작업(`/v1/ops`와 같음)이 그대로 MCP 도구가 됩니다. 바꾸거나 보내는 작업(`write: true`)은 도구 설명에 "부르기 전에 사용자 확인"을 달고 `destructiveHint`로 표시합니다.
+- 돌아갈 주소는 `https://claude.ai/api/mcp/auth_callback`, `https://claude.com/api/mcp/auth_callback`만 받습니다. 더 열려면 함수 앱 설정 `RS_MCP_REDIRECTS`(https, 쉼표로 구분).
+- 안내 주소: `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`. 키 없이 `/mcp`를 부르면 401과 `WWW-Authenticate: Bearer resource_metadata=...`.
+- 코드는 5분, 한 번만 쓸 수 있습니다. 등록한 클라이언트는 Blob `oauth-clients/`, 코드는 `oauth-codes/`에 둡니다(키 원문은 암호화).
+
 ## 테스트와 운영
 
 함수 앱 설정 `RS_APP_ENV`가 `test`면 웹 테스트 주소와 같이 `(테스트)` 폴더·목록만 쓰고 채팅은 나에게만 갑니다(`testGuard`). `production`이면 운영과 같습니다. 배포할 때 고릅니다.
