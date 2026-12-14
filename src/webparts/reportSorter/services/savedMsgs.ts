@@ -1,21 +1,41 @@
-import { Graph } from './graph';
+import { Graph, IDriveItem, encodePath, isStatus } from './graph';
 import type { ISavedMsg } from './directChat';
-import { IStoreLocation, readJsonTagged, updateJson, userGet, userSet } from './store';
+import { IStoreLocation, deleteOldVersions, flushUserData, readJsonTagged, updateJson, userFileRef, userGet, userSaveFailed, userSet } from './store';
 
 /**
- * 1:1 대화에서 '저장한 메시지'를 두는 곳: 로그인한 선생님 본인 OneDrive의 앱 폴더(/me/drive/special/approot).
- * 예전에는 공용 앱 설정 폴더의 사용자 설정 파일(모든 선생님이 열 수 있는 곳)에 두었다.
- * 개인 대화 내용이라 본인 폴더에만 두고, 본인 폴더를 못 쓰면 공용 폴더로 돌아가지 않는다(이 창에서만 유지).
+ * 1:1 대화에서 '저장한 메시지'를 두는 곳: 로그인한 선생님 본인 OneDrive의 정해진 폴더(SAVED_DIR).
+ *  - 예전(2.3.x)에는 공용 앱 설정 폴더의 사용자 설정 파일(모든 선생님이 열 수 있는 곳)에 두었다 → 처음 열 때 옮기고 지운다(그 파일의 지난 판도 지운다).
+ *  - 2.4.0 고침 판은 /me/drive/special/approot(앱 폴더)에 두었는데, 앱 폴더는 로그인한 앱 등록마다 달라서
+ *    SharePoint 페이지 버전과 Teams·웹 버전이 서로 다른 목록을 보았다(R1F-7) → 어느 버전에서 열든 같은 경로를 쓰고, 앱 폴더의 것은 옮긴다.
+ * 개인 대화 내용이라 본인 OneDrive에만 두고, 못 쓰면 공용 폴더로 돌아가지 않는다(이 창에서만 유지). 옛 공용 목록에서 지우기만은 된다(R1F-8).
  */
 
-/** 앱 폴더는 같은 회사의 다른 SharePoint 앱과 함께 쓰일 수 있어 하위 폴더에 둔다 */
-export const SAVED_REL = 'report-sorter/saved-messages.json';
+/** 본인 OneDrive 루트 아래 정해진 폴더(SharePoint 웹 파트·Teams·웹 모두 같은 곳) */
+export const SAVED_DIR = '앱 자료/대진고 편의 기능';
+export const SAVED_NAME = '저장한 메시지.json';
+/** 옛 자리: 앱 폴더(approot) 안. 앱 등록마다 다른 폴더라 열 때마다 확인해 옮긴다 */
+export const OLD_APPROOT_REL = 'report-sorter/saved-messages.json';
 /** 저장한 메시지 최대 수(최근 것만 남김) */
 export const SAVED_MAX = 200;
 
 interface ISavedFile {
   v: 1;
   items: ISavedMsg[];
+}
+
+/** 본인 OneDrive가 없다(아직 만들어지지 않았거나 라이선스가 다름) */
+export class NoOneDriveError extends Error {
+  public readonly code: string = 'noOneDrive';
+  public readonly status: number = 404;
+  constructor() {
+    super('내 OneDrive가 아직 없습니다. office.com에서 OneDrive를 한 번 열어 만든 뒤 다시 해 주세요.');
+    Object.setPrototypeOf(this, NoOneDriveError.prototype);
+    this.name = 'NoOneDriveError';
+  }
+}
+
+export function isNoOneDrive(e: unknown): boolean {
+  return !!e && typeof e === 'object' && (e as { code?: string }).code === 'noOneDrive';
 }
 
 const keyOf = (s: ISavedMsg): string => `${s.chatId}\n${s.msgId}`;
@@ -41,7 +61,7 @@ export function removeSaved(list: ISavedMsg[], chatId: string, msgId: string): I
   return list.filter((x) => !(x.chatId === chatId && x.msgId === msgId));
 }
 
-/** 옛 공용 파일의 목록을 합친다(겹치면 지금 것 우선, 저장한 때가 최근인 것 먼저, 최근 max개만) */
+/** 옛 목록을 합친다(겹치면 지금 것 우선, 저장한 때가 최근인 것 먼저, 최근 max개만) */
 export function mergeSaved(cur: ISavedMsg[], legacy: ISavedMsg[], max: number = SAVED_MAX): ISavedMsg[] {
   const seen: { [k: string]: boolean } = {};
   const out: ISavedMsg[] = [];
@@ -59,22 +79,29 @@ export function mergeSaved(cur: ISavedMsg[], legacy: ISavedMsg[], max: number = 
     .slice(0, max);
 }
 
-/** 본인 OneDrive 앱 폴더에 저장한 메시지를 읽고 쓴다 */
+/** 본인 OneDrive의 정해진 폴더에 저장한 메시지를 읽고 쓴다 */
 export class SavedMsgStore {
   private loc: Promise<IStoreLocation> | undefined;
+  /** 이 창에서 앱 폴더(approot)의 옛 목록을 이미 옮겼거나 없음을 확인했다 */
+  private oldDone: boolean = false;
 
   constructor(private graph: Graph) {}
 
-  /** 본인 OneDrive 앱 폴더(없으면 Graph가 만든다). 실패하면 다음에 다시 찾는다 */
+  /** 본인 OneDrive(없으면 NoOneDriveError). 실패하면 다음에 다시 찾는다 */
   private where(): Promise<IStoreLocation> {
     if (!this.loc) {
-      this.loc = this.graph
-        .call<{ id: string; parentReference?: { driveId?: string } }>('GET', '/me/drive/special/approot?$select=id,parentReference')
-        .then(async (it) => {
-          if (!it || !it.id) throw new Error('내 OneDrive 앱 폴더를 찾지 못했습니다.');
-          const driveId = (it.parentReference && it.parentReference.driveId) || (await this.graph.myDriveId());
-          return { driveId, folderId: it.id };
-        });
+      this.loc = this.graph.myDriveId().then(
+        (driveId) => {
+          if (!driveId) throw new NoOneDriveError();
+          return { driveId, path: SAVED_DIR };
+        },
+        (e) => {
+          // OneDrive가 아직 없는 분(처음 온 선생님, 다른 라이선스): 404·ResourceNotFound·mysite 없음
+          const code = String((e && (e as { code?: string }).code) || '');
+          if (isStatus(e, 404) || /ResourceNotFound|mysite/i.test(code)) throw new NoOneDriveError();
+          throw e;
+        }
+      );
     }
     // 실패하면 다음에 다시 찾는다(로그인·망이 잠깐 안 됐을 수 있음)
     return this.loc.catch((e) => {
@@ -83,10 +110,55 @@ export class SavedMsgStore {
     });
   }
 
-  /** 목록 읽기 */
+  /**
+   * 앱 폴더(approot)에 남은 옛 목록을 정해진 폴더로 옮기고 앱 폴더 쪽 파일을 지운다(이 창에서 한 번).
+   * 앱 폴더를 못 열면 이번에는 건너뛴다(다음에 다시 확인, 잃지 않게).
+   */
+  private async fromApproot(loc: IStoreLocation): Promise<void> {
+    if (this.oldDone) return;
+    let it: (IDriveItem & { parentReference?: { driveId?: string } }) | undefined;
+    try {
+      it = await this.graph.call<IDriveItem>('GET', `/me/drive/special/approot:${encodePath(`/${OLD_APPROOT_REL}`)}?$select=id,name,parentReference`);
+    } catch (e) {
+      if (isStatus(e, 404)) this.oldDone = true;
+      return;
+    }
+    if (!it || !it.id) {
+      this.oldDone = true;
+      return;
+    }
+    const driveId = (it.parentReference && it.parentReference.driveId) || loc.driveId;
+    const buf = await this.graph.call<unknown>('GET', `/drives/${driveId}/items/${it.id}/content`, undefined, undefined, undefined, true);
+    let raw: unknown;
+    try {
+      raw = buf instanceof ArrayBuffer ? JSON.parse(new TextDecoder('utf-8').decode(buf).trim() || '{}') : buf;
+    } catch {
+      raw = undefined;
+    }
+    const old = savedItems(raw);
+    if (old.length) await this.write(loc, (cur) => mergeSaved(cur, old));
+    // 옮긴 뒤 지운다(다음에 이 버전에서 열 때 지운 메시지가 되살아나지 않게)
+    await this.graph.call('DELETE', `/drives/${driveId}/items/${it.id}`).catch(() => undefined);
+    this.oldDone = true;
+  }
+
+  private async write(loc: IStoreLocation, fn: (list: ISavedMsg[]) => ISavedMsg[]): Promise<ISavedMsg[]> {
+    let out: ISavedMsg[] = [];
+    await updateJson<ISavedFile>(this.graph, loc, SAVED_NAME, (cur) => {
+      const before = savedItems(cur);
+      out = fn(before);
+      // 바뀐 것이 없으면 쓰지 않는다(파일이 없고 목록도 비었으면 만들지 않음)
+      if (JSON.stringify(before) === JSON.stringify(out)) return undefined;
+      return { v: 1, items: out };
+    });
+    return out;
+  }
+
+  /** 목록 읽기(앱 폴더의 옛 목록이 있으면 먼저 옮김) */
   public async list(): Promise<ISavedMsg[]> {
     const loc = await this.where();
-    return savedItems((await readJsonTagged<ISavedFile>(this.graph, loc, SAVED_REL)).value);
+    await this.fromApproot(loc).catch(() => undefined);
+    return savedItems((await readJsonTagged<ISavedFile>(this.graph, loc, SAVED_NAME)).value);
   }
 
   /**
@@ -95,15 +167,8 @@ export class SavedMsgStore {
    */
   public async update(fn: (list: ISavedMsg[]) => ISavedMsg[]): Promise<ISavedMsg[]> {
     const loc = await this.where();
-    let out: ISavedMsg[] = [];
-    await updateJson<ISavedFile>(this.graph, loc, SAVED_REL, (cur) => {
-      const before = savedItems(cur);
-      out = fn(before);
-      // 바뀐 것이 없으면 쓰지 않는다(파일이 없고 목록도 비었으면 만들지 않음)
-      if (JSON.stringify(before) === JSON.stringify(out)) return undefined;
-      return { v: 1, items: out };
-    });
-    return out;
+    await this.fromApproot(loc).catch(() => undefined);
+    return this.write(loc, fn);
   }
 
   /**
@@ -118,14 +183,81 @@ export class SavedMsgStore {
   }
 }
 
+// ---------------------------------------------------------------- 옛 공용 목록(사용자 설정 파일)
+
+/** 공용 사용자 설정 파일에 아직 남은 옛 목록(옮기지 못한 분) */
+export function legacySaved(): ISavedMsg[] {
+  return (userGet('savedMsgs') || []).filter(isSaved);
+}
+
+/**
+ * 옛 공용 목록에서는 빼기만 한다(fn이 남긴 것만 남김, 새로 넣지 않음): OneDrive를 못 쓰는 분도
+ * 저장을 취소한 개인 대화가 공용 파일에서 지워지게(R1F-8). 바뀌었으면 true
+ */
+export function trimLegacySaved(fn: (list: ISavedMsg[]) => ISavedMsg[]): boolean {
+  const old = legacySaved();
+  if (!old.length) return false;
+  const keep: { [k: string]: boolean } = {};
+  fn(old).forEach((s) => (keep[keyOf(s)] = true));
+  const next = old.filter((s) => keep[keyOf(s)]);
+  if (next.length === old.length) return false;
+  userSet('savedMsgs', next.length ? next : undefined);
+  userSet('savedVersionsLeft', true);
+  return true;
+}
+
+/** 옛 공용 목록 모두 지우기(그 파일의 지난 판 정리는 cleanLegacyVersions). 지울 것이 있었으면 true */
+export function clearLegacySaved(): boolean {
+  if (userGet('savedMsgs') === undefined) return false;
+  userSet('savedMsgs', undefined);
+  userSet('savedVersionsLeft', true);
+  return true;
+}
+
+/** 공용 파일 판 기록 정리 결과: done = 지움, none = 지울 판 없음, manual = 지우지 못해 관리자가 정리해야 함 */
+export type CleanResult = 'done' | 'none' | 'manual';
+let lastClean: CleanResult | undefined;
+
+/** 이 창에서 마지막으로 해 본 판 기록 정리 결과(화면 안내용) */
+export function legacyCleanResult(): CleanResult | undefined {
+  return lastClean;
+}
+
+/**
+ * 옛 목록을 공용 사용자 설정 파일에서 뺀 뒤: 그 파일의 지난 판(옛 내용이 남아 있고, 폴더를 읽을 수 있는 분은 판 기록도 봄)을 지운다(R1F-6).
+ * 뺀 내용이 파일에 먼저 저장된 뒤에만 한다. 본인이 지울 수 없으면 'manual'(관리자 안내)이고, 표시를 남겨 다음에 다시 해 본다.
+ */
+export async function cleanLegacyVersions(graph: Graph): Promise<CleanResult | undefined> {
+  if (!userGet('savedVersionsLeft')) return undefined;
+  await flushUserData();
+  const ref = userFileRef();
+  // 뺀 내용을 아직 저장하지 못했거나 옛 목록이 남아 있으면(지금 판에 옛 내용이 있음) 지난 판을 지워도 소용없다: 다음에
+  if (!ref || userSaveFailed() || legacySaved().length) return undefined;
+  const r = await deleteOldVersions(graph, ref.loc, ref.rel).catch((): CleanResult => 'manual');
+  lastClean = r;
+  if (r !== 'manual') {
+    userSet('savedVersionsLeft', undefined);
+    await flushUserData();
+  }
+  return r;
+}
+
 /**
  * 앱을 열 때 한 번(1:1 대화를 열지 않는 선생님도): 공용 사용자 설정에 옛 '저장한 메시지'가 남아 있으면 본인 폴더로 옮기고 공용 쪽에서 지운다.
- * 옛 목록이 없으면 아무것도 부르지 않는다. 옮기지 못하면 공용 쪽을 그대로 둔다(다음에 다시 옮김, 잃지 않게).
+ * 옛 목록이 없으면 옮기지 않는다. 옮기지 못하면 공용 쪽을 그대로 둔다(다음에 다시 옮김, 잃지 않게).
+ * 옮긴 뒤에는 그 파일의 지난 판도 지운다(못 지우면 다음에 다시 해 보고, 화면에 관리자 안내).
  */
 export async function migrateLegacySaved(graph: Graph): Promise<boolean> {
-  const legacy = userGet('savedMsgs');
-  if (!legacy || !legacy.length) return false;
+  const legacy = legacySaved();
+  if (!legacy.length) {
+    // 옮긴 뒤 판 정리를 끝내지 못했던 분: 다시 해 본다(표시가 없으면 아무것도 부르지 않음)
+    await cleanLegacyVersions(graph).catch(() => undefined);
+    return false;
+  }
   const r = await new SavedMsgStore(graph).load(legacy);
-  if (r.migrated) userSet('savedMsgs', undefined);
+  if (r.migrated) {
+    clearLegacySaved();
+    await cleanLegacyVersions(graph).catch(() => undefined);
+  }
   return r.migrated;
 }

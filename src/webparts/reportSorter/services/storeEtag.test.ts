@@ -3,16 +3,17 @@
  *  - E-3 store: readJsonTagged · writeJsonIf · updateJson (StoreConflictError)
  *  - W-1 주간 계획: 같은 부서를 둘이 고쳐 저장하면 나중 저장이 앞 저장을 덮지 않는다
  *  - W-2 주간 계획: 부서 칸을 못 읽으면 저장을 막는다
- *  - M-3 저장한 메시지: 공용 설정 폴더가 아닌 본인 OneDrive 앱 폴더에, 옛 목록은 옮기고 지운다
+ *  - M-3 저장한 메시지: 공용 설정 폴더가 아닌 본인 OneDrive의 정해진 폴더에, 옛 목록은 옮기고 지운다
+ *  - R1C-11 판(eTag)이 없는 파일: 보호를 끄지 않고 다시 읽어 내용이 같을 때만 쓴다
+ *  - R1C-5 주간 계획 판은 부서·주마다 따로
+ *  - R1F-6·7·8 저장한 메시지: 지난 판 지우기, 앱 폴더(approot)에서 옮기기, OneDrive 없는 분
  */
 import { TextDecoder as NodeTextDecoder, TextEncoder as NodeTextEncoder } from 'util';
-import * as fs from 'fs';
-import * as path from 'path';
 import type { Graph, IDriveItem } from './graph';
 import type { ISavedMsg } from './directChat';
-import { isStoreConflict, readJson, readJsonTagged, StoreConflictError, updateJson, writeJson, writeJsonIf } from './store';
-import { IWpEntry, readEntryTagged, saveEntryIf } from './weeklyPlan';
-import { addSaved, mergeSaved, removeSaved, SAVED_REL, SavedMsgStore, savedItems } from './savedMsgs';
+import { deleteOldVersions, isStoreConflict, jsonSum, readJson, readJsonTagged, StoreConflictError, updateJson, writeJson, writeJsonIf } from './store';
+import { IWpEntry, WP_FOLDER, WpTagBook, readEntryTagged, saveEntryIf } from './weeklyPlan';
+import { addSaved, isNoOneDrive, mergeSaved, OLD_APPROOT_REL, removeSaved, SAVED_DIR, SAVED_NAME, SavedMsgStore, savedItems } from './savedMsgs';
 import type { IAppSettings } from './config';
 
 const g0 = global as unknown as { TextEncoder?: unknown; TextDecoder?: unknown };
@@ -45,6 +46,15 @@ class FakeDrive {
   public lostResponse = false;
   public readError: Error | undefined;
   public approotError: Error | undefined;
+  /** 내 OneDrive 찾기 실패(OneDrive 없음 404, 권한 403 등) */
+  public myDriveError: Error | undefined;
+  /** 판(eTag)을 주지 않는 서버처럼 */
+  public noETag = false;
+  /** 지난 판 지우기를 막음(권한·지원 안 함) */
+  public versionDeleteError: Error | undefined;
+  /** 지운 지난 판(파일 id/판 번호) */
+  public deletedVersions: string[] = [];
+  public deleted: string[] = [];
   private seq = 0;
 
   public put(key: string, text: string): IFile {
@@ -62,7 +72,7 @@ class FakeDrive {
     return this.files[key] && this.files[key].text;
   }
   private meta(f: IFile): IDriveItem {
-    return { id: f.id, name: f.key.split('/').pop() || '', webUrl: '', eTag: `"{${f.id}},${f.ver}"` } as IDriveItem;
+    return { id: f.id, name: f.key.split('/').pop() || '', webUrl: '', eTag: this.noETag ? undefined : `"{${f.id}},${f.ver}"` } as IDriveItem;
   }
   private byId(id: string): IFile | undefined {
     return Object.keys(this.files)
@@ -86,15 +96,40 @@ class FakeDrive {
     return f ? this.meta(f) : undefined;
   }
   async call<T>(method: string, p: string): Promise<T> {
-    if (method === 'GET' && p.indexOf('/me/drive/special/approot') === 0) {
+    if (method === 'GET' && p.indexOf('/me/drive/special/approot:') === 0) {
       if (this.approotError) throw this.approotError;
-      return { id: 'APPROOT', parentReference: { driveId: 'MYDRIVE' } } as unknown as T;
+      const rel = decodeURIComponent(p.slice('/me/drive/special/approot:/'.length).split('?')[0]);
+      const f = this.files[`APPROOT/${rel}`];
+      if (!f) throw status(404);
+      return { ...this.meta(f), parentReference: { driveId: 'MYDRIVE' } } as unknown as T;
     }
     const m = /^\/drives\/[^/]+\/items\/([^/]+)\/content$/.exec(p);
     if (method === 'GET' && m) {
       const f = this.byId(m[1]);
       if (!f) throw status(404);
       return enc(f.text) as unknown as T;
+    }
+    const v = /^\/drives\/[^/]+\/items\/([^/]+)\/versions(?:\/([^/]+))?$/.exec(p);
+    if (v && method === 'GET' && !v[2]) {
+      const f = this.byId(v[1]);
+      if (!f) throw status(404);
+      const value: { id: string }[] = [];
+      for (let n = f.ver; n >= 1; n--) if (this.deletedVersions.indexOf(`${f.id}/${n}.0`) < 0) value.push({ id: `${n}.0` });
+      return { value } as unknown as T;
+    }
+    if (v && method === 'DELETE' && v[2]) {
+      if (this.versionDeleteError) throw this.versionDeleteError;
+      this.deletedVersions.push(`${v[1]}/${decodeURIComponent(v[2])}`);
+      return undefined as unknown as T;
+    }
+    const del = /^\/drives\/[^/]+\/items\/([^/]+)$/.exec(p);
+    if (method === 'DELETE' && del) {
+      const f = this.byId(del[1]);
+      if (f) {
+        delete this.files[f.key];
+        this.deleted.push(f.key);
+      }
+      return undefined as unknown as T;
     }
     throw new Error(`예상하지 못한 호출 ${method} ${p}`);
   }
@@ -137,6 +172,7 @@ class FakeDrive {
     return enc(f.text);
   }
   async myDriveId(): Promise<string> {
+    if (this.myDriveError) throw this.myDriveError;
     return 'MYDRIVE';
   }
 }
@@ -331,17 +367,101 @@ describe('W-2 부서 칸을 못 읽으면 저장 막기', () => {
     d.readError = status(503, 'busy');
     await expect(readEntryTagged(asGraph(d), DATA, MON, 'd1')).rejects.toMatchObject({ status: 503 });
   });
-  it('W2-02 화면: 읽기 실패 상태가 있고, 저장·지난주·Copilot 단추와 저장 함수가 그 상태에서 막힌다', () => {
-    const src = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/WeeklyPlanView.tsx'), 'utf8');
-    expect(src).toMatch(/setLoadErr\(`\$\{dept\.name\} 계획을 읽지 못해/);
-    // 저장 함수 첫머리에서 막는다(밖의 '저장하고 넘어가기'도 같은 함수)
-    expect(src).toMatch(/const save = async \(\): Promise<boolean> => \{\s*\/\/[^\n]*\n\s*if \(loadErr \|\| entry === null\)/);
-    expect((src.match(/entry === null \|\| !!loadErr\}/g) || []).length).toBe(3);
-    // 판을 보고 저장하고, 판 없이 덮어쓰는 saveEntry는 쓰지 않는다
-    expect(src).toMatch(/saveEntryIf\(graph, data\.settingsLoc, e, tagRef\.current\)/);
-    expect(src).not.toMatch(/\bsaveEntry\(/);
-    expect(src).toMatch(/다시 읽기/);
-    expect(src).toMatch(/다시 불러오기/);
+  it('W2-02 판 장부: 읽는 중·읽지 못한 칸은 판을 모름(known=false)이라 화면이 저장하지 않는다', () => {
+    const book = new WpTagBook();
+    expect(book.get(MON, 'd1')).toEqual({ known: false, tag: undefined });
+    // 읽었는데 아직 아무도 안 쓴 칸: 판은 없지만 안다(새로 만들기만 허용)
+    book.set(MON, 'd1', undefined);
+    expect(book.get(MON, 'd1')).toEqual({ known: true, tag: undefined });
+    // 다시 읽기 시작: 잊는다
+    book.forget(MON, 'd1');
+    expect(book.get(MON, 'd1').known).toBe(false);
+  });
+});
+
+describe('R1C-5 주간 계획 판은 부서·주마다 따로', () => {
+  it('R1C5-01 부서를 바꿔도 앞 부서의 판으로 다른 부서 파일을 저장하지 않는다', async () => {
+    const d = new FakeDrive();
+    const book = new WpTagBook();
+    // 교무부를 읽고 저장해 판을 받은 뒤, 연구부를 읽었다
+    const a = await readEntryTagged(asGraph(d), DATA, MON, 'd1');
+    book.set(MON, 'd1', a.tag);
+    book.set(MON, 'd1', await saveEntryIf(asGraph(d), LOC, entryOf('교무', '가'), book.get(MON, 'd1').tag));
+    d.put(`F/${WP_FOLDER}/${MON}/d2.json`, JSON.stringify({ ...entryOf('연구 원래', '나'), deptId: 'd2' }));
+    const b = await readEntryTagged(asGraph(d), DATA, MON, 'd2');
+    book.set(MON, 'd2', b.tag);
+    // 연구부 저장은 연구부의 판으로(교무부 판이 섞이지 않음)
+    expect(book.get(MON, 'd2').tag).toEqual(b.tag);
+    expect(book.get(MON, 'd1').tag).not.toEqual(b.tag);
+    const next = await saveEntryIf(asGraph(d), LOC, { ...entryOf('연구 고침', '나'), deptId: 'd2' }, book.get(MON, 'd2').tag);
+    book.set(MON, 'd2', next);
+    // 교무부 판은 그대로 쓸 수 있다
+    await saveEntryIf(asGraph(d), LOC, entryOf('교무 둘째', '가'), book.get(MON, 'd1').tag);
+    expect(d.text(`F/${WP_FOLDER}/${MON}/d1.json`)).toContain('교무 둘째');
+    expect(d.text(`F/${WP_FOLDER}/${MON}/d2.json`)).toContain('연구 고침');
+  });
+  it('R1C5-02 다른 주의 판도 따로', () => {
+    const book = new WpTagBook();
+    book.set(MON, 'd1', { itemId: 'A', eTag: '1' });
+    book.set('2026-12-21', 'd1', { itemId: 'B', eTag: '2' });
+    expect(book.get(MON, 'd1').tag).toEqual({ itemId: 'A', eTag: '1' });
+    expect(book.get('2026-12-21', 'd1').tag).toEqual({ itemId: 'B', eTag: '2' });
+    expect(book.get(MON, 'd2').known).toBe(false);
+  });
+});
+
+describe('R1C-11 판(eTag)이 없는 파일', () => {
+  it('R1C11-01 판이 없으면 내용 지문(sum)을 두고, 그사이 바뀌었으면 충돌로 멈춘다(덮어쓰지 않음)', async () => {
+    const d = new FakeDrive();
+    d.noETag = true;
+    d.put('F/a.json', '{"n":1}');
+    const r = await readJsonTagged(asGraph(d), LOC, 'a.json');
+    expect(r.tag && r.tag.eTag).toBe('');
+    expect(r.tag && r.tag.sum).toBe(jsonSum({ n: 1 }));
+    d.put('F/a.json', '{"n":"남의 저장"}');
+    await expect(writeJsonIf(asGraph(d), LOC, 'a.json', { n: 2 }, r.tag)).rejects.toBeInstanceOf(StoreConflictError);
+    expect(JSON.parse(d.text('F/a.json') || '')).toEqual({ n: '남의 저장' });
+  });
+  it('R1C11-02 판이 없어도 내용이 그대로면 쓴다', async () => {
+    const d = new FakeDrive();
+    d.noETag = true;
+    d.put('F/a.json', '{"n":1}');
+    const r = await readJsonTagged(asGraph(d), LOC, 'a.json');
+    await writeJsonIf(asGraph(d), LOC, 'a.json', { n: 2 }, r.tag);
+    expect(JSON.parse(d.text('F/a.json') || '')).toEqual({ n: 2 });
+  });
+  it('R1C11-03 지문(sum)도 없는 빈 판은 충돌로 본다(보호를 조용히 끄지 않음)', async () => {
+    const d = new FakeDrive();
+    d.put('F/a.json', '{"n":1}');
+    const r = await readJsonTagged(asGraph(d), LOC, 'a.json');
+    const bare = { itemId: (r.tag && r.tag.itemId) || '', eTag: '' };
+    await expect(writeJsonIf(asGraph(d), LOC, 'a.json', { n: 2 }, bare)).rejects.toBeInstanceOf(StoreConflictError);
+    expect(JSON.parse(d.text('F/a.json') || '')).toEqual({ n: 1 });
+  });
+  it('R1C11-04 jsonSum은 내용이 다르면 다르다', () => {
+    expect(jsonSum({ a: 1 })).toBe(jsonSum({ a: 1 }));
+    expect(jsonSum({ a: 1 })).not.toBe(jsonSum({ a: 2 }));
+  });
+});
+
+describe('R1F-6 파일의 지난 판 지우기', () => {
+  it('R1F6-01 지금 판만 남기고 지운다(done), 지울 판이 없으면 none, 파일이 없어도 none', async () => {
+    const d = new FakeDrive();
+    expect(await deleteOldVersions(asGraph(d), LOC, 'u.json')).toBe('none');
+    const f = d.put('F/u.json', '{"n":1}');
+    expect(await deleteOldVersions(asGraph(d), LOC, 'u.json')).toBe('none');
+    d.put('F/u.json', '{"n":2}');
+    d.put('F/u.json', '{"n":3}');
+    expect(await deleteOldVersions(asGraph(d), LOC, 'u.json')).toBe('done');
+    expect(d.deletedVersions.sort()).toEqual([`${f.id}/1.0`, `${f.id}/2.0`]);
+    expect(await deleteOldVersions(asGraph(d), LOC, 'u.json')).toBe('none');
+  });
+  it('R1F6-02 지울 수 없으면 manual(관리자 안내)', async () => {
+    const d = new FakeDrive();
+    d.put('F/u.json', '{"n":1}');
+    d.put('F/u.json', '{"n":2}');
+    d.versionDeleteError = status(403, 'denied');
+    expect(await deleteOldVersions(asGraph(d), LOC, 'u.json')).toBe('manual');
   });
 });
 
@@ -357,9 +477,10 @@ const msg = (id: string, savedAt: string, text: string = '개인 대화'): ISave
   text,
   savedAt
 });
-const PRIVATE_KEY = `APPROOT/${SAVED_REL}`;
+const PRIVATE_KEY = `root/${SAVED_DIR}/${SAVED_NAME}`;
+const OLD_KEY = `APPROOT/${OLD_APPROOT_REL}`;
 
-describe('M-3 저장한 메시지를 본인 OneDrive 앱 폴더에', () => {
+describe('M-3 저장한 메시지를 본인 OneDrive의 정해진 폴더에', () => {
   it('M3-01 처음 열 때 옛 공용 목록을 본인 폴더로 옮긴다(migrated=true)', async () => {
     const d = new FakeDrive();
     const s = new SavedMsgStore(asGraph(d));
@@ -368,7 +489,7 @@ describe('M-3 저장한 메시지를 본인 OneDrive 앱 폴더에', () => {
     expect(r.items.map((x) => x.msgId)).toEqual(['m2', 'm1']);
     expect(savedItems(JSON.parse(d.text(PRIVATE_KEY) || '')).length).toBe(2);
     // 공용 설정 폴더(F)에는 아무것도 쓰지 않았다
-    expect(d.writes.every((k) => k.indexOf('APPROOT/') === 0)).toBe(true);
+    expect(d.writes.every((k) => k === PRIVATE_KEY)).toBe(true);
   });
   it('M3-02 옛 목록이 없으면 읽기만(파일도 만들지 않음)', async () => {
     const d = new FakeDrive();
@@ -396,13 +517,13 @@ describe('M-3 저장한 메시지를 본인 OneDrive 앱 폴더에', () => {
   });
   it('M3-05 본인 폴더를 못 쓰면 실패를 알리고 공용 폴더로 돌아가지 않는다', async () => {
     const d = new FakeDrive();
-    d.approotError = status(403, 'denied');
+    d.myDriveError = status(403, 'denied');
     const s = new SavedMsgStore(asGraph(d));
     await expect(s.load([msg('m1', '2026-12-01')])).rejects.toMatchObject({ status: 403 });
     await expect(s.update((l) => addSaved(l, msg('m2', '2026-12-02')))).rejects.toMatchObject({ status: 403 });
     expect(d.writes).toEqual([]);
     // 다음에는 다시 찾는다
-    d.approotError = undefined;
+    d.myDriveError = undefined;
     await s.update((l) => addSaved(l, msg('m2', '2026-12-02')));
     expect(d.writes).toEqual([PRIVATE_KEY]);
   });
@@ -434,26 +555,118 @@ describe('M-3 저장한 메시지를 본인 OneDrive 앱 폴더에', () => {
     d.put(userKey, JSON.stringify({ help: true, savedMsgs: [msg('m1', '2026-12-01', '비밀 대화')] }));
     await store.initUserData(asGraph(d), LOC, 'a@b.kr');
     // 본인 폴더를 못 쓰면 공용 쪽을 지우지 않는다(잃지 않게)
-    d.approotError = status(500, 'down');
+    d.myDriveError = status(500, 'down');
     await expect(saved.migrateLegacySaved(asGraph(d))).rejects.toMatchObject({ status: 500 });
     await store.flushUserData();
     expect(d.text(userKey)).toContain('비밀 대화');
-    d.approotError = undefined;
+    d.myDriveError = undefined;
     expect(await saved.migrateLegacySaved(asGraph(d))).toBe(true);
     await new Promise((resolve) => setTimeout(resolve, 900));
     await store.flushUserData();
     expect(d.text(userKey)).not.toContain('비밀 대화');
     expect(JSON.parse(d.text(userKey) || '{}').help).toBe(true);
     expect(d.text(PRIVATE_KEY)).toContain('비밀 대화');
+    // 옛 내용이 남은 공용 파일의 지난 판도 지웠다(R1F-6)
+    expect(d.deletedVersions.length).toBeGreaterThan(0);
+    expect(saved.legacyCleanResult()).toBe('done');
     // 이제 옮길 것이 없으면 아무것도 부르지 않는다
     const before = d.writes.length;
     expect(await saved.migrateLegacySaved(asGraph(d))).toBe(false);
     expect(d.writes.length).toBe(before);
   });
-  it('M3-07 화면: 저장한 메시지를 공용 사용자 설정에 새로 쓰지 않는다(옮긴 뒤 지우기만)', () => {
-    const src = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/DirectChatView.tsx'), 'utf8');
-    const sets = src.match(/userSet\('savedMsgs',[^)]*\)/g) || [];
-    expect(sets).toEqual(["userSet('savedMsgs', undefined)"]);
-    expect(src).toMatch(/savedStore\s*\.update\(/);
+  it('M3-07 공용 사용자 설정의 옛 목록은 빼기만 하고(새로 넣지 않음), 모두 지우기도 된다(R1F-8)', async () => {
+    type StoreMod = typeof import('./store');
+    type SavedMod = typeof import('./savedMsgs');
+    let st: StoreMod | undefined;
+    let sv: SavedMod | undefined;
+    jest.isolateModules(() => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      st = require('./store') as StoreMod;
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      sv = require('./savedMsgs') as SavedMod;
+    });
+    const store = st as StoreMod;
+    const saved = sv as SavedMod;
+    const d = new FakeDrive();
+    const userKey = `F/${store.userFileName('c@d.kr')}`;
+    d.put(userKey, JSON.stringify({ savedMsgs: [msg('m1', '2026-12-01', '첫 대화'), msg('m2', '2026-12-02', '둘째 대화')] }));
+    await store.initUserData(asGraph(d), LOC, 'c@d.kr');
+    expect(saved.legacySaved().map((x) => x.msgId)).toEqual(['m1', 'm2']);
+    // 새로 저장하려 해도 공용 쪽에는 넣지 않는다
+    expect(saved.trimLegacySaved((l) => addSaved(l, msg('m3', '2026-12-03')))).toBe(false);
+    // 저장 취소는 공용 쪽에서도 빠진다(OneDrive가 없는 분도)
+    expect(saved.trimLegacySaved((l) => removeSaved(l, 'c1', 'm1'))).toBe(true);
+    expect(saved.legacySaved().map((x) => x.msgId)).toEqual(['m2']);
+    // 하나가 남아 있는 동안은 지난 판을 지워도 소용없어 하지 않는다
+    expect(await saved.cleanLegacyVersions(asGraph(d))).toBeUndefined();
+    expect(d.text(userKey)).not.toContain('첫 대화');
+    // 모두 지우기 → 저장된 뒤 지난 판도 지운다
+    expect(saved.clearLegacySaved()).toBe(true);
+    expect(saved.clearLegacySaved()).toBe(false);
+    expect(await saved.cleanLegacyVersions(asGraph(d))).toBe('done');
+    expect(d.text(userKey)).not.toContain('둘째 대화');
+    // 표시를 지웠으니 다음에는 아무것도 하지 않는다
+    expect(await saved.cleanLegacyVersions(asGraph(d))).toBeUndefined();
+  });
+  it('M3-09 지난 판을 지울 수 없으면 manual(관리자 안내)이고 다음에 다시 해 본다', async () => {
+    type StoreMod = typeof import('./store');
+    type SavedMod = typeof import('./savedMsgs');
+    let st: StoreMod | undefined;
+    let sv: SavedMod | undefined;
+    jest.isolateModules(() => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      st = require('./store') as StoreMod;
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      sv = require('./savedMsgs') as SavedMod;
+    });
+    const store = st as StoreMod;
+    const saved = sv as SavedMod;
+    const d = new FakeDrive();
+    const userKey = `F/${store.userFileName('e@f.kr')}`;
+    d.put(userKey, JSON.stringify({ savedMsgs: [msg('m1', '2026-12-01')] }));
+    await store.initUserData(asGraph(d), LOC, 'e@f.kr');
+    d.versionDeleteError = status(403, 'denied');
+    expect(await saved.migrateLegacySaved(asGraph(d))).toBe(true);
+    expect(saved.legacyCleanResult()).toBe('manual');
+    d.versionDeleteError = undefined;
+    expect(await saved.migrateLegacySaved(asGraph(d))).toBe(false);
+    expect(saved.legacyCleanResult()).toBe('done');
+  });
+  it('M3-10 OneDrive가 없는 분은 NoOneDriveError(공용 폴더로 돌아가지 않음)', async () => {
+    const d = new FakeDrive();
+    d.myDriveError = status(404, 'ResourceNotFound');
+    const s = new SavedMsgStore(asGraph(d));
+    let err: unknown;
+    try {
+      await s.load([msg('m1', '2026-12-01')]);
+    } catch (e) {
+      err = e;
+    }
+    expect(isNoOneDrive(err)).toBe(true);
+    expect((err as Error).message).toMatch(/OneDrive/);
+    expect(d.writes).toEqual([]);
+  });
+  it('M3-11 앱 폴더(approot)에 둔 2.4.0 목록은 정해진 폴더로 옮기고 지운다(R1F-7)', async () => {
+    const d = new FakeDrive();
+    d.put(PRIVATE_KEY, JSON.stringify({ v: 1, items: [msg('웹', '2026-12-05')] }));
+    d.put(OLD_KEY, JSON.stringify({ v: 1, items: [msg('웹파트', '2026-12-04'), msg('웹', '2026-12-05')] }));
+    const list = await new SavedMsgStore(asGraph(d)).list();
+    expect(list.map((x) => x.msgId)).toEqual(['웹', '웹파트']);
+    expect(d.text(OLD_KEY)).toBeUndefined();
+    expect(d.deleted).toEqual([OLD_KEY]);
+    // 다시 열어도 옛 자리는 없으니 그대로
+    const again = await new SavedMsgStore(asGraph(d)).list();
+    expect(again.map((x) => x.msgId)).toEqual(['웹', '웹파트']);
+  });
+  it('M3-12 앱 폴더를 못 열면 이번에는 건너뛰고 지금 목록은 보인다(옛 것은 지우지 않음)', async () => {
+    const d = new FakeDrive();
+    d.put(PRIVATE_KEY, JSON.stringify({ v: 1, items: [msg('웹', '2026-12-05')] }));
+    d.put(OLD_KEY, JSON.stringify({ v: 1, items: [msg('웹파트', '2026-12-04')] }));
+    d.approotError = status(503, 'busy');
+    const s = new SavedMsgStore(asGraph(d));
+    expect((await s.list()).map((x) => x.msgId)).toEqual(['웹']);
+    expect(d.text(OLD_KEY)).toBeDefined();
+    d.approotError = undefined;
+    expect((await s.list()).map((x) => x.msgId)).toEqual(['웹', '웹파트']);
   });
 });

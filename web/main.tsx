@@ -8,7 +8,7 @@ const SIGNED_OUT_KEY = 'reportSorter.signedOut';
 import { Graph } from '../src/webparts/reportSorter/services/graph';
 import { IAppConfig, envConfig } from '../src/webparts/reportSorter/services/config';
 import { isTestEnv, setAppEnv } from '../src/webparts/reportSorter/services/env';
-import { APP_VERSION } from '../src/webparts/reportSorter/services/version';
+import { APP_VERSION, NEW_VERSION_TEXT } from '../src/webparts/reportSorter/services/version';
 import { IGuardLog, guardLogs, onGuardLog } from '../src/webparts/reportSorter/services/testGuard';
 import { app, nestedAppAuth } from '@microsoft/teams-js';
 import { MsalTokenProvider, initTeams, loadWebConfig, loginErrorText } from './auth';
@@ -57,6 +57,29 @@ function TestBanner(): React.ReactElement | null {
   );
 }
 
+/**
+ * 앱이 새 버전으로 배포되어 오래 열어 둔 화면이 필요한 조각을 못 받으면(W-47) 새로 고치라고 알린다.
+ * (오류는 그대로 두어 그 기능도 '새 버전' 안내를 보이게 한다)
+ */
+function NewVersionBanner(): React.ReactElement | null {
+  const [on, setOn] = React.useState(false);
+  React.useEffect(() => {
+    const f = (): void => setOn(true);
+    window.addEventListener('vite:preloadError', f);
+    return () => window.removeEventListener('vite:preloadError', f);
+  }, []);
+  if (!on) return null;
+  return (
+    <MessageBar
+      messageBarType={MessageBarType.warning}
+      isMultiline
+      actions={<PrimaryButton text="새로 고침" onClick={() => window.location.reload()} />}
+    >
+      {NEW_VERSION_TEXT}
+    </MessageBar>
+  );
+}
+
 initializeIcons();
 
 function App(): React.ReactElement {
@@ -77,6 +100,9 @@ function App(): React.ReactElement {
     () => new URLSearchParams(window.location.search).get('feature') || undefined
   );
   const graph = React.useMemo(() => (provider ? new Graph(provider) : undefined), [provider]);
+  /** 쓰는 중에 조용한 로그인이 끊겨 [다시 로그인]이 필요함(W-45) */
+  const [relogin, setRelogin] = React.useState<string | undefined>();
+  React.useEffect(() => (provider ? provider.onNeedLogin(() => setRelogin('로그인이 끊겼습니다. [다시 로그인]을 눌러 주세요. 쓰던 내용은 그대로 있습니다.')) : undefined), [provider]);
 
   React.useEffect(() => {
     document.body.style.background = dark ? '#1f1f1f' : '#f5f5f5';
@@ -179,22 +205,38 @@ function App(): React.ReactElement {
     if (!full)
       setNotice('로그아웃 창이 막혀 이 브라우저의 로그인 정보만 지웠습니다. 공용 컴퓨터라면 브라우저 창을 모두 닫아 주세요.');
   };
+  const again = async (): Promise<void> => {
+    try {
+      await provider.login();
+      setRelogin(undefined);
+    } catch (e) {
+      setRelogin(loginErrorText(e));
+    }
+  };
   return (
-    <ReportSorter
-      graph={graph!}
-      config={CONFIG}
-      isDarkTheme={dark}
-      appLink={appLink}
-      initialFeature={initialFeature}
-      onSignOut={inTeams ? undefined : () => void signOut()}
-      only={ONLY}
-    />
+    <>
+      {relogin && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline actions={<PrimaryButton text="다시 로그인" onClick={() => void again()} />}>
+          {relogin}
+        </MessageBar>
+      )}
+      <ReportSorter
+        graph={graph!}
+        config={CONFIG}
+        isDarkTheme={dark}
+        appLink={appLink}
+        initialFeature={initialFeature}
+        onSignOut={inTeams ? undefined : () => void signOut()}
+        only={ONLY}
+      />
+    </>
   );
 }
 
 createRoot(document.getElementById('root')!).render(
   <>
     <TestBanner />
+    <NewVersionBanner />
     <App />
   </>
 );

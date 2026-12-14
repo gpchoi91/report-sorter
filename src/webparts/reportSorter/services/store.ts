@@ -1,4 +1,4 @@
-import { Graph, IDriveItem, isStatus } from './graph';
+import { Graph, IDriveItem, getAllPages, isStatus } from './graph';
 import type { ISavedMsg } from './directChat';
 
 /**
@@ -56,7 +56,24 @@ export async function writeJson(graph: Graph, loc: IStoreLocation, rel: string, 
 /** 읽은 파일의 판. 쓸 때 이 판 그대로일 때만 바꾼다 */
 export interface IJsonTag {
   itemId: string;
+  /** 비어 있으면 서버가 판을 알려 주지 않은 것: 대신 sum(읽은 내용의 지문)으로 그사이 바뀌었는지 본다 */
   eTag: string;
+  /** eTag를 못 받았을 때 읽은(또는 쓴) 내용의 지문 */
+  sum?: string;
+}
+
+/** 내용 지문(같은 내용이면 같은 값). eTag가 없을 때 그사이 바뀌었는지 견주는 데만 쓴다 */
+export function jsonSum(value: unknown): string {
+  const t = value === undefined ? '' : JSON.stringify(value);
+  // FNV-1a 두 갈래(32비트 둘)와 길이: 우연히 같을 일이 거의 없다
+  let a = 0x811c9dc5;
+  let b = 0x01000193 ^ t.length;
+  for (let i = 0; i < t.length; i++) {
+    const c = t.charCodeAt(i);
+    a = Math.imul(a ^ c, 0x01000193) >>> 0;
+    b = Math.imul(b ^ c, 0x5bd1e995) >>> 0;
+  }
+  return `${t.length}:${a.toString(16)}:${b.toString(16)}`;
 }
 
 /** 판과 함께 읽은 내용. tag가 없으면 파일이 아직 없음 */
@@ -109,7 +126,19 @@ export async function readJsonTagged<T>(graph: Graph, loc: IStoreLocation, rel: 
     const text = new TextDecoder('utf-8').decode(buf).trim();
     value = (text ? JSON.parse(text) : undefined) as T | undefined;
   } else value = buf as T;
-  return { value, tag: tagOf(it) || { itemId: it.id, eTag: '' } };
+  // 판(eTag)이 없는 응답이면 한 번 더 물어 본다. 그래도 없으면 읽은 내용의 지문을 판 대신 둔다(쓰기 전에 견줌, R1C-11)
+  const tag = tagOf(it) || tagOf(await itemOf(graph, loc, rel).catch(() => undefined));
+  return { value, tag: tag || { itemId: it.id, eTag: '', sum: jsonSum(value) } };
+}
+
+/**
+ * 판(eTag)을 모르는 채 쓰려 할 때: 지금 내용을 다시 읽어 읽을 때의 지문(sum)과 같을 때만 쓸 판을 돌려준다.
+ * 다르거나 지문도 없으면(그사이 바뀌었는지 알 수 없음) StoreConflictError: 조용히 덮어쓰지 않는다.
+ */
+async function freshTag(graph: Graph, loc: IStoreLocation, rel: string, tag: IJsonTag): Promise<IJsonTag> {
+  const now = await readJsonTagged<unknown>(graph, loc, rel);
+  if (!now.tag || now.tag.itemId !== tag.itemId || tag.sum === undefined || jsonSum(now.value) !== tag.sum) throw new StoreConflictError(rel);
+  return now.tag;
 }
 
 /**
@@ -119,10 +148,12 @@ export async function readJsonTagged<T>(graph: Graph, loc: IStoreLocation, rel: 
 export async function writeJsonIf(graph: Graph, loc: IStoreLocation, rel: string, obj: unknown, tag: IJsonTag | undefined): Promise<IJsonTag> {
   const buf = toBuf(obj);
   let it: IDriveItem | undefined;
+  // 판을 모르면(읽을 때 eTag가 없었음) 지금 내용을 다시 읽어 그대로인지 확인하고, 그때 받은 판으로 쓴다
+  const use = tag && !tag.eTag ? await freshTag(graph, loc, rel, tag) : tag;
   try {
-    if (tag) {
-      // 판을 모르면(읽을 때 eTag가 없었음) 조건 없이 쓸 수밖에 없다: 빈 판은 보내지 않는다
-      it = await graph.replaceContent(loc.driveId, tag.itemId, buf, tag.eTag || undefined);
+    if (use) {
+      // 그래도 판이 비면(서버가 끝내 안 줌) 방금 내용을 견준 것으로 갈음하고 조건 없이 쓴다
+      it = await graph.replaceContent(loc.driveId, use.itemId, buf, use.eTag || undefined);
     } else if (loc.folderId) it = await graph.uploadIn(loc.driveId, loc.folderId, rel, buf, 'fail');
     else it = await graph.upload(loc.driveId, `${loc.path}/${rel}`, buf, 'fail');
   } catch (e) {
@@ -136,7 +167,8 @@ export async function writeJsonIf(graph: Graph, loc: IStoreLocation, rel: string
   if (t) return t;
   // 응답에 판이 없으면 한 번 더 읽어 다음 저장에 쓸 판을 얻는다
   const again = tagOf(await itemOf(graph, loc, rel));
-  return again || { itemId: (it && it.id) || (tag && tag.itemId) || '', eTag: '' };
+  // 끝내 판이 없으면 쓴 내용의 지문을 둔다(다음 저장이 그사이 바뀌었는지 견줄 수 있게)
+  return again || { itemId: (it && it.id) || (tag && tag.itemId) || '', eTag: '', sum: jsonSum(JSON.parse(JSON.stringify(obj === undefined ? null : obj))) };
 }
 
 /**
@@ -165,6 +197,36 @@ export async function updateJson<T>(
   throw new StoreConflictError(rel);
 }
 
+/**
+ * 파일의 지난 판(버전 기록)을 지운다(지금 판만 남김). 지운 내용이 판 기록에 남아 다른 분이 볼 수 있을 때 쓴다(R1F-6).
+ * done = 지움, none = 지울 판이 없음, manual = 지우지 못함(권한·서버가 막음: 관리자가 SharePoint '버전 기록'에서 지워야 함)
+ */
+export async function deleteOldVersions(graph: Graph, loc: IStoreLocation, rel: string): Promise<'done' | 'none' | 'manual'> {
+  const it = await itemOf(graph, loc, rel);
+  if (!it) return 'none';
+  const base = `/drives/${loc.driveId}/items/${it.id}/versions`;
+  const list = await getAllPages<{ id: string }>(graph, base);
+  // 판 번호가 가장 큰 것이 지금 판(목록 순서에 기대지 않는다)
+  const num = (id: string): number => {
+    const n = parseFloat(id);
+    return isFinite(n) ? n : -1;
+  };
+  const old = list.value
+    .filter((v) => v && typeof v.id === 'string' && v.id !== 'current')
+    .sort((a, b) => num(b.id) - num(a.id))
+    .slice(1);
+  if (!old.length) return 'none';
+  for (const v of old) {
+    try {
+      await graph.call('DELETE', `${base}/${encodeURIComponent(v.id)}`);
+    } catch {
+      // 하나라도 못 지우면(권한·지원 안 함) 나머지도 못 지울 것이라 멈춘다
+      return 'manual';
+    }
+  }
+  return 'done';
+}
+
 // ---------------------------------------------------------------- 선생님 한 분의 설정
 
 export interface IUserData {
@@ -189,6 +251,8 @@ export interface IUserData {
    * 지금은 본인 OneDrive 앱 폴더(services/savedMsgs.ts)에 두고, 여기 남은 것은 처음 열 때 옮긴 뒤 지운다. 새로 쓰지 않는다
    */
   savedMsgs?: ISavedMsg[];
+  /** 옛 저장한 메시지를 이 파일에서 뺐지만 이 파일의 지난 판(옛 내용)을 아직 지우지 못함(services/savedMsgs.ts) */
+  savedVersionsLeft?: boolean;
   /** 부서 공간: 부서 id → 부서 공지를 마지막으로 본 때(처음 화면 '새 공지' 표시) */
   deptSeen?: { [id: string]: string };
 }
@@ -201,6 +265,8 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 /** 저장이 겹치지 않게 차례로 */
 let saving: Promise<void> = Promise.resolve();
 let saveFailed = false;
+/** 내 설정 파일의 자리(읽기에 성공했을 때만) */
+let fileRef: { loc: IStoreLocation; rel: string } | undefined;
 
 export const userFileName = (account: string): string => `사용자 설정/${account.toLowerCase().replace(/[\\/:*?"<>|#%]/g, '_')}.json`;
 
@@ -255,6 +321,7 @@ export async function initUserData(graph: Graph, loc: IStoreLocation, account: s
   try {
     cache = (await readJson<IUserData>(graph, loc, rel)) || {};
     base = cache;
+    fileRef = { loc, rel };
     saver = async (d, quick) => {
       // 창을 닫는 중(quick)에는 읽을 틈이 없어 마지막으로 맞춘 내용에 바로 얹어 한 번만 쓴다
       const latest = quick ? base : (await readJson<IUserData>(graph, loc, rel)) || {};
@@ -268,7 +335,13 @@ export async function initUserData(graph: Graph, loc: IStoreLocation, account: s
     cache = {};
     base = {};
     saver = undefined;
+    fileRef = undefined;
   }
+}
+
+/** 내 설정 파일의 자리(못 읽었거나 저장을 멈췄으면 undefined) */
+export function userFileRef(): { loc: IStoreLocation; rel: string } | undefined {
+  return saver ? fileRef : undefined;
 }
 
 /** 로그아웃 직전: 기다리던 저장을 바로 보내고 끝날 때까지 기다린다 */
