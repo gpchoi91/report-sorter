@@ -1,4 +1,4 @@
-import { Graph, inWorkbookSession } from './graph';
+import { Graph, inWorkbookSession, isStatus, withSheetUnprotected } from './graph';
 import { DEFAULT_CONFIG, FILE_LABEL, IAppConfig, IAppData, configSheet, fileLink, missingSheetText, sheetOf } from './config';
 import { currentSchoolYear, toStudentId } from './classify';
 import { colName, rangeStart } from './enrollment';
@@ -35,15 +35,27 @@ export interface IClubRosterRead {
   itemId: string;
 }
 
+export interface IClubWrite {
+  /** 바꾼 칸 수 */
+  changed: number;
+  /** 학번이 학생 시트에 아예 없는 학생(전입생 등, 아직 학생 줄이 없음) */
+  missing: IClubMember[];
+  /** 학번은 있는데 이름이 다른 학생(학번·이름 확인 필요) */
+  mismatch: IClubMember[];
+  /** 학생 시트에 이름이 다른 두 줄 이상으로 있는 학번 */
+  dupIds: string[];
+}
+
 export interface IClubRoster {
   /** '학생' 시트가 담고 있는 학년도(3·4월 아직 새 명단을 올리기 전이면 지난 학년도) */
   year: number;
   read(): Promise<IClubRosterRead>;
   /**
    * members(학생마다 동아리 한 줄씩, 전체)대로 동아리 칸을 고친다. 바뀌는 칸만 쓴다.
-   * base를 읽은 뒤 그 칸이나 그 줄 학생이 바뀌었으면 쓰지 않고 오류. 시트에 없는 학생이 있어도 쓰지 않고 오류
+   * base를 읽은 뒤 그 칸이나 그 줄 학생이 바뀌었으면 쓰지 않고 오류.
+   * 시트에서 찾지 못한 학생(missing·mismatch)이 있으면 쓰지 않고 오류, skipMissing이면 그 학생만 빼고 쓴다
    */
-  write(base: IClubRosterRead, members: IClubMember[], opts?: { skipMissing?: boolean }): Promise<{ changed: number; missing: IClubMember[] }>;
+  write(base: IClubRosterRead, members: IClubMember[], opts?: { skipMissing?: boolean }): Promise<IClubWrite>;
 }
 
 const str = (v: Cell): string => (v === undefined || v === null ? '' : String(v).trim());
@@ -102,27 +114,66 @@ export function clubMembersOf(list: IClubSheetRow[]): IClubMember[] {
   return out;
 }
 
-/** 쓸 칸 계산(순수 함수): 학번이 같은 줄, 둘 이상이면 이름까지 같은 줄. 못 찾은 학생은 missing */
-export function planClubCells(list: IClubSheetRow[], members: IClubMember[]): { changes: { row: IClubSheetRow; text: string }[]; missing: IClubMember[] } {
+/**
+ * 쓸 칸 계산(순수 함수): 학번과 이름이 같은 줄(같은 학생이 두 줄이면 두 줄 모두)에 쓴다.
+ * missing: 학번이 시트에 없는 학생, mismatch: 학번은 있는데 이름이 다른 학생, dupIds: 이름이 다른 줄이 둘 이상인 학번
+ */
+export function planClubCells(
+  list: IClubSheetRow[],
+  members: IClubMember[]
+): { changes: { row: IClubSheetRow; text: string }[]; missing: IClubMember[]; mismatch: IClubMember[]; dupIds: string[] } {
   const want = new Map<IClubSheetRow, string[]>();
   const missing: IClubMember[] = [];
+  const mismatch: IClubMember[] = [];
   members.forEach((m) => {
-    let at = list.filter((s) => s.id === m.id);
-    if (at.length > 1) at = at.filter((s) => sameName(s.name, m.name));
-    if (at.length !== 1 || !sameName(at[0].name, m.name)) {
+    const byId = list.filter((s) => s.id === m.id);
+    if (!byId.length) {
       missing.push(m);
       return;
     }
-    const cur = want.get(at[0]) || [];
-    cur.push(m.club);
-    want.set(at[0], cur);
+    const at = byId.filter((s) => sameName(s.name, m.name));
+    if (!at.length) {
+      mismatch.push(m);
+      return;
+    }
+    at.forEach((row) => {
+      const cur = want.get(row) || [];
+      cur.push(m.club);
+      want.set(row, cur);
+    });
   });
   const changes: { row: IClubSheetRow; text: string }[] = [];
   list.forEach((s) => {
     const text = joinClubCell(want.get(s) || []);
     if (text !== joinClubCell(splitClubCell(s.club))) changes.push({ row: s, text });
   });
-  return { changes, missing };
+  const names: { [id: string]: string[] } = {};
+  list.forEach((s) => {
+    const l = (names[s.id] = names[s.id] || []);
+    if (!l.some((n) => sameName(n, s.name))) l.push(s.name);
+  });
+  const dupIds = Object.keys(names).filter((id) => names[id].length > 1);
+  return { changes, missing, mismatch, dupIds };
+}
+
+/** 학번 몇 개를 알림 글로(앞 5개 + 외 몇 명) */
+export function idList(list: { id: string }[]): string {
+  const ids = list.map((m) => m.id).filter((x, i, a) => a.indexOf(x) === i);
+  return `${ids.slice(0, 5).join(', ')}${ids.length > 5 ? ` 외 ${ids.length - 5}명` : ''}`;
+}
+
+/** 동아리를 넣지 못한 학생 알림(학번만, 이름은 넣지 않음) */
+export function clubSkipText(w: Pick<IClubWrite, 'missing' | 'mismatch' | 'dupIds'>): string[] {
+  const out: string[] = [];
+  if (w.mismatch.length) {
+    const dup = w.dupIds.filter((id) => w.mismatch.some((m) => m.id === id));
+    out.push(
+      `학번은 학생 시트에 있는데 이름이 달라 동아리를 넣지 않은 학생이 있습니다(학번 ${idList(w.mismatch)}). 학번과 이름을 확인해 주세요.${
+        dup.length ? ` 학번 ${dup.join(', ')}은(는) 학생 시트에 이름이 다른 두 줄 이상으로 있으니 먼저 정리해 주세요.` : ''
+      }`
+    );
+  }
+  return out;
 }
 
 const safeText = (v: string): string => (/^[=+\-@]/.test(v) ? `'${v}` : v);
@@ -172,36 +223,49 @@ export function studentClubRoster(graph: Graph, cfg: IAppConfig, data: Pick<IApp
     write: async (base, members, opts) => {
       if (base.col < 0) throw new Error(`${FILE_LABEL.roster} '${base.sheet}' 시트에 '동아리' 열이 없어 저장하지 못했습니다. 머리글에 '동아리' 열을 더한 뒤 다시 해 주세요.`);
       const p = planClubCells(base.rows, members);
-      if (p.missing.length && !(opts && opts.skipMissing)) {
-        const ids = p.missing.map((m) => m.id).filter((x, i, a) => a.indexOf(x) === i);
+      const out = { missing: p.missing, mismatch: p.mismatch, dupIds: p.dupIds };
+      if ((p.missing.length || p.mismatch.length) && !(opts && opts.skipMissing)) {
+        const all = p.missing.concat(p.mismatch);
+        const dup = p.dupIds.filter((id) => all.some((m) => m.id === id));
         throw new Error(
-          `${FILE_LABEL.roster} '${base.sheet}' 시트에서 찾지 못한 학생(학번 ${ids.slice(0, 5).join(', ')}${ids.length > 5 ? ` 외 ${ids.length - 5}명` : ''})이 있어 동아리를 저장하지 않았습니다. 학번과 이름을 확인하거나 학생 시트에 먼저 넣어 주세요.`
+          `${FILE_LABEL.roster} '${base.sheet}' 시트에서 찾지 못한 학생(학번 ${idList(all)})이 있어 동아리를 저장하지 않았습니다. 학번과 이름을 확인하거나 학생 시트에 먼저 넣어 주세요.${
+            dup.length ? ` 학번 ${dup.join(', ')}은(는) 학생 시트에 이름이 다른 두 줄 이상으로 있습니다.` : ''
+          }`
         );
       }
-      if (!p.changes.length) return { changed: 0, missing: p.missing };
+      if (!p.changes.length) return { changed: 0, ...out };
       const ref = { driveId: base.driveId, id: base.itemId };
-      await inWorkbookSession(graph, ref.driveId, ref.id, async () => {
-        // 읽은 뒤 그 줄·그 칸을 누가 고쳤으면 쓰지 않는다(다른 선생님이 같은 학생 동아리를 고친 경우 등)
-        const fresh = await readAt(ref);
-        const moved = fresh.col !== base.col || fresh.sheet !== base.sheet;
-        const changedRow = p.changes.some((c) => {
-          const n = fresh.rows.find((x) => x.row === c.row.row);
-          return !n || n.id !== c.row.id || !sameName(n.name, c.row.name) || joinClubCell(splitClubCell(n.club)) !== joinClubCell(splitClubCell(c.row.club));
+      try {
+        await inWorkbookSession(graph, ref.driveId, ref.id, async () => {
+          // 읽은 뒤 그 줄·그 칸을 누가 고쳤으면 쓰지 않는다(다른 선생님이 같은 학생 동아리를 고친 경우 등)
+          const fresh = await readAt(ref);
+          const moved = fresh.col !== base.col || fresh.sheet !== base.sheet;
+          const changedRow = p.changes.some((c) => {
+            const n = fresh.rows.find((x) => x.row === c.row.row);
+            return !n || n.id !== c.row.id || !sameName(n.name, c.row.name) || joinClubCell(splitClubCell(n.club)) !== joinClubCell(splitClubCell(c.row.club));
+          });
+          if (moved || changedRow) throw new Error(`그사이 다른 곳에서 ${FILE_LABEL.roster} '${base.sheet}' 시트를 고쳤습니다. 다시 읽은 뒤 해 주세요.`);
+          const ws = await wsPath(ref);
+          const sorted = p.changes.slice().sort((a, b) => a.row.row - b.row.row);
+          // 암호 없는 시트 보호는 잠깐 풀고 쓴 뒤 다시 건다(새 학년도 바꾸기와 같은 방법)
+          await withSheetUnprotected(graph, ws.base, ws.sheet, async () => {
+            // 이어진 줄은 한 번에 쓴다
+            for (let i = 0; i < sorted.length; ) {
+              let j = i;
+              while (j + 1 < sorted.length && sorted[j + 1].row.row === sorted[j].row.row + 1) j++;
+              const part = sorted.slice(i, j + 1);
+              const a = `${colName(base.col)}${part[0].row.row}:${colName(base.col)}${part[part.length - 1].row.row}`;
+              await graph.call('PATCH', `${ws.base}/range(address='${a}')`, { values: part.map((c) => [safeText(c.text)]) });
+              i = j + 1;
+            }
+          });
         });
-        if (moved || changedRow) throw new Error(`그사이 다른 곳에서 ${FILE_LABEL.roster} '${base.sheet}' 시트를 고쳤습니다. 다시 읽은 뒤 해 주세요.`);
-        const ws = await wsPath(ref);
-        const sorted = p.changes.slice().sort((a, b) => a.row.row - b.row.row);
-        // 이어진 줄은 한 번에 쓴다
-        for (let i = 0; i < sorted.length; ) {
-          let j = i;
-          while (j + 1 < sorted.length && sorted[j + 1].row.row === sorted[j].row.row + 1) j++;
-          const part = sorted.slice(i, j + 1);
-          const a = `${colName(base.col)}${part[0].row.row}:${colName(base.col)}${part[part.length - 1].row.row}`;
-          await graph.call('PATCH', `${ws.base}/range(address='${a}')`, { values: part.map((c) => [safeText(c.text)]) });
-          i = j + 1;
-        }
-      });
-      return { changed: p.changes.length, missing: p.missing };
+      } catch (e) {
+        if (isStatus(e, 403) || isStatus(e, 401))
+          throw new Error(`${FILE_LABEL.roster} 파일을 고칠 권한이 없어 동아리를 저장하지 못했습니다. 이 일을 하려면 '${FILE_LABEL.roster}' 파일 편집 권한이 있어야 합니다(관리자에게 부탁해 주세요).`);
+        throw e;
+      }
+      return { changed: p.changes.length, ...out };
     }
   };
 }

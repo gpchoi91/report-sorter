@@ -60,7 +60,7 @@ import { IMailOp, groupAllowed, isRunnerGroup } from '../services/exoRunner';
 import { ChangeTab, IChangePreset, ITabProps, ResultBox } from './M365CenterView';
 import { ClubInput, useClubDir } from './ClubInput';
 import { cleanClubs } from '../services/clubEdit';
-import { editClubs } from '../services/myClassStore';
+import { clubSaveText, editClubs } from '../services/myClassStore';
 import { clubRosterOf } from '../services/clubRoster';
 
 type Prefill = Omit<IChangePreset, 'n'>;
@@ -481,7 +481,13 @@ export function EnrollTab(p: IProps): React.ReactElement {
         await editClubs(graph, app.settingsLoc, clubs.year, [{ id: x.id, name: x.name.trim(), mode: 'set', clubs: want }], clubRosterOf(graph, app))
           .then((c) => {
             setClubText('');
-            setClubDone(`${x.name}의 동아리(${want.join(', ')})를 적었습니다${c.newClubs.length ? `(동아리 목록에 새로 더함: ${c.newClubs.join(', ')})` : ''}.`);
+            // 전입생은 학생 시트에 아직 줄이 없을 수 있다: 그때는 대기에 두고 줄이 생기면 저절로 넣는다
+            const extra = clubSaveText(c).join(' ');
+            setClubDone(
+              `${x.name}의 동아리(${want.join(', ')})를 ${c.pending.length ? '대기에 두었습니다' : c.skipped.length ? '넣지 못했습니다' : '적었습니다'}${
+                c.newClubs.length ? `(동아리 목록에 새로 더함: ${c.newClubs.join(', ')})` : ''
+              }.${extra ? ` ${extra}` : ''}`
+            );
             clubs.reload();
           })
           .catch((e) => setNote(`계정은 만들었지만 동아리를 적지 못했습니다. 계정 바꾸기의 동아리 칸에서 다시 적어 주세요. ${friendlyError(e)}`));

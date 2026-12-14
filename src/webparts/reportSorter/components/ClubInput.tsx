@@ -6,7 +6,7 @@ import { IAppData } from '../services/config';
 import { currentSchoolYear } from '../services/classify';
 import { rosterYearOf } from '../services/myClass';
 import { historyOf } from '../services/newYearApply';
-import { IClubData, editClubs, readClubs } from '../services/myClassStore';
+import { IClubData, IClubSave, clubSaveText, editClubs, readClubs } from '../services/myClassStore';
 import { clubRosterOf } from '../services/clubRoster';
 import { CLUB_MODE_TEXT, ClubMode, IClubDirEntry, IClubEdit, IClubEditChange, canonicalClub, cleanClubs, clubChangeText, clubDirectory } from '../services/clubEdit';
 import { audit } from '../services/audit';
@@ -38,7 +38,8 @@ export function useClubDir(graph: Graph | undefined, app: IAppData | undefined):
     let live = true;
     setLoading(true);
     setErr(undefined);
-    readClubs(graph, app.settingsLoc, year, clubRosterOf(graph, app))
+    // 동아리를 고치는 화면: 대기 중인 동아리 가운데 학생 줄이 생긴 것을 동아리 칸에 넣는다
+    readClubs(graph, app.settingsLoc, year, clubRosterOf(graph, app), { applyPending: true })
       .then(
         (d) => live && setData(d),
         (e) => live && setErr(`동아리 목록을 읽지 못했습니다. ${friendlyError(e)}`)
@@ -116,7 +117,7 @@ export function ClubEditBox(p: { graph: Graph; app: IAppData; students: { id: st
   const clubs = useClubDir(p.graph, p.app);
   const [mode, setMode] = React.useState<ClubMode>('add');
   const [value, setValue] = React.useState('');
-  const [preview, setPreview] = React.useState<{ sig: string; changes: IClubEditChange[]; newClubs: string[] } | undefined>();
+  const [preview, setPreview] = React.useState<({ sig: string; changes: IClubEditChange[]; newClubs: string[] } & IClubSave) | undefined>();
   const [busy, setBusy] = React.useState(false);
   const [ask, setAsk] = React.useState(false);
   const [bar, setBar] = React.useState<{ ok: boolean; text: string } | undefined>();
@@ -133,11 +134,17 @@ export function ClubEditBox(p: { graph: Graph; app: IAppData; students: { id: st
     setAsk(false);
     try {
       const r = await editClubs(p.graph, p.app.settingsLoc, clubs.year, edits, clubRosterOf(p.graph, p.app), dry);
-      if (dry) setPreview({ sig, changes: r.changes, newClubs: r.newClubs });
+      if (dry) setPreview({ sig, changes: r.changes, newClubs: r.newClubs, pending: r.pending, skipped: r.skipped, dupIds: r.dupIds });
       else {
         setPreview(undefined);
         const n = r.changes.filter((c) => c.kind === 'add' || c.kind === 'update').length;
-        setBar({ ok: true, text: `학생 ${n}명의 동아리를 바꿨습니다${r.newClubs.length ? `(동아리 목록에 새로 더함: ${r.newClubs.join(', ')})` : ''}. 우리 반·내보내기·피클에 바로 반영됩니다.` });
+        const extra = clubSaveText(r);
+        setBar({
+          ok: !r.skipped.length,
+          text: `학생 ${n}명의 동아리를 바꿨습니다${r.newClubs.length ? `(동아리 목록에 새로 더함: ${r.newClubs.join(', ')})` : ''}. 우리 반·내보내기·피클에 바로 반영됩니다.${
+            extra.length ? ` ${extra.join(' ')}` : ''
+          }`
+        });
         audit('m365', '계정 바꾸기 동아리', n, CLUB_MODE_TEXT[mode]);
         clubs.reload();
       }
@@ -183,6 +190,12 @@ export function ClubEditBox(p: { graph: Graph; app: IAppData; students: { id: st
             </ul>
           )}
           {shown && !work && <div className={styles.muted}>바뀌는 학생이 없습니다.</div>}
+          {shown &&
+            clubSaveText(shown).map((t, i) => (
+              <div key={i} className={styles.mcWarn} style={{ fontSize: 12 }}>
+                {t}
+              </div>
+            ))}
           {ask && shown && (
             <ConfirmRun
               title="동아리를 저장할까요?"
@@ -198,6 +211,14 @@ export function ClubEditBox(p: { graph: Graph; app: IAppData; students: { id: st
         </>
       )}
       {clubs.err && <div className={styles.mcWarn}>⚠ {clubs.err}</div>}
+      {clubs.data &&
+        clubs.data.warnings
+          .filter((w) => w.indexOf('대기') >= 0)
+          .map((w, i) => (
+            <div key={i} className={styles.muted} style={{ fontSize: 12 }}>
+              {w}
+            </div>
+          ))}
       {bar && (
         <MessageBar messageBarType={bar.ok ? MessageBarType.success : MessageBarType.error} isMultiline onDismiss={() => setBar(undefined)} styles={{ root: { marginTop: 6 } }}>
           {bar.text}

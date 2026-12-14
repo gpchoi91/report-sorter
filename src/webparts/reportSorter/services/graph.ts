@@ -413,6 +413,8 @@ export class Graph {
 
   /** 열려 있는 엑셀 세션(파일 id → 세션). 같은 파일을 쓰는 일이 겹치면 하나를 같이 쓴다 */
   private wbSessions: { [itemId: string]: { id?: string; n: number; ready: Promise<string | undefined> } } = {};
+  /** 닫는 중인 엑셀 세션(파일 id → 닫기). 파일 전체를 다시 쓰기 전에는 기다린다(세션이 늦게 저장해 덮지 않게) */
+  private wbClosing: { [itemId: string]: Promise<void> } = {};
 
   /**
    * 엑셀 파일 하나에 '바뀐 내용이 저장되는' 세션을 열고 fn을 실행한 뒤 닫는다(1.90.2).
@@ -441,8 +443,20 @@ export class Graph {
       s.n--;
       if (s.n === 0 && this.wbSessions[itemId] === s) {
         delete this.wbSessions[itemId];
-        // 닫기는 기다리지 않는다(끝난 일의 단추가 늦게 풀리지 않게). 못 닫아도 몇 분 뒤 저절로 닫힌다
-        if (id) this.call('POST', `/drives/${driveId}/items/${itemId}/workbook/closeSession`, {}, { 'workbook-session-id': id }).catch(() => undefined);
+        // 닫기는 여기서 기다리지 않는다(끝난 일의 단추가 늦게 풀리지 않게). 못 닫아도 몇 분 뒤 저절로 닫힌다.
+        // 다만 같은 파일 내용을 통째로 다시 쓰는 일(replaceContent: 되돌리기·자동 복구)은 닫기가 끝난 뒤에 한다
+        if (id) {
+          const closing: Promise<void> = this.call('POST', `/drives/${driveId}/items/${itemId}/workbook/closeSession`, {}, { 'workbook-session-id': id }).then(
+            () => undefined,
+            () => undefined
+          );
+          this.wbClosing[itemId] = closing;
+          closing
+            .then(() => {
+              if (this.wbClosing[itemId] === closing) delete this.wbClosing[itemId];
+            })
+            .catch(() => undefined);
+        }
       }
     }
   }
@@ -700,13 +714,24 @@ export class Graph {
     return this.uploadChunks(session.uploadUrl, data);
   }
 
-  /** 있는 파일의 내용만 바꾼다(주소·공유·버전 기록은 그대로, 4MB가 넘으면 나눠 올림) */
-  public async replaceContent(driveId: string, itemId: string, data: ArrayBuffer): Promise<IDriveItem> {
+  /**
+   * 있는 파일의 내용만 바꾼다(주소·공유·버전 기록은 그대로, 4MB가 넘으면 나눠 올림).
+   * ifMatch: 이 판(eTag)일 때만 바꾼다(그사이 누가 고쳤으면 412). 그 파일의 엑셀 세션을 닫는 중이면 닫힌 뒤에 쓴다
+   */
+  public async replaceContent(driveId: string, itemId: string, data: ArrayBuffer, ifMatch?: string): Promise<IDriveItem> {
+    const closing = this.wbClosing[itemId];
+    if (closing) await closing;
     const p = `/drives/${driveId}/items/${itemId}`;
-    if (data.byteLength <= SIMPLE_UPLOAD_LIMIT) return this.call<IDriveItem>('PUT', `${p}/content`, data);
-    const session = await this.call<{ uploadUrl: string }>('POST', `${p}/createUploadSession`, {
-      item: { '@microsoft.graph.conflictBehavior': 'replace' }
-    });
+    const headers = ifMatch ? { 'If-Match': ifMatch } : undefined;
+    if (data.byteLength <= SIMPLE_UPLOAD_LIMIT) return this.call<IDriveItem>('PUT', `${p}/content`, data, headers);
+    const session = await this.call<{ uploadUrl: string }>(
+      'POST',
+      `${p}/createUploadSession`,
+      {
+        item: { '@microsoft.graph.conflictBehavior': 'replace' }
+      },
+      headers
+    );
     return this.uploadChunks(session.uploadUrl, data);
   }
 
@@ -917,6 +942,30 @@ export function isStudentAccount(upn?: string): boolean {
 export function inWorkbookSession<T>(graph: unknown, driveId: string, itemId: string, fn: () => Promise<T>): Promise<T> {
   const g = graph as Partial<Pick<Graph, 'withWorkbookSession'>>;
   return typeof g.withWorkbookSession === 'function' ? g.withWorkbookSession(driveId, itemId, fn) : fn();
+}
+
+/**
+ * 엑셀 시트(wsUrl: .../workbook/worksheets/{id}) 보호가 암호 없이 걸려 있으면 잠깐 풀고 fn을 한 뒤 같은 보호를 다시 건다.
+ * 암호로 보호되어 있으면 알기 쉬운 오류. 다시 걸지 못하면 onWarn으로 알린다(학적변동·새 학년도 바꾸기·동아리 칸이 같이 씀)
+ */
+export async function withSheetUnprotected<T>(graph: Pick<Graph, 'call'>, wsUrl: string, sheet: string, fn: () => Promise<T>, onWarn?: (text: string) => void): Promise<T> {
+  const prot = await graph.call<{ protected: boolean; options?: Record<string, unknown> }>('GET', `${wsUrl}/protection`).catch(() => undefined);
+  if (!prot || !prot.protected) return fn();
+  try {
+    await graph.call('POST', `${wsUrl}/protection/unprotect`, {});
+  } catch (e) {
+    if (isStatus(e, 400) || isStatus(e, 403)) throw new Error(`'${sheet}' 시트가 암호로 보호되어 있어 바꿀 수 없습니다. 엑셀에서 시트 보호를 푼 뒤 다시 해 주세요.`);
+    throw e;
+  }
+  try {
+    return await fn();
+  } finally {
+    await graph.call('POST', `${wsUrl}/protection/protect`, { options: prot.options || {} }).catch(() =>
+      graph.call('POST', `${wsUrl}/protection/protect`, {}).catch(() => {
+        if (onWarn) onWarn(`'${sheet}' 시트 보호를 다시 걸지 못했습니다. 엑셀에서 '시트 보호'를 다시 걸어 주세요.`);
+      })
+    );
+  }
 }
 
 /** 단위 시험(jest) 중인지: 기다리는 시간을 줄인다 */

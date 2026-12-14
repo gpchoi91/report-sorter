@@ -55,9 +55,29 @@ describe('동아리 칸: 쓸 칸 계산', () => {
       [6, '미술부']
     ]);
   });
-  it('학번은 같은데 이름이 다르면 쓰지 않고 missing(이름만으로는 찾지 않음)', () => {
+  it('학번은 같은데 이름이 다르면 쓰지 않고 mismatch(이름만으로는 찾지 않음)', () => {
     const p = planClubCells(list, [{ id: '10103', name: '김가', club: '축구부' }]);
-    expect(p.missing).toEqual([{ id: '10103', name: '김가', club: '축구부' }]);
+    expect(p.missing).toEqual([]);
+    expect(p.mismatch).toEqual([{ id: '10103', name: '김가', club: '축구부' }]);
+    expect(p.changes.map((c) => c.row.row)).toEqual([2]);
+  });
+  it('학번·이름이 같은 줄이 둘이면 둘 다 쓰고, 이름이 다른 두 줄인 학번은 dupIds', () => {
+    const two = [
+      { row: 2, id: '10101', name: '김가', club: '' },
+      { row: 3, id: '10101', name: '김 가', club: '' },
+      { row: 4, id: '10104', name: '박다', club: '' },
+      { row: 5, id: '10104', name: '최라', club: '' }
+    ];
+    const p = planClubCells(two, [
+      { id: '10101', name: '김가', club: '축구부' },
+      { id: '10104', name: '최라', club: '미술부' }
+    ]);
+    expect(p.changes.map((c) => [c.row.row, c.text])).toEqual([
+      [2, '축구부'],
+      [3, '축구부'],
+      [5, '미술부']
+    ]);
+    expect(p.dupIds).toEqual(['10104']);
   });
   it('두 동아리는 한 칸에 쉼표로 잇고, 순서만 같은 칸은 바꾸지 않는다', () => {
     const p = planClubCells([{ row: 2, id: '10101', name: '김가', club: '축구부,독서부' }], [
@@ -68,16 +88,34 @@ describe('동아리 칸: 쓸 칸 계산', () => {
   });
 });
 
-/** usedRange 읽기와 range PATCH만 흉내 내는 Graph */
-function fakeGraph(rows: (string | number)[][]): { graph: Graph; patches: { addr: string; values: string[][] }[]; rows: (string | number)[][] } {
+/** usedRange 읽기와 range PATCH(와 시트 보호)만 흉내 내는 Graph */
+function fakeGraph(
+  rows: (string | number)[][],
+  opt: { protected?: boolean; patchStatus?: number } = {}
+): { graph: Graph; patches: { addr: string; values: string[][] }[]; rows: (string | number)[][]; log: string[] } {
   const patches: { addr: string; values: string[][] }[] = [];
+  const log: string[] = [];
+  let prot = !!opt.protected;
   const g = {
     getItemByPath: async () => ({ id: 'item' }),
     resolveShare: async () => ({ id: 'item', driveId: 'd' }),
     call: async (method: string, path: string, body?: { values: string[][] }) => {
       if (method === 'GET' && /worksheets\?\$select/.test(path)) return { value: [{ id: 'w1', name: '작성 방법' }, { id: 'w2', name: '학생 ' }] };
       if (method === 'GET' && path.indexOf('usedRange') >= 0) return { address: "'학생 '!A1:H9", values: rows.map((r) => r.slice()) };
+      if (/\/protection$/.test(path)) return { protected: prot, options: { allowFormatCells: true } };
+      if (/\/protection\/unprotect$/.test(path)) {
+        log.push('unprotect');
+        prot = false;
+        return {};
+      }
+      if (/\/protection\/protect$/.test(path)) {
+        log.push(`protect ${JSON.stringify(body)}`);
+        prot = true;
+        return {};
+      }
       if (method === 'PATCH') {
+        if (opt.patchStatus) throw Object.assign(new Error('거부'), { status: opt.patchStatus });
+        log.push(`patch ${prot ? '보호중' : '풀림'}`);
         const m = /range\(address='G(\d+):G(\d+)'\)/.exec(path)!;
         patches.push({ addr: `G${m[1]}:G${m[2]}`, values: body!.values });
         body!.values.forEach((v, i) => (rows[Number(m[1]) - 1 + i][6] = v[0]));
@@ -86,7 +124,7 @@ function fakeGraph(rows: (string | number)[][]): { graph: Graph; patches: { addr
       throw new Error(`모르는 요청 ${method} ${path}`);
     }
   };
-  return { graph: g as unknown as Graph, patches, rows };
+  return { graph: g as unknown as Graph, patches, rows, log };
 }
 
 describe('동아리 칸: 학생 통합 자료에 쓰기', () => {
@@ -134,6 +172,36 @@ describe('동아리 칸: 학생 통합 자료에 쓰기', () => {
     const w = await r.write(base, want, { skipMissing: true });
     expect(w.missing.map((m) => m.id)).toEqual(['20101']);
     expect(f.patches).toEqual([{ addr: 'G2:G2', values: [['독서부']] }]);
+  });
+
+  it('이름이 다른 학생은 학번을 알리고 쓰지 않는다(이름은 알리지 않음)', async () => {
+    const f = fakeGraph(sheet());
+    const r = studentClubRoster(f.graph, DEFAULT_CONFIG, data, new Date(2026, 5, 1));
+    const base = await r.read();
+    const e = await r.write(base, [{ id: '10103', name: '라', club: '축구부' }]).catch((x: Error) => x);
+    expect((e as Error).message).toContain('10103');
+    expect((e as Error).message).not.toContain('라,');
+    expect(f.patches).toEqual([]);
+    const w = await r.write(base, [{ id: '10103', name: '라', club: '축구부' }], { skipMissing: true });
+    expect(w.mismatch.map((m) => m.id)).toEqual(['10103']);
+  });
+
+  it('보호된 시트는 잠깐 풀고 쓴 뒤 같은 설정으로 다시 건다', async () => {
+    const f = fakeGraph(sheet(), { protected: true });
+    const r = studentClubRoster(f.graph, DEFAULT_CONFIG, data, new Date(2026, 5, 1));
+    const base = await r.read();
+    await r.write(base, [
+      { id: '10101', name: '가', club: '독서부' },
+      { id: '10102', name: '나', club: '축구부' }
+    ]);
+    expect(f.log).toEqual(['unprotect', 'patch 풀림', 'protect {"options":{"allowFormatCells":true}}']);
+  });
+
+  it('편집 권한이 없으면(403) 권한 안내로 알린다', async () => {
+    const f = fakeGraph(sheet(), { patchStatus: 403 });
+    const r = studentClubRoster(f.graph, DEFAULT_CONFIG, data, new Date(2026, 5, 1));
+    const base = await r.read();
+    await expect(r.write(base, [{ id: '10101', name: '가', club: '독서부' }])).rejects.toThrow('편집 권한');
   });
 
   it("동아리 열이 없으면 읽기는 알림과 함께 비워 보이고, 쓰기는 막는다", async () => {

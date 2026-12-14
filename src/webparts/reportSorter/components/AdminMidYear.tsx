@@ -12,7 +12,8 @@ import { clearScheduleCache } from '../services/scheduleSource';
 import { buildMidYearTemplate, midYearTemplateFileName } from '../services/newYearTemplate';
 import { targetHeader } from '../services/newYear';
 import { INyFileRef, INyHistory, INyPlan, applyPlan, downloadRef, fileRef, historyOf, testBlocked, unfinished, withHistory } from '../services/newYearApply';
-import { IMergeDetailResult, mergeClubs, mergeDetails } from '../services/myClassStore';
+import { IClubData, IMergeDetailResult, clubSaveText, importClubFile, mergeClubs, mergeDetails, readClubs } from '../services/myClassStore';
+import { idList } from '../services/clubRoster';
 import { studentClubRoster } from '../services/clubRoster';
 import { IClubChange, IClubDirChange, IEnrollMerge, IMidUpload, MidKind, enrollKeepsOthers, enrollLabel, mergeEnrollSheet, readMidUpload } from '../services/midYear';
 
@@ -59,7 +60,7 @@ export function AdminMidYear(props: {
   const [err, setErr] = React.useState<string | undefined>();
   const [up, setUp] = React.useState<(IMidUpload & { names: string[] }) | undefined>();
   const [details, setDetails] = React.useState<IMergeDetailResult[] | undefined>();
-  const [clubs, setClubs] = React.useState<{ changes: IClubChange[]; dirChanges: IClubDirChange[] } | string | undefined>();
+  const [clubs, setClubs] = React.useState<{ changes: IClubChange[]; dirChanges: IClubDirChange[]; notes: string[] } | string | undefined>();
   const [enroll, setEnroll] = React.useState<{ m: IEnrollMerge; roster: IRoster } | string | undefined>();
   const [checking, setChecking] = React.useState(false);
   const [result, setResult] = React.useState<{ ok: boolean; lines: string[] } | undefined>();
@@ -136,7 +137,7 @@ export function AdminMidYear(props: {
         jobs.push(
           mergeClubs(graph, data.settingsLoc, year, u.clubs, studentClubRoster(graph, config, data), true, u.clubList).then(
             (r) => {
-              if (live()) setClubs({ changes: r.changes, dirChanges: r.dirChanges });
+              if (live()) setClubs({ changes: r.changes, dirChanges: r.dirChanges, notes: clubSaveText(r) });
             },
             (e) => {
               if (live()) setClubs(`지금 동아리 목록·편성을 읽지 못했습니다. ${friendlyError(e)}`);
@@ -388,6 +389,9 @@ export function AdminMidYear(props: {
           const n = r.changes.filter((c) => work(c.kind)).length;
           const nd = r.dirChanges.filter((c) => c.kind !== 'same').length;
           lines.push(r.saved ? `동아리: ${[n ? `학생 ${n}명` : '', nd ? `동아리 목록 ${nd}개` : ''].filter((x) => x).join(', ')}을 저장했습니다.` : '동아리: 바뀌는 것이 없습니다.');
+          // 학생 시트에 아직 줄이 없는 학생(전입생)은 대기, 학번·이름이 다른 학생은 넣지 않음(나머지는 저장함)
+          clubSaveText(r).forEach((t) => lines.push(`동아리: ${t}`));
+          if (r.skipped.length) ok = false;
           audit('admin', '학기 중 다시 올리기: 동아리', n);
         } catch (e) {
           ok = false;
@@ -443,6 +447,7 @@ export function AdminMidYear(props: {
         </button>
       </div>
       <p className={styles.muted}>양식의 &apos;학생&apos;·&apos;수강&apos;·&apos;학생 동아리&apos;·&apos;동아리 목록&apos; 시트 중 쓰는 시트만 채웁니다. 동아리 담당 교사·수업 위치는 &apos;동아리 목록&apos; 시트에 동아리마다 한 줄로 적습니다. 나이스 학생편성현황에서 그 학생 줄만 복사해 &apos;수강&apos; 시트에 붙여도 됩니다.</p>
+      {year === props.rosterYear && <ClubFileImport graph={graph} data={data} config={config} year={year} disabled={!!busy || checking} />}
       {err && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setErr(undefined)}>
           {err}
@@ -644,6 +649,11 @@ export function AdminMidYear(props: {
                       ))}
                     </tbody>
                   </table>
+                  {clubs.notes.map((t, i) => (
+                    <div key={i} className={styles.mcWarn} style={{ fontSize: 12 }}>
+                      {t}
+                    </div>
+                  ))}
                 </div>
               )}
             </>
@@ -668,6 +678,66 @@ export function AdminMidYear(props: {
           </div>
           {!checking && !anyWork && <p className={styles.muted}>바뀌는 학생이 없습니다.</p>}
         </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * 지금 명단 학년도 동아리는 학생 시트 동아리 칸에 둔다. 통합 자료로 바꾸기 전 앱 설정 폴더 학생 동아리 편성 파일에만 있는
+ * 학생(동아리 칸이 빈 학생)이 있으면 알리고, 한 번에 동아리 칸으로 가져온다(파일은 그대로 둠)
+ */
+function ClubFileImport(p: { graph: Graph; data: IAppData; config: IAppConfig; year: number; disabled?: boolean }): React.ReactElement | null {
+  const [info, setInfo] = React.useState<IClubData | undefined>();
+  const [busy, setBusy] = React.useState(false);
+  const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
+  const [n, setN] = React.useState(0);
+  React.useEffect(() => {
+    let live = true;
+    readClubs(p.graph, p.data.settingsLoc, p.year, studentClubRoster(p.graph, p.config, p.data))
+      .then((d) => live && setInfo(d))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [p.graph, p.data.settingsLoc, p.year, n]);
+  const only = (info && info.fileOnly) || [];
+  if (!only.length && !msg) return null;
+  const students = only.map((m) => m.id).filter((x, i, a) => a.indexOf(x) === i).length;
+  const run = async (): Promise<void> => {
+    setBusy(true);
+    setMsg(undefined);
+    try {
+      const r = await importClubFile(p.graph, p.data.settingsLoc, p.year, studentClubRoster(p.graph, p.config, p.data));
+      setMsg({
+        ok: !r.skipped.length,
+        text: `동아리 ${r.added}줄을 학생 시트 동아리 칸으로 가져왔습니다.${
+          r.skipped.length ? ` 학생 시트에 줄이 없거나 이름이 다른 학생(학번 ${idList(r.skipped)})은 가져오지 않았습니다. 학번과 이름을 확인해 주세요.` : ''
+        }${r.dupIds.length ? ` 학생 시트에 이름이 다른 두 줄 이상으로 있는 학번: ${r.dupIds.slice(0, 5).join(', ')}.` : ''}`
+      });
+      audit('admin', '동아리 파일 가져오기', r.added);
+      setN((x) => x + 1);
+    } catch (e) {
+      setMsg({ ok: false, text: `가져오지 못했습니다. ${friendlyError(e)}` });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className={styles.section}>
+      {only.length > 0 && (
+        <>
+          <div className={styles.mcWarn} style={{ wordBreak: 'keep-all' }}>
+            앱 설정 폴더의 {p.year}학년도 학생 동아리 편성 파일에 학생 시트 동아리 칸에는 없는 학생 {students}명의 동아리가 있습니다. 앱은 학생 시트 동아리 칸만 읽습니다.
+          </div>
+          <PrimaryButton text="동아리 칸으로 가져오기" disabled={busy || p.disabled} onClick={() => run().catch(() => undefined)} styles={{ root: { marginTop: 6 } }} />
+        </>
+      )}
+      {busy && <Spinner size={SpinnerSize.small} label="가져오는 중…" labelPosition="right" styles={{ root: { justifyContent: 'flex-start', marginTop: 6 } }} />}
+      {msg && (
+        <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.warning} isMultiline onDismiss={() => setMsg(undefined)} styles={{ root: { marginTop: 6 } }}>
+          {msg.text}
+        </MessageBar>
       )}
     </div>
   );

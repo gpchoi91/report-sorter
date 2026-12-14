@@ -1,0 +1,199 @@
+// exceljs가 쓰는 uuid(ESM)를 jest에서 대신한다
+jest.mock('uuid', () => ({ v4: () => `u${Math.random().toString(16).slice(2)}` }));
+import { IClubRoster, IClubRosterRead, IClubSheetRow, clubMembersOf, planClubCells } from './clubRoster';
+import { loadExcelJS } from './excelSplit';
+import { Graph } from './graph';
+import { editClubs, importClubFile, mergeClubs, readClubs, saveClubSnapshot } from './myClassStore';
+import { IStoreLocation } from './store';
+
+// 학기 중 동아리 저장: 학생 시트에 줄이 없는 학생(전입생)은 대기에 두고, 줄이 생기면 저절로 넣는다
+
+const Y = 2026;
+const LOC: IStoreLocation = { driveId: 'd', path: '설정' } as IStoreLocation;
+const PENDING = `우리 반/${Y}학년도/동아리 대기.json`;
+const MEMBER = `우리 반/${Y}학년도/학생 동아리 편성.xlsx`;
+const LIST = `우리 반/${Y}학년도/동아리 목록.xlsx`;
+
+/** 앱 설정 폴더 파일만 흉내 내는 Graph(경로 → 내용) */
+function settingsGraph(files: Record<string, ArrayBuffer>, log: string[]): Graph {
+  const ids: string[] = Object.keys(files);
+  const idOf = (rel: string): string => {
+    if (ids.indexOf(rel) < 0) ids.push(rel);
+    return `i${ids.indexOf(rel)}`;
+  };
+  const relOf = (id: string): string => ids[Number(id.slice(1))];
+  const g = {
+    async getItemByPath(_d: string, path: string): Promise<unknown> {
+      const rel = path.slice('설정/'.length);
+      return files[rel] ? { id: idOf(rel), name: rel.split('/').pop(), eTag: `e-${rel}` } : undefined;
+    },
+    async downloadItem(it: { id: string }): Promise<ArrayBuffer> {
+      return files[relOf(it.id)];
+    },
+    async upload(_d: string, path: string, buf: ArrayBuffer, conflict?: string): Promise<unknown> {
+      let rel = path.slice('설정/'.length);
+      if (files[rel] && conflict === 'fail') throw Object.assign(new Error('있음'), { status: 409 });
+      if (files[rel] && conflict === 'rename') rel = rel.replace(/\.xlsx$/, ' 1.xlsx');
+      log.push(`새 파일 ${rel}`);
+      files[rel] = buf;
+      return { id: idOf(rel), name: rel.split('/').pop() };
+    },
+    async call(method: string, url: string, body?: ArrayBuffer): Promise<unknown> {
+      const m = /\/items\/(i\d+)\/content$/.exec(url);
+      if (method === 'PUT' && m) {
+        log.push(`덮어씀 ${relOf(m[1])}`);
+        files[relOf(m[1])] = body!;
+        return {};
+      }
+      throw new Error(`모르는 요청 ${method} ${url}`);
+    }
+  };
+  return g as unknown as Graph;
+}
+
+/** 학생 시트 동아리 칸(메모리) */
+function memRoster(rows: IClubSheetRow[], log: string[]): IClubRoster {
+  const read = async (): Promise<IClubRosterRead> => ({
+    members: clubMembersOf(rows),
+    warnings: [],
+    rows: rows.map((r) => ({ ...r })),
+    sheet: '학생',
+    col: 6,
+    driveId: 'd',
+    itemId: 'f'
+  });
+  return {
+    year: Y,
+    read,
+    write: async (base, members, opts) => {
+      const p = planClubCells(base.rows, members);
+      if ((p.missing.length || p.mismatch.length) && !(opts && opts.skipMissing)) throw new Error('찾지 못한 학생');
+      log.push(`동아리 칸 ${p.changes.length}칸`);
+      p.changes.forEach((c) => (rows.find((r) => r.row === c.row.row)!.club = c.text));
+      return { changed: p.changes.length, missing: p.missing, mismatch: p.mismatch, dupIds: p.dupIds };
+    }
+  };
+}
+
+const utf8 = (o: unknown): ArrayBuffer => {
+  const b = Buffer.from(JSON.stringify(o), 'utf8');
+  return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
+};
+const json = (buf: ArrayBuffer): { members: { id: string; name: string; club: string }[] } => JSON.parse(Buffer.from(buf).toString('utf8'));
+
+async function memberBook(rows: string[][]): Promise<ArrayBuffer> {
+  const ExcelJS = await loadExcelJS();
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('학생 동아리');
+  ws.addRow(['학번', '이름', '동아리명']);
+  rows.forEach((r) => ws.addRow(r));
+  return (await wb.xlsx.writeBuffer()) as ArrayBuffer;
+}
+
+const sheet = (): IClubSheetRow[] => [
+  { row: 2, id: '10101', name: '가', club: '' },
+  { row: 3, id: '10102', name: '나', club: '독서부' }
+];
+
+describe('동아리 저장: 학생 시트에 없는 학생은 대기에', () => {
+  it('미리 보기는 대기에 둘 학생을 알려 주고 아무것도 쓰지 않는다', async () => {
+    const log: string[] = [];
+    const files: Record<string, ArrayBuffer> = {};
+    const up = [
+      { id: '10101', name: '가', club: '축구부', teachers: [] },
+      { id: '10199', name: '전입', club: '축구부', teachers: [] }
+    ];
+    const r = await mergeClubs(settingsGraph(files, log), LOC, Y, up, memRoster(sheet(), log), true);
+    expect(r.saved).toBe(false);
+    expect(r.pending.map((m) => m.id)).toEqual(['10199']);
+    expect(log).toEqual([]);
+  });
+
+  it('찾은 학생은 칸에 쓰고, 없는 학생은 대기 파일에 두며, 동아리 목록을 칸보다 먼저 쓴다', async () => {
+    const log: string[] = [];
+    const files: Record<string, ArrayBuffer> = {};
+    const rows = sheet();
+    const up = [
+      { id: '10101', name: '가', club: '축구부', teachers: [] },
+      { id: '10199', name: '전입', club: '축구부', teachers: [] }
+    ];
+    const r = await mergeClubs(settingsGraph(files, log), LOC, Y, up, memRoster(rows, log), false, [{ club: '축구부', teachers: [{ name: '김' }], place: '운동장' }]);
+    expect(r.saved).toBe(true);
+    expect(r.pending.map((m) => m.id)).toEqual(['10199']);
+    expect(rows[0].club).toBe('축구부');
+    // 순서: 동아리 목록 → 동아리 칸 → 대기
+    expect(log).toEqual([`새 파일 ${LIST}`, '동아리 칸 1칸', `새 파일 ${PENDING}`]);
+    expect(json(files[PENDING]).members).toEqual([{ id: '10199', name: '전입', club: '축구부' }]);
+  });
+
+  it('대기 중인 학생 줄이 학생 시트에 생기면 읽을 때 빈 칸에 넣고 대기에서 뺀다', async () => {
+    const log: string[] = [];
+    const files: Record<string, ArrayBuffer> = { [PENDING]: utf8({ members: [{ id: '10199', name: '전입', club: '축구부' }, { id: '10198', name: '라마', club: '독서부' }] }) };
+    const rows = sheet().concat([{ row: 4, id: '10199', name: '전입', club: '' }]);
+    const d = await readClubs(settingsGraph(files, log), LOC, Y, memRoster(rows, log), { applyPending: true });
+    expect(rows[2].club).toBe('축구부');
+    expect(json(files[PENDING]).members.map((m) => m.id)).toEqual(['10198']);
+    expect(d!.pending!.map((m) => m.id)).toEqual(['10198']);
+    expect(d!.warnings.join(' ')).toContain('대기 중이던 학생 1명');
+    // 알림에는 이름을 넣지 않는다
+    expect(d!.warnings.join(' ')).not.toContain('라마');
+  });
+
+  it('applyPending이 아니면(미리 보기 등) 대기만 읽고 칸은 그대로 둔다', async () => {
+    const log: string[] = [];
+    const files: Record<string, ArrayBuffer> = { [PENDING]: utf8({ members: [{ id: '10199', name: '전입', club: '축구부' }] }) };
+    const rows = sheet().concat([{ row: 4, id: '10199', name: '전입', club: '' }]);
+    const d = await readClubs(settingsGraph(files, log), LOC, Y, memRoster(rows, log));
+    expect(rows[2].club).toBe('');
+    expect(d!.pending!.length).toBe(1);
+    expect(log).toEqual([]);
+  });
+
+  it('학번은 있는데 이름이 다른 학생은 넣지 않고 skipped로 알린다', async () => {
+    const log: string[] = [];
+    const r = await editClubs(settingsGraph({}, log), LOC, Y, [{ id: '10101', name: '다른', mode: 'set', clubs: ['축구부'] }], memRoster(sheet(), log));
+    expect(r.skipped.map((m) => m.id)).toEqual(['10101']);
+    expect(r.pending).toEqual([]);
+  });
+
+  it('쉼표가 든 동아리 이름은 막는다', async () => {
+    const log: string[] = [];
+    const up = [{ id: '10101', name: '가', club: '축구，농구', teachers: [] }];
+    await expect(mergeClubs(settingsGraph({}, log), LOC, Y, up, memRoster(sheet(), log), false)).rejects.toThrow('쉼표');
+    expect(log).toEqual([]);
+  });
+});
+
+describe('동아리: 앱 설정 폴더 파일에만 있는 학생 가져오기', () => {
+  it('칸이 빈 학생만 알리고, 가져오면 그 칸에 넣는다(칸에 있는 동아리가 이김)', async () => {
+    const log: string[] = [];
+    const files: Record<string, ArrayBuffer> = { [MEMBER]: await memberBook([['10101', '가', '미술부'], ['10102', '나', '농구부'], ['10197', '없음', '축구부']]) };
+    const rows = sheet();
+    const graph = settingsGraph(files, log);
+    const d = await readClubs(graph, LOC, Y, memRoster(rows, log));
+    // 10102는 칸에 동아리가 있어 알리지 않는다
+    expect(d!.fileOnly!.map((m) => m.id).sort()).toEqual(['10101', '10197']);
+    expect(d!.warnings.join(' ')).toContain('동아리 칸으로 가져오기');
+    const r = await importClubFile(graph, LOC, Y, memRoster(rows, log));
+    expect(rows[0].club).toBe('미술부');
+    expect(rows[1].club).toBe('독서부');
+    expect(r.added).toBe(1);
+    expect(r.skipped.map((m) => m.id)).toEqual(['10197']);
+  });
+});
+
+describe('동아리: 새 학년도 전에 지난 학생 시트 동아리 옮겨 두기', () => {
+  it('없으면 만들고, 같으면 쓰지 않고, 다르면 복사해 둔 뒤 덮어쓴다', async () => {
+    const log: string[] = [];
+    const files: Record<string, ArrayBuffer> = {};
+    const graph = settingsGraph(files, log);
+    const members = [{ id: '10101', name: '가', club: '미술부' }];
+    expect(await saveClubSnapshot(graph, LOC, Y, members, '바꾸기 전')).toEqual({ wrote: true, copy: undefined });
+    expect(log).toEqual([`새 파일 ${MEMBER}`]);
+    expect(await saveClubSnapshot(graph, LOC, Y, members, '바꾸기 전')).toEqual({ wrote: false });
+    const r = await saveClubSnapshot(graph, LOC, Y, [{ id: '10101', name: '가', club: '농구부' }], '바꾸기 전');
+    expect(r.wrote).toBe(true);
+    expect(r.copy).toBe('학생 동아리 편성(바꾸기 전).xlsx');
+    expect(log.slice(1)).toEqual([`새 파일 우리 반/${Y}학년도/학생 동아리 편성(바꾸기 전).xlsx`, `덮어씀 ${MEMBER}`]);
+  });
+});

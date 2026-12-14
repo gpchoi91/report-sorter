@@ -11,7 +11,7 @@ import { checkPassword } from '../services/classPassword';
 import { ICApplyResult, ICGroup, ICUser, INewUser, INewUserOpts, createCenterUsers, ensureCenterScopes, groupBlockReason, isMailOnlyGroup, licenseGroupsFor, newUserProblems } from '../services/m365Center';
 import { classGroup, studentDomain, studentNameFormat, studentPrefix, studentSku } from '../services/enrollAccounts';
 import { cleanClubs, IClubEdit } from '../services/clubEdit';
-import { editClubs } from '../services/myClassStore';
+import { clubSaveText, editClubs } from '../services/myClassStore';
 import { clubRosterOf } from '../services/clubRoster';
 import { ConfirmRun, GroupMulti, PasswordDialog, SkuChecks, UserPick } from './M365Parts';
 import { ITabProps, ResultBox } from './M365CenterView';
@@ -263,7 +263,12 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
         setBusy('동아리를 적는 중…');
         try {
           const c = await editClubs(graph, app.settingsLoc, clubs.year, edits, clubRosterOf(graph, app));
-          setClubNote({ ok: true, text: `동아리를 적었습니다(${edits.length}명${c.newClubs.length ? `, 동아리 목록에 새로 더한 동아리: ${c.newClubs.join(', ')}` : ''}).` });
+          // 학생 시트에 아직 줄이 없는 학생(새로 온 학생)은 대기에 두고, 줄이 생기면 저절로 넣는다
+          const extra = clubSaveText(c);
+          setClubNote({
+            ok: !c.skipped.length,
+            text: `동아리를 적었습니다(${edits.length}명${c.newClubs.length ? `, 동아리 목록에 새로 더한 동아리: ${c.newClubs.join(', ')}` : ''}).${extra.length ? ` ${extra.join(' ')}` : ''}`
+          });
           clubs.reload();
         } catch (e) {
           setClubNote({ ok: false, text: `계정은 만들었지만 동아리를 적지 못했습니다. 계정 바꾸기의 동아리 칸에서 다시 적어 주세요. ${friendlyError(e)}` });
