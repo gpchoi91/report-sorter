@@ -526,6 +526,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
   };
 
   const send = async (names?: string[]): Promise<void> => {
+    // 보내기·당일 알림 걸기는 수업 변경 담당자·관리자만(C-20: 기능을 모든 선생님에게 열어도 아무나 안내를 보내거나 알림 목록에 쓰지 않게)
+    if (!canManage) return;
     const retry = !!names;
     const list = names ? chosen.filter((r) => names.indexOf(r.notice.name) >= 0) : chosen;
     const targets = list.filter((r) => !isMe(r));
@@ -985,12 +987,15 @@ export function ClassChangeView(props: IProps): React.ReactElement {
               <PrimaryButton
                 iconProps={{ iconName: 'Send' }}
                 text={chatTargets.length ? `${chatTargets.length}명께 보내기` : '보내기'}
-                disabled={!chosen.length || parsing}
+                disabled={!chosen.length || parsing || !canManage}
                 onClick={() => send()}
               />
             )}
+            {phase === 'edit' && !canManage && !mgrPending && (
+              <span className={styles.muted}>안내 보내기는 수업 변경 담당자{managers.length ? `(${managers.map((p) => p.name).join(', ')})` : ''}와 관리자만 할 수 있습니다. 시간표 비교는 그대로 볼 수 있습니다.</span>
+            )}
             {phase === 'done' && failNames.length > 0 && (
-              <PrimaryButton iconProps={{ iconName: 'Refresh' }} text={`실패한 ${failNames.length}명께 다시 보내기`} onClick={() => send(failNames)} />
+              <PrimaryButton iconProps={{ iconName: 'Refresh' }} text={`실패한 ${failNames.length}명께 다시 보내기`} disabled={!canManage} onClick={() => send(failNames)} />
             )}
             {phase === 'done' && <DefaultButton text="새 엑셀 올리기" onClick={reset} />}
           </div>

@@ -11,7 +11,7 @@ import { isoDate } from '../services/dates';
 import { audit } from '../services/audit';
 import { dueLabel } from '../services/circular';
 import { homonymLinks } from '../services/names';
-import { CERT_EXTS, CERT_FILES_MAX, ISubmission, ITrainState, TrainingStore, certFileName, certLabel, checkCertFile, daysLeft, dday, extOf, isExempt, isGone, isLate, isOverdue, isTarget, myDepts, needsAction, startedBy, statusOf, submittedAt, yearChoices, yearKind } from '../services/training';
+import { CERT_EXTS, CERT_FILES_MAX, ISubmission, ITrainState, TrainingStore, certFileName, certLabel, checkCertFile, daysLeft, dday, extOf, isExempt, isGone, isLate, isOverdue, isTarget, myDepts, needsAction, NOT_STARTED_MSG, startedBy, statusOf, submitOpen, submittedAt, yearChoices, yearKind } from '../services/training';
 import { TrainingReminders } from '../services/trainingRemind';
 import { Sheet } from './Sheet';
 import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab } from './Guide';
@@ -223,7 +223,7 @@ function MineTab({ ctx, openId, onOpened }: { ctx: ICtx; openId?: string; onOpen
             const st = statusOf(s, ctx.myEmail);
             const at = submittedAt(s, ctx.myEmail);
             const left = daysLeft(s.t.end, ctx.today);
-            const can = writable(ctx, s.t);
+            const can = writable(ctx, s.t) && submitOpen(s.t, ctx.today);
             const act = needsAction(st) && can;
             return (
               <tr key={s.t.id}>
@@ -312,16 +312,25 @@ function SubmitSheet({ ctx, s, onClose }: { ctx: ICtx; s: ITrainState; onClose: 
   const [ask, askEl] = useConfirm();
   const input = React.useRef<HTMLInputElement>(null);
   const t = s.t;
-  const canSend = writable(ctx, t);
+  // 시작일 전에는 낼 수 없다(U-24). 내 제출 기록을 읽지 못했으면 덮어쓰지 않게 막는다(U-28)
+  const notYet = !submitOpen(t, ctx.today);
+  const [readErr, setReadErr] = React.useState<string | undefined>();
+  const canSend = writable(ctx, t) && !notYet && !readErr;
   // 같은 이름 선생님 구분(파일 이름)에 명단이 필요하다. 읽는 중이면 기다린다(못 읽었으면 겹치는 이름은 저장할 때 번호를 붙여 피함)
   const listWait = !ctx.teachers;
 
   React.useEffect(() => {
     let alive = true;
+    setReadErr(undefined);
     ctx.store
       .mySubmission(t, ctx.myEmail)
       .then((x) => alive && setSub(x))
-      .catch(() => alive && setSub(undefined));
+      .catch((e) => {
+        if (!alive) return;
+        // 읽지 못했으면 '미제출'로 보이지 않게 오류로 알린다
+        setSub(undefined);
+        setReadErr(`낸 연수증 기록을 읽지 못했습니다. 잠시 뒤 다시 열어 주세요. (${friendlyError(e)})`);
+      });
     if (st === 'redo')
       ctx.store
         .redoNote(t, ctx.myEmail)
@@ -381,10 +390,19 @@ function SubmitSheet({ ctx, s, onClose }: { ctx: ICtx; s: ITrainState; onClose: 
       setSub(r.sub);
       setFiles([]);
       audit('training', '연수증 냄', datas.length, t.title.slice(0, 40));
-      // 걸어 둔 예약 독촉에서 나는 뺀다(실패해도 제출은 된 것)
-      const rd = r.state.t.remindDates || [];
-      if (rd.length) ctx.reminders.clear(t.id, rd.filter((d) => d >= ctx.today), ctx.myEmail).catch(() => undefined);
-      setMsg({ ok: true, text: `'${t.title}' 연수증을 냈습니다. ${r.sub.files.map((f) => f.name).join(', ')}` });
+      // 걸어 둔 예약 독촉에서 나는 뺀다(실패해도 제출은 된 것). 한 번 더 해 보고, 그래도 못 하면 알린다(U-25)
+      const rd = (r.state.t.remindDates || []).filter((d) => d >= ctx.today);
+      let remindLeft = false;
+      if (rd.length)
+        remindLeft = await ctx.reminders
+          .clear(t.id, rd, ctx.myEmail)
+          .catch(() => ctx.reminders.clear(t.id, rd, ctx.myEmail))
+          .then(() => false)
+          .catch(() => true);
+      setMsg({
+        ok: true,
+        text: `'${t.title}' 연수증을 냈습니다. ${r.sub.files.map((f) => f.name).join(', ')}${remindLeft ? ' (예약된 독촉 알림에서 빼지 못해 마감 전 알림 채팅이 갈 수 있습니다. 이미 냈으니 무시해 주세요.)' : ''}`
+      });
     } catch (e) {
       if (isGone(e)) {
         ctx.remove(t.id);
@@ -553,7 +571,9 @@ function SubmitSheet({ ctx, s, onClose }: { ctx: ICtx; s: ITrainState; onClose: 
         </>
       )}
       {!canSend && t.closed && <p className={styles.muted}>담당자가 마감한 연수입니다. 내야 하면 담당자에게 문의해 주세요.</p>}
-      {!canSend && !t.closed && <p className={styles.muted}>지난 학년도 연수는 낼 수 없습니다.</p>}
+      {readErr && <MessageBar messageBarType={MessageBarType.error}>{readErr}</MessageBar>}
+      {!canSend && !t.closed && !readErr && <p className={styles.muted}>{notYet ? NOT_STARTED_MSG(t) : '지난 학년도 연수는 낼 수 없습니다.'}</p>}
+      {canSend && st === 'ok' && sub && <p className={styles.muted}>담당자가 확인을 마친 연수증은 취소할 수 없습니다. 바꿔야 하면 새로 내 주세요.</p>}
       {step && <ProgressIndicator label={step.text} percentComplete={step.pct} />}
       {msg && (
         <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.error} isMultiline styles={{ root: { marginTop: 10 } }}>
@@ -563,7 +583,7 @@ function SubmitSheet({ ctx, s, onClose }: { ctx: ICtx; s: ITrainState; onClose: 
       <div className={styles.composeSend}>
         {canSend && <PrimaryButton text={sub ? (mode === 'add' ? '더 내기' : '새로 내기') : '연수증 내기'} disabled={busy || listWait || !files.length || problems.length > 0} onClick={send} />}
         {canSend && !files.length && !busy && <span className={styles.muted}>파일을 고르면 누를 수 있습니다.</span>}
-        {canSend && sub && <DefaultButton text="제출 취소" disabled={busy} onClick={withdraw} />}
+        {canSend && sub && st !== 'ok' && <DefaultButton text="제출 취소" disabled={busy} onClick={withdraw} />}
         <DefaultButton text="닫기" disabled={busy} onClick={onClose} />
       </div>
     </Sheet>

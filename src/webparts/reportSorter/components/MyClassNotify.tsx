@@ -13,7 +13,6 @@ import { addDays } from '../services/duty';
 import { RESOLVE_NOTE, resolveTeacher } from '../services/myClassSend';
 import type { IMyClassCtx } from './MyClassView';
 import { SchedNote } from './MyClassView';
-import { currentSchoolYear } from '../services/classify';
 import { IAskSnapshot, ISetukAsk, SetukAskStore, askSnapshot, asksFromSnapshot, joinAskSnapshot, mergeAsk } from '../services/setukAsk';
 import { featureLink } from '../services/enrollment';
 
@@ -167,7 +166,8 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     const mySig = snap.sig;
     // 같은 이름 선생님께 함께 간 채팅은 누가 쓸지 몰라 기록하지 않는다(현황이 끝나지 않게)
     const shared = snap.targets.filter((t) => t.shared > 0);
-    const made = asksFromSnapshot(snap, new Date());
+    // 명단 학년도를 적어 둔다(C-9)
+    const made = asksFromSnapshot(snap, new Date()).map((a) => ({ ...a, year: ctx.year }));
     const notes: string[] = [];
     if (shared.length) notes.push(`같은 이름 선생님(${shared.map((t) => t.name).join(', ')})은 현황에 넣지 않았습니다.`);
     const noRec = snap.students.filter((s) => !made.some((a) => a.student.id === s.id && a.student.name === s.name));
@@ -178,7 +178,7 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     // 이미 있는 부탁을 못 읽으면 같은 학생 부탁이 두 개 생길 수 있어 기록을 미룬다('기록만 다시 남기기')
     let existing: ISetukAsk[];
     try {
-      existing = (await store.ofClass(snap.grade, snap.cls, currentSchoolYear())).items.map((x) => x.ask);
+      existing = (await store.ofClass(snap.grade, snap.cls, ctx.year)).items.map((x) => x.ask);
     } catch (e) {
       notes.push(`세특 부탁 기록을 남기지 못했습니다(${friendlyError(e)}). 아래 '기록만 다시 남기기'를 눌러 주세요.`);
       return { warn: notes.join(' '), saved: 0, retry: true };
@@ -316,6 +316,8 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
   return (
     <>
       {askEl}
+      {/* 보내는 동안 입력을 모두 잠근다(C-18: 보내는 중에 바꾸어 내용이 섞이지 않게) */}
+      <fieldset disabled={!!busy} aria-busy={!!busy || undefined} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
       <div className={styles.section}>
         <div className={styles.sectionTitle}>1. 무엇을 알릴까요?</div>
         <Segment items={ATTEND_KINDS.map((a) => ({ key: a.key, text: `${a.icon} ${a.key}` }))} value={kind} onChange={setKind} />
@@ -391,6 +393,7 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
         <TextField label="사유(적으면 함께 보냄, 비워 두면 보내지 않음)" value={reason} onChange={(_, v) => setReason((v || '').slice(0, 100))} placeholder="예: 질병, 체험학습" />
         <TextField label="덧붙일 말(선택)" multiline rows={2} value={extra} onChange={(_, v) => setExtra((v || '').slice(0, 1000))} />
       </div>
+      </fieldset>
       <div className={styles.section}>
         <div className={styles.sectionTitle}>4. 받는 선생님 확인</div>
         {picked.length === 0 && <p className={styles.muted}>학생을 고르면 그 학생 수업에 들어가는 선생님이 나옵니다.</p>}

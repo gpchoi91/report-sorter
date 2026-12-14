@@ -289,8 +289,16 @@ class FakeGraph {
     this.dirs.add(path);
     return this.item(path, true);
   }
-  async call<R>(method: string, path: string): Promise<R> {
+  async call<R>(method: string, path: string, body?: unknown): Promise<R> {
     const id = decodeURIComponent(path.split('/items/')[1] || '').split('?')[0].split('/content')[0];
+    // 이름 바꾸기(같은 이름이 있으면 409)
+    if (method === 'PATCH' && this.files[id]) {
+      const to = id.replace(/[^/]+$/, (body as { name: string }).name);
+      if (to !== id && this.files[to]) throw Object.assign(new Error('409'), { status: 409 });
+      this.files[to] = this.files[id];
+      if (to !== id) delete this.files[id];
+      return this.item(to, false) as unknown as R;
+    }
     if (method === 'DELETE') {
       Object.keys(this.files).forEach((p) => {
         if (p === id || p.indexOf(id + '/') === 0) delete this.files[p];

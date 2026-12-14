@@ -141,14 +141,14 @@ describe('homeroom: 다운로드', () => {
     // SharePoint는 같은 폴더에 NFC/NFD 둘 다 있을 수 있다 -> 현재 둘 다 남는다
     expect(Object.keys(z.files).filter((k) => !z.files[k].dir).length).toBe(2);
   });
-  it('H15 (현재 동작 기록) 같은 경로 파일이 두 번 들어가면 하나가 덮어써진다(SharePoint는 한 폴더 안 이름이 유일해 실제로는 안 생김)', async () => {
+  it('H15 같은 경로 파일이 두 번 들어가면 뒤의 것에 번호를 붙여 둘 다 넣는다(U-22)', async () => {
     const blob = await buildZip([
       { path: 'a/x.hwp', data: new Uint8Array([1]).buffer },
       { path: 'a/x.hwp', data: new Uint8Array([2]).buffer }
     ]);
     const JSZip = await loadJSZip();
     const z = await JSZip.loadAsync(await blobBuf(blob));
-    expect(Object.keys(z.files).filter((k) => !z.files[k].dir).length).toBe(1);
+    expect(Object.keys(z.files).filter((k) => !z.files[k].dir).sort()).toEqual(['a/x (2).hwp', 'a/x.hwp']);
   });
 });
 

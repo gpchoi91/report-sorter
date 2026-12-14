@@ -85,7 +85,26 @@ function fake(o: { failUpload?: (rel: string) => Error | undefined; failList?: E
         log.push(`delete:${k.slice(k.lastIndexOf('/') + 1)}`);
         return undefined;
       }
+      // 판과 함께 읽기(readJsonTagged): 내용 받기
+      const c = /\/items\/([^/?]+)\/content$/.exec(p);
+      if (method === 'GET' && c) {
+        const k = Object.keys(files).find((x) => files[x].item.id === c[1]);
+        if (!k) throw new GraphError(404, 'gone');
+        const e = o.failDownload && o.failDownload(files[k].item.name);
+        if (e) throw e;
+        return files[k].buf;
+      }
       throw new Error('모르는 요청 ' + method + ' ' + p);
+    },
+    // 판을 보고 쓰기(writeJsonIf): 이 가짜에는 판이 없어 그대로 바꿔 쓴다
+    replaceContent: async (_d: string, id: string, data: ArrayBuffer): Promise<IDriveItem> => {
+      const k = Object.keys(files).find((x) => files[x].item.id === id);
+      if (!k) throw new GraphError(404, 'gone');
+      const e = o.failUpload && o.failUpload(k);
+      if (e) throw e;
+      files[k] = { item: files[k].item, buf: data };
+      log.push(`upload:${files[k].item.name}`);
+      return files[k].item;
     },
     getItemByPath: async (): Promise<IDriveItem | undefined> => undefined
   };
@@ -563,9 +582,10 @@ describe('검토 1회차 보강: 학년도·주소 둘·반 확인·다시 보�
     expect(src).toMatch(/asksFromSnapshot\(snap, new Date\(\)\)/);
     expect(src).toMatch(/asksRef\.current\[k\] \|\| findOld\(a\)/);
   });
-  it('처음 화면 칸은 읽기 실패 때 숨기고 두 주소로 찾음', () => {
+  it('처음 화면 칸은 읽기 실패 때 숨기지 않고 다시 시도 줄을 보이며(2회차 C-16) 두 주소로 찾음', () => {
     const src = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/SetukAskBox.tsx'), 'utf8');
-    expect(src).toMatch(/if \(err\) return null/);
+    expect(src).not.toMatch(/if \(err\) return null/);
+    expect(src).toMatch(/불러오지 못했습니다[\s\S]*다시 시도/);
     expect(src).toMatch(/\.mine\(\[email, alt\], currentSchoolYear\(\)\)/);
   });
 });

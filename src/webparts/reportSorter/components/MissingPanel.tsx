@@ -50,15 +50,13 @@ export function MissingPanel({
   // 반을 정한 파일의 학생 = 제출
   const submitted = React.useMemo(() => {
     const set = new Set<string>();
-    items.forEach((i) => i.grade && i.cls && i.students.forEach((s) => set.add(toStudentId(s))));
+    // 그 반으로 올라가는 파일의 그 반 학생만(다른 반 파일에 섞인 학생은 제 반에서 낸 것이 아님, 저장할 때와 같은 규칙)
+    items.forEach((i) => i.grade && i.cls && i.students.forEach((s) => s.grade === i.grade && s.cls === i.cls && set.add(toStudentId(s))));
     return set;
   }, [items]);
   const eff = effectiveMissing(missing, submitted);
-  const dropped = missing.filter((id) => submitted.has(id));
-  // 파일이 있어 제출로 본 학생은 목록에서 아예 뺀다(나중에 그 파일을 빼도 미제출로 되살아나지 않게)
-  React.useEffect(() => {
-    if (dropped.length) onChange(missing.filter((id) => !submitted.has(id)));
-  }, [dropped.join(',')]);
+  // 파일이 있어 제출로 본 학생: 표시만 잠시 빼고 고른 목록에는 남겨 둔다(U-17: 잘못 분류돼 제출로 잡힌 파일을 빼거나 옮기면 미제출 표시가 되살아나게)
+  const held = Array.from(new Set(missing.filter((id) => submitted.has(id))));
   // 학생을 알아보지 못한 파일(반 미지정 포함): 그 학생은 제출로 셀 수 없어 미제출로 잘못 잡힐 수 있다
   const unread = items.filter((i) => !i.grade || !i.cls || !i.students.length).length;
   const noFiles = items.length === 0;
@@ -244,6 +242,11 @@ export function MissingPanel({
               </p>
             </div>
           </div>
+          {held.length > 0 && (
+            <p className={styles.muted} style={{ margin: '8px 0 0' }}>
+              미제출로 표시했던 {held.map(label).join(', ')} 학생은 이번 파일이 있어 제출로 셉니다. 그 파일을 빼거나 다른 반으로 옮기면 미제출 표시가 다시 살아납니다.
+            </p>
+          )}
           {eff.length > 0 && (
             <div style={{ marginTop: 10 }}>
               <b style={{ fontSize: 13 }}>미제출로 표시한 학생 {eff.length}명</b>{' '}

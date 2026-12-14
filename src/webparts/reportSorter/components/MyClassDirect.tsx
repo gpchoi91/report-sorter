@@ -25,6 +25,8 @@ export function MyClassDirect({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     let alive = true;
     setErr(undefined);
     setMissing([]);
+    // 학생 목록(반)이 바뀌면 예전 반 학생을 비운다(C-17: 새 목록을 받기 전에 다른 반 학생에게 보내지 않게). 늦게 온 예전 응답은 alive로 버림
+    setPeople(undefined);
     const out: (ITeacher | undefined)[] = new Array(list.length);
     const miss: string[] = [];
     let i = 0;
