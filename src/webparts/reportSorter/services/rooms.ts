@@ -3,6 +3,7 @@ import { homonymEmail } from './names';
 import { IStoreLocation } from './store';
 import { addDays } from './duty';
 import { isoDate } from './dates';
+import { pool } from './circular';
 
 /**
  * 특별실 예약.
@@ -43,6 +44,8 @@ export interface IRoomSettings {
 export interface IBooking {
   by: string;
   byEmail: string;
+  /** 예약한 분의 계정 id(M-28: 계정 메일이 바뀌어도 자기 예약을 알아보게). 옛 예약·API 예약에는 없음 */
+  byId?: string;
   /** 무엇(예: 2-3 과학 실험) */
   what: string;
   at: string;
@@ -90,6 +93,15 @@ const enc = (o: unknown): ArrayBuffer => {
 /** 같은 분인가(대소문자 무시, 빈 메일은 누구와도 같지 않음) */
 export const sameEmail = (a?: string, b?: string): boolean => !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
 
+/** 예약한 분이 이 사람인가: 메일이 같거나, 둘 다 계정 id가 있고 같으면(M-28: 메일이 바뀐 선생님도 자기 예약을 알아봄) */
+export const isBooker = (b: Pick<IBooking, 'byEmail' | 'byId'> | undefined, who: { email?: string; id?: string }): boolean =>
+  !!b && (sameEmail(b.byEmail, who.email) || (!!b.byId && !!who.id && b.byId === who.id));
+
+/** '무엇' 글자 수 한도 */
+export const MAX_WHAT = 100;
+/** 오늘부터 이 날 수 안의 날만 예약할 수 있다(M-27: 잊힌 먼 예약을 막는다, 반복 예약 포함) */
+export const MAX_AHEAD_DAYS = 183;
+
 /** 'H:mm'·'HH:mm' 글을 'HH:mm'으로(시각이 아니면 undefined) */
 export function normTime(v: string | undefined): string | undefined {
   const m = /^(\d{1,2}):(\d{2})$/.exec((v || '').trim());
@@ -117,13 +129,17 @@ export function isPastSlot(date: string, period: number, now: Date, s?: IRoomSet
   return hm >= end;
 }
 
-/** 예약할 수 없는 날이면 그 까닭(주말·지난 날) */
+/** 예약할 수 없는 날이면 그 까닭(주말·지난 날·너무 먼 날) */
 export function bookableError(date: string, today: string): string | undefined {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return `날짜 모양이 이상합니다(${date}).`;
   const [y, m, d] = date.split('-').map(Number);
-  const dow = new Date(y, m - 1, d).getDay();
+  const dt = new Date(y, m - 1, d);
+  if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) return `없는 날짜입니다(${date}).`;
+  const dow = dt.getDay();
   if (dow === 0 || dow === 6) return `${date}은(는) 주말이라 예약할 수 없습니다.`;
   if (date < today) return `${date}은(는) 이미 지난 날이라 예약할 수 없습니다.`;
+  const last = addDays(today, MAX_AHEAD_DAYS);
+  if (date > last) return `${date}은(는) 너무 먼 날이라 예약할 수 없습니다. 오늘부터 약 6달(${last}까지) 안의 날만 예약할 수 있습니다.`;
   return undefined;
 }
 
@@ -183,6 +199,31 @@ export class RoomStore {
   }
 
   /**
+   * 한 특별실에서 from~to 주(월요일 날짜, 둘 다 포함)에 있는 예약 파일만 읽는다(M-41: 없는 주까지 하나씩 묻지 않게).
+   * 폴더 목록 1번 + 있는 주 파일만 읽고, 읽지 못한 주는 failed에 모은다(M-16: 한 주 실패로 전체가 오류가 되지 않게)
+   */
+  public async weeksIn(roomId: string, from: string, to: string): Promise<{ weeks: IRoomWeek[]; failed: string[] }> {
+    const dir = await this.item(`${ROOMS_DIR}/${roomId}`);
+    if (!dir) return { weeks: [], failed: [] };
+    const kids = await this.graph.listChildren(this.loc.driveId, dir.id);
+    const want = kids
+      .map((k) => ({ k, week: (/^(\d{4}-\d{2}-\d{2})\.json$/.exec(k.name) || [])[1] }))
+      .filter((x): x is { k: IDriveItem; week: string } => !!x.week && x.week >= from && x.week <= to)
+      .sort((a, b) => (a.week < b.week ? -1 : 1));
+    const weeks: IRoomWeek[] = [];
+    const failed: string[] = [];
+    await pool(want, 6, async (x) => {
+      try {
+        weeks.push((await this.readRaw(x.k, roomId, x.week)).w);
+      } catch {
+        failed.push(x.week);
+      }
+    });
+    weeks.sort((a, b) => (a.week < b.week ? -1 : 1));
+    return { weeks, failed: failed.sort() };
+  }
+
+  /**
    * 주 파일을 읽어 change로 고친 뒤 저장. 그사이 다른 분이 고쳤으면 다시 읽어 되풀이한다.
    * change가 false를 돌려주면 저장하지 않는다. changed: 저장했는가
    */
@@ -215,7 +256,13 @@ export class RoomStore {
             const again = await this.item(rel);
             const now = again ? (await this.readRaw(again, roomId, week)).text : '';
             if (!again || again.id !== it.id || now !== read.text) throw Object.assign(new Error('changed'), { status: 412 });
+            const mine = JSON.stringify(w.slots);
             await this.graph.call('PUT', url, enc(w));
+            // 다시 읽은 때와 쓴 때 사이에 다른 분이 썼을 수 있다(M-25): 쓴 뒤 다시 읽어 내 내용이 그대로인지 확인하고,
+            // 다르면(다른 분 저장이 내 것을 덮었거나 내가 덮었으면) 처음부터 다시 한다
+            const after = await this.item(rel);
+            const got = after ? (await this.readRaw(after, roomId, week)).w : undefined;
+            if (!got || JSON.stringify(got.slots) !== mine) throw Object.assign(new Error('changed'), { status: 412 });
           }
         }
         return { w, changed: true };
@@ -237,7 +284,10 @@ export class RoomStore {
       const latest = await this.freshSettings().catch(() => undefined);
       if (latest) this.settings = latest;
     }
-    const r = ((this.settings && this.settings.list) || []).find((x) => x.id === roomId);
+    const list = (this.settings && this.settings.list) || [];
+    const r = list.find((x) => x.id === roomId);
+    // 등록된 특별실이 있는데 그 목록에 없는 번호면 거부(M-8: 아무 번호로 예약 폴더가 생기지 않게)
+    if (!r && list.length) throw new Error('그런 특별실이 없습니다. 화면을 새로 고쳐 특별실을 다시 골라 주세요.');
     if (r && r.hidden)
       throw new Error(`'${r.name}'은(는) 관리자가 숨긴 특별실이라 새 예약을 받지 않습니다. 화면을 새로 고쳐 다른 특별실을 골라 주세요. 이미 잡힌 예약은 내 예약 탭에서 취소할 수 있습니다.`);
   }
@@ -248,6 +298,14 @@ export class RoomStore {
       const bad = bookableError(d, today);
       if (bad) throw new Error(bad);
     }
+  }
+
+  /** 교시 번호(1..하루 교시 수)와 '무엇' 길이 확인(M-8) */
+  private checkInput(slots: { date: string; period: number }[], b: IBooking): void {
+    const max = periodsOf(this.settings);
+    for (const x of slots)
+      if (!Number.isInteger(x.period) || x.period < 1 || x.period > max) throw new Error(`교시는 1~${max}교시 가운데서 골라 주세요(${x.period}).`);
+    if ((b.what || '').length > MAX_WHAT) throw new Error(`'쓰는 일'은 ${MAX_WHAT}자까지 적어 주세요.`);
   }
 
   /** 오늘 이미 끝난 교시(교시 끝 시각을 적어 둔 교시만)면 거부 */
@@ -263,13 +321,14 @@ export class RoomStore {
   /** 예약. 이미 다른 분이 잡은 칸이면 RoomConflict. 주말·지난 날은 거부 */
   public async book(roomId: string, date: string, period: number, b: IBooking): Promise<IRoomWeek> {
     await this.checkRoom(roomId);
+    this.checkInput([{ date, period }], b);
     this.checkDates([date]);
     this.checkPeriods([{ date, period }]);
     const key = slotKey(date, period);
     let clash: IBooking | undefined;
     const { w } = await this.modify(roomId, mondayOf(date), (x) => {
       const cur = x.slots[key];
-      if (cur && !sameEmail(cur.byEmail, b.byEmail)) {
+      if (cur && !isBooker(cur, { email: b.byEmail, id: b.byId })) {
         clash = cur;
         return false;
       }
@@ -281,7 +340,7 @@ export class RoomStore {
   }
 
   /** 이 칸들 가운데 다른 분이 이미 잡은 칸(예약 전에 먼저 확인) */
-  public async findClashes(roomId: string, slots: { date: string; period: number }[], byEmail: string): Promise<{ key: string; booking: IBooking }[]> {
+  public async findClashes(roomId: string, slots: { date: string; period: number }[], byEmail: string, byId?: string): Promise<{ key: string; booking: IBooking }[]> {
     const weeks: string[] = [];
     slots.forEach((x) => weeks.indexOf(mondayOf(x.date)) < 0 && weeks.push(mondayOf(x.date)));
     const got = await Promise.all(weeks.map((w) => this.week(roomId, w)));
@@ -290,7 +349,7 @@ export class RoomStore {
       const w = got[weeks.indexOf(mondayOf(x.date))];
       const key = slotKey(x.date, x.period);
       const cur = w.slots[key];
-      if (cur && !sameEmail(cur.byEmail, byEmail)) out.push({ key, booking: cur });
+      if (cur && !isBooker(cur, { email: byEmail, id: byId })) out.push({ key, booking: cur });
     }
     return out;
   }
@@ -301,46 +360,67 @@ export class RoomStore {
    */
   public async bookAll(roomId: string, slots: { date: string; period: number }[], b: IBooking): Promise<{ ok: string[]; clashes: { key: string; booking: IBooking }[] }> {
     await this.checkRoom(roomId);
+    this.checkInput(slots, b);
     this.checkDates(slots.map((x) => x.date));
     this.checkPeriods(slots);
-    const first = await this.findClashes(roomId, slots, b.byEmail);
+    const first = await this.findClashes(roomId, slots, b.byEmail, b.byId);
     if (first.length) return { ok: [], clashes: first };
     const byWeek: { [week: string]: string[] } = {};
     for (const x of slots) (byWeek[mondayOf(x.date)] = byWeek[mondayOf(x.date)] || []).push(slotKey(x.date, x.period));
     /** 저장한 주와, 덮어쓰기 전 값(없던 칸은 undefined) */
     const done: { week: string; prev: { [key: string]: IBooking | undefined } }[] = [];
+    /** 앞서 잡은 주를 되돌린다(이번에 넣은 칸이 그대로일 때만: 없던 칸은 지우고, 덮어쓴 내 예약은 원래 값으로). 되돌리지 못한 칸 */
+    const undo = async (): Promise<string[]> => {
+      const left: string[] = [];
+      for (const d of done)
+        await this.modify(roomId, d.week, (x) => {
+          let any = false;
+          for (const key of Object.keys(d.prev)) {
+            const cur = x.slots[key];
+            if (!cur || cur.at !== b.at || !isBooker(cur, { email: b.byEmail, id: b.byId })) continue;
+            const old = d.prev[key];
+            if (old) x.slots[key] = old;
+            else delete x.slots[key];
+            any = true;
+          }
+          return any;
+        }).catch(() => {
+          left.push(...Object.keys(d.prev));
+        });
+      return left;
+    };
     for (const week of Object.keys(byWeek).sort()) {
       let bad: { key: string; booking: IBooking }[] = [];
       let prev: { [key: string]: IBooking | undefined } = {};
-      await this.modify(roomId, week, (x) => {
-        bad = [];
-        prev = {};
-        for (const key of byWeek[week]) {
-          const cur = x.slots[key];
-          if (cur && !sameEmail(cur.byEmail, b.byEmail)) bad.push({ key, booking: cur });
-        }
-        if (bad.length) return false;
-        for (const key of byWeek[week]) {
-          prev[key] = x.slots[key];
-          x.slots[key] = b;
-        }
-        return true;
-      });
+      try {
+        await this.modify(roomId, week, (x) => {
+          bad = [];
+          prev = {};
+          for (const key of byWeek[week]) {
+            const cur = x.slots[key];
+            if (cur && !isBooker(cur, { email: b.byEmail, id: b.byId })) bad.push({ key, booking: cur });
+          }
+          if (bad.length) return false;
+          for (const key of byWeek[week]) {
+            prev[key] = x.slots[key];
+            x.slots[key] = b;
+          }
+          return true;
+        });
+      } catch (e) {
+        // 네트워크 오류·되풀이 충돌 등 어떤 오류든 앞서 잡은 주를 되돌린다(M-7: '실패'로 보이는데 앞 주 예약이 남지 않게)
+        const left = await undo();
+        if (!left.length) throw e;
+        const shown = left.map((k) => {
+          const x = splitSlot(k);
+          return `${x.date} ${x.period}교시`;
+        });
+        throw new Error(
+          `예약하다 멈췄습니다(${(e as Error).message || '오류'}). 앞서 잡은 칸 일부를 되돌리지 못해 남아 있습니다: ${shown.join(', ')}. 내 예약 탭에서 확인해 필요 없으면 취소해 주세요.`
+        );
+      }
       if (bad.length) {
-        // 앞서 잡은 주를 되돌린다(이번에 넣은 칸이 그대로일 때만: 없던 칸은 지우고, 덮어쓴 내 예약은 원래 값으로)
-        for (const d of done)
-          await this.modify(roomId, d.week, (x) => {
-            let any = false;
-            for (const key of Object.keys(d.prev)) {
-              const cur = x.slots[key];
-              if (!cur || cur.at !== b.at || !sameEmail(cur.byEmail, b.byEmail)) continue;
-              const old = d.prev[key];
-              if (old) x.slots[key] = old;
-              else delete x.slots[key];
-              any = true;
-            }
-            return any;
-          }).catch(() => undefined);
+        await undo();
         return { ok: [], clashes: bad };
       }
       done.push({ week, prev });
@@ -356,13 +436,22 @@ export class RoomStore {
     roomId: string,
     date: string,
     period: number,
-    expect?: { byEmail?: string; at?: string }
+    expect?: { byEmail?: string; at?: string; byId?: string },
+    opts?: { allowPast?: boolean }
   ): Promise<IRoomWeek & { removed: boolean }> {
+    // 지난 날 예약은 사용 기록이라 지우지 않는다(M-9: API로도 막힘). 관리 작업에서만 allowPast
+    if (!(opts && opts.allowPast) && /^\d{4}-\d{2}-\d{2}$/.test(date) && date < this.today())
+      throw new Error(`${date}은(는) 이미 지난 날이라 예약을 취소할 수 없습니다(사용 기록으로 남깁니다).`);
     const key = slotKey(date, period);
     const r = await this.modify(roomId, mondayOf(date), (x) => {
       const cur = x.slots[key];
       if (!cur) return false;
-      if (expect && expect.byEmail !== undefined && !(sameEmail(cur.byEmail, expect.byEmail) || (!expect.byEmail && !cur.byEmail))) return false;
+      if (
+        expect &&
+        expect.byEmail !== undefined &&
+        !(isBooker(cur, { email: expect.byEmail, id: expect.byId }) || (!expect.byEmail && !cur.byEmail))
+      )
+        return false;
       if (expect && expect.at !== undefined && cur.at !== expect.at) return false;
       delete x.slots[key];
       return true;
@@ -477,4 +566,19 @@ export async function sendCancelNotice(
   }
   if (!u) throw new Error(`${b.by} 선생님 계정을 찾지 못했습니다.`);
   await graph.sendOneOnOne(myId, u.id, html);
+}
+
+/**
+ * 교시 끝 시각이 앞 교시보다 늦지 않은 교시 번호(0부터). 빈 칸·잘못 적은 칸은 건너뛰고 적힌 앞 교시와 비교한다(M-26).
+ * ends는 'HH:mm'으로 맞춘 값(맞추지 못한 칸은 '' 또는 undefined)
+ */
+export function endsOutOfOrder(ends: (string | undefined)[]): number[] {
+  const out: number[] = [];
+  let last = '';
+  ends.forEach((e, i) => {
+    if (!e) return;
+    if (last && e <= last) out.push(i);
+    else last = e;
+  });
+  return out;
 }

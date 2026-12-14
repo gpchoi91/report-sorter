@@ -33,7 +33,8 @@ const st = (votes: IPollState['votes'], patch: Partial<IPollState['p']> = {}): I
 
 describe('투표', () => {
   it('만들 때 항목을 다듬고 나도 넣는다', () => {
-    expect(poll.id).toBe('20261207-090503-t077');
+    // 같은 초에 만든 두 투표가 겹치지 않게 끝에 무작위 꼬리(M-24)
+    expect(poll.id).toMatch(/^20261207-090503-t077-[a-z0-9]+$/);
     expect(poll.options).toEqual(['월', '화', '수']);
     expect(poll.to.map((x) => x.name)).toEqual(['김철수', '이영희', '최나상']);
     expect(poll.byEmail).toBe('t077@x.kr');

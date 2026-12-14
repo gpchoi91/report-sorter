@@ -112,8 +112,9 @@ export function draftProblem(d: IMeetingDraft, now: Date = new Date()): string |
   if (isNaN(s)) return '시작 시각을 골라 주세요.';
   if (!(d.minutes > 0)) return '모임 시간을 골라 주세요.';
   if (d.minutes > 24 * 60) return '모임 시간은 하루(24시간)까지입니다.';
+  // 일정은 한국 시각(KST)으로 만들므로 '지난 시각'도 한국 시각으로 따진다(M-43: 기기 시간대가 달라도 같게)
   const [y, m, day] = d.date.split('-').map(Number);
-  if (new Date(y, m - 1, day, 0, s).getTime() < now.getTime() - 60000) return '이미 지난 시각입니다.';
+  if (Date.UTC(y, m - 1, day, 0, s) - 9 * 3600 * 1000 < now.getTime() - 60000) return '이미 지난 시각입니다.';
   return undefined;
 }
 

@@ -61,10 +61,18 @@ export function byDepartment(teachers: ITeacher[]): { dept: string; teachers: IT
     .map((dept) => ({ dept, teachers: map[dept] }));
 }
 
-/** 담임 명단의 선생님을 계정에서 찾기(이메일 우선, 없으면 이름) */
+/**
+ * 담임 명단의 선생님을 계정에서 찾기(이메일 우선, 없으면 이름).
+ * 이름으로만 찾을 때 같은 이름 선생님이 둘 이상이면 누구인지 모르므로 고르지 않는다(M-23: 엉뚱한 분께 가지 않게)
+ */
 export function matchHomeroom(h: IHomeroom, teachers: ITeacher[]): ITeacher | undefined {
   const e = lower(h.teacherEmail);
-  return (e && teachers.find((t) => lower(t.email) === e)) || teachers.find((t) => t.name === h.teacherName.trim());
+  const byMail = e ? teachers.find((t) => lower(t.email) === e || lower(t.upn) === e) : undefined;
+  if (byMail) return byMail;
+  const n = (h.teacherName || '').trim();
+  if (!n) return undefined;
+  const same = teachers.filter((t) => t.name === n);
+  return same.length === 1 ? same[0] : undefined;
 }
 
 /** 빠른 묶음: 1·2·3학년 담임, 부장(직함에 '부장') */
@@ -147,19 +155,25 @@ export function teacherSource(
 /** 그룹 여러 개를 합쳐 선생님 목록을 만든다(그룹이 없으면 학교 계정 전체) */
 type TeacherSrc = { groups: { mail: string }[]; include: { name: string; email?: string }[]; exclude: string[] };
 
-/** 앱이 켜져 있는 동안 같은 명단은 한 번만 읽는다(메모리에만, 실패하면 다음에 다시) */
-const listCache: { [key: string]: Promise<ITeacher[]> } = {};
+/**
+ * 같은 명단은 잠시 기억해 두고 다시 읽지 않는다(메모리에만, 실패하면 다음에 다시).
+ * 오래 켜 둔 앱(API 서버 포함)이 새로 온 선생님을 못 찾거나 떠난 선생님께 계속 보내지 않게 10분이 지나면 새로 읽는다(M-11)
+ */
+export const TEACHER_CACHE_MS = 10 * 60 * 1000;
+const listCache: { [key: string]: { p: Promise<ITeacher[]>; at: number } } = {};
 
-export function loadTeacherList(graph: Graph, src: TeacherSrc, myUpn: string): Promise<ITeacher[]> {
+export function loadTeacherList(graph: Graph, src: TeacherSrc, myUpn: string, now: number = Date.now()): Promise<ITeacher[]> {
   const key = JSON.stringify([src.groups.map((g) => lower(g.mail)), src.include.map((p) => lower(p.email)), src.exclude.map(lower), lower(myUpn)]);
-  if (!listCache[key]) {
+  const hit = listCache[key];
+  if (!hit || now - hit.at > TEACHER_CACHE_MS || now < hit.at) {
     const p = fetchTeacherList(graph, src, myUpn);
-    listCache[key] = p;
+    const entry = { p, at: now };
+    listCache[key] = entry;
     p.catch(() => {
-      if (listCache[key] === p) delete listCache[key];
+      if (listCache[key] === entry) delete listCache[key];
     });
   }
-  return listCache[key];
+  return listCache[key].p;
 }
 
 async function fetchTeacherList(graph: Graph, src: TeacherSrc, myUpn: string): Promise<ITeacher[]> {
@@ -184,8 +198,9 @@ async function fetchTeacherList(graph: Graph, src: TeacherSrc, myUpn: string): P
   const extra = src.include.map((p) => lower(p.email));
   // 더한 사람은 도메인·학생 계정 거르기와 상관없이 넣는다
   const base = pickTeachers(users, domain);
+  // 더한 사람도 사용 중지된 계정은 뺀다(M-39: 떠난 선생님께 보내지 않게)
   const forced = users
-    .filter((u) => extra.indexOf(lower(u.mail || u.userPrincipalName)) >= 0 && !base.some((t) => t.id === u.id))
+    .filter((u) => u.accountEnabled !== false && extra.indexOf(lower(u.mail || u.userPrincipalName)) >= 0 && !base.some((t) => t.id === u.id))
     .map((u) => ({
       id: u.id,
       name: shortName(u.displayName),
