@@ -280,7 +280,7 @@ export function midUploadFromSheets(sheets: { file: string; sheet: string; rows:
       out.warnings.push(`${where}: ${(e as Error).message}`);
     }
   }
-  if (other.length) out.warnings.push(`${other.join(', ')}: 반·담임·담당 수업은 이 화면에서 바꾸지 않습니다. 위 '수업·시간표·명단 바꾸러 가기'에서 바꿔 주세요.`);
+  if (other.length) out.warnings.push(`${other.join(', ')}: 반·담임·담당 수업은 이 화면에서 바꾸지 않습니다. 아래 '수업·시간표·명단 바꾸러 가기'에서 바꿔 주세요.`);
   if (enrollParts.length > 1) out.warnings.push(`수강 시트가 ${enrollParts.length}개라 첫 번째(${enrollParts[0].from})만 씁니다. 한 시트에 모아 주세요.`);
   if (enrollParts.length) {
     const n = enrollStudents(enrollParts[0].rows).students.length;

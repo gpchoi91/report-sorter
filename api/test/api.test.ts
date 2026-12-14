@@ -104,6 +104,10 @@ test('권한: 앱에서 안 열린 기능은 API로도 안 열림', () => {
   const ctx = fakeCtx('teacher', false, { chat: { mode: 'admin' } });
   assert.equal(featureOpen(ctx, 'chat'), false);
   assert.equal(opAllowed(ctx, findOp('send-chat')!).ok, false);
+  // 닫힌 기능 오류는 내부 key가 아니라 한국어 이름으로 알린다
+  const closed = opAllowed(ctx, findOp('send-chat')!);
+  assert.ok(!closed.ok && closed.why.includes("'채팅 보내기' 기능이 열려 있지 않습니다"), JSON.stringify(closed));
+  assert.ok(!closed.ok && !closed.why.includes("'chat'"));
   // 기본값이 관리자만인 기능(특별실)
   assert.equal(opAllowed(fakeCtx('teacher', false), findOp('room-book')!).ok, false);
   assert.equal(opAllowed(fakeCtx('teacher', false, { rooms: { mode: 'all' } }), findOp('room-book')!).ok, true);

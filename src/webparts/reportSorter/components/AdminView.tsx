@@ -130,6 +130,7 @@ import { ITaskConfig, TASK_FILE, cleanTaskConfig, oldRunnerText } from '../servi
 import { AdminAcademic } from './AdminAcademic';
 import { AdminStudentAccounts } from './AdminStudentAccounts';
 import { clearScheduleCache } from '../services/scheduleSource';
+import { FEATURE_NAME } from '../services/featureLabels';
 /** 선택 칸 글자가 잘리지 않게(줄바꿈) */
 const WRAP_DROPDOWN = {
   root: { width: 190 },
@@ -168,26 +169,6 @@ interface IProps {
 }
 
 type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'dutyPool' | 'subjects' | 'deptSpaces' | 'homonyms' | 'polls' | 'files' | 'yearList' | 'newYear' | 'mailRunner' | 'runnerTasks' | 'academic' | 'auto' | 'log' | 'home' | 'check';
-
-const FEATURE_NAME: { [k: string]: string } = {
-  chat: '채팅 보내기',
-  classChange: '수업 변경·시험 감독 안내',
-  upload: '보고서 올리기',
-  homeroom: '보고서 확인하기',
-  lookup: '수업·분반 조회',
-  schedule: '시간표 확인',
-  enrollment: '학적변동',
-  duty: '지도 당번',
-  exam: '시험 감독 알림',
-  circular: '회람 확인',
-  training: '연수증 제출',
-  rooms: '특별실 예약',
-  survey: '설문 결과 모으기',
-  myclass: '우리 반',
-  m365: 'M365 간편 관리센터',
-  dept: '부서 공간',
-  admin: '관리'
-};
 
 /**
  * '새 학년도·학생 자료' 안 갈래 key. 갈래를 더하면 여기에도 key를 넣는다
@@ -1227,7 +1208,7 @@ function FilesTab(props: IProps): React.ReactElement {
           // 'MS 계정'·'동아리' 열이 없거나 수강 학년도 칸이 비었으면 읽기는 되지만 노란 막대로 함께 알린다(앱 읽기와 같은 문구)
           const headWarn = rosterWarningsOf(config, stRows, en);
           if (headWarn.length) warn = headWarn;
-          text = `정상: 담임 ${hr.length}명, 학생 ${stu.length}명(계정 빈칸 ${noMail}명, 동아리 적힌 학생 ${club}명), 수강 시트 ${enCount}줄${eh < 0 ? "(머리글 '반·번호·성명·개설강의실'을 찾지 못함)" : ''}`;
+          text = `정상: 담임 ${hr.length}명, 학생 ${stu.length}명(MS 계정 빈칸 ${noMail}명, 동아리 적힌 학생 ${club}명), 수강 시트 ${enCount}줄${eh < 0 ? "(머리글 '반·번호·성명·개설강의실'을 찾지 못함)" : ''}`;
         } else {
           // 선생님 통합 자료: 담당 수업, 교사·학급 시간표
           const course = rowsOf('course');

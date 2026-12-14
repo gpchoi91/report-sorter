@@ -21,6 +21,7 @@ import { appHomonyms, homonymLinks, mineOf, myTeacherName } from '../../src/webp
 import { IActivityMeta, IPlanItem, RECORD_AREAS, backupOriginals, buildPlan, notifyTeachers, runPlan } from '../../src/webparts/reportSorter/services/processor';
 import { TrainingReminders } from '../../src/webparts/reportSorter/services/trainingRemind';
 import { DEFAULT_CONFIG, featureState } from '../../src/webparts/reportSorter/services/config';
+import { featureLabel } from '../../src/webparts/reportSorter/services/featureLabels';
 import { isoDate } from '../../src/webparts/reportSorter/services/dates';
 import { loadMeals, loadSchoolEvents } from '../../src/webparts/reportSorter/services/neis';
 import { ITeacher, loadTeacherList, messageHtml, searchTeachers, teacherSource } from '../../src/webparts/reportSorter/services/teachers';
@@ -1485,7 +1486,7 @@ export function opAllowed(ctx: ICtx, op: IOp): { ok: true } | { ok: false; statu
     return { ok: false, status: 403, why: '선생님용 키로는 쓸 수 없는 기능입니다(관리자용 키 필요).' };
   }
   if (op.level === 'admin' && !ctx.access.admin) return { ok: false, status: 403, why: '이 키를 만든 계정이 지금 앱 관리자가 아닙니다.' };
-  if (op.feature && !featureOpen(ctx, op.feature)) return { ok: false, status: 403, why: `이 선생님에게는 앱에서 '${op.feature}' 기능이 열려 있지 않습니다.` };
+  if (op.feature && !featureOpen(ctx, op.feature)) return { ok: false, status: 403, why: `이 선생님에게는 앱에서 '${featureLabel(op.feature)}' 기능이 열려 있지 않습니다.` };
   return { ok: true };
 }
 
