@@ -456,6 +456,14 @@ export function parseLicenses(text: string, skus: Pick<ISaSku, 'skuId' | 'skuPar
   return { ids, unknown };
 }
 
+/** '지난 학번'·'지난 계정' 열 머리글인지(같은 학생을 찾는 데만 쓰고 '학생' 시트에는 넣지 않는 열) */
+export const isPrevHeader = (h: string): boolean => PREV_ID.indexOf(normKey(h)) >= 0 || PREV_MAIL.indexOf(normKey(h)) >= 0;
+/** 올린 명단에 '지난 학번'·'지난 계정' 열(머리글)이 있는지(칸이 모두 비어도 있음으로 본다, 검토 7회차 H1) */
+export const hasPrevHeader = (list: INyStudent[]): boolean =>
+  list.some((s) => Object.keys(s.raw || {}).some(isPrevHeader));
+/** 이 학생 줄의 '지난 학번'·'지난 계정' 칸이 모두 비었는지 */
+export const prevBlankOf = (s: INyStudent): boolean => !rawOf(s, PREV_ID) && !rawOf(s, PREV_MAIL);
+
 export const hasPrevColumns = (list: INyStudent[]): { id: boolean; mail: boolean } => ({
   id: list.some((s) => !!rawOf(s, PREV_ID)),
   mail: list.some((s) => !!rawOf(s, PREV_MAIL))

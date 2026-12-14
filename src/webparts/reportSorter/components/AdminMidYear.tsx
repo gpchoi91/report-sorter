@@ -27,6 +27,7 @@ import {
   enrollKeepsOthers,
   enrollLabel,
   mergeEnrollSheet,
+  midRosterBlock,
   planSenColumn,
   readMidUpload,
   senCountText
@@ -72,6 +73,8 @@ export function AdminMidYear(props: {
   config: IAppConfig;
   year: number;
   rosterYear: number;
+  /** 학년도는 바뀌었는데 '학생' 시트가 아직 지난 학년도 명단이면 그 학년도(rosterYearFor().stale, 검토 7회차 H5) */
+  rosterStale?: number;
   onSettings?: (s: IAppSettings) => void;
   /** 저장하는 동안 위 학년도 고르기를 막게 알림 */
   onBusy?: (b: boolean) => void;
@@ -140,10 +143,8 @@ export function AdminMidYear(props: {
     const r = room.replace(/\s/g, '');
     return tt.courses.some((c) => c.grade === g && c.room.replace(/\s/g, '') === r);
   };
-  const enrollWhy = (): string | undefined =>
-    year !== props.rosterYear
-      ? `수강은 지금 학생 통합 자료(${props.rosterYear}학년도)에 들어가므로 ${props.rosterYear}학년도를 골랐을 때만 올릴 수 있습니다.`
-      : undefined;
+  const ry = { year: props.rosterYear, stale: props.rosterStale };
+  const enrollWhy = (): string | undefined => midRosterBlock('수강', year, ry);
 
   const reset = (): void => {
     seq.current++;
@@ -217,7 +218,8 @@ export function AdminMidYear(props: {
           );
       }
       if (u.sen.length) {
-        if (year !== props.rosterYear) setSen(`센스쿨 계정은 지금 학생 통합 자료(${props.rosterYear}학년도) '학생' 시트에 들어가므로 ${props.rosterYear}학년도를 골랐을 때만 올릴 수 있습니다.`);
+        const senWhy = midRosterBlock('센스쿨 계정', year, ry);
+        if (senWhy) setSen(senWhy);
         else
           jobs.push(
             loadSen(u).then(

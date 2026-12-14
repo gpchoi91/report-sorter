@@ -1,4 +1,4 @@
-import { IAppConfig, IAppData, fileLink, openConfiguredFile, scheduleFilePath } from './config';
+import { IAppConfig, IAppData, configuredFilePlace, openConfiguredFile } from './config';
 import { loadWorkbook, sheetToRows } from './excelSplit';
 import { Graph } from './graph';
 import { ISchedule, parseSchedule } from './schedule';
@@ -11,7 +11,9 @@ export const scheduleCacheMs = { ms: 10 * 60 * 1000 };
 let cache: { key: string; at: number; p: Promise<ISchedule> } | undefined;
 
 export function loadSchedule(graph: Graph, config: IAppConfig, data: Pick<IAppData, 'rosterDriveId' | 'settings'>, now: number = Date.now()): Promise<ISchedule> {
-  const key = fileLink(config, data.settings, 'schedule') || scheduleFilePath(config);
+  // 선생님 통합 자료를 찾는 자리: 링크·기본 경로, 또는 학생 통합 자료 링크와 같은 폴더(sibling).
+  // 학생 통합 자료 링크만 바꿔도 다른 파일을 읽게 되니 두 자리를 함께 키로 쓴다(검토 7회차 H6)
+  const key = JSON.stringify([configuredFilePlace(config, data.settings, 'schedule'), configuredFilePlace(config, data.settings, 'roster'), data.rosterDriveId || '']);
   if (cache && cache.key === key && now - cache.at < scheduleCacheMs.ms) return cache.p;
   const p = (async () => {
     const f = await openConfiguredFile(graph, config, data, 'schedule');

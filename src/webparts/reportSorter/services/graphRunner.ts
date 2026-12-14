@@ -58,6 +58,8 @@ export const ROSTER_RUNBOOK_VERSION = 14;
 
 /** 2월에 새 학년도 명단으로 바꾼 뒤 3월 1일 전 실행기 '학생 명단 맞추기' 결과 글 */
 export const ROSTER_WAIT_TEXT = '새 학년도 명단이라 3월 1일 전에는 맞추지 않습니다';
+/** 실행기가 앱 설정 파일을 읽지 못해 학생 명단 맞추기를 멈춘 기록 줄(검토 7회차 H3) */
+export const SETTINGS_UNREADABLE_TEXT = '앱 설정 파일을 읽지 못해 학생 명단을 맞추지 않았습니다';
 
 export type TaskKey = 'au' | 'folder' | 'graduates' | 'calendar' | 'duty' | 'roster' | 'center';
 export const TASK_KEYS: TaskKey[] = ['au', 'folder', 'graduates', 'calendar', 'duty', 'roster', 'center'];
@@ -283,7 +285,9 @@ export function oldRunnerText(saved: ITaskConfig | undefined, current: number = 
   if (v >= current) return undefined;
   const roster = !!saved.features.roster && saved.features.roster.on;
   return (
-    `실행기가 예전 버전입니다(${v ? `v${v}` : '버전 모름'}, 지금 앱은 v${current}). Azure 구독 소유자이면서 전역 관리자인 계정으로 관리 › 실행기 자동 작업에서 '자동 작업 다시 준비하기'를 누르고 저장해 주세요. 그 전에는 새 기능이 동작하지 않습니다.` +
+    `실행기가 예전 버전입니다(${v ? `v${v}` : '버전 모름'}, 지금 앱은 v${current}). Azure 구독 소유자이면서 전역 관리자인 계정으로 ${
+      onlyWhenOn ? '관리 › 실행기 자동 작업에서' : '위'
+    } '자동 작업 다시 준비하기'를 누릅니다(누르면 저장까지 됩니다). 그 전에는 새 기능이 동작하지 않습니다.` +
     (roster ? ' 학생 명단 맞추기는 먼저 끄고 저장한 뒤, 다시 준비하고 나서 켭니다.' : '')
   );
 }
@@ -724,6 +728,7 @@ export function taskErrorText(e?: string): string {
   if (/^no roster header/.test(m)) return "학생 통합 자료 '학생' 시트에서 '학년·반·번호·이름' 머리글을 찾지 못해 바꾸지 않았습니다.";
   if (/^no enroll (header|sheet)/.test(m)) return "학적변동 시트에서 '구분·학번·성명' 머리글을 찾지 못해 바꾸지 않았습니다.";
   if (/EditModeCannotAcquireLock|resourceLocked|: 423/.test(m)) return '누가 엑셀을 고치는 중이라 쓰지 못했습니다. 다음 실행 때 다시 합니다.';
+  if (/^settings unreadable/.test(m)) return "앱 설정 파일('편의 기능 설정.json')을 읽지 못해 명단 학년도를 알 수 없어 학생 명단을 맞추지 않았습니다(아무것도 고치지 않음). 다음 실행 때 다시 합니다.";
   if (/no settings file/.test(m)) return "앱 설정 파일('편의 기능 설정.json')을 읽지 못했습니다.";
   if (/Forbidden|403|Authorization_RequestDenied|accessDenied/i.test(m)) return `실행기 권한이 아직 퍼지지 않았거나 없습니다. 길면 1시간 뒤 다시 해 보고, 그래도 안 되면 ⏰ 예약 자동 작업의 '자동 작업 다시 준비하기'를 눌러 주세요. (${m.slice(0, 120)})`;
   return m.slice(0, 300);

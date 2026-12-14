@@ -1179,7 +1179,7 @@ export const OPS: IOp[] = [
   },
   {
     name: 'courses',
-    summary: '수업·분반 조회. q=학생(학번·이름·2-1-3)이면 그 학생 수업, mine=true면 내 수업, 아니면 grade(+block·subject)로 분반 명단',
+    summary: '수업·분반 조회. q=학생(학번·이름·2-1-3)이면 그 학생 수업, mine=true면 내 수업, 아니면 grade(+block·subject)로 분반 명단. roster의 email은 MS 계정, senAccount는 센스쿨 계정(있을 때만)',
     level: 'teacher',
     feature: 'lookup',
     params: {

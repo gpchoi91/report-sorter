@@ -9,7 +9,7 @@ import { isTestEnv } from './env';
 import { pathMarked } from './testGuard';
 import { loadExcelJS, loadWorkbook, sheetToRows } from './excelSplit';
 import { CLUB_LIST_FILE, CLUB_LIST_HEADERS, CLUB_MEMBER_FILE, CLUB_MEMBER_HEADERS, DETAIL_FOLDER, DETAIL_HEADERS, colOf, fillBlankClubs, getDetailWriter, targetHeader } from './newYear';
-import { ISenChange, ISenPlan, ISenRow, planSenColumn } from './midYear';
+import { ISenPlan, ISenRow, planSenColumn } from './midYear';
 import { CLUB_LIST_SHEET, CLUB_MEMBER_SHEET, clubListRows, rosterSheetYearOf } from './myClass';
 import {
   IClubPendingBackup,
@@ -1293,7 +1293,7 @@ export interface ISenApplyOptions {
 
 /**
  * 학기 중 다시 올리기: 학생 통합 자료 '학생' 시트의 센스쿨 계정 칸만 채운다(같은 학년도 명단일 때만, 화면에서 막음).
- * 보관본을 먼저 남기고, 쓰기 직전 시트를 다시 읽어 계산하고, 쓴 뒤 다시 읽어 학번·값을 확인한다. 어긋나면 보관본 내용으로 되돌린다.
+ * 보관본을 먼저 남기고, 쓰기 직전 시트를 다시 읽어 계산하고, 쓴 뒤 다시 읽어 학번·값을 확인한다. 어긋나면 앱이 쓴 칸만 처음 값으로 되돌린다(보관본은 남김).
  * 다른 칸과 줄은 건드리지 않는다. 비밀번호는 받지도 쓰지도 않는다.
  */
 export async function applySenColumn(
@@ -1348,47 +1348,30 @@ export async function applySenColumn(
   }
   const ws = await book.ws(sheet);
   const sorted = p.changes.slice().sort((x, y) => x.row - y.row);
-  // 쓰기 직전 시트(되돌릴 때 다른 분이 고친 칸이 없는지 비교)
-  const snap = await book.rows(sheet);
-  const eTagNow = async (): Promise<string> => {
-    const x = await graph.call<{ eTag?: string }>('GET', `/drives/${ref.driveId}/items/${ref.id}?$select=eTag`).catch(() => undefined);
-    return x && x.eTag ? x.eTag : '';
-  };
   /** 실제로 쓴(PATCH가 성공한) 줄 번호 */
   const written: { [row: number]: true } = {};
+  /** PATCH가 오류(502·504·네트워크 끊김 등)로 끝나 서버에 쓰였는지 모르는 줄(검토 7회차 H2) */
+  const maybe: { [row: number]: true } = {};
   const wroteAny = (): boolean => Object.keys(written).length > 0;
-  let before = '';
-  const put = async (cells: { row: number; text: string }[]): Promise<void> => {
+  /** 센스쿨 열의 이어진 줄끼리 묶어 PATCH(done: 성공한 묶음, fail: 오류로 끝난 묶음) */
+  const patchSen = async (cells: { row: number; text: string }[], done?: (part: { row: number }[]) => void, fail?: (part: { row: number }[]) => void): Promise<void> => {
     for (let i = 0; i < cells.length; ) {
       let j = i;
       while (j + 1 < cells.length && cells[j + 1].row === cells[j].row + 1) j++;
       const part = cells.slice(i, j + 1);
       const a = `${colName(p.col)}${part[0].row}:${colName(p.col)}${part[part.length - 1].row}`;
-      // 첫 쓰기 바로 전 판(eTag): 되돌릴 때 이 판 그대로면 아무것도 쓰이지 않은 것
-      if (!wroteAny()) before = await eTagNow();
-      await retryLocked(() => graph.call('PATCH', `${ws}/range(address='${a}')`, { values: part.map((c) => [cellValue(c.text)]) }));
-      // 첫 PATCH가 성공한 뒤에야 '썼음'(검토 6회차 G4)
-      part.forEach((c) => (written[c.row] = true));
+      try {
+        await retryLocked(() => graph.call('PATCH', `${ws}/range(address='${a}')`, { values: part.map((c) => [cellValue(c.text)]) }));
+      } catch (e) {
+        // 응답을 잃었어도 서버에는 쓰였을 수 있다
+        if (fail) fail(part);
+        throw e;
+      }
+      if (done) done(part);
       i = j + 1;
     }
   };
   const cellOf = (row: string[] | undefined, i: number): string => (row && i >= 0 && row[i] !== undefined && row[i] !== null ? String(row[i]).trim() : '');
-  /** 지금 시트가 우리가 쓴 칸만 달라졌는지: 센스쿨 칸은 쓴 줄이면 쓴 값, 안 쓴 줄이면 처음 값, 다른 칸은 쓰기 직전과 같음 */
-  const onlyOurs = async (): Promise<boolean> => {
-    const now = await book.rows(sheet);
-    const byRow: { [row: number]: ISenChange } = {};
-    sorted.forEach((c) => (byRow[c.row] = c));
-    const n = Math.max(now.length, snap.length);
-    for (let r = 0; r < n; r++) {
-      const w = Math.max((now[r] || []).length, (snap[r] || []).length, p.col + 1);
-      for (let c = 0; c < w; c++) {
-        const ch = c === p.col ? byRow[r + 1] : undefined;
-        const want = ch ? (written[ch.row] ? ch.after : ch.before) : cellOf(snap[r], c);
-        if (cellOf(now[r], c) !== want) return false;
-      }
-    }
-    return true;
-  };
   /** 센스쿨 칸이 모두 처음 값 그대로인지(아무것도 쓰이지 않음) */
   const noneWritten = async (): Promise<boolean> => {
     const now = await book.rows(sheet);
@@ -1397,7 +1380,11 @@ export async function applySenColumn(
   try {
     step('센스쿨 계정 칸에 쓰는 중…');
     await book.unprotected(sheet, async () => {
-      await put(sorted.map((c) => ({ row: c.row, text: c.after })));
+      await patchSen(
+        sorted.map((c) => ({ row: c.row, text: c.after })),
+        (part) => part.forEach((c) => (written[c.row] = true)),
+        (part) => part.forEach((c) => (maybe[c.row] = true))
+      );
     });
     step('다시 읽어 확인하는 중…');
     const check = await book.rows(sheet);
@@ -1410,12 +1397,39 @@ export async function applySenColumn(
   } catch (e) {
     const w = warnings.concat(book.warnings);
     const untouched: INyHistory = { ...history, parts: [], status: 'failed', restored: true };
-    if (!wroteAny()) return { ok: false, backup: b.name, restored: true, history: untouched, error: `센스쿨 계정을 쓰지 못했습니다(바뀐 칸 없음). ${friendlyError(e)}`, warnings: w };
-    const r = await restoreSen(graph, ref, buf, b.name, { before, none: noneWritten, same: onlyOurs });
-    if (r.untouched) return { ok: false, backup: b.name, restored: true, history: untouched, error: `센스쿨 계정을 쓰지 못했습니다(파일 판이 그대로라 바뀐 칸 없음). ${friendlyError(e)}`, warnings: w };
+    const none = `센스쿨 계정을 쓰지 못했습니다(바뀐 칸 없음). ${friendlyError(e)}`;
+    if (!wroteAny()) {
+      // 성공한 쓰기가 없어도 오류로 끝난 쓰기가 서버에 들어갔을 수 있어 칸을 다시 읽어 본다(검토 7회차 H2).
+      // 읽지 못하면 쓰기를 보낸 적이 있을 때 바뀌었을 수도 있다고 본다
+      const clean = await noneWritten().catch(() => Object.keys(maybe).length === 0);
+      if (clean) return { ok: false, backup: b.name, restored: true, history: untouched, error: none, warnings: w };
+    }
+    // 앱이 쓴(또는 썼을 수도 있는) 칸만 처음 값으로 되돌린다(파일 전체를 덮지 않음, 검토 7회차 H4)
+    const touched: ISenRestoreCell[] = sorted
+      .filter((c) => written[c.row] || maybe[c.row])
+      .map((c) => ({ row: c.row, id: c.id, before: c.before, after: c.after, maybe: !written[c.row] }));
+    const r = await restoreSen(
+      {
+        read: () => book.rows(sheet),
+        write: (cells) => book.unprotected(sheet, () => patchSen(cells)),
+        header: p.header,
+        senCol: p.col
+      },
+      touched,
+      b.name
+    );
+    if (r.untouched) return { ok: false, backup: b.name, restored: true, history: untouched, error: none, warnings: w };
     const h: INyHistory = { ...history, status: 'failed', restored: r.ok };
-    if (r.ok) return { ok: false, backup: b.name, restored: true, history: h, error: `센스쿨 계정을 쓰다가 멈춰 보관본(${b.name}) 내용으로 되돌렸습니다. ${friendlyError(e)}`, warnings: w };
-    return { ok: false, backup: b.name, restored: false, history: h, error: `센스쿨 계정을 쓰다가 멈췄습니다. ${friendlyError(e)} ${r.why}`, warnings: w };
+    if (r.ok)
+      return {
+        ok: false,
+        backup: b.name,
+        restored: true,
+        history: h,
+        error: `센스쿨 계정을 쓰다가 멈춰 앱이 쓴 칸을 처음 값으로 되돌렸습니다(보관본 '${b.name}'도 남아 있습니다). ${friendlyError(e)}`,
+        warnings: w
+      };
+    return { ok: false, backup: b.name, restored: false, history: h, error: `센스쿨 계정을 쓰다가 멈췄습니다. ${r.why} ${friendlyError(e)}`, warnings: w };
   }
   // 바꾼 직후 eTag(되돌리기 전에 그 뒤 고친 것이 있는지 비교)
   const after = await graph.call<{ eTag?: string }>('GET', `/drives/${ref.driveId}/items/${ref.id}?$select=eTag`).catch(() => undefined);
@@ -1427,33 +1441,52 @@ export async function applySenColumn(
   return { ok: true, plan: p, backup: b.name, history: done, warnings: warnings.concat(book.warnings) };
 }
 
+/** 센스쿨 계정을 쓰다 멈췄을 때 되돌릴 칸(maybe: 쓰기가 오류로 끝나 쓰였는지 모르는 칸) */
+export interface ISenRestoreCell {
+  row: number;
+  id: string;
+  before: string;
+  after: string;
+  maybe?: boolean;
+}
+
 /**
- * 센스쿨 계정을 쓰다 멈췄을 때 보관본 내용으로 되돌린다(검토 6회차 G4).
- * - 지금 판(eTag)이 첫 쓰기 바로 전 판(guard.before)과 같으면 아무것도 쓰이지 않은 것이라 되돌리지 않는다(untouched)
- * - 판이 바뀌었으면 시트를 다시 읽어(guard.same) 우리가 쓴 칸 말고 바뀐 것이 없을 때만 그 판으로(If-Match) 되돌린다
- * - 다른 분이 고친 것 같거나 그사이 판이 바뀌면(412) 덮어쓰지 않고 보관본 이름을 알린다
+ * 센스쿨 계정을 쓰다 멈췄을 때 앱이 쓴 칸만 처음 값으로 되돌린다(검토 6회차 G4, 7회차 H4).
+ * 파일 전체를 보관본으로 덮지 않으므로 그사이 다른 분이 다른 칸을 고쳤어도 지워지지 않는다.
+ * - 시트를 다시 읽어 머리글·센스쿨 열 자리가 같고, 되돌릴 줄의 학번이 그대로이고,
+ *   센스쿨 칸이 처음 값이나 앱이 쓴 값일 때만 되돌린다(다른 값이면 다른 분이 고친 것이라 아무것도 쓰지 않는다)
+ * - 칸이 모두 처음 값이면 아무것도 쓰이지 않은 것(untouched)
+ * - 되돌린 뒤 다시 읽어 처음 값이 맞는지 본다
  */
 export async function restoreSen(
-  graph: Graph,
-  ref: { driveId: string; id: string },
-  buf: ArrayBuffer,
-  backupName: string,
-  guard: { before?: string; none?: () => Promise<boolean>; same?: () => Promise<boolean> } = {}
-): Promise<{ ok: boolean; why: string; untouched?: boolean }> {
-  const keep = `덮어쓰지 않았습니다. 학생 통합 자료를 열어 확인하고, 필요하면 보관 폴더의 ${backupName}로 되돌려 주세요.`;
+  io: { read: () => Promise<string[][]>; write: (cells: { row: number; text: string }[]) => Promise<void>; header: number; senCol: number },
+  cells: ISenRestoreCell[],
+  backupName: string
+): Promise<{ ok: boolean; why: string; untouched?: boolean; conflict?: boolean }> {
+  const stop = '일부 학생만 바뀐 채 멈췄고';
+  const look = `보관본 '${backupName}'에서 확인해 주세요.`;
+  const cellOf = (row: string[] | undefined, i: number): string => (row && i >= 0 && row[i] !== undefined && row[i] !== null ? String(row[i]).trim() : '');
+  const sq = (v: string): string => v.replace(/\s/g, '');
   try {
-    const cur = await graph.call<{ eTag?: string }>('GET', `/drives/${ref.driveId}/items/${ref.id}?$select=eTag`);
-    if (!cur || !cur.eTag) return { ok: false, why: `파일 판을 읽지 못해 ${keep}` };
-    // 판이 그대로여도 칸을 다시 읽어 정말 쓰이지 않았는지 본다(판이 늦게 바뀌는 경우)
-    if (guard.before && cur.eTag === guard.before && (!guard.none || (await guard.none().catch(() => false)))) return { ok: true, why: '', untouched: true };
-    if (guard.same) {
-      const same = await guard.same().catch(() => false);
-      if (!same) return { ok: false, why: `우리가 쓴 칸 말고 다른 칸도 바뀌어 있어 ${keep}` };
-    }
-    await retryLocked(() => graph.replaceContent(ref.driveId, ref.id, buf, cur.eTag));
+    const now = await io.read();
+    const hd = targetHeader(now, 'student');
+    const ii = hd >= 0 ? colOf(now[hd], 'id') : -1;
+    const si = hd >= 0 ? colOf(now[hd], 'sen') : -1;
+    // 줄이 밀렸거나(학번이 다름) 열 자리가 바뀌었으면 엉뚱한 학생 칸에 쓰게 되어 되돌리지 않는다
+    const moved = hd !== io.header || si !== io.senCol || cells.some((c) => ii >= 0 && sq(cellOf(now[c.row - 1], ii)) !== c.id);
+    // 처음 값도 앱이 쓴 값도 아니면 다른 분이 고친 칸
+    const other = cells.some((c) => {
+      const v = cellOf(now[c.row - 1], io.senCol);
+      return v !== c.before && v !== c.after;
+    });
+    if (moved || other) return { ok: false, conflict: true, why: `${stop}, 다른 분이 고친 내용이 있어 되돌리지 않았습니다. ${look}` };
+    const fix = cells.filter((c) => cellOf(now[c.row - 1], io.senCol) !== c.before);
+    if (!fix.length) return { ok: true, why: '', untouched: true };
+    await io.write(fix.map((c) => ({ row: c.row, text: c.before })));
+    const back = await io.read();
+    if (fix.some((c) => cellOf(back[c.row - 1], io.senCol) !== c.before)) return { ok: false, why: `${stop}, 되돌린 칸을 다시 읽어 보니 처음 값과 다릅니다. ${look}` };
     return { ok: true, why: '' };
   } catch (e) {
-    if (isStatus(e, 412)) return { ok: false, why: `그사이 파일이 바뀌어 ${keep}` };
-    return { ok: false, why: `되돌리지 못해 ${keep} (${friendlyError(e)})` };
+    return { ok: false, why: `${stop}, 되돌리지 못했습니다. ${look} (${friendlyError(e)})` };
   }
 }

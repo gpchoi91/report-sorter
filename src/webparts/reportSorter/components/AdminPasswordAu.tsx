@@ -198,7 +198,7 @@ export function AdminPasswordAu(props: { data: IAppData; graph: Graph }): React.
       )}
       {plan && plan.classes.some((c) => c.heldRemove > 0) && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginTop: 6 } }}>
-          명단이 비었거나 계정이 비어 있거나 찾지 못한 학생이 있는 반은 학생 빼기를 하지 않았습니다: {plan.classes.filter((c) => c.heldRemove > 0).map((c) => `${c.grade}-${c.cls}(${c.heldRemove}명)`).join(', ')}. 명단을 고친 뒤 다시 확인해 주세요.
+          명단이 비었거나 MS 계정이 비어 있거나 찾지 못한 학생이 있는 반은 학생 빼기를 하지 않았습니다: {plan.classes.filter((c) => c.heldRemove > 0).map((c) => `${c.grade}-${c.cls}(${c.heldRemove}명)`).join(', ')}. 명단을 고친 뒤 다시 확인해 주세요.
         </MessageBar>
       )}
       {plan && (

@@ -567,7 +567,7 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
   let students: IStudent[] = [];
   let rosterError: string | undefined;
   let timetableError: string | undefined;
-  const files = { rosterDriveId, settings };
+  const files = { rosterDriveId, settings, me };
   const courseSheet = cfg.courseSheet || DEFAULT_CONFIG.courseSheet!;
   // 시트 이름은 모두 모아 둔다(필요한 시트만 해석하므로 없는 시트가 옛 파일 때문인지 알리는 데 씀)
   const rosterAll: string[] = [];
@@ -801,6 +801,10 @@ export interface IConfiguredItem {
   path?: string;
 }
 
+/** 설정된 파일을 찾을 때 쓰는 자료. me가 있으면 찾지 못했을 때 관리자에게 맞는 안내를 고른다(검토 7회차 H13) */
+export type IFileData = Pick<IAppData, 'rosterDriveId' | 'settings'> & { me?: IAppData['me'] };
+const viewerIsAdmin = (cfg: IAppConfig, data: IFileData): boolean => !!data.me && !!data.settings && isAdmin(cfg, { me: data.me, settings: data.settings });
+
 /**
  * 설정된 파일의 위치(드라이브·항목 id). 앱 읽기·열기 링크·새 학년도 바꾸기·동아리 칸·자동 작업 설정이 모두 이것으로 같은 파일을 찾는다.
  * 찾지 못하면 오류(파일 이름·경로를 알림)
@@ -808,14 +812,14 @@ export interface IConfiguredItem {
 export async function resolveConfiguredFile(
   graph: Graph,
   cfg: IAppConfig,
-  data: Pick<IAppData, 'rosterDriveId' | 'settings'>,
+  data: IFileData,
   kind: FileKind,
   linkOverride?: string
 ): Promise<IConfiguredItem> {
   const place = configuredFilePlace(cfg, data.settings, kind, linkOverride);
   if (place.how === 'link') {
     const it = await graph.resolveShare(place.link).catch((e) => {
-      if (kind !== 'enroll' && isStatus(e, 404)) throw missingDataError(kind, '관리 › 파일·연결에 넣은 링크');
+      if (kind !== 'enroll' && isStatus(e, 404)) throw missingDataError(kind, '관리 › 파일·연결에 넣은 링크', undefined, viewerIsAdmin(cfg, data));
       throw e;
     });
     // 옛 파일이 연결되어 있으면 내용을 받지 않고 '연결 안 됨'으로 본다
@@ -837,7 +841,7 @@ export async function resolveConfiguredFile(
   if (place.how === 'none') throw new Error(`${FILE_LABEL[kind]} 링크가 없습니다. 관리 › 파일·연결에서 연결해 주세요.`);
   if (isLegacyFile(place.path.slice(place.path.lastIndexOf('/') + 1), place.path.slice(0, Math.max(0, place.path.lastIndexOf('/'))))) throw new Error(legacyLinkedText(kind));
   const it = await graph.getItemByPath(data.rosterDriveId, place.path);
-  if (!it) throw missingDataError(kind, `기본 경로: ${place.path}`, dirOf(place.path));
+  if (!it) throw missingDataError(kind, `기본 경로: ${place.path}`, dirOf(place.path), viewerIsAdmin(cfg, data));
   return { driveId: data.rosterDriveId, id: it.id, webUrl: it.webUrl, name: it.name, how: 'path', path: place.path };
 }
 
@@ -846,12 +850,14 @@ export async function resolveConfiguredFile(
  * 관리자는 열리는데 일반 교사만 404를 받으면 대개 그 폴더에 선생님 그룹 읽기 권한이 없는 것이다(검토 5회차 F7).
  * 상태 번호 404는 그대로 두어 다른 곳의 '없음' 판단이 바뀌지 않게 한다
  */
-export function missingDataError(kind: FileKind, where: string, folder?: string): Error {
+export function missingDataError(kind: FileKind, where: string, folder?: string, admin?: boolean): Error {
   const dir = folder || (isTestEnv() ? TEST_DATA_FOLDER : DATA_FOLDER);
   const name = dir.slice(dir.lastIndexOf('/') + 1);
-  const e = new Error(
-    `${FILE_LABEL[kind]} 파일을 찾지 못했습니다(${where}). 관리자에게 알려 주세요. 관리자는 열리는데 선생님만 이 글이 보이면 '${name}' 폴더 읽기 권한 문제입니다.`
-  ) as Error & { status: number; plain: boolean };
+  // 관리자는 직접 고칠 수 있으니 고칠 곳을, 선생님에게는 관리자에게 알리라고 한다(검토 7회차 H13)
+  const tail = admin
+    ? `관리 › 파일·연결에서 링크와 경로를 확인해 주세요. 선생님만 이 글이 보이면 '${name}' 폴더 읽기 권한 문제입니다.`
+    : `관리자에게 알려 주세요. 관리자는 열리는데 선생님만 이 글이 보이면 '${name}' 폴더 읽기 권한 문제입니다.`;
+  const e = new Error(`${FILE_LABEL[kind]} 파일을 찾지 못했습니다(${where}). ${tail}`) as Error & { status: number; plain: boolean };
   e.status = 404;
   e.plain = true;
   return e;
@@ -865,7 +871,7 @@ function dirOf(path: string): string {
 export async function openConfiguredFile(
   graph: Graph,
   cfg: IAppConfig,
-  data: Pick<IAppData, 'rosterDriveId' | 'settings'>,
+  data: IFileData,
   kind: FileKind,
   linkOverride?: string
 ): Promise<{ buf: ArrayBuffer; webUrl?: string; name?: string }> {
@@ -876,7 +882,7 @@ export async function openConfiguredFile(
     try {
       buf = await graph.download(data.rosterDriveId, place.path);
     } catch (e) {
-      if (kind !== 'enroll' && isStatus(e, 404)) throw missingDataError(kind, `기본 경로: ${place.path}`, dirOf(place.path));
+      if (kind !== 'enroll' && isStatus(e, 404)) throw missingDataError(kind, `기본 경로: ${place.path}`, dirOf(place.path), viewerIsAdmin(cfg, data));
       throw e;
     }
     const item = await graph.getItemByPath(data.rosterDriveId, place.path).catch(() => undefined);

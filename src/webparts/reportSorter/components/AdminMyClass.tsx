@@ -5,6 +5,7 @@ import { IAppConfig, IAppData, IAppSettings } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { currentSchoolYear } from '../services/classify';
 import { rosterYearFor } from '../services/clubRoster';
+import { rosterSheetYearOf } from '../services/myClass';
 import { Segment } from './LookupView';
 import { loadSchedule } from '../services/scheduleSource';
 import { AdminPasswordAu } from './AdminPasswordAu';
@@ -25,7 +26,10 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
   const past = year < nowYear;
   /** 학생 몇 명만 올리기가 저장하는 중(학년도를 바꾸지 못하게) */
   const [midBusy, setMidBusy] = React.useState(false);
-  const rosterYear = rosterYearFor(data).year;
+  const ry = rosterYearFor(data);
+  const rosterYear = ry.year;
+  // 학년도는 바뀌었는데 '학생' 시트가 아직 지난 학년도 명단이면(3월에 명단을 바꾸기 전) 수강·센스쿨 계정 올리기를 막는다(검토 7회차 H5)
+  const rosterStale = rosterSheetYearOf(ry) !== ry.year ? rosterSheetYearOf(ry) : undefined;
 
   // ---- 우리 반이 쓰는 자료 한눈에(1.73.0 사용자: 학생 정보 말고 선택 과목 수강 등 필요한 자료도 학기 중에 다시 올릴 수 있게)
   const [sched, setSched] = React.useState<{ teachers: number; classes: number } | string | undefined>();
@@ -98,7 +102,7 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
       {past ? (
         <p className={styles.muted}>지난 학년도 자료는 바꾸지 않습니다.</p>
       ) : (
-        <AdminMidYear data={data} graph={graph} config={props.config} year={year} rosterYear={rosterYear} onSettings={props.onSettings} onBusy={setMidBusy} />
+        <AdminMidYear data={data} graph={graph} config={props.config} year={year} rosterYear={rosterYear} rosterStale={rosterStale} onSettings={props.onSettings} onBusy={setMidBusy} />
       )}
 
       <h3 className={styles.sectionTitle} style={{ marginTop: 24 }}>📚 수업·시간표·명단 통째로 바꾸기</h3>

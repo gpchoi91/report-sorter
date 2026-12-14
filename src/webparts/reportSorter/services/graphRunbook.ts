@@ -1169,16 +1169,21 @@ function Is-LegacyRoster($rf) {
   return $false
 }
 
-# roster year marker the app writes on a new year apply (settings newYear.rosterYear); 0 when unknown
+# roster year marker the app writes on a new year apply (settings newYear.rosterYear).
+# 0 when the settings file is missing (404) or holds no marker; -1 when it could not be read (any other error or unreadable content)
 function Roster-Year() {
-  if (-not $script:cfg.settingsFolderId) { return 0 }
+  if (-not $script:cfg.settingsFolderId) { return -1 }
   try {
     $st = Read-JsonFile $script:cfg.settingsFolderId $FILE_SETTINGS
-    if ($st.missing -or $null -eq $st.body -or $null -eq $st.body.newYear) { return 0 }
+    if ($st.missing) { return 0 }
+    if ($null -eq $st.body -or $st.body -is [string]) { return -1 }
+    if ($null -eq $st.body.newYear) { return 0 }
     $v = $st.body.newYear.rosterYear
     if ($null -eq $v) { return 0 }
-    return [int]$v
-  } catch { return 0 }
+    $n = 0
+    if (-not [int]::TryParse([string]$v, [ref]$n) -or $n -lt 0) { return -1 }
+    return $n
+  } catch { return -1 }
 }
 
 function Task-Roster($inp) {
@@ -1192,6 +1197,16 @@ function Task-Roster($inp) {
   $year = School-Year
   # the student sheet already holds next year's roster (February): last year's moves must not touch it before March 1
   $ry = Roster-Year
+  # settings could not be read: the roster year is unknown, so do not touch the sheet (like Task-Duty)
+  if ($ry -lt 0) {
+    $hist = New-Object System.Collections.ArrayList
+    [void]$hist.Add(@{ at = (IsoNow); note = 'settingsUnreadable'; added = @(); removed = @() })
+    try {
+      $prev = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + 'roster.json')
+      if (-not $prev.missing -and $prev.appOnly -and $prev.body.history) { foreach ($h in @(Prev-History $prev.body)) { if ($h -and $hist.Count -lt 30) { [void]$hist.Add($h) } } }
+    } catch { }
+    return @{ ok = $false; error = 'settings unreadable'; year = $year; added = @(); removed = @(); history = $hist.ToArray() }
+  }
   if ($ry -gt $year) {
     $hist = New-Object System.Collections.ArrayList
     $prevH = @()

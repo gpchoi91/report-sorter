@@ -16,6 +16,20 @@ export const SEN_SHEET = '센스쿨 계정';
 /** 양식 안 설명 시트(자료로 읽지 않음). newYearTemplate.HELP_SHEET와 같음 */
 const HELP = '작성 방법';
 
+/**
+ * 학기 중 다시 올리기에서 학생 통합 자료에 들어가는 수강·센스쿨 계정을 지금 막아야 하는 까닭(없으면 undefined, 검토 7회차 H5).
+ * - 고른 학년도가 명단 학년도(rosterYearFor().year)와 다르면 막는다
+ * - 학년도는 바뀌었는데 '학생' 시트가 아직 지난 학년도 명단이면(stale, rosterSheetYearOf로 비교) 막는다:
+ *   지난해 학번으로 찾으면 엉뚱한 학생 칸에 들어간다
+ */
+export function midRosterBlock(what: '수강' | '센스쿨 계정', year: number, ry: { year: number; stale?: number }): string | undefined {
+  const sheetYear = ry.stale !== undefined ? ry.stale : ry.year;
+  if (sheetYear !== ry.year)
+    return `학생 통합 자료 '학생' 시트가 아직 ${sheetYear}학년도 명단이라 ${what}을 올리지 않습니다(지난해 학번으로는 엉뚱한 학생에게 들어갈 수 있음). 새 학년도 학생 명단을 먼저 바꿔 주세요('🗓️ 새 학년도 한 번에 바꾸기').`;
+  if (year !== ry.year) return `${what}은 지금 학생 통합 자료(${ry.year}학년도)에 들어가므로 ${ry.year}학년도를 골랐을 때만 올릴 수 있습니다.`;
+  return undefined;
+}
+
 const sq = (s: string | undefined): string => (s || '').replace(/\s/g, '');
 const key = (h: string): string => String(h || '').replace(/[\s_·.()]/g, '').toLowerCase();
 const numOf = (v: string | undefined): number => {

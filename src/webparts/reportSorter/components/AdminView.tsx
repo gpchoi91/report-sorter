@@ -129,6 +129,7 @@ import { AdminGraphRunner, useAuWantAutoSync } from './AdminGraphRunner';
 import { ITaskConfig, TASK_FILE, cleanTaskConfig, oldRunnerText } from '../services/graphRunner';
 import { AdminAcademic } from './AdminAcademic';
 import { AdminStudentAccounts } from './AdminStudentAccounts';
+import { clearScheduleCache } from '../services/scheduleSource';
 /** 선택 칸 글자가 잘리지 않게(줄바꿈) */
 const WRAP_DROPDOWN = {
   root: { width: 190 },
@@ -1247,7 +1248,11 @@ function FilesTab(props: IProps): React.ReactElement {
     if (v) files[k] = v;
     else delete files[k];
     save({ ...data.settings, files }, `files.${k}`, FILE_LABEL[k])
-      .then(() => setDraft((d) => ({ ...d, [k]: '' })))
+      .then(() => {
+        // 링크가 바뀌면 시간표를 새 파일에서 다시 읽게 한다(검토 7회차 H6)
+        clearScheduleCache();
+        setDraft((d) => ({ ...d, [k]: '' }));
+      })
       .catch(() => undefined);
   };
 

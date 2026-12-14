@@ -646,3 +646,33 @@ test('통합 자료 오류가 든 결과는 30초만 쓰고, 503을 알린 뒤�
     forgetAppData();
   }
 });
+
+test('수업·분반 조회와 학생 찾기: email은 MS 계정, senAccount는 센스쿨 계정(있을 때만, 검토 7회차 H7)', async () => {
+  // 이름·계정은 모두 지어낸 것
+  const s1 = { id: '10101', grade: 1, cls: 1, num: 1, name: '가상학생01', email: '26_10101@x.kr', senAccount: 'senx01', courses: [] as unknown[] };
+  const s2 = { id: '10102', grade: 1, cls: 1, num: 2, name: '가상학생02', email: '26_10102@x.kr', courses: [] as unknown[] };
+  const course = { key: 'k', grade: 1, block: 'A', section: 1, subject: '물리학', short: '물리', teacher: '가상선생', room: '101', course: '', remark: '', students: [s1, s2] };
+  s1.courses.push(course);
+  s2.courses.push(course);
+  const ctx = {
+    keyRole: 'teacher',
+    access: { admin: false, myClasses: [], myHomerooms: [] },
+    data: {
+      settings: {},
+      me: { displayName: '가상선생', userPrincipalName: 't@x.kr' },
+      students: [s1, s2],
+      homerooms: [],
+      timetable: { courses: [course], students: [s1, s2], byId: { '10101': s1, '10102': s2 }, unmatchedRows: 0, emptyRows: 0, warnings: [] }
+    }
+  } as unknown as ICtx;
+  assert.match(findOp('courses')!.summary, /email은 MS 계정, senAccount는 센스쿨 계정\(있을 때만\)/);
+  const r = (await findOp('courses')!.run(ctx, { grade: 1, withStudents: true })) as { courses: { roster: { id: string; email?: string; senAccount?: string }[] }[] };
+  assert.deepEqual(r.courses[0].roster, [
+    { id: '10101', name: '가상학생01', email: '26_10101@x.kr', senAccount: 'senx01' },
+    { id: '10102', name: '가상학생02', email: '26_10102@x.kr' }
+  ]);
+  const st = (await findOp('students')!.run(ctx, { grade: 1 })) as { email?: string; senAccount?: string }[];
+  assert.equal(st[0].senAccount, 'senx01');
+  assert.equal(st[0].email, '26_10101@x.kr');
+  assert.equal('senAccount' in st[1], false);
+});
