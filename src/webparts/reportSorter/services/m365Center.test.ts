@@ -55,6 +55,11 @@ import {
   groupLicWarn,
   hasAccountName,
   historyTamper,
+  isAlreadyExists,
+  psq,
+  pwLostRows,
+  UNVERIFIED_CREATE,
+  CENTER_MAX_DELETE,
   skuMismatch,
   summaryOf,
   taskErrors,
@@ -592,7 +597,8 @@ describe('계정 만들기', () => {
   it('만들기 실패면 뒤 단계는 하지 않는다', async () => {
     const d = fakeDeps({ fail: (m, p) => (m === 'POST' && p === '/users' ? err(400, 'userPrincipalName already exists') : undefined) });
     const r = await createCenterUsers(d, [{ name: '홍', local: 'hong' }], base, { groups, skus });
-    expect(d.log).toHaveLength(1);
+    // '이미 있음'이면 방금 만든 것인지 읽어 보기만 한다(E-9)
+    expect(d.log.filter((x) => x.m !== 'GET')).toHaveLength(1);
     expect(r.run.rows[0].steps.slice(1).every((s) => s.result === 'fail')).toBe(true);
     expect(r.run.status).toBe('failed');
   });
@@ -1088,11 +1094,14 @@ describe('1.97.3 그룹 지우기', () => {
     expect(t.log).toEqual([]);
     expect(rt.simulated).toBe(1);
   });
-  it('없는 그룹(404)은 실패로 기록', async () => {
+  it('지우기가 404면(먼저 보낸 요청이 지웠을 수 있음, E-12) 보안 그룹은 없어진 것으로, M365 그룹은 지운 목록에 없으면 실패', async () => {
     const d = fakeDeps({ fail: (m) => (m === 'DELETE' ? err(404, 'not found') : undefined) });
     const r = await deleteCenterGroup(d, sec);
-    expect(r.failed).toBe(1);
-    expect(r.run.status).toBe('failed');
+    expect(r.ok).toBe(1);
+    const d2 = fakeDeps({ fail: (m) => (m === 'DELETE' || m === 'GET' ? err(404, 'not found') : undefined) });
+    const r2 = await deleteCenterGroup(d2, m365);
+    expect(r2.failed).toBe(1);
+    expect(r2.run.status).toBe('failed');
   });
 });
 
@@ -1221,7 +1230,8 @@ describe('E-1 기록 병합 저장: 긴 작업 중 다른 관리자가 남긴 �
     let reads = 0;
     const load = d.loadHistory;
     d.loadHistory = async () => {
-      if (++reads > 1) throw err(503, 'read');
+      // 처음 확인·시작 기록(updateHistory가 없으면 읽고 쓰기)까지는 읽히고, 그 뒤부터 못 읽는다
+      if (++reads > 2) throw err(503, 'read');
       return load();
     };
     const r = await applyCenterPlan(d, buildCenterPlan([u('a')], t, ctx()), t, { summary: 's' });
@@ -1229,5 +1239,136 @@ describe('E-1 기록 병합 저장: 긴 작업 중 다른 관리자가 남긴 �
     // 처음 '하는 중' 기록만 저장됨
     expect(d.saved).toHaveLength(1);
     expect(d.saved[0].runs[0].status).toBe('running');
+  });
+});
+
+// ---------------------------------------------------------------- 2회차 g5
+
+describe('E-8 시작 기록: 최신 기록을 다시 읽어 진행 중인 다른 작업이 있으면 멈춘다(updateHistory 안에서)', () => {
+  const running: ICRun = { at: '2026-12-11T00:55:00.000Z', by: '다른관리자', byMail: 'other@school.kr', kind: 'change', summary: '다른 작업', status: 'running', rows: [] };
+  /** 처음 읽을 때는 비었는데, 판을 보고 쓸 때(updateHistory) 보니 다른 관리자의 '하는 중' 기록이 있다 */
+  const racing = (): ReturnType<typeof fakeDeps> => {
+    const d = fakeDeps();
+    let file: ICHistory = { runs: [running] };
+    d.updateHistory = async (mutate) => {
+      const next = mutate(JSON.parse(JSON.stringify(file)));
+      if (next) file = next;
+      return next;
+    };
+    return d;
+  };
+  it('바꾸기·계정 만들기·그룹 만들기·지우기 모두 아무것도 하지 않고 멈춘다', async () => {
+    const t = tasks({ contact: { department: '연구부' } });
+    let d = racing();
+    await expect(applyCenterPlan(d, buildCenterPlan([u('a')], t, ctx()), t, { summary: 's' })).rejects.toThrow('다른관리자');
+    expect(d.log.filter((x) => x.m !== 'GET')).toEqual([]);
+    d = racing();
+    await expect(createCenterUsers(d, [{ name: '새사람', local: 'new1' }], { domain: 'school.kr', licenses: [], groups: [], password: { mode: 'random', force: true } }, { groups: {}, skus: [] })).rejects.toThrow('다른관리자');
+    expect(d.log.filter((x) => x.m !== 'GET')).toEqual([]);
+    d = racing();
+    await expect(createCenterGroup(d, { kind: 'security', name: '새 그룹', alias: 'newg' }, [])).rejects.toThrow('다른관리자');
+    expect(d.log.filter((x) => x.m !== 'GET')).toEqual([]);
+  });
+  it('다른 관리자 기록이 없으면 최신 기록에 내 기록을 더해 저장한다', async () => {
+    const d = fakeDeps();
+    const done: ICRun = { ...running, status: 'done' };
+    let file: ICHistory = { runs: [done] };
+    d.updateHistory = async (mutate) => {
+      const next = mutate(JSON.parse(JSON.stringify(file)));
+      if (next) file = next;
+      return next;
+    };
+    const t = tasks({ contact: { department: '연구부' } });
+    const r = await applyCenterPlan(d, buildCenterPlan([u('a')], t, ctx()), t, { summary: 's' });
+    expect(file.runs.map((x) => x.at)).toEqual([r.run.at, done.at]);
+    expect(file.runs[0].status).toBe('done');
+  });
+});
+
+describe('E-9·E-10 계정 만들기 응답이 끊겼을 때', () => {
+  const o = { domain: 'school.kr', licenses: [], groups: [], password: { mode: 'random' as const, force: true } };
+  it("'이미 있음' 오류 모양", () => {
+    expect(isAlreadyExists(err(400, 'Another object with the same value for property userPrincipalName already exists.'))).toBe(true);
+    expect(isAlreadyExists(err(400, 'Invalid value'))).toBe(false);
+  });
+  it("재시도가 '이미 있음'을 받았는데 방금 만들어진 계정이면 이어 간다", async () => {
+    const d = fakeDeps({
+      fail: (m, p) => (m === 'POST' && p === '/users' ? err(400, 'userPrincipalName already exists') : undefined),
+      get: () => ({ id: 'found', createdDateTime: '2026-12-11T01:00:10Z' })
+    });
+    const r = await createCenterUsers(d, [{ name: '홍', local: 'hong' }], o, { groups: {}, skus: [] });
+    expect(r.run.rows[0].userId).toBe('found');
+    expect(r.passwords).toHaveLength(1);
+  });
+  it('끝내 못 찾고 응답이 끊긴 경우면 확인 필요를 적는다', async () => {
+    const d = fakeDeps({ fail: (m, p) => (m === 'POST' && p === '/users' ? err(503, 'unavailable') : m === 'GET' ? err(404, 'nf') : undefined) });
+    const r = await createCenterUsers(d, [{ name: '홍', local: 'hong' }], o, { groups: {}, skus: [] });
+    expect(r.run.rows[0].steps[0].result).toBe('fail');
+    expect(r.run.rows[0].steps[0].error).toContain(UNVERIFIED_CREATE);
+  });
+  it('400 검사 오류는 다시 읽지 않고 바로 실패', async () => {
+    const d = fakeDeps({ fail: (m, p) => (m === 'POST' && p === '/users' ? err(400, 'Invalid value for password') : undefined) });
+    await createCenterUsers(d, [{ name: '홍', local: 'hong' }], o, { groups: {}, skus: [] });
+    expect(d.log.filter((x) => x.m === 'GET')).toEqual([]);
+  });
+});
+
+describe('E-12·E-22 그룹 지우기', () => {
+  const m365 = { id: 'm1', displayName: '동아리', groupTypes: ['Unified'], mailEnabled: true, securityEnabled: false, mail: 'club@school.kr' } as ICGroup;
+  it('앱이 쓰는 그룹(선생님 명단 등)은 막는다', () => {
+    expect(deleteGroupCheck(m365, {}, undefined, () => '선생님 명단').block).toContain('선생님 명단');
+    expect(deleteGroupCheck(m365, {}, undefined, () => undefined).block).toBeUndefined();
+  });
+  it('지우기가 404여도 삭제된 항목에 있으면 지운 것으로 본다', async () => {
+    const d = fakeDeps({ fail: (m, p) => (m === 'DELETE' && p === '/groups/m1' ? err(404, 'nf') : undefined), get: () => ({ id: 'm1' }) });
+    const r = await deleteCenterGroup(d, m365);
+    expect(r.ok).toBe(1);
+    expect(d.log.some((x) => x.m === 'GET' && x.p.indexOf('/directory/deletedItems/m1') === 0)).toBe(true);
+  });
+});
+
+describe('E-15 비밀번호를 끝까지 보여 주지 못했을 수 있는 계정', () => {
+  const at = '2026-12-11T00:00:00.000Z';
+  const now = Date.parse('2026-12-11T01:00:00.000Z');
+  const row = (upn: string, kind: 'createUser' | 'password', result?: 'ok' | 'fail'): ICRun['rows'][0] => ({ userId: upn, name: upn, upn, steps: [{ kind, label: 'x', ...(result ? { result } : {}) }] });
+  it('진행 중으로 남은 만들기·초기화만, 지금 돌고 있을 수 있는 것·시험·실패는 뺀다', () => {
+    const runs: ICRun[] = [
+      { at, by: 'a', byMail: 'a@school.kr', kind: 'createUser', summary: '', status: 'running', rows: [row('n1@school.kr', 'createUser', 'ok'), row('n2@school.kr', 'createUser', 'fail'), row('n3@school.kr', 'createUser')] },
+      { at: '2026-12-11T00:50:00.000Z', by: 'a', byMail: 'a@school.kr', kind: 'change', summary: '', status: 'running', rows: [row('p1@school.kr', 'password', 'ok')] },
+      { at, by: 'a', byMail: 'a@school.kr', kind: 'change', summary: '', status: 'done', rows: [row('p2@school.kr', 'password', 'ok')] },
+      { at, by: 'a', byMail: 'a@school.kr', kind: 'change', summary: '', status: 'running', test: true, rows: [row('p3@school.kr', 'password', 'ok')] }
+    ];
+    expect(pwLostRows(runs, now).map((x) => x.upn)).toEqual(['n1@school.kr', 'n3@school.kr']);
+  });
+});
+
+describe('E-23·E-24 계정 바꾸기 미리 보기 안전장치', () => {
+  it('내 계정을 그룹에서 빼는 것은 막는다', () => {
+    const t = tasks({ groupRemove: ['g1'] });
+    const plan = buildCenterPlan([u('me')], t, ctx({ me: { id: 'me' }, members: { g1: ['me'] } }));
+    const st = stepsOf(plan, 'me').find((x) => x.kind === 'groupRemove')!;
+    expect(st.state).toBe('blocked');
+    expect(st.note).toContain('내 계정');
+  });
+  it('계정 삭제는 한 번에 정해진 수까지', () => {
+    const many = Array.from({ length: CENTER_MAX_DELETE + 1 }, (_, i) => u(`d${i}`));
+    const plan = buildCenterPlan(many, tasks({ del: true }), ctx());
+    expect(plan.errors.join()).toContain(`${CENTER_MAX_DELETE}개까지`);
+  });
+});
+
+describe('E-27 PowerShell 따옴표', () => {
+  it('곧은·굽은 작은따옴표를 모두 두 번 적고 줄바꿈은 빈칸으로', () => {
+    expect(psq("O'Neil")).toBe("'O''Neil'");
+    expect(psq('O’Neil')).toBe("'O’’Neil'");
+    expect(psq('a\r\nb')).toBe("'a b'");
+  });
+});
+
+describe('E-19 기록 파일을 고친 분을 확인할 수 없으면 믿지 않는다', () => {
+  it('사람 정보가 없거나 메일이 없으면 막는다', () => {
+    expect(historyTamper({ lastModifiedBy: { application: { displayName: '앱' } } }, ['me@school.kr'])).toContain('확인할 수 없습니다');
+    expect(historyTamper({ lastModifiedBy: { user: { displayName: '누군가' } } }, ['me@school.kr'])).toContain('누군가');
+    expect(historyTamper({ lastModifiedBy: { user: { email: 'Me@school.kr' } } }, ['me@school.kr'])).toBeUndefined();
   });
 });

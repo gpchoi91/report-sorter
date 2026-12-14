@@ -621,6 +621,9 @@ function InputTab(
   const [e, setE] = React.useState<IEnrollEntry>(() => (editing ? { ...editing } : { ...EMPTY, inDate: today() }));
   const [saving, setSaving] = React.useState(false);
   const [msg, setMsg] = React.useState<{ type: MessageBarType; text: string } | undefined>();
+  /** 엑셀에 썼지만 저장됐는지 확인하지 못한 줄(행 번호): '다시 확인' 버튼을 보여 준다(E-34) */
+  const [checkRow, setCheckRow] = React.useState<number | undefined>();
+  const [checking, setChecking] = React.useState(false);
   const savedHead = (data.settings.enrollment && data.settings.enrollment.head) || '';
   // 머리말을 만든 날의 날짜(자정을 넘겨 올려도 이 날짜를 {날짜}로 바꿔 저장한다)
   const headDate = React.useRef(koDate(new Date()));
@@ -824,11 +827,13 @@ function InputTab(
           return;
         }
         await store.update(editing, e);
-        audit('enrollment', '학적변동 고침', 1, `${editing.row}행 ${e.id} ${e.name}`);
+        // 감사 기록에는 학번·이름을 남기지 않는다(감사 파일을 보는 사람이 넓을 수 있음, E-32): 엑셀 행 번호만
+        audit('enrollment', '학적변동 고침', 1, `${editing.row}행`);
         done(`${editing.row}행을 고쳤습니다.`);
       } else {
         const row = await store.add(e);
-        audit('enrollment', `학적변동 입력(${e.kind})`, 1, `${e.id} ${e.name}`);
+        setCheckRow(store.isUnverified(row) ? row : undefined);
+        audit('enrollment', `학적변동 입력(${e.kind})`, 1, `${row}행`);
         clearEnrollTodoCache();
         props.setPending([...pending, { ...e }]);
         done(`${e.name} 학생(${e.kind})을 엑셀 ${row}행에 기록했습니다.`);
@@ -844,6 +849,34 @@ function InputTab(
       setMsg({ type: MessageBarType.error, text: `엑셀에 쓰지 못했습니다: ${friendlyError(err)}${w.length ? `\n⚠️ ${w.join('\n⚠️ ')}` : ''}` });
     }
     setSaving(false);
+  };
+
+  const recheckRow = async (): Promise<void> => {
+    if (checkRow === undefined) return;
+    const row = checkRow;
+    setChecking(true);
+    try {
+      const r = await store.recheck(row);
+      if (r === 'unknown') {
+        setMsg({ type: MessageBarType.warning, text: `엑셀 ${row}행을 아직 읽지 못했습니다. 잠시 뒤 다시 눌러 주세요.` });
+        return;
+      }
+      setCheckRow(undefined);
+      if (r === 'ok') setMsg({ type: MessageBarType.success, text: `엑셀 ${row}행에 제대로 기록된 것을 확인했습니다.` });
+      else {
+        audit('enrollment', '학적변동 입력 확인 실패', 0, `${row}행`);
+        setMsg({
+          type: MessageBarType.error,
+          text:
+            r === 'empty'
+              ? `엑셀 ${row}행이 비어 있습니다. 기록되지 않았으니 다시 기록해 주세요.`
+              : `엑셀 ${row}행에는 다른 내용이 있습니다(다른 분이 같은 때 쓴 줄). 이 학생은 기록되지 않았으니 새로 읽은 뒤 다시 기록해 주세요.`
+        });
+        props.onChanged();
+      }
+    } finally {
+      setChecking(false);
+    }
   };
 
   const saveNow = async (): Promise<void> => {
@@ -881,7 +914,7 @@ function InputTab(
     setSaving(true);
     try {
       await store.update(editing, undefined);
-      audit('enrollment', '학적변동 지움', 1, `${editing.row}행 ${editing.id} ${editing.name}`);
+      audit('enrollment', '학적변동 지움', 1, `${editing.row}행`);
       done(`${editing.row}행을 지웠습니다.`);
       props.onChanged();
       reset();
@@ -1037,6 +1070,16 @@ function InputTab(
           {msg && (
             <MessageBar messageBarType={msg.type} isMultiline styles={{ root: { marginTop: 8 }, text: { whiteSpace: 'pre-line' } }}>
               {msg.text}
+            </MessageBar>
+          )}
+          {checkRow !== undefined && (
+            <MessageBar
+              messageBarType={MessageBarType.warning}
+              isMultiline
+              styles={{ root: { marginTop: 8 } }}
+              actions={<DefaultButton text={checking ? '확인하는 중...' : `${checkRow}행 다시 확인`} disabled={checking} onClick={recheckRow} />}
+            >
+              확인 필요: 엑셀 {checkRow}행에 썼지만 저장됐는지 아직 확인하지 못했습니다.
             </MessageBar>
           )}
           <div className={styles.composeSend} style={{ marginTop: 12 }}>
@@ -1225,7 +1268,7 @@ function EnrollChatNotify(props: IProps & { entries: IEnrollEntry[] }): React.Re
       }
     }
     setSent(nowSent);
-    audit('enrollment', '담임·교과 선생님께 알림', ok, entries.map((e) => `${e.id} ${e.name}`).join(', '));
+    audit('enrollment', '담임·교과 선생님께 알림', ok, `학적변동 ${entries.length}건(${Array.from(new Set(entries.map((e) => e.kind))).join(', ')})`);
     setResult(
       failed.length
         ? { type: MessageBarType.warning, text: `${ok}분께 보냈습니다. 보내지 못한 분: ${failed.join(', ')}` }

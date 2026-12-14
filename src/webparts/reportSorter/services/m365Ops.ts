@@ -605,6 +605,53 @@ const ownerMsg = (name: string, st: 'owner' | 'unknown', undo?: boolean): string
     ? `'${name}' 팀의 소유자라 앱에서 ${undo ? '다시 ' : ''}빼지 않았습니다. Teams에서 소유자를 풀고 빼 주세요.`
     : `'${name}' 팀의 소유자인지 확인하지 못해 ${undo ? '다시 ' : ''}빼지 않았습니다. 잠시 뒤 다시 해 주세요.`;
 
+/**
+ * assignLicense: 먼저 한 번에 하고, 실패하면 SKU별로 나눠 다시 한다(하나가 남은 수 0 등으로 막혀도 나머지는 되게, E-25).
+ * 나눠 할 때는 넣기를 먼저 하고 빼기를 뒤에 한다(중간에 막혀도 라이선스가 하나도 없는 상태가 덜 생기게).
+ * 권한·로그인 오류는 나눠도 같으므로 다시 하지 않는다. 돌려주는 값: 실패한 SKU id → 오류
+ */
+export async function assignLicenses(
+  deps: IAccessRunDeps,
+  uid: string,
+  adds: { skuId: string; disabledPlans?: string[] }[],
+  removes: { skuId: string }[]
+): Promise<{ [skuId: string]: unknown }> {
+  const call = (add: { skuId: string; disabledPlans?: string[] }[], rem: { skuId: string }[]): Promise<unknown> =>
+    deps.call(
+      'POST',
+      `/users/${encodeURIComponent(uid)}/assignLicense`,
+      { addLicenses: add.map((l) => ({ skuId: l.skuId, disabledPlans: l.disabledPlans || [] })), removeLicenses: rem.map((l) => l.skuId) },
+      undefined,
+      deps.scopes
+    );
+  const failed: { [skuId: string]: unknown } = {};
+  try {
+    await call(adds, removes);
+    return failed;
+  } catch (e) {
+    const st = status(e);
+    if (adds.length + removes.length <= 1 || st === 401 || st === 403 || st === 404) {
+      [...adds, ...removes].forEach((l) => (failed[l.skuId] = e));
+      return failed;
+    }
+  }
+  for (const l of adds) {
+    try {
+      await call([l], []);
+    } catch (e) {
+      failed[l.skuId] = e;
+    }
+  }
+  for (const l of removes) {
+    try {
+      await call([], [l]);
+    } catch (e) {
+      failed[l.skuId] = e;
+    }
+  }
+  return failed;
+}
+
 export interface IAccessRunOut {
   /** 하나라도 성공(테스트면 simulated) */
   any: boolean;
@@ -644,19 +691,14 @@ export async function runAccess(deps: IAccessRunDeps, uid: string, a: IAccessCha
   const adds = a.licAdd.filter((l) => l.r !== 'fail');
   if (adds.length < a.licAdd.length) out.failed = true;
   if (adds.length || a.licRemove.length) {
-    try {
-      await deps.call(
-        'POST',
-        `/users/${encodeURIComponent(uid)}/assignLicense`,
-        { addLicenses: adds.map((l) => ({ skuId: l.skuId, disabledPlans: [] })), removeLicenses: a.licRemove.map((l) => l.skuId) },
-        undefined,
-        deps.scopes
-      );
-      [...adds, ...a.licRemove].forEach((l) => (l.r = 'ok'));
-      out.any = true;
-    } catch (e) {
-      [...adds, ...a.licRemove].forEach((l) => fail(l, e, '라이선스 바꾸기'));
-    }
+    const bad = await assignLicenses(
+      deps,
+      uid,
+      adds.map((l) => ({ skuId: l.skuId, disabledPlans: [] })),
+      a.licRemove
+    );
+    adds.forEach((l) => (bad[l.skuId] !== undefined ? fail(l, bad[l.skuId], `'${l.name}' 라이선스 주기`) : ((l.r = 'ok'), (out.any = true))));
+    a.licRemove.forEach((l) => (bad[l.skuId] !== undefined ? fail(l, bad[l.skuId], `'${l.name}' 라이선스 빼기`) : ((l.r = 'ok'), (out.any = true))));
   }
   for (const g of a.groupsRemove) {
     if (g.team) {
@@ -758,22 +800,21 @@ export async function undoAccess(
     out.none++;
   });
   if (addBack.length || takeBack.length) {
-    try {
-      await deps.call(
-        'POST',
-        `/users/${encodeURIComponent(uid)}/assignLicense`,
-        { addLicenses: addBack.map((l) => ({ skuId: l.skuId, disabledPlans: l.disabledPlans || [] })), removeLicenses: takeBack.map((l) => l.skuId) },
-        undefined,
-        deps.scopes
-      );
-      [...addBack, ...takeBack].forEach((l) => (l.u = 'ok'));
-      out.ok += addBack.length + takeBack.length;
-    } catch (e) {
-      [...addBack, ...takeBack].forEach((l) => (l.u = 'fail'));
-      out.fail += addBack.length + takeBack.length;
-      out.notes.push(accessError(e, '라이선스 되돌리기'));
-    }
+    const bad = await assignLicenses(deps, uid, addBack, takeBack);
+    [...addBack, ...takeBack].forEach((l) => {
+      if (bad[l.skuId] === undefined) {
+        l.u = 'ok';
+        out.ok++;
+        return;
+      }
+      l.u = 'fail';
+      out.fail++;
+      out.notes.push(accessError(bad[l.skuId], `'${l.name}' 라이선스 되돌리기`));
+    });
   }
+  // 라이선스를 주려고 넣은 사용 위치(국가)는 되돌리지 않는다(지워도 되는지 앱이 알 수 없음, E-26)
+  if (a.usageLocation && lAdd.some((l) => l.u === 'ok'))
+    out.notes.push(`라이선스를 주려고 넣은 사용 위치(국가: ${a.usageLocation})는 그대로 두었습니다. 필요하면 Microsoft 365 관리 센터에서 바꿔 주세요.`);
   for (const g of gRem) {
     if (member(g.id)) {
       g.u = 'none';

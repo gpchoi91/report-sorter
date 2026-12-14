@@ -7,7 +7,7 @@ import { shortName, toStudentId } from '../services/classify';
 import { idOfUpn, isStudentUpn } from '../services/studentAccounts';
 import { ClubEditBox, plainStudentName } from './ClubInput';
 import { isTestEnv } from '../services/env';
-import { readJson, writeJson } from '../services/store';
+import { readJson, updateJson, writeJson } from '../services/store';
 import { audit } from '../services/audit';
 import { CENTER_FOLDER, secureCenterFolder } from '../services/centerFolder';
 import { useLeaveGuard } from './useLeaveGuard';
@@ -49,6 +49,7 @@ import {
   othersRunning,
   planScripts,
   planMailOps,
+  pwLostRows,
   runsOf,
   samePlanShape,
   summaryOf
@@ -56,7 +57,7 @@ import {
 import { ConfirmRun, GroupMulti, ICenterData, PasswordDialog, ScriptBox, SkuChecks, TargetPicker, UserPick, when } from './M365Parts';
 import { CenterLog, NewUserTab } from './M365Create';
 import { EnrollTab } from './M365Enroll';
-import { MailOpsTable, MailRunBox } from './MailRun';
+import { MailOpsTable, MailRunBox, UnfinishedMailRuns } from './MailRun';
 import { GroupMembersTab } from './M365GroupMembers';
 import { GroupMakeDeleteTab } from './M365GroupDelete';
 import { IMailOp } from '../services/exoRunner';
@@ -98,6 +99,7 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
   const [loadErr, setLoadErr] = React.useState<string | undefined>();
   const [runs, setRuns] = React.useState<ICRun[] | undefined>();
   const [runsErr, setRunsErr] = React.useState<string | undefined>();
+  const pwLost = React.useMemo(() => (runs ? pwLostRows(runs) : []), [runs]);
   const firstTab = useFirstTab('m365') as Tab;
   const okTab = (k?: string): k is Tab => ['change', 'enroll', 'groupMembers', 'newUser', 'newGroup', 'log'].indexOf(String(k)) >= 0;
   const [tab, setTab] = React.useState<Tab>(props.openTab && okTab(props.openTab.key) ? props.openTab.key : firstTab);
@@ -192,6 +194,7 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
     call,
     loadHistory: () => readJson<ICHistory>(graph, loc, HIST),
     saveHistory: (h) => writeJson(graph, loc, HIST, h),
+    updateHistory: (fn) => updateJson<ICHistory>(graph, loc, HIST, fn),
     me,
     test,
     onProgress,
@@ -261,6 +264,14 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
       {folderNote && !props.manager && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
           {folderNote}
+        </MessageBar>
+      )}
+      {graph.canAskScopes && <UnfinishedMailRuns graph={graph} app={{ settingsLoc: props.data.settingsLoc }} />}
+      {pwLost.length > 0 && (
+        <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
+          계정 만들기·비밀번호 초기화가 끝까지 마치지 못한 채 멈췄습니다(창이 닫힘 등). 새 비밀번호는 저장하지 않으므로 아래 계정은 아무도 비밀번호를 모를 수 있습니다.
+          &apos;계정 바꾸기&apos; 탭에서 비밀번호 초기화를 다시 해 주세요: {pwLost.slice(0, 10).map((x) => x.upn).join(', ')}
+          {pwLost.length > 10 ? ` 외 ${pwLost.length - 10}개` : ''}
         </MessageBar>
       )}
       {tamper && (
@@ -540,10 +551,9 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
         r = adminRolesOnly(await loadRoleHolders(data.call, CENTER_SCOPES));
         setRoles(r);
       } catch (e) {
-        // 막아야 할 계정을 모르면 위험한 일은 하지 않는다
-        const risky = !!(plan.tasks.password || plan.tasks.signIn === 'block' || plan.tasks.del || plan.tasks.licRemove.length);
-        if (risky) throw new Error(`관리자 역할이 있는 계정을 확인하지 못해 멈췄습니다(아무것도 바꾸지 않음). 잠시 뒤 다시 해 주세요. ${friendlyError(e)}`);
-        r = roles;
+        // 막아야 할 계정(관리자 역할)을 모르면 바꾸지 않는다: 예전에 읽은 역할은 그사이 바뀌었을 수 있고,
+        // 위험해 보이지 않는 일(그룹 넣기·연락처 등)도 관리자 계정에는 권한을 넓히는 일이 될 수 있다
+        throw new Error(`관리자 역할이 있는 계정을 확인하지 못해 멈췄습니다(아무것도 바꾸지 않음). 잠시 뒤 다시 해 주세요. ${friendlyError(e)}`);
       }
       if (r && !data.test && !data.viaRunner) {
         const mine = (r[data.me.id] || []).filter((x) => !/\(대기\)$/.test(x));

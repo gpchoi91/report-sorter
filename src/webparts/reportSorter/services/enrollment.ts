@@ -478,6 +478,8 @@ export class EnrollmentStore {
   private queue: Promise<unknown> = Promise.resolve();
   /** 쓰기 중 생긴 경고(시트 보호를 다시 걸지 못함, 열이 없어 못 쓴 칸 등). takeWarnings로 가져간다 */
   private warnings: string[] = [];
+  /** 쓰고 나서 다시 읽어 확인하지 못한 줄(행 번호 → 쓴 내용): '확인 필요'로 보여 주고 다시 확인할 수 있게 (E-34) */
+  private unverified: { [row: number]: IEnrollEntry } = {};
   /**
    * 쓰기 한 번(빈 줄 확인 → 쓰기 → 다시 읽어 확인) 동안 쓰는 엑셀 세션.
    * 세션 없이 보내면 요청마다 다른 서버 사본을 볼 수 있어, 방금 쓴 줄이 빈 줄로 읽혀
@@ -818,8 +820,9 @@ export class EnrollmentStore {
       }
       if (mine(cur)) break;
       if (!other(cur)) {
-        // 대개 실제로는 써져 있다: 성공으로 돌려 알림·기록은 이어 가고, 확인해 달라는 경고만 남긴다
-        this.warnings.push(`엑셀 ${row}행에 썼지만 저장됐는지 바로 확인하지 못했습니다. 잠시 뒤 '학적변동 엑셀 열기'로 ${row}행을 확인하고, 없을 때만 다시 기록해 주세요.`);
+        // 대개 실제로는 써져 있다: 다른 줄에 또 쓰지는 않고 '확인 필요'로 남긴다(화면의 '다시 확인'으로 확인)
+        this.unverified[row] = { ...e };
+        this.warnings.push(`확인 필요: 엑셀 ${row}행에 썼지만 저장됐는지 바로 확인하지 못했습니다. 잠시 뒤 '${row}행 다시 확인'을 눌러 주세요.`);
         break;
       }
       used.add(row);
@@ -827,6 +830,35 @@ export class EnrollmentStore {
     }
     b.rows.push({ ...e, row });
     return row;
+  }
+
+  /** 이 줄을 쓰고 나서 확인하지 못했는지 */
+  public isUnverified(row: number): boolean {
+    return !!this.unverified[row];
+  }
+
+  /**
+   * 확인하지 못한 줄을 다시 읽어 본다. 'ok' 내 내용이 있음, 'empty' 비어 있음(다시 기록해야 함),
+   * 'other' 다른 내용이 있음(다른 분 줄: 내 것은 다시 기록해야 함), 'unknown' 아직 확인 못 함
+   */
+  public recheck(row: number): Promise<'ok' | 'empty' | 'other' | 'unknown'> {
+    return this.serial(async () => {
+      const e = this.unverified[row];
+      if (!e) return 'ok';
+      const keyF = (['kind', 'id', 'name'] as const).filter((f) => this.cols[f] !== undefined);
+      let full: { e: IEnrollEntry | undefined; any: boolean };
+      try {
+        full = await this.readRowFull(row);
+      } catch {
+        return 'unknown';
+      }
+      const cur = full.e;
+      const res: 'ok' | 'empty' | 'other' = cur && keyF.every((f) => cur[f] === e[f].trim()) ? 'ok' : !full.any ? 'empty' : 'other';
+      delete this.unverified[row];
+      // 내 줄이 아니면 화면이 아는 줄 목록에서도 뺀다(빈 줄이면 다음 기록이 이 줄을 쓸 수 있게)
+      if (res !== 'ok' && this.book) this.book.rows = this.book.rows.filter((r) => r.row !== row);
+      return res;
+    });
   }
 
   /** 그 줄이 지금 화면이 알던 내용 그대로인지(앱이 아는 모든 칸 비교). 아니면 오류 */

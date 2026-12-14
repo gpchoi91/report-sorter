@@ -289,13 +289,36 @@ function Write-JsonFile([string]$folderId, [string]$name, $obj) {
   if ($r.s -ge 400 -or $r.s -eq 0) { throw ('write ' + $name + ': ' + $r.s + ' ' + $r.e) }
 }
 
+# '' = saved, else why not. A lost result means the next run trusts an older state, so the caller puts the reason in the job output
 function Save-Result([string]$task, $res) {
   try {
     $res.task = $task
     $res.at = IsoNow
     $res.scheduled = ($Scheduled -eq '1')
     Write-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + $task + '.json') $res
+    return ''
+  } catch { return ('result not saved: ' + [string]$_.Exception.Message) }
+}
+
+# center runs change accounts with the app identity: keep a server-side log (method, path, status, job id; no bodies, so no passwords)
+function Save-CenterLog($ops, $res) {
+  $list = @($ops)
+  $st = @{}
+  foreach ($r in @($res.results)) { if ($r) { $st[[int]$r.i] = [int]$r.s } }
+  $rows = New-Object System.Collections.ArrayList
+  for ($i = 0; $i -lt $list.Count -and $i -lt 300; $i++) {
+    $s = 0; if ($st.ContainsKey($i)) { $s = $st[$i] }
+    [void]$rows.Add(@{ m = ([string]$list[$i].m).ToUpper(); p = [string]$list[$i].p; s = $s })
+  }
+  $jid = ''
+  try { $jid = [string]$PSPrivateMetadata.JobId.Guid } catch { }
+  $hist = New-Object System.Collections.ArrayList
+  [void]$hist.Add(@{ at = (IsoNow); job = $jid; ok = [bool]$res.ok; count = $list.Count; error = [string]$res.error; ops = $rows.ToArray() })
+  try {
+    $old = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + 'center.json')
+    if (-not $old.missing -and $old.appOnly -and $old.body.history) { foreach ($h in @($old.body.history)) { if ($h -and $hist.Count -lt 30) { [void]$hist.Add($h) } } }
   } catch { }
+  return (Save-Result 'center' @{ ok = [bool]$res.ok; history = $hist.ToArray() })
 }
 
 # ---------------------------------------------------------------- guards
@@ -1433,6 +1456,45 @@ function Member-Rule([string]$gid, [string]$uid) {
   return 'security group member must be a student'
 }
 
+# A new account's address must use a verified domain that the school already uses for accounts (not some other or unverified domain)
+$script:upnDomain = @{}
+function Upn-Guard([string]$upn) {
+  $u = Low $upn
+  $x = [regex]::Match($u, '^[a-z0-9._''-]+@([a-z0-9-]+(?:\.[a-z0-9-]+)+)\z')
+  if (-not $x.Success) { return 'bad userPrincipalName' }
+  if (Is-Protected $u $u) { return 'app admin or manager' }
+  $d = $x.Groups[1].Value
+  if ($script:upnDomain.ContainsKey($d)) { return $script:upnDomain[$d] }
+  $why = ''
+  $v = G 'GET' ('/domains/' + $d + '?$select=id,isVerified') $null
+  if ($v.s -eq 404) { $why = 'domain not in this tenant' }
+  elseif ($v.s -ge 400 -or $v.s -eq 0) { $why = 'domain unreadable: ' + $v.e }
+  elseif ($v.b.isVerified -ne $true) { $why = 'domain not verified' }
+  else {
+    $q = Invoke-Api 'GET' ($GRAPH + '/v1.0/users?$filter=endswith(userPrincipalName,''@' + $d + ''')&$count=true&$top=1&$select=id') $null $GRAPH @{ 'ConsistencyLevel' = 'eventual' }
+    if ($q.s -ge 400 -or $q.s -eq 0) { $why = 'domain use unreadable: ' + $q.e }
+    elseif (@($q.b.value).Count -eq 0) { $why = 'no account uses this domain yet' }
+  }
+  $script:upnDomain[$d] = $why
+  return $why
+}
+
+# Group create binds: members follow the member rule (User-Guard); an owner may also be an app admin or manager (the person creating it)
+function Bind-Guard([string]$k, [string]$v) {
+  $m = [regex]::Match($v, ('^https://graph\.microsoft\.com/v1\.0/(?:users|directoryObjects)/' + $GUID + '\z'))
+  if (-not $m.Success) { return 'bad owner or member' }
+  $id = $m.Groups[1].Value
+  if ($k -eq 'owners@odata.bind') {
+    $u = G 'GET' ('/users/' + $id + '?$select=userPrincipalName,mail') $null
+    if ($u.s -lt 300 -and $u.s -gt 0) {
+      $list = Allowed-Editors
+      $a = Low ([string]$u.b.userPrincipalName); $b = Low ([string]$u.b.mail)
+      if (($a -and $list -contains $a) -or ($b -and $list -contains $b)) { return '' }
+    }
+  }
+  return (User-Guard $id)
+}
+
 # '' = allowed, else the reason. Pure apart from the guard lookups.
 function Check-Op($o) {
   $m = ([string]$o.m).ToUpper()
@@ -1470,14 +1532,15 @@ function Check-Op($o) {
   if ($p -eq '/users') {
     if ($m -ne 'POST') { return 'method not allowed' }
     foreach ($k in (Keys-Of $b)) { if ($CREATE_USER_KEYS -notcontains $k) { return ('field not allowed: ' + $k) } }
-    return ''
+    return (Upn-Guard ([string]$b.userPrincipalName))
   }
   if ($p -eq '/groups') {
     if ($m -ne 'POST') { return 'method not allowed' }
     foreach ($k in (Keys-Of $b)) { if ($CREATE_GROUP_KEYS -notcontains $k) { return ('field not allowed: ' + $k) } }
     if ($b.isAssignableToRole -eq $true) { return 'role-assignable group' }
     foreach ($k in @('owners@odata.bind', 'members@odata.bind')) {
-      foreach ($v in @($b.$k)) { if ($v -and -not ([string]$v -match ('^https://graph\.microsoft\.com/v1\.0/(?:users|directoryObjects)/' + $GUID + '\z'))) { return 'bad owner or member' } }
+      if (@($b.$k).Count -gt 20) { return 'too many owners or members' }
+      foreach ($v in @($b.$k)) { if ($v) { $why = Bind-Guard $k ([string]$v); if ($why) { return $why } } }
     }
     return ''
   }
@@ -1591,7 +1654,8 @@ function Main() {
   }
   # the history saved with this result is proper UTF-8 now (Prev-History repaired it), so later runs skip the repair
   if ($Task -eq 'duty' -or $Task -eq 'roster') { $res.textFixed = $true }
-  if ($Task -ne 'center' -and $Task -ne 'check') { Save-Result $Task $res }
+  if ($Task -ne 'center' -and $Task -ne 'check') { $why = Save-Result $Task $res; if ($why) { $res.saveError = $why } }
+  if ($Task -eq 'center' -and $null -ne $res) { $why = Save-CenterLog $inp $res; if ($why) { $res.saveError = $why } }
   # the log stays in the result file; the job output carries only this run
   if (($Task -eq 'duty' -or $Task -eq 'roster') -and $res.history) { $res.Remove('history') }
   Out-Result $res

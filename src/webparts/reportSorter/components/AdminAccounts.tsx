@@ -7,7 +7,7 @@ import { shortName } from '../services/classify';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { HELP_SHEET } from '../services/newYearTemplate';
 import { saveBlob, XLSX_TYPE } from '../services/download';
-import { readJson, writeJson } from '../services/store';
+import { readJson, updateJson, writeJson } from '../services/store';
 import { audit } from '../services/audit';
 import { isTestEnv } from '../services/env';
 import { isoDate } from '../services/dates';
@@ -332,6 +332,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
     call,
     loadHistory: () => readJson<IAcctHistory>(graph, loc, ACCT_HISTORY_FILE),
     saveHistory: (h) => writeJson(graph, loc, ACCT_HISTORY_FILE, h),
+    updateHistory: (fn) => updateJson<IAcctHistory>(graph, loc, ACCT_HISTORY_FILE, fn),
     me,
     test,
     onProgress: (done, total) => setProgress({ done, total })

@@ -1,6 +1,6 @@
 import { Graph } from './graph';
 import { IAppData } from './config';
-import { IStoreLocation, readJson, writeJson } from './store';
+import { IStoreLocation, readJson, updateJson } from './store';
 import { CENTER_FOLDER } from './centerFolder';
 import { AU_WANT_FILE } from './graphRunbook';
 import { DEFAULT_STUDENT_PATTERN } from './graphRunner';
@@ -50,11 +50,16 @@ export async function syncAuWant(
   roleId?: string
 ): Promise<'written' | 'same' | 'skipped'> {
   if (data.rosterError || !data.students.length || !classes.length) return 'skipped';
-  const cur = await readAuWant(graph, loc);
-  const role = roleId || (cur && ROLES.some((r) => r.id === cur.roleId) ? cur.roleId : defaultAuRole());
-  if (!auWantChanged(cur, classes, role)) return 'same';
-  await writeJson(graph, loc, AU_WANT_PATH, { v: 1, roleId: role, classes, at: new Date().toISOString(), by: data.me.displayName } as IAuWantFile);
-  return 'written';
+  // 판(ETag)을 보고 쓴다: 두 관리자가 거의 같이 열어도 서로 덮지 않고, 그사이 바뀌었으면 다시 읽어 다시 비교한다
+  let wrote = false;
+  await updateJson<IAuWantFile>(graph, loc, AU_WANT_PATH, (cur) => {
+    wrote = false;
+    const role = roleId || (cur && ROLES.some((r) => r.id === cur.roleId) ? cur.roleId : defaultAuRole());
+    if (!auWantChanged(cur, classes, role)) return undefined;
+    wrote = true;
+    return { v: 1, roleId: role, classes, at: new Date().toISOString(), by: data.me.displayName };
+  });
+  return wrote ? 'written' : 'same';
 }
 
 // ---------------------------------------------------------------- 넣어도 되는 학생 거르기(수동 맞추기 = 실행기 Plan-Au와 같은 규칙)

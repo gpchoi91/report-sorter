@@ -1,7 +1,8 @@
 import { IClassWant, planAu } from './classPassword';
 import { DEFAULT_AU_STUDENT_RE, auStudentRe, filterAuStudents, loadTenantAdminIds } from './auWant';
 import { DEFAULT_STUDENT_PATTERN } from './graphRunner';
-import { cleanEnrollMarks } from './enrollMarks';
+import { applyBlockedChanges, cleanEnrollMarks, ignoredAliases, manualBlockedIso } from './enrollMarks';
+import { aliasesOf } from './enrollAccounts';
 import { ICenterFolderDeps } from './centerFolder';
 import { hidePassword, passwordOfFile, primaryPasswordBlock, primaryPasswordFile, showPassword } from './primaryPassword';
 
@@ -54,7 +55,7 @@ describe('E-4 관리 단위 수동 맞추기는 학생 계정 모양·관리자 
 // ---------------------------------------------------------------- E-5 표시 파일의 별칭
 
 describe('E-5 표시 파일의 다른 주소(upn)는 학생 계정 모양만 믿는다', () => {
-  it('선생님·관리자 주소는 버리고 표시는 남긴다', () => {
+  it('선생님·관리자 주소는 할 일에 쓰지 않고(파일에는 남김) 관리자에게 따로 보인다(R1F-19)', () => {
     const m = cleanEnrollMarks({
       marks: {
         a: { by: 'x', at: '2026-01-01', upn: 'teacher@school.kr' },
@@ -63,7 +64,11 @@ describe('E-5 표시 파일의 다른 주소(upn)는 학생 계정 모양만 믿
       },
       blocked: { u1: '2026-03-01T00:00:00.000Z', u2: 'nope' }
     });
-    expect(m.marks.a).toEqual({ by: 'x', at: '2026-01-01' });
+    expect(m.marks.a.upn).toBe('teacher@school.kr');
+    expect(aliasesOf(m.marks)).toEqual({ b: '26_10101@school.kr' });
+    expect(ignoredAliases(m.marks).map((x) => x.upn)).toEqual(['teacher@school.kr']);
+    // 학교 학생 계정 모양(설정)에도 맞아야 한다
+    expect(aliasesOf(m.marks, (x) => /^s\d+@/.test(x))).toEqual({});
     expect(m.marks.b.upn).toBe('26_10101@school.kr');
     expect(m.marks.c).toEqual({ by: 'x', at: '2026-01-01' });
     expect(m.blocked).toEqual({ u1: '2026-03-01T00:00:00.000Z' });
@@ -124,7 +129,8 @@ describe('E-7 대표 비밀번호: 폴더 잠김을 확인하지 못하면 저�
   it('소유자가 아니고 폴더가 열려 있으면 저장하지 않는다(따로 보관 안내)', async () => {
     const why = await primaryPasswordBlock(fakeFolder({ unique: false, people: [], writable: false }), loc, allowed, 'mgr@school.kr');
     expect(why).toMatch(/저장하지 않았습니다/);
-    expect(why).toMatch(/따로 안전하게 보관/);
+    expect(why).toMatch(/직접 입력/);
+    expect(String(why).split('\n')).toHaveLength(2);
   });
   it('소유자가 아니어도 관리자·담당자이고 이미 잠겨 있으면 저장', async () => {
     expect(await primaryPasswordBlock(fakeFolder({ unique: true, people: allowed, writable: false }), loc, allowed, 'mgr@school.kr')).toBeUndefined();
@@ -144,9 +150,29 @@ describe('E-7 대표 비밀번호: 폴더 잠김을 확인하지 못하면 저�
     expect(f.password).toBeUndefined();
     expect(showPassword(hidePassword(pw))).toBe(pw);
     expect(passwordOfFile(f)).toEqual({ password: pw, by: '관리자', at: '2026-12-01T00:00:00.000Z' });
-    expect(passwordOfFile({ password: 'Old!pass1', by: 'x' })).toEqual({ password: 'Old!pass1', by: 'x', at: undefined });
+    expect(passwordOfFile({ password: 'Old!pass1', by: 'x' })).toEqual({ password: 'Old!pass1', by: 'x', at: undefined, legacy: true });
     expect(passwordOfFile({ pw: 'garbage' })).toBeUndefined();
     expect(passwordOfFile({ pw: 'rs1:@@@' })).toBeUndefined();
     expect(passwordOfFile(undefined)).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------- 2회차 g5: 막은 날
+
+describe('R1F-18 막은 날 직접 확인·표시 파일 바꾸기', () => {
+  const now = '2026-12-14T03:00:00.000Z';
+  it('한국 날짜를 그날 0시로, 잘못된 날·앞날은 거절', () => {
+    expect(manualBlockedIso('2026-12-01', now)).toBe('2026-11-30T15:00:00.000Z');
+    expect(() => manualBlockedIso('2026-02-30', now)).toThrow();
+    expect(() => manualBlockedIso('12/01', now)).toThrow();
+    expect(() => manualBlockedIso('2026-12-20', now)).toThrow();
+  });
+  it('바뀐 것이 없으면 쓰지 않고, 지운 계정의 직접 확인 표시도 함께 지운다', () => {
+    const cur = { marks: {}, blocked: { u1: '2026-11-01T00:00:00.000Z' }, blockedManual: { u1: { by: '관리자', at: now } } };
+    expect(applyBlockedChanges(cur, { u1: '2026-12-01T00:00:00.000Z' }, [])).toBeUndefined();
+    const out = applyBlockedChanges(cur, {}, ['u1'])!;
+    expect(out.blocked).toEqual({});
+    expect(out.blockedManual || {}).toEqual({});
+    expect(applyBlockedChanges(cur, { u2: now }, [])!.blocked).toEqual({ u1: '2026-11-01T00:00:00.000Z', u2: now });
   });
 });
