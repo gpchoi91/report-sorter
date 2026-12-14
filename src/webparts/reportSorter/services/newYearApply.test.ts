@@ -1,6 +1,7 @@
 // exceljs가 쓰는 uuid(ESM)를 jest에서 대신한다
 jest.mock('uuid', () => ({ v4: () => `u${Math.random().toString(16).slice(2)}` }));
 import { DEFAULT_CONFIG, IAppData } from './config';
+import { currentSchoolYear } from './classify';
 import { colName } from './enrollment';
 import { setAppEnv } from './env';
 import { loadExcelJS } from './excelSplit';
@@ -652,6 +653,28 @@ describe('새 학년도 바꾸기: 동아리·학생 상세·이어받기', () =
     expect(f.calls.some((c) => c.indexOf('UPLOAD 설정/우리 반/2027학년도/학생 동아리 편성.xlsx') === 0)).toBe(true);
     expect(f.calls.some((c) => c.indexOf('UPLOAD 설정/우리 반/2027학년도/동아리 편성.xlsx') === 0)).toBe(false);
     expect(rollbackTarget([r.history!])).toBeUndefined();
+  });
+
+  it('지금 명단 학년도의 동아리 편성은 학생 통합 자료 학생 시트 동아리 칸에 쓰고 설정 폴더 파일은 만들지 않는다', async () => {
+    const y = currentSchoolYear();
+    const head = ['학번', '학년', '반', '번호', '이름', '계정', '동아리', '비고'];
+    const f = fake({ 학생: { r0: 1, c0: 0, rows: [head, ['10101', '1', '1', '1', '가', '', '', ''], ['10102', '1', '1', '2', '나', '', '독서부', '전입']] } }, { ids: true });
+    const r = await run(f, { year: y, clubMembers: [['10101', '가', '축구부'], ['30101', '없음', '축구부']] });
+    expect(r.ok).toBe(true);
+    expect(f.cells['학생']['2,6'].v).toBe('축구부');
+    // 편성에 없는 학생 동아리 칸은 비우고, 비고는 그대로
+    expect(f.cells['학생']['3,6']).toBeUndefined();
+    expect(f.cells['학생']['3,7'].v).toBe('전입');
+    expect(f.calls.some((c) => c.indexOf(`UPLOAD 설정/우리 반/${y}학년도/학생 동아리 편성.xlsx`) === 0)).toBe(false);
+    expect(r.warnings.join(' ')).toContain('30101');
+  });
+
+  it('학생 명단과 함께 올려 학생 시트에 동아리를 넣었으면 따로 쓰지 않는다', async () => {
+    const f = fake(sheetHr2());
+    const r = await run(f, { ...planHr(ROWS2, 2), clubMembers: [['10101', '가', '축구부']], clubsInStudent: true });
+    // 이 계획에는 학생 명단이 없어 동아리 칸도 넣지 못했다고 알린다
+    expect(r.warnings.join(' ')).toContain('학생 동아리 편성을 저장하지 못했습니다');
+    expect(f.calls.some((c) => c.indexOf('학생 동아리 편성.xlsx') >= 0)).toBe(false);
   });
 
   it("'우리 반' 기능이 없으면 생년월일·전화번호를 어디에도 쓰지 않고 알린다", async () => {
