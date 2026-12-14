@@ -11,6 +11,18 @@ jest.mock('./store', () => ({
     }
     writes.push(rel);
     files[rel] = JSON.parse(JSON.stringify(obj));
+  },
+  // 판을 보고 쓰기(시험에서는 읽고-바꾸고-쓰기 한 번)
+  updateJson: async (_g: unknown, _l: unknown, rel: string, fn: (cur: unknown) => unknown) => {
+    const next = fn(files[rel] === undefined ? undefined : JSON.parse(JSON.stringify(files[rel])));
+    if (next === undefined) return files[rel];
+    if (failWrite.n > 0) {
+      failWrite.n--;
+      throw new Error('잠김');
+    }
+    writes.push(rel);
+    files[rel] = JSON.parse(JSON.stringify(next));
+    return next;
   }
 }));
 jest.mock('./env', () => ({ isTestEnv: () => false }));

@@ -118,7 +118,8 @@ export function gradCandidates(
   });
   const active = activeGradIds(f, states);
   const list: IGradCandidate[] = [];
-  const prevPrefix = String(Number(cur) - 1).padStart(2, '0');
+  // '00' 아래 앞자리는 없다('-1'을 만들지 않음, E-44)
+  const prevPrefix = cur === '00' ? '' : String(Number(cur) - 1).padStart(2, '0');
   if (!/^\d{2}$/.test(cur)) return { prefix: cur, list };
   users.forEach((u) => {
     if (u.onPremisesSyncEnabled || !isStudentUpn(u.userPrincipalName)) return;
@@ -128,7 +129,7 @@ export function gradCandidates(
     list.push({
       user: u,
       prefix: m[1],
-      likely: m[1] === prevPrefix && m[2] === '3',
+      likely: !!prevPrefix && m[1] === prevPrefix && m[2] === '3',
       inRoster: !!mails[lower(u.userPrincipalName)] || !!(u.mail && mails[lower(u.mail)]),
       nameInRoster: !!names[nameOf(u.displayName)],
       inBatch: active[u.id]

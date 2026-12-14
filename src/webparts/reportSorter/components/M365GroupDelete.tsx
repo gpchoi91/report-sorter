@@ -8,6 +8,7 @@ import { NewGroupTab } from './M365Create';
 import { MailRunBox } from './MailRun';
 import { friendlyError } from '../services/graph';
 import { audit } from '../services/audit';
+import { DEFAULT_CONFIG, IAppData } from '../services/config';
 import {
   DEL_KIND_TEXT,
   ICApplyResult,
@@ -16,6 +17,7 @@ import {
   IDeletedGroup,
   deleteCenterGroup,
   deleteGroupCheck,
+  psq,
   delGroupKind,
   dropGroupOp,
   ensureCenterScopes,
@@ -27,7 +29,17 @@ import { classOfGroup } from '../services/studentAccounts';
 import { IMailOp } from '../services/exoRunner';
 
 const isClass = (g: ICGroup): boolean => !!classOfGroup(g);
-const psq = (s: string): string => `'${String(s || '').replace(/'/g, "''")}'`;
+/** 앱 설정이 쓰는 그룹(선생님 명단 그룹)이면 그 쓰임 */
+function appUseOf(app: IAppData | undefined): (g: ICGroup) => string | undefined {
+  const mails: { [m: string]: string } = {};
+  const add = (m: string | undefined, why: string): void => {
+    const k = String(m || '').trim().toLowerCase();
+    if (k && k.indexOf('@') > 0 && !mails[k]) mails[k] = why;
+  };
+  add(DEFAULT_CONFIG.teacherGroupMail, '선생님 명단');
+  if (app && app.settings && app.settings.teacherSource) (app.settings.teacherSource.groups || []).forEach((x) => add(x.mail, '선생님 명단'));
+  return (g) => mails[String(g.mail || '').trim().toLowerCase()];
+}
 
 /** 그룹 만들기/삭제 탭(1.97.3): 위에서 할 일을 고른다 */
 export function GroupMakeDeleteTab(p: ITabProps): React.ReactElement {
@@ -96,7 +108,8 @@ export function DeleteGroupTab(p: ITabProps): React.ReactElement {
     p.onBusy(!!busy);
   }, [busy]);
   const g = gid ? data.groupMap[gid] : undefined;
-  const chk = gid ? deleteGroupCheck(g, info || {}, isClass) : undefined;
+  const appUse = React.useMemo(() => appUseOf(p.runner && p.runner.app), [p.runner]);
+  const chk = gid ? deleteGroupCheck(g, info || {}, isClass, appUse) : undefined;
   const kind = g ? delGroupKind(g) : undefined;
   const locked = !!busy || runBusy || !!mailRun;
 
@@ -145,7 +158,7 @@ export function DeleteGroupTab(p: ITabProps): React.ReactElement {
       setBusy('권한을 확인하는 중… (처음이면 동의 창이 뜹니다)');
       await ensureCenterScopes(data.call);
       setBusy('그룹을 지우는 중…');
-      const r = await deleteCenterGroup(p.deps(), g, info || {});
+      const r = await deleteCenterGroup(p.deps(), g, info || {}, { isClass, appUse });
       setResult(r);
       audit('m365', `관리센터 그룹 지우기${data.test ? '(테스트)' : ''}`, 1, g.displayName.slice(0, 40));
       if (!r.failed) {

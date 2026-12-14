@@ -434,7 +434,9 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
         waitMs: JOB_WAIT_MS,
         onTick: (s, ms) => setRuns((r) => ({ ...r, [k]: `실행 중… ${s || '대기'} (${Math.round(ms / 1000)}초, 보통 1~3분)` }))
       });
-      setRuns((r) => ({ ...r, [k]: out ? ((k === 'duty' || k === 'roster') && !out.error ? resultText(k, out as IResult) : out.ok ? '✔ 끝났습니다.' : `✖ ${taskErrorText(out.error)}`) : '아직 끝나지 않았습니다. Azure에서 계속 돌고 있으니 잠시 뒤 새로 고쳐 결과를 보세요.' }));
+      // 결과 파일을 저장하지 못했으면(E-30) 다음 실행이 예전 상태를 믿을 수 있어 함께 알린다
+      const saveNote = out && out.saveError ? ' ⚠ 실행 결과를 기록 파일에 저장하지 못했습니다(다음 실행이 같은 일을 다시 확인할 수 있음). 기록 폴더 권한을 확인해 주세요.' : '';
+      setRuns((r) => ({ ...r, [k]: out ? ((k === 'duty' || k === 'roster') && !out.error ? resultText(k, out as IResult) : out.ok ? '✔ 끝났습니다.' : `✖ ${taskErrorText(out.error)}`) + saveNote : '아직 끝나지 않았습니다. Azure에서 계속 돌고 있으니 잠시 뒤 새로 고쳐 결과를 보세요.' }));
       if (k === 'check' && out) setRuns((r) => ({ ...r, check: checkText(out) }));
       audit('admin', `실행기 자동 작업 지금 실행: ${k}`);
       await loadResults();

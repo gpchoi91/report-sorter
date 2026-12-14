@@ -28,6 +28,8 @@ export const CENTER_SCOPES = [
 const W = silentScopes(CENTER_SCOPES);
 export const CENTER_HISTORY_FILE = '간편 관리센터 기록.json';
 export const CENTER_LOCK_MS = 30 * 60 * 1000;
+/** 계정 삭제 한 번에 최대 개수 */
+export const CENTER_MAX_DELETE = 100;
 export const CENTER_KEEP = 20;
 export const CENTER_KEEP_TEST = 5;
 /** 한 번에 고를 수 있는 계정 수 */
@@ -231,7 +233,11 @@ export function isMailOnlyGroup(g: ICGroup): boolean {
   return !!g.mailEnabled;
 }
 
-const psq = (s: string): string => `'${String(s || '').replace(/'/g, "''")}'`;
+/**
+ * PowerShell 작은따옴표 글자. PowerShell은 굽은 따옴표(‘ ’ ‚ ‛)도 작은따옴표로 보므로 모두 두 번 써서 글자로 남긴다
+ * (그대로 두면 그룹 이름·설명의 굽은 따옴표가 문자열을 끝내 명령이 섞인다). 줄바꿈도 명령을 나누므로 빈칸으로
+ */
+export const psq = (s: string): string => `'${String(s || '').replace(/[\r\n]+/g, ' ').replace(/['\u2018\u2019\u201A\u201B]/g, (c) => c + c)}'`;
 /** 메일 그룹 회원 바꾸기 PowerShell 명령(Exchange Online) */
 export function exchangeMemberScript(g: ICGroup, upns: string[], add: boolean): string {
   const id = psq(g.mail || g.displayName);
@@ -452,15 +458,13 @@ export function buildCenterPlan(targets: ICUser[], t: ICTasks, ctx: ICContext): 
       const owner = ((ctx.owners && ctx.owners[gid]) || []).indexOf(u.id) >= 0;
       if (!isMember) steps.push({ ...s, state: 'same', note: '회원이 아닙니다.' });
       else if (why) block(s, why);
+      // 내 계정을 빼면 이 그룹으로 받던 관리 권한·라이선스를 잃어 되돌리지 못할 수 있다
+      else if (me) block(s, '내 계정은 여기서 그룹에서 빼지 않습니다(이 그룹으로 받던 권한·라이선스를 잃을 수 있음). 다른 관리자에게 부탁하거나 Microsoft 365 관리 센터에서 빼 주세요.');
       else
         steps.push({
           ...s,
           state: 'do',
-          warn: joinWarn(
-            owner ? '이 그룹의 소유자이기도 합니다. 회원에서만 빠지고 소유자는 그대로입니다.' : g && isTeamGroup(g) ? 'Teams 팀에서도 빠집니다.' : undefined,
-            groupLicWarn(g, ctx.skus, false),
-            u.id === ctx.me.id ? '내 계정입니다. 이 그룹으로 받던 권한(파일·팀·앱 담당 등)을 잃을 수 있습니다.' : undefined
-          )
+          warn: joinWarn(owner ? '이 그룹의 소유자이기도 합니다. 회원에서만 빠지고 소유자는 그대로입니다.' : g && isTeamGroup(g) ? 'Teams 팀에서도 빠집니다.' : undefined, groupLicWarn(g, ctx.skus, false))
         });
     });
 
@@ -552,6 +556,9 @@ export function buildCenterPlan(targets: ICUser[], t: ICTasks, ctx: ICContext): 
   if (t.password && t.password.mode === 'same' && !t.password.force && targets.length > 1)
     errors.push('여러 명에게 같은 비밀번호를 줄 때는 \'첫 로그인 때 바꾸기\'를 꼭 켜 주세요(서로의 계정에 들어갈 수 있음).');
   if (rows.length > CENTER_MAX_TARGETS) errors.push(`한 번에 ${CENTER_MAX_TARGETS}명까지 바꿀 수 있습니다. 나눠서 해 주세요.`);
+  // 계정 삭제는 잘못 고르면 피해가 커서 한 번에 CENTER_MAX_DELETE개까지(지우기 확인 창에서 개수를 한 번 더 적음)
+  else if (t.del && rows.filter((r) => r.steps.some((x) => x.state === 'do')).length > CENTER_MAX_DELETE)
+    errors.push(`계정 삭제는 한 번에 ${CENTER_MAX_DELETE}개까지 할 수 있습니다. 대상을 나눠서 지워 주세요.`);
   const mail = t.groupAdd.concat(t.groupRemove).map((g) => ctx.groups[g]).filter((g) => g && isMailOnlyGroup(g)) as ICGroup[];
   mail.forEach((g) =>
     warnings.push(
@@ -728,11 +735,17 @@ export function othersRunning(list: ICRun[], meMail: string, now: number = Date.
  * 그 기록을 믿지 않는다(되돌리기가 기록의 계정·그룹 id를 그대로 쓰기 때문). 관리자·담당자는 '기록 새로 시작'으로 정리한다.
  */
 export interface IHistoryMeta {
-  lastModifiedBy?: { user?: { email?: string; displayName?: string } };
+  lastModifiedBy?: { user?: { email?: string; displayName?: string }; application?: { displayName?: string } };
 }
 export function historyTamper(meta: IHistoryMeta | undefined, allowed: string[]): string | undefined {
-  const u = meta && meta.lastModifiedBy && meta.lastModifiedBy.user;
-  if (!u || !u.email) return undefined;
+  // 판 정보가 없으면(파일이 없음) 확인할 것이 없다
+  if (!meta || !meta.lastModifiedBy) return undefined;
+  const u = meta.lastModifiedBy.user;
+  // 고친 분은 있는데 메일이 없으면(앱·시스템이 고침, 지운 계정 등) 누구인지 확인할 수 없어 믿지 않는다
+  if (!u || !u.email) {
+    const who = (u && u.displayName) || (meta.lastModifiedBy.application && meta.lastModifiedBy.application.displayName) || '알 수 없음';
+    return `관리센터 기록 파일을 마지막으로 고친 분(${who})이 관리자·담당자인지 확인할 수 없습니다. 기록을 믿을 수 없어 실행·되돌리기를 멈췄습니다. 기록 탭에서 내용을 확인한 뒤 '기록 새로 시작'을 눌러 주세요.`;
+  }
   const ok = allowed.map((x) => lower(x)).filter((x) => !!x);
   if (ok.indexOf(lower(u.email)) >= 0) return undefined;
   return `관리센터 기록 파일을 관리자·담당자가 아닌 분(${u.displayName || u.email})이 마지막으로 고쳤습니다. 기록을 믿을 수 없어 실행·되돌리기를 멈췄습니다. 기록 탭에서 내용을 확인한 뒤 '기록 새로 시작'을 눌러 주세요.`;
@@ -749,8 +762,50 @@ async function guardHistory(d: ICDeps): Promise<void> {
  */
 async function saveRunMerged(d: ICDeps, run: ICRun): Promise<void> {
   const snap: ICRun = JSON.parse(JSON.stringify(run));
-  const latest = runsOf(await d.loadHistory());
-  await d.saveHistory({ runs: mergeRun(latest, snap) });
+  await changeHistory(d, (latest) => mergeRun(latest, snap));
+}
+
+/**
+ * 기록 파일 바꾸기: 최신 기록을 읽어 change로 바꾼 목록을 저장한다. updateHistory가 있으면 판(ETag)을 보고 써서,
+ * 그사이 다른 관리자가 먼저 저장했으면 다시 읽어 change를 다시 적용한다(덮어쓰지 않음). change가 undefined면 쓰지 않는다.
+ * change 안에서 던진 오류는 그대로 나간다(진행 중 확인 등).
+ */
+async function changeHistory(d: ICDeps, change: (latest: ICRun[]) => ICRun[] | undefined): Promise<void> {
+  const fn = (cur: ICHistory | undefined): ICHistory | undefined => {
+    const next = change(runsOf(cur));
+    return next ? { ...(cur || {}), runs: next } : undefined;
+  };
+  if (d.updateHistory) {
+    await d.updateHistory(fn);
+    return;
+  }
+  const next = fn(await d.loadHistory());
+  if (next) await d.saveHistory(next);
+}
+
+/** 진행 중 확인이 막은 것(기록 저장 실패와 구별) */
+interface ICBusyError extends Error {
+  centerBusy: true;
+}
+const busyError = (msg: string): ICBusyError => Object.assign(new Error(msg), { centerBusy: true as const });
+const isBusy = (e: unknown): boolean => !!e && (e as { centerBusy?: boolean }).centerBusy === true;
+const busyText = (o: ICRun): string => `${o.by} 선생님이 시작한 관리센터 작업이 아직 진행 중일 수 있습니다. 30분 뒤 다시 해 주세요.`;
+
+/**
+ * 시작 기록: 최신 기록을 다시 읽어 다른 관리자의 진행 중 작업이 없을 때만 이 기록('하는 중')을 넣는다.
+ * 판(ETag)을 보고 쓰므로 두 관리자가 몇 초 차이로 시작해도 한쪽만 통과한다(뒤쪽은 다시 읽어 진행 중을 보고 멈춤).
+ */
+async function startRun(d: ICDeps, run: ICRun, failText: string): Promise<void> {
+  try {
+    await changeHistory(d, (latest) => {
+      const other = othersRunning(latest, d.me.mail, (d.now ? d.now() : new Date()).getTime());
+      if (other && other.at !== run.at) throw busyError(busyText(other));
+      return upsertRun(latest, JSON.parse(JSON.stringify(run)));
+    });
+  } catch (e) {
+    if (isBusy(e)) throw new Error((e as Error).message);
+    throw new Error(`${failText} ${friendlyError(e)}`);
+  }
 }
 
 /** 저장이 겹치지 않게: 저장 중에 또 부르면 끝난 뒤 마지막 모습으로 한 번만 더 */
@@ -799,6 +854,26 @@ const MAYBE_MS = 72 * 3600 * 1000;
 const maybeDone = (r: ICRun, s: ICRunStep, now: number = Date.now()): boolean =>
   r.status === 'running' && !s.result && !r.test && now - Date.parse(r.at) < MAYBE_MS;
 
+/**
+ * 비밀번호를 끝까지 보여 주지 못했을 수 있는 계정(E-15): 계정 만들기·비밀번호 초기화 실행이 '진행 중'으로 남았다(창이 강제로 닫힘 등).
+ * 새 비밀번호는 저장하지 않으므로 아무도 모르는 계정일 수 있다 → 비밀번호 초기화를 다시 하라고 알린다.
+ * 지금 실행 중일 수 있는 것(CENTER_LOCK_MS 안)과 사흘이 지난 것은 뺀다.
+ */
+export function pwLostRows(runs: ICRun[], now: number = Date.now()): { at: string; by: string; upn: string; name: string }[] {
+  const out: { at: string; by: string; upn: string; name: string }[] = [];
+  runs.forEach((r) => {
+    if (r.test || r.status !== 'running' || r.rolledBackAt) return;
+    const age = now - Date.parse(r.at);
+    if (!(age >= CENTER_LOCK_MS && age < MAYBE_MS)) return;
+    r.rows.forEach((row) => {
+      const pw = row.steps.find((x) => x.kind === 'createUser' || x.kind === 'password');
+      // 결과가 적히지 않았거나(했을 수도 있음) 성공했는데 실행이 끝나지 않음 = 비밀번호를 보여 주지 못했을 수 있음
+      if (pw && (pw.result === 'ok' || !pw.result)) out.push({ at: r.at, by: r.by, upn: row.upn, name: row.name });
+    });
+  });
+  return out;
+}
+
 const UNDOABLE: CStepKind[] = ['licAdd', 'licRemove', 'groupAdd', 'groupRemove', 'contact', 'manager', 'signIn', 'delete', 'createUser', 'createGroup', 'deleteGroup'];
 /** 되돌릴 것이 있는 기록인지 */
 export function canRollback(r: ICRun): boolean {
@@ -829,6 +904,11 @@ export interface ICDeps {
   call: CenterCall;
   loadHistory: () => Promise<ICHistory | undefined>;
   saveHistory: (h: ICHistory) => Promise<void>;
+  /**
+   * 기록 파일을 판(ETag)을 보고 바꾸기(store.updateJson). 있으면 모든 저장이 이것을 쓴다(두 관리자가 같이 저장해도 서로 덮지 않음).
+   * 없으면(시험) loadHistory → saveHistory
+   */
+  updateHistory?: (mutate: (cur: ICHistory | undefined) => ICHistory | undefined) => Promise<unknown>;
   me: { id: string; name: string; mail: string };
   test: boolean;
   now?: () => Date;
@@ -968,7 +1048,17 @@ async function doStep(d: ICDeps, userId: string, s: ICRunStep, pw: { [userId: st
       return;
     }
     case 'delete':
-      await d.call('DELETE', u, undefined, undefined, W);
+      try {
+        await d.call('DELETE', u, undefined, undefined, W);
+      } catch (e) {
+        // 404: 응답만 끊겨 다시 보낸 요청이 '없음'을 받았을 수 있다. 지운 사용자 목록에 있으면 지운 것(되살리기 가능)
+        if (st(e) !== 404) throw e;
+        const gone = await d.call('GET', `/directory/deletedItems/${enc(userId)}?$select=id`).then(
+          () => true,
+          () => false
+        );
+        if (!gone) throw e;
+      }
       return;
     default:
       return;
@@ -1010,7 +1100,7 @@ export async function applyCenterPlan(d: ICDeps, plan: ICPlan, tasks: ICTasks, o
   if (plan.errors.length) throw new Error(plan.errors[0]);
   const list0 = runsOf(await d.loadHistory());
   const other = othersRunning(list0, d.me.mail, nowMs(d));
-  if (other) throw new Error(`${other.by} 선생님이 시작한 관리센터 작업이 아직 진행 중일 수 있습니다. 30분 뒤 다시 해 주세요.`);
+  if (other) throw new Error(busyText(other));
   const run: ICRun = {
     at: nowIso(d),
     by: d.me.name,
@@ -1029,11 +1119,7 @@ export async function applyCenterPlan(d: ICDeps, plan: ICPlan, tasks: ICTasks, o
         .map(strip)
     }))
   };
-  try {
-    await d.saveHistory({ runs: upsertRun(list0, run) });
-  } catch (e) {
-    throw new Error(`바꾸기 전 값을 기록하지 못해 아무것도 바꾸지 않았습니다. ${friendlyError(e)}`);
-  }
+  await startRun(d, run, '바꾸기 전 값을 기록하지 못해 아무것도 바꾸지 않았습니다.');
   const pw: { [userId: string]: string } = {};
   const total = run.rows.length;
   let done = 0;
@@ -1100,6 +1186,24 @@ export interface ICRollbackResult {
   skipped: number;
   simulated: number;
   saveFailed?: boolean;
+}
+
+/** 응답이 끊긴 만들기 안내: 실제로 만들어졌을 수 있다 */
+export const UNVERIFIED_CREATE = '응답이 끊겨 실제로 만들어졌는지 확인하지 못했습니다. 몇 분 뒤 계정 목록을 다시 읽어 이 주소의 계정이 있는지 확인해 주세요(있으면 비밀번호 초기화).';
+
+/** '이미 있음' 오류(같은 주소·별칭) */
+export const isAlreadyExists = (e: unknown): boolean => /already exist|same value|ObjectConflict/i.test(msgOf(e));
+
+/**
+ * 방금 만든(started 2분 전 이후) 같은 주소 계정 찾기. 만든 직후에는 복제 지연으로 안 보일 수 있어 몇 번 기다리며 다시 읽는다
+ */
+async function findCreated(d: ICDeps, upn: string, started: number): Promise<ICUser | undefined> {
+  for (let n = 0; n < 4; n++) {
+    await wait(d, 1500 * (n + 1));
+    const u = await readUser(d, upn);
+    if (u) return u.createdDateTime && Date.parse(u.createdDateTime) >= started - 2 * 60 * 1000 ? u : undefined;
+  }
+  return undefined;
 }
 
 async function readUser(d: ICDeps, id: string): Promise<ICUser | undefined> {
@@ -1267,9 +1371,9 @@ export async function rollbackCenterRun(
   opts: { deleteCreated: boolean; roles?: { [userId: string]: string[] }; groups?: { [id: string]: ICGroup } } = { deleteCreated: false }
 ): Promise<ICRollbackResult> {
   await guardHistory(d);
-  let list = runsOf(await d.loadHistory());
+  const list = runsOf(await d.loadHistory());
   const other = othersRunning(list, d.me.mail, nowMs(d));
-  if (other) throw new Error(`${other.by} 선생님이 시작한 관리센터 작업이 아직 진행 중일 수 있습니다. 30분 뒤 다시 해 주세요.`);
+  if (other) throw new Error(busyText(other));
   const found = list.find((r) => r.at === at);
   if (!found) throw new Error('되돌릴 기록을 찾지 못했습니다. 화면을 새로 고쳐 주세요.');
   if (found.rolledBackAt) throw new Error(`이미 ${found.rolledBackBy || ''} 선생님이 되돌린 기록입니다.`);
@@ -1277,14 +1381,25 @@ export async function rollbackCenterRun(
   if (found.status === 'running' && nowMs(d) - Date.parse(found.at) < CENTER_LOCK_MS)
     throw new Error('아직 진행 중일 수 있는 작업입니다(다른 창에서 하는 중일 수 있음). 끝난 뒤나 30분 뒤에 되돌려 주세요.');
   if (found.kind !== 'change' && found.kind !== 'deleteGroup' && !opts.deleteCreated) throw new Error("만들기 기록은 '만든 것 지우기'를 골라야 되돌릴 수 있습니다.");
-  const run: ICRun = JSON.parse(JSON.stringify(found));
-  run.rollingBack = true;
-  run.rollStartedAt = nowIso(d);
-  run.rollBy = d.me.mail;
-  list = list.map((r) => (r.at === at ? run : r));
+  let run: ICRun = JSON.parse(JSON.stringify(found));
+  // 되돌리기 시작 기록: 최신 기록을 다시 읽어(판을 보고) 그 기록이 아직 되돌릴 수 있을 때만 '되돌리는 중'으로 바꾼다.
+  // 처음 읽은 목록을 그대로 쓰면 그사이 끝난 다른 실행의 끝 상태나 다른 분의 되돌리기 시작이 사라진다
+  const startedAt = nowIso(d);
   try {
-    await d.saveHistory({ runs: list });
+    await changeHistory(d, (latest) => {
+      const other2 = othersRunning(latest, d.me.mail, nowMs(d));
+      if (other2) throw busyError(busyText(other2));
+      const cur = latest.find((r) => r.at === at);
+      if (!cur) throw busyError('되돌릴 기록을 찾지 못했습니다(그사이 기록이 정리되었을 수 있음). 화면을 새로 고쳐 주세요.');
+      if (cur.rolledBackAt) throw busyError(`이미 ${cur.rolledBackBy || ''} 선생님이 되돌린 기록입니다.`);
+      run = JSON.parse(JSON.stringify(cur));
+      run.rollingBack = true;
+      run.rollStartedAt = startedAt;
+      run.rollBy = d.me.mail;
+      return latest.map((r) => (r.at === at ? JSON.parse(JSON.stringify(run)) : r));
+    });
   } catch (e) {
+    if (isBusy(e)) throw new Error((e as Error).message);
     throw new Error(`되돌리기 시작을 기록하지 못해 아무것도 바꾸지 않았습니다. ${friendlyError(e)}`);
   }
   const total = run.rows.length;
@@ -1461,7 +1576,7 @@ export async function createCenterUsers(
   await guardHistory(d);
   const list0 = runsOf(await d.loadHistory());
   const other = othersRunning(list0, d.me.mail, nowMs(d));
-  if (other) throw new Error(`${other.by} 선생님이 시작한 관리센터 작업이 아직 진행 중일 수 있습니다. 30분 뒤 다시 해 주세요.`);
+  if (other) throw new Error(busyText(other));
   const domain = lower(o.domain);
   const run: ICRun = {
     at: nowIso(d),
@@ -1481,11 +1596,7 @@ export async function createCenterUsers(
         .concat(o.manager ? [{ kind: 'manager' as CStepKind, label: '관리자(상사)', after: o.manager.name, managerBefore: null, managerAfter: o.manager }] : [])
     }))
   };
-  try {
-    await d.saveHistory({ runs: upsertRun(list0, run) });
-  } catch (e) {
-    throw new Error(`기록을 남기지 못해 아무것도 만들지 않았습니다. ${friendlyError(e)}`);
-  }
+  await startRun(d, run, '기록을 남기지 못해 아무것도 만들지 않았습니다.');
   const pw: { [upn: string]: string } = {};
   let done = 0;
   let rights = 0;
@@ -1519,11 +1630,16 @@ export async function createCenterUsers(
             const made = await d.call<ICUser>('POST', '/users', newUserBody(n, o, password), undefined, W);
             row.userId = made.id;
           } catch (e) {
-            // 응답만 끊겼을 수 있다: 방금 만들어진 같은 주소 계정이면 이어 간다
-            if (st(e) && st(e)! >= 400 && st(e)! < 500) throw e;
-            await wait(d, 1500);
-            const u = await readUser(d, row.upn);
-            if (!u || !u.createdDateTime || Date.parse(u.createdDateTime) < started - 2 * 60 * 1000) throw e;
+            // 응답만 끊겼거나(네트워크·5xx) 다시 보낸 요청이 '이미 있음'(400·409)을 받았을 수 있다:
+            // 이번 실행이 시작된 뒤 만들어진 같은 주소 계정이면 내가 만든 것으로 보고 이어 간다
+            const code = st(e);
+            if (code && code >= 400 && code < 500 && !(isAlreadyExists(e) && (code === 400 || code === 409))) throw e;
+            const u = await findCreated(d, row.upn, started);
+            if (!u) {
+              // 응답이 끊긴 만들기는 실제로 만들어졌을 수 있다(복제 지연으로 아직 안 보임): 실패로만 두지 않고 확인을 부탁한다
+              if (!code || code >= 500) throw Object.assign(e as object, { unverified: true });
+              throw e;
+            }
             row.userId = u.id;
           }
           pw[row.upn] = password;
@@ -1551,7 +1667,7 @@ export async function createCenterUsers(
         s.result = 'ok';
       } catch (e) {
         s.result = 'fail';
-        s.error = centerError(e, s.kind);
+        s.error = centerError(e, s.kind) + ((e as { unverified?: boolean }).unverified ? ` ${UNVERIFIED_CREATE}` : '');
         // 처음부터 만들기가 권한 오류(403)로 3번 이어지면 나머지는 하지 않는다
         if (s.kind === 'createUser' && st(e) === 403 && ++rights >= 3 && !run.rows.some((r) => r.steps[0].result === 'ok')) stopped = true;
       }
@@ -1630,7 +1746,7 @@ export async function createCenterGroup(d: ICDeps, g: INewGroup, members: { id: 
   await guardHistory(d);
   const list0 = runsOf(await d.loadHistory());
   const other = othersRunning(list0, d.me.mail, nowMs(d));
-  if (other) throw new Error(`${other.by} 선생님이 시작한 관리센터 작업이 아직 진행 중일 수 있습니다. 30분 뒤 다시 해 주세요.`);
+  if (other) throw new Error(busyText(other));
   const name = g.name.trim();
   const alias = lower(g.alias) || `grp${nowMs(d).toString(36)}`;
   const row: ICRunRow = {
@@ -1642,11 +1758,7 @@ export async function createCenterGroup(d: ICDeps, g: INewGroup, members: { id: 
     )
   };
   const run: ICRun = { at: nowIso(d), by: d.me.name, byMail: d.me.mail, kind: 'createGroup', summary: `그룹 만들기 · ${name}`, test: d.test || undefined, status: 'running', rows: [row] };
-  try {
-    await d.saveHistory({ runs: upsertRun(list0, run) });
-  } catch (e) {
-    throw new Error(`기록을 남기지 못해 아무것도 만들지 않았습니다. ${friendlyError(e)}`);
-  }
+  await startRun(d, run, '기록을 남기지 못해 아무것도 만들지 않았습니다.');
   if (d.test) {
     row.steps.forEach((s) => (s.result = 'simulated'));
   } else {
@@ -1664,19 +1776,29 @@ export async function createCenterGroup(d: ICDeps, g: INewGroup, members: { id: 
         // eslint-disable-next-line require-atomic-updates
         row.userId = made.id;
       } catch (e) {
-        if (st(e) && st(e)! >= 400 && st(e)! < 500) throw e;
-        // 응답만 끊겼을 수 있다: 방금 생긴 같은 이름 그룹을 찾는다
-        await wait(d, 2000);
-        const found = await d.call<{ value: { id: string; createdDateTime?: string }[] }>('GET', `/groups?$filter=${enc(`displayName eq '${name.replace(/'/g, "''")}'`)}&$select=id,createdDateTime`);
-        const hit = (found.value || []).find((x) => x.createdDateTime && Date.parse(x.createdDateTime) >= started - 2 * 60 * 1000);
-        if (!hit) throw e;
+        const code = st(e);
+        // 다시 보낸 요청이 '이미 있음'을 받았거나 응답만 끊겼을 수 있다: 방금 생긴 그룹을 고유한 메일 별칭(mailNickname)으로 찾는다.
+        // 표시 이름은 같은 이름 그룹이 여럿일 수 있어 쓰지 않고, 이번 실행이 시작된 뒤 만든 것만 받는다(복제 지연으로 몇 번 다시 봄)
+        if (code && code >= 400 && code < 500 && !(isAlreadyExists(e) && (code === 400 || code === 409))) throw e;
+        const nick = String(body.mailNickname || '');
+        let hit: { id: string; createdDateTime?: string } | undefined;
+        for (let n = 0; n < 4 && !hit; n++) {
+          await wait(d, 2000 * (n + 1));
+          const found = await d
+            .call<{ value: { id: string; createdDateTime?: string }[] }>('GET', `/groups?$filter=${enc(`mailNickname eq '${nick.replace(/'/g, "''")}'`)}&$select=id,createdDateTime`)
+            .catch(() => ({ value: [] as { id: string; createdDateTime?: string }[] }));
+          const mine = (found.value || []).filter((x) => x.createdDateTime && Date.parse(x.createdDateTime) >= started - 2 * 60 * 1000);
+          if (mine.length === 1) hit = mine[0];
+          else if (mine.length > 1) break;
+        }
+        if (!hit) throw !code || code >= 500 ? Object.assign(e as object, { unverified: true }) : e;
         // eslint-disable-next-line require-atomic-updates
         row.userId = hit.id;
       }
       first.result = 'ok';
     } catch (e) {
       first.result = 'fail';
-      first.error = centerError(e, 'createGroup');
+      first.error = centerError(e, 'createGroup') + ((e as { unverified?: boolean }).unverified ? ' 응답이 끊겨 실제로 만들어졌는지 확인하지 못했습니다. 몇 분 뒤 그룹 목록에서 이 이름의 그룹이 있는지 확인해 주세요.' : '');
     }
     if (row.userId) {
       // 만든 그룹 id를 먼저 기록(회원 넣는 중 끊겨도 그룹을 찾아 지울 수 있게)
@@ -1744,13 +1866,17 @@ export interface IDelGroupInfo {
 export function deleteGroupCheck(
   g: ICGroup | undefined,
   info: IDelGroupInfo = {},
-  isClass?: (g: ICGroup) => boolean
+  isClass?: (g: ICGroup) => boolean,
+  /** 앱 설정이 쓰는 그룹(선생님 명단 그룹 등): 이 그룹이면 그 까닭(지우지 않음) */
+  appUse?: (g: ICGroup) => string | undefined
 ): { block?: string; warns: string[]; strong: string[]; restorable: boolean } {
   const warns: string[] = [];
   const strong: string[] = [];
   if (!g) return { block: '그룹을 찾지 못했습니다(그사이 지워졌을 수 있음).', warns, strong, restorable: false };
   if (g.onPremisesSyncEnabled) return { block: `'${g.displayName}'은 학교 서버(온-프레미스)에서 동기화된 그룹이라 여기서 지울 수 없습니다. 학교 서버에서 지워 주세요.`, warns, strong, restorable: false };
   if (g.isAssignableToRole) return { block: `'${g.displayName}'은 관리자 역할을 줄 수 있는 그룹이라 앱에서 지우지 않습니다. Microsoft Entra 관리 센터에서 지워 주세요.`, warns, strong, restorable: false };
+  const use = appUse && appUse(g);
+  if (use) return { block: `'${g.displayName}'은 이 앱이 ${use}(으)로 쓰는 그룹이라 여기서 지우지 않습니다. 앱 설정에서 다른 그룹으로 바꾼 뒤 지워 주세요.`, warns, strong, restorable: false };
   const kind = delGroupKind(g);
   if (kind === 'mail' && !g.mail) return { block: `'${g.displayName}'은 메일 주소를 읽지 못해 지울 수 없습니다.`, warns, strong, restorable: false };
   const lic = (g.assignedLicenses || []).length;
@@ -1793,15 +1919,20 @@ export function dropGroupOp(g: ICGroup, me: { name: string; mail: string }): IMa
  * Microsoft 365 그룹·보안 그룹 지우기(Graph). 기록을 먼저 남기고 지운다.
  * Microsoft 365 그룹은 기록의 '되돌리기'나 지운 그룹 목록에서 30일 안에 되살린다. 메일 그룹은 실행기(dropGroupOp)로.
  */
-export async function deleteCenterGroup(d: ICDeps, g: ICGroup, info: IDelGroupInfo = {}): Promise<ICApplyResult> {
+export async function deleteCenterGroup(
+  d: ICDeps,
+  g: ICGroup,
+  info: IDelGroupInfo = {},
+  opts: { isClass?: (g: ICGroup) => boolean; appUse?: (g: ICGroup) => string | undefined } = {}
+): Promise<ICApplyResult> {
   const kind = delGroupKind(g);
   if (kind === 'mail') throw new Error('메일 그룹은 Azure 실행기로 지웁니다.');
-  const chk = deleteGroupCheck(g, info);
+  const chk = deleteGroupCheck(g, info, opts.isClass, opts.appUse);
   if (chk.block) throw new Error(chk.block);
   await guardHistory(d);
   const list0 = runsOf(await d.loadHistory());
   const other = othersRunning(list0, d.me.mail, nowMs(d));
-  if (other) throw new Error(`${other.by} 선생님이 시작한 관리센터 작업이 아직 진행 중일 수 있습니다. 30분 뒤 다시 해 주세요.`);
+  if (other) throw new Error(busyText(other));
   const step: ICRunStep = {
     kind: 'deleteGroup',
     ref: kind,
@@ -1816,19 +1947,20 @@ export async function deleteCenterGroup(d: ICDeps, g: ICGroup, info: IDelGroupIn
   }
   const row: ICRunRow = { userId: g.id, name: g.displayName, upn: g.mail || '', steps: [step] };
   const run: ICRun = { at: nowIso(d), by: d.me.name, byMail: d.me.mail, kind: 'deleteGroup', summary: `그룹 지우기 · ${g.displayName}`, test: d.test || undefined, status: 'running', rows: [row] };
-  try {
-    await d.saveHistory({ runs: upsertRun(list0, run) });
-  } catch (e) {
-    throw new Error(`기록을 남기지 못해 아무것도 지우지 않았습니다. ${friendlyError(e)}`);
-  }
+  await startRun(d, run, '기록을 남기지 못해 아무것도 지우지 않았습니다.');
   if (d.test) step.result = 'simulated';
   else {
     try {
       await d.call('DELETE', `/groups/${enc(g.id)}`, undefined, undefined, W);
       step.result = 'ok';
     } catch (e) {
-      step.result = 'fail';
-      step.error = st(e) === 404 ? '그룹을 찾지 못했습니다(이미 지워졌을 수 있음).' : centerError(e, 'deleteGroup');
+      // 404: 응답만 끊겨 다시 보낸 요청이 '없음'을 받았을 수 있다(먼저 보낸 요청이 지움). 지운 그룹 목록에 있으면 지운 것
+      const gone = st(e) === 404 && (kind !== 'm365' || (await d.call('GET', `/directory/deletedItems/${enc(g.id)}?$select=id`).then(() => true, () => false)));
+      if (gone) step.result = 'ok';
+      else {
+        step.result = 'fail';
+        step.error = st(e) === 404 ? '그룹을 찾지 못했습니다(이미 지워졌을 수 있음).' : centerError(e, 'deleteGroup');
+      }
     }
   }
   run.status = step.result === 'fail' ? 'failed' : 'done';
