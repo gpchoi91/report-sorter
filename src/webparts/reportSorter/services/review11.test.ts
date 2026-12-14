@@ -28,14 +28,17 @@ describe('L6 센스쿨 계정: MS 계정 앞자리가 지난 학년도면 stale�
     expect(sw).toBe(false);
     const r = midSenCheck(2027, { ...ry, switched: sw }, msAccountYear(sheetOf('26')));
     expect(r.block).toBe(
+      "학생 통합 자료 '학생' 시트의 MS 계정 앞자리가 아직 2026학년도라 지난 학년도 명단으로 보고 센스쿨 계정을 올리지 않습니다(지난해 학번으로는 엉뚱한 학생에게 들어갈 수 있음). 명단을 손으로 바꿨어도 '🗓️ 새 학년도 한 번에 바꾸기'에서 새 학년도 학생 명단으로 한 번 바꿔 주세요."
+    );
+    // 검토 12회차 M2: 확실한 stale로 막을 때는 글이 따로 있다
+    expect(midSenCheck(2027, { year: 2027, stale: 2026 }).block).toBe(
       "학생 통합 자료 '학생' 시트가 아직 2026학년도 명단이라 센스쿨 계정을 올리지 않습니다(지난해 학번으로는 엉뚱한 학생에게 들어갈 수 있음). 새 학년도 학생 명단을 먼저 바꿔 주세요('🗓️ 새 학년도 한 번에 바꾸기')."
     );
-    // 확실한 stale로 막을 때와 같은 글
-    expect(midSenCheck(2027, { year: 2027, stale: 2026 }).block).toBe(r.block);
+    expect(midSenCheck(2027, { year: 2027, stale: 2026 }).block).not.toBe(r.block);
   });
   it('같은 상황 3월(짐작 stale)도 앞자리 26이면 막는다', () => {
     const ry = rosterYearOf([enroll27], 2027, new Date(2027, 2, 10), 2027);
-    expect(midSenCheck(2027, ry, 2026).block).toContain('2026학년도 명단');
+    expect(midSenCheck(2027, ry, 2026).block).toContain('MS 계정 앞자리가 아직 2026학년도');
   });
   it('앱에서 학생 명단을 그 학년도로 바꾼 기록이 있으면 계정 주소가 아직 26이어도 막지 않는다', () => {
     const hist = [enroll27, roster27];
@@ -115,7 +118,7 @@ describe('L7 수강은 전체 학생 것만 올리게 안내하고, 크게 줄�
 describe('L1·L2·L4 글', () => {
   const all = JSON.stringify(YEAR_STEPS);
   it('체크리스트', () => {
-    expect(all).toContain('수강 시트 학년도로 명단 학년도를 알아봅니다. 둘 다로 알 수 없으면 예전처럼 맞춥니다.');
+    expect(all).toContain('수강 시트 학년도로 명단 학년도를 알아봅니다. 둘 다로도 알 수 없으면 그대로 맞춥니다.');
     expect(all).toContain("안내가 나오면 Azure 구독 소유자이면서 전역 관리자인 분이 '자동 작업 다시 준비하기'를");
     expect(all).not.toContain('구독 소유자이면서 전역 관리자가');
   });

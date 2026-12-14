@@ -51,7 +51,7 @@ describe('I1 학기 중 다시 올리기: 정당한 관리자를 막지 않는�
     const ry = rosterYearOf([], 2027, new Date(2027, 3, 1), undefined);
     expect(msAccountYear(sheetOf('27'))).toBe(2027);
     expect(midSenCheck(2027, ry, msAccountYear(sheetOf('27')))).toEqual({});
-    expect(midSenCheck(2027, ry, msAccountYear(sheetOf('26'))).block).toContain('2026학년도 명단');
+    expect(midSenCheck(2027, ry, msAccountYear(sheetOf('26'))).block).toContain('MS 계정 앞자리가 아직 2026학년도');
   });
   it('새 학년도 명단 바꾸기 기록이 있으면 막지 않는다(2월에 바꾼 뒤 3월)', () => {
     const ry = rosterYearOf([done(2027, ['학생 명단'])], 2027, new Date(2027, 2, 10), 2026);

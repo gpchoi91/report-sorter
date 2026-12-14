@@ -633,7 +633,7 @@ export function checkCourses(
       issues.push({
         level: 'warn',
         kind: 'enroll',
-        text: `올린 수강이 ${upN}줄로 지금 학생 통합 자료 '수강' 시트 ${curN}줄의 절반이 안 됩니다. 수강은 시트를 통째로 바꾸므로 올린 파일에 없는 학생의 수강은 사라집니다. 전체 학생 수강(나이스 학생편성현황 전체)인지 확인해 주세요. 학생 몇 명만 고치려면 '학기 중 다시 올리기'를 씁니다.`
+        text: `올린 수강이 ${upN}줄로 지금 학생 통합 자료 '수강' 시트 ${curN}줄의 절반이 안 됩니다. 수강은 시트를 통째로 바꾸므로 올린 파일에 없는 학생의 수강은 사라집니다. 전체 학생 수강(나이스 학생편성현황 전체)인지 확인해 주세요. '수강' 시트가 이미 새 학년도이고 학생 몇 명만 고치려면 '학기 중 다시 올리기'를 씁니다.`
       });
     if (tt.unmatchedRows) issues.push({ level: 'warn', kind: 'enroll', text: `수강에 담당 수업에 없는 수업 줄이 ${tt.unmatchedRows}개 있습니다(강의실·과목 이름을 확인).` });
     const ids: { [k: string]: true } = {};
