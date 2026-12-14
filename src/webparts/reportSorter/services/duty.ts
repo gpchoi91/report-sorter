@@ -804,6 +804,18 @@ export class DutyFile {
     return this.inSession(() => this.setCellsNow(changes, base));
   }
 
+  /** 당번표 row부터 이어진 줄이 정말 이 날짜·지도·자리·선생님 칸인지(쓰기 바로 앞 확인: 그사이 줄이 밀렸으면 false) */
+  private async rowsAre(L: IRosterLayout, row: number, list: { date: string; key: string; now: string }[]): Promise<boolean> {
+    const addr = `${colName(L.firstCol)}${row}:${colName(L.lastCol)}${row + list.length - 1}`;
+    const there = await this.graph.call<{ values: Cell[][] }>('GET', `${this.ws(ROSTER_SHEET)}/range(address='${addr}')?$select=values`);
+    return list.every((e, i) => {
+      const r = ((there && there.values) || [])[i] || [];
+      const at = (c: number): Cell | undefined => r[c - L.firstCol];
+      const k = kindOf(str(at(L.kind)));
+      return toIso(at(L.date)) === e.date && !!k && sk(k.key, str(at(L.slot))) === e.key && str(at(L.teacher)) === e.now;
+    });
+  }
+
   /** 지금 표를 다시 읽어 바꿀 칸을 (날짜, 지도, 자리)로 찾는다 */
   private async planCells(
     changes: CellChanges,
@@ -853,15 +865,7 @@ export class DutyFile {
       let shifted = false;
       for (const run of runs(plan.edits.map((e) => ({ row: e.row, value: String(e.row) })))) {
         const list = run.values.map((r) => plan.edits.find((e) => e.row === Number(r))!);
-        const addr = `${colName(L.firstCol)}${run.row}:${colName(L.lastCol)}${run.row + list.length - 1}`;
-        const there = await this.graph.call<{ values: Cell[][] }>('GET', `${this.ws(ROSTER_SHEET)}/range(address='${addr}')?$select=values`);
-        const same = list.every((e, i) => {
-          const row = (there.values || [])[i] || [];
-          const at = (c: number): Cell | undefined => row[c - L.firstCol];
-          const k = kindOf(str(at(L.kind)));
-          return toIso(at(L.date)) === e.date && !!k && sk(k.key, str(at(L.slot))) === e.key && str(at(L.teacher)) === e.now;
-        });
-        if (!same) {
+        if (!(await this.rowsAre(L, run.row, list))) {
           shifted = true;
           break;
         }
@@ -1138,7 +1142,22 @@ export class DutyFile {
     return cur;
   }
 
-  private async updateRequest(r: IDutyRequest, patch: Partial<IDutyRequest>, byName: string): Promise<IDutyRequest> {
+  /**
+   * 요청 줄을 번호(id)로 다시 찾는다. 화면이 읽은 뒤 줄이 밀렸으면(옛 버전이 위 줄을 지움 등) 새 줄 번호로 바꾼 요청을 준다.
+   * 못 찾으면 받은 그대로(뒤의 확인에서 '줄이 바뀌었습니다'로 멈춘다)
+   */
+  private async relocate(r: IDutyRequest): Promise<IDutyRequest> {
+    const cur = await this.readRequest(r.row);
+    if (cur && cur.id === r.id) return r;
+    const all = await this.nextRequestRow();
+    this.book!.reqLayout = all.layout;
+    this.book!.requests = all.requests;
+    const found = all.requests.find((x) => x.id === r.id);
+    return found ? { ...r, row: found.row } : r;
+  }
+
+  private async updateRequest(r0: IDutyRequest, patch: Partial<IDutyRequest>, byName: string): Promise<IDutyRequest> {
+    const r = await this.relocate(r0);
     const cur = this.checkOpen(await this.readRequest(r.row), r, byName);
     const next: IDutyRequest = { ...cur, ...patch, rawStatus: patch.status || cur.rawStatus };
     await this.writeRequest(r.row, next);
@@ -1161,14 +1180,17 @@ export class DutyFile {
   }
 
   /**
-   * 내가 보낸 변경 요청 지우기(엑셀 '변경 요청' 시트의 그 줄을 지운다).
+   * 내가 보낸 변경 요청 지우기(엑셀 '변경 요청' 시트의 그 줄을 비운다).
    * 대기·취소·거절(자동 취소된 중복 요청 포함)만 지울 수 있고, 수락·처리 중은 기록으로 남긴다.
+   * 줄을 지워(위로 당겨) 버리면 확인한 뒤 지우기 전 사이에 다른 분이 위 줄을 지웠을 때 남의 요청 줄이 지워지고,
+   * 그 아래 요청을 처리하는 분의 줄 번호도 모두 밀린다. 그래서 줄은 그대로 두고 칸만 비운다(번호가 없는 줄은 읽을 때 건너뜀).
    */
   public removeRequest(r: IDutyRequest): Promise<void> {
     return this.inSession(() => this.removeRequestNow(r));
   }
 
-  private async removeRequestNow(r: IDutyRequest): Promise<void> {
+  private async removeRequestNow(r0: IDutyRequest): Promise<void> {
+    const r = await this.relocate(r0);
     const cur = await this.readRequest(r.row);
     if (!cur || cur.id !== r.id) throw new Error('그사이 엑셀의 변경 요청 줄이 바뀌었습니다. 새로 고친 뒤 다시 해 주세요.');
     if (!removableRequest(cur))
@@ -1177,9 +1199,10 @@ export class DutyFile {
           ? '담당자가 이 요청을 처리하고 있어 지울 수 없습니다. 처리가 멈췄으면 요청 취소를 눌러 주세요.'
           : `이미 처리된 요청(${cur.rawStatus || cur.status})이라 지울 수 없습니다. 처리 기록은 남겨 둡니다.`
       );
-    await this.graph.call('POST', `${this.ws(REQUEST_SHEET)}/range(address='${r.row}:${r.row}')/delete`, { shift: 'Up' });
-    this.book!.requests = this.book!.requests.filter((x) => x.id !== r.id).map((x) => (x.row > r.row ? { ...x, row: x.row - 1 } : x));
-    if (this.book!.reqLayout) this.book!.reqLayout = { ...this.book!.reqLayout, lastRow: this.book!.reqLayout.lastRow - 1 };
+    const L = this.book!.reqLayout!;
+    const blank = this.requestRow({}, L);
+    await this.writeCells(REQUEST_SHEET, r.row, blank.first, [blank.values]);
+    this.book!.requests = this.book!.requests.filter((x) => x.id !== r.id);
   }
 
   public cancel(r: IDutyRequest, byName: string, at: string): Promise<IDutyRequest> {
@@ -1195,7 +1218,8 @@ export class DutyFile {
    * 내 표로 이어받은 뒤 당번표를 새로 읽어 이 요청이 바꾼 칸(처리 중 표에 적힌 값과 같은 칸)을 모두 원래 글자로 되돌리고 마무리한다.
    * 기록에는 원래 요청 내용만 남긴다(담당자가 고른 선생님은 적지 않음).
    */
-  private async close(r: IDutyRequest, patch: Partial<IDutyRequest>, byName: string): Promise<IDutyRequest> {
+  private async close(r0: IDutyRequest, patch: Partial<IDutyRequest>, byName: string): Promise<IDutyRequest> {
+    const r = await this.relocate(r0);
     const first = this.checkOpen(await this.readRequest(r.row), r, byName);
     if (first.status !== '처리 중') return this.updateRequest(r, patch, byName);
     const b = this.book!;
@@ -1377,8 +1401,9 @@ export class DutyFile {
     return this.inSession(() => this.acceptNow(r, byName, at, answer, to));
   }
 
-  private async acceptNow(r: IDutyRequest, byName: string, at: string, answer: string, to?: IDutyTeacher): Promise<IDutyRequest> {
+  private async acceptNow(r0: IDutyRequest, byName: string, at: string, answer: string, to?: IDutyTeacher): Promise<IDutyRequest> {
     const b = this.book!;
+    const r = b.reqLayout ? await this.relocate(r0) : r0;
     const kind = kindOf(r.kind);
     const picked = claimInfo(r);
     const toName = to ? to.name : r.to || picked.to || '';
@@ -1535,6 +1560,15 @@ export class DutyFile {
         // 내 표를 건 지 3분(양보 기준)이 넘으면 다른 분이 이어받을 수 있어 더 쓰지 않는다
         if (Date.now() - tokenAt > CLAIM_STALE_MS) throw new Error('처리가 너무 오래 걸려 멈췄습니다.');
         await guard();
+        // 쓰기 바로 앞에 그 줄이 정말 이 날짜·지도·자리·옛 이름인지 본다(그사이 다른 분이 줄을 더해 정렬되면 줄이 밀림, D-8)
+        if (!(await this.rowsAre(L, c.row, [{ date: c.date, key: c.key, now: c.old }]))) {
+          const u = await this.used(ROSTER_SHEET);
+          const q = parseRoster(u.values, u.address);
+          const d = q.days.find((x) => x.date === c.date);
+          if (!d || d.rows[c.key] === undefined || (d.cells[c.key] || '') !== c.old || q.layout.teacher !== L.teacher)
+            throw new Error(`그사이 다른 분이 당번표의 ${label(c)} 칸을 바꿨습니다. 새로 고쳐 확인해 주세요.`);
+          c.row = d.rows[c.key];
+        }
         await this.writeCells(ROSTER_SHEET, c.row, L.teacher, [[c.value]]);
         written.push(c);
       }

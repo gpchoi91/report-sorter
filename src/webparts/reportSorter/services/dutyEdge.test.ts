@@ -461,16 +461,46 @@ describe('지도 당번 경계: 동시성', () => {
     await expect(s.removeRequest(r)).rejects.toThrow('지울 수 없습니다');
   });
 
-  it('다른 사람이 앞줄을 지운 뒤 낡은 화면에서 수락해도 엉뚱한 줄을 건드리지 않는다', async () => {
+  it('요청 지우기는 줄을 비우기만 해서(위로 당기지 않음) 낡은 화면의 수락도 제 줄을 바꾼다(D-5)', async () => {
     const { graph, files } = make();
     const s = await open(graph);
     const r1 = await s.addRequest(base({ id: 'R1', to: '이나' }));
     const r2 = await s.addRequest(base({ id: 'R2', date: '2026-12-11', slot: '감독 1', from: '박다', to: '최라' }));
     const other = await open(graph);
     await other.removeRequest(other.book!.requests[0]);
-    await expect(s.accept(r2, '관리', 't', '')).rejects.toThrow('바뀌었습니다');
-    expect(statusInFile(files, 2)).toBe('대기'); // R2가 앞으로 올라옴
-    expect(r1.row).toBe(2);
+    expect(fileReqs(files)[r1.row - 1].every((v) => v === '' || v === null || v === undefined)).toBe(true);
+    const done = await s.accept(r2, '관리', 't', '');
+    expect(done.row).toBe(3);
+    expect(statusInFile(files, 3)).toBe('수락');
+  });
+
+  it('수락하는 동안 당번표 줄이 밀려도(다른 분이 줄을 더해 정렬) 맞는 칸에 쓴다(D-8)', async () => {
+    let n = 0;
+    const { graph, files } = make({
+      beforePatch: (file, sheet, _n, f) => {
+        // 처리 표 걸기(1) 다음 복구 정보 적기(2) 바로 앞에 다른 분이 12/9 줄을 맨 위에 넣음
+        if (file === dutyFileOf(chapel) && sheet === '변경 요청' && ++n === 2)
+          f[dutyFileOf(chapel)].당번표.splice(1, 0, [serial('2026-12-09'), '', chapel.name, '감독 1', '정마', '']);
+      }
+    });
+    const s = await open(graph);
+    const r = await s.addRequest(base());
+    n = 0;
+    await s.accept(r, '관리', 't', '');
+    const rows = files[dutyFileOf(chapel)].당번표;
+    expect(rows.slice(1, 4).map((x) => x[4])).toEqual(['정마', '박다', '이나']);
+  });
+
+  it('옛 버전이 앞줄을 지워 줄이 밀려도 낡은 화면의 수락은 번호로 줄을 다시 찾아 그 줄만 바꾼다(D-7)', async () => {
+    const { graph, files } = make();
+    const s = await open(graph);
+    await s.addRequest(base({ id: 'R1', to: '이나' }));
+    const r2 = await s.addRequest(base({ id: 'R2', date: '2026-12-11', slot: '감독 1', from: '박다', to: '최라' }));
+    fileReqs(files).splice(1, 1); // 옛 버전: R1 줄을 지워 위로 당김
+    const done = await s.accept(r2, '관리', 't', '');
+    expect(done.row).toBe(2);
+    expect(fileReqs(files)[1][0]).toBe('R2');
+    expect(statusInFile(files, 2)).toBe('수락');
   });
 });
 
@@ -897,7 +927,10 @@ describe('[1회차] 당번 요청 지우기·시트 색·동명이인·알림 �
     await s.removeRequest(byId('R2'));
     await s.removeRequest(byId('R3'));
     await expect(s.removeRequest(byId('R4'))).rejects.toThrow('지울 수 없습니다');
-    expect(fileReqs(files).slice(1).map((r) => r[0])).toEqual(['R1', 'R4']);
+    // 줄은 비우기만 한다(다른 요청 줄 번호가 밀리지 않게, D-5)
+    expect(fileReqs(files).slice(1).map((r) => r[0])).toEqual(['R1', '', '', 'R4']);
+    await s.load();
+    expect(s.book!.requests.map((r) => r.id)).toEqual(['R1', 'R4']);
   });
 
   it("I11 요청 시트 색 규칙에 '처리 중'과 '확인 필요'(모르는 글자)가 있다", () => {
