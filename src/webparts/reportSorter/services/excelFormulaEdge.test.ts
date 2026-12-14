@@ -14,7 +14,7 @@ if (!g0.TextDecoder) g0.TextDecoder = NodeTextDecoder;
  * 행 위치가 바뀌어 ExcelJS가 저장할 때 'Shared Formula master must exist' 오류를 냈다.
  */
 import * as excelSplit from './excelSplit';
-import { analyzeWorkbook, excelOpenProblem, loadExcelJS, splitWorkbook } from './excelSplit';
+import { analyzeWorkbook, excelOpenProblem, loadExcelJS, plainValue, splitWorkbook } from './excelSplit';
 import { IStudent, toClassCode } from './classify';
 import { buildPlan } from './processor';
 import { loadJSZip } from './zip';
@@ -48,7 +48,8 @@ async function sharedFormulaBook(rows: [number | string, string, string][], perS
       ws.getCell(`E${row}`).value = { formula: `LENB(C${row})*2-LEN(C${row})`, result: r[2].length * 2 };
     });
   };
-  if (perSheet) rows.forEach((r, i) => fill(wb.addWorksheet(`학생${i + 1}`), [r]));
+  // 시트마다 한 학생: 같은 학생 행 2개(공유 수식의 첫 칸과 복제 칸이 모두 생기게)
+  if (perSheet) rows.forEach((r, i) => fill(wb.addWorksheet(`학생${i + 1}`), [r, [r[0], r[1], `${r[2]}더`]]));
   else fill(wb.addWorksheet('Sheet1'), rows);
   return u8ab(new Uint8Array((await wb.xlsx.writeBuffer()) as unknown as ArrayBuffer));
 }
@@ -115,6 +116,11 @@ describe('엑셀 공유 수식(아래로 채운 수식)', () => {
     const plan = await buildPlan([fileOf('b.xlsx', data)], roster);
     expect(plan.warnings).toEqual([]);
     expect(plan.items).toHaveLength(2);
+    const ExcelJS = await loadExcelJS();
+    const c11 = plan.items.find((i) => i.cls === 1)!;
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(c11.data!);
+    expect([wb.worksheets[0].getCell('D2').value, wb.worksheets[0].getCell('D3').value]).toEqual([2, 3]);
   });
 
   it('F05 시트마다 한 학생(시트째 복사)에도 공유 수식이 있어도 나뉜다', async () => {
@@ -128,17 +134,65 @@ describe('엑셀 공유 수식(아래로 채운 수식)', () => {
     const plan = await buildPlan([fileOf('c.xlsx', data)], roster);
     expect(plan.warnings).toEqual([]);
     expect(plan.items.map((i) => `${i.grade}-${i.cls}`).sort()).toEqual(['1-1', '2-3']);
+    expect(await sheetXml(data)).toMatch(/t="shared"/);
+  });
+
+  it('F06 계산값이 없는 수식(다른 프로그램이 수식만 저장)은 비우고 몇 칸인지 알린다', async () => {
+    const ExcelJS = await loadExcelJS();
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('s');
+    ws.addRow(['학번', '이름', '특기사항', '글자 수']);
+    ws.addRow([10104, '윤승민', '가나']);
+    ws.addRow([20307, '이진', '다라마']);
+    ws.getCell('D2').value = { formula: 'LEN(C2)' } as unknown as import('exceljs').CellValue;
+    ws.getCell('D3').value = { formula: 'LEN(C3)' } as unknown as import('exceljs').CellValue;
+    const data = u8ab(new Uint8Array((await wb.xlsx.writeBuffer()) as unknown as ArrayBuffer));
+    const plan = await buildPlan([fileOf('e.xlsx', data)], roster);
+    expect(plan.items).toHaveLength(2);
+    expect((plan.warnings || []).join()).toMatch(/수식 칸 2개는 비워서/);
+  });
+
+  it('F07 plainValue: 첫 칸 없이 결과만 남은 값도 값으로, 일반 값은 그대로', () => {
+    expect(plainValue({ result: 3 } as unknown as import('exceljs').CellValue)).toBe(3);
+    expect(plainValue({ sharedFormula: 'D2', result: 'x' } as unknown as import('exceljs').CellValue)).toBe('x');
+    expect(plainValue({ formula: 'A1', result: { error: '#DIV/0!' } } as unknown as import('exceljs').CellValue)).toEqual({ error: '#DIV/0!' });
+    expect(plainValue('글')).toBe('글');
+    const rich = { richText: [{ text: 'a' }] } as unknown as import('exceljs').CellValue;
+    expect(plainValue(rich)).toBe(rich);
+  });
+
+  it('F08 병합된 제목 행에 \'학년\' 낱말이 있어도 그 아래 진짜 머리글을 찾는다', async () => {
+    const ExcelJS = await loadExcelJS();
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('s');
+    ws.getCell('A1').value = '2026학년도 2학기 세특';
+    ws.mergeCells('A1:D1');
+    ws.addRow(['학번', '이름', '특기사항', '글자 수']);
+    ws.addRow([10104, '윤승민', '가나', 2]);
+    ws.addRow([20307, '이진', '다라', 2]);
+    const data = u8ab(new Uint8Array((await wb.xlsx.writeBuffer()) as unknown as ArrayBuffer));
+    const a = (await analyzeWorkbook('t.xlsx', data, roster)).sheets[0];
+    expect(a.headerRow).toBe(2);
+    expect(a.unassignedRows).toEqual([]);
+    expect(a.hits).toHaveLength(2);
   });
 });
 
 describe('엑셀을 못 읽을 때 안내 문구', () => {
-  it('E01 .xlsx인데 OLE로 시작(엑셀 암호 파일 모양) → 암호 안내', () => {
-    const d = new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
-    expect(excelOpenProblem('a.xlsx', u8ab(d))).toMatch(/암호/);
+  it('E01 .xlsx인데 OLE이고 안에 EncryptedPackage가 있으면 암호 안내', () => {
+    const name = Array.from('EncryptedPackage').flatMap((ch) => [ch.charCodeAt(0), 0]);
+    const d = new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0, ...name, 0, 0]);
+    expect(excelOpenProblem('a.xlsx', u8ab(d))).toMatch(/암호를 묻는/);
+  });
+  it('E01b .xlsx인데 OLE지만 EncryptedPackage 없음(이름만 바꾼 .xls) → 암호라고 단정하지 않음', () => {
+    const d = new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0, 0, 0]);
+    const m = excelOpenProblem('a.xlsx', u8ab(d));
+    expect(m).toMatch(/예전 형식이거나/);
+    expect(m).not.toMatch(/암호/);
   });
   it('E02 zip도 아닌 파일 → 엑셀 모양이 아님(암호라고 하지 않음)', () => {
     const m = excelOpenProblem('a.xlsx', ab('hello'));
-    expect(m).toMatch(/엑셀 파일 모양이 아니/);
+    expect(m).toMatch(/엑셀 파일이 아닌 것 같아/);
     expect(m).not.toMatch(/암호/);
   });
   it('E03 zip으로 시작하지만 깨진 파일 → 다시 저장 안내(암호라고 단정하지 않음), 파일은 그대로 남는다', async () => {
@@ -162,7 +216,9 @@ describe('엑셀을 못 읽을 때 안내 문구', () => {
     try {
       const plan = await buildPlan([fileOf('d.xlsx', data)], roster);
       const w = (plan.warnings || []).join('\n');
-      expect(w).toMatch(/엑셀은 열었지만 반별 파일로 나누다가/);
+      expect(w).toMatch(/엑셀은 열었지만 반별로 나누지 못했습니다/);
+      expect(w).toMatch(/여러 반 학생이 섞인 파일이면 목록에서 빼고/);
+      expect(plan.excels).toEqual([]);
       expect(w).not.toMatch(/암호/);
       expect(plan.items).toHaveLength(1);
       expect(plan.items[0].reason).not.toBe('excel');

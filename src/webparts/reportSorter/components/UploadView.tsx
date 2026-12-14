@@ -19,6 +19,7 @@ import {
   IActivityMeta,
   notifyTeachers,
   nowStamp,
+  NOT_SPLIT_HINT,
   RECORD_AREAS,
   resplitExcel,
   recordMissing,
@@ -357,7 +358,8 @@ function UploadFlow({
       const plan = await resplitExcel(b.plan, excelKey, sheet, col, data.students);
       update(blockId, (x) => ({ ...x, plan }));
     } catch (e) {
-      setError((e as Error).message);
+      console.warn('엑셀 다시 나누기 실패', e);
+      setError(`고른 학번 열로 반별로 나누지 못했습니다. ${NOT_SPLIT_HINT}`);
     } finally {
       setBusy(undefined);
     }

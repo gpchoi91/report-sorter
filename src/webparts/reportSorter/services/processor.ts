@@ -24,6 +24,7 @@ import {
   LOG_TABLE,
   analyzeSheet,
   analyzeWorkbook,
+  ISplitStats,
   excelOpenProblem,
   createLogWorkbook,
   LOG_LINK_COL,
@@ -88,8 +89,8 @@ function fromClassify(f: IInputFile, roster: IStudent[]): IPlanItem {
   return item;
 }
 
-async function excelItems(src: IExcelSource): Promise<IPlanItem[]> {
-  const parts = await splitWorkbook(src.fileName, src.data, src.analysis, toClassCode);
+async function excelItems(src: IExcelSource, stats?: ISplitStats): Promise<IPlanItem[]> {
+  const parts = await splitWorkbook(src.fileName, src.data, src.analysis, toClassCode, stats);
   return parts.map((p) => ({
     id: newId(),
     source: src.fileName,
@@ -102,6 +103,10 @@ async function excelItems(src: IExcelSource): Promise<IPlanItem[]> {
     excelKey: src.key
   }));
 }
+
+/** 엑셀을 나누지 못했을 때 할 일(여러 반이 섞인 파일을 한 반에 통째로 넣지 않게) */
+export const NOT_SPLIT_HINT =
+  '한 반 파일이면 아래에서 반을 골라 주세요. 여러 반 학생이 섞인 파일이면 목록에서 빼고(✕) 엑셀에서 [파일 › 다른 이름으로 저장]으로 다시 저장해 올려 주세요.';
 
 /** 선택한 파일들로 분류 계획을 만든다 */
 export async function buildPlan(files: File[], roster: IStudent[], onStatus?: (s: string) => void): Promise<IPlan> {
@@ -162,12 +167,18 @@ export async function buildPlan(files: File[], roster: IStudent[], onStatus?: (s
         src = { key: newId(), fileName: f.name, data: f.data, analysis };
       } catch (e) {
         console.warn('엑셀 열기 실패', f.name, e);
-        warnings.push(`${f.name}: ${excelOpenProblem(f.name, f.data)} 반별로 나누지 않고 파일 그대로 둡니다.`);
+        warnings.push(`${f.name}: ${excelOpenProblem(f.name, f.data)} ${NOT_SPLIT_HINT}`);
       }
       if (src) {
         try {
-          const parts = await excelItems(src);
+          const stats: ISplitStats = { noResult: 0 };
+          const parts = await excelItems(src, stats);
           plan.excels.push(src);
+          if (parts.length > 0 && stats.noResult > 0) {
+            warnings.push(
+              `${f.name}: 계산 결과가 저장되지 않은 수식 칸 ${stats.noResult}개는 비워서 나눴습니다. 그 칸 값이 필요하면 엑셀에서 한 번 열어 저장한 뒤 다시 올려 주세요.`
+            );
+          }
           if (parts.length > 0) {
             plan.items.push(...parts);
             continue;
@@ -175,9 +186,7 @@ export async function buildPlan(files: File[], roster: IStudent[], onStatus?: (s
         } catch (e) {
           // 열기는 됐는데 반별 파일을 만들다 실패: 파일이 망가졌다고 단정하지 않는다
           console.warn('엑셀 나누기 실패', f.name, e);
-          warnings.push(
-            `${f.name}: 엑셀은 열었지만 반별 파일로 나누다가 문제가 생겨 파일 그대로 둡니다. 반을 직접 골라 주시고, 계속되면 관리자에게 이 파일을 보내 주세요.`
-          );
+          warnings.push(`${f.name}: 엑셀은 열었지만 반별로 나누지 못했습니다. ${NOT_SPLIT_HINT}`);
         }
       }
     }
