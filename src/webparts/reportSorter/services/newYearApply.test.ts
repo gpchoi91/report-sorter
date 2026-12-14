@@ -846,7 +846,7 @@ describe('새 학년도: 잠김 다시 하기·테스트 주소·파일 찾기',
 
   it("테스트 주소에서는 '(테스트)' 폴더 밖 파일을 바꾸지 못하게 미리 막는다", () => {
     setAppEnv('test');
-    expect(testBlocked([{ ...REF, path: '/교육정보부/명단.xlsx' }])).toContain('명단.xlsx');
+    expect(testBlocked([{ ...REF, path: '/교육정보부/명단.xlsx' }])).toContain('대진고 학생 통합 자료.xlsx');
     expect(testBlocked([{ ...REF, path: '/새학년(테스트)/명단.xlsx' }])).toBeUndefined();
     expect(testBlocked([{ ...REF, path: undefined }])).toBeDefined();
     expect(testBlocked([undefined])).toBeUndefined();

@@ -449,6 +449,13 @@ export async function saveSettings(graph: Graph, data: Pick<IAppData, 'settingsL
   return next;
 }
 
+export type FileKind = 'roster' | 'schedule' | 'enroll';
+export const FILE_LABEL: Record<FileKind, string> = {
+  roster: '학생 통합 자료',
+  schedule: '선생님 통합 자료',
+  enroll: '학적변동 엑셀'
+};
+
 export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppData> {
   // 서로 기다릴 필요 없는 요청은 함께 보낸다
   const mePromise = graph.me();
@@ -536,13 +543,6 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
 
   return { driveId, rosterDriveId, homerooms, students, me, myClass, timetable, timetableError, rosterError, settings, settingsLoc, config: cfg };
 }
-
-export type FileKind = 'roster' | 'schedule' | 'enroll';
-export const FILE_LABEL: Record<FileKind, string> = {
-  roster: '학생 통합 자료',
-  schedule: '선생님 통합 자료',
-  enroll: '학적변동 엑셀'
-};
 
 /** 앱이 읽고 쓰는 시트 종류 */
 export type SheetKind = 'homeroom' | 'student' | 'course' | 'enroll';
