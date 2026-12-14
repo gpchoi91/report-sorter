@@ -299,8 +299,21 @@ export interface IFreeTeacher {
   after: boolean;
 }
 
-/** 보강 가능한 선생님: 그 시간에 수업이 없는 선생님(주당 수업이 없는 분은 뺌), 그날 수업 적은 순 */
+/** 요일·교시가 이 시간표 안인지(W-33). 벗어나면 그 까닭(한국어), 맞으면 undefined */
+export function slotError(grid: IScheduleGrid, day: number, period: number): string | undefined {
+  const days = dayCount(grid);
+  if (!Number.isInteger(day) || day < 0 || day >= days) return `요일 번호(day)는 0(월)부터 ${days - 1}(${ALL_DAYS[days - 1]})까지입니다.`;
+  if (!Number.isInteger(period) || period < 1 || period > grid.periods) return `교시(period)는 1부터 ${grid.periods}까지입니다.`;
+  return undefined;
+}
+
+/**
+ * 보강 가능한 선생님: 그 시간에 수업이 없는 선생님(주당 수업이 없는 분은 뺌), 그날 수업 적은 순.
+ * 시간표에 없는 요일·교시면 '모두 비어 있음' 대신 오류(status 400)를 던진다(W-33).
+ */
 export function freeTeachers(grid: IScheduleGrid, day: number, period: number): IFreeTeacher[] {
+  const bad = slotError(grid, day, period);
+  if (bad) throw Object.assign(new Error(bad), { status: 400 });
   const has = (r: IScheduleRow, p: number): boolean => r.slots.some((s) => s.day === day && s.period === p);
   return grid.rows
     .filter((r) => r.slots.length > 0 && !has(r, period))

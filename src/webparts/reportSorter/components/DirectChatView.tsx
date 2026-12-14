@@ -11,9 +11,19 @@ import { ITeacher } from '../services/teachers';
 import { DirectChat, forwardHtml, IChatCard, IChatMsg, IRecent, ISavedMsg, mergeMsgs, messageLink, msgTime, plain, savedOf, toggleReaction } from '../services/directChat';
 import { ForwardSheet, MsgAction, MsgActions, SavedList } from './ChatMsgMenu';
 import { Sheet } from './Sheet';
-import { copyText, useCopyFallback } from './Confirm';
-import { userGet, userSet } from '../services/store';
-import { SAVED_MAX, SavedMsgStore, addSaved, removeSaved as withoutSaved } from '../services/savedMsgs';
+import { copyText, useConfirm, useCopyFallback } from './Confirm';
+import {
+  SAVED_MAX,
+  SavedMsgStore,
+  addSaved,
+  cleanLegacyVersions,
+  clearLegacySaved,
+  isNoOneDrive,
+  legacyCleanResult,
+  legacySaved,
+  removeSaved as withoutSaved,
+  trimLegacySaved
+} from '../services/savedMsgs';
 import { pollIdFromUrl } from '../services/poll';
 import { IChatImage, prepareImage } from '../services/chatImage';
 import { INotifyResult, MeetingSheet } from './MeetingSheet';
@@ -59,6 +69,15 @@ const dayKey = (iso: string): string => new Date(iso).toDateString();
 function dayText(iso: string): string {
   const d = new Date(iso);
   return `${d.getFullYear()}년 ${d.getMonth() + 1}월 ${d.getDate()}일 (${['일', '월', '화', '수', '목', '금', '토'][d.getDay()]})`;
+}
+
+/** 저장한 메시지를 내 OneDrive에서 읽거나 쓰지 못했을 때 안내 */
+function savedFailText(e: unknown, reading: boolean): string {
+  if (isNoOneDrive(e))
+    return '내 OneDrive가 아직 없어 저장한 메시지를 이 창에서만 보여 줍니다(다시 열면 사라짐). office.com에서 OneDrive를 처음 한 번 열어 주세요. 저장 취소는 그대로 됩니다.';
+  return reading
+    ? '저장한 메시지를 내 OneDrive에서 읽지 못했습니다. 지금 저장하는 메시지는 이 창에서만 보이고, 다시 열면 사라질 수 있습니다.'
+    : '저장한 메시지를 내 OneDrive에 저장하지 못했습니다. 이 창에서만 보이고, 다시 열면 사라질 수 있습니다. 잠시 뒤 다시 해 주세요.';
 }
 
 export function DirectChatView(props: IProps): React.ReactElement {
@@ -114,25 +133,35 @@ export function DirectChatView(props: IProps): React.ReactElement {
   const [fwd, setFwd] = React.useState<IChatMsg>();
   const [del, setDel] = React.useState<IChatMsg>();
   const [deleting, setDeleting] = React.useState(false);
-  // 저장한 메시지는 본인 OneDrive 앱 폴더에 둔다(공용 설정 폴더의 옛 목록은 처음 열 때 옮기고 지움)
+  // 저장한 메시지는 본인 OneDrive의 정해진 폴더에 둔다(공용 설정 폴더의 옛 목록은 처음 열 때 옮기고 지움)
   const savedStore = React.useMemo(() => new SavedMsgStore(graph), [graph]);
-  const [saved, setSaved] = React.useState<ISavedMsg[]>(() => userGet('savedMsgs') || []);
+  const [saved, setSaved] = React.useState<ISavedMsg[]>(() => legacySaved());
   /** 본인 OneDrive에 저장하지 못할 때 안내(그래도 공용 폴더에는 저장하지 않는다) */
   const [savedErr, setSavedErr] = React.useState<string>();
+  /** 옛 공용 파일의 지난 판을 본인이 지우지 못함(관리자 정리 필요) */
+  const [cleanLeft, setCleanLeft] = React.useState(() => legacyCleanResult() === 'manual');
+  /** 마지막 저장 요청 번호: 늦게 온 앞 요청의 응답이 뒤 화면 상태를 덮지 않게 */
+  const saveSeq = React.useRef(0);
+  const [confirmSaved, confirmSavedEl] = useConfirm();
   React.useEffect(() => {
     let alive = true;
-    const legacy = userGet('savedMsgs');
+    const legacy = legacySaved();
+    const seq = saveSeq.current;
     savedStore
       .load(legacy)
       .then((r) => {
         if (!alive) return;
-        setSaved(r.items);
+        // 그사이 저장·취소를 눌렀으면 그 응답이 더 새 목록이다
+        if (seq === saveSeq.current) setSaved(r.items);
         setSavedErr(undefined);
-        // 본인 폴더로 옮겼으니 공용 사용자 설정 파일에서는 지운다
-        if (r.migrated) userSet('savedMsgs', undefined);
+        // 본인 폴더로 옮겼으니 공용 사용자 설정 파일에서 지우고, 그 파일의 지난 판도 지운다
+        if (r.migrated) clearLegacySaved();
+        cleanLegacyVersions(graph)
+          .then((c) => alive && setCleanLeft(c === 'manual'))
+          .catch(() => undefined);
       })
-      .catch(() => {
-        if (alive) setSavedErr('저장한 메시지를 내 OneDrive에서 읽지 못했습니다. 지금 저장하는 메시지는 이 창에서만 보이고, 다시 열면 사라질 수 있습니다.');
+      .catch((e) => {
+        if (alive) setSavedErr(savedFailText(e, true));
       });
     return () => {
       alive = false;
@@ -470,20 +499,45 @@ export function DirectChatView(props: IProps): React.ReactElement {
   );
 
   const isSaved = (m: IChatMsg): boolean => !!chatId && saved.some((x) => x.chatId === chatId && x.msgId === m.id);
-  /** 저장한 메시지 바꾸기: 화면에 바로 보이고, 본인 OneDrive에 저장(다른 기기에서 바꾼 것과 합침). 공용 폴더에는 쓰지 않는다 */
-  const storeSaved = (fn: (list: ISavedMsg[]) => ISavedMsg[]): void => {
+  /**
+   * 저장한 메시지 바꾸기: 화면에 바로 보이고, 본인 OneDrive에 저장(다른 기기에서 바꾼 것과 합침). 공용 폴더에는 새로 쓰지 않는다.
+   * 옛 공용 목록에서는 빼기만 한다(OneDrive를 못 써도 저장 취소는 공용 파일에 반영, R1F-8). OneDrive에 저장했으면 true
+   */
+  const storeSaved = (fn: (list: ISavedMsg[]) => ISavedMsg[]): Promise<boolean> => {
     setSaved((list) => fn(list));
-    savedStore
+    trimLegacySaved(fn);
+    const seq = ++saveSeq.current;
+    return savedStore
       .update(fn)
       .then((list) => {
-        setSaved(list);
-        setSavedErr(undefined);
+        if (seq === saveSeq.current) {
+          setSaved(list);
+          setSavedErr(undefined);
+        }
+        return true;
       })
-      .catch(() =>
-        setSavedErr('저장한 메시지를 내 OneDrive에 저장하지 못했습니다. 이 창에서만 보이고, 다시 열면 사라질 수 있습니다. 잠시 뒤 다시 해 주세요.')
-      );
+      .catch((e) => {
+        if (seq === saveSeq.current) setSavedErr(savedFailText(e, false));
+        return false;
+      });
   };
-  const removeSaved = (s: ISavedMsg): void => storeSaved((list) => withoutSaved(list, s.chatId, s.msgId));
+  const removeSaved = (s: ISavedMsg): void => {
+    storeSaved((list) => withoutSaved(list, s.chatId, s.msgId))
+      .then((ok) => !ok && say('⚠️ 저장 취소를 내 OneDrive에 반영하지 못했습니다. 다시 열면 다시 보일 수 있습니다.'))
+      .catch(() => undefined);
+  };
+  /** OneDrive를 못 쓰는 분: 공용 파일에 남은 옛 저장 메시지를 모두 지운다 */
+  const clearOld = async (): Promise<void> => {
+    const n = legacySaved().length;
+    if (!n || !(await confirmSaved(`예전에 공용 설정 파일에 저장해 둔 메시지 ${n}개를 모두 지울까요? 지우면 되살릴 수 없습니다.`, '모두 지우기'))) return;
+    const keys = legacySaved().map((x) => `${x.chatId}\n${x.msgId}`);
+    clearLegacySaved();
+    setSaved((list) => list.filter((x) => keys.indexOf(`${x.chatId}\n${x.msgId}`) < 0));
+    say('옛 저장 메시지를 지웠습니다.');
+    cleanLegacyVersions(graph)
+      .then((c) => setCleanLeft(c === 'manual'))
+      .catch(() => undefined);
+  };
 
   const react = (m: IChatMsg, emoji: string): void => {
     if (!chatId) return;
@@ -513,13 +567,22 @@ export function DirectChatView(props: IProps): React.ReactElement {
         .then((ok) => (ok ? say('🔗 링크를 복사했습니다. Teams에 붙여 넣으면 이 메시지로 바로 갑니다.') : showCopy('메시지 링크', url)))
         .catch(() => showCopy('메시지 링크', url));
     } else if (a === 'save') {
+      // 알림은 내 OneDrive에 저장한 뒤에만 '저장했습니다'(실패하면 바로 알린다, R1U-7)
       if (isSaved(m)) {
-        storeSaved((list) => withoutSaved(list, chatId, m.id));
-        say('저장을 취소했습니다.');
+        storeSaved((list) => withoutSaved(list, chatId, m.id))
+          .then((ok) => say(ok ? '저장을 취소했습니다.' : '⚠️ 저장 취소를 내 OneDrive에 반영하지 못했습니다. 다시 열면 다시 보일 수 있습니다.'))
+          .catch(() => undefined);
       } else {
         const s = savedOf(m, chatId, sel.id, sel.name);
-        storeSaved((list) => addSaved(list, s, SAVED_MAX));
-        say('🔖 저장했습니다. 왼쪽 위 ‘저장한 메시지’에서 다시 볼 수 있습니다.');
+        storeSaved((list) => addSaved(list, s, SAVED_MAX))
+          .then((ok) =>
+            say(
+              ok
+                ? '🔖 저장했습니다. 왼쪽 위 ‘저장한 메시지’에서 다시 볼 수 있습니다.'
+                : '⚠️ 저장한 메시지를 내 OneDrive에 저장하지 못했습니다. 지금은 이 창에서만 보이고 다시 열면 사라질 수 있습니다.'
+            )
+          )
+          .catch(() => undefined);
       }
     }
   };
@@ -641,11 +704,30 @@ export function DirectChatView(props: IProps): React.ReactElement {
     <div className={`${styles.chatSplit} ${styles.dmSplit} ${sel ? styles.dmPicked : ''}`}>
       <div className={`${styles.pickPanel} ${styles.dmListPanel}`}>
         <TextField placeholder={stu ? '이름·번호로 찾기' : '이름·부서로 찾기'} value={q} onChange={(_, v) => setQ(v || '')} iconProps={{ iconName: 'Search' }} />
-        <button type="button" className={`${styles.pillBtn} ${styles.savedToggle} ${showSaved ? styles.on : ''}`} onClick={() => setShowSaved(!showSaved)}>
-          🔖 저장한 메시지 ({shownSaved.length})
+        <button
+          type="button"
+          className={`${styles.pillBtn} ${styles.savedToggle} ${showSaved ? styles.on : ''}`}
+          onClick={() => setShowSaved(!showSaved)}
+          title={savedErr || undefined}
+        >
+          🔖 저장한 메시지 ({shownSaved.length}){savedErr ? ' ⚠️' : ''}
         </button>
         <div className={styles.dmList}>
           {showSaved && savedErr && <p className={styles.muted}>⚠️ {savedErr}</p>}
+          {showSaved && savedErr && legacySaved().length > 0 && (
+            <p className={styles.muted}>
+              예전에 저장한 메시지 {legacySaved().length}개가 아직 공용 설정 파일에 있습니다(다른 선생님도 열 수 있는 곳).{' '}
+              <button type="button" className={styles.linkBtn} onClick={() => clearOld().catch(() => undefined)}>
+                옛 저장 메시지 모두 지우기
+              </button>
+            </p>
+          )}
+          {showSaved && cleanLeft && (
+            <p className={styles.muted}>
+              ⚠️ 옛 저장 메시지는 공용 설정 파일에서 지웠지만, 그 파일의 예전 판(버전 기록)에는 남아 있습니다. 관리자에게 ‘사용자 설정’ 파일의 버전 기록 정리를
+              부탁해 주세요.
+            </p>
+          )}
           {showSaved && (
             <SavedList
               items={shownSaved}
@@ -913,6 +995,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
       </div>
       {toast && <div className={styles.dmToast} role="status">{toast}</div>}
       {copyEl}
+      {confirmSavedEl}
       {fwd && !stu && <ForwardSheet msg={fwd} teachers={people} send={forward} onClose={() => setFwd(undefined)} />}
       {del && (
         <Sheet

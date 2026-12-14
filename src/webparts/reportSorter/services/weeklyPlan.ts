@@ -7,8 +7,11 @@
  *    기본 위치: 사이트 문서 '00. DJ, Home/01. DJ/01. 교무기획부/주간 업무 계획/{학년도}/{월 폴더}/(MMDD-MMDD)주간 업무 계획.docx'
  *    관리자가 폴더 링크로 바꿀 수 있다. 테스트 주소는 설정 폴더 안 '주간 업무 계획(테스트)'에만 쓴다(진짜 교무기획부 폴더를 건드리지 않음)
  *  - 작성: 부서 공간의 부서 관리자(부장) + 관리자가 부서마다 지정한 담당자 + 앱 관리자
+ *
+ * 권한의 한계(W-19): 부서 쓰기 권한(부장·담당자)과 올리는 선생님은 앱 화면에서만 막는다. 앱 설정 폴더에 편집 권한이 있는 분은
+ * SharePoint·Graph로 다른 부서 JSON이나 설정을 직접 바꿀 수 있다. 꼭 막아야 하면 폴더 권한을 나누거나 서버(API)를 거쳐 쓰게 해야 한다.
  */
-import { Graph, IDriveItem, isStatus } from './graph';
+import { Graph, IDriveItem, friendlyError, isStatus } from './graph';
 import { IAppData, IAppSettings, IPerson } from './config';
 import { IJsonTag, IStoreLocation, readJson, readJsonTagged, writeJson, writeJsonIf } from './store';
 import { deptSpaces, lower } from './deptSpace';
@@ -22,6 +25,8 @@ export const WP_DEFAULT_PATH = '00. DJ, Home/01. DJ/01. 교무기획부/주간 �
 export const WP_DAYS = ['월', '화', '수', '목', '금'];
 /** 칸 하나 최대 크기(그림 포함, 글자 수) */
 export const WP_MAX_CELL = 1500000;
+/** 부서 하나(6칸 합계) 최대 크기(그림 포함, 글자 수). 느린 망에서도 한 번에 올라가고 Word가 너무 커지지 않게(W-13) */
+export const WP_MAX_TOTAL = 4000000;
 
 export interface IWpDeptSetting {
   /** 주간 업무 계획에서 뺀 부서 */
@@ -336,25 +341,64 @@ async function listRel(graph: Graph, loc: IStoreLocation, rel: string): Promise<
   return graph.listChildren(loc.driveId, it.id);
 }
 
-/** 그 주의 부서별 내용(켠 부서 순서). 쓰지 않은 부서는 빠진다 */
-export async function loadWeek(graph: Graph, data: Pick<IAppData, 'settingsLoc' | 'settings'>, monday: string): Promise<{ [deptId: string]: IWpEntry }> {
+/** 그 주의 부서별 내용과 읽지 못한 부서(없음·빈 파일은 '안 씀', 그 밖의 오류는 failed) */
+export interface IWeekRead {
+  entries: { [deptId: string]: IWpEntry };
+  /** 읽지 못한 부서 이름(일시 오류·깨진 JSON 등) */
+  failed: string[];
+}
+
+/** 그 주에 읽지 못한 부서가 있다(그 부서를 '안 쓴 부서'로 보거나 빠진 채 Word를 만들지 않게, W-3) */
+export class WpWeekReadError extends Error {
+  public readonly code: string = 'wpWeekRead';
+  public readonly status: number = 503;
+  public readonly failed: string[];
+  public readonly partial: { [deptId: string]: IWpEntry };
+  constructor(failed: string[], partial: { [deptId: string]: IWpEntry }) {
+    super(`${failed.join(', ')} 계획을 읽지 못했습니다. 잠시 뒤 다시 해 주세요.`);
+    Object.setPrototypeOf(this, WpWeekReadError.prototype);
+    this.name = 'WpWeekReadError';
+    this.failed = failed;
+    this.partial = partial;
+  }
+}
+
+export function isWeekReadError(e: unknown): e is WpWeekReadError {
+  return !!e && typeof e === 'object' && (e as { code?: string }).code === 'wpWeekRead';
+}
+
+/** 그 주의 부서별 내용. 404(없음)만 '안 씀'으로 보고, 다른 오류(일시 장애·깨진 JSON)는 failed에 모은다 */
+export async function readWeek(graph: Graph, data: Pick<IAppData, 'settingsLoc' | 'settings'>, monday: string): Promise<IWeekRead> {
   const depts = wpDepts(data.settings);
   const files = await listRel(graph, data.settingsLoc, `${WP_FOLDER}/${monday}`).catch((e) => {
     if (isStatus(e, 404)) return [] as IDriveItem[];
     throw e;
   });
   const out: { [id: string]: IWpEntry } = {};
+  const failed: string[] = [];
   await Promise.all(
     files
       .filter((f) => /\.json$/i.test(f.name))
       .map(async (f) => {
         const id = f.name.replace(/\.json$/i, '');
         const d = depts.find((x) => x.id === id);
-        const raw = await readJson<unknown>(graph, data.settingsLoc, entryRel(monday, id)).catch(() => undefined);
-        if (raw) out[id] = cleanEntry(raw, monday, id, d ? d.name : id);
+        try {
+          // readJson은 404만 '없음'(undefined)으로 바꾸고 나머지는 던진다
+          const raw = await readJson<unknown>(graph, data.settingsLoc, entryRel(monday, id));
+          if (raw) out[id] = cleanEntry(raw, monday, id, d ? d.name : id);
+        } catch {
+          failed.push(d ? d.name : id);
+        }
       })
   );
-  return out;
+  return { entries: out, failed: failed.sort() };
+}
+
+/** 그 주의 부서별 내용(켠 부서 순서). 쓰지 않은 부서는 빠진다. 읽지 못한 부서가 있으면 WpWeekReadError(읽은 것은 partial에) */
+export async function loadWeek(graph: Graph, data: Pick<IAppData, 'settingsLoc' | 'settings'>, monday: string): Promise<{ [deptId: string]: IWpEntry }> {
+  const r = await readWeek(graph, data, monday);
+  if (r.failed.length) throw new WpWeekReadError(r.failed, r.entries);
+  return r.entries;
 }
 
 /** 내용이 있는 주(월요일) 목록, 최근 주 먼저 */
@@ -399,6 +443,62 @@ export function withMine(all: { [deptId: string]: IWpEntry }, mine: IWpEntry): {
   return out;
 }
 
+/**
+ * 그 주 모든 부서 내용으로 Word를 다시 만든다(W-3·W-4).
+ * - 처음 읽기가 실패하면(일부 부서를 못 읽음 포함) 오류를 그대로 던진다: 빠진 부서가 있는 Word로 덮지 않게.
+ * - 만든 뒤 다시 읽어 그사이 다른 부서가 저장했으면 다시 만든다(최대 3번).
+ * - 다시 읽기가 실패하면 한 번 더 읽고, 그래도 실패하거나 3번째에도 바뀌면 stale(최신이 아닐 수 있음)로 알린다.
+ */
+export async function rebuildWord(o: {
+  load: () => Promise<{ [deptId: string]: IWpEntry }>;
+  /** 방금 저장한 내 부서(목록이 아직 옛것이어도 넣음) */
+  mine?: IWpEntry;
+  build: (all: { [deptId: string]: IWpEntry }) => Promise<ArrayBuffer>;
+  upload: (doc: ArrayBuffer) => Promise<IDriveItem>;
+}): Promise<{ item: IDriveItem; stale: boolean }> {
+  const fix = (all: { [deptId: string]: IWpEntry }): { [deptId: string]: IWpEntry } => (o.mine ? withMine(all, o.mine) : all);
+  let all = fix(await o.load());
+  let item: IDriveItem | undefined;
+  let stale = false;
+  for (let n = 0; n < 3; n++) {
+    item = await o.upload(await o.build(all));
+    let again: { [deptId: string]: IWpEntry } | undefined;
+    try {
+      again = fix(await o.load());
+    } catch {
+      again = await o.load().then(fix, () => undefined);
+    }
+    if (!again) {
+      stale = true;
+      break;
+    }
+    if (weekStamp(again) === weekStamp(all)) break;
+    all = again;
+    if (n === 2) stale = true;
+  }
+  return { item: item as IDriveItem, stale };
+}
+
+/** 채널 올리기 실패 문구(단계별, W-15). step: PDF 만들기·첨부 올리기·글 올리기. scopes: 403일 때 토큰에 있는 권한 */
+export function wpPostFailText(step: 'pdf' | 'attach' | 'post', e: unknown, scopes?: string[], fileName?: string): string {
+  const err = (e || {}) as { status?: number; message?: string };
+  const m = err.message || '';
+  const why = friendlyError(e);
+  if (step === 'pdf') return `PDF 파일을 만들지 못해 올리지 않았습니다. ‘PDF 파일 링크’를 끄고 올리거나, 잠시 뒤 다시 해 보세요. (${why})`;
+  if (step === 'attach') return `첨부파일${fileName ? ` ‘${fileName}’` : ''}을 올리지 못해 글을 올리지 않았습니다. 그 주 폴더에 쓸 권한이 있는지 확인하거나, 그 첨부를 빼고 다시 해 보세요. (${why})`;
+  if (err.status === 404) return '채널을 찾지 못했습니다. 채널이 지워졌거나 이름이 바뀌었을 수 있습니다. 관리자에게 채널을 다시 정해 달라고 해 주세요.';
+  if (err.status === 403 || /403|Forbidden|denied|consent|Privilege/i.test(m)) {
+    if (!scopes) return `채널에 올릴 권한이 없습니다. 그 팀의 구성원인지 확인해 주세요. (${why})`;
+    const has = scopes.some((x) => x.toLowerCase() === 'channelmessage.send');
+    return has
+      ? '채널에 올리지 못했습니다. 앱 권한(ChannelMessage.Send)은 있습니다. 이 팀의 구성원인지, 채널이 관리(모더레이션) 중이거나 소유자만 글을 쓸 수 있게 되어 있지 않은지 확인해 주세요.'
+      : `채널에 올리지 못했습니다. 로그인 토큰에 채널 글쓰기 권한(ChannelMessage.Send)이 없습니다. Entra 앱에 이 위임 권한을 추가하고 관리자 동의를 누른 뒤, 앱을 완전히 닫았다 다시 열어 주세요.${
+          scopes.length ? ` (지금 권한: ${scopes.join(', ')})` : ''
+        }`;
+  }
+  return `채널에 올리지 못했습니다. (${why})`;
+}
+
 export async function readEntry(graph: Graph, data: Pick<IAppData, 'settingsLoc' | 'settings'>, monday: string, deptId: string): Promise<IWpEntry | undefined> {
   const d = wpDepts(data.settings).find((x) => x.id === deptId);
   const raw = await readJson<unknown>(graph, data.settingsLoc, entryRel(monday, deptId));
@@ -415,6 +515,62 @@ export async function readEntryTagged(
   const d = wpDepts(data.settings).find((x) => x.id === deptId);
   const r = await readJsonTagged<unknown>(graph, data.settingsLoc, entryRel(monday, deptId));
   return { entry: r.value ? cleanEntry(r.value, monday, deptId, d ? d.name : deptId) : undefined, tag: r.tag };
+}
+
+/** 판(tag)을 부서·주마다 따로 기억하는 열쇠(R1C-5: 부서·주가 바뀌어도 한 판을 같이 쓰다가 다른 부서 파일을 덮지 않게) */
+export const wpTagKey = (monday: string, deptId: string): string => `${monday}/${deptId}`;
+
+/**
+ * 부서·주마다 읽을 때의 판을 기억한다. 저장은 그 부서·주의 판으로만 하고, 저장 결과도 그 부서·주 자리에만 넣는다.
+ * known이 false면 아직 읽지 못한 칸(이때는 저장하지 않는다).
+ */
+export class WpTagBook {
+  private tags: { [key: string]: IJsonTag | undefined } = {};
+  private seen: { [key: string]: boolean } = {};
+  public set(monday: string, deptId: string, tag: IJsonTag | undefined): void {
+    const k = wpTagKey(monday, deptId);
+    this.tags[k] = tag;
+    this.seen[k] = true;
+  }
+  public get(monday: string, deptId: string): { known: boolean; tag: IJsonTag | undefined } {
+    const k = wpTagKey(monday, deptId);
+    return { known: !!this.seen[k], tag: this.tags[k] };
+  }
+  /** 다시 읽기 전: 그 칸의 판을 잊는다(읽는 동안 저장하지 않게) */
+  public forget(monday: string, deptId: string): void {
+    const k = wpTagKey(monday, deptId);
+    delete this.tags[k];
+    delete this.seen[k];
+  }
+}
+
+/** 부서 하나의 크기(6칸 합계, 글자 수) */
+export function entrySize(e: Pick<IWpEntry, 'days' | 'note'>): number {
+  return e.days.concat(e.note).reduce((n, c) => n + (c.html || '').length, 0);
+}
+
+/** 저장할 수 있는 크기인지: 칸 하나 또는 합계가 너무 크면 그 까닭(한국어), 괜찮으면 undefined */
+export function entryTooBig(e: Pick<IWpEntry, 'days' | 'note'>): string | undefined {
+  if (e.days.concat(e.note).some((c) => (c.html || '').length > WP_MAX_CELL))
+    return '한 칸의 그림이 너무 커서 저장하지 못했습니다. 그 칸의 그림 수를 줄이거나 작은 그림으로 바꿔 주세요.';
+  if (entrySize(e) > WP_MAX_TOTAL) return '이 부서 계획 전체(그림 포함)가 너무 커서 저장하지 못했습니다. 그림 수를 줄이거나 작은 그림으로 바꿔 주세요.';
+  return undefined;
+}
+
+/** 부서 계획을 요일별 글자로(충돌 때 '내 글 복사'·지난 내용 보기, R1U-5) */
+export function entryAsText(e: Pick<IWpEntry, 'monday' | 'days' | 'note'>): string {
+  return e.days
+    .map((c, i) => ({ head: dayLabel(e.monday, i), text: (c.text || (c.html ? htmlToText(c.html) : '')).trim() }))
+    .concat({ head: '비고', text: (e.note.text || (e.note.html ? htmlToText(e.note.html) : '')).trim() })
+    .filter((x) => x.text)
+    .map((x) => `[${x.head}]\n${x.text}`)
+    .join('\n\n');
+}
+
+/** Word 파일이 열려 있어(잠김) 바꾸지 못한 오류인가(W-6) */
+export function isFileLocked(e: unknown): boolean {
+  const err = e as { status?: number; code?: string; message?: string };
+  return !!err && (err.status === 423 || /resourceLocked|notAllowed.*lock|locked/i.test(`${err.code || ''} ${err.message || ''}`));
 }
 
 // ---------------------------------------------------------------- Word 저장 위치
@@ -528,9 +684,10 @@ export function missingDepts(s: IAppSettings, monday: string, entries: { [id: st
 function copilotAim(request?: string): string {
   const base = '일정(날짜·시각)·이름·숫자·장소는 바꾸거나 빼지 말고, 항목은 줄마다 "- "로 시작하세요. ';
   if (!request || !request.trim()) return `교직원 회의에서 보여 줄 수 있게 문장을 짧고 분명하게 다듬어 주세요. 새 일정이나 내용을 만들지 마세요. ${base}`;
+  // 웹 검색을 끄고 묻기 때문에(isWebEnabled: false) 근거·수치를 찾아 보충할 수 없다: 지어내지 않게 막는다(W-10)
   return (
-    '아래 "추가 요청"을 가장 먼저 따라 다듬어 주세요. 요청에 따라 문체를 바꾸거나 내용을 보충해도 됩니다. ' +
-    `${base}근거·자료로 내용을 보충할 때는 확실한 것만 쓰고, 그 출처(기관·문서 이름)를 괄호에 함께 적어 주세요. `
+    '아래 "추가 요청"을 가장 먼저 따라 다듬어 주세요. 요청에 따라 문체를 바꿔도 됩니다. ' +
+    `${base}원문에 없는 사실·수치·근거·출처는 새로 만들어 넣지 마세요. `
   );
 }
 
@@ -539,7 +696,27 @@ function copilotRequest(request?: string): string {
 }
 
 /** 추가 요청 예시(누르면 칸에 들어간다) */
-export const COPILOT_EXAMPLES = ['과학자처럼 써 줘', '작성한 글에 근거를 찾아서 내용을 보충해 줘', '더 짧게 줄여 줘', '공손한 말투로 바꿔 줘'];
+export const COPILOT_EXAMPLES = ['과학자처럼 써 줘', '항목을 보기 좋게 나눠 줘', '더 짧게 줄여 줘', '공손한 말투로 바꿔 줘'];
+
+/** Copilot 오류를 원인별로(라이선스·동의·팝업 막힘·권한) 알기 쉬운 말로(W-11) */
+export function copilotErrorText(e: unknown): string {
+  const err = (e || {}) as { status?: number; message?: string; errorCode?: string; code?: string; name?: string };
+  const m = err.message || String(e);
+  const code = `${err.errorCode || ''} ${err.code || ''} ${err.name || ''}`;
+  const all = `${code} ${m}`;
+  if (/popup_window_error|empty_window_error|popup.*block|팝업/i.test(all))
+    return 'Copilot 권한을 받는 창(팝업)이 막혔습니다. 브라우저 주소창 오른쪽에서 팝업을 허용한 뒤 다시 눌러 주세요.';
+  if (/user_cancelled/i.test(all)) return 'Copilot 권한 동의 창을 닫았습니다. 다시 눌러 동의해 주세요.';
+  if (/interaction_in_progress/i.test(all)) return '다른 로그인 창이 열려 있습니다. 그 창을 마친 뒤 다시 눌러 주세요.';
+  if (/consent|AADSTS65001|AADSTS90094|AADSTS90008|interaction_required/i.test(all))
+    return 'Copilot을 쓰려면 권한 동의가 필요합니다. 동의 창이 뜨면 동의해 주세요. 관리자 동의가 필요한 학교 설정이면 관리자에게 알려 주세요.';
+  if (/license|라이선스/i.test(m)) return 'Copilot을 쓸 수 없습니다. Microsoft 365 Copilot 라이선스가 있는 계정만 쓸 수 있습니다.';
+  if (err.status === 401) return '로그인이 만료되었습니다. 앱을 새로 고치거나 다시 로그인한 뒤 해 주세요.';
+  if (err.status === 403 || /Forbidden/i.test(m))
+    return 'Copilot을 쓸 권한이 없습니다. Copilot 라이선스가 없거나, 이 화면(SharePoint 페이지)에서는 Copilot 권한을 받을 수 없을 수 있습니다. Teams 앱이나 웹 버전에서 다시 해 보세요.';
+  if (err.status === 429 || err.status === 503) return 'Copilot 요청이 많아 잠시 쉬어 가라고 합니다. 1~2분 뒤 다시 해 주세요.';
+  return `Copilot 요청에 실패했습니다.${m && /[가-힣]/.test(m) && m.length < 140 ? ` (${m})` : err.status ? ` (오류 ${err.status})` : ''}`;
+}
 
 /** Copilot에 보낼 부탁(요일 머리표를 지키게) */
 export function copilotPrompt(e: IWpEntry, request?: string): string {

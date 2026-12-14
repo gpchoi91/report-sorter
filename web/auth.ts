@@ -1,5 +1,6 @@
 import {
   AccountInfo,
+  AuthenticationResult,
   IPublicClientApplication,
   InteractionRequiredAuthError,
   createNestablePublicClientApplication,
@@ -24,9 +25,38 @@ export interface IWebConfig {
   tenantId: string;
 }
 
+/** 앱 설정 파일(app-config.json)을 읽는다. 없거나 깨졌으면 알기 쉬운 오류(W-49) */
 export async function loadWebConfig(): Promise<IWebConfig> {
   const res = await fetch(`./app-config.json?t=${Date.now()}`);
-  return res.json();
+  if (!res.ok) throw new Error(`앱 설정 파일(app-config.json)을 찾지 못했습니다(오류 ${res.status}). 잠시 뒤 새로 고쳐 보고, 계속되면 관리자에게 알려 주세요.`);
+  let cfg: Partial<IWebConfig>;
+  try {
+    cfg = (await res.json()) as Partial<IWebConfig>;
+  } catch {
+    throw new Error('앱 설정 파일(app-config.json)을 읽지 못했습니다(내용이 깨졌습니다). 관리자에게 알려 주세요.');
+  }
+  if (!cfg || typeof cfg.clientId !== 'string' || !cfg.clientId) throw new Error('app-config.json에 Entra 앱(클라이언트) ID가 아직 없습니다.');
+  return { clientId: cfg.clientId, tenantId: typeof cfg.tenantId === 'string' ? cfg.tenantId : '' };
+}
+
+/** MSAL 오류를 선생님이 알아듣는 말로(W-46). 오류 코드는 errorCode로 남긴다 */
+export function authErrorText(e: unknown): string {
+  const err = (e || {}) as { errorCode?: string; message?: string };
+  const all = `${err.errorCode || ''} ${err.message || String(e)}`;
+  if (/popup_window_error|empty_window_error|popup.*block/i.test(all)) return '로그인 창(팝업)이 막혔습니다. 브라우저 주소창 오른쪽에서 팝업을 허용한 뒤 [다시 로그인]을 눌러 주세요.';
+  if (/user_cancelled/i.test(all)) return '로그인 창이 닫혔습니다. [다시 로그인]을 눌러 주세요.';
+  if (/interaction_in_progress/i.test(all)) return '다른 로그인 창이 이미 열려 있습니다. 그 창을 마친 뒤 다시 해 주세요.';
+  if (/consent|AADSTS65001|AADSTS90094/i.test(all)) return '관리자 동의가 필요한 권한이 있습니다. 관리자에게 알려 주세요.';
+  if (/no_network_connectivity|endpoints_resolution_error|network/i.test(all)) return '인터넷 연결을 확인한 뒤 다시 해 주세요.';
+  if (/signed_out|no_account|login_required|interaction_required|no_tokens_found|token_renewal|monitor_window_timeout|AADSTS50058|AADSTS700082|AADSTS50173/i.test(all))
+    return '로그인이 필요합니다. 화면 위의 [다시 로그인]을 눌러 주세요.';
+  return `로그인 중 문제가 생겼습니다. [다시 로그인]을 눌러 주세요.${err.errorCode ? ` (오류: ${err.errorCode})` : ''}`;
+}
+
+/** MSAL 오류를 한국어 오류로 감싼다(plain: 화면에 그대로, errorCode는 남겨 Copilot 안내 등이 구분하게) */
+export function authError(e: unknown, status?: number): Error {
+  const err = (e || {}) as { errorCode?: string; name?: string };
+  return Object.assign(new Error(authErrorText(e)), { plain: true, errorCode: err.errorCode || err.name, ...(status ? { status } : {}) });
 }
 
 /** Teams 안에서 열렸는지 확인 (밖이면 3초 안에 포기) */
@@ -47,6 +77,10 @@ export class MsalTokenProvider implements ITokenProvider {
   private account: AccountInfo | undefined;
   /** 로그아웃 중·뒤에는 조용한 로그인·로그인 창을 띄우지 않는다(앞 선생님 계정으로 다시 들어가는 일 방지) */
   private signingOut = false;
+  /** 열려 있는 로그인·동의 창(같은 요청이 겹치면 함께 기다린다: interaction_in_progress 방지, W-45) */
+  private pending: { key: string; p: Promise<AuthenticationResult> } | undefined;
+  /** 조용한 로그인이 안 되어 '다시 로그인'이 필요할 때 알릴 곳 */
+  private needLogin = new Set<() => void>();
 
   private constructor(private pca: IPublicClientApplication, private loginHint?: string, private inTeams = false) {
     // NAA(특히 모바일 Teams)에서는 Teams가 아는 계정을 loginHint로 찾아야 조용한 로그인이 된다
@@ -74,13 +108,37 @@ export class MsalTokenProvider implements ITokenProvider {
     return !!this.account;
   }
 
+  /** 조용한 로그인이 안 되어 사용자가 [다시 로그인]을 눌러야 할 때 부른다. 돌려준 함수로 그만 듣는다 */
+  public onNeedLogin(fn: () => void): () => void {
+    this.needLogin.add(fn);
+    return () => {
+      this.needLogin.delete(fn);
+    };
+  }
+
+  /** 로그인·동의 창은 한 번에 하나만(같은 요청이면 함께 기다리고, 다른 요청이면 앞 창이 끝난 뒤) */
+  private async interact(key: string, fn: () => Promise<AuthenticationResult>): Promise<AuthenticationResult> {
+    const cur = this.pending;
+    if (cur && cur.key === key) return cur.p;
+    if (cur) await cur.p.catch(() => undefined);
+    const p = fn();
+    this.pending = { key, p };
+    try {
+      return await p;
+    } finally {
+      if (this.pending && this.pending.p === p) this.pending = undefined;
+    }
+  }
+
   /** 버튼 클릭 등 사용자 동작에서 호출 (팝업 차단 방지) */
   public async login(): Promise<void> {
     this.signingOut = false;
     // Teams(NAA)에서는 계정 고르기(prompt)를 쓰지 않는다: 모바일 Teams가 이를 '취소'로 돌려보내는 경우가 있다
-    const r = this.inTeams
-      ? await this.pca.acquireTokenPopup({ scopes: GRAPH_SCOPES, loginHint: this.loginHint })
-      : await this.pca.loginPopup({ scopes: GRAPH_SCOPES, loginHint: this.loginHint, prompt: 'select_account' });
+    const r = await this.interact('login', () =>
+      this.inTeams
+        ? this.pca.acquireTokenPopup({ scopes: GRAPH_SCOPES, loginHint: this.loginHint })
+        : this.pca.loginPopup({ scopes: GRAPH_SCOPES, loginHint: this.loginHint, prompt: 'select_account' })
+    );
     this.account = r.account || undefined;
     if (this.account) this.pca.setActiveAccount(this.account);
   }
@@ -103,9 +161,13 @@ export class MsalTokenProvider implements ITokenProvider {
       if (!this.account) throw new InteractionRequiredAuthError('no_account');
       return (await this.pca.acquireTokenSilent({ ...req, account: this.account })).accessToken;
     } catch {
-      const r = await this.pca.acquireTokenPopup(req);
-      this.remember(r.account);
-      return r.accessToken;
+      try {
+        const r = await this.interact(`for:${scopes.join(' ')}`, () => this.pca.acquireTokenPopup(req));
+        this.remember(r.account);
+        return r.accessToken;
+      } catch (x) {
+        throw authError(x);
+      }
     }
   }
 
@@ -125,15 +187,25 @@ export class MsalTokenProvider implements ITokenProvider {
         /* 아래에서 다시 시도 */
       }
     }
-    if (this.signingOut) throw new InteractionRequiredAuthError('signed_out');
+    if (this.signingOut) throw authError(new InteractionRequiredAuthError('signed_out'), 401);
     try {
       const r = await this.pca.ssoSilent(req);
       this.remember(r.account);
       return r.accessToken;
-    } catch {
-      const r = await this.pca.acquireTokenPopup(req);
-      this.remember(r.account);
-      return r.accessToken;
+    } catch (e) {
+      // 웹(Teams 밖): 사용자 클릭 없이 로그인 창을 띄우면 팝업 차단에 걸린다. [다시 로그인] 안내만 하고 멈춘다(W-45).
+      // Teams 안(NAA)의 로그인 창은 Teams가 띄워 주므로 그대로 쓴다
+      if (!this.inTeams) {
+        this.needLogin.forEach((f) => f());
+        throw authError(e, 401);
+      }
+      try {
+        const r = await this.interact('graph', () => this.pca.acquireTokenPopup(req));
+        this.remember(r.account);
+        return r.accessToken;
+      } catch (x) {
+        throw authError(x, 401);
+      }
     }
   }
 
@@ -176,5 +248,6 @@ export function loginErrorText(e: unknown): string {
   if (code === 'user_cancelled' || /user_cancelled/.test(raw))
     return '로그인 창이 닫혔습니다. 아래 [다시 로그인]을 눌러 주세요. 계속 같으면 Teams 앱을 최신으로 업데이트하거나 [브라우저에서 열기]로 들어가 주세요.';
   if (/consent|AADSTS65001|AADSTS90094/.test(raw)) return '관리자 동의가 필요한 권한이 있습니다. 관리자에게 알려 주세요. (' + raw + ')';
-  return raw;
+  // 앱이 만든 한국어 문구(설정 파일 없음 등)는 그대로, MSAL 영어 원문은 한국어로(W-46)
+  return /[가-힣]/.test(raw) ? raw : authErrorText(e);
 }

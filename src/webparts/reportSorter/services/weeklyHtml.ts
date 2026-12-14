@@ -160,3 +160,12 @@ export function textToCellHtml(text: string): string {
     .map((l) => `<div>${l.trim() ? esc(l) : '<br>'}</div>`)
     .join('');
 }
+
+/**
+ * 붙여 넣은 HTML(raw)에서 거른 뒤(clean) 빠진 그림 수(W-12).
+ * Word·한글은 그림을 file:·cid: 주소로 넣어 거르면 빠진다. 알림 없이 사라지지 않게 센다(주석 안의 VML 그림은 세지 않음).
+ */
+export function lostImages(raw: string, clean: string): number {
+  const n = (h: string): number => (h.replace(/<!--[\s\S]*?-->/g, '').match(/<img\b/gi) || []).length;
+  return Math.max(0, n(raw) - n(clean));
+}

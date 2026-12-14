@@ -2,6 +2,7 @@ import * as React from 'react';
 import styles from './ReportSorter.module.scss';
 import { imageToDataUrl, sanitizeWp } from './wpHtml';
 import { columnEdges, ensureCols, fixTableWidth } from './wpTable';
+import { lostImages } from '../services/weeklyHtml';
 import { WP_SYMBOLS_FREQ, WP_SYMBOL_GROUPS, recentSymbols, rememberSymbol } from './wpSymbols';
 
 /** 주간 업무 계획 칸 하나의 입력 칸(굵게·색·형광펜·크기·정렬·목록·링크·표·그림) */
@@ -237,8 +238,13 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(functi
       // Word·한글·엑셀에서 붙여 넣으면 허용한 서식만 남긴다(표·합친 칸 유지)
       e.preventDefault();
       const body = /<body[^>]*>([\s\S]*)<\/body>/i.exec(html);
-      document.execCommand('insertHTML', false, sanitizeWp((body ? body[1] : html).replace(/<!--(StartFragment|EndFragment)-->/g, '')));
+      const raw = (body ? body[1] : html).replace(/<!--(StartFragment|EndFragment)-->/g, '');
+      const clean = sanitizeWp(raw);
+      document.execCommand('insertHTML', false, clean);
       changed();
+      // Word·한글의 그림(file:·cid: 주소)은 거르면 빠진다: 알림 없이 사라지지 않게 알린다(W-12)
+      const lost = lostImages(raw, clean);
+      setErr(lost ? `그림 ${lost}개는 함께 붙여 넣지 못했습니다. 그림은 하나씩 따로 복사해 붙여 넣거나 ‘이미지’ 단추로 넣어 주세요.` : undefined);
     }
   };
   /** 끌어서 고른 칸 합치기: 같은 줄에서 이어진 칸은 가로로, 같은 열에서 이어진 칸은 세로로 */
@@ -716,10 +722,13 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(functi
             }
             return;
           }
-          const fs = Array.prototype.slice.call(e.dataTransfer.files || []).filter((f: File) => /^image\//.test(f.type)) as File[];
-          if (!fs.length) return;
+          const all = Array.prototype.slice.call(e.dataTransfer.files || []) as File[];
+          if (!all.length) return;
+          // 파일을 끌어 놓으면 브라우저가 그 파일을 열며 화면을 떠날 수 있어 늘 막는다(W-26)
           e.preventDefault();
-          addImages(fs).catch(() => undefined);
+          const fs = all.filter((f: File) => /^image\//.test(f.type));
+          if (fs.length) addImages(fs).catch(() => undefined);
+          if (fs.length < all.length) setErr('그림 파일만 넣을 수 있습니다. 다른 파일은 채널에 올릴 때 첨부로 붙여 주세요.');
         }}
       />
       {tabBox && (
