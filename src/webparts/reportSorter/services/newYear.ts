@@ -392,7 +392,8 @@ export function readClubs(rows: string[][]): { list: INyClub[]; issues: INyIssue
       bad.push(r + 1);
       continue;
     }
-    list.push({ id, name, club, teacher: at(c.teacher), teacherEmail: at(c.email), row: r + 1 });
+    // 한 칸의 '미술부, 축구부'는 두 동아리로 나눠 받는다(학생 시트 동아리 칸과 같게)
+    splitClubCell(club).forEach((one) => list.push({ id, name, club: one, teacher: at(c.teacher), teacherEmail: at(c.email), row: r + 1 }));
   }
   const issues: INyIssue[] = [];
   if (bad.length) issues.push({ level: 'error', kind: 'club', text: `학번·이름·동아리명 가운데 빈 칸이 있는 줄이 ${bad.length}개 있습니다.`, rows: bad });
@@ -494,8 +495,7 @@ export function checkHomerooms(list: INyHomeroom[], students?: INyStudent[]): IN
 /** clubList: 함께 올린 동아리 목록. keepList: 지금 동아리 목록이 있어 그대로 씀(알림 안 함) */
 export function checkClubs(list: INyClub[], students?: INyStudent[], clubList?: INyClubInfo[], keepList?: boolean): INyIssue[] {
   const out: INyIssue[] = [];
-  const commas = list.filter((c) => CLUB_NAME_BAD.test(c.club));
-  if (commas.length) out.push({ level: 'error', kind: 'club', text: clubNameError(badClubNames(commas.map((c) => c.club))), rows: commas.map((c) => c.row) });
+  // 학생 줄의 쉼표는 읽을 때 여러 동아리로 나눴다(readClubs). 쉼표는 동아리 목록 이름에서만 막는다(checkClubList)
   const two = dupGroups(list, (c) => c.id);
   if (two.length) out.push({ level: 'warn', kind: 'club', text: `두 동아리 이상에 들어간 학생이 ${two.length}명 있습니다(맞으면 그대로 두세요).`, rows: ([] as number[]).concat(...two.map((g) => g.map((c) => c.row))) });
   if (students && students.length) {

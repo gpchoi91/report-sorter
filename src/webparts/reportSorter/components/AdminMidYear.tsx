@@ -685,7 +685,8 @@ export function AdminMidYear(props: {
 
 /**
  * 지금 명단 학년도 동아리는 학생 시트 동아리 칸에 둔다. 통합 자료로 바꾸기 전 앱 설정 폴더 학생 동아리 편성 파일에만 있는
- * 학생(동아리 칸이 빈 학생)이 있으면 알리고, 한 번에 동아리 칸으로 가져온다(파일은 그대로 둠)
+ * 학생(동아리 칸이 빈 학생)이 있으면 알리고, 한 번에 동아리 칸으로 가져온다(파일은 그대로 둠).
+ * 한 번 가져오면 같은 파일로는 다시 알리지 않는다. 학생 시트에 줄이 없는 학생은 수만 알리고 단추는 없다
  */
 function ClubFileImport(p: { graph: Graph; data: IAppData; config: IAppConfig; year: number; disabled?: boolean }): React.ReactElement | null {
   const [info, setInfo] = React.useState<IClubData | undefined>();
@@ -702,6 +703,7 @@ function ClubFileImport(p: { graph: Graph; data: IAppData; config: IAppConfig; y
     };
   }, [p.graph, p.data.settingsLoc, p.year, n]);
   const only = (info && info.fileOnly) || [];
+  const absent = (info && info.fileOnlyAbsent) || 0;
   if (!only.length && !msg) return null;
   const students = only.map((m) => m.id).filter((x, i, a) => a.indexOf(x) === i).length;
   const run = async (): Promise<void> => {
@@ -713,7 +715,9 @@ function ClubFileImport(p: { graph: Graph; data: IAppData; config: IAppConfig; y
         ok: !r.skipped.length,
         text: `동아리 ${r.added}줄을 학생 시트 동아리 칸으로 가져왔습니다.${
           r.skipped.length ? ` 학생 시트에 줄이 없거나 이름이 다른 학생(학번 ${idList(r.skipped)})은 가져오지 않았습니다. 학번과 이름을 확인해 주세요.` : ''
-        }${r.dupIds.length ? ` 학생 시트에 이름이 다른 두 줄 이상으로 있는 학번: ${r.dupIds.slice(0, 5).join(', ')}.` : ''}`
+        }${r.dupIds.length ? ` 학생 시트에 이름이 다른 두 줄 이상으로 있는 학번: ${r.dupIds.slice(0, 5).join(', ')}.` : ''}${
+          r.absent ? ` 학생 시트에 줄이 없는 학생 ${r.absent}명의 동아리는 가져올 수 없어 파일에만 남겨 두었습니다.` : ''
+        } 같은 파일로는 다시 알리지 않습니다.`
       });
       audit('admin', '동아리 파일 가져오기', r.added);
       setN((x) => x + 1);
@@ -728,7 +732,8 @@ function ClubFileImport(p: { graph: Graph; data: IAppData; config: IAppConfig; y
       {only.length > 0 && (
         <>
           <div className={styles.mcWarn} style={{ wordBreak: 'keep-all' }}>
-            앱 설정 폴더의 {p.year}학년도 학생 동아리 편성 파일에 학생 시트 동아리 칸에는 없는 학생 {students}명의 동아리가 있습니다. 앱은 학생 시트 동아리 칸만 읽습니다.
+            앱 설정 폴더의 {p.year}학년도 학생 동아리 편성 파일에 학생 시트 동아리 칸이 빈 학생 {students}명의 동아리가 있습니다. 앱은 학생 시트 동아리 칸만 읽습니다. 한 번만 가져오며,
+            가져온 뒤 비운 칸은 다시 채우지 않습니다.{absent ? ` 학생 시트에 줄이 없는 학생 ${absent}명은 가져올 수 없습니다.` : ''}
           </div>
           <PrimaryButton text="동아리 칸으로 가져오기" disabled={busy || p.disabled} onClick={() => run().catch(() => undefined)} styles={{ root: { marginTop: 6 } }} />
         </>

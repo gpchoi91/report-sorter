@@ -159,6 +159,12 @@ describe('새 학년도 오류 상황: 동아리·종류 알아보기·비교·�
     const cl = readClubs([['학번', '이름', '동아리명'], ['10101', '가', '축구'], ['10199', '없음', '농구']]).list;
     expect(checkClubs(cl, st).length).toBeGreaterThan(0);
   });
+  it('동아리 칸의 쉼표는 여러 동아리로 나눠 읽고 오류로 보지 않는다(검토 2회차 Y10)', () => {
+    const st = stu([['10101', '가', 'a@s.kr']]).list;
+    const r = readClubs([['학번', '이름', '동아리명'], ['10101', '가', '축구부, 농구부']]);
+    expect(r.list.map((c) => c.club)).toEqual(['축구부', '농구부']);
+    expect(checkClubs(r.list, st).filter((i) => /쉼표/.test(i.text))).toEqual([]);
+  });
   it('빈 시트는 종류를 모른다', () => {
     expect(detectKind([])).toBeUndefined();
     expect(detectKind([[''], ['']])).toBeUndefined();

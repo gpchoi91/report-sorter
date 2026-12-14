@@ -116,7 +116,7 @@ export async function buildStudentExport(graph: Graph, config: IAppConfig, data:
 
   let clubs: IClubRow[] | undefined;
   try {
-    const r = await readClubs(graph, data.settingsLoc, year, studentClubRoster(graph, config, data));
+    const r = await readClubs(graph, data.settingsLoc, year, studentClubRoster(graph, config, data), { applyPending: 'try' });
     clubs = r ? r.list : [];
     if (!r) notes.push('학생 동아리 편성이 아직 없어 동아리 칸은 비어 있습니다.');
   } catch (e) {

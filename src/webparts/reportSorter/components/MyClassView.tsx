@@ -194,7 +194,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
   React.useEffect(() => {
     let alive = true;
     setClubErr(undefined);
-    readClubs(graph, data.settingsLoc, year, studentClubRoster(graph, props.config, data))
+    readClubs(graph, data.settingsLoc, year, studentClubRoster(graph, props.config, data), { applyPending: 'try' })
       .then((r) => alive && setClubs(r ? r.list : []))
       .catch((e) => {
         if (!alive) return;

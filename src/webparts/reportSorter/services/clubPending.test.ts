@@ -156,11 +156,57 @@ describe('동아리 저장: 학생 시트에 없는 학생은 대기에', () => 
     expect(r.pending).toEqual([]);
   });
 
-  it('쉼표가 든 동아리 이름은 막는다', async () => {
+  it('학생 줄의 쉼표는 여러 동아리로 나눠 받고, 동아리 목록 이름의 쉼표만 막는다(검토 2회차 Y10)', async () => {
     const log: string[] = [];
-    const up = [{ id: '10101', name: '가', club: '축구，농구', teachers: [] }];
-    await expect(mergeClubs(settingsGraph({}, log), LOC, Y, up, memRoster(sheet(), log), false)).rejects.toThrow('쉼표');
+    const rows = sheet();
+    const up = [{ id: '10101', name: '가', club: '축구부，농구부', teachers: [] }];
+    const r = await mergeClubs(settingsGraph({}, log), LOC, Y, up, memRoster(rows, log), false);
+    expect(r.saved).toBe(true);
+    expect(rows[0].club).toBe('축구부, 농구부');
+    const log2: string[] = [];
+    await expect(
+      mergeClubs(settingsGraph({}, log2), LOC, Y, [], memRoster(sheet(), log2), false, [{ club: '축구，농구', teachers: [], place: '' }])
+    ).rejects.toThrow('쉼표');
+    expect(log2).toEqual([]);
+  });
+
+  it('대기 학생 줄이 이름이 다르게 생겨도 다른 학생을 저장할 때 대기에서 빼지 않고 알린다(검토 2회차 Y9)', async () => {
+    const log: string[] = [];
+    const files: Record<string, ArrayBuffer> = { [PENDING]: utf8({ members: [{ id: '10199', name: '전입', club: '축구부' }] }) };
+    const rows = sheet().concat([{ row: 4, id: '10199', name: '다른이름', club: '' }]);
+    const graph = settingsGraph(files, log);
+    const r = await editClubs(graph, LOC, Y, [{ id: '10101', name: '가', mode: 'set', clubs: ['미술부'] }], memRoster(rows, log));
+    expect(r.saved).toBe(true);
+    expect(rows[0].club).toBe('미술부');
+    expect(rows[2].club).toBe('');
+    expect(json(files[PENDING]).members.map((m) => m.id)).toEqual(['10199']);
+    const d = await readClubs(graph, LOC, Y, memRoster(rows, log));
+    expect(d!.pendingMismatch!.map((m) => m.id)).toEqual(['10199']);
+    expect(d!.warnings.join(' ')).toContain('이름이 달라 동아리 칸에 넣지 않은');
+    // 고치는 화면에서 그 학생 동아리를 빼면(명시적으로 버림) 그때 대기에서 뺀다
+    await editClubs(graph, LOC, Y, [{ id: '10199', name: '전입', mode: 'set', clubs: [] }], memRoster(rows, log));
+    expect(json(files[PENDING]).members).toEqual([]);
+  });
+
+  it('읽기만 하는 곳도 줄이 생긴 대기 학생 동아리를 결과에 넣어 보이고, try는 한 번만 칸에 넣는다(검토 2회차 Y13)', async () => {
+    const log: string[] = [];
+    const files: Record<string, ArrayBuffer> = { [PENDING]: utf8({ members: [{ id: '10199', name: '전입', club: '축구부' }] }) };
+    const rows = sheet().concat([{ row: 4, id: '10199', name: '전입', club: '' }]);
+    const graph = settingsGraph(files, log);
+    const ro = await readClubs(graph, LOC, Y, memRoster(rows, log));
+    expect(ro!.list.some((x) => x.id === '10199' && x.club === '축구부')).toBe(true);
+    expect(ro!.members.some((x) => x.id === '10199')).toBe(false);
     expect(log).toEqual([]);
+    const t1 = await readClubs(graph, LOC, Y, memRoster(rows, log), { applyPending: 'try' });
+    expect(rows[2].club).toBe('축구부');
+    expect(t1!.list.some((x) => x.id === '10199' && x.club === '축구부')).toBe(true);
+    expect(json(files[PENDING]).members).toEqual([]);
+    // 같은 대기로는 이 창에서 다시 해 보지 않는다
+    const files2: Record<string, ArrayBuffer> = { [PENDING]: utf8({ members: [{ id: '10199', name: '전입', club: '축구부' }] }) };
+    const rows2 = sheet().concat([{ row: 4, id: '10199', name: '전입', club: '' }]);
+    const log2: string[] = [];
+    await readClubs(settingsGraph(files2, log2), LOC, Y, memRoster(rows2, log2), { applyPending: 'try' });
+    expect(log2).toEqual([]);
   });
 });
 
@@ -171,14 +217,24 @@ describe('동아리: 앱 설정 폴더 파일에만 있는 학생 가져오기',
     const rows = sheet();
     const graph = settingsGraph(files, log);
     const d = await readClubs(graph, LOC, Y, memRoster(rows, log));
-    // 10102는 칸에 동아리가 있어 알리지 않는다
-    expect(d!.fileOnly!.map((m) => m.id).sort()).toEqual(['10101', '10197']);
+    // 10102는 칸에 동아리가 있어 알리지 않고, 10197은 학생 시트에 줄이 없어 수만 센다(단추 없음)
+    expect(d!.fileOnly!.map((m) => m.id).sort()).toEqual(['10101']);
+    expect(d!.fileOnlyAbsent).toBe(1);
     expect(d!.warnings.join(' ')).toContain('동아리 칸으로 가져오기');
     const r = await importClubFile(graph, LOC, Y, memRoster(rows, log));
     expect(rows[0].club).toBe('미술부');
     expect(rows[1].club).toBe('독서부');
     expect(r.added).toBe(1);
-    expect(r.skipped.map((m) => m.id)).toEqual(['10197']);
+    expect(r.skipped).toEqual([]);
+    expect(r.absent).toBe(1);
+    // 한 번 가져오면 표시를 남기고(이름 없이) 같은 파일로는 다시 알리지 않는다. 관리자가 칸을 비워도 되살리지 않는다(검토 2회차 Y8)
+    const mark = Buffer.from(files[`우리 반/${Y}학년도/동아리 칸으로 옮김.json`]).toString('utf8');
+    expect(mark).not.toContain('가');
+    rows[0].club = '';
+    const d2 = await readClubs(graph, LOC, Y, memRoster(rows, log));
+    expect(d2!.fileOnly).toEqual([]);
+    expect(d2!.fileOnlyAbsent).toBe(0);
+    expect(files[MEMBER]).toBeDefined();
   });
 });
 

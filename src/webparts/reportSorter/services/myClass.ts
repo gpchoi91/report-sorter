@@ -3,6 +3,7 @@ import { parseId } from './enrollment';
 import { COMMON_BLOCK, ICourse, ITimetable, ITTStudent, courseLabel } from './timetable';
 import { IScheduleGrid, IScheduleRow, blockList, parseClassName, parseClassSlot, slotTexts } from './schedule';
 import { homonymBases, sameName, splitNameCell } from './names';
+import { splitClubCell } from './roster';
 
 /**
  * 담임용 '우리 반'(1.65.0).
@@ -566,7 +567,8 @@ export function parseClubs(rows: Cell[][]): { list: IClubRow[]; warnings: string
     const emCount = em.trim() ? (/[,;]/.test(em) ? em.split(/[,;]/).length : em.trim().split(/[\s/]+/).length) : 0;
     if (emCount && teachers.length && emCount !== teachers.length && mismatch.indexOf(club) < 0) mismatch.push(club);
     const place = ci.place >= 0 ? str(row[ci.place]) : '';
-    list.push({ id, name: ci.name >= 0 ? str(row[ci.name]) : '', club, teachers, ...(place ? { place } : {}) });
+    // 한 칸의 '미술부, 축구부'는 두 동아리(학생 시트 동아리 칸과 같게)
+    splitClubCell(club).forEach((one) => list.push({ id, name: ci.name >= 0 ? str(row[ci.name]) : '', club: one, teachers, ...(place ? { place } : {}) }));
   }
   const more = (a: string[]): string => `${a.slice(0, 5).join(', ')}${a.length > 5 ? ` 외 ${a.length - 5}개` : ''}`;
   const warnings: string[] = [];
