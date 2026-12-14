@@ -292,7 +292,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
         : [],
     [data.students, detail, hr && hr.grade, hr && hr.cls, moves, today]
   );
-  // 명단(계정 시트)에 주소가 없는 학생(전입생 등)은 학교 계정에서 찾아 붙인다(찾으면 채팅·비밀번호·1:1 대화에서 고를 수 있음)
+  // 학생 통합 자료('학생' 시트)에 계정이 없는 학생(전입생 등)은 학교 계정에서 찾아 붙인다(찾으면 채팅·비밀번호·1:1 대화에서 고를 수 있음)
   const [found, setFound] = React.useState<{ [key: string]: string }>({});
   const [noAcct, setNoAcct] = React.useState<{ [key: string]: boolean }>({});
   const lookFor = baseStudents.filter((s) => !s.email && !s.left && !s.staleOf && !s.mismatch);
@@ -445,7 +445,7 @@ function TimetableTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
   if (!sched.cls || !row)
     return (
       <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-        시간표 엑셀에서 {hr.grade}학년 {hr.cls}반 시간표를 찾지 못했습니다. 관리자에게 시간표 파일(⚙️ 관리 › 파일·연결)을 확인해 달라고 해 주세요.
+        선생님 통합 자료의 학급 시간표에서 {hr.grade}학년 {hr.cls}반 시간표를 찾지 못했습니다. 관리자에게 선생님 통합 자료(⚙️ 관리 › 파일·연결)를 확인해 달라고 해 주세요.
       </MessageBar>
     );
   const teacherNames = ctx.teacherNames;
@@ -1025,7 +1025,7 @@ function TeachersTab({ ctx, onChat }: { ctx: IMyClassCtx; onChat: () => void }):
       <SchedNote ctx={ctx} />
       {!tt && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-          수업 명단(이동반 편성)을 읽지 못해 수업 선생님을 알 수 없습니다. {ctx.data.timetableError}
+          수업 명단(담당 수업·수강)을 읽지 못해 수업 선생님을 알 수 없습니다. {ctx.data.timetableError}
         </MessageBar>
       )}
       {ctx.clubErr && (
@@ -1157,7 +1157,7 @@ function TeachersTab({ ctx, onChat }: { ctx: IMyClassCtx; onChat: () => void }):
         </>
       )}
       <p className={styles.muted}>
-        {hr.grade}학년 {hr.cls}반 학생 {students.length}명 기준입니다. 수업 정보는 명단 엑셀의 이동반 편성을 따르고, 편성에 없는 학생(1학년·전입생)은 반 시간표로 채웁니다.
+        {hr.grade}학년 {hr.cls}반 학생 {students.length}명 기준입니다. 수업 정보는 통합 자료의 담당 수업·수강을 따르고, 편성에 없는 학생(1학년·전입생)은 반 시간표로 채웁니다.
       </p>
     </>
   );

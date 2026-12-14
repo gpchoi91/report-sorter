@@ -21,9 +21,9 @@ export interface IAppConfig {
   siteUrl: string;
   /** 사이트 '문서' 라이브러리 안의 최상위 폴더 */
   rootFolder: string;
-  /** 명단 엑셀이 있는 사이트(비우면 siteUrl) */
+  /** 학생 통합 자료가 있는 사이트(비우면 siteUrl) */
   rosterSiteUrl?: string;
-  /** '문서' 라이브러리 기준 명단 엑셀 경로 */
+  /** '문서' 라이브러리 기준 학생 통합 자료 경로 */
   rosterFilePath: string;
   homeroomSheet: string;
   studentSheet: string;
@@ -91,7 +91,7 @@ export interface IAppData {
   /** 수업·분반 조회 데이터(읽지 못하면 오류 문구만 담는다) */
   timetable?: ITimetable;
   timetableError?: string;
-  /** 명단 엑셀을 읽지 못했을 때 그 이유(이때 homerooms·students는 비어 있음) */
+  /** 학생 통합 자료를 읽지 못했을 때 그 이유(이때 homerooms·students는 비어 있음) */
   rosterError?: string;
   /** 앱 안에서 바꾸는 설정(담당자 등) */
   settings: IAppSettings;

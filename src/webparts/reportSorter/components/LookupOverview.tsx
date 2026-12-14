@@ -268,7 +268,7 @@ export function GridTab(p: IProps): React.ReactElement {
       {g.outside.length > 0 && (
         <div className={styles.ttOutside}>
           <b>편성표에 없는 수업 {g.outside.length}개</b>
-          <span className={styles.muted}> · 학생편성현황에만 있어 이동반 번호가 없습니다. 관리자에게 확인해 주세요.</span>
+          <span className={styles.muted}> · 수강 시트에만 있고 담당 수업에 없어 이동반 번호가 없습니다. 관리자에게 확인해 주세요.</span>
           <div className={styles.classMix}>
             {g.outside.map((c) => (
               <button key={c.key} type="button" className={styles.mixChip} onClick={() => p.openCourse(c)} title={`${c.subject} · ${c.room}`}>

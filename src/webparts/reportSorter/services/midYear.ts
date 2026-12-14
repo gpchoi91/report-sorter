@@ -143,7 +143,7 @@ export function midUploadFromSheets(sheets: { file: string; sheet: string; rows:
       out.warnings.push(`${where}: ${(e as Error).message}`);
     }
   }
-  if (other.length) out.warnings.push(`${other.join(', ')}: 담임 명단·이동반 편성은 이 화면에서 바꾸지 않습니다. 위 '수업·시간표·명단 바꾸러 가기'에서 바꿔 주세요.`);
+  if (other.length) out.warnings.push(`${other.join(', ')}: 반·담임·담당 수업은 이 화면에서 바꾸지 않습니다. 위 '수업·시간표·명단 바꾸러 가기'에서 바꿔 주세요.`);
   if (enrollParts.length > 1) out.warnings.push(`수강 시트가 ${enrollParts.length}개라 첫 번째(${enrollParts[0].from})만 씁니다. 한 시트에 모아 주세요.`);
   if (enrollParts.length) {
     const n = enrollStudents(enrollParts[0].rows).students.length;
@@ -443,7 +443,7 @@ export interface IEnrollChange {
 }
 
 export interface IEnrollMerge {
-  /** 명단 엑셀 시트 머리글(첫 빈 칸 뒤부터, 끝 빈 칸 뺌) — INySheetPlan.header */
+  /** 통합 자료 시트 머리글(첫 빈 칸 뒤부터, 끝 빈 칸 뺌) — INySheetPlan.header */
   header: string[];
   /** 합친 뒤 시트 전체 줄(header 순서) */
   rows: string[][];
@@ -460,21 +460,21 @@ const courseText = (row: string[], c: IEnrollCols): string => {
 };
 
 /**
- * 명단 엑셀의 학생편성현황 시트(target, sheetToRows 모양)에 올린 수강(upload)을 합친다.
+ * 학생 통합 자료의 '수강' 시트(target, sheetToRows 모양)에 올린 수강(upload)을 합친다.
  * 올린 학생마다: 지금 그 학생(학년·반·번호·이름이 같은) 줄을 모두 빼고 올린 줄을 그 자리에 넣는다. 다른 학생 줄은 그대로.
  * 같은 학년·반·번호에 다른 이름 학생 줄이 있으면 그 학생은 건너뛴다(conflict).
  * knownRoom: 그 학년의 개설강의실이 지금 수업에 있는가(없으면 알림만).
  */
 export function mergeEnrollSheet(target: string[][], upload: string[][], knownRoom?: (grade: number, room: string) => boolean): IEnrollMerge {
   const h = targetHeader(target, 'enroll');
-  if (h < 0) throw new Error("명단 엑셀의 학생편성현황 시트에서 머리글 줄을 찾지 못했습니다.");
+  if (h < 0) throw new Error("학생 통합 자료의 '수강' 시트에서 머리글 줄을 찾지 못했습니다.");
   const full = target[h].map((v) => String(v || '').trim());
   const first = Math.max(0, full.findIndex((v) => v !== ''));
   const header = full.slice(first);
   while (header.length && !header[header.length - 1]) header.pop();
   const tc = enrollCols(header);
   const missing = (['grade', 'cls', 'num', 'name', 'room'] as const).filter((k) => tc[k] < 0);
-  if (missing.length) throw new Error(`명단 엑셀의 학생편성현황 시트에 학년·반·번호·성명·개설강의실 열이 모두 있어야 합니다.`);
+  if (missing.length) throw new Error(`학생 통합 자료의 '수강' 시트에 학년·반·번호·성명·개설강의실 열이 모두 있어야 합니다.`);
   const cur = target
     .slice(h + 1)
     .map((r) => header.map((_, i) => String((r || [])[first + i] || '').trim()))
@@ -482,7 +482,7 @@ export function mergeEnrollSheet(target: string[][], upload: string[][], knownRo
   const before = cur.length;
   // 머리글 밖(왼쪽·오른쪽) 칸에 자료가 있으면 줄을 끼우거나 빼는 순간 그 칸이 다른 학생 줄에 붙는다: 바꾸지 않음
   const outside = target.slice(h + 1).some((r) => (r || []).some((v, i) => (i < first || i >= first + header.length) && String(v || '').trim() !== ''));
-  if (outside) throw new Error("명단 엑셀의 학생편성현황 시트에 머리글이 없는 칸에도 자료가 있어, 줄이 어긋나지 않도록 수강은 바꾸지 않습니다. 그 칸에 머리글을 적거나 '수업·시간표·명단 통째로 바꾸기'를 써 주세요.");
+  if (outside) throw new Error("학생 통합 자료의 '수강' 시트에 머리글이 없는 칸에도 자료가 있어, 줄이 어긋나지 않도록 수강은 바꾸지 않습니다. 그 칸에 머리글을 적거나 '수업·시간표·명단 통째로 바꾸기'를 써 주세요.");
   const up = enrollStudents(upload);
   const uc = up.cols;
   const warnings: string[] = [];

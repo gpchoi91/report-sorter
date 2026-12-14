@@ -743,7 +743,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
       return f && f.color;
     }
   };
-  /** 명단 엑셀이 있어야 하는 기능 */
+  /** 학생 통합 자료가 있어야 하는 기능 */
   const needsRoster = role === 'upload' || role === 'homeroom' || role === 'lookup' || role === 'myclass';
 
   return (
@@ -1169,7 +1169,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             <div className={styles.emptyIcon}>📋</div>
             <h3>명단을 읽지 못해 이 기능을 열 수 없습니다</h3>
             <p>{data.rosterError}</p>
-            <p className={styles.muted}>명단 엑셀이 다른 곳으로 옮겨졌거나 이름이 바뀌었으면 관리자가 ⚙️ 관리 › 파일 연결에서 다시 이어 주세요.</p>
+            <p className={styles.muted}>학생 통합 자료가 다른 곳으로 옮겨졌거나 이름이 바뀌었으면 관리자가 ⚙️ 관리 › 파일 연결에서 다시 이어 주세요.</p>
             <div className={styles.emptyBtns}>
               <button type="button" className={styles.folderBtn} onClick={load}>
                 🔄 다시 불러오기

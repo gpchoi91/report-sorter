@@ -7,7 +7,7 @@ import { joinClubCell, splitClubCell } from './roster';
  * 새 학년도 바꾸기(관리 › 새 학년도 바꾸기)의 순수 함수: 올린 엑셀 시트 알아보기, 읽기, 검사, 미리 보기, 바꿀 줄 만들기.
  * 쓰기(보관본·교체·다시 확인·되돌리기)는 newYearApply.ts.
  *
- * 개인정보 원칙: 생년월일·학생 전화·보호자 전화는 교육정보부 명단 엑셀이나 앱 설정 파일에 넣지 않는다.
+ * 개인정보 원칙: 생년월일·학생 전화·보호자 전화는 교육정보부 통합 자료이나 앱 설정 파일에 넣지 않는다.
  * 반별 '학생 상세' 파일(그 반 담임·관리자만 권한)에만 쓰고, 그 쓰기는 우리 반 기능이 권한을 거는 함수를 등록했을 때만 한다.
  */
 
@@ -139,13 +139,13 @@ export interface INyStudent extends IStudent {
   parentPhone?: string;
   /** 엑셀 줄 번호(1부터) */
   row: number;
-  /** 올린 시트의 머리글 이름(정리한 것) → 값. 명단 엑셀의 다른 열을 같은 이름으로 채우는 데 쓴다 */
+  /** 올린 시트의 머리글 이름(정리한 것) → 값. 통합 자료 시트의 다른 열을 같은 이름으로 채우는 데 쓴다 */
   raw: { [h: string]: string };
 }
 
 export interface INyHomeroom extends IHomeroom {
   row: number;
-  /** 올린 파일의 모든 열(부담임·교실처럼 명단 엑셀에만 있는 열도 같은 이름이면 옮긴다) */
+  /** 올린 파일의 모든 열(부담임·교실처럼 통합 자료에만 있는 열도 같은 이름이면 옮긴다) */
   raw?: { [h: string]: string };
 }
 
@@ -553,21 +553,21 @@ export function checkCourses(
         {
           level: 'error',
           kind: courseRows ? 'enroll' : 'course',
-          text: `수업 자료는 '이동반 편성'과 '학생편성현황(나이스)' 두 가지를 함께 올려야 합니다. ${courseRows ? "'학생편성현황'" : "'이동반 편성'"} 시트를 찾지 못했습니다.`
+          text: `수업 자료는 '담당 수업'과 '수강(나이스 학생편성현황)' 두 가지를 함께 올려야 합니다. ${courseRows ? "'수강'" : "'담당 수업'"} 시트를 찾지 못했습니다.`
         }
       ]
     };
   try {
     const tt = buildTimetable(courseRows, enrollRows, students);
     const issues: INyIssue[] = [];
-    if (!tt.courses.length) issues.push({ level: 'error', kind: 'course', text: '이동반 편성에서 수업을 하나도 읽지 못했습니다.' });
+    if (!tt.courses.length) issues.push({ level: 'error', kind: 'course', text: '담당 수업에서 수업을 하나도 읽지 못했습니다.' });
     if (!sheetRecords(enrollRows, 'enroll').length)
-      issues.push({ level: 'warn', kind: 'enroll', text: '학생편성현황에 학생 줄이 하나도 없습니다. 바꾸면 학생편성현황 시트가 비워집니다. 일부러 비우는 것이 아니면 빈 양식을 그대로 올리지 않았는지 확인해 주세요.' });
-    if (tt.unmatchedRows) issues.push({ level: 'warn', kind: 'enroll', text: `학생편성현황에 이동반 편성에 없는 수업 줄이 ${tt.unmatchedRows}개 있습니다(강의실·과목 이름을 확인).` });
+      issues.push({ level: 'warn', kind: 'enroll', text: '수강에 학생 줄이 하나도 없습니다. 바꾸면 학생 통합 자료의 수강 시트가 비워집니다. 일부러 비우는 것이 아니면 빈 양식을 그대로 올리지 않았는지 확인해 주세요.' });
+    if (tt.unmatchedRows) issues.push({ level: 'warn', kind: 'enroll', text: `수강에 담당 수업에 없는 수업 줄이 ${tt.unmatchedRows}개 있습니다(강의실·과목 이름을 확인).` });
     const ids: { [k: string]: true } = {};
     students.forEach((s) => (ids[studentId(s.grade, s.cls, s.num)] = true));
     const unknown = students.length ? tt.students.filter((s) => !ids[studentId(s.grade, s.cls, s.num)]).length : 0;
-    if (unknown) issues.push({ level: 'warn', kind: 'enroll', text: `학생편성현황에 학생 명단에 없는 학생이 ${unknown}명 있습니다.` });
+    if (unknown) issues.push({ level: 'warn', kind: 'enroll', text: `수강에 학생 명단에 없는 학생이 ${unknown}명 있습니다.` });
     for (const w of tt.warnings || []) issues.push({ level: 'warn', kind: 'course', text: w });
     return { issues, courses: tt.courses.length, studentsInTt: tt.students.length, unknownStudents: unknown };
   } catch (e) {
@@ -664,9 +664,9 @@ export function diffRoster(curHr: IHomeroom[], curSt: IStudent[], newHr?: IHomer
   return { homerooms, counts, kept, added, removed, unknown };
 }
 
-// ---------------- 명단 엑셀 시트에 쓸 줄 ----------------
+// ---------------- 통합 자료 시트에 쓸 줄 ----------------
 
-/** 교육정보부 명단 엑셀에는 쓰지 않는 개인정보 열 */
+/** 교육정보부 통합 자료에는 쓰지 않는 개인정보 열 */
 const PII_FIELDS: Field[] = ['birth', 'phone', 'parentPhone'];
 /** 이름에 이 낱말이 들어간 열은 모두 개인정보로 본다(보호자 휴대전화·주소·주민등록번호·생년월일(6자리) 등) */
 const PII_WORDS = ['전화', '연락처', '휴대', '핸드폰', '폰', 'hp', '모바일', 'mobile', 'phone', 'tel', '생년', '생일', '출생', '주민', '주소', '비상연락'];
@@ -677,7 +677,7 @@ export function isPiiHeader(h: string): boolean {
 }
 
 export interface INyRows {
-  /** 명단 엑셀 시트의 머리글 순서대로 채운 줄 */
+  /** 통합 자료 시트의 머리글 순서대로 채운 줄 */
   rows: string[][];
   /** 채울 값이 없어 비워지는 열(머리글 이름) */
   blank: string[];
@@ -686,7 +686,7 @@ export interface INyRows {
 }
 
 /**
- * 명단 엑셀 시트(target 머리글)에 쓸 줄을 만든다. 아는 열(학년·반·번호·이름·계정·담임 등)은 읽은 값으로,
+ * 통합 자료 시트(target 머리글)에 쓸 줄을 만든다. 아는 열(학년·반·번호·이름·계정·담임 등)은 읽은 값으로,
  * 나머지 열은 올린 시트의 같은 이름 열 값으로 채운다. 같은 이름 열이 없으면 비운다(blank).
  */
 export function rowsForSheet(target: string[], records: INyRecord[]): INyRows {
@@ -804,7 +804,7 @@ export function sheetRecords(rows: string[][], isHead: 'course' | 'enroll'): INy
   return out;
 }
 
-/** 명단 엑셀 시트의 머리글 줄 찾기(앱이 읽는 방법과 같게) */
+/** 통합 자료 시트의 머리글 줄 찾기(앱이 읽는 방법과 같게) */
 export function targetHeader(rows: string[][], kind: 'homeroom' | 'student' | 'course' | 'enroll'): number {
   const t = { homeroom: (h: string[]) => hasAll(h, ['학년', '반']) && has(h, 'teacher'), student: (h: string[]) => hasAll(h, ['학년', '반', '번호']) && has(h, 'name'), course: isCourseHead, enroll: isEnrollHead }[kind];
   return headerRow(rows, t);

@@ -43,7 +43,7 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
   const ttGrades = tt ? Array.from(new Set(tt.courses.map((c) => c.grade).filter((g) => !!g))).sort() : [];
   const swapRows: { name: string; use: string; now: React.ReactNode }[] = [
     {
-      name: '선택 과목 수강(이동반 편성 + 나이스 학생편성현황)',
+      name: '선택 과목 수강(담당 수업 + 수강)',
       use: '학생별 수강 과목·수업 선생님, 출결·전출 알림 받는 선생님',
       now: tt ? (
         <span>
@@ -104,7 +104,7 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
 
       <h3 className={styles.sectionTitle} style={{ marginTop: 24 }}>📚 수업·시간표·명단 통째로 바꾸기</h3>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        2학기처럼 여러 학생의 수업이 한꺼번에 바뀌거나 시간표·담임이 바뀌면, 보관본을 남기고 되돌릴 수 있는 바꾸기 화면에서 파일을 통째로 바꿉니다. 바뀐 파일만 올리면 그 자료만 바뀝니다. 2·3학년 선택 과목을 통째로 바꿀 때는 이동반 편성과 나이스 학생편성현황 두 파일을 함께 올립니다. 몇 명만 바뀌면 위에서 그 학생만 올립니다.
+        2학기처럼 여러 학생의 수업이 한꺼번에 바뀌거나 시간표·담임이 바뀌면, 보관본을 남기고 되돌릴 수 있는 바꾸기 화면에서 파일을 통째로 바꿉니다. 바뀐 파일만 올리면 그 자료만 바뀝니다. 2·3학년 선택 과목을 통째로 바꿀 때는 담당 수업과 나이스 학생편성현황(수강) 두 파일을 함께 올립니다. 몇 명만 바뀌면 위에서 그 학생만 올립니다.
       </p>
       <div className={styles.tableWrap}>
         <table className={styles.table}>
@@ -132,7 +132,7 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
         </div>
       )}
       <p className={styles.muted}>
-        {past ? '지난 학년도 자료는 바꾸지 않습니다. ' : ''}빈 양식(이동반 편성·학생편성현황·시간표·담임·학생 명단)은 바꾸기 화면의 &apos;📥 빈 양식 받기&apos;에 있습니다. 반 학생 목록(전입·전출)은 학적변동 엑셀에 적으면 우리 반에 자동으로 반영되고, 그 학생의 생년월일·수강·동아리는 위에서 그 학생만 올립니다.
+        {past ? '지난 학년도 자료는 바꾸지 않습니다. ' : ''}빈 양식(담당 수업·수강·시간표·반·담임·학생)은 바꾸기 화면의 &apos;📥 빈 양식 받기&apos;에 있습니다. 반 학생 목록(전입·전출)은 학적변동 엑셀에 적으면 우리 반에 자동으로 반영되고, 그 학생의 생년월일·수강·동아리는 위에서 그 학생만 올립니다.
       </p>
 
       <h3 className={styles.sectionTitle} style={{ marginTop: 24 }}>

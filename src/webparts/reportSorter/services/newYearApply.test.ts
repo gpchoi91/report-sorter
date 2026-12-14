@@ -396,27 +396,27 @@ describe('새 학년도 바꾸기: 정상 흐름', () => {
 
   it('이동반 편성 머리글 위 학년도·학기 칸도 바꾼다', async () => {
     const head = ['학년', '블록', '이동반', '개설강의실', '교사'];
-    const f = fake({ '이동반 편성(입력)': { r0: 1, c0: 0, rows: [['학년도', '2026', '학기', '2'], head, ['2', 'A', '국어1', '209', '김']] } });
+    const f = fake({ '담당 수업': { r0: 1, c0: 0, rows: [['학년도', '2026', '학기', '2'], head, ['2', 'A', '국어1', '209', '김']] } });
     const plan: INyPlan = {
       year: 2027,
-      roster: {
-        ref: REF,
-        sheets: [{ kind: 'course', sheet: '이동반 편성(입력)', header: head, rows: [['2', 'A', '국어1', '210', '이']], labels: [{ label: '학년도', value: '2027' }, { label: '학기', value: '1' }] }],
+      schedule: {
+        ref: SREF,
+        sheets: [{ kind: 'course', sheet: '담당 수업', header: head, rows: [['2', 'A', '국어1', '210', '이']], labels: [{ label: '학년도', value: '2027' }, { label: '학기', value: '1' }] }],
         expect: {}
       }
     };
     const r = await run(f, plan);
     expect(r.error).toBeUndefined();
-    expect(f.cells['이동반 편성(입력)']['1,1'].v).toBe(2027);
-    expect(f.cells['이동반 편성(입력)']['1,3'].v).toBe(1);
+    expect(f.cells['담당 수업']['1,1'].v).toBe(2027);
+    expect(f.cells['담당 수업']['1,3'].v).toBe(1);
   });
 
   it('학년도 칸을 못 찾으면 바꾸지 않고 알린다', async () => {
     const head = ['학년', '블록', '이동반', '개설강의실', '교사'];
-    const f = fake({ '이동반 편성(입력)': { r0: 1, c0: 0, rows: [head, ['2', 'A', '국어1', '209', '김']] } });
+    const f = fake({ '담당 수업': { r0: 1, c0: 0, rows: [head, ['2', 'A', '국어1', '209', '김']] } });
     const r = await run(f, {
       year: 2027,
-      roster: { ref: REF, sheets: [{ kind: 'course', sheet: '이동반 편성(입력)', header: head, rows: [['2', 'A', '국어1', '210', '이']], labels: [{ label: '학년도', value: '2027' }] }], expect: {} }
+      schedule: { ref: SREF, sheets: [{ kind: 'course', sheet: '담당 수업', header: head, rows: [['2', 'A', '국어1', '210', '이']], labels: [{ label: '학년도', value: '2027' }] }], expect: {} }
     });
     expect(r.ok).toBe(true);
     expect(r.warnings.join(' ')).toContain("'학년도' 칸을 찾지 못해");
@@ -911,29 +911,29 @@ describe('새 학년도 3회차: 이어받기·적용 뒤 오류·값 모양', (
 
   it("'2026학년도 2학기 이동반 편성'처럼 한 칸에 적힌 학년도·학기도 바꾼다", async () => {
     const head = ['학년', '블록', '이동반', '개설강의실', '교사'];
-    const f = fake({ '이동반 편성(입력)': { r0: 1, c0: 0, rows: [['2026학년도 2학기 이동반 편성'], head, ['2', 'A', '국어1', '209', '김']] } });
+    const f = fake({ '담당 수업': { r0: 1, c0: 0, rows: [['2026학년도 2학기 이동반 편성'], head, ['2', 'A', '국어1', '209', '김']] } });
     const r = await run(f, {
       year: 2027,
-      roster: {
-        ref: REF,
-        sheets: [{ kind: 'course', sheet: '이동반 편성(입력)', header: head, rows: [['2', 'A', '국어1', '210', '이']], labels: [{ label: '학년도', value: '2027' }, { label: '학기', value: '1' }] }],
+      schedule: {
+        ref: SREF,
+        sheets: [{ kind: 'course', sheet: '담당 수업', header: head, rows: [['2', 'A', '국어1', '210', '이']], labels: [{ label: '학년도', value: '2027' }, { label: '학기', value: '1' }] }],
         expect: {}
       }
     });
     expect(r.error).toBeUndefined();
-    expect(f.cells['이동반 편성(입력)']['1,0'].v).toBe('2027학년도 1학기 이동반 편성');
+    expect(f.cells['담당 수업']['1,0'].v).toBe('2027학년도 1학기 이동반 편성');
     expect(r.warnings.join(' ')).not.toContain('찾지 못해');
   });
 
   it('학년도 값 칸이 수식이면 덮어쓰지 않고 알린다', async () => {
     const head = ['학년', '블록', '이동반', '개설강의실', '교사'];
-    const f = fake({ '이동반 편성(입력)': { r0: 1, c0: 0, rows: [['학년도', { v: 2026, f: '=YEAR(TODAY())' }], head, ['2', 'A', '국어1', '209', '김']] } });
+    const f = fake({ '담당 수업': { r0: 1, c0: 0, rows: [['학년도', { v: 2026, f: '=YEAR(TODAY())' }], head, ['2', 'A', '국어1', '209', '김']] } });
     const r = await run(f, {
       year: 2027,
-      roster: { ref: REF, sheets: [{ kind: 'course', sheet: '이동반 편성(입력)', header: head, rows: [['2', 'A', '국어1', '210', '이']], labels: [{ label: '학년도', value: '2027' }] }], expect: {} }
+      schedule: { ref: SREF, sheets: [{ kind: 'course', sheet: '담당 수업', header: head, rows: [['2', 'A', '국어1', '210', '이']], labels: [{ label: '학년도', value: '2027' }] }], expect: {} }
     });
     expect(r.error).toBeUndefined();
-    expect(f.cells['이동반 편성(입력)']['1,1'].f).toBe('=YEAR(TODAY())');
+    expect(f.cells['담당 수업']['1,1'].f).toBe('=YEAR(TODAY())');
     expect(r.warnings.join(' ')).toContain('수식이라 그대로');
   });
 
