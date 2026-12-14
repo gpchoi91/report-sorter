@@ -71,7 +71,10 @@ describe('K1 실행기: 명단 학년도 표시가 없으면 파일로 명단 �
     expect(ps).toContain('RS_RUNBOOK_VERSION=18');
     const all = JSON.stringify(YEAR_STEPS);
     expect(all).not.toContain('v16');
-    expect(all).toContain('(v17)');
+    // 2회차 인수인계: 낡은 '(v17)' 대신 지금 실행 프로그램 버전(v18), 명단 맞추기 동작은 'v17부터'
+    expect(all).not.toContain('(v17)');
+    expect(all).toContain(`(v${GRAPH_RUNBOOK_VERSION})`);
+    expect(all).toContain('실행 프로그램 v17부터는');
     expect(all).toContain('학생 시트 MS 계정 앞자리');
     expect(all).toContain("3월이 되어도 명단이 아직 지난 학년도이면 켜 두어도 맞추지 않습니다");
   });

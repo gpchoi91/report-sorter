@@ -5,6 +5,8 @@
  */
 import { loadJSZip } from './zip';
 import { IStepRecord, IYearStep, YEAR_GROUPS, YEAR_STEPS } from './yearChecklist';
+import { ROLE_RECORD_FILE } from './adminRecord';
+import { SAVED_DIR, SAVED_NAME } from './savedMsgs';
 
 export interface IHandoverRole {
   /** 설정 키(표 줄 열쇠) */
@@ -38,6 +40,73 @@ export interface IHandoverInput {
   extraScopes?: { scope: string; why: string }[];
   /** 테스트 주소에서 만든 문서(제목에 표시) */
   test?: boolean;
+}
+
+export interface IHandoverFactsInput {
+  /** 운영 앱 주소(없으면 기본 안내) */
+  appLink?: string;
+  /** 앱 설정 폴더 웹 주소 */
+  settingsUrl?: string;
+  /** 보고서 저장 폴더 이름 */
+  rootFolder: string;
+  /** 기본 관리자(config.ts feedbackEmail) */
+  feedbackEmail?: string;
+  /** 학교 자료 폴더(DATA_FOLDER) */
+  dataFolder: string;
+  /** 앱 설정 최상위 폴더(APP_ROOT_FOLDER) */
+  appRootFolder: string;
+}
+
+/**
+ * 인수인계 문서 5장 '앱 운영 정보'. 화면(AdminYearChecklist)에서 쓰고, 글이 낡지 않았는지 시험에서 확인한다.
+ * 파일 이름은 코드 상수를 그대로 쓴다(2.4.x 2회차 인수인계: 권한 명단·API·배포·저장한 메시지).
+ */
+export function handoverFacts(o: IHandoverFactsInput): { label: string; value: string }[] {
+  return [
+    { label: '앱(운영)', value: o.appLink || 'Teams 앱 ‘대진고 편의 기능’ · https://gpchoi91.github.io/report-sorter/' },
+    { label: '테스트 주소', value: 'https://gpchoi91.github.io/report-sorter/staging/ (Teams 앱 ‘대진고 편의 기능(테스트)’, 관리자만. 쓰기는 ‘(테스트)’ 폴더와 나와의 채팅으로만 감)' },
+    {
+      label: '학교 전체 설정',
+      value: `앱 설정 폴더의 ‘편의 기능 설정.json’(⚙️ 관리 화면에서 바꿈). 관리자·담당자 명단은 이 파일이 아니라 같은 폴더의 ‘${ROLE_RECORD_FILE}’에 있고, 설정 파일의 명단은 사본일 뿐 권한을 주지 않습니다. 체크 기록은 같은 폴더의 ‘새 학년도 체크리스트.json’`
+    },
+    {
+      label: '권한 명단(지우지 말 것)',
+      value: `‘00. 앱 설정’ 폴더의 ‘${ROLE_RECORD_FILE}’. 앱은 기본 관리자가 저장한 판부터 시작해 믿을 수 있는 관리자·담당자가 저장한 판만 믿습니다(담당자는 자기 명단만). 그래서 이 파일을 지우거나 이름·자리를 바꾸지 말고, 앱 설정 문서 라이브러리의 버전 관리(라이브러리 설정 › 버전 관리 설정 › 주 버전 만들기)를 끄지 않습니다. 파일을 잃거나 믿을 수 없게 되면 기본 관리자만 관리 › 담당자·권한에서 다시 저장할 수 있습니다. 새 버전으로 올린 뒤 처음에는 기본 관리자가 ‘명단 옮기기 확인’을 눌러야 다른 관리자·담당자 권한이 살아납니다`
+    },
+    { label: '앱 설정 폴더', value: o.settingsUrl || '⚙️ 관리 › 파일·연결에서 확인' },
+    { label: '보고서 저장 위치', value: `SharePoint 문서 › ${o.rootFolder} › {학년도} › {학년반(담임)} › {활동명} (학년도 폴더는 3월에 저절로 바뀜)` },
+    {
+      label: '학교 자료 폴더',
+      value: `SharePoint 문서 › ${o.dataFolder}: 학생 통합 자료·선생님 통합 자료(운영). 테스트 주소는 같은 이름 뒤에 (테스트)가 붙은 폴더의 복사본. 지도별 당번표 세 파일은 ${o.appRootFolder} 바로 아래 지금 자리 그대로. 예전 명단·시간표 파일은 그 자리에 그대로 두고 앱과 연결하지 않음(읽지도 쓰지도 않음). 그래서 통합 자료가 깨지면 모든 선생님 앱이 멈춥니다`
+    },
+    { label: '학생 시트 열', value: '학번·학년·반·번호·이름·MS 계정(학년도 뒤 두 자리_지금 학번@daejin.sen.hs.kr 형식, 학년 전환 때 바뀝니다)·센스쿨 계정(학기 초에 받은 센스쿨 아이디, 없으면 빈칸, 비밀번호는 적지 않음)·동아리·비고' },
+    {
+      label: '폴더 권한',
+      value: '01. 학교 자료·01. 학교 자료(테스트): 상속을 끊고 선생님 그룹(지금은 ‘01. 교직원 라이선스’) 읽기, 관리자와 M365 간편 관리센터 담당자 편집. 지도 당번표 파일은 지금 권한 그대로. 앱이 따로 잠그는 파일: 권한 명단, 관리자 기록 폴더(관리자·담당자만), 반별 학생 상세 정보(그 반 담임과 관리자만), 연수증 파일(관리자·그 연수 담당자와 낸 선생님만). 잠금은 SharePoint 사이트 소유자인 관리자·담당자가 Teams나 웹에서 그 화면을 열 때 맞춰집니다'
+    },
+    {
+      label: '소스와 배포',
+      value: 'GitHub 저장소 gpchoi91/report-sorter. main에 올리면 테스트 주소에 반영, 운영은 GitHub › Actions › ‘운영 배포 / 되돌리기’로 올리고 되돌림(‘API 서버도 같은 버전으로 다시 올리기’ 칸을 켜면 API도 함께). API(피클·Claude 연결) 운영 배포는 main에서만, rs-api 환경 승인자가 승인해야 올라감. API 시험은 테스트 함수 앱(저장소 변수 AZURE_FUNCTIONAPP_NAME_TEST·AZURE_API_URL_TEST, 시험 키 비밀값 RS_SMOKE_KEY_TEST)에 test로 올려서 하고, 없으면 내 컴퓨터에서 RS_APP_ENV=test로 함. 배포 앱 daejin-rs-api-deploy(비밀번호 없는 페더레이션 로그인, 비밀값 AZURE_CLIENT_ID·AZURE_TENANT_ID·AZURE_SUBSCRIPTION_ID)'
+    },
+    {
+      label: 'API 서버(피클·Claude 연결)',
+      value: 'Azure 함수 앱 daejin-rs-api(리소스 그룹 rs-report-sorter, 키 기록은 Blob ‘rs-api’ 컨테이너). 함수 앱 설정 RS_TOKEN_KEY는 바꾸지 않음(바꾸면 모든 키가 못 쓰게 됨), TZ=Asia/Seoul, RS_APP_ENV=production. 떠나는 분의 키는 /setup ‘내 키 보기·지우기’나 관리자용 키 admin-key-revoke로 지움. 소유자(IAM): (인계할 때 손으로 적기)'
+    },
+    {
+      label: '기본 관리자(잠김 대비)',
+      value: `소스 config.ts의 feedbackEmail(${o.feedbackEmail || '없음'}). 권한 명단 파일이 없거나 믿을 수 없을 때도 이 계정은 관리자이고, 명단을 다시 저장할 수 있는 사람도 이 계정뿐입니다. 바꾸려면 소스를 고쳐 다시 배포한 뒤 새 기본 관리자가 담당자·권한에서 ‘명단 옮기기 확인’이나 ‘명단 다시 저장’을 누릅니다`
+    },
+    {
+      label: '예약 알림 흐름(Power Automate)',
+      value: '‘예약 알림 보내기’ 흐름 권장 설정: ‘SharePoint 항목 가져오기’ 고급 옵션 상위 개수 5000과 설정 › 페이지 매김 켜기·임계값 5000(안 하면 100개까지만 읽음), ‘각각에 적용’ 동시성 제어 켜기·병렬 3, 맨 위 반복(트리거) 동시성은 1 그대로(중복 발송 방지). 예약 알림 목록의 NotifyDate 열에 색인. 흐름은 평일 6시~18시 50분에 돌아서 오늘 알림은 18시 40분까지 건 것만 갑니다. 흐름을 다시 만들거나 넘겨줄 때 같은 값으로 맞춥니다'
+    },
+    { label: 'NEIS 인증키', value: '발급받은 계정: (인계할 때 손으로 적기, 키 자체는 적지 않음). 떠나는 분 계정의 키이면 새 관리자가 새로 받아 ⚙️ 관리 › 파일·연결에서 바꿈' },
+    {
+      label: '저장한 메시지',
+      value: `선생님마다 본인 OneDrive의 ‘${SAVED_DIR}/${SAVED_NAME}’. 예전 공유 파일(00. 앱 설정 › 사용자 설정)의 옛 판에 남은 내용은 관리자가 버전 기록 › 모든 버전 삭제로 지움`
+    },
+    { label: '오류·개선 요청', value: '앱의 📮 오류·개선 요청은 관리자에게 갑니다' }
+  ];
 }
 
 export const DOCX_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -188,7 +257,7 @@ export function buildHandoverXml(inp: IHandoverInput): string {
   body.push(
     para([
       {
-        t: '새 학년도 업무 분장대로 바꾼 뒤(그대로면 바꾸지 않고) 체크리스트의 담당자 표에서 역할마다 ‘이 담당자로 확인’을 누릅니다. 새 담당자 칸은 인계할 때 손으로 적어도 됩니다. 위치: ⚙️ 관리 › 담당자·권한',
+        t: `새 학년도 업무 분장대로 바꾼 뒤(그대로면 바꾸지 않고) 체크리스트의 담당자 표에서 역할마다 ‘이 담당자로 확인’을 누릅니다. 새 담당자 칸은 인계할 때 손으로 적어도 됩니다. 위치: ⚙️ 관리 › 담당자·권한. 명단은 앱 설정 폴더의 ‘${ROLE_RECORD_FILE}’에 저장됩니다(지우거나 이름을 바꾸지 않음).`,
         color: '595959'
       }
     ])

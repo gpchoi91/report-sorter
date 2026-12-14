@@ -21,7 +21,11 @@ import {
 } from './yearChecklist';
 import { FEATURE_TABS, featureTabs } from './guides';
 import { REQUIRED_SCOPES } from './version';
-import { buildHandoverXml, handoverFileName, handoverParts, IHandoverInput, IHandoverRole, orderedSteps, roleStatus, xmlText } from './handoverDoc';
+import { buildHandoverXml, handoverFacts, handoverFileName, handoverParts, IHandoverInput, IHandoverRole, orderedSteps, roleStatus, xmlText } from './handoverDoc';
+import { ROLE_RECORD_FILE } from './adminRecord';
+import { SAVED_DIR, SAVED_NAME } from './savedMsgs';
+import { MAX_AHEAD_DAYS } from './rooms';
+import { GRAPH_RUNBOOK_VERSION } from './graphRunbook';
 
 const COMPONENTS = path.join(__dirname, '../../../../src/webparts/reportSorter/components');
 const SERVICES = path.join(__dirname, '../../../../src/webparts/reportSorter/services');
@@ -549,5 +553,120 @@ describe('1차 검토 반영: 기록 파일·담당자 확인', () => {
   it('xmlText: \\r\\n은 \\n으로', () => expect(xmlText('a\r\nb\rc')).toBe('a\nb\nc'));
   it('문서: 평소 권한이 빈 목록이어도 표가 깨지지 않는다', () => {
     expect(wellFormed(buildHandoverXml(input({ scopes: [], extraScopes: [] })))).toBeUndefined();
+  });
+});
+
+describe('2.4.x 2회차 인수인계: 1~2회차에 바뀐 내용이 체크리스트·문서·안내에 있다', () => {
+  const step = (id: string): IYearStep => {
+    const s = YEAR_STEPS.find((x) => x.id === id);
+    expect(s).toBeTruthy();
+    return s!;
+  };
+  const all = (id: string): string => {
+    const s = step(id);
+    return [s.title, s.what, s.where, s.when || '', s.perms || '', ...(s.cautions || [])].join(' ');
+  };
+  const every = JSON.stringify(YEAR_STEPS);
+
+  it('권한 명단: 파일 이름·명단 옮기기 확인·버전 관리·경고 막대·지우지 말 것', () => {
+    const h = all('handover');
+    expect(h).toContain(ROLE_RECORD_FILE);
+    expect(h).toContain('명단 옮기기 확인');
+    expect(h).toContain('버전 관리');
+    expect(h).toMatch(/지우거나/);
+    // 설정 파일 명단은 사본일 뿐
+    expect(h).toContain('편의 기능 설정.json');
+    expect(every).not.toContain('관리자 목록이 비면');
+    // 담당자 단계: 자기 명단만, 주간 계획 부장
+    const m = all('managers');
+    expect(m).toContain(ROLE_RECORD_FILE);
+    expect(m).toContain('자기가 맡은 명단');
+    expect(m).toContain('부서 관리자');
+  });
+
+  it('API·배포·커넥터 단계(N-40~N-42)', () => {
+    const api = all('apiServer');
+    ['daejin-rs-api', 'rs-report-sorter', '내 키 보기·지우기', 'lastUsedAt', 'admin-keys-reconcile', 'fix: true', 'RS_TOKEN_KEY', 'Asia/Seoul', '장치 코드'].forEach((w) => expect(api).toContain(w));
+    const d = all('deploy');
+    ['AZURE_FUNCTIONAPP_NAME_TEST', 'AZURE_API_URL_TEST', 'RS_SMOKE_KEY_TEST', 'rs-api', 'main', 'Required reviewers', 'API 서버(피클·Claude 연결)도 같은 버전으로 다시 올리기'].forEach((w) => expect(d).toContain(w));
+    const c = all('connector');
+    ['/setup/callback', '공용 클라이언트 흐름 허용', 'RS_MCP_REDIRECTS'].forEach((w) => expect(c).toContain(w));
+    // 통합 전환 ②: API 시험은 테스트 함수 앱(없으면 내 컴퓨터)
+    expect(all('integratedSwitch')).toContain('AZURE_FUNCTIONAPP_NAME_TEST');
+  });
+
+  it('주간 업무 계획 단계(N-39)는 사람 묶음에 있고 부서 공간 뒤에 온다', () => {
+    const w = step('weeklyPlan');
+    expect(w.group).toBe('people');
+    expect(w.where).toContain('주간 업무 계획');
+    const ids = orderedSteps().map((x) => x.id);
+    expect(ids.indexOf('weeklyPlan')).toBeGreaterThan(ids.indexOf('deptSpaces'));
+  });
+
+  it('실행 프로그램 버전은 상수를 따르고, 돌아가기 주의에 2.3.6 차이를 적는다', () => {
+    expect(all('integratedSwitch')).toContain(`(v${GRAPH_RUNBOOK_VERSION})`);
+    expect(all('runnerTasks')).toContain(`v${GRAPH_RUNBOOK_VERSION}`);
+    expect(all('runnerTasks')).toContain(ROLE_RECORD_FILE);
+    const r = all('integratedSwitch');
+    expect(r).toContain('2.3.6');
+    expect(r).toContain('저장한 메시지');
+    expect(r).toContain('대표 비밀번호');
+  });
+
+  it('잠금(학생 상세 정보·연수증·관리자 기록 폴더)과 연수 확인 경고', () => {
+    expect(all('studentDetails')).toContain('담임 이메일이 비어 있는 반');
+    expect(all('trainingDepts')).toContain('다시 확인 필요');
+    expect(all('trainingDepts')).toContain('5분마다');
+    expect(all('managers')).toContain('관리자 기록 폴더');
+    const e = all('enrollAccounts');
+    expect(e).toContain('막은 날 직접 확인함');
+    expect(e).toContain('글자 그대로');
+  });
+
+  it('예약 알림·당번·시험·설문·특별실', () => {
+    expect(every).not.toMatch(/상위 개수 500(?!0)/);
+    const ch = all('channels');
+    ['상위 개수 5000', '페이지 매김', 'NotifyDate', '감독배정표'].forEach((w) => expect(ch).toContain(w));
+    const dp = all('dutyPlan');
+    expect(dp).toContain('6시 40분');
+    expect(dp).toContain('앞 평일');
+    expect(all('features')).toContain('Microsoft Forms');
+    expect(all('rooms')).toContain(`${MAX_AHEAD_DAYS}일`);
+    expect(all('rooms')).toContain('지난 예약');
+  });
+
+  it('저장한 메시지는 각 선생님 OneDrive, 옛 판 정리, NEIS 키 발급 계정(N-45)', () => {
+    const u = all('userFiles');
+    expect(u).toContain(`${SAVED_DIR}/${SAVED_NAME}`);
+    expect(u).toContain('모든 버전 삭제');
+    expect(all('neisCal')).toContain('누구 계정으로 받았는지');
+  });
+
+  it('handoverFacts: 낡은 값이 없고 새 사실이 있다', () => {
+    const f = handoverFacts({ rootFolder: '보고서', feedbackEmail: 'boss@x.kr', dataFolder: 'D', appRootFolder: 'R' });
+    const txt = f.map((x) => `${x.label}: ${x.value}`).join('\n');
+    expect(txt).not.toMatch(/상위 개수 500(?!0)/);
+    expect(txt).not.toContain('관리자 목록이 비면');
+    expect(txt).not.toContain('시험은 내 컴퓨터에서 RS_APP_ENV=test)');
+    [ROLE_RECORD_FILE, '명단 옮기기 확인', '버전 관리', 'boss@x.kr', 'AZURE_FUNCTIONAPP_NAME_TEST', 'RS_TOKEN_KEY', 'Asia/Seoul', 'NEIS 인증키', `${SAVED_DIR}/${SAVED_NAME}`, '페이지 매김', '보고서'].forEach((w) =>
+      expect(txt).toContain(w)
+    );
+    // 라벨이 겹치지 않는다
+    expect(new Set(f.map((x) => x.label)).size).toBe(f.length);
+    // 문서에 넣어도 올바른 XML
+    expect(wellFormed(buildHandoverXml(input({ facts: f })))).toBeUndefined();
+    expect(buildHandoverXml(input())).toContain(ROLE_RECORD_FILE);
+  });
+
+  it('화면은 handoverFacts를 쓰고 관리 안내는 권한 명단을 말한다(번호 4가 빠지지 않음)', () => {
+    const ui = fs.readFileSync(path.join(COMPONENTS, 'AdminYearChecklist.tsx'), 'utf8');
+    expect(ui).toContain('facts: handoverFacts(');
+    expect(ui).not.toContain('상위 개수 500,');
+    const g = fs.readFileSync(path.join(COMPONENTS, 'AdminGuide.tsx'), 'utf8');
+    expect(g).toContain('{ROLE_RECORD_FILE}');
+    expect(g).not.toContain('이 파일을 지우면 config.ts의 feedbackEmail');
+    expect(g).toContain('<h4>4. 설정과 소스</h4>');
+    expect(g).not.toContain('<h4>5. ');
+    expect(g).toContain('페이지 매김 켜기, 임계값 5000');
   });
 });
