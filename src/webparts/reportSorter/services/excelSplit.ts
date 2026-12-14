@@ -465,7 +465,7 @@ function copyMergesWithin(src: Worksheet, dst: Worksheet, maxRow: number): void 
   });
 }
 
-function copyWholeSheet(src: Worksheet, dst: Worksheet, stats?: ISplitStats): void {
+export function copyWholeSheet(src: Worksheet, dst: Worksheet, stats?: ISplitStats): void {
   copySheetFrame(src, dst);
   for (let r = 1; r <= src.rowCount; r++) copyRow(src, dst, r, r, stats);
   copyMergesWithin(src, dst, Number.MAX_SAFE_INTEGER);

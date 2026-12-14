@@ -1,6 +1,7 @@
 import { IHomeroom, IStudent } from './classify';
 import { buildTimetable } from './timetable';
 import { parseSchedule } from './schedule';
+import { joinClubCell, splitClubCell } from './roster';
 
 /**
  * 새 학년도 바꾸기(관리 › 새 학년도 바꾸기)의 순수 함수: 올린 엑셀 시트 알아보기, 읽기, 검사, 미리 보기, 바꿀 줄 만들기.
@@ -95,15 +96,27 @@ const hasAll = (h: string[], names: string[]): boolean => names.every((n) => h.m
 const COURSE_TEACHER = ['교사', '담당 교사', '담당교사', '교사명'].map(norm);
 const isCourseHead = (h: string[]): boolean => hasAll(h, ['학년', '블록', '이동반', '개설강의실']) && h.map(norm).some((x) => COURSE_TEACHER.indexOf(x) >= 0);
 const isEnrollHead = (h: string[]): boolean => hasAll(h, ['반', '번호', '개설강의실']) && has(h, 'name') && !hasAll(h, ['블록', '이동반']);
-const isClubHead = (h: string[]): boolean => has(h, 'club') && has(h, 'name') && (has(h, 'id') || (has(h, 'grade') && has(h, 'cls') && has(h, 'num')));
+/**
+ * 학생 통합 자료 '학생' 시트 모양: 학년·반·번호·이름에 계정 또는 학번이 함께 있음(동아리 열이 있어도 학생 명단).
+ * 학생 동아리 편성(학번·이름·동아리명)과 헷갈리지 않게 동아리 편성보다 먼저 본다.
+ */
+const isIntegratedStudentHead = (h: string[]): boolean =>
+  has(h, 'name') && has(h, 'grade') && has(h, 'cls') && has(h, 'num') && (has(h, 'email') || has(h, 'id')) && !hasAll(h, ['개설강의실']);
+const isClubHead = (h: string[]): boolean => has(h, 'club') && has(h, 'name') && (has(h, 'id') || (has(h, 'grade') && has(h, 'cls') && has(h, 'num'))) && !isIntegratedStudentHead(h);
 /** 동아리 목록(2.3.0): 동아리마다 한 줄, 학생 칸 없음 */
 const isClubListHead = (h: string[]): boolean => has(h, 'club') && (has(h, 'clubTeacher') || has(h, 'clubPlace')) && !has(h, 'name') && !has(h, 'id');
 const isHomeroomHead = (h: string[]): boolean => has(h, 'grade') && has(h, 'cls') && has(h, 'teacher') && !has(h, 'name');
 const isStudentHead = (h: string[]): boolean =>
-  has(h, 'name') && (has(h, 'id') || (has(h, 'grade') && has(h, 'cls') && has(h, 'num'))) && !hasAll(h, ['개설강의실']) && !has(h, 'club');
+  isIntegratedStudentHead(h) || (has(h, 'name') && (has(h, 'id') || (has(h, 'grade') && has(h, 'cls') && has(h, 'num'))) && !hasAll(h, ['개설강의실']) && !has(h, 'club'));
 
-/** 시트가 어떤 자료인지 알아본다(모르면 undefined) */
-export function detectKind(rows: string[][]): NyKind | undefined {
+/** 통합 자료의 시트 이름 → 종류(머리글이 그 종류로도 읽힐 때만 씀) */
+const SHEET_HINT: { [name: string]: NyKind } = { 학생: 'student', '반·담임': 'homeroom', 반담임: 'homeroom', 수강: 'enroll', '담당 수업': 'course', 담당수업: 'course' };
+
+/** 시트가 어떤 자료인지 알아본다(모르면 undefined). sheet: 시트 이름(통합 자료의 '학생'·'반·담임'·'수강'·'담당 수업'이면 그 종류를 먼저 봄) */
+export function detectKind(rows: string[][], sheet?: string): NyKind | undefined {
+  const hint = sheet !== undefined ? SHEET_HINT[sheet.trim()] || SHEET_HINT[sheet.replace(/\s/g, '')] : undefined;
+  const byHint: Partial<Record<NyKind, (h: string[]) => boolean>> = { student: isStudentHead, homeroom: isHomeroomHead, enroll: isEnrollHead, course: isCourseHead };
+  if (hint && byHint[hint] && headerRow(rows, byHint[hint]!) >= 0) return hint;
   const tests: [NyKind, (h: string[]) => boolean][] = [
     ['course', isCourseHead],
     ['enroll', isEnrollHead],
@@ -215,7 +228,8 @@ export function readStudents(rows: string[][]): { list: INyStudent[]; issues: IN
     email: colOf(H, 'email'),
     birth: colOf(H, 'birth'),
     phone: colOf(H, 'phone'),
-    parentPhone: colOf(H, 'parentPhone')
+    parentPhone: colOf(H, 'parentPhone'),
+    club: colOf(H, 'club')
   };
   // 나이스 명단은 '학적상태'·'비고' 열에 전출·휴학을 적기도 한다
   // 학적상태 계열 열은 낱말이 들어 있으면, '비고'는 전출·자퇴 등으로 시작할 때만 본다('체육 면제', '작년에 전학 옴'은 아님)
@@ -264,6 +278,8 @@ export function readStudents(rows: string[][]): { list: INyStudent[]; issues: IN
       birth: birthText(at(c.birth)) || undefined,
       phone: phoneText(at(c.phone)) || undefined,
       parentPhone: /\d{3,}/.test(pp) ? phoneText(pp) : undefined,
+      // 동아리 칸(학생 통합 자료): 비었으면 아직 정하지 않은 것
+      ...(joinClubCell(splitClubCell(at(c.club))) ? { club: joinClubCell(splitClubCell(at(c.club))) } : {}),
       row: r + 1,
       raw: rawOf(H, row)
     });
@@ -712,11 +728,30 @@ export interface INyRecord {
   raw: { [h: string]: string };
 }
 
-export function studentRecords(list: INyStudent[]): INyRecord[] {
+/**
+ * keepClubs: 지금 '학생' 시트의 동아리 칸(학번 → 이름·동아리). 올린 파일에 동아리 열이 없으면
+ * 학번과 이름이 같은 학생의 지금 동아리를 그대로 남긴다(전입생만 더해 다시 올려도 앱에서 넣은 동아리가 지워지지 않게).
+ */
+export function studentRecords(list: INyStudent[], keepClubs?: { [id: string]: { name: string; club: string } }): INyRecord[] {
   return list
     .slice()
     .sort((a, b) => a.grade - b.grade || a.cls - b.cls || a.num - b.num)
-    .map((s) => ({ known: { id: s.id, grade: s.grade, cls: s.cls, num: s.num, name: s.name, email: s.email || '' }, raw: s.raw }));
+    .map((s) => {
+      const known: INyRecord['known'] = { id: s.id, grade: s.grade, cls: s.cls, num: s.num, name: s.name, email: s.email || '' };
+      const upHasClub = ALIAS.club.some((a) => Object.prototype.hasOwnProperty.call(s.raw, norm(a)));
+      const keep = !upHasClub && keepClubs ? keepClubs[s.id] : undefined;
+      if (keep && keep.club && keep.name.replace(/\s/g, '') === s.name.replace(/\s/g, '')) known.club = keep.club;
+      return { known, raw: s.raw };
+    });
+}
+
+/** 지금 '학생' 시트 줄에서 학번 → 이름·동아리(동아리 칸이 찬 학생만) */
+export function clubsInStudentSheet(rows: string[][]): { [id: string]: { name: string; club: string } } {
+  const out: { [id: string]: { name: string; club: string } } = {};
+  readStudents(rows).list.forEach((s) => {
+    if (s.club) out[s.id] = { name: s.name, club: s.club };
+  });
+  return out;
 }
 
 export function homeroomRecords(list: INyHomeroom[]): INyRecord[] {

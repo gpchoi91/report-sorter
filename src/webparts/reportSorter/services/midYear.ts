@@ -1,6 +1,7 @@
 import { loadWorkbook, sheetToRows } from './excelSplit';
 import { CLUB_LIST_SHEET, CLUB_MEMBER_SHEET, CLUB_SHEET, DETAIL_SHEET, IClubInfo, IClubRow, IStudentDetail, clubKey, parseClubList, parseClubs, parseStudentDetails } from './myClass';
 import { detectKind, targetHeader } from './newYear';
+import { splitClubCell } from './roster';
 
 /**
  * ⚙️ 관리 › 새 학년도·학생 자료 › 학기 중 다시 올리기(1.77.0).
@@ -50,6 +51,38 @@ export async function readMidUpload(files: { name: string; buf: ArrayBuffer }[])
   return midUploadFromSheets(sheets);
 }
 
+/** 학생 시트의 동아리 칸(학번·학년·반·번호·이름·동아리): 칸이 찬 학생만, 여러 동아리는 한 줄씩 */
+export function studentSheetClubs(rows: string[][]): IClubRow[] {
+  let h = -1;
+  for (let r = 0; r < Math.min(rows.length, 30) && h < 0; r++) {
+    const t = (rows[r] || []).map(key);
+    if (t.indexOf('동아리') >= 0 && (t.indexOf('이름') >= 0 || t.indexOf('성명') >= 0) && (t.indexOf('학번') >= 0 || (t.indexOf('학년') >= 0 && t.indexOf('반') >= 0 && t.indexOf('번호') >= 0))) h = r;
+  }
+  if (h < 0) return [];
+  const H = rows[h].map(key);
+  const at = (row: string[], ...names: string[]): string => {
+    for (const n of names) {
+      const i = H.indexOf(n);
+      if (i >= 0) return String(row[i] || '').trim();
+    }
+    return '';
+  };
+  const pad = (n: number): string => (n < 10 ? `0${n}` : String(n));
+  const out: IClubRow[] = [];
+  for (let r = h + 1; r < rows.length; r++) {
+    const row = rows[r] || [];
+    let id = at(row, '학번').replace(/\s/g, '');
+    const g = numOf(at(row, '학년'));
+    const c = numOf(at(row, '반'));
+    const n = numOf(at(row, '번호'));
+    if (!/^\d{5}$/.test(id) && !isNaN(g) && !isNaN(c) && !isNaN(n)) id = `${g}${pad(c)}${pad(n)}`;
+    const name = at(row, '이름', '성명');
+    if (!/^\d{5}$/.test(id) || !name) continue;
+    splitClubCell(at(row, '동아리', '동아리명')).forEach((club) => out.push({ id, name, club, teachers: [] }));
+  }
+  return out;
+}
+
 export function midUploadFromSheets(sheets: { file: string; sheet: string; rows: string[][] }[]): IMidUpload {
   const out: IMidUpload = { details: [], clubs: [], clubList: [], used: [], warnings: [] };
   const enrollParts: { rows: string[][]; from: string }[] = [];
@@ -81,6 +114,12 @@ export function midUploadFromSheets(sheets: { file: string; sheet: string; rows:
         out.details.push(...r.list);
         out.warnings.push(...r.warnings);
         out.used.push(`${where}: 학생 정보 ${r.list.length}명`);
+        // 학생 통합 자료 '학생' 시트를 그대로 올렸으면 동아리 칸이 찬 학생의 동아리도 함께(빈 칸은 '아직 안 정함'이라 건너뜀)
+        const cl = studentSheetClubs(s.rows);
+        if (cl.length) {
+          out.clubs.push(...cl);
+          out.used.push(`${where}: 동아리 칸 ${cl.length}줄`);
+        }
       } else if (kind === 'club') {
         const r = parseClubs(s.rows);
         if (!r.list.length) continue;

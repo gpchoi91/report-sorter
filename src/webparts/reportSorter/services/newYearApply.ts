@@ -1,5 +1,5 @@
 import { Graph, IN_UNIT_TEST, friendlyError, inWorkbookSession, isStatus } from './graph';
-import { IAppConfig, IAppData, IAppSettings, fileLink, scheduleFilePath } from './config';
+import { FILE_LABEL, IAppConfig, IAppData, IAppSettings, SHEET_FILE, fileLink, scheduleFilePath } from './config';
 import { IStoreLocation } from './store';
 import { colName, rangeStart } from './enrollment';
 import { parseHomerooms, parseStudents } from './roster';
@@ -11,10 +11,14 @@ import { loadExcelJS, loadWorkbook, sheetToRows } from './excelSplit';
 import { CLUB_LIST_FILE, CLUB_LIST_HEADERS, CLUB_MEMBER_FILE, CLUB_MEMBER_HEADERS, DETAIL_FOLDER, DETAIL_HEADERS, getDetailWriter, targetHeader } from './newYear';
 import { CLUB_LIST_SHEET, CLUB_MEMBER_SHEET, clubListRows } from './myClass';
 import { readClubs } from './myClassStore';
+import { mergeGridSheets } from './gridMerge';
 
 /**
- * 새 학년도 바꾸기의 쓰기: 보관본 만들기 → 명단 엑셀 시트 내용 교체(같은 파일, 엑셀 온라인 API) → 시간표 파일 내용 교체
+ * 새 학년도 바꾸기의 쓰기. 두 통합 자료(학생 통합 자료·선생님 통합 자료)만 바꾼다.
+ * 보관본 만들기(바꾸는 파일마다) → 선생님 통합 자료의 시간표 격자 시트 넣기(파일 전체 쓰기, 다른 시트는 그대로)
+ * → 시트 내용 교체(엑셀 온라인 API: 학생 통합 자료의 반·담임·학생·수강, 선생님 통합 자료의 담당 수업)
  * → 다시 읽어 확인(다르면 보관본으로 자동 되돌림) → 기록. 되돌리기 단추는 보관본 내용을 원래 파일에 다시 쓴다.
+ * 어느 시트가 어느 파일에 있는지는 config.ts SHEET_FILE을 따른다.
  */
 
 export interface INyFileRef {
@@ -35,22 +39,35 @@ export type NySheetKind = 'homeroom' | 'student' | 'course' | 'enroll';
 export interface INySheetPlan {
   kind: NySheetKind;
   sheet: string;
-  /** 미리 볼 때 읽은 명단 엑셀 시트의 머리글(바꾸기 직전 다시 읽어 같은지 본다) */
+  /** 미리 볼 때 읽은 통합 자료 시트의 머리글(바꾸기 직전 다시 읽어 같은지 본다) */
   header: string[];
   rows: string[][];
-  /** 머리글 위 '학년도'·'학기' 칸처럼 함께 바꿀 칸(이동반 편성) */
+  /** 머리글 위 '학년도'·'학기' 칸처럼 함께 바꿀 칸(담당 수업) */
   labels?: { label: string; value: string }[];
 }
 
+/** 바꾼 것 이름(기록에 남음. '학생 명단'은 우리 반 명단 학년도를 정하는 데 쓰니 바꾸지 않는다) */
+export const PART_LABEL: Record<NySheetKind, string> = { homeroom: '담임 명단', student: '학생 명단', course: '수업(담당 수업)', enroll: '수업(수강)' };
+
 export interface INyPlan {
   year: number;
+  /** 학생 통합 자료(반·담임·학생·수강 시트). expect.courses는 담당 수업과 수강을 함께 읽어 센 수업 수 */
   roster?: { ref: INyFileRef; sheets: INySheetPlan[]; expect: { homerooms?: number; students?: number; courses?: number } };
-  schedule?: { ref: INyFileRef; buf: ArrayBuffer; expect: { teachers: number; classes: number } };
+  /**
+   * 선생님 통합 자료. buf: 올린 시간표 파일(교사·학급 격자 시트만 지금 파일에 바꿔 넣음),
+   * sheets: 담당 수업 시트. expect는 buf가 있을 때 격자의 교사·학급 수
+   */
+  schedule?: { ref: INyFileRef; buf?: ArrayBuffer; sheets?: INySheetPlan[]; expect: { teachers?: number; classes?: number } };
   /** 동아리 목록 줄(머리글 빼고, 동아리명·담당 교사·담당 교사 이메일·수업 위치). 없으면 지금 목록 그대로 */
   clubList?: string[][];
   /** 학생 동아리 편성 줄(머리글 빼고, 학번·이름·동아리명) */
   clubMembers?: string[][];
   details?: { grade: number; cls: number; rows: string[][] }[];
+}
+
+/** 시트 계획을 파일별로 나눈다(SHEET_FILE: 담당 수업은 선생님 통합 자료, 나머지는 학생 통합 자료) */
+export function routeSheets(sheets: INySheetPlan[]): { roster: INySheetPlan[]; schedule: INySheetPlan[] } {
+  return { roster: sheets.filter((s) => SHEET_FILE[s.kind] === 'roster'), schedule: sheets.filter((s) => SHEET_FILE[s.kind] === 'schedule') };
 }
 
 export interface INyBackup {
@@ -111,7 +128,7 @@ export function withHistory(s: IAppSettings, list: INyHistory[]): IAppSettings {
   return { ...s, newYear: { history: kept } };
 }
 
-/** 명단·시간표 파일의 위치(공유 링크가 있으면 링크로, 없으면 기본 경로로) */
+/** 학생·선생님 통합 자료 파일의 위치(공유 링크가 있으면 링크로, 없으면 기본 경로로) */
 export async function fileRef(graph: Graph, cfg: IAppConfig, data: Pick<IAppData, 'rosterDriveId' | 'settings'>, kind: 'roster' | 'schedule'): Promise<INyFileRef> {
   const link = fileLink(cfg, data.settings, kind);
   let driveId: string;
@@ -123,7 +140,7 @@ export async function fileRef(graph: Graph, cfg: IAppConfig, data: Pick<IAppData
   } else {
     const path = kind === 'roster' ? cfg.rosterFilePath : scheduleFilePath(cfg);
     const it = await graph.getItemByPath(data.rosterDriveId, path);
-    if (!it) throw new Error(`${kind === 'roster' ? '명단' : '시간표'} 엑셀을 찾지 못했습니다(${path}).`);
+    if (!it) throw new Error(`${FILE_LABEL[kind]} 파일을 찾지 못했습니다(${path}).`);
     driveId = data.rosterDriveId;
     id = it.id;
   }
@@ -488,9 +505,9 @@ async function sameRows(book: Book, sp: INySheetPlan, warns: string[]): Promise<
   return undefined;
 }
 
-/** 명단 엑셀을 다시 읽어 쓴 내용·담임·학생·수업 수가 미리 본 것과 같은지 본다(다르면 그 까닭). 학년도·학기가 안 맞으면 warns에 */
-async function verifyRoster(book: Book, cfg: IAppConfig, plan: NonNullable<INyPlan['roster']>, warns: string[]): Promise<string | undefined> {
-  for (const sp of plan.sheets) {
+/** 바꾼 시트마다 수식 열·학년도·학기 칸까지 다시 읽어 본다(다르면 그 까닭) */
+async function sameSheets(book: Book, sheets: INySheetPlan[], warns: string[]): Promise<string | undefined> {
+  for (const sp of sheets) {
     const bad = await sameRows(book, sp, warns);
     if (bad) return bad;
     // 학년도·학기 칸을 바꿨으면 앱이 읽는 방법으로 다시 읽어 본다
@@ -502,22 +519,41 @@ async function verifyRoster(book: Book, cfg: IAppConfig, plan: NonNullable<INyPl
       }
     }
   }
-  const by = (k: NySheetKind): INySheetPlan | undefined => plan.sheets.find((s) => s.kind === k);
-  const hr = by('homeroom');
-  if (hr && plan.expect.homerooms !== undefined) {
-    const n = parseHomerooms(await book.rows(hr.sheet)).length;
-    if (n !== plan.expect.homerooms) return `담임 명단이 ${plan.expect.homerooms}명이어야 하는데 ${n}명으로 읽혔습니다.`;
+  return undefined;
+}
+
+/**
+ * 두 통합 자료를 다시 읽어 쓴 내용·담임·학생·수업 수가 미리 본 것과 같은지 본다(다르면 그 까닭). 학년도·학기가 안 맞으면 warns에.
+ * 수업 수는 선생님 통합 자료의 담당 수업과 학생 통합 자료의 수강·학생을 함께 읽어 센다
+ */
+async function verifySheets(rbook: Book | undefined, sbook: Book | undefined, cfg: IAppConfig, plan: INyPlan, warns: string[]): Promise<string | undefined> {
+  const rs = (plan.roster && plan.roster.sheets) || [];
+  const ss = (plan.schedule && plan.schedule.sheets) || [];
+  if (sbook) {
+    const bad = await sameSheets(sbook, ss, warns);
+    if (bad) return bad;
   }
-  const st = by('student');
-  let students = st ? parseStudents(await book.rows(st.sheet)) : undefined;
-  if (st && plan.expect.students !== undefined && students!.length !== plan.expect.students)
-    return `학생 명단이 ${plan.expect.students}명이어야 하는데 ${students!.length}명으로 읽혔습니다.`;
-  const co = by('course');
-  const en = by('enroll');
-  if (co && en && plan.expect.courses !== undefined) {
-    if (!students) students = parseStudents(await book.rows(cfg.studentSheet));
-    const tt = buildTimetable(await book.rows(co.sheet), await book.rows(en.sheet), students);
-    if (tt.courses.length !== plan.expect.courses) return `수업이 ${plan.expect.courses}개여야 하는데 ${tt.courses.length}개로 읽혔습니다.`;
+  if (rbook) {
+    const bad = await sameSheets(rbook, rs, warns);
+    if (bad) return bad;
+  }
+  const expect = (plan.roster && plan.roster.expect) || {};
+  const by = (list: INySheetPlan[], k: NySheetKind): INySheetPlan | undefined => list.find((s) => s.kind === k);
+  const hr = by(rs, 'homeroom');
+  if (rbook && hr && expect.homerooms !== undefined) {
+    const n = parseHomerooms(await rbook.rows(hr.sheet)).length;
+    if (n !== expect.homerooms) return `담임이 ${expect.homerooms}명이어야 하는데 ${n}명으로 읽혔습니다.`;
+  }
+  const st = by(rs, 'student');
+  let students = rbook && st ? parseStudents(await rbook.rows(st.sheet)) : undefined;
+  if (st && students && expect.students !== undefined && students.length !== expect.students)
+    return `학생이 ${expect.students}명이어야 하는데 ${students.length}명으로 읽혔습니다.`;
+  const co = by(ss, 'course');
+  const en = by(rs, 'enroll');
+  if (sbook && rbook && co && en && expect.courses !== undefined) {
+    if (!students) students = parseStudents(await rbook.rows(cfg.studentSheet));
+    const tt = buildTimetable(await sbook.rows(co.sheet), await rbook.rows(en.sheet), students);
+    if (tt.courses.length !== expect.courses) return `수업이 ${expect.courses}개여야 하는데 ${tt.courses.length}개로 읽혔습니다.`;
     warns.push(...(tt.warnings || []));
   }
   return undefined;
@@ -555,9 +591,9 @@ export async function sheetBook(headers: string[], rows: string[][], sheet: stri
 }
 
 /**
- * 바꾸기. 순서: 파일이 그사이 바뀌었는지 확인 → 보관본 → '바꾸는 중' 기록 저장 → 명단 시트 교체 → 다시 읽어 확인
- * → 시간표 교체·확인 → 동아리·학생 상세 → 결과(기록은 화면이 '끝남'으로 저장).
- * 명단·시간표 단계에서 실패하면 쓰기를 시작한 파일만 보관본 내용으로 되돌린다.
+ * 바꾸기. 순서: 두 파일이 그사이 바뀌었는지 확인 → 바꾸는 파일마다 보관본 → '바꾸는 중' 기록 저장
+ * → 선생님 통합 자료에 시간표 격자 넣기·확인 → 시트 교체(두 파일) → 다시 읽어 확인 → 동아리·학생 상세 → 결과(기록은 화면이 '끝남'으로 저장).
+ * 파일을 바꾸는 단계에서 실패하면 쓰기를 시작한 파일만 보관본 내용으로 되돌린다.
  * saveRunning: 보관본을 만든 뒤 '바꾸는 중' 기록을 저장한다. 저장하지 못하면 아무것도 바꾸지 않는다
  * (중간에 창을 닫아도 다음에 열 때 되돌리기 단추가 보이게, 확인자 1회차).
  */
@@ -608,20 +644,31 @@ export async function applyPlan(
   try {
     // 1) 그사이 바뀌었나(eTag가 없으면 비교할 수 없으니 막는다)
     step('파일이 그사이 바뀌었는지 확인하는 중…');
+    const misplaced = [
+      ...(plan.roster ? plan.roster.sheets.filter((s) => SHEET_FILE[s.kind] !== 'roster') : []),
+      ...(plan.schedule && plan.schedule.sheets ? plan.schedule.sheets.filter((s) => SHEET_FILE[s.kind] !== 'schedule') : [])
+    ];
+    if (misplaced.length)
+      throw new Error(`'${misplaced[0].sheet}' 시트는 ${FILE_LABEL[SHEET_FILE[misplaced[0].kind]]}에 있어야 합니다. 미리 보기를 다시 해 주세요.`);
     const now: { roster?: INyFileRef; schedule?: INyFileRef } = {};
     if (plan.roster) now.roster = await fileRef(graph, cfg, data, 'roster');
     if (plan.schedule) now.schedule = await fileRef(graph, cfg, data, 'schedule');
+    if (now.roster && now.schedule && now.roster.driveId === now.schedule.driveId && now.roster.id === now.schedule.id)
+      throw new Error(`${FILE_LABEL.roster}와 ${FILE_LABEL.schedule}가 같은 파일로 연결되어 있습니다. 관리 › 파일·연결에서 두 파일을 따로 연결해 주세요.`);
     const changed = (a: INyFileRef | undefined, b: INyFileRef | undefined): boolean => !!a && !!b && (a.id !== b.id || !a.eTag || !b.eTag || a.eTag !== b.eTag);
-    if (changed(now.roster, plan.roster && plan.roster.ref)) throw new NyChangedError('미리 본 뒤 명단 엑셀이 바뀌었습니다(누가 고쳤거나 연결된 파일이 바뀜).');
-    if (changed(now.schedule, plan.schedule && plan.schedule.ref)) throw new NyChangedError('미리 본 뒤 시간표 엑셀이 바뀌었습니다.');
+    if (changed(now.roster, plan.roster && plan.roster.ref))
+      throw new NyChangedError(`미리 본 뒤 ${FILE_LABEL.roster}가 바뀌었습니다(누가 고쳤거나 연결된 파일이 바뀜).`);
+    if (changed(now.schedule, plan.schedule && plan.schedule.ref)) throw new NyChangedError(`미리 본 뒤 ${FILE_LABEL.schedule}가 바뀌었습니다(누가 고쳤거나 연결된 파일이 바뀜).`);
 
-    // 2) 보관본
+    // 2) 보관본(바꾸는 파일마다)
+    const current: { roster?: ArrayBuffer; schedule?: ArrayBuffer } = {};
     for (const k of ['roster', 'schedule'] as const) {
       const ref = now[k];
       if (!ref) continue;
-      const what = k === 'roster' ? '명단 엑셀' : '시간표 엑셀';
+      const what = FILE_LABEL[k];
       step(`${what} 보관본 만드는 중…`);
       const buf = await downloadRef(graph, ref);
+      current[k] = buf;
       const b = await saveBackup(graph, ref, buf, label);
       backups.push({ kind: k, driveId: ref.driveId, id: b.id, name: b.name, webUrl: b.webUrl, target: { driveId: ref.driveId, id: ref.id, name: ref.name, webUrl: ref.webUrl } });
       restores.push({ ref, buf, what, touched: false });
@@ -658,14 +705,20 @@ export async function applyPlan(
       }
     }
 
-    // 3) 시간표(한 번에 바꾸는 파일이라 먼저: 잠겨서 실패하면 아무것도 바뀌지 않음)
-    if (plan.schedule && now.schedule) {
-      step('시간표 엑셀 바꾸는 중…');
+    // 3) 시간표 격자(파일 전체를 한 번에 쓰므로 시트 쓰기보다 먼저: 잠겨서 실패하면 아무것도 바뀌지 않음).
+    //    지금 선생님 통합 자료에 교사·학급 시간표 시트만 바꿔 넣고 다른 시트는 그대로 둔다
+    const splan = plan.schedule;
+    if (splan && splan.buf && now.schedule && current.schedule) {
       const sref = now.schedule;
+      step(`${FILE_LABEL.schedule}에 시간표 넣는 중…`);
+      const merged = await mergeGridSheets(current.schedule, splan.buf, sref.name);
+      // 내려받은 뒤 그사이 누가 고쳤으면 그 내용을 덮어쓰게 되므로 막는다
+      const cur = await graph.call<{ eTag?: string }>('GET', `/drives/${sref.driveId}/items/${sref.id}?$select=eTag`).catch(() => undefined);
+      if (!cur || !cur.eTag || cur.eTag !== sref.eTag) throw new NyChangedError(`시간표를 넣는 사이 ${FILE_LABEL.schedule}가 바뀌었습니다.`);
       try {
         await retryLocked(
-          () => graph.replaceContent(sref.driveId, sref.id, plan.schedule!.buf),
-          (n) => step(`시간표 엑셀이 잠겨 있어(누가 열어 둠) 다시 해 보는 중…(${n}번째)`)
+          () => graph.replaceContent(sref.driveId, sref.id, merged.buf),
+          (n) => step(`${FILE_LABEL.schedule}가 잠겨 있어(누가 열어 둠) 다시 해 보는 중…(${n}번째)`)
         );
       } catch (e) {
         // 거절(4xx)이 아니면 서버에는 바뀌었을 수 있으니 복구 대상으로 본다(같은 내용으로 되돌려도 해가 없음)
@@ -674,53 +727,68 @@ export async function applyPlan(
         throw e;
       }
       touch(sref);
-      const count = async (): Promise<{ t: number; c: number }> => {
+      const count = async (): Promise<{ t: number; c: number; lost: string[] }> => {
         const wb = await loadWorkbook('schedule.xlsx', await downloadRef(graph, sref));
         const sc = parseSchedule(wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w) })));
-        return { t: sc.teacher ? sc.teacher.rows.length : 0, c: sc.cls ? sc.cls.rows.length : 0 };
+        const names = wb.worksheets.map((w) => w.name);
+        return { t: sc.teacher ? sc.teacher.rows.length : 0, c: sc.cls ? sc.cls.rows.length : 0, lost: merged.kept.filter((x) => names.indexOf(x) < 0) };
       };
+      const wantT = splan.expect.teachers !== undefined ? splan.expect.teachers : merged.teachers;
+      const wantC = splan.expect.classes !== undefined ? splan.expect.classes : merged.classes;
+      const off = (n: { t: number; c: number; lost: string[] }): boolean => n.t !== wantT || n.c !== wantC || n.lost.length > 0;
       let n = await count();
       // 바로 받으면 옛 내용이 올 수 있어, 다르면 잠깐 기다렸다 한 번 더 받아 본다(1.90.2)
-      for (let i = 0; i < 2 && (n.t !== plan.schedule.expect.teachers || n.c !== plan.schedule.expect.classes); i++) {
+      for (let i = 0; i < 2 && off(n); i++) {
         await new Promise((resolve) => setTimeout(resolve, verifyWait.ms * (i + 1)));
         n = await count();
       }
-      const t = n.t;
-      const c = n.c;
-      if (t !== plan.schedule.expect.teachers || c !== plan.schedule.expect.classes)
-        throw new Error(`바꾼 시간표를 다시 읽어 보니 교사 ${t}명·학급 ${c}개입니다(미리 본 것: 교사 ${plan.schedule.expect.teachers}명·학급 ${plan.schedule.expect.classes}개).`);
-      done.push(`시간표 엑셀을 새 파일 내용으로 바꿨습니다(교사 ${t}명, 학급 ${c}개).`);
+      if (n.lost.length) throw new Error(`시간표를 넣은 ${FILE_LABEL.schedule}를 다시 읽어 보니 ${n.lost.map((x) => `'${x}'`).join(', ')} 시트가 없습니다.`);
+      if (n.t !== wantT || n.c !== wantC)
+        throw new Error(`바꾼 시간표를 다시 읽어 보니 교사 ${n.t}명·학급 ${n.c}개입니다(미리 본 것: 교사 ${wantT}명·학급 ${wantC}개).`);
+      done.push(
+        `${FILE_LABEL.schedule}의 ${merged.replaced.map((x) => `'${x}'`).join('·')} 시트를 올린 시간표로 바꿨습니다(교사 ${n.t}명, 학급 ${n.c}개). 다른 시트 ${merged.kept.length}개는 그대로 두었습니다.`
+      );
       parts.push('시간표');
     }
 
-    // 4) 명단 시트 교체 + 확인
-    if (plan.roster && now.roster) {
-      const rref = now.roster;
-      const rplan = plan.roster;
-      const book = new Book(graph, rref);
-      // 시트 바꾸기와 다시 읽어 확인하기를 한 엑셀 세션 안에서(방금 쓴 내용이 바로 보이게, 1.90.2)
-      await inWorkbookSession(graph, rref.driveId, rref.id, async () => {
-        for (const sp of rplan.sheets) {
-          step(`'${sp.sheet}' 시트 바꾸는 중… (${sp.rows.length}줄)`);
-          await book.replace(sp, () => touch(rref));
-          done.push(`'${sp.sheet}' 시트를 새 내용 ${sp.rows.length}줄로 바꿨습니다.`);
-          parts.push({ homeroom: '담임 명단', student: '학생 명단', course: '수업(이동반 편성)', enroll: '수업(학생편성현황)' }[sp.kind]);
-        }
-        warnings.push(...book.warnings);
-        step('바꾼 명단이 맞게 들어갔는지 확인하는 중…');
-        let vw: string[] = [];
-        let bad = await verifyRoster(book, cfg, rplan, vw);
-        // 다르게 보이면 바로 되돌리지 않고, 잠깐씩 기다렸다 두 번 더 읽어 그래도 다를 때만 되돌린다
-        for (let i = 0; bad && i < 2; i++) {
-          step('저장이 반영되기를 잠시 기다리는 중… (잠시만 기다려 주세요)');
-          await new Promise((resolve) => setTimeout(resolve, verifyWait.ms * (i + 1)));
-          vw = [];
-          bad = await verifyRoster(book, cfg, rplan, vw);
-        }
-        if (bad) throw new Error(`명단을 바꾼 뒤 확인해 보니 ${bad}`);
-        warnings.push(...vw);
-      });
-      done.push('명단 엑셀을 다시 읽어 쓴 내용과 담임·학생·수업 수가 미리 본 것과 같음을 확인했습니다.');
+    // 4) 시트 교체 + 확인(학생 통합 자료: 반·담임·학생·수강, 선생님 통합 자료: 담당 수업)
+    const rplan = plan.roster;
+    const sheetsOf = (p?: { sheets?: INySheetPlan[] }): INySheetPlan[] => (p && p.sheets) || [];
+    const rbook = rplan && now.roster && rplan.sheets.length ? new Book(graph, now.roster) : undefined;
+    const sbook = splan && now.schedule && sheetsOf(splan).length ? new Book(graph, now.schedule) : undefined;
+    if (rbook || sbook) {
+      const session = (ref: INyFileRef | undefined, use: boolean, fn: () => Promise<void>): Promise<void> =>
+        use && ref ? inWorkbookSession(graph, ref.driveId, ref.id, fn) : fn();
+      // 시트 바꾸기와 다시 읽어 확인하기를 파일마다 한 엑셀 세션 안에서(방금 쓴 내용이 바로 보이게, 1.90.2)
+      await session(now.schedule, !!sbook, () =>
+        session(now.roster, !!rbook, async () => {
+          const jobs: { book: Book; ref: INyFileRef; sp: INySheetPlan }[] = [
+            ...(sbook ? sheetsOf(splan).map((sp) => ({ book: sbook, ref: now.schedule!, sp })) : []),
+            ...(rbook ? sheetsOf(rplan).map((sp) => ({ book: rbook, ref: now.roster!, sp })) : [])
+          ];
+          for (const j of jobs) {
+            step(`'${j.sp.sheet}' 시트 바꾸는 중… (${j.sp.rows.length}줄)`);
+            await j.book.replace(j.sp, () => touch(j.ref));
+            done.push(`${FILE_LABEL[SHEET_FILE[j.sp.kind]]}의 '${j.sp.sheet}' 시트를 새 내용 ${j.sp.rows.length}줄로 바꿨습니다.`);
+            parts.push(PART_LABEL[j.sp.kind]);
+          }
+          if (sbook) warnings.push(...sbook.warnings);
+          if (rbook) warnings.push(...rbook.warnings);
+          step('바꾼 내용이 맞게 들어갔는지 확인하는 중…');
+          let vw: string[] = [];
+          let bad = await verifySheets(rbook, sbook, cfg, plan, vw);
+          // 다르게 보이면 바로 되돌리지 않고, 잠깐씩 기다렸다 두 번 더 읽어 그래도 다를 때만 되돌린다
+          for (let i = 0; bad && i < 2; i++) {
+            step('저장이 반영되기를 잠시 기다리는 중… (잠시만 기다려 주세요)');
+            await new Promise((resolve) => setTimeout(resolve, verifyWait.ms * (i + 1)));
+            vw = [];
+            bad = await verifySheets(rbook, sbook, cfg, plan, vw);
+          }
+          if (bad) throw new Error(`시트를 바꾼 뒤 확인해 보니 ${bad}`);
+          warnings.push(...vw);
+        })
+      );
+      done.push('바꾼 시트를 다시 읽어 쓴 내용과 담임·학생·수업 수가 미리 본 것과 같음을 확인했습니다.');
     }
   } catch (e) {
     const isChanged = e instanceof NyChangedError;
@@ -883,7 +951,7 @@ export async function rollback(graph: Graph, h: INyHistory, onStep?: (t: string)
   const backups = h.backups.map((b) => ({ ...b }));
   for (const b of backups) {
     if (b.rolledBackAt) continue;
-    const what = b.kind === 'roster' ? '명단 엑셀' : '시간표 엑셀';
+    const what = FILE_LABEL[b.kind];
     try {
       if (onStep) onStep(`${what} 되돌리는 중…`);
       const old = await downloadRef(graph, { driveId: b.driveId, id: b.id });
