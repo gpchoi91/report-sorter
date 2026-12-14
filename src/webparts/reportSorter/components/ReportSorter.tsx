@@ -4,6 +4,7 @@ import { setDirectCalendar } from '../services/schoolCal';
 import { myDepts } from '../services/training';
 import { DigestButton } from './DigestButton';
 import { readJson, userCanSave, userGet, userSaveFailed, userSet } from '../services/store';
+import { migrateLegacySaved } from '../services/savedMsgs';
 import { featureLink } from '../services/enrollment';
 import { dailyDigestRefresh } from '../services/todayDigest';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, createTheme, Theme } from '@fluentui/react';
@@ -449,6 +450,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     setMyOrder(cleanKeys(userGet('myTileOrder')));
     setMyHidden(cleanKeys(userGet('myHiddenTiles')));
     setTodayHidden(userGet('todayHidden') || []);
+    // 옛 '저장한 메시지'(개인 대화 내용)를 공용 설정 폴더에서 본인 OneDrive 앱 폴더로 옮긴다(M-3, 없으면 아무것도 안 함)
+    migrateLegacySaved(props.graph).catch(() => undefined);
   }, [data]);
   const toggleBox = (k: string): void => {
     const next = todayHidden.indexOf(k) >= 0 ? todayHidden.filter((x) => x !== k) : todayHidden.concat(k);
