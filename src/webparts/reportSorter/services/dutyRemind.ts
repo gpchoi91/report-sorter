@@ -1,9 +1,10 @@
 import { Graph, friendlyError, getAllPages, isStatus } from './graph';
+import { offDayOf } from './holidays';
 import { homonymSentNote } from './names';
 import { openRemindList } from './remindList';
 import { IAppConfig } from './config';
 import { REMIND_COLUMNS } from './classChange';
-import { IDutyKind, schoolDaysBefore } from './duty';
+import { IDutyKind, addDays, schoolDaysBefore } from './duty';
 
 /**
  * 지도 당번 예약 알림.
@@ -85,6 +86,32 @@ export function withSentNote(html: string, sent: number, missing: number = 0): s
   return note ? `${html}<p>${note}</p>` : html;
 }
 
+const isWeekend = (date: string): boolean => {
+  const [y, m, d] = date.split('-').map(Number);
+  const w = new Date(y, m - 1, d).getDay();
+  return w === 0 || w === 6;
+};
+
+/** 예약 알림 흐름이 마지막으로 도는 시각(평일 18:50)보다 10분 앞. 이때까지 건 오늘 알림은 그날 간다 */
+export const LAST_NOTIFY_MIN = 18 * 60 + 40;
+
+/**
+ * 예약 알림을 걸 수 있는 첫날(D-18). 흐름 '예약 알림 보내기'는 평일 6~18시 10분마다 돌고,
+ * 시각(NotifyTime)이 없는 당번 알림은 07:30부터 보낼 차례가 된다. 그래서 7시 30분이 지나 건 오늘 알림도
+ * 다음 흐름(10분 안)에 간다. 마지막 흐름(18:50)에 못 미칠 만큼 늦으면 내일부터.
+ */
+export function firstNotifyDay(today: string, now: Date = new Date()): string {
+  return now.getHours() * 60 + now.getMinutes() < LAST_NOTIFY_MIN ? today : addDays(today, 1);
+}
+
+const dayPart = (v: string): string => (v || '').slice(0, 10);
+
+/** 이미 보낸 같은 알림(같은 제목·받는 분·알림 날)이 있으면 true: 다시 걸면 두 번 간다 */
+export function alreadySent(f: IRemindFields, existing: IRemindItem[]): boolean {
+  const to = (f.ToEmail || '').toLowerCase();
+  return existing.some((x) => x.sent && x.title === f.Title && x.to.toLowerCase() === to && dayPart(x.notifyDate) === dayPart(f.NotifyDate));
+}
+
 /**
  * 예약할 목록 줄 만들기.
  * 알림 날이 오늘보다 앞이면 건너뛴다(past로 셈). 이메일을 못 찾은 선생님은 missing.
@@ -100,16 +127,24 @@ export function planReminders(o: {
   ccHtml: (date: string, before: number, entries: IRemindEntry[]) => string;
   /** 쉬는 날인지(알림 날을 셀 때 건너뜀). 없으면 공휴일 표만 */
   off?: (date: string) => boolean;
-}): { items: IRemindFields[]; missing: string[]; past: number; shared: number } {
+}): { items: IRemindFields[]; missing: string[]; past: number; shared: number; offDays: string[] } {
   const items: IRemindFields[] = [];
   const missing: string[] = [];
   let past = 0;
+  /** 당번 날이 쉬는 날(공휴일·담당자가 정한 쉬는 날)이라 알림을 걸지 않은 날(D-17) */
+  const offDays: string[] = [];
   /** 두 분께 함께 보내는 칸(같은 이름, 기본 이름만) */
   const sharedCells: string[] = [];
+  const isOff = (date: string): boolean => (o.off ? o.off(date) : !!offDayOf(date));
   for (const d of o.days) {
     if (!d.entries.length) continue;
+    if (isOff(d.date)) {
+      if (offDays.indexOf(d.date) < 0) offDays.push(d.date);
+      continue;
+    }
     for (const before of o.befores) {
-      const notify = schoolDaysBefore(d.date, before, o.off);
+      // 주말 당번(토요 등교 등)의 '당일 아침' 알림은 흐름이 주말에 돌지 않아 가지 않는다 → 앞 평일 아침으로 당긴다
+      const notify = before === 0 && isWeekend(d.date) ? schoolDaysBefore(d.date, 1, o.off) : schoolDaysBefore(d.date, before, o.off);
       if (notify < o.today) {
         past++;
         continue;
@@ -155,7 +190,7 @@ export function planReminders(o: {
         });
     }
   }
-  return { items, missing, past, shared: sharedCells.length };
+  return { items, missing, past, shared: sharedCells.length, offDays };
 }
 
 /**
@@ -166,6 +201,7 @@ export function planReminders(o: {
  *  - 옛 알림은 firstDay 이후면 지운다(새 알림으로 바뀌었거나 당번이 없어짐).
  *    firstDay보다 앞(오늘 보낼 차례이거나 다시 보내기 기다리는 중)이면, 같은 제목의 새 알림으로 바꿔 끼울 때만 지운다.
  *  - 담당자 사본은 내용(그날 당번 명단)이 바뀌었으므로 늘 바꿔 끼운다.
+ *  - 이미 보낸 같은 알림(같은 제목·받는 분·알림 날)은 다시 걸지 않는다(old에 보낸 알림도 넘기면 된다).
  * 지우기는 더하기가 끝난 뒤에 한다(DutyReminders.replace).
  */
 export function reconcileReminders(
@@ -180,6 +216,11 @@ export function reconcileReminders(
   const add: IRemindFields[] = [];
   let kept = 0;
   for (const f of plan) {
+    // 이미 보낸 같은 알림(바뀌지 않은 분의 오늘 아침 알림 등)은 다시 걸지 않는다(두 번 가지 않게)
+    if (alreadySent(f, old)) {
+      kept++;
+      continue;
+    }
     const i = pool.findIndex((x) => same(x, f));
     if (i >= 0) {
       pool.splice(i, 1);
@@ -270,9 +311,11 @@ export class DutyReminders {
     return out;
   }
 
-  public async add(fields: IRemindFields): Promise<void> {
+  /** 알림 한 줄 걸기. 돌려주는 값 = 목록 항목 번호(되돌릴 때 씀) */
+  public async add(fields: IRemindFields): Promise<string> {
     const { siteId, listId } = await this.list();
-    await this.graph.addListItem(siteId, listId, fields as unknown as Record<string, unknown>);
+    const r = await this.graph.call<{ id?: string } | undefined>('POST', `/sites/${siteId}/lists/${listId}/items`, { fields });
+    return (r && r.id) || '';
   }
 
   public async remove(id: string): Promise<void> {
@@ -281,43 +324,91 @@ export class DutyReminders {
   }
 
   /**
-   * 알림 바꿔 끼우기: 새 알림을 모두 먼저 건 뒤에 옛 알림을 지운다.
-   * 도중에 끊겨도 알림이 사라지지 않게(두 번 갈 수는 있어도 안 가는 일은 없게).
-   * 더하다 멈추면 옛 알림은 하나도 지우지 않고, 몇 건까지 걸었는지 알린다.
+   * 알림 바꿔 끼우기: 새 알림을 모두 먼저 건 뒤에 옛 알림을 지운다(도중에 끊겨도 알림이 사라지지 않게).
+   * 더하다 멈추면 옛 알림은 하나도 지우지 않고, 이번에 건 새 알림을 되돌린다(두 번 가지 않게).
+   * 던지지 않고 결과를 돌려준다(화면이 상황별로 안내: replaceText).
    */
-  public async replace(adds: IRemindFields[], removeIds: string[]): Promise<{ added: number; removed: number }> {
-    let added = 0;
+  public async replace(adds: IRemindFields[], removeIds: string[]): Promise<IReplaceResult> {
+    const out: IReplaceResult = { added: 0, removed: 0, total: adds.length, stopped: false, leftover: 0, failedRemove: 0 };
+    const ids: string[] = [];
     for (const f of adds) {
       try {
-        await this.add(f);
-        added++;
+        ids.push(await this.add(f));
+        out.added++;
       } catch (e) {
-        throw new Error(
-          `새 예약 알림 ${adds.length}건 중 ${added}건만 걸고 멈췄습니다(${friendlyError(e)}). 옛 알림은 지우지 않았습니다. 잠시 뒤 다시 해 주세요.`
-        );
+        out.stopped = true;
+        out.why = friendlyError(e);
+        break;
       }
     }
-    let removed = 0;
-    let failed = 0;
-    let why = '';
+    if (out.stopped) {
+      // 건 새 알림을 되돌린다(번호를 모르거나 지우지 못한 것은 옛 알림과 함께 남아 두 번 갈 수 있음)
+      for (const id of ids) {
+        if (!id) {
+          out.leftover++;
+          continue;
+        }
+        try {
+          await this.remove(id);
+        } catch (e) {
+          if (!isStatus(e, 404)) out.leftover++;
+        }
+      }
+      out.added = out.leftover;
+      return out;
+    }
     for (const id of removeIds) {
       try {
         await this.remove(id);
-        removed++;
+        out.removed++;
       } catch (e) {
         // 이미 없는 알림(그사이 지워짐)은 지운 것으로 본다
         if (isStatus(e, 404)) {
-          removed++;
+          out.removed++;
           continue;
         }
-        failed++;
-        why = why || friendlyError(e);
+        out.failedRemove++;
+        out.why = out.why || friendlyError(e);
       }
     }
-    if (failed)
-      throw new Error(
-        `새 예약 알림 ${added}건은 걸었지만 옛 알림 ${failed}건을 지우지 못했습니다(${why}). 같은 알림이 두 번 갈 수 있으니 예약 알림 목록에서 정리해 주세요.`
-      );
-    return { added, removed };
+    return out;
   }
+}
+
+/** 알림 바꿔 끼우기 결과 */
+export interface IReplaceResult {
+  /** 남아 있는 새 알림 수(멈췄으면 되돌리지 못한 수) */
+  added: number;
+  removed: number;
+  /** 걸려던 새 알림 수 */
+  total: number;
+  /** 새 알림을 다 걸지 못하고 멈춤(옛 알림은 그대로) */
+  stopped: boolean;
+  /** 멈춘 뒤 되돌리지 못한 새 알림: 옛 알림과 함께 두 번 갈 수 있음 */
+  leftover: number;
+  /** 지우지 못한 옛 알림: 새 알림과 함께 두 번 갈 수 있음 */
+  failedRemove: number;
+  /** 첫 실패 까닭(쉬운 말) */
+  why?: string;
+}
+
+/**
+ * 바꿔 끼우기 결과를 선생님께 보일 말로(R1U-2). retry = 다시 하는 곳 안내
+ * level: ok(다 됨) · warn(걸렸지만 두 번 갈 수 있음) · err(다시 걸지 못함, 옛 알림 그대로)
+ */
+export function replaceText(r: IReplaceResult, retry: string): { level: 'ok' | 'warn' | 'err'; text: string } {
+  const why = r.why ? `(${r.why})` : '';
+  if (r.stopped && !r.leftover)
+    return { level: 'err', text: `예약 알림을 다시 걸지 못했습니다${why}. 옛 알림은 그대로입니다. ${retry}` };
+  if (r.stopped)
+    return {
+      level: 'warn',
+      text: `예약 알림을 다시 걸다 멈췄습니다${why}. 옛 알림은 그대로인데, 이번에 건 새 알림 ${r.leftover}건을 되돌리지 못해 같은 알림이 두 번 갈 수 있습니다. 안내 보내기 탭의 예약 현황에서 겹친 알림(보내기 전)을 골라 취소해 주세요.`
+    };
+  if (r.failedRemove)
+    return {
+      level: 'warn',
+      text: `예약 알림을 바뀐 당번대로 다시 걸었습니다. 다만 옛 알림 ${r.failedRemove}건을 지우지 못해${why} 같은 알림이 두 번 갈 수 있습니다. 안내 보내기 탭의 예약 현황에서 겹친 알림(보내기 전)을 골라 취소해 주세요.`
+    };
+  return { level: 'ok', text: '' };
 }

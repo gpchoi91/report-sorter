@@ -73,7 +73,10 @@ export class ExamSender {
     const more: Record<string, unknown> = {};
     if (time && time !== '07:30') more.NotifyTime = time;
     if (body) more.Body = body;
-    if (!Object.keys(more).length) return this.list.add(f);
+    if (!Object.keys(more).length) {
+      await this.list.add(f);
+      return;
+    }
     const { siteId, listId } = await this.list.list();
     await this.graph.addListItem(siteId, listId, { ...(f as unknown as Record<string, unknown>), ...more });
   }
@@ -88,14 +91,17 @@ export class ExamSender {
     return this.list.remove(id);
   }
 
-  /** 채널 파일 폴더의 '감독배정표' 폴더에 올린다(같은 이름이면 바꿔 씀) */
+  /**
+   * 채널 파일 폴더의 '감독배정표' 폴더에 올린다. 같은 이름 파일이 있으면 덮어쓰지 않고 이름 뒤에 번호를 붙여 새로 올린다
+   * (D-21: 다른 시험의 같은 이름 파일을 덮으면 앞서 예약한 알림의 링크가 새 파일을 가리키고 권한도 섞인다)
+   */
   public async uploadToChannel(ch: IChannelRef, fileName: string, data: ArrayBuffer): Promise<IExamFile> {
     const folder = await this.graph.call<{ id: string; parentReference: { driveId: string } }>(
       'GET',
       `/teams/${ch.teamId}/channels/${encodeURIComponent(ch.channelId)}/filesFolder`
     );
     const driveId = folder.parentReference.driveId;
-    const item = await this.graph.uploadAt(driveId, folder.id, `${EXAM_FOLDER}/${fileName}`, data);
+    const item = await this.graph.uploadIn(driveId, folder.id, `${EXAM_FOLDER}/${fileName}`, data, 'rename');
     return { ...item, driveId };
   }
 
@@ -122,12 +128,23 @@ export class ExamSender {
     const group = await this.graph.sp<{ Id: number }>(siteUrl, 'GET', 'web/associatedmembergroup?$select=Id');
     const reader = await this.graph.sp<{ Id: number }>(siteUrl, 'GET', 'web/roledefinitions/getbytype(2)?$select=Id');
     await this.graph.sp(siteUrl, 'POST', `${item}/breakroleinheritance(copyRoleAssignments=true,clearSubscopes=true)`);
-    try {
-      await this.graph.sp(siteUrl, 'DELETE', `${item}/roleassignments/getbyprincipalid(${group.Id})`);
-    } catch (e) {
-      if ((e as { status?: number }).status !== 404) throw e;
-    }
+    // 읽기 권한을 먼저 더한 뒤 편집 권한을 뺀다(D-22: 중간에 멈춰도 구성원이 파일을 못 여는 일이 없게).
+    // 한 사람(그룹)에게 역할이 둘이면 넓은 쪽(편집)이 남으므로, 읽기를 더한 뒤 편집 역할만 지운다
     await this.graph.sp(siteUrl, 'POST', `${item}/roleassignments/addroleassignment(principalid=${group.Id},roledefid=${reader.Id})`);
+    const ra = await this.graph.sp<{ RoleDefinitionBindings?: { results?: { Id: number }[] } | { Id: number }[] }>(
+      siteUrl,
+      'GET',
+      `${item}/roleassignments/getbyprincipalid(${group.Id})?$expand=RoleDefinitionBindings&$select=RoleDefinitionBindings/Id`
+    );
+    const raw = ra && ra.RoleDefinitionBindings;
+    const defs = (Array.isArray(raw) ? raw : (raw && raw.results) || []).map((d) => d.Id).filter((id) => id !== reader.Id);
+    for (const id of defs) {
+      try {
+        await this.graph.sp(siteUrl, 'POST', `${item}/roleassignments/removeroleassignment(principalid=${group.Id},roledefid=${id})`);
+      } catch (e) {
+        if ((e as { status?: number }).status !== 404) throw e;
+      }
+    }
   }
 
   /** 지금 채널에 올리기: 알림(배너 제목·배경 이미지) + 감독배정표 파일 카드 */

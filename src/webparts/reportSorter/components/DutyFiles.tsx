@@ -6,6 +6,8 @@ import { buildDutyTemplate } from '../services/dutyBook';
 import { ITeacher } from '../services/teachers';
 import { audit } from '../services/audit';
 import { saveBlob, XLSX_TYPE } from '../services/download';
+import { friendlyError } from '../services/graph';
+import { safeUrl } from '../services/safeUrl';
 
 /**
  * 지도별 당번표 엑셀 만들기. 1.40까지의 합친 '지도 당번표.xlsx'가 있으면 그 지도 줄·선생님·변경 요청을 옮겨 담는다.
@@ -14,6 +16,8 @@ import { saveBlob, XLSX_TYPE } from '../services/download';
 export function DutyFilesMaker(props: {
   store: DutyStore;
   teachers: ITeacher[] | undefined;
+  /** 선생님 명단을 읽지 못한 까닭(있으면 빈 '선생님' 시트로 만들지 않게 막음, D-12) */
+  teacherErr?: string;
   /** 없는 지도 */
   missing: IDutyKind[];
   /** 내가 만들 수 있는 지도(담당자·관리자) */
@@ -25,6 +29,8 @@ export function DutyFilesMaker(props: {
   const [legacy, setLegacy] = React.useState<IDutyBook | null | undefined>();
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState<string | undefined>();
+  /** 선생님 명단이 비었을 때 한 번 더 누르면 만든다(D-12) */
+  const [emptyOk, setEmptyOk] = React.useState(false);
   const mine = missing.filter((k) => props.canMake.indexOf(k) >= 0);
   React.useEffect(() => {
     if (!mine.length) return;
@@ -41,7 +47,18 @@ export function DutyFilesMaker(props: {
     }
     return buildDutyTemplate(pool(), k);
   };
+  /** 새로 넣을 선생님이 없음(예전 파일에서 옮기는 지도는 그 명단을 쓰므로 빼고 셈) */
+  const emptyPool = !pool().length && mine.some((k) => !legacy || !legacyPart(legacy, k).teachers.length);
   const make = async (): Promise<void> => {
+    if (props.teacherErr) {
+      setErr(`선생님 명단을 읽지 못해 만들지 않았습니다(${props.teacherErr}). 위 '다시 읽기'를 누른 뒤 만들어 주세요.`);
+      return;
+    }
+    if (emptyPool && !emptyOk) {
+      setEmptyOk(true);
+      setErr("넣을 선생님 명단이 비어 있습니다. 이대로 만들면 '선생님' 시트가 빈 채로 만들어집니다(나중에 당번 정하기 › 👥 이 지도 선생님에서 채울 수 있음). 그래도 만들려면 한 번 더 눌러 주세요.");
+      return;
+    }
     setBusy(true);
     setErr(undefined);
     try {
@@ -51,9 +68,17 @@ export function DutyFilesMaker(props: {
       }
       props.onCreated();
     } catch (e) {
-      setErr((e as Error).message);
+      setErr(friendlyError(e));
     } finally {
       setBusy(false);
+    }
+  };
+  const download = async (k: IDutyKind): Promise<void> => {
+    setErr(undefined);
+    try {
+      saveBlob(new Blob([await fileFor(k)], { type: XLSX_TYPE }), dutyFileOf(k));
+    } catch (e) {
+      setErr(`서식을 만들지 못했습니다(${friendlyError(e)}).`);
     }
   };
 
@@ -91,7 +116,7 @@ export function DutyFilesMaker(props: {
           예전에 쓰던 <b>{DUTY_FILE}</b>이 있습니다. 그 안의 당번·지도별 선생님·변경 요청을 지도별 엑셀로 나눠 옮깁니다. 예전 파일은 지우지 않고 그대로 둡니다(옮긴 뒤엔 앱이 쓰지 않습니다).
         </MessageBar>
       )}
-      {err && <MessageBar messageBarType={MessageBarType.error}>{err}</MessageBar>}
+      {err && <MessageBar messageBarType={emptyOk && !busy ? MessageBarType.warning : MessageBarType.error}>{err}</MessageBar>}
       <div className={styles.ccSummary}>
         <PrimaryButton text={label} disabled={busy || !ready} onClick={make} />
         {mine.map((k) => (
@@ -99,7 +124,7 @@ export function DutyFilesMaker(props: {
             key={k.key}
             text={`${k.short} 서식 내려받기`}
             disabled={!ready}
-            onClick={async () => saveBlob(new Blob([await fileFor(k)], { type: XLSX_TYPE }), dutyFileOf(k))}
+            onClick={() => download(k)}
           />
         ))}
       </div>
@@ -109,7 +134,9 @@ export function DutyFilesMaker(props: {
 
 /** 지도 칩 안의 '엑셀 열기' 단추(지도 색) */
 export function DutyOpenLink(props: { kind: IDutyKind; url?: string }): React.ReactElement {
-  const { kind, url } = props;
+  const { kind } = props;
+  // 설정에 적힌 주소라 링크로 그리기 전에 검사한다(javascript: 같은 주소 막기)
+  const url = safeUrl(props.url);
   if (!url) return <React.Fragment />;
   return (
     <a className={styles.dutyKindOpen} href={url} target="_blank" rel="noreferrer" style={{ color: kind.color, borderColor: kind.color }}>

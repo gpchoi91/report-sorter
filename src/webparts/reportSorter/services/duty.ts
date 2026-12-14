@@ -733,7 +733,8 @@ export class DutyFile {
   public async create(file: ArrayBuffer): Promise<void> {
     const exists = await this.findFile();
     if (exists) return;
-    if (this.loc.folderId) await this.graph.uploadAt(this.loc.driveId, this.loc.folderId, this.file, file);
+    // 확인과 올리기 사이에 다른 담당자가 만들었으면 덮어쓰지 않는다(D-35: 바꿔 쓰기 대신 실패)
+    if (this.loc.folderId) await this.graph.uploadIn(this.loc.driveId, this.loc.folderId, this.file, file, 'fail');
     else await this.graph.upload(this.loc.driveId, `${this.loc.path}/${this.file}`, file, 'fail');
   }
 
@@ -1725,9 +1726,12 @@ export class DutyStore {
     return p;
   }
 
-  /** 지도 파일이 없는 지도 */
+  /** 마지막으로 읽을 때 읽지 못한 지도와 까닭(loadSome) */
+  public failed: { kind: IDutyKind; why: string }[] = [];
+
+  /** 지도 파일이 없는 지도(읽지 못한 지도는 없는 것이 아니므로 빼서, 새로 만들라고 하지 않는다) */
   public missing(): IDutyKind[] {
-    return DUTY_KINDS.filter((k) => !this.parts[k.key].book);
+    return DUTY_KINDS.filter((k) => !this.parts[k.key].book && !this.failed.some((f) => f.kind === k));
   }
 
   /** 세 파일을 합친 화면용 book 다시 만들기 */
@@ -1775,10 +1779,25 @@ export class DutyStore {
   public async load(): Promise<IDutyBook | undefined> {
     // 한 파일이 실패해도 읽은 것끼리는 합쳐 두고(반쯤 섞인 상태 방지), 오류는 알린다
     const res = await Promise.all(DUTY_KINDS.map((k) => this.parts[k.key].load().then(() => undefined, (e: unknown) => e)));
+    this.failed = [];
+    DUTY_KINDS.forEach((k, i) => res[i] !== undefined && this.failed.push({ kind: k, why: friendlyError(res[i]) }));
     const book = this.merge();
     const bad = res.find((e) => e !== undefined);
     if (bad) throw bad;
     return book;
+  }
+
+  /**
+   * 화면용 읽기(D-13): 지도 파일 하나만 읽지 못해도 읽은 지도는 보여 준다(읽지 못한 지도는 failed).
+   * 모두 읽지 못했거나, 읽은 지도가 없는데 실패가 있으면 던진다.
+   */
+  public async loadSome(): Promise<IDutyBook | undefined> {
+    try {
+      return await this.load();
+    } catch (e) {
+      if (this.book && this.failed.length < DUTY_KINDS.length) return this.book;
+      throw e;
+    }
   }
 
   /** 1.40까지의 합친 파일이 있으면 그 내용(나눠 옮기기용) */

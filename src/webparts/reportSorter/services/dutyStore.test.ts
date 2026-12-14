@@ -369,3 +369,30 @@ describe('[2회차] 자리 이름 바꾸기 멈춤·이어서 하기·요청 시
     expect(renameClashes(days, chapelK, [{ from: '감독 1', to: '감독 5' }])).toEqual([]);
   });
 });
+
+describe('[2회차] 지도 파일 하나를 읽지 못해도 나머지는 보인다(D-13)', () => {
+  const [chapel, lunch, gate] = DUTY_KINDS;
+  const files = (): { [name: string]: { [sheet: string]: Cell[][] } } => ({
+    [dutyFileOf(chapel)]: { 당번표: roster(chapel.name, [[46364, '감독 1', '김가']]), 선생님: teachers(['김가']), '변경 요청': requests() },
+    // 중식지도 파일은 있는데 당번표 시트를 읽지 못함
+    [dutyFileOf(lunch)]: { 선생님: teachers(['박다']), '변경 요청': requests() },
+    [dutyFileOf(gate)]: { 당번표: roster(gate.name, [[46365, '정문', '최라']]), 선생님: teachers(['최라']), '변경 요청': requests() }
+  });
+
+  it('load는 그대로 던지고, loadSome은 읽은 지도만 돌려주며 못 읽은 지도를 failed에 둔다', async () => {
+    const s = new DutyStore(fakeGraph(files()).graph, { driveId: 'd', folderId: 'f' });
+    await expect(s.load()).rejects.toThrow();
+    const b = (await s.loadSome())!;
+    expect(b.days.map((d) => d.date)).toEqual(['2026-12-08', '2026-12-09']);
+    expect(s.failed.map((f) => f.kind.key)).toEqual([lunch.key]);
+    // 못 읽은 지도는 '없는 지도'가 아니다(새로 만들라고 하지 않음)
+    expect(s.missing()).toEqual([]);
+  });
+
+  it('모두 읽지 못하면 loadSome도 던진다', async () => {
+    const f = files();
+    Object.keys(f).forEach((k) => delete f[k]['당번표']);
+    const s = new DutyStore(fakeGraph(f).graph, { driveId: 'd', folderId: 'f' });
+    await expect(s.loadSome()).rejects.toThrow();
+  });
+});

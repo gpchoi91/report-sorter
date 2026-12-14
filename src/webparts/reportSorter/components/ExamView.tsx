@@ -102,11 +102,18 @@ export function ExamView(props: IProps): React.ReactElement {
   const [listDate, setListDate] = React.useState(today);
   const [listVer, setListVer] = React.useState(0);
 
+  /** 선생님 명단을 읽지 못함(D-11: 빈 명단으로 넘기면 모든 분이 '계정 못 찾음'으로 빠진 채 보내게 된다) */
+  const [teacherErr, setTeacherErr] = React.useState<string | undefined>();
+  const [teacherVer, setTeacherVer] = React.useState(0);
   React.useEffect(() => {
+    setTeacherErr(undefined);
     loadTeacherList(graph, teacherSource(config, data.settings, DEFAULT_CONFIG.teacherGroupMail), data.me.userPrincipalName)
       .then(setTeachers)
-      .catch(() => setTeachers([]));
-  }, [graph, config, data.settings.teacherSource]);
+      .catch((e) => {
+        setTeachers([]);
+        setTeacherErr(friendlyError(e));
+      });
+  }, [graph, config, data.settings.teacherSource, teacherVer]);
 
   // 같은 이름 선생님(괄호만 다름): 괄호 이름은 담임 명단 이메일·연결표로, 기본 이름만이면 누구인지 모름
   const hom = appHomonyms(data, plan ? plan.people.map((p) => p.name) : []);
@@ -223,6 +230,7 @@ export function ExamView(props: IProps): React.ReactElement {
 
   const run = async (): Promise<void> => {
     if (!plan || !file) return;
+    if (teacherErr) return setResult({ ok: false, text: `선생님 명단을 읽지 못해 보낼 수 없습니다(${teacherErr}). 위 '다시 읽기'를 눌러 주세요.` });
     if (!date) return setResult({ ok: false, text: '시험 날을 찾지 못했습니다. 위 \'시험 날\'에서 날짜를 골라 주세요.' });
     if ((personal === 'morning' && !canReserve(date, personalTime, today)) || (chWhen === 'morning' && !canReserve(date, chTime, today)))
       return setResult({ ok: false, text: `${examDayLabel(date)} 예약은 걸 수 없습니다(이미 지났거나 예약 시각 10분 전이 지났습니다). 시간을 늦추거나 '지금 보내기'를 골라 주세요.` });
@@ -241,7 +249,14 @@ export function ExamView(props: IProps): React.ReactElement {
     const twins = missing.filter((n) => sameNameCount(n) > 1);
     const noAccount = missing.filter((n) => twins.indexOf(n) < 0);
     const off = offDayNote(date, data.settings.duty && data.settings.duty.offDays);
-    const old = (await sender.itemsOn(date).catch(() => [] as IExamItem[])).filter((x) => !x.sent);
+    const weekend = /요일$/.test(off || '');
+    // 이 날 걸어 둔 예약을 읽지 못하면 멈춘다(D-23: 빈 목록으로 보면 옛 예약을 못 지워 같은 알림이 두 번 간다)
+    let old: IExamItem[];
+    try {
+      old = (await sender.itemsOn(date)).filter((x) => !x.sent);
+    } catch (e) {
+      return setResult({ ok: false, text: `이 날 걸어 둔 감독 예약을 읽지 못해 멈췄습니다(${friendlyError(e)}). 같은 알림이 두 번 가지 않게, 잠시 뒤 다시 해 주세요.` });
+    }
     const what = [
       personal !== 'none' ? `개인 채팅 ${targets.length - missing.length}명(${personal === 'morning' ? `시험 날 ${timeLabel(personalTime)} 예약` : '지금 보내기'})` : '',
       chWhen !== 'none' ? `채널 게시(${chWhen === 'morning' ? `시험 날 ${timeLabel(chTime)} 예약` : '지금 올리기'})` : ''
@@ -251,7 +266,11 @@ export function ExamView(props: IProps): React.ReactElement {
     if (!what) return;
     const ok = await ask(
       `${examDayLabel(date)} ${examName} 감독 안내를 보냅니다: ${what}.` +
-        (off ? `\n• ${examDayLabel(date)}은 ${off}입니다. 쉬는 날에는 예약 알림이 가지 않으니 시험 날이 맞는지 확인해 주세요.` : '') +
+        (off
+          ? weekend
+            ? `\n• ${examDayLabel(date)}은 ${off}입니다. 예약 알림 흐름은 주말에 돌지 않아 예약 알림이 가지 않으니 시험 날이 맞는지 확인해 주세요.`
+            : `\n• ${examDayLabel(date)}은 ${off}입니다. 평일이라 예약 알림은 그대로 가니, 쉬는 날에 시험이 맞는지 확인해 주세요.`
+          : '') +
         (noAccount.length ? `\n• 계정을 찾지 못해 못 보내는 분: ${noAccount.join(', ')}` : '') +
         (twins.length ? `\n• 같은 이름이 여럿이라 못 보내는 분(직접 알려 주세요): ${twins.join(', ')}` : '') +
         (nShared ? `\n• 같은 이름 선생님 칸 ${nShared}곳은 기본 이름만 적혀 같은 이름 선생님께 함께 보냅니다(메시지 끝에 안내 한 줄).` : '') +
@@ -289,6 +308,7 @@ export function ExamView(props: IProps): React.ReactElement {
           }
       }
       let n = 0;
+      let self = false;
       const failed: string[] = [];
       /** 새로 보내지 못한 사람(이메일). 이분들의 이전 예약은 지우지 않는다 */
       const failedEmails: string[] = [];
@@ -302,6 +322,11 @@ export function ExamView(props: IProps): React.ReactElement {
             if (personal === 'morning')
               await sender.add({ Title: examTitle(date, t.email), NotifyDate: date, ToEmail: t.email, Message: html, Sent: false, Sender: myName }, personalTime);
             else if (t.id !== data.me.id) await graph.sendOneOnOne(data.me.id, t.id, html);
+            else {
+              // 나 자신에게는 보내지 않는다(보낸 수에 넣지 않고 따로 적음, D-38)
+              self = true;
+              continue;
+            }
             n++;
           } catch {
             failed.push(p.name);
@@ -376,7 +401,7 @@ export function ExamView(props: IProps): React.ReactElement {
       setResult({
         ok: !failed.length && !missing.length && !warn.length,
         text:
-          `${personal === 'morning' ? '예약했습니다' : '보냈습니다'}: 개인 ${n}명` +
+          `${personal === 'morning' ? '예약했습니다' : '보냈습니다'}: 개인 ${n}명${self ? '(본인 제외)' : ''}` +
           (chWhen === 'none' ? '' : `, 채널 ${chWhen === 'morning' ? '게시 예약' : '게시'}(파일은 채널 파일 › 감독배정표 폴더에 올림)`) +
           '.' +
           (noAccount.length ? ` 계정을 못 찾은 분: ${noAccount.join(', ')}.` : '') +
@@ -773,6 +798,7 @@ function ReservedList(p: {
   const [picked, setPicked] = React.useState<string[]>([]);
   const [open, setOpen] = React.useState<string | undefined>();
   const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState<string | undefined>();
   const load = React.useCallback(() => {
     setItems(undefined);
     setPicked([]);
@@ -809,17 +835,30 @@ function ReservedList(p: {
       : await ask(`감독 보낸 기록 ${s}건을 목록에서 지웁니다.\n• 이미 간 채팅·채널 글은 Teams에 그대로 남습니다.`, '지우기');
     if (!ok) return;
     setBusy(true);
+    setErr(undefined);
+    let done = 0;
     try {
-      for (const id of ids) await p.sender.remove(id);
+      for (const id of ids) {
+        await p.sender.remove(id);
+        done++;
+      }
       audit('exam', s && !o ? '감독 보낸 기록 지우기' : '감독 예약 취소', ids.length, p.date);
-      load();
+    } catch (e) {
+      // 일부만 취소됐을 수 있다: 몇 건까지 됐는지 알리고 목록을 다시 읽는다(D-24)
+      setErr(`${ids.length}건 중 ${done}건만 ${o ? '취소' : '지우기'}하고 멈췄습니다(${friendlyError(e)}). 목록을 다시 읽었으니 남은 것을 다시 골라 주세요.`);
     } finally {
       setBusy(false);
+      load();
     }
   };
   return (
     <div className={styles.section}>
       <h3 className={styles.h3}>⏰ 예약 확인·취소</h3>
+      {err && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline onDismiss={() => setErr(undefined)}>
+          {err}
+        </MessageBar>
+      )}
       <div className={styles.ccSummary} style={{ alignItems: 'flex-end' }}>
         <TextField label="시험 날" type="date" value={p.date} onChange={(_, v) => p.setDate(v || '')} styles={{ root: { width: 170 } }} />
         <DefaultButton text="🔄 새로 고침" onClick={load} />

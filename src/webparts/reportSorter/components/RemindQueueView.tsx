@@ -29,6 +29,8 @@ export function RemindQueueView(props: {
   const [picked, setPicked] = React.useState<string[]>([]);
   const [done, setDone] = React.useState<string>();
   const [open, setOpen] = React.useState(false);
+  /** 날짜로 거르지 못해 목록 전체를 읽음(목록이 커지면 느려짐, D-37) */
+  const [readAll, setReadAll] = React.useState(false);
   const [ask, confirmEl] = useConfirm();
 
   const load = React.useCallback(() => {
@@ -37,6 +39,7 @@ export function RemindQueueView(props: {
     // 지난 2주 안에 날짜가 지났는데 아직 안 간 알림도 함께 보여 준다
     Promise.all([store.pending(isoDate(), 14), store.webUrl()])
       .then(([list, u]) => {
+        setReadAll(store.readAll);
         setItems(list);
         setUrl(u);
         setPicked((p) => p.filter((id) => list.some((x) => x.id === id)));
@@ -99,6 +102,11 @@ export function RemindQueueView(props: {
       {err && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline>
           알림 목록을 읽지 못했습니다: {err}
+        </MessageBar>
+      )}
+      {readAll && !err && (
+        <MessageBar messageBarType={MessageBarType.info} isMultiline>
+          예약 알림 목록을 날짜로 거르지 못해 전체를 읽었습니다. 목록이 커지면 느려지니, 사이트 관리자께 &apos;예약 알림&apos; 목록 설정 › 인덱싱된 열에 &apos;알림 날&apos;(NotifyDate)을 더해 달라고 해 주세요.
         </MessageBar>
       )}
       {done && (

@@ -1291,7 +1291,9 @@ describe('[3회차] 당번 화면(D·D4·C5 단추·I 낮음)', () => {
 
   it("요청자 쪽 단추 이름도 '수락 마무리'(단독 '마무리' 없음), 마무리 전에 autoFinishBlock으로 조건을 다시 본다", () => {
     expect(src).not.toMatch(/>\s*마무리\s*</);
-    expect(src).toMatch(/autoFinishBlock\(r2, cur\.days, cur\.requests, latest \|\| ctx\.data\.settings, today\)/);
+    // [2회차] 최신 설정을 읽지 못하면 옛 설정으로 판단하지 않고 멈춘다
+    expect(src).toMatch(/autoFinishBlock\(r2, cur\.days, cur\.requests, latest, today\)/);
+    expect(src).toMatch(/설정을 읽지 못해 마무리하지 않았습니다/);
     expect(src).toMatch(/\[요청 취소\]를 눌러 주세요/);
   });
 
