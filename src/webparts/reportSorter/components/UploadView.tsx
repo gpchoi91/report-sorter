@@ -357,7 +357,8 @@ function UploadFlow({
       const plan = await resplitExcel(b.plan, excelKey, sheet, col, data.students);
       update(blockId, (x) => ({ ...x, plan }));
     } catch (e) {
-      setError((e as Error).message);
+      console.warn('엑셀 다시 나누기 실패', e);
+      setError('고른 열로 반별로 나누지 못했습니다. 다른 열을 골라 보거나, 한 반 파일이면 반을 확인해 주세요.');
     } finally {
       setBusy(undefined);
     }

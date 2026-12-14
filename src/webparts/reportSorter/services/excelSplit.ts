@@ -79,6 +79,41 @@ export async function loadWorkbook(fileName: string, data: ArrayBuffer, keep?: (
   return wb;
 }
 
+/** UTF-16LE 'EncryptedPackage'(암호 걸린 엑셀 안에만 있는 이름)가 들어 있는지 */
+function hasEncryptedPackage(data: ArrayBuffer): boolean {
+  const u = new Uint8Array(data, 0, Math.min(data.byteLength, 1 << 20));
+  const key = 'EncryptedPackage';
+  outer: for (let i = 0; i + key.length * 2 <= u.length; i++) {
+    for (let k = 0; k < key.length; k++) {
+      if (u[i + k * 2] !== key.charCodeAt(k) || u[i + k * 2 + 1] !== 0) continue outer;
+    }
+    return true;
+  }
+  return false;
+}
+
+/**
+ * 엑셀을 열지 못했을 때 파일 앞부분으로 까닭을 짐작해 알려 준다(확실할 때만 단정).
+ * - .xls: 예전 형식이라 나누지 못함
+ * - .xlsx인데 OLE(D0 CF 11 E0)로 시작: 안에 EncryptedPackage가 있으면 암호 파일, 없으면 이름만 바꾼 .xls 등
+ * - zip(PK)도 아님: 엑셀 파일이 아님
+ */
+export function excelOpenProblem(fileName: string, data: ArrayBuffer): string {
+  if (/\.xls$/i.test(fileName)) {
+    return '예전 엑셀 형식(.xls)이라 반별로 나눌 수 없습니다. 엑셀에서 [파일 › 다른 이름으로 저장]으로 .xlsx로 저장해 다시 올려 주세요.';
+  }
+  const b = new Uint8Array(data, 0, Math.min(4, data.byteLength));
+  if (b.length === 4 && b[0] === 0xd0 && b[1] === 0xcf && b[2] === 0x11 && b[3] === 0xe0) {
+    return hasEncryptedPackage(data)
+      ? '열 때 암호를 묻는 파일이라 내용을 읽지 못했습니다. 엑셀에서 열어 [파일 › 정보 › 통합 문서 보호 › 암호 설정]에서 암호를 지우고 저장한 뒤 다시 올려 주세요.'
+      : '예전 형식이거나 보호가 걸린 파일이라 내용을 읽지 못했습니다. 엑셀에서 열어 [파일 › 다른 이름으로 저장]으로 .xlsx로 저장해 다시 올려 주세요.';
+  }
+  if (!(b.length >= 2 && b[0] === 0x50 && b[1] === 0x4b)) {
+    return '엑셀 파일이 아닌 것 같아 내용을 읽지 못했습니다. 엑셀에서 열리는지 확인해 주세요.';
+  }
+  return '엑셀 내용을 읽지 못했습니다. 엑셀에서 열어 [파일 › 다른 이름으로 저장]으로 .xlsx로 저장해 다시 올려 주세요.';
+}
+
 const unxml = (v: string): string =>
   v.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 const attr = (tag: string, name: string): string | undefined => {
@@ -174,6 +209,11 @@ export function dateText(d: Date): string {
 }
 
 const HEADER_HINT = /학번|학년|^반$|번호|이름|성명|이메일|메일|계정|응답자/;
+/** 병합 칸 중 첫 칸이 아닌 칸(ExcelJS는 첫 칸 값을 그대로 돌려줌) */
+const isMergedFollower = (c: ExcelJSType.Cell): boolean => !!(c.isMerged && c.master && c.master.address !== c.address);
+const isFormula = (v: unknown): v is Record<string, unknown> =>
+  !!v && typeof v === 'object' && ('formula' in (v as object) || 'sharedFormula' in (v as object));
+const STUDENT_CELL = /^\d{5}$|\d학년\d{1,2}반\d{1,2}번?|^\d-\d{1,2}-\d{1,2}$/;
 
 /**
  * 머리글 행 찾기: 첫 15행에서 머리글 낱말(학번·이름…)이 든 첫 행.
@@ -183,6 +223,8 @@ export function pickHeaderRow(rows: string[][]): number {
   let fallback = 0;
   for (let r = 0; r < Math.min(rows.length, 15); r++) {
     const cells = (rows[r] || []).map((t) => (t || '').replace(/\s/g, '')).filter((t) => t);
+    // '1학년1반4번 홍길동'·'10104'처럼 학생을 가리키는 칸이 있는 행은 자료 행이지 머리글이 아니다
+    if (cells.some((t) => STUDENT_CELL.test(t))) continue;
     const hits = cells.filter((t) => t.length <= 20 && HEADER_HINT.test(t)).length;
     if (!hits) continue;
     // 칸이 둘 이상이거나, 한 칸이라도 '이름'·'학번'처럼 짧은 머리글 낱말이면 머리글
@@ -198,6 +240,8 @@ function findHeader(ws: Worksheet): number {
   for (let r = 1; r <= max; r++) {
     const row: string[] = [];
     ws.getRow(r).eachCell((c) => {
+      // 병합 칸은 ExcelJS가 칸마다 같은 값을 돌려주므로 첫 칸만 센다(병합 제목이 머리글로 잡히지 않게)
+      if (isMergedFollower(c)) return;
       row.push(cellText(c.value));
     });
     rows.push(row);
@@ -209,6 +253,7 @@ function headerCols(ws: Worksheet, headerRow: number): { index: number; title: s
   if (!headerRow) return [];
   const out: { index: number; title: string }[] = [];
   ws.getRow(headerRow).eachCell((c, col) => {
+    if (isMergedFollower(c)) return; // 가로 병합 머리글이 열 목록에 여러 번 나오지 않게
     const t = cellText(c.value).trim();
     if (t) out.push({ index: col, title: t });
   });
@@ -346,7 +391,7 @@ export async function analyzeWorkbook(fileName: string, data: ArrayBuffer, roste
   const wb = await loadWorkbook(fileName, data);
   return {
     fileName,
-    sheets: wb.worksheets.filter((ws) => ws.state !== 'hidden' && ws.rowCount > 0).map((ws) => analyzeSheet(ws, roster))
+    sheets: wb.worksheets.filter((ws) => ws.state !== 'hidden' && ws.state !== 'veryHidden' && ws.rowCount > 0).map((ws) => analyzeSheet(ws, roster))
   };
 }
 
@@ -361,20 +406,49 @@ function copySheetFrame(src: Worksheet, dst: Worksheet): void {
   if (src.views && src.views.length) dst.views = src.views.map((v) => ({ ...v }));
 }
 
-function copyRow(src: Worksheet, dst: Worksheet, from: number, to: number): void {
+/** 나누는 동안 센 것(계산값이 없어 비게 된 수식 칸 수) */
+export interface ISplitStats {
+  /** 계산값이 없어 비운 수식 칸(원본 '시트!주소', 겹치지 않게) */
+  missing: Set<string>;
+  /** 계산값이 있는 수식 칸 수: 하나라도 있으면 엑셀이 계산해 저장한 파일로 본다
+   *  (=IF(…,"",…)처럼 결과가 빈 글자인 칸은 계산값 없음처럼 읽혀 오탐이 나므로) */
+  withResult: number;
+}
+
+/** 계산값 없는 수식을 알릴지: 수식이 하나도 계산돼 있지 않은 파일(수식만 쓰는 프로그램이 만든 파일)일 때만 */
+export function missingResults(stats: ISplitStats): number {
+  return stats.withResult === 0 ? stats.missing.size : 0;
+}
+
+
+function copyRow(src: Worksheet, dst: Worksheet, from: number, to: number, stats?: ISplitStats): void {
   const s = src.getRow(from);
   const d = dst.getRow(to);
   if (s.height) d.height = s.height;
   s.eachCell({ includeEmpty: true }, (cell, col) => {
     const t = d.getCell(col);
-    const v = cell.value as unknown as Record<string, unknown> | null;
-    // 수식은 다른 행을 가리킬 수 있어 계산된 값으로 복사
-    t.value =
-      v && typeof v === 'object' && 'formula' in v
-        ? ((v.result as ExcelJSType.CellValue) ?? null)
-        : (cell.value as ExcelJSType.CellValue);
+    const pv = plainValue(cell.value);
+    if (stats && isFormula(cell.value) && !isMergedFollower(cell)) {
+      if (pv === null || pv === undefined) stats.missing.add(`${src.name}!${cell.address}`);
+      else stats.withResult++;
+    }
+    t.value = pv;
     t.style = { ...cell.style };
   });
+}
+
+/**
+ * 나눠 담을 칸 값. 수식은 다른 행을 가리킬 수 있어 계산된 값으로 바꾼다.
+ * 아래로 채운 수식(공유 수식)은 첫 칸만 'formula'를 갖고 나머지는 'sharedFormula'로 첫 칸을 가리키는데,
+ * 그 첫 칸이 다른 반 파일로 가거나 행 위치가 바뀌면 저장할 때 오류가 나므로 이것도 값으로 바꾼다.
+ */
+export function plainValue(value: ExcelJSType.CellValue): ExcelJSType.CellValue {
+  const v = value as unknown as Record<string, unknown> | null;
+  if (v && typeof v === 'object' && ('formula' in v || 'sharedFormula' in v || ('result' in v && Object.keys(v).length === 1))) {
+    // 계산값이 없는 수식(다른 프로그램이 수식만 쓰고 저장한 파일)은 비운다(세어서 알림)
+    return (v.result as ExcelJSType.CellValue) ?? null;
+  }
+  return value;
 }
 
 function copyMergesWithin(src: Worksheet, dst: Worksheet, maxRow: number): void {
@@ -391,9 +465,9 @@ function copyMergesWithin(src: Worksheet, dst: Worksheet, maxRow: number): void 
   });
 }
 
-function copyWholeSheet(src: Worksheet, dst: Worksheet): void {
+function copyWholeSheet(src: Worksheet, dst: Worksheet, stats?: ISplitStats): void {
   copySheetFrame(src, dst);
-  for (let r = 1; r <= src.rowCount; r++) copyRow(src, dst, r, r);
+  for (let r = 1; r <= src.rowCount; r++) copyRow(src, dst, r, r, stats);
   copyMergesWithin(src, dst, Number.MAX_SAFE_INTEGER);
 }
 
@@ -418,7 +492,8 @@ export async function splitWorkbook(
   fileName: string,
   data: ArrayBuffer,
   analysis: IWorkbookAnalysis,
-  classCode: (grade: number, cls: number) => string
+  classCode: (grade: number, cls: number) => string,
+  stats?: ISplitStats
 ): Promise<ISplitOutput[]> {
   const ExcelJS = await loadExcelJS();
   const src = await loadWorkbook(fileName, data);
@@ -439,7 +514,7 @@ export async function splitWorkbook(
     if (sa.mode === 'sheet' && sa.sheetClass) {
       const b = bucket(sa.sheetClass.grade, sa.sheetClass.cls);
       const dst = b.wb.addWorksheet(safeSheetName(sa.name, b.used));
-      copyWholeSheet(ws, dst);
+      copyWholeSheet(ws, dst, stats);
       if (sa.sheetClass.student) b.students.push(sa.sheetClass.student);
     } else if (sa.mode === 'rows') {
       const groups = new Map<string, IRowHit[]>();
@@ -451,11 +526,11 @@ export async function splitWorkbook(
         const b = bucket(hits[0].grade, hits[0].cls);
         const dst = b.wb.addWorksheet(safeSheetName(sa.name, b.used));
         copySheetFrame(ws, dst);
-        for (let r = 1; r <= sa.headerRow; r++) copyRow(ws, dst, r, r);
+        for (let r = 1; r <= sa.headerRow; r++) copyRow(ws, dst, r, r, stats);
         copyMergesWithin(ws, dst, sa.headerRow);
         let to = sa.headerRow + 1;
         hits.forEach((h) => {
-          copyRow(ws, dst, h.row, to++);
+          copyRow(ws, dst, h.row, to++, stats);
           if (h.student) b.students.push(h.student);
         });
       });

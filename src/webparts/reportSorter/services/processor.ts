@@ -24,6 +24,9 @@ import {
   LOG_TABLE,
   analyzeSheet,
   analyzeWorkbook,
+  ISplitStats,
+  excelOpenProblem,
+  missingResults,
   createLogWorkbook,
   LOG_LINK_COL,
   hyperlinkFormula,
@@ -87,8 +90,8 @@ function fromClassify(f: IInputFile, roster: IStudent[]): IPlanItem {
   return item;
 }
 
-async function excelItems(src: IExcelSource): Promise<IPlanItem[]> {
-  const parts = await splitWorkbook(src.fileName, src.data, src.analysis, toClassCode);
+async function excelItems(src: IExcelSource, stats?: ISplitStats): Promise<IPlanItem[]> {
+  const parts = await splitWorkbook(src.fileName, src.data, src.analysis, toClassCode, stats);
   return parts.map((p) => ({
     id: newId(),
     source: src.fileName,
@@ -101,6 +104,12 @@ async function excelItems(src: IExcelSource): Promise<IPlanItem[]> {
     excelKey: src.key
   }));
 }
+
+/** 엑셀을 나누지 못했을 때 할 일(여러 반이 섞인 파일을 한 반에 통째로 넣지 않게) */
+export const NOT_SPLIT_HINT = '한 반 파일이면 아래에서 반을 확인해 주시고, 여러 반 학생이 섞인 파일이면 목록에서 ✕로 빼 주세요.';
+
+const missingResultsWarning = (name: string, n: number): string =>
+  `${name}: 계산된 값이 없는 수식 칸 ${n}개는 빈 칸으로 나눴습니다. 값이 필요하면 엑셀에서 열어 저장(Ctrl+S)한 뒤 다시 올려 주세요.`;
 
 /** 선택한 파일들로 분류 계획을 만든다 */
 export async function buildPlan(files: File[], roster: IStudent[], onStatus?: (s: string) => void): Promise<IPlan> {
@@ -155,23 +164,32 @@ export async function buildPlan(files: File[], roster: IStudent[], onStatus?: (s
     // 파일 이름에 학생이 드러난 엑셀은 그 학생 한 명의 보고서로 본다
     if (EXCEL_RE.test(f.name) && byName.reason !== 'id' && byName.reason !== 'name') {
       onStatus?.(`엑셀 분석 중: ${f.name}`);
+      let src: IExcelSource | undefined;
       try {
         const analysis = await analyzeWorkbook(f.name, f.data, roster);
-        const src: IExcelSource = { key: newId(), fileName: f.name, data: f.data, analysis };
-        const parts = await excelItems(src);
-        if (parts.length > 0) {
-          plan.excels.push(src);
-          plan.items.push(...parts);
-          continue;
-        }
-        plan.excels.push(src);
+        src = { key: newId(), fileName: f.name, data: f.data, analysis };
       } catch (e) {
-        console.warn('엑셀 분석 실패', f.name, e);
-        warnings.push(
-          /\.xls$/i.test(f.name)
-            ? `${f.name}: 예전 엑셀 형식(.xls)은 반별로 나눌 수 없어 파일 그대로 둡니다. 나누려면 엑셀에서 .xlsx로 저장해 다시 올려 주세요.`
-            : `${f.name}: 엑셀 내용을 읽지 못해(암호가 걸렸거나 손상) 반별로 나누지 않고 파일 그대로 둡니다.`
-        );
+        console.warn('엑셀 열기 실패', f.name, e);
+        warnings.push(`${f.name}: ${excelOpenProblem(f.name, f.data)} ${NOT_SPLIT_HINT}`);
+      }
+      if (src) {
+        try {
+          const stats: ISplitStats = { missing: new Set(), withResult: 0 };
+          const parts = await excelItems(src, stats);
+          plan.excels.push(src);
+          const missing = missingResults(stats);
+          if (parts.length > 0 && missing > 0) warnings.push(missingResultsWarning(f.name, missing));
+          if (parts.length > 0) {
+            plan.items.push(...parts);
+            continue;
+          }
+        } catch (e) {
+          // 열기는 됐는데 반별 파일을 만들다 실패: 파일이 망가졌다고 단정하지 않는다
+          console.warn('엑셀 나누기 실패', f.name, e);
+          warnings.push(
+            `${f.name}: 엑셀은 열었지만 반별로 나누지 못했습니다. ${NOT_SPLIT_HINT} 엑셀에서 [파일 › 다른 이름으로 저장]으로 다시 저장해 올리면 나뉠 수 있습니다.`
+          );
+        }
       }
     }
     plan.items.push(fromClassify(f, roster));
@@ -194,12 +212,18 @@ export async function resplitExcel(
   if (!ws) return plan;
   const sheets = src.analysis.sheets.map((s) => (s.name === sheetName ? analyzeSheet(ws, roster, col) : s));
   const newSrc: IExcelSource = { ...src, analysis: { ...src.analysis, sheets } };
-  const parts = await excelItems(newSrc);
+  const stats: ISplitStats = { missing: new Set(), withResult: 0 };
+  const parts = await excelItems(newSrc, stats);
+  // 학번 열을 다시 골라도 처음에 낸 안내는 남기고, 계산값 없는 수식 안내는 이 파일 것만 새로
+  const missing = missingResults(stats);
+  const warnings = (plan.warnings || []).filter((w) => w.indexOf(`${src.fileName}: 계산된 값이 없는 수식 칸`) !== 0);
+  if (parts.length && missing > 0) warnings.push(missingResultsWarning(src.fileName, missing));
   // 이 엑셀에서 나온 기존 항목과, 분리 실패로 통째로 들어간 원본 항목을 교체
   const rest = plan.items.filter((i) => i.excelKey !== excelKey && !(i.source === src.fileName && i.reason !== 'excel'));
   return {
     excels: plan.excels.map((e) => (e.key === excelKey ? newSrc : e)),
-    items: parts.length ? [...rest, ...parts] : plan.items
+    items: parts.length ? [...rest, ...parts] : plan.items,
+    warnings
   };
 }
 
