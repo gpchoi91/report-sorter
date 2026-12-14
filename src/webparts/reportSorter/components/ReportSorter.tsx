@@ -9,7 +9,7 @@ import { dailyDigestRefresh } from '../services/todayDigest';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, createTheme, Theme } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IReportSorterProps } from './IReportSorterProps';
-import { DEFAULT_CONFIG, IAppData, REQUEST_AUTO_OFF, effectiveAdmins, fileLink, FEATURE_NO_ALL, m365Managers, featureState, isM365Manager, loadAppData, nameOnlyAdminMatch, needsRequestAutoOff, orderFeatures, saveSettingsAs, settingsUnavailable } from '../services/config';
+import { DEFAULT_CONFIG, IAppData, REQUEST_AUTO_OFF, adminRecordNote, effectiveAdmins, fileLink, FEATURE_NO_ALL, m365Managers, featureState, isM365Manager, loadAppData, nameOnlyAdminMatch, needsRequestAutoOff, orderFeatures, saveSettingsAs, settingsUnavailable } from '../services/config';
 import { friendlyError } from '../services/graph';
 import { AdminView, DEFAULT_SOON } from './AdminView';
 import { shortName } from '../services/classify';
@@ -918,6 +918,11 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               <MessageBar messageBarType={MessageBarType.warning} isMultiline>
                 (관리자에게만 보임) 학교 설정 파일이 손상됐거나 설정 폴더 링크를 열지 못해 기본 설정으로 열었습니다. 설정 저장은 막아 두었습니다. ⚙️ 관리 › 파일·연결에서 설정 폴더를 확인해 주세요.{' '}
                 <Link onClick={load}>다시 불러오기</Link>
+              </MessageBar>
+            )}
+            {adminRecordNote(data.me) && (
+              <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+                (관리자에게만 보임) {adminRecordNote(data.me)}
               </MessageBar>
             )}
             {!admin && settingsUnavailable() && (

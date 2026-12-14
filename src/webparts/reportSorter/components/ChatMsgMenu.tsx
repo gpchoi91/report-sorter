@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { safeUrl } from '../services/safeUrl';
 import { Checkbox, PrimaryButton, DefaultButton, TextField, MessageBar, MessageBarType } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { Sheet } from './Sheet';
@@ -197,7 +198,7 @@ export function SavedList(props: {
             <span className={styles.savedText}>{s.text}</span>
           </button>
           <span className={styles.savedBtns}>
-            <a href={props.linkOf(s)} target="_blank" rel="noreferrer" title="Teams에서 보기">
+            <a href={safeUrl(props.linkOf(s))} target="_blank" rel="noreferrer" title="Teams에서 보기">
               Teams
             </a>
             <button type="button" className={styles.ceBtn} aria-label="저장 취소" title="저장 취소" onClick={() => props.onRemove(s)}>

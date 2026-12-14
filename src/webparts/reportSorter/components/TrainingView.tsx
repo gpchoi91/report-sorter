@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { DefaultButton, Link, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize } from '@fluentui/react';
+import { safeUrl } from '../services/safeUrl';
 import styles from './ReportSorter.module.scss';
 import { DEFAULT_CONFIG, isAdmin } from '../services/config';
 import { friendlyError } from '../services/graph';
@@ -427,16 +428,25 @@ function SubmitSheet({ ctx, s, onClose }: { ctx: ICtx; s: ITrainState; onClose: 
       {t.desc && <div className={styles.circBody}>{t.desc}</div>}
       {(t.link || (t.files && t.files.length > 0)) && (
         <div className={styles.circFiles}>
-          {t.link && (
-            <a href={t.link} target="_blank" rel="noreferrer">
-              🔗 연수 바로 가기
-            </a>
+          {t.link &&
+            (safeUrl(t.link) ? (
+              <a href={safeUrl(t.link)} target="_blank" rel="noreferrer">
+                🔗 연수 바로 가기
+              </a>
+            ) : (
+              <span className={styles.muted}>🔗 연수 주소 형식이 올바르지 않아 열 수 없습니다</span>
+            ))}
+          {(t.files || []).map((f, i) =>
+            safeUrl(f.url) ? (
+              <a key={`${i}${f.url}`} href={safeUrl(f.url)} target="_blank" rel="noreferrer">
+                📎 {f.name} <span className={styles.muted}>{fmtSize(f.size)}</span>
+              </a>
+            ) : (
+              <span key={`${i}${f.url}`} title="주소 형식이 올바르지 않아 열 수 없습니다">
+                📎 {f.name} <span className={styles.muted}>{fmtSize(f.size)}</span>
+              </span>
+            )
           )}
-          {(t.files || []).map((f) => (
-            <a key={f.url} href={f.url} target="_blank" rel="noreferrer">
-              📎 {f.name} <span className={styles.muted}>{fmtSize(f.size)}</span>
-            </a>
-          ))}
         </div>
       )}
       {isExempt(t, ctx.myEmail) && (

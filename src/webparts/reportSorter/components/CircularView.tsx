@@ -13,6 +13,7 @@ import {
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, isAdmin } from '../services/config';
+import { safeUrl } from '../services/safeUrl';
 import { Graph, friendlyError } from '../services/graph';
 import { shortName } from '../services/classify';
 import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
@@ -241,11 +242,17 @@ function CircularBody({ c }: { c: ICircular }): React.ReactElement {
       <div className={styles.circBody}>{c.body}</div>
       {c.files.length > 0 && (
         <div className={styles.circFiles}>
-          {c.files.map((f) => (
-            <a key={f.url} href={f.url} target="_blank" rel="noreferrer">
-              📎 {f.name} <span className={styles.muted}>{fmtSize(f.size)}</span>
-            </a>
-          ))}
+          {c.files.map((f, i) =>
+            safeUrl(f.url) ? (
+              <a key={`${i}${f.url}`} href={safeUrl(f.url)} target="_blank" rel="noreferrer">
+                📎 {f.name} <span className={styles.muted}>{fmtSize(f.size)}</span>
+              </a>
+            ) : (
+              <span key={`${i}${f.url}`} title="주소 형식이 올바르지 않아 열 수 없습니다">
+                📎 {f.name} <span className={styles.muted}>{fmtSize(f.size)}</span>
+              </span>
+            )
+          )}
           <span className={styles.muted}>첨부가 열리지 않으면 보낸 선생님께 알려 주세요.</span>
         </div>
       )}

@@ -39,6 +39,8 @@ export interface IDriveItem {
   webUrl: string;
   size?: number;
   lastModifiedDateTime?: string;
+  /** 마지막으로 고친 분(SharePoint가 적는 값: 연수 확인 파일처럼 누가 썼는지 확인할 때) */
+  lastModifiedBy?: { user?: { email?: string; displayName?: string } };
   folder?: { childCount: number };
   file?: { mimeType: string };
   '@microsoft.graph.downloadUrl'?: string;
@@ -297,7 +299,7 @@ export class Graph {
     const out: IDriveItem[] = [];
     let next: string | undefined =
       `/drives/${driveId}/items/${itemId}/children?$top=200` +
-      '&$select=id,name,webUrl,size,lastModifiedDateTime,folder,file,@microsoft.graph.downloadUrl';
+      '&$select=id,name,webUrl,size,lastModifiedDateTime,lastModifiedBy,folder,file,@microsoft.graph.downloadUrl';
     while (next) {
       const page: { value: IDriveItem[]; '@odata.nextLink'?: string } = await this.call('GET', next);
       out.push(...page.value);

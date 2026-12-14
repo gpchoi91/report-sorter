@@ -1,9 +1,10 @@
 import { Graph, IDriveItem, isStatus } from './graph';
 import { IStoreLocation, writeJson } from './store';
-import { IAppSettings, IPerson } from './config';
+import { IAppSettings, IPerson, trustedSettingsNow } from './config';
 import { isoDate } from './dates';
 import { envName } from './env';
 import { dueLabel, excerpt, pool, safeName } from './circular';
+import { ICertLockResult, secureCertFiles } from './centerFolder';
 
 /**
  * 연수증 제출.
@@ -12,6 +13,8 @@ import { dueLabel, excerpt, pool, safeName } from './circular';
  *  - 제출: 같은 폴더 '제출 {이메일}.json'(선생님 한 분에 하나, 본인만 씀)
  *  - 담당자 확인: '확인 {이메일}.json'(확인 완료) / '다시 {이메일}.json'(다시 제출 요청). 담당자만 씀.
  *    제출 파일보다 나중에 고친 확인 파일만 지금 제출에 대한 것으로 본다(다시 내면 '제출'로 돌아감)
+ *    확인 파일은 모든 선생님이 쓸 수 있는 폴더에 있어, 마지막으로 고친 분(lastModifiedBy)이
+ *    관리자·그 부서 연수 담당자인 것만 인정한다(U-3: 선생님이 직접 '확인 완료'를 만들어도 소용없게)
  *  - 부서 연수 담당자: 관리자가 지정(부서·담당자 탭 또는 관리 › 역할별 담당자)
  *  - 연수증 파일: 문서 '18. 연수증/{학년도}/{부서}/{번호}. {제목}/{이름}_{제목}.pdf'
  */
@@ -188,6 +191,8 @@ export interface ISubmission {
 export interface ISubMark {
   email: string;
   at: string;
+  /** 파일을 마지막으로 고친 분 메일(소문자, SharePoint가 적는 값. 모르면 없음) */
+  by?: string;
 }
 
 export interface ITrainState {
@@ -197,6 +202,27 @@ export interface ITrainState {
   redos: ISubMark[];
   /** 앱 설정 폴더의 이 연수 폴더 */
   folderItemId?: string;
+  /** 관리자·담당자가 아닌 분이 쓴 확인·다시 요청 파일 수(인정하지 않고 뺐음) */
+  untrustedReviews?: number;
+}
+
+/**
+ * 이 연수의 확인·다시 요청을 쓸 수 있는 분(관리자 + 그 부서 연수 담당자, 소문자 메일).
+ * 학교 설정을 아직 읽지 않았으면 undefined(확인하지 않음: 시험·앱 자료 읽기 전)
+ */
+export function reviewersOf(t: Pick<ITraining, 'deptId'>, now: { admins: string[]; settings: IAppSettings } | undefined = trustedSettingsNow()): string[] | undefined {
+  if (!now) return undefined;
+  return now.admins.concat(deptManagers(now.settings, t.deptId).map((p) => lower(p.email))).filter((m) => !!m);
+}
+
+/** 관리자·담당자가 쓴 확인·다시 요청만 남긴다(쓴 분을 모르거나 다른 분이면 뺀다) */
+export function trustReviews(s: ITrainState, reviewers: string[] | undefined): ITrainState {
+  if (!reviewers) return s;
+  const ok = (m: ISubMark): boolean => !!m.by && reviewers.indexOf(m.by) >= 0;
+  const oks = s.oks.filter(ok);
+  const redos = s.redos.filter(ok);
+  const bad = s.oks.length - oks.length + (s.redos.length - redos.length);
+  return { ...s, oks, redos, untrustedReviews: bad || undefined };
 }
 
 export type CertStatus = 'exempt' | 'missing' | 'submitted' | 'ok' | 'redo';
@@ -602,6 +628,9 @@ export class TrainingStore {
     private certDriveId: string
   ) {}
 
+  /** 확인·다시 요청을 쓸 수 있는 분(정하지 않으면 지금 읽은 학교 설정의 관리자·부서 담당자: reviewersOf) */
+  public reviewers?: (t: ITraining) => string[] | undefined;
+
   private async item(rel: string): Promise<IDriveItem | undefined> {
     if (this.loc.folderId) return this.graph.childAt(this.loc.driveId, this.loc.folderId, rel);
     return this.graph.getItemByPath(this.loc.driveId, `${this.loc.path}/${rel}`);
@@ -640,15 +669,17 @@ export class TrainingStore {
     const redos: ISubMark[] = [];
     for (const k of kids) {
       const at = k.lastModifiedDateTime || '';
+      const by = lower(k.lastModifiedBy && k.lastModifiedBy.user && k.lastModifiedBy.user.email) || undefined;
       const s = markOf(SUB_PREFIX, k.name);
       if (s) subs.push({ email: s, at });
       const o = markOf(OK_PREFIX, k.name);
-      if (o) oks.push({ email: o, at });
+      if (o) oks.push({ email: o, at, by });
       const r = markOf(REDO_PREFIX, k.name);
-      if (r) redos.push({ email: r, at });
+      if (r) redos.push({ email: r, at, by });
     }
     const clean = cleanTraining(t);
-    return { t: year !== undefined && isFinite(year) ? { ...clean, year } : clean, subs, oks, redos, folderItemId: folder.id };
+    const state = { t: year !== undefined && isFinite(year) ? { ...clean, year } : clean, subs, oks, redos, folderItemId: folder.id };
+    return trustReviews(state, this.reviewers ? this.reviewers(state.t) : reviewersOf(state.t));
   }
 
   private cacheKey(year: number): string {
@@ -725,6 +756,15 @@ export class TrainingStore {
   public async reload(t: Pick<ITraining, 'id' | 'year'>): Promise<ITrainState | undefined> {
     const f = await this.item(`${this.yearDir(t.year)}/${t.id}`);
     return f ? this.read(f, Number(t.year)) : undefined;
+  }
+
+  /**
+   * 이 연수의 연수증 파일을 올린 분·관리자·그 부서 담당자만 보게 맞춘다(U-4, 사이트 소유자만 됨).
+   * 웹 버전에서만(SharePoint 권한 API 토큰이 필요). 아직 폴더가 없으면 할 일 없음
+   */
+  public async secureCerts(t: ITraining, reviewers: string[] | undefined = reviewersOf(t)): Promise<ICertLockResult | undefined> {
+    if (!t.folderId || !this.graph.canAskScopes) return undefined;
+    return secureCertFiles({ call: (m, p, b) => this.graph.call(m, p, b), sp: (u, m, p, b) => this.graph.sp(u, m, p, b) }, this.certDriveId, t.folderId, reviewers || []);
   }
 
   /** 연수증 폴더 만들기(있으면 그대로). 폴더 id·주소를 돌려준다 */
