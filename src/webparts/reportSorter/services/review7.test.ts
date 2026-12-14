@@ -3,7 +3,7 @@ jest.mock('uuid', () => ({ v4: () => `u${Math.random().toString(16).slice(2)}` }
 import { DEFAULT_CONFIG, resolveConfiguredFile } from './config';
 import { friendlyError } from './graph';
 import { graphRunbookScript } from './graphRunbook';
-import { midRosterBlock } from './midYear';
+import { midEnrollBlock, midSenCheck } from './midYear';
 import { droppedStudentColumns, planSenCarry, readStudents, senCarryText } from './newYear';
 import { DEFAULT_HEADERS } from './newYearTemplate';
 import { clearScheduleCache, loadSchedule } from './scheduleSource';
@@ -29,14 +29,15 @@ describe('H1 지난 학번·지난 계정 열이 있으면 빈 칸 학생은 이
     expect(c.byName || 0).toBe(0);
   });
 
-  it('열이 있고 칸이 모두 비어도 이름으로 찾지 않는다', () => {
+  it('열 머리글만 있고 칸이 모두 비면 이름으로 찾는다(검토 8회차 I2)', () => {
     const up = readStudents([
       ['학번', '학년', '반', '번호', '이름', 'MS 계정', '지난 계정'],
       ['20201', '2', '2', '1', '가람', '', ''],
       ['20202', '2', '2', '2', '나래', '', '']
     ]).list;
     const c = planSenCarry(cur, up, false);
-    expect(c.carried).toBe(0);
+    expect(c.carried).toBe(2);
+    expect(c.byName).toBe(2);
   });
 
   it('열이 없으면 이름으로 찾고, 그 수를 따로 알린다', () => {
@@ -48,7 +49,7 @@ describe('H1 지난 학번·지난 계정 열이 있으면 빈 칸 학생은 이
     const c = planSenCarry(cur, up, false);
     expect(c.carried).toBe(2);
     expect(c.byName).toBe(1);
-    expect(senCarryText(c)).toContain('이름으로 찾은 학생 1명, 확인해 주세요.');
+    expect(senCarryText(c)).toContain('명은 이름과 지난 학년으로만 찾았습니다.');
   });
 });
 
@@ -63,15 +64,16 @@ describe('H11 학생 빈 양식의 지난 학번·지난 계정', () => {
   });
 });
 
-describe('H5 명단이 지난 학년도면 학기 중 수강·센스쿨 올리기를 막는다', () => {
-  it('stale이면 새 학년도 명단을 먼저 바꾸라고 한다', () => {
-    const t = midRosterBlock('센스쿨 계정', 2027, { year: 2027, stale: 2026 });
+describe('H5 명단이 지난 학년도로 확실하면 학기 중 센스쿨 올리기를 막는다(수강은 8회차 I1부터 막지 않음)', () => {
+  it('확실한 stale이면 새 학년도 명단을 먼저 바꾸라고 한다', () => {
+    const t = midSenCheck(2027, { year: 2027, stale: 2026 }).block;
     expect(t).toContain('2026학년도');
     expect(t).toContain('새 학년도 학생 명단을 먼저 바꿔 주세요');
-    expect(midRosterBlock('수강', 2027, { year: 2027, stale: 2026 })).toContain('새 학년도 학생 명단을 먼저 바꿔 주세요');
+    expect(midEnrollBlock(2027, { year: 2027, stale: 2026 })).toBeUndefined();
   });
   it('같은 학년도 명단이면 막지 않는다', () => {
-    expect(midRosterBlock('수강', 2027, { year: 2027 })).toBeUndefined();
+    expect(midEnrollBlock(2027, { year: 2027 })).toBeUndefined();
+    expect(midSenCheck(2027, { year: 2027 })).toEqual({});
   });
 });
 
@@ -82,7 +84,7 @@ describe('H3 실행기: 앱 설정을 읽지 못하면 학생 명단을 맞추�
     expect(ry).toContain('if ($st.missing) { return 0 }');
     expect(ry).toContain('} catch { return -1 }');
     const tr = ps.slice(ps.indexOf('function Task-Roster'));
-    const stop = tr.indexOf("error = 'settings unreadable'");
+    const stop = tr.indexOf("$why = 'settings unreadable'");
     expect(stop).toBeGreaterThan(0);
     expect(tr.indexOf('if ($ry -lt 0)')).toBeLessThan(stop);
     expect(stop).toBeLessThan(tr.indexOf('if ($ry -gt $year)'));

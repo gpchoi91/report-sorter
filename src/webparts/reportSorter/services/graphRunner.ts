@@ -52,14 +52,49 @@ export const DUTY_RUNBOOK_VERSION = 9;
  * 학생 명단 맞추기(roster)를 아는 runbook 버전. 통합 자료로 바꾸며 학생 파일·시트가 '대진고 학생 통합 자료' › '학생'이 되었고
  * 학번 칸 서식(@)을 보고 쓰므로 13부터(다시 준비해 저장해야 새 파일을 고침).
  * 14: 'MS 계정' 머리글, 실행 기록 UTF-8(한글 이름 깨짐 고침), 저장된 옛 학생 파일은 고치지 않음,
- *     설정의 명단 학년도(newYear.rosterYear)가 실행기 학년도보다 크면 3월 1일 전에는 맞추지 않음(검토 6회차 G5, 아직 배포 전이라 14 그대로)
+ *     설정의 명단 학년도(newYear.rosterYear)가 실행기 학년도보다 크면 3월 1일 전에는 맞추지 않음(검토 6회차 G5)
+ * 15: 앱 설정을 읽지 못하면 맞추지 않고 그 기록은 이어지는 동안 한 줄만, 앱 설정 폴더 id가 없으면 따로 알림(검토 7회차 H3, 8회차 I9·I10)
  */
-export const ROSTER_RUNBOOK_VERSION = 14;
+export const ROSTER_RUNBOOK_VERSION = 15;
 
 /** 2월에 새 학년도 명단으로 바꾼 뒤 3월 1일 전 실행기 '학생 명단 맞추기' 결과 글 */
 export const ROSTER_WAIT_TEXT = '새 학년도 명단이라 3월 1일 전에는 맞추지 않습니다';
 /** 실행기가 앱 설정 파일을 읽지 못해 학생 명단 맞추기를 멈춘 기록 줄(검토 7회차 H3) */
 export const SETTINGS_UNREADABLE_TEXT = '앱 설정 파일을 읽지 못해 학생 명단을 맞추지 않았습니다';
+/** 실행기에 앱 설정 폴더 id가 없어 학생 명단 맞추기를 멈춘 글(검토 8회차 I9) */
+export const NO_SETTINGS_FOLDER_TEXT = "앱 설정 폴더가 실행기에 없습니다. '자동 작업 다시 준비하기'를 눌러 주세요.";
+
+/**
+ * 학생 명단 맞추기 결과의 '예전' 기록 줄(검토 8회차 I8). 이번 실행이 남긴 맨 앞 기록은 위 결과 줄에 이미 나오므로 건너뛴다:
+ * 넣거나 뺀 학생이 있거나, 맨 앞 기록 시각이 결과 시각과 같거나(1분 안), 맨 앞 기록의 알림(명단 대기·설정 못 읽음·설정 폴더 없음)이 위 결과와 같을 때
+ */
+export function rosterPastLines(
+  r: { at?: string; added?: unknown; removed?: unknown; error?: unknown; waitNewYear?: unknown; history?: unknown },
+  stamp: (iso: string) => string,
+  max: number = 5
+): string[] {
+  const list = (x: unknown): string[] => (Array.isArray(x) ? (x as unknown[]).map(String) : []);
+  const hist = (Array.isArray(r.history) ? r.history : []) as { at?: string; added?: string[]; removed?: string[]; note?: string }[];
+  const err = String(r.error || '');
+  const shown = r.waitNewYear ? 'newYearRoster' : /^settings unreadable/.test(err) ? 'settingsUnreadable' : /^no settings folder/.test(err) ? 'noSettingsFolder' : '';
+  const h0 = hist[0];
+  const near = (a?: string, b?: string): boolean => {
+    const x = Date.parse(String(a || ''));
+    const y = Date.parse(String(b || ''));
+    return isFinite(x) && isFinite(y) && Math.abs(x - y) < 60000;
+  };
+  const skip =
+    list(r.added).length + list(r.removed).length > 0 || (!!h0 && (near(h0.at, r.at) || (!!shown && h0.note === shown)));
+  const out: string[] = [];
+  hist.slice(skip ? 1 : 0, (skip ? 1 : 0) + max).forEach((h) => {
+    if (!h || !h.at) return;
+    if (h.note === 'newYearRoster') out.push(`예전 ${stamp(h.at)}: ${ROSTER_WAIT_TEXT}`);
+    else if (h.note === 'settingsUnreadable') out.push(`예전 ${stamp(h.at)}: ${SETTINGS_UNREADABLE_TEXT}`);
+    else if (h.note === 'noSettingsFolder') out.push(`예전 ${stamp(h.at)}: ${NO_SETTINGS_FOLDER_TEXT}`);
+    else out.push(`예전 ${stamp(h.at)}: 넣음 ${list(h.added).join(', ') || '없음'} / 뺌 ${list(h.removed).join(', ') || '없음'}`);
+  });
+  return out;
+}
 
 export type TaskKey = 'au' | 'folder' | 'graduates' | 'calendar' | 'duty' | 'roster' | 'center';
 export const TASK_KEYS: TaskKey[] = ['au', 'folder', 'graduates', 'calendar', 'duty', 'roster', 'center'];
@@ -728,6 +763,7 @@ export function taskErrorText(e?: string): string {
   if (/^no roster header/.test(m)) return "학생 통합 자료 '학생' 시트에서 '학년·반·번호·이름' 머리글을 찾지 못해 바꾸지 않았습니다.";
   if (/^no enroll (header|sheet)/.test(m)) return "학적변동 시트에서 '구분·학번·성명' 머리글을 찾지 못해 바꾸지 않았습니다.";
   if (/EditModeCannotAcquireLock|resourceLocked|: 423/.test(m)) return '누가 엑셀을 고치는 중이라 쓰지 못했습니다. 다음 실행 때 다시 합니다.';
+  if (/^no settings folder/.test(m)) return NO_SETTINGS_FOLDER_TEXT;
   if (/^settings unreadable/.test(m)) return "앱 설정 파일('편의 기능 설정.json')을 읽지 못해 명단 학년도를 알 수 없어 학생 명단을 맞추지 않았습니다(아무것도 고치지 않음). 다음 실행 때 다시 합니다.";
   if (/no settings file/.test(m)) return "앱 설정 파일('편의 기능 설정.json')을 읽지 못했습니다.";
   if (/Forbidden|403|Authorization_RequestDenied|accessDenied/i.test(m)) return `실행기 권한이 아직 퍼지지 않았거나 없습니다. 길면 1시간 뒤 다시 해 보고, 그래도 안 되면 ⏰ 예약 자동 작업의 '자동 작업 다시 준비하기'를 눌러 주세요. (${m.slice(0, 120)})`;

@@ -3,7 +3,7 @@ import { CLUB_NAME_BAD, badClubNames, clubNameError } from './clubEdit';
 import { buildTimetable } from './timetable';
 import { parseSchedule } from './schedule';
 import { joinClubCell, splitClubCell } from './roster';
-import { hasPrevHeader, isPrevHeader, prevBlankOf, prevIdOf, prevMailOf } from './studentAccounts';
+import { hasPrevValues, isPrevHeader, prevBlankOf, prevIdOf, prevMailOf } from './studentAccounts';
 
 /**
  * 새 학년도 바꾸기(관리 › 새 학년도 바꾸기)의 순수 함수: 올린 엑셀 시트 알아보기, 읽기, 검사, 미리 보기, 바꿀 줄 만들기.
@@ -913,7 +913,8 @@ const repeatOf = (s: INyStudent): boolean => {
  *  2) MS 계정이 똑같고 이름도 같은 학생(아직 주소를 바꾸기 전이거나 두 쪽 모두 바꾼 뒤)
  *  3) 다른 학년도면 이름이 같고 지금 학년이 새 학년보다 하나 낮은 학생('유급' 열에 표시한 학생은 같은 학년).
  *     두 쪽 모두에서 그 이름·학년 학생이 한 명뿐일 때만
- *     올린 명단에 '지난 학번'·'지난 계정' 열이 있는데 그 학생 줄이 비었으면 새로 온 학생(전입생)으로 보고 이 단계를 건너뛴다(검토 7회차 H1)
+ *     올린 명단의 '지난 학번'·'지난 계정' 열에 한 명이라도 값이 있는데 그 학생 줄이 비었으면 새로 온 학생(전입생)으로 보고 이 단계를 건너뛴다
+ *     (검토 7회차 H1, 8회차 I2: 머리글만 있고 모두 비었으면 이 규칙을 쓰지 않음)
  *  4) 그래도 없으면 비운다. 지금 시트의 한 학생을 둘 이상이 가리키면 모두 비운다(엉뚱한 학생에게 넘어가지 않게).
  */
 export function planSenCarry(curRows: string[][] | undefined, list: INyStudent[], sameYear: boolean): ISenCarry {
@@ -936,8 +937,9 @@ export function planSenCarry(curRows: string[][] | undefined, list: INyStudent[]
   const wantGrade = (s: INyStudent): number => (repeatOf(s) ? s.grade : s.grade - 1);
   const upCount: { [k: string]: number } = {};
   if (!sameYear) list.forEach((s) => (upCount[`${sq(s.name)}|${wantGrade(s)}`] = (upCount[`${sq(s.name)}|${wantGrade(s)}`] || 0) + 1));
-  // 지난 학번·지난 계정 열이 있으면 그 칸이 빈 학생은 새로 온 학생이라 이름으로 찾지 않는다
-  const prevCols = hasPrevHeader(list);
+  // 지난 학번·지난 계정 열에 한 명이라도 값을 적었으면 그 칸이 빈 학생은 새로 온 학생이라 이름으로 찾지 않는다.
+  // 머리글만 있고 모두 비었으면(빈 양식 그대로) 이름과 지난 학년으로 찾는다(검토 8회차 I2)
+  const prevCols = hasPrevValues(list);
   const viaName: { [k: number]: true } = {};
   const pick = (s: INyStudent, k: number): number => {
     if (sameYear) {
@@ -1003,11 +1005,11 @@ export function planSenCarry(curRows: string[][] | undefined, list: INyStudent[]
 export function senCarryText(c: ISenCarry): string | undefined {
   if (!c.any) return undefined;
   const how =
-    "같은 학생은 올린 명단의 '지난 학번'·'지난 계정' 열, 똑같은 MS 계정, 이름과 지난 학년(한 명뿐일 때) 순서로 찾습니다. '지난 학번'·'지난 계정' 열(학생 명단 빈 양식에 있음)에 지난해 학번이나 MS 계정을 적으면 정확히 이어받고, 이 열이 있는데 칸이 빈 학생은 새로 온 학생으로 보고 이름으로 찾지 않습니다.";
+    "같은 학생은 올린 명단의 '지난 학번'·'지난 계정' 열, 똑같은 MS 계정, 이름과 지난 학년(한 명뿐일 때) 순서로 찾습니다. '지난 학번'·'지난 계정' 열(학생 명단 빈 양식에 있음)에 지난해 학번이나 MS 계정을 적으면 정확히 이어받습니다. 모두 비워 두면 이름과 지난 학년으로 찾고, 한 명이라도 적으면 빈 학생은 새로 온 학생으로 봅니다.";
   const top = c.droppedTop ? ` 비워지는 학생 가운데 ${c.droppedTop}명은 지금 3학년(졸업생)입니다.` : '';
   const tail = c.dropped ? ` ${how}${top} 비워진 학생은 3월에 학번·센스쿨 계정 파일을 '학기 중 다시 올리기'로 올려 채웁니다.` : '';
-  // 이름과 지난 학년으로만 찾은 학생은 따로 알린다(동명이인·전입생이 섞일 수 있음, 검토 7회차 H1)
-  const named = c.byName ? ` 이 가운데 이름으로 찾은 학생 ${c.byName}명, 확인해 주세요.` : '';
+  // 이름과 지난 학년으로만 찾은 학생은 따로 알린다(동명이인·전입생이 섞일 수 있음, 검토 7회차 H1, 8회차 I3)
+  const named = c.byName ? ` 이어받은 ${c.carried}명 가운데 ${c.byName}명은 이름과 지난 학년으로만 찾았습니다. 정확히 하려면 '지난 학번' 열을 채워 다시 올립니다.` : '';
   return `센스쿨 계정 ${c.carried}명 이어받음, ${c.dropped}명 비워짐.${named}${tail}`;
 }
 

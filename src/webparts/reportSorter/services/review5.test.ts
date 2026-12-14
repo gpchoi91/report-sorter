@@ -121,7 +121,7 @@ describe('F3 깨진 한글 되돌리기', () => {
   });
   it('실행기 v14가 이어받는 기록을 한 번 고쳐 표시해 두고 다시 저장한다', () => {
     const s = graphRunbookScript();
-    expect(GRAPH_RUNBOOK_VERSION).toBe(14);
+    expect(GRAPH_RUNBOOK_VERSION).toBeGreaterThanOrEqual(14);
     expect(s).toMatch(/function Prev-History/);
     expect(s).toMatch(/function Fix-Text/);
     expect(s).toMatch(/\$res\.textFixed = \$true/);

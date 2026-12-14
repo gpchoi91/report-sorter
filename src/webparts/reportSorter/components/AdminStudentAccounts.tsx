@@ -96,7 +96,7 @@ const FILLED_TEXT = '지금 학생 명단을 채운 양식';
 interface IProps {
   data: IAppData;
   graph: Graph;
-  /** 관리자·M365 담당자 메일(대표 비밀번호 폴더 권한) */
+  /** 관리자·M365 간편 관리센터 담당자 메일(대표 비밀번호 폴더 권한) */
   allowed?: string[];
 }
 

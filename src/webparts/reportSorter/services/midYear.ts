@@ -16,18 +16,87 @@ export const SEN_SHEET = '센스쿨 계정';
 /** 양식 안 설명 시트(자료로 읽지 않음). newYearTemplate.HELP_SHEET와 같음 */
 const HELP = '작성 방법';
 
+/** 명단 학년도(rosterYearFor): stale이 짐작(guess)뿐인지 함께 */
+export interface IMidRosterYear {
+  year: number;
+  stale?: number;
+  guess?: boolean;
+}
+
+const yearMismatch = (what: string, ry: IMidRosterYear): string =>
+  `${what}은 지금 학생 통합 자료(${ry.year}학년도)에 들어가므로 ${ry.year}학년도를 골랐을 때만 올릴 수 있습니다.`;
+
 /**
- * 학기 중 다시 올리기에서 학생 통합 자료에 들어가는 수강·센스쿨 계정을 지금 막아야 하는 까닭(없으면 undefined, 검토 7회차 H5).
- * - 고른 학년도가 명단 학년도(rosterYearFor().year)와 다르면 막는다
- * - 학년도는 바뀌었는데 '학생' 시트가 아직 지난 학년도 명단이면(stale, rosterSheetYearOf로 비교) 막는다:
- *   지난해 학번으로 찾으면 엉뚱한 학생 칸에 들어간다
+ * 학기 중 다시 올리기의 수강을 막아야 하는 까닭(없으면 undefined, 검토 8회차 I1).
+ * 수강은 '수강' 시트 안에서 학년·반·번호·성명으로 맞추므로 '학생' 시트가 지난 학년도(stale)여도 막지 않는다.
+ * 고른 학년도가 명단 학년도와 다르거나, 올린 수강 시트의 학년도 칸이 고른 학년도와 다를 때만 막는다.
  */
-export function midRosterBlock(what: '수강' | '센스쿨 계정', year: number, ry: { year: number; stale?: number }): string | undefined {
-  const sheetYear = ry.stale !== undefined ? ry.stale : ry.year;
-  if (sheetYear !== ry.year)
-    return `학생 통합 자료 '학생' 시트가 아직 ${sheetYear}학년도 명단이라 ${what}을 올리지 않습니다(지난해 학번으로는 엉뚱한 학생에게 들어갈 수 있음). 새 학년도 학생 명단을 먼저 바꿔 주세요('🗓️ 새 학년도 한 번에 바꾸기').`;
-  if (year !== ry.year) return `${what}은 지금 학생 통합 자료(${ry.year}학년도)에 들어가므로 ${ry.year}학년도를 골랐을 때만 올릴 수 있습니다.`;
+export function midEnrollBlock(year: number, ry: IMidRosterYear, uploadYears: number[] = []): string | undefined {
+  if (year !== ry.year) return yearMismatch('수강', ry);
+  const other = uploadYears.filter((y, i, a) => y !== year && a.indexOf(y) === i);
+  if (other.length)
+    return `올린 수강 시트의 학년도 칸이 ${other.join('·')}학년도라 ${year}학년도 수강에 넣지 않습니다. 학년도 칸을 ${year}로 고치거나 비워서 다시 올려 주세요.`;
   return undefined;
+}
+
+/** 올린 수강 시트의 학년도 칸 값(2000~2999만, 칸이 없거나 비면 빈 목록) */
+export function uploadEnrollYears(rows: string[][]): number[] {
+  try {
+    const up = enrollStudents(rows);
+    if (up.cols.year < 0) return [];
+    const out: number[] = [];
+    up.students.forEach((s) =>
+      s.rows.forEach((r) => {
+        const m = /\d+/.exec(String(r[up.cols.year] || ''));
+        const y = m ? Number(m[0]) : NaN;
+        if (y >= 2000 && y <= 2999 && out.indexOf(y) < 0) out.push(y);
+      })
+    );
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * '학생' 시트 MS 계정으로 본 시트 학년도(검토 8회차 I1). MS 계정은 '학년도 뒤 두 자리_학번@…'이라
+ * 계정 칸 앞 두 자리가 절반 넘게 같으면 그 학년도로 본다. 그런 계정이 없거나 갈리면 undefined
+ */
+export function msAccountYear(rows: string[][]): number | undefined {
+  const cnt: { [yy: string]: number } = {};
+  let total = 0;
+  rows.forEach((r) =>
+    (r || []).forEach((v) => {
+      const m = /^(\d{2})_\d{4,6}@/.exec(String(v || '').trim());
+      if (!m) return;
+      total++;
+      cnt[m[1]] = (cnt[m[1]] || 0) + 1;
+    })
+  );
+  const best = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a])[0];
+  return best !== undefined && cnt[best] * 2 > total ? 2000 + Number(best) : undefined;
+}
+
+/**
+ * 학기 중 다시 올리기의 센스쿨 계정을 막을지·확인받을지(검토 8회차 I1). 센스쿨 계정은 '학생' 시트를 학번으로 찾으므로
+ * 시트가 지난 학년도 명단이면 엉뚱한 학생 칸에 들어간다. 다만 확실할 때만 막는다.
+ * - 고른 학년도가 명단 학년도와 다르면 막음
+ * - 시트 MS 계정 앞자리(msYear)가 명단 학년도 이상이면 지금 학년도 명단으로 보고 막지 않음
+ * - stale이 기록·파일 학년도로 정해졌거나(guess 아님) MS 계정 앞자리가 지난 학년도이면 막음
+ * - 3~4월에 기록도 수강 학년도도 없어 짐작만 한 stale이면 막지 않고 확인(warn)을 받음
+ */
+export function midSenCheck(year: number, ry: IMidRosterYear, msYear?: number): { block?: string; warn?: string } {
+  if (year !== ry.year) return { block: yearMismatch('센스쿨 계정', ry) };
+  const fresh = msYear !== undefined && msYear >= ry.year;
+  if (ry.stale === undefined || fresh) return {};
+  if (ry.guess && msYear === undefined)
+    return {
+      warn: `지금이 학년 초인데 학생 통합 자료 '학생' 시트가 ${ry.year}학년도 명단인지 앱이 알 수 없습니다(바꾸기 기록과 수강 학년도가 없음). ${ry.year}학년도 학생 명단으로 바꾼 뒤라면 확인란을 고르고 저장해 주세요. 아직 ${ry.stale}학년도 명단이면 지난해 학번으로 엉뚱한 학생 칸에 들어갈 수 있습니다.`
+    };
+  const sheetYear = msYear !== undefined ? msYear : ry.stale;
+  return {
+    block: `학생 통합 자료 '학생' 시트가 아직 ${sheetYear}학년도 명단이라 센스쿨 계정을 올리지 않습니다(지난해 학번으로는 엉뚱한 학생에게 들어갈 수 있음). 새 학년도 학생 명단을 먼저 바꿔 주세요('🗓️ 새 학년도 한 번에 바꾸기').`
+  };
 }
 
 const sq = (s: string | undefined): string => (s || '').replace(/\s/g, '');

@@ -1,5 +1,5 @@
 import { Graph, IN_UNIT_TEST, friendlyError, inWorkbookSession, isStatus, withSheetUnprotected } from './graph';
-import { FILE_LABEL, IAppConfig, IAppData, IAppSettings, SHEET_FILE, SheetKind, configSheet, resolveConfiguredFile, sheetOf } from './config';
+import { FILE_LABEL, IAppConfig, IAppData, IAppSettings, SHEET_FILE, SheetKind, configSheet, isLegacyHistory, resolveConfiguredFile, sheetOf } from './config';
 import { IStoreLocation } from './store';
 import { colName, rangeStart } from './enrollment';
 import { parseHomerooms, parseStudents } from './roster';
@@ -143,6 +143,7 @@ export function withHistory(s: IAppSettings, list: INyHistory[]): IAppSettings {
   // 학기 중 수강 올리기가 쌓여도 '학생 명단'을 바꾼 가장 최근 끝난 기록은 남긴다(우리 반의 명단 학년도가 이 기록으로 정해짐, 1.77.0)
   const roster = list.find(
     (h) =>
+      !isLegacyHistory(h) &&
       h.status === 'done' &&
       !h.rolledBackAt &&
       (h.parts || []).indexOf('학생 명단') >= 0 &&
@@ -1175,7 +1176,8 @@ function changedNothing(h: INyHistory): boolean {
  * 그 뒤 동아리만 올렸거나 실패해 자동 복구된 기록은 건너뛴다. 이미 다 되돌렸으면 없음
  */
 export function rollbackTarget(list: INyHistory[]): INyHistory | undefined {
-  const h = list.find((x) => !changedNothing(x));
+  // 예전(통합 자료 전) 파일을 바꾼 기록은 되돌리기 대상으로 내놓지 않는다(검토 8회차 I13)
+  const h = list.find((x) => !changedNothing(x) && !isLegacyHistory(x));
   if (!h || h.rolledBackAt) return undefined;
   if (h.backups.every((b) => b.rolledBackAt)) return undefined;
   return h;
@@ -1189,7 +1191,7 @@ export function carryFrom(list: INyHistory[], now: number = Date.now()): INyHist
 
 /** 끝나지 않은 기록(중단됐거나, 실패했는데 자동 복구를 못 함)이 파일을 바꾼 가장 최근 기록이면 그 기록 */
 export function unfinished(list: INyHistory[]): INyHistory | undefined {
-  const h = list.find((x) => !changedNothing(x));
+  const h = list.find((x) => !changedNothing(x) && !isLegacyHistory(x));
   if (!h || h.rolledBackAt || h.backups.every((b) => b.rolledBackAt)) return undefined;
   return h.status === 'running' || (h.status === 'failed' && !h.restored) ? h : undefined;
 }
@@ -1463,8 +1465,9 @@ export async function restoreSen(
   cells: ISenRestoreCell[],
   backupName: string
 ): Promise<{ ok: boolean; why: string; untouched?: boolean; conflict?: boolean }> {
-  const stop = '일부 학생만 바뀐 채 멈췄고';
-  const look = `보관본 '${backupName}'에서 확인해 주세요.`;
+  // '멈췄'은 부르는 쪽 오류 글 앞에 한 번만 쓴다(검토 8회차 I4)
+  const head = '일부 학생 칸이 바뀌었을 수 있습니다.';
+  const look = `학생 통합 자료의 센스쿨 계정 칸을 보관 폴더의 '${backupName}'와 견주어 확인해 주세요.`;
   const cellOf = (row: string[] | undefined, i: number): string => (row && i >= 0 && row[i] !== undefined && row[i] !== null ? String(row[i]).trim() : '');
   const sq = (v: string): string => v.replace(/\s/g, '');
   try {
@@ -1479,14 +1482,14 @@ export async function restoreSen(
       const v = cellOf(now[c.row - 1], io.senCol);
       return v !== c.before && v !== c.after;
     });
-    if (moved || other) return { ok: false, conflict: true, why: `${stop}, 다른 분이 고친 내용이 있어 되돌리지 않았습니다. ${look}` };
+    if (moved || other) return { ok: false, conflict: true, why: `${head} 그사이 다른 분이 고친 칸이 있어 앱이 되돌리지 않았습니다. ${look}` };
     const fix = cells.filter((c) => cellOf(now[c.row - 1], io.senCol) !== c.before);
     if (!fix.length) return { ok: true, why: '', untouched: true };
     await io.write(fix.map((c) => ({ row: c.row, text: c.before })));
     const back = await io.read();
-    if (fix.some((c) => cellOf(back[c.row - 1], io.senCol) !== c.before)) return { ok: false, why: `${stop}, 되돌린 칸을 다시 읽어 보니 처음 값과 다릅니다. ${look}` };
+    if (fix.some((c) => cellOf(back[c.row - 1], io.senCol) !== c.before)) return { ok: false, why: `${head} 앱이 되돌린 칸을 다시 읽어 보니 처음 값과 다릅니다. ${look}` };
     return { ok: true, why: '' };
   } catch (e) {
-    return { ok: false, why: `${stop}, 되돌리지 못했습니다. ${look} (${friendlyError(e)})` };
+    return { ok: false, why: `${head} 앱이 되돌리지 못했습니다. ${look} (${friendlyError(e)})` };
   }
 }

@@ -27,8 +27,11 @@ import {
   enrollKeepsOthers,
   enrollLabel,
   mergeEnrollSheet,
-  midRosterBlock,
+  midEnrollBlock,
+  midSenCheck,
+  msAccountYear,
   planSenColumn,
+  uploadEnrollYears,
   readMidUpload,
   senCountText
 } from '../services/midYear';
@@ -75,6 +78,8 @@ export function AdminMidYear(props: {
   rosterYear: number;
   /** 학년도는 바뀌었는데 '학생' 시트가 아직 지난 학년도 명단이면 그 학년도(rosterYearFor().stale, 검토 7회차 H5) */
   rosterStale?: number;
+  /** rosterStale이 짐작뿐인가(3~4월, 기록·수강 학년도 없음): 센스쿨 계정은 막지 않고 확인받음(검토 8회차 I1) */
+  rosterGuess?: boolean;
   onSettings?: (s: IAppSettings) => void;
   /** 저장하는 동안 위 학년도 고르기를 막게 알림 */
   onBusy?: (b: boolean) => void;
@@ -89,7 +94,9 @@ export function AdminMidYear(props: {
   const [clubs, setClubs] = React.useState<{ changes: IClubChange[]; dirChanges: IClubDirChange[]; notes: string[] } | string | undefined>();
   const [enroll, setEnroll] = React.useState<{ m: IEnrollMerge; roster: IRoster } | string | undefined>();
   /** 센스쿨 계정 미리 보기(학생 시트 센스쿨 계정 칸만 바뀜), 못 하면 까닭 */
-  const [sen, setSen] = React.useState<{ plan: ISenPlan; sheet: string } | string | undefined>();
+  const [sen, setSen] = React.useState<{ plan: ISenPlan; sheet: string; warn?: string } | string | undefined>();
+  /** 짐작 stale일 때 센스쿨 계정 저장 전에 고르는 확인란(검토 8회차 I1) */
+  const [senOk, setSenOk] = React.useState(false);
   const [checking, setChecking] = React.useState(false);
   const [result, setResult] = React.useState<{ ok: boolean; warn?: boolean; lines: string[] } | undefined>();
   const seq = React.useRef(0);
@@ -114,6 +121,7 @@ export function AdminMidYear(props: {
       .map((x) => `${x.grade}${x.cls < 10 ? '0' : ''}${x.cls}${x.num < 10 ? '0' : ''}${x.num}`)
       .filter((x) => x !== id);
 
+  const ry = { year: props.rosterYear, stale: props.rosterStale, guess: props.rosterGuess };
   const enrollPrefix = configSheet(config, 'enroll');
   /** 지금 학생 통합 자료와 그 안 수강 시트 */
   const loadRoster = async (): Promise<IRoster> => {
@@ -124,7 +132,7 @@ export function AdminMidYear(props: {
     return { ref, sheet: ws ? ws.name : undefined, rows: ws ? sheetToRows(ws) : undefined };
   };
   /** 지금 학생 통합 자료 '학생' 시트로 센스쿨 계정 칸 미리 보기 */
-  const loadSen = async (u: IMidUpload): Promise<{ plan: ISenPlan; sheet: string } | string> => {
+  const loadSen = async (u: IMidUpload): Promise<{ plan: ISenPlan; sheet: string; warn?: string } | string> => {
     const ref = await fileRef(graph, config, data, 'roster');
     const block = testBlocked([ref]);
     if (block) return block;
@@ -132,10 +140,14 @@ export function AdminMidYear(props: {
     const names = wb.worksheets.map((w) => w.name);
     const at = sheetOf(config, 'student', names);
     if (!at) return `${missingSheetText('roster', configSheet(config, 'student'), names)} ⚙️ 관리 › 파일·연결을 확인해 주세요.`;
-    const plan = planSenColumn(sheetToRows(wb.getWorksheet(at)!), u.sen);
+    const rows = sheetToRows(wb.getWorksheet(at)!);
+    // '학생' 시트 학년도: 바꾸기 기록·수강 학년도에 더해 MS 계정 앞 두 자리로도 본다(확실할 때만 막음)
+    const chk = midSenCheck(year, ry, msAccountYear(rows));
+    if (chk.block) return chk.block;
+    const plan = planSenColumn(rows, u.sen);
     if (plan.header < 0) return `${FILE_LABEL.roster} '${at}' 시트에서 학년·반·번호·이름 머리글을 찾지 못했습니다.`;
     if (plan.col < 0) return `${FILE_LABEL.roster} '${at}' 시트에 '센스쿨 계정' 열이 없습니다. 'MS 계정' 열 오른쪽에 '센스쿨 계정' 열을 더한 뒤 다시 올려 주세요.`;
-    return { plan, sheet: at };
+    return { plan, sheet: at, ...(chk.warn ? { warn: chk.warn } : {}) };
   };
   const knownRoom = (g: number, room: string): boolean => {
     const tt = data.timetable;
@@ -143,8 +155,8 @@ export function AdminMidYear(props: {
     const r = room.replace(/\s/g, '');
     return tt.courses.some((c) => c.grade === g && c.room.replace(/\s/g, '') === r);
   };
-  const ry = { year: props.rosterYear, stale: props.rosterStale };
-  const enrollWhy = (): string | undefined => midRosterBlock('수강', year, ry);
+  // 수강은 '학생' 시트가 지난 학년도여도 막지 않는다(학년도만 맞춤, 검토 8회차 I1)
+  const enrollWhy = (rows: string[][]): string | undefined => midEnrollBlock(year, ry, uploadEnrollYears(rows));
 
   const reset = (): void => {
     seq.current++;
@@ -153,6 +165,7 @@ export function AdminMidYear(props: {
     setClubs(undefined);
     setEnroll(undefined);
     setSen(undefined);
+    setSenOk(false);
     setChecking(false);
   };
   // 학년도를 바꾸면 고른 파일을 버린다(다른 학년도 파일에 합쳐지지 않게)
@@ -169,6 +182,7 @@ export function AdminMidYear(props: {
     setClubs(undefined);
     setEnroll(undefined);
     setSen(undefined);
+    setSenOk(false);
     setChecking(true);
     const live = (): boolean => my === seq.current;
     try {
@@ -194,7 +208,7 @@ export function AdminMidYear(props: {
           )
         );
       if (u.enroll) {
-        const why = enrollWhy();
+        const why = enrollWhy(u.enroll.rows);
         if (why) setEnroll(why);
         else
           jobs.push(
@@ -218,7 +232,8 @@ export function AdminMidYear(props: {
           );
       }
       if (u.sen.length) {
-        const senWhy = midRosterBlock('센스쿨 계정', year, ry);
+        // 고른 학년도가 다르면 읽기 전에 막는다. 시트가 지난 학년도인지는 읽은 뒤 MS 계정과 함께 본다(loadSen)
+        const senWhy = midSenCheck(year, ry, ry.year).block;
         if (senWhy) setSen(senWhy);
         else
           jobs.push(
@@ -292,7 +307,9 @@ export function AdminMidYear(props: {
   const dWork = dChanges.filter((c) => work(c.kind)).length;
   const cWork = cChanges.filter((c) => work(c.kind)).length;
   const eWork = eChanges.filter((c) => work(c.kind)).length;
-  const senPlan = sen && typeof sen !== 'string' ? sen.plan : undefined;
+  /** 짐작 stale 경고가 있는데 확인란을 아직 고르지 않음: 센스쿨 계정은 저장하지 않는다(검토 8회차 I1) */
+  const senWaiting = !!(sen && typeof sen !== 'string' && sen.warn && !senOk);
+  const senPlan = sen && typeof sen !== 'string' && !senWaiting ? sen.plan : undefined;
   const sWork = senPlan ? senPlan.changes.length : 0;
   const anyWork = dWork + cWork + eWork + sWork + dirChanges.length > 0;
   const summary = (l: { kind: MidKind }[]): string =>
@@ -439,6 +456,10 @@ export function AdminMidYear(props: {
       if (up.sen.length && typeof sen === 'string') {
         ok = false;
         lines.push(`센스쿨 계정: 저장하지 않았습니다. ${sen}`);
+      }
+      if (senWaiting) {
+        ok = false;
+        lines.push("센스쿨 계정: 확인란을 고르지 않아 저장하지 않았습니다. '학생' 시트가 새 학년도 명단인지 확인한 뒤 다시 저장해 주세요.");
       }
       if ((up.clubs.length || up.clubList.length) && typeof clubs === 'string') {
         ok = false;
@@ -796,7 +817,7 @@ export function AdminMidYear(props: {
 
           {up.sen.length > 0 && (
             <>
-              <h4 className={styles.midSub}>🔑 센스쿨 계정 {senPlan ? `(${senCountText(senPlan) || '바뀌는 것 없음'})` : ''}</h4>
+              <h4 className={styles.midSub}>🔑 센스쿨 계정 {sen && typeof sen !== 'string' ? `(${senCountText(sen.plan) || '바뀌는 것 없음'})` : ''}</h4>
               {sen === undefined ? (
                 <span className={styles.muted}>지금 학생 통합 자료와 맞춰 보는 중…</span>
               ) : typeof sen === 'string' ? (
@@ -805,6 +826,18 @@ export function AdminMidYear(props: {
                 </MessageBar>
               ) : (
                 <>
+                  {sen.warn && (
+                    <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+                      {sen.warn}
+                      <Checkbox
+                        label={`'학생' 시트가 ${year}학년도 명단입니다. 센스쿨 계정을 저장합니다.`}
+                        checked={senOk}
+                        disabled={!!busy || saving}
+                        onChange={(_, v) => setSenOk(!!v)}
+                        styles={{ root: { marginTop: 6 } }}
+                      />
+                    </MessageBar>
+                  )}
                   {sen.plan.changes.length > 0 && (
                     <div className={styles.tableWrap}>
                       <table className={styles.table}>
@@ -864,7 +897,7 @@ export function AdminMidYear(props: {
               올린 파일 지우기
             </button>
           </div>
-          {!checking && !anyWork && <p className={styles.muted}>바뀌는 학생이 없습니다.</p>}
+          {!checking && !anyWork && !senWaiting && <p className={styles.muted}>바뀌는 학생이 없습니다.</p>}
         </div>
       )}
     </div>

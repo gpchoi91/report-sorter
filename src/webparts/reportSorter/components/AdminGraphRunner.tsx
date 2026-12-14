@@ -19,7 +19,7 @@ import {
   ISchedState,
   ROSTER_RUNBOOK_VERSION,
   ROSTER_WAIT_TEXT,
-  SETTINGS_UNREADABLE_TEXT,
+  rosterPastLines,
   ITaskConfig,
   ITaskOut,
   TASK_FILE,
@@ -486,7 +486,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
         enrollFileMoved ? '학적변동 엑셀 링크' : ''
       ].filter(Boolean);
   const metaDirty = diffs.length > 0;
-  // 저장된 학생 명단 파일·시트가 지금과 다르거나 실행 프로그램이 옛 버전: 다시 저장하라고 알린다(옛 파일이면 v14 실행기는 고치지 않음)
+  // 저장된 학생 명단 파일·시트가 지금과 다르거나 실행 프로그램이 옛 버전: 다시 저장하라고 알린다(옛 파일이면 v14부터의 실행기는 고치지 않음)
   const rosterOld =
     !!saved &&
     !!saved.features.roster &&
@@ -504,7 +504,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
       ? `학생 명단 맞추기: 실행기에 저장된 학생 파일·시트${
           saved && saved.rosterFile && saved.rosterFile.sheet ? `('${saved.rosterFile.sheet}' 시트)` : ''
         }가 지금 '${STUDENT_FILE_NAME.replace(/\.xlsx$/, '')}' › '${config.studentSheet}' 시트와 다릅니다. ${rosterSaveText} 저장된 파일이 통합 자료로 바꾸기 전의 옛 파일이면 실행기(v${ROSTER_RUNBOOK_VERSION}부터)는 아무것도 고치지 않습니다.`
-      : `학생 명단 맞추기: 실행 프로그램이 새 버전(v${ROSTER_RUNBOOK_VERSION})입니다('MS 계정' 머리글, 실행 기록 이름 깨짐 고침). ${rosterSaveText}`
+      : `학생 명단 맞추기: 실행 프로그램이 새 버전(v${ROSTER_RUNBOOK_VERSION})입니다('MS 계정' 머리글, 실행 기록 이름 깨짐 고침, 앱 설정을 못 읽으면 맞추지 않음). ${rosterSaveText}`
     : '';
   const dirty = !!draft && !!saved && (metaDirty || JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved)));
   useLeaveGuard(!!busy || dirty);
@@ -966,12 +966,8 @@ function ResultDetail(p: { k: TaskKey; r: IResult }): React.ReactElement | null 
     if (list(r.added).length) lines.push(`명단에 넣은 학생: ${list(r.added).join(', ')}`);
     if (list(r.removed).length) lines.push(`명단에서 뺀 학생: ${list(r.removed).join(', ')}`);
     if (list(r.noAccount).length) lines.push(`MS 계정을 못 찾은 학생: ${list(r.noAccount).join(', ')}(MS 계정을 만든 뒤 학생 통합 자료 '학생' 시트의 'MS 계정' 칸에 적어 주세요)`);
-    const hasNow = list(r.added).length + list(r.removed).length > 0;
-    ((Array.isArray(r.history) ? r.history : []) as { at?: string; added?: string[]; removed?: string[]; note?: string }[]).slice(hasNow ? 1 : 0, hasNow ? 6 : 5).forEach((h) => {
-      if (h && h.at && h.note === 'newYearRoster') lines.push(`예전 ${stamp(h.at)}: ${ROSTER_WAIT_TEXT}`);
-      else if (h && h.at && h.note === 'settingsUnreadable') lines.push(`예전 ${stamp(h.at)}: ${SETTINGS_UNREADABLE_TEXT}`);
-      else if (h && h.at) lines.push(`예전 ${stamp(h.at)}: 넣음 ${list(h.added).join(', ') || '없음'} / 뺌 ${list(h.removed).join(', ') || '없음'}`);
-    });
+    // 이번 실행이 남긴 맨 앞 기록은 위 결과 줄과 같아 '예전'으로 다시 보이지 않게 한다(검토 8회차 I8)
+    rosterPastLines(r, stamp).forEach((l) => lines.push(l));
   }
   if (!lines.length) return null;
   return (

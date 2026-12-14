@@ -24,7 +24,7 @@ export const GRAD_FILE = '졸업생 계정 정리.json';
 
 export const GRAPH_RUNBOOK_NAME = 'rs-graph-tasks';
 /** 메일 그룹 runbook(1~5)과 겹치지 않게 6부터 */
-export const GRAPH_RUNBOOK_VERSION = 14;
+export const GRAPH_RUNBOOK_VERSION = 15;
 
 const SCRIPT = String.raw`<#
   __NAME__  RS_RUNBOOK_VERSION=__VERSION__
@@ -1170,9 +1170,10 @@ function Is-LegacyRoster($rf) {
 }
 
 # roster year marker the app writes on a new year apply (settings newYear.rosterYear).
-# 0 when the settings file is missing (404) or holds no marker; -1 when it could not be read (any other error or unreadable content)
+# 0 when the settings file is missing (404) or holds no marker; -1 when it could not be read (any other error or unreadable content);
+# -2 when the runner holds no settings folder id (set up again from the app)
 function Roster-Year() {
-  if (-not $script:cfg.settingsFolderId) { return -1 }
+  if (-not $script:cfg.settingsFolderId) { return -2 }
   try {
     $st = Read-JsonFile $script:cfg.settingsFolderId $FILE_SETTINGS
     if ($st.missing) { return 0 }
@@ -1199,13 +1200,18 @@ function Task-Roster($inp) {
   $ry = Roster-Year
   # settings could not be read: the roster year is unknown, so do not touch the sheet (like Task-Duty)
   if ($ry -lt 0) {
+    $note = 'settingsUnreadable'; $why = 'settings unreadable'
+    if ($ry -eq -2) { $note = 'noSettingsFolder'; $why = 'no settings folder' }
     $hist = New-Object System.Collections.ArrayList
-    [void]$hist.Add(@{ at = (IsoNow); note = 'settingsUnreadable'; added = @(); removed = @() })
+    $prevH = @()
     try {
       $prev = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + 'roster.json')
-      if (-not $prev.missing -and $prev.appOnly -and $prev.body.history) { foreach ($h in @(Prev-History $prev.body)) { if ($h -and $hist.Count -lt 30) { [void]$hist.Add($h) } } }
-    } catch { }
-    return @{ ok = $false; error = 'settings unreadable'; year = $year; added = @(); removed = @(); history = $hist.ToArray() }
+      if (-not $prev.missing -and $prev.appOnly -and $prev.body.history) { $prevH = @(Prev-History $prev.body) }
+    } catch { $prevH = @() }
+    # one line per streak, not one per run
+    if ($prevH.Count -eq 0 -or [string]$prevH[0].note -ne $note) { [void]$hist.Add(@{ at = (IsoNow); note = $note; added = @(); removed = @() }) }
+    foreach ($h in $prevH) { if ($h -and $hist.Count -lt 30) { [void]$hist.Add($h) } }
+    return @{ ok = $false; error = $why; year = $year; added = @(); removed = @(); history = $hist.ToArray() }
   }
   if ($ry -gt $year) {
     $hist = New-Object System.Collections.ArrayList

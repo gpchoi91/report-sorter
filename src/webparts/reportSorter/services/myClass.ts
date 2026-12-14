@@ -299,7 +299,7 @@ export function unmatchedMoves(list: IClassStudent[], moves: IEnrollMove[] | und
  * - 그 학년도가 지금 학년도보다 뒤면 그 학년도(2월에 미리 바꾼 경우).
  * - 바로 앞 학년도이고 지금이 3~4월이면 stale(3월이 됐는데 아직 명단을 안 바꿈): 학적변동을 반영하지 않는다.
  *   5월부터는 앱 밖에서 명단을 고친 학교일 수 있어 지금 학년도로 본다(1년 내내 꺼지지 않게).
- * - 기록도 파일 학년도도 없으면 지금 학년도. 다만 3~4월이면 아직 지난 학년도 명단일 수 있어 stale로 본다.
+ * - 기록도 파일 학년도도 없으면 지금 학년도. 다만 3~4월이면 아직 지난 학년도 명단일 수 있어 stale로 본다(guess: 짐작).
  * fileYear: 학생 통합 자료 '수강' 시트의 학년도(파일 자체가 말하는 학년도). 기록이 없을 때(앱 밖에서 처음 만든 파일 등)에도
  * 명단 학년도를 알 수 있게 기록과 함께 본다. 둘 중 늦은 학년도를 쓴다(명단은 앞으로만 바뀜).
  * 파일 학년도로 지난 학년도임을 알면 5월 뒤에도 stale로 둔다(파일이 직접 말하므로).
@@ -310,7 +310,7 @@ export function rosterYearOf(
   now: number,
   today: Date = new Date(),
   fileYear?: number
-): { year: number; stale?: number } {
+): { year: number; stale?: number; guess?: boolean } {
   const live = (history || []).filter(
     (h) =>
       h &&
@@ -326,7 +326,8 @@ export function rosterYearOf(
   if (fy !== undefined && (histLast === undefined || histLast < fy) && live.some((h) => h.year === fy && (h.parts || []).indexOf('수업(수강)') >= 0)) fy = undefined;
   const m = today.getMonth();
   // 기록도 파일 학년도(수강 시트 학년도 칸)도 없으면 3·4월에는 아직 지난 학년도 명단일 수 있다고 본다(알고 있는 stale과 같게)
-  if (histLast === undefined && fy === undefined) return m === 2 || m === 3 ? { year: now, stale: now - 1 } : { year: now };
+  // 이때 stale은 짐작뿐이라 guess를 붙인다(학기 중 센스쿨 계정은 막지 않고 확인만 받음, 검토 8회차 I1)
+  if (histLast === undefined && fy === undefined) return m === 2 || m === 3 ? { year: now, stale: now - 1, guess: true } : { year: now };
   const last = Math.max(histLast === undefined ? -Infinity : histLast, fy === undefined ? -Infinity : fy);
   if (last > now) return { year: last };
   if (last === now - 1 && (fy === last || m === 2 || m === 3)) return { year: now, stale: last };

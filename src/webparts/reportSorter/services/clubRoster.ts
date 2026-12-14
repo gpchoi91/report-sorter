@@ -1,5 +1,5 @@
 import { Graph, inWorkbookSession, isStatus, withSheetUnprotected } from './graph';
-import { DEFAULT_CONFIG, FILE_LABEL, IAppConfig, IAppData, configSheet, missingSheetText, resolveConfiguredFile, sheetOf } from './config';
+import { DEFAULT_CONFIG, FILE_LABEL, IAppConfig, IAppData, configSheet, isLegacyHistory, missingSheetText, resolveConfiguredFile, sheetOf } from './config';
 import { currentSchoolYear, toStudentId } from './classify';
 import { colName, rangeStart } from './enrollment';
 import { rosterSheetYearOf, rosterYearOf } from './myClass';
@@ -180,9 +180,11 @@ export function clubSkipText(w: Pick<IClubWrite, 'missing' | 'mismatch' | 'dupId
  * 앱 전체가 함께 쓰는 명단 학년도: 새 학년도 바꾸기 기록과 학생 통합 자료 '수강' 시트의 학년도(data.rosterYear)로 정한다.
  * 우리 반·동아리 입력·내보내기·API·새 학년도 바꾸기가 모두 이것을 쓴다(학년도가 서로 갈리지 않게)
  */
-export function rosterYearFor(data: Pick<IAppData, 'settings'> & { rosterYear?: number }, now: Date = new Date()): { year: number; stale?: number } {
+export function rosterYearFor(data: Pick<IAppData, 'settings'> & { rosterYear?: number }, now: Date = new Date()): { year: number; stale?: number; guess?: boolean } {
   const ny = data.settings && data.settings.newYear;
-  return rosterYearOf(ny && Array.isArray(ny.history) ? ny.history : [], currentSchoolYear(now), now, data.rosterYear);
+  // 예전 파일을 바꾼 기록은 지금 통합 자료의 학년도가 아니므로 빼고 센다(검토 8회차 I13)
+  const hist = ny && Array.isArray(ny.history) ? ny.history.filter((h) => !isLegacyHistory(h)) : [];
+  return rosterYearOf(hist, currentSchoolYear(now), now, data.rosterYear);
 }
 
 const safeText = (v: string): string => (/^[=+\-@]/.test(v) ? `'${v}` : v);

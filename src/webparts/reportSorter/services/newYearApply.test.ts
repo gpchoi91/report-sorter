@@ -1637,8 +1637,8 @@ describe('센스쿨 계정 일괄 저장: 기록·되돌리기', () => {
     const r = await applySenColumn(f.graph, DEFAULT_CONFIG, DATA, 2027, up3, undefined, { saveRunning: async () => undefined });
     expect(r.ok).toBe(false);
     expect(r.restored).toBe(false);
-    expect(r.error).toContain('일부 학생만 바뀐 채 멈췄고, 다른 분이 고친 내용이 있어 되돌리지 않았습니다');
-    expect(r.error).toContain(`보관본 '${r.backup}'`);
+    expect(r.error).toContain('일부 학생 칸이 바뀌었을 수 있습니다. 그사이 다른 분이 고친 칸이 있어 앱이 되돌리지 않았습니다.');
+    expect(r.error).toContain(`보관 폴더의 '${r.backup}'`);
     expect(r.error).not.toContain('파일 판');
     expect(f.cells['학생']['2,6'].v).toBe('다른값');
     expect(f.calls.some((c) => c.indexOf('REPLACE') === 0)).toBe(false);
@@ -1758,7 +1758,7 @@ describe('센스쿨 계정 일괄 저장: 기록·되돌리기', () => {
     const moved = await restoreSen(io, cells, '보관본.xlsx');
     expect(moved.ok).toBe(false);
     expect(moved.conflict).toBe(true);
-    expect(moved.why).toContain("보관본 '보관본.xlsx'");
+    expect(moved.why).toContain("보관 폴더의 '보관본.xlsx'");
     expect(wrote).toEqual([]);
     rows[1][0] = '10101';
     const yes = await restoreSen(io, cells, '보관본.xlsx');

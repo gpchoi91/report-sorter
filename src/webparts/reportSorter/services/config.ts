@@ -97,6 +97,24 @@ export function isLegacyFile(name?: string, parentPath?: string): boolean {
   });
 }
 
+/** 공유 주소(webUrl)에서 '문서' 아래 폴더 경로를 짐작한다(못 하면 ''). 끝부분이 같은지만 보므로 앞에 사이트·라이브러리 경로가 붙어도 된다 */
+const dirOfUrl = (u?: string): string => {
+  try {
+    const p = decodeURIComponent(new URL(String(u || '')).pathname);
+    return p.slice(0, Math.max(0, p.lastIndexOf('/')));
+  } catch {
+    return '';
+  }
+};
+
+/**
+ * 새 학년도 바꾸기 기록 가운데 보관본 대상이 예전(통합 자료로 바꾸기 전) 파일인 기록인가(검토 8회차 I13).
+ * 이런 기록은 되돌리기·이어 하기 대상으로 내놓지 않고 명단 학년도에도 쓰지 않는다(앱은 예전 파일을 읽지도 쓰지도 않음)
+ */
+export function isLegacyHistory(h: { backups?: { target?: { name?: string; webUrl?: string } }[] } | undefined): boolean {
+  return !!h && Array.isArray(h.backups) && h.backups.some((b) => !!b && !!b.target && isLegacyFile(b.target.name, dirOfUrl(b.target.webUrl)));
+}
+
 export const DEFAULT_CONFIG: IAppConfig = {
   siteUrl: 'https://sen1098.sharepoint.com/sites/2026_-wetab',
   rootFolder: '17. 학생보고서',
