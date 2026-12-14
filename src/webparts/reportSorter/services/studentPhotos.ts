@@ -289,9 +289,11 @@ export function loadPhotoIndex(graph: Pick<Graph, 'call' | 'getItemByPath'>, dri
  * 지금 '학생' 시트 학번이 속한 학년도(명단 학년도, 지난 학년도 명단이면 지난 학년도).
  * 학년도를 짐작만 할 수 있으면 undefined: 다른 학년도 사진이 붙지 않게 사진을 쓰지 않는다.
  * - 바꾸기 기록·수강 시트 학년도 칸·'학생' 시트 MS 계정 앞자리 가운데 어느 것도 그 학년도를 말하지 않을 때(3·4월 짐작, 5월 뒤 짐작 모두)
- * - MS 계정 앞자리가 말하는 학년도가 명단 학년도와 다를 때(앱에서 '학생 명단'을 그 학년도로 바꾼 기록이 있고 앞자리가 그보다 앞이면 씀)
+ * - 믿을 수 있는 MS 계정 앞자리가 말하는 학년도가 명단 학년도와 다를 때(앱에서 '학생 명단'을 바꾼 기록이 더 뒤 학년도여도 쓰지 않는다:
+ *   계정 속 학번이 줄 학번과 맞으면 시트는 앞자리 학년도 명단이다. 예: 버전 기록으로 지난 명단을 되살림)
  * MS 계정 앞자리는 계정 속 학번이 그 줄 학번과 맞는 줄이 절반을 넘을 때만 믿는다(msAccountMatchesRows).
  * 믿지 못하는 앞자리가 명단 학년도와 같으면 명단을 손으로 바꿨을 수 있어 사진을 쓰지 않고, 다르면 앞자리는 보지 않는다.
+ * 그래서 앱에서 명단을 바꾸고 계정 주소만 아직 지난 학년도('26_옛학번')면 앞자리를 보지 않고 바꾸기 기록으로 정한다.
  * 그다음 짐작한 학년도면 사진을 쓰지 않는다
  */
 export function photoYearOf(
@@ -306,9 +308,10 @@ export function photoYearOf(
   const ms = msAccountYear(rows.map((s) => [String((s && s.email) || '')]));
   if (ms !== undefined) {
     if (msAccountMatchesRows(rows)) {
-      if (ms === year) return year;
-      // 사진 3회차 R3: 앱에서 '학생 명단'을 그 학년도로 바꾼 기록이 있으면 계정 주소만 아직 지난 학년도인 것으로 본다(midSenCheck switched와 같게)
-      return ms < year && k.histLast === year ? year : undefined;
+      // 사진 4회차 S1: 계정 속 학번이 줄 학번과 맞으면 시트가 앞자리 학년도의 명단이다.
+      // 앱 바꾸기 기록이 더 뒤 학년도여도(예: 버전 기록으로 지난 명단을 되살림) 기록을 따르지 않는다.
+      // 계정 주소만 아직 지난 학년도인 경우(R3)는 계정 속 학번이 지난 학번이라 아래 믿지 못하는 쪽에서 기록을 따른다
+      return ms === year ? year : undefined;
     }
     // 앞자리는 이 학년도라는데 계정 속 학번이 줄 학번과 맞지 않으면 명단을 손으로 다른 학년도 것으로 바꾼 것일 수 있어 쓰지 않는다
     if (ms === year) return undefined;

@@ -713,10 +713,16 @@ describe('사진 3회차 R1: 학번_이름 파일이 있는 학번은 학번.jpg
     const photo = YEAR_STEPS.find((x) => x.id === 'studentPhotos')!;
     expect(photo.what).toContain(`(예: 10101_홍길동.jpg 또는 10101.jpg). ${rule}`);
     expect(photo.what).toContain("같은 학번에 '학번_이름.jpg'가 하나라도 있으면 그 학번의 '학번.jpg'는 쓰지 않습니다");
+    // 사진 4회차 S2·S3: 띄어쓰기는 이름 속만 상관없고, 이름이 시트와 다르면 빈 칸이니 파일 이름을 고친다
+    const fix = '그래서 파일 속 이름이 학생 시트와 다르면(오타·개명) 그 학생은 빈 칸으로 보이니 파일 이름을 고칩니다.';
+    expect(photo.what).toContain("(이름 속 띄어쓰기는 상관없음), 같은 학번에 '학번_이름.jpg'가 하나라도 있으면 그 학번의 '학번.jpg'는 쓰지 않습니다. " + fix);
+    expect(photo.what).not.toContain('(띄어쓰기는 상관없음)');
+    expect((photo.cautions || []).some((c: string) => c.includes(`이름이 다른 학생에게 보이지 않습니다. ${fix}`))).toBe(true);
     expect(photo.what).not.toMatch(/ [-–—] /);
     const guide: string = fs.readFileSync(path.join(ROOT, 'src/webparts/reportSorter/components/AdminGuide.tsx'), 'utf8');
     expect(guide).toContain(rule.replace(/'/g, '&apos;'));
     expect(guide).not.toContain('먼저 씁니다');
+    expect(guide).toContain("(이름 속 띄어쓰기는 상관없음), 같은 학번에 &apos;학번_이름.jpg&apos;가 하나라도 있으면 그 학번의 &apos;학번.jpg&apos;는 쓰지 않습니다. " + fix);
   });
 });
 
@@ -764,16 +770,27 @@ describe('사진 3회차 R2·R3: MS 계정 앞자리는 계정 속 학번이 줄
     expect(photoYearOf({ settings: settingsOf(H(2026, ['학생 명단'])), students: rows('26', 6, 1) }, dec)).toBeUndefined();
   });
   it('R3: 앱에서 학생 명단을 그 학년도로 바꾼 기록이 있으면 MS 계정 앞자리가 아직 지난해여도 그 학년도', () => {
-    // 계정 속 학번이 줄 학번과 맞아 믿을 수 있는 앞자리 26이어도 기록 2027을 쓴다
-    expect(photoYearOf({ settings: settingsOf(H(2027, ['학생 명단'])), students: rows('26', 6) }, mar)).toBe(2027);
+    // 계정 주소만 아직 지난해('26_옛학번', 계정 속 학번이 줄 학번과 다름): 앞자리를 믿지 않고 기록 2027을 쓴다
     expect(photoYearOf({ settings: settingsOf(H(2027, ['학생 명단'])), students: rows('26', 6, 1) }, mar)).toBe(2027);
-    expect(photoYearOf({ settings: settingsOf(H(2027, ['학생 명단'])), students: rows('26', 6) }, may)).toBe(2027);
+    expect(photoYearOf({ settings: settingsOf(H(2027, ['학생 명단'])), students: rows('26', 6, 1) }, may)).toBe(2027);
+    // 사진 4회차 S1: 계정 속 학번이 줄 학번과 맞는 앞자리 26이면 시트는 2026 명단이라 기록 2027을 따르지 않는다
+    expect(photoYearOf({ settings: settingsOf(H(2027, ['학생 명단'])), students: rows('26', 6) }, mar)).toBeUndefined();
+    expect(photoYearOf({ settings: settingsOf(H(2027, ['학생 명단'])), students: rows('26', 6) }, may)).toBeUndefined();
     // 계정까지 새 학년도로 바꾼 뒤(앞자리 27, 계정 속 학번이 새 학번)
     expect(photoYearOf({ settings: settingsOf(H(2027, ['학생 명단'])), students: rows('27', 6) }, mar)).toBe(2027);
     // 수강만 바꾼 기록은 학생 명단 기록이 아니다
     expect(photoYearOf({ settings: settingsOf(H(2026, ['학생 명단']), H(2027, ['수업(수강)'])), rosterYear: 2027, students: rows('26', 6) }, may)).toBeUndefined();
     // 앞자리가 명단 학년도보다 뒤면 기록이 있어도 쓰지 않는다
     expect(photoYearOf({ settings: settingsOf(H(2027, ['학생 명단'])), students: rows('28', 6) }, may)).toBeUndefined();
+  });
+  it('S1: 앱에서 2027로 바꾼 뒤 버전 기록으로 2026 명단을 되살리면(계정 속 학번이 줄 학번과 맞음) 사진을 쓰지 않는다', () => {
+    // 지어낸 2026 명단: 2학년 줄, 계정도 2026년 것(26_ + 그 줄 학번)
+    const restored = Array.from({ length: 6 }, (_, i) => ({ email: `26_201${String(i + 1).padStart(2, '0')}@example.com`, grade: 2, cls: 1, num: i + 1 }));
+    expect(msAccountMatchesRows(restored)).toBe(true);
+    expect(photoYearOf({ settings: settingsOf(H(2027, ['학생 명단'])), students: restored }, mar)).toBeUndefined();
+    expect(photoYearOf({ settings: settingsOf(H(2027, ['학생 명단'])), students: restored }, may)).toBeUndefined();
+    // 수강 학년도 칸까지 2027이어도 같다
+    expect(photoYearOf({ settings: settingsOf(H(2027, ['학생 명단', '수업(수강)'])), rosterYear: 2027, students: restored }, may)).toBeUndefined();
   });
 });
 
