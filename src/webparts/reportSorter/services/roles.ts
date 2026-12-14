@@ -1,7 +1,8 @@
-import { IAppConfig, IAppData, IAppSettings, IPerson, adminList, classChangeManagers, enrollManagers, m365Managers } from './config';
+import { IAppConfig, IAppData, IAppSettings, IPerson, adminList, classChangeManagers, enrollManagers, m365Managers, roleLabel } from './config';
 import { DUTY_KINDS, dutyManagers } from './duty';
 import { deptList, deptManagers, withManagers } from './training';
 import { deptSpaces } from './deptSpace';
+import { wpDepts, wpSettings, withWp, withWpDept } from './weeklyPlan';
 
 export interface IRoleRow {
   /** 설정 키(settings.changes의 열쇠와 같음) */
@@ -76,6 +77,43 @@ export function roleRows(config: IAppConfig, data: Pick<IAppData, 'settings'>): 
           ...s,
           deptSpaces: { ...(s.deptSpaces || {}), [d.id]: { ...((s.deptSpaces && s.deptSpaces[d.id]) || {}), managers: l } }
         })
-      }))
+      })),
+    // 주간 업무 계획(N-43): 부서별 작성 담당자와 올리는 선생님
+    ...wpDepts(data.settings).map((d) => ({
+      key: `weeklyPlan.depts.${d.id}.writers`,
+      role: `${d.name} 주간 계획 작성 담당자${d.off ? ' (끈 부서)' : ''}`,
+      desc: `주간 업무 계획에서 ${d.name} 칸을 씁니다(그 부서 부서 관리자도 언제나 씀). 부서 관리자가 주간 계획 화면에서 정할 수도 있습니다.`,
+      list: d.writers,
+      apply: (s: IAppSettings, l: IPerson[]): IAppSettings => withWpDept(s, d.id, { writers: l })
+    })),
+    {
+      key: 'weeklyPlan.posters',
+      role: '주간 계획 올리는 선생님',
+      desc: '모은 주간 업무 계획을 채널에 올립니다. 비워 두면 관리자와 교무 부서의 부장·담당자가 올립니다.',
+      list: wpSettings(data.settings).posters || [],
+      apply: (s: IAppSettings, l: IPerson[]): IAppSettings => withWp(s, { posters: l })
+    }
   ];
+}
+
+/** 권한 명단 칸 경로의 이름(부서·지도 이름까지, 관리 화면의 옮기기·차이 안내에서 씀) */
+export function roleName(path: string[], settings: IAppSettings): string {
+  const [a, b, c] = path;
+  if (a === 'duty') {
+    const k = DUTY_KINDS.filter((x) => x.key === c)[0];
+    return `${k ? k.name : c} 담당자`;
+  }
+  if (a === 'training') {
+    const d = deptList(settings, true).filter((x) => x.id === c)[0];
+    return `${d ? d.name : c} 연수 담당자`;
+  }
+  if (a === 'deptSpaces') {
+    const d = deptSpaces(settings).filter((x) => x.id === b)[0];
+    return `${d ? d.name : b} 부서 관리자`;
+  }
+  if (a === 'weeklyPlan' && b === 'depts') {
+    const d = deptSpaces(settings).filter((x) => x.id === c)[0];
+    return `${d ? d.name : c} 주간 계획 작성 담당자`;
+  }
+  return roleLabel(path);
 }

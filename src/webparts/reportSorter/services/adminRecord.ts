@@ -1,165 +1,614 @@
-import { Graph, isStatus } from './graph';
-import type { IPerson } from './config';
-import { IStoreLocation } from './store';
+import { Graph, friendlyError, isStatus } from './graph';
+import type { IAppSettings, IPerson } from './config';
+import { IJsonTag, IStoreLocation, writeJsonIf } from './store';
 
 /**
- * 관리자 명단 지키기(2.4.x, N-1).
- * '편의 기능 설정.json'은 모든 선생님이 쓰는 폴더에 있어 누구나 admins에 자기 이메일을 넣을 수 있었다.
- * 그래서 관리자 명단의 원본을 '00. 앱 설정/관리자 명단.json'에 따로 두고, 이 파일의 판(버전)마다
- * '고친 분(lastModifiedBy, SharePoint가 적는 값)'이 바로 앞 판의 관리자이거나 기본 관리자(앱 구성의 feedbackEmail)인
- * 판만 믿는다. 앞 판 관리자가 아닌 분이 고친 판은 건너뛰고 그 앞의 믿을 수 있는 판을 쓴다.
- *  - 파일은 모든 선생님이 읽을 수 있어야 한다(없으면 = 아직 옮기기 전, 예전처럼 설정 파일의 admins).
- *  - 사이트 소유자인 관리자가 앱을 열면 이 파일만 권한을 따로(관리자 = 편집, 나머지 = 읽기) 맞춘다(secureAdminRecord).
- *  - 처음 만들기(옮기기)는 기본 관리자만 한다. 첫 판은 기본 관리자가 쓴 것만 믿는다(다른 분이 지우고 새로 만들어도 소용없게).
+ * 권한 명단 지키기(2.4.x, N-1·R1C-1·R1F-1~5·R1F-9~11).
+ * '편의 기능 설정.json'은 모든 선생님이 쓰는 폴더에 있어 누구나 관리자·담당자 명단에 자기를 넣을 수 있었다.
+ * 그래서 힘을 주는 명단(관리자, 수업 변경·학적변동·M365·지도 당번·연수·부서 공간·주간 계획 담당자)을 모두
+ * '00. 앱 설정/권한 명단.json' 한 파일에 두고, 앱은 설정 파일의 그 칸을 믿지 않는다(설정 파일에는 사본만 적는다).
+ *
+ * 이 파일의 판(버전)마다 '고친 분(lastModifiedBy, SharePoint가 적는 값)'을 보고 믿을 수 있는 명단을 차례로 쌓는다.
+ *  - 기본 관리자(앱 구성의 feedbackEmail)가 쓴 판은 통째로 믿는다(새 출발점).
+ *  - 그 앞까지 믿은 명단의 관리자가 쓴 판도 통째로 믿는다. 관리자가 아닌 분이 쓴 판 위에 관리자가 다시 저장하면
+ *    그 판부터 다시 믿는다(R1F-3: '바로 앞 판'이 아니라 '앞까지 믿은 명단'과 견준다).
+ *  - 관리자가 아니면 자기가 들어 있는 담당자 명단(스스로 인수인계)만 받아들이고 나머지 칸은 앞 명단 그대로 둔다.
+ *    주간 계획 부서 담당자는 그 부서 공간 부서 관리자(부장)도 바꿀 수 있다. 관리자·M365·부서 공간 명단은 관리자만.
+ *  - 고친 분은 메일과 사용자 id(메일함 없는 관리 전용 계정·메일과 다른 로그인 이름, R1F-11) 둘 다로 견준다.
+ *    id 표(ids)는 관리자(또는 기본 관리자)가 쓴 판의 것만 믿는다(담당자가 남의 메일에 자기 id를 붙이지 못하게).
+ * 파일이 없거나(지움·이름 바꿈), 믿을 판이 없거나, 읽지 못하면 설정 파일로 돌아가지 않는다:
+ * 기본 관리자 + 이 기기(또는 API 서버)가 마지막으로 확인한 명단만 쓴다(config.ts).
+ * 사이트 소유자인 관리자가 앱을 열면 이 파일만 권한을 따로(관리자·담당자 = 편집, 나머지 = 읽기) 맞춘다(secureAdminRecord).
  */
-export const ADMIN_RECORD_FILE = '관리자 명단.json';
+export const ROLE_RECORD_FILE = '권한 명단.json';
 
-export interface IAdminRecord {
-  admins: IPerson[];
+/** 권한 명단에 두는 칸(설정과 같은 모양의 일부) */
+export type IRoles = Pick<IAppSettings, 'admins' | 'classChangeManagers'> & {
+  enrollment?: { managers?: IPerson[] };
+  m365?: { managers?: IPerson[] };
+  duty?: { managers?: { [kind: string]: IPerson[] } };
+  training?: { managers?: { [deptId: string]: IPerson[] } };
+  deptSpaces?: { [id: string]: { managers?: IPerson[] } };
+  weeklyPlan?: { depts?: { [id: string]: { writers?: IPerson[] } }; posters?: IPerson[] };
+};
+
+export interface IRoleRecord {
+  v: 2;
+  roles: IRoles;
+  /** 메일(소문자) → 사용자 id(소문자). 판을 고친 분의 메일이 비었거나 다를 때 id로 견준다 */
+  ids?: { [mail: string]: string };
   at?: string;
   by?: string;
 }
 
-/** 파일의 한 판: 고친 분 메일(소문자, 모르면 빈 값) */
-export interface IAdminVersion {
+/** 파일의 한 판(최근 것부터): 고친 분 메일·id(소문자, 모르면 빈 값) */
+export interface IRoleVersion {
   id: string;
   by: string;
+  byId?: string;
+  at?: string;
 }
 
-const lower = (s?: string): string => String(s || '').trim().toLowerCase();
+/** 믿음의 출발점(기본 관리자) */
+export interface IRoleOrigin {
+  mails: string[];
+  ids?: string[];
+}
 
-/** 판 내용을 관리자 목록으로(형식이 틀리면 undefined) */
-export function parseAdminRecord(raw: unknown): IPerson[] | undefined {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const list = (raw as { admins?: unknown }).admins;
-  if (!Array.isArray(list)) return undefined;
-  return list
-    .filter((p): p is IPerson => !!p && typeof p === 'object' && typeof (p as IPerson).name === 'string')
-    .map((p) => (p.email ? { name: p.name, email: String(p.email) } : { name: p.name }));
+const lower = (s?: unknown): string => String(s || '').trim().toLowerCase();
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const BAD_KEYS = ['__proto__', 'constructor', 'prototype'];
+const safeKey = (k: string): boolean => /^[^.]{1,80}$/.test(k) && BAD_KEYS.indexOf(k) < 0;
+
+// ---------------------------------------------------------------- 칸 경로
+
+/** 명단 칸 경로. '*'는 아무 열쇠(지도 종류·부서 번호) */
+const ROLE_SPECS: string[][] = [
+  ['admins'],
+  ['classChangeManagers'],
+  ['enrollment', 'managers'],
+  ['m365', 'managers'],
+  ['duty', 'managers', '*'],
+  ['training', 'managers', '*'],
+  ['deptSpaces', '*', 'managers'],
+  ['weeklyPlan', 'depts', '*', 'writers'],
+  ['weeklyPlan', 'posters']
+];
+/** 설정 파일에서 지울 칸(지도·연수는 명단 묶음째) */
+const STRIP_SPECS: string[][] = [
+  ['admins'],
+  ['classChangeManagers'],
+  ['enrollment', 'managers'],
+  ['m365', 'managers'],
+  ['duty', 'managers'],
+  ['training', 'managers'],
+  ['deptSpaces', '*', 'managers'],
+  ['weeklyPlan', 'depts', '*', 'writers'],
+  ['weeklyPlan', 'posters']
+];
+
+export function getAt(o: unknown, path: string[]): unknown {
+  let cur: unknown = o;
+  for (const k of path) {
+    if (!isObj(cur) || !Object.prototype.hasOwnProperty.call(cur, k)) return undefined;
+    cur = cur[k];
+  }
+  return cur;
+}
+
+/** 경로의 값을 바꾼(undefined면 지운) 새 객체. 원본은 건드리지 않는다 */
+export function setAt<T>(o: T, path: string[], v: unknown): T {
+  const [k, ...rest] = path;
+  if (!safeKey(k)) return o;
+  const base: Record<string, unknown> = isObj(o) ? { ...(o as Record<string, unknown>) } : {};
+  if (!rest.length) {
+    if (v === undefined) delete base[k];
+    else base[k] = v;
+    return base as T;
+  }
+  if (v === undefined && !isObj(base[k])) return base as T;
+  base[k] = setAt(base[k], rest, v);
+  return base as T;
+}
+
+function expand(o: unknown, spec: string[], at: string[] = []): string[][] {
+  if (!spec.length) return [at];
+  const [k, ...rest] = spec;
+  if (k !== '*') return expand(getAt(o, [k]), rest, at.concat(k));
+  if (!isObj(o)) return [];
+  return Object.keys(o)
+    .filter(safeKey)
+    .reduce((acc, x) => acc.concat(expand(o[x], rest, at.concat(x))), [] as string[][]);
+}
+
+/** 이 객체(설정 또는 권한 명단)에 있는 명단 칸 경로들 */
+export function rolePaths(o: unknown): string[][] {
+  const out: string[][] = [];
+  ROLE_SPECS.forEach((spec) =>
+    expand(o, spec).forEach((p) => {
+      if (getAt(o, p) !== undefined) out.push(p);
+    })
+  );
+  return out;
+}
+
+/** 이 경로가 권한 명단 칸인가 */
+export function isRolePath(path: string[]): boolean {
+  return ROLE_SPECS.some((spec) => spec.length === path.length && spec.every((k, i) => k === '*' || k === path[i]));
+}
+
+/** 사람 목록을 깨끗하게(이름이 글자인 항목만, 이름·메일만 남김). 배열이 아니면 undefined */
+export function cleanPeople(v: unknown): IPerson[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  return v
+    .filter((p): p is IPerson => isObj(p) && typeof (p as { name?: unknown }).name === 'string')
+    .map((p) => (typeof p.email === 'string' && p.email.trim() ? { name: p.name, email: p.email } : { name: p.name }));
+}
+
+/** 설정(또는 권한 명단)에서 명단 칸만 골라낸다. 배열이 아닌 칸(손으로 고치다 깨진 값)은 없는 것으로 본다(N-6) */
+export function pickRoles(s: unknown): IRoles {
+  let out: IRoles = {};
+  rolePaths(s).forEach((p) => {
+    const l = cleanPeople(getAt(s, p));
+    if (l) out = setAt(out, p, l);
+  });
+  return out;
+}
+
+/** 설정에서 명단 칸을 모두 뺀다(설정 파일에 적힌 명단은 믿지 않음) */
+export function stripRoles<T extends object>(s: T): T {
+  let out = s;
+  STRIP_SPECS.forEach((spec) =>
+    expand(s, spec).forEach((p) => {
+      if (getAt(out, p) !== undefined) out = setAt(out, p, undefined);
+    })
+  );
+  return out;
+}
+
+/** 설정의 명단 칸을 모두 권한 명단 것으로 바꾼다(설정에 있던 명단 칸은 버림).
+ * 부서 공간·주간 계획 부서는 설정에 그 부서가 있을 때만 넣는다(지운 부서가 이름 없이 되살아나지 않게) */
+export function applyRoles<T extends object>(s: T, roles: IRoles): T {
+  let out = stripRoles(s);
+  rolePaths(roles).forEach((p) => {
+    const l = cleanPeople(getAt(roles, p));
+    if (!l) return;
+    const inDept = p[0] === 'deptSpaces' || (p[0] === 'weeklyPlan' && p[1] === 'depts');
+    if (inDept && !isObj(getAt(out, p.slice(0, -1)))) return;
+    out = setAt(out, p, l);
+  });
+  return out;
+}
+
+const personKey = (p: IPerson): string => lower(p.email) || `name:${p.name.trim()}`;
+const peopleKey = (l: unknown): string =>
+  JSON.stringify(
+    (cleanPeople(l) || [])
+      .map(personKey)
+      .filter((x, i, a) => a.indexOf(x) === i)
+      .sort()
+  );
+
+export interface IRoleChange {
+  path: string[];
+  a: IPerson[];
+  b: IPerson[];
+}
+
+/** 두 명단에서 사람이 다른 칸(순서·표시 이름 차이는 같게 봄. 수업 변경 담당자는 '정한 적 없음'과 빈 목록이 다름) */
+export function roleDiff(a: IRoles, b: IRoles): IRoleChange[] {
+  const keys: { [k: string]: string[] } = {};
+  rolePaths(a)
+    .concat(rolePaths(b))
+    .forEach((p) => (keys[p.join('\u0001')] = p));
+  return Object.keys(keys)
+    .map((k) => keys[k])
+    .filter((p) => {
+      const x = getAt(a, p);
+      const y = getAt(b, p);
+      if (peopleKey(x) !== peopleKey(y)) return true;
+      return p[0] === 'classChangeManagers' && (x === undefined) !== (y === undefined);
+    })
+    .map((p) => ({ path: p, a: cleanPeople(getAt(a, p)) || [], b: cleanPeople(getAt(b, p)) || [] }));
+}
+
+/** 명단의 모든 메일(소문자) */
+export function roleMails(r: IRoles): string[] {
+  const out: string[] = [];
+  rolePaths(r).forEach((p) =>
+    (cleanPeople(getAt(r, p)) || []).forEach((x) => {
+      const m = lower(x.email);
+      if (m && out.indexOf(m) < 0) out.push(m);
+    })
+  );
+  return out;
+}
+
+// ---------------------------------------------------------------- 판마다 믿기
+
+export function parseRoleRecord(raw: unknown): IRoleRecord | undefined {
+  if (!isObj(raw)) return undefined;
+  // 1회차(배포 전) 모양 { admins } 도 읽는다
+  const src = isObj(raw.roles) ? raw.roles : Array.isArray(raw.admins) ? { admins: raw.admins } : undefined;
+  if (!src) return undefined;
+  const ids: { [mail: string]: string } = {};
+  if (isObj(raw.ids))
+    Object.keys(raw.ids).forEach((k) => {
+      const v = (raw.ids as Record<string, unknown>)[k];
+      if (typeof v === 'string' && /^[0-9a-f-]{8,64}$/i.test(v.trim()) && lower(k) && safeKey(lower(k))) ids[lower(k)] = lower(v);
+    });
+  return {
+    v: 2,
+    roles: pickRoles(src),
+    ids,
+    ...(typeof raw.at === 'string' ? { at: raw.at } : {}),
+    ...(typeof raw.by === 'string' ? { by: raw.by } : {})
+  };
+}
+
+/** 이 판을 고친 분이 명단에 있는 분인가(메일, 또는 믿는 id 표의 사용자 id) */
+function inList(list: unknown, ids: { [mail: string]: string } | undefined, v: IRoleVersion): boolean {
+  return (cleanPeople(list) || []).some((p) => {
+    const m = lower(p.email);
+    if (!m) return false;
+    if (v.by && m === v.by) return true;
+    const id = ids && Object.prototype.hasOwnProperty.call(ids, m) ? ids[m] : '';
+    return !!id && !!v.byId && id === v.byId;
+  });
+}
+
+function isOrigin(o: IRoleOrigin, v: IRoleVersion): boolean {
+  return (!!v.by && o.mails.indexOf(v.by) >= 0) || (!!v.byId && (o.ids || []).indexOf(v.byId) >= 0);
+}
+
+/** 관리자가 아닌 분이 이 칸을 바꿀 수 있는가(prev = 앞까지 믿은 명단) */
+export function canEditList(prev: IRoleRecord, path: string[], v: IRoleVersion): boolean {
+  const top = path[0];
+  if (top === 'admins' || top === 'm365' || top === 'deptSpaces') return false;
+  if (inList(getAt(prev.roles, path), prev.ids, v)) return true;
+  // 주간 계획 부서 담당자: 그 부서 부장(부서 공간 부서 관리자)도 정한다
+  if (top === 'weeklyPlan' && path[1] === 'depts') return inList(getAt(prev.roles, ['deptSpaces', path[2], 'managers']), prev.ids, v);
+  return false;
+}
+
+/** 앞까지 믿은 명단(prev)에 판 하나(next)를 얹는다. all = 그 판을 모두 받아들였는지 */
+export function acceptVersion(prev: IRoleRecord, next: IRoleRecord, v: IRoleVersion): { rec: IRoleRecord; all: boolean } {
+  if (inList(prev.roles.admins, prev.ids, v)) return { rec: next, all: true };
+  let roles = prev.roles;
+  let all = true;
+  roleDiff(prev.roles, next.roles).forEach((d) => {
+    if (!canEditList(prev, d.path, v)) {
+      all = false;
+      return;
+    }
+    const val = getAt(next.roles, d.path);
+    roles = setAt(roles, d.path, val === undefined ? undefined : cleanPeople(val));
+  });
+  // id 표는 관리자 판에서만 바뀐다
+  if (JSON.stringify(next.ids || {}) !== JSON.stringify(prev.ids || {})) all = false;
+  return { rec: { ...prev, roles }, all };
+}
+
+/** 판 사슬 처리 결과 */
+export interface IRoleTrust {
+  rec: IRoleRecord;
+  /** 지금 판(맨 위)을 모두 받아들였는지 */
+  latestOk: boolean;
+  /** 지금 판의 내용을 읽었는지(읽은 사이 바뀌었는지 다시 볼 때) */
+  readLatest: boolean;
 }
 
 /**
- * 믿을 수 있는 가장 최근 판의 관리자 목록.
- * versions: 최근 판부터. load(i): i번째 판의 관리자 목록(못 읽거나 깨졌으면 undefined).
- * 판 i를 믿는 조건: 고친 분이 기본 관리자이거나, 바로 앞 판(i+1)을 믿을 수 있고 고친 분이 그 판의 관리자.
- * 믿을 수 있는 판이 없으면 undefined.
+ * 믿을 수 있는 명단을 판 사슬로 정한다.
+ * versions: 최근 판부터. load(i): i번째 판 내용(깨졌으면 undefined, 읽기 오류는 던짐).
+ * from: 이미 처리한 판(index)과 그때의 명단(이어서 처리). 없으면 가장 최근의 기본 관리자 판부터.
+ * 믿을 판이 하나도 없으면 undefined.
  */
-export async function trustedAdmins(
-  versions: IAdminVersion[],
-  load: (i: number) => Promise<IPerson[] | undefined>,
-  defaults: string[]
-): Promise<{ admins: IPerson[]; index: number } | undefined> {
-  const def = defaults.map(lower).filter((x) => !!x);
-  const content: { [i: number]: Promise<IPerson[] | undefined> } = {};
-  const get = (i: number): Promise<IPerson[] | undefined> => (content[i] = content[i] || load(i).catch(() => undefined));
-  const memo: { [i: number]: boolean } = {};
-  // 뒤(오래된 판)에서부터 차례로 정한다(재귀 대신)
-  for (let i = versions.length - 1; i >= 0; i--) {
-    const by = lower(versions[i].by);
-    if (!by) {
-      memo[i] = false;
-      continue;
+export async function trustRoles(
+  versions: IRoleVersion[],
+  load: (i: number) => Promise<IRoleRecord | undefined>,
+  origin: IRoleOrigin,
+  from?: { index: number; rec: IRoleRecord; latestOk: boolean }
+): Promise<IRoleTrust | undefined> {
+  const memo: { [i: number]: Promise<IRoleRecord | undefined> } = {};
+  let readLatest = false;
+  const get = (i: number): Promise<IRoleRecord | undefined> => {
+    if (i === 0) readLatest = true;
+    return (memo[i] = memo[i] || load(i));
+  };
+  let cur: IRoleRecord | undefined;
+  let latestOk = false;
+  let start = versions.length - 1;
+  if (from && from.index >= 0 && from.index < versions.length) {
+    cur = from.rec;
+    latestOk = from.latestOk;
+    start = from.index - 1;
+  } else {
+    // 가장 최근의 기본 관리자 판보다 오래된 판은 볼 필요가 없다(그 판이 새 출발점)
+    for (let i = 0; i < versions.length; i++) {
+      if (isOrigin(origin, versions[i]) && (await get(i))) {
+        start = i;
+        break;
+      }
     }
-    if (def.indexOf(by) >= 0) {
-      memo[i] = true;
-      continue;
-    }
-    if (i + 1 >= versions.length || !memo[i + 1]) {
-      memo[i] = false;
-      continue;
-    }
-    const prev = await get(i + 1);
-    memo[i] = !!prev && prev.some((p) => lower(p.email) === by);
   }
-  for (let i = 0; i < versions.length; i++) {
-    if (!memo[i]) continue;
-    const admins = await get(i);
-    if (admins) return { admins, index: i };
+  for (let i = start; i >= 0; i--) {
+    const v = versions[i];
+    let ok = false;
+    if (isOrigin(origin, v)) {
+      const r = await get(i);
+      if (r) {
+        cur = r;
+        ok = true;
+      }
+    } else if (cur && related(cur, v)) {
+      // 명단과 관계없는 분이 쓴 판은 내용을 읽지 않고 건너뛴다(고쳐도 소용없음)
+      const r = await get(i);
+      if (r) {
+        const a = acceptVersion(cur, r, v);
+        cur = a.rec;
+        ok = a.all;
+      }
+    }
+    if (i === 0) latestOk = ok;
   }
-  return undefined;
+  return cur ? { rec: cur, latestOk, readLatest } : undefined;
 }
 
-export type AdminRecordState =
-  /** 파일이 있고 믿을 수 있는 판을 찾음 */
-  | { kind: 'record'; admins: IPerson[]; latestTrusted: boolean }
-  /** 파일이 없음(아직 옮기기 전) */
-  | { kind: 'absent' }
-  /** 파일은 있지만 믿을 수 있는 판이 없음 / 읽을 권한이 없음 */
-  | { kind: 'untrusted'; why: string };
+function related(rec: IRoleRecord, v: IRoleVersion): boolean {
+  return rolePaths(rec.roles).some((p) => inList(getAt(rec.roles, p), rec.ids, v));
+}
 
-/** 판을 너무 많이 거슬러 가지 않게(관리자 명단은 드물게 바뀐다) */
-const MAX_VERSIONS = 50;
+// ---------------------------------------------------------------- 마지막으로 확인한 명단(기기·서버 기억)
+
+/** 작은 글 저장소(웹 = localStorage, API·시험 = 메모리) */
+export interface IRoleStore {
+  get(k: string): string | undefined;
+  set(k: string, v: string): void;
+}
+function memoryStore(): IRoleStore {
+  const m: { [k: string]: string } = {};
+  return {
+    get: (k) => (Object.prototype.hasOwnProperty.call(m, k) ? m[k] : undefined),
+    set: (k, v) => {
+      m[k] = v;
+    }
+  };
+}
+function defaultStore(): IRoleStore {
+  try {
+    const ls = typeof window !== 'undefined' ? window.localStorage : undefined;
+    if (ls) {
+      ls.getItem('rs-probe');
+      return {
+        get: (k) => {
+          try {
+            return ls.getItem(k) || undefined;
+          } catch {
+            return undefined;
+          }
+        },
+        set: (k, v) => {
+          try {
+            ls.setItem(k, v);
+          } catch {
+            /* 가득 참 등: 기억하지 않음 */
+          }
+        }
+      };
+    }
+  } catch {
+    /* 막힌 브라우저 */
+  }
+  return memoryStore();
+}
+let store: IRoleStore = defaultStore();
+/** 시험·API: 기억 장소 바꾸기(없으면 새 메모리) */
+export function setRoleStore(s?: IRoleStore): void {
+  store = s || memoryStore();
+}
+
+const locKey = (loc: IStoreLocation): string => `${loc.driveId}|${loc.folderId || loc.path || ''}`;
+
+/** 이 설정 폴더에서 마지막으로 확인한 믿을 수 있는 명단 */
+export function lastGoodRoles(loc: IStoreLocation): IRoleRecord | undefined {
+  try {
+    const raw = store.get(`rs-roles-good|${locKey(loc)}`);
+    return raw ? parseRoleRecord(JSON.parse(raw)) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+function keepGood(loc: IStoreLocation, rec: IRoleRecord): void {
+  store.set(`rs-roles-good|${locKey(loc)}`, JSON.stringify(rec));
+}
+
+interface IChainMemo {
+  upTo: { id: string; at?: string };
+  rec: IRoleRecord;
+  latestOk: boolean;
+}
+function chainMemo(loc: IStoreLocation, itemId: string, origin: string): IChainMemo | undefined {
+  try {
+    const raw = store.get(`rs-roles-chain|${locKey(loc)}|${itemId}|${origin}`);
+    const m = raw ? (JSON.parse(raw) as IChainMemo) : undefined;
+    const rec = m && parseRoleRecord(m.rec);
+    return m && rec && m.upTo && typeof m.upTo.id === 'string' && m.upTo.id ? { upTo: m.upTo, rec, latestOk: !!m.latestOk } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 안내 막대를 닫았는가(같은 글은 7일 동안 다시 띄우지 않음, R1U-12) */
+export function noteDismissed(text: string, now: number = Date.now()): boolean {
+  const at = Number(store.get(`rs-role-note|${text}`) || 0);
+  return !!at && now - at < 7 * 24 * 3600 * 1000;
+}
+export function dismissNote(text: string, now: number = Date.now()): void {
+  store.set(`rs-role-note|${text}`, String(now));
+}
+
+// ---------------------------------------------------------------- 파일 읽기·쓰기
+
+export type RoleRead =
+  /** 믿을 수 있는 명단을 찾음 */
+  | { kind: 'record'; rec: IRoleRecord; latestOk: boolean; tag: IJsonTag; latestBy: string }
+  /** 파일이 없음(아직 옮기기 전이거나 지워짐·이름 바뀜) */
+  | { kind: 'absent' }
+  /** 파일은 있지만 믿을 판이 없음 */
+  | { kind: 'untrusted'; tag: IJsonTag; latestBy: string }
+  /** 읽지 못함(권한·망 오류·판 목록 실패): 잠깐일 수 있다 */
+  | { kind: 'error'; why: string };
 
 function filePath(loc: IStoreLocation): string {
-  const f = encodeURIComponent(ADMIN_RECORD_FILE);
+  const f = encodeURIComponent(ROLE_RECORD_FILE);
   return loc.folderId ? `/drives/${loc.driveId}/items/${loc.folderId}:/${f}:` : `/drives/${loc.driveId}/root:/${encodeURI(loc.path || '')}/${f}:`;
 }
 
 function decode(buf: unknown): unknown {
   if (buf instanceof ArrayBuffer) {
     const text = new TextDecoder('utf-8').decode(buf).trim();
-    return text ? JSON.parse(text) : undefined;
+    if (!text) return undefined;
+    try {
+      return JSON.parse(text);
+    } catch {
+      return undefined;
+    }
   }
   return buf;
 }
 
+interface IBy {
+  user?: { email?: string; id?: string };
+}
 interface IVersionRow {
   id: string;
-  lastModifiedBy?: { user?: { email?: string } };
+  lastModifiedBy?: IBy;
+  lastModifiedDateTime?: string;
+}
+interface IMeta {
+  id: string;
+  eTag?: string;
+  lastModifiedBy?: IBy;
+  lastModifiedDateTime?: string;
+}
+const rowOf = (r: IVersionRow): IRoleVersion => ({
+  id: r.id,
+  by: lower(r.lastModifiedBy && r.lastModifiedBy.user && r.lastModifiedBy.user.email),
+  byId: lower(r.lastModifiedBy && r.lastModifiedBy.user && r.lastModifiedBy.user.id),
+  at: r.lastModifiedDateTime
+});
+
+/** 판 목록 쪽 수 한도(판 관리 제한과 상관없이 남은 판을 끝까지, R1C-10) */
+const MAX_PAGES = 50;
+
+/** 메일 → 사용자 id(못 찾으면 빈 값). 같은 실행 안에서는 기억한다 */
+const idMemo: { [mail: string]: Promise<string> } = {};
+export function userIdOf(graph: Pick<Graph, 'call'>, mail: string): Promise<string> {
+  const m = lower(mail);
+  if (!m) return Promise.resolve('');
+  if (!Object.prototype.hasOwnProperty.call(idMemo, m))
+    idMemo[m] = graph.call<{ id?: string }>('GET', `/users/${encodeURIComponent(m)}?$select=id`).then(
+      (u) => lower(u && u.id),
+      () => {
+        delete idMemo[m];
+        return '';
+      }
+    );
+  return idMemo[m];
+}
+
+async function readMeta(graph: Graph, loc: IStoreLocation): Promise<IMeta | undefined> {
+  const meta = await graph.call<IMeta>('GET', `${filePath(loc)}?$select=id,eTag,lastModifiedBy,lastModifiedDateTime`);
+  return meta && meta.id ? meta : undefined;
 }
 
 /**
- * 관리자 명단 파일을 읽어 믿을 수 있는 관리자를 정한다.
- * 404 = 없음. 403 = 읽을 권한 없음(관리자가 아님으로 본다). 그 밖의 오류는 그대로 던진다.
+ * 권한 명단 파일을 읽어 믿을 수 있는 명단을 정한다(판 사슬). 오류는 던지지 않고 'error'로 돌려준다(R1F-2·R1F-9).
+ * 믿을 수 있는 명단을 찾으면 이 기기(서버)에 기억한다(마지막으로 확인한 명단).
  */
-export async function readAdminRecord(graph: Graph, loc: IStoreLocation, defaults: string[]): Promise<AdminRecordState> {
-  let meta: { id: string; lastModifiedBy?: { user?: { email?: string } } };
+export async function readRoleRecord(graph: Graph, loc: IStoreLocation, origin: IRoleOrigin, again: boolean = false): Promise<RoleRead> {
+  let meta: IMeta | undefined;
   try {
-    meta = await graph.call<{ id: string; lastModifiedBy?: { user?: { email?: string } } }>('GET', `${filePath(loc)}?$select=id,lastModifiedBy`);
+    meta = await readMeta(graph, loc);
   } catch (e) {
     if (isStatus(e, 404)) return { kind: 'absent' };
-    if (isStatus(e, 403)) return { kind: 'untrusted', why: '관리자 명단 파일을 읽을 권한이 없습니다.' };
-    throw e;
+    return { kind: 'error', why: isStatus(e, 403) ? '권한 명단 파일을 읽을 권한이 없습니다.' : friendlyError(e) };
   }
-  if (!meta || !meta.id) return { kind: 'absent' };
+  if (!meta) return { kind: 'absent' };
+  const itemId = meta.id;
+  const tag: IJsonTag = { itemId, eTag: meta.eTag || '' };
   let rows: IVersionRow[] = [];
   try {
-    const v = await graph.call<{ value?: IVersionRow[] }>('GET', `/drives/${loc.driveId}/items/${meta.id}/versions?$select=id,lastModifiedBy`);
-    rows = (v && v.value) || [];
-  } catch {
-    rows = [];
+    let next: string | undefined = `/drives/${loc.driveId}/items/${itemId}/versions?$select=id,lastModifiedBy,lastModifiedDateTime`;
+    for (let n = 0; next && n < MAX_PAGES; n++) {
+      const page: { value?: IVersionRow[]; '@odata.nextLink'?: string } = await graph.call('GET', next);
+      rows = rows.concat((page && page.value) || []);
+      next = page && page['@odata.nextLink'];
+    }
+  } catch (e) {
+    // 판 목록을 못 읽었는데 지금 판 하나만 보면 다른 관리자가 모두 빠진 명단이 굳을 수 있다(R1F-2): 읽기 실패로 본다
+    return { kind: 'error', why: `권한 명단의 판 기록을 읽지 못했습니다. ${friendlyError(e)}` };
   }
-  // 판 목록을 못 받으면 지금 판 하나만 본다(기본 관리자가 쓴 경우만 믿게 됨)
-  if (!rows.length) rows = [{ id: '', lastModifiedBy: meta.lastModifiedBy }];
-  rows = rows.slice(0, MAX_VERSIONS);
-  const versions: IAdminVersion[] = rows.map((r) => ({ id: r.id, by: lower(r.lastModifiedBy && r.lastModifiedBy.user && r.lastModifiedBy.user.email) }));
-  const load = async (i: number): Promise<IPerson[] | undefined> => {
-    // 맨 앞(지금 판)은 파일 내용으로, 지난 판은 판 내용으로 읽는다
-    const buf =
-      i === 0
-        ? await graph.call<unknown>('GET', `/drives/${loc.driveId}/items/${meta.id}/content`, undefined, undefined, undefined, true)
-        : await graph.call<unknown>('GET', `/drives/${loc.driveId}/items/${meta.id}/versions/${encodeURIComponent(versions[i].id)}/content`, undefined, undefined, undefined, true);
-    return parseAdminRecord(decode(buf));
+  // 판 기록이 정말 없으면(라이브러리 판 관리 꺼짐) 지금 판 하나만 본다
+  if (!rows.length) rows = [{ id: '', lastModifiedBy: meta.lastModifiedBy, lastModifiedDateTime: meta.lastModifiedDateTime }];
+  const versions = rows.map(rowOf);
+  const latestBy = versions[0].by || versions[0].byId || '';
+  // 판을 고친 분의 메일이 다르거나 빈 판이 있으면 기본 관리자 id도 구해 견준다
+  const oMails = origin.mails.map(lower).filter((x) => !!x);
+  let oIds = (origin.ids || []).map(lower).filter((x) => !!x);
+  if (!oIds.length && versions.some((v) => !!v.byId && oMails.indexOf(v.by) < 0)) oIds = (await Promise.all(oMails.map((m) => userIdOf(graph, m)))).filter((x) => !!x);
+  const o: IRoleOrigin = { mails: oMails, ids: oIds };
+  const load = async (i: number): Promise<IRoleRecord | undefined> => {
+    try {
+      const buf =
+        i === 0
+          ? await graph.call<unknown>('GET', `/drives/${loc.driveId}/items/${itemId}/content`, undefined, undefined, undefined, true)
+          : await graph.call<unknown>(
+              'GET',
+              `/drives/${loc.driveId}/items/${itemId}/versions/${encodeURIComponent(versions[i].id)}/content`,
+              undefined,
+              undefined,
+              undefined,
+              true
+            );
+      return parseRoleRecord(decode(buf));
+    } catch (e) {
+      // 정리된 지난 판(404)은 깨진 판처럼 건너뛴다. 그 밖의 오류는 읽기 실패
+      if (isStatus(e, 404)) return undefined;
+      throw e;
+    }
   };
-  const t = await trustedAdmins(versions, load, defaults);
-  if (!t) {
-    return {
-      kind: 'untrusted',
-      why: '관리자 명단 파일을 지금 관리자가 아닌 분이 고쳐 믿을 수 없습니다. 기본 관리자만 관리자로 봅니다. 기본 관리자가 ⚙️ 관리에서 관리자 명단을 다시 저장해 주세요.'
-    };
+  const originKey = o.mails.join(',');
+  const memo = chainMemo(loc, itemId, originKey);
+  const at = memo ? versions.findIndex((v) => v.id === memo.upTo.id && (v.at || '') === (memo.upTo.at || '')) : -1;
+  let t: IRoleTrust | undefined;
+  try {
+    t = await trustRoles(versions, load, o, memo && at >= 0 ? { index: at, rec: memo.rec, latestOk: memo.latestOk } : undefined);
+    // 판 목록과 지금 내용을 따로 읽어, 그 사이 누가 저장했으면 지금 내용이 다른 분의 판으로 보일 수 있다: 한 번 더 읽는다
+    if (t && t.readLatest) {
+      const after = await readMeta(graph, loc);
+      if (!after || (after.eTag || '') !== (meta.eTag || '')) {
+        if (!again) return readRoleRecord(graph, loc, origin, true);
+        return { kind: 'error', why: '권한 명단이 읽는 사이 바뀌었습니다. 잠시 뒤 다시 열어 주세요.' };
+      }
+    }
+  } catch (e) {
+    return { kind: 'error', why: `권한 명단을 읽지 못했습니다. ${friendlyError(e)}` };
   }
-  return { kind: 'record', admins: t.admins, latestTrusted: t.index === 0 };
+  if (!t) return { kind: 'untrusted', tag, latestBy };
+  keepGood(loc, t.rec);
+  if (versions[0].id)
+    store.set(`rs-roles-chain|${locKey(loc)}|${itemId}|${originKey}`, JSON.stringify({ upTo: { id: versions[0].id, at: versions[0].at }, rec: t.rec, latestOk: t.latestOk }));
+  return { kind: 'record', rec: t.rec, latestOk: t.latestOk, tag, latestBy };
 }
 
-/** 관리자 명단 파일 쓰기 */
-export async function writeAdminRecord(graph: Graph, loc: IStoreLocation, rec: IAdminRecord): Promise<void> {
-  const b = new TextEncoder().encode(JSON.stringify(rec, undefined, 2));
-  const buf = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
-  if (loc.folderId) await graph.uploadAt(loc.driveId, loc.folderId, ADMIN_RECORD_FILE, buf);
-  else await graph.upload(loc.driveId, `${loc.path}/${ADMIN_RECORD_FILE}`, buf, 'replace');
+/** 권한 명단 파일 쓰기(읽을 때의 판일 때만, 처음이면 없을 때만: R1F-25). 판이 다르면 StoreConflictError */
+export async function writeRoleRecord(graph: Graph, loc: IStoreLocation, rec: IRoleRecord, tag: IJsonTag | undefined): Promise<IJsonTag> {
+  return writeJsonIf(graph, loc, ROLE_RECORD_FILE, rec, tag);
 }
 
-/** 관리자 명단 파일의 Graph 경로(권한 맞추기용) */
-export function adminRecordPath(loc: IStoreLocation): string {
+/** 권한 명단 파일의 Graph 경로(권한 맞추기용) */
+export function roleRecordPath(loc: IStoreLocation): string {
   return filePath(loc);
 }

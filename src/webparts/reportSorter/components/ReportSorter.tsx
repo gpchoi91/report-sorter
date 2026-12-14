@@ -10,7 +10,7 @@ import { dailyDigestRefresh } from '../services/todayDigest';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, createTheme, Theme } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IReportSorterProps } from './IReportSorterProps';
-import { DEFAULT_CONFIG, IAppData, REQUEST_AUTO_OFF, adminRecordNote, effectiveAdmins, fileLink, FEATURE_NO_ALL, m365Managers, featureState, isM365Manager, loadAppData, nameOnlyAdminMatch, needsRequestAutoOff, orderFeatures, saveSettingsAs, settingsUnavailable } from '../services/config';
+import { DEFAULT_CONFIG, IAppData, REQUEST_AUTO_OFF, dismissRoleNote, effectiveAdmins, onRoleNote, roleNote, fileLink, FEATURE_NO_ALL, m365Managers, featureState, isM365Manager, loadAppData, nameOnlyAdminMatch, needsRequestAutoOff, orderFeatures, saveSettingsAs, settingsUnavailable } from '../services/config';
 import { friendlyError } from '../services/graph';
 import { AdminView, DEFAULT_SOON } from './AdminView';
 import { shortName } from '../services/classify';
@@ -286,6 +286,22 @@ class ViewBoundary extends React.Component<{ onHome?: () => void; children?: Rea
       </div>
     );
   }
+}
+
+/**
+ * 권한 명단 안내 막대(관리자·담당자·기본 관리자에게만, R1U-12). 파일 권한 맞추기 결과가 나중에 와도 다시 그린다.
+ * 닫으면 같은 글은 이 기기에서 7일 동안 다시 띄우지 않는다.
+ */
+function RoleNoteBar(props: { me: IAppData['me'] }): React.ReactElement {
+  const [, setTick] = React.useState(0);
+  React.useEffect(() => onRoleNote(() => setTick((n) => n + 1)), []);
+  const text = roleNote(props.me);
+  if (!text) return <></>;
+  return (
+    <MessageBar messageBarType={MessageBarType.warning} isMultiline onDismiss={() => dismissRoleNote(text)} dismissButtonAriaLabel="7일 동안 닫기">
+      (관리자·담당자에게만 보임) {text}
+    </MessageBar>
+  );
 }
 
 export default function ReportSorter(props: IReportSorterProps): React.ReactElement {
@@ -923,11 +939,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 <Link onClick={load}>다시 불러오기</Link>
               </MessageBar>
             )}
-            {adminRecordNote(data.me) && (
-              <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-                (관리자에게만 보임) {adminRecordNote(data.me)}
-              </MessageBar>
-            )}
+            <RoleNoteBar me={data.me} />
             {!admin && settingsUnavailable() && (
               <MessageBar messageBarType={MessageBarType.warning} isMultiline>
                 학교 설정을 읽지 못해 기본 설정으로 열었습니다. 일부 기능이 평소와 다르게 보일 수 있습니다. 관리자에게 알려 주세요.{' '}

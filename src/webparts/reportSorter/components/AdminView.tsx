@@ -42,6 +42,7 @@ import {
   clampText,
   noEmailPeople,
   unresolvedAdmins, effectiveAdmins, m365Managers } from '../services/config';
+import { RolesPanel } from './AdminRoles';
 import { Graph, friendlyError } from '../services/graph';
 import { isTestEnv } from '../services/env';
 import { shortName } from '../services/classify';
@@ -226,7 +227,7 @@ export function AdminView(props: IProps): React.ReactElement {
     <div>
       <FeatureTitle feature="admin" icon="⚙️" name="관리" />
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        관리자에게만 보이는 화면입니다. 여기서 바꾼 설정은 앱 설정 폴더의 &apos;편의 기능 설정.json&apos;에 저장되어 모든 선생님께 바로 적용됩니다.
+        관리자에게만 보이는 화면입니다. 여기서 바꾼 설정은 앱 설정 폴더의 &apos;편의 기능 설정.json&apos;(관리자·담당자 명단은 &apos;권한 명단.json&apos;)에 저장되어 모든 선생님께 바로 적용됩니다.
       </p>
       {bareAdmins.length > 0 && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 } }}>
@@ -322,8 +323,6 @@ function LastChange(p: { settings: IAppSettings; k: string }): React.ReactElemen
   );
 }
 
-// ---------------------------------------------------------------- 담당자·권한
-
 function PeopleTab(props: IProps): React.ReactElement {
   const { data, config } = props;
   const [edit, setEdit] = React.useState<string | undefined>();
@@ -332,6 +331,7 @@ function PeopleTab(props: IProps): React.ReactElement {
   const cur = rows.find((r) => r.key === edit);
   return (
     <div>
+      <RolesPanel {...props} />
       <h4 className={styles.mySetHead}>👥 역할별 담당자</h4>
       {note && (
         <MessageBar messageBarType={MessageBarType.info} onDismiss={() => setNote(undefined)}>
