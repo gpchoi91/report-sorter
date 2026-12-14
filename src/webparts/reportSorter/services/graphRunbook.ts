@@ -24,7 +24,7 @@ export const GRAD_FILE = '졸업생 계정 정리.json';
 
 export const GRAPH_RUNBOOK_NAME = 'rs-graph-tasks';
 /** 메일 그룹 runbook(1~5)과 겹치지 않게 6부터 */
-export const GRAPH_RUNBOOK_VERSION = 15;
+export const GRAPH_RUNBOOK_VERSION = 16;
 
 const SCRIPT = String.raw`<#
   __NAME__  RS_RUNBOOK_VERSION=__VERSION__
@@ -1224,6 +1224,20 @@ function Task-Roster($inp) {
     if ($prevH.Count -eq 0 -or [string]$prevH[0].note -ne 'newYearRoster' -or [int]$prevH[0].rosterYear -ne $ry) { [void]$hist.Add(@{ at = (IsoNow); note = 'newYearRoster'; rosterYear = $ry; added = @(); removed = @() }) }
     foreach ($h in $prevH) { if ($h -and $hist.Count -lt 30) { [void]$hist.Add($h) } }
     return @{ ok = $true; year = $year; rosterYear = $ry; waitNewYear = $true; added = @(); removed = @(); history = $hist.ToArray() }
+  }
+  # the student sheet still holds last year's roster (the app has not switched to the new year's roster yet):
+  # this year's moves belong to the new roster, so do not add new-year students to last year's list
+  if ($ry -gt 0 -and $ry -lt $year) {
+    $hist = New-Object System.Collections.ArrayList
+    $prevH = @()
+    try {
+      $prev = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + 'roster.json')
+      if (-not $prev.missing -and $prev.appOnly -and $prev.body.history) { $prevH = @(Prev-History $prev.body) }
+    } catch { $prevH = @() }
+    # one line per wait, not one per day
+    if ($prevH.Count -eq 0 -or [string]$prevH[0].note -ne 'oldYearRoster' -or [int]$prevH[0].rosterYear -ne $ry) { [void]$hist.Add(@{ at = (IsoNow); note = 'oldYearRoster'; rosterYear = $ry; added = @(); removed = @() }) }
+    foreach ($h in $prevH) { if ($h -and $hist.Count -lt 30) { [void]$hist.Add($h) } }
+    return @{ ok = $true; year = $year; rosterYear = $ry; waitOldRoster = $true; added = @(); removed = @(); history = $hist.ToArray() }
   }
   $today = (Kst).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
   $sheet = Enroll-Sheet $ef $year

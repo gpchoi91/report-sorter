@@ -1009,7 +1009,7 @@ export function senCarryText(c: ISenCarry): string | undefined {
   const top = c.droppedTop ? ` 비워지는 학생 가운데 ${c.droppedTop}명은 지금 3학년(졸업생)입니다.` : '';
   const tail = c.dropped ? ` ${how}${top} 비워진 학생은 3월에 학번·센스쿨 계정 파일을 '학기 중 다시 올리기'로 올려 채웁니다.` : '';
   // 이름과 지난 학년으로만 찾은 학생은 따로 알린다(동명이인·전입생이 섞일 수 있음, 검토 7회차 H1, 8회차 I3)
-  const named = c.byName ? ` 이어받은 ${c.carried}명 가운데 ${c.byName}명은 이름과 지난 학년으로만 찾았습니다. 정확히 하려면 '지난 학번' 열을 채워 다시 올립니다.` : '';
+  const named = c.byName ? ` 이어받은 ${c.carried}명 가운데 ${c.byName}명은 이름과 지난 학년으로만 찾았습니다. 정확히 하려면 모든 학생의 '지난 학번' 열을 채워 다시 올려 주세요(한 명이라도 적으면 빈 학생은 새로 온 학생으로 봅니다).` : '';
   return `센스쿨 계정 ${c.carried}명 이어받음, ${c.dropped}명 비워짐.${named}${tail}`;
 }
 

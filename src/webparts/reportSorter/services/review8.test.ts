@@ -29,7 +29,7 @@ const sheetOf = (yy: string): string[][] => [
 const done = (year: number, parts: string[]): { year: number; status: string; parts: string[]; backups: never[] } => ({ year, status: 'done', parts, backups: [] });
 
 describe('I1 학기 중 다시 올리기: 정당한 관리자를 막지 않는다', () => {
-  it('기록 없음 + 수강 학년도가 지난해 + 6월: 수강은 올릴 수 있다', () => {
+  it('기록 없음 + 수강 학년도가 지난해 + 6월: 올린 학년도만 보면 통과(지금 수강 시트 학년도로 막는 것은 9회차 J1)', () => {
     const ry = rosterYearOf([], 2027, new Date(2027, 5, 10), 2026);
     expect(ry.stale).toBe(2026);
     expect(ry.guess).toBeUndefined();
@@ -113,7 +113,7 @@ describe('I3 센스쿨 이어받기 미리 보기 문구', () => {
       ['20202', '2', '2', '2', '나래', '26_10102@x.kr']
     ]).list;
     const t = senCarryText(planSenCarry(cur, up, false))!;
-    expect(t.startsWith('센스쿨 계정 2명 이어받음, 1명 비워짐. 이어받은 2명 가운데 1명은 이름과 지난 학년으로만 찾았습니다. 정확히 하려면 \'지난 학번\' 열을 채워 다시 올립니다.')).toBe(true);
+    expect(t.startsWith('센스쿨 계정 2명 이어받음, 1명 비워짐. 이어받은 2명 가운데 1명은 이름과 지난 학년으로만 찾았습니다. 정확히 하려면 모든 학생의 \'지난 학번\' 열을 채워 다시 올려 주세요(한 명이라도 적으면 빈 학생은 새로 온 학생으로 봅니다).')).toBe(true);
   });
   it('이름으로 찾은 학생이 없으면 그 문장을 넣지 않는다', () => {
     const up = readStudents([
@@ -174,18 +174,20 @@ describe('I9 실행기: 설정 못 읽음 기록은 한 번만, 설정 폴더 �
   });
   it('설정 폴더 없음은 한국어로 따로 안내한다', () => {
     expect(taskErrorText('no settings folder')).toBe(NO_SETTINGS_FOLDER_TEXT);
-    expect(NO_SETTINGS_FOLDER_TEXT).toBe("앱 설정 폴더가 실행기에 없습니다. '자동 작업 다시 준비하기'를 눌러 주세요.");
+    expect(NO_SETTINGS_FOLDER_TEXT).toContain('앱 설정 폴더가 실행기에 저장되어 있지 않아 학생 명단을 맞추지 않았습니다');
+    expect(NO_SETTINGS_FOLDER_TEXT).toContain("'자동 작업 다시 준비하기'를 눌러 주세요");
     expect(rosterPastLines({ history: [{ at: '2027-03-01T00:00:00Z', note: 'noSettingsFolder' }] }, (x) => x.slice(0, 10))).toEqual([`예전 2027-03-01: ${NO_SETTINGS_FOLDER_TEXT}`]);
     expect(taskErrorText('settings unreadable')).toContain('편의 기능 설정.json');
   });
 });
 
-describe('I10 실행기 v15', () => {
-  it('두 버전이 15이고 체크리스트가 지금 버전을 말한다', () => {
-    expect(GRAPH_RUNBOOK_VERSION).toBe(15);
-    expect(ROSTER_RUNBOOK_VERSION).toBe(15);
+describe('I10 실행기 버전(9회차 J2부터 v16)', () => {
+  it('두 버전이 16이고 체크리스트가 지금 버전을 말한다', () => {
+    expect(GRAPH_RUNBOOK_VERSION).toBe(16);
+    expect(ROSTER_RUNBOOK_VERSION).toBe(16);
     const all = JSON.stringify(YEAR_STEPS);
     expect(all).not.toContain('v14');
+    expect(all).not.toContain('v15');
     expect(all).toContain(`(v${GRAPH_RUNBOOK_VERSION})`);
     expect(graphRunbookScript()).toContain(`RS_RUNBOOK_VERSION=${GRAPH_RUNBOOK_VERSION}`);
   });

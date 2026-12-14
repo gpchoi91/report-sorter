@@ -116,7 +116,7 @@ export interface IMyClassCtx extends IMyClassProps {
   clubErr?: string;
   /** 시간표·동아리 다시 읽기 */
   retry: () => void;
-  /** 주소가 없는 학생 옆에 붙일 말(찾는 중·학교 계정 없음) */
+  /** 주소가 없는 학생 옆에 붙일 말(찾는 중·MS 계정 없음) */
   acctNote: (st: IClassStudent) => string;
 }
 
@@ -323,7 +323,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
     };
   }, [lookKey, data.students]);
   const allStudents = React.useMemo(() => withFoundAccounts(baseStudents, found), [baseStudents, found]);
-  const acctNote = (st: IClassStudent): string => (st.email ? '' : noAcct[foundKey(st.id, st.name)] ? '학교 계정 없음' : '계정 찾는 중');
+  const acctNote = (st: IClassStudent): string => (st.email ? '' : noAcct[foundKey(st.id, st.name)] ? 'MS 계정 없음' : '계정 찾는 중');
   // 빠진 학생·들어올 학생·이름 다른 상세 줄은 학생 탭에서만 보여 주고 알림·채팅·선생님 목록에서는 뺌
   const students = React.useMemo(() => allStudents.filter(isActive), [allStudents]);
   const since = addDays(today, -14);

@@ -150,7 +150,7 @@ export function MyClassPassword({ ctx }: { ctx: IMyClassCtx }): React.ReactEleme
           );
         })}
       </div>
-      {noMail > 0 && <p className={styles.muted}>학교 계정을 찾지 못한 학생 {noMail}명은 바꿀 수 없습니다. 관리자가 계정을 만들면(간편 관리센터 › 학적변동 계정) 여기서 고를 수 있습니다.</p>}
+      {noMail > 0 && <p className={styles.muted}>MS 계정을 찾지 못한 학생 {noMail}명은 바꿀 수 없습니다. 관리자가 계정을 만들면(간편 관리센터 › 학적변동 계정) 여기서 고를 수 있습니다.</p>}
       <div className={styles.row} style={{ marginTop: 8 }}>
         <PrimaryButton
           text={chosen.length ? `🔑 ${chosen.length}명 비밀번호 바꾸기` : '🔑 비밀번호 바꾸기'}

@@ -29,10 +29,14 @@ const yearMismatch = (what: string, ry: IMidRosterYear): string =>
 /**
  * 학기 중 다시 올리기의 수강을 막아야 하는 까닭(없으면 undefined, 검토 8회차 I1).
  * 수강은 '수강' 시트 안에서 학년·반·번호·성명으로 맞추므로 '학생' 시트가 지난 학년도(stale)여도 막지 않는다.
- * 고른 학년도가 명단 학년도와 다르거나, 올린 수강 시트의 학년도 칸이 고른 학년도와 다를 때만 막는다.
+ * 고른 학년도가 명단 학년도와 다르거나, 올린 수강 시트의 학년도 칸이 고른 학년도와 다를 때 막는다.
+ * 검토 9회차 J1: stale이 확실하고(짐작 아님) 지금 '수강' 시트(sheetYear)나 올린 수강 시트가 그 지난 학년도이면
+ * 지난 학년도 수강 시트에 새 학년도 학생을 섞게 되므로 막고 '새 학년도 한 번에 바꾸기'로 안내한다. 짐작뿐인 stale은 통과.
  */
-export function midEnrollBlock(year: number, ry: IMidRosterYear, uploadYears: number[] = []): string | undefined {
+export function midEnrollBlock(year: number, ry: IMidRosterYear, uploadYears: number[] = [], sheetYear?: number): string | undefined {
   if (year !== ry.year) return yearMismatch('수강', ry);
+  if (ry.stale !== undefined && !ry.guess && (sheetYear === ry.stale || uploadYears.indexOf(ry.stale) >= 0))
+    return `학생 통합 자료의 '수강' 시트가 아직 ${ry.stale}학년도라 ${year}학년도 학생 수강을 섞어 넣지 않습니다. '🗓️ 새 학년도 한 번에 바꾸기'에서 ${year}학년도 수강으로 먼저 바꿔 주세요.`;
   const other = uploadYears.filter((y, i, a) => y !== year && a.indexOf(y) === i);
   if (other.length)
     return `올린 수강 시트의 학년도 칸이 ${other.join('·')}학년도라 ${year}학년도 수강에 넣지 않습니다. 학년도 칸을 ${year}로 고치거나 비워서 다시 올려 주세요.`;
@@ -735,8 +739,14 @@ const courseText = (row: string[], c: IEnrollCols): string => {
  * 올린 학생마다: 지금 그 학생(학년·반·번호·이름이 같은) 줄을 모두 빼고 올린 줄을 그 자리에 넣는다. 다른 학생 줄은 그대로.
  * 같은 학년·반·번호에 다른 이름 학생 줄이 있으면 그 학생은 건너뛴다(conflict).
  * knownRoom: 그 학년의 개설강의실이 지금 수업에 있는가(없으면 알림만).
+ * year: 고른 학년도(학년도 칸을 비워 올린 줄에 채움). 없으면 지금 시트에서 많이 쓰인 학년도.
  */
-export function mergeEnrollSheet(target: string[][], upload: string[][], knownRoom?: (grade: number, room: string) => boolean): IEnrollMerge {
+export function mergeEnrollSheet(
+  target: string[][],
+  upload: string[][],
+  knownRoom?: (grade: number, room: string) => boolean,
+  year?: number
+): IEnrollMerge {
   const h = targetHeader(target, 'enroll');
   if (h < 0) throw new Error("학생 통합 자료의 '수강' 시트에서 머리글 줄을 찾지 못했습니다.");
   const full = target[h].map((v) => String(v || '').trim());
@@ -768,7 +778,8 @@ export function mergeEnrollSheet(target: string[][], upload: string[][], knownRo
     });
     return Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a])[0] || '';
   };
-  const fillYear = common(tc.year);
+  // 학년도 칸을 비워 올렸으면 고른 학년도로 채운다(지금 시트에서 많이 쓰인 학년도가 지난해일 수 있음, 검토 9회차 J1)
+  const fillYear = year !== undefined ? String(year) : common(tc.year);
   const fillSem = common(tc.sem);
   // 학년 칸 모양(나이스 '계열/학년/학과' 칸 글자)을 같은 학년 지금 줄에서 따른다
   const gradeText = (g: number): string => {

@@ -9,6 +9,7 @@ import { useConfirm } from './Confirm';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { saveBlob, XLSX_TYPE } from '../services/download';
 import { clearScheduleCache } from '../services/scheduleSource';
+import { enrollSheetYear } from '../services/timetable';
 import { buildMidYearTemplate, midYearTemplateFileName } from '../services/newYearTemplate';
 import { targetHeader } from '../services/newYear';
 import { INyFileRef, INyHistory, INyPlan, applyPlan, applySenColumn, downloadRef, fileRef, historyOf, testBlocked, unfinished, withHistory } from '../services/newYearApply';
@@ -156,7 +157,9 @@ export function AdminMidYear(props: {
     return tt.courses.some((c) => c.grade === g && c.room.replace(/\s/g, '') === r);
   };
   // 수강은 '학생' 시트가 지난 학년도여도 막지 않는다(학년도만 맞춤, 검토 8회차 I1)
-  const enrollWhy = (rows: string[][]): string | undefined => midEnrollBlock(year, ry, uploadEnrollYears(rows));
+  // 다만 stale이 확실하고 지금 '수강' 시트(sheet)가 그 지난 학년도이면 막는다(검토 9회차 J1)
+  const enrollWhy = (rows: string[][], sheet?: string[][]): string | undefined =>
+    midEnrollBlock(year, ry, uploadEnrollYears(rows), sheet ? enrollSheetYear(sheet) : undefined);
 
   const reset = (): void => {
     seq.current++;
@@ -219,8 +222,10 @@ export function AdminMidYear(props: {
                 if (block) return setEnroll(block);
                 if (unfinished(historyOf(data.settings))) return setEnroll(UNFINISHED.replace('수강: ', '').replace('바꾸지 않았습니다', '지금은 수강을 바꿀 수 없습니다'));
                 if (!roster.rows) return setEnroll(`${missingSheetText('roster', enrollPrefix, [])} ⚙️ 관리 › 파일·연결을 확인해 주세요.`);
+                const staleWhy = enrollWhy(u.enroll!.rows, roster.rows);
+                if (staleWhy) return setEnroll(staleWhy);
                 try {
-                  setEnroll({ m: mergeEnrollSheet(roster.rows, u.enroll!.rows, knownRoom), roster });
+                  setEnroll({ m: mergeEnrollSheet(roster.rows, u.enroll!.rows, knownRoom, year), roster });
                 } catch (e) {
                   setEnroll((e as Error).message);
                 }
@@ -386,7 +391,12 @@ export function AdminMidYear(props: {
       lines.push("수강: 지금 학생 통합 자료에서 '수강' 시트를 찾지 못해 바꾸지 않았습니다.");
       return { ok: false, stop: false };
     }
-    const m = mergeEnrollSheet(roster.rows, up!.enroll!.rows, knownRoom);
+    const staleWhy = enrollWhy(up!.enroll!.rows, roster.rows);
+    if (staleWhy) {
+      lines.push(`수강: 저장하지 않았습니다. ${staleWhy}`);
+      return { ok: false, stop: false };
+    }
+    const m = mergeEnrollSheet(roster.rows, up!.enroll!.rows, knownRoom, year);
     if (!m.changes.some((c) => work(c.kind))) {
       lines.push('수강: 바뀌는 학생이 없습니다.');
       return { ok: true, stop: false };
@@ -431,6 +441,7 @@ export function AdminMidYear(props: {
       unknown.length ? `• ${unknown.join(', ')}: 지금 수업 목록에 없는 강의실이 있어 수업 선생님이 연결되지 않습니다.` : '',
       cWork ? `• 학생 동아리: ${cWork}명` : '',
       sWork && senPlan ? `• 센스쿨 계정: ${senCountText(senPlan)}. 학생 통합 자료 '학생' 시트의 센스쿨 계정 칸만 바꾸고, 바꾸기 전 보관본을 남깁니다.` : '',
+      senWaiting ? '• 센스쿨 계정: 확인란을 고르지 않아 이번에는 저장하지 않습니다.' : '',
       dirChanges.length ? `• 동아리 목록: ${dirChanges.length}개(${dirChanges.map((c) => c.club).slice(0, 5).join(', ')}${dirChanges.length > 5 ? ' 등' : ''})` : '',
       skipped ? `• 건너뜀 ${skipped}건은 저장하지 않습니다.` : '',
       senSkip ? `• 센스쿨 계정 ${senSkip}명은 학생 시트에서 찾지 못하거나 이름이 달라 넣지 않습니다.` : '',

@@ -54,29 +54,33 @@ export const DUTY_RUNBOOK_VERSION = 9;
  * 14: 'MS 계정' 머리글, 실행 기록 UTF-8(한글 이름 깨짐 고침), 저장된 옛 학생 파일은 고치지 않음,
  *     설정의 명단 학년도(newYear.rosterYear)가 실행기 학년도보다 크면 3월 1일 전에는 맞추지 않음(검토 6회차 G5)
  * 15: 앱 설정을 읽지 못하면 맞추지 않고 그 기록은 이어지는 동안 한 줄만, 앱 설정 폴더 id가 없으면 따로 알림(검토 7회차 H3, 8회차 I9·I10)
+ * 16: 설정의 명단 학년도가 실행기 학년도보다 작으면(새 학년도 명단으로 바꾸기 전) 맞추지 않음. 지난 명단에 새 학년도 전입생을 넣지 않게(검토 9회차 J2)
  */
-export const ROSTER_RUNBOOK_VERSION = 15;
+export const ROSTER_RUNBOOK_VERSION = 16;
 
 /** 2월에 새 학년도 명단으로 바꾼 뒤 3월 1일 전 실행기 '학생 명단 맞추기' 결과 글 */
 export const ROSTER_WAIT_TEXT = '새 학년도 명단이라 3월 1일 전에는 맞추지 않습니다';
 /** 실행기가 앱 설정 파일을 읽지 못해 학생 명단 맞추기를 멈춘 기록 줄(검토 7회차 H3) */
 export const SETTINGS_UNREADABLE_TEXT = '앱 설정 파일을 읽지 못해 학생 명단을 맞추지 않았습니다';
 /** 실행기에 앱 설정 폴더 id가 없어 학생 명단 맞추기를 멈춘 글(검토 8회차 I9) */
-export const NO_SETTINGS_FOLDER_TEXT = "앱 설정 폴더가 실행기에 없습니다. '자동 작업 다시 준비하기'를 눌러 주세요.";
+export const NO_SETTINGS_FOLDER_TEXT =
+  "앱 설정 폴더가 실행기에 저장되어 있지 않아 학생 명단을 맞추지 않았습니다(아무것도 고치지 않음). Azure 구독 소유자이면서 전역 관리자인 분이 '자동 작업 다시 준비하기'를 눌러 주세요.";
+/** 3월 1일이 지났는데 학생 명단이 아직 지난 학년도라 실행기가 학생 명단 맞추기를 멈춘 글(검토 9회차 J2) */
+export const ROSTER_OLD_TEXT = '새 학년도 명단으로 바꾸기 전이라 학생 명단을 맞추지 않았습니다. 관리 › 새 학년도에서 명단을 바꾸면 다음 실행부터 맞춥니다.';
 
 /**
  * 학생 명단 맞추기 결과의 '예전' 기록 줄(검토 8회차 I8). 이번 실행이 남긴 맨 앞 기록은 위 결과 줄에 이미 나오므로 건너뛴다:
- * 넣거나 뺀 학생이 있거나, 맨 앞 기록 시각이 결과 시각과 같거나(1분 안), 맨 앞 기록의 알림(명단 대기·설정 못 읽음·설정 폴더 없음)이 위 결과와 같을 때
+ * 넣거나 뺀 학생이 있거나, 맨 앞 기록 시각이 결과 시각과 같거나(1분 안), 맨 앞 기록의 알림(명단 대기·지난 명단·설정 못 읽음·설정 폴더 없음)이 위 결과와 같을 때
  */
 export function rosterPastLines(
-  r: { at?: string; added?: unknown; removed?: unknown; error?: unknown; waitNewYear?: unknown; history?: unknown },
+  r: { at?: string; added?: unknown; removed?: unknown; error?: unknown; waitNewYear?: unknown; waitOldRoster?: unknown; history?: unknown },
   stamp: (iso: string) => string,
   max: number = 5
 ): string[] {
   const list = (x: unknown): string[] => (Array.isArray(x) ? (x as unknown[]).map(String) : []);
   const hist = (Array.isArray(r.history) ? r.history : []) as { at?: string; added?: string[]; removed?: string[]; note?: string }[];
   const err = String(r.error || '');
-  const shown = r.waitNewYear ? 'newYearRoster' : /^settings unreadable/.test(err) ? 'settingsUnreadable' : /^no settings folder/.test(err) ? 'noSettingsFolder' : '';
+  const shown = r.waitNewYear ? 'newYearRoster' : r.waitOldRoster ? 'oldYearRoster' : /^settings unreadable/.test(err) ? 'settingsUnreadable' : /^no settings folder/.test(err) ? 'noSettingsFolder' : '';
   const h0 = hist[0];
   const near = (a?: string, b?: string): boolean => {
     const x = Date.parse(String(a || ''));
@@ -89,6 +93,7 @@ export function rosterPastLines(
   hist.slice(skip ? 1 : 0, (skip ? 1 : 0) + max).forEach((h) => {
     if (!h || !h.at) return;
     if (h.note === 'newYearRoster') out.push(`예전 ${stamp(h.at)}: ${ROSTER_WAIT_TEXT}`);
+    else if (h.note === 'oldYearRoster') out.push(`예전 ${stamp(h.at)}: ${ROSTER_OLD_TEXT}`);
     else if (h.note === 'settingsUnreadable') out.push(`예전 ${stamp(h.at)}: ${SETTINGS_UNREADABLE_TEXT}`);
     else if (h.note === 'noSettingsFolder') out.push(`예전 ${stamp(h.at)}: ${NO_SETTINGS_FOLDER_TEXT}`);
     else out.push(`예전 ${stamp(h.at)}: 넣음 ${list(h.added).join(', ') || '없음'} / 뺌 ${list(h.removed).join(', ') || '없음'}`);
@@ -163,7 +168,7 @@ export const TASK_META: ITaskMeta[] = [
     key: 'roster',
     icon: '📋',
     name: '학생 명단 맞추기(학적변동)',
-    desc: "학적변동 엑셀의 올해 시트를 읽어, 날짜가 지난 전입·편입·재입학 학생은 학생 통합 자료의 학생 시트에 넣고(학번·학교 계정도 적음, 동아리·비고는 비움) 전출·자퇴 학생은 그 줄을 지웁니다. 휴학 학생은 그대로 둡니다.",
+    desc: "학적변동 엑셀의 올해 시트를 읽어, 날짜가 지난 전입·편입·재입학 학생은 학생 통합 자료의 학생 시트에 넣고(학번·MS 계정도 적음, 동아리·비고는 비움) 전출·자퇴 학생은 그 줄을 지웁니다. 휴학 학생은 그대로 둡니다.",
     scheduled: true,
     def: { on: false, days: EVERY, time: '05:00' }
   },
@@ -325,6 +330,18 @@ export function oldRunnerText(saved: ITaskConfig | undefined, current: number = 
     } '자동 작업 다시 준비하기'를 누릅니다(누르면 저장까지 됩니다). 그 전에는 새 기능이 동작하지 않습니다.` +
     (roster ? ' 학생 명단 맞추기는 먼저 끄고 저장한 뒤, 다시 준비하고 나서 켭니다.' : '')
   );
+}
+
+/** 학생 명단 맞추기 '지금 실행'·'많아도 반영하기'를 막는 글(검토 9회차 J3) */
+export const ROSTER_OLD_RUNNER_TEXT = "실행기가 예전 버전이라 예전 파일을 고칠 수 있어 막았습니다. 먼저 '자동 작업 다시 준비하기'를 눌러 주세요.";
+
+/**
+ * 저장된 실행 프로그램이 학생 명단 맞추기를 아는 버전보다 낮으면 그 까닭(검토 9회차 J3).
+ * 예전 실행기는 옛 학생 파일이나 지난 학년도 명단을 고칠 수 있어 손으로 돌리는 것도 막는다. 저장된 설정이 없으면 undefined.
+ */
+export function rosterRunBlock(saved: { runbookVersion?: number } | undefined): string | undefined {
+  if (!saved) return undefined;
+  return (saved.runbookVersion || 0) < ROSTER_RUNBOOK_VERSION ? ROSTER_OLD_RUNNER_TEXT : undefined;
 }
 
 export function cleanTaskConfig(x: unknown): ITaskConfig {

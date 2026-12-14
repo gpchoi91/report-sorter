@@ -18,6 +18,8 @@ import {
   IRosterFileRef,
   ISchedState,
   ROSTER_RUNBOOK_VERSION,
+  ROSTER_OLD_TEXT,
+  rosterRunBlock,
   ROSTER_WAIT_TEXT,
   rosterPastLines,
   ITaskConfig,
@@ -418,6 +420,11 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   /** 지금 실행(실행 권한이 있는 관리자·담당자) */
   const runNow = async (k: TaskKey | 'check', input?: unknown): Promise<void> => {
     if (lock.current || !rc) return;
+    const oldRoster = k === 'roster' ? rosterRunBlock(saved) : undefined;
+    if (oldRoster) {
+      setRuns((r) => ({ ...r, roster: `✖ ${oldRoster}` }));
+      return;
+    }
     lock.current = true;
     setRuns((r) => ({ ...r, [k]: '작업을 보내는 중…' }));
     try {
@@ -504,8 +511,10 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
       ? `학생 명단 맞추기: 실행기에 저장된 학생 파일·시트${
           saved && saved.rosterFile && saved.rosterFile.sheet ? `('${saved.rosterFile.sheet}' 시트)` : ''
         }가 지금 '${STUDENT_FILE_NAME.replace(/\.xlsx$/, '')}' › '${config.studentSheet}' 시트와 다릅니다. ${rosterSaveText} 저장된 파일이 통합 자료로 바꾸기 전의 옛 파일이면 실행기(v${ROSTER_RUNBOOK_VERSION}부터)는 아무것도 고치지 않습니다.`
-      : `학생 명단 맞추기: 실행 프로그램이 새 버전(v${ROSTER_RUNBOOK_VERSION})입니다('MS 계정' 머리글, 실행 기록 이름 깨짐 고침, 앱 설정을 못 읽으면 맞추지 않음). ${rosterSaveText}`
+      : `학생 명단 맞추기: 실행 프로그램이 새 버전(v${ROSTER_RUNBOOK_VERSION})입니다('MS 계정' 머리글, 실행 기록 이름 깨짐 고침, 앱 설정을 못 읽거나 새 학년도 명단으로 바꾸기 전이면 맞추지 않음). ${rosterSaveText}`
     : '';
+  // 예전 실행기로는 학생 명단 맞추기를 손으로도 돌리지 않는다(예전 파일을 고칠 수 있음, 검토 9회차 J3)
+  const rosterRunWhy = rosterRunBlock(saved);
   const dirty = !!draft && !!saved && (metaDirty || JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved)));
   useLeaveGuard(!!busy || dirty);
   const featDirty = (k: TaskKey): boolean => !!draft && !!saved && JSON.stringify(sigOf({ ...saved, features: { ...saved.features, [k]: draft.features[k] } })) !== JSON.stringify(sigOf(saved));
@@ -565,7 +574,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
             {saved && (
               <div className={styles.muted}>
                 마지막 저장: {saved.savedBy} · {stamp(saved.savedAt)} · 실행 프로그램 {saved.runbookVersion ? `v${saved.runbookVersion}` : '버전 모름'}
-                {saved.runbookVersion !== GRAPH_RUNBOOK_VERSION ? `. 새 버전 v${GRAPH_RUNBOOK_VERSION}이 있습니다. '자동 작업 다시 준비하기'를 누릅니다(누르면 저장까지 됩니다).` : ''}
+                {saved.runbookVersion !== GRAPH_RUNBOOK_VERSION ? `. 새 버전(v${GRAPH_RUNBOOK_VERSION})이 있습니다. '자동 작업 다시 준비하기'를 누릅니다(누르면 저장까지 됩니다).` : ''}
               </div>
             )}
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
@@ -738,12 +747,17 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
                   <div style={{ marginTop: 8 }}>
                     <DefaultButton
                       text="많아도 반영하기"
-                      disabled={!!busy || isTestEnv()}
+                      disabled={!!busy || isTestEnv() || !!rosterRunWhy}
                       onClick={async () => {
                         if (await askDuty('지난 실행에서 학생 명단이 한꺼번에 많이 바뀌게 되어 멈췄습니다. 학적변동 엑셀과 학생 통합 자료가 맞는 파일인지 확인하셨다면 이번 한 번 그대로 반영합니다.', '명단에 반영'))
                           runNow('roster', { force: true }).catch(() => undefined);
                       }}
                     />
+                    {rosterRunWhy && (
+                      <span className={styles.muted} style={{ marginLeft: 8 }}>
+                        {rosterRunWhy}
+                      </span>
+                    )}
                   </div>
                 ) : null}
                 {m.key === 'center' && (
@@ -755,13 +769,18 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
                 {m.key === 'graduates' && <AdminGraduates graph={graph} data={data} iAmAdmin={iAmAdmin} featureOn={!!on} onChanged={loadResults} />}
                 {m.scheduled && saved && (
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 8 }}>
-                    <DefaultButton text="지금 실행" disabled={!!busy || !on || isTestEnv() || (!!runs[m.key] && /실행 중|보내는/.test(runs[m.key] || ''))} onClick={() => runNow(m.key)} />
+                    <DefaultButton
+                      text="지금 실행"
+                      disabled={!!busy || !on || isTestEnv() || (m.key === 'roster' && !!rosterRunWhy) || (!!runs[m.key] && /실행 중|보내는/.test(runs[m.key] || ''))}
+                      onClick={() => runNow(m.key)}
+                    />
                     {runs[m.key] && (
                       <span className={styles.muted} role="status">
                         {runs[m.key]}
                       </span>
                     )}
                     {!on && <span className={styles.muted}>켜고 저장해야 실행할 수 있습니다.</span>}
+                    {on && m.key === 'roster' && rosterRunWhy && <span className={styles.muted}>{rosterRunWhy}</span>}
                   </div>
                 )}
                 {res && m.scheduled && <ResultDetail k={m.key} r={res} />}
@@ -910,6 +929,7 @@ export function resultText(k: TaskKey, r: IResult): string {
     const noAcct = Array.isArray(r.noAccount) ? r.noAccount.length : 0;
     if (r.noSheet) return `✔ 학적변동 엑셀에 ${num(r.year)}학년도 시트가 아직 없어 할 일이 없습니다.`;
     if (r.waitNewYear) return `✔ ${ROSTER_WAIT_TEXT}(학생 시트 ${num(r.rosterYear)}학년도, 실행기 ${num(r.year)}학년도).`;
+    if (r.waitOldRoster) return `△ 학생 시트 ${num(r.rosterYear)}학년도, 실행기 ${num(r.year)}학년도: ${ROSTER_OLD_TEXT}`;
     if (r.held) {
       const h = r.held as { adds?: number; removes?: number };
       return `✖ 넣기 ${num(h.adds)}명·빼기 ${num(h.removes)}명으로 한꺼번에 많이 바뀌게 되어 아무것도 바꾸지 않고 멈춤(아래 '많아도 반영하기')`;
@@ -918,7 +938,7 @@ export function resultText(k: TaskKey, r: IResult): string {
       added || removed ? `명단에 넣음 ${added}명 · 뺌 ${removed}명` : failed ? '넣거나 빼지 못함' : '바꿀 것 없음(명단이 학적변동과 맞음)',
       num(r.kept) ? `휴학이라 그대로 둠 ${num(r.kept)}명` : '',
       num(r.future) ? `날짜가 아직 안 된 기록 ${num(r.future)}건` : '',
-      noAcct ? `학교 계정을 못 찾아 MS 계정 칸을 비워 둠 ${noAcct}명` : '',
+      noAcct ? `MS 계정을 못 찾아 'MS 계정' 칸을 비워 둔 학생 ${noAcct}명` : '',
       failed ? `실패 ${failed}건` : '',
       r.relockFailed ? "학생 시트 보호를 다시 걸지 못함(엑셀에서 시트 보호를 다시 걸어 주세요)" : ''
     ].filter(Boolean);

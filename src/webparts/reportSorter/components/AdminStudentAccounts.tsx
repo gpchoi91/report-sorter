@@ -897,7 +897,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       )}
       {rosterIsNew && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 8 } }}>
-          앱 명단이 이미 이 명단으로 바뀌어 있습니다(새 학년도 바꾸기를 먼저 한 경우). 앱 명단으로는 작년 학생을 찾지 않고, 학교 계정 주소(작년 학년도 앞자리)와 &apos;지난 학번·지난 계정&apos; 열로만 찾습니다.
+          앱 명단이 이미 이 명단으로 바뀌어 있습니다(새 학년도 바꾸기를 먼저 한 경우). 앱 명단으로는 작년 학생을 찾지 않고, MS 계정 주소(작년 학년도 앞자리)와 &apos;지난 학번·지난 계정&apos; 열로만 찾습니다.
         </MessageBar>
       )}
       {file && file.warns.length > 0 && (
