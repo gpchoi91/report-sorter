@@ -1,9 +1,9 @@
 import { Graph, friendlyError, inWorkbookSession, readbackSleep } from './graph';
-import { offDayOf } from './holidays';
 import { IStoreLocation } from './store';
 import { colName, isoToSerial, rangeStart, toIso } from './enrollment';
 import { HomonymLookup, IHomonymLink, IMyName, ambiguousName, isMeStrict, homonymBases, homonymEmail, nameBase, nameKey, nameParen, sameName } from './names';
 import { IAppConfig, IAppSettings, IPerson, ManagerData, isAdmin, managerWho } from './config';
+import { AUTO_BY, DUTY_KINDS, autoAcceptOn, IDutyKind, IDutySlot, KIND_SHEET_ROWS, REQUEST_SHEET, ROSTER_SHEET, TEACHER_SHEET, dayLabel, dowOf, dutyFileOf, DUTY_FILE, dutyManagers, isNoDuty, kindOf, kindSheet, sk, splitKey } from './dutyBase';
 import { CLAIM_MARK, CLAIM_STALE_MS, CLAIM_STUCK_MS, IClaimCell, IClaimInfo, ITakenError, claimActive, claimAnswer, claimInfo, claimStale, claimTime, claimToken, claimWaitText } from './dutyClaim';
 
 /**
@@ -17,98 +17,9 @@ import { CLAIM_MARK, CLAIM_STALE_MS, CLAIM_STUCK_MS, IClaimCell, IClaimInfo, ITa
  *  - '변경 요청' 시트: 선생님이 낸 변경 요청과 담당자의 수락·거절 기록
  */
 
-export interface IDutySlot {
-  name: string;
-  /** 위치·시간·할 일(안내에 함께 나감) */
-  desc?: string;
-}
-
-export interface IDutyKind {
-  key: string;
-  /** 화면·엑셀 '지도' 칸에 쓰는 이름 */
-  name: string;
-  short: string;
-  icon: string;
-  color: string;
-  /** 담당자가 정하기 전 자리 */
-  defaults: string[];
-}
-
-export const DUTY_KINDS: IDutyKind[] = [
-  { key: 'chapel', name: '경건반 감독', short: '경건반', icon: '🙏', color: '#7c3aed', defaults: ['감독 1', '감독 2', '감독 3'] },
-  { key: 'lunch', name: '중식지도', short: '중식지도', icon: '🍱', color: '#d97706', defaults: ['지도 1', '지도 2'] },
-  { key: 'gate', name: '아침 정문지도', short: '정문지도', icon: '🚪', color: '#0891b2', defaults: ['정문', '상생문'] }
-];
-
-/** 1.40까지 쓰던 하나로 합친 당번표(나눠 옮길 때만 읽음) */
-export const DUTY_FILE = '지도 당번표.xlsx';
-/** 1.41부터 지도마다 따로: '경건반 당번표.xlsx'·'중식지도 당번표.xlsx'·'정문지도 당번표.xlsx' */
-export const dutyFileOf = (k: IDutyKind): string => `${k.short} 당번표.xlsx`;
-export const ROSTER_SHEET = '당번표';
-export const ROSTER_HEADERS = ['날짜', '요일', '지도', '자리', '선생님', '비고'];
-export const TEACHER_SHEET = '선생님';
-/** 지도마다 들어가는 선생님 시트: '경건반 선생님'·'중식지도 선생님'·'정문지도 선생님' */
-export const kindSheet = (k: IDutyKind): string => `${k.short} 선생님`;
-export const KIND_SHEET_ROWS = 300;
-export const REQUEST_SHEET = '변경 요청';
-export const REQUEST_HEADERS = [
-  '번호',
-  '요청 일시',
-  '지도',
-  '날짜',
-  '자리',
-  '요청 선생님',
-  '요청 이메일',
-  '바꿀 선생님',
-  '바꿀 이메일',
-  '맞바꿀 날짜',
-  '사유',
-  '상태',
-  '처리 선생님',
-  '처리 일시',
-  '답변'
-];
-
-export function kindOf(keyOrName: string): IDutyKind | undefined {
-  const t = (keyOrName || '').trim();
-  return DUTY_KINDS.find((k) => k.key === t || k.name === t || k.short === t);
-}
-
-/** 당번 칸 열쇠: '지도/자리' */
-export function sk(kindKey: string, slot: string): string {
-  return `${kindKey}/${slot}`;
-}
-
-export function splitKey(key: string): { kind: IDutyKind | undefined; slot: string } {
-  const i = key.indexOf('/');
-  return { kind: kindOf(key.slice(0, i)), slot: key.slice(i + 1) };
-}
-
-// ---------------------------------------------------------------- 설정·권한
-
-/** 이 지도의 자리(담당자가 정한 것, 없으면 기본) */
-export function slotsOf(settings: IAppSettings, kind: IDutyKind): IDutySlot[] {
-  const s = settings.duty && settings.duty.slots && settings.duty.slots[kind.key];
-  return s ? s : kind.defaults.map((name) => ({ name }));
-}
-
-export function slotDesc(settings: IAppSettings, kind: IDutyKind, slot: string): string {
-  const s = slotsOf(settings, kind).find((x) => x.name === slot);
-  return (s && s.desc) || '';
-}
-
-/** 지도별 담당자(없으면 빈 목록 → 관리자만) */
-/** 자동 허락으로 처리한 요청의 '처리한 분' 칸 */
-export const AUTO_BY = '자동 허락';
-
-/** 이 지도에 자동 허락이 켜져 있나 */
-export function autoAcceptOn(settings: IAppSettings, kind: string): boolean {
-  return !!(settings.duty && settings.duty.autoAccept && settings.duty.autoAccept[kind]);
-}
-
-export function dutyManagers(settings: IAppSettings, kind: string): IPerson[] {
-  return (settings.duty && settings.duty.managers && settings.duty.managers[kind]) || [];
-}
+export * from './dutyBase';
+export * from './dutyHtml';
+export * from './dutyPlan';
 
 /** 담당자 항목이 나인가(I6): 이메일 있으면 이메일, 이름만이면 같은 이름 규칙(권한: 기본 이름만·누구인지 모르면 불허) */
 function samePerson(p: IPerson, mail: string, myName: string, who?: IMyName, upn?: string): boolean {
@@ -123,88 +34,6 @@ export function isDutyManager(cfg: IAppConfig, data: ManagerData, myName: string
   const mail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
   const kinds = kind ? [kind] : DUTY_KINDS.map((k) => k.key);
   return kinds.some((k) => dutyManagers(data.settings, k).some((p) => samePerson(p, mail, myName, who, (data.me.userPrincipalName || '').toLowerCase())));
-}
-
-// ---------------------------------------------------------------- 날짜
-
-const DOW = ['일', '월', '화', '수', '목', '금', '토'];
-
-function parseIso(iso: string): Date {
-  const [y, m, d] = iso.split('-').map(Number);
-  return new Date(y, m - 1, d);
-}
-
-function iso(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
-export function dowOf(isoDate: string): string {
-  return DOW[parseIso(isoDate).getDay()];
-}
-
-/** '12월 10일(수)' */
-export function dayLabel(isoDate: string): string {
-  const d = parseIso(isoDate);
-  return `${d.getMonth() + 1}월 ${d.getDate()}일(${DOW[d.getDay()]})`;
-}
-
-/** '12/10(수)' */
-export function shortDay(isoDate: string): string {
-  const d = parseIso(isoDate);
-  return `${d.getMonth() + 1}/${d.getDate()}(${DOW[d.getDay()]})`;
-}
-
-export function addDays(isoDate: string, n: number): string {
-  const d = parseIso(isoDate);
-  d.setDate(d.getDate() + n);
-  return iso(d);
-}
-
-/** from~to(포함) 사이 평일(고른 요일만: 1=월 … 5=금) */
-export function weekdays(from: string, to: string, days: number[] = [1, 2, 3, 4, 5]): string[] {
-  const out: string[] = [];
-  if (!from || !to || from > to) return out;
-  for (let d = parseIso(from); iso(d) <= to; d.setDate(d.getDate() + 1)) if (days.indexOf(d.getDay()) >= 0) out.push(iso(d));
-  return out;
-}
-
-/** 'YYYY-MM' → 그 달 첫날·마지막 날 */
-export function monthRange(month: string): { from: string; to: string } {
-  const [y, m] = month.split('-').map(Number);
-  return { from: iso(new Date(y, m - 1, 1)), to: iso(new Date(y, m, 0)) };
-}
-
-export function shiftMonth(month: string, n: number): string {
-  const [y, m] = month.split('-').map(Number);
-  const d = new Date(y, m - 1 + n, 1);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-}
-
-/** 다음 주 월~금(오늘이 주말이면 바로 다음 월요일부터) */
-export function nextWeek(today: string): { from: string; to: string } {
-  const d = parseIso(today);
-  const add = (8 - d.getDay()) % 7 || 7;
-  const from = addDays(today, add);
-  return { from, to: addDays(from, 4) };
-}
-
-/** 공휴일 표(holidays.ts)의 쉬는 날 */
-const krOff = (d: string): boolean => !!offDayOf(d);
-
-/**
- * 당번 날의 n일 전(주말·쉬는 날은 세지 않음: 월요일의 1일 전 = 금요일, 금요일이 공휴일이면 목요일). 0이면 그날.
- * off = 쉬는 날인지(기본: 공휴일 표). 담당자가 정한 쉬는 날까지 보려면 offDayOf(d, offDays)를 넘긴다
- */
-export function schoolDaysBefore(date: string, n: number, off: (d: string) => boolean = krOff): string {
-  let d = date;
-  let left = n;
-  // 쉬는 날이 길게 이어져도 끝나도록(한 달 넘게는 거슬러 가지 않음)
-  for (let guard = 0; left > 0 && guard < 60; guard++) {
-    d = addDays(d, -1);
-    const w = parseIso(d).getDay();
-    if (w !== 0 && w !== 6 && !off(d)) left--;
-  }
-  return d;
 }
 
 // ---------------------------------------------------------------- 엑셀 읽기
@@ -510,12 +339,6 @@ export function entriesOf(day: IDutyDay | undefined, kind: IDutyKind, slots: IDu
   return out;
 }
 
-/** 칸에 '없음'을 적으면 그날 그 자리만 당번이 없다(알림·횟수·순번에서 빠짐) */
-export const NO_DUTY = '없음';
-export function isNoDuty(v: string | undefined): boolean {
-  return !!v && v.trim() === NO_DUTY;
-}
-
 /** 이 이름이 그날 이 지도에 서는 자리(없으면 undefined) */
 export function slotOf(day: IDutyDay | undefined, kind: IDutyKind, name: string, homonyms?: string[]): string | undefined {
   if (!day) return undefined;
@@ -777,140 +600,6 @@ export function emailOf(
   return b.length === 1 ? b[0].email : undefined;
 }
 
-// ---------------------------------------------------------------- 채팅 문구
-
-function esc(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
-
-function nl(s: string): string {
-  return esc(s).replace(/\n/g, '<br>');
-}
-
-function linkLine(appName: string, link?: string, text?: string): string {
-  return link ? `<p><a href="${esc(link)}">${esc(text || `${appName}에서 열기`)}</a></p>` : '';
-}
-
-const FOOT = '<p style="color:#888">이 메시지는 자동으로 보냈습니다.</p>';
-
-function slotText(slot: string, desc?: string): string {
-  return `${esc(slot)}${desc ? ` <span style="color:#666">— ${esc(desc)}</span>` : ''}`;
-}
-
-/** 변경 요청 → 담당자에게 */
-export function requestHtml(r: Pick<IDutyRequest, 'kind' | 'date' | 'slot' | 'from' | 'to' | 'swapDate' | 'reason'>, o: { appName: string; appLink?: string }): string {
-  const what = r.to
-    ? r.swapDate
-      ? `${esc(r.to)} 선생님의 ${esc(dayLabel(r.swapDate))} 당번과 맞바꾸기`
-      : `${esc(r.to)} 선생님이 대신 서기`
-    : '바꿀 선생님은 담당자가 정함';
-  return (
-    `<p>📋 <b>[지도 당번 변경 요청]</b> ${esc(r.from)} 선생님이 변경을 요청했습니다.</p>` +
-    `<p>• 당번: <b>${esc(dayLabel(r.date))} ${esc(r.kind)} (${esc(r.slot)})</b><br>• 바꾸는 방법: ${what}` +
-    (r.reason ? `<br>• 사유: ${nl(r.reason)}` : '') +
-    '</p>' +
-    linkLine(o.appName, o.appLink, '앱에서 수락·거절하기') +
-    FOOT
-  );
-}
-
-/** 수락·거절 결과 → 요청한 선생님(과 바꿀 선생님)에게 */
-export function decisionHtml(
-  r: Pick<IDutyRequest, 'kind' | 'date' | 'slot' | 'from' | 'to' | 'swapDate'>,
-  o: { accept: boolean; by: string; answer?: string; forTo?: boolean; appName: string; appLink?: string }
-): string {
-  const auto = o.by === AUTO_BY && o.accept;
-  const title = o.accept ? (auto ? '✅ <b>[지도 당번 변경 자동 허락]</b>' : '✅ <b>[지도 당번 변경 수락]</b>') : '↩️ <b>[지도 당번 변경 거절]</b>';
-  const duty = `${esc(dayLabel(r.date))} ${esc(r.kind)} (${esc(r.slot)})`;
-  let body: string;
-  if (!o.accept) body = `${duty} 변경 요청이 받아들여지지 않아 당번은 그대로입니다.`;
-  else if (o.forTo)
-    body = r.swapDate
-      ? `${esc(r.from)} 선생님과 당번을 맞바꿨습니다. 이제 <b>${duty}</b>에 서 주시고, ${esc(dayLabel(r.swapDate))} 당번은 ${esc(r.from)} 선생님이 섭니다.`
-      : `${esc(r.from)} 선생님 대신 <b>${duty}</b>에 서 주시게 되었습니다.`;
-  else
-    body = r.swapDate
-      ? `${duty} 당번을 ${esc(r.to)} 선생님과 맞바꿨습니다. 대신 <b>${esc(dayLabel(r.swapDate))}</b>에 서 주세요.`
-      : `${duty} 당번을 ${esc(r.to)} 선생님이 대신 섭니다.`;
-  return (
-    `<p>${title}</p><p>${body}</p>` +
-    (auto
-      ? `<p>${o.answer ? `${nl(o.answer)}<br/>` : ''}처리: 자동 허락</p>`
-      : o.by === AUTO_BY
-        ? `<p>${o.answer ? nl(o.answer) : ''}</p>`
-        : o.answer
-        ? `<p>담당 ${esc(o.by)} 선생님: ${nl(o.answer)}</p>`
-        : `<p>처리: ${esc(o.by)} 선생님</p>`) +
-    linkLine(o.appName, o.appLink, '내 당번 보기') +
-    FOOT
-  );
-}
-
-/** 자동 허락으로 바뀐 내용을 담당자에게 참고로 */
-export function autoInfoHtml(r: Pick<IDutyRequest, 'kind' | 'date' | 'slot' | 'from' | 'to' | 'swapDate'>, o: { appName: string; appLink?: string }): string {
-  const what = r.swapDate
-    ? `${esc(r.from)} 선생님 ${esc(dayLabel(r.date))} (${esc(r.slot)}) ↔ ${esc(r.to)} 선생님 ${esc(dayLabel(r.swapDate))} 맞바꾸기`
-    : `${esc(dayLabel(r.date))} (${esc(r.slot)}) ${esc(r.from)} 선생님 대신 ${esc(r.to)} 선생님`;
-  return `<p>ℹ️ <b>[${esc(r.kind)} 변경 자동 허락]</b></p><p>${what}</p><p>자동 허락이 켜져 있어 담당자 확인 없이 반영했습니다. 따로 처리할 일은 없습니다(참고용).</p>${linkLine(o.appName, o.appLink, '변경 요청 보기')}${FOOT}`;
-}
-
-export interface INoticeLine {
-  date: string;
-  slot: string;
-  desc?: string;
-}
-
-/** 당번 안내 → 당번 선생님에게(지금 보내기·예약 알림) */
-export function noticeHtml(o: {
-  kind: IDutyKind;
-  name: string;
-  duties: INoticeLine[];
-  notice: string;
-  by: string;
-  appName: string;
-  appLink?: string;
-  /** 예약 알림: 당번 날까지 남은 평일 수(0 = 당일 아침) */
-  before?: number;
-}): string {
-  const lines = o.duties.map((d) => `• <b>${esc(dayLabel(d.date))}</b> ${slotText(d.slot, d.desc)}`).join('<br>');
-  const head =
-    o.before === undefined
-      ? `${esc(o.name)} 선생님, ${esc(o.kind.name)} 당번 일정입니다.`
-      : o.before === 0
-        ? `${esc(o.name)} 선생님, 오늘 ${esc(o.kind.name)} 당번입니다.`
-        : `${esc(o.name)} 선생님, ${esc(dayLabel(o.duties[0].date))} ${esc(o.kind.name)} 당번입니다.`;
-  const tag = o.before === 0 ? '오늘 당번' : o.before !== undefined ? '당번 미리 알림' : '당번 안내';
-  return (
-    `<p>${o.kind.icon} <b>[${esc(o.kind.name)} ${tag}]</b> ${head}</p>` +
-    `<p>${lines}</p>` +
-    (o.notice.trim() ? `<p>${nl(o.notice.trim())}</p>` : '') +
-    `<p style="color:#666">문의: ${esc(o.by)} 선생님</p>` +
-    linkLine(o.appName, o.appLink, '내 당번 보기·변경 요청') +
-    FOOT
-  );
-}
-
-/** 예약 알림 사본 → 담당자에게(그날 그 지도 당번 전체) */
-export function copyHtml(o: {
-  kind: IDutyKind;
-  date: string;
-  entries: { slot: string; name: string; desc?: string }[];
-  notice: string;
-  before: number;
-  appName: string;
-  appLink?: string;
-}): string {
-  const when = o.before === 0 ? '오늘' : dayLabel(o.date);
-  const lines = o.entries.map((e) => `• ${slotText(e.slot, e.desc)}: <b>${esc(e.name)}</b>`).join('<br>');
-  return (
-    `<p>${o.kind.icon} <b>[담당자 사본]</b> ${esc(when)} ${esc(o.kind.name)} 당번 선생님들께 안내를 보냈습니다.</p>` +
-    `<p>${lines || '(당번 없음)'}</p>` +
-    (o.notice.trim() ? `<p style="color:#666">보낸 안내: ${nl(o.notice.trim())}</p>` : '') +
-    linkLine(o.appName, o.appLink, '당번표 보기') +
-    FOOT
-  );
-}
-
 // ---------------------------------------------------------------- 엑셀에 쓰기(Workbook API)
 
 interface IUsed {
@@ -1044,7 +733,8 @@ export class DutyFile {
   public async create(file: ArrayBuffer): Promise<void> {
     const exists = await this.findFile();
     if (exists) return;
-    if (this.loc.folderId) await this.graph.uploadAt(this.loc.driveId, this.loc.folderId, this.file, file);
+    // 확인과 올리기 사이에 다른 담당자가 만들었으면 덮어쓰지 않는다(D-35: 바꿔 쓰기 대신 실패)
+    if (this.loc.folderId) await this.graph.uploadIn(this.loc.driveId, this.loc.folderId, this.file, file, 'fail');
     else await this.graph.upload(this.loc.driveId, `${this.loc.path}/${this.file}`, file, 'fail');
   }
 
@@ -1115,6 +805,18 @@ export class DutyFile {
     return this.inSession(() => this.setCellsNow(changes, base));
   }
 
+  /** 당번표 row부터 이어진 줄이 정말 이 날짜·지도·자리·선생님 칸인지(쓰기 바로 앞 확인: 그사이 줄이 밀렸으면 false) */
+  private async rowsAre(L: IRosterLayout, row: number, list: { date: string; key: string; now: string }[]): Promise<boolean> {
+    const addr = `${colName(L.firstCol)}${row}:${colName(L.lastCol)}${row + list.length - 1}`;
+    const there = await this.graph.call<{ values: Cell[][] }>('GET', `${this.ws(ROSTER_SHEET)}/range(address='${addr}')?$select=values`);
+    return list.every((e, i) => {
+      const r = ((there && there.values) || [])[i] || [];
+      const at = (c: number): Cell | undefined => r[c - L.firstCol];
+      const k = kindOf(str(at(L.kind)));
+      return toIso(at(L.date)) === e.date && !!k && sk(k.key, str(at(L.slot))) === e.key && str(at(L.teacher)) === e.now;
+    });
+  }
+
   /** 지금 표를 다시 읽어 바꿀 칸을 (날짜, 지도, 자리)로 찾는다 */
   private async planCells(
     changes: CellChanges,
@@ -1164,15 +866,7 @@ export class DutyFile {
       let shifted = false;
       for (const run of runs(plan.edits.map((e) => ({ row: e.row, value: String(e.row) })))) {
         const list = run.values.map((r) => plan.edits.find((e) => e.row === Number(r))!);
-        const addr = `${colName(L.firstCol)}${run.row}:${colName(L.lastCol)}${run.row + list.length - 1}`;
-        const there = await this.graph.call<{ values: Cell[][] }>('GET', `${this.ws(ROSTER_SHEET)}/range(address='${addr}')?$select=values`);
-        const same = list.every((e, i) => {
-          const row = (there.values || [])[i] || [];
-          const at = (c: number): Cell | undefined => row[c - L.firstCol];
-          const k = kindOf(str(at(L.kind)));
-          return toIso(at(L.date)) === e.date && !!k && sk(k.key, str(at(L.slot))) === e.key && str(at(L.teacher)) === e.now;
-        });
-        if (!same) {
+        if (!(await this.rowsAre(L, run.row, list))) {
           shifted = true;
           break;
         }
@@ -1276,6 +970,14 @@ export class DutyFile {
       if (kindOf(str(row[L.kind - st.col])) === kind && str(row[L.slot - st.col]) === from) items.push({ row: st.row + r, value: to });
     }
     await this.writeColumn(L.slot, items);
+    // 진행 중인 변경 요청도 같은 자리를 가리키게 '변경 요청' 시트의 자리 이름도 바꾼다(D-16)
+    const q = await this.used(REQUEST_SHEET).catch(() => undefined);
+    if (q) {
+      const rq = parseRequests(q.values, q.address);
+      const col = rq.layout.cols['자리'];
+      const reqs = col === undefined ? [] : rq.requests.filter((x) => kindOf(x.kind) === kind && x.slot === from).map((x) => ({ row: x.row, value: to }));
+      for (const run of runs(reqs)) await this.writeCells(REQUEST_SHEET, run.row, col, run.values.map((v) => [v]));
+    }
     await this.load();
     return items.length;
   }
@@ -1449,7 +1151,22 @@ export class DutyFile {
     return cur;
   }
 
-  private async updateRequest(r: IDutyRequest, patch: Partial<IDutyRequest>, byName: string): Promise<IDutyRequest> {
+  /**
+   * 요청 줄을 번호(id)로 다시 찾는다. 화면이 읽은 뒤 줄이 밀렸으면(옛 버전이 위 줄을 지움 등) 새 줄 번호로 바꾼 요청을 준다.
+   * 못 찾으면 받은 그대로(뒤의 확인에서 '줄이 바뀌었습니다'로 멈춘다)
+   */
+  private async relocate(r: IDutyRequest): Promise<IDutyRequest> {
+    const cur = await this.readRequest(r.row);
+    if (cur && cur.id === r.id) return r;
+    const all = await this.nextRequestRow();
+    this.book!.reqLayout = all.layout;
+    this.book!.requests = all.requests;
+    const found = all.requests.find((x) => x.id === r.id);
+    return found ? { ...r, row: found.row } : r;
+  }
+
+  private async updateRequest(r0: IDutyRequest, patch: Partial<IDutyRequest>, byName: string): Promise<IDutyRequest> {
+    const r = await this.relocate(r0);
     const cur = this.checkOpen(await this.readRequest(r.row), r, byName);
     const next: IDutyRequest = { ...cur, ...patch, rawStatus: patch.status || cur.rawStatus };
     await this.writeRequest(r.row, next);
@@ -1472,14 +1189,17 @@ export class DutyFile {
   }
 
   /**
-   * 내가 보낸 변경 요청 지우기(엑셀 '변경 요청' 시트의 그 줄을 지운다).
+   * 내가 보낸 변경 요청 지우기(엑셀 '변경 요청' 시트의 그 줄을 비운다).
    * 대기·취소·거절(자동 취소된 중복 요청 포함)만 지울 수 있고, 수락·처리 중은 기록으로 남긴다.
+   * 줄을 지워(위로 당겨) 버리면 확인한 뒤 지우기 전 사이에 다른 분이 위 줄을 지웠을 때 남의 요청 줄이 지워지고,
+   * 그 아래 요청을 처리하는 분의 줄 번호도 모두 밀린다. 그래서 줄은 그대로 두고 칸만 비운다(번호가 없는 줄은 읽을 때 건너뜀).
    */
   public removeRequest(r: IDutyRequest): Promise<void> {
     return this.inSession(() => this.removeRequestNow(r));
   }
 
-  private async removeRequestNow(r: IDutyRequest): Promise<void> {
+  private async removeRequestNow(r0: IDutyRequest): Promise<void> {
+    const r = await this.relocate(r0);
     const cur = await this.readRequest(r.row);
     if (!cur || cur.id !== r.id) throw new Error('그사이 엑셀의 변경 요청 줄이 바뀌었습니다. 새로 고친 뒤 다시 해 주세요.');
     if (!removableRequest(cur))
@@ -1488,9 +1208,10 @@ export class DutyFile {
           ? '담당자가 이 요청을 처리하고 있어 지울 수 없습니다. 처리가 멈췄으면 요청 취소를 눌러 주세요.'
           : `이미 처리된 요청(${cur.rawStatus || cur.status})이라 지울 수 없습니다. 처리 기록은 남겨 둡니다.`
       );
-    await this.graph.call('POST', `${this.ws(REQUEST_SHEET)}/range(address='${r.row}:${r.row}')/delete`, { shift: 'Up' });
-    this.book!.requests = this.book!.requests.filter((x) => x.id !== r.id).map((x) => (x.row > r.row ? { ...x, row: x.row - 1 } : x));
-    if (this.book!.reqLayout) this.book!.reqLayout = { ...this.book!.reqLayout, lastRow: this.book!.reqLayout.lastRow - 1 };
+    const L = this.book!.reqLayout!;
+    const blank = this.requestRow({}, L);
+    await this.writeCells(REQUEST_SHEET, r.row, blank.first, [blank.values]);
+    this.book!.requests = this.book!.requests.filter((x) => x.id !== r.id);
   }
 
   public cancel(r: IDutyRequest, byName: string, at: string): Promise<IDutyRequest> {
@@ -1506,7 +1227,8 @@ export class DutyFile {
    * 내 표로 이어받은 뒤 당번표를 새로 읽어 이 요청이 바꾼 칸(처리 중 표에 적힌 값과 같은 칸)을 모두 원래 글자로 되돌리고 마무리한다.
    * 기록에는 원래 요청 내용만 남긴다(담당자가 고른 선생님은 적지 않음).
    */
-  private async close(r: IDutyRequest, patch: Partial<IDutyRequest>, byName: string): Promise<IDutyRequest> {
+  private async close(r0: IDutyRequest, patch: Partial<IDutyRequest>, byName: string): Promise<IDutyRequest> {
+    const r = await this.relocate(r0);
     const first = this.checkOpen(await this.readRequest(r.row), r, byName);
     if (first.status !== '처리 중') return this.updateRequest(r, patch, byName);
     const b = this.book!;
@@ -1688,8 +1410,9 @@ export class DutyFile {
     return this.inSession(() => this.acceptNow(r, byName, at, answer, to));
   }
 
-  private async acceptNow(r: IDutyRequest, byName: string, at: string, answer: string, to?: IDutyTeacher): Promise<IDutyRequest> {
+  private async acceptNow(r0: IDutyRequest, byName: string, at: string, answer: string, to?: IDutyTeacher): Promise<IDutyRequest> {
     const b = this.book!;
+    const r = b.reqLayout ? await this.relocate(r0) : r0;
     const kind = kindOf(r.kind);
     const picked = claimInfo(r);
     const toName = to ? to.name : r.to || picked.to || '';
@@ -1846,6 +1569,15 @@ export class DutyFile {
         // 내 표를 건 지 3분(양보 기준)이 넘으면 다른 분이 이어받을 수 있어 더 쓰지 않는다
         if (Date.now() - tokenAt > CLAIM_STALE_MS) throw new Error('처리가 너무 오래 걸려 멈췄습니다.');
         await guard();
+        // 쓰기 바로 앞에 그 줄이 정말 이 날짜·지도·자리·옛 이름인지 본다(그사이 다른 분이 줄을 더해 정렬되면 줄이 밀림, D-8)
+        if (!(await this.rowsAre(L, c.row, [{ date: c.date, key: c.key, now: c.old }]))) {
+          const u = await this.used(ROSTER_SHEET);
+          const q = parseRoster(u.values, u.address);
+          const d = q.days.find((x) => x.date === c.date);
+          if (!d || d.rows[c.key] === undefined || (d.cells[c.key] || '') !== c.old || q.layout.teacher !== L.teacher)
+            throw new Error(`그사이 다른 분이 당번표의 ${label(c)} 칸을 바꿨습니다. 새로 고쳐 확인해 주세요.`);
+          c.row = d.rows[c.key];
+        }
         await this.writeCells(ROSTER_SHEET, c.row, L.teacher, [[c.value]]);
         written.push(c);
       }
@@ -1927,6 +1659,45 @@ export class DutyFile {
   }
 }
 
+/** 자리 이름 바꾸기 한 건(엑셀 '자리' 칸 from → to) */
+export interface ISlotRename {
+  from: string;
+  to: string;
+}
+
+/**
+ * 엑셀의 자리 이름 바꾸기가 중간에 멈춤. left = 마저 할 일(renameSlots에 그대로 넘기면 끝난다).
+ * 임시 이름('~바꾸는 중 1~')이 남은 칸도 left에 들어 있다.
+ */
+export class SlotRenameError extends Error {
+  public readonly left: ISlotRename[];
+  /** 멈추기 전에 새 이름으로 바꾼 칸 수 */
+  public readonly done: number;
+  constructor(cause: unknown, left: ISlotRename[], done: number) {
+    super(`엑셀 당번표의 자리 이름 바꾸기가 중간에 멈췄습니다(${friendlyError(cause)}).`);
+    this.name = 'SlotRenameError';
+    this.left = left;
+    this.done = done;
+    Object.setPrototypeOf(this, SlotRenameError.prototype);
+  }
+}
+
+/**
+ * 자리 이름을 바꿀 때 새 이름이 엑셀에 이미 있는 다른 자리(예: 전에 지운 자리의 남은 기록)이면 두 자리 기록이 하나로 합쳐진다.
+ * 그런 새 이름과 그 자리 칸 수. 같은 저장에서 다른 이름으로 바뀌어 나가는 자리(맞바꾸기·줄 바꾸기)는 괜찮다.
+ */
+export function renameClashes(days: IDutyDay[], kind: IDutyKind, pairs: ISlotRename[]): { slot: string; cells: number }[] {
+  const froms = pairs.filter((x) => x.from !== x.to).map((x) => x.from);
+  const out: { slot: string; cells: number }[] = [];
+  for (const x of pairs) {
+    if (!x.from || x.from === x.to || froms.indexOf(x.to) >= 0 || out.some((o) => o.slot === x.to)) continue;
+    const key = sk(kind.key, x.to);
+    const cells = days.filter((d) => d.rows[key] !== undefined).length;
+    if (cells) out.push({ slot: x.to, cells });
+  }
+  return out;
+}
+
 /**
  * 지도 당번 저장소: 지도마다 엑셀 한 개(경건반·중식지도·정문지도 당번표).
  * 화면에는 세 파일을 합친 book을 주고, 쓰기는 그 지도 파일로 보낸다.
@@ -1955,9 +1726,12 @@ export class DutyStore {
     return p;
   }
 
-  /** 지도 파일이 없는 지도 */
+  /** 마지막으로 읽을 때 읽지 못한 지도와 까닭(loadSome) */
+  public failed: { kind: IDutyKind; why: string }[] = [];
+
+  /** 지도 파일이 없는 지도(읽지 못한 지도는 없는 것이 아니므로 빼서, 새로 만들라고 하지 않는다) */
   public missing(): IDutyKind[] {
-    return DUTY_KINDS.filter((k) => !this.parts[k.key].book);
+    return DUTY_KINDS.filter((k) => !this.parts[k.key].book && !this.failed.some((f) => f.kind === k));
   }
 
   /** 세 파일을 합친 화면용 book 다시 만들기 */
@@ -2005,10 +1779,25 @@ export class DutyStore {
   public async load(): Promise<IDutyBook | undefined> {
     // 한 파일이 실패해도 읽은 것끼리는 합쳐 두고(반쯤 섞인 상태 방지), 오류는 알린다
     const res = await Promise.all(DUTY_KINDS.map((k) => this.parts[k.key].load().then(() => undefined, (e: unknown) => e)));
+    this.failed = [];
+    DUTY_KINDS.forEach((k, i) => res[i] !== undefined && this.failed.push({ kind: k, why: friendlyError(res[i]) }));
     const book = this.merge();
     const bad = res.find((e) => e !== undefined);
     if (bad) throw bad;
     return book;
+  }
+
+  /**
+   * 화면용 읽기(D-13): 지도 파일 하나만 읽지 못해도 읽은 지도는 보여 준다(읽지 못한 지도는 failed).
+   * 모두 읽지 못했거나, 읽은 지도가 없는데 실패가 있으면 던진다.
+   */
+  public async loadSome(): Promise<IDutyBook | undefined> {
+    try {
+      return await this.load();
+    } catch (e) {
+      if (this.book && this.failed.length < DUTY_KINDS.length) return this.book;
+      throw e;
+    }
   }
 
   /** 1.40까지의 합친 파일이 있으면 그 내용(나눠 옮기기용) */
@@ -2055,7 +1844,7 @@ export class DutyStore {
    * 차례로 바꾸면 두 자리가 하나로 합쳐지므로, 먼저 모두 겹치지 않는 임시 이름으로 바꾼 뒤 새 이름으로 바꾼다.
    * 돌려주는 값 = 이름을 바꾼 칸 수
    */
-  public async renameSlots(kind: IDutyKind, pairs: { from: string; to: string }[]): Promise<number> {
+  public async renameSlots(kind: IDutyKind, pairs: ISlotRename[]): Promise<number> {
     const p = this.parts[kind.key];
     const list = pairs.filter((x) => x.from && x.to && x.from !== x.to);
     if (!p.book || !list.length) return 0;
@@ -2064,7 +1853,13 @@ export class DutyStore {
     let n = 0;
     try {
       if (!twoStep) {
-        for (const x of list) n += await p.renameSlot(kind, x.from, x.to);
+        for (let i = 0; i < list.length; i++)
+          try {
+            n += await p.renameSlot(kind, list[i].from, list[i].to);
+          } catch (e) {
+            // 멈춘 자리부터 남은 것(일부 칸만 바뀌었어도 옛 이름인 칸만 다시 바꾸면 된다)
+            throw new SlotRenameError(e, list.slice(i), n);
+          }
         return n;
       }
       const taken = (p.book.days || []).reduce<string[]>((acc, d) => {
@@ -2073,32 +1868,32 @@ export class DutyStore {
           if (acc.indexOf(sl) < 0) acc.push(sl);
         }
         return acc;
-      }, list.map((x) => x.to));
+      }, list.map((x) => x.to).concat(froms));
       const tmpOf = (i: number): string => {
         let t = `~바꾸는 중 ${i + 1}~`;
         while (taken.indexOf(t) >= 0) t = `${t}~`;
         taken.push(t);
         return t;
       };
-      const steps = list.map((x, i) => ({ ...x, tmp: tmpOf(i) }));
-      const done: typeof steps = [];
+      const steps = list.map((x, i) => ({ ...x, tmp: tmpOf(i), first: false, second: false }));
       try {
         for (const x of steps) {
           await p.renameSlot(kind, x.from, x.tmp);
-          done.push(x);
+          x.first = true;
         }
         for (const x of steps) {
           n += await p.renameSlot(kind, x.tmp, x.to);
-          done.splice(done.indexOf(x), 1);
+          x.second = true;
         }
       } catch (e) {
-        if (done.length)
-          throw new Error(
-            `자리 이름을 바꾸다 멈췄습니다(${friendlyError(e)}). 엑셀 당번표에 임시 이름이 남아 있습니다: ${done
-              .map((x) => `'${x.tmp}' → '${x.to}'`)
-              .join(', ')}. 엑셀에서 '자리' 열의 임시 이름을 오른쪽 이름으로 바꿔 주세요.`
-          );
-        throw e;
+        // 남은 일: 임시 이름 칸 → 새 이름, 첫 단계를 못 끝낸 자리는 옛 이름 칸 → 새 이름도(이어서 하기로 끝낼 수 있게)
+        const left: ISlotRename[] = [];
+        for (const x of steps) {
+          if (x.second) continue;
+          if (!x.first) left.push({ from: x.from, to: x.to });
+          left.push({ from: x.tmp, to: x.to });
+        }
+        throw new SlotRenameError(e, left, n);
       }
       return n;
     } finally {
@@ -2176,117 +1971,4 @@ export function legacyPart(old: IDutyBook, kind: IDutyKind): { teachers: IDutyTe
     rows,
     requests: old.requests.filter((r) => kindOf(r.kind) === kind)
   };
-}
-
-// ---------------------------------------------------------------- 당번을 서는 선생님
-
-/** 지도 당번은 교사 계정(t000@…)만 선다. s000@… 등 다른 계정은 뺀다(사용자 2026-12-07). 이메일이 없으면 그대로 둔다 */
-export function isDutyAccount(email?: string): boolean {
-  return !email || /^t\d+@/i.test(email.trim());
-}
-
-export function dutyPool<T extends { email?: string }>(list: T[]): T[] {
-  return list.filter((t) => isDutyAccount(t.email));
-}
-
-// ---------------------------------------------------------------- 당번 정하기: 횟수·엑셀 입력
-
-/** 그 달이 든 학년도(3월 ~ 다음 해 2월) */
-export function schoolYearRange(month: string): { from: string; to: string; label: string } {
-  const [y, m] = month.split('-').map(Number);
-  const sy = m >= 3 ? y : y - 1;
-  return { from: `${sy}-03-01`, to: `${sy + 1}-02-31`, label: `${sy}학년도` };
-}
-
-export interface IDutyCount {
-  name: string;
-  /** 고른 기간(보통 이 달) */
-  month: number;
-  /** 학년도 전체 */
-  year: number;
-}
-
-/**
- * 선생님별 당번 횟수. cells = [날짜, 이름] 목록(저장 전 고친 칸까지 반영한 값).
- * 명단(known)에 있는 선생님은 0번이어도 나오고, 이름은 명단 이름으로 맞춘다('김마상' = '김마상(사회)').
- * 적게 선 선생님부터(같으면 가나다순).
- */
-export function dutyCounts(cells: { date: string; name: string }[], known: string[], month: { from: string; to: string }): IDutyCount[] {
-  const by: { [name: string]: IDutyCount } = {};
-  known.forEach((n) => (by[n] = by[n] || { name: n, month: 0, year: 0 }));
-  // 같은 이름 선생님(괄호만 다름)은 괄호까지 같아야 같은 분, 기본 이름만 적힌 칸은 따로 센다
-  const hom = homonymBases(known.concat(cells.map((c) => c.name)));
-  for (const c of cells) {
-    const v = c.name.trim();
-    if (!v || isNoDuty(v)) continue;
-    const name = known.find((k) => k === v) || known.find((k) => sameName(v, k, hom)) || v;
-    const o = (by[name] = by[name] || { name, month: 0, year: 0 });
-    o.year++;
-    if (c.date >= month.from && c.date <= month.to) o.month++;
-  }
-  return Object.keys(by)
-    .map((k) => by[k])
-    .sort((a, b) => a.year - b.year || a.month - b.month || a.name.localeCompare(b.name, 'ko'));
-}
-
-export interface IPlanUpload {
-  /** 날짜 → 자리 → 이름(빈 칸은 '' = 지우기) */
-  cells: { [date: string]: { [slot: string]: string } };
-  /** 표에 없는 자리 열(이 지도에 없는 자리) */
-  extra: string[];
-  /** 엑셀에 열이 없는 자리 */
-  missing: string[];
-  /** 날짜를 못 읽은 줄 수 */
-  badDates: number;
-}
-
-/**
- * '당번 입력 양식' 엑셀(내려받은 양식) 읽기. 첫 열 근처의 '날짜' 머리글 줄을 찾고,
- * 머리글이 자리 이름인 열만 읽는다(요일·비고 등은 건너뜀).
- */
-export function planFromRows(rows: string[][], slotNames: string[]): IPlanUpload {
-  const norm = (x: string): string => (x || '').replace(/\s/g, '');
-  const head = rows.findIndex((r) => r.some((c) => norm(c) === '날짜'));
-  const out: IPlanUpload = { cells: {}, extra: [], missing: [], badDates: 0 };
-  if (head < 0) {
-    out.missing = slotNames.slice();
-    return out;
-  }
-  const hr = rows[head];
-  const dateCol = hr.findIndex((c) => norm(c) === '날짜');
-  const cols: { col: number; slot: string }[] = [];
-  hr.forEach((c, i) => {
-    const h = norm(c);
-    if (!h || i === dateCol || /^(요일|비고|메모)$/.test(h)) return;
-    const slot = slotNames.find((s) => norm(s) === h);
-    if (slot) cols.push({ col: i, slot });
-    else out.extra.push(c.trim());
-  });
-  out.missing = slotNames.filter((s) => !cols.some((c) => c.slot === s));
-  for (const r of rows.slice(head + 1)) {
-    const raw = (r[dateCol] || '').trim();
-    const vals = cols.map((c) => (r[c.col] || '').trim());
-    if (!raw) {
-      if (vals.some((v) => !!v)) out.badDates++;
-      continue;
-    }
-    const date = toIso(/^\d+(\.\d+)?$/.test(raw) ? Number(raw) : raw);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-      out.badDates++;
-      continue;
-    }
-    const day = (out.cells[date] = out.cells[date] || {});
-    cols.forEach((c, i) => (day[c.slot] = vals[i]));
-  }
-  return out;
-}
-
-/** 요청 번호(시간 기반, 사람이 읽을 수 있게) */
-export function newRequestId(now: Date = new Date()): string {
-  const p = (n: number, w: number = 2): string => String(n).padStart(w, '0');
-  // 끝의 임의 세 글자: 같은 0.1초에 두 분이 보내도 번호가 겹치지 않게
-  const rand = Math.floor(Math.random() * 46656)
-    .toString(36)
-    .padStart(3, '0');
-  return `R${now.getFullYear() % 100}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}${p(now.getMilliseconds(), 3).slice(0, 1)}-${rand}`;
 }
