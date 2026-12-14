@@ -5,7 +5,7 @@ import { findRemindList, openRemindList } from '../services/remindList';
 import { ensureRemindColumns } from '../services/dutyRemind';
 import { isStatus } from '../services/graph';
 import styles from './ReportSorter.module.scss';
-import { FILE_LABEL, IAppConfig, IAppData, configSheet, configuredFileUrl } from '../services/config';
+import { DATA_FOLDER, FILE_LABEL, IAppConfig, IAppData, configSheet, configuredFileUrl } from '../services/config';
 import { Graph } from '../services/graph';
 import { BACKUP_FOLDER } from '../services/processor';
 import { HOMONYM_GUIDE } from '../services/names';
@@ -52,11 +52,7 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
           <li>
             <b>{FILE_LABEL.roster} &apos;{configSheet(config, 'student')}&apos; 시트</b>: 열 이름 <code>학번 · 학년 · 반 · 번호 · 이름 · 계정 · 동아리 · 비고</code>. 전체 학생
             명단입니다. 학번은 글자로 적고, 계정·동아리는 비워 두어도 됩니다(계정이 아직 없는 전입생, 동아리를 정하기 전). 한 학생이 두 동아리면 쉼표로 잇습니다.
-            {(data.rosterWarnings || []).map((w, i) => (
-              <div key={i} className={styles.badText}>
-                알림: {w}
-              </div>
-            ))}
+            {(data.rosterWarnings || []).length > 0 && <div className={styles.badText}>이 파일에 알릴 것이 있습니다(이 화면 맨 위 노란 막대).</div>}
           </li>
           <li>
             <b>수업·분반 조회</b>는 {FILE_LABEL.schedule}의 &apos;{configSheet(config, 'course')}&apos; 시트(열 <code>학년 · 블록 · 이동반 · 과목명 · 교사 · 개설강의실 · 개설과목</code>)와
@@ -105,10 +101,13 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
             2월에는 두 통합 자료에 들어갈 자료(학생 통합 자료: 반·담임·학생·수강, 선생님 통합 자료: 담당 수업·교사 시간표·학급 시간표)를 새 학년도 바꾸기에 함께 올립니다. &apos;{configSheet(config, 'student')}&apos; 시트 열은 학번·학년·반·번호·이름·계정·동아리·비고입니다.
           </li>
           <li>
-            3월에는 동아리를 앱의 동아리 입력(관리센터·우리 반)으로 넣거나 {FILE_LABEL.roster} &apos;{configSheet(config, 'student')}&apos; 시트 동아리 칸에 바로 적습니다. 학생 줄이 아직 없는 학생의 동아리는 대기에 두었다가 그 학생 줄이 생기면 넣습니다.
+            3월에는 동아리를 M365 간편 관리센터 › 계정 바꾸기의 &apos;동아리 넣기·빼기·바꾸기&apos;나 관리 › 학기 중 다시 올리기로 넣습니다(우리 반 화면에서는 넣지 않습니다). 학생 줄이 아직 없는 학생의 동아리는 대기에 두었다가 그 학생 줄이 생기면 넣습니다.
           </li>
           <li>
-            통합 자료로 바꾼 뒤에는 관리 › 실행기 자동 작업에서 한 번 다시 저장합니다(새 버전이면 &apos;자동 작업 다시 준비하기&apos;, 아니면 &apos;켜기/끄기·요일·시각 저장&apos;). 그 전까지 학생 명단 맞추기는 저장된 옛 명단 파일을 고칩니다.
+            통합 자료로 바꾼 뒤에는 Azure 구독 소유자가 관리 › 실행기 자동 작업에서 &apos;자동 작업 다시 준비하기&apos;(v13)를 누르고 저장합니다. 그 전까지 학생 명단 맞추기는 저장된 옛 명단 파일을 고칩니다.
+          </li>
+          <li>
+            두 통합 자료는 &apos;{DATA_FOLDER}&apos; 폴더에 두고, 테스트 주소는 이름 뒤에 (테스트)가 붙은 폴더의 복사본을 씁니다. 예전 파일로 대신 읽는 길이 없어 통합 자료 하나가 깨지면 모든 선생님 앱의 명단·시간표가 멈춥니다. 고친 뒤에는 꼭 &apos;연결 확인&apos;을 누릅니다. 지도별 당번표는 그 안 &apos;지도 당번표&apos; 폴더에 두되, 옮기기 전에 파일·연결에 지도마다 링크를 먼저 넣습니다.
           </li>
           <li>손으로 고칠 때는 {FILE_LABEL.roster}의 &apos;{configSheet(config, 'homeroom')}&apos;·&apos;{configSheet(config, 'student')}&apos;·&apos;{configSheet(config, 'enroll')}&apos; 시트와 {FILE_LABEL.schedule}의 &apos;{configSheet(config, 'course')}&apos; 시트를 고칩니다. 시트 이름과 열 이름(머리글)은 바꾸지 마세요.</li>
           <li>학년도 폴더와 반 폴더는 첫 보고서를 올릴 때 자동으로 생깁니다.</li>

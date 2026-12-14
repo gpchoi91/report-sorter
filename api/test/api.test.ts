@@ -12,7 +12,8 @@ import { KeyBook } from '../src/keys';
 import { createServer } from '../src/server';
 import { createHash } from 'crypto';
 import { OPS, TEACHER_KEY_OPS, opAllowed, findOp, decodeFiles, parseClass, pickHomeroom, pickStudents, reportMatrix, gridRows, UPLOAD_BODY_MAX } from '../src/ops';
-import { featureOpen, ICtx } from '../src/context';
+import { DATA_ERROR_TTL_MS, buildCtx, dataTtl, featureOpen, forgetAppData, ICtx, needRoster } from '../src/context';
+import type { IAppConfig, IAppData } from '../../src/webparts/reportSorter/services/config';
 
 const tk = (): Buffer => tokenKeyFrom(newTokenKey()) as Buffer;
 const store = (): DirStore => new DirStore(mkdtempSync(join(tmpdir(), 'rsapi-')));
@@ -591,4 +592,57 @@ test('학생 통합 자료를 읽지 못했으면 학생·담임·우리 반은 
   // 명단을 읽었으면(오류 없음) 빈 결과는 그대로
   const ok = { ...ctx, data: { ...(ctx as unknown as { data: object }).data, rosterError: undefined } } as unknown as ICtx;
   assert.deepEqual(await findOp('students')!.run(ok, { q: '김' }), []);
+});
+
+test('통합 자료 오류가 든 결과는 30초만 쓰고, 503을 알린 뒤에는 바로 다시 읽음(검토 4회차 D1)', async () => {
+  assert.equal(dataTtl({ rosterError: '잠김' }), DATA_ERROR_TTL_MS);
+  assert.equal(dataTtl({ timetableError: '잠김' }), DATA_ERROR_TTL_MS);
+  assert.equal(dataTtl({}), 10 * 60 * 1000);
+  const me = { id: 'u', displayName: '선생님', userPrincipalName: 'u@x' };
+  const bad = { settings: {}, students: [], homerooms: [], me, rosterError: '학생 통합 자료 파일을 읽지 못했습니다. 잠김' } as unknown as IAppData;
+  const good = { settings: {}, students: [{ grade: 1, cls: 1, num: 1, name: '가' }], homerooms: [], me } as unknown as IAppData;
+  let n = 0;
+  let next = bad;
+  const load = async (): Promise<IAppData> => {
+    n++;
+    return next;
+  };
+  const tokens = { getToken: async () => 't' } as never;
+  const cfg = {} as IAppConfig;
+  const realNow = Date.now;
+  let now = 1_000_000;
+  Date.now = () => now;
+  try {
+    forgetAppData();
+    const c1 = await buildCtx('teacher', 'ttl-a', tokens, cfg, load);
+    assert.equal(n, 1);
+    // 10초 뒤: 아직 오류 결과를 쓴다
+    now += 10_000;
+    await buildCtx('teacher', 'ttl-a', tokens, cfg, load);
+    assert.equal(n, 1);
+    // 31초 뒤: 다시 읽는다(파일이 풀렸으면 명단이 돌아옴)
+    next = good;
+    now += 21_000;
+    const c3 = await buildCtx('teacher', 'ttl-a', tokens, cfg, load);
+    assert.equal(n, 2);
+    assert.equal(c3.data.students.length, 1);
+    // 정상 결과는 10분 동안 그대로
+    now += 5 * 60 * 1000;
+    await buildCtx('teacher', 'ttl-a', tokens, cfg, load);
+    assert.equal(n, 2);
+    // 503을 알리면 다음 요청은 곧바로 다시 읽는다
+    forgetAppData();
+    next = bad;
+    const c4 = await buildCtx('teacher', 'ttl-a', tokens, cfg, load);
+    assert.equal(n, 3);
+    assert.throws(() => needRoster(c4), (e: Error & { status?: number }) => e.status === 503);
+    next = good;
+    now += 1000;
+    await buildCtx('teacher', 'ttl-a', tokens, cfg, load);
+    assert.equal(n, 4);
+    assert.ok(c1);
+  } finally {
+    Date.now = realNow;
+    forgetAppData();
+  }
 });

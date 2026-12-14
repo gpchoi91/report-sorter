@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize } from '@fluentui/react';
+import { Checkbox, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData, IAppSettings, configSheet, enrollSheetOf, missingSheetText, peekSettings, saveSettingsAs, settingsUnavailable } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
@@ -12,7 +12,7 @@ import { clearScheduleCache } from '../services/scheduleSource';
 import { buildMidYearTemplate, midYearTemplateFileName } from '../services/newYearTemplate';
 import { targetHeader } from '../services/newYear';
 import { INyFileRef, INyHistory, INyPlan, applyPlan, downloadRef, fileRef, historyOf, testBlocked, unfinished, withHistory } from '../services/newYearApply';
-import { IClubData, IMergeDetailResult, clubSaveText, importClubFile, mergeClubs, mergeDetails, readClubs } from '../services/myClassStore';
+import { IClubData, IMergeDetailResult, clubSaveCountText, clubSaveCounts, clubSaveText, importClubFile, mergeClubs, mergeDetails, readClubs } from '../services/myClassStore';
 import { idList } from '../services/clubRoster';
 import { studentClubRoster } from '../services/clubRoster';
 import { IClubChange, IClubDirChange, IEnrollMerge, IMidUpload, MidKind, clubReplacedText, enrollKeepsOthers, enrollLabel, mergeEnrollSheet, readMidUpload } from '../services/midYear';
@@ -63,7 +63,7 @@ export function AdminMidYear(props: {
   const [clubs, setClubs] = React.useState<{ changes: IClubChange[]; dirChanges: IClubDirChange[]; notes: string[] } | string | undefined>();
   const [enroll, setEnroll] = React.useState<{ m: IEnrollMerge; roster: IRoster } | string | undefined>();
   const [checking, setChecking] = React.useState(false);
-  const [result, setResult] = React.useState<{ ok: boolean; lines: string[] } | undefined>();
+  const [result, setResult] = React.useState<{ ok: boolean; warn?: boolean; lines: string[] } | undefined>();
   const seq = React.useRef(0);
   const lock = React.useRef(false);
   // 저장 중(확인창 포함)이면 아래 동아리 칸으로 가져오기를, 가져오는 중이면 저장을 막는다(같은 동아리 칸을 함께 쓰지 않게)
@@ -352,6 +352,7 @@ export function AdminMidYear(props: {
     setResult(undefined);
     const lines: string[] = [];
     let ok = true;
+    let warn = false;
     let stop = false;
     try {
       // 미리 보기에서 읽지 못했거나 막힌 부분도 결과에 남긴다(조용히 건너뛰지 않게)
@@ -395,10 +396,17 @@ export function AdminMidYear(props: {
           const r = await mergeClubs(graph, data.settingsLoc, year, up.clubs, studentClubRoster(graph, config, data), false, up.clubList);
           const n = r.changes.filter((c) => work(c.kind)).length;
           const nd = r.dirChanges.filter((c) => c.kind !== 'same').length;
-          lines.push(r.saved ? `동아리: ${[n ? `학생 ${n}명` : '', nd ? `동아리 목록 ${nd}개` : ''].filter((x) => x).join(', ')}을 저장했습니다.` : '동아리: 바뀌는 것이 없습니다.');
+          // 넣거나 바꾼 학번만 나눠 센다(동아리 칸에 적음·대기·못 넣음)
+          const cnt = clubSaveCounts(r, r.changes.filter((c) => c.kind === 'add' || c.kind === 'update').map((c) => c.id));
+          lines.push(
+            r.saved
+              ? `동아리: ${[n ? `학생 ${n}명(${clubSaveCountText(cnt)})` : '', nd ? `동아리 목록 ${nd}개` : ''].filter((x) => x).join(', ')}을 저장했습니다.`
+              : '동아리: 바뀌는 것이 없습니다.'
+          );
           // 학생 시트에 아직 줄이 없는 학생(전입생)은 대기, 학번·이름이 다른 학생은 넣지 않음(나머지는 저장함)
           clubSaveText(r).forEach((t) => lines.push(`동아리: ${t}`));
           if (r.skipped.length) ok = false;
+          else if (r.pending.length) warn = true;
           audit('admin', '학기 중 다시 올리기: 동아리', n);
         } catch (e) {
           ok = false;
@@ -407,7 +415,7 @@ export function AdminMidYear(props: {
         }
       }
       if (ok) lines.push('선생님들이 앱을 새로 열면 반영됩니다.');
-      setResult({ ok, lines });
+      setResult({ ok, warn, lines });
       // 그사이 다른 파일을 골랐으면(막았지만 혹시) 그 미리 보기는 건드리지 않는다
       if (my === seq.current) {
         if (ok) reset();
@@ -461,7 +469,12 @@ export function AdminMidYear(props: {
         </MessageBar>
       )}
       {result && (
-        <MessageBar messageBarType={result.ok ? MessageBarType.success : MessageBarType.warning} isMultiline onDismiss={() => setResult(undefined)} styles={{ text: { wordBreak: 'keep-all' } }}>
+        <MessageBar
+          messageBarType={result.ok ? (result.warn ? MessageBarType.warning : MessageBarType.success) : MessageBarType.error}
+          isMultiline
+          onDismiss={() => setResult(undefined)}
+          styles={{ text: { wordBreak: 'keep-all' } }}
+        >
           {result.lines.map((l, i) => (
             <div key={i}>{l}</div>
           ))}
@@ -705,8 +718,9 @@ function ClubFileImport(p: {
 }): React.ReactElement | null {
   const [info, setInfo] = React.useState<IClubData | undefined>();
   const [busy, setBusyState] = React.useState(false);
-  const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
+  const [msg, setMsg] = React.useState<{ ok: boolean; muted?: boolean; text: string } | undefined>();
   const [n, setN] = React.useState(0);
+  const [takeDiff, setTakeDiff] = React.useState(false);
   // 두 번 눌러도 한 번만(상태는 다음 그리기에야 바뀌므로 ref로 막음)
   const lock = React.useRef(false);
   const setBusy = (v: boolean): void => {
@@ -725,17 +739,24 @@ function ClubFileImport(p: {
   }, [p.graph, p.data.settingsLoc, p.config, p.data.settings, p.data.rosterYear, p.year, n]);
   const only = (info && info.fileOnly) || [];
   const absent = (info && info.fileOnlyAbsent) || 0;
-  if (!only.length && !msg) return null;
+  const diff = (info && info.fileDiff) || [];
+  if (!only.length && !diff.length && !msg) return null;
   const students = only.map((m) => m.id).filter((x, i, a) => a.indexOf(x) === i).length;
+  const diffStudents = diff.map((m) => m.id).filter((x, i, a) => a.indexOf(x) === i).length;
   const run = async (): Promise<void> => {
     if (lock.current || p.disabled) return;
     setBusy(true);
     setMsg(undefined);
     try {
-      const r = await importClubFile(p.graph, p.data.settingsLoc, p.year, studentClubRoster(p.graph, p.config, p.data));
+      const r = await importClubFile(p.graph, p.data.settingsLoc, p.year, studentClubRoster(p.graph, p.config, p.data), takeDiff);
+      if (!r.added && !r.replaced && !r.skipped.length && !r.absent) {
+        setMsg({ ok: true, muted: true, text: '가져올 동아리가 없습니다.' });
+        setN((x) => x + 1);
+        return;
+      }
       setMsg({
         ok: !r.skipped.length,
-        text: `동아리 ${r.added}줄을 학생 시트 동아리 칸으로 가져왔습니다.${
+        text: `동아리 ${r.added}줄을 학생 시트 동아리 칸으로 가져왔습니다.${r.replaced ? ` 칸과 파일이 다른 학생 ${r.replaced}명은 파일 값으로 바꿨습니다.` : ''}${
           r.skipped.length ? ` 학생 시트에 줄이 없거나 이름이 다른 학생(학번 ${idList(r.skipped)})은 가져오지 않았습니다. 학번과 이름을 확인해 주세요.` : ''
         }${r.dupIds.length ? ` 학생 시트에 이름이 다른 두 줄 이상으로 있는 학번: ${r.dupIds.slice(0, 5).join(', ')}.` : ''}${
           r.absent ? ` 학생 시트에 줄이 없는 학생 ${r.absent}명의 동아리는 가져올 수 없어 파일에만 남겨 두었습니다.` : ''
@@ -751,17 +772,32 @@ function ClubFileImport(p: {
   };
   return (
     <div className={styles.section}>
-      {only.length > 0 && (
+      {(only.length > 0 || diff.length > 0) && (
         <>
           <div className={styles.mcWarn} style={{ wordBreak: 'keep-all' }}>
-            앱 설정 폴더의 {p.year}학년도 학생 동아리 편성 파일에 학생 시트 동아리 칸이 빈 학생 {students}명의 동아리가 있습니다. 앱은 학생 시트 동아리 칸만 읽습니다. 한 번만 가져오며,
-            가져온 뒤 비운 칸은 다시 채우지 않습니다.{absent ? ` 학생 시트에 줄이 없는 학생 ${absent}명은 가져올 수 없습니다.` : ''}
+            앱 설정 폴더의 {p.year}학년도 학생 동아리 편성 파일에 학생 시트 동아리 칸이 빈 학생 {students}명의 동아리가 있습니다
+            {diffStudents ? `(칸과 파일이 다른 학생 ${diffStudents}명)` : ''}. 앱은 학생 시트 동아리 칸만 읽습니다. 한 번만 가져오며, 가져온 뒤 비운 칸은 다시 채우지 않습니다.
+            {absent ? ` 학생 시트에 줄이 없는 학생 ${absent}명은 가져올 수 없습니다.` : ''}
           </div>
-          <PrimaryButton text="동아리 칸으로 가져오기" disabled={busy || p.disabled} onClick={() => run().catch(() => undefined)} styles={{ root: { marginTop: 6 } }} />
+          {diffStudents > 0 && (
+            <Checkbox
+              label={`칸과 파일이 다른 학생 ${diffStudents}명도 파일 값으로 바꾸기(고르지 않으면 빈 칸만 채움)`}
+              checked={takeDiff}
+              disabled={busy || p.disabled}
+              onChange={(_, v) => setTakeDiff(!!v)}
+              styles={{ root: { marginTop: 6 } }}
+            />
+          )}
+          <PrimaryButton text="동아리 칸으로 가져오기" disabled={busy || p.disabled || (!only.length && !takeDiff)} onClick={() => run().catch(() => undefined)} styles={{ root: { marginTop: 6 } }} />
         </>
       )}
       {busy && <Spinner size={SpinnerSize.small} label="가져오는 중…" labelPosition="right" styles={{ root: { justifyContent: 'flex-start', marginTop: 6 } }} />}
-      {msg && (
+      {msg && msg.muted && (
+        <div className={styles.muted} style={{ marginTop: 6 }}>
+          {msg.text}
+        </div>
+      )}
+      {msg && !msg.muted && (
         <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.warning} isMultiline onDismiss={() => setMsg(undefined)} styles={{ root: { marginTop: 6 } }}>
           {msg.text}
         </MessageBar>

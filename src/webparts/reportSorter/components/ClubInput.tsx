@@ -4,7 +4,7 @@ import styles from './ReportSorter.module.scss';
 import { Graph, friendlyError } from '../services/graph';
 import { FILE_LABEL, IAppData } from '../services/config';
 import { currentSchoolYear } from '../services/classify';
-import { IClubData, IClubSave, clubSaveText, editClubs, readClubs } from '../services/myClassStore';
+import { IClubData, IClubSave, clubSaveCountText, clubSaveCounts, clubSaveText, clubSaveTone, editClubs, readClubs } from '../services/myClassStore';
 import { clubRosterOf, rosterYearFor } from '../services/clubRoster';
 import { CLUB_MODE_TEXT, ClubMode, IClubDirEntry, IClubEdit, IClubEditChange, canonicalClub, cleanClubs, clubChangeText, clubDirectory } from '../services/clubEdit';
 import { audit } from '../services/audit';
@@ -127,7 +127,7 @@ export function ClubEditBox(p: { graph: Graph; app: IAppData; students: { id: st
   const [preview, setPreview] = React.useState<({ sig: string; changes: IClubEditChange[]; newClubs: string[] } & IClubSave) | undefined>();
   const [busy, setBusy] = React.useState(false);
   const [ask, setAsk] = React.useState(false);
-  const [bar, setBar] = React.useState<{ ok: boolean; text: string } | undefined>();
+  const [bar, setBar] = React.useState<{ tone: 'success' | 'warning' | 'error'; text: string } | undefined>();
   const want = cleanClubs([value]);
   const edits: IClubEdit[] = p.students.map((s) => ({ id: s.id, name: s.name, mode, clubs: want }));
   const sig = JSON.stringify(edits);
@@ -146,17 +146,25 @@ export function ClubEditBox(p: { graph: Graph; app: IAppData; students: { id: st
         setPreview(undefined);
         const n = r.changes.filter((c) => c.kind === 'add' || c.kind === 'update').length;
         const extra = clubSaveText(r);
+        // 넣거나 바꾼 학번만 센다(빼기만 한 학생은 칸을 비운 것)
+        const ids = r.changes.filter((c) => c.kind === 'add' || c.kind === 'update').map((c) => c.id);
+        const cnt = clubSaveCounts(r, ids);
+        const tone = r.saved ? (mode === 'remove' ? (r.skipped.length ? 'error' : 'success') : clubSaveTone(cnt)) : 'warning';
         setBar({
-          ok: !r.skipped.length,
-          text: `학생 ${n}명의 동아리를 바꿨습니다${r.newClubs.length ? `(동아리 목록에 새로 더함: ${r.newClubs.join(', ')})` : ''}. 우리 반·내보내기·피클에 바로 반영됩니다.${
-            extra.length ? ` ${extra.join(' ')}` : ''
-          }`
+          tone,
+          text: r.saved
+            ? `학생 ${n}명의 동아리를 바꿨습니다(${mode === 'remove' ? `뺌 ${n}명` : clubSaveCountText(cnt)})${r.newClubs.length ? `(동아리 목록에 새로 더함: ${r.newClubs.join(', ')})` : ''}. 우리 반·내보내기·피클에 바로 반영됩니다.${
+                extra.length ? ` ${extra.join(' ')}` : ''
+              }`
+            : '바뀌는 학생이 없어 저장하지 않았습니다.'
         });
+        // 모두 칸에 적었을 때만 입력을 비운다(대기·못 넣음이 있으면 그대로 두어 고쳐 다시 하게)
+        if (tone === 'success') setValue('');
         audit('m365', '계정 바꾸기 동아리', n, CLUB_MODE_TEXT[mode]);
         clubs.reload();
       }
     } catch (e) {
-      setBar({ ok: false, text: `동아리를 ${dry ? '미리 보지' : '바꾸지'} 못했습니다. ${friendlyError(e)}` });
+      setBar({ tone: 'error', text: `동아리를 ${dry ? '미리 보지' : '바꾸지'} 못했습니다. ${friendlyError(e)}` });
     } finally {
       setBusy(false);
       if (p.onBusy) p.onBusy(false);
@@ -227,7 +235,9 @@ export function ClubEditBox(p: { graph: Graph; app: IAppData; students: { id: st
             </div>
           ))}
       {bar && (
-        <MessageBar messageBarType={bar.ok ? MessageBarType.success : MessageBarType.error} isMultiline onDismiss={() => setBar(undefined)} styles={{ root: { marginTop: 6 } }}>
+        <MessageBar
+          messageBarType={bar.tone === 'success' ? MessageBarType.success : bar.tone === 'warning' ? MessageBarType.warning : MessageBarType.error}
+          isMultiline onDismiss={() => setBar(undefined)} styles={{ root: { marginTop: 6 } }}>
           {bar.text}
         </MessageBar>
       )}

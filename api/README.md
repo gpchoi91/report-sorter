@@ -26,7 +26,7 @@ API에 **저절로 들어가지 않습니다.** 앱의 흐름 상당 부분이 �
 1. `api/src/ops.ts`의 `OPS`에 작업 추가: 이름, 설명, 앱 기능 키(`feature`), 받는 값(`params`), 바꾸거나 보내면 `write: true`. 앱 `services`의 함수를 그대로 부르고, 화면 전용 코드(File, canvas, saveBlob)는 서버용으로 옮긴다.
 2. **기본은 관리자용 키 전용.** 선생님께 열어도 된다고 정했을 때만 `TEACHER_KEY_OPS`에 이름을 넣는다. 학적 변경·M365·관리 기능은 넣어도 서버가 막는다(`TEACHER_KEY_BLOCKED_FEATURES`).
 3. `api/test/api.test.ts`에 권한 시험 추가 → `node api/test/run.mjs`.
-4. PR → Actions에서 테스트 모드로 배포해 확인 → 운영(선생님 확인 뒤).
+4. PR → 내 컴퓨터에서 `RS_APP_ENV=test`로 돌려 확인(아래 '개발') → 웹 운영 배포 뒤 Actions에서 production으로 배포(선생님 확인 뒤).
 
 `/guide`와 `/openapi.json`은 `OPS`에서 저절로 만들어지므로 따로 고칠 필요가 없습니다.
 
@@ -64,7 +64,9 @@ Claude(claude.ai·데스크톱·모바일 앱)에서 키를 붙여 넣지 않고
 
 ## 배포
 
-Actions › **API 서버(피클 연결)** › Run workflow (mode: test / production). PR·푸시에서는 시험과 빌드만 합니다.
+Actions › **API 서버(피클 연결)** › Run workflow (mode: test / production, 확인 칸에 고른 이름을 그대로 적음). PR·푸시에서는 시험과 빌드만 합니다.
+- **production**: `deploy/production-version`에 적힌 커밋(웹 운영 배포와 같은 커밋)으로 빌드해 올립니다. 실행 요약에 그 버전과 커밋이 나옵니다. 웹을 운영 배포(되돌리기 포함)한 뒤 API도 이것으로 다시 올립니다.
+- **test**: 지금 브랜치로 올립니다. 함수 앱이 하나뿐이라 **운영 앱의 API도 테스트 환경으로 바뀝니다.** 그래서 학교에서 쓰는 동안에는 쓰지 말고, API 시험은 내 컴퓨터에서 `RS_APP_ENV=test`로 돌립니다(아래 '개발'). 부득이 썼다면 끝나고 production으로 다시 올립니다.
 배포 단계는 `RS_TOKEN_KEY`가 없으면 새로 만들어 넣고(로그에는 가려짐), `RS_APP_ENV`를 고른 값으로 맞춘 뒤 올립니다.
 `RS_TOKEN_KEY`를 바꾸면 만들어 둔 키가 모두 못 쓰게 됩니다.
 

@@ -2,7 +2,26 @@ import { parseHomerooms, parseStudents, studentSheetWarnings } from './roster';
 import { cellText } from './excelSplit';
 import { buildTimetable } from './timetable';
 import { clubsInStudentSheet, detectKind, fillBlankClubs, putClubsInRecords, studentRecords, readStudents } from './newYear';
-import { DATA_FOLDER, DEFAULT_CONFIG, LEGACY_CONFIG_VALUES, TEACHER_FILE_NAME, enrollSheetOf, enrollSheetWarning, missingConfiguredSheetText, missingSheetText, scheduleFilePath, sheetOf, sheetParse } from './config';
+import {
+  DATA_FOLDER,
+  DEFAULT_CONFIG,
+  LEGACY_CONFIG_VALUES,
+  TEACHER_FILE_NAME,
+  configuredFilePlace,
+  enrollSheetOf,
+  enrollSheetWarning,
+  envConfig,
+  missingConfiguredSheetText,
+  missingSheetText,
+  oneLinkedWarning,
+  resolveConfiguredFile,
+  rosterWarningsOf,
+  scheduleFilePath,
+  sheetOf,
+  sheetParse
+} from './config';
+import { setAppEnv } from './env';
+import { Graph } from './graph';
 
 /** 학생 통합 자료 '학생' 시트(작성 방법 줄이 위에 있어도 머리글을 찾는다) */
 const STUDENT = [
@@ -204,5 +223,57 @@ describe('통합 자료: 학생 시트 동아리 칸 넣기', () => {
     expect(r.put).toBe(2);
     expect(r.missing).toEqual(['10102', '30101']);
     expect(recs.map((x) => x.known.club)).toEqual(['미술부, 독서부', '', '', '']);
+  });
+});
+
+describe('통합 자료 폴더·한쪽 링크(검토 4회차 D4)', () => {
+  afterEach(() => setAppEnv('production'));
+
+  it("기본 경로는 앱 설정 폴더 '01. 학교 자료', 테스트는 '(테스트)' 폴더의 사본", () => {
+    expect(DATA_FOLDER).toBe('18. 대진고 편의 기능 설정 폴더(관계자 외 손대지 마시오)/01. 학교 자료');
+    expect(envConfig()).toBe(DEFAULT_CONFIG);
+    setAppEnv('test');
+    const t = envConfig();
+    expect(t.rosterFilePath).toBe(`${DATA_FOLDER}(테스트)/대진고 학생 통합 자료.xlsx`);
+    expect(scheduleFilePath(t)).toBe(`${DATA_FOLDER}(테스트)/${TEACHER_FILE_NAME}`);
+    expect(t.rootFolder).toContain('(테스트)');
+    // 기본과 다르게 정한 경로는 그대로
+    expect(envConfig({ ...DEFAULT_CONFIG, rosterFilePath: '딴 곳/학생.xlsx' }).rosterFilePath).toBe('딴 곳/학생.xlsx');
+  });
+
+  it('예전 교육정보부 통합 자료 경로도 옛 값으로 안다', () => {
+    expect(LEGACY_CONFIG_VALUES.some((v) => v.indexOf('10. 교육정보부/대진고 편의 기능 통합 자료/대진고 학생 통합 자료.xlsx') >= 0)).toBe(true);
+    expect(LEGACY_CONFIG_VALUES.some((v) => v.indexOf('10. 교육정보부/대진고 편의 기능 통합 자료(테스트)/대진고 선생님 통합 자료.xlsx') >= 0)).toBe(true);
+  });
+
+  it('학생 파일만 링크면 선생님 파일은 그 폴더에서 이름으로 찾고, 한쪽만 링크면 알린다', () => {
+    const one = { files: { roster: 'https://x/학생' } } as never;
+    expect(configuredFilePlace(DEFAULT_CONFIG, one, 'schedule')).toEqual({ how: 'sibling', rosterLink: 'https://x/학생' });
+    expect(configuredFilePlace(DEFAULT_CONFIG, one, 'roster')).toEqual({ how: 'link', link: 'https://x/학생' });
+    expect(configuredFilePlace(DEFAULT_CONFIG, {} as never, 'schedule')).toEqual({ how: 'path', path: `${DATA_FOLDER}/${TEACHER_FILE_NAME}` });
+    // 선생님 파일 경로를 따로 정했으면 그 경로
+    expect(configuredFilePlace({ ...DEFAULT_CONFIG, scheduleFilePath: '딴 곳/선생님.xlsx' }, one, 'schedule')).toEqual({ how: 'path', path: '딴 곳/선생님.xlsx' });
+    expect(oneLinkedWarning(DEFAULT_CONFIG, one)).toContain(TEACHER_FILE_NAME);
+    expect(oneLinkedWarning(DEFAULT_CONFIG, { files: { schedule: 'https://x/t' } } as never)).toContain('기본 경로');
+    expect(oneLinkedWarning(DEFAULT_CONFIG, { files: { roster: 'a', schedule: 'b' } } as never)).toBeUndefined();
+    expect(oneLinkedWarning(DEFAULT_CONFIG, {} as never)).toBeUndefined();
+  });
+
+  it('한쪽 링크일 때 선생님 파일을 학생 파일의 부모 폴더에서 찾고, 없으면 알린다', async () => {
+    const graph = (child?: { id: string }): Graph =>
+      ({
+        resolveShare: async () => ({ driveId: 'D', id: 'S', webUrl: 'w' }),
+        call: async () => ({ id: 'S', parentReference: { id: 'P' } }),
+        childAt: async (d: string, p: string, name: string) => (d === 'D' && p === 'P' && name === TEACHER_FILE_NAME ? child : undefined)
+      } as unknown as Graph);
+    const data = { rosterDriveId: 'R', settings: { files: { roster: 'https://x/학생' } } } as never;
+    const it = await resolveConfiguredFile(graph({ id: 'T' }), DEFAULT_CONFIG, data, 'schedule');
+    expect([it.driveId, it.id, it.how]).toEqual(['D', 'T', 'sibling']);
+    await expect(resolveConfiguredFile(graph(undefined), DEFAULT_CONFIG, data, 'schedule')).rejects.toThrow(TEACHER_FILE_NAME);
+  });
+
+  it('학생 시트 알림과 학년도 칸이 빈 알림을 함께 모은다(D8)', () => {
+    const w = rosterWarningsOf(DEFAULT_CONFIG, [['학번', '학년', '반', '번호', '이름', '계정', '동아리', '비고']], [['학년도', ''], ['학번']]);
+    expect(w.join(' ')).toContain('학년도 칸이 비어');
   });
 });

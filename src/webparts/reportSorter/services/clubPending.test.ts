@@ -3,7 +3,20 @@ jest.mock('uuid', () => ({ v4: () => `u${Math.random().toString(16).slice(2)}` }
 import { IClubRoster, IClubRosterRead, IClubSheetRow, clubMembersOf, planClubCells } from './clubRoster';
 import { loadExcelJS } from './excelSplit';
 import { Graph } from './graph';
-import { clubSnapshotMembers, editClubs, importClubFile, markClubFileImported, mergeClubs, readClubs, saveClubSnapshot } from './myClassStore';
+import {
+  clubSaveCountText,
+  clubSaveCounts,
+  clubSaveTone,
+  clubSnapshotMembers,
+  editClubs,
+  importClubFile,
+  markClubFileImported,
+  mergeClubs,
+  nextClubPending,
+  onlyIds,
+  readClubs,
+  saveClubSnapshot
+} from './myClassStore';
 import { IStoreLocation } from './store';
 
 // 학기 중 동아리 저장: 학생 시트에 줄이 없는 학생(전입생)은 대기에 두고, 줄이 생기면 저절로 넣는다
@@ -277,5 +290,72 @@ describe('동아리: 새 학년도 전에 지난 학생 시트 동아리 옮겨 
     expect(r.wrote).toBe(true);
     expect(r.copy).toBe('학생 동아리 편성(바꾸기 전).xlsx');
     expect(log.slice(1)).toEqual([`새 파일 우리 반/${Y}학년도/학생 동아리 편성(바꾸기 전).xlsx`, `덮어씀 ${MEMBER}`]);
+  });
+});
+
+describe('동아리 저장 결과는 요청한 학번만 센다(검토 4회차 D10)', () => {
+  it('다른 학생의 대기가 남아 있어도 이번 저장 결과에는 넣지 않는다', async () => {
+    const log: string[] = [];
+    const files: Record<string, ArrayBuffer> = { [PENDING]: utf8({ members: [{ id: '10140', name: '남', club: '축구부' }] }) };
+    const rows = sheet();
+    const r = await editClubs(settingsGraph(files, log), LOC, Y, [{ id: '10101', name: '가', mode: 'set', clubs: ['미술부'] }], memRoster(rows, log));
+    expect(r.saved).toBe(true);
+    expect(r.pending).toEqual([]);
+    expect(json(files[PENDING]).members.map((m) => m.id)).toEqual(['10140']);
+    const c = clubSaveCounts(r, ['10101']);
+    expect(c).toEqual({ put: 1, pending: 0, skipped: 0 });
+    expect(clubSaveTone(c)).toBe('success');
+  });
+
+  it('적음·대기·못 넣음을 나눠 세고 색을 정한다', () => {
+    const sv = {
+      pending: [{ id: '10199', name: '전입', club: '축구부' }, { id: '10199', name: '전입', club: '미술부' }, { id: '10140', name: '남', club: '축구부' }],
+      skipped: [{ id: '10102', name: '다른', club: '축구부' }],
+      dupIds: ['10102', '10150']
+    };
+    const mine = onlyIds(sv, ['10101', '10199', '10102']);
+    expect(mine.pending.map((m) => m.id)).toEqual(['10199', '10199']);
+    expect(mine.dupIds).toEqual(['10102']);
+    const c = clubSaveCounts(sv, ['10101', '10199', '10102']);
+    expect(c).toEqual({ put: 1, pending: 1, skipped: 1 });
+    expect(clubSaveTone(c)).toBe('error');
+    expect(clubSaveTone({ put: 1, pending: 1, skipped: 0 })).toBe('warning');
+    expect(clubSaveCountText(c)).toBe('동아리 칸에 적음 1명, 대기 1명, 못 넣음 1명');
+    expect(clubSaveCountText({ put: 2, pending: 0, skipped: 0 })).toBe('동아리 칸에 적음 2명');
+  });
+});
+
+describe('같은 학년도 편성 전체로 대기 바꾸기(검토 4회차 D2)', () => {
+  it('올린 학번은 올린 값으로, 올리지 않은 학번은 빼고, 이름이 다른 학생은 같은 값일 때만 남긴다', () => {
+    const prev = [
+      { id: '30101', name: '다', club: '독서부' },
+      { id: '30102', name: '라', club: '미술부' },
+      { id: '10102', name: '다른', club: '축구부' }
+    ];
+    const next = nextClubPending(prev, [{ id: '30101', name: '다', club: '축구부' }], [{ id: '10102', name: '다른', club: '축구부' }, { id: '10101', name: '딴', club: '농구부' }]);
+    expect(next).toEqual([
+      { id: '30101', name: '다', club: '축구부' },
+      { id: '10102', name: '다른', club: '축구부' }
+    ]);
+  });
+});
+
+describe('동아리 칸으로 가져오기: 칸과 파일이 다른 학생(검토 4회차 D7)', () => {
+  it('다른 학생 수를 알리고, 기본은 빈 칸만, 고르면 다른 학생도 파일 값으로 바꾼다', async () => {
+    const make = async (): Promise<{ files: Record<string, ArrayBuffer>; rows: IClubSheetRow[]; log: string[] }> => ({
+      files: { [MEMBER]: await memberBook([['10101', '가', '미술부'], ['10102', '나', '농구부']]) },
+      rows: sheet(),
+      log: []
+    });
+    const a = await make();
+    const d = await readClubs(settingsGraph(a.files, a.log), LOC, Y, memRoster(a.rows, a.log));
+    expect(d!.fileDiff!.map((m) => m.id)).toEqual(['10102']);
+    expect(d!.warnings.join(' ')).toContain('칸과 파일이 다른 학생 1명');
+    await importClubFile(settingsGraph(a.files, a.log), LOC, Y, memRoster(a.rows, a.log));
+    expect(a.rows.map((r) => r.club)).toEqual(['미술부', '독서부']);
+    const b = await make();
+    const r = await importClubFile(settingsGraph(b.files, b.log), LOC, Y, memRoster(b.rows, b.log), true);
+    expect(b.rows.map((x) => x.club)).toEqual(['미술부', '농구부']);
+    expect(r.replaced).toBe(1);
   });
 });

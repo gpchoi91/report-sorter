@@ -1,5 +1,5 @@
 import { Graph, IN_UNIT_TEST, friendlyError, inWorkbookSession, isStatus, withSheetUnprotected } from './graph';
-import { FILE_LABEL, IAppConfig, IAppData, IAppSettings, SHEET_FILE, SheetKind, configSheet, fileLink, scheduleFilePath, sheetOf } from './config';
+import { FILE_LABEL, IAppConfig, IAppData, IAppSettings, SHEET_FILE, SheetKind, configSheet, resolveConfiguredFile, sheetOf } from './config';
 import { IStoreLocation } from './store';
 import { colName, rangeStart } from './enrollment';
 import { parseHomerooms, parseStudents } from './roster';
@@ -10,9 +10,22 @@ import { pathMarked } from './testGuard';
 import { loadExcelJS, loadWorkbook, sheetToRows } from './excelSplit';
 import { CLUB_LIST_FILE, CLUB_LIST_HEADERS, CLUB_MEMBER_FILE, CLUB_MEMBER_HEADERS, DETAIL_FOLDER, DETAIL_HEADERS, fillBlankClubs, getDetailWriter, targetHeader } from './newYear';
 import { CLUB_LIST_SHEET, CLUB_MEMBER_SHEET, clubListRows, rosterSheetYearOf } from './myClass';
-import { clubSnapshotMembers, markClubFileImported, readClubPendingList, readClubs, saveClubSnapshot } from './myClassStore';
+import {
+  IClubPendingBackup,
+  IClubPendingState,
+  clubPendingText,
+  clubSnapshotMembers,
+  emptyClubPendingBody,
+  markClubFileImported,
+  readClubPendingList,
+  readClubPendingState,
+  readClubs,
+  replaceClubPending,
+  saveClubSnapshot
+} from './myClassStore';
 import { GRID_REFERENCE_NOTE, mergeGridSheets } from './gridMerge';
-import { IClubSheetRow, clubSkipText, idList, readClubColumn, rosterYearFor, studentClubRoster } from './clubRoster';
+import { IClubSheetRow, clubSkipText, planClubCells, readClubColumn, rosterYearFor, studentClubRoster } from './clubRoster';
+import type { IClubMember } from './clubEdit';
 
 /**
  * 새 학년도 바꾸기의 쓰기. 두 통합 자료(학생 통합 자료·선생님 통합 자료)만 바꾼다.
@@ -95,6 +108,8 @@ export interface INyBackup {
   carriedFrom?: string;
   /** 이 파일을 되돌린 때 */
   rolledBackAt?: string;
+  /** 학생 통합 자료와 함께 바꾼 동아리 대기 파일(되돌리면 함께 되돌림) */
+  queue?: IClubPendingBackup;
 }
 
 export interface INyHistory {
@@ -138,20 +153,10 @@ export function withHistory(s: IAppSettings, list: INyHistory[]): IAppSettings {
 
 /** 학생·선생님 통합 자료 파일의 위치(공유 링크가 있으면 링크로, 없으면 기본 경로로) */
 export async function fileRef(graph: Graph, cfg: IAppConfig, data: Pick<IAppData, 'rosterDriveId' | 'settings'>, kind: 'roster' | 'schedule'): Promise<INyFileRef> {
-  const link = fileLink(cfg, data.settings, kind);
-  let driveId: string;
-  let id: string;
-  if (link) {
-    const it = await graph.resolveShare(link);
-    driveId = it.driveId;
-    id = it.id;
-  } else {
-    const path = kind === 'roster' ? cfg.rosterFilePath : scheduleFilePath(cfg);
-    const it = await graph.getItemByPath(data.rosterDriveId, path);
-    if (!it) throw new Error(`${FILE_LABEL[kind]} 파일을 찾지 못했습니다(${path}).`);
-    driveId = data.rosterDriveId;
-    id = it.id;
-  }
+  // 앱 읽기·열기 링크와 같은 규칙으로 찾는다(학생 통합 자료만 연결했으면 선생님 통합 자료는 그 옆 폴더에서)
+  const loc = await resolveConfiguredFile(graph, cfg, data, kind);
+  const driveId = loc.driveId;
+  const id = loc.id;
   const full = await graph.call<{ id: string; name: string; webUrl: string; eTag?: string; parentReference: { id: string; path?: string } }>(
     'GET',
     `/drives/${driveId}/items/${id}?$select=id,name,webUrl,eTag,parentReference`
@@ -218,6 +223,17 @@ export function testBlocked(refs: (INyFileRef | undefined)[]): string | undefine
 
 /** 잠깐 잠긴 파일(누가 열어 둠·저장 중)은 몇 번 다시 해 본다 */
 export const nyTiming = { retryMs: [3000, 6000, 10000, 15000], autosaveMs: 3 * 60 * 1000, deadlineMs: 2 * 60 * 1000 };
+
+/** 잠깐의 실패(잠김·503·끊김)를 한 번 더 해 본다 */
+export async function retryOnce<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch {
+    await new Promise((resolve) => setTimeout(resolve, nyTiming.retryMs[0] || 0));
+    return fn();
+  }
+}
+
 // 412(조건 불일치)는 기다려도 풀리지 않아 빼고, 잠김·충돌·일시 오류만 다시 한다(graph.call의 자체 다시 하기 위에 한 겹 더)
 const RETRY_STATUS = [409, 423, 429, 500, 502, 503, 504];
 export async function retryLocked<T>(fn: () => Promise<T>, onWait?: (n: number) => void): Promise<T> {
@@ -710,6 +726,12 @@ export async function applyPlan(
   };
   /** 지금 '학생' 시트가 담은 학년도(바꾸기 직전 설정 기록 + 지금 파일 수강 시트의 학년도). 2-1 단계에서 정한다 */
   let sheetYear = rosterSheetYearOf(rosterYearFor(data));
+  const hasMembers = !!(plan.clubMembers && plan.clubMembers.length);
+  /** 학생 명단 없이 동아리 편성만 지금 '학생' 시트 학년도로 올림(동아리 칸에 씀) */
+  const clubColumnOnly = hasMembers && !plan.roster && !plan.clubsInStudent && sheetYear === plan.year;
+  /** 바꾸기 전 동아리 대기(동아리 편성을 올렸을 때 쓰기 전에 읽어 둔다) */
+  let pendPrev: IClubPendingState | undefined;
+  let pendErr: unknown;
   try {
     // 1) 그사이 바뀌었나(eTag가 없으면 비교할 수 없으니 막는다)
     step('파일이 그사이 바뀌었는지 확인하는 중…');
@@ -720,7 +742,8 @@ export async function applyPlan(
     if (misplaced.length)
       throw new Error(`'${misplaced[0].sheet}' 시트는 ${FILE_LABEL[SHEET_FILE[misplaced[0].kind]]}에 있어야 합니다. 미리 보기를 다시 해 주세요.`);
     const now: { roster?: INyFileRef; schedule?: INyFileRef } = {};
-    if (plan.roster) now.roster = await fileRef(graph, cfg, data, 'roster');
+    // 동아리 편성만 올렸는데 그 학년도가 지금 '학생' 시트 학년도면 동아리 칸에 쓰므로 학생 통합 자료도 보관해 둔다(되돌리기 대상)
+    if (plan.roster || clubColumnOnly) now.roster = await fileRef(graph, cfg, data, 'roster');
     if (plan.schedule) now.schedule = await fileRef(graph, cfg, data, 'schedule');
     if (now.roster && now.schedule && now.roster.driveId === now.schedule.driveId && now.roster.id === now.schedule.id)
       throw new Error(`${FILE_LABEL.roster}와 ${FILE_LABEL.schedule}가 같은 파일로 연결되어 있습니다. 관리 › 파일·연결에서 두 파일을 따로 연결해 주세요.`);
@@ -774,6 +797,17 @@ export async function applyPlan(
       }
     }
 
+    // 2-0) 동아리 편성을 올렸으면 지금 동아리 대기를 미리 읽는다(편성 전체로 대기를 바꾸므로). 학생 칸에 쓰는 경우 못 읽으면 시작하지 않는다
+    if (hasMembers) {
+      try {
+        pendPrev = await retryOnce(() => readClubPendingState(graph, data.settingsLoc, plan.year));
+      } catch (e) {
+        pendErr = e;
+        if (plan.clubsInStudent || clubColumnOnly)
+          throw new Error(`동아리 대기 파일을 읽지 못해 시작하지 않았습니다(통합 자료는 아무것도 바꾸지 않았습니다). 잠시 뒤 다시 해 주세요. ${friendlyError(e)}`);
+      }
+    }
+
     // 2-1) 새 학년도 '학생' 시트로 바꿀 때(시트가 아직 지난 학년도 명단이면)
     //  지난 학년도 동아리 칸을 앱 설정 폴더 지난 학년도 학생 동아리 편성 파일로 옮겨 둔다(못 하면 시작하지 않음).
     //  새 학년도 동아리를 함께 올리지 않았으면, 3월에 앱에서 미리 넣어 둔 새 학년도 동아리(앱 설정 폴더·대기)를 빈 칸에 채운다.
@@ -819,16 +853,22 @@ export async function applyPlan(
           throw new Error(`바꾸기 전에 ${sheetYear}학년도 동아리를 앱 설정 폴더에 옮겨 두지 못해 시작하지 않았습니다(아무것도 바꾸지 않음). ${friendlyError(e)}`);
         }
         if (!plan.clubsInStudent) {
+          // 앱에서 미리 넣어 둔 새 학년도 동아리(설정 폴더 편성 파일 + 대기)를 빈 칸에 채운다. 잠깐의 실패면 한 번 더 읽고,
+          // 그래도 못 읽으면 시작하지 않는다(채우지 못한 채 바꾸면 그 동아리가 사라지고 가져오기 표시까지 남으므로)
+          let cur: Awaited<ReturnType<typeof readClubs>>;
+          let pend: IClubMember[];
           try {
-            const cur = await readClubs(graph, data.settingsLoc, plan.year, null);
-            const pend = await readClubPendingList(graph, data.settingsLoc, plan.year).catch(() => []);
-            const fill = fillBlankClubs(stPlan.header, stPlan.rows, ((cur && cur.members) || []).concat(pend));
-            if (fill.filled) {
-              stPlan.rows = fill.rows;
-              done.push(`앱에서 미리 넣어 둔 ${plan.year}학년도 동아리를 학생 ${fill.filled}명의 빈 동아리 칸에 채웠습니다.`);
-            }
+            cur = await retryOnce(() => readClubs(graph, data.settingsLoc, plan.year, null));
+            pend = await retryOnce(() => readClubPendingList(graph, data.settingsLoc, plan.year));
           } catch (e) {
-            warnings.push(`앱 설정 폴더의 ${plan.year}학년도 동아리를 읽지 못해 새 '학생' 시트 동아리 칸에 채우지 못했습니다. ${friendlyError(e)}`);
+            throw new Error(
+              `앱 설정 폴더의 ${plan.year}학년도 동아리(앱에서 미리 넣어 둔 동아리·대기)를 읽지 못해 시작하지 않았습니다(통합 자료는 아무것도 바꾸지 않았습니다). 잠시 뒤 다시 해 주세요. ${friendlyError(e)}`
+            );
+          }
+          const fill = fillBlankClubs(stPlan.header, stPlan.rows, ((cur && cur.members) || []).concat(pend));
+          if (fill.filled) {
+            stPlan.rows = fill.rows;
+            done.push(`앱에서 미리 넣어 둔 ${plan.year}학년도 동아리를 학생 ${fill.filled}명의 빈 동아리 칸에 채웠습니다.`);
           }
         }
       }
@@ -980,15 +1020,6 @@ export async function applyPlan(
     };
   }
 
-  // 바꾼 직후 eTag(되돌리기 전에 그 뒤 고친 것이 있는지 비교)
-  for (const b of backups) {
-    const cur = await graph
-      .call<{ eTag?: string }>('GET', `/drives/${b.target.driveId}/items/${b.target.id}?$select=eTag`)
-      .catch(() => undefined);
-    if (cur && cur.eTag) b.afterETag = cur.eTag;
-    b.afterAt = new Date().toISOString();
-  }
-
   // 5) 동아리·학생 상세(명단·시간표가 끝난 뒤. 실패해도 위 결과는 그대로 두고 알림)
   let clubs = 0;
   let details = 0;
@@ -1009,21 +1040,45 @@ export async function applyPlan(
     // 이번에 '학생' 시트를 바꿨으면 새 학년도, 아니면 2-1 단계에서 정한 시트 학년도
     const roster = { ...studentClubRoster(graph, cfg, data), year: parts.indexOf('학생 명단') >= 0 ? plan.year : sheetYear };
     const cell = (v: unknown): string => (v === undefined || v === null ? '' : String(v).trim());
+    const upMembers = plan.clubMembers.map((r) => ({ id: cell(r[0]), name: cell(r[1]), club: cell(r[2]) })).filter((m) => m.id && m.club);
+    /** 편성 전체로 대기를 바꾼다(학생 줄이 없는 학생은 올린 값으로 대기, 편성에 없는 학번의 대기는 뺌). 쓰기 전 대기는 보관해 되돌리기에 넣는다 */
+    const putQueue = async (missing: IClubMember[], mismatch: IClubMember[]): Promise<void> => {
+      if (!pendPrev) {
+        warnings.push(`동아리 대기 파일을 읽지 못해 학생 시트에 줄이 없는 학생의 동아리를 대기에 두지 못했습니다. ${friendlyError(pendErr)}`);
+        return;
+      }
+      try {
+        const q = await replaceClubPending(graph, data.settingsLoc, plan.year, pendPrev, missing, mismatch, label);
+        const rb = backups.find((b) => b.kind === 'roster');
+        if (q.backup && rb) rb.queue = q.backup;
+        const n = q.pending.map((m) => m.id).filter((x, i, a) => a.indexOf(x) === i).length;
+        if (n) warnings.push(clubPendingText(q.pending));
+        if (q.removed) done.push(`올린 편성에 없는 학생 ${q.removed}명의 동아리 대기를 뺐습니다.`);
+      } catch (e) {
+        warnings.push(`동아리 대기를 바꾸지 못했습니다(학생 시트에 줄이 없는 학생의 동아리). 동아리 입력에서 그 학생을 다시 넣어 주세요. ${friendlyError(e)}`);
+      }
+    };
     try {
       if (plan.clubsInStudent && parts.indexOf('학생 명단') >= 0) {
-        clubs = plan.clubMembers.length;
+        // 올린 학생 명단에서 찾지 못한 편성 줄은 동아리 칸 대신 대기로(writeClubFiles와 같은 규칙)
+        const stp = plan.roster ? plan.roster.sheets.find((x) => x.kind === 'student') : undefined;
+        const col = stp ? readClubColumn([stp.header, ...stp.rows]) : undefined;
+        const p = col ? planClubCells(col.list, upMembers) : { missing: [] as IClubMember[], mismatch: [] as IClubMember[] };
+        const off = p.missing.length + p.mismatch.length;
+        clubs = upMembers.length - off;
         done.push(`학생 동아리 편성 ${clubs}줄을 ${FILE_LABEL.roster} '학생' 시트 동아리 칸에 함께 넣었습니다.`);
+        await putQueue(p.missing, p.mismatch);
+        if (p.mismatch.length) warnings.push(...clubSkipText({ missing: [], mismatch: p.mismatch, dupIds: [] }));
       } else if (!plan.clubsInStudent && roster.year === plan.year) {
         step('학생 동아리 편성을 학생 시트 동아리 칸에 쓰는 중…');
-        const members = plan.clubMembers.map((r) => ({ id: cell(r[0]), name: cell(r[1]), club: cell(r[2]) })).filter((m) => m.id && m.club);
+        if (!pendPrev) throw new Error(`동아리 대기 파일을 읽지 못해 동아리 칸에 쓰지 않았습니다. ${friendlyError(pendErr)}`);
         const base = await roster.read();
-        const w = await roster.write(base, members, { skipMissing: true });
+        const w = await roster.write(base, upMembers, { skipMissing: true });
         clubColumnWritten = true;
-        clubs = members.length - w.missing.length - w.mismatch.length;
+        clubs = upMembers.length - w.missing.length - w.mismatch.length;
         done.push(`학생 동아리 편성 ${clubs}줄을 ${FILE_LABEL.roster} '${base.sheet}' 시트 동아리 칸에 넣었습니다(바뀐 학생 ${w.changed}명).`);
-        if (w.missing.length)
-          warnings.push(`학생 시트에 줄이 없어 동아리를 넣지 못한 학생이 있습니다(학번 ${idList(w.missing)}). 학생 줄을 넣은 뒤 동아리를 다시 올리거나 앱에서 넣어 주세요.`);
-        warnings.push(...clubSkipText(w));
+        await putQueue(w.missing, w.mismatch);
+        warnings.push(...clubSkipText({ ...w, missing: [] }));
       } else if (plan.clubsInStudent) {
         throw new Error(`${FILE_LABEL.roster} '학생' 시트를 바꾸지 못해 동아리 칸도 넣지 못했습니다.`);
       } else {
@@ -1079,12 +1134,21 @@ export async function applyPlan(
   const replacedStudent = parts.indexOf('학생 명단') >= 0;
   if ((replacedStudent && (sheetYear !== plan.year || plan.clubsInStudent)) || clubColumnWritten) {
     try {
-      await markClubFileImported(graph, data.settingsLoc, plan.year);
+      await retryOnce(() => markClubFileImported(graph, data.settingsLoc, plan.year));
     } catch (e) {
       warnings.push(
         `앱 설정 폴더 › ${DETAIL_FOLDER} › ${plan.year}학년도 › ${CLUB_MEMBER_FILE}를 동아리 칸으로 옮겼다는 표시를 남기지 못했습니다. 관리 › 학기 중 다시 올리기에 '동아리 칸으로 가져오기'가 보여도 누르지 말고 필요한 학생만 앱에서 고쳐 주세요. ${friendlyError(e)}`
       );
     }
+  }
+
+  // 바꾼 직후 eTag(되돌리기 전에 그 뒤 고친 것이 있는지 비교). 동아리 칸 쓰기까지 끝난 뒤에 잰다
+  for (const b of backups) {
+    const cur = await graph
+      .call<{ eTag?: string }>('GET', `/drives/${b.target.driveId}/items/${b.target.id}?$select=eTag`)
+      .catch(() => undefined);
+    if (cur && cur.eTag) b.afterETag = cur.eTag;
+    b.afterAt = new Date().toISOString();
   }
 
   history.status = 'done';
@@ -1181,6 +1245,17 @@ export async function rollback(graph: Graph, h: INyHistory, onStep?: (t: string)
       );
       b.rolledBackAt = new Date().toISOString();
       done.push(`${what}을(를) 바꾸기 전 내용으로 되돌렸습니다(지금 내용은 '되돌리기 전' 보관본으로 남겼습니다).`);
+      if (b.queue) {
+        // 함께 바꾼 동아리 대기도 바꾸기 전으로(그때 대기 파일이 없었으면 비운다)
+        const q = b.queue;
+        try {
+          const body = q.backupId ? await downloadRef(graph, { driveId: q.driveId, id: q.backupId }) : emptyClubPendingBody();
+          await retryLocked(() => graph.replaceContent(q.driveId, q.targetId, body));
+          done.push(`${q.year}학년도 동아리 대기도 바꾸기 전 내용으로 되돌렸습니다.`);
+        } catch (e) {
+          warnings.push(`${q.year}학년도 동아리 대기를 되돌리지 못했습니다${q.backupName ? `(사본: ${q.backupName})` : ''}. 동아리 입력에서 대기 학생을 확인해 주세요. ${friendlyError(e)}`);
+        }
+      }
     } catch (e) {
       warnings.push(
         isStatus(e, 404)

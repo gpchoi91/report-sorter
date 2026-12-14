@@ -10,7 +10,7 @@ import { ITexts } from './guides';
 import { INeisSettings } from './neis';
 import { ISchoolCalSettings } from './schoolCal';
 import { IAcademicSyncSettings } from './academicSync';
-import { envName, isTestEnv } from './env';
+import { TEST_MARK, envName, isTestEnv } from './env';
 import type { ITrainingSettings } from './training';
 import type { IWeeklyPlanSettings } from './weeklyPlan';
 import type { IDeptSpaceSetting } from './deptSpace';
@@ -48,8 +48,10 @@ export interface IAppConfig {
   enrollFileUrl?: string;
 }
 
-/** 통합 자료 두 파일이 있는 폴더('문서' 기준) */
-export const DATA_FOLDER = '00. DJ, Home/01. DJ/10. 교육정보부/대진고 편의 기능 통합 자료';
+/** 편의 기능이 쓰는 SharePoint 폴더('문서' 기준). 앱 설정(00. 앱 설정)·학교 자료(01. 학교 자료)·예전 자료(99. 예전 자료)가 이 안에 있다 */
+export const APP_ROOT_FOLDER = '18. 대진고 편의 기능 설정 폴더(관계자 외 손대지 마시오)';
+/** 통합 자료 두 파일이 있는 폴더('문서' 기준). 테스트 환경은 같은 이름 뒤에 (테스트)가 붙은 폴더(envConfig) */
+export const DATA_FOLDER = `${APP_ROOT_FOLDER}/01. 학교 자료`;
 /** 학생 통합 자료(학생·반·담임·수강) */
 export const STUDENT_FILE_NAME = '대진고 학생 통합 자료.xlsx';
 /** 선생님 통합 자료(선생님·담당 수업·교사 시간표·학급 시간표) */
@@ -63,7 +65,12 @@ export const LEGACY_CONFIG_VALUES: string[] = [
   '이동반 편성(입력)',
   '학생편성현황(',
   // 옛 시간표 엑셀(옛 명단 엑셀과 같은 폴더)
-  '00. DJ, Home/01. DJ/10. 교육정보부/학생계정/구글 및 MS 학생 계정(구글, MS 계정 동일함)/시간표(담임, 반별).xlsx'
+  '00. DJ, Home/01. DJ/10. 교육정보부/학생계정/구글 및 MS 학생 계정(구글, MS 계정 동일함)/시간표(담임, 반별).xlsx',
+  // 통합 자료를 처음 둔 폴더(18 폴더의 '01. 학교 자료'로 옮김)
+  '00. DJ, Home/01. DJ/10. 교육정보부/대진고 편의 기능 통합 자료/대진고 학생 통합 자료.xlsx',
+  '00. DJ, Home/01. DJ/10. 교육정보부/대진고 편의 기능 통합 자료/대진고 선생님 통합 자료.xlsx',
+  '00. DJ, Home/01. DJ/10. 교육정보부/대진고 편의 기능 통합 자료(테스트)/대진고 학생 통합 자료.xlsx',
+  '00. DJ, Home/01. DJ/10. 교육정보부/대진고 편의 기능 통합 자료(테스트)/대진고 선생님 통합 자료.xlsx'
 ];
 
 export const DEFAULT_CONFIG: IAppConfig = {
@@ -83,6 +90,25 @@ export const DEFAULT_CONFIG: IAppConfig = {
   settingsParentUrl: 'https://sen1098.sharepoint.com/:f:/s/2026_-wetab/IgBvuqtJ2CvBR6v6oKtOW5dUAYlLG7G0bQJgvQsaD65ZxjI?e=JM1y9t',
   enrollFileUrl: 'https://sen1098.sharepoint.com/:x:/s/2026_-wetab/IQBpOXxQLqJYRYyBr1UNEoDBAQxBHRaM2shZ49Hp7CvToDk'
 };
+
+/** 테스트 환경의 통합 자료 폴더: '01. 학교 자료(테스트)'(이름이 (테스트)로 끝나 testGuard가 쓰기를 허락함) */
+export const TEST_DATA_FOLDER = `${DATA_FOLDER}${TEST_MARK}`;
+
+/**
+ * 이 환경(운영·테스트)의 앱 구성. 웹 버전(web/main.tsx)과 API(api/src/context.ts)가 함께 쓴다.
+ * 테스트 환경(setAppEnv('test'): 웹은 VITE_APP_ENV=test, API는 RS_APP_ENV=test)에서는
+ * 보고서 폴더·예약 알림 목록을 (테스트) 이름으로, 기본 학생·선생님 통합 자료를 '01. 학교 자료(테스트)' 폴더의 사본으로 읽는다.
+ * 기본값과 다르게 정한 경로는 그대로 둔다. 선생님 통합 자료는 기본값(비움)이면 학생 통합 자료와 같은 폴더(scheduleFilePath)
+ */
+export function envConfig(base: IAppConfig = DEFAULT_CONFIG): IAppConfig {
+  if (!isTestEnv()) return base;
+  return {
+    ...base,
+    rootFolder: envName(base.rootFolder),
+    remindListName: envName(base.remindListName || '예약 알림'),
+    rosterFilePath: base.rosterFilePath === DEFAULT_CONFIG.rosterFilePath ? `${TEST_DATA_FOLDER}/${STUDENT_FILE_NAME}` : base.rosterFilePath
+  };
+}
 
 export interface IAppData {
   driveId: string;
@@ -554,19 +580,13 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
   } catch {
     rosterYear = undefined;
   }
-  // 수강 시트는 읽었는데 학년도 칸이 비었으면 명단 학년도를 파일로 알 수 없다(3·4월에는 지난 학년도 명단일 수 있다고 봄)
-  const yearBlank =
-    !!enrollRows0 && rosterYear === undefined
-      ? `${FILE_LABEL.roster} '${configSheet(cfg, 'enroll')}' 시트의 학년도 칸이 비어 있어 명단이 어느 학년도 것인지 알 수 없습니다. 새 학년도 바꾸기 기록이 없으면 3·4월에는 지난 학년도 명단일 수 있다고 보고 학적변동을 반영하지 않으니, 수강 시트 학년도 칸을 채워 주세요.`
-      : undefined;
   try {
     if (!rosterBook.wb) throw new Error(rosterBook.error);
     homerooms = sheetParse('roster', configSheet(cfg, 'homeroom'), () => parseHomerooms(rowsIn(rosterBook, 'homeroom')));
     const stRows = rowsIn(rosterBook, 'student');
     students = sheetParse('roster', configSheet(cfg, 'student'), () => parseStudents(stRows));
-    const w = studentSheetWarnings(stRows);
-    if (w.length) rosterWarnings = w.map((x) => `${FILE_LABEL.roster} '${configSheet(cfg, 'student')}' 시트: ${x}`);
-    if (yearBlank) rosterWarnings = (rosterWarnings || []).concat([yearBlank]);
+    const w = rosterWarningsOf(cfg, stRows, enrollRows0);
+    if (w.length) rosterWarnings = w;
   } catch (e) {
     rosterError = `${FILE_LABEL.roster} 파일을 읽지 못했습니다. ${(e as Error).message}`;
   }
@@ -590,6 +610,22 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
   const myClass = myClasses(homerooms, me, undefined, permissionWho({ homerooms, timetable, settings, me }))[0];
 
   return { driveId, rosterDriveId, homerooms, students, me, myClass, timetable, timetableError, rosterError, ...(rosterWarnings ? { rosterWarnings } : {}), ...(rosterYear ? { rosterYear } : {}), settings, settingsLoc, config: cfg };
+}
+
+/** 수강 시트 학년도 칸이 비었을 때의 알림(관리 › 파일·연결 노란 막대·연결 확인·우리 반) */
+export function yearBlankWarning(cfg: IAppConfig): string {
+  return `${FILE_LABEL.roster} '${configSheet(cfg, 'enroll')}' 시트 학년도 칸이 비어 있어 명단이 어느 학년도 것인지 알 수 없습니다. 새 학년도 바꾸기 기록이 없으면 3·4월에는 학적변동을 반영하지 않으니 학년도 칸을 채워 주세요.`;
+}
+
+/**
+ * 학생 통합 자료는 읽었지만 알릴 것: '학생' 시트에 계정·동아리 열이 없음, '수강' 시트 학년도 칸이 빔.
+ * 앱 읽기(rosterWarnings)와 관리 › 파일·연결의 연결 확인이 같은 문구를 쓴다
+ */
+export function rosterWarningsOf(cfg: IAppConfig, studentRows: string[][], enrollRows?: string[][]): string[] {
+  const out = studentSheetWarnings(studentRows).map((x) => `${FILE_LABEL.roster} '${configSheet(cfg, 'student')}' 시트: ${x}`);
+  // 수강 시트는 읽었는데 학년도 칸이 비었으면 명단 학년도를 파일로 알 수 없다(3·4월에는 지난 학년도 명단일 수 있다고 봄)
+  if (enrollRows && enrollSheetYear(enrollRows) === undefined) out.push(yearBlankWarning(cfg));
+  return out;
 }
 
 /** 앱이 읽고 쓰는 시트 종류 */
@@ -685,7 +721,83 @@ export function fileLink(cfg: IAppConfig, settings: IAppSettings, kind: FileKind
   return f.enroll || cfg.enrollFileUrl || DEFAULT_CONFIG.enrollFileUrl;
 }
 
-/** 설정된 파일 내려받기: 공유 링크가 있으면 링크로, 없으면 기본 경로로 */
+/**
+ * 설정된 파일을 어디서 찾을지(파일을 읽지 않고 정한다).
+ *  - link: 관리 › 파일·연결의 공유 링크
+ *  - sibling: 선생님 통합 자료 링크는 없고 학생 통합 자료만 링크로 연결했으면, 그 학생 파일과 같은 폴더의 '대진고 선생님 통합 자료.xlsx'
+ *  - path: 링크가 없으면 기본 경로(구성의 rosterFilePath·scheduleFilePath)
+ */
+export type ConfiguredPlace = { how: 'link'; link: string } | { how: 'sibling'; rosterLink: string } | { how: 'path'; path: string } | { how: 'none' };
+
+export function configuredFilePlace(cfg: IAppConfig, settings: IAppSettings, kind: FileKind, linkOverride?: string): ConfiguredPlace {
+  const link = (linkOverride !== undefined ? linkOverride : fileLink(cfg, settings, kind) || '').trim();
+  if (link) return { how: 'link', link };
+  if (kind === 'enroll') return { how: 'none' };
+  if (kind === 'schedule' && !cfg.scheduleFilePath) {
+    const rosterLink = (fileLink(cfg, settings, 'roster') || '').trim();
+    if (rosterLink) return { how: 'sibling', rosterLink };
+  }
+  return { how: 'path', path: kind === 'roster' ? cfg.rosterFilePath : scheduleFilePath(cfg) };
+}
+
+/** 두 통합 자료 중 하나만 링크로 연결되어 있으면 그 안내(관리 › 파일·연결 노란 막대). 둘 다 링크이거나 둘 다 기본 경로면 없음 */
+export function oneLinkedWarning(cfg: IAppConfig, settings: IAppSettings): string | undefined {
+  const r = !!(fileLink(cfg, settings, 'roster') || '').trim();
+  const t = !!(fileLink(cfg, settings, 'schedule') || '').trim();
+  if (r && !t)
+    return cfg.scheduleFilePath
+      ? `${FILE_LABEL.roster}만 링크로 연결되어 있고 ${FILE_LABEL.schedule}는 기본 경로(${cfg.scheduleFilePath})에서 읽습니다. 두 파일이 다른 곳에 있으면 ${FILE_LABEL.schedule}도 연결해 주세요.`
+      : `${FILE_LABEL.roster}만 링크로 연결되어 있어 ${FILE_LABEL.schedule}는 그 학생 파일과 같은 폴더의 '${TEACHER_FILE_NAME}'에서 찾습니다. 다른 곳에 있으면 ${FILE_LABEL.schedule}도 연결해 주세요.`;
+  if (!r && t)
+    return `${FILE_LABEL.schedule}만 링크로 연결되어 있고 ${FILE_LABEL.roster}는 기본 경로(${cfg.rosterFilePath})에서 읽습니다. 두 파일이 같은 폴더에 있으면 ${FILE_LABEL.roster}도 연결해 주세요.`;
+  return undefined;
+}
+
+export interface IConfiguredItem {
+  driveId: string;
+  id: string;
+  webUrl?: string;
+  name?: string;
+  /** 어떻게 찾았는지(configuredFilePlace) */
+  how: 'link' | 'sibling' | 'path';
+  /** 기본 경로로 찾았을 때 그 경로 */
+  path?: string;
+}
+
+/**
+ * 설정된 파일의 위치(드라이브·항목 id). 앱 읽기·열기 링크·새 학년도 바꾸기·동아리 칸·자동 작업 설정이 모두 이것으로 같은 파일을 찾는다.
+ * 찾지 못하면 오류(파일 이름·경로를 알림)
+ */
+export async function resolveConfiguredFile(
+  graph: Graph,
+  cfg: IAppConfig,
+  data: Pick<IAppData, 'rosterDriveId' | 'settings'>,
+  kind: FileKind,
+  linkOverride?: string
+): Promise<IConfiguredItem> {
+  const place = configuredFilePlace(cfg, data.settings, kind, linkOverride);
+  if (place.how === 'link') {
+    const it = await graph.resolveShare(place.link);
+    return { driveId: it.driveId, id: it.id, webUrl: it.webUrl, how: 'link' };
+  }
+  if (place.how === 'sibling') {
+    const st = await graph.resolveShare(place.rosterLink);
+    const full = await graph.call<{ parentReference?: { id?: string } }>('GET', `/drives/${st.driveId}/items/${st.id}?$select=id,parentReference`);
+    const parent = full.parentReference && full.parentReference.id;
+    const it = parent ? await graph.childAt(st.driveId, parent, TEACHER_FILE_NAME) : undefined;
+    if (!it)
+      throw new Error(
+        `${FILE_LABEL.schedule} 파일을 찾지 못했습니다(연결한 ${FILE_LABEL.roster}와 같은 폴더의 '${TEACHER_FILE_NAME}'). 관리 › 파일·연결에서 ${FILE_LABEL.schedule}도 연결해 주세요.`
+      );
+    return { driveId: st.driveId, id: it.id, webUrl: it.webUrl, name: it.name, how: 'sibling' };
+  }
+  if (place.how === 'none') throw new Error(`${FILE_LABEL[kind]} 링크가 없습니다. 관리 › 파일·연결에서 연결해 주세요.`);
+  const it = await graph.getItemByPath(data.rosterDriveId, place.path);
+  if (!it) throw new Error(`${FILE_LABEL[kind]} 파일을 찾지 못했습니다(${place.path}).`);
+  return { driveId: data.rosterDriveId, id: it.id, webUrl: it.webUrl, name: it.name, how: 'path', path: place.path };
+}
+
+/** 설정된 파일 내려받기: 공유 링크가 있으면 링크로, 없으면 기본 경로로(resolveConfiguredFile과 같은 규칙) */
 export async function openConfiguredFile(
   graph: Graph,
   cfg: IAppConfig,
@@ -693,16 +805,15 @@ export async function openConfiguredFile(
   kind: FileKind,
   linkOverride?: string
 ): Promise<{ buf: ArrayBuffer; webUrl?: string; name?: string }> {
-  const link = linkOverride !== undefined ? linkOverride : fileLink(cfg, data.settings, kind);
-  if (link) {
-    const it = await graph.resolveShare(link);
-    const buf = await graph.call<ArrayBuffer>('GET', `/drives/${it.driveId}/items/${it.id}/content`, undefined, undefined, undefined, true);
-    return { buf, webUrl: it.webUrl };
+  const place = configuredFilePlace(cfg, data.settings, kind, linkOverride);
+  if (place.how === 'path') {
+    const buf = await graph.download(data.rosterDriveId, place.path);
+    const item = await graph.getItemByPath(data.rosterDriveId, place.path).catch(() => undefined);
+    return { buf, webUrl: item && item.webUrl };
   }
-  const path = kind === 'roster' ? cfg.rosterFilePath : scheduleFilePath(cfg);
-  const buf = await graph.download(data.rosterDriveId, path);
-  const item = await graph.getItemByPath(data.rosterDriveId, path).catch(() => undefined);
-  return { buf, webUrl: item && item.webUrl };
+  const it = await resolveConfiguredFile(graph, cfg, data, kind, linkOverride);
+  const buf = await graph.call<ArrayBuffer>('GET', `/drives/${it.driveId}/items/${it.id}/content`, undefined, undefined, undefined, true);
+  return { buf, webUrl: it.webUrl, name: it.name };
 }
 
 /** 파일 웹 주소만(열기 링크용) */
@@ -712,20 +823,11 @@ export async function configuredFileUrl(
   data: Pick<IAppData, 'rosterDriveId' | 'settings'>,
   kind: FileKind
 ): Promise<string | undefined> {
-  const link = fileLink(cfg, data.settings, kind);
-  if (link) {
-    const it = await graph.resolveShare(link).catch(() => undefined);
-    if (!it) return undefined;
-    const full = await graph
-      .call<{ webUrl: string }>('GET', `/drives/${it.driveId}/items/${it.id}?$select=webUrl`)
-      .catch(() => undefined);
-    return full ? full.webUrl : it.webUrl;
-  }
-  if (kind === 'enroll') return undefined;
-  const item = await graph
-    .getItemByPath(data.rosterDriveId, kind === 'roster' ? cfg.rosterFilePath : scheduleFilePath(cfg))
-    .catch(() => undefined);
-  return item && item.webUrl;
+  const it = await resolveConfiguredFile(graph, cfg, data, kind).catch(() => undefined);
+  if (!it) return undefined;
+  if (it.how === 'path') return it.webUrl;
+  const full = await graph.call<{ webUrl: string }>('GET', `/drives/${it.driveId}/items/${it.id}?$select=webUrl`).catch(() => undefined);
+  return full ? full.webUrl : it.webUrl;
 }
 
 /** 기능 상태 */

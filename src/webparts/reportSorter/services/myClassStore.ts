@@ -182,6 +182,11 @@ export interface IClubData {
   fileOnly?: IClubMember[];
   /** 그 파일에만 있는데 학생 시트에 줄이 없는 학생 수(가져올 수 없음, 알림만) */
   fileOnlyAbsent?: number;
+  /**
+   * 앱 설정 폴더의 그 학년도 학생 동아리 편성 파일과 학생 시트 동아리 칸이 다른 학생(칸이 찬 학생, 파일 값). 아직 가져오기 표시가 없을 때만.
+   * '동아리 칸으로 가져오기'에서 관리자가 고르면 이 학생들도 파일 값으로 바꾼다(기본은 빈 칸만)
+   */
+  fileDiff?: IClubMember[];
   /** 대기 중인데 학생 시트에 같은 학번 줄이 생겼고 이름이 다른 학생(넣지 않고 대기에 그대로 둠) */
   pendingMismatch?: IClubMember[];
 }
@@ -413,6 +418,7 @@ async function readClubsFromRoster(graph: Graph, loc: IStoreLocation, year: numb
   // 앱 설정 폴더의 그 학년도 학생 동아리 편성 파일에만 있는 학생(칸이 빈 학생은 가져오기, 시트에 없는 학생은 수만)
   let fileOnly: IClubMember[] = [];
   let fileOnlyAbsent = 0;
+  let fileDiff: IClubMember[] = [];
   if (file) {
     try {
       const list = memberListOf(await readBook(graph, loc, file));
@@ -424,14 +430,37 @@ async function readClubsFromRoster(graph: Graph, loc: IStoreLocation, year: numb
             .filter((x) => x.id && x.club && !r.members.some((m) => m.id === x.id && sameStudentName(m.name, x.name)))
             .filter((x) => !pending.some((m) => m.id === x.id && sameStudentName(m.name, x.name)));
       fileOnly = only.filter((x) => !!rowOf(r.rows, x));
+      // 칸이 찬 학생 가운데 파일 값과 다른 학생(동아리 묶음으로 견줌)
+      if (!done) {
+        const clubSet = (l: string[]): string =>
+          l
+            .map((c) => c.replace(/\s/g, ''))
+            .filter((c, i, a) => c && a.indexOf(c) === i)
+            .sort()
+            .join(',');
+        const ids: string[] = [];
+        list.forEach((x) => {
+          if (!x.id || !x.club || !rowOf(r.rows, x) || ids.some((k) => k === `${x.id}|${x.name.replace(/\s/g, '')}`)) return;
+          const col = r.members.filter((m) => m.id === x.id && sameStudentName(m.name, x.name)).map((m) => m.club);
+          if (!col.length) return;
+          const want = list.filter((y) => y.id === x.id && sameStudentName(y.name, x.name)).map((y) => y.club);
+          if (clubSet(col) !== clubSet(want)) {
+            ids.push(`${x.id}|${x.name.replace(/\s/g, '')}`);
+            fileDiff = fileDiff.concat(list.filter((y) => y.id === x.id && sameStudentName(y.name, x.name) && !!y.club));
+          }
+        });
+      }
       fileOnlyAbsent = only
         .filter((x) => !rowOf(r.rows, x))
         .map((m) => m.id)
         .filter((x, i, a) => a.indexOf(x) === i).length;
-      if (fileOnly.length) {
+      const nDiff = fileDiff.map((m) => m.id).filter((x, i, a) => a.indexOf(x) === i).length;
+      if (fileOnly.length || nDiff) {
         const n = fileOnly.map((m) => m.id).filter((x, i, a) => a.indexOf(x) === i).length;
         warnings.push(
-          `앱 설정 폴더의 ${year}학년도 학생 동아리 편성 파일에 학생 시트 동아리 칸이 빈 학생 ${n}명의 동아리가 있습니다. 관리 › 학기 중 다시 올리기의 '동아리 칸으로 가져오기'로 한 번에 옮길 수 있습니다.`
+          `앱 설정 폴더의 ${year}학년도 학생 동아리 편성 파일에 학생 시트 동아리 칸이 빈 학생 ${n}명의 동아리가 있습니다${
+            nDiff ? `(칸과 파일이 다른 학생 ${nDiff}명)` : ''
+          }. 관리 › 학기 중 다시 올리기의 '동아리 칸으로 가져오기'로 한 번에 옮길 수 있습니다.`
         );
       }
     } catch (e) {
@@ -455,6 +484,7 @@ async function readClubsFromRoster(graph: Graph, loc: IStoreLocation, year: numb
     pendingError: pend.error,
     fileOnly,
     fileOnlyAbsent,
+    fileDiff,
     pendingMismatch
   };
 }
@@ -779,6 +809,35 @@ export async function writeClubFiles(
   return NO_SAVE;
 }
 
+/** 저장 결과의 대기·넣지 못한 학생을 요청한 학번으로 좁힌다 */
+export function onlyIds(sv: IClubSave, ids: string[]): IClubSave {
+  const want = ids.map((x) => String(x || '').trim());
+  const mine = (m: IClubMember): boolean => want.indexOf(m.id) >= 0;
+  return { pending: sv.pending.filter(mine), skipped: sv.skipped.filter(mine), dupIds: sv.dupIds.filter((id) => want.indexOf(id) >= 0) };
+}
+
+/**
+ * 동아리 저장 결과를 학생 수로 나눈다(학생 단위, 같은 학번 여러 동아리는 한 명): 동아리 칸에 적음, 대기, 넣지 못함.
+ * ids: 이번에 넣거나 고친 학번(빼기만 한 학번은 넣지 않음)
+ */
+export function clubSaveCounts(sv: IClubSave, ids: string[]): { put: number; pending: number; skipped: number } {
+  const uniq = (l: string[]): string[] => l.map((x) => String(x || '').trim()).filter((x, i, a) => x && a.indexOf(x) === i);
+  const all = uniq(ids);
+  const pending = uniq(sv.pending.map((m) => m.id)).filter((id) => all.indexOf(id) >= 0);
+  const skipped = uniq(sv.skipped.map((m) => m.id)).filter((id) => all.indexOf(id) >= 0 && pending.indexOf(id) < 0);
+  return { put: all.length - pending.length - skipped.length, pending: pending.length, skipped: skipped.length };
+}
+
+/** 나눈 수에 맞는 알림 색: 못 넣음이 있으면 오류, 대기만 있으면 주의, 모두 적었으면 성공 */
+export function clubSaveTone(c: { put: number; pending: number; skipped: number }): 'success' | 'warning' | 'error' {
+  return c.skipped ? 'error' : c.pending ? 'warning' : 'success';
+}
+
+/** '동아리 칸에 적음 N명, 대기 N명, 못 넣음 N명'(0인 것은 뺌, 적음은 늘 보임) */
+export function clubSaveCountText(c: { put: number; pending: number; skipped: number }): string {
+  return [`동아리 칸에 적음 ${c.put}명`, c.pending ? `대기 ${c.pending}명` : '', c.skipped ? `못 넣음 ${c.skipped}명` : ''].filter((x) => x).join(', ');
+}
+
 /** 미리 보기: 저장하면 대기에 둘 학생·넣지 못할 학생(파일 모드는 없음) */
 function previewSave(cur: IClubData | undefined, members: IClubMember[]): IClubSave {
   if (!cur || !cur.rosterBase) return NO_SAVE;
@@ -810,11 +869,12 @@ export async function editClubs(
   // 동아리 이름 칸의 쉼표는 여러 동아리로 나눠 읽으므로(cleanClubs) 따로 막지 않는다
   const m = applyClubEdits(withPending(cur), dir, edits);
   const work = m.changes.some((c) => c.kind === 'add' || c.kind === 'update');
-  if (dryRun || !work) return { changes: m.changes, newClubs: m.newClubs, saved: false, ...(work ? previewSave(cur, m.members) : NO_SAVE) };
+  if (dryRun || !work) return { changes: m.changes, newClubs: m.newClubs, saved: false, ...(work ? onlyIds(previewSave(cur, m.members), edits.map((e) => e.id)) : NO_SAVE) };
   // 목록에 없는 동아리는 목록에 새 줄로(담당 교사·수업 위치는 비워 두고 관리자가 채움)
   const nextDir = dir.concat(m.newClubs.map((club) => ({ club, teachers: [], place: '' })));
   const sv = await writeClubFiles(graph, loc, year, cur, nextDir, m.members);
-  return { changes: m.changes, newClubs: m.newClubs, saved: true, ...sv };
+  // 결과의 대기·넣지 못한 학생은 이번에 고친 학번만(전에 대기에 있던 다른 학생까지 이번 일로 알리지 않게)
+  return { changes: m.changes, newClubs: m.newClubs, saved: true, ...onlyIds(sv, edits.map((e) => e.id)) };
 }
 
 /**
@@ -841,9 +901,9 @@ export async function mergeClubs(
   const m = mergeClubList(bare(withPending(cur)), bare(upload));
   const work = m.changes.some((c) => c.kind === 'add' || c.kind === 'update') || dirM.changes.some((c) => c.kind !== 'same');
   const next = m.list.map((r) => ({ id: r.id, name: r.name, club: r.club }));
-  if (dryRun || !work) return { changes: m.changes, dirChanges: dirM.changes, total: m.list.length, saved: false, ...(work ? previewSave(cur, next) : NO_SAVE) };
+  if (dryRun || !work) return { changes: m.changes, dirChanges: dirM.changes, total: m.list.length, saved: false, ...(work ? onlyIds(previewSave(cur, next), upload.map((r) => r.id)) : NO_SAVE) };
   const sv = await writeClubFiles(graph, loc, year, cur, dirM.dir, next);
-  return { changes: m.changes, dirChanges: dirM.changes, total: m.list.length, saved: true, ...sv };
+  return { changes: m.changes, dirChanges: dirM.changes, total: m.list.length, saved: true, ...onlyIds(sv, upload.map((r) => r.id)) };
 }
 
 /**
@@ -855,21 +915,27 @@ export async function importClubFile(
   graph: Graph,
   loc: IStoreLocation,
   year: number,
-  roster: IClubRoster
-): Promise<{ added: number; skipped: IClubMember[]; dupIds: string[]; absent: number }> {
+  roster: IClubRoster,
+  /** true면 칸과 파일이 다른 학생(fileDiff)도 파일 값으로 바꾼다(관리자가 고름). 기본은 빈 칸만 */
+  takeDiff?: boolean
+): Promise<{ added: number; replaced: number; skipped: IClubMember[]; dupIds: string[]; absent: number }> {
   const cur = await readClubs(graph, loc, year, roster, { applyPending: true });
   if (!cur || !cur.roster || !cur.rosterBase) throw new Error(`${year}학년도 동아리는 학생 시트 동아리 칸에 두지 않습니다(가져올 것 없음).`);
   const fileOnly = cur.fileOnly || [];
   const absent = cur.fileOnlyAbsent || 0;
-  if (!fileOnly.length && !absent) return { added: 0, skipped: [], dupIds: [], absent: 0 };
-  // 칸이 빈 학생만 가져온다(칸에 동아리가 있으면 칸이 이김)
+  const diff = takeDiff ? cur.fileDiff || [] : [];
+  if (!fileOnly.length && !absent && !diff.length) return { added: 0, replaced: 0, skipped: [], dupIds: [], absent: 0 };
+  // 칸이 빈 학생은 가져오고, 고르면 칸과 파일이 다른 학생도 파일 값으로(그 학생의 칸 값은 뺌)
   const add = fileOnly.filter((m) => !cur.members.some((x) => x.id === m.id && sameStudentName(x.name, m.name)));
+  const diffKey = (m: IClubMember): boolean => diff.some((d) => d.id === m.id && sameStudentName(d.name, m.name));
+  const base = cur.members.filter((m) => !diffKey(m));
   const none: { missing: IClubMember[]; mismatch: IClubMember[]; dupIds: string[] } = { missing: [], mismatch: [], dupIds: [] };
-  const w = add.length ? await cur.roster.write(cur.rosterBase, cur.members.concat(add), { skipMissing: true }) : none;
-  const skipped = w.missing.concat(w.mismatch).filter((m) => add.indexOf(m) >= 0);
+  const w = add.length || diff.length ? await cur.roster.write(cur.rosterBase, base.concat(add, diff), { skipMissing: true }) : none;
+  const skipped = w.missing.concat(w.mismatch).filter((m) => add.indexOf(m) >= 0 || diff.indexOf(m) >= 0);
+  const uniq = (l: IClubMember[]): number => l.map((m) => m.id).filter((x, i, a) => a.indexOf(x) === i).length;
   // 가져왔다는 표시(지문만, 이름은 남기지 않음)
   await markClubFileImported(graph, loc, year);
-  return { added: add.length - skipped.length, skipped, dupIds: w.dupIds, absent };
+  return { added: add.length - skipped.filter((m) => add.indexOf(m) >= 0).length, replaced: uniq(diff.filter((m) => skipped.indexOf(m) < 0)), skipped, dupIds: w.dupIds, absent };
 }
 
 /** 앱 설정 폴더 학생 동아리 편성 파일 내용(학번·이름·동아리) */
@@ -926,9 +992,76 @@ export async function clubSnapshotMembers(
   return { members: col.concat(only), fileOnly: only.map((m) => m.id).filter((x, i, a) => a.indexOf(x) === i).length };
 }
 
-/** 대기 중인 동아리(학생 시트에 줄이 없던 학생) 읽기. 읽지 못하면 빈 목록 */
+/** 대기 중인 동아리(학생 시트에 줄이 없던 학생) 읽기. 파일이 없으면 빈 목록, 읽지 못하면 오류 */
 export async function readClubPendingList(graph: Graph, loc: IStoreLocation, year: number): Promise<IClubMember[]> {
   return (await readClubPending(graph, loc, year)).members;
+}
+
+/** 대기 파일 지금 상태(내용과 항목). 쓰기 전에 읽어 둔다 */
+export interface IClubPendingState {
+  members: IClubMember[];
+  item?: IDriveItem;
+}
+export async function readClubPendingState(graph: Graph, loc: IStoreLocation, year: number): Promise<IClubPendingState> {
+  return readClubPending(graph, loc, year);
+}
+
+/** 새 학년도 바꾸기가 바꾼 대기 파일의 되돌리기 정보(보관본이 없으면 바꾸기 전에 파일이 없었던 것: 되돌리면 비움) */
+export interface IClubPendingBackup {
+  year: number;
+  driveId: string;
+  /** 대기 파일 */
+  targetId: string;
+  /** 바꾸기 전 대기 파일 사본 */
+  backupId?: string;
+  backupName?: string;
+}
+
+/**
+ * 학생 동아리 편성 전체를 올려 그 학년도 동아리를 통째로 바꿀 때의 대기(writeClubFiles와 같은 규칙):
+ * 학생 시트에 줄이 없는 학생(missing)은 올린 값으로 대기에 두고, 대기에 있던 같은 학번은 올린 값으로 바뀐다.
+ * 올린 편성에 없는 학번의 대기는 뺀다(편성 전체가 바뀌므로). 학번은 있는데 이름이 다른 학생(mismatch)은 같은 값으로 이미
+ * 대기에 있던 것만 남긴다. 바뀌면 쓰기 전에 지금 대기 파일을 '동아리 대기(라벨).json'으로 복사해 두고 그 정보를 돌려준다
+ */
+export function nextClubPending(prev: IClubMember[], missing: IClubMember[], mismatch: IClubMember[]): IClubMember[] {
+  const keep = mismatch.filter((m) => prev.some((p) => p.id === m.id && sameStudentName(p.name, m.name) && p.club === m.club));
+  return missing.concat(keep).map((m) => ({ id: m.id, name: m.name, club: m.club }));
+}
+
+export async function replaceClubPending(
+  graph: Graph,
+  loc: IStoreLocation,
+  year: number,
+  prev: IClubPendingState,
+  missing: IClubMember[],
+  mismatch: IClubMember[],
+  label: string
+): Promise<{ pending: IClubMember[]; removed: number; backup?: IClubPendingBackup }> {
+  const next = nextClubPending(prev.members, missing, mismatch);
+  const removed = prev.members
+    .map((m) => m.id)
+    .filter((x, i, a) => a.indexOf(x) === i)
+    .filter((id) => !next.some((m) => m.id === id)).length;
+  if (memberSig(next) === memberSig(prev.members)) return { pending: next, removed: 0 };
+  let backupId: string | undefined;
+  let backupName: string | undefined;
+  if (prev.item) {
+    const buf = await graph.downloadItem(prev.item, loc.driveId);
+    const name = `동아리 대기(${label}).json`;
+    const rel = `${MYCLASS_DIR}/${yearDir(year)}/${name}`;
+    const it = loc.folderId ? await graph.uploadIn(loc.driveId, loc.folderId, rel, buf, 'rename') : await graph.upload(loc.driveId, `${loc.path}/${rel}`, buf, 'rename');
+    backupId = it && it.id;
+    backupName = (it && it.name) || name;
+  }
+  await writeClubPending(graph, loc, year, prev.item, next);
+  const item = await itemAt(graph, loc, clubPendingPath(year));
+  return { pending: next, removed, backup: item ? { year, driveId: loc.driveId, targetId: item.id, backupId, backupName } : undefined };
+}
+
+/** 되돌리기에서 대기 파일을 비울 때의 내용 */
+export function emptyClubPendingBody(): ArrayBuffer {
+  const b = utf8Bytes(JSON.stringify({ members: [] }, undefined, 2));
+  return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
 }
 
 /**

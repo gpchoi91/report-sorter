@@ -32,7 +32,9 @@ import {
   configuredFileUrl,
   featureState,
   fileLink,
+  oneLinkedWarning,
   openConfiguredFile,
+  rosterWarningsOf,
   saveSettingsAs,
   TILE_DESC_MAX,
   TILE_NAME_MAX,
@@ -44,7 +46,7 @@ import { Graph, friendlyError } from '../services/graph';
 import { isTestEnv } from '../services/env';
 import { shortName } from '../services/classify';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
-import { parseHomerooms, parseStudents, studentSheetWarnings } from '../services/roster';
+import { parseHomerooms, parseStudents } from '../services/roster';
 import { parseSchedule } from '../services/schedule';
 import { buildTimetable } from '../services/timetable';
 import { EnrollmentStore } from '../services/enrollment';
@@ -1147,8 +1149,10 @@ function FilesTab(props: IProps): React.ReactElement {
   const kinds: FileKind[] = ['roster', 'schedule', 'enroll'];
   const [urls, setUrls] = React.useState<{ [k: string]: string | undefined }>({});
   const [draft, setDraft] = React.useState<{ [k: string]: string }>({});
-  const [check, setCheck] = React.useState<{ [k: string]: { busy?: boolean; ok?: boolean; text?: string } }>({});
+  const [check, setCheck] = React.useState<{ [k: string]: { busy?: boolean; ok?: boolean; text?: string; warn?: string[] } }>({});
   const [save, st] = useSaver(props);
+  // 학생 통합 자료 알림(계정·동아리 열 없음, 수강 학년도 빈칸)과 두 파일 중 하나만 링크인 경우는 맨 위 노란 막대로
+  const topWarn = (data.rosterWarnings || []).concat(oneLinkedWarning(config, data.settings) || []);
 
   React.useEffect(() => {
     kinds.forEach((k) =>
@@ -1163,6 +1167,7 @@ function FilesTab(props: IProps): React.ReactElement {
     setCheck((c) => ({ ...c, [k]: { busy: true } }));
     try {
       let text = '';
+      let warn: string[] | undefined;
       if (k === 'enroll') {
         const b = await new EnrollmentStore(graph, link || fileLink(config, data.settings, 'enroll') || '').load();
         text = `정상: '${b.sheet}' 시트, ${b.rows.length}줄, 집계 표 ${b.tables.length}개`;
@@ -1189,11 +1194,10 @@ function FilesTab(props: IProps): React.ReactElement {
           const enCount = eh < 0 ? 0 : en.slice(eh + 1).filter((r) => r.some((v) => String(v).trim())).length;
           const noMail = stu.filter((x) => !x.email).length;
           const club = stu.filter((x) => !!x.club).length;
-          // '계정'·'동아리' 열이 없으면 읽기는 되지만 계정·동아리가 비어 보이므로 함께 알린다
-          const headWarn = studentSheetWarnings(stRows);
-          text = `정상: 담임 ${hr.length}명, 학생 ${stu.length}명(계정 빈칸 ${noMail}명, 동아리 적힌 학생 ${club}명), 수강 시트 ${enCount}줄${eh < 0 ? "(머리글 '반·번호·성명·개설강의실'을 찾지 못함)" : ''}${
-            headWarn.length ? `. 알림: ${headWarn.join(' ')}` : ''
-          }`;
+          // '계정'·'동아리' 열이 없거나 수강 학년도 칸이 비었으면 읽기는 되지만 노란 막대로 함께 알린다(앱 읽기와 같은 문구)
+          const headWarn = rosterWarningsOf(config, stRows, en);
+          if (headWarn.length) warn = headWarn;
+          text = `정상: 담임 ${hr.length}명, 학생 ${stu.length}명(계정 빈칸 ${noMail}명, 동아리 적힌 학생 ${club}명), 수강 시트 ${enCount}줄${eh < 0 ? "(머리글 '반·번호·성명·개설강의실'을 찾지 못함)" : ''}`;
         } else {
           // 선생님 통합 자료: 담당 수업, 교사·학급 시간표
           const course = rowsOf('course');
@@ -1203,7 +1207,7 @@ function FilesTab(props: IProps): React.ReactElement {
           text = `정상: 담당 수업 ${tt.courses.length}개, 교사 시간표 ${s.teacher ? s.teacher.rows.length : 0}명, 학급 시간표 ${s.cls ? s.cls.rows.length : 0}개`;
         }
       }
-      setCheck((c) => ({ ...c, [k]: { ok: true, text } }));
+      setCheck((c) => ({ ...c, [k]: { ok: true, text, warn } }));
     } catch (e) {
       setCheck((c) => ({ ...c, [k]: { ok: false, text: `읽지 못했습니다: ${friendlyError(e)}` } }));
     }
@@ -1220,6 +1224,11 @@ function FilesTab(props: IProps): React.ReactElement {
 
   return (
     <div>
+      {topWarn.map((w, i) => (
+        <MessageBar key={i} messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 6 } }}>
+          {w}
+        </MessageBar>
+      ))}
       <p className={styles.muted} style={{ marginTop: 0 }}>
         새 학년도에 파일을 새로 만들었으면, SharePoint에서 파일의 <b>링크 복사</b>(조직 내 사용자)로 얻은 주소를 붙여 넣고 <b>연결 확인</b> 뒤 저장해 주세요.
       </p>
@@ -1256,6 +1265,13 @@ function FilesTab(props: IProps): React.ReactElement {
                     {c && (
                       <div className={c.busy ? styles.muted : c.ok ? styles.okText : styles.badText}>{c.busy ? '읽는 중…' : c.text}</div>
                     )}
+                    {c &&
+                      !c.busy &&
+                      (c.warn || []).map((w, i) => (
+                        <MessageBar key={i} messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 4 } }}>
+                          {w}
+                        </MessageBar>
+                      ))}
                   </td>
                   <td style={{ minWidth: 280 }}>
                     <TextField placeholder="https://sen1098.sharepoint.com/:x:/…" value={draft[k] || ''} onChange={(_, v) => setDraft({ ...draft, [k]: v || '' })} />

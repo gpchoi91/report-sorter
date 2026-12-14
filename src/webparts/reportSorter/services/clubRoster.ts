@@ -1,5 +1,5 @@
 import { Graph, inWorkbookSession, isStatus, withSheetUnprotected } from './graph';
-import { DEFAULT_CONFIG, FILE_LABEL, IAppConfig, IAppData, configSheet, fileLink, missingSheetText, sheetOf } from './config';
+import { DEFAULT_CONFIG, FILE_LABEL, IAppConfig, IAppData, configSheet, missingSheetText, resolveConfiguredFile, sheetOf } from './config';
 import { currentSchoolYear, toStudentId } from './classify';
 import { colName, rangeStart } from './enrollment';
 import { rosterSheetYearOf, rosterYearOf } from './myClass';
@@ -198,14 +198,8 @@ export function studentClubRoster(
 ): IClubRoster {
   const year = rosterSheetYearOf(rosterYearFor(data, now));
   const item = async (): Promise<{ driveId: string; id: string }> => {
-    const link = fileLink(cfg, data.settings, 'roster');
-    if (link) {
-      const it = await graph.resolveShare(link);
-      return { driveId: it.driveId, id: it.id };
-    }
-    const it = await graph.getItemByPath(data.rosterDriveId, cfg.rosterFilePath);
-    if (!it) throw new Error(`${FILE_LABEL.roster} 파일을 찾지 못했습니다(${cfg.rosterFilePath}).`);
-    return { driveId: data.rosterDriveId, id: it.id };
+    const it = await resolveConfiguredFile(graph, cfg, data, 'roster');
+    return { driveId: it.driveId, id: it.id };
   };
   const wsPath = async (ref: { driveId: string; id: string }): Promise<{ base: string; sheet: string }> => {
     const base = `/drives/${ref.driveId}/items/${ref.id}/workbook/worksheets`;

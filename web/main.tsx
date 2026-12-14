@@ -6,8 +6,8 @@ import { flushUserData } from '../src/webparts/reportSorter/services/store';
 
 const SIGNED_OUT_KEY = 'reportSorter.signedOut';
 import { Graph } from '../src/webparts/reportSorter/services/graph';
-import { DEFAULT_CONFIG, IAppConfig } from '../src/webparts/reportSorter/services/config';
-import { envName, isTestEnv, setAppEnv } from '../src/webparts/reportSorter/services/env';
+import { IAppConfig, envConfig } from '../src/webparts/reportSorter/services/config';
+import { isTestEnv, setAppEnv } from '../src/webparts/reportSorter/services/env';
 import { APP_VERSION } from '../src/webparts/reportSorter/services/version';
 import { IGuardLog, guardLogs, onGuardLog } from '../src/webparts/reportSorter/services/testGuard';
 import { app, nestedAppAuth } from '@microsoft/teams-js';
@@ -25,10 +25,8 @@ if (ONLY) document.title = document.title.replace(/^(\[테스트\] )?.*$/, `$1${
 /** 이 환경의 주소(운영: …/report-sorter/, 테스트: …/report-sorter/staging/). 전용 앱이면 ?app=도 붙인다 */
 const WEB_URL = new URL('./', window.location.href).href.split('?')[0] + (ONLY ? `?app=${ONLY}` : '');
 
-/** 테스트 환경은 보고서 폴더·예약 알림 목록을 (테스트) 이름으로 따로 쓴다 */
-const CONFIG: IAppConfig = isTestEnv()
-  ? { ...DEFAULT_CONFIG, rootFolder: envName(DEFAULT_CONFIG.rootFolder), remindListName: envName('예약 알림') }
-  : DEFAULT_CONFIG;
+/** 테스트 환경은 보고서 폴더·예약 알림 목록과 통합 자료('01. 학교 자료(테스트)')를 따로 쓴다(API와 같은 envConfig) */
+const CONFIG: IAppConfig = envConfig();
 
 const KIND_TEXT: Record<IGuardLog['kind'], string> = { redirect: '나에게로', blocked: '막음', skipped: '건너뜀' };
 

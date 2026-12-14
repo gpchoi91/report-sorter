@@ -22,7 +22,7 @@ import {
 } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { shortName } from '../services/classify';
-import { readClubColumn, rosterYearFor } from '../services/clubRoster';
+import { planClubCells, readClubColumn, rosterYearFor } from '../services/clubRoster';
 import { rosterSheetYearOf } from '../services/myClass';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { parseHomerooms, parseStudents } from '../services/roster';
@@ -56,6 +56,7 @@ import {
   clubsInStudentSheet,
   clubKeepOf,
   clubUploadReplaced,
+  keptClub,
   clubUploadReplacedText,
   droppedStudentColumns,
   putClubsInRecords,
@@ -101,6 +102,15 @@ import {
   testBlocked,
   withHistory
 } from '../services/newYearApply';
+
+/** 바꾸기 확인 창의 동아리 칸 수. column = 동아리 편성만 지금 '학생' 시트 동아리 칸에, withRoster = 학생 명단과 함께 */
+interface IClubStats {
+  mode: 'column' | 'withRoster';
+  written: number;
+  changed: number;
+  cleared: number;
+  pending: number;
+}
 
 /** 같은 때(at) 기록은 바꿔 넣고, 없으면 맨 앞에 */
 /** 다른 관리자가 30분 안에 시작해 아직 '바꾸는 중'인 기록(그동안 바꾸기·되돌리기를 막는다) */
@@ -434,23 +444,39 @@ export function NewYearTab(props: IProps): React.ReactElement {
   const plan = React.useMemo(() => {
     const issues: INyIssue[] = [];
     const sheets: (INySheetPlan & { before: number; blank: string[]; pii: string[] })[] = [];
-    if (!target) return { issues, sheets, clubsInStudent: false };
+    if (!target) return { issues, sheets, clubsInStudent: false, clubStats: undefined as IClubStats | undefined };
     const want: { kind: NySheetKind; sheet?: string; records?: ReturnType<typeof studentRecords> }[] = [];
     const at = (k: NySheetKind): string | undefined => sheetOf(config, k, namesIn(target, k));
     if (model.hr && model.hr.list.length) want.push({ kind: 'homeroom', sheet: at('homeroom'), records: homeroomRecords(model.hr.list) });
     let clubsInStudent = false;
+    /** 바꾸기 확인 창에 보일 동아리 칸 수(동아리 칸에 쓸 때만) */
+    let clubStats: IClubStats | undefined;
     if (model.st && model.st.list.length) {
       const cur = at('student');
       // 올린 학생 줄의 동아리 칸이 비었으면(열이 없거나 칸이 빔) 지금 '학생' 시트의 동아리 칸을 같은 학번·이름 학생에게 그대로 남긴다
       // (지금 시트가 같은 학년도 명단일 때만: 지난 학년도 동아리가 새 학년도로 넘어가지 않게)
       const keep = cur && target.sheets[cur] && sheetYear === year ? clubsInStudentSheet(target.sheets[cur]) : undefined;
       const records = studentRecords(model.st.list, keep);
+      // 같은 학년도 명단을 다시 올릴 때 동아리 칸이 빈 학생은 지금 동아리를 그대로 둔다(검토 4회차 D11)
+      if (keep) {
+        const kept = model.st.list.filter((x) => !x.club && !!keptClub(keep, x.id, x.name)).length;
+        if (kept) issues.push({ level: 'warn', kind: 'club', text: `동아리 칸이 빈 학생 ${kept}명은 지금 동아리를 그대로 둡니다.` });
+      }
       const app = sheetYear === year ? keep : appClubs && appClubs.all;
       // 학생 동아리 편성을 함께 올렸으면 그 편성을 '학생' 시트 동아리 칸에 넣는다
       const members = model.cl && model.cl.list.length ? clubPlanRows(model.cl.list, undefined).members : undefined;
       if (members && members.length) {
         const c = putClubsInRecords(records, members);
         clubsInStudent = true;
+        // 올린 명단에 줄이 없는 학번은 대기로(이름만 다른 학번은 넣지 않음)
+        const known = records.map((r) => String(r.known.id || ''));
+        clubStats = {
+          mode: 'withRoster',
+          written: records.filter((r) => !!r.known.club).length,
+          changed: 0,
+          cleared: 0,
+          pending: c.missing.filter((id) => known.indexOf(id) < 0).length
+        };
         if (c.missing.length)
           issues.push({
             level: 'warn',
@@ -481,6 +507,23 @@ export function NewYearTab(props: IProps): React.ReactElement {
       const where = sheetYear === year ? `지금 '학생' 시트 동아리 칸` : `앱 설정 폴더 ${year}학년도 학생 동아리 편성`;
       const rt = members && members.length ? clubUploadReplacedText(clubUploadReplaced(keep, members), where) : undefined;
       if (rt) issues.push({ level: 'warn', kind: 'club', text: rt });
+      // 동아리 칸에 쓰면(그 학년도가 지금 '학생' 시트 학년도) 바뀌는·비워지는·대기로 가는 학생 수를 확인 창에 보인다
+      const col = sheetYear === year && cur && target.sheets[cur] ? readClubColumn(target.sheets[cur]) : undefined;
+      if (col && members && members.length) {
+        const cell = (v: unknown): string => (v === undefined || v === null ? '' : String(v).trim());
+        const p = planClubCells(
+          col.list,
+          members.map((m) => ({ id: cell(m[0]), name: cell(m[1]), club: cell(m[2]) })).filter((m) => m.id && m.club)
+        );
+        const uniq = (l: string[]): number => l.filter((x, i, a) => a.indexOf(x) === i).length;
+        clubStats = {
+          mode: 'column',
+          written: 0,
+          changed: uniq(p.changes.filter((c) => !!c.text).map((c) => c.row.id)),
+          cleared: uniq(p.changes.filter((c) => !c.text).map((c) => c.row.id)),
+          pending: uniq(p.missing.map((m) => m.id))
+        };
+      }
     }
     // 담당 수업·수강은 올린 것만 바꾼다(하나만 올렸으면 다른 하나는 지금 시트 그대로)
     if ((model.coS || model.enS) && !hasErrors(model.co.issues)) {
@@ -531,7 +574,8 @@ export function NewYearTab(props: IProps): React.ReactElement {
       if (r.pii.length) issues.push({ level: 'warn', kind: w.kind, text: `'${w.sheet}' 시트의 ${r.pii.join(', ')} 열은 개인정보라 ${FILE_LABEL[file]}에는 넣지 않고 비웁니다.` });
     });
     if (model.scheduleFile && !target.scheduleRef) issues.push({ level: 'error', kind: 'schedule', text: `지금 ${FILE_LABEL.schedule} 파일을 찾지 못해 시간표를 바꿀 수 없습니다. ${target.scheduleError || ''}` });
-    return { issues, sheets, clubsInStudent: clubsInStudent && sheets.some((x) => x.kind === 'student') };
+    const withStudent = clubsInStudent && sheets.some((x) => x.kind === 'student');
+    return { issues, sheets, clubsInStudent: withStudent, clubStats: clubStats && (clubStats.mode === 'column' || withStudent) ? clubStats : undefined };
   }, [target, model, config, sheetYear, year, appClubs]);
 
   // 바꾼 뒤 다시 읽을 때 나와야 할 수(앱과 같은 방법으로 센다)
@@ -608,7 +652,13 @@ export function NewYearTab(props: IProps): React.ReactElement {
     history[0] && history[0].status === 'running' && !history[0].rolledBackAt && !history[0].backups.every((b) => b.rolledBackAt) ? history[0] : undefined;
   const runningOther = othersRunning(history, me0);
   const routed = routeSheets(plan.sheets);
-  const testWhy = target ? testBlocked([routed.roster.length ? target.ref : undefined, model.scheduleFile || routed.schedule.length ? target.scheduleRef : undefined]) : undefined;
+  /** 동아리 칸에 쓰면 학생 통합 자료도 바꾸고 보관해 둔다(되돌리기 대상) */
+  const clubColumn = !!plan.clubStats;
+  const testWhy = target
+    ? testBlocked([routed.roster.length || clubColumn ? target.ref : undefined, model.scheduleFile || routed.schedule.length ? target.scheduleRef : undefined])
+    : undefined;
+  /** 보관본을 만들고 이 화면에서 되돌릴 수 있는 바꾸기인가(앱 설정 폴더 동아리 파일만 쓰면 아님) */
+  const undoable = plan.sheets.length > 0 || !!model.scheduleFile || clubColumn;
   const settingsWhy = settingsUnavailable() ? '앱 설정 파일을 읽지 못한 상태라 바꾸기 기록을 남길 수 없습니다. 앱을 새로 고친 뒤 다시 해 주세요.' : undefined;
   const stale = staleUnfinished(history);
   const runningWhy = runningOther
@@ -618,6 +668,8 @@ export function NewYearTab(props: IProps): React.ReactElement {
       : undefined;
   // 앱 설정 폴더 새 학년도 동아리를 읽는 중이면(바뀌는 학생 알림이 아직 없음) 바꾸기를 막는다
   const canApply = hasWork && !errors.length && !!target && !busy && !testWhy && !settingsWhy && !runningWhy && appClubsState !== 'loading';
+  /** 동아리만 바꾼 결과(학생 명단·시간표·담당 수업을 바꾸지 않음) */
+  const clubsOnlyResult = !!result && result.ok && !!result.history && result.history.parts.length > 0 && result.history.parts.every((x) => x === '동아리');
   const [since, setSince] = React.useState<{ name: string; when?: string; by?: string }[] | undefined>();
   const openRollback = (): void => {
     setSince(undefined);
@@ -840,7 +892,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
     : errors.length
       ? "위 '고쳐야 바꿀 수 있습니다'를 먼저 고쳐 주세요."
       : !target
-        ? '지금 명단 파일을 읽지 못했습니다(위 오류 참고).'
+        ? `지금 ${FILE_LABEL.roster}·${FILE_LABEL.schedule}를 읽지 못했습니다(위 오류 참고).`
         : busy
           ? '처리하는 중입니다.'
           : testWhy || settingsWhy || runningWhy || '';
@@ -1199,9 +1251,10 @@ export function NewYearTab(props: IProps): React.ReactElement {
                     )}
                   </li>
                 )}
-                {(plan.sheets.length > 0 || !!model.scheduleFile) && (
+                {undoable && (
                   <li>
-                    바꾸기 전 지금 {[routed.roster.length ? FILE_LABEL.roster : '', routed.schedule.length || model.scheduleFile ? FILE_LABEL.schedule : ''].filter((x) => x).join('·')}은(는) 같은 폴더의 <b>보관</b> 폴더에 &apos;원래 이름({year}학년도 바꾸기 전 날짜 시각).xlsx&apos;로 복사해 둡니다.
+                    바꾸기 전 지금 {[routed.roster.length || clubColumn ? FILE_LABEL.roster : '', routed.schedule.length || model.scheduleFile ? FILE_LABEL.schedule : ''].filter((x) => x).join('·')}은(는) 같은 폴더의 <b>보관</b> 폴더에 &apos;원래 이름({year}학년도 바꾸기 전 날짜 시각).xlsx&apos;로 복사해 둡니다.
+                    {plan.clubStats && ' 동아리 대기가 바뀌면 바꾸기 전 대기도 함께 복사해 두고, 되돌리면 함께 되돌립니다.'}
                   </li>
                 )}
               </ul>
@@ -1259,7 +1312,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
       {result && (
         <div ref={resultRef} style={{ marginTop: 12 }}>
           <MessageBar messageBarType={result.ok ? MessageBarType.success : MessageBarType.error} isMultiline role={result.ok ? 'status' : 'alert'}>
-            <b>{result.ok ? `${year}학년도로 바꿨습니다.` : result.error}</b>
+            <b>{result.ok ? (clubsOnlyResult ? '동아리 편성을 바꿨습니다.' : `${year}학년도로 바꿨습니다.`) : result.error}</b>
             {result.ok === false && result.restored && <div>바꾸던 파일은 바꾸기 전 내용으로 되돌렸습니다.</div>}
             {result.ok === false && <div style={{ marginTop: 4 }}>까닭을 고친 뒤 다시 바꾸면 됩니다. 아래 &apos;확인해 주세요&apos;에 따로 할 일이 있으면 먼저 해 주세요.</div>}
             {result.done.map((t, i) => (
@@ -1272,7 +1325,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
                   <li>
                     이 화면을 <Link onClick={() => window.location.reload()}>새로 고침</Link>해 바뀐 명단을 확인
                   </li>
-                  <li>학적변동 › 입력의 &apos;기록하는 시트&apos;에서 {year}학년도 시트 만들기</li>
+                  {!clubsOnlyResult && <li>학적변동 › 입력의 &apos;기록하는 시트&apos;에서 {year}학년도 시트 만들기</li>}
                 </ol>
               </div>
             )}
@@ -1326,7 +1379,16 @@ export function NewYearTab(props: IProps): React.ReactElement {
                   </li>
                 ))}
               {model.cd && model.cd.list.length > 0 && <li>동아리 목록 {model.cd.list.length}개 저장</li>}
-              {model.cl && model.cl.list.length > 0 && <li>학생 동아리 편성 {model.cl.list.length}줄 저장</li>}
+              {model.cl && model.cl.list.length > 0 && (
+                <li>
+                  학생 동아리 편성 {model.cl.list.length}줄{' '}
+                  {plan.clubStats
+                    ? plan.clubStats.mode === 'column'
+                      ? `→ 동아리 칸 바뀜 ${plan.clubStats.changed}명, 비워짐 ${plan.clubStats.cleared}명, 대기 ${plan.clubStats.pending}명`
+                      : `→ 동아리 칸에 적힘 ${plan.clubStats.written}명, 대기 ${plan.clubStats.pending}명`
+                    : `→ 앱 설정 폴더 ${year}학년도 학생 동아리 편성 파일에 저장`}
+                </li>
+              )}
               {resetSubjects && data.settings.subjectGroups && data.settings.subjectGroups.length > 0 && <li>채팅 교과 묶음을 지우고 새 시간표로 다시 만듦</li>}
             </ul>
             {early && (
@@ -1334,7 +1396,11 @@ export function NewYearTab(props: IProps): React.ReactElement {
                 아직 {year}학년도(3월 1일) 전입니다. 지금 바꾸면 남은 {year - 1}학년도 보고서도 새 반·새 담임으로 나뉩니다.
               </MessageBar>
             )}
-            <div>바꾸기 전 파일은 보관 폴더에 남고, 이 화면에서 되돌릴 수 있습니다.</div>
+            {undoable ? (
+              <div>바꾸기 전 파일{plan.clubStats ? '(동아리 대기 포함)' : ''}은 보관 폴더에 남고, 이 화면에서 되돌릴 수 있습니다.</div>
+            ) : (
+              <div>앱 설정 폴더의 동아리 파일만 바꿉니다. 보관본을 따로 만들지 않아 이 화면에서 되돌릴 수 없으니, 되돌리려면 그 파일의 SharePoint &apos;버전 기록&apos;을 써 주세요.</div>
+            )}
             <TextField
               label={`확인을 위해 ${year}을(를) 입력해 주세요`}
               value={typed}
@@ -1350,7 +1416,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
         {ask === 'rollback' && last && (
           <div style={{ lineHeight: 1.55, wordBreak: 'keep-all' }}>
             <div>
-              {isoDate(new Date(last.at))}에 바꾼 {last.backups.map((b) => FILE_LABEL[b.kind]).join('·')}을(를) 바꾸기 전 내용으로 되돌립니다.
+              {isoDate(new Date(last.at))}에 바꾼 {last.backups.map((b) => (b.queue ? `${FILE_LABEL[b.kind]}·동아리 대기` : FILE_LABEL[b.kind])).join('·')}을(를) 바꾸기 전 내용으로 되돌립니다.
             </div>
             <div className={styles.muted}>되돌릴 보관본: {last.backups.map((b) => b.name).join(', ')}</div>
             {since === undefined && <Spinner size={SpinnerSize.small} label="바꾼 뒤 고친 사람이 있는지 확인하는 중…" styles={{ root: { margin: '6px 0' } }} />}

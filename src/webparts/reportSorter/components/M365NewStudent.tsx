@@ -11,7 +11,7 @@ import { checkPassword } from '../services/classPassword';
 import { ICApplyResult, ICGroup, ICUser, INewUser, INewUserOpts, createCenterUsers, ensureCenterScopes, groupBlockReason, isMailOnlyGroup, licenseGroupsFor, newUserProblems } from '../services/m365Center';
 import { classGroup, studentDomain, studentNameFormat, studentPrefix, studentSku } from '../services/enrollAccounts';
 import { cleanClubs, IClubEdit } from '../services/clubEdit';
-import { clubSaveText, editClubs } from '../services/myClassStore';
+import { clubSaveCountText, clubSaveCounts, clubSaveText, clubSaveTone, editClubs } from '../services/myClassStore';
 import { clubRosterOf } from '../services/clubRoster';
 import { ConfirmRun, GroupMulti, PasswordDialog, SkuChecks, UserPick } from './M365Parts';
 import { ITabProps, ResultBox } from './M365CenterView';
@@ -265,18 +265,15 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
           const c = await editClubs(graph, app.settingsLoc, clubs.year, edits, clubRosterOf(graph, app));
           // 학생 시트에 아직 줄이 없는 학생(새로 온 학생)은 대기에 두고, 줄이 생기면 저절로 넣는다
           const extra = clubSaveText(c);
-          // 넣은 학생·대기에 둔 학생·넣지 못한 학생을 나눠 알린다(모두 대기면 '적었습니다'가 아님)
-          const idsOf = (l: { id: string }[]): string[] => l.map((m) => m.id).filter((x, i, a) => a.indexOf(x) === i);
-          const pend = idsOf(c.pending).length;
-          const skip = idsOf(c.skipped).length;
-          const put = Math.max(0, edits.length - pend - skip);
-          const head = [put ? `${put}명은 동아리 칸에 적었습니다` : '', pend ? `${pend}명은 학생 줄이 아직 없어 대기에 두었습니다` : '', skip ? `${skip}명은 넣지 못했습니다` : '']
-            .filter((x) => x)
-            .join(', ');
+          // 넣은 학생·대기에 둔 학생·넣지 못한 학생을 나눠 알린다(이번에 만든 학번만, 색도 그 수에 맞춤)
+          const cnt = clubSaveCounts(c, edits.map((e) => e.id));
+          const tone = c.saved ? clubSaveTone(cnt) : 'warning';
           setClubNote({
-            ok: !skip && !pend,
-            warn: !skip && !!pend,
-            text: `동아리: ${head}${c.newClubs.length ? `(동아리 목록에 새로 더한 동아리: ${c.newClubs.join(', ')})` : ''}.${extra.length ? ` ${extra.join(' ')}` : ''}`
+            ok: tone === 'success',
+            warn: tone === 'warning',
+            text: c.saved
+              ? `동아리: ${clubSaveCountText(cnt)}${c.newClubs.length ? `(동아리 목록에 새로 더한 동아리: ${c.newClubs.join(', ')})` : ''}.${extra.length ? ` ${extra.join(' ')}` : ''}`
+              : '동아리: 이미 같은 동아리라 바꾸지 않았습니다.'
           });
           clubs.reload();
         } catch (e) {

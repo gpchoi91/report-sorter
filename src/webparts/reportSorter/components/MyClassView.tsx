@@ -2,7 +2,7 @@ import * as React from 'react';
 import { MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField, Link } from '@fluentui/react';
 import { AppComboBox } from './Combo';
 import styles from './ReportSorter.module.scss';
-import { DEFAULT_CONFIG, IAppConfig, IAppData, fileLink, myClasses } from '../services/config';
+import { DEFAULT_CONFIG, FILE_LABEL, IAppConfig, IAppData, fileLink, myClasses, yearBlankWarning } from '../services/config';
 import { EnrollmentStore, isNoYearSheet } from '../services/enrollment';
 import { addDays } from '../services/duty';
 import { ACCOUNTS_LOADING_MSG, appHomonyms, homonymLinks, permissionWho, appTeacherNames } from '../services/names';
@@ -563,6 +563,8 @@ export function EnrollPending({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
 
 function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }): React.ReactElement {
   const { detail, students, hr, clubs } = ctx;
+  // 명단 학년도를 파일로 알 수 없어(수강 학년도 빈칸) 지난 명단으로 본 것인지
+  const yearBlank = !ctx.data.rosterYear && (ctx.data.rosterWarnings || []).indexOf(yearBlankWarning(ctx.data.config || DEFAULT_CONFIG)) >= 0;
   const [showLeft, setShowLeft] = React.useState(false);
   const [adding, setAdding] = React.useState(false);
   const [edit, setEdit] = React.useState<IClassStudent | undefined>();
@@ -605,7 +607,14 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
           학적변동 엑셀에 &apos;{ctx.year}학년도 학적변동&apos; 시트가 아직 없어 전입·전출을 반영하지 않습니다. 필요하면 학적 담당 선생님께 시트를 만들어 달라고 해 주세요.
         </p>
       )}
-      {ctx.enrollState === 'staleRoster' && <p className={styles.muted}>학생 명단이 아직 지난 학년도 것이라 학적변동을 반영하지 않습니다. 관리자가 새 학년도 바꾸기를 마치면 반영됩니다.</p>}
+      {ctx.enrollState === 'staleRoster' &&
+        (yearBlank ? (
+          <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+            {FILE_LABEL.roster} &apos;수강&apos; 시트 학년도 칸이 비어 학적변동을 반영하지 않고 있습니다. 관리자에게 학년도 칸을 채워 달라고 부탁해 주세요.
+          </MessageBar>
+        ) : (
+          <p className={styles.muted}>학생 명단이 아직 지난 학년도 것이라 학적변동을 반영하지 않습니다. 관리자가 새 학년도 바꾸기를 마치면 반영됩니다.</p>
+        ))}
       {enrollFailed(ctx.enrollState) && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
           학적변동 엑셀을 읽지 못해 전입·전출이 명단에 반영되지 않았습니다. {ctx.enrollState} <Link onClick={ctx.retryEnroll}>다시 시도</Link>
@@ -1033,7 +1042,7 @@ function TeachersTab({ ctx, onChat }: { ctx: IMyClassCtx; onChat: () => void }):
       )}
       {clubs.length === 0 && !ctx.clubErr && (
         <p className={styles.muted} style={{ marginTop: 0 }}>
-          학생 동아리 편성이 아직 없습니다. 관리자가 ⚙️ 관리 › 새 학년도·학생 자료에서 동아리 목록과 학생 동아리 편성을 올리면 동아리 선생님도 보입니다.
+          동아리가 아직 정해지지 않았습니다({FILE_LABEL.roster} &apos;학생&apos; 시트 동아리 칸이 비어 있음). 관리자가 동아리를 넣으면 동아리 선생님도 보입니다.
         </p>
       )}
       <div className={styles.filterRow}>

@@ -8,7 +8,7 @@ import { loadExcelJS } from './excelSplit';
 import { Graph } from './graph';
 import { setDetailWriter } from './newYear';
 import { clubListBook } from './myClassStore';
-import { INyFileRef, INyHistory, INyPlan, INySheetPlan, NySheetKind, applyPlan, routeSheets, carryFrom, changedSince, staleUnfinished, fileRef, nyTiming, retryLocked, rollback, rollbackTarget, testBlocked } from './newYearApply';
+import { INyFileRef, INyHistory, INyPlan, INySheetPlan, NySheetKind, applyPlan, routeSheets, carryFrom, changedSince, staleUnfinished, fileRef, nyTiming, retryLocked, retryOnce, rollback, rollbackTarget, testBlocked } from './newYearApply';
 
 // 가짜 Graph: 엑셀 온라인 칸·잠김·보호·서식을 흉내 낸다. 오류 상황마다 opt로 켠다
 interface ICell {
@@ -791,6 +791,84 @@ describe('새 학년도 바꾸기: 동아리·학생 상세·이어받기', () =
     };
     const r = await run(fake(sheetHr2()), planHr(ROWS2, 2), { carry: carryFrom([carry]) });
     expect(r.history!.backups[0].id).not.toBe('old');
+  });
+});
+
+const jsonBuf = (o: unknown): ArrayBuffer => {
+  const b = Buffer.from(JSON.stringify(o), 'utf8');
+  return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
+};
+const bufJson = (b: ArrayBuffer): { members: { id: string; club: string }[] } => JSON.parse(Buffer.from(b).toString('utf8'));
+
+describe('같은 학년도 동아리만 다시 올리기(검토 4회차 D2·D3)', () => {
+  const head = ['학번', '학년', '반', '번호', '이름', '계정', '동아리', '비고'];
+  const students = (): Sheets => ({ 학생: { r0: 1, c0: 0, rows: [head, ['10101', '1', '1', '1', '가', '', '독서부', ''], ['10102', '1', '1', '2', '나', '', '미술부', '']] } });
+
+  it('줄이 없는 학생은 올린 값으로 대기에 두고(같은 학번은 바꾸고, 올리지 않은 학번은 뺌) 명단·대기를 보관해 되돌리면 둘 다 돌아간다', async () => {
+    const y = currentSchoolYear();
+    const qRel = `우리 반/${y}학년도/동아리 대기.json`;
+    const prev = { members: [{ id: '30101', name: '다', club: '독서부' }, { id: '30102', name: '라', club: '미술부' }] };
+    const f = fake(students(), { ids: true, settingsFiles: { [qRel]: jsonBuf(prev) } });
+    const r = await run(f, { year: y, clubMembers: [['10101', '가', '축구부'], ['30101', '다', '축구부']] });
+    expect(r.ok).toBe(true);
+    expect(f.cells['학생']['2,6'].v).toBe('축구부');
+    expect(f.cells['학생']['3,6']).toBeUndefined();
+    const qid = f.settings[qRel];
+    expect(bufJson(f.files[qid]).members).toEqual([{ id: '30101', name: '다', club: '축구부' }]);
+    // 학생 통합 자료와 대기를 함께 보관해 되돌리기 대상이 된다
+    const h = r.history!;
+    expect(h.backups.length).toBe(1);
+    expect(h.backups[0].kind).toBe('roster');
+    expect(h.backups[0].queue && h.backups[0].queue.backupId).toBeDefined();
+    expect(rollbackTarget([h])).toBeDefined();
+    const back = await rollback(f.graph, h);
+    expect(back.warnings).toEqual([]);
+    expect(bufJson(f.files[qid]).members.map((m) => `${m.id}:${m.club}`)).toEqual(['30101:독서부', '30102:미술부']);
+  });
+
+  it('대기 파일이 없었으면 되돌릴 때 대기를 비운다', async () => {
+    const y = currentSchoolYear();
+    const f = fake(students(), { ids: true });
+    const r = await run(f, { year: y, clubMembers: [['30101', '다', '축구부']] });
+    expect(r.ok).toBe(true);
+    const qid = f.settings[`우리 반/${y}학년도/동아리 대기.json`];
+    expect(bufJson(f.files[qid]).members.map((m) => m.id)).toEqual(['30101']);
+    const q = r.history!.backups[0].queue!;
+    expect(q.backupId).toBeUndefined();
+    await rollback(f.graph, r.history!);
+    expect(bufJson(f.files[qid]).members).toEqual([]);
+  });
+
+  it('대기 파일이 깨져 읽지 못하면 아무것도 바꾸지 않고 멈춘다', async () => {
+    const y = currentSchoolYear();
+    const bad = Buffer.from('{깨짐', 'utf8');
+    const f = fake(students(), { ids: true, settingsFiles: { [`우리 반/${y}학년도/동아리 대기.json`]: bad.buffer.slice(bad.byteOffset, bad.byteOffset + bad.byteLength) as ArrayBuffer } });
+    const r = await run(f, { year: y, clubMembers: [['10101', '가', '축구부']] });
+    expect(r.ok).toBe(false);
+    expect(r.warnings.concat(r.error ? [r.error] : []).join(' ')).toContain('아무것도 바꾸지 않았습니다');
+    expect(f.cells['학생']['2,6'].v).toBe('독서부');
+    expect(f.calls.filter((c) => /PATCH|REPLACE/.test(c))).toEqual([]);
+  });
+});
+
+describe('retryOnce(검토 4회차 D3)', () => {
+  it('한 번 실패하면 한 번 더 하고, 두 번 실패하면 오류를 낸다', async () => {
+    let n = 0;
+    await expect(
+      retryOnce(async () => {
+        n++;
+        if (n === 1) throw new Error('잠깐');
+        return 'ok';
+      })
+    ).resolves.toBe('ok');
+    let m = 0;
+    await expect(
+      retryOnce(async () => {
+        m++;
+        throw new Error(`실패${m}`);
+      })
+    ).rejects.toThrow('실패2');
+    expect(m).toBe(2);
   });
 });
 

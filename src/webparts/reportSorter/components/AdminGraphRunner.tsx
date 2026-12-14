@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Checkbox, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, Toggle } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { FILE_LABEL, IAppConfig, STUDENT_FILE_NAME, IAppData, IAppSettings, configSheet, effectiveAdmins, fileLink, m365Managers, missingSheetText, peekSettings, saveSettingsAs, sheetOf } from '../services/config';
+import { FILE_LABEL, IAppConfig, STUDENT_FILE_NAME, IAppData, IAppSettings, configSheet, effectiveAdmins, fileLink, m365Managers, missingSheetText, peekSettings, resolveConfiguredFile, saveSettingsAs, sheetOf } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { audit } from '../services/audit';
 import { isTestEnv } from '../services/env';
@@ -228,17 +228,10 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     };
     const rLink = (fileLink(config, latest, 'roster') || '').trim();
     try {
-      let driveId = data.rosterDriveId;
-      let itemId = '';
-      if (rLink) {
-        const f = await graph.resolveShare(rLink);
-        driveId = f.driveId;
-        itemId = f.id;
-      } else {
-        const it = await graph.getItemByPath(data.rosterDriveId, config.rosterFilePath);
-        if (!it) throw new Error('파일이 없습니다.');
-        itemId = it.id;
-      }
+      // 앱 읽기와 같은 규칙으로 찾는다(설정에 링크가 있으면 링크, 없으면 기본 경로)
+      const loc = await resolveConfiguredFile(graph, config, { rosterDriveId: data.rosterDriveId, settings: latest }, 'roster');
+      const driveId = loc.driveId;
+      const itemId = loc.id;
       if (await sameSite(FILE_LABEL.roster, driveId)) {
         // 실행기는 시트 이름을 그대로 쓰므로 파일에 있는 그대로의 이름(공백 포함)을 찾아 둔다
         const ws = await graph.call<{ value?: { name: string }[] }>('GET', `/drives/${driveId}/items/${itemId}/workbook/worksheets?$select=name`);
