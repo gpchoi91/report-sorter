@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField, Link } from '@fluentui/react';
 import { AppComboBox } from './Combo';
-import { BLANK_CELL } from '../services/accountCells';
+import { BLANK_CELL, PHOTO_HEAD } from '../services/accountCells';
+import { PhotoCell, PhotoContext, usePhotoCtx } from './StudentPhoto';
+import { showPhotoColumn } from '../services/studentPhotos';
 import styles from './ReportSorter.module.scss';
 import { DEFAULT_CONFIG, FILE_LABEL, IAppConfig, IAppData, fileLink, myClasses, yearBlankWarning } from '../services/config';
 import { EnrollmentStore, isNoYearSheet } from '../services/enrollment';
@@ -572,6 +574,8 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
   const [counsel, setCounsel] = React.useState<IClassStudent | undefined>();
   const [msg, setMsg] = React.useState<{ type: MessageBarType; text: string } | undefined>();
   const [q, setQ] = React.useState('');
+  // 학생 사진: 사진이 하나도 없으면 undefined(칸·안내 모두 없음)
+  const photo = usePhotoCtx(ctx.graph, ctx.data);
   const counsels = detail && detail.state === 'ok' ? detail.counsels : [];
   // 화면에는 수업 위치(동아리 목록)도 함께, 내려받기 칸에는 동아리 이름만
   const clubOf = (id: string, withPlace?: boolean): string =>
@@ -591,6 +595,8 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
   const soon = has ? upcomingBirthdays(students.filter((s) => !s.staleOf), new Date(), 7) : [];
   // 센스쿨 계정은 한 학생이라도 있을 때만 칸을 둔다(받기 전이면 칸 없음)
   const anySen = ctx.allStudents.some((s) => !!s.senAccount);
+  // 사진 칸은 보이는 학생 가운데 한 명이라도 사진이 있을 때만(이름 앞)
+  const anyPhoto = showPhotoColumn(photo && photo.set.index, list.map((s) => s.id));
   const download = async (): Promise<void> => {
     const sen = students.some((s) => !!s.senAccount);
     const rows = [['번호', '이름', '학번', 'MS 계정', ...(sen ? ['센스쿨 계정'] : []), '생년월일', '학생 전화', '보호자 전화', '동아리', '비고']].concat(
@@ -691,11 +697,13 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
           📥 엑셀로 받기
         </button>
       </div>
+      <PhotoContext.Provider value={photo}>
       <div className={styles.tableWrap}>
         <table className={`${styles.table} ${styles.myClassTable}`}>
           <thead>
             <tr>
               <th>번호</th>
+              {anyPhoto && <th>{PHOTO_HEAD}</th>}
               <th>이름</th>
               <th className={styles.hideSm}>MS 계정</th>
               {anySen && <th className={styles.hideSm}>센스쿨 계정</th>}
@@ -714,6 +722,7 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
               return (
                 <tr key={`${s.id}|${s.name}|${s.staleOf ? 'd' : ''}`} className={s.left || s.coming ? styles.rowOff : undefined}>
                   <td>{s.num}</td>
+                  {anyPhoto && <PhotoCell id={s.id} name={s.name} />}
                   <td>
                     <b>{s.name}</b>
                     {s.noRoster && !s.staleOf && !s.joined && !s.coming && <span className={styles.subLine}>학생 명단에 없음</span>}
@@ -759,6 +768,7 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
           </tbody>
         </table>
       </div>
+      </PhotoContext.Provider>
       {edit && (
         <EditStudent
           ctx={ctx}

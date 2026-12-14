@@ -18,9 +18,12 @@ export function showSenColumn(list: IAccountRow[]): boolean {
   return list.some((s) => !!(s.senAccount || '').trim());
 }
 
-/** 수업 명단 표 머리글 */
-export function courseListHead(list: IAccountRow[]): string[] {
-  return [ORDER_HEAD, '학번', '이름', 'MS 계정', ...(showSenColumn(list) ? ['센스쿨 계정'] : [])];
+/** 사진 칸 머리글(사진이 한 장이라도 있는 표에만, 이름 바로 앞) */
+export const PHOTO_HEAD = '사진';
+
+/** 수업 명단 표 머리글. photo: 이 표 학생 가운데 사진이 있는 학생이 있을 때만 true(showPhotoColumn) */
+export function courseListHead(list: IAccountRow[], photo?: boolean): string[] {
+  return [ORDER_HEAD, '학번', ...(photo ? [PHOTO_HEAD] : []), '이름', 'MS 계정', ...(showSenColumn(list) ? ['센스쿨 계정'] : [])];
 }
 
 /** 칸 글자(비었으면 '—') */

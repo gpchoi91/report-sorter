@@ -23,6 +23,7 @@ import { copyText, useCopyFallback } from './Confirm';
 import { IRollRow, buildRollbook } from '../services/rollbook';
 import { XLSX_TYPE, safeFileName, saveBlob } from '../services/download';
 import { GridTab, OverviewTab, StatusTab } from './LookupOverview';
+import { PhotoCell, PhotoContext, StudentAvatar, usePhotoColumn, usePhotoCtx } from './StudentPhoto';
 
 /** 명렬표 엑셀 내려받기 단추 */
 function RollbookButton(props: { title: string; rows: IRollRow[] }): React.ReactElement {
@@ -122,6 +123,8 @@ export function LookupView(props: IProps): React.ReactElement {
   const [tab, setTab] = React.useState<Tab>(firstTab);
   const [msg, setMsg] = React.useState<string | undefined>();
   const [showCopy, copyEl] = useCopyFallback();
+  // 학생 사진(학생 찾기 카드·수업 명단). 사진이 하나도 없으면 undefined라 화면에 아무것도 생기지 않는다
+  const photo = usePhotoCtx(props.graph, data);
 
   // 학생 찾기
   const [query, setQuery] = React.useState('');
@@ -179,6 +182,7 @@ export function LookupView(props: IProps): React.ReactElement {
   const title = `${tt.year ? `${tt.year}학년도 ` : ''}${tt.semester ? `${tt.semester}학기` : ''}`.trim();
 
   return (
+    <PhotoContext.Provider value={photo}>
     <div>
       <div className={styles.lookupHead}>
         <div>
@@ -287,6 +291,7 @@ export function LookupView(props: IProps): React.ReactElement {
       </div>
       {copyEl}
     </div>
+    </PhotoContext.Provider>
   );
 }
 
@@ -377,7 +382,9 @@ function StudentCard(props: {
   return (
     <div className={styles.personCard}>
       <div className={styles.personHead}>
-        <div className={styles.personAvatar}>{s.name.slice(-2)}</div>
+        <StudentAvatar id={s.id} name={s.name}>
+          <div className={styles.personAvatar}>{s.name.slice(-2)}</div>
+        </StudentAvatar>
         <div className={styles.personMain}>
           <div className={styles.personName}>
             {s.name} <span className={styles.muted}>{s.id}</span>
@@ -756,6 +763,8 @@ function CourseDetail(props: {
   // 센스쿨 계정: 한 학생이라도 있을 때만 열과 복사 단추를 둔다
   const anySen = showSenColumn(c.students);
   const senCp = senCopy(c.students);
+  // 사진 칸도 한 학생이라도 사진이 있을 때만(이름 앞)
+  const anyPhoto = usePhotoColumn(c.students.map((s) => s.id));
   const byClass: { [cls: number]: number } = {};
   c.students.forEach((s) => (byClass[s.cls] = (byClass[s.cls] || 0) + 1));
   const name = `${c.subject} (${courseLabel(c)})`;
@@ -819,7 +828,7 @@ function CourseDetail(props: {
         <table className={styles.table}>
           <thead>
             <tr>
-              {courseListHead(c.students).map((h) => (
+              {courseListHead(c.students, anyPhoto).map((h) => (
                 <th key={h}>{h}</th>
               ))}
             </tr>
@@ -829,6 +838,7 @@ function CourseDetail(props: {
               <tr key={s.id}>
                 <td className={styles.muted}>{i + 1}</td>
                 <td>{s.id}</td>
+                {anyPhoto && <PhotoCell id={s.id} name={s.name} />}
                 <td>
                   <button type="button" className={styles.linkBtn} onClick={() => props.openStudent(s)}>
                     {s.name}

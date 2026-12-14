@@ -12,6 +12,7 @@ import { KeyBook } from '../src/keys';
 import { createServer } from '../src/server';
 import { createHash } from 'crypto';
 import { OPS, TEACHER_KEY_OPS, opAllowed, findOp, decodeFiles, parseClass, pickHomeroom, pickStudents, reportMatrix, gridRows, UPLOAD_BODY_MAX } from '../src/ops';
+import { toolsOf } from '../src/mcp';
 import { DATA_ERROR_TTL_MS, buildCtx, dataTtl, featureOpen, forgetAppData, ICtx, needRoster } from '../src/context';
 import type { IAppConfig, IAppData } from '../../src/webparts/reportSorter/services/config';
 
@@ -139,6 +140,11 @@ test('작업 이름이 겹치지 않고, 쓰기 작업은 표시됨', () => {
   const names = OPS.map((o) => o.name);
   assert.equal(new Set(names).size, names.length);
   for (const n of ['send-chat', 'poll-vote', 'circular-confirm', 'room-book', 'room-cancel', 'admin-key-revoke']) assert.equal(findOp(n)!.write, true, n);
+});
+
+test('학생 사진은 API 작업·MCP 도구로 열지 않음', () => {
+  const text = JSON.stringify(OPS) + JSON.stringify(toolsOf(OPS as never));
+  assert.doesNotMatch(text, /사진|photo|thumbnail/i);
 });
 
 async function withServer(fn: (base: string, calls: { op: string; args: unknown }[]) => Promise<void>, kind: 'admin' | 'teacher' = 'teacher', reject?: string): Promise<void> {
