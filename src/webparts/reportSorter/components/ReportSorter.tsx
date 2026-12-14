@@ -112,7 +112,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     icon: '📚',
     title: '수업·분반 조회',
     who: '모든 선생님',
-    desc: '학생별 시간표, 반별 수업, 분반(이동반) 명단을 찾아보고 학생 이름·계정을 한 번에 복사합니다.',
+    desc: '학생별 시간표, 반별 수업, 분반(이동반) 명단을 찾아보고 학생 이름·MS 계정을 한 번에 복사합니다.',
     color: '#b0480f'
   },
   {

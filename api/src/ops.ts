@@ -387,7 +387,7 @@ function courseOut(c: ICourse, withStudents: boolean): Record<string, unknown> {
     room: c.room,
     students: c.students.length,
     classes: classSpread(c).map((x) => `${x.grade}-${x.cls}(${x.n}명)`),
-    ...(withStudents ? { roster: c.students.slice().sort((a, b) => (a.id < b.id ? -1 : 1)).map((s) => ({ id: s.id, name: s.name, email: s.email })) } : {})
+    ...(withStudents ? { roster: c.students.slice().sort((a, b) => (a.id < b.id ? -1 : 1)).map((s) => ({ id: s.id, name: s.name, email: s.email, ...(s.senAccount ? { senAccount: s.senAccount } : {}) })) } : {})
   };
 }
 
@@ -447,7 +447,7 @@ export const OPS: IOp[] = [
   },
   {
     name: 'students',
-    summary: '학생 찾기(이름 일부 또는 학년·반). 학생 통합 자료 기준',
+    summary: '학생 찾기(이름 일부 또는 학년·반). 학생 통합 자료 기준. email=MS 계정, senAccount=센스쿨 계정(있을 때만)',
     level: 'teacher',
     feature: 'lookup',
     params: {
@@ -464,7 +464,7 @@ export const OPS: IOp[] = [
       return ctx.data.students
         .filter((s) => (!q || s.name.indexOf(q) >= 0) && (grade === undefined || s.grade === grade) && (cls === undefined || s.cls === cls))
         .slice(0, 200)
-        .map((s) => ({ grade: s.grade, cls: s.cls, num: s.num, name: s.name, email: s.email }));
+        .map((s) => ({ grade: s.grade, cls: s.cls, num: s.num, name: s.name, email: s.email, ...(s.senAccount ? { senAccount: s.senAccount } : {}) }));
     }
   },
   {
@@ -855,18 +855,18 @@ export const OPS: IOp[] = [
   },
   {
     name: 'my-class',
-    summary: '내 담임 반 학생 명단',
+    summary: '내 담임 반 학생 명단. email=MS 계정, senAccount=센스쿨 계정(있을 때만)',
     level: 'teacher',
     run: async (ctx) => {
       needRoster(ctx, 'homerooms');
       if (!ctx.access.myClasses.length) throw new ApiError(404, '담임 반이 없습니다.');
       // 앱 우리 반과 같게: 학적변동(전입·전출)을 반영하고, 명단에 계정이 없는 학생은 학교 계정에서 찾는다
-      const out: { grade: number; cls: number; num: number; name: string; email?: string; acctFound?: boolean }[] = [];
+      const out: { grade: number; cls: number; num: number; name: string; email?: string; senAccount?: string; acctFound?: boolean }[] = [];
       const notes: string[] = [];
       for (const k of ctx.access.myClasses) {
         const [g, c] = k.split('-').map(Number);
         const r = await classRoster(ctx, g, c);
-        r.list.forEach((s) => out.push({ grade: s.grade, cls: s.cls, num: s.num, name: s.name, email: s.email, ...(s.acctFound ? { acctFound: true } : {}) }));
+        r.list.forEach((s) => out.push({ grade: s.grade, cls: s.cls, num: s.num, name: s.name, email: s.email, ...(s.senAccount ? { senAccount: s.senAccount } : {}), ...(s.acctFound ? { acctFound: true } : {}) }));
         r.notes.forEach((n) => notes.indexOf(n) < 0 && notes.push(n));
       }
       return notes.length ? { students: out, notes } : out;

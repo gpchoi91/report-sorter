@@ -54,7 +54,7 @@ describe('전체 재학생 엑셀', () => {
     const x = r[0];
     expect(x[col('학번')]).toBe('10101');
     expect(x[col('담임')]).toBe('박담임');
-    expect(x[col('학생 계정')]).toBe('a@s.kr');
+    expect(x[col('MS 계정')]).toBe('a@s.kr');
     expect(x[col('생년월일')]).toBe('2010.01.02.');
     expect(x[col('학생 전화')]).toBe('010-1');
     expect(x[col('보호자 전화')]).toBe('010-2');

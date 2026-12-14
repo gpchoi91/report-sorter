@@ -103,9 +103,9 @@ describe('새 학년도: 검사', () => {
     const issues = checkStudents(r.list);
     const texts = issues.map((i) => i.text).join('\n');
     expect(texts).toMatch(/같은 학번/);
-    expect(texts).toMatch(/같은 계정 메일/);
+    expect(texts).toMatch(/같은 MS 계정/);
     expect(texts).toMatch(/메일 모양/);
-    expect(texts).toMatch(/계정 메일이 없는 학생이 1명/);
+    expect(texts).toMatch(/MS 계정이 없는 학생이 1명/);
     expect(issues.filter((i) => i.level === 'error').length).toBe(3);
   });
   it('이름·생년월일이 같은 다른 학번은 경고', () => {

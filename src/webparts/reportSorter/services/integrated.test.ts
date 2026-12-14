@@ -113,9 +113,9 @@ describe('통합 자료: 읽기 점검(리뷰 R1·R5·R7·R9)', () => {
   });
 
   it("'학생' 시트에 계정·동아리 열이 없으면 알린다(읽기는 그대로)", () => {
-    const w = studentSheetWarnings([['학번', '학년', '반', '번호', '이름', 'MS 계정'], ['10101', 1, 1, 1, '가', 'a@x']]);
+    const w = studentSheetWarnings([['학번', '학년', '반', '번호', '이름', '메모'], ['10101', 1, 1, 1, '가', 'a@x']]);
     expect(w.length).toBe(2);
-    expect(w[0]).toContain("'계정' 열");
+    expect(w[0]).toContain("'MS 계정' 열");
     expect(w[1]).toContain("'동아리' 열");
     expect(studentSheetWarnings(STUDENT)).toEqual([]);
   });

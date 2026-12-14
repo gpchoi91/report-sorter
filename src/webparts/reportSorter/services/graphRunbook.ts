@@ -10,7 +10,7 @@
  */
 import { AU_MARK } from './classPassword';
 import { CAL_FILE } from './schoolCal';
-import { SETTINGS_FILE } from './config';
+import { LEGACY_CONFIG_VALUES, SETTINGS_FILE } from './config';
 import { DUTY_KINDS, KIND_SHEET_ROWS, TEACHER_SHEET, dutyFileOf } from './duty';
 import { IN_KINDS, OUT_KINDS } from './enrollment';
 
@@ -24,7 +24,7 @@ export const GRAD_FILE = '졸업생 계정 정리.json';
 
 export const GRAPH_RUNBOOK_NAME = 'rs-graph-tasks';
 /** 메일 그룹 runbook(1~5)과 겹치지 않게 6부터 */
-export const GRAPH_RUNBOOK_VERSION = 13;
+export const GRAPH_RUNBOOK_VERSION = 14;
 
 const SCRIPT = String.raw`<#
   __NAME__  RS_RUNBOOK_VERSION=__VERSION__
@@ -117,7 +117,10 @@ function Invoke-Api([string]$method, [string]$url, $body, [string]$res, [hashtab
     try {
       $r = Invoke-WebRequest @p
       $txt = ''
-      if ($null -ne $r.Content) {
+      # read the bytes as UTF-8: PowerShell 5.1 decodes a body without a charset (a stored JSON file) as ISO-8859-1,
+      # which broke Korean names in the carried-over run history (and broke them again on every run)
+      try { if ($r.RawContentStream) { $ms = New-Object IO.MemoryStream; $r.RawContentStream.Position = 0; $r.RawContentStream.CopyTo($ms); $txt = [Text.Encoding]::UTF8.GetString($ms.ToArray()) } } catch { $txt = '' }
+      if (-not $txt -and $null -ne $r.Content) {
         if ($r.Content -is [byte[]]) { $txt = [Text.Encoding]::UTF8.GetString($r.Content) } else { $txt = [string]$r.Content }
       }
       if ($txt.Length -gt 0 -and [int][char]$txt[0] -eq 65279) { $txt = $txt.Substring(1) }
@@ -233,7 +236,8 @@ function Read-JsonFile([string]$folderId, [string]$name) {
 
 function Write-JsonFile([string]$folderId, [string]$name, $obj) {
   $json = $obj | ConvertTo-Json -Depth 10 -Compress
-  $r = Invoke-Api 'PUT' ($GRAPH + '/v1.0' + (Item-Path $folderId $name) + ':/content') $json $GRAPH @{ 'Content-Type' = 'application/json' }
+  # UTF-8 bytes with the charset named, so readers do not guess another encoding
+  $r = Invoke-Api 'PUT' ($GRAPH + '/v1.0' + (Item-Path $folderId $name) + ':/content') $json $GRAPH @{ 'Content-Type' = 'application/json; charset=utf-8' }
   if ($r.s -ge 400 -or $r.s -eq 0) { throw ('write ' + $name + ': ' + $r.s + ' ' + $r.e) }
 }
 
@@ -1062,7 +1066,7 @@ function Roster-Rows($used) {
       elseif ($t -eq $RW.cls -and -not $f.ContainsKey('c')) { $f.c = $c }
       elseif ($t -eq $RW.num -and -not $f.ContainsKey('n')) { $f.n = $c }
       elseif (($t -eq $RW.name2 -or $t -eq $RW.name) -and -not $f.ContainsKey('nm')) { $f.nm = $c }
-      elseif (($t -eq $RW.acct -or $t -eq $RW.mail) -and -not $f.ContainsKey('e')) { $f.e = $c }
+      elseif (($t -eq $RW.acctMs -or $t -eq $RW.acct -or $t -eq $RW.mail) -and -not $f.ContainsKey('e')) { $f.e = $c }
     }
     if ($f.ContainsKey('g') -and $f.ContainsKey('c') -and $f.ContainsKey('n') -and $f.ContainsKey('nm')) { $hr = $r; $ci = $f }
   }
@@ -1108,11 +1112,21 @@ function Find-StudentAcct([string]$id, [string]$name, $rows) {
   return [string]$hit[0].userPrincipalName
 }
 
+# a roster file saved before the switch to the integrated file: never read or write it (only its name is looked at)
+$LG = (ConvertFrom-Json -InputObject (K '__K_LEGACY__'))
+function Is-LegacyRoster($rf) {
+  if (@($LG.sheets) -contains ([string]$rf.sheet).Trim()) { return $true }
+  $m = G 'GET' ('/drives/' + $rf.driveId + '/items/' + $rf.itemId + '?$select=name') $null
+  if ($m.s -eq 200 -and $m.b -and (@($LG.files) -contains ([string]$m.b.name).Trim())) { return $true }
+  return $false
+}
+
 function Task-Roster($inp) {
   $rf = $script:cfg.rosterFile
   $ef = $script:cfg.enrollFile
   if (-not $rf -or -not $rf.driveId -or -not $rf.itemId -or -not $rf.sheet) { return @{ ok = $false; error = 'no roster file' } }
   if (-not $ef -or -not $ef.driveId -or -not $ef.itemId) { return @{ ok = $false; error = 'no enroll file' } }
+  if (Is-LegacyRoster $rf) { return @{ ok = $false; error = 'legacy roster file' } }
   $force = $false
   try { if ($inp -and $inp.force -eq $true) { $force = $true } } catch { $force = $false }
   $year = School-Year
@@ -1446,8 +1460,15 @@ export const RUNBOOK_TEXT: { [k: string]: string } = {
     grade: '학년',
     cls: '반',
     num: '번호',
+    // 'MS 계정'(새 머리글, 공백 없이 비교)과 예전 머리글 '계정'을 모두 안다. '센스쿨 계정' 열은 읽지도 쓰지도 않는다(줄 넣기·빼기는 줄 단위라 그대로)
+    acctMs: 'MS계정',
     acct: '계정',
     mail: '이메일'
+  }),
+  // 옛 파일 알아보기 전용(config.LEGACY_CONFIG_VALUES에서 만듦): 실행기에 옛 파일이 저장되어 있으면 고치지 않는다
+  LEGACY: JSON.stringify({
+    files: LEGACY_CONFIG_VALUES.filter((v) => /\.xlsx$/i.test(v)).map((v) => v.slice(v.lastIndexOf('/') + 1)).filter((n, i, a) => a.indexOf(n) === i && !/통합 자료\.xlsx$/.test(n)),
+    sheets: LEGACY_CONFIG_VALUES.filter((v) => !/\.xlsx$/i.test(v))
   })
 };
 

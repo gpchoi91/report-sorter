@@ -56,6 +56,8 @@ const ALIAS = {
   num: ['번호', '번'],
   name: ['이름', '성명', '학생명', '학생이름'],
   email: ['계정', '이메일', '메일', 'email', 'e-mail', 'ms계정', '학생계정', '계정이메일', '학생이메일', 'm365계정', '아이디'],
+  /** SEN스쿨 아이디(비밀번호는 받지도 적지도 않음) */
+  sen: ['센스쿨계정', 'sen스쿨계정', '센스쿨', 'sen스쿨', '센스쿨아이디', 'sen스쿨아이디'],
   birth: ['생년월일', '생일', '출생일'],
   phone: ['학생전화', '학생전화번호', '학생연락처', '학생휴대폰', '휴대폰', '휴대전화', '전화번호', '연락처', '핸드폰'],
   parentPhone: ['보호자전화', '보호자연락처', '보호자휴대폰', '보호자전화번호', '학부모전화', '학부모연락처', '부모연락처', '보호자'],
@@ -237,7 +239,8 @@ export function readStudents(rows: string[][]): { list: INyStudent[]; issues: IN
     birth: colOf(H, 'birth'),
     phone: colOf(H, 'phone'),
     parentPhone: colOf(H, 'parentPhone'),
-    club: colOf(H, 'club')
+    club: colOf(H, 'club'),
+    sen: colOf(H, 'sen')
   };
   // 나이스 명단은 '학적상태'·'비고' 열에 전출·휴학을 적기도 한다
   // 학적상태 계열 열은 낱말이 들어 있으면, '비고'는 전출·자퇴 등으로 시작할 때만 본다('체육 면제', '작년에 전학 옴'은 아님)
@@ -283,6 +286,8 @@ export function readStudents(rows: string[][]): { list: INyStudent[]; issues: IN
       name,
       id,
       email: at(c.email) || undefined,
+      // 센스쿨 계정 칸은 없거나 비어도 된다(학기 초에 받음)
+      ...(at(c.sen) ? { senAccount: at(c.sen) } : {}),
       birth: birthText(at(c.birth)) || undefined,
       phone: phoneText(at(c.phone)) || undefined,
       parentPhone: /\d{3,}/.test(pp) ? phoneText(pp) : undefined,
@@ -441,13 +446,13 @@ export function checkStudents(list: INyStudent[]): INyIssue[] {
     out.push({
       level: 'error',
       kind: 'student',
-      text: `같은 계정 메일을 두 학생이 함께 씁니다: ${mails.slice(0, 5).map((g) => `${g[0].email}(${g.map((s) => s.id).join('·')})`).join(', ')}${mails.length > 5 ? ` 외 ${mails.length - 5}개` : ''}`,
+      text: `같은 MS 계정을 두 학생이 함께 씁니다: ${mails.slice(0, 5).map((g) => `${g[0].email}(${g.map((s) => s.id).join('·')})`).join(', ')}${mails.length > 5 ? ` 외 ${mails.length - 5}개` : ''}`,
       rows: ([] as number[]).concat(...mails.map((g) => g.map((s) => s.row)))
     });
   const badMail = list.filter((s) => s.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s.email));
-  if (badMail.length) out.push({ level: 'error', kind: 'student', text: `계정 메일 모양이 아닌 칸이 ${badMail.length}개 있습니다.`, rows: badMail.map((s) => s.row) });
+  if (badMail.length) out.push({ level: 'error', kind: 'student', text: `MS 계정 칸에 메일 모양이 아닌 값이 ${badMail.length}개 있습니다.`, rows: badMail.map((s) => s.row) });
   const noMail = list.filter((s) => !s.email);
-  if (noMail.length) out.push({ level: 'warn', kind: 'student', text: `계정 메일이 없는 학생이 ${noMail.length}명 있습니다. 보고서 분류는 되지만 학생 계정 연결은 빠집니다.`, rows: noMail.map((s) => s.row) });
+  if (noMail.length) out.push({ level: 'warn', kind: 'student', text: `MS 계정이 없는 학생이 ${noMail.length}명 있습니다. 보고서 분류는 되지만 학생 계정 연결은 빠집니다.`, rows: noMail.map((s) => s.row) });
   // 같은 이름 + 같은 생년월일인데 학번이 다르면 같은 학생이 두 번 들어갔을 수 있다
   const twins = dupGroups(list, (s) => (s.birth ? `${s.name.replace(/\s/g, '')}|${s.birth}` : ''));
   if (twins.length)
@@ -774,7 +779,8 @@ export function rowsForSheet(target: string[], records: INyRecord[]): INyRows {
   );
   cols.forEach((c, i) => {
     if (c.pii) pii.push(target[i]);
-    else if (c.n && !c.used && records.length) blank.push(target[i]);
+    // 센스쿨 계정은 받기 전(2월)이면 모두 비어 있는 것이 보통이라 '비워집니다'로 알리지 않는다
+    else if (c.n && !c.used && records.length && c.field !== 'sen') blank.push(target[i]);
   });
   return { rows, blank, pii };
 }
@@ -800,12 +806,14 @@ export function keptClub(keep: IClubKeep | undefined, id: string, name: string):
  * 학번과 이름이 같은 학생의 지금 동아리를 그대로 남긴다. 빈 칸은 '아직 정하지 않음'이라
  * 전입생만 더해 다시 올려도 앱에서 넣은 동아리가 지워지지 않게 한다(일부러 빼려면 앱의 동아리 고치기에서).
  */
-export function studentRecords(list: INyStudent[], keepClubs?: IClubKeep): INyRecord[] {
+export function studentRecords(list: INyStudent[], keepClubs?: IClubKeep, keepSen?: ISenKeep): INyRecord[] {
   return list
     .slice()
     .sort((a, b) => a.grade - b.grade || a.cls - b.cls || a.num - b.num)
     .map((s) => {
-      const known: INyRecord['known'] = { id: s.id, grade: s.grade, cls: s.cls, num: s.num, name: s.name, email: s.email || '' };
+      // 센스쿨 계정: 올린 칸이 비었으면 같은 학년도 같은 학번·이름 학생의 지금 값을 그대로(칸이 밀리지 않게 늘 known에 둔다)
+      const sen = s.senAccount || keptSen(keepSen, s.id, s.name);
+      const known: INyRecord['known'] = { id: s.id, grade: s.grade, cls: s.cls, num: s.num, name: s.name, email: s.email || '', sen };
       if (s.club) known.club = s.club;
       else {
         const keep = keptClub(keepClubs, s.id, s.name);
@@ -813,6 +821,34 @@ export function studentRecords(list: INyStudent[], keepClubs?: IClubKeep): INyRe
       }
       return { known, raw: s.raw };
     });
+}
+
+/** 학번 → 그 학번 학생들의 이름·센스쿨 계정(같은 학번이 둘 이상이면 이름으로 가린다) */
+export type ISenKeep = { [id: string]: { name: string; sen: string }[] };
+
+/** keep에서 학번과 이름이 같은 학생 한 명의 센스쿨 계정(없거나 둘 이상이면 빈 글자) */
+export function keptSen(keep: ISenKeep | undefined, id: string, name: string): string {
+  const list = keep ? keep[id] || [] : [];
+  const sq = (v: string): string => String(v || '').replace(/\s/g, '');
+  const hit = list.filter((k) => sq(k.name) === sq(name) && k.sen);
+  return hit.length === 1 ? hit[0].sen : '';
+}
+
+/** 지금 '학생' 시트 줄에서 학번 → 이름·센스쿨 계정(칸이 찬 학생만). 같은 학년도 명단을 다시 올릴 때 빈 칸을 지우지 않게 쓴다 */
+export function senInStudentSheet(rows: string[][]): ISenKeep {
+  const out: ISenKeep = {};
+  readStudents(rows).list.forEach((s) => {
+    if (s.senAccount) (out[s.id] = out[s.id] || []).push({ name: s.name, sen: s.senAccount });
+  });
+  return out;
+}
+
+/**
+ * 학번과 센스쿨 계정만 있는 시트(학기 중 다시 올리기, 3월에 받은 SEN스쿨 아이디)의 머리글 줄(없으면 -1).
+ * 이름·학년·반·번호·MS 계정은 함께 있어도 되고, 생년월일·전화·동아리가 있으면 이 모양으로 보지 않는다.
+ */
+export function senSheetHeader(rows: string[][]): number {
+  return headerRow(rows, (h) => has(h, 'id') && has(h, 'sen') && !has(h, 'birth') && !has(h, 'phone') && !has(h, 'parentPhone') && !has(h, 'club') && !hasAll(h, ['개설강의실']));
 }
 
 /** members(학번·이름·동아리) → IClubKeep(동아리가 있는 학생만) */

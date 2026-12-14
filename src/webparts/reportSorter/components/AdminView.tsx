@@ -1151,7 +1151,7 @@ function FilesTab(props: IProps): React.ReactElement {
   const [draft, setDraft] = React.useState<{ [k: string]: string }>({});
   const [check, setCheck] = React.useState<{ [k: string]: { busy?: boolean; ok?: boolean; text?: string; warn?: string[] } }>({});
   const [save, st] = useSaver(props);
-  // 학생 통합 자료 알림(계정·동아리 열 없음, 수강 학년도 빈칸)과 두 파일 중 하나만 링크인 경우는 맨 위 노란 막대로
+  // 학생 통합 자료 알림(MS 계정·동아리 열 없음, 수강 학년도 빈칸)과 두 파일 중 하나만 링크인 경우는 맨 위 노란 막대로
   const topWarn = (data.rosterWarnings || []).concat(oneLinkedWarning(config, data.settings) || []);
 
   React.useEffect(() => {
@@ -1194,7 +1194,7 @@ function FilesTab(props: IProps): React.ReactElement {
           const enCount = eh < 0 ? 0 : en.slice(eh + 1).filter((r) => r.some((v) => String(v).trim())).length;
           const noMail = stu.filter((x) => !x.email).length;
           const club = stu.filter((x) => !!x.club).length;
-          // '계정'·'동아리' 열이 없거나 수강 학년도 칸이 비었으면 읽기는 되지만 노란 막대로 함께 알린다(앱 읽기와 같은 문구)
+          // 'MS 계정'·'동아리' 열이 없거나 수강 학년도 칸이 비었으면 읽기는 되지만 노란 막대로 함께 알린다(앱 읽기와 같은 문구)
           const headWarn = rosterWarningsOf(config, stRows, en);
           if (headWarn.length) warn = headWarn;
           text = `정상: 담임 ${hr.length}명, 학생 ${stu.length}명(계정 빈칸 ${noMail}명, 동아리 적힌 학생 ${club}명), 수강 시트 ${enCount}줄${eh < 0 ? "(머리글 '반·번호·성명·개설강의실'을 찾지 못함)" : ''}`;

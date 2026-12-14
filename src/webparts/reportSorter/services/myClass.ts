@@ -153,7 +153,7 @@ export function parseStudentDetails(rows: Cell[][]): { list: IStudentDetail[]; w
     num: col(H, '번호'),
     name: col(H, '이름', '성명', '학생 이름'),
     id: col(H, '학번'),
-    email: col(H, '계정', '이메일', '학생 계정', '메일'),
+    email: col(H, 'MS 계정', '계정', '이메일', '학생 계정', '메일'),
     birth: col(H, '생년월일', '생일'),
     phone: col(H, '학생 전화', '학생 연락처', '학생 휴대전화', '휴대전화', '휴대폰', '전화번호', '연락처'),
     parent: col(H, '보호자 전화', '보호자 연락처', '보호자 휴대전화', '학부모 전화', '학부모 연락처', '부모 연락처'),
@@ -246,6 +246,8 @@ export interface IClassStudent extends IStudentDetail {
   coming?: IRosterChange;
   /** 명단에 계정이 없어 학교 계정에서 찾아 붙인 주소 */
   acctFound?: boolean;
+  /** 센스쿨 계정 아이디(학생 통합 자료 '학생' 시트, 받기 전이면 없음) */
+  senAccount?: string;
 }
 
 export interface IRosterChange {
@@ -437,7 +439,7 @@ export function mergeClassStudents(roster: IStudent[], details: IStudentDetail[]
     const id = toStudentId(s);
     // 학번+이름이 같은 줄 먼저, 없으면 같은 학번 줄(이름 다름)
     const d = take((x) => x.id === id && squash(x.name) === squash(s.name)) || take((x) => x.id === id);
-    const base: IClassStudent = { id, grade, cls, num: s.num, name: s.name, email: s.email };
+    const base: IClassStudent = { id, grade, cls, num: s.num, name: s.name, email: s.email, ...(s.senAccount ? { senAccount: s.senAccount } : {}) };
     if (!d) return details ? { ...base, noDetail: true } : base;
     // 이름이 다르면 다른 학생일 수 있으니 상세(생년월일·전화)를 붙이지 않고 상세 줄을 따로 보여 줌
     if (squash(d.name) !== squash(s.name)) {

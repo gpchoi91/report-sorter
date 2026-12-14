@@ -588,11 +588,25 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
   const base = ctx.allStudents.filter((s) => showLeft || !s.left);
   const list = base.filter((s) => !q.trim() || s.name.indexOf(q.trim()) >= 0 || String(s.num) === q.trim());
   const soon = has ? upcomingBirthdays(students.filter((s) => !s.staleOf), new Date(), 7) : [];
+  // 센스쿨 계정은 한 학생이라도 있을 때만 칸을 둔다(받기 전이면 칸 없음)
+  const anySen = ctx.allStudents.some((s) => !!s.senAccount);
   const download = async (): Promise<void> => {
-    const rows = [['번호', '이름', '학번', '계정', '생년월일', '학생 전화', '보호자 전화', '동아리', '비고']].concat(
-      students.map((s) => [String(s.num), s.name, s.id, s.email || '', s.birth || '', s.phone || '', s.parentPhone || '', clubOf(s.id), s.note || ''])
+    const sen = students.some((s) => !!s.senAccount);
+    const rows = [['번호', '이름', '학번', 'MS 계정', ...(sen ? ['센스쿨 계정'] : []), '생년월일', '학생 전화', '보호자 전화', '동아리', '비고']].concat(
+      students.map((s) => [
+        String(s.num),
+        s.name,
+        s.id,
+        s.email || '',
+        ...(sen ? [s.senAccount || ''] : []),
+        s.birth || '',
+        s.phone || '',
+        s.parentPhone || '',
+        clubOf(s.id),
+        s.note || ''
+      ])
     );
-    const buf = await textWorkbook([{ name: `${hr.grade}-${hr.cls}`, rows, widths: [6, 10, 8, 26, 13, 15, 15, 16, 24] }]);
+    const buf = await textWorkbook([{ name: `${hr.grade}-${hr.cls}`, rows, widths: [6, 10, 8, 26, ...(sen ? [16] : []), 13, 15, 15, 16, 24] }]);
     saveBlob(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `${hr.grade}학년 ${hr.cls}반 학생 정보.xlsx`);
     audit('myclass', '학생 정보 내려받기', students.length, `${hr.grade}-${hr.cls}`);
   };
@@ -634,7 +648,7 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
       )}
       {detail.state === 'none' && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline>
-          학생 정보 파일이 아직 없어 번호·이름·계정만 보입니다. 생년월일·전화는 관리자가 학생 정보를 올리면 나타납니다. 학생 빼기·넣기는 지금도 할 수 있습니다.{' '}
+          학생 정보 파일이 아직 없어 번호·이름·MS 계정만 보입니다. 생년월일·전화는 관리자가 학생 정보를 올리면 나타납니다. 학생 빼기·넣기는 지금도 할 수 있습니다.{' '}
           <Link onClick={reload}>다시 불러오기</Link>
         </MessageBar>
       )}
@@ -682,7 +696,8 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
             <tr>
               <th>번호</th>
               <th>이름</th>
-              <th className={styles.hideSm}>계정</th>
+              <th className={styles.hideSm}>MS 계정</th>
+              {anySen && <th className={styles.hideSm}>센스쿨 계정</th>}
               {has && <th>생년월일</th>}
               {has && <th>학생 전화</th>}
               {has && <th>보호자 전화</th>}
@@ -711,6 +726,7 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
                   <td className={styles.hideSm} style={{ overflowWrap: 'anywhere' }}>
                     {s.email || <span className={styles.muted}>—</span>}
                   </td>
+                  {anySen && <td className={styles.hideSm}>{s.senAccount || ''}</td>}
                   {has && <td>{s.birth || <span className={styles.muted}>—</span>}</td>}
                   {has && <td style={{ whiteSpace: 'nowrap' }}>{s.phone ? <a href={telHref(s.phone)}>{s.phone}</a> : <span className={styles.muted}>—</span>}</td>}
                   {has && (

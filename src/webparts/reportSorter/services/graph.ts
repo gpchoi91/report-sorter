@@ -666,13 +666,23 @@ export class Graph {
   // ---------- 공유 링크로 폴더 찾기, 폴더 기준 파일 읽고 쓰기 ----------
 
   /** SharePoint 공유 링크 → 그 항목(드라이브 id, 항목 id) */
-  public async resolveShare(url: string): Promise<{ id: string; driveId: string; webUrl: string }> {
+  public async resolveShare(url: string): Promise<{ id: string; driveId: string; webUrl: string; name?: string; parentPath?: string }> {
     const b64 = btoa(unescape(encodeURIComponent(url))).replace(/=+$/, '').replace(/\//g, '_').replace(/\+/g, '-');
-    const it = await this.call<{ id: string; webUrl: string; parentReference: { driveId: string } }>(
+    const it = await this.call<{ id: string; webUrl: string; name?: string; parentReference: { driveId: string; path?: string } }>(
       'GET',
-      `/shares/u!${b64}/driveItem?$select=id,webUrl,parentReference`
+      `/shares/u!${b64}/driveItem?$select=id,name,webUrl,parentReference`
     );
-    return { id: it.id, driveId: it.parentReference.driveId, webUrl: it.webUrl };
+    // 폴더 경로('문서' 기준): 옛 파일인지 알아보는 데만 쓴다
+    let parentPath: string | undefined;
+    const raw = it.parentReference && it.parentReference.path;
+    if (raw) {
+      try {
+        parentPath = decodeURIComponent(raw.replace(/^.*?root:/, ''));
+      } catch {
+        parentPath = raw.replace(/^.*?root:/, '');
+      }
+    }
+    return { id: it.id, driveId: it.parentReference.driveId, webUrl: it.webUrl, name: it.name, parentPath };
   }
 
   /** 폴더 안 상대 경로의 항목(없으면 undefined) */

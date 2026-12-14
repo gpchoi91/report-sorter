@@ -33,7 +33,10 @@ export interface ITTStudent {
   cls: number;
   num: number;
   name: string;
+  /** MS 계정 */
   email?: string;
+  /** 센스쿨 계정 아이디(없으면 비움) */
+  senAccount?: string;
   courses: ICourse[];
 }
 
@@ -226,8 +229,8 @@ export function buildTimetable(courseRows: Cell[][], enrollRows: Cell[][], roste
   const warnings: string[] = [];
 
   // 학번 → 학생 시트의 이름·계정. 수강 줄의 이름과 같을 때만 계정을 붙인다(번호가 밀린 줄에 남의 계정이 붙지 않게)
-  const rosterOf: { [id: string]: { name: string; email?: string } } = {};
-  for (const s of roster) rosterOf[toStudentId(s)] = { name: s.name, email: s.email };
+  const rosterOf: { [id: string]: { name: string; email?: string; senAccount?: string } } = {};
+  for (const s of roster) rosterOf[toStudentId(s)] = { name: s.name, email: s.email, senAccount: s.senAccount };
   const sq = (v: string): string => v.replace(/\s/g, '');
   /** 학번이 학생 시트에 있는데 이름이 달라 계정을 붙이지 않은 학생 */
   const nameDiff: string[] = [];
@@ -249,7 +252,10 @@ export function buildTimetable(courseRows: Cell[][], enrollRows: Cell[][], roste
     const id = toStudentId({ grade, cls, num: n });
     let s = byId[id];
     if (!s) {
-      s = { id, grade, cls, num: n, name, email: emailOf(id, name), courses: [] };
+      const email = emailOf(id, name);
+      // 센스쿨 계정도 MS 계정과 같은 규칙(학번·이름이 같을 때만)
+      const sen = rosterOf[id] && sq(rosterOf[id].name) === sq(name) ? rosterOf[id].senAccount : undefined;
+      s = { id, grade, cls, num: n, name, email, ...(sen ? { senAccount: sen } : {}), courses: [] };
       byId[id] = s;
       students.push(s);
     } else if (s.name.replace(/\s/g, '') !== name.replace(/\s/g, '')) {

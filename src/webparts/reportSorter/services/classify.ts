@@ -11,7 +11,10 @@ export interface IStudentRef {
 
 export interface IStudent extends IStudentRef {
   name: string;
+  /** MS 계정(학교 Microsoft 365 주소, 학생 시트 'MS 계정'·예전 '계정' 칸) */
   email?: string;
+  /** 센스쿨(SEN스쿨) 계정 아이디(학생 시트 '센스쿨 계정' 칸, 받기 전이면 없음). 비밀번호는 어디에도 두지 않는다 */
+  senAccount?: string;
   /** 학생 통합 자료 '학생' 시트의 동아리 칸(여러 개면 ', '로 이음, 정하기 전이면 없음) */
   club?: string;
 }

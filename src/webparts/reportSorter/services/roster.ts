@@ -24,9 +24,10 @@ export function findHeaderRow(rows: Cell[][], keywords: string[], maxScan: numbe
 }
 
 function colIndex(header: Cell[], ...names: string[]): number {
-  const texts = header.map((h) => str(h).replace(/\s/g, ''));
+  // 공백·영문 대소문자 차이는 같게 본다('MS 계정' = 'ms계정', 'SEN스쿨 계정' = 'sen스쿨계정')
+  const texts = header.map((h) => str(h).replace(/\s/g, '').toLowerCase());
   for (const n of names) {
-    const i = texts.indexOf(n.replace(/\s/g, ''));
+    const i = texts.indexOf(n.replace(/\s/g, '').toLowerCase());
     if (i >= 0) return i;
   }
   return -1;
@@ -79,11 +80,15 @@ function studentHeaderRow(rows: Cell[][]): number {
   return h;
 }
 
-const STUDENT_MAIL_HEAD = ['계정', '이메일', '학생 계정', '메일'];
+/** MS 계정(학교 Microsoft 365 주소). 새 머리글은 'MS 계정', 이미 올린 파일은 '계정' */
+export const STUDENT_MAIL_HEAD = ['MS 계정', '계정', '이메일', '학생 계정', '메일'];
+/** 센스쿨(SEN스쿨) 계정: 아이디만(비밀번호는 적지 않음). 없거나 비어 있으면 아직 받지 않은 것(알리지 않음) */
+export const STUDENT_SEN_HEAD = ['센스쿨 계정', 'SEN스쿨 계정', '센스쿨', 'SEN스쿨', '센스쿨 아이디', 'SEN스쿨 아이디'];
 const STUDENT_CLUB_HEAD = ['동아리', '동아리명'];
 
 /**
- * '학생' 시트에서 읽기는 되지만 알릴 것(막지 않음): 계정·동아리 열을 찾지 못함('MS 계정'처럼 머리글 이름이 바뀐 경우).
+ * '학생' 시트에서 읽기는 되지만 알릴 것(막지 않음): MS 계정·동아리 열을 찾지 못함(머리글 이름이 바뀐 경우).
+ * 센스쿨 계정 열은 없어도 알리지 않는다(아직 받지 않은 해).
  * 머리글을 못 찾으면 빈 목록(그때는 parseStudents가 오류)
  */
 export function studentSheetWarnings(rows: Cell[][]): string[] {
@@ -92,14 +97,15 @@ export function studentSheetWarnings(rows: Cell[][]): string[] {
   const header = rows[h];
   const out: string[] = [];
   if (colIndex(header, ...STUDENT_MAIL_HEAD) < 0)
-    out.push(`'계정' 열을 찾지 못해 학생 계정 주소가 모두 빈칸으로 보입니다. 머리글 이름을 '계정'으로 고쳐 주세요.`);
+    out.push(`'MS 계정' 열을 찾지 못해 학생 MS 계정 주소가 모두 빈칸으로 보입니다. 머리글 이름을 'MS 계정'으로 고쳐 주세요.`);
   if (colIndex(header, ...STUDENT_CLUB_HEAD) < 0)
     out.push(`'동아리' 열을 찾지 못해 동아리가 모두 빈칸으로 보이고 앱에서 동아리를 저장할 수 없습니다. 머리글에 '동아리' 열을 더하거나 이름을 '동아리'로 고쳐 주세요.`);
   return out;
 }
 
 /**
- * '학생' 시트: 학번 | 학년 | 반 | 번호 | 이름 | 계정 | 동아리 | 비고(학번·동아리·비고는 없어도 됨).
+ * '학생' 시트: 학번 | 학년 | 반 | 번호 | 이름 | MS 계정 | 센스쿨 계정 | 동아리 | 비고(학번·센스쿨 계정·동아리·비고는 없어도 됨).
+ * MS 계정 머리글은 예전 이름 '계정'도 읽는다.
  * 학년·반·번호가 비었으면 학번 5자리(10101)로 채운다. 빈 줄·학년·반·번호를 알 수 없는 줄은 건너뛴다.
  * 계정·동아리가 빈 학생은 email·club 없이 넣는다(계정이 아직 없는 전입생, 동아리를 정하기 전).
  */
@@ -114,6 +120,7 @@ export function parseStudents(rows: Cell[][]): IStudent[] {
   const nm = colIndex(header, '이름', '성명');
   const ei = colIndex(header, ...STUDENT_MAIL_HEAD);
   const ki = colIndex(header, ...STUDENT_CLUB_HEAD);
+  const si = colIndex(header, ...STUDENT_SEN_HEAD);
   const at = (row: Cell[], i: number): Cell => (i >= 0 ? row[i] : undefined);
   const out: IStudent[] = [];
   for (let r = h + 1; r < rows.length; r++) {
@@ -132,6 +139,8 @@ export function parseStudents(rows: Cell[][]): IStudent[] {
     const s: IStudent = { grade: g, cls: c, num: n, name, email: str(at(row, ei)) || undefined };
     const club = joinClubCell(splitClubCell(str(at(row, ki))));
     if (club) s.club = club;
+    const sen = str(at(row, si));
+    if (sen) s.senAccount = sen;
     out.push(s);
   }
   return out;

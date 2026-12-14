@@ -57,7 +57,7 @@ export async function classRoster(ctx: ICtx, grade: number, cls: number): Promis
     })
   );
   const out = withFoundAccounts(list, found)
-    .map((s) => ({ grade: s.grade, cls: s.cls, num: s.num, name: s.name, id: s.id, ...(s.email ? { email: s.email } : {}), ...(s.acctFound ? { acctFound: true } : {}) }))
+    .map((s) => ({ grade: s.grade, cls: s.cls, num: s.num, name: s.name, id: s.id, ...(s.email ? { email: s.email } : {}), ...(s.senAccount ? { senAccount: s.senAccount } : {}), ...(s.acctFound ? { acctFound: true } : {}) }))
     .sort((x, y) => x.num - y.num);
   const missing = out.filter((s) => !s.email).length;
   if (missing) notes.push(`학교 계정을 찾지 못한 학생 ${missing}명(email 없음): 관리자가 간편 관리센터 › 학적변동 계정에서 만들면 됩니다.`);

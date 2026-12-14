@@ -50,9 +50,10 @@ export const CENTER_BYTES_PER_JOB = 200 * 1024;
 export const DUTY_RUNBOOK_VERSION = 9;
 /**
  * 학생 명단 맞추기(roster)를 아는 runbook 버전. 통합 자료로 바꾸며 학생 파일·시트가 '대진고 학생 통합 자료' › '학생'이 되었고
- * 학번 칸 서식(@)을 보고 쓰므로 13부터(다시 준비해 저장해야 새 파일을 고침)
+ * 학번 칸 서식(@)을 보고 쓰므로 13부터(다시 준비해 저장해야 새 파일을 고침).
+ * 14: 'MS 계정' 머리글, 실행 기록 UTF-8(한글 이름 깨짐 고침), 저장된 옛 학생 파일은 고치지 않음
  */
-export const ROSTER_RUNBOOK_VERSION = 13;
+export const ROSTER_RUNBOOK_VERSION = 14;
 
 export type TaskKey = 'au' | 'folder' | 'graduates' | 'calendar' | 'duty' | 'roster' | 'center';
 export const TASK_KEYS: TaskKey[] = ['au', 'folder', 'graduates', 'calendar', 'duty', 'roster', 'center'];
@@ -694,6 +695,7 @@ export function taskErrorText(e?: string): string {
   if (/not a calendar/.test(m)) return '학사력 공개 일정 주소의 내용이 일정(ICS)이 아닙니다.';
   if (/unknown task/.test(m)) return "실행기에 올라간 실행 프로그램이 옛 버전이라 이 기능을 모릅니다. ② 예약 자동 작업의 '자동 작업 다시 준비하기'를 눌러 주세요(구독 소유자·전역 관리자).";
   if (/^no roster file/.test(m)) return "학생 통합 자료가 실행기에 저장되어 있지 않습니다. 관리 › 실행기 자동 작업에서 '저장'을 다시 눌러 주세요.";
+  if (/^legacy roster file/.test(m)) return "실행기에 통합 자료로 바꾸기 전의 옛 학생 파일이 저장되어 있어 아무것도 고치지 않았습니다(옛 파일은 읽지도 쓰지도 않음). 관리 › 실행기 자동 작업에서 '자동 작업 다시 준비하기'로 새 학생 통합 자료를 다시 저장해 주세요.";
   if (/^no enroll file/.test(m)) return "학적변동 엑셀이 실행기에 저장되어 있지 않습니다. 관리 › 실행기 자동 작업에서 '저장'을 다시 눌러 주세요.";
   if (/^no roster sheet/.test(m)) return "학생 통합 자료에 '학생' 시트가 없습니다(시트 이름이 바뀌었으면 관리 › 실행기 자동 작업에서 다시 저장).";
   if (/^roster sheet protected/.test(m)) return "학생 통합 자료 '학생' 시트 보호에 암호가 걸려 있어 풀지 못해 바꾸지 않았습니다. 엑셀에서 암호 없이 보호를 다시 걸거나 보호를 풀어 주세요.";

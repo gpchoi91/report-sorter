@@ -43,6 +43,7 @@ import {
   writeTaskVariable
 } from '../services/graphRunner';
 import { GRAPH_RUNBOOK_VERSION } from '../services/graphRunbook';
+import { repairDeep } from '../services/textRepair';
 import { ROLES } from '../services/classPassword';
 import { readAuWant, syncAuWant } from '../services/auWant';
 import { wantFromData } from './AdminPasswordAu';
@@ -130,7 +131,8 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     await Promise.all(
       TASK_META.filter((m) => m.scheduled).map((m) =>
         readJson<IResult>(graph, data.settingsLoc, resultFile(m.key))
-          .then((r) => (out[m.key] = r))
+          // 예전 실행기가 깨뜨려 저장한 한글(이름)을 되돌려 보인다(v14부터는 새로 깨지지 않음)
+          .then((r) => (out[m.key] = r ? repairDeep(r) : r))
           .catch(() => undefined)
       )
     );
@@ -481,7 +483,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
         enrollFileMoved ? '학적변동 엑셀 링크' : ''
       ].filter(Boolean);
   const metaDirty = diffs.length > 0;
-  // 통합 자료로 바꾸며 학생 명단 파일·시트가 바뀜: 다시 저장하기 전에는 실행기가 저장된 옛 파일을 계속 고친다
+  // 저장된 학생 명단 파일·시트가 지금과 다르거나 실행 프로그램이 옛 버전: 다시 저장하라고 알린다(옛 파일이면 v14 실행기는 고치지 않음)
   const rosterOld =
     !!saved &&
     !!saved.features.roster &&
@@ -491,9 +493,11 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   // 실행 프로그램이 새 버전이면 '자동 작업 다시 준비하기', 아니면 '켜기/끄기·요일·시각 저장'으로 파일 id를 다시 저장한다(한 막대에 단추 하나만)
   const rosterSaveButton = saved && saved.runbookVersion !== GRAPH_RUNBOOK_VERSION ? '자동 작업 다시 준비하기' : '켜기/끄기·요일·시각 저장';
   const rosterMovedText = rosterOld
-    ? `학생 명단 맞추기: 학생 명단 파일·시트가 '${STUDENT_FILE_NAME.replace(/\.xlsx$/, '')}' › '${config.studentSheet}' 시트로 바뀌었습니다. '${rosterSaveButton}'로 다시 저장하기 전까지 실행기는 저장된 옛 파일${
-        saved && saved.rosterFile && saved.rosterFile.sheet ? `('${saved.rosterFile.sheet}' 시트)` : ''
-      }을 계속 고칩니다.`
+    ? rosterFileMoved
+      ? `학생 명단 맞추기: 실행기에 저장된 학생 파일·시트${
+          saved && saved.rosterFile && saved.rosterFile.sheet ? `('${saved.rosterFile.sheet}' 시트)` : ''
+        }가 지금 '${STUDENT_FILE_NAME.replace(/\.xlsx$/, '')}' › '${config.studentSheet}' 시트와 다릅니다. '${rosterSaveButton}'로 다시 저장해 주세요. 저장된 파일이 통합 자료로 바꾸기 전의 옛 파일이면 실행기(v${ROSTER_RUNBOOK_VERSION}부터)는 아무것도 고치지 않습니다.`
+      : `학생 명단 맞추기: 실행 프로그램이 새 버전(v${ROSTER_RUNBOOK_VERSION})입니다('MS 계정' 머리글, 실행 기록 이름 깨짐 고침). '${rosterSaveButton}'로 다시 저장해 주세요.`
     : '';
   const dirty = !!draft && !!saved && (metaDirty || JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved)));
   useLeaveGuard(!!busy || dirty);
@@ -718,7 +722,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
                 )}
                 {m.key === 'roster' && (
                   <div className={styles.muted} style={{ marginTop: 6, wordBreak: 'keep-all' }}>
-                    학적변동 엑셀은 관리 › 파일·연결의 &apos;학적변동 엑셀&apos;, 학생 명단은 &apos;{FILE_LABEL.roster}&apos;의 &apos;{config.studentSheet}&apos; 시트입니다. 넣을 때는 같은 반 번호 순서 자리에 학번·학년·반·번호·이름·계정만 적고(동아리·비고는 비움), 지울 때는 그 줄을 지웁니다. 날짜가
+                    학적변동 엑셀은 관리 › 파일·연결의 &apos;학적변동 엑셀&apos;, 학생 명단은 &apos;{FILE_LABEL.roster}&apos;의 &apos;{config.studentSheet}&apos; 시트입니다. 넣을 때는 같은 반 번호 순서 자리에 학번·학년·반·번호·이름·MS 계정만 적고(센스쿨 계정·동아리·비고는 비움), 지울 때는 그 줄을 지웁니다. 날짜가
                     아직 오지 않은 기록과 휴학은 그대로 둡니다. 한 번에 많이 바뀌게 되면(넣기 20명·빼기 10명 넘게) 실수를 막으려고 멈춥니다.
                     {saved && (saved.runbookVersion || 0) < ROSTER_RUNBOOK_VERSION ? " '자동 작업 다시 준비하기'를 누른 뒤부터 켤 수 있습니다." : ''}
                   </div>
@@ -906,7 +910,7 @@ export function resultText(k: TaskKey, r: IResult): string {
       added || removed ? `명단에 넣음 ${added}명 · 뺌 ${removed}명` : failed ? '넣거나 빼지 못함' : '바꿀 것 없음(명단이 학적변동과 맞음)',
       num(r.kept) ? `휴학이라 그대로 둠 ${num(r.kept)}명` : '',
       num(r.future) ? `날짜가 아직 안 된 기록 ${num(r.future)}건` : '',
-      noAcct ? `학교 계정을 못 찾아 계정 칸을 비워 둠 ${noAcct}명` : '',
+      noAcct ? `학교 계정을 못 찾아 MS 계정 칸을 비워 둠 ${noAcct}명` : '',
       failed ? `실패 ${failed}건` : '',
       r.relockFailed ? "학생 시트 보호를 다시 걸지 못함(엑셀에서 시트 보호를 다시 걸어 주세요)" : ''
     ].filter(Boolean);
@@ -953,7 +957,7 @@ function ResultDetail(p: { k: TaskKey; r: IResult }): React.ReactElement | null 
     const list = (x: unknown): string[] => (Array.isArray(x) ? (x as unknown[]).map(String) : []);
     if (list(r.added).length) lines.push(`명단에 넣은 학생: ${list(r.added).join(', ')}`);
     if (list(r.removed).length) lines.push(`명단에서 뺀 학생: ${list(r.removed).join(', ')}`);
-    if (list(r.noAccount).length) lines.push(`학교 계정을 못 찾은 학생: ${list(r.noAccount).join(', ')}(계정을 만든 뒤 학생 통합 자료 '학생' 시트의 '계정' 칸에 적어 주세요)`);
+    if (list(r.noAccount).length) lines.push(`학교 계정을 못 찾은 학생: ${list(r.noAccount).join(', ')}(계정을 만든 뒤 학생 통합 자료 '학생' 시트의 'MS 계정' 칸에 적어 주세요)`);
     const hasNow = list(r.added).length + list(r.removed).length > 0;
     ((Array.isArray(r.history) ? r.history : []) as { at?: string; added?: string[]; removed?: string[] }[]).slice(hasNow ? 1 : 0, hasNow ? 6 : 5).forEach((h) => {
       if (h && h.at) lines.push(`예전 ${stamp(h.at)}: 넣음 ${list(h.added).join(', ') || '없음'} / 뺌 ${list(h.removed).join(', ') || '없음'}`);

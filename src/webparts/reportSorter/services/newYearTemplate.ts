@@ -12,7 +12,7 @@ export const TEMPLATE_KINDS: NyTemplateKind[] = ['homeroom', 'student', 'course'
 
 export const DEFAULT_HEADERS: Record<NyKind, string[]> = {
   homeroom: ['학년', '반', '담임', '담임 이메일'],
-  student: ['학번', '학년', '반', '번호', '이름', '계정', '동아리', '비고', '생년월일', '학생 전화', '보호자 전화'],
+  student: ['학번', '학년', '반', '번호', '이름', 'MS 계정', '센스쿨 계정', '동아리', '비고', '생년월일', '학생 전화', '보호자 전화'],
   course: ['학년', '블록', '이동반', '과목명', '약칭', '교사', '수강 인원', '비고', '확인', '개설강의실', '개설과목', '표시 과목'],
   enroll: ['학년도', '학기', '계열/학년/학과', '반', '번호', '성명', '편제명', '개설과목(학점)', '개설강의실'],
   clubList: CLUB_LIST_HEADERS,
@@ -51,7 +51,8 @@ const HELP: Record<NyTemplateKind, string[]> = {
   ],
   student: [
     '한 줄에 학생 한 명씩 적습니다. 학년·반·번호는 숫자만 적습니다. 학번은 5자리 글자(예: 10101)로 적습니다.',
-    '계정은 학생 Microsoft 365 계정 메일입니다. 아직 계정이 없는 학생은 비워 둡니다. 같은 계정이 두 번 나오면 바꾸기가 막힙니다.',
+    'MS 계정: 26_학번@daejin.sen.hs.kr 형식. 학생 Microsoft 365 계정 메일입니다. 아직 계정이 없는 학생은 비워 둡니다. 같은 계정이 두 번 나오면 바꾸기가 막힙니다.',
+    '센스쿨 계정: 학기 초에 받은 센스쿨 아이디. 아직 없으면 비워 둡니다. 비밀번호는 적지 않습니다. 같은 학년도 명단을 다시 올릴 때 비워 두면 지금 값을 지우지 않습니다.',
     "동아리는 정해지면 적습니다(3월 말 등). 아직 정하지 않았으면 비워 둡니다. 두 동아리면 쉼표로 이어 적습니다(예: 축구부, 과학반). 나중에 동아리를 채워 같은 파일을 다시 올리면 그대로 바뀝니다. 같은 학년도 명단을 다시 올릴 때 비워 두면 지금 동아리를 지우지 않습니다.",
     "생년월일·학생 전화·보호자 전화는 적어도 됩니다. 담임 선생님의 '우리 반' 화면용 학생 정보 파일(앱 설정 폴더, 선생님들이 열람)에만 저장되고, 학생 통합 자료와 설정 파일에는 저장되지 않습니다. 없으면 비워 둡니다.",
     '전출·자퇴한 학생은 넣지 않습니다.',
@@ -151,6 +152,12 @@ export function mergeHeaderInfo(kind: 'homeroom' | 'student', current: string[] 
     add(h);
   });
   base.forEach(add);
+  // 지금 시트에 센스쿨 계정 열이 없어 뒤에 붙었으면 MS 계정 열 바로 뒤로 옮긴다(양식 열 순서와 같게)
+  if (kind === 'student') {
+    const si = out.findIndex((h) => fieldOfHeader(h) === 'sen');
+    const ei = out.findIndex((h) => fieldOfHeader(h) === 'email');
+    if (si > ei + 1 && ei >= 0 && !(current || []).some((h) => fieldOfHeader(String(h || '')) === 'sen')) out.splice(ei + 1, 0, out.splice(si, 1)[0]);
+  }
   return detectKind([out]) === kind ? { header: out, dropped: dropped.filter((d) => out.indexOf(d) < 0) } : { header: base.slice(), dropped: [] };
 }
 
@@ -214,7 +221,9 @@ export async function buildTemplate(kind: NyTemplateKind, year: number, header?:
  * 관리 › 새 학년도·학생 자료 › 학기 중 다시 올리기 양식(1.72.1 → 1.77.0 한 파일로).
  * 시트 '학생'(학생 정보)·'수강'(선택 과목, 학생편성현황 모양)·'학생 동아리'·'동아리 목록'(2.3.0). 쓰는 시트만 채우면 되고, 적은 학생·동아리만 더하거나 고친다.
  */
-export const MID_SHEETS = { detail: DETAIL_SHEET, enroll: '수강', club: CLUB_MEMBER_SHEET, clubList: CLUB_LIST_SHEET };
+export const MID_SHEETS = { detail: DETAIL_SHEET, enroll: '수강', club: CLUB_MEMBER_SHEET, clubList: CLUB_LIST_SHEET, sen: '센스쿨 계정' };
+/** 학기 중 다시 올리기 '센스쿨 계정' 시트 머리글(학번·센스쿨 계정 두 칸) */
+export const SEN_HEADERS = ['학번', '센스쿨 계정'];
 const MID_HELP = [
   '전입생이 오거나 몇몇 학생 정보가 바뀌었을 때 그 학생만 적어 올립니다. 파일에 없는 학생은 그대로 두고 빠지지 않습니다.',
   "쓰는 시트만 채웁니다. 예: 전입생 한 명이면 '학생'에 한 줄, '수강'에 그 학생 수업 수만큼, '학생 동아리'에 한 줄.",
@@ -222,6 +231,7 @@ const MID_HELP = [
   "수강: 한 줄에 학생 한 명의 수업 하나(한 학생이 여러 줄). 개설강의실은 선생님 통합 자료 '담당 수업'의 '개설강의실'과 같은 이름이어야 수업 선생님과 연결됩니다. 올린 학생의 수강은 이 줄들로 통째로 바뀝니다(그 학생의 빠진 수업도 지워짐). 나이스 학생편성현황에서 그 학생 줄만 복사해 붙여도 됩니다.",
   "학생 동아리: 한 줄에 학생 한 명(두 동아리면 두 줄). 동아리명은 동아리 목록과 같은 이름으로 적습니다. 담당 교사·수업 위치는 동아리 목록에서 붙습니다. 올린 학생의 동아리만 바뀝니다.",
   "동아리 목록: 새 동아리가 생기거나 담당 교사·수업 위치가 바뀐 동아리만 적습니다. 적은 동아리만 더하거나 고치고, 비워 둔 칸은 지금 값을 그대로 둡니다. 담당 교사 이메일은 비워 두면 앱이 학교 계정에서 찾아 채웁니다.",
+  "센스쿨 계정: 학기 초에 센스쿨 아이디를 받으면 학번·센스쿨 계정 두 칸만 적습니다. 학생 통합 자료 '학생' 시트의 센스쿨 계정 칸만 바뀝니다. 비워 둔 칸은 지금 값을 그대로 두고, 지우려면 '지움'이라고 적습니다. 비밀번호는 적지 않습니다.",
   '담임이 앱에서 적은 전화·비고·상담 기록과 명단 상태는 그대로 남습니다.',
   `${SAME_NAME}`,
   '이 파일에는 학생 개인정보가 들어갑니다. 올린 뒤에는 내 컴퓨터의 파일을 지우고, 메신저·메일로 주고받지 않습니다.'
@@ -237,7 +247,8 @@ export function midYearTemplateSheets(enrollHeader?: string[]): { name: string; 
     { name: MID_SHEETS.detail, rows: [DETAIL_HEADERS.slice()], headRow: 1 },
     { name: MID_SHEETS.enroll, rows: [enroll.slice()], headRow: 1 },
     { name: MID_SHEETS.club, rows: [CLUB_MEMBER_HEADERS.slice()], headRow: 1 },
-    { name: MID_SHEETS.clubList, rows: [CLUB_LIST_HEADERS.slice()], headRow: 1 }
+    { name: MID_SHEETS.clubList, rows: [CLUB_LIST_HEADERS.slice()], headRow: 1 },
+    { name: MID_SHEETS.sen, rows: [SEN_HEADERS.slice()], headRow: 1 }
   ];
 }
 export async function buildMidYearTemplate(year: number, enrollHeader?: string[]): Promise<ArrayBuffer> {

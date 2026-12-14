@@ -390,19 +390,31 @@ function StudentCard(props: {
           <div className={styles.personSub}>
             {s.email ? (
               <>
-                {s.email}
+                <span className={styles.muted}>MS 계정</span> {s.email}
                 <IconButton
                   iconProps={{ iconName: 'Copy' }}
-                  title="계정 복사"
-                  ariaLabel="계정 복사"
+                  title="MS 계정 복사"
+                  ariaLabel="MS 계정 복사"
                   className={styles.tinyBtn}
-                  onClick={() => props.copy('학생 계정', s.email!, `${s.name} 학생 계정을 복사했습니다.`)}
+                  onClick={() => props.copy('학생 MS 계정', s.email!, `${s.name} 학생 MS 계정을 복사했습니다.`)}
                 />
               </>
             ) : (
-              <span className={styles.muted}>계정 명단에 없는 학생입니다.</span>
+              <span className={styles.muted}>MS 계정이 명단에 없는 학생입니다.</span>
             )}
           </div>
+          {s.senAccount && (
+            <div className={styles.personSub}>
+              <span className={styles.muted}>센스쿨 계정</span> {s.senAccount}
+              <IconButton
+                iconProps={{ iconName: 'Copy' }}
+                title="센스쿨 계정 복사"
+                ariaLabel="센스쿨 계정 복사"
+                className={styles.tinyBtn}
+                onClick={() => props.copy('학생 센스쿨 계정', s.senAccount!, `${s.name} 학생 센스쿨 계정을 복사했습니다.`)}
+              />
+            </div>
+          )}
         </div>
         <div className={styles.personStat}>
           <b>{s.courses.length}</b>개 수업
@@ -524,7 +536,7 @@ function ClassTab(props: {
           value={props.view}
           onChange={props.setView}
         />
-        <RollbookButton title={`${grade}학년 ${cls}반 명렬표`} rows={students.map((s) => ({ id: s.id, name: s.name, email: s.email }))} />
+        <RollbookButton title={`${grade}학년 ${cls}반 명렬표`} rows={students.map((s) => ({ id: s.id, name: s.name, email: s.email, senAccount: s.senAccount }))} />
       </div>
 
       {students.length === 0 && <p className={styles.muted}>이 반의 학생 정보가 없습니다.</p>}
@@ -771,17 +783,17 @@ function CourseDetail(props: {
               )
             }
           />
-          <RollbookButton title={`${c.subject} ${courseLabel(c)} 명렬표`} rows={c.students.map((s) => ({ id: s.id, name: s.name, email: s.email }))} />
+          <RollbookButton title={`${c.subject} ${courseLabel(c)} 명렬표`} rows={c.students.map((s) => ({ id: s.id, name: s.name, email: s.email, senAccount: s.senAccount }))} />
           <DefaultButton
             iconProps={{ iconName: 'Mail' }}
-            text="계정 복사"
+            text="MS 계정 복사"
             disabled={!emails.length}
             onClick={() =>
               props.copy(
-                `${name} 계정`,
+                `${name} MS 계정`,
                 emails.join('; '),
-                `${emails.length}명 계정을 복사했습니다. Teams·Outlook 받는 사람 칸에 붙여 넣을 수 있습니다.${
-                  emails.length < c.students.length ? ` (계정 없는 학생 ${c.students.length - emails.length}명 제외)` : ''
+                `${emails.length}명 MS 계정을 복사했습니다. Teams·Outlook 받는 사람 칸에 붙여 넣을 수 있습니다.${
+                  emails.length < c.students.length ? ` (MS 계정 없는 학생 ${c.students.length - emails.length}명 제외)` : ''
                 }`
               )
             }
@@ -807,7 +819,8 @@ function CourseDetail(props: {
               <th>#</th>
               <th>학번</th>
               <th>이름</th>
-              <th>계정</th>
+              <th>MS 계정</th>
+              {c.students.some((s) => !!s.senAccount) && <th>센스쿨 계정</th>}
             </tr>
           </thead>
           <tbody>
@@ -821,6 +834,7 @@ function CourseDetail(props: {
                   </button>
                 </td>
                 <td className={styles.muted}>{s.email || '—'}</td>
+                {c.students.some((x) => !!x.senAccount) && <td className={styles.muted}>{s.senAccount || ''}</td>}
               </tr>
             ))}
           </tbody>

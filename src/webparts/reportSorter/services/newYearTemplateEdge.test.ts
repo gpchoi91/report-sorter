@@ -25,8 +25,8 @@ async function fill(buf: ArrayBuffer, rows: (string | number)[][], sheet?: strin
   return (await wb.xlsx.writeBuffer()) as ArrayBuffer;
 }
 
-/** 예전 양식 열 순서(학년·반·번호·이름·계정·생년월일·학생 전화·보호자 전화)로 적은 줄을 통합 자료 학생 시트 순서로 */
-const S = (r: (string | number)[]): (string | number)[] => (r.length ? ['', ...r.slice(0, 5), '', '', ...r.slice(5)] : r);
+/** 예전 양식 열 순서(학년·반·번호·이름·계정(MS 계정)·생년월일·학생 전화·보호자 전화)로 적은 줄을 통합 자료 학생 시트 순서로 */
+const S = (r: (string | number)[]): (string | number)[] => (r.length ? ['', ...r.slice(0, 5), '', '', '', ...r.slice(5)] : r);
 /** 예전 이동반 편성 순서(학년·블록·이동반·과목·개설강의실·교사)를 담당 수업 순서로 */
 const C = (r: (string | number)[]): (string | number)[] => [r[0], r[1], r[2], r[3], '', r[5], '', '', '', r[4], '', ''];
 /** 예전 학생편성현황 순서(학년도·학기·학년·반·번호·성명·개설과목·개설강의실)를 수강 순서로 */
@@ -406,13 +406,13 @@ describe('빈 양식 1회차 검토 반영', () => {
 describe('빈 양식 2회차 검토 반영', () => {
   it('학생 양식: 지금 열 순서를 따르고 없는 열만 뒤에 붙인다(복사해 붙여도 맞게)', () => {
     expect(mergeHeader('student', ['학년', '반', '번호', '이름', '계정', '학번', '비고'])).toEqual([
-      '학년', '반', '번호', '이름', '계정', '학번', '비고', '동아리', '생년월일', '학생 전화', '보호자 전화'
+      '학년', '반', '번호', '이름', '계정', '센스쿨 계정', '학번', '비고', '동아리', '생년월일', '학생 전화', '보호자 전화'
     ]);
   });
 
   it('학생 양식: 지금 순서대로 채우면 학번·비고가 생년월일·전화로 읽히지 않는다', async () => {
     const h = mergeHeader('student', ['학년', '반', '번호', '이름', '계정', '학번', '비고']);
-    const buf = await fill(await buildTemplate('student', 2027, h), [['1', '1', '1', '가', 'a@s.kr', '10101', '체육 면제']]);
+    const buf = await fill(await buildTemplate('student', 2027, h), [['1', '1', '1', '가', 'a@s.kr', '', '10101', '체육 면제']]);
     const st = readStudents((await readBack(buf))[0].rows).list[0];
     expect(st.birth || '').toBe('');
     expect(st.phone || '').toBe('');

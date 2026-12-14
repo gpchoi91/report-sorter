@@ -16,13 +16,13 @@ export async function rosterXlsx(): Promise<ArrayBuffer> {
   let t = 0;
   for (let g = 1; g <= 3; g++) for (let c = 1; c <= 3; c++) h.addRow([g, c, TEACHERS[t % TEACHERS.length], t === 7 ? ME.mail : `t${t++}@school.kr`]);
   const s = wb.addWorksheet('학생');
-  s.addRow(['학번', '학년', '반', '번호', '이름', '계정', '동아리', '비고']);
+  s.addRow(['학번', '학년', '반', '번호', '이름', 'MS 계정', '센스쿨 계정', '동아리', '비고']);
   for (let g = 1; g <= 3; g++)
     for (let c = 1; c <= 3; c++)
       for (let n = 1; n <= 10; n++) {
         const id = `${g}0${c}${n < 10 ? '0' : ''}${n}`;
         const club = g === 3 && c === 2 ? (n % 2 ? '과학탐구반' : '방송반') : '';
-        s.addRow([id, g, c, n, STUDENTS[(n + c) % STUDENTS.length], `26_${id}@school.kr`, club, '']);
+        s.addRow([id, g, c, n, STUDENTS[(n + c) % STUDENTS.length], `26_${id}@school.kr`, n % 3 ? `sen${id}` : '', club, '']);
       }
   // 3학년 수강(나이스 학생편성현황 모양, 우리 반 미리 보기용): 공통 문학 + B블록 화작/언매
   const en = wb.addWorksheet('수강');

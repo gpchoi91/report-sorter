@@ -1,6 +1,6 @@
 import { loadWorkbook, sheetToRows } from './excelSplit';
 import { CLUB_LIST_SHEET, CLUB_MEMBER_SHEET, CLUB_SHEET, DETAIL_SHEET, IClubInfo, IClubRow, IStudentDetail, clubKey, parseClubList, parseClubs, parseStudentDetails } from './myClass';
-import { detectKind, targetHeader } from './newYear';
+import { colOf, detectKind, senSheetHeader, targetHeader } from './newYear';
 import { splitClubCell } from './roster';
 
 /**
@@ -11,6 +11,8 @@ import { splitClubCell } from './roster';
 
 /** 학기 중 다시 올리기 양식의 수강 시트 이름 */
 export const ENROLL_SHEET = '수강';
+/** 학기 중 다시 올리기 양식의 센스쿨 계정 시트 이름(newYearTemplate.MID_SHEETS.sen과 같음) */
+export const SEN_SHEET = '센스쿨 계정';
 /** 양식 안 설명 시트(자료로 읽지 않음). newYearTemplate.HELP_SHEET와 같음 */
 const HELP = '작성 방법';
 
@@ -28,6 +30,8 @@ export interface IMidUpload {
   clubs: IClubRow[];
   /** 동아리 목록 시트(2.3.0): 적은 동아리만 더하거나 고침 */
   clubList: IClubInfo[];
+  /** 학번·센스쿨 계정 시트(3월에 받은 SEN스쿨 아이디): 학생 시트 센스쿨 계정 칸만 채움 */
+  sen: ISenRow[];
   /** 수강(학생편성현황 모양) 시트: 머리글 줄 포함 그대로 */
   enroll?: { rows: string[][]; from: string };
   /** 읽은 시트 설명(화면 표시) */
@@ -84,12 +88,24 @@ export function studentSheetClubs(rows: string[][]): IClubRow[] {
 }
 
 export function midUploadFromSheets(sheets: { file: string; sheet: string; rows: string[][] }[]): IMidUpload {
-  const out: IMidUpload = { details: [], clubs: [], clubList: [], used: [], warnings: [] };
+  const out: IMidUpload = { details: [], clubs: [], clubList: [], sen: [], used: [], warnings: [] };
   const enrollParts: { rows: string[][]; from: string }[] = [];
   const other: string[] = [];
   for (const s of sheets) {
     const where = `${s.file} › ${s.sheet}`;
     const name = s.sheet.trim();
+    const hasRows = s.rows.filter((r) => r.some((v) => String(v || '').trim())).length > 1;
+    // 학번·센스쿨 계정 시트는 학생 정보보다 먼저 본다(학번·이름·센스쿨 계정만 있어도 학생 정보로 읽지 않게)
+    if (name === SEN_SHEET || senSheetHeader(s.rows) >= 0) {
+      if (!hasRows) continue;
+      const r = readSenRows(s.rows);
+      out.warnings.push(...r.warnings.map((w) => `${where}: ${w}`));
+      if (r.list.length) {
+        out.sen.push(...r.list);
+        out.used.push(`${where}: 센스쿨 계정 ${r.list.length}명`);
+      }
+      continue;
+    }
     const auto = detectKind(s.rows);
     const kind: 'detail' | 'club' | 'clubList' | 'enroll' | undefined =
       auto === 'enroll' || name === ENROLL_SHEET
@@ -101,7 +117,7 @@ export function midUploadFromSheets(sheets: { file: string; sheet: string; rows:
             : name === DETAIL_SHEET || auto === 'student'
               ? 'detail'
               : undefined;
-    const hasData = s.rows.filter((r) => r.some((v) => String(v || '').trim())).length > 1;
+    const hasData = hasRows;
     if (!kind) {
       if (hasData && (auto === 'course' || auto === 'homeroom')) other.push(where);
       continue;
@@ -153,10 +169,141 @@ export function midUploadFromSheets(sheets: { file: string; sheet: string; rows:
     } else out.warnings.push(`${enrollParts[0].from}: 학년·반·번호·성명을 모두 읽은 수강 줄이 없습니다(학년 열이 있는지 확인).`);
   }
   // 같은 학생이 두 번 나오면 뒤 줄을 쓴다
+  const dupS = dedupe(out.sen, (s) => s.id);
+  out.sen = dupS.list;
+  if (dupS.dups.length) out.warnings.push(`센스쿨 계정에 같은 학번이 두 번 이상 나와 아래 줄을 썼습니다: ${dupS.dups.join(', ')}.`);
   const dupD = dedupe(out.details, (s) => s.id);
   out.details = dupD.list;
   if (dupD.dups.length) out.warnings.push(`학생 정보에 같은 학번이 두 번 이상 나와 아래 줄을 썼습니다: ${dupD.dups.join(', ')}.`);
   return out;
+}
+
+// ---------------------------------------------------------------- 센스쿨 계정(학번·센스쿨 계정 두 칸)
+
+/** 이 글자를 적으면 지금 센스쿨 계정을 지운다(빈 칸은 그대로 둠) */
+const SEN_CLEAR = ['지움', '-'];
+
+export interface ISenRow {
+  id: string;
+  /** 이름 칸이 있으면 학생 시트 이름과 맞는지 본다 */
+  name?: string;
+  /** 새 값(clear면 빈 글자) */
+  value: string;
+  clear: boolean;
+  row: number;
+}
+
+/**
+ * 학번·센스쿨 계정 시트 읽기. 비운 칸은 '그대로 둠'이라 넣지 않고, '지움'은 지우기로 읽는다.
+ * 비밀번호 같은 열이 있어도 읽지 않는다(앱은 아이디만 둔다).
+ */
+export function readSenRows(rows: string[][]): { list: ISenRow[]; warnings: string[] } {
+  const h = senSheetHeader(rows);
+  const warnings: string[] = [];
+  if (h < 0) return { list: [], warnings: ["'학번'과 '센스쿨 계정' 머리글을 찾지 못해 건너뛰었습니다."] };
+  const H = rows[h];
+  const c = { id: colOf(H, 'id'), sen: colOf(H, 'sen'), name: colOf(H, 'name') };
+  if (H.some((x) => /비밀번호|비번|password|pw/i.test(String(x || '').replace(/\s/g, ''))))
+    warnings.push('비밀번호 열은 읽지 않았습니다. 파일에서 그 열을 지우고, 비밀번호는 어디에도 적지 않습니다.');
+  const list: ISenRow[] = [];
+  const bad: number[] = [];
+  for (let r = h + 1; r < rows.length; r++) {
+    const row = rows[r] || [];
+    const at = (i: number): string => (i >= 0 ? String(row[i] === undefined || row[i] === null ? '' : row[i]).trim() : '');
+    const id = at(c.id).replace(/\s/g, '');
+    const v = at(c.sen);
+    if (!id && !v) continue;
+    if (!/^\d{5}$/.test(id)) {
+      bad.push(r + 1);
+      continue;
+    }
+    if (!v) continue;
+    const clear = SEN_CLEAR.indexOf(v) >= 0;
+    const name = at(c.name);
+    list.push({ id, ...(name ? { name } : {}), value: clear ? '' : v, clear, row: r + 1 });
+  }
+  if (bad.length) warnings.push(`학번이 5자리 숫자가 아닌 줄 ${bad.length}개는 건너뛰었습니다(엑셀 ${bad.slice(0, 5).join(', ')}줄${bad.length > 5 ? ' 외' : ''}).`);
+  return { list, warnings };
+}
+
+export type SenKind = 'change' | 'fill' | 'clear';
+export const SEN_KIND_TEXT: Record<SenKind, string> = { change: '바뀜', fill: '새로 채움', clear: '비움' };
+
+export interface ISenChange {
+  id: string;
+  name: string;
+  /** 학생 시트 엑셀 줄 번호(1부터) */
+  row: number;
+  before: string;
+  after: string;
+  kind: SenKind;
+}
+
+export interface ISenPlan {
+  /** 학생 시트 머리글 줄(0부터, 없으면 -1) */
+  header: number;
+  /** 센스쿨 계정 열(0부터, 없으면 -1) */
+  col: number;
+  changes: ISenChange[];
+  counts: Record<SenKind, number>;
+  /** 값이 같아 그대로인 학생 수 */
+  same: number;
+  /** 넣지 못한 줄(학번 없음·이름 다름·같은 학번 두 줄) */
+  skipped: { id: string; why: string }[];
+}
+
+/**
+ * 지금 학생 시트(줄 그대로)에 올린 센스쿨 계정을 맞춰 바뀔 칸을 계산한다. 학번이 한 줄만 있고, 이름 칸을 적었으면 이름도 같은 학생만.
+ * 올린 파일에 없는 학생과 비운 칸은 그대로 둔다.
+ */
+export function planSenColumn(rows: string[][], upload: ISenRow[]): ISenPlan {
+  const out: ISenPlan = { header: -1, col: -1, changes: [], counts: { change: 0, fill: 0, clear: 0 }, same: 0, skipped: [] };
+  const h = targetHeader(rows, 'student');
+  if (h < 0) return out;
+  out.header = h;
+  const H = rows[h];
+  out.col = colOf(H, 'sen');
+  if (out.col < 0) return out;
+  const c = { id: colOf(H, 'id'), grade: colOf(H, 'grade'), cls: colOf(H, 'cls'), num: colOf(H, 'num'), name: colOf(H, 'name') };
+  const pad = (n: number): string => (n < 10 ? `0${n}` : String(n));
+  const at: { [id: string]: { row: number; name: string; sen: string }[] } = {};
+  for (let r = h + 1; r < rows.length; r++) {
+    const row = rows[r] || [];
+    const v = (i: number): string => (i >= 0 ? String(row[i] === undefined || row[i] === null ? '' : row[i]).trim() : '');
+    let id = v(c.id).replace(/\s/g, '');
+    if (!/^\d{5}$/.test(id)) {
+      const g = numOf(v(c.grade));
+      const k = numOf(v(c.cls));
+      const n = numOf(v(c.num));
+      id = !isNaN(g) && !isNaN(k) && !isNaN(n) ? `${g}${pad(k)}${pad(n)}` : '';
+    }
+    if (!id) continue;
+    (at[id] = at[id] || []).push({ row: r + 1, name: v(c.name), sen: v(out.col) });
+  }
+  upload.forEach((u) => {
+    const hit = at[u.id] || [];
+    if (!hit.length) return out.skipped.push({ id: u.id, why: '학생 시트에 없음' });
+    if (hit.length > 1) return out.skipped.push({ id: u.id, why: '학생 시트에 같은 학번이 두 줄 이상' });
+    const s = hit[0];
+    if (u.name && sq(u.name) !== sq(s.name)) return out.skipped.push({ id: u.id, why: '이름이 다름' });
+    const after = u.clear ? '' : u.value;
+    if (after === s.sen) {
+      out.same++;
+      return;
+    }
+    const kind: SenKind = !after ? 'clear' : s.sen ? 'change' : 'fill';
+    out.counts[kind]++;
+    out.changes.push({ id: u.id, name: s.name, row: s.row, before: s.sen, after, kind });
+  });
+  return out;
+}
+
+/** 미리 보기·확인 창에 쓸 개수 글(예: 바뀜 2명, 새로 채움 30명) */
+export function senCountText(p: Pick<ISenPlan, 'counts'>): string {
+  return (['change', 'fill', 'clear'] as SenKind[])
+    .filter((k) => p.counts[k])
+    .map((k) => `${SEN_KIND_TEXT[k]} ${p.counts[k]}명`)
+    .join(', ');
 }
 
 function dedupe<T>(list: T[], k: (x: T) => string): { list: T[]; dups: string[] } {
@@ -203,7 +350,7 @@ export interface IDetailChange {
 }
 
 const DETAIL_FIELDS: { k: 'email' | 'birth' | 'phone' | 'parentPhone' | 'note'; label: string }[] = [
-  { k: 'email', label: '계정' },
+  { k: 'email', label: 'MS 계정' },
   { k: 'birth', label: '생년월일' },
   { k: 'phone', label: '학생 전화' },
   { k: 'parentPhone', label: '보호자 전화' },

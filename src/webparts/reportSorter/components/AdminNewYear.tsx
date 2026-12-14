@@ -54,6 +54,7 @@ import {
   checkStudents,
   clubPlanRows,
   clubsInStudentSheet,
+  senInStudentSheet,
   clubKeepOf,
   clubUploadReplaced,
   keptClub,
@@ -456,7 +457,9 @@ export function NewYearTab(props: IProps): React.ReactElement {
       // 올린 학생 줄의 동아리 칸이 비었으면(열이 없거나 칸이 빔) 지금 '학생' 시트의 동아리 칸을 같은 학번·이름 학생에게 그대로 남긴다
       // (지금 시트가 같은 학년도 명단일 때만: 지난 학년도 동아리가 새 학년도로 넘어가지 않게)
       const keep = cur && target.sheets[cur] && sheetYear === year ? clubsInStudentSheet(target.sheets[cur]) : undefined;
-      const records = studentRecords(model.st.list, keep);
+      // 센스쿨 계정도 같은 학년도 명단이면 올린 칸이 빈 학생은 지금 값을 그대로 둔다(3월에 받은 아이디가 지워지지 않게)
+      const keepSen = cur && target.sheets[cur] && sheetYear === year ? senInStudentSheet(target.sheets[cur]) : undefined;
+      const records = studentRecords(model.st.list, keep, keepSen);
       // 같은 학년도 명단을 다시 올릴 때 동아리 칸이 빈 학생은 지금 동아리를 그대로 둔다(검토 4회차 D11)
       if (keep) {
         const kept = model.st.list.filter((x) => !x.club && !!keptClub(keep, x.id, x.name)).length;

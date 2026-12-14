@@ -76,7 +76,7 @@ describe('학생 정보 합치기', () => {
   });
   it('13. 계정·비고·보호자 전화도 고침', () => {
     const r = mergeDetailList([st(1, '가')], [st(1, '가', { email: 'a@s', note: 'n', parentPhone: '010-7' })]);
-    expect(r.changes[0].fields).toEqual(['계정', '보호자 전화', '비고']);
+    expect(r.changes[0].fields).toEqual(['MS 계정', '보호자 전화', '비고']);
   });
   it('14. 값 앞뒤 공백만 다르면 같음', () => {
     const r = mergeDetailList([st(1, '가', { phone: '010-1' })], [st(1, '가', { phone: ' 010-1 ' })]);

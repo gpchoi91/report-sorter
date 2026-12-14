@@ -8,7 +8,8 @@ import { buildTimetable, enrollSheetYear, findLabelValue } from './timetable';
 import { isTestEnv } from './env';
 import { pathMarked } from './testGuard';
 import { loadExcelJS, loadWorkbook, sheetToRows } from './excelSplit';
-import { CLUB_LIST_FILE, CLUB_LIST_HEADERS, CLUB_MEMBER_FILE, CLUB_MEMBER_HEADERS, DETAIL_FOLDER, DETAIL_HEADERS, fillBlankClubs, getDetailWriter, targetHeader } from './newYear';
+import { CLUB_LIST_FILE, CLUB_LIST_HEADERS, CLUB_MEMBER_FILE, CLUB_MEMBER_HEADERS, DETAIL_FOLDER, DETAIL_HEADERS, colOf, fillBlankClubs, getDetailWriter, targetHeader } from './newYear';
+import { ISenPlan, ISenRow, planSenColumn } from './midYear';
 import { CLUB_LIST_SHEET, CLUB_MEMBER_SHEET, clubListRows, rosterSheetYearOf } from './myClass';
 import {
   IClubPendingBackup,
@@ -336,8 +337,8 @@ class Book {
   public skips: Record<string, boolean[]> = {};
   private ids: Record<string, string> | undefined;
   constructor(private graph: Graph, private ref: { driveId: string; id: string }) {}
-  /** 시트는 이름 대신 id로 부른다('이동반 편성(입력)'처럼 괄호가 든 이름을 주소에 넣지 않게) */
-  private async ws(sheet: string): Promise<string> {
+  /** 시트는 이름 대신 id로 부른다(괄호가 든 시트 이름을 주소에 넣지 않게) */
+  public async ws(sheet: string): Promise<string> {
     const base = `/drives/${this.ref.driveId}/items/${this.ref.id}/workbook/worksheets`;
     if (!this.ids) {
       // 못 읽으면 저장하지 않고 이번만 이름으로(다음 호출에서 다시 읽음)
@@ -1266,4 +1267,94 @@ export async function rollback(graph: Graph, h: INyHistory, onStep?: (t: string)
   }
   const all = backups.every((b) => b.rolledBackAt);
   return { done, warnings, history: { ...h, backups, rolledBackAt: all ? new Date().toISOString() : undefined } };
+}
+
+export interface ISenApplyResult {
+  ok: boolean;
+  /** 바꾼 칸 수(바뀜·새로 채움·비움) */
+  plan?: ISenPlan;
+  /** 보관본 이름(보관 폴더) */
+  backup?: string;
+  error?: string;
+  /** 쓰다가 실패해 바꾸기 전 내용으로 되돌렸으면 true, 되돌리지 못했으면 false */
+  restored?: boolean;
+  warnings: string[];
+}
+
+/**
+ * 학기 중 다시 올리기: 학생 통합 자료 '학생' 시트의 센스쿨 계정 칸만 채운다(같은 학년도 명단일 때만, 화면에서 막음).
+ * 보관본을 먼저 남기고, 쓰기 직전 시트를 다시 읽어 계산하고, 쓴 뒤 다시 읽어 학번·값을 확인한다. 어긋나면 보관본 내용으로 되돌린다.
+ * 다른 칸과 줄은 건드리지 않는다. 비밀번호는 받지도 쓰지도 않는다.
+ */
+export async function applySenColumn(
+  graph: Graph,
+  cfg: IAppConfig,
+  data: Pick<IAppData, 'rosterDriveId' | 'settings'>,
+  year: number,
+  upload: ISenRow[],
+  onStep?: (text: string) => void
+): Promise<ISenApplyResult> {
+  const warnings: string[] = [];
+  const step = (t: string): void => {
+    if (onStep) onStep(t);
+  };
+  const ref = await fileRef(graph, cfg, data, 'roster');
+  const block = testBlocked([ref]);
+  if (block) return { ok: false, error: block, warnings };
+  const book = new Book(graph, ref);
+  const sheet = sheetOf(cfg, 'student', await book.names());
+  if (!sheet) return { ok: false, error: `${FILE_LABEL.roster}에서 '${configSheet(cfg, 'student')}' 시트를 찾지 못했습니다.`, warnings };
+  const first = planSenColumn(await book.rows(sheet), upload);
+  if (first.header < 0) return { ok: false, error: `${FILE_LABEL.roster} '${sheet}' 시트에서 학년·반·번호·이름 머리글을 찾지 못했습니다.`, warnings };
+  if (first.col < 0)
+    return { ok: false, error: `${FILE_LABEL.roster} '${sheet}' 시트에 '센스쿨 계정' 열이 없습니다. 'MS 계정' 열 오른쪽에 '센스쿨 계정' 열을 더한 뒤 다시 해 주세요.`, warnings };
+  if (!first.changes.length) return { ok: true, plan: first, warnings };
+  step('학생 통합 자료 보관본 만드는 중…');
+  const buf = await downloadRef(graph, ref);
+  const b = await saveBackup(graph, ref, buf, `${year}학년도 센스쿨 계정 넣기 전 ${stamp()}`);
+  // 보관본을 만든 판(eTag)과 지금 파일이 같아야 쓴다(그사이 누가 고쳤으면 보관본으로 되돌릴 때 그 내용이 사라짐)
+  const cur = await graph.call<{ eTag?: string }>('GET', `/drives/${ref.driveId}/items/${ref.id}?$select=eTag`).catch(() => undefined);
+  if (!cur || !cur.eTag || !ref.eTag || cur.eTag !== ref.eTag)
+    return { ok: false, backup: b.name, error: `그사이 ${FILE_LABEL.roster}가 바뀌었습니다. 다시 올려 미리 본 뒤 해 주세요(아무것도 바꾸지 않았습니다).`, warnings };
+  const p = planSenColumn(await book.rows(sheet), upload);
+  if (p.col !== first.col || p.header !== first.header || p.changes.length !== first.changes.length)
+    return { ok: false, backup: b.name, error: `그사이 '${sheet}' 시트가 바뀌었습니다. 다시 올려 미리 본 뒤 해 주세요(아무것도 바꾸지 않았습니다).`, warnings };
+  const ws = await book.ws(sheet);
+  const sorted = p.changes.slice().sort((x, y) => x.row - y.row);
+  const put = async (cells: { row: number; text: string }[]): Promise<void> => {
+    for (let i = 0; i < cells.length; ) {
+      let j = i;
+      while (j + 1 < cells.length && cells[j + 1].row === cells[j].row + 1) j++;
+      const part = cells.slice(i, j + 1);
+      const a = `${colName(p.col)}${part[0].row}:${colName(p.col)}${part[part.length - 1].row}`;
+      await retryLocked(() => graph.call('PATCH', `${ws}/range(address='${a}')`, { values: part.map((c) => [cellValue(c.text)]) }));
+      i = j + 1;
+    }
+  };
+  let wrote = false;
+  try {
+    step('센스쿨 계정 칸에 쓰는 중…');
+    await book.unprotected(sheet, async () => {
+      wrote = true;
+      await put(sorted.map((c) => ({ row: c.row, text: c.after })));
+    });
+    step('다시 읽어 확인하는 중…');
+    const check = await book.rows(sheet);
+    const hd = targetHeader(check, 'student');
+    const ii = hd >= 0 ? colOf(check[hd], 'id') : -1;
+    const si = hd >= 0 ? colOf(check[hd], 'sen') : -1;
+    const cell = (row: string[] | undefined, i: number): string => (row && i >= 0 && row[i] !== undefined && row[i] !== null ? String(row[i]).trim() : '');
+    // 쓴 줄의 학번(학번 열이 없으면 학년·반·번호로 계산한 그대로 둠)과 값이 맞는지 본다
+    const bad = sorted.filter((c) => cell(check[c.row - 1], si) !== c.after || (ii >= 0 && cell(check[c.row - 1], ii).replace(/\s/g, '') !== c.id));
+    if (hd !== p.header || si !== p.col || bad.length) throw new Error(`다시 읽어 보니 ${bad.length || '일부'}칸이 올린 값과 다릅니다.`);
+  } catch (e) {
+    if (!wrote) return { ok: false, backup: b.name, error: `센스쿨 계정을 쓰지 못했습니다. ${friendlyError(e)}`, warnings: warnings.concat(book.warnings) };
+    try {
+      await retryLocked(() => graph.replaceContent(ref.driveId, ref.id, buf));
+      return { ok: false, backup: b.name, restored: true, error: `센스쿨 계정을 쓰다가 멈췄습니다. ${friendlyError(e)}`, warnings: warnings.concat(book.warnings) };
+    } catch {
+      return { ok: false, backup: b.name, restored: false, error: `센스쿨 계정을 쓰다가 멈췄고 되돌리지도 못했습니다. 보관 폴더의 ${b.name}로 되돌려 주세요. ${friendlyError(e)}`, warnings: warnings.concat(book.warnings) };
+    }
+  }
+  return { ok: true, plan: p, backup: b.name, warnings: warnings.concat(book.warnings) };
 }

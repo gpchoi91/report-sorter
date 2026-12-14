@@ -48,7 +48,7 @@ export interface IAppConfig {
   enrollFileUrl?: string;
 }
 
-/** 편의 기능이 쓰는 SharePoint 폴더('문서' 기준). 앱 설정(00. 앱 설정)·학교 자료(01. 학교 자료)·예전 자료(99. 예전 자료)가 이 안에 있다 */
+/** 편의 기능이 쓰는 SharePoint 폴더('문서' 기준). 앱 설정(00. 앱 설정)·학교 자료(01. 학교 자료)가 이 안에 있다 */
 export const APP_ROOT_FOLDER = '18. 대진고 편의 기능 설정 폴더(관계자 외 손대지 마시오)';
 /** 통합 자료 두 파일이 있는 폴더('문서' 기준). 테스트 환경은 같은 이름 뒤에 (테스트)가 붙은 폴더(envConfig) */
 export const DATA_FOLDER = `${APP_ROOT_FOLDER}/01. 학교 자료`;
@@ -57,7 +57,12 @@ export const STUDENT_FILE_NAME = '대진고 학생 통합 자료.xlsx';
 /** 선생님 통합 자료(선생님·담당 수업·교사 시간표·학급 시간표) */
 export const TEACHER_FILE_NAME = '대진고 선생님 통합 자료.xlsx';
 
-/** 통합 자료로 바꾸기 전에 쓰던 파일 경로·시트 이름(페이지·테넌트 속성에 남아 있어도 쓰지 않고 기본값을 쓴다) */
+/**
+ * 통합 자료로 바꾸기 전에 쓰던 파일 경로·시트 이름. 알아보기 전용이다.
+ * 예전 파일은 그 자리에 그대로 두고 앱·API·실행기는 읽지도 쓰지도 않는다(열기·기본값·대신 읽기·안내 모두 없음).
+ * 이 목록은 페이지·테넌트 속성이나 관리 › 파일·연결에 옛 값이 남아 있을 때 '연결 안 됨'으로 보고
+ * 관리자에게 새 통합 자료를 연결하라고 알리는 데만 쓴다. 옛 경로·이름을 다른 곳에 적지 않는다(noLegacyRefs.test.ts가 막음).
+ */
 export const LEGACY_CONFIG_VALUES: string[] = [
   '00. DJ, Home/01. DJ/10. 교육정보부/학생계정/구글 및 MS 학생 계정(구글, MS 계정 동일함)/대진고 학생 계정 정리 및 선택과목 분반 정리(구글, MS).xlsx',
   '담임 명단',
@@ -72,6 +77,25 @@ export const LEGACY_CONFIG_VALUES: string[] = [
   '00. DJ, Home/01. DJ/10. 교육정보부/대진고 편의 기능 통합 자료(테스트)/대진고 학생 통합 자료.xlsx',
   '00. DJ, Home/01. DJ/10. 교육정보부/대진고 편의 기능 통합 자료(테스트)/대진고 선생님 통합 자료.xlsx'
 ];
+
+/** 옛 값 가운데 파일 경로('.xlsx'로 끝남): 앞 폴더와 파일 이름 */
+const legacyPaths = (): { dir: string; name: string }[] =>
+  LEGACY_CONFIG_VALUES.filter((v) => /\.xlsx$/i.test(v)).map((v) => ({ dir: v.slice(0, v.lastIndexOf('/')), name: v.slice(v.lastIndexOf('/') + 1) }));
+const pathKey = (v: string): string => String(v || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').replace(/\s+/g, ' ').trim();
+
+/**
+ * 옛 파일인가(알아보기 전용, 읽지 않음). name: 파일 이름, parentPath: '문서' 기준 폴더 경로(모르면 비움).
+ * 통합 자료와 이름이 다른 옛 파일은 이름으로, 옛 통합 자료 폴더의 같은 이름 파일은 폴더 경로로 안다.
+ */
+export function isLegacyFile(name?: string, parentPath?: string): boolean {
+  const n = pathKey(name || '');
+  const d = pathKey(parentPath || '');
+  return legacyPaths().some((x) => {
+    const sameDir = !!d && (d === pathKey(x.dir) || d.slice(-(pathKey(x.dir).length + 1)) === `/${pathKey(x.dir)}`);
+    if (x.name === STUDENT_FILE_NAME || x.name === TEACHER_FILE_NAME) return sameDir && (!n || n === x.name);
+    return n === pathKey(x.name);
+  });
+}
 
 export const DEFAULT_CONFIG: IAppConfig = {
   siteUrl: 'https://sen1098.sharepoint.com/sites/2026_-wetab',
@@ -492,6 +516,12 @@ export const FILE_LABEL: Record<FileKind, string> = {
   enroll: '학적변동 엑셀'
 };
 
+/** 옛 파일이 연결되어 있을 때 알림(앱은 그 파일을 읽지 않음) */
+export function legacyLinkedText(kind: FileKind): string {
+  const want = kind === 'schedule' ? TEACHER_FILE_NAME : STUDENT_FILE_NAME;
+  return `${FILE_LABEL[kind]} 자리에 통합 자료로 바꾸기 전의 옛 파일이 연결되어 있습니다. 앱은 옛 파일을 읽지 않습니다. ⚙️ 관리 › 파일·연결에서 '${want}'를 연결하거나 링크를 지워 기본 위치로 되돌려 주세요.`;
+}
+
 export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppData> {
   // 서로 기다릴 필요 없는 요청은 함께 보낸다
   const mePromise = graph.me();
@@ -778,10 +808,13 @@ export async function resolveConfiguredFile(
   const place = configuredFilePlace(cfg, data.settings, kind, linkOverride);
   if (place.how === 'link') {
     const it = await graph.resolveShare(place.link);
-    return { driveId: it.driveId, id: it.id, webUrl: it.webUrl, how: 'link' };
+    // 옛 파일이 연결되어 있으면 내용을 받지 않고 '연결 안 됨'으로 본다
+    if (kind !== 'enroll' && isLegacyFile(it.name, it.parentPath)) throw new Error(legacyLinkedText(kind));
+    return { driveId: it.driveId, id: it.id, webUrl: it.webUrl, name: it.name, how: 'link' };
   }
   if (place.how === 'sibling') {
     const st = await graph.resolveShare(place.rosterLink);
+    if (isLegacyFile(st.name, st.parentPath)) throw new Error(legacyLinkedText('roster'));
     const full = await graph.call<{ parentReference?: { id?: string } }>('GET', `/drives/${st.driveId}/items/${st.id}?$select=id,parentReference`);
     const parent = full.parentReference && full.parentReference.id;
     const it = parent ? await graph.childAt(st.driveId, parent, TEACHER_FILE_NAME) : undefined;
@@ -792,6 +825,7 @@ export async function resolveConfiguredFile(
     return { driveId: st.driveId, id: it.id, webUrl: it.webUrl, name: it.name, how: 'sibling' };
   }
   if (place.how === 'none') throw new Error(`${FILE_LABEL[kind]} 링크가 없습니다. 관리 › 파일·연결에서 연결해 주세요.`);
+  if (isLegacyFile(place.path.slice(place.path.lastIndexOf('/') + 1), place.path.slice(0, Math.max(0, place.path.lastIndexOf('/'))))) throw new Error(legacyLinkedText(kind));
   const it = await graph.getItemByPath(data.rosterDriveId, place.path);
   if (!it) throw new Error(`${FILE_LABEL[kind]} 파일을 찾지 못했습니다(${place.path}).`);
   return { driveId: data.rosterDriveId, id: it.id, webUrl: it.webUrl, name: it.name, how: 'path', path: place.path };
@@ -807,6 +841,7 @@ export async function openConfiguredFile(
 ): Promise<{ buf: ArrayBuffer; webUrl?: string; name?: string }> {
   const place = configuredFilePlace(cfg, data.settings, kind, linkOverride);
   if (place.how === 'path') {
+    if (isLegacyFile(place.path.slice(place.path.lastIndexOf('/') + 1), place.path.slice(0, Math.max(0, place.path.lastIndexOf('/'))))) throw new Error(legacyLinkedText(kind));
     const buf = await graph.download(data.rosterDriveId, place.path);
     const item = await graph.getItemByPath(data.rosterDriveId, place.path).catch(() => undefined);
     return { buf, webUrl: item && item.webUrl };
