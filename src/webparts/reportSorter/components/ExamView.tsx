@@ -436,6 +436,15 @@ export function ExamView(props: IProps): React.ReactElement {
           {note}
         </MessageBar>
       )}
+      {teacherErr && (
+        <MessageBar
+          messageBarType={MessageBarType.warning}
+          isMultiline
+          actions={<DefaultButton text="다시 읽기" onClick={() => setTeacherVer((v) => v + 1)} />}
+        >
+          선생님 명단을 읽지 못했습니다({teacherErr}). 지금은 감독 알림을 보내거나 예약할 수 없습니다.
+        </MessageBar>
+      )}
       <Guide id="exam" manager />
 
       <div className={styles.section}>
