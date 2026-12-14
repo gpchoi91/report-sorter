@@ -30,9 +30,9 @@ on:
         required: true
         type: string
 
+# PR·푸시 빌드에는 읽기만. Azure 로그인 토큰(id-token)은 배포 잡에만
 permissions:
   contents: read
-  id-token: write
 
 env:
   # 운영 함수 앱(production 만 여기에 올린다)
@@ -114,6 +114,9 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     environment: rs-api
+    permissions:
+      contents: read
+      id-token: write
     concurrency:
       group: rs-api-deploy
       cancel-in-progress: false
