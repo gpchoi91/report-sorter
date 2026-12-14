@@ -7,6 +7,9 @@ import { fileLink } from '../../src/webparts/reportSorter/services/config';
 import { rosterYearFor } from '../../src/webparts/reportSorter/services/clubRoster';
 import { isoDate } from '../../src/webparts/reportSorter/services/dates';
 
+/** 학교 계정 찾기 동시 호출 수 */
+export const LOOKUP_LANES = 5;
+
 export interface IRosterStudent extends IStudent {
   id: string;
   /** 명단엔 없어 학교 계정에서 찾은 주소 */
@@ -46,16 +49,22 @@ export async function classRoster(ctx: ICtx, grade: number, cls: number): Promis
   const pool = ctx.data.students.filter((s) => !!s.email).map((s) => ({ id: toStudentId(s), email: s.email }));
   const need = list.filter((s) => !s.email && !s.mismatch);
   const found: { [k: string]: string } = {};
-  await Promise.all(
-    need.map(async (s) => {
+  // 한꺼번에 수십 건을 보내면 Graph가 429로 막는다: 5건씩만 동시에 찾고, 실패는 '계정 없음'과 나눠 알린다
+  let failed = 0;
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < need.length) {
+      const s = need[next++];
       try {
         const mail = await ctx.graph.findStudentAccount(s.id, s.name, guessStudentUpn(pool, s.id));
         if (mail) found[foundKey(s.id, s.name)] = mail;
       } catch {
-        /* 못 찾으면 계정 없음으로 둔다 */
+        failed++;
       }
-    })
-  );
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(LOOKUP_LANES, need.length) }, worker));
+  if (failed) notes.push(`학교 계정 찾기가 ${failed}명에서 실패했습니다(잠시 뒤 다시 해 보세요). 이 학생들은 계정이 없는 것으로 나옵니다.`);
   const out = withFoundAccounts(list, found)
     .map((s) => ({ grade: s.grade, cls: s.cls, num: s.num, name: s.name, id: s.id, ...(s.email ? { email: s.email } : {}), ...(s.senAccount ? { senAccount: s.senAccount } : {}), ...(s.acctFound ? { acctFound: true } : {}) }))
     .sort((x, y) => x.num - y.num);

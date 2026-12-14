@@ -9,6 +9,7 @@
 // 날짜(오늘·요일·학년도)는 한국 시각으로: 서버가 UTC여도(tz.ts)
 import './tz';
 import { ApiError, ICtx, featureOpen, forgetAppData, needRoster } from './context';
+import type { IDriveItem } from '../../src/webparts/reportSorter/services/graph';
 import { isTestEnv } from '../../src/webparts/reportSorter/services/env';
 import { IHomeroom, IStudent, currentSchoolYear, isUsableName, toStudentId } from '../../src/webparts/reportSorter/services/classify';
 import { subTabState } from '../../src/webparts/reportSorter/services/subFeatures';
@@ -19,21 +20,36 @@ import { checkPassword, resetPasswords } from '../../src/webparts/reportSorter/s
 import { audit } from '../../src/webparts/reportSorter/services/audit';
 import { ICourse, blockOrder, courseLabel, searchStudentsAll, splitTeachers, teacherText } from '../../src/webparts/reportSorter/services/timetable';
 import { blockSummary, classBlockMatrix, classSpread, electives, subjectSummary } from '../../src/webparts/reportSorter/services/courseStats';
-import { appHomonyms, homonymLinks, mineOf, myTeacherName } from '../../src/webparts/reportSorter/services/names';
+import { appHomonyms, homonymKnown, homonymLinks, mineOf, myTeacherName } from '../../src/webparts/reportSorter/services/names';
 import { IActivityMeta, IPlanItem, RECORD_AREAS, backupOriginals, buildPlan, notifyTeachers, runPlan } from '../../src/webparts/reportSorter/services/processor';
 import { TrainingReminders } from '../../src/webparts/reportSorter/services/trainingRemind';
 import { DEFAULT_CONFIG, featureState } from '../../src/webparts/reportSorter/services/config';
 import { featureLabel } from '../../src/webparts/reportSorter/services/featureLabels';
 import { isoDate } from '../../src/webparts/reportSorter/services/dates';
 import { loadMeals, loadSchoolEvents } from '../../src/webparts/reportSorter/services/neis';
-import { ITeacher, loadTeacherList, messageHtml, searchTeachers, teacherSource } from '../../src/webparts/reportSorter/services/teachers';
-import { loadSchedule } from '../../src/webparts/reportSorter/services/scheduleSource';
+import { ITeacher, clearTeacherCache, loadTeacherList, messageHtml, searchTeachers, teacherSource } from '../../src/webparts/reportSorter/services/teachers';
+import { clearScheduleCache, loadSchedule } from '../../src/webparts/reportSorter/services/scheduleSource';
 import { IScheduleGrid, dayNames, freeTeachers } from '../../src/webparts/reportSorter/services/schedule';
-import { DUTY_KINDS, DutyStore, addDays, dowOf, dutiesOf, kindOf, monthRange, slotsOf, sk } from '../../src/webparts/reportSorter/services/duty';
+import { DUTY_KINDS, DutyStore, addDays, dowOf, dutiesOf, kindOf, monthRange, rosterNames, slotsOf, sk } from '../../src/webparts/reportSorter/services/duty';
+import { myDutiesView } from '../../src/webparts/reportSorter/services/today';
 import { CircularStore, hasConfirmed, isRecipient } from '../../src/webparts/reportSorter/services/circular';
 import { PollStore, canSeeResults, cleanChoices, isOpen, isOwner, isVoter, myVote, tally } from '../../src/webparts/reportSorter/services/poll';
-import { CERT_FILES_MAX, TrainingStore, certLabel, checkCertFile, isLate, isTarget, statusOf, submittedAt } from '../../src/webparts/reportSorter/services/training';
-import { RoomStore, mondayOf, sameEmail, splitSlot, visibleRooms } from '../../src/webparts/reportSorter/services/rooms';
+import { CERT_FILES_MAX, TrainingStore, certLabel, checkCertFile, isLate, isTarget, startedBy, statusOf, submittedAt, yearChoices } from '../../src/webparts/reportSorter/services/training';
+import {
+  HOMONYM_NOTICE_MSG,
+  HomonymNoticeError,
+  IBooking,
+  RoomStore,
+  adminCancelHtml,
+  mondayOf,
+  periodsOf,
+  sameEmail,
+  sendCancelNotice,
+  slotKey,
+  splitSlot,
+  visibleRooms
+} from '../../src/webparts/reportSorter/services/rooms';
+import { peekSettings } from '../../src/webparts/reportSorter/services/config';
 import { DirectChat } from '../../src/webparts/reportSorter/services/directChat';
 import { readAuditMonth } from '../../src/webparts/reportSorter/services/audit';
 import { classRow, classTeachers, studentLines } from '../../src/webparts/reportSorter/services/myClass';
@@ -131,11 +147,37 @@ export function choiceArgs(a: Args, k: string, optionCount: number, multi: boole
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** 특별실 예약 '무엇' 길이(앱 입력 칸과 같음) */
+export const ROOM_WHAT_MAX = 200;
 const date = (a: Args, k: string): string => {
   const v = str(a, k) || isoDate();
   if (!DATE_RE.test(v)) throw new ApiError(400, `'${k}'은(는) YYYY-MM-DD 모양이어야 합니다.`);
   return v;
 };
+
+/**
+ * 올리기·연수증에서 고를 수 있는 학년도(앱 보고서 올리기 연도 목록·연수 yearChoices와 같은 규칙, U-37):
+ * 지난 학년도·올해·다음 학년도(3월 전에 새 학년도로 미리 올리기)
+ */
+export function writableYears(thisYear: number = currentSchoolYear()): number[] {
+  return yearChoices(thisYear, []);
+}
+
+/** year가 writableYears 안인지 확인(아니면 400) */
+export function checkWritableYear(year: number, thisYear: number = currentSchoolYear()): void {
+  const ok = writableYears(thisYear);
+  if (ok.indexOf(year) < 0) throw new ApiError(400, `학년도는 ${ok.slice().sort((x, y) => x - y).join(', ')}만 됩니다.`);
+}
+
+/** 연수 대상 판정(앱과 같이 '전체' 연수는 선생님 명단에 있는 분만, U-36). 명단을 못 읽으면 앱처럼 명단 없이 판정 */
+async function trainingAllEmails(ctx: ICtx): Promise<string[] | undefined> {
+  try {
+    const all = await teachers(ctx);
+    return all.length ? all.map((t) => t.email) : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 async function teachers(ctx: ICtx): Promise<ITeacher[]> {
   return loadTeacherList(ctx.graph, teacherSource(ctx.cfg, ctx.data.settings, DEFAULT_CONFIG.teacherGroupMail), ctx.data.me.userPrincipalName);
@@ -278,6 +320,24 @@ function subTabOpen(ctx: Pick<ICtx, 'access' | 'data'>, stateKey: string, label:
 const studentOut = (s: IStudent): { num: number; name: string } => ({ num: s.num, name: s.name });
 
 /**
+ * 지난 학년도 반 명단: 올해 명단과는 학번이 다르므로 그해 참여기록의 학번(5자리)·이름으로 만든다(C-13).
+ * 이 반(학년·반)에 맞는 학번만, 같은 학번이 여러 줄이면 처음 이름을 쓴다.
+ */
+export function rosterFromLog(rows: ILogRow[], grade: number, cls: number): IStudent[] {
+  const seen = new Map<string, IStudent>();
+  rows.forEach((r) => {
+    const id = normStudentId(r.studentId);
+    if (!/^\d{5}$/.test(id) || seen.has(id)) return;
+    const g = Number(id.slice(0, 1));
+    const c = Number(id.slice(1, 3));
+    const n = Number(id.slice(3, 5));
+    if (g !== grade || c !== cls || !n) return;
+    seen.set(id, { grade: g, cls: c, num: n, name: String(r.name || '').trim() });
+  });
+  return Array.from(seen.values()).sort((a, b) => a.num - b.num);
+}
+
+/**
  * 우리 반 › 보고서 표와 같은 셈(HomeroomView의 SubmissionMatrix).
  * 활동마다 낸 학생 수, 안 낸 학생, '활동 참여·보고서 미제출' 학생.
  */
@@ -372,15 +432,15 @@ export function reportMatrix(
 /**
  * 비밀번호 바꿀 학생 고르기: '전체', 번호(3), 학번(20103), 이름. 모르는 것·겹치는 것은 400.
  */
-export function pickStudents(roster: IStudent[], wants: string[]): IStudent[] {
+export function pickStudents<T extends IStudent>(roster: T[], wants: string[]): T[] {
   if (!wants.length) throw new ApiError(400, "'students'에 학생(번호·학번·이름) 또는 '전체'를 적어 주세요.");
   if (wants.some((w) => /^(전체|모두|all)$/i.test(w.replace(/\s/g, '')))) return roster.slice();
-  const out: IStudent[] = [];
+  const out: T[] = [];
   const bad: string[] = [];
   const dup: string[] = [];
   wants.forEach((w0) => {
     const w = w0.replace(/\s/g, '').replace(/번$/, '');
-    let hits: IStudent[];
+    let hits: T[];
     if (/^\d{1,2}$/.test(w)) hits = roster.filter((s) => s.num === Number(w));
     else if (/^\d{5}$/.test(w)) hits = roster.filter((s) => toStudentId(s) === w);
     else {
@@ -410,6 +470,39 @@ function courseOut(c: ICourse, withStudents: boolean): Record<string, unknown> {
     classes: classSpread(c).map((x) => `${x.grade}-${x.cls}(${x.n}명)`),
     ...(withStudents ? { roster: c.students.slice().sort((a, b) => (a.id < b.id ? -1 : 1)).map((s) => ({ id: s.id, name: s.name, email: s.email, ...(s.senAccount ? { senAccount: s.senAccount } : {}) })) } : {})
   };
+}
+
+/**
+ * 최근 폴더부터 읽으며 '나에게 해당하는 것'을 limit개 채울 때까지 더 읽는다(최대 maxScan개 폴더).
+ * 전에는 최근 n개를 먼저 자르고 나서 걸러, 다른 회람·투표가 많으면 나에게 온 것이 빠졌다.
+ */
+export async function scanMine<T>(
+  folders: IDriveItem[],
+  read: (f: IDriveItem) => Promise<T | undefined>,
+  mine: (x: T) => boolean,
+  limit: number,
+  maxScan = 300
+): Promise<{ items: { folder: IDriveItem; x: T }[]; more: boolean; failed: number; scanned: number }> {
+  const items: { folder: IDriveItem; x: T }[] = [];
+  let failed = 0;
+  let i = 0;
+  const stop = Math.min(folders.length, maxScan);
+  while (i < stop && items.length < limit) {
+    const part = folders.slice(i, Math.min(stop, i + 10));
+    i += part.length;
+    const got = await Promise.all(
+      part.map((f) =>
+        read(f).catch(() => {
+          failed++;
+          return undefined;
+        })
+      )
+    );
+    got.forEach((x, k) => {
+      if (x !== undefined && mine(x) && items.length < limit) items.push({ folder: part[k], x });
+    });
+  }
+  return { items, more: i < folders.length, failed, scanned: i };
 }
 
 /** 피클이 보낸 파일을 앱의 '보고서 올리기'가 읽는 File 모양으로 */
@@ -520,7 +613,13 @@ export const OPS: IOp[] = [
     run: async (ctx, a) => {
       const s = await loadSchedule(ctx.graph, ctx.cfg, ctx.data);
       if (!s.teacher) throw new ApiError(404, '교사 시간표가 없습니다.');
-      return freeTeachers(s.teacher, int(a, 'day'), int(a, 'period'));
+      // 없는 요일·교시에 '모두 비어 있음'으로 답하지 않게(AI가 틀린 대체 교사를 고를 수 있음)
+      const day = int(a, 'day');
+      const period = int(a, 'period');
+      const days = dayNames(s.teacher);
+      if (day < 0 || day >= days.length) throw new ApiError(400, `'day'는 0(${days[0]})부터 ${days.length - 1}(${days[days.length - 1]})까지입니다.`);
+      if (period < 1 || period > s.teacher.periods) throw new ApiError(400, `'period'는 1부터 ${s.teacher.periods}까지입니다.`);
+      return freeTeachers(s.teacher, day, period);
     }
   },
   {
@@ -533,7 +632,16 @@ export const OPS: IOp[] = [
       const store = new DutyStore(ctx.graph, ctx.data.settingsLoc, ctx.data.settings.files && ctx.data.settings.files.duty);
       const book = await store.load();
       if (!book) return [];
-      return dutiesOf(book.days, str(a, 'name') || ctx.myName, date(a, 'from')).map((d) => ({ date: d.date, kind: d.kind.name, slot: d.slot, shared: !!d.shared }));
+      const from = date(a, 'from');
+      const name = str(a, 'name');
+      if (name) return dutiesOf(book.days, name, from).map((d) => ({ date: d.date, kind: d.kind.name, slot: d.slot, shared: !!d.shared }));
+      // 내 당번: 앱 '내 당번'과 같은 '나' 정하기(당번표 이름·당번 선생님 시트의 괄호 이름·이메일, 같은 이름 선생님 처리).
+      // 같은 이름 선생님이 있는데 칸에 기본 이름만 적혔으면 shared=true로 함께 보인다
+      const names = [...rosterNames(book.days), ...book.teachers.map((t) => t.name)];
+      Object.keys(book.kindTeachers).forEach((k) => (book.kindTeachers[k] || []).forEach((t) => names.push(t.name)));
+      const people = book.teachers.concat(...Object.keys(book.kindTeachers).map((k) => book.kindTeachers[k] || []));
+      const who = myTeacherName(ctx.data, names, people);
+      return myDutiesView(book.days, who, from).map((d) => ({ date: d.date, kind: d.kind.name, slot: d.slot, shared: !!d.shared }));
     }
   },
   {
@@ -682,10 +790,12 @@ export const OPS: IOp[] = [
     feature: 'circular',
     params: { limit: { type: 'integer', desc: '몇 개(기본 20)' } },
     run: async (ctx, a) => {
-      const r = await new CircularStore(ctx.graph, ctx.data.settingsLoc).list(int(a, 'limit', 20));
+      const store = new CircularStore(ctx.graph, ctx.data.settingsLoc);
       const me = ctx.myEmail;
+      const limit = Math.max(1, Math.min(100, int(a, 'limit', 20)));
+      const r = await scanMine(await store.folders(), (f) => store.read(f), (s) => isRecipient(s.c, me) || s.c.byEmail.toLowerCase() === me, limit);
       return r.items
-        .filter((s) => isRecipient(s.c, me) || s.c.byEmail.toLowerCase() === me)
+        .map((x) => x.x)
         .map((s) => ({
           id: s.c.id,
           title: s.c.title,
@@ -721,10 +831,16 @@ export const OPS: IOp[] = [
     feature: 'chat',
     params: { limit: { type: 'integer', desc: '몇 개(기본 20)' } },
     run: async (ctx, a) => {
-      const r = await new PollStore(ctx.graph, ctx.data.settingsLoc).list(int(a, 'limit', 20));
-      return r.items
-        .filter((s) => isVoter(s.p, ctx.myEmail) || isOwner(s.p, ctx.myEmail))
-        .map((s) => {
+      const store = new PollStore(ctx.graph, ctx.data.settingsLoc);
+      const limit = Math.max(1, Math.min(100, int(a, 'limit', 20)));
+      const r = await scanMine(await store.folders(), (f) => store.read(f, false), (s) => isVoter(s.p, ctx.myEmail) || isOwner(s.p, ctx.myEmail), limit);
+      // 내 응답(고른 보기)과 결과는 응답 내용까지 읽어야 나온다: 내가 응답했거나 결과를 볼 수 있는 투표만 다시 읽는다
+      const states = await Promise.all(
+        r.items.map(async ({ folder, x }) =>
+          myVote(x, ctx.myEmail) || canSeeResults(x, ctx.myEmail, ctx.access.admin) ? (await store.read(folder, true).catch(() => undefined)) || x : x
+        )
+      );
+      return states.map((s) => {
           const mine = myVote(s, ctx.myEmail);
           return {
             id: s.p.id,
@@ -765,14 +881,24 @@ export const OPS: IOp[] = [
     summary: '연수증 낼 연수(올해 열린 연수)와 내 제출 여부. forMe=false는 대상이 아니어도 스스로 낼 수 있는 연수',
     level: 'teacher',
     feature: 'training',
-    params: { year: { type: 'integer', desc: '학년도(기본 올해)' } },
+    params: {
+      year: { type: 'integer', desc: '학년도(기본 올해)' },
+      ahead: { type: 'boolean', desc: '다음 학년도로 미리 등록한 연수도 함께(기본 false)' }
+    },
     run: async (ctx, a) => {
       const store = new TrainingStore(ctx.graph, ctx.data.settingsLoc, ctx.data.driveId);
-      const r = await store.listOpen(int(a, 'year', currentSchoolYear()));
-      const forMe = (s: (typeof r.items)[number]): boolean => isTarget(s.t, ctx.myEmail) || !!submittedAt(s, ctx.myEmail);
+      const year = int(a, 'year', currentSchoolYear());
+      const r = await store.listOpen(year);
+      const allEmails = await trainingAllEmails(ctx);
+      const today = isoDate();
+      const forMe = (s: (typeof r.items)[number]): boolean => isTarget(s.t, ctx.myEmail, allEmails) || !!submittedAt(s, ctx.myEmail);
+      // listOpen은 다음 학년도 '미리' 연수도 붙여 준다: 기본은 고른 학년도(와 아직 열린 지난 학년도)만
+      const ahead = bool(a, 'ahead', false);
       return r.items
+        .filter((s) => ahead || !(typeof s.t.year === 'number' && s.t.year > year))
         .filter((s) => forMe(s) || s.t.target === 'all')
         .map((s) => ({
+          ...(startedBy(s.t, today) ? {} : { notStarted: true }),
           forMe: forMe(s),
           id: s.t.id,
           title: s.t.title,
@@ -816,8 +942,20 @@ export const OPS: IOp[] = [
     },
     run: async (ctx, a) => {
       const store = new RoomStore(ctx.graph, ctx.data.settingsLoc);
-      store.settings = ctx.data.settings.rooms;
-      return store.book(str(a, 'room', true), date(a, 'date'), int(a, 'period'), { by: ctx.myName, byEmail: ctx.myEmail, what: str(a, 'what', true), at: new Date().toISOString() });
+      // 예약 직전에 지금 저장된 특별실 설정을 다시 읽는다(서버가 들고 있는 설정은 10분 묶음이라 관리자가 방을 숨겨도 늦게 반영됨)
+      const fresh = await peekSettings(ctx.graph, ctx.data.settingsLoc).catch(() => undefined);
+      const rs = (fresh && fresh.rooms) || ctx.data.settings.rooms;
+      store.settings = rs;
+      store.freshSettings = async () => rs;
+      const roomId = str(a, 'room', true);
+      const room = ((rs && rs.list) || []).find((r) => r.id === roomId);
+      if (!room) throw new ApiError(404, `'${roomId}' 특별실이 없습니다. rooms 결과의 id를 써 주세요.`);
+      const period = int(a, 'period');
+      const max = periodsOf(rs);
+      if (period < 1 || period > max) throw new ApiError(400, `'period'는 1부터 ${max}까지입니다.`);
+      const what = str(a, 'what', true);
+      if (what.length > ROOM_WHAT_MAX) throw new ApiError(400, `'what'은 ${ROOM_WHAT_MAX}자까지 적을 수 있습니다.`);
+      return store.book(roomId, date(a, 'date'), period, { by: ctx.myName, byEmail: ctx.myEmail, what, at: new Date().toISOString() });
     }
   },
   {
@@ -862,17 +1000,46 @@ export const OPS: IOp[] = [
   },
   {
     name: 'room-cancel',
-    summary: '특별실 예약 취소(내 예약만, 관리자는 모든 예약)',
+    summary: '특별실 예약 취소(내 예약만. 관리자용 키+관리자는 남의 예약도 취소하고 예약한 분께 채팅으로 알림). 지난 날 예약은 못 지움',
     level: 'teacher',
     feature: 'rooms',
     write: true,
     params: {
       room: { type: 'string', desc: '특별실 id', required: true },
       date: { type: 'string', desc: 'YYYY-MM-DD', required: true },
-      period: { type: 'integer', desc: '교시', required: true }
+      period: { type: 'integer', desc: '교시', required: true },
+      reason: { type: 'string', desc: '(관리자가 남의 예약을 취소할 때) 예약한 분께 알릴 까닭' }
     },
-    run: async (ctx, a) =>
-      new RoomStore(ctx.graph, ctx.data.settingsLoc).cancel(str(a, 'room', true), date(a, 'date'), int(a, 'period'), ctx.access.admin ? undefined : { byEmail: ctx.myEmail })
+    run: async (ctx, a) => {
+      const store = new RoomStore(ctx.graph, ctx.data.settingsLoc);
+      const roomId = str(a, 'room', true);
+      const day = date(a, 'date');
+      const period = int(a, 'period');
+      // 지난 날 예약은 지우지 않는다(사용 기록이 사라지지 않게)
+      if (day < isoDate()) throw new ApiError(409, '지난 날 예약은 취소할 수 없습니다.');
+      const b: IBooking | undefined = (await store.week(roomId, mondayOf(day))).slots[slotKey(day, period)];
+      if (!b) throw new ApiError(404, '그 칸에 예약이 없습니다(이미 취소됨).');
+      const mine = sameEmail(b.byEmail, ctx.myEmail);
+      // 남의 예약 취소는 관리자용 키 + 지금 앱 관리자일 때만(선생님용 키로는 내 예약만)
+      if (!mine && !(ctx.access.admin && ctx.keyRole === 'admin')) {
+        throw new ApiError(403, ctx.access.admin ? '남의 예약 취소는 관리자용 키로만 할 수 있습니다.' : '내 예약만 취소할 수 있습니다.');
+      }
+      // 본 그 예약일 때만 지운다(그사이 다른 분이 새로 잡았으면 지우지 않음)
+      const w = await store.cancel(roomId, day, period, { byEmail: b.byEmail, at: b.at });
+      if (!w.removed) throw new ApiError(409, '이미 취소됐거나 그사이 다른 선생님 예약으로 바뀌었습니다. room-week로 다시 확인해 주세요.');
+      if (mine) return { ...w, notified: false };
+      // 관리자가 남의 예약을 취소: 앱과 같이 예약한 선생님께 1:1 채팅(실패해도 취소는 그대로)
+      const rooms = (ctx.data.settings.rooms && ctx.data.settings.rooms.list) || [];
+      const roomName = (rooms.find((r) => r.id === roomId) || { name: roomId }).name;
+      const html = adminCancelHtml({ room: roomName, date: day, period, admin: ctx.myName, reason: str(a, 'reason') || undefined, booking: b, appName: '대진고 편의 기능' });
+      try {
+        await sendCancelNotice(ctx.graph, ctx.data.me.id, b, html, { homonyms: appHomonyms(ctx.data), ...homonymKnown(ctx.data) });
+        return { ...w, notified: true };
+      } catch (e) {
+        const why = e instanceof HomonymNoticeError ? HOMONYM_NOTICE_MSG : (e as Error).message;
+        return { ...w, notified: false, note: `예약은 취소했습니다. 다만 ${b.by} 선생님께 알리지 못했습니다(${why}). 직접 알려 주세요.` };
+      }
+    }
   },
   {
     name: 'my-class',
@@ -911,7 +1078,9 @@ export const OPS: IOp[] = [
       const year = int(a, 'year', thisYear);
       if (year !== thisYear && year !== thisYear - 1) throw new ApiError(400, `학년도는 ${thisYear} 또는 ${thisYear - 1}만 볼 수 있습니다.`);
       const rows = await readLog(ctx.graph, ctx.data.driveId, ctx.cfg.rootFolder, year, hr);
-      const roster = (await classRoster(ctx, hr.grade, hr.cls)).list;
+      // 지난 학년도는 올해 반 명단과 학번이 맞지 않으므로 그해 참여기록으로 명단을 만든다(C-13)
+      const lastYear = year !== thisYear;
+      const roster = lastYear ? rosterFromLog(rows, hr.grade, hr.cls) : (await classRoster(ctx, hr.grade, hr.cls)).list;
       const m = reportMatrix(roster, rows);
       const want = str(a, 'activity').replace(/\s/g, '');
       const activities = want ? m.activities.filter((x) => x.name.replace(/\s/g, '').indexOf(want) >= 0) : m.activities;
@@ -949,7 +1118,11 @@ export const OPS: IOp[] = [
         ...(folders ? { folders } : {}),
         ...(folderUrl ? { folderUrl } : {}),
         ...(logUrl ? { logUrl } : {}),
-        ...(!m.activities.length ? { note: `아직 ${year}학년도 참여기록이 없습니다.` } : {})
+        ...(!m.activities.length
+          ? { note: `아직 ${year}학년도 참여기록이 없습니다.` }
+          : lastYear
+            ? { note: `${year}학년도는 그해 참여기록에 나온 학번·이름으로 명단을 만들었습니다(기록이 하나도 없는 학생은 빠짐).` }
+            : {})
       };
     }
   },
@@ -1169,7 +1342,11 @@ export const OPS: IOp[] = [
       students: { type: 'array', items: 'string', desc: "번호(3)·학번(20103)·이름, 또는 '전체'", required: true },
       password: { type: 'string', desc: '새 비밀번호(8자 이상, 대·소문자·숫자·기호 중 3가지). 본문(JSON)으로만', required: true },
       mustChange: { type: 'boolean', desc: '다음 로그인 때 학생이 직접 바꾸게(기본 true, 앱 추천과 같음)' },
-      class: { type: 'string', desc: '학년-반(담임 반이 둘 이상일 때)' }
+      class: { type: 'string', desc: '학년-반(담임 반이 둘 이상일 때)' },
+      includeFound: {
+        type: 'boolean',
+        desc: '명단에 없어 학교 계정에서 찾아 붙인 학생(acctFound)도 바꾸기. 다른 학생 계정일 수 있어 기본은 뺌 — 담임이 계정 주소를 확인한 뒤에만 true'
+      }
     },
     run: async (ctx, a) => {
       const hr = pickHomeroom(ctx, str(a, 'class'));
@@ -1179,7 +1356,9 @@ export const OPS: IOp[] = [
       const pwErr = checkPassword(pw);
       if (pwErr) throw new ApiError(400, pwErr);
       const noMail = picked.filter((s) => !s.email || s.email.indexOf('@') < 0);
-      const targets = picked.filter((s) => noMail.indexOf(s) < 0);
+      // 이름·학번으로 짐작해 찾은 계정은 이미 떠난 학생이나 이름이 비슷한 다른 학생 계정일 수 있다(C-6): 확인 없이 바꾸지 않는다
+      const guessed = bool(a, 'includeFound', false) ? [] : picked.filter((s) => noMail.indexOf(s) < 0 && s.acctFound);
+      const targets = picked.filter((s) => noMail.indexOf(s) < 0 && guessed.indexOf(s) < 0);
       const idErr = targets.map((s) => (checkPassword(pw, s.email) ? `${s.num}번 ${s.name}` : '')).filter((x) => !!x);
       if (idErr.length) throw new ApiError(400, `비밀번호에 학생 계정 이름이 들어 있습니다: ${idErr.join(', ')}`);
       const force = bool(a, 'mustChange', true);
@@ -1193,7 +1372,14 @@ export const OPS: IOp[] = [
         mustChange: force,
         results: [
           ...r.map((x) => ({ num: numOf(x.email), name: x.name, ok: x.ok, ...(x.error ? { error: x.error } : {}) })),
-          ...noMail.map((s) => ({ num: s.num, name: s.name, ok: false, error: '학교 계정을 찾지 못했습니다(관리자가 학적변동 계정에서 만들면 됩니다).' }))
+          ...noMail.map((s) => ({ num: s.num, name: s.name, ok: false, error: '학교 계정을 찾지 못했습니다(관리자가 학적변동 계정에서 만들면 됩니다).' })),
+          ...guessed.map((s) => ({
+            num: s.num,
+            name: s.name,
+            ok: false,
+            account: s.email,
+            error: '명단에 계정이 없어 학교 계정에서 짐작해 찾은 주소입니다. 이 학생 계정이 맞는지 확인한 뒤 includeFound=true로 다시 하세요.'
+          }))
         ].sort((x, y) => x.num - y.num),
         ...(isTestEnv() ? { test: '테스트 모드라 실제 비밀번호는 바꾸지 않았습니다.' } : {})
       };
@@ -1273,7 +1459,7 @@ export const OPS: IOp[] = [
       if (!isUsableName(activity)) throw new ApiError(400, `활동명 '${activity}'에는 폴더 이름으로 쓸 수 있는 글자가 없습니다.`);
       const thisYear = currentSchoolYear();
       const year = int(a, 'year', thisYear);
-      if (year !== thisYear && year !== thisYear - 1) throw new ApiError(400, `학년도는 ${thisYear} 또는 ${thisYear - 1}만 됩니다.`);
+      checkWritableYear(year, thisYear);
       const files = decodeFiles(a);
       const plan = await buildPlan(files.map(asFile), ctx.data.students);
       const hasHr = (i: IPlanItem): boolean => !!i.grade && !!i.cls && ctx.data.homerooms.some((h) => h.grade === i.grade && h.cls === i.cls);
@@ -1290,7 +1476,12 @@ export const OPS: IOp[] = [
         });
         byClass.set(k, g);
       });
-      const planOut = { classes: Array.from(byClass.values()), ...(skipped.length ? { skipped } : {}), ...(plan.warnings && plan.warnings.length ? { warnings: plan.warnings } : {}) };
+      // 앱과 같은 안내: 다른 학년도를 골라도 반 나누기는 지금 명단으로 한다
+      const yearNote =
+        year !== thisYear
+          ? { yearNote: `${year}학년도를 골랐습니다. 반 나누기는 지금 명단(${thisYear}학년도)의 반·담임·학번으로 하니 학년이 바뀐 학생은 다른 반으로 갈 수 있습니다. preview로 반을 꼭 확인하세요.` }
+          : {};
+      const planOut = { classes: Array.from(byClass.values()), ...(skipped.length ? { skipped } : {}), ...(plan.warnings && plan.warnings.length ? { warnings: plan.warnings } : {}), ...yearNote };
       if (bool(a, 'preview', false)) return { preview: true, activity, year, ...planOut };
       if (!ready.length) throw new ApiError(400, '반을 정할 수 있는 파일이 없습니다. 파일 이름에 학번이나 학생 이름을 넣거나, 반 이름 폴더 경로를 name에 적어 주세요.');
       const areas = list(a, 'areas').filter((x) => RECORD_AREAS.indexOf(x) >= 0);
@@ -1338,6 +1529,7 @@ export const OPS: IOp[] = [
           ...(r.errors.length ? { errors: r.errors } : {})
         })),
         ...(skipped.length ? { skipped } : {}),
+        ...yearNote,
         ...(log.length ? { problems: log.slice(0, 30) } : {})
       };
     }
@@ -1365,11 +1557,14 @@ export const OPS: IOp[] = [
       }
       const store = new TrainingStore(ctx.graph, ctx.data.settingsLoc, ctx.data.driveId);
       const year = int(a, 'year', currentSchoolYear());
+      checkWritableYear(year);
       const s = (await store.listOpen(year)).items.find((x) => x.t.id === id);
       if (!s) throw new ApiError(404, '그 연수를 찾지 못했습니다(지워졌거나 학년도가 다름). trainings로 다시 확인해 주세요.');
-      const mineNow = isTarget(s.t, ctx.myEmail) || !!submittedAt(s, ctx.myEmail);
+      const mineNow = isTarget(s.t, ctx.myEmail, await trainingAllEmails(ctx)) || !!submittedAt(s, ctx.myEmail);
       if (!mineNow && s.t.target !== 'all') throw new ApiError(403, '이 연수의 대상이 아닙니다.');
       if (s.t.closed) throw new ApiError(403, '담당자가 마감한 연수라 낼 수 없습니다.');
+      // 시작일 전(다음 학년도로 미리 등록한 연수 등)에는 내지 않는다(U-24)
+      if (!startedBy(s.t, isoDate())) throw new ApiError(409, `아직 시작하지 않은 연수입니다(${s.t.start || `${s.t.year}-03-01`}부터 낼 수 있습니다).`);
       if ((s.t.year || year) < currentSchoolYear() - 1) throw new ApiError(403, '지난 학년도 연수라 낼 수 없습니다.');
       const label = certLabel({ name: ctx.myName, email: ctx.myEmail }, (await teachers(ctx)).map((t) => ({ name: t.name, email: t.email })), homonymLinks(ctx.data.settings));
       let r: Awaited<ReturnType<TrainingStore['submit']>>;
@@ -1420,8 +1615,19 @@ export const OPS: IOp[] = [
   },
   {
     name: 'admin-keys',
-    summary: '이 API의 접속 키 목록(키 원문은 없음, id·만든 사람·종류)',
+    summary: '이 API의 접속 키 목록(키 원문은 없음, id·만든 사람·종류·마지막 사용 날짜). 목록에서 빠진 키는 admin-keys-reconcile로 찾음',
     level: 'admin',
+    run: async () => {
+      throw new ApiError(500, '서버가 처리하는 작업입니다.');
+    }
+  },
+  {
+    name: 'admin-keys-reconcile',
+    summary:
+      '키 목록 맞추기: 저장소의 키 기록(keys/)과 키 목록을 비교해 목록에서 빠진 키(admin-keys에 안 보이는 키)와 기록이 없는 줄을 알려 줌. fix=true면 빠진 키를 목록에 다시 넣고 빈 줄을 지움(그 뒤 admin-key-revoke로 지울 수 있음). 오래된 로그인 진행 기록도 정리',
+    level: 'admin',
+    write: true,
+    params: { fix: { type: 'boolean', desc: 'true면 목록을 고침(기본 false: 보기만)' } },
     run: async () => {
       throw new ApiError(500, '서버가 처리하는 작업입니다.');
     }
@@ -1438,10 +1644,13 @@ export const OPS: IOp[] = [
   },
   {
     name: 'admin-reload',
-    summary: '서버가 들고 있는 앱 설정·명단을 다시 읽기',
+    summary: '서버가 들고 있는 앱 설정·명단·선생님 명단·시간표를 다시 읽기',
     level: 'admin',
     run: async () => {
       forgetAppData();
+      // 선생님 명단·시간표 캐시는 앱 자료와 따로 들고 있어 함께 비운다(전에는 서버를 다시 시작해야 바뀜)
+      clearTeacherCache();
+      clearScheduleCache();
       return { ok: true };
     }
   }

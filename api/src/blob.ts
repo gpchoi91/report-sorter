@@ -20,7 +20,12 @@ export interface IStore {
    * 그새 다른 쪽이 바꿨으면 false(다시 읽고 다시 해야 함)
    */
   putIf(name: string, text: string, etag: string | null): Promise<boolean>;
+  /** 이름이 prefix로 시작하는 파일 목록(이름과 마지막으로 바뀐 때, ms) */
+  list(prefix: string): Promise<{ name: string; modified: number }[]>;
 }
+
+/** 저장소 요청 하나의 시간 한도: 느린 저장소가 모든 요청을 막지 않게 */
+export const STORE_TIMEOUT_MS = 20 * 1000;
 
 /** 같은 내용이면 같은 표시(로컬 폴더 저장소용) */
 const textTag = (t: string): string => `"${createHash('sha256').update(t, 'utf8').digest('hex').slice(0, 32)}"`;
@@ -64,6 +69,29 @@ export class DirStore implements IStore {
     });
     this.lock = run.catch(() => undefined);
     return run;
+  }
+  public async list(prefix: string): Promise<{ name: string; modified: number }[]> {
+    const out: { name: string; modified: number }[] = [];
+    const walk = async (rel: string): Promise<void> => {
+      let names: string[];
+      try {
+        names = await fs.readdir(path.join(this.dir, rel));
+      } catch {
+        return;
+      }
+      for (const n of names) {
+        if (n.endsWith('.tmp')) continue;
+        const r = rel ? `${rel}/${n}` : n;
+        const st = await fs.stat(path.join(this.dir, r)).catch(() => undefined);
+        if (!st) continue;
+        if (st.isDirectory()) await walk(r);
+        else if (r.startsWith(prefix)) out.push({ name: r, modified: st.mtimeMs });
+      }
+    };
+    // prefix의 폴더부터(예: 'keys/' → keys 폴더)
+    const top = prefix.indexOf('/') >= 0 ? prefix.slice(0, prefix.lastIndexOf('/')) : '';
+    await walk(top);
+    return out.sort((a, b) => (a.name < b.name ? -1 : 1));
   }
 }
 
@@ -122,7 +150,7 @@ export async function managedIdentityToken(resource: string, clientId?: string):
   u.searchParams.set('resource', resource);
   u.searchParams.set('api-version', '2019-08-01');
   if (clientId) u.searchParams.set('client_id', clientId);
-  const r = await fetch(u, { headers: { 'X-IDENTITY-HEADER': hdr } });
+  const r = await fetch(u, { headers: { 'X-IDENTITY-HEADER': hdr }, signal: AbortSignal.timeout(STORE_TIMEOUT_MS) });
   if (!r.ok) throw new Error(`관리 ID 토큰을 받지 못했습니다(${r.status}).`);
   return ((await r.json()) as { access_token: string }).access_token;
 }
@@ -152,19 +180,35 @@ export class BlobStore implements IStore {
     return h;
   }
 
-  private async req(method: string, name: string | undefined, body?: string, extra: Record<string, string> = {}, query = ''): Promise<Response> {
+  private async req(method: string, name: string | undefined, body?: string, extra: Record<string, string> = {}, query: Record<string, string> = {}): Promise<Response> {
     const pathname = `/${this.container}${name ? '/' + name.split('/').map(encodeURIComponent).join('/') : ''}`;
     const bytes = body === undefined ? undefined : Buffer.from(body, 'utf8');
     const len = bytes ? bytes.length : 0;
-    const signPath = query ? `${pathname}\n${query.replace(/^\?/, '').split('&').map((p) => p.replace('=', ':')).sort().join('\n')}` : pathname;
-    const h = await this.headers(method, signPath, extra, len);
-    if (bytes) h['content-length'] = String(len);
-    return fetch(`https://${this.account}.blob.${this.suffix}${pathname}${query}`, { method, headers: h, body: bytes });
+    const keys = Object.keys(query).sort();
+    // 서명에는 값을 디코딩한 채로, 주소에는 인코딩해서
+    const signPath = keys.length ? `${pathname}\n${keys.map((k) => `${k.toLowerCase()}:${query[k]}`).join('\n')}` : pathname;
+    const qs = keys.length ? `?${keys.map((k) => `${k}=${encodeURIComponent(query[k])}`).join('&')}` : '';
+    // 잠깐의 429·5xx·연결 끊김은 짧게 다시(최대 3번). 요청마다 시간 한도
+    for (let i = 0; ; i++) {
+      const h = await this.headers(method, signPath, extra, len);
+      if (bytes) h['content-length'] = String(len);
+      try {
+        const r = await fetch(`https://${this.account}.blob.${this.suffix}${pathname}${qs}`, { method, headers: h, body: bytes, signal: AbortSignal.timeout(STORE_TIMEOUT_MS) });
+        if ((r.status === 429 || r.status >= 500) && i < 2) {
+          await new Promise((res) => setTimeout(res, 300 * (i + 1)));
+          continue;
+        }
+        return r;
+      } catch (e) {
+        if (i >= 2) throw new Error(`저장소에 닿지 못했습니다(${(e as Error).name === 'TimeoutError' ? '시간 초과' : '연결 오류'}).`);
+        await new Promise((res) => setTimeout(res, 300 * (i + 1)));
+      }
+    }
   }
 
   private async ensure(): Promise<void> {
     if (this.ready) return;
-    const r = await this.req('PUT', undefined, undefined, {}, '?restype=container');
+    const r = await this.req('PUT', undefined, undefined, {}, { restype: 'container' });
     if (!r.ok && r.status !== 409) throw new Error(`저장소 컨테이너를 만들지 못했습니다(${r.status}).`);
     this.ready = true;
   }
@@ -208,6 +252,37 @@ export class BlobStore implements IStore {
     const r = await this.req('DELETE', name);
     if (!r.ok && r.status !== 404) throw new Error(`저장소에서 지우지 못했습니다(${r.status}).`);
   }
+
+  public async list(prefix: string): Promise<{ name: string; modified: number }[]> {
+    await this.ensure();
+    const out: { name: string; modified: number }[] = [];
+    let marker = '';
+    for (let page = 0; page < 50; page++) {
+      const q: Record<string, string> = { restype: 'container', comp: 'list', prefix };
+      if (marker) q.marker = marker;
+      const r = await this.req('GET', undefined, undefined, {}, q);
+      if (!r.ok) throw new Error(`저장소 목록을 읽지 못했습니다(${r.status}).`);
+      const xml = await r.text();
+      parseBlobList(xml).forEach((b) => out.push(b));
+      marker = (/<NextMarker>([^<]*)<\/NextMarker>/.exec(xml) || ['', ''])[1];
+      if (!marker) break;
+    }
+    return out;
+  }
+}
+
+/** Blob 목록(XML)에서 이름과 마지막으로 바뀐 때 */
+export function parseBlobList(xml: string): { name: string; modified: number }[] {
+  const out: { name: string; modified: number }[] = [];
+  const unxml = (t: string): string => t.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+  const re = /<Blob>([\s\S]*?)<\/Blob>/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(xml))) {
+    const name = /<Name>([^<]*)<\/Name>/.exec(m[1]);
+    const lm = /<Last-Modified>([^<]*)<\/Last-Modified>/.exec(m[1]);
+    if (name) out.push({ name: unxml(name[1]), modified: lm ? Date.parse(lm[1]) || 0 : 0 });
+  }
+  return out;
 }
 
 export function storeFromEnv(env: NodeJS.ProcessEnv = process.env): IStore {
