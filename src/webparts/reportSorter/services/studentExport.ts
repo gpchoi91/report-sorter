@@ -1,5 +1,6 @@
 import { IHomeroom, IStudent } from './classify';
-import { IAppConfig, IAppData, fileLink } from './config';
+import { IAppConfig, IAppData, fileLink, isAdmin, myClasses } from './config';
+import { IMyName } from './names';
 import { EnrollmentStore, isNoYearSheet } from './enrollment';
 import { Graph, friendlyError } from './graph';
 import { IClubRow, IEnrollMove, IStudentDetail, applyEnrollment, isActive, mergeClassStudents, studentLines } from './myClass';
@@ -25,6 +26,24 @@ export interface IExportInput {
   clubs?: IClubRow[];
   tt?: ITimetable;
   today: string;
+}
+
+/**
+ * 누가 어느 반까지 받을 수 있는지(C-1: 생년월일·전화가 들어 있어 조회 화면을 여는 모든 선생님에게 열지 않음).
+ *  - all: 앱 관리자 → 전교생
+ *  - classes: 담임 → 내 반만(두 반 담임이면 두 반)
+ *  - none: 그 밖의 선생님 → 받지 못함(why: 화면에 보일 안내)
+ */
+export type ExportScope = { kind: 'all' } | { kind: 'classes'; classes: { grade: number; cls: number }[] } | { kind: 'none'; why: string };
+
+export const EXPORT_DENIED_MSG = '학생 정보 엑셀(생년월일·전화번호)은 개인정보라 앱 관리자는 전교생, 담임 선생님은 맡은 반만 받을 수 있습니다. 필요하면 관리자에게 부탁해 주세요.';
+
+/** who = 권한 판정용 나(permissionWho). 담임 반은 우리 반 화면과 같은 규칙(myClasses: 이메일 우선, 같은 이름이면 정하지 않음) */
+export function exportScope(cfg: IAppConfig, data: Pick<IAppData, 'me' | 'settings' | 'homerooms'>, who?: IMyName): ExportScope {
+  if (isAdmin(cfg, data)) return { kind: 'all' };
+  const mine = myClasses(data.homerooms || [], data.me, undefined, who);
+  if (mine.length) return { kind: 'classes', classes: mine.map((h) => ({ grade: h.grade, cls: h.cls })) };
+  return { kind: 'none', why: EXPORT_DENIED_MSG };
 }
 
 /** 반 목록: 담임 명단 + 학생이 있는 반(겹침 없이, 학년·반 순) */
@@ -86,11 +105,17 @@ export interface IExportResult {
 }
 
 /** 모든 반 상세·동아리·학적변동을 읽어 엑셀로 만든다 */
-export async function buildStudentExport(graph: Graph, config: IAppConfig, data: IAppData, now: Date = new Date()): Promise<IExportResult> {
+export async function buildStudentExport(graph: Graph, config: IAppConfig, data: IAppData, now: Date = new Date(), scope?: ExportScope): Promise<IExportResult> {
+  // 받을 수 있는 반만(scope를 안 주면 지금 사용자로 정함: 관리자 전교생, 담임 내 반, 그 밖은 막음)
+  const sc = scope || exportScope(config, data);
+  if (sc.kind === 'none') throw new Error(sc.why);
   const ry = rosterYearFor(data, now);
   const year = ry.year;
   const notes: string[] = [];
-  const classes = exportClasses(data.students, data.homerooms);
+  const inScope = (g: number, c: number): boolean => sc.kind === 'all' || sc.classes.some((x) => x.grade === g && x.cls === c);
+  const students = data.students.filter((s) => inScope(s.grade, s.cls));
+  const homerooms = data.homerooms.filter((h) => inScope(h.grade, h.cls));
+  const classes = exportClasses(students, homerooms);
   if (!classes.length) throw new Error(data.rosterError ? `학생 명단을 읽지 못했습니다. ${data.rosterError}` : '학생 명단이 비어 있습니다.');
   const details: { [gc: string]: IStudentDetail[] | undefined } = {};
   const noDetail: string[] = [];
@@ -140,10 +165,11 @@ export async function buildStudentExport(graph: Graph, config: IAppConfig, data:
 
   const pad = (n: number): string => String(n).padStart(2, '0');
   const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-  const rows = buildExportRows({ students: data.students, homerooms: data.homerooms, details, moves, clubs, tt: data.timetable, today });
+  const rows = buildExportRows({ students, homerooms, details, moves, clubs, tt: data.timetable, today });
+  const what = sc.kind === 'all' ? '재학생' : sc.classes.map((c) => `${c.grade}학년 ${c.cls}반`).join('·');
   const help = [
     ['안내'],
-    [`${year}학년도 재학생 정보 · ${today} 기준 · ${rows.length - 1}명`],
+    [`${year}학년도 ${what} 정보 · ${today} 기준 · ${rows.length - 1}명`],
     ['학적변동 엑셀의 전출·자퇴·휴학 등으로 빠진 학생은 넣지 않았고, 전입생은 넣었습니다.'],
     ['선택 과목 칸에는 반 전체가 함께 듣는 공통 과목은 빼고 이동 수업만 적었습니다.'],
     ['이 파일에는 학생 개인정보(생년월일·전화번호)가 들어 있습니다. 쓰고 나면 지우고, 메신저·메일로 주고받거나 출력해 두지 않습니다.'],
@@ -153,5 +179,6 @@ export async function buildStudentExport(graph: Graph, config: IAppConfig, data:
     { name: '재학생', rows, widths: EXPORT_WIDTHS },
     { name: '안내', rows: help, widths: [110] }
   ]);
-  return { buf, name: `${year}학년도 재학생 정보(${today}).xlsx`, count: rows.length - 1, notes };
+  const fileWhat = sc.kind === 'all' ? '재학생' : sc.classes.map((c) => `${c.grade}-${c.cls}`).join(',') + '반 학생';
+  return { buf, name: `${year}학년도 ${fileWhat} 정보(${today}).xlsx`, count: rows.length - 1, notes };
 }

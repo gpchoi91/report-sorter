@@ -48,7 +48,7 @@ function RollbookButton(props: { title: string; rows: IRollRow[] }): React.React
 
 interface IProps {
   data: IAppData;
-  /** 전체 재학생 정보 엑셀(1.74.0). 없으면 단추를 보이지 않음 */
+  /** 학생 정보 엑셀(1.74.0, 관리자 전교생·담임 맡은 반만: C-1). 없으면 단추를 보이지 않음 */
   graph?: Graph;
   config?: IAppConfig;
 }

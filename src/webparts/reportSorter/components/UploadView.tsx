@@ -17,6 +17,7 @@ import {
   backupOriginals,
   buildPlan,
   IActivityMeta,
+  moveItemToClass,
   notifyTeachers,
   nowStamp,
   RECORD_AREAS,
@@ -322,9 +323,10 @@ function UploadFlow({
                 ...b.plan,
                 items: b.plan.items.map((i) => {
                   if (!set.has(i.id)) return i;
-                  if (key === UNASSIGNED) return { ...i, grade: undefined, cls: undefined };
+                  // 학생도 새 반 명단으로 다시 맞춘다(원래 반 학생이 새 반 기록·담임 채팅에 들어가지 않게, U-1)
+                  if (key === UNASSIGNED) return moveItemToClass(i, undefined, data.students);
                   const [g, c] = key.split('-').map(Number);
-                  return { ...i, grade: g, cls: c };
+                  return moveItemToClass(i, { grade: g, cls: c }, data.students);
                 })
               }
             }

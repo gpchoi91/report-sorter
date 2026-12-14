@@ -92,6 +92,11 @@ export interface IStudentDetail {
   note?: string;
   /** 담임이 직접 정한 명단 상태: '빠짐' = 명단에서 뺌, '유지' = 학적변동에 빠졌다고 나와도 남김(1.70.0) */
   mark?: RosterMark;
+  /**
+   * 앱이 모르는 열(담임이 반 파일에 덧붙인 열): 머리글 → 값.
+   * 반 파일을 읽을 때만 채우고(keepExtra), 저장할 때 앱 열 뒤에 그대로 다시 쓴다(2.4.1 C-2: 저장하면 사라지지 않게)
+   */
+  extra?: { [head: string]: string };
 }
 
 export type RosterMark = '빠짐' | '유지';
@@ -140,7 +145,7 @@ export const telHref = (phone: string): string => `tel:${phone.replace(/[^\d+]/g
  * 학생 상세 시트 읽기. 머리글은 '이름(성명)'과 '학번' 또는 '학년·반·번호'가 있으면 된다(NEIS 내려받기 모양도).
  * 학번만 있으면 학년·반·번호를 학번에서, 학년·반·번호만 있으면 학번을 만든다. 같은 학번은 뒤 줄을 버리고 warnings에 남긴다.
  */
-export function parseStudentDetails(rows: Cell[][]): { list: IStudentDetail[]; warnings: string[] } {
+export function parseStudentDetails(rows: Cell[][], opts: { keepExtra?: boolean } = {}): { list: IStudentDetail[]; warnings: string[] } {
   const h = findHeader(
     rows,
     (t) => (t.indexOf('이름') >= 0 || t.indexOf('성명') >= 0) && (t.indexOf('학번') >= 0 || (t.indexOf('학년') >= 0 && t.indexOf('반') >= 0 && t.indexOf('번호') >= 0))
@@ -160,6 +165,24 @@ export function parseStudentDetails(rows: Cell[][]): { list: IStudentDetail[]; w
     note: col(H, '비고', '메모'),
     mark: col(H, '명단', '명단 상태')
   };
+  // 앱이 모르는 열(반 파일을 읽을 때만): 머리글이 빈 열은 '추가 열 N'으로 이름을 붙여 남긴다
+  const known = Object.keys(ci).map((k) => ci[k as keyof typeof ci]);
+  const width = rows.slice(h).reduce((m, r) => Math.max(m, (r || []).length), 0);
+  const extraCols: { i: number; head: string }[] = [];
+  if (opts.keepExtra) {
+    for (let i = 0; i < width; i++) {
+      if (known.indexOf(i) >= 0) continue;
+      const head = str(H[i]);
+      if (head) extraCols.push({ i, head });
+      else if (rows.slice(h + 1).some((r) => !!str((r || [])[i]))) extraCols.push({ i, head: `추가 열 ${i + 1}` });
+    }
+    // 머리글이 겹치면 뒤 열에 번호를 붙여 값이 섞이지 않게
+    const used: { [k: string]: number } = {};
+    extraCols.forEach((c) => {
+      used[c.head] = (used[c.head] || 0) + 1;
+      if (used[c.head] > 1) c.head = `${c.head} (${used[c.head]})`;
+    });
+  }
   const list: IStudentDetail[] = [];
   const warnings: string[] = [];
   const seen: { [id: string]: boolean } = {};
@@ -197,6 +220,11 @@ export function parseStudentDetails(rows: Cell[][]): { list: IStudentDetail[]; w
     if (note) d.note = note;
     const mark = ci.mark >= 0 ? str(row[ci.mark]) : '';
     if (mark === '빠짐' || mark === '유지') d.mark = mark;
+    if (extraCols.length) {
+      const extra: { [head: string]: string } = {};
+      extraCols.forEach((c) => (extra[c.head] = str(row[c.i])));
+      if (Object.keys(extra).some((k) => !!extra[k])) d.extra = extra;
+    }
     list.push(d);
   }
   if (dups.length) warnings.push(`같은 학번이 두 번 이상 있어 첫 줄만 썼습니다: ${dups.slice(0, 5).join(', ')}${dups.length > 5 ? ` 외 ${dups.length - 5}건` : ''}`);
@@ -206,8 +234,15 @@ export function parseStudentDetails(rows: Cell[][]): { list: IStudentDetail[]; w
 
 /** 학생 상세 → 시트 줄(머리글 포함). 모두 글자로(전화 앞 0·날짜 모양 그대로) */
 export function detailRows(list: IStudentDetail[]): string[][] {
-  return [DETAIL_HEAD.slice()].concat(
-    list.map((d) => [String(d.grade), String(d.cls), String(d.num), d.name, d.id, d.email || '', d.birth || '', d.phone || '', d.parentPhone || '', d.note || '', d.mark || ''])
+  // 앱이 모르는 열(담임이 덧붙인 열)은 앱 열 뒤에 처음 나온 순서대로 다시 쓴다
+  const extraHead: string[] = [];
+  list.forEach((d) => Object.keys(d.extra || {}).forEach((k) => extraHead.indexOf(k) < 0 && extraHead.push(k)));
+  return [DETAIL_HEAD.concat(extraHead)].concat(
+    list.map((d) =>
+      [String(d.grade), String(d.cls), String(d.num), d.name, d.id, d.email || '', d.birth || '', d.phone || '', d.parentPhone || '', d.note || '', d.mark || ''].concat(
+        extraHead.map((k) => (d.extra && d.extra[k]) || '')
+      )
+    )
   );
 }
 

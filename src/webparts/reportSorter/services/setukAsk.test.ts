@@ -486,8 +486,10 @@ describe('세특 부탁 채팅 글·화면', () => {
   const read = (p: string): string => fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter', p), 'utf8');
   it('알림 보내기는 실제로 보낸 분만 기록에 넣고, 다시 보내면 받는 분만 더함', () => {
     const src = read('components/MyClassNotify.tsx');
-    expect(src).toMatch(/sentNow\.push\(t\)/);
-    expect(src).toMatch(/saveAsks\(sentNow, mySig\)/);
+    expect(src).toMatch(/sentNow\.push\(f\.t\)/);
+    // 기록은 보낸 때 내용(사본)으로만(C-3: 보낸 뒤 화면을 바꿔도 다른 내용이 기록되지 않게)
+    expect(src).toMatch(/const r = await saveAsks\(snap\)/);
+    expect(src).toMatch(/joinAskSnapshot\(cur, snap\)/);
     expect(src).toMatch(/mergeAsk\(old, a\)/);
   });
   it('처음 화면 맨 위 세특 부탁 칸(오늘 한눈에를 접거나 꺼도 보임, 받았을 때만)', () => {
@@ -557,7 +559,8 @@ describe('검토 1회차 보강: 학년도·주소 둘·반 확인·다시 보�
   });
   it('알림 화면은 같은 이름 선생님을 기록에서 빼고, 다시 열어도 같은 학생 부탁을 찾아 이어 씀', () => {
     const src = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/MyClassNotify.tsx'), 'utf8');
-    expect(src).toMatch(/sentNow\.filter\(\(t\) => !\(t\.shared > 0\)\)/);
+    expect(src).toMatch(/shared: t\.shared/);
+    expect(src).toMatch(/asksFromSnapshot\(snap, new Date\(\)\)/);
     expect(src).toMatch(/asksRef\.current\[k\] \|\| findOld\(a\)/);
   });
   it('처음 화면 칸은 읽기 실패 때 숨기고 두 주소로 찾음', () => {

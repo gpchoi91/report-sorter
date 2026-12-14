@@ -9,7 +9,9 @@ describe('우리 반 채팅 미리 보기', () => {
   const view = read('MyClassView.tsx');
   const comp = read('MyClassPreview.tsx');
   it('출결 알림: 보내기와 미리 보기가 같은 htmlFor', () => {
-    expect(notify).toMatch(/sendOneOnOne\(data\.me\.id, t\.id, htmlFor\(t\)\)/);
+    // 보낼 때 받는 분마다 htmlFor로 글을 정해 두고(list), 그 글 그대로 보낸다(못 보낸 분께 다시 보낼 때도 같은 글, C-3)
+    expect(notify).toMatch(/list: todo\.map\(\(t\) => \(\{ t, html: htmlFor\(t\) \}\)\)/);
+    expect(notify).toMatch(/sendOneOnOne\(data\.me\.id, f\.t\.id, f\.html\)/);
     expect(notify).toMatch(/<ChatPreview[^>]*items=\{todo\.map\(\(t\) => \(\{ key: t\.id, name: t\.name, html: htmlFor\(t\) \}\)\)\}/);
     // 보낼 글을 직접 만드는 곳은 htmlFor 한 곳뿐
     expect(notify.match(/attendHtml\(/g) || []).toHaveLength(1);
