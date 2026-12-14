@@ -364,7 +364,7 @@ function StudentTab(props: {
           <p>학번이나 이름을 넣어 보세요.</p>
         </div>
       )}
-      {sel && <StudentCard data={data} s={sel} openCourse={props.openCourse} openClass={props.openClass} copy={props.copy} />}
+      {sel && <StudentCard key={sel.id} data={data} s={sel} openCourse={props.openCourse} openClass={props.openClass} copy={props.copy} />}
     </>
   );
 }
@@ -382,7 +382,7 @@ function StudentCard(props: {
   return (
     <div className={styles.personCard}>
       <div className={styles.personHead}>
-        <StudentAvatar id={s.id} name={s.name}>
+        <StudentAvatar key={s.id} id={s.id} name={s.name}>
           <div className={styles.personAvatar}>{s.name.slice(-2)}</div>
         </StudentAvatar>
         <div className={styles.personMain}>
@@ -763,8 +763,8 @@ function CourseDetail(props: {
   // 센스쿨 계정: 한 학생이라도 있을 때만 열과 복사 단추를 둔다
   const anySen = showSenColumn(c.students);
   const senCp = senCopy(c.students);
-  // 사진 칸도 한 학생이라도 사진이 있을 때만(이름 앞)
-  const anyPhoto = usePhotoColumn(c.students.map((s) => s.id));
+  // 사진 칸도 한 학생이라도 사진이 있을 때만(이름 앞). 수강 시트 학번은 학년도가 어긋날 수 있어 학번·이름이 학생 시트와 같은 학생만 센다
+  const anyPhoto = usePhotoColumn(c.students);
   const byClass: { [cls: number]: number } = {};
   c.students.forEach((s) => (byClass[s.cls] = (byClass[s.cls] || 0) + 1));
   const name = `${c.subject} (${courseLabel(c)})`;

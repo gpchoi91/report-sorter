@@ -2,20 +2,62 @@ import * as React from 'react';
 import styles from './ReportSorter.module.scss';
 import { Graph } from '../services/graph';
 import { IAppData } from '../services/config';
-import { IPhotoItem, IPhotoSet, ThumbSize, loadFull, loadPhotoIndex, loadThumb, photoOf, photoSetOf, photoYearOf, showPhotoColumn } from '../services/studentPhotos';
+import {
+  IOwnedBlob,
+  IPhotoItem,
+  IPhotoSet,
+  RosterCheck,
+  ThumbSize,
+  loadFull,
+  loadPhotoIndex,
+  loadThumb,
+  onPhotoListStale,
+  ownedBlob,
+  photoColumnFor,
+  photoFor,
+  photoListExpired,
+  photoSetOf,
+  photoYearOf,
+  rosterCheckOf
+} from '../services/studentPhotos';
 
 /**
  * 학생 사진(읽기 전용). 사진이 하나도 없으면 undefined를 돌려주어 화면에 사진 칸·안내가 전혀 생기지 않게 한다.
- * 학년도 폴더 목록은 세션마다 한 번 읽는다(studentPhotos.loadPhotoIndex).
+ * 학년도 폴더 목록은 기억 시간(PHOTO_LIST_TTL) 동안 한 번 읽는다(studentPhotos.loadPhotoIndex).
+ * 기억 시간이 지난 뒤 창으로 돌아오거나, 미리 보기 주소가 실패하면 목록을 다시 읽는다(미리 보기 주소는 기한이 있다)
  */
 export function usePhotoSet(graph: Graph | undefined, data: IAppData): IPhotoSet | undefined {
   const year = photoYearOf(data);
   const driveId = data.rosterDriveId;
   const [set, setSet] = React.useState<IPhotoSet | undefined>();
+  const [tick, setTick] = React.useState(0);
+  const shownFor = React.useRef('');
+  React.useEffect(() => {
+    if (!driveId || year === undefined) return undefined;
+    const check = (): void => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (photoListExpired(driveId, year)) setTick((n) => n + 1);
+    };
+    const off = onPhotoListStale((d) => {
+      if (d === driveId) setTick((n) => n + 1);
+    });
+    window.addEventListener('focus', check);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      off();
+      window.removeEventListener('focus', check);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [driveId, year]);
   React.useEffect(() => {
     let live = true;
-    setSet(undefined);
-    if (!graph || !driveId) return undefined;
+    const key = `${driveId || ''}|${year === undefined ? '' : year}`;
+    // 드라이브·학년도가 바뀌면 바로 비운다(다른 학년도 사진이 잠깐이라도 남지 않게). 같은 목록을 다시 읽을 때는 새 목록이 올 때까지 둔다
+    if (shownFor.current !== key) {
+      shownFor.current = key;
+      setSet(undefined);
+    }
+    if (!graph || !driveId || year === undefined) return undefined;
     loadPhotoIndex(graph, driveId, year)
       .then((index) => {
         if (live) setSet(photoSetOf(driveId, year, index));
@@ -24,22 +66,19 @@ export function usePhotoSet(graph: Graph | undefined, data: IAppData): IPhotoSet
     return () => {
       live = false;
     };
-  }, [graph, driveId, year]);
+  }, [graph, driveId, year, tick]);
   return set;
 }
 
-/** Blob → 화면용 주소(바뀌거나 사라지면 바로 돌려준다) */
+/** Blob → 화면용 주소. 같은 그리기에서 만들고(앞 사진 주소가 한 번이라도 남지 않게), 바뀌거나 사라지면 돌려준다 */
 function useObjectUrl(blob: Blob | undefined): string | undefined {
-  const [url, setUrl] = React.useState<string | undefined>();
-  React.useEffect(() => {
-    if (!blob) {
-      setUrl(undefined);
-      return undefined;
-    }
-    const u = URL.createObjectURL(blob);
-    setUrl(u);
-    return () => URL.revokeObjectURL(u);
-  }, [blob]);
+  const url = React.useMemo(() => (blob ? URL.createObjectURL(blob) : undefined), [blob]);
+  React.useEffect(
+    () => () => {
+      if (url) URL.revokeObjectURL(url);
+    },
+    [url]
+  );
   return url;
 }
 
@@ -87,33 +126,44 @@ export function PhotoThumb(props: {
   const box = React.useRef<HTMLSpanElement>(null);
   const btn = React.useRef<HTMLButtonElement>(null);
   const visible = useVisible(box);
-  const [blob, setBlob] = React.useState<Blob | undefined>();
+  // 받은 사진은 주인(학번)과 함께 둔다: 주인이 지금 학생과 다르면 그리지 않는다
+  const [held, setHeld] = React.useState<IOwnedBlob | undefined>();
   const [open, setOpen] = React.useState(false);
   React.useEffect(() => {
     let live = true;
-    setBlob(undefined);
     if (!visible) return undefined;
+    const owner = item.id;
     loadThumb(graph, photos.driveId, item, size)
       .then((b) => {
-        if (live) setBlob(b);
+        // 미리 보기 주소가 낡아 목록을 다시 읽는 중이면 undefined: 지금 사진은 그대로 두고 새 주소로 다시 받는다
+        if (live && b) setHeld({ owner, blob: b });
       })
       .catch(() => undefined);
     return () => {
       live = false;
     };
   }, [visible, graph, photos.driveId, item, size]);
+  const blob = ownedBlob(held, item.id);
   const url = useObjectUrl(blob);
   return (
     <span ref={box} style={{ display: 'inline-flex' }}>
       {url ? (
-        <button ref={btn} type="button" className={`${styles.photoBtn} ${props.round ? styles.round : ''}`} onClick={() => setOpen(true)}>
-          <img src={url} alt={props.name} className={props.round ? styles.personPhoto : styles.photoSmall} />
+        <button
+          ref={btn}
+          type="button"
+          className={`${styles.photoBtn} ${props.round ? styles.round : ''}`}
+          aria-label={`${props.name} 사진 크게 보기`}
+          title="크게 보기"
+          onClick={() => setOpen(true)}
+        >
+          <img src={url} alt="" className={props.round ? styles.personPhoto : styles.photoSmall} />
         </button>
       ) : (
         props.fallback || <span className={styles.photoSlot} />
       )}
       {open && (
         <PhotoViewer
+          key={item.id}
           graph={graph}
           driveId={photos.driveId}
           item={item}
@@ -134,12 +184,13 @@ export function PhotoThumb(props: {
 export function PhotoViewer(props: { graph: Graph; driveId: string; item: IPhotoItem; name: string; preview?: Blob; onClose: () => void }): React.ReactElement {
   const { onClose, graph, driveId, item } = props;
   const close = React.useRef<HTMLButtonElement>(null);
-  const [full, setFull] = React.useState<Blob | undefined>();
+  const [full, setFull] = React.useState<IOwnedBlob | undefined>();
   React.useEffect(() => {
     let live = true;
+    const owner = item.id;
     loadFull(graph, driveId, item)
       .then((b) => {
-        if (live) setFull(b);
+        if (live) setFull({ owner, blob: b });
       })
       .catch(() => undefined);
     return () => {
@@ -161,7 +212,7 @@ export function PhotoViewer(props: { graph: Graph; driveId: string; item: IPhoto
     document.addEventListener('keydown', key, true);
     return () => document.removeEventListener('keydown', key, true);
   }, [onClose]);
-  const url = useObjectUrl(full || props.preview);
+  const url = useObjectUrl(ownedBlob(full, item.id) || props.preview);
   return (
     <div
       className={styles.photoBack}
@@ -169,8 +220,8 @@ export function PhotoViewer(props: { graph: Graph; driveId: string; item: IPhoto
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className={styles.photoBox} role="dialog" aria-modal="true" aria-label={props.name}>
-        {url && <img src={url} alt={props.name} className={styles.photoBig} />}
+      <div className={styles.photoBox} role="dialog" aria-modal="true" aria-label={`${props.name} 사진`}>
+        {url && <img src={url} alt={`${props.name} 사진`} className={styles.photoBig} />}
         <span className={styles.photoName}>{props.name}</span>
         <button ref={close} type="button" className={styles.photoClose} aria-label="닫기" title="닫기" onClick={onClose}>
           ✕
@@ -184,31 +235,34 @@ export function PhotoViewer(props: { graph: Graph; driveId: string; item: IPhoto
 export interface IPhotoCtx {
   graph: Graph;
   set: IPhotoSet;
+  /** 학번·이름이 지금 학생 시트와 같은지(다를 때는 사진을 붙이지 않는다) */
+  ok: RosterCheck;
 }
 export const PhotoContext = React.createContext<IPhotoCtx | undefined>(undefined);
 
 export function usePhotoCtx(graph: Graph | undefined, data: IAppData): IPhotoCtx | undefined {
   const set = usePhotoSet(graph, data);
-  return React.useMemo(() => (graph && set ? { graph, set } : undefined), [graph, set]);
+  const ok = React.useMemo(() => rosterCheckOf(data.students), [data.students]);
+  return React.useMemo(() => (graph && set ? { graph, set, ok } : undefined), [graph, set, ok]);
 }
 
-/** 이 표에 사진 칸을 둘지(목록 학생 가운데 한 명이라도 사진이 있을 때만) */
-export function usePhotoColumn(ids: string[]): boolean {
+/** 이 표에 사진 칸을 둘지(학번·이름이 학생 시트와 같은 학생 가운데 한 명이라도 사진이 있을 때만) */
+export function usePhotoColumn(people: { id: string; name: string }[]): boolean {
   const ctx = React.useContext(PhotoContext);
-  return showPhotoColumn(ctx && ctx.set.index, ids);
+  return !!ctx && photoColumnFor(ctx.set.index, ctx.ok, people);
 }
 
-/** 표의 사진 칸(사진이 없는 학생은 빈 칸, 글자 없음) */
-export function PhotoCell(props: { id: string; name: string }): React.ReactElement {
+/** 표의 사진 칸(사진이 없거나 학번·이름이 학생 시트와 다르거나 off이면 빈 칸, 글자 없음) */
+export function PhotoCell(props: { id: string; name: string; off?: boolean }): React.ReactElement {
   const ctx = React.useContext(PhotoContext);
-  const item = ctx ? photoOf(ctx.set.index, props.id) : undefined;
-  return <td className={styles.photoCell}>{ctx && item && <PhotoThumb graph={ctx.graph} photos={ctx.set} item={item} name={props.name} size="small" />}</td>;
+  const item = ctx && !props.off ? photoFor(ctx.set.index, ctx.ok, props.id, props.name) : undefined;
+  return <td className={styles.photoCell}>{ctx && item && <PhotoThumb key={item.id} graph={ctx.graph} photos={ctx.set} item={item} name={props.name} size="small" />}</td>;
 }
 
-/** 학생 찾기 카드의 동그라미: 사진이 있으면 사진, 없으면(또는 받기 전) children(글자 동그라미) */
+/** 학생 찾기 카드의 동그라미: 학번·이름이 학생 시트와 같고 사진이 있으면 사진, 아니면(또는 받기 전) children(글자 동그라미) */
 export function StudentAvatar(props: { id: string; name: string; children: React.ReactElement }): React.ReactElement {
   const ctx = React.useContext(PhotoContext);
-  const item = ctx ? photoOf(ctx.set.index, props.id) : undefined;
+  const item = ctx ? photoFor(ctx.set.index, ctx.ok, props.id, props.name) : undefined;
   if (!ctx || !item) return props.children;
-  return <PhotoThumb graph={ctx.graph} photos={ctx.set} item={item} name={props.name} size="medium" round fallback={props.children} />;
+  return <PhotoThumb key={item.id} graph={ctx.graph} photos={ctx.set} item={item} name={props.name} size="medium" round fallback={props.children} />;
 }

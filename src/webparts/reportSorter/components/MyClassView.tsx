@@ -3,7 +3,7 @@ import { MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextFi
 import { AppComboBox } from './Combo';
 import { BLANK_CELL, PHOTO_HEAD } from '../services/accountCells';
 import { PhotoCell, PhotoContext, usePhotoCtx } from './StudentPhoto';
-import { showPhotoColumn } from '../services/studentPhotos';
+import { classPhotoColumn, photoRowOk } from '../services/studentPhotos';
 import styles from './ReportSorter.module.scss';
 import { DEFAULT_CONFIG, FILE_LABEL, IAppConfig, IAppData, fileLink, myClasses, yearBlankWarning } from '../services/config';
 import { EnrollmentStore, isNoYearSheet } from '../services/enrollment';
@@ -595,8 +595,9 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
   const soon = has ? upcomingBirthdays(students.filter((s) => !s.staleOf), new Date(), 7) : [];
   // 센스쿨 계정은 한 학생이라도 있을 때만 칸을 둔다(받기 전이면 칸 없음)
   const anySen = ctx.allStudents.some((s) => !!s.senAccount);
-  // 사진 칸은 보이는 학생 가운데 한 명이라도 사진이 있을 때만(이름 앞)
-  const anyPhoto = showPhotoColumn(photo && photo.set.index, list.map((s) => s.id));
+  // 사진 칸은 반 학생 가운데 한 명이라도 사진이 있을 때만(이름 앞). 검색으로 줄여도 칸이 생겼다 사라지지 않게 반 전체로 정하고,
+  // 이름 다른 상세 줄·학생 명단에 없는 줄은 사진을 붙이지 않으니 세지 않는다
+  const anyPhoto = !!photo && classPhotoColumn(photo.set.index, photo.ok, ctx.allStudents);
   const download = async (): Promise<void> => {
     const sen = students.some((s) => !!s.senAccount);
     const rows = [['번호', '이름', '학번', 'MS 계정', ...(sen ? ['센스쿨 계정'] : []), '생년월일', '학생 전화', '보호자 전화', '동아리', '비고']].concat(
@@ -722,7 +723,7 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
               return (
                 <tr key={`${s.id}|${s.name}|${s.staleOf ? 'd' : ''}`} className={s.left || s.coming ? styles.rowOff : undefined}>
                   <td>{s.num}</td>
-                  {anyPhoto && <PhotoCell id={s.id} name={s.name} />}
+                  {anyPhoto && <PhotoCell id={s.id} name={s.name} off={!photoRowOk(s)} />}
                   <td>
                     <b>{s.name}</b>
                     {s.noRoster && !s.staleOf && !s.joined && !s.coming && <span className={styles.subLine}>학생 명단에 없음</span>}
