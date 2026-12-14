@@ -1,5 +1,6 @@
 import { ChatImportance, Graph, IChatAttachment, IChatImageBytes, isStatus, postChatMessage, silentScopes } from './graph';
 import { attachmentId } from './teachers';
+import { safeUrl } from './safeUrl';
 
 /**
  * 채팅 보내기 › 1:1 대화: 한 선생님과의 Teams 1:1 채팅을 읽고 보낸다.
@@ -165,12 +166,35 @@ export function withoutImages(html: string): string {
   return html.replace(/<img\b[^>]*>/gi, '[그림]');
 }
 
+/**
+ * 다른 메시지 안에 옮겨 넣을 본문(전달·인용, M-15). 원래 메시지의 &lt;attachment id&gt;·&lt;at id&gt;는 짝이 되는
+ * attachments·mentions 없이 보내면 Teams가 거절하므로 지운다(멘션은 '@이름' 글자로). 그림은 [그림]으로
+ */
+export function movableHtml(html: string): string {
+  return withoutImages(html || '')
+    .replace(/<attachment\b[^>]*>[\s\S]*?<\/attachment>/gi, '')
+    .replace(/<\/?attachment\b[^>]*>/gi, '')
+    .replace(/<at\b[^>]*>([\s\S]*?)<\/at>/gi, (_m, name: string) => `@${name}`)
+    .replace(/<\/?at\b[^>]*>/gi, '');
+}
+
+/** 본문 그림으로 받아도 되는 주소: 이 앱이 읽는 Teams 메시지 그림(hostedContents)만(M-22: 보낸 분이 고른 아무 Graph 주소를 받는 분 권한으로 부르지 않게) */
+export function isHostedImageUrl(url: string): boolean {
+  return /^https:\/\/graph\.microsoft\.com\/(v1\.0|beta)\/chats\/[^/?#]+\/messages\/[^/?#]+\/hostedContents\/[^/?#]+\/\$value$/i.test((url || '').trim());
+}
+
 /** 전달할 메시지(누가·언제 쓴 글인지 위에 적고 인용으로 감쌈) */
 export function forwardHtml(m: IChatMsg, note: string, when: string): string {
-  const files = m.files.map((f) => `<br>📄 <a href="${esc(f.url)}">${esc(f.name)}</a>`).join('');
+  // 저장된 주소가 http(s)가 아니면 링크 없이 이름만(M-4)
+  const files = m.files
+    .map((f) => {
+      const u = safeUrl(f.url);
+      return u ? `<br>📄 <a href="${esc(u)}">${esc(f.name)}</a>` : `<br>📄 ${esc(f.name)}`;
+    })
+    .join('');
   const cards = (m.cards || []).map((c) => `<br>${c.lines.map(esc).join('<br>')}`).join('');
   const head = `<p>↪ <b>전달된 메시지</b> · ${esc(m.fromName || '')} · ${esc(when)}</p>`;
-  return `${note ? `<p>${esc(note).replace(/\r?\n/g, '<br>')}</p>` : ''}${head}<blockquote>${withoutImages(m.html) || ''}${files}${cards}</blockquote>`;
+  return `${note ? `<p>${esc(note).replace(/\r?\n/g, '<br>')}</p>` : ''}${head}<blockquote>${movableHtml(m.html)}${files}${cards}</blockquote>`;
 }
 
 /** 저장한 메시지(사용자 설정에 둠) */
@@ -355,6 +379,7 @@ export class DirectChat {
 
   /** 본문 속 그림(hostedContents)을 받아 화면에 넣을 주소로 */
   public async image(url: string): Promise<string> {
+    if (!isHostedImageUrl(url)) throw new Error('이 앱이 열 수 없는 그림 주소입니다.');
     const buf = await this.graph.call<ArrayBuffer>('GET', url, undefined, undefined, CHAT_READ_SCOPES, true);
     return URL.createObjectURL(new Blob([buf]));
   }
@@ -394,7 +419,7 @@ export class DirectChat {
         if (!isStatus(e, 400) && !isStatus(e, 404) && !isStatus(e, 405)) throw e;
       }
     }
-    const q = `<blockquote><b>${esc(quoted.fromName || '')}</b> · ${esc(msgTime(quoted.at))}<br>${withoutImages(quoted.html)}</blockquote>`;
+    const q = `<blockquote><b>${esc(quoted.fromName || '')}</b> · ${esc(msgTime(quoted.at))}<br>${movableHtml(quoted.html)}</blockquote>`;
     await postChatMessage(this.graph, chatId, q + html, attachments, importance, images);
     return 'plain';
   }

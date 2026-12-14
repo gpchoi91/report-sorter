@@ -68,8 +68,16 @@ describe('chat: HTML 위험 태그', () => {
     expect(out).toMatch(/data-hosted/);
   });
 
-  it('받은 메시지: https 외부 그림은 그대로 로딩된다(추적 픽셀 가능, 낮음)', () => {
-    expect(safeChatHtml('<img src="https://tracker.example/p.gif">')).toMatch(/src="https:\/\/tracker/);
+  it('받은 메시지: https 외부 그림은 바로 불러오지 않고 누르면 여는 링크로 바뀐다(M-21 추적 그림 막기)', () => {
+    const out = safeChatHtml('<img src="https://tracker.example/p.gif" alt="표">');
+    expect(out).not.toMatch(/<img/);
+    expect(out).toMatch(/<a href="https:\/\/tracker\.example\/p\.gif"[^>]*>🖼 바깥 그림 열기\(표\)<\/a>/);
+  });
+
+  it('받은 메시지: 앱이 보낸 data: 그림(png·jpeg·gif)은 그대로, svg data는 뺀다(M-21)', () => {
+    expect(safeChatHtml('<img src="data:image/png;base64,iVBORw0KGgo=">')).toMatch(/src="data:image\/png;base64,iVBORw0KGgo="/);
+    expect(safeChatHtml('<img src="data:image/svg+xml;base64,AAA">')).not.toMatch(/data:/);
+    expect(safeChatHtml('<img src="data:image/png;base64,AA\"onerror=x">')).not.toMatch(/onerror/);
   });
 
   it('보낼 글: 입력 칸 HTML에서 script·img·style·onclick 제거, javascript: 링크는 글만 남김', () => {
@@ -176,7 +184,19 @@ function memGraph(): { graph: never; files: { [p: string]: string } } {
       return out;
     },
     downloadItem: async (it: { id: string }) => JSON.parse(files[it.id]),
-    call: async () => ({})
+    // updateJson(판 확인 저장)이 쓰는 내용 읽기·바꾸기(판은 흉내만)
+    replaceContent: async (_d: string, id: string, buf: ArrayBuffer | Uint8Array) => {
+      files[id] = new TextDecoder().decode(buf as ArrayBuffer);
+      return { id, name: id.split('/').pop(), eTag: `e${Date.now()}` };
+    },
+    call: async (method: string, url: string) => {
+      const m = /^\/drives\/[^/]+\/items\/(.+)\/content$/.exec(url);
+      if (method === 'GET' && m) {
+        if (files[m[1]] === undefined) throw Object.assign(new Error('not found'), { status: 404 });
+        return JSON.parse(files[m[1]]);
+      }
+      return {};
+    }
   };
   return { graph: graph as never, files };
 }
@@ -236,7 +256,7 @@ describe('chat: 투표', () => {
     const { graph } = memGraph();
     const store = new PollStore(graph, { driveId: 'd', path: 'cfg' } as never);
     const p = makePoll(draft, me, to);
-    await expect(store.vote(p, { name: '김철수', email: 'a@x.kr' }, [0])).rejects.toThrow(/찾지 못했습니다/);
+    await expect(store.vote(p, { name: '김철수', email: 'a@x.kr' }, [0])).rejects.toThrow(/지워졌습니다/);
   });
 
   it('#18 마감·다시 알림은 최신 투표.json에 바꿀 칸만 고쳐 저장한다', async () => {
@@ -322,11 +342,12 @@ describe('chat: 투표', () => {
 // ---------------------------------------------------------------- 모임
 describe('chat: 모임 예약', () => {
   const base = { title: '협의회', date: '2026-12-10', start: '15:00', minutes: 30, online: true };
-  const now = new Date(2026, 11, 9, 10, 0);
+  // 모임 시각은 한국 시각이므로 기기 시간대와 상관없이 한국 시각으로 정한 순간(M-43)
+  const now = new Date('2026-12-09T10:00:00+09:00');
 
   it('과거 시각·어제 날짜는 막고, 1분 이내 지난 것은 통과', () => {
     expect(meetProblem({ ...base, date: '2026-12-08' }, now)).toMatch(/지난/);
-    expect(meetProblem({ ...base, date: '2026-12-09', start: '10:00' }, new Date(2026, 11, 9, 10, 0, 30))).toBeUndefined();
+    expect(meetProblem({ ...base, date: '2026-12-09', start: '10:00' }, new Date('2026-12-09T10:00:30+09:00'))).toBeUndefined();
     expect(meetProblem({ ...base, date: '2026-12-09', start: '09:00' }, now)).toMatch(/지난/);
   });
 

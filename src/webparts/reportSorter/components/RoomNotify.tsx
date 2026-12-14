@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Checkbox, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { DEFAULT_CONFIG, IAppConfig, IAppData } from '../services/config';
-import { Graph } from '../services/graph';
+import { Graph, friendlyError } from '../services/graph';
 import { ITeacher, loadSavedGroups, loadTeacherList, teacherSource } from '../services/teachers';
 import { RecipientPicker } from './RecipientPicker';
 import { useSubjects } from './useSubjects';
@@ -36,7 +36,7 @@ export function RoomNotify(p: {
         setTeachers(t);
         p.onTeachers(t);
       })
-      .catch((e: Error) => setErr(e.message));
+      .catch((e: Error) => setErr(friendlyError(e)));
   }, [value.on]);
   return (
     <div style={{ marginTop: 12 }}>

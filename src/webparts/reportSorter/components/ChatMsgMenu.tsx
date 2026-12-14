@@ -3,6 +3,7 @@ import { safeUrl } from '../services/safeUrl';
 import { Checkbox, PrimaryButton, DefaultButton, TextField, MessageBar, MessageBarType } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { Sheet } from './Sheet';
+import { friendlyError } from '../services/graph';
 import { ITeacher } from '../services/teachers';
 import { IChatMsg, ISavedMsg, msgTime, plain, QUICK_REACTIONS } from '../services/directChat';
 
@@ -103,7 +104,7 @@ export function ForwardSheet(props: {
     try {
       setDone(await props.send(picked, note.trim(), setStep));
     } catch (e) {
-      setErr((e as Error).message);
+      setErr(friendlyError(e));
     } finally {
       setStep(undefined);
     }
@@ -164,7 +165,7 @@ export function ForwardSheet(props: {
             {!list.length && <p className={styles.muted}>찾는 선생님이 없습니다.</p>}
           </div>
           <p className={styles.muted}>
-            각 선생님과의 1:1 대화로 &lsquo;전달된 메시지&rsquo;라고 적어 보냅니다. 본문 속 그림은 옮길 수 없어 [그림]으로 표시되고, 파일은 링크로 갑니다(파일 권한은 원래 공유 설정을 따릅니다).
+            각 선생님과의 1:1 대화로 &lsquo;전달된 메시지&rsquo;라고 적어 보냅니다. 본문 속 그림은 옮길 수 없어 [그림]으로 표시되고, 파일은 링크로 갑니다. 파일은 새로 받는 선생님께 따로 공유되지 않아(원래 공유 설정을 따름) 열리지 않을 수 있으니, 필요하면 파일을 직접 다시 보내 주세요.
           </p>
         </>
       )}
@@ -198,9 +199,11 @@ export function SavedList(props: {
             <span className={styles.savedText}>{s.text}</span>
           </button>
           <span className={styles.savedBtns}>
-            <a href={safeUrl(props.linkOf(s))} target="_blank" rel="noreferrer" title="Teams에서 보기">
-              Teams
-            </a>
+            {safeUrl(props.linkOf(s)) && (
+              <a href={safeUrl(props.linkOf(s))} target="_blank" rel="noreferrer" title="Teams에서 보기">
+                Teams
+              </a>
+            )}
             <button type="button" className={styles.ceBtn} aria-label="저장 취소" title="저장 취소" onClick={() => props.onRemove(s)}>
               ✕
             </button>

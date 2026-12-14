@@ -1,7 +1,7 @@
 import { Graph, IDriveItem } from './graph';
-import { IStoreLocation, writeJson } from './store';
+import { IStoreLocation, StoreConflictError, updateJson, writeJson } from './store';
 import { isoDate } from './dates';
-import { ICircularPerson, dueLabel, newCircularId, pool, safeName } from './circular';
+import { ICircularPerson, dueLabel, newCircularId, pool, randomTag, safeName } from './circular';
 
 /**
  * 채팅 입력 칸 › 📊 투표.
@@ -103,11 +103,12 @@ export function cleanOptions(options: string[]): string[] {
   return options.map((o) => o.trim()).filter((o) => !!o);
 }
 
-export function makePoll(d: IPollDraft, me: ICircularPerson, to: ICircularPerson[], now: Date = new Date()): IPoll {
+/** tag: 같은 초에 만든 두 투표가 같은 폴더를 쓰지 않게 번호 끝에 붙이는 임의 글자(M-24). 시험에서만 ''로 뺀다 */
+export function makePoll(d: IPollDraft, me: ICircularPerson, to: ICircularPerson[], now: Date = new Date(), tag: string = randomTag()): IPoll {
   const people = d.includeMe ? to.concat(me) : to.slice();
   const uniq = people.filter((p, i) => people.findIndex((x) => lower(x.email) === lower(p.email)) === i);
   return {
-    id: newPollId(me.email, now),
+    id: newPollId(me.email, now, tag || undefined),
     question: d.question.trim(),
     options: cleanOptions(d.options),
     multi: d.multi,
@@ -135,6 +136,13 @@ export function myVote(s: IPollState, email: string): IVote | undefined {
   const m = safeName(lower(email));
   return s.votes.find((v) => v.email === m && !v.unread);
 }
+
+/** 지워진 투표에 쓰려 할 때(지워진 투표를 다시 만들지 않는다) */
+export const POLL_GONE_MSG = '그 투표는 지워졌습니다. 목록을 새로 고쳐 주세요.';
+export function isPollGone(e: unknown): boolean {
+  return !!e && (e as { pollGone?: boolean }).pollGone === true;
+}
+const pollGone = (): Error => Object.assign(new Error(POLL_GONE_MSG), { pollGone: true });
 
 /** 아직 투표를 받는지 */
 export function isOpen(p: IPoll, today: string = isoDate()): boolean {
@@ -214,7 +222,8 @@ export function pollCsv(s: IPollState): string {
 
 /** 바로가기 'chat:poll:번호'의 'poll:번호' 부분 → 번호 */
 export function pollIdFromArg(arg: string | undefined): string | undefined {
-  const m = /^poll:([\w-]+)$/.exec(arg || '');
+  // 번호에는 계정 앞부분이 들어가 '.'이 있을 수 있다(kim.a 같은 계정)
+  const m = /^poll:([\w.-]+)$/.exec(arg || '');
   return m ? m[1] : undefined;
 }
 
@@ -226,7 +235,7 @@ export function pollIdFromUrl(url: string): string | undefined {
   } catch {
     /* 그대로 */
   }
-  const m = /chat:poll:([\w-]+)/.exec(u);
+  const m = /chat:poll:([\w.-]+)/.exec(u);
   return m ? m[1] : undefined;
 }
 
@@ -317,11 +326,60 @@ export class PollStore {
     return { p, votes, full, webUrl: folder.webUrl };
   }
 
-  public async list(limit: number): Promise<{ items: IPollState[]; more: boolean }> {
+  /**
+   * 최근 투표 limit개. opts가 없으면 예전처럼 최근 폴더 limit개를 읽는다.
+   * opts.keep: 이 조건에 맞는 투표만 limit개가 될 때까지 더 오래된 폴더도 읽는다(M-10: 남의 투표가 많아도 나에게 온 투표가 빠지지 않게).
+   * opts.me: 내 응답 파일은 내용까지 읽어 myVote(s, me).choices가 채워진다(M-6).
+   * opts.full: 이 조건에 맞는 투표는 응답 내용까지 읽는다(결과를 볼 수 있는 투표만, M-6).
+   * failed: 읽다가 오류가 난 투표 수
+   */
+  public async list(
+    limit: number,
+    opts?: { keep?: (s: IPollState) => boolean; me?: string; full?: (s: IPollState) => boolean; maxScan?: number }
+  ): Promise<{ items: IPollState[]; more: boolean; failed: number }> {
     const fs = await this.folders();
-    const pick = fs.slice(0, limit);
-    const read = await pool(pick, 6, (f) => this.read(f, false).catch(() => undefined));
-    return { items: read.filter((x): x is IPollState => !!x), more: fs.length > limit };
+    const n = Math.max(1, Math.floor(limit) || 1);
+    let failed = 0;
+    const readOne = async (f: IDriveItem): Promise<IPollState | undefined> => {
+      try {
+        const s = await this.read(f, false);
+        if (!s || !opts) return s;
+        if (opts.keep && !opts.keep(s)) return undefined;
+        if (opts.full && opts.full(s)) return (await this.read(f, true)) || s;
+        if (opts.me) return await this.withMyVote(s, opts.me);
+        return s;
+      } catch {
+        failed++;
+        return undefined;
+      }
+    };
+    if (!opts || !opts.keep) {
+      const read = await pool(fs.slice(0, n), 6, readOne);
+      return { items: read.filter((x): x is IPollState => !!x), more: fs.length > n, failed };
+    }
+    // 조건에 맞는 투표가 n개가 될 때까지 묶음으로 읽는다(너무 많이 읽지 않게 maxScan까지만)
+    const maxScan = Math.max(n, opts.maxScan || n * 6);
+    const items: IPollState[] = [];
+    let i = 0;
+    while (i < fs.length && i < maxScan && items.length < n) {
+      const batch = fs.slice(i, Math.min(i + Math.max(12, n - items.length), maxScan));
+      i += batch.length;
+      const read = await pool(batch, 6, readOne);
+      read.forEach((x) => x && items.length < n && items.push(x));
+    }
+    return { items, more: i < fs.length, failed };
+  }
+
+  /** 응답 목록은 이름만 읽은 상태에서 내 응답 파일만 내용까지 읽는다 */
+  private async withMyVote(s: IPollState, email: string): Promise<IPollState> {
+    const m = safeName(lower(email));
+    const v = s.votes.find((x) => x.email === m);
+    if (!v) return s;
+    const it = await this.item(`${POLL_DIR}/${s.p.id}/${voteFile(email)}`);
+    const body = it ? await this.json<IVote>(it).catch(() => undefined) : undefined;
+    const ok = !!body && Array.isArray(body.choices);
+    const mine: IVote = { ...v, choices: ok ? (body as IVote).choices!.filter((c) => Number.isInteger(c)) : undefined, ...(ok ? {} : { unread: true }) };
+    return { ...s, votes: s.votes.map((x) => (x === v ? mine : x)) };
   }
 
   public async reload(id: string): Promise<IPollState | undefined> {
@@ -346,19 +404,38 @@ export class PollStore {
    * 저장 직전에 최신 투표.json을 읽어 바꿀 칸만 고친다. 고친 최신 투표를 돌려준다
    */
   public async update(p: IPoll, patch: (cur: IPoll) => Partial<IPoll>): Promise<IPoll> {
-    const cur = (await this.meta(p.id)) || p;
-    const next = { ...cur, ...patch(cur) };
-    await this.save(next);
-    return next;
+    // 읽은 판(eTag)일 때만 쓰고, 그사이 다른 화면이 저장했으면 다시 읽어 바꿀 칸만 다시 얹는다(M-25).
+    // 그사이 지워졌으면 다시 만들지 않는다
+    let gone = false;
+    let out: IPoll | undefined;
+    try {
+      out = await updateJson<IPoll>(this.graph, this.loc, `${POLL_DIR}/${p.id}/${META}`, (cur) => {
+        if (!cur || !cur.id) {
+          gone = true;
+          return undefined;
+        }
+        const next: IPoll = { ...cur, ...patch(cur) };
+        // undefined로 지운 칸은 파일에서도 뺀다
+        (Object.keys(next) as (keyof IPoll)[]).forEach((k) => next[k] === undefined && delete next[k]);
+        return next;
+      });
+    } catch (e) {
+      if (e instanceof StoreConflictError) throw new Error('다른 화면에서 같은 투표를 동시에 고치고 있습니다. 잠시 뒤 다시 해 주세요.');
+      throw e;
+    }
+    if (gone || !out) throw pollGone();
+    return out;
   }
 
   /** 투표 저장. 그사이 마감됐으면(화면을 마감 전에 열어 둔 경우) 저장하지 않고 알린다 */
   public async vote(p: IPoll, me: { name: string; email: string }, choices: number[]): Promise<void> {
     const cur = await this.meta(p.id);
-    if (!cur) throw new Error('투표를 찾지 못했습니다. 지워졌을 수 있습니다.');
+    if (!cur) throw pollGone();
     if (!isOpen(cur)) throw new Error('이미 마감된 투표입니다. 새로 고쳐 결과를 확인해 주세요.');
-    const body: IVote = { email: lower(me.email), choices: cleanChoices(p, choices), at: new Date().toISOString() };
-    if (!p.anonymous) body.name = me.name;
+    // 저장된 최신 투표(보기 수·하나 고르기·익명)를 기준으로 정리한다
+    const body: IVote = { email: lower(me.email), choices: cleanChoices(cur, choices), at: new Date().toISOString() };
+    if (!body.choices!.length) throw new Error('고른 항목이 없습니다.');
+    if (!cur.anonymous) body.name = me.name;
     await writeJson(this.graph, this.loc, `${POLL_DIR}/${p.id}/${voteFile(me.email)}`, body);
   }
 

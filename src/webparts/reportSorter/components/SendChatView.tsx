@@ -279,7 +279,12 @@ export function SendChatView(props: IProps): React.ReactElement {
   const send = async (ids: string[]): Promise<void> => {
     const targets = ids.map((id) => byId[id]).filter((t) => t && t.id !== myId);
     const body = editor.current ? editor.current.getHtml() : html;
-    if (!targets.length || (!body && !images.length)) return;
+    if (!targets.length) return;
+    if (!body && !images.length && !files.length) {
+      // 편집기가 다시 그려져 내용이 빈 경우 등: 말없이 끝내지 않는다(M-12)
+      setSendErr('보낼 내용이 없습니다. 메시지를 쓰거나 파일·그림을 붙여 주세요.');
+      return;
+    }
     // {이름}을 바꾸면 글이 길어지므로 가장 긴 이름으로 바꾼 글로 잰다
     const tooBig = chatSizeProblem(personalizeHtml(body, longestName(targets.map((t) => t.name))), images, files);
     if (tooBig) {
@@ -352,7 +357,8 @@ export function SendChatView(props: IProps): React.ReactElement {
         setStatus((s) => ({ ...s, [t.id]: { state: 'fail', error: chatFailText(e, stage), maybe: maybeSent } }));
       }
     }
-    audit('chat', '채팅 보냄', okCount, text.trim().slice(0, 40));
+    // 관리자 기록에는 본문을 남기지 않는다(M-38)
+    audit('chat', '채팅 보냄', okCount, `${text.trim().length}자`);
     const notes: string[] = [];
     if (downgraded) notes.push('긴급으로는 보낼 수 없어 중요 메시지로 보냈습니다.');
     if (stopped === 'busy') notes.push('요청이 많아 Microsoft 서버가 잠시 쉬어 가라고 해서 남은 분께는 보내지 않았습니다. 1~2분 뒤 아래 단추로 다시 보내 주세요.');
@@ -398,7 +404,7 @@ export function SendChatView(props: IProps): React.ReactElement {
     const body = withMessage && editor.current ? editor.current.getHtml() : '';
     const imgs = withMessage ? images : [];
     const imp = importance;
-    const memo = text.trim().slice(0, 40);
+    const memo = `${text.trim().length}자`;
     if (withMessage) {
       const tooBig = chatSizeProblem(personalizeHtml(body, longestName(list.map((t) => t.name))), imgs, files);
       if (tooBig) throw new Error(tooBig);
@@ -561,10 +567,12 @@ export function SendChatView(props: IProps): React.ReactElement {
             minHeight={130}
             placeholder={'예: {이름} 선생님, 내일 협의회 자료 보내 드립니다. 미리 읽어 봐 주세요.'}
             disabled={phase !== 'edit'}
+            initialHtml={html}
             onChange={(x) => {
               setText(x.text);
               setHtml(x.html);
             }}
+            onFiles={addFiles}
             importance={importance}
             onImportance={setImportance}
             images={images}
@@ -735,7 +743,7 @@ export function SendChatView(props: IProps): React.ReactElement {
               <PrimaryButton
                 iconProps={{ iconName: 'Send' }}
                 text={sel.length ? `${sel.length}명께 보내기` : '보내기'}
-                disabled={!sel.length || (!html && !images.length)}
+                disabled={!sel.length || (!html && !images.length && !files.length)}
                 onClick={() => send(sel)}
               />
             )}

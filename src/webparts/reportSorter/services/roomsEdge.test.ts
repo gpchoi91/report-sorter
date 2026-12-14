@@ -540,7 +540,7 @@ describe('1.62 검토 1회차 특별실(Y팀: D3·I5·숨김)', () => {
     expect(view).toMatch(/e instanceof HomonymNoticeError/);
     expect(view).toMatch(/store\.freshSettings = async/);
   });
-  it('D3: 내 예약 표는 480px 이하에서 카드형, 숨긴 특별실 꼬리표 줄바꿈, 다시 보이기 단추 크게, 확인창 4달(17주)', () => {
+  it('D3: 내 예약 표는 480px 이하에서 카드형, 숨긴 특별실 꼬리표 줄바꿈, 다시 보이기 단추 크게, 확인창 예약 수', () => {
     const view = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/RoomsView.tsx'), 'utf8');
     const css = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/ReportSorter.module.scss'), 'utf8');
     expect(view).not.toMatch(/minWidth: 480/);
@@ -552,8 +552,9 @@ describe('1.62 검토 1회차 특별실(Y팀: D3·I5·숨김)', () => {
     expect(block).toMatch(/\.roomHiddenTag \{ display: inline-block; margin-left: 6px; white-space: normal; \}/);
     expect(css).toMatch(/\.roomUnhideBtn \{[^}]*min-height: 32px/);
     expect(view).toMatch(/className=\{styles\.roomUnhideBtn\}/);
-    expect(view).toMatch(/앞으로 \$\{aheadSpan\} 안에 잡힌 예약 \$\{n\}건/);
-    expect(view).toMatch(/Math\.round\(MINE_WEEKS \/ 4\.3\)/);
+    // M-41·M-27: 주 수 제한 없이 있는 주 파일만 읽는다
+    expect(view).toMatch(/앞으로 잡힌 예약 \$\{n\}건/);
+    expect(view).toMatch(/store\.weeksIn\(/);
   });
   it('숨긴 특별실 묶음: 관리자가 남은 예약을 볼 수 있게 예약 N건 보기', () => {
     const view = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/RoomsView.tsx'), 'utf8');

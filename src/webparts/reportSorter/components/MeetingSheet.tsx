@@ -13,6 +13,7 @@ import { DAYS, IScheduleGrid } from '../services/schedule';
 import { myRow, slotsOn } from '../services/today';
 import { appTeacherNames, homonymLinks, resolveMyName } from '../services/names';
 import { audit } from '../services/audit';
+import { useLeaveWarning } from './useLeaveWarning';
 import {
   Avail,
   DAY_COLUMNS,
@@ -51,6 +52,7 @@ export function RetryFailed(props: { sent: INotifyResult; onDone: (r: INotifyRes
   const { sent } = props;
   const [busy, setBusy] = React.useState(false);
   const [armed, setArmed] = React.useState(false);
+  useLeaveWarning(busy);
   if (!sent.retry || !sent.fail.length) return <></>;
   const maybe = sent.maybe || [];
   const run = async (): Promise<void> => {
@@ -145,6 +147,8 @@ export function MeetingSheet(props: IProps): React.ReactElement {
   const [step, setStep] = React.useState('');
   const [err, setErr] = React.useState<string>();
   const [result, setResult] = React.useState<{ joinUrl?: string; webLink?: string; sent?: INotifyResult; notifyErr?: string }>();
+  // 모임을 만들고 알리는 동안 창을 닫으면 일부만 알림이 가니 한 번 묻는다(M-29)
+  useLeaveWarning(phase === 'saving');
 
   // 부모가 다시 그려질 때마다 새 배열이 와도 같은 사람이면 다시 읽지 않는다
   const who = attendees.map((t) => `${t.name}|${t.email.toLowerCase()}|${(t.upn || '').toLowerCase()}`).join(',');
@@ -240,7 +244,8 @@ export function MeetingSheet(props: IProps): React.ReactElement {
       return;
     }
     // 모임은 만들어졌다. 여기서부터 실패해도 '만들기' 화면으로 돌아가지 않는다(다시 누르면 일정이 두 번 생김)
-    audit('chat', '모임 예약', attendees.length, `${d.title} ${meetingWhen(d)}`);
+    // 관리자 기록에 모임 제목은 남기지 않는다(M-38)
+    audit('chat', '모임 예약', attendees.length, meetingWhen(d));
     let sent: INotifyResult | undefined;
     let notifyErr: string | undefined;
     if (chat) {

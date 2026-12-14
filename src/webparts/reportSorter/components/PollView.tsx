@@ -12,10 +12,12 @@ import { audit } from '../services/audit';
 import { dueLabel } from '../services/circular';
 import {
   IPollState,
+  POLL_GONE_MSG,
   PollStore,
   canSeeResults,
   isOpen,
   isOwner,
+  isPollGone,
   isVoter,
   myVote,
   pollCard,
@@ -24,6 +26,8 @@ import {
   tally
 } from '../services/poll';
 import { useConfirm } from './Confirm';
+import { useLeaveWarning } from './useLeaveWarning';
+import { BUSY_STOP_MSG, sendInTurn } from '../services/sendLoop';
 
 interface IProps {
   graph: Graph;
@@ -53,6 +57,9 @@ export function PollView(props: IProps): React.ReactElement {
   const admin = isAdmin(config, data);
   const [list, setList] = React.useState<IPollState[]>();
   const [more, setMore] = React.useState(false);
+  const [failed, setFailed] = React.useState(0);
+  /** 목록을 새로 읽은 횟수: 열린 투표도 함께 다시 읽게(M-36) */
+  const [loadNo, setLoadNo] = React.useState(0);
   const [limit, setLimit] = React.useState(PAGE);
   const [err, setErr] = React.useState<string>();
   const [filter, setFilter] = React.useState<Filter>();
@@ -61,14 +68,19 @@ export function PollView(props: IProps): React.ReactElement {
 
   const load = React.useCallback(() => {
     setErr(undefined);
+    // 관리 화면이 아니면 나에게 온 투표·내가 만든 투표만 모은다(남의 투표가 많아도 빠지지 않게, M-10).
+    // 목록에서는 내 응답만 내용까지 읽고, 남의 응답 내용은 투표를 열 때 읽는다(M-6)
+    const opts = props.allMode ? undefined : { keep: (s: IPollState) => isVoter(s.p, myEmail) || isOwner(s.p, myEmail), me: myEmail };
     store
-      .list(limit)
+      .list(limit, opts)
       .then((r) => {
         setList(r.items);
         setMore(r.more);
+        setFailed(r.failed);
+        setLoadNo((n) => n + 1);
       })
       .catch((e: Error) => setErr(friendlyError(e)));
-  }, [store, limit]);
+  }, [store, limit, props.allMode, myEmail]);
   React.useEffect(load, [load]);
 
   React.useEffect(() => setOpenId(props.openId), [props.openId]);
@@ -127,6 +139,11 @@ export function PollView(props: IProps): React.ReactElement {
           🔄 새로 고침
         </button>
       </div>
+      {failed > 0 && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 10 } }}>
+          투표 {failed}개를 읽지 못해 목록에서 뺐습니다. 잠시 뒤 새로 고쳐 주세요.
+        </MessageBar>
+      )}
       {missing && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 10 } }}>
           연 투표를 찾지 못했습니다. 지워졌거나 오래된 투표일 수 있습니다.
@@ -165,7 +182,7 @@ export function PollView(props: IProps): React.ReactElement {
               );
             })}
           </div>
-          {open && <PollDetail key={open.p.id} {...props} store={store} s={open} admin={admin} myEmail={myEmail} onUpdate={update} onRemove={remove} />}
+          {open && <PollDetail key={`${open.p.id}:${loadNo}`} {...props} store={store} s={open} admin={admin} myEmail={myEmail} onUpdate={update} onRemove={remove} />}
         </div>
       )}
       {more && (
@@ -189,7 +206,17 @@ function PollDetail(
   const [busy, setBusy] = React.useState('');
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string }>();
   const [change, setChange] = React.useState(false);
+  /** 그사이 지워진 투표 */
+  const [gone, setGone] = React.useState(false);
+  /** 다시 알리기를 보내는 중(창 닫기 경고, M-29) */
+  const [sending, setSending] = React.useState(false);
+  /** 두 번 눌러 두 번 저장하지 않게(M-12 류: 상태가 바뀌기 전 빠른 두 번 누름) */
+  const voting = React.useRef(false);
+  const setVoting = (v: boolean): void => {
+    voting.current = v;
+  };
   const [ask, askEl] = useConfirm();
+  useLeaveWarning(sending);
   const today = isoDate();
   const myName = shortName(data.me.displayName);
 
@@ -197,7 +224,10 @@ function PollDetail(
     setLoading(true);
     try {
       const fresh = await store.reload(props.s.p.id);
-      if (fresh) {
+      if (!fresh) {
+        setGone(true);
+        setMsg({ ok: false, text: POLL_GONE_MSG });
+      } else {
         setS(fresh);
         props.onUpdate(fresh);
         const v = myVote(fresh, myEmail);
@@ -221,10 +251,11 @@ function PollDetail(
   const mine = myVote(s, myEmail);
   const seeResults = canSeeResults(s, myEmail, admin, today);
   const t = tally(s);
-  const canVote = voter && opened && (!mine || change);
+  const canVote = !gone && voter && opened && (!mine || change);
 
   const vote = async (): Promise<void> => {
-    if (!pick.length) return;
+    if (!pick.length || voting.current) return;
+    setVoting(true);
     setBusy('투표를 저장하는 중...');
     setMsg(undefined);
     try {
@@ -234,25 +265,35 @@ function PollDetail(
       await reload();
       setMsg({ ok: true, text: mine ? '투표를 바꿨습니다.' : '투표했습니다. 고맙습니다.' });
     } catch (e) {
-      setMsg({ ok: false, text: `저장하지 못했습니다: ${friendlyError(e)}` });
-      // 그사이 마감됐을 수 있으니 최신 상태로
+      // 그사이 마감됐거나 지워졌을 수 있으니 최신 상태로
       setChange(false);
-      await reload().catch(() => undefined);
+      if (isPollGone(e)) {
+        setGone(true);
+        setMsg({ ok: false, text: POLL_GONE_MSG });
+      } else {
+        setMsg({ ok: false, text: `저장하지 못했습니다: ${friendlyError(e)}` });
+        await reload().catch(() => undefined);
+      }
     } finally {
+      setVoting(false);
       setBusy('');
     }
   };
 
   const setClosed = async (closed: boolean): Promise<void> => {
+    // 마감일이 지나 닫힌 투표를 다시 열 때는 마감일도 지운다(마감 칸만 풀면 그대로 닫혀 있다)
+    const pastDue = !closed && !!p.due && p.due < today;
+    if (pastDue && !(await ask(`마감일(${dueLabel(p.due!)})이 지났습니다. 다시 열면 마감일을 지우고 다시 투표를 받습니다.`, '다시 열기'))) return;
     setBusy(closed ? '마감하는 중...' : '다시 여는 중...');
     try {
       // 최신 투표.json에 마감 칸만 바꿔 저장(그사이 다른 분이 한 '다시 알림' 기록을 덮지 않게)
-      const np = await store.update(p, () => ({ closed }));
+      const np = await store.update(p, () => (pastDue ? { closed, due: undefined } : { closed }));
       const ns = { ...s, p: np };
       setS(ns);
       props.onUpdate(ns);
-      setMsg({ ok: true, text: closed ? '마감했습니다. 더는 투표를 받지 않습니다.' : '다시 열었습니다.' });
+      setMsg({ ok: true, text: closed ? '마감했습니다. 더는 투표를 받지 않습니다.' : pastDue ? '마감일을 지우고 다시 열었습니다.' : '다시 열었습니다.' });
     } catch (e) {
+      if (isPollGone(e)) setGone(true);
       setMsg({ ok: false, text: friendlyError(e) });
     } finally {
       setBusy('');
@@ -266,21 +307,25 @@ function PollDetail(
     const link = featureLink(props.appLink, `chat:poll:${p.id}`);
     const card = pollCard(p, link, true);
     const html = pollHtml(p, link, true);
-    const fail: string[] = [];
-    for (let i = 0; i < targets.length; i++) {
-      setBusy(`다시 알리는 중 (${i + 1}/${targets.length}) ${targets[i].name}`);
-      try {
-        await postCardMessage(graph, await graph.oneOnOneChat(data.me.id, targets[i].id), card, html);
-      } catch (e) {
-        fail.push(`${targets[i].name}(${chatFailText(e)})`);
-      }
-    }
+    setSending(true);
+    // 요청이 많다는 답이 잇달아 오면 남은 분께는 보내지 않고 멈춘다(M-30)
+    const r = await sendInTurn(targets, async (x, i) => {
+      setBusy(`다시 알리는 중 (${i + 1}/${targets.length}) ${x.name}`);
+      await postCardMessage(graph, await graph.oneOnOneChat(data.me.id, x.id), card, html);
+    }).finally(() => setSending(false));
+    const fail = r.failed.map((f) => `${f.item.name}(${chatFailText(f.error)})`);
+    const sent = r.ok.length;
     const at = new Date().toISOString();
     const np = await store.update(p, (cur) => ({ reminded: (cur.reminded || []).concat(at) })).catch(() => ({ ...p, reminded: (p.reminded || []).concat(at) }));
     setS((x) => ({ ...x, p: np }));
-    audit('chat', '투표 다시 알림', targets.length - fail.length, p.question.slice(0, 40));
+    audit('chat', '투표 다시 알림', sent, p.question.slice(0, 40));
     setBusy('');
-    setMsg(fail.length ? { ok: false, text: `${targets.length - fail.length}명께 알렸습니다. 못 보낸 분: ${fail.join(', ')}` } : { ok: true, text: `${targets.length}명께 다시 알렸습니다.` });
+    const skipped = r.skipped.length ? ` ${BUSY_STOP_MSG} (보내지 않은 분: ${r.skipped.map((x) => x.name).join(', ')})` : '';
+    setMsg(
+      fail.length || skipped
+        ? { ok: false, text: `${sent}명께 알렸습니다.${fail.length ? ` 못 보낸 분: ${fail.join(', ')}` : ''}${skipped}` }
+        : { ok: true, text: `${sent}명께 다시 알렸습니다.` }
+    );
   };
 
   const del = async (): Promise<void> => {
@@ -403,17 +448,17 @@ function PollDetail(
           )}
         </div>
       ) : (
-        <p className={styles.muted}>{p.showResults ? '투표하면 결과가 보입니다.' : '결과는 만든 분만 봅니다.'}</p>
+        <p className={styles.muted}>{p.showResults ? '투표하면 결과가 보입니다.' : '결과는 만든 분과 관리자만 봅니다(기명 투표면 누가 골랐는지도 보입니다).'}</p>
       )}
 
       {/* ---------------- 관리 ---------------- */}
-      {manage && (
+      {manage && !gone && (
         <div className={styles.actBtns} style={{ marginTop: 12 }}>
           <DefaultButton text="🔄 새로 고침" disabled={!!busy || loading} onClick={() => reload()} />
           {opened && t.waiting.some((w) => w.email.toLowerCase() !== myEmail) && (
             <DefaultButton text={`⏰ 안 한 분께 다시 알리기`} disabled={!!busy || loading} onClick={() => remind()} />
           )}
-          <DefaultButton text={p.closed ? '🔓 다시 열기' : '🔒 마감하기'} disabled={!!busy} onClick={() => setClosed(!p.closed)} />
+          <DefaultButton text={!opened ? '🔓 다시 열기' : '🔒 마감하기'} disabled={!!busy} onClick={() => setClosed(opened)} />
           <DefaultButton text="📥 결과 내려받기" disabled={!!busy || loading} onClick={download} />
           <DefaultButton text="🗑️ 지우기" disabled={!!busy} onClick={() => del()} />
         </div>

@@ -49,6 +49,9 @@ import { RecipientPicker, useSavedGroups } from './RecipientPicker';
 import { useSubjects } from './useSubjects';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
 import { useConfirm } from './Confirm';
+import { useLeaveWarning } from './useLeaveWarning';
+import { BUSY_STOP_MSG, sendInTurn } from '../services/sendLoop';
+import { MAX_ATTACH } from '../services/limits';
 
 interface IProps {
   data: IAppData;
@@ -99,6 +102,9 @@ interface ICtx extends IProps {
   admin: boolean;
   today: string;
   teachers: ITeacher[] | undefined;
+  /** 교사 명단을 읽지 못했을 때(빈 명단과 나눈다, M-42) */
+  teachersErr: string | undefined;
+  reloadTeachers: () => void;
   openId: string | undefined;
   /** 채팅 바로가기로 연 회람 번호(처음 값) */
   linkedId: string | undefined;
@@ -123,26 +129,36 @@ export function CircularView(props: IProps): React.ReactElement {
   const [tab, setTab] = React.useState<Tab>(firstTab);
   const [openId, setOpenId] = React.useState<string | undefined>(props.openId);
   const [teachers, setTeachers] = React.useState<ITeacher[] | undefined>();
+  const [teachersErr, setTeachersErr] = React.useState<string | undefined>();
   const linked = React.useRef(false);
 
   const load = React.useCallback(() => {
     setErr(undefined);
+    // 나에게 온 회람·내가 보낸 회람이 limit개가 될 때까지 읽는다(다른 회람이 많아도 빠지지 않게, M-10).
+    // 관리자는 '모든 선생님이 보낸 회람'을 보므로 거르지 않는다
     store
-      .list(limit)
+      .list(limit, admin ? undefined : (s) => isRecipient(s.c, myEmail) || s.c.byEmail === myEmail)
       .then((r) => {
         setList(r.items);
         setMore(r.more);
         setFailed(r.failed);
       })
       .catch((e: Error) => setErr(friendlyError(e)));
-  }, [store, limit]);
+  }, [store, limit, admin, myEmail]);
   React.useEffect(load, [load]);
 
-  React.useEffect(() => {
+  const loadTeachers = React.useCallback(() => {
+    setTeachersErr(undefined);
+    setTeachers(undefined);
     loadTeacherList(graph, teacherSource(config, data.settings, DEFAULT_CONFIG.teacherGroupMail), data.me.userPrincipalName)
       .then(setTeachers)
-      .catch(() => setTeachers([]));
+      .catch((e) => {
+        // 실패를 빈 명단으로 바꾸지 않는다: '받을 분 없음'처럼 보이지 않게(M-42)
+        setTeachersErr(friendlyError(e));
+        setTeachers([]);
+      });
   }, [graph, config, data.settings.teacherSource]);
+  React.useEffect(loadTeachers, [loadTeachers]);
 
   // 바로가기로 연 회람이 내가 보낸 것이면 '보낸 회람'으로
   React.useEffect(() => {
@@ -169,6 +185,8 @@ export function CircularView(props: IProps): React.ReactElement {
     admin,
     today: isoDate(),
     teachers,
+    teachersErr,
+    reloadTeachers: loadTeachers,
     openId,
     linkedId: props.openId,
     setOpenId,
@@ -248,8 +266,9 @@ function CircularBody({ c }: { c: ICircular }): React.ReactElement {
                 📎 {f.name} <span className={styles.muted}>{fmtSize(f.size)}</span>
               </a>
             ) : (
-              <span key={`${i}${f.url}`} title="주소 형식이 올바르지 않아 열 수 없습니다">
-                📎 {f.name} <span className={styles.muted}>{fmtSize(f.size)}</span>
+              // 막힌 주소는 단추처럼 보이지 않게 흐린 글로만(R1U-14)
+              <span key={`${i}${f.url}`} className={styles.muted} style={{ fontSize: 13 }}>
+                📎 {f.name} {fmtSize(f.size)} · 열 수 없는 주소라 막았습니다
               </span>
             )
           )}
@@ -387,6 +406,7 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
   const [showBody, setShowBody] = React.useState(false);
   const [manage, setManage] = React.useState(false);
   const [ask, askEl] = useConfirm();
+  useLeaveWarning(!!step);
   const detailRef = React.useRef<HTMLDivElement>(null);
   const mine = ctx.list.filter((s) => s.c.byEmail === ctx.myEmail || (ctx.admin && all)).sort((a, b) => (a.c.id < b.c.id ? 1 : -1));
 
@@ -455,33 +475,30 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
       return;
     }
     const changed = targets.length !== shownTargets.length || targets.some((x) => !shownTargets.some((y) => y.email === x.email));
-    const failed: string[] = [];
-    for (let i = 0; i < targets.length; i++) {
-      const p = targets[i];
+    let note = '';
+    // 요청이 많다는 답이 잇달아 오면 남은 분께는 보내지 않고 멈춘다(M-30)
+    const r = await sendInTurn(targets, async (p, i) => {
       setStep(`다시 알리는 중 (${i + 1}/${targets.length}) ${p.name} 선생님`);
-      try {
-        await ctx.graph.sendOneOnOne(ctx.data.me.id, p.id, circularHtml({ c, name: p.name, appName: ctx.appName, link: ctx.link(c.id), remind: true }));
-      } catch {
-        failed.push(p.name);
-      }
-    }
+      await ctx.graph.sendOneOnOne(ctx.data.me.id, p.id, circularHtml({ c, name: p.name, appName: ctx.appName, link: ctx.link(c.id), remind: true }));
+    });
+    const failed = r.failed.map((f) => f.item.name);
+    if (r.skipped.length) note += ` ${BUSY_STOP_MSG} (보내지 않은 분 ${r.skipped.length}명)`;
     // 알리는 동안(수 분) 다른 화면이 마감했을 수 있으니 최신 회람에 '다시 알린 때'만 더한다
     const at = new Date().toISOString();
-    let note = '';
     try {
       const fresh = await ctx.store.patch(s.c.id, (c) => ({ ...c, reminded: (c.reminded || []).concat(at) }));
       ctx.update(fresh);
     } catch (e) {
-      note = isGone(e) ? ' 그사이 회람이 지워졌습니다.' : ' 알린 기록은 저장하지 못했습니다.';
+      note += isGone(e) ? ' 그사이 회람이 지워졌습니다.' : ' 알린 기록은 저장하지 못했습니다.';
       if (isGone(e)) {
         ctx.remove(s.c.id);
         ctx.setOpenId(undefined);
       }
     }
-    audit('circular', '회람 다시 알림', targets.length - failed.length, s.c.title.slice(0, 40));
+    audit('circular', '회람 다시 알림', r.ok.length, s.c.title.slice(0, 40));
     setStep('');
     setBusy(false);
-    setMsg({ ok: !failed.length && !note, text: `${targets.length - failed.length}명께 다시 알렸습니다.${changed ? ' (그사이 바뀐 받는 사람을 반영했습니다.)' : ''}${failed.length ? ` 못 보낸 분: ${failed.join(', ')}` : ''}${note}` });
+    setMsg({ ok: !failed.length && !note, text: `${r.ok.length}명께 다시 알렸습니다.${changed ? ' (그사이 바뀐 받는 사람을 반영했습니다.)' : ''}${failed.length ? ` 못 보낸 분: ${failed.join(', ')}` : ''}${note}` });
   };
 
   const refresh = async (): Promise<void> => {
@@ -578,7 +595,7 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
     }
   };
 
-  const download = async (): Promise<void> => {
+  const downloadXlsx = async (): Promise<void> => {
     const ExcelJS = await loadExcelJS();
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet('확인 현황');
@@ -597,6 +614,9 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
     ws.mergeCells('A1:D1');
     const buf = await wb.xlsx.writeBuffer();
     saveBlob(new Blob([buf], { type: XLSX_TYPE }), `${safeFileName(`회람 확인 현황 - ${s.c.title}`)}.xlsx`);
+  };
+  const download = (): void => {
+    downloadXlsx().catch((e) => setMsg({ ok: false, text: `엑셀을 만들지 못했습니다: ${friendlyError(e)}` }));
   };
 
   return (
@@ -792,10 +812,19 @@ function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }
   const [ask, askEl] = useConfirm();
   const groups = useSavedGroups(myId);
   const subjects = useSubjects(ctx.graph, ctx.config, ctx.data, ctx.teachers);
+  // 40명 넘으면 '외 N명'으로 줄이되 누르면 모두 펼친다(훅은 아래 return보다 먼저 불러야 한다)
+  const [showAll, setShowAll] = React.useState(false);
+  useLeaveWarning(phase === 'sending');
 
   if (!ctx.teachers) return <Spinner size={SpinnerSize.large} label="선생님 목록을 불러오는 중..." />;
+  if (ctx.teachersErr)
+    return (
+      <MessageBar messageBarType={MessageBarType.error} isMultiline>
+        선생님 명단을 읽지 못했습니다: {ctx.teachersErr} <Link onClick={ctx.reloadTeachers}>다시 시도</Link>
+      </MessageBar>
+    );
   if (!ctx.teachers.length)
-    return <MessageBar messageBarType={MessageBarType.warning}>선생님 목록을 읽지 못했습니다. 관리 › 선생님 명단 설정과 앱 권한을 확인해 주세요.</MessageBar>;
+    return <MessageBar messageBarType={MessageBarType.warning}>선생님 명단이 비어 있습니다. 관리 › 선생님 명단 설정과 앱 권한을 확인해 주세요.</MessageBar>;
   const byId: { [id: string]: ITeacher } = {};
   ctx.teachers.forEach((t) => (byId[t.id] = t));
   const sel = selected.filter((id) => byId[id] && id !== myId);
@@ -803,7 +832,11 @@ function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }
 
   const addFiles = (list: FileList | File[] | null): void => {
     if (!list) return;
-    const arr = Array.prototype.slice.call(list) as File[];
+    const all = Array.prototype.slice.call(list) as File[];
+    // 너무 큰 첨부는 받지 않는다(M-35)
+    const big = all.filter((x) => x.size > MAX_ATTACH);
+    const arr = all.filter((x) => x.size <= MAX_ATTACH);
+    setErr(big.length ? `${big.map((x) => `'${x.name}'`).join(', ')}은(는) ${Math.round(MAX_ATTACH / 1024 / 1024)}MB보다 커서 뺐습니다. SharePoint 링크를 본문에 적어 주세요.` : undefined);
     setFiles((f) => f.concat(arr.filter((x) => !f.some((y) => y.name === x.name && y.size === x.size))));
   };
 
@@ -820,19 +853,15 @@ function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }
     files: files.map((f) => ({ name: f.name, url: '#', size: f.size }))
   };
 
+  /** 보내지 못한 분(실패 + 요청이 많아 멈춰 보내지 않은 분). 멈췄으면 stopped */
   const chatTo = async (c: ICircular, people: ICircularPerson[]): Promise<ICircularPerson[]> => {
-    const failed: ICircularPerson[] = [];
-    for (let i = 0; i < people.length; i++) {
-      const p = people[i];
+    const r = await sendInTurn(people, async (p, i) => {
       setStep(`채팅 보내는 중 (${i + 1}/${people.length}) ${p.name} 선생님`);
       setPct((i + 1) / people.length);
-      try {
-        await ctx.graph.sendOneOnOne(myId, p.id, circularHtml({ c, name: p.name, appName: ctx.appName, link: ctx.link(c.id) }));
-      } catch {
-        failed.push(p);
-      }
-    }
-    return failed;
+      await ctx.graph.sendOneOnOne(myId, p.id, circularHtml({ c, name: p.name, appName: ctx.appName, link: ctx.link(c.id) }));
+    });
+    if (r.stopped) setErr(`${BUSY_STOP_MSG} 아래 '다시 보내기'로 남은 분께 보낼 수 있습니다.`);
+    return r.failed.map((f) => f.item).concat(r.skipped);
   };
 
   const send = async (): Promise<void> => {
@@ -857,8 +886,8 @@ function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }
     setPct(undefined);
     const id = newCircularId(ctx.myEmail, new Date(), randomTag());
     let c: ICircular;
+    const up: ICircularFile[] = [];
     try {
-      const up: ICircularFile[] = [];
       for (let i = 0; i < files.length; i++) {
         setStep(`첨부 올리는 중 (${i + 1}/${files.length}) ${files[i].name}`);
         up.push(await ctx.store.upload(id, files[i].name, await files[i].arrayBuffer()));
@@ -874,6 +903,8 @@ function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }
       };
       await ctx.store.create(c);
     } catch (e) {
+      // 올린 첨부가 남지 않게 이번에 만든 폴더를 지운다(M-35). 같은 번호가 이미 있던 경우는 남의 회람이니 두기
+      if (up.length && !/같은 번호/.test(String((e as Error).message))) await ctx.store.remove(id).catch(() => undefined);
       setErr(`회람을 저장하지 못해 보내지 않았습니다: ${friendlyError(e)}`);
       setPhase('edit');
       setStep('');
@@ -909,8 +940,6 @@ function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }
 
   const preview = sel.length ? byId[sel[0]] : undefined;
   const SHOW = 40;
-  // 40명 넘으면 '외 N명'으로 줄이되 누르면 모두 펼친다
-  const [showAll, setShowAll] = React.useState(false);
 
   return (
     <div className={styles.chatSplit}>

@@ -49,7 +49,9 @@ export function PersonPicker(props: IProps): React.ReactElement {
   }, [graph, data.me, config.teacherGroupMail, data.settings.teacherSource]);
 
   const min = props.minCount || 0;
-  const same = (p: IPerson, t: ITeacher): boolean => (p.email ? p.email.toLowerCase() === t.email.toLowerCase() : p.name === t.name);
+  // 이메일 없는 항목은 이름이 같은 선생님이 한 분뿐일 때만 같은 분으로 본다(동명이인, M-23)
+  const same = (p: IPerson, t: ITeacher): boolean =>
+    p.email ? p.email.toLowerCase() === t.email.toLowerCase() : p.name === t.name && (teachers || []).filter((x) => x.name === t.name).length === 1;
   const found = teachers && query.trim() ? searchTeachers(teachers, query.trim()).slice(0, 8) : [];
 
   const save = async (): Promise<void> => {
@@ -78,11 +80,11 @@ export function PersonPicker(props: IProps): React.ReactElement {
     >
       <div className={styles.selChips} style={{ marginBottom: 10 }}>
         {list.length === 0 && <span className={styles.muted}>{props.single ? '아직 고르지 않았습니다. 아래에서 찾아 골라 주세요.' : '아무도 없습니다. 아래에서 찾아 넣어 주세요.'}</span>}
-        {list.map((p) => {
+        {list.map((p, i) => {
           const bare = !!props.flagNoEmail && !(p.email && p.email.trim());
           return (
             <span
-              key={p.email || p.name}
+              key={`${i}|${p.email || ''}|${p.name}`}
               className={bare ? `${styles.selChip} ${styles.roleTagBare}` : styles.selChip}
               title={bare ? '이메일이 없어 관리자로 적용되지 않습니다' : undefined}
             >

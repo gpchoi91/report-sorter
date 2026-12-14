@@ -54,7 +54,8 @@ function errText(e: unknown): string {
   const m = (e as Error).message || String(e);
   if (isStatus(e, 403) || /consent|AADSTS65001|interaction_required|Forbidden|InsufficientPrivileges/i.test(m))
     return `대화 내용을 읽을 권한이 없습니다. 관리자가 웹 버전 Entra 앱에 Microsoft Graph 위임 권한 Chat.Read를 추가하고 '관리자 동의'를 눌러 주세요. 그 뒤 앱을 완전히 닫았다 다시 열어 주세요. (${m})`;
-  return m;
+  // 영어 원문 대신 쉬운 말로(M-31)
+  return friendlyError(e);
 }
 
 /** 삭제 권한 문제면 관리자가 할 일을 알려 준다 */
@@ -62,7 +63,7 @@ function deleteErr(e: unknown): string {
   const m = (e as Error).message || String(e);
   if (isStatus(e, 403) || /consent|AADSTS65001|interaction_required|Forbidden|InsufficientPrivileges/i.test(m))
     return `삭제할 권한이 없습니다. 관리자가 웹 버전 Entra 앱에 Microsoft Graph 위임 권한 Chat.ReadWrite를 추가하고 '관리자 동의'를 눌러 주세요. (${m})`;
-  return `삭제하지 못했습니다: ${m}`;
+  return `삭제하지 못했습니다: ${friendlyError(e)}`;
 }
 
 const dayKey = (iso: string): string => new Date(iso).toDateString();
@@ -110,6 +111,16 @@ export function DirectChatView(props: IProps): React.ReactElement {
   const [files, setFiles] = React.useState<File[]>([]);
   const [step, setStep] = React.useState<string>();
   const [sendErr, setSendErr] = React.useState<string>();
+  /** 보내는 중(Enter를 빠르게 두 번 눌러도 한 번만, M-13) */
+  const sending = React.useRef(false);
+  const setSending = (v: boolean): void => {
+    sending.current = v;
+  };
+  /** 지금 보고 있는 대화(늦게 온 응답이 다른 대화에 섞이지 않게, M-14) */
+  const curChat = React.useRef<string>();
+  /** 선생님마다 쓰던 글·첨부(다른 선생님을 골랐다 돌아와도 남게, M-34) */
+  const drafts = React.useRef<{ [userId: string]: { html: string; files: File[]; pasted: IChatImage[] } }>({});
+  const [restoreHtml, setRestoreHtml] = React.useState('');
   const addImages = (list: File[]): void => {
     Promise.all(list.map((f, i) => prepareImage(f, pasted.length + i + 1)))
       .then((x) => setPasted((cur) => cur.concat(x)))
@@ -219,13 +230,25 @@ export function DirectChatView(props: IProps): React.ReactElement {
     };
   }, [sel, dc]);
 
+  React.useEffect(() => {
+    curChat.current = chatId;
+  }, [chatId]);
+  // 받은 그림(blob 주소)은 화면을 닫을 때 놓아준다
+  React.useEffect(
+    () => () => {
+      const list = images.current;
+      Object.keys(list).forEach((k) => list[k].then((u) => /^blob:/.test(u) && URL.revokeObjectURL(u)).catch(() => undefined));
+    },
+    []
+  );
+
   // 새 메시지 확인(화면이 보일 때만)
   React.useEffect(() => {
     if (!chatId) return undefined;
     const t = setInterval(() => {
       if (document.visibilityState !== 'visible') return;
       dc.messages(chatId)
-        .then((r) => setMsgs((m) => mergeMsgs(m, r.items)))
+        .then((r) => curChat.current === chatId && setMsgs((m) => mergeMsgs(m, r.items)))
         .catch(() => undefined);
     }, POLL_MS);
     const r = setInterval(() => document.visibilityState === 'visible' && loadRecents(), POLL_MS * 4);
@@ -353,8 +376,10 @@ export function DirectChatView(props: IProps): React.ReactElement {
     const el = boxRef.current;
     const before = el ? el.scrollHeight - el.scrollTop : 0;
     stick.current = false;
+    const cid = chatId;
     try {
       const r = await dc.messages('', next);
+      if (curChat.current !== cid) return;
       setMsgs((m) => mergeMsgs(m, r.items));
       setNext(r.next);
       requestAnimationFrame(() => {
@@ -367,13 +392,19 @@ export function DirectChatView(props: IProps): React.ReactElement {
 
   const send = async (): Promise<void> => {
     const html = editor.current ? editor.current.getHtml() : '';
-    if (!sel || !chatId || (!html && !files.length && !pasted.length) || step) return;
+    if (!sel || !chatId || (!html && !files.length && !pasted.length) || step || sending.current) return;
     const tooBig = chatSizeProblem(html, pasted, files);
     if (tooBig) {
       setSendErr(tooBig);
       return;
     }
+    // 첫 await 전에 막는다: 그사이 두 번째 Enter가 같은 글을 또 보내지 않게
+    setSending(true);
+    setStep('보내는 중...');
     setSendErr(undefined);
+    const cid = chatId;
+    const sentFiles = files;
+    const sentPasted = pasted;
     let posting = false;
     try {
       const att = await dc.attach(files, sel.email, setStep);
@@ -384,9 +415,12 @@ export function DirectChatView(props: IProps): React.ReactElement {
       else sentAs = await dc.send(chatId, html, att, importance, pasted);
       audit('chat', '1:1 대화 보냄', 1, sel.name);
       setQuote(undefined);
-      if (editor.current) editor.current.clear();
-      setFiles([]);
-      setPasted([]);
+      // 보낸 것만 비운다(보내는 사이 대화가 바뀌었거나 더 쓴 글은 남긴다)
+      if (curChat.current === cid) {
+        if (editor.current && editor.current.getHtml() === html) editor.current.clear();
+        setFiles((x) => x.filter((f) => sentFiles.indexOf(f) < 0));
+        setPasted((x) => x.filter((im) => sentPasted.indexOf(im) < 0));
+      }
       setImportance('normal');
       if (importance === 'urgent' && sentAs !== 'urgent') setSendErr('긴급으로는 보낼 수 없어 중요 메시지로 보냈습니다.');
     } catch (e) {
@@ -396,26 +430,29 @@ export function DirectChatView(props: IProps): React.ReactElement {
           : `보내지 못했습니다: ${friendlyError(e)}`
       );
       setStep(undefined);
+      setSending(false);
       return;
     }
     // 보내기는 끝났다. 대화를 새로 읽지 못해도 '보내지 못했다'고 하지 않는다(다시 써서 두 번 가는 일 방지)
     try {
       stick.current = true;
-      const r = await dc.messages(chatId);
-      setMsgs((m) => mergeMsgs(m, r.items));
+      const r = await dc.messages(cid);
+      if (curChat.current === cid) setMsgs((m) => mergeMsgs(m, r.items));
     } catch {
       setSendErr('보냈습니다. 다만 대화를 새로 읽지 못했습니다. 잠시 뒤 저절로 다시 읽습니다.');
     } finally {
       setStep(undefined);
+      setSending(false);
     }
   };
 
   /** 모임 안내·투표 카드를 보낸 뒤 대화 다시 읽기 */
   const refresh = async (): Promise<void> => {
     if (!chatId) return;
+    const cid = chatId;
     stick.current = true;
-    const r = await dc.messages(chatId);
-    setMsgs((m) => mergeMsgs(m, r.items));
+    const r = await dc.messages(cid);
+    if (curChat.current === cid) setMsgs((m) => mergeMsgs(m, r.items));
   };
   /** 입력 칸 메시지의 크기 문제(투표·모임을 만들기 전에 확인) */
   const messageProblem = (): string | undefined => chatSizeProblem(editor.current ? editor.current.getHtml() : '', pasted, files);
@@ -490,8 +527,9 @@ export function DirectChatView(props: IProps): React.ReactElement {
             {a.title}
           </a>
         ) : (
-          <span key={a.url} className={styles.pollCardBtn}>
-            {a.title}
+          // 막힌 주소는 단추처럼 보이지 않게 흐린 글로만(R1U-14)
+          <span key={a.url} className={styles.muted} style={{ fontSize: 12 }}>
+            {a.title} · 열 수 없는 주소라 막았습니다
           </span>
         );
       })}
@@ -607,6 +645,9 @@ export function DirectChatView(props: IProps): React.ReactElement {
   const forward = async (to: ITeacher[], note: string, onStep: (s: string) => void): Promise<{ ok: number; fail: string[] }> => {
     if (!fwd) return { ok: 0, fail: [] };
     const html = forwardHtml(fwd, note, msgTime(fwd.at));
+    // 보내기 전에 크기를 본다(M-40): 모두에게 하나씩 실패하지 않게
+    const tooBig = chatSizeProblem(html);
+    if (tooBig) return { ok: 0, fail: [tooBig] };
     let ok = 0;
     const fail: string[] = [];
     for (let i = 0; i < to.length; i++) {
@@ -651,12 +692,24 @@ export function DirectChatView(props: IProps): React.ReactElement {
     setFiles((f) => f.concat(arr.filter((x) => !f.some((y) => y.name === x.name && y.size === x.size))));
   };
 
+  /** 쓰던 글·첨부는 그 선생님 몫으로 두었다가, 다시 고르면 되살린다(확인 없이 지워지지 않게, M-34) */
+  const keepDraft = (): void => {
+    if (!sel) return;
+    const html = editor.current ? editor.current.getHtml() : '';
+    if (html || files.length || pasted.length) drafts.current[sel.id] = { html, files, pasted };
+    else delete drafts.current[sel.id];
+  };
   const pick = (t: ITeacher): void => {
     if (sel && sel.id === t.id) return;
-    if (editor.current) editor.current.clear();
+    keepDraft();
+    const d = drafts.current[t.id];
+    delete drafts.current[t.id];
+    // 편집기가 이미 있으면 바로 바꾸고, 새로 그려지면 처음 내용으로
+    setRestoreHtml(d ? d.html : '');
+    if (editor.current) editor.current.setHtml(d ? d.html : '');
     setImportance('normal');
-    setFiles([]);
-    setPasted([]);
+    setFiles(d ? d.files : []);
+    setPasted(d ? d.pasted : []);
     setSendErr(undefined);
     setQuote(undefined);
     setMenuFor(undefined);
@@ -769,7 +822,10 @@ export function DirectChatView(props: IProps): React.ReactElement {
         {sel && (
           <>
             <div className={styles.dmHead}>
-              <button type="button" className={`${styles.pillBtn} ${styles.dmBack}`} onClick={() => setSel(undefined)}>
+              <button type="button" className={`${styles.pillBtn} ${styles.dmBack}`} onClick={() => {
+                keepDraft();
+                setSel(undefined);
+              }}>
                 ← 목록
               </button>
               <span className={styles.avatar}>{sel.name.slice(0, 1)}</span>
@@ -866,8 +922,8 @@ export function DirectChatView(props: IProps): React.ReactElement {
                                 📄 {f.name}
                               </a>
                             ) : (
-                              <span key={f.url} className={styles.dmFile}>
-                                📄 {f.name}
+                              <span key={f.url} className={styles.muted} style={{ fontSize: 12 }}>
+                                📄 {f.name} · 열 수 없는 주소라 막았습니다
                               </span>
                             )
                           )}
@@ -942,6 +998,8 @@ export function DirectChatView(props: IProps): React.ReactElement {
                 images={pasted}
                 onImages={addImages}
                 onRemoveImage={(k) => setPasted((x) => x.filter((im) => im.key !== k))}
+                onFiles={addFiles}
+                initialHtml={restoreHtml}
                 tools={
                   <>
                     <button type="button" className={styles.ceBtn} title="파일 붙이기" aria-label="파일 붙이기" disabled={!!step} onClick={() => fileRef.current?.click()}>
