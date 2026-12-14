@@ -857,6 +857,7 @@ export const OPS: IOp[] = [
     name: 'my-class',
     summary: '내 담임 반 학생 명단. email=MS 계정, senAccount=센스쿨 계정(있을 때만)',
     level: 'teacher',
+    feature: 'myclass',
     run: async (ctx) => {
       needRoster(ctx, 'homerooms');
       if (!ctx.access.myClasses.length) throw new ApiError(404, '담임 반이 없습니다.');

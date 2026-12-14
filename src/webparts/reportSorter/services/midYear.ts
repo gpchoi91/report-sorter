@@ -110,7 +110,7 @@ export function midSenCheck(year: number, ry: IMidRosterYear, msYear?: number): 
     return msYear >= ry.year || ry.switched
       ? {}
       : {
-          block: `학생 통합 자료 '학생' 시트의 MS 계정 앞자리가 아직 ${msYear}학년도라 지난 학년도 명단으로 보고 센스쿨 계정을 올리지 않습니다(지난해 학번으로는 엉뚱한 학생에게 들어갈 수 있음). 명단을 손으로 바꿨어도 '🗓️ 새 학년도 한 번에 바꾸기'에서 새 학년도 학생 명단으로 한 번 바꿔 주세요.`
+          block: `학생 통합 자료 '학생' 시트의 MS 계정 앞자리가 아직 ${msYear}학년도라 지난 학년도 명단으로 보고 센스쿨 계정을 올리지 않습니다(지난해 학번으로는 엉뚱한 학생에게 들어갈 수 있음). 학생 계정 학년 전환을 마친 뒤 '🗓️ 새 학년도 한 번에 바꾸기'에서 새 MS 계정이 들어간 새 학년도 학생 명단으로 한 번 바꿔 주세요. 명단을 손으로 바꿨을 때도 같습니다.`
         };
   if (ry.stale === undefined) return {};
   if (ry.guess)

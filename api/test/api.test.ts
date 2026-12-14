@@ -305,6 +305,7 @@ test('잘못된 본문과 없는 주소'
 
 test('피클용 선생님 기능: 우리 반 보고서·비밀번호, 수업·분반, 보고서 올리기, 연수증', () => {
   const want: [string, string, boolean][] = [
+    ['my-class', 'myclass', false],
     ['class-reports', 'myclass', false],
     ['class-password-reset', 'myclass', true],
     ['courses', 'lookup', false],
@@ -331,6 +332,16 @@ test('피클용 선생님 기능: 우리 반 보고서·비밀번호, 수업·�
   assert.ok(findOp('report-upload')!.maxBody! > 256 * 1024);
   // 기능이 앱에서 안 열려 있으면 선생님 키로도 안 됨(우리 반·연수는 기본이 관리자만)
   assert.equal(opAllowed(fakeCtx('teacher', false), findOp('class-reports')!).ok, false);
+  // 검토 13회차 N2: 우리 반이 숨김·관리자만이면 담임 반 명단(MS·센스쿨 계정)도 선생님 키로 못 읽음
+  const hidden = { myclass: { mode: 'admin', hide: true } } as unknown as Record<string, { mode: string }>;
+  const homeroom = (keyRole: 'admin' | 'teacher', admin: boolean, f: Record<string, { mode: string }>): ICtx => {
+    const c = fakeCtx(keyRole, admin, f) as unknown as { access: { myClasses: string[] } };
+    c.access.myClasses = ['1-3'];
+    return c as unknown as ICtx;
+  };
+  assert.equal(opAllowed(homeroom('teacher', false, {}), findOp('my-class')!).ok, false);
+  assert.equal(opAllowed(homeroom('teacher', false, hidden), findOp('my-class')!).ok, false);
+  assert.equal(opAllowed(homeroom('teacher', false, open), findOp('my-class')!).ok, true);
   assert.equal(opAllowed(fakeCtx('teacher', false), findOp('training-submit')!).ok, false);
   assert.equal(opAllowed(fakeCtx('teacher', false), findOp('courses')!).ok, true);
   assert.equal(opAllowed(fakeCtx('teacher', false), findOp('report-upload')!).ok, true);
