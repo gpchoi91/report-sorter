@@ -10,7 +10,7 @@
  */
 import { AU_MARK } from './classPassword';
 import { CAL_FILE } from './schoolCal';
-import { LEGACY_CONFIG_VALUES, SETTINGS_FILE } from './config';
+import { DEFAULT_CONFIG, LEGACY_CONFIG_VALUES, SETTINGS_FILE } from './config';
 import { DUTY_KINDS, KIND_SHEET_ROWS, TEACHER_SHEET, dutyFileOf } from './duty';
 import { IN_KINDS, OUT_KINDS } from './enrollment';
 
@@ -24,7 +24,7 @@ export const GRAD_FILE = '졸업생 계정 정리.json';
 
 export const GRAPH_RUNBOOK_NAME = 'rs-graph-tasks';
 /** 메일 그룹 runbook(1~5)과 겹치지 않게 6부터 */
-export const GRAPH_RUNBOOK_VERSION = 16;
+export const GRAPH_RUNBOOK_VERSION = 17;
 
 const SCRIPT = String.raw`<#
   __NAME__  RS_RUNBOOK_VERSION=__VERSION__
@@ -1187,6 +1187,55 @@ function Roster-Year() {
   } catch { return -1 }
 }
 
+# roster year read from the files when the settings hold no marker (no new year apply in the app yet, as before the first switch).
+# Same rule as the app (midYear.msAccountYear, then timetable.enrollSheetYear, review 10 K1):
+# the 'YY_' prefix of more than half of the filled account cells of the student sheet (2000+YY),
+# else the most written year in the enroll sheet's year column (a tie takes the earlier year). 0 when neither tells.
+function Acct-Year($ro) {
+  if (-not $ro -or -not $ro.cols.ContainsKey('e')) { return 0 }
+  $cnt = @{}; $total = 0
+  foreach ($x in $ro.rows) {
+    $t = Cell-Text $x.email
+    if (-not $t) { continue }
+    $total++
+    $m = [regex]::Match($t, '^(\d{2})_\d{4,6}@')
+    if ($m.Success) { $k = $m.Groups[1].Value; if ($cnt.ContainsKey($k)) { $cnt[$k]++ } else { $cnt[$k] = 1 } }
+  }
+  foreach ($k in @($cnt.Keys)) { if ($cnt[$k] * 2 -gt $total) { return (2000 + [int]$k) } }
+  return 0
+}
+function Course-Year($rf) {
+  try {
+    $r = G 'GET' ('/drives/' + $rf.driveId + '/items/' + $rf.itemId + '/workbook/worksheets?$select=name') $null
+    if ($r.s -ge 400 -or $r.s -eq 0) { return 0 }
+    $names = @(@($r.b.value) | ForEach-Object { [string]$_.name })
+    $want = Sq $RW.courseSheet
+    $sh = @($names | Where-Object { (Sq $_) -eq $want }) | Select-Object -First 1
+    if (-not $sh) { $sh = @($names | Where-Object { $q = Sq $_; $q.StartsWith($want) -and @($RW.courseSkip | Where-Object { $q.IndexOf($_) -ge 0 }).Count -eq 0 }) | Select-Object -First 1 }
+    if (-not $sh) { return 0 }
+    $vals = @((Wb-Used $rf ([string]$sh) 'course').values)
+    $yc = -1
+    for ($i = 0; $i -lt [Math]::Min($vals.Count, 30) -and $yc -lt 0; $i++) {
+      $t = @(@($vals[$i]) | ForEach-Object { Sq $_ })
+      if (($t -contains $RW.cls) -and ($t -contains $RW.num) -and (($t -contains $RW.name) -or ($t -contains $RW.name2)) -and ($t -contains $RW.yearWord)) {
+        $yc = [array]::IndexOf($t, [string]$RW.yearWord); $hr = $i
+      }
+    }
+    if ($yc -lt 0) { return 0 }
+    $cnt = @{}
+    for ($i = $hr + 1; $i -lt $vals.Count; $i++) {
+      $m = [regex]::Match((Cell-Text (@($vals[$i])[$yc])), '\d+')
+      if (-not $m.Success) { continue }
+      $y = 0
+      if (-not [int]::TryParse($m.Value, [ref]$y) -or $y -lt 2000 -or $y -gt 2999) { continue }
+      if ($cnt.ContainsKey($y)) { $cnt[$y]++ } else { $cnt[$y] = 1 }
+    }
+    $best = 0
+    foreach ($y in @($cnt.Keys)) { if ($best -eq 0 -or $cnt[$y] -gt $cnt[$best] -or ($cnt[$y] -eq $cnt[$best] -and $y -lt $best)) { $best = $y } }
+    return $best
+  } catch { return 0 }
+}
+
 function Task-Roster($inp) {
   $rf = $script:cfg.rosterFile
   $ef = $script:cfg.enrollFile
@@ -1198,6 +1247,17 @@ function Task-Roster($inp) {
   $year = School-Year
   # the student sheet already holds next year's roster (February): last year's moves must not touch it before March 1
   $ry = Roster-Year
+  # no marker yet (the app has not switched a roster since the marker came, as before the first switch in March):
+  # read the year from the student sheet's accounts, else the enroll sheet, before any move is applied (review 10 K1).
+  # The student sheet read here is kept for the moves below (read once).
+  $roUsed = $null; $ryFrom = ''
+  if ($ry -eq 0) {
+    try { $roUsed = Wb-Used $rf ([string]$rf.sheet) 'roster' } catch { $roUsed = $null }
+    $fy = 0
+    if ($roUsed) { try { $fy = Acct-Year (Roster-Rows $roUsed) } catch { $fy = 0 } }
+    if ($fy -gt 0) { $ryFrom = 'msAccount' } else { $fy = Course-Year $rf; if ($fy -gt 0) { $ryFrom = 'enrollSheet' } }
+    if ($fy -gt 0) { $ry = $fy }
+  }
   # settings could not be read: the roster year is unknown, so do not touch the sheet (like Task-Duty)
   if ($ry -lt 0) {
     $note = 'settingsUnreadable'; $why = 'settings unreadable'
@@ -1223,7 +1283,7 @@ function Task-Roster($inp) {
     # one line per wait, not one per day
     if ($prevH.Count -eq 0 -or [string]$prevH[0].note -ne 'newYearRoster' -or [int]$prevH[0].rosterYear -ne $ry) { [void]$hist.Add(@{ at = (IsoNow); note = 'newYearRoster'; rosterYear = $ry; added = @(); removed = @() }) }
     foreach ($h in $prevH) { if ($h -and $hist.Count -lt 30) { [void]$hist.Add($h) } }
-    return @{ ok = $true; year = $year; rosterYear = $ry; waitNewYear = $true; added = @(); removed = @(); history = $hist.ToArray() }
+    return @{ ok = $true; year = $year; rosterYear = $ry; rosterYearFrom = $ryFrom; waitNewYear = $true; added = @(); removed = @(); history = $hist.ToArray() }
   }
   # the student sheet still holds last year's roster (the app has not switched to the new year's roster yet):
   # this year's moves belong to the new roster, so do not add new-year students to last year's list
@@ -1237,13 +1297,14 @@ function Task-Roster($inp) {
     # one line per wait, not one per day
     if ($prevH.Count -eq 0 -or [string]$prevH[0].note -ne 'oldYearRoster' -or [int]$prevH[0].rosterYear -ne $ry) { [void]$hist.Add(@{ at = (IsoNow); note = 'oldYearRoster'; rosterYear = $ry; added = @(); removed = @() }) }
     foreach ($h in $prevH) { if ($h -and $hist.Count -lt 30) { [void]$hist.Add($h) } }
-    return @{ ok = $true; year = $year; rosterYear = $ry; waitOldRoster = $true; added = @(); removed = @(); history = $hist.ToArray() }
+    return @{ ok = $true; year = $year; rosterYear = $ry; rosterYearFrom = $ryFrom; waitOldRoster = $true; added = @(); removed = @(); history = $hist.ToArray() }
   }
   $today = (Kst).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
   $sheet = Enroll-Sheet $ef $year
   if (-not $sheet) { return @{ ok = $true; year = $year; noSheet = $true; added = @(); removed = @() } }
   $latest = Enroll-Latest @((Wb-Used $ef $sheet 'enroll').values)
-  $ro = Roster-Rows (Wb-Used $rf ([string]$rf.sheet) 'roster')
+  if (-not $roUsed) { $roUsed = Wb-Used $rf ([string]$rf.sheet) 'roster' }
+  $ro = Roster-Rows $roUsed
   $rows = $ro.rows
   $adds = New-Object System.Collections.ArrayList
   $dels = New-Object System.Collections.ArrayList
@@ -1574,7 +1635,10 @@ export const RUNBOOK_TEXT: { [k: string]: string } = {
     // 'MS 계정'(새 머리글, 공백 없이 비교)과 예전 머리글 '계정'을 모두 안다. '센스쿨 계정' 열은 읽지도 쓰지도 않는다(줄 넣기·빼기는 줄 단위라 그대로)
     acctMs: 'MS계정',
     acct: '계정',
-    mail: '이메일'
+    mail: '이메일',
+    // 설정 표시가 없을 때 학년도를 읽는 수강 시트(앱 기본 이름, '보관'·'인원'이 든 시트는 빼고. config.isEnrollSheetName과 같게, 검토 10회차 K1)
+    courseSheet: DEFAULT_CONFIG.enrollSheetPrefix,
+    courseSkip: ['보관', '인원']
   }),
   // 옛 파일 알아보기 전용(config.LEGACY_CONFIG_VALUES에서 만듦): 실행기에 옛 파일이 저장되어 있으면 고치지 않는다
   LEGACY: JSON.stringify({

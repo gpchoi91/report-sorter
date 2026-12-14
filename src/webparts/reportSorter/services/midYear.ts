@@ -28,15 +28,23 @@ const yearMismatch = (what: string, ry: IMidRosterYear): string =>
 
 /**
  * 학기 중 다시 올리기의 수강을 막아야 하는 까닭(없으면 undefined, 검토 8회차 I1).
- * 수강은 '수강' 시트 안에서 학년·반·번호·성명으로 맞추므로 '학생' 시트가 지난 학년도(stale)여도 막지 않는다.
+ * 수강은 '수강' 시트 안에서 학년·반·번호·성명으로 맞추므로 '학생' 시트 학년도만으로는 막지 않는다.
  * 고른 학년도가 명단 학년도와 다르거나, 올린 수강 시트의 학년도 칸이 고른 학년도와 다를 때 막는다.
- * 검토 9회차 J1: stale이 확실하고(짐작 아님) 지금 '수강' 시트(sheetYear)나 올린 수강 시트가 그 지난 학년도이면
- * 지난 학년도 수강 시트에 새 학년도 학생을 섞게 되므로 막고 '새 학년도 한 번에 바꾸기'로 안내한다. 짐작뿐인 stale은 통과.
+ * 검토 10회차 K2: 지금 '수강' 시트(sheetYear)의 학년도를 알고 그것이 고른 학년도보다 앞이면 stale이든 아니든 막는다
+ * (새 학년도 바꾸기에서 학생 명단만 바꾸고 수강은 지난 학년도로 남은 경우, 새 학년도 수강을 섞게 되므로).
+ * '새 학년도 한 번에 바꾸기'는 수강만 올려도 바꿀 수 있으므로 그리로 안내한다.
+ * 검토 9회차 J1·10회차 K6: stale이 확실하고(짐작 아님) 올린 수강 시트의 학년도 칸이 그 지난 학년도이면 따로 알린다. 짐작뿐인 stale은 통과.
  */
 export function midEnrollBlock(year: number, ry: IMidRosterYear, uploadYears: number[] = [], sheetYear?: number): string | undefined {
   if (year !== ry.year) return yearMismatch('수강', ry);
-  if (ry.stale !== undefined && !ry.guess && (sheetYear === ry.stale || uploadYears.indexOf(ry.stale) >= 0))
-    return `학생 통합 자료의 '수강' 시트가 아직 ${ry.stale}학년도라 ${year}학년도 학생 수강을 섞어 넣지 않습니다. '🗓️ 새 학년도 한 번에 바꾸기'에서 ${year}학년도 수강으로 먼저 바꿔 주세요.`;
+  if (sheetYear !== undefined && sheetYear < year)
+    return `학생 통합 자료의 '수강' 시트가 아직 ${sheetYear}학년도라 ${year}학년도 학생 수강을 섞어 넣지 않습니다. ${
+      ry.stale !== undefined && !ry.guess
+        ? `'🗓️ 새 학년도 한 번에 바꾸기'에서 ${year}학년도 명단과 수강으로 먼저 바꿔 주세요.`
+        : `'🗓️ 새 학년도 한 번에 바꾸기'에서 ${year}학년도 수강만 올려 먼저 바꿔 주세요(올린 시트만 바뀌고 학생 명단은 그대로입니다).`
+    }`;
+  if (ry.stale !== undefined && !ry.guess && uploadYears.indexOf(ry.stale) >= 0)
+    return `올린 수강 시트의 학년도 칸이 ${ry.stale}학년도이고 학생 통합 자료도 아직 ${ry.stale}학년도라 ${year}학년도 수강에 넣지 않습니다. '🗓️ 새 학년도 한 번에 바꾸기'에서 ${year}학년도 명단으로 먼저 바꿔 주세요.`;
   const other = uploadYears.filter((y, i, a) => y !== year && a.indexOf(y) === i);
   if (other.length)
     return `올린 수강 시트의 학년도 칸이 ${other.join('·')}학년도라 ${year}학년도 수강에 넣지 않습니다. 학년도 칸을 ${year}로 고치거나 비워서 다시 올려 주세요.`;

@@ -113,7 +113,7 @@ describe('I3 센스쿨 이어받기 미리 보기 문구', () => {
       ['20202', '2', '2', '2', '나래', '26_10102@x.kr']
     ]).list;
     const t = senCarryText(planSenCarry(cur, up, false))!;
-    expect(t.startsWith('센스쿨 계정 2명 이어받음, 1명 비워짐. 이어받은 2명 가운데 1명은 이름과 지난 학년으로만 찾았습니다. 정확히 하려면 모든 학생의 \'지난 학번\' 열을 채워 다시 올려 주세요(한 명이라도 적으면 빈 학생은 새로 온 학생으로 봅니다).')).toBe(true);
+    expect(t.startsWith('센스쿨 계정 2명 이어받음, 1명 비워짐. 이어받은 2명 가운데 1명은 이름과 지난 학년으로만 찾았습니다. 정확히 하려면 모든 학생의 \'지난 학번\' 열을 채워 다시 올려 주세요(한 명이라도 적으면 \'지난 학번\'이 빈 학생은 새로 온 학생으로 봅니다).')).toBe(true);
   });
   it('이름으로 찾은 학생이 없으면 그 문장을 넣지 않는다', () => {
     const up = readStudents([
@@ -181,10 +181,10 @@ describe('I9 실행기: 설정 못 읽음 기록은 한 번만, 설정 폴더 �
   });
 });
 
-describe('I10 실행기 버전(9회차 J2부터 v16)', () => {
-  it('두 버전이 16이고 체크리스트가 지금 버전을 말한다', () => {
-    expect(GRAPH_RUNBOOK_VERSION).toBe(16);
-    expect(ROSTER_RUNBOOK_VERSION).toBe(16);
+describe('I10 실행기 버전(10회차 K1부터 v17)', () => {
+  it('두 버전이 17이고 체크리스트가 지금 버전을 말한다', () => {
+    expect(GRAPH_RUNBOOK_VERSION).toBe(17);
+    expect(ROSTER_RUNBOOK_VERSION).toBe(17);
     const all = JSON.stringify(YEAR_STEPS);
     expect(all).not.toContain('v14');
     expect(all).not.toContain('v15');

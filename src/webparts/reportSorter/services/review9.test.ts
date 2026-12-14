@@ -51,7 +51,9 @@ describe('J1 학기 중 수강: 확실히 지난 학년도인 수강 시트에 �
     const ry = rosterYearOf([], 2027, new Date(2027, 2, 10), undefined);
     expect(ry.guess).toBe(true);
     expect(midEnrollBlock(2027, ry, [2027], undefined)).toBeUndefined();
-    expect(midEnrollBlock(2027, { year: 2027, stale: 2026, guess: true }, [2027], 2026)).toBeUndefined();
+    // 10회차 K2: 수강 시트 학년도를 알고 고른 학년도보다 앞이면 짐작이어도 막는다
+    expect(midEnrollBlock(2027, { year: 2027, stale: 2026, guess: true }, [2027], 2026)).toContain('새 학년도 한 번에 바꾸기');
+    expect(midEnrollBlock(2027, { year: 2027, stale: 2026, guess: true }, [2027], undefined)).toBeUndefined();
   });
   it('새 학년도로 바꾼 뒤(수강 시트 2027)는 통과', () => {
     const ry = rosterYearOf([done(2027, ['학생 명단', '수업(수강)'])], 2027, new Date(2027, 2, 10), 2027);
@@ -88,13 +90,13 @@ describe('J2 실행기: 새 학년도 명단으로 바꾸기 전에는 학생 �
     expect(body).toContain('waitOldRoster = $true');
     expect(ps.indexOf('$sheet = Enroll-Sheet $ef $year')).toBeGreaterThan(ps.indexOf('waitOldRoster = $true'));
   });
-  it('버전 16', () => {
-    expect(GRAPH_RUNBOOK_VERSION).toBe(16);
-    expect(ROSTER_RUNBOOK_VERSION).toBe(16);
-    expect(ps).toContain('RS_RUNBOOK_VERSION=16');
+  it('버전 17(10회차 K1)', () => {
+    expect(GRAPH_RUNBOOK_VERSION).toBe(17);
+    expect(ROSTER_RUNBOOK_VERSION).toBe(17);
+    expect(ps).toContain('RS_RUNBOOK_VERSION=17');
   });
   it('결과·예전 기록을 한국어로 보인다', () => {
-    expect(ROSTER_OLD_TEXT).toBe('새 학년도 명단으로 바꾸기 전이라 학생 명단을 맞추지 않았습니다. 관리 › 새 학년도에서 명단을 바꾸면 다음 실행부터 맞춥니다.');
+    expect(ROSTER_OLD_TEXT).toBe("새 학년도 명단으로 바꾸기 전이라 학생 명단을 맞추지 않았습니다. ⚙️ 관리 › 새 학년도·학생 자료 › '🗓️ 새 학년도 한 번에 바꾸기'에서 명단을 바꾸면 다음 실행부터 맞춥니다.");
     const stamp = (x: string): string => x.slice(0, 10);
     expect(rosterPastLines({ history: [{ at: '2027-03-02T00:00:00Z', note: 'oldYearRoster' }] }, stamp)).toEqual([`예전 2027-03-02: ${ROSTER_OLD_TEXT}`]);
     // 이번 결과와 같은 알림이면 맨 앞 기록은 건너뜀
@@ -117,7 +119,9 @@ describe('J3 예전 실행기로는 학생 명단 맞추기를 손으로도 돌�
     expect(rosterRunBlock({})).toBe(ROSTER_OLD_RUNNER_TEXT);
     expect(rosterRunBlock({ runbookVersion: ROSTER_RUNBOOK_VERSION })).toBeUndefined();
     expect(rosterRunBlock(undefined)).toBeUndefined();
-    expect(ROSTER_OLD_RUNNER_TEXT).toBe("실행기가 예전 버전이라 예전 파일을 고칠 수 있어 막았습니다. 먼저 '자동 작업 다시 준비하기'를 눌러 주세요.");
+    expect(ROSTER_OLD_RUNNER_TEXT).toBe(
+      "실행기가 예전 버전이라 옛 학생 파일이나 지난 학년도 명단을 고칠 수 있어 막았습니다. Azure 구독 소유자이면서 전역 관리자인 분이 먼저 '자동 작업 다시 준비하기'를 눌러 주세요."
+    );
   });
   it("'지금 실행'·'많아도 반영하기'가 막는 글을 따른다", () => {
     const ui = src('components/AdminGraphRunner.tsx');
@@ -151,7 +155,7 @@ describe('J4 되돌릴 때 순서', () => {
 describe('J5 이름으로만 찾은 학생 안내', () => {
   it('모든 학생의 지난 학번을 채우라고 한다', () => {
     const t = senCarryText({ senOf: () => '', carried: 3, dropped: 0, droppedTop: 0, any: true, byName: 2 });
-    expect(t).toContain("정확히 하려면 모든 학생의 '지난 학번' 열을 채워 다시 올려 주세요(한 명이라도 적으면 빈 학생은 새로 온 학생으로 봅니다).");
+    expect(t).toContain("정확히 하려면 모든 학생의 '지난 학번' 열을 채워 다시 올려 주세요(한 명이라도 적으면 '지난 학번'이 빈 학생은 새로 온 학생으로 봅니다).");
   });
 });
 
