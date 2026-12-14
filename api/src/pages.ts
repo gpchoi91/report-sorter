@@ -1,5 +1,5 @@
 /** 키 만들기 화면과 피클에게 줄 사용 안내 */
-import { OPS } from './ops';
+import { OPS, TEACHER_KEY_OPS } from './ops';
 
 export function guideText(base: string): string {
   const lines = OPS.map((o) => {
@@ -9,7 +9,8 @@ export function guideText(base: string): string {
         return `${k}${p.required ? '' : '?'}: ${p.type === 'array' ? (p.items === 'file' ? '{name, base64}[]' : `${p.items || 'string'}[]`) : p.type} (${p.desc})`;
       })
       .join(', ');
-    const who = o.level === 'teacher' ? '' : ' [관리자용 키]';
+    // 실제 권한과 같게: 선생님용 키 허용 목록에 없는 작업은 관리자용 키 전용
+    const who = o.level === 'teacher' && TEACHER_KEY_OPS.indexOf(o.name) >= 0 ? '' : ' [관리자용 키]';
     return `- ${o.name}${who}${o.write ? ' (바꾸기·보내기)' : ''}: ${o.summary}${ps ? `\n    받는 값: ${ps}` : ''}`;
   });
   return [
@@ -24,7 +25,8 @@ export function guideText(base: string): string {
     `- POST ${base}/v1/ops/<작업 이름> , 본문은 JSON 객체(받는 값). 읽기 작업은 GET ?이름=값 도 됩니다.`,
     '- 답: { "ok": true, "result": ... } 또는 { "ok": false, "error": "한국어 설명" }',
     '- 날짜는 YYYY-MM-DD(한국 시각). 요일 번호는 0=월 … 4=금.',
-    '- 401에 "로그인이 만료"라고 나오면 키를 다시 만들어야 합니다(선생님께 알려 주세요).',
+    '- 401에 "로그인이 만료"라고 나오면 키를 다시 만들어야 합니다(선생님께 알려 주세요). 403에 "선생님 명단에 없습니다"는 그 계정이 앱 선생님 명단에서 빠졌다는 뜻입니다.',
+    '- 504 "처리 시간이 길어 먼저 답합니다"는 작업이 서버에서 계속되는 중이라는 뜻입니다. 1~2분 뒤 **같은 요청을 그대로** 다시 보내면 두 번 하지 않고 결과를 받습니다. 쓰기 작업에 Idempotency-Key 헤더(아무 글자, 100자까지)를 붙이면 같은 값으로 다시 보낼 때 24시간 동안 같은 결과를 받습니다.',
     '- 409는 이름이 겹친다는 뜻이고 error에 후보가 있습니다. 선생님께 누구인지 여쭤보고 이메일로 다시 부르세요.',
     '- send-chat, room-book처럼 보내거나 바꾸는 작업은 선생님이 원하신 내용인지 확인한 뒤 부르세요.',
     '',
@@ -63,7 +65,7 @@ const KEY_BOX = `<div class="box hide" id="step3">
   <p><b>접속 키</b> (지금 한 번만 보입니다. 이 화면을 새로 고치면 사라집니다)</p>
   <p class="key" id="key"></p>
   <button id="copy">복사</button>
-  <p class="warn">이 키는 피클 금고에만 넣어 두세요. 채팅·메일·문서에 붙여 넣지 마세요. 잃어버리거나 새어 나간 것 같으면 새로 만들고 옛 키를 지우면 됩니다.</p>
+  <p class="warn">이 키는 피클 금고에만 넣어 두세요. 채팅·메일·문서에 붙여 넣지 마세요. 잃어버리거나 새어 나간 것 같으면 새로 만들고, 키 만들기 화면의 '내 키 보기·지우기'에서 옛 키를 지우면 됩니다.</p>
 </div>`;
 
 function esc(t: string): string {
@@ -81,39 +83,76 @@ ${STYLE}</head><body>
   <p class="muted">로그인하면 선생님용 키가 나옵니다. 앱 관리자 계정이면 로그인한 뒤 관리자용 키도 고를 수 있습니다.</p>
   <label>이름표(어디에 쓸 키인지, 예: 피클) <input id="label" maxlength="40" value="피클"></label>
   <button id="go">학교 계정으로 로그인</button>
-  <p class="small muted">누가 Microsoft 로그인 코드를 넣어 달라고 하면 넣지 마세요. 이 화면은 코드를 쓰지 않습니다.</p>
+  <p class="small muted">다른 사람이 보내 준 코드를 'microsoft.com/devicelogin' 같은 곳에 넣어 달라고 하면 넣지 마세요(이 화면은 그런 코드를 쓰지 않습니다). 로그인할 때 휴대폰 인증 앱이나 문자로 하는 확인은 평소대로 하면 됩니다.</p>
+</div>
+<div class="box">
+  <p class="muted">내가 만든 키(피클·Claude 커넥터 포함)를 보고, 잃어버렸거나 안 쓰는 키를 지웁니다.</p>
+  <button id="mine" class="alt">내 키 보기·지우기</button>
 </div>
 <p class="warn" id="err"></p>
 <script>
 var $=function(i){return document.getElementById(i)};
 function post(u,b){return fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}).then(function(r){return r.json()})}
 function pick(){return {label:$('label').value}}
-$('go').onclick=function(){
-  $('err').textContent='';$('go').disabled=true;
-  post('/setup/start',pick()).then(function(r){
-    if(!r.ok){$('err').textContent=r.error;$('go').disabled=false;return}
+function start(body,btn){
+  $('err').textContent='';btn.disabled=true;
+  post('/setup/start',body).then(function(r){
+    if(!r.ok){$('err').textContent=r.error;btn.disabled=false;return}
     location.href=r.authorizeUrl;
-  }).catch(function(e){$('err').textContent='연결하지 못했습니다: '+e;$('go').disabled=false});
-};
+  }).catch(function(e){$('err').textContent='연결하지 못했습니다: '+e;btn.disabled=false});
+}
+$('go').onclick=function(){start(pick(),$('go'))};
+$('mine').onclick=function(){start({purpose:'manage'},$('mine'))};
 </script>
 </body></html>`;
 }
 
 /** 브라우저 로그인에서 돌아온 뒤: 키를 한 번만 보여 주거나 무엇이 막혔는지 */
-export function setupDoneHtml(test: boolean, r: { key?: string; choose?: string; error?: string }): string {
+/** 내 키 목록(로그인한 본인 키만, 10분 동안) */
+const MINE_BOX = `<div class="box hide" id="minebox">
+  <p><b>내 키</b> <span class="muted" id="who"></span></p>
+  <div id="rows"></div>
+  <p class="muted">지운 키는 바로 못 씁니다. 피클·Claude에서 쓰던 키를 지우면 그쪽에서 다시 연결해야 합니다.</p>
+</div>`;
+const MINE_JS = `function showMine(sid){
+  $('minebox').classList.remove('hide');
+  var load=function(){post('/setup/mykeys',{session:sid}).then(function(r){
+    if(!r.ok){$('err').textContent=r.error;return}
+    $('who').textContent='('+r.email+')';var box=$('rows');box.textContent='';
+    if(!r.keys.length){var p=document.createElement('p');p.textContent='만든 키가 없습니다.';box.appendChild(p);return}
+    r.keys.forEach(function(k){
+      var p=document.createElement('p');
+      p.textContent=(k.label||'(이름표 없음)')+' · '+(k.role==='admin'?'관리자용':'선생님용')+(k.connector?' · Claude 커넥터':'')+' · 만든 날 '+String(k.createdAt||'').slice(0,10)+' · 마지막 사용 '+(k.lastUsedAt?String(k.lastUsedAt).slice(0,10):'기록 없음')+' ';
+      var b=document.createElement('button');b.className='alt';b.textContent='지우기';
+      b.onclick=function(){if(!confirm('이 키를 지울까요? 이 키로 연결한 피클·Claude는 다시 연결해야 합니다.'))return;b.disabled=true;
+        post('/setup/mykeys/revoke',{session:sid,id:k.id}).then(function(x){if(!x.ok){$('err').textContent=x.error;b.disabled=false;return}load()})
+          .catch(function(e){$('err').textContent='지우지 못했습니다: '+e;b.disabled=false})};
+      p.appendChild(b);box.appendChild(p);
+    });
+  }).catch(function(e){$('err').textContent='불러오지 못했습니다: '+e})};
+  load();
+}`;
+
+export function setupDoneHtml(test: boolean, r: { key?: string; choose?: string; manage?: string; error?: string }): string {
   const body = r.error
     ? `<div class="box"><p class="warn">${esc(r.error)}</p><p><a href="/setup">처음으로</a></p></div>`
     : `${CHOOSE_BOX}
 ${KEY_BOX}
+${MINE_BOX}
 <p class="warn" id="err"></p>
 <script>
 var $=function(i){return document.getElementById(i)};
 function post(u,b){return fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}).then(function(r){return r.json()})}
 history.replaceState(null,'',location.pathname);
 ${CHOOSE_JS}
-var K=${JSON.stringify(r.key || '').replace(/</g, '\\u003c')},C=${JSON.stringify(r.choose || '').replace(/</g, '\\u003c')};
-if(K){$('step3').classList.remove('hide');$('key').textContent=K}else if(C){showChoose(C)}
-$('copy').onclick=function(){navigator.clipboard.writeText($('key').textContent).then(function(){$('copy').textContent='복사됨'})};
+${MINE_JS}
+var K=${JSON.stringify(r.key || '').replace(/</g, '\\u003c')},C=${JSON.stringify(r.choose || '').replace(/</g, '\\u003c')},M=${JSON.stringify(r.manage || '').replace(/</g, '\\u003c')};
+if(K){$('step3').classList.remove('hide');$('key').textContent=K}else if(C){showChoose(C)}else if(M){showMine(M)}
+function selectKey(){var s=window.getSelection(),g=document.createRange();g.selectNodeContents($('key'));s.removeAllRanges();s.addRange(g)}
+$('copy').onclick=function(){
+  var no=function(){selectKey();$('copy').textContent='직접 선택해 복사해 주세요'};
+  try{navigator.clipboard.writeText($('key').textContent).then(function(){$('copy').textContent='복사됨'},no)}catch(e){no()}
+};
 </script>`;
   return `<!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -125,12 +164,19 @@ ${body}
 }
 
 /** Claude 커넥터 연결: 학교 계정으로 로그인한 뒤 연결을 허락하는 화면(관리자는 권한 종류를 고름) */
-export function connectHtml(test: boolean, r: { pendingId?: string; name?: string; email?: string; admin?: boolean; client?: string; error?: string }): string {
+export function connectHtml(
+  test: boolean,
+  r: { pendingId?: string; name?: string; email?: string; admin?: boolean; client?: string; error?: string; back?: string }
+): string {
   const body = r.error
-    ? `<div class="box"><p class="warn">${esc(r.error)}</p><p class="muted">Claude 설정에서 커넥터 연결을 처음부터 다시 해 주세요.</p></div>`
+    ? `<div class="box"><p class="warn">${esc(r.error)}</p>${
+        r.back
+          ? `<p><a href="${esc(r.back)}">Claude로 돌아가기</a></p><p class="muted">돌아가면 Claude에 연결이 안 됐다고 나옵니다. 까닭을 고친 뒤 Claude에서 다시 연결해 주세요.</p>`
+          : '<p class="muted">Claude 설정에서 커넥터 연결을 처음부터 다시 해 주세요.</p>'
+      }</div>`
     : `<div class="box">
   <p><b>${esc(r.client || 'Claude')}</b>이(가) 편의 기능 앱을 <b>${esc(r.name || '')}</b>(${esc(r.email || '')}) 선생님으로 쓰게 됩니다.</p>
-  <p class="muted">채팅 보내기·예약·투표처럼 바꾸거나 보내는 일은 선생님 이름으로 남습니다. 연결을 끊으려면 Claude 설정에서 커넥터를 지우세요.</p>
+  <p class="muted">채팅 보내기·예약·투표처럼 바꾸거나 보내는 일은 선생님 이름으로 남습니다. 연결하면 서버에 이 연결용 키가 하나 생깁니다. 완전히 끊으려면 Claude에서 커넥터를 지운 뒤 키 만들기 화면(/setup)의 '내 키 보기·지우기'에서 'Claude 커넥터' 키도 지워 주세요. 같은 Claude에서 다시 연결하면 예전 연결 키는 저절로 지워집니다.</p>
   ${
     r.admin
       ? `<p><button id="pickT">선생님용으로 연결</button> 선생님이 앱에서 쓰는 기능(관리 기능 빼고)</p>

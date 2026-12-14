@@ -15,6 +15,11 @@ export interface IKeyRecord {
   createdAt: string;
   /** 리프레시 토큰을 마지막으로 저장한 때 */
   savedAt: string;
+  /** 마지막으로 쓴 때(하루에 한 번 정도만 적음) */
+  lastUsedAt?: string;
+  /** Claude 커넥터로 만든 키면 'connector'와 그 클라이언트 id */
+  via?: 'connector';
+  clientId?: string;
   refresh: string;
 }
 
@@ -25,7 +30,14 @@ export interface IKeyInfo {
   name: string;
   label?: string;
   createdAt: string;
+  oid?: string;
+  via?: 'connector';
+  clientId?: string;
+  lastUsedAt?: string;
 }
+
+/** 마지막 사용 시각을 다시 적는 간격 */
+export const TOUCH_EVERY_MS = 24 * 60 * 60 * 1000;
 
 const INDEX = 'keys/index.json';
 /** 목록 쓰기가 겹칠 때 다시 해 볼 횟수 */
@@ -41,6 +53,50 @@ export class KeyBook {
   public async list(): Promise<(IKeyInfo & { hash: string })[]> {
     const t = await this.store.get(INDEX);
     return t ? (JSON.parse(t) as (IKeyInfo & { hash: string })[]) : [];
+  }
+
+  /** 목록 + 기록에 적힌 마지막 사용 시각(관리자 키 목록용) */
+  public async listWithUse(): Promise<(IKeyInfo & { hash: string })[]> {
+    const rows = await this.list();
+    const out: (IKeyInfo & { hash: string })[] = [];
+    for (let i = 0; i < rows.length; i += 8) {
+      const part = await Promise.all(
+        rows.slice(i, i + 8).map(async (r) => {
+          const t = await this.store.get(rec(r.hash)).catch(() => undefined);
+          let used: string | undefined;
+          try {
+            used = t ? (JSON.parse(t) as IKeyRecord).lastUsedAt : undefined;
+          } catch {
+            used = undefined;
+          }
+          return used ? { ...r, lastUsedAt: used } : r;
+        })
+      );
+      out.push(...part);
+    }
+    return out;
+  }
+
+  /**
+   * 한 사람의 키(키 만들기 화면의 '내 키 보기·지우기'). Microsoft 계정 id(oid)가 같거나, oid가 없는 옛 줄은 이메일이 같으면.
+   */
+  public async ownedBy(who: { email: string; oid?: string }): Promise<(IKeyInfo & { hash: string })[]> {
+    const email = who.email.toLowerCase();
+    const rows = await this.listWithUse();
+    const out: (IKeyInfo & { hash: string })[] = [];
+    for (const r of rows) {
+      let oid = r.oid;
+      if (!oid) {
+        const t = await this.store.get(rec(r.hash)).catch(() => undefined);
+        try {
+          oid = t ? (JSON.parse(t) as IKeyRecord).oid : undefined;
+        } catch {
+          oid = undefined;
+        }
+      }
+      if (who.oid && oid ? oid === who.oid : r.email.toLowerCase() === email) out.push(r);
+    }
+    return out;
   }
 
   /**
@@ -59,7 +115,16 @@ export class KeyBook {
   }
 
   /** 새 키를 만들고 원문을 돌려준다(원문은 어디에도 저장하지 않음) */
-  public async create(o: { role: KeyRole; email: string; name: string; oid?: string; label?: string; refreshToken: string }): Promise<{ key: string; info: IKeyInfo }> {
+  public async create(o: {
+    role: KeyRole;
+    email: string;
+    name: string;
+    oid?: string;
+    label?: string;
+    refreshToken: string;
+    via?: 'connector';
+    clientId?: string;
+  }): Promise<{ key: string; info: IKeyInfo }> {
     const key = newApiKey(o.role);
     const hash = hashKey(key);
     const now = new Date().toISOString();
@@ -72,10 +137,11 @@ export class KeyBook {
       label: o.label,
       createdAt: now,
       savedAt: now,
+      ...(o.via ? { via: o.via, clientId: o.clientId } : {}),
       refresh: seal(o.refreshToken, this.tokenKey)
     };
     await this.store.put(rec(hash), JSON.stringify(r));
-    const info: IKeyInfo = { id: r.id, role: r.role, email: r.email, name: r.name, label: r.label, createdAt: now };
+    const info: IKeyInfo = { id: r.id, role: r.role, email: r.email, name: r.name, label: r.label, createdAt: now, ...(o.oid ? { oid: o.oid } : {}), ...(o.via ? { via: o.via, clientId: o.clientId } : {}) };
     try {
       await this.updateIndex((list) => list.filter((k) => k.hash !== hash).concat([{ ...info, hash }]));
     } catch (e) {
@@ -107,15 +173,70 @@ export class KeyBook {
     return { record, refreshToken: unseal(record.refresh, this.tokenKey) };
   }
 
-  /** 새 리프레시 토큰 저장(하루에 한 번 정도만 부른다) */
-  public async rotate(hash: string, record: IKeyRecord, refreshToken: string): Promise<void> {
-    const next: IKeyRecord = { ...record, refresh: seal(refreshToken, this.tokenKey), savedAt: new Date().toISOString() };
-    await this.store.put(rec(hash), JSON.stringify(next));
+  /**
+   * 기록 고치기(새 리프레시 토큰·마지막 사용 시각). 그새 지운 키는 다시 만들지 않는다:
+   * 읽을 때의 버전(ETag)일 때만 쓰고, 기록이 없으면 false(지워진 키).
+   */
+  private async updateRecord(hash: string, fn: (r: IKeyRecord) => IKeyRecord | undefined): Promise<boolean> {
+    for (let i = 0; i < 4; i++) {
+      const cur = await this.store.getTagged(rec(hash));
+      if (!cur) return false;
+      const next = fn(JSON.parse(cur.text) as IKeyRecord);
+      if (!next) return true;
+      if (await this.store.putIf(rec(hash), JSON.stringify(next), cur.etag)) return true;
+    }
+    return true;
+  }
+
+  /** 새 리프레시 토큰 저장(하루에 한 번 정도만 부른다). 그새 지운 키면 false(되살리지 않음) */
+  public rotate(hash: string, refreshToken: string): Promise<boolean> {
+    return this.updateRecord(hash, (r) => ({ ...r, refresh: seal(refreshToken, this.tokenKey), savedAt: new Date().toISOString() }));
+  }
+
+  /** 마지막 사용 시각 적기(하루에 한 번만 실제로 씀). 지운 키는 되살리지 않음 */
+  public touch(hash: string, now = Date.now()): Promise<boolean> {
+    return this.updateRecord(hash, (r) => (r.lastUsedAt && now - Date.parse(r.lastUsedAt) < TOUCH_EVERY_MS ? undefined : { ...r, lastUsedAt: new Date(now).toISOString() }));
+  }
+
+  /**
+   * 키 목록(index)과 실제 키 기록(keys/*.json) 맞추기.
+   * orphans: 기록은 있는데 목록에 없는 키(예전 목록 쓰기 경쟁으로 빠진 키 — 관리자 목록에 안 보이고 admin-key-revoke로도 못 지움)
+   * dangling: 목록에는 있는데 기록이 없는 줄(이미 못 쓰는 키)
+   * fix면 빠진 키를 목록에 다시 넣고 빈 줄을 지운다.
+   */
+  public async reconcile(fix: boolean): Promise<{ orphans: IKeyInfo[]; dangling: IKeyInfo[]; fixed: boolean }> {
+    const files = (await this.store.list('keys/')).map((f) => /^keys\/([0-9a-f]{64})\.json$/.exec(f.name)).filter((m): m is RegExpExecArray => !!m).map((m) => m[1]);
+    const rows = await this.list();
+    const inIndex = new Set(rows.map((r) => r.hash));
+    const onDisk = new Set(files);
+    const orphans: IIndexRow[] = [];
+    for (const h of files.filter((x) => !inIndex.has(x))) {
+      const t = await this.store.get(rec(h));
+      if (!t) continue;
+      try {
+        const r = JSON.parse(t) as IKeyRecord;
+        orphans.push({ id: shortId(h), role: r.role, email: r.email, name: r.name, label: r.label, createdAt: r.createdAt, ...(r.oid ? { oid: r.oid } : {}), ...(r.via ? { via: r.via, clientId: r.clientId } : {}), ...(r.lastUsedAt ? { lastUsedAt: r.lastUsedAt } : {}), hash: h });
+      } catch {
+        // 깨진 기록은 키로 쓸 수 없으니 목록에 넣지 않고 알리기만
+        orphans.push({ id: shortId(h), role: 'teacher', email: '?', name: '(읽을 수 없는 기록)', createdAt: '', hash: h });
+      }
+    }
+    const dangling = rows.filter((r) => !onDisk.has(r.hash));
+    if (fix && (orphans.length || dangling.length)) {
+      const good = orphans.filter((o) => o.email !== '?');
+      const gone = new Set(dangling.map((d) => d.hash));
+      await this.updateIndex((list) => list.filter((k) => !gone.has(k.hash)).concat(good.filter((o) => !list.some((k) => k.hash === o.hash))));
+    }
+    const strip = (r: IIndexRow): IKeyInfo => {
+      const { hash: _h, ...info } = r;
+      return info;
+    };
+    return { orphans: orphans.map(strip), dangling: dangling.map(strip), fixed: fix && (orphans.length > 0 || dangling.length > 0) };
   }
 
   /** 짧은 id로 키 지우기. 지운 키 정보(없으면 undefined) */
-  public async revoke(id: string): Promise<IKeyInfo | undefined> {
-    const hit = (await this.list()).find((k) => k.id === id);
+  public async revoke(id: string, only?: (k: IKeyInfo) => boolean): Promise<IKeyInfo | undefined> {
+    const hit = (await this.list()).find((k) => k.id === id && (!only || only(k)));
     if (!hit) return undefined;
     await this.revokeHash(hit.hash);
     const { hash: _h, ...info } = hit;

@@ -8,6 +8,8 @@ name: API 서버(피클 연결)
 #    없으면 올리지 않고 멈춘다. 운영 앱이 테스트 환경으로 바뀌는 일을 막기 위해서다.
 #    테스트 함수 앱이 없으면 API 시험은 내 컴퓨터에서 RS_APP_ENV=test 로 돌린다(api/README.md).
 #  - production 은 deploy/production-version 에 적힌 커밋(웹 운영 버전과 같은 커밋)으로 빌드한다(pages.yml과 같은 방식).
+#    production 은 main 브랜치에서 실행할 때만 올라간다(다른 브랜치에서 고친 워크플로로 운영에 올리는 일을 막음).
+#    rs-api 환경에 Required reviewers·배포 브랜치(main) 제한을 걸어 두면 올리기 전에 승인을 받는다(api/README.md '배포').
 # 함수 앱 로그인은 OIDC(비밀번호 없음). 저장소 비밀값 AZURE_CLIENT_ID · AZURE_TENANT_ID · AZURE_SUBSCRIPTION_ID 필요(api/README.md).
 
 on:
@@ -28,9 +30,9 @@ on:
         required: true
         type: string
 
+# PR·푸시 빌드에는 읽기만. Azure 로그인 토큰(id-token)은 배포 잡에만
 permissions:
   contents: read
-  id-token: write
 
 env:
   # 운영 함수 앱(production 만 여기에 올린다)
@@ -55,6 +57,10 @@ jobs:
         run: |
           if [ "$CONFIRM" != "$MODE" ]; then
             echo "::error::확인 칸에 '$MODE'를 그대로 적어야 올라갑니다(지금: '$CONFIRM')"
+            exit 1
+          fi
+          if [ "$MODE" = production ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::운영(production)은 main 브랜치에서만 올립니다(지금: $GITHUB_REF). Run workflow에서 브랜치를 main으로 고르세요."
             exit 1
           fi
           if [ "$MODE" = test ]; then
@@ -108,6 +114,9 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     environment: rs-api
+    permissions:
+      contents: read
+      id-token: write
     concurrency:
       group: rs-api-deploy
       cancel-in-progress: false
@@ -121,6 +130,8 @@ jobs:
           TEST_RG: ${{ vars.AZURE_RESOURCE_GROUP_TEST }}
         run: |
           if [ "$MODE" = production ]; then
+            # 빌드 단계에서도 봤지만 한 번 더: 운영은 main 에서만
+            if [ "$GITHUB_REF" != refs/heads/main ]; then echo "::error::운영(production)은 main 브랜치에서만 올립니다(지금: $GITHUB_REF)."; exit 1; fi
             app="$PROD_FUNCTIONAPP_NAME"; rg="$PROD_RESOURCE_GROUP"; url="$PROD_API_URL"
           elif [ "$MODE" = test ]; then
             # 빌드 단계에서도 봤지만, 운영 앱에 test 가 올라가지 않게 여기서 한 번 더
@@ -150,6 +161,7 @@ jobs:
           AZURE_FUNCTIONAPP_NAME: ${{ steps.target.outputs.app }}
           AZURE_RESOURCE_GROUP: ${{ steps.target.outputs.rg }}
           API_URL: ${{ steps.target.outputs.url }}
+          MODE: ${{ inputs.mode }}
         run: |
           has=$(az functionapp config appsettings list -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_FUNCTIONAPP_NAME" --query "[?name=='RS_TOKEN_KEY'] | length(@)" -o tsv)
           if [ "$has" = "0" ]; then
@@ -159,8 +171,8 @@ jobs:
             echo "RS_TOKEN_KEY를 새로 만들었습니다."
           fi
           # TZ: 서버 코드도 맨 앞에서 한국 시각으로 맞추지만(api/src/tz.ts) 앱 설정에도 둔다
-          az functionapp config appsettings set -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_FUNCTIONAPP_NAME" --settings "RS_APP_ENV=${{ inputs.mode }}" "RS_PUBLIC_URL=$API_URL" "TZ=Asia/Seoul" -o none
-          echo "RS_APP_ENV=${{ inputs.mode }} TZ=Asia/Seoul (함수 앱: $AZURE_FUNCTIONAPP_NAME)"
+          az functionapp config appsettings set -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_FUNCTIONAPP_NAME" --settings "RS_APP_ENV=$MODE" "RS_PUBLIC_URL=$API_URL" "TZ=Asia/Seoul" -o none
+          echo "RS_APP_ENV=$MODE TZ=Asia/Seoul (함수 앱: $AZURE_FUNCTIONAPP_NAME)"
       - uses: Azure/functions-action@v1
         with:
           app-name: ${{ steps.target.outputs.app }}

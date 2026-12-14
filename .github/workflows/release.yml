@@ -5,6 +5,8 @@ name: 운영 배포 / 되돌리기
 #  - 버전 칸에 예전 버전(예: v1.57.1)을 넣으면: 운영을 그 버전으로 되돌린다.
 #    (deploy/production-history 기록 → 없으면 '1.57.1: …'로 시작하는 버전 커밋에서 찾는다)
 # deploy/production-version 을 'v버전 커밋'으로 바꾸고 pages.yml을 다시 돌린다.
+# 'API 서버도' 칸을 켜면 API 서버(api.yml, production)도 같은 커밋으로 다시 올린다(rs-api 환경 승인이 걸려 있으면 승인 뒤).
+# 웹만 되돌리고 API를 그대로 두면 서로 다른 버전의 설정·파일 형식을 쓸 수 있으니, 되돌릴 때는 켜는 것을 권한다.
 
 on:
   workflow_dispatch:
@@ -13,6 +15,10 @@ on:
         description: '운영에 올릴 버전(비우면 지금 main, 되돌릴 때는 예: v1.57.1)'
         required: false
         default: ''
+      api:
+        description: 'API 서버(피클·Claude 연결)도 같은 버전으로 다시 올리기'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -64,4 +70,12 @@ jobs:
       - name: 배포 시작
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run pages.yml --ref main
+          WITH_API: ${{ github.event.inputs.api }}
+        run: |
+          gh workflow run pages.yml --ref main
+          if [ "$WITH_API" = true ]; then
+            gh workflow run api.yml --ref main -f mode=production -f confirm=production
+            echo "API 서버도 운영 버전으로 다시 올립니다(Actions › API 서버(피클 연결))."
+          else
+            echo "::notice::API 서버는 다시 올리지 않았습니다. 필요하면 Actions › API 서버(피클 연결)에서 production으로 올리세요."
+          fi

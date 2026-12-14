@@ -10,10 +10,10 @@
 import './tz';
 import * as http from 'http';
 import { IStore, storeFromEnv } from './blob';
-import { IKeyRecord, KeyBook } from './keys';
+import { IKeyRecord, KeyBook, TOUCH_EVERY_MS } from './keys';
 import { IAuthConfig, ITokenResult, RefreshTokenProvider, authorizeUrl, newPkce, redeemCode, redeemRefresh, tokenClaims } from './msauth';
 import { KeyRole, hashKey, newId, roleOfKey, sameText, seal, tokenKeyFrom, unseal } from './secret';
-import { appConfig, buildCtx, forgetAppData, serial } from './context';
+import { ICtx, appConfig, buildCtx, forgetAppData, serial } from './context';
 import { ApiError, OPS, allowedOps, findOp, opAllowed } from './ops';
 import { IOpInfo, handleRpc } from './mcp';
 import { openApi } from './openapi';
@@ -21,15 +21,31 @@ import { connectHtml, guideText, setupDoneHtml, setupHtml } from './pages';
 import { createHash } from 'crypto';
 import { DEFAULT_CONFIG } from '../../src/webparts/reportSorter/services/config';
 import { isTestEnv } from '../../src/webparts/reportSorter/services/env';
-import { loadTeacherList, teacherSource } from '../../src/webparts/reportSorter/services/teachers';
+import { clearTeacherCache, loadTeacherList, teacherSource } from '../../src/webparts/reportSorter/services/teachers';
+import { clearScheduleCache } from '../../src/webparts/reportSorter/services/scheduleSource';
+import { APP_VERSION } from '../../src/webparts/reportSorter/services/version';
 
-export const API_VERSION = '1.0.0';
+/** 빌드 때 넣는 '앱 버전+커밋'(api/build.mjs). 없으면(시험·내 컴퓨터) 앱 버전-dev */
+declare const RS_BUILD: string | undefined;
+export const API_VERSION: string = typeof RS_BUILD === 'string' && RS_BUILD ? RS_BUILD : `${APP_VERSION}-dev`;
 
 /** 웹 앱과 같은 앱 등록(web/public/app-config.json) */
 const DEFAULT_AUTH: IAuthConfig = { clientId: 'b4d31b71-cc7d-41c4-9956-6c987f54624f', tenantId: '0ad4ee59-e973-44f1-b834-9bfe8346a2b4' };
 const ROTATE_AFTER_MS = 24 * 60 * 60 * 1000;
 const FLOW_TTL_MS = 15 * 60 * 1000;
 const MAX_BODY = 256 * 1024;
+/** 선생님 명단에 아직 있는지 다시 보는 간격(키마다) */
+const ROSTER_TTL_MS = 10 * 60 * 1000;
+/** 선생님 명단·시간표 캐시(앱 서비스가 프로세스 동안 들고 있음)를 비우는 간격 */
+const CACHE_TTL_MS = 10 * 60 * 1000;
+/** 작업 하나의 시간 한도: 앞단(약 230초)보다 먼저 답해, 끊긴 줄 모르고 다시 보내는 일을 막는다 */
+const OP_LIMIT_MS = Number(process.env.RS_OP_TIMEOUT_MS) || 200 * 1000;
+/** 시간 한도를 넘긴 쓰기 작업의 결과를 같은 요청이 다시 오면 돌려주는 동안 */
+const LATE_KEEP_MS = 30 * 60 * 1000;
+/** Idempotency-Key를 붙인 쓰기 작업 결과를 기억하는 동안 */
+const IDEM_KEEP_MS = 24 * 60 * 60 * 1000;
+/** 다 쓴(또는 버려진) 로그인 진행 기록(flows·pending·oauth-codes)을 지우는 나이 */
+const STALE_MS = 60 * 60 * 1000;
 
 export interface IServerDeps {
   store: IStore;
@@ -38,7 +54,7 @@ export interface IServerDeps {
   /** 밖에서 보이는 주소(앱 등록의 리디렉션 주소와 같아야 함). 없으면 요청의 Host로 */
   publicUrl?: string;
   /** 테스트에서 Microsoft 로그인·앱 자료 읽기를 바꿔 끼운다 */
-  hooks?: Partial<IHooks>;
+  hooks?: Partial<IHooks & IRealParts>;
 }
 
 interface IHooks {
@@ -47,6 +63,16 @@ interface IHooks {
   checkCreator(refreshToken: string, auth: IAuthConfig): Promise<{ email: string; name: string; oid?: string; admin: boolean }>;
   /** 작업 실행(키 확인이 끝난 뒤) */
   runOp(rec: IKeyRecord, hash: string, name: string, args: Record<string, unknown>): Promise<unknown>;
+  /** '내 키 보기·지우기' 로그인: Microsoft가 준 토큰으로 누구인지(명단에서 빠진 분도 자기 키는 지울 수 있게 명단은 보지 않음) */
+  identify(tok: ITokenResult): Promise<{ email: string; oid?: string }>;
+}
+
+/** 실제 작업 실행(runOp)의 부품. 시험에서 가짜 앱 자료로 바꿔 끼워 진짜 권한 확인 경로를 돌린다 */
+interface IRealParts {
+  /** 요청 환경(그 키의 선생님으로 로그인한 Graph + 앱 자료) */
+  ctxFor(role: KeyRole, who: string, tokens: RefreshTokenProvider): Promise<ICtx>;
+  /** 이 계정이 지금도 앱 선생님 명단에 있는지 */
+  inRoster(ctx: ICtx): Promise<boolean>;
 }
 
 /** Claude 같은 MCP 클라이언트가 OAuth로 연결을 청한 내용 */
@@ -67,9 +93,17 @@ interface IOAuthClient {
   createdAt: string;
 }
 
-/** 우리 인증 코드(한 번만, 5분) */
+/**
+ * 우리 인증 코드(한 번만, 5분). 키는 /oauth/token에서 코드를 바꿀 때 만든다
+ * (허락만 하고 토큰 교환을 안 하면 키가 생기지 않게). 그때까지 리프레시 토큰은 봉인해 둔다.
+ */
 interface IOAuthCode {
-  key: string;
+  rt: string;
+  role: KeyRole;
+  email: string;
+  name: string;
+  oid?: string;
+  label?: string;
   clientId: string;
   redirectUri: string;
   challenge: string;
@@ -89,6 +123,8 @@ interface IFlow {
   /** 브라우저 로그인: PKCE verifier(봉인)와 리디렉션 주소 */
   verifier?: string;
   redirectUri?: string;
+  /** '내 키 보기·지우기' 로그인 */
+  manage?: boolean;
   until: number;
 }
 
@@ -102,23 +138,45 @@ interface IPending {
   /** 커넥터 연결: 관리자인지와 돌아갈 곳 */
   admin?: boolean;
   oauth?: IOAuthReq;
+  /** '내 키 보기·지우기' 화면(이 동안 본인 키만 보고 지울 수 있음) */
+  manage?: boolean;
   until: number;
 }
 const PENDING_TTL_MS = 10 * 60 * 1000;
 
 const SETUP_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'";
 
-class Limiter {
-  private hits: { [k: string]: number[] } = {};
-  constructor(private max: number, private windowMs: number) {}
+/** 횟수 제한(인스턴스마다 따로 셈). 칸이 많아지면 지난 것부터 지운다(전에는 표 전체를 비워 제한이 풀렸음) */
+export class Limiter {
+  private hits = new Map<string, number[]>();
+  constructor(private max: number, private windowMs: number, private maxKeys = 5000) {}
   public ok(k: string): boolean {
     const now = Date.now();
-    const list = (this.hits[k] || []).filter((t) => now - t < this.windowMs);
+    const list = (this.hits.get(k) || []).filter((t) => now - t < this.windowMs);
     list.push(now);
-    this.hits[k] = list;
-    if (Object.keys(this.hits).length > 5000) this.hits = { [k]: list };
+    this.hits.delete(k);
+    this.hits.set(k, list);
+    if (this.hits.size > this.maxKeys) {
+      this.hits.forEach((v, key) => {
+        if (now - v[v.length - 1] >= this.windowMs) this.hits.delete(key);
+      });
+      // 그래도 많으면 가장 오래 안 온 것부터
+      const it = this.hits.keys();
+      while (this.hits.size > this.maxKeys) this.hits.delete(it.next().value as string);
+    }
     return list.length <= this.max;
   }
+}
+
+/** 같은 내용이면 같은 글(키 순서와 상관없이): 같은 쓰기 요청을 알아보는 데 */
+function stableJson(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(stableJson).join(',')}]`;
+  if (v && typeof v === 'object')
+    return `{${Object.keys(v as object)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${stableJson((v as Record<string, unknown>)[k])}`)
+      .join(',')}}`;
+  return JSON.stringify(v === undefined ? null : v);
 }
 
 function send(res: http.ServerResponse, status: number, body: unknown, type = 'application/json; charset=utf-8', headers: Record<string, string> = {}): void {
@@ -165,9 +223,25 @@ function bearer(req: http.IncomingMessage): string {
   return String(req.headers['x-api-key'] || '').trim();
 }
 
-function clientIp(req: http.IncomingMessage): string {
-  const f = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-  return f || req.socket.remoteAddress || '?';
+/** '1.2.3.4:5678'·'[::1]:443' → 주소만 */
+function stripPort(a: string): string {
+  const v6 = /^\[([^\]]+)\](?::\d+)?$/.exec(a);
+  if (v6) return v6[1];
+  if (/^\d{1,3}(\.\d{1,3}){3}:\d+$/.test(a)) return a.slice(0, a.lastIndexOf(':'));
+  return a;
+}
+
+/**
+ * 횟수 제한에 쓰는 보낸 쪽 주소. X-Forwarded-For는 보내는 쪽이 앞에 아무 값이나 넣을 수 있어(전에는 첫 값을 써서 제한을 비켜 갈 수 있었음)
+ * 앞단(Azure)이 붙인 **마지막 값**을 쓰고, 앞단이 넣는 포트는 뗀다(연결마다 달라지지 않게). 없으면 X-Client-IP, 그다음 연결 주소.
+ */
+export function clientIp(req: Pick<http.IncomingMessage, 'headers' | 'socket'>): string {
+  const xff = String(req.headers['x-forwarded-for'] || '')
+    .split(',')
+    .map((x) => x.trim())
+    .filter((x) => !!x);
+  const raw = xff.length ? xff[xff.length - 1] : String(req.headers['x-client-ip'] || '').trim();
+  return stripPort(raw) || (req.socket && req.socket.remoteAddress) || '?';
 }
 
 function baseUrl(req: http.IncomingMessage): string {
@@ -176,71 +250,138 @@ function baseUrl(req: http.IncomingMessage): string {
   return `${proto}://${host.split(',')[0]}`;
 }
 
+/** 앱 서비스가 프로세스 동안 들고 있는 선생님 명단·시간표 캐시를 10분마다 비운다(새로 온·떠난 선생님, 바뀐 시간표) */
+let cachesAt = Date.now();
+function freshCaches(now = Date.now()): void {
+  if (now - cachesAt < CACHE_TTL_MS) return;
+  cachesAt = now;
+  clearTeacherCache();
+  clearScheduleCache();
+}
+
+/** 앱 선생님 명단에 이 계정이 있는지(키 만들 때와 매 요청에 같은 판정) */
+async function inTeacherList(ctx: ICtx): Promise<boolean> {
+  const list = await loadTeacherList(ctx.graph, teacherSource(ctx.cfg, ctx.data.settings, DEFAULT_CONFIG.teacherGroupMail), ctx.data.me.userPrincipalName);
+  const me = ctx.myEmail;
+  return list.some((t) => t.email.toLowerCase() === me || (t.upn || '').toLowerCase() === me || t.id === ctx.data.me.id);
+}
+
+/** Microsoft에서 방금 받은 토큰의 계정(서명 확인 없이 읽기만: 토큰 엔드포인트에서 직접 받은 것에만 쓴다) */
+async function identifyFromToken(tok: ITokenResult): Promise<{ email: string; oid?: string }> {
+  const c = tokenClaims(tok.access_token);
+  const email = String(c.upn || c.preferred_username || c.email || c.unique_name || '').toLowerCase();
+  if (!email) throw new ApiError(502, 'Microsoft 로그인에서 계정을 알아내지 못했습니다. 다시 해 주세요.');
+  return { email, oid: c.oid };
+}
+
+const REAL_PARTS: IRealParts = {
+  ctxFor: (role, who, tokens) => buildCtx(role, who, tokens, appConfig()),
+  inRoster: inTeacherList
+};
+
+interface IProviderEntry {
+  p: RefreshTokenProvider;
+  rec: IKeyRecord;
+  /** 아직 저장하지 않은 새 리프레시 토큰 */
+  pending?: string;
+}
+
 /** 진짜 Microsoft·앱 자료를 쓰는 기본 동작 */
-function realHooks(book: KeyBook, auth: IAuthConfig): IHooks {
-  const providers: { [hash: string]: { p: RefreshTokenProvider; rec: IKeyRecord } } = {};
+function realHooks(book: KeyBook, auth: IAuthConfig, parts: IRealParts, sweep: (force: boolean) => Promise<number>): Omit<IHooks, 'identify'> & { forget(hash: string): void } {
+  const providers: { [hash: string]: IProviderEntry } = {};
+  /** 키마다 선생님 명단 확인 결과(10분) */
+  const roster: { [hash: string]: { at: number; ok: boolean } } = {};
+  const forget = (hash: string): void => {
+    delete providers[hash];
+    delete roster[hash];
+  };
   return {
+    forget,
     redeemCode,
     checkCreator: (refreshToken, a) =>
       serial(async () => {
         let rotated = refreshToken;
         const p = new RefreshTokenProvider(a, refreshToken, (rt) => (rotated = rt));
-        const cfg = appConfig();
         forgetAppData();
-        const ctx = await buildCtx('admin', `setup:${newId()}`, p, cfg);
+        const ctx = await parts.ctxFor('admin', `setup:${newId()}`, p);
         forgetAppData();
         void rotated;
-        if (!ctx.access.admin) {
-          const list = await loadTeacherList(ctx.graph, teacherSource(cfg, ctx.data.settings, DEFAULT_CONFIG.teacherGroupMail), ctx.data.me.userPrincipalName);
-          const me = ctx.myEmail;
-          if (!list.some((t) => t.email.toLowerCase() === me || (t.upn || '').toLowerCase() === me || t.id === ctx.data.me.id)) {
-            throw new ApiError(403, '앱 선생님 명단에 있는 계정만 키를 만들 수 있습니다.');
-          }
-        }
+        if (!ctx.access.admin && !(await parts.inRoster(ctx))) throw new ApiError(403, '앱 선생님 명단에 있는 계정만 키를 만들 수 있습니다.');
         return { email: ctx.myEmail, name: ctx.data.me.displayName, oid: ctx.data.me.id, admin: !!ctx.access.admin };
       }),
     runOp: (rec, hash, name, args) =>
       serial(async () => {
+        freshCaches();
         let entry = providers[hash];
         if (!entry) {
           const found = await book.findByHash(hash);
           if (!found) throw new ApiError(401, '지워진 키입니다.');
-          let pending: string | undefined;
-          const p = new RefreshTokenProvider(auth, found.refreshToken, (rt) => (pending = rt));
-          entry = providers[hash] = { p, rec: found.record };
-          // 새 리프레시 토큰은 하루에 한 번만 저장
-          const save = async (): Promise<void> => {
-            if (!pending) return;
-            if (Date.now() - Date.parse(entry.rec.savedAt) < ROTATE_AFTER_MS) return;
-            const rt = pending;
-            pending = undefined;
-            await book.rotate(hash, entry.rec, rt);
-            entry.rec = { ...entry.rec, savedAt: new Date().toISOString() };
-          };
-          (entry as { save?: () => Promise<void> }).save = save;
+          const made: IProviderEntry = { p: undefined as unknown as RefreshTokenProvider, rec: found.record };
+          made.p = new RefreshTokenProvider(auth, found.refreshToken, (rt) => (made.pending = rt));
+          entry = providers[hash] = made;
         }
+        const e = entry;
+        // 새 리프레시 토큰은 하루에 한 번만 저장. 그새 지운 키면 되살리지 않고 잊는다
+        const save = async (): Promise<void> => {
+          if (!e.pending) return;
+          if (Date.now() - Date.parse(e.rec.savedAt) < ROTATE_AFTER_MS) return;
+          const rt = e.pending;
+          e.pending = undefined;
+          if (!(await book.rotate(hash, rt))) return forget(hash);
+          e.rec = { ...e.rec, savedAt: new Date().toISOString() };
+        };
         const op = name === 'ops' ? undefined : findOp(name);
         if (name !== 'ops' && !op) throw new ApiError(404, `'${name}' 작업은 없습니다. GET /v1/ops 로 목록을 보세요.`);
-        const ctx = await buildCtx(rec.role, hash, entry.p, appConfig());
-        if (op) {
-          const allowed = opAllowed(ctx, op);
-          if (!allowed.ok) throw new ApiError(allowed.status, allowed.why);
-        }
+        // 관리자 작업은 '지금도' 관리자인지 앱 자료를 새로 읽어 본다(10분 묶음 자료를 쓰면 관리자에서 빠져도 10분 동안 됨)
+        if (op && op.level === 'admin') forgetAppData();
         try {
-          if (name === 'admin-keys') return (await book.list()).map(({ hash: _h, ...k }) => k);
+          const ctx = await parts.ctxFor(rec.role, hash, e.p);
+          // 선생님 명단에서 빠진 계정(전출·퇴직·기간제 끝)은 키를 만든 뒤라도 못 쓴다(관리자는 앱 관리자 판정으로)
+          if (!ctx.access.admin) {
+            const c = roster[hash];
+            if (!c || Date.now() - c.at > ROSTER_TTL_MS) {
+              let ok: boolean;
+              try {
+                ok = await parts.inRoster(ctx);
+              } catch (err) {
+                if (!c) throw new ApiError(503, `선생님 명단을 읽지 못했습니다. 잠시 뒤에 다시 해 주세요. (${(err as Error).message})`);
+                ok = c.ok;
+              }
+              roster[hash] = { at: Date.now(), ok };
+            }
+            if (!roster[hash].ok) throw new ApiError(403, '이 키를 만든 계정이 지금 앱 선생님 명단에 없습니다(전출·퇴직 등). 명단에 다시 들어가면 쓸 수 있고, 필요 없는 키는 지워 주세요.');
+          }
+          if (op) {
+            const allowed = opAllowed(ctx, op);
+            if (!allowed.ok) throw new ApiError(allowed.status, allowed.why);
+          }
+          if (name === 'admin-keys') return (await book.listWithUse()).map(({ hash: _h, ...k }) => k);
           if (name === 'admin-key-revoke') {
             const id = String(args.id || '').trim();
             if (!id) throw new ApiError(400, "'id' 값이 필요합니다.");
             const gone = await book.revoke(id);
-            if (!gone) throw new ApiError(404, '그 id의 키가 없습니다.');
-            Object.keys(providers).forEach((h) => h.startsWith(id) && delete providers[h]);
+            if (!gone) throw new ApiError(404, '그 id의 키가 없습니다. 목록에서 빠진 키는 admin-keys-reconcile(fix=true)로 목록에 넣은 뒤 지워 주세요.');
+            Object.keys(providers).forEach((h) => h.startsWith(id) && forget(h));
             return { revoked: gone };
+          }
+          if (name === 'admin-keys-reconcile') {
+            const fix = args.fix === true || /^(true|1|yes|예|네)$/i.test(String(args.fix || ''));
+            const r = await book.reconcile(fix);
+            const swept = await sweep(true).catch(() => 0);
+            return {
+              ...r,
+              swept,
+              note: r.orphans.length
+                ? fix
+                  ? '목록에서 빠졌던 키를 다시 넣었습니다. admin-keys에서 보고 admin-key-revoke로 지울 수 있습니다.'
+                  : '목록에서 빠진 키가 있습니다. fix=true로 다시 부르면 목록에 넣습니다.'
+                : '목록에서 빠진 키가 없습니다.'
+            };
           }
           if (name === 'ops') return allowedOps(ctx).map((o) => ({ name: o.name, summary: o.summary, write: !!o.write, params: o.params || {} }));
           return await (op as NonNullable<typeof op>).run(ctx, args);
         } finally {
-          const s = (entry as { save?: () => Promise<void> }).save;
-          if (s) await s().catch(() => undefined);
+          await save().catch(() => undefined);
         }
       })
   };
@@ -248,15 +389,121 @@ function realHooks(book: KeyBook, auth: IAuthConfig): IHooks {
 
 export function createServer(deps: IServerDeps): http.Server {
   const book = new KeyBook(deps.store, deps.tokenKey);
-  const hooks: IHooks = { ...realHooks(book, deps.auth), ...(deps.hooks || {}) };
-  const setupLimit = new Limiter(20, 10 * 60 * 1000);
+  const over = deps.hooks || {};
+  const parts: IRealParts = { ctxFor: over.ctxFor || REAL_PARTS.ctxFor, inRoster: over.inRoster || REAL_PARTS.inRoster };
+  const real = realHooks(book, deps.auth, parts, (force) => sweep(force));
+  const hooks: IHooks = {
+    redeemCode: over.redeemCode || real.redeemCode,
+    checkCreator: over.checkCreator || real.checkCreator,
+    runOp: over.runOp || real.runOp,
+    identify: over.identify || identifyFromToken
+  };
+  // 설정 화면(키 만들기·커넥터 연결)은 학교가 주소 하나(NAT)로 나가도 연수 날 한꺼번에 연결할 수 있게 넉넉히
+  const setupLimit = new Limiter(200, 10 * 60 * 1000);
   const keyLimit = new Limiter(120, 60 * 1000);
-  const badKeyLimit = new Limiter(30, 10 * 60 * 1000);
+  const badKeyLimit = new Limiter(100, 10 * 60 * 1000);
 
   const flowName = (id: string): string => `flows/${id.replace(/[^A-Za-z0-9_-]/g, '')}.json`;
   const publicBase = (req: http.IncomingMessage): string => (deps.publicUrl || baseUrl(req)).replace(/\/+$/, '');
 
   const pendingName = (id: string): string => `pending/${id.replace(/[^A-Za-z0-9_-]/g, '')}.json`;
+  /** 저장소 JSON 읽기(깨졌으면 없는 것으로) */
+  const readJson = async <T>(name: string): Promise<T | undefined> => {
+    const raw = await deps.store.get(name);
+    if (!raw) return undefined;
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      return undefined;
+    }
+  };
+
+  /**
+   * 다 쓰지 않고 버려진 로그인 진행 기록(flows·pending·oauth-codes, 봉인한 리프레시 토큰이 들어 있음)을 지운다.
+   * 모두 15분 안에 끝나는 것이라 한 시간 넘은 것만. 한 시간에 한 번만(관리자 맞추기 작업은 바로)
+   */
+  let sweptAt = 0;
+  async function sweep(force: boolean): Promise<number> {
+    if (!force && Date.now() - sweptAt < STALE_MS) return 0;
+    sweptAt = Date.now();
+    const cutoff = Date.now() - STALE_MS;
+    let n = 0;
+    for (const prefix of ['flows/', 'pending/', 'oauth-codes/']) {
+      for (const f of await deps.store.list(prefix)) {
+        if (f.modified && f.modified < cutoff) {
+          await deps.store.remove(f.name).catch(() => undefined);
+          n++;
+        }
+      }
+    }
+    return n;
+  }
+  const sweepSoon = (): void => {
+    if (Date.now() - sweptAt < STALE_MS) return;
+    sweep(false).catch((e) => console.error('[rs-api] 오래된 로그인 기록 정리 실패:', (e as Error).message));
+  };
+
+  /**
+   * 작업 실행 + 시간 한도 + 같은 쓰기 다시 보내기 막기.
+   * - 시간 한도(OP_LIMIT_MS)를 넘기면 앞단이 끊기 전에 504로 답한다. 작업은 서버에서 계속된다.
+   * - 쓰기 작업: 같은 키·같은 작업·같은 값이 아직 도는 중이면 새로 하지 않고 그 결과를 기다린다.
+   *   시간 한도로 결과를 못 받은 쓰기는 끝난 뒤 30분 동안 같은 요청에 그 결과를 한 번 돌려준다(채팅·업로드가 두 번 되지 않게).
+   * - Idempotency-Key 헤더가 있으면 그 값으로 24시간 같은 결과(실패는 기억하지 않음).
+   */
+  interface IRun {
+    p: Promise<unknown>;
+    done: boolean;
+    late: boolean;
+    idem: boolean;
+    at: number;
+  }
+  const runs = new Map<string, IRun>();
+  const limited = (p: Promise<unknown>, write: boolean, r?: IRun): Promise<unknown> => {
+    let timer: NodeJS.Timeout | undefined;
+    const t = new Promise<never>((_res, rej) => {
+      timer = setTimeout(() => {
+        if (r) r.late = true;
+        rej(
+          new ApiError(
+            504,
+            write
+              ? '처리 시간이 길어 먼저 답합니다. 작업은 서버에서 계속되고 있습니다. 1~2분 뒤 같은 요청을 그대로 다시 보내면 두 번 하지 않고 결과를 받습니다.'
+              : '처리 시간이 너무 깁니다. 잠시 뒤에 다시 해 주세요.'
+          )
+        );
+      }, OP_LIMIT_MS);
+    });
+    return Promise.race([p, t]).finally(() => timer && clearTimeout(timer));
+  };
+  function runGuarded(found: { record: IKeyRecord; hash: string }, name: string, args: Record<string, unknown>, idem?: string): Promise<unknown> {
+    const op = findOp(name);
+    if (!op || !op.write) return limited(hooks.runOp(found.record, found.hash, name, args), false);
+    const now = Date.now();
+    runs.forEach((r, k) => {
+      if (r.done && now - r.at > (r.idem ? IDEM_KEEP_MS : LATE_KEEP_MS)) runs.delete(k);
+    });
+    const key = `${found.hash}|${name}|${idem ? `i:${idem}` : `a:${createHash('sha256').update(stableJson(args)).digest('base64url')}`}`;
+    const prev = runs.get(key);
+    if (prev && (!prev.done || prev.idem || prev.late)) {
+      // 결과를 못 받은 요청의 다시 보내기: 앞 결과를 한 번 주고 잊는다(그 뒤 같은 요청은 새 작업)
+      if (prev.done && !prev.idem) runs.delete(key);
+      return limited(prev.p, true, prev);
+    }
+    const r: IRun = { p: Promise.resolve(), done: false, late: false, idem: !!idem, at: now };
+    r.p = hooks.runOp(found.record, found.hash, name, args).finally(() => {
+      r.done = true;
+      r.at = Date.now();
+      if (!r.late && !r.idem && runs.get(key) === r) runs.delete(key);
+    });
+    // 실패한 작업은 기억하지 않는다(다시 하면 새로)
+    r.p.catch(() => runs.get(key) === r && runs.delete(key));
+    runs.set(key, r);
+    return limited(r.p, true, r);
+  }
+  const idemKey = (req: http.IncomingMessage): string | undefined => {
+    const v = String(req.headers['idempotency-key'] || '').trim();
+    return /^[A-Za-z0-9_.:-]{1,100}$/.test(v) ? v : undefined;
+  };
 
   /**
    * 로그인 결과 처리. 키 종류는 서버가 정한다:
@@ -318,26 +565,50 @@ export function createServer(deps: IServerDeps): http.Server {
     htmlPage(res, 200, connectHtml(isTestEnv(), { pendingId: id, name: who.name, email: who.email, admin: who.admin, client: o.clientName }));
   }
 
-  /** 키로 누구인지 확인. 안 되면 답을 보내고 undefined */
-  async function keyOf(req: http.IncomingMessage, res: http.ServerResponse, headers: Record<string, string> = {}): Promise<{ record: IKeyRecord; hash: string } | undefined> {
+  /**
+   * 키로 누구인지 확인. 안 되면 답을 보내고 undefined.
+   * mcpMeta(커넥터 안내 주소)가 있으면 401에 WWW-Authenticate를 붙인다: 키가 없으면 로그인 안내, 지운·없는 키면 invalid_token(Claude가 다시 로그인을 띄움)
+   */
+  async function keyOf(req: http.IncomingMessage, res: http.ServerResponse, mcpMeta?: string): Promise<{ record: IKeyRecord; hash: string } | undefined> {
     const key = bearer(req);
     const ip = clientIp(req);
-    const no = (status: number, msg: string): undefined => {
-      send(res, status, { ok: false, error: msg }, undefined, headers);
+    const no = (status: number, msg: string, invalid = false): undefined => {
+      const h: Record<string, string> = mcpMeta && status === 401 ? { 'WWW-Authenticate': `Bearer ${invalid ? 'error="invalid_token", ' : ''}resource_metadata="${mcpMeta}"` } : {};
+      send(res, status, { ok: false, error: msg }, undefined, h);
       return undefined;
     };
     if (!key) return no(401, '접속 키가 없습니다. Authorization: Bearer <키> 로 보내 주세요.');
     if (!roleOfKey(key)) {
       badKeyLimit.ok(ip);
-      return no(401, '접속 키 모양이 맞지 않습니다.');
+      return no(401, '접속 키 모양이 맞지 않습니다.', true);
     }
-    const found = await book.find(key);
+    let found: Awaited<ReturnType<KeyBook['find']>>;
+    try {
+      found = await book.find(key);
+    } catch {
+      // 기록을 풀지 못함(토큰 암호 키 RS_TOKEN_KEY가 바뀜 등)
+      return no(401, '이 키를 더 쓸 수 없습니다(서버의 암호 키가 바뀌었거나 기록이 깨짐). 키를 다시 만들어 주세요.', true);
+    }
     if (!found) {
-      if (!badKeyLimit.ok(ip)) return no(429, '잘못된 키가 너무 많았습니다. 잠시 뒤에 다시 해 주세요.');
-      return no(401, '없는 키입니다(지웠거나 잘못 적음).');
+      if (!badKeyLimit.ok(ip)) return no(429, '잘못된 키가 너무 많았습니다. 10분 뒤에 다시 해 주세요.');
+      return no(401, '없는 키입니다(지웠거나 잘못 적음).', true);
     }
     if (!keyLimit.ok(found.hash)) return no(429, '요청이 너무 많습니다. 1분 뒤에 다시 해 주세요.');
+    // 마지막 사용 시각(하루 한 번만 실제로 씀, 기다리지 않음)
+    const last = found.record.lastUsedAt ? Date.parse(found.record.lastUsedAt) : 0;
+    if (!last || Date.now() - last > TOUCH_EVERY_MS) book.touch(found.hash).catch(() => undefined);
     return found;
+  }
+
+  /** '내 키 보기·지우기' 화면의 로그인 기록(10분) */
+  async function manageSession(id: string): Promise<IPending | undefined> {
+    const pend = /^[A-Za-z0-9_-]{10,}$/.test(id) ? await readJson<IPending>(pendingName(id)) : undefined;
+    if (!pend || !pend.manage) return undefined;
+    if (pend.until < Date.now()) {
+      await deps.store.remove(pendingName(id)).catch(() => undefined);
+      return undefined;
+    }
+    return pend;
   }
 
   async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -371,21 +642,43 @@ export function createServer(deps: IServerDeps): http.Server {
       const id = url.searchParams.get('state') || '';
       const raw = id && !limited ? await deps.store.get(flowName(id)) : undefined;
       if (raw) await deps.store.remove(flowName(id));
-      const isConnect = !!raw && !!(JSON.parse(raw) as IFlow).oauth;
-      const page = (status: number, r: { key?: string; choose?: string; error?: string }): void =>
-        send(res, status, isConnect ? connectHtml(isTestEnv(), { error: r.error || '연결하지 못했습니다.' }) : setupDoneHtml(isTestEnv(), r), 'text/html; charset=utf-8');
-      if (limited) return page(429, { error: '잠시 뒤에 다시 해 주세요.' });
-      if (url.searchParams.get('error')) {
-        const d = (url.searchParams.get('error_description') || url.searchParams.get('error') || '').split(/\r?\n/)[0].slice(0, 300);
+      let flow: IFlow | undefined;
+      try {
+        flow = raw ? (JSON.parse(raw) as IFlow) : undefined;
+      } catch {
+        flow = undefined;
+      }
+      // 커넥터 흐름은 id 앞머리(mcp_)로도 안다: 새로 고침·뒤로 가기로 흐름 기록이 없어도 커넥터 화면으로
+      const isConnect = flow ? !!flow.oauth : id.startsWith('mcp_');
+      const o = flow && flow.oauth;
+      const page = (status: number, r: { key?: string; choose?: string; manage?: string; error?: string }): void => {
+        if (!isConnect) return send(res, status, setupDoneHtml(isTestEnv(), r), 'text/html; charset=utf-8');
+        // 커넥터 연결이 막히면 Claude에도 알린다(돌아가기 버튼 → error=access_denied). 그래야 Claude가 기다리다 끝나지 않음
+        const back = o ? backTo(o, { error: 'access_denied', error_description: 'sign-in failed' }) : undefined;
+        return send(res, status, connectHtml(isTestEnv(), { error: r.error || '연결하지 못했습니다.', back }), 'text/html; charset=utf-8');
+      };
+      if (limited) return page(429, { error: '시도가 너무 많습니다. 10분 뒤에 다시 해 주세요.' });
+      const msErr = url.searchParams.get('error');
+      if (msErr) {
+        // 커넥터: 선생님이 Microsoft 화면에서 취소했으면 바로 Claude로 돌려보낸다
+        if (o && msErr === 'access_denied') return send(res, 302, '', 'text/plain', { Location: backTo(o, { error: 'access_denied' }) });
+        const d = (url.searchParams.get('error_description') || msErr || '').split(/\r?\n/)[0].slice(0, 300);
         return page(400, { error: `Microsoft 로그인이 막혔거나 취소됐습니다. ${d}` });
       }
-      if (!raw) return page(404, { error: '로그인 과정을 찾지 못했습니다(이미 썼거나 시간이 지남). 처음부터 다시 해 주세요.' });
-      const flow = JSON.parse(raw) as IFlow;
+      if (!flow) return page(404, { error: '로그인 과정을 찾지 못했습니다(이미 썼거나 시간이 지남). 처음부터 다시 해 주세요.' });
       const code = url.searchParams.get('code') || '';
       if (flow.until < Date.now() || !flow.verifier || !flow.redirectUri || !code) return page(410, { error: '로그인 시간이 지났습니다. 처음부터 다시 해 주세요.' });
       try {
         const tok = await hooks.redeemCode(deps.auth, code, flow.redirectUri, unseal(flow.verifier, deps.tokenKey));
         if (flow.oauth) return await connectPage(res, flow, flow.oauth, tok);
+        if (flow.manage) {
+          // 내 키 보기·지우기: 명단에서 빠진 분도 자기 키는 지울 수 있게 명단은 보지 않는다
+          const who = await hooks.identify(tok);
+          const sid = newId();
+          const pend: IPending = { rt: '', email: who.email, name: '', oid: who.oid, manage: true, until: Date.now() + PENDING_TTL_MS };
+          await deps.store.put(pendingName(sid), JSON.stringify(pend));
+          return page(200, { manage: sid });
+        }
         return page(200, await afterLogin(flow, tok));
       } catch (e) {
         const status = e instanceof ApiError ? e.status : 400;
@@ -399,28 +692,52 @@ export function createServer(deps: IServerDeps): http.Server {
     // 브라우저 로그인은 키가 로그인한 그 브라우저(돌아오는 화면)에만 나온다.
     if (method === 'POST' && path === '/setup/poll') return fail(res, 410, '코드 로그인은 더 쓰지 않습니다. /setup 에서 학교 계정으로 로그인해 주세요.');
     if (method === 'POST' && path === '/setup/start') {
-      if (!setupLimit.ok(`${path}:${clientIp(req)}`)) return fail(res, 429, '잠시 뒤에 다시 해 주세요.');
+      if (!setupLimit.ok(`${path}:${clientIp(req)}`)) return fail(res, 429, '시도가 너무 많습니다. 10분 뒤에 다시 해 주세요.');
       const body = await readBody(req);
       if (body.mode === 'device') return fail(res, 410, '코드 로그인은 더 쓰지 않습니다. 키를 쓸 기기의 브라우저에서 /setup 을 열고 학교 계정으로 로그인해 주세요.');
-      const label = String(body.label || '').trim().slice(0, 40) || undefined;
+      sweepSoon();
+      const manage = body.purpose === 'manage';
+      const label = manage ? undefined : String(body.label || '').trim().slice(0, 40) || undefined;
       const id = newId();
       const pk = newPkce();
       const redirectUri = `${publicBase(req)}/setup/callback`;
-      const flow: IFlow = { label, verifier: seal(pk.verifier, deps.tokenKey), redirectUri, until: Date.now() + FLOW_TTL_MS };
+      const flow: IFlow = { label, verifier: seal(pk.verifier, deps.tokenKey), redirectUri, until: Date.now() + FLOW_TTL_MS, ...(manage ? { manage: true } : {}) };
       await deps.store.put(flowName(id), JSON.stringify(flow));
       return send(res, 200, { ok: true, flowId: id, authorizeUrl: authorizeUrl(deps.auth, redirectUri, id, pk.challenge) });
     }
 
+    // ── 내 키 보기·지우기(로그인한 본인 키만) ──
+    if (method === 'POST' && (path === '/setup/mykeys' || path === '/setup/mykeys/revoke')) {
+      if (!setupLimit.ok(`mykeys:${clientIp(req)}`)) return fail(res, 429, '시도가 너무 많습니다. 10분 뒤에 다시 해 주세요.');
+      const body = await readBody(req);
+      const pend = await manageSession(String(body.session || ''));
+      if (!pend) return fail(res, 404, '로그인한 지 10분이 지났거나 로그인 정보를 찾지 못했습니다. 처음부터 다시 해 주세요.');
+      const who = { email: pend.email, oid: pend.oid };
+      const mine = await book.ownedBy(who);
+      if (path === '/setup/mykeys') {
+        return send(res, 200, {
+          ok: true,
+          email: pend.email,
+          keys: mine.map((k) => ({ id: k.id, role: k.role, label: k.label, createdAt: k.createdAt, lastUsedAt: k.lastUsedAt, connector: k.via === 'connector' }))
+        });
+      }
+      const kid = String(body.id || '').trim();
+      const hit = mine.find((k) => k.id === kid);
+      if (!hit) return fail(res, 404, '그 키가 없거나 내 키가 아닙니다.');
+      await serial(() => book.revokeHash(hit.hash));
+      real.forget(hit.hash);
+      return send(res, 200, { ok: true, revoked: hit.id });
+    }
+
     // ── 관리자가 키 종류 고르기 ──
     if (method === 'POST' && path === '/setup/choose') {
-      if (!setupLimit.ok(`choose:${clientIp(req)}`)) return fail(res, 429, '잠시 뒤에 다시 해 주세요.');
+      if (!setupLimit.ok(`choose:${clientIp(req)}`)) return fail(res, 429, '시도가 너무 많습니다. 10분 뒤에 다시 해 주세요.');
       const body = await readBody(req);
       const id = String(body.pendingId || '');
-      const raw = id ? await deps.store.get(pendingName(id)) : undefined;
-      if (!raw) return fail(res, 404, '로그인 정보를 찾지 못했습니다(이미 썼거나 시간이 지남). 처음부터 다시 해 주세요.');
-      const pend = JSON.parse(raw) as IPending;
-      // 커넥터 연결용 로그인은 여기서 키로 바꾸지 않는다(허락 화면에서만)
-      if (pend.oauth) return fail(res, 404, '로그인 정보를 찾지 못했습니다. 처음부터 다시 해 주세요.');
+      const pend = id ? await readJson<IPending>(pendingName(id)) : undefined;
+      if (!pend) return fail(res, 404, '로그인 정보를 찾지 못했습니다(이미 썼거나 시간이 지남). 처음부터 다시 해 주세요.');
+      // 커넥터 연결용·내 키 보기용 로그인은 여기서 키로 바꾸지 않는다
+      if (pend.oauth || pend.manage) return fail(res, 404, '로그인 정보를 찾지 못했습니다. 처음부터 다시 해 주세요.');
       await deps.store.remove(pendingName(id));
       if (pend.until < Date.now()) return fail(res, 410, '10분이 지났습니다. 처음부터 다시 해 주세요.');
       const role: KeyRole = body.kind === 'admin' ? 'admin' : 'teacher';
@@ -473,19 +790,20 @@ export function createServer(deps: IServerDeps): http.Server {
     }
     if (method === 'GET' && path === '/oauth/authorize') {
       const q = url.searchParams;
-      const bad = (msg: string): void => htmlPage(res, 400, connectHtml(isTestEnv(), { error: msg }));
-      if (!setupLimit.ok(`authorize:${clientIp(req)}`)) return bad('잠시 뒤에 다시 해 주세요.');
+      const bad = (msg: string, status = 400): void => htmlPage(res, status, connectHtml(isTestEnv(), { error: msg }));
+      if (!setupLimit.ok(`authorize:${clientIp(req)}`)) return bad('시도가 너무 많습니다. 10분 뒤에 다시 해 주세요.', 429);
+      sweepSoon();
       const clientId = q.get('client_id') || '';
-      const rawC = /^rsc_[A-Za-z0-9_-]+$/.test(clientId) ? await deps.store.get(clientName(clientId)) : undefined;
-      if (!rawC) return bad('등록되지 않은 연결 요청입니다.');
-      const client = JSON.parse(rawC) as IOAuthClient;
+      const client = /^rsc_[A-Za-z0-9_-]+$/.test(clientId) ? await readJson<IOAuthClient>(clientName(clientId)) : undefined;
+      if (!client) return bad('등록되지 않은 연결 요청입니다.');
       const redirectUri = q.get('redirect_uri') || (client.redirectUris.length === 1 ? client.redirectUris[0] : '');
       if (client.redirectUris.indexOf(redirectUri) < 0 || redirectsOk().indexOf(redirectUri) < 0) return bad('돌아갈 주소가 맞지 않습니다.');
       const o: IOAuthReq = { clientId, clientName: client.name, redirectUri, state: q.get('state') || undefined, challenge: q.get('code_challenge') || '' };
       if (q.get('response_type') !== 'code') return send(res, 302, '', 'text/plain', { Location: backTo(o, { error: 'unsupported_response_type' }) });
       if (!/^[A-Za-z0-9_-]{43}$/.test(o.challenge) || (q.get('code_challenge_method') || 'plain') !== 'S256')
         return send(res, 302, '', 'text/plain', { Location: backTo(o, { error: 'invalid_request', error_description: 'PKCE(S256)가 필요합니다.' }) });
-      const id = newId();
+      // 앞머리 mcp_: 돌아왔을 때 흐름 기록이 없어도(새로 고침·뒤로) 커넥터 흐름인 줄 안다
+      const id = `mcp_${newId()}`;
       const pk = newPkce();
       const msRedirect = `${publicBase(req)}/setup/callback`;
       const flow: IFlow = { label: `${o.clientName || 'Claude'} 커넥터`.slice(0, 40), oauth: o, verifier: seal(pk.verifier, deps.tokenKey), redirectUri: msRedirect, until: Date.now() + FLOW_TTL_MS };
@@ -493,20 +811,30 @@ export function createServer(deps: IServerDeps): http.Server {
       return send(res, 302, '', 'text/plain', { Location: authorizeUrl(deps.auth, msRedirect, id, pk.challenge) });
     }
     if (method === 'POST' && path === '/oauth/approve') {
-      if (!setupLimit.ok(`approve:${clientIp(req)}`)) return fail(res, 429, '잠시 뒤에 다시 해 주세요.');
+      if (!setupLimit.ok(`approve:${clientIp(req)}`)) return fail(res, 429, '시도가 너무 많습니다. 10분 뒤에 다시 해 주세요.');
       const body = await readBody(req);
       const id = String(body.pendingId || '');
-      const raw = id ? await deps.store.get(pendingName(id)) : undefined;
-      if (!raw) return fail(res, 404, '로그인 정보를 찾지 못했습니다(이미 썼거나 시간이 지남). Claude에서 처음부터 다시 연결해 주세요.');
-      await deps.store.remove(pendingName(id));
-      const pend = JSON.parse(raw) as IPending;
+      const pend = id ? await readJson<IPending>(pendingName(id)) : undefined;
+      if (!pend) return fail(res, 404, '로그인 정보를 찾지 못했습니다(이미 썼거나 시간이 지남). Claude에서 처음부터 다시 연결해 주세요.');
       if (!pend.oauth) return fail(res, 404, '로그인 정보를 찾지 못했습니다.');
+      await deps.store.remove(pendingName(id));
       if (pend.until < Date.now()) return fail(res, 410, '10분이 지났습니다. Claude에서 처음부터 다시 연결해 주세요.');
       if (body.kind === 'deny') return send(res, 200, { ok: true, redirect: backTo(pend.oauth, { error: 'access_denied' }) });
       const role: KeyRole = pend.admin && body.kind === 'admin' ? 'admin' : 'teacher';
-      const made = await serial(() => book.create({ role, email: pend.email, name: pend.name, oid: pend.oid, label: pend.label, refreshToken: unseal(pend.rt, deps.tokenKey) }));
+      // 키는 아직 만들지 않는다: Claude가 /oauth/token으로 코드를 바꿀 때 만든다
       const code = `${newId()}${newId()}`;
-      const c: IOAuthCode = { key: seal(made.key, deps.tokenKey), clientId: pend.oauth.clientId, redirectUri: pend.oauth.redirectUri, challenge: pend.oauth.challenge, until: Date.now() + CODE_TTL_MS };
+      const c: IOAuthCode = {
+        rt: pend.rt,
+        role,
+        email: pend.email,
+        name: pend.name,
+        oid: pend.oid,
+        label: pend.label,
+        clientId: pend.oauth.clientId,
+        redirectUri: pend.oauth.redirectUri,
+        challenge: pend.oauth.challenge,
+        until: Date.now() + CODE_TTL_MS
+      };
       await deps.store.put(codeName(code), JSON.stringify(c));
       return send(res, 200, { ok: true, redirect: backTo(pend.oauth, { code }) });
     }
@@ -516,29 +844,52 @@ export function createServer(deps: IServerDeps): http.Server {
       let clientId = String(body.client_id || '');
       let secret = body.client_secret === undefined ? undefined : String(body.client_secret);
       if (basic) {
-        const [u, pw] = Buffer.from(basic[1], 'base64').toString('utf8').split(':');
-        clientId = decodeURIComponent(u || '');
-        secret = decodeURIComponent(pw || '');
+        const pair = Buffer.from(basic[1], 'base64').toString('utf8');
+        const at = pair.indexOf(':');
+        try {
+          clientId = decodeURIComponent(at >= 0 ? pair.slice(0, at) : pair);
+          secret = decodeURIComponent(at >= 0 ? pair.slice(at + 1) : '');
+        } catch {
+          return oauthFail(res, 401, 'invalid_client', '클라이언트 인증 값이 맞지 않습니다.');
+        }
       }
       if (body.grant_type !== 'authorization_code') return oauthFail(res, 400, 'unsupported_grant_type', '인증 코드 방식만 됩니다.');
       const code = String(body.code || '');
-      const raw = /^[A-Za-z0-9_-]{20,}$/.test(code) ? await deps.store.get(codeName(code)) : undefined;
-      if (raw) await deps.store.remove(codeName(code));
-      if (!raw) return oauthFail(res, 400, 'invalid_grant', '코드가 없거나 이미 썼습니다.');
-      const c = JSON.parse(raw) as IOAuthCode;
-      const rawC = await deps.store.get(clientName(c.clientId));
-      const client = rawC ? (JSON.parse(rawC) as IOAuthClient) : undefined;
+      const c = /^[A-Za-z0-9_-]{20,}$/.test(code) ? await readJson<IOAuthCode>(codeName(code)) : undefined;
+      if (!c || !c.rt) return oauthFail(res, 400, 'invalid_grant', '코드가 없거나 이미 썼습니다.');
+      if (c.until < Date.now()) {
+        await deps.store.remove(codeName(code)).catch(() => undefined);
+        return oauthFail(res, 400, 'invalid_grant', '코드 시간이 지났습니다.');
+      }
+      // 클라이언트·비밀값·돌아갈 주소·PKCE를 먼저 다 확인한다. 틀린 요청은 코드를 지우지 않는다
+      // (전에는 먼저 지워서, 코드를 엿본 쪽이 틀린 값으로 불러 진짜 Claude의 코드를 못 쓰게 만들 수 있었음)
+      const client = await readJson<IOAuthClient>(clientName(c.clientId));
       if (!client || clientId !== c.clientId) return oauthFail(res, 400, 'invalid_grant', '다른 클라이언트의 코드입니다.');
       if (client.secretHash && (!secret || !sameText(hashKey(secret), client.secretHash))) return oauthFail(res, 401, 'invalid_client', '클라이언트 비밀값이 맞지 않습니다.');
-      if (c.until < Date.now()) return oauthFail(res, 400, 'invalid_grant', '코드 시간이 지났습니다.');
       if (body.redirect_uri !== undefined && String(body.redirect_uri) !== c.redirectUri) return oauthFail(res, 400, 'invalid_grant', '돌아갈 주소가 다릅니다.');
       const verifier = String(body.code_verifier || '');
-      if (!verifier || !sameText(createHash('sha256').update(verifier).digest('base64url'), c.challenge)) return oauthFail(res, 400, 'invalid_grant', 'PKCE 확인에 실패했습니다.');
-      return send(res, 200, { access_token: unseal(c.key, deps.tokenKey), token_type: 'Bearer', scope: 'rs' });
+      if (!verifier || !sameText(createHash('sha256').update(verifier).digest('base64url'), c.challenge)) return oauthFail(res, 400, 'invalid_grant', 'PKCE 확인 값이 맞지 않습니다.');
+      // 한 번만: 먼저 '썼음' 표시를 없을 때만 쓰기로 남긴 쪽만 키를 받는다(동시에 두 번 와도 키는 하나)
+      const claim = codeName(code).replace(/\.json$/, '.used.json');
+      if (!(await deps.store.putIf(claim, '1', null))) return oauthFail(res, 400, 'invalid_grant', '코드가 없거나 이미 썼습니다.');
+      await deps.store.remove(codeName(code)).catch(() => undefined);
+      const made = await serial(() =>
+        book.create({ role: c.role, email: c.email, name: c.name, oid: c.oid, label: c.label, refreshToken: unseal(c.rt, deps.tokenKey), via: 'connector', clientId: c.clientId })
+      );
+      // 같은 계정이 같은 클라이언트(Claude 커넥터)로 다시 연결하면 예전 연결 키는 지운다(다시 연결할 때마다 키가 늘지 않게)
+      const newHash = hashKey(made.key);
+      const old = (await book.ownedBy({ email: c.email, oid: c.oid })).filter((k) => k.via === 'connector' && k.clientId === c.clientId && k.hash !== newHash);
+      for (const k of old) {
+        await serial(() => book.revokeHash(k.hash)).catch((e) => console.error('[rs-api] 예전 커넥터 키를 지우지 못함:', (e as Error).message));
+        real.forget(k.hash);
+      }
+      await deps.store.remove(claim).catch(() => undefined);
+      return send(res, 200, { access_token: made.key, token_type: 'Bearer', scope: 'rs' });
     }
     if (path === '/mcp') {
       if (method !== 'POST') return send(res, 405, { ok: false, error: 'POST로 불러 주세요.' }, undefined, { Allow: 'POST' });
-      const found = await keyOf(req, res, { 'WWW-Authenticate': `Bearer resource_metadata="${publicBase(req)}/.well-known/oauth-protected-resource"` });
+      const meta = `${publicBase(req)}/.well-known/oauth-protected-resource`;
+      const found = await keyOf(req, res, meta);
       if (!found) return;
       const chunks: Buffer[] = [];
       let size = 0;
@@ -553,17 +904,38 @@ export function createServer(deps: IServerDeps): http.Server {
       } catch {
         return send(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'JSON이 아닙니다.' } });
       }
+      // Microsoft 로그인이 만료·취소됐거나(invalid_grant) 키가 지워졌으면(401) 도구 오류 글(200)이 아니라 HTTP 401로 답한다.
+      // 그래야 Claude가 커넥터 로그인을 다시 띄운다(전에는 선생님이 커넥터를 지우고 다시 넣어야 했음)
+      let authFail: Error | undefined;
+      const watch = async <T>(f: () => Promise<T>): Promise<T> => {
+        try {
+          return await f();
+        } catch (e) {
+          if ((e as { status?: number }).status === 401) authFail = e as Error;
+          throw e;
+        }
+      };
       const deps2 = {
         serverName: 'daejin-rs',
         version: API_VERSION,
         exists: (n: string) => !!findOp(n),
-        listOps: async () => (await hooks.runOp(found.record, found.hash, 'ops', {})) as IOpInfo[],
-        runOp: (n: string, a: Record<string, unknown>) => hooks.runOp(found.record, found.hash, n, a)
+        listOps: () => watch(async () => (await runGuarded(found, 'ops', {})) as IOpInfo[]),
+        runOp: (n: string, a: Record<string, unknown>) => watch(() => runGuarded(found, n, a))
       };
       const list = Array.isArray(msg) ? msg : [msg];
       const out: Record<string, unknown>[] = [];
       for (const m of list) {
-        const r = await handleRpc(m, deps2);
+        let r: Record<string, unknown> | undefined;
+        try {
+          r = await handleRpc(m, deps2);
+        } catch (e) {
+          if (!authFail) throw e;
+        }
+        if (authFail) {
+          return send(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: authFail.message } }, undefined, {
+            'WWW-Authenticate': `Bearer error="invalid_token", error_description="sign-in expired, please reconnect", resource_metadata="${meta}"`
+          });
+        }
         if (r) out.push(r);
       }
       if (!out.length) {
@@ -582,6 +954,7 @@ export function createServer(deps: IServerDeps): http.Server {
         // 이 키의 해시를 이미 아니까 목록(index)에 없어도 기록을 바로 지운다. 못 지우면 오류(500)로 답한다
         try {
           await serial(() => book.revokeHash(found.hash));
+          real.forget(found.hash);
         } catch (e) {
           return fail(res, 500, `키를 지우지 못했습니다. 잠시 뒤에 다시 해 주세요. (${(e as Error).message})`);
         }
@@ -589,19 +962,25 @@ export function createServer(deps: IServerDeps): http.Server {
       }
       if (path === '/v1/key' && method === 'GET') {
         const r = found.record;
-        return send(res, 200, { ok: true, result: { id: r.id, role: r.role, email: r.email, name: r.name, label: r.label, createdAt: r.createdAt } });
+        return send(res, 200, { ok: true, result: { id: r.id, role: r.role, email: r.email, name: r.name, label: r.label, createdAt: r.createdAt, ...(r.via ? { connector: true } : {}) } });
       }
       if (path === '/v1/ops' && method === 'GET') {
-        return send(res, 200, { ok: true, result: await hooks.runOp(found.record, found.hash, 'ops', {}) });
+        return send(res, 200, { ok: true, result: await runGuarded(found, 'ops', {}) });
       }
-      const name = decodeURIComponent(path.slice('/v1/ops/'.length));
+      if (path === '/v1/key' || path === '/v1/ops') return fail(res, 405, path === '/v1/key' ? 'GET(키 정보) 또는 DELETE(이 키 지우기)로 불러 주세요.' : 'GET으로 불러 주세요(작업은 /v1/ops/<작업 이름>).');
+      let name: string;
+      try {
+        name = decodeURIComponent(path.slice('/v1/ops/'.length));
+      } catch {
+        return fail(res, 400, '주소의 작업 이름이 깨졌습니다(% 표기 확인).');
+      }
       if (method !== 'POST' && method !== 'GET') return fail(res, 405, 'GET 또는 POST로 불러 주세요.');
       const op = findOp(name);
       if (op && op.write && method !== 'POST') return fail(res, 405, '바꾸거나 보내는 작업은 POST로 불러 주세요.');
       if (op && op.secret && op.secret.some((k) => url.searchParams.has(k))) return fail(res, 400, `'${op.secret.join("', '")}'은(는) 주소에 넣지 말고 본문(JSON)으로 보내 주세요.`);
       const args: Record<string, unknown> = Object.fromEntries(url.searchParams);
       if (method === 'POST') Object.assign(args, await readBody(req, (op && op.maxBody) || MAX_BODY));
-      const result = await hooks.runOp(found.record, found.hash, name, args);
+      const result = await runGuarded(found, name, args, idemKey(req));
       return send(res, 200, { ok: true, result });
     }
 
