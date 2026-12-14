@@ -1597,19 +1597,33 @@ describe('센스쿨 계정 일괄 저장: 기록·되돌리기', () => {
     expect(f.calls.some((c) => c.indexOf('PATCH') === 0)).toBe(false);
   });
 
-  it('쓰다 멈추면 되돌리기 바로 전에 잰 판으로 보관본을 되돌린다', async () => {
-    // 다시 읽기 확인이 틀려 멈춤. 쓰는 사이 판이 '1+'로 바뀌었으니 처음 판('1')이 아니라 지금 판으로 써야 한다
-    const f = fake(sheets(), { ids: true, corrupt: { sheet: '학생', key: '2,6', v: 'zz' }, replaceETag: '1+' });
-    const r = await applySenColumn(f.graph, DEFAULT_CONFIG, DATA, 2027, up, undefined, { saveRunning: async () => undefined });
+  // 바뀌는 줄이 떨어져 있어(2줄, 4줄) PATCH가 두 번 나간다
+  const sheets3 = (): Sheets => ({
+    학생: {
+      r0: 1,
+      c0: 0,
+      rows: [head, ['10101', '1', '1', '1', '가', 'a@x.kr', '', '', ''], ['10102', '1', '1', '2', '나', 'b@x.kr', 'senb02', '', ''], ['10103', '1', '1', '3', '다', 'c@x.kr', '', '', '']]
+    }
+  });
+  const up3 = [
+    { id: '10101', value: 'sena01', clear: false, row: 2 },
+    { id: '10102', value: 'senb02', clear: false, row: 3 },
+    { id: '10103', value: 'senc03', clear: false, row: 4 }
+  ];
+
+  it('G4: 두 번째 쓰기에서 멈추면 우리가 쓴 칸만 바뀐 것을 확인하고 지금 판으로 보관본을 되돌린다', async () => {
+    const f = fake(sheets3(), { ids: true, failPatch: { at: 2, status: 400 }, replaceETag: '1+' });
+    const r = await applySenColumn(f.graph, DEFAULT_CONFIG, DATA, 2027, up3, undefined, { saveRunning: async () => undefined });
     expect(r.ok).toBe(false);
     expect(r.restored).toBe(true);
+    expect(r.error).toContain(r.backup!);
     expect(f.calls.filter((c) => c === 'REPLACE f').length).toBe(1);
     expect(rollbackTarget([r.history!])).toBeUndefined();
   });
 
-  it('되돌리는 사이 판이 바뀌었으면(412) 덮어쓰지 않고 보관본 이름을 알린다', async () => {
-    const f = fake(sheets(), { ids: true, corrupt: { sheet: '학생', key: '2,6', v: 'zz' }, replaceETag: '다른 판' });
-    const r = await applySenColumn(f.graph, DEFAULT_CONFIG, DATA, 2027, up, undefined, { saveRunning: async () => undefined });
+  it('G4: 되돌리는 사이 판이 바뀌었으면(412) 덮어쓰지 않고 보관본 이름을 알린다', async () => {
+    const f = fake(sheets3(), { ids: true, failPatch: { at: 2, status: 400 }, replaceETag: '다른 판' });
+    const r = await applySenColumn(f.graph, DEFAULT_CONFIG, DATA, 2027, up3, undefined, { saveRunning: async () => undefined });
     expect(r.ok).toBe(false);
     expect(r.restored).toBe(false);
     expect(r.error).toContain('덮어쓰지 않았습니다');
@@ -1618,19 +1632,76 @@ describe('센스쿨 계정 일괄 저장: 기록·되돌리기', () => {
     expect(rollbackTarget([r.history!])).toBe(r.history);
   });
 
-  it('restoreSen은 If-Match로 그때 판을 넘기고, 그사이 다른 분이 고쳤으면 쓰지 않는다', async () => {
+  it('G4: 첫 쓰기가 실패하면 쓴 것이 없어 되돌리지 않고 끝나지 않은 바꾸기도 남기지 않는다', async () => {
+    const f = fake(sheets3(), { ids: true, failPatch: { at: 1, status: 400 } });
+    const r = await applySenColumn(f.graph, DEFAULT_CONFIG, DATA, 2027, up3, undefined, { saveRunning: async () => undefined });
+    expect(r.ok).toBe(false);
+    expect(r.restored).toBe(true);
+    expect(f.calls.some((c) => c.indexOf('REPLACE') === 0)).toBe(false);
+    expect(r.history!.parts).toEqual([]);
+    expect(rollbackTarget([r.history!])).toBeUndefined();
+  });
+
+  it('G4: 다시 읽은 센스쿨 칸이 우리가 쓴 값이 아니면(다른 분이 고침) 보관본을 덮어쓰지 않는다', async () => {
+    const f = fake(sheets(), { ids: true, corrupt: { sheet: '학생', key: '2,6', v: 'zz' }, replaceETag: '1+' });
+    const r = await applySenColumn(f.graph, DEFAULT_CONFIG, DATA, 2027, up, undefined, { saveRunning: async () => undefined });
+    expect(r.ok).toBe(false);
+    expect(r.restored).toBe(false);
+    expect(f.calls.some((c) => c.indexOf('REPLACE') === 0)).toBe(false);
+    expect(r.error).toContain(r.backup!);
+    expect(rollbackTarget([r.history!])).toBe(r.history);
+  });
+
+  it('G4: 쓰는 사이 다른 칸(이름)이 바뀌었으면 덮어쓰지 않는다', async () => {
+    const f = fake(sheets3(), { ids: true, failPatch: { at: 2, status: 400 }, replaceETag: '1+' });
+    // 쓰기 직전 읽기 뒤에 바뀌도록 첫 PATCH 뒤에 이름 칸을 바꾼다
+    const g = f.graph as unknown as { call: (m: string, u: string, b?: unknown) => Promise<unknown> };
+    const call = g.call.bind(g);
+    let patched = 0;
+    g.call = async (m, u, b) => {
+      const out = await call(m, u, b);
+      if (m === 'PATCH' && ++patched === 1) f.cells['학생']['3,4'] = { v: '나바뀜' };
+      return out;
+    };
+    const r = await applySenColumn(f.graph, DEFAULT_CONFIG, DATA, 2027, up3, undefined, { saveRunning: async () => undefined });
+    expect(r.restored).toBe(false);
+    expect(f.calls.some((c) => c.indexOf('REPLACE') === 0)).toBe(false);
+  });
+
+  it('G4: 첫 쓰기 뒤에도 판이 그대로이고 칸도 처음 값이면 바뀐 것이 없다고 본다', async () => {
+    const f = fake(sheets3(), { ids: true, failPatch: { at: 2, status: 400 } });
+    const g = f.graph as unknown as { call: (m: string, u: string, b?: unknown) => Promise<unknown> };
+    const call = g.call.bind(g);
+    // 판은 늘 '1', 첫 PATCH는 칸에 남지 않은 것처럼(되돌린 것처럼) 한다
+    g.call = async (m, u, b) => {
+      if (m === 'GET' && /\?\$select=eTag$/.test(u)) return { eTag: '1' };
+      const out = await call(m, u, b);
+      if (m === 'PATCH') delete f.cells['학생']['2,6'];
+      return out;
+    };
+    const r = await applySenColumn(f.graph, DEFAULT_CONFIG, DATA, 2027, up3, undefined, { saveRunning: async () => undefined });
+    expect(r.ok).toBe(false);
+    expect(r.restored).toBe(true);
+    expect(f.calls.some((c) => c.indexOf('REPLACE') === 0)).toBe(false);
+    expect(rollbackTarget([r.history!])).toBeUndefined();
+  });
+
+  it('restoreSen은 판이 바뀌었으면 칸을 비교한 뒤 그때 판(If-Match)으로만 쓰고, 다른 칸이 바뀌었으면 쓰지 않는다', async () => {
     const seen: (string | undefined)[] = [];
     const g = {
-      call: async () => ({ eTag: 'E7', lastModifiedBy: { user: { email: 'other@x.kr' } } }),
+      call: async () => ({ eTag: 'E7' }),
       replaceContent: async (_d: string, _i: string, _b: ArrayBuffer, m?: string) => {
         seen.push(m);
       }
     } as unknown as Graph;
-    const no = await restoreSen(g, { driveId: 'd', id: 'f' }, new ArrayBuffer(1), '보관본.xlsx', ['me@x.kr']);
+    const no = await restoreSen(g, { driveId: 'd', id: 'f' }, new ArrayBuffer(1), '보관본.xlsx', { before: 'E1', same: async () => false });
     expect(no.ok).toBe(false);
     expect(no.why).toContain('보관본.xlsx');
     expect(seen).toEqual([]);
-    const yes = await restoreSen(g, { driveId: 'd', id: 'f' }, new ArrayBuffer(1), '보관본.xlsx', ['OTHER@x.kr']);
+    const same = await restoreSen(g, { driveId: 'd', id: 'f' }, new ArrayBuffer(1), '보관본.xlsx', { before: 'E7', none: async () => true });
+    expect(same.untouched).toBe(true);
+    expect(seen).toEqual([]);
+    const yes = await restoreSen(g, { driveId: 'd', id: 'f' }, new ArrayBuffer(1), '보관본.xlsx', { before: 'E1', same: async () => true });
     expect(yes.ok).toBe(true);
     expect(seen).toEqual(['E7']);
   });

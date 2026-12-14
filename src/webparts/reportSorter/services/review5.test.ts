@@ -44,16 +44,17 @@ describe('F1 새 학년도 바꾸기: 센스쿨 계정 이어받기', () => {
     expect(c.senOf(next.find((s) => s.id === '10101')!)).toBe('');
   });
 
-  it('MS 계정이 없으면 이름과 생년월일이 모두 있을 때만 찾는다', () => {
+  it('MS 계정이 없으면 이름과 지난 학년(두 쪽 모두 한 명뿐)으로 찾는다(검토 6회차 G1, 생년월일은 보지 않음)', () => {
     const curB = [
-      ['학번', '학년', '반', '번호', '이름', 'MS 계정', '센스쿨 계정', '생년월일'],
-      ['10101', '1', '1', '1', '가나', '', 'sena01', '2010.03.03.'],
-      ['10102', '1', '1', '2', '다라', '', 'senb02', '']
+      ['학번', '학년', '반', '번호', '이름', 'MS 계정', '센스쿨 계정'],
+      ['10101', '1', '1', '1', '가나', '', 'sena01'],
+      ['10102', '1', '1', '2', '다라', '', 'senb02'],
+      ['10103', '1', '1', '3', '다라', '', 'senc03']
     ];
     const up = readStudents([
-      ['학번', '학년', '반', '번호', '이름', '생년월일'],
-      ['20101', '2', '1', '1', '가나', '2010.03.03.'],
-      ['20102', '2', '1', '2', '다라', '2010.04.04.']
+      ['학번', '학년', '반', '번호', '이름'],
+      ['20101', '2', '1', '1', '가나'],
+      ['20102', '2', '1', '2', '다라']
     ]).list;
     const c = planSenCarry(curB, up, false);
     expect(c.carried).toBe(1);
@@ -63,7 +64,8 @@ describe('F1 새 학년도 바꾸기: 센스쿨 계정 이어받기', () => {
 
   it('같은 MS 계정이 둘이면 아무에게도 넘기지 않는다', () => {
     const dup = [HEAD, ['10101', '1', '1', '1', '가나', 'a@x.kr', 'sena01', '', ''], ['10102', '1', '1', '2', '다라', 'a@x.kr', 'senb02', '', '']];
-    const up = readStudents([['학번', '학년', '반', '번호', '이름', 'MS 계정'], ['20101', '2', '1', '1', '가나', 'a@x.kr']]).list;
+    // 3학년으로 올려 이름과 지난 학년으로도 찾지 못하게 한다
+    const up = readStudents([['학번', '학년', '반', '번호', '이름', 'MS 계정'], ['30101', '3', '1', '1', '가나', 'a@x.kr']]).list;
     expect(planSenCarry(dup, up, false).carried).toBe(0);
   });
 
@@ -163,13 +165,13 @@ describe('F7 통합 자료를 찾지 못했을 때(404)', () => {
     const t = friendlyError(e);
     expect((e as { status?: number }).status).toBe(404);
     expect(t).toContain(`${DATA_FOLDER}/${STUDENT_FILE_NAME}`);
-    expect(t).toContain("관리자는 열리는데 선생님만 이 문구가 보이면 '01. 학교 자료' 폴더의 선생님 그룹 읽기 권한을 확인해 주세요.");
+    expect(t).toContain("관리자에게 알려 주세요. 관리자는 열리는데 선생님만 이 글이 보이면 '01. 학교 자료' 폴더 읽기 권한 문제입니다.");
   });
 
   it('선생님 통합 자료 경로가 없을 때도 같은 안내', async () => {
     const g = { getItemByPath: async () => undefined } as never;
     const e = await resolveConfiguredFile(g, DEFAULT_CONFIG, data, 'schedule').catch((x) => x as Error);
-    expect(friendlyError(e)).toMatch(/선생님 그룹 읽기 권한/);
+    expect(friendlyError(e)).toMatch(/폴더 읽기 권한 문제입니다/);
   });
 
   it('연결한 링크가 404여도 같은 안내', async () => {
@@ -180,7 +182,7 @@ describe('F7 통합 자료를 찾지 못했을 때(404)', () => {
     } as never;
     const d = { rosterDriveId: 'D0', settings: { files: { roster: 'https://x/a' } } } as never;
     const e = await resolveConfiguredFile(g, DEFAULT_CONFIG, d, 'roster').catch((x) => x as Error);
-    expect(friendlyError(e)).toMatch(/파일·연결에 넣은 링크.*선생님 그룹 읽기 권한/);
+    expect(friendlyError(e)).toMatch(/파일·연결에 넣은 링크.*관리자에게 알려 주세요.*폴더 읽기 권한 문제입니다/);
   });
 
   it('다른 404는 예전처럼 짧은 안내', () => {

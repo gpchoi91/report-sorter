@@ -3,6 +3,7 @@ import { CLUB_NAME_BAD, badClubNames, clubNameError } from './clubEdit';
 import { buildTimetable } from './timetable';
 import { parseSchedule } from './schedule';
 import { joinClubCell, splitClubCell } from './roster';
+import { prevIdOf, prevMailOf } from './studentAccounts';
 
 /**
  * 새 학년도 바꾸기(관리 › 새 학년도 바꾸기)의 순수 함수: 올린 엑셀 시트 알아보기, 읽기, 검사, 미리 보기, 바꿀 줄 만들기.
@@ -148,6 +149,8 @@ export interface INyStudent extends IStudent {
   parentPhone?: string;
   /** 엑셀 줄 번호(1부터) */
   row: number;
+  /** 센스쿨 계정 칸에 '지움'·'-'를 적음(지금 값을 이어받지 않고 비움) */
+  senClear?: boolean;
   /** 올린 시트의 머리글 이름(정리한 것) → 값. 통합 자료 시트의 다른 열을 같은 이름으로 채우는 데 쓴다 */
   raw: { [h: string]: string };
 }
@@ -222,8 +225,32 @@ const rawOf = (header: string[], row: string[]): { [h: string]: string } => {
   return o;
 };
 
-/** 학생 명단 시트 읽기. 빈 줄은 건너뛰고, 학번·이름 중 하나만 있는 줄은 문제로 알린다 */
+/** 이 글자를 센스쿨 계정 칸에 적으면 지금 값을 지운다(빈 칸은 그대로 두거나 이어받음) */
+export const SEN_CLEAR = ['지움', '-'];
+/** 비밀번호 열로 보이는 머리글(읽지 않고 알린다) */
+export const SEN_PASSWORD_HEAD = /비밀번호|비번|password|pw/i;
 
+/** 센스쿨 계정 값으로 받을 수 있는지(아이디 하나만: 띄어쓰기·/·:·|·,·; 없음, 비밀번호 낱말 없음) */
+export function senValueOk(v: string): boolean {
+  const t = String(v || '').trim();
+  if (!t) return false;
+  if (/[\s/:|,;\\]/.test(t)) return false;
+  if (/비밀번호|비번|password|passwd/i.test(t)) return false;
+  return true;
+}
+
+/** 학생 줄의 센스쿨 계정 칸 → INyStudent 조각(빈 칸은 없음, '지움'은 senClear, 모양이 틀리면 odd에 학번·줄만 적고 넣지 않음) */
+function senCell(v: string, row: number, id: string, odd: string[]): Pick<INyStudent, 'senAccount' | 'senClear'> {
+  if (!v) return {};
+  if (SEN_CLEAR.indexOf(v) >= 0) return { senClear: true };
+  if (!senValueOk(v)) {
+    odd.push(`${id}(엑셀 ${row}줄)`);
+    return {};
+  }
+  return { senAccount: v };
+}
+
+/** 학생 명단 시트 읽기. 빈 줄은 건너뛰고, 학번·이름 중 하나만 있는 줄은 문제로 알린다 */
 export function readStudents(rows: string[][]): { list: INyStudent[]; issues: INyIssue[] } {
   const h = headerRow(rows, isStudentReadHead);
   const issues: INyIssue[] = [];
@@ -251,6 +278,7 @@ export function readStudents(rows: string[][]): { list: INyStudent[]; issues: IN
   const bad: number[] = [];
   const range: number[] = [];
   const moved: number[] = [];
+  const senOdd: string[] = [];
   for (let r = h + 1; r < rows.length; r++) {
     const row = rows[r] || [];
     const at = (i: number): string => (i >= 0 ? str(row[i]) : '');
@@ -286,8 +314,9 @@ export function readStudents(rows: string[][]): { list: INyStudent[]; issues: IN
       name,
       id,
       email: at(c.email) || undefined,
-      // 센스쿨 계정 칸은 없거나 비어도 된다(학기 초에 받음)
-      ...(at(c.sen) ? { senAccount: at(c.sen) } : {}),
+      // 센스쿨 계정 칸은 없거나 비어도 된다(학기 초에 받음). 학기 중 올리기와 같은 검사: '지움'·'-'는 지우기,
+      // 아이디 모양이 아니면 넣지 않는다(값은 알림에 적지 않음, 검토 6회차 G3)
+      ...senCell(at(c.sen), r + 1, id, senOdd),
       birth: birthText(at(c.birth)) || undefined,
       phone: phoneText(at(c.phone)) || undefined,
       parentPhone: /\d{3,}/.test(pp) ? phoneText(pp) : undefined,
@@ -300,8 +329,17 @@ export function readStudents(rows: string[][]): { list: INyStudent[]; issues: IN
   if (bad.length) issues.push({ level: 'error', kind: 'student', text: `학번(또는 학년·반·번호)이나 이름이 비었거나, 학번과 학년·반·번호가 서로 다른 줄이 ${bad.length}개 있습니다.`, rows: bad });
   if (range.length) issues.push({ level: 'error', kind: 'student', text: `학년(1~3)·반(1~20)·번호(1~99) 범위를 벗어난 줄이 ${range.length}개 있습니다.`, rows: range });
   if (moved.length) issues.push({ level: 'warn', kind: 'student', text: `전출·자퇴·휴학 등으로 적힌 학생이 ${moved.length}명 있습니다(이름 또는 학적상태·비고 열). 지금 다니는 학생만 남겨 주세요.`, rows: moved });
+  if (H.some((x) => SEN_PASSWORD_HEAD.test(str(x).replace(/\s/g, ''))))
+    issues.push({ level: 'warn', kind: 'student', text: '비밀번호 열은 읽지 않았습니다. 파일에서 그 열을 지우고, 비밀번호는 어디에도 적지 않습니다.' });
+  if (senOdd.length)
+    issues.push({
+      level: 'warn',
+      kind: 'student',
+      text: `센스쿨 계정 칸에 띄어쓰기나 / : 같은 글자가 있어 넣지 않은 학생 ${senOdd.length}명: ${senOdd.slice(0, 10).join(', ')}${senOdd.length > 10 ? ' 외' : ''}. 아이디만 적고 비밀번호는 적지 않습니다.`
+    });
   return { list, issues };
 }
+
 
 /** 담임 명단 시트 읽기 */
 export function readHomerooms(rows: string[][]): { list: INyHomeroom[]; issues: INyIssue[] } {
@@ -812,8 +850,9 @@ export function studentRecords(list: INyStudent[], keepClubs?: IClubKeep, keepSe
     .sort((a, b) => a.grade - b.grade || a.cls - b.cls || a.num - b.num)
     .map((s) => {
       // 센스쿨 계정: 올린 칸이 비었으면 지금 '학생' 시트 값을 이어받는다(칸이 밀리지 않게 늘 known에 둔다).
-      // keepSen이 함수면 planSenCarry가 정한 값(다른 학년도: MS 계정, 이름+생년월일), 표면 같은 학번·이름 학생의 값
-      const sen = s.senAccount || (typeof keepSen === 'function' ? keepSen(s) : keptSen(keepSen, s.id, s.name));
+      // keepSen이 함수면 planSenCarry가 정한 값(지난 학번·지난 계정 열, MS 계정, 이름과 지난 학년), 표면 같은 학번·이름 학생의 값.
+      // '지움'·'-'로 적은 학생은 이어받지 않고 비운다
+      const sen = s.senAccount || (s.senClear ? '' : typeof keepSen === 'function' ? keepSen(s) : keptSen(keepSen, s.id, s.name));
       const known: INyRecord['known'] = { id: s.id, grade: s.grade, cls: s.cls, num: s.num, name: s.name, email: s.email || '', sen };
       if (s.club) known.club = s.club;
       else {
@@ -851,15 +890,28 @@ export interface ISenCarry {
   carried: number;
   /** 지금 시트에 센스쿨 계정이 있는데 새 명단에서 그 학생을 찾지 못해 비워지는 학생 수 */
   dropped: number;
+  /** dropped 가운데 지금 3학년(다른 학년도면 졸업생일 수 있음) */
+  droppedTop: number;
   /** 지금 시트에 센스쿨 계정이 하나라도 있는지 */
   any: boolean;
 }
 
+/** 올린 명단에서 이 학생이 유급(같은 학년 다시 다님)으로 적혔는지('유급' 열이 있을 때만) */
+const REPEAT_COL = ['유급', '유급여부', '유급생'].map(norm);
+const repeatOf = (s: INyStudent): boolean => {
+  const raw = s.raw || {};
+  return REPEAT_COL.some((k) => /^(y|yes|o|v|예|네|유급|1|true|○|●|✓|✔)$/i.test(str(raw[k]).replace(/\s/g, '')));
+};
+
 /**
- * 새 학년도 바꾸기에서 지금 '학생' 시트(curRows)의 센스쿨 계정을 올린 명단(list)으로 이어받는다.
- * 학번은 해가 바뀌면 달라지므로 다른 학년도면 MS 계정(학년도가 바뀌어도 그대로)으로 같은 학생을 찾고,
- * 없으면 두 쪽에 모두 생년월일이 있을 때 이름+생년월일로 찾는다. 같은 학년도면 학번·이름을 먼저 본다.
- * 후보가 둘 이상이면 이어받지 않고 비운다(엉뚱한 학생에게 넘어가지 않게).
+ * 새 학년도 바꾸기에서 지금 '학생' 시트(curRows)의 센스쿨 계정을 올린 명단(list)으로 이어받는다(검토 6회차 G1).
+ * MS 계정은 '학년도 뒤 두 자리_지금 학번'이라 학년 전환 때 학번과 함께 바뀌고, '학생' 시트에는 생년월일이 없다.
+ * 그래서 같은 학생을 이 순서로 찾는다(같은 학년도면 학번·이름을 맨 먼저 본다).
+ *  1) 올린 명단의 '지난 학번'·'지난 계정' 열(학생 계정 화면과 같은 규칙)을 지금 시트의 학번·MS 계정과 맞춘다(이름도 같을 때)
+ *  2) MS 계정이 똑같고 이름도 같은 학생(아직 주소를 바꾸기 전이거나 두 쪽 모두 바꾼 뒤)
+ *  3) 다른 학년도면 이름이 같고 지금 학년이 새 학년보다 하나 낮은 학생('유급' 열에 표시한 학생은 같은 학년).
+ *     두 쪽 모두에서 그 이름·학년 학생이 한 명뿐일 때만
+ *  4) 그래도 없으면 비운다. 지금 시트의 한 학생을 둘 이상이 가리키면 모두 비운다(엉뚱한 학생에게 넘어가지 않게).
  */
 export function planSenCarry(curRows: string[][] | undefined, list: INyStudent[], sameYear: boolean): ISenCarry {
   const cur = curRows ? readStudents(curRows).list : [];
@@ -871,37 +923,75 @@ export function planSenCarry(curRows: string[][] | undefined, list: INyStudent[]
   };
   cur.forEach((c, i) => {
     if (sameYear) add(`i:${c.id}|${sq(c.name)}`, i);
+    add(`p:${c.id}`, i);
     if (c.email) add(`e:${lower(c.email)}`, i);
-    if (c.birth && c.name) add(`b:${sq(c.name)}|${c.birth}`, i);
+    if (c.name) add(`n:${sq(c.name)}|${c.grade}`, i);
   });
   const one = (k: string): number => (by[k] && by[k].length === 1 ? by[k][0] : -1);
+  const sameName = (i: number, s: INyStudent): boolean => i >= 0 && sq(cur[i].name) === sq(s.name);
+  // 올린 명단 쪽에서도 이름·(찾을) 학년이 한 명뿐인지
+  const wantGrade = (s: INyStudent): number => (repeatOf(s) ? s.grade : s.grade - 1);
+  const upCount: { [k: string]: number } = {};
+  if (!sameYear) list.forEach((s) => (upCount[`${sq(s.name)}|${wantGrade(s)}`] = (upCount[`${sq(s.name)}|${wantGrade(s)}`] || 0) + 1));
+  const pick = (s: INyStudent): number => {
+    if (sameYear) {
+      const i = one(`i:${s.id}|${sq(s.name)}`);
+      if (i >= 0) return i;
+    }
+    const pid = prevIdOf(s);
+    if (pid) {
+      const i = one(`p:${pid}`);
+      if (sameName(i, s)) return i;
+    }
+    const pm = prevMailOf(s);
+    if (pm) {
+      const i = one(`e:${pm}`);
+      if (sameName(i, s)) return i;
+    }
+    if (s.email) {
+      // 주소가 같아도 이름이 다르면 다른 학생(지난해 같은 학번이던 학생의 주소일 수 있음)
+      const i = one(`e:${lower(s.email)}`);
+      if (sameName(i, s)) return i;
+    }
+    if (!sameYear && s.name) {
+      const k = `${sq(s.name)}|${wantGrade(s)}`;
+      if (upCount[k] === 1) return one(`n:${k}`);
+    }
+    return -1;
+  };
+  const picks = list.map(pick);
+  const claims: { [i: number]: number } = {};
+  picks.forEach((i) => {
+    if (i >= 0) claims[i] = (claims[i] || 0) + 1;
+  });
   const used: { [i: number]: true } = {};
   const got: { [row: number]: string } = {};
   let carried = 0;
-  list.forEach((s) => {
-    let i = sameYear ? one(`i:${s.id}|${sq(s.name)}`) : -1;
-    if (i < 0 && s.email) i = one(`e:${lower(s.email)}`);
-    if (i < 0 && s.birth && s.name) i = one(`b:${sq(s.name)}|${s.birth}`);
-    if (i < 0) return;
+  list.forEach((s, k) => {
+    const i = picks[k];
+    if (i < 0 || claims[i] !== 1) return;
     used[i] = true;
-    if (!s.senAccount && cur[i].senAccount) {
+    if (!s.senAccount && !s.senClear && cur[i].senAccount) {
       got[s.row] = cur[i].senAccount as string;
       carried++;
     }
   });
-  const withSen = cur.map((c, i) => (c.senAccount ? i : -1)).filter((i) => i >= 0);
+  const lost = cur.map((c, i) => (c.senAccount && !used[i] ? i : -1)).filter((i) => i >= 0);
   return {
     senOf: (s) => got[s.row] || '',
     carried,
-    dropped: withSen.filter((i) => !used[i]).length,
-    any: withSen.length > 0
+    dropped: lost.length,
+    droppedTop: sameYear ? 0 : lost.filter((i) => cur[i].grade === 3).length,
+    any: cur.some((c) => !!c.senAccount)
   };
 }
 
 /** 미리 보기 줄(지금 시트에 센스쿨 계정이 하나도 없으면 undefined) */
 export function senCarryText(c: ISenCarry): string | undefined {
   if (!c.any) return undefined;
-  const tail = c.dropped ? ' 비워지는 학생은 새 명단에서 MS 계정(또는 이름과 생년월일)으로 찾지 못한 학생이고 졸업생도 여기에 셉니다.' : '';
+  const how = "같은 학생은 올린 명단의 '지난 학번'·'지난 계정' 열, 똑같은 MS 계정, 이름과 지난 학년(한 명뿐일 때) 순서로 찾습니다.";
+  const top = c.droppedTop ? ` 비워지는 학생 가운데 ${c.droppedTop}명은 지금 3학년(졸업생)입니다.` : '';
+  const tail = c.dropped ? ` ${how}${top} 비워진 학생은 3월에 학번·센스쿨 계정 파일을 '학기 중 다시 올리기'로 올려 채웁니다.` : '';
   return `센스쿨 계정 ${c.carried}명 이어받음, ${c.dropped}명 비워짐.${tail}`;
 }
 

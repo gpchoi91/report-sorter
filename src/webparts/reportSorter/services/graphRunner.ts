@@ -51,9 +51,13 @@ export const DUTY_RUNBOOK_VERSION = 9;
 /**
  * 학생 명단 맞추기(roster)를 아는 runbook 버전. 통합 자료로 바꾸며 학생 파일·시트가 '대진고 학생 통합 자료' › '학생'이 되었고
  * 학번 칸 서식(@)을 보고 쓰므로 13부터(다시 준비해 저장해야 새 파일을 고침).
- * 14: 'MS 계정' 머리글, 실행 기록 UTF-8(한글 이름 깨짐 고침), 저장된 옛 학생 파일은 고치지 않음
+ * 14: 'MS 계정' 머리글, 실행 기록 UTF-8(한글 이름 깨짐 고침), 저장된 옛 학생 파일은 고치지 않음,
+ *     설정의 명단 학년도(newYear.rosterYear)가 실행기 학년도보다 크면 3월 1일 전에는 맞추지 않음(검토 6회차 G5, 아직 배포 전이라 14 그대로)
  */
 export const ROSTER_RUNBOOK_VERSION = 14;
+
+/** 2월에 새 학년도 명단으로 바꾼 뒤 3월 1일 전 실행기 '학생 명단 맞추기' 결과 글 */
+export const ROSTER_WAIT_TEXT = '새 학년도 명단이라 3월 1일 전에는 맞추지 않습니다';
 
 export type TaskKey = 'au' | 'folder' | 'graduates' | 'calendar' | 'duty' | 'roster' | 'center';
 export const TASK_KEYS: TaskKey[] = ['au', 'folder', 'graduates', 'calendar', 'duty', 'roster', 'center'];
@@ -267,18 +271,19 @@ const cleanMails = (xs: unknown): string[] =>
 
 /** 저장된 값 다듬기(모르는 값은 기본값, 꺼짐) */
 /**
- * 저장된 실행기 설정의 실행 프로그램이 지금 앱보다 예전 버전이면 알림 글(자동 작업이 하나라도 켜져 있을 때만, 아니면 undefined).
- * 관리 첫 화면과 실행기 자동 작업 탭에 같은 글을 보인다(검토 5회차 F5)
+ * 저장된 실행기 설정의 실행 프로그램이 지금 앱보다 예전 버전이면 알림 글(아니면 undefined).
+ * 관리 첫 화면 맨 위 막대와 실행기 자동 작업 탭이 같은 글을 보인다(검토 5회차 F5, 6회차 G7).
+ * 관리 첫 화면(onlyWhenOn 기본값)은 자동 작업이 하나라도 켜져 있을 때만, 실행기 탭(onlyWhenOn false)은 켜진 것이 없어도 보인다
  */
-export function oldRunnerText(saved: ITaskConfig | undefined, current: number = GRAPH_RUNBOOK_VERSION): string | undefined {
+export function oldRunnerText(saved: ITaskConfig | undefined, current: number = GRAPH_RUNBOOK_VERSION, onlyWhenOn: boolean = true): string | undefined {
   if (!saved || !saved.features) return undefined;
   const keys = Object.keys(saved.features) as TaskKey[];
-  if (!keys.some((k) => !!saved.features[k] && saved.features[k].on)) return undefined;
+  if (onlyWhenOn && !keys.some((k) => !!saved.features[k] && saved.features[k].on)) return undefined;
   const v = saved.runbookVersion || 0;
   if (v >= current) return undefined;
   const roster = !!saved.features.roster && saved.features.roster.on;
   return (
-    `실행기가 예전 버전입니다(${v ? `v${v}` : '버전 모름'}, 지금 앱은 v${current}). Azure 구독 소유자가 관리 › 실행기 자동 작업에서 '자동 작업 다시 준비하기'를 누르고 저장해 주세요.` +
+    `실행기가 예전 버전입니다(${v ? `v${v}` : '버전 모름'}, 지금 앱은 v${current}). Azure 구독 소유자이면서 전역 관리자인 계정으로 관리 › 실행기 자동 작업에서 '자동 작업 다시 준비하기'를 누르고 저장해 주세요. 그 전에는 새 기능이 동작하지 않습니다.` +
     (roster ? ' 학생 명단 맞추기는 먼저 끄고 저장한 뒤, 다시 준비하고 나서 켭니다.' : '')
   );
 }

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { DefaultButton, IconButton, MessageBar, MessageBarType, SearchBox } from '@fluentui/react';
-import { accountCell, courseListHead, senCopy, showSenColumn } from '../services/accountCells';
+import { accountCell, courseListHead, msCopyDone, senCopy, showSenColumn } from '../services/accountCells';
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph } from '../services/graph';
@@ -401,7 +401,7 @@ function StudentCard(props: {
                 />
               </>
             ) : (
-              <span className={styles.muted}>MS 계정이 명단에 없는 학생입니다.</span>
+              <span className={styles.muted}>학생 명단에 MS 계정이 없습니다.</span>
             )}
           </div>
           {s.senAccount && (
@@ -796,9 +796,7 @@ function CourseDetail(props: {
               props.copy(
                 `${name} MS 계정`,
                 emails.join('; '),
-                `${emails.length}명 MS 계정을 복사했습니다. Teams·Outlook 받는 사람 칸에 붙여 넣을 수 있습니다.${
-                  emails.length < c.students.length ? ` (MS 계정 없는 학생 ${c.students.length - emails.length}명 제외)` : ''
-                }`
+                msCopyDone(emails.length, c.students.length - emails.length)
               )
             }
           />

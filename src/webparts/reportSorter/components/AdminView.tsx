@@ -201,8 +201,9 @@ function when(iso?: string): string {
 }
 
 /** 저장된 실행기가 예전 버전이면 관리 첫 화면 맨 위에 알린다(실행기 탭을 열지 않아도 보이게, 검토 5회차 F5) */
-function OldRunnerBar(props: IProps & { go: () => void }): React.ReactElement | null {
+function OldRunnerBar(props: IProps & { go: () => void; tab: string }): React.ReactElement | null {
   const [text, setText] = React.useState<string | undefined>();
+  // 탭을 바꿀 때마다 다시 읽는다(실행기 탭에서 다시 준비·저장한 뒤 다른 탭으로 오면 막대가 사라지게, 검토 6회차 G7)
   React.useEffect(() => {
     let live = true;
     readJson<ITaskConfig>(props.graph, props.data.settingsLoc, TASK_FILE)
@@ -211,7 +212,7 @@ function OldRunnerBar(props: IProps & { go: () => void }): React.ReactElement | 
     return () => {
       live = false;
     };
-  }, [props.graph, props.data.settingsLoc]);
+  }, [props.graph, props.data.settingsLoc, props.tab]);
   if (!text) return null;
   return (
     <MessageBar
@@ -250,7 +251,8 @@ export function AdminView(props: IProps): React.ReactElement {
           이메일 없는 관리자 항목 {bareAdmins.length}개({bareAdmins.map((p) => p.name).join(', ')})는 이메일이 없어 관리자로 적용되지 않습니다. 담당자·권한 탭의 관리자 &apos;바꾸기&apos;에서 목록으로 다시 지정해 주세요.
         </MessageBar>
       )}
-      <OldRunnerBar {...props} go={() => setTab('runnerTasks')} />
+      {/* 실행기 탭에는 같은 글의 막대가 따로 있어 맨 위 막대는 숨긴다 */}
+      {tab !== 'runnerTasks' && <OldRunnerBar {...props} tab={tab} go={() => setTab('runnerTasks')} />}
       <FeaturePivot
         feature="admin"
         selected={tab}

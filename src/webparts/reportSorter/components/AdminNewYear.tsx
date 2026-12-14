@@ -459,7 +459,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
       // (지금 시트가 같은 학년도 명단일 때만: 지난 학년도 동아리가 새 학년도로 넘어가지 않게)
       const keep = cur && target.sheets[cur] && sheetYear === year ? clubsInStudentSheet(target.sheets[cur]) : undefined;
       // 센스쿨 계정: 올린 칸이 빈 학생은 지금 값을 이어받는다(3월에 받은 아이디가 지워지지 않게).
-      // 같은 학년도면 학번·이름, 다른 학년도면 MS 계정(없으면 이름+생년월일)으로 같은 학생을 찾는다(검토 5회차 F1)
+      // 같은 학년도면 학번·이름, 그다음 '지난 학번'·'지난 계정' 열, MS 계정, 다른 학년도면 이름과 지난 학년으로 같은 학생을 찾는다(검토 6회차 G1)
       const sen = planSenCarry(cur ? target.sheets[cur] : undefined, model.st.list, sheetYear === year);
       const records = studentRecords(model.st.list, keep, sen.senOf);
       const senText = senCarryText(sen);

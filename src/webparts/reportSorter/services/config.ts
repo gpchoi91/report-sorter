@@ -258,7 +258,14 @@ export interface IAppSettings {
   /** 관리자가 고친 설명(처음 화면 타일·기능 안 안내 상자). 기본값과 다른 것만 */
   texts?: ITexts;
   /** 새 학년도 바꾸기 기록(최근 10개, 보관본 위치 포함 → 되돌리기) */
-  newYear?: { history?: INyHistory[] };
+  newYear?: {
+    history?: INyHistory[];
+    /**
+     * 지금 '학생' 시트 명단의 학년도(끝난·되돌리지 않은 가장 최근 '학생 명단' 바꾸기의 학년도, withHistory가 적음).
+     * 실행기 '학생 명단 맞추기'가 읽어 이 값이 실행기 학년도보다 크면(2월에 새 학년도 명단으로 바꿈) 3월 1일 전에는 맞추지 않는다(검토 6회차 G5)
+     */
+    rosterYear?: number;
+  };
   updatedBy?: string;
   updatedAt?: string;
 }
@@ -843,7 +850,7 @@ export function missingDataError(kind: FileKind, where: string, folder?: string)
   const dir = folder || (isTestEnv() ? TEST_DATA_FOLDER : DATA_FOLDER);
   const name = dir.slice(dir.lastIndexOf('/') + 1);
   const e = new Error(
-    `${FILE_LABEL[kind]} 파일을 찾지 못했습니다(${where}). 관리자는 열리는데 선생님만 이 문구가 보이면 '${name}' 폴더의 선생님 그룹 읽기 권한을 확인해 주세요.`
+    `${FILE_LABEL[kind]} 파일을 찾지 못했습니다(${where}). 관리자에게 알려 주세요. 관리자는 열리는데 선생님만 이 글이 보이면 '${name}' 폴더 읽기 권한 문제입니다.`
   ) as Error & { status: number; plain: boolean };
   e.status = 404;
   e.plain = true;

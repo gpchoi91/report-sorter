@@ -1,6 +1,6 @@
 import { loadWorkbook, sheetToRows } from './excelSplit';
 import { CLUB_LIST_SHEET, CLUB_MEMBER_SHEET, CLUB_SHEET, DETAIL_SHEET, IClubInfo, IClubRow, IStudentDetail, clubKey, parseClubList, parseClubs, parseStudentDetails } from './myClass';
-import { colOf, detectKind, hasSenColumn, senColumnHeader, senSheetHeader, targetHeader } from './newYear';
+import { SEN_CLEAR, SEN_PASSWORD_HEAD, colOf, detectKind, hasSenColumn, senColumnHeader, senSheetHeader, senValueOk, targetHeader } from './newYear';
 import { splitClubCell } from './roster';
 
 /**
@@ -197,8 +197,6 @@ export function midUploadFromSheets(sheets: { file: string; sheet: string; rows:
 
 // ---------------------------------------------------------------- 센스쿨 계정(학번·센스쿨 계정 두 칸)
 
-/** 이 글자를 적으면 지금 센스쿨 계정을 지운다(빈 칸은 그대로 둠) */
-const SEN_CLEAR = ['지움', '-'];
 
 export interface ISenRow {
   id: string;
@@ -220,7 +218,7 @@ export function readSenRows(rows: string[][], header?: number): { list: ISenRow[
   if (h < 0) return { list: [], warnings: ["'학번'과 '센스쿨 계정' 머리글을 찾지 못해 건너뛰었습니다."] };
   const H = rows[h];
   const c = { id: colOf(H, 'id'), sen: colOf(H, 'sen'), name: colOf(H, 'name') };
-  if (H.some((x) => /비밀번호|비번|password|pw/i.test(String(x || '').replace(/\s/g, ''))))
+  if (H.some((x) => SEN_PASSWORD_HEAD.test(String(x || '').replace(/\s/g, ''))))
     warnings.push('비밀번호 열은 읽지 않았습니다. 파일에서 그 열을 지우고, 비밀번호는 어디에도 적지 않습니다.');
   const list: ISenRow[] = [];
   const bad: number[] = [];
@@ -253,14 +251,8 @@ export function readSenRows(rows: string[][], header?: number): { list: ISenRow[
   return { list, warnings };
 }
 
-/** 센스쿨 계정 값으로 받을 수 있는지(아이디 하나만: 띄어쓰기·/·:·|·,·; 없음, 비밀번호 낱말 없음) */
-export function senValueOk(v: string): boolean {
-  const t = String(v || '').trim();
-  if (!t) return false;
-  if (/[\s/:|,;\\]/.test(t)) return false;
-  if (/비밀번호|비번|password|passwd/i.test(t)) return false;
-  return true;
-}
+/** 센스쿨 계정 값 검사는 새 학년도 읽기와 같은 함수(newYear.ts, 검토 6회차 G3) */
+export { senValueOk };
 
 export type SenKind = 'change' | 'fill' | 'clear';
 export const SEN_KIND_TEXT: Record<SenKind, string> = { change: '고침', fill: '새로 넣음', clear: '지움' };

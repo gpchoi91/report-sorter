@@ -2106,7 +2106,7 @@ export function licenseNames(u: ICUser, skus: ISaSku[]): string {
 }
 
 /** 결과 엑셀(비밀번호 포함은 받는 사람이 따로 보관) */
-export const PASSWORD_HEADERS = ['이름', '계정(로그인 주소)', '임시 비밀번호', '첫 로그인 때 바꾸기'];
+export const PASSWORD_HEADERS = ['이름', 'MS 계정(로그인 주소)', '임시 비밀번호', '첫 로그인 때 바꾸기'];
 export function passwordRows(list: { name: string; upn: string; password: string }[], force: boolean): string[][] {
   return [PASSWORD_HEADERS.slice()].concat(list.map((p) => [p.name, p.upn, p.password, force ? '예' : '아니요']));
 }

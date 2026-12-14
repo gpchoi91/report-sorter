@@ -466,7 +466,6 @@ export function AdminMidYear(props: {
           if (!gate) throw new SenGateStop();
           const r = await applySenColumn(graph, config, data, props.rosterYear, up.sen, (t) => setBusy(`센스쿨 계정: ${t}`), {
             by: gate.me,
-            me: [data.me.mail || '', data.me.userPrincipalName],
             saveRunning: gate.saveH
           });
           if (r.history) await gate.saveFinal(r.history, r.warnings);
@@ -483,7 +482,8 @@ export function AdminMidYear(props: {
             }
           } else {
             ok = false;
-            lines.push(`센스쿨 계정: ${r.error || '저장하지 못했습니다.'}${r.restored ? ' 학생 통합 자료는 바꾸기 전으로 되돌렸습니다.' : ''}`);
+            // 오류 글에 바뀐 칸 없음·보관본으로 되돌림·보관본 이름이 들어 있다(검토 6회차 G4)
+            lines.push(`센스쿨 계정: ${r.error || '저장하지 못했습니다.'}`);
             if (r.restored === false) stop = true;
           }
           r.warnings.forEach((w) => lines.push(`센스쿨 계정: ${w}`));

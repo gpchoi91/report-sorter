@@ -1169,6 +1169,18 @@ function Is-LegacyRoster($rf) {
   return $false
 }
 
+# roster year marker the app writes on a new year apply (settings newYear.rosterYear); 0 when unknown
+function Roster-Year() {
+  if (-not $script:cfg.settingsFolderId) { return 0 }
+  try {
+    $st = Read-JsonFile $script:cfg.settingsFolderId $FILE_SETTINGS
+    if ($st.missing -or $null -eq $st.body -or $null -eq $st.body.newYear) { return 0 }
+    $v = $st.body.newYear.rosterYear
+    if ($null -eq $v) { return 0 }
+    return [int]$v
+  } catch { return 0 }
+}
+
 function Task-Roster($inp) {
   $rf = $script:cfg.rosterFile
   $ef = $script:cfg.enrollFile
@@ -1178,6 +1190,20 @@ function Task-Roster($inp) {
   $force = $false
   try { if ($inp -and $inp.force -eq $true) { $force = $true } } catch { $force = $false }
   $year = School-Year
+  # the student sheet already holds next year's roster (February): last year's moves must not touch it before March 1
+  $ry = Roster-Year
+  if ($ry -gt $year) {
+    $hist = New-Object System.Collections.ArrayList
+    $prevH = @()
+    try {
+      $prev = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + 'roster.json')
+      if (-not $prev.missing -and $prev.appOnly -and $prev.body.history) { $prevH = @(Prev-History $prev.body) }
+    } catch { $prevH = @() }
+    # one line per wait, not one per day
+    if ($prevH.Count -eq 0 -or [string]$prevH[0].note -ne 'newYearRoster' -or [int]$prevH[0].rosterYear -ne $ry) { [void]$hist.Add(@{ at = (IsoNow); note = 'newYearRoster'; rosterYear = $ry; added = @(); removed = @() }) }
+    foreach ($h in $prevH) { if ($h -and $hist.Count -lt 30) { [void]$hist.Add($h) } }
+    return @{ ok = $true; year = $year; rosterYear = $ry; waitNewYear = $true; added = @(); removed = @(); history = $hist.ToArray() }
+  }
   $today = (Kst).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
   $sheet = Enroll-Sheet $ef $year
   if (-not $sheet) { return @{ ok = $true; year = $year; noSheet = $true; added = @(); removed = @() } }

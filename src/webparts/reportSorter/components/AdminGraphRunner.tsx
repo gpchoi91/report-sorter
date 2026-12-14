@@ -18,6 +18,7 @@ import {
   IRosterFileRef,
   ISchedState,
   ROSTER_RUNBOOK_VERSION,
+  ROSTER_WAIT_TEXT,
   ITaskConfig,
   ITaskOut,
   TASK_FILE,
@@ -26,6 +27,7 @@ import {
   TaskKey,
   cleanTaskConfig,
   dutyErrorText,
+  oldRunnerText,
   dutyLinkSig,
   ensureGraphRunbook,
   ensureSiteGrant,
@@ -492,6 +494,8 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     ((saved.runbookVersion || 0) < ROSTER_RUNBOOK_VERSION || rosterFileMoved);
   // 실행 프로그램이 새 버전이면 '자동 작업 다시 준비하기', 아니면 '켜기/끄기·요일·시각 저장'으로 파일 id를 다시 저장한다(한 막대에 단추 하나만)
   const rosterSaveButton = saved && saved.runbookVersion !== GRAPH_RUNBOOK_VERSION ? '자동 작업 다시 준비하기' : '켜기/끄기·요일·시각 저장';
+  // 관리 첫 화면 막대와 같은 글(켜진 작업이 없어도 이 탭에서는 보임, 검토 6회차 G7). saved가 바뀌면(다시 준비·저장) 저절로 사라진다
+  const oldText = oldRunnerText(saved, GRAPH_RUNBOOK_VERSION, false);
   const rosterMovedText = rosterOld
     ? rosterFileMoved
       ? `학생 명단 맞추기: 실행기에 저장된 학생 파일·시트${
@@ -557,7 +561,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
             )}
             {saved && (
               <div className={styles.muted}>
-                마지막 저장: {saved.savedBy} · {stamp(saved.savedAt)} · 실행 프로그램 v{saved.runbookVersion || '?'}
+                마지막 저장: {saved.savedBy} · {stamp(saved.savedAt)} · 실행 프로그램 {saved.runbookVersion ? `v${saved.runbookVersion}` : '버전 모름'}
                 {saved.runbookVersion !== GRAPH_RUNBOOK_VERSION ? ` (새 버전 v${GRAPH_RUNBOOK_VERSION}: '자동 작업 다시 준비하기'를 눌러 주세요)` : ''}
               </div>
             )}
@@ -593,9 +597,9 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
             )}
           </div>
 
-          {saved && saved.runbookVersion !== GRAPH_RUNBOOK_VERSION && (
+          {oldText && (
             <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
-              실행기가 예전 버전입니다(v{saved.runbookVersion || '?'}). 앱이 새 버전이 되어 실행 프로그램(v{GRAPH_RUNBOOK_VERSION})과 권한을 올려야 합니다. Azure 구독 소유자이면서 전역 관리자인 계정으로 위 &apos;자동 작업 다시 준비하기&apos;를 눌러 주세요. 그 전에는 새 기능(학사력 계정 바로 읽기 등)이 동작하지 않습니다.
+              {oldText}
               {rosterMovedText && <div style={{ marginTop: 4 }}>{rosterMovedText}</div>}
             </MessageBar>
           )}
@@ -902,6 +906,7 @@ export function resultText(k: TaskKey, r: IResult): string {
     const removed = Array.isArray(r.removed) ? r.removed.length : 0;
     const noAcct = Array.isArray(r.noAccount) ? r.noAccount.length : 0;
     if (r.noSheet) return `✔ 학적변동 엑셀에 ${num(r.year)}학년도 시트가 아직 없어 할 일이 없습니다.`;
+    if (r.waitNewYear) return `✔ ${ROSTER_WAIT_TEXT}(학생 시트 ${num(r.rosterYear)}학년도, 실행기 ${num(r.year)}학년도).`;
     if (r.held) {
       const h = r.held as { adds?: number; removes?: number };
       return `✖ 넣기 ${num(h.adds)}명·빼기 ${num(h.removes)}명으로 한꺼번에 많이 바뀌게 되어 아무것도 바꾸지 않고 멈춤(아래 '많아도 반영하기')`;
@@ -959,8 +964,9 @@ function ResultDetail(p: { k: TaskKey; r: IResult }): React.ReactElement | null 
     if (list(r.removed).length) lines.push(`명단에서 뺀 학생: ${list(r.removed).join(', ')}`);
     if (list(r.noAccount).length) lines.push(`학교 계정을 못 찾은 학생: ${list(r.noAccount).join(', ')}(계정을 만든 뒤 학생 통합 자료 '학생' 시트의 'MS 계정' 칸에 적어 주세요)`);
     const hasNow = list(r.added).length + list(r.removed).length > 0;
-    ((Array.isArray(r.history) ? r.history : []) as { at?: string; added?: string[]; removed?: string[] }[]).slice(hasNow ? 1 : 0, hasNow ? 6 : 5).forEach((h) => {
-      if (h && h.at) lines.push(`예전 ${stamp(h.at)}: 넣음 ${list(h.added).join(', ') || '없음'} / 뺌 ${list(h.removed).join(', ') || '없음'}`);
+    ((Array.isArray(r.history) ? r.history : []) as { at?: string; added?: string[]; removed?: string[]; note?: string }[]).slice(hasNow ? 1 : 0, hasNow ? 6 : 5).forEach((h) => {
+      if (h && h.at && h.note === 'newYearRoster') lines.push(`예전 ${stamp(h.at)}: ${ROSTER_WAIT_TEXT}`);
+      else if (h && h.at) lines.push(`예전 ${stamp(h.at)}: 넣음 ${list(h.added).join(', ') || '없음'} / 뺌 ${list(h.removed).join(', ') || '없음'}`);
     });
   }
   if (!lines.length) return null;

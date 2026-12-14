@@ -40,6 +40,11 @@ export function senCopy(list: IAccountRow[]): { text: string; count: number; mis
     text: ids.join('\n'),
     count: ids.length,
     missing,
-    done: `${ids.length}명 센스쿨 계정을 복사했습니다(한 줄에 하나).${missing > 0 ? ` 센스쿨 계정 없는 학생 ${missing}명 제외` : ''}`
+    done: `${ids.length}명 센스쿨 계정을 복사했습니다(한 줄에 하나${missing > 0 ? `, 센스쿨 계정 없는 학생 ${missing}명 제외` : ''}).`
   };
+}
+
+/** 'MS 계정 복사' 끝난 뒤 알림(센스쿨 계정 복사와 같은 모양으로 끝남, 검토 6회차 G10) */
+export function msCopyDone(count: number, missing: number): string {
+  return `${count}명 MS 계정을 복사했습니다(Teams·Outlook 받는 사람 칸에 붙여 넣기${missing > 0 ? `, MS 계정 없는 학생 ${missing}명 제외` : ''}).`;
 }
