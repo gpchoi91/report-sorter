@@ -8,7 +8,9 @@ import { isTestEnv } from '../services/env';
 import { useConfirm } from './Confirm';
 import { Segment } from './LookupView';
 import { exportClasses } from '../services/studentExport';
-import { readAuWant } from '../services/auWant';
+import { IAuRefused, auStudentRe, filterAuStudents, loadTenantAdminIds, readAuWant } from '../services/auWant';
+import { readJson } from '../services/store';
+import { ITaskConfig, TASK_FILE } from '../services/graphRunner';
 import { IAuApplyResult, IAuPlan, IClassWant, ROLES, RoleKey, applyAu, loadAus, planAu, planIsEmpty, resolveIds, roleOf } from '../services/classPassword';
 
 /** 지금 명단(학생 계정·담임 메일)으로 반별 할 일 목록 */
@@ -58,6 +60,8 @@ export function AdminPasswordAu(props: { data: IAppData; graph: Graph }): React.
   const [busy, setBusy] = React.useState<string | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
   const [res, setRes] = React.useState<IAuApplyResult | undefined>();
+  /** 학생 계정 모양이 아니거나 관리자 역할이 있어 관리 단위에 넣지 않은 계정 */
+  const [refused, setRefused] = React.useState<IAuRefused[]>([]);
   const [ask, askEl] = useConfirm();
   const inFlight = React.useRef(false);
   const lock = (v: boolean): void => {
@@ -68,6 +72,7 @@ export function AdminPasswordAu(props: { data: IAppData; graph: Graph }): React.
   React.useEffect(() => {
     setPlan(undefined);
     setRes(undefined);
+    setRefused([]);
   }, [want]);
 
   const check = async (): Promise<IAuPlan | undefined> => {
@@ -75,12 +80,19 @@ export function AdminPasswordAu(props: { data: IAppData; graph: Graph }): React.
     setBusy('관리 단위를 읽는 중...');
     try {
       const now = await loadAus(graph);
+      // 실행기와 같은 학생 계정 모양(실행기 설정에 정한 것, 없으면 기본)
+      const tc = await readJson<ITaskConfig>(graph, data.settingsLoc, TASK_FILE).catch(() => undefined);
+      const studentRe = auStudentRe(tc && tc.studentPattern);
+      const admins = await loadTenantAdminIds(graph);
       const emails: string[] = [];
       want.forEach((w) => w.students.concat(w.teachers).forEach((e) => emails.push(e)));
       const ids = await resolveIds(graph, emails, (d, n) => setBusy(`계정을 찾는 중... (${d}/${n})`));
+      // 학생 계정 모양이 아니거나(선생님·직원 메일이 잘못 들어감) 관리자 역할이 있는 계정은 넣지 않는다(실행기와 같은 규칙)
+      const f = filterAuStudents(want, ids, admins, studentRe);
       // 지금 관리 단위 회원·역할의 주소도 표시용으로
       now.forEach((a) => a.members.forEach((m) => ids[m.upn] === undefined && (ids[m.upn] = m.id)));
-      const p = planAu(want, now, ids, roleOf(role).id);
+      const p = planAu(f.want, now, ids, roleOf(role).id);
+      setRefused(f.refused);
       setPlan(p);
       return p;
     } catch (e) {
@@ -194,6 +206,16 @@ export function AdminPasswordAu(props: { data: IAppData; graph: Graph }): React.
       {plan && plan.duplicates.length > 0 && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 6 } }}>
           같은 반 관리 단위가 둘 이상 있습니다: {plan.duplicates.join(', ')}. 앞의 것만 맞추니, Entra 관리 센터 › 관리 단위에서 나머지를 지워 주세요.
+        </MessageBar>
+      )}
+      {plan && refused.length > 0 && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 6 } }}>
+          학생 명단 계정 칸에 학생 계정이 아닌 주소가 있어 관리 단위에 넣지 않았습니다(그 반은 학생 빼기도 하지 않음):{' '}
+          {refused
+            .slice(0, 30)
+            .map((r) => `${r.grade}-${r.cls} ${r.upn}(${r.why === 'admin' ? '관리자 역할이 있는 계정' : '학생 계정 모양이 아님'})`)
+            .join(', ')}
+          {refused.length > 30 ? ` 외 ${refused.length - 30}명` : ''}. 선생님·직원 계정이 담임 비밀번호 권한 범위에 들어가지 않게 막은 것입니다. 학생 명단의 계정 칸을 고친 뒤 다시 확인해 주세요.
         </MessageBar>
       )}
       {plan && plan.classes.some((c) => c.heldRemove > 0) && (

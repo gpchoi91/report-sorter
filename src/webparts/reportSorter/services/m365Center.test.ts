@@ -60,7 +60,8 @@ import {
   taskErrors,
   tempPassword,
   trimRuns,
-  upsertRun
+  upsertRun,
+  mergeRun
 } from './m365Center';
 
 const COMPONENTS = path.join(__dirname, '../../../../src/webparts/reportSorter/components');
@@ -1154,5 +1155,79 @@ describe('2.3.5 계정을 만든 뒤 메일 그룹 넣기', () => {
     expect(s.split('Connect-ExchangeOnline').length - 1).toBe(2);
     expect(s).toContain("Add-DistributionGroupMember -Identity 'student@x.kr' -Member 'a@x.kr'");
     expect(s).toContain("-Identity 'sync@x.kr' -Member 'b@x.kr'");
+  });
+});
+
+describe('E-1 기록 병합 저장: 긴 작업 중 다른 관리자가 남긴 기록을 지우지 않는다', () => {
+  const other: ICRun = { at: '2026-12-11T00:30:00.000Z', by: '다른관리자', byMail: 'other@school.kr', kind: 'change', summary: '다른 작업', status: 'done', rows: [] };
+  /** 첫 Graph 호출 때 다른 관리자가 기록 파일에 자기 기록을 저장한다 */
+  const withOtherSave = (d: ReturnType<typeof fakeDeps>): void => {
+    const call = d.call;
+    let done = false;
+    d.call = (async (m: string, p: string, b?: unknown) => {
+      if (!done) {
+        done = true;
+        const h = await d.loadHistory();
+        await d.saveHistory({ runs: upsertRun(runsOf(h), other) });
+      }
+      return call(m, p, b);
+    }) as typeof d.call;
+  };
+  it('mergeRun은 같은 at만 바꾸고 다른 기록은 둔다', () => {
+    const mine: ICRun = { ...other, at: '2026-12-11T01:00:00.000Z', byMail: 'me@school.kr', status: 'running' };
+    const out = mergeRun([other, mine], { ...mine, status: 'done' });
+    expect(out.map((r) => [r.at, r.status])).toEqual([
+      [mine.at, 'done'],
+      [other.at, 'done']
+    ]);
+  });
+  it('바꾸기(applyCenterPlan): 끝 저장에 다른 관리자의 기록이 남는다', async () => {
+    const t = tasks({ contact: { department: '연구부' } });
+    const d = fakeDeps();
+    withOtherSave(d);
+    const r = await applyCenterPlan(d, buildCenterPlan([u('a'), u('b')], t, ctx()), t, { summary: 's' });
+    const last = d.saved[d.saved.length - 1].runs;
+    expect(last.map((x) => x.at)).toContain(other.at);
+    expect(last.find((x) => x.at === r.run.at)!.status).toBe('done');
+  });
+  it('계정 만들기(createCenterUsers)·그룹 만들기·그룹 지우기도 같다', async () => {
+    const o = { domain: 'school.kr', licenses: [], groups: [], password: { mode: 'random' as const, force: true } };
+    let d = fakeDeps();
+    withOtherSave(d);
+    await createCenterUsers(d, [{ name: '새사람', local: 'new1' }], o, { groups: {}, skus: [] });
+    expect(d.saved[d.saved.length - 1].runs.map((x) => x.at)).toContain(other.at);
+    d = fakeDeps();
+    withOtherSave(d);
+    await createCenterGroup(d, { kind: 'security', name: '새 그룹', alias: 'newg' }, [{ id: 'a', name: 'A', upn: 'a@school.kr' }]);
+    expect(d.saved[d.saved.length - 1].runs.map((x) => x.at)).toContain(other.at);
+    d = fakeDeps();
+    withOtherSave(d);
+    await deleteCenterGroup(d, { id: 'g9', displayName: '지울 그룹', securityEnabled: true, mailEnabled: false, groupTypes: [] } as ICGroup);
+    expect(d.saved[d.saved.length - 1].runs.map((x) => x.at)).toContain(other.at);
+  });
+  it('되돌리기 끝 저장도 최신 기록에 이 기록만 바꿔 넣는다', async () => {
+    const t = tasks({ contact: { department: '연구부' } });
+    const d = fakeDeps({ get: () => ({ id: 'a', department: '연구부' }) });
+    const r = await applyCenterPlan(d, buildCenterPlan([u('a')], t, ctx()), t, { summary: 's' });
+    withOtherSave(d);
+    await rollbackCenterRun(d, r.run.at);
+    const last = d.saved[d.saved.length - 1].runs;
+    expect(last.map((x) => x.at)).toContain(other.at);
+    expect(last.find((x) => x.at === r.run.at)!.rollingBack).toBeUndefined();
+  });
+  it('최신 기록을 다시 읽지 못하면 옛 목록으로 덮어쓰지 않는다(끝 저장 실패로 알림)', async () => {
+    const t = tasks({ contact: { department: '연구부' } });
+    const d = fakeDeps();
+    let reads = 0;
+    const load = d.loadHistory;
+    d.loadHistory = async () => {
+      if (++reads > 1) throw err(503, 'read');
+      return load();
+    };
+    const r = await applyCenterPlan(d, buildCenterPlan([u('a')], t, ctx()), t, { summary: 's' });
+    expect(r.saveFailed).toBe(true);
+    // 처음 '하는 중' 기록만 저장됨
+    expect(d.saved).toHaveLength(1);
+    expect(d.saved[0].runs[0].status).toBe('running');
   });
 });

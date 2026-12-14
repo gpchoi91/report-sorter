@@ -71,6 +71,8 @@ export interface IEaItem {
   since?: string;
   /** 이 날부터 삭제 가능(YYYY-MM-DD) */
   deleteFrom?: string;
+  /** 막은 날을 몰라 삭제를 미룸(관리센터 기록도, 표시 파일에 남긴 날도 없음) */
+  blockUnknown?: boolean;
   /** 이 할 일이 나온 학적변동 줄의 markKey('이미 처리함' 표시용) */
   mark?: string;
   /** 지난 학년도 기록에서 넘어온 할 일이면 그 학년도 */
@@ -95,6 +97,8 @@ export interface IEaInput {
   done?: string[];
   /** 반 그룹의 사용자 회원(그룹 id → 사용자 id). 읽은 그룹만 들어 있고, 없으면 회원 확인을 건너뛴다(1.90.1) */
   members?: { [groupId: string]: string[] | undefined };
+  /** 표시 파일에 따로 남긴 막은 날(user id → ISO, 관리센터 기록이 잘려도 남음). enrollMarks.blocked */
+  blockedSeen?: { [userId: string]: string };
 }
 
 const lower = (s?: unknown): string => String(s || '').trim().toLowerCase();
@@ -200,6 +204,46 @@ export function blockedAt(runs: ICRun[], userId: string, test?: boolean): string
     });
   });
   return at;
+}
+
+/**
+ * 이 계정을 막은 때: 관리센터 기록(blockedAt)과 표시 파일에 남긴 날(blockedSeen) 중 늦은 것.
+ * 남긴 날이 그 뒤 앱으로 로그인을 푼 때(allowedAt)보다 앞이면 옛 막기라 버린다. 모르면 undefined(삭제 보류)
+ */
+export function blockedSince(inp: Pick<IEaInput, 'runs' | 'test' | 'blockedSeen'>, userId: string): string | undefined {
+  const run = blockedAt(inp.runs, userId, inp.test);
+  let seen = inp.blockedSeen && inp.blockedSeen[userId];
+  const al = allowedAt(inp.runs, userId, inp.test);
+  if (seen && al && al > seen) seen = undefined;
+  if (seen && isNaN(Date.parse(seen))) seen = undefined;
+  if (run && seen) return run > seen ? run : seen;
+  return run || seen;
+}
+
+/**
+ * 표시 파일의 막은 날(blocked) 맞추기: 삭제를 기다리는 계정(막힘)마다 아직 없으면 남기고(관리센터 기록의 막은 날, 없으면 지금),
+ * 다시 로그인되는 계정은 지운다(다음에 막으면 새로 셈). 기록이 20개로 잘려도 막은 날을 잃지 않게 한다.
+ */
+export function blockedSeenChanges(items: IEaItem[], inp: Pick<IEaInput, 'runs' | 'test' | 'users' | 'blockedSeen'>, nowIso: string): { add: { [userId: string]: string }; remove: string[] } {
+  const seen = inp.blockedSeen || {};
+  const add: { [userId: string]: string } = {};
+  items.forEach((x) => {
+    if ((x.action !== 'delete' && x.action !== 'wait') || x.source !== 'enroll' || !x.user || enabled(x.user)) return;
+    const id = x.user.id;
+    const run = blockedAt(inp.runs, id, inp.test);
+    const cur = seen[id];
+    const al = allowedAt(inp.runs, id, inp.test);
+    // 이미 남긴 날이 있고 그 뒤 푼 기록이 없으면 그대로(앞당기거나 늦추지 않음)
+    if (cur && !(al && al > cur)) return;
+    add[id] = run && !(al && al > run) ? run : nowIso;
+  });
+  const remove = Object.keys(seen).filter((id) => {
+    const u = inp.users.find((x) => x.id === id);
+    return !!u && enabled(u);
+  });
+  // 푼 뒤 다시 막혀 새로 남길 것은 지우고 다시 더한다
+  Object.keys(add).forEach((id) => seen[id] !== undefined && remove.indexOf(id) < 0 && remove.push(id));
+  return { add, remove };
 }
 
 /** 직접 받은 라이선스(그룹으로 받은 것은 개인에게서 뺄 수 없음) */
@@ -312,12 +356,13 @@ export function latestRows(rows: IEaRow[]): { [key: string]: IEaRow } {
   return last;
 }
 
-/** 표시 파일에서 '다른 주소로 만든 계정' 모으기: 열쇠 앞 두 칸(학번|이름) → upn */
+/** 표시 파일에서 '다른 주소로 만든 계정' 모으기: 열쇠 앞 두 칸(학번|이름) → upn(학생 계정 모양만) */
 export function aliasesOf(marks: { [key: string]: { upn?: string } } | undefined): { [studentKey: string]: string } {
   const out: { [k: string]: string } = {};
   Object.keys(marks || {}).forEach((k) => {
     const m = marks![k];
-    if (m && m.upn) out[k.split('|').slice(0, 2).join('|')] = m.upn;
+    // 학생 계정 모양인 주소만(선생님·관리자 계정이 막기·삭제 대상이 되지 않게)
+    if (m && typeof m.upn === 'string' && isStudentUpn(m.upn)) out[k.split('|').slice(0, 2).join('|')] = m.upn;
   });
   return out;
 }
@@ -387,7 +432,9 @@ export function enrollTodo(inp: IEaInput): IEaItem[] {
       const cands = ix.byId[id] || [];
       // 다른 주소로 만든 계정(표시에 적힌 주소)도 같은 학생 계정으로 본다
       const alias = inp.aliases && inp.aliases[`${id}|${nameOf(name)}`];
-      const same = pickSame(cands, name, want) || (alias ? inp.users.find((u) => lower(u.userPrincipalName) === lower(alias)) : undefined);
+      // 별칭도 학생 계정 모양일 때만(표시 파일이 잘못되거나 고쳐져도 선생님·관리자 계정을 막기·삭제 대상으로 잡지 않게)
+      const same =
+        pickSame(cands, name, want) || (alias && isStudentUpn(alias) ? inp.users.find((u) => isStudentUpn(u.userPrincipalName) && lower(u.userPrincipalName) === lower(alias)) : undefined);
       const twins = cands.filter((u) => sameName(u, name));
       const more = twins.length > 1 ? `같은 학번·이름 계정이 ${twins.length}개입니다(${twins.map((u) => u.userPrincipalName).join(', ')}). 나머지 계정도 확인해 주세요.` : undefined;
       const base = { key: `e:${k}`, id, name, kind: r.kind, grade: p.grade, cls: p.cls, source: 'enroll' as const, mark: markKey(r), year: r.year };
@@ -443,12 +490,25 @@ export function enrollTodo(inp: IEaInput): IEaItem[] {
         out.push({ ...base, date, action: 'block', user: same, note: [enabled(same) ? '' : '로그인은 막혀 있지만 라이선스가 남아 있습니다.', more || ''].filter((x) => !!x).join(' ') || undefined });
         return;
       }
-      // 30일은 막은 날과 전출일 중 늦은 날부터(휴학으로 먼저 막아 둔 학생이 전출하면 전출일부터)
-      const b = blockedAt(inp.runs, same.id, inp.test);
+      // 30일은 막은 날과 전출일 중 늦은 날부터(휴학으로 먼저 막아 둔 학생이 전출하면 전출일부터).
+      // 막은 날은 관리센터 기록과 표시 파일에 남긴 날 중 늦은 것. 둘 다 없으면(기록이 잘렸거나 관리 센터에서 직접 막음)
+      // 전출일로 앞당겨 세지 않고 삭제를 미룬다(이 화면이 막힌 것을 처음 본 날을 남기면 그날부터 셈)
+      const b = blockedSince(inp, same.id);
+      if (!b) {
+        out.push({
+          ...base,
+          date,
+          action: 'wait',
+          user: same,
+          blockUnknown: true,
+          note: ['막은 날을 몰라 아직 지우지 않습니다. 관리자가 이 화면을 열면 막힌 것을 처음 본 날을 남기고, 그날부터 30일 뒤에 지울 수 있습니다.', more].filter((x) => !!x).join(' ')
+        });
+        return;
+      }
       const outAt = `${date}T00:00:00.000Z`;
-      const since = b && b > outAt ? b : outAt;
+      const since = b > outAt ? b : outAt;
       const from = Date.parse(since) + DELETE_WAIT_DAYS * DAY;
-      const why = b ? undefined : '관리센터에서 막은 기록이 없어 전출·자퇴일부터 셉니다.';
+      const why = blockedAt(inp.runs, same.id, inp.test) ? undefined : '관리센터 기록이 없어 앱이 막힌 것을 처음 본 날부터 셉니다.';
       out.push({ ...base, date, action: from <= inp.now ? 'delete' : 'wait', user: same, since, deleteFrom: isoDay(from), note: [why, more].filter((x) => !!x).join(' ') || undefined });
     });
   // 가장 나중 줄을 정한 뒤에 뺀다(표시한 줄 때문에 앞 줄이 되살아나지 않게)
