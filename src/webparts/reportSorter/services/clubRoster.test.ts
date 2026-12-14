@@ -91,7 +91,7 @@ describe('동아리 칸: 쓸 칸 계산', () => {
 /** usedRange 읽기와 range PATCH(와 시트 보호)만 흉내 내는 Graph */
 function fakeGraph(
   rows: (string | number)[][],
-  opt: { protected?: boolean; patchStatus?: number } = {}
+  opt: { protected?: boolean; patchStatus?: number; unprotectError?: Error } = {}
 ): { graph: Graph; patches: { addr: string; values: string[][] }[]; rows: (string | number)[][]; log: string[] } {
   const patches: { addr: string; values: string[][] }[] = [];
   const log: string[] = [];
@@ -105,6 +105,7 @@ function fakeGraph(
       if (/\/protection$/.test(path)) return { protected: prot, options: { allowFormatCells: true } };
       if (/\/protection\/unprotect$/.test(path)) {
         log.push('unprotect');
+        if (opt.unprotectError) throw opt.unprotectError;
         prot = false;
         return {};
       }
@@ -211,6 +212,31 @@ describe('동아리 칸: 학생 통합 자료에 쓰기', () => {
     expect(base.members).toEqual([]);
     expect(base.warnings.join(' ')).toContain("'동아리' 열");
     await expect(r.write(base, [{ id: '10101', name: '가', club: '축구부' }])).rejects.toThrow("'동아리' 열");
+  });
+
+  it('보호를 풀 권한이 없으면(403) 암호 안내가 아니라 편집 권한 안내, 암호(400)면 암호 안내(검토 2회차 Y6)', async () => {
+    const w = [{ id: '10101', name: '가', club: '독서부' }];
+    const f403 = fakeGraph(sheet(), { protected: true, unprotectError: Object.assign(new Error('거부'), { status: 403 }) });
+    const r403 = studentClubRoster(f403.graph, DEFAULT_CONFIG, data, new Date(2026, 5, 1));
+    const e403 = (await r403.write(await r403.read(), w).catch((x: Error) => x)) as Error;
+    expect(e403.message).toContain('편집 권한');
+    expect(e403.message).not.toContain('암호');
+    const f400 = fakeGraph(sheet(), { protected: true, unprotectError: Object.assign(new Error('암호'), { status: 400 }) });
+    const r400 = studentClubRoster(f400.graph, DEFAULT_CONFIG, data, new Date(2026, 5, 1));
+    await expect(r400.write(await r400.read(), w)).rejects.toThrow('암호로 보호');
+    // 테스트 보호(testGuard)는 그 안내 그대로
+    const tg = Object.assign(new Error('테스트 폴더 밖이라 막았습니다'), { status: 403, code: 'testGuard' });
+    const ftg = fakeGraph(sheet(), { protected: true, unprotectError: tg });
+    const rtg = studentClubRoster(ftg.graph, DEFAULT_CONFIG, data, new Date(2026, 5, 1));
+    await expect(rtg.write(await rtg.read(), w)).rejects.toBe(tg);
+  });
+
+  it('기록이 없어도 학생 통합 자료 수강 시트가 지난 학년도면 시트 학년도는 지난 학년도(검토 2회차 Y1)', () => {
+    const f = fakeGraph(sheet());
+    const r = studentClubRoster(f.graph, DEFAULT_CONFIG, { rosterDriveId: 'd', settings: {}, rosterYear: 2026 } as never, new Date(2027, 2, 10));
+    expect(r.year).toBe(2026);
+    const r2 = studentClubRoster(f.graph, DEFAULT_CONFIG, { rosterDriveId: 'd', settings: {} } as never, new Date(2027, 2, 10));
+    expect(r2.year).toBe(2027);
   });
 
   it('3·4월에 아직 새 명단을 올리지 않았으면 시트 학년도는 지난 학년도', () => {

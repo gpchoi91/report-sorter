@@ -273,7 +273,7 @@ export function studentClubRoster(
           });
         });
       } catch (e) {
-        if (isStatus(e, 403) || isStatus(e, 401))
+        if ((isStatus(e, 403) || isStatus(e, 401)) && (e as { code?: string }).code !== 'testGuard')
           throw new Error(`${FILE_LABEL.roster} 파일을 고칠 권한이 없어 동아리를 저장하지 못했습니다. 이 일을 하려면 '${FILE_LABEL.roster}' 파일 편집 권한이 있어야 합니다(관리자에게 부탁해 주세요).`);
         throw e;
       }

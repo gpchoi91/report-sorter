@@ -946,7 +946,7 @@ export function inWorkbookSession<T>(graph: unknown, driveId: string, itemId: st
 
 /**
  * 엑셀 시트(wsUrl: .../workbook/worksheets/{id}) 보호가 암호 없이 걸려 있으면 잠깐 풀고 fn을 한 뒤 같은 보호를 다시 건다.
- * 암호로 보호되어 있으면 알기 쉬운 오류. 다시 걸지 못하면 onWarn으로 알린다(학적변동·새 학년도 바꾸기·동아리 칸이 같이 씀)
+ * 암호로 보호되어 있으면(400) 알기 쉬운 오류, 권한 없음(403)은 상태를 그대로 둔 채 다시 던진다. 다시 걸지 못하면 onWarn으로 알린다(학적변동·새 학년도 바꾸기·동아리 칸이 같이 씀)
  */
 export async function withSheetUnprotected<T>(graph: Pick<Graph, 'call'>, wsUrl: string, sheet: string, fn: () => Promise<T>, onWarn?: (text: string) => void): Promise<T> {
   const prot = await graph.call<{ protected: boolean; options?: Record<string, unknown> }>('GET', `${wsUrl}/protection`).catch(() => undefined);
@@ -954,7 +954,9 @@ export async function withSheetUnprotected<T>(graph: Pick<Graph, 'call'>, wsUrl:
   try {
     await graph.call('POST', `${wsUrl}/protection/unprotect`, {});
   } catch (e) {
-    if (isStatus(e, 400) || isStatus(e, 403)) throw new Error(`'${sheet}' 시트가 암호로 보호되어 있어 바꿀 수 없습니다. 엑셀에서 시트 보호를 푼 뒤 다시 해 주세요.`);
+    // 암호 보호(400)만 그 뜻으로 알린다. 권한 없음(403)·테스트 보호(testGuard)는 상태 그대로 넘겨 부른 쪽이 알맞게 알리게 한다
+    const code = e && typeof e === 'object' ? (e as { code?: string }).code : undefined;
+    if (code !== 'testGuard' && isStatus(e, 400)) throw new Error(`'${sheet}' 시트가 암호로 보호되어 있어 바꿀 수 없습니다. 엑셀에서 시트 보호를 푼 뒤 다시 해 주세요.`);
     throw e;
   }
   try {
