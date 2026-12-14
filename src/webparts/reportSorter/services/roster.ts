@@ -70,16 +70,41 @@ export function joinClubCell(clubs: string[]): string {
   return splitClubCell(clubs.join(',')).join(', ');
 }
 
+/** '학생' 시트 머리글 줄(parseStudents와 같은 방법, 없으면 -1) */
+function studentHeaderRow(rows: Cell[][]): number {
+  let h = findHeaderRow(rows, ['학년', '반', '번호', '이름']);
+  if (h < 0) h = findHeaderRow(rows, ['학년', '반', '번호', '성명']);
+  if (h < 0) h = findHeaderRow(rows, ['학번', '이름']);
+  if (h < 0) h = findHeaderRow(rows, ['학번', '성명']);
+  return h;
+}
+
+const STUDENT_MAIL_HEAD = ['계정', '이메일', '학생 계정', '메일'];
+const STUDENT_CLUB_HEAD = ['동아리', '동아리명'];
+
+/**
+ * '학생' 시트에서 읽기는 되지만 알릴 것(막지 않음): 계정·동아리 열을 찾지 못함('MS 계정'처럼 머리글 이름이 바뀐 경우).
+ * 머리글을 못 찾으면 빈 목록(그때는 parseStudents가 오류)
+ */
+export function studentSheetWarnings(rows: Cell[][]): string[] {
+  const h = studentHeaderRow(rows);
+  if (h < 0) return [];
+  const header = rows[h];
+  const out: string[] = [];
+  if (colIndex(header, ...STUDENT_MAIL_HEAD) < 0)
+    out.push(`'계정' 열을 찾지 못해 학생 계정 주소가 모두 빈칸으로 보입니다. 머리글 이름을 '계정'으로 고쳐 주세요.`);
+  if (colIndex(header, ...STUDENT_CLUB_HEAD) < 0)
+    out.push(`'동아리' 열을 찾지 못해 동아리가 모두 빈칸으로 보이고 앱에서 동아리를 저장할 수 없습니다. 머리글에 '동아리' 열을 더하거나 이름을 '동아리'로 고쳐 주세요.`);
+  return out;
+}
+
 /**
  * '학생' 시트: 학번 | 학년 | 반 | 번호 | 이름 | 계정 | 동아리 | 비고(학번·동아리·비고는 없어도 됨).
  * 학년·반·번호가 비었으면 학번 5자리(10101)로 채운다. 빈 줄·학년·반·번호를 알 수 없는 줄은 건너뛴다.
  * 계정·동아리가 빈 학생은 email·club 없이 넣는다(계정이 아직 없는 전입생, 동아리를 정하기 전).
  */
 export function parseStudents(rows: Cell[][]): IStudent[] {
-  let h = findHeaderRow(rows, ['학년', '반', '번호', '이름']);
-  if (h < 0) h = findHeaderRow(rows, ['학년', '반', '번호', '성명']);
-  if (h < 0) h = findHeaderRow(rows, ['학번', '이름']);
-  if (h < 0) h = findHeaderRow(rows, ['학번', '성명']);
+  const h = studentHeaderRow(rows);
   if (h < 0) throw new Error("'학년·반·번호·이름'(또는 '학번·이름') 머리글을 찾지 못했습니다. 머리글 이름을 확인해 주세요.");
   const header = rows[h];
   const ii = colIndex(header, '학번');
@@ -87,8 +112,8 @@ export function parseStudents(rows: Cell[][]): IStudent[] {
   const ci = colIndex(header, '반');
   const ni = colIndex(header, '번호');
   const nm = colIndex(header, '이름', '성명');
-  const ei = colIndex(header, '계정', '이메일', '학생 계정', '메일');
-  const ki = colIndex(header, '동아리', '동아리명');
+  const ei = colIndex(header, ...STUDENT_MAIL_HEAD);
+  const ki = colIndex(header, ...STUDENT_CLUB_HEAD);
   const at = (row: Cell[], i: number): Cell => (i >= 0 ? row[i] : undefined);
   const out: IStudent[] = [];
   for (let r = h + 1; r < rows.length; r++) {

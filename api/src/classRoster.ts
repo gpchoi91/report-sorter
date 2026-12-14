@@ -1,4 +1,4 @@
-import { ICtx } from './context';
+import { ICtx, needRoster } from './context';
 import { IStudent, currentSchoolYear, toStudentId } from '../../src/webparts/reportSorter/services/classify';
 import { IEnrollMove, IStudentDetail, applyEnrollment, foundKey, guessStudentUpn, isActive, mergeClassStudents, rosterYearOf, withFoundAccounts } from '../../src/webparts/reportSorter/services/myClass';
 import { readDetail } from '../../src/webparts/reportSorter/services/myClassStore';
@@ -19,6 +19,8 @@ export interface IRosterStudent extends IStudent {
  * 상세·학적변동·계정 찾기가 실패해도 계정 명단만으로 돌려준다(notes에 이유).
  */
 export async function classRoster(ctx: ICtx, grade: number, cls: number): Promise<{ list: IRosterStudent[]; notes: string[] }> {
+  // 학생 통합 자료를 읽지 못해 명단이 비었으면 빈 반 대신 까닭을 알린다
+  needRoster(ctx);
   const notes: string[] = [];
   const ry = rosterYearOf(historyOf(ctx.data.settings), currentSchoolYear());
   let details: IStudentDetail[] | undefined;

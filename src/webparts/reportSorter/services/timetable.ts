@@ -202,8 +202,21 @@ export function buildTimetable(courseRows: Cell[][], enrollRows: Cell[][], roste
   };
   const warnings: string[] = [];
 
-  const emailOf: { [id: string]: string | undefined } = {};
-  for (const s of roster) emailOf[toStudentId(s)] = s.email;
+  // 학번 → 학생 시트의 이름·계정. 수강 줄의 이름과 같을 때만 계정을 붙인다(번호가 밀린 줄에 남의 계정이 붙지 않게)
+  const rosterOf: { [id: string]: { name: string; email?: string } } = {};
+  for (const s of roster) rosterOf[toStudentId(s)] = { name: s.name, email: s.email };
+  const sq = (v: string): string => v.replace(/\s/g, '');
+  /** 학번이 학생 시트에 있는데 이름이 달라 계정을 붙이지 않은 학생 */
+  const nameDiff: string[] = [];
+  const emailOf = (id: string, name: string): string | undefined => {
+    const r = rosterOf[id];
+    if (!r) return undefined;
+    if (sq(r.name) !== sq(name)) {
+      if (nameDiff.indexOf(id) < 0) nameDiff.push(id);
+      return undefined;
+    }
+    return r.email;
+  };
 
   const byId: { [id: string]: ITTStudent } = {};
   const students: ITTStudent[] = [];
@@ -213,7 +226,7 @@ export function buildTimetable(courseRows: Cell[][], enrollRows: Cell[][], roste
     const id = toStudentId({ grade, cls, num: n });
     let s = byId[id];
     if (!s) {
-      s = { id, grade, cls, num: n, name, email: emailOf[id], courses: [] };
+      s = { id, grade, cls, num: n, name, email: emailOf(id, name), courses: [] };
       byId[id] = s;
       students.push(s);
     } else if (s.name.replace(/\s/g, '') !== name.replace(/\s/g, '')) {
@@ -288,6 +301,12 @@ export function buildTimetable(courseRows: Cell[][], enrollRows: Cell[][], roste
   }
 
   const dupIds = Object.keys(dupNames).sort();
+  if (nameDiff.length)
+    warnings.push(
+      `수강 시트와 학생 시트에서 같은 학번인데 이름이 다른 학생이 ${nameDiff.length}명 있습니다(학번 ${nameDiff.slice(0, 5).join(', ')}${
+        nameDiff.length > 5 ? ' 등' : ''
+      }). 다른 학생의 계정이 붙지 않도록 이 학생들은 계정 없이 보입니다. 두 시트의 번호·이름을 확인해 주세요.`
+    );
   if (dupIds.length) {
     const sample = dupIds.slice(0, 5).map((id) => `${id}(${dupNames[id].join('·')})`);
     warnings.push(

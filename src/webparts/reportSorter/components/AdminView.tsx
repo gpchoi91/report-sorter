@@ -45,7 +45,7 @@ import { Graph, friendlyError } from '../services/graph';
 import { isTestEnv } from '../services/env';
 import { shortName } from '../services/classify';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
-import { parseHomerooms, parseStudents } from '../services/roster';
+import { parseHomerooms, parseStudents, studentSheetWarnings } from '../services/roster';
 import { parseSchedule } from '../services/schedule';
 import { buildTimetable } from '../services/timetable';
 import { EnrollmentStore } from '../services/enrollment';
@@ -1184,7 +1184,11 @@ function FilesTab(props: IProps): React.ReactElement {
           const en = rowsOf('enroll');
           const noMail = stu.filter((x) => !x.email).length;
           const club = stu.filter((x) => !!x.club).length;
-          text = `정상: 담임 ${hr.length}명, 학생 ${stu.length}명(계정 빈칸 ${noMail}명, 동아리 적힌 학생 ${club}명), 수강 시트 ${Math.max(0, en.filter((r) => r.some((v) => String(v).trim())).length - 1)}줄`;
+          // '계정'·'동아리' 열이 없으면 읽기는 되지만 계정·동아리가 비어 보이므로 함께 알린다
+          const headWarn = studentSheetWarnings(rowsOf('student'));
+          text = `정상: 담임 ${hr.length}명, 학생 ${stu.length}명(계정 빈칸 ${noMail}명, 동아리 적힌 학생 ${club}명), 수강 시트 ${Math.max(0, en.filter((r) => r.some((v) => String(v).trim())).length - 1)}줄${
+            headWarn.length ? `. 알림: ${headWarn.join(' ')}` : ''
+          }`;
         } else {
           // 선생님 통합 자료: 담당 수업, 교사·학급 시간표
           const course = rowsOf('course');

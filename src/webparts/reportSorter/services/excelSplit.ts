@@ -189,8 +189,9 @@ export function cellText(v: ExcelJSType.CellValue): string {
     if (v instanceof Date) return dateText(v);
     const o = v as unknown as Record<string, unknown>;
     if (Array.isArray(o.richText)) return (o.richText as { text: string }[]).map((t) => t.text).join('');
-    if (o.text !== undefined) return String(o.text);
-    if (o.result !== undefined) return String(o.result);
+    // 링크 칸의 글자가 서식 있는 글자(richText)이거나 수식 결과면 한 번 더 푼다('[object Object]'가 되지 않게)
+    if (o.text !== undefined) return o.text !== null && typeof o.text === 'object' ? cellText(o.text as ExcelJSType.CellValue) : String(o.text);
+    if (o.result !== undefined) return o.result !== null && typeof o.result === 'object' ? cellText(o.result as ExcelJSType.CellValue) : String(o.result);
     if (o.hyperlink !== undefined) return String(o.hyperlink);
     return '';
   }

@@ -573,3 +573,22 @@ test('Claude 커넥터: 관리자는 고르고, 거절하면 코드 없음', asy
     assert.equal(new URL(d.redirect).searchParams.get('error'), 'access_denied');
   }, 'admin');
 });
+
+test('학생 통합 자료를 읽지 못했으면 학생·담임·우리 반은 빈 결과 대신 까닭(503)', async () => {
+  const ctx = {
+    keyRole: 'teacher',
+    access: { admin: false, myClasses: [], myHomerooms: [] },
+    data: { settings: {}, students: [], homerooms: [], rosterError: '학생 통합 자료 파일을 읽지 못했습니다. 시트 없음' }
+  } as unknown as ICtx;
+  for (const name of ['students', 'homerooms', 'my-class']) {
+    await assert.rejects(
+      () => findOp(name)!.run(ctx, { q: '김' }),
+      (e: Error & { status?: number }) => e.status === 503 && /학생 통합 자료를 읽지 못해/.test(e.message),
+      name
+    );
+  }
+  assert.throws(() => pickHomeroom(ctx, ''), /학생 통합 자료를 읽지 못해/);
+  // 명단을 읽었으면(오류 없음) 빈 결과는 그대로
+  const ok = { ...ctx, data: { ...(ctx as unknown as { data: object }).data, rosterError: undefined } } as unknown as ICtx;
+  assert.deepEqual(await findOp('students')!.run(ok, { q: '김' }), []);
+});

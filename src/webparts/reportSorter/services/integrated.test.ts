@@ -1,7 +1,8 @@
-import { parseHomerooms, parseStudents } from './roster';
+import { parseHomerooms, parseStudents, studentSheetWarnings } from './roster';
+import { cellText } from './excelSplit';
 import { buildTimetable } from './timetable';
-import { detectKind, putClubsInRecords, studentRecords, readStudents } from './newYear';
-import { DEFAULT_CONFIG, missingSheetText, sheetOf, sheetParse } from './config';
+import { clubsInStudentSheet, detectKind, fillBlankClubs, putClubsInRecords, studentRecords, readStudents } from './newYear';
+import { DEFAULT_CONFIG, LEGACY_CONFIG_VALUES, enrollSheetOf, enrollSheetWarning, missingConfiguredSheetText, missingSheetText, sheetOf, sheetParse } from './config';
 
 /** 학생 통합 자료 '학생' 시트(작성 방법 줄이 위에 있어도 머리글을 찾는다) */
 const STUDENT = [
@@ -75,6 +76,44 @@ describe('통합 자료: 담당 수업(선생님 통합 자료)과 수강(학생
     expect(tt.byId['20101'].email).toBe('26_20101@x');
     expect(tt.emptyRows).toBe(2);
   });
+
+  it('수강 줄 이름이 학생 시트와 다르면(번호가 밀림) 그 학번 계정을 붙이지 않고 학번만 알린다', () => {
+    const moved = enroll.map((r, i) => (i === 1 || i === 2 ? r.map((v, j) => (j === 5 ? '홍길' : v)) : r));
+    const tt = buildTimetable(course, moved, parseStudents(STUDENT));
+    expect(tt.byId['20101'].email).toBeUndefined();
+    const w = tt.warnings.join(' ');
+    expect(w).toContain('20101');
+    expect(w).not.toContain('박다');
+  });
+});
+
+describe('통합 자료: 읽기 점검(리뷰 R1·R5·R7·R9)', () => {
+  it('하이퍼링크 칸의 글자가 서식 있는 글자여도 글자로 읽는다', () => {
+    expect(cellText({ text: { richText: [{ text: '26_' }, { text: '10101@x' }] }, hyperlink: 'mailto:26_10101@x' } as never)).toBe('26_10101@x');
+    expect(cellText({ formula: 'A1', result: { richText: [{ text: '가' }] } } as never)).toBe('가');
+  });
+
+  it("'학생' 시트에 계정·동아리 열이 없으면 알린다(읽기는 그대로)", () => {
+    const w = studentSheetWarnings([['학번', '학년', '반', '번호', '이름', 'MS 계정'], ['10101', 1, 1, 1, '가', 'a@x']]);
+    expect(w.length).toBe(2);
+    expect(w[0]).toContain("'계정' 열");
+    expect(w[1]).toContain("'동아리' 열");
+    expect(studentSheetWarnings(STUDENT)).toEqual([]);
+  });
+
+  it('수강으로 시작하는 시트가 여럿이면 늘 파일에서 맨 앞 시트를 읽고 알린다', () => {
+    const names = ['학생', '수강(2학기)', '수강(1학기)'];
+    expect(enrollSheetOf(DEFAULT_CONFIG, names)).toBe('수강(2학기)');
+    expect(enrollSheetWarning(DEFAULT_CONFIG, names)).toContain("'수강(2학기)'");
+    expect(enrollSheetWarning(DEFAULT_CONFIG, ['수강', '수강(보관)'])).toBeUndefined();
+  });
+
+  it('옛 파일 링크가 남아 있으면 다시 연결하라고 알린다', () => {
+    const settings = { files: { roster: 'https://x/옛 명단.xlsx' } } as never;
+    expect(missingConfiguredSheetText(DEFAULT_CONFIG, settings, 'student', ['담임 명단', '계정'])).toContain('옛 파일로 보입니다');
+    expect(missingConfiguredSheetText(DEFAULT_CONFIG, {} as never, 'student', ['담임 명단'])).not.toContain('옛 파일');
+    expect(LEGACY_CONFIG_VALUES.some((v) => v.indexOf('시간표(담임, 반별).xlsx') >= 0)).toBe(true);
+  });
 });
 
 describe('통합 자료: 올린 시트 알아보기', () => {
@@ -96,9 +135,41 @@ describe('통합 자료: 학생 시트 동아리 칸 넣기', () => {
   const rows = STUDENT.map((r) => r.map(String));
   it('다시 올린 학생 파일에 동아리 열이 없으면 같은 학번·이름 학생 동아리를 남긴다', () => {
     const up = readStudents([['학번', '이름', '계정'], ['10101', '김가', ''], ['10102', '김가', '']]).list;
-    const keep = { '10101': { name: '김가', club: '축구부' }, '10102': { name: '다른', club: '독서부' } };
+    const keep = { '10101': [{ name: '김가', club: '축구부' }], '10102': [{ name: '다른', club: '독서부' }] };
     const recs = studentRecords(up, keep);
     expect(recs.map((r) => r.known.club || '')).toEqual(['축구부', '']);
+  });
+  it('동아리 열이 있어도 빈 칸이면 지금 동아리를 남기고, 찬 칸은 올린 값을 쓴다', () => {
+    const H = ['학번', '학년', '반', '번호', '이름', '동아리'];
+    const up = readStudents([H, ['10101', '1', '1', '1', '김가', ''], ['10102', '1', '1', '2', '이나', '미술부'], ['10103', '1', '1', '3', '박다', '']]).list;
+    const keep = { '10101': [{ name: '김가', club: '축구부' }], '10102': [{ name: '이나', club: '독서부' }] };
+    expect(studentRecords(up, keep).map((r) => r.known.club || '')).toEqual(['축구부', '미술부', '']);
+  });
+  it('같은 학번이 두 줄이면 이름이 같은 학생의 동아리만 남긴다', () => {
+    const cur = [['학번', '학년', '반', '번호', '이름', '동아리'], ['10104', '1', '1', '4', '박다', '축구부'], ['10104', '1', '1', '4', '최라', '독서부']];
+    const keep = clubsInStudentSheet(cur);
+    expect(keep['10104'].length).toBe(2);
+    const up = readStudents([['학번', '이름'], ['10104', '최라']]).list;
+    expect(studentRecords(up, keep)[0].known.club).toBe('독서부');
+  });
+  it('빈 동아리 칸만 앱 설정 폴더 동아리로 채운다(학번·이름이 같은 학생만)', () => {
+    const header = ['학번', '이름', '계정', '동아리'];
+    const out = fillBlankClubs(
+      header,
+      [
+        ['10101', '김가', '', ''],
+        ['10102', '이나', '', '축구부'],
+        ['10103', '박다', '', '']
+      ],
+      [
+        { id: '10101', name: '김가', club: '미술부' },
+        { id: '10101', name: '김가', club: '독서부' },
+        { id: '10102', name: '이나', club: '독서부' },
+        { id: '10103', name: '다른', club: '독서부' }
+      ]
+    );
+    expect(out.filled).toBe(1);
+    expect(out.rows.map((r) => r[3])).toEqual(['미술부, 독서부', '축구부', '']);
   });
   it('함께 올린 동아리 편성은 학번·이름이 같은 학생에게, 없는 학번은 missing', () => {
     const recs = studentRecords(readStudents(rows).list);

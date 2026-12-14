@@ -6,7 +6,7 @@
  *  - adminKey  : 관리자용 키만(비밀번호처럼 민감한 일). 앱 판정도 함께 본다
  *  - admin     : 관리자용 키 + 그 계정이 지금 앱 관리자일 때만
  */
-import { ICtx, featureOpen, forgetAppData } from './context';
+import { ApiError, ICtx, featureOpen, forgetAppData, needRoster } from './context';
 import { isTestEnv } from '../../src/webparts/reportSorter/services/env';
 import { IHomeroom, IStudent, currentSchoolYear, isUsableName, toStudentId } from '../../src/webparts/reportSorter/services/classify';
 import { subTabState } from '../../src/webparts/reportSorter/services/subFeatures';
@@ -33,7 +33,8 @@ import { CERT_FILES_MAX, TrainingStore, certLabel, checkCertFile, isLate, isTarg
 import { RoomStore, mondayOf, sameEmail, splitSlot, visibleRooms } from '../../src/webparts/reportSorter/services/rooms';
 import { DirectChat } from '../../src/webparts/reportSorter/services/directChat';
 import { readAuditMonth } from '../../src/webparts/reportSorter/services/audit';
-import { classRow, classTeachers, studentLines } from '../../src/webparts/reportSorter/services/myClass';
+import { classRow, classTeachers, rosterYearOf, studentLines } from '../../src/webparts/reportSorter/services/myClass';
+import { historyOf } from '../../src/webparts/reportSorter/services/newYearApply';
 import { readClubs } from '../../src/webparts/reportSorter/services/myClassStore';
 import { studentClubRoster } from '../../src/webparts/reportSorter/services/clubRoster';
 import { classRoster } from './classRoster';
@@ -81,11 +82,7 @@ export interface IOp {
   run(ctx: ICtx, args: Args): Promise<unknown>;
 }
 
-export class ApiError extends Error {
-  constructor(public status: number, message: string) {
-    super(message);
-  }
-}
+export { ApiError };
 
 type Args = Record<string, unknown>;
 
@@ -236,6 +233,8 @@ export function parseClass(t: string): { grade: number; cls: number } | undefine
 
 /** 담임 반 고르기. anyClass면(관리자 키+관리자) 담임 명단의 어느 반이든 */
 export function pickHomeroom(ctx: Pick<ICtx, 'access' | 'data'>, want: string, anyClass = false): IHomeroom {
+  // 담임 명단을 읽지 못했으면 '담임 반이 없습니다' 대신 까닭을 알린다
+  needRoster(ctx, 'homerooms');
   const mine = ctx.access.myHomerooms || [];
   if (want) {
     const c = parseClass(want);
@@ -462,6 +461,7 @@ export const OPS: IOp[] = [
       const grade = a.grade !== undefined && a.grade !== '' ? int(a, 'grade') : undefined;
       const cls = a.cls !== undefined && a.cls !== '' ? int(a, 'cls') : undefined;
       if (!q && grade === undefined) throw new ApiError(400, "'q'(이름) 또는 'grade'(학년)를 적어 주세요.");
+      needRoster(ctx);
       return ctx.data.students
         .filter((s) => (!q || s.name.indexOf(q) >= 0) && (grade === undefined || s.grade === grade) && (cls === undefined || s.cls === cls))
         .slice(0, 200)
@@ -472,7 +472,10 @@ export const OPS: IOp[] = [
     name: 'homerooms',
     summary: '담임 명단(학년·반·담임)',
     level: 'teacher',
-    run: async (ctx) => ctx.data.homerooms.map((h) => ({ grade: h.grade, cls: h.cls, teacher: h.teacherName, email: h.teacherEmail }))
+    run: async (ctx) => {
+      needRoster(ctx, 'homerooms');
+      return ctx.data.homerooms.map((h) => ({ grade: h.grade, cls: h.cls, teacher: h.teacherName, email: h.teacherEmail }));
+    }
   },
   {
     name: 'timetable',
@@ -856,6 +859,7 @@ export const OPS: IOp[] = [
     summary: '내 담임 반 학생 명단',
     level: 'teacher',
     run: async (ctx) => {
+      needRoster(ctx, 'homerooms');
       if (!ctx.access.myClasses.length) throw new ApiError(404, '담임 반이 없습니다.');
       // 앱 우리 반과 같게: 학적변동(전입·전출)을 반영하고, 명단에 계정이 없는 학생은 학교 계정에서 찾는다
       const out: { grade: number; cls: number; num: number; name: string; email?: string; acctFound?: boolean }[] = [];
@@ -945,7 +949,8 @@ export const OPS: IOp[] = [
       if (!tt) notes.push(`수업 명단(담당 수업·수강)을 읽지 못해 수업 선생님을 알 수 없습니다${ctx.data.timetableError ? `: ${ctx.data.timetableError}` : '.'}`);
       let clubs: Awaited<ReturnType<typeof readClubs>> | undefined;
       try {
-        clubs = await readClubs(ctx.graph, ctx.data.settingsLoc, currentSchoolYear(), studentClubRoster(ctx.graph, ctx.cfg, ctx.data));
+        // 앱 우리 반과 같은 학년도(3월 새 명단을 올리기 전이면 지난 학년도)
+        clubs = await readClubs(ctx.graph, ctx.data.settingsLoc, rosterYearOf(historyOf(ctx.data.settings), currentSchoolYear()).year, studentClubRoster(ctx.graph, ctx.cfg, ctx.data));
         if (!clubs) notes.push('학생 동아리 편성이 아직 없어 동아리 선생님은 빠졌습니다.');
       } catch {
         notes.push('동아리 목록·편성을 읽지 못해 동아리 선생님이 빠졌습니다.');

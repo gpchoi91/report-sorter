@@ -12,6 +12,22 @@ import { isM365Manager } from '../../src/webparts/reportSorter/services/config';
 import { myDepts } from '../../src/webparts/reportSorter/services/training';
 import { KeyRole } from './secret';
 
+/** 사용자에게 보일 API 오류(상태 번호와 알기 쉬운 문구) */
+export class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+/**
+ * 학생 통합 자료를 읽지 못해 명단이 비었으면 빈 결과(학생 0명) 대신 그 까닭을 알린다.
+ * kind: students = 학생 명단, homerooms = 담임 명단
+ */
+export function needRoster(ctx: Pick<ICtx, 'data'>, kind: 'students' | 'homerooms' = 'students'): void {
+  const list = kind === 'students' ? ctx.data.students : ctx.data.homerooms;
+  if (ctx.data.rosterError && !(list && list.length)) throw new ApiError(503, `학생 통합 자료를 읽지 못해 ${kind === 'students' ? '학생' : '담임'} 명단이 비어 있습니다: ${ctx.data.rosterError}`);
+}
+
 export function appConfig(env: NodeJS.ProcessEnv = process.env): IAppConfig {
   setAppEnv(env.RS_APP_ENV === 'test' ? 'test' : 'production');
   // 웹 버전(web/main.tsx)과 같게: 테스트 환경은 보고서 폴더·예약 알림 목록을 (테스트) 이름으로 따로 쓴다

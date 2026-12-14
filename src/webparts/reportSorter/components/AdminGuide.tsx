@@ -52,6 +52,11 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
           <li>
             <b>{FILE_LABEL.roster} &apos;{configSheet(config, 'student')}&apos; 시트</b>: 열 이름 <code>학번 · 학년 · 반 · 번호 · 이름 · 계정 · 동아리 · 비고</code>. 전체 학생
             명단입니다. 학번은 글자로 적고, 계정·동아리는 비워 두어도 됩니다(계정이 아직 없는 전입생, 동아리를 정하기 전). 한 학생이 두 동아리면 쉼표로 잇습니다.
+            {(data.rosterWarnings || []).map((w, i) => (
+              <div key={i} className={styles.badText}>
+                알림: {w}
+              </div>
+            ))}
           </li>
           <li>
             <b>수업·분반 조회</b>는 {FILE_LABEL.schedule}의 &apos;{configSheet(config, 'course')}&apos; 시트(열 <code>학년 · 블록 · 이동반 · 과목명 · 교사 · 개설강의실 · 개설과목</code>)와
