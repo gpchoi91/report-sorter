@@ -1,11 +1,10 @@
-import { IHomeroom, IStudent, currentSchoolYear } from './classify';
+import { IHomeroom, IStudent } from './classify';
 import { IAppConfig, IAppData, fileLink } from './config';
 import { EnrollmentStore, isNoYearSheet } from './enrollment';
 import { Graph, friendlyError } from './graph';
-import { IClubRow, IEnrollMove, IStudentDetail, applyEnrollment, isActive, mergeClassStudents, rosterYearOf, studentLines } from './myClass';
+import { IClubRow, IEnrollMove, IStudentDetail, applyEnrollment, isActive, mergeClassStudents, studentLines } from './myClass';
 import { readClubs, readDetail, textWorkbook } from './myClassStore';
-import { studentClubRoster } from './clubRoster';
-import { historyOf } from './newYearApply';
+import { rosterYearFor, studentClubRoster } from './clubRoster';
 import { COMMON_BLOCK, ITimetable } from './timetable';
 
 /**
@@ -87,7 +86,7 @@ export interface IExportResult {
 
 /** 모든 반 상세·동아리·학적변동을 읽어 엑셀로 만든다 */
 export async function buildStudentExport(graph: Graph, config: IAppConfig, data: IAppData, now: Date = new Date()): Promise<IExportResult> {
-  const ry = rosterYearOf(historyOf(data.settings), currentSchoolYear(now), now);
+  const ry = rosterYearFor(data, now);
   const year = ry.year;
   const notes: string[] = [];
   const classes = exportClasses(data.students, data.homerooms);

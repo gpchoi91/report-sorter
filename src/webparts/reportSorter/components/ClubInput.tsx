@@ -4,17 +4,15 @@ import styles from './ReportSorter.module.scss';
 import { Graph, friendlyError } from '../services/graph';
 import { IAppData } from '../services/config';
 import { currentSchoolYear } from '../services/classify';
-import { rosterYearOf } from '../services/myClass';
-import { historyOf } from '../services/newYearApply';
 import { IClubData, IClubSave, clubSaveText, editClubs, readClubs } from '../services/myClassStore';
-import { clubRosterOf } from '../services/clubRoster';
+import { clubRosterOf, rosterYearFor } from '../services/clubRoster';
 import { CLUB_MODE_TEXT, ClubMode, IClubDirEntry, IClubEdit, IClubEditChange, canonicalClub, cleanClubs, clubChangeText, clubDirectory } from '../services/clubEdit';
 import { audit } from '../services/audit';
 import { ConfirmRun } from './M365Parts';
 
 /** 동아리를 적는 학년도(우리 반 화면과 같은 학년도: 새 학년도 바꾸기 전 3월이면 지난 학년도) */
 export function clubYearOf(app: IAppData): number {
-  return rosterYearOf(historyOf(app.settings), currentSchoolYear()).year;
+  return rosterYearFor(app).year;
 }
 
 export interface IClubDir {

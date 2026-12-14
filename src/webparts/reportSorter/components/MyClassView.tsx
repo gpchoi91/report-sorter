@@ -10,10 +10,9 @@ import { homeroomNotes } from '../services/access';
 import { useSchoolAccounts } from './useSchoolAccounts';
 import { BlockBadge, Segment } from './LookupView';
 import { Graph, IDriveItem, friendlyError } from '../services/graph';
-import { IHomeroom, classKey, currentSchoolYear, shortName, toStudentId } from '../services/classify';
+import { IHomeroom, classKey, shortName, toStudentId } from '../services/classify';
 import { HomeroomView } from './HomeroomView';
 import { ChatPreview } from './MyClassPreview';
-import { historyOf } from '../services/newYearApply';
 import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab, useFirstTabAfterCheck, useTabName } from './Guide';
 import { useConfirm } from './Confirm';
 import { Sheet } from './Sheet';
@@ -39,7 +38,6 @@ import {
   foundKey,
   guessStudentUpn,
   withFoundAccounts,
-  rosterYearOf,
   unmatchedMoves,
   isActive,
   IEnrollMove,
@@ -51,7 +49,7 @@ import {
   upcomingBirthdays
 } from '../services/myClass';
 import { DetailRead, readClubs, readDetail, saveDetail, textWorkbook } from '../services/myClassStore';
-import { studentClubRoster } from '../services/clubRoster';
+import { rosterYearFor, studentClubRoster } from '../services/clubRoster';
 import { RESOLVE_NOTE, resolveTeacher } from '../services/myClassSend';
 import { audit } from '../services/audit';
 import { isoDate } from '../services/dates';
@@ -170,8 +168,8 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
   const [picked, setPicked] = React.useState<string | undefined>();
   const hr = classes.find((h) => classKey(h.grade, h.cls) === picked) || classes[0];
   // 명단이 어느 학년도 것인지: 2월에 새 학년도로 미리 바꿨으면 새 학년도, 3월이 됐는데 아직 안 바꿨으면 stale
-  const nowYear = currentSchoolYear();
-  const ry = rosterYearOf(historyOf(data.settings), nowYear);
+  // (새 학년도 바꾸기 기록과 학생 통합 자료 수강 시트의 학년도로 정함)
+  const ry = rosterYearFor(data);
   const year = ry.year;
   const isHr = !!hr;
   const rp: ISubState = props.reports || { state: 'open' };

@@ -1,4 +1,5 @@
-import { IClassStudent, IEnrollMove, applyEnrollment, isActive, mergeClassStudents, parseStudentDetails, detailRows, rosterYearOf, unmatchedMoves } from './myClass';
+import { IClassStudent, IEnrollMove, applyEnrollment, isActive, mergeClassStudents, parseStudentDetails, detailRows, rosterSheetYearOf, rosterYearOf, unmatchedMoves } from './myClass';
+import { enrollSheetYear } from './timetable';
 import { IStudent } from './classify';
 
 /**
@@ -375,13 +376,39 @@ describe('검토 1회차 보강: 이름 빈 기록·번호 다시 쓰기·못 �
     expect(rosterYearOf([{ year: 2027, status: 'failed', parts: P }], 2026, feb)).toEqual({ year: 2026 });
     expect(rosterYearOf([{ year: 2027, status: 'running', parts: P }], 2027, mar)).toEqual({ year: 2027 });
   });
+  it('명단 학년도: 기록이 없으면 학생 통합 자료 수강 시트의 학년도로 정한다(검토 2회차 Y1)', () => {
+    const P = ['담임 명단', '학생 명단'];
+    const mar = new Date(2027, 2, 2);
+    const may = new Date(2027, 4, 2);
+    const feb = new Date(2027, 1, 25);
+    // 운영처럼 기록이 없고 3월 1일이 지나도록 아직 안 바꿈: 파일이 지난 학년도라 stale(5월이 지나도)
+    expect(rosterYearOf(undefined, 2027, mar, 2026)).toEqual({ year: 2027, stale: 2026 });
+    expect(rosterSheetYearOf(rosterYearOf(undefined, 2027, mar, 2026))).toBe(2026);
+    expect(rosterYearOf([], 2027, may, 2026)).toEqual({ year: 2027, stale: 2026 });
+    // 2월: 파일이 지금 학년도면 그대로
+    expect(rosterYearOf(undefined, 2026, feb, 2026)).toEqual({ year: 2026 });
+    // 앱 밖에서 새 학년도 파일로 바꿈(기록은 지난 학년도): 늦은 쪽(파일)
+    expect(rosterYearOf([{ year: 2026, status: 'done', parts: P }], 2027, mar, 2027)).toEqual({ year: 2027 });
+    // 학생 명단만 2월에 바꾸고 수강은 옛 학년도로 남음: 늦은 쪽(기록)
+    expect(rosterYearOf([{ year: 2027, status: 'done', parts: P }], 2026, feb, 2026)).toEqual({ year: 2027 });
+    // 수강만 새 학년도로 바꾼 기록이 있으면 파일 학년도는 '학생' 시트 학년도가 아니다
+    expect(rosterYearOf([{ year: 2027, status: 'done', parts: ['수업(수강)'] }], 2026, feb, 2027)).toEqual({ year: 2026 });
+    // 값이 아니면 무시
+    expect(rosterYearOf(undefined, 2027, mar, NaN)).toEqual({ year: 2027 });
+  });
+  it('수강 시트 학년도 열: 가장 많은 값, 없으면 undefined', () => {
+    const H = ['학년도', '학기', '계열/학년/학과', '반', '번호', '성명', '편제명', '개설과목(학점)', '개설강의실'];
+    expect(enrollSheetYear([H, [], [2026, 2, '1', '1반', 1, '가상학생01', '', 'a(3)', 'r'], ['2026', 2, '1', '1반', 2, '가상학생02', '', 'a(3)', 'r'], [2025, 2, '1', '1반', 3, '가상학생03', '', 'a(3)', 'r']])).toBe(2026);
+    expect(enrollSheetYear([H.slice(1)])).toBeUndefined();
+    expect(enrollSheetYear([H])).toBeUndefined();
+  });
   it('우리 반 화면: 명단 학년도로 시트를 고르고 지난 학년도 명단이면 반영 안 함', () => {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const fs = require('fs');
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const path = require('path');
     const src: string = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/MyClassView.tsx'), 'utf8');
-    expect(src).toMatch(/rosterYearOf\(historyOf\(data\.settings\), nowYear\)/);
+    expect(src).toMatch(/const ry = rosterYearFor\(data\)/);
     expect(src).toMatch(/setEnrollState\('staleRoster'\)/);
     expect(src).toMatch(/canEdit = has \|\| detail\.state === 'none'/);
     expect(src).toMatch(/!x\.staleOf && !x\.left\)/);

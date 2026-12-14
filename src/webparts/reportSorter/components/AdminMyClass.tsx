@@ -4,8 +4,7 @@ import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData, IAppSettings } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { currentSchoolYear } from '../services/classify';
-import { rosterYearOf } from '../services/myClass';
-import { historyOf } from '../services/newYearApply';
+import { rosterYearFor } from '../services/clubRoster';
 import { Segment } from './LookupView';
 import { loadSchedule } from '../services/scheduleSource';
 import { AdminPasswordAu } from './AdminPasswordAu';
@@ -22,11 +21,11 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
   const nowYear = currentSchoolYear();
 
   // 기본값은 담임 화면과 같은 '명단 학년도'(2월에 새 학년도로 미리 바꿨으면 새 학년도)
-  const [year, setYear] = React.useState(() => rosterYearOf(historyOf(data.settings), nowYear).year);
+  const [year, setYear] = React.useState(() => rosterYearFor(data).year);
   const past = year < nowYear;
   /** 학생 몇 명만 올리기가 저장하는 중(학년도를 바꾸지 못하게) */
   const [midBusy, setMidBusy] = React.useState(false);
-  const rosterYear = rosterYearOf(historyOf(data.settings), nowYear).year;
+  const rosterYear = rosterYearFor(data).year;
 
   // ---- 우리 반이 쓰는 자료 한눈에(1.73.0 사용자: 학생 정보 말고 선택 과목 수강 등 필요한 자료도 학기 중에 다시 올릴 수 있게)
   const [sched, setSched] = React.useState<{ teachers: number; classes: number } | string | undefined>();

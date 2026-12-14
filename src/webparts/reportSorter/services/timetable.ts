@@ -104,6 +104,29 @@ function findHeader(rows: Cell[][], groups: string[][], maxScan: number = 30): n
   return -1;
 }
 
+/**
+ * '수강' 시트(나이스 학생편성현황 모양)의 학년도 열에서 가장 많이 적힌 학년도(같으면 늦은 학년도).
+ * 학생 통합 자료가 어느 학년도 것인지 파일 자체로 아는 데 쓴다. 열이 없거나 값이 없으면 undefined
+ */
+export function enrollSheetYear(rows: Cell[][]): number | undefined {
+  const h = findHeader(rows, [['반'], ['번호'], ['성명', '이름'], ['학년도']]);
+  if (h < 0) return undefined;
+  const yc = col(rows[h], '학년도');
+  if (yc < 0) return undefined;
+  const count: { [y: number]: number } = {};
+  for (let r = h + 1; r < rows.length; r++) {
+    const v = num((rows[r] || [])[yc]);
+    if (v >= 2000 && v <= 2999) count[v] = (count[v] || 0) + 1;
+  }
+  let best: number | undefined;
+  Object.keys(count)
+    .map(Number)
+    .forEach((y) => {
+      if (best === undefined || count[y] > count[best] || (count[y] === count[best] && y > best)) best = y;
+    });
+  return best;
+}
+
 /** 시트 맨 위 '학년도 2026', '학기 2' 같은 칸을 찾는다('2026학년도 2학기' 한 칸도) */
 export function findLabelValue(rows: Cell[][], label: string, maxScan: number = 20): number | undefined {
   const n = Math.min(rows.length, maxScan);

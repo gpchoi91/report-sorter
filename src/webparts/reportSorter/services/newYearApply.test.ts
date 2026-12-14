@@ -7,6 +7,7 @@ import { setAppEnv } from './env';
 import { loadExcelJS } from './excelSplit';
 import { Graph } from './graph';
 import { setDetailWriter } from './newYear';
+import { clubListBook } from './myClassStore';
 import { INyFileRef, INyHistory, INyPlan, INySheetPlan, NySheetKind, applyPlan, routeSheets, carryFrom, changedSince, staleUnfinished, fileRef, nyTiming, retryLocked, rollback, rollbackTarget, testBlocked } from './newYearApply';
 
 // 가짜 Graph: 엑셀 온라인 칸·잠김·보호·서식을 흉내 낸다. 오류 상황마다 opt로 켠다
@@ -1320,5 +1321,106 @@ describe('새 학년도 바꾸기: 학생 시트 동아리 옮기기·채우기(
     const r = await run(f, plan([['20101', '2', '1', '1', '가', '', '농구부']]));
     expect(r.error).toBeUndefined();
     expect(f.cells['학생']['2,6'].v).toBe('농구부');
+  });
+});
+
+describe('새 학년도 바꾸기: 검토 2회차(Y1·Y2·Y15)', () => {
+  const SH = ['학번', '학년', '반', '번호', '이름', '계정', '동아리'];
+  const EH = ['학년도', '학기', '계열/학년/학과', '반', '번호', '성명', '편제명', '개설과목(학점)', '개설강의실'];
+  const now = currentSchoolYear();
+  const memberPath = (y: number): string => `우리 반/${y}학년도/학생 동아리 편성.xlsx`;
+  const oldSheet = (): Sheets => ({ 학생: { r0: 1, c0: 0, rows: [SH, ['10101', '1', '1', '1', '가상학생01', '', '미술부'], ['10102', '1', '1', '2', '가상학생02', '', '']] } });
+  const plan = (year: number, rows: string[][]): INyPlan => ({
+    year,
+    roster: { ref: REF, sheets: [{ kind: 'student', sheet: '학생', header: SH, rows }], expect: { students: rows.length } }
+  });
+  /** 지금 학생 통합 자료(수강 시트 학년도만 의미 있음) */
+  async function rosterBook(year: number): Promise<ArrayBuffer> {
+    const ExcelJS = await loadExcelJS();
+    const wb = new ExcelJS.Workbook();
+    wb.addWorksheet('학생').addRow(SH);
+    const e = wb.addWorksheet('수강');
+    e.addRow(EH);
+    e.addRow([year, 1, '1', '1반', 1, '가상학생01', '', '국어(3)', 'A1']);
+    return (await wb.xlsx.writeBuffer()) as ArrayBuffer;
+  }
+
+  it('Y1: 바꾸기 기록이 없어도 지금 파일의 수강 학년도가 지난 학년도면 지난 동아리를 그 학년도로 옮겨 둔다(3월 뒤 첫 바꾸기)', async () => {
+    const f = fake(oldSheet(), { files: { f: await rosterBook(now - 1) } });
+    // 같은 학년도(now)로 바꾸지만 학생 시트는 지난 학년도 것
+    const r = await run(f, plan(now, [['10101', '1', '1', '1', '가상학생01', '', ''], ['10102', '1', '1', '2', '가상학생02', '', '']]));
+    expect(r.error).toBeUndefined();
+    expect(f.calls.some((c) => c === `UPLOAD 설정/${memberPath(now - 1)}`)).toBe(true);
+    expect(r.done.join(' ')).toContain(`${now - 1}학년도 동아리(1줄)`);
+  });
+
+  it('Y1: 지금 파일의 수강 학년도가 새 학년도와 같고 학생도 겹치면 옮기지 않는다(학기 중 다시 바꾸기)', async () => {
+    const f = fake(oldSheet(), { files: { f: await rosterBook(now) } });
+    const r = await run(f, plan(now, [['10101', '1', '1', '1', '가상학생01', '', '미술부'], ['10102', '1', '1', '2', '가상학생02', '', '']]));
+    expect(r.error).toBeUndefined();
+    expect(f.calls.some((c) => c.indexOf('UPLOAD 설정/') === 0)).toBe(false);
+  });
+
+  it('Y1: 같은 학년도로 보여도 지금 학생과 올린 학생이 거의 겹치지 않으면 지난 학년도로 보고 옮겨 둔다', async () => {
+    const f = fake(oldSheet());
+    const r = await run(f, plan(now, [['20101', '2', '1', '1', '가상학생01', '', ''], ['20102', '2', '1', '2', '가상학생02', '', '']]));
+    expect(r.error).toBeUndefined();
+    expect(f.calls.some((c) => c === `UPLOAD 설정/${memberPath(now - 1)}`)).toBe(true);
+    expect(r.done.join(' ')).toContain('거의 겹치지 않아');
+  });
+
+  it('Y1: 바꾸기 직전에 새로 읽은 설정의 기록으로 시트 학년도를 정한다', async () => {
+    const f = fake(oldSheet());
+    const hist: INyHistory = { at: 'x', by: '나', year: now + 1, parts: ['학생 명단'], backups: [], status: 'done' };
+    const data = { ...DATA, settings: { newYear: { history: [hist] } } } as unknown as Pick<IAppData, 'rosterDriveId' | 'settings' | 'settingsLoc'>;
+    const r = await applyPlan(f.graph, DEFAULT_CONFIG, data, plan(now + 1, [['10101', '1', '1', '1', '가상학생01', '', ''], ['10102', '1', '1', '2', '가상학생02', '', '']]), '나');
+    expect(r.error).toBeUndefined();
+    // 기록으로 이미 새 학년도 명단이니 옮기지 않는다
+    expect(f.calls.some((c) => c.indexOf('UPLOAD 설정/') === 0)).toBe(false);
+  });
+
+  it('Y2: 시간표 PUT 응답을 잃고 다시 보내 412가 나도, 지금 내용이 넣으려던 내용과 같으면 성공으로 본다', async () => {
+    const f = fake({}, { files: { s: await teacherBook() } });
+    let n = 0;
+    (f.graph as unknown as { replaceContent: (d: string, id: string, buf: ArrayBuffer, ifMatch?: string) => Promise<void> }).replaceContent = async (_d, id, buf) => {
+      f.calls.push(`REPLACE ${id}`);
+      n++;
+      if (n === 1) {
+        // 서버에는 들어갔는데 응답을 잃음
+        f.files[id] = buf;
+        throw status(503, '응답 없음');
+      }
+      throw status(412, '판 다름');
+    };
+    const r = await run(f, { year: 2027, schedule: { ref: SREF, buf: await scheduleBook(['김가'], ['1-1']), expect: { teachers: 1, classes: 1 } } });
+    expect(r.error).toBeUndefined();
+    expect(r.ok).toBe(true);
+    expect(r.history!.parts).toEqual(['시간표']);
+  });
+
+  it('Y2: 412인데 지금 내용이 다르면 바뀌었다고 멈추고, 다른 사람 내용을 지우지 않게 되돌리지 않는다', async () => {
+    const f = fake({}, { files: { s: await teacherBook() } });
+    let n = 0;
+    (f.graph as unknown as { replaceContent: (d: string, id: string, buf: ArrayBuffer) => Promise<void> }).replaceContent = async (_d, id) => {
+      f.calls.push(`REPLACE ${id}`);
+      n++;
+      if (n === 1) throw status(503, '응답 없음');
+      throw status(412, '판 다름');
+    };
+    const r = await run(f, { year: 2027, schedule: { ref: SREF, buf: await scheduleBook(['김가'], ['1-1']), expect: { teachers: 1, classes: 1 } } });
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain('선생님 통합 자료가 바뀌었습니다');
+    expect(f.calls.filter((c) => c === 'REPLACE s').length).toBe(2);
+    expect(rollbackTarget([r.history!])).toBeUndefined();
+  });
+
+  it('Y15: 학생 시트를 새 학년도로 바꾸고 새 학년도 동아리 목록이 없으면 지난 학년도 목록을 옮긴다(지우지 않음)', async () => {
+    const listBook = await clubListBook([{ club: '미술부', teachers: [{ name: '가상선생01' }], place: '미술실' }]);
+    const f = fake(oldSheet(), { settingsFiles: { [`우리 반/${now}학년도/동아리 목록.xlsx`]: listBook } });
+    const r = await run(f, plan(now + 1, [['20101', '2', '1', '1', '가상학생01', '', ''], ['20102', '2', '1', '2', '가상학생02', '', '']]));
+    expect(r.error).toBeUndefined();
+    expect(f.calls.some((c) => c === `UPLOAD 설정/우리 반/${now + 1}학년도/동아리 목록.xlsx`)).toBe(true);
+    expect(f.files[f.settings[`우리 반/${now}학년도/동아리 목록.xlsx`]]).toBe(listBook);
+    expect(r.done.join(' ')).toContain('동아리 목록 1개를 그대로 옮겼습니다');
   });
 });

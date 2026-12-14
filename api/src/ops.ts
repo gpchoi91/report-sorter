@@ -33,10 +33,9 @@ import { CERT_FILES_MAX, TrainingStore, certLabel, checkCertFile, isLate, isTarg
 import { RoomStore, mondayOf, sameEmail, splitSlot, visibleRooms } from '../../src/webparts/reportSorter/services/rooms';
 import { DirectChat } from '../../src/webparts/reportSorter/services/directChat';
 import { readAuditMonth } from '../../src/webparts/reportSorter/services/audit';
-import { classRow, classTeachers, rosterYearOf, studentLines } from '../../src/webparts/reportSorter/services/myClass';
-import { historyOf } from '../../src/webparts/reportSorter/services/newYearApply';
+import { classRow, classTeachers, studentLines } from '../../src/webparts/reportSorter/services/myClass';
 import { readClubs } from '../../src/webparts/reportSorter/services/myClassStore';
-import { studentClubRoster } from '../../src/webparts/reportSorter/services/clubRoster';
+import { rosterYearFor, studentClubRoster } from '../../src/webparts/reportSorter/services/clubRoster';
 import { classRoster } from './classRoster';
 import { SetukAskStore, askClass, askProgress } from '../../src/webparts/reportSorter/services/setukAsk';
 import {
@@ -949,8 +948,9 @@ export const OPS: IOp[] = [
       if (!tt) notes.push(`수업 명단(담당 수업·수강)을 읽지 못해 수업 선생님을 알 수 없습니다${ctx.data.timetableError ? `: ${ctx.data.timetableError}` : '.'}`);
       let clubs: Awaited<ReturnType<typeof readClubs>> | undefined;
       try {
-        // 앱 우리 반과 같은 학년도(3월 새 명단을 올리기 전이면 지난 학년도)
-        clubs = await readClubs(ctx.graph, ctx.data.settingsLoc, rosterYearOf(historyOf(ctx.data.settings), currentSchoolYear()).year, studentClubRoster(ctx.graph, ctx.cfg, ctx.data));
+        // 앱 우리 반과 같은 학년도(rosterYearFor: 새 학년도 바꾸기 기록과 학생 통합 자료 수강 시트의 학년도로 정함).
+        // 3월이 됐는데 '학생' 시트가 아직 지난 학년도 명단이면 새 학년도 동아리를 앱 설정 폴더 파일에서 읽는다
+        clubs = await readClubs(ctx.graph, ctx.data.settingsLoc, rosterYearFor(ctx.data).year, studentClubRoster(ctx.graph, ctx.cfg, ctx.data));
         if (!clubs) notes.push('학생 동아리 편성이 아직 없어 동아리 선생님은 빠졌습니다.');
       } catch {
         notes.push('동아리 목록·편성을 읽지 못해 동아리 선생님이 빠졌습니다.');

@@ -1,10 +1,10 @@
 import { ICtx, needRoster } from './context';
-import { IStudent, currentSchoolYear, toStudentId } from '../../src/webparts/reportSorter/services/classify';
-import { IEnrollMove, IStudentDetail, applyEnrollment, foundKey, guessStudentUpn, isActive, mergeClassStudents, rosterYearOf, withFoundAccounts } from '../../src/webparts/reportSorter/services/myClass';
+import { IStudent, toStudentId } from '../../src/webparts/reportSorter/services/classify';
+import { IEnrollMove, IStudentDetail, applyEnrollment, foundKey, guessStudentUpn, isActive, mergeClassStudents, withFoundAccounts } from '../../src/webparts/reportSorter/services/myClass';
 import { readDetail } from '../../src/webparts/reportSorter/services/myClassStore';
 import { EnrollmentStore } from '../../src/webparts/reportSorter/services/enrollment';
 import { fileLink } from '../../src/webparts/reportSorter/services/config';
-import { historyOf } from '../../src/webparts/reportSorter/services/newYearApply';
+import { rosterYearFor } from '../../src/webparts/reportSorter/services/clubRoster';
 import { isoDate } from '../../src/webparts/reportSorter/services/dates';
 
 export interface IRosterStudent extends IStudent {
@@ -22,7 +22,7 @@ export async function classRoster(ctx: ICtx, grade: number, cls: number): Promis
   // 학생 통합 자료를 읽지 못해 명단이 비었으면 빈 반 대신 까닭을 알린다
   needRoster(ctx);
   const notes: string[] = [];
-  const ry = rosterYearOf(historyOf(ctx.data.settings), currentSchoolYear());
+  const ry = rosterYearFor(ctx.data);
   let details: IStudentDetail[] | undefined;
   try {
     const d = await readDetail(ctx.graph, ctx.data.settingsLoc, ry.year, grade, cls);

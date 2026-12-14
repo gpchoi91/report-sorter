@@ -2,7 +2,7 @@ import { Graph, inWorkbookSession, isStatus, withSheetUnprotected } from './grap
 import { DEFAULT_CONFIG, FILE_LABEL, IAppConfig, IAppData, configSheet, fileLink, missingSheetText, sheetOf } from './config';
 import { currentSchoolYear, toStudentId } from './classify';
 import { colName, rangeStart } from './enrollment';
-import { rosterYearOf } from './myClass';
+import { rosterSheetYearOf, rosterYearOf } from './myClass';
 import { joinClubCell, splitClubCell } from './roster';
 import type { IClubMember } from './clubEdit';
 
@@ -176,15 +176,27 @@ export function clubSkipText(w: Pick<IClubWrite, 'missing' | 'mismatch' | 'dupId
   return out;
 }
 
+/**
+ * 앱 전체가 함께 쓰는 명단 학년도: 새 학년도 바꾸기 기록과 학생 통합 자료 '수강' 시트의 학년도(data.rosterYear)로 정한다.
+ * 우리 반·동아리 입력·내보내기·API·새 학년도 바꾸기가 모두 이것을 쓴다(학년도가 서로 갈리지 않게)
+ */
+export function rosterYearFor(data: Pick<IAppData, 'settings'> & { rosterYear?: number }, now: Date = new Date()): { year: number; stale?: number } {
+  const ny = data.settings && data.settings.newYear;
+  return rosterYearOf(ny && Array.isArray(ny.history) ? ny.history : [], currentSchoolYear(now), now, data.rosterYear);
+}
+
 const safeText = (v: string): string => (/^[=+\-@]/.test(v) ? `'${v}` : v);
 
 /**
- * 학생 통합 자료 '학생' 시트를 동아리 자리로 쓰는 것. year는 앱 설정의 새 학년도 바꾸기 기록으로 정한다(우리 반과 같게).
+ * 학생 통합 자료 '학생' 시트를 동아리 자리로 쓰는 것. year는 그 시트가 담은 학년도(rosterYearFor, 우리 반과 같게).
  */
-export function studentClubRoster(graph: Graph, cfg: IAppConfig, data: Pick<IAppData, 'rosterDriveId' | 'settings'>, now: Date = new Date()): IClubRoster {
-  const ny = data.settings.newYear;
-  const ry = rosterYearOf(ny && Array.isArray(ny.history) ? ny.history : [], currentSchoolYear(now), now);
-  const year = ry.stale !== undefined ? ry.stale : ry.year;
+export function studentClubRoster(
+  graph: Graph,
+  cfg: IAppConfig,
+  data: Pick<IAppData, 'rosterDriveId' | 'settings'> & { rosterYear?: number },
+  now: Date = new Date()
+): IClubRoster {
+  const year = rosterSheetYearOf(rosterYearFor(data, now));
   const item = async (): Promise<{ driveId: string; id: string }> => {
     const link = fileLink(cfg, data.settings, 'roster');
     if (link) {
@@ -271,6 +283,6 @@ export function studentClubRoster(graph: Graph, cfg: IAppConfig, data: Pick<IApp
 }
 
 /** 앱 데이터를 읽을 때 쓴 구성으로 동아리 자리를 만든다(구성이 없으면 기본 위치) */
-export function clubRosterOf(graph: Graph, data: Pick<IAppData, 'rosterDriveId' | 'settings' | 'config'>, now: Date = new Date()): IClubRoster {
+export function clubRosterOf(graph: Graph, data: Pick<IAppData, 'rosterDriveId' | 'settings' | 'config' | 'rosterYear'>, now: Date = new Date()): IClubRoster {
   return studentClubRoster(graph, data.config || DEFAULT_CONFIG, data, now);
 }

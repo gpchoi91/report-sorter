@@ -21,8 +21,9 @@ import {
   sheetOf as configSheetOf
 } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
-import { currentSchoolYear, shortName } from '../services/classify';
-import { rosterYearOf } from '../services/myClass';
+import { shortName } from '../services/classify';
+import { rosterYearFor } from '../services/clubRoster';
+import { rosterSheetYearOf } from '../services/myClass';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { parseHomerooms, parseStudents } from '../services/roster';
 import { buildTimetable, findLabelValue } from '../services/timetable';
@@ -155,11 +156,8 @@ export function NewYearTab(props: IProps): React.ReactElement {
   const { data, graph, config } = props;
   const accounts = useSchoolAccounts();
   const [year, setYear] = React.useState<number>(props.initialYear || nextSchoolYear());
-  /** 지금 '학생' 시트가 담고 있는 학년도(새 학년도 바꾸기 기록으로 정함) */
-  const sheetYear = React.useMemo(() => {
-    const r = rosterYearOf(historyOf(data.settings), currentSchoolYear());
-    return r.stale !== undefined ? r.stale : r.year;
-  }, [data.settings]);
+  /** 지금 '학생' 시트가 담고 있는 학년도(새 학년도 바꾸기 기록과 학생 통합 자료 수강 시트의 학년도로 정함) */
+  const sheetYear = React.useMemo(() => rosterSheetYearOf(rosterYearFor(data)), [data.settings, data.rosterYear]);
   const [files, setFiles] = React.useState<IUpFile[]>([]);
   const [picks, setPicks] = React.useState<{ [k: string]: Pick }>({});
   const [target, setTarget] = React.useState<ITarget | undefined>();
@@ -663,7 +661,8 @@ export function NewYearTab(props: IProps): React.ReactElement {
       props.onSettings(saved);
     };
     try {
-      const r = await applyPlan(graph, config, data, await buildPlan(), me, (t) => setBusy(t), (h) => saveH(h), carry);
+      // 시트 학년도는 방금 새로 읽은 설정의 기록으로 정한다(화면을 연 뒤 다른 관리자가 바꾼 기록까지 보게)
+      const r = await applyPlan(graph, config, { ...data, settings: cur.s }, await buildPlan(), me, (t) => setBusy(t), (h) => saveH(h), carry);
       if (r.history) {
         const h = r.history;
         // 끝 기록은 꼭 남긴다(못 남기면 다음에 '끝나지 않음'으로 보임): 세 번까지

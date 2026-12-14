@@ -2,7 +2,7 @@ import { Graph, friendlyError, isStatus } from './graph';
 import { IHomeroom, IStudent, shortName } from './classify';
 import { parseHomerooms, parseStudents, studentSheetWarnings } from './roster';
 import { loadWorkbook, sheetToRows } from './excelSplit';
-import { buildTimetable, ITimetable } from './timetable';
+import { buildTimetable, enrollSheetYear, ITimetable } from './timetable';
 import { IAccount, IMyName, INamedMail, ISchoolAccounts, deniedByHomonym, isMeStrict, permissionCheck, permissionWho, resolveMyName, waitsForAccounts } from './names';
 import { IStoreLocation, initUserData, mergeChanged, readJson, readText, stopUserSave, writeJson } from './store';
 import { initAudit, stopAudit } from './audit';
@@ -97,6 +97,11 @@ export interface IAppData {
   rosterError?: string;
   /** 학생 통합 자료는 읽었지만 알릴 것('학생' 시트에 계정·동아리 열이 없음 등) */
   rosterWarnings?: string[];
+  /**
+   * 학생 통합 자료 '수강' 시트의 학년도(가장 많이 적힌 값). 새 학년도 바꾸기 기록이 없어도 '학생' 시트가
+   * 어느 학년도 것인지 파일 자체로 알기 위해 쓴다(rosterYearFor). 읽지 못하면 없음
+   */
+  rosterYear?: number;
   /** 앱 안에서 바꾸는 설정(담당자 등) */
   settings: IAppSettings;
   /** 설정을 저장하는 폴더 */
@@ -537,6 +542,17 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
     return sheetToRows(ws);
   };
   let rosterWarnings: string[] | undefined;
+  let rosterYear: number | undefined;
+  let enrollRows0: string[][] | undefined;
+  try {
+    // 수강 시트의 학년도(명단 학년도를 파일 자체로 알기 위해). 못 읽으면 없이 간다
+    if (rosterBook.wb) {
+      enrollRows0 = rowsIn(rosterBook, 'enroll');
+      rosterYear = enrollSheetYear(enrollRows0);
+    }
+  } catch {
+    rosterYear = undefined;
+  }
   try {
     if (!rosterBook.wb) throw new Error(rosterBook.error);
     homerooms = sheetParse('roster', configSheet(cfg, 'homeroom'), () => parseHomerooms(rowsIn(rosterBook, 'homeroom')));
@@ -555,7 +571,7 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
     if (!teacherBook.wb) throw new Error(`${FILE_LABEL.schedule} 파일을 읽지 못했습니다. ${teacherBook.error}`);
     if (!rosterBook.wb) throw new Error(rosterError || `${FILE_LABEL.roster} 파일을 읽지 못했습니다.`);
     const courseRows = rowsIn(teacherBook, 'course');
-    const enrollRows = rowsIn(rosterBook, 'enroll');
+    const enrollRows = enrollRows0 || rowsIn(rosterBook, 'enroll');
     timetable = buildTimetable(courseRows, enrollRows, students);
     const ew = enrollSheetWarning(cfg, rosterBook.wb.worksheets.map((w) => w.name));
     if (ew) timetable.warnings = (timetable.warnings || []).concat([ew]);
@@ -566,7 +582,7 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
   // 내 반: 담임 명단 이메일 먼저, 이름만 적힌 줄은 같은 이름 규칙(권한이라 엄격: 연결표까지 보고, 누구인지 모르면 넣지 않음)
   const myClass = myClasses(homerooms, me, undefined, permissionWho({ homerooms, timetable, settings, me }))[0];
 
-  return { driveId, rosterDriveId, homerooms, students, me, myClass, timetable, timetableError, rosterError, ...(rosterWarnings ? { rosterWarnings } : {}), settings, settingsLoc, config: cfg };
+  return { driveId, rosterDriveId, homerooms, students, me, myClass, timetable, timetableError, rosterError, ...(rosterWarnings ? { rosterWarnings } : {}), ...(rosterYear ? { rosterYear } : {}), settings, settingsLoc, config: cfg };
 }
 
 /** 앱이 읽고 쓰는 시트 종류 */
