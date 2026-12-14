@@ -199,10 +199,14 @@ export function cleanFileRef(x: unknown, needSheet: boolean): IRosterFileRef | u
   const link = String(v.link || '').trim();
   const driveId = String(v.driveId || '');
   const itemId = String(v.itemId || '');
-  const sheet = String(v.sheet || '').trim();
+  // 시트 이름은 앞뒤 공백까지 그대로 둔다(실행기가 그 이름 그대로 열고, rosterSig도 그대로 견줌). 빈 이름인지만 공백을 빼고 본다
+  const sheet = String(v.sheet || '');
   if ((link && !/^https:\/\/\S+$/.test(link)) || !ID_RE.test(driveId) || !ID_RE.test(itemId)) return undefined;
-  if (needSheet && !sheet) return undefined;
-  return { link, driveId, itemId, ...(sheet ? { sheet } : {}) };
+  if (!sheet.trim()) {
+    if (needSheet) return undefined;
+    return { link, driveId, itemId };
+  }
+  return { link, driveId, itemId, sheet };
 }
 
 /** 당번표 연결 다듬기(지도 키 → 링크·파일 id, 모양이 이상한 값은 버림) */

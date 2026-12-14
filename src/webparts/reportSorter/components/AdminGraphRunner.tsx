@@ -200,14 +200,16 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   };
 
   /** ⑦ 학생 명단·학적변동 엑셀 파일 id(켜져 있으면 못 찾을 때 저장하지 않음) */
-  const rosterRefs = async (latest: IAppSettings, strict: boolean): Promise<{ roster?: IRosterFileRef; enroll?: IRosterFileRef }> => {
-    const out: { roster?: IRosterFileRef; enroll?: IRosterFileRef } = {};
+  /** failed: strict가 아닐 때 파일을 열지 못함(잠깐의 실패일 수 있어 '바뀜'으로 보지 않는다) */
+  const rosterRefs = async (latest: IAppSettings, strict: boolean): Promise<{ roster?: IRosterFileRef; enroll?: IRosterFileRef; failed?: boolean }> => {
+    const out: { roster?: IRosterFileRef; enroll?: IRosterFileRef; failed?: boolean } = {};
     const siteOf = async (driveId: string): Promise<string> => {
       const dr = await graph.call<{ sharePointIds?: { siteId?: string } }>('GET', `/drives/${driveId}?$select=sharePointIds`);
       return lower(dr.sharePointIds && dr.sharePointIds.siteId);
     };
     const fail = (what: string, e: unknown): void => {
       if (strict) throw new Error(`학생 명단 맞추기: ${what}을(를) 열지 못해 저장하지 않았습니다. ${friendlyError(e)}`);
+      out.failed = true;
     };
     let home = '';
     try {
@@ -251,7 +253,11 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     }
     const eLink = (fileLink(config, latest, 'enroll') || '').trim();
     try {
-      if (!eLink) throw new Error('학적변동 엑셀 링크가 없습니다.');
+      if (!eLink) {
+        // 링크가 없는 것은 잠깐의 실패가 아니라 정해진 상태(견줄 때는 '없음'으로 본다)
+        if (strict) throw new Error('학적변동 엑셀 링크가 없습니다.');
+        return out;
+      }
       const f = await graph.resolveShare(eLink);
       if (await sameSite('학적변동 엑셀', f.driveId)) out.enroll = { link: eLink, driveId: f.driveId, itemId: f.id };
     } catch (e) {
@@ -446,8 +452,11 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     if (!rosterOnSaved) return;
     let live = true;
     setLiveRoster(undefined);
+    // 파일을 열지 못하면(잠깐의 실패일 수 있음) 견주지 않는다: '바뀜' 알림을 잘못 띄우지 않게 모름으로 둔다
     rosterRefs(curSettings, false)
-      .then((f) => live && setLiveRoster({ sig: rosterSig(f.roster, f.enroll) }))
+      .then((f) => {
+        if (live && !f.failed) setLiveRoster({ sig: rosterSig(f.roster, f.enroll) });
+      })
       .catch(() => undefined);
     return () => {
       live = false;
