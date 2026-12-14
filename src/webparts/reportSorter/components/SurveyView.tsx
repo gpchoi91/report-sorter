@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { classFolderPath } from '../services/classFolder';
+import { safeUrl } from '../services/safeUrl';
 import { Checkbox, DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData } from '../services/config';
@@ -410,8 +411,8 @@ export function SurveyView(props: IProps): React.ReactElement {
                           <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
                             {r ? (
                               <>
-                                {r.fileUrl && (
-                                  <a href={r.fileUrl} target="_blank" rel="noreferrer">
+                                {safeUrl(r.fileUrl) && (
+                                  <a href={safeUrl(r.fileUrl)} target="_blank" rel="noreferrer">
                                     파일
                                   </a>
                                 )}

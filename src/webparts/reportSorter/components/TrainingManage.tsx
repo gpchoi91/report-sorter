@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Checkbox, DefaultButton, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize, TextField } from '@fluentui/react';
+import { safeUrl } from '../services/safeUrl';
 import styles from './ReportSorter.module.scss';
 import { friendlyError } from '../services/graph';
 import { isoDate } from '../services/dates';
@@ -16,6 +17,9 @@ import { ICtx, IRow, lower, when, fmtSize, period, STATUS_ICON, StatusChip, regi
 import { TrainingEditor } from './TrainingEditor';
 
 // ================================================================ 연수 관리(담당자)
+
+/** 이번에 연 앱에서 연수증 권한 맞추기를 이미 해 본 연수(연수 id) */
+const certLockTried: { [id: string]: boolean } = {};
 
 /** 선생님×연수 현황표 칸 색: 낸 칸은 초록, 필수 미제출은 빨강, 다시 요청은 노랑 */
 function cellClass(st: CertStatus, required: boolean): string {
@@ -225,6 +229,22 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
     });
   const todo = remindTargets(s, rows, ctx.myEmail);
   const label = (r: IRow): string => showName(r, rows);
+  // 연수증 파일을 올린 분·관리자·담당자만 보게 맞춘다(U-4, 사이트 소유자만 됨). 연수마다 이 화면을 열 때 한 번
+  const [lockNote, setLockNote] = React.useState<string | undefined>();
+  React.useEffect(() => {
+    if (!canManage || !t.folderId || certLockTried[t.id]) return undefined;
+    certLockTried[t.id] = true;
+    let live = true;
+    ctx.store
+      .secureCerts(t)
+      .then((r) => {
+        if (live && r && !r.ok && ctx.admin) setLockNote(`연수증 파일을 다른 선생님이 볼 수 없게 맞추지 못했습니다. 지금은 이 연수 폴더의 연수증을 모든 선생님이 열어 볼 수 있습니다. ${r.error || ''}`.trim());
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [t.id, t.folderId]);
 
   const fail = (e: unknown): void => {
     if (isGone(e)) {
@@ -461,8 +481,8 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
               📣 안내 채팅 보내기
             </button>
           )}
-          {t.folderUrl && (
-            <a className={styles.pillBtn} href={t.folderUrl} target="_blank" rel="noreferrer">
+          {safeUrl(t.folderUrl) && (
+            <a className={styles.pillBtn} href={safeUrl(t.folderUrl)} target="_blank" rel="noreferrer">
               📂 폴더 열기
             </a>
           )}
@@ -491,6 +511,16 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
       {msg && (
         <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.error} isMultiline onDismiss={() => setMsg(undefined)} styles={{ root: { marginBottom: 8 } }}>
           {msg.text}
+        </MessageBar>
+      )}
+      {lockNote && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline onDismiss={() => setLockNote(undefined)} styles={{ root: { marginBottom: 8 } }}>
+          {lockNote}
+        </MessageBar>
+      )}
+      {!!s.untrustedReviews && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 } }}>
+          관리자·담당자가 아닌 분이 만든 확인 표시 {s.untrustedReviews}개는 인정하지 않았습니다. 해당 선생님은 &apos;제출&apos;로 보이니 다시 확인해 주세요.
         </MessageBar>
       )}
       {(t.remindDates || []).some((d) => d >= ctx.today) && !t.closed && (

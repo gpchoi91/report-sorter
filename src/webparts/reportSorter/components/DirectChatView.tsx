@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { safeUrl } from '../services/safeUrl';
 import { friendlyError } from '../services/graph';
 import { chatFailText, chatSizeProblem, mayHaveArrived } from '../services/limits';
 import { DefaultButton, Link, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
@@ -455,10 +456,14 @@ export function DirectChatView(props: IProps): React.ReactElement {
           <button key={a.url} type="button" className={styles.pollCardBtn} onClick={() => props.onOpenPoll && props.onOpenPoll(pid)}>
             {a.title}
           </button>
-        ) : (
-          <a key={a.url} className={styles.pollCardBtn} href={a.url} target="_blank" rel="noreferrer">
+        ) : safeUrl(a.url) ? (
+          <a key={a.url} className={styles.pollCardBtn} href={safeUrl(a.url)} target="_blank" rel="noreferrer">
             {a.title}
           </a>
+        ) : (
+          <span key={a.url} className={styles.pollCardBtn}>
+            {a.title}
+          </span>
         );
       })}
     </div>
@@ -773,11 +778,17 @@ export function DirectChatView(props: IProps): React.ReactElement {
                         )}
                         {!m.deleted && m.cards && m.cards.map((c, i) => cardEl(c, `${m.id}c${i}`))}
                         {!m.deleted &&
-                          m.files.map((f) => (
-                            <a key={f.url} className={styles.dmFile} href={f.url} target="_blank" rel="noreferrer">
-                              📄 {f.name}
-                            </a>
-                          ))}
+                          m.files.map((f) =>
+                            safeUrl(f.url) ? (
+                              <a key={f.url} className={styles.dmFile} href={safeUrl(f.url)} target="_blank" rel="noreferrer">
+                                📄 {f.name}
+                              </a>
+                            ) : (
+                              <span key={f.url} className={styles.dmFile}>
+                                📄 {f.name}
+                              </span>
+                            )
+                          )}
                       </div>
                       {!m.deleted && m.reactions && m.reactions.length > 0 && (
                         <div className={styles.dmReacts}>
