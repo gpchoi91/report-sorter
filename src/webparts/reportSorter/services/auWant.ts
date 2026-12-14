@@ -3,7 +3,8 @@ import { IAppData } from './config';
 import { IStoreLocation, readJson, writeJson } from './store';
 import { CENTER_FOLDER } from './centerFolder';
 import { AU_WANT_FILE } from './graphRunbook';
-import { IClassWant, ROLES } from './classPassword';
+import { DEFAULT_STUDENT_PATTERN } from './graphRunner';
+import { AU_SCOPES, IClassWant, IGraphLike, ROLES } from './classPassword';
 
 /**
  * ① 담임 비밀번호 권한 목표 파일: 앱이 지금 명단(학생 계정·담임 메일)으로 만들고, 실행기가 밤마다 이 파일에 맞춘다.
@@ -54,4 +55,95 @@ export async function syncAuWant(
   if (!auWantChanged(cur, classes, role)) return 'same';
   await writeJson(graph, loc, AU_WANT_PATH, { v: 1, roleId: role, classes, at: new Date().toISOString(), by: data.me.displayName } as IAuWantFile);
   return 'written';
+}
+
+// ---------------------------------------------------------------- 넣어도 되는 학생 거르기(수동 맞추기 = 실행기 Plan-Au와 같은 규칙)
+
+/** 실행기 기본 학생 계정 모양(graphRunner.DEFAULT_STUDENT_PATTERN과 같음, 시험으로 확인) */
+export const DEFAULT_AU_STUDENT_RE = /^(?:\d{2}_)?\d{3,5}@/i;
+
+/** 실행기와 같은 학생 계정 모양(실행기 설정의 studentPattern, 없거나 잘못되면 기본 모양). PowerShell -match처럼 대소문자를 가리지 않는다 */
+export function auStudentRe(pattern?: string): RegExp {
+  const p = String(pattern || '').trim();
+  if (p && p !== DEFAULT_STUDENT_PATTERN) {
+    try {
+      // eslint-disable-next-line @rushstack/security/no-unsafe-regexp -- 관리자가 실행기 설정에 정한 모양을 실행기(PowerShell)와 똑같이 쓴다
+      return new RegExp(p, 'i');
+    } catch {
+      /* 잘못된 모양이면 기본 */
+    }
+  }
+  return DEFAULT_AU_STUDENT_RE;
+}
+
+export interface IAuRefused {
+  grade: number;
+  cls: number;
+  upn: string;
+  /** format: 학생 계정 모양이 아님(선생님·직원 메일 등) · admin: 학교 전체 관리자 역할(대기 포함)이 있는 계정 */
+  why: 'format' | 'admin';
+}
+
+/**
+ * 관리 단위(AU)에 넣을 학생 거르기. 수동 맞추기와 실행기(Task-Au의 Plan-Au)가 같은 규칙을 쓴다:
+ *  - 학생 계정 모양(studentRe)이 아닌 주소는 넣지 않는다(명단 계정 칸에 선생님·직원 메일이 잘못 들어간 경우)
+ *  - 학교 전체 관리자 역할이 있는 계정(admins: user id)은 넣지 않는다(담임이 관리자 비밀번호를 바꾸지 못하게)
+ * 걸러진 학생이 있는 반은 빼기도 하지 않는다(실행기처럼): blankEmail에 더해 planAu가 빼기를 미루게 한다.
+ */
+export function filterAuStudents(
+  want: IClassWant[],
+  ids: { [email: string]: string | undefined },
+  admins: { [userId: string]: boolean },
+  studentRe: RegExp
+): { want: IClassWant[]; refused: IAuRefused[] } {
+  const refused: IAuRefused[] = [];
+  const out = want.map((w) => {
+    const keep: string[] = [];
+    let held = 0;
+    w.students.forEach((raw) => {
+      const e = String(raw || '').trim().toLowerCase();
+      if (!e) return;
+      let why: IAuRefused['why'] | undefined;
+      if (!studentRe.test(e)) why = 'format';
+      else {
+        const id = ids[e];
+        if (id && admins[id]) why = 'admin';
+      }
+      if (why) {
+        refused.push({ grade: w.grade, cls: w.cls, upn: e, why });
+        held++;
+      } else keep.push(raw);
+    });
+    return held ? { ...w, students: keep, blankEmail: (w.blankEmail || 0) + held } : w;
+  });
+  return { want: out, refused };
+}
+
+/** 학교 전체(directoryScopeId '/') 관리자 역할을 가진 user id(대기 포함). 실행기의 Tenant-Admins와 같은 방법 */
+export async function loadTenantAdminIds(graph: IGraphLike): Promise<{ [userId: string]: boolean }> {
+  const all = async (path: string): Promise<{ principalId?: string; directoryScopeId?: string }[]> => {
+    const out: { principalId?: string; directoryScopeId?: string }[] = [];
+    let next: string | undefined = path;
+    let guard = 0;
+    while (next && guard++ < 200) {
+      const r: { value?: { principalId?: string; directoryScopeId?: string }[]; '@odata.nextLink'?: string } = await graph.call('GET', next, undefined, undefined, AU_SCOPES);
+      (r.value || []).forEach((v) => out.push(v));
+      next = r['@odata.nextLink'];
+    }
+    if (next) throw new Error('관리자 역할 목록이 너무 길어 끝까지 읽지 못했습니다. 다시 시도해 주세요.');
+    return out;
+  };
+  const set: { [userId: string]: boolean } = {};
+  const add = (list: { principalId?: string; directoryScopeId?: string }[]): void =>
+    list.forEach((a) => {
+      if (a.principalId && a.directoryScopeId === '/') set[a.principalId] = true;
+    });
+  add(await all('/roleManagement/directory/roleAssignments'));
+  try {
+    add(await all('/roleManagement/directory/roleEligibilitySchedules'));
+  } catch (e) {
+    // PIM(Entra ID P2)이 없는 학교는 대기 역할을 읽을 수 없다(실행기와 같이 그때만 넘어감)
+    if (!/licen|P2|AadPremium|PIM/i.test(String((e as { message?: string }).message || ''))) throw e;
+  }
+  return set;
 }

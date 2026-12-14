@@ -31,6 +31,7 @@ import {
   patchError,
   phoneWarning,
   rollbackAcctRun,
+  mergeRun,
   samePlan,
   staffAccounts,
   trimRuns,
@@ -1150,5 +1151,43 @@ describe('1.96.0 관리자(매니저) 칸', () => {
       return { value: [user('x')] } as unknown as T;
     });
     expect(bad[0].manager).toBeUndefined();
+  });
+});
+
+describe('E-2 기록 병합 저장: 계정 정보 바꾸기 중 다른 관리자 기록을 지우지 않는다', () => {
+  const other: IAcctRun = { at: '2026-12-10T09:00:00.000Z', by: '다른관리자', byMail: 'other@school.kr', status: 'done', items: [] };
+  const sneak = (t: FakeTenant, d: ReturnType<FakeTenant['deps']>): void => {
+    const call = d.call;
+    let done = false;
+    d.call = async (m, p, b, h, sc) => {
+      if (m === 'PATCH' && !done) {
+        done = true;
+        t.history = { runs: [other].concat(t.history ? t.history.runs : []) };
+      }
+      return call(m, p, b, h, sc);
+    };
+  };
+  it('mergeRun은 같은 at을 그 자리에서 바꾸고 없으면 앞에 넣는다', () => {
+    const mine: IAcctRun = { ...other, at: '2026-12-10T10:00:00.000Z', status: 'running' };
+    expect(mergeRun([other, mine], { ...mine, status: 'done' }).map((r) => r.status)).toEqual(['done', 'done']);
+    expect(mergeRun([other], mine).map((r) => r.at)).toEqual([mine.at, other.at]);
+  });
+  it('바꾸기 끝 저장에 그사이 저장된 다른 기록이 남는다', async () => {
+    const t = new FakeTenant([user('a'), user('b')]);
+    const d = t.deps();
+    sneak(t, d);
+    const r = await applyAcctPlan(d, changesFor(t, [['선생a', 'a@school.kr', '연구부'], ['선생b', 'b@school.kr', '', '부장']]));
+    expect(t.history!.runs.map((x) => x.at)).toContain(other.at);
+    expect(t.history!.runs.find((x) => x.at === r.run.at)!.status).toBe('done');
+  });
+  it('되돌리기 끝 저장도 그사이 저장된 다른 기록을 남긴다', async () => {
+    const t = new FakeTenant([user('a')]);
+    const r0 = await applyAcctPlan(t.deps(), changesFor(t, [['선생a', 'a@school.kr', '연구부']]));
+    const d = t.deps();
+    sneak(t, d);
+    const r = await rollbackAcctRun(d, r0.run.at);
+    expect(r.ok).toBe(1);
+    expect(t.history!.runs.map((x) => x.at)).toContain(other.at);
+    expect(t.history!.runs.find((x) => x.at === r0.run.at)!.rolledBackAt).toBeTruthy();
   });
 });

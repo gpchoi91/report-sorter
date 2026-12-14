@@ -690,6 +690,14 @@ export function upsertRun(list: ICRun[], r: ICRun): ICRun[] {
   return trimRuns([r].concat(rest));
 }
 
+/**
+ * 지금 파일의 기록(latest)에 이 기록(r)만 넣거나 바꾼다(at이 같은 것). 긴 작업 중에 다른 관리자가 저장한 기록을 지우지 않게,
+ * 중간·끝 저장은 늘 최신 기록을 다시 읽어 이것으로 합친다.
+ */
+export function mergeRun(latest: ICRun[], r: ICRun): ICRun[] {
+  return upsertRun(latest, r);
+}
+
 /** 오래된 것부터 정리: 실제 기록 CENTER_KEEP개, 시험 CENTER_KEEP_TEST개. 진행 중인 것은 남긴다 */
 export function trimRuns(list: ICRun[]): ICRun[] {
   const sorted = list.slice().sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
@@ -735,16 +743,25 @@ async function guardHistory(d: ICDeps): Promise<void> {
   if (why) throw new Error(why);
 }
 
+/**
+ * 최신 기록을 다시 읽어 이 기록만 바꿔 넣고 저장한다(그사이 다른 관리자가 남긴 기록을 지우지 않음).
+ * 다시 읽지 못하면 옛 목록으로 덮어쓰지 않고 실패로 둔다(다음 저장·마지막 저장이 다시 한다).
+ */
+async function saveRunMerged(d: ICDeps, run: ICRun): Promise<void> {
+  const snap: ICRun = JSON.parse(JSON.stringify(run));
+  const latest = runsOf(await d.loadHistory());
+  await d.saveHistory({ runs: mergeRun(latest, snap) });
+}
+
 /** 저장이 겹치지 않게: 저장 중에 또 부르면 끝난 뒤 마지막 모습으로 한 번만 더 */
-function coalescedSaver(d: ICDeps, base: () => ICRun[], run: ICRun): { save: () => void; idle: () => Promise<void> } {
+function coalescedSaver(d: ICDeps, run: ICRun): { save: () => void; idle: () => Promise<void> } {
   let busy: Promise<void> | undefined;
   let dirty = false;
   const loop = async (): Promise<void> => {
     while (dirty) {
       dirty = false;
-      const snap: ICRun = JSON.parse(JSON.stringify(run));
       try {
-        await d.saveHistory({ runs: upsertRun(base(), snap) });
+        await saveRunMerged(d, run);
       } catch {
         /* 다음 저장·마지막 저장이 다시 한다 */
       }
@@ -763,10 +780,11 @@ function coalescedSaver(d: ICDeps, base: () => ICRun[], run: ICRun): { save: () 
   };
 }
 
-async function saveTwice(d: ICDeps, list: ICRun[]): Promise<boolean> {
+/** 끝 저장: 최신 기록을 다시 읽어 합쳐 저장하고, 안 되면 한 번 더 */
+async function saveTwice(d: ICDeps, run: ICRun): Promise<boolean> {
   for (let i = 0; i < 2; i++) {
     try {
-      await d.saveHistory({ runs: list });
+      await saveRunMerged(d, run);
       return true;
     } catch {
       if (i === 0) await (d.sleep ? d.sleep(1500) : new Promise<void>((resolve) => setTimeout(resolve, 1500)));
@@ -1011,9 +1029,8 @@ export async function applyCenterPlan(d: ICDeps, plan: ICPlan, tasks: ICTasks, o
         .map(strip)
     }))
   };
-  let list = upsertRun(list0, run);
   try {
-    await d.saveHistory({ runs: list });
+    await d.saveHistory({ runs: upsertRun(list0, run) });
   } catch (e) {
     throw new Error(`바꾸기 전 값을 기록하지 못해 아무것도 바꾸지 않았습니다. ${friendlyError(e)}`);
   }
@@ -1022,7 +1039,7 @@ export async function applyCenterPlan(d: ICDeps, plan: ICPlan, tasks: ICTasks, o
   let done = 0;
   let rights = 0;
   let stopped = false;
-  const saver = coalescedSaver(d, () => list, run);
+  const saver = coalescedSaver(d, run);
   const midSave = saver.save;
   const anyOk = (): boolean => run.rows.some((r) => r.steps.some((s) => s.result === 'ok'));
   if (d.onProgress) d.onProgress(0, total);
@@ -1067,9 +1084,8 @@ export async function applyCenterPlan(d: ICDeps, plan: ICPlan, tasks: ICTasks, o
   const all = run.rows.reduce((a, r) => a.concat(r.steps), [] as ICRunStep[]);
   const count = (k: CResult): number => all.filter((s) => s.result === k).length;
   run.status = count('fail') === all.length ? 'failed' : 'done';
-  list = upsertRun(list, run);
   // 마지막 저장이 안 되면 한 번 더. 그래도 안 되면 '하는 중' 기록이 남고, 되돌리기는 지금 값과 견주어 한다
-  const saved = await saveTwice(d, list);
+  const saved = await saveTwice(d, run);
   // 바뀐 값이 들어가기까지 잠깐 걸릴 수 있어 확인은 화면에서 다시 읽을 때 한다
   const passwords = run.rows.filter((r) => pw[r.userId]).map((r) => ({ userId: r.userId, name: r.name, upn: r.upn, password: pw[r.userId] }));
   return { run, ok: count('ok'), failed: count('fail'), simulated: count('simulated'), passwords, stoppedForRights: stopped || undefined, saveFailed: !saved || undefined };
@@ -1311,9 +1327,7 @@ export async function rollbackCenterRun(
     run.rolledBackBy = d.me.name;
   }
   // 되돌리는 사이 다른 기록이 더해졌을 수 있어 다시 읽어 이 기록만 바꾼다
-  const latest = await d.loadHistory().then(runsOf, () => list);
-  const finalList = (latest.some((r) => r.at === at) ? latest : list).map((r) => (r.at === at ? run : r));
-  const saved = await saveTwice(d, finalList);
+  const saved = await saveTwice(d, run);
   return { run, ok: c('ok'), failed: c('fail'), skipped: c('skipped'), simulated: c('simulated'), saveFailed: !saved || undefined };
 }
 
@@ -1467,9 +1481,8 @@ export async function createCenterUsers(
         .concat(o.manager ? [{ kind: 'manager' as CStepKind, label: '관리자(상사)', after: o.manager.name, managerBefore: null, managerAfter: o.manager }] : [])
     }))
   };
-  let hist = upsertRun(list0, run);
   try {
-    await d.saveHistory({ runs: hist });
+    await d.saveHistory({ runs: upsertRun(list0, run) });
   } catch (e) {
     throw new Error(`기록을 남기지 못해 아무것도 만들지 않았습니다. ${friendlyError(e)}`);
   }
@@ -1478,7 +1491,7 @@ export async function createCenterUsers(
   let rights = 0;
   let stopped = false;
   const started = nowMs(d);
-  const saver = coalescedSaver(d, () => hist, run);
+  const saver = coalescedSaver(d, run);
   if (d.onProgress) d.onProgress(0, run.rows.length);
   // 만들기는 한 명씩(같은 주소 겹침·요청 과다 방지)
   for (let i = 0; i < run.rows.length; i++) {
@@ -1552,8 +1565,7 @@ export async function createCenterUsers(
   const all = run.rows.reduce((a, r) => a.concat(r.steps), [] as ICRunStep[]);
   const count = (k: CResult): number => all.filter((s) => s.result === k).length;
   run.status = run.rows.every((r) => r.steps[0].result === 'fail') ? 'failed' : 'done';
-  hist = upsertRun(hist, run);
-  const saved = await saveTwice(d, hist);
+  const saved = await saveTwice(d, run);
   const passwords = run.rows.filter((r) => pw[r.upn] && (r.steps[0].result === 'ok' || r.steps[0].result === 'simulated')).map((r) => ({ userId: r.userId, name: r.name, upn: r.upn, password: pw[r.upn] }));
   return { run, ok: count('ok'), failed: count('fail'), simulated: count('simulated'), passwords, stoppedForRights: stopped || undefined, saveFailed: !saved || undefined };
 }
@@ -1630,9 +1642,8 @@ export async function createCenterGroup(d: ICDeps, g: INewGroup, members: { id: 
     )
   };
   const run: ICRun = { at: nowIso(d), by: d.me.name, byMail: d.me.mail, kind: 'createGroup', summary: `그룹 만들기 · ${name}`, test: d.test || undefined, status: 'running', rows: [row] };
-  let hist = upsertRun(list0, run);
   try {
-    await d.saveHistory({ runs: hist });
+    await d.saveHistory({ runs: upsertRun(list0, run) });
   } catch (e) {
     throw new Error(`기록을 남기지 못해 아무것도 만들지 않았습니다. ${friendlyError(e)}`);
   }
@@ -1669,7 +1680,7 @@ export async function createCenterGroup(d: ICDeps, g: INewGroup, members: { id: 
     }
     if (row.userId) {
       // 만든 그룹 id를 먼저 기록(회원 넣는 중 끊겨도 그룹을 찾아 지울 수 있게)
-      await d.saveHistory({ runs: upsertRun(hist, JSON.parse(JSON.stringify(run))) }).catch(() => undefined);
+      await saveRunMerged(d, run).catch(() => undefined);
       await wait(d, 1500);
       await pool(row.steps.slice(1), d.parallel || 3, async (s) => {
         let tries = 0;
@@ -1703,8 +1714,7 @@ export async function createCenterGroup(d: ICDeps, g: INewGroup, members: { id: 
   }
   const count = (k: CResult): number => row.steps.filter((s) => s.result === k).length;
   run.status = row.steps[0].result === 'fail' ? 'failed' : 'done';
-  hist = upsertRun(hist, run);
-  const saved = await saveTwice(d, hist);
+  const saved = await saveTwice(d, run);
   return { run, ok: count('ok'), failed: count('fail'), simulated: count('simulated'), passwords: [], saveFailed: !saved || undefined, groupId: row.userId || undefined };
 }
 
@@ -1806,9 +1816,8 @@ export async function deleteCenterGroup(d: ICDeps, g: ICGroup, info: IDelGroupIn
   }
   const row: ICRunRow = { userId: g.id, name: g.displayName, upn: g.mail || '', steps: [step] };
   const run: ICRun = { at: nowIso(d), by: d.me.name, byMail: d.me.mail, kind: 'deleteGroup', summary: `그룹 지우기 · ${g.displayName}`, test: d.test || undefined, status: 'running', rows: [row] };
-  let hist = upsertRun(list0, run);
   try {
-    await d.saveHistory({ runs: hist });
+    await d.saveHistory({ runs: upsertRun(list0, run) });
   } catch (e) {
     throw new Error(`기록을 남기지 못해 아무것도 지우지 않았습니다. ${friendlyError(e)}`);
   }
@@ -1823,8 +1832,7 @@ export async function deleteCenterGroup(d: ICDeps, g: ICGroup, info: IDelGroupIn
     }
   }
   run.status = step.result === 'fail' ? 'failed' : 'done';
-  hist = upsertRun(hist, run);
-  const saved = await saveTwice(d, hist);
+  const saved = await saveTwice(d, run);
   return { run, ok: step.result === 'ok' ? 1 : 0, failed: step.result === 'fail' ? 1 : 0, simulated: step.result === 'simulated' ? 1 : 0, passwords: [], saveFailed: !saved || undefined };
 }
 

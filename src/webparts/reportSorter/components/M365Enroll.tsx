@@ -7,7 +7,7 @@ import { audit } from '../services/audit';
 import { currentSchoolYear } from '../services/classify';
 import { IN_KINDS, loadEnrollTodoRows, parseId } from '../services/enrollment';
 import { IPrimaryPassword, loadPrimaryPasswordInfo, savePrimaryPassword } from '../services/primaryPassword';
-import { IEnrollMark, IEnrollMarks, loadEnrollMarks, setEnrollMark } from '../services/enrollMarks';
+import { IEnrollMark, IEnrollMarks, loadEnrollMarks, setEnrollMark, updateBlockedSeen } from '../services/enrollMarks';
 import { clearEnrollTodoCache } from './EnrollTodoBox';
 import { classOfGroupName, idOfUpn, isStudentUpn, skuName, splitKoreanName } from '../services/studentAccounts';
 import { checkPassword } from '../services/classPassword';
@@ -40,6 +40,7 @@ import {
   enrollInIds,
   enrollKeys,
   aliasesOf,
+  blockedSeenChanges,
   doneKey,
   enrollTodo,
   latestRows,
@@ -143,6 +144,8 @@ export function EnrollTab(p: IProps): React.ReactElement {
 
   // '이미 처리함' 표시
   const [marks, setMarks] = React.useState<IEnrollMarks['marks'] | undefined>();
+  /** 표시 파일에 따로 남긴 막은 날(user id → ISO). 관리센터 기록이 잘려도 30일 삭제 기다림을 지킨다 */
+  const [blockedSeen, setBlockedSeen] = React.useState<IEnrollMarks['blocked'] | undefined>();
   const [marksErr, setMarksErr] = React.useState<string | undefined>();
   React.useEffect(() => {
     let live = true;
@@ -150,11 +153,13 @@ export function EnrollTab(p: IProps): React.ReactElement {
       .then((m) => {
         if (!live) return;
         setMarks(m.marks);
+        setBlockedSeen(m.blocked || {});
         setMarksErr(undefined);
       })
       .catch((e) => {
         if (!live) return;
         setMarks({});
+        setBlockedSeen(undefined);
         setMarksErr(`'이미 처리함' 표시를 읽지 못했습니다. 처리한 줄이 다시 할 일로 보일 수 있으니 '다시 읽기'를 눌러 주세요. ${friendlyError(e)}`);
       });
     return () => {
@@ -208,9 +213,28 @@ export function EnrollTab(p: IProps): React.ReactElement {
       live = false;
     };
   }, [rows, data.groups, data.users, memberN]);
-  const input = { users: data.users, groups: data.groups, runs: p.runs, prefix, domain, nameFormat, now: Date.now(), test: data.test, aliases, members };
+  const input = { users: data.users, groups: data.groups, runs: p.runs, prefix, domain, nameFormat, now: Date.now(), test: data.test, aliases, members, blockedSeen };
   // 표시와 상관없이 모든 할 일(목록에 '직접 처리함'으로 보이게), 할 일 셈은 표시한 것을 뺀다
-  const rawItems = React.useMemo(() => (rows ? enrollTodo({ ...input, rows }) : []), [rows, data.users, data.groups, p.runs, prefix, domain, nameFormat, data.test, aliases, members]);
+  const rawItems = React.useMemo(
+    () => (rows ? enrollTodo({ ...input, rows }) : []),
+    [rows, data.users, data.groups, p.runs, prefix, domain, nameFormat, data.test, aliases, members, blockedSeen]
+  );
+  // 막은 날을 표시 파일에 따로 남긴다(관리센터 기록은 최근 것만 남아, 잘리면 막은 날을 잃음). 같은 내용은 한 번만 시도
+  const blockSaveTried = React.useRef('');
+  React.useEffect(() => {
+    if (!blockedSeen || marksErr || !data.canWrite || !rows) return;
+    const ch = blockedSeenChanges(rawItems, { runs: p.runs, test: data.test, users: data.users, blockedSeen }, new Date().toISOString());
+    const sig = JSON.stringify([Object.keys(ch.add).sort(), ch.remove.slice().sort()]);
+    if ((!Object.keys(ch.add).length && !ch.remove.length) || blockSaveTried.current === sig) return;
+    blockSaveTried.current = sig;
+    let live = true;
+    updateBlockedSeen(graph, app.settingsLoc, ch.add, ch.remove)
+      .then((m) => live && setBlockedSeen(m.blocked || {}))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [rawItems, blockedSeen, marksErr, data.canWrite]);
   const markOf = (x: IEaItem): IEnrollMark | undefined => (marks && x.mark && x.action !== 'wait' ? marks[doneKey(x)] : undefined);
   const items = React.useMemo(() => rawItems.filter((x) => !markOf(x)), [rawItems, marks]);
   // 주소 앞자리가 올해 학년도와 다르면(학생 계정 전환 전후) 만들기 전에 확인
@@ -459,8 +483,14 @@ export function EnrollTab(p: IProps): React.ReactElement {
       // 앱이 채운 주소와 다르게 만들었으면 앱이 계정을 못 찾으므로 '이미 처리함'으로 저절로 표시
       if (ok && x.mark && val(x).local.trim().toLowerCase() !== String(x.local || '').toLowerCase()) {
         const part = r.run.rows.some((row) => row.steps.some((st) => st.result === 'fail')) ? ' · 일부 단계(라이선스·그룹) 실패, 계정 바꾸기에서 확인' : '';
-        await setEnrollMark(graph, app.settingsLoc, doneKey(x), { by: app.me.displayName, at: new Date().toISOString(), note: `${upn}(으)로 만듦${part}`, upn })
-          .then((m) => setMarks(m.marks))
+        // 학생 계정 모양(26_10101@)이 아닌 주소는 표시에 적지 않는다(나중 전출 때 막기·삭제 대상으로 잡지 않게, 직접 처리)
+        const track = isStudentUpn(upn);
+        const far = track ? '' : ' · 학생 계정 모양이 아닌 주소라 전출 때 앱이 찾지 않음(관리 센터에서 직접 처리)';
+        await setEnrollMark(graph, app.settingsLoc, doneKey(x), { by: app.me.displayName, at: new Date().toISOString(), note: `${upn}(으)로 만듦${part}${far}`, upn: track ? upn : undefined })
+          .then((m) => {
+            setMarks(m.marks);
+            setBlockedSeen(m.blocked || {});
+          })
           .catch((e) =>
             setNote(`계정은 ${upn}(으)로 만들었지만 '이미 처리함' 표시를 저장하지 못했습니다. 같은 학생을 다시 만들지 않도록 목록에서 '이미 처리함'을 직접 체크해 주세요. ${friendlyError(e)}`)
           );
@@ -544,6 +574,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
     try {
       const m = await setEnrollMark(graph, app.settingsLoc, x.markKey, on ? { by: app.me.displayName, at: new Date().toISOString(), note: memo.trim() || undefined } : undefined);
       setMarks(m.marks);
+      setBlockedSeen(m.blocked || {});
       setMarkNote('');
       clearEnrollTodoCache();
       audit('m365', on ? '학적변동 계정 이미 처리함 표시' : '학적변동 계정 처리 표시 지움', 1, `${x.id} ${x.name}`);
@@ -621,7 +652,8 @@ export function EnrollTab(p: IProps): React.ReactElement {
     if (a.action === 'block') return { cls: styles.eaBlk, text: '🔒 로그인 막기·라이선스 회수' };
     if (a.action === 'hold') return { cls: styles.eaHold, text: '🔒 로그인만 막기(휴학)' };
     if (a.action === 'delete') return { cls: styles.eaDel, text: `🗑 삭제 가능(막은 지 ${DELETE_WAIT_DAYS}일 지남)` };
-    if (a.action === 'wait') return { cls: styles.eaWait, text: a.deleteFrom ? `⏳ ${a.deleteFrom}부터 삭제 가능` : `⏳ ${a.date || '날짜'} 뒤에 할 일` };
+    if (a.action === 'wait')
+      return { cls: styles.eaWait, text: a.deleteFrom ? `⏳ ${a.deleteFrom}부터 삭제 가능` : a.blockUnknown ? '⏳ 막은 날 확인 중(삭제 미룸)' : `⏳ ${a.date || '날짜'} 뒤에 할 일` };
     return { cls: styles.eaBlk, text: '❗ 앱이 정하지 못함: 확인' };
   };
   const canMark = (x: IListRow): boolean => !!x.row && x.latest && !!x.markKey && !marksErr;
@@ -668,7 +700,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
             <DefaultButton text="취소" disabled={pwSaving} onClick={() => (setPwEdit(undefined), setPwBar(undefined))} />
             <span className={styles.muted}>
               8자 이상, 대문자·소문자·숫자·기호 가운데 3가지 이상.{' '}
-              {data.test ? <b>테스트 주소라 잠그지 않은 테스트 설정 폴더에 저장됩니다. 실제 대표 비밀번호는 넣지 마세요.</b> : '관리자·담당자만 볼 수 있는 곳에 저장합니다.'}
+              {data.test ? <b>테스트 주소라 잠그지 않은 테스트 설정 폴더에 저장됩니다. 실제 대표 비밀번호는 넣지 마세요.</b> : '관리자·담당자만 볼 수 있게 잠긴 것을 확인한 폴더에만 가려서 저장합니다(잠김을 확인하지 못하면 저장하지 않음). 원래 값은 따로 안전하게 보관해 두세요.'}
             </span>
           </>
         )}
@@ -933,7 +965,11 @@ export function EnrollTab(p: IProps): React.ReactElement {
             )}
 
             {chg && chg.key === sel && cur.latest && !cur.mark && <ChangeTab key={chg.key} data={data} deps={p.deps} onBusy={setChildBusy} onDone={p.onDone} preset={chg.preset} embedded runner={{ graph, app, allowed: p.allowed }} />}
-            {it && !canCreate && !chg && it.action === 'wait' && <p style={{ margin: 0, wordBreak: 'keep-all' }}>{it.deleteFrom ? `${it.deleteFrom}부터 삭제할 수 있습니다${it.since ? `(${it.since.slice(0, 10)}에 막음)` : ''}.` : `${it.date}이(가) 되면 할 일이 뜹니다.`}</p>}
+            {it && !canCreate && !chg && it.action === 'wait' && <p style={{ margin: 0, wordBreak: 'keep-all' }}>{it.deleteFrom
+                    ? `${it.deleteFrom}부터 삭제할 수 있습니다${it.since ? `(${it.since.slice(0, 10)}에 막음)` : ''}.`
+                    : it.blockUnknown
+                      ? '막은 날을 몰라 아직 지우지 않습니다. 막힌 것을 처음 본 날을 남기고 그날부터 30일 뒤에 지울 수 있습니다.'
+                      : `${it.date}이(가) 되면 할 일이 뜹니다.`}</p>}
             {it && !canCreate && !chg && it.action === 'group' && it.groupId && data.groupMap[it.groupId] && isMailOnlyGroup(data.groupMap[it.groupId]) && (
               <MailGroupGuide
                 key={`${it.key}|${it.user ? it.user.userPrincipalName : ''}`}
