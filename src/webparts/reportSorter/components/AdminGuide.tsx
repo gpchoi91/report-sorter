@@ -10,6 +10,7 @@ import { Graph } from '../services/graph';
 import { BACKUP_FOLDER } from '../services/processor';
 import { HOMONYM_GUIDE } from '../services/names';
 import { GRAPH_RUNBOOK_VERSION } from '../services/graphRunbook';
+import { ROLE_RECORD_FILE } from '../services/adminRecord';
 import { PHOTO_FOLDER } from '../services/studentPhotos';
 
 interface IProps {
@@ -121,11 +122,17 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
           <li>학년도 폴더와 반 폴더는 첫 보고서를 올릴 때 자동으로 생깁니다.</li>
         </ol>
 
-        <h4>5. 설정과 소스</h4>
+        <h4>4. 설정과 소스</h4>
         <ul>
           <li>
-            사이트 주소와 보고서 최상위 폴더는 소스의 <code>src/webparts/reportSorter/services/config.ts</code>(DEFAULT_CONFIG)에 있습니다. 파일 위치·관리자·담당자·기능 켜기/끄기는 이 관리 화면에서 바꾸며 앱 설정 폴더의 &apos;편의 기능 설정.json&apos;에 저장됩니다. 이 파일을 지우면 config.ts의 feedbackEmail({config.feedbackEmail})이 다시 관리자가 됩니다(잠김 대비).
+            사이트 주소와 보고서 최상위 폴더는 소스의 <code>src/webparts/reportSorter/services/config.ts</code>(DEFAULT_CONFIG)에 있습니다. 파일 위치·기능 켜기/끄기는 이 관리 화면에서 바꾸며 앱 설정 폴더의 &apos;편의 기능 설정.json&apos;에 저장됩니다.
             SharePoint 앱(sppkg) 버전은 테넌트 속성 <code>ReportSorterConfig</code>로 덮어쓸 수 있습니다.
+          </li>
+          <li>
+            관리자·담당자 명단은 같은 폴더의 &apos;{ROLE_RECORD_FILE}&apos;에 따로 저장됩니다. &apos;편의 기능 설정.json&apos;에 남은 명단은 사본일 뿐 권한을 주지 않습니다. 앱은 기본 관리자(config.ts의 feedbackEmail, 지금{' '}
+            {config.feedbackEmail || '없음'})가 저장한 판부터 시작해 믿을 수 있는 관리자·담당자가 저장한 판만 믿습니다. 그래서 이 파일을 지우거나 이름·자리를 바꾸지 말고, 앱 설정 문서 라이브러리의 버전 관리를 끄지
+            않습니다. 파일이 없거나 믿을 수 없으면 기본 관리자만 관리자가 되고, 기본 관리자가 담당자·권한에서 명단을 다시 저장합니다. 기본 관리자를 바꾸려면 소스를 고쳐 다시 배포한 뒤 새 기본 관리자가 &apos;명단 옮기기
+            확인&apos;이나 &apos;명단 다시 저장&apos;을 누릅니다.
           </li>
           <li>
             웹 버전의 로그인 앱(Entra) ID는 <code>web/public/app-config.json</code>에 있습니다. 소스: GitHub 저장소 <code>gpchoi91/report-sorter</code>.
@@ -231,6 +238,9 @@ export function AdminAutomation({ graph, config }: IProps): React.ReactElement {
         수업 변경 당일 알림, 지도 당번 알림, 오늘 한눈에 아침 채팅, 시험 감독 알림은 모두 사이트의 <b>&apos;{REMIND_LIST}&apos; 목록</b>에 보낼 날짜·시간·받는 곳·메시지를 적어 둡니다. 흐름{' '}
         <b>&apos;예약 알림 보내기&apos;</b> 하나가 평일 10분마다 보낼 시간이 된 줄을 1:1 채팅이나 채널로 보냅니다.
       </p>
+      <p className={styles.muted}>
+        흐름은 평일 6시부터 18시 50분까지만 돕니다. 그래서 오늘 알림은 18시 40분까지 건 것만 그날 가고, 토요 등교 같은 주말 당번의 당일 아침 알림은 앞 평일에 갑니다.
+      </p>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', margin: '6px 0' }}>
         <span>
           목록: <b>{listState.busy ? '확인 중…' : listState.name ? `'${listState.name}'` : '없음'}</b>
@@ -304,7 +314,8 @@ export function AdminAutomation({ graph, config }: IProps): React.ReactElement {
             <b>반복</b>: 간격 1주, 요일 월~금, 표준 시간대 <b>(UTC+09:00) 서울</b>, 시간 <b>6~18</b> 모두, 분 <b>0, 10, 20, 30, 40, 50</b>. ⋯ › 설정 › <b>동시성 제어 켜기, 1</b>.
           </li>
           <li>
-            <b>SharePoint › 항목 가져오기</b>: 사이트 {config.siteUrl}, 목록 &apos;{listState.name || REMIND_LIST}&apos;, 필터 쿼리 = 위 표의 필터 쿼리.
+            <b>SharePoint › 항목 가져오기</b>: 사이트 {config.siteUrl}, 목록 &apos;{listState.name || REMIND_LIST}&apos;, 필터 쿼리 = 위 표의 필터 쿼리. 고급 옵션 › <b>상위 개수 5000</b>, ⋯ › 설정 ›{' '}
+            <b>페이지 매김 켜기, 임계값 5000</b>(안 켜면 100건까지만 읽어 나머지 알림이 그날 가지 않음). 목록 설정 › 인덱싱된 열에 <b>NotifyDate</b>를 더합니다.
           </li>
           <li>
             <b>각각에 적용</b>(value) 안에 <b>조건 A</b>(시간 조건 = true). 아래는 모두 조건 A의 <b>예</b> 쪽에 넣고, 아니요 쪽은 비워 둡니다.
