@@ -727,9 +727,9 @@ export async function applyPlan(
       }
     }
 
-    // 2-1) 새 학년도 '학생' 시트로 바꿀 때(시트가 아직 지난 학년도 명단이면):
-    //  - 지난 학년도 동아리 칸을 앱 설정 폴더 지난 학년도 학생 동아리 편성 파일로 옮겨 둔다(못 하면 시작하지 않음)
-    //  - 새 학년도 동아리를 함께 올리지 않았으면, 3월에 앱에서 미리 넣어 둔 새 학년도 동아리(앱 설정 폴더·대기)를 빈 칸에 채운다
+    // 2-1) 새 학년도 '학생' 시트로 바꿀 때(시트가 아직 지난 학년도 명단이면)
+    //  지난 학년도 동아리 칸을 앱 설정 폴더 지난 학년도 학생 동아리 편성 파일로 옮겨 둔다(못 하면 시작하지 않음).
+    //  새 학년도 동아리를 함께 올리지 않았으면, 3월에 앱에서 미리 넣어 둔 새 학년도 동아리(앱 설정 폴더·대기)를 빈 칸에 채운다
     const stPlan = plan.roster ? plan.roster.sheets.find((x) => x.kind === 'student') : undefined;
     if (stPlan && now.roster) {
       const sheetYear = studentClubRoster(graph, cfg, data).year;
