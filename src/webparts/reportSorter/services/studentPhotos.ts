@@ -6,6 +6,7 @@
  * 학년도는 지금 '학생' 시트가 담은 명단 학년도(rosterYearFor → rosterSheetYearOf)다. 학번은 해마다 바뀌므로
  * 학생 시트와 같은 학년도 폴더를 읽어야 맞는 학생의 사진이 나온다.
  * '{학번}_{이름}' 파일은 이름이 학생 시트와 같을 때만 보인다(전출 뒤 같은 학번으로 전입생이 와도 앞 학생 사진이 붙지 않게).
+ * 그런 파일이 하나라도 있는 학번은 '{학번}.jpg'를 쓰지 않는다.
  * 학년도 폴더는 이름이 학년도 숫자와 똑같을 때만 읽는다('2027 쉼'처럼 이름을 바꾸면 사진이 보이지 않는다).
  *
  * - 앱은 사진을 읽기만 한다(올리기·지우기 없음). 권한은 사람이 SharePoint에서 정한다
@@ -90,14 +91,25 @@ const extOf = (name: string): string => name.slice(name.lastIndexOf('.') + 1).to
 /**
  * 폴더 항목 → 학번별 사진('학번_이름' 파일은 '학번_이름' 열쇠로 따로). 하위 폴더와 이름이 맞지 않는 파일
  * ('10101 (1).jpg', '사진.jpg', '10101.gif')은 무시한다.
- * 같은 열쇠 파일이 둘 이상이면 .jpg, .jpeg, .png 순으로 하나만 쓴다(어느 기기에서나 같은 사진이 보이게)
+ * 같은 열쇠 파일이 둘 이상이면 .jpg, .jpeg, .png 순으로 하나만 쓴다(어느 기기에서나 같은 사진이 보이게).
+ * 사진 3회차 R1: 한 학번에 '학번_이름' 파일이 하나라도 있으면 그 학번의 '학번.jpg'는 쓰지 않는다
+ * (이름이 맞는 파일이 없을 때 이름 없는 파일로 돌아가면 떠난 학생 사진이 같은 학번 학생에게 붙을 수 있다)
  */
 export function mapPhotos(items: IPhotoListItem[]): PhotoIndex {
   const out: PhotoIndex = {};
+  // 학번마다 '학번_이름' 파일의 이름 목록
+  const named = new Map<string, string[]>();
   (items || []).forEach((it) => {
     if (!it || !it.id || it.folder) return;
     const sid = photoKeyOf(it.name);
     if (!sid) return;
+    const cut = sid.indexOf('_');
+    if (cut > 0) {
+      const id = sid.slice(0, cut);
+      const list = named.get(id) || [];
+      list.push(sid.slice(cut + 1));
+      named.set(id, list);
+    }
     const name = String(it.name).trim();
     const ext = extOf(name);
     const prev = out[sid];
@@ -107,6 +119,10 @@ export function mapPhotos(items: IPhotoListItem[]): PhotoIndex {
     const small = url(t && t.small);
     const medium = url(t && t.medium);
     out[sid] = { id: it.id, name, type: ext === 'png' ? 'image/png' : 'image/jpeg', ...(small || medium ? { thumbs: { ...(small ? { small } : {}), ...(medium ? { medium } : {}) } } : {}) };
+  });
+  // 이름을 붙인 파일이 있는 학번은 이름 없는 파일을 빼서, 이름이 맞을 때만 사진이 보이게 한다
+  named.forEach((names, id) => {
+    if (names.length) delete out[id];
   });
   return out;
 }
@@ -126,11 +142,16 @@ export interface IPhotoSet {
   driveId: string;
   year: number;
   index: PhotoIndex;
+  /**
+   * 목록을 읽은 차례(사진 3회차 R4). 다시 읽다가 일시 오류가 나면 같은 사진 항목이 그대로 오므로,
+   * 작은 사진은 이 값이 바뀔 때 한 번 다시 받아 본다(목록을 읽을 때마다 한 번뿐이라 요청이 몰리지 않음)
+   */
+  ver?: number;
 }
 
 /** 화면이 쓸 사진 자료: 사진이 한 장도 없으면(폴더 없음·빈 폴더·못 읽음) undefined라 사진 칸·안내가 전혀 생기지 않는다 */
-export function photoSetOf(driveId: string, year: number, index: PhotoIndex | undefined): IPhotoSet | undefined {
-  return index && Object.keys(index).length ? { driveId, year, index } : undefined;
+export function photoSetOf(driveId: string, year: number, index: PhotoIndex | undefined, ver?: number): IPhotoSet | undefined {
+  return index && Object.keys(index).length ? { driveId, year, index, ...(ver !== undefined ? { ver } : {}) } : undefined;
 }
 
 /** 사진 목록을 기억하는 시간(새로 올린 사진이 너무 늦지 않게 보이도록 짧게). 미리 보기 주소도 이 시간쯤 지나면 쓸 수 없다 */
@@ -268,21 +289,56 @@ export function loadPhotoIndex(graph: Pick<Graph, 'call' | 'getItemByPath'>, dri
  * 지금 '학생' 시트 학번이 속한 학년도(명단 학년도, 지난 학년도 명단이면 지난 학년도).
  * 학년도를 짐작만 할 수 있으면 undefined: 다른 학년도 사진이 붙지 않게 사진을 쓰지 않는다.
  * - 바꾸기 기록·수강 시트 학년도 칸·'학생' 시트 MS 계정 앞자리 가운데 어느 것도 그 학년도를 말하지 않을 때(3·4월 짐작, 5월 뒤 짐작 모두)
- * - MS 계정 앞자리가 말하는 학년도가 명단 학년도와 다를 때
+ * - MS 계정 앞자리가 말하는 학년도가 명단 학년도와 다를 때(앱에서 '학생 명단'을 그 학년도로 바꾼 기록이 있고 앞자리가 그보다 앞이면 씀)
+ * MS 계정 앞자리는 계정 속 학번이 그 줄 학번과 맞는 줄이 절반을 넘을 때만 믿는다(msAccountMatchesRows).
+ * 믿지 못하는 앞자리가 명단 학년도와 같으면 명단을 손으로 바꿨을 수 있어 사진을 쓰지 않고, 다르면 앞자리는 보지 않는다.
+ * 그다음 짐작한 학년도면 사진을 쓰지 않는다
  */
 export function photoYearOf(
-  data: Pick<IAppData, 'settings'> & { rosterYear?: number; students?: { email?: string }[] },
+  data: Pick<IAppData, 'settings'> & { rosterYear?: number; students?: IAccountRow[] },
   now: Date = new Date()
 ): number | undefined {
   const r = rosterYearFor(data, now);
   const year = rosterSheetYearOf(r);
-  // '학생' 시트 MS 계정 앞자리(학년도 뒤 두 자리)가 말하는 학년도가 있으면 그것과 같을 때만
-  const ms = msAccountYear((data.students || []).map((s) => [String((s && s.email) || '')]));
-  if (ms !== undefined) return ms === year ? year : undefined;
+  const k = rosterYearMarksFor(data);
+  const rows = data.students || [];
+  // '학생' 시트 MS 계정 앞자리(학년도 뒤 두 자리)가 말하는 학년도. 계정 속 학번이 그 줄 학번과 맞을 때만 믿는다(사진 3회차 R2)
+  const ms = msAccountYear(rows.map((s) => [String((s && s.email) || '')]));
+  if (ms !== undefined) {
+    if (msAccountMatchesRows(rows)) {
+      if (ms === year) return year;
+      // 사진 3회차 R3: 앱에서 '학생 명단'을 그 학년도로 바꾼 기록이 있으면 계정 주소만 아직 지난 학년도인 것으로 본다(midSenCheck switched와 같게)
+      return ms < year && k.histLast === year ? year : undefined;
+    }
+    // 앞자리는 이 학년도라는데 계정 속 학번이 줄 학번과 맞지 않으면 명단을 손으로 다른 학년도 것으로 바꾼 것일 수 있어 쓰지 않는다
+    if (ms === year) return undefined;
+  }
   if (r.guess) return undefined;
   // 바꾸기 기록도 수강 시트 학년도 칸도 그 학년도를 말하지 않으면(5월 뒤 '올해 명단이겠지'처럼 달로만 짐작) 쓰지 않는다
-  const k = rosterYearMarksFor(data);
   return k.histLast === year || k.fileYear === year ? year : undefined;
+}
+
+/** 학생 시트 한 줄의 MS 계정과 학번 */
+export type IAccountRow = { email?: string } & Partial<IStudentRef>;
+
+/**
+ * MS 계정 앞자리를 믿어도 되는가(사진 3회차 R2): 계정이 있는 줄 가운데 절반 넘게 계정 속 학번('yy_학번@')이 그 줄 학번과 같을 때만.
+ * 명단은 새 학년도로 바꿨는데 계정은 지난해 그대로인 시트(계정 속 학번이 지난해 학번)는 앞자리가 명단 학년도를 말하지 않는다
+ */
+export function msAccountMatchesRows(rows: IAccountRow[] | undefined): boolean {
+  let has = 0;
+  let same = 0;
+  (rows || []).forEach((s) => {
+    const e = String((s && s.email) || '').trim();
+    if (!/^\d{2}_\d{4,6}@/.test(e)) return;
+    has++;
+    const m = /^\d{2}_(\d{5})@/.exec(e);
+    const g = Number(s.grade);
+    const c = Number(s.cls);
+    const n = Number(s.num);
+    if (m && [g, c, n].every((v) => Number.isInteger(v) && v > 0) && m[1] === toStudentId({ grade: g, cls: c, num: n })) same++;
+  });
+  return same * 2 > has;
 }
 
 export type ThumbSize = 'small' | 'medium';
@@ -377,7 +433,8 @@ export function rosterCheckOf(roster: (IStudentRef & { name: string })[] | undef
 
 /**
  * 이 학생에게 보일 사진: 학번·이름이 학생 시트와 같을 때만.
- * '학번_이름' 파일은 이름까지 같을 때만 쓰고, 같은 학생의 '학번' 파일보다 먼저 쓴다(학번을 다시 쓴 전입생에게 앞 학생 사진이 붙지 않게)
+ * '학번_이름' 파일은 이름까지 같을 때만 쓴다. '학번' 파일은 그 학번에 '학번_이름' 파일이 하나도 없을 때만 목록에 있다
+ * (mapPhotos가 뺀다: 학번을 다시 쓴 전입생에게 앞 학생 사진이 붙지 않게)
  */
 export function photoFor(index: PhotoIndex | undefined, ok: RosterCheck, id: string, name: string): IPhotoItem | undefined {
   if (!index || !ok(id, name)) return undefined;

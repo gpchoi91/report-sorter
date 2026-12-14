@@ -33,6 +33,8 @@ export function usePhotoSet(graph: Graph | undefined, data: IAppData): IPhotoSet
   const [set, setSet] = React.useState<IPhotoSet | undefined>();
   const [tick, setTick] = React.useState(0);
   const shownFor = React.useRef('');
+  // 목록을 읽은 차례: 같은 목록(일시 오류로 앞 목록 그대로)이 와도 작은 사진이 한 번 다시 받아 보게 한다(사진 3회차 R4)
+  const reads = React.useRef(0);
   React.useEffect(() => {
     if (!driveId || year === undefined) return undefined;
     const check = (): void => {
@@ -61,7 +63,7 @@ export function usePhotoSet(graph: Graph | undefined, data: IAppData): IPhotoSet
     if (!graph || !driveId || year === undefined) return undefined;
     loadPhotoIndex(graph, driveId, year)
       .then((index) => {
-        if (live) setSet(photoSetOf(driveId, year, index));
+        if (live) setSet(photoSetOf(driveId, year, index, ++reads.current));
       })
       .catch(() => undefined);
     return () => {
@@ -143,7 +145,8 @@ export function PhotoThumb(props: {
     return () => {
       live = false;
     };
-  }, [visible, graph, photos.driveId, photos.year, item, size]);
+    // photos.ver: 미리 보기 주소가 낡아 다시 읽은 목록이 일시 오류로 같은 항목을 돌려줘도 한 번 다시 받는다(빈 칸으로 남지 않게)
+  }, [visible, graph, photos.driveId, photos.year, photos.ver, item, size]);
   const blob = ownedBlob(held, item.id);
   const url = useObjectUrl(blob);
   return (

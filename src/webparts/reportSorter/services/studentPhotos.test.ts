@@ -29,6 +29,7 @@ import {
   photoSetOf,
   photoYearOf,
   photoYearPath,
+  msAccountMatchesRows,
   showPhotoColumn
 } from './studentPhotos';
 import { APP_ROOT_FOLDER, DATA_FOLDER } from './config';
@@ -529,8 +530,8 @@ describe('사진 2회차 Q3: 학번_이름.jpg', () => {
     expect(photoFor(b, ok, '10105', '마바사')!.id).toBe('new');
     // 학번 파일만 있으면 지금처럼 쓴다(사용자 규칙)
     expect(photoFor(mapPhotos([file('p', '10106.jpg')]), ok, '10106', '아자차')!.id).toBe('p');
-    // 이름이 다른 학번_이름 파일과 학번 파일이 같이 있으면 학번 파일
-    expect(photoFor(mapPhotos([file('x', '10106_가나다.jpg'), file('p', '10106.jpg')]), ok, '10106', '아자차')!.id).toBe('p');
+    // 이름이 다른 학번_이름 파일과 학번 파일이 같이 있으면 사진 없음(사진 3회차 R1: 떠난 학생의 학번 파일일 수 있다)
+    expect(photoFor(mapPhotos([file('x', '10106_가나다.jpg'), file('p', '10106.jpg')]), ok, '10106', '아자차')).toBeUndefined();
   });
   it('같은 학번_이름 파일이 둘이면 .jpg, .jpeg, .png 순', () => {
     const idx = mapPhotos([file('p', '10106_아자차.png'), file('j', '10106_아자 차.JPG')]);
@@ -541,13 +542,16 @@ describe('사진 2회차 Q3: 학번_이름.jpg', () => {
     const mid = YEAR_STEPS.find((x) => x.id === 'enrollAccounts')!;
     const text = (x: typeof photo): string => [x.title, x.what, x.where, x.when || '', x.perms || '', ...(x.cautions || [])].join('\n');
     expect(text(photo)).toContain("'{학번}_{이름}.jpg'");
-    expect(text(photo)).toMatch(/전출·전입하거나 반·학번이 바뀌면 그 학생 사진을 바로 지우거나 새 학번 이름으로 바꿉니다/);
+    const todo = "전출생 사진은 바로 지우고, 반·학번이 바뀐 학생 사진은 새 학번으로 이름을 바꾸고, 전입생 사진은 '학번_이름.jpg'로 새로 올립니다.";
+    expect(text(photo)).toContain(todo);
     expect(text(mid)).toContain("'학번_이름.jpg'");
-    expect(text(mid)).toMatch(/전출·전입하거나 반·학번이 바뀌면/);
+    expect(text(mid)).toContain(todo);
+    [text(photo), text(mid)].forEach((t) => expect(t).not.toMatch(/전출·전입하거나|바로 지우거나/));
     [text(photo), text(mid)].forEach((t) => expect(t).not.toMatch(/ [-–—] /));
     const guide: string = fs.readFileSync(path.join(ROOT, 'src/webparts/reportSorter/components/AdminGuide.tsx'), 'utf8');
     expect(guide).toContain('&apos;학번_이름.jpg&apos;로 올리기를 권합니다');
-    expect(guide).toContain('바로 지우거나 새 학번 이름으로 바꿉니다');
+    expect(guide).toContain(todo.replace(/'/g, '&apos;'));
+    expect(guide).not.toContain('바로 지우거나');
   });
 });
 
@@ -556,7 +560,9 @@ describe('사진 2회차 Q4: 학년도를 짐작만 하면 사진을 쓰지 않�
   const settingsOf = (...h: unknown[]): never => ({ newYear: { history: h } }) as never;
   const may = new Date(2027, 4, 10);
   const mar = new Date(2027, 2, 5);
-  const ms = (yy: string, n: number = 4): { email: string }[] => Array.from({ length: n }, (_, i) => ({ email: `${yy}_1010${i + 1}@example.com` }));
+  // 계정 속 학번이 그 줄 학번과 같은 학생 시트 줄(지어낸 주소)
+  const ms = (yy: string, n: number = 4): { email: string; grade: number; cls: number; num: number }[] =>
+    Array.from({ length: n }, (_, i) => ({ email: `${yy}_1010${i + 1}@example.com`, grade: 1, cls: 1, num: i + 1 }));
   it('5월 뒤 기록·수강 학년도 칸 없이 올해로 짐작만 하면 사진 없음', () => {
     expect(photoYearOf({ settings: {} }, may)).toBeUndefined();
     // 지난 학년도 바꾸기 기록만 있고 수강 학년도 칸이 없음: 학생 시트가 아직 지난해 명단일 수 있다
@@ -572,8 +578,7 @@ describe('사진 2회차 Q4: 학년도를 짐작만 하면 사진을 쓰지 않�
     expect(photoYearOf({ settings: settingsOf(H(2026, ['학생 명단'])), students: ms('27') }, may)).toBe(2027);
     // 3월 짐작(지난 학년도 명단)도 MS 계정 앞자리가 같으면 쓴다
     expect(photoYearOf({ settings: {}, students: ms('26') }, mar)).toBe(2026);
-    // 기록은 2027인데 학생 시트 MS 계정이 아직 26_: 어느 학번인지 확실하지 않아 사진 없음
-    expect(photoYearOf({ settings: settingsOf(H(2027, ['학생 명단'])), students: ms('26') }, mar)).toBeUndefined();
+    // 수강 학년도 칸은 2027인데 학생 시트 MS 계정이 아직 26_(계정 속 학번도 줄 학번과 같음): 사진 없음
     expect(photoYearOf({ settings: {}, rosterYear: 2027, students: ms('26') }, may)).toBeUndefined();
     // 계정이 갈리면(절반 넘는 앞자리 없음) MS 계정으로 정하지 않는다
     expect(photoYearOf({ settings: settingsOf(H(2027, ['학생 명단'])), students: [...ms('26', 2), ...ms('27', 2)] }, mar)).toBe(2027);
@@ -673,5 +678,115 @@ describe('새 학년도 체크리스트·인수인계', () => {
     expect(all).toContain('10분쯤 뒤');
     expect(all).not.toContain('비워 두면');
     expect(all).not.toMatch(/ [-–—] /);
+  });
+});
+
+describe('사진 3회차 R1: 학번_이름 파일이 있는 학번은 학번.jpg로 돌아가지 않는다', () => {
+  const ok = rosterCheckOf([
+    { grade: 2, cls: 3, num: 4, name: '새학생' },
+    { grade: 2, cls: 3, num: 5, name: '하나둘' }
+  ]);
+  it('이름이 다른 학번_이름 파일만 있으면 학번.jpg가 있어도 사진 없음(순서·확장자와 상관없이)', () => {
+    const orders = [
+      [file('old', '20304_떠난학생.jpg'), file('plain', '20304.jpg')],
+      [file('plain', '20304.jpg'), file('old', '20304_떠난학생.png')],
+      [file('plain', '20304.png'), file('old', '20304_떠난 학생.JPEG')]
+    ];
+    orders.forEach((items) => {
+      const idx = mapPhotos(items);
+      expect(photoFor(idx, ok, '20304', '새학생')).toBeUndefined();
+      expect(photoColumnFor(idx, ok, [{ id: '20304', name: '새학생' }])).toBe(false);
+      expect(photoOf(idx, '20304')).toBeUndefined();
+    });
+  });
+  it('이름이 맞는 파일이 있으면 그 파일, 다른 학번의 학번.jpg는 그대로', () => {
+    const idx = mapPhotos([file('old', '20304_떠난학생.jpg'), file('plain', '20304.jpg'), file('me', '20304_새 학생.jpg'), file('p5', '20305.jpg')]);
+    expect(photoFor(idx, ok, '20304', '새학생')!.id).toBe('me');
+    expect(photoFor(idx, ok, '20305', '하나둘')!.id).toBe('p5');
+  });
+  it('이름을 읽지 못하는 파일(밑줄 뒤 이름 없음, 띄어쓰기·- 로 이음)은 이름 붙은 파일로 세지 않는다', () => {
+    const idx = mapPhotos([file('bad1', '20304_.jpg'), file('bad2', '20304 새학생.jpg'), file('bad3', '20304-새학생.jpg'), file('plain', '20304.jpg')]);
+    expect(photoFor(idx, ok, '20304', '새학생')!.id).toBe('plain');
+  });
+  it('체크리스트·관리 안내가 밑줄로 잇는 이름 규칙을 말한다(줄표 없음)', () => {
+    const rule = "학번과 이름 사이는 밑줄(_)로 잇습니다(띄어쓰기나 '-'로 이은 파일은 읽지 않음).";
+    const photo = YEAR_STEPS.find((x) => x.id === 'studentPhotos')!;
+    expect(photo.what).toContain(`(예: 10101_홍길동.jpg 또는 10101.jpg). ${rule}`);
+    expect(photo.what).toContain("같은 학번에 '학번_이름.jpg'가 하나라도 있으면 그 학번의 '학번.jpg'는 쓰지 않습니다");
+    expect(photo.what).not.toMatch(/ [-–—] /);
+    const guide: string = fs.readFileSync(path.join(ROOT, 'src/webparts/reportSorter/components/AdminGuide.tsx'), 'utf8');
+    expect(guide).toContain(rule.replace(/'/g, '&apos;'));
+    expect(guide).not.toContain('먼저 씁니다');
+  });
+});
+
+describe('사진 3회차 R2·R3: MS 계정 앞자리는 계정 속 학번이 줄 학번과 맞을 때만 믿는다', () => {
+  const H = (year: number, parts: string[]): unknown => ({ year, parts, status: 'done', at: `${year}-02-20` });
+  const settingsOf = (...h: unknown[]): never => ({ newYear: { history: h } }) as never;
+  const mar = new Date(2027, 2, 5);
+  const may = new Date(2027, 4, 10);
+  const dec = new Date(2026, 11, 14);
+  /** 지어낸 학생 시트 줄: 계정 앞자리 yy, 계정 속 학번은 줄 학번에 shift 학년을 더한 것 */
+  const rows = (yy: string, n: number, shift: number = 0): { email: string; grade: number; cls: number; num: number }[] =>
+    Array.from({ length: n }, (_, i) => ({ email: `${yy}_${1 + shift}01${String(i + 1).padStart(2, '0')}@example.com`, grade: 1, cls: 1, num: i + 1 }));
+  it('계정 속 학번이 줄 학번과 절반 넘게 같아야 믿는다', () => {
+    expect(msAccountMatchesRows(rows('26', 4))).toBe(true);
+    // 명단만 새 학년도로 바꾸고 계정은 지난해 그대로(계정 속 학번이 다름)
+    expect(msAccountMatchesRows(rows('26', 4, 1))).toBe(false);
+    // 딱 절반은 믿지 않는다
+    expect(msAccountMatchesRows([...rows('26', 2), ...rows('26', 4, 1).slice(2)])).toBe(false);
+    expect(msAccountMatchesRows([...rows('26', 3), ...rows('26', 4, 1).slice(3)])).toBe(true);
+    // 계정이 없는 줄은 세지 않는다
+    expect(msAccountMatchesRows([...rows('26', 3), { email: '', grade: 1, cls: 1, num: 9 }, { grade: 1, cls: 1, num: 10 }])).toBe(true);
+    // 학번이 없는 줄·빈 시트는 믿지 않는다
+    expect(msAccountMatchesRows([{ email: '26_10101@example.com' }])).toBe(false);
+    expect(msAccountMatchesRows([])).toBe(false);
+  });
+  it('손으로 새 학년도 명단으로 바꾸고 계정은 지난해 그대로면 3월 짐작으로 사진을 쓰지 않는다', () => {
+    // 기록·수강 학년도 칸 없음, 3월: 학년도는 2026으로 짐작. 계정 앞자리 26이지만 계정 속 학번이 줄 학번과 다름
+    expect(photoYearOf({ settings: {}, students: rows('26', 6, 1) }, mar)).toBeUndefined();
+    expect(photoYearOf({ settings: {}, students: rows('26', 6, 1) }, may)).toBeUndefined();
+  });
+  it('믿을 수 있고 짐작한 학년도와 같으면 그 학년도(실제 학교 모양: 3월·12월 모두 2026)', () => {
+    expect(photoYearOf({ settings: {}, students: rows('26', 6) }, mar)).toBe(2026);
+    expect(photoYearOf({ settings: {}, students: rows('26', 6) }, dec)).toBe(2026);
+    expect(photoYearOf({ settings: settingsOf(H(2026, ['학생 명단', '수업(수강)'])), rosterYear: 2026, students: rows('26', 6) }, mar)).toBe(2026);
+    expect(photoYearOf({ settings: settingsOf(H(2026, ['학생 명단', '수업(수강)'])), rosterYear: 2026, students: rows('26', 6) }, dec)).toBe(2026);
+  });
+  it('믿지 못하는 앞자리는 보지 않고 기록·수강 학년도 칸으로 정한다', () => {
+    expect(photoYearOf({ settings: {}, rosterYear: 2027, students: rows('26', 6, 1) }, may)).toBe(2027);
+  });
+  it('믿지 못하는 앞자리가 그 학년도를 말하면(계정 속 학번만 다름) 명단이 바뀐 것일 수 있어 사진 없음', () => {
+    // 수강 학년도 칸·지난 기록은 2026인데 학생 시트는 손으로 새 명단으로 바꿈(계정은 2026년 것 그대로)
+    expect(photoYearOf({ settings: settingsOf(H(2026, ['학생 명단', '수업(수강)'])), rosterYear: 2026, students: rows('26', 6, 1) }, mar)).toBeUndefined();
+    expect(photoYearOf({ settings: {}, rosterYear: 2026, students: rows('26', 6, 1) }, dec)).toBeUndefined();
+    // 그 학년도로 바꾼 앱 기록이 있어도 그 뒤 손으로 명단을 바꿨을 수 있어 쓰지 않는다
+    expect(photoYearOf({ settings: settingsOf(H(2026, ['학생 명단'])), students: rows('26', 6, 1) }, dec)).toBeUndefined();
+  });
+  it('R3: 앱에서 학생 명단을 그 학년도로 바꾼 기록이 있으면 MS 계정 앞자리가 아직 지난해여도 그 학년도', () => {
+    // 계정 속 학번이 줄 학번과 맞아 믿을 수 있는 앞자리 26이어도 기록 2027을 쓴다
+    expect(photoYearOf({ settings: settingsOf(H(2027, ['학생 명단'])), students: rows('26', 6) }, mar)).toBe(2027);
+    expect(photoYearOf({ settings: settingsOf(H(2027, ['학생 명단'])), students: rows('26', 6, 1) }, mar)).toBe(2027);
+    expect(photoYearOf({ settings: settingsOf(H(2027, ['학생 명단'])), students: rows('26', 6) }, may)).toBe(2027);
+    // 계정까지 새 학년도로 바꾼 뒤(앞자리 27, 계정 속 학번이 새 학번)
+    expect(photoYearOf({ settings: settingsOf(H(2027, ['학생 명단'])), students: rows('27', 6) }, mar)).toBe(2027);
+    // 수강만 바꾼 기록은 학생 명단 기록이 아니다
+    expect(photoYearOf({ settings: settingsOf(H(2026, ['학생 명단']), H(2027, ['수업(수강)'])), rosterYear: 2027, students: rows('26', 6) }, may)).toBeUndefined();
+    // 앞자리가 명단 학년도보다 뒤면 기록이 있어도 쓰지 않는다
+    expect(photoYearOf({ settings: settingsOf(H(2027, ['학생 명단'])), students: rows('28', 6) }, may)).toBeUndefined();
+  });
+});
+
+describe('사진 3회차 R4: 다시 읽은 목록이 같은 항목이어도 작은 사진을 다시 받아 본다', () => {
+  it('목록을 읽을 때마다 사진 자료의 차례가 바뀌고, 사진 단추가 그 차례를 따른다', () => {
+    const idx = mapPhotos([file('a', '10101.jpg')]);
+    const a = photoSetOf('D', 2026, idx, 1)!;
+    const b = photoSetOf('D', 2026, idx, 2)!;
+    expect(a.index).toBe(b.index);
+    expect(a.ver).not.toBe(b.ver);
+    expect(photoSetOf('D', 2026, {}, 3)).toBeUndefined();
+    const src: string = fs.readFileSync(path.join(ROOT, 'src/webparts/reportSorter/components/StudentPhoto.tsx'), 'utf8');
+    expect(src).toContain('photoSetOf(driveId, year, index, ++reads.current)');
+    expect(src).toMatch(/\[visible, graph, photos\.driveId, photos\.year, photos\.ver, item, size\]/);
   });
 });
