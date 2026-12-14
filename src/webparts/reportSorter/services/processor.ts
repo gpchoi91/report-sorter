@@ -24,6 +24,7 @@ import {
   LOG_TABLE,
   analyzeSheet,
   analyzeWorkbook,
+  excelOpenProblem,
   createLogWorkbook,
   LOG_LINK_COL,
   hyperlinkFormula,
@@ -155,23 +156,29 @@ export async function buildPlan(files: File[], roster: IStudent[], onStatus?: (s
     // 파일 이름에 학생이 드러난 엑셀은 그 학생 한 명의 보고서로 본다
     if (EXCEL_RE.test(f.name) && byName.reason !== 'id' && byName.reason !== 'name') {
       onStatus?.(`엑셀 분석 중: ${f.name}`);
+      let src: IExcelSource | undefined;
       try {
         const analysis = await analyzeWorkbook(f.name, f.data, roster);
-        const src: IExcelSource = { key: newId(), fileName: f.name, data: f.data, analysis };
-        const parts = await excelItems(src);
-        if (parts.length > 0) {
-          plan.excels.push(src);
-          plan.items.push(...parts);
-          continue;
-        }
-        plan.excels.push(src);
+        src = { key: newId(), fileName: f.name, data: f.data, analysis };
       } catch (e) {
-        console.warn('엑셀 분석 실패', f.name, e);
-        warnings.push(
-          /\.xls$/i.test(f.name)
-            ? `${f.name}: 예전 엑셀 형식(.xls)은 반별로 나눌 수 없어 파일 그대로 둡니다. 나누려면 엑셀에서 .xlsx로 저장해 다시 올려 주세요.`
-            : `${f.name}: 엑셀 내용을 읽지 못해(암호가 걸렸거나 손상) 반별로 나누지 않고 파일 그대로 둡니다.`
-        );
+        console.warn('엑셀 열기 실패', f.name, e);
+        warnings.push(`${f.name}: ${excelOpenProblem(f.name, f.data)} 반별로 나누지 않고 파일 그대로 둡니다.`);
+      }
+      if (src) {
+        try {
+          const parts = await excelItems(src);
+          plan.excels.push(src);
+          if (parts.length > 0) {
+            plan.items.push(...parts);
+            continue;
+          }
+        } catch (e) {
+          // 열기는 됐는데 반별 파일을 만들다 실패: 파일이 망가졌다고 단정하지 않는다
+          console.warn('엑셀 나누기 실패', f.name, e);
+          warnings.push(
+            `${f.name}: 엑셀은 열었지만 반별 파일로 나누다가 문제가 생겨 파일 그대로 둡니다. 반을 직접 골라 주시고, 계속되면 관리자에게 이 파일을 보내 주세요.`
+          );
+        }
       }
     }
     plan.items.push(fromClassify(f, roster));

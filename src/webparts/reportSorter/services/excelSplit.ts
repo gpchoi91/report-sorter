@@ -79,6 +79,26 @@ export async function loadWorkbook(fileName: string, data: ArrayBuffer, keep?: (
   return wb;
 }
 
+/**
+ * 엑셀을 열지 못했을 때 파일 앞부분으로 까닭을 짐작해 알려 준다(맞다고 단정할 수 있을 때만 단정).
+ * - .xls: 예전 형식이라 나누지 못함
+ * - .xlsx인데 OLE(D0 CF 11 E0)로 시작: 엑셀 '암호로 보호'된 파일이 이 모양
+ * - zip(PK)도 아님: 엑셀 파일이 아니거나 손상
+ */
+export function excelOpenProblem(fileName: string, data: ArrayBuffer): string {
+  if (/\.xls$/i.test(fileName)) {
+    return '예전 엑셀 형식(.xls)은 반별로 나눌 수 없습니다. 나누려면 엑셀에서 .xlsx로 저장해 다시 올려 주세요.';
+  }
+  const b = new Uint8Array(data, 0, Math.min(4, data.byteLength));
+  if (b.length === 4 && b[0] === 0xd0 && b[1] === 0xcf && b[2] === 0x11 && b[3] === 0xe0) {
+    return '열 때 암호를 묻는 파일이라 내용을 읽지 못했습니다. 엑셀에서 암호를 지우고(파일 › 정보 › 통합 문서 보호) 다시 올려 주세요.';
+  }
+  if (!(b.length >= 2 && b[0] === 0x50 && b[1] === 0x4b)) {
+    return '엑셀 파일 모양이 아니어서(확장자만 .xlsx이거나 손상) 내용을 읽지 못했습니다.';
+  }
+  return '엑셀 내용을 읽지 못했습니다. 엑셀에서 열어 \'다른 이름으로 저장\'(.xlsx)한 뒤 다시 올려 보세요.';
+}
+
 const unxml = (v: string): string =>
   v.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 const attr = (tag: string, name: string): string | undefined => {
@@ -367,14 +387,22 @@ function copyRow(src: Worksheet, dst: Worksheet, from: number, to: number): void
   if (s.height) d.height = s.height;
   s.eachCell({ includeEmpty: true }, (cell, col) => {
     const t = d.getCell(col);
-    const v = cell.value as unknown as Record<string, unknown> | null;
-    // 수식은 다른 행을 가리킬 수 있어 계산된 값으로 복사
-    t.value =
-      v && typeof v === 'object' && 'formula' in v
-        ? ((v.result as ExcelJSType.CellValue) ?? null)
-        : (cell.value as ExcelJSType.CellValue);
+    t.value = plainValue(cell.value);
     t.style = { ...cell.style };
   });
+}
+
+/**
+ * 나눠 담을 칸 값. 수식은 다른 행을 가리킬 수 있어 계산된 값으로 바꾼다.
+ * 아래로 채운 수식(공유 수식)은 첫 칸만 'formula'를 갖고 나머지는 'sharedFormula'로 첫 칸을 가리키는데,
+ * 그 첫 칸이 다른 반 파일로 가거나 행 위치가 바뀌면 저장할 때 오류가 나므로 이것도 값으로 바꾼다.
+ */
+export function plainValue(value: ExcelJSType.CellValue): ExcelJSType.CellValue {
+  const v = value as unknown as Record<string, unknown> | null;
+  if (v && typeof v === 'object' && ('formula' in v || 'sharedFormula' in v)) {
+    return (v.result as ExcelJSType.CellValue) ?? null;
+  }
+  return value;
 }
 
 function copyMergesWithin(src: Worksheet, dst: Worksheet, maxRow: number): void {
