@@ -1,5 +1,5 @@
-import { Graph, IN_UNIT_TEST, friendlyError, inWorkbookSession, isStatus } from './graph';
-import { FILE_LABEL, IAppConfig, IAppData, IAppSettings, SHEET_FILE, fileLink, scheduleFilePath } from './config';
+import { Graph, IN_UNIT_TEST, friendlyError, inWorkbookSession, isStatus, withSheetUnprotected } from './graph';
+import { FILE_LABEL, IAppConfig, IAppData, IAppSettings, SHEET_FILE, SheetKind, configSheet, fileLink, scheduleFilePath, sheetOf } from './config';
 import { IStoreLocation } from './store';
 import { colName, rangeStart } from './enrollment';
 import { parseHomerooms, parseStudents } from './roster';
@@ -8,11 +8,11 @@ import { buildTimetable, findLabelValue } from './timetable';
 import { isTestEnv } from './env';
 import { pathMarked } from './testGuard';
 import { loadExcelJS, loadWorkbook, sheetToRows } from './excelSplit';
-import { CLUB_LIST_FILE, CLUB_LIST_HEADERS, CLUB_MEMBER_FILE, CLUB_MEMBER_HEADERS, DETAIL_FOLDER, DETAIL_HEADERS, getDetailWriter, targetHeader } from './newYear';
+import { CLUB_LIST_FILE, CLUB_LIST_HEADERS, CLUB_MEMBER_FILE, CLUB_MEMBER_HEADERS, DETAIL_FOLDER, DETAIL_HEADERS, fillBlankClubs, getDetailWriter, targetHeader } from './newYear';
 import { CLUB_LIST_SHEET, CLUB_MEMBER_SHEET, clubListRows } from './myClass';
-import { readClubs } from './myClassStore';
-import { mergeGridSheets } from './gridMerge';
-import { studentClubRoster } from './clubRoster';
+import { readClubPendingList, readClubs, saveClubSnapshot } from './myClassStore';
+import { GRID_REFERENCE_NOTE, mergeGridSheets } from './gridMerge';
+import { clubMembersOf, clubSkipText, idList, readClubColumn, studentClubRoster } from './clubRoster';
 
 /**
  * 새 학년도 바꾸기의 쓰기. 두 통합 자료(학생 통합 자료·선생님 통합 자료)만 바꾼다.
@@ -65,6 +65,11 @@ export interface INyPlan {
   clubMembers?: string[][];
   /** 동아리 편성을 이번에 바꾸는 '학생' 시트 동아리 칸에 이미 넣었다(따로 쓰지 않음) */
   clubsInStudent?: boolean;
+  /**
+   * 바꾼 뒤 수업 수(담당 수업·수강 가운데 하나만 바꾸면 다른 하나는 지금 시트로 센 것).
+   * 담당 수업만 바꾸면 학생 통합 자료를 바꾸지 않으니 roster.expect가 없어 여기에 둔다
+   */
+  expectCourses?: number;
   details?: { grade: number; cls: number; rows: string[][] }[];
 }
 
@@ -330,6 +335,11 @@ class Book {
     const id = this.ids ? this.ids[sheet] : undefined;
     return `${base}/${encodeURIComponent(id || sheet.replace(/'/g, "''"))}`;
   }
+  /** 시트 이름(읽지 못하면 빈 목록) */
+  public async names(): Promise<string[]> {
+    if (!this.ids) await this.ws('');
+    return this.ids ? Object.keys(this.ids) : [];
+  }
   public async used(sheet: string, formulas: boolean): Promise<IUsed> {
     const sel = formulas ? 'address,values,formulas' : 'address,values';
     return this.graph.call<IUsed>('GET', `${await this.ws(sheet)}/usedRange(valuesOnly=true)?$select=${sel}`);
@@ -343,25 +353,7 @@ class Book {
   }
   /** 암호 없는 시트 보호는 잠깐 풀고 쓴 뒤 다시 건다(학적변동과 같은 방법) */
   public async unprotected<T>(sheet: string, fn: () => Promise<T>): Promise<T> {
-    const ws = await this.ws(sheet);
-    const prot = await this.graph.call<{ protected: boolean; options?: Record<string, unknown> }>('GET', `${ws}/protection`).catch(() => undefined);
-    if (!prot || !prot.protected) return fn();
-    try {
-      await this.graph.call('POST', `${ws}/protection/unprotect`, {});
-    } catch (e) {
-      if (isStatus(e, 400) || isStatus(e, 403))
-        throw new Error(`'${sheet}' 시트가 암호로 보호되어 있어 바꿀 수 없습니다. 엑셀에서 시트 보호를 푼 뒤 다시 해 주세요.`);
-      throw e;
-    }
-    try {
-      return await fn();
-    } finally {
-      await this.graph.call('POST', `${ws}/protection/protect`, { options: prot.options || {} }).catch(() =>
-        this.graph.call('POST', `${ws}/protection/protect`, {}).catch(() => {
-          this.warnings.push(`'${sheet}' 시트 보호를 다시 걸지 못했습니다. 엑셀에서 '시트 보호'를 다시 걸어 주세요.`);
-        })
-      );
-    }
+    return withSheetUnprotected(this.graph, await this.ws(sheet), sheet, fn, (w) => this.warnings.push(w));
   }
   /**
    * 머리글 아래 줄을 새 줄로 덮어쓰고 남는 옛 줄만 비운다(머리글·서식·수식 열·다른 시트는 그대로).
@@ -527,9 +519,17 @@ async function sameSheets(book: Book, sheets: INySheetPlan[], warns: string[]): 
 
 /**
  * 두 통합 자료를 다시 읽어 쓴 내용·담임·학생·수업 수가 미리 본 것과 같은지 본다(다르면 그 까닭). 학년도·학기가 안 맞으면 warns에.
- * 수업 수는 선생님 통합 자료의 담당 수업과 학생 통합 자료의 수강·학생을 함께 읽어 센다
+ * 수업 수는 선생님 통합 자료의 담당 수업과 학생 통합 자료의 수강·학생을 함께 읽어 센다.
+ * 둘 중 하나만 바꿨으면 다른 하나는 지금 시트(other: 바꾸지 않는 파일)를 읽는다. 시트 이름은 앱이 읽는 방법(sheetOf)으로 찾는다
  */
-async function verifySheets(rbook: Book | undefined, sbook: Book | undefined, cfg: IAppConfig, plan: INyPlan, warns: string[]): Promise<string | undefined> {
+async function verifySheets(
+  rbook: Book | undefined,
+  sbook: Book | undefined,
+  cfg: IAppConfig,
+  plan: INyPlan,
+  warns: string[],
+  other: { roster?: Book; schedule?: Book } = {}
+): Promise<string | undefined> {
   const rs = (plan.roster && plan.roster.sheets) || [];
   const ss = (plan.schedule && plan.schedule.sheets) || [];
   if (sbook) {
@@ -542,6 +542,11 @@ async function verifySheets(rbook: Book | undefined, sbook: Book | undefined, cf
   }
   const expect = (plan.roster && plan.roster.expect) || {};
   const by = (list: INySheetPlan[], k: NySheetKind): INySheetPlan | undefined => list.find((s) => s.kind === k);
+  // 시트 이름: 앱이 읽는 방법(띄어쓰기 달라도 찾음). 시트 목록을 못 읽으면 설정 이름 그대로
+  const find = async (book: Book, kind: SheetKind): Promise<string | undefined> => {
+    const names = await book.names();
+    return names.length ? sheetOf(cfg, kind, names) : configSheet(cfg, kind);
+  };
   const hr = by(rs, 'homeroom');
   if (rbook && hr && expect.homerooms !== undefined) {
     const n = parseHomerooms(await rbook.rows(hr.sheet)).length;
@@ -553,10 +558,24 @@ async function verifySheets(rbook: Book | undefined, sbook: Book | undefined, cf
     return `학생이 ${expect.students}명이어야 하는데 ${students.length}명으로 읽혔습니다.`;
   const co = by(ss, 'course');
   const en = by(rs, 'enroll');
-  if (sbook && rbook && co && en && expect.courses !== undefined) {
-    if (!students) students = parseStudents(await rbook.rows(cfg.studentSheet));
-    const tt = buildTimetable(await sbook.rows(co.sheet), await rbook.rows(en.sheet), students);
-    if (tt.courses.length !== expect.courses) return `수업이 ${expect.courses}개여야 하는데 ${tt.courses.length}개로 읽혔습니다.`;
+  const wantC = plan.expectCourses !== undefined ? plan.expectCourses : expect.courses;
+  if ((co || en) && wantC !== undefined) {
+    const rAny = rbook || other.roster;
+    const sAny = sbook || other.schedule;
+    if (!rAny || !sAny) {
+      warns.push('바꾼 뒤 수업 수를 다시 세지 못했습니다(다른 통합 자료를 찾지 못함). 수업 화면에서 확인해 주세요.');
+      return undefined;
+    }
+    const coSheet = co ? co.sheet : await find(sAny, 'course');
+    const enSheet = en ? en.sheet : await find(rAny, 'enroll');
+    if (!coSheet) return `${FILE_LABEL.schedule}에서 '담당 수업' 시트를 찾지 못했습니다.`;
+    if (!enSheet) return `${FILE_LABEL.roster}에서 '수강' 시트를 찾지 못했습니다.`;
+    if (!students) {
+      const stSheet = await find(rAny, 'student');
+      students = stSheet ? parseStudents(await rAny.rows(stSheet)) : [];
+    }
+    const tt = buildTimetable(await sAny.rows(coSheet), await rAny.rows(enSheet), students);
+    if (tt.courses.length !== wantC) return `수업이 ${wantC}개여야 하는데 ${tt.courses.length}개로 읽혔습니다.`;
     warns.push(...(tt.warnings || []));
   }
   return undefined;
@@ -708,6 +727,45 @@ export async function applyPlan(
       }
     }
 
+    // 2-1) 새 학년도 '학생' 시트로 바꿀 때(시트가 아직 지난 학년도 명단이면):
+    //  - 지난 학년도 동아리 칸을 앱 설정 폴더 지난 학년도 학생 동아리 편성 파일로 옮겨 둔다(못 하면 시작하지 않음)
+    //  - 새 학년도 동아리를 함께 올리지 않았으면, 3월에 앱에서 미리 넣어 둔 새 학년도 동아리(앱 설정 폴더·대기)를 빈 칸에 채운다
+    const stPlan = plan.roster ? plan.roster.sheets.find((x) => x.kind === 'student') : undefined;
+    if (stPlan && now.roster) {
+      const sheetYear = studentClubRoster(graph, cfg, data).year;
+      if (sheetYear !== plan.year) {
+        step(`${sheetYear}학년도 동아리를 앱 설정 폴더에 옮겨 두는 중…`);
+        try {
+          const old = readClubColumn(await new Book(graph, now.roster).rows(stPlan.sheet));
+          const members = old ? clubMembersOf(old.list) : [];
+          if (members.length) {
+            const sv = await saveClubSnapshot(graph, data.settingsLoc, sheetYear, members, `${plan.year}학년도 바꾸기 전 ${stamp()}`);
+            if (sv.wrote)
+              done.push(
+                `지난 '학생' 시트의 ${sheetYear}학년도 동아리(${members.length}줄)를 앱 설정 폴더 › ${DETAIL_FOLDER} › ${sheetYear}학년도 › ${CLUB_MEMBER_FILE}에 옮겨 두었습니다${
+                  sv.copy ? `(있던 파일은 ${sv.copy}로 남겨 둠)` : ''
+                }.`
+              );
+          }
+        } catch (e) {
+          throw new Error(`바꾸기 전에 ${sheetYear}학년도 동아리를 앱 설정 폴더에 옮겨 두지 못해 시작하지 않았습니다(아무것도 바꾸지 않음). ${friendlyError(e)}`);
+        }
+        if (!plan.clubsInStudent) {
+          try {
+            const cur = await readClubs(graph, data.settingsLoc, plan.year, null);
+            const pend = await readClubPendingList(graph, data.settingsLoc, plan.year).catch(() => []);
+            const fill = fillBlankClubs(stPlan.header, stPlan.rows, ((cur && cur.members) || []).concat(pend));
+            if (fill.filled) {
+              stPlan.rows = fill.rows;
+              done.push(`앱에서 미리 넣어 둔 ${plan.year}학년도 동아리를 학생 ${fill.filled}명의 빈 동아리 칸에 채웠습니다.`);
+            }
+          } catch (e) {
+            warnings.push(`앱 설정 폴더의 ${plan.year}학년도 동아리를 읽지 못해 새 '학생' 시트 동아리 칸에 채우지 못했습니다. ${friendlyError(e)}`);
+          }
+        }
+      }
+    }
+
     // 3) 시간표 격자(파일 전체를 한 번에 쓰므로 시트 쓰기보다 먼저: 잠겨서 실패하면 아무것도 바뀌지 않음).
     //    지금 선생님 통합 자료에 교사·학급 시간표 시트만 바꿔 넣고 다른 시트는 그대로 둔다
     const splan = plan.schedule;
@@ -719,11 +777,13 @@ export async function applyPlan(
       const cur = await graph.call<{ eTag?: string }>('GET', `/drives/${sref.driveId}/items/${sref.id}?$select=eTag`).catch(() => undefined);
       if (!cur || !cur.eTag || cur.eTag !== sref.eTag) throw new NyChangedError(`시간표를 넣는 사이 ${FILE_LABEL.schedule}가 바뀌었습니다.`);
       try {
+        // 확인한 판(eTag)일 때만 쓴다(확인과 쓰기 사이에 누가 고친 것도 덮지 않게)
         await retryLocked(
-          () => graph.replaceContent(sref.driveId, sref.id, merged.buf),
+          () => graph.replaceContent(sref.driveId, sref.id, merged.buf, sref.eTag),
           (n) => step(`${FILE_LABEL.schedule}가 잠겨 있어(누가 열어 둠) 다시 해 보는 중…(${n}번째)`)
         );
       } catch (e) {
+        if (isStatus(e, 412)) throw new NyChangedError(`시간표를 넣는 사이 ${FILE_LABEL.schedule}가 바뀌었습니다.`);
         // 거절(4xx)이 아니면 서버에는 바뀌었을 수 있으니 복구 대상으로 본다(같은 내용으로 되돌려도 해가 없음)
         const st = (e as { status?: number }).status;
         if (!(st !== undefined && st >= 400 && st < 500)) touch(sref);
@@ -736,9 +796,12 @@ export async function applyPlan(
         const names = wb.worksheets.map((w) => w.name);
         return { t: sc.teacher ? sc.teacher.rows.length : 0, c: sc.cls ? sc.cls.rows.length : 0, lost: merged.kept.filter((x) => names.indexOf(x) < 0) };
       };
+      // 올린 파일에 있던 격자 종류만 센다(없는 종류는 지금 시트 그대로라 세지 않음)
+      const hasT = merged.kinds.indexOf('teacher') >= 0;
+      const hasC = merged.kinds.indexOf('class') >= 0;
       const wantT = splan.expect.teachers !== undefined ? splan.expect.teachers : merged.teachers;
       const wantC = splan.expect.classes !== undefined ? splan.expect.classes : merged.classes;
-      const off = (n: { t: number; c: number; lost: string[] }): boolean => n.t !== wantT || n.c !== wantC || n.lost.length > 0;
+      const off = (n: { t: number; c: number; lost: string[] }): boolean => (hasT && n.t !== wantT) || (hasC && n.c !== wantC) || n.lost.length > 0;
       let n = await count();
       // 바로 받으면 옛 내용이 올 수 있어, 다르면 잠깐 기다렸다 한 번 더 받아 본다(1.90.2)
       for (let i = 0; i < 2 && off(n); i++) {
@@ -746,11 +809,14 @@ export async function applyPlan(
         n = await count();
       }
       if (n.lost.length) throw new Error(`시간표를 넣은 ${FILE_LABEL.schedule}를 다시 읽어 보니 ${n.lost.map((x) => `'${x}'`).join(', ')} 시트가 없습니다.`);
-      if (n.t !== wantT || n.c !== wantC)
-        throw new Error(`바꾼 시간표를 다시 읽어 보니 교사 ${n.t}명·학급 ${n.c}개입니다(미리 본 것: 교사 ${wantT}명·학급 ${wantC}개).`);
+      const what = [hasT ? `교사 ${n.t}명` : '', hasC ? `학급 ${n.c}개` : ''].filter((x) => x).join('·');
+      const wantWhat = [hasT ? `교사 ${wantT}명` : '', hasC ? `학급 ${wantC}개` : ''].filter((x) => x).join('·');
+      if (off(n)) throw new Error(`바꾼 시간표를 다시 읽어 보니 ${what}입니다(미리 본 것: ${wantWhat}).`);
+      const keptGrid = !hasT ? ' 교사 시간표는 올린 파일에 없어 지금 것 그대로 두었습니다.' : !hasC ? ' 학급 시간표는 올린 파일에 없어 지금 것 그대로 두었습니다.' : '';
       done.push(
-        `${FILE_LABEL.schedule}의 ${merged.replaced.map((x) => `'${x}'`).join('·')} 시트를 올린 시간표로 바꿨습니다(교사 ${n.t}명, 학급 ${n.c}개). 다른 시트 ${merged.kept.length}개는 그대로 두었습니다.`
+        `${FILE_LABEL.schedule}의 ${merged.replaced.map((x) => `'${x}'`).join('·')} 시트를 올린 시간표로 바꿨습니다(${what}). 다른 시트 ${merged.kept.length}개는 그대로 두었습니다.${keptGrid}`
       );
+      done.push(GRID_REFERENCE_NOTE);
       parts.push('시간표');
     }
 
@@ -759,6 +825,18 @@ export async function applyPlan(
     const sheetsOf = (p?: { sheets?: INySheetPlan[] }): INySheetPlan[] => (p && p.sheets) || [];
     const rbook = rplan && now.roster && rplan.sheets.length ? new Book(graph, now.roster) : undefined;
     const sbook = splan && now.schedule && sheetsOf(splan).length ? new Book(graph, now.schedule) : undefined;
+    // 담당 수업·수강 가운데 하나만 바꾸면 수업 수는 바꾸지 않는 파일의 시트와 함께 센다
+    const other: { roster?: Book; schedule?: Book } = {};
+    const wantCourses = plan.expectCourses !== undefined ? plan.expectCourses : rplan ? rplan.expect.courses : undefined;
+    const changesCourse = sheetsOf(splan).some((x) => x.kind === 'course') || sheetsOf(rplan).some((x) => x.kind === 'enroll');
+    if (wantCourses !== undefined && changesCourse) {
+      // 시트를 바꾸지 않는 파일은 읽기만 한다(읽지 못하면 확인에서 알림)
+      for (const k of ['roster', 'schedule'] as const) {
+        if (k === 'roster' ? rbook : sbook) continue;
+        const ref = now[k] || (await fileRef(graph, cfg, data, k).catch(() => undefined));
+        if (ref) other[k] = new Book(graph, ref);
+      }
+    }
     if (rbook || sbook) {
       const session = (ref: INyFileRef | undefined, use: boolean, fn: () => Promise<void>): Promise<void> =>
         use && ref ? inWorkbookSession(graph, ref.driveId, ref.id, fn) : fn();
@@ -779,13 +857,13 @@ export async function applyPlan(
           if (rbook) warnings.push(...rbook.warnings);
           step('바꾼 내용이 맞게 들어갔는지 확인하는 중…');
           let vw: string[] = [];
-          let bad = await verifySheets(rbook, sbook, cfg, plan, vw);
+          let bad = await verifySheets(rbook, sbook, cfg, plan, vw, other);
           // 다르게 보이면 바로 되돌리지 않고, 잠깐씩 기다렸다 두 번 더 읽어 그래도 다를 때만 되돌린다
           for (let i = 0; bad && i < 2; i++) {
             step('저장이 반영되기를 잠시 기다리는 중… (잠시만 기다려 주세요)');
             await new Promise((resolve) => setTimeout(resolve, verifyWait.ms * (i + 1)));
             vw = [];
-            bad = await verifySheets(rbook, sbook, cfg, plan, vw);
+            bad = await verifySheets(rbook, sbook, cfg, plan, vw, other);
           }
           if (bad) throw new Error(`시트를 바꾼 뒤 확인해 보니 ${bad}`);
           warnings.push(...vw);
@@ -844,12 +922,11 @@ export async function applyPlan(
         const members = plan.clubMembers.map((r) => ({ id: cell(r[0]), name: cell(r[1]), club: cell(r[2]) })).filter((m) => m.id && m.club);
         const base = await roster.read();
         const w = await roster.write(base, members, { skipMissing: true });
-        clubs = members.length - w.missing.length;
+        clubs = members.length - w.missing.length - w.mismatch.length;
         done.push(`학생 동아리 편성 ${clubs}줄을 ${FILE_LABEL.roster} '${base.sheet}' 시트 동아리 칸에 넣었습니다(바뀐 학생 ${w.changed}명).`);
-        if (w.missing.length) {
-          const ids = w.missing.map((m) => m.id).filter((x, i, a) => a.indexOf(x) === i);
-          warnings.push(`학생 시트에서 찾지 못해 동아리를 넣지 못한 학생이 ${ids.length}명 있습니다(학번 ${ids.slice(0, 5).join(', ')}${ids.length > 5 ? ' 외' : ''}). 학번과 이름을 확인해 주세요.`);
-        }
+        if (w.missing.length)
+          warnings.push(`학생 시트에 줄이 없어 동아리를 넣지 못한 학생이 있습니다(학번 ${idList(w.missing)}). 학생 줄을 넣은 뒤 동아리를 다시 올리거나 앱에서 넣어 주세요.`);
+        warnings.push(...clubSkipText(w));
       } else if (plan.clubsInStudent) {
         throw new Error(`${FILE_LABEL.roster} '학생' 시트를 바꾸지 못해 동아리 칸도 넣지 못했습니다.`);
       } else {
@@ -902,7 +979,7 @@ export async function applyPlan(
   history.counts = {
     homerooms: plan.roster ? plan.roster.expect.homerooms : undefined,
     students: plan.roster ? plan.roster.expect.students : undefined,
-    courses: plan.roster ? plan.roster.expect.courses : undefined,
+    courses: plan.expectCourses !== undefined ? plan.expectCourses : plan.roster ? plan.roster.expect.courses : undefined,
     teachers: plan.schedule ? plan.schedule.expect.teachers : undefined,
     clubs: clubs || undefined,
     details: details || undefined

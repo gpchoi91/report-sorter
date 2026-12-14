@@ -159,6 +159,30 @@ describe('새 학년도: 검사', () => {
     expect(hasErrors(checkCourses([['학년', '블록', '이동반', '교사', '개설강의실']], undefined, []).issues)).toBe(true);
     expect(checkCourses(undefined, undefined, []).issues).toEqual([]);
   });
+  it('담당 수업이나 수강 하나만 올리면 지금 다른 시트와 함께 센다', () => {
+    const CH = ['학년', '블록', '이동반', '과목명', '약칭', '교사', '수강 인원', '비고', '확인', '개설강의실', '개설과목', '표시 과목'];
+    const EH = ['학년도', '학기', '계열/학년/학과', '반', '번호', '성명', '편제명', '개설과목(학점)', '개설강의실'];
+    const co = [['학년도', '2027'], ['학기', '1'], [''], CH, ['2', 'A', '1', '국어', '국', '김가', '', '', '', 'A1', '국어', '국어']];
+    const en = [EH, ['2027', '1', '2학년', '1', '1', '가', '', '국어(3)', 'A1']];
+    const onlyCourse = checkCourses(co, undefined, [], { enroll: en });
+    expect(hasErrors(onlyCourse.issues)).toBe(false);
+    expect(onlyCourse.courses).toBe(1);
+    const onlyEnroll = checkCourses(undefined, en, [], { course: co });
+    expect(hasErrors(onlyEnroll.issues)).toBe(false);
+    expect(onlyEnroll.courses).toBe(1);
+    // 지금 시트를 읽지 못했으면 그 까닭과 함께 막는다
+    const bad = checkCourses(co, undefined, [], { error: '파일 없음' });
+    expect(hasErrors(bad.issues)).toBe(true);
+    expect(bad.issues[0].text).toContain('파일 없음');
+  });
+  it('시간표 격자를 한 가지만 올리면 그 종류만 바꾸고 다른 것은 그대로 둔다고 알린다', () => {
+    const r = checkSchedule([{ name: '학급 시간표', rows: [['학급', '월'], ['', '1교시'], ['1-1', '국어']] }]);
+    expect(hasErrors(r.issues)).toBe(false);
+    expect(r.kinds).toEqual(['class']);
+    expect(r.teachers).toBeUndefined();
+    expect(r.classes).toBe(1);
+    expect(r.issues.map((i) => i.text).join(' ')).toContain('지금 교사 시간표는 그대로');
+  });
   it('시간표 표가 없으면 문제', () => {
     expect(hasErrors(checkSchedule([{ name: 'x', rows: [['아무것도']] }]).issues)).toBe(true);
     expect(checkSchedule(undefined).issues).toEqual([]);

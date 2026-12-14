@@ -1,4 +1,5 @@
 import { IHomeroom, IStudent } from './classify';
+import { CLUB_NAME_BAD, badClubNames, clubNameError } from './clubEdit';
 import { buildTimetable } from './timetable';
 import { parseSchedule } from './schedule';
 import { joinClubCell, splitClubCell } from './roster';
@@ -493,6 +494,8 @@ export function checkHomerooms(list: INyHomeroom[], students?: INyStudent[]): IN
 /** clubList: 함께 올린 동아리 목록. keepList: 지금 동아리 목록이 있어 그대로 씀(알림 안 함) */
 export function checkClubs(list: INyClub[], students?: INyStudent[], clubList?: INyClubInfo[], keepList?: boolean): INyIssue[] {
   const out: INyIssue[] = [];
+  const commas = list.filter((c) => CLUB_NAME_BAD.test(c.club));
+  if (commas.length) out.push({ level: 'error', kind: 'club', text: clubNameError(badClubNames(commas.map((c) => c.club))), rows: commas.map((c) => c.row) });
   const two = dupGroups(list, (c) => c.id);
   if (two.length) out.push({ level: 'warn', kind: 'club', text: `두 동아리 이상에 들어간 학생이 ${two.length}명 있습니다(맞으면 그대로 두세요).`, rows: ([] as number[]).concat(...two.map((g) => g.map((c) => c.row))) });
   if (students && students.length) {
@@ -528,6 +531,8 @@ export function checkClubs(list: INyClub[], students?: INyStudent[], clubList?: 
 /** 동아리 목록 검사: 같은 동아리가 두 줄, 담당 교사가 빈 동아리, 학교 계정에서 찾지 못한 이메일 */
 export function checkClubList(list: INyClubInfo[], knownEmail?: { [m: string]: true }): INyIssue[] {
   const out: INyIssue[] = [];
+  const commas = list.filter((c) => CLUB_NAME_BAD.test(c.club));
+  if (commas.length) out.push({ level: 'error', kind: 'clubList', text: clubNameError(badClubNames(commas.map((c) => c.club))), rows: commas.map((c) => c.row) });
   const two = dupGroups(list, (c) => norm(c.club));
   if (two.length)
     out.push({ level: 'error', kind: 'clubList', text: `같은 동아리가 두 줄 이상 있습니다: ${two.map((g) => g[0].club).join(', ')}. 한 줄로 합쳐 주세요(담당 교사가 둘이면 쉼표로).`, rows: ([] as number[]).concat(...two.map((g) => g.map((c) => c.row))) });
@@ -540,20 +545,28 @@ export function checkClubList(list: INyClubInfo[], knownEmail?: { [m: string]: t
   return out;
 }
 
-/** 수업 자료 두 시트를 앱과 같은 방법으로 읽어 본다(실패하면 문제 하나) */
+/**
+ * 수업 자료 두 시트를 앱과 같은 방법으로 읽어 본다(실패하면 문제 하나).
+ * 둘 중 하나만 올렸으면 current(지금 통합 자료의 담당 수업·수강 시트)와 함께 읽어 본다(올린 시트만 바꿈).
+ */
 export function checkCourses(
-  courseRows: string[][] | undefined,
-  enrollRows: string[][] | undefined,
-  students: IStudent[]
+  upCourse: string[][] | undefined,
+  upEnroll: string[][] | undefined,
+  students: IStudent[],
+  current?: { course?: string[][]; enroll?: string[][]; error?: string }
 ): { issues: INyIssue[]; courses?: number; studentsInTt?: number; unknownStudents?: number } {
-  if (!courseRows && !enrollRows) return { issues: [] };
+  if (!upCourse && !upEnroll) return { issues: [] };
+  const courseRows = upCourse || (current && current.course);
+  const enrollRows = upEnroll || (current && current.enroll);
   if (!courseRows || !enrollRows)
     return {
       issues: [
         {
           level: 'error',
-          kind: courseRows ? 'enroll' : 'course',
-          text: `수업 자료는 '담당 수업'과 '수강(나이스 학생편성현황)' 두 가지를 함께 올려야 합니다. ${courseRows ? "'수강'" : "'담당 수업'"} 시트를 찾지 못했습니다.`
+          kind: upCourse ? 'enroll' : 'course',
+          text: `${upCourse ? "'담당 수업'만" : "'수강(나이스 학생편성현황)'만"} 올려 지금 ${upCourse ? "학생 통합 자료의 '수강'" : "선생님 통합 자료의 '담당 수업'"} 시트와 함께 읽어 보려 했는데, 그 시트를 읽지 못했습니다${
+            current && current.error ? `(${current.error})` : ''
+          }. 두 가지를 함께 올리거나 파일 연결을 확인해 주세요.`
         }
       ]
     };
@@ -561,7 +574,7 @@ export function checkCourses(
     const tt = buildTimetable(courseRows, enrollRows, students);
     const issues: INyIssue[] = [];
     if (!tt.courses.length) issues.push({ level: 'error', kind: 'course', text: '담당 수업에서 수업을 하나도 읽지 못했습니다.' });
-    if (!sheetRecords(enrollRows, 'enroll').length)
+    if (upEnroll && !sheetRecords(enrollRows, 'enroll').length)
       issues.push({ level: 'warn', kind: 'enroll', text: '수강에 학생 줄이 하나도 없습니다. 바꾸면 학생 통합 자료의 수강 시트가 비워집니다. 일부러 비우는 것이 아니면 빈 양식을 그대로 올리지 않았는지 확인해 주세요.' });
     if (tt.unmatchedRows) issues.push({ level: 'warn', kind: 'enroll', text: `수강에 담당 수업에 없는 수업 줄이 ${tt.unmatchedRows}개 있습니다(강의실·과목 이름을 확인).` });
     const ids: { [k: string]: true } = {};
@@ -576,22 +589,36 @@ export function checkCourses(
 }
 
 /** 시간표 파일 검사 */
-export function checkSchedule(sheets: { name: string; rows: string[][] }[] | undefined): { issues: INyIssue[]; teachers?: number; classes?: number } {
+export function checkSchedule(sheets: { name: string; rows: string[][] }[] | undefined): {
+  issues: INyIssue[];
+  teachers?: number;
+  classes?: number;
+  /** 올린 파일에 있는 격자(바꿀 종류) */
+  kinds?: ('teacher' | 'class')[];
+} {
   if (!sheets) return { issues: [] };
   try {
     const s = parseSchedule(sheets);
     if (!s.teacher && !s.cls) return { issues: [{ level: 'error', kind: 'schedule', text: "시간표 파일에서 첫 칸이 '교사'·'학급'인 시간표 표를 찾지 못했습니다." }] };
     const issues: INyIssue[] = [];
-    if (!s.teacher) issues.push({ level: 'warn', kind: 'schedule', text: '교사 시간표 표가 없습니다(빈 선생님 찾기·수업 변경 안내가 안 됩니다).' });
-    if (!s.cls) issues.push({ level: 'warn', kind: 'schedule', text: '학급 시간표 표가 없습니다.' });
+    // 올린 파일에 없는 종류의 격자는 바꾸지 않고 지금 시트를 그대로 둔다(한 가지만 다시 올리는 경우)
+    if (!s.teacher) issues.push({ level: 'warn', kind: 'schedule', text: '올린 파일에 교사 시간표 표가 없어 지금 교사 시간표는 그대로 둡니다(학급 시간표만 바꿈).' });
+    if (!s.cls) issues.push({ level: 'warn', kind: 'schedule', text: '올린 파일에 학급 시간표 표가 없어 지금 학급 시간표는 그대로 둡니다(교사 시간표만 바꿈).' });
     const t = s.teacher ? s.teacher.rows.length : 0;
     const c = s.cls ? s.cls.rows.length : 0;
     // 빈 양식을 그대로 올리면 시간표가 통째로 비워진다(확인자·점검자 1회차)
     // 일부러 지난 시간표를 비우는 경우도 있어 막지 않고 경고(확인자 2회차)
-    if (!t && !c) return { issues: [{ level: 'warn', kind: 'schedule', text: '시간표 파일에 선생님·학급 줄이 하나도 없습니다. 바꾸면 시간표가 비워집니다. 일부러 비우는 것이 아니면 빈 양식을 그대로 올리지 않았는지 확인해 주세요.' }], teachers: 0, classes: 0 };
+    const kinds = ([s.teacher ? 'teacher' : '', s.cls ? 'class' : ''] as const).filter((k): k is 'teacher' | 'class' => !!k);
+    if (!t && !c)
+      return {
+        issues: [{ level: 'warn', kind: 'schedule', text: '시간표 파일에 선생님·학급 줄이 하나도 없습니다. 바꾸면 시간표가 비워집니다. 일부러 비우는 것이 아니면 빈 양식을 그대로 올리지 않았는지 확인해 주세요.' }],
+        teachers: s.teacher ? 0 : undefined,
+        classes: s.cls ? 0 : undefined,
+        kinds
+      };
     if (s.teacher && !t) issues.push({ level: 'warn', kind: 'schedule', text: "'교사' 시트에 선생님 줄이 없습니다(빈 선생님 찾기·수업 변경 안내가 안 됩니다)." });
     if (s.cls && !c) issues.push({ level: 'warn', kind: 'schedule', text: "'학급' 시트에 반 줄이 없습니다." });
-    return { issues, teachers: s.teacher ? s.teacher.rows.length : 0, classes: s.cls ? s.cls.rows.length : 0 };
+    return { issues, teachers: s.teacher ? s.teacher.rows.length : undefined, classes: s.cls ? s.cls.rows.length : undefined, kinds };
   } catch (e) {
     return { issues: [{ level: 'error', kind: 'schedule', text: `시간표 파일을 읽지 못했습니다: ${(e as Error).message}` }] };
   }
@@ -728,21 +755,74 @@ export interface INyRecord {
   raw: { [h: string]: string };
 }
 
+/** 학번 → 그 학번 학생들의 이름·동아리(같은 학번이 둘 이상이면 이름으로 가린다) */
+export type IClubKeep = { [id: string]: { name: string; club: string }[] };
+
+/** keep에서 학번과 이름이 같은 학생의 동아리(없으면 빈 글자) */
+export function keptClub(keep: IClubKeep | undefined, id: string, name: string): string {
+  const list = keep ? keep[id] || [] : [];
+  const sq = (v: string): string => String(v || '').replace(/\s/g, '');
+  const hit = list.filter((k) => sq(k.name) === sq(name));
+  return hit.length ? joinClubCell(([] as string[]).concat(...hit.map((k) => splitClubCell(k.club)))) : '';
+}
+
 /**
- * keepClubs: 지금 '학생' 시트의 동아리 칸(학번 → 이름·동아리). 올린 파일에 동아리 열이 없으면
- * 학번과 이름이 같은 학생의 지금 동아리를 그대로 남긴다(전입생만 더해 다시 올려도 앱에서 넣은 동아리가 지워지지 않게).
+ * keepClubs: 지금 '학생' 시트의 동아리 칸(학번 → 이름·동아리). 올린 학생 줄의 동아리 칸이 비었으면(열이 없거나 칸이 빔)
+ * 학번과 이름이 같은 학생의 지금 동아리를 그대로 남긴다. 빈 칸은 '아직 정하지 않음'이라
+ * 전입생만 더해 다시 올려도 앱에서 넣은 동아리가 지워지지 않게 한다(일부러 빼려면 앱의 동아리 고치기에서).
  */
-export function studentRecords(list: INyStudent[], keepClubs?: { [id: string]: { name: string; club: string } }): INyRecord[] {
+export function studentRecords(list: INyStudent[], keepClubs?: IClubKeep): INyRecord[] {
   return list
     .slice()
     .sort((a, b) => a.grade - b.grade || a.cls - b.cls || a.num - b.num)
     .map((s) => {
       const known: INyRecord['known'] = { id: s.id, grade: s.grade, cls: s.cls, num: s.num, name: s.name, email: s.email || '' };
-      const upHasClub = ALIAS.club.some((a) => Object.prototype.hasOwnProperty.call(s.raw, norm(a)));
-      const keep = !upHasClub && keepClubs ? keepClubs[s.id] : undefined;
-      if (keep && keep.club && keep.name.replace(/\s/g, '') === s.name.replace(/\s/g, '')) known.club = keep.club;
+      if (s.club) known.club = s.club;
+      else {
+        const keep = keptClub(keepClubs, s.id, s.name);
+        if (keep) known.club = keep;
+      }
       return { known, raw: s.raw };
     });
+}
+
+/**
+ * 동아리 칸이 빈 학생 줄을 members(학번·이름·동아리)로 채운다(학번과 이름이 같은 학생만, 찬 칸은 그대로).
+ * 새 학년도 '학생' 시트를 바꿀 때 그 학년도에 앱에서 미리 넣어 둔 동아리(앱 설정 폴더)를 옮기는 데 쓴다.
+ * header·rows: 통합 자료 '학생' 시트 머리글과 쓸 줄(INySheetPlan). 동아리 열이 없으면 그대로
+ */
+export function fillBlankClubs(header: string[], rows: string[][], members: { id: string; name: string; club: string }[]): { rows: string[][]; filled: number } {
+  const ki = colOf(header, 'club');
+  if (ki < 0 || !members.length) return { rows, filled: 0 };
+  const keep: IClubKeep = {};
+  members.forEach((m) => {
+    if (!m.id || !m.club) return;
+    (keep[m.id] = keep[m.id] || []).push({ name: m.name, club: m.club });
+  });
+  const ii = colOf(header, 'id');
+  const gi = colOf(header, 'grade');
+  const ci = colOf(header, 'cls');
+  const ni = colOf(header, 'num');
+  const nm = colOf(header, 'name');
+  let filled = 0;
+  const out = rows.map((r) => {
+    if (str(r[ki]) || nm < 0) return r;
+    let id = ii >= 0 ? str(r[ii]).replace(/\s/g, '') : '';
+    if (!/^\d{5}$/.test(id) && gi >= 0 && ci >= 0 && ni >= 0) {
+      const g = num(r[gi]);
+      const c = num(r[ci]);
+      const n = num(r[ni]);
+      if (!isNaN(g) && !isNaN(c) && !isNaN(n)) id = studentId(g, c, n);
+    }
+    const club = /^\d{5}$/.test(id) ? keptClub(keep, id, str(r[nm])) : '';
+    if (!club) return r;
+    filled++;
+    const next = r.slice();
+    while (next.length <= ki) next.push('');
+    next[ki] = club;
+    return next;
+  });
+  return { rows: out, filled };
 }
 
 /**
@@ -774,11 +854,11 @@ export function putClubsInRecords(records: INyRecord[], members: string[][]): { 
   return { put, missing };
 }
 
-/** 지금 '학생' 시트 줄에서 학번 → 이름·동아리(동아리 칸이 찬 학생만) */
-export function clubsInStudentSheet(rows: string[][]): { [id: string]: { name: string; club: string } } {
-  const out: { [id: string]: { name: string; club: string } } = {};
+/** 지금 '학생' 시트 줄에서 학번 → 이름·동아리(동아리 칸이 찬 학생만, 같은 학번 여러 줄도 모두) */
+export function clubsInStudentSheet(rows: string[][]): IClubKeep {
+  const out: IClubKeep = {};
   readStudents(rows).list.forEach((s) => {
-    if (s.club) out[s.id] = { name: s.name, club: s.club };
+    if (s.club) (out[s.id] = out[s.id] || []).push({ name: s.name, club: s.club });
   });
   return out;
 }

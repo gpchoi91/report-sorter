@@ -17,7 +17,8 @@ import {
   sameSheetName,
   saveSettingsAs,
   settingsUnavailable,
-  sheetOf
+  sheetOf,
+  sheetOf as configSheetOf
 } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { currentSchoolYear, shortName } from '../services/classify';
@@ -30,6 +31,7 @@ import { Steps } from './Steps';
 import { HELP_SHEET, TEMPLATE_KINDS, NyTemplateKind, buildTemplate, defaultSemester, mergeHeaderInfo, templateFileName } from '../services/newYearTemplate';
 import { saveBlob, XLSX_TYPE } from '../services/download';
 import { clearScheduleCache } from '../services/scheduleSource';
+import { GRID_REFERENCE_NOTE } from '../services/gridMerge';
 import { DUTY_KINDS, dutyManagers } from '../services/duty';
 import { audit } from '../services/audit';
 import { useSchoolAccounts } from './useSchoolAccounts';
@@ -323,9 +325,15 @@ export function NewYearTab(props: IProps): React.ReactElement {
     if (st) issues.push(...checkStudents(st.list));
     if (cl) issues.push(...checkClubs(cl.list, st ? st.list : undefined, cd ? cd.list : undefined));
     const ttStudents = st ? st.list : data.students;
-    const co = checkCourses(coS && coS.rows, enS && enS.rows, ttStudents);
+    // 담당 수업·수강 가운데 하나만 올렸으면 지금 통합 자료의 다른 시트와 함께 읽어 본다(올린 시트만 바꿈)
+    const curCourse = target ? configSheetOf(config, 'course', target.scheduleNames) : undefined;
+    const curEnroll = target ? configSheetOf(config, 'enroll', target.names) : undefined;
+    const current: { course?: string[][]; enroll?: string[][]; error?: string } = target
+      ? { course: curCourse ? target.scheduleSheets[curCourse] : undefined, enroll: curEnroll ? target.sheets[curEnroll] : undefined, error: target.scheduleError }
+      : { error: targetErr || '지금 통합 자료를 아직 읽는 중입니다' };
+    const co = checkCourses(coS && coS.rows, enS && enS.rows, ttStudents, current);
     issues.push(...co.issues);
-    const sc = scheduleFile ? checkSchedule(scheduleFile.sheets.map((s) => ({ name: s.sheet, rows: s.rows }))) : { issues: [] as INyIssue[] };
+    const sc: ReturnType<typeof checkSchedule> = scheduleFile ? checkSchedule(scheduleFile.sheets.map((s) => ({ name: s.sheet, rows: s.rows }))) : { issues: [] };
     issues.push(...sc.issues);
     // 시간표 파일에서는 교사·학급 격자만 선생님 통합 자료에 넣는다. 다른 시트(연락망 등)는 넣지 않고, 선생님 통합 자료의 다른 시트는 그대로 둔다
     const gridSheets: string[] = [];
@@ -363,8 +371,8 @@ export function NewYearTab(props: IProps): React.ReactElement {
     }
     if (cd) issues.push(...checkClubList(cd.list, ready ? known : undefined));
     const diff = diffRoster(data.homerooms, data.students, hr && hr.list, st && st.list);
-    return { issues, hr, st, cl, cd, co, sc, coS, enS, scheduleFile, gridSheets, dropSheets, diff, ready, known };
-  }, [files, picks, data.homerooms, data.students, accounts, year]);
+    return { issues, hr, st, cl, cd, co, sc, coS, enS, scheduleFile, gridSheets, dropSheets, diff, ready, known, current };
+  }, [files, picks, data.homerooms, data.students, accounts, year, target, targetErr, config]);
 
   // ----- 통합 자료 시트에 쓸 계획(담당 수업은 선생님 통합 자료, 나머지는 학생 통합 자료) -----
   const namesIn = (t: ITarget, k: NySheetKind): string[] => (SHEET_FILE[k] === 'schedule' ? t.scheduleNames : t.names);
@@ -379,7 +387,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
     let clubsInStudent = false;
     if (model.st && model.st.list.length) {
       const cur = at('student');
-      // 올린 학생 파일에 동아리 열이 없으면 지금 '학생' 시트의 동아리 칸을 같은 학번·이름 학생에게 그대로 남긴다
+      // 올린 학생 줄의 동아리 칸이 비었으면(열이 없거나 칸이 빔) 지금 '학생' 시트의 동아리 칸을 같은 학번·이름 학생에게 그대로 남긴다
       // (지금 시트가 같은 학년도 명단일 때만: 지난 학년도 동아리가 새 학년도로 넘어가지 않게)
       const keep = cur && target.sheets[cur] && sheetYear === year ? clubsInStudentSheet(target.sheets[cur]) : undefined;
       const records = studentRecords(model.st.list, keep);
@@ -397,9 +405,10 @@ export function NewYearTab(props: IProps): React.ReactElement {
       }
       want.push({ kind: 'student', sheet: cur, records });
     }
-    if (model.coS && model.enS && !hasErrors(model.co.issues)) {
-      want.push({ kind: 'course', sheet: at('course'), records: sheetRecords(model.coS.rows, 'course') });
-      want.push({ kind: 'enroll', sheet: at('enroll'), records: sheetRecords(model.enS.rows, 'enroll') });
+    // 담당 수업·수강은 올린 것만 바꾼다(하나만 올렸으면 다른 하나는 지금 시트 그대로)
+    if ((model.coS || model.enS) && !hasErrors(model.co.issues)) {
+      if (model.coS) want.push({ kind: 'course', sheet: at('course'), records: sheetRecords(model.coS.rows, 'course') });
+      if (model.enS) want.push({ kind: 'enroll', sheet: at('enroll'), records: sheetRecords(model.enS.rows, 'enroll') });
     }
     want.forEach((w) => {
       const label = { homeroom: NY_LABEL.homeroom, student: NY_LABEL.student, course: NY_LABEL.course, enroll: NY_LABEL.enroll }[w.kind];
@@ -461,14 +470,15 @@ export function NewYearTab(props: IProps): React.ReactElement {
       const s = as('student');
       const stList = s ? parseStudents(s) : data.students;
       if (s) e.students = stList.length;
-      const c = as('course');
-      const n = as('enroll');
-      if (c && n) e.courses = buildTimetable(c, n, stList).courses.length;
+      // 하나만 바꾸면 다른 하나는 지금 시트로 센다(바꾼 뒤 다시 읽을 때도 그렇게 셈)
+      const c = as('course') || model.current.course;
+      const n = as('enroll') || model.current.enroll;
+      if ((as('course') || as('enroll')) && c && n) e.courses = buildTimetable(c, n, stList).courses.length;
     } catch {
       /* 아래 검사에서 막힌다 */
     }
     return e;
-  }, [plan, data.students]);
+  }, [plan, data.students, model.current]);
 
   const details = React.useMemo(() => {
     const st = model.st;
@@ -499,6 +509,16 @@ export function NewYearTab(props: IProps): React.ReactElement {
     return out;
   }, [model.ready, model.known, data.settings, config]);
 
+  // 올린 시간표 파일에 있는 격자만 바꾼다(없는 종류는 지금 시트 그대로)
+  const gridKinds = model.sc.kinds || [];
+  const gridText =
+    gridKinds.length === 1 ? `${gridKinds[0] === 'teacher' ? '교사' : '학급'} 시간표 시트(${gridKinds[0] === 'teacher' ? '학급' : '교사'} 시간표는 지금 것 그대로)` : '교사·학급 시간표 시트';
+  const gridCount = [
+    gridKinds.indexOf('teacher') >= 0 ? `교사 ${model.sc.teachers || 0}명` : '',
+    gridKinds.indexOf('class') >= 0 ? `학급 ${model.sc.classes || 0}개` : ''
+  ]
+    .filter((x) => x)
+    .join(', ');
   const allIssues = model.issues.concat(plan.issues);
   const errors = allIssues.filter((i) => i.level === 'error');
   const warns = allIssues.filter((i) => i.level === 'warn');
@@ -532,13 +552,18 @@ export function NewYearTab(props: IProps): React.ReactElement {
     // 시트마다 들어 있는 파일로 나눈다(SHEET_FILE)
     const r = routeSheets(plan.sheets.map(({ kind, sheet, header, rows, labels }) => ({ kind, sheet, header, rows, labels })));
     if (r.roster.length && target) p.roster = { ref: target.ref, sheets: r.roster, expect };
+    if (expect.courses !== undefined) p.expectCourses = expect.courses;
     if ((model.scheduleFile || r.schedule.length) && target && target.scheduleRef) {
       p.schedule = { ref: target.scheduleRef, expect: {} };
       if (r.schedule.length) p.schedule.sheets = r.schedule;
       // 올린 시간표 파일은 그대로 넘기고, 바꿀 때 교사·학급 격자 시트만 골라 지금 파일에 넣는다
       if (model.scheduleFile) {
         p.schedule.buf = model.scheduleFile.buf;
-        p.schedule.expect = { teachers: model.sc.teachers || 0, classes: model.sc.classes || 0 };
+        // 올린 파일에 있는 격자 종류만 바꾸고 센다(없는 종류는 지금 시트 그대로라 세지 않음)
+        p.schedule.expect = {
+          ...(model.sc.teachers !== undefined ? { teachers: model.sc.teachers } : {}),
+          ...(model.sc.classes !== undefined ? { classes: model.sc.classes } : {})
+        };
       }
     }
     if ((model.cl && model.cl.list.length) || (model.cd && model.cd.list.length)) {
@@ -1048,7 +1073,8 @@ export function NewYearTab(props: IProps): React.ReactElement {
                 ))}
                 {model.scheduleFile && (
                   <li>
-                    {FILE_LABEL.schedule}의 <b>교사·학급 시간표 시트</b>만 &apos;{model.scheduleFile.name}&apos; 내용으로 바꿈(교사 {model.sc.teachers || 0}명, 학급 {model.sc.classes || 0}개, 다른 시트는 그대로)
+                    {FILE_LABEL.schedule}의 <b>{gridText}</b>만 &apos;{model.scheduleFile.name}&apos; 내용으로 바꿈({gridCount}, 다른 시트는 그대로)
+                    <div className={styles.muted}>{GRID_REFERENCE_NOTE}</div>
                   </li>
                 )}
                 {model.cd && model.cd.list.length > 0 && (
@@ -1182,7 +1208,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
               {model.hr && <li>담임이 바뀌는 반 {changedHr.length}개</li>}
               {model.scheduleFile && (
                 <li>
-                  {FILE_LABEL.schedule}의 교사·학급 시간표 시트를 &apos;{model.scheduleFile.name}&apos; 내용으로 교체(교사 {model.sc.teachers || 0}명, 학급 {model.sc.classes || 0}개)
+                  {FILE_LABEL.schedule}의 {gridText}를 &apos;{model.scheduleFile.name}&apos; 내용으로 교체({gridCount})
                   {!model.sc.teachers && !model.sc.classes && <b> · 시간표가 비워집니다</b>}
                 </li>
               )}

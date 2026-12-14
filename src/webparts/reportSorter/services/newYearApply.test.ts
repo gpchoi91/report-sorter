@@ -46,6 +46,10 @@ interface IOpt {
   missing?: string[];
   /** 위 폴더 사슬(id → 이름·부모) */
   parents?: Record<string, { name: string; parent?: string; path?: string }>;
+  /** 앱 설정 폴더('설정/' 아래) 파일(상대 경로 → 내용). 없으면 설정 폴더 파일은 없음 */
+  settingsFiles?: Record<string, ArrayBuffer>;
+  /** replaceContent가 If-Match와 다르면 412 */
+  replaceETag?: string;
 }
 
 function colIndex(x: string): number {
@@ -60,6 +64,7 @@ function fake(sheets: Sheets, opt: IOpt = {}): {
   calls: string[];
   cells: Record<string, Record<string, ICell>>;
   files: Record<string, ArrayBuffer>;
+  settings: Record<string, string>;
 } {
   const cells: Record<string, Record<string, ICell>> = {};
   for (const n of Object.keys(sheets)) {
@@ -74,6 +79,16 @@ function fake(sheets: Sheets, opt: IOpt = {}): {
   }
   const calls: string[] = [];
   const files: Record<string, ArrayBuffer> = { ...(opt.files || {}) };
+  // 앱 설정 폴더 파일: 경로 → id(설정0, 설정1 …)
+  const setIds: Record<string, string> = {};
+  const setFile = (rel: string, buf: ArrayBuffer): string => {
+    const sid = setIds[rel] || (setIds[rel] = `set${Object.keys(setIds).length}`);
+    files[sid] = buf;
+    return sid;
+  };
+  Object.keys(opt.settingsFiles || {}).forEach((rel) => setFile(rel, opt.settingsFiles![rel]));
+  const setItem = (rel: string): { id: string; name: string; eTag: string } | undefined =>
+    setIds[rel] ? { id: setIds[rel], name: rel.split('/').pop()!, eTag: `e${setIds[rel]}` } : undefined;
   let replace500 = opt.replace500 || 0;
   let eTag = opt.eTag || '1';
   let lockReplace = opt.lockReplace || 0;
@@ -100,6 +115,10 @@ function fake(sheets: Sheets, opt: IOpt = {}): {
       calls.push(`${method} ${decodeURIComponent(url)}${body && body.values ? ` rows=${body.values.length}` : ''}`);
       const item = /\/items\/([^/?]+)/.exec(url);
       const id = item ? item[1] : '';
+      if (method === 'PUT' && /\/content$/.test(url) && id.indexOf('set') === 0) {
+        files[id] = body as unknown as ArrayBuffer;
+        return { id };
+      }
       if (/\/content$/.test(url)) {
         if ((id.charAt(0) === 'b' && opt.backup404) || (opt.missing && opt.missing.indexOf(id) >= 0)) throw status(404);
         return files[id] || new ArrayBuffer(8);
@@ -201,16 +220,22 @@ function fake(sheets: Sheets, opt: IOpt = {}): {
       }
       return {};
     },
-    async getItemByPath(_d: string, path: string): Promise<{ id: string }> {
+    async getItemByPath(_d: string, path: string): Promise<{ id: string } | undefined> {
+      if (path.indexOf('설정/') === 0) return setItem(path.slice(3));
       return { id: path.indexOf('선생님') >= 0 ? 's' : 'f' };
+    },
+    async downloadItem(it: { id: string }): Promise<ArrayBuffer> {
+      calls.push(`DOWNLOAD ${it.id}`);
+      return files[it.id] || new ArrayBuffer(8);
     },
     async uploadIn(_d: string, _p: string, path: string): Promise<{ id: string; name: string; webUrl: string }> {
       calls.push(`BACKUP ${path}`);
       if (opt.failBackup) throw status(507, '저장 공간 부족');
       return { id: `b${calls.length}`, name: path.split('/').pop()!, webUrl: 'u' };
     },
-    async replaceContent(_d: string, id: string, buf: ArrayBuffer): Promise<void> {
+    async replaceContent(_d: string, id: string, buf: ArrayBuffer, ifMatch?: string): Promise<void> {
       calls.push(`REPLACE ${id}`);
+      if (opt.replaceETag && ifMatch && ifMatch !== opt.replaceETag) throw status(412, '판 다름');
       if (replace500 > 0) {
         replace500--;
         files[id] = buf;
@@ -222,9 +247,15 @@ function fake(sheets: Sheets, opt: IOpt = {}): {
       }
       files[id] = buf;
     },
-    async upload(_d: string, path: string): Promise<unknown> {
+    async upload(_d: string, path: string, buf: ArrayBuffer, conflict?: string): Promise<unknown> {
       calls.push(`UPLOAD ${path}`);
       if (opt.failClub) throw status(403, '권한 없음');
+      if (path.indexOf('설정/') === 0) {
+        let rel = path.slice(3);
+        if (setIds[rel] && conflict === 'fail') throw status(409, '있음');
+        if (setIds[rel] && conflict === 'rename') rel = rel.replace(/\.xlsx$/, ' 1.xlsx');
+        return { id: setFile(rel, buf), name: rel.split('/').pop() };
+      }
       return {};
     },
     async uploadAt(): Promise<unknown> {
@@ -236,7 +267,7 @@ function fake(sheets: Sheets, opt: IOpt = {}): {
       throw new Error('링크 없음');
     }
   };
-  return { graph: g as unknown as Graph, calls, cells, files };
+  return { graph: g as unknown as Graph, calls, cells, files, settings: setIds };
 }
 
 const DATA = { rosterDriveId: 'd', settings: {}, settingsLoc: { driveId: 'd', path: '설정' } } as unknown as Pick<IAppData, 'rosterDriveId' | 'settings' | 'settingsLoc'>;
@@ -1120,5 +1151,174 @@ describe('통합 자료 두 파일: 시트마다 맞는 파일에 쓴다', () =>
     expect(r.ok).toBe(false);
     expect(r.error).toContain('선생님 통합 자료가 바뀌었습니다');
     expect(f.calls.some((c) => c.indexOf('REPLACE') === 0)).toBe(false);
+  });
+});
+
+describe('새 학년도 바꾸기: 한 가지만 다시 올리기(리뷰 W1·W2·W5)', () => {
+  /** 학급 격자만 있는 시간표 파일 */
+  async function classOnlyBook(classes: string[]): Promise<ArrayBuffer> {
+    const ExcelJS = await loadExcelJS();
+    const wb = new ExcelJS.Workbook();
+    const c = wb.addWorksheet('학급');
+    c.addRow(['학급', '월']);
+    c.addRow(['', '1교시']);
+    classes.forEach((n) => c.addRow([n, '국어']));
+    return (await wb.xlsx.writeBuffer()) as ArrayBuffer;
+  }
+
+  it('학급 시간표만 올리면 학급만 바꾸고 교사 시간표는 그대로 두며, 교사 수는 세지 않는다', async () => {
+    const buf = await classOnlyBook(['1-1', '1-2']);
+    const f = fake({}, { files: { s: await teacherBook() } });
+    const r = await run(f, { year: 2027, schedule: { ref: SREF, buf, expect: { teachers: 0, classes: 2 } } });
+    expect(r.error).toBeUndefined();
+    expect(r.ok).toBe(true);
+    expect(r.done.join(' ')).toContain('교사 시간표는 올린 파일에 없어 지금 것 그대로');
+    const ExcelJS = await loadExcelJS();
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(f.files.s);
+    expect(wb.getWorksheet('교사 시간표')!.getRow(3).getCell(1).value).toBe('옛선생');
+    expect(wb.getWorksheet('학급 시간표')!.getRow(4).getCell(1).value).toBe('1-2');
+  });
+
+  it('시간표를 확인한 판(eTag)일 때만 쓰고, 그사이 바뀌었으면(412) 바뀌었다고 멈춘다', async () => {
+    const buf = await scheduleBook(['김가'], ['1-1']);
+    const f = fake({}, { files: { s: await teacherBook() }, replaceETag: '다른 판' });
+    const r = await run(f, { year: 2027, schedule: { ref: SREF, buf, expect: { teachers: 1, classes: 1 } } });
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain('선생님 통합 자료가 바뀌었습니다');
+    expect(f.calls.filter((c) => c === 'REPLACE s').length).toBe(1);
+  });
+
+  const CH = ['학년', '블록', '이동반', '과목명', '약칭', '교사', '수강 인원', '비고', '확인', '개설강의실', '개설과목', '표시 과목'];
+  const EH = ['학년도', '학기', '계열/학년/학과', '반', '번호', '성명', '편제명', '개설과목(학점)', '개설강의실'];
+  const SH = ['학번', '학년', '반', '번호', '이름', '계정', '동아리'];
+  const both = (): Sheets => ({
+    '담당 수업': { r0: 1, c0: 0, rows: [['학년도', '2027'], ['학기', '1'], [''], CH, ['2', 'A', '1', '국어', '국', '김가', '', '', '', 'A1', '국어', '국어']] },
+    수강: { r0: 1, c0: 0, rows: [EH, ['2027', '1', '2학년', '1', '1', '가', '', '국어(3)', 'A1'], ['2027', '1', '2학년', '1', '2', '나', '', '수학(3)', 'B1']] },
+    학생: { r0: 1, c0: 0, rows: [SH, ['20101', '2', '1', '1', '가', '', ''], ['20102', '2', '1', '2', '나', '', '']] }
+  });
+  const courseOnly = (expectCourses: number): INyPlan => ({
+    year: 2027,
+    expectCourses,
+    schedule: {
+      ref: SREF,
+      sheets: [
+        {
+          kind: 'course',
+          sheet: '담당 수업',
+          header: CH,
+          rows: [
+            ['2', 'A', '1', '국어', '국', '김가', '', '', '', 'A1', '국어', '국어'],
+            ['2', 'B', '1', '수학', '수', '이나', '', '', '', 'B1', '수학', '수학']
+          ]
+        }
+      ],
+      expect: {}
+    }
+  });
+
+  it('담당 수업만 다시 올리면 지금 수강 시트와 함께 세어 확인하고 담당 수업만 쓴다', async () => {
+    const f = fake(both());
+    const r = await run(f, courseOnly(2));
+    expect(r.error).toBeUndefined();
+    expect(r.ok).toBe(true);
+    const writes = f.calls.filter((c) => c.indexOf('PATCH') === 0);
+    expect(writes.some((c) => c.indexOf('/items/s/workbook/worksheets/담당 수업/') >= 0)).toBe(true);
+    expect(writes.some((c) => c.indexOf('/items/f/') >= 0)).toBe(false);
+    expect(r.history!.counts!.courses).toBe(2);
+  });
+
+  it('담당 수업만 다시 올렸는데 지금 수강과 함께 센 수업 수가 미리 본 것과 다르면 되돌린다', async () => {
+    const f = fake(both());
+    const r = await run(f, courseOnly(5));
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain('수업이 5개여야 하는데 2개');
+  });
+});
+
+describe('새 학년도 바꾸기: 학생 시트 동아리 옮기기·채우기(리뷰 C2·C3)', () => {
+  const SH = ['학번', '학년', '반', '번호', '이름', '계정', '동아리'];
+  const now = currentSchoolYear();
+  const next = now + 1;
+  const memberPath = (y: number): string => `우리 반/${y}학년도/학생 동아리 편성.xlsx`;
+  async function memberBook(rows: string[][]): Promise<ArrayBuffer> {
+    const ExcelJS = await loadExcelJS();
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('학생 동아리');
+    ws.addRow(['학번', '이름', '동아리명']);
+    rows.forEach((r) => ws.addRow(r));
+    return (await wb.xlsx.writeBuffer()) as ArrayBuffer;
+  }
+  async function memberRows(buf: ArrayBuffer): Promise<string[][]> {
+    const ExcelJS = await loadExcelJS();
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(buf);
+    const out: string[][] = [];
+    wb.worksheets[0].eachRow((row, i) => {
+      if (i > 1) out.push([1, 2, 3].map((c) => String(row.getCell(c).value)));
+    });
+    return out;
+  }
+  const oldSheet = (): Sheets => ({ 학생: { r0: 1, c0: 0, rows: [SH, ['10101', '1', '1', '1', '가', '', '미술부'], ['10102', '1', '1', '2', '나', '', '']] } });
+  const plan = (rows: string[][] = [['20101', '2', '1', '1', '가', '', ''], ['20102', '2', '1', '2', '나', '', '']]): INyPlan => ({
+    year: next,
+    roster: { ref: REF, sheets: [{ kind: 'student', sheet: '학생', header: SH, rows }], expect: { students: rows.length } }
+  });
+
+  it('바꾸기 전에 지난 학생 시트 동아리를 앱 설정 폴더 지난 학년도 파일로 옮겨 둔다', async () => {
+    const f = fake(oldSheet());
+    const r = await run(f, plan());
+    expect(r.error).toBeUndefined();
+    expect(f.calls.some((c) => c === `UPLOAD 설정/${memberPath(now)}`)).toBe(true);
+    expect(await memberRows(f.files[f.settings[memberPath(now)]])).toEqual([['10101', '가', '미술부']]);
+    // 옮긴 뒤에 시트를 바꾼다
+    const up = f.calls.findIndex((c) => c.indexOf('UPLOAD 설정/') === 0);
+    const firstPatch = f.calls.findIndex((c) => c.indexOf('PATCH') === 0);
+    expect(up).toBeLessThan(firstPatch);
+    expect(r.done.join(' ')).toContain(`${now}학년도 동아리(1줄)`);
+  });
+
+  it('같은 내용이 이미 있으면 쓰지 않고, 다른 내용이 있으면 복사해 둔 뒤 덮어쓴다', async () => {
+    const same = fake(oldSheet(), { settingsFiles: { [memberPath(now)]: await memberBook([['10101', '가', '미술부']]) } });
+    expect((await run(same, plan())).error).toBeUndefined();
+    expect(same.calls.some((c) => c.indexOf('UPLOAD 설정/') === 0 || c.indexOf('PUT') === 0)).toBe(false);
+
+    const diff = fake(oldSheet(), { settingsFiles: { [memberPath(now)]: await memberBook([['10101', '가', '농구부']]) } });
+    const r = await run(diff, plan());
+    expect(r.error).toBeUndefined();
+    const copy = diff.calls.find((c) => c.indexOf(`UPLOAD 설정/우리 반/${now}학년도/학생 동아리 편성(`) === 0);
+    expect(copy).toBeDefined();
+    expect(r.done.join(' ')).toContain('남겨 둠');
+    expect(await memberRows(diff.files[diff.settings[memberPath(now)]])).toEqual([['10101', '가', '미술부']]);
+  });
+
+  it('옮겨 두지 못하면 시작하지 않는다(시트 그대로)', async () => {
+    const f = fake(oldSheet(), { failClub: true });
+    const r = await run(f, plan());
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain('옮겨 두지 못해 시작하지 않았습니다');
+    expect(f.calls.some((c) => c.indexOf('PATCH') === 0)).toBe(false);
+  });
+
+  it('새 학생 시트 동아리 칸이 비었으면 앱에서 미리 넣어 둔 새 학년도 동아리(설정 파일·대기)로 채운다', async () => {
+    const pend = Buffer.from(JSON.stringify({ members: [{ id: '20102', name: '나', club: '독서부' }] }), 'utf8');
+    const f = fake(oldSheet(), {
+      settingsFiles: {
+        [memberPath(next)]: await memberBook([['20101', '가', '축구부']]),
+        [`우리 반/${next}학년도/동아리 대기.json`]: pend.buffer.slice(pend.byteOffset, pend.byteOffset + pend.byteLength) as ArrayBuffer
+      }
+    });
+    const r = await run(f, plan());
+    expect(r.error).toBeUndefined();
+    expect(f.cells['학생']['2,6'].v).toBe('축구부');
+    expect(f.cells['학생']['3,6'].v).toBe('독서부');
+    expect(r.done.join(' ')).toContain('학생 2명의 빈 동아리 칸');
+  });
+
+  it('새 학생 시트에 이미 적힌 동아리는 그대로 둔다', async () => {
+    const f = fake(oldSheet(), { settingsFiles: { [memberPath(next)]: await memberBook([['20101', '가', '축구부']]) } });
+    const r = await run(f, plan([['20101', '2', '1', '1', '가', '', '농구부']]));
+    expect(r.error).toBeUndefined();
+    expect(f.cells['학생']['2,6'].v).toBe('농구부');
   });
 });

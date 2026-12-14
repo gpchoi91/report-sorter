@@ -7,7 +7,11 @@ import { IScheduleGrid, parseGrid, parseSchedule } from './schedule';
  * 지금 파일의 교사·학급 시간표 시트(앱이 읽는 첫 격자)만 올린 파일의 격자로 바꾸고,
  * '선생님'·'담당 수업'·'시정표' 같은 다른 시트는 그대로 둔다.
  * 바꾼 시트는 원래 이름과 자리를 그대로 쓴다(다른 시트의 수식이 시트 이름으로 가리켜도 이어지게).
+ * '교사별 수업 목록'·'교사별 요약' 같은 참고용 시트는 저절로 새로 고쳐지지 않는다(수식은 엑셀에서 열 때 다시 계산).
  */
+
+/** 시간표를 바꾼 뒤 알릴 말: 참고용 시트는 저절로 새로 고쳐지지 않음 */
+export const GRID_REFERENCE_NOTE = "'교사별 수업 목록'·'교사별 요약'은 참고용 시트라 저절로 새로 고쳐지지 않습니다(수식은 엑셀에서 열 때 다시 계산됩니다). 필요하면 엑셀에서 직접 고쳐 주세요.";
 
 export const GRID_SHEET_NAME = { teacher: '교사 시간표', class: '학급 시간표' } as const;
 
@@ -17,11 +21,13 @@ export interface IGridMerge {
   replaced: string[];
   /** 그대로 둔 다른 시트 이름 */
   kept: string[];
+  /** 바꾼 격자 종류(올린 파일에 있던 것만. 없는 종류는 지금 시트 그대로) */
+  kinds: Kind[];
   teachers: number;
   classes: number;
 }
 
-type Kind = 'teacher' | 'class';
+export type Kind = 'teacher' | 'class';
 
 function firstGrids(wb: ExcelJSType.Workbook): { ws: ExcelJSType.Worksheet; grid: IScheduleGrid }[] {
   const out: { ws: ExcelJSType.Worksheet; grid: IScheduleGrid }[] = [];
@@ -66,10 +72,15 @@ export async function mergeGridSheets(current: ArrayBuffer, upload: ArrayBuffer,
     for (let n = 2; wb.worksheets.some((w) => w.name.toLowerCase() === finalName.toLowerCase()); n++) finalName = `${name} (${n})`;
     const dst = wb.addWorksheet(finalName);
     copyWholeSheet(ng.ws, dst);
+    // 조건부 서식(빈 교시 색칠 등)도 올린 시트 그대로 옮긴다
+    const cf = (ng.ws as unknown as { conditionalFormattings?: unknown[] }).conditionalFormattings;
+    if (cf && cf.length) (dst as unknown as { conditionalFormattings: unknown[] }).conditionalFormattings = JSON.parse(JSON.stringify(cf));
     if (order !== undefined) (dst as unknown as { orderNo: number }).orderNo = order;
     replaced.push(finalName);
   }
   const kept = wb.worksheets.map((w) => w.name).filter((n) => replaced.indexOf(n) < 0);
+  // '교사별 요약'처럼 시간표 시트를 가리키는 수식은 엑셀에서 열 때 다시 계산하게 한다(저장된 옛 결과가 남지 않게)
+  wb.calcProperties = { ...(wb.calcProperties || {}), fullCalcOnLoad: true };
   const buf = (await wb.xlsx.writeBuffer()) as ArrayBuffer;
   // 만든 파일을 다시 열어 앱이 읽는 격자가 올린 것과 같은지, 다른 시트가 다 있는지 본다(다르면 쓰지 않음)
   const check = await loadWorkbook(currentName, buf);
@@ -88,5 +99,5 @@ export async function mergeGridSheets(current: ArrayBuffer, upload: ArrayBuffer,
     if (got !== want || !g || replaced.indexOf(g.sheet) < 0)
       throw new Error(`시간표를 넣은 파일을 다시 읽어 보니 ${k === 'teacher' ? '교사' : '학급'} 시간표가 올린 것과 달라 바꾸지 않았습니다.`);
   }
-  return { buf, replaced, kept, teachers: count('teacher'), classes: count('class') };
+  return { buf, replaced, kept, kinds, teachers: count('teacher'), classes: count('class') };
 }
