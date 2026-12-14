@@ -1,4 +1,4 @@
-import { DUTY_KINDS, DutyConflictError, DutyStore, REQUEST_HEADERS, ROSTER_HEADERS, dutyFileOf, sk } from './duty';
+import { DUTY_KINDS, DutyConflictError, DutyStore, REQUEST_HEADERS, ROSTER_HEADERS, SlotRenameError, dutyFileOf, renameClashes, sk } from './duty';
 import { Graph } from './graph';
 
 type Cell = string | number;
@@ -290,5 +290,82 @@ describe('당번 칸 쓰기: 다시 읽고 (날짜, 지도, 자리)로 찾기(D-
       ['감독 2', '김가'],
       ['감독 3', '이나']
     ]);
+  });
+});
+
+describe('[2회차] 자리 이름 바꾸기 멈춤·이어서 하기·요청 시트·겹치는 이름(R1U-4, D-16)', () => {
+  const chapelK = DUTY_KINDS[0];
+  const book = (): { [name: string]: { [sheet: string]: Cell[][] } } => ({
+    [dutyFileOf(chapelK)]: {
+      당번표: roster(chapelK.name, [
+        [46364, '감독 1', '김가'],
+        [46364, '감독 2', '이나'],
+        [46365, '감독 1', '박다'],
+        [46365, '감독 9', '정마']
+      ]),
+      선생님: teachers(['김가', '이나', '박다', '정마']),
+      '변경 요청': [REQUEST_HEADERS, ['R1', '', chapelK.name, 46365, '감독 1', '박다', '', '', '', '', '', '대기', '', '', '']]
+    }
+  });
+
+  it('맞바꾸기가 중간에 멈추면 남은 일을 담은 오류를 주고, 그대로 이어서 하면 끝난다', async () => {
+    const f = book();
+    let patches = 0;
+    let fail = true;
+    const { graph } = fakeGraph(f, {
+      before: (method, path) => {
+        // 당번표 자리 칸 쓰기 세 번째(두 번째 단계 첫 번째)에서 멈춤
+        if (fail && method === 'PATCH' && path.indexOf('range(') === 0 && ++patches === 3) throw new Error('429 TooManyRequests');
+      }
+    });
+    const s = new DutyStore(graph, { driveId: 'd', folderId: 'f' });
+    await s.load();
+    let err: unknown;
+    try {
+      await s.renameSlots(chapelK, [
+        { from: '감독 1', to: '감독 2' },
+        { from: '감독 2', to: '감독 1' }
+      ]);
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(SlotRenameError);
+    const left = (err as SlotRenameError).left;
+    expect(left.some((x) => x.from.indexOf('~바꾸는 중') === 0)).toBe(true);
+    expect((err as Error).message).not.toContain('엑셀에서');
+    fail = false;
+    await s.renameSlots(chapelK, left);
+    expect(f[dutyFileOf(chapelK)].당번표.slice(1).map((x) => [x[3], x[4]])).toEqual([
+      ['감독 2', '김가'],
+      ['감독 1', '이나'],
+      ['감독 2', '박다'],
+      ['감독 9', '정마']
+    ]);
+  });
+
+  it("진행 중인 변경 요청의 자리 이름도 '변경 요청' 시트에서 함께 바꾼다", async () => {
+    const f = book();
+    const { graph } = fakeGraph(f);
+    const s = new DutyStore(graph, { driveId: 'd', folderId: 'f' });
+    await s.load();
+    await s.renameSlots(chapelK, [{ from: '감독 1', to: '감독 A' }]);
+    expect(f[dutyFileOf(chapelK)]['변경 요청'][1][4]).toBe('감독 A');
+    expect(s.book!.requests[0].slot).toBe('감독 A');
+  });
+
+  it('새 이름이 엑셀에 남은 다른 자리(지운 자리) 이름이면 겹침으로 알린다(맞바꾸기는 괜찮음)', async () => {
+    const f = book();
+    const { graph } = fakeGraph(f);
+    const s = new DutyStore(graph, { driveId: 'd', folderId: 'f' });
+    await s.load();
+    const days = s.book!.days;
+    expect(renameClashes(days, chapelK, [{ from: '감독 1', to: '감독 9' }])).toEqual([{ slot: '감독 9', cells: 1 }]);
+    expect(
+      renameClashes(days, chapelK, [
+        { from: '감독 1', to: '감독 2' },
+        { from: '감독 2', to: '감독 1' }
+      ])
+    ).toEqual([]);
+    expect(renameClashes(days, chapelK, [{ from: '감독 1', to: '감독 5' }])).toEqual([]);
   });
 });

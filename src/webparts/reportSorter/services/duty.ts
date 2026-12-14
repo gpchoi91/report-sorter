@@ -969,6 +969,14 @@ export class DutyFile {
       if (kindOf(str(row[L.kind - st.col])) === kind && str(row[L.slot - st.col]) === from) items.push({ row: st.row + r, value: to });
     }
     await this.writeColumn(L.slot, items);
+    // 진행 중인 변경 요청도 같은 자리를 가리키게 '변경 요청' 시트의 자리 이름도 바꾼다(D-16)
+    const q = await this.used(REQUEST_SHEET).catch(() => undefined);
+    if (q) {
+      const rq = parseRequests(q.values, q.address);
+      const col = rq.layout.cols['자리'];
+      const reqs = col === undefined ? [] : rq.requests.filter((x) => kindOf(x.kind) === kind && x.slot === from).map((x) => ({ row: x.row, value: to }));
+      for (const run of runs(reqs)) await this.writeCells(REQUEST_SHEET, run.row, col, run.values.map((v) => [v]));
+    }
     await this.load();
     return items.length;
   }
@@ -1650,6 +1658,45 @@ export class DutyFile {
   }
 }
 
+/** 자리 이름 바꾸기 한 건(엑셀 '자리' 칸 from → to) */
+export interface ISlotRename {
+  from: string;
+  to: string;
+}
+
+/**
+ * 엑셀의 자리 이름 바꾸기가 중간에 멈춤. left = 마저 할 일(renameSlots에 그대로 넘기면 끝난다).
+ * 임시 이름('~바꾸는 중 1~')이 남은 칸도 left에 들어 있다.
+ */
+export class SlotRenameError extends Error {
+  public readonly left: ISlotRename[];
+  /** 멈추기 전에 새 이름으로 바꾼 칸 수 */
+  public readonly done: number;
+  constructor(cause: unknown, left: ISlotRename[], done: number) {
+    super(`엑셀 당번표의 자리 이름 바꾸기가 중간에 멈췄습니다(${friendlyError(cause)}).`);
+    this.name = 'SlotRenameError';
+    this.left = left;
+    this.done = done;
+    Object.setPrototypeOf(this, SlotRenameError.prototype);
+  }
+}
+
+/**
+ * 자리 이름을 바꿀 때 새 이름이 엑셀에 이미 있는 다른 자리(예: 전에 지운 자리의 남은 기록)이면 두 자리 기록이 하나로 합쳐진다.
+ * 그런 새 이름과 그 자리 칸 수. 같은 저장에서 다른 이름으로 바뀌어 나가는 자리(맞바꾸기·줄 바꾸기)는 괜찮다.
+ */
+export function renameClashes(days: IDutyDay[], kind: IDutyKind, pairs: ISlotRename[]): { slot: string; cells: number }[] {
+  const froms = pairs.filter((x) => x.from !== x.to).map((x) => x.from);
+  const out: { slot: string; cells: number }[] = [];
+  for (const x of pairs) {
+    if (!x.from || x.from === x.to || froms.indexOf(x.to) >= 0 || out.some((o) => o.slot === x.to)) continue;
+    const key = sk(kind.key, x.to);
+    const cells = days.filter((d) => d.rows[key] !== undefined).length;
+    if (cells) out.push({ slot: x.to, cells });
+  }
+  return out;
+}
+
 /**
  * 지도 당번 저장소: 지도마다 엑셀 한 개(경건반·중식지도·정문지도 당번표).
  * 화면에는 세 파일을 합친 book을 주고, 쓰기는 그 지도 파일로 보낸다.
@@ -1778,7 +1825,7 @@ export class DutyStore {
    * 차례로 바꾸면 두 자리가 하나로 합쳐지므로, 먼저 모두 겹치지 않는 임시 이름으로 바꾼 뒤 새 이름으로 바꾼다.
    * 돌려주는 값 = 이름을 바꾼 칸 수
    */
-  public async renameSlots(kind: IDutyKind, pairs: { from: string; to: string }[]): Promise<number> {
+  public async renameSlots(kind: IDutyKind, pairs: ISlotRename[]): Promise<number> {
     const p = this.parts[kind.key];
     const list = pairs.filter((x) => x.from && x.to && x.from !== x.to);
     if (!p.book || !list.length) return 0;
@@ -1787,7 +1834,13 @@ export class DutyStore {
     let n = 0;
     try {
       if (!twoStep) {
-        for (const x of list) n += await p.renameSlot(kind, x.from, x.to);
+        for (let i = 0; i < list.length; i++)
+          try {
+            n += await p.renameSlot(kind, list[i].from, list[i].to);
+          } catch (e) {
+            // 멈춘 자리부터 남은 것(일부 칸만 바뀌었어도 옛 이름인 칸만 다시 바꾸면 된다)
+            throw new SlotRenameError(e, list.slice(i), n);
+          }
         return n;
       }
       const taken = (p.book.days || []).reduce<string[]>((acc, d) => {
@@ -1796,32 +1849,32 @@ export class DutyStore {
           if (acc.indexOf(sl) < 0) acc.push(sl);
         }
         return acc;
-      }, list.map((x) => x.to));
+      }, list.map((x) => x.to).concat(froms));
       const tmpOf = (i: number): string => {
         let t = `~바꾸는 중 ${i + 1}~`;
         while (taken.indexOf(t) >= 0) t = `${t}~`;
         taken.push(t);
         return t;
       };
-      const steps = list.map((x, i) => ({ ...x, tmp: tmpOf(i) }));
-      const done: typeof steps = [];
+      const steps = list.map((x, i) => ({ ...x, tmp: tmpOf(i), first: false, second: false }));
       try {
         for (const x of steps) {
           await p.renameSlot(kind, x.from, x.tmp);
-          done.push(x);
+          x.first = true;
         }
         for (const x of steps) {
           n += await p.renameSlot(kind, x.tmp, x.to);
-          done.splice(done.indexOf(x), 1);
+          x.second = true;
         }
       } catch (e) {
-        if (done.length)
-          throw new Error(
-            `자리 이름을 바꾸다 멈췄습니다(${friendlyError(e)}). 엑셀 당번표에 임시 이름이 남아 있습니다: ${done
-              .map((x) => `'${x.tmp}' → '${x.to}'`)
-              .join(', ')}. 엑셀에서 '자리' 열의 임시 이름을 오른쪽 이름으로 바꿔 주세요.`
-          );
-        throw e;
+        // 남은 일: 임시 이름 칸 → 새 이름, 첫 단계를 못 끝낸 자리는 옛 이름 칸 → 새 이름도(이어서 하기로 끝낼 수 있게)
+        const left: ISlotRename[] = [];
+        for (const x of steps) {
+          if (x.second) continue;
+          if (!x.first) left.push({ from: x.from, to: x.to });
+          left.push({ from: x.tmp, to: x.to });
+        }
+        throw new SlotRenameError(e, left, n);
       }
       return n;
     } finally {

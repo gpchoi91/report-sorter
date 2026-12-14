@@ -92,7 +92,10 @@ import {
   removableRequest,
   rosterNames,
   DutyConflictError,
-  cellLabel
+  cellLabel,
+  ISlotRename,
+  SlotRenameError,
+  renameClashes
 } from '../services/duty';
 import { friendlyError } from '../services/graph';
 import { buildMonthSheet } from '../services/dutyBook';
@@ -1656,7 +1659,7 @@ function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: () => void }): Rea
   const init = (): { name: string; desc: string; orig?: string }[] => saved.map((s) => ({ name: s.name, desc: s.desc || '', orig: s.name }));
   const [rows, setRows] = React.useState(init);
   const [busy, setBusy] = React.useState(false);
-  const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
+  const [msg, setMsg] = React.useState<{ level: 'ok' | 'warn' | 'err'; text: string } | undefined>();
   React.useEffect(() => setRows(init()), [kind.key, ctx.data.settings.duty]);
   const dirty = JSON.stringify(rows.map((r) => [r.name.trim(), r.desc.trim()])) !== JSON.stringify(saved.map((s) => [s.name, s.desc || '']));
   const set = (i: number, patch: Partial<{ name: string; desc: string }>): void => setRows((x) => x.map((r, j) => (j === i ? { ...r, ...patch } : r)));
@@ -1664,11 +1667,72 @@ function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: () => void }): Rea
   const moveTo = (a: number, b: number): void => setRows((x) => reorder(x, a, b));
   const futureCount = (slot: string): number => ctx.book.days.filter((d) => d.date >= ctx.today && d.cells[sk(kind.key, slot)]).length;
 
+  /** 이름 바꾸기가 중간에 멈춘 것(이어서 하기) 또는 엑셀은 바꿨는데 자리 설정 저장이 남은 것 */
+  const [left, setLeft] = React.useState<{ steps: ISlotRename[]; slots: IDutySlot[]; n: number } | undefined>();
+
+  /** 엑셀 자리 이름을 바꾼 뒤(steps) 자리 설정을 저장한다. 엑셀을 먼저 바꾸고 설정을 나중에 저장해, 엑셀이 멈추면 설정은 예전 그대로다(D-16) */
+  const apply = async (steps: ISlotRename[], next: IDutySlot[], before: number): Promise<void> => {
+    let renamed = before;
+    try {
+      renamed += await ctx.store.renameSlots(kind, steps);
+    } catch (e) {
+      if (e instanceof SlotRenameError) {
+        setLeft({ steps: e.left, slots: next, n: renamed + e.done });
+        setMsg({
+          level: 'warn',
+          text: `${e.message} 자리 설정은 아직 바꾸지 않았습니다. 아래 '이름 바꾸기 이어서 하기'를 누르면 남은 칸을 마저 바꾸고 자리 설정도 저장합니다.`
+        });
+        ctx.refresh();
+        return;
+      }
+      throw e;
+    }
+    // 엑셀은 다 바꿨다. 이제 자리 설정 저장(실패하면 '자리 설정 다시 저장'으로 이것만 다시)
+    setLeft({ steps: [], slots: next, n: renamed });
+    const s = ctx.data.settings;
+    const duty = {
+      ...(s.duty || {}),
+      slots: { ...((s.duty && s.duty.slots) || {}), [kind.key]: next }
+    };
+    let saved2: IAppSettings;
+    try {
+      saved2 = await saveSettingsAs(ctx.graph, ctx.data, { ...s, duty }, 'duty.slots', ctx.myName);
+    } catch (e) {
+      setMsg({ level: 'err', text: `엑셀 자리 이름은 바꿨지만 자리 설정을 저장하지 못했습니다(${friendlyError(e)}). 아래 '자리 설정 다시 저장'을 눌러 주세요.` });
+      return;
+    }
+    ctx.onSettings(saved2);
+    setLeft(undefined);
+    audit('duty', '자리 설정', next.length);
+    setMsg({ level: 'ok', text: `${kind.name} 자리를 ${next.length}개로 저장했습니다.${renamed ? ` 엑셀의 자리 이름 ${renamed}칸도 바꿨습니다.` : ''}` });
+    p.onSaved();
+  };
+
+  const run = async (fn: () => Promise<void>): Promise<void> => {
+    setBusy(true);
+    setMsg(undefined);
+    try {
+      await fn();
+    } catch (e) {
+      setMsg({ level: 'err', text: friendlyError(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const save = async (): Promise<void> => {
     const list = rows.map((r) => ({ ...r, name: r.name.trim(), desc: r.desc.trim() }));
-    if (list.some((r) => !r.name)) return setMsg({ ok: false, text: '자리 이름을 모두 적어 주세요.' });
-    if (list.some((r, i) => list.findIndex((x) => x.name === r.name) !== i)) return setMsg({ ok: false, text: '같은 자리 이름이 두 번 있습니다.' });
-    if (list.some((r) => r.name.indexOf('/') >= 0)) return setMsg({ ok: false, text: "자리 이름에는 '/'를 쓸 수 없습니다." });
+    if (list.some((r) => !r.name)) return setMsg({ level: 'err', text: '자리 이름을 모두 적어 주세요.' });
+    if (list.some((r, i) => list.findIndex((x) => x.name === r.name) !== i)) return setMsg({ level: 'err', text: '같은 자리 이름이 두 번 있습니다.' });
+    if (list.some((r) => r.name.indexOf('/') >= 0)) return setMsg({ level: 'err', text: "자리 이름에는 '/'를 쓸 수 없습니다." });
+    const pairs = list.filter((r) => r.orig && r.orig !== r.name).map((r) => ({ from: r.orig!, to: r.name }));
+    // 새 이름이 엑셀에 남아 있는 다른 자리(지운 자리 기록 등)와 같으면 두 자리 기록이 합쳐진다
+    const clash = renameClashes(ctx.book.days, kind, pairs);
+    if (clash.length)
+      return setMsg({
+        level: 'err',
+        text: `${clash.map((c) => `'${c.slot}'(${c.cells}칸)`).join(', ')}은(는) 엑셀 당번표에 이미 있는 자리 이름입니다(전에 지운 자리의 기록 등). 이 이름으로 바꾸면 두 자리 기록이 하나로 합쳐집니다. 다른 이름을 쓰거나, 먼저 계획 탭에서 그 자리 칸을 비워 주세요.`
+      });
     const removed = saved.filter((s) => !list.some((r) => r.orig === s.name));
     const busyRemoved = removed.map((s) => ({ s, n: futureCount(s.name) })).filter((x) => x.n > 0);
     if (
@@ -1677,36 +1741,16 @@ function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: () => void }): Rea
         `${busyRemoved.map((x) => `'${x.s.name}'`).join(', ')} 자리를 지울까요?\n${busyRemoved
           .map((x) => `• '${x.s.name}' 자리에 앞으로 ${x.n}일 배정이 있습니다.`)
           .slice(0, 3)
-          .join('\n')}\n• 당번표 화면과 알림에서 빠집니다. 엑셀 기록은 남습니다.`,
+          .join('\n')}\n• 자리 설정과 당번표 화면에서 빠집니다. 엑셀에 적힌 이 자리 당번 칸은 지우지 않으므로 예약 알림·안내에는 계속 들어갑니다.\n• 알림도 멈추려면 먼저 계획 탭에서 그 날들의 칸을 비워 주세요.`,
         '자리 지우기'
       ))
     )
       return;
-    setBusy(true);
-    setMsg(undefined);
-    try {
-      const s = ctx.data.settings;
-      const duty = {
-        ...(s.duty || {}),
-        slots: { ...((s.duty && s.duty.slots) || {}), [kind.key]: list.map((r) => (r.desc ? { name: r.name, desc: r.desc } : { name: r.name })) }
-      };
-      const next = await saveSettingsAs(ctx.graph, ctx.data, { ...s, duty }, 'duty.slots', ctx.myName);
-      ctx.onSettings(next);
-      // 이름을 바꾼 자리는 엑셀 기록도 새 이름으로
-      // 맞바꾸기(A↔B)도 합쳐지지 않게 한 번에 넘긴다(임시 이름을 거쳐 두 단계로 바꿈)
-      const renamed = await ctx.store.renameSlots(
-        kind,
-        list.filter((r) => r.orig && r.orig !== r.name).map((r) => ({ from: r.orig!, to: r.name }))
-      );
-      audit('duty', '자리 설정', list.length);
-      setMsg({ ok: true, text: `${kind.name} 자리를 ${list.length}개로 저장했습니다.${renamed ? ` 엑셀의 자리 이름 ${renamed}칸도 바꿨습니다.` : ''}` });
-      p.onSaved();
-    } catch (e) {
-      setMsg({ ok: false, text: (e as Error).message });
-    } finally {
-      setBusy(false);
-    }
+    const next = list.map((r) => (r.desc ? { name: r.name, desc: r.desc } : { name: r.name }));
+    await run(() => apply(pairs, next, 0));
   };
+  /** 멈춘 이름 바꾸기를 이어서(임시 이름 → 새 이름) 끝내고 자리 설정도 저장 */
+  const resume = (): Promise<void> => (left ? run(() => apply(left.steps, left.slots, left.n)) : Promise.resolve());
 
   return (
     <div className={styles.section} style={{ marginTop: 0 }}>
@@ -1760,11 +1804,34 @@ function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: () => void }): Rea
         <button type="button" className={styles.pillBtn} style={{ marginLeft: 0 }} onClick={() => setRows((x) => x.concat({ name: `${kind.short === '정문지도' ? '자리' : kind.defaults[0].replace(/\s*\d+$/, '')} ${x.length + 1}`, desc: '' }))}>
           ＋ 자리 더하기
         </button>
-        <PrimaryButton text={busy ? '저장 중...' : '자리 저장'} disabled={busy || !dirty} onClick={save} />
-        <DefaultButton text="되돌리기" disabled={busy || !dirty} onClick={() => setRows(init())} />
+        <PrimaryButton text={busy ? '저장 중...' : '자리 저장'} disabled={busy || !dirty || !!left} onClick={save} />
+        <DefaultButton text="되돌리기" disabled={busy || !dirty || !!left} onClick={() => setRows(init())} />
         {dirty && !msg && <span className={styles.muted}>저장하지 않은 변경이 있습니다.</span>}
-        {msg && <span className={msg.ok ? styles.okText : styles.badText}>{msg.text}</span>}
+        {msg && msg.level === 'ok' && <span className={styles.okText}>{msg.text}</span>}
+        {msg && msg.level === 'err' && !left && <span className={styles.badText}>{msg.text}</span>}
       </div>
+      {left && (
+        <MessageBar messageBarType={msg && msg.level === 'err' ? MessageBarType.error : MessageBarType.warning} isMultiline>
+          <div>{msg ? msg.text : '자리 이름 바꾸기가 끝나지 않았습니다.'}</div>
+          <PrimaryButton
+            style={{ marginTop: 6 }}
+            text={busy ? '처리 중...' : left.steps.length ? '이름 바꾸기 이어서 하기' : '자리 설정 다시 저장'}
+            disabled={busy}
+            onClick={resume}
+          />
+          {left.steps.some((x) => x.from.indexOf('~바꾸는 중') === 0) && (
+            <details style={{ marginTop: 6 }}>
+              <summary>그래도 안 될 때(엑셀에서 직접)</summary>
+              엑셀 당번표의 &apos;자리&apos; 열에서 임시 이름을 바꿔 주세요:{' '}
+              {left.steps
+                .filter((x) => x.from.indexOf('~바꾸는 중') === 0)
+                .map((x) => `'${x.from}' → '${x.to}'`)
+                .join(', ')}
+              . 그다음 이 화면에서 자리 설정을 다시 저장해 주세요.
+            </details>
+          )}
+        </MessageBar>
+      )}
     </div>
   );
 }
