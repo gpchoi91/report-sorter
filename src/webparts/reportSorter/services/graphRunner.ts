@@ -11,7 +11,7 @@ import { GRAPH_RUNBOOK_NAME, GRAPH_RUNBOOK_VERSION, graphRunbookScript } from '.
  *  ④ calendar: 학사력 계정 일정(Calendars.Read, 1.97.1) 또는 공개 ICS를 읽어 설정 폴더 '학사력.json'에(Power Automate 흐름 대신)
  *  ⑤ center: 간편 관리센터 담당자가 Entra 관리자 역할 없이 쓰기(실행기가 관리자 계정은 막고 대신 바꿈)
  *  ⑥ duty: 지도 당번 선생님 명단(관리 › 지도 당번 선생님의 그룹·더한 분·뺀 분)을 지도별 당번표 '선생님' 시트에 맞춤(2.0.0, 예전 '하루 한 번 자동 반영' 대신)
- *  ⑦ roster: 학적변동 엑셀(그 학년도 시트)의 전입·편입·재입학은 학생 명단 '계정' 시트에 넣고, 전출·자퇴는 빼기(휴학은 그대로)(2.3.2)
+ *  ⑦ roster: 학적변동 엑셀(그 학년도 시트)의 전입·편입·재입학은 학생 통합 자료 '학생' 시트에 넣고, 전출·자퇴는 빼기(휴학은 그대로)(2.3.2)
  *
  * 켜기/끄기·요일·시각은 Automation 변수 RsTaskConfig가 진짜 값(구독 소유자·기여자만 바꿀 수 있음, 실행기가 이 값을 봄).
  * 화면 표시용으로 같은 값을 '관리자 기록/실행기 자동 작업.json'에 둔다.
@@ -118,7 +118,7 @@ export const TASK_META: ITaskMeta[] = [
     key: 'roster',
     icon: '📋',
     name: '학생 명단 맞추기(학적변동)',
-    desc: "학적변동 엑셀의 올해 시트를 읽어, 날짜가 지난 전입·편입·재입학 학생은 학생 명단 엑셀 '계정' 시트에 넣고(학교 계정도 찾아 적음) 전출·자퇴 학생은 그 줄을 지웁니다. 휴학 학생은 그대로 둡니다.",
+    desc: "학적변동 엑셀의 올해 시트를 읽어, 날짜가 지난 전입·편입·재입학 학생은 학생 통합 자료의 학생 시트에 넣고(학번·학교 계정도 적음, 동아리·비고는 비움) 전출·자퇴 학생은 그 줄을 지웁니다. 휴학 학생은 그대로 둡니다.",
     scheduled: true,
     def: { on: false, days: EVERY, time: '05:00' }
   },
@@ -145,7 +145,7 @@ export interface ITaskConfig {
   calId?: string;
   /** 공유 링크로 정한 당번표(관리 › 파일·연결): 저장 때 앱이 찾아 둔 파일 id. 링크가 바뀌면 다시 저장해야 함 */
   dutyFiles?: { [kind: string]: IDutyFileRef };
-  /** ⑦ 학생 명단 엑셀(명단 시트 이름 포함)·학적변동 엑셀: 저장 때 앱이 찾아 둔 파일 id */
+  /** ⑦ 학생 통합 자료(학생 시트 이름 포함)·학적변동 엑셀: 저장 때 앱이 찾아 둔 파일 id */
   rosterFile?: IRosterFileRef;
   enrollFile?: IRosterFileRef;
   /** 관리자(메일, 소문자): 졸업생 명단을 믿는 기준 */
@@ -177,6 +177,16 @@ export interface IRosterFileRef {
   itemId: string;
   /** 학생 명단 시트 이름(학적변동 파일은 비움: 실행기가 그 학년도 시트를 고름) */
   sheet?: string;
+}
+
+/**
+ * 실행기에 저장한 학생 명단·학적변동 파일과 지금 파일 견주기.
+ * 링크·드라이브·파일 id·명단 시트 이름이 하나라도 다르면 실행기가 옛 파일(또는 없는 시트)을 고치게 되니 다시 저장해야 한다.
+ */
+export function rosterSig(roster?: Partial<IRosterFileRef>, enroll?: Partial<IRosterFileRef>): string {
+  // 시트 이름은 공백까지 그대로 견준다(실행기가 그 이름 그대로 연다)
+  const one = (r?: Partial<IRosterFileRef>): string => (r ? [r.link, r.driveId, r.itemId].map((x) => String(x || '').trim()).concat(String(r.sheet || '')).join('|') : '-');
+  return `${one(roster)}#${one(enroll)}`;
 }
 
 const ID_RE = /^[A-Za-z0-9!_.-]+$/;
@@ -293,7 +303,7 @@ export function taskConfigProblems(c: ITaskConfig): string[] {
     e.push("지도 당번 선생님 명단 맞추기: 실행기에 올라간 실행 프로그램이 옛 버전입니다. 먼저 '자동 작업 다시 준비하기'를 눌러 주세요(그때 함께 저장됩니다).");
   if (c.features.roster.on && (c.runbookVersion || 0) < ROSTER_RUNBOOK_VERSION)
     e.push("학생 명단 맞추기: 실행기에 올라간 실행 프로그램이 옛 버전입니다. 먼저 '자동 작업 다시 준비하기'를 눌러 주세요(그때 함께 저장됩니다).");
-  if (c.features.roster.on && (!c.rosterFile || !c.enrollFile)) e.push('학생 명단 맞추기: 학생 명단 엑셀이나 학적변동 엑셀을 찾지 못했습니다(관리 › 파일·연결에서 확인).');
+  if (c.features.roster.on && (!c.rosterFile || !c.enrollFile)) e.push('학생 명단 맞추기: 학생 통합 자료나 학적변동 엑셀을 찾지 못했습니다(관리 › 파일·연결에서 확인).');
   if (c.features.calendar.on && !c.icsUrl && !c.calMailbox)
     e.push('학사력 파일 만들기: 학사력 계정(관리 › 학사력 일정 넣기)이나 학사력 공개 일정 주소(관리 › 파일·연결의 학교 학사력)가 없습니다.');
   return e;
@@ -676,11 +686,11 @@ export function taskErrorText(e?: string): string {
   if (/ics fetch/.test(m)) return `학사력 공개 일정 주소를 읽지 못했습니다(${m.slice(0, 120)}).`;
   if (/not a calendar/.test(m)) return '학사력 공개 일정 주소의 내용이 일정(ICS)이 아닙니다.';
   if (/unknown task/.test(m)) return "실행기에 올라간 실행 프로그램이 옛 버전이라 이 기능을 모릅니다. ② 예약 자동 작업의 '자동 작업 다시 준비하기'를 눌러 주세요(구독 소유자·전역 관리자).";
-  if (/^no roster file/.test(m)) return "학생 명단 엑셀이 실행기에 저장되어 있지 않습니다. 관리 › 실행기 자동 작업에서 '저장'을 다시 눌러 주세요.";
+  if (/^no roster file/.test(m)) return "학생 통합 자료가 실행기에 저장되어 있지 않습니다. 관리 › 실행기 자동 작업에서 '저장'을 다시 눌러 주세요.";
   if (/^no enroll file/.test(m)) return "학적변동 엑셀이 실행기에 저장되어 있지 않습니다. 관리 › 실행기 자동 작업에서 '저장'을 다시 눌러 주세요.";
-  if (/^no roster sheet/.test(m)) return '학생 명단 엑셀에 명단 시트가 없습니다(시트 이름이 바뀌었으면 관리 › 실행기 자동 작업에서 다시 저장).';
-  if (/^roster sheet protected/.test(m)) return "학생 명단 '계정' 시트 보호에 암호가 걸려 있어 풀지 못해 바꾸지 않았습니다. 엑셀에서 암호 없이 보호를 다시 걸거나 보호를 풀어 주세요.";
-  if (/^no roster header/.test(m)) return "학생 명단 시트에서 '학년·반·번호·이름' 머리글을 찾지 못해 바꾸지 않았습니다.";
+  if (/^no roster sheet/.test(m)) return "학생 통합 자료에 '학생' 시트가 없습니다(시트 이름이 바뀌었으면 관리 › 실행기 자동 작업에서 다시 저장).";
+  if (/^roster sheet protected/.test(m)) return "학생 통합 자료 '학생' 시트 보호에 암호가 걸려 있어 풀지 못해 바꾸지 않았습니다. 엑셀에서 암호 없이 보호를 다시 걸거나 보호를 풀어 주세요.";
+  if (/^no roster header/.test(m)) return "학생 통합 자료 '학생' 시트에서 '학년·반·번호·이름' 머리글을 찾지 못해 바꾸지 않았습니다.";
   if (/^no enroll (header|sheet)/.test(m)) return "학적변동 시트에서 '구분·학번·성명' 머리글을 찾지 못해 바꾸지 않았습니다.";
   if (/EditModeCannotAcquireLock|resourceLocked|: 423/.test(m)) return '누가 엑셀을 고치는 중이라 쓰지 못했습니다. 다음 실행 때 다시 합니다.';
   if (/no settings file/.test(m)) return "앱 설정 파일('편의 기능 설정.json')을 읽지 못했습니다.";

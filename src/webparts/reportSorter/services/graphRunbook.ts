@@ -24,7 +24,7 @@ export const GRAD_FILE = '졸업생 계정 정리.json';
 
 export const GRAPH_RUNBOOK_NAME = 'rs-graph-tasks';
 /** 메일 그룹 runbook(1~5)과 겹치지 않게 6부터 */
-export const GRAPH_RUNBOOK_VERSION = 11;
+export const GRAPH_RUNBOOK_VERSION = 12;
 
 const SCRIPT = String.raw`<#
   __NAME__  RS_RUNBOOK_VERSION=__VERSION__
@@ -1048,6 +1048,7 @@ function Enroll-Latest($vals) {
 }
 
 # student rows of the roster sheet: @{ start; cols; rows = @(@{ r (sheet row); g; c; n; name; email }) }
+# an id column (5 digits) fills grade/class/number when those cells are blank
 function Roster-Rows($used) {
   $vals = @($used.values)
   $st = Addr-Start ([string]$used.address)
@@ -1056,7 +1057,8 @@ function Roster-Rows($used) {
     $row = @($vals[$r]); $f = @{}
     for ($c = 0; $c -lt $row.Count; $c++) {
       $t = Sq $row[$c]
-      if ($t -eq $RW.grade -and -not $f.ContainsKey('g')) { $f.g = $c }
+      if ($t -eq $RW.id -and -not $f.ContainsKey('i')) { $f.i = $c }
+      elseif ($t -eq $RW.grade -and -not $f.ContainsKey('g')) { $f.g = $c }
       elseif ($t -eq $RW.cls -and -not $f.ContainsKey('c')) { $f.c = $c }
       elseif ($t -eq $RW.num -and -not $f.ContainsKey('n')) { $f.n = $c }
       elseif (($t -eq $RW.name2 -or $t -eq $RW.name) -and -not $f.ContainsKey('nm')) { $f.nm = $c }
@@ -1069,6 +1071,10 @@ function Roster-Rows($used) {
   for ($r = $hr + 1; $r -lt $vals.Count; $r++) {
     $row = @($vals[$r])
     $g = Cell-Num $row[$ci.g]; $c = Cell-Num $row[$ci.c]; $n = Cell-Num $row[$ci.n]; $nm = Cell-Text $row[$ci.nm]
+    if ($ci.ContainsKey('i') -and ($g -lt 1 -or $c -lt 1 -or $n -lt 1)) {
+      $sid = ((Cell-Text $row[$ci.i]) -replace '\D', '')
+      if ($sid -match '^[1-3]\d{4}$') { $g = [int]$sid.Substring(0, 1); $c = [int]$sid.Substring(1, 2); $n = [int]$sid.Substring(3, 2) }
+    }
     if ($g -lt 1 -or $g -gt 3 -or $c -lt 1 -or $n -lt 1 -or -not $nm) { continue }
     $em = ''; if ($ci.ContainsKey('e')) { $em = Cell-Text $row[$ci.e] }
     [void]$rows.Add(@{ r = $st.row + $r; g = $g; c = $c; n = $n; name = $nm; email = $em })
@@ -1164,6 +1170,8 @@ function Task-Roster($inp) {
   $c0 = $ro.start.col
   $idx = @($cols.g, $cols.c, $cols.n, $cols.nm)
   if ($cols.ContainsKey('e')) { $idx += $cols.e }
+  # id column: written as text (a leading apostrophe) so 01-style ids and the app's text match stay the same
+  if ($cols.ContainsKey('i')) { $idx += $cols.i }
   $lo = ($idx | Measure-Object -Minimum).Minimum
   $hi = ($idx | Measure-Object -Maximum).Maximum
   foreach ($a in @($adds | Sort-Object -Property @{ Expression = { [string]$_.id } })) {
@@ -1183,6 +1191,7 @@ function Task-Roster($inp) {
       for ($c = $lo; $c -le $hi; $c++) {
         if ($c -eq $cols.g) { $vals += $a.g } elseif ($c -eq $cols.c) { $vals += $a.c } elseif ($c -eq $cols.n) { $vals += $a.n }
         elseif ($c -eq $cols.nm) { $vals += $a.name } elseif ($cols.ContainsKey('e') -and $c -eq $cols.e) { if ($mail) { $vals += $mail } else { $vals += $null } }
+        elseif ($cols.ContainsKey('i') -and $c -eq $cols.i) { $vals += ("'" + [string]$a.id) }
         else { $vals += $null }
       }
       Wb-Do $rf $sh 'POST' ('/range(address=''' + [string]$at + ':' + [string]$at + ''')/insert') @{ shift = 'Down' } 'insert row'

@@ -20,6 +20,12 @@ import {
   DEFAULT_CONFIG,
   FILE_LABEL,
   FileKind,
+  SHEET_FILE,
+  SheetKind,
+  configSheet,
+  missingSheetText,
+  sheetOf,
+  sheetParse,
   IAppConfig,
   IAppData,
   IAppSettings,
@@ -41,6 +47,7 @@ import { shortName } from '../services/classify';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { parseHomerooms, parseStudents } from '../services/roster';
 import { parseSchedule } from '../services/schedule';
+import { buildTimetable } from '../services/timetable';
 import { EnrollmentStore } from '../services/enrollment';
 import { teacherSource } from '../services/teachers';
 import { IAuditEntry, audit, monthKey, readAuditMonth } from '../services/audit';
@@ -1163,15 +1170,28 @@ function FilesTab(props: IProps): React.ReactElement {
       } else {
         const f = await openConfiguredFile(graph, config, data, k, link);
         const wb = await loadWorkbook('x.xlsx', f.buf);
+        const names = wb.worksheets.map((w) => w.name);
+        /** 설정된 시트(공백만 달라도 찾음)를 읽는다. 없으면 파일·시트 이름을 담은 알림 */
+        const rowsOf = (kind: SheetKind): string[][] => {
+          const at = sheetOf(config, kind, names);
+          if (!at) throw new Error(missingSheetText(SHEET_FILE[kind], configSheet(config, kind), names));
+          return sheetToRows(wb.getWorksheet(at)!);
+        };
         if (k === 'roster') {
-          const hr = wb.getWorksheet(config.homeroomSheet);
-          const stu = wb.getWorksheet(config.studentSheet);
-          if (!hr || !stu) throw new Error(`'${config.homeroomSheet}' 또는 '${config.studentSheet}' 시트가 없습니다.`);
-          text = `정상: 담임 ${parseHomerooms(sheetToRows(hr)).length}명, 학생 ${parseStudents(sheetToRows(stu)).length}명`;
+          // 학생 통합 자료: 반·담임, 학생, 수강
+          const hr = sheetParse('roster', configSheet(config, 'homeroom'), () => parseHomerooms(rowsOf('homeroom')));
+          const stu = sheetParse('roster', configSheet(config, 'student'), () => parseStudents(rowsOf('student')));
+          const en = rowsOf('enroll');
+          const noMail = stu.filter((x) => !x.email).length;
+          const club = stu.filter((x) => !!x.club).length;
+          text = `정상: 담임 ${hr.length}명, 학생 ${stu.length}명(계정 빈칸 ${noMail}명, 동아리 적힌 학생 ${club}명), 수강 시트 ${Math.max(0, en.filter((r) => r.some((v) => String(v).trim())).length - 1)}줄`;
         } else {
+          // 선생님 통합 자료: 담당 수업, 교사·학급 시간표
+          const course = rowsOf('course');
+          const tt = sheetParse('schedule', configSheet(config, 'course'), () => buildTimetable(course, [['반', '번호', '성명', '개설강의실']], []));
           const s = parseSchedule(wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w) })));
-          if (!s.teacher && !s.cls) throw new Error('교사·학급 시간표 표를 찾지 못했습니다.');
-          text = `정상: 교사 ${s.teacher ? s.teacher.rows.length : 0}명, 학급 ${s.cls ? s.cls.rows.length : 0}개`;
+          if (!s.teacher && !s.cls) throw new Error(`${FILE_LABEL.schedule}에서 교사·학급 시간표 표를 찾지 못했습니다.`);
+          text = `정상: 담당 수업 ${tt.courses.length}개, 교사 시간표 ${s.teacher ? s.teacher.rows.length : 0}명, 학급 시간표 ${s.cls ? s.cls.rows.length : 0}개`;
         }
       }
       setCheck((c) => ({ ...c, [k]: { ok: true, text } }));

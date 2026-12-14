@@ -25,6 +25,7 @@ import {
   splitCenterOps,
   syncSchedules,
   taskConfigProblems,
+  rosterSig,
   taskErrorText
 } from './graphRunner';
 import { GRAPH_RUNBOOK_NAME, GRAPH_RUNBOOK_VERSION, RUNBOOK_TEXT, graphRunbookScript } from './graphRunbook';
@@ -495,7 +496,24 @@ describe('2.3.2 학생 명단 맞추기(학적변동)', () => {
     const fin = body.indexOf('} finally {');
     expect(fin).toBeGreaterThan(body.indexOf("'write row'"));
     expect(body.indexOf('Wb-Relock $rf $sh $lock')).toBeGreaterThan(fin);
-    expect(GRAPH_RUNBOOK_VERSION).toBe(11);
+    expect(GRAPH_RUNBOOK_VERSION).toBe(12);
+  });
+  test('통합 자료: 저장한 학생 파일과 견주기는 링크·드라이브·파일 id·시트 이름 모두', () => {
+    const r = { link: '', driveId: 'b!1', itemId: 'X1', sheet: '학생' };
+    const e = { link: 'https://x/e', driveId: 'b!1', itemId: 'E1' };
+    expect(rosterSig(r, e)).toBe(rosterSig({ ...r }, { ...e }));
+    expect(rosterSig({ ...r, itemId: 'X2' }, e)).not.toBe(rosterSig(r, e));
+    expect(rosterSig({ ...r, sheet: '학생 ' }, e)).not.toBe(rosterSig(r, e));
+    expect(rosterSig({ ...r, sheet: '계정' }, e)).not.toBe(rosterSig(r, e));
+    expect(rosterSig({ ...r, driveId: 'b!2' }, e)).not.toBe(rosterSig(r, e));
+    expect(rosterSig(r, undefined)).not.toBe(rosterSig(r, e));
+  });
+  test('통합 자료: runbook은 학번 칸을 글자로 쓰고, 빈 학년·반·번호는 학번으로 채움', () => {
+    const t = graphRunbookScript();
+    const body = t.slice(t.indexOf('function Roster-Rows('), t.indexOf('# ---------------------------------------------------------------- center'));
+    expect(body).toContain("if ($t -eq $RW.id -and -not $f.ContainsKey('i')) { $f.i = $c }");
+    expect(body).toContain('$vals += ("\'" + [string]$a.id)');
+    expect(body).toContain("$sid.Substring(0, 1)");
   });
   test('runbook에 명단 작업과 낱말(base64)이 들어감', () => {
     const t = graphRunbookScript();
