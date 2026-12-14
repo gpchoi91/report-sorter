@@ -316,6 +316,20 @@ export function rosterSwitchedTo(history: RosterHistory, year: number): boolean 
 }
 
 /**
+ * 명단 학년도를 알려 주는 표시(사진 2회차 Q4): 앱에서 '학생 명단'을 바꾼 마지막 학년도(histLast)와
+ * 수강 시트 학년도 칸(fileYear, 수강만 바꾼 기록과 같은 학년도면 빼고). 둘 다 없으면 rosterYearOf의 학년도는 달로 짐작한 것이다
+ */
+export function rosterYearMarks(history: RosterHistory, fileYear?: number): { histLast?: number; fileYear?: number } {
+  const live = liveHistory(history);
+  const done = live.filter((h) => (h.parts || []).indexOf('학생 명단') >= 0);
+  const histLast = done.length ? Math.max(...done.map((h) => h.year)) : undefined;
+  let fy = typeof fileYear === 'number' && isFinite(fileYear) ? fileYear : undefined;
+  // 수강 시트만 새 학년도로 바꾼 기록이 있으면 그 학년도는 '학생' 시트 학년도가 아니다
+  if (fy !== undefined && (histLast === undefined || histLast < fy) && live.some((h) => h.year === fy && (h.parts || []).indexOf('수업(수강)') >= 0)) fy = undefined;
+  return { ...(histLast !== undefined ? { histLast } : {}), ...(fy !== undefined ? { fileYear: fy } : {}) };
+}
+
+/**
  * 명단(담임·학생)이 어느 학년도 것인지(1.70.0, 학적변동 시트·학생 상세 폴더를 그 학년도로 고르기 위해).
  * 새 학년도 바꾸기 기록 중 '학생 명단'을 바꾼(그 명단 파일을 되돌리지 않은) 끝난 기록만 센다(시간표·동아리만 바꾼 기록은 안 셈).
  * - 그 학년도가 지금 학년도보다 뒤면 그 학년도(2월에 미리 바꾼 경우).
@@ -333,12 +347,7 @@ export function rosterYearOf(
   today: Date = new Date(),
   fileYear?: number
 ): { year: number; stale?: number; guess?: boolean } {
-  const live = liveHistory(history);
-  const done = live.filter((h) => (h.parts || []).indexOf('학생 명단') >= 0);
-  const histLast = done.length ? Math.max(...done.map((h) => h.year)) : undefined;
-  let fy = typeof fileYear === 'number' && isFinite(fileYear) ? fileYear : undefined;
-  // 수강 시트만 새 학년도로 바꾼 기록이 있으면 그 학년도는 '학생' 시트 학년도가 아니다
-  if (fy !== undefined && (histLast === undefined || histLast < fy) && live.some((h) => h.year === fy && (h.parts || []).indexOf('수업(수강)') >= 0)) fy = undefined;
+  const { histLast, fileYear: fy } = rosterYearMarks(history, fileYear);
   const m = today.getMonth();
   // 기록도 파일 학년도(수강 시트 학년도 칸)도 없으면 3·4월에는 아직 지난 학년도 명단일 수 있다고 본다(알고 있는 stale과 같게)
   // 이때 stale은 짐작뿐이라 guess를 붙인다(학기 중 센스쿨 계정은 막지 않고 확인만 받음, 검토 8회차 I1)

@@ -2683,4 +2683,5 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 }
 @media (forced-colors: active) {
   .photoClose { border: 1px solid CanvasText; }
+  .photoBtn:hover { outline: 2px solid Highlight; }
 }

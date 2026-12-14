@@ -23,6 +23,8 @@ import {
   mapPhotos,
   photoFolderName,
   photoIdOf,
+  photoKeyOf,
+  photoNameKey,
   photoOf,
   photoSetOf,
   photoYearOf,
@@ -40,6 +42,8 @@ const path = require('path');
 
 const ROOT: string = path.join(__dirname, '../../../..');
 const TINY = new Uint8Array([1, 2, 3, 4]).buffer;
+
+const D26 = { driveId: 'D', year: 2026 };
 
 const file = (id: string, name: string): { id: string; name: string; file: { mimeType: string } } => ({ id, name, file: { mimeType: 'image/jpeg' } });
 
@@ -214,7 +218,8 @@ function fakeGraph(opt: { folder?: unknown; folderErr?: number; kids?: unknown[]
   const g = {
     getItemByPath: async (d: string, p: string) => {
       calls.push(`GET path ${p}`);
-      if (opt.folderErr) throw fail(opt.folderErr);
+      // 음수는 상태 코드가 없는 네트워크 오류
+      if (opt.folderErr) throw opt.folderErr < 0 ? new TypeError('Failed to fetch') : fail(opt.folderErr);
       return opt.folder;
     },
     call: async (m: string, u: string) => {
@@ -295,24 +300,24 @@ describe('미리 보기 주소 기한과 목록 다시 읽기', () => {
     const off = onPhotoListStale((d) => heard.push(d));
     global.fetch = (async () => ({ ok: false, status: 403, blob: async () => new Blob([]) })) as never;
     const item2 = { ...idx['10101'], id: 'b2' };
-    expect(await loadThumb(f.g, 'D', idx['10101'], 'small')).toBeUndefined();
-    expect(await loadThumb(f.g, 'D', item2, 'small')).toBeUndefined();
+    expect(await loadThumb(f.g, D26, idx['10101'], 'small')).toBeUndefined();
+    expect(await loadThumb(f.g, D26, item2, 'small')).toBeUndefined();
     off();
     expect(heard).toEqual(['D']);
     expect(f.calls.some((c) => /\/content$/.test(c))).toBe(false);
     expect(thumbCacheSize()).toBe(0);
     expect(photoListExpired('D', 2026)).toBe(true);
-    expect(askPhotoListRefresh('D')).toBe('pending');
+    expect(askPhotoListRefresh('D', 2026)).toBe('pending');
   });
   it('방금 읽은 목록이면 원본으로 대신하고, 원본은 작은 사진 기억에 남기지 않는다', async () => {
     const f = fakeGraph({ folder: { id: 'F', name: '2026', folder: { childCount: 1 } }, kids: kids('new') });
     const idx = await loadPhotoIndex(f.g, 'D', 2026);
     global.fetch = (async () => ({ ok: false, status: 403, blob: async () => new Blob([]) })) as never;
-    const b = await loadThumb(f.g, 'D', idx['10101'], 'small');
+    const b = await loadThumb(f.g, D26, idx['10101'], 'small');
     expect(b && b.size).toBe(4);
     expect(f.calls.filter((c) => /\/content$/.test(c)).length).toBe(1);
     expect(thumbCacheSize()).toBe(0);
-    expect(askPhotoListRefresh('D')).toBe('no');
+    expect(askPhotoListRefresh('D', 2026)).toBe('no');
   });
 });
 
@@ -339,9 +344,9 @@ describe('사진 받기', () => {
       return { ok: true, blob: async () => new Blob([TINY], { type: 'image/jpeg' }) };
     }) as never;
     const f = fakeGraph({});
-    const a = await loadThumb(f.g, 'D', item, 'small');
-    const b = await loadThumb(f.g, 'D', item, 'small');
-    const c = await loadThumb(f.g, 'D', item, 'medium');
+    const a = await loadThumb(f.g, D26, item, 'small');
+    const b = await loadThumb(f.g, D26, item, 'small');
+    const c = await loadThumb(f.g, D26, item, 'medium');
     expect(a && a.size).toBe(4);
     expect(b).toBe(a);
     expect(c && c.size).toBe(4);
@@ -353,9 +358,9 @@ describe('사진 받기', () => {
       throw new Error('net');
     }) as never;
     const f = fakeGraph({});
-    const a = await loadThumb(f.g, 'D', item, 'medium');
+    const a = await loadThumb(f.g, D26, item, 'medium');
     expect(a && a.size).toBe(4);
-    const b = await loadThumb(f.g, 'D', { id: 'P3', name: '10103.jpg', type: 'image/jpeg' }, 'small');
+    const b = await loadThumb(f.g, D26, { id: 'P3', name: '10103.jpg', type: 'image/jpeg' }, 'small');
     expect(b && b.size).toBe(4);
     expect(f.calls).toEqual(['GET /drives/D/items/P1/content', 'GET /drives/D/items/P3/content']);
   });
@@ -369,9 +374,244 @@ describe('사진 받기', () => {
     const f = fakeGraph({ folder: { id: 'F', name: '2026', folder: { childCount: 1 } }, kids: [file('a', '10101.jpg')] });
     const idx = await loadPhotoIndex(f.g, 'D', 2026);
     // 미리 보기 주소가 없는 사진: 원본을 Graph로 읽는다
-    await loadThumb(f.g, 'D', idx['10101'], 'small');
+    await loadThumb(f.g, D26, idx['10101'], 'small');
     await loadFull(f.g, 'D', idx['10101']);
     expect(f.calls.every((c) => c.indexOf('GET ') === 0)).toBe(true);
+  });
+});
+
+describe('사진 2회차 Q1: 다시 읽다가 일시 오류가 나면 앞 목록을 그대로', () => {
+  const realFetch = global.fetch;
+  afterEach(() => {
+    global.fetch = realFetch;
+  });
+  const folder = { id: 'F', name: '2026', folder: { childCount: 2 } };
+  const kids = [file('a', '10101.jpg'), file('b', '10102.jpg')];
+  const t0 = 5000000;
+  [503, 500, 429, 401, -1].forEach((code) => {
+    it(`${code < 0 ? '네트워크 오류' : code}: 같은 학년도 앞 사진 자료를 지우지 않는다`, async () => {
+      const opt: { folder?: unknown; folderErr?: number; kids?: unknown[] } = { folder, kids };
+      const f = fakeGraph(opt);
+      const a = await loadPhotoIndex(f.g, 'D', 2026, t0);
+      opt.folderErr = code;
+      const b = await loadPhotoIndex(f.g, 'D', 2026, t0 + PHOTO_LIST_TTL);
+      expect(Object.keys(b).sort()).toEqual(['10101', '10102']);
+      expect(b).toBe(a);
+      expect(photoSetOf('D', 2026, b)).toBeDefined();
+      // 실패한 뒤 GAP 안에는 다시 묻지 않고(요청 폭주 없음), GAP이 지나면 다시 읽는다
+      const n = f.calls.length;
+      expect(await loadPhotoIndex(f.g, 'D', 2026, t0 + PHOTO_LIST_TTL + 1000)).toBe(a);
+      expect(f.calls.length).toBe(n);
+      expect(photoListExpired('D', 2026, t0 + PHOTO_LIST_TTL + 1000)).toBe(false);
+      expect(photoListExpired('D', 2026, t0 + PHOTO_LIST_TTL + PHOTO_REFRESH_GAP)).toBe(true);
+      // 실패 직후에는 미리 보기 실패로 다시 읽게 하지 않는다(원본으로 대신)
+      expect(askPhotoListRefresh('D', 2026, t0 + PHOTO_LIST_TTL + 1000)).toBe('no');
+      // 나아지면 새 목록
+      delete opt.folderErr;
+      opt.kids = [file('a', '10101.jpg')];
+      const c = await loadPhotoIndex(f.g, 'D', 2026, t0 + PHOTO_LIST_TTL + PHOTO_REFRESH_GAP);
+      expect(Object.keys(c)).toEqual(['10101']);
+    });
+  });
+  it('목록 줄 읽기(children)의 일시 오류도 앞 목록을 쓴다', async () => {
+    const opt: { folder?: unknown; kids?: unknown[]; kidsErr?: number } = { folder, kids };
+    const f = fakeGraph(opt);
+    const a = await loadPhotoIndex(f.g, 'D', 2026, t0);
+    opt.kidsErr = 503;
+    expect(await loadPhotoIndex(f.g, 'D', 2026, t0 + PHOTO_LIST_TTL)).toBe(a);
+  });
+  it('일시 오류 때는 받아 둔 작은 사진도 그대로 두고, 새로 읽으면 잊는다', async () => {
+    global.fetch = (async () => ({ ok: true, blob: async () => new Blob([TINY], { type: 'image/jpeg' }) })) as never;
+    const withThumb = [{ ...file('a', '10101.jpg'), thumbnails: [{ small: { url: 'https://thumb.example/s' } }] }];
+    const opt: { folder?: unknown; folderErr?: number; kids?: unknown[] } = { folder, kids: withThumb };
+    const f = fakeGraph(opt);
+    const a = await loadPhotoIndex(f.g, 'D', 2026, t0);
+    await loadThumb(f.g, D26, a['10101'], 'small');
+    expect(thumbCacheSize()).toBe(1);
+    opt.folderErr = 503;
+    await loadPhotoIndex(f.g, 'D', 2026, t0 + PHOTO_LIST_TTL);
+    expect(thumbCacheSize()).toBe(1);
+    delete opt.folderErr;
+    await loadPhotoIndex(f.g, 'D', 2026, t0 + PHOTO_LIST_TTL + PHOTO_REFRESH_GAP);
+    expect(thumbCacheSize()).toBe(0);
+  });
+  it('404·403·빈 폴더는 앞 목록을 지운다(403은 다시 묻지 않음)', async () => {
+    for (const end of [{ folderErr: 404 }, { folderErr: 403 }, { folder: undefined }, { folder: { id: 'F', name: '2026', folder: { childCount: 0 } } }]) {
+      clearPhotoCache();
+      const opt: { folder?: unknown; folderErr?: number; kids?: unknown[] } = { folder, kids };
+      const f = fakeGraph(opt);
+      await loadPhotoIndex(f.g, 'D', 2026, t0);
+      Object.assign(opt, end);
+      const b = await loadPhotoIndex(f.g, 'D', 2026, t0 + PHOTO_LIST_TTL);
+      expect(b).toEqual({});
+      expect(photoSetOf('D', 2026, b)).toBeUndefined();
+      const n = f.calls.length;
+      expect(await loadPhotoIndex(f.g, 'D', 2026, t0 + PHOTO_LIST_TTL + 1000)).toEqual({});
+      expect(f.calls.length).toBe(n);
+    }
+  });
+  it('다른 학년도 앞 목록은 쓰지 않는다(학년도마다 따로)', async () => {
+    const opt: { folder?: unknown; folderErr?: number; kids?: unknown[] } = { folder, kids };
+    const f = fakeGraph(opt);
+    await loadPhotoIndex(f.g, 'D', 2026, t0);
+    opt.folderErr = 503;
+    expect(await loadPhotoIndex(f.g, 'D', 2027, t0)).toEqual({});
+  });
+});
+
+describe('사진 2회차 Q2: 미리 보기 실패로 다시 읽기는 그 학년도만', () => {
+  const folder = { id: 'F', name: '2026', folder: { childCount: 1 } };
+  const t = 9000000;
+  it('다른 학년도 목록에는 표시하지 않고, 다시 읽은 뒤에는 다시 물을 수 있다', async () => {
+    const f = fakeGraph({ folder, kids: [file('a', '10101.jpg')] });
+    await loadPhotoIndex(f.g, 'D', 2025, t);
+    await loadPhotoIndex(f.g, 'D', 2026, t);
+    const heard: string[] = [];
+    const off = onPhotoListStale((d, y) => heard.push(`${d}|${y}`));
+    expect(askPhotoListRefresh('D', 2026, t + PHOTO_REFRESH_GAP)).toBe('refresh');
+    expect(heard).toEqual(['D|2026']);
+    expect(photoListExpired('D', 2026, t + PHOTO_REFRESH_GAP)).toBe(true);
+    expect(photoListExpired('D', 2025, t + PHOTO_REFRESH_GAP)).toBe(false);
+    expect(askPhotoListRefresh('D', 2026, t + PHOTO_REFRESH_GAP + 1)).toBe('pending');
+    // 2026만 다시 읽음: 2025는 'pending'에 묶이지 않는다
+    await loadPhotoIndex(f.g, 'D', 2026, t + PHOTO_REFRESH_GAP + 2);
+    expect(askPhotoListRefresh('D', 2026, t + PHOTO_REFRESH_GAP + 3)).toBe('no');
+    expect(askPhotoListRefresh('D', 2026, t + 3 * PHOTO_REFRESH_GAP)).toBe('refresh');
+    expect(askPhotoListRefresh('D', 2025, t + 3 * PHOTO_REFRESH_GAP)).toBe('refresh');
+    off();
+  });
+  it('다시 읽기로 하고 GAP이 지나도록 아무도 읽지 않으면 기다리지 않는다(원본으로 대신)', async () => {
+    const f = fakeGraph({ folder, kids: [file('a', '10101.jpg')] });
+    await loadPhotoIndex(f.g, 'D', 2026, t);
+    expect(askPhotoListRefresh('D', 2026, t + PHOTO_REFRESH_GAP)).toBe('refresh');
+    expect(askPhotoListRefresh('D', 2026, t + 2 * PHOTO_REFRESH_GAP - 1)).toBe('pending');
+    expect(askPhotoListRefresh('D', 2026, t + 2 * PHOTO_REFRESH_GAP)).toBe('no');
+  });
+  it('화면은 그 학년도 알림만 받아 다시 읽는다', () => {
+    const src: string = fs.readFileSync(path.join(ROOT, 'src/webparts/reportSorter/components/StudentPhoto.tsx'), 'utf8');
+    expect(src).toContain('if (d === driveId && y === year)');
+    expect(src).toContain('loadThumb(graph, { driveId: photos.driveId, year: photos.year }, item, size)');
+  });
+});
+
+describe('사진 2회차 Q3: 학번_이름.jpg', () => {
+  it('학번_이름 파일 이름을 읽는다(jpg·jpeg·png, 대소문자·띄어쓰기 상관없음)', () => {
+    expect(photoKeyOf('10105_가나다.jpg')).toBe('10105_가나다');
+    expect(photoKeyOf(' 10105_가 나다.JPEG ')).toBe('10105_가나다');
+    expect(photoKeyOf('10105_가나다.Png')).toBe('10105_가나다');
+    expect(photoKeyOf('10105.jpg')).toBe('10105');
+    ['10105_.jpg', '10105_ .jpg', '10105_가나다.gif', '1010_가나다.jpg', '10105-가나다.jpg', '가나다_10105.jpg'].forEach((n) => expect(photoKeyOf(n)).toBeUndefined());
+    // 자모가 풀린 이름(일부 기기에서 올린 파일)도 같은 이름으로 본다
+    expect(photoKeyOf(`10105_${'가나다'.normalize('NFD')}.jpg`)).toBe('10105_가나다');
+    expect(photoNameKey('가 나다')).toBe(photoNameKey('가나다'.normalize('NFD')));
+  });
+  const roster = [
+    { grade: 1, cls: 1, num: 5, name: '마바사' },
+    { grade: 1, cls: 1, num: 6, name: '아자차' },
+    { grade: 1, cls: 1, num: 7, name: '카 타파' }
+  ];
+  const ok = rosterCheckOf(roster);
+  it('이름이 학생 시트와 같을 때만 보인다', () => {
+    const idx = mapPhotos([file('a', '10105_가나다.jpg'), file('b', '10106_아자차.jpg'), file('c', '10107_카타파.png')]);
+    // 전출한 학생 사진(이름 다름): 같은 학번 전입생에게 붙지 않는다
+    expect(photoFor(idx, ok, '10105', '마바사')).toBeUndefined();
+    expect(photoFor(idx, ok, '10106', '아자차')).toBe(idx['10106_아자차']);
+    expect(photoFor(idx, ok, '10107', '카타 파')).toBe(idx['10107_카타파']);
+    expect(photoColumnFor(idx, ok, [{ id: '10105', name: '마바사' }])).toBe(false);
+    expect(photoColumnFor(idx, ok, [{ id: '10106', name: '아자차' }])).toBe(true);
+    // 학생 시트와 이름이 다르면(수강 시트 학년도 어긋남) 이름 붙은 파일도 쓰지 않는다
+    expect(photoFor(idx, ok, '10106', '가나다')).toBeUndefined();
+  });
+  it('이름이 맞는 학번_이름 파일을 학번 파일보다 먼저 쓴다(순서와 상관없이)', () => {
+    const a = mapPhotos([file('old', '10105.jpg'), file('new', '10105_마바사.jpg')]);
+    const b = mapPhotos([file('new', '10105_마바사.jpg'), file('old', '10105.jpg')]);
+    expect(photoFor(a, ok, '10105', '마바사')!.id).toBe('new');
+    expect(photoFor(b, ok, '10105', '마바사')!.id).toBe('new');
+    // 학번 파일만 있으면 지금처럼 쓴다(사용자 규칙)
+    expect(photoFor(mapPhotos([file('p', '10106.jpg')]), ok, '10106', '아자차')!.id).toBe('p');
+    // 이름이 다른 학번_이름 파일과 학번 파일이 같이 있으면 학번 파일
+    expect(photoFor(mapPhotos([file('x', '10106_가나다.jpg'), file('p', '10106.jpg')]), ok, '10106', '아자차')!.id).toBe('p');
+  });
+  it('같은 학번_이름 파일이 둘이면 .jpg, .jpeg, .png 순', () => {
+    const idx = mapPhotos([file('p', '10106_아자차.png'), file('j', '10106_아자 차.JPG')]);
+    expect(photoFor(idx, ok, '10106', '아자차')!.id).toBe('j');
+  });
+  it('체크리스트(학생 사진·학적변동)와 관리 안내가 학번_이름 이름과 전출·전입 때 할 일을 말한다(줄표 없음)', () => {
+    const photo = YEAR_STEPS.find((x) => x.id === 'studentPhotos')!;
+    const mid = YEAR_STEPS.find((x) => x.id === 'enrollAccounts')!;
+    const text = (x: typeof photo): string => [x.title, x.what, x.where, x.when || '', x.perms || '', ...(x.cautions || [])].join('\n');
+    expect(text(photo)).toContain("'{학번}_{이름}.jpg'");
+    expect(text(photo)).toMatch(/전출·전입하거나 반·학번이 바뀌면 그 학생 사진을 바로 지우거나 새 학번 이름으로 바꿉니다/);
+    expect(text(mid)).toContain("'학번_이름.jpg'");
+    expect(text(mid)).toMatch(/전출·전입하거나 반·학번이 바뀌면/);
+    [text(photo), text(mid)].forEach((t) => expect(t).not.toMatch(/ [-–—] /));
+    const guide: string = fs.readFileSync(path.join(ROOT, 'src/webparts/reportSorter/components/AdminGuide.tsx'), 'utf8');
+    expect(guide).toContain('&apos;학번_이름.jpg&apos;로 올리기를 권합니다');
+    expect(guide).toContain('바로 지우거나 새 학번 이름으로 바꿉니다');
+  });
+});
+
+describe('사진 2회차 Q4: 학년도를 짐작만 하면 사진을 쓰지 않는다', () => {
+  const H = (year: number, parts: string[]): unknown => ({ year, parts, status: 'done', at: `${year}-02-20` });
+  const settingsOf = (...h: unknown[]): never => ({ newYear: { history: h } }) as never;
+  const may = new Date(2027, 4, 10);
+  const mar = new Date(2027, 2, 5);
+  const ms = (yy: string, n: number = 4): { email: string }[] => Array.from({ length: n }, (_, i) => ({ email: `${yy}_1010${i + 1}@example.com` }));
+  it('5월 뒤 기록·수강 학년도 칸 없이 올해로 짐작만 하면 사진 없음', () => {
+    expect(photoYearOf({ settings: {} }, may)).toBeUndefined();
+    // 지난 학년도 바꾸기 기록만 있고 수강 학년도 칸이 없음: 학생 시트가 아직 지난해 명단일 수 있다
+    expect(photoYearOf({ settings: settingsOf(H(2026, ['학생 명단', '수업(수강)'])) }, may)).toBeUndefined();
+  });
+  it('기록·수강 학년도 칸이 그 학년도를 말하면 그대로', () => {
+    expect(photoYearOf({ settings: settingsOf(H(2027, ['학생 명단'])) }, may)).toBe(2027);
+    expect(photoYearOf({ settings: settingsOf(H(2026, ['학생 명단'])), rosterYear: 2027 }, may)).toBe(2027);
+    expect(photoYearOf({ settings: settingsOf(H(2026, ['학생 명단'])), rosterYear: 2026 }, may)).toBe(2026);
+  });
+  it('MS 계정 앞자리가 같으면 짐작이어도 쓰고, 다르면 사진 없음', () => {
+    expect(photoYearOf({ settings: {}, students: ms('27') }, may)).toBe(2027);
+    expect(photoYearOf({ settings: settingsOf(H(2026, ['학생 명단'])), students: ms('27') }, may)).toBe(2027);
+    // 3월 짐작(지난 학년도 명단)도 MS 계정 앞자리가 같으면 쓴다
+    expect(photoYearOf({ settings: {}, students: ms('26') }, mar)).toBe(2026);
+    // 기록은 2027인데 학생 시트 MS 계정이 아직 26_: 어느 학번인지 확실하지 않아 사진 없음
+    expect(photoYearOf({ settings: settingsOf(H(2027, ['학생 명단'])), students: ms('26') }, mar)).toBeUndefined();
+    expect(photoYearOf({ settings: {}, rosterYear: 2027, students: ms('26') }, may)).toBeUndefined();
+    // 계정이 갈리면(절반 넘는 앞자리 없음) MS 계정으로 정하지 않는다
+    expect(photoYearOf({ settings: settingsOf(H(2027, ['학생 명단'])), students: [...ms('26', 2), ...ms('27', 2)] }, mar)).toBe(2027);
+  });
+  it('화면은 학생 시트(MS 계정)까지 넘겨 학년도를 정한다', () => {
+    const src: string = fs.readFileSync(path.join(ROOT, 'src/webparts/reportSorter/components/StudentPhoto.tsx'), 'utf8');
+    expect(src).toContain('photoYearOf(data), [data.settings, data.rosterYear, data.students]');
+  });
+});
+
+describe('사진 2회차 Q5: 학년도 폴더 이름을 바꾸면 사진이 숨는다', () => {
+  const kids = [file('a', '10101.jpg')];
+  it('이름이 학년도와 똑같은 폴더만 읽는다', async () => {
+    const f = fakeGraph({ folder: { id: 'F', name: '2026 쉼', folder: { childCount: 1 } }, kids });
+    expect(await loadPhotoIndex(f.g, 'D', 2026)).toEqual({});
+    expect(f.calls.some((c) => /children/.test(c))).toBe(false);
+    clearPhotoCache();
+    const g = fakeGraph({ folder: { id: 'F', name: '2026', folder: { childCount: 1 } }, kids });
+    expect(Object.keys(await loadPhotoIndex(g.g, 'D', 2026))).toEqual(['10101']);
+    // 경로로 찾는다(폴더 목록을 훑어 비슷한 이름을 고르지 않음)
+    expect(g.calls[0]).toBe(`GET path ${APP_ROOT_FOLDER}/02. 학생 사진/2026`);
+  });
+  it('이름을 바꾸면(경로 404) 기억 시간이 지난 뒤 사진이 사라지고, 되돌리면 다시 보인다', async () => {
+    const t0 = 7000000;
+    const opt: { folder?: unknown; kids?: unknown[] } = { folder: { id: 'F', name: '2026', folder: { childCount: 1 } }, kids };
+    const f = fakeGraph(opt);
+    expect(photoSetOf('D', 2026, await loadPhotoIndex(f.g, 'D', 2026, t0))).toBeDefined();
+    opt.folder = undefined;
+    expect(photoSetOf('D', 2026, await loadPhotoIndex(f.g, 'D', 2026, t0 + PHOTO_LIST_TTL))).toBeUndefined();
+    opt.folder = { id: 'F', name: '2026', folder: { childCount: 1 } };
+    expect(photoSetOf('D', 2026, await loadPhotoIndex(f.g, 'D', 2026, t0 + 2 * PHOTO_LIST_TTL))).toBeDefined();
+    expect(PHOTO_LIST_TTL).toBe(10 * 60000);
+  });
+  it('관리 안내도 폴더 이름 바꾸기로 말한다', () => {
+    const guide: string = fs.readFileSync(path.join(ROOT, 'src/webparts/reportSorter/components/AdminGuide.tsx'), 'utf8');
+    expect(guide).toContain('2027 → 2027 쉼');
+    expect(guide).toContain('10분쯤 뒤 사진이 보이지 않고, 이름을 되돌리면 다시 보입니다');
+    expect(guide).not.toContain('폴더를 비워 두면');
   });
 });
 
@@ -429,7 +669,9 @@ describe('새 학년도 체크리스트·인수인계', () => {
     expect(all).toContain('10101.jpg');
     expect(all).toContain("선생님 그룹(지금은 '01. 교직원 라이선스')");
     expect(all).toContain('M365 간편 관리센터 담당자');
-    expect(all).toContain('비워 두면');
+    expect(all).toContain('2027 → 2027 쉼');
+    expect(all).toContain('10분쯤 뒤');
+    expect(all).not.toContain('비워 두면');
     expect(all).not.toMatch(/ [-–—] /);
   });
 });

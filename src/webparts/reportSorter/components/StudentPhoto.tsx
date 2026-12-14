@@ -27,7 +27,8 @@ import {
  * 기억 시간이 지난 뒤 창으로 돌아오거나, 미리 보기 주소가 실패하면 목록을 다시 읽는다(미리 보기 주소는 기한이 있다)
  */
 export function usePhotoSet(graph: Graph | undefined, data: IAppData): IPhotoSet | undefined {
-  const year = photoYearOf(data);
+  // 학년도를 확실히 알 때만(바꾸기 기록·수강 학년도 칸·MS 계정 앞자리) 사진을 읽는다
+  const year = React.useMemo(() => photoYearOf(data), [data.settings, data.rosterYear, data.students]);
   const driveId = data.rosterDriveId;
   const [set, setSet] = React.useState<IPhotoSet | undefined>();
   const [tick, setTick] = React.useState(0);
@@ -38,8 +39,8 @@ export function usePhotoSet(graph: Graph | undefined, data: IAppData): IPhotoSet
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (photoListExpired(driveId, year)) setTick((n) => n + 1);
     };
-    const off = onPhotoListStale((d) => {
-      if (d === driveId) setTick((n) => n + 1);
+    const off = onPhotoListStale((d, y) => {
+      if (d === driveId && y === year) setTick((n) => n + 1);
     });
     window.addEventListener('focus', check);
     document.addEventListener('visibilitychange', check);
@@ -133,7 +134,7 @@ export function PhotoThumb(props: {
     let live = true;
     if (!visible) return undefined;
     const owner = item.id;
-    loadThumb(graph, photos.driveId, item, size)
+    loadThumb(graph, { driveId: photos.driveId, year: photos.year }, item, size)
       .then((b) => {
         // 미리 보기 주소가 낡아 목록을 다시 읽는 중이면 undefined: 지금 사진은 그대로 두고 새 주소로 다시 받는다
         if (live && b) setHeld({ owner, blob: b });
@@ -142,7 +143,7 @@ export function PhotoThumb(props: {
     return () => {
       live = false;
     };
-  }, [visible, graph, photos.driveId, item, size]);
+  }, [visible, graph, photos.driveId, photos.year, item, size]);
   const blob = ownedBlob(held, item.id);
   const url = useObjectUrl(blob);
   return (

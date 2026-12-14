@@ -2,7 +2,7 @@ import { Graph, inWorkbookSession, isStatus, withSheetUnprotected } from './grap
 import { DEFAULT_CONFIG, FILE_LABEL, IAppConfig, IAppData, configSheet, isLegacyHistory, missingSheetText, resolveConfiguredFile, sheetOf } from './config';
 import { currentSchoolYear, toStudentId } from './classify';
 import { colName, rangeStart } from './enrollment';
-import { rosterSheetYearOf, rosterSwitchedTo, rosterYearOf } from './myClass';
+import { rosterSheetYearOf, rosterSwitchedTo, rosterYearMarks, rosterYearOf } from './myClass';
 import { joinClubCell, splitClubCell } from './roster';
 import type { IClubMember } from './clubEdit';
 
@@ -185,6 +185,13 @@ export function rosterYearFor(data: Pick<IAppData, 'settings'> & { rosterYear?: 
   // 예전 파일을 바꾼 기록은 지금 통합 자료의 학년도가 아니므로 빼고 센다(검토 8회차 I13)
   const hist = ny && Array.isArray(ny.history) ? ny.history.filter((h) => !isLegacyHistory(h)) : [];
   return rosterYearOf(hist, currentSchoolYear(now), now, data.rosterYear);
+}
+
+/** rosterYearFor가 기댄 표시(바꾸기 기록·수강 시트 학년도). 둘 다 없으면 그 학년도는 달로 짐작한 것(사진 2회차 Q4) */
+export function rosterYearMarksFor(data: Pick<IAppData, 'settings'> & { rosterYear?: number }): { histLast?: number; fileYear?: number } {
+  const ny = data.settings && data.settings.newYear;
+  const hist = ny && Array.isArray(ny.history) ? ny.history.filter((h) => !isLegacyHistory(h)) : [];
+  return rosterYearMarks(hist, data.rosterYear);
 }
 
 /** 앱에서 '학생 명단'을 그 학년도로 바꾼 기록이 있는가(학기 중 센스쿨 계정 판단, 검토 11회차 L6) */
