@@ -15,7 +15,7 @@ import { INyFileRef, INyHistory, INyPlan, applyPlan, downloadRef, fileRef, histo
 import { IClubData, IMergeDetailResult, clubSaveText, importClubFile, mergeClubs, mergeDetails, readClubs } from '../services/myClassStore';
 import { idList } from '../services/clubRoster';
 import { studentClubRoster } from '../services/clubRoster';
-import { IClubChange, IClubDirChange, IEnrollMerge, IMidUpload, MidKind, enrollKeepsOthers, enrollLabel, mergeEnrollSheet, readMidUpload } from '../services/midYear';
+import { IClubChange, IClubDirChange, IEnrollMerge, IMidUpload, MidKind, clubReplacedText, enrollKeepsOthers, enrollLabel, mergeEnrollSheet, readMidUpload } from '../services/midYear';
 
 /**
  * ⚙️ 관리 › 새 학년도·학생 자료 › 학기 중 다시 올리기 › 학생 몇 명만 올리기(1.77.0).
@@ -137,7 +137,10 @@ export function AdminMidYear(props: {
         jobs.push(
           mergeClubs(graph, data.settingsLoc, year, u.clubs, studentClubRoster(graph, config, data), true, u.clubList).then(
             (r) => {
-              if (live()) setClubs({ changes: r.changes, dirChanges: r.dirChanges, notes: clubSaveText(r) });
+              if (live()) {
+                const rt = clubReplacedText(r.changes);
+                setClubs({ changes: r.changes, dirChanges: r.dirChanges, notes: (rt ? [rt] : []).concat(clubSaveText(r)) });
+              }
             },
             (e) => {
               if (live()) setClubs(`지금 동아리 목록·편성을 읽지 못했습니다. ${friendlyError(e)}`);

@@ -786,6 +786,47 @@ export function studentRecords(list: INyStudent[], keepClubs?: IClubKeep): INyRe
     });
 }
 
+/** members(학번·이름·동아리) → IClubKeep(동아리가 있는 학생만) */
+export function clubKeepOf(members: { id: string; name: string; club: string }[]): IClubKeep {
+  const keep: IClubKeep = {};
+  members.forEach((m) => {
+    if (!m.id || !m.club) return;
+    (keep[m.id] = keep[m.id] || []).push({ name: m.name, club: m.club });
+  });
+  return keep;
+}
+
+/**
+ * 올린 학생 줄의 동아리 값이 앱에서 넣어 둔 동아리(app)를 바꾸는 학생의 학번(검토 2회차 Y11).
+ * 올린 칸이 차 있고 앱 동아리와 다르면 바뀐다. blankLoses면(동아리 편성을 함께 올려 칸 전체를 그 편성으로 채울 때)
+ * 올린 칸이 비어도 앱 동아리가 없어지므로 센다.
+ */
+export function replacedClubs(records: INyRecord[], app: IClubKeep | undefined, blankLoses?: boolean): string[] {
+  if (!app) return [];
+  const norm = (v: string): string =>
+    splitClubCell(v)
+      .map((x) => x.replace(/\s/g, ''))
+      .sort()
+      .join(',');
+  const out: string[] = [];
+  records.forEach((r) => {
+    const id = String(r.known.id || '');
+    const was = keptClub(app, id, String(r.known.name || ''));
+    if (!was) return;
+    const now = String(r.known.club || '');
+    if (!now && !blankLoses) return;
+    if (norm(now) !== norm(was) && out.indexOf(id) < 0) out.push(id);
+  });
+  return out;
+}
+
+/** replacedClubs 결과를 미리 보기에 알릴 글(없으면 undefined) */
+export function replacedClubsText(ids: string[]): string | undefined {
+  if (!ids.length) return undefined;
+  const head = ids.slice(0, 8).join(', ');
+  return `올린 동아리 값이 앱에서 넣어 둔 동아리를 바꾸는 학생이 ${ids.length}명 있습니다(${head}${ids.length > 8 ? ' 외' : ''}). 바꾸기를 하면 올린 값으로 바뀝니다.`;
+}
+
 /**
  * 동아리 칸이 빈 학생 줄을 members(학번·이름·동아리)로 채운다(학번과 이름이 같은 학생만, 찬 칸은 그대로).
  * 새 학년도 '학생' 시트를 바꿀 때 그 학년도에 앱에서 미리 넣어 둔 동아리(앱 설정 폴더)를 옮기는 데 쓴다.

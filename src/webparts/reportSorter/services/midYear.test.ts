@@ -1,6 +1,6 @@
 jest.mock('uuid', () => ({ v4: () => `u${Math.random().toString(16).slice(2)}` }));
 import { IClubRow, IStudentDetail } from './myClass';
-import { enrollKeepsOthers, enrollStudents, mergeClubList, mergeDetailList, mergeEnrollSheet, midUploadFromSheets } from './midYear';
+import { clubReplacedText, enrollKeepsOthers, enrollStudents, mergeClubList, mergeDetailList, mergeEnrollSheet, midUploadFromSheets } from './midYear';
 
 // 1.77.0 학기 중 다시 올리기: 올린 학생만 더하거나 고치고 다른 학생은 절대 빠지지 않아야 한다(사용자: 'N명 빠짐' 없이)
 
@@ -433,5 +433,25 @@ describe('바꾸기 기록 한도(명단 보관본 되돌림)', () => {
     const r: INyHistory = { ...base(99, ['학생 명단']), backups: [{ kind: 'roster', driveId: 'd', id: 'b', name: 'n', webUrl: '', target: { driveId: 'd', id: 't', name: 'n', webUrl: '' }, rolledBackAt: 'x' }] };
     const list = Array.from({ length: 12 }, (_, i) => base(i, ['수업(학생편성현황)'])).concat([r]);
     expect(withHistory({}, list).newYear!.history).toHaveLength(10);
+  });
+});
+
+describe('검토 2회차 Y11: 학기 중 동아리 올리기에서 바뀌는 학생 알리기', () => {
+  it('지금 동아리가 있고 다른 값으로 바뀌는 학생만 센다', () => {
+    const cur: IClubRow[] = [
+      { id: '10101', name: '가', club: '축구부', teachers: [] },
+      { id: '10102', name: '나', club: '미술부', teachers: [] }
+    ];
+    const up: IClubRow[] = [
+      { id: '10101', name: '가', club: '농구부', teachers: [] },
+      { id: '10102', name: '나', club: '미술부', teachers: [] },
+      { id: '10103', name: '다', club: '독서부', teachers: [] }
+    ];
+    const m = mergeClubList(cur, up);
+    const t = clubReplacedText(m.changes)!;
+    expect(t).toContain('1명');
+    expect(t).toContain('10101');
+    expect(t).not.toContain('10103');
+    expect(clubReplacedText(mergeClubList(cur, cur).changes)).toBeUndefined();
   });
 });

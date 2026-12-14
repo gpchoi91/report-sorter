@@ -180,6 +180,19 @@ function dedupe<T>(list: T[], k: (x: T) => string): { list: T[]; dups: string[] 
 
 export type MidKind = 'add' | 'update' | 'same' | 'conflict';
 
+/**
+ * 올린 동아리 값이 지금(앱에서 넣었거나 전에 올린) 동아리를 바꾸는 학생의 수와 짧은 학번 목록(검토 2회차 Y11).
+ * 바뀌는 학생이 없으면 undefined
+ */
+export function clubReplacedText(changes: { id: string; kind: MidKind; before: string }[]): string | undefined {
+  const ids: string[] = [];
+  changes.forEach((c) => {
+    if (c.kind === 'update' && c.before && ids.indexOf(c.id) < 0) ids.push(c.id);
+  });
+  if (!ids.length) return undefined;
+  return `올린 동아리 값이 지금 동아리를 바꾸는 학생이 ${ids.length}명 있습니다(${ids.slice(0, 8).join(', ')}${ids.length > 8 ? ' 외' : ''}). 앱에서 넣어 둔 동아리도 올린 값으로 바뀝니다.`;
+}
+
 export interface IDetailChange {
   s: IStudentDetail;
   kind: MidKind;

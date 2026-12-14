@@ -6,6 +6,7 @@ import {
   checkClubs,
   checkHomerooms,
   checkStudents,
+  clubKeepOf,
   detectKind,
   diffRoster,
   enrollTerm,
@@ -17,6 +18,8 @@ import {
   readClubs,
   readHomerooms,
   readStudents,
+  replacedClubs,
+  replacedClubsText,
   rowsForSheet,
   studentRecords
 } from './newYear';
@@ -217,5 +220,33 @@ describe('새 학년도 3회차: 비고 열 알림을 지나치게 내지 않기
   });
   it("학적상태 열의 '자퇴'는 알린다", () => {
     expect(stu([['10101', '가', 'a@s.kr', '자퇴']], [...HEAD, '학적 상태']).issues.length).toBe(1);
+  });
+});
+
+describe('검토 2회차 Y11: 올린 동아리 값이 앱 동아리를 바꾸는 학생 알리기', () => {
+  const rec = (id: string, name: string, club: string) => ({ known: { id, name, club }, raw: {} });
+  const app = clubKeepOf([
+    { id: '10101', name: '가', club: '축구부' },
+    { id: '10102', name: '나', club: '미술부' },
+    { id: '10103', name: '다', club: '독서부' }
+  ]);
+  it('올린 칸이 차 있고 다르면 센다. 같은 값(순서·띄어쓰기 달라도)과 빈 칸은 세지 않는다', () => {
+    const r = [rec('10101', '가', '농구부'), rec('10102', '나', ' 미술부 '), rec('10103', '다', ''), rec('10104', '라', '축구부')];
+    expect(replacedClubs(r, app)).toEqual(['10101']);
+  });
+  it('동아리 편성을 함께 올려 칸을 모두 채울 때는 빈 칸도 앱 동아리를 잃으니 센다', () => {
+    const r = [rec('10101', '가', '축구부'), rec('10103', '다', '')];
+    expect(replacedClubs(r, app, true)).toEqual(['10103']);
+  });
+  it('학번이 같아도 이름이 다르면 다른 학생으로 본다', () => {
+    expect(replacedClubs([rec('10101', '다른', '농구부')], app)).toEqual([]);
+  });
+  it('알림 글은 수와 짧은 학번 목록을 담고, 없으면 없다', () => {
+    expect(replacedClubsText([])).toBeUndefined();
+    const ids = Array.from({ length: 10 }, (_, i) => String(10101 + i));
+    const t = replacedClubsText(ids)!;
+    expect(t).toContain('10명');
+    expect(t).toContain('10108 외');
+    expect(t).not.toContain('10109');
   });
 });

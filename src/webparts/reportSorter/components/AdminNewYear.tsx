@@ -40,6 +40,7 @@ import { isoDate } from '../services/dates';
 import {
   CLUB_LIST_FILE,
   CLUB_MEMBER_FILE,
+  IClubKeep,
   DETAIL_FOLDER,
   INyIssue,
   INySheet,
@@ -53,7 +54,10 @@ import {
   checkStudents,
   clubPlanRows,
   clubsInStudentSheet,
+  clubKeepOf,
   putClubsInRecords,
+  replacedClubs,
+  replacedClubsText,
   readClubList,
   checkClubList,
   detailRows,
@@ -73,6 +77,7 @@ import {
   studentRecords,
   targetHeader
 } from '../services/newYear';
+import { readClubPendingList, readClubs as readAppClubs } from '../services/myClassStore';
 import {
   INyFileRef,
   INyHistory,
@@ -212,6 +217,21 @@ export function NewYearTab(props: IProps): React.ReactElement {
   React.useEffect(() => {
     loadTarget().catch(() => undefined);
   }, [loadTarget]);
+  // 지금 '학생' 시트가 지난 학년도 명단이면 새 학년도 동아리는 앱 설정 폴더에 있다(미리 보기에서 올린 값이 바꾸는 학생을 알리려고 읽는다)
+  const [appClubs, setAppClubs] = React.useState<IClubKeep | undefined>();
+  React.useEffect(() => {
+    setAppClubs(undefined);
+    if (sheetYear === year) return;
+    let live = true;
+    (async () => {
+      const cur = await readAppClubs(graph, data.settingsLoc, year, null);
+      const pend = await readClubPendingList(graph, data.settingsLoc, year).catch(() => []);
+      if (live) setAppClubs(clubKeepOf(((cur && cur.members) || []).concat(pend)));
+    })().catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [graph, data.settingsLoc, year, sheetYear]);
 
   const addFiles = async (list: File[]): Promise<void> => {
     const errs: string[] = [];
@@ -389,6 +409,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
       // (지금 시트가 같은 학년도 명단일 때만: 지난 학년도 동아리가 새 학년도로 넘어가지 않게)
       const keep = cur && target.sheets[cur] && sheetYear === year ? clubsInStudentSheet(target.sheets[cur]) : undefined;
       const records = studentRecords(model.st.list, keep);
+      const app = sheetYear === year ? keep : appClubs;
       // 학생 동아리 편성을 함께 올렸으면 그 편성을 '학생' 시트 동아리 칸에 넣는다
       const members = model.cl && model.cl.list.length ? clubPlanRows(model.cl.list, undefined).members : undefined;
       if (members && members.length) {
@@ -401,6 +422,9 @@ export function NewYearTab(props: IProps): React.ReactElement {
             text: `올린 학생 명단에서 찾지 못해 동아리 칸에 넣지 못한 학번이 ${c.missing.length}개 있습니다(${c.missing.slice(0, 5).join(', ')}${c.missing.length > 5 ? ' 외' : ''}). 학번과 이름을 확인해 주세요.`
           });
       }
+      // 올린 동아리 값이 앱에서 넣어 둔 동아리를 바꾸는 학생 수와 학번(검토 2회차 Y11)
+      const rt = replacedClubsText(replacedClubs(records, app, clubsInStudent));
+      if (rt) issues.push({ level: 'warn', kind: 'club', text: rt });
       want.push({ kind: 'student', sheet: cur, records });
     }
     // 담당 수업·수강은 올린 것만 바꾼다(하나만 올렸으면 다른 하나는 지금 시트 그대로)
@@ -453,7 +477,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
     });
     if (model.scheduleFile && !target.scheduleRef) issues.push({ level: 'error', kind: 'schedule', text: `지금 ${FILE_LABEL.schedule} 파일을 찾지 못해 시간표를 바꿀 수 없습니다. ${target.scheduleError || ''}` });
     return { issues, sheets, clubsInStudent: clubsInStudent && sheets.some((x) => x.kind === 'student') };
-  }, [target, model, config, sheetYear, year]);
+  }, [target, model, config, sheetYear, year, appClubs]);
 
   // 바꾼 뒤 다시 읽을 때 나와야 할 수(앱과 같은 방법으로 센다)
   const expect = React.useMemo(() => {
