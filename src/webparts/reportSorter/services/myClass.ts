@@ -293,6 +293,28 @@ export function unmatchedMoves(list: IClassStudent[], moves: IEnrollMove[] | und
   return out;
 }
 
+type RosterHistory = { year: number; status?: string; rolledBackAt?: string; parts?: string[]; backups?: { kind: string; rolledBackAt?: string }[] }[] | undefined;
+
+/** 끝났고 되돌리지 않은 새 학년도 바꾸기 기록(명단 파일을 되돌린 기록은 뺌) */
+function liveHistory(history: RosterHistory): NonNullable<RosterHistory> {
+  return (history || []).filter(
+    (h) =>
+      h &&
+      h.status === 'done' &&
+      !h.rolledBackAt &&
+      typeof h.year === 'number' &&
+      !(h.backups && h.backups.some((b) => b.kind === 'roster') && h.backups.filter((b) => b.kind === 'roster').every((b) => !!b.rolledBackAt))
+  );
+}
+
+/**
+ * 앱에서 '학생 명단'을 그 학년도 명단으로 바꾼 기록이 있는가(검토 11회차 L6).
+ * 있으면 MS 계정 주소가 아직 지난 학년도 앞자리여도(학생 계정 학년 전환 전) 명단은 그 학년도로 본다
+ */
+export function rosterSwitchedTo(history: RosterHistory, year: number): boolean {
+  return liveHistory(history).some((h) => h.year === year && (h.parts || []).indexOf('학생 명단') >= 0);
+}
+
 /**
  * 명단(담임·학생)이 어느 학년도 것인지(1.70.0, 학적변동 시트·학생 상세 폴더를 그 학년도로 고르기 위해).
  * 새 학년도 바꾸기 기록 중 '학생 명단'을 바꾼(그 명단 파일을 되돌리지 않은) 끝난 기록만 센다(시간표·동아리만 바꾼 기록은 안 셈).
@@ -306,19 +328,12 @@ export function unmatchedMoves(list: IClassStudent[], moves: IEnrollMove[] | und
  * 수강만 바꾼 기록(학생 명단은 안 바꿈)과 같은 학년도면 '학생' 시트 학년도가 아니므로 파일 학년도를 쓰지 않는다
  */
 export function rosterYearOf(
-  history: { year: number; status?: string; rolledBackAt?: string; parts?: string[]; backups?: { kind: string; rolledBackAt?: string }[] }[] | undefined,
+  history: RosterHistory,
   now: number,
   today: Date = new Date(),
   fileYear?: number
 ): { year: number; stale?: number; guess?: boolean } {
-  const live = (history || []).filter(
-    (h) =>
-      h &&
-      h.status === 'done' &&
-      !h.rolledBackAt &&
-      typeof h.year === 'number' &&
-      !(h.backups && h.backups.some((b) => b.kind === 'roster') && h.backups.filter((b) => b.kind === 'roster').every((b) => !!b.rolledBackAt))
-  );
+  const live = liveHistory(history);
   const done = live.filter((h) => (h.parts || []).indexOf('학생 명단') >= 0);
   const histLast = done.length ? Math.max(...done.map((h) => h.year)) : undefined;
   let fy = typeof fileYear === 'number' && isFinite(fileYear) ? fileYear : undefined;

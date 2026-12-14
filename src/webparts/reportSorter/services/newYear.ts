@@ -626,6 +626,15 @@ export function checkCourses(
     if (!tt.courses.length) issues.push({ level: 'error', kind: 'course', text: '담당 수업에서 수업을 하나도 읽지 못했습니다.' });
     if (upEnroll && !sheetRecords(enrollRows, 'enroll').length)
       issues.push({ level: 'warn', kind: 'enroll', text: '수강에 학생 줄이 하나도 없습니다. 바꾸면 학생 통합 자료의 수강 시트가 비워집니다. 일부러 비우는 것이 아니면 빈 양식을 그대로 올리지 않았는지 확인해 주세요.' });
+    // 검토 11회차 L7: 수강은 시트를 통째로 바꾸므로 지금 '수강' 시트의 절반도 안 되면 몇 명 것만 올렸는지 알린다
+    const upN = upEnroll ? sheetRecords(upEnroll, 'enroll').length : 0;
+    const curN = upEnroll && current && current.enroll ? sheetRecords(current.enroll, 'enroll').length : 0;
+    if (upN && curN >= 20 && upN * 2 < curN)
+      issues.push({
+        level: 'warn',
+        kind: 'enroll',
+        text: `올린 수강이 ${upN}줄로 지금 학생 통합 자료 '수강' 시트 ${curN}줄의 절반이 안 됩니다. 수강은 시트를 통째로 바꾸므로 올린 파일에 없는 학생의 수강은 사라집니다. 전체 학생 수강(나이스 학생편성현황 전체)인지 확인해 주세요. 학생 몇 명만 고치려면 '학기 중 다시 올리기'를 씁니다.`
+      });
     if (tt.unmatchedRows) issues.push({ level: 'warn', kind: 'enroll', text: `수강에 담당 수업에 없는 수업 줄이 ${tt.unmatchedRows}개 있습니다(강의실·과목 이름을 확인).` });
     const ids: { [k: string]: true } = {};
     students.forEach((s) => (ids[studentId(s.grade, s.cls, s.num)] = true));

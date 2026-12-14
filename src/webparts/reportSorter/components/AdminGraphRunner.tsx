@@ -511,7 +511,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
       ? `학생 명단 맞추기: 실행기에 저장된 학생 파일·시트${
           saved && saved.rosterFile && saved.rosterFile.sheet ? `('${saved.rosterFile.sheet}' 시트)` : ''
         }가 지금 '${STUDENT_FILE_NAME.replace(/\.xlsx$/, '')}' › '${config.studentSheet}' 시트와 다릅니다. ${rosterSaveText} 저장된 파일이 통합 자료로 바꾸기 전의 옛 파일이면 실행기(v${ROSTER_RUNBOOK_VERSION}부터)는 아무것도 고치지 않습니다.`
-      : `학생 명단 맞추기: 실행 프로그램이 새 버전(v${ROSTER_RUNBOOK_VERSION})입니다('MS 계정' 머리글, 실행 기록 이름 깨짐 고침, 앱 설정을 못 읽거나 새 학년도 명단으로 바꾸기 전이면 맞추지 않음, 앱에서 명단을 바꾼 기록이 없으면 MS 계정 앞자리·수강 학년도로 알아봄). ${rosterSaveText}`
+      : `학생 명단 맞추기: 실행 프로그램이 새 버전(v${ROSTER_RUNBOOK_VERSION})입니다('MS 계정' 머리글, 실행 기록 이름 깨짐 고침, 앱 설정을 못 읽거나 새 학년도 명단으로 바꾸기 전이면 맞추지 않음, 앱에서 명단을 바꾼 기록이 없으면 MS 계정 앞자리·수강 시트 학년도로 명단 학년도를 알아봄). ${rosterSaveText}`
     : '';
   // 예전 실행기로는 학생 명단 맞추기를 손으로도 돌리지 않는다(예전 파일을 고칠 수 있음, 검토 9회차 J3)
   const rosterRunWhy = rosterRunBlock(saved);
@@ -930,7 +930,7 @@ export function resultText(k: TaskKey, r: IResult): string {
     if (r.noSheet) return `✔ 학적변동 엑셀에 ${num(r.year)}학년도 시트가 아직 없어 할 일이 없습니다.`;
     // 앱 설정에 명단 학년도 표시가 없어 파일로 정했으면 무엇으로 정했는지 함께(검토 10회차 K1)
     const from = r.rosterYearFrom === 'msAccount' ? '(MS 계정 앞자리로 봄)' : r.rosterYearFrom === 'enrollSheet' ? '(수강 시트 학년도로 봄)' : '';
-    if (r.waitNewYear) return `✔ ${ROSTER_WAIT_TEXT}(학생 시트 ${num(r.rosterYear)}학년도${from}, 실행기 ${num(r.year)}학년도).`;
+    if (r.waitNewYear) return `✔ ${ROSTER_WAIT_TEXT}. 학생 시트 ${num(r.rosterYear)}학년도${from}, 실행기 ${num(r.year)}학년도.`;
     if (r.waitOldRoster) return `△ 학생 시트 ${num(r.rosterYear)}학년도${from}, 실행기 ${num(r.year)}학년도: ${ROSTER_OLD_TEXT}`;
     if (r.held) {
       const h = r.held as { adds?: number; removes?: number };

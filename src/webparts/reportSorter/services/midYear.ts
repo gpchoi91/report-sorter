@@ -21,6 +21,8 @@ export interface IMidRosterYear {
   year: number;
   stale?: number;
   guess?: boolean;
+  /** 앱에서 '학생 명단'을 year 학년도로 바꾼 기록이 있음(rosterSwitchedFor, 검토 11회차 L6) */
+  switched?: boolean;
 }
 
 const yearMismatch = (what: string, ry: IMidRosterYear): string =>
@@ -40,11 +42,11 @@ export function midEnrollBlock(year: number, ry: IMidRosterYear, uploadYears: nu
   if (sheetYear !== undefined && sheetYear < year)
     return `학생 통합 자료의 '수강' 시트가 아직 ${sheetYear}학년도라 ${year}학년도 학생 수강을 섞어 넣지 않습니다. ${
       ry.stale !== undefined && !ry.guess
-        ? `'🗓️ 새 학년도 한 번에 바꾸기'에서 ${year}학년도 명단과 수강으로 먼저 바꿔 주세요.`
-        : `'🗓️ 새 학년도 한 번에 바꾸기'에서 ${year}학년도 수강만 올려 먼저 바꿔 주세요(올린 시트만 바뀌고 학생 명단은 그대로입니다).`
+        ? `'🗓️ 새 학년도 한 번에 바꾸기'에서 ${year}학년도 명단과 전체 학생 수강(나이스 학생편성현황 전체)으로 먼저 바꿔 주세요.`
+        : `'🗓️ 새 학년도 한 번에 바꾸기'에서 ${year}학년도 전체 학생 수강(나이스 학생편성현황 전체)만 올려 먼저 바꿔 주세요. 올린 시트만 바뀌고 학생 명단은 그대로입니다. 몇 명 것만 올리면 '수강' 시트가 그 학생들로만 바뀝니다.`
     }`;
   if (ry.stale !== undefined && !ry.guess && uploadYears.indexOf(ry.stale) >= 0)
-    return `올린 수강 시트의 학년도 칸이 ${ry.stale}학년도이고 학생 통합 자료도 아직 ${ry.stale}학년도라 ${year}학년도 수강에 넣지 않습니다. '🗓️ 새 학년도 한 번에 바꾸기'에서 ${year}학년도 명단으로 먼저 바꿔 주세요.`;
+    return `올린 수강 시트의 학년도 칸이 ${ry.stale}학년도이고 학생 통합 자료도 아직 ${ry.stale}학년도라 ${year}학년도 수강에 넣지 않습니다. '🗓️ 새 학년도 한 번에 바꾸기'에서 ${year}학년도 명단으로 먼저 바꾼 뒤, 학년도 칸이 ${year}이거나 빈 수강 시트를 올려 주세요.`;
   const other = uploadYears.filter((y, i, a) => y !== year && a.indexOf(y) === i);
   if (other.length)
     return `올린 수강 시트의 학년도 칸이 ${other.join('·')}학년도라 ${year}학년도 수강에 넣지 않습니다. 학년도 칸을 ${year}로 고치거나 비워서 다시 올려 주세요.`;
@@ -96,19 +98,21 @@ export function msAccountYear(rows: string[][]): number | undefined {
  * - 시트 MS 계정 앞자리(msYear)가 명단 학년도 이상이면 지금 학년도 명단으로 보고 막지 않음
  * - stale이 기록·파일 학년도로 정해졌거나(guess 아님) MS 계정 앞자리가 지난 학년도이면 막음
  * - 3~4월에 기록도 수강 학년도도 없어 짐작만 한 stale이면 막지 않고 확인(warn)을 받음
+ * - 검토 11회차 L6: MS 계정 앞자리가 명단 학년도보다 앞이면 stale이 없어도 막음(수강만 새 학년도로 바꾸고 학생 명단은 그대로인 5월 등).
+ *   다만 앱에서 '학생 명단'을 그 학년도로 바꾼 기록(switched)이 있으면 계정 주소만 아직 안 바꾼 것으로 보고 막지 않음
  */
 export function midSenCheck(year: number, ry: IMidRosterYear, msYear?: number): { block?: string; warn?: string } {
   if (year !== ry.year) return { block: yearMismatch('센스쿨 계정', ry) };
-  const fresh = msYear !== undefined && msYear >= ry.year;
-  if (ry.stale === undefined || fresh) return {};
-  if (ry.guess && msYear === undefined)
+  const oldSheet = (sheetYear: number): { block: string } => ({
+    block: `학생 통합 자료 '학생' 시트가 아직 ${sheetYear}학년도 명단이라 센스쿨 계정을 올리지 않습니다(지난해 학번으로는 엉뚱한 학생에게 들어갈 수 있음). 새 학년도 학생 명단을 먼저 바꿔 주세요('🗓️ 새 학년도 한 번에 바꾸기').`
+  });
+  if (msYear !== undefined) return msYear >= ry.year || ry.switched ? {} : oldSheet(msYear);
+  if (ry.stale === undefined) return {};
+  if (ry.guess)
     return {
       warn: `지금이 학년 초인데 학생 통합 자료 '학생' 시트가 ${ry.year}학년도 명단인지 앱이 알 수 없습니다(바꾸기 기록과 수강 학년도가 없음). ${ry.year}학년도 학생 명단으로 바꾼 뒤라면 확인란을 고르고 저장해 주세요. 아직 ${ry.stale}학년도 명단이면 지난해 학번으로 엉뚱한 학생 칸에 들어갈 수 있습니다.`
     };
-  const sheetYear = msYear !== undefined ? msYear : ry.stale;
-  return {
-    block: `학생 통합 자료 '학생' 시트가 아직 ${sheetYear}학년도 명단이라 센스쿨 계정을 올리지 않습니다(지난해 학번으로는 엉뚱한 학생에게 들어갈 수 있음). 새 학년도 학생 명단을 먼저 바꿔 주세요('🗓️ 새 학년도 한 번에 바꾸기').`
-  };
+  return oldSheet(ry.stale);
 }
 
 const sq = (s: string | undefined): string => (s || '').replace(/\s/g, '');

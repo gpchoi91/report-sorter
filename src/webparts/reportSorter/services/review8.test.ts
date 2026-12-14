@@ -7,7 +7,7 @@ import { rosterYearFor } from './clubRoster';
 import { GRAPH_RUNBOOK_VERSION, graphRunbookScript } from './graphRunbook';
 import { NO_SETTINGS_FOLDER_TEXT, ROSTER_RUNBOOK_VERSION, ROSTER_WAIT_TEXT, SETTINGS_UNREADABLE_TEXT, rosterPastLines, taskErrorText } from './graphRunner';
 import { midEnrollBlock, midSenCheck, msAccountYear, uploadEnrollYears } from './midYear';
-import { rosterYearOf } from './myClass';
+import { rosterSwitchedTo, rosterYearOf } from './myClass';
 import { planSenCarry, readStudents, senCarryText } from './newYear';
 import { INyHistory, rollbackTarget, unfinished, withHistory } from './newYearApply';
 import { APP_VERSION } from './version';
@@ -56,7 +56,8 @@ describe('I1 학기 중 다시 올리기: 정당한 관리자를 막지 않는�
   it('새 학년도 명단 바꾸기 기록이 있으면 막지 않는다(2월에 바꾼 뒤 3월)', () => {
     const ry = rosterYearOf([done(2027, ['학생 명단'])], 2027, new Date(2027, 2, 10), 2026);
     expect(ry).toEqual({ year: 2027 });
-    expect(midSenCheck(2027, ry, msAccountYear(sheetOf('26')))).toEqual({});
+    // 화면은 바꾼 기록(switched)을 함께 넘긴다(검토 11회차 L6: 기록이 없으면 앞자리 26은 막음)
+    expect(midSenCheck(2027, { ...ry, switched: rosterSwitchedTo([done(2027, ['학생 명단'])], 2027) }, msAccountYear(sheetOf('26')))).toEqual({});
     expect(midEnrollBlock(2027, ry, [2027])).toBeUndefined();
   });
   it('명단이 정말 지난 학년도면(기록이 지난해) 센스쿨 계정을 막는다', () => {

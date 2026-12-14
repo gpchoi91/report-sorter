@@ -4,7 +4,7 @@ import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData, IAppSettings } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { currentSchoolYear } from '../services/classify';
-import { rosterYearFor } from '../services/clubRoster';
+import { rosterSwitchedFor, rosterYearFor } from '../services/clubRoster';
 import { rosterSheetYearOf } from '../services/myClass';
 import { Segment } from './LookupView';
 import { loadSchedule } from '../services/scheduleSource';
@@ -102,7 +102,7 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
       {past ? (
         <p className={styles.muted}>지난 학년도 자료는 바꾸지 않습니다.</p>
       ) : (
-        <AdminMidYear data={data} graph={graph} config={props.config} year={year} rosterYear={rosterYear} rosterStale={rosterStale} rosterGuess={!!ry.guess} onSettings={props.onSettings} onBusy={setMidBusy} />
+        <AdminMidYear data={data} graph={graph} config={props.config} year={year} rosterYear={rosterYear} rosterStale={rosterStale} rosterGuess={!!ry.guess} rosterSwitched={rosterSwitchedFor(data, rosterYear)} onSettings={props.onSettings} onBusy={setMidBusy} />
       )}
 
       <h3 className={styles.sectionTitle} style={{ marginTop: 24 }}>📚 수업·시간표·명단 통째로 바꾸기</h3>

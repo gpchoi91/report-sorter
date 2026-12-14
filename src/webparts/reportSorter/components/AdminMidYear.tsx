@@ -81,6 +81,8 @@ export function AdminMidYear(props: {
   rosterStale?: number;
   /** rosterStale이 짐작뿐인가(3~4월, 기록·수강 학년도 없음): 센스쿨 계정은 막지 않고 확인받음(검토 8회차 I1) */
   rosterGuess?: boolean;
+  /** 앱에서 '학생 명단'을 rosterYear로 바꾼 기록이 있는가(MS 계정 앞자리가 지난해여도 센스쿨 계정을 막지 않음, 검토 11회차 L6) */
+  rosterSwitched?: boolean;
   onSettings?: (s: IAppSettings) => void;
   /** 저장하는 동안 위 학년도 고르기를 막게 알림 */
   onBusy?: (b: boolean) => void;
@@ -122,7 +124,7 @@ export function AdminMidYear(props: {
       .map((x) => `${x.grade}${x.cls < 10 ? '0' : ''}${x.cls}${x.num < 10 ? '0' : ''}${x.num}`)
       .filter((x) => x !== id);
 
-  const ry = { year: props.rosterYear, stale: props.rosterStale, guess: props.rosterGuess };
+  const ry = { year: props.rosterYear, stale: props.rosterStale, guess: props.rosterGuess, switched: props.rosterSwitched };
   const enrollPrefix = configSheet(config, 'enroll');
   /** 지금 학생 통합 자료와 그 안 수강 시트 */
   const loadRoster = async (): Promise<IRoster> => {
