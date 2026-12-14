@@ -131,7 +131,7 @@ describe('학기 중 다시 올리기: 센스쿨 계정만', () => {
       ['10103', 4, 'clear', '']
     ]);
     expect(p.skipped).toEqual([{ id: '10199', why: '학생 시트에 없음' }]);
-    expect(senCountText(p)).toBe('바뀜 1명, 새로 채움 1명, 비움 1명');
+    expect(senCountText(p)).toBe('고침 1명, 새로 넣음 1명, 지움 1명');
   });
   it('이름을 적었는데 다르면 넣지 않는다', () => {
     const p = planSenColumn(target, readSenRows([['학번', '이름', '센스쿨 계정'], ['10101', '라마바', 'sena01']]).list);

@@ -1088,11 +1088,11 @@ export function resultRows(plan: ISaPlan, run?: ISaRun): string[][] {
       return [String(s.grade), String(s.cls), String(s.num), s.name, real ? s.toUpn : '', s.fromUpn && s.action === 'rename' ? s.fromUpn : '', label[s.action], it ? res[it.status] : s.action === 'keep' ? '그대로' : '', (it && (it.error || it.note)) || s.why || ''];
     });
 }
-export const RESULT_HEADERS = ['학년', '반', '번호', '이름', '새 계정', '이전 계정', '할 일', '결과', '메모'];
+export const RESULT_HEADERS = ['학년', '반', '번호', '이름', '새 MS 계정', '이전 MS 계정', '할 일', '결과', '메모'];
 
 // ---------------- 지금 학생 계정 명단(지급 명단) 받기 ----------------
 
-export const ACCOUNT_LIST_HEADERS = ['학년', '반', '번호', '학번', '이름', '계정(로그인 주소)', '기본 메일', '반 그룹', '부서', '라이선스', '로그인', '만든 날', '확인할 점'];
+export const ACCOUNT_LIST_HEADERS = ['학년', '반', '번호', '학번', '이름', 'MS 계정(로그인 주소)', '기본 메일', '반 그룹', '부서', '라이선스', '로그인', '만든 날', '확인할 점'];
 
 /**
  * 지금 Microsoft 365에 있는 학생 계정(학번 모양 주소) 한 줄씩. 비밀번호는 없다(읽을 수도 없음).
@@ -1160,7 +1160,7 @@ export const UPLOAD_HELP = [
   '머리글(색칠된 첫 줄) 이름은 바꾸거나 지우지 않습니다. 다른 파일에서 복사할 때는 값으로 붙여넣기(붙여넣기 › 값만 붙여넣기) 합니다.',
   '이 파일에는 학생 개인정보(이름·계정)가 들어갑니다. 올린 뒤에는 내 컴퓨터의 파일을 지우고, 메신저·메일로 주고받지 않습니다.'
 ];
-export const HAND_OUT_HEADERS = ['번호', '학번', '이름', '계정(로그인 주소)', '처음 비밀번호(따로 안내)', '받은 확인', '비고'];
+export const HAND_OUT_HEADERS = ['번호', '학번', '이름', 'MS 계정(로그인 주소)', '처음 비밀번호(따로 안내)', '받은 확인', '비고'];
 
 /** 명단 + 반별 지급 명단. domain이 있으면 그 도메인 계정만(교육청 공용 테넌트 대비) */
 export function accountList(

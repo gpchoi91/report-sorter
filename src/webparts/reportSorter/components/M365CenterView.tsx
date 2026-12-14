@@ -898,7 +898,7 @@ function PlanView(p: {
           <thead>
             <tr>
               <th style={{ width: 36 }}>포함</th>
-              <th>계정</th>
+              <th>MS 계정</th>
               <th>할 일</th>
             </tr>
           </thead>

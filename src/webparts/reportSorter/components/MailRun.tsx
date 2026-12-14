@@ -72,7 +72,7 @@ export function MailOpsTable(p: { ops: IMailOp[]; results?: IMailOpResult[]; max
         <thead>
           <tr>
             <th>메일 그룹</th>
-            <th>계정</th>
+            <th>MS 계정</th>
             <th>할 일</th>
             {p.results && <th>결과</th>}
           </tr>

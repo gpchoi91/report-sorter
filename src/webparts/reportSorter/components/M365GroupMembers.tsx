@@ -142,7 +142,7 @@ export function GroupMembersTab(p: { data: ICenterData; disabled?: boolean; onPi
                         <span className={styles.srOnly}>고르기</span>
                       </th>
                       <th>이름</th>
-                      <th>계정</th>
+                      <th>MS 계정</th>
                       <th>부서</th>
                     </tr>
                   </thead>

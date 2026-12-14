@@ -5,7 +5,7 @@
  * 이미 깨져 저장된 글자는 화면에 보일 때 이 함수로 되돌린다.
  *
  * 방법: 0x80~0xFF 바이트로 읽힐 수 있는 글자가 이어진 덩어리만 바이트로 되돌려 UTF-8로 엄격하게 읽어 본다.
- * 올바른 UTF-8이 될 때만 바꾸고(두 번 깨진 글자는 두 번까지 되풀이), 아니면 그대로 둔다.
+ * 올바른 UTF-8이 될 때만 바꾸고(여러 번 깨진 글자는 바뀌지 않을 때까지 되풀이, 최대 20번), 아니면 그대로 둔다.
  * 한글(가~힣)·영문·숫자는 덩어리에 들지 않아 그대로이고, 'café'의 é처럼 홀로 있는 라틴 글자도 UTF-8이 아니어서 그대로다.
  */
 
@@ -71,11 +71,14 @@ function repairOnce(s: string): string {
   });
 }
 
-/** 깨진 한글을 되돌린다(최대 세 번: 두 번 깨진 글자까지 넉넉히). 정상 글자는 그대로 */
+/** 되풀이 한도(실행할 때마다 한 번 더 깨졌던 기록은 여러 겹일 수 있다) */
+export const REPAIR_MAX_ROUNDS = 20;
+
+/** 깨진 한글을 되돌린다(바뀌지 않을 때까지, 최대 20번: 여러 번 깨진 글자도). 정상 글자는 그대로 */
 export function repairMojibake(s: string): string {
   if (typeof s !== 'string' || !/[\u0080-ÿ]/.test(s)) return s;
   let cur = s;
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < REPAIR_MAX_ROUNDS; i++) {
     const next = repairOnce(cur);
     if (next === cur) break;
     cur = next;

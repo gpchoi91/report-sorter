@@ -58,6 +58,14 @@ const UNFINISHED =
 const KIND_TEXT: Record<MidKind, string> = { add: '새로 넣음', update: '고침', same: '바뀌는 것 없음', conflict: '건너뜀' };
 const work = (k: MidKind): boolean => k === 'add' || k === 'update';
 
+/** 센스쿨 계정 저장 전 확인에서 멈춤(까닭은 이미 결과 줄에 적음) */
+class SenGateStop extends Error {
+  constructor() {
+    super('stop');
+    Object.setPrototypeOf(this, SenGateStop.prototype);
+  }
+}
+
 export function AdminMidYear(props: {
   data: IAppData;
   graph: Graph;
@@ -291,27 +299,62 @@ export function AdminMidYear(props: {
       .map((k) => `${KIND_TEXT[k]} ${count(l, k)}명`)
       .join(', ');
 
-  const runEnroll = async (lines: string[]): Promise<{ ok: boolean; stop: boolean }> => {
+  /**
+   * 학생 통합 자료를 바꾸기 전 확인(수강·센스쿨 계정 같이): 앱 설정을 새로 읽어 다른 분이 바꾸는 중이거나 끝나지 않은 바꾸기가 있으면 멈춘다.
+   * 통과하면 바꾸기 기록을 설정 파일에 남기는 함수(saveH)와 끝난 기록을 몇 번 다시 해 보며 남기는 함수(saveFinal)를 준다(검토 5회차 F4)
+   */
+  const historyGate = async (
+    label: string,
+    lines: string[]
+  ): Promise<{ me: string; saveH: (h: INyHistory) => Promise<void>; saveFinal: (h: INyHistory, warnings: string[]) => Promise<void> } | undefined> => {
     const me = shortName(data.me.displayName);
     if (settingsUnavailable()) {
-      lines.push('수강: 앱 설정 파일을 읽지 못한 상태라 바꾸기 기록을 남길 수 없어 바꾸지 않았습니다. 앱을 새로 고친 뒤 다시 해 주세요.');
-      return { ok: false, stop: false };
+      lines.push(`${label}: 앱 설정 파일을 읽지 못한 상태라 바꾸기 기록을 남길 수 없어 바꾸지 않았습니다. 앱을 새로 고친 뒤 다시 해 주세요.`);
+      return undefined;
     }
     const fresh = await peekSettings(graph, data.settingsLoc);
     if (!fresh) {
-      lines.push('수강: 앱 설정 파일을 새로 읽지 못해 바꾸지 않았습니다. 잠시 뒤 다시 해 주세요.');
-      return { ok: false, stop: false };
+      lines.push(`${label}: 앱 설정 파일을 새로 읽지 못해 바꾸지 않았습니다. 잠시 뒤 다시 해 주세요.`);
+      return undefined;
     }
     const list = historyOf(fresh);
     const other = othersRunning(list, me);
     if (other) {
-      lines.push(`수강: ${other.by} 선생님이 명단 바꾸기를 하는 중이라 바꾸지 않았습니다. 30분 뒤 다시 해 주세요.`);
-      return { ok: false, stop: false };
+      lines.push(`${label}: ${other.by} 선생님이 명단 바꾸기를 하는 중이라 바꾸지 않았습니다. 30분 뒤 다시 해 주세요.`);
+      return undefined;
     }
     if (unfinished(list)) {
       lines.push(UNFINISHED);
-      return { ok: false, stop: false };
+      return undefined;
     }
+    const cur = { s: fresh };
+    const upsert = (l: INyHistory[], h: INyHistory): INyHistory[] => [h].concat(l.filter((x) => x.at !== h.at));
+    const saveH = async (h: INyHistory): Promise<void> => {
+      const base = historyOf(cur.s).filter((x) => !h.carriedAt || x.at !== h.carriedAt);
+      const saved = await saveSettingsAs(graph, data, withHistory(cur.s, upsert(base, h)), 'newYear', me);
+      // 저장은 차례로 한 번씩만 한다
+      // eslint-disable-next-line require-atomic-updates
+      cur.s = saved;
+      if (props.onSettings) props.onSettings(saved);
+    };
+    const saveFinal = async (h: INyHistory, warnings: string[]): Promise<void> => {
+      for (let i = 0; i < 3; i++) {
+        try {
+          await saveH(h);
+          return;
+        } catch {
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+        }
+      }
+      warnings.push('바꾸기 기록을 설정 파일에 남기지 못했습니다(보관본은 보관 폴더에 있음).');
+    };
+    return { me, saveH, saveFinal };
+  };
+
+  const runEnroll = async (lines: string[]): Promise<{ ok: boolean; stop: boolean }> => {
+    const gate = await historyGate('수강', lines);
+    if (!gate) return { ok: false, stop: false };
+    const { me, saveH } = gate;
     // 바꾸기 직전에 학생 통합 자료를 새로 읽어 다시 합친다(미리 본 뒤 누가 고쳤어도 그 내용 위에 합침)
     setBusy('수강: 지금 학생 통합 자료를 다시 읽는 중…');
     const roster = await loadRoster();
@@ -333,30 +376,9 @@ export function AdminMidYear(props: {
       lines.push('수강: 다른 학생 줄이 빠지는 것으로 계산되어 바꾸지 않았습니다(앱 오류). 관리자에게 알려 주세요.');
       return { ok: false, stop: false };
     }
-    const cur = { s: fresh };
-    const upsert = (l: INyHistory[], h: INyHistory): INyHistory[] => [h].concat(l.filter((x) => x.at !== h.at));
-    const saveH = async (h: INyHistory): Promise<void> => {
-      const base = historyOf(cur.s).filter((x) => !h.carriedAt || x.at !== h.carriedAt);
-      const saved = await saveSettingsAs(graph, data, withHistory(cur.s, upsert(base, h)), 'newYear', me);
-      // 저장은 차례로 한 번씩만 한다
-      // eslint-disable-next-line require-atomic-updates
-      cur.s = saved;
-      if (props.onSettings) props.onSettings(saved);
-    };
     const plan: INyPlan = { year: props.rosterYear, roster: { ref: roster.ref, sheets: [{ kind: 'enroll', sheet: roster.sheet, header: m.header, rows: m.rows }], expect: {} } };
     const r = await applyPlan(graph, config, data, plan, me, (t) => setBusy(`수강: ${t}`), saveH);
-    if (r.history) {
-      let saved = false;
-      for (let i = 0; i < 3 && !saved; i++) {
-        try {
-          await saveH(r.history);
-          saved = true;
-        } catch {
-          await new Promise((resolve) => setTimeout(resolve, 1500));
-        }
-      }
-      if (!saved) r.warnings.push('바꾸기 기록을 설정 파일에 남기지 못했습니다(보관본은 보관 폴더에 있음).');
-    }
+    if (r.history) await gate.saveFinal(r.history, r.warnings);
     audit('admin', r.ok ? '학기 중 다시 올리기: 수강' : '학기 중 다시 올리기: 수강 실패', m.changes.filter((c) => work(c.kind)).length);
     if (r.ok) {
       clearScheduleCache();
@@ -439,10 +461,22 @@ export function AdminMidYear(props: {
       if (sWork && senPlan && !stop) {
         setBusy('센스쿨 계정 저장하는 중…');
         try {
-          const r = await applySenColumn(graph, config, data, props.rosterYear, up.sen, (t) => setBusy(`센스쿨 계정: ${t}`));
+          // 수강과 같은 확인(다른 분이 바꾸는 중·끝나지 않은 바꾸기)을 하고, 바꾸기 기록을 남겨 '바꾸기 전으로 되돌리기'로 되돌릴 수 있게 한다
+          const gate = await historyGate('센스쿨 계정', lines);
+          if (!gate) throw new SenGateStop();
+          const r = await applySenColumn(graph, config, data, props.rosterYear, up.sen, (t) => setBusy(`센스쿨 계정: ${t}`), {
+            by: gate.me,
+            me: [data.me.mail || '', data.me.userPrincipalName],
+            saveRunning: gate.saveH
+          });
+          if (r.history) await gate.saveFinal(r.history, r.warnings);
           if (r.ok) {
             const n = r.plan ? senCountText(r.plan) : '';
-            lines.push(n ? `센스쿨 계정: ${n}. 학생 통합 자료 보관본(보관 › ${r.backup})을 남겼습니다.` : '센스쿨 계정: 바뀌는 학생이 없습니다.');
+            lines.push(
+              n
+                ? `센스쿨 계정: ${n}. 학생 통합 자료 보관본(보관 › ${r.backup})을 남겼습니다. 되돌리려면 '🗓️ 새 학년도 한 번에 바꾸기' 화면 맨 위의 '바꾸기 전으로 되돌리기'를 누릅니다.`
+                : '센스쿨 계정: 바뀌는 학생이 없습니다.'
+            );
             if (r.plan && r.plan.skipped.length) {
               warn = true;
               lines.push(`센스쿨 계정: ${r.plan.skipped.length}명은 학생 시트에서 찾지 못하거나 이름이 달라 넣지 않았습니다(${r.plan.skipped.slice(0, 5).map((x) => x.id).join(', ')}${r.plan.skipped.length > 5 ? ' 외' : ''}).`);
@@ -456,7 +490,7 @@ export function AdminMidYear(props: {
           audit('admin', r.ok ? '학기 중 다시 올리기: 센스쿨 계정' : '학기 중 다시 올리기: 센스쿨 계정 실패', r.plan ? r.plan.changes.length : 0);
         } catch (e) {
           ok = false;
-          lines.push(`센스쿨 계정: 저장하지 못했습니다. ${friendlyError(e)}`);
+          if (!(e instanceof SenGateStop)) lines.push(`센스쿨 계정: 저장하지 못했습니다. ${friendlyError(e)}`);
         }
       }
       if (dWork && !stop) {
@@ -787,8 +821,10 @@ export function AdminMidYear(props: {
                                 {c.id} {c.name}
                               </td>
                               <td>{c.before || <span className={styles.muted}>없음</span>}</td>
-                              <td>{c.after || <span className={styles.muted}>비움</span>}</td>
-                              <td>{SEN_KIND_TEXT[c.kind]}</td>
+                              <td>{c.after || <span className={styles.muted}>지움</span>}</td>
+                              <td>
+                                <span className={c.kind === 'clear' ? styles.badText : styles.okText}>{SEN_KIND_TEXT[c.kind]}</span>
+                              </td>
                             </tr>
                           ))}
                         </tbody>

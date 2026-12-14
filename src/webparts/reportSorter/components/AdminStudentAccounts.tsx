@@ -355,7 +355,8 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       }
       // 이 화면에서 받은 '계정 자세히'·반별 지급 명단·결과 시트를 올리기 양식 대신 올린 경우(지금 학년·반이 그대로라 막는다)
       const head = rows.slice(0, 30).find((r) => detectKind([r]) === 'student') || [];
-      if (head.some((h) => /^(확인할점|기본메일|처음비밀번호|받은확인|할일)/.test(String(h).replace(/[\s()]/g, '')))) {
+      // 머리글 이름이 'MS 계정'으로 바뀐 뒤의 시트와 예전에 받은 시트('계정(로그인 주소)')를 모두 알아본다
+      if (head.some((h) => /^(확인할점|기본메일|처음비밀번호|받은확인|할일|(ms)?계정로그인주소)/i.test(String(h).replace(/[\s()]/g, '')))) {
         setReadErr([`${f.name}: 이 시트는 '${FILLED_TEXT}'의 확인용 시트(계정 자세히·반별 지급 명단·결과)입니다. 첫 시트 '${UPLOAD_SHEET}'에 새 학년·반·번호를 채워 올려 주세요.`]);
         return;
       }
@@ -1213,7 +1214,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
                   <th style={nowrap}>학번</th>
                   <th style={nowrap}>이름</th>
                   <th style={nowrap}>할 일</th>
-                  <th>계정(지금 → 새)</th>
+                  <th>MS 계정(지금 → 새)</th>
                   <th>설명·직접 고르기</th>
                 </tr>
               </thead>

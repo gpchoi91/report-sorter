@@ -318,7 +318,7 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
                 이름<span className={styles.muted} style={{ display: 'block', fontSize: 11, fontWeight: 400 }}>(성 빼고)</span>
               </th>
               <th>표시 이름</th>
-              <th>계정 주소</th>
+              <th>MS 계정 주소</th>
               <th>직함</th>
               <th>사무실</th>
               <th>동아리</th>

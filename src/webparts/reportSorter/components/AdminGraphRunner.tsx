@@ -595,7 +595,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
 
           {saved && saved.runbookVersion !== GRAPH_RUNBOOK_VERSION && (
             <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
-              앱이 새 버전이 되어 실행 프로그램(v{GRAPH_RUNBOOK_VERSION})과 권한을 올려야 합니다. Azure 구독 소유자이면서 전역 관리자인 계정으로 위 &apos;자동 작업 다시 준비하기&apos;를 눌러 주세요. 그 전에는 새 기능(학사력 계정 바로 읽기 등)이 동작하지 않습니다.
+              실행기가 예전 버전입니다(v{saved.runbookVersion || '?'}). 앱이 새 버전이 되어 실행 프로그램(v{GRAPH_RUNBOOK_VERSION})과 권한을 올려야 합니다. Azure 구독 소유자이면서 전역 관리자인 계정으로 위 &apos;자동 작업 다시 준비하기&apos;를 눌러 주세요. 그 전에는 새 기능(학사력 계정 바로 읽기 등)이 동작하지 않습니다.
               {rosterMovedText && <div style={{ marginTop: 4 }}>{rosterMovedText}</div>}
             </MessageBar>
           )}

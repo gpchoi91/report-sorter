@@ -87,7 +87,7 @@ export function MyClassPassword({ ctx }: { ctx: IMyClassCtx }): React.ReactEleme
     <div>
       {askEl}
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        비밀번호를 잊은 학생의 계정 비밀번호를 학교에서 정한 비밀번호로 바꿉니다. 한 명만 골라도 되고, &apos;모두 고르기&apos;로 반 전체를 한 번에 바꿀 수도 있습니다. 바꿀 수 있는 것은 우리 반 학생 계정뿐입니다.
+        비밀번호를 잊은 학생의 MS 계정 비밀번호를 학교에서 정한 비밀번호로 바꿉니다. 한 명만 골라도 되고, &apos;모두 고르기&apos;로 반 전체를 한 번에 바꿀 수도 있습니다. 바꿀 수 있는 것은 우리 반 학생 계정뿐입니다.
       </p>
       {isTestEnv() && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline>
@@ -115,9 +115,9 @@ export function MyClassPassword({ ctx }: { ctx: IMyClassCtx }): React.ReactEleme
       )}
       <p className={styles.muted}>8자 이상, 대문자·소문자·숫자·기호 가운데 3가지 이상.</p>
       <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginTop: 4 } }}>
-        학생들의 SEN스쿨 계정(000@senedu.kr)은 여기서 바꾸지 않습니다. 학생이 직접{' '}
+        학생들의 센스쿨 계정(000@senedu.kr)은 여기서 바꾸지 않습니다. 학생이 직접{' '}
         <Link href="https://senedu.kr/" target="_blank" rel="noopener noreferrer">
-          SEN스쿨(senedu.kr)
+          센스쿨(senedu.kr)
         </Link>
         에 들어가 아이디 찾기와 비밀번호 재설정을 해 주세요.
       </MessageBar>

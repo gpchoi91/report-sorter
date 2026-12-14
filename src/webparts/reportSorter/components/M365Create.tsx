@@ -214,7 +214,7 @@ function NewStaffBox(p: ITabProps): React.ReactElement {
               <th>
                 표시 이름<span className={styles.muted} style={{ display: 'block', fontSize: 11, fontWeight: 400 }}>(비우면 성+이름으로 만듦)</span>
               </th>
-              <th>계정 주소</th>
+              <th>MS 계정 주소</th>
               {more && (
                 <>
                   <th>부서</th>

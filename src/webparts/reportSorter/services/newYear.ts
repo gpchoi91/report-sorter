@@ -806,13 +806,14 @@ export function keptClub(keep: IClubKeep | undefined, id: string, name: string):
  * 학번과 이름이 같은 학생의 지금 동아리를 그대로 남긴다. 빈 칸은 '아직 정하지 않음'이라
  * 전입생만 더해 다시 올려도 앱에서 넣은 동아리가 지워지지 않게 한다(일부러 빼려면 앱의 동아리 고치기에서).
  */
-export function studentRecords(list: INyStudent[], keepClubs?: IClubKeep, keepSen?: ISenKeep): INyRecord[] {
+export function studentRecords(list: INyStudent[], keepClubs?: IClubKeep, keepSen?: ISenKeep | ((s: INyStudent) => string)): INyRecord[] {
   return list
     .slice()
     .sort((a, b) => a.grade - b.grade || a.cls - b.cls || a.num - b.num)
     .map((s) => {
-      // 센스쿨 계정: 올린 칸이 비었으면 같은 학년도 같은 학번·이름 학생의 지금 값을 그대로(칸이 밀리지 않게 늘 known에 둔다)
-      const sen = s.senAccount || keptSen(keepSen, s.id, s.name);
+      // 센스쿨 계정: 올린 칸이 비었으면 지금 '학생' 시트 값을 이어받는다(칸이 밀리지 않게 늘 known에 둔다).
+      // keepSen이 함수면 planSenCarry가 정한 값(다른 학년도: MS 계정, 이름+생년월일), 표면 같은 학번·이름 학생의 값
+      const sen = s.senAccount || (typeof keepSen === 'function' ? keepSen(s) : keptSen(keepSen, s.id, s.name));
       const known: INyRecord['known'] = { id: s.id, grade: s.grade, cls: s.cls, num: s.num, name: s.name, email: s.email || '', sen };
       if (s.club) known.club = s.club;
       else {
@@ -843,12 +844,83 @@ export function senInStudentSheet(rows: string[][]): ISenKeep {
   return out;
 }
 
+export interface ISenCarry {
+  /** 올린 학생 → 이어받은 센스쿨 계정(올린 칸이 비었을 때만 쓴다) */
+  senOf: (s: INyStudent) => string;
+  /** 올린 칸이 비었는데 지금 값을 이어받은 학생 수 */
+  carried: number;
+  /** 지금 시트에 센스쿨 계정이 있는데 새 명단에서 그 학생을 찾지 못해 비워지는 학생 수 */
+  dropped: number;
+  /** 지금 시트에 센스쿨 계정이 하나라도 있는지 */
+  any: boolean;
+}
+
+/**
+ * 새 학년도 바꾸기에서 지금 '학생' 시트(curRows)의 센스쿨 계정을 올린 명단(list)으로 이어받는다.
+ * 학번은 해가 바뀌면 달라지므로 다른 학년도면 MS 계정(학년도가 바뀌어도 그대로)으로 같은 학생을 찾고,
+ * 없으면 두 쪽에 모두 생년월일이 있을 때 이름+생년월일로 찾는다. 같은 학년도면 학번·이름을 먼저 본다.
+ * 후보가 둘 이상이면 이어받지 않고 비운다(엉뚱한 학생에게 넘어가지 않게).
+ */
+export function planSenCarry(curRows: string[][] | undefined, list: INyStudent[], sameYear: boolean): ISenCarry {
+  const cur = curRows ? readStudents(curRows).list : [];
+  const sq = (v: string | undefined): string => String(v || '').replace(/\s/g, '');
+  const lower = (v: string | undefined): string => String(v || '').trim().toLowerCase();
+  const by: { [k: string]: number[] } = {};
+  const add = (k: string, i: number): void => {
+    (by[k] = by[k] || []).push(i);
+  };
+  cur.forEach((c, i) => {
+    if (sameYear) add(`i:${c.id}|${sq(c.name)}`, i);
+    if (c.email) add(`e:${lower(c.email)}`, i);
+    if (c.birth && c.name) add(`b:${sq(c.name)}|${c.birth}`, i);
+  });
+  const one = (k: string): number => (by[k] && by[k].length === 1 ? by[k][0] : -1);
+  const used: { [i: number]: true } = {};
+  const got: { [row: number]: string } = {};
+  let carried = 0;
+  list.forEach((s) => {
+    let i = sameYear ? one(`i:${s.id}|${sq(s.name)}`) : -1;
+    if (i < 0 && s.email) i = one(`e:${lower(s.email)}`);
+    if (i < 0 && s.birth && s.name) i = one(`b:${sq(s.name)}|${s.birth}`);
+    if (i < 0) return;
+    used[i] = true;
+    if (!s.senAccount && cur[i].senAccount) {
+      got[s.row] = cur[i].senAccount as string;
+      carried++;
+    }
+  });
+  const withSen = cur.map((c, i) => (c.senAccount ? i : -1)).filter((i) => i >= 0);
+  return {
+    senOf: (s) => got[s.row] || '',
+    carried,
+    dropped: withSen.filter((i) => !used[i]).length,
+    any: withSen.length > 0
+  };
+}
+
+/** 미리 보기 줄(지금 시트에 센스쿨 계정이 하나도 없으면 undefined) */
+export function senCarryText(c: ISenCarry): string | undefined {
+  if (!c.any) return undefined;
+  const tail = c.dropped ? ' 비워지는 학생은 새 명단에서 MS 계정(또는 이름과 생년월일)으로 찾지 못한 학생이고 졸업생도 여기에 셉니다.' : '';
+  return `센스쿨 계정 ${c.carried}명 이어받음, ${c.dropped}명 비워짐.${tail}`;
+}
+
 /**
  * 학번과 센스쿨 계정만 있는 시트(학기 중 다시 올리기, 3월에 받은 SEN스쿨 아이디)의 머리글 줄(없으면 -1).
  * 이름·학년·반·번호·MS 계정은 함께 있어도 되고, 생년월일·전화·동아리가 있으면 이 모양으로 보지 않는다.
  */
 export function senSheetHeader(rows: string[][]): number {
   return headerRow(rows, (h) => has(h, 'id') && has(h, 'sen') && !has(h, 'birth') && !has(h, 'phone') && !has(h, 'parentPhone') && !has(h, 'club') && !hasAll(h, ['개설강의실']));
+}
+
+/** 학번과 센스쿨 계정 열이 함께 있는 머리글 줄(다른 열이 있어도 됨, 없으면 -1). '학생' 시트 속 센스쿨 계정 열을 찾을 때 쓴다 */
+export function senColumnHeader(rows: string[][]): number {
+  return headerRow(rows, (h) => has(h, 'id') && has(h, 'sen'));
+}
+
+/** 앞 30줄 가운데 센스쿨 계정 머리글이 있는 줄이 있는지 */
+export function hasSenColumn(rows: string[][]): boolean {
+  return headerRow(rows, (h) => has(h, 'sen')) >= 0;
 }
 
 /** members(학번·이름·동아리) → IClubKeep(동아리가 있는 학생만) */
@@ -1072,7 +1144,7 @@ export function enrollTerm(rows: string[][]): string | undefined {
 // ---------------- 우리 반(학생 상세·동아리) 파일 ----------------
 
 export const DETAIL_FOLDER = '우리 반';
-export const DETAIL_HEADERS = ['학년', '반', '번호', '이름', '학번', '계정', '생년월일', '학생 전화', '보호자 전화', '비고'];
+export const DETAIL_HEADERS = ['학년', '반', '번호', '이름', '학번', 'MS 계정', '생년월일', '학생 전화', '보호자 전화', '비고'];
 /** 2.2 이전 한 파일 모양(옛 양식으로 올려도 읽음) */
 export const CLUB_HEADERS = ['학번', '이름', '동아리명', '지도 교사', '지도 교사 이메일'];
 export const CLUB_LIST_HEADERS = ['동아리명', '담당 교사', '담당 교사 이메일', '수업 위치'];

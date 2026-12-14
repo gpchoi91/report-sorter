@@ -126,6 +126,7 @@ import { AdminYearChecklist } from './AdminYearChecklist';
 import { NewYearTab } from './AdminNewYear';
 import { AdminAccounts } from './AdminAccounts';
 import { AdminGraphRunner, useAuWantAutoSync } from './AdminGraphRunner';
+import { ITaskConfig, TASK_FILE, cleanTaskConfig, oldRunnerText } from '../services/graphRunner';
 import { AdminAcademic } from './AdminAcademic';
 import { AdminStudentAccounts } from './AdminStudentAccounts';
 /** 선택 칸 글자가 잘리지 않게(줄바꿈) */
@@ -199,6 +200,31 @@ function when(iso?: string): string {
   return shortStamp(d);
 }
 
+/** 저장된 실행기가 예전 버전이면 관리 첫 화면 맨 위에 알린다(실행기 탭을 열지 않아도 보이게, 검토 5회차 F5) */
+function OldRunnerBar(props: IProps & { go: () => void }): React.ReactElement | null {
+  const [text, setText] = React.useState<string | undefined>();
+  React.useEffect(() => {
+    let live = true;
+    readJson<ITaskConfig>(props.graph, props.data.settingsLoc, TASK_FILE)
+      .then((t) => live && setText(t ? oldRunnerText(cleanTaskConfig(t)) : undefined))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [props.graph, props.data.settingsLoc]);
+  if (!text) return null;
+  return (
+    <MessageBar
+      messageBarType={MessageBarType.warning}
+      isMultiline
+      styles={{ root: { marginBottom: 8 } }}
+      actions={<DefaultButton text="실행기 자동 작업 열기" onClick={props.go} />}
+    >
+      {text}
+    </MessageBar>
+  );
+}
+
 export function AdminView(props: IProps): React.ReactElement {
   const firstTab = useFirstTab('admin') as Tab;
   const [tab, setTab] = React.useState<Tab>(firstTab);
@@ -224,6 +250,7 @@ export function AdminView(props: IProps): React.ReactElement {
           이메일 없는 관리자 항목 {bareAdmins.length}개({bareAdmins.map((p) => p.name).join(', ')})는 이메일이 없어 관리자로 적용되지 않습니다. 담당자·권한 탭의 관리자 &apos;바꾸기&apos;에서 목록으로 다시 지정해 주세요.
         </MessageBar>
       )}
+      <OldRunnerBar {...props} go={() => setTab('runnerTasks')} />
       <FeaturePivot
         feature="admin"
         selected={tab}

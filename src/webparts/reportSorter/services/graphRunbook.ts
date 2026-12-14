@@ -234,6 +234,54 @@ function Read-JsonFile([string]$folderId, [string]$name) {
   return @{ missing = $false; by = $by; appOnly = $appOnly; body = $obj; at = [string]$m.b.lastModifiedDateTime }
 }
 
+# Run history carried from the last result file. Runners before v14 read that UTF-8 file as ISO-8859-1 and
+# saved it again, so Korean names in old entries look like runs of accented Latin letters. Turn each run of Latin-1 / Windows-1252
+# letters back into bytes and keep it only when it reads as strict UTF-8, again until nothing changes (at most 20).
+# Done once: the saved result carries textFixed = true, and later runs leave the history alone.
+$script:cp1252 = @{ 0x20AC = 0x80; 0x201A = 0x82; 0x0192 = 0x83; 0x201E = 0x84; 0x2026 = 0x85; 0x2020 = 0x86; 0x2021 = 0x87; 0x02C6 = 0x88; 0x2030 = 0x89; 0x0160 = 0x8A; 0x2039 = 0x8B; 0x0152 = 0x8C; 0x017D = 0x8E; 0x2018 = 0x91; 0x2019 = 0x92; 0x201C = 0x93; 0x201D = 0x94; 0x2022 = 0x95; 0x2013 = 0x96; 0x2014 = 0x97; 0x02DC = 0x98; 0x2122 = 0x99; 0x0161 = 0x9A; 0x203A = 0x9B; 0x0153 = 0x9C; 0x017E = 0x9E; 0x0178 = 0x9F }
+$script:mojiRun = '[\u0080-\u00FF\u20AC\u201A\u0192\u201E\u2026\u2020\u2021\u02C6\u2030\u0160\u2039\u0152\u017D\u2018\u2019\u201C\u201D\u2022\u2013\u2014\u02DC\u2122\u0161\u203A\u0153\u017E\u0178]+'
+$script:utf8Strict = New-Object System.Text.UTF8Encoding($false, $true)
+function Fix-Run([string]$run) {
+  $bytes = New-Object byte[] $run.Length
+  for ($k = 0; $k -lt $run.Length; $k++) {
+    $c = [int][char]$run[$k]
+    if ($c -ge 0x80 -and $c -le 0xFF) { $bytes[$k] = [byte]$c }
+    elseif ($script:cp1252.ContainsKey($c)) { $bytes[$k] = [byte]$script:cp1252[$c] }
+    else { return $run }
+  }
+  try { return $script:utf8Strict.GetString($bytes) } catch { return $run }
+}
+function Fix-Text([string]$s) {
+  if (-not $s -or $s -notmatch '[\u0080-\u00FF]') { return $s }
+  $cur = $s
+  $eval = [System.Text.RegularExpressions.MatchEvaluator]{ param($m) Fix-Run $m.Value }
+  for ($i = 0; $i -lt 20; $i++) {
+    $next = [regex]::Replace($cur, $script:mojiRun, $eval)
+    if ($next -ceq $cur) { break }
+    $cur = $next
+  }
+  return $cur
+}
+function Fix-Deep($v) {
+  if ($null -eq $v) { return $null }
+  if ($v -is [string]) { return (Fix-Text $v) }
+  if ($v -is [System.Collections.IDictionary]) { foreach ($k in @($v.Keys)) { $v[$k] = Fix-Deep $v[$k] }; return $v }
+  if ($v -is [System.Management.Automation.PSCustomObject]) { foreach ($p in @($v.PSObject.Properties)) { $p.Value = Fix-Deep $p.Value }; return $v }
+  if ($v -is [System.Collections.IEnumerable]) { $out = New-Object System.Collections.ArrayList; foreach ($x in $v) { [void]$out.Add((Fix-Deep $x)) }; return ,$out.ToArray() }
+  return $v
+}
+# the history array of a result file body, repaired once (see above)
+function Prev-History($body) {
+  $out = New-Object System.Collections.ArrayList
+  $fix = ($body.textFixed -ne $true)
+  foreach ($x in @($body.history)) {
+    $y = $x
+    if ($fix) { try { $y = Fix-Deep $x } catch { $y = $x } }
+    [void]$out.Add($y)
+  }
+  return ,$out.ToArray()
+}
+
 function Write-JsonFile([string]$folderId, [string]$name, $obj) {
   $json = $obj | ConvertTo-Json -Depth 10 -Compress
   # UTF-8 bytes with the charset named, so readers do not guess another encoding
@@ -936,7 +984,7 @@ function Task-Duty($inp) {
   if ($changes.Count -gt 0) { [void]$hist.Add(@{ at = (IsoNow); changes = $changes.ToArray() }) }
   try {
     $prev = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + 'duty.json')
-    if (-not $prev.missing -and $prev.appOnly -and $prev.body.history) { foreach ($h in @($prev.body.history)) { if ($h -and $hist.Count -lt 30) { [void]$hist.Add($h) } } }
+    if (-not $prev.missing -and $prev.appOnly -and $prev.body.history) { foreach ($h in (Prev-History $prev.body)) { if ($h -and $hist.Count -lt 30) { [void]$hist.Add($h) } } }
   } catch { [void]$hist.Add(@{ at = (IsoNow); note = 'history unreadable' }) }
   return @{ ok = ($kindErrors.Count -eq 0); kinds = ($work.Count + $kindErrors.Count + @($skipped | Where-Object { $_.why -eq 'no file' }).Count); changes = $changes.ToArray(); skipped = $skipped.ToArray(); kindErrors = $kindErrors.ToArray(); held = $held.ToArray(); unresolved = $unres.ToArray(); history = $hist.ToArray() }
 }
@@ -1231,7 +1279,7 @@ function Task-Roster($inp) {
   if ($done.Count -gt 0 -or $gone.Count -gt 0) { [void]$hist.Add(@{ at = (IsoNow); added = $done.ToArray(); removed = $gone.ToArray() }) }
   try {
     $prev = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + 'roster.json')
-    if (-not $prev.missing -and $prev.appOnly -and $prev.body.history) { foreach ($h in @($prev.body.history)) { if ($h -and $hist.Count -lt 30) { [void]$hist.Add($h) } } }
+    if (-not $prev.missing -and $prev.appOnly -and $prev.body.history) { foreach ($h in (Prev-History $prev.body)) { if ($h -and $hist.Count -lt 30) { [void]$hist.Add($h) } } }
   } catch { }
   return @{ ok = ($failed.Count -eq 0); year = $year; added = $done.ToArray(); removed = $gone.ToArray(); noAccount = $noAcct.ToArray(); failed = $failed.ToArray(); kept = $kept; future = $future; unlocked = ($null -ne $lock); relockFailed = (-not $relocked); history = $hist.ToArray() }
 }
@@ -1417,8 +1465,10 @@ function Main() {
     try { $old = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + 'graduates.json'); if (-not $old.missing -and $old.appOnly -and $old.body.items) { $res.items = $old.body.items } } catch { }
   }
   if (($Task -eq 'duty' -or $Task -eq 'roster') -and $null -eq $res.history) {
-    try { $old = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + $Task + '.json'); if (-not $old.missing -and $old.appOnly -and $old.body.history) { $res.history = @($old.body.history) } } catch { }
+    try { $old = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + $Task + '.json'); if (-not $old.missing -and $old.appOnly -and $old.body.history) { $res.history = Prev-History $old.body } } catch { }
   }
+  # the history saved with this result is proper UTF-8 now (Prev-History repaired it), so later runs skip the repair
+  if ($Task -eq 'duty' -or $Task -eq 'roster') { $res.textFixed = $true }
   if ($Task -ne 'center' -and $Task -ne 'check') { Save-Result $Task $res }
   # the log stays in the result file; the job output carries only this run
   if (($Task -eq 'duty' -or $Task -eq 'roster') -and $res.history) { $res.Remove('history') }

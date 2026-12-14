@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField, Link } from '@fluentui/react';
 import { AppComboBox } from './Combo';
+import { BLANK_CELL } from '../services/accountCells';
 import styles from './ReportSorter.module.scss';
 import { DEFAULT_CONFIG, FILE_LABEL, IAppConfig, IAppData, fileLink, myClasses, yearBlankWarning } from '../services/config';
 import { EnrollmentStore, isNoYearSheet } from '../services/enrollment';
@@ -715,10 +716,10 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
                   <td>{s.num}</td>
                   <td>
                     <b>{s.name}</b>
-                    {s.noRoster && !s.staleOf && !s.joined && !s.coming && <span className={styles.subLine}>계정 명단에 없음</span>}
+                    {s.noRoster && !s.staleOf && !s.joined && !s.coming && <span className={styles.subLine}>학생 명단에 없음</span>}
                     {s.acctFound && <span className={styles.subLine}>명단엔 없어 학교 계정에서 찾음</span>}
                     <RosterTag s={s} />
-                    {s.staleOf && <span className={styles.subLine}>상세 파일에만 있음(같은 학번 계정 명단 이름: {s.staleOf})</span>}
+                    {s.staleOf && <span className={styles.subLine}>상세 파일에만 있음(같은 학번 학생 명단 이름: {s.staleOf})</span>}
                     {s.mismatch && <span className={styles.subLine}>상세 파일 이름이 {s.mismatch}이라 정보를 붙이지 않았습니다</span>}
                     {/* 휴대폰에서는 숨긴 칸(동아리·비고)을 이름 아래에 */}
                     <span className={`${styles.showSm} ${styles.subLine}`}>{[clubOf(s.id, true), s.note].filter((x) => !!x).join(' · ')}</span>
@@ -726,7 +727,7 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
                   <td className={styles.hideSm} style={{ overflowWrap: 'anywhere' }}>
                     {s.email || <span className={styles.muted}>—</span>}
                   </td>
-                  {anySen && <td className={styles.hideSm}>{s.senAccount || ''}</td>}
+                  {anySen && <td className={styles.hideSm}>{s.senAccount || <span className={styles.muted}>{BLANK_CELL}</span>}</td>}
                   {has && <td>{s.birth || <span className={styles.muted}>—</span>}</td>}
                   {has && <td style={{ whiteSpace: 'nowrap' }}>{s.phone ? <a href={telHref(s.phone)}>{s.phone}</a> : <span className={styles.muted}>—</span>}</td>}
                   {has && (
@@ -867,8 +868,9 @@ function AddStudent(props: { ctx: IMyClassCtx; onClose: () => void; onSaved: (ms
         </p>
       )}
       <TextField label="이름" value={name} onChange={(_, v) => setName((v || '').slice(0, 20))} />
-      <TextField label="학생 계정(선택)" value={email} onChange={(_, v) => setEmail((v || '').trim())} placeholder="학교 계정 메일 주소" />
-      {badMail && <p className={styles.badText}>계정 모양이 아닙니다.</p>}
+      <TextField label="MS 계정(선택)" value={email} onChange={(_, v) => setEmail((v || '').trim())} placeholder="학교 Microsoft 365 메일 주소" />
+      {badMail && <p className={styles.badText}>MS 계정 주소 모양이 아닙니다.</p>}
+      <p className={styles.muted}>센스쿨 계정은 관리자가 학기 중 다시 올리기로 넣습니다.</p>
     </Sheet>
   );
 }
@@ -935,6 +937,8 @@ function EditStudent(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =>
           {err}
         </MessageBar>
       )}
+      <TextField label="MS 계정" value={s.email || BLANK_CELL} readOnly borderless />
+      {!!s.senAccount && <TextField label="센스쿨 계정" value={s.senAccount} readOnly borderless />}
       <TextField label="학생 전화" value={phone} onChange={(_, v) => setPhone(v || '')} placeholder="010-0000-0000" />
       <TextField label="보호자 전화" value={parent} onChange={(_, v) => setParent(v || '')} placeholder="010-0000-0000" />
       <TextField label="비고" value={note} onChange={(_, v) => setNote((v || '').slice(0, 200))} multiline autoAdjustHeight />
@@ -953,7 +957,7 @@ function EditStudent(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =>
           보통은 학적변동 엑셀의 전입·전출을 따릅니다. 엑셀에 아직 없거나 잘못 적혀 있을 때만 직접 정해 주세요. 빠진 학생은 출결 알림·채팅 받는 사람에서 빠집니다.
         </p>
       </div>
-      <p className={styles.muted}>생년월일·계정은 관리자가 올린 명단을 따릅니다.</p>
+      <p className={styles.muted}>MS 계정·센스쿨 계정·생년월일은 관리자가 올린 명단을 따릅니다.</p>
     </Sheet>
   );
 }

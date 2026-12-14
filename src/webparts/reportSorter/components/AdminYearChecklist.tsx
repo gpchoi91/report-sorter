@@ -243,7 +243,7 @@ export function AdminYearChecklist(props: IProps): React.ReactElement {
           { label: '앱 설정 폴더', value: data.settingsLoc.webUrl || '⚙️ 관리 › 파일·연결에서 확인' },
           { label: '보고서 저장 위치', value: `SharePoint 문서 › ${config.rootFolder} › {학년도} › {학년반(담임)} › {활동명} (학년도 폴더는 3월에 저절로 바뀜)` },
           { label: '학교 자료 폴더', value: `SharePoint 문서 › ${DATA_FOLDER}: 학생 통합 자료·선생님 통합 자료(운영). 테스트 주소는 같은 이름 뒤에 (테스트)가 붙은 폴더의 복사본. 지도별 당번표 세 파일은 ${APP_ROOT_FOLDER} 바로 아래 지금 자리 그대로. 예전 명단·시간표 파일은 그 자리에 그대로 두고 앱과 연결하지 않음(읽지도 쓰지도 않음). 그래서 통합 자료가 깨지면 모든 선생님 앱이 멈춥니다` },
-          { label: '학생 시트 열', value: '학번·학년·반·번호·이름·MS 계정(26_학번@daejin.sen.hs.kr 형식)·센스쿨 계정(학기 초에 받은 SEN스쿨 아이디, 없으면 빈칸, 비밀번호는 적지 않음)·동아리·비고' },
+          { label: '학생 시트 열', value: '학번·학년·반·번호·이름·MS 계정(입학년도 두 자리_학번@daejin.sen.hs.kr 형식)·센스쿨 계정(학기 초에 받은 센스쿨 아이디, 없으면 빈칸, 비밀번호는 적지 않음)·동아리·비고' },
           { label: '폴더 권한', value: '01. 학교 자료·01. 학교 자료(테스트): 상속을 끊고 선생님 그룹 읽기, 관리자와 M365 담당자 편집. 지도 당번표 파일은 지금 권한 그대로' },
           { label: '소스와 배포', value: 'GitHub 저장소 gpchoi91/report-sorter. main에 올리면 테스트 주소에 반영, 운영은 GitHub › Actions › ‘운영 배포 / 되돌리기’로 올리고 되돌림. API(피클 연결)는 그 뒤 Actions › ‘API 서버(피클 연결)’를 production으로 돌려 같은 운영 버전 커밋으로 올림(시험은 내 컴퓨터에서 RS_APP_ENV=test)' },
           { label: '기본 관리자(잠김 대비)', value: `소스 config.ts의 feedbackEmail(${config.feedbackEmail || '없음'}). 관리자 목록이 비면 이 계정이 관리자가 됩니다` },

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { DefaultButton, IconButton, MessageBar, MessageBarType, SearchBox } from '@fluentui/react';
+import { accountCell, courseListHead, senCopy, showSenColumn } from '../services/accountCells';
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph } from '../services/graph';
@@ -752,6 +753,9 @@ function CourseDetail(props: {
 }): React.ReactElement {
   const { c } = props;
   const emails = c.students.filter((s) => s.email).map((s) => s.email!);
+  // 센스쿨 계정: 한 학생이라도 있을 때만 열과 복사 단추를 둔다
+  const anySen = showSenColumn(c.students);
+  const senCp = senCopy(c.students);
   const byClass: { [cls: number]: number } = {};
   c.students.forEach((s) => (byClass[s.cls] = (byClass[s.cls] || 0) + 1));
   const name = `${c.subject} (${courseLabel(c)})`;
@@ -798,6 +802,7 @@ function CourseDetail(props: {
               )
             }
           />
+          {senCp && <DefaultButton iconProps={{ iconName: 'Copy' }} text="센스쿨 계정 복사" onClick={() => props.copy(`${name} 센스쿨 계정`, senCp.text, senCp.done)} />}
         </div>
       </div>
       <div className={styles.classMix}>
@@ -816,11 +821,9 @@ function CourseDetail(props: {
         <table className={styles.table}>
           <thead>
             <tr>
-              <th>#</th>
-              <th>학번</th>
-              <th>이름</th>
-              <th>MS 계정</th>
-              {c.students.some((s) => !!s.senAccount) && <th>센스쿨 계정</th>}
+              {courseListHead(c.students).map((h) => (
+                <th key={h}>{h}</th>
+              ))}
             </tr>
           </thead>
           <tbody>
@@ -833,8 +836,8 @@ function CourseDetail(props: {
                     {s.name}
                   </button>
                 </td>
-                <td className={styles.muted}>{s.email || '—'}</td>
-                {c.students.some((x) => !!x.senAccount) && <td className={styles.muted}>{s.senAccount || ''}</td>}
+                <td className={styles.muted}>{accountCell(s.email)}</td>
+                {anySen && <td className={styles.muted}>{accountCell(s.senAccount)}</td>}
               </tr>
             ))}
           </tbody>

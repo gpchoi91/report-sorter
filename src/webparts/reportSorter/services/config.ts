@@ -807,7 +807,10 @@ export async function resolveConfiguredFile(
 ): Promise<IConfiguredItem> {
   const place = configuredFilePlace(cfg, data.settings, kind, linkOverride);
   if (place.how === 'link') {
-    const it = await graph.resolveShare(place.link);
+    const it = await graph.resolveShare(place.link).catch((e) => {
+      if (kind !== 'enroll' && isStatus(e, 404)) throw missingDataError(kind, '관리 › 파일·연결에 넣은 링크');
+      throw e;
+    });
     // 옛 파일이 연결되어 있으면 내용을 받지 않고 '연결 안 됨'으로 본다
     if (kind !== 'enroll' && isLegacyFile(it.name, it.parentPath)) throw new Error(legacyLinkedText(kind));
     return { driveId: it.driveId, id: it.id, webUrl: it.webUrl, name: it.name, how: 'link' };
@@ -827,8 +830,28 @@ export async function resolveConfiguredFile(
   if (place.how === 'none') throw new Error(`${FILE_LABEL[kind]} 링크가 없습니다. 관리 › 파일·연결에서 연결해 주세요.`);
   if (isLegacyFile(place.path.slice(place.path.lastIndexOf('/') + 1), place.path.slice(0, Math.max(0, place.path.lastIndexOf('/'))))) throw new Error(legacyLinkedText(kind));
   const it = await graph.getItemByPath(data.rosterDriveId, place.path);
-  if (!it) throw new Error(`${FILE_LABEL[kind]} 파일을 찾지 못했습니다(${place.path}).`);
+  if (!it) throw missingDataError(kind, `기본 경로: ${place.path}`, dirOf(place.path));
   return { driveId: data.rosterDriveId, id: it.id, webUrl: it.webUrl, name: it.name, how: 'path', path: place.path };
+}
+
+/**
+ * 학생·선생님 통합 자료를 찾지 못했을 때(404) 알림: 찾아본 경로(또는 링크)와, 선생님만 이 문구를 볼 때 확인할 폴더 권한.
+ * 관리자는 열리는데 일반 교사만 404를 받으면 대개 그 폴더에 선생님 그룹 읽기 권한이 없는 것이다(검토 5회차 F7).
+ * 상태 번호 404는 그대로 두어 다른 곳의 '없음' 판단이 바뀌지 않게 한다
+ */
+export function missingDataError(kind: FileKind, where: string, folder?: string): Error {
+  const dir = folder || (isTestEnv() ? TEST_DATA_FOLDER : DATA_FOLDER);
+  const name = dir.slice(dir.lastIndexOf('/') + 1);
+  const e = new Error(
+    `${FILE_LABEL[kind]} 파일을 찾지 못했습니다(${where}). 관리자는 열리는데 선생님만 이 문구가 보이면 '${name}' 폴더의 선생님 그룹 읽기 권한을 확인해 주세요.`
+  ) as Error & { status: number; plain: boolean };
+  e.status = 404;
+  e.plain = true;
+  return e;
+}
+
+function dirOf(path: string): string {
+  return path.slice(0, Math.max(0, path.lastIndexOf('/')));
 }
 
 /** 설정된 파일 내려받기: 공유 링크가 있으면 링크로, 없으면 기본 경로로(resolveConfiguredFile과 같은 규칙) */
@@ -842,7 +865,13 @@ export async function openConfiguredFile(
   const place = configuredFilePlace(cfg, data.settings, kind, linkOverride);
   if (place.how === 'path') {
     if (isLegacyFile(place.path.slice(place.path.lastIndexOf('/') + 1), place.path.slice(0, Math.max(0, place.path.lastIndexOf('/'))))) throw new Error(legacyLinkedText(kind));
-    const buf = await graph.download(data.rosterDriveId, place.path);
+    let buf: ArrayBuffer;
+    try {
+      buf = await graph.download(data.rosterDriveId, place.path);
+    } catch (e) {
+      if (kind !== 'enroll' && isStatus(e, 404)) throw missingDataError(kind, `기본 경로: ${place.path}`, dirOf(place.path));
+      throw e;
+    }
     const item = await graph.getItemByPath(data.rosterDriveId, place.path).catch(() => undefined);
     return { buf, webUrl: item && item.webUrl };
   }

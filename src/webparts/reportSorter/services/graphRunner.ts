@@ -266,6 +266,23 @@ const cleanMails = (xs: unknown): string[] =>
   Array.from(new Set((Array.isArray(xs) ? xs : []).map(lower).filter((m) => /^[^@\s]+@[^@\s]+$/.test(m)))).sort();
 
 /** 저장된 값 다듬기(모르는 값은 기본값, 꺼짐) */
+/**
+ * 저장된 실행기 설정의 실행 프로그램이 지금 앱보다 예전 버전이면 알림 글(자동 작업이 하나라도 켜져 있을 때만, 아니면 undefined).
+ * 관리 첫 화면과 실행기 자동 작업 탭에 같은 글을 보인다(검토 5회차 F5)
+ */
+export function oldRunnerText(saved: ITaskConfig | undefined, current: number = GRAPH_RUNBOOK_VERSION): string | undefined {
+  if (!saved || !saved.features) return undefined;
+  const keys = Object.keys(saved.features) as TaskKey[];
+  if (!keys.some((k) => !!saved.features[k] && saved.features[k].on)) return undefined;
+  const v = saved.runbookVersion || 0;
+  if (v >= current) return undefined;
+  const roster = !!saved.features.roster && saved.features.roster.on;
+  return (
+    `실행기가 예전 버전입니다(${v ? `v${v}` : '버전 모름'}, 지금 앱은 v${current}). Azure 구독 소유자가 관리 › 실행기 자동 작업에서 '자동 작업 다시 준비하기'를 누르고 저장해 주세요.` +
+    (roster ? ' 학생 명단 맞추기는 먼저 끄고 저장한 뒤, 다시 준비하고 나서 켭니다.' : '')
+  );
+}
+
 export function cleanTaskConfig(x: unknown): ITaskConfig {
   const o = (x && typeof x === 'object' ? x : {}) as Partial<ITaskConfig>;
   const f = (o.features || {}) as { [k: string]: unknown };

@@ -1,6 +1,6 @@
 import { loadWorkbook, sheetToRows } from './excelSplit';
 import { CLUB_LIST_SHEET, CLUB_MEMBER_SHEET, CLUB_SHEET, DETAIL_SHEET, IClubInfo, IClubRow, IStudentDetail, clubKey, parseClubList, parseClubs, parseStudentDetails } from './myClass';
-import { colOf, detectKind, senSheetHeader, targetHeader } from './newYear';
+import { colOf, detectKind, hasSenColumn, senColumnHeader, senSheetHeader, targetHeader } from './newYear';
 import { splitClubCell } from './roster';
 
 /**
@@ -95,15 +95,25 @@ export function midUploadFromSheets(sheets: { file: string; sheet: string; rows:
     const where = `${s.file} › ${s.sheet}`;
     const name = s.sheet.trim();
     const hasRows = s.rows.filter((r) => r.some((v) => String(v || '').trim())).length > 1;
-    // 학번·센스쿨 계정 시트는 학생 정보보다 먼저 본다(학번·이름·센스쿨 계정만 있어도 학생 정보로 읽지 않게)
-    if (name === SEN_SHEET || senSheetHeader(s.rows) >= 0) {
-      if (!hasRows) continue;
-      const r = readSenRows(s.rows);
+    /** 이 시트의 센스쿨 계정 열을 읽어 out.sen에 더한다(학번 열이 없으면 읽지 않았다고 알림) */
+    const takeSen = (header?: number): void => {
+      const h = header === undefined ? senColumnHeader(s.rows) : header;
+      if (h < 0) {
+        out.warnings.push(`${where}: 센스쿨 계정 열은 학번 열이 없어 읽지 않았습니다. 학번 열을 더하거나 학번·센스쿨 계정 두 칸만 있는 '${SEN_SHEET}' 시트에 적어 주세요.`);
+        return;
+      }
+      const r = readSenRows(s.rows, h);
       out.warnings.push(...r.warnings.map((w) => `${where}: ${w}`));
       if (r.list.length) {
         out.sen.push(...r.list);
         out.used.push(`${where}: 센스쿨 계정 ${r.list.length}명`);
       }
+    };
+    // '학생' 시트는 늘 학생 정보로 읽는다(센스쿨 계정 열이 있으면 그 열도 읽음, 검토 5회차 F2).
+    // 다른 이름의 학번·센스쿨 계정 시트는 학생 정보보다 먼저 본다(학번·이름·센스쿨 계정만 있어도 학생 정보로 읽지 않게)
+    if (name !== DETAIL_SHEET && (name === SEN_SHEET || senSheetHeader(s.rows) >= 0)) {
+      if (!hasRows) continue;
+      takeSen(name === SEN_SHEET ? senColumnHeader(s.rows) : senSheetHeader(s.rows));
       continue;
     }
     const auto = detectKind(s.rows);
@@ -118,13 +128,20 @@ export function midUploadFromSheets(sheets: { file: string; sheet: string; rows:
               ? 'detail'
               : undefined;
     const hasData = hasRows;
+    const senCol = hasData && hasSenColumn(s.rows);
     if (!kind) {
       if (hasData && (auto === 'course' || auto === 'homeroom')) other.push(where);
+      else if (senCol) takeSen();
       continue;
     }
     if (!hasData) continue;
+    // 학생 정보 시트가 아닌데 센스쿨 계정 열이 있으면 읽지 않았다고 알린다(말없이 버리지 않게)
+    if (senCol && kind !== 'detail')
+      out.warnings.push(`${where}: 이 시트의 센스쿨 계정 열은 읽지 않았습니다. 학번·센스쿨 계정 두 칸만 있는 '${SEN_SHEET}' 시트나 '${DETAIL_SHEET}' 시트에 적어 주세요.`);
     try {
       if (kind === 'detail') {
+        // 센스쿨 계정 열은 학생 정보와 따로 학생 통합 자료 '학생' 시트 칸으로 간다(학생 정보 줄이 없어도 읽음)
+        if (senCol) takeSen();
         const r = parseStudentDetails(s.rows);
         if (!r.list.length) continue;
         out.details.push(...r.list);
@@ -197,8 +214,8 @@ export interface ISenRow {
  * 학번·센스쿨 계정 시트 읽기. 비운 칸은 '그대로 둠'이라 넣지 않고, '지움'은 지우기로 읽는다.
  * 비밀번호 같은 열이 있어도 읽지 않는다(앱은 아이디만 둔다).
  */
-export function readSenRows(rows: string[][]): { list: ISenRow[]; warnings: string[] } {
-  const h = senSheetHeader(rows);
+export function readSenRows(rows: string[][], header?: number): { list: ISenRow[]; warnings: string[] } {
+  const h = header === undefined ? senSheetHeader(rows) : header;
   const warnings: string[] = [];
   if (h < 0) return { list: [], warnings: ["'학번'과 '센스쿨 계정' 머리글을 찾지 못해 건너뛰었습니다."] };
   const H = rows[h];
@@ -207,6 +224,7 @@ export function readSenRows(rows: string[][]): { list: ISenRow[]; warnings: stri
     warnings.push('비밀번호 열은 읽지 않았습니다. 파일에서 그 열을 지우고, 비밀번호는 어디에도 적지 않습니다.');
   const list: ISenRow[] = [];
   const bad: number[] = [];
+  const odd: string[] = [];
   for (let r = h + 1; r < rows.length; r++) {
     const row = rows[r] || [];
     const at = (i: number): string => (i >= 0 ? String(row[i] === undefined || row[i] === null ? '' : row[i]).trim() : '');
@@ -219,15 +237,33 @@ export function readSenRows(rows: string[][]): { list: ISenRow[]; warnings: stri
     }
     if (!v) continue;
     const clear = SEN_CLEAR.indexOf(v) >= 0;
+    // 아이디만 받는다: 띄어쓰기·/·:가 있거나 비밀번호를 함께 적은 것 같으면 넣지 않는다(값은 알림에 적지 않음, 검토 5회차 F6)
+    if (!clear && !senValueOk(v)) {
+      odd.push(`${id}(엑셀 ${r + 1}줄)`);
+      continue;
+    }
     const name = at(c.name);
     list.push({ id, ...(name ? { name } : {}), value: clear ? '' : v, clear, row: r + 1 });
   }
   if (bad.length) warnings.push(`학번이 5자리 숫자가 아닌 줄 ${bad.length}개는 건너뛰었습니다(엑셀 ${bad.slice(0, 5).join(', ')}줄${bad.length > 5 ? ' 외' : ''}).`);
+  if (odd.length)
+    warnings.push(
+      `센스쿨 계정 칸에 띄어쓰기나 / : 같은 글자가 있어 넣지 않은 학번 ${odd.length}개: ${odd.slice(0, 10).join(', ')}${odd.length > 10 ? ' 외' : ''}. 아이디만 적고 비밀번호는 적지 않습니다.`
+    );
   return { list, warnings };
 }
 
+/** 센스쿨 계정 값으로 받을 수 있는지(아이디 하나만: 띄어쓰기·/·:·|·,·; 없음, 비밀번호 낱말 없음) */
+export function senValueOk(v: string): boolean {
+  const t = String(v || '').trim();
+  if (!t) return false;
+  if (/[\s/:|,;\\]/.test(t)) return false;
+  if (/비밀번호|비번|password|passwd/i.test(t)) return false;
+  return true;
+}
+
 export type SenKind = 'change' | 'fill' | 'clear';
-export const SEN_KIND_TEXT: Record<SenKind, string> = { change: '바뀜', fill: '새로 채움', clear: '비움' };
+export const SEN_KIND_TEXT: Record<SenKind, string> = { change: '고침', fill: '새로 넣음', clear: '지움' };
 
 export interface ISenChange {
   id: string;

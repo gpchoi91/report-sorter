@@ -54,7 +54,8 @@ import {
   checkStudents,
   clubPlanRows,
   clubsInStudentSheet,
-  senInStudentSheet,
+  planSenCarry,
+  senCarryText,
   clubKeepOf,
   clubUploadReplaced,
   keptClub,
@@ -457,9 +458,12 @@ export function NewYearTab(props: IProps): React.ReactElement {
       // 올린 학생 줄의 동아리 칸이 비었으면(열이 없거나 칸이 빔) 지금 '학생' 시트의 동아리 칸을 같은 학번·이름 학생에게 그대로 남긴다
       // (지금 시트가 같은 학년도 명단일 때만: 지난 학년도 동아리가 새 학년도로 넘어가지 않게)
       const keep = cur && target.sheets[cur] && sheetYear === year ? clubsInStudentSheet(target.sheets[cur]) : undefined;
-      // 센스쿨 계정도 같은 학년도 명단이면 올린 칸이 빈 학생은 지금 값을 그대로 둔다(3월에 받은 아이디가 지워지지 않게)
-      const keepSen = cur && target.sheets[cur] && sheetYear === year ? senInStudentSheet(target.sheets[cur]) : undefined;
-      const records = studentRecords(model.st.list, keep, keepSen);
+      // 센스쿨 계정: 올린 칸이 빈 학생은 지금 값을 이어받는다(3월에 받은 아이디가 지워지지 않게).
+      // 같은 학년도면 학번·이름, 다른 학년도면 MS 계정(없으면 이름+생년월일)으로 같은 학생을 찾는다(검토 5회차 F1)
+      const sen = planSenCarry(cur ? target.sheets[cur] : undefined, model.st.list, sheetYear === year);
+      const records = studentRecords(model.st.list, keep, sen.senOf);
+      const senText = senCarryText(sen);
+      if (senText) issues.push({ level: 'warn', kind: 'student', text: senText });
       // 같은 학년도 명단을 다시 올릴 때 동아리 칸이 빈 학생은 지금 동아리를 그대로 둔다(검토 4회차 D11)
       if (keep) {
         const kept = model.st.list.filter((x) => !x.club && !!keptClub(keep, x.id, x.name)).length;
@@ -1153,7 +1157,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
               )}
               {model.st && (
                 <p>
-                  학생(계정 메일로 비교): 이어지는 학생 <b>{model.diff.kept}</b>명 · 새로 들어오는 학생 <b>{model.diff.added}</b>명 · 빠지는 학생(졸업·전출) <b>{model.diff.removed}</b>명
+                  학생(MS 계정으로 비교): 이어지는 학생 <b>{model.diff.kept}</b>명 · 새로 들어오는 학생 <b>{model.diff.added}</b>명 · 빠지는 학생(졸업·전출) <b>{model.diff.removed}</b>명
                   {model.diff.unknown > 0 && ` · 메일이 없어 비교 못 함 ${model.diff.unknown}명`}
                 </p>
               )}

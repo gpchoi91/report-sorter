@@ -1278,7 +1278,18 @@ export interface ISenApplyResult {
   error?: string;
   /** 쓰다가 실패해 바꾸기 전 내용으로 되돌렸으면 true, 되돌리지 못했으면 false */
   restored?: boolean;
+  /** 바꾸기 기록('바꾸기 전으로 되돌리기' 대상). 파일을 바꾸기 시작했으면 있음 */
+  history?: INyHistory;
   warnings: string[];
+}
+
+export interface ISenApplyOptions {
+  /** 기록에 남길 이름 */
+  by?: string;
+  /** 내 메일·로그인 주소(되돌리기 직전 다른 분이 고쳤는지 본다) */
+  me?: string[];
+  /** 쓰기 시작 전에 '바꾸는 중' 기록을 설정 파일에 남긴다(창을 닫아도 되돌리기 단추가 보이게). 실패하면 바꾸지 않는다 */
+  saveRunning?: (h: INyHistory) => Promise<void>;
 }
 
 /**
@@ -1292,7 +1303,8 @@ export async function applySenColumn(
   data: Pick<IAppData, 'rosterDriveId' | 'settings'>,
   year: number,
   upload: ISenRow[],
-  onStep?: (text: string) => void
+  onStep?: (text: string) => void,
+  opts: ISenApplyOptions = {}
 ): Promise<ISenApplyResult> {
   const warnings: string[] = [];
   const step = (t: string): void => {
@@ -1319,6 +1331,22 @@ export async function applySenColumn(
   const p = planSenColumn(await book.rows(sheet), upload);
   if (p.col !== first.col || p.header !== first.header || p.changes.length !== first.changes.length)
     return { ok: false, backup: b.name, error: `그사이 '${sheet}' 시트가 바뀌었습니다. 다시 올려 미리 본 뒤 해 주세요(아무것도 바꾸지 않았습니다).`, warnings };
+  // '바꾸기 전으로 되돌리기'가 이 보관본을 쓰게 기록을 먼저 남긴다(검토 5회차 F4)
+  const history: INyHistory = {
+    at: new Date().toISOString(),
+    by: opts.by || '',
+    year,
+    parts: ['센스쿨 계정'],
+    backups: [{ kind: 'roster', driveId: ref.driveId, id: b.id, name: b.name, webUrl: b.webUrl, target: { driveId: ref.driveId, id: ref.id, name: ref.name, webUrl: ref.webUrl } }],
+    status: 'running'
+  };
+  if (opts.saveRunning) {
+    try {
+      await opts.saveRunning(history);
+    } catch (e) {
+      return { ok: false, backup: b.name, error: `바꾸기 기록을 앱 설정 파일에 남기지 못해 바꾸지 않았습니다. 잠시 뒤 다시 해 주세요. ${friendlyError(e)}`, warnings };
+    }
+  }
   const ws = await book.ws(sheet);
   const sorted = p.changes.slice().sort((x, y) => x.row - y.row);
   const put = async (cells: { row: number; text: string }[]): Promise<void> => {
@@ -1348,13 +1376,39 @@ export async function applySenColumn(
     const bad = sorted.filter((c) => cell(check[c.row - 1], si) !== c.after || (ii >= 0 && cell(check[c.row - 1], ii).replace(/\s/g, '') !== c.id));
     if (hd !== p.header || si !== p.col || bad.length) throw new Error(`다시 읽어 보니 ${bad.length || '일부'}칸이 올린 값과 다릅니다.`);
   } catch (e) {
-    if (!wrote) return { ok: false, backup: b.name, error: `센스쿨 계정을 쓰지 못했습니다. ${friendlyError(e)}`, warnings: warnings.concat(book.warnings) };
-    try {
-      await retryLocked(() => graph.replaceContent(ref.driveId, ref.id, buf));
-      return { ok: false, backup: b.name, restored: true, error: `센스쿨 계정을 쓰다가 멈췄습니다. ${friendlyError(e)}`, warnings: warnings.concat(book.warnings) };
-    } catch {
-      return { ok: false, backup: b.name, restored: false, error: `센스쿨 계정을 쓰다가 멈췄고 되돌리지도 못했습니다. 보관 폴더의 ${b.name}로 되돌려 주세요. ${friendlyError(e)}`, warnings: warnings.concat(book.warnings) };
-    }
+    const w = warnings.concat(book.warnings);
+    if (!wrote) return { ok: false, backup: b.name, history: { ...history, parts: [], status: 'failed', restored: true }, error: `센스쿨 계정을 쓰지 못했습니다. ${friendlyError(e)}`, warnings: w };
+    const r = await restoreSen(graph, ref, buf, b.name, opts.me);
+    const h: INyHistory = { ...history, status: 'failed', restored: r.ok };
+    if (r.ok) return { ok: false, backup: b.name, restored: true, history: h, error: `센스쿨 계정을 쓰다가 멈췄습니다. ${friendlyError(e)}`, warnings: w };
+    return { ok: false, backup: b.name, restored: false, history: h, error: `센스쿨 계정을 쓰다가 멈췄습니다. ${friendlyError(e)} ${r.why}`, warnings: w };
   }
-  return { ok: true, plan: p, backup: b.name, warnings: warnings.concat(book.warnings) };
+  // 바꾼 직후 eTag(되돌리기 전에 그 뒤 고친 것이 있는지 비교)
+  const after = await graph.call<{ eTag?: string }>('GET', `/drives/${ref.driveId}/items/${ref.id}?$select=eTag`).catch(() => undefined);
+  const done: INyHistory = {
+    ...history,
+    status: 'done',
+    backups: history.backups.map((x) => ({ ...x, ...(after && after.eTag ? { afterETag: after.eTag } : {}), afterAt: new Date().toISOString() }))
+  };
+  return { ok: true, plan: p, backup: b.name, history: done, warnings: warnings.concat(book.warnings) };
+}
+
+/**
+ * 센스쿨 계정을 쓰다 멈췄을 때 보관본 내용으로 되돌린다. 되돌리기 바로 전에 잰 eTag로만 쓰고(If-Match),
+ * 그사이 다른 분이 고쳤거나 판이 다르면 덮어쓰지 않고 보관본 이름을 알린다(검토 5회차 F4)
+ */
+export async function restoreSen(graph: Graph, ref: { driveId: string; id: string }, buf: ArrayBuffer, backupName: string, me: string[] = []): Promise<{ ok: boolean; why: string }> {
+  const keep = `덮어쓰지 않았습니다. 학생 통합 자료를 열어 확인하고, 필요하면 보관 폴더의 ${backupName}로 되돌려 주세요.`;
+  try {
+    const cur = await graph.call<{ eTag?: string; lastModifiedBy?: { user?: { email?: string } } }>('GET', `/drives/${ref.driveId}/items/${ref.id}?$select=eTag,lastModifiedBy`);
+    const who = cur && cur.lastModifiedBy && cur.lastModifiedBy.user && cur.lastModifiedBy.user.email ? String(cur.lastModifiedBy.user.email).toLowerCase() : '';
+    if (!cur || !cur.eTag) return { ok: false, why: `파일 판을 읽지 못해 ${keep}` };
+    const mine = me.filter((x) => !!x).map((x) => x.trim().toLowerCase());
+    if (mine.length && who && mine.indexOf(who) < 0) return { ok: false, why: `그사이 다른 분이 파일을 고쳐 ${keep}` };
+    await retryLocked(() => graph.replaceContent(ref.driveId, ref.id, buf, cur.eTag));
+    return { ok: true, why: '' };
+  } catch (e) {
+    if (isStatus(e, 412)) return { ok: false, why: `그사이 파일이 바뀌어 ${keep}` };
+    return { ok: false, why: `되돌리지 못해 ${keep} (${friendlyError(e)})` };
+  }
 }

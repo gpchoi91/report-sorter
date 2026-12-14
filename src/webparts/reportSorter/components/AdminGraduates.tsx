@@ -203,7 +203,7 @@ export function AdminGraduates(p: { graph: Graph; data: IAppData; iAmAdmin: bool
                     />
                   </th>
                   <th>이름</th>
-                  <th>계정</th>
+                  <th>MS 계정</th>
                   <th>로그인</th>
                   <th>확인할 점</th>
                 </tr>
@@ -303,7 +303,7 @@ function Batch(p: {
           <thead>
             <tr>
               <th>이름</th>
-              <th>계정</th>
+              <th>MS 계정</th>
               <th>상태</th>
               <th />
             </tr>

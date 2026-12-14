@@ -929,6 +929,8 @@ export function friendlyError(e: unknown): string {
   const st = err && err.status;
   if (st === 0 || (err && err.code === 'network') || /Failed to fetch|NetworkError|Load failed/i.test(raw)) return NETWORK_MSG;
   if (st === 401) return '로그인이 만료되었습니다. 앱을 새로 고치거나 다시 로그인해 주세요.';
+  // 앱이 상태 번호와 함께 다 적어 둔 한국어 안내(통합 자료 404 등)는 그대로 보인다
+  if ((err as { plain?: boolean }).plain && /[가-힣]/.test(raw)) return raw;
   // 영어 원문(Access denied 등)은 선생님께 보이지 않고, 앱이 만든 한국어 설명만 덧붙인다
   const extra = /[가-힣]/.test(raw) ? ` (${raw})` : '';
   if (st === 403) return `이 파일·폴더에 접근할 권한이 없습니다. 관리자에게 권한을 확인해 달라고 해 주세요.${extra}`;
