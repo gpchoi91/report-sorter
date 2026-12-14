@@ -552,6 +552,10 @@ describe('사진 2회차 Q3: 학번_이름.jpg', () => {
     expect(guide).toContain('&apos;학번_이름.jpg&apos;로 올리기를 권합니다');
     expect(guide).toContain(todo.replace(/'/g, '&apos;'));
     expect(guide).not.toContain('바로 지우거나');
+    // 사진 6회차 U2: 개명한 학생은 사진 파일 이름도 바꾼다(체크리스트 학적변동과 관리 안내가 같은 말)
+    const rename = '학생이 개명하면 사진 파일 이름도 새 이름으로 바꿉니다.';
+    expect(text(mid)).toContain('이름을 붙인 사진은 학생 시트의 이름과 같은 학생에게만 보입니다. ' + rename);
+    expect(guide).toContain(todo.replace(/'/g, '&apos;') + ' ' + rename);
   });
 });
 
@@ -810,6 +814,29 @@ describe('사진 3회차 R2·R3: MS 계정 앞자리는 계정 속 학번이 줄
     // 기록 없이 믿지 못하는 앞자리면 앞과 같이 사진 없음
     expect(photoYearOf({ settings: {}, students: rows('26', 6, 1) }, mar10)).toBeUndefined();
     expect(photoYearOf({ settings: {}, students: rows('26', 6, 1) }, may)).toBeUndefined();
+  });
+  it('U1: 가장 많은 앞자리 줄이면서 계정 속 학번이 맞는 줄만 센다', () => {
+    // 지어낸 시트 10줄(2학년 1반): 27_새학번 4줄(맞음), 26_같은 학번 2줄(다시 다니는 학생처럼 맞음), 26_옛학번 4줄(다름)
+    const acct = (yy: string, id: string, num: number): { email: string; grade: number; cls: number; num: number } => ({ email: `${yy}_${id}@example.com`, grade: 2, cls: 1, num });
+    const pad = (v: number): string => String(v).padStart(2, '0');
+    const mixed = [
+      ...[1, 2, 3, 4].map((i) => acct('27', `201${pad(i)}`, i)),
+      ...[5, 6].map((i) => acct('26', `201${pad(i)}`, i)),
+      ...[7, 8, 9, 10].map((i) => acct('26', `101${pad(i)}`, i))
+    ];
+    // 앞자리 26이 6줄로 가장 많지만 26이면서 맞는 줄은 2줄뿐이라 믿지 않는다
+    expect(msAccountMatchesRows(mixed)).toBe(false);
+    expect(msAccountMatchesRows(mixed, 2026)).toBe(false);
+    // 바꾸기 기록 2027이 있으면 2027, 없으면 사진 없음(2026 폴더를 읽지 않는다)
+    expect(photoYearOf({ settings: settingsOf(H(2027, ['학생 명단'])), students: mixed }, mar)).toBe(2027);
+    expect(photoYearOf({ settings: settingsOf(H(2027, ['학생 명단'])), students: mixed }, may)).toBe(2027);
+    expect(photoYearOf({ settings: {}, students: mixed }, mar)).toBeUndefined();
+    expect(photoYearOf({ settings: {}, students: mixed }, may)).toBeUndefined();
+    // 일부만 바꾼 시트: 27_새학번 6줄(맞음), 26_옛학번 4줄이면 앞자리 27을 믿는다
+    const partly = [...[1, 2, 3, 4, 5, 6].map((i) => acct('27', `201${pad(i)}`, i)), ...[7, 8, 9, 10].map((i) => acct('26', `101${pad(i)}`, i))];
+    expect(msAccountMatchesRows(partly)).toBe(true);
+    expect(photoYearOf({ settings: settingsOf(H(2027, ['학생 명단'])), students: partly }, mar)).toBe(2027);
+    expect(photoYearOf({ settings: {}, students: partly }, may)).toBe(2027);
   });
 });
 

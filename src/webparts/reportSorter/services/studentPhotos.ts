@@ -291,7 +291,8 @@ export function loadPhotoIndex(graph: Pick<Graph, 'call' | 'getItemByPath'>, dri
  *   계정 속 학번이 줄 학번과 맞으면 시트 학번은 앞자리 학년도의 학번이다. 달·바꾸기 기록·수강 시트 학년도 칸과 달라도 앞자리를 따른다.
  *   예: 앱 밖에서 명단과 계정을 27_로 바꿈(기록 없음)이면 2027, 버전 기록으로 2026 명단을 되살림(기록 2027)이면 2026.
  *   학생마다 학번과 이름이 맞는지는 사진을 붙일 때 따로 본다
- * MS 계정 앞자리는 계정 속 학번이 그 줄 학번과 맞는 줄이 절반을 넘을 때만 믿는다(msAccountMatchesRows).
+ * MS 계정 앞자리는 그 앞자리이면서 계정 속 학번이 그 줄 학번과 맞는 줄이 절반을 넘을 때만 믿는다(msAccountMatchesRows, 사진 6회차 U1).
+ *   다른 앞자리 줄이 맞는 것은 세지 않는다. 예: 27_새학번 4줄, 26_같은 학번 2줄(다시 다니는 학생처럼), 26_옛학번 4줄이면 앞자리 26을 믿지 않는다.
  * 믿지 못하는 앞자리가 명단 학년도와 같으면 명단을 손으로 바꿨을 수 있어 사진을 쓰지 않고, 다르면 앞자리는 보지 않는다.
  * 그래서 앱에서 명단을 바꾸고 계정 주소만 아직 지난 학년도('26_옛학번')면 앞자리를 보지 않고 바꾸기 기록으로 정한다.
  * 그다음 학년도를 짐작만 할 수 있으면 undefined: 다른 학년도 사진이 붙지 않게 사진을 쓰지 않는다
@@ -308,7 +309,7 @@ export function photoYearOf(
   // '학생' 시트 MS 계정 앞자리(학년도 뒤 두 자리)가 말하는 학년도. 계정 속 학번이 그 줄 학번과 맞을 때만 믿는다(사진 3회차 R2)
   const ms = msAccountYear(rows.map((s) => [String((s && s.email) || '')]));
   if (ms !== undefined) {
-    if (msAccountMatchesRows(rows)) {
+    if (msAccountMatchesRows(rows, ms)) {
       // 사진 5회차 T1: 계정 속 학번이 줄 학번과 맞으면 시트 학번은 앞자리 학년도의 학번이라 그 학년도 폴더를 읽는다.
       // 앱 바꾸기 기록·달로 정한 학년도와 달라도 따르지 않는다(예: 버전 기록으로 지난 명단을 되살림, 앱 밖에서 명단을 바꿈).
       // 계정 주소만 아직 지난 학년도인 경우(R3)는 계정 속 학번이 지난 학번이라 아래 믿지 못하는 쪽에서 기록을 따른다
@@ -327,20 +328,27 @@ export type IAccountRow = { email?: string } & Partial<IStudentRef>;
 
 /**
  * MS 계정 앞자리를 믿어도 되는가(사진 3회차 R2): 계정이 있는 줄 가운데 절반 넘게 계정 속 학번('yy_학번@')이 그 줄 학번과 같을 때만.
- * 명단은 새 학년도로 바꿨는데 계정은 지난해 그대로인 시트(계정 속 학번이 지난해 학번)는 앞자리가 명단 학년도를 말하지 않는다
+ * 명단은 새 학년도로 바꿨는데 계정은 지난해 그대로인 시트(계정 속 학번이 지난해 학번)는 앞자리가 명단 학년도를 말하지 않는다.
+ * 사진 6회차 U1: 맞는 줄은 가장 많은 앞자리(ms, 주지 않으면 msAccountYear로 구함)의 줄만 센다.
+ * 다른 앞자리 줄이 맞아도 그 앞자리 학년도를 말해 주지 않는다
  */
-export function msAccountMatchesRows(rows: IAccountRow[] | undefined): boolean {
+export function msAccountMatchesRows(rows: IAccountRow[] | undefined, ms?: number): boolean {
+  const list = rows || [];
+  const year = ms !== undefined ? ms : msAccountYear(list.map((s) => [String((s && s.email) || '')]));
+  if (year === undefined) return false;
+  const yy = String(year % 100).padStart(2, '0');
   let has = 0;
   let same = 0;
-  (rows || []).forEach((s) => {
+  list.forEach((s) => {
     const e = String((s && s.email) || '').trim();
     if (!/^\d{2}_\d{4,6}@/.test(e)) return;
     has++;
-    const m = /^\d{2}_(\d{5})@/.exec(e);
+    const m = /^(\d{2})_(\d{5})@/.exec(e);
+    if (!m || m[1] !== yy) return;
     const g = Number(s.grade);
     const c = Number(s.cls);
     const n = Number(s.num);
-    if (m && [g, c, n].every((v) => Number.isInteger(v) && v > 0) && m[1] === toStudentId({ grade: g, cls: c, num: n })) same++;
+    if ([g, c, n].every((v) => Number.isInteger(v) && v > 0) && m[2] === toStudentId({ grade: g, cls: c, num: n })) same++;
   });
   return same * 2 > has;
 }
