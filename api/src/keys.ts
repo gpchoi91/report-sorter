@@ -28,6 +28,9 @@ export interface IKeyInfo {
 }
 
 const INDEX = 'keys/index.json';
+/** 목록 쓰기가 겹칠 때 다시 해 볼 횟수 */
+const INDEX_TRIES = 8;
+type IIndexRow = IKeyInfo & { hash: string };
 const rec = (hash: string): string => `keys/${hash}.json`;
 /** 목록에 보이는 짧은 id(해시 앞 12자) */
 export const shortId = (hash: string): string => hash.slice(0, 12);
@@ -40,8 +43,19 @@ export class KeyBook {
     return t ? (JSON.parse(t) as (IKeyInfo & { hash: string })[]) : [];
   }
 
-  private async saveIndex(list: (IKeyInfo & { hash: string })[]): Promise<void> {
-    await this.store.put(INDEX, JSON.stringify(list, null, 1));
+  /**
+   * 목록 고치기: 읽고-고치고-쓰는 사이에 다른 요청(또는 다른 인스턴스)이 먼저 썼으면
+   * 버전 표시(ETag)가 달라 쓰기가 거절되고, 다시 읽어 다시 고친다. 그래서 한쪽 줄이 사라지지 않는다.
+   */
+  private async updateIndex(fn: (list: IIndexRow[]) => IIndexRow[]): Promise<void> {
+    for (let i = 0; i < INDEX_TRIES; i++) {
+      const cur = await this.store.getTagged(INDEX);
+      const list = cur ? (JSON.parse(cur.text) as IIndexRow[]) : [];
+      const next = fn(list);
+      if (await this.store.putIf(INDEX, JSON.stringify(next, null, 1), cur ? cur.etag : null)) return;
+      await new Promise((r) => setTimeout(r, 20 + Math.floor(Math.random() * 80) * (i + 1)));
+    }
+    throw new Error('키 목록을 고치지 못했습니다(다른 요청과 겹침). 잠시 뒤에 다시 해 주세요.');
   }
 
   /** 새 키를 만들고 원문을 돌려준다(원문은 어디에도 저장하지 않음) */
@@ -61,10 +75,14 @@ export class KeyBook {
       refresh: seal(o.refreshToken, this.tokenKey)
     };
     await this.store.put(rec(hash), JSON.stringify(r));
-    const list = await this.list();
     const info: IKeyInfo = { id: r.id, role: r.role, email: r.email, name: r.name, label: r.label, createdAt: now };
-    list.push({ ...info, hash });
-    await this.saveIndex(list);
+    try {
+      await this.updateIndex((list) => list.filter((k) => k.hash !== hash).concat([{ ...info, hash }]));
+    } catch (e) {
+      // 목록에 못 올린 키는 관리자가 볼 수도 지울 수도 없으니 내주지 않는다
+      await this.store.remove(rec(hash)).catch(() => undefined);
+      throw e;
+    }
     return { key, info };
   }
 
@@ -97,12 +115,21 @@ export class KeyBook {
 
   /** 짧은 id로 키 지우기. 지운 키 정보(없으면 undefined) */
   public async revoke(id: string): Promise<IKeyInfo | undefined> {
-    const list = await this.list();
-    const hit = list.find((k) => k.id === id);
+    const hit = (await this.list()).find((k) => k.id === id);
     if (!hit) return undefined;
-    await this.store.remove(rec(hit.hash));
-    await this.saveIndex(list.filter((k) => k.id !== id));
+    await this.revokeHash(hit.hash);
     const { hash: _h, ...info } = hit;
     return info;
+  }
+
+  /**
+   * 해시로 키 지우기(키를 가진 본인이 지울 때). 목록에 없어도 기록 파일을 지운다.
+   * 지운 뒤에도 기록이 남아 있으면 오류(지웠다고 거짓으로 답하지 않게)
+   */
+  public async revokeHash(hash: string): Promise<void> {
+    if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error('키 모양이 맞지 않습니다.');
+    await this.store.remove(rec(hash));
+    if ((await this.store.get(rec(hash))) !== undefined) throw new Error('키를 지우지 못했습니다. 잠시 뒤에 다시 해 주세요.');
+    await this.updateIndex((list) => list.filter((k) => k.hash !== hash));
   }
 }

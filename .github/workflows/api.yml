@@ -3,9 +3,10 @@ name: API 서버(피클 연결)
 # api/ (편의 기능 API) 시험과 Azure 함수 앱 배포.
 #  - PR·푸시: 시험과 빌드만 한다.
 #  - 배포: Actions › 'API 서버(피클 연결)' › Run workflow 로만(사람이 눌러야 올라감).
-#    mode=test 면 함수 앱이 테스트 환경((테스트) 폴더·나에게 보내기)으로, production 이면 운영으로 돈다.
-#    함수 앱은 하나뿐이라 test 로 올리면 운영 앱의 API도 테스트 환경이 된다. 그래서 확인 칸에 test 를 적어야만 올라간다.
-#    운영 중 API 시험은 내 컴퓨터에서 RS_APP_ENV=test 로 돌린다(api/README.md).
+#    production 은 운영 함수 앱(daejin-rs-api)에, test 는 **따로 만든 테스트 함수 앱**에만 올린다.
+#    test 는 저장소 변수 AZURE_FUNCTIONAPP_NAME_TEST · AZURE_API_URL_TEST 가 있어야 하고(운영과 다른 이름·주소),
+#    없으면 올리지 않고 멈춘다. 운영 앱이 테스트 환경으로 바뀌는 일을 막기 위해서다.
+#    테스트 함수 앱이 없으면 API 시험은 내 컴퓨터에서 RS_APP_ENV=test 로 돌린다(api/README.md).
 #  - production 은 deploy/production-version 에 적힌 커밋(웹 운영 버전과 같은 커밋)으로 빌드한다(pages.yml과 같은 방식).
 # 함수 앱 로그인은 OIDC(비밀번호 없음). 저장소 비밀값 AZURE_CLIENT_ID · AZURE_TENANT_ID · AZURE_SUBSCRIPTION_ID 필요(api/README.md).
 
@@ -23,7 +24,7 @@ on:
         options: [test, production]
         default: test
       confirm:
-        description: '확인: 고른 환경 이름을 그대로 적으세요(test 또는 production). test 는 운영 앱 API까지 테스트 환경으로 바꿉니다'
+        description: '확인: 고른 환경 이름을 그대로 적으세요(test 또는 production). test 는 따로 만든 테스트 함수 앱에만 올라갑니다'
         required: true
         type: string
 
@@ -32,9 +33,10 @@ permissions:
   id-token: write
 
 env:
-  AZURE_FUNCTIONAPP_NAME: daejin-rs-api
-  AZURE_RESOURCE_GROUP: rs-report-sorter
-  API_URL: https://daejin-rs-api-gqgrdha3bvf9gge0.koreacentral-01.azurewebsites.net
+  # 운영 함수 앱(production 만 여기에 올린다)
+  PROD_FUNCTIONAPP_NAME: daejin-rs-api
+  PROD_RESOURCE_GROUP: rs-report-sorter
+  PROD_API_URL: https://daejin-rs-api-gqgrdha3bvf9gge0.koreacentral-01.azurewebsites.net
 
 jobs:
   build:
@@ -48,10 +50,22 @@ jobs:
         env:
           MODE: ${{ inputs.mode }}
           CONFIRM: ${{ inputs.confirm }}
+          TEST_APP: ${{ vars.AZURE_FUNCTIONAPP_NAME_TEST }}
+          TEST_URL: ${{ vars.AZURE_API_URL_TEST }}
         run: |
           if [ "$CONFIRM" != "$MODE" ]; then
             echo "::error::확인 칸에 '$MODE'를 그대로 적어야 올라갑니다(지금: '$CONFIRM')"
             exit 1
+          fi
+          if [ "$MODE" = test ]; then
+            if [ -z "$TEST_APP" ] || [ -z "$TEST_URL" ]; then
+              echo "::error::테스트 함수 앱이 정해지지 않아 올리지 않습니다. 운영 앱($PROD_FUNCTIONAPP_NAME)에 test 로 올리면 학교에서 쓰는 API가 테스트 환경으로 바뀝니다. 테스트 함수 앱을 따로 만들고 저장소 변수 AZURE_FUNCTIONAPP_NAME_TEST · AZURE_API_URL_TEST 를 넣은 뒤 다시 해 주세요(api/README.md '배포'). 그 전에는 내 컴퓨터에서 RS_APP_ENV=test 로 시험하세요."
+              exit 1
+            fi
+            if [ "$TEST_APP" = "$PROD_FUNCTIONAPP_NAME" ] || [ "${TEST_URL%/}" = "$PROD_API_URL" ]; then
+              echo "::error::테스트 함수 앱 이름·주소가 운영($PROD_FUNCTIONAPP_NAME)과 같습니다. 운영과 다른 테스트 함수 앱을 넣어 주세요."
+              exit 1
+            fi
           fi
       - name: 운영 버전 커밋으로 바꾸기(production 만)
         if: github.event_name == 'workflow_dispatch' && inputs.mode == 'production'
@@ -66,7 +80,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.mode == 'test'
         run: |
           echo "### API 테스트 배포: $(git rev-parse --short HEAD)" >> "$GITHUB_STEP_SUMMARY"
-          echo "함수 앱이 하나라 운영 앱 API도 테스트 환경으로 바뀝니다. 끝나면 production 으로 다시 올리세요." >> "$GITHUB_STEP_SUMMARY"
+          echo "테스트 함수 앱에만 올립니다(운영 앱은 그대로)." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -98,6 +112,30 @@ jobs:
       group: rs-api-deploy
       cancel-in-progress: false
     steps:
+      - name: 올릴 함수 앱 고르기(test 는 테스트 함수 앱만)
+        id: target
+        env:
+          MODE: ${{ inputs.mode }}
+          TEST_APP: ${{ vars.AZURE_FUNCTIONAPP_NAME_TEST }}
+          TEST_URL: ${{ vars.AZURE_API_URL_TEST }}
+          TEST_RG: ${{ vars.AZURE_RESOURCE_GROUP_TEST }}
+        run: |
+          if [ "$MODE" = production ]; then
+            app="$PROD_FUNCTIONAPP_NAME"; rg="$PROD_RESOURCE_GROUP"; url="$PROD_API_URL"
+          elif [ "$MODE" = test ]; then
+            # 빌드 단계에서도 봤지만, 운영 앱에 test 가 올라가지 않게 여기서 한 번 더
+            if [ -z "$TEST_APP" ] || [ -z "$TEST_URL" ] || [ "$TEST_APP" = "$PROD_FUNCTIONAPP_NAME" ] || [ "${TEST_URL%/}" = "$PROD_API_URL" ]; then
+              echo "::error::테스트 함수 앱(AZURE_FUNCTIONAPP_NAME_TEST · AZURE_API_URL_TEST)이 없거나 운영과 같아 올리지 않습니다."
+              exit 1
+            fi
+            app="$TEST_APP"; rg="${TEST_RG:-$PROD_RESOURCE_GROUP}"; url="${TEST_URL%/}"
+          else
+            echo "::error::mode 는 test 또는 production 이어야 합니다"; exit 1
+          fi
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+          echo "rg=$rg" >> "$GITHUB_OUTPUT"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "올릴 함수 앱: $app ($MODE)"
       - uses: actions/download-artifact@v4
         with:
           name: api-dist
@@ -107,7 +145,11 @@ jobs:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-      - name: 앱 설정(환경, 토큰 암호 키는 없을 때만 새로 만듦)
+      - name: 앱 설정(환경·한국 시각, 토큰 암호 키는 없을 때만 새로 만듦)
+        env:
+          AZURE_FUNCTIONAPP_NAME: ${{ steps.target.outputs.app }}
+          AZURE_RESOURCE_GROUP: ${{ steps.target.outputs.rg }}
+          API_URL: ${{ steps.target.outputs.url }}
         run: |
           has=$(az functionapp config appsettings list -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_FUNCTIONAPP_NAME" --query "[?name=='RS_TOKEN_KEY'] | length(@)" -o tsv)
           if [ "$has" = "0" ]; then
@@ -116,13 +158,16 @@ jobs:
             az functionapp config appsettings set -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_FUNCTIONAPP_NAME" --settings "RS_TOKEN_KEY=$key" -o none
             echo "RS_TOKEN_KEY를 새로 만들었습니다."
           fi
-          az functionapp config appsettings set -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_FUNCTIONAPP_NAME" --settings "RS_APP_ENV=${{ inputs.mode }}" "RS_PUBLIC_URL=$API_URL" -o none
-          echo "RS_APP_ENV=${{ inputs.mode }}"
+          # TZ: 서버 코드도 맨 앞에서 한국 시각으로 맞추지만(api/src/tz.ts) 앱 설정에도 둔다
+          az functionapp config appsettings set -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_FUNCTIONAPP_NAME" --settings "RS_APP_ENV=${{ inputs.mode }}" "RS_PUBLIC_URL=$API_URL" "TZ=Asia/Seoul" -o none
+          echo "RS_APP_ENV=${{ inputs.mode }} TZ=Asia/Seoul (함수 앱: $AZURE_FUNCTIONAPP_NAME)"
       - uses: Azure/functions-action@v1
         with:
-          app-name: ${{ env.AZURE_FUNCTIONAPP_NAME }}
+          app-name: ${{ steps.target.outputs.app }}
           package: api-dist
       - name: 살아 있는지 확인
+        env:
+          API_URL: ${{ steps.target.outputs.url }}
         run: |
           ok=0
           for i in $(seq 1 10); do
@@ -144,9 +189,11 @@ jobs:
           code=$(curl -s -m 30 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"redirect_uris":["https://evil.example/cb"]}' "$API_URL/oauth/register")
           echo "다른 돌아갈 주소로 등록 → $code"
           [ "$code" = 400 ] || { echo "::error::Claude 말고 다른 주소 등록이 막히지 않습니다"; exit 1; }
-      - name: 시험 키로 읽기 작업 확인(저장소 비밀값 RS_SMOKE_KEY가 있을 때만)
+      - name: 시험 키로 읽기 작업 확인(운영은 RS_SMOKE_KEY, 테스트는 RS_SMOKE_KEY_TEST 비밀값이 있을 때만)
         env:
-          KEY: ${{ secrets.RS_SMOKE_KEY }}
+          API_URL: ${{ steps.target.outputs.url }}
+          # 키는 함수 앱마다 따로라 운영 키로 테스트 앱을 부르지 않는다
+          KEY: ${{ inputs.mode == 'production' && secrets.RS_SMOKE_KEY || secrets.RS_SMOKE_KEY_TEST }}
         run: |
           if [ -z "$KEY" ]; then echo "RS_SMOKE_KEY 없음: 건너뜀"; exit 0; fi
           # 저장소가 공개라 Actions 기록도 공개: 결과 내용(이름·명단)은 찍지 않고 성공 여부와 개수만

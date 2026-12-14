@@ -5,7 +5,7 @@
  *   · AzureWebJobsStorage 연결 문자열(AccountKey) → 공유 키 서명
  *   · AzureWebJobsStorage__accountName(관리 ID 방식) → 관리 ID 토큰
  */
-import { createHmac } from 'crypto';
+import { createHash, createHmac } from 'crypto';
 import { promises as fs } from 'fs';
 import * as path from 'path';
 
@@ -13,7 +13,17 @@ export interface IStore {
   get(name: string): Promise<string | undefined>;
   put(name: string, text: string): Promise<void>;
   remove(name: string): Promise<void>;
+  /** 내용과 버전 표시(ETag). 없으면 undefined */
+  getTagged(name: string): Promise<{ text: string; etag: string } | undefined>;
+  /**
+   * 조건부 쓰기: etag가 있으면 그 버전일 때만, null이면 파일이 없을 때만 쓴다.
+   * 그새 다른 쪽이 바꿨으면 false(다시 읽고 다시 해야 함)
+   */
+  putIf(name: string, text: string, etag: string | null): Promise<boolean>;
 }
+
+/** 같은 내용이면 같은 표시(로컬 폴더 저장소용) */
+const textTag = (t: string): string => `"${createHash('sha256').update(t, 'utf8').digest('hex').slice(0, 32)}"`;
 
 export class DirStore implements IStore {
   constructor(private dir: string) {}
@@ -31,10 +41,29 @@ export class DirStore implements IStore {
   public async put(name: string, text: string): Promise<void> {
     const f = this.file(name);
     await fs.mkdir(path.dirname(f), { recursive: true });
-    await fs.writeFile(f, text, 'utf8');
+    // 임시 파일에 쓰고 바꿔 끼움: 동시에 읽는 쪽이 반쯤 쓴 내용을 보지 않게
+    const tmp = `${f}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+    await fs.writeFile(tmp, text, 'utf8');
+    await fs.rename(tmp, f);
   }
   public async remove(name: string): Promise<void> {
     await fs.rm(this.file(name), { force: true });
+  }
+  public async getTagged(name: string): Promise<{ text: string; etag: string } | undefined> {
+    const text = await this.get(name);
+    return text === undefined ? undefined : { text, etag: textTag(text) };
+  }
+  private lock: Promise<unknown> = Promise.resolve();
+  /** 로컬 시험용: 읽은 뒤 내용이 바뀌었으면 false. 비교와 쓰기는 이 저장소 안에서 하나씩 */
+  public putIf(name: string, text: string, etag: string | null): Promise<boolean> {
+    const run = this.lock.then(async () => {
+      const cur = await this.get(name);
+      if (etag === null ? cur !== undefined : cur === undefined || textTag(cur) !== etag) return false;
+      await this.put(name, text);
+      return true;
+    });
+    this.lock = run.catch(() => undefined);
+    return run;
   }
 }
 
@@ -152,6 +181,26 @@ export class BlobStore implements IStore {
     await this.ensure();
     const r = await this.req('PUT', name, text, { 'x-ms-blob-type': 'BlockBlob', 'content-type': 'application/json' });
     if (!r.ok) throw new Error(`저장소에 쓰지 못했습니다(${r.status}).`);
+  }
+
+  public async getTagged(name: string): Promise<{ text: string; etag: string } | undefined> {
+    await this.ensure();
+    const r = await this.req('GET', name);
+    if (r.status === 404) return undefined;
+    if (!r.ok) throw new Error(`저장소를 읽지 못했습니다(${r.status}).`);
+    const etag = r.headers.get('etag');
+    if (!etag) throw new Error('저장소가 버전 표시(ETag)를 주지 않았습니다.');
+    return { text: await r.text(), etag };
+  }
+
+  public async putIf(name: string, text: string, etag: string | null): Promise<boolean> {
+    await this.ensure();
+    const cond: Record<string, string> = etag === null ? { 'if-none-match': '*' } : { 'if-match': etag };
+    const r = await this.req('PUT', name, text, { 'x-ms-blob-type': 'BlockBlob', 'content-type': 'application/json', ...cond });
+    // 412: 그새 바뀜, 409: 없을 때만 쓰려 했는데 이미 있음
+    if (r.status === 412 || r.status === 409) return false;
+    if (!r.ok) throw new Error(`저장소에 쓰지 못했습니다(${r.status}).`);
+    return true;
   }
 
   public async remove(name: string): Promise<void> {

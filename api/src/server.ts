@@ -7,10 +7,11 @@
  *  - rst_… 선생님용: 선생님이 앱에서 쓰는 기능만(관리 탭·M365 관리센터·계정·새 학년도·실행기·비밀번호 바꾸기는 없음)
  * 어느 키든 만든 선생님 본인으로 움직이므로, 그 선생님에게 안 열린 기능은 API로도 안 열린다.
  */
+import './tz';
 import * as http from 'http';
 import { IStore, storeFromEnv } from './blob';
 import { IKeyRecord, KeyBook } from './keys';
-import { IAuthConfig, ITokenResult, RefreshTokenProvider, authorizeUrl, newPkce, pollDeviceCode, redeemCode, redeemRefresh, startDeviceCode, tokenClaims } from './msauth';
+import { IAuthConfig, ITokenResult, RefreshTokenProvider, authorizeUrl, newPkce, redeemCode, redeemRefresh, tokenClaims } from './msauth';
 import { KeyRole, hashKey, newId, roleOfKey, sameText, seal, tokenKeyFrom, unseal } from './secret';
 import { appConfig, buildCtx, forgetAppData, serial } from './context';
 import { ApiError, OPS, allowedOps, findOp, opAllowed } from './ops';
@@ -41,8 +42,6 @@ export interface IServerDeps {
 }
 
 interface IHooks {
-  startDeviceCode: typeof startDeviceCode;
-  pollDeviceCode: typeof pollDeviceCode;
   redeemCode: typeof redeemCode;
   /** 키를 만들어도 되는 사람인지(앱 관리자이거나 선생님 명단에 있어야 함)와 관리자인지. 안 되면 오류 */
   checkCreator(refreshToken: string, auth: IAuthConfig): Promise<{ email: string; name: string; oid?: string; admin: boolean }>;
@@ -87,8 +86,6 @@ interface IFlow {
   label?: string;
   /** Claude 커넥터 연결이면 그 요청 */
   oauth?: IOAuthReq;
-  /** 장치 코드(예비 방식) */
-  device?: string;
   /** 브라우저 로그인: PKCE verifier(봉인)와 리디렉션 주소 */
   verifier?: string;
   redirectUri?: string;
@@ -183,8 +180,6 @@ function baseUrl(req: http.IncomingMessage): string {
 function realHooks(book: KeyBook, auth: IAuthConfig): IHooks {
   const providers: { [hash: string]: { p: RefreshTokenProvider; rec: IKeyRecord } } = {};
   return {
-    startDeviceCode,
-    pollDeviceCode,
     redeemCode,
     checkCreator: (refreshToken, a) =>
       serial(async () => {
@@ -272,7 +267,8 @@ export function createServer(deps: IServerDeps): http.Server {
     const who = await hooks.checkCreator(tok.refresh_token, deps.auth);
     const oid = who.oid || tokenClaims(tok.access_token).oid;
     if (!who.admin) {
-      const made = await book.create({ role: 'teacher', email: who.email, name: who.name, oid, label: flow.label, refreshToken: tok.refresh_token });
+      const rt = tok.refresh_token;
+      const made = await serial(() => book.create({ role: 'teacher', email: who.email, name: who.name, oid, label: flow.label, refreshToken: rt }));
       return { key: made.key };
     }
     const id = newId();
@@ -397,45 +393,22 @@ export function createServer(deps: IServerDeps): http.Server {
       }
     }
 
-    // ── 키 만들기(기본은 브라우저 로그인, mode=device면 장치 코드) ──
-    if (method === 'POST' && (path === '/setup/start' || path === '/setup/poll')) {
-      if (!setupLimit.ok(`${path}:${clientIp(req)}`) && path === '/setup/start') return fail(res, 429, '잠시 뒤에 다시 해 주세요.');
+    // ── 키 만들기(브라우저 로그인만) ──
+    // 장치 코드(코드 로그인)는 껐다: 아무나 코드를 받아 선생님께 넣어 달라고 속이면, 선생님이 로그인하는 순간
+    // 코드를 받은 쪽이 /setup/poll로 그 선생님의 키를 가져갈 수 있었다(장치 코드 피싱).
+    // 브라우저 로그인은 키가 로그인한 그 브라우저(돌아오는 화면)에만 나온다.
+    if (method === 'POST' && path === '/setup/poll') return fail(res, 410, '코드 로그인은 더 쓰지 않습니다. /setup 에서 학교 계정으로 로그인해 주세요.');
+    if (method === 'POST' && path === '/setup/start') {
+      if (!setupLimit.ok(`${path}:${clientIp(req)}`)) return fail(res, 429, '잠시 뒤에 다시 해 주세요.');
       const body = await readBody(req);
-      if (path === '/setup/start') {
-        const label = String(body.label || '').trim().slice(0, 40) || undefined;
-        if (body.mode !== 'device') {
-          const id = newId();
-          const pk = newPkce();
-          const redirectUri = `${publicBase(req)}/setup/callback`;
-          const flow: IFlow = { label, verifier: seal(pk.verifier, deps.tokenKey), redirectUri, until: Date.now() + FLOW_TTL_MS };
-          await deps.store.put(flowName(id), JSON.stringify(flow));
-          return send(res, 200, { ok: true, flowId: id, authorizeUrl: authorizeUrl(deps.auth, redirectUri, id, pk.challenge) });
-        }
-        const d = await hooks.startDeviceCode(deps.auth);
-        const id = newId();
-        const flow: IFlow = { label, device: seal(d.device_code, deps.tokenKey), until: Date.now() + Math.min(FLOW_TTL_MS, d.expires_in * 1000) };
-        await deps.store.put(flowName(id), JSON.stringify(flow));
-        return send(res, 200, { ok: true, flowId: id, userCode: d.user_code, verificationUri: d.verification_uri, interval: d.interval || 5, expiresIn: d.expires_in });
-      }
-      const id = String(body.flowId || '');
-      const raw = id ? await deps.store.get(flowName(id)) : undefined;
-      if (!raw) return fail(res, 404, '로그인 과정을 찾지 못했습니다. 처음부터 다시 해 주세요.');
-      const flow = JSON.parse(raw) as IFlow;
-      if (flow.until < Date.now()) {
-        await deps.store.remove(flowName(id));
-        return fail(res, 410, '로그인 시간이 지났습니다. 처음부터 다시 해 주세요.');
-      }
-      if (!flow.device) return fail(res, 400, '이 로그인 과정은 브라우저 로그인 방식입니다.');
-      let tok;
-      try {
-        tok = await hooks.pollDeviceCode(deps.auth, unseal(flow.device, deps.tokenKey));
-      } catch (e) {
-        await deps.store.remove(flowName(id));
-        throw new ApiError(400, (e as Error).message);
-      }
-      if (tok === 'pending') return send(res, 200, { ok: true, pending: true });
-      await deps.store.remove(flowName(id));
-      return send(res, 200, { ok: true, ...(await afterLogin(flow, tok)) });
+      if (body.mode === 'device') return fail(res, 410, '코드 로그인은 더 쓰지 않습니다. 키를 쓸 기기의 브라우저에서 /setup 을 열고 학교 계정으로 로그인해 주세요.');
+      const label = String(body.label || '').trim().slice(0, 40) || undefined;
+      const id = newId();
+      const pk = newPkce();
+      const redirectUri = `${publicBase(req)}/setup/callback`;
+      const flow: IFlow = { label, verifier: seal(pk.verifier, deps.tokenKey), redirectUri, until: Date.now() + FLOW_TTL_MS };
+      await deps.store.put(flowName(id), JSON.stringify(flow));
+      return send(res, 200, { ok: true, flowId: id, authorizeUrl: authorizeUrl(deps.auth, redirectUri, id, pk.challenge) });
     }
 
     // ── 관리자가 키 종류 고르기 ──
@@ -451,7 +424,7 @@ export function createServer(deps: IServerDeps): http.Server {
       await deps.store.remove(pendingName(id));
       if (pend.until < Date.now()) return fail(res, 410, '10분이 지났습니다. 처음부터 다시 해 주세요.');
       const role: KeyRole = body.kind === 'admin' ? 'admin' : 'teacher';
-      const made = await book.create({ role, email: pend.email, name: pend.name, oid: pend.oid, label: pend.label, refreshToken: unseal(pend.rt, deps.tokenKey) });
+      const made = await serial(() => book.create({ role, email: pend.email, name: pend.name, oid: pend.oid, label: pend.label, refreshToken: unseal(pend.rt, deps.tokenKey) }));
       return send(res, 200, { ok: true, key: made.key });
     }
 
@@ -531,7 +504,7 @@ export function createServer(deps: IServerDeps): http.Server {
       if (pend.until < Date.now()) return fail(res, 410, '10분이 지났습니다. Claude에서 처음부터 다시 연결해 주세요.');
       if (body.kind === 'deny') return send(res, 200, { ok: true, redirect: backTo(pend.oauth, { error: 'access_denied' }) });
       const role: KeyRole = pend.admin && body.kind === 'admin' ? 'admin' : 'teacher';
-      const made = await book.create({ role, email: pend.email, name: pend.name, oid: pend.oid, label: pend.label, refreshToken: unseal(pend.rt, deps.tokenKey) });
+      const made = await serial(() => book.create({ role, email: pend.email, name: pend.name, oid: pend.oid, label: pend.label, refreshToken: unseal(pend.rt, deps.tokenKey) }));
       const code = `${newId()}${newId()}`;
       const c: IOAuthCode = { key: seal(made.key, deps.tokenKey), clientId: pend.oauth.clientId, redirectUri: pend.oauth.redirectUri, challenge: pend.oauth.challenge, until: Date.now() + CODE_TTL_MS };
       await deps.store.put(codeName(code), JSON.stringify(c));
@@ -606,7 +579,12 @@ export function createServer(deps: IServerDeps): http.Server {
       if (!found) return;
 
       if (path === '/v1/key' && method === 'DELETE') {
-        await book.revoke(found.record.id);
+        // 이 키의 해시를 이미 아니까 목록(index)에 없어도 기록을 바로 지운다. 못 지우면 오류(500)로 답한다
+        try {
+          await serial(() => book.revokeHash(found.hash));
+        } catch (e) {
+          return fail(res, 500, `키를 지우지 못했습니다. 잠시 뒤에 다시 해 주세요. (${(e as Error).message})`);
+        }
         return send(res, 200, { ok: true, result: { revoked: found.record.id } });
       }
       if (path === '/v1/key' && method === 'GET') {

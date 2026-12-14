@@ -6,6 +6,8 @@
  *  - adminKey  : 관리자용 키만(비밀번호처럼 민감한 일). 앱 판정도 함께 본다
  *  - admin     : 관리자용 키 + 그 계정이 지금 앱 관리자일 때만
  */
+// 날짜(오늘·요일·학년도)는 한국 시각으로: 서버가 UTC여도(tz.ts)
+import './tz';
 import { ApiError, ICtx, featureOpen, forgetAppData, needRoster } from './context';
 import { isTestEnv } from '../../src/webparts/reportSorter/services/env';
 import { IHomeroom, IStudent, currentSchoolYear, isUsableName, toStudentId } from '../../src/webparts/reportSorter/services/classify';
@@ -110,6 +112,24 @@ const list = (a: Args, k: string): string[] => {
   if (typeof v === 'string') return v.split(/[,\n]/).map((x) => x.trim()).filter((x) => !!x);
   return [];
 };
+/**
+ * 투표 보기 번호 받기: 0부터 시작하는 정수만(1.5·'a'·음수·보기 수 이상은 400).
+ * 배열, '0,2' 같은 글, 숫자 하나 모두 받는다. 겹친 번호는 하나로
+ */
+export function choiceArgs(a: Args, k: string, optionCount: number, multi: boolean): number[] {
+  const v = a[k];
+  const raw: unknown[] = Array.isArray(v) ? v : typeof v === 'number' ? [v] : typeof v === 'string' ? v.split(/[,\n]/).filter((x) => x.trim() !== '') : [];
+  const out: number[] = [];
+  for (const x of raw) {
+    const n = typeof x === 'number' ? x : typeof x === 'string' && /^\s*\d+\s*$/.test(x) ? Number(x) : NaN;
+    if (!Number.isInteger(n) || n < 0 || n >= optionCount) throw new ApiError(400, `'${k}'은(는) 0부터 ${optionCount - 1}까지의 보기 번호(정수)여야 합니다.`);
+    if (out.indexOf(n) < 0) out.push(n);
+  }
+  if (!out.length) throw new ApiError(400, '고른 보기가 없습니다.');
+  if (!multi && out.length > 1) throw new ApiError(400, '이 투표는 하나만 고를 수 있습니다.');
+  return out.sort((x, y) => x - y);
+}
+
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const date = (a: Args, k: string): string => {
   const v = str(a, k) || isoDate();
@@ -734,7 +754,7 @@ export const OPS: IOp[] = [
       if (!p) throw new ApiError(404, '그 투표를 찾지 못했습니다.');
       if (!isVoter(p, ctx.myEmail)) throw new ApiError(403, '이 투표의 대상이 아닙니다.');
       if (!isOpen(p)) throw new ApiError(409, '마감된 투표입니다.');
-      const choices = cleanChoices(p, list(a, 'choices').map(Number));
+      const choices = cleanChoices(p, choiceArgs(a, 'choices', p.options.length, !!p.multi));
       if (!choices.length) throw new ApiError(400, '고른 보기가 없습니다.');
       await store.vote(p, personOf(ctx), choices);
       return { id: p.id, choices };

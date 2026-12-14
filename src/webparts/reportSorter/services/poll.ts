@@ -167,8 +167,11 @@ export function tally(s: IPollState): ITally {
   // 받는 분(투표할 분)의 응답만 센다. 읽지 못한 응답은 뺀다
   const counted = s.votes.filter((v) => !v.unread && Object.prototype.hasOwnProperty.call(nameOf, v.email));
   for (const v of counted) {
-    for (const c of v.choices || []) {
-      if (c < 0 || c >= counts.length) continue;
+    // 저장된 응답이 잘못돼 있어도(1.5·문자·같은 번호 두 번) 멈추지 않고 그 값만 건너뛴다
+    const seen: number[] = [];
+    for (const c of Array.isArray(v.choices) ? v.choices : []) {
+      if (!isChoiceIndex(c, counts.length) || seen.indexOf(c) >= 0) continue;
+      seen.push(c);
       counts[c]++;
       if (!s.p.anonymous) names[c].push(nameOf[v.email] || v.name || v.email);
     }
@@ -183,9 +186,15 @@ export function tally(s: IPollState): ITally {
   };
 }
 
-/** 고른 것 정리: 하나 고르기면 하나만, 범위 밖·겹침은 뺌 */
+/** 보기 번호로 쓸 수 있는 값인가(0부터, 보기 수보다 작은 정수) */
+export function isChoiceIndex(c: unknown, optionCount: number): c is number {
+  return typeof c === 'number' && Number.isInteger(c) && c >= 0 && c < optionCount;
+}
+
+/** 고른 것 정리: 하나 고르기면 하나만, 범위 밖·정수 아님·겹침은 뺌 */
 export function cleanChoices(p: IPoll, choices: number[]): number[] {
-  const ok = choices.filter((c, i, a) => c >= 0 && c < p.options.length && a.indexOf(c) === i).sort((a, b) => a - b);
+  const list: unknown[] = Array.isArray(choices) ? choices : [];
+  const ok = list.filter((c, i, a): c is number => isChoiceIndex(c, p.options.length) && a.indexOf(c) === i).sort((a, b) => a - b);
   return p.multi ? ok : ok.slice(0, 1);
 }
 
@@ -300,7 +309,7 @@ export class PollStore {
       ? await pool(files, 6, async (k) => {
           const v = await this.json<IVote>(k).catch(() => undefined);
           const ok = !!v && Array.isArray(v.choices);
-          const out: IVote = { email: voteEmail(k.name) as string, name: v && v.name, choices: ok ? (v as IVote).choices!.map(Number) : undefined, at: k.lastModifiedDateTime || (v && v.at) || '' };
+          const out: IVote = { email: voteEmail(k.name) as string, name: v && v.name, choices: ok ? (v as IVote).choices!.map(Number).filter((c) => Number.isInteger(c)) : undefined, at: k.lastModifiedDateTime || (v && v.at) || '' };
           if (!ok) out.unread = true;
           return out;
         })

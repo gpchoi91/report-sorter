@@ -3,6 +3,7 @@ import {
   canSeeResults,
   cleanChoices,
   draftProblem,
+  isChoiceIndex,
   isOpen,
   makePoll,
   myVote,
@@ -57,6 +58,27 @@ describe('투표', () => {
   it('하나 고르기는 하나만, 범위 밖은 뺀다', () => {
     expect(cleanChoices(poll, [2, 0, 9, -1])).toEqual([0]);
     expect(cleanChoices({ ...poll, multi: true }, [2, 0, 2, 9])).toEqual([0, 2]);
+  });
+
+  it('정수가 아닌 보기 번호는 뺀다', () => {
+    const many = { ...poll, multi: true };
+    expect(cleanChoices(many, [1.5, 0, NaN, Infinity, 2])).toEqual([0, 2]);
+    expect(cleanChoices(many, ['1', null, {}] as unknown as number[])).toEqual([]);
+    expect(cleanChoices(many, undefined as unknown as number[])).toEqual([]);
+    expect(isChoiceIndex(1, 3)).toBe(true);
+    expect(isChoiceIndex(1.5, 3)).toBe(false);
+    expect(isChoiceIndex(3, 3)).toBe(false);
+  });
+
+  it('저장된 응답이 잘못돼 있어도 결과를 센다(기명)', () => {
+    const bad = st([
+      { email: 'a@x.kr', choices: [1.5, 1, 1], at: '' },
+      { email: 't077@x.kr', choices: 'x' as unknown as number[], at: '' }
+    ]);
+    const t = tally(bad);
+    expect(t.counts).toEqual([0, 1, 0]);
+    expect(t.names[1]).toEqual(['김철수']);
+    expect(t.voters).toBe(2);
   });
 
   it('세고 안 한 분을 찾는다', () => {
