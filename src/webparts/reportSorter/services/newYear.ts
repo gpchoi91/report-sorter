@@ -581,6 +581,28 @@ export function checkCourses(
     students.forEach((s) => (ids[studentId(s.grade, s.cls, s.num)] = true));
     const unknown = students.length ? tt.students.filter((s) => !ids[studentId(s.grade, s.cls, s.num)]).length : 0;
     if (unknown) issues.push({ level: 'warn', kind: 'enroll', text: `수강에 학생 명단에 없는 학생이 ${unknown}명 있습니다.` });
+    // 검토 2회차 Y12: 개설강의실이 빈 수강 줄이 많거나 한 학년의 수업·수강이 통째로 없으면 알린다(잘못 내려받은 파일 의심)
+    const filled = tt.students.reduce((a, s) => a + s.courses.length, 0);
+    if (tt.emptyRows >= 5 && tt.emptyRows * 5 >= tt.emptyRows + filled)
+      issues.push({
+        level: 'warn',
+        kind: 'enroll',
+        text: `수강에 개설강의실이 빈 줄이 ${tt.emptyRows}개(전체 ${tt.emptyRows + filled}줄 중) 있습니다. 이 줄의 학생은 시간표에 수업이 들어가지 않습니다. 나이스에서 개설강의실까지 나오게 내려받았는지 확인해 주세요.`
+      });
+    const grades: { [g: number]: true } = {};
+    students.forEach((s) => s.grade >= 1 && s.grade <= 3 && (grades[s.grade] = true));
+    tt.students.forEach((s) => (grades[s.grade] = true));
+    Object.keys(grades)
+      .map(Number)
+      .sort()
+      .forEach((g) => {
+        const real = tt.courses.filter((c) => c.grade === g && c.remark !== '편성표에 없는 수업').length;
+        const enrolled = tt.students.filter((s) => s.grade === g && s.courses.length).length;
+        if (!real && tt.courses.length)
+          issues.push({ level: 'warn', kind: 'course', text: `담당 수업에 ${g}학년 수업이 하나도 없습니다. ${g}학년 시간표가 비거나 임시 수업으로만 보입니다.` });
+        if (!enrolled && tt.students.length)
+          issues.push({ level: 'warn', kind: 'enroll', text: `수강에 수업이 들어간 ${g}학년 학생이 한 명도 없습니다. ${g}학년 수강 자료가 빠지지 않았는지 확인해 주세요.` });
+      });
     for (const w of tt.warnings || []) issues.push({ level: 'warn', kind: 'course', text: w });
     return { issues, courses: tt.courses.length, studentsInTt: tt.students.length, unknownStudents: unknown };
   } catch (e) {
