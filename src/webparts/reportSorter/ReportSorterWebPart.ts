@@ -8,7 +8,7 @@ import { IReadonlyTheme } from '@microsoft/sp-component-base';
 import ReportSorter from './components/ReportSorter';
 import { IReportSorterProps } from './components/IReportSorterProps';
 import { Graph } from './services/graph';
-import { DEFAULT_CONFIG, IAppConfig } from './services/config';
+import { DEFAULT_CONFIG, IAppConfig, LEGACY_CONFIG_VALUES } from './services/config';
 import { loadTenantOverride } from './services/spOverride';
 
 export interface IReportSorterWebPartProps {
@@ -16,6 +16,7 @@ export interface IReportSorterWebPartProps {
   rootFolder?: string;
   rosterSiteUrl?: string;
   rosterFilePath?: string;
+  scheduleFilePath?: string;
   homeroomSheet?: string;
   studentSheet?: string;
 }
@@ -56,15 +57,20 @@ export default class ReportSorterWebPart extends BaseClientSideWebPart<IReportSo
   /** 우선순위: 웹파트 속성(SharePoint 페이지에서 설정) > 테넌트 속성 > 기본값 */
   private get config(): IAppConfig {
     const p = this.properties;
+    // 통합 자료로 바꾸기 전 파일·시트 이름이 페이지·테넌트 속성에 남아 있으면 쓰지 않는다(옛 파일을 계속 읽지 않게)
+    const live = (v: unknown): unknown => (typeof v === 'string' && LEGACY_CONFIG_VALUES.indexOf(v.trim()) >= 0 ? undefined : v);
     const pick = <K extends keyof IAppConfig>(k: K): IAppConfig[K] =>
-      ((p as Record<string, unknown>)[k] as IAppConfig[K]) || this._tenantOverride[k] || DEFAULT_CONFIG[k];
+      (live((p as Record<string, unknown>)[k]) as IAppConfig[K]) || (live(this._tenantOverride[k]) as IAppConfig[K]) || DEFAULT_CONFIG[k];
     return {
       siteUrl: pick('siteUrl'),
       rootFolder: pick('rootFolder'),
       rosterSiteUrl: pick('rosterSiteUrl'),
       rosterFilePath: pick('rosterFilePath'),
+      scheduleFilePath: pick('scheduleFilePath'),
       homeroomSheet: pick('homeroomSheet'),
-      studentSheet: pick('studentSheet')
+      studentSheet: pick('studentSheet'),
+      courseSheet: pick('courseSheet'),
+      enrollSheetPrefix: pick('enrollSheetPrefix')
     };
   }
 
@@ -112,12 +118,13 @@ export default class ReportSorterWebPart extends BaseClientSideWebPart<IReportSo
               ]
             },
             {
-              groupName: '명단 엑셀',
+              groupName: '통합 자료(학생·선생님)',
               groupFields: [
-                PropertyPaneTextField('rosterSiteUrl', { label: '명단 엑셀이 있는 사이트(비우면 위와 같음)' }),
-                PropertyPaneTextField('rosterFilePath', { label: "'문서' 기준 파일 경로", multiline: true }),
-                PropertyPaneTextField('homeroomSheet', { label: '담임 명단 시트 이름', placeholder: DEFAULT_CONFIG.homeroomSheet }),
-                PropertyPaneTextField('studentSheet', { label: '학생 명단 시트 이름', placeholder: DEFAULT_CONFIG.studentSheet })
+                PropertyPaneTextField('rosterSiteUrl', { label: '통합 자료가 있는 사이트(비우면 위와 같음)' }),
+                PropertyPaneTextField('rosterFilePath', { label: "학생 통합 자료: '문서' 기준 파일 경로", multiline: true, placeholder: DEFAULT_CONFIG.rosterFilePath }),
+                PropertyPaneTextField('scheduleFilePath', { label: "선생님 통합 자료: '문서' 기준 파일 경로", multiline: true, placeholder: DEFAULT_CONFIG.scheduleFilePath }),
+                PropertyPaneTextField('homeroomSheet', { label: '반·담임 시트 이름', placeholder: DEFAULT_CONFIG.homeroomSheet }),
+                PropertyPaneTextField('studentSheet', { label: '학생 시트 이름', placeholder: DEFAULT_CONFIG.studentSheet })
               ]
             }
           ]

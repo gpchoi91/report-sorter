@@ -104,7 +104,7 @@ describe('lookup: 시간표 엑셀 서식·데이터 이상', () => {
     const tt = buildTimetable(courseSheet([crow(2, 'A', 1, '경제', '김영연', '탐A-경제', '경제(3)')]), oldEnroll, noRoster);
     expect(tt.semester).toBe(2);
     expect(tt.courses[0].students.length).toBe(1);
-    expect(tt.warnings.join(' ')).toContain('2026학년도 1학기 것인데, 이동반 편성은 2026학년도 2학기');
+    expect(tt.warnings.join(' ')).toContain('2026학년도 1학기 것인데, 담당 수업은 2026학년도 2학기');
     // 같은 학기면 경고 없음
     const ok = buildTimetable(courseSheet([crow(2, 'A', 1, '경제', '김영연', '탐A-경제', '경제(3)')]), enrollSheet([erow(2, 1, 1, '홍길동', '경제(3)', '탐A-경제')]), noRoster);
     expect(ok.warnings).toEqual([]);

@@ -12,6 +12,8 @@ export interface IStudentRef {
 export interface IStudent extends IStudentRef {
   name: string;
   email?: string;
+  /** 학생 통합 자료 '학생' 시트의 동아리 칸(여러 개면 ', '로 이음, 정하기 전이면 없음) */
+  club?: string;
 }
 
 export interface IHomeroom {

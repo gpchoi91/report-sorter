@@ -3,9 +3,9 @@ import { homonymBases, sameName } from './names';
 
 /**
  * 수업·분반 조회용 데이터.
- * 명단 엑셀의 수식 시트(분반 명단·학생별 시간표·반별 조회 …)는 읽지 않고,
- * 원본인 '이동반 편성(입력)'(수업 한 줄 = 강의실 하나)과
- * 숨김 시트 '학생편성현황(…)'(학생 한 명의 수업 하나 = 한 줄)을 읽어 앱에서 계산한다.
+ * 선생님 통합 자료의 '담당 수업'(수업 한 줄 = 강의실 하나, 이동반 편성)과
+ * 학생 통합 자료의 '수강'(나이스 학생편성현황 모양, 학생 한 명의 수업 하나 = 한 줄)을 읽어 앱에서 계산한다.
+ * 두 시트는 다른 파일에 있으므로 줄만 받는다.
  */
 
 export const COMMON_BLOCK = '공통';
@@ -128,14 +128,14 @@ export function findLabelValue(rows: Cell[][], label: string, maxScan: number = 
 }
 
 /**
- * @param courseRows  '이동반 편성(입력)' 시트
- * @param enrollRows  '학생편성현황(…)' 시트
- * @param roster      '계정' 시트 학생(계정 주소를 붙이는 데 씀)
+ * @param courseRows  선생님 통합 자료 '담당 수업' 시트
+ * @param enrollRows  학생 통합 자료 '수강' 시트(개설강의실이 빈 줄은 이동반을 정하기 전으로 보고 건너뜀)
+ * @param roster      학생 통합 자료 '학생' 시트 학생(계정 주소를 붙이는 데 씀)
  */
 export function buildTimetable(courseRows: Cell[][], enrollRows: Cell[][], roster: IStudent[]): ITimetable {
   // ---- 수업(이동반 편성) ----
   const h = findHeader(courseRows, [['학년'], ['블록'], ['이동반'], ['교사', '담당 교사', '담당교사', '교사명']]);
-  if (h < 0) throw new Error("'이동반 편성(입력)' 시트에서 '학년·블록·이동반·교사' 머리글을 찾지 못했습니다.");
+  if (h < 0) throw new Error("'담당 수업' 시트에서 '학년·블록·이동반·교사' 머리글을 찾지 못했습니다. 머리글 이름을 확인해 주세요.");
   const H = courseRows[h];
   const ci = {
     grade: col(H, '학년'),
@@ -148,7 +148,7 @@ export function buildTimetable(courseRows: Cell[][], enrollRows: Cell[][], roste
     room: col(H, '개설강의실', '강의실'),
     course: col(H, '개설과목')
   };
-  if (ci.room < 0) throw new Error("'이동반 편성(입력)' 시트에 '개설강의실' 열이 없습니다.");
+  if (ci.room < 0) throw new Error("'담당 수업' 시트에 '개설강의실' 열이 없습니다.");
 
   // 같은 이름 선생님(괄호만 다름)은 합칠 때 괄호까지 본다
   const homonyms = homonymBases(courseRows.slice(h + 1).map((row) => str((row || [])[ci.teacher])));
@@ -186,9 +186,9 @@ export function buildTimetable(courseRows: Cell[][], enrollRows: Cell[][], roste
     (roomBy[rk] = roomBy[rk] || []).push(c);
   }
 
-  // ---- 학생 수강(학생편성현황) ----
+  // ---- 학생 수강('수강' 시트, 나이스 학생편성현황 모양) ----
   const eh = findHeader(enrollRows, [['반'], ['번호'], ['성명', '이름'], ['개설강의실']]);
-  if (eh < 0) throw new Error("'학생편성현황' 시트에서 '반·번호·성명·개설강의실' 머리글을 찾지 못했습니다.");
+  if (eh < 0) throw new Error("'수강' 시트에서 '반·번호·성명·개설강의실' 머리글을 찾지 못했습니다. 머리글 이름을 확인해 주세요.");
   const E = enrollRows[eh];
   const ei = {
     grade: col(E, '계열/학년/학과', '학년'),
@@ -283,7 +283,7 @@ export function buildTimetable(courseRows: Cell[][], enrollRows: Cell[][], roste
       ei.name < 0 && "'성명'"
     ].filter((x): x is string => !!x);
     throw new Error(
-      `'학생편성현황' 시트에서 학년·반·번호·성명을 읽지 못했습니다${miss.length ? `(${miss.join('·')} 열이 없음)` : ''}. 머리글 이름을 확인해 주세요.`
+      `'수강' 시트에서 학년·반·번호·성명을 읽지 못했습니다${miss.length ? `(${miss.join('·')} 열이 없음)` : ''}. 머리글 이름을 확인해 주세요.`
     );
   }
 
@@ -291,7 +291,7 @@ export function buildTimetable(courseRows: Cell[][], enrollRows: Cell[][], roste
   if (dupIds.length) {
     const sample = dupIds.slice(0, 5).map((id) => `${id}(${dupNames[id].join('·')})`);
     warnings.push(
-      `학생편성현황에 같은 학번에 다른 이름이 ${dupIds.length}건 있습니다: ${sample.join(', ')}${dupIds.length > 5 ? ' 등' : ''}. 한 학생으로 합쳐 보이니 번호를 확인해 주세요.`
+      `수강 시트에 같은 학번에 다른 이름이 ${dupIds.length}건 있습니다: ${sample.join(', ')}${dupIds.length > 5 ? ' 등' : ''}. 한 학생으로 합쳐 보이니 번호를 확인해 주세요.`
     );
   }
 
@@ -312,7 +312,7 @@ export function buildTimetable(courseRows: Cell[][], enrollRows: Cell[][], roste
   const ss = Object.keys(enrollSems).map(Number);
   if ((year && ys.length && ys.indexOf(year) < 0) || (semester && ss.length && ss.indexOf(semester) < 0)) {
     warnings.push(
-      `학생편성현황 시트는 ${ys.join('·')}학년도 ${ss.join('·')}학기 것인데, 이동반 편성은 ${year || '?'}학년도 ${semester || '?'}학기입니다. 학생 명단이 지난 학기 것일 수 있으니 관리자에게 확인해 주세요.`
+      `수강 시트는 ${ys.join('·')}학년도 ${ss.join('·')}학기 것인데, 담당 수업은 ${year || '?'}학년도 ${semester || '?'}학기입니다. 학생 명단이 지난 학기 것일 수 있으니 관리자에게 확인해 주세요.`
     );
   }
 
