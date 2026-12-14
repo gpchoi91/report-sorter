@@ -8,7 +8,7 @@ import { IReadonlyTheme } from '@microsoft/sp-component-base';
 import ReportSorter from './components/ReportSorter';
 import { IReportSorterProps } from './components/IReportSorterProps';
 import { Graph } from './services/graph';
-import { DEFAULT_CONFIG, IAppConfig, LEGACY_CONFIG_VALUES } from './services/config';
+import { DEFAULT_CONFIG, IAppConfig, LEGACY_CONFIG_VALUES, scheduleFilePath } from './services/config';
 import { loadTenantOverride } from './services/spOverride';
 
 export interface IReportSorterWebPartProps {
@@ -122,7 +122,11 @@ export default class ReportSorterWebPart extends BaseClientSideWebPart<IReportSo
               groupFields: [
                 PropertyPaneTextField('rosterSiteUrl', { label: '통합 자료가 있는 사이트(비우면 위와 같음)' }),
                 PropertyPaneTextField('rosterFilePath', { label: "학생 통합 자료: '문서' 기준 파일 경로", multiline: true, placeholder: DEFAULT_CONFIG.rosterFilePath }),
-                PropertyPaneTextField('scheduleFilePath', { label: "선생님 통합 자료: '문서' 기준 파일 경로", multiline: true, placeholder: DEFAULT_CONFIG.scheduleFilePath }),
+                PropertyPaneTextField('scheduleFilePath', {
+                  label: "선생님 통합 자료: '문서' 기준 파일 경로(비우면 학생 통합 자료와 같은 폴더의 '대진고 선생님 통합 자료.xlsx')",
+                  multiline: true,
+                  placeholder: scheduleFilePath(DEFAULT_CONFIG)
+                }),
                 PropertyPaneTextField('homeroomSheet', { label: '반·담임 시트 이름', placeholder: DEFAULT_CONFIG.homeroomSheet }),
                 PropertyPaneTextField('studentSheet', { label: '학생 시트 이름', placeholder: DEFAULT_CONFIG.studentSheet })
               ]

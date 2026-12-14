@@ -22,7 +22,7 @@ import {
 } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { shortName } from '../services/classify';
-import { rosterYearFor } from '../services/clubRoster';
+import { readClubColumn, rosterYearFor } from '../services/clubRoster';
 import { rosterSheetYearOf } from '../services/myClass';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { parseHomerooms, parseStudents } from '../services/roster';
@@ -55,6 +55,9 @@ import {
   clubPlanRows,
   clubsInStudentSheet,
   clubKeepOf,
+  clubUploadReplaced,
+  clubUploadReplacedText,
+  droppedStudentColumns,
   putClubsInRecords,
   replacedClubs,
   replacedClubsText,
@@ -77,7 +80,7 @@ import {
   studentRecords,
   targetHeader
 } from '../services/newYear';
-import { readClubPendingList, readClubs as readAppClubs } from '../services/myClassStore';
+import { clubSnapshotMembers, readClubPendingList, readClubs as readAppClubs } from '../services/myClassStore';
 import {
   INyFileRef,
   INyHistory,
@@ -218,20 +221,53 @@ export function NewYearTab(props: IProps): React.ReactElement {
     loadTarget().catch(() => undefined);
   }, [loadTarget]);
   // 지금 '학생' 시트가 지난 학년도 명단이면 새 학년도 동아리는 앱 설정 폴더에 있다(미리 보기에서 올린 값이 바꾸는 학생을 알리려고 읽는다)
-  const [appClubs, setAppClubs] = React.useState<IClubKeep | undefined>();
+  // all: 파일 + 대기(새 '학생' 시트에 채울 것), file: 파일만(동아리 편성만 올리면 이 파일을 통째로 바꿈). 다 읽기 전에는 바꾸기를 막는다
+  const [appClubs, setAppClubs] = React.useState<{ all: IClubKeep; file: IClubKeep } | undefined>();
+  const [appClubsState, setAppClubsState] = React.useState<'none' | 'loading' | 'ready' | 'error'>('none');
   React.useEffect(() => {
     setAppClubs(undefined);
-    if (sheetYear === year) return;
+    if (sheetYear === year) {
+      setAppClubsState('none');
+      return;
+    }
+    setAppClubsState('loading');
     let live = true;
     (async () => {
       const cur = await readAppClubs(graph, data.settingsLoc, year, null);
       const pend = await readClubPendingList(graph, data.settingsLoc, year).catch(() => []);
-      if (live) setAppClubs(clubKeepOf(((cur && cur.members) || []).concat(pend)));
-    })().catch(() => undefined);
+      const file = (cur && cur.members) || [];
+      if (live) {
+        setAppClubs({ all: clubKeepOf(file.concat(pend)), file: clubKeepOf(file) });
+        setAppClubsState('ready');
+      }
+    })().catch(() => {
+      if (live) setAppClubsState('error');
+    });
     return () => {
       live = false;
     };
   }, [graph, data.settingsLoc, year, sheetYear]);
+
+  // 새 학년도 '학생' 시트로 바꾸면 지난 학년도 동아리(동아리 칸 + 앱 설정 폴더 파일에만 있는 학생)를 앱 설정 폴더에 옮겨 둔다: 그 수를 미리 보인다
+  const [snapInfo, setSnapInfo] = React.useState<{ members: number; fileOnly: number } | 'error' | undefined>();
+  const snapRows = React.useMemo(() => {
+    if (!target || sheetYear === year) return undefined;
+    const cur = configSheetOf(config, 'student', target.names);
+    const c = cur && target.sheets[cur] ? readClubColumn(target.sheets[cur]) : undefined;
+    return c ? c.list : undefined;
+  }, [target, config, sheetYear, year]);
+  React.useEffect(() => {
+    setSnapInfo(undefined);
+    if (!snapRows) return;
+    let live = true;
+    clubSnapshotMembers(graph, data.settingsLoc, sheetYear, snapRows).then(
+      (r) => live && setSnapInfo({ members: r.members.length, fileOnly: r.fileOnly }),
+      () => live && setSnapInfo('error')
+    );
+    return () => {
+      live = false;
+    };
+  }, [graph, data.settingsLoc, sheetYear, snapRows]);
 
   const addFiles = async (list: File[]): Promise<void> => {
     const errs: string[] = [];
@@ -389,7 +425,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
     }
     if (cd) issues.push(...checkClubList(cd.list, ready ? known : undefined));
     const diff = diffRoster(data.homerooms, data.students, hr && hr.list, st && st.list);
-    return { issues, hr, st, cl, cd, co, sc, coS, enS, scheduleFile, gridSheets, dropSheets, diff, ready, known, current };
+    return { issues, hr, st, stS, cl, cd, co, sc, coS, enS, scheduleFile, gridSheets, dropSheets, diff, ready, known, current };
   }, [files, picks, data.homerooms, data.students, accounts, year, target, targetErr, config]);
 
   // ----- 통합 자료 시트에 쓸 계획(담당 수업은 선생님 통합 자료, 나머지는 학생 통합 자료) -----
@@ -409,7 +445,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
       // (지금 시트가 같은 학년도 명단일 때만: 지난 학년도 동아리가 새 학년도로 넘어가지 않게)
       const keep = cur && target.sheets[cur] && sheetYear === year ? clubsInStudentSheet(target.sheets[cur]) : undefined;
       const records = studentRecords(model.st.list, keep);
-      const app = sheetYear === year ? keep : appClubs;
+      const app = sheetYear === year ? keep : appClubs && appClubs.all;
       // 학생 동아리 편성을 함께 올렸으면 그 편성을 '학생' 시트 동아리 칸에 넣는다
       const members = model.cl && model.cl.list.length ? clubPlanRows(model.cl.list, undefined).members : undefined;
       if (members && members.length) {
@@ -425,7 +461,26 @@ export function NewYearTab(props: IProps): React.ReactElement {
       // 올린 동아리 값이 앱에서 넣어 둔 동아리를 바꾸는 학생 수와 학번(검토 2회차 Y11)
       const rt = replacedClubsText(replacedClubs(records, app, clubsInStudent));
       if (rt) issues.push({ level: 'warn', kind: 'club', text: rt });
+      // 올린 학생 명단에만 있는 열('메모' 등)은 '학생' 시트에 넣지 않는다(검토 3회차 Z10)
+      const tRows = cur ? target.sheets[cur] : undefined;
+      const th = tRows ? targetHeader(tRows, 'student') : -1;
+      const dropped = model.stS && tRows && th >= 0 ? droppedStudentColumns(model.stS.rows, tRows[th]) : [];
+      if (dropped.length)
+        issues.push({
+          level: 'warn',
+          kind: 'student',
+          text: `올린 학생 명단의 ${dropped.map((x) => `'${x}'`).join(', ')} 열은 지금 ${FILE_LABEL.roster} '${cur}' 시트에 같은 이름 열이 없어 넣지 않습니다. 남기려면 '${cur}' 시트에 그 열을 먼저 더해 주세요.`
+        });
       want.push({ kind: 'student', sheet: cur, records });
+    } else if (model.cl && model.cl.list.length) {
+      // 학생 동아리 편성만 올림: 지금 그 학년도 동아리(학생 시트 동아리 칸이나 앱 설정 폴더 파일)를 올린 편성으로 통째로 바꾼다.
+      // 바뀌거나 비워지는 학생 수와 학번을 알린다(검토 3회차 Z3)
+      const members = clubPlanRows(model.cl.list, undefined).members;
+      const cur = at('student');
+      const keep = sheetYear === year ? (cur && target.sheets[cur] ? clubsInStudentSheet(target.sheets[cur]) : undefined) : appClubs && appClubs.file;
+      const where = sheetYear === year ? `지금 '학생' 시트 동아리 칸` : `앱 설정 폴더 ${year}학년도 학생 동아리 편성`;
+      const rt = members && members.length ? clubUploadReplacedText(clubUploadReplaced(keep, members), where) : undefined;
+      if (rt) issues.push({ level: 'warn', kind: 'club', text: rt });
     }
     // 담당 수업·수강은 올린 것만 바꾼다(하나만 올렸으면 다른 하나는 지금 시트 그대로)
     if ((model.coS || model.enS) && !hasErrors(model.co.issues)) {
@@ -561,7 +616,8 @@ export function NewYearTab(props: IProps): React.ReactElement {
     : stale
       ? `${isoDate(new Date(stale.at))}에 시작한 바꾸기가 끝나지 않은 채 하루가 지났습니다. 반쯤 바뀐 파일을 새 보관본으로 삼지 않도록, 먼저 위의 '바꾸기 전으로 되돌리기'를 눌러 주세요.`
       : undefined;
-  const canApply = hasWork && !errors.length && !!target && !busy && !testWhy && !settingsWhy && !runningWhy;
+  // 앱 설정 폴더 새 학년도 동아리를 읽는 중이면(바뀌는 학생 알림이 아직 없음) 바꾸기를 막는다
+  const canApply = hasWork && !errors.length && !!target && !busy && !testWhy && !settingsWhy && !runningWhy && appClubsState !== 'loading';
   const [since, setSince] = React.useState<{ name: string; when?: string; by?: string }[] | undefined>();
   const openRollback = (): void => {
     setSince(undefined);
@@ -1100,6 +1156,23 @@ export function NewYearTab(props: IProps): React.ReactElement {
                     <div className={styles.muted}>{GRID_REFERENCE_NOTE}</div>
                   </li>
                 )}
+                {plan.sheets.some((x) => x.kind === 'student') && sheetYear !== year && snapInfo && (
+                  <li>
+                    {snapInfo === 'error' ? (
+                      <span className={styles.badText}>
+                        지난 {sheetYear}학년도 동아리를 앱 설정 폴더에 옮겨 둘 수를 미리 세지 못했습니다(바꾸기 때 다시 해 보고, 못 하면 시작하지 않습니다).
+                      </span>
+                    ) : snapInfo.members ? (
+                      <>
+                        지난 <b>{sheetYear}학년도 동아리</b> {snapInfo.members}줄
+                        {snapInfo.fileOnly ? `(그 가운데 동아리 칸이 빈 학생 ${snapInfo.fileOnly}명은 앱 설정 폴더 파일에만 있던 것)` : ''} → 앱 설정 폴더 › {DETAIL_FOLDER} › {sheetYear}
+                        학년도 › {CLUB_MEMBER_FILE}(있던 파일과 다르면 그 파일은 다른 이름으로 남겨 둠)
+                      </>
+                    ) : (
+                      <>지금 &apos;학생&apos; 시트 동아리 칸이 비어 있어 앱 설정 폴더의 {sheetYear}학년도 동아리 파일은 그대로 둡니다.</>
+                    )}
+                  </li>
+                )}
                 {model.cd && model.cd.list.length > 0 && (
                   <li>
                     <b>동아리 목록</b> {model.cd.list.length}개 → 앱 설정 폴더 › {DETAIL_FOLDER} › {year}학년도 › {CLUB_LIST_FILE}
@@ -1152,6 +1225,16 @@ export function NewYearTab(props: IProps): React.ReactElement {
               {early && (
                 <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 } }}>
                   ⚠ 아직 {year}학년도(3월 1일) 전입니다. 지금 바꾸면 남은 {year - 1}학년도 보고서도 새 반·새 담임으로 나뉩니다. 2월 말이나 3월 1일 이후에 바꾸는 것을 권합니다.
+                </MessageBar>
+              )}
+              {appClubsState === 'loading' && (
+                <div role="status" style={{ marginBottom: 8 }}>
+                  <Spinner size={SpinnerSize.small} label={`앱 설정 폴더의 ${year}학년도 동아리를 읽는 중…(다 읽으면 바꿀 수 있습니다)`} labelPosition="right" styles={{ root: { justifyContent: 'flex-start' } }} />
+                </div>
+              )}
+              {appClubsState === 'error' && (
+                <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 } }}>
+                  앱 설정 폴더의 {year}학년도 동아리를 읽지 못해, 올린 동아리 값이 바꾸는 학생을 미리 알리지 못했습니다. 바꾸기 결과에서 동아리를 확인해 주세요.
                 </MessageBar>
               )}
               {early ? (

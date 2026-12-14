@@ -91,7 +91,7 @@ describe('동아리 칸: 쓸 칸 계산', () => {
 /** usedRange 읽기와 range PATCH(와 시트 보호)만 흉내 내는 Graph */
 function fakeGraph(
   rows: (string | number)[][],
-  opt: { protected?: boolean; patchStatus?: number; unprotectError?: Error } = {}
+  opt: { protected?: boolean; patchStatus?: number; unprotectError?: Error; beforeFirstPatch?: (rows: (string | number)[][]) => void } = {}
 ): { graph: Graph; patches: { addr: string; values: string[][] }[]; rows: (string | number)[][]; log: string[] } {
   const patches: { addr: string; values: string[][] }[] = [];
   const log: string[] = [];
@@ -116,10 +116,17 @@ function fakeGraph(
       }
       if (method === 'PATCH') {
         if (opt.patchStatus) throw Object.assign(new Error('거부'), { status: opt.patchStatus });
+        if (opt.beforeFirstPatch) {
+          opt.beforeFirstPatch(rows);
+          opt.beforeFirstPatch = undefined;
+        }
         log.push(`patch ${prot ? '보호중' : '풀림'}`);
         const m = /range\(address='G(\d+):G(\d+)'\)/.exec(path)!;
         patches.push({ addr: `G${m[1]}:G${m[2]}`, values: body!.values });
-        body!.values.forEach((v, i) => (rows[Number(m[1]) - 1 + i][6] = v[0]));
+        body!.values.forEach((v, i) => {
+          const r = (rows[Number(m[1]) - 1 + i] = rows[Number(m[1]) - 1 + i] || []);
+          r[6] = v[0];
+        });
         return {};
       }
       throw new Error(`모르는 요청 ${method} ${path}`);
@@ -157,6 +164,21 @@ describe('동아리 칸: 학생 통합 자료에 쓰기', () => {
     f.rows[1][6] = '미술부';
     await expect(r.write(base, [{ id: '10101', name: '가', club: '독서부' }])).rejects.toThrow('그사이');
     expect(f.patches).toEqual([]);
+  });
+
+  it('확인과 쓰기 사이에 줄이 끼어들면 쓴 칸을 되돌리고 알린다(검토 3회차 Z9)', async () => {
+    // 확인 뒤, 쓰기 직전에 실행기가 2번 줄 앞에 전입생 줄을 넣음
+    const f = fakeGraph(sheet(), { beforeFirstPatch: (rows) => rows.splice(1, 0, ['10109', 1, 1, 9, '전입', '', '', '']) });
+    const r = studentClubRoster(f.graph, DEFAULT_CONFIG, data, new Date(2026, 5, 1));
+    const base = await r.read();
+    await expect(
+      r.write(base, [
+        { id: '10101', name: '가', club: '독서부' },
+        { id: '10102', name: '나', club: '농구부' }
+      ])
+    ).rejects.toThrow('그사이');
+    // 칸은 쓰기 전과 같다(전입생 빈 칸, 가 빈 칸, 나 축구부)
+    expect(f.rows.slice(1, 5).map((x) => x[6])).toEqual(['', '', '축구부', '']);
   });
 
   it('시트에 없는 학생이 있으면 아무것도 쓰지 않는다(skipMissing이면 찾은 학생만)', async () => {
@@ -235,8 +257,11 @@ describe('동아리 칸: 학생 통합 자료에 쓰기', () => {
     const f = fakeGraph(sheet());
     const r = studentClubRoster(f.graph, DEFAULT_CONFIG, { rosterDriveId: 'd', settings: {}, rosterYear: 2026 } as never, new Date(2027, 2, 10));
     expect(r.year).toBe(2026);
+    // 기록도 수강 학년도도 없으면 3월에는 아직 지난 학년도 명단일 수 있다고 본다(검토 3회차 Z11), 5월부터는 지금 학년도
     const r2 = studentClubRoster(f.graph, DEFAULT_CONFIG, { rosterDriveId: 'd', settings: {} } as never, new Date(2027, 2, 10));
-    expect(r2.year).toBe(2027);
+    expect(r2.year).toBe(2026);
+    const r3 = studentClubRoster(f.graph, DEFAULT_CONFIG, { rosterDriveId: 'd', settings: {} } as never, new Date(2027, 4, 10));
+    expect(r3.year).toBe(2027);
   });
 
   it('3·4월에 아직 새 명단을 올리지 않았으면 시트 학년도는 지난 학년도', () => {

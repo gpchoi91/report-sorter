@@ -10,9 +10,9 @@ import { pathMarked } from './testGuard';
 import { loadExcelJS, loadWorkbook, sheetToRows } from './excelSplit';
 import { CLUB_LIST_FILE, CLUB_LIST_HEADERS, CLUB_MEMBER_FILE, CLUB_MEMBER_HEADERS, DETAIL_FOLDER, DETAIL_HEADERS, fillBlankClubs, getDetailWriter, targetHeader } from './newYear';
 import { CLUB_LIST_SHEET, CLUB_MEMBER_SHEET, clubListRows, rosterSheetYearOf } from './myClass';
-import { readClubPendingList, readClubs, saveClubSnapshot } from './myClassStore';
+import { clubSnapshotMembers, markClubFileImported, readClubPendingList, readClubs, saveClubSnapshot } from './myClassStore';
 import { GRID_REFERENCE_NOTE, mergeGridSheets } from './gridMerge';
-import { IClubSheetRow, clubMembersOf, clubSkipText, idList, readClubColumn, rosterYearFor, studentClubRoster } from './clubRoster';
+import { IClubSheetRow, clubSkipText, idList, readClubColumn, rosterYearFor, studentClubRoster } from './clubRoster';
 
 /**
  * 새 학년도 바꾸기의 쓰기. 두 통합 자료(학생 통합 자료·선생님 통합 자료)만 바꾼다.
@@ -803,14 +803,16 @@ export async function applyPlan(
         step(`${sheetYear}학년도 동아리를 앱 설정 폴더에 옮겨 두는 중…`);
         try {
           if (oldErr) throw oldErr;
-          const members = old ? clubMembersOf(old.list) : [];
+          // 동아리 칸 + 앱 설정 폴더 그 학년도 파일에만 있고 칸이 빈 학생(아직 칸으로 옮기지 않은 파일이면). 칸만 넣으면 파일의 그 학생이 빠진다
+          const snap = old ? await clubSnapshotMembers(graph, data.settingsLoc, sheetYear, old.list) : { members: [], fileOnly: 0 };
+          const members = snap.members;
           if (members.length) {
             const sv = await saveClubSnapshot(graph, data.settingsLoc, sheetYear, members, `${plan.year}학년도 바꾸기 전 ${stamp()}`);
             if (sv.wrote)
               done.push(
-                `지난 '학생' 시트의 ${sheetYear}학년도 동아리(${members.length}줄)를 앱 설정 폴더 › ${DETAIL_FOLDER} › ${sheetYear}학년도 › ${CLUB_MEMBER_FILE}에 옮겨 두었습니다${
-                  sv.copy ? `(있던 파일은 ${sv.copy}로 남겨 둠)` : ''
-                }.`
+                `지난 '학생' 시트의 ${sheetYear}학년도 동아리(${members.length}줄${
+                  snap.fileOnly ? `, 그 가운데 동아리 칸이 비어 있던 학생 ${snap.fileOnly}명은 있던 파일에서 가져옴` : ''
+                })를 앱 설정 폴더 › ${DETAIL_FOLDER} › ${sheetYear}학년도 › ${CLUB_MEMBER_FILE}에 옮겨 두었습니다${sv.copy ? `(있던 파일은 ${sv.copy}로 남겨 둠)` : ''}.`
               );
           }
         } catch (e) {
@@ -835,6 +837,8 @@ export async function applyPlan(
     // 3) 시간표 격자(파일 전체를 한 번에 쓰므로 시트 쓰기보다 먼저: 잠겨서 실패하면 아무것도 바뀌지 않음).
     //    지금 선생님 통합 자료에 교사·학급 시간표 시트만 바꿔 넣고 다른 시트는 그대로 둔다
     const splan = plan.schedule;
+    /** 격자를 넣었으면, 같은 파일 시트를 바꾼 뒤 격자를 다시 확인하는 것 */
+    let recheckGrids: (() => Promise<void>) | undefined;
     if (splan && splan.buf && now.schedule && current.schedule) {
       const sref = now.schedule;
       step(`${FILE_LABEL.schedule}에 시간표 넣는 중…`);
@@ -880,16 +884,23 @@ export async function applyPlan(
       const wantT = splan.expect.teachers !== undefined ? splan.expect.teachers : merged.teachers;
       const wantC = splan.expect.classes !== undefined ? splan.expect.classes : merged.classes;
       const off = (n: { t: number; c: number; lost: string[] }): boolean => (hasT && n.t !== wantT) || (hasC && n.c !== wantC) || n.lost.length > 0;
-      let n = await count();
-      // 바로 받으면 옛 내용이 올 수 있어, 다르면 잠깐 기다렸다 한 번 더 받아 본다(1.90.2)
-      for (let i = 0; i < 2 && off(n); i++) {
-        await new Promise((resolve) => setTimeout(resolve, verifyWait.ms * (i + 1)));
-        n = await count();
-      }
-      if (n.lost.length) throw new Error(`시간표를 넣은 ${FILE_LABEL.schedule}를 다시 읽어 보니 ${n.lost.map((x) => `'${x}'`).join(', ')} 시트가 없습니다.`);
+      // 다시 받아 바꾼 격자 수와 그대로 둔 시트를 확인한다(맞지 않으면 오류). 4단계에서 같은 파일 담당 수업 시트를 바꾼 뒤에도 다시 부른다
+      const checkGrids = async (when: string): Promise<{ t: number; c: number; lost: string[] }> => {
+        let n = await count();
+        // 바로 받으면 옛 내용이 올 수 있어, 다르면 잠깐 기다렸다 한 번 더 받아 본다(1.90.2)
+        for (let i = 0; i < 2 && off(n); i++) {
+          await new Promise((resolve) => setTimeout(resolve, verifyWait.ms * (i + 1)));
+          n = await count();
+        }
+        if (n.lost.length) throw new Error(`${when} ${FILE_LABEL.schedule}를 다시 읽어 보니 ${n.lost.map((x) => `'${x}'`).join(', ')} 시트가 없습니다.`);
+        const got = [hasT ? `교사 ${n.t}명` : '', hasC ? `학급 ${n.c}개` : ''].filter((x) => x).join('·');
+        const wantWhat = [hasT ? `교사 ${wantT}명` : '', hasC ? `학급 ${wantC}개` : ''].filter((x) => x).join('·');
+        if (off(n)) throw new Error(`${when} ${FILE_LABEL.schedule}를 다시 읽어 보니 시간표가 ${got}입니다(미리 본 것: ${wantWhat}).`);
+        return n;
+      };
+      recheckGrids = () => checkGrids(`담당 수업 시트를 바꾼 뒤`).then(() => undefined);
+      const n = await checkGrids('시간표를 넣은 뒤');
       const what = [hasT ? `교사 ${n.t}명` : '', hasC ? `학급 ${n.c}개` : ''].filter((x) => x).join('·');
-      const wantWhat = [hasT ? `교사 ${wantT}명` : '', hasC ? `학급 ${wantC}개` : ''].filter((x) => x).join('·');
-      if (off(n)) throw new Error(`바꾼 시간표를 다시 읽어 보니 ${what}입니다(미리 본 것: ${wantWhat}).`);
       const keptGrid = !hasT ? ' 교사 시간표는 올린 파일에 없어 지금 것 그대로 두었습니다.' : !hasC ? ' 학급 시간표는 올린 파일에 없어 지금 것 그대로 두었습니다.' : '';
       done.push(
         `${FILE_LABEL.schedule}의 ${merged.replaced.map((x) => `'${x}'`).join('·')} 시트를 올린 시간표로 바꿨습니다(${what}). 다른 시트 ${merged.kept.length}개는 그대로 두었습니다.${keptGrid}`
@@ -948,6 +959,11 @@ export async function applyPlan(
         })
       );
       done.push('바꾼 시트를 다시 읽어 쓴 내용과 담임·학생·수업 수가 미리 본 것과 같음을 확인했습니다.');
+      // 담당 수업 시트 쓰기(엑셀 세션)가 앞에서 통째로 넣은 시간표 격자를 덮지 않았는지 세션을 닫은 뒤 파일을 다시 받아 확인한다
+      if (sbook && recheckGrids) {
+        step('시간표 격자가 그대로인지 다시 확인하는 중…');
+        await recheckGrids();
+      }
     }
   } catch (e) {
     const isChanged = e instanceof NyChangedError;
@@ -976,6 +992,7 @@ export async function applyPlan(
   // 5) 동아리·학생 상세(명단·시간표가 끝난 뒤. 실패해도 위 결과는 그대로 두고 알림)
   let clubs = 0;
   let details = 0;
+  let clubColumnWritten = false;
   const clubAt = `앱 설정 폴더 › ${DETAIL_FOLDER} › ${plan.year}학년도`;
   if (plan.clubList && plan.clubList.length) {
     try {
@@ -1001,6 +1018,7 @@ export async function applyPlan(
         const members = plan.clubMembers.map((r) => ({ id: cell(r[0]), name: cell(r[1]), club: cell(r[2]) })).filter((m) => m.id && m.club);
         const base = await roster.read();
         const w = await roster.write(base, members, { skipMissing: true });
+        clubColumnWritten = true;
         clubs = members.length - w.missing.length - w.mismatch.length;
         done.push(`학생 동아리 편성 ${clubs}줄을 ${FILE_LABEL.roster} '${base.sheet}' 시트 동아리 칸에 넣었습니다(바뀐 학생 ${w.changed}명).`);
         if (w.missing.length)
@@ -1053,6 +1071,19 @@ export async function applyPlan(
         done.push(`반별 학생 상세 ${details}개 반을 저장했습니다(우리 반 화면에서 담임 선생님이 봅니다).`);
         parts.push('학생 상세');
       }
+    }
+  }
+
+  // 이번에 그 학년도 동아리 칸을 썼으면(새 학년도 '학생' 시트로 바꿈, 동아리를 함께 넣음, 동아리 칸에 씀) 이제 그 칸이 맞다:
+  // 앱 설정 폴더 그 학년도 학생 동아리 편성 파일로 '동아리 칸으로 가져오기'를 다시 알리지 않게 표시를 남긴다(파일은 그대로)
+  const replacedStudent = parts.indexOf('학생 명단') >= 0;
+  if ((replacedStudent && (sheetYear !== plan.year || plan.clubsInStudent)) || clubColumnWritten) {
+    try {
+      await markClubFileImported(graph, data.settingsLoc, plan.year);
+    } catch (e) {
+      warnings.push(
+        `앱 설정 폴더 › ${DETAIL_FOLDER} › ${plan.year}학년도 › ${CLUB_MEMBER_FILE}를 동아리 칸으로 옮겼다는 표시를 남기지 못했습니다. 관리 › 학기 중 다시 올리기에 '동아리 칸으로 가져오기'가 보여도 누르지 말고 필요한 학생만 앱에서 고쳐 주세요. ${friendlyError(e)}`
+      );
     }
   }
 

@@ -3,7 +3,7 @@ jest.mock('uuid', () => ({ v4: () => `u${Math.random().toString(16).slice(2)}` }
 import { IClubRoster, IClubRosterRead, IClubSheetRow, clubMembersOf, planClubCells } from './clubRoster';
 import { loadExcelJS } from './excelSplit';
 import { Graph } from './graph';
-import { editClubs, importClubFile, mergeClubs, readClubs, saveClubSnapshot } from './myClassStore';
+import { clubSnapshotMembers, editClubs, importClubFile, markClubFileImported, mergeClubs, readClubs, saveClubSnapshot } from './myClassStore';
 import { IStoreLocation } from './store';
 
 // 학기 중 동아리 저장: 학생 시트에 줄이 없는 학생(전입생)은 대기에 두고, 줄이 생기면 저절로 넣는다
@@ -235,6 +235,32 @@ describe('동아리: 앱 설정 폴더 파일에만 있는 학생 가져오기',
     expect(d2!.fileOnly).toEqual([]);
     expect(d2!.fileOnlyAbsent).toBe(0);
     expect(files[MEMBER]).toBeDefined();
+  });
+  it('지난 학년도 옮겨 두기는 파일에만 있는 학생도 넣고, 표시가 있으면 칸만 쓴다(검토 3회차 Z1·Z2)', async () => {
+    const log: string[] = [];
+    const files: Record<string, ArrayBuffer> = { [MEMBER]: await memberBook([['10101', '가', '미술부'], ['10102', '나', '농구부'], ['10197', '없음', '축구부']]) };
+    const graph = settingsGraph(files, log);
+    const s1 = await clubSnapshotMembers(graph, LOC, Y, sheet());
+    // 10101(칸 빔)은 파일 것을 넣고, 10102는 칸이 이기며, 줄 없는 10197은 넣지 않는다
+    expect(s1.fileOnly).toBe(1);
+    expect(s1.members.map((m) => `${m.id}:${m.club}`).sort()).toEqual(['10101:미술부', '10102:독서부']);
+    // 칸이 모두 비었으면 아무것도 옮기지 않는다(파일은 그대로)
+    const empty = sheet().map((r) => ({ ...r, club: '' }));
+    expect((await clubSnapshotMembers(graph, LOC, Y, empty)).members).toEqual([]);
+    // 칸이 그 학년도 기준이 되면 표시를 남기고, 같은 파일이면 다시 쓰지 않는다
+    expect(await markClubFileImported(graph, LOC, Y)).toBe(true);
+    expect(await markClubFileImported(graph, LOC, Y)).toBe(false);
+    const s2 = await clubSnapshotMembers(graph, LOC, Y, sheet());
+    expect(s2.fileOnly).toBe(0);
+    expect(s2.members.map((m) => m.id)).toEqual(['10102']);
+    const d = await readClubs(graph, LOC, Y, memRoster(sheet(), log));
+    expect(d!.fileOnly).toEqual([]);
+    // 파일이 바뀌면 표시가 맞지 않아 다시 알린다
+    files[MEMBER] = await memberBook([['10101', '가', '방송부']]);
+    expect((await clubSnapshotMembers(graph, LOC, Y, sheet())).fileOnly).toBe(1);
+    expect(Object.keys(files)).toContain(MEMBER);
+    // 파일이 없으면 표시를 쓰지 않는다
+    expect(await markClubFileImported(settingsGraph({}, log), LOC, Y)).toBe(false);
   });
 });
 

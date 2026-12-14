@@ -66,8 +66,12 @@ export function AdminMidYear(props: {
   const [result, setResult] = React.useState<{ ok: boolean; lines: string[] } | undefined>();
   const seq = React.useRef(0);
   const lock = React.useRef(false);
+  // 저장 중(확인창 포함)이면 아래 동아리 칸으로 가져오기를, 가져오는 중이면 저장을 막는다(같은 동아리 칸을 함께 쓰지 않게)
+  const [saving, setSaving] = React.useState(false);
+  const [importing, setImporting] = React.useState(false);
   const setLock = (v: boolean): void => {
     lock.current = v;
+    setSaving(v);
     if (props.onBusy) props.onBusy(v);
   };
   /** 학교 명단(계정)에 있는 학번 → 이름 */
@@ -322,7 +326,7 @@ export function AdminMidYear(props: {
   };
 
   const save = async (): Promise<void> => {
-    if (!up || lock.current) return;
+    if (!up || lock.current || importing) return;
     // 확인창이 떠 있는 동안에도 파일 고르기·학년도 바꾸기를 막는다(끝난 뒤 다른 파일 미리 보기를 덮지 않게)
     setLock(true);
     const my = seq.current;
@@ -450,7 +454,7 @@ export function AdminMidYear(props: {
         </button>
       </div>
       <p className={styles.muted}>양식의 &apos;학생&apos;·&apos;수강&apos;·&apos;학생 동아리&apos;·&apos;동아리 목록&apos; 시트 중 쓰는 시트만 채웁니다. 동아리 담당 교사·수업 위치는 &apos;동아리 목록&apos; 시트에 동아리마다 한 줄로 적습니다. 나이스 학생편성현황에서 그 학생 줄만 복사해 &apos;수강&apos; 시트에 붙여도 됩니다.</p>
-      {year === props.rosterYear && <ClubFileImport graph={graph} data={data} config={config} year={year} disabled={!!busy || checking} />}
+      {year === props.rosterYear && <ClubFileImport graph={graph} data={data} config={config} year={year} disabled={!!busy || checking || saving} onBusy={setImporting} />}
       {err && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setErr(undefined)}>
           {err}
@@ -672,7 +676,7 @@ export function AdminMidYear(props: {
           <div className={styles.row} style={{ marginTop: 6 }}>
             <PrimaryButton
               text={checking ? '지금 자료와 맞춰 보는 중…' : busy || '💾 올린 학생만 저장하기'}
-              disabled={!!busy || checking || !anyWork}
+              disabled={!!busy || checking || !anyWork || importing}
               onClick={() => save().catch(() => undefined)}
             />
             <button type="button" className={styles.folderBtn} disabled={!!busy} onClick={() => reset()}>
@@ -691,11 +695,25 @@ export function AdminMidYear(props: {
  * 학생(동아리 칸이 빈 학생)이 있으면 알리고, 한 번에 동아리 칸으로 가져온다(파일은 그대로 둠).
  * 한 번 가져오면 같은 파일로는 다시 알리지 않는다. 학생 시트에 줄이 없는 학생은 수만 알리고 단추는 없다
  */
-function ClubFileImport(p: { graph: Graph; data: IAppData; config: IAppConfig; year: number; disabled?: boolean }): React.ReactElement | null {
+function ClubFileImport(p: {
+  graph: Graph;
+  data: IAppData;
+  config: IAppConfig;
+  year: number;
+  disabled?: boolean;
+  onBusy?: (busy: boolean) => void;
+}): React.ReactElement | null {
   const [info, setInfo] = React.useState<IClubData | undefined>();
-  const [busy, setBusy] = React.useState(false);
+  const [busy, setBusyState] = React.useState(false);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [n, setN] = React.useState(0);
+  // 두 번 눌러도 한 번만(상태는 다음 그리기에야 바뀌므로 ref로 막음)
+  const lock = React.useRef(false);
+  const setBusy = (v: boolean): void => {
+    lock.current = v;
+    setBusyState(v);
+    if (p.onBusy) p.onBusy(v);
+  };
   React.useEffect(() => {
     let live = true;
     readClubs(p.graph, p.data.settingsLoc, p.year, studentClubRoster(p.graph, p.config, p.data))
@@ -704,12 +722,13 @@ function ClubFileImport(p: { graph: Graph; data: IAppData; config: IAppConfig; y
     return () => {
       live = false;
     };
-  }, [p.graph, p.data.settingsLoc, p.year, n]);
+  }, [p.graph, p.data.settingsLoc, p.config, p.data.settings, p.data.rosterYear, p.year, n]);
   const only = (info && info.fileOnly) || [];
   const absent = (info && info.fileOnlyAbsent) || 0;
   if (!only.length && !msg) return null;
   const students = only.map((m) => m.id).filter((x, i, a) => a.indexOf(x) === i).length;
   const run = async (): Promise<void> => {
+    if (lock.current || p.disabled) return;
     setBusy(true);
     setMsg(undefined);
     try {

@@ -20,10 +20,9 @@ import {
   DEFAULT_CONFIG,
   FILE_LABEL,
   FileKind,
-  SHEET_FILE,
   SheetKind,
   configSheet,
-  missingSheetText,
+  missingConfiguredSheetText,
   sheetOf,
   sheetParse,
   IAppConfig,
@@ -64,7 +63,7 @@ import { HomonymsTab } from './AdminHomonyms';
 import { AdminMyClass } from './AdminMyClass';
 import { Segment } from './LookupView';
 import { makeDetailWriter } from '../services/myClassStore';
-import { setDetailWriter } from '../services/newYear';
+import { setDetailWriter, targetHeader } from '../services/newYear';
 import { DUTY_KINDS, DutyFile, dutyFileOf } from '../services/duty';
 import { ChannelPicker } from './EnrollmentView';
 import { AdminAutomation, AdminFilesHelp } from './AdminGuide';
@@ -1171,22 +1170,28 @@ function FilesTab(props: IProps): React.ReactElement {
         const f = await openConfiguredFile(graph, config, data, k, link);
         const wb = await loadWorkbook('x.xlsx', f.buf);
         const names = wb.worksheets.map((w) => w.name);
+        // 확인하는 링크(새로 넣은 링크가 있으면 그것)로 옛 파일인지도 알린다(앱이 읽을 때와 같은 안내)
+        const linkSettings: IAppSettings = link ? { ...data.settings, files: { ...(data.settings.files || {}), [k]: link } } : data.settings;
         /** 설정된 시트(공백만 달라도 찾음)를 읽는다. 없으면 파일·시트 이름을 담은 알림 */
         const rowsOf = (kind: SheetKind): string[][] => {
           const at = sheetOf(config, kind, names);
-          if (!at) throw new Error(missingSheetText(SHEET_FILE[kind], configSheet(config, kind), names));
+          if (!at) throw new Error(missingConfiguredSheetText(config, linkSettings, kind, names));
           return sheetToRows(wb.getWorksheet(at)!);
         };
         if (k === 'roster') {
-          // 학생 통합 자료: 반·담임, 학생, 수강
+          // 학생 통합 자료: 학생 시트를 먼저 본다(옛 파일이면 여기서 옛 파일 안내), 그다음 반·담임, 수강
+          const stRows = rowsOf('student');
+          const stu = sheetParse('roster', configSheet(config, 'student'), () => parseStudents(stRows));
           const hr = sheetParse('roster', configSheet(config, 'homeroom'), () => parseHomerooms(rowsOf('homeroom')));
-          const stu = sheetParse('roster', configSheet(config, 'student'), () => parseStudents(rowsOf('student')));
           const en = rowsOf('enroll');
+          // 수강 줄 수: 머리글 위 안내·학년도 줄은 세지 않는다
+          const eh = targetHeader(en, 'enroll');
+          const enCount = eh < 0 ? 0 : en.slice(eh + 1).filter((r) => r.some((v) => String(v).trim())).length;
           const noMail = stu.filter((x) => !x.email).length;
           const club = stu.filter((x) => !!x.club).length;
           // '계정'·'동아리' 열이 없으면 읽기는 되지만 계정·동아리가 비어 보이므로 함께 알린다
-          const headWarn = studentSheetWarnings(rowsOf('student'));
-          text = `정상: 담임 ${hr.length}명, 학생 ${stu.length}명(계정 빈칸 ${noMail}명, 동아리 적힌 학생 ${club}명), 수강 시트 ${Math.max(0, en.filter((r) => r.some((v) => String(v).trim())).length - 1)}줄${
+          const headWarn = studentSheetWarnings(stRows);
+          text = `정상: 담임 ${hr.length}명, 학생 ${stu.length}명(계정 빈칸 ${noMail}명, 동아리 적힌 학생 ${club}명), 수강 시트 ${enCount}줄${eh < 0 ? "(머리글 '반·번호·성명·개설강의실'을 찾지 못함)" : ''}${
             headWarn.length ? `. 알림: ${headWarn.join(' ')}` : ''
           }`;
         } else {

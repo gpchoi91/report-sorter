@@ -58,7 +58,7 @@ import { MailRunBox, runnerUsable, useRunnerConfig } from './MailRun';
 import { MailAfterCreate } from './M365MailAfter';
 import { IMailOp, groupAllowed, isRunnerGroup } from '../services/exoRunner';
 import { ChangeTab, IChangePreset, ITabProps, ResultBox } from './M365CenterView';
-import { ClubInput, useClubDir } from './ClubInput';
+import { ClubInput, clubPlaceText, useClubDir } from './ClubInput';
 import { cleanClubs } from '../services/clubEdit';
 import { clubSaveText, editClubs } from '../services/myClassStore';
 import { clubRosterOf } from '../services/clubRoster';
@@ -348,7 +348,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
   const [pwErr, setPwErr] = React.useState<string | undefined>();
   const [markNote, setMarkNote] = React.useState('');
   const [clubDone, setClubDone] = React.useState<string | undefined>();
-  /** 만들 학생의 동아리(만든 뒤 학생 동아리 편성에 적음) */
+  /** 만들 학생의 동아리(만든 뒤 학생 시트 동아리 칸이나 대기에 적음) */
   const [clubText, setClubText] = React.useState('');
   const clubs = useClubDir(graph, app);
   const [childBusy, setChildBusy] = React.useState(false);
@@ -1038,7 +1038,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
             skuNow ? `라이선스: ${skuName(data.skus.find((s) => s.skuId === skuNow) || { skuPartNumber: skuNow })}` : '라이선스는 주지 않습니다.',
             pwMode === 'same' ? '처음 비밀번호: 학교 대표 비밀번호' : pwMode === 'custom' ? '처음 비밀번호: 직접 적은 비밀번호' : '처음 비밀번호: 임시 비밀번호(만든 뒤 한 번만 보여 드림)',
             force ? '첫 로그인 때 학생이 원하는 비밀번호로 바꿉니다.' : '첫 로그인 때 비밀번호를 바꾸게 하지 않습니다.',
-            ...(cleanClubs([clubText]).length ? [`동아리: ${cleanClubs([clubText]).join(', ')} (만든 뒤 학생 동아리 편성에 적음)`] : [])
+            ...(cleanClubs([clubText]).length ? [`동아리: ${cleanClubs([clubText]).join(', ')} (만든 뒤 ${clubPlaceText(clubs)}에 적음)`] : [])
           ]}
           okText="만들기"
           onOk={() => create().catch(() => undefined)}

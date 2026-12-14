@@ -293,7 +293,7 @@ async function wbModel(roster: ArrayBuffer): Promise<{ [sheet: string]: string[]
   return book;
 }
 async function workbook(u: string, method: string, roster: ArrayBuffer, body: unknown): Promise<Response | undefined> {
-  if (/\/workbook\/worksheets\?/.test(u) && u.indexOf('/drives/') === 0) return json({ value: Object.keys(await wbModel(roster)).map((name) => ({ name })) });
+  if (/\/workbook\/worksheets\?/.test(u) && u.indexOf('/drives/') === 0) return json({ value: Object.keys(await wbModel(roster)).map((name) => ({ id: name, name })) });
   const m = /\/workbook\/worksheets\/([^/]+)\/(.*)$/.exec(u.split('?')[0]);
   if (!m) return undefined;
   const sheet = decodeURIComponent(m[1]).replace(/''/g, "'");

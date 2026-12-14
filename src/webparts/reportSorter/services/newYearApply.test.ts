@@ -51,6 +51,8 @@ interface IOpt {
   settingsFiles?: Record<string, ArrayBuffer>;
   /** replaceContent가 If-Match와 다르면 412 */
   replaceETag?: string;
+  /** 첫 PATCH(시트 칸 쓰기) 뒤에 한 번 부른다 */
+  afterFirstPatch?: () => void;
 }
 
 function colIndex(x: string): number {
@@ -200,6 +202,10 @@ function fake(sheets: Sheets, opt: IOpt = {}): {
           })
         );
         if (opt.corrupt && opt.corrupt.sheet === n) cells[n][opt.corrupt.key] = { v: opt.corrupt.v };
+        if (opt.afterFirstPatch) {
+          opt.afterFirstPatch();
+          opt.afterFirstPatch = undefined;
+        }
         eTag = `${eTag}+`;
         return {};
       }
@@ -657,6 +663,35 @@ describe('새 학년도 바꾸기: 쓰다가 실패하면 자동 복구', () => 
     expect(r.ok).toBe(false);
     expect(r.error).toContain('교사 2명');
     expect(f.calls.filter((c) => c === 'REPLACE s').length).toBe(2);
+  });
+
+  it('같은 파일 담당 수업 시트를 바꾼 뒤 시간표 격자가 달라졌으면 되돌린다(검토 3회차 Z7)', async () => {
+    const head = ['학년', '블록', '이동반', '개설강의실', '교사'];
+    const buf = await scheduleBook(['김가', '이나'], ['1-1']);
+    const old = await teacherBook();
+    const ok = fake({ '담당 수업': { r0: 1, c0: 0, rows: [['학년도', '2026', '학기', '2'], head, ['2', 'A', '국어1', '209', '김']] } }, { files: { s: old } });
+    const plan = (): INyPlan => ({
+      year: 2027,
+      schedule: {
+        ref: SREF,
+        buf,
+        expect: { teachers: 2, classes: 1 },
+        sheets: [{ kind: 'course', sheet: '담당 수업', header: head, rows: [['2', 'A', '국어1', '210', '이']], labels: [{ label: '학년도', value: '2027' }, { label: '학기', value: '1' }] }]
+      }
+    });
+    const r0 = await run(ok, plan());
+    expect(r0.error).toBeUndefined();
+    expect(r0.done.join(' ')).toContain('교사 2명');
+    // 담당 수업 칸을 쓰는 동안 파일이 옛 격자로 돌아간 경우
+    const f = fake(
+      { '담당 수업': { r0: 1, c0: 0, rows: [['학년도', '2026', '학기', '2'], head, ['2', 'A', '국어1', '209', '김']] } },
+      { files: { s: old }, afterFirstPatch: () => (f.files.s = old) }
+    );
+    const r = await run(f, plan());
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain('담당 수업 시트를 바꾼 뒤');
+    expect(r.error).toContain('교사 1명');
+    expect(r.restored).toBe(true);
   });
 
   it('시간표가 잠깐 잠겨도 다시 해서 바꾼다', async () => {
@@ -1314,6 +1349,21 @@ describe('새 학년도 바꾸기: 학생 시트 동아리 옮기기·채우기(
     expect(f.cells['학생']['2,6'].v).toBe('축구부');
     expect(f.cells['학생']['3,6'].v).toBe('독서부');
     expect(r.done.join(' ')).toContain('학생 2명의 빈 동아리 칸');
+  });
+
+  it('바꾼 뒤에는 새 학년도 동아리 칸이 기준이니 그 학년도 설정 파일에 옮김 표시를 남긴다(검토 3회차 Z2)', async () => {
+    const mark = `우리 반/${next}학년도/동아리 칸으로 옮김.json`;
+    const f = fake(oldSheet(), { settingsFiles: { [memberPath(next)]: await memberBook([['20101', '가', '축구부']]) } });
+    const r = await run(f, plan());
+    expect(r.error).toBeUndefined();
+    expect(f.calls.some((c) => c === `UPLOAD 설정/${mark}`)).toBe(true);
+    expect(JSON.parse(Buffer.from(f.files[f.settings[mark]]).toString('utf8')).sig).toBeTruthy();
+    // 설정 파일은 지우지 않는다
+    expect(f.files[f.settings[memberPath(next)]]).toBeDefined();
+    // 새 학년도 설정 파일이 없으면 표시도 없다
+    const g = fake(oldSheet());
+    expect((await run(g, plan())).error).toBeUndefined();
+    expect(g.calls.some((c) => c.indexOf('동아리 칸으로 옮김') >= 0)).toBe(false);
   });
 
   it('새 학생 시트에 이미 적힌 동아리는 그대로 둔다', async () => {

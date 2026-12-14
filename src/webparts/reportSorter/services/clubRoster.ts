@@ -209,12 +209,13 @@ export function studentClubRoster(
   };
   const wsPath = async (ref: { driveId: string; id: string }): Promise<{ base: string; sheet: string }> => {
     const base = `/drives/${ref.driveId}/items/${ref.id}/workbook/worksheets`;
-    const r = await graph.call<{ value?: { id: string; name: string }[] }>('GET', `${base}?$select=id,name`);
+    const r = await graph.call<{ value?: { id?: string; name: string }[] }>('GET', `${base}?$select=id,name`);
     const names = (r.value || []).map((w) => w.name);
     const sheet = sheetOf(cfg, 'student', names);
     if (!sheet) throw new Error(missingSheetText('roster', configSheet(cfg, 'student'), names));
     const w = (r.value || []).find((x) => x.name === sheet)!;
-    return { base: `${base}/${encodeURIComponent(w.id)}`, sheet };
+    // id가 없으면(일부 응답·미리 보기) 시트 이름으로 부른다(새 학년도 바꾸기와 같게)
+    return { base: `${base}/${encodeURIComponent(w.id || sheet.replace(/'/g, "''"))}`, sheet };
   };
   const readAt = async (ref: { driveId: string; id: string }): Promise<IClubRosterRead> => {
     const ws = await wsPath(ref);
@@ -259,18 +260,39 @@ export function studentClubRoster(
           if (moved || changedRow) throw new Error(`그사이 다른 곳에서 ${FILE_LABEL.roster} '${base.sheet}' 시트를 고쳤습니다. 다시 읽은 뒤 해 주세요.`);
           const ws = await wsPath(ref);
           const sorted = p.changes.slice().sort((a, b) => a.row.row - b.row.row);
-          // 암호 없는 시트 보호는 잠깐 풀고 쓴 뒤 다시 건다(새 학년도 바꾸기와 같은 방법)
-          await withSheetUnprotected(graph, ws.base, ws.sheet, async () => {
-            // 이어진 줄은 한 번에 쓴다
-            for (let i = 0; i < sorted.length; ) {
+          // 줄 번호별 글자를 이어진 줄은 한 번에 쓴다
+          const put = async (cells: { row: number; text: string }[]): Promise<void> => {
+            for (let i = 0; i < cells.length; ) {
               let j = i;
-              while (j + 1 < sorted.length && sorted[j + 1].row.row === sorted[j].row.row + 1) j++;
-              const part = sorted.slice(i, j + 1);
-              const a = `${colName(base.col)}${part[0].row.row}:${colName(base.col)}${part[part.length - 1].row.row}`;
+              while (j + 1 < cells.length && cells[j + 1].row === cells[j].row + 1) j++;
+              const part = cells.slice(i, j + 1);
+              const a = `${colName(base.col)}${part[0].row}:${colName(base.col)}${part[part.length - 1].row}`;
               await graph.call('PATCH', `${ws.base}/range(address='${a}')`, { values: part.map((c) => [safeText(c.text)]) });
               i = j + 1;
             }
+          };
+          let shifted = false;
+          // 암호 없는 시트 보호는 잠깐 풀고 쓴 뒤 다시 건다(새 학년도 바꾸기와 같은 방법)
+          await withSheetUnprotected(graph, ws.base, ws.sheet, async () => {
+            await put(sorted.map((c) => ({ row: c.row.row, text: c.text })));
+            // 확인과 쓰기 사이에 줄이 끼어들거나 빠졌으면(실행기·엑셀 온라인) 옆 학생 칸에 썼을 수 있다: 쓴 줄의 학번·이름을 다시 본다
+            const after = await readAt(ref);
+            const wrong = sorted.filter((c) => {
+              const n = after.rows.find((x) => x.row === c.row.row);
+              return !n || n.id !== c.row.id || !sameName(n.name, c.row.name);
+            });
+            if (!wrong.length) return;
+            shifted = true;
+            // 쓴 칸을 쓰기 전 값으로 되돌린다: 제자리면 읽은 값, 다른 학생이 온 줄이면 그 학생의 확인 때 값(모르면 빈 칸)
+            const back = sorted.map((c) => {
+              if (wrong.indexOf(c) < 0) return { row: c.row.row, text: c.row.club };
+              const n = after.rows.find((x) => x.row === c.row.row);
+              const was = n ? fresh.rows.find((x) => x.id === n.id && sameName(x.name, n.name)) : undefined;
+              return { row: c.row.row, text: was ? was.club : '' };
+            });
+            await put(back);
           });
+          if (shifted) throw new Error(`그사이 다른 곳에서 ${FILE_LABEL.roster} '${base.sheet}' 시트에 줄을 넣거나 뺐습니다. 쓴 칸은 되돌렸으니 다시 읽은 뒤 해 주세요.`);
         });
       } catch (e) {
         if ((isStatus(e, 403) || isStatus(e, 401)) && (e as { code?: string }).code !== 'testGuard')

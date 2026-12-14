@@ -97,12 +97,15 @@ const hasAll = (h: string[], names: string[]): boolean => names.every((n) => h.m
 const COURSE_TEACHER = ['교사', '담당 교사', '담당교사', '교사명'].map(norm);
 const isCourseHead = (h: string[]): boolean => hasAll(h, ['학년', '블록', '이동반', '개설강의실']) && h.map(norm).some((x) => COURSE_TEACHER.indexOf(x) >= 0);
 const isEnrollHead = (h: string[]): boolean => hasAll(h, ['반', '번호', '개설강의실']) && has(h, 'name') && !hasAll(h, ['블록', '이동반']);
-/**
- * 학생 통합 자료 '학생' 시트 모양: 학년·반·번호·이름에 계정 또는 학번이 함께 있음(동아리 열이 있어도 학생 명단).
- * 학생 동아리 편성(학번·이름·동아리명)과 헷갈리지 않게 동아리 편성보다 먼저 본다.
- */
-const isIntegratedStudentHead = (h: string[]): boolean =>
+/** 학년·반·번호·이름에 계정 또는 학번이 함께 있음(수강 시트가 아님) */
+const isRosterLikeHead = (h: string[]): boolean =>
   has(h, 'name') && has(h, 'grade') && has(h, 'cls') && has(h, 'num') && (has(h, 'email') || has(h, 'id')) && !hasAll(h, ['개설강의실']);
+/**
+ * 학생 통합 자료 '학생' 시트 모양: 학년·반·번호·이름에 계정이 있음(동아리 열이 있어도 학생 명단, 계정 칸이 모두 비어도 머리글로 봄).
+ * 계정 열 없이 학번과 동아리 열이 함께 있으면 학생 동아리 편성으로 본다(시트 이름이 '학생'이면 학생 명단).
+ * 학생 동아리 편성과 헷갈리지 않게 동아리 편성보다 먼저 본다.
+ */
+const isIntegratedStudentHead = (h: string[]): boolean => isRosterLikeHead(h) && (has(h, 'email') || !has(h, 'club'));
 const isClubHead = (h: string[]): boolean => has(h, 'club') && has(h, 'name') && (has(h, 'id') || (has(h, 'grade') && has(h, 'cls') && has(h, 'num'))) && !isIntegratedStudentHead(h);
 /** 동아리 목록(2.3.0): 동아리마다 한 줄, 학생 칸 없음 */
 const isClubListHead = (h: string[]): boolean => has(h, 'club') && (has(h, 'clubTeacher') || has(h, 'clubPlace')) && !has(h, 'name') && !has(h, 'id');
@@ -110,13 +113,16 @@ const isHomeroomHead = (h: string[]): boolean => has(h, 'grade') && has(h, 'cls'
 const isStudentHead = (h: string[]): boolean =>
   isIntegratedStudentHead(h) || (has(h, 'name') && (has(h, 'id') || (has(h, 'grade') && has(h, 'cls') && has(h, 'num'))) && !hasAll(h, ['개설강의실']) && !has(h, 'club'));
 
+/** 학생 명단으로 읽을 머리글(시트 이름이 '학생'이면 계정 열 없이 동아리 열이 있어도 학생으로 고른다) */
+const isStudentReadHead = (h: string[]): boolean => isStudentHead(h) || isRosterLikeHead(h);
+
 /** 통합 자료의 시트 이름 → 종류(머리글이 그 종류로도 읽힐 때만 씀) */
 const SHEET_HINT: { [name: string]: NyKind } = { 학생: 'student', '반·담임': 'homeroom', 반담임: 'homeroom', 수강: 'enroll', '담당 수업': 'course', 담당수업: 'course' };
 
 /** 시트가 어떤 자료인지 알아본다(모르면 undefined). sheet: 시트 이름(통합 자료의 '학생'·'반·담임'·'수강'·'담당 수업'이면 그 종류를 먼저 봄) */
 export function detectKind(rows: string[][], sheet?: string): NyKind | undefined {
   const hint = sheet !== undefined ? SHEET_HINT[sheet.trim()] || SHEET_HINT[sheet.replace(/\s/g, '')] : undefined;
-  const byHint: Partial<Record<NyKind, (h: string[]) => boolean>> = { student: isStudentHead, homeroom: isHomeroomHead, enroll: isEnrollHead, course: isCourseHead };
+  const byHint: Partial<Record<NyKind, (h: string[]) => boolean>> = { student: isStudentReadHead, homeroom: isHomeroomHead, enroll: isEnrollHead, course: isCourseHead };
   if (hint && byHint[hint] && headerRow(rows, byHint[hint]!) >= 0) return hint;
   const tests: [NyKind, (h: string[]) => boolean][] = [
     ['course', isCourseHead],
@@ -215,8 +221,9 @@ const rawOf = (header: string[], row: string[]): { [h: string]: string } => {
 };
 
 /** 학생 명단 시트 읽기. 빈 줄은 건너뛰고, 학번·이름 중 하나만 있는 줄은 문제로 알린다 */
+
 export function readStudents(rows: string[][]): { list: INyStudent[]; issues: INyIssue[] } {
-  const h = headerRow(rows, isStudentHead);
+  const h = headerRow(rows, isStudentReadHead);
   const issues: INyIssue[] = [];
   if (h < 0) return { list: [], issues: [{ level: 'error', kind: 'student', text: "학생 명단에서 '학번(또는 학년·반·번호)·이름' 머리글을 찾지 못했습니다." }] };
   const H = rows[h];
@@ -838,6 +845,65 @@ export function replacedClubs(records: INyRecord[], app: IClubKeep | undefined, 
     const now = String(r.known.club || '');
     if (!now && !blankLoses) return;
     if (norm(now) !== norm(was) && out.indexOf(id) < 0) out.push(id);
+  });
+  return out;
+}
+
+/**
+ * 학생 동아리 편성만 올려 지금 동아리(keep: 학생 시트 동아리 칸이나 앱 설정 폴더 파일)를 통째로 바꿀 때
+ * 동아리가 바뀌거나 비워지는 학생(학번). 올린 편성에 없는 학생과 학번은 같은데 이름이 다른 학생은 비워진다
+ */
+export function clubUploadReplaced(keep: IClubKeep | undefined, members: string[][]): { ids: string[]; cleared: string[] } {
+  const ids: string[] = [];
+  const cleared: string[] = [];
+  if (!keep) return { ids, cleared };
+  const sq = (v: string): string => String(v || '').replace(/\s/g, '');
+  const normSet = (v: string[]): string =>
+    ([] as string[])
+      .concat(...v.map((x) => splitClubCell(x)))
+      .map(sq)
+      .filter((x, i, a) => x && a.indexOf(x) === i)
+      .sort()
+      .join(',');
+  Object.keys(keep).forEach((id) =>
+    keep[id].forEach((k) => {
+      if (!splitClubCell(k.club).length) return;
+      const want = members.filter((m) => String(m[0] || '').trim() === id && sq(m[1]) === sq(k.name)).map((m) => String(m[2] || ''));
+      if (normSet(want) === normSet([k.club])) return;
+      if (ids.indexOf(id) < 0) ids.push(id);
+      if (!normSet(want) && cleared.indexOf(id) < 0) cleared.push(id);
+    })
+  );
+  return { ids, cleared };
+}
+
+/** clubUploadReplaced 결과를 미리 보기에 알릴 글(없으면 undefined, 학번은 8개까지) */
+export function clubUploadReplacedText(r: { ids: string[]; cleared: string[] }, where: string): string | undefined {
+  if (!r.ids.length) return undefined;
+  const head = r.ids.slice(0, 8).join(', ');
+  return `올린 학생 동아리 편성이 ${where}의 동아리를 바꾸는 학생이 ${r.ids.length}명 있습니다(${head}${r.ids.length > 8 ? ' 외' : ''})${
+    r.cleared.length ? `. 그 가운데 ${r.cleared.length}명은 올린 편성에 없어(또는 이름이 달라) 동아리가 비워집니다` : ''
+  }. 바꾸기를 하면 올린 편성대로 바뀝니다.`;
+}
+
+/**
+ * 올린 학생 명단에만 있고 통합 자료 '학생' 시트에는 없는 열(값이 있는 열만, 개인정보 열은 뺌).
+ * 이 열은 '학생' 시트에 넣지 않으므로 미리 보기에 알린다
+ */
+export function droppedStudentColumns(rows: string[][], target: string[]): string[] {
+  const h = headerRow(rows, isStudentReadHead);
+  if (h < 0) return [];
+  const fieldOf = (n: string): string | undefined => (n ? (Object.keys(ALIAS) as Field[]).find((f) => ALIAS[f].map(norm).indexOf(n) >= 0) : undefined);
+  const tn = target.map(norm).filter((x) => x);
+  const tf = tn.map(fieldOf).filter((x) => x);
+  const out: string[] = [];
+  (rows[h] || []).forEach((head, i) => {
+    const n = norm(head);
+    if (!n || isPiiHeader(head)) return;
+    const f = fieldOf(n);
+    if (tn.indexOf(n) >= 0 || (f && tf.indexOf(f) >= 0)) return;
+    if (!rows.slice(h + 1).some((r) => str((r || [])[i]) !== '')) return;
+    if (out.indexOf(str(head)) < 0) out.push(str(head));
   });
   return out;
 }

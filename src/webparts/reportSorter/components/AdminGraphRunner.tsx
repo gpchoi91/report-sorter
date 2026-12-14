@@ -445,7 +445,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   // 저장 때 읽은 최신 설정(화면 설정이 바뀌면 버림): 저장한 값과 견줄 기준
   const curSettings = latestRef.current || data.settings;
   // 지금 학생 통합 자료·학적변동 엑셀(드라이브·파일 id·학생 시트 이름): 저장한 값과 다르면 다시 저장하라고 알린다
-  const [liveRoster, setLiveRoster] = React.useState<{ sig: string } | undefined>();
+  const [liveRoster, setLiveRoster] = React.useState<{ roster: string; enroll: string } | undefined>();
   const rosterOnSaved = !!(saved && saved.features.roster && saved.features.roster.on);
   const rosterKey = `${fileLink(config, curSettings, 'roster') || ''}|${fileLink(config, curSettings, 'enroll') || ''}|${saved ? saved.savedAt || '' : ''}`;
   React.useEffect(() => {
@@ -455,7 +455,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     // 파일을 열지 못하면(잠깐의 실패일 수 있음) 견주지 않는다: '바뀜' 알림을 잘못 띄우지 않게 모름으로 둔다
     rosterRefs(curSettings, false)
       .then((f) => {
-        if (live && !f.failed) setLiveRoster({ sig: rosterSig(f.roster, f.enroll) });
+        if (live && !f.failed) setLiveRoster({ roster: rosterSig(f.roster), enroll: rosterSig(undefined, f.enroll) });
       })
       .catch(() => undefined);
     return () => {
@@ -472,6 +472,10 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   const icsNow = now.icsUrl;
   const calNow = now.calMailbox || '';
   const icsRejected = !!(curSettings.schoolCal && curSettings.schoolCal.url && curSettings.schoolCal.url.trim()) && !icsNow;
+  // 학생 통합 자료(파일·학생 시트)와 학적변동 엑셀은 따로 견준다(어느 쪽이 바뀌었는지 알리게)
+  const rosterLive = !!saved && !!saved.features.roster && saved.features.roster.on && !!liveRoster;
+  const rosterFileMoved = rosterLive && liveRoster!.roster !== rosterSig(saved!.rosterFile);
+  const enrollFileMoved = rosterLive && liveRoster!.enroll !== rosterSig(undefined, saved!.enrollFile);
   const diffs: string[] = !saved
     ? []
     : [
@@ -480,7 +484,8 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
         (icsNow || '') !== (saved.icsUrl || '') ? '학사력 공개 주소' : '',
         calNow !== (saved.calMailbox || '') || (now.calId || '') !== (saved.calId || '') ? '학사력 계정' : '',
         saved.features.duty && saved.features.duty.on && dutyLinkSig(curSettings.files && curSettings.files.duty) !== dutyLinkSig(saved.dutyFiles) ? '당번표 링크' : '',
-        saved.features.roster && saved.features.roster.on && liveRoster && liveRoster.sig !== rosterSig(saved.rosterFile, saved.enrollFile) ? '학생 통합 자료·학적변동 엑셀' : ''
+        rosterFileMoved ? `${STUDENT_FILE_NAME.replace(/\.xlsx$/, '')} 파일·'${config.studentSheet}' 시트` : '',
+        enrollFileMoved ? '학적변동 엑셀 링크' : ''
       ].filter(Boolean);
   const metaDirty = diffs.length > 0;
   // 통합 자료로 바꾸며 학생 명단 파일·시트가 바뀜: 다시 저장하기 전에는 실행기가 저장된 옛 파일을 계속 고친다
@@ -489,9 +494,11 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     !!saved.features.roster &&
     saved.features.roster.on &&
     !!saved.rosterFile &&
-    ((saved.runbookVersion || 0) < ROSTER_RUNBOOK_VERSION || (!!liveRoster && liveRoster.sig !== rosterSig(saved.rosterFile, saved.enrollFile)));
+    ((saved.runbookVersion || 0) < ROSTER_RUNBOOK_VERSION || rosterFileMoved);
+  // 실행 프로그램이 새 버전이면 '자동 작업 다시 준비하기', 아니면 '켜기/끄기·요일·시각 저장'으로 파일 id를 다시 저장한다(한 막대에 단추 하나만)
+  const rosterSaveButton = saved && saved.runbookVersion !== GRAPH_RUNBOOK_VERSION ? '자동 작업 다시 준비하기' : '켜기/끄기·요일·시각 저장';
   const rosterMovedText = rosterOld
-    ? `학생 명단 맞추기: 학생 명단 파일·시트가 '${STUDENT_FILE_NAME.replace(/\.xlsx$/, '')}' › '${config.studentSheet}' 시트로 바뀌었습니다. '자동 작업 다시 준비하기'로 다시 저장하기 전까지 실행기는 저장된 옛 파일${
+    ? `학생 명단 맞추기: 학생 명단 파일·시트가 '${STUDENT_FILE_NAME.replace(/\.xlsx$/, '')}' › '${config.studentSheet}' 시트로 바뀌었습니다. '${rosterSaveButton}'로 다시 저장하기 전까지 실행기는 저장된 옛 파일${
         saved && saved.rosterFile && saved.rosterFile.sheet ? `('${saved.rosterFile.sheet}' 시트)` : ''
       }을 계속 고칩니다.`
     : '';

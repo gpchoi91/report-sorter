@@ -2,7 +2,7 @@ import * as React from 'react';
 import { ChoiceGroup, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { Graph, friendlyError } from '../services/graph';
-import { IAppData } from '../services/config';
+import { FILE_LABEL, IAppData } from '../services/config';
 import { currentSchoolYear } from '../services/classify';
 import { IClubData, IClubSave, clubSaveText, editClubs, readClubs } from '../services/myClassStore';
 import { clubRosterOf, rosterYearFor } from '../services/clubRoster';
@@ -22,6 +22,15 @@ export interface IClubDir {
   err?: string;
   loading: boolean;
   reload: () => void;
+}
+
+/**
+ * 동아리를 적는 곳(알림 글): 지금 명단 학년도면 학생 통합 자료 '학생' 시트 동아리 칸(학생 줄이 아직 없으면 대기),
+ * 다른 학년도면 앱 설정 폴더 그 학년도 학생 동아리 편성 파일
+ */
+export function clubPlaceText(c: Pick<IClubDir, 'year' | 'data'>): string {
+  if (c.data && !c.data.roster) return `앱 설정 폴더의 ${c.year}학년도 학생 동아리 편성`;
+  return `${FILE_LABEL.roster} '학생' 시트 동아리 칸(학생 줄이 아직 없는 학생은 대기)`;
 }
 
 /** 동아리 목록·학생 편성 읽기(계정 화면의 동아리 칸에서 함께 씀) */
@@ -109,7 +118,7 @@ export function plainStudentName(display: string): string {
 
 /**
  * 계정 바꾸기 › 🎨 동아리: 고른 학생 계정의 동아리를 넣기·빼기·이것으로 바꾸기.
- * 학생 동아리 편성 파일만 바꾸고(계정 자체는 그대로), 담당 교사는 동아리 목록에서 저절로 맞춰진다.
+ * 동아리 칸(또는 대기)만 바꾸고(계정 자체는 그대로), 담당 교사는 동아리 목록에서 저절로 맞춰진다.
  */
 export function ClubEditBox(p: { graph: Graph; app: IAppData; students: { id: string; name: string }[]; disabled?: boolean; onBusy?: (b: boolean) => void }): React.ReactElement {
   const clubs = useClubDir(p.graph, p.app);
@@ -157,7 +166,7 @@ export function ClubEditBox(p: { graph: Graph; app: IAppData; students: { id: st
   return (
     <div>
       <div className={styles.muted} style={{ fontSize: 12, wordBreak: 'keep-all' }}>
-        {clubs.year}학년도 학생 동아리 편성에 적습니다(학생 계정 {p.students.length}명). 계정 미리 보기·실행과 따로 저장됩니다.
+        {clubs.year}학년도 동아리를 {clubPlaceText(clubs)}에 적습니다(학생 계정 {p.students.length}명). 계정 미리 보기·실행과 따로 저장됩니다.
       </div>
       {!p.students.length ? (
         <div className={styles.mcWarn}>고른 계정 가운데 학생 계정(학번 주소)이 없습니다.</div>

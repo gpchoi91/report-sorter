@@ -2,7 +2,7 @@ import { parseHomerooms, parseStudents, studentSheetWarnings } from './roster';
 import { cellText } from './excelSplit';
 import { buildTimetable } from './timetable';
 import { clubsInStudentSheet, detectKind, fillBlankClubs, putClubsInRecords, studentRecords, readStudents } from './newYear';
-import { DEFAULT_CONFIG, LEGACY_CONFIG_VALUES, enrollSheetOf, enrollSheetWarning, missingConfiguredSheetText, missingSheetText, sheetOf, sheetParse } from './config';
+import { DATA_FOLDER, DEFAULT_CONFIG, LEGACY_CONFIG_VALUES, TEACHER_FILE_NAME, enrollSheetOf, enrollSheetWarning, missingConfiguredSheetText, missingSheetText, scheduleFilePath, sheetOf, sheetParse } from './config';
 
 /** 학생 통합 자료 '학생' 시트(작성 방법 줄이 위에 있어도 머리글을 찾는다) */
 const STUDENT = [
@@ -116,6 +116,16 @@ describe('통합 자료: 읽기 점검(리뷰 R1·R5·R7·R9)', () => {
   });
 });
 
+describe('통합 자료: 선생님 통합 자료 경로(검토 3회차 Z8)', () => {
+  it('기본 구성은 지금과 같은 경로, 학생 통합 자료 경로만 바꾸면 같은 폴더에서 찾는다', () => {
+    expect(DEFAULT_CONFIG.scheduleFilePath).toBeUndefined();
+    expect(scheduleFilePath(DEFAULT_CONFIG)).toBe(`${DATA_FOLDER}/${TEACHER_FILE_NAME}`);
+    expect(DEFAULT_CONFIG.rosterFilePath).toBe(`${DATA_FOLDER}/대진고 학생 통합 자료.xlsx`);
+    expect(scheduleFilePath({ ...DEFAULT_CONFIG, rosterFilePath: '새 폴더/학생.xlsx' })).toBe(`새 폴더/${TEACHER_FILE_NAME}`);
+    expect(scheduleFilePath({ ...DEFAULT_CONFIG, rosterFilePath: '새 폴더/학생.xlsx', scheduleFilePath: '딴 곳/선생님.xlsx' })).toBe('딴 곳/선생님.xlsx');
+  });
+});
+
 describe('통합 자료: 올린 시트 알아보기', () => {
   it("통합 자료 '학생' 시트(동아리 열 있음)는 동아리 편성이 아니라 학생", () => {
     expect(detectKind(STUDENT.map((r) => r.map(String)), '학생')).toBe('student');
@@ -125,6 +135,18 @@ describe('통합 자료: 올린 시트 알아보기', () => {
     expect(detectKind([['학년', '반', '담임', '담임 이메일']], '반·담임')).toBe('homeroom');
     expect(detectKind([['학년', '블록', '이동반', '과목명', '약칭', '교사', '수강 인원', '비고', '확인', '개설강의실', '개설과목', '표시 과목']], '담당 수업')).toBe('course');
     expect(detectKind([['학년도', '학기', '계열/학년/학과', '반', '번호', '성명', '편제명', '개설과목(학점)', '개설강의실']], '수강')).toBe('enroll');
+  });
+  it('계정 열 없이 학번·학년·반·번호·이름·동아리명이면 동아리 편성, 시트 이름이 학생이면 학생(검토 3회차 Z6)', () => {
+    const club = [['학번', '학년', '반', '번호', '이름', '동아리명'], ['10101', '1', '1', '1', '가', '축구부']];
+    expect(detectKind(club)).toBe('club');
+    expect(detectKind(club, '동아리')).toBe('club');
+    expect(detectKind(club, '학생')).toBe('student');
+    // 계정 칸이 모두 비어도 계정 머리글이 있으면 학생 명단
+    const blank = STUDENT.map((r, i) => r.map((v, j) => (i > 0 && STUDENT[0][j] === '계정' ? '' : String(v))));
+    expect(detectKind(blank)).toBe('student');
+    expect(detectKind(blank, '학생')).toBe('student');
+    // 동아리 열 없는 옛 학생 명단(학번 있음, 계정 없음)은 그대로 학생
+    expect(detectKind([['학번', '학년', '반', '번호', '이름'], ['10101', '1', '1', '1', '가']])).toBe('student');
   });
   it('시트 이름이 학생이어도 머리글이 맞지 않으면 이름만 믿지 않는다', () => {
     expect(detectKind([['동아리명', '담당 교사', '수업 위치']], '학생')).toBe('clubList');

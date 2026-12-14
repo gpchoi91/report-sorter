@@ -101,6 +101,15 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
           <li>
             <b>새 학년도 바꾸기</b> 탭에 새 반·담임·학생·수업 자료(담당 수업, 나이스 학생편성현황)·시간표·동아리 목록·학생 동아리 편성 엑셀을 올리면, 검사와 미리 보기를 거쳐 두 통합 자료의 위 시트들을 한 번에 바꿉니다. 바꾸기 전 파일은 같은 폴더의 &apos;보관&apos; 폴더에 남고 되돌릴 수 있습니다.
           </li>
+          <li>
+            2월에는 두 통합 자료에 들어갈 자료(학생 통합 자료: 반·담임·학생·수강, 선생님 통합 자료: 담당 수업·교사 시간표·학급 시간표)를 새 학년도 바꾸기에 함께 올립니다. &apos;{configSheet(config, 'student')}&apos; 시트 열은 학번·학년·반·번호·이름·계정·동아리·비고입니다.
+          </li>
+          <li>
+            3월에는 동아리를 앱의 동아리 입력(관리센터·우리 반)으로 넣거나 {FILE_LABEL.roster} &apos;{configSheet(config, 'student')}&apos; 시트 동아리 칸에 바로 적습니다. 학생 줄이 아직 없는 학생의 동아리는 대기에 두었다가 그 학생 줄이 생기면 넣습니다.
+          </li>
+          <li>
+            통합 자료로 바꾼 뒤에는 관리 › 실행기 자동 작업에서 한 번 다시 저장합니다(새 버전이면 &apos;자동 작업 다시 준비하기&apos;, 아니면 &apos;켜기/끄기·요일·시각 저장&apos;). 그 전까지 학생 명단 맞추기는 저장된 옛 명단 파일을 고칩니다.
+          </li>
           <li>손으로 고칠 때는 {FILE_LABEL.roster}의 &apos;{configSheet(config, 'homeroom')}&apos;·&apos;{configSheet(config, 'student')}&apos;·&apos;{configSheet(config, 'enroll')}&apos; 시트와 {FILE_LABEL.schedule}의 &apos;{configSheet(config, 'course')}&apos; 시트를 고칩니다. 시트 이름과 열 이름(머리글)은 바꾸지 마세요.</li>
           <li>학년도 폴더와 반 폴더는 첫 보고서를 올릴 때 자동으로 생깁니다.</li>
         </ol>

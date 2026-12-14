@@ -70,7 +70,8 @@ export const DEFAULT_CONFIG: IAppConfig = {
   siteUrl: 'https://sen1098.sharepoint.com/sites/2026_-wetab',
   rootFolder: '17. 학생보고서',
   rosterFilePath: `${DATA_FOLDER}/${STUDENT_FILE_NAME}`,
-  scheduleFilePath: `${DATA_FOLDER}/${TEACHER_FILE_NAME}`,
+  // 선생님 통합 자료는 정하지 않으면 학생 통합 자료와 같은 폴더(scheduleFilePath()가 정함)
+  scheduleFilePath: undefined,
   homeroomSheet: '반·담임',
   studentSheet: '학생',
   courseSheet: '담당 수업',
@@ -553,6 +554,11 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
   } catch {
     rosterYear = undefined;
   }
+  // 수강 시트는 읽었는데 학년도 칸이 비었으면 명단 학년도를 파일로 알 수 없다(3·4월에는 지난 학년도 명단일 수 있다고 봄)
+  const yearBlank =
+    !!enrollRows0 && rosterYear === undefined
+      ? `${FILE_LABEL.roster} '${configSheet(cfg, 'enroll')}' 시트의 학년도 칸이 비어 있어 명단이 어느 학년도 것인지 알 수 없습니다. 새 학년도 바꾸기 기록이 없으면 3·4월에는 지난 학년도 명단일 수 있다고 보고 학적변동을 반영하지 않으니, 수강 시트 학년도 칸을 채워 주세요.`
+      : undefined;
   try {
     if (!rosterBook.wb) throw new Error(rosterBook.error);
     homerooms = sheetParse('roster', configSheet(cfg, 'homeroom'), () => parseHomerooms(rowsIn(rosterBook, 'homeroom')));
@@ -560,6 +566,7 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
     students = sheetParse('roster', configSheet(cfg, 'student'), () => parseStudents(stRows));
     const w = studentSheetWarnings(stRows);
     if (w.length) rosterWarnings = w.map((x) => `${FILE_LABEL.roster} '${configSheet(cfg, 'student')}' 시트: ${x}`);
+    if (yearBlank) rosterWarnings = (rosterWarnings || []).concat([yearBlank]);
   } catch (e) {
     rosterError = `${FILE_LABEL.roster} 파일을 읽지 못했습니다. ${(e as Error).message}`;
   }

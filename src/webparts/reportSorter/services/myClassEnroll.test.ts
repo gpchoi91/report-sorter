@@ -374,7 +374,9 @@ describe('검토 1회차 보강: 이름 빈 기록·번호 다시 쓰기·못 �
     expect(rosterYearOf([{ year: 2027, status: 'done', parts: P, backups: [{ kind: 'roster', rolledBackAt: 'x' }, { kind: 'schedule' }] }], 2026, feb)).toEqual({ year: 2026 });
     expect(rosterYearOf([{ year: 2027, status: 'done', parts: P, backups: [{ kind: 'roster' }, { kind: 'schedule', rolledBackAt: 'x' }] }], 2026, feb)).toEqual({ year: 2027 });
     expect(rosterYearOf([{ year: 2027, status: 'failed', parts: P }], 2026, feb)).toEqual({ year: 2026 });
-    expect(rosterYearOf([{ year: 2027, status: 'running', parts: P }], 2027, mar)).toEqual({ year: 2027 });
+    // 끝나지 않은 기록은 없는 것과 같다: 3·4월에는 지난 학년도 명단일 수 있다고 본다(검토 3회차 Z11)
+    expect(rosterYearOf([{ year: 2027, status: 'running', parts: P }], 2027, mar)).toEqual({ year: 2027, stale: 2026 });
+    expect(rosterYearOf([{ year: 2027, status: 'running', parts: P }], 2027, may)).toEqual({ year: 2027 });
   });
   it('명단 학년도: 기록이 없으면 학생 통합 자료 수강 시트의 학년도로 정한다(검토 2회차 Y1)', () => {
     const P = ['담임 명단', '학생 명단'];
@@ -393,12 +395,22 @@ describe('검토 1회차 보강: 이름 빈 기록·번호 다시 쓰기·못 �
     expect(rosterYearOf([{ year: 2027, status: 'done', parts: P }], 2026, feb, 2026)).toEqual({ year: 2027 });
     // 수강만 새 학년도로 바꾼 기록이 있으면 파일 학년도는 '학생' 시트 학년도가 아니다
     expect(rosterYearOf([{ year: 2027, status: 'done', parts: ['수업(수강)'] }], 2026, feb, 2027)).toEqual({ year: 2026 });
-    // 값이 아니면 무시
-    expect(rosterYearOf(undefined, 2027, mar, NaN)).toEqual({ year: 2027 });
+    // 값이 아니면 무시(학년도 칸이 빈 것과 같음: 3·4월이면 지난 학년도 명단일 수 있다고 봄)
+    expect(rosterYearOf(undefined, 2027, mar, NaN)).toEqual({ year: 2027, stale: 2026 });
+    expect(rosterYearOf(undefined, 2027, may, NaN)).toEqual({ year: 2027 });
+  });
+  it('명단 학년도: 기록도 수강 학년도도 없으면 3·4월에는 stale, 그 밖에는 지금 학년도(검토 3회차 Z11)', () => {
+    expect(rosterYearOf(undefined, 2027, new Date(2027, 2, 2))).toEqual({ year: 2027, stale: 2026 });
+    expect(rosterYearOf([], 2027, new Date(2027, 3, 30))).toEqual({ year: 2027, stale: 2026 });
+    expect(rosterSheetYearOf(rosterYearOf([], 2027, new Date(2027, 3, 30)))).toBe(2026);
+    expect(rosterYearOf([], 2027, new Date(2027, 4, 1))).toEqual({ year: 2027 });
+    expect(rosterYearOf([], 2026, new Date(2027, 1, 20))).toEqual({ year: 2026 });
   });
   it('수강 시트 학년도 열: 가장 많은 값, 없으면 undefined', () => {
     const H = ['학년도', '학기', '계열/학년/학과', '반', '번호', '성명', '편제명', '개설과목(학점)', '개설강의실'];
     expect(enrollSheetYear([H, [], [2026, 2, '1', '1반', 1, '가상학생01', '', 'a(3)', 'r'], ['2026', 2, '1', '1반', 2, '가상학생02', '', 'a(3)', 'r'], [2025, 2, '1', '1반', 3, '가상학생03', '', 'a(3)', 'r']])).toBe(2026);
+    // 반반이면 이른(지난) 학년도(검토 3회차 Z11)
+    expect(enrollSheetYear([H, [2027, 1, '1', '1반', 1, '가상학생01', '', 'a(3)', 'r'], [2026, 2, '1', '1반', 2, '가상학생02', '', 'a(3)', 'r']])).toBe(2026);
     expect(enrollSheetYear([H.slice(1)])).toBeUndefined();
     expect(enrollSheetYear([H])).toBeUndefined();
   });

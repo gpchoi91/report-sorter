@@ -105,7 +105,7 @@ function findHeader(rows: Cell[][], groups: string[][], maxScan: number = 30): n
 }
 
 /**
- * '수강' 시트(나이스 학생편성현황 모양)의 학년도 열에서 가장 많이 적힌 학년도(같으면 늦은 학년도).
+ * '수강' 시트(나이스 학생편성현황 모양)의 학년도 열에서 가장 많이 적힌 학년도(같으면 이른 학년도: 아직 지난 학년도 명단일 수 있게).
  * 학생 통합 자료가 어느 학년도 것인지 파일 자체로 아는 데 쓴다. 열이 없거나 값이 없으면 undefined
  */
 export function enrollSheetYear(rows: Cell[][]): number | undefined {
@@ -122,7 +122,7 @@ export function enrollSheetYear(rows: Cell[][]): number | undefined {
   Object.keys(count)
     .map(Number)
     .forEach((y) => {
-      if (best === undefined || count[y] > count[best] || (count[y] === count[best] && y > best)) best = y;
+      if (best === undefined || count[y] > count[best] || (count[y] === count[best] && y < best)) best = y;
     });
   return best;
 }
