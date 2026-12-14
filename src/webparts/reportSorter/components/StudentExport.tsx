@@ -12,7 +12,8 @@ import { useSchoolAccounts } from './useSchoolAccounts';
 
 /**
  * 수업·분반 조회 › 📥 학생 정보 엑셀 받기(1.74.0 사용자 요청).
- * 생년월일·전화가 들어 있어 앱 관리자는 전교생, 담임은 맡은 반만 받는다. 그 밖의 선생님은 단추를 막고 까닭을 보인다(C-1)
+ * 생년월일·전화가 들어 있어 앱 관리자는 전교생, 담임은 맡은 반만 받는다(C-1).
+ * 받을 수 없는 선생님에게는 단추를 숨긴다(R1U-9). 같은 이름 때문에 담임 반을 정하지 못한 담임만 까닭을 한 줄 보인다
  */
 export function StudentExportButton(props: { data: IAppData; graph: Graph; config: IAppConfig }): React.ReactElement {
   const school = useSchoolAccounts();
@@ -24,6 +25,8 @@ export function StudentExportButton(props: { data: IAppData; graph: Graph; confi
   const [busy, setBusy] = React.useState(false);
   const [msg, setMsg] = React.useState<{ type: MessageBarType; lines: string[] } | undefined>();
   const [ask, askEl] = useConfirm();
+  const descId = 'student-export-note';
+  if (scope.kind === 'none' && !checking) return scope.homonym ? <p className={styles.muted}>{scope.why}</p> : <></>;
   const run = async (): Promise<void> => {
     if (busy) return;
     if (scope.kind === 'none') return;
@@ -53,11 +56,17 @@ export function StudentExportButton(props: { data: IAppData; graph: Graph; confi
         className={styles.folderBtn}
         disabled={busy || scope.kind === 'none'}
         onClick={() => run().catch(() => undefined)}
-        aria-label={all ? '전체 재학생 정보 엑셀 내려받기' : scope.kind === 'classes' ? `${classText} 학생 정보 엑셀 내려받기` : '학생 정보 엑셀 내려받기(관리자·담임만)'}
+        aria-describedby={scope.kind === 'none' ? descId : undefined}
+        aria-busy={busy || undefined}
+        aria-label={busy ? undefined : all ? '전체 재학생 정보 엑셀 내려받기' : scope.kind === 'classes' ? `${classText} 학생 정보 엑셀 내려받기` : undefined}
       >
         {busy ? '만드는 중…' : all ? '📥 전체 재학생 정보 엑셀 받기' : scope.kind === 'classes' ? `📥 우리 반(${classText}) 학생 정보 엑셀 받기` : '📥 학생 정보 엑셀 받기'}
       </button>
-      {scope.kind === 'none' && <div className={styles.muted} style={{ marginTop: 4 }}>{checking ? '담임 반을 확인하는 중입니다…' : scope.why}</div>}
+      {scope.kind === 'none' && (
+        <div id={descId} className={styles.muted} style={{ marginTop: 4 }}>
+          담임 반을 확인하는 중입니다…
+        </div>
+      )}
       {busy && <Spinner size={SpinnerSize.xSmall} label="반별 학생 정보를 모으는 중…" labelPosition="right" styles={{ root: { justifyContent: 'flex-start', marginTop: 4 } }} />}
       {msg && (
         <MessageBar messageBarType={msg.type} isMultiline onDismiss={() => setMsg(undefined)} styles={{ root: { marginTop: 6 }, text: { wordBreak: 'keep-all' } }}>

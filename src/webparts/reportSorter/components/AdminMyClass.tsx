@@ -1,7 +1,9 @@
 import * as React from 'react';
-import { PrimaryButton } from '@fluentui/react';
+import { MessageBar, MessageBarType, PrimaryButton } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { IAppConfig, IAppData, IAppSettings } from '../services/config';
+import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, trustedSettingsNow } from '../services/config';
+import { classLockNote, classViewers, lockClassFiles } from '../services/classFileLock';
+import { loadTeacherList, teacherSource } from '../services/teachers';
 import { Graph, friendlyError } from '../services/graph';
 import { currentSchoolYear } from '../services/classify';
 import { rosterSwitchedFor, rosterYearFor } from '../services/clubRoster';
@@ -16,6 +18,46 @@ import { AdminMidYear } from './AdminMidYear';
  * 1.77.0 사용자: 전입생 등 몇 명만 올려도 다른 학생이 빠지지 않게 → 학생 정보·수강·동아리를 한 파일로 올려 그 학생만 합친다(AdminMidYear).
  * 수업·시간표·명단을 통째로 바꾸는 것(2학기 등)은 새 학년도 바꾸기 화면으로 보낸다.
  */
+/** 이번에 연 앱에서 학생 정보 파일 권한을 맞춘 학년도 */
+const classLockDone: { [year: number]: boolean } = {};
+
+/**
+ * 관리자가 이 화면을 열면 명단 학년도의 반별 학생 정보 파일을 그 반 담임·관리자만 보게 맞춘다(R1C-7, 사이트 소유자만 됨).
+ * 앱을 연 뒤 학년도마다 한 번. 결과 안내(실패·건너뛴 반)를 돌려준다
+ */
+function useClassFileLock(p: { data: IAppData; graph: Graph; config: IAppConfig }, year: number): { ok: boolean; text: string } | undefined {
+  const [note, setNote] = React.useState<{ ok: boolean; text: string } | undefined>();
+  React.useEffect(() => {
+    const now = trustedSettingsNow();
+    if (!p.graph.canAskScopes || !now || classLockDone[year]) return undefined;
+    classLockDone[year] = true;
+    let alive = true;
+    const run = async (): Promise<void> => {
+      // 담임 명단에 메일이 없는 반은 선생님 목록에서 이름이 한 분만 맞을 때 그 메일로
+      const needNames = p.data.homerooms.some((h) => !(h.teacherEmail || '').trim());
+      const teachers = needNames
+        ? await loadTeacherList(p.graph, teacherSource(p.config, p.data.settings, DEFAULT_CONFIG.teacherGroupMail), p.data.me.userPrincipalName || p.data.me.mail || '').catch(() => undefined)
+        : [];
+      const r = await lockClassFiles(
+        { call: (m, path, b) => p.graph.call(m, path, b), sp: (u, m, path, b) => p.graph.sp(u, m, path, b) },
+        p.data.settingsLoc,
+        year,
+        now.admins,
+        (g, c) => classViewers(p.data.homerooms, teachers, g, c)
+      );
+      if (!r.ok) delete classLockDone[year];
+      if (alive) setNote(classLockNote(r));
+    };
+    run().catch(() => {
+      delete classLockDone[year];
+    });
+    return () => {
+      alive = false;
+    };
+  }, [year]);
+  return note;
+}
+
 export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IAppConfig; onGoSwap?: (year: number) => void; onSettings?: (s: IAppSettings) => void }): React.ReactElement {
   const { data, graph } = props;
   // 2월(학년도 바뀌기 전)에 새 학년도 자료를 미리 올릴 수 있게 학년도를 고른다
@@ -28,6 +70,8 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
   const [midBusy, setMidBusy] = React.useState(false);
   const ry = rosterYearFor(data);
   const rosterYear = ry.year;
+  const lockNote = useClassFileLock(props, rosterYear);
+  const [lockHidden, setLockHidden] = React.useState(false);
   // 학년도는 바뀌었는데 '학생' 시트가 아직 지난 학년도 명단이면(3월에 명단을 바꾸기 전) 센스쿨 계정 올리기를 막거나 확인받는다(검토 8회차 I1)
   const rosterStale = rosterSheetYearOf(ry) !== ry.year ? rosterSheetYearOf(ry) : undefined;
 
@@ -86,6 +130,11 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
 
   return (
     <div>
+      {lockNote && !lockHidden && (
+        <MessageBar messageBarType={lockNote.ok ? MessageBarType.success : MessageBarType.warning} isMultiline onDismiss={() => setLockHidden(true)} styles={{ root: { marginBottom: 8 } }}>
+          {lockNote.text}
+        </MessageBar>
+      )}
       <fieldset disabled={midBusy} className={styles.filterRow} style={{ alignItems: 'center', border: 0, padding: 0, margin: 0 }}>
         <span className={styles.muted}>학년도:</span>
         <Segment

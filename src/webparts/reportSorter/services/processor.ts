@@ -18,7 +18,7 @@ import {
   toStudentId,
   yearFolderName
 } from './classify';
-import { IInputFile, expandZip, isJunk } from './zip';
+import { IInputFile, expandZip, isJunk, isZipLimit } from './zip';
 import {
   IWorkbookAnalysis,
   LOG_COLUMNS,
@@ -105,8 +105,18 @@ export function moveItemToClass(item: IPlanItem, to: { grade: number; cls: numbe
     out.note = `다른 반 학생 ${dropped}명은 이 반 명단에 없어 뺐습니다.${students.length ? '' : " 참여기록에는 '(학생 미확인)'으로 적힙니다."} 이 반 학생이 맞는지 확인해 주세요.`;
   else delete out.note;
   // 엑셀에서 반별로 떼어 낸 파일은 파일 안에 원래 반 학생 줄이 들어 있다(학생 칸만 바꿔서는 막지 못함)
-  if (item.reason === 'excel' && !back && orig.some((s) => !sameClass(s, grade, cls)))
-    out.note = `${out.note ? `${out.note} ` : ''}이 파일은 엑셀에서 다른 반 학생 줄을 떼어 낸 것이라 파일 안에 그 반 학생 정보가 들어 있습니다. 이 반 폴더에 올려도 되는지 확인해 주세요.`;
+  if (item.reason === 'excel' && !back && orig.some((s) => !sameClass(s, grade, cls))) {
+    // 원래 반을 적는다(R1U-18: '그 반'이 원래 반인지 새 반인지 모호하지 않게)
+    const from: string[] = [];
+    orig
+      .filter((s) => !sameClass(s, grade, cls) && s.grade && s.cls)
+      .forEach((s) => {
+        const k = `${s.grade}학년 ${s.cls}반`;
+        if (from.indexOf(k) < 0) from.push(k);
+      });
+    const fromText = from.length ? from.join('·') : '다른 반';
+    out.note = `${out.note ? `${out.note} ` : ''}이 파일은 엑셀에서 ${fromText} 학생 줄을 떼어 낸 것이라 파일 안에 ${fromText} 학생 정보가 들어 있습니다. ${grade}학년 ${cls}반 폴더에 올려도 되는지 확인해 주세요.`;
+  }
   return out;
 }
 
@@ -198,9 +208,13 @@ export async function buildPlan(files: File[], roster: IStudent[], onStatus?: (s
       let inner: IInputFile[];
       try {
         inner = await expandZip(f.name, data);
-      } catch {
-        // 깨졌거나 암호가 걸린 zip: 다른 파일은 그대로 진행하고, 이 zip은 파일 하나로 둔다
-        warnings.push(`${path}: 압축을 풀지 못했습니다(깨졌거나 암호가 걸린 zip). 파일 그대로 두었으니 반을 직접 골라 주세요.`);
+      } catch (e) {
+        // 깨졌거나 암호가 걸린 zip, 또는 너무 큰 zip(U-5): 다른 파일은 그대로 진행하고, 이 zip은 파일 하나로 둔다
+        warnings.push(
+          isZipLimit(e)
+            ? `${path}: ${e.message.replace(/^[^:]*: /, '')} 파일 그대로 두었으니 반을 직접 골라 주세요.`
+            : `${path}: 압축을 풀지 못했습니다(깨졌거나 암호가 걸린 zip). 파일 그대로 두었으니 반을 직접 골라 주세요.`
+        );
         inputs.push({ path, name: f.name, data });
         continue;
       }
@@ -831,8 +845,9 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
     groups.set(k, [...(groups.get(k) || []), i]);
   });
   // 미제출 학생: 이번에 파일이 있는 학생은 빼고, 반마다 모은다(파일이 없는 반도 기록한다)
+  // 그 반에 올라가는 파일의 그 반 학생만 '냄'으로 센다(다른 반 학생이 섞인 파일 때문에 그 학생 반의 미제출에서 빠지지 않게)
   const submitted = new Set<string>();
-  items.forEach((i) => i.grade && i.cls && i.students.forEach((s) => submitted.add(toStudentId(s))));
+  items.forEach((i) => i.grade && i.cls && i.students.forEach((s) => sameClass(s, i.grade!, i.cls!) && submitted.add(toStudentId(s))));
   const missByClass = new Map<string, (IStudent | IStudentRef)[]>();
   const missSeen = new Set<string>();
   (o.missing || []).forEach((s) => {

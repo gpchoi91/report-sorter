@@ -4,6 +4,7 @@ import { IStoreLocation } from './store';
 import { IClubEdit, IClubEditChange, IClubMember, applyClubEdits, badClubNames, canonicalClub, clubNameError } from './clubEdit';
 import { splitClubCell } from './roster';
 import { loadWorkbook, loadExcelJS, sheetToRows } from './excelSplit';
+import type { Worksheet } from 'exceljs';
 import { IClubRoster, IClubRosterRead, IClubSheetRow, clubMembersOf, idList, planClubCells } from './clubRoster';
 import {
   CLUB_LIST_SHEET,
@@ -15,6 +16,7 @@ import {
   ICounsel,
   IClubInfo,
   IClubRow,
+  IParseTrace,
   IStudentDetail,
   MYCLASS_DIR,
   clubListPath,
@@ -37,16 +39,42 @@ import {
 
 /**
  * 우리 반 자료 읽고 쓰기(앱 설정 폴더 '우리 반/{학년도}/').
- * 학생 상세 파일은 개인정보라 '학생 정보' 폴더를 관리자만 보게 하고, 반 파일마다 그 반 담임 권한을 더한다(SharePoint REST).
+ * 학생 정보 파일은 개인정보라, 사이트 소유자인 관리자가 관리 화면을 열 때 파일마다 그 반 담임·관리자만 보게 맞춘다(classFileLock.ts).
  */
+
+/** 다른 시트(앱이 쓰지 않는 시트): 저장할 때 글자 그대로 다시 쓴다(지워지지 않게) */
+export interface ISheetRows {
+  name: string;
+  rows: string[][];
+}
 
 /** 학생 상세 읽기 결과 */
 export type DetailRead =
-  | { state: 'ok'; students: IStudentDetail[]; counsels: ICounsel[]; item: IDriveItem; warnings: string[]; /** 자료가 있는데 읽지 못한(이름·학번 빈) 줄 수 */ unread?: number }
+  | {
+      state: 'ok';
+      students: IStudentDetail[];
+      counsels: ICounsel[];
+      item: IDriveItem;
+      warnings: string[];
+      /** 자료가 있는데 읽지 못한 줄 수(학생 시트 + 상담 시트) */
+      unread?: number;
+      /** 학생 시트에서 읽지 못한 줄 수(학생 넣기·정보 고치기를 막음) */
+      studentUnread?: number;
+      /** 상담 시트에서 읽지 못한 줄 수(상담 기록 저장을 막음) */
+      counselUnread?: number;
+      /** 읽지 못한 곳 안내('학생' 시트 5·12번째 줄 등, R1U-8) */
+      unreadWhere?: string[];
+      /** 학생 시트를 읽은 그대로(상담 기록만 저장할 때 학생 시트를 손대지 않고 다시 쓰려고) */
+      raw?: ISheetRows;
+      /** 앱이 쓰지 않는 다른 시트(저장할 때 그대로 다시 씀) */
+      others?: ISheetRows[];
+    }
   /** 아직 파일이 없음(관리자가 올리기 전) */
   | { state: 'none' }
   /** 파일은 있는데 열 권한이 없음 */
   | { state: 'denied' };
+
+export type DetailOk = Extract<DetailRead, { state: 'ok' }>;
 
 async function readBook(graph: Graph, loc: IStoreLocation, it: IDriveItem): Promise<Awaited<ReturnType<typeof loadWorkbook>>> {
   const buf = await graph.downloadItem(it, loc.driveId);
@@ -64,7 +92,7 @@ async function writeAt(graph: Graph, loc: IStoreLocation, rel: string, data: Arr
 }
 
 /** 시트들을 글자 칸으로만 된 엑셀로(전화 앞 0·날짜 모양을 엑셀이 바꾸지 않게) */
-export async function textWorkbook(sheets: { name: string; rows: string[][]; widths?: number[] }[]): Promise<ArrayBuffer> {
+export async function textWorkbook(sheets: { name: string; rows: string[][]; widths?: number[]; plain?: boolean }[]): Promise<ArrayBuffer> {
   const ExcelJS = await loadExcelJS();
   const wb = new ExcelJS.Workbook();
   for (const s of sheets) {
@@ -74,9 +102,9 @@ export async function textWorkbook(sheets: { name: string; rows: string[][]; wid
       row.eachCell((c) => {
         c.numFmt = '@';
       });
-      if (i === 0) row.font = { bold: true };
+      if (i === 0 && !s.plain) row.font = { bold: true };
     });
-    ws.views = [{ state: 'frozen', ySplit: 1 }];
+    if (!s.plain) ws.views = [{ state: 'frozen', ySplit: 1 }];
     (s.widths || []).forEach((w, i) => (ws.getColumn(i + 1).width = w));
   }
   return (await wb.xlsx.writeBuffer()) as ArrayBuffer;
@@ -85,6 +113,74 @@ export async function textWorkbook(sheets: { name: string; rows: string[][]; wid
 /** 머리글(첫 줄) 아래 값이 하나라도 있는 줄 수(앱이 쓴 파일은 머리글이 첫 줄) */
 function dataRows(rows: string[][]): number {
   return rows.slice(1).filter((r) => r.some((v) => String(v || '').trim())).length;
+}
+
+const hasValue = (r: string[] | undefined): boolean => !!r && r.some((v) => String(v || '').trim());
+
+/**
+ * 저장하면 사라질 줄(0부터 센 줄 번호): 둘째 줄부터 값이 있는데 머리글도 아니고 읽지도 않은 줄.
+ * 머리글을 못 찾았으면 둘째 줄부터 값이 있는 줄 모두
+ */
+export function lostRows(rows: string[][], trace: IParseTrace): number[] {
+  const out: number[] = [];
+  for (let i = 1; i < rows.length; i++) {
+    if (!hasValue(rows[i]) || i === trace.header || trace.used.indexOf(i) >= 0) continue;
+    out.push(i);
+  }
+  return out;
+}
+
+/** 줄 번호(0부터) → '5·12·20번째 줄 외 3줄'(엑셀 줄 번호) */
+export function rowListText(idx: number[], max: number = 6): string {
+  const nums = idx.map((i) => i + 1);
+  const head = nums.slice(0, max).join('·');
+  return `${head}번째 줄${nums.length > max ? ` 외 ${nums.length - max}줄` : ''}`;
+}
+
+/** 엑셀 파일 하나에서 학생·상담·다른 시트를 읽는다(readDetail의 파일 읽기 부분, 시험용으로 따로) */
+export function readDetailBook(wb: { worksheets: Worksheet[]; getWorksheet: (name: string) => Worksheet | undefined }): Omit<DetailOk, 'state' | 'item'> {
+  const ws = wb.getWorksheet(DETAIL_SHEET) || wb.worksheets[0];
+  const rows = ws ? sheetToRows(ws) : [];
+  // 담임이 덧붙인 열은 그대로 들고 있다가 저장할 때 다시 쓴다(C-2)
+  const st: IParseTrace = { used: [] };
+  let parsed: { list: IStudentDetail[]; warnings: string[] } = { list: [], warnings: [] };
+  let noHead = false;
+  if (ws)
+    try {
+      parsed = parseStudentDetails(rows, { keepExtra: true, trace: st });
+    } catch {
+      // 머리글을 못 찾음: 모든 줄이 '읽지 못한 줄'(저장하면 지워지므로)
+      noHead = dataRows(rows) > 0;
+    }
+  const cs = wb.getWorksheet(COUNSEL_SHEET);
+  const csRows = cs ? sheetToRows(cs) : [];
+  const ct: IParseTrace = { used: [] };
+  const counsels = cs ? parseCounsels(csRows, { keepExtra: true, trace: ct }) : [];
+  const sLost = ws ? lostRows(rows, st) : [];
+  const cLost = cs ? lostRows(csRows, ct) : [];
+  const where: string[] = [];
+  const sName = ws ? ws.name : DETAIL_SHEET;
+  if (noHead) where.push(`'${sName}' 시트 머리글(이름·학번 칸을 찾지 못함)`);
+  else if (sLost.length) where.push(`'${sName}' 시트 ${rowListText(sLost)}(이름·학번이 비었거나, 같은 학생이 두 번이거나, 학년이 1~3이 아님)`);
+  if (cs && ct.header === undefined && cLost.length) where.push(`'${COUNSEL_SHEET}' 시트 머리글(날짜·학번·내용 칸을 찾지 못함)`);
+  else if (cLost.length) where.push(`'${COUNSEL_SHEET}' 시트 ${rowListText(cLost)}(학번과 내용이 모두 비었음)`);
+  const others = wb.worksheets
+    .filter((x) => x !== ws && x !== cs)
+    .map((x) => ({ name: x.name, rows: sheetToRows(x) }))
+    .filter((x) => x.rows.some(hasValue));
+  const studentUnread = sLost.length;
+  const counselUnread = cLost.length;
+  return {
+    students: parsed.list,
+    counsels,
+    warnings: parsed.warnings,
+    unread: studentUnread + counselUnread,
+    studentUnread,
+    counselUnread,
+    unreadWhere: where.length ? where : undefined,
+    raw: ws ? { name: sName, rows } : undefined,
+    others: others.length ? others : undefined
+  };
 }
 
 export async function readDetail(graph: Graph, loc: IStoreLocation, year: number, grade: number, cls: number): Promise<DetailRead> {
@@ -98,30 +194,31 @@ export async function readDetail(graph: Graph, loc: IStoreLocation, year: number
   if (!it) return { state: 'none' };
   try {
     const wb = await readBook(graph, loc, it);
-    const ws = wb.getWorksheet(DETAIL_SHEET) || wb.worksheets[0];
-    const rows = ws ? sheetToRows(ws) : [];
-    // 담임이 덧붙인 열은 그대로 들고 있다가 저장할 때 다시 쓴다(C-2)
-    const parsed = ws ? parseStudentDetails(rows, { keepExtra: true }) : { list: [], warnings: [] };
-    const cs = wb.getWorksheet(COUNSEL_SHEET);
-    const csRows = cs ? sheetToRows(cs) : [];
-    const counsels = cs ? parseCounsels(csRows) : [];
-    // 상담 기록 시트에 줄이 있는데 머리글을 못 찾아 하나도 못 읽었으면 그 줄도 '읽지 못한 줄'(저장하면 지워지므로)
-    const counselLost = cs && !counsels.length ? dataRows(csRows) : 0;
-    const unread = Math.max(0, dataRows(rows) - parsed.list.length) + counselLost;
-    return { state: 'ok', students: parsed.list, counsels, item: it, warnings: parsed.warnings, unread };
+    return { state: 'ok', item: it, ...readDetailBook(wb) };
   } catch (e) {
     if (isStatus(e, 403) || isStatus(e, 401)) return { state: 'denied' };
     throw e;
   }
 }
 
-/** 반 파일에 앱이 읽지 못하는 줄이 있어 저장을 막을 때 안내(학기 중 다시 올리기·담임 저장 공통) */
-export const DETAIL_UNREAD_STOP = (n: number): string =>
-  `지금 반 파일에 앱이 읽지 못하는 줄(이름·학번이 비었거나, 같은 학번·이름이 두 번이거나, 학년이 1~3이 아닌 줄 등)이 ${n}줄 있어, 그 줄이 지워지지 않도록 저장하지 않습니다. 반 파일을 열어 그 줄을 고쳐 주세요.`;
+/** 학생 정보 파일에 앱이 읽지 못하는 줄이 있어 저장을 막을 때 안내(학기 중 다시 올리기·담임 저장 공통) */
+export const DETAIL_UNREAD_STOP = (n: number, where?: string[]): string =>
+  `학생 정보 파일에 앱이 읽지 못하는 줄이 ${n}줄 있어, 그 줄이 지워지지 않도록 저장하지 않았습니다${where && where.length ? `: ${where.join(', ')}` : '(이름·학번이 비었거나, 같은 학번·이름이 두 번이거나, 학년이 1~3이 아닌 줄 등)'}. 학생 정보 파일을 열어 그 줄을 고쳐 주세요.`;
+
+/** 저장 종류: students = 학생 넣기·정보 고치기(학생 시트를 새로 씀), counsel = 상담 기록만(학생 시트는 읽은 그대로 다시 씀) */
+export type DetailSaveKind = 'students' | 'counsel';
+
+/** 이 저장을 막는 읽지 못한 줄 수(상담 기록만 쓸 때는 학생 시트를 그대로 다시 쓰므로 상담 시트만 본다) */
+export function blockingUnread(latest: DetailRead, kind: DetailSaveKind = 'students'): number {
+  if (latest.state !== 'ok') return 0;
+  if (kind === 'counsel') return latest.counselUnread !== undefined ? latest.counselUnread : latest.unread || 0;
+  return latest.unread || 0;
+}
 
 /**
- * 담임 저장(학생 넣기·정보 고치기·상담 기록) 직전에 최신 반 파일을 읽는다.
+ * 담임 저장(학생 넣기·정보 고치기·상담 기록) 직전에 최신 학생 정보 파일을 읽는다.
  * 열 권한이 없거나, 앱이 읽지 못하는 줄이 있으면(저장하면 그 줄이 사라지므로) 오류로 막는다(C-2: mergeDetails와 같은 규칙).
+ * 상담 기록만 쓸 때는 학생 시트를 읽은 그대로 다시 쓰므로 학생 시트의 읽지 못한 줄은 막지 않는다(R1F-17).
  * 파일이 아직 없으면 { state: 'none' }(새로 만듦).
  */
 export async function readDetailForSave(
@@ -129,27 +226,47 @@ export async function readDetailForSave(
   loc: IStoreLocation,
   year: number,
   grade: number,
-  cls: number
+  cls: number,
+  kind: DetailSaveKind = 'students'
 ): Promise<Exclude<DetailRead, { state: 'denied' }>> {
   const latest = await readDetail(graph, loc, year, grade, cls);
-  return detailSaveCheck(latest);
+  return detailSaveCheck(latest, kind);
 }
 
 /** readDetailForSave의 판정만(시험용) */
-export function detailSaveCheck(latest: DetailRead): Exclude<DetailRead, { state: 'denied' }> {
+export function detailSaveCheck(latest: DetailRead, kind: DetailSaveKind = 'students'): Exclude<DetailRead, { state: 'denied' }> {
   if (latest.state === 'denied') throw new Error('학생 정보 파일을 고칠 권한이 없습니다.');
-  if (latest.state === 'ok' && latest.unread) throw new Error(DETAIL_UNREAD_STOP(latest.unread));
+  const n = blockingUnread(latest, kind);
+  if (latest.state === 'ok' && n) {
+    const where = (latest.unreadWhere || []).filter((w) => kind !== 'counsel' || w.indexOf(`'${COUNSEL_SHEET}'`) >= 0);
+    throw new Error(DETAIL_UNREAD_STOP(n, where));
+  }
   return latest;
 }
 
 const DETAIL_WIDTHS = [6, 5, 6, 10, 8, 26, 13, 15, 15, 24];
 const COUNSEL_WIDTHS = [12, 8, 10, 8, 60, 10];
 
-/** 담임이 고친 학생 정보·상담 기록 저장(같은 파일에 덮어씀: 파일 권한은 그대로) */
+/** 학생 정보 파일 내용(학생·상담 + 그대로 둘 다른 시트) */
+export function detailBook(students: IStudentDetail[], counsels: ICounsel[], keep?: { others?: ISheetRows[]; raw?: ISheetRows }): Promise<ArrayBuffer> {
+  const sheets: { name: string; rows: string[][]; widths?: number[]; plain?: boolean }[] = [
+    keep && keep.raw ? { name: keep.raw.name, rows: keep.raw.rows, widths: DETAIL_WIDTHS } : { name: DETAIL_SHEET, rows: detailRows(students), widths: DETAIL_WIDTHS },
+    { name: COUNSEL_SHEET, rows: counselRows(counsels), widths: COUNSEL_WIDTHS }
+  ];
+  const used = sheets.map((x) => x.name);
+  ((keep && keep.others) || []).forEach((o) => {
+    if (used.indexOf(o.name) >= 0) return;
+    used.push(o.name);
+    sheets.push({ name: o.name, rows: o.rows, plain: true });
+  });
+  return textWorkbook(sheets);
+}
+
 /**
- * 학생 상세 저장. base(방금 읽은 파일)를 주면 그 판(eTag)일 때만 덮어쓴다:
+ * 학생 상세 저장(같은 파일에 덮어씀: 파일 권한은 그대로). base(방금 읽은 파일)를 주면 그 판(eTag)일 때만 덮어쓴다:
  * 그사이 다른 기기·공동 담임이 고쳤으면 412 → '다시 열어 주세요'(남의 상담 기록을 지우지 않게).
  * base가 없으면 경로에 쓴다(관리자 올리기).
+ * keep: 읽은 파일의 다른 시트(others)는 그대로 다시 쓰고, raw를 주면 학생 시트를 students 대신 읽은 그대로 쓴다(상담 기록만 저장).
  */
 export async function saveDetail(
   graph: Graph,
@@ -159,12 +276,10 @@ export async function saveDetail(
   cls: number,
   students: IStudentDetail[],
   counsels: ICounsel[],
-  base?: IDriveItem
+  base?: IDriveItem,
+  keep?: { others?: ISheetRows[]; raw?: ISheetRows }
 ): Promise<IDriveItem> {
-  const buf = await textWorkbook([
-    { name: DETAIL_SHEET, rows: detailRows(students), widths: DETAIL_WIDTHS },
-    { name: COUNSEL_SHEET, rows: counselRows(counsels), widths: COUNSEL_WIDTHS }
-  ]);
+  const buf = await detailBook(students, counsels, keep);
   if (base && base.id) {
     if (!base.eTag) throw new Error('학생 정보 파일의 판 정보를 받지 못해 덮어쓰지 않았습니다. 다시 해 주세요.');
     try {
@@ -642,7 +757,7 @@ export function mergePrevious(
 }
 
 /**
- * 관리자: 전체 학생 상세 → 반 파일로 나눠 저장한다(1.70.0부터 반별 권한은 걸지 않음: 앱 설정 폴더 권한을 따름).
+ * 관리자: 전체 학생 상세 → 반 파일로 나눠 저장한다(파일 권한은 관리자가 화면을 열 때 classFileLock이 담임·관리자로 맞춤).
  * 반마다 예전 파일의 상담 기록과 담임이 적은 전화·비고·명단 상태를 이어받는다(학번·이름이 같고 새 칸이 비었을 때만).
  * 예전 파일을 읽지 못하면(일시 오류) 상담 기록을 지우지 않게 그 반은 건너뛴다.
  */
@@ -671,10 +786,15 @@ export async function importDetails(o: {
       out.push({ grade: c.grade, cls: c.cls, count: c.list.length, ok: false, error: "예전 파일을 열 권한이 없어 건너뛰었습니다. 앱 설정 폴더 › 우리 반 › 학생 정보 폴더의 권한을 확인해 주세요." });
       continue;
     }
+    // 앱이 읽지 못하는 줄(담임이 고친 줄 등)이 있으면 그 줄이 지워지지 않게 건너뛴다(R1C-8: 담임 저장·학기 중 다시 올리기와 같은 규칙)
+    if (prev.state === 'ok' && prev.unread) {
+      out.push({ grade: c.grade, cls: c.cls, count: c.list.length, ok: false, error: DETAIL_UNREAD_STOP(prev.unread, prev.unreadWhere) });
+      continue;
+    }
     const m = mergePrevious(c.list, prev.state === 'ok' ? prev : undefined);
     try {
-      // 읽은 판일 때만 덮어씀: 그사이 담임이 상담 기록을 저장했으면 지우지 않게 실패로 알림
-      await saveDetail(graph, loc, year, c.grade, c.cls, m.students, m.counsels, prev.state === 'ok' ? prev.item : undefined);
+      // 읽은 판일 때만 덮어씀: 그사이 담임이 상담 기록을 저장했으면 지우지 않게 실패로 알림. 다른 시트는 그대로 둔다
+      await saveDetail(graph, loc, year, c.grade, c.cls, m.students, m.counsels, prev.state === 'ok' ? prev.item : undefined, prev.state === 'ok' ? { others: prev.others } : undefined);
     } catch (e) {
       out.push({ grade: c.grade, cls: c.cls, count: c.list.length, ok: false, error: (e as Error).message });
       continue;
@@ -744,11 +864,11 @@ export async function mergeDetails(o: {
     try {
       prev = await readDetail(graph, loc, year, g.grade, g.cls);
     } catch (e) {
-      out.push({ grade: g.grade, cls: g.cls, ok: false, error: `지금 반 파일을 읽지 못해 건너뛰었습니다. 다시 해 주세요. (${friendlyError(e)})`, changes: [] });
+      out.push({ grade: g.grade, cls: g.cls, ok: false, error: `지금 학생 정보 파일을 읽지 못해 건너뛰었습니다. 다시 해 주세요. (${friendlyError(e)})`, changes: [] });
       continue;
     }
     if (prev.state === 'denied') {
-      out.push({ grade: g.grade, cls: g.cls, ok: false, error: "지금 반 파일을 열 권한이 없어 건너뛰었습니다. 앱 설정 폴더 › 우리 반 › 학생 정보 폴더의 권한을 확인해 주세요.", changes: [] });
+      out.push({ grade: g.grade, cls: g.cls, ok: false, error: "지금 학생 정보 파일을 열 권한이 없어 건너뛰었습니다. 앱 설정 폴더 › 우리 반 › 학생 정보 폴더의 권한을 확인해 주세요.", changes: [] });
       continue;
     }
     if (prev.state === 'ok' && prev.unread) {
@@ -756,7 +876,7 @@ export async function mergeDetails(o: {
         grade: g.grade,
         cls: g.cls,
         ok: false,
-        error: DETAIL_UNREAD_STOP(prev.unread),
+        error: DETAIL_UNREAD_STOP(prev.unread, prev.unreadWhere),
         changes: []
       });
       continue;
@@ -768,7 +888,7 @@ export async function mergeDetails(o: {
       continue;
     }
     try {
-      await saveDetail(graph, loc, year, g.grade, g.cls, m.students, prev.state === 'ok' ? prev.counsels : [], prev.state === 'ok' ? prev.item : undefined);
+      await saveDetail(graph, loc, year, g.grade, g.cls, m.students, prev.state === 'ok' ? prev.counsels : [], prev.state === 'ok' ? prev.item : undefined, prev.state === 'ok' ? { others: prev.others } : undefined);
       out.push({ grade: g.grade, cls: g.cls, ok: true, changes: m.changes });
     } catch (e) {
       out.push({ grade: g.grade, cls: g.cls, ok: false, error: friendlyError(e), changes: m.changes });

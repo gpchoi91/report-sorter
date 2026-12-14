@@ -1,6 +1,6 @@
 import { IHomeroom, IStudent } from './classify';
-import { IAppConfig, IAppData, fileLink, isAdmin, myClasses } from './config';
-import { IMyName } from './names';
+import { IAppConfig, IAppData, fileLink, homonymDeniedClasses, isAdmin, myClasses } from './config';
+import { IMyName, resolveMyName } from './names';
 import { EnrollmentStore, isNoYearSheet } from './enrollment';
 import { Graph, friendlyError } from './graph';
 import { IClubRow, IEnrollMove, IStudentDetail, applyEnrollment, isActive, mergeClassStudents, studentLines } from './myClass';
@@ -34,15 +34,19 @@ export interface IExportInput {
  *  - classes: 담임 → 내 반만(두 반 담임이면 두 반)
  *  - none: 그 밖의 선생님 → 받지 못함(why: 화면에 보일 안내)
  */
-export type ExportScope = { kind: 'all' } | { kind: 'classes'; classes: { grade: number; cls: number }[] } | { kind: 'none'; why: string };
+export type ExportScope = { kind: 'all' } | { kind: 'classes'; classes: { grade: number; cls: number }[] } | { kind: 'none'; why: string; /** 담임 명단에 내 이름은 있는데 같은 이름 선생님이 있어 반을 정하지 못함 */ homonym?: boolean };
 
 export const EXPORT_DENIED_MSG = '학생 정보 엑셀(생년월일·전화번호)은 개인정보라 앱 관리자는 전교생, 담임 선생님은 맡은 반만 받을 수 있습니다. 필요하면 관리자에게 부탁해 주세요.';
+/** 같은 이름 때문에 담임 반을 정하지 못한 담임(R1U-9) */
+export const EXPORT_HOMONYM_MSG = '담임 반을 정하지 못해 학생 정보 엑셀을 받을 수 없습니다(같은 이름 선생님이 있음). 관리자에게 담임 명단에 담임 메일을 적어 달라고 해 주세요.';
 
 /** who = 권한 판정용 나(permissionWho). 담임 반은 우리 반 화면과 같은 규칙(myClasses: 이메일 우선, 같은 이름이면 정하지 않음) */
 export function exportScope(cfg: IAppConfig, data: Pick<IAppData, 'me' | 'settings' | 'homerooms'>, who?: IMyName): ExportScope {
   if (isAdmin(cfg, data)) return { kind: 'all' };
   const mine = myClasses(data.homerooms || [], data.me, undefined, who);
   if (mine.length) return { kind: 'classes', classes: mine.map((h) => ({ grade: h.grade, cls: h.cls })) };
+  const me = who || resolveMyName(data.me, [], data.homerooms || []);
+  if (homonymDeniedClasses(data.homerooms || [], me).length) return { kind: 'none', why: EXPORT_HOMONYM_MSG, homonym: true };
   return { kind: 'none', why: EXPORT_DENIED_MSG };
 }
 

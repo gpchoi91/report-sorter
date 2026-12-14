@@ -18,8 +18,45 @@ import { TrainingEditor } from './TrainingEditor';
 
 // ================================================================ 연수 관리(담당자)
 
-/** 이번에 연 앱에서 연수증 권한 맞추기를 이미 해 본 연수(연수 id) */
-const certLockTried: { [id: string]: boolean } = {};
+/** 연수증 권한 맞추기를 마지막으로 해 본 때(연수 id → ms). 그 뒤 올라온 연수증도 잠기게 몇 분마다 다시 한다(R1F-16) */
+const certLockTried: { [id: string]: number } = {};
+const CERT_LOCK_EVERY = 5 * 60 * 1000;
+
+/** 연수증 권한을 맞출 때가 됐는지(한 번도 안 했거나 몇 분 지남) */
+export function certLockDue(id: string, now: number = Date.now()): boolean {
+  const at = certLockTried[id];
+  return at === undefined || now - at >= CERT_LOCK_EVERY;
+}
+
+/** 담당자를 바꾼 뒤에는 그 부서 연수를 다시 맞추게 표시를 지운다 */
+function resetCertLock(ids: string[]): void {
+  ids.forEach((id) => delete certLockTried[id]);
+}
+
+/** 연수증 권한 맞추기 실패 안내(R1U-13: 할 일을 늘 붙임) */
+export function certLockFailText(error?: string): string {
+  return `연수증 파일을 올린 분과 관리자·담당자만 보게 맞추지 못했습니다. 그동안은 이 연수 폴더의 연수증을 다른 선생님도 열 수 있습니다. ${error || 'SharePoint 사이트 소유자인 관리자가 이 연수를 한 번 열면 맞춰집니다.'}`.trim();
+}
+
+/**
+ * 관리 탭을 열면 마감하지 않은 연수의 연수증 권한을 뒤에서 차례로 맞춘다(R1F-16: 상세를 열지 않은 연수·API로 낸 연수증도).
+ * 사이트 소유자인 관리자만 되므로 관리자일 때만, 연수마다 몇 분에 한 번. 실패하면 첫 까닭을 돌려준다
+ */
+async function syncOpenCerts(ctx: ICtx, list: ITrainState[], alive: () => boolean): Promise<string | undefined> {
+  let fail: string | undefined;
+  for (const s of list) {
+    if (!alive()) return undefined;
+    if (s.t.closed || !s.t.folderId || !certLockDue(s.t.id)) continue;
+    certLockTried[s.t.id] = Date.now();
+    const r = await ctx.store.secureCerts(s.t).catch(() => undefined);
+    if (r && !r.ok) {
+      fail = r.error;
+      // 사이트 소유자가 아니면 다른 연수도 안 되므로 멈춘다
+      break;
+    }
+  }
+  return fail;
+}
 
 /** 선생님×연수 현황표 칸 색: 낸 칸은 초록, 필수 미제출은 빨강, 다시 요청은 노랑 */
 function cellClass(st: CertStatus, required: boolean): string {
@@ -49,6 +86,18 @@ export function ManageTab({ ctx }: { ctx: ICtx }): React.ReactElement {
     return m;
   }, [items0, ctx.teachers]);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
+  const [syncNote, setSyncNote] = React.useState<string | undefined>();
+  const [syncN, setSyncN] = React.useState(0);
+  React.useEffect(() => {
+    if (!ctx.admin || !items0.length) return undefined;
+    let live = true;
+    syncOpenCerts(ctx, items0, () => live)
+      .then((fail) => live && fail && setSyncNote(certLockFailText(fail)))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [ctx.admin, items0.length, syncN]);
   if (!depts.length)
     return (
       <div className={styles.empty}>
@@ -94,6 +143,11 @@ export function ManageTab({ ctx }: { ctx: ICtx }): React.ReactElement {
       {msg && (
         <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.error} isMultiline onDismiss={() => setMsg(undefined)} styles={{ root: { marginTop: 8 } }}>
           {msg.text}
+        </MessageBar>
+      )}
+      {syncNote && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline onDismiss={() => setSyncNote(undefined)} styles={{ root: { marginTop: 8 } }}>
+          {syncNote}
         </MessageBar>
       )}
       <div className={styles.trToolbar}>
@@ -192,13 +246,25 @@ export function ManageTab({ ctx }: { ctx: ICtx }): React.ReactElement {
           role={`${handover.name} 연수 담당자`}
           current={deptManagers(ctx.settings, handover.id)}
           apply={(st, l) => withManagers(st, handover.id, l)}
-          onSettings={ctx.setSettings}
+          onSettings={(st) => {
+            ctx.setSettings(st);
+            // 담당자가 바뀌었으니 이 부서 연수증 권한을 새 담당자로 다시 맞춘다(R1F-16)
+            resetCertLock(ctx.list.filter((x) => x.t.deptId === handover.id).map((x) => x.t.id));
+            setSyncN((n) => n + 1);
+          }}
           onNotified={(r) => setMsg({ ok: !r.failed.length, text: `새로 들어온 ${r.sent}명께 채팅으로 알렸습니다.${r.failed.length ? ` (못 보냄: ${r.failed.join(', ')})` : ''}` })}
           onDismiss={() => setHandover(undefined)}
         />
       )}
     </div>
   );
+}
+
+/** 확인 표시 꼬리표(R1U-10): 예전 담당자 확인(인정) / 다시 확인 필요(인정 안 함) */
+function ReviewFlag({ flag, st }: { flag?: 'past' | 'recheck'; st: CertStatus }): React.ReactElement {
+  if (flag === 'past' && (st === 'ok' || st === 'redo')) return <div className={styles.muted}>예전 담당자가 확인함</div>;
+  if (flag === 'recheck' && st === 'submitted') return <div className={styles.badText}>다시 확인 필요</div>;
+  return <></>;
 }
 
 // ---------------------------------------------------------------- 연수 하나: 선생님별 현황
@@ -232,13 +298,13 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
   // 연수증 파일을 올린 분·관리자·담당자만 보게 맞춘다(U-4, 사이트 소유자만 됨). 연수마다 이 화면을 열 때 한 번
   const [lockNote, setLockNote] = React.useState<string | undefined>();
   React.useEffect(() => {
-    if (!canManage || !t.folderId || certLockTried[t.id]) return undefined;
-    certLockTried[t.id] = true;
+    if (!canManage || !t.folderId || !certLockDue(t.id)) return undefined;
+    certLockTried[t.id] = Date.now();
     let live = true;
     ctx.store
       .secureCerts(t)
       .then((r) => {
-        if (live && r && !r.ok && ctx.admin) setLockNote(`연수증 파일을 다른 선생님이 볼 수 없게 맞추지 못했습니다. 지금은 이 연수 폴더의 연수증을 모든 선생님이 열어 볼 수 있습니다. ${r.error || ''}`.trim());
+        if (live && r && !r.ok && ctx.admin) setLockNote(certLockFailText(r.error));
       })
       .catch(() => undefined);
     return () => {
@@ -278,7 +344,7 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
     setMsg(undefined);
     try {
       const seen = submittedAt(s, r.email);
-      const next = await ctx.store.review(t, r.email, state, ctx.myName, reason, state ? seen : undefined);
+      const next = await ctx.store.review(t, r.email, state, ctx.myName, reason, state ? seen : undefined, { email: ctx.myEmail, role: ctx.admin ? 'admin' : 'manager' });
       ctx.update(next);
       // 다시 내 달라고 했으면 예약 독촉을 다시 건다(낼 때까지 마감 전 알림을 받게)
       if (state === 'redo') armReminders(ctx, next.t, [r]).catch(() => undefined);
@@ -520,7 +586,7 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
       )}
       {!!s.untrustedReviews && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 } }}>
-          관리자·담당자가 아닌 분이 만든 확인 표시 {s.untrustedReviews}개는 인정하지 않았습니다. 해당 선생님은 &apos;제출&apos;로 보이니 다시 확인해 주세요.
+          연수증 &apos;확인&apos; 표시 {s.untrustedReviews}개는 관리자·이 부서 연수 담당자가 남긴 것인지 확인할 수 없어(본인이 남긴 표시, 이 버전 전에 예전 담당자가 남긴 표시 등) 인정하지 않았습니다. 그 선생님은 &apos;제출&apos;에 &apos;다시 확인 필요&apos;로 보입니다. 연수증을 보고 다시 &apos;확인&apos;을 눌러 주세요.
         </MessageBar>
       )}
       {(t.remindDates || []).some((d) => d >= ctx.today) && !t.closed && (
@@ -566,6 +632,7 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
                   <td>
                     <StatusChip st={st} required={t.required} late={isLate(t, at)} />
                     {ex && ex.reason && <div className={styles.muted}>{ex.reason}</div>}
+                    <ReviewFlag flag={s.reviewFlags && s.reviewFlags[r.email]} st={st} />
                   </td>
                   <td>
                     {at ? (
@@ -579,7 +646,13 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
                   <td>
                     <div className={styles.trBtnRow}>
                       {canEdit && at && st !== 'ok' && (
-                        <button type="button" className={styles.pillBtn} disabled={busy} onClick={() => review(r, 'ok')}>
+                        <button
+                          type="button"
+                          className={styles.pillBtn}
+                          disabled={busy || lower(r.email) === ctx.myEmail}
+                          onClick={() => review(r, 'ok')}
+                          title={lower(r.email) === ctx.myEmail ? '본인 연수증은 다른 담당자나 관리자가 확인합니다' : undefined}
+                        >
                           ✅ 확인
                         </button>
                       )}
@@ -858,9 +931,11 @@ function DeptMatrix({ ctx, dept, items, onPick }: { ctx: ICtx; dept: ITrainDept;
                       </td>
                     );
                   const st = statusOf(s, r.email);
+                  const recheck = st === 'submitted' && !!s.reviewFlags && s.reviewFlags[r.email] === 'recheck';
                   return (
-                    <td key={s.t.id} className={cellClass(st, s.t.required)} title={STATUS_LABEL[st]}>
+                    <td key={s.t.id} className={recheck ? styles.trCellWarn : cellClass(st, s.t.required)} title={recheck ? `${STATUS_LABEL[st]} · 다시 확인 필요` : STATUS_LABEL[st]}>
                       {needsAction(st) && !s.t.required ? '○' : STATUS_ICON[st]}
+                      {recheck ? '?' : ''}
                     </td>
                   );
                 })}
@@ -884,7 +959,7 @@ function DeptMatrix({ ctx, dept, items, onPick }: { ctx: ICtx; dept: ITrainDept;
       </div>
       <p className={`${styles.muted} ${styles.trLegend}`}>
         <span className={styles.trLgOk}>✔ 제출</span> <span className={styles.trLgOk}>✅ 확인 완료</span> <span className={styles.trLgBad}>✖ 필수 미제출</span> <span>○ 선택 미제출</span>{' '}
-        <span className={styles.trLgWarn}>↩️ 다시 요청</span> <span>➖ 해당 없음</span> <span>– 대상 아님</span>
+        <span className={styles.trLgWarn}>↩️ 다시 요청</span> <span className={styles.trLgWarn}>✔? 다시 확인 필요</span> <span>➖ 해당 없음</span> <span>– 대상 아님</span>
         <span>연수 이름을 누르면 그 연수 현황으로 갑니다.</span>
       </p>
     </div>

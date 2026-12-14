@@ -127,7 +127,7 @@ describe('C-2 학생 상세 저장: 읽지 못한 줄은 막고, 덧붙인 열�
     };
     const r = await readDetail(g, { driveId: 'd', path: 'S' }, 2026, 1, 1);
     expect(r.state === 'ok' && r.unread).toBe(1);
-    expect(() => detailSaveCheck(r)).toThrow(DETAIL_UNREAD_STOP(1));
+    expect(() => detailSaveCheck(r)).toThrow('읽지 못하는 줄이 1줄');
   });
   it('상담 시트 머리글을 못 찾으면 그 줄도 읽지 못한 줄로 세어 상담 기록이 지워지지 않게 한다', async () => {
     const files: { [p: string]: ArrayBuffer } = {};
