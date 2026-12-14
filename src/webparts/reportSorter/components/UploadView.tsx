@@ -19,7 +19,6 @@ import {
   IActivityMeta,
   notifyTeachers,
   nowStamp,
-  NOT_SPLIT_HINT,
   RECORD_AREAS,
   resplitExcel,
   recordMissing,
@@ -359,7 +358,7 @@ function UploadFlow({
       update(blockId, (x) => ({ ...x, plan }));
     } catch (e) {
       console.warn('엑셀 다시 나누기 실패', e);
-      setError(`고른 학번 열로 반별로 나누지 못했습니다. ${NOT_SPLIT_HINT}`);
+      setError('고른 열로 반별로 나누지 못했습니다. 다른 열을 골라 보거나, 한 반 파일이면 반을 확인해 주세요.');
     } finally {
       setBusy(undefined);
     }

@@ -209,6 +209,11 @@ export function dateText(d: Date): string {
 }
 
 const HEADER_HINT = /학번|학년|^반$|번호|이름|성명|이메일|메일|계정|응답자/;
+/** 병합 칸 중 첫 칸이 아닌 칸(ExcelJS는 첫 칸 값을 그대로 돌려줌) */
+const isMergedFollower = (c: ExcelJSType.Cell): boolean => !!(c.isMerged && c.master && c.master.address !== c.address);
+const isFormula = (v: unknown): v is Record<string, unknown> =>
+  !!v && typeof v === 'object' && ('formula' in (v as object) || 'sharedFormula' in (v as object));
+const STUDENT_CELL = /^\d{5}$|\d학년\d{1,2}반\d{1,2}번?|^\d-\d{1,2}-\d{1,2}$/;
 
 /**
  * 머리글 행 찾기: 첫 15행에서 머리글 낱말(학번·이름…)이 든 첫 행.
@@ -218,6 +223,8 @@ export function pickHeaderRow(rows: string[][]): number {
   let fallback = 0;
   for (let r = 0; r < Math.min(rows.length, 15); r++) {
     const cells = (rows[r] || []).map((t) => (t || '').replace(/\s/g, '')).filter((t) => t);
+    // '1학년1반4번 홍길동'·'10104'처럼 학생을 가리키는 칸이 있는 행은 자료 행이지 머리글이 아니다
+    if (cells.some((t) => STUDENT_CELL.test(t))) continue;
     const hits = cells.filter((t) => t.length <= 20 && HEADER_HINT.test(t)).length;
     if (!hits) continue;
     // 칸이 둘 이상이거나, 한 칸이라도 '이름'·'학번'처럼 짧은 머리글 낱말이면 머리글
@@ -234,7 +241,7 @@ function findHeader(ws: Worksheet): number {
     const row: string[] = [];
     ws.getRow(r).eachCell((c) => {
       // 병합 칸은 ExcelJS가 칸마다 같은 값을 돌려주므로 첫 칸만 센다(병합 제목이 머리글로 잡히지 않게)
-      if (c.isMerged && c.master && c.master.address !== c.address) return;
+      if (isMergedFollower(c)) return;
       row.push(cellText(c.value));
     });
     rows.push(row);
@@ -246,6 +253,7 @@ function headerCols(ws: Worksheet, headerRow: number): { index: number; title: s
   if (!headerRow) return [];
   const out: { index: number; title: string }[] = [];
   ws.getRow(headerRow).eachCell((c, col) => {
+    if (isMergedFollower(c)) return; // 가로 병합 머리글이 열 목록에 여러 번 나오지 않게
     const t = cellText(c.value).trim();
     if (t) out.push({ index: col, title: t });
   });
@@ -400,8 +408,18 @@ function copySheetFrame(src: Worksheet, dst: Worksheet): void {
 
 /** 나누는 동안 센 것(계산값이 없어 비게 된 수식 칸 수) */
 export interface ISplitStats {
-  noResult: number;
+  /** 계산값이 없어 비운 수식 칸(원본 '시트!주소', 겹치지 않게) */
+  missing: Set<string>;
+  /** 계산값이 있는 수식 칸 수: 하나라도 있으면 엑셀이 계산해 저장한 파일로 본다
+   *  (=IF(…,"",…)처럼 결과가 빈 글자인 칸은 계산값 없음처럼 읽혀 오탐이 나므로) */
+  withResult: number;
 }
+
+/** 계산값 없는 수식을 알릴지: 수식이 하나도 계산돼 있지 않은 파일(수식만 쓰는 프로그램이 만든 파일)일 때만 */
+export function missingResults(stats: ISplitStats): number {
+  return stats.withResult === 0 ? stats.missing.size : 0;
+}
+
 
 function copyRow(src: Worksheet, dst: Worksheet, from: number, to: number, stats?: ISplitStats): void {
   const s = src.getRow(from);
@@ -410,7 +428,10 @@ function copyRow(src: Worksheet, dst: Worksheet, from: number, to: number, stats
   s.eachCell({ includeEmpty: true }, (cell, col) => {
     const t = d.getCell(col);
     const pv = plainValue(cell.value);
-    if (pv === null && cell.value !== null && cell.value !== undefined && stats) stats.noResult++;
+    if (stats && isFormula(cell.value) && !isMergedFollower(cell)) {
+      if (pv === null || pv === undefined) stats.missing.add(`${src.name}!${cell.address}`);
+      else stats.withResult++;
+    }
     t.value = pv;
     t.style = { ...cell.style };
   });

@@ -16,7 +16,7 @@ if (!g0.TextDecoder) g0.TextDecoder = NodeTextDecoder;
 import * as excelSplit from './excelSplit';
 import { analyzeWorkbook, excelOpenProblem, loadExcelJS, plainValue, splitWorkbook } from './excelSplit';
 import { IStudent, toClassCode } from './classify';
-import { buildPlan } from './processor';
+import { buildPlan, resplitExcel } from './processor';
 import { loadJSZip } from './zip';
 
 const roster: IStudent[] = [
@@ -149,7 +149,11 @@ describe('엑셀 공유 수식(아래로 채운 수식)', () => {
     const data = u8ab(new Uint8Array((await wb.xlsx.writeBuffer()) as unknown as ArrayBuffer));
     const plan = await buildPlan([fileOf('e.xlsx', data)], roster);
     expect(plan.items).toHaveLength(2);
-    expect((plan.warnings || []).join()).toMatch(/수식 칸 2개는 비워서/);
+    expect((plan.warnings || []).join()).toMatch(/수식 칸 2개는 빈 칸으로/);
+    const c = plan.items.find((i) => i.cls === 1)!;
+    const out = new ExcelJS.Workbook();
+    await out.xlsx.load(c.data!);
+    expect(out.worksheets[0].getCell('D2').value).toBeNull();
   });
 
   it('F07 plainValue: 첫 칸 없이 결과만 남은 값도 값으로, 일반 값은 그대로', () => {
@@ -217,7 +221,7 @@ describe('엑셀을 못 읽을 때 안내 문구', () => {
       const plan = await buildPlan([fileOf('d.xlsx', data)], roster);
       const w = (plan.warnings || []).join('\n');
       expect(w).toMatch(/엑셀은 열었지만 반별로 나누지 못했습니다/);
-      expect(w).toMatch(/여러 반 학생이 섞인 파일이면 목록에서 빼고/);
+      expect(w).toMatch(/여러 반 학생이 섞인 파일이면 목록에서 ✕로 빼/);
       expect(plan.excels).toEqual([]);
       expect(w).not.toMatch(/암호/);
       expect(plan.items).toHaveLength(1);
@@ -225,5 +229,63 @@ describe('엑셀을 못 읽을 때 안내 문구', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe('2회차 검토 반영', () => {
+  const book = async (build: (ws: import('exceljs').Worksheet) => void): Promise<ArrayBuffer> => {
+    const ExcelJS = await loadExcelJS();
+    const wb = new ExcelJS.Workbook();
+    build(wb.addWorksheet('s'));
+    return u8ab(new Uint8Array((await wb.xlsx.writeBuffer()) as unknown as ArrayBuffer));
+  };
+  it('R01 =IF(…,"",…)처럼 결과가 빈 글자인 수식은, 다른 수식이 계산돼 있으면 경고하지 않는다', async () => {
+    const data = await book((ws) => {
+      ws.addRow(['학번', '이름', '내용', '글자 수', '비고']);
+      ws.addRow([10104, '윤승민', '가나']);
+      ws.addRow([20307, '이진', '다라']);
+      ws.getCell('D2').value = { formula: 'LEN(C2)', result: 2 } as unknown as import('exceljs').CellValue;
+      ws.getCell('D3').value = { formula: 'LEN(C3)', result: 2 } as unknown as import('exceljs').CellValue;
+      ws.getCell('E2').value = { formula: 'IF(D2>5,"길다","")' } as unknown as import('exceljs').CellValue;
+      ws.getCell('E3').value = { formula: 'IF(D3>5,"길다","")' } as unknown as import('exceljs').CellValue;
+    });
+    const plan = await buildPlan([fileOf('r1.xlsx', data)], roster);
+    expect(plan.items).toHaveLength(2);
+    expect(plan.warnings).toEqual([]);
+  });
+  it('R02 병합 제목(학년 포함) + 머리글 낱말 없는 머리글 + "1학년 1반 4번 이름" 자료 칸 → 학생 행을 머리글로 잡지 않는다', async () => {
+    const data = await book((ws) => {
+      ws.getCell('A1').value = '2026학년도 세특';
+      ws.mergeCells('A1:B1');
+      ws.addRow(['학생', '내용']);
+      ws.addRow(['1학년 1반 4번 윤승민', 'a']);
+      ws.addRow(['2학년 3반 7번 이진', 'b']);
+    });
+    const a = (await analyzeWorkbook('r2.xlsx', data, roster)).sheets[0];
+    expect(a.headerRow).not.toBe(3);
+    expect(a.hits.map((h) => h.row).sort()).toEqual([3, 4]);
+    const out = await splitWorkbook('r2.xlsx', data, a.mode === 'rows' ? { fileName: 'r2.xlsx', sheets: [a] } : { fileName: 'r2.xlsx', sheets: [] }, toClassCode);
+    expect(out.map((o) => o.students.length)).toEqual([1, 1]);
+  });
+  it('R03 가로 병합된 머리글은 열 목록에 한 번만 나온다', async () => {
+    const data = await book((ws) => {
+      ws.addRow(['학번', '', '이름', '내용']);
+      ws.mergeCells('A1:B1');
+      ws.addRow([10104, '', '윤승민', 'a']);
+      ws.addRow([20307, '', '이진', 'b']);
+    });
+    const a = (await analyzeWorkbook('r3.xlsx', data, roster)).sheets[0];
+    expect(a.columns.map((c) => c.title)).toEqual(['학번', '이름', '내용']);
+  });
+  it('R04 학번 열을 다시 골라 나눠도 처음 안내(경고)가 사라지지 않는다', async () => {
+    const data = await book((ws) => {
+      ws.addRow(['번호표', '성명', '소감']);
+      ws.addRow(['10104', '가나다', 'a']);
+      ws.addRow(['x', '라마바', 'b']);
+    });
+    const plan = await buildPlan([fileOf('r4.xlsx', data), fileOf('빈.hwp', new ArrayBuffer(0))], roster);
+    expect(plan.warnings!.length).toBe(1);
+    const again = await resplitExcel(plan, plan.excels[0].key, 's', 1, roster);
+    expect(again.warnings).toEqual(plan.warnings);
   });
 });

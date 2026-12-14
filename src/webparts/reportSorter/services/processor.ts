@@ -26,6 +26,7 @@ import {
   analyzeWorkbook,
   ISplitStats,
   excelOpenProblem,
+  missingResults,
   createLogWorkbook,
   LOG_LINK_COL,
   hyperlinkFormula,
@@ -105,8 +106,10 @@ async function excelItems(src: IExcelSource, stats?: ISplitStats): Promise<IPlan
 }
 
 /** 엑셀을 나누지 못했을 때 할 일(여러 반이 섞인 파일을 한 반에 통째로 넣지 않게) */
-export const NOT_SPLIT_HINT =
-  '한 반 파일이면 아래에서 반을 골라 주세요. 여러 반 학생이 섞인 파일이면 목록에서 빼고(✕) 엑셀에서 [파일 › 다른 이름으로 저장]으로 다시 저장해 올려 주세요.';
+export const NOT_SPLIT_HINT = '한 반 파일이면 아래에서 반을 확인해 주시고, 여러 반 학생이 섞인 파일이면 목록에서 ✕로 빼 주세요.';
+
+const missingResultsWarning = (name: string, n: number): string =>
+  `${name}: 계산된 값이 없는 수식 칸 ${n}개는 빈 칸으로 나눴습니다. 값이 필요하면 엑셀에서 열어 저장(Ctrl+S)한 뒤 다시 올려 주세요.`;
 
 /** 선택한 파일들로 분류 계획을 만든다 */
 export async function buildPlan(files: File[], roster: IStudent[], onStatus?: (s: string) => void): Promise<IPlan> {
@@ -171,14 +174,11 @@ export async function buildPlan(files: File[], roster: IStudent[], onStatus?: (s
       }
       if (src) {
         try {
-          const stats: ISplitStats = { noResult: 0 };
+          const stats: ISplitStats = { missing: new Set(), withResult: 0 };
           const parts = await excelItems(src, stats);
           plan.excels.push(src);
-          if (parts.length > 0 && stats.noResult > 0) {
-            warnings.push(
-              `${f.name}: 계산 결과가 저장되지 않은 수식 칸 ${stats.noResult}개는 비워서 나눴습니다. 그 칸 값이 필요하면 엑셀에서 한 번 열어 저장한 뒤 다시 올려 주세요.`
-            );
-          }
+          const missing = missingResults(stats);
+          if (parts.length > 0 && missing > 0) warnings.push(missingResultsWarning(f.name, missing));
           if (parts.length > 0) {
             plan.items.push(...parts);
             continue;
@@ -186,7 +186,9 @@ export async function buildPlan(files: File[], roster: IStudent[], onStatus?: (s
         } catch (e) {
           // 열기는 됐는데 반별 파일을 만들다 실패: 파일이 망가졌다고 단정하지 않는다
           console.warn('엑셀 나누기 실패', f.name, e);
-          warnings.push(`${f.name}: 엑셀은 열었지만 반별로 나누지 못했습니다. ${NOT_SPLIT_HINT}`);
+          warnings.push(
+            `${f.name}: 엑셀은 열었지만 반별로 나누지 못했습니다. ${NOT_SPLIT_HINT} 엑셀에서 [파일 › 다른 이름으로 저장]으로 다시 저장해 올리면 나뉠 수 있습니다.`
+          );
         }
       }
     }
@@ -210,12 +212,18 @@ export async function resplitExcel(
   if (!ws) return plan;
   const sheets = src.analysis.sheets.map((s) => (s.name === sheetName ? analyzeSheet(ws, roster, col) : s));
   const newSrc: IExcelSource = { ...src, analysis: { ...src.analysis, sheets } };
-  const parts = await excelItems(newSrc);
+  const stats: ISplitStats = { missing: new Set(), withResult: 0 };
+  const parts = await excelItems(newSrc, stats);
+  // 학번 열을 다시 골라도 처음에 낸 안내는 남기고, 계산값 없는 수식 안내는 이 파일 것만 새로
+  const missing = missingResults(stats);
+  const warnings = (plan.warnings || []).filter((w) => w.indexOf(`${src.fileName}: 계산된 값이 없는 수식 칸`) !== 0);
+  if (parts.length && missing > 0) warnings.push(missingResultsWarning(src.fileName, missing));
   // 이 엑셀에서 나온 기존 항목과, 분리 실패로 통째로 들어간 원본 항목을 교체
   const rest = plan.items.filter((i) => i.excelKey !== excelKey && !(i.source === src.fileName && i.reason !== 'excel'));
   return {
     excels: plan.excels.map((e) => (e.key === excelKey ? newSrc : e)),
-    items: parts.length ? [...rest, ...parts] : plan.items
+    items: parts.length ? [...rest, ...parts] : plan.items,
+    warnings
   };
 }
 
