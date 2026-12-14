@@ -49,7 +49,7 @@ const T = (o: Partial<ITraining> = {}): ITraining => ({
   required: true,
   end: '2026-12-20',
   target: 'all',
-  by: '최기쁨',
+  by: '최나상',
   byEmail: 't077@x.kr',
   at: '2026-12-10T00:00:00Z',
   ...o
@@ -106,9 +106,9 @@ describe('연수증 상태', () => {
 
 describe('이름 규칙', () => {
   it("파일 이름 '이름_제목', 두 번째부터 _2, 못 쓰는 글자는 지움", () => {
-    expect(certFileName('최기쁨', '교원 성인지 연수', 'pdf', 0)).toBe('최기쁨_교원 성인지 연수.pdf');
-    expect(certFileName('최기쁨', '교원 성인지 연수', 'jpg', 1)).toBe('최기쁨_교원 성인지 연수_2.jpg');
-    expect(certFileName('최기쁨', '1/2학기: "안전" 연수?', 'pdf', 0)).toBe('최기쁨_1 2학기 안전 연수.pdf');
+    expect(certFileName('최나상', '교원 성인지 연수', 'pdf', 0)).toBe('최나상_교원 성인지 연수.pdf');
+    expect(certFileName('최나상', '교원 성인지 연수', 'jpg', 1)).toBe('최나상_교원 성인지 연수_2.jpg');
+    expect(certFileName('최나상', '1/2학기: "안전" 연수?', 'pdf', 0)).toBe('최나상_1 2학기 안전 연수.pdf');
     expect(cleanName('...')).toBe('이름 없음');
   });
 
@@ -116,9 +116,9 @@ describe('이름 규칙', () => {
     const ts = [
       { name: '김영수', email: 'a@x.kr' },
       { name: '김영수', email: 'b@x.kr' },
-      { name: '최기쁨', email: 'c@x.kr' }
+      { name: '최나상', email: 'c@x.kr' }
     ];
-    expect(certLabel({ name: '최기쁨', email: 'c@x.kr' }, ts)).toBe('최기쁨');
+    expect(certLabel({ name: '최나상', email: 'c@x.kr' }, ts)).toBe('최나상');
     expect(certLabel({ name: '김영수', email: 'a@x.kr' }, ts, [{ name: '김영수(국어)', email: 'A@x.kr' }])).toBe('김영수(국어)');
     expect(certLabel({ name: '김영수', email: 'b@x.kr' }, ts)).toBe('김영수(b)');
   });
@@ -180,11 +180,11 @@ describe('부서·담당자 설정', () => {
     const id = newDeptId(s);
     s = withDept(s, { id, name: '연구부' });
     expect(deptNameTaken(s, ' 연구 부')).toBe(true);
-    s = addManager(s, id, { name: '김현숙', email: 'K@x.kr' });
-    s = addManager(s, id, { name: '김현숙', email: 'k@x.kr' });
-    expect(deptManagers(s, id)).toEqual([{ name: '김현숙', email: 'k@x.kr' }]);
+    s = addManager(s, id, { name: '김카온', email: 'K@x.kr' });
+    s = addManager(s, id, { name: '김카온', email: 'k@x.kr' });
+    expect(deptManagers(s, id)).toEqual([{ name: '김카온', email: 'k@x.kr' }]);
     expect(isDeptManager(s, id, 'K@X.KR')).toBe(true);
-    s = withManagers(s, id, [{ name: '김현숙' }]);
+    s = withManagers(s, id, [{ name: '김카온' }]);
     expect(isDeptManager(s, id, 'k@x.kr')).toBe(false);
     expect(myDepts(s, 'k@x.kr', true).length).toBe(1);
     expect(newDeptId(s)).not.toBe(id);
@@ -325,17 +325,17 @@ describe('저장소: 연수 등록·제출·확인', () => {
     const created = await store.create(T());
     expect(created.t.folderPath).toBe('18. 연수증/2026학년도/연구부/1. 교원 성인지 연수');
     const folder = created.t.folderId as string;
-    const me = { name: '최기쁨', email: 'T077@x.kr', label: '최기쁨' };
+    const me = { name: '최나상', email: 'T077@x.kr', label: '최나상' };
     const r1 = await store.submit(created.t, me, [{ name: 'scan.PDF', data: buf('a') }, { name: 'p.jpg', data: buf('b') }], 'replace');
-    expect(r1.sub.files.map((f) => f.name)).toEqual(['최기쁨_교원 성인지 연수.pdf', '최기쁨_교원 성인지 연수_2.jpg']);
+    expect(r1.sub.files.map((f) => f.name)).toEqual(['최나상_교원 성인지 연수.pdf', '최나상_교원 성인지 연수_2.jpg']);
     expect(statusOf(r1.state, 't077@x.kr')).toBe('submitted');
     // 더 붙이기: 번호가 이어진다
     const r2 = await store.submit(created.t, me, [{ name: 'c.pdf', data: buf('c') }], 'add');
-    expect(r2.sub.files.map((f) => f.name)).toEqual(['최기쁨_교원 성인지 연수.pdf', '최기쁨_교원 성인지 연수_2.jpg', '최기쁨_교원 성인지 연수_3.pdf']);
+    expect(r2.sub.files.map((f) => f.name)).toEqual(['최나상_교원 성인지 연수.pdf', '최나상_교원 성인지 연수_2.jpg', '최나상_교원 성인지 연수_3.pdf']);
     // 새로 내기: 쓰지 않은 예전 파일은 지움
     const r3 = await store.submit(created.t, me, [{ name: 'new.pdf', data: buf('d') }], 'replace');
-    expect(r3.sub.files.map((f) => f.name)).toEqual(['최기쁨_교원 성인지 연수.pdf']);
-    expect(Object.keys(g.files).filter((p) => p.indexOf(folder + '/') === 0)).toEqual([`${folder}/최기쁨_교원 성인지 연수.pdf`]);
+    expect(r3.sub.files.map((f) => f.name)).toEqual(['최나상_교원 성인지 연수.pdf']);
+    expect(Object.keys(g.files).filter((p) => p.indexOf(folder + '/') === 0)).toEqual([`${folder}/최나상_교원 성인지 연수.pdf`]);
     // 확인 → 다시 요청 → 다시 냄
     let s = await store.review(created.t, 't077@x.kr', 'ok', '김');
     expect(statusOf(s, 't077@x.kr')).toBe('ok');

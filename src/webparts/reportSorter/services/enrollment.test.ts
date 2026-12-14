@@ -3,10 +3,10 @@ import { channelHtml, colName, countLine, entryToCells, featureLink, isoToSerial
 const values = [
   ['■ 학생 전출입 입력', null, null, null, null, null, null, null, null, null, null, null, '■ 기초 설정'],
   ['구분', '학번', '성명', '생년월일', '전', '현', '전출일자 (자퇴일자)', '전입일자', '세부사유', '나이스 처리여부', '담임교사', null, '1학년 중점반'],
-  ['재입학', 10108, '김산벗', 40309, null, '대진고', null, 46084, '진로 변경', null, '장화순', null, '9반'],
-  ['전출', 20102, '김규현', '2009.04.11.', '대진고', '상문고', 46085, 46086, '거주지 이전', '완료', '남은님', null, null],
+  ['재입학', 10108, '김카상', 40309, null, '대진고', null, 46084, '진로 변경', null, '장타상', null, '9반'],
+  ['전출', 20102, '김파상', '2009.04.11.', '대진고', '상문고', 46085, 46086, '거주지 이전', '완료', '남하상', null, null],
   [null, null, null, null, null, null, null, null, null, null, null, null, '학년'],
-  ['자퇴', 10106, '김민수', 40462, '대진고', null, 46092, null, '질병', null, '장화순', null, '1']
+  ['자퇴', 10106, '김나온', 40462, '대진고', null, 46092, null, '질병', null, '장타상', null, '1']
 ];
 
 describe('enrollment', () => {
@@ -15,7 +15,7 @@ describe('enrollment', () => {
     expect(p.headRow).toBe(2);
     expect(p.firstCol).toBe(1);
     expect(p.rows.length).toBe(3);
-    expect(p.rows[0]).toMatchObject({ row: 3, kind: '재입학', id: '10108', name: '김산벗', birth: '2010-05-11', inDate: '2026-03-03', teacher: '장화순' });
+    expect(p.rows[0]).toMatchObject({ row: 3, kind: '재입학', id: '10108', name: '김카상', birth: '2010-05-11', inDate: '2026-03-03', teacher: '장타상' });
     expect(p.rows[1]).toMatchObject({ birth: '2009-04-11', neis: '완료', to: '상문고' });
     expect(p.rows[2].row).toBe(6);
   });

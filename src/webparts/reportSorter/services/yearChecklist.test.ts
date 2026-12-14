@@ -58,17 +58,17 @@ function wellFormed(xml: string): string | undefined {
   return stack.length ? `안 닫힘: ${stack.join(',')}` : undefined;
 }
 
-const rec = (state: 'done' | 'skip' = 'done', extra: Partial<IStepRecord> = {}): IStepRecord => ({ state, by: '최기쁨', email: 'a@x', at: '2027-02-20T01:00:00.000Z', ...extra });
+const rec = (state: 'done' | 'skip' = 'done', extra: Partial<IStepRecord> = {}): IStepRecord => ({ state, by: '최나상', email: 'a@x', at: '2027-02-20T01:00:00.000Z', ...extra });
 
 function input(over: Partial<IHandoverInput> = {}): IHandoverInput {
   return {
     year: 2027,
     appName: '대진고 편의 기능',
     appVersion: '1.77.0',
-    madeBy: '최기쁨',
+    madeBy: '최나상',
     madeAt: new Date(2027, 1, 20, 9, 5),
     recs: {},
-    roles: [{ key: 'admins', role: '관리자', people: ['최기쁨'], changedThisPrep: true, changedAt: '2027-01-02T00:00:00Z', changedBy: '최기쁨' }],
+    roles: [{ key: 'admins', role: '관리자', people: ['최나상'], changedThisPrep: true, changedAt: '2027-01-02T00:00:00Z', changedBy: '최나상' }],
     scopes: [{ scope: 'User.Read', why: '로그인' }],
     facts: [{ label: '앱 주소', value: 'https://x' }],
     ready: () => true,
@@ -324,7 +324,7 @@ describe('인수인계 Word 문서', () => {
   });
   it('상태: 끝남·해당 없음·아직', () => {
     const x = buildHandoverXml(input({ recs: { files: rec('done'), graduates: rec('skip') } }));
-    expect(x).toContain('☑ 끝남 (최기쁨');
+    expect(x).toContain('☑ 끝남 (최나상');
     expect(x).toContain('➖ 해당 없음');
     expect(x).toContain('☐ 아직');
   });

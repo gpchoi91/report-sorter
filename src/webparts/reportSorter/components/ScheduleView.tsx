@@ -37,7 +37,7 @@ interface IProps {
 type Tab = 'teacher' | 'class' | 'free' | 'cover';
 
 /**
- * 이름 목록에서 같은 사람 찾기(완전히 같은 이름 먼저, 없으면 '최 기쁨(정보)'처럼 느슨하게).
+ * 이름 목록에서 같은 사람 찾기(완전히 같은 이름 먼저, 없으면 '최 가상(정보)'처럼 느슨하게).
  * 같은 이름 선생님(괄호만 다름)이 있으면 괄호까지 같아야 한다(공통 규칙)
  */
 function findName(names: string[], n: string): string | undefined {
@@ -82,7 +82,7 @@ export function ScheduleView(props: IProps): React.ReactElement {
     (async () => {
       const s = await loadSchedule(graph, config, data);
       if (!s.teacher && !s.cls) throw new Error('교사시간표·학급시간표 표를 찾지 못했습니다.');
-      // 시간표에 내 이름이 '최 기쁨(정보)'처럼 다르게 적혀 있어도 내 줄로(같은 이름 선생님이면 괄호까지, 모르면 고르지 않음)
+      // 시간표에 내 이름이 '최 가상(정보)'처럼 다르게 적혀 있어도 내 줄로(같은 이름 선생님이면 괄호까지, 모르면 고르지 않음)
       // 기본 이름만 적힌 같은 이름 줄은 두 분 모두에게 내 줄로 보인다(위에 안내). 누구인지 모르고 그런 줄도 없으면 이름 칸을 비운다
       const who = myTeacherName(data, s.teacher ? s.teacher.rows.map((r) => r.name) : []);
       const mv = myRowView(s.teacher, who);

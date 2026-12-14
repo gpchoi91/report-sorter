@@ -167,7 +167,7 @@ const nameKey = (s: string): string => {
   const k = t.replace(/\(.*?\)|（.*?）/g, '').replace(/\[.*?\]/g, '');
   return k || t.replace(/[[\]()（）]/g, '');
 };
-/** 표시 이름에서 학번·주소 앞부분(10101, 26_10101)을 뺀 이름(이름 속 '김민준2' 같은 숫자는 남김) */
+/** 표시 이름에서 학번·주소 앞부분(10101, 26_10101)을 뺀 이름(이름 속 '김카상2' 같은 숫자는 남김) */
 const dispName = (s: string): string =>
   nameKey(
     String(s || '')
@@ -282,7 +282,7 @@ export function newMailProblem(upn: string, domain: string): string {
 export function rosterNameOf(surname: string, given: string, display: string): string {
   const sn = String(surname || '').replace(/\s/g, '');
   const gn = String(given || '').replace(/\s/g, '');
-  // 표시 이름이 있으면 그 이름이 먼저(계정과 맞춰 볼 때 표시 이름을 보므로, '김민준2' 같은 구분 숫자도 그대로)
+  // 표시 이름이 있으면 그 이름이 먼저(계정과 맞춰 볼 때 표시 이름을 보므로, '김카상2' 같은 구분 숫자도 그대로)
   const dn = String(display || '')
     .replace(/\[.*?\]|\(.*?\)|（.*?）/g, ' ')
     .replace(/(?:\d{2}_)?\d{5}/g, ' ')
@@ -639,7 +639,7 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
   /** 표시 이름(숫자 뺀 것)에 한글 이름이 있으면 그 이름과 맞는지. 한글이 없으면(학번만) 비교하지 않음 */
   const nameOk = (d: IDirStudent, name: string): boolean => {
     const dn = dispName(d.displayName);
-    // 한글 이름이 없으면(학번만) 비교할 수 없어 통과. 있으면 정확히 같아야 함('김민'≠'김민준')
+    // 한글 이름이 없으면(학번만) 비교할 수 없어 통과. 있으면 정확히 같아야 함('김민'≠'김카상')
     return !/[가-힣]/.test(dn) || (!!nameKey(name) && dn === nameKey(name));
   };
   const sameName = (d: IDirStudent, name: string): boolean => dispName(d.displayName) === nameKey(name);

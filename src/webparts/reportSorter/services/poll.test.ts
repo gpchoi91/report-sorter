@@ -17,7 +17,7 @@ import {
 } from './poll';
 import { featureLink } from './enrollment';
 
-const me = { id: 'u0', name: '최기쁨', email: 'T077@x.kr' };
+const me = { id: 'u0', name: '최나상', email: 'T077@x.kr' };
 const to = [
   { id: 'a', name: '김철수', email: 'a@x.kr' },
   { id: 'b', name: '이영희', email: 'B@x.kr' }
@@ -34,7 +34,7 @@ describe('투표', () => {
   it('만들 때 항목을 다듬고 나도 넣는다', () => {
     expect(poll.id).toBe('20261207-090503-t077');
     expect(poll.options).toEqual(['월', '화', '수']);
-    expect(poll.to.map((x) => x.name)).toEqual(['김철수', '이영희', '최기쁨']);
+    expect(poll.to.map((x) => x.name)).toEqual(['김철수', '이영희', '최나상']);
     expect(poll.byEmail).toBe('t077@x.kr');
     const noMe = makePoll({ question: 'q', options: ['a', 'b'], multi: true, anonymous: true, showResults: false, includeMe: false }, me, to.concat({ ...to[0] }));
     expect(noMe.to.length).toBe(2);
@@ -66,7 +66,7 @@ describe('투표', () => {
     ]);
     const t = tally(s);
     expect(t.counts).toEqual([0, 2, 0]);
-    expect(t.names[1]).toEqual(['김철수', '최기쁨']);
+    expect(t.names[1]).toEqual(['김철수', '최나상']);
     expect(t.voters).toBe(2);
     expect(t.waiting.map((w) => w.name)).toEqual(['이영희']);
     expect(myVote(s, 'A@x.kr')).toBeTruthy();
@@ -115,6 +115,6 @@ describe('투표', () => {
     expect(csv.charCodeAt(0)).toBe(0xfeff);
     expect(csv).toContain('월,1,김철수');
     expect(csv).toContain('투표한 분,1/3');
-    expect(csv).toContain('아직 안 한 분,이영희 최기쁨');
+    expect(csv).toContain('아직 안 한 분,이영희 최나상');
   });
 });

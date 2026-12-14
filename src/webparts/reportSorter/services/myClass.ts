@@ -831,7 +831,7 @@ export interface IPeriodTeacher {
 
 /**
  * 그 요일(0=월) 그 학생이 교시마다 누구에게 수업을 듣는지.
- * 공통 수업 칸('체육 김황섭')은 칸의 선생님, 선택 블록 칸('B_화작 홍길동' 또는 'B')은 그 학생의 그 블록 수업 선생님(수강 명단).
+ * 공통 수업 칸('체육 김아상')은 칸의 선생님, 선택 블록 칸('B_화작 홍길동' 또는 'B')은 그 학생의 그 블록 수업 선생님(수강 명단).
  * 칸에 줄이 여러 개면(블록 둘) 학생이 듣는 블록 쪽을 고른다.
  */
 export function periodTeachers(row: IScheduleRow | undefined, day: number, st: ITTStudent | undefined, teacherNames?: string[]): IPeriodTeacher[] {

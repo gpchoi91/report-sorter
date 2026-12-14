@@ -471,7 +471,7 @@ export function rosterNames(days: IDutyDay[]): string[] {
 
 /**
  * 당번에서 같은 선생님인지: 공통 규칙(sameName). 명단에 같은 기본 이름이 둘 이상 있으면(homonyms) 괄호까지 같아야 같은 분이고,
- * 한쪽이 기본 이름만이면(예: 내 이름 '김영연', 당번표 '김영연') 누구인지 모르므로 같은 분으로 보지 않는다.
+ * 한쪽이 기본 이름만이면(예: 내 이름 '김마상', 당번표 '김마상') 누구인지 모르므로 같은 분으로 보지 않는다.
  */
 export function dutySameTeacher(cell: string, name: string, homonyms?: string[]): boolean {
   return sameName(cell, name, homonyms);
@@ -2024,7 +2024,7 @@ export interface IDutyCount {
 
 /**
  * 선생님별 당번 횟수. cells = [날짜, 이름] 목록(저장 전 고친 칸까지 반영한 값).
- * 명단(known)에 있는 선생님은 0번이어도 나오고, 이름은 명단 이름으로 맞춘다('김영연' = '김영연(사회)').
+ * 명단(known)에 있는 선생님은 0번이어도 나오고, 이름은 명단 이름으로 맞춘다('김마상' = '김마상(사회)').
  * 적게 선 선생님부터(같으면 가나다순).
  */
 export function dutyCounts(cells: { date: string; name: string }[], known: string[], month: { from: string; to: string }): IDutyCount[] {

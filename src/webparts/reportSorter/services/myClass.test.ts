@@ -24,7 +24,7 @@ import { resolveTeacher } from './myClassSend';
 
 const roster = [
   { grade: 2, cls: 1, num: 1, name: '홍길동', email: '26_20101@s.kr' },
-  { grade: 2, cls: 1, num: 2, name: '김민준', email: '26_20102@s.kr' },
+  { grade: 2, cls: 1, num: 2, name: '김다온', email: '26_20102@s.kr' },
   { grade: 2, cls: 2, num: 1, name: '이서연', email: '26_20201@s.kr' }
 ];
 
@@ -40,8 +40,8 @@ function tt(): ReturnType<typeof buildTimetable> {
     ['계열/학년/학과', '반', '번호', '성명', '개설과목(학점)', '개설강의실'],
     [2, 1, 1, '홍길동', '문학(1)', '201'],
     [2, 1, 1, '홍길동', '화작(1)', 'B1'],
-    [2, 1, 2, '김민준', '문학(1)', '201'],
-    [2, 1, 2, '김민준', '언매(1)', 'B2'],
+    [2, 1, 2, '김다온', '문학(1)', '201'],
+    [2, 1, 2, '김다온', '언매(1)', 'B2'],
     [2, 2, 1, '이서연', '문학(2)', '202']
   ];
   return buildTimetable(courses, enroll, roster);
@@ -53,7 +53,7 @@ describe('학생 상세 정보 읽기', () => {
       ['2026학년도 학생 명단'],
       ['학년', '반', '번호', '성명', '생년월일', '연락처', '학부모 연락처', '비고'],
       [2, 1, 1, '홍길동', '2009-03-03', 1012345678, '010 9876 5432', '알레르기'],
-      [2, 1, 2, '김민준', '20090415', '', '', ''],
+      [2, 1, 2, '김다온', '20090415', '', '', ''],
       ['', '', '', '', '', '', '', '']
     ]);
     expect(r.list).toHaveLength(2);
@@ -112,7 +112,7 @@ describe('우리 반 학생 합치기·나누기', () => {
   it('계정 명단이 기준, 상세에만 있는 학생은 뒤에, 이름이 다르면 표시', () => {
     const details = [
       { id: '20101', grade: 2, cls: 1, num: 1, name: '홍길동', birth: '2009.03.03.' },
-      { id: '20102', grade: 2, cls: 1, num: 2, name: '김민수', birth: '2009.05.05.', phone: '010-1111-2222' },
+      { id: '20102', grade: 2, cls: 1, num: 2, name: '김나온', birth: '2009.05.05.', phone: '010-1111-2222' },
       { id: '20103', grade: 2, cls: 1, num: 3, name: '전입생' }
     ];
     const m = mergeClassStudents(roster, details, 2, 1);
@@ -120,12 +120,12 @@ describe('우리 반 학생 합치기·나누기', () => {
     expect(m[0].birth).toBe('2009.03.03.');
     expect(m[0].email).toBe('26_20101@s.kr');
     // 이름이 다르면 다른 학생일 수 있어 생년월일·전화를 붙이지 않고 상세 줄을 따로
-    expect(m[1].mismatch).toBe('김민수');
+    expect(m[1].mismatch).toBe('김나온');
     expect(m[1].birth).toBeUndefined();
     expect(m[1].phone).toBeUndefined();
     expect(m[1].noDetail).toBe(true);
     expect(m[2].staleOf).toBe(m[1].name);
-    expect(m[2].name).toBe('김민수');
+    expect(m[2].name).toBe('김나온');
     expect(m[2].noRoster).toBe(true);
     expect(m[3].noRoster).toBe(true);
     expect(m[3].staleOf).toBeUndefined();
@@ -139,7 +139,7 @@ describe('우리 반 학생 합치기·나누기', () => {
   });
   it('sameStudent: 학번과 이름(띄어쓰기 무시)이 같아야 같은 학생', () => {
     expect(sameStudent({ id: '1', name: '홍 길동' }, { id: '1', name: '홍길동' })).toBe(true);
-    expect(sameStudent({ id: '1', name: '홍길동' }, { id: '1', name: '김민수' })).toBe(false);
+    expect(sameStudent({ id: '1', name: '홍길동' }, { id: '1', name: '김나온' })).toBe(false);
     expect(sameStudent({ id: '1', name: '홍길동' }, { id: '2', name: '홍길동' })).toBe(false);
   });
   it('출결 안내 첫 줄에 반 이름이 겹치지 않음', () => {
@@ -185,8 +185,8 @@ describe('생일', () => {
 describe('상담 기록·동아리 시트', () => {
   it('상담 기록을 쓰고 읽으면 최근 것부터', () => {
     const list = [
-      { date: '2026-03-02', id: '20101', name: '홍길동', kind: '진로', text: '이과 희망', by: '최기쁨' },
-      { date: '2026-05-10', id: '20101', name: '홍길동', kind: '학업', text: '수학 상담', by: '최기쁨' }
+      { date: '2026-03-02', id: '20101', name: '홍길동', kind: '진로', text: '이과 희망', by: '최나상' },
+      { date: '2026-05-10', id: '20101', name: '홍길동', kind: '학업', text: '수학 상담', by: '최나상' }
     ];
     expect(parseCounsels(counselRows(list)).map((c) => c.date)).toEqual(['2026-05-10', '2026-03-02']);
   });
@@ -194,7 +194,7 @@ describe('상담 기록·동아리 시트', () => {
     const r = parseClubs([
       ['학번', '이름', '동아리명', '지도 교사', '지도 교사 이메일'],
       ['20101', '홍길동', '로봇', '이바다, 박구름', 'b@s.kr, c@s.kr'],
-      ['20102', '김민준', '미술', '', '']
+      ['20102', '김다온', '미술', '', '']
     ]);
     expect(r.list[0].teachers).toEqual([
       { name: '이바다', email: 'b@s.kr' },

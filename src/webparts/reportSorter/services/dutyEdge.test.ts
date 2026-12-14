@@ -532,33 +532,33 @@ describe('지도 당번 경계: 이름·명단·동명이인', () => {
     expect(fileRoster(files)[1][4]).toBe('김가');
   });
 
-  it('명단에 같은 이름 다른 과목 선생님(김영연(국어)/김영연(사회))이 있으면 괄호까지 같아야 같은 분이다', async () => {
-    const cr: [string, string, string][] = [['2026-12-10', '감독 1', '김영연(국어)']];
+  it('명단에 같은 이름 다른 과목 선생님(김가상(국어)/김가상(사회))이 있으면 괄호까지 같아야 같은 분이다', async () => {
+    const cr: [string, string, string][] = [['2026-12-10', '감독 1', '김가상(국어)']];
     const { graph, files } = make({}, cr);
-    files[dutyFileOf(chapel)]['선생님'] = teachers(['김영연(국어)', '김영연(사회)', '이나']);
+    files[dutyFileOf(chapel)]['선생님'] = teachers(['김가상(국어)', '김가상(사회)', '이나']);
     const s = await open(graph);
-    const r = await s.addRequest(base({ id: 'R1', from: '김영연(사회)', fromEmail: 'soc@x', to: '이나' }));
+    const r = await s.addRequest(base({ id: 'R1', from: '김가상(사회)', fromEmail: 'soc@x', to: '이나' }));
     await expect(s.accept(r, '관리', 't', '')).rejects.toThrow('바뀌어');
-    expect(fileRoster(files)[1][4]).toBe('김영연(국어)');
+    expect(fileRoster(files)[1][4]).toBe('김가상(국어)');
   });
 
   it('명단에 같은 기본 이름이 하나뿐이면 괄호가 달라도 예전처럼 같은 분으로 본다(현재 동작 기록)', async () => {
-    const cr: [string, string, string][] = [['2026-12-10', '감독 1', '김영연(국어)']];
+    const cr: [string, string, string][] = [['2026-12-10', '감독 1', '김가상(국어)']];
     const { graph, files } = make({}, cr);
     const s = await open(graph);
-    const r = await s.addRequest(base({ id: 'R1', from: '김영연(사회)', fromEmail: 'soc@x', to: '이나' }));
+    const r = await s.addRequest(base({ id: 'R1', from: '김가상(사회)', fromEmail: 'soc@x', to: '이나' }));
     await s.accept(r, '관리', 't', '');
     expect(fileRoster(files)[1][4]).toBe('이나');
   });
 
   it('dutySameTeacher: 동명이인이 있을 때만 괄호를 본다, 괄호 없는 이름은 가리지 않는다', () => {
-    const hom = homonymBases(['김영연(국어)', '김영연(사회)', '박다', '박다(영어)']);
-    expect(hom).toEqual(['김영연']);
-    expect(dutySameTeacher('김영연(국어)', '김영연(사회)', hom)).toBe(false);
-    expect(dutySameTeacher('김영연(국어)', '김영연(국어)', hom)).toBe(true);
+    const hom = homonymBases(['김가상(국어)', '김가상(사회)', '박다', '박다(영어)']);
+    expect(hom).toEqual(['김가상']);
+    expect(dutySameTeacher('김가상(국어)', '김가상(사회)', hom)).toBe(false);
+    expect(dutySameTeacher('김가상(국어)', '김가상(국어)', hom)).toBe(true);
     // 1.62.0 결정: 같은 이름 묶음에서 기본 이름만이면 누구인지 모르므로 같은 분으로 보지 않는다
-    expect(dutySameTeacher('김영연(국어)', '김영연', hom)).toBe(false);
-    expect(dutySameTeacher('김영연(국어)', '김영연(사회)', [])).toBe(true);
+    expect(dutySameTeacher('김가상(국어)', '김가상', hom)).toBe(false);
+    expect(dutySameTeacher('김가상(국어)', '김가상(사회)', [])).toBe(true);
     expect(dutySameTeacher('박다', '박다(영어)', hom)).toBe(true);
   });
 
@@ -912,16 +912,16 @@ describe('[1회차] 당번 요청 지우기·시트 색·동명이인·알림 �
   });
 
   it('C4 내 이름에 괄호가 없고 명단에 같은 기본 이름이 둘 이상이면 안내 대상(동작은 그대로)', () => {
-    expect(homonymAmbiguous('김영연', ['김영연(국어)', '김영연(사회)', '박다'])).toBe(true);
-    expect(homonymAmbiguous('김영연(국어)', ['김영연(국어)', '김영연(사회)'])).toBe(false);
-    expect(homonymAmbiguous('김영연', ['김영연(국어)', '박다'])).toBe(false);
-    expect(homonymAmbiguous('박다', ['김영연(국어)', '김영연(사회)'])).toBe(false);
+    expect(homonymAmbiguous('김가상', ['김가상(국어)', '김가상(사회)', '박다'])).toBe(true);
+    expect(homonymAmbiguous('김가상(국어)', ['김가상(국어)', '김가상(사회)'])).toBe(false);
+    expect(homonymAmbiguous('김가상', ['김가상(국어)', '박다'])).toBe(false);
+    expect(homonymAmbiguous('박다', ['김가상(국어)', '김가상(사회)'])).toBe(false);
     // 1.62.0 결정(같은 이름 선생님 괄호 구분): 괄호 없는 내 이름으로는 어느 분 당번도 내 것으로 보지 않는다(화면에 안내)
-    const days = [{ date: '2026-12-10', cells: { [sk('chapel', '감독 1')]: '김영연(국어)', [sk('chapel', '감독 2')]: '김영연(사회)' }, rows: {}, note: '' }];
+    const days = [{ date: '2026-12-10', cells: { [sk('chapel', '감독 1')]: '김가상(국어)', [sk('chapel', '감독 2')]: '김가상(사회)' }, rows: {}, note: '' }];
     // 1.62.0 결정: 괄호 없는 이름은 같은 이름 묶음의 어느 칸과도 같지 않다(괄호 이름이면 그 칸만)
-    expect(requestStillValid({ kind: chapel.name, date: '2026-12-10', slot: '감독 2', from: '김영연', to: '박다', swapDate: '' }, days)).toBe(false);
-    expect(requestStillValid({ kind: chapel.name, date: '2026-12-10', slot: '감독 2', from: '김영연(사회)', to: '박다', swapDate: '' }, days)).toBe(true);
-    expect(requestStillValid({ kind: chapel.name, date: '2026-12-10', slot: '감독 2', from: '김영연(국어)', to: '박다', swapDate: '' }, days)).toBe(false);
+    expect(requestStillValid({ kind: chapel.name, date: '2026-12-10', slot: '감독 2', from: '김가상', to: '박다', swapDate: '' }, days)).toBe(false);
+    expect(requestStillValid({ kind: chapel.name, date: '2026-12-10', slot: '감독 2', from: '김가상(사회)', to: '박다', swapDate: '' }, days)).toBe(true);
+    expect(requestStillValid({ kind: chapel.name, date: '2026-12-10', slot: '감독 2', from: '김가상(국어)', to: '박다', swapDate: '' }, days)).toBe(false);
   });
 
   it('C19 예약 현황의 알림 날은 목록에 실제로 걸린 날(옛 계산으로 공휴일 아침에 걸린 것 포함)로 보인다', () => {
@@ -1051,35 +1051,35 @@ describe('[2회차] 당번 멈춤 복구: 칸별 판정·고른 선생님·되�
 
   it('C8 동명이인(괄호 있는 칸)을 되돌릴 때 원래 칸 글자 그대로(괄호 포함) 복원한다', async () => {
     const cr: [string, string, string][] = [
-      ['2026-12-10', '감독 1', '김영연(국어)'],
+      ['2026-12-10', '감독 1', '김가상(국어)'],
       ['2026-12-10', '감독 2', '이나'],
-      ['2026-12-11', '감독 1', '김영연(사회)']
+      ['2026-12-11', '감독 1', '김가상(사회)']
     ];
     const { graph, files } = make({}, cr);
     const s = await open(graph);
-    await s.addRequest(base({ id: 'R1', from: '김영연', fromEmail: '김영연@x', to: '김영연(사회)', toEmail: 'k2@x' }));
+    await s.addRequest(base({ id: 'R1', from: '김가상', fromEmail: '김가상@x', to: '김가상(사회)', toEmail: 'k2@x' }));
     // 표에 칸 정보가 있는 경우: 원래 글자 그대로
-    fileRoster(files)[1][4] = '김영연(사회)';
-    stuck(files, 2, '관리1', LONG, { cells: [{ date: '2026-12-10', key: sk('chapel', '감독 1'), old: '김영연(국어)', value: '김영연(사회)' }] });
+    fileRoster(files)[1][4] = '김가상(사회)';
+    stuck(files, 2, '관리1', LONG, { cells: [{ date: '2026-12-10', key: sk('chapel', '감독 1'), old: '김가상(국어)', value: '김가상(사회)' }] });
     const m = await open(graph);
     expect(requestProgress(m.book!.requests[0], m.book!.days)).toBe('full');
     await expect(m.reject(m.book!.requests[0], '관리2', 't', '')).resolves.toMatchObject({ reverted: 1 });
-    expect(fileRoster(files)[1][4]).toBe('김영연(국어)');
+    expect(fileRoster(files)[1][4]).toBe('김가상(국어)');
   });
 
   it('C8 수락은 맞바꿀 날 칸에 요청한 분의 원래 칸 글자(괄호 포함)를 쓴다', async () => {
     const cr: [string, string, string][] = [
-      ['2026-12-10', '감독 1', '김영연(국어)'],
-      ['2026-12-11', '감독 1', '김영연(사회)'],
+      ['2026-12-10', '감독 1', '김가상(국어)'],
+      ['2026-12-11', '감독 1', '김가상(사회)'],
       ['2026-12-11', '감독 2', '박다']
     ];
     const { graph, files } = make({}, cr);
     const s = await open(graph);
     // 1.62.0부터 요청한 분 이름은 괄호까지(같은 이름 선생님)
-    const r = await s.addRequest(base({ id: 'R1', from: '김영연(국어)', to: '박다', swapDate: '2026-12-11' }));
+    const r = await s.addRequest(base({ id: 'R1', from: '김가상(국어)', to: '박다', swapDate: '2026-12-11' }));
     await s.accept(r, '관리', 't', '');
     expect(fileRoster(files)[1][4]).toBe('박다');
-    expect(fileRoster(files)[3][4]).toBe('김영연(국어)');
+    expect(fileRoster(files)[3][4]).toBe('김가상(국어)');
   });
 
   it('C3 남은 분 안내: 1분 전 표는 약 4분 뒤, 멈춘 표는 0', () => {

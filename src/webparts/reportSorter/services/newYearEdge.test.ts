@@ -224,7 +224,7 @@ describe('새 학년도 3회차: 비고 열 알림을 지나치게 내지 않기
 });
 
 describe('검토 2회차 Y11: 올린 동아리 값이 앱 동아리를 바꾸는 학생 알리기', () => {
-  const rec = (id: string, name: string, club: string) => ({ known: { id, name, club }, raw: {} });
+  const rec = (id: string, name: string, club: string): { known: { id: string; name: string; club: string }; raw: {} } => ({ known: { id, name, club }, raw: {} });
   const app = clubKeepOf([
     { id: '10101', name: '가', club: '축구부' },
     { id: '10102', name: '나', club: '미술부' },

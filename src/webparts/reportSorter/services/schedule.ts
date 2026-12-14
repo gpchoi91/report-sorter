@@ -221,7 +221,7 @@ export function parseTeacherSlot(text: string): ISlotParts {
 const NOT_TEACHER = ['활동', '시간', '자율', '동아리', '봉사', '진로', '창체', '조회', '종례', '자습', '체험', '탐구', '수업', '행사', '학급'];
 
 /**
- * 학급 시간표 칸: '체육 김황섭', 'D_한탐 남은님', '자율', 'E_화작 홍 길동'
+ * 학급 시간표 칸: '체육 김아상', 'D_한탐 남차상', '자율', 'E_화작 홍 길동'
  * @param teacherNames 교사 시간표의 이름 목록(있으면 이 목록과 맞는 끝 낱말만 교사로)
  */
 export function parseClassSlot(text: string, teacherNames?: string[]): ISlotParts {

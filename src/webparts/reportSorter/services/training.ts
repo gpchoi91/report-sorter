@@ -412,7 +412,7 @@ export function extOf(name: string): string {
   return m ? m[1].toLowerCase() : '';
 }
 
-/** 저장할 파일 이름: '최기쁨_교원 성인지 연수.pdf', 두 번째부터 '_2' */
+/** 저장할 파일 이름: '최가상_교원 성인지 연수.pdf', 두 번째부터 '_2' */
 export function certFileName(label: string, title: string, ext: string, index: number): string {
   const base = `${cleanName(label, 30)}_${cleanName(title, 60)}`;
   return `${base}${index > 0 ? `_${index + 1}` : ''}.${ext || 'pdf'}`;

@@ -182,7 +182,7 @@ function memGraph(): { graph: never; files: { [p: string]: string } } {
 }
 
 describe('chat: 투표', () => {
-  const me = { id: 'u0', name: '최기쁨', email: 'owner@x.kr' };
+  const me = { id: 'u0', name: '최나상', email: 'owner@x.kr' };
   const to = [
     { id: 'a', name: '김철수', email: 'a@x.kr' },
     { id: 'b', name: '이영희', email: 'b@x.kr' }

@@ -5,7 +5,7 @@ const base: ICircularState = {
     id: '20261207-090000-t077',
     title: '연수 <안내>',
     body: '첫 줄\n둘째 줄',
-    by: '최기쁨',
+    by: '최나상',
     byEmail: 't077@x.kr',
     byId: 'u0',
     at: '2026-12-07T00:00:00.000Z',

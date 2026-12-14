@@ -306,7 +306,7 @@ describe('학적변동 오류 상황: 중복·동시성', () => {
 
   it('05 남이 같은 줄의 다른 칸을 고쳤으면 예전 화면으로 저장할 때 "그사이 바뀌었습니다"로 막는다(모든 칸 비교)', async () => {
     const b = new FakeBook();
-    b.put(SHEET, 3, ['전출', 20102, '김규현', null, '대진고', '상문고', 46085, null, '거주지 이전', null, '남은님']);
+    b.put(SHEET, 3, ['전출', 20102, '김파상', null, '대진고', '상문고', 46085, null, '거주지 이전', null, '남하상']);
     const a = mk(b);
     const c = mk(b);
     await a.load();
@@ -321,7 +321,7 @@ describe('학적변동 오류 상황: 중복·동시성', () => {
 
   it('05b 나이스 표시는 그 칸 하나만 쓴다(다른 칸은 다시 쓰지 않음)', async () => {
     const b = new FakeBook();
-    b.put(SHEET, 3, ['전출', 20102, '김규현', null, '대진고', '상문고', 46085, null, '거주지 이전', null, '남은님']);
+    b.put(SHEET, 3, ['전출', 20102, '김파상', null, '대진고', '상문고', 46085, null, '거주지 이전', null, '남하상']);
     const s = mk(b);
     await s.load();
     b.log = [];
@@ -340,16 +340,16 @@ describe('학적변동 오류 상황: 중복·동시성', () => {
 
   it('05c 나이스 표시도 남이 그 줄을 고쳤으면 막는다', async () => {
     const b = new FakeBook();
-    b.put(SHEET, 3, ['전출', 20102, '김규현', null, '대진고', '상문고', 46085, null, '거주지 이전', null, '남은님']);
+    b.put(SHEET, 3, ['전출', 20102, '김파상', null, '대진고', '상문고', 46085, null, '거주지 이전', null, '남하상']);
     const s = mk(b);
     await s.load();
-    b.put(SHEET, 3, ['전출', 20102, '김규현', null, '대진고', '상문고', 46085, null, '유학', null, '남은님']);
+    b.put(SHEET, 3, ['전출', 20102, '김파상', null, '대진고', '상문고', 46085, null, '유학', null, '남하상']);
     await expect(s.setNeis(s.book!.rows[0], '완료')).rejects.toThrow(/그사이/);
   });
 
   it('06 남이 고친 줄을 내가 예전 화면에서 지우려 하면 막는다', async () => {
     const b = new FakeBook();
-    b.put(SHEET, 3, ['전출', 20102, '김규현', null, '대진고', '상문고', 46085, null, '거주지 이전', null, '남은님']);
+    b.put(SHEET, 3, ['전출', 20102, '김파상', null, '대진고', '상문고', 46085, null, '거주지 이전', null, '남하상']);
     const a = mk(b);
     const c = mk(b);
     await a.load();
@@ -437,7 +437,7 @@ describe('학적변동 오류 상황: 시트·날짜·열', () => {
   it('12 시트에 나이스 처리여부 열이 없으면 알려 준다(불러올 때 빠진 열 목록, 저장 뒤 경고, 나이스 표시는 오류)', async () => {
     const head = HEAD.filter((h) => h !== '나이스 처리여부');
     const b = new FakeBook(SHEET, head);
-    b.put(SHEET, 3, ['전출', 20102, '김규현', null, '대진고', '상문고', 46085, null, '거주지 이전', '남은님']);
+    b.put(SHEET, 3, ['전출', 20102, '김파상', null, '대진고', '상문고', 46085, null, '거주지 이전', '남하상']);
     const s = mk(b);
     await s.load();
     expect(s.book!.missingCols).toEqual(['neis']);
@@ -452,7 +452,7 @@ describe('학적변동 오류 상황: 시트·날짜·열', () => {
     expect(cells[2]).toBeNull();
     const head = ['구분', '학번', '성명', '비고', ...HEAD.slice(3)];
     const b = new FakeBook(SHEET, head);
-    b.put(SHEET, 3, ['전출', 20102, '김규현', '메모=남김', null, '대진고', '상문고', 46085, null, '거주지 이전', null, '남은님']);
+    b.put(SHEET, 3, ['전출', 20102, '김파상', '메모=남김', null, '대진고', '상문고', 46085, null, '거주지 이전', null, '남하상']);
     const s = mk(b);
     await s.load();
     const r = s.book!.rows[0];
@@ -548,11 +548,11 @@ describe('학적변동 오류 상황: 시트·날짜·열', () => {
 
   it('22 이름 찾기는 공백과 영문 대소문자를 무시한다(Tom Lee = tom lee)', () => {
     const st = [
-      { grade: 1, cls: 1, num: 1, name: '김 민수' },
-      { grade: 1, cls: 2, num: 3, name: '김민수' },
+      { grade: 1, cls: 1, num: 1, name: '김 나온' },
+      { grade: 1, cls: 2, num: 3, name: '김나온' },
       { grade: 2, cls: 1, num: 4, name: 'Tom Lee' }
     ] as never;
-    expect(studentsByName(st, '김민수').length).toBe(2);
+    expect(studentsByName(st, '김나온').length).toBe(2);
     expect(studentsByName(st, 'tom lee').length).toBe(1);
   });
 
@@ -754,7 +754,7 @@ describe('[1회차] 학적변동 빈 줄·줄 지우기·담당자·비교(I5·C
   it('C8 머리글 뒤쪽 모르는 열(비고)도 줄 지우기에서 함께 비운다', async () => {
     const head = [...HEAD, '비고'];
     const b = new FakeBook(SHEET, head);
-    b.put(SHEET, 3, ['전출', 20102, '김규현', null, '대진고', '상문고', 46085, null, '거주지 이전', null, '남은님', '전화 상담']);
+    b.put(SHEET, 3, ['전출', 20102, '김파상', null, '대진고', '상문고', 46085, null, '거주지 이전', null, '남하상', '전화 상담']);
     const s = mk(b);
     await s.load();
     await s.update(s.book!.rows[0], undefined);
@@ -834,7 +834,7 @@ describe('[2회차] 학적변동 줄 범위·수식 칸(C5)', () => {
 
   it('C5 줄 지우기는 수식 칸과 머리글이 빈 열을 건드리지 않고 나머지 줄 범위만 비운다', async () => {
     const b = new FakeBook(SHEET, head);
-    b.put(SHEET, 3, ['전출', 20102, '김규현', null, '대진고', '상문고', 46085, null, '거주지 이전', null, '남은님', '줄 밖 메모']);
+    b.put(SHEET, 3, ['전출', 20102, '김파상', null, '대진고', '상문고', 46085, null, '거주지 이전', null, '남하상', '줄 밖 메모']);
     withSerial(b, [3]);
     const s = mk(b);
     await s.load();

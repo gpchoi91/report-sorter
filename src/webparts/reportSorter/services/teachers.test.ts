@@ -1,8 +1,8 @@
 import { ITeacher, NO_DEPT, attachmentId, byDepartment, deptTree, personalize, pickTeachers, quickGroups, messageHtml } from './teachers';
 
 const users = [
-  { id: '1', displayName: '김영연(사회)', userPrincipalName: 't001@daejin.sen.hs.kr', department: '교무기획부', jobTitle: '교무기획부장' },
-  { id: '2', displayName: '최기쁨', userPrincipalName: 't077@daejin.sen.hs.kr', mail: 't077@daejin.sen.hs.kr', department: '교육정보부' },
+  { id: '1', displayName: '김가상(사회)', userPrincipalName: 't001@daejin.sen.hs.kr', department: '교무기획부', jobTitle: '교무기획부장' },
+  { id: '2', displayName: '최나상', userPrincipalName: 't077@daejin.sen.hs.kr', mail: 't077@daejin.sen.hs.kr', department: '교육정보부' },
   { id: '3', displayName: '홍길동', userPrincipalName: '26_10101@daejin.sen.hs.kr' },
   { id: '4', displayName: '이진', userPrincipalName: 't010@daejin.sen.hs.kr' },
   { id: '5', displayName: '퇴직', userPrincipalName: 't099@daejin.sen.hs.kr', accountEnabled: false },
@@ -13,14 +13,14 @@ describe('teachers', () => {
   const t = pickTeachers(users, 'daejin.sen.hs.kr');
   it('학생·사용 중지·외부 계정 제외', () => {
     expect(t.map((x) => x.id).sort()).toEqual(['1', '2', '4']);
-    expect(t.find((x) => x.id === '1')!.name).toBe('김영연');
+    expect(t.find((x) => x.id === '1')!.name).toBe('김가상');
   });
   it('부서 묶음, 미지정은 맨 뒤', () => {
     expect(byDepartment(t).map((d) => d.dept)).toEqual(['교무기획부', '교육정보부', NO_DEPT]);
   });
   it('담임·부장 묶음', () => {
     const g = quickGroups(t, [
-      { grade: 1, cls: 4, teacherName: '최기쁨', teacherEmail: 't077@daejin.sen.hs.kr' },
+      { grade: 1, cls: 4, teacherName: '최나상', teacherEmail: 't077@daejin.sen.hs.kr' },
       { grade: 1, cls: 5, teacherName: '이진' },
       { grade: 2, cls: 1, teacherName: '없는사람' }
     ]);
