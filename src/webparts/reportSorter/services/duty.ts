@@ -933,6 +933,60 @@ export interface IDutyBook {
   reqLayout?: IRequestLayout;
 }
 
+/** changes[날짜]['지도/자리'] = 이름 */
+export type CellChanges = { [date: string]: { [key: string]: string } };
+
+export interface ISetCellsResult {
+  /** 쓴 칸 수 */
+  n: number;
+  /** 저장은 됐지만 알려야 할 것(정렬 실패 등) */
+  warnings: string[];
+}
+
+/** 고치기 시작한 뒤 다른 분이 바꾼 칸 */
+export interface ICellConflict {
+  date: string;
+  key: string;
+  /** 고치기 시작할 때 본 값 */
+  old: string;
+  /** 지금 엑셀에 있는 값 */
+  now: string;
+  /** 내가 넣으려던 값 */
+  mine: string;
+}
+
+/** 칸 한 개를 사람이 읽을 말로: '12월 8일(화) 중식지도 지도 1' */
+export function cellLabel(date: string, key: string): string {
+  const { kind, slot } = splitKey(key);
+  return `${dayLabel(date)} ${kind ? `${kind.name} ` : ''}${slot}`;
+}
+
+/** 다른 분이 그사이 같은 칸을 고쳐서 아무것도 쓰지 않았을 때 */
+export class DutyConflictError extends Error {
+  public readonly conflicts: ICellConflict[];
+  constructor(conflicts: ICellConflict[]) {
+    const shown = conflicts.slice(0, 5).map((c) => `• ${cellLabel(c.date, c.key)}: ${c.old || '빈칸'} → ${c.now || '빈칸'}`);
+    super(
+      `고치는 동안 다른 분이 당번표의 같은 칸을 바꿨습니다. 아무것도 저장하지 않았습니다.\n${shown.join('\n')}${
+        conflicts.length > 5 ? `\n• 그 밖에 ${conflicts.length - 5}칸` : ''
+      }`
+    );
+    this.name = 'DutyConflictError';
+    this.conflicts = conflicts;
+    Object.setPrototypeOf(this, DutyConflictError.prototype);
+  }
+}
+
+/** 쓰기 직전에 다시 읽은 표에서 찾은 쓸 곳 */
+interface ICellPlan {
+  fresh: IUsed;
+  p: ReturnType<typeof parseRoster>;
+  /** 이미 있는 줄의 선생님 칸(now = 지금 그 칸 값) */
+  edits: { row: number; value: string; date: string; key: string; now: string }[];
+  /** 새로 더할 줄 */
+  add: { date: string; key: string; name: string }[];
+}
+
 /** 이어진 행끼리 묶기(한 번에 쓰려고) */
 export function runs(items: { row: number; value: string }[]): { row: number; values: string[] }[] {
   const sorted = items.slice().sort((a, b) => a.row - b.row);
@@ -1052,85 +1106,158 @@ export class DutyFile {
 
   /**
    * 당번 칸 바꾸기. changes[날짜]['지도/자리'] = 이름('' = 비움).
+   * base[날짜]['지도/자리'] = 고치기 시작할 때 본 값(없으면 이 파일을 마지막으로 읽은 값).
+   * 쓰기 직전에 표를 다시 읽어 (날짜, 지도, 자리)로 줄을 다시 찾는다(그사이 다른 분이 줄을 더해 정렬되면 행 번호가 밀리므로).
+   * 그사이 다른 분이 같은 칸을 고쳤으면 아무것도 쓰지 않고 DutyConflictError를 던진다.
    * 엑셀에 있는 칸은 선생님 칸만 고치고, 없는 칸은 맨 아래에 줄을 더한 뒤 날짜순으로 다시 정렬한다.
    */
-  public setCells(changes: { [date: string]: { [key: string]: string } }): Promise<number> {
-    return this.inSession(() => this.setCellsNow(changes));
+  public setCells(changes: CellChanges, base?: CellChanges): Promise<ISetCellsResult> {
+    return this.inSession(() => this.setCellsNow(changes, base));
   }
 
-  private async setCellsNow(changes: { [date: string]: { [key: string]: string } }): Promise<number> {
+  /** 지금 표를 다시 읽어 바꿀 칸을 (날짜, 지도, 자리)로 찾는다 */
+  private async planCells(
+    changes: CellChanges,
+    base: CellChanges | undefined
+  ): Promise<ICellPlan> {
     const b = this.book!;
-    const L = b.layout;
-    const edits: { row: number; value: string }[] = [];
+    const fresh = await this.used(ROSTER_SHEET);
+    const p = parseRoster(fresh.values, fresh.address);
+    const edits: { row: number; value: string; date: string; key: string; now: string }[] = [];
     const add: { date: string; key: string; name: string }[] = [];
+    const conflicts: ICellConflict[] = [];
     for (const date of Object.keys(changes)) {
-      const day = b.days.find((d) => d.date === date);
+      const was = b.days.find((d) => d.date === date);
+      const day = p.days.find((d) => d.date === date);
       for (const key of Object.keys(changes[date])) {
         const v = changes[date][key];
-        if (day && day.rows[key] !== undefined) {
-          if ((day.cells[key] || '') !== v) edits.push({ row: day.rows[key], value: v });
-        } else if (v) add.push({ date, key, name: v });
-      }
-    }
-    await this.writeColumn(L.teacher, edits);
-    for (const date of Object.keys(changes)) {
-      const day = b.days.find((d) => d.date === date);
-      if (!day) continue;
-      for (const key of Object.keys(changes[date]))
-        if (day.rows[key] !== undefined) {
-          if (changes[date][key]) day.cells[key] = changes[date][key];
-          else delete day.cells[key];
+        const old = base && base[date] && base[date][key] !== undefined ? base[date][key] : (was && was.cells[key]) || '';
+        const now = (day && day.cells[key]) || '';
+        if (now === v) continue; // 이미 그 값
+        if (now !== old) {
+          conflicts.push({ date, key, old, now, mine: v });
+          continue;
         }
-    }
-    if (add.length) {
-      add.sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0));
-      const width = L.lastCol - L.firstCol + 1;
-      const rows: (string | number)[][] = [];
-      const fmt: string[][] = [];
-      for (const a of add) {
-        const { kind, slot } = splitKey(a.key);
-        const row: (string | number)[] = new Array(width).fill('');
-        const f: string[] = new Array(width).fill('General');
-        row[L.date - L.firstCol] = isoToSerial(a.date);
-        f[L.date - L.firstCol] = 'yyyy-mm-dd';
-        if (L.dow !== undefined) row[L.dow - L.firstCol] = dowOf(a.date);
-        row[L.kind - L.firstCol] = kind ? kind.name : '';
-        row[L.slot - L.firstCol] = slot;
-        row[L.teacher - L.firstCol] = a.name;
-        rows.push(row);
-        fmt.push(f);
+        if (day && day.rows[key] !== undefined) edits.push({ row: day.rows[key], value: v, date, key, now });
+        else if (v) add.push({ date, key, name: v });
       }
-      // 그사이 다른 사람이 줄을 더했을 수 있어 마지막 줄을 다시 보고, 쓸 자리가 정말 비었는지도 본다(1.90.2)
-      let start = 0;
-      for (let attempt = 0; ; attempt++) {
-        const fresh = await this.used(ROSTER_SHEET);
-        const st = rangeStart(fresh.address);
-        start = Math.max(L.lastRow, st.row + fresh.values.length - 1, start - 1) + 1;
-        const addr = `${colName(L.firstCol)}${start}:${colName(L.lastCol)}${start + rows.length - 1}`;
+    }
+    if (conflicts.length) {
+      // 화면이 최신 표를 보이게 이 파일이 가진 내용도 바꿔 둔다
+      b.days = p.days;
+      b.layout = p.layout;
+      throw new DutyConflictError(conflicts);
+    }
+    return { fresh, p, edits, add };
+  }
+
+  private async setCellsNow(changes: CellChanges, base?: CellChanges): Promise<ISetCellsResult> {
+    const b = this.book!;
+    const warnings: string[] = [];
+    let written = 0;
+    let found: ICellPlan | undefined;
+    // 줄마다 쓰기 바로 앞에 그 줄이 정말 그 날짜·지도·자리·옛 이름인지 다시 보고 쓴다.
+    // 밀렸으면 다시 읽어서 다시 찾는다(이미 쓴 칸은 다시 읽으면 '이미 그 값'이라 건너뛴다)
+    for (let attempt = 0; !found; attempt++) {
+      const plan = await this.planCells(changes, base);
+      const L = plan.p.layout;
+      let shifted = false;
+      for (const run of runs(plan.edits.map((e) => ({ row: e.row, value: String(e.row) })))) {
+        const list = run.values.map((r) => plan.edits.find((e) => e.row === Number(r))!);
+        const addr = `${colName(L.firstCol)}${run.row}:${colName(L.lastCol)}${run.row + list.length - 1}`;
         const there = await this.graph.call<{ values: Cell[][] }>('GET', `${this.ws(ROSTER_SHEET)}/range(address='${addr}')?$select=values`);
-        const busy = (there.values || []).some((r) => r.some((v) => str(v) !== ''));
-        if (!busy) break;
-        if (attempt >= 3) throw new Error('당번표에 새 날짜 줄을 적지 못했습니다. 다른 분이 같은 표를 고치고 있을 수 있습니다. 잠시 뒤 다시 해 주세요.');
-        start += rows.length;
+        const same = list.every((e, i) => {
+          const row = (there.values || [])[i] || [];
+          const at = (c: number): Cell | undefined => row[c - L.firstCol];
+          const k = kindOf(str(at(L.kind)));
+          return toIso(at(L.date)) === e.date && !!k && sk(k.key, str(at(L.slot))) === e.key && str(at(L.teacher)) === e.now;
+        });
+        if (!same) {
+          shifted = true;
+          break;
+        }
+        await this.writeCells(
+          ROSTER_SHEET,
+          run.row,
+          L.teacher,
+          list.map((e) => [e.value])
+        );
+        written += list.length;
       }
-      await this.writeCells(ROSTER_SHEET, start, L.firstCol, rows, fmt);
-      const last = start + rows.length - 1;
-      const maxOld = b.days.length ? b.days[b.days.length - 1].date : '';
-      if (maxOld && add[0].date <= maxOld) {
-        // 날짜순 정렬(머리글 아래 전체, 같은 날은 지도순. 같은 지도 안에서는 원래 순서 그대로)
-        const addr = `${colName(L.firstCol)}${L.headRow + 1}:${colName(L.lastCol)}${last}`;
-        await this.graph
-          .call('POST', `${this.ws(ROSTER_SHEET)}/range(address='${addr}')/sort/apply`, {
-            fields: [
-              { key: L.date - L.firstCol, ascending: true },
-              { key: L.kind - L.firstCol, ascending: true }
-            ]
-          })
-          .catch(() => undefined);
+      if (!shifted) found = plan;
+      else if (attempt >= 2) {
+        await this.load().catch(() => undefined);
+        throw new Error(`당번표 줄이 계속 바뀌어 ${written ? `${written}칸만 저장하고 ` : ''}멈췄습니다. 다른 분이 같은 표를 고치고 있을 수 있습니다. 새로 고침한 뒤 다시 저장해 주세요.`);
       }
-      await this.load();
     }
-    return edits.length + add.length;
+    const plan = found;
+    const { add } = plan;
+    if (!add.length) {
+      // 다시 읽은 표에 쓴 값을 얹어 둔다(한 번 더 읽지 않게)
+      for (const e of plan.edits) {
+        const day = plan.p.days.find((d) => d.date === e.date);
+        if (!day) continue;
+        if (e.value) day.cells[e.key] = e.value;
+        else delete day.cells[e.key];
+      }
+      b.days = plan.p.days;
+      b.layout = plan.p.layout;
+      return { n: written, warnings };
+    }
+    const L = plan.p.layout;
+    add.sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0));
+    const width = L.lastCol - L.firstCol + 1;
+    const rows: (string | number)[][] = [];
+    const fmt: string[][] = [];
+    for (const a of add) {
+      const { kind, slot } = splitKey(a.key);
+      const row: (string | number)[] = new Array(width).fill('');
+      const f: string[] = new Array(width).fill('General');
+      row[L.date - L.firstCol] = isoToSerial(a.date);
+      f[L.date - L.firstCol] = 'yyyy-mm-dd';
+      if (L.dow !== undefined) row[L.dow - L.firstCol] = dowOf(a.date);
+      row[L.kind - L.firstCol] = kind ? kind.name : '';
+      row[L.slot - L.firstCol] = slot;
+      row[L.teacher - L.firstCol] = a.name;
+      rows.push(row);
+      fmt.push(f);
+    }
+    // 그사이 다른 사람이 줄을 더했을 수 있어 마지막 줄을 다시 보고, 쓸 자리가 정말 비었는지도 본다(1.90.2)
+    let start = 0;
+    for (let attempt = 0; ; attempt++) {
+      const fresh = attempt ? await this.used(ROSTER_SHEET) : plan.fresh;
+      const st = rangeStart(fresh.address);
+      start = Math.max(L.lastRow, st.row + fresh.values.length - 1, start - 1) + 1;
+      const addr = `${colName(L.firstCol)}${start}:${colName(L.lastCol)}${start + rows.length - 1}`;
+      const there = await this.graph.call<{ values: Cell[][] }>('GET', `${this.ws(ROSTER_SHEET)}/range(address='${addr}')?$select=values`);
+      const busy = (there.values || []).some((r) => r.some((v) => str(v) !== ''));
+      if (!busy) break;
+      if (attempt >= 3) throw new Error('당번표에 새 날짜 줄을 적지 못했습니다. 다른 분이 같은 표를 고치고 있을 수 있습니다. 잠시 뒤 다시 해 주세요.');
+      start += rows.length;
+    }
+    await this.writeCells(ROSTER_SHEET, start, L.firstCol, rows, fmt);
+    const last = start + rows.length - 1;
+    const days = plan.p.days;
+    const maxOld = days.length ? days[days.length - 1].date : '';
+    if (maxOld && add[0].date <= maxOld) {
+      // 날짜순 정렬(머리글 아래 전체, 같은 날은 지도순. 같은 지도 안에서는 원래 순서 그대로)
+      const addr = `${colName(L.firstCol)}${L.headRow + 1}:${colName(L.lastCol)}${last}`;
+      const sort = (): Promise<unknown> =>
+        this.graph.call('POST', `${this.ws(ROSTER_SHEET)}/range(address='${addr}')/sort/apply`, {
+          fields: [
+            { key: L.date - L.firstCol, ascending: true },
+            { key: L.kind - L.firstCol, ascending: true }
+          ]
+        });
+      try {
+        await sort().catch(() => sort());
+      } catch (e) {
+        // 칸은 저장됐다(날짜 순서와 상관없이 읽힌다). 숨기지 않고 알린다
+        warnings.push(`새 줄은 저장했지만 엑셀을 날짜순으로 다시 정렬하지 못했습니다(${friendlyError(e)}). 엑셀에서 '날짜' 열로 정렬해 주세요.`);
+      }
+    }
+    await this.load();
+    return { n: written + add.length, warnings };
   }
 
   /** 자리 이름 바꾸기: 엑셀의 그 지도·자리 줄의 '자리' 칸을 모두 새 이름으로 */
@@ -1896,8 +2023,9 @@ export class DutyStore {
     this.merge();
   }
 
-  public async setCells(changes: { [date: string]: { [key: string]: string } }): Promise<number> {
-    const byKind: { [kind: string]: { [date: string]: { [key: string]: string } } } = {};
+  /** 당번 칸 바꾸기(지도 파일마다). base = 고치기 시작할 때 본 값. 다른 분이 그사이 같은 칸을 고쳤으면 DutyConflictError(그 지도는 쓰지 않음) */
+  public async setCells(changes: CellChanges, base?: CellChanges): Promise<ISetCellsResult> {
+    const byKind: { [kind: string]: CellChanges } = {};
     for (const date of Object.keys(changes))
       for (const key of Object.keys(changes[date])) {
         const k = splitKey(key).kind;
@@ -1905,21 +2033,77 @@ export class DutyStore {
         const c = byKind[k.key] || (byKind[k.key] = {});
         (c[date] || (c[date] = {}))[key] = changes[date][key];
       }
-    let n = 0;
+    const out: ISetCellsResult = { n: 0, warnings: [] };
     try {
-      for (const kk of Object.keys(byKind)) n += await this.part(kk).setCells(byKind[kk]);
+      for (const kk of Object.keys(byKind)) {
+        const r = await this.part(kk).setCells(byKind[kk], base);
+        out.n += r.n;
+        out.warnings.push(...r.warnings);
+      }
     } finally {
       this.merge();
     }
-    return n;
+    return out;
   }
 
   public async renameSlot(kind: IDutyKind, from: string, to: string): Promise<number> {
+    return this.renameSlots(kind, [{ from, to }]);
+  }
+
+  /**
+   * 자리 이름 여러 개 바꾸기. 맞바꾸기(A→B, B→A)나 줄 바꾸기(A→B, B→C)처럼 새 이름이 다른 자리의 옛 이름이면
+   * 차례로 바꾸면 두 자리가 하나로 합쳐지므로, 먼저 모두 겹치지 않는 임시 이름으로 바꾼 뒤 새 이름으로 바꾼다.
+   * 돌려주는 값 = 이름을 바꾼 칸 수
+   */
+  public async renameSlots(kind: IDutyKind, pairs: { from: string; to: string }[]): Promise<number> {
     const p = this.parts[kind.key];
-    if (!p.book) return 0;
-    const n = await p.renameSlot(kind, from, to);
-    this.merge();
-    return n;
+    const list = pairs.filter((x) => x.from && x.to && x.from !== x.to);
+    if (!p.book || !list.length) return 0;
+    const froms = list.map((x) => x.from);
+    const twoStep = list.some((x) => froms.indexOf(x.to) >= 0);
+    let n = 0;
+    try {
+      if (!twoStep) {
+        for (const x of list) n += await p.renameSlot(kind, x.from, x.to);
+        return n;
+      }
+      const taken = (p.book.days || []).reduce<string[]>((acc, d) => {
+        for (const key of Object.keys(d.rows)) {
+          const sl = splitKey(key).slot;
+          if (acc.indexOf(sl) < 0) acc.push(sl);
+        }
+        return acc;
+      }, list.map((x) => x.to));
+      const tmpOf = (i: number): string => {
+        let t = `~바꾸는 중 ${i + 1}~`;
+        while (taken.indexOf(t) >= 0) t = `${t}~`;
+        taken.push(t);
+        return t;
+      };
+      const steps = list.map((x, i) => ({ ...x, tmp: tmpOf(i) }));
+      const done: typeof steps = [];
+      try {
+        for (const x of steps) {
+          await p.renameSlot(kind, x.from, x.tmp);
+          done.push(x);
+        }
+        for (const x of steps) {
+          n += await p.renameSlot(kind, x.tmp, x.to);
+          done.splice(done.indexOf(x), 1);
+        }
+      } catch (e) {
+        if (done.length)
+          throw new Error(
+            `자리 이름을 바꾸다 멈췄습니다(${friendlyError(e)}). 엑셀 당번표에 임시 이름이 남아 있습니다: ${done
+              .map((x) => `'${x.tmp}' → '${x.to}'`)
+              .join(', ')}. 엑셀에서 '자리' 열의 임시 이름을 오른쪽 이름으로 바꿔 주세요.`
+          );
+        throw e;
+      }
+      return n;
+    } finally {
+      this.merge();
+    }
   }
 
   /**

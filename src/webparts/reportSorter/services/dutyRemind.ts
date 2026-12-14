@@ -1,4 +1,4 @@
-import { Graph, getAllPages } from './graph';
+import { Graph, friendlyError, getAllPages, isStatus } from './graph';
 import { homonymSentNote } from './names';
 import { openRemindList } from './remindList';
 import { IAppConfig } from './config';
@@ -159,6 +159,41 @@ export function planReminders(o: {
 }
 
 /**
+ * 당번이 바뀐 뒤 이미 걸린 알림(old, 안 보낸 것)과 새 계획(plan)을 맞춰 본다.
+ *  - 같은 제목(지도·날짜·며칠 전·자리)·같은 받는 분·같은 알림 날인 선생님 알림은 그대로 둔다(바뀌지 않은 분 몫은 손대지 않음).
+ *  - 그 밖의 새 계획 줄은 더한다. 단 firstDay(오늘 걸 수 있는 첫날)보다 앞인 알림 날(오늘 아침 시각이 지난 날)은
+ *    그날 같은 제목의 옛 알림이 걸려 있어 바꿔 끼울 때만 더한다(흐름이 아직 그 알림을 기다리는 중이라서).
+ *  - 옛 알림은 firstDay 이후면 지운다(새 알림으로 바뀌었거나 당번이 없어짐).
+ *    firstDay보다 앞(오늘 보낼 차례이거나 다시 보내기 기다리는 중)이면, 같은 제목의 새 알림으로 바꿔 끼울 때만 지운다.
+ *  - 담당자 사본은 내용(그날 당번 명단)이 바뀌었으므로 늘 바꿔 끼운다.
+ * 지우기는 더하기가 끝난 뒤에 한다(DutyReminders.replace).
+ */
+export function reconcileReminders(
+  old: IRemindItem[],
+  plan: IRemindFields[],
+  firstDay: string
+): { add: IRemindFields[]; remove: string[]; kept: number } {
+  const day = (v: string): string => (v || '').slice(0, 10);
+  const same = (x: IRemindItem, f: IRemindFields): boolean =>
+    !x.cc && x.title === f.Title && x.to.toLowerCase() === (f.ToEmail || '').toLowerCase() && day(x.notifyDate) === day(f.NotifyDate);
+  const pool = old.filter((x) => !x.sent);
+  const add: IRemindFields[] = [];
+  let kept = 0;
+  for (const f of plan) {
+    const i = pool.findIndex((x) => same(x, f));
+    if (i >= 0) {
+      pool.splice(i, 1);
+      kept++;
+      continue;
+    }
+    if (day(f.NotifyDate) < firstDay && !old.some((x) => !x.sent && x.title === f.Title && day(x.notifyDate) === day(f.NotifyDate))) continue;
+    add.push(f);
+  }
+  const remove = pool.filter((x) => day(x.notifyDate) >= firstDay || add.some((f) => f.Title === x.title)).map((x) => x.id);
+  return { add, remove, kept };
+}
+
+/**
  * 이 당번 날들의 알림이 걸려 있을 수 있는 날(오늘부터, 당번 날에서 maxBefore 평일 전까지).
  * 쉬는 날을 건너뛰기 전(1.60까지)에 건 알림도 찾도록 주말만 건너뛴 날도 함께 넣는다
  */
@@ -243,5 +278,46 @@ export class DutyReminders {
   public async remove(id: string): Promise<void> {
     const { siteId, listId } = await this.list();
     await this.graph.call('DELETE', `/sites/${siteId}/lists/${listId}/items/${id}`);
+  }
+
+  /**
+   * 알림 바꿔 끼우기: 새 알림을 모두 먼저 건 뒤에 옛 알림을 지운다.
+   * 도중에 끊겨도 알림이 사라지지 않게(두 번 갈 수는 있어도 안 가는 일은 없게).
+   * 더하다 멈추면 옛 알림은 하나도 지우지 않고, 몇 건까지 걸었는지 알린다.
+   */
+  public async replace(adds: IRemindFields[], removeIds: string[]): Promise<{ added: number; removed: number }> {
+    let added = 0;
+    for (const f of adds) {
+      try {
+        await this.add(f);
+        added++;
+      } catch (e) {
+        throw new Error(
+          `새 예약 알림 ${adds.length}건 중 ${added}건만 걸고 멈췄습니다(${friendlyError(e)}). 옛 알림은 지우지 않았습니다. 잠시 뒤 다시 해 주세요.`
+        );
+      }
+    }
+    let removed = 0;
+    let failed = 0;
+    let why = '';
+    for (const id of removeIds) {
+      try {
+        await this.remove(id);
+        removed++;
+      } catch (e) {
+        // 이미 없는 알림(그사이 지워짐)은 지운 것으로 본다
+        if (isStatus(e, 404)) {
+          removed++;
+          continue;
+        }
+        failed++;
+        why = why || friendlyError(e);
+      }
+    }
+    if (failed)
+      throw new Error(
+        `새 예약 알림 ${added}건은 걸었지만 옛 알림 ${failed}건을 지우지 못했습니다(${why}). 같은 알림이 두 번 갈 수 있으니 예약 알림 목록에서 정리해 주세요.`
+      );
+    return { added, removed };
   }
 }

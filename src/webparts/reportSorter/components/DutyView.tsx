@@ -90,13 +90,15 @@ import {
   autoFinishBlock,
   ApplyState,
   removableRequest,
-  rosterNames
+  rosterNames,
+  DutyConflictError,
+  cellLabel
 } from '../services/duty';
 import { friendlyError } from '../services/graph';
 import { buildMonthSheet } from '../services/dutyBook';
 import { DutyFilesMaker, DutyOpenLink } from './DutyFiles';
 import { myDutiesView } from '../services/today';
-import { BEFORE_CHOICES, DutyReminders, IRemindEntry, IRemindItem, beforeLabel, notifyWindow, planReminders, shownNotifyDays, withSentNote } from '../services/dutyRemind';
+import { BEFORE_CHOICES, DutyReminders, IRemindEntry, IRemindFields, IRemindItem, beforeLabel, notifyWindow, planReminders, reconcileReminders, shownNotifyDays, withSentNote } from '../services/dutyRemind';
 import { ManagerPicker } from './ManagerPicker';
 import { Segment } from './LookupView';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, useFirstTabAfterCheck, FeatureTitle } from './Guide';
@@ -282,7 +284,8 @@ export function DutyView(props: IProps): React.ReactElement {
     dates: string[],
     befores: number[],
     cc: { name: string; email: string }[],
-    by: string = myName
+    by: string = myName,
+    notifyFrom: string = firstNotifyDay(today)
   ): ReturnType<typeof planReminders> => {
     const b = store.book!;
     const ss = slots(kind);
@@ -303,7 +306,7 @@ export function DutyView(props: IProps): React.ReactElement {
       days,
       befores,
       cc,
-      today: firstNotifyDay(today),
+      today: notifyFrom,
       off: offDay,
       sender: by,
       html: (e, date, before) =>
@@ -312,7 +315,11 @@ export function DutyView(props: IProps): React.ReactElement {
     });
   };
 
-  /** 예약 알림 다시 걸기(당번이 바뀐 뒤). 새 알림을 먼저 건 다음 옛 알림을 지운다(도중에 끊겨도 알림이 사라지지 않게) */
+  /**
+   * 예약 알림 다시 걸기(당번이 바뀐 뒤). 바뀐 선생님 몫만 바꿔 끼운다(reconcileReminders):
+   * 바뀌지 않은 분 알림은 그대로 두고, 오늘 보낼 차례이거나 다시 보내기 기다리는 오늘 알림은 바꿔 끼울 때만 지운다.
+   * 새 알림을 먼저 건 다음 옛 알림을 지운다(도중에 끊겨도 알림이 사라지지 않게). n = 새로 건 알림 수
+   */
   const reschedule = async (kind: IDutyKind, dates: string[], by?: string): Promise<{ n: number; missing: string[] }> => {
     const b = store.book;
     const missing: string[] = [];
@@ -321,7 +328,9 @@ export function DutyView(props: IProps): React.ReactElement {
       (x) => x.kind === kind.key && dates.indexOf(x.date) >= 0 && !x.sent
     );
     if (!items.length) return { n: 0, missing };
-    let n = 0;
+    const first = firstNotifyDay(today);
+    const adds: IRemindFields[] = [];
+    const removes: string[] = [];
     for (const date of dates) {
       const mine = items.filter((x) => x.date === date);
       if (!mine.length) continue;
@@ -331,15 +340,15 @@ export function DutyView(props: IProps): React.ReactElement {
         .map((x) => x.rest)
         .filter((v, i, a) => a.indexOf(v) === i)
         .map((email) => ({ name: email, email }));
-      const plan = planFor(kind, [date], befores, cc, by || myName);
+      // 오늘 알림도 계획에 넣어 두고(바꿔 끼울 때만 쓰임) 맞춰 본다
+      const plan = planFor(kind, [date], befores, cc, by || myName, today);
       plan.missing.forEach((m) => missing.indexOf(m) < 0 && missing.push(m));
-      for (const f of plan.items) {
-        await reminders.add(f);
-        n++;
-      }
-      for (const x of mine) await reminders.remove(x.id);
+      const r = reconcileReminders(mine, plan.items, first);
+      adds.push(...r.add);
+      removes.push(...r.remove);
     }
-    return { n, missing };
+    const done = await reminders.replace(adds, removes);
+    return { n: done.added, missing };
   };
   if (err)
     return (
@@ -1684,8 +1693,11 @@ function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: () => void }): Rea
       const next = await saveSettingsAs(ctx.graph, ctx.data, { ...s, duty }, 'duty.slots', ctx.myName);
       ctx.onSettings(next);
       // 이름을 바꾼 자리는 엑셀 기록도 새 이름으로
-      let renamed = 0;
-      for (const r of list) if (r.orig && r.orig !== r.name) renamed += await ctx.store.renameSlot(kind, r.orig, r.name);
+      // 맞바꾸기(A↔B)도 합쳐지지 않게 한 번에 넘긴다(임시 이름을 거쳐 두 단계로 바꿈)
+      const renamed = await ctx.store.renameSlots(
+        kind,
+        list.filter((r) => r.orig && r.orig !== r.name).map((r) => ({ from: r.orig!, to: r.name }))
+      );
       audit('duty', '자리 설정', list.length);
       setMsg({ ok: true, text: `${kind.name} 자리를 ${list.length}개로 저장했습니다.${renamed ? ` 엑셀의 자리 이름 ${renamed}칸도 바꿨습니다.` : ''}` });
       p.onSaved();
@@ -1859,11 +1871,39 @@ function PlanTab(ctx: ICtx): React.ReactElement {
     setBusy(true);
     setMsg(undefined);
     try {
-      const n = await ctx.store.setCells(changes);
+      // 고치기 시작할 때 본 값(화면의 당번표). 저장 직전에 엑셀을 다시 읽어 그사이 다른 분이 같은 칸을 고쳤는지 본다
+      const base: Draft = {};
+      for (const d of Object.keys(changes)) for (const k of Object.keys(changes[d])) (base[d] = base[d] || {})[k] = cur(d, k);
+      let saved: { n: number; warnings: string[] };
+      try {
+        saved = await ctx.store.setCells(changes, base);
+      } catch (e) {
+        if (!(e instanceof DutyConflictError)) throw e;
+        // 최신 표를 보이고, 바뀐 칸을 알려 드린 뒤 덮어쓸지 묻는다(묻지 않고 덮어쓰지 않음)
+        ctx.refresh();
+        const lines = e.conflicts
+          .slice(0, 6)
+          .map((c) => `• ${cellLabel(c.date, c.key)}: 처음 ${c.old || '빈칸'} → 지금 ${c.now || '빈칸'} (내가 적은 값 ${c.mine || '빈칸'})`);
+        const more = e.conflicts.length > 6 ? `\n• 그 밖에 ${e.conflicts.length - 6}칸` : '';
+        const ok = await ask(
+          `고치는 동안 다른 분이 당번표의 같은 칸을 바꿨습니다. 아직 아무것도 저장하지 않았습니다.\n${lines.join('\n')}${more}\n내가 적은 값으로 덮어쓸까요?`,
+          '내 값으로 덮어쓰기'
+        );
+        if (!ok) {
+          setMsg({ ok: false, text: `다른 분이 바꾼 칸이 있어 저장하지 않았습니다(${e.conflicts.length}칸). 표를 최신으로 바꿨으니 확인한 뒤 다시 저장해 주세요. 적어 둔 값은 남아 있습니다.` });
+          return;
+        }
+        const again: Draft = {};
+        for (const d of Object.keys(base)) again[d] = { ...base[d] };
+        for (const c of e.conflicts) (again[c.date] = again[c.date] || {})[c.key] = c.now;
+        saved = await ctx.store.setCells(changes, again);
+      }
+      const n = saved.n;
       audit('duty', '당번 저장', n);
       // 예약 알림이 걸린 날이면 바뀐 당번대로 다시 건다
       let re = 0;
       let reMissing: string[] = [];
+      let reErr = '';
       try {
         const x = await ctx.reschedule(
           kind,
@@ -1871,17 +1911,20 @@ function PlanTab(ctx: ICtx): React.ReactElement {
         );
         re = x.n;
         reMissing = x.missing;
-      } catch {
-        /* 알림 목록을 못 읽어도 저장은 끝났다 */
+      } catch (e) {
+        // 저장은 끝났다. 알림을 다시 걸지 못한 것은 숨기지 않고 알린다
+        reErr = (e as Error).message;
       }
       // 오늘 한눈에 아침 채팅(신청한 분)의 당번 줄도 맞춘다
       refreshDigests({ graph: ctx.graph, config: ctx.config, data: ctx.data, link: featureLink(ctx.appLink, 'today') }, { dates: Object.keys(changes) }).catch(() => undefined);
       setDraft({});
       setMsg({
-        ok: true,
+        ok: !saved.warnings.length && !reErr,
         text:
           `${n}칸을 당번표 엑셀에 저장했습니다.${re ? ` 예약 알림 ${re}건도 바뀐 당번대로 다시 걸었습니다.` : ''}` +
-          (reMissing.length ? ` ${reMissing.join(', ')} 선생님 계정을 찾지 못해 예약 알림을 걸지 못했습니다.` : '')
+          (reMissing.length ? ` ${reMissing.join(', ')} 선생님 계정을 찾지 못해 예약 알림을 걸지 못했습니다.` : '') +
+          (reErr ? ` 예약 알림은 다시 걸지 못했습니다(${reErr}). 안내 보내기 탭에서 다시 예약해 주세요.` : '') +
+          (saved.warnings.length ? ` ${saved.warnings.join(' ')}` : '')
       });
       ctx.refresh();
     } catch (e) {
@@ -2293,11 +2336,13 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
     setBusy(true);
     setResult(undefined);
     try {
-      // 같은 알림이 이미 있으면(보내기 전) 지우고 새로
+      // 같은 알림이 이미 있으면(보내기 전) 새로 바꿔 끼운다. 새 알림을 모두 건 뒤에 옛 알림을 지운다(도중에 끊겨도 알림이 사라지지 않게)
       const existing = await ctx.reminders.itemsOn(plan.items.map((x) => x.NotifyDate).filter((v, i, a) => a.indexOf(v) === i));
       const titles = plan.items.map((x) => x.Title);
-      for (const x of existing) if (!x.sent && titles.indexOf(x.title) >= 0) await ctx.reminders.remove(x.id);
-      for (const f of plan.items) await ctx.reminders.add(f);
+      await ctx.reminders.replace(
+        plan.items,
+        existing.filter((x) => !x.sent && titles.indexOf(x.title) >= 0).map((x) => x.id)
+      );
       const duty = { ...(data.settings.duty || {}), remind: { ...((data.settings.duty && data.settings.duty.remind) || {}), [kind.key]: { days: befores, cc } } };
       saveSettingsAs(graph, data, { ...data.settings, duty }, 'duty.remind', ctx.myName)
         .then(ctx.onSettings)
@@ -2314,6 +2359,8 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
       loadItems();
     } catch (e) {
       setResult({ ok: false, text: `예약하지 못했습니다: ${(e as Error).message}` });
+      // 일부만 걸렸을 수 있어 목록을 다시 읽어 보여 준다
+      loadItems();
     } finally {
       setBusy(false);
     }
