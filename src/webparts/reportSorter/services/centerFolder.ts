@@ -22,6 +22,8 @@ export interface ISecureResult {
   added: string[];
   removed: string[];
   error?: string;
+  /** 문서 라이브러리 판(버전) 기록이 꺼져 있거나 너무 적게 남김: 관리자에게 알릴 글(R1F-4) */
+  versioningOff?: string;
 }
 
 const lower = (s?: string | null): string => String(s || '').trim().toLowerCase();
@@ -148,20 +150,25 @@ const READ_KINDS = [1, 2];
 const EDIT_KINDS = [3, 4, 5, 6];
 
 /**
- * 관리자 명단 파일('00. 앱 설정/관리자 명단.json') 하나만 권한을 따로 맞춘다(N-1).
+ * 권한 명단 파일('00. 앱 설정/권한 명단.json') 하나만 권한을 따로 맞춘다(N-1·R1F-5).
  *  - 상속을 끊되 지금 권한은 복사한다(모든 선생님이 계속 읽을 수 있게: 읽지 못하면 '명단 없음'과 구별이 안 된다)
- *  - 사이트 소유자 그룹 = 모든 권한, 관리자(admins 메일) = 편집, 그 밖의 사람·그룹·공유 링크 = 읽기로 낮춘다
- * 사이트 소유자만 바꿀 수 있다. 못 하면 까닭을 돌려주고, 파일 판마다 '고친 분이 앞 판 관리자인지' 확인(adminRecord)이 대신 지킨다.
+ *  - 사이트 소유자 그룹 = 모든 권한, 관리자·담당자·기본 관리자(editors 메일) = 편집, 그 밖의 사람·그룹·공유 링크 = 읽기로 낮춘다
+ *  - 라이브러리 판 기록이 꺼져 있으면 알린다(판 사슬로 믿기 때문에 판 기록이 있어야 한다, R1F-4)
+ * 사이트 소유자만 바꿀 수 있다. 못 하면 까닭을 돌려주고, 파일 판마다 '고친 분' 확인(adminRecord)이 대신 지킨다.
  */
-export async function secureAdminRecord(d: ICenterFolderDeps, filePath: string, admins: string[]): Promise<ISecureResult> {
-  const want = Array.from(new Set(admins.map(lower).filter((x) => /@/.test(x))));
+export async function secureAdminRecord(d: ICenterFolderDeps, filePath: string, editors: string[]): Promise<ISecureResult> {
+  const want = Array.from(new Set(editors.map(lower).filter((x) => /@/.test(x))));
   const out: ISecureResult = { ok: false, added: [], removed: [] };
-  if (!want.length) return { ...out, error: '관리자 메일을 찾지 못해 관리자 명단 파일 권한을 맞추지 않았습니다.' };
+  if (!want.length) return { ...out, error: '관리자 메일을 찾지 못해 권한 명단 파일 권한을 맞추지 않았습니다.' };
   try {
     const it = await d.call<{ sharepointIds?: { listId: string; listItemId: string; siteUrl: string } }>('GET', `${filePath}?$select=sharepointIds`);
-    if (!it || !it.sharepointIds || !it.sharepointIds.siteUrl) throw new Error('관리자 명단 파일의 SharePoint 위치를 읽지 못했습니다.');
+    if (!it || !it.sharepointIds || !it.sharepointIds.siteUrl) throw new Error('권한 명단 파일의 SharePoint 위치를 읽지 못했습니다.');
     const { siteUrl, listId, listItemId } = it.sharepointIds;
     const item = `web/lists(guid'${listId}')/items(${listItemId})`;
+    // 판 기록 설정(읽기만, 못 읽어도 권한 맞추기는 계속)
+    const lib = await d.sp<{ EnableVersioning?: boolean; MajorVersionLimit?: number }>(siteUrl, 'GET', `web/lists(guid'${listId}')?$select=EnableVersioning,MajorVersionLimit`).catch(() => undefined);
+    if (lib && lib.EnableVersioning === false)
+      out.versioningOff = "앱 설정 폴더가 있는 문서 라이브러리의 판(버전) 기록이 꺼져 있습니다. 판 기록이 없으면 권한 명단을 누가 고쳤는지 확인할 수 없어 기본 관리자만 믿게 됩니다. 사이트 소유자가 라이브러리 설정 › 버전 관리 설정에서 '주 버전 만들기'를 켜 주세요.";
     const owner = await d.sp<{ Id: number }>(siteUrl, 'GET', 'web/associatedownergroup?$select=Id');
     const full = await d.sp<{ Id: number }>(siteUrl, 'GET', 'web/roledefinitions/getbytype(5)?$select=Id');
     const edit = await d.sp<{ Id: number }>(siteUrl, 'GET', 'web/roledefinitions/getbytype(3)?$select=Id');
@@ -184,8 +191,8 @@ export async function secureAdminRecord(d: ICenterFolderDeps, filePath: string, 
     for (const r of now) {
       if (r.PrincipalId === owner.Id) continue;
       const binds = r.RoleDefinitionBindings || [];
-      const isAdminPerson = !!r.Member && r.Member.PrincipalType === 1 && want.indexOf(mailOf(r)) >= 0;
-      if (isAdminPerson) {
+      const isEditor = !!r.Member && r.Member.PrincipalType === 1 && want.indexOf(mailOf(r)) >= 0;
+      if (isEditor) {
         kept.push(mailOf(r));
         if (!binds.some((b) => EDIT_KINDS.indexOf(Number(b.RoleTypeKind)) >= 0)) {
           await d.sp(siteUrl, 'POST', `${item}/roleassignments/addroleassignment(principalid=${r.PrincipalId},roledefid=${edit.Id})`);
@@ -193,7 +200,7 @@ export async function secureAdminRecord(d: ICenterFolderDeps, filePath: string, 
         }
         continue;
       }
-      // 관리자가 아닌 분·그룹: 읽기보다 큰 권한(사용자 지정 권한 포함)은 빼고 읽기만 남긴다
+      // 관리자·담당자가 아닌 분·그룹: 읽기보다 큰 권한(사용자 지정 권한 포함)은 빼고 읽기만 남긴다
       const over = binds.filter((b) => READ_KINDS.indexOf(Number(b.RoleTypeKind)) < 0);
       if (!over.length) continue;
       // 읽기를 먼저 주고 나서 큰 권한을 뺀다(중간에 멈춰도 읽지 못하게 되는 일이 없게)
@@ -212,8 +219,8 @@ export async function secureAdminRecord(d: ICenterFolderDeps, filePath: string, 
     const s = st(e);
     const why =
       s === 401 || s === 403
-        ? '관리자 명단 파일 권한을 바꾸려면 이 SharePoint 사이트의 소유자여야 합니다. 사이트 소유자인 관리자가 앱을 한 번 열면 저절로 맞춰집니다.'
-        : `관리자 명단 파일 권한을 맞추지 못했습니다. ${String((e as { message?: string })?.message || e)}`;
+        ? '권한 명단 파일 권한을 바꾸려면 이 SharePoint 사이트의 소유자여야 합니다. 사이트 소유자인 관리자가 앱을 한 번 열면 저절로 맞춰집니다.'
+        : `권한 명단 파일 권한을 맞추지 못했습니다. ${String((e as { message?: string })?.message || e)}`;
     return { ...out, error: why };
   }
 }

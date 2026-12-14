@@ -502,13 +502,13 @@ describe('2.3.2 학생 명단 맞추기(학적변동)', () => {
     const fin = body.indexOf('} finally {');
     expect(fin).toBeGreaterThan(body.indexOf("'write row'"));
     expect(body.indexOf('Wb-Relock $rf $sh $lock')).toBeGreaterThan(fin);
-    expect(GRAPH_RUNBOOK_VERSION).toBe(17);
+    expect(GRAPH_RUNBOOK_VERSION).toBe(18);
     // 학번 칸: 텍스트(@) 서식이면 '를 붙이지 않는다(붙이면 '까지 글자로 남음). 줄을 넣은 뒤 그 칸 서식을 본다
     const ins = body.indexOf("/insert')");
     const fmt = body.indexOf("?$select=numberFormat");
     expect(fmt).toBeGreaterThan(ins);
     expect(body).toContain('if ($idText) { $vals += [string]$a.id } else { $vals += ("\'" + [string]$a.id) }');
-    expect(ROSTER_RUNBOOK_VERSION).toBe(GRAPH_RUNBOOK_VERSION);
+    expect(ROSTER_RUNBOOK_VERSION).toBeLessThanOrEqual(GRAPH_RUNBOOK_VERSION);
   });
   test('통합 자료: 저장한 학생 파일과 견주기는 링크·드라이브·파일 id·시트 이름 모두', () => {
     const r = { link: '', driveId: 'b!1', itemId: 'X1', sheet: '학생' };

@@ -83,6 +83,11 @@ export function forgetAppData(): void {
   loaded = undefined;
 }
 
+/**
+ * 권한(관리자·담당자). data.settings의 관리자·담당자 명단은 loadAppData가 권한 명단('권한 명단.json', 판마다 고친 분 확인)으로
+ * 바꿔 끼운 것이다. 설정 파일에 적힌 명단(모든 선생님이 고칠 수 있음)은 믿지 않는다(웹 앱과 같은 판정, N-1·R1F-5).
+ * 명단을 읽지 못하면 이 서버가 마지막으로 확인한 명단(없으면 기본 관리자만)으로 판정한다.
+ */
 export function accessOf(cfg: IAppConfig, data: IAppData): IAccess {
   const myName = shortName(data.me.displayName);
   const mail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
