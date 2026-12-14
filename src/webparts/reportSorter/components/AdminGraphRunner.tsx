@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Checkbox, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, Toggle } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { FILE_LABEL, IAppConfig, IAppData, IAppSettings, configSheet, effectiveAdmins, fileLink, m365Managers, missingSheetText, peekSettings, saveSettingsAs, sheetOf } from '../services/config';
+import { FILE_LABEL, IAppConfig, STUDENT_FILE_NAME, IAppData, IAppSettings, configSheet, effectiveAdmins, fileLink, m365Managers, missingSheetText, peekSettings, saveSettingsAs, sheetOf } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { audit } from '../services/audit';
 import { isTestEnv } from '../services/env';
@@ -474,6 +474,18 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
         saved.features.roster && saved.features.roster.on && liveRoster && liveRoster.sig !== rosterSig(saved.rosterFile, saved.enrollFile) ? '학생 통합 자료·학적변동 엑셀' : ''
       ].filter(Boolean);
   const metaDirty = diffs.length > 0;
+  // 통합 자료로 바꾸며 학생 명단 파일·시트가 바뀜: 다시 저장하기 전에는 실행기가 저장된 옛 파일을 계속 고친다
+  const rosterOld =
+    !!saved &&
+    !!saved.features.roster &&
+    saved.features.roster.on &&
+    !!saved.rosterFile &&
+    ((saved.runbookVersion || 0) < ROSTER_RUNBOOK_VERSION || (!!liveRoster && liveRoster.sig !== rosterSig(saved.rosterFile, saved.enrollFile)));
+  const rosterMovedText = rosterOld
+    ? `학생 명단 맞추기: 학생 명단 파일·시트가 '${STUDENT_FILE_NAME.replace(/\.xlsx$/, '')}' › '${config.studentSheet}' 시트로 바뀌었습니다. '자동 작업 다시 준비하기'로 다시 저장하기 전까지 실행기는 저장된 옛 파일${
+        saved && saved.rosterFile && saved.rosterFile.sheet ? `('${saved.rosterFile.sheet}' 시트)` : ''
+      }을 계속 고칩니다.`
+    : '';
   const dirty = !!draft && !!saved && (metaDirty || JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved)));
   useLeaveGuard(!!busy || dirty);
   const featDirty = (k: TaskKey): boolean => !!draft && !!saved && JSON.stringify(sigOf({ ...saved, features: { ...saved.features, [k]: draft.features[k] } })) !== JSON.stringify(sigOf(saved));
@@ -571,10 +583,12 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
           {saved && saved.runbookVersion !== GRAPH_RUNBOOK_VERSION && (
             <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
               앱이 새 버전이 되어 실행 프로그램(v{GRAPH_RUNBOOK_VERSION})과 권한을 올려야 합니다. Azure 구독 소유자이면서 전역 관리자인 계정으로 위 &apos;자동 작업 다시 준비하기&apos;를 눌러 주세요. 그 전에는 새 기능(학사력 계정 바로 읽기 등)이 동작하지 않습니다.
+              {rosterMovedText && <div style={{ marginTop: 4 }}>{rosterMovedText}</div>}
             </MessageBar>
           )}
           {metaDirty && saved && saved.runbookVersion === GRAPH_RUNBOOK_VERSION && (
             <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
+              {rosterMovedText && <div style={{ marginBottom: 4 }}>{rosterMovedText}</div>}
               {diffs.join('·')}이(가) 실행기에 저장된 것과 다릅니다. 실행기는 저장된 옛 값을 계속 믿습니다(폴더 권한·졸업생 명단 승인·보호 계정·학사력). Azure 구독 소유자 계정으로 아래 &apos;켜기/끄기·요일·시각 저장&apos;을 눌러 주세요.
               관리자가 바뀔 때는 떠나는 분이 새 관리자를 구독 소유자로 먼저 추가해 두어야 합니다.
             </MessageBar>

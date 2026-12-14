@@ -48,8 +48,11 @@ export const CENTER_BYTES_PER_JOB = 200 * 1024;
 
 /** 지도 당번 명단 맞추기(duty)를 아는 runbook 버전(2.0.0) */
 export const DUTY_RUNBOOK_VERSION = 9;
-/** 학생 명단 맞추기(roster)를 아는 runbook 버전(2.3.2) */
-export const ROSTER_RUNBOOK_VERSION = 10;
+/**
+ * 학생 명단 맞추기(roster)를 아는 runbook 버전. 통합 자료로 바꾸며 학생 파일·시트가 '대진고 학생 통합 자료' › '학생'이 되었고
+ * 학번 칸 서식(@)을 보고 쓰므로 13부터(다시 준비해 저장해야 새 파일을 고침)
+ */
+export const ROSTER_RUNBOOK_VERSION = 13;
 
 export type TaskKey = 'au' | 'folder' | 'graduates' | 'calendar' | 'duty' | 'roster' | 'center';
 export const TASK_KEYS: TaskKey[] = ['au', 'folder', 'graduates', 'calendar', 'duty', 'roster', 'center'];

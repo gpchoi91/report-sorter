@@ -24,7 +24,7 @@ export const GRAD_FILE = '졸업생 계정 정리.json';
 
 export const GRAPH_RUNBOOK_NAME = 'rs-graph-tasks';
 /** 메일 그룹 runbook(1~5)과 겹치지 않게 6부터 */
-export const GRAPH_RUNBOOK_VERSION = 12;
+export const GRAPH_RUNBOOK_VERSION = 13;
 
 const SCRIPT = String.raw`<#
   __NAME__  RS_RUNBOOK_VERSION=__VERSION__
@@ -1187,15 +1187,22 @@ function Task-Roster($inp) {
       $mail = ''
       try { $mail = Find-StudentAcct $a.id $a.name $rows } catch { $mail = '' }
       if (-not $mail) { [void]$noAcct.Add((& $label $a)) }
+      Wb-Do $rf $sh 'POST' ('/range(address=''' + [string]$at + ':' + [string]$at + ''')/insert') @{ shift = 'Down' } 'insert row'
+      foreach ($x in $rows) { if ($x.r -ge $at) { $x.r = $x.r + 1 } }
+      # id column: a text-format (@) cell keeps the apostrophe as a character, so write the bare id there (same as the app's new year apply)
+      $idText = $false
+      if ($cols.ContainsKey('i')) {
+        $fa = (Col-Name ($c0 + $cols.i)) + [string]$at
+        $fr = G 'GET' ((Wb-Sheet $rf $sh) + '/range(address=''' + $fa + ''')?$select=numberFormat') $null
+        if ($fr.s -lt 400 -and $fr.s -ne 0 -and $fr.b -and $null -ne $fr.b.numberFormat) { $idText = ([string](@(@($fr.b.numberFormat)[0])[0]) -eq '@') }
+      }
       $vals = @()
       for ($c = $lo; $c -le $hi; $c++) {
         if ($c -eq $cols.g) { $vals += $a.g } elseif ($c -eq $cols.c) { $vals += $a.c } elseif ($c -eq $cols.n) { $vals += $a.n }
         elseif ($c -eq $cols.nm) { $vals += $a.name } elseif ($cols.ContainsKey('e') -and $c -eq $cols.e) { if ($mail) { $vals += $mail } else { $vals += $null } }
-        elseif ($cols.ContainsKey('i') -and $c -eq $cols.i) { $vals += ("'" + [string]$a.id) }
+        elseif ($cols.ContainsKey('i') -and $c -eq $cols.i) { if ($idText) { $vals += [string]$a.id } else { $vals += ("'" + [string]$a.id) } }
         else { $vals += $null }
       }
-      Wb-Do $rf $sh 'POST' ('/range(address=''' + [string]$at + ':' + [string]$at + ''')/insert') @{ shift = 'Down' } 'insert row'
-      foreach ($x in $rows) { if ($x.r -ge $at) { $x.r = $x.r + 1 } }
       $addr = (Col-Name ($c0 + $lo)) + [string]$at + ':' + (Col-Name ($c0 + $hi)) + [string]$at
       Wb-Do $rf $sh 'PATCH' ('/range(address=''' + $addr + ''')') @{ values = @(,$vals) } 'write row'
       [void]$rows.Add(@{ r = $at; g = $a.g; c = $a.c; n = $a.n; name = $a.name; email = $mail })
