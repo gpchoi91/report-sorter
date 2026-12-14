@@ -12,6 +12,7 @@ import { ForwardSheet, MsgAction, MsgActions, SavedList } from './ChatMsgMenu';
 import { Sheet } from './Sheet';
 import { copyText, useCopyFallback } from './Confirm';
 import { userGet, userSet } from '../services/store';
+import { SAVED_MAX, SavedMsgStore, addSaved, removeSaved as withoutSaved } from '../services/savedMsgs';
 import { pollIdFromUrl } from '../services/poll';
 import { IChatImage, prepareImage } from '../services/chatImage';
 import { INotifyResult, MeetingSheet } from './MeetingSheet';
@@ -52,8 +53,6 @@ function deleteErr(e: unknown): string {
     return `삭제할 권한이 없습니다. 관리자가 웹 버전 Entra 앱에 Microsoft Graph 위임 권한 Chat.ReadWrite를 추가하고 '관리자 동의'를 눌러 주세요. (${m})`;
   return `삭제하지 못했습니다: ${m}`;
 }
-
-const SAVED_MAX = 200;
 
 const dayKey = (iso: string): string => new Date(iso).toDateString();
 function dayText(iso: string): string {
@@ -114,7 +113,30 @@ export function DirectChatView(props: IProps): React.ReactElement {
   const [fwd, setFwd] = React.useState<IChatMsg>();
   const [del, setDel] = React.useState<IChatMsg>();
   const [deleting, setDeleting] = React.useState(false);
+  // 저장한 메시지는 본인 OneDrive 앱 폴더에 둔다(공용 설정 폴더의 옛 목록은 처음 열 때 옮기고 지움)
+  const savedStore = React.useMemo(() => new SavedMsgStore(graph), [graph]);
   const [saved, setSaved] = React.useState<ISavedMsg[]>(() => userGet('savedMsgs') || []);
+  /** 본인 OneDrive에 저장하지 못할 때 안내(그래도 공용 폴더에는 저장하지 않는다) */
+  const [savedErr, setSavedErr] = React.useState<string>();
+  React.useEffect(() => {
+    let alive = true;
+    const legacy = userGet('savedMsgs');
+    savedStore
+      .load(legacy)
+      .then((r) => {
+        if (!alive) return;
+        setSaved(r.items);
+        setSavedErr(undefined);
+        // 본인 폴더로 옮겼으니 공용 사용자 설정 파일에서는 지운다
+        if (r.migrated) userSet('savedMsgs', undefined);
+      })
+      .catch(() => {
+        if (alive) setSavedErr('저장한 메시지를 내 OneDrive에서 읽지 못했습니다. 지금 저장하는 메시지는 이 창에서만 보이고, 다시 열면 사라질 수 있습니다.');
+      });
+    return () => {
+      alive = false;
+    };
+  }, [savedStore]);
   const [showSaved, setShowSaved] = React.useState(false);
   const [jumpTo, setJumpTo] = React.useState<{ chatId: string; msgId: string }>();
   const [toast, setToast] = React.useState<string>();
@@ -443,11 +465,20 @@ export function DirectChatView(props: IProps): React.ReactElement {
   );
 
   const isSaved = (m: IChatMsg): boolean => !!chatId && saved.some((x) => x.chatId === chatId && x.msgId === m.id);
-  const storeSaved = (list: ISavedMsg[]): void => {
-    setSaved(list);
-    userSet('savedMsgs', list);
+  /** 저장한 메시지 바꾸기: 화면에 바로 보이고, 본인 OneDrive에 저장(다른 기기에서 바꾼 것과 합침). 공용 폴더에는 쓰지 않는다 */
+  const storeSaved = (fn: (list: ISavedMsg[]) => ISavedMsg[]): void => {
+    setSaved((list) => fn(list));
+    savedStore
+      .update(fn)
+      .then((list) => {
+        setSaved(list);
+        setSavedErr(undefined);
+      })
+      .catch(() =>
+        setSavedErr('저장한 메시지를 내 OneDrive에 저장하지 못했습니다. 이 창에서만 보이고, 다시 열면 사라질 수 있습니다. 잠시 뒤 다시 해 주세요.')
+      );
   };
-  const removeSaved = (s: ISavedMsg): void => storeSaved(saved.filter((x) => !(x.chatId === s.chatId && x.msgId === s.msgId)));
+  const removeSaved = (s: ISavedMsg): void => storeSaved((list) => withoutSaved(list, s.chatId, s.msgId));
 
   const react = (m: IChatMsg, emoji: string): void => {
     if (!chatId) return;
@@ -478,10 +509,11 @@ export function DirectChatView(props: IProps): React.ReactElement {
         .catch(() => showCopy('메시지 링크', url));
     } else if (a === 'save') {
       if (isSaved(m)) {
-        storeSaved(saved.filter((x) => !(x.chatId === chatId && x.msgId === m.id)));
+        storeSaved((list) => withoutSaved(list, chatId, m.id));
         say('저장을 취소했습니다.');
       } else {
-        storeSaved([savedOf(m, chatId, sel.id, sel.name)].concat(saved).slice(0, SAVED_MAX));
+        const s = savedOf(m, chatId, sel.id, sel.name);
+        storeSaved((list) => addSaved(list, s, SAVED_MAX));
         say('🔖 저장했습니다. 왼쪽 위 ‘저장한 메시지’에서 다시 볼 수 있습니다.');
       }
     }
@@ -608,6 +640,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
           🔖 저장한 메시지 ({shownSaved.length})
         </button>
         <div className={styles.dmList}>
+          {showSaved && savedErr && <p className={styles.muted}>⚠️ {savedErr}</p>}
           {showSaved && (
             <SavedList
               items={shownSaved}

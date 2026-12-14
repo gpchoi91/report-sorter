@@ -10,7 +10,7 @@
  */
 import { Graph, IDriveItem, isStatus } from './graph';
 import { IAppData, IAppSettings, IPerson } from './config';
-import { IStoreLocation, readJson, writeJson } from './store';
+import { IJsonTag, IStoreLocation, readJson, readJsonTagged, writeJson, writeJsonIf } from './store';
 import { deptSpaces, lower } from './deptSpace';
 import { isTestEnv } from './env';
 import { htmlEmpty, htmlToText } from './weeklyHtml';
@@ -367,8 +367,17 @@ export async function listWeeks(graph: Graph, loc: IStoreLocation): Promise<stri
     .reverse();
 }
 
+/** 통째로 저장(읽은 뒤 누가 바꿨는지 보지 않음). 화면 저장은 saveEntryIf를 쓴다 */
 export async function saveEntry(graph: Graph, loc: IStoreLocation, e: IWpEntry): Promise<void> {
   await writeJson(graph, loc, entryRel(e.monday, e.deptId), e);
+}
+
+/**
+ * 읽을 때의 판(tag)일 때만 저장한다(tag가 없으면 아직 아무도 안 쓴 부서일 때만).
+ * 그사이 같은 부서를 다른 분(또는 다른 기기)이 저장했으면 StoreConflictError: 앞 사람 내용을 덮지 않는다. 새 판을 돌려준다.
+ */
+export async function saveEntryIf(graph: Graph, loc: IStoreLocation, e: IWpEntry, tag: IJsonTag | undefined): Promise<IJsonTag> {
+  return writeJsonIf(graph, loc, entryRel(e.monday, e.deptId), e, tag);
 }
 
 /**
@@ -394,6 +403,18 @@ export async function readEntry(graph: Graph, data: Pick<IAppData, 'settingsLoc'
   const d = wpDepts(data.settings).find((x) => x.id === deptId);
   const raw = await readJson<unknown>(graph, data.settingsLoc, entryRel(monday, deptId));
   return raw ? cleanEntry(raw, monday, deptId, d ? d.name : deptId) : undefined;
+}
+
+/** 부서 칸을 판(tag)과 함께 읽는다(저장할 때 덮어쓰기를 막으려고). tag가 없으면 아직 아무도 안 쓴 칸 */
+export async function readEntryTagged(
+  graph: Graph,
+  data: Pick<IAppData, 'settingsLoc' | 'settings'>,
+  monday: string,
+  deptId: string
+): Promise<{ entry: IWpEntry | undefined; tag: IJsonTag | undefined }> {
+  const d = wpDepts(data.settings).find((x) => x.id === deptId);
+  const r = await readJsonTagged<unknown>(graph, data.settingsLoc, entryRel(monday, deptId));
+  return { entry: r.value ? cleanEntry(r.value, monday, deptId, d ? d.name : deptId) : undefined, tag: r.tag };
 }
 
 // ---------------------------------------------------------------- Word 저장 위치

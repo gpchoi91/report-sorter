@@ -1,4 +1,4 @@
-import { Graph, isStatus } from './graph';
+import { Graph, IDriveItem, isStatus } from './graph';
 import type { ISavedMsg } from './directChat';
 
 /**
@@ -38,9 +38,131 @@ export async function readJson<T>(graph: Graph, loc: IStoreLocation, rel: string
   }
 }
 
-export async function writeJson(graph: Graph, loc: IStoreLocation, rel: string, obj: unknown): Promise<void> {
+/**
+ * 통째로 덮어쓴다(읽은 뒤 누가 바꿨는지 보지 않음). 여럿이 같이 고치는 파일은 writeJsonIf·updateJson을 쓴다.
+ * opts.tag(또는 tag: undefined로 '없던 파일')를 주면 writeJsonIf와 같다(판이 다르면 StoreConflictError).
+ */
+export async function writeJson(graph: Graph, loc: IStoreLocation, rel: string, obj: unknown, opts?: { tag: IJsonTag | undefined }): Promise<void> {
+  if (opts) {
+    await writeJsonIf(graph, loc, rel, obj, opts.tag);
+    return;
+  }
   if (loc.folderId) await graph.uploadAt(loc.driveId, loc.folderId, rel, toBuf(obj));
   else await graph.upload(loc.driveId, `${loc.path}/${rel}`, toBuf(obj), 'replace');
+}
+
+// ---------------------------------------------------------------- 판(eTag)을 보고 쓰기(덮어쓰기 막기)
+
+/** 읽은 파일의 판. 쓸 때 이 판 그대로일 때만 바꾼다 */
+export interface IJsonTag {
+  itemId: string;
+  eTag: string;
+}
+
+/** 판과 함께 읽은 내용. tag가 없으면 파일이 아직 없음 */
+export interface ITaggedJson<T> {
+  value: T | undefined;
+  tag: IJsonTag | undefined;
+}
+
+/** 읽은 뒤 그사이 다른 사람(또는 다른 기기)이 먼저 저장해서 쓰지 않았다 */
+export class StoreConflictError extends Error {
+  public readonly status: number = 412;
+  public readonly code: string = 'storeConflict';
+  public readonly rel: string;
+  constructor(rel: string) {
+    super('그사이 다른 분이 먼저 저장했습니다. 다시 불러온 뒤 저장해 주세요.');
+    // ES5로 컴파일해도 instanceof가 맞게
+    Object.setPrototypeOf(this, StoreConflictError.prototype);
+    this.name = 'StoreConflictError';
+    this.rel = rel;
+  }
+}
+
+/** 저장 충돌(다른 사람이 먼저 저장)인가 */
+export function isStoreConflict(e: unknown): e is StoreConflictError {
+  return !!e && typeof e === 'object' && (e as { code?: string }).code === 'storeConflict';
+}
+
+async function itemOf(graph: Graph, loc: IStoreLocation, rel: string): Promise<IDriveItem | undefined> {
+  return loc.folderId ? graph.childAt(loc.driveId, loc.folderId, rel) : graph.getItemByPath(loc.driveId, `${loc.path}/${rel}`);
+}
+
+const tagOf = (it: IDriveItem | undefined): IJsonTag | undefined => (it && it.id && it.eTag ? { itemId: it.id, eTag: it.eTag } : undefined);
+
+/**
+ * 판(eTag)과 함께 읽는다. 판을 먼저 읽고 내용을 읽으므로, 그 사이에 바뀌면 판이 옛것이 되어 다음 쓰기가 충돌로 멈춘다(덮어쓰지 않음).
+ */
+export async function readJsonTagged<T>(graph: Graph, loc: IStoreLocation, rel: string): Promise<ITaggedJson<T>> {
+  const it = await itemOf(graph, loc, rel);
+  if (!it) return { value: undefined, tag: undefined };
+  let buf: unknown;
+  try {
+    buf = await graph.call<unknown>('GET', `/drives/${loc.driveId}/items/${it.id}/content`, undefined, undefined, undefined, true);
+  } catch (e) {
+    // 판을 읽은 뒤 지워졌다: 없는 파일
+    if (isStatus(e, 404)) return { value: undefined, tag: undefined };
+    throw e;
+  }
+  let value: T | undefined;
+  if (buf instanceof ArrayBuffer) {
+    const text = new TextDecoder('utf-8').decode(buf).trim();
+    value = (text ? JSON.parse(text) : undefined) as T | undefined;
+  } else value = buf as T;
+  return { value, tag: tagOf(it) || { itemId: it.id, eTag: '' } };
+}
+
+/**
+ * 읽을 때의 판(tag)일 때만 쓴다. tag가 없으면 '없던 파일'일 때만 만든다.
+ * 그사이 누가 바꿨거나(412)·지웠거나(404)·먼저 만들었으면(409) StoreConflictError. 쓴 뒤의 새 판을 돌려준다.
+ */
+export async function writeJsonIf(graph: Graph, loc: IStoreLocation, rel: string, obj: unknown, tag: IJsonTag | undefined): Promise<IJsonTag> {
+  const buf = toBuf(obj);
+  let it: IDriveItem | undefined;
+  try {
+    if (tag) {
+      // 판을 모르면(읽을 때 eTag가 없었음) 조건 없이 쓸 수밖에 없다: 빈 판은 보내지 않는다
+      it = await graph.replaceContent(loc.driveId, tag.itemId, buf, tag.eTag || undefined);
+    } else if (loc.folderId) it = await graph.uploadIn(loc.driveId, loc.folderId, rel, buf, 'fail');
+    else it = await graph.upload(loc.driveId, `${loc.path}/${rel}`, buf, 'fail');
+  } catch (e) {
+    if (!(isStatus(e, 412) || isStatus(e, 409) || (tag && isStatus(e, 404)))) throw e;
+    // 응답만 끊겨 다시 보낸 내 저장이 충돌로 보인 것일 수 있다: 지금 내용이 내가 쓴 것과 같으면 성공
+    const now = await readJsonTagged<unknown>(graph, loc, rel).catch(() => undefined);
+    if (now && now.tag && JSON.stringify(now.value) === JSON.stringify(obj)) return now.tag;
+    throw new StoreConflictError(rel);
+  }
+  const t = tagOf(it);
+  if (t) return t;
+  // 응답에 판이 없으면 한 번 더 읽어 다음 저장에 쓸 판을 얻는다
+  const again = tagOf(await itemOf(graph, loc, rel));
+  return again || { itemId: (it && it.id) || (tag && tag.itemId) || '', eTag: '' };
+}
+
+/**
+ * 최신 내용을 읽어 mutate로 바꾼 뒤 판을 보고 쓴다. 그사이 누가 저장했으면 다시 읽어 mutate를 다시 적용한다.
+ * mutate가 undefined를 돌려주면 쓰지 않는다(바꿀 것 없음). tries번 모두 충돌하면 StoreConflictError.
+ * 쓴(또는 바꿀 것이 없어 그대로인) 내용을 돌려준다.
+ */
+export async function updateJson<T>(
+  graph: Graph,
+  loc: IStoreLocation,
+  rel: string,
+  mutate: (cur: T | undefined) => T | undefined,
+  tries: number = 4
+): Promise<T | undefined> {
+  for (let n = 0; n < Math.max(1, tries); n++) {
+    const cur = await readJsonTagged<T>(graph, loc, rel);
+    const next = mutate(cur.value);
+    if (next === undefined) return cur.value;
+    try {
+      await writeJsonIf(graph, loc, rel, next, cur.tag);
+      return next;
+    } catch (e) {
+      if (!isStoreConflict(e)) throw e;
+    }
+  }
+  throw new StoreConflictError(rel);
 }
 
 // ---------------------------------------------------------------- 선생님 한 분의 설정
@@ -62,7 +184,10 @@ export interface IUserData {
   tileSizePhone?: 'small' | 'large';
   /** 내가 끌어서 정한 처음 화면 타일 순서(관리자 순서 위에 얹음, 없는 기능은 관리자 순서대로 뒤에) */
   myTileOrder?: string[];
-  /** 1:1 대화에서 저장한 메시지(최근 것이 앞) */
+  /**
+   * 옛 자리: 1:1 대화에서 저장한 메시지. 이 파일은 공용 설정 폴더에 있어 다른 선생님도 열 수 있으므로
+   * 지금은 본인 OneDrive 앱 폴더(services/savedMsgs.ts)에 두고, 여기 남은 것은 처음 열 때 옮긴 뒤 지운다. 새로 쓰지 않는다
+   */
   savedMsgs?: ISavedMsg[];
   /** 부서 공간: 부서 id → 부서 공지를 마지막으로 본 때(처음 화면 '새 공지' 표시) */
   deptSeen?: { [id: string]: string };

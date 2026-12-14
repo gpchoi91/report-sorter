@@ -1,9 +1,9 @@
 import * as React from 'react';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { Graph, IDriveItem } from '../services/graph';
+import { Graph, IDriveItem, friendlyError } from '../services/graph';
 import { IAppConfig, IAppData, IAppSettings, saveSettingsAs } from '../services/config';
-import { readJson } from '../services/store';
+import { IJsonTag, isStoreConflict, readJson } from '../services/store';
 import { shortName } from '../services/classify';
 import { isoDate } from '../services/dates';
 import { IStoredCal, hasCalendar, loadCalendarEvents, splitEventNames, storedCalLoader } from '../services/schoolCal';
@@ -38,7 +38,8 @@ import {
   myWriteDepts,
   parseCopilot,
   readEntry,
-  saveEntry,
+  readEntryTagged,
+  saveEntryIf,
   schoolYearOf,
   uploadWord,
   weekDates,
@@ -754,6 +755,14 @@ function Write(p: {
   const dept = p.depts.find((d) => d.id === deptId) || p.depts[0];
   const [entry, setEntry] = React.useState<IWpEntry | undefined | null>(null);
   const [ver, setVer] = React.useState(0);
+  /** 이 부서 칸을 읽지 못했을 때의 안내. 있으면 편집기를 숨기고 저장·지난주·Copilot을 막는다(옛 내용·다른 부서 내용으로 덮어쓰지 않게) */
+  const [loadErr, setLoadErr] = React.useState<string | undefined>();
+  /** '다시 읽기'를 누를 때마다 늘려 다시 읽는다 */
+  const [reload, setReload] = React.useState(0);
+  /** 읽을 때의 파일 판(eTag). 저장할 때 이 판 그대로일 때만 쓴다 */
+  const tagRef = React.useRef<IJsonTag | undefined>();
+  /** 저장하려는데 그사이 다른 분이 먼저 저장했음(누가·언제) */
+  const [conflict, setConflict] = React.useState<{ who?: string; when?: string } | undefined>();
   const [busy, setBusy] = React.useState<string | undefined>();
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string; url?: string } | undefined>();
   const [ai, setAi] = React.useState<{ text: string[] } | undefined>();
@@ -798,11 +807,16 @@ function Write(p: {
   React.useEffect(() => {
     let alive = true;
     setEntry(null);
+    setLoadErr(undefined);
+    setConflict(undefined);
     setMsg(undefined);
     setDayAi(undefined);
-    readEntry(graph, data, monday, dept.id)
-      .then((e) => {
+    tagRef.current = undefined;
+    readEntryTagged(graph, data, monday, dept.id)
+      .then((r) => {
         if (!alive) return;
+        const e = r.entry;
+        tagRef.current = r.tag;
         const cells = e ? e.days.map((c) => c.html).concat(e.note.html) : ['', '', '', '', '', ''];
         cellsRef.current = cells;
         eds.current = [];
@@ -814,16 +828,19 @@ function Write(p: {
       })
       .catch((e) => {
         if (!alive) return;
+        // 앞서 연 부서·주의 내용이 칸에 남아 이 부서 파일로 저장되지 않게 비운다
+        cellsRef.current = ['', '', '', '', '', ''];
+        eds.current = [];
+        setShown([0]);
+        setActive(0);
+        setDirty(false);
         setEntry(undefined);
-        setMsg({
-          ok: false,
-          text: `읽지 못했습니다. ${(e as Error).message || ''}`
-        });
+        setLoadErr(`${dept.name} 계획을 읽지 못해 지금은 쓰거나 저장할 수 없습니다. ${friendlyError(e)}`);
       });
     return () => {
       alive = false;
     };
-  }, [dept.id, monday]);
+  }, [dept.id, monday, reload]);
 
   const cellHtml = (i: number): string => {
     const ed = eds.current[i];
@@ -870,6 +887,7 @@ function Write(p: {
     setDeptId(id);
   };
   const lastWeek = async (): Promise<void> => {
+    if (loadErr || entry === null) return;
     setBusy('지난주 내용을 불러오는 중...');
     setMsg(undefined);
     try {
@@ -951,6 +969,11 @@ function Write(p: {
     setDirty(true);
   };
   const save = async (): Promise<boolean> => {
+    // 읽지 못했거나 읽는 중이면 저장하지 않는다(빈 칸·다른 부서 내용으로 덮어쓰기 방지)
+    if (loadErr || entry === null) {
+      if (loadErr) setMsg({ ok: false, text: '이 부서 계획을 읽지 못해 저장할 수 없습니다. 위의 ‘다시 읽기’를 눌러 주세요.' });
+      return false;
+    }
     const e: IWpEntry = {
       ...current(),
       by: p.myName,
@@ -967,8 +990,11 @@ function Write(p: {
     }
     setBusy('저장하는 중...');
     setMsg(undefined);
+    setConflict(undefined);
     try {
-      await saveEntry(graph, data.settingsLoc, e);
+      // 읽은 뒤 같은 부서를 다른 분이 저장했으면 덮어쓰지 않고 충돌로 멈춘다(저장은 busy로 한 번에 하나라 판이 엇갈리지 않음)
+      // eslint-disable-next-line require-atomic-updates
+      tagRef.current = await saveEntryIf(graph, data.settingsLoc, e, tagRef.current);
       setDirty(false);
       setEntry(e);
       p.onSaved(e);
@@ -998,7 +1024,14 @@ function Write(p: {
       });
       return true;
     } catch (x) {
-      const m = (x as Error).message || String(x);
+      if (isStoreConflict(x)) {
+        // 누가 언제 저장했는지 알려 준다(못 읽어도 충돌 안내는 한다)
+        const latest = await readEntryTagged(graph, data, monday, dept.id).catch(() => undefined);
+        const le = latest && latest.entry;
+        setConflict({ who: le && le.by, when: le ? stamp(le) : undefined });
+        return false;
+      }
+      const m = friendlyError(x);
       setMsg({
         ok: false,
         text: dirty.current
@@ -1010,6 +1043,26 @@ function Write(p: {
     } finally {
       setBusy(undefined);
     }
+  };
+  /** 충돌 뒤: 내가 쓴 것을 버리고 다른 분이 저장한 내용을 다시 읽는다 */
+  const reloadLatest = async (): Promise<void> => {
+    if (dirty.current && !(await confirm('지금 쓴 내용은 사라지고, 다른 분이 저장한 내용을 불러옵니다. 불러올까요?', '불러오기'))) return;
+    setDirty(false);
+    setReload((n) => n + 1);
+  };
+  /** 충돌 뒤: 다른 분이 저장한 내용을 지우고 내 내용으로 저장한다(묻고 나서만) */
+  const overwriteMine = async (): Promise<void> => {
+    if (!(await confirm('다른 분이 저장한 내용은 지워지고 지금 내 내용으로 바뀝니다. 내 내용으로 저장할까요?', '내 내용으로 저장'))) return;
+    setBusy('최신 판을 확인하는 중...');
+    try {
+      tagRef.current = (await readEntryTagged(graph, data, monday, dept.id)).tag;
+    } catch (x) {
+      setBusy(undefined);
+      setMsg({ ok: false, text: `저장하지 못했습니다. ${friendlyError(x)}` });
+      return;
+    }
+    setBusy(undefined);
+    await save();
   };
   selfSave.current = save;
   if (p.saveRef) p.saveRef.current = save;
@@ -1037,10 +1090,17 @@ function Write(p: {
           <b>{dept.name}</b>
         )}
         <span className={styles.muted}>
-          <b>{dept.name}</b> 계획을 쓰는 중 · {entry ? `마지막 저장: ${stamp(entry)}` : entry === undefined ? '이 주에 아직 안 썼습니다' : ''}
+          <b>{dept.name}</b> 계획을 쓰는 중 · {loadErr ? '읽지 못함' : entry ? `마지막 저장: ${stamp(entry)}` : entry === undefined ? '이 주에 아직 안 썼습니다' : ''}
         </span>
       </div>
-      {entry === null ? (
+      {loadErr ? (
+        <MessageBar messageBarType={MessageBarType.error} isMultiline>
+          {loadErr}{' '}
+          <button type="button" className={styles.linkBtn} onClick={() => setReload((n) => n + 1)}>
+            다시 읽기
+          </button>
+        </MessageBar>
+      ) : entry === null ? (
         <Spinner size={SpinnerSize.medium} label="불러오는 중..." />
       ) : (
         <div key={`${dept.id}-${ver}`} className={styles.wpWriteCard}>
@@ -1174,17 +1234,29 @@ function Write(p: {
         />
       )}
       <div className={styles.wpWriteBtns}>
-        <button type="button" className={styles.folderBtn} onClick={() => setAiAsk({ i: -1, req: lastReq.current })} disabled={!!busy || entry === null}>
+        <button type="button" className={styles.folderBtn} onClick={() => setAiAsk({ i: -1, req: lastReq.current })} disabled={!!busy || entry === null || !!loadErr}>
           한 주 전체 Copilot으로 다듬기
         </button>
-        <button type="button" className={styles.folderBtn} onClick={lastWeek} disabled={!!busy || entry === null}>
+        <button type="button" className={styles.folderBtn} onClick={lastWeek} disabled={!!busy || entry === null || !!loadErr}>
           지난주 내용 불러오기
         </button>
-        <button type="button" className={`${styles.folderBtn} ${styles.wpPrimary}`} onClick={save} disabled={!!busy || entry === null}>
+        <button type="button" className={`${styles.folderBtn} ${styles.wpPrimary}`} onClick={save} disabled={!!busy || entry === null || !!loadErr}>
           저장하고 Word에 반영
         </button>
       </div>
       {busy && <Spinner size={SpinnerSize.small} label={busy} labelPosition="right" />}
+      {conflict && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          그사이 {conflict.who ? `${conflict.who} 선생님이` : '다른 분이'} 이 부서 계획을 먼저 저장했습니다{conflict.when ? `(${conflict.when})` : ''}. 내가 쓴 내용은 아직 저장하지
+          않았습니다. 다른 분 내용을 불러와 다시 쓰거나, 꼭 필요하면 내 내용으로 저장하세요.{' '}
+          <button type="button" className={styles.linkBtn} disabled={!!busy} onClick={() => reloadLatest().catch(() => undefined)}>
+            다시 불러오기
+          </button>{' '}
+          <button type="button" className={styles.linkBtn} disabled={!!busy} onClick={() => overwriteMine().catch(() => undefined)}>
+            내 내용으로 저장
+          </button>
+        </MessageBar>
+      )}
       {msg && (
         <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.warning} isMultiline>
           {msg.text}{' '}
