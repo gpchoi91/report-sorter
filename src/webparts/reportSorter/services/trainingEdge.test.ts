@@ -21,7 +21,10 @@ import {
   statusOf,
   subFile,
   trainingFolderPath,
-  trainingHtml
+  trainingHtml,
+  submitOpen,
+  NOT_STARTED_MSG,
+  WITHDRAW_AFTER_OK_MSG
 } from './training';
 import { TrainingReminders } from './trainingRemind';
 import { currentSchoolYear } from './classify';
@@ -909,5 +912,50 @@ describe('3회차 검토', () => {
     await store.create(T({ id: 'now', year: 2026, end: '2026-04-01', title: '올해 연수' }));
     const r = await store.listOpen(2026);
     expect(r.items.map((x) => x.t.id).sort()).toEqual(['feb', 'now']);
+  });
+});
+
+describe('2회차 g4: 시작 전 제출·바꿔 내기·확인 뒤 취소', () => {
+  const made = async (o: Partial<ITraining> = {}): Promise<{ g: G; store: TrainingStore; t: ITraining; folder: string }> => {
+    const { g, store } = setup();
+    const c = await store.create(T(o));
+    return { g, store, t: c.t, folder: c.t.folderId as string };
+  };
+
+  it('U-24 시작일 전에는 저장소도 제출을 막는다(시작일을 비운 연수는 미리 낼 수 있음)', async () => {
+    expect(submitOpen({ start: '2099-03-02' }, '2026-12-10')).toBe(false);
+    expect(submitOpen({ start: '' }, '2026-12-10')).toBe(true);
+    const { g, store, t, folder } = await made({ start: '2099-03-02', end: '2099-03-20' });
+    await expect(store.submit(t, ME, [{ name: 'a.pdf', data: buf('a') }], 'replace')).rejects.toThrow(NOT_STARTED_MSG(t));
+    expect(certNames(g, folder)).toEqual([]);
+  });
+
+  it('U-26 바꿔 내기 중 실패하면 옛 연수증·기록이 그대로 남는다', async () => {
+    const { g, store, t, folder } = await made();
+    await store.submit(t, ME, [{ name: 'a.pdf', data: buf('OLD') }], 'replace');
+    const old = `${folder}/${certFileName(ME.label, t.title, 'pdf', 0)}`;
+    // 두 번째 파일을 올리다 실패
+    g.hook = (op, id) => (op === 'upload' && id.indexOf('_3.') >= 0 ? err(500) : undefined);
+    await expect(store.submit(t, ME, [{ name: 'b.pdf', data: buf('N1') }, { name: 'c.pdf', data: buf('N2') }], 'replace')).rejects.toBeTruthy();
+    expect(certNames(g, folder)).toEqual([old.slice(folder.length + 1)]);
+    expect(new TD().decode(g.files[old].data)).toBe('OLD');
+    g.hook = undefined;
+    // 성공하면 옛 파일을 지우고 이름 규칙대로 되돌린다
+    const r = await store.submit(t, ME, [{ name: 'b.pdf', data: buf('NEW') }], 'replace');
+    expect(r.sub.files.map((f) => f.name)).toEqual([certFileName(ME.label, t.title, 'pdf', 0)]);
+    expect(new TD().decode(g.files[old].data)).toBe('NEW');
+  });
+
+  it('U-27 담당자가 확인한 연수증은 취소할 수 없다', async () => {
+    const { store, t } = await made();
+    await store.submit(t, ME, [{ name: 'a.pdf', data: buf('a') }], 'replace');
+    await store.review(t, ME.email, 'ok', '담당', '', undefined, { email: 'm@x.kr', role: 'manager' });
+    await expect(store.withdraw(t, ME.email)).rejects.toThrow(WITHDRAW_AFTER_OK_MSG);
+  });
+
+  it('U-29 자기 연수증은 스스로 확인할 수 없다', async () => {
+    const { store, t } = await made();
+    await store.submit(t, ME, [{ name: 'a.pdf', data: buf('a') }], 'replace');
+    await expect(store.review(t, ME.email, 'ok', '나', '', undefined, { email: ME.email, role: 'manager' })).rejects.toThrow();
   });
 });

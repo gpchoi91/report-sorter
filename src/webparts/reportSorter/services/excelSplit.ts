@@ -315,7 +315,9 @@ function rowStudent(
     texts.push(cellText(c.value));
   });
   const all = texts.join(' | ');
-  const refs = findStudentRefs(all);
+  // 띄어쓰기 구분·5자리 숫자(금액 등)로만 잡힌 학번은 명단에 있을 때만(U-20). 명단이 비었으면 예전처럼
+  const weak = new Set<string>();
+  const refs = findStudentRefs(all, weak).filter((x) => !roster.length || !weak.has(`${x.grade}-${x.cls}-${x.num}`) || lookupStudent(roster, x).known);
   const classes = new Set(refs.map((x) => classKey(x.grade, x.cls)));
   if (refs.length && classes.size === 1) {
     return { row: r, grade: refs[0].grade, cls: refs[0].cls, student: lookup(roster, refs[0]) };
@@ -563,11 +565,14 @@ export const LINK_TEXT = '파일 열기';
 export function hyperlinkFormula(url: string): string | undefined {
   if (!/^https?:\/\//.test(url)) return undefined;
   let u = url;
-  try {
-    u = decodeURI(url).replace(/ /g, '%20');
-  } catch {
-    /* 그대로 */
-  }
+  // 한글 등(UTF-8 여러 바이트)만 풀고 %25·%20 같은 ASCII 표기는 그대로 둔다(U-21: 이름에 %가 든 파일 링크가 깨지지 않게)
+  u = url.replace(/(?:%[C-F][0-9A-F](?:%[89AB][0-9A-F]){1,3})+/gi, (m) => {
+    try {
+      return decodeURIComponent(m);
+    } catch {
+      return m;
+    }
+  });
   if (u.length > 255) u = url;
   if (u.length > 255) return undefined;
   return `=HYPERLINK("${u.replace(/"/g, '""')}","${LINK_TEXT}")`;

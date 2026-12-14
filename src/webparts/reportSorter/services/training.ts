@@ -277,6 +277,12 @@ export function reviewsToCheck(s: ITrainState, reviewers: string[] | undefined):
 }
 
 /** 본인 연수증은 본인이 확인하지 못함(U-29) */
+/** 시작일 전 제출(U-24) */
+export const NOT_STARTED_MSG = (t: Pick<ITraining, 'start' | 'year'>): string =>
+  `아직 시작하지 않은 연수라 낼 수 없습니다(${t.start ? `${dueLabel(t.start)}부터` : `${t.year}학년도 3월 1일부터`}).`;
+/** 확인 뒤 제출 취소(U-27) */
+export const WITHDRAW_AFTER_OK_MSG = '담당자가 확인을 마친 연수증은 취소할 수 없습니다. 바꿔야 하면 새로 내거나 담당자에게 문의해 주세요.';
+
 export const SELF_REVIEW_MSG = '본인 연수증은 본인이 확인할 수 없습니다. 다른 담당자나 관리자에게 확인을 부탁해 주세요.';
 
 export type CertStatus = 'exempt' | 'missing' | 'submitted' | 'ok' | 'redo';
@@ -418,6 +424,14 @@ export function yearChoices(thisYear: number, existing: number[]): number[] {
 export function startedBy(t: Pick<ITraining, 'start'> & { year?: number }, today: string): boolean {
   const from = t.start || (typeof t.year === 'number' && isFinite(t.year) ? `${t.year}-03-01` : '');
   return !from || from <= today;
+}
+
+/**
+ * 낼 수 있는 날인가(U-24): 담당자가 적은 시작일 전에는 못 낸다.
+ * 시작일을 비운 다음 학년도 연수는 미리 낼 수 있게 둔다(학년도 3월 1일로 막지 않음. 셈·알림은 startedBy)
+ */
+export function submitOpen(t: Pick<ITraining, 'start'>, today: string): boolean {
+  return !t.start || t.start <= today;
 }
 
 /** 마감일이 그 학년도(3월 1일 ~ 다음 해 2월 말) 밖인지 */
@@ -952,6 +966,8 @@ export class TrainingStore {
     const fresh = await this.reload(t);
     if (!fresh) throw goneError();
     if (fresh.t.closed) throw new Error('담당자가 마감한 연수라 더는 낼 수 없습니다. 담당자에게 문의해 주세요.');
+    // 시작일 전에는 낼 수 없다(U-24: 화면과 같은 규칙)
+    if (!submitOpen(fresh.t, isoDate())) throw new Error(NOT_STARTED_MSG(fresh.t));
     // 예전 기록을 읽지 못했는데 없는 것으로 치면, 붙이기에서 낸 파일이 기록에서 빠지고 바꿔 내기에서 옛 파일이 남는다
     const prev = await this.mySubmissionSafe(t, me.email);
     const folder = await this.ensureCertFolder(fresh.t);
@@ -961,11 +977,13 @@ export class TrainingStore {
     }
     const keep = mode === 'add' && prev ? prev.files.slice() : [];
     if (keep.length + files.length > CERT_FILES_MAX) throw new Error(`연수증은 한 연수에 ${CERT_FILES_MAX}개까지 낼 수 있습니다. 낸 파일을 지우고 새로 내 주세요.`);
-    // 내가 예전에 낸 파일 이름(이 이름만 바꿔 쓸 수 있다. 다른 분 파일은 같은 이름이어도 덮어쓰지 않음)
-    const mine = mode === 'replace' && prev ? prev.files.map((f) => f.name.toLowerCase()) : [];
+    // 예전 파일은 덮어쓰지 않고 새 이름으로 올린 뒤, 기록까지 쓰고 나서 지운다(U-26: 중간에 실패해도 옛 연수증이 남게)
+    const mine: string[] = [];
     const used = keep.map((f) => f.name.toLowerCase());
     const out: ICertFile[] = keep.slice();
     const added: string[] = [];
+    // 올릴 때 이미 있던 이름(다른 분 파일·내 옛 파일). 옛 파일을 지운 뒤 이름을 되돌릴 때 건너뛴다
+    const taken: string[] = [];
     let i = 0;
     try {
       for (const f of files) {
@@ -984,8 +1002,9 @@ export class TrainingStore {
             used.push(name.toLowerCase());
             if (!own) added.push(it.id);
           } catch (e) {
-            // 같은 이름 파일이 이미 있음(같은 이름 선생님, 직접 넣은 파일) → 다음 번호
+            // 같은 이름 파일이 이미 있음(같은 이름 선생님, 직접 넣은 파일, 바꿔 내기 전 내 옛 파일) → 다음 번호
             if (!isStatus(e, 409)) throw e;
+            taken.push(name.toLowerCase());
           }
         }
         if (!it) throw new Error('같은 이름 파일이 너무 많아 올리지 못했습니다. 담당자에게 문의해 주세요.');
@@ -1009,11 +1028,54 @@ export class TrainingStore {
     // 이번에 쓰지 않은 예전 파일 지우기(같은 이름으로 바꿔 쓴 것은 그대로)
     if (mode === 'replace' && prev) {
       const ids = out.map((x) => x.id);
-      for (const old of prev.files) if (ids.indexOf(old.id) < 0) await this.deleteCert(old.id).catch(() => undefined);
+      const gone: string[] = [];
+      for (const old of prev.files)
+        if (ids.indexOf(old.id) < 0)
+          try {
+            await this.deleteCert(old.id);
+            gone.push(old.name.toLowerCase());
+          } catch {
+            // 못 지운 옛 파일은 그대로 둔다(이름도 그대로 막혀 있음)
+          }
+      // 옛 파일 때문에 '_2' 같은 새 이름으로 올렸으면, 옛 파일을 지운 뒤 이름 규칙대로 되돌린다(못 바꾸면 새 이름 그대로)
+      const tidy = gone.length ? await this.tidyCertNames(out, me.label, fresh.t.title, taken.filter((n) => gone.indexOf(n) < 0)) : undefined;
+      if (tidy) {
+        out.splice(0, out.length, ...tidy);
+        await writeJson(this.graph, this.loc, `${this.yearDir(t.year)}/${t.id}/${subFile(me.email)}`, sub).catch(() => undefined);
+      }
     }
     this.drop(t.year);
     const after = (await this.reload(t).catch(() => undefined)) || fresh;
     return { state: after, sub };
+  }
+
+  /**
+   * 바꿔 내기에서 옛 파일을 피해 붙은 번호를 앞 번호로 되돌린다(U-26). 하나라도 바꿨으면 바뀐 목록, 아니면 undefined.
+   * 다른 분 파일 이름(taken)·이번 파일끼리 겹치는 이름은 건너뛰고, 그 이름이 그사이 생겼으면(409) 다음 번호
+   */
+  private async tidyCertNames(files: ICertFile[], label: string, title: string, taken: string[]): Promise<ICertFile[] | undefined> {
+    const res: ICertFile[] = files.slice();
+    let changed = false;
+    for (let k = 0; k < res.length; k++) {
+      const f = res[k];
+      const ext = extOf(f.name);
+      for (let idx = k; idx < k + 30; idx++) {
+        const name = certFileName(label, title, ext, idx);
+        const low = name.toLowerCase();
+        if (low === f.name.toLowerCase()) break;
+        if (taken.indexOf(low) >= 0 || res.some((o) => o.name.toLowerCase() === low)) continue;
+        const it = await this.graph
+          .call<IDriveItem>('PATCH', `/drives/${this.certDriveId}/items/${f.id}`, { name, '@microsoft.graph.conflictBehavior': 'fail' })
+          .catch((e) => (isStatus(e, 409) ? 'taken' : undefined));
+        if (it === 'taken') continue;
+        if (it && it.name === name) {
+          res.splice(k, 1, { ...f, id: it.id || f.id, name });
+          changed = true;
+        }
+        break;
+      }
+    }
+    return changed ? res : undefined;
   }
 
   /** 제출 취소: 파일과 기록을 지운다. 지우지 못한 파일이 있으면 그 파일만 기록에 남기고 알린다 */
@@ -1021,6 +1083,8 @@ export class TrainingStore {
     const fresh = await this.reload(t);
     if (!fresh) throw goneError();
     if (fresh.t.closed) throw new Error('담당자가 마감한 연수라 취소할 수 없습니다. 담당자에게 문의해 주세요.');
+    // 담당자가 확인을 마친 제출은 취소할 수 없다(U-27: 담당자 모르게 확인 완료 기록이 사라지지 않게)
+    if (statusOf(fresh, email) === 'ok') throw new Error(WITHDRAW_AFTER_OK_MSG);
     const prev = await this.mySubmissionSafe(t, email);
     const left: ICertFile[] = [];
     if (prev)

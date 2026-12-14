@@ -4,6 +4,7 @@ import styles from './ReportSorter.module.scss';
 import { IMyClassCtx } from './MyClassView';
 import { isActive } from '../services/myClass';
 import { useConfirm } from './Confirm';
+import { useLeaveGuard } from './useLeaveGuard';
 import { audit } from '../services/audit';
 import { isTestEnv } from '../services/env';
 import { IResetResult, checkPassword, resetPasswords } from '../services/classPassword';
@@ -15,7 +16,9 @@ import { IResetResult, checkPassword, resetPasswords } from '../services/classPa
 export function MyClassPassword({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
   const { graph, hr } = ctx;
   const list = ctx.students.filter((s) => isActive(s));
-  const withMail = list.filter((s) => !!s.email && s.email.indexOf('@') > 0);
+  // 명단에 계정이 없어 이름으로 찾아 붙인 계정(acctFound)은 다른 학생 계정일 수 있어 비밀번호 바꾸기에서 뺀다(C-6)
+  const withMail = list.filter((s) => !!s.email && s.email.indexOf('@') > 0 && !(s as { acctFound?: boolean }).acctFound);
+  const guessed = list.filter((s) => !!(s as { acctFound?: boolean }).acctFound);
   const [pick, setPick] = React.useState<{ [id: string]: boolean }>({});
   const [pw, setPw] = React.useState('');
   const [show, setShow] = React.useState(false);
@@ -23,6 +26,8 @@ export function MyClassPassword({ ctx }: { ctx: IMyClassCtx }): React.ReactEleme
   const [busy, setBusy] = React.useState<string | undefined>();
   const [results, setResults] = React.useState<IResetResult[] | undefined>();
   const [ask, askEl] = useConfirm();
+  // 바꾸는 동안 창을 닫으려 하면 한 번 묻는다(C-8)
+  useLeaveGuard(!!busy);
   /** 확인창이 떠 있는 동안 두 번 누르기 막기 */
   const inFlight = React.useRef(false);
   const [asking, setAsking] = React.useState(false);
@@ -81,7 +86,7 @@ export function MyClassPassword({ ctx }: { ctx: IMyClassCtx }): React.ReactEleme
 
   const failed = (results || []).filter((r) => !r.ok);
   const okCount = (results || []).filter((r) => r.ok).length;
-  const noMail = list.length - withMail.length;
+  const noMail = list.length - withMail.length - guessed.length;
 
   return (
     <div>
@@ -150,6 +155,11 @@ export function MyClassPassword({ ctx }: { ctx: IMyClassCtx }): React.ReactEleme
           );
         })}
       </div>
+      {guessed.length > 0 && (
+        <p className={styles.muted}>
+          명단에 계정이 없어 이름으로 찾은 학생 {guessed.length}명({guessed.map((s) => s.name).join(', ')})은 다른 학생 계정일 수 있어 여기서 바꾸지 않습니다. 관리자가 학생 명단에 계정을 넣으면 고를 수 있습니다.
+        </p>
+      )}
       {noMail > 0 && <p className={styles.muted}>MS 계정을 찾지 못한 학생 {noMail}명은 바꿀 수 없습니다. 관리자가 계정을 만들면(M365 간편 관리센터 › 학적변동 계정) 여기서 고를 수 있습니다.</p>}
       <div className={styles.row} style={{ marginTop: 8 }}>
         <PrimaryButton

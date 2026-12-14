@@ -20,6 +20,7 @@ export function SetukAskBox(props: { graph: Graph; data: IAppData; myName: strin
   const [msg, setMsg] = React.useState<string | undefined>();
   // 이번에 화면에서 누른 것(목록에서 바로 사라지지 않고 '되돌리기'를 보여 줌)
   const [touched, setTouched] = React.useState<string[]>([]);
+  const [tick, setTick] = React.useState(0);
   React.useEffect(() => {
     let alive = true;
     setErr(undefined);
@@ -30,9 +31,19 @@ export function SetukAskBox(props: { graph: Graph; data: IAppData; myName: strin
     return () => {
       alive = false;
     };
-  }, [graph, data.settingsLoc, email, alt]);
-  // 읽기에 실패하면 칸을 그리지 않는다(부탁이 없는 대부분의 선생님에게 오류가 보이지 않게). 다음에 처음 화면을 열 때 다시 읽음
-  if (err) return null;
+  }, [graph, data.settingsLoc, email, alt, tick]);
+  // 읽기에 실패하면 한 줄로 알리고 다시 읽게 한다(C-16: 부탁을 모른 채 놓치지 않게)
+  if (err)
+    return (
+      <div className={`${styles.section} ${styles.setukAskBox}`} role="region" aria-label="세특 부탁">
+        <p className={styles.muted} style={{ margin: 0 }}>
+          ✍️ 나에게 온 세특 부탁을 불러오지 못했습니다.{' '}
+          <button type="button" className={styles.linkBtn} onClick={() => setTick((n) => n + 1)}>
+            다시 시도
+          </button>
+        </p>
+      </div>
+    );
   if (!items) return null;
   const show = items.filter((x) => !x.doneAt || touched.indexOf(x.id) >= 0);
   // 부탁받은 것이 없으면 칸을 아예 그리지 않는다(대부분의 선생님)

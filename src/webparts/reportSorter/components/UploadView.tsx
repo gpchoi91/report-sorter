@@ -8,7 +8,7 @@ import { appHomonyms, homonymLinks, permissionWho } from '../services/names';
 import { homeroomNotes } from '../services/access';
 import { useSchoolAccounts } from './useSchoolAccounts';
 import { Graph } from '../services/graph';
-import { IHomeroom, IStudent, IStudentRef, classKey, currentSchoolYear, isUsableName, sanitizeName, shortName, toStudentId } from '../services/classify';
+import { IHomeroom, IStudent, IStudentRef, classKey, currentSchoolYear, isUsableName, maskStudents, sanitizeName, shortName, toStudentId } from '../services/classify';
 import {
   IClassResult,
   IPlan,
@@ -283,9 +283,21 @@ function UploadFlow({
 
   const addFiles = (id: number, list: File[]): void => {
     if (!list.length) return;
+    // 같은 경로·크기·고친 때면 같은 파일로 본다(U-9: 다른 폴더의 같은 이름·크기 파일이 말없이 빠지지 않게). 뺀 것은 알린다
+    const key = (f: File): string => `${pathOf(f)}|${f.size}|${f.lastModified || 0}`;
+    const cur = blocks.find((b) => b.id === id);
+    const had = new Set((cur ? cur.files : []).map(key));
+    const dups = list.filter((f, i) => had.has(key(f)) || list.findIndex((g) => key(g) === key(f)) !== i);
+    if (dups.length)
+      setError(`이미 넣은 파일과 같은 파일 ${dups.length}개는 한 번만 넣었습니다: ${dups.slice(0, 3).map(pathOf).join(', ')}${dups.length > 3 ? ' 등' : ''}`);
     update(id, (b) => {
-      const seen = new Set(b.files.map((f) => `${pathOf(f)}|${f.size}`));
-      return { ...b, files: [...b.files, ...list.filter((f) => !seen.has(`${pathOf(f)}|${f.size}`))], plan: undefined };
+      const seen = new Set(b.files.map(key));
+      const add = list.filter((f) => {
+        if (seen.has(key(f))) return false;
+        seen.add(key(f));
+        return true;
+      });
+      return { ...b, files: [...b.files, ...add], plan: undefined };
     });
   };
 
@@ -392,6 +404,18 @@ function UploadFlow({
     const onLog = (t: string, l: string = 'info'): void => setLog((prev) => [...prev, { t, l }]);
     const out: IActResult[] = [];
     let offset = 0;
+    /** 저장을 마친 활동: 담임 알림·올림 기록·감사 기록 */
+    const finish = async (): Promise<void> => {
+      if (notify && out.length) {
+        setBusy('담임 선생님께 알림을 보내는 중...');
+        await notifyTeachers(
+          { graph, homerooms: data.homerooms, me: data.me, note, appLink: featureLink(appLink, 'homeroom'), onLog, ...notifyKnown },
+          out.map((x) => ({ activity: x.activity, meta: x.meta, results: x.results }))
+        );
+      }
+      out.forEach((x) => onSaved(year, x.activity, x.results));
+      out.forEach((x) => audit('upload', '보고서 올림', x.results.length, `${x.activity} (${x.results.length}개 반)`));
+    };
     try {
       for (let k = 0; k < ready.length; k++) {
         const { b, items, missing } = ready[k];
@@ -429,19 +453,20 @@ function UploadFlow({
         );
         out.push({ activity: act, color: ACT_COLORS[blocks.indexOf(b) % ACT_COLORS.length], results: r, backup, meta });
       }
-      if (notify) {
-        setBusy('담임 선생님께 알림을 보내는 중...');
-        await notifyTeachers(
-          { graph, homerooms: data.homerooms, me: data.me, note, appLink: featureLink(appLink, 'homeroom'), onLog, ...notifyKnown },
-          out.map((x) => ({ activity: x.activity, meta: x.meta, results: x.results }))
-        );
-      }
-      out.forEach((x) => onSaved(year, x.activity, x.results));
-      out.forEach((x) => audit('upload', '보고서 올림', x.results.length, `${x.activity} (${x.results.length}개 반)`));
+      await finish();
       setResults(out);
     } catch (e) {
-      setError((e as Error).message);
-      if (out.length) setResults(out);
+      // 중간 활동이 멈춰도 앞서 저장을 마친 활동은 담임 알림·기록을 마친다(U-8)
+      const done = out.length ? ` 앞서 저장을 마친 활동(${out.map((x) => x.activity).join(', ')})은 ${notify ? '담임 알림까지 ' : ''}마쳤습니다.` : '';
+      setError(`${(e as Error).message}${done}`);
+      if (out.length) {
+        try {
+          await finish();
+        } catch (e2) {
+          onLog(`알림을 보내지 못했습니다: ${(e2 as Error).message}`, 'warn');
+        }
+        setResults(out);
+      }
     } finally {
       setBusy(undefined);
       setProgress(undefined);
@@ -655,6 +680,7 @@ function UploadFlow({
             onRemove={() => setBlocks((prev) => prev.filter((x) => x.id !== b.id))}
             onBusy={setBusy}
             onError={setError}
+            roster={data.students}
           />
         ))}
         <div className={styles.row} style={{ alignItems: 'center' }}>
@@ -708,16 +734,17 @@ function UploadFlow({
                 selectedKey={bulkTarget}
                 onChange={(_, o) => o && setBulkTarget(String(o.key))}
                 styles={{ root: { width: 220 } }}
+                disabled={running}
               />
               <PrimaryButton
                 text="옮기기"
-                disabled={!bulkTarget}
+                disabled={!bulkTarget || running}
                 onClick={() => {
                   moveItems(Array.from(selected), bulkTarget as string);
                   setSelected(new Set());
                 }}
               />
-              <DefaultButton text="선택 해제" onClick={() => setSelected(new Set())} />
+              <DefaultButton text="선택 해제" onClick={() => setSelected(new Set())} disabled={running} />
             </div>
           )}
 
@@ -764,6 +791,7 @@ function UploadFlow({
                         selectedKey={sheet.chosenCol || undefined}
                         onChange={(_, o) => o && chooseColumn(b.id, excel.key, sheet.name, Number(o.key))}
                         styles={{ root: { maxWidth: 320, marginTop: 4 } }}
+                        disabled={running || !!busy}
                       />
                     )}
                   </MessageBar>
@@ -779,6 +807,7 @@ function UploadFlow({
                       classOptions={classOptions}
                       onMove={(id, key) => moveItems([id], key)}
                       onRemove={removeItem}
+                      locked={running}
                       isMine={!!g.hr && mine.some((h) => h.grade === g.hr!.grade && h.cls === g.hr!.cls)}
                     />
                   ))}
@@ -870,7 +899,8 @@ function ActivityBlock({
   onClear,
   onRemove,
   onBusy,
-  onError
+  onError,
+  roster
 }: {
   index: number;
   block: IActBlock;
@@ -888,6 +918,8 @@ function ActivityBlock({
   onRemove: () => void;
   onBusy: (s: string | undefined) => void;
   onError: (s: string) => void;
+  /** 학생 명단(Copilot에 보낼 파일 이름에서 학생 이름을 가릴 때) */
+  roster?: IStudent[];
 }): React.ReactElement {
   const [dragOver, setDragOver] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
@@ -952,7 +984,7 @@ function ActivityBlock({
         </MessageBar>
       )}
 
-      <ActivityMeta block={block} onMeta={onMeta} graph={graph} disabled={disabled} />
+      <ActivityMeta block={block} onMeta={onMeta} graph={graph} disabled={disabled} roster={roster} />
 
       <div
         className={`${styles.drop} ${dragOver ? styles.active : ''}`}
@@ -970,8 +1002,13 @@ function ActivityBlock({
           setDragOver(false);
           if (disabled) return;
           onBusy('폴더를 읽는 중...');
-          filesFromDrop(e.dataTransfer)
-            .then((list) => onFiles(list))
+          const failed: string[] = [];
+          filesFromDrop(e.dataTransfer, failed)
+            .then((list) => {
+              onFiles(list);
+              if (failed.length)
+                onError(`읽지 못한 파일·폴더 ${failed.length}개는 빼고 넣었습니다: ${failed.slice(0, 3).join(', ')}${failed.length > 3 ? ' 등' : ''}. 빠진 것은 '파일 고르기'로 다시 넣어 주세요.`);
+            })
             .catch((err: Error) => onError(`폴더를 읽지 못했습니다: ${err.message}`))
             .finally(() => onBusy(undefined));
         }}
@@ -1044,8 +1081,9 @@ function ActivityBlock({
 /** 자주 쓰는 요청 사항(누르면 요청 칸에 덧붙음) */
 const REQ_CHIPS = ['생기부 문체(~함, ~임)로', '3문장 이내로 짧게', '자세하게 5문장 정도', '개조식으로', '탐구 과정을 강조해서', '학생 역량(협업·창의성 등) 중심으로'];
 
-function copilotPrompt(b: IActBlock, request: string): string {
-  const names = b.files.slice(0, 40).map((f) => pathOf(f));
+function copilotPrompt(b: IActBlock, request: string, roster: IStudent[]): string {
+  // 파일 이름의 학생 이름·학번은 가리고 보낸다(U-18)
+  const names = b.files.slice(0, 40).map((f) => maskStudents(pathOf(f), roster));
   const draft = (b.description || '').trim();
   const req = request.trim();
   return [
@@ -1080,12 +1118,14 @@ function ActivityMeta({
   block,
   onMeta,
   graph,
-  disabled
+  disabled,
+  roster
 }: {
   block: IActBlock;
   onMeta: (m: IActivityMeta) => void;
   graph: Graph;
   disabled: boolean;
+  roster?: IStudent[];
 }): React.ReactElement {
   const has = !!(block.description || (block.areas && block.areas.length) || block.remark);
   const [open, setOpen] = React.useState(has);
@@ -1104,7 +1144,7 @@ function ActivityMeta({
     setErr(undefined);
     setAsking(true);
     try {
-      const a = cleanCopilot(await graph.askCopilot(copilotPrompt(block, request)));
+      const a = cleanCopilot(await graph.askCopilot(copilotPrompt(block, request, roster || [])));
       if (!a) throw new Error('Copilot이 빈 답을 보냈습니다.');
       onMeta({ description: a });
     } catch (e) {
@@ -1152,7 +1192,7 @@ function ActivityMeta({
           className={styles.copilotBtn}
           text={asking ? 'Copilot이 쓰는 중...' : block.description && block.description.trim() ? '✨ Copilot으로 다듬기' : '✨ Copilot으로 채우기'}
           disabled={disabled || asking || (!block.name.trim() && !block.files.length)}
-          title="활동명과 파일 이름을 Copilot에 보내 설명 초안을 받습니다"
+          title="활동명과 파일 이름(학생 이름·학번은 가림)을 Copilot에 보내 설명 초안을 받습니다"
           onClick={() => setShowReq(true)}
         />
       </div>
@@ -1449,6 +1489,7 @@ function ClassCard({
   classOptions,
   onMove,
   onRemove,
+  locked,
   isMine
 }: {
   group: IGroup;
@@ -1458,6 +1499,8 @@ function ClassCard({
   classOptions: IDropdownOption[];
   onMove: (id: string, key: string) => void;
   onRemove: (id: string) => void;
+  /** 올리는 중: 고치는 단추를 모두 막는다(U-6: 실행 중 목록이 바뀌어 결과와 화면이 어긋나지 않게) */
+  locked?: boolean;
   isMine: boolean;
 }): React.ReactElement {
   const unassigned = group.key === UNASSIGNED;
@@ -1470,7 +1513,7 @@ function ClassCard({
   return (
     <div className={`${styles.classCard} ${bad ? styles.cardBad : gradeCls}`}>
       <div className={styles.cardHead}>
-        <Checkbox checked={allOn} onChange={(_, c) => onToggleAll(!!c)} ariaLabel={`${group.title} 전체 선택`} />
+        <Checkbox checked={allOn} onChange={(_, c) => onToggleAll(!!c)} ariaLabel={`${group.title} 전체 선택`} disabled={locked} />
         <div style={{ flex: 1, minWidth: 0 }}>
           <strong>{bad ? '⚠️ ' : ''}{group.title}</strong> {group.hr && <span className={styles.muted}>{group.hr.teacherName}</span>}
           {isMine && <span className={styles.tag}>내 반</span>}
@@ -1485,7 +1528,7 @@ function ClassCard({
       {open &&
         group.items.map((i) => (
           <div key={i.id} className={styles.fileRow}>
-            <Checkbox checked={selected.has(i.id)} onChange={(_, c) => onToggle(i.id, !!c)} ariaLabel={i.fileName} />
+            <Checkbox checked={selected.has(i.id)} onChange={(_, c) => onToggle(i.id, !!c)} ariaLabel={i.fileName} disabled={locked} />
             <div className={styles.fileMain}>
               <div className={styles.fileName} title={i.source}>
                 {i.fileName}
@@ -1513,9 +1556,10 @@ function ClassCard({
                 selectedKey={unassigned ? UNASSIGNED : undefined}
                 onChange={(_, o) => o && onMove(i.id, String(o.key))}
                 styles={{ root: { width: 210, maxWidth: '100%' } }}
+                disabled={locked}
               />
             )}
-            <button type="button" className={styles.chipX} title="이번에 올리지 않기" aria-label={`${i.fileName} 빼기`} onClick={() => onRemove(i.id)}>
+            <button type="button" className={styles.chipX} title="이번에 올리지 않기" aria-label={`${i.fileName} 빼기`} disabled={locked} onClick={() => onRemove(i.id)}>
               ✕
             </button>
           </div>
@@ -1536,7 +1580,8 @@ interface IPreviewClass {
 /** 반을 정한 파일에 들어 있는 학생(= 제출) */
 function submittedIds(items: IPlanItem[]): Set<string> {
   const set = new Set<string>();
-  items.forEach((i) => i.grade && i.cls && i.students.forEach((s) => set.add(toStudentId(s))));
+  // 그 반으로 올라가는 파일의 그 반 학생만(저장할 때 runPlan과 같은 규칙)
+  items.forEach((i) => i.grade && i.cls && i.students.forEach((s) => s.grade === i.grade && s.cls === i.cls && set.add(toStudentId(s))));
   return set;
 }
 

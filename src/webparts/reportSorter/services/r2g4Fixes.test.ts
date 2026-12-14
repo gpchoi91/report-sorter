@@ -18,10 +18,16 @@ import { ITrainState, ITraining, SELF_REVIEW_MSG, TrainingStore, reviewKey, revi
 import { EXPORT_HOMONYM_MSG, exportScope } from './studentExport';
 import { DEFAULT_CONFIG, IAppConfig, IAppData } from './config';
 import { IMyName } from './names';
-import { IHomeroom, IStudent } from './classify';
-import { IPlanItem, moveItemToClass, runPlan } from './processor';
+import { IHomeroom, IStudent, classifyPath, maskStudents } from './classify';
+import { IClassResult, IPlanItem, NOTIFY_NO_HOMEROOM_MSG, moveItemToClass, notifyTeachers, runPlan } from './processor';
 import { ZIP_MAX_FILES, ZipLimitError, expandZip, loadJSZip, uniqueZipPaths } from './zip';
 import { Graph, IDriveItem } from './graph';
+import { hyperlinkFormula } from './excelSplit';
+import { syncDutyRows } from './deptSpace';
+import { pickClassFolder } from './classFolder';
+import { inTeamsDesktop } from './download';
+import { askYearOf } from './setukAsk';
+import { filesFromDrop } from '../components/folderPick';
 
 const g0 = global as unknown as { TextEncoder?: unknown; TextDecoder?: unknown };
 if (!g0.TextEncoder) g0.TextEncoder = NodeTextEncoder;
@@ -409,5 +415,104 @@ describe('U-5·U-22 zip 한도와 같은 경로', () => {
     const data = await z.generateAsync({ type: 'arraybuffer' });
     await expect(expandZip('많음.zip', data)).rejects.toBeInstanceOf(ZipLimitError);
     await expect(expandZip('많음.zip', data)).rejects.toThrow(/나눠서 압축/);
+  });
+});
+
+// ---------------------------------------------------------------- 2회차 중간 줄(area-1·area-3)
+
+
+describe('U-10 띄어쓰기·5자리 숫자는 명단에 있을 때만 학번', () => {
+  const roster: IStudent[] = [{ grade: 1, cls: 2, num: 3, name: '가학생' }];
+  it('명단에 없는 5자리 숫자(금액 등)·띄어 쓴 숫자는 학생으로 보지 않는다', () => {
+    expect(classifyPath('회비 30520원 영수증.pdf', roster).reason).toBe('none');
+    expect(classifyPath('1 2 9 보고서.hwp', roster).reason).toBe('none');
+    expect(classifyPath('보고서 30520.hwp', roster).reason).toBe('none');
+    expect(classifyPath('30520원.pdf', roster).reason).toBe('none');
+  });
+  it('이름 맨 앞 5자리·Forms 계정 모양은 명단 밖이어도 학번(확인 표시)', () => {
+    expect(classifyPath('10120 전학생.hwp', roster).reason).toBe('id-unknown');
+    expect(classifyPath('과제/10120_보고서.hwp', roster).reason).toBe('id-unknown');
+    expect(classifyPath('26_10120@school.kr 보고서.hwp', roster).reason).toBe('id-unknown');
+  });
+  it('명단에 있으면 그대로, 하이픈 구분은 명단 밖이어도 학번', () => {
+    expect(classifyPath('10203 보고서.hwp', roster)).toMatchObject({ reason: 'id', grade: 1, cls: 2 });
+    expect(classifyPath('1-2-9 보고서.hwp', roster).reason).toBe('id-unknown');
+  });
+});
+
+describe('U-18 Copilot에 보내는 글에서 학생 가리기', () => {
+  it('학번·이름을 가린다', () => {
+    const out = maskStudents('10415 가학생 보고서.hwp, 1-4-15_가학생.pdf, 1학년 4반 15번 가학생', [{ name: '가학생' }]);
+    expect(out).not.toMatch(/10415|가학생|1-4-15|15번/);
+    expect(out).toContain('보고서.hwp');
+  });
+});
+
+describe('U-21 링크 수식에서 %25를 풀지 않는다', () => {
+  it('한글만 풀고 %25는 그대로', () => {
+    const f = hyperlinkFormula('https://x.test/a/%EA%B0%80%2550.pdf')!;
+    expect(f).toContain('/a/가%2550.pdf');
+  });
+});
+
+describe('U-34 이메일 없는 같은 이름 두 분은 줄 두 개', () => {
+  it('합치지 않는다', () => {
+    const rows = syncDutyRows([{ id: 'r1', name: '가선생', work: '교무' }], [
+      { name: '가선생', email: '' },
+      { name: '가선생', email: '' }
+    ] as never);
+    expect(rows).toHaveLength(2);
+    expect(syncDutyRows(rows, [{ name: '가선생', email: '' }, { name: '가선생', email: '' }] as never)).toHaveLength(2);
+  });
+});
+
+describe('U-14 같은 반 폴더가 여럿이면 가장 나중에 만든 것', () => {
+  it('만든 때가 있으면 그것으로, 없으면 이름순', () => {
+    const hr = { grade: 1, cls: 4, teacherName: '새담임' };
+    const names = ['104(가옛날)', '104(하옛날)'];
+    expect(pickClassFolder(names, hr, true)).toBe('104(하옛날)');
+    expect(pickClassFolder(names, hr, true, { '104(가옛날)': '2026-09-01T00:00:00Z', '104(하옛날)': '2026-03-01T00:00:00Z' })).toBe('104(가옛날)');
+  });
+});
+
+describe('U-12 담임 명단에 없는 반은 결과에 남긴다', () => {
+  it('말없이 넘기지 않는다', async () => {
+    const r: IClassResult = { grade: 3, cls: 9, uploaded: 1, students: [], notified: false, errors: [] };
+    await notifyTeachers({ graph: {} as Graph, homerooms: hrs, me: { id: 'm', displayName: '나', userPrincipalName: 'me@x' }, onLog: () => undefined }, [{ activity: '독서', results: [r] }]);
+    expect(r.errors).toEqual([NOTIFY_NO_HOMEROOM_MSG]);
+  });
+});
+
+describe('U-23 Teams 데스크톱 알아보기', () => {
+  it('Teams/ 가 들어 있으면', () => {
+    expect(inTeamsDesktop('Mozilla/5.0 (Windows NT 10.0) Teams/24.1 Chrome/120')).toBe(true);
+    expect(inTeamsDesktop('Mozilla/5.0 (Windows NT 10.0) Chrome/120 Safari/537.36')).toBe(false);
+  });
+});
+
+describe('C-9 세특 부탁 학년도는 적어 둔 명단 학년도', () => {
+  it('2월에 만든 부탁도 year가 있으면 그 학년도', () => {
+    const id = '20270210-090000-10101-abcd';
+    expect(askYearOf({ id, year: 2027 })).toBe(2027);
+  });
+});
+
+describe('U-16 끌어 놓기: 폴더 항목을 못 얻은 것은 파일로, 못 읽은 폴더는 알림', () => {
+  it('섞여도 빠지지 않는다', async () => {
+    const f1 = { name: 'a.hwp' } as File;
+    const f2 = { name: 'b.hwp' } as File;
+    const badDir = { isFile: false, isDirectory: true, name: 'd', fullPath: '/d', createReader: () => ({ readEntries: (_ok: unknown, fail: (e: unknown) => void) => fail(new Error('x')) }) };
+    const dt = {
+      items: [
+        { kind: 'file', webkitGetAsEntry: () => null, getAsFile: () => f1 },
+        { kind: 'file', webkitGetAsEntry: () => ({ isFile: true, isDirectory: false, name: 'b.hwp', fullPath: '/b.hwp', file: (ok: (f: File) => void) => ok(f2) }), getAsFile: () => f2 },
+        { kind: 'file', webkitGetAsEntry: () => badDir, getAsFile: () => null }
+      ],
+      files: []
+    } as unknown as DataTransfer;
+    const failed: string[] = [];
+    const out = await filesFromDrop(dt, failed);
+    expect(out.map((f) => f.name)).toEqual(['a.hwp', 'b.hwp']);
+    expect(failed).toEqual(['d/']);
   });
 });

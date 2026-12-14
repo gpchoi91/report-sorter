@@ -465,7 +465,8 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
         return { path: f.name, data };
       });
       setStep({ text: 'zip으로 묶는 중...' });
-      saveBlob(await buildZip(out), `${safeFileName(`${t.year}학년도 ${t.deptName} ${t.no}. ${t.title} 연수증`)}.zip`);
+      const hint = saveBlob(await buildZip(out), `${safeFileName(`${t.year}학년도 ${t.deptName} ${t.no}. ${t.title} 연수증`)}.zip`);
+      if (hint) setMsg({ ok: false, text: hint });
       audit('training', '연수증 zip 받음', out.length, t.title.slice(0, 40));
     } catch (e) {
       fail(e);

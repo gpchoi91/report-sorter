@@ -311,7 +311,8 @@ describe('U-2 참여기록에 줄을 더할 때 수식이 되지 않게', () => 
       onLog: () => undefined
     });
     const row = added[0][0];
-    expect(row[5]).toBe("'=1+2.hwp");
+    // U-11(2회차): 파일 이름에 학번·이름이 없으면 _학번이 붙는다
+    expect(row[5]).toBe("'=1+2_10101.hwp");
     expect(row[2]).toBe("'+활동");
     expect(row[7]).toBe("'-설명");
     expect(row[9]).toBe("'@비고");

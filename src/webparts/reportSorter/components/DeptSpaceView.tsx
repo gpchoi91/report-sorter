@@ -3,7 +3,7 @@ import { Checkbox, DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spi
 import styles from './ReportSorter.module.scss';
 import { IAppData } from '../services/config';
 import { Graph } from '../services/graph';
-import { readText, userGet, userSet, writeJson } from '../services/store';
+import { IJsonTag, StoreConflictError, readJsonTagged, readText, userGet, userSet, writeJson, writeJsonIf } from '../services/store';
 import { shortName } from '../services/classify';
 import { isoDate, shortStamp } from '../services/dates';
 import { audit } from '../services/audit';
@@ -83,6 +83,19 @@ async function readDept(graph: Graph, data: IAppData, id: string): Promise<{ doc
   }
 }
 
+/** 판(eTag)과 함께 읽기(저장할 때 그사이 바뀌었으면 덮어쓰지 않게, U-33) */
+async function readDeptTagged(graph: Graph, data: IAppData, id: string): Promise<{ doc?: IDeptData; broken?: string; tag?: IJsonTag }> {
+  let r: { value: unknown; tag: IJsonTag | undefined };
+  try {
+    r = await readJsonTagged<unknown>(graph, data.settingsLoc, deptFile(id));
+  } catch (e) {
+    if (e instanceof SyntaxError) return { broken: '(깨진 파일)' };
+    throw e;
+  }
+  if (r.value === undefined) return { doc: emptyDept(), tag: r.tag };
+  return { doc: cleanDept(r.value as IDeptData), tag: r.tag };
+}
+
 /** 부서 공간: 부서 안 미니 처음 화면 + 부서 공지·업무 분장·자주 쓰는 기능·부서 관리 */
 export function DeptSpaceView(props: IProps): React.ReactElement {
   const { graph, data, dept } = props;
@@ -150,12 +163,13 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
    * 최신 파일을 다시 읽어 바꿀 것만 얹어 저장한다(다른 분이 그사이 올린 것을 지우지 않게).
    * 여러 분이 거의 동시에 저장하면 늦게 쓴 쪽만 남을 수 있어, 쓴 뒤 다시 읽어 내 변경이 들어 있는지 보고 없으면 다시 얹는다(최대 3번).
    */
-  const save: Saver = async (op, done, verify) => {
+  const save: Saver = async (op, done) => {
     setBusy(true);
     setMsg(undefined);
     try {
       for (let attempt = 0; attempt < 3; attempt++) {
-        const r = await readDept(graph, data, dept.id);
+        // 판과 함께 읽고, 그 판일 때만 쓴다. 그사이 다른 분이 저장했으면 다시 읽어 내 변경을 다시 얹는다(U-33)
+        const r = await readDeptTagged(graph, data, dept.id);
         if (r.broken !== undefined) throw new Error('부서 자료 파일이 깨져 있습니다. 부서 공간을 다시 열어 주세요.');
         const out = op(r.doc || emptyDept());
         if (typeof out === 'string') {
@@ -166,21 +180,20 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
           return false;
         }
         const next = applyOp(out, (d) => d, myName);
-        await writeJson(graph, data.settingsLoc, deptFile(dept.id), next);
-        if (!verify) {
-          if (alive.current) setDoc(next);
-          break;
+        try {
+          await writeJsonIf(graph, data.settingsLoc, deptFile(dept.id), next, r.tag);
+        } catch (e) {
+          if (!(e instanceof StoreConflictError)) throw e;
+          if (attempt === 2) {
+            const back = await readDept(graph, data, dept.id).catch(() => undefined);
+            if (alive.current && back && back.doc) setDoc(back.doc);
+            throw new Error('다른 선생님과 동시에 저장되어 반영되지 않았습니다. 지금 내용을 확인하고 다시 눌러 주세요.');
+          }
+          await wait(300 + Math.floor(Math.random() * 500));
+          continue;
         }
-        await wait(400 + Math.floor(Math.random() * 600));
-        const back = await readDept(graph, data, dept.id);
-        if (back.doc && verify(back.doc)) {
-          if (alive.current) setDoc(back.doc);
-          break;
-        }
-        if (attempt === 2) {
-          if (alive.current && back.doc) setDoc(back.doc);
-          throw new Error('다른 선생님과 동시에 저장되어 반영되지 않았습니다. 지금 내용을 확인하고 다시 눌러 주세요.');
-        }
+        if (alive.current) setDoc(next);
+        break;
       }
       audit('dept', `${dept.name}: ${done || '내 업무 확인'}`);
       // 빈 글이면 안내를 띄우지 않는다(내 업무 확인은 위 상자가 바로 바뀜)

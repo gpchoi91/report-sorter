@@ -468,6 +468,9 @@ export interface INotifyOptions {
 /** 같은 이름 선생님이라 누구인지 몰라 담임 알림을 보내지 않을 때 */
 export const NOTIFY_HOMONYM_MSG = '같은 이름 선생님이 있어 누구인지 몰라 보내지 않았습니다(관리 › 같은 이름 선생님에서 계정 연결)';
 
+/** 담임 명단에 없는 반이라 알림을 보내지 못함 */
+export const NOTIFY_NO_HOMEROOM_MSG = '알림 실패: 담임 명단에 없는 반이라 담임에게 알리지 못했습니다';
+
 /** 활동별 저장 결과를 반별로 모아 담임마다 채팅 한 통씩 보낸다. 결과의 notified를 채운다 */
 export async function notifyTeachers(
   o: INotifyOptions,
@@ -490,7 +493,12 @@ export async function notifyTeachers(
     const { grade, cls } = list[0].r;
     const label = `${grade}학년 ${cls}반`;
     const hr = o.homerooms.find((h) => h.grade === grade && h.cls === cls);
-    if (!hr) continue;
+    if (!hr) {
+      // 담임 명단에 없는 반: 말없이 넘기지 않고 결과에 남긴다(U-12)
+      list.forEach((x) => x.r.errors.indexOf(NOTIFY_NO_HOMEROOM_MSG) < 0 && x.r.errors.push(NOTIFY_NO_HOMEROOM_MSG));
+      o.onLog(`${label}: ${NOTIFY_NO_HOMEROOM_MSG}`, 'warn');
+      continue;
+    }
     const mine = (o.myClasses || []).some((h) => h.grade === grade && h.cls === cls);
     if ((hr.teacherEmail && hr.teacherEmail.toLowerCase() === myMail) || mine) {
       list.forEach((x) => (x.r.notified = 'self'));
@@ -915,7 +923,10 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
         // 이름이 늘 같게 정해지므로 다시 올려도 '이름 1', '이름 2'처럼 쌓이지 않는다
         const sid = item.students[0] ? toStudentId(item.students[0]) : '';
         const dupName = (nameCount.get(item.fileName.toLowerCase()) || 0) > 1;
-        let path = fitPath(actPath, item.fileName, MAX_PATH, dupName && sid ? `_${sid}` : '');
+        // 파일 이름에 학번·이름이 없으면 늘 학번을 붙인다(U-11: 함께 올린 파일에 따라 이름이 달라져 다시 올릴 때 같은 파일이 두 번 생기지 않게)
+        const sname = item.students[0] ? String((item.students[0] as IStudent).name || '').trim() : '';
+        const named = !!sid && (item.fileName.indexOf(sid) >= 0 || (!!sname && item.fileName.normalize('NFC').indexOf(sname.normalize('NFC')) >= 0));
+        let path = fitPath(actPath, item.fileName, MAX_PATH, sid && (dupName || !named) ? `_${sid}` : '');
         for (let k = 2; usedPaths.has(path.toLowerCase()); k++) {
           if (k > 200) throw new Error('같은 이름의 파일이 너무 많습니다. 파일 이름을 바꿔 다시 올려 주세요.');
           path = fitPath(actPath, item.fileName, MAX_PATH, `_${sid ? `${sid}_` : ''}${k}`);

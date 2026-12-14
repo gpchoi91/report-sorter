@@ -65,15 +65,17 @@ function normalize(text: string): string {
  *  - 1-4-15, 1_4_15, 1.4.15 (구분자 - _ . 공백. 점은 시각·버전 모양이면 제외)
  *  - 5자리 학번 10415 (앞뒤가 숫자가 아닐 때만. 26_10415@... 처럼 접두가 붙어도 인식)
  */
-export function findStudentRefs(raw: string): IStudentRef[] {
+export function findStudentRefs(raw: string, weakOut?: Set<string>): IStudentRef[] {
   const text = normalize(raw);
   const found: IStudentRef[] = [];
   const seen = new Set<string>();
-  const push = (g: number, c: number, n: number): void => {
+  /** weak: 띄어쓰기 구분('1 2 3')·5자리 숫자(금액 30520 등)처럼 학번이 아닐 수도 있는 모양(U-10) */
+  const push = (g: number, c: number, n: number, weak?: boolean): void => {
     if (!valid(g, c, n)) return;
     const k = `${g}-${c}-${n}`;
     if (seen.has(k)) return;
     seen.add(k);
+    if (weak && weakOut) weakOut.add(k);
     found.push({ grade: g, cls: c, num: n });
   };
 
@@ -86,14 +88,22 @@ export function findStudentRefs(raw: string): IStudentRef[] {
 
   // 2) 구분자 표기: 1-4-15 (앞뒤 숫자 금지, 날짜 2026-12-05 같은 4자리 연도는 제외됨)
   const sep = /(?<!\d)([1-3])[-_ ](\d{1,2})[-_ ](\d{1,2})(?!\d)/g;
-  while ((m = sep.exec(text)) !== null) push(+m[1], +m[2], +m[3]);
+  while ((m = sep.exec(text)) !== null) push(+m[1], +m[2], +m[3], m[0].indexOf(' ') >= 0);
   // 점 표기 1.4.15: 시각('오후 1.05.33')·버전('v1.2.3', '1.2.3.4')과 헷갈리므로 그런 모양은 뺀다
   const dot = /(?<![\dA-Za-z.])(?<!(?:오전|오후|AM|PM|am|pm)\s?)([1-3])\.(\d{1,2})\.(\d{1,2})(?!\d)(?!\.\d)(?!\s?(?:AM|PM|am|pm))/g;
   while ((m = dot.exec(text)) !== null) push(+m[1], +m[2], +m[3]);
 
   // 3) 5자리 학번
   const five = /(?<!\d)([1-3])(\d{2})(\d{2})(?!\d)/g;
-  while ((m = five.exec(text)) !== null) push(+m[1], +m[2], +m[3]);
+  while ((m = five.exec(text)) !== null) {
+    // 파일·폴더 이름 맨 앞('10120 홍길동.hwp')이나 Forms 계정 모양('26_10415@...')이면 학번으로 믿는다(명단에 없으면 id-unknown 확인 표시).
+    // 그 밖의 자리('견적 30520원', '보고서 20513')는 금액·번호일 수 있어 명단에 있을 때만 학생으로 본다(U-10)
+    const before = text.slice(0, m.index);
+    const after = text.slice(m.index + m[0].length);
+    const atStart = /(^|[\/\\])\s*$/.test(before);
+    const unit = /^(원|만|천|개|명|점|쪽|%|건|회|번째|km|kg|m\b)/.test(after);
+    push(+m[1], +m[2], +m[3], unit || !(atStart || after.charAt(0) === '@'));
+  }
 
   return found;
 }
@@ -198,7 +208,9 @@ export function lookupStudent(roster: IStudent[], r: IStudentRef): { student: IS
  * 여러 학생 참조가 있고 반이 서로 다르면 'ambiguous'.
  */
 export function classifyPath(path: string, roster: IStudent[]): IClassifyResult {
-  const refs = findStudentRefs(path);
+  const weak = new Set<string>();
+  // 띄어쓰기 구분·5자리 숫자로만 잡힌 학번은 명단에 있을 때만 학생으로 본다(U-10: '1 2 3', 금액 30520 등). 명단이 비었으면 예전처럼
+  const refs = findStudentRefs(path, weak).filter((r) => !roster.length || !weak.has(`${r.grade}-${r.cls}-${r.num}`) || lookupStudent(roster, r).known);
   if (refs.length > 0) {
     const classes = new Set(refs.map((r) => classKey(r.grade, r.cls)));
     if (classes.size > 1) return { reason: 'ambiguous' };
@@ -294,4 +306,20 @@ export function yearFolderName(year: number): string {
 export function shortName(displayName: string): string {
   const n = (displayName || '').replace(/\s*[([{（].*$/, '').trim();
   return n || (displayName || '').trim();
+}
+
+/**
+ * 밖(Copilot 등)으로 보낼 글에서 학생을 가린다(U-18): 명단에 있는 이름은 '○○', 학번 모양(10415, 1-4-15, 1학년 4반 15번)은 '#####'.
+ * 2글자 이상 이름만 가린다(긴 이름부터)
+ */
+export function maskStudents(text: string, roster: { name: string }[]): string {
+  let out = normalize(text)
+    .replace(/([1-3])\s*학년\s*(\d{1,2})\s*반\s*(\d{1,2})\s*번?/g, '#학년 #반 #번')
+    .replace(/(?<!\d)[1-3][-_. ]\d{1,2}[-_. ]\d{1,2}(?!\d)/g, '#####')
+    .replace(/(?<!\d)[1-3]\d{4}(?!\d)/g, '#####');
+  const names = Array.from(new Set(roster.map((s) => String(s.name || '').trim()).filter((n) => n.length >= 2))).sort((a, b) => b.length - a.length);
+  names.forEach((n) => {
+    out = out.split(n).join('○'.repeat(Math.min(n.length, 3)));
+  });
+  return out;
 }

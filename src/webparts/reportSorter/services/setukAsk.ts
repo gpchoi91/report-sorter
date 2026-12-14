@@ -1,5 +1,5 @@
 import { Graph, IDriveItem } from './graph';
-import { IStoreLocation, writeJson } from './store';
+import { IStoreLocation, StoreConflictError, readJsonTagged, writeJson, writeJsonIf } from './store';
 import { pool, safeName } from './circular';
 
 /**
@@ -36,6 +36,13 @@ export interface ISetukAsk {
   due: string;
   from: { name: string; email: string };
   to: IAskTeacher[];
+  /** 담임 명단 학년도(C-9: 2월에 새 학년도 명단으로 바꾼 뒤 만든 부탁도 그 학년도로). 없으면 만든 날로 셈 */
+  year?: number;
+}
+
+/** 부탁의 학년도: 적어 둔 명단 학년도, 없으면 만든 날로 */
+export function askYearOf(a: Pick<ISetukAsk, 'id' | 'year'>): number {
+  return typeof a.year === 'number' && isFinite(a.year) ? a.year : askYear(a.id);
 }
 
 /** 받은 선생님 한 분 몫 */
@@ -346,16 +353,29 @@ export class SetukAskStore {
    * 같은 학생 부탁을 다시 보냈을 때: 전체 파일을 새 내용(받는 분·과목·마감)으로 쓰고 받는 분 파일을 모두 다시 쓴다
    * (지난번에 못 쓴 받는 분 파일도 이때 채워진다).
    */
-  public async extend(a: ISetukAsk): Promise<{ failed: string[] }> {
-    if (!(await this.item(`${ASK_DIR}/${a.id}.json`))) throw goneAskError();
-    await writeJson(this.graph, this.loc, `${ASK_DIR}/${a.id}.json`, a);
-    const failed: string[] = [];
-    await pool(a.to, 4, async (t) => {
-      const mine: IMyAsk = { id: a.id, grade: a.grade, cls: a.cls, student: a.student, kind: a.kind, date: a.date, due: a.due, from: a.from, subjects: t.subjects };
+  public async extend(more: ISetukAsk): Promise<{ failed: string[] }> {
+    // 판(eTag)과 함께 읽어 최신 부탁에 얹고, 그 판일 때만 쓴다(C-15: 두 분이 동시에 연장해도 한쪽 받는 분이 사라지지 않게)
+    const rel = `${ASK_DIR}/${more.id}.json`;
+    let a: ISetukAsk | undefined;
+    for (let attempt = 0; !a; attempt++) {
+      const cur = await readJsonTagged<ISetukAsk>(this.graph, this.loc, rel);
+      if (!cur.value || !cur.tag) throw goneAskError();
+      const next = validAsk(cur.value, more.id) ? mergeAsk(cur.value, more).ask : more;
       try {
-        await writeJson(this.graph, this.loc, `${ASK_DIR}/${recvFile(a.id, t.email)}`, mine);
+        await writeJsonIf(this.graph, this.loc, rel, next, cur.tag);
+        a = next;
+      } catch (e) {
+        if (!(e instanceof StoreConflictError) || attempt >= 2) throw e;
+      }
+    }
+    const failed: string[] = [];
+    const done = a;
+    await pool(done.to, 4, async (t) => {
+      const mine: IMyAsk = { id: done.id, grade: done.grade, cls: done.cls, student: done.student, kind: done.kind, date: done.date, due: done.due, from: done.from, subjects: t.subjects };
+      try {
+        await writeJson(this.graph, this.loc, `${ASK_DIR}/${recvFile(done.id, t.email)}`, mine);
       } catch {
-        failed.push(`${t.name}(${a.student.name})`);
+        failed.push(`${t.name}(${done.student.name})`);
       }
     });
     return { failed };
@@ -392,7 +412,8 @@ export class SetukAskStore {
     const ids = Object.keys(all).filter((id) => {
       const c = askClass(id);
       // 학년도가 바뀌면 같은 '2-1'이라도 다른 반이라 그 학년도 부탁만
-      return !!c && c.grade === grade && c.cls === cls && !!all[id].main && (year === undefined || askYear(id) === year);
+      // 명단 학년도를 적은 부탁은 만든 날의 학년도와 하루 이틀 어긋날 수 있어(2월) 앞뒤 해까지 읽은 뒤 거른다
+      return !!c && c.grade === grade && c.cls === cls && !!all[id].main && (year === undefined || Math.abs(askYear(id) - year) <= 1);
     });
     let failed = 0;
     const got = await pool(ids, 6, async (id) => {
@@ -406,7 +427,10 @@ export class SetukAskStore {
       Object.keys(g.done).forEach((e) => (done[e] = g.done[e].lastModifiedDateTime || ''));
       return { ask: a, done };
     });
-    return { items: got.filter((x): x is IAskState => !!x).sort((a, b) => (a.ask.id < b.ask.id ? 1 : -1)), failed };
+    return {
+      items: got.filter((x): x is IAskState => !!x && (year === undefined || askYearOf(x.ask) === year)).sort((a, b) => (a.ask.id < b.ask.id ? 1 : -1)),
+      failed
+    };
   }
 
   /** ✅ 작성했어요. 부탁이 지워졌거나 받은 분이 아니면 오류. 이미 눌렀으면 그대로 */

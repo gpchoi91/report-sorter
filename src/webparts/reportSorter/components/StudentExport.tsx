@@ -39,9 +39,12 @@ export function StudentExportButton(props: { data: IAppData; graph: Graph; confi
     setMsg(undefined);
     try {
       const r = await buildStudentExport(props.graph, props.config, props.data, undefined, scope);
-      saveBlob(new Blob([r.buf], { type: XLSX_TYPE }), r.name);
+      const hint = saveBlob(new Blob([r.buf], { type: XLSX_TYPE }), r.name);
       audit('lookup', all ? '전체 재학생 정보 엑셀 받기' : '우리 반 학생 정보 엑셀 받기', r.count);
-      setMsg({ type: r.notes.length ? MessageBarType.warning : MessageBarType.success, lines: [`내려받기 폴더에 '${r.name}' 파일이 생겼습니다(${r.count}명).`, ...r.notes] });
+      setMsg({
+        type: r.notes.length || hint ? MessageBarType.warning : MessageBarType.success,
+        lines: [`내려받기 폴더에 '${r.name}' 파일이 생겼습니다(${r.count}명).`, ...(hint ? [hint] : []), ...r.notes]
+      });
     } catch (e) {
       setMsg({ type: MessageBarType.error, lines: [`엑셀을 만들지 못했습니다. ${friendlyError(e)}`] });
     } finally {

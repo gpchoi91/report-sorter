@@ -13,6 +13,8 @@ import { homeroomNotes } from '../services/access';
 import { useSchoolAccounts } from './useSchoolAccounts';
 import { BlockBadge, Segment } from './LookupView';
 import { Graph, friendlyError } from '../services/graph';
+import { pool } from '../services/circular';
+import { useLeaveGuard } from './useLeaveGuard';
 import { IHomeroom, classKey, shortName, toStudentId } from '../services/classify';
 import { HomeroomView } from './HomeroomView';
 import { ChatPreview } from './MyClassPreview';
@@ -300,36 +302,41 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
   // 학생 통합 자료('학생' 시트)에 계정이 없는 학생(전입생 등)은 학교 계정에서 찾아 붙인다(찾으면 채팅·비밀번호·1:1 대화에서 고를 수 있음)
   const [found, setFound] = React.useState<{ [key: string]: string }>({});
   const [noAcct, setNoAcct] = React.useState<{ [key: string]: boolean }>({});
+  /** 계정 찾기가 오류로 끝난 학생(C-4: '계정 찾는 중'으로 멈춰 보이지 않게) */
+  const [acctErr, setAcctErr] = React.useState<{ [key: string]: boolean }>({});
   const lookFor = baseStudents.filter((s) => !s.email && !s.left && !s.staleOf && !s.mismatch);
   const lookKey = lookFor.map((s) => foundKey(s.id, s.name)).join(',');
   React.useEffect(() => {
     if (!lookFor.length) return;
     let alive = true;
-    const pool = data.students.filter((x) => !!x.email).map((x) => ({ id: toStudentId(x), email: x.email }));
-    Promise.all(
-      lookFor.map((s) =>
-        graph
-          .findStudentAccount(s.id, s.name, guessStudentUpn(pool, s.id))
-          .then((mail) => ({ k: foundKey(s.id, s.name), mail }))
-          .catch(() => ({ k: foundKey(s.id, s.name), mail: undefined as string | undefined, err: true }))
-      )
+    const known = data.students.filter((x) => !!x.email).map((x) => ({ id: toStudentId(x), email: x.email }));
+    // 한꺼번에 부르지 않고 3개씩(C-4: 전입생이 많은 반에서 429 제한에 걸리지 않게)
+    pool(lookFor, 3, (s) =>
+      graph
+        .findStudentAccount(s.id, s.name, guessStudentUpn(known, s.id))
+        .then((mail) => ({ k: foundKey(s.id, s.name), mail, err: false }))
+        .catch(() => ({ k: foundKey(s.id, s.name), mail: undefined as string | undefined, err: true }))
     ).then((rs) => {
       if (!alive) return;
       const f: { [key: string]: string } = {};
       const none: { [key: string]: boolean } = {};
+      const bad: { [key: string]: boolean } = {};
       rs.forEach((r) => {
         if (r.mail) f[r.k] = r.mail;
-        else if (!(r as { err?: boolean }).err) none[r.k] = true;
+        else if (r.err) bad[r.k] = true;
+        else none[r.k] = true;
       });
       setFound((o) => ({ ...o, ...f }));
       setNoAcct((o) => ({ ...o, ...none }));
+      setAcctErr((o) => ({ ...o, ...bad }));
     }, () => undefined);
     return () => {
       alive = false;
     };
   }, [lookKey, data.students]);
   const allStudents = React.useMemo(() => withFoundAccounts(baseStudents, found), [baseStudents, found]);
-  const acctNote = (st: IClassStudent): string => (st.email ? '' : noAcct[foundKey(st.id, st.name)] ? 'MS 계정 없음' : '계정 찾는 중');
+  const acctNote = (st: IClassStudent): string =>
+    st.email ? '' : noAcct[foundKey(st.id, st.name)] ? 'MS 계정 없음' : acctErr[foundKey(st.id, st.name)] ? '계정 확인 실패(다시 열면 다시 찾음)' : '계정 찾는 중';
   // 빠진 학생·들어올 학생·이름 다른 상세 줄은 학생 탭에서만 보여 주고 알림·채팅·선생님 목록에서는 뺌
   const students = React.useMemo(() => allStudents.filter(isActive), [allStudents]);
   const since = addDays(today, -14);
@@ -1259,6 +1266,8 @@ function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
   const [text, setText] = React.useState('');
   const [busy, setBusy] = React.useState<string | undefined>();
   const [result, setResult] = React.useState<{ type: MessageBarType; text: string } | undefined>();
+  // 보내는 동안 창을 닫으려 하면 한 번 묻는다(C-8)
+  useLeaveGuard(!!busy);
   const [ask, askEl] = useConfirm();
   React.useEffect(() => {
     ctx.needTeachers();
