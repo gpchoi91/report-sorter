@@ -573,6 +573,16 @@ export function hyperlinkFormula(url: string): string | undefined {
   return `=HYPERLINK("${u.replace(/"/g, '""')}","${LINK_TEXT}")`;
 }
 
+/**
+ * Graph(엑셀 표 줄 더하기·칸 쓰기)로 넣을 글자: =·+·-·@(그리고 탭·줄바꿈)로 시작하면 엑셀이 수식으로 받으므로
+ * 앞에 '를 붙여 글자로 넣는다(엑셀은 '를 보이지 않고 값에도 넣지 않음). ExcelJS로 처음 만들 때 글자로 들어가는 것과 같게(U-2).
+ * 숫자는 그대로.
+ */
+export function excelTextValue(v: string | number): string | number {
+  if (typeof v !== 'string') return v;
+  return /^[=+\-@\t\r\n]/.test(v) ? `'${v}` : v;
+}
+
 /** 셀에서 링크 주소를 꺼낸다(하이퍼링크, HYPERLINK 수식, 글자 주소 모두) */
 export function cellLink(v: ExcelJSType.CellValue): string {
   if (v && typeof v === 'object' && !(v instanceof Date)) {

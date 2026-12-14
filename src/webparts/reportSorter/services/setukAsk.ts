@@ -182,6 +182,76 @@ export function buildAsks(o: {
   return out;
 }
 
+/** 세특 부탁과 함께 보낸 채팅의 받는 분 한 분(보낸 때의 과목·날짜 그대로) */
+export interface IAskSentTarget {
+  name: string;
+  email: string;
+  /** 같은 이름 선생님께 함께 간 채팅이면 그 수(기록하지 않음) */
+  shared: number;
+  items: { id: string; name: string; date: string; kind: string; periods: { subject: string }[] }[];
+}
+
+/**
+ * 보낸 때의 세특 부탁 내용(2.4.1 C-3). 기록을 남기지 못해 '기록만 다시 남기기'를 누를 때
+ * 지금 화면(고른 학생·종류·마감·날짜)이 아니라 이 내용 그대로 다시 만든다.
+ */
+export interface IAskSnapshot {
+  /** 보낸 내용 서명(같은 내용으로 못 보낸 분께 더 보내면 받는 분만 이어 붙임) */
+  sig: string;
+  grade: number;
+  cls: number;
+  kind: string;
+  due: string;
+  from: { name: string; email: string };
+  students: { id: string; name: string; date?: string }[];
+  targets: IAskSentTarget[];
+}
+
+/** 보낸 때 내용을 떼어 둔다(나중에 화면 값이 바뀌어도 이 사본은 그대로) */
+export function askSnapshot(o: Omit<IAskSnapshot, 'targets'> & { targets: IAskSentTarget[] }): IAskSnapshot {
+  return {
+    sig: o.sig,
+    grade: o.grade,
+    cls: o.cls,
+    kind: o.kind,
+    due: o.due,
+    from: { name: o.from.name, email: o.from.email },
+    students: o.students.map((x) => ({ id: x.id, name: x.name, ...(x.date ? { date: x.date } : {}) })),
+    targets: o.targets.map((t) => ({
+      name: t.name,
+      email: t.email,
+      shared: t.shared,
+      items: t.items.map((it) => ({ id: it.id, name: it.name, date: it.date, kind: it.kind, periods: it.periods.map((p) => ({ subject: p.subject })) }))
+    }))
+  };
+}
+
+/**
+ * 다시 남길 내용 모으기: 같은 내용(sig)으로 더 보낸 분은 처음 보낸 내용에 받는 분만 더하고(이메일이 같으면 한 번),
+ * 내용이 다르면 새로 보낸 내용으로 바꾼다.
+ */
+export function joinAskSnapshot(prev: IAskSnapshot | undefined, next: IAskSnapshot): IAskSnapshot {
+  if (!prev || prev.sig !== next.sig) return next;
+  const targets = prev.targets.slice();
+  next.targets.forEach((t) => !targets.some((x) => lower(x.email) === lower(t.email)) && targets.push(t));
+  return { ...prev, targets };
+}
+
+/** 사본으로 부탁 만들기(같은 이름 선생님께 함께 간 분은 뺌) */
+export function asksFromSnapshot(snap: IAskSnapshot, at: Date, rand?: () => string): ISetukAsk[] {
+  return buildAsks({
+    at,
+    grade: snap.grade,
+    cls: snap.cls,
+    kind: snap.kind,
+    due: snap.due,
+    from: snap.from,
+    students: snap.students,
+    targets: snap.targets.filter((t) => !(t.shared > 0)),
+    rand
+  });
+}
+
 /** 같은 학생 부탁에 새로 보낸 분 더하기(이메일이 같으면 과목만 합침). add = 새로 생긴 분 */
 export function mergeAsk(old: ISetukAsk, more: ISetukAsk): { ask: ISetukAsk; add: IAskTeacher[] } {
   const to = old.to.map((t) => ({ ...t, subjects: t.subjects.slice() }));

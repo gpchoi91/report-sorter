@@ -100,14 +100,46 @@ export async function readDetail(graph: Graph, loc: IStoreLocation, year: number
     const wb = await readBook(graph, loc, it);
     const ws = wb.getWorksheet(DETAIL_SHEET) || wb.worksheets[0];
     const rows = ws ? sheetToRows(ws) : [];
-    const parsed = ws ? parseStudentDetails(rows) : { list: [], warnings: [] };
+    // 담임이 덧붙인 열은 그대로 들고 있다가 저장할 때 다시 쓴다(C-2)
+    const parsed = ws ? parseStudentDetails(rows, { keepExtra: true }) : { list: [], warnings: [] };
     const cs = wb.getWorksheet(COUNSEL_SHEET);
-    const unread = Math.max(0, dataRows(rows) - parsed.list.length);
-    return { state: 'ok', students: parsed.list, counsels: cs ? parseCounsels(sheetToRows(cs)) : [], item: it, warnings: parsed.warnings, unread };
+    const csRows = cs ? sheetToRows(cs) : [];
+    const counsels = cs ? parseCounsels(csRows) : [];
+    // 상담 기록 시트에 줄이 있는데 머리글을 못 찾아 하나도 못 읽었으면 그 줄도 '읽지 못한 줄'(저장하면 지워지므로)
+    const counselLost = cs && !counsels.length ? dataRows(csRows) : 0;
+    const unread = Math.max(0, dataRows(rows) - parsed.list.length) + counselLost;
+    return { state: 'ok', students: parsed.list, counsels, item: it, warnings: parsed.warnings, unread };
   } catch (e) {
     if (isStatus(e, 403) || isStatus(e, 401)) return { state: 'denied' };
     throw e;
   }
+}
+
+/** 반 파일에 앱이 읽지 못하는 줄이 있어 저장을 막을 때 안내(학기 중 다시 올리기·담임 저장 공통) */
+export const DETAIL_UNREAD_STOP = (n: number): string =>
+  `지금 반 파일에 앱이 읽지 못하는 줄(이름·학번이 비었거나, 같은 학번·이름이 두 번이거나, 학년이 1~3이 아닌 줄 등)이 ${n}줄 있어, 그 줄이 지워지지 않도록 저장하지 않습니다. 반 파일을 열어 그 줄을 고쳐 주세요.`;
+
+/**
+ * 담임 저장(학생 넣기·정보 고치기·상담 기록) 직전에 최신 반 파일을 읽는다.
+ * 열 권한이 없거나, 앱이 읽지 못하는 줄이 있으면(저장하면 그 줄이 사라지므로) 오류로 막는다(C-2: mergeDetails와 같은 규칙).
+ * 파일이 아직 없으면 { state: 'none' }(새로 만듦).
+ */
+export async function readDetailForSave(
+  graph: Graph,
+  loc: IStoreLocation,
+  year: number,
+  grade: number,
+  cls: number
+): Promise<Exclude<DetailRead, { state: 'denied' }>> {
+  const latest = await readDetail(graph, loc, year, grade, cls);
+  return detailSaveCheck(latest);
+}
+
+/** readDetailForSave의 판정만(시험용) */
+export function detailSaveCheck(latest: DetailRead): Exclude<DetailRead, { state: 'denied' }> {
+  if (latest.state === 'denied') throw new Error('학생 정보 파일을 고칠 권한이 없습니다.');
+  if (latest.state === 'ok' && latest.unread) throw new Error(DETAIL_UNREAD_STOP(latest.unread));
+  return latest;
 }
 
 const DETAIL_WIDTHS = [6, 5, 6, 10, 8, 26, 13, 15, 15, 24];
@@ -596,7 +628,8 @@ export function mergePrevious(
   const students = list.map((s) => {
     const p = prev.students.find((x) => x.id === s.id && normName(x.name) === normName(s.name));
     if (!p) return s;
-    return { ...s, phone: s.phone || p.phone, parentPhone: s.parentPhone || p.parentPhone, note: s.note || p.note, mark: s.mark || p.mark };
+    // 담임이 덧붙인 열(extra)도 이어받는다
+    return { ...s, phone: s.phone || p.phone, parentPhone: s.parentPhone || p.parentPhone, note: s.note || p.note, mark: s.mark || p.mark, ...(s.extra || p.extra ? { extra: s.extra || p.extra } : {}) };
   });
   // 담임이 '반에서 빼기·남기기'를 정한 줄은 새 명단에 없어도 남긴다(다시 올려도 담임 결정이 사라지지 않게)
   const inNew = (p: IStudentDetail): boolean => list.some((s) => s.id === p.id && normName(s.name) === normName(p.name));
@@ -723,7 +756,7 @@ export async function mergeDetails(o: {
         grade: g.grade,
         cls: g.cls,
         ok: false,
-        error: `지금 반 파일에 앱이 읽지 못하는 줄(이름·학번이 비었거나 같은 학번 두 번)이 ${prev.unread}줄 있어, 그 줄이 지워지지 않도록 저장하지 않습니다. 반 파일을 열어 그 줄을 고쳐 주세요.`,
+        error: DETAIL_UNREAD_STOP(prev.unread),
         changes: []
       });
       continue;

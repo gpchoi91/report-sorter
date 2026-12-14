@@ -14,7 +14,7 @@ import { RESOLVE_NOTE, resolveTeacher } from '../services/myClassSend';
 import type { IMyClassCtx } from './MyClassView';
 import { SchedNote } from './MyClassView';
 import { currentSchoolYear } from '../services/classify';
-import { ISetukAsk, SetukAskStore, buildAsks, mergeAsk } from '../services/setukAsk';
+import { IAskSnapshot, ISetukAsk, SetukAskStore, askSnapshot, asksFromSnapshot, joinAskSnapshot, mergeAsk } from '../services/setukAsk';
 import { featureLink } from '../services/enrollment';
 
 /** 계정 하나에 갈 알림(같은 계정이 두 줄에 잡히면 내용을 합친다) */
@@ -26,6 +26,16 @@ interface ITarget {
   shared: number;
   /** 이 계정이 들어 있는 줄 열쇠 */
   rows: string[];
+}
+
+/** 못 보낸 분 묶음: 같은 내용(sig)으로 보내려던 분과 그분께 갈 글 */
+interface IFailedGroup {
+  sig: string;
+  kind: AttendKind;
+  withSetuk: boolean;
+  /** 세특 부탁 기록에 쓸 보낸 때 값 */
+  base: { grade: number; cls: number; kind: string; due: string; students: { id: string; name: string; date?: string }[] };
+  list: { t: ITarget; html: string }[];
 }
 
 function mergeItems(a: IAttendItem[], b: IAttendItem[]): IAttendItem[] {
@@ -152,22 +162,15 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
   const remember = (k: string, a: ISetukAsk): void => {
     asksRef.current[k] = a;
   };
-  const saveAsks = async (sentNow: ITarget[], mySig: string): Promise<{ warn?: string; saved: number; retry?: boolean }> => {
+  // 보낸 때의 내용(snap)으로만 기록한다: 보낸 뒤 화면에서 학생·종류·마감·날짜를 바꿔도 다른 내용이 기록되지 않게(C-3)
+  const saveAsks = async (snap: IAskSnapshot): Promise<{ warn?: string; saved: number; retry?: boolean }> => {
+    const mySig = snap.sig;
     // 같은 이름 선생님께 함께 간 채팅은 누가 쓸지 몰라 기록하지 않는다(현황이 끝나지 않게)
-    const shared = sentNow.filter((t) => t.shared > 0);
-    const made = buildAsks({
-      at: new Date(),
-      grade: hr.grade,
-      cls: hr.cls,
-      kind,
-      due: setukDue,
-      from: { name: ctx.myName, email: myMail },
-      students: chosenFull.map((s) => ({ id: s.id, name: s.name, date: dates[0] })),
-      targets: sentNow.filter((t) => !(t.shared > 0)).map((t) => ({ name: t.name, email: t.email, items: t.r.items }))
-    });
+    const shared = snap.targets.filter((t) => t.shared > 0);
+    const made = asksFromSnapshot(snap, new Date());
     const notes: string[] = [];
     if (shared.length) notes.push(`같은 이름 선생님(${shared.map((t) => t.name).join(', ')})은 현황에 넣지 않았습니다.`);
-    const noRec = chosenFull.filter((s) => !made.some((a) => a.student.id === s.id && a.student.name === s.name));
+    const noRec = snap.students.filter((s) => !made.some((a) => a.student.id === s.id && a.student.name === s.name));
     if (noRec.length) notes.push(`${noRec.map((s) => s.name).join(', ')} 학생은 기록하지 못했습니다(받는 분 계정이나 학번 확인).`);
     if (!made.length) return { warn: notes.length ? notes.join(' ') : undefined, saved: 0 };
     const store = new SetukAskStore(graph, data.settingsLoc);
@@ -175,7 +178,7 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     // 이미 있는 부탁을 못 읽으면 같은 학생 부탁이 두 개 생길 수 있어 기록을 미룬다('기록만 다시 남기기')
     let existing: ISetukAsk[];
     try {
-      existing = (await store.ofClass(hr.grade, hr.cls, currentSchoolYear())).items.map((x) => x.ask);
+      existing = (await store.ofClass(snap.grade, snap.cls, currentSchoolYear())).items.map((x) => x.ask);
     } catch (e) {
       notes.push(`세특 부탁 기록을 남기지 못했습니다(${friendlyError(e)}). 아래 '기록만 다시 남기기'를 눌러 주세요.`);
       return { warn: notes.join(' '), saved: 0, retry: true };
@@ -208,14 +211,74 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
 
 
   // 채팅은 갔는데 세특 부탁 기록만 실패했을 때: 채팅 없이 기록만 다시
-  const [askRetry, setAskRetry] = React.useState<{ sent: ITarget[]; sig: string } | undefined>();
+  const [askRetry, setAskRetry] = React.useState<IAskSnapshot | undefined>();
   const retryAsks = async (): Promise<void> => {
     if (!askRetry) return;
     setBusy('세특 부탁 기록을 다시 남기는 중...');
-    const r = await saveAsks(askRetry.sent, askRetry.sig);
+    const r = await saveAsks(askRetry);
     setBusy(undefined);
     setAskRetry(r.retry ? askRetry : undefined);
     setResult(r.warn ? { type: MessageBarType.warning, text: r.warn } : { type: MessageBarType.success, text: `세특 부탁 기록을 남겼습니다(${r.saved}명). 세특 부탁 현황 탭에서 봅니다.` });
+  };
+
+  /** 못 보낸 분: 보낸 때의 채팅 글·세특 부탁 내용 그대로 묶어 둔다(화면을 바꾼 뒤 다시 보내도 같은 내용이 가게, C-3) */
+  const [failedSends, setFailedSends] = React.useState<IFailedGroup[]>([]);
+
+  /** 받는 분마다 정해 둔 글(list)을 보내고, 세특 부탁이면 보낸 때 내용으로 기록한다 */
+  const deliver = async (g: IFailedGroup, label: string): Promise<void> => {
+    setResult(undefined);
+    let ok = 0;
+    const failed: string[] = [];
+    const left: IFailedGroup['list'] = [];
+    const nowSent: { [k: string]: boolean } = {};
+    const sentNow: ITarget[] = [];
+    let i = 0;
+    for (const f of g.list) {
+      setBusy(`보내는 중... (${++i}/${g.list.length})`);
+      try {
+        await graph.sendOneOnOne(data.me.id, f.t.id, f.html);
+        nowSent[`${g.sig}#${f.t.id}`] = true;
+        sentNow.push(f.t);
+        ok++;
+      } catch (e) {
+        failed.push(`${f.t.name}(${friendlyError(e)})`);
+        left.push(f);
+      }
+    }
+    setSentKeys((cur) => ({ ...cur, ...nowSent }));
+    // 같은 내용 묶음은 이번 결과로 바꾸고, 다른 내용 묶음은 그대로 둔다
+    setFailedSends((cur) => cur.filter((x) => x.sig !== g.sig).concat(left.length ? [{ ...g, list: left }] : []));
+    let askWarn: string | undefined;
+    let askSaved = 0;
+    if (g.withSetuk && sentNow.length) {
+      setBusy('세특 부탁 기록을 남기는 중...');
+      const snap = askSnapshot({
+        sig: g.sig,
+        ...g.base,
+        from: { name: ctx.myName, email: myMail },
+        targets: sentNow.map((t) => ({ name: t.name, email: t.email, shared: t.shared, items: t.r.items }))
+      });
+      const r = await saveAsks(snap);
+      askWarn = r.warn;
+      askSaved = r.saved;
+      // 보낸 분 전체를 보낸 때 내용 그대로 모아 둔다(기록만 다시 남길 때 씀)
+      // 이번 기록이 다 됐어도 전에 못 남긴 기록(있으면)은 그대로 남겨 둔다
+      setAskRetry((cur) => (r.retry ? joinAskSnapshot(cur, snap) : cur));
+    }
+    setBusy(undefined);
+    // 사용 기록에는 학생 이름·학번 없이 반과 인원만
+    audit('myclass', `${label}${g.withSetuk ? '+세특 부탁' : ''}`, ok, `${g.base.grade}-${g.base.cls} 학생 ${g.base.students.length}명`);
+    const askNote = askSaved > 0 ? ' 세특 작성 현황은 세특 부탁 현황 탭에서 봅니다.' : '';
+    setResult(
+      failed.length || askWarn
+        ? {
+            type: MessageBarType.warning,
+            text: [failed.length ? `${ok}분께 보냈습니다. 보내지 못한 분: ${failed.join(', ')}. 아래 '못 보낸 분께 다시 보내기'를 누르면 처음 보낸 내용 그대로 그분들께만 갑니다.` : `${ok}분께 1:1 채팅으로 보냈습니다.`, askWarn || '']
+              .filter((x) => !!x)
+              .join(' ') + askNote
+          }
+        : { type: MessageBarType.success, text: `${ok}분께 1:1 채팅으로 보냈습니다. NEIS 출결은 따로 입력해 주세요.${askNote}` }
+    );
   };
 
   const send = async (): Promise<void> => {
@@ -226,49 +289,28 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
       shared ? `\n• 같은 이름 선생님께 함께 가는 분이 ${shared}분 있습니다. 가르치지 않는 분은 끄고 보내 주세요.` : ''
     }${withSetuk ? `\n• 세특 작성 부탁(마감 ${dayLabel(setukDue)})을 함께 보냅니다.` : ''}\n• 한 분씩 1:1 채팅으로 가며, 보낸 뒤에는 되돌릴 수 없습니다.`;
     if (!(await ask(q, '알림 보내기'))) return;
-    setResult(undefined);
-    let ok = 0;
-    const failed: string[] = [];
-    const mySig = sig;
-    const nowSent: { [k: string]: boolean } = {};
-    const sentNow: ITarget[] = [];
-    let i = 0;
-    for (const t of todo) {
-      setBusy(`보내는 중... (${++i}/${todo.length})`);
-      try {
-        await graph.sendOneOnOne(data.me.id, t.id, htmlFor(t));
-        nowSent[`${mySig}#${t.id}`] = true;
-        sentNow.push(t);
-        ok++;
-      } catch (e) {
-        failed.push(`${t.name}(${friendlyError(e)})`);
-      }
-    }
-    setSentKeys((cur) => ({ ...cur, ...nowSent }));
-    let askWarn: string | undefined;
-    let askSaved = 0;
-    if (withSetuk && sentNow.length) {
-      setBusy('세특 부탁 기록을 남기는 중...');
-      const r = await saveAsks(sentNow, mySig);
-      askWarn = r.warn;
-      askSaved = r.saved;
-      // 보낸 분 전체를 모아 둔다(기록만 다시 남길 때 씀)
-      setAskRetry(r.retry ? { sent: (askRetry && askRetry.sig === mySig ? askRetry.sent : []).concat(sentNow), sig: mySig } : undefined);
-    }
-    setBusy(undefined);
-    // 사용 기록에는 학생 이름·학번 없이 반과 인원만
-    audit('myclass', `${kind} 알림${withSetuk ? '+세특 부탁' : ''}`, ok, `${hr.grade}-${hr.cls} 학생 ${chosen.length}명`);
-    const askNote = askSaved > 0 ? ' 세특 작성 현황은 세특 부탁 현황 탭에서 봅니다.' : '';
-    setResult(
-      failed.length || askWarn
-        ? {
-            type: MessageBarType.warning,
-            text: [failed.length ? `${ok}분께 보냈습니다. 보내지 못한 분: ${failed.join(', ')}. 그대로 다시 누르면 못 보낸 분께만 갑니다.` : `${ok}분께 1:1 채팅으로 보냈습니다.`, askWarn || '']
-              .filter((x) => !!x)
-              .join(' ') + askNote
-          }
-        : { type: MessageBarType.success, text: `${ok}분께 1:1 채팅으로 보냈습니다. NEIS 출결은 따로 입력해 주세요.${askNote}` }
+    // 보내기를 누른 때의 글·학생·종류·마감을 묶는다(보내는 사이·보낸 뒤 화면을 바꿔도 이 값으로 보내고 기록)
+    await deliver(
+      {
+        sig,
+        kind,
+        withSetuk,
+        base: { grade: hr.grade, cls: hr.cls, kind, due: setukDue, students: chosenFull.map((s) => ({ id: s.id, name: s.name, date: dates[0] })) },
+        list: todo.map((t) => ({ t, html: htmlFor(t) }))
+      },
+      `${kind} 알림`
     );
+  };
+
+  /** 못 보낸 분께 보낸 때의 글 그대로 다시 보내기(지금 화면 값은 쓰지 않음) */
+  const resendFailed = async (): Promise<void> => {
+    const groups = failedSends;
+    const n = groups.reduce((m, g) => m + g.list.length, 0);
+    if (!n) return;
+    const who = ([] as string[]).concat(...groups.map((g) => g.list.map((f) => f.t.name)));
+    const q = `처음 보낸 내용 그대로 못 보낸 ${n}분께 다시 보냅니다.\n• 받는 분: ${who.slice(0, 50).join(', ')}${who.length > 50 ? ` 외 ${who.length - 50}분` : ''}\n• 지금 화면에서 바꾼 학생·날짜·마감은 쓰지 않습니다.\n• 보낸 뒤에는 되돌릴 수 없습니다.`;
+    if (!(await ask(q, '다시 보내기'))) return;
+    for (const g of groups) await deliver(g, `${g.kind} 알림 다시 보내기`);
   };
 
   return (
@@ -439,6 +481,13 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
           <MessageBar messageBarType={result.type} isMultiline onDismiss={() => setResult(undefined)}>
             {result.text}
           </MessageBar>
+        )}
+        {failedSends.length > 0 && (
+          <div style={{ marginTop: 8 }}>
+            <button type="button" className={styles.folderBtn} disabled={!!busy} onClick={() => resendFailed()}>
+              🔁 못 보낸 분께 다시 보내기({failedSends.reduce((m, g) => m + g.list.length, 0)}분, 처음 보낸 내용 그대로)
+            </button>
+          </div>
         )}
         {askRetry && (
           <div style={{ marginTop: 8 }}>

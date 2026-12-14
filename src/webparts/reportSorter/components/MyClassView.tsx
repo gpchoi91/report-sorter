@@ -51,7 +51,7 @@ import {
   textHtml,
   upcomingBirthdays
 } from '../services/myClass';
-import { DetailRead, readClubs, readDetail, saveDetail, textWorkbook } from '../services/myClassStore';
+import { DetailRead, readClubs, readDetail, readDetailForSave, saveDetail, textWorkbook } from '../services/myClassStore';
 import { rosterYearFor, studentClubRoster } from '../services/clubRoster';
 import { RESOLVE_NOTE, resolveTeacher } from '../services/myClassSend';
 import { audit } from '../services/audit';
@@ -832,8 +832,8 @@ function AddStudent(props: { ctx: IMyClassCtx; onClose: () => void; onSaved: (ms
     setBusy(true);
     setErr(undefined);
     try {
-      const latest = await readDetail(ctx.graph, ctx.data.settingsLoc, ctx.year, ctx.hr.grade, ctx.hr.cls);
-      if (latest.state === 'denied') throw new Error('학생 정보 파일을 고칠 권한이 없습니다.');
+      // 권한이 없거나 앱이 읽지 못하는 줄이 있으면 저장하지 않음(그 줄이 지워지지 않게, C-2)
+      const latest = await readDetailForSave(ctx.graph, ctx.data.settingsLoc, ctx.year, ctx.hr.grade, ctx.hr.cls);
       const s: IClassStudent = { id, grade: ctx.hr.grade, cls: ctx.hr.cls, num: n, name: name.trim(), email: email.trim() || undefined };
       if (latest.state === 'ok' && latest.students.some((x) => x.id === id && x.name.replace(/\s+/g, '') === name.trim().replace(/\s+/g, ''))) throw new Error(`학생 정보 파일에 이미 ${id} ${name.trim()} 학생이 있습니다. 표에서 그 학생의 ✏️ 고치기를 써 주세요.`);
       const list = withStudent({ ...ctx, detail: latest }, s, {});
@@ -914,8 +914,8 @@ function EditStudent(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =>
     setErr(undefined);
     try {
       // 저장 직전 최신 파일을 다시 읽어 그사이 다른 기기에서 고친 것을 덮지 않게
-      const latest = await readDetail(ctx.graph, ctx.data.settingsLoc, ctx.year, ctx.hr.grade, ctx.hr.cls);
-      if (latest.state === 'denied') throw new Error('학생 정보 파일을 고칠 권한이 없습니다.');
+      // 권한이 없거나 앱이 읽지 못하는 줄이 있으면 저장하지 않음(C-2)
+      const latest = await readDetailForSave(ctx.graph, ctx.data.settingsLoc, ctx.year, ctx.hr.grade, ctx.hr.cls);
       // 파일이 아직 없으면 새로 만든다(1.70.0부터 반별 권한을 걸지 않음)
       const fresh: IMyClassCtx = { ...ctx, detail: latest };
       const list = withStudent(fresh, s, { phone: normPhone(phone), parentPhone: normPhone(parent), note: note.trim(), mark: (mark || undefined) as RosterMark | undefined });
@@ -987,7 +987,8 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =
     setBusy(true);
     setErr(undefined);
     try {
-      const latest = await readDetail(ctx.graph, ctx.data.settingsLoc, ctx.year, ctx.hr.grade, ctx.hr.cls);
+      // 앱이 읽지 못하는 줄이 있으면 저장하지 않음(C-2)
+      const latest = await readDetailForSave(ctx.graph, ctx.data.settingsLoc, ctx.year, ctx.hr.grade, ctx.hr.cls);
       if (latest.state !== 'ok') throw new Error('학생 정보 파일을 열지 못해 상담 기록을 저장하지 못했습니다.');
       await ctx.saveStudents(latest.students, fn(latest.counsels), latest.item);
       audit('myclass', what, 1, `${ctx.hr.grade}-${ctx.hr.cls}`);
