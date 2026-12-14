@@ -7,6 +7,7 @@ import { currentSchoolYear } from '../services/classify';
 import { rosterYearOf } from '../services/myClass';
 import { historyOf } from '../services/newYearApply';
 import { IClubData, editClubs, readClubs } from '../services/myClassStore';
+import { clubRosterOf } from '../services/clubRoster';
 import { CLUB_MODE_TEXT, ClubMode, IClubDirEntry, IClubEdit, IClubEditChange, canonicalClub, cleanClubs, clubChangeText, clubDirectory } from '../services/clubEdit';
 import { audit } from '../services/audit';
 import { ConfirmRun } from './M365Parts';
@@ -37,7 +38,7 @@ export function useClubDir(graph: Graph | undefined, app: IAppData | undefined):
     let live = true;
     setLoading(true);
     setErr(undefined);
-    readClubs(graph, app.settingsLoc, year)
+    readClubs(graph, app.settingsLoc, year, clubRosterOf(graph, app))
       .then(
         (d) => live && setData(d),
         (e) => live && setErr(`동아리 목록을 읽지 못했습니다. ${friendlyError(e)}`)
@@ -131,7 +132,7 @@ export function ClubEditBox(p: { graph: Graph; app: IAppData; students: { id: st
     setBar(undefined);
     setAsk(false);
     try {
-      const r = await editClubs(p.graph, p.app.settingsLoc, clubs.year, edits, dry);
+      const r = await editClubs(p.graph, p.app.settingsLoc, clubs.year, edits, clubRosterOf(p.graph, p.app), dry);
       if (dry) setPreview({ sig, changes: r.changes, newClubs: r.newClubs });
       else {
         setPreview(undefined);

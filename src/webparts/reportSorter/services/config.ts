@@ -97,6 +97,8 @@ export interface IAppData {
   settings: IAppSettings;
   /** 설정을 저장하는 폴더 */
   settingsLoc: IStoreLocation;
+  /** 이 데이터를 읽을 때 쓴 앱 구성(동아리 칸처럼 통합 자료에 다시 쓸 때 같은 파일을 찾는다) */
+  config?: IAppConfig;
 }
 
 export interface IPerson {
@@ -532,7 +534,7 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
   // 내 반: 담임 명단 이메일 먼저, 이름만 적힌 줄은 같은 이름 규칙(권한이라 엄격: 연결표까지 보고, 누구인지 모르면 넣지 않음)
   const myClass = myClasses(homerooms, me, undefined, permissionWho({ homerooms, timetable, settings, me }))[0];
 
-  return { driveId, rosterDriveId, homerooms, students, me, myClass, timetable, timetableError, rosterError, settings, settingsLoc };
+  return { driveId, rosterDriveId, homerooms, students, me, myClass, timetable, timetableError, rosterError, settings, settingsLoc, config: cfg };
 }
 
 export type FileKind = 'roster' | 'schedule' | 'enroll';

@@ -1,0 +1,154 @@
+import { clubMembersOf, planClubCells, readClubColumn, studentClubRoster } from './clubRoster';
+import { DEFAULT_CONFIG } from './config';
+import type { Graph } from './graph';
+
+const HEAD = ['학번', '학년', '반', '번호', '이름', '계정', '동아리', '비고'];
+
+describe('동아리 칸: 학생 통합 자료 학생 시트 읽기', () => {
+  it('학번·이름·동아리 칸을 읽고, 빈 계정·빈 동아리 학생도 줄로 남긴다', () => {
+    const c = readClubColumn([HEAD, ['10101', 1, 1, 1, '가', 'a@x', '축구부', ''], ['10102', 1, 1, 2, '나', '', '', '전입'], ['10103', 1, 1, 3, '다', '', '축구부, 독서부', '']])!;
+    expect(c.col).toBe(6);
+    expect(c.list.map((r) => [r.row, r.id, r.name, r.club])).toEqual([
+      [2, '10101', '가', '축구부'],
+      [3, '10102', '나', ''],
+      [4, '10103', '다', '축구부, 독서부']
+    ]);
+    expect(clubMembersOf(c.list)).toEqual([
+      { id: '10101', name: '가', club: '축구부' },
+      { id: '10103', name: '다', club: '축구부' },
+      { id: '10103', name: '다', club: '독서부' }
+    ]);
+  });
+
+  it('학번 칸이 없으면 학년·반·번호로, 동아리 열이 없으면 col -1', () => {
+    const c = readClubColumn([['학년', '반', '번호', '성명'], [2, 3, 4, '라']])!;
+    expect(c.col).toBe(-1);
+    expect(c.list[0].id).toBe('20304');
+  });
+
+  it('머리글이 없으면 undefined', () => {
+    expect(readClubColumn([['아무', '것']])).toBeUndefined();
+  });
+});
+
+describe('동아리 칸: 쓸 칸 계산', () => {
+  const list = [
+    { row: 2, id: '10101', name: '김가', club: '축구부' },
+    { row: 3, id: '10102', name: '김가', club: '' },
+    { row: 4, id: '10103', name: '이나', club: '' },
+    // 전출 뒤 같은 학번으로 전입한 학생(두 줄)
+    { row: 5, id: '10104', name: '박다', club: '' },
+    { row: 6, id: '10104', name: '최라', club: '' }
+  ];
+  it('학번으로 찾고, 동명이인은 학번이 달라 섞이지 않는다', () => {
+    const p = planClubCells(list, [
+      { id: '10101', name: '김가', club: '축구부' },
+      { id: '10102', name: '김가', club: '독서부' }
+    ]);
+    expect(p.missing).toEqual([]);
+    expect(p.changes.map((c) => [c.row.row, c.text])).toEqual([[3, '독서부']]);
+  });
+  it('같은 학번이 두 줄이면 이름까지 같은 줄에만 쓴다', () => {
+    const p = planClubCells(list, [{ id: '10104', name: '최라', club: '미술부' }]);
+    expect(p.changes.map((c) => [c.row.row, c.text])).toEqual([
+      [2, ''],
+      [6, '미술부']
+    ]);
+  });
+  it('학번은 같은데 이름이 다르면 쓰지 않고 missing(이름만으로는 찾지 않음)', () => {
+    const p = planClubCells(list, [{ id: '10103', name: '김가', club: '축구부' }]);
+    expect(p.missing).toEqual([{ id: '10103', name: '김가', club: '축구부' }]);
+  });
+  it('두 동아리는 한 칸에 쉼표로 잇고, 순서만 같은 칸은 바꾸지 않는다', () => {
+    const p = planClubCells([{ row: 2, id: '10101', name: '김가', club: '축구부,독서부' }], [
+      { id: '10101', name: '김가', club: '축구부' },
+      { id: '10101', name: '김가', club: '독서부' }
+    ]);
+    expect(p.changes).toEqual([]);
+  });
+});
+
+/** usedRange 읽기와 range PATCH만 흉내 내는 Graph */
+function fakeGraph(rows: (string | number)[][]): { graph: Graph; patches: { addr: string; values: string[][] }[]; rows: (string | number)[][] } {
+  const patches: { addr: string; values: string[][] }[] = [];
+  const g = {
+    getItemByPath: async () => ({ id: 'item' }),
+    resolveShare: async () => ({ id: 'item', driveId: 'd' }),
+    call: async (method: string, path: string, body?: { values: string[][] }) => {
+      if (method === 'GET' && /worksheets\?\$select/.test(path)) return { value: [{ id: 'w1', name: '작성 방법' }, { id: 'w2', name: '학생 ' }] };
+      if (method === 'GET' && path.indexOf('usedRange') >= 0) return { address: "'학생 '!A1:H9", values: rows.map((r) => r.slice()) };
+      if (method === 'PATCH') {
+        const m = /range\(address='G(\d+):G(\d+)'\)/.exec(path)!;
+        patches.push({ addr: `G${m[1]}:G${m[2]}`, values: body!.values });
+        body!.values.forEach((v, i) => (rows[Number(m[1]) - 1 + i][6] = v[0]));
+        return {};
+      }
+      throw new Error(`모르는 요청 ${method} ${path}`);
+    }
+  };
+  return { graph: g as unknown as Graph, patches, rows };
+}
+
+describe('동아리 칸: 학생 통합 자료에 쓰기', () => {
+  const data = { rosterDriveId: 'd', settings: {} } as never;
+  const sheet = (): (string | number)[][] => [HEAD, ['10101', 1, 1, 1, '가', '', '', ''], ['10102', 1, 1, 2, '나', '', '축구부', ''], ['10103', 1, 1, 3, '다', '', '', '']];
+
+  it('시트 이름에 공백이 있어도 찾고, 바뀐 칸만 쓴다(이어진 줄은 한 번에)', async () => {
+    const f = fakeGraph(sheet());
+    const r = studentClubRoster(f.graph, DEFAULT_CONFIG, data, new Date(2026, 5, 1));
+    expect(r.year).toBe(2026);
+    const base = await r.read();
+    expect(base.sheet).toBe('학생 ');
+    const w = await r.write(base, [
+      { id: '10101', name: '가', club: '독서부' },
+      { id: '10102', name: '나', club: '축구부' },
+      { id: '10103', name: '다', club: '=수식' }
+    ]);
+    expect(w.changed).toBe(2);
+    expect(f.patches).toEqual([
+      { addr: 'G2:G2', values: [['독서부']] },
+      { addr: 'G4:G4', values: [["'=수식"]] }
+    ]);
+  });
+
+  it('읽은 뒤 다른 곳에서 그 칸을 고쳤으면 쓰지 않는다', async () => {
+    const f = fakeGraph(sheet());
+    const r = studentClubRoster(f.graph, DEFAULT_CONFIG, data, new Date(2026, 5, 1));
+    const base = await r.read();
+    f.rows[1][6] = '미술부';
+    await expect(r.write(base, [{ id: '10101', name: '가', club: '독서부' }])).rejects.toThrow('그사이');
+    expect(f.patches).toEqual([]);
+  });
+
+  it('시트에 없는 학생이 있으면 아무것도 쓰지 않는다(skipMissing이면 찾은 학생만)', async () => {
+    const f = fakeGraph(sheet());
+    const r = studentClubRoster(f.graph, DEFAULT_CONFIG, data, new Date(2026, 5, 1));
+    const base = await r.read();
+    const want = [
+      { id: '10101', name: '가', club: '독서부' },
+      { id: '10102', name: '나', club: '축구부' },
+      { id: '20101', name: '전입', club: '축구부' }
+    ];
+    await expect(r.write(base, want)).rejects.toThrow('20101');
+    expect(f.patches).toEqual([]);
+    const w = await r.write(base, want, { skipMissing: true });
+    expect(w.missing.map((m) => m.id)).toEqual(['20101']);
+    expect(f.patches).toEqual([{ addr: 'G2:G2', values: [['독서부']] }]);
+  });
+
+  it("동아리 열이 없으면 읽기는 알림과 함께 비워 보이고, 쓰기는 막는다", async () => {
+    const f = fakeGraph([['학번', '이름'], ['10101', '가']]);
+    const r = studentClubRoster(f.graph, DEFAULT_CONFIG, data, new Date(2026, 5, 1));
+    const base = await r.read();
+    expect(base.members).toEqual([]);
+    expect(base.warnings.join(' ')).toContain("'동아리' 열");
+    await expect(r.write(base, [{ id: '10101', name: '가', club: '축구부' }])).rejects.toThrow("'동아리' 열");
+  });
+
+  it('3·4월에 아직 새 명단을 올리지 않았으면 시트 학년도는 지난 학년도', () => {
+    const f = fakeGraph(sheet());
+    const settings = { newYear: { history: [{ year: 2026, status: 'done', parts: ['학생 명단'] }] } };
+    const r = studentClubRoster(f.graph, DEFAULT_CONFIG, { rosterDriveId: 'd', settings } as never, new Date(2027, 2, 10));
+    expect(r.year).toBe(2026);
+  });
+});

@@ -35,6 +35,7 @@ import { DirectChat } from '../../src/webparts/reportSorter/services/directChat'
 import { readAuditMonth } from '../../src/webparts/reportSorter/services/audit';
 import { classRow, classTeachers, studentLines } from '../../src/webparts/reportSorter/services/myClass';
 import { readClubs } from '../../src/webparts/reportSorter/services/myClassStore';
+import { studentClubRoster } from '../../src/webparts/reportSorter/services/clubRoster';
 import { classRoster } from './classRoster';
 import { SetukAskStore, askClass, askProgress } from '../../src/webparts/reportSorter/services/setukAsk';
 import {
@@ -448,7 +449,7 @@ export const OPS: IOp[] = [
   },
   {
     name: 'students',
-    summary: '학생 찾기(이름 일부 또는 학년·반). 앱 명단 엑셀 기준',
+    summary: '학생 찾기(이름 일부 또는 학년·반). 학생 통합 자료 기준',
     level: 'teacher',
     feature: 'lookup',
     params: {
@@ -941,10 +942,10 @@ export const OPS: IOp[] = [
       const roster = (await classRoster(ctx, hr.grade, hr.cls)).list;
       const tt = ctx.data.timetable;
       const notes: string[] = [];
-      if (!tt) notes.push(`수업 명단(이동반 편성)을 읽지 못해 수업 선생님을 알 수 없습니다${ctx.data.timetableError ? `: ${ctx.data.timetableError}` : '.'}`);
+      if (!tt) notes.push(`수업 명단(담당 수업·수강)을 읽지 못해 수업 선생님을 알 수 없습니다${ctx.data.timetableError ? `: ${ctx.data.timetableError}` : '.'}`);
       let clubs: Awaited<ReturnType<typeof readClubs>> | undefined;
       try {
-        clubs = await readClubs(ctx.graph, ctx.data.settingsLoc, currentSchoolYear());
+        clubs = await readClubs(ctx.graph, ctx.data.settingsLoc, currentSchoolYear(), studentClubRoster(ctx.graph, ctx.cfg, ctx.data));
         if (!clubs) notes.push('학생 동아리 편성이 아직 없어 동아리 선생님은 빠졌습니다.');
       } catch {
         notes.push('동아리 목록·편성을 읽지 못해 동아리 선생님이 빠졌습니다.');
@@ -1017,7 +1018,7 @@ export const OPS: IOp[] = [
         blocks,
         subjects: subjectSummary(list),
         classBlocks: m.classes.map((cls) => ({ class: `${grade}-${cls}`, blocks: m.blocks.map((b) => ({ block: b, ...m.cell(cls, b) })) })),
-        ...(!list.length ? { note: `${grade}학년 선택 수업(이동반 편성)이 없습니다.` } : {})
+        ...(!list.length ? { note: `${grade}학년 선택 수업(담당 수업)이 없습니다.` } : {})
       };
     }
   },

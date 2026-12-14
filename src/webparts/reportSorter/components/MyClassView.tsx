@@ -51,6 +51,7 @@ import {
   upcomingBirthdays
 } from '../services/myClass';
 import { DetailRead, readClubs, readDetail, saveDetail, textWorkbook } from '../services/myClassStore';
+import { studentClubRoster } from '../services/clubRoster';
 import { RESOLVE_NOTE, resolveTeacher } from '../services/myClassSend';
 import { audit } from '../services/audit';
 import { isoDate } from '../services/dates';
@@ -195,7 +196,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
   React.useEffect(() => {
     let alive = true;
     setClubErr(undefined);
-    readClubs(graph, data.settingsLoc, year)
+    readClubs(graph, data.settingsLoc, year, studentClubRoster(graph, props.config, data))
       .then((r) => alive && setClubs(r ? r.list : []))
       .catch((e) => {
         if (!alive) return;

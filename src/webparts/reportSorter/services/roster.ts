@@ -35,7 +35,7 @@ function colIndex(header: Cell[], ...names: string[]): number {
 /** '반·담임' 시트: 학년 | 반 | 담임 | 담임 이메일 */
 export function parseHomerooms(rows: Cell[][]): IHomeroom[] {
   const h = findHeaderRow(rows, ['학년', '반', '담임']);
-  if (h < 0) throw new Error("담임 명단 시트에서 '학년·반·담임' 머리글을 찾지 못했습니다.");
+  if (h < 0) throw new Error("'학년·반·담임' 머리글을 찾지 못했습니다.");
   const header = rows[h];
   const gi = colIndex(header, '학년');
   const ci = colIndex(header, '반');
@@ -80,7 +80,7 @@ export function parseStudents(rows: Cell[][]): IStudent[] {
   if (h < 0) h = findHeaderRow(rows, ['학년', '반', '번호', '성명']);
   if (h < 0) h = findHeaderRow(rows, ['학번', '이름']);
   if (h < 0) h = findHeaderRow(rows, ['학번', '성명']);
-  if (h < 0) throw new Error("학생 명단 시트에서 '학년·반·번호·이름'(또는 '학번·이름') 머리글을 찾지 못했습니다. 머리글 이름을 확인해 주세요.");
+  if (h < 0) throw new Error("'학년·반·번호·이름'(또는 '학번·이름') 머리글을 찾지 못했습니다. 머리글 이름을 확인해 주세요.");
   const header = rows[h];
   const ii = colIndex(header, '학번');
   const gi = colIndex(header, '학년');

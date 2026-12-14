@@ -3,6 +3,7 @@ import { IClubChange, IClubDirChange, IDetailChange, mergeClubDir, mergeClubList
 import { IStoreLocation } from './store';
 import { IClubEdit, IClubEditChange, IClubMember, applyClubEdits, canonicalClub } from './clubEdit';
 import { loadWorkbook, loadExcelJS, sheetToRows } from './excelSplit';
+import type { IClubRoster, IClubRosterRead } from './clubRoster';
 import {
   CLUB_LIST_SHEET,
   CLUB_MEMBER_SHEET,
@@ -165,15 +166,49 @@ export interface IClubData {
   legacy: boolean;
   listItem?: IDriveItem;
   memberItem?: IDriveItem;
+  /** 학생 동아리 편성을 학생 통합 자료 '학생' 시트 동아리 칸에서 읽었음(그 학년도). 저장도 그 칸에 한다 */
+  roster?: IClubRoster;
+  rosterBase?: IClubRosterRead;
 }
 
 const more = (a: string[]): string => `${a.slice(0, 5).join(', ')}${a.length > 5 ? ` 외 ${a.length - 5}개` : ''}`;
 
+/** 동아리 목록 파일(없으면 2.2 이전 '동아리 편성' 파일에서 동아리 줄만) */
+async function readClubDir(graph: Graph, loc: IStoreLocation, year: number): Promise<{ dir: IClubInfo[]; warnings: string[]; unread: number; item?: IDriveItem }> {
+  const li = await itemAt(graph, loc, clubListPath(year));
+  if (li) {
+    const wb = await readBook(graph, loc, li);
+    const ws = wb.getWorksheet(CLUB_LIST_SHEET) || wb.worksheets[0];
+    const rows = ws ? sheetToRows(ws) : [];
+    if (!ws || !dataRows(rows)) return { dir: [], warnings: [], unread: 0, item: li };
+    const p = parseClubList(rows);
+    return { dir: p.list, warnings: p.warnings.filter((w) => w.indexOf('빈 줄') < 0), unread: p.unread, item: li };
+  }
+  const old = await itemAt(graph, loc, clubPath(year));
+  if (!old) return { dir: [], warnings: [], unread: 0 };
+  const wb = await readBook(graph, loc, old);
+  const ws = wb.getWorksheet(CLUB_SHEET) || wb.worksheets[0];
+  const split = splitClubRows(ws ? parseClubs(sheetToRows(ws)).list : []);
+  return { dir: split.dir, warnings: split.differ.length ? [`옛 동아리 편성에 담당 교사가 줄마다 다르게 적힌 동아리(첫 줄을 씀): ${more(split.differ)}`] : [], unread: 0 };
+}
+
+/** 지금 명단 학년도: 학생은 '학생' 시트 동아리 칸, 동아리 목록은 앱 설정 폴더 파일 */
+async function readClubsFromRoster(graph: Graph, loc: IStoreLocation, year: number, roster: IClubRoster): Promise<IClubData> {
+  const [d, r] = await Promise.all([readClubDir(graph, loc, year), roster.read()]);
+  const warnings = d.warnings.concat(r.warnings);
+  const j = joinClubs(r.members, d.dir);
+  if (j.unknown.length) warnings.push(`동아리 목록에 없는 동아리(담당 교사 없이 보임): ${more(j.unknown)}`);
+  return { list: j.list, dir: d.dir, members: r.members, warnings, unread: d.unread, legacy: !d.item, listItem: d.item, roster, rosterBase: r };
+}
+
 /**
- * 동아리 목록·학생 동아리 편성 읽기. 새 파일이 없으면 2.2 이전 '동아리 편성' 한 파일에서 나눠 읽는다(그 파일은 고치지 않음).
- * 셋 다 없으면 undefined.
+ * 동아리 목록·학생 동아리 편성 읽기.
+ * roster: 학생 통합 자료 '학생' 시트(그 시트의 학년도와 year가 같으면 학생 동아리 편성은 그 시트의 동아리 칸에서 읽음).
+ * 다른 학년도(지난 학년도)는 앱 설정 폴더의 학생 동아리 편성 파일을 읽는다. 동아리 목록은 언제나 앱 설정 폴더 파일.
+ * 새 파일이 없으면 2.2 이전 '동아리 편성' 한 파일에서 나눠 읽는다(그 파일은 고치지 않음). 읽을 것이 하나도 없으면 undefined.
  */
-export async function readClubs(graph: Graph, loc: IStoreLocation, year: number): Promise<IClubData | undefined> {
+export async function readClubs(graph: Graph, loc: IStoreLocation, year: number, roster: IClubRoster | null): Promise<IClubData | undefined> {
+  if (roster && roster.year === year) return readClubsFromRoster(graph, loc, year, roster);
   const [li, mi] = await Promise.all([itemAt(graph, loc, clubListPath(year)), itemAt(graph, loc, clubMemberPath(year))]);
   const old = li && mi ? undefined : await itemAt(graph, loc, clubPath(year));
   if (!li && !mi && !old) return undefined;
@@ -440,10 +475,18 @@ export const clubMemberBook = (members: IClubMember[]): Promise<ArrayBuffer> => 
 
 /**
  * 동아리 목록·학생 동아리 편성 저장. 바뀐 파일(또는 아직 없는 파일)만 쓴다.
+ * 학생 통합 자료에서 읽은 학년도(cur.roster)면 학생 동아리 편성은 '학생' 시트 동아리 칸에 쓰고 파일은 만들지 않는다.
  * 2.2 이전 '동아리 편성' 파일은 건드리지 않는다(새 두 파일이 생기면 앱은 그 파일을 읽지 않음).
  */
 export async function writeClubFiles(graph: Graph, loc: IStoreLocation, year: number, cur: IClubData | undefined, dir: IClubInfo[], members: IClubMember[]): Promise<void> {
   const same = (a: string[][], b: string[][]): boolean => JSON.stringify(a) === JSON.stringify(b);
+  if (cur && cur.roster && cur.rosterBase) {
+    // 학생 칸을 먼저 쓴다(시트에 없는 학생이 있으면 여기서 멈추고 목록 파일도 그대로)
+    await cur.roster.write(cur.rosterBase, members);
+    if (!cur.listItem ? dir.length > 0 : !same(clubListRows(dir), clubListRows(cur.dir)))
+      await writeGuarded(graph, loc, clubListPath(year), '동아리 목록', cur.listItem, await clubListBook(dir));
+    return;
+  }
   if (!cur || !cur.listItem || !same(clubListRows(dir), clubListRows(cur.dir)))
     await writeGuarded(graph, loc, clubListPath(year), '동아리 목록', cur ? cur.listItem : undefined, await clubListBook(dir));
   if (!cur || !cur.memberItem || !same(clubMemberRows(members), clubMemberRows(cur.members)))
@@ -462,9 +505,10 @@ export async function editClubs(
   loc: IStoreLocation,
   year: number,
   edits: IClubEdit[],
+  roster: IClubRoster | null,
   dryRun?: boolean
 ): Promise<{ changes: IClubEditChange[]; newClubs: string[]; saved: boolean }> {
-  const cur = await readClubs(graph, loc, year);
+  const cur = await readClubs(graph, loc, year, roster);
   if (cur && cur.unread) throw new Error(UNREAD_STOP(cur.unread));
   const dir = cur ? cur.dir : [];
   const m = applyClubEdits(cur ? cur.members : [], dir, edits);
@@ -485,10 +529,11 @@ export async function mergeClubs(
   loc: IStoreLocation,
   year: number,
   upload: IClubRow[],
+  roster: IClubRoster | null,
   dryRun?: boolean,
   clubList: IClubInfo[] = []
 ): Promise<{ changes: IClubChange[]; dirChanges: IClubDirChange[]; total: number; saved: boolean }> {
-  const cur = await readClubs(graph, loc, year);
+  const cur = await readClubs(graph, loc, year, roster);
   if (cur && cur.unread) throw new Error(UNREAD_STOP(cur.unread));
   const dirM = mergeClubDir(cur ? cur.dir : [], clubList, upload);
   const bare = (l: { id: string; name: string; club: string }[]): IClubRow[] => l.map((r) => ({ id: r.id, name: r.name, club: canonicalClub(dirM.dir, r.club).club, teachers: [] }));

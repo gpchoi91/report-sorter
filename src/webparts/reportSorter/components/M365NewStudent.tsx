@@ -12,6 +12,7 @@ import { ICApplyResult, ICGroup, ICUser, INewUser, INewUserOpts, createCenterUse
 import { classGroup, studentDomain, studentNameFormat, studentPrefix, studentSku } from '../services/enrollAccounts';
 import { cleanClubs, IClubEdit } from '../services/clubEdit';
 import { editClubs } from '../services/myClassStore';
+import { clubRosterOf } from '../services/clubRoster';
 import { ConfirmRun, GroupMulti, PasswordDialog, SkuChecks, UserPick } from './M365Parts';
 import { ITabProps, ResultBox } from './M365CenterView';
 import { MailAfterCreate } from './M365MailAfter';
@@ -261,8 +262,8 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
       if (edits.length && graph && app) {
         setBusy('동아리를 적는 중…');
         try {
-          const c = await editClubs(graph, app.settingsLoc, clubs.year, edits);
-          setClubNote({ ok: true, text: `동아리를 학생 동아리 편성에 적었습니다(${edits.length}명${c.newClubs.length ? `, 동아리 목록에 새로 더한 동아리: ${c.newClubs.join(', ')}` : ''}).` });
+          const c = await editClubs(graph, app.settingsLoc, clubs.year, edits, clubRosterOf(graph, app));
+          setClubNote({ ok: true, text: `동아리를 적었습니다(${edits.length}명${c.newClubs.length ? `, 동아리 목록에 새로 더한 동아리: ${c.newClubs.join(', ')}` : ''}).` });
           clubs.reload();
         } catch (e) {
           setClubNote({ ok: false, text: `계정은 만들었지만 동아리를 적지 못했습니다. 계정 바꾸기의 동아리 칸에서 다시 적어 주세요. ${friendlyError(e)}` });

@@ -12,6 +12,7 @@ import { CLUB_LIST_FILE, CLUB_LIST_HEADERS, CLUB_MEMBER_FILE, CLUB_MEMBER_HEADER
 import { CLUB_LIST_SHEET, CLUB_MEMBER_SHEET, clubListRows } from './myClass';
 import { readClubs } from './myClassStore';
 import { mergeGridSheets } from './gridMerge';
+import { studentClubRoster } from './clubRoster';
 
 /**
  * 새 학년도 바꾸기의 쓰기. 두 통합 자료(학생 통합 자료·선생님 통합 자료)만 바꾼다.
@@ -62,6 +63,8 @@ export interface INyPlan {
   clubList?: string[][];
   /** 학생 동아리 편성 줄(머리글 빼고, 학번·이름·동아리명) */
   clubMembers?: string[][];
+  /** 동아리 편성을 이번에 바꾸는 '학생' 시트 동아리 칸에 이미 넣었다(따로 쓰지 않음) */
+  clubsInStudent?: boolean;
   details?: { grade: number; cls: number; rows: string[][] }[];
 }
 
@@ -829,21 +832,42 @@ export async function applyPlan(
     }
   }
   if (plan.clubMembers && plan.clubMembers.length) {
+    // 지금 '학생' 시트가 담은 학년도의 동아리는 그 시트 동아리 칸에, 다른 학년도는 앱 설정 폴더 파일에 둔다
+    const roster = studentClubRoster(graph, cfg, data);
+    const cell = (v: unknown): string => (v === undefined || v === null ? '' : String(v).trim());
     try {
-      step('학생 동아리 편성 저장하는 중…');
-      await writeInSettings(graph, data.settingsLoc, `${DETAIL_FOLDER}/${plan.year}학년도/${CLUB_MEMBER_FILE}`, await sheetBook(CLUB_MEMBER_HEADERS, plan.clubMembers, CLUB_MEMBER_SHEET));
-      clubs = plan.clubMembers.length;
-      done.push(`학생 동아리 편성 ${clubs}줄을 ${clubAt} › ${CLUB_MEMBER_FILE}에 저장했습니다.`);
-      if (parts.indexOf('동아리') < 0) parts.push('동아리');
+      if (plan.clubsInStudent && parts.indexOf('학생 명단') >= 0) {
+        clubs = plan.clubMembers.length;
+        done.push(`학생 동아리 편성 ${clubs}줄을 ${FILE_LABEL.roster} '학생' 시트 동아리 칸에 함께 넣었습니다.`);
+      } else if (!plan.clubsInStudent && roster.year === plan.year) {
+        step('학생 동아리 편성을 학생 시트 동아리 칸에 쓰는 중…');
+        const members = plan.clubMembers.map((r) => ({ id: cell(r[0]), name: cell(r[1]), club: cell(r[2]) })).filter((m) => m.id && m.club);
+        const base = await roster.read();
+        const w = await roster.write(base, members, { skipMissing: true });
+        clubs = members.length - w.missing.length;
+        done.push(`학생 동아리 편성 ${clubs}줄을 ${FILE_LABEL.roster} '${base.sheet}' 시트 동아리 칸에 넣었습니다(바뀐 학생 ${w.changed}명).`);
+        if (w.missing.length) {
+          const ids = w.missing.map((m) => m.id).filter((x, i, a) => a.indexOf(x) === i);
+          warnings.push(`학생 시트에서 찾지 못해 동아리를 넣지 못한 학생이 ${ids.length}명 있습니다(학번 ${ids.slice(0, 5).join(', ')}${ids.length > 5 ? ' 외' : ''}). 학번과 이름을 확인해 주세요.`);
+        }
+      } else if (plan.clubsInStudent) {
+        throw new Error(`${FILE_LABEL.roster} '학생' 시트를 바꾸지 못해 동아리 칸도 넣지 못했습니다.`);
+      } else {
+        step('학생 동아리 편성 저장하는 중…');
+        await writeInSettings(graph, data.settingsLoc, `${DETAIL_FOLDER}/${plan.year}학년도/${CLUB_MEMBER_FILE}`, await sheetBook(CLUB_MEMBER_HEADERS, plan.clubMembers, CLUB_MEMBER_SHEET));
+        clubs = plan.clubMembers.length;
+        done.push(`학생 동아리 편성 ${clubs}줄을 ${clubAt} › ${CLUB_MEMBER_FILE}에 저장했습니다.`);
+      }
+      if (clubs && parts.indexOf('동아리') < 0) parts.push('동아리');
     } catch (e) {
       warnings.push(`학생 동아리 편성을 저장하지 못했습니다: ${friendlyError(e)}`);
     }
     // 목록을 함께 올리지 않았고 그 학년도 목록도 없으면 지난 학년도 동아리 목록을 옮겨 둔다(담당 교사·수업 위치가 비지 않게)
     if (!(plan.clubList && plan.clubList.length) && !IN_UNIT_TEST) {
       try {
-        const cur = await readClubs(graph, data.settingsLoc, plan.year);
+        const cur = await readClubs(graph, data.settingsLoc, plan.year, null);
         if (!cur || !cur.dir.length) {
-          const prev = await readClubs(graph, data.settingsLoc, plan.year - 1);
+          const prev = await readClubs(graph, data.settingsLoc, plan.year - 1, null);
           if (prev && prev.dir.length) {
             await writeInSettings(graph, data.settingsLoc, `${DETAIL_FOLDER}/${plan.year}학년도/${CLUB_LIST_FILE}`, await sheetBook(CLUB_LIST_HEADERS, clubListRows(prev.dir).slice(1), CLUB_LIST_SHEET));
             done.push(`동아리 목록을 함께 올리지 않아 ${plan.year - 1}학년도 동아리 목록 ${prev.dir.length}개를 그대로 옮겼습니다(바뀐 동아리는 '학기 중 다시 올리기'에서 고칩니다).`);

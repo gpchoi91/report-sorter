@@ -14,10 +14,10 @@ import { joinClubCell, splitClubCell } from './roster';
 export type NyKind = 'homeroom' | 'student' | 'course' | 'enroll' | 'clubList' | 'club';
 export const NY_KINDS: NyKind[] = ['homeroom', 'student', 'course', 'enroll', 'clubList', 'club'];
 export const NY_LABEL: Record<NyKind | 'schedule', string> = {
-  homeroom: '담임 명단',
-  student: '학생 명단',
-  course: '수업(이동반 편성)',
-  enroll: '수업(학생편성현황)',
+  homeroom: '반·담임',
+  student: '학생',
+  course: '담당 수업',
+  enroll: '수강(나이스 학생편성현황)',
   clubList: '동아리 목록',
   club: '학생 동아리 편성',
   schedule: '시간표'
@@ -743,6 +743,35 @@ export function studentRecords(list: INyStudent[], keepClubs?: { [id: string]: {
       if (keep && keep.club && keep.name.replace(/\s/g, '') === s.name.replace(/\s/g, '')) known.club = keep.club;
       return { known, raw: s.raw };
     });
+}
+
+/**
+ * 함께 올린 학생 동아리 편성(학번·이름·동아리명 줄, 그 학년도 전체)을 '학생' 시트 동아리 칸에 넣는다.
+ * 학번과 이름이 함께 같은 학생에게만 넣고(같은 학번 두 줄이면 이름으로 가림), 편성에 없는 학생 동아리 칸은 비운다.
+ * missing: 학생 명단에서 찾지 못한 편성 줄의 학번
+ */
+export function putClubsInRecords(records: INyRecord[], members: string[][]): { put: number; missing: string[] } {
+  const key = (v: unknown): string => String(v === undefined || v === null ? '' : v).replace(/\s/g, '');
+  const by = new Map<INyRecord, string[]>();
+  const missing: string[] = [];
+  let put = 0;
+  members.forEach((m) => {
+    const id = key(m[0]);
+    const name = key(m[1]);
+    const club = String(m[2] || '').trim();
+    if (!id || !club) return;
+    const at = records.filter((r) => key(r.known.id) === id && key(r.known.name) === name);
+    if (at.length !== 1) {
+      if (missing.indexOf(id) < 0) missing.push(id);
+      return;
+    }
+    const cur = by.get(at[0]) || [];
+    cur.push(club);
+    by.set(at[0], cur);
+    put++;
+  });
+  records.forEach((r) => (r.known.club = joinClubCell(by.get(r) || [])));
+  return { put, missing };
 }
 
 /** 지금 '학생' 시트 줄에서 학번 → 이름·동아리(동아리 칸이 찬 학생만) */
