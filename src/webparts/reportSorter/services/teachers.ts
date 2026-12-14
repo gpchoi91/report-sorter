@@ -91,7 +91,7 @@ export function searchTeachers(teachers: ITeacher[], q: string): ITeacher[] {
   return teachers.filter((x) => (x.name + x.dept + x.title + x.email).replace(/\s/g, '').toLowerCase().indexOf(t) >= 0);
 }
 
-/** 받는 분 이름 넣기: {이름} → 김영연 */
+/** 받는 분 이름 넣기: {이름} → 김마상 */
 export function personalize(text: string, t: ITeacher): string {
   return text.replace(/\{\s*이름\s*\}/g, t.name);
 }

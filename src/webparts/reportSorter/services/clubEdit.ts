@@ -40,13 +40,33 @@ const key = (s: unknown): string => sq(s).toLowerCase();
 export function cleanClubs(list: string[]): string[] {
   const out: string[] = [];
   list
-    .reduce((a, x) => a.concat(String(x || '').split(/[,;·\n]/)), [] as string[])
+    .reduce((a, x) => a.concat(String(x || '').split(/[,，、;·\n]/)), [] as string[])
     .map((x) => x.trim().replace(/\s+/g, ' '))
     .filter((x) => !!x)
     .forEach((x) => {
       if (!out.some((o) => key(o) === key(x))) out.push(x);
     });
   return out;
+}
+
+/** 동아리 이름에 쓸 수 없는 글자: 학생 시트 한 칸에 여러 동아리를 쉼표로 잇기 때문(넣으면 두 동아리로 읽힘) */
+export const CLUB_NAME_BAD = /[,，、]/;
+
+/** 쓸 수 없는 글자(쉼표)가 든 동아리 이름(겹침 없이) */
+export function badClubNames(list: string[]): string[] {
+  const out: string[] = [];
+  list.forEach((x) => {
+    const v = String(x || '').trim();
+    if (v && CLUB_NAME_BAD.test(v) && out.indexOf(v) < 0) out.push(v);
+  });
+  return out;
+}
+
+export function clubNameError(bad: string[]): string {
+  return `동아리 이름에는 쉼표(, ， 、)를 쓸 수 없습니다(학생 시트 한 칸에 여러 동아리를 쉼표로 잇기 때문에 두 동아리로 읽힙니다): ${bad
+    .slice(0, 5)
+    .map((x) => `'${x}'`)
+    .join(' ')}${bad.length > 5 ? ` 외 ${bad.length - 5}개` : ''}. 이름을 바꿔 주세요.`;
 }
 
 export interface IClubMember {

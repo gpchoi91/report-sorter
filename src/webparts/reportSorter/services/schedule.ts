@@ -1,6 +1,6 @@
 import { isSubjectWord } from './subjects';
 /**
- * 시간표 확인: '시간표(담임, 반별).xlsx'의 교사시간표·학급시간표 격자를 읽는다.
+ * 시간표 확인: 선생님 통합 자료의 교사 시간표·학급 시간표 격자를 읽는다.
  * 격자 모양: 머리글 두 줄(요일 '월'…'금' 병합 칸 + '1교시'…'7교시'), 그 아래 한 줄 = 교사 또는 학급.
  * 토요일 열이 있고 수업이 들어 있으면 6일로 읽는다(grid.days). 0교시 칸은 읽지 않는다.
  */
@@ -221,7 +221,7 @@ export function parseTeacherSlot(text: string): ISlotParts {
 const NOT_TEACHER = ['활동', '시간', '자율', '동아리', '봉사', '진로', '창체', '조회', '종례', '자습', '체험', '탐구', '수업', '행사', '학급'];
 
 /**
- * 학급 시간표 칸: '체육 김황섭', 'D_한탐 남은님', '자율', 'E_화작 홍 길동'
+ * 학급 시간표 칸: '체육 김아상', 'D_한탐 남차상', '자율', 'E_화작 홍 길동'
  * @param teacherNames 교사 시간표의 이름 목록(있으면 이 목록과 맞는 끝 낱말만 교사로)
  */
 export function parseClassSlot(text: string, teacherNames?: string[]): ISlotParts {

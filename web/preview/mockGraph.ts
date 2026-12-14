@@ -1,29 +1,31 @@
 import { createLogWorkbook, loadExcelJS, loadWorkbook, sheetToRows } from '../../src/webparts/reportSorter/services/excelSplit';
 import { colName, rangeStart } from '../../src/webparts/reportSorter/services/enrollment';
+import { STUDENT_FILE_NAME as STUDENT_FILE, TEACHER_FILE_NAME as TEACHER_FILE } from '../../src/webparts/reportSorter/services/config';
 
-const ME = { id: 'u-me', displayName: '최기쁨(교육정보부)', mail: 'me@school.kr', userPrincipalName: 'me@school.kr' };
-const TEACHERS = ['김하늘', '이바다', '박구름', '정새봄', '한여름', '오가을', '윤겨울', '최기쁨', '서나래', '문다온'];
-const STUDENTS = ['홍길동', '김민준', '이서연', '박지호', '최하은', '정도윤', '강서준', '조하린', '윤지우', '장예준'];
+const ME = { id: 'u-me', displayName: '최가상(교육정보부)', mail: 'me@school.kr', userPrincipalName: 'me@school.kr' };
+const TEACHERS = ['김하늘', '이바다', '박구름', '정새봄', '한여름', '오가을', '윤겨울', '최가상', '서나래', '문다온'];
+const STUDENTS = ['홍길동', '김나상', '이서연', '박지호', '최하은', '정도윤', '강서준', '조하린', '윤지우', '장다상'];
 
-/** 가짜 명단 엑셀(담임 명단·계정 시트) */
+/** 가짜 학생 통합 자료(반·담임·학생·수강 시트, 앱이 읽는 지금 모양) */
 export async function rosterXlsx(): Promise<ArrayBuffer> {
   const ExcelJS = await loadExcelJS();
   const wb = new ExcelJS.Workbook();
-  const h = wb.addWorksheet('담임 명단');
+  wb.addWorksheet('작성 방법').addRow(['미리 보기용 가짜 자료입니다.']);
+  const h = wb.addWorksheet('반·담임');
   h.addRow(['학년', '반', '담임', '담임 이메일']);
   let t = 0;
   for (let g = 1; g <= 3; g++) for (let c = 1; c <= 3; c++) h.addRow([g, c, TEACHERS[t % TEACHERS.length], t === 7 ? ME.mail : `t${t++}@school.kr`]);
-  const s = wb.addWorksheet('계정');
-  s.addRow(['학년', '반', '번호', '이름', '계정']);
+  const s = wb.addWorksheet('학생');
+  s.addRow(['학번', '학년', '반', '번호', '이름', 'MS 계정', '센스쿨 계정', '동아리', '비고']);
   for (let g = 1; g <= 3; g++)
-    for (let c = 1; c <= 3; c++) for (let n = 1; n <= 10; n++) s.addRow([g, c, n, STUDENTS[(n + c) % STUDENTS.length], `26_${g}0${c}${n < 10 ? '0' : ''}${n}@school.kr`]);
-  // 3학년 이동반 편성(우리 반 미리 보기용): 공통 문학 + B블록 화작/언매
-  const co = wb.addWorksheet('이동반 편성(입력)');
-  co.addRow(['학년', '블록', '이동반', '과목명', '교사', '개설강의실', '개설과목']);
-  co.addRow([3, '공통', 2, '문학', '김하늘', '302', '문학(2)']);
-  co.addRow([3, 'B', 1, '화법과 작문', '이바다', 'B1', '화작(1)']);
-  co.addRow([3, 'B', 2, '언어와 매체', '박구름', 'B2', '언매(1)']);
-  const en = wb.addWorksheet('학생편성현황(3학년)');
+    for (let c = 1; c <= 3; c++)
+      for (let n = 1; n <= 10; n++) {
+        const id = `${g}0${c}${n < 10 ? '0' : ''}${n}`;
+        const club = g === 3 && c === 2 ? (n % 2 ? '과학탐구반' : '방송반') : '';
+        s.addRow([id, g, c, n, STUDENTS[(n + c) % STUDENTS.length], `26_${id}@school.kr`, n % 3 ? `sen${id}` : '', club, '']);
+      }
+  // 3학년 수강(나이스 학생편성현황 모양, 우리 반 미리 보기용): 공통 문학 + B블록 화작/언매
+  const en = wb.addWorksheet('수강');
   en.addRow(['계열/학년/학과', '반', '번호', '성명', '개설과목(학점)', '개설강의실']);
   for (let n = 1; n <= 10; n++) {
     const name = STUDENTS[(n + 2) % STUDENTS.length];
@@ -33,13 +35,11 @@ export async function rosterXlsx(): Promise<ArrayBuffer> {
   return (await wb.xlsx.writeBuffer()) as ArrayBuffer;
 }
 
-/** 가짜 시간표(학급 격자): 3-2반 */
-async function scheduleXlsx(): Promise<ArrayBuffer> {
-  const ExcelJS = await loadExcelJS();
-  const wb = new ExcelJS.Workbook();
-  const s = wb.addWorksheet('학급');
+/** 시간표 격자 시트 하나(교사 또는 학급) */
+function gridSheet(wb: import('exceljs').Workbook, name: string, first: '교사' | '학급', rows: { who: string; cells: string[] }[]): void {
+  const s = wb.addWorksheet(name);
   const days = ['월', '화', '수', '목', '금'];
-  const head: string[] = ['학급'];
+  const head: string[] = [first];
   const sub: string[] = [''];
   days.forEach((d) => {
     for (let p = 1; p <= 7; p++) {
@@ -49,12 +49,27 @@ async function scheduleXlsx(): Promise<ArrayBuffer> {
   });
   s.addRow(head);
   s.addRow(sub);
+  rows.forEach((r) => s.addRow([r.who].concat(r.cells)));
+}
+
+/** 가짜 선생님 통합 자료(담당 수업 + 교사·학급 시간표 격자): 3-2반 */
+async function scheduleXlsx(): Promise<ArrayBuffer> {
+  const ExcelJS = await loadExcelJS();
+  const wb = new ExcelJS.Workbook();
+  wb.addWorksheet('작성 방법').addRow(['미리 보기용 가짜 자료입니다.']);
+  const co = wb.addWorksheet('담당 수업');
+  co.addRow(['학년도', 2026]);
+  co.addRow(['학기', 2]);
+  co.addRow([]);
+  co.addRow(['학년', '블록', '이동반', '과목명', '약칭', '교사', '수강 인원', '비고', '확인', '개설강의실', '개설과목', '표시 과목']);
+  co.addRow([3, '공통', 2, '문학', '문학', '김하늘', '', '', '', '302', '문학(2)', '']);
+  co.addRow([3, 'B', 1, '화법과 작문', '화작', '이바다', '', '', '', 'B1', '화작(1)', '']);
+  co.addRow([3, 'B', 2, '언어와 매체', '언매', '박구름', '', '', '', 'B2', '언매(1)', '']);
   const subj = ['문학 김하늘', 'B', '수학 정새봄', '영어 한여름', '체육 오가을', '물리 윤겨울', '진로 서나래'];
-  const row: string[] = ['3-2'];
-  days.forEach((_, d) => {
-    for (let p = 0; p < 7; p++) row.push(subj[(p + d) % subj.length]);
-  });
-  s.addRow(row);
+  const cells: string[] = [];
+  for (let d = 0; d < 5; d++) for (let p = 0; p < 7; p++) cells.push(subj[(p + d) % subj.length]);
+  gridSheet(wb, '교사 시간표', '교사', [{ who: '김하늘', cells: cells.map((c) => (c.indexOf('김하늘') >= 0 ? '302 문학' : '')) }]);
+  gridSheet(wb, '학급 시간표', '학급', [{ who: '3-2', cells }]);
   return (await wb.xlsx.writeBuffer()) as ArrayBuffer;
 }
 
@@ -68,7 +83,7 @@ async function detailXlsx(): Promise<ArrayBuffer> {
     s.addRow([3, 2, n, STUDENTS[(n + 2) % STUDENTS.length], `302${n < 10 ? '0' : ''}${n}`, `26_302${n < 10 ? '0' : ''}${n}@school.kr`, `2008.12.${10 + n}.`, `010-1234-56${10 + n}`, `010-9876-54${10 + n}`, n === 3 ? '천식 있음' : '']);
   const c = wb.addWorksheet('상담');
   c.addRow(['날짜', '학번', '이름', '구분', '내용', '적은 사람']);
-  c.addRow(['2026-12-01', '30201', STUDENTS[3], '진로', '대학 진학 상담', '최기쁨']);
+  c.addRow(['2026-12-01', '30201', STUDENTS[3], '진로', '대학 진학 상담', '최가상']);
   return (await wb.xlsx.writeBuffer()) as ArrayBuffer;
 }
 
@@ -105,20 +120,20 @@ const json = (v: unknown, status = 200): Response =>
   new Response(JSON.stringify(v), { status, headers: { 'Content-Type': 'application/json' } });
 
 const SETTINGS = {
-  admins: [{ name: '최기쁨', email: ME.mail }],
+  admins: [{ name: '최가상', email: ME.mail }],
   training: {
     depts: { d1: { id: 'd1', name: '연구부' }, d2: { id: 'd2', name: '교육정보부' }, d3: { id: 'd3', name: '교무부' } },
-    managers: { d1: [{ name: '최기쁨', email: ME.mail }], d2: [{ name: '김하늘', email: 't0@school.kr' }] }
+    managers: { d1: [{ name: '최가상', email: ME.mail }], d2: [{ name: '김하늘', email: 't0@school.kr' }] }
   },
   notice: { text: '12월 15일(월)까지 2학기 활동 보고서를 올려 주세요.', tone: 'info' },
   neis: { key: 'preview-key' },
   academicSync: { mailbox: 'calendar@school.kr', calendarName: '일정' },
   // 부서 공간 미리보기
   deptGroups: [
-    { id: 'dgyomu', name: '교무부', people: [{ name: '김하늘', email: 't0@school.kr' }, { name: '정새봄', email: 't3@school.kr' }, { name: '최기쁨', email: ME.mail }] },
-    { id: 'dinfo', name: '교육정보부', people: [{ name: '박구름', email: 't2@school.kr' }, { name: '최기쁨', email: ME.mail }] }
+    { id: 'dgyomu', name: '교무부', people: [{ name: '김하늘', email: 't0@school.kr' }, { name: '정새봄', email: 't3@school.kr' }, { name: '최가상', email: ME.mail }] },
+    { id: 'dinfo', name: '교육정보부', people: [{ name: '박구름', email: 't2@school.kr' }, { name: '최가상', email: ME.mail }] }
   ],
-  deptSpaces: { dgyomu: { on: true, icon: '📘', managers: [{ name: '최기쁨', email: ME.mail }] }, dinfo: { on: true, icon: '💻' } }
+  deptSpaces: { dgyomu: { on: true, icon: '📘', managers: [{ name: '최가상', email: ME.mail }] }, dinfo: { on: true, icon: '💻' } }
 };
 
 /** 새 학년도 체크리스트 미리보기: 기록 파일을 메모리에 저장했다 돌려준다 */
@@ -146,7 +161,7 @@ function calendarRoute(u: string, method: string): Response | undefined {
       ]
     });
   if (/학사력 넣기 기록\.json:\/content/.test(u))
-    return json({ batches: [{ id: 'b0', at: '2026-12-09T05:10:00Z', by: '최기쁨', source: 'excel', target: 'calendar@school.kr', base: '/users/calendar%40school.kr/calendar', events: [{ id: 'x1', start: '2027-03-10', end: '2027-03-10', name: '학부모 총회' }] }] });
+    return json({ batches: [{ id: 'b0', at: '2026-12-09T05:10:00Z', by: '최가상', source: 'excel', target: 'calendar@school.kr', base: '/users/calendar%40school.kr/calendar', events: [{ id: 'x1', start: '2027-03-10', end: '2027-03-10', name: '학부모 총회' }] }] });
   if (/\/events/.test(u) && method === 'POST') return json({ id: `ev-${Math.random().toString(36).slice(2)}` });
   return undefined;
 }
@@ -170,7 +185,7 @@ const USERS = TEACHERS.map((n, i) => ({
 const ACCT_HISTORY = {
   runs: [
     {
-      at: '2026-12-09T06:10:00Z', by: '최기쁨', byMail: ME.mail, status: 'done',
+      at: '2026-12-09T06:10:00Z', by: '최가상', byMail: ME.mail, status: 'done',
       items: [
         { userId: 'u0', mail: 't0@school.kr', name: USERS[0].displayName, before: { department: '교무부', jobTitle: '교사', businessPhones: '200', officeLocation: '본관 1층 교무실' }, after: { department: '연구부' }, result: 'ok' },
         { userId: 'u2', mail: 't2@school.kr', name: USERS[2].displayName, before: { department: '교육정보부', jobTitle: '교사', businessPhones: '202', officeLocation: '별관 정보실' }, after: { businessPhones: '' }, result: 'fail', error: 'Microsoft 365가 값을 받지 않았습니다. 글자 수나 모양을 확인해 주세요.' }
@@ -187,7 +202,7 @@ const TRAININGS = [
   { id: 'tr-1', deptId: 'd1', deptName: '연구부', no: 1, title: '교원 성인지 감수성 연수', required: true, start: day(-10), end: day(3), target: 'all', desc: '중앙교육연수원에서 1시간 온라인 연수를 듣고 이수증을 올려 주세요.', link: 'https://example.com', remindDates: [day(2)] },
   { id: 'tr-2', deptId: 'd1', deptName: '연구부', no: 2, title: '수업나눔 연수', required: false, end: day(20), target: 'all' },
   { id: 'tr-3', deptId: 'd2', deptName: '교육정보부', no: 1, title: '개인정보보호 연수', required: true, end: day(-1), target: 'all' }
-].map((t) => ({ year: new Date().getMonth() + 1 >= 3 ? new Date().getFullYear() : new Date().getFullYear() - 1, by: '최기쁨', byEmail: ME.mail, at: '2026-12-01T00:00:00Z', folderId: 'cert', folderUrl: 'https://example.com', ...t }));
+].map((t) => ({ year: new Date().getMonth() + 1 >= 3 ? new Date().getFullYear() : new Date().getFullYear() - 1, by: '최가상', byEmail: ME.mail, at: '2026-12-01T00:00:00Z', folderId: 'cert', folderUrl: 'https://example.com', ...t }));
 const SUBS: { [id: string]: string[] } = { 'tr-1': ['t0@school.kr', 't1@school.kr', 't2@school.kr'], 'tr-2': [ME.mail], 'tr-3': ['t3@school.kr'] };
 const fileItem = (id: string, name: string, at = '2026-12-08T01:00:00Z'): unknown => ({ id, name, webUrl: 'https://example.com', lastModifiedDateTime: at, file: { mimeType: 'x' } });
 
@@ -212,13 +227,13 @@ function trainingRoute(u: string): Response | undefined {
   return undefined;
 }
 
-/** 세특 부탁 미리보기(1.72.0): 3-2반 전학 학생 두 건, 나(최기쁨)도 한 건 받음 */
+/** 세특 부탁 미리보기(1.72.0): 3-2반 전학 학생 두 건, 나(최가상)도 한 건 받음 */
 const ASKS = [
   {
     id: '20261210-090000-30204-demo', at: '2026-12-10T00:00:00Z', grade: 3, cls: 2, student: { id: '30204', name: STUDENTS[6] }, kind: '전학', date: day(5), due: day(4),
-    from: { name: '최기쁨', email: ME.mail },
+    from: { name: '최가상', email: ME.mail },
     to: [
-      { name: '최기쁨', email: ME.mail, subjects: ['정보'] },
+      { name: '최가상', email: ME.mail, subjects: ['정보'] },
       { name: '김하늘', email: 't0@school.kr', subjects: ['문학'] },
       { name: '이바다', email: 't1@school.kr', subjects: ['화법과 작문'] },
       { name: '윤겨울', email: 't6@school.kr', subjects: ['과학탐구반(동아리)'] }
@@ -226,7 +241,7 @@ const ASKS = [
   },
   {
     id: '20261203-100000-30207-demo', at: '2026-12-03T01:00:00Z', grade: 3, cls: 2, student: { id: '30207', name: STUDENTS[9] }, kind: '전출', date: day(-5), due: day(-1),
-    from: { name: '최기쁨', email: ME.mail },
+    from: { name: '최가상', email: ME.mail },
     to: [
       { name: '김하늘', email: 't0@school.kr', subjects: ['문학'] },
       { name: '박구름', email: 't2@school.kr', subjects: ['언어와 매체'] }
@@ -278,7 +293,7 @@ async function wbModel(roster: ArrayBuffer): Promise<{ [sheet: string]: string[]
   return book;
 }
 async function workbook(u: string, method: string, roster: ArrayBuffer, body: unknown): Promise<Response | undefined> {
-  if (/\/workbook\/worksheets\?/.test(u) && u.indexOf('/drives/') === 0) return json({ value: Object.keys(await wbModel(roster)).map((name) => ({ name })) });
+  if (/\/workbook\/worksheets\?/.test(u) && u.indexOf('/drives/') === 0) return json({ value: Object.keys(await wbModel(roster)).map((name) => ({ id: name, name })) });
   const m = /\/workbook\/worksheets\/([^/]+)\/(.*)$/.exec(u.split('?')[0]);
   if (!m) return undefined;
   const sheet = decodeURIComponent(m[1]).replace(/''/g, "'");
@@ -394,7 +409,7 @@ function m365Route(u: string): Response | undefined {
     });
     return json({
       value: [
-        t('u-me', '최기쁨', '정보부', { userPrincipalName: 'me@school.kr', mail: 'me@school.kr' }),
+        t('u-me', '최가상', '정보부', { userPrincipalName: 'me@school.kr', mail: 'me@school.kr' }),
         t('kim', '김하늘', '교무부'),
         t('lee', '이바다', '연구부', { jobTitle: '부장' }),
         t('park', '박구름', '정보부', { assignedLicenses: [{ skuId: 'sku-f' }], licenseAssignmentStates: [{ skuId: 'sku-f', assignedByGroup: 'tg' }] }),
@@ -458,14 +473,14 @@ export async function route(url: string, method: string, roster: ArrayBuffer, q:
   if (/동아리 편성\.xlsx/.test(u)) return /:\/content/.test(u) ? bin(await clubXlsx()) : json({ id: 'club', name: '동아리 편성.xlsx', webUrl: 'https://example.com/c' });
   if (/\/items\/det\/content/.test(u)) return bin(await detailXlsx());
   if (/\/items\/club\/content/.test(u)) return bin(await clubXlsx());
-  if (/시간표/.test(u) && /:\/content/.test(u)) return bin(await scheduleXlsx());
-  // 새 학년도 바꾸기: 명단·시간표 파일 항목
-  if (/\/root:\/.*대진고 학생 계정[^:]*\.xlsx$/.test(u.split('?')[0])) return json({ id: 'roster-item', name: '명단.xlsx', webUrl: 'https://example.com/roster' });
-  if (/\/root:\/.*시간표\(담임, 반별\)\.xlsx$/.test(u.split('?')[0])) return json({ id: 'sched-item', name: '시간표(담임, 반별).xlsx', webUrl: 'https://example.com/sched' });
+  // 두 통합 자료(학생·선생님): 기본 위치 파일 내용과 항목
+  if (/선생님 통합 자료\.xlsx:\/content/.test(u) || /\/items\/sched-item\/content/.test(u)) return bin(await scheduleXlsx());
+  if (/학생 통합 자료\.xlsx:\/content/.test(u) || /\/items\/roster-item\/content/.test(u)) return new Response(roster, { status: 200, headers: { 'Content-Type': 'application/octet-stream' } });
+  if (/\/root:\/.*대진고 학생 통합 자료\.xlsx$/.test(u.split('?')[0])) return json({ id: 'roster-item', name: STUDENT_FILE, webUrl: 'https://example.com/roster' });
+  if (/\/root:\/.*대진고 선생님 통합 자료\.xlsx$/.test(u.split('?')[0])) return json({ id: 'sched-item', name: TEACHER_FILE, webUrl: 'https://example.com/sched' });
   const itm = /\/items\/(roster-item|sched-item)(\?|$)/.exec(u);
   if (itm)
-    return json({ id: itm[1], name: itm[1] === 'roster-item' ? '명단.xlsx' : '시간표(담임, 반별).xlsx', webUrl: 'https://example.com/f', eTag: '"1"', parentReference: { id: 'p1', driveId: 'd1' } });
-  if (/\/items\/roster-item\/content/.test(u)) return new Response(roster, { status: 200, headers: { 'Content-Type': 'application/octet-stream' } });
+    return json({ id: itm[1], name: itm[1] === 'roster-item' ? STUDENT_FILE : TEACHER_FILE, webUrl: 'https://example.com/f', eTag: '"1"', parentReference: { id: 'p1', driveId: 'd1' } });
   if (/명단|계정|roster/.test(u) && !/\.json/.test(u) && /:\/content/.test(u)) return new Response(roster, { status: 200, headers: { 'Content-Type': 'application/octet-stream' } });
   const logM = /(\d{3}) 참여기록\.xlsx/.exec(u);
   if (logM) return json({ id: `log-${logM[1]}`, name: `${logM[1]} 참여기록.xlsx`, webUrl: 'https://example.com/log' });

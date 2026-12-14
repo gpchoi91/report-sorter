@@ -43,7 +43,7 @@ const T = (o: Partial<ITraining> = {}): ITraining => ({
   required: true,
   end: '2026-12-20',
   target: 'all',
-  by: '최기쁨',
+  by: '최나상',
   byEmail: 't077@x.kr',
   at: '2026-12-10T00:00:00Z',
   ...o
@@ -198,7 +198,7 @@ const setup = (): { g: G; store: TrainingStore } => {
   return { g, store: new TrainingStore(g as unknown as never, { driveId: 'drv', folderId: 'settings' }, 'cert') };
 };
 const DIR = '연수/2026학년도/tr1';
-const ME = { name: '최기쁨', email: 'a@x.kr', label: '최기쁨' };
+const ME = { name: '최나상', email: 'a@x.kr', label: '최나상' };
 const certNames = (g: G, folder: string): string[] =>
   Object.keys(g.files)
     .filter((p) => p.indexOf(folder + '/') === 0)
@@ -755,8 +755,8 @@ describe('저장소: 제목 바꾸기', () => {
     const nt = { ...t, title: '새 연수' };
     const r = await store.renameCerts(nt, t.title);
     expect(r.failed).toBe(0);
-    expect(certNames(g, folder)).toEqual(['최기쁨_새 연수.pdf']);
-    expect((await store.mySubmission(nt, ME.email))!.files[0].name).toBe('최기쁨_새 연수.pdf');
+    expect(certNames(g, folder)).toEqual(['최나상_새 연수.pdf']);
+    expect((await store.mySubmission(nt, ME.email))!.files[0].name).toBe('최나상_새 연수.pdf');
     expect(statusOf((await store.reload(nt)) as ITrainState, 'a@x.kr')).toBe('ok');
   });
 
@@ -767,7 +767,7 @@ describe('저장소: 제목 바꾸기', () => {
     g.hook = (op, id) => {
       if (once && op === 'put' && id === rel) {
         once = false;
-        g.putJson(rel, { email: 'a@x.kr', name: '최기쁨', files: [{ id: 'new', name: '새 파일.pdf', size: 1 }], at: '' });
+        g.putJson(rel, { email: 'a@x.kr', name: '최나상', files: [{ id: 'new', name: '새 파일.pdf', size: 1 }], at: '' });
       }
       return undefined;
     };
@@ -787,7 +787,7 @@ describe('저장소: 제목 바꾸기', () => {
     g.hook = (op, id) => (op === 'patch' && id === folder ? err(423) : undefined);
     const r = await store.renameCerts({ ...t, title: '새 연수' }, t.title);
     expect(r.folderFailed).toBe(true);
-    expect(certNames(g, folder)).toEqual(['최기쁨_새 연수.pdf']);
+    expect(certNames(g, folder)).toEqual(['최나상_새 연수.pdf']);
   });
 
   it('T73 못 쓰는 글자만 다른 제목(연수? → 연수/)이면 파일은 그대로', async () => {
@@ -795,7 +795,7 @@ describe('저장소: 제목 바꾸기', () => {
     const t2 = { ...T(), title: '연수?' };
     const r = await store.renameCerts({ ...t2, folderId: folder, title: '연수/' }, '연수?');
     expect(r.failed).toBe(0);
-    expect(certNames(g, folder)).toEqual(['최기쁨_교원 성인지 연수.pdf']);
+    expect(certNames(g, folder)).toEqual(['최나상_교원 성인지 연수.pdf']);
   });
 });
 

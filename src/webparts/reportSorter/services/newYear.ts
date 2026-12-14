@@ -1,22 +1,25 @@
 import { IHomeroom, IStudent } from './classify';
+import { CLUB_NAME_BAD, badClubNames, clubNameError } from './clubEdit';
 import { buildTimetable } from './timetable';
 import { parseSchedule } from './schedule';
+import { joinClubCell, splitClubCell } from './roster';
+import { hasPrevValues, isPrevHeader, prevBlankOf, prevIdOf, prevMailOf } from './studentAccounts';
 
 /**
  * 새 학년도 바꾸기(관리 › 새 학년도 바꾸기)의 순수 함수: 올린 엑셀 시트 알아보기, 읽기, 검사, 미리 보기, 바꿀 줄 만들기.
  * 쓰기(보관본·교체·다시 확인·되돌리기)는 newYearApply.ts.
  *
- * 개인정보 원칙: 생년월일·학생 전화·보호자 전화는 교육정보부 명단 엑셀이나 앱 설정 파일에 넣지 않는다.
+ * 개인정보 원칙: 생년월일·학생 전화·보호자 전화는 교육정보부 통합 자료이나 앱 설정 파일에 넣지 않는다.
  * 반별 '학생 상세' 파일(그 반 담임·관리자만 권한)에만 쓰고, 그 쓰기는 우리 반 기능이 권한을 거는 함수를 등록했을 때만 한다.
  */
 
 export type NyKind = 'homeroom' | 'student' | 'course' | 'enroll' | 'clubList' | 'club';
 export const NY_KINDS: NyKind[] = ['homeroom', 'student', 'course', 'enroll', 'clubList', 'club'];
 export const NY_LABEL: Record<NyKind | 'schedule', string> = {
-  homeroom: '담임 명단',
-  student: '학생 명단',
-  course: '수업(이동반 편성)',
-  enroll: '수업(학생편성현황)',
+  homeroom: '반·담임',
+  student: '학생',
+  course: '담당 수업',
+  enroll: '수강(나이스 학생편성현황)',
   clubList: '동아리 목록',
   club: '학생 동아리 편성',
   schedule: '시간표'
@@ -54,6 +57,8 @@ const ALIAS = {
   num: ['번호', '번'],
   name: ['이름', '성명', '학생명', '학생이름'],
   email: ['계정', '이메일', '메일', 'email', 'e-mail', 'ms계정', '학생계정', '계정이메일', '학생이메일', 'm365계정', '아이디'],
+  /** SEN스쿨 아이디(비밀번호는 받지도 적지도 않음) */
+  sen: ['센스쿨계정', 'sen스쿨계정', '센스쿨', 'sen스쿨', '센스쿨아이디', 'sen스쿨아이디'],
   birth: ['생년월일', '생일', '출생일'],
   phone: ['학생전화', '학생전화번호', '학생연락처', '학생휴대폰', '휴대폰', '휴대전화', '전화번호', '연락처', '핸드폰'],
   parentPhone: ['보호자전화', '보호자연락처', '보호자휴대폰', '보호자전화번호', '학부모전화', '학부모연락처', '부모연락처', '보호자'],
@@ -95,15 +100,33 @@ const hasAll = (h: string[], names: string[]): boolean => names.every((n) => h.m
 const COURSE_TEACHER = ['교사', '담당 교사', '담당교사', '교사명'].map(norm);
 const isCourseHead = (h: string[]): boolean => hasAll(h, ['학년', '블록', '이동반', '개설강의실']) && h.map(norm).some((x) => COURSE_TEACHER.indexOf(x) >= 0);
 const isEnrollHead = (h: string[]): boolean => hasAll(h, ['반', '번호', '개설강의실']) && has(h, 'name') && !hasAll(h, ['블록', '이동반']);
-const isClubHead = (h: string[]): boolean => has(h, 'club') && has(h, 'name') && (has(h, 'id') || (has(h, 'grade') && has(h, 'cls') && has(h, 'num')));
+/** 학년·반·번호·이름에 계정 또는 학번이 함께 있음(수강 시트가 아님) */
+const isRosterLikeHead = (h: string[]): boolean =>
+  has(h, 'name') && has(h, 'grade') && has(h, 'cls') && has(h, 'num') && (has(h, 'email') || has(h, 'id')) && !hasAll(h, ['개설강의실']);
+/**
+ * 학생 통합 자료 '학생' 시트 모양: 학년·반·번호·이름에 계정이 있음(동아리 열이 있어도 학생 명단, 계정 칸이 모두 비어도 머리글로 봄).
+ * 계정 열 없이 학번과 동아리 열이 함께 있으면 학생 동아리 편성으로 본다(시트 이름이 '학생'이면 학생 명단).
+ * 학생 동아리 편성과 헷갈리지 않게 동아리 편성보다 먼저 본다.
+ */
+const isIntegratedStudentHead = (h: string[]): boolean => isRosterLikeHead(h) && (has(h, 'email') || !has(h, 'club'));
+const isClubHead = (h: string[]): boolean => has(h, 'club') && has(h, 'name') && (has(h, 'id') || (has(h, 'grade') && has(h, 'cls') && has(h, 'num'))) && !isIntegratedStudentHead(h);
 /** 동아리 목록(2.3.0): 동아리마다 한 줄, 학생 칸 없음 */
 const isClubListHead = (h: string[]): boolean => has(h, 'club') && (has(h, 'clubTeacher') || has(h, 'clubPlace')) && !has(h, 'name') && !has(h, 'id');
 const isHomeroomHead = (h: string[]): boolean => has(h, 'grade') && has(h, 'cls') && has(h, 'teacher') && !has(h, 'name');
 const isStudentHead = (h: string[]): boolean =>
-  has(h, 'name') && (has(h, 'id') || (has(h, 'grade') && has(h, 'cls') && has(h, 'num'))) && !hasAll(h, ['개설강의실']) && !has(h, 'club');
+  isIntegratedStudentHead(h) || (has(h, 'name') && (has(h, 'id') || (has(h, 'grade') && has(h, 'cls') && has(h, 'num'))) && !hasAll(h, ['개설강의실']) && !has(h, 'club'));
 
-/** 시트가 어떤 자료인지 알아본다(모르면 undefined) */
-export function detectKind(rows: string[][]): NyKind | undefined {
+/** 학생 명단으로 읽을 머리글(시트 이름이 '학생'이면 계정 열 없이 동아리 열이 있어도 학생으로 고른다) */
+const isStudentReadHead = (h: string[]): boolean => isStudentHead(h) || isRosterLikeHead(h);
+
+/** 통합 자료의 시트 이름 → 종류(머리글이 그 종류로도 읽힐 때만 씀) */
+const SHEET_HINT: { [name: string]: NyKind } = { 학생: 'student', '반·담임': 'homeroom', 반담임: 'homeroom', 수강: 'enroll', '담당 수업': 'course', 담당수업: 'course' };
+
+/** 시트가 어떤 자료인지 알아본다(모르면 undefined). sheet: 시트 이름(통합 자료의 '학생'·'반·담임'·'수강'·'담당 수업'이면 그 종류를 먼저 봄) */
+export function detectKind(rows: string[][], sheet?: string): NyKind | undefined {
+  const hint = sheet !== undefined ? SHEET_HINT[sheet.trim()] || SHEET_HINT[sheet.replace(/\s/g, '')] : undefined;
+  const byHint: Partial<Record<NyKind, (h: string[]) => boolean>> = { student: isStudentReadHead, homeroom: isHomeroomHead, enroll: isEnrollHead, course: isCourseHead };
+  if (hint && byHint[hint] && headerRow(rows, byHint[hint]!) >= 0) return hint;
   const tests: [NyKind, (h: string[]) => boolean][] = [
     ['course', isCourseHead],
     ['enroll', isEnrollHead],
@@ -126,13 +149,15 @@ export interface INyStudent extends IStudent {
   parentPhone?: string;
   /** 엑셀 줄 번호(1부터) */
   row: number;
-  /** 올린 시트의 머리글 이름(정리한 것) → 값. 명단 엑셀의 다른 열을 같은 이름으로 채우는 데 쓴다 */
+  /** 센스쿨 계정 칸에 '지움'·'-'를 적음(지금 값을 이어받지 않고 비움) */
+  senClear?: boolean;
+  /** 올린 시트의 머리글 이름(정리한 것) → 값. 통합 자료 시트의 다른 열을 같은 이름으로 채우는 데 쓴다 */
   raw: { [h: string]: string };
 }
 
 export interface INyHomeroom extends IHomeroom {
   row: number;
-  /** 올린 파일의 모든 열(부담임·교실처럼 명단 엑셀에만 있는 열도 같은 이름이면 옮긴다) */
+  /** 올린 파일의 모든 열(부담임·교실처럼 통합 자료에만 있는 열도 같은 이름이면 옮긴다) */
   raw?: { [h: string]: string };
 }
 
@@ -200,9 +225,34 @@ const rawOf = (header: string[], row: string[]): { [h: string]: string } => {
   return o;
 };
 
+/** 이 글자를 센스쿨 계정 칸에 적으면 지금 값을 지운다(빈 칸은 그대로 두거나 이어받음) */
+export const SEN_CLEAR = ['지움', '-'];
+/** 비밀번호 열로 보이는 머리글(읽지 않고 알린다) */
+export const SEN_PASSWORD_HEAD = /비밀번호|비번|password|pw/i;
+
+/** 센스쿨 계정 값으로 받을 수 있는지(아이디 하나만: 띄어쓰기·/·:·|·,·; 없음, 비밀번호 낱말 없음) */
+export function senValueOk(v: string): boolean {
+  const t = String(v || '').trim();
+  if (!t) return false;
+  if (/[\s/:|,;\\]/.test(t)) return false;
+  if (/비밀번호|비번|password|passwd/i.test(t)) return false;
+  return true;
+}
+
+/** 학생 줄의 센스쿨 계정 칸 → INyStudent 조각(빈 칸은 없음, '지움'은 senClear, 모양이 틀리면 odd에 학번·줄만 적고 넣지 않음) */
+function senCell(v: string, row: number, id: string, odd: string[]): Pick<INyStudent, 'senAccount' | 'senClear'> {
+  if (!v) return {};
+  if (SEN_CLEAR.indexOf(v) >= 0) return { senClear: true };
+  if (!senValueOk(v)) {
+    odd.push(`${id}(엑셀 ${row}줄)`);
+    return {};
+  }
+  return { senAccount: v };
+}
+
 /** 학생 명단 시트 읽기. 빈 줄은 건너뛰고, 학번·이름 중 하나만 있는 줄은 문제로 알린다 */
 export function readStudents(rows: string[][]): { list: INyStudent[]; issues: INyIssue[] } {
-  const h = headerRow(rows, isStudentHead);
+  const h = headerRow(rows, isStudentReadHead);
   const issues: INyIssue[] = [];
   if (h < 0) return { list: [], issues: [{ level: 'error', kind: 'student', text: "학생 명단에서 '학번(또는 학년·반·번호)·이름' 머리글을 찾지 못했습니다." }] };
   const H = rows[h];
@@ -215,7 +265,9 @@ export function readStudents(rows: string[][]): { list: INyStudent[]; issues: IN
     email: colOf(H, 'email'),
     birth: colOf(H, 'birth'),
     phone: colOf(H, 'phone'),
-    parentPhone: colOf(H, 'parentPhone')
+    parentPhone: colOf(H, 'parentPhone'),
+    club: colOf(H, 'club'),
+    sen: colOf(H, 'sen')
   };
   // 나이스 명단은 '학적상태'·'비고' 열에 전출·휴학을 적기도 한다
   // 학적상태 계열 열은 낱말이 들어 있으면, '비고'는 전출·자퇴 등으로 시작할 때만 본다('체육 면제', '작년에 전학 옴'은 아님)
@@ -226,6 +278,7 @@ export function readStudents(rows: string[][]): { list: INyStudent[]; issues: IN
   const bad: number[] = [];
   const range: number[] = [];
   const moved: number[] = [];
+  const senOdd: string[] = [];
   for (let r = h + 1; r < rows.length; r++) {
     const row = rows[r] || [];
     const at = (i: number): string => (i >= 0 ? str(row[i]) : '');
@@ -261,9 +314,14 @@ export function readStudents(rows: string[][]): { list: INyStudent[]; issues: IN
       name,
       id,
       email: at(c.email) || undefined,
+      // 센스쿨 계정 칸은 없거나 비어도 된다(학기 초에 받음). 학기 중 올리기와 같은 검사: '지움'·'-'는 지우기,
+      // 아이디 모양이 아니면 넣지 않는다(값은 알림에 적지 않음, 검토 6회차 G3)
+      ...senCell(at(c.sen), r + 1, id, senOdd),
       birth: birthText(at(c.birth)) || undefined,
       phone: phoneText(at(c.phone)) || undefined,
       parentPhone: /\d{3,}/.test(pp) ? phoneText(pp) : undefined,
+      // 동아리 칸(학생 통합 자료): 비었으면 아직 정하지 않은 것
+      ...(joinClubCell(splitClubCell(at(c.club))) ? { club: joinClubCell(splitClubCell(at(c.club))) } : {}),
       row: r + 1,
       raw: rawOf(H, row)
     });
@@ -271,8 +329,17 @@ export function readStudents(rows: string[][]): { list: INyStudent[]; issues: IN
   if (bad.length) issues.push({ level: 'error', kind: 'student', text: `학번(또는 학년·반·번호)이나 이름이 비었거나, 학번과 학년·반·번호가 서로 다른 줄이 ${bad.length}개 있습니다.`, rows: bad });
   if (range.length) issues.push({ level: 'error', kind: 'student', text: `학년(1~3)·반(1~20)·번호(1~99) 범위를 벗어난 줄이 ${range.length}개 있습니다.`, rows: range });
   if (moved.length) issues.push({ level: 'warn', kind: 'student', text: `전출·자퇴·휴학 등으로 적힌 학생이 ${moved.length}명 있습니다(이름 또는 학적상태·비고 열). 지금 다니는 학생만 남겨 주세요.`, rows: moved });
+  if (H.some((x) => SEN_PASSWORD_HEAD.test(str(x).replace(/\s/g, ''))))
+    issues.push({ level: 'warn', kind: 'student', text: '비밀번호 열은 읽지 않았습니다. 파일에서 그 열을 지우고, 비밀번호는 어디에도 적지 않습니다.' });
+  if (senOdd.length)
+    issues.push({
+      level: 'warn',
+      kind: 'student',
+      text: `센스쿨 계정 칸에 띄어쓰기나 / : 같은 글자가 있어 넣지 않은 학생 ${senOdd.length}명: ${senOdd.slice(0, 10).join(', ')}${senOdd.length > 10 ? ' 외' : ''}. 아이디만 적고 비밀번호는 적지 않습니다.`
+    });
   return { list, issues };
 }
+
 
 /** 담임 명단 시트 읽기 */
 export function readHomerooms(rows: string[][]): { list: INyHomeroom[]; issues: INyIssue[] } {
@@ -375,7 +442,8 @@ export function readClubs(rows: string[][]): { list: INyClub[]; issues: INyIssue
       bad.push(r + 1);
       continue;
     }
-    list.push({ id, name, club, teacher: at(c.teacher), teacherEmail: at(c.email), row: r + 1 });
+    // 한 칸의 '미술부, 축구부'는 두 동아리로 나눠 받는다(학생 시트 동아리 칸과 같게)
+    splitClubCell(club).forEach((one) => list.push({ id, name, club: one, teacher: at(c.teacher), teacherEmail: at(c.email), row: r + 1 }));
   }
   const issues: INyIssue[] = [];
   if (bad.length) issues.push({ level: 'error', kind: 'club', text: `학번·이름·동아리명 가운데 빈 칸이 있는 줄이 ${bad.length}개 있습니다.`, rows: bad });
@@ -416,13 +484,13 @@ export function checkStudents(list: INyStudent[]): INyIssue[] {
     out.push({
       level: 'error',
       kind: 'student',
-      text: `같은 계정 메일을 두 학생이 함께 씁니다: ${mails.slice(0, 5).map((g) => `${g[0].email}(${g.map((s) => s.id).join('·')})`).join(', ')}${mails.length > 5 ? ` 외 ${mails.length - 5}개` : ''}`,
+      text: `같은 MS 계정을 두 학생이 함께 씁니다: ${mails.slice(0, 5).map((g) => `${g[0].email}(${g.map((s) => s.id).join('·')})`).join(', ')}${mails.length > 5 ? ` 외 ${mails.length - 5}개` : ''}`,
       rows: ([] as number[]).concat(...mails.map((g) => g.map((s) => s.row)))
     });
   const badMail = list.filter((s) => s.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s.email));
-  if (badMail.length) out.push({ level: 'error', kind: 'student', text: `계정 메일 모양이 아닌 칸이 ${badMail.length}개 있습니다.`, rows: badMail.map((s) => s.row) });
+  if (badMail.length) out.push({ level: 'error', kind: 'student', text: `MS 계정 칸에 메일 모양이 아닌 값이 ${badMail.length}개 있습니다.`, rows: badMail.map((s) => s.row) });
   const noMail = list.filter((s) => !s.email);
-  if (noMail.length) out.push({ level: 'warn', kind: 'student', text: `계정 메일이 없는 학생이 ${noMail.length}명 있습니다. 보고서 분류는 되지만 학생 계정 연결은 빠집니다.`, rows: noMail.map((s) => s.row) });
+  if (noMail.length) out.push({ level: 'warn', kind: 'student', text: `MS 계정이 없는 학생이 ${noMail.length}명 있습니다. 보고서 분류는 되지만 학생 계정 연결은 빠집니다.`, rows: noMail.map((s) => s.row) });
   // 같은 이름 + 같은 생년월일인데 학번이 다르면 같은 학생이 두 번 들어갔을 수 있다
   const twins = dupGroups(list, (s) => (s.birth ? `${s.name.replace(/\s/g, '')}|${s.birth}` : ''));
   if (twins.length)
@@ -477,6 +545,7 @@ export function checkHomerooms(list: INyHomeroom[], students?: INyStudent[]): IN
 /** clubList: 함께 올린 동아리 목록. keepList: 지금 동아리 목록이 있어 그대로 씀(알림 안 함) */
 export function checkClubs(list: INyClub[], students?: INyStudent[], clubList?: INyClubInfo[], keepList?: boolean): INyIssue[] {
   const out: INyIssue[] = [];
+  // 학생 줄의 쉼표는 읽을 때 여러 동아리로 나눴다(readClubs). 쉼표는 동아리 목록 이름에서만 막는다(checkClubList)
   const two = dupGroups(list, (c) => c.id);
   if (two.length) out.push({ level: 'warn', kind: 'club', text: `두 동아리 이상에 들어간 학생이 ${two.length}명 있습니다(맞으면 그대로 두세요).`, rows: ([] as number[]).concat(...two.map((g) => g.map((c) => c.row))) });
   if (students && students.length) {
@@ -512,6 +581,8 @@ export function checkClubs(list: INyClub[], students?: INyStudent[], clubList?: 
 /** 동아리 목록 검사: 같은 동아리가 두 줄, 담당 교사가 빈 동아리, 학교 계정에서 찾지 못한 이메일 */
 export function checkClubList(list: INyClubInfo[], knownEmail?: { [m: string]: true }): INyIssue[] {
   const out: INyIssue[] = [];
+  const commas = list.filter((c) => CLUB_NAME_BAD.test(c.club));
+  if (commas.length) out.push({ level: 'error', kind: 'clubList', text: clubNameError(badClubNames(commas.map((c) => c.club))), rows: commas.map((c) => c.row) });
   const two = dupGroups(list, (c) => norm(c.club));
   if (two.length)
     out.push({ level: 'error', kind: 'clubList', text: `같은 동아리가 두 줄 이상 있습니다: ${two.map((g) => g[0].club).join(', ')}. 한 줄로 합쳐 주세요(담당 교사가 둘이면 쉼표로).`, rows: ([] as number[]).concat(...two.map((g) => g.map((c) => c.row))) });
@@ -524,34 +595,73 @@ export function checkClubList(list: INyClubInfo[], knownEmail?: { [m: string]: t
   return out;
 }
 
-/** 수업 자료 두 시트를 앱과 같은 방법으로 읽어 본다(실패하면 문제 하나) */
+/**
+ * 수업 자료 두 시트를 앱과 같은 방법으로 읽어 본다(실패하면 문제 하나).
+ * 둘 중 하나만 올렸으면 current(지금 통합 자료의 담당 수업·수강 시트)와 함께 읽어 본다(올린 시트만 바꿈).
+ */
 export function checkCourses(
-  courseRows: string[][] | undefined,
-  enrollRows: string[][] | undefined,
-  students: IStudent[]
+  upCourse: string[][] | undefined,
+  upEnroll: string[][] | undefined,
+  students: IStudent[],
+  current?: { course?: string[][]; enroll?: string[][]; error?: string }
 ): { issues: INyIssue[]; courses?: number; studentsInTt?: number; unknownStudents?: number } {
-  if (!courseRows && !enrollRows) return { issues: [] };
+  if (!upCourse && !upEnroll) return { issues: [] };
+  const courseRows = upCourse || (current && current.course);
+  const enrollRows = upEnroll || (current && current.enroll);
   if (!courseRows || !enrollRows)
     return {
       issues: [
         {
           level: 'error',
-          kind: courseRows ? 'enroll' : 'course',
-          text: `수업 자료는 '이동반 편성'과 '학생편성현황(나이스)' 두 가지를 함께 올려야 합니다. ${courseRows ? "'학생편성현황'" : "'이동반 편성'"} 시트를 찾지 못했습니다.`
+          kind: upCourse ? 'enroll' : 'course',
+          text: `${upCourse ? "'담당 수업'만" : "'수강(나이스 학생편성현황)'만"} 올려 지금 ${upCourse ? "학생 통합 자료의 '수강'" : "선생님 통합 자료의 '담당 수업'"} 시트와 함께 읽어 보려 했는데, 그 시트를 읽지 못했습니다${
+            current && current.error ? `(${current.error})` : ''
+          }. 두 가지를 함께 올리거나 파일 연결을 확인해 주세요.`
         }
       ]
     };
   try {
     const tt = buildTimetable(courseRows, enrollRows, students);
     const issues: INyIssue[] = [];
-    if (!tt.courses.length) issues.push({ level: 'error', kind: 'course', text: '이동반 편성에서 수업을 하나도 읽지 못했습니다.' });
-    if (!sheetRecords(enrollRows, 'enroll').length)
-      issues.push({ level: 'warn', kind: 'enroll', text: '학생편성현황에 학생 줄이 하나도 없습니다. 바꾸면 학생편성현황 시트가 비워집니다. 일부러 비우는 것이 아니면 빈 양식을 그대로 올리지 않았는지 확인해 주세요.' });
-    if (tt.unmatchedRows) issues.push({ level: 'warn', kind: 'enroll', text: `학생편성현황에 이동반 편성에 없는 수업 줄이 ${tt.unmatchedRows}개 있습니다(강의실·과목 이름을 확인).` });
+    if (!tt.courses.length) issues.push({ level: 'error', kind: 'course', text: '담당 수업에서 수업을 하나도 읽지 못했습니다.' });
+    if (upEnroll && !sheetRecords(enrollRows, 'enroll').length)
+      issues.push({ level: 'warn', kind: 'enroll', text: '수강에 학생 줄이 하나도 없습니다. 바꾸면 학생 통합 자료의 수강 시트가 비워집니다. 일부러 비우는 것이 아니면 빈 양식을 그대로 올리지 않았는지 확인해 주세요.' });
+    // 검토 11회차 L7: 수강은 시트를 통째로 바꾸므로 지금 '수강' 시트의 절반도 안 되면 몇 명 것만 올렸는지 알린다
+    const upN = upEnroll ? sheetRecords(upEnroll, 'enroll').length : 0;
+    const curN = upEnroll && current && current.enroll ? sheetRecords(current.enroll, 'enroll').length : 0;
+    if (upN && curN >= 20 && upN * 2 < curN)
+      issues.push({
+        level: 'warn',
+        kind: 'enroll',
+        text: `올린 수강이 ${upN}줄로 지금 학생 통합 자료 '수강' 시트 ${curN}줄의 절반이 안 됩니다. 수강은 시트를 통째로 바꾸므로 올린 파일에 없는 학생의 수강은 사라집니다. 전체 학생 수강(나이스 학생편성현황 전체)인지 확인해 주세요. '수강' 시트가 이미 새 학년도이고 학생 몇 명만 고치려면 '학기 중 다시 올리기'를 씁니다.`
+      });
+    if (tt.unmatchedRows) issues.push({ level: 'warn', kind: 'enroll', text: `수강에 담당 수업에 없는 수업 줄이 ${tt.unmatchedRows}개 있습니다(강의실·과목 이름을 확인).` });
     const ids: { [k: string]: true } = {};
     students.forEach((s) => (ids[studentId(s.grade, s.cls, s.num)] = true));
     const unknown = students.length ? tt.students.filter((s) => !ids[studentId(s.grade, s.cls, s.num)]).length : 0;
-    if (unknown) issues.push({ level: 'warn', kind: 'enroll', text: `학생편성현황에 학생 명단에 없는 학생이 ${unknown}명 있습니다.` });
+    if (unknown) issues.push({ level: 'warn', kind: 'enroll', text: `수강에 학생 명단에 없는 학생이 ${unknown}명 있습니다.` });
+    // 검토 2회차 Y12: 개설강의실이 빈 수강 줄이 많거나 한 학년의 수업·수강이 통째로 없으면 알린다(잘못 내려받은 파일 의심)
+    const filled = tt.students.reduce((a, s) => a + s.courses.length, 0);
+    if (tt.emptyRows >= 5 && tt.emptyRows * 5 >= tt.emptyRows + filled)
+      issues.push({
+        level: 'warn',
+        kind: 'enroll',
+        text: `수강에 개설강의실이 빈 줄이 ${tt.emptyRows}개(전체 ${tt.emptyRows + filled}줄 중) 있습니다. 이 줄의 학생은 시간표에 수업이 들어가지 않습니다. 나이스에서 개설강의실까지 나오게 내려받았는지 확인해 주세요.`
+      });
+    const grades: { [g: number]: true } = {};
+    students.forEach((s) => s.grade >= 1 && s.grade <= 3 && (grades[s.grade] = true));
+    tt.students.forEach((s) => (grades[s.grade] = true));
+    Object.keys(grades)
+      .map(Number)
+      .sort()
+      .forEach((g) => {
+        const real = tt.courses.filter((c) => c.grade === g && c.remark !== '편성표에 없는 수업').length;
+        const enrolled = tt.students.filter((s) => s.grade === g && s.courses.length).length;
+        if (!real && tt.courses.length)
+          issues.push({ level: 'warn', kind: 'course', text: `담당 수업에 ${g}학년 수업이 하나도 없습니다. ${g}학년 시간표가 비거나 임시 수업으로만 보입니다.` });
+        if (!enrolled && tt.students.length)
+          issues.push({ level: 'warn', kind: 'enroll', text: `수강에 수업이 들어간 ${g}학년 학생이 한 명도 없습니다. ${g}학년 수강 자료가 빠지지 않았는지 확인해 주세요.` });
+      });
     for (const w of tt.warnings || []) issues.push({ level: 'warn', kind: 'course', text: w });
     return { issues, courses: tt.courses.length, studentsInTt: tt.students.length, unknownStudents: unknown };
   } catch (e) {
@@ -560,22 +670,36 @@ export function checkCourses(
 }
 
 /** 시간표 파일 검사 */
-export function checkSchedule(sheets: { name: string; rows: string[][] }[] | undefined): { issues: INyIssue[]; teachers?: number; classes?: number } {
+export function checkSchedule(sheets: { name: string; rows: string[][] }[] | undefined): {
+  issues: INyIssue[];
+  teachers?: number;
+  classes?: number;
+  /** 올린 파일에 있는 격자(바꿀 종류) */
+  kinds?: ('teacher' | 'class')[];
+} {
   if (!sheets) return { issues: [] };
   try {
     const s = parseSchedule(sheets);
     if (!s.teacher && !s.cls) return { issues: [{ level: 'error', kind: 'schedule', text: "시간표 파일에서 첫 칸이 '교사'·'학급'인 시간표 표를 찾지 못했습니다." }] };
     const issues: INyIssue[] = [];
-    if (!s.teacher) issues.push({ level: 'warn', kind: 'schedule', text: '교사 시간표 표가 없습니다(빈 선생님 찾기·수업 변경 안내가 안 됩니다).' });
-    if (!s.cls) issues.push({ level: 'warn', kind: 'schedule', text: '학급 시간표 표가 없습니다.' });
+    // 올린 파일에 없는 종류의 격자는 바꾸지 않고 지금 시트를 그대로 둔다(한 가지만 다시 올리는 경우)
+    if (!s.teacher) issues.push({ level: 'warn', kind: 'schedule', text: '올린 파일에 교사 시간표 표가 없어 지금 교사 시간표는 그대로 둡니다(학급 시간표만 바꿈).' });
+    if (!s.cls) issues.push({ level: 'warn', kind: 'schedule', text: '올린 파일에 학급 시간표 표가 없어 지금 학급 시간표는 그대로 둡니다(교사 시간표만 바꿈).' });
     const t = s.teacher ? s.teacher.rows.length : 0;
     const c = s.cls ? s.cls.rows.length : 0;
     // 빈 양식을 그대로 올리면 시간표가 통째로 비워진다(확인자·점검자 1회차)
     // 일부러 지난 시간표를 비우는 경우도 있어 막지 않고 경고(확인자 2회차)
-    if (!t && !c) return { issues: [{ level: 'warn', kind: 'schedule', text: '시간표 파일에 선생님·학급 줄이 하나도 없습니다. 바꾸면 시간표가 비워집니다. 일부러 비우는 것이 아니면 빈 양식을 그대로 올리지 않았는지 확인해 주세요.' }], teachers: 0, classes: 0 };
+    const kinds = ([s.teacher ? 'teacher' : '', s.cls ? 'class' : ''] as const).filter((k): k is 'teacher' | 'class' => !!k);
+    if (!t && !c)
+      return {
+        issues: [{ level: 'warn', kind: 'schedule', text: '시간표 파일에 선생님·학급 줄이 하나도 없습니다. 바꾸면 시간표가 비워집니다. 일부러 비우는 것이 아니면 빈 양식을 그대로 올리지 않았는지 확인해 주세요.' }],
+        teachers: s.teacher ? 0 : undefined,
+        classes: s.cls ? 0 : undefined,
+        kinds
+      };
     if (s.teacher && !t) issues.push({ level: 'warn', kind: 'schedule', text: "'교사' 시트에 선생님 줄이 없습니다(빈 선생님 찾기·수업 변경 안내가 안 됩니다)." });
     if (s.cls && !c) issues.push({ level: 'warn', kind: 'schedule', text: "'학급' 시트에 반 줄이 없습니다." });
-    return { issues, teachers: s.teacher ? s.teacher.rows.length : 0, classes: s.cls ? s.cls.rows.length : 0 };
+    return { issues, teachers: s.teacher ? s.teacher.rows.length : undefined, classes: s.cls ? s.cls.rows.length : undefined, kinds };
   } catch (e) {
     return { issues: [{ level: 'error', kind: 'schedule', text: `시간표 파일을 읽지 못했습니다: ${(e as Error).message}` }] };
   }
@@ -648,9 +772,9 @@ export function diffRoster(curHr: IHomeroom[], curSt: IStudent[], newHr?: IHomer
   return { homerooms, counts, kept, added, removed, unknown };
 }
 
-// ---------------- 명단 엑셀 시트에 쓸 줄 ----------------
+// ---------------- 통합 자료 시트에 쓸 줄 ----------------
 
-/** 교육정보부 명단 엑셀에는 쓰지 않는 개인정보 열 */
+/** 교육정보부 통합 자료에는 쓰지 않는 개인정보 열 */
 const PII_FIELDS: Field[] = ['birth', 'phone', 'parentPhone'];
 /** 이름에 이 낱말이 들어간 열은 모두 개인정보로 본다(보호자 휴대전화·주소·주민등록번호·생년월일(6자리) 등) */
 const PII_WORDS = ['전화', '연락처', '휴대', '핸드폰', '폰', 'hp', '모바일', 'mobile', 'phone', 'tel', '생년', '생일', '출생', '주민', '주소', '비상연락'];
@@ -661,7 +785,7 @@ export function isPiiHeader(h: string): boolean {
 }
 
 export interface INyRows {
-  /** 명단 엑셀 시트의 머리글 순서대로 채운 줄 */
+  /** 통합 자료 시트의 머리글 순서대로 채운 줄 */
   rows: string[][];
   /** 채울 값이 없어 비워지는 열(머리글 이름) */
   blank: string[];
@@ -670,7 +794,7 @@ export interface INyRows {
 }
 
 /**
- * 명단 엑셀 시트(target 머리글)에 쓸 줄을 만든다. 아는 열(학년·반·번호·이름·계정·담임 등)은 읽은 값으로,
+ * 통합 자료 시트(target 머리글)에 쓸 줄을 만든다. 아는 열(학년·반·번호·이름·계정·담임 등)은 읽은 값으로,
  * 나머지 열은 올린 시트의 같은 이름 열 값으로 채운다. 같은 이름 열이 없으면 비운다(blank).
  */
 export function rowsForSheet(target: string[], records: INyRecord[]): INyRows {
@@ -702,7 +826,8 @@ export function rowsForSheet(target: string[], records: INyRecord[]): INyRows {
   );
   cols.forEach((c, i) => {
     if (c.pii) pii.push(target[i]);
-    else if (c.n && !c.used && records.length) blank.push(target[i]);
+    // 센스쿨 계정은 받기 전(2월)이면 모두 비어 있는 것이 보통이라 '비워집니다'로 알리지 않는다
+    else if (c.n && !c.used && records.length && c.field !== 'sen') blank.push(target[i]);
   });
   return { rows, blank, pii };
 }
@@ -712,11 +837,385 @@ export interface INyRecord {
   raw: { [h: string]: string };
 }
 
-export function studentRecords(list: INyStudent[]): INyRecord[] {
+/** 학번 → 그 학번 학생들의 이름·동아리(같은 학번이 둘 이상이면 이름으로 가린다) */
+export type IClubKeep = { [id: string]: { name: string; club: string }[] };
+
+/** keep에서 학번과 이름이 같은 학생의 동아리(없으면 빈 글자) */
+export function keptClub(keep: IClubKeep | undefined, id: string, name: string): string {
+  const list = keep ? keep[id] || [] : [];
+  const sq = (v: string): string => String(v || '').replace(/\s/g, '');
+  const hit = list.filter((k) => sq(k.name) === sq(name));
+  return hit.length ? joinClubCell(([] as string[]).concat(...hit.map((k) => splitClubCell(k.club)))) : '';
+}
+
+/**
+ * keepClubs: 지금 '학생' 시트의 동아리 칸(학번 → 이름·동아리). 올린 학생 줄의 동아리 칸이 비었으면(열이 없거나 칸이 빔)
+ * 학번과 이름이 같은 학생의 지금 동아리를 그대로 남긴다. 빈 칸은 '아직 정하지 않음'이라
+ * 전입생만 더해 다시 올려도 앱에서 넣은 동아리가 지워지지 않게 한다(일부러 빼려면 앱의 동아리 고치기에서).
+ */
+export function studentRecords(list: INyStudent[], keepClubs?: IClubKeep, keepSen?: ISenKeep | ((s: INyStudent) => string)): INyRecord[] {
   return list
     .slice()
     .sort((a, b) => a.grade - b.grade || a.cls - b.cls || a.num - b.num)
-    .map((s) => ({ known: { id: s.id, grade: s.grade, cls: s.cls, num: s.num, name: s.name, email: s.email || '' }, raw: s.raw }));
+    .map((s) => {
+      // 센스쿨 계정: 올린 칸이 비었으면 지금 '학생' 시트 값을 이어받는다(칸이 밀리지 않게 늘 known에 둔다).
+      // keepSen이 함수면 planSenCarry가 정한 값(지난 학번·지난 계정 열, MS 계정, 이름과 지난 학년), 표면 같은 학번·이름 학생의 값.
+      // '지움'·'-'로 적은 학생은 이어받지 않고 비운다
+      const sen = s.senAccount || (s.senClear ? '' : typeof keepSen === 'function' ? keepSen(s) : keptSen(keepSen, s.id, s.name));
+      const known: INyRecord['known'] = { id: s.id, grade: s.grade, cls: s.cls, num: s.num, name: s.name, email: s.email || '', sen };
+      if (s.club) known.club = s.club;
+      else {
+        const keep = keptClub(keepClubs, s.id, s.name);
+        if (keep) known.club = keep;
+      }
+      return { known, raw: s.raw };
+    });
+}
+
+/** 학번 → 그 학번 학생들의 이름·센스쿨 계정(같은 학번이 둘 이상이면 이름으로 가린다) */
+export type ISenKeep = { [id: string]: { name: string; sen: string }[] };
+
+/** keep에서 학번과 이름이 같은 학생 한 명의 센스쿨 계정(없거나 둘 이상이면 빈 글자) */
+export function keptSen(keep: ISenKeep | undefined, id: string, name: string): string {
+  const list = keep ? keep[id] || [] : [];
+  const sq = (v: string): string => String(v || '').replace(/\s/g, '');
+  const hit = list.filter((k) => sq(k.name) === sq(name) && k.sen);
+  return hit.length === 1 ? hit[0].sen : '';
+}
+
+/** 지금 '학생' 시트 줄에서 학번 → 이름·센스쿨 계정(칸이 찬 학생만). 같은 학년도 명단을 다시 올릴 때 빈 칸을 지우지 않게 쓴다 */
+export function senInStudentSheet(rows: string[][]): ISenKeep {
+  const out: ISenKeep = {};
+  readStudents(rows).list.forEach((s) => {
+    if (s.senAccount) (out[s.id] = out[s.id] || []).push({ name: s.name, sen: s.senAccount });
+  });
+  return out;
+}
+
+export interface ISenCarry {
+  /** 올린 학생 → 이어받은 센스쿨 계정(올린 칸이 비었을 때만 쓴다) */
+  senOf: (s: INyStudent) => string;
+  /** 올린 칸이 비었는데 지금 값을 이어받은 학생 수 */
+  carried: number;
+  /** 지금 시트에 센스쿨 계정이 있는데 새 명단에서 그 학생을 찾지 못해 비워지는 학생 수 */
+  dropped: number;
+  /** dropped 가운데 지금 3학년(다른 학년도면 졸업생일 수 있음) */
+  droppedTop: number;
+  /** 지금 시트에 센스쿨 계정이 하나라도 있는지 */
+  any: boolean;
+  /** carried 가운데 이름과 지난 학년으로만 찾은 학생 수(확인해 달라고 따로 알린다, 검토 7회차 H1) */
+  byName?: number;
+}
+
+/** 올린 명단에서 이 학생이 유급(같은 학년 다시 다님)으로 적혔는지('유급' 열이 있을 때만) */
+const REPEAT_COL = ['유급', '유급여부', '유급생'].map(norm);
+const repeatOf = (s: INyStudent): boolean => {
+  const raw = s.raw || {};
+  return REPEAT_COL.some((k) => /^(y|yes|o|v|예|네|유급|1|true|○|●|✓|✔)$/i.test(str(raw[k]).replace(/\s/g, '')));
+};
+
+/**
+ * 새 학년도 바꾸기에서 지금 '학생' 시트(curRows)의 센스쿨 계정을 올린 명단(list)으로 이어받는다(검토 6회차 G1).
+ * MS 계정은 '학년도 뒤 두 자리_지금 학번'이라 학년 전환 때 학번과 함께 바뀌고, '학생' 시트에는 생년월일이 없다.
+ * 그래서 같은 학생을 이 순서로 찾는다(같은 학년도면 학번·이름을 맨 먼저 본다).
+ *  1) 올린 명단의 '지난 학번'·'지난 계정' 열(학생 계정 화면과 같은 규칙)을 지금 시트의 학번·MS 계정과 맞춘다(이름도 같을 때)
+ *  2) MS 계정이 똑같고 이름도 같은 학생(아직 주소를 바꾸기 전이거나 두 쪽 모두 바꾼 뒤)
+ *  3) 다른 학년도면 이름이 같고 지금 학년이 새 학년보다 하나 낮은 학생('유급' 열에 표시한 학생은 같은 학년).
+ *     두 쪽 모두에서 그 이름·학년 학생이 한 명뿐일 때만
+ *     올린 명단의 '지난 학번'·'지난 계정' 열에 한 명이라도 값이 있는데 그 학생 줄이 비었으면 새로 온 학생(전입생)으로 보고 이 단계를 건너뛴다
+ *     (검토 7회차 H1, 8회차 I2: 머리글만 있고 모두 비었으면 이 규칙을 쓰지 않음)
+ *  4) 그래도 없으면 비운다. 지금 시트의 한 학생을 둘 이상이 가리키면 모두 비운다(엉뚱한 학생에게 넘어가지 않게).
+ */
+export function planSenCarry(curRows: string[][] | undefined, list: INyStudent[], sameYear: boolean): ISenCarry {
+  const cur = curRows ? readStudents(curRows).list : [];
+  const sq = (v: string | undefined): string => String(v || '').replace(/\s/g, '');
+  const lower = (v: string | undefined): string => String(v || '').trim().toLowerCase();
+  const by: { [k: string]: number[] } = {};
+  const add = (k: string, i: number): void => {
+    (by[k] = by[k] || []).push(i);
+  };
+  cur.forEach((c, i) => {
+    if (sameYear) add(`i:${c.id}|${sq(c.name)}`, i);
+    add(`p:${c.id}`, i);
+    if (c.email) add(`e:${lower(c.email)}`, i);
+    if (c.name) add(`n:${sq(c.name)}|${c.grade}`, i);
+  });
+  const one = (k: string): number => (by[k] && by[k].length === 1 ? by[k][0] : -1);
+  const sameName = (i: number, s: INyStudent): boolean => i >= 0 && sq(cur[i].name) === sq(s.name);
+  // 올린 명단 쪽에서도 이름·(찾을) 학년이 한 명뿐인지
+  const wantGrade = (s: INyStudent): number => (repeatOf(s) ? s.grade : s.grade - 1);
+  const upCount: { [k: string]: number } = {};
+  if (!sameYear) list.forEach((s) => (upCount[`${sq(s.name)}|${wantGrade(s)}`] = (upCount[`${sq(s.name)}|${wantGrade(s)}`] || 0) + 1));
+  // 지난 학번·지난 계정 열에 한 명이라도 값을 적었으면 그 칸이 빈 학생은 새로 온 학생이라 이름으로 찾지 않는다.
+  // 머리글만 있고 모두 비었으면(빈 양식 그대로) 이름과 지난 학년으로 찾는다(검토 8회차 I2)
+  const prevCols = hasPrevValues(list);
+  const viaName: { [k: number]: true } = {};
+  const pick = (s: INyStudent, k: number): number => {
+    if (sameYear) {
+      const i = one(`i:${s.id}|${sq(s.name)}`);
+      if (i >= 0) return i;
+    }
+    const pid = prevIdOf(s);
+    if (pid) {
+      const i = one(`p:${pid}`);
+      if (sameName(i, s)) return i;
+    }
+    const pm = prevMailOf(s);
+    if (pm) {
+      const i = one(`e:${pm}`);
+      if (sameName(i, s)) return i;
+    }
+    if (s.email) {
+      // 주소가 같아도 이름이 다르면 다른 학생(지난해 같은 학번이던 학생의 주소일 수 있음)
+      const i = one(`e:${lower(s.email)}`);
+      if (sameName(i, s)) return i;
+    }
+    if (!sameYear && s.name && !(prevCols && prevBlankOf(s))) {
+      const nk = `${sq(s.name)}|${wantGrade(s)}`;
+      if (upCount[nk] === 1) {
+        const i = one(`n:${nk}`);
+        if (i >= 0) viaName[k] = true;
+        return i;
+      }
+    }
+    return -1;
+  };
+  const picks = list.map(pick);
+  const claims: { [i: number]: number } = {};
+  picks.forEach((i) => {
+    if (i >= 0) claims[i] = (claims[i] || 0) + 1;
+  });
+  const used: { [i: number]: true } = {};
+  const got: { [row: number]: string } = {};
+  let carried = 0;
+  let byName = 0;
+  list.forEach((s, k) => {
+    const i = picks[k];
+    if (i < 0 || claims[i] !== 1) return;
+    used[i] = true;
+    if (!s.senAccount && !s.senClear && cur[i].senAccount) {
+      got[s.row] = cur[i].senAccount as string;
+      carried++;
+      if (viaName[k]) byName++;
+    }
+  });
+  const lost = cur.map((c, i) => (c.senAccount && !used[i] ? i : -1)).filter((i) => i >= 0);
+  return {
+    senOf: (s) => got[s.row] || '',
+    carried,
+    dropped: lost.length,
+    droppedTop: sameYear ? 0 : lost.filter((i) => cur[i].grade === 3).length,
+    any: cur.some((c) => !!c.senAccount),
+    byName
+  };
+}
+
+/** 미리 보기 줄(지금 시트에 센스쿨 계정이 하나도 없으면 undefined) */
+export function senCarryText(c: ISenCarry): string | undefined {
+  if (!c.any) return undefined;
+  const how =
+    "같은 학생은 올린 명단의 '지난 학번'·'지난 계정' 열, 똑같은 MS 계정, 이름과 지난 학년(한 명뿐일 때) 순서로 찾습니다. '지난 학번'·'지난 계정' 열(학생 명단 빈 양식에 있음)에 지난해 학번이나 MS 계정을 적으면 정확히 이어받습니다. 모두 비워 두면 이름과 지난 학년으로 찾고, 한 명이라도 적으면 빈 학생은 새로 온 학생으로 봅니다.";
+  const top = c.droppedTop ? ` 비워지는 학생 가운데 ${c.droppedTop}명은 지금 3학년(졸업생)입니다.` : '';
+  const tail = c.dropped ? ` ${how}${top} 비워진 학생은 3월에 학번·센스쿨 계정 파일을 '학기 중 다시 올리기'로 올려 채웁니다.` : '';
+  // 이름과 지난 학년으로만 찾은 학생은 따로 알린다(동명이인·전입생이 섞일 수 있음, 검토 7회차 H1, 8회차 I3)
+  const named = c.byName ? ` 이어받은 ${c.carried}명 가운데 ${c.byName}명은 이름과 지난 학년으로만 찾았습니다. 정확히 하려면 모든 학생의 '지난 학번' 열을 채워 다시 올려 주세요(한 명이라도 적으면 '지난 학번'이 빈 학생은 새로 온 학생으로 봅니다).` : '';
+  return `센스쿨 계정 ${c.carried}명 이어받음, ${c.dropped}명 비워짐.${named}${tail}`;
+}
+
+/**
+ * 학번과 센스쿨 계정만 있는 시트(학기 중 다시 올리기, 3월에 받은 SEN스쿨 아이디)의 머리글 줄(없으면 -1).
+ * 이름·학년·반·번호·MS 계정은 함께 있어도 되고, 생년월일·전화·동아리가 있으면 이 모양으로 보지 않는다.
+ */
+export function senSheetHeader(rows: string[][]): number {
+  return headerRow(rows, (h) => has(h, 'id') && has(h, 'sen') && !has(h, 'birth') && !has(h, 'phone') && !has(h, 'parentPhone') && !has(h, 'club') && !hasAll(h, ['개설강의실']));
+}
+
+/** 학번과 센스쿨 계정 열이 함께 있는 머리글 줄(다른 열이 있어도 됨, 없으면 -1). '학생' 시트 속 센스쿨 계정 열을 찾을 때 쓴다 */
+export function senColumnHeader(rows: string[][]): number {
+  return headerRow(rows, (h) => has(h, 'id') && has(h, 'sen'));
+}
+
+/** 앞 30줄 가운데 센스쿨 계정 머리글이 있는 줄이 있는지 */
+export function hasSenColumn(rows: string[][]): boolean {
+  return headerRow(rows, (h) => has(h, 'sen')) >= 0;
+}
+
+/** members(학번·이름·동아리) → IClubKeep(동아리가 있는 학생만) */
+export function clubKeepOf(members: { id: string; name: string; club: string }[]): IClubKeep {
+  const keep: IClubKeep = {};
+  members.forEach((m) => {
+    if (!m.id || !m.club) return;
+    (keep[m.id] = keep[m.id] || []).push({ name: m.name, club: m.club });
+  });
+  return keep;
+}
+
+/**
+ * 올린 학생 줄의 동아리 값이 앱에서 넣어 둔 동아리(app)를 바꾸는 학생의 학번(검토 2회차 Y11).
+ * 올린 칸이 차 있고 앱 동아리와 다르면 바뀐다. blankLoses면(동아리 편성을 함께 올려 칸 전체를 그 편성으로 채울 때)
+ * 올린 칸이 비어도 앱 동아리가 없어지므로 센다.
+ */
+export function replacedClubs(records: INyRecord[], app: IClubKeep | undefined, blankLoses?: boolean): string[] {
+  if (!app) return [];
+  const norm = (v: string): string =>
+    splitClubCell(v)
+      .map((x) => x.replace(/\s/g, ''))
+      .sort()
+      .join(',');
+  const out: string[] = [];
+  records.forEach((r) => {
+    const id = String(r.known.id || '');
+    const was = keptClub(app, id, String(r.known.name || ''));
+    if (!was) return;
+    const now = String(r.known.club || '');
+    if (!now && !blankLoses) return;
+    if (norm(now) !== norm(was) && out.indexOf(id) < 0) out.push(id);
+  });
+  return out;
+}
+
+/**
+ * 학생 동아리 편성만 올려 지금 동아리(keep: 학생 시트 동아리 칸이나 앱 설정 폴더 파일)를 통째로 바꿀 때
+ * 동아리가 바뀌거나 비워지는 학생(학번). 올린 편성에 없는 학생과 학번은 같은데 이름이 다른 학생은 비워진다
+ */
+export function clubUploadReplaced(keep: IClubKeep | undefined, members: string[][]): { ids: string[]; cleared: string[] } {
+  const ids: string[] = [];
+  const cleared: string[] = [];
+  if (!keep) return { ids, cleared };
+  const sq = (v: string): string => String(v || '').replace(/\s/g, '');
+  const normSet = (v: string[]): string =>
+    ([] as string[])
+      .concat(...v.map((x) => splitClubCell(x)))
+      .map(sq)
+      .filter((x, i, a) => x && a.indexOf(x) === i)
+      .sort()
+      .join(',');
+  Object.keys(keep).forEach((id) =>
+    keep[id].forEach((k) => {
+      if (!splitClubCell(k.club).length) return;
+      const want = members.filter((m) => String(m[0] || '').trim() === id && sq(m[1]) === sq(k.name)).map((m) => String(m[2] || ''));
+      if (normSet(want) === normSet([k.club])) return;
+      if (ids.indexOf(id) < 0) ids.push(id);
+      if (!normSet(want) && cleared.indexOf(id) < 0) cleared.push(id);
+    })
+  );
+  return { ids, cleared };
+}
+
+/** clubUploadReplaced 결과를 미리 보기에 알릴 글(없으면 undefined, 학번은 8개까지) */
+export function clubUploadReplacedText(r: { ids: string[]; cleared: string[] }, where: string): string | undefined {
+  if (!r.ids.length) return undefined;
+  const head = r.ids.slice(0, 8).join(', ');
+  return `올린 학생 동아리 편성이 ${where}의 동아리를 바꾸는 학생이 ${r.ids.length}명 있습니다(${head}${r.ids.length > 8 ? ' 외' : ''})${
+    r.cleared.length ? `. 그 가운데 ${r.cleared.length}명은 올린 편성에 없어(또는 이름이 달라) 동아리가 비워집니다` : ''
+  }. 바꾸기를 하면 올린 편성대로 바뀝니다.`;
+}
+
+/**
+ * 올린 학생 명단에만 있고 통합 자료 '학생' 시트에는 없는 열(값이 있는 열만, 개인정보 열은 뺌).
+ * 이 열은 '학생' 시트에 넣지 않으므로 미리 보기에 알린다
+ */
+export function droppedStudentColumns(rows: string[][], target: string[]): string[] {
+  const h = headerRow(rows, isStudentReadHead);
+  if (h < 0) return [];
+  const fieldOf = (n: string): string | undefined => (n ? (Object.keys(ALIAS) as Field[]).find((f) => ALIAS[f].map(norm).indexOf(n) >= 0) : undefined);
+  const tn = target.map(norm).filter((x) => x);
+  const tf = tn.map(fieldOf).filter((x) => x);
+  const out: string[] = [];
+  (rows[h] || []).forEach((head, i) => {
+    const n = norm(head);
+    // '지난 학번'·'지난 계정'은 같은 학생을 찾는 데만 쓰는 열이라 알리지 않는다(양식에 있는 열, 검토 7회차 H11)
+    if (!n || isPiiHeader(head) || isPrevHeader(head)) return;
+    const f = fieldOf(n);
+    if (tn.indexOf(n) >= 0 || (f && tf.indexOf(f) >= 0)) return;
+    if (!rows.slice(h + 1).some((r) => str((r || [])[i]) !== '')) return;
+    if (out.indexOf(str(head)) < 0) out.push(str(head));
+  });
+  return out;
+}
+
+/** replacedClubs 결과를 미리 보기에 알릴 글(없으면 undefined) */
+export function replacedClubsText(ids: string[]): string | undefined {
+  if (!ids.length) return undefined;
+  const head = ids.slice(0, 8).join(', ');
+  return `올린 동아리 값이 앱에서 넣어 둔 동아리를 바꾸는 학생이 ${ids.length}명 있습니다(${head}${ids.length > 8 ? ' 외' : ''}). 바꾸기를 하면 올린 값으로 바뀝니다.`;
+}
+
+/**
+ * 동아리 칸이 빈 학생 줄을 members(학번·이름·동아리)로 채운다(학번과 이름이 같은 학생만, 찬 칸은 그대로).
+ * 새 학년도 '학생' 시트를 바꿀 때 그 학년도에 앱에서 미리 넣어 둔 동아리(앱 설정 폴더)를 옮기는 데 쓴다.
+ * header·rows: 통합 자료 '학생' 시트 머리글과 쓸 줄(INySheetPlan). 동아리 열이 없으면 그대로
+ */
+export function fillBlankClubs(header: string[], rows: string[][], members: { id: string; name: string; club: string }[]): { rows: string[][]; filled: number } {
+  const ki = colOf(header, 'club');
+  if (ki < 0 || !members.length) return { rows, filled: 0 };
+  const keep: IClubKeep = {};
+  members.forEach((m) => {
+    if (!m.id || !m.club) return;
+    (keep[m.id] = keep[m.id] || []).push({ name: m.name, club: m.club });
+  });
+  const ii = colOf(header, 'id');
+  const gi = colOf(header, 'grade');
+  const ci = colOf(header, 'cls');
+  const ni = colOf(header, 'num');
+  const nm = colOf(header, 'name');
+  let filled = 0;
+  const out = rows.map((r) => {
+    if (str(r[ki]) || nm < 0) return r;
+    let id = ii >= 0 ? str(r[ii]).replace(/\s/g, '') : '';
+    if (!/^\d{5}$/.test(id) && gi >= 0 && ci >= 0 && ni >= 0) {
+      const g = num(r[gi]);
+      const c = num(r[ci]);
+      const n = num(r[ni]);
+      if (!isNaN(g) && !isNaN(c) && !isNaN(n)) id = studentId(g, c, n);
+    }
+    const club = /^\d{5}$/.test(id) ? keptClub(keep, id, str(r[nm])) : '';
+    if (!club) return r;
+    filled++;
+    const next = r.slice();
+    while (next.length <= ki) next.push('');
+    next[ki] = club;
+    return next;
+  });
+  return { rows: out, filled };
+}
+
+/**
+ * 함께 올린 학생 동아리 편성(학번·이름·동아리명 줄, 그 학년도 전체)을 '학생' 시트 동아리 칸에 넣는다.
+ * 학번과 이름이 함께 같은 학생에게만 넣고(같은 학번 두 줄이면 이름으로 가림), 편성에 없는 학생 동아리 칸은 비운다.
+ * missing: 학생 명단에서 찾지 못한 편성 줄의 학번
+ */
+export function putClubsInRecords(records: INyRecord[], members: string[][]): { put: number; missing: string[] } {
+  const key = (v: unknown): string => String(v === undefined || v === null ? '' : v).replace(/\s/g, '');
+  const by = new Map<INyRecord, string[]>();
+  const missing: string[] = [];
+  let put = 0;
+  members.forEach((m) => {
+    const id = key(m[0]);
+    const name = key(m[1]);
+    const club = String(m[2] || '').trim();
+    if (!id || !club) return;
+    const at = records.filter((r) => key(r.known.id) === id && key(r.known.name) === name);
+    if (at.length !== 1) {
+      if (missing.indexOf(id) < 0) missing.push(id);
+      return;
+    }
+    const cur = by.get(at[0]) || [];
+    cur.push(club);
+    by.set(at[0], cur);
+    put++;
+  });
+  records.forEach((r) => (r.known.club = joinClubCell(by.get(r) || [])));
+  return { put, missing };
+}
+
+/** 지금 '학생' 시트 줄에서 학번 → 이름·동아리(동아리 칸이 찬 학생만, 같은 학번 여러 줄도 모두) */
+export function clubsInStudentSheet(rows: string[][]): IClubKeep {
+  const out: IClubKeep = {};
+  readStudents(rows).list.forEach((s) => {
+    if (s.club) (out[s.id] = out[s.id] || []).push({ name: s.name, club: s.club });
+  });
+  return out;
 }
 
 export function homeroomRecords(list: INyHomeroom[]): INyRecord[] {
@@ -740,7 +1239,7 @@ export function sheetRecords(rows: string[][], isHead: 'course' | 'enroll'): INy
   return out;
 }
 
-/** 명단 엑셀 시트의 머리글 줄 찾기(앱이 읽는 방법과 같게) */
+/** 통합 자료 시트의 머리글 줄 찾기(앱이 읽는 방법과 같게) */
 export function targetHeader(rows: string[][], kind: 'homeroom' | 'student' | 'course' | 'enroll'): number {
   const t = { homeroom: (h: string[]) => hasAll(h, ['학년', '반']) && has(h, 'teacher'), student: (h: string[]) => hasAll(h, ['학년', '반', '번호']) && has(h, 'name'), course: isCourseHead, enroll: isEnrollHead }[kind];
   return headerRow(rows, t);
@@ -763,7 +1262,7 @@ export function enrollTerm(rows: string[][]): string | undefined {
 // ---------------- 우리 반(학생 상세·동아리) 파일 ----------------
 
 export const DETAIL_FOLDER = '우리 반';
-export const DETAIL_HEADERS = ['학년', '반', '번호', '이름', '학번', '계정', '생년월일', '학생 전화', '보호자 전화', '비고'];
+export const DETAIL_HEADERS = ['학년', '반', '번호', '이름', '학번', 'MS 계정', '생년월일', '학생 전화', '보호자 전화', '비고'];
 /** 2.2 이전 한 파일 모양(옛 양식으로 올려도 읽음) */
 export const CLUB_HEADERS = ['학번', '이름', '동아리명', '지도 교사', '지도 교사 이메일'];
 export const CLUB_LIST_HEADERS = ['동아리명', '담당 교사', '담당 교사 이메일', '수업 위치'];

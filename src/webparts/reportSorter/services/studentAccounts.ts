@@ -167,7 +167,7 @@ const nameKey = (s: string): string => {
   const k = t.replace(/\(.*?\)|（.*?）/g, '').replace(/\[.*?\]/g, '');
   return k || t.replace(/[[\]()（）]/g, '');
 };
-/** 표시 이름에서 학번·주소 앞부분(10101, 26_10101)을 뺀 이름(이름 속 '김민준2' 같은 숫자는 남김) */
+/** 표시 이름에서 학번·주소 앞부분(10101, 26_10101)을 뺀 이름(이름 속 '김카상2' 같은 숫자는 남김) */
 const dispName = (s: string): string =>
   nameKey(
     String(s || '')
@@ -248,7 +248,8 @@ export function renameDisplay(displayName: string, oldId: string | undefined, ne
 }
 
 const PREV_ID = ['지난학번', '이전학번', '작년학번', '전학번', '구학번', '지난해학번'].map(normKey);
-const PREV_MAIL = ['지난계정', '이전계정', '작년계정', '구계정', '지난메일', '이전메일', '작년메일', '지난이메일', '이전이메일'].map(normKey);
+// 'MS 계정'으로 이름을 바꾼 머리글(지난 MS 계정 등)과 예전 이름을 모두 읽는다
+const PREV_MAIL = ['지난계정', '이전계정', '작년계정', '구계정', '지난ms계정', '이전ms계정', '작년ms계정', '지난메일', '이전메일', '작년메일', '지난이메일', '이전이메일'].map(normKey);
 
 function rawOf(s: INyStudent, keys: string[]): string {
   const raw = s.raw || {};
@@ -261,7 +262,7 @@ export const prevIdOf = (s: INyStudent): string => {
   const v = rawOf(s, PREV_ID).replace(/\s/g, '');
   return /^\d{5}$/.test(v) ? v : '';
 };
-const NEW_MAIL = ['새계정', '새계정주소', '새주소', '새메일', '새로그인주소'].map(normKey);
+const NEW_MAIL = ['새계정', '새계정주소', '새ms계정', '새ms계정주소', '새주소', '새메일', '새로그인주소'].map(normKey);
 /** 올린 명단의 '새 계정' 칸(소문자, 아이디만 적으면 학교 도메인을 붙임). 비면 '' */
 export const newMailOf = (s: INyStudent, domain: string): string => {
   const v = lower(rawOf(s, NEW_MAIL)).replace(/\s/g, '');
@@ -282,7 +283,7 @@ export function newMailProblem(upn: string, domain: string): string {
 export function rosterNameOf(surname: string, given: string, display: string): string {
   const sn = String(surname || '').replace(/\s/g, '');
   const gn = String(given || '').replace(/\s/g, '');
-  // 표시 이름이 있으면 그 이름이 먼저(계정과 맞춰 볼 때 표시 이름을 보므로, '김민준2' 같은 구분 숫자도 그대로)
+  // 표시 이름이 있으면 그 이름이 먼저(계정과 맞춰 볼 때 표시 이름을 보므로, '김카상2' 같은 구분 숫자도 그대로)
   const dn = String(display || '')
     .replace(/\[.*?\]|\(.*?\)|（.*?）/g, ' ')
     .replace(/(?:\d{2}_)?\d{5}/g, ' ')
@@ -455,10 +456,23 @@ export function parseLicenses(text: string, skus: Pick<ISaSku, 'skuId' | 'skuPar
   return { ids, unknown };
 }
 
+/** '지난 학번'·'지난 계정' 열 머리글인지(같은 학생을 찾는 데만 쓰고 '학생' 시트에는 넣지 않는 열) */
+export const isPrevHeader = (h: string): boolean => PREV_ID.indexOf(normKey(h)) >= 0 || PREV_MAIL.indexOf(normKey(h)) >= 0;
 export const hasPrevColumns = (list: INyStudent[]): { id: boolean; mail: boolean } => ({
   id: list.some((s) => !!rawOf(s, PREV_ID)),
   mail: list.some((s) => !!rawOf(s, PREV_MAIL))
 });
+/**
+ * 올린 명단의 '지난 학번'·'지난 계정' 열에 값을 적은 학생이 한 명이라도 있는지(검토 8회차 I2).
+ * 빈 양식에는 두 열 머리글이 늘 있으므로 머리글만 있고 모두 비었으면 없는 것으로 본다(이름과 지난 학년으로 찾음)
+ */
+export const hasPrevValues = (list: INyStudent[]): boolean => {
+  const c = hasPrevColumns(list);
+  return c.id || c.mail;
+};
+/** 이 학생 줄의 '지난 학번'·'지난 계정' 칸이 모두 비었는지 */
+export const prevBlankOf = (s: INyStudent): boolean => !rawOf(s, PREV_ID) && !rawOf(s, PREV_MAIL);
+
 
 export type SaAction = 'keep' | 'rename' | 'create' | 'unmatched' | 'conflict';
 
@@ -639,7 +653,7 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
   /** 표시 이름(숫자 뺀 것)에 한글 이름이 있으면 그 이름과 맞는지. 한글이 없으면(학번만) 비교하지 않음 */
   const nameOk = (d: IDirStudent, name: string): boolean => {
     const dn = dispName(d.displayName);
-    // 한글 이름이 없으면(학번만) 비교할 수 없어 통과. 있으면 정확히 같아야 함('김민'≠'김민준')
+    // 한글 이름이 없으면(학번만) 비교할 수 없어 통과. 있으면 정확히 같아야 함('김민'≠'김카상')
     return !/[가-힣]/.test(dn) || (!!nameKey(name) && dn === nameKey(name));
   };
   const sameName = (d: IDirStudent, name: string): boolean => dispName(d.displayName) === nameKey(name);

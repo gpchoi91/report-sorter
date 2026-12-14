@@ -11,12 +11,13 @@ import { checkPassword } from '../services/classPassword';
 import { ICApplyResult, ICGroup, ICUser, INewUser, INewUserOpts, createCenterUsers, ensureCenterScopes, groupBlockReason, isMailOnlyGroup, licenseGroupsFor, newUserProblems } from '../services/m365Center';
 import { classGroup, studentDomain, studentNameFormat, studentPrefix, studentSku } from '../services/enrollAccounts';
 import { cleanClubs, IClubEdit } from '../services/clubEdit';
-import { editClubs } from '../services/myClassStore';
+import { clubSaveCountText, clubSaveCounts, clubSaveText, clubSaveTone, editClubs } from '../services/myClassStore';
+import { clubRosterOf } from '../services/clubRoster';
 import { ConfirmRun, GroupMulti, PasswordDialog, SkuChecks, UserPick } from './M365Parts';
 import { ITabProps, ResultBox } from './M365CenterView';
 import { MailAfterCreate } from './M365MailAfter';
 import { IMailAfterItem } from '../services/m365Center';
-import { ClubInput, useClubDir } from './ClubInput';
+import { ClubInput, clubPlaceText, useClubDir } from './ClubInput';
 
 export interface IStudentRow {
   id: string;
@@ -95,7 +96,7 @@ export function parseStudentPaste(text: string, domain?: string): IStudentRow[] 
  * 계정 만들기 › 학생(학번·이름만 적으면 학생 계정 규칙대로): 주소는 다른 학생 계정과 같은 모양(앞자리_학번),
  * 표시 이름·부서(N학년 N반)·직함(학생)·학생 라이선스·반 그룹·학교 대표 비밀번호를 학적변동 계정과 같게 채운다.
  * 성·표시 이름·계정 주소·직함·사무실은 비우면 자동값(흐리게 보임), 적으면 적은 값. 라이선스·그룹·상사는 모두에게 함께.
- * 만든 뒤 동아리를 학생 동아리 편성에 적는다(담당 교사는 동아리 목록에서 저절로).
+ * 만든 뒤 동아리를 학생 시트 동아리 칸에 적는다(학생 줄이 아직 없으면 대기, 담당 교사는 동아리 목록에서 저절로).
  */
 export function NewStudentBox(p: ITabProps): React.ReactElement {
   const { data } = p;
@@ -139,7 +140,7 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
   const [busy, setBusy] = React.useState<string | undefined>();
   const [progress, setProgress] = React.useState<{ done: number; total: number } | undefined>();
   const [note, setNote] = React.useState<string | undefined>();
-  const [clubNote, setClubNote] = React.useState<{ ok: boolean; text: string } | undefined>();
+  const [clubNote, setClubNote] = React.useState<{ ok: boolean; warn?: boolean; text: string } | undefined>();
   const [results, setResults] = React.useState<ICApplyResult[]>([]);
   const [pwShow, setPwShow] = React.useState<ICApplyResult['passwords'] | undefined>();
   const lock = React.useRef(false);
@@ -256,13 +257,24 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
         .filter((x) => x.groups.length > 0);
       if (after.length) setMailAfter(after);
       audit('m365', `학생 계정 만들기${data.test ? '(테스트)' : ''}`, made.length, out.some((r) => r.failed) ? `실패 ${out.reduce((a, r) => a + r.failed, 0)}` : undefined);
-      // 동아리: 만든 학생만 학생 동아리 편성에 적는다
+      // 동아리: 만든 학생만 적는다(학생 시트 동아리 칸, 줄이 아직 없으면 대기)
       const edits: IClubEdit[] = made.filter((r) => cleanClubs([r.club]).length).map((r) => ({ id: r.id.trim(), name: fullName(r), mode: 'set', clubs: cleanClubs([r.club]) }));
       if (edits.length && graph && app) {
         setBusy('동아리를 적는 중…');
         try {
-          const c = await editClubs(graph, app.settingsLoc, clubs.year, edits);
-          setClubNote({ ok: true, text: `동아리를 학생 동아리 편성에 적었습니다(${edits.length}명${c.newClubs.length ? `, 동아리 목록에 새로 더한 동아리: ${c.newClubs.join(', ')}` : ''}).` });
+          const c = await editClubs(graph, app.settingsLoc, clubs.year, edits, clubRosterOf(graph, app));
+          // 학생 시트에 아직 줄이 없는 학생(새로 온 학생)은 대기에 두고, 줄이 생기면 저절로 넣는다
+          const extra = clubSaveText(c);
+          // 넣은 학생·대기에 둔 학생·넣지 못한 학생을 나눠 알린다(이번에 만든 학번만, 색도 그 수에 맞춤)
+          const cnt = clubSaveCounts(c, edits.map((e) => e.id));
+          const tone = c.saved ? clubSaveTone(cnt) : 'warning';
+          setClubNote({
+            ok: tone === 'success',
+            warn: tone === 'warning',
+            text: c.saved
+              ? `동아리: ${clubSaveCountText(cnt)}${c.newClubs.length ? `(동아리 목록에 새로 더한 동아리: ${c.newClubs.join(', ')})` : ''}.${extra.length ? ` ${extra.join(' ')}` : ''}`
+              : '동아리: 이미 같은 동아리라 바꾸지 않았습니다.'
+          });
           clubs.reload();
         } catch (e) {
           setClubNote({ ok: false, text: `계정은 만들었지만 동아리를 적지 못했습니다. 계정 바꾸기의 동아리 칸에서 다시 적어 주세요. ${friendlyError(e)}` });
@@ -287,7 +299,7 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
   return (
     <div>
       <p className={styles.muted} style={{ margin: '4px 0' }}>
-        학번·이름만 적으면 다른 학생 계정과 같은 모양으로 만듭니다(주소 {prefix ? `${prefix}_학번` : '학번'}@{domain}, 부서 N학년 N반, 직함 학생, 반 그룹). 흐리게 보이는 칸은 자동값이고, 적으면 적은 값으로 만듭니다. 동아리를 적으면 만든 뒤 학생 동아리 편성에 들어가고, 담당 선생님은 동아리 목록에서 저절로 맞춰집니다.
+        학번·이름만 적으면 다른 학생 계정과 같은 모양으로 만듭니다(주소 {prefix ? `${prefix}_학번` : '학번'}@{domain}, 부서 N학년 N반, 직함 학생, 반 그룹). 흐리게 보이는 칸은 자동값이고, 적으면 적은 값으로 만듭니다. 동아리를 적으면 만든 뒤 {clubPlaceText(clubs)}에 들어가고, 담당 선생님은 동아리 목록에서 저절로 맞춰집니다.
       </p>
       {prefixOff && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 6 } }}>
@@ -306,7 +318,7 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
                 이름<span className={styles.muted} style={{ display: 'block', fontSize: 11, fontWeight: 400 }}>(성 빼고)</span>
               </th>
               <th>표시 이름</th>
-              <th>계정 주소</th>
+              <th>MS 계정 주소</th>
               <th>직함</th>
               <th>사무실</th>
               <th>동아리</th>
@@ -441,7 +453,7 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
         </MessageBar>
       )}
       {clubNote && (
-        <MessageBar messageBarType={clubNote.ok ? MessageBarType.success : MessageBarType.error} isMultiline onDismiss={() => setClubNote(undefined)} styles={{ root: { marginTop: 8 } }}>
+        <MessageBar messageBarType={clubNote.ok ? MessageBarType.success : clubNote.warn ? MessageBarType.warning : MessageBarType.error} isMultiline onDismiss={() => setClubNote(undefined)} styles={{ root: { marginTop: 8 } }}>
           {clubNote.text}
         </MessageBar>
       )}
@@ -462,7 +474,7 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
             list.some((r) => !!groupOf(r).mail) ? '반 그룹이 메일 그룹이면 만든 뒤 실행기로 바로 넣습니다.' : '',
             mgr ? `관리자(상사): ${mgr.displayName}` : '',
             pwMode === 'same' ? '처음 비밀번호는 학교 대표 비밀번호입니다.' : '만든 비밀번호는 다음 창에서 한 번만 보입니다.',
-            list.some((r) => cleanClubs([r.club]).length) ? '만든 뒤 동아리를 학생 동아리 편성에 적습니다.' : '',
+            list.some((r) => cleanClubs([r.club]).length) ? `만든 뒤 동아리를 ${clubPlaceText(clubs)}에 적습니다.` : '',
             ...(data.test ? ['테스트 주소라 실제로 만들지 않고 시험 기록만 남깁니다.'] : [])
           ].filter((x) => !!x)}
           okText="만들기"

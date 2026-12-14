@@ -1,7 +1,7 @@
 import * as React from 'react';
-import { MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize } from '@fluentui/react';
+import { Checkbox, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, peekSettings, saveSettingsAs, settingsUnavailable } from '../services/config';
+import { FILE_LABEL, IAppConfig, IAppData, IAppSettings, configSheet, enrollSheetOf, missingSheetText, peekSettings, saveSettingsAs, settingsUnavailable, sheetOf } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { shortName } from '../services/classify';
 import { audit } from '../services/audit';
@@ -9,16 +9,38 @@ import { useConfirm } from './Confirm';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { saveBlob, XLSX_TYPE } from '../services/download';
 import { clearScheduleCache } from '../services/scheduleSource';
+import { enrollSheetYear } from '../services/timetable';
 import { buildMidYearTemplate, midYearTemplateFileName } from '../services/newYearTemplate';
 import { targetHeader } from '../services/newYear';
-import { INyFileRef, INyHistory, INyPlan, applyPlan, downloadRef, fileRef, historyOf, testBlocked, unfinished, withHistory } from '../services/newYearApply';
-import { IMergeDetailResult, mergeClubs, mergeDetails } from '../services/myClassStore';
-import { IClubChange, IClubDirChange, IEnrollMerge, IMidUpload, MidKind, enrollKeepsOthers, enrollLabel, mergeEnrollSheet, readMidUpload } from '../services/midYear';
+import { INyFileRef, INyHistory, INyPlan, applyPlan, applySenColumn, downloadRef, fileRef, historyOf, testBlocked, unfinished, withHistory } from '../services/newYearApply';
+import { IClubData, IMergeDetailResult, clubSaveCountText, clubSaveCounts, clubSaveText, importClubFile, mergeClubs, mergeDetails, readClubs } from '../services/myClassStore';
+import { idList } from '../services/clubRoster';
+import { studentClubRoster } from '../services/clubRoster';
+import {
+  IClubChange,
+  IClubDirChange,
+  IEnrollMerge,
+  IMidUpload,
+  ISenPlan,
+  MidKind,
+  SEN_KIND_TEXT,
+  clubReplacedText,
+  enrollKeepsOthers,
+  enrollLabel,
+  mergeEnrollSheet,
+  midEnrollBlock,
+  midSenCheck,
+  msAccountYear,
+  planSenColumn,
+  uploadEnrollYears,
+  readMidUpload,
+  senCountText
+} from '../services/midYear';
 
 /**
  * ⚙️ 관리 › 새 학년도·학생 자료 › 학기 중 다시 올리기 › 학생 몇 명만 올리기(1.77.0).
  * 한 파일(시트 '학생'·'수강'·'학생 동아리'·'동아리 목록')에 적은 학생만 더하거나 고친다. 파일에 없는 학생은 그대로(사용자: 'N명 빠짐' 없이).
- * 수강은 학교 명단 엑셀의 학생편성현황 시트를 바꾸므로 새 학년도 바꾸기와 같은 방법(보관본 → 바꾸는 중 기록 → 바꾸기 → 다시 읽어 확인, 실패 시 자동 복구)으로 한다.
+ * 수강은 학생 통합 자료의 '수강' 시트를 바꾸므로 새 학년도 바꾸기와 같은 방법(보관본 → 바꾸는 중 기록 → 바꾸기 → 다시 읽어 확인, 실패 시 자동 복구)으로 한다.
  */
 
 interface IRoster {
@@ -41,12 +63,26 @@ const UNFINISHED =
 const KIND_TEXT: Record<MidKind, string> = { add: '새로 넣음', update: '고침', same: '바뀌는 것 없음', conflict: '건너뜀' };
 const work = (k: MidKind): boolean => k === 'add' || k === 'update';
 
+/** 센스쿨 계정 저장 전 확인에서 멈춤(까닭은 이미 결과 줄에 적음) */
+class SenGateStop extends Error {
+  constructor() {
+    super('stop');
+    Object.setPrototypeOf(this, SenGateStop.prototype);
+  }
+}
+
 export function AdminMidYear(props: {
   data: IAppData;
   graph: Graph;
   config: IAppConfig;
   year: number;
   rosterYear: number;
+  /** 학년도는 바뀌었는데 '학생' 시트가 아직 지난 학년도 명단이면 그 학년도(rosterYearFor().stale, 검토 7회차 H5) */
+  rosterStale?: number;
+  /** rosterStale이 짐작뿐인가(3~4월, 기록·수강 학년도 없음): 센스쿨 계정은 막지 않고 확인받음(검토 8회차 I1) */
+  rosterGuess?: boolean;
+  /** 앱에서 '학생 명단'을 rosterYear로 바꾼 기록이 있는가(MS 계정 앞자리가 지난해여도 센스쿨 계정을 막지 않음, 검토 11회차 L6) */
+  rosterSwitched?: boolean;
   onSettings?: (s: IAppSettings) => void;
   /** 저장하는 동안 위 학년도 고르기를 막게 알림 */
   onBusy?: (b: boolean) => void;
@@ -58,14 +94,22 @@ export function AdminMidYear(props: {
   const [err, setErr] = React.useState<string | undefined>();
   const [up, setUp] = React.useState<(IMidUpload & { names: string[] }) | undefined>();
   const [details, setDetails] = React.useState<IMergeDetailResult[] | undefined>();
-  const [clubs, setClubs] = React.useState<{ changes: IClubChange[]; dirChanges: IClubDirChange[] } | string | undefined>();
+  const [clubs, setClubs] = React.useState<{ changes: IClubChange[]; dirChanges: IClubDirChange[]; notes: string[] } | string | undefined>();
   const [enroll, setEnroll] = React.useState<{ m: IEnrollMerge; roster: IRoster } | string | undefined>();
+  /** 센스쿨 계정 미리 보기(학생 시트 센스쿨 계정 칸만 바뀜), 못 하면 까닭 */
+  const [sen, setSen] = React.useState<{ plan: ISenPlan; sheet: string; warn?: string } | string | undefined>();
+  /** 짐작 stale일 때 센스쿨 계정 저장 전에 고르는 확인란(검토 8회차 I1) */
+  const [senOk, setSenOk] = React.useState(false);
   const [checking, setChecking] = React.useState(false);
-  const [result, setResult] = React.useState<{ ok: boolean; lines: string[] } | undefined>();
+  const [result, setResult] = React.useState<{ ok: boolean; warn?: boolean; lines: string[] } | undefined>();
   const seq = React.useRef(0);
   const lock = React.useRef(false);
+  // 저장 중(확인창 포함)이면 아래 동아리 칸으로 가져오기를, 가져오는 중이면 저장을 막는다(같은 동아리 칸을 함께 쓰지 않게)
+  const [saving, setSaving] = React.useState(false);
+  const [importing, setImporting] = React.useState(false);
   const setLock = (v: boolean): void => {
     lock.current = v;
+    setSaving(v);
     if (props.onBusy) props.onBusy(v);
   };
   /** 학교 명단(계정)에 있는 학번 → 이름 */
@@ -80,13 +124,33 @@ export function AdminMidYear(props: {
       .map((x) => `${x.grade}${x.cls < 10 ? '0' : ''}${x.cls}${x.num < 10 ? '0' : ''}${x.num}`)
       .filter((x) => x !== id);
 
-  const enrollPrefix = config.enrollSheetPrefix || DEFAULT_CONFIG.enrollSheetPrefix!;
-  /** 지금 명단 엑셀과 그 안 학생편성현황 시트 */
+  const ry = { year: props.rosterYear, stale: props.rosterStale, guess: props.rosterGuess, switched: props.rosterSwitched };
+  const enrollPrefix = configSheet(config, 'enroll');
+  /** 지금 학생 통합 자료와 그 안 수강 시트 */
   const loadRoster = async (): Promise<IRoster> => {
     const ref = await fileRef(graph, config, data, 'roster');
     const wb = await loadWorkbook('roster.xlsx', await downloadRef(graph, ref));
-    const ws = wb.worksheets.find((w) => w.name.indexOf(enrollPrefix) === 0 && w.name.indexOf('보관') < 0);
+    const at = enrollSheetOf(config, wb.worksheets.map((w) => w.name));
+    const ws = at ? wb.getWorksheet(at) : undefined;
     return { ref, sheet: ws ? ws.name : undefined, rows: ws ? sheetToRows(ws) : undefined };
+  };
+  /** 지금 학생 통합 자료 '학생' 시트로 센스쿨 계정 칸 미리 보기 */
+  const loadSen = async (u: IMidUpload): Promise<{ plan: ISenPlan; sheet: string; warn?: string } | string> => {
+    const ref = await fileRef(graph, config, data, 'roster');
+    const block = testBlocked([ref]);
+    if (block) return block;
+    const wb = await loadWorkbook('roster.xlsx', await downloadRef(graph, ref));
+    const names = wb.worksheets.map((w) => w.name);
+    const at = sheetOf(config, 'student', names);
+    if (!at) return `${missingSheetText('roster', configSheet(config, 'student'), names)} ⚙️ 관리 › 파일·연결을 확인해 주세요.`;
+    const rows = sheetToRows(wb.getWorksheet(at)!);
+    // '학생' 시트 학년도: 바꾸기 기록·수강 학년도에 더해 MS 계정 앞 두 자리로도 본다(확실할 때만 막음)
+    const chk = midSenCheck(year, ry, msAccountYear(rows));
+    if (chk.block) return chk.block;
+    const plan = planSenColumn(rows, u.sen);
+    if (plan.header < 0) return `${FILE_LABEL.roster} '${at}' 시트에서 학년·반·번호·이름 머리글을 찾지 못했습니다.`;
+    if (plan.col < 0) return `${FILE_LABEL.roster} '${at}' 시트에 '센스쿨 계정' 열이 없습니다. 'MS 계정' 열 오른쪽에 '센스쿨 계정' 열을 더한 뒤 다시 올려 주세요.`;
+    return { plan, sheet: at, ...(chk.warn ? { warn: chk.warn } : {}) };
   };
   const knownRoom = (g: number, room: string): boolean => {
     const tt = data.timetable;
@@ -94,10 +158,10 @@ export function AdminMidYear(props: {
     const r = room.replace(/\s/g, '');
     return tt.courses.some((c) => c.grade === g && c.room.replace(/\s/g, '') === r);
   };
-  const enrollWhy = (): string | undefined =>
-    year !== props.rosterYear
-      ? `수강은 지금 학교 명단 엑셀(${props.rosterYear}학년도)에 들어가므로 ${props.rosterYear}학년도를 골랐을 때만 올릴 수 있습니다.`
-      : undefined;
+  // 수강은 '학생' 시트가 지난 학년도여도 막지 않는다(학년도만 맞춤, 검토 8회차 I1)
+  // 다만 stale이 확실하고 지금 '수강' 시트(sheet)가 그 지난 학년도이면 막는다(검토 9회차 J1)
+  const enrollWhy = (rows: string[][], sheet?: string[][]): string | undefined =>
+    midEnrollBlock(year, ry, uploadEnrollYears(rows), sheet ? enrollSheetYear(sheet) : undefined);
 
   const reset = (): void => {
     seq.current++;
@@ -105,6 +169,8 @@ export function AdminMidYear(props: {
     setDetails(undefined);
     setClubs(undefined);
     setEnroll(undefined);
+    setSen(undefined);
+    setSenOk(false);
     setChecking(false);
   };
   // 학년도를 바꾸면 고른 파일을 버린다(다른 학년도 파일에 합쳐지지 않게)
@@ -120,6 +186,8 @@ export function AdminMidYear(props: {
     setDetails(undefined);
     setClubs(undefined);
     setEnroll(undefined);
+    setSen(undefined);
+    setSenOk(false);
     setChecking(true);
     const live = (): boolean => my === seq.current;
     try {
@@ -132,9 +200,12 @@ export function AdminMidYear(props: {
         );
       if (u.clubs.length || u.clubList.length)
         jobs.push(
-          mergeClubs(graph, data.settingsLoc, year, u.clubs, true, u.clubList).then(
+          mergeClubs(graph, data.settingsLoc, year, u.clubs, studentClubRoster(graph, config, data), true, u.clubList).then(
             (r) => {
-              if (live()) setClubs({ changes: r.changes, dirChanges: r.dirChanges });
+              if (live()) {
+                const rt = clubReplacedText(r.changes);
+                setClubs({ changes: r.changes, dirChanges: r.dirChanges, notes: (rt ? [rt] : []).concat(clubSaveText(r)) });
+              }
             },
             (e) => {
               if (live()) setClubs(`지금 동아리 목록·편성을 읽지 못했습니다. ${friendlyError(e)}`);
@@ -142,7 +213,7 @@ export function AdminMidYear(props: {
           )
         );
       if (u.enroll) {
-        const why = enrollWhy();
+        const why = enrollWhy(u.enroll.rows);
         if (why) setEnroll(why);
         else
           jobs.push(
@@ -152,15 +223,33 @@ export function AdminMidYear(props: {
                 const block = testBlocked([roster.ref]);
                 if (block) return setEnroll(block);
                 if (unfinished(historyOf(data.settings))) return setEnroll(UNFINISHED.replace('수강: ', '').replace('바꾸지 않았습니다', '지금은 수강을 바꿀 수 없습니다'));
-                if (!roster.rows) return setEnroll(`지금 명단 엑셀에서 '${enrollPrefix}…' 시트를 찾지 못했습니다. ⚙️ 관리 › 파일·연결을 확인해 주세요.`);
+                if (!roster.rows) return setEnroll(`${missingSheetText('roster', enrollPrefix, [])} ⚙️ 관리 › 파일·연결을 확인해 주세요.`);
+                const staleWhy = enrollWhy(u.enroll!.rows, roster.rows);
+                if (staleWhy) return setEnroll(staleWhy);
                 try {
-                  setEnroll({ m: mergeEnrollSheet(roster.rows, u.enroll!.rows, knownRoom), roster });
+                  setEnroll({ m: mergeEnrollSheet(roster.rows, u.enroll!.rows, knownRoom, year), roster });
                 } catch (e) {
                   setEnroll((e as Error).message);
                 }
               },
               (e) => {
-                if (live()) setEnroll(`지금 명단 엑셀을 읽지 못했습니다. ${friendlyError(e)}`);
+                if (live()) setEnroll(`지금 학생 통합 자료를 읽지 못했습니다. ${friendlyError(e)}`);
+              }
+            )
+          );
+      }
+      if (u.sen.length) {
+        // 고른 학년도가 다르면 읽기 전에 막는다. 시트가 지난 학년도인지는 읽은 뒤 MS 계정과 함께 본다(loadSen)
+        const senWhy = midSenCheck(year, ry, ry.year).block;
+        if (senWhy) setSen(senWhy);
+        else
+          jobs.push(
+            loadSen(u).then(
+              (r) => {
+                if (live()) setSen(r);
+              },
+              (e) => {
+                if (live()) setSen(`지금 학생 통합 자료를 읽지 못했습니다. ${friendlyError(e)}`);
               }
             )
           );
@@ -183,9 +272,9 @@ export function AdminMidYear(props: {
       if (bad) throw new Error(`'${bad.name}'은(는) 엑셀(.xlsx) 파일이 아닙니다. .xls 파일은 엑셀에서 .xlsx로 다시 저장해 올려 주세요.`);
       const files = await Promise.all(list.map(async (f) => ({ name: f.name, buf: await f.arrayBuffer() })));
       const u = await readMidUpload(files);
-      if (!u.details.length && !u.clubs.length && !u.clubList.length && !u.enroll)
+      if (!u.details.length && !u.clubs.length && !u.clubList.length && !u.enroll && !u.sen.length)
         throw new Error(
-          `올린 파일에서 학생 정보·수강·동아리 줄을 찾지 못했습니다. 양식의 '학생'·'수강'·'학생 동아리'·'동아리 목록' 시트에 줄을 적었는지 확인해 주세요.${u.warnings.length ? ` (${u.warnings.join(' ')})` : ''}`
+          `올린 파일에서 학생 정보·수강·동아리·센스쿨 계정 줄을 찾지 못했습니다. 양식의 '학생'·'수강'·'학생 동아리'·'동아리 목록'·'센스쿨 계정' 시트에 줄을 적었는지 확인해 주세요.${u.warnings.length ? ` (${u.warnings.join(' ')})` : ''}`
         );
       await preview({ ...u, names: list.map((f) => f.name) });
     } catch (e) {
@@ -208,7 +297,7 @@ export function AdminMidYear(props: {
       }
       const name = midYearTemplateFileName(year);
       saveBlob(new Blob([await buildMidYearTemplate(year, header)], { type: XLSX_TYPE }), name);
-      setResult({ ok: true, lines: [`내려받기 폴더에 '${name}' 파일이 생겼습니다. 적는 방법은 파일 안 '작성 방법' 시트에 있습니다.${header ? '' : ' 지금 명단 엑셀을 읽지 못해 수강 시트는 기본 머리글로 만들었습니다.'}`] });
+      setResult({ ok: true, lines: [`내려받기 폴더에 '${name}' 파일이 생겼습니다. 적는 방법은 파일 안 '작성 방법' 시트에 있습니다.${header ? '' : ' 지금 학생 통합 자료를 읽지 못해 수강 시트는 기본 머리글로 만들었습니다.'}`] });
     } catch (e) {
       setErr(`양식을 만들지 못했습니다. ${friendlyError(e)}`);
     } finally {
@@ -225,54 +314,44 @@ export function AdminMidYear(props: {
   const dWork = dChanges.filter((c) => work(c.kind)).length;
   const cWork = cChanges.filter((c) => work(c.kind)).length;
   const eWork = eChanges.filter((c) => work(c.kind)).length;
-  const anyWork = dWork + cWork + eWork + dirChanges.length > 0;
+  /** 짐작 stale 경고가 있는데 확인란을 아직 고르지 않음: 센스쿨 계정은 저장하지 않는다(검토 8회차 I1) */
+  const senWaiting = !!(sen && typeof sen !== 'string' && sen.warn && !senOk);
+  const senPlan = sen && typeof sen !== 'string' && !senWaiting ? sen.plan : undefined;
+  const sWork = senPlan ? senPlan.changes.length : 0;
+  const anyWork = dWork + cWork + eWork + sWork + dirChanges.length > 0;
   const summary = (l: { kind: MidKind }[]): string =>
     (['add', 'update', 'same', 'conflict'] as MidKind[])
       .filter((k) => count(l, k))
       .map((k) => `${KIND_TEXT[k]} ${count(l, k)}명`)
       .join(', ');
 
-  const runEnroll = async (lines: string[]): Promise<{ ok: boolean; stop: boolean }> => {
+  /**
+   * 학생 통합 자료를 바꾸기 전 확인(수강·센스쿨 계정 같이): 앱 설정을 새로 읽어 다른 분이 바꾸는 중이거나 끝나지 않은 바꾸기가 있으면 멈춘다.
+   * 통과하면 바꾸기 기록을 설정 파일에 남기는 함수(saveH)와 끝난 기록을 몇 번 다시 해 보며 남기는 함수(saveFinal)를 준다(검토 5회차 F4)
+   */
+  const historyGate = async (
+    label: string,
+    lines: string[]
+  ): Promise<{ me: string; saveH: (h: INyHistory) => Promise<void>; saveFinal: (h: INyHistory, warnings: string[]) => Promise<void> } | undefined> => {
     const me = shortName(data.me.displayName);
     if (settingsUnavailable()) {
-      lines.push('수강: 앱 설정 파일을 읽지 못한 상태라 바꾸기 기록을 남길 수 없어 바꾸지 않았습니다. 앱을 새로 고친 뒤 다시 해 주세요.');
-      return { ok: false, stop: false };
+      lines.push(`${label}: 앱 설정 파일을 읽지 못한 상태라 바꾸기 기록을 남길 수 없어 바꾸지 않았습니다. 앱을 새로 고친 뒤 다시 해 주세요.`);
+      return undefined;
     }
     const fresh = await peekSettings(graph, data.settingsLoc);
     if (!fresh) {
-      lines.push('수강: 앱 설정 파일을 새로 읽지 못해 바꾸지 않았습니다. 잠시 뒤 다시 해 주세요.');
-      return { ok: false, stop: false };
+      lines.push(`${label}: 앱 설정 파일을 새로 읽지 못해 바꾸지 않았습니다. 잠시 뒤 다시 해 주세요.`);
+      return undefined;
     }
     const list = historyOf(fresh);
     const other = othersRunning(list, me);
     if (other) {
-      lines.push(`수강: ${other.by} 선생님이 명단 바꾸기를 하는 중이라 바꾸지 않았습니다. 30분 뒤 다시 해 주세요.`);
-      return { ok: false, stop: false };
+      lines.push(`${label}: ${other.by} 선생님이 명단 바꾸기를 하는 중이라 바꾸지 않았습니다. 30분 뒤 다시 해 주세요.`);
+      return undefined;
     }
     if (unfinished(list)) {
       lines.push(UNFINISHED);
-      return { ok: false, stop: false };
-    }
-    // 바꾸기 직전에 명단 엑셀을 새로 읽어 다시 합친다(미리 본 뒤 누가 고쳤어도 그 내용 위에 합침)
-    setBusy('수강: 지금 명단 엑셀을 다시 읽는 중…');
-    const roster = await loadRoster();
-    const block = testBlocked([roster.ref]);
-    if (block) {
-      lines.push(`수강: ${block}`);
-      return { ok: false, stop: false };
-    }
-    if (!roster.rows || !roster.sheet) {
-      lines.push('수강: 지금 명단 엑셀에서 학생편성현황 시트를 찾지 못해 바꾸지 않았습니다.');
-      return { ok: false, stop: false };
-    }
-    const m = mergeEnrollSheet(roster.rows, up!.enroll!.rows, knownRoom);
-    if (!m.changes.some((c) => work(c.kind))) {
-      lines.push('수강: 바뀌는 학생이 없습니다.');
-      return { ok: true, stop: false };
-    }
-    if (!enrollKeepsOthers(m, roster.rows)) {
-      lines.push('수강: 다른 학생 줄이 빠지는 것으로 계산되어 바꾸지 않았습니다(앱 오류). 관리자에게 알려 주세요.');
-      return { ok: false, stop: false };
+      return undefined;
     }
     const cur = { s: fresh };
     const upsert = (l: INyHistory[], h: INyHistory): INyHistory[] => [h].concat(l.filter((x) => x.at !== h.at));
@@ -284,20 +363,53 @@ export function AdminMidYear(props: {
       cur.s = saved;
       if (props.onSettings) props.onSettings(saved);
     };
-    const plan: INyPlan = { year: props.rosterYear, roster: { ref: roster.ref, sheets: [{ kind: 'enroll', sheet: roster.sheet, header: m.header, rows: m.rows }], expect: {} } };
-    const r = await applyPlan(graph, config, data, plan, me, (t) => setBusy(`수강: ${t}`), saveH);
-    if (r.history) {
-      let saved = false;
-      for (let i = 0; i < 3 && !saved; i++) {
+    const saveFinal = async (h: INyHistory, warnings: string[]): Promise<void> => {
+      for (let i = 0; i < 3; i++) {
         try {
-          await saveH(r.history);
-          saved = true;
+          await saveH(h);
+          return;
         } catch {
           await new Promise((resolve) => setTimeout(resolve, 1500));
         }
       }
-      if (!saved) r.warnings.push('바꾸기 기록을 설정 파일에 남기지 못했습니다(보관본은 보관 폴더에 있음).');
+      warnings.push('바꾸기 기록을 설정 파일에 남기지 못했습니다(보관본은 보관 폴더에 있음).');
+    };
+    return { me, saveH, saveFinal };
+  };
+
+  const runEnroll = async (lines: string[]): Promise<{ ok: boolean; stop: boolean }> => {
+    const gate = await historyGate('수강', lines);
+    if (!gate) return { ok: false, stop: false };
+    const { me, saveH } = gate;
+    // 바꾸기 직전에 학생 통합 자료를 새로 읽어 다시 합친다(미리 본 뒤 누가 고쳤어도 그 내용 위에 합침)
+    setBusy('수강: 지금 학생 통합 자료를 다시 읽는 중…');
+    const roster = await loadRoster();
+    const block = testBlocked([roster.ref]);
+    if (block) {
+      lines.push(`수강: ${block}`);
+      return { ok: false, stop: false };
     }
+    if (!roster.rows || !roster.sheet) {
+      lines.push("수강: 지금 학생 통합 자료에서 '수강' 시트를 찾지 못해 바꾸지 않았습니다.");
+      return { ok: false, stop: false };
+    }
+    const staleWhy = enrollWhy(up!.enroll!.rows, roster.rows);
+    if (staleWhy) {
+      lines.push(`수강: 저장하지 않았습니다. ${staleWhy}`);
+      return { ok: false, stop: false };
+    }
+    const m = mergeEnrollSheet(roster.rows, up!.enroll!.rows, knownRoom, year);
+    if (!m.changes.some((c) => work(c.kind))) {
+      lines.push('수강: 바뀌는 학생이 없습니다.');
+      return { ok: true, stop: false };
+    }
+    if (!enrollKeepsOthers(m, roster.rows)) {
+      lines.push('수강: 다른 학생 줄이 빠지는 것으로 계산되어 바꾸지 않았습니다(앱 오류). 관리자에게 알려 주세요.');
+      return { ok: false, stop: false };
+    }
+    const plan: INyPlan = { year: props.rosterYear, roster: { ref: roster.ref, sheets: [{ kind: 'enroll', sheet: roster.sheet, header: m.header, rows: m.rows }], expect: {} } };
+    const r = await applyPlan(graph, config, data, plan, me, (t) => setBusy(`수강: ${t}`), saveH);
+    if (r.history) await gate.saveFinal(r.history, r.warnings);
     audit('admin', r.ok ? '학기 중 다시 올리기: 수강' : '학기 중 다시 올리기: 수강 실패', m.changes.filter((c) => work(c.kind)).length);
     if (r.ok) {
       clearScheduleCache();
@@ -305,32 +417,36 @@ export function AdminMidYear(props: {
         `수강: ${m.changes
           .filter((c) => work(c.kind))
           .map((c) => enrollLabel(c))
-          .join(', ')} 학생의 수강을 바꿨습니다(다른 학생 줄 그대로, 명단 엑셀 보관본 있음). 되돌리려면 '🗓️ 새 학년도 한 번에 바꾸기' 화면 맨 위의 '바꾸기 전으로 되돌리기'를 누릅니다(학생 정보·동아리는 되돌리기 대상이 아니며 SharePoint 버전 기록에 남습니다).`
+          .join(', ')} 학생의 수강을 바꿨습니다(다른 학생 줄 그대로, 학생 통합 자료 보관본 있음). 되돌리려면 '🗓️ 새 학년도 한 번에 바꾸기' 화면 맨 위의 '바꾸기 전으로 되돌리기'를 누릅니다(학생 정보·동아리는 되돌리기 대상이 아니며 SharePoint 버전 기록에 남습니다).`
       );
-    } else lines.push(`수강: ${r.error || '바꾸지 못했습니다.'}${r.restored ? ' 명단 엑셀은 바꾸기 전으로 되돌렸습니다.' : ''}`);
+    } else lines.push(`수강: ${r.error || '바꾸지 못했습니다.'}${r.restored ? ' 학생 통합 자료는 바꾸기 전으로 되돌렸습니다.' : ''}`);
     r.warnings.forEach((w) => lines.push(`수강: ${w}`));
-    // 쓰다가 실패했는데 자동으로 되돌리지 못함: 명단 엑셀이 반쯤 바뀌었을 수 있다
+    // 쓰다가 실패했는데 자동으로 되돌리지 못함: 학생 통합 자료가 반쯤 바뀌었을 수 있다
     const half = !r.ok && !!r.history && r.history.restored === false;
-    if (half) lines.push("수강: 명단 엑셀이 일부만 바뀌었을 수 있습니다. '🗓️ 새 학년도 한 번에 바꾸기' 화면 맨 위의 '바꾸기 전으로 되돌리기'를 눌러 주세요.");
+    if (half) lines.push("수강: 학생 통합 자료가 일부만 바뀌었을 수 있습니다. '🗓️ 새 학년도 한 번에 바꾸기' 화면 맨 위의 '바꾸기 전으로 되돌리기'를 눌러 주세요.");
     return { ok: r.ok, stop: half };
   };
 
   const save = async (): Promise<void> => {
-    if (!up || lock.current) return;
+    if (!up || lock.current || importing) return;
     // 확인창이 떠 있는 동안에도 파일 고르기·학년도 바꾸기를 막는다(끝난 뒤 다른 파일 미리 보기를 덮지 않게)
     setLock(true);
     const my = seq.current;
     const many = dWork + cWork + eWork > 30;
+    const senSkip = senPlan ? senPlan.skipped.length : 0;
     const unknown = eChanges.filter((c) => work(c.kind) && c.unknownRooms).map((c) => enrollLabel(c));
     const failedCls = (details || []).filter((r) => !r.ok);
     const skipped = count(dChanges, 'conflict') + count(cChanges, 'conflict') + count(eChanges, 'conflict') + failedCls.length;
     const parts = [
       dWork ? `• 학생 정보: ${summary(dChanges.filter((c) => work(c.kind)))}` : '',
-      eWork ? `• 수강: ${eWork}명. 학교 명단 엑셀의 학생편성현황 시트에서 이 학생 줄만 바꾸고, 바꾸기 전 보관본을 남깁니다.` : '',
+      eWork ? `• 수강: ${eWork}명. 학생 통합 자료의 '수강' 시트에서 이 학생 줄만 바꾸고, 바꾸기 전 보관본을 남깁니다.` : '',
       unknown.length ? `• ${unknown.join(', ')}: 지금 수업 목록에 없는 강의실이 있어 수업 선생님이 연결되지 않습니다.` : '',
       cWork ? `• 학생 동아리: ${cWork}명` : '',
+      sWork && senPlan ? `• 센스쿨 계정: ${senCountText(senPlan)}. 학생 통합 자료 '학생' 시트의 센스쿨 계정 칸만 바꾸고, 바꾸기 전 보관본을 남깁니다.` : '',
+      senWaiting ? '• 센스쿨 계정: 확인란을 고르지 않아 이번에는 저장하지 않습니다.' : '',
       dirChanges.length ? `• 동아리 목록: ${dirChanges.length}개(${dirChanges.map((c) => c.club).slice(0, 5).join(', ')}${dirChanges.length > 5 ? ' 등' : ''})` : '',
       skipped ? `• 건너뜀 ${skipped}건은 저장하지 않습니다.` : '',
+      senSkip ? `• 센스쿨 계정 ${senSkip}명은 학생 시트에서 찾지 못하거나 이름이 달라 넣지 않습니다.` : '',
       many ? `• 바뀌는 학생이 ${dWork + cWork + eWork}명입니다. 학교 전체 파일을 올린 것이 아닌지 확인해 주세요.` : '',
       '• 파일에 적지 않은 학생과 담임이 적은 전화·비고·상담 기록은 그대로 둡니다.'
     ].filter((x) => x);
@@ -342,12 +458,21 @@ export function AdminMidYear(props: {
     setResult(undefined);
     const lines: string[] = [];
     let ok = true;
+    let warn = false;
     let stop = false;
     try {
       // 미리 보기에서 읽지 못했거나 막힌 부분도 결과에 남긴다(조용히 건너뛰지 않게)
       if (up.enroll && typeof enroll === 'string') {
         ok = false;
         lines.push(`수강: 저장하지 않았습니다. ${enroll}`);
+      }
+      if (up.sen.length && typeof sen === 'string') {
+        ok = false;
+        lines.push(`센스쿨 계정: 저장하지 않았습니다. ${sen}`);
+      }
+      if (senWaiting) {
+        ok = false;
+        lines.push("센스쿨 계정: 확인란을 고르지 않아 저장하지 않았습니다. '학생' 시트가 새 학년도 명단인지 확인한 뒤 다시 저장해 주세요.");
       }
       if ((up.clubs.length || up.clubList.length) && typeof clubs === 'string') {
         ok = false;
@@ -368,7 +493,42 @@ export function AdminMidYear(props: {
           lines.push(`수강: 바꾸지 못했습니다. ${friendlyError(e)}`);
         }
       }
-      if (stop) lines.push('명단 엑셀을 먼저 확인해야 하므로 학생 정보·동아리는 저장하지 않았습니다.');
+      if (stop) lines.push('학생 통합 자료를 먼저 확인해야 하므로 센스쿨 계정·학생 정보·동아리는 저장하지 않았습니다.');
+      if (sWork && senPlan && !stop) {
+        setBusy('센스쿨 계정 저장하는 중…');
+        try {
+          // 수강과 같은 확인(다른 분이 바꾸는 중·끝나지 않은 바꾸기)을 하고, 바꾸기 기록을 남겨 '바꾸기 전으로 되돌리기'로 되돌릴 수 있게 한다
+          const gate = await historyGate('센스쿨 계정', lines);
+          if (!gate) throw new SenGateStop();
+          const r = await applySenColumn(graph, config, data, props.rosterYear, up.sen, (t) => setBusy(`센스쿨 계정: ${t}`), {
+            by: gate.me,
+            saveRunning: gate.saveH
+          });
+          if (r.history) await gate.saveFinal(r.history, r.warnings);
+          if (r.ok) {
+            const n = r.plan ? senCountText(r.plan) : '';
+            lines.push(
+              n
+                ? `센스쿨 계정: ${n}. 학생 통합 자료 보관본(보관 › ${r.backup})을 남겼습니다. 되돌리려면 '🗓️ 새 학년도 한 번에 바꾸기' 화면 맨 위의 '바꾸기 전으로 되돌리기'를 누릅니다.`
+                : '센스쿨 계정: 바뀌는 학생이 없습니다.'
+            );
+            if (r.plan && r.plan.skipped.length) {
+              warn = true;
+              lines.push(`센스쿨 계정: ${r.plan.skipped.length}명은 학생 시트에서 찾지 못하거나 이름이 달라 넣지 않았습니다(${r.plan.skipped.slice(0, 5).map((x) => x.id).join(', ')}${r.plan.skipped.length > 5 ? ' 외' : ''}).`);
+            }
+          } else {
+            ok = false;
+            // 오류 글에 바뀐 칸 없음·보관본으로 되돌림·보관본 이름이 들어 있다(검토 6회차 G4)
+            lines.push(`센스쿨 계정: ${r.error || '저장하지 못했습니다.'}`);
+            if (r.restored === false) stop = true;
+          }
+          r.warnings.forEach((w) => lines.push(`센스쿨 계정: ${w}`));
+          audit('admin', r.ok ? '학기 중 다시 올리기: 센스쿨 계정' : '학기 중 다시 올리기: 센스쿨 계정 실패', r.plan ? r.plan.changes.length : 0);
+        } catch (e) {
+          ok = false;
+          if (!(e instanceof SenGateStop)) lines.push(`센스쿨 계정: 저장하지 못했습니다. ${friendlyError(e)}`);
+        }
+      }
       if (dWork && !stop) {
         setBusy('학생 정보 저장하는 중…');
         const res = await mergeDetails({ graph, loc: data.settingsLoc, year, list: up.details, onStep: (i, n) => setBusy(`학생 정보 저장하는 중… (${i}/${n}반)`) });
@@ -382,10 +542,20 @@ export function AdminMidYear(props: {
       if ((cWork || dirChanges.length) && !stop) {
         setBusy('동아리 저장하는 중…');
         try {
-          const r = await mergeClubs(graph, data.settingsLoc, year, up.clubs, false, up.clubList);
+          const r = await mergeClubs(graph, data.settingsLoc, year, up.clubs, studentClubRoster(graph, config, data), false, up.clubList);
           const n = r.changes.filter((c) => work(c.kind)).length;
           const nd = r.dirChanges.filter((c) => c.kind !== 'same').length;
-          lines.push(r.saved ? `동아리: ${[n ? `학생 ${n}명` : '', nd ? `동아리 목록 ${nd}개` : ''].filter((x) => x).join(', ')}을 저장했습니다.` : '동아리: 바뀌는 것이 없습니다.');
+          // 넣거나 바꾼 학번만 나눠 센다(동아리 칸에 적음·대기·못 넣음)
+          const cnt = clubSaveCounts(r, r.changes.filter((c) => c.kind === 'add' || c.kind === 'update').map((c) => c.id));
+          lines.push(
+            r.saved
+              ? `동아리: ${[n ? `학생 ${n}명(${clubSaveCountText(cnt)})` : '', nd ? `동아리 목록 ${nd}개` : ''].filter((x) => x).join(', ')}을 저장했습니다.`
+              : '동아리: 바뀌는 것이 없습니다.'
+          );
+          // 학생 시트에 아직 줄이 없는 학생(전입생)은 대기, 학번·이름이 다른 학생은 넣지 않음(나머지는 저장함)
+          clubSaveText(r).forEach((t) => lines.push(`동아리: ${t}`));
+          if (r.skipped.length) ok = false;
+          else if (r.pending.length) warn = true;
           audit('admin', '학기 중 다시 올리기: 동아리', n);
         } catch (e) {
           ok = false;
@@ -394,7 +564,7 @@ export function AdminMidYear(props: {
         }
       }
       if (ok) lines.push('선생님들이 앱을 새로 열면 반영됩니다.');
-      setResult({ ok, lines });
+      setResult({ ok, warn, lines });
       // 그사이 다른 파일을 골랐으면(막았지만 혹시) 그 미리 보기는 건드리지 않는다
       if (my === seq.current) {
         if (ok) reset();
@@ -418,7 +588,7 @@ export function AdminMidYear(props: {
       {askEl}
       <p style={{ margin: '0 0 4px', fontWeight: 600 }}>파일에 적은 학생만 바뀌고, 적지 않은 학생은 그대로 남습니다.</p>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        전입생이 오거나 몇몇 학생의 생년월일·전화·수강(선택 과목 블록)·동아리가 바뀌었을 때 그 학생만 적어 올립니다. 비워 둔 칸은 지금 값을 지우지 않습니다.
+        전입생이 오거나 몇몇 학생의 생년월일·전화·수강(선택 과목 블록)·동아리가 바뀌었을 때 그 학생만 적어 올립니다. 비워 둔 칸은 지금 값을 지우지 않습니다. 학기 초에 센스쿨 아이디를 받으면 학번·센스쿨 계정 두 칸만 있는 파일을 올립니다.
       </p>
       <div className={styles.filterRow}>
         <button type="button" className={styles.folderBtn} disabled={!!busy || checking} onClick={() => downloadTemplate().catch(() => undefined)}>
@@ -440,14 +610,20 @@ export function AdminMidYear(props: {
           📂 작성한 엑셀 올리기
         </button>
       </div>
-      <p className={styles.muted}>양식의 &apos;학생&apos;·&apos;수강&apos;·&apos;학생 동아리&apos;·&apos;동아리 목록&apos; 시트 중 쓰는 시트만 채웁니다. 동아리 담당 교사·수업 위치는 &apos;동아리 목록&apos; 시트에 동아리마다 한 줄로 적습니다. 나이스 학생편성현황에서 그 학생 줄만 복사해 &apos;수강&apos; 시트에 붙여도 됩니다.</p>
+      <p className={styles.muted}>양식의 &apos;학생&apos;·&apos;수강&apos;·&apos;학생 동아리&apos;·&apos;동아리 목록&apos;·&apos;센스쿨 계정&apos; 시트 중 쓰는 시트만 채웁니다. 동아리 담당 교사·수업 위치는 &apos;동아리 목록&apos; 시트에 동아리마다 한 줄로 적습니다. 나이스 학생편성현황에서 그 학생 줄만 복사해 &apos;수강&apos; 시트에 붙여도 됩니다.</p>
+      {year === props.rosterYear && <ClubFileImport graph={graph} data={data} config={config} year={year} disabled={!!busy || checking || saving} onBusy={setImporting} />}
       {err && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setErr(undefined)}>
           {err}
         </MessageBar>
       )}
       {result && (
-        <MessageBar messageBarType={result.ok ? MessageBarType.success : MessageBarType.warning} isMultiline onDismiss={() => setResult(undefined)} styles={{ text: { wordBreak: 'keep-all' } }}>
+        <MessageBar
+          messageBarType={result.ok ? (result.warn ? MessageBarType.warning : MessageBarType.success) : MessageBarType.error}
+          isMultiline
+          onDismiss={() => setResult(undefined)}
+          styles={{ text: { wordBreak: 'keep-all' } }}
+        >
           {result.lines.map((l, i) => (
             <div key={i}>{l}</div>
           ))}
@@ -508,7 +684,7 @@ export function AdminMidYear(props: {
                                 )}
                                 {c.kind === 'add' && !rosterName[c.s.id] && (
                                   <div className={styles.badText}>
-                                    학교 명단(계정)에 없는 학생입니다. 저장은 되지만, 학적변동 엑셀에 전입을 적거나 학생 명단에 계정을 넣어야 채팅·보고서 분류·수업 선생님 화면에 나옵니다.
+                                    학교 명단(MS 계정)에 없는 학생입니다. 저장은 되지만, 학적변동 엑셀에 전입을 적거나 학생 명단에 MS 계정을 넣어야 채팅·보고서 분류·수업 선생님 화면에 나옵니다.
                                   </div>
                                 )}
                                 {c.kind === 'add' && sameNameElsewhere(c.s.id, c.s.name).length > 0 && (
@@ -535,7 +711,7 @@ export function AdminMidYear(props: {
             <>
               <h4 className={styles.midSub}>📚 수강(선택 과목) {eChanges.length ? `(${summary(eChanges)})` : ''}</h4>
               {enroll === undefined ? (
-                <span className={styles.muted}>지금 명단 엑셀과 맞춰 보는 중…</span>
+                <span className={styles.muted}>지금 학생 통합 자료와 맞춰 보는 중…</span>
               ) : typeof enroll === 'string' ? (
                 <MessageBar messageBarType={MessageBarType.warning} isMultiline>
                   {enroll} 수강은 저장하지 않습니다.
@@ -575,7 +751,7 @@ export function AdminMidYear(props: {
                       </tbody>
                     </table>
                   </div>
-                  <p className={styles.muted}>명단 엑셀 &apos;{enroll.roster.sheet}&apos; 시트 {enroll.m.before}줄 중 위 학생 줄만 바뀌고 나머지는 그대로입니다.</p>
+                  <p className={styles.muted}>학생 통합 자료 &apos;{enroll.roster.sheet}&apos; 시트 {enroll.m.before}줄 중 위 학생 줄만 바뀌고 나머지는 그대로입니다.</p>
                 </>
               )}
             </>
@@ -642,7 +818,77 @@ export function AdminMidYear(props: {
                       ))}
                     </tbody>
                   </table>
+                  {clubs.notes.map((t, i) => (
+                    <div key={i} className={styles.mcWarn} style={{ fontSize: 12 }}>
+                      {t}
+                    </div>
+                  ))}
                 </div>
+              )}
+            </>
+          )}
+
+          {up.sen.length > 0 && (
+            <>
+              <h4 className={styles.midSub}>🔑 센스쿨 계정 {sen && typeof sen !== 'string' ? `(${senCountText(sen.plan) || '바뀌는 것 없음'})` : ''}</h4>
+              {sen === undefined ? (
+                <span className={styles.muted}>지금 학생 통합 자료와 맞춰 보는 중…</span>
+              ) : typeof sen === 'string' ? (
+                <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+                  {sen} 센스쿨 계정은 저장하지 않습니다.
+                </MessageBar>
+              ) : (
+                <>
+                  {sen.warn && (
+                    <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+                      {sen.warn}
+                      <Checkbox
+                        label={`'학생' 시트가 ${year}학년도 명단입니다. 센스쿨 계정을 저장합니다.`}
+                        checked={senOk}
+                        disabled={!!busy || saving}
+                        onChange={(_, v) => setSenOk(!!v)}
+                        styles={{ root: { marginTop: 6 } }}
+                      />
+                    </MessageBar>
+                  )}
+                  {sen.plan.changes.length > 0 && (
+                    <div className={styles.tableWrap}>
+                      <table className={styles.table}>
+                        <thead>
+                          <tr>
+                            <th>학생</th>
+                            <th>지금</th>
+                            <th>바뀐 뒤</th>
+                            <th>결과</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {sen.plan.changes.map((c) => (
+                            <tr key={c.id}>
+                              <td>
+                                {c.id} {c.name}
+                              </td>
+                              <td>{c.before || <span className={styles.muted}>없음</span>}</td>
+                              <td>{c.after || <span className={styles.muted}>지움</span>}</td>
+                              <td>
+                                <span className={c.kind === 'clear' ? styles.badText : styles.okText}>{SEN_KIND_TEXT[c.kind]}</span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                  {sen.plan.skipped.length > 0 && (
+                    <div className={styles.mcWarn} style={{ fontSize: 12 }}>
+                      넣지 않는 학생 {sen.plan.skipped.length}명: {sen.plan.skipped.slice(0, 10).map((x) => `${x.id}(${x.why})`).join(', ')}
+                      {sen.plan.skipped.length > 10 ? ' 외' : ''}
+                    </div>
+                  )}
+                  <p className={styles.muted}>
+                    학생 통합 자료 &apos;{sen.sheet}&apos; 시트의 센스쿨 계정 칸만 바뀝니다. 비워 둔 칸과 파일에 없는 학생은 지금 값 그대로입니다{sen.plan.same ? `(같은 값 ${sen.plan.same}명)` : ''}.
+                  </p>
+                </>
               )}
             </>
           )}
@@ -657,15 +903,118 @@ export function AdminMidYear(props: {
           <div className={styles.row} style={{ marginTop: 6 }}>
             <PrimaryButton
               text={checking ? '지금 자료와 맞춰 보는 중…' : busy || '💾 올린 학생만 저장하기'}
-              disabled={!!busy || checking || !anyWork}
+              disabled={!!busy || checking || !anyWork || importing}
               onClick={() => save().catch(() => undefined)}
             />
             <button type="button" className={styles.folderBtn} disabled={!!busy} onClick={() => reset()}>
               올린 파일 지우기
             </button>
           </div>
-          {!checking && !anyWork && <p className={styles.muted}>바뀌는 학생이 없습니다.</p>}
+          {!checking && !anyWork && !senWaiting && <p className={styles.muted}>바뀌는 학생이 없습니다.</p>}
         </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * 지금 명단 학년도 동아리는 학생 시트 동아리 칸에 둔다. 통합 자료로 바꾸기 전 앱 설정 폴더 학생 동아리 편성 파일에만 있는
+ * 학생(동아리 칸이 빈 학생)이 있으면 알리고, 한 번에 동아리 칸으로 가져온다(파일은 그대로 둠).
+ * 한 번 가져오면 같은 파일로는 다시 알리지 않는다. 학생 시트에 줄이 없는 학생은 수만 알리고 단추는 없다
+ */
+function ClubFileImport(p: {
+  graph: Graph;
+  data: IAppData;
+  config: IAppConfig;
+  year: number;
+  disabled?: boolean;
+  onBusy?: (busy: boolean) => void;
+}): React.ReactElement | null {
+  const [info, setInfo] = React.useState<IClubData | undefined>();
+  const [busy, setBusyState] = React.useState(false);
+  const [msg, setMsg] = React.useState<{ ok: boolean; muted?: boolean; text: string } | undefined>();
+  const [n, setN] = React.useState(0);
+  const [takeDiff, setTakeDiff] = React.useState(false);
+  // 두 번 눌러도 한 번만(상태는 다음 그리기에야 바뀌므로 ref로 막음)
+  const lock = React.useRef(false);
+  const setBusy = (v: boolean): void => {
+    lock.current = v;
+    setBusyState(v);
+    if (p.onBusy) p.onBusy(v);
+  };
+  React.useEffect(() => {
+    let live = true;
+    readClubs(p.graph, p.data.settingsLoc, p.year, studentClubRoster(p.graph, p.config, p.data))
+      .then((d) => live && setInfo(d))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [p.graph, p.data.settingsLoc, p.config, p.data.settings, p.data.rosterYear, p.year, n]);
+  const only = (info && info.fileOnly) || [];
+  const absent = (info && info.fileOnlyAbsent) || 0;
+  const diff = (info && info.fileDiff) || [];
+  if (!only.length && !diff.length && !msg) return null;
+  const students = only.map((m) => m.id).filter((x, i, a) => a.indexOf(x) === i).length;
+  const diffStudents = diff.map((m) => m.id).filter((x, i, a) => a.indexOf(x) === i).length;
+  const run = async (): Promise<void> => {
+    if (lock.current || p.disabled) return;
+    setBusy(true);
+    setMsg(undefined);
+    try {
+      const r = await importClubFile(p.graph, p.data.settingsLoc, p.year, studentClubRoster(p.graph, p.config, p.data), takeDiff);
+      if (!r.added && !r.replaced && !r.skipped.length && !r.absent) {
+        setMsg({ ok: true, muted: true, text: '가져올 동아리가 없습니다.' });
+        setN((x) => x + 1);
+        return;
+      }
+      setMsg({
+        ok: !r.skipped.length,
+        text: `동아리 ${r.added}줄을 학생 시트 동아리 칸으로 가져왔습니다.${r.replaced ? ` 칸과 파일이 다른 학생 ${r.replaced}명은 파일 값으로 바꿨습니다.` : ''}${
+          r.skipped.length ? ` 학생 시트에 줄이 없거나 이름이 다른 학생(학번 ${idList(r.skipped)})은 가져오지 않았습니다. 학번과 이름을 확인해 주세요.` : ''
+        }${r.dupIds.length ? ` 학생 시트에 이름이 다른 두 줄 이상으로 있는 학번: ${r.dupIds.slice(0, 5).join(', ')}.` : ''}${
+          r.absent ? ` 학생 시트에 줄이 없는 학생 ${r.absent}명의 동아리는 가져올 수 없어 파일에만 남겨 두었습니다.` : ''
+        } 같은 파일로는 다시 알리지 않습니다.`
+      });
+      audit('admin', '동아리 파일 가져오기', r.added);
+      setN((x) => x + 1);
+    } catch (e) {
+      setMsg({ ok: false, text: `가져오지 못했습니다. ${friendlyError(e)}` });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className={styles.section}>
+      {(only.length > 0 || diff.length > 0) && (
+        <>
+          <div className={styles.mcWarn} style={{ wordBreak: 'keep-all' }}>
+            앱 설정 폴더의 {p.year}학년도 학생 동아리 편성 파일에 학생 시트 동아리 칸이 빈 학생 {students}명의 동아리가 있습니다
+            {diffStudents ? `(칸과 파일이 다른 학생 ${diffStudents}명)` : ''}. 앱은 학생 시트 동아리 칸만 읽습니다. 한 번만 가져오며, 가져온 뒤 비운 칸은 다시 채우지 않습니다.
+            {absent ? ` 학생 시트에 줄이 없는 학생 ${absent}명은 가져올 수 없습니다.` : ''}
+          </div>
+          {diffStudents > 0 && (
+            <Checkbox
+              label={`칸과 파일이 다른 학생 ${diffStudents}명도 파일 값으로 바꾸기(고르지 않으면 빈 칸만 채움)`}
+              checked={takeDiff}
+              disabled={busy || p.disabled}
+              onChange={(_, v) => setTakeDiff(!!v)}
+              styles={{ root: { marginTop: 6 } }}
+            />
+          )}
+          <PrimaryButton text="동아리 칸으로 가져오기" disabled={busy || p.disabled || (!only.length && !takeDiff)} onClick={() => run().catch(() => undefined)} styles={{ root: { marginTop: 6 } }} />
+        </>
+      )}
+      {busy && <Spinner size={SpinnerSize.small} label="가져오는 중…" labelPosition="right" styles={{ root: { justifyContent: 'flex-start', marginTop: 6 } }} />}
+      {msg && msg.muted && (
+        <div className={styles.muted} style={{ marginTop: 6 }}>
+          {msg.text}
+        </div>
+      )}
+      {msg && !msg.muted && (
+        <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.warning} isMultiline onDismiss={() => setMsg(undefined)} styles={{ root: { marginTop: 6 } }}>
+          {msg.text}
+        </MessageBar>
       )}
     </div>
   );

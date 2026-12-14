@@ -12,7 +12,7 @@ import { myClasses } from './config';
 import * as fs from 'fs';
 import * as path from 'path';
 
-const hr: IHomeroom = { grade: 1, cls: 4, teacherName: '최기쁨' };
+const hr: IHomeroom = { grade: 1, cls: 4, teacherName: '최나상' };
 
 /** 가짜 Graph: 폴더 트리 {경로: 자식[]} 와 파일 내용 */
 function fakeGraph(tree: Record<string, IDriveItem[]>, files: Record<string, ArrayBuffer | Error> = {}): Graph {
@@ -43,9 +43,9 @@ function blobBuf(b: Blob): Promise<ArrayBuffer> {
 
 describe('homeroom: 폴더 선택', () => {
   it('H01 담임이 바뀐 반: 옛 폴더가 둘 이상이면 이름순 마지막 하나만 쓴다(나머지 보고서는 안 보임)', () => {
-    const picked = pickClassFolder(['104(가나다)', '104(최기쁨2)', '104(마바사)'], { ...hr, teacherName: '새담임' });
-    // 현재 동작 기록: 가나다순 마지막 = '104(최기쁨2)' -- 가장 최근(활동이 많은) 폴더가 아닐 수 있다
-    expect(picked).toBe('104(최기쁨2)');
+    const picked = pickClassFolder(['104(가나다)', '104(최나상2)', '104(마바사)'], { ...hr, teacherName: '새담임' });
+    // 현재 동작 기록: 가나다순 마지막 = '104(최나상2)' -- 가장 최근(활동이 많은) 폴더가 아닐 수 있다
+    expect(picked).toBe('104(최나상2)');
   });
   it('H02 지난 학년도: 담임이 바뀌었으면 옛 이름 폴더로 이어 쓰지 않는다(화면은 다른 폴더를 따로 안내)', async () => {
     const root = 'R-H02';
@@ -53,12 +53,12 @@ describe('homeroom: 폴더 선택', () => {
     (g as unknown as { getItemByPath: unknown }).getItemByPath = async (_d: string, p: string) =>
       p === `${root}/2025학년도` ? ({ id: `id:${root}/2025학년도`, name: '2025학년도', folder: {} } as IDriveItem) : undefined;
     const p = await classFolderPath(g, 'd', root, 2025, hr);
-    expect(p.endsWith('104(최기쁨)')).toBe(true); // 존재하지 않는 폴더 -> 화면은 같은 반의 다른 폴더 링크를 안내
+    expect(p.endsWith('104(최나상)')).toBe(true); // 존재하지 않는 폴더 -> 화면은 같은 반의 다른 폴더 링크를 안내
   });
   it('H03 같은 반 번호의 다른 폴더를 찾아 화면에서 안내할 수 있다(지난 학년도는 이어 쓰지 않음)', () => {
     const names = ['104(옛담임)', '105(남)', '1040', '104(가)'];
     expect(sameClassFolders(names, hr)).toEqual(['104(가)', '104(옛담임)']);
-    expect(pickClassFolder(['104(옛담임)'], hr, false)).toBe('104(최기쁨)');
+    expect(pickClassFolder(['104(옛담임)'], hr, false)).toBe('104(최나상)');
   });
 });
 
@@ -155,7 +155,7 @@ describe('homeroom: 다운로드', () => {
 describe('3회차 검토 반영(B팀): 학년도 경계(1~2월) 명단·폴더 담임', () => {
   const hrs = [
     { grade: 2, cls: 3, teacherName: '박새로' },
-    { grade: 1, cls: 4, teacherName: '최기쁨' },
+    { grade: 1, cls: 4, teacherName: '최나상' },
     { grade: 1, cls: 1, teacherName: '김그대로' }
   ];
   it('C4 명단 담임 이름의 폴더가 없고 같은 반의 다른 담임 폴더만 있으면 어긋남', () => {
@@ -176,10 +176,10 @@ describe('3회차 검토 반영(B팀): 학년도 경계(1~2월) 명단·폴더 �
 });
 
 describe('1.62.0 두 반 담임: 반 고르기', () => {
-  const me = { displayName: '최기쁨', mail: 'choi@x.kr', userPrincipalName: 'choi@x.kr' };
+  const me = { displayName: '최나상', mail: 'choi@x.kr', userPrincipalName: 'choi@x.kr' };
   const rows: IHomeroom[] = [
-    { grade: 1, cls: 4, teacherName: '최기쁨', teacherEmail: 'CHOI@x.kr' },
-    { grade: 2, cls: 7, teacherName: '최기쁨', teacherEmail: 'choi@x.kr' },
+    { grade: 1, cls: 4, teacherName: '최나상', teacherEmail: 'CHOI@x.kr' },
+    { grade: 2, cls: 7, teacherName: '최나상', teacherEmail: 'choi@x.kr' },
     { grade: 3, cls: 1, teacherName: '다른분', teacherEmail: 'other@x.kr' }
   ];
   it('이메일이 같은 반을 모두 주고, 첫 반은 기존 myClass와 같다', () => {
@@ -194,7 +194,7 @@ describe('1.62.0 두 반 담임: 반 고르기', () => {
     expect(myClasses([rows[2]], me)).toEqual([]);
   });
   it('이메일 없는 줄은 이름으로(공통 이름 비교), 다른 분 이메일이 적힌 같은 이름 줄은 넣지 않는다', () => {
-    const r2: IHomeroom[] = [rows[0], { grade: 2, cls: 2, teacherName: '최기쁨' }, { grade: 3, cls: 3, teacherName: '최기쁨', teacherEmail: 'choi2@x.kr' }];
+    const r2: IHomeroom[] = [rows[0], { grade: 2, cls: 2, teacherName: '최나상' }, { grade: 3, cls: 3, teacherName: '최나상', teacherEmail: 'choi2@x.kr' }];
     expect(myClasses(r2, me, r2[0]).map((h) => `${h.grade}-${h.cls}`)).toEqual(['1-4', '2-2']);
   });
   it('고른 반 기준으로 반 폴더를 찾는다(미제출 표시·현황표·zip 모두 이 반 폴더)', async () => {
@@ -202,7 +202,7 @@ describe('1.62.0 두 반 담임: 반 고르기', () => {
     const g = fakeGraph({ [`${root}/2026학년도`]: [] });
     (g as unknown as { getItemByPath: unknown }).getItemByPath = async () => undefined;
     const p = await classFolderPath(g, 'd', root, 2026, rows[1]);
-    expect(p.endsWith('207(최기쁨)')).toBe(true);
+    expect(p.endsWith('207(최나상)')).toBe(true);
   });
   it('화면: 두 반 이상이면 위에 반 고르기, 고른 반(hr)을 현황표·폴더에 쓴다', () => {
     const view = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/HomeroomView.tsx'), 'utf8');

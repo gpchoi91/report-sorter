@@ -300,7 +300,7 @@ export function TargetPicker(p: { data: ICenterData; list: ICUser[]; onChange: (
             <thead>
               <tr>
                 <th>이름</th>
-                <th>계정</th>
+                <th>MS 계정</th>
                 <th>부서·직책</th>
                 <th>라이선스</th>
                 <th />
@@ -397,7 +397,7 @@ export function PasswordDialog(p: { list: { name: string; upn: string; password:
           <thead>
             <tr>
               <th>이름</th>
-              <th>계정</th>
+              <th>MS 계정</th>
               <th>임시 비밀번호</th>
             </tr>
           </thead>

@@ -2,18 +2,17 @@ import * as React from 'react';
 import { ChoiceGroup, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { Graph, friendlyError } from '../services/graph';
-import { IAppData } from '../services/config';
+import { FILE_LABEL, IAppData } from '../services/config';
 import { currentSchoolYear } from '../services/classify';
-import { rosterYearOf } from '../services/myClass';
-import { historyOf } from '../services/newYearApply';
-import { IClubData, editClubs, readClubs } from '../services/myClassStore';
+import { IClubData, IClubSave, clubSaveCountText, clubSaveCounts, clubSaveText, clubSaveTone, editClubs, readClubs } from '../services/myClassStore';
+import { clubRosterOf, rosterYearFor } from '../services/clubRoster';
 import { CLUB_MODE_TEXT, ClubMode, IClubDirEntry, IClubEdit, IClubEditChange, canonicalClub, cleanClubs, clubChangeText, clubDirectory } from '../services/clubEdit';
 import { audit } from '../services/audit';
 import { ConfirmRun } from './M365Parts';
 
 /** 동아리를 적는 학년도(우리 반 화면과 같은 학년도: 새 학년도 바꾸기 전 3월이면 지난 학년도) */
 export function clubYearOf(app: IAppData): number {
-  return rosterYearOf(historyOf(app.settings), currentSchoolYear()).year;
+  return rosterYearFor(app).year;
 }
 
 export interface IClubDir {
@@ -23,6 +22,15 @@ export interface IClubDir {
   err?: string;
   loading: boolean;
   reload: () => void;
+}
+
+/**
+ * 동아리를 적는 곳(알림 글): 지금 명단 학년도면 학생 통합 자료 '학생' 시트 동아리 칸(학생 줄이 아직 없으면 대기),
+ * 다른 학년도면 앱 설정 폴더 그 학년도 학생 동아리 편성 파일
+ */
+export function clubPlaceText(c: Pick<IClubDir, 'year' | 'data'>): string {
+  if (c.data && !c.data.roster) return `앱 설정 폴더의 ${c.year}학년도 학생 동아리 편성`;
+  return `${FILE_LABEL.roster} '학생' 시트 동아리 칸(학생 줄이 아직 없는 학생은 대기)`;
 }
 
 /** 동아리 목록·학생 편성 읽기(계정 화면의 동아리 칸에서 함께 씀) */
@@ -37,7 +45,8 @@ export function useClubDir(graph: Graph | undefined, app: IAppData | undefined):
     let live = true;
     setLoading(true);
     setErr(undefined);
-    readClubs(graph, app.settingsLoc, year)
+    // 동아리를 고치는 화면: 대기 중인 동아리 가운데 학생 줄이 생긴 것을 동아리 칸에 넣는다
+    readClubs(graph, app.settingsLoc, year, clubRosterOf(graph, app), { applyPending: true })
       .then(
         (d) => live && setData(d),
         (e) => live && setErr(`동아리 목록을 읽지 못했습니다. ${friendlyError(e)}`)
@@ -109,16 +118,16 @@ export function plainStudentName(display: string): string {
 
 /**
  * 계정 바꾸기 › 🎨 동아리: 고른 학생 계정의 동아리를 넣기·빼기·이것으로 바꾸기.
- * 학생 동아리 편성 파일만 바꾸고(계정 자체는 그대로), 담당 교사는 동아리 목록에서 저절로 맞춰진다.
+ * 동아리 칸(또는 대기)만 바꾸고(계정 자체는 그대로), 담당 교사는 동아리 목록에서 저절로 맞춰진다.
  */
 export function ClubEditBox(p: { graph: Graph; app: IAppData; students: { id: string; name: string }[]; disabled?: boolean; onBusy?: (b: boolean) => void }): React.ReactElement {
   const clubs = useClubDir(p.graph, p.app);
   const [mode, setMode] = React.useState<ClubMode>('add');
   const [value, setValue] = React.useState('');
-  const [preview, setPreview] = React.useState<{ sig: string; changes: IClubEditChange[]; newClubs: string[] } | undefined>();
+  const [preview, setPreview] = React.useState<({ sig: string; changes: IClubEditChange[]; newClubs: string[] } & IClubSave) | undefined>();
   const [busy, setBusy] = React.useState(false);
   const [ask, setAsk] = React.useState(false);
-  const [bar, setBar] = React.useState<{ ok: boolean; text: string } | undefined>();
+  const [bar, setBar] = React.useState<{ tone: 'success' | 'warning' | 'error'; text: string } | undefined>();
   const want = cleanClubs([value]);
   const edits: IClubEdit[] = p.students.map((s) => ({ id: s.id, name: s.name, mode, clubs: want }));
   const sig = JSON.stringify(edits);
@@ -131,17 +140,31 @@ export function ClubEditBox(p: { graph: Graph; app: IAppData; students: { id: st
     setBar(undefined);
     setAsk(false);
     try {
-      const r = await editClubs(p.graph, p.app.settingsLoc, clubs.year, edits, dry);
-      if (dry) setPreview({ sig, changes: r.changes, newClubs: r.newClubs });
+      const r = await editClubs(p.graph, p.app.settingsLoc, clubs.year, edits, clubRosterOf(p.graph, p.app), dry);
+      if (dry) setPreview({ sig, changes: r.changes, newClubs: r.newClubs, pending: r.pending, skipped: r.skipped, dupIds: r.dupIds });
       else {
         setPreview(undefined);
         const n = r.changes.filter((c) => c.kind === 'add' || c.kind === 'update').length;
-        setBar({ ok: true, text: `학생 ${n}명의 동아리를 바꿨습니다${r.newClubs.length ? `(동아리 목록에 새로 더함: ${r.newClubs.join(', ')})` : ''}. 우리 반·내보내기·피클에 바로 반영됩니다.` });
+        const extra = clubSaveText(r);
+        // 넣거나 바꾼 학번만 센다(빼기만 한 학생은 칸을 비운 것)
+        const ids = r.changes.filter((c) => c.kind === 'add' || c.kind === 'update').map((c) => c.id);
+        const cnt = clubSaveCounts(r, ids);
+        const tone = r.saved ? (mode === 'remove' ? (r.skipped.length ? 'error' : 'success') : clubSaveTone(cnt)) : 'warning';
+        setBar({
+          tone,
+          text: r.saved
+            ? `학생 ${n}명의 동아리를 바꿨습니다(${mode === 'remove' ? `뺌 ${n}명` : clubSaveCountText(cnt)})${r.newClubs.length ? `(동아리 목록에 새로 더함: ${r.newClubs.join(', ')})` : ''}. 우리 반·내보내기·피클에 바로 반영됩니다.${
+                extra.length ? ` ${extra.join(' ')}` : ''
+              }`
+            : '바뀌는 학생이 없어 저장하지 않았습니다.'
+        });
+        // 모두 칸에 적었을 때만 입력을 비운다(대기·못 넣음이 있으면 그대로 두어 고쳐 다시 하게)
+        if (tone === 'success') setValue('');
         audit('m365', '계정 바꾸기 동아리', n, CLUB_MODE_TEXT[mode]);
         clubs.reload();
       }
     } catch (e) {
-      setBar({ ok: false, text: `동아리를 ${dry ? '미리 보지' : '바꾸지'} 못했습니다. ${friendlyError(e)}` });
+      setBar({ tone: 'error', text: `동아리를 ${dry ? '미리 보지' : '바꾸지'} 못했습니다. ${friendlyError(e)}` });
     } finally {
       setBusy(false);
       if (p.onBusy) p.onBusy(false);
@@ -151,7 +174,7 @@ export function ClubEditBox(p: { graph: Graph; app: IAppData; students: { id: st
   return (
     <div>
       <div className={styles.muted} style={{ fontSize: 12, wordBreak: 'keep-all' }}>
-        {clubs.year}학년도 학생 동아리 편성에 적습니다(학생 계정 {p.students.length}명). 계정 미리 보기·실행과 따로 저장됩니다.
+        {clubs.year}학년도 동아리를 {clubPlaceText(clubs)}에 적습니다(학생 계정 {p.students.length}명). 계정 미리 보기·실행과 따로 저장됩니다.
       </div>
       {!p.students.length ? (
         <div className={styles.mcWarn}>고른 계정 가운데 학생 계정(학번 주소)이 없습니다.</div>
@@ -182,6 +205,12 @@ export function ClubEditBox(p: { graph: Graph; app: IAppData; students: { id: st
             </ul>
           )}
           {shown && !work && <div className={styles.muted}>바뀌는 학생이 없습니다.</div>}
+          {shown &&
+            clubSaveText(shown).map((t, i) => (
+              <div key={i} className={styles.mcWarn} style={{ fontSize: 12 }}>
+                {t}
+              </div>
+            ))}
           {ask && shown && (
             <ConfirmRun
               title="동아리를 저장할까요?"
@@ -197,8 +226,18 @@ export function ClubEditBox(p: { graph: Graph; app: IAppData; students: { id: st
         </>
       )}
       {clubs.err && <div className={styles.mcWarn}>⚠ {clubs.err}</div>}
+      {clubs.data &&
+        clubs.data.warnings
+          .filter((w) => w.indexOf('대기') >= 0)
+          .map((w, i) => (
+            <div key={i} className={styles.muted} style={{ fontSize: 12 }}>
+              {w}
+            </div>
+          ))}
       {bar && (
-        <MessageBar messageBarType={bar.ok ? MessageBarType.success : MessageBarType.error} isMultiline onDismiss={() => setBar(undefined)} styles={{ root: { marginTop: 6 } }}>
+        <MessageBar
+          messageBarType={bar.tone === 'success' ? MessageBarType.success : bar.tone === 'warning' ? MessageBarType.warning : MessageBarType.error}
+          isMultiline onDismiss={() => setBar(undefined)} styles={{ root: { marginTop: 6 } }}>
           {bar.text}
         </MessageBar>
       )}

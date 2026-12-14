@@ -6,7 +6,7 @@
  *  - adminKey  : 관리자용 키만(비밀번호처럼 민감한 일). 앱 판정도 함께 본다
  *  - admin     : 관리자용 키 + 그 계정이 지금 앱 관리자일 때만
  */
-import { ICtx, featureOpen, forgetAppData } from './context';
+import { ApiError, ICtx, featureOpen, forgetAppData, needRoster } from './context';
 import { isTestEnv } from '../../src/webparts/reportSorter/services/env';
 import { IHomeroom, IStudent, currentSchoolYear, isUsableName, toStudentId } from '../../src/webparts/reportSorter/services/classify';
 import { subTabState } from '../../src/webparts/reportSorter/services/subFeatures';
@@ -21,6 +21,7 @@ import { appHomonyms, homonymLinks, mineOf, myTeacherName } from '../../src/webp
 import { IActivityMeta, IPlanItem, RECORD_AREAS, backupOriginals, buildPlan, notifyTeachers, runPlan } from '../../src/webparts/reportSorter/services/processor';
 import { TrainingReminders } from '../../src/webparts/reportSorter/services/trainingRemind';
 import { DEFAULT_CONFIG, featureState } from '../../src/webparts/reportSorter/services/config';
+import { featureLabel } from '../../src/webparts/reportSorter/services/featureLabels';
 import { isoDate } from '../../src/webparts/reportSorter/services/dates';
 import { loadMeals, loadSchoolEvents } from '../../src/webparts/reportSorter/services/neis';
 import { ITeacher, loadTeacherList, messageHtml, searchTeachers, teacherSource } from '../../src/webparts/reportSorter/services/teachers';
@@ -35,6 +36,7 @@ import { DirectChat } from '../../src/webparts/reportSorter/services/directChat'
 import { readAuditMonth } from '../../src/webparts/reportSorter/services/audit';
 import { classRow, classTeachers, studentLines } from '../../src/webparts/reportSorter/services/myClass';
 import { readClubs } from '../../src/webparts/reportSorter/services/myClassStore';
+import { rosterYearFor, studentClubRoster } from '../../src/webparts/reportSorter/services/clubRoster';
 import { classRoster } from './classRoster';
 import { SetukAskStore, askClass, askProgress } from '../../src/webparts/reportSorter/services/setukAsk';
 import {
@@ -80,11 +82,7 @@ export interface IOp {
   run(ctx: ICtx, args: Args): Promise<unknown>;
 }
 
-export class ApiError extends Error {
-  constructor(public status: number, message: string) {
-    super(message);
-  }
-}
+export { ApiError };
 
 type Args = Record<string, unknown>;
 
@@ -235,6 +233,8 @@ export function parseClass(t: string): { grade: number; cls: number } | undefine
 
 /** 담임 반 고르기. anyClass면(관리자 키+관리자) 담임 명단의 어느 반이든 */
 export function pickHomeroom(ctx: Pick<ICtx, 'access' | 'data'>, want: string, anyClass = false): IHomeroom {
+  // 담임 명단을 읽지 못했으면 '담임 반이 없습니다' 대신 까닭을 알린다
+  needRoster(ctx, 'homerooms');
   const mine = ctx.access.myHomerooms || [];
   if (want) {
     const c = parseClass(want);
@@ -388,7 +388,7 @@ function courseOut(c: ICourse, withStudents: boolean): Record<string, unknown> {
     room: c.room,
     students: c.students.length,
     classes: classSpread(c).map((x) => `${x.grade}-${x.cls}(${x.n}명)`),
-    ...(withStudents ? { roster: c.students.slice().sort((a, b) => (a.id < b.id ? -1 : 1)).map((s) => ({ id: s.id, name: s.name, email: s.email })) } : {})
+    ...(withStudents ? { roster: c.students.slice().sort((a, b) => (a.id < b.id ? -1 : 1)).map((s) => ({ id: s.id, name: s.name, email: s.email, ...(s.senAccount ? { senAccount: s.senAccount } : {}) })) } : {})
   };
 }
 
@@ -448,7 +448,7 @@ export const OPS: IOp[] = [
   },
   {
     name: 'students',
-    summary: '학생 찾기(이름 일부 또는 학년·반). 앱 명단 엑셀 기준',
+    summary: '학생 찾기(이름 일부 또는 학년·반). 학생 통합 자료 기준. email=MS 계정, senAccount=센스쿨 계정(있을 때만)',
     level: 'teacher',
     feature: 'lookup',
     params: {
@@ -461,17 +461,21 @@ export const OPS: IOp[] = [
       const grade = a.grade !== undefined && a.grade !== '' ? int(a, 'grade') : undefined;
       const cls = a.cls !== undefined && a.cls !== '' ? int(a, 'cls') : undefined;
       if (!q && grade === undefined) throw new ApiError(400, "'q'(이름) 또는 'grade'(학년)를 적어 주세요.");
+      needRoster(ctx);
       return ctx.data.students
         .filter((s) => (!q || s.name.indexOf(q) >= 0) && (grade === undefined || s.grade === grade) && (cls === undefined || s.cls === cls))
         .slice(0, 200)
-        .map((s) => ({ grade: s.grade, cls: s.cls, num: s.num, name: s.name, email: s.email }));
+        .map((s) => ({ grade: s.grade, cls: s.cls, num: s.num, name: s.name, email: s.email, ...(s.senAccount ? { senAccount: s.senAccount } : {}) }));
     }
   },
   {
     name: 'homerooms',
     summary: '담임 명단(학년·반·담임)',
     level: 'teacher',
-    run: async (ctx) => ctx.data.homerooms.map((h) => ({ grade: h.grade, cls: h.cls, teacher: h.teacherName, email: h.teacherEmail }))
+    run: async (ctx) => {
+      needRoster(ctx, 'homerooms');
+      return ctx.data.homerooms.map((h) => ({ grade: h.grade, cls: h.cls, teacher: h.teacherName, email: h.teacherEmail }));
+    }
   },
   {
     name: 'timetable',
@@ -852,17 +856,19 @@ export const OPS: IOp[] = [
   },
   {
     name: 'my-class',
-    summary: '내 담임 반 학생 명단',
+    summary: '내 담임 반 학생 명단. email=MS 계정, senAccount=센스쿨 계정(있을 때만)',
     level: 'teacher',
+    feature: 'myclass',
     run: async (ctx) => {
+      needRoster(ctx, 'homerooms');
       if (!ctx.access.myClasses.length) throw new ApiError(404, '담임 반이 없습니다.');
       // 앱 우리 반과 같게: 학적변동(전입·전출)을 반영하고, 명단에 계정이 없는 학생은 학교 계정에서 찾는다
-      const out: { grade: number; cls: number; num: number; name: string; email?: string; acctFound?: boolean }[] = [];
+      const out: { grade: number; cls: number; num: number; name: string; email?: string; senAccount?: string; acctFound?: boolean }[] = [];
       const notes: string[] = [];
       for (const k of ctx.access.myClasses) {
         const [g, c] = k.split('-').map(Number);
         const r = await classRoster(ctx, g, c);
-        r.list.forEach((s) => out.push({ grade: s.grade, cls: s.cls, num: s.num, name: s.name, email: s.email, ...(s.acctFound ? { acctFound: true } : {}) }));
+        r.list.forEach((s) => out.push({ grade: s.grade, cls: s.cls, num: s.num, name: s.name, email: s.email, ...(s.senAccount ? { senAccount: s.senAccount } : {}), ...(s.acctFound ? { acctFound: true } : {}) }));
         r.notes.forEach((n) => notes.indexOf(n) < 0 && notes.push(n));
       }
       return notes.length ? { students: out, notes } : out;
@@ -941,10 +947,12 @@ export const OPS: IOp[] = [
       const roster = (await classRoster(ctx, hr.grade, hr.cls)).list;
       const tt = ctx.data.timetable;
       const notes: string[] = [];
-      if (!tt) notes.push(`수업 명단(이동반 편성)을 읽지 못해 수업 선생님을 알 수 없습니다${ctx.data.timetableError ? `: ${ctx.data.timetableError}` : '.'}`);
+      if (!tt) notes.push(`수업 명단(담당 수업·수강)을 읽지 못해 수업 선생님을 알 수 없습니다${ctx.data.timetableError ? `: ${ctx.data.timetableError}` : '.'}`);
       let clubs: Awaited<ReturnType<typeof readClubs>> | undefined;
       try {
-        clubs = await readClubs(ctx.graph, ctx.data.settingsLoc, currentSchoolYear());
+        // 앱 우리 반과 같은 학년도(rosterYearFor: 새 학년도 바꾸기 기록과 학생 통합 자료 수강 시트의 학년도로 정함).
+        // 3월이 됐는데 '학생' 시트가 아직 지난 학년도 명단이면 새 학년도 동아리를 앱 설정 폴더 파일에서 읽는다
+        clubs = await readClubs(ctx.graph, ctx.data.settingsLoc, rosterYearFor(ctx.data).year, studentClubRoster(ctx.graph, ctx.cfg, ctx.data));
         if (!clubs) notes.push('학생 동아리 편성이 아직 없어 동아리 선생님은 빠졌습니다.');
       } catch {
         notes.push('동아리 목록·편성을 읽지 못해 동아리 선생님이 빠졌습니다.');
@@ -1017,7 +1025,7 @@ export const OPS: IOp[] = [
         blocks,
         subjects: subjectSummary(list),
         classBlocks: m.classes.map((cls) => ({ class: `${grade}-${cls}`, blocks: m.blocks.map((b) => ({ block: b, ...m.cell(cls, b) })) })),
-        ...(!list.length ? { note: `${grade}학년 선택 수업(이동반 편성)이 없습니다.` } : {})
+        ...(!list.length ? { note: `${grade}학년 선택 수업(담당 수업)이 없습니다.` } : {})
       };
     }
   },
@@ -1173,7 +1181,7 @@ export const OPS: IOp[] = [
   },
   {
     name: 'courses',
-    summary: '수업·분반 조회. q=학생(학번·이름·2-1-3)이면 그 학생 수업, mine=true면 내 수업, 아니면 grade(+block·subject)로 분반 명단',
+    summary: '수업·분반 조회. q=학생(학번·이름·2-1-3)이면 그 학생 수업, mine=true면 내 수업, 아니면 grade(+block·subject)로 분반 명단. roster의 email은 MS 계정, senAccount는 센스쿨 계정(있을 때만)',
     level: 'teacher',
     feature: 'lookup',
     params: {
@@ -1238,6 +1246,9 @@ export const OPS: IOp[] = [
       note: { type: 'string', desc: '담임 알림에 덧붙일 말' }
     },
     run: async (ctx, a) => {
+      // 학생 통합 자료를 읽지 못했으면 반을 정할 수 없으니 '반을 알 수 없음' 대신 까닭을 알린다
+      needRoster(ctx);
+      needRoster(ctx, 'homerooms');
       const activity = str(a, 'activity', true);
       if (!isUsableName(activity)) throw new ApiError(400, `활동명 '${activity}'에는 폴더 이름으로 쓸 수 있는 글자가 없습니다.`);
       const thisYear = currentSchoolYear();
@@ -1475,7 +1486,7 @@ export function opAllowed(ctx: ICtx, op: IOp): { ok: true } | { ok: false; statu
     return { ok: false, status: 403, why: '선생님용 키로는 쓸 수 없는 기능입니다(관리자용 키 필요).' };
   }
   if (op.level === 'admin' && !ctx.access.admin) return { ok: false, status: 403, why: '이 키를 만든 계정이 지금 앱 관리자가 아닙니다.' };
-  if (op.feature && !featureOpen(ctx, op.feature)) return { ok: false, status: 403, why: `이 선생님에게는 앱에서 '${op.feature}' 기능이 열려 있지 않습니다.` };
+  if (op.feature && !featureOpen(ctx, op.feature)) return { ok: false, status: 403, why: `이 선생님에게는 앱에서 '${featureLabel(op.feature)}' 기능이 열려 있지 않습니다.` };
   return { ok: true };
 }
 

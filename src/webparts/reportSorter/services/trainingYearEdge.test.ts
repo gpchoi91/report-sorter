@@ -21,7 +21,7 @@ const T = (o: Partial<ITraining> = {}): ITraining => ({
   required: true,
   end: '2026-12-20',
   target: 'all',
-  by: '최기쁨',
+  by: '최나상',
   byEmail: 't077@x.kr',
   at: '2026-12-10T00:00:00Z',
   ...o
@@ -176,7 +176,7 @@ const setup = (): { g: G; store: TrainingStore } => {
   return { g, store: new TrainingStore(g as unknown as never, { driveId: 'drv', folderId: 'settings' }, 'cert') };
 };
 const DIR = '연수/2026학년도/tr1';
-const ME = { name: '최기쁨', email: 'a@x.kr', label: '최기쁨' };
+const ME = { name: '최나상', email: 'a@x.kr', label: '최나상' };
 const certNames = (g: G, folder: string): string[] =>
   Object.keys(g.files)
     .filter((p) => p.indexOf(folder + '/') === 0)

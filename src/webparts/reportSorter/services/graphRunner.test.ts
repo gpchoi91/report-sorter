@@ -25,6 +25,7 @@ import {
   splitCenterOps,
   syncSchedules,
   taskConfigProblems,
+  rosterSig,
   taskErrorText
 } from './graphRunner';
 import { GRAPH_RUNBOOK_NAME, GRAPH_RUNBOOK_VERSION, RUNBOOK_TEXT, graphRunbookScript } from './graphRunbook';
@@ -448,6 +449,12 @@ describe('2.3.2 학생 명단 맞추기(학적변동)', () => {
   test('파일 id 다듬기: 명단은 시트 이름이 있어야, 모양이 이상하면 버림', () => {
     expect(cleanFileRef({ link: '', driveId: 'b!1', itemId: 'X1', sheet: '계정' }, true)).toEqual({ link: '', driveId: 'b!1', itemId: 'X1', sheet: '계정' });
     expect(cleanFileRef({ link: '', driveId: 'b!1', itemId: 'X1' }, true)).toBeUndefined();
+    // 검토 2회차 Y5: 공백이 붙은 시트 이름도 그대로 둔다(실행기가 그 이름으로 열고, 견주기도 늘 같게)
+    const sp = cleanFileRef({ link: '', driveId: 'b!1', itemId: 'X1', sheet: '학생 ' }, true);
+    expect(sp).toEqual({ link: '', driveId: 'b!1', itemId: 'X1', sheet: '학생 ' });
+    expect(rosterSig(sp, undefined)).toBe(rosterSig({ link: '', driveId: 'b!1', itemId: 'X1', sheet: '학생 ' }, undefined));
+    expect(cleanFileRef({ link: '', driveId: 'b!1', itemId: 'X1', sheet: '  ' }, true)).toBeUndefined();
+    expect(cleanFileRef({ link: '', driveId: 'b!1', itemId: 'X1', sheet: '  ' }, false)).toEqual({ link: '', driveId: 'b!1', itemId: 'X1' });
     expect(cleanFileRef({ link: 'http://x', driveId: 'b', itemId: 'i' }, false)).toBeUndefined();
     expect(cleanFileRef({ link: 'https://x/y', driveId: "b'", itemId: 'i' }, false)).toBeUndefined();
     const c = cleanTaskConfig({ rosterFile: { driveId: 'b', itemId: 'i', sheet: '계정' }, enrollFile: { link: 'https://x/e', driveId: 'b', itemId: 'j' } });
@@ -495,7 +502,30 @@ describe('2.3.2 학생 명단 맞추기(학적변동)', () => {
     const fin = body.indexOf('} finally {');
     expect(fin).toBeGreaterThan(body.indexOf("'write row'"));
     expect(body.indexOf('Wb-Relock $rf $sh $lock')).toBeGreaterThan(fin);
-    expect(GRAPH_RUNBOOK_VERSION).toBe(11);
+    expect(GRAPH_RUNBOOK_VERSION).toBe(17);
+    // 학번 칸: 텍스트(@) 서식이면 '를 붙이지 않는다(붙이면 '까지 글자로 남음). 줄을 넣은 뒤 그 칸 서식을 본다
+    const ins = body.indexOf("/insert')");
+    const fmt = body.indexOf("?$select=numberFormat");
+    expect(fmt).toBeGreaterThan(ins);
+    expect(body).toContain('if ($idText) { $vals += [string]$a.id } else { $vals += ("\'" + [string]$a.id) }');
+    expect(ROSTER_RUNBOOK_VERSION).toBe(GRAPH_RUNBOOK_VERSION);
+  });
+  test('통합 자료: 저장한 학생 파일과 견주기는 링크·드라이브·파일 id·시트 이름 모두', () => {
+    const r = { link: '', driveId: 'b!1', itemId: 'X1', sheet: '학생' };
+    const e = { link: 'https://x/e', driveId: 'b!1', itemId: 'E1' };
+    expect(rosterSig(r, e)).toBe(rosterSig({ ...r }, { ...e }));
+    expect(rosterSig({ ...r, itemId: 'X2' }, e)).not.toBe(rosterSig(r, e));
+    expect(rosterSig({ ...r, sheet: '학생 ' }, e)).not.toBe(rosterSig(r, e));
+    expect(rosterSig({ ...r, sheet: '계정' }, e)).not.toBe(rosterSig(r, e));
+    expect(rosterSig({ ...r, driveId: 'b!2' }, e)).not.toBe(rosterSig(r, e));
+    expect(rosterSig(r, undefined)).not.toBe(rosterSig(r, e));
+  });
+  test('통합 자료: runbook은 학번 칸을 글자로 쓰고, 빈 학년·반·번호는 학번으로 채움', () => {
+    const t = graphRunbookScript();
+    const body = t.slice(t.indexOf('function Roster-Rows('), t.indexOf('# ---------------------------------------------------------------- center'));
+    expect(body).toContain("if ($t -eq $RW.id -and -not $f.ContainsKey('i')) { $f.i = $c }");
+    expect(body).toContain('$vals += ("\'" + [string]$a.id)');
+    expect(body).toContain("$sid.Substring(0, 1)");
   });
   test('runbook에 명단 작업과 낱말(base64)이 들어감', () => {
     const t = graphRunbookScript();
@@ -509,5 +539,17 @@ describe('2.3.2 학생 명단 맞추기(학적변동)', () => {
     expect(t).toContain("Descending = $true })) {");
     expect(t).toContain("/delete') @{ shift = 'Up' }");
     expect(t).toContain("/insert') @{ shift = 'Down' }");
+  });
+});
+
+describe('실행기 화면: 학생 파일 견주기(검토 2회차 Y7)', () => {
+  it('파일을 잠깐 열지 못하면 견주지 않아 바뀜 알림을 띄우지 않는다', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const fs = require('fs');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const path = require('path');
+    const src: string = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/AdminGraphRunner.tsx'), 'utf8');
+    expect(src).toMatch(/if \(live && !f\.failed\) setLiveRoster/);
+    expect(src).toMatch(/out\.failed = true/);
   });
 });

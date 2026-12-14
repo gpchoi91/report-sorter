@@ -11,7 +11,12 @@ export interface IStudentRef {
 
 export interface IStudent extends IStudentRef {
   name: string;
+  /** MS 계정(학교 Microsoft 365 주소, 학생 시트 'MS 계정'·예전 '계정' 칸) */
   email?: string;
+  /** 센스쿨(SEN스쿨) 계정 아이디(학생 시트 '센스쿨 계정' 칸, 받기 전이면 없음). 비밀번호는 어디에도 두지 않는다 */
+  senAccount?: string;
+  /** 학생 통합 자료 '학생' 시트의 동아리 칸(여러 개면 ', '로 이음, 정하기 전이면 없음) */
+  club?: string;
 }
 
 export interface IHomeroom {
@@ -276,7 +281,7 @@ export function isUsableName(name: string): boolean {
   return sanitizeName(name) !== '';
 }
 
-/** 학년반 폴더 이름: 104(최기쁨) */
+/** 학년반 폴더 이름: 104(최가상) */
 export function classFolderName(h: IHomeroom): string {
   return `${toClassCode(h.grade, h.cls)}(${sanitizeName(h.teacherName)})`;
 }
@@ -285,7 +290,7 @@ export function yearFolderName(year: number): string {
   return `${year}학년도`;
 }
 
-/** Teams 표시 이름 뒤에 붙은 부서·계정 표기를 뗀다: "최기쁨(교육정보부/홈페이지, 3501)" → "최기쁨" */
+/** Teams 표시 이름 뒤에 붙은 부서·계정 표기를 뗀다: "최가상(교육정보부/홈페이지, 3501)" → "최가상" */
 export function shortName(displayName: string): string {
   const n = (displayName || '').replace(/\s*[([{（].*$/, '').trim();
   return n || (displayName || '').trim();

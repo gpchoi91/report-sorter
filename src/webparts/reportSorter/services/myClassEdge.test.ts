@@ -414,6 +414,10 @@ describe('동아리 시트 오류 상황', () => {
       { name: '박구름', email: 'c@s.kr' }
     ]);
   });
+  it('동아리 칸에 쉼표로 둘을 적으면 두 줄로 읽는다(검토 2회차 Y10)', () => {
+    const r = parseClubs([H, ['20101', 'a', '로봇, 미술', '', '']]);
+    expect(r.list.map((x) => x.club)).toEqual(['로봇', '미술']);
+  });
   it('이메일이 일부만(", b@x") → 첫 분은 이메일 없음, 둘째 분만 있음, 경고 없음', () => {
     const r = parseClubs([H, ['20101', 'a', '로봇', '이바다, 박구름', ', b@s.kr']]);
     expect(r.list[0].teachers).toEqual([{ name: '이바다' }, { name: '박구름', email: 'b@s.kr' }]);

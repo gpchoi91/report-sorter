@@ -11,7 +11,7 @@ import { GRAPH_RUNBOOK_NAME, GRAPH_RUNBOOK_VERSION, graphRunbookScript } from '.
  *  ④ calendar: 학사력 계정 일정(Calendars.Read, 1.97.1) 또는 공개 ICS를 읽어 설정 폴더 '학사력.json'에(Power Automate 흐름 대신)
  *  ⑤ center: 간편 관리센터 담당자가 Entra 관리자 역할 없이 쓰기(실행기가 관리자 계정은 막고 대신 바꿈)
  *  ⑥ duty: 지도 당번 선생님 명단(관리 › 지도 당번 선생님의 그룹·더한 분·뺀 분)을 지도별 당번표 '선생님' 시트에 맞춤(2.0.0, 예전 '하루 한 번 자동 반영' 대신)
- *  ⑦ roster: 학적변동 엑셀(그 학년도 시트)의 전입·편입·재입학은 학생 명단 '계정' 시트에 넣고, 전출·자퇴는 빼기(휴학은 그대로)(2.3.2)
+ *  ⑦ roster: 학적변동 엑셀(그 학년도 시트)의 전입·편입·재입학은 학생 통합 자료 '학생' 시트에 넣고, 전출·자퇴는 빼기(휴학은 그대로)(2.3.2)
  *
  * 켜기/끄기·요일·시각은 Automation 변수 RsTaskConfig가 진짜 값(구독 소유자·기여자만 바꿀 수 있음, 실행기가 이 값을 봄).
  * 화면 표시용으로 같은 값을 '관리자 기록/실행기 자동 작업.json'에 둔다.
@@ -48,8 +48,61 @@ export const CENTER_BYTES_PER_JOB = 200 * 1024;
 
 /** 지도 당번 명단 맞추기(duty)를 아는 runbook 버전(2.0.0) */
 export const DUTY_RUNBOOK_VERSION = 9;
-/** 학생 명단 맞추기(roster)를 아는 runbook 버전(2.3.2) */
-export const ROSTER_RUNBOOK_VERSION = 10;
+/**
+ * 학생 명단 맞추기(roster)를 아는 runbook 버전. 통합 자료로 바꾸며 학생 파일·시트가 '대진고 학생 통합 자료' › '학생'이 되었고
+ * 학번 칸 서식(@)을 보고 쓰므로 13부터(다시 준비해 저장해야 새 파일을 고침).
+ * 14: 'MS 계정' 머리글, 실행 기록 UTF-8(한글 이름 깨짐 고침), 저장된 옛 학생 파일은 고치지 않음,
+ *     설정의 명단 학년도(newYear.rosterYear)가 실행기 학년도보다 크면 3월 1일 전에는 맞추지 않음(검토 6회차 G5)
+ * 15: 앱 설정을 읽지 못하면 맞추지 않고 그 기록은 이어지는 동안 한 줄만, 앱 설정 폴더 id가 없으면 따로 알림(검토 7회차 H3, 8회차 I9·I10)
+ * 16: 설정의 명단 학년도가 실행기 학년도보다 작으면(새 학년도 명단으로 바꾸기 전) 맞추지 않음. 지난 명단에 새 학년도 전입생을 넣지 않게(검토 9회차 J2)
+ * 17: 설정에 명단 학년도 표시가 없으면(앱에서 아직 명단을 바꾼 적이 없음, 첫 전환) 학생 시트 MS 계정 앞자리(절반 넘게),
+ *     없으면 수강 시트 학년도로 명단 학년도를 정해 16과 같이 맞추지 않음(검토 10회차 K1)
+ */
+export const ROSTER_RUNBOOK_VERSION = 17;
+
+/** 2월에 새 학년도 명단으로 바꾼 뒤 3월 1일 전 실행기 '학생 명단 맞추기' 결과 글 */
+export const ROSTER_WAIT_TEXT = '새 학년도 명단이라 3월 1일 전에는 맞추지 않습니다';
+/** 실행기가 앱 설정 파일을 읽지 못해 학생 명단 맞추기를 멈춘 기록 줄(검토 7회차 H3) */
+export const SETTINGS_UNREADABLE_TEXT = '앱 설정 파일을 읽지 못해 학생 명단을 맞추지 않았습니다';
+/** 실행기에 앱 설정 폴더 id가 없어 학생 명단 맞추기를 멈춘 글(검토 8회차 I9) */
+export const NO_SETTINGS_FOLDER_TEXT =
+  "앱 설정 폴더가 실행기에 저장되어 있지 않아 학생 명단을 맞추지 않았습니다(아무것도 고치지 않음). Azure 구독 소유자이면서 전역 관리자인 분이 '자동 작업 다시 준비하기'를 눌러 주세요.";
+/** 3월 1일이 지났는데 학생 명단이 아직 지난 학년도라 실행기가 학생 명단 맞추기를 멈춘 글(검토 9회차 J2) */
+export const ROSTER_OLD_TEXT =
+  "새 학년도 명단으로 바꾸기 전이라 학생 명단을 맞추지 않았습니다. ⚙️ 관리 › 새 학년도·학생 자료 › '🗓️ 새 학년도 한 번에 바꾸기'에서 명단을 바꾸면 다음 실행부터 맞춥니다.";
+
+/**
+ * 학생 명단 맞추기 결과의 '예전' 기록 줄(검토 8회차 I8). 이번 실행이 남긴 맨 앞 기록은 위 결과 줄에 이미 나오므로 건너뛴다:
+ * 넣거나 뺀 학생이 있거나, 맨 앞 기록 시각이 결과 시각과 같거나(1분 안), 맨 앞 기록의 알림(명단 대기·지난 명단·설정 못 읽음·설정 폴더 없음)이 위 결과와 같을 때
+ */
+export function rosterPastLines(
+  r: { at?: string; added?: unknown; removed?: unknown; error?: unknown; waitNewYear?: unknown; waitOldRoster?: unknown; history?: unknown },
+  stamp: (iso: string) => string,
+  max: number = 5
+): string[] {
+  const list = (x: unknown): string[] => (Array.isArray(x) ? (x as unknown[]).map(String) : []);
+  const hist = (Array.isArray(r.history) ? r.history : []) as { at?: string; added?: string[]; removed?: string[]; note?: string }[];
+  const err = String(r.error || '');
+  const shown = r.waitNewYear ? 'newYearRoster' : r.waitOldRoster ? 'oldYearRoster' : /^settings unreadable/.test(err) ? 'settingsUnreadable' : /^no settings folder/.test(err) ? 'noSettingsFolder' : '';
+  const h0 = hist[0];
+  const near = (a?: string, b?: string): boolean => {
+    const x = Date.parse(String(a || ''));
+    const y = Date.parse(String(b || ''));
+    return isFinite(x) && isFinite(y) && Math.abs(x - y) < 60000;
+  };
+  const skip =
+    list(r.added).length + list(r.removed).length > 0 || (!!h0 && (near(h0.at, r.at) || (!!shown && h0.note === shown)));
+  const out: string[] = [];
+  hist.slice(skip ? 1 : 0, (skip ? 1 : 0) + max).forEach((h) => {
+    if (!h || !h.at) return;
+    if (h.note === 'newYearRoster') out.push(`예전 ${stamp(h.at)}: ${ROSTER_WAIT_TEXT}`);
+    else if (h.note === 'oldYearRoster') out.push(`예전 ${stamp(h.at)}: ${ROSTER_OLD_TEXT}`);
+    else if (h.note === 'settingsUnreadable') out.push(`예전 ${stamp(h.at)}: ${SETTINGS_UNREADABLE_TEXT}`);
+    else if (h.note === 'noSettingsFolder') out.push(`예전 ${stamp(h.at)}: ${NO_SETTINGS_FOLDER_TEXT}`);
+    else out.push(`예전 ${stamp(h.at)}: 넣음 ${list(h.added).join(', ') || '없음'} / 뺌 ${list(h.removed).join(', ') || '없음'}`);
+  });
+  return out;
+}
 
 export type TaskKey = 'au' | 'folder' | 'graduates' | 'calendar' | 'duty' | 'roster' | 'center';
 export const TASK_KEYS: TaskKey[] = ['au', 'folder', 'graduates', 'calendar', 'duty', 'roster', 'center'];
@@ -118,7 +171,7 @@ export const TASK_META: ITaskMeta[] = [
     key: 'roster',
     icon: '📋',
     name: '학생 명단 맞추기(학적변동)',
-    desc: "학적변동 엑셀의 올해 시트를 읽어, 날짜가 지난 전입·편입·재입학 학생은 학생 명단 엑셀 '계정' 시트에 넣고(학교 계정도 찾아 적음) 전출·자퇴 학생은 그 줄을 지웁니다. 휴학 학생은 그대로 둡니다.",
+    desc: "학적변동 엑셀의 올해 시트를 읽어, 날짜가 지난 전입·편입·재입학 학생은 학생 통합 자료의 학생 시트에 넣고(학번·MS 계정도 적음, 동아리·비고는 비움) 전출·자퇴 학생은 그 줄을 지웁니다. 휴학 학생은 그대로 둡니다.",
     scheduled: true,
     def: { on: false, days: EVERY, time: '05:00' }
   },
@@ -145,7 +198,7 @@ export interface ITaskConfig {
   calId?: string;
   /** 공유 링크로 정한 당번표(관리 › 파일·연결): 저장 때 앱이 찾아 둔 파일 id. 링크가 바뀌면 다시 저장해야 함 */
   dutyFiles?: { [kind: string]: IDutyFileRef };
-  /** ⑦ 학생 명단 엑셀(명단 시트 이름 포함)·학적변동 엑셀: 저장 때 앱이 찾아 둔 파일 id */
+  /** ⑦ 학생 통합 자료(학생 시트 이름 포함)·학적변동 엑셀: 저장 때 앱이 찾아 둔 파일 id */
   rosterFile?: IRosterFileRef;
   enrollFile?: IRosterFileRef;
   /** 관리자(메일, 소문자): 졸업생 명단을 믿는 기준 */
@@ -179,6 +232,16 @@ export interface IRosterFileRef {
   sheet?: string;
 }
 
+/**
+ * 실행기에 저장한 학생 명단·학적변동 파일과 지금 파일 견주기.
+ * 링크·드라이브·파일 id·명단 시트 이름이 하나라도 다르면 실행기가 옛 파일(또는 없는 시트)을 고치게 되니 다시 저장해야 한다.
+ */
+export function rosterSig(roster?: Partial<IRosterFileRef>, enroll?: Partial<IRosterFileRef>): string {
+  // 시트 이름은 공백까지 그대로 견준다(실행기가 그 이름 그대로 연다)
+  const one = (r?: Partial<IRosterFileRef>): string => (r ? [r.link, r.driveId, r.itemId].map((x) => String(x || '').trim()).concat(String(r.sheet || '')).join('|') : '-');
+  return `${one(roster)}#${one(enroll)}`;
+}
+
 const ID_RE = /^[A-Za-z0-9!_.-]+$/;
 export function cleanFileRef(x: unknown, needSheet: boolean): IRosterFileRef | undefined {
   if (!x || typeof x !== 'object') return undefined;
@@ -186,10 +249,14 @@ export function cleanFileRef(x: unknown, needSheet: boolean): IRosterFileRef | u
   const link = String(v.link || '').trim();
   const driveId = String(v.driveId || '');
   const itemId = String(v.itemId || '');
-  const sheet = String(v.sheet || '').trim();
+  // 시트 이름은 앞뒤 공백까지 그대로 둔다(실행기가 그 이름 그대로 열고, rosterSig도 그대로 견줌). 빈 이름인지만 공백을 빼고 본다
+  const sheet = String(v.sheet || '');
   if ((link && !/^https:\/\/\S+$/.test(link)) || !ID_RE.test(driveId) || !ID_RE.test(itemId)) return undefined;
-  if (needSheet && !sheet) return undefined;
-  return { link, driveId, itemId, ...(sheet ? { sheet } : {}) };
+  if (!sheet.trim()) {
+    if (needSheet) return undefined;
+    return { link, driveId, itemId };
+  }
+  return { link, driveId, itemId, sheet };
 }
 
 /** 당번표 연결 다듬기(지도 키 → 링크·파일 id, 모양이 이상한 값은 버림) */
@@ -248,6 +315,39 @@ const cleanMails = (xs: unknown): string[] =>
   Array.from(new Set((Array.isArray(xs) ? xs : []).map(lower).filter((m) => /^[^@\s]+@[^@\s]+$/.test(m)))).sort();
 
 /** 저장된 값 다듬기(모르는 값은 기본값, 꺼짐) */
+/**
+ * 저장된 실행기 설정의 실행 프로그램이 지금 앱보다 예전 버전이면 알림 글(아니면 undefined).
+ * 관리 첫 화면 맨 위 막대와 실행기 자동 작업 탭이 같은 글을 보인다(검토 5회차 F5, 6회차 G7).
+ * 관리 첫 화면(onlyWhenOn 기본값)은 자동 작업이 하나라도 켜져 있을 때만, 실행기 탭(onlyWhenOn false)은 켜진 것이 없어도 보인다
+ */
+export function oldRunnerText(saved: ITaskConfig | undefined, current: number = GRAPH_RUNBOOK_VERSION, onlyWhenOn: boolean = true): string | undefined {
+  if (!saved || !saved.features) return undefined;
+  const keys = Object.keys(saved.features) as TaskKey[];
+  if (onlyWhenOn && !keys.some((k) => !!saved.features[k] && saved.features[k].on)) return undefined;
+  const v = saved.runbookVersion || 0;
+  if (v >= current) return undefined;
+  const roster = !!saved.features.roster && saved.features.roster.on;
+  return (
+    `실행기가 예전 버전입니다(${v ? `v${v}` : '버전 모름'}, 지금 앱은 v${current}). Azure 구독 소유자이면서 전역 관리자인 계정으로 ${
+      onlyWhenOn ? '관리 › 실행기 자동 작업에서' : '위'
+    } '자동 작업 다시 준비하기'를 누릅니다(누르면 저장까지 됩니다). 그 전에는 새 기능이 동작하지 않습니다.` +
+    (roster ? ' 학생 명단 맞추기는 먼저 끄고 저장한 뒤, 다시 준비하고 나서 켭니다.' : '')
+  );
+}
+
+/** 학생 명단 맞추기 '지금 실행'·'많아도 반영하기'를 막는 글(검토 9회차 J3) */
+export const ROSTER_OLD_RUNNER_TEXT =
+  "실행기가 예전 버전이라 옛 학생 파일이나 지난 학년도 명단을 고칠 수 있어 막았습니다. Azure 구독 소유자이면서 전역 관리자인 분이 먼저 '자동 작업 다시 준비하기'를 눌러 주세요.";
+
+/**
+ * 저장된 실행 프로그램이 학생 명단 맞추기를 아는 버전보다 낮으면 그 까닭(검토 9회차 J3).
+ * 예전 실행기는 옛 학생 파일이나 지난 학년도 명단을 고칠 수 있어 손으로 돌리는 것도 막는다. 저장된 설정이 없으면 undefined.
+ */
+export function rosterRunBlock(saved: { runbookVersion?: number } | undefined): string | undefined {
+  if (!saved) return undefined;
+  return (saved.runbookVersion || 0) < ROSTER_RUNBOOK_VERSION ? ROSTER_OLD_RUNNER_TEXT : undefined;
+}
+
 export function cleanTaskConfig(x: unknown): ITaskConfig {
   const o = (x && typeof x === 'object' ? x : {}) as Partial<ITaskConfig>;
   const f = (o.features || {}) as { [k: string]: unknown };
@@ -293,7 +393,7 @@ export function taskConfigProblems(c: ITaskConfig): string[] {
     e.push("지도 당번 선생님 명단 맞추기: 실행기에 올라간 실행 프로그램이 옛 버전입니다. 먼저 '자동 작업 다시 준비하기'를 눌러 주세요(그때 함께 저장됩니다).");
   if (c.features.roster.on && (c.runbookVersion || 0) < ROSTER_RUNBOOK_VERSION)
     e.push("학생 명단 맞추기: 실행기에 올라간 실행 프로그램이 옛 버전입니다. 먼저 '자동 작업 다시 준비하기'를 눌러 주세요(그때 함께 저장됩니다).");
-  if (c.features.roster.on && (!c.rosterFile || !c.enrollFile)) e.push('학생 명단 맞추기: 학생 명단 엑셀이나 학적변동 엑셀을 찾지 못했습니다(관리 › 파일·연결에서 확인).');
+  if (c.features.roster.on && (!c.rosterFile || !c.enrollFile)) e.push('학생 명단 맞추기: 학생 통합 자료나 학적변동 엑셀을 찾지 못했습니다(관리 › 파일·연결에서 확인).');
   if (c.features.calendar.on && !c.icsUrl && !c.calMailbox)
     e.push('학사력 파일 만들기: 학사력 계정(관리 › 학사력 일정 넣기)이나 학사력 공개 일정 주소(관리 › 파일·연결의 학교 학사력)가 없습니다.');
   return e;
@@ -676,13 +776,16 @@ export function taskErrorText(e?: string): string {
   if (/ics fetch/.test(m)) return `학사력 공개 일정 주소를 읽지 못했습니다(${m.slice(0, 120)}).`;
   if (/not a calendar/.test(m)) return '학사력 공개 일정 주소의 내용이 일정(ICS)이 아닙니다.';
   if (/unknown task/.test(m)) return "실행기에 올라간 실행 프로그램이 옛 버전이라 이 기능을 모릅니다. ② 예약 자동 작업의 '자동 작업 다시 준비하기'를 눌러 주세요(구독 소유자·전역 관리자).";
-  if (/^no roster file/.test(m)) return "학생 명단 엑셀이 실행기에 저장되어 있지 않습니다. 관리 › 실행기 자동 작업에서 '저장'을 다시 눌러 주세요.";
+  if (/^no roster file/.test(m)) return "학생 통합 자료가 실행기에 저장되어 있지 않습니다. 관리 › 실행기 자동 작업에서 '저장'을 다시 눌러 주세요.";
+  if (/^legacy roster file/.test(m)) return "실행기에 통합 자료로 바꾸기 전의 옛 학생 파일이 저장되어 있어 아무것도 고치지 않았습니다(옛 파일은 읽지도 쓰지도 않음). 관리 › 실행기 자동 작업에서 '자동 작업 다시 준비하기'로 새 학생 통합 자료를 다시 저장해 주세요.";
   if (/^no enroll file/.test(m)) return "학적변동 엑셀이 실행기에 저장되어 있지 않습니다. 관리 › 실행기 자동 작업에서 '저장'을 다시 눌러 주세요.";
-  if (/^no roster sheet/.test(m)) return '학생 명단 엑셀에 명단 시트가 없습니다(시트 이름이 바뀌었으면 관리 › 실행기 자동 작업에서 다시 저장).';
-  if (/^roster sheet protected/.test(m)) return "학생 명단 '계정' 시트 보호에 암호가 걸려 있어 풀지 못해 바꾸지 않았습니다. 엑셀에서 암호 없이 보호를 다시 걸거나 보호를 풀어 주세요.";
-  if (/^no roster header/.test(m)) return "학생 명단 시트에서 '학년·반·번호·이름' 머리글을 찾지 못해 바꾸지 않았습니다.";
+  if (/^no roster sheet/.test(m)) return "학생 통합 자료에 '학생' 시트가 없습니다(시트 이름이 바뀌었으면 관리 › 실행기 자동 작업에서 다시 저장).";
+  if (/^roster sheet protected/.test(m)) return "학생 통합 자료 '학생' 시트 보호에 암호가 걸려 있어 풀지 못해 바꾸지 않았습니다. 엑셀에서 암호 없이 보호를 다시 걸거나 보호를 풀어 주세요.";
+  if (/^no roster header/.test(m)) return "학생 통합 자료 '학생' 시트에서 '학년·반·번호·이름' 머리글을 찾지 못해 바꾸지 않았습니다.";
   if (/^no enroll (header|sheet)/.test(m)) return "학적변동 시트에서 '구분·학번·성명' 머리글을 찾지 못해 바꾸지 않았습니다.";
   if (/EditModeCannotAcquireLock|resourceLocked|: 423/.test(m)) return '누가 엑셀을 고치는 중이라 쓰지 못했습니다. 다음 실행 때 다시 합니다.';
+  if (/^no settings folder/.test(m)) return NO_SETTINGS_FOLDER_TEXT;
+  if (/^settings unreadable/.test(m)) return "앱 설정 파일('편의 기능 설정.json')을 읽지 못해 명단 학년도를 알 수 없어 학생 명단을 맞추지 않았습니다(아무것도 고치지 않음). 다음 실행 때 다시 합니다.";
   if (/no settings file/.test(m)) return "앱 설정 파일('편의 기능 설정.json')을 읽지 못했습니다.";
   if (/Forbidden|403|Authorization_RequestDenied|accessDenied/i.test(m)) return `실행기 권한이 아직 퍼지지 않았거나 없습니다. 길면 1시간 뒤 다시 해 보고, 그래도 안 되면 ⏰ 예약 자동 작업의 '자동 작업 다시 준비하기'를 눌러 주세요. (${m.slice(0, 120)})`;
   return m.slice(0, 300);

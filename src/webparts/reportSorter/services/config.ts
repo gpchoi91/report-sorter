@@ -1,8 +1,8 @@
 import { Graph, friendlyError, isStatus } from './graph';
 import { IHomeroom, IStudent, shortName } from './classify';
-import { parseHomerooms, parseStudents } from './roster';
+import { parseHomerooms, parseStudents, studentSheetWarnings } from './roster';
 import { loadWorkbook, sheetToRows } from './excelSplit';
-import { buildTimetable, ITimetable } from './timetable';
+import { buildTimetable, enrollSheetYear, ITimetable } from './timetable';
 import { IAccount, IMyName, INamedMail, ISchoolAccounts, deniedByHomonym, isMeStrict, permissionCheck, permissionWho, resolveMyName, waitsForAccounts } from './names';
 import { IStoreLocation, initUserData, mergeChanged, readJson, readText, stopUserSave, writeJson } from './store';
 import { initAudit, stopAudit } from './audit';
@@ -10,7 +10,7 @@ import { ITexts } from './guides';
 import { INeisSettings } from './neis';
 import { ISchoolCalSettings } from './schoolCal';
 import { IAcademicSyncSettings } from './academicSync';
-import { envName, isTestEnv } from './env';
+import { TEST_MARK, envName, isTestEnv } from './env';
 import type { ITrainingSettings } from './training';
 import type { IWeeklyPlanSettings } from './weeklyPlan';
 import type { IDeptSpaceSetting } from './deptSpace';
@@ -21,17 +21,17 @@ export interface IAppConfig {
   siteUrl: string;
   /** 사이트 '문서' 라이브러리 안의 최상위 폴더 */
   rootFolder: string;
-  /** 명단 엑셀이 있는 사이트(비우면 siteUrl) */
+  /** 학생 통합 자료가 있는 사이트(비우면 siteUrl) */
   rosterSiteUrl?: string;
-  /** '문서' 라이브러리 기준 명단 엑셀 경로 */
+  /** '문서' 라이브러리 기준 학생 통합 자료 경로 */
   rosterFilePath: string;
   homeroomSheet: string;
   studentSheet: string;
-  /** 수업·분반 조회: 교사 이동반 편성 시트 */
+  /** 수업·분반 조회: 선생님 통합 자료의 담당 수업(이동반 편성) 시트 */
   courseSheet?: string;
-  /** 수업·분반 조회: 학생 수강 시트 이름의 앞부분 */
+  /** 수업·분반 조회: 학생 통합 자료의 수강 시트 이름(같은 이름이 없으면 이 이름으로 시작하는 시트) */
   enrollSheetPrefix?: string;
-  /** 시간표 확인: 교사·학급 시간표 엑셀('문서' 기준 경로, 비우면 명단 엑셀과 같은 폴더의 '시간표(담임, 반별).xlsx') */
+  /** 선생님 통합 자료(담당 수업·교사 시간표·학급 시간표, '문서' 기준 경로. 비우면 학생 통합 자료와 같은 폴더의 '대진고 선생님 통합 자료.xlsx') */
   scheduleFilePath?: string;
   /** 선생님께 채팅 보내기: 이 그룹(메일 주소) 구성원만 목록에 보인다. 비우면 학교 계정 전체 */
   teacherGroupMail?: string;
@@ -48,15 +48,83 @@ export interface IAppConfig {
   enrollFileUrl?: string;
 }
 
+/** 편의 기능이 쓰는 SharePoint 폴더('문서' 기준). 앱 설정(00. 앱 설정)·학교 자료(01. 학교 자료)가 이 안에 있다 */
+export const APP_ROOT_FOLDER = '18. 대진고 편의 기능 설정 폴더(관계자 외 손대지 마시오)';
+/** 통합 자료 두 파일이 있는 폴더('문서' 기준). 테스트 환경은 같은 이름 뒤에 (테스트)가 붙은 폴더(envConfig) */
+export const DATA_FOLDER = `${APP_ROOT_FOLDER}/01. 학교 자료`;
+/** 학생 통합 자료(학생·반·담임·수강) */
+export const STUDENT_FILE_NAME = '대진고 학생 통합 자료.xlsx';
+/** 선생님 통합 자료(선생님·담당 수업·교사 시간표·학급 시간표) */
+export const TEACHER_FILE_NAME = '대진고 선생님 통합 자료.xlsx';
+
+/**
+ * 통합 자료로 바꾸기 전에 쓰던 파일 경로·시트 이름. 알아보기 전용이다.
+ * 예전 파일은 그 자리에 그대로 두고 앱·API·실행기는 읽지도 쓰지도 않는다(열기·기본값·대신 읽기·안내 모두 없음).
+ * 이 목록은 페이지·테넌트 속성이나 관리 › 파일·연결에 옛 값이 남아 있을 때 '연결 안 됨'으로 보고
+ * 관리자에게 새 통합 자료를 연결하라고 알리는 데만 쓴다. 옛 경로·이름을 다른 곳에 적지 않는다(noLegacyRefs.test.ts가 막음).
+ */
+export const LEGACY_CONFIG_VALUES: string[] = [
+  '00. DJ, Home/01. DJ/10. 교육정보부/학생계정/구글 및 MS 학생 계정(구글, MS 계정 동일함)/대진고 학생 계정 정리 및 선택과목 분반 정리(구글, MS).xlsx',
+  '담임 명단',
+  '계정',
+  '이동반 편성(입력)',
+  '학생편성현황(',
+  // 옛 시간표 엑셀(옛 명단 엑셀과 같은 폴더)
+  '00. DJ, Home/01. DJ/10. 교육정보부/학생계정/구글 및 MS 학생 계정(구글, MS 계정 동일함)/시간표(담임, 반별).xlsx',
+  // 통합 자료를 처음 둔 폴더(18 폴더의 '01. 학교 자료'로 옮김)
+  '00. DJ, Home/01. DJ/10. 교육정보부/대진고 편의 기능 통합 자료/대진고 학생 통합 자료.xlsx',
+  '00. DJ, Home/01. DJ/10. 교육정보부/대진고 편의 기능 통합 자료/대진고 선생님 통합 자료.xlsx',
+  '00. DJ, Home/01. DJ/10. 교육정보부/대진고 편의 기능 통합 자료(테스트)/대진고 학생 통합 자료.xlsx',
+  '00. DJ, Home/01. DJ/10. 교육정보부/대진고 편의 기능 통합 자료(테스트)/대진고 선생님 통합 자료.xlsx'
+];
+
+/** 옛 값 가운데 파일 경로('.xlsx'로 끝남): 앞 폴더와 파일 이름 */
+const legacyPaths = (): { dir: string; name: string }[] =>
+  LEGACY_CONFIG_VALUES.filter((v) => /\.xlsx$/i.test(v)).map((v) => ({ dir: v.slice(0, v.lastIndexOf('/')), name: v.slice(v.lastIndexOf('/') + 1) }));
+const pathKey = (v: string): string => String(v || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').replace(/\s+/g, ' ').trim();
+
+/**
+ * 옛 파일인가(알아보기 전용, 읽지 않음). name: 파일 이름, parentPath: '문서' 기준 폴더 경로(모르면 비움).
+ * 통합 자료와 이름이 다른 옛 파일은 이름으로, 옛 통합 자료 폴더의 같은 이름 파일은 폴더 경로로 안다.
+ */
+export function isLegacyFile(name?: string, parentPath?: string): boolean {
+  const n = pathKey(name || '');
+  const d = pathKey(parentPath || '');
+  return legacyPaths().some((x) => {
+    const sameDir = !!d && (d === pathKey(x.dir) || d.slice(-(pathKey(x.dir).length + 1)) === `/${pathKey(x.dir)}`);
+    if (x.name === STUDENT_FILE_NAME || x.name === TEACHER_FILE_NAME) return sameDir && (!n || n === x.name);
+    return n === pathKey(x.name);
+  });
+}
+
+/** 공유 주소(webUrl)에서 '문서' 아래 폴더 경로를 짐작한다(못 하면 ''). 끝부분이 같은지만 보므로 앞에 사이트·라이브러리 경로가 붙어도 된다 */
+const dirOfUrl = (u?: string): string => {
+  try {
+    const p = decodeURIComponent(new URL(String(u || '')).pathname);
+    return p.slice(0, Math.max(0, p.lastIndexOf('/')));
+  } catch {
+    return '';
+  }
+};
+
+/**
+ * 새 학년도 바꾸기 기록 가운데 보관본 대상이 예전(통합 자료로 바꾸기 전) 파일인 기록인가(검토 8회차 I13).
+ * 이런 기록은 되돌리기·이어 하기 대상으로 내놓지 않고 명단 학년도에도 쓰지 않는다(앱은 예전 파일을 읽지도 쓰지도 않음)
+ */
+export function isLegacyHistory(h: { backups?: { target?: { name?: string; webUrl?: string } }[] } | undefined): boolean {
+  return !!h && Array.isArray(h.backups) && h.backups.some((b) => !!b && !!b.target && isLegacyFile(b.target.name, dirOfUrl(b.target.webUrl)));
+}
+
 export const DEFAULT_CONFIG: IAppConfig = {
   siteUrl: 'https://sen1098.sharepoint.com/sites/2026_-wetab',
   rootFolder: '17. 학생보고서',
-  rosterFilePath:
-    '00. DJ, Home/01. DJ/10. 교육정보부/학생계정/구글 및 MS 학생 계정(구글, MS 계정 동일함)/대진고 학생 계정 정리 및 선택과목 분반 정리(구글, MS).xlsx',
-  homeroomSheet: '담임 명단',
-  studentSheet: '계정',
-  courseSheet: '이동반 편성(입력)',
-  enrollSheetPrefix: '학생편성현황(',
+  rosterFilePath: `${DATA_FOLDER}/${STUDENT_FILE_NAME}`,
+  // 선생님 통합 자료는 정하지 않으면 학생 통합 자료와 같은 폴더(scheduleFilePath()가 정함)
+  scheduleFilePath: undefined,
+  homeroomSheet: '반·담임',
+  studentSheet: '학생',
+  courseSheet: '담당 수업',
+  enrollSheetPrefix: '수강',
   teacherGroupMail: 'd001@daejin.sen.hs.kr',
   feedbackEmail: 't077@daejin.sen.hs.kr',
   feedbackName: '최기쁨',
@@ -64,6 +132,25 @@ export const DEFAULT_CONFIG: IAppConfig = {
   settingsParentUrl: 'https://sen1098.sharepoint.com/:f:/s/2026_-wetab/IgBvuqtJ2CvBR6v6oKtOW5dUAYlLG7G0bQJgvQsaD65ZxjI?e=JM1y9t',
   enrollFileUrl: 'https://sen1098.sharepoint.com/:x:/s/2026_-wetab/IQBpOXxQLqJYRYyBr1UNEoDBAQxBHRaM2shZ49Hp7CvToDk'
 };
+
+/** 테스트 환경의 통합 자료 폴더: '01. 학교 자료(테스트)'(이름이 (테스트)로 끝나 testGuard가 쓰기를 허락함) */
+export const TEST_DATA_FOLDER = `${DATA_FOLDER}${TEST_MARK}`;
+
+/**
+ * 이 환경(운영·테스트)의 앱 구성. 웹 버전(web/main.tsx)과 API(api/src/context.ts)가 함께 쓴다.
+ * 테스트 환경(setAppEnv('test'): 웹은 VITE_APP_ENV=test, API는 RS_APP_ENV=test)에서는
+ * 보고서 폴더·예약 알림 목록을 (테스트) 이름으로, 기본 학생·선생님 통합 자료를 '01. 학교 자료(테스트)' 폴더의 사본으로 읽는다.
+ * 기본값과 다르게 정한 경로는 그대로 둔다. 선생님 통합 자료는 기본값(비움)이면 학생 통합 자료와 같은 폴더(scheduleFilePath)
+ */
+export function envConfig(base: IAppConfig = DEFAULT_CONFIG): IAppConfig {
+  if (!isTestEnv()) return base;
+  return {
+    ...base,
+    rootFolder: envName(base.rootFolder),
+    remindListName: envName(base.remindListName || '예약 알림'),
+    rosterFilePath: base.rosterFilePath === DEFAULT_CONFIG.rosterFilePath ? `${TEST_DATA_FOLDER}/${STUDENT_FILE_NAME}` : base.rosterFilePath
+  };
+}
 
 export interface IAppData {
   driveId: string;
@@ -75,12 +162,21 @@ export interface IAppData {
   /** 수업·분반 조회 데이터(읽지 못하면 오류 문구만 담는다) */
   timetable?: ITimetable;
   timetableError?: string;
-  /** 명단 엑셀을 읽지 못했을 때 그 이유(이때 homerooms·students는 비어 있음) */
+  /** 학생 통합 자료를 읽지 못했을 때 그 이유(이때 homerooms·students는 비어 있음) */
   rosterError?: string;
+  /** 학생 통합 자료는 읽었지만 알릴 것('학생' 시트에 계정·동아리 열이 없음 등) */
+  rosterWarnings?: string[];
+  /**
+   * 학생 통합 자료 '수강' 시트의 학년도(가장 많이 적힌 값). 새 학년도 바꾸기 기록이 없어도 '학생' 시트가
+   * 어느 학년도 것인지 파일 자체로 알기 위해 쓴다(rosterYearFor). 읽지 못하면 없음
+   */
+  rosterYear?: number;
   /** 앱 안에서 바꾸는 설정(담당자 등) */
   settings: IAppSettings;
   /** 설정을 저장하는 폴더 */
   settingsLoc: IStoreLocation;
+  /** 이 데이터를 읽을 때 쓴 앱 구성(동아리 칸처럼 통합 자료에 다시 쓸 때 같은 파일을 찾는다) */
+  config?: IAppConfig;
 }
 
 export interface IPerson {
@@ -180,7 +276,14 @@ export interface IAppSettings {
   /** 관리자가 고친 설명(처음 화면 타일·기능 안 안내 상자). 기본값과 다른 것만 */
   texts?: ITexts;
   /** 새 학년도 바꾸기 기록(최근 10개, 보관본 위치 포함 → 되돌리기) */
-  newYear?: { history?: INyHistory[] };
+  newYear?: {
+    history?: INyHistory[];
+    /**
+     * 지금 '학생' 시트 명단의 학년도(끝난·되돌리지 않은 가장 최근 '학생 명단' 바꾸기의 학년도, withHistory가 적음).
+     * 실행기 '학생 명단 맞추기'가 읽어 이 값이 실행기 학년도보다 크면(2월에 새 학년도 명단으로 바꿈) 3월 1일 전에는 맞추지 않는다(검토 6회차 G5)
+     */
+    rosterYear?: number;
+  };
   updatedBy?: string;
   updatedAt?: string;
 }
@@ -382,7 +485,7 @@ function setAt(o: Record<string, unknown>, path: string[], v: unknown): void {
 }
 
 export const SETTINGS_READ_FAILED_MSG =
-  '학교 설정 파일이 손상됐거나 설정 폴더 링크가 바뀌어, 지금 저장하면 다른 설정이 지워질 수 있어 저장하지 않았습니다. 관리자가 ⚙️ 관리 › 파일 연결에서 설정 폴더를 확인해 주세요.';
+  '학교 설정 파일이 손상됐거나 설정 폴더 링크가 바뀌어, 지금 저장하면 다른 설정이 지워질 수 있어 저장하지 않았습니다. 관리자가 ⚙️ 관리 › 파일·연결에서 설정 폴더를 확인해 주세요.';
 
 /**
  * 학교 설정 저장: 지금 파일을 다시 읽어, 이 화면에서 바꾼 칸만 얹어 저장한다.
@@ -431,6 +534,19 @@ export async function saveSettings(graph: Graph, data: Pick<IAppData, 'settingsL
   return next;
 }
 
+export type FileKind = 'roster' | 'schedule' | 'enroll';
+export const FILE_LABEL: Record<FileKind, string> = {
+  roster: '학생 통합 자료',
+  schedule: '선생님 통합 자료',
+  enroll: '학적변동 엑셀'
+};
+
+/** 옛 파일이 연결되어 있을 때 알림(앱은 그 파일을 읽지 않음) */
+export function legacyLinkedText(kind: FileKind): string {
+  const want = kind === 'schedule' ? TEACHER_FILE_NAME : STUDENT_FILE_NAME;
+  return `${FILE_LABEL[kind]} 자리에 통합 자료로 바꾸기 전의 옛 파일이 연결되어 있습니다. 앱은 옛 파일을 읽지 않습니다. ⚙️ 관리 › 파일·연결에서 '${want}'를 연결하거나 링크를 지워 기본 위치로 되돌려 주세요.`;
+}
+
 export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppData> {
   // 서로 기다릴 필요 없는 요청은 함께 보낸다
   const mePromise = graph.me();
@@ -463,38 +579,84 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
     stopAudit();
   } else initAudit(graph, settingsLoc, shortName(me.displayName), me.mail || me.userPrincipalName || me.id);
 
-  // 명단 엑셀을 못 읽어도(잠김·이름 바뀜·권한) 앱은 연다: 채팅·시간표처럼 명단이 필요 없는 기능은 그대로 쓴다
+  // 학생 통합 자료를 못 읽어도(잠김·이름 바뀜·권한) 앱은 연다: 채팅·시간표처럼 명단이 필요 없는 기능은 그대로 쓴다
+  // 학생 통합 자료(반·담임·학생·수강)와 선생님 통합 자료(담당 수업)는 함께 받는다
   let homerooms: IHomeroom[] = [];
   let students: IStudent[] = [];
   let rosterError: string | undefined;
-  let wb: Awaited<ReturnType<typeof loadWorkbook>> | undefined;
-  const enrollPrefix = cfg.enrollSheetPrefix || DEFAULT_CONFIG.enrollSheetPrefix!;
-  const rowsOf = (sheet: string): string[][] => {
-    const ws = wb && wb.getWorksheet(sheet);
-    if (!ws) throw new Error(`명단 엑셀에 '${sheet}' 시트가 없습니다.`);
+  let timetableError: string | undefined;
+  const files = { rosterDriveId, settings, me };
+  const courseSheet = cfg.courseSheet || DEFAULT_CONFIG.courseSheet!;
+  // 시트 이름은 모두 모아 둔다(필요한 시트만 해석하므로 없는 시트가 옛 파일 때문인지 알리는 데 씀)
+  const rosterAll: string[] = [];
+  const teacherAll: string[] = [];
+  const [rosterBook, teacherBook] = await Promise.all([
+    openConfiguredFile(graph, cfg, files, 'roster')
+      // 앱이 쓰는 시트만 해석한다(작성 방법·보관용 시트는 건너뜀)
+      .then((f) =>
+        loadWorkbook('roster.xlsx', f.buf, (n) => {
+          rosterAll.push(n);
+          return sameSheetName(n, configSheet(cfg, 'homeroom')) || sameSheetName(n, configSheet(cfg, 'student')) || isEnrollSheetName(cfg, n);
+        })
+      )
+      .then(
+        (wb) => ({ wb, error: undefined as string | undefined, all: rosterAll }),
+        (e) => ({ wb: undefined, error: friendlyError(e), all: rosterAll })
+      ),
+    openConfiguredFile(graph, cfg, files, 'schedule')
+      .then((f) =>
+        loadWorkbook('teacher.xlsx', f.buf, (n) => {
+          teacherAll.push(n);
+          return sameSheetName(n, courseSheet);
+        })
+      )
+      .then(
+        (wb) => ({ wb, error: undefined as string | undefined, all: teacherAll }),
+        (e) => ({ wb: undefined, error: friendlyError(e), all: teacherAll })
+      )
+  ]);
+  /** 설정 시트를 공백 차이 없이 찾아 읽는다(관리 화면·동아리·새 학년도 바꾸기와 같은 sheetOf) */
+  const rowsIn = (book: typeof rosterBook, kind: SheetKind): string[][] => {
+    const names = book.wb ? book.wb.worksheets.map((w) => w.name) : [];
+    const at = sheetOf(cfg, kind, names);
+    const ws = at && book.wb ? book.wb.getWorksheet(at) : undefined;
+    if (!ws) throw new Error(missingConfiguredSheetText(cfg, settings, kind, book.all.length ? book.all : names));
     return sheetToRows(ws);
   };
+  let rosterWarnings: string[] | undefined;
+  let rosterYear: number | undefined;
+  let enrollRows0: string[][] | undefined;
   try {
-    const rf = await openConfiguredFile(graph, cfg, { rosterDriveId, settings }, 'roster');
-    const needed = [cfg.homeroomSheet, cfg.studentSheet, cfg.courseSheet || DEFAULT_CONFIG.courseSheet!];
-    // 앱이 쓰는 시트만 해석한다(보관·계산용 시트는 건너뜀)
-    wb = await loadWorkbook('roster.xlsx', rf.buf, (n) => needed.indexOf(n) >= 0 || (n.indexOf(enrollPrefix) === 0 && n.indexOf('보관') < 0));
-    homerooms = parseHomerooms(rowsOf(cfg.homeroomSheet));
-    students = parseStudents(rowsOf(cfg.studentSheet));
+    // 수강 시트의 학년도(명단 학년도를 파일 자체로 알기 위해). 못 읽으면 없이 간다
+    if (rosterBook.wb) {
+      enrollRows0 = rowsIn(rosterBook, 'enroll');
+      rosterYear = enrollSheetYear(enrollRows0);
+    }
+  } catch {
+    rosterYear = undefined;
+  }
+  try {
+    if (!rosterBook.wb) throw new Error(rosterBook.error);
+    homerooms = sheetParse('roster', configSheet(cfg, 'homeroom'), () => parseHomerooms(rowsIn(rosterBook, 'homeroom')));
+    const stRows = rowsIn(rosterBook, 'student');
+    students = sheetParse('roster', configSheet(cfg, 'student'), () => parseStudents(stRows));
+    const w = rosterWarningsOf(cfg, stRows, enrollRows0);
+    if (w.length) rosterWarnings = w;
   } catch (e) {
-    rosterError = `학생·담임 명단 엑셀을 읽지 못했습니다. ${friendlyError(e)}`;
+    rosterError = `${FILE_LABEL.roster} 파일을 읽지 못했습니다. ${(e as Error).message}`;
   }
 
-
   // 수업·분반 조회: 실패해도 보고서 기능은 그대로 쓰도록 따로 잡는다
+  // 담당 수업은 선생님 통합 자료, 수강·학생은 학생 통합 자료에서 읽는다
   let timetable: ITimetable | undefined;
-  let timetableError: string | undefined;
   try {
-    const courseSheet = cfg.courseSheet || DEFAULT_CONFIG.courseSheet!;
-    if (!wb) throw new Error(rosterError || '명단 엑셀이 없습니다.');
-    const enrollWs = wb.worksheets.find((w) => w.name.indexOf(enrollPrefix) === 0 && w.name.indexOf('보관') < 0);
-    if (!enrollWs) throw new Error(`명단 엑셀에 '${enrollPrefix}…' 시트가 없습니다.`);
-    timetable = buildTimetable(rowsOf(courseSheet), sheetToRows(enrollWs), students);
+    if (!teacherBook.wb) throw new Error(`${FILE_LABEL.schedule} 파일을 읽지 못했습니다. ${teacherBook.error}`);
+    if (!rosterBook.wb) throw new Error(rosterError || `${FILE_LABEL.roster} 파일을 읽지 못했습니다.`);
+    const courseRows = rowsIn(teacherBook, 'course');
+    const enrollRows = enrollRows0 || rowsIn(rosterBook, 'enroll');
+    timetable = buildTimetable(courseRows, enrollRows, students);
+    const ew = enrollSheetWarning(cfg, rosterBook.wb.worksheets.map((w) => w.name));
+    if (ew) timetable.warnings = (timetable.warnings || []).concat([ew]);
   } catch (e) {
     timetableError = (e as Error).message;
   }
@@ -502,15 +664,109 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
   // 내 반: 담임 명단 이메일 먼저, 이름만 적힌 줄은 같은 이름 규칙(권한이라 엄격: 연결표까지 보고, 누구인지 모르면 넣지 않음)
   const myClass = myClasses(homerooms, me, undefined, permissionWho({ homerooms, timetable, settings, me }))[0];
 
-  return { driveId, rosterDriveId, homerooms, students, me, myClass, timetable, timetableError, rosterError, settings, settingsLoc };
+  return { driveId, rosterDriveId, homerooms, students, me, myClass, timetable, timetableError, rosterError, ...(rosterWarnings ? { rosterWarnings } : {}), ...(rosterYear ? { rosterYear } : {}), settings, settingsLoc, config: cfg };
 }
 
-export type FileKind = 'roster' | 'schedule' | 'enroll';
-export const FILE_LABEL: Record<FileKind, string> = {
-  roster: '학생·담임 명단 엑셀',
-  schedule: '시간표 엑셀',
-  enroll: '학적변동 엑셀'
-};
+/** 수강 시트 학년도 칸이 비었을 때의 알림(관리 › 파일·연결 노란 막대·연결 확인·우리 반) */
+export function yearBlankWarning(cfg: IAppConfig): string {
+  return `${FILE_LABEL.roster} '${configSheet(cfg, 'enroll')}' 시트 학년도 칸이 비어 있어 명단이 어느 학년도 것인지 알 수 없습니다. 새 학년도 바꾸기 기록이 없으면 3·4월에는 학적변동을 반영하지 않으니 학년도 칸을 채워 주세요.`;
+}
+
+/**
+ * 학생 통합 자료는 읽었지만 알릴 것: '학생' 시트에 계정·동아리 열이 없음, '수강' 시트 학년도 칸이 빔.
+ * 앱 읽기(rosterWarnings)와 관리 › 파일·연결의 연결 확인이 같은 문구를 쓴다
+ */
+export function rosterWarningsOf(cfg: IAppConfig, studentRows: string[][], enrollRows?: string[][]): string[] {
+  const out = studentSheetWarnings(studentRows).map((x) => `${FILE_LABEL.roster} '${configSheet(cfg, 'student')}' 시트: ${x}`);
+  // 수강 시트는 읽었는데 학년도 칸이 비었으면 명단 학년도를 파일로 알 수 없다(3·4월에는 지난 학년도 명단일 수 있다고 봄)
+  if (enrollRows && enrollSheetYear(enrollRows) === undefined) out.push(yearBlankWarning(cfg));
+  return out;
+}
+
+/** 앱이 읽고 쓰는 시트 종류 */
+export type SheetKind = 'homeroom' | 'student' | 'course' | 'enroll';
+/** 시트 종류마다 들어 있는 파일: 담당 수업만 선생님 통합 자료, 나머지는 학생 통합 자료 */
+export const SHEET_FILE: Record<SheetKind, 'roster' | 'schedule'> = { homeroom: 'roster', student: 'roster', enroll: 'roster', course: 'schedule' };
+
+/** 시트 종류의 설정된 시트 이름(수강은 이름 또는 앞부분) */
+export function configSheet(cfg: IAppConfig, kind: SheetKind): string {
+  if (kind === 'homeroom') return cfg.homeroomSheet || DEFAULT_CONFIG.homeroomSheet;
+  if (kind === 'student') return cfg.studentSheet || DEFAULT_CONFIG.studentSheet;
+  if (kind === 'course') return cfg.courseSheet || DEFAULT_CONFIG.courseSheet!;
+  return cfg.enrollSheetPrefix || DEFAULT_CONFIG.enrollSheetPrefix!;
+}
+
+function sheetKey(n: string): string {
+  return String(n || '').replace(/\s/g, '');
+}
+/** 시트 이름이 같은가(공백 차이는 같게 봄: 공백만 다른 시트도 읽어 와 '이름을 고쳐 주세요'로 알린다) */
+export function sameSheetName(a: string, b: string): boolean {
+  return sheetKey(a) === sheetKey(b);
+}
+
+/** 수강 시트로 볼 이름인가: 설정 이름과 같거나(공백 무시), 그 이름으로 시작하고 '보관'·'인원'이 없는 시트 */
+export function isEnrollSheetName(cfg: IAppConfig, name: string): boolean {
+  const want = sheetKey(configSheet(cfg, 'enroll'));
+  const n = sheetKey(name);
+  return n === want || (n.indexOf(want) === 0 && n.indexOf('보관') < 0 && n.indexOf('인원') < 0);
+}
+
+/** 시트 이름들에서 수강 시트: 같은 이름이 먼저, 없으면 그 이름으로 시작하는 시트 가운데 파일에서 가장 앞 시트 */
+export function enrollSheetOf(cfg: IAppConfig, names: string[]): string | undefined {
+  const want = sheetKey(configSheet(cfg, 'enroll'));
+  return names.find((n) => sheetKey(n) === want) || names.find((n) => isEnrollSheetName(cfg, n));
+}
+
+/** 같은 이름의 수강 시트가 없고 그 이름으로 시작하는 시트가 둘 이상이면 어느 시트를 읽는지 알림 */
+export function enrollSheetWarning(cfg: IAppConfig, names: string[]): string | undefined {
+  const want = sheetKey(configSheet(cfg, 'enroll'));
+  if (names.some((n) => sheetKey(n) === want)) return undefined;
+  const all = names.filter((n) => isEnrollSheetName(cfg, n));
+  if (all.length < 2) return undefined;
+  return `${FILE_LABEL.roster}에 '${configSheet(cfg, 'enroll')}' 시트가 없고 ${all.map((n) => `'${n}'`).join(', ')} 시트가 있어 맨 앞의 '${all[0]}' 시트를 수강으로 읽었습니다. 쓰는 시트 이름을 '${configSheet(
+    cfg,
+    'enroll'
+  )}'로 바꾸거나 다른 시트 이름에서 '${configSheet(cfg, 'enroll')}'를 빼 주세요.`;
+}
+
+/** 시트 이름들에서 설정 시트(공백만 다르면 그 시트) */
+export function sheetOf(cfg: IAppConfig, kind: SheetKind, names: string[]): string | undefined {
+  if (kind === 'enroll') return enrollSheetOf(cfg, names);
+  const want = configSheet(cfg, kind);
+  return names.find((n) => n === want) || names.find((n) => sheetKey(n) === sheetKey(want));
+}
+
+/** 시트가 없을 때 알림: 파일·시트 이름과, 공백만 다른 비슷한 시트가 있으면 그 이름 */
+export function missingSheetText(kind: FileKind, sheet: string, names: string[]): string {
+  const near = names.find((n) => n !== sheet && sheetKey(n) === sheetKey(sheet));
+  return `${FILE_LABEL[kind]} 파일에 '${sheet}' 시트가 없습니다.${near ? ` 비슷한 이름의 '${near}' 시트가 있으니 시트 이름을 '${sheet}'로 고쳐 주세요.` : ''}`;
+}
+
+/**
+ * 설정 시트가 없을 때 알림. 학생 통합 자료에 '학생' 시트, 선생님 통합 자료에 '담당 수업' 시트가 없고
+ * 관리 › 파일·연결에 링크가 저장되어 있으면 통합 자료로 바꾸기 전의 옛 파일을 연결해 둔 것으로 보고 다시 연결하라고 알린다(옛 파일을 대신 읽지는 않음)
+ */
+export function missingConfiguredSheetText(cfg: IAppConfig, settings: IAppSettings, kind: SheetKind, names: string[]): string {
+  const file = SHEET_FILE[kind];
+  const base = missingSheetText(file, configSheet(cfg, kind), names);
+  const key = sheetKey(configSheet(cfg, kind));
+  const near = names.some((n) => sheetKey(n) === key);
+  const main = (file === 'roster' && kind === 'student') || (file === 'schedule' && kind === 'course');
+  if (near || !main || !fileLink(cfg, settings, file)) return base;
+  const want = file === 'roster' ? STUDENT_FILE_NAME : TEACHER_FILE_NAME;
+  return `${base} 관리 › 파일·연결에 연결된 ${FILE_LABEL[file]} 파일이 통합 자료로 바꾸기 전의 옛 파일로 보입니다. ⚙️ 관리 › 파일·연결에서 '${want}'를 연결하거나 링크를 지워 기본 위치로 되돌려 주세요.`;
+}
+
+/** 시트를 읽다 난 오류에 파일·시트 이름을 붙인다(머리글 이름이 다를 때 어디를 고칠지 알게) */
+export function sheetParse<T>(kind: FileKind, sheet: string, fn: () => T): T {
+  try {
+    return fn();
+  } catch (e) {
+    const m = (e as Error).message || '';
+    if (m.indexOf(FILE_LABEL[kind]) >= 0) throw e;
+    throw new Error(`${FILE_LABEL[kind]} '${sheet}' 시트: ${m}`);
+  }
+}
 
 /** 관리자가 정한 공유 링크(없으면 config 기본) */
 export function fileLink(cfg: IAppConfig, settings: IAppSettings, kind: FileKind): string | undefined {
@@ -520,24 +776,139 @@ export function fileLink(cfg: IAppConfig, settings: IAppSettings, kind: FileKind
   return f.enroll || cfg.enrollFileUrl || DEFAULT_CONFIG.enrollFileUrl;
 }
 
-/** 설정된 파일 내려받기: 공유 링크가 있으면 링크로, 없으면 기본 경로로 */
+/**
+ * 설정된 파일을 어디서 찾을지(파일을 읽지 않고 정한다).
+ *  - link: 관리 › 파일·연결의 공유 링크
+ *  - sibling: 선생님 통합 자료 링크는 없고 학생 통합 자료만 링크로 연결했으면, 그 학생 파일과 같은 폴더의 '대진고 선생님 통합 자료.xlsx'
+ *  - path: 링크가 없으면 기본 경로(구성의 rosterFilePath·scheduleFilePath)
+ */
+export type ConfiguredPlace = { how: 'link'; link: string } | { how: 'sibling'; rosterLink: string } | { how: 'path'; path: string } | { how: 'none' };
+
+export function configuredFilePlace(cfg: IAppConfig, settings: IAppSettings, kind: FileKind, linkOverride?: string): ConfiguredPlace {
+  const link = (linkOverride !== undefined ? linkOverride : fileLink(cfg, settings, kind) || '').trim();
+  if (link) return { how: 'link', link };
+  if (kind === 'enroll') return { how: 'none' };
+  if (kind === 'schedule' && !cfg.scheduleFilePath) {
+    const rosterLink = (fileLink(cfg, settings, 'roster') || '').trim();
+    if (rosterLink) return { how: 'sibling', rosterLink };
+  }
+  return { how: 'path', path: kind === 'roster' ? cfg.rosterFilePath : scheduleFilePath(cfg) };
+}
+
+/** 두 통합 자료 중 하나만 링크로 연결되어 있으면 그 안내(관리 › 파일·연결 노란 막대). 둘 다 링크이거나 둘 다 기본 경로면 없음 */
+export function oneLinkedWarning(cfg: IAppConfig, settings: IAppSettings): string | undefined {
+  const r = !!(fileLink(cfg, settings, 'roster') || '').trim();
+  const t = !!(fileLink(cfg, settings, 'schedule') || '').trim();
+  if (r && !t)
+    return cfg.scheduleFilePath
+      ? `${FILE_LABEL.roster}만 링크로 연결되어 있고 ${FILE_LABEL.schedule}는 기본 경로(${cfg.scheduleFilePath})에서 읽습니다. 두 파일이 다른 곳에 있으면 ${FILE_LABEL.schedule}도 연결해 주세요.`
+      : `${FILE_LABEL.roster}만 링크로 연결되어 있어 ${FILE_LABEL.schedule}는 그 학생 파일과 같은 폴더의 '${TEACHER_FILE_NAME}'에서 찾습니다. 다른 곳에 있으면 ${FILE_LABEL.schedule}도 연결해 주세요.`;
+  if (!r && t)
+    return `${FILE_LABEL.schedule}만 링크로 연결되어 있고 ${FILE_LABEL.roster}는 기본 경로(${cfg.rosterFilePath})에서 읽습니다. 두 파일이 같은 폴더에 있으면 ${FILE_LABEL.roster}도 연결해 주세요.`;
+  return undefined;
+}
+
+export interface IConfiguredItem {
+  driveId: string;
+  id: string;
+  webUrl?: string;
+  name?: string;
+  /** 어떻게 찾았는지(configuredFilePlace) */
+  how: 'link' | 'sibling' | 'path';
+  /** 기본 경로로 찾았을 때 그 경로 */
+  path?: string;
+}
+
+/** 설정된 파일을 찾을 때 쓰는 자료. me가 있으면 찾지 못했을 때 관리자에게 맞는 안내를 고른다(검토 7회차 H13) */
+export type IFileData = Pick<IAppData, 'rosterDriveId' | 'settings'> & { me?: IAppData['me'] };
+const viewerIsAdmin = (cfg: IAppConfig, data: IFileData): boolean => !!data.me && !!data.settings && isAdmin(cfg, { me: data.me, settings: data.settings });
+
+/**
+ * 설정된 파일의 위치(드라이브·항목 id). 앱 읽기·열기 링크·새 학년도 바꾸기·동아리 칸·자동 작업 설정이 모두 이것으로 같은 파일을 찾는다.
+ * 찾지 못하면 오류(파일 이름·경로를 알림)
+ */
+export async function resolveConfiguredFile(
+  graph: Graph,
+  cfg: IAppConfig,
+  data: IFileData,
+  kind: FileKind,
+  linkOverride?: string
+): Promise<IConfiguredItem> {
+  const place = configuredFilePlace(cfg, data.settings, kind, linkOverride);
+  if (place.how === 'link') {
+    const it = await graph.resolveShare(place.link).catch((e) => {
+      if (kind !== 'enroll' && isStatus(e, 404)) throw missingDataError(kind, '관리 › 파일·연결에 넣은 링크', undefined, viewerIsAdmin(cfg, data));
+      throw e;
+    });
+    // 옛 파일이 연결되어 있으면 내용을 받지 않고 '연결 안 됨'으로 본다
+    if (kind !== 'enroll' && isLegacyFile(it.name, it.parentPath)) throw new Error(legacyLinkedText(kind));
+    return { driveId: it.driveId, id: it.id, webUrl: it.webUrl, name: it.name, how: 'link' };
+  }
+  if (place.how === 'sibling') {
+    const st = await graph.resolveShare(place.rosterLink);
+    if (isLegacyFile(st.name, st.parentPath)) throw new Error(legacyLinkedText('roster'));
+    const full = await graph.call<{ parentReference?: { id?: string } }>('GET', `/drives/${st.driveId}/items/${st.id}?$select=id,parentReference`);
+    const parent = full.parentReference && full.parentReference.id;
+    const it = parent ? await graph.childAt(st.driveId, parent, TEACHER_FILE_NAME) : undefined;
+    if (!it)
+      throw new Error(
+        `${FILE_LABEL.schedule} 파일을 찾지 못했습니다(연결한 ${FILE_LABEL.roster}와 같은 폴더의 '${TEACHER_FILE_NAME}'). 관리 › 파일·연결에서 ${FILE_LABEL.schedule}도 연결해 주세요.`
+      );
+    return { driveId: st.driveId, id: it.id, webUrl: it.webUrl, name: it.name, how: 'sibling' };
+  }
+  if (place.how === 'none') throw new Error(`${FILE_LABEL[kind]} 링크가 없습니다. 관리 › 파일·연결에서 연결해 주세요.`);
+  if (isLegacyFile(place.path.slice(place.path.lastIndexOf('/') + 1), place.path.slice(0, Math.max(0, place.path.lastIndexOf('/'))))) throw new Error(legacyLinkedText(kind));
+  const it = await graph.getItemByPath(data.rosterDriveId, place.path);
+  if (!it) throw missingDataError(kind, `기본 경로: ${place.path}`, dirOf(place.path), viewerIsAdmin(cfg, data));
+  return { driveId: data.rosterDriveId, id: it.id, webUrl: it.webUrl, name: it.name, how: 'path', path: place.path };
+}
+
+/**
+ * 학생·선생님 통합 자료를 찾지 못했을 때(404) 알림: 찾아본 경로(또는 링크)와, 선생님만 이 문구를 볼 때 확인할 폴더 권한.
+ * 관리자는 열리는데 일반 교사만 404를 받으면 대개 그 폴더에 선생님 그룹 읽기 권한이 없는 것이다(검토 5회차 F7).
+ * 상태 번호 404는 그대로 두어 다른 곳의 '없음' 판단이 바뀌지 않게 한다
+ */
+export function missingDataError(kind: FileKind, where: string, folder?: string, admin?: boolean): Error {
+  const dir = folder || (isTestEnv() ? TEST_DATA_FOLDER : DATA_FOLDER);
+  const name = dir.slice(dir.lastIndexOf('/') + 1);
+  // 관리자는 직접 고칠 수 있으니 고칠 곳을, 선생님에게는 관리자에게 알리라고 한다(검토 7회차 H13)
+  const tail = admin
+    ? `관리 › 파일·연결에서 링크와 경로를 확인해 주세요. 선생님만 이 글이 보이면 '${name}' 폴더 읽기 권한 문제입니다.`
+    : `관리자에게 알려 주세요. 관리자는 열리는데 선생님만 이 글이 보이면 '${name}' 폴더 읽기 권한 문제입니다.`;
+  const e = new Error(`${FILE_LABEL[kind]} 파일을 찾지 못했습니다(${where}). ${tail}`) as Error & { status: number; plain: boolean };
+  e.status = 404;
+  e.plain = true;
+  return e;
+}
+
+function dirOf(path: string): string {
+  return path.slice(0, Math.max(0, path.lastIndexOf('/')));
+}
+
+/** 설정된 파일 내려받기: 공유 링크가 있으면 링크로, 없으면 기본 경로로(resolveConfiguredFile과 같은 규칙) */
 export async function openConfiguredFile(
   graph: Graph,
   cfg: IAppConfig,
-  data: Pick<IAppData, 'rosterDriveId' | 'settings'>,
+  data: IFileData,
   kind: FileKind,
   linkOverride?: string
 ): Promise<{ buf: ArrayBuffer; webUrl?: string; name?: string }> {
-  const link = linkOverride !== undefined ? linkOverride : fileLink(cfg, data.settings, kind);
-  if (link) {
-    const it = await graph.resolveShare(link);
-    const buf = await graph.call<ArrayBuffer>('GET', `/drives/${it.driveId}/items/${it.id}/content`, undefined, undefined, undefined, true);
-    return { buf, webUrl: it.webUrl };
+  const place = configuredFilePlace(cfg, data.settings, kind, linkOverride);
+  if (place.how === 'path') {
+    if (isLegacyFile(place.path.slice(place.path.lastIndexOf('/') + 1), place.path.slice(0, Math.max(0, place.path.lastIndexOf('/'))))) throw new Error(legacyLinkedText(kind));
+    let buf: ArrayBuffer;
+    try {
+      buf = await graph.download(data.rosterDriveId, place.path);
+    } catch (e) {
+      if (kind !== 'enroll' && isStatus(e, 404)) throw missingDataError(kind, `기본 경로: ${place.path}`, dirOf(place.path), viewerIsAdmin(cfg, data));
+      throw e;
+    }
+    const item = await graph.getItemByPath(data.rosterDriveId, place.path).catch(() => undefined);
+    return { buf, webUrl: item && item.webUrl };
   }
-  const path = kind === 'roster' ? cfg.rosterFilePath : scheduleFilePath(cfg);
-  const buf = await graph.download(data.rosterDriveId, path);
-  const item = await graph.getItemByPath(data.rosterDriveId, path).catch(() => undefined);
-  return { buf, webUrl: item && item.webUrl };
+  const it = await resolveConfiguredFile(graph, cfg, data, kind, linkOverride);
+  const buf = await graph.call<ArrayBuffer>('GET', `/drives/${it.driveId}/items/${it.id}/content`, undefined, undefined, undefined, true);
+  return { buf, webUrl: it.webUrl, name: it.name };
 }
 
 /** 파일 웹 주소만(열기 링크용) */
@@ -547,20 +918,11 @@ export async function configuredFileUrl(
   data: Pick<IAppData, 'rosterDriveId' | 'settings'>,
   kind: FileKind
 ): Promise<string | undefined> {
-  const link = fileLink(cfg, data.settings, kind);
-  if (link) {
-    const it = await graph.resolveShare(link).catch(() => undefined);
-    if (!it) return undefined;
-    const full = await graph
-      .call<{ webUrl: string }>('GET', `/drives/${it.driveId}/items/${it.id}?$select=webUrl`)
-      .catch(() => undefined);
-    return full ? full.webUrl : it.webUrl;
-  }
-  if (kind === 'enroll') return undefined;
-  const item = await graph
-    .getItemByPath(data.rosterDriveId, kind === 'roster' ? cfg.rosterFilePath : scheduleFilePath(cfg))
-    .catch(() => undefined);
-  return item && item.webUrl;
+  const it = await resolveConfiguredFile(graph, cfg, data, kind).catch(() => undefined);
+  if (!it) return undefined;
+  if (it.how === 'path') return it.webUrl;
+  const full = await graph.call<{ webUrl: string }>('GET', `/drives/${it.driveId}/items/${it.id}?$select=webUrl`).catch(() => undefined);
+  return full ? full.webUrl : it.webUrl;
 }
 
 /** 기능 상태 */
@@ -636,12 +998,12 @@ export async function saveSettingsAs(
   return saveSettings(graph, data, next);
 }
 
-/** 시간표 엑셀 경로 */
+/** 선생님 통합 자료 경로(정하지 않았으면 학생 통합 자료와 같은 폴더의 '대진고 선생님 통합 자료.xlsx') */
 export function scheduleFilePath(cfg: IAppConfig): string {
   if (cfg.scheduleFilePath) return cfg.scheduleFilePath;
   const p = cfg.rosterFilePath;
   const dir = p.lastIndexOf('/') >= 0 ? p.slice(0, p.lastIndexOf('/') + 1) : '';
-  return `${dir}시간표(담임, 반별).xlsx`;
+  return `${dir}${TEACHER_FILE_NAME}`;
 }
 
 /** 지금 관리자 */

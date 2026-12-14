@@ -25,6 +25,13 @@ async function fill(buf: ArrayBuffer, rows: (string | number)[][], sheet?: strin
   return (await wb.xlsx.writeBuffer()) as ArrayBuffer;
 }
 
+/** 예전 양식 열 순서(학년·반·번호·이름·계정(MS 계정)·생년월일·학생 전화·보호자 전화)로 적은 줄을 통합 자료 학생 시트 순서로 */
+const S = (r: (string | number)[]): (string | number)[] => (r.length ? ['', ...r.slice(0, 5), '', '', '', ...r.slice(5)] : r);
+/** 예전 이동반 편성 순서(학년·블록·이동반·과목·개설강의실·교사)를 담당 수업 순서로 */
+const C = (r: (string | number)[]): (string | number)[] => [r[0], r[1], r[2], r[3], '', r[5], '', '', '', r[4], '', ''];
+/** 예전 학생편성현황 순서(학년도·학기·학년·반·번호·성명·개설과목·개설강의실)를 수강 순서로 */
+const E = (r: (string | number)[]): (string | number)[] => [r[0], r[1], r[2], r[3], r[4], r[5], '', r[6], r[7]];
+
 const KINDS: NyTemplateKind[] = ['homeroom', 'student', 'course', 'enroll', 'club'];
 
 describe('빈 양식: 앱이 종류를 바로 알아본다', () => {
@@ -41,8 +48,8 @@ describe('빈 양식: 앱이 종류를 바로 알아본다', () => {
   });
 
   it('시간표 양식은 교사·학급 표로 알아본다', async () => {
-    const buf = await fill(await buildTemplate('schedule', 2027), [['김가', '209 국어']], '교사');
-    const s = await readBack(await fill(buf, [['1-1', '국어']], '학급'));
+    const buf = await fill(await buildTemplate('schedule', 2027), [['김가', '209 국어']], '교사 시간표');
+    const s = await readBack(await fill(buf, [['1-1', '국어']], '학급 시간표'));
     const sc = parseSchedule(s);
     expect(sc.teacher!.rows.length).toBe(1);
     expect(sc.cls!.rows.length).toBe(1);
@@ -56,9 +63,9 @@ describe('빈 양식: 앱이 종류를 바로 알아본다', () => {
   });
 
   it("시간표 양식을 올리면 '작성 방법' 시트는 빼고 시간표만 남긴다", async () => {
-    const buf = await fill(await buildTemplate('schedule', 2027), [['김가', '209 국어']], '교사');
-    const out = await keepSheets(buf, (n) => n === '교사' || n === '학급');
-    expect((await readBack(out)).map((x) => x.name)).toEqual(['교사', '학급']);
+    const buf = await fill(await buildTemplate('schedule', 2027), [['김가', '209 국어']], '교사 시간표');
+    const out = await keepSheets(buf, (n) => n === '교사 시간표' || n === '학급 시간표');
+    expect((await readBack(out)).map((x) => x.name)).toEqual(['교사 시간표', '학급 시간표']);
   });
 });
 
@@ -82,7 +89,7 @@ describe('빈 양식: 비어 있는 채로 올려도 문제를 일으키지 않�
 
 describe('빈 양식: 채워서 올리면 그대로 읽힌다', () => {
   it('학생 전화·계정 앞 0이 지워지지 않는다(모든 칸 글자 서식)', async () => {
-    const buf = await fill(await buildTemplate('student', 2027), [['1', '1', '1', '가', 'a@s.kr', '20100303', '01012345678', '01098765432']]);
+    const buf = await fill(await buildTemplate('student', 2027), [S(['1', '1', '1', '가', 'a@s.kr', '20100303', '01012345678', '01098765432'])]);
     const r = readStudents((await readBack(buf))[0].rows);
     expect(r.list[0].phone).toBe('010-1234-5678');
     expect(r.list[0].parentPhone).toBe('010-9876-5432');
@@ -91,7 +98,7 @@ describe('빈 양식: 채워서 올리면 그대로 읽힌다', () => {
   });
 
   it('학생 양식의 생년월일·전화는 명단 엑셀 계정 시트에 들어가지 않는다', async () => {
-    const buf = await fill(await buildTemplate('student', 2027), [['1', '1', '1', '가', 'a@s.kr', '20100303', '01012345678', '']]);
+    const buf = await fill(await buildTemplate('student', 2027), [S(['1', '1', '1', '가', 'a@s.kr', '20100303', '01012345678', ''])]);
     const st = readStudents((await readBack(buf))[0].rows).list;
     const r = rowsForSheet(['학년', '반', '번호', '이름', '계정'], studentRecords(st));
     expect(r.rows).toEqual([['1', '1', '1', '가', 'a@s.kr']]);
@@ -124,7 +131,7 @@ describe('빈 양식: 채워서 올리면 그대로 읽힌다', () => {
   });
 
   it('이동반 편성 양식을 채우면 명단 엑셀에 쓸 줄이 나온다', async () => {
-    const buf = await fill(await buildTemplate('course', 2027), [['2', 'A', '국어1', '국어', '209', '김가']]);
+    const buf = await fill(await buildTemplate('course', 2027), [C(['2', 'A', '국어1', '국어', '209', '김가'])]);
     const rows = (await readBack(buf))[0].rows;
     expect(sheetRecords(rows, 'course').length).toBe(1);
   });
@@ -193,7 +200,7 @@ describe('빈 양식: 파일·시트 이름', () => {
 });
 
 describe('빈 양식: 채울 때 흔한 실수를 검사가 잡는다', () => {
-  const st = async (rows: (string | number)[][]): Promise<ReturnType<typeof readStudents>> => readStudents((await readBack(await fill(await buildTemplate('student', 2027), rows)))[0].rows);
+  const st = async (rows: (string | number)[][]): Promise<ReturnType<typeof readStudents>> => readStudents((await readBack(await fill(await buildTemplate('student', 2027), rows.map(S))))[0].rows);
   const hr = async (rows: (string | number)[][]): Promise<ReturnType<typeof readHomerooms>> => readHomerooms((await readBack(await fill(await buildTemplate('homeroom', 2027), rows)))[0].rows);
 
   it('같은 반·번호 두 줄이면 오류', async () => {
@@ -285,12 +292,12 @@ describe('빈 양식: 채울 때 흔한 실수를 검사가 잡는다', () => {
   });
 
   it('학생편성현황 양식을 채우면 학기 단위 줄이 나온다', async () => {
-    const buf = await fill(await buildTemplate('enroll', 2027), [['2027', '1', '2', '1', '1', '가', '국어', '209'], ['2027', '1', '2', '1', '1', '가', '수학', '210']]);
+    const buf = await fill(await buildTemplate('enroll', 2027), [E(['2027', '1', '2', '1', '1', '가', '국어', '209']), E(['2027', '1', '2', '1', '1', '가', '수학', '210'])]);
     expect(sheetRecords((await readBack(buf))[0].rows, 'enroll').length).toBe(2);
   });
 
   it('시간표 양식 칸을 비워 두면 그 교시는 수업 없음', async () => {
-    const buf = await fill(await buildTemplate('schedule', 2027), [['김가']], '교사');
+    const buf = await fill(await buildTemplate('schedule', 2027), [['김가']], '교사 시간표');
     const sc = parseSchedule(await readBack(buf));
     expect(sc.teacher!.rows.length).toBe(1);
   });
@@ -311,14 +318,14 @@ describe('빈 양식 1회차 검토 반영', () => {
   });
 
   it('시간표 교사 시트만 채우면 학급 0줄 경고', async () => {
-    const s = await readBack(await fill(await buildTemplate('schedule', 2027), [['김가', '209 국어']], '교사'));
+    const s = await readBack(await fill(await buildTemplate('schedule', 2027), [['김가', '209 국어']], '교사 시간표'));
     const r = checkSchedule(s);
     expect(hasErrors(r.issues)).toBe(false);
     expect(r.issues.some((i) => /학급/.test(i.text))).toBe(true);
   });
 
   it('이동반 편성만 채우고 빈 학생편성현황을 올리면 비워진다는 경고', async () => {
-    const co = (await readBack(await fill(await buildTemplate('course', 2027), [['2', 'A', '국어1', '국어', '209', '김가']])))[0].rows;
+    const co = (await readBack(await fill(await buildTemplate('course', 2027), [C(['2', 'A', '국어1', '국어', '209', '김가'])])))[0].rows;
     const en = (await readBack(await buildTemplate('enroll', 2027)))[0].rows;
     expect(checkCourses(co, en, []).issues.some((i) => i.kind === 'enroll' && /비워집니다/.test(i.text))).toBe(true);
   });
@@ -399,13 +406,13 @@ describe('빈 양식 1회차 검토 반영', () => {
 describe('빈 양식 2회차 검토 반영', () => {
   it('학생 양식: 지금 열 순서를 따르고 없는 열만 뒤에 붙인다(복사해 붙여도 맞게)', () => {
     expect(mergeHeader('student', ['학년', '반', '번호', '이름', '계정', '학번', '비고'])).toEqual([
-      '학년', '반', '번호', '이름', '계정', '학번', '비고', '생년월일', '학생 전화', '보호자 전화'
+      '학년', '반', '번호', '이름', '계정', '센스쿨 계정', '학번', '비고', '동아리', '생년월일', '학생 전화', '보호자 전화', '지난 학번', '지난 계정'
     ]);
   });
 
   it('학생 양식: 지금 순서대로 채우면 학번·비고가 생년월일·전화로 읽히지 않는다', async () => {
     const h = mergeHeader('student', ['학년', '반', '번호', '이름', '계정', '학번', '비고']);
-    const buf = await fill(await buildTemplate('student', 2027, h), [['1', '1', '1', '가', 'a@s.kr', '10101', '체육 면제']]);
+    const buf = await fill(await buildTemplate('student', 2027, h), [['1', '1', '1', '가', 'a@s.kr', '', '10101', '체육 면제']]);
     const st = readStudents((await readBack(buf))[0].rows).list[0];
     expect(st.birth || '').toBe('');
     expect(st.phone || '').toBe('');

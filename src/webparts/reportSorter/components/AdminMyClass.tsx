@@ -4,8 +4,8 @@ import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData, IAppSettings } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { currentSchoolYear } from '../services/classify';
-import { rosterYearOf } from '../services/myClass';
-import { historyOf } from '../services/newYearApply';
+import { rosterSwitchedFor, rosterYearFor } from '../services/clubRoster';
+import { rosterSheetYearOf } from '../services/myClass';
 import { Segment } from './LookupView';
 import { loadSchedule } from '../services/scheduleSource';
 import { AdminPasswordAu } from './AdminPasswordAu';
@@ -22,11 +22,14 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
   const nowYear = currentSchoolYear();
 
   // 기본값은 담임 화면과 같은 '명단 학년도'(2월에 새 학년도로 미리 바꿨으면 새 학년도)
-  const [year, setYear] = React.useState(() => rosterYearOf(historyOf(data.settings), nowYear).year);
+  const [year, setYear] = React.useState(() => rosterYearFor(data).year);
   const past = year < nowYear;
   /** 학생 몇 명만 올리기가 저장하는 중(학년도를 바꾸지 못하게) */
   const [midBusy, setMidBusy] = React.useState(false);
-  const rosterYear = rosterYearOf(historyOf(data.settings), nowYear).year;
+  const ry = rosterYearFor(data);
+  const rosterYear = ry.year;
+  // 학년도는 바뀌었는데 '학생' 시트가 아직 지난 학년도 명단이면(3월에 명단을 바꾸기 전) 센스쿨 계정 올리기를 막거나 확인받는다(검토 8회차 I1)
+  const rosterStale = rosterSheetYearOf(ry) !== ry.year ? rosterSheetYearOf(ry) : undefined;
 
   // ---- 우리 반이 쓰는 자료 한눈에(1.73.0 사용자: 학생 정보 말고 선택 과목 수강 등 필요한 자료도 학기 중에 다시 올릴 수 있게)
   const [sched, setSched] = React.useState<{ teachers: number; classes: number } | string | undefined>();
@@ -43,7 +46,7 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
   const ttGrades = tt ? Array.from(new Set(tt.courses.map((c) => c.grade).filter((g) => !!g))).sort() : [];
   const swapRows: { name: string; use: string; now: React.ReactNode }[] = [
     {
-      name: '선택 과목 수강(이동반 편성 + 나이스 학생편성현황)',
+      name: '선택 과목 수강(담당 수업 + 수강)',
       use: '학생별 수강 과목·수업 선생님, 출결·전출 알림 받는 선생님',
       now: tt ? (
         <span>
@@ -99,12 +102,12 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
       {past ? (
         <p className={styles.muted}>지난 학년도 자료는 바꾸지 않습니다.</p>
       ) : (
-        <AdminMidYear data={data} graph={graph} config={props.config} year={year} rosterYear={rosterYear} onSettings={props.onSettings} onBusy={setMidBusy} />
+        <AdminMidYear data={data} graph={graph} config={props.config} year={year} rosterYear={rosterYear} rosterStale={rosterStale} rosterGuess={!!ry.guess} rosterSwitched={rosterSwitchedFor(data, rosterYear)} onSettings={props.onSettings} onBusy={setMidBusy} />
       )}
 
       <h3 className={styles.sectionTitle} style={{ marginTop: 24 }}>📚 수업·시간표·명단 통째로 바꾸기</h3>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        2학기처럼 여러 학생의 수업이 한꺼번에 바뀌거나 시간표·담임이 바뀌면, 보관본을 남기고 되돌릴 수 있는 바꾸기 화면에서 파일을 통째로 바꿉니다. 바뀐 파일만 올리면 그 자료만 바뀝니다. 2·3학년 선택 과목을 통째로 바꿀 때는 이동반 편성과 나이스 학생편성현황 두 파일을 함께 올립니다. 몇 명만 바뀌면 위에서 그 학생만 올립니다.
+        2학기처럼 여러 학생의 수업이 한꺼번에 바뀌거나 시간표·담임이 바뀌면, 보관본을 남기고 되돌릴 수 있는 바꾸기 화면에서 파일을 통째로 바꿉니다. 바뀐 파일만 올리면 그 자료만 바뀝니다. 2·3학년 선택 과목을 통째로 바꿀 때는 담당 수업과 나이스 학생편성현황(수강) 두 파일을 함께 올립니다. 몇 명만 바뀌면 위에서 그 학생만 올립니다.
       </p>
       <div className={styles.tableWrap}>
         <table className={styles.table}>
@@ -132,7 +135,7 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
         </div>
       )}
       <p className={styles.muted}>
-        {past ? '지난 학년도 자료는 바꾸지 않습니다. ' : ''}빈 양식(이동반 편성·학생편성현황·시간표·담임·학생 명단)은 바꾸기 화면의 &apos;📥 빈 양식 받기&apos;에 있습니다. 반 학생 목록(전입·전출)은 학적변동 엑셀에 적으면 우리 반에 자동으로 반영되고, 그 학생의 생년월일·수강·동아리는 위에서 그 학생만 올립니다.
+        {past ? '지난 학년도 자료는 바꾸지 않습니다. ' : ''}빈 양식(담당 수업·수강·시간표·반·담임·학생)은 바꾸기 화면의 &apos;📥 빈 양식 받기&apos;에 있습니다. 반 학생 목록(전입·전출)은 학적변동 엑셀에 적으면 우리 반에 자동으로 반영되고, 그 학생의 생년월일·수강·동아리는 위에서 그 학생만 올립니다.
       </p>
 
       <h3 className={styles.sectionTitle} style={{ marginTop: 24 }}>

@@ -87,7 +87,7 @@ export function MyClassPassword({ ctx }: { ctx: IMyClassCtx }): React.ReactEleme
     <div>
       {askEl}
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        비밀번호를 잊은 학생의 계정 비밀번호를 학교에서 정한 비밀번호로 바꿉니다. 한 명만 골라도 되고, &apos;모두 고르기&apos;로 반 전체를 한 번에 바꿀 수도 있습니다. 바꿀 수 있는 것은 우리 반 학생 계정뿐입니다.
+        비밀번호를 잊은 학생의 MS 계정 비밀번호를 학교에서 정한 비밀번호로 바꿉니다. 한 명만 골라도 되고, &apos;모두 고르기&apos;로 반 전체를 한 번에 바꿀 수도 있습니다. 바꿀 수 있는 것은 우리 반 학생 계정뿐입니다.
       </p>
       {isTestEnv() && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline>
@@ -115,9 +115,9 @@ export function MyClassPassword({ ctx }: { ctx: IMyClassCtx }): React.ReactEleme
       )}
       <p className={styles.muted}>8자 이상, 대문자·소문자·숫자·기호 가운데 3가지 이상.</p>
       <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginTop: 4 } }}>
-        학생들의 SEN스쿨 계정(000@senedu.kr)은 여기서 바꾸지 않습니다. 학생이 직접{' '}
+        학생들의 센스쿨 계정(000@senedu.kr)은 여기서 바꾸지 않습니다. 학생이 직접{' '}
         <Link href="https://senedu.kr/" target="_blank" rel="noopener noreferrer">
-          SEN스쿨(senedu.kr)
+          센스쿨(senedu.kr)
         </Link>
         에 들어가 아이디 찾기와 비밀번호 재설정을 해 주세요.
       </MessageBar>
@@ -150,7 +150,7 @@ export function MyClassPassword({ ctx }: { ctx: IMyClassCtx }): React.ReactEleme
           );
         })}
       </div>
-      {noMail > 0 && <p className={styles.muted}>학교 계정을 찾지 못한 학생 {noMail}명은 바꿀 수 없습니다. 관리자가 계정을 만들면(간편 관리센터 › 학적변동 계정) 여기서 고를 수 있습니다.</p>}
+      {noMail > 0 && <p className={styles.muted}>MS 계정을 찾지 못한 학생 {noMail}명은 바꿀 수 없습니다. 관리자가 계정을 만들면(M365 간편 관리센터 › 학적변동 계정) 여기서 고를 수 있습니다.</p>}
       <div className={styles.row} style={{ marginTop: 8 }}>
         <PrimaryButton
           text={chosen.length ? `🔑 ${chosen.length}명 비밀번호 바꾸기` : '🔑 비밀번호 바꾸기'}

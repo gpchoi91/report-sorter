@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Checkbox, DefaultButton, Link, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { IAppConfig, IAppData } from '../services/config';
+import { APP_ROOT_FOLDER, DATA_FOLDER, IAppConfig, IAppData } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { readText, writeJson, IStoreLocation } from '../services/store';
 import { audit } from '../services/audit';
@@ -242,7 +242,10 @@ export function AdminYearChecklist(props: IProps): React.ReactElement {
           { label: '학교 전체 설정', value: '앱 설정 폴더의 ‘편의 기능 설정.json’(⚙️ 관리 화면에서 바꿈). 체크 기록은 같은 폴더의 ‘새 학년도 체크리스트.json’' },
           { label: '앱 설정 폴더', value: data.settingsLoc.webUrl || '⚙️ 관리 › 파일·연결에서 확인' },
           { label: '보고서 저장 위치', value: `SharePoint 문서 › ${config.rootFolder} › {학년도} › {학년반(담임)} › {활동명} (학년도 폴더는 3월에 저절로 바뀜)` },
-          { label: '소스와 배포', value: 'GitHub 저장소 gpchoi91/report-sorter. main에 올리면 테스트 주소에 반영, 운영은 GitHub › Actions › ‘운영 배포 / 되돌리기’로 올리고 되돌림' },
+          { label: '학교 자료 폴더', value: `SharePoint 문서 › ${DATA_FOLDER}: 학생 통합 자료·선생님 통합 자료(운영). 테스트 주소는 같은 이름 뒤에 (테스트)가 붙은 폴더의 복사본. 지도별 당번표 세 파일은 ${APP_ROOT_FOLDER} 바로 아래 지금 자리 그대로. 예전 명단·시간표 파일은 그 자리에 그대로 두고 앱과 연결하지 않음(읽지도 쓰지도 않음). 그래서 통합 자료가 깨지면 모든 선생님 앱이 멈춥니다` },
+          { label: '학생 시트 열', value: '학번·학년·반·번호·이름·MS 계정(학년도 뒤 두 자리_지금 학번@daejin.sen.hs.kr 형식, 학년 전환 때 바뀝니다)·센스쿨 계정(학기 초에 받은 센스쿨 아이디, 없으면 빈칸, 비밀번호는 적지 않음)·동아리·비고' },
+          { label: '폴더 권한', value: '01. 학교 자료·01. 학교 자료(테스트): 상속을 끊고 선생님 그룹(지금은 ‘01. 교직원 라이선스’) 읽기, 관리자와 M365 간편 관리센터 담당자 편집. 지도 당번표 파일은 지금 권한 그대로' },
+          { label: '소스와 배포', value: 'GitHub 저장소 gpchoi91/report-sorter. main에 올리면 테스트 주소에 반영, 운영은 GitHub › Actions › ‘운영 배포 / 되돌리기’로 올리고 되돌림. API(피클 연결)는 그 뒤 Actions › ‘API 서버(피클 연결)’를 production으로 돌려 같은 운영 버전 커밋으로 올림(시험은 내 컴퓨터에서 RS_APP_ENV=test)' },
           { label: '기본 관리자(잠김 대비)', value: `소스 config.ts의 feedbackEmail(${config.feedbackEmail || '없음'}). 관리자 목록이 비면 이 계정이 관리자가 됩니다` },
           { label: '예약 알림 흐름(Power Automate)', value: '‘예약 알림 보내기’ 흐름 권장 설정: ‘SharePoint 항목 가져오기’ 상위 개수 500, ‘각각에 적용’ 동시성 제어 켜기·병렬 3, 맨 위 반복(트리거) 동시성은 1 그대로(중복 발송 방지). 이렇게 하면 100명 예약도 7시 30분에 2~3분 안에 보내집니다. 흐름을 다시 만들거나 넘겨줄 때 같은 값으로 맞춥니다' },
           { label: '오류·개선 요청', value: '앱의 📮 오류·개선 요청은 관리자에게 갑니다' }

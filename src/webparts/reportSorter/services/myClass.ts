@@ -3,6 +3,7 @@ import { parseId } from './enrollment';
 import { COMMON_BLOCK, ICourse, ITimetable, ITTStudent, courseLabel } from './timetable';
 import { IScheduleGrid, IScheduleRow, blockList, parseClassName, parseClassSlot, slotTexts } from './schedule';
 import { homonymBases, sameName, splitNameCell } from './names';
+import { splitClubCell } from './roster';
 
 /**
  * 담임용 '우리 반'(1.65.0).
@@ -27,7 +28,7 @@ export const COUNSEL_SHEET = '상담';
 export const CLUB_SHEET = '동아리';
 export const CLUB_LIST_SHEET = '동아리 목록';
 export const CLUB_MEMBER_SHEET = '학생 동아리';
-export const DETAIL_HEAD = ['학년', '반', '번호', '이름', '학번', '계정', '생년월일', '학생 전화', '보호자 전화', '비고', '명단'];
+export const DETAIL_HEAD = ['학년', '반', '번호', '이름', '학번', 'MS 계정', '생년월일', '학생 전화', '보호자 전화', '비고', '명단'];
 export const COUNSEL_HEAD = ['날짜', '학번', '이름', '구분', '내용', '적은 사람'];
 export const CLUB_HEAD = ['학번', '이름', '동아리명', '지도 교사', '지도 교사 이메일'];
 export const CLUB_LIST_HEAD = ['동아리명', '담당 교사', '담당 교사 이메일', '수업 위치'];
@@ -152,7 +153,7 @@ export function parseStudentDetails(rows: Cell[][]): { list: IStudentDetail[]; w
     num: col(H, '번호'),
     name: col(H, '이름', '성명', '학생 이름'),
     id: col(H, '학번'),
-    email: col(H, '계정', '이메일', '학생 계정', '메일'),
+    email: col(H, 'MS 계정', '계정', '이메일', '학생 계정', '메일'),
     birth: col(H, '생년월일', '생일'),
     phone: col(H, '학생 전화', '학생 연락처', '학생 휴대전화', '휴대전화', '휴대폰', '전화번호', '연락처'),
     parent: col(H, '보호자 전화', '보호자 연락처', '보호자 휴대전화', '학부모 전화', '학부모 연락처', '부모 연락처'),
@@ -245,6 +246,8 @@ export interface IClassStudent extends IStudentDetail {
   coming?: IRosterChange;
   /** 명단에 계정이 없어 학교 계정에서 찾아 붙인 주소 */
   acctFound?: boolean;
+  /** 센스쿨 계정 아이디(학생 통합 자료 '학생' 시트, 받기 전이면 없음) */
+  senAccount?: string;
 }
 
 export interface IRosterChange {
@@ -290,34 +293,74 @@ export function unmatchedMoves(list: IClassStudent[], moves: IEnrollMove[] | und
   return out;
 }
 
+type RosterHistory = { year: number; status?: string; rolledBackAt?: string; parts?: string[]; backups?: { kind: string; rolledBackAt?: string }[] }[] | undefined;
+
+/** 끝났고 되돌리지 않은 새 학년도 바꾸기 기록(명단 파일을 되돌린 기록은 뺌) */
+function liveHistory(history: RosterHistory): NonNullable<RosterHistory> {
+  return (history || []).filter(
+    (h) =>
+      h &&
+      h.status === 'done' &&
+      !h.rolledBackAt &&
+      typeof h.year === 'number' &&
+      !(h.backups && h.backups.some((b) => b.kind === 'roster') && h.backups.filter((b) => b.kind === 'roster').every((b) => !!b.rolledBackAt))
+  );
+}
+
+/**
+ * 앱에서 '학생 명단'을 그 학년도 명단으로 바꾼 기록이 있는가(검토 11회차 L6).
+ * 있으면 MS 계정 주소가 아직 지난 학년도 앞자리여도(학생 계정 학년 전환 전) 명단은 그 학년도로 본다
+ */
+export function rosterSwitchedTo(history: RosterHistory, year: number): boolean {
+  return liveHistory(history).some((h) => h.year === year && (h.parts || []).indexOf('학생 명단') >= 0);
+}
+
+/**
+ * 명단 학년도를 알려 주는 표시(사진 2회차 Q4): 앱에서 '학생 명단'을 바꾼 마지막 학년도(histLast)와
+ * 수강 시트 학년도 칸(fileYear, 수강만 바꾼 기록과 같은 학년도면 빼고). 둘 다 없으면 rosterYearOf의 학년도는 달로 짐작한 것이다
+ */
+export function rosterYearMarks(history: RosterHistory, fileYear?: number): { histLast?: number; fileYear?: number } {
+  const live = liveHistory(history);
+  const done = live.filter((h) => (h.parts || []).indexOf('학생 명단') >= 0);
+  const histLast = done.length ? Math.max(...done.map((h) => h.year)) : undefined;
+  let fy = typeof fileYear === 'number' && isFinite(fileYear) ? fileYear : undefined;
+  // 수강 시트만 새 학년도로 바꾼 기록이 있으면 그 학년도는 '학생' 시트 학년도가 아니다
+  if (fy !== undefined && (histLast === undefined || histLast < fy) && live.some((h) => h.year === fy && (h.parts || []).indexOf('수업(수강)') >= 0)) fy = undefined;
+  return { ...(histLast !== undefined ? { histLast } : {}), ...(fy !== undefined ? { fileYear: fy } : {}) };
+}
+
 /**
  * 명단(담임·학생)이 어느 학년도 것인지(1.70.0, 학적변동 시트·학생 상세 폴더를 그 학년도로 고르기 위해).
  * 새 학년도 바꾸기 기록 중 '학생 명단'을 바꾼(그 명단 파일을 되돌리지 않은) 끝난 기록만 센다(시간표·동아리만 바꾼 기록은 안 셈).
  * - 그 학년도가 지금 학년도보다 뒤면 그 학년도(2월에 미리 바꾼 경우).
  * - 바로 앞 학년도이고 지금이 3~4월이면 stale(3월이 됐는데 아직 명단을 안 바꿈): 학적변동을 반영하지 않는다.
  *   5월부터는 앱 밖에서 명단을 고친 학교일 수 있어 지금 학년도로 본다(1년 내내 꺼지지 않게).
- * - 기록이 없으면 지금 학년도.
+ * - 기록도 파일 학년도도 없으면 지금 학년도. 다만 3~4월이면 아직 지난 학년도 명단일 수 있어 stale로 본다(guess: 짐작).
+ * fileYear: 학생 통합 자료 '수강' 시트의 학년도(파일 자체가 말하는 학년도). 기록이 없을 때(앱 밖에서 처음 만든 파일 등)에도
+ * 명단 학년도를 알 수 있게 기록과 함께 본다. 둘 중 늦은 학년도를 쓴다(명단은 앞으로만 바뀜).
+ * 파일 학년도로 지난 학년도임을 알면 5월 뒤에도 stale로 둔다(파일이 직접 말하므로).
+ * 수강만 바꾼 기록(학생 명단은 안 바꿈)과 같은 학년도면 '학생' 시트 학년도가 아니므로 파일 학년도를 쓰지 않는다
  */
 export function rosterYearOf(
-  history: { year: number; status?: string; rolledBackAt?: string; parts?: string[]; backups?: { kind: string; rolledBackAt?: string }[] }[] | undefined,
+  history: RosterHistory,
   now: number,
-  today: Date = new Date()
-): { year: number; stale?: number } {
-  const done = (history || []).filter(
-    (h) =>
-      h &&
-      h.status === 'done' &&
-      !h.rolledBackAt &&
-      typeof h.year === 'number' &&
-      (h.parts || []).indexOf('학생 명단') >= 0 &&
-      !(h.backups && h.backups.some((b) => b.kind === 'roster') && h.backups.filter((b) => b.kind === 'roster').every((b) => !!b.rolledBackAt))
-  );
-  if (!done.length) return { year: now };
-  const last = Math.max(...done.map((h) => h.year));
-  if (last > now) return { year: last };
+  today: Date = new Date(),
+  fileYear?: number
+): { year: number; stale?: number; guess?: boolean } {
+  const { histLast, fileYear: fy } = rosterYearMarks(history, fileYear);
   const m = today.getMonth();
-  if (last === now - 1 && (m === 2 || m === 3)) return { year: now, stale: last };
+  // 기록도 파일 학년도(수강 시트 학년도 칸)도 없으면 3·4월에는 아직 지난 학년도 명단일 수 있다고 본다(알고 있는 stale과 같게)
+  // 이때 stale은 짐작뿐이라 guess를 붙인다(학기 중 센스쿨 계정은 막지 않고 확인만 받음, 검토 8회차 I1)
+  if (histLast === undefined && fy === undefined) return m === 2 || m === 3 ? { year: now, stale: now - 1, guess: true } : { year: now };
+  const last = Math.max(histLast === undefined ? -Infinity : histLast, fy === undefined ? -Infinity : fy);
+  if (last > now) return { year: last };
+  if (last === now - 1 && (fy === last || m === 2 || m === 3)) return { year: now, stale: last };
   return { year: now };
+}
+
+/** 지금 '학생' 시트가 담은 학년도(stale이면 지난 학년도) */
+export function rosterSheetYearOf(r: { year: number; stale?: number }): number {
+  return r.stale !== undefined ? r.stale : r.year;
 }
 
 /** 반 학생으로 세는가(빠짐·들어올 예정·이름 다른 상세 줄 제외) */
@@ -421,7 +464,7 @@ export function mergeClassStudents(roster: IStudent[], details: IStudentDetail[]
     const id = toStudentId(s);
     // 학번+이름이 같은 줄 먼저, 없으면 같은 학번 줄(이름 다름)
     const d = take((x) => x.id === id && squash(x.name) === squash(s.name)) || take((x) => x.id === id);
-    const base: IClassStudent = { id, grade, cls, num: s.num, name: s.name, email: s.email };
+    const base: IClassStudent = { id, grade, cls, num: s.num, name: s.name, email: s.email, ...(s.senAccount ? { senAccount: s.senAccount } : {}) };
     if (!d) return details ? { ...base, noDetail: true } : base;
     // 이름이 다르면 다른 학생일 수 있으니 상세(생년월일·전화)를 붙이지 않고 상세 줄을 따로 보여 줌
     if (squash(d.name) !== squash(s.name)) {
@@ -552,7 +595,8 @@ export function parseClubs(rows: Cell[][]): { list: IClubRow[]; warnings: string
     const emCount = em.trim() ? (/[,;]/.test(em) ? em.split(/[,;]/).length : em.trim().split(/[\s/]+/).length) : 0;
     if (emCount && teachers.length && emCount !== teachers.length && mismatch.indexOf(club) < 0) mismatch.push(club);
     const place = ci.place >= 0 ? str(row[ci.place]) : '';
-    list.push({ id, name: ci.name >= 0 ? str(row[ci.name]) : '', club, teachers, ...(place ? { place } : {}) });
+    // 한 칸의 '미술부, 축구부'는 두 동아리(학생 시트 동아리 칸과 같게)
+    splitClubCell(club).forEach((one) => list.push({ id, name: ci.name >= 0 ? str(row[ci.name]) : '', club: one, teachers, ...(place ? { place } : {}) }));
   }
   const more = (a: string[]): string => `${a.slice(0, 5).join(', ')}${a.length > 5 ? ` 외 ${a.length - 5}개` : ''}`;
   const warnings: string[] = [];
@@ -815,7 +859,7 @@ export interface IPeriodTeacher {
 
 /**
  * 그 요일(0=월) 그 학생이 교시마다 누구에게 수업을 듣는지.
- * 공통 수업 칸('체육 김황섭')은 칸의 선생님, 선택 블록 칸('B_화작 홍길동' 또는 'B')은 그 학생의 그 블록 수업 선생님(수강 명단).
+ * 공통 수업 칸('체육 김아상')은 칸의 선생님, 선택 블록 칸('B_화작 홍길동' 또는 'B')은 그 학생의 그 블록 수업 선생님(수강 명단).
  * 칸에 줄이 여러 개면(블록 둘) 학생이 듣는 블록 쪽을 고른다.
  */
 export function periodTeachers(row: IScheduleRow | undefined, day: number, st: ITTStudent | undefined, teacherNames?: string[]): IPeriodTeacher[] {

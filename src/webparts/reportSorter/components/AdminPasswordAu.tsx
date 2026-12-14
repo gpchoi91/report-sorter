@@ -198,7 +198,7 @@ export function AdminPasswordAu(props: { data: IAppData; graph: Graph }): React.
       )}
       {plan && plan.classes.some((c) => c.heldRemove > 0) && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginTop: 6 } }}>
-          명단이 비었거나 계정이 비어 있거나 찾지 못한 학생이 있는 반은 학생 빼기를 하지 않았습니다: {plan.classes.filter((c) => c.heldRemove > 0).map((c) => `${c.grade}-${c.cls}(${c.heldRemove}명)`).join(', ')}. 명단을 고친 뒤 다시 확인해 주세요.
+          명단이 비었거나 MS 계정이 비어 있거나 찾지 못한 학생이 있는 반은 학생 빼기를 하지 않았습니다: {plan.classes.filter((c) => c.heldRemove > 0).map((c) => `${c.grade}-${c.cls}(${c.heldRemove}명)`).join(', ')}. 명단을 고친 뒤 다시 확인해 주세요.
         </MessageBar>
       )}
       {plan && (
@@ -207,7 +207,7 @@ export function AdminPasswordAu(props: { data: IAppData; graph: Graph }): React.
             {planIsEmpty(plan) ? '✅ 모든 반이 지금 명단과 맞습니다.' : '바꿀 것'}
           </b>{' '}
           관리 단위 만들기 {plan.totals.create}개 · 학생 넣기 {plan.totals.add}명 · 빼기 {plan.totals.remove}명 · 담임 권한 주기 {plan.totals.addRoles}명 · 거두기 {plan.totals.removeRoles}명
-          {plan.totals.missing > 0 && ` · 계정을 찾지 못함 ${plan.totals.missing}명`}
+          {plan.totals.missing > 0 && ` · MS 계정을 찾지 못함 ${plan.totals.missing}명`}
           {rows.length > 0 && (
             <div className={styles.tableWrap} style={{ marginTop: 6 }}>
               <table className={styles.table}>
@@ -217,7 +217,7 @@ export function AdminPasswordAu(props: { data: IAppData; graph: Graph }): React.
                     <th>관리 단위</th>
                     <th>학생</th>
                     <th>담임 권한</th>
-                    <th>계정을 찾지 못함</th>
+                    <th>MS 계정을 찾지 못함</th>
                   </tr>
                 </thead>
                 <tbody>

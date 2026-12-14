@@ -140,7 +140,7 @@ interface IPart {
   paren: string;
 }
 
-/** 칸 하나를 사람별로(쉼표·슬래시·가운뎃점, 괄호 없는 '김영연 박철수'처럼 3글자 이상 낱말 여럿이면 낱말마다) */
+/** 칸 하나를 사람별로(쉼표·슬래시·가운뎃점, 괄호 없는 '김마상 박철수'처럼 3글자 이상 낱말 여럿이면 낱말마다) */
 function partsOf(cell: string): IPart[] {
   const out: IPart[] = [];
   for (const chunk of chunksOf(cell)) {
@@ -173,8 +173,8 @@ export function splitNameCell(cell: string): string[] {
 }
 
 /**
- * 교사 이름이 같은지(‘김영연’ vs ‘김영연(국어)’ 등 느슨하게). 괄호 안 글자는 비교하지 않는다.
- * 교사 칸에 여러 명이면 쉼표·슬래시·가운뎃점, 또는 공백('김영연 박철수', 낱말마다 3글자 이상)으로 나눈다.
+ * 교사 이름이 같은지(‘김마상’ vs ‘김마상(국어)’ 등 느슨하게). 괄호 안 글자는 비교하지 않는다.
+ * 교사 칸에 여러 명이면 쉼표·슬래시·가운뎃점, 또는 공백('김마상 박철수', 낱말마다 3글자 이상)으로 나눈다.
  * 같은 이름 선생님이 있을 수 있는 곳에서는 sameName(homonyms와 함께)을 쓴다.
  */
 export function sameTeacher(courseTeacher: string, myName: string): boolean {
@@ -191,7 +191,7 @@ export function sameTeacher(courseTeacher: string, myName: string): boolean {
   return !!a && cands.some((b) => a === b || parts.indexOf(b) >= 0);
 }
 
-/** 명단에 괄호(과목 등)만 다른 이름이 둘 이상 있는 기본 이름(예: 김영연(국어)·김영연(사회) → '김영연') */
+/** 명단에 괄호(과목 등)만 다른 이름이 둘 이상 있는 기본 이름(예: 김마상(국어)·김마상(사회) → '김마상') */
 export function homonymBases(names: string[]): string[] {
   const by: { [base: string]: string[] } = {};
   for (const n of names) {

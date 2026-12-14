@@ -77,7 +77,7 @@ export function AdminGraduates(p: { graph: Graph; data: IAppData; iAmAdmin: bool
   const find = async (): Promise<void> => {
     setNote(undefined);
     if (data.rosterError || !data.students.length) {
-      setNote({ ok: false, text: '학생 명단을 읽지 못해 재학생과 졸업생을 가를 수 없습니다. 학생·담임 명단 엑셀을 먼저 확인해 주세요.' });
+      setNote({ ok: false, text: '학생 명단을 읽지 못해 재학생과 졸업생을 가를 수 없습니다. 학생 통합 자료를 먼저 확인해 주세요.' });
       return;
     }
     setBusy('학생 계정을 읽는 중…');
@@ -203,7 +203,7 @@ export function AdminGraduates(p: { graph: Graph; data: IAppData; iAmAdmin: bool
                     />
                   </th>
                   <th>이름</th>
-                  <th>계정</th>
+                  <th>MS 계정</th>
                   <th>로그인</th>
                   <th>확인할 점</th>
                 </tr>
@@ -303,7 +303,7 @@ function Batch(p: {
           <thead>
             <tr>
               <th>이름</th>
-              <th>계정</th>
+              <th>MS 계정</th>
               <th>상태</th>
               <th />
             </tr>

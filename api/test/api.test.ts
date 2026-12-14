@@ -12,7 +12,9 @@ import { KeyBook } from '../src/keys';
 import { createServer } from '../src/server';
 import { createHash } from 'crypto';
 import { OPS, TEACHER_KEY_OPS, opAllowed, findOp, decodeFiles, parseClass, pickHomeroom, pickStudents, reportMatrix, gridRows, UPLOAD_BODY_MAX } from '../src/ops';
-import { featureOpen, ICtx } from '../src/context';
+import { toolsOf } from '../src/mcp';
+import { DATA_ERROR_TTL_MS, buildCtx, dataTtl, featureOpen, forgetAppData, ICtx, needRoster } from '../src/context';
+import type { IAppConfig, IAppData } from '../../src/webparts/reportSorter/services/config';
 
 const tk = (): Buffer => tokenKeyFrom(newTokenKey()) as Buffer;
 const store = (): DirStore => new DirStore(mkdtempSync(join(tmpdir(), 'rsapi-')));
@@ -103,6 +105,10 @@ test('권한: 앱에서 안 열린 기능은 API로도 안 열림', () => {
   const ctx = fakeCtx('teacher', false, { chat: { mode: 'admin' } });
   assert.equal(featureOpen(ctx, 'chat'), false);
   assert.equal(opAllowed(ctx, findOp('send-chat')!).ok, false);
+  // 닫힌 기능 오류는 내부 key가 아니라 한국어 이름으로 알린다
+  const closed = opAllowed(ctx, findOp('send-chat')!);
+  assert.ok(!closed.ok && closed.why.includes("'채팅 보내기' 기능이 열려 있지 않습니다"), JSON.stringify(closed));
+  assert.ok(!closed.ok && !closed.why.includes("'chat'"));
   // 기본값이 관리자만인 기능(특별실)
   assert.equal(opAllowed(fakeCtx('teacher', false), findOp('room-book')!).ok, false);
   assert.equal(opAllowed(fakeCtx('teacher', false, { rooms: { mode: 'all' } }), findOp('room-book')!).ok, true);
@@ -134,6 +140,11 @@ test('작업 이름이 겹치지 않고, 쓰기 작업은 표시됨', () => {
   const names = OPS.map((o) => o.name);
   assert.equal(new Set(names).size, names.length);
   for (const n of ['send-chat', 'poll-vote', 'circular-confirm', 'room-book', 'room-cancel', 'admin-key-revoke']) assert.equal(findOp(n)!.write, true, n);
+});
+
+test('학생 사진은 API 작업·MCP 도구로 열지 않음', () => {
+  const text = JSON.stringify(OPS) + JSON.stringify(toolsOf(OPS as never));
+  assert.doesNotMatch(text, /사진|photo|thumbnail/i);
 });
 
 async function withServer(fn: (base: string, calls: { op: string; args: unknown }[]) => Promise<void>, kind: 'admin' | 'teacher' = 'teacher', reject?: string): Promise<void> {
@@ -304,6 +315,7 @@ test('잘못된 본문과 없는 주소'
 
 test('피클용 선생님 기능: 우리 반 보고서·비밀번호, 수업·분반, 보고서 올리기, 연수증', () => {
   const want: [string, string, boolean][] = [
+    ['my-class', 'myclass', false],
     ['class-reports', 'myclass', false],
     ['class-password-reset', 'myclass', true],
     ['courses', 'lookup', false],
@@ -330,6 +342,16 @@ test('피클용 선생님 기능: 우리 반 보고서·비밀번호, 수업·�
   assert.ok(findOp('report-upload')!.maxBody! > 256 * 1024);
   // 기능이 앱에서 안 열려 있으면 선생님 키로도 안 됨(우리 반·연수는 기본이 관리자만)
   assert.equal(opAllowed(fakeCtx('teacher', false), findOp('class-reports')!).ok, false);
+  // 검토 13회차 N2: 우리 반이 숨김·관리자만이면 담임 반 명단(MS·센스쿨 계정)도 선생님 키로 못 읽음
+  const hidden = { myclass: { mode: 'admin', hide: true } } as unknown as Record<string, { mode: string }>;
+  const homeroom = (keyRole: 'admin' | 'teacher', admin: boolean, f: Record<string, { mode: string }>): ICtx => {
+    const c = fakeCtx(keyRole, admin, f) as unknown as { access: { myClasses: string[] } };
+    c.access.myClasses = ['1-3'];
+    return c as unknown as ICtx;
+  };
+  assert.equal(opAllowed(homeroom('teacher', false, {}), findOp('my-class')!).ok, false);
+  assert.equal(opAllowed(homeroom('teacher', false, hidden), findOp('my-class')!).ok, false);
+  assert.equal(opAllowed(homeroom('teacher', false, open), findOp('my-class')!).ok, true);
   assert.equal(opAllowed(fakeCtx('teacher', false), findOp('training-submit')!).ok, false);
   assert.equal(opAllowed(fakeCtx('teacher', false), findOp('courses')!).ok, true);
   assert.equal(opAllowed(fakeCtx('teacher', false), findOp('report-upload')!).ok, true);
@@ -572,4 +594,106 @@ test('Claude 커넥터: 관리자는 고르고, 거절하면 코드 없음', asy
     assert.equal(d.token, undefined);
     assert.equal(new URL(d.redirect).searchParams.get('error'), 'access_denied');
   }, 'admin');
+});
+
+test('학생 통합 자료를 읽지 못했으면 학생·담임·우리 반은 빈 결과 대신 까닭(503)', async () => {
+  const ctx = {
+    keyRole: 'teacher',
+    access: { admin: false, myClasses: [], myHomerooms: [] },
+    data: { settings: {}, students: [], homerooms: [], rosterError: '학생 통합 자료 파일을 읽지 못했습니다. 시트 없음' }
+  } as unknown as ICtx;
+  for (const name of ['students', 'homerooms', 'my-class', 'report-upload']) {
+    await assert.rejects(
+      () => findOp(name)!.run(ctx, { q: '김', activity: '시험 활동', preview: true, files: [] }),
+      (e: Error & { status?: number }) => e.status === 503 && /학생 통합 자료를 읽지 못해/.test(e.message),
+      name
+    );
+  }
+  assert.throws(() => pickHomeroom(ctx, ''), /학생 통합 자료를 읽지 못해/);
+  // 명단을 읽었으면(오류 없음) 빈 결과는 그대로
+  const ok = { ...ctx, data: { ...(ctx as unknown as { data: object }).data, rosterError: undefined } } as unknown as ICtx;
+  assert.deepEqual(await findOp('students')!.run(ok, { q: '김' }), []);
+});
+
+test('통합 자료 오류가 든 결과는 30초만 쓰고, 503을 알린 뒤에는 바로 다시 읽음(검토 4회차 D1)', async () => {
+  assert.equal(dataTtl({ rosterError: '잠김' }), DATA_ERROR_TTL_MS);
+  assert.equal(dataTtl({ timetableError: '잠김' }), DATA_ERROR_TTL_MS);
+  assert.equal(dataTtl({}), 10 * 60 * 1000);
+  const me = { id: 'u', displayName: '선생님', userPrincipalName: 'u@x' };
+  const bad = { settings: {}, students: [], homerooms: [], me, rosterError: '학생 통합 자료 파일을 읽지 못했습니다. 잠김' } as unknown as IAppData;
+  const good = { settings: {}, students: [{ grade: 1, cls: 1, num: 1, name: '가' }], homerooms: [], me } as unknown as IAppData;
+  let n = 0;
+  let next = bad;
+  const load = async (): Promise<IAppData> => {
+    n++;
+    return next;
+  };
+  const tokens = { getToken: async () => 't' } as never;
+  const cfg = {} as IAppConfig;
+  const realNow = Date.now;
+  let now = 1_000_000;
+  Date.now = () => now;
+  try {
+    forgetAppData();
+    const c1 = await buildCtx('teacher', 'ttl-a', tokens, cfg, load);
+    assert.equal(n, 1);
+    // 10초 뒤: 아직 오류 결과를 쓴다
+    now += 10_000;
+    await buildCtx('teacher', 'ttl-a', tokens, cfg, load);
+    assert.equal(n, 1);
+    // 31초 뒤: 다시 읽는다(파일이 풀렸으면 명단이 돌아옴)
+    next = good;
+    now += 21_000;
+    const c3 = await buildCtx('teacher', 'ttl-a', tokens, cfg, load);
+    assert.equal(n, 2);
+    assert.equal(c3.data.students.length, 1);
+    // 정상 결과는 10분 동안 그대로
+    now += 5 * 60 * 1000;
+    await buildCtx('teacher', 'ttl-a', tokens, cfg, load);
+    assert.equal(n, 2);
+    // 503을 알리면 다음 요청은 곧바로 다시 읽는다
+    forgetAppData();
+    next = bad;
+    const c4 = await buildCtx('teacher', 'ttl-a', tokens, cfg, load);
+    assert.equal(n, 3);
+    assert.throws(() => needRoster(c4), (e: Error & { status?: number }) => e.status === 503);
+    next = good;
+    now += 1000;
+    await buildCtx('teacher', 'ttl-a', tokens, cfg, load);
+    assert.equal(n, 4);
+    assert.ok(c1);
+  } finally {
+    Date.now = realNow;
+    forgetAppData();
+  }
+});
+
+test('수업·분반 조회와 학생 찾기: email은 MS 계정, senAccount는 센스쿨 계정(있을 때만, 검토 7회차 H7)', async () => {
+  // 이름·계정은 모두 지어낸 것
+  const s1 = { id: '10101', grade: 1, cls: 1, num: 1, name: '가상학생01', email: '26_10101@x.kr', senAccount: 'senx01', courses: [] as unknown[] };
+  const s2 = { id: '10102', grade: 1, cls: 1, num: 2, name: '가상학생02', email: '26_10102@x.kr', courses: [] as unknown[] };
+  const course = { key: 'k', grade: 1, block: 'A', section: 1, subject: '물리학', short: '물리', teacher: '가상선생', room: '101', course: '', remark: '', students: [s1, s2] };
+  s1.courses.push(course);
+  s2.courses.push(course);
+  const ctx = {
+    keyRole: 'teacher',
+    access: { admin: false, myClasses: [], myHomerooms: [] },
+    data: {
+      settings: {},
+      me: { displayName: '가상선생', userPrincipalName: 't@x.kr' },
+      students: [s1, s2],
+      homerooms: [],
+      timetable: { courses: [course], students: [s1, s2], byId: { '10101': s1, '10102': s2 }, unmatchedRows: 0, emptyRows: 0, warnings: [] }
+    }
+  } as unknown as ICtx;
+  assert.match(findOp('courses')!.summary, /email은 MS 계정, senAccount는 센스쿨 계정\(있을 때만\)/);
+  const r = (await findOp('courses')!.run(ctx, { grade: 1, withStudents: true })) as { courses: { roster: { id: string; email?: string; senAccount?: string }[] }[] };
+  assert.deepEqual(r.courses[0].roster, [
+    { id: '10101', name: '가상학생01', email: '26_10101@x.kr', senAccount: 'senx01' },
+    { id: '10102', name: '가상학생02', email: '26_10102@x.kr' }
+  ]);
+  const st = (await findOp('students')!.run(ctx, { grade: 1 })) as { email?: string; senAccount?: string }[];
+  assert.equal(st[0].senAccount, 'senx01');
+  assert.equal(st[0].email, '26_10101@x.kr');
+  assert.equal('senAccount' in st[1], false);
 });

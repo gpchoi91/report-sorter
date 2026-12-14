@@ -10,24 +10,24 @@ import {
 import { parseHomerooms, parseStudents } from './roster';
 
 const roster: IStudent[] = [
-  { grade: 1, cls: 4, num: 15, name: '윤승민' },
-  { grade: 1, cls: 10, num: 1, name: '강신욱' },
+  { grade: 1, cls: 4, num: 15, name: '윤사상' },
+  { grade: 1, cls: 10, num: 1, name: '강아상' },
   { grade: 2, cls: 3, num: 7, name: '이진' },
   { grade: 3, cls: 5, num: 2, name: '이진우' }
 ];
 
 describe('findStudentRefs', () => {
   it('5자리 학번', () => {
-    expect(findStudentRefs('10415_윤승민_보고서.hwp')).toEqual([{ grade: 1, cls: 4, num: 15 }]);
+    expect(findStudentRefs('10415_윤사상_보고서.hwp')).toEqual([{ grade: 1, cls: 4, num: 15 }]);
     expect(findStudentRefs('보고서(11001).hwpx')).toEqual([{ grade: 1, cls: 10, num: 1 }]);
   });
   it('계정 이메일 26_10415@...', () => {
     expect(findStudentRefs('26_10415@daejin.sen.hs.kr')).toEqual([{ grade: 1, cls: 4, num: 15 }]);
   });
   it('학년-반-번호 표기', () => {
-    expect(findStudentRefs('1-4-15 윤승민.hwp')[0]).toEqual({ grade: 1, cls: 4, num: 15 });
-    expect(findStudentRefs('1학년4반15번 윤승민.hwp')[0]).toEqual({ grade: 1, cls: 4, num: 15 });
-    expect(findStudentRefs('[1학년 4반 15번]윤승민')[0]).toEqual({ grade: 1, cls: 4, num: 15 });
+    expect(findStudentRefs('1-4-15 윤사상.hwp')[0]).toEqual({ grade: 1, cls: 4, num: 15 });
+    expect(findStudentRefs('1학년4반15번 윤사상.hwp')[0]).toEqual({ grade: 1, cls: 4, num: 15 });
+    expect(findStudentRefs('[1학년 4반 15번]윤사상')[0]).toEqual({ grade: 1, cls: 4, num: 15 });
   });
   it('날짜·연도·전화번호는 학번으로 보지 않음', () => {
     expect(findStudentRefs('2026-12-05 보고서.hwp')).toEqual([]);
@@ -47,7 +47,7 @@ describe('classifyPath', () => {
     expect(r.student).toEqual(roster[0]);
   });
   it('이름만 있으면 명단 대조 (긴 이름 우선)', () => {
-    expect(classifyPath('윤승민 보고서.hwp', roster).student).toEqual(roster[0]);
+    expect(classifyPath('윤사상 보고서.hwp', roster).student).toEqual(roster[0]);
     const r = classifyPath('이진우_보고서.hwp', roster);
     expect(r.grade).toBe(3);
     expect(r.cls).toBe(5);
@@ -66,8 +66,8 @@ describe('classifyPath', () => {
 
 describe('기타', () => {
   it('학년반 폴더 이름', () => {
-    expect(classFolderName({ grade: 1, cls: 4, teacherName: '최기쁨' })).toBe('104(최기쁨)');
-    expect(classFolderName({ grade: 3, cls: 11, teacherName: '김세연' })).toBe('311(김세연)');
+    expect(classFolderName({ grade: 1, cls: 4, teacherName: '최나상' })).toBe('104(최나상)');
+    expect(classFolderName({ grade: 3, cls: 11, teacherName: '김자상' })).toBe('311(김자상)');
   });
   it('학년도', () => {
     expect(currentSchoolYear(new Date(2026, 11, 5))).toBe(2026);
@@ -89,23 +89,23 @@ describe('roster', () => {
       ['담임 명단 — 학년·반별 담임 교사'],
       [],
       ['학년', '반', '담임', '담임 이메일', '재학'],
-      [1, 4, '최기쁨', 't077@daejin.sen.hs.kr', '27명'],
-      [3, 11, '김세연', '', '11명'],
+      [1, 4, '최나상', 't077@daejin.sen.hs.kr', '27명'],
+      [3, 11, '김자상', '', '11명'],
       ['합계', '', '', '', '758명']
     ];
     expect(parseHomerooms(rows)).toEqual([
-      { grade: 1, cls: 4, teacherName: '최기쁨', teacherEmail: 't077@daejin.sen.hs.kr' },
-      { grade: 3, cls: 11, teacherName: '김세연', teacherEmail: undefined }
+      { grade: 1, cls: 4, teacherName: '최나상', teacherEmail: 't077@daejin.sen.hs.kr' },
+      { grade: 3, cls: 11, teacherName: '김자상', teacherEmail: undefined }
     ]);
   });
   it('계정 시트', () => {
     const rows = [
       ['표시 이름', '학년', '반', '번호', '이름', '계정', '계정 확인사항', '1학년'],
       ['', '', '', '', '', ''],
-      ['[1학년 1반 1번]강민규', 1, 1, 1, '강민규', '26_10101@daejin.sen.hs.kr', '', '반']
+      ['[1학년 1반 1번]강차상', 1, 1, 1, '강차상', '26_10101@daejin.sen.hs.kr', '', '반']
     ];
     expect(parseStudents(rows)).toEqual([
-      { grade: 1, cls: 1, num: 1, name: '강민규', email: '26_10101@daejin.sen.hs.kr' }
+      { grade: 1, cls: 1, num: 1, name: '강차상', email: '26_10101@daejin.sen.hs.kr' }
     ]);
   });
 });
@@ -168,7 +168,7 @@ describe('buildChatHtml', () => {
 import { shortName, classifyPath as cp2 } from './classify';
 describe('shortName / 폴더 경로', () => {
   it('부서 표기를 뗀다', () => {
-    expect(shortName('최기쁨(교육정보부/홈페이지, 구글계정/3501)')).toBe('최기쁨');
+    expect(shortName('최나상(교육정보부/홈페이지, 구글계정/3501)')).toBe('최나상');
     expect(shortName('김선생')).toBe('김선생');
   });
   it('폴더 이름의 반 표기로 반을 찾는다', () => {
@@ -176,9 +176,9 @@ describe('shortName / 폴더 경로', () => {
     expect([r.grade, r.cls, r.reason]).toEqual([1, 4, 'class']);
   });
   it('앱 링크를 채팅에 넣는다', () => {
-    const h = buildChatHtml({ classLabel: 'b', uploader: '최기쁨(교육정보부)', sections: [{ activity: 'a', fileCount: 1, students: [] }], appLink: 'https://x/y' });
+    const h = buildChatHtml({ classLabel: 'b', uploader: '최나상(교육정보부)', sections: [{ activity: 'a', fileCount: 1, students: [] }], appLink: 'https://x/y' });
     expect(h).toContain('href="https://x/y"');
-    expect(h).toContain('담당: 최기쁨 선생님');
+    expect(h).toContain('담당: 최나상 선생님');
   });
 });
 

@@ -10,7 +10,7 @@
  */
 import { AU_MARK } from './classPassword';
 import { CAL_FILE } from './schoolCal';
-import { SETTINGS_FILE } from './config';
+import { DEFAULT_CONFIG, LEGACY_CONFIG_VALUES, SETTINGS_FILE } from './config';
 import { DUTY_KINDS, KIND_SHEET_ROWS, TEACHER_SHEET, dutyFileOf } from './duty';
 import { IN_KINDS, OUT_KINDS } from './enrollment';
 
@@ -24,7 +24,7 @@ export const GRAD_FILE = '졸업생 계정 정리.json';
 
 export const GRAPH_RUNBOOK_NAME = 'rs-graph-tasks';
 /** 메일 그룹 runbook(1~5)과 겹치지 않게 6부터 */
-export const GRAPH_RUNBOOK_VERSION = 11;
+export const GRAPH_RUNBOOK_VERSION = 17;
 
 const SCRIPT = String.raw`<#
   __NAME__  RS_RUNBOOK_VERSION=__VERSION__
@@ -117,7 +117,10 @@ function Invoke-Api([string]$method, [string]$url, $body, [string]$res, [hashtab
     try {
       $r = Invoke-WebRequest @p
       $txt = ''
-      if ($null -ne $r.Content) {
+      # read the bytes as UTF-8: PowerShell 5.1 decodes a body without a charset (a stored JSON file) as ISO-8859-1,
+      # which broke Korean names in the carried-over run history (and broke them again on every run)
+      try { if ($r.RawContentStream) { $ms = New-Object IO.MemoryStream; $r.RawContentStream.Position = 0; $r.RawContentStream.CopyTo($ms); $txt = [Text.Encoding]::UTF8.GetString($ms.ToArray()) } } catch { $txt = '' }
+      if (-not $txt -and $null -ne $r.Content) {
         if ($r.Content -is [byte[]]) { $txt = [Text.Encoding]::UTF8.GetString($r.Content) } else { $txt = [string]$r.Content }
       }
       if ($txt.Length -gt 0 -and [int][char]$txt[0] -eq 65279) { $txt = $txt.Substring(1) }
@@ -231,9 +234,58 @@ function Read-JsonFile([string]$folderId, [string]$name) {
   return @{ missing = $false; by = $by; appOnly = $appOnly; body = $obj; at = [string]$m.b.lastModifiedDateTime }
 }
 
+# Run history carried from the last result file. Runners before v14 read that UTF-8 file as ISO-8859-1 and
+# saved it again, so Korean names in old entries look like runs of accented Latin letters. Turn each run of Latin-1 / Windows-1252
+# letters back into bytes and keep it only when it reads as strict UTF-8, again until nothing changes (at most 20).
+# Done once: the saved result carries textFixed = true, and later runs leave the history alone.
+$script:cp1252 = @{ 0x20AC = 0x80; 0x201A = 0x82; 0x0192 = 0x83; 0x201E = 0x84; 0x2026 = 0x85; 0x2020 = 0x86; 0x2021 = 0x87; 0x02C6 = 0x88; 0x2030 = 0x89; 0x0160 = 0x8A; 0x2039 = 0x8B; 0x0152 = 0x8C; 0x017D = 0x8E; 0x2018 = 0x91; 0x2019 = 0x92; 0x201C = 0x93; 0x201D = 0x94; 0x2022 = 0x95; 0x2013 = 0x96; 0x2014 = 0x97; 0x02DC = 0x98; 0x2122 = 0x99; 0x0161 = 0x9A; 0x203A = 0x9B; 0x0153 = 0x9C; 0x017E = 0x9E; 0x0178 = 0x9F }
+$script:mojiRun = '[\u0080-\u00FF\u20AC\u201A\u0192\u201E\u2026\u2020\u2021\u02C6\u2030\u0160\u2039\u0152\u017D\u2018\u2019\u201C\u201D\u2022\u2013\u2014\u02DC\u2122\u0161\u203A\u0153\u017E\u0178]+'
+$script:utf8Strict = New-Object System.Text.UTF8Encoding($false, $true)
+function Fix-Run([string]$run) {
+  $bytes = New-Object byte[] $run.Length
+  for ($k = 0; $k -lt $run.Length; $k++) {
+    $c = [int][char]$run[$k]
+    if ($c -ge 0x80 -and $c -le 0xFF) { $bytes[$k] = [byte]$c }
+    elseif ($script:cp1252.ContainsKey($c)) { $bytes[$k] = [byte]$script:cp1252[$c] }
+    else { return $run }
+  }
+  try { return $script:utf8Strict.GetString($bytes) } catch { return $run }
+}
+function Fix-Text([string]$s) {
+  if (-not $s -or $s -notmatch '[\u0080-\u00FF]') { return $s }
+  $cur = $s
+  $eval = [System.Text.RegularExpressions.MatchEvaluator]{ param($m) Fix-Run $m.Value }
+  for ($i = 0; $i -lt 20; $i++) {
+    $next = [regex]::Replace($cur, $script:mojiRun, $eval)
+    if ($next -ceq $cur) { break }
+    $cur = $next
+  }
+  return $cur
+}
+function Fix-Deep($v) {
+  if ($null -eq $v) { return $null }
+  if ($v -is [string]) { return (Fix-Text $v) }
+  if ($v -is [System.Collections.IDictionary]) { foreach ($k in @($v.Keys)) { $v[$k] = Fix-Deep $v[$k] }; return $v }
+  if ($v -is [System.Management.Automation.PSCustomObject]) { foreach ($p in @($v.PSObject.Properties)) { $p.Value = Fix-Deep $p.Value }; return $v }
+  if ($v -is [System.Collections.IEnumerable]) { $out = New-Object System.Collections.ArrayList; foreach ($x in $v) { [void]$out.Add((Fix-Deep $x)) }; return ,$out.ToArray() }
+  return $v
+}
+# the history array of a result file body, repaired once (see above)
+function Prev-History($body) {
+  $out = New-Object System.Collections.ArrayList
+  $fix = ($body.textFixed -ne $true)
+  foreach ($x in @($body.history)) {
+    $y = $x
+    if ($fix) { try { $y = Fix-Deep $x } catch { $y = $x } }
+    [void]$out.Add($y)
+  }
+  return ,$out.ToArray()
+}
+
 function Write-JsonFile([string]$folderId, [string]$name, $obj) {
   $json = $obj | ConvertTo-Json -Depth 10 -Compress
-  $r = Invoke-Api 'PUT' ($GRAPH + '/v1.0' + (Item-Path $folderId $name) + ':/content') $json $GRAPH @{ 'Content-Type' = 'application/json' }
+  # UTF-8 bytes with the charset named, so readers do not guess another encoding
+  $r = Invoke-Api 'PUT' ($GRAPH + '/v1.0' + (Item-Path $folderId $name) + ':/content') $json $GRAPH @{ 'Content-Type' = 'application/json; charset=utf-8' }
   if ($r.s -ge 400 -or $r.s -eq 0) { throw ('write ' + $name + ': ' + $r.s + ' ' + $r.e) }
 }
 
@@ -932,7 +984,7 @@ function Task-Duty($inp) {
   if ($changes.Count -gt 0) { [void]$hist.Add(@{ at = (IsoNow); changes = $changes.ToArray() }) }
   try {
     $prev = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + 'duty.json')
-    if (-not $prev.missing -and $prev.appOnly -and $prev.body.history) { foreach ($h in @($prev.body.history)) { if ($h -and $hist.Count -lt 30) { [void]$hist.Add($h) } } }
+    if (-not $prev.missing -and $prev.appOnly -and $prev.body.history) { foreach ($h in (Prev-History $prev.body)) { if ($h -and $hist.Count -lt 30) { [void]$hist.Add($h) } } }
   } catch { [void]$hist.Add(@{ at = (IsoNow); note = 'history unreadable' }) }
   return @{ ok = ($kindErrors.Count -eq 0); kinds = ($work.Count + $kindErrors.Count + @($skipped | Where-Object { $_.why -eq 'no file' }).Count); changes = $changes.ToArray(); skipped = $skipped.ToArray(); kindErrors = $kindErrors.ToArray(); held = $held.ToArray(); unresolved = $unres.ToArray(); history = $hist.ToArray() }
 }
@@ -1048,6 +1100,7 @@ function Enroll-Latest($vals) {
 }
 
 # student rows of the roster sheet: @{ start; cols; rows = @(@{ r (sheet row); g; c; n; name; email }) }
+# an id column (5 digits) fills grade/class/number when those cells are blank
 function Roster-Rows($used) {
   $vals = @($used.values)
   $st = Addr-Start ([string]$used.address)
@@ -1056,11 +1109,12 @@ function Roster-Rows($used) {
     $row = @($vals[$r]); $f = @{}
     for ($c = 0; $c -lt $row.Count; $c++) {
       $t = Sq $row[$c]
-      if ($t -eq $RW.grade -and -not $f.ContainsKey('g')) { $f.g = $c }
+      if ($t -eq $RW.id -and -not $f.ContainsKey('i')) { $f.i = $c }
+      elseif ($t -eq $RW.grade -and -not $f.ContainsKey('g')) { $f.g = $c }
       elseif ($t -eq $RW.cls -and -not $f.ContainsKey('c')) { $f.c = $c }
       elseif ($t -eq $RW.num -and -not $f.ContainsKey('n')) { $f.n = $c }
       elseif (($t -eq $RW.name2 -or $t -eq $RW.name) -and -not $f.ContainsKey('nm')) { $f.nm = $c }
-      elseif (($t -eq $RW.acct -or $t -eq $RW.mail) -and -not $f.ContainsKey('e')) { $f.e = $c }
+      elseif (($t -eq $RW.acctMs -or $t -eq $RW.acct -or $t -eq $RW.mail) -and -not $f.ContainsKey('e')) { $f.e = $c }
     }
     if ($f.ContainsKey('g') -and $f.ContainsKey('c') -and $f.ContainsKey('n') -and $f.ContainsKey('nm')) { $hr = $r; $ci = $f }
   }
@@ -1069,6 +1123,10 @@ function Roster-Rows($used) {
   for ($r = $hr + 1; $r -lt $vals.Count; $r++) {
     $row = @($vals[$r])
     $g = Cell-Num $row[$ci.g]; $c = Cell-Num $row[$ci.c]; $n = Cell-Num $row[$ci.n]; $nm = Cell-Text $row[$ci.nm]
+    if ($ci.ContainsKey('i') -and ($g -lt 1 -or $c -lt 1 -or $n -lt 1)) {
+      $sid = ((Cell-Text $row[$ci.i]) -replace '\D', '')
+      if ($sid -match '^[1-3]\d{4}$') { $g = [int]$sid.Substring(0, 1); $c = [int]$sid.Substring(1, 2); $n = [int]$sid.Substring(3, 2) }
+    }
     if ($g -lt 1 -or $g -gt 3 -or $c -lt 1 -or $n -lt 1 -or -not $nm) { continue }
     $em = ''; if ($ci.ContainsKey('e')) { $em = Cell-Text $row[$ci.e] }
     [void]$rows.Add(@{ r = $st.row + $r; g = $g; c = $c; n = $n; name = $nm; email = $em })
@@ -1102,19 +1160,151 @@ function Find-StudentAcct([string]$id, [string]$name, $rows) {
   return [string]$hit[0].userPrincipalName
 }
 
+# a roster file saved before the switch to the integrated file: never read or write it (only its name is looked at)
+$LG = (ConvertFrom-Json -InputObject (K '__K_LEGACY__'))
+function Is-LegacyRoster($rf) {
+  if (@($LG.sheets) -contains ([string]$rf.sheet).Trim()) { return $true }
+  $m = G 'GET' ('/drives/' + $rf.driveId + '/items/' + $rf.itemId + '?$select=name') $null
+  if ($m.s -eq 200 -and $m.b -and (@($LG.files) -contains ([string]$m.b.name).Trim())) { return $true }
+  return $false
+}
+
+# roster year marker the app writes on a new year apply (settings newYear.rosterYear).
+# 0 when the settings file is missing (404) or holds no marker; -1 when it could not be read (any other error or unreadable content);
+# -2 when the runner holds no settings folder id (set up again from the app)
+function Roster-Year() {
+  if (-not $script:cfg.settingsFolderId) { return -2 }
+  try {
+    $st = Read-JsonFile $script:cfg.settingsFolderId $FILE_SETTINGS
+    if ($st.missing) { return 0 }
+    if ($null -eq $st.body -or $st.body -is [string]) { return -1 }
+    if ($null -eq $st.body.newYear) { return 0 }
+    $v = $st.body.newYear.rosterYear
+    if ($null -eq $v) { return 0 }
+    $n = 0
+    if (-not [int]::TryParse([string]$v, [ref]$n) -or $n -lt 0) { return -1 }
+    return $n
+  } catch { return -1 }
+}
+
+# roster year read from the files when the settings hold no marker (no new year apply in the app yet, as before the first switch).
+# Same rule as the app (midYear.msAccountYear, then timetable.enrollSheetYear, review 10 K1):
+# the 'YY_' prefix of more than half of the filled account cells of the student sheet (2000+YY),
+# else the most written year in the enroll sheet's year column (a tie takes the earlier year). 0 when neither tells.
+function Acct-Year($ro) {
+  if (-not $ro -or -not $ro.cols.ContainsKey('e')) { return 0 }
+  $cnt = @{}; $total = 0
+  foreach ($x in $ro.rows) {
+    $t = Cell-Text $x.email
+    if (-not $t) { continue }
+    $total++
+    $m = [regex]::Match($t, '^(\d{2})_\d{4,6}@')
+    if ($m.Success) { $k = $m.Groups[1].Value; if ($cnt.ContainsKey($k)) { $cnt[$k]++ } else { $cnt[$k] = 1 } }
+  }
+  foreach ($k in @($cnt.Keys)) { if ($cnt[$k] * 2 -gt $total) { return (2000 + [int]$k) } }
+  return 0
+}
+function Course-Year($rf) {
+  try {
+    $r = G 'GET' ('/drives/' + $rf.driveId + '/items/' + $rf.itemId + '/workbook/worksheets?$select=name') $null
+    if ($r.s -ge 400 -or $r.s -eq 0) { return 0 }
+    $names = @(@($r.b.value) | ForEach-Object { [string]$_.name })
+    $want = Sq $RW.courseSheet
+    $sh = @($names | Where-Object { (Sq $_) -eq $want }) | Select-Object -First 1
+    if (-not $sh) { $sh = @($names | Where-Object { $q = Sq $_; $q.StartsWith($want) -and @($RW.courseSkip | Where-Object { $q.IndexOf($_) -ge 0 }).Count -eq 0 }) | Select-Object -First 1 }
+    if (-not $sh) { return 0 }
+    $vals = @((Wb-Used $rf ([string]$sh) 'course').values)
+    $yc = -1
+    for ($i = 0; $i -lt [Math]::Min($vals.Count, 30) -and $yc -lt 0; $i++) {
+      $t = @(@($vals[$i]) | ForEach-Object { Sq $_ })
+      if (($t -contains $RW.cls) -and ($t -contains $RW.num) -and (($t -contains $RW.name) -or ($t -contains $RW.name2)) -and ($t -contains $RW.yearWord)) {
+        $yc = [array]::IndexOf($t, [string]$RW.yearWord); $hr = $i
+      }
+    }
+    if ($yc -lt 0) { return 0 }
+    $cnt = @{}
+    for ($i = $hr + 1; $i -lt $vals.Count; $i++) {
+      $m = [regex]::Match((Cell-Text (@($vals[$i])[$yc])), '\d+')
+      if (-not $m.Success) { continue }
+      $y = 0
+      if (-not [int]::TryParse($m.Value, [ref]$y) -or $y -lt 2000 -or $y -gt 2999) { continue }
+      if ($cnt.ContainsKey($y)) { $cnt[$y]++ } else { $cnt[$y] = 1 }
+    }
+    $best = 0
+    foreach ($y in @($cnt.Keys)) { if ($best -eq 0 -or $cnt[$y] -gt $cnt[$best] -or ($cnt[$y] -eq $cnt[$best] -and $y -lt $best)) { $best = $y } }
+    return $best
+  } catch { return 0 }
+}
+
 function Task-Roster($inp) {
   $rf = $script:cfg.rosterFile
   $ef = $script:cfg.enrollFile
   if (-not $rf -or -not $rf.driveId -or -not $rf.itemId -or -not $rf.sheet) { return @{ ok = $false; error = 'no roster file' } }
   if (-not $ef -or -not $ef.driveId -or -not $ef.itemId) { return @{ ok = $false; error = 'no enroll file' } }
+  if (Is-LegacyRoster $rf) { return @{ ok = $false; error = 'legacy roster file' } }
   $force = $false
   try { if ($inp -and $inp.force -eq $true) { $force = $true } } catch { $force = $false }
   $year = School-Year
+  # the student sheet already holds next year's roster (February): last year's moves must not touch it before March 1
+  $ry = Roster-Year
+  # no marker yet (the app has not switched a roster since the marker came, as before the first switch in March):
+  # read the year from the student sheet's accounts, else the enroll sheet, before any move is applied (review 10 K1).
+  # The student sheet read here is kept for the moves below (read once).
+  $roUsed = $null; $ryFrom = ''
+  if ($ry -eq 0) {
+    try { $roUsed = Wb-Used $rf ([string]$rf.sheet) 'roster' } catch { $roUsed = $null }
+    $fy = 0
+    if ($roUsed) { try { $fy = Acct-Year (Roster-Rows $roUsed) } catch { $fy = 0 } }
+    if ($fy -gt 0) { $ryFrom = 'msAccount' } else { $fy = Course-Year $rf; if ($fy -gt 0) { $ryFrom = 'enrollSheet' } }
+    if ($fy -gt 0) { $ry = $fy }
+  }
+  # settings could not be read: the roster year is unknown, so do not touch the sheet (like Task-Duty)
+  if ($ry -lt 0) {
+    $note = 'settingsUnreadable'; $why = 'settings unreadable'
+    if ($ry -eq -2) { $note = 'noSettingsFolder'; $why = 'no settings folder' }
+    $hist = New-Object System.Collections.ArrayList
+    $prevH = @()
+    try {
+      $prev = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + 'roster.json')
+      if (-not $prev.missing -and $prev.appOnly -and $prev.body.history) { $prevH = @(Prev-History $prev.body) }
+    } catch { $prevH = @() }
+    # one line per streak, not one per run
+    if ($prevH.Count -eq 0 -or [string]$prevH[0].note -ne $note) { [void]$hist.Add(@{ at = (IsoNow); note = $note; added = @(); removed = @() }) }
+    foreach ($h in $prevH) { if ($h -and $hist.Count -lt 30) { [void]$hist.Add($h) } }
+    return @{ ok = $false; error = $why; year = $year; added = @(); removed = @(); history = $hist.ToArray() }
+  }
+  if ($ry -gt $year) {
+    $hist = New-Object System.Collections.ArrayList
+    $prevH = @()
+    try {
+      $prev = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + 'roster.json')
+      if (-not $prev.missing -and $prev.appOnly -and $prev.body.history) { $prevH = @(Prev-History $prev.body) }
+    } catch { $prevH = @() }
+    # one line per wait, not one per day
+    if ($prevH.Count -eq 0 -or [string]$prevH[0].note -ne 'newYearRoster' -or [int]$prevH[0].rosterYear -ne $ry) { [void]$hist.Add(@{ at = (IsoNow); note = 'newYearRoster'; rosterYear = $ry; added = @(); removed = @() }) }
+    foreach ($h in $prevH) { if ($h -and $hist.Count -lt 30) { [void]$hist.Add($h) } }
+    return @{ ok = $true; year = $year; rosterYear = $ry; rosterYearFrom = $ryFrom; waitNewYear = $true; added = @(); removed = @(); history = $hist.ToArray() }
+  }
+  # the student sheet still holds last year's roster (the app has not switched to the new year's roster yet):
+  # this year's moves belong to the new roster, so do not add new-year students to last year's list
+  if ($ry -gt 0 -and $ry -lt $year) {
+    $hist = New-Object System.Collections.ArrayList
+    $prevH = @()
+    try {
+      $prev = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + 'roster.json')
+      if (-not $prev.missing -and $prev.appOnly -and $prev.body.history) { $prevH = @(Prev-History $prev.body) }
+    } catch { $prevH = @() }
+    # one line per wait, not one per day
+    if ($prevH.Count -eq 0 -or [string]$prevH[0].note -ne 'oldYearRoster' -or [int]$prevH[0].rosterYear -ne $ry) { [void]$hist.Add(@{ at = (IsoNow); note = 'oldYearRoster'; rosterYear = $ry; added = @(); removed = @() }) }
+    foreach ($h in $prevH) { if ($h -and $hist.Count -lt 30) { [void]$hist.Add($h) } }
+    return @{ ok = $true; year = $year; rosterYear = $ry; rosterYearFrom = $ryFrom; waitOldRoster = $true; added = @(); removed = @(); history = $hist.ToArray() }
+  }
   $today = (Kst).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
   $sheet = Enroll-Sheet $ef $year
   if (-not $sheet) { return @{ ok = $true; year = $year; noSheet = $true; added = @(); removed = @() } }
   $latest = Enroll-Latest @((Wb-Used $ef $sheet 'enroll').values)
-  $ro = Roster-Rows (Wb-Used $rf ([string]$rf.sheet) 'roster')
+  if (-not $roUsed) { $roUsed = Wb-Used $rf ([string]$rf.sheet) 'roster' }
+  $ro = Roster-Rows $roUsed
   $rows = $ro.rows
   $adds = New-Object System.Collections.ArrayList
   $dels = New-Object System.Collections.ArrayList
@@ -1164,6 +1354,8 @@ function Task-Roster($inp) {
   $c0 = $ro.start.col
   $idx = @($cols.g, $cols.c, $cols.n, $cols.nm)
   if ($cols.ContainsKey('e')) { $idx += $cols.e }
+  # id column: written as text (a leading apostrophe) so 01-style ids and the app's text match stay the same
+  if ($cols.ContainsKey('i')) { $idx += $cols.i }
   $lo = ($idx | Measure-Object -Minimum).Minimum
   $hi = ($idx | Measure-Object -Maximum).Maximum
   foreach ($a in @($adds | Sort-Object -Property @{ Expression = { [string]$_.id } })) {
@@ -1179,14 +1371,22 @@ function Task-Roster($inp) {
       $mail = ''
       try { $mail = Find-StudentAcct $a.id $a.name $rows } catch { $mail = '' }
       if (-not $mail) { [void]$noAcct.Add((& $label $a)) }
+      Wb-Do $rf $sh 'POST' ('/range(address=''' + [string]$at + ':' + [string]$at + ''')/insert') @{ shift = 'Down' } 'insert row'
+      foreach ($x in $rows) { if ($x.r -ge $at) { $x.r = $x.r + 1 } }
+      # id column: a text-format (@) cell keeps the apostrophe as a character, so write the bare id there (same as the app's new year apply)
+      $idText = $false
+      if ($cols.ContainsKey('i')) {
+        $fa = (Col-Name ($c0 + $cols.i)) + [string]$at
+        $fr = G 'GET' ((Wb-Sheet $rf $sh) + '/range(address=''' + $fa + ''')?$select=numberFormat') $null
+        if ($fr.s -lt 400 -and $fr.s -ne 0 -and $fr.b -and $null -ne $fr.b.numberFormat) { $idText = ([string](@(@($fr.b.numberFormat)[0])[0]) -eq '@') }
+      }
       $vals = @()
       for ($c = $lo; $c -le $hi; $c++) {
         if ($c -eq $cols.g) { $vals += $a.g } elseif ($c -eq $cols.c) { $vals += $a.c } elseif ($c -eq $cols.n) { $vals += $a.n }
         elseif ($c -eq $cols.nm) { $vals += $a.name } elseif ($cols.ContainsKey('e') -and $c -eq $cols.e) { if ($mail) { $vals += $mail } else { $vals += $null } }
+        elseif ($cols.ContainsKey('i') -and $c -eq $cols.i) { if ($idText) { $vals += [string]$a.id } else { $vals += ("'" + [string]$a.id) } }
         else { $vals += $null }
       }
-      Wb-Do $rf $sh 'POST' ('/range(address=''' + [string]$at + ':' + [string]$at + ''')/insert') @{ shift = 'Down' } 'insert row'
-      foreach ($x in $rows) { if ($x.r -ge $at) { $x.r = $x.r + 1 } }
       $addr = (Col-Name ($c0 + $lo)) + [string]$at + ':' + (Col-Name ($c0 + $hi)) + [string]$at
       Wb-Do $rf $sh 'PATCH' ('/range(address=''' + $addr + ''')') @{ values = @(,$vals) } 'write row'
       [void]$rows.Add(@{ r = $at; g = $a.g; c = $a.c; n = $a.n; name = $a.name; email = $mail })
@@ -1201,7 +1401,7 @@ function Task-Roster($inp) {
   if ($done.Count -gt 0 -or $gone.Count -gt 0) { [void]$hist.Add(@{ at = (IsoNow); added = $done.ToArray(); removed = $gone.ToArray() }) }
   try {
     $prev = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + 'roster.json')
-    if (-not $prev.missing -and $prev.appOnly -and $prev.body.history) { foreach ($h in @($prev.body.history)) { if ($h -and $hist.Count -lt 30) { [void]$hist.Add($h) } } }
+    if (-not $prev.missing -and $prev.appOnly -and $prev.body.history) { foreach ($h in (Prev-History $prev.body)) { if ($h -and $hist.Count -lt 30) { [void]$hist.Add($h) } } }
   } catch { }
   return @{ ok = ($failed.Count -eq 0); year = $year; added = $done.ToArray(); removed = $gone.ToArray(); noAccount = $noAcct.ToArray(); failed = $failed.ToArray(); kept = $kept; future = $future; unlocked = ($null -ne $lock); relockFailed = (-not $relocked); history = $hist.ToArray() }
 }
@@ -1387,8 +1587,10 @@ function Main() {
     try { $old = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + 'graduates.json'); if (-not $old.missing -and $old.appOnly -and $old.body.items) { $res.items = $old.body.items } } catch { }
   }
   if (($Task -eq 'duty' -or $Task -eq 'roster') -and $null -eq $res.history) {
-    try { $old = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + $Task + '.json'); if (-not $old.missing -and $old.appOnly -and $old.body.history) { $res.history = @($old.body.history) } } catch { }
+    try { $old = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + $Task + '.json'); if (-not $old.missing -and $old.appOnly -and $old.body.history) { $res.history = Prev-History $old.body } } catch { }
   }
+  # the history saved with this result is proper UTF-8 now (Prev-History repaired it), so later runs skip the repair
+  if ($Task -eq 'duty' -or $Task -eq 'roster') { $res.textFixed = $true }
   if ($Task -ne 'center' -and $Task -ne 'check') { Save-Result $Task $res }
   # the log stays in the result file; the job output carries only this run
   if (($Task -eq 'duty' -or $Task -eq 'roster') -and $res.history) { $res.Remove('history') }
@@ -1430,8 +1632,18 @@ export const RUNBOOK_TEXT: { [k: string]: string } = {
     grade: '학년',
     cls: '반',
     num: '번호',
+    // 'MS 계정'(새 머리글, 공백 없이 비교)과 예전 머리글 '계정'을 모두 안다. '센스쿨 계정' 열은 읽지도 쓰지도 않는다(줄 넣기·빼기는 줄 단위라 그대로)
+    acctMs: 'MS계정',
     acct: '계정',
-    mail: '이메일'
+    mail: '이메일',
+    // 설정 표시가 없을 때 학년도를 읽는 수강 시트(앱 기본 이름, '보관'·'인원'이 든 시트는 빼고. config.isEnrollSheetName과 같게, 검토 10회차 K1)
+    courseSheet: DEFAULT_CONFIG.enrollSheetPrefix,
+    courseSkip: ['보관', '인원']
+  }),
+  // 옛 파일 알아보기 전용(config.LEGACY_CONFIG_VALUES에서 만듦): 실행기에 옛 파일이 저장되어 있으면 고치지 않는다
+  LEGACY: JSON.stringify({
+    files: LEGACY_CONFIG_VALUES.filter((v) => /\.xlsx$/i.test(v)).map((v) => v.slice(v.lastIndexOf('/') + 1)).filter((n, i, a) => a.indexOf(n) === i && !/통합 자료\.xlsx$/.test(n)),
+    sheets: LEGACY_CONFIG_VALUES.filter((v) => !/\.xlsx$/i.test(v))
   })
 };
 

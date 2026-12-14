@@ -20,7 +20,7 @@ import { buildPlan, resplitExcel } from './processor';
 import { loadJSZip } from './zip';
 
 const roster: IStudent[] = [
-  { grade: 1, cls: 1, num: 4, name: '윤승민' },
+  { grade: 1, cls: 1, num: 4, name: '윤사상' },
   { grade: 1, cls: 1, num: 5, name: '김하늘' },
   { grade: 2, cls: 3, num: 7, name: '이진' }
 ];
@@ -63,7 +63,7 @@ async function sheetXml(data: ArrayBuffer): Promise<string> {
 describe('엑셀 공유 수식(아래로 채운 수식)', () => {
   it('F01 시험 파일이 실제로 공유 수식을 담고 있다(재현 조건 확인)', async () => {
     const data = await sharedFormulaBook([
-      [10104, '윤승민', '가나다'],
+      [10104, '윤사상', '가나다'],
       [20307, '이진', '라마바사'],
       [10105, '김하늘', '아자']
     ]);
@@ -72,7 +72,7 @@ describe('엑셀 공유 수식(아래로 채운 수식)', () => {
 
   it('F02 첫 칸(D2)과 같은 수식을 쓰는 행이 다른 반으로 나뉘어도 오류 없이 반별 파일이 된다', async () => {
     const data = await sharedFormulaBook([
-      [10104, '윤승민', '가나다'],
+      [10104, '윤사상', '가나다'],
       [20307, '이진', '라마바사'],
       [10105, '김하늘', '아자']
     ]);
@@ -83,7 +83,7 @@ describe('엑셀 공유 수식(아래로 채운 수식)', () => {
 
   it('F03 나뉜 파일의 수식 칸은 계산된 값으로 들어가고, 다시 열 수 있다', async () => {
     const data = await sharedFormulaBook([
-      [10104, '윤승민', '가나다'],
+      [10104, '윤사상', '가나다'],
       [20307, '이진', '라마바사'],
       [10105, '김하늘', '아자']
     ]);
@@ -110,7 +110,7 @@ describe('엑셀 공유 수식(아래로 채운 수식)', () => {
   it('F04 첫 칸이 같은 반에 있어도 행 위치가 바뀌는 경우(중간 행이 다른 반)', async () => {
     const data = await sharedFormulaBook([
       [20307, '이진', '하'],
-      [10104, '윤승민', '가나'],
+      [10104, '윤사상', '가나'],
       [10105, '김하늘', '다라마']
     ]);
     const plan = await buildPlan([fileOf('b.xlsx', data)], roster);
@@ -126,7 +126,7 @@ describe('엑셀 공유 수식(아래로 채운 수식)', () => {
   it('F05 시트마다 한 학생(시트째 복사)에도 공유 수식이 있어도 나뉜다', async () => {
     const data = await sharedFormulaBook(
       [
-        [10104, '윤승민', '가나다'],
+        [10104, '윤사상', '가나다'],
         [20307, '이진', '라마']
       ],
       true
@@ -142,7 +142,7 @@ describe('엑셀 공유 수식(아래로 채운 수식)', () => {
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet('s');
     ws.addRow(['학번', '이름', '특기사항', '글자 수']);
-    ws.addRow([10104, '윤승민', '가나']);
+    ws.addRow([10104, '윤사상', '가나']);
     ws.addRow([20307, '이진', '다라마']);
     ws.getCell('D2').value = { formula: 'LEN(C2)' } as unknown as import('exceljs').CellValue;
     ws.getCell('D3').value = { formula: 'LEN(C3)' } as unknown as import('exceljs').CellValue;
@@ -172,7 +172,7 @@ describe('엑셀 공유 수식(아래로 채운 수식)', () => {
     ws.getCell('A1').value = '2026학년도 2학기 세특';
     ws.mergeCells('A1:D1');
     ws.addRow(['학번', '이름', '특기사항', '글자 수']);
-    ws.addRow([10104, '윤승민', '가나', 2]);
+    ws.addRow([10104, '윤사상', '가나', 2]);
     ws.addRow([20307, '이진', '다라', 2]);
     const data = u8ab(new Uint8Array((await wb.xlsx.writeBuffer()) as unknown as ArrayBuffer));
     const a = (await analyzeWorkbook('t.xlsx', data, roster)).sheets[0];
@@ -213,7 +213,7 @@ describe('엑셀을 못 읽을 때 안내 문구', () => {
   });
   it('E05 열기는 됐는데 나누다 실패하면 암호·손상이라 하지 않고, 파일은 그대로 남는다', async () => {
     const data = await sharedFormulaBook([
-      [10104, '윤승민', '가나다'],
+      [10104, '윤사상', '가나다'],
       [20307, '이진', '라마']
     ]);
     const spy = jest.spyOn(excelSplit, 'splitWorkbook').mockRejectedValueOnce(new Error('boom'));
@@ -242,7 +242,7 @@ describe('2회차 검토 반영', () => {
   it('R01 =IF(…,"",…)처럼 결과가 빈 글자인 수식은, 다른 수식이 계산돼 있으면 경고하지 않는다', async () => {
     const data = await book((ws) => {
       ws.addRow(['학번', '이름', '내용', '글자 수', '비고']);
-      ws.addRow([10104, '윤승민', '가나']);
+      ws.addRow([10104, '윤사상', '가나']);
       ws.addRow([20307, '이진', '다라']);
       ws.getCell('D2').value = { formula: 'LEN(C2)', result: 2 } as unknown as import('exceljs').CellValue;
       ws.getCell('D3').value = { formula: 'LEN(C3)', result: 2 } as unknown as import('exceljs').CellValue;
@@ -258,7 +258,7 @@ describe('2회차 검토 반영', () => {
       ws.getCell('A1').value = '2026학년도 세특';
       ws.mergeCells('A1:B1');
       ws.addRow(['학생', '내용']);
-      ws.addRow(['1학년 1반 4번 윤승민', 'a']);
+      ws.addRow(['1학년 1반 4번 윤사상', 'a']);
       ws.addRow(['2학년 3반 7번 이진', 'b']);
     });
     const a = (await analyzeWorkbook('r2.xlsx', data, roster)).sheets[0];
@@ -271,7 +271,7 @@ describe('2회차 검토 반영', () => {
     const data = await book((ws) => {
       ws.addRow(['학번', '', '이름', '내용']);
       ws.mergeCells('A1:B1');
-      ws.addRow([10104, '', '윤승민', 'a']);
+      ws.addRow([10104, '', '윤사상', 'a']);
       ws.addRow([20307, '', '이진', 'b']);
     });
     const a = (await analyzeWorkbook('r3.xlsx', data, roster)).sheets[0];

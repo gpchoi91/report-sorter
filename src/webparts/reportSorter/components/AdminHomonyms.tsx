@@ -48,7 +48,7 @@ export function HomonymsTab(props: IProps): React.ReactElement {
     const failed: string[] = [];
     const names = appTeacherNames(data);
     const people: { name: string; email?: string }[] = [];
-    if (data.timetableError) failed.push('수업 편성(명단 엑셀)');
+    if (data.timetableError) failed.push('수업 편성(담당 수업·수강)');
     Promise.all([
       loadSchedule(graph, config, data)
         .then((s) => (s.teacher ? s.teacher.rows.map((r) => r.name) : []))

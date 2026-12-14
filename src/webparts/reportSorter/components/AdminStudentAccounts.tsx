@@ -96,7 +96,7 @@ const FILLED_TEXT = '지금 학생 명단을 채운 양식';
 interface IProps {
   data: IAppData;
   graph: Graph;
-  /** 관리자·M365 담당자 메일(대표 비밀번호 폴더 권한) */
+  /** 관리자·M365 간편 관리센터 담당자 메일(대표 비밀번호 폴더 권한) */
   allowed?: string[];
 }
 
@@ -355,13 +355,14 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       }
       // 이 화면에서 받은 '계정 자세히'·반별 지급 명단·결과 시트를 올리기 양식 대신 올린 경우(지금 학년·반이 그대로라 막는다)
       const head = rows.slice(0, 30).find((r) => detectKind([r]) === 'student') || [];
-      if (head.some((h) => /^(확인할점|기본메일|처음비밀번호|받은확인|할일)/.test(String(h).replace(/[\s()]/g, '')))) {
+      // 머리글 이름이 'MS 계정'으로 바뀐 뒤의 시트와 예전에 받은 시트('계정(로그인 주소)')를 모두 알아본다
+      if (head.some((h) => /^(확인할점|기본메일|처음비밀번호|받은확인|할일|(ms)?계정로그인주소)/i.test(String(h).replace(/[\s()]/g, '')))) {
         setReadErr([`${f.name}: 이 시트는 '${FILLED_TEXT}'의 확인용 시트(계정 자세히·반별 지급 명단·결과)입니다. 첫 시트 '${UPLOAD_SHEET}'에 새 학년·반·번호를 채워 올려 주세요.`]);
         return;
       }
       const r = readStudents(rows);
-      // '계정 메일이 없는 학생' 알림은 명단 엑셀용이라 뺀다(이 화면은 '새 계정' 칸이나 학번으로 주소를 정함)
-      const issues: INyIssue[] = r.issues.concat(checkStudents(r.list)).filter((i) => !(i.level === 'warn' && /^계정 메일이 없는 학생/.test(i.text)));
+      // 'MS 계정이 없는 학생' 알림은 명단 엑셀용이라 뺀다(이 화면은 '새 계정' 칸이나 학번으로 주소를 정함)
+      const issues: INyIssue[] = r.issues.concat(checkStudents(r.list)).filter((i) => !(i.level === 'warn' && /^MS 계정이 없는 학생/.test(i.text)));
       // 줄 번호는 줄이지 않고 이어진 것은 '2~340'처럼 묶어 모두 보인다
       const ranges = (rs: number[]): string => {
         const out: string[] = [];
@@ -798,7 +799,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
           '로그인은 새 주소로만 됩니다. 옛 주소는 메일을 받는 별칭으로 남습니다.',
           '학생 OneDrive 주소가 바뀌어 예전에 공유한 링크·즐겨찾기가 끊깁니다. 반영에 몇 시간 걸릴 수 있어 방학 중(2월 말)에 하는 것이 좋습니다.',
           'OneNote 전자 필기장은 닫았다 다시 열어야 하고, OneDrive 동기화가 잠시 오류를 낼 수 있습니다.',
-          "권장 순서: 이 화면에서 학생 계정을 먼저 바꾸고, 그다음 '새 학년도 한 번에 바꾸기'로 명단을 바꿉니다(새 명단의 계정 칸은 새 주소로).",
+          "권장 순서: 이 화면에서 학생 계정을 먼저 바꾸고, 그다음 '새 학년도 한 번에 바꾸기'로 명단을 바꿉니다(새 명단의 MS 계정 칸은 새 주소로).",
           "학교 PC·태블릿의 Teams·Office 앱은 새 주소로 다시 로그인해야 하고, Authenticator 앱은 계정을 다시 등록해야 합니다. 결과 엑셀의 '학생 안내' 시트를 나눠 주세요.",
           "3월에 전입생·추가 입학생이 생기면 같은 화면에서 그 학생이 들어간 명단으로 다시 하면 됩니다(이미 된 학생은 '그대로')."
         ]}
@@ -896,7 +897,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       )}
       {rosterIsNew && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 8 } }}>
-          앱 명단이 이미 이 명단으로 바뀌어 있습니다(새 학년도 바꾸기를 먼저 한 경우). 앱 명단으로는 작년 학생을 찾지 않고, 학교 계정 주소(작년 학년도 앞자리)와 &apos;지난 학번·지난 계정&apos; 열로만 찾습니다.
+          앱 명단이 이미 이 명단으로 바뀌어 있습니다(새 학년도 바꾸기를 먼저 한 경우). 앱 명단으로는 작년 학생을 찾지 않고, MS 계정 주소(작년 학년도 앞자리)와 &apos;지난 학번·지난 계정&apos; 열로만 찾습니다.
         </MessageBar>
       )}
       {file && file.warns.length > 0 && (
@@ -1213,7 +1214,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
                   <th style={nowrap}>학번</th>
                   <th style={nowrap}>이름</th>
                   <th style={nowrap}>할 일</th>
-                  <th>계정(지금 → 새)</th>
+                  <th>MS 계정(지금 → 새)</th>
                   <th>설명·직접 고르기</th>
                 </tr>
               </thead>

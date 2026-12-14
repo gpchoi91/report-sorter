@@ -5,7 +5,10 @@ import { toArrayBuffer } from './graph';
 export interface IRollRow {
   id: string;
   name: string;
+  /** MS 계정 */
   email?: string;
+  /** 센스쿨 계정 아이디(없으면 비움) */
+  senAccount?: string;
 }
 
 let excelPromise: Promise<typeof ExcelJSType> | undefined;
@@ -25,7 +28,7 @@ function clsNum(id: string): { cls: string; num: string } {
 }
 
 /**
- * 명렬표·체크표 엑셀: '명렬표' 시트(순번·반·번호·이름 + 빈 체크 칸 + 비고, A4 한 장 너비로 인쇄)와 '계정' 시트.
+ * 명렬표·체크표 엑셀: '명렬표' 시트(순번·반·번호·이름 + 빈 체크 칸 + 비고, A4 한 장 너비로 인쇄)와 '계정' 시트(학번·이름·MS 계정, 센스쿨 계정이 있으면 그 열도).
  * checkCols = 빈 체크 칸 수(수행평가·제출 확인용)
  */
 export async function buildRollbook(title: string, rows: IRollRow[], checkCols: number = 10): Promise<ArrayBuffer> {
@@ -71,18 +74,21 @@ export async function buildRollbook(title: string, rows: IRollRow[], checkCols: 
   ws.views = [{ state: 'frozen', ySplit: 2 }];
   ws.pageSetup.printTitlesRow = '2:2';
 
+  const sen = rows.some((r) => !!r.senAccount);
   const acc = wb.addWorksheet('계정');
   acc.addTable({
     name: 'StudentAccounts',
     ref: 'A1',
     headerRow: true,
     style: { theme: 'TableStyleLight9', showRowStripes: true },
-    columns: [{ name: '학번' }, { name: '이름' }, { name: '계정' }],
-    rows: rows.map((r) => [r.id, r.name, r.email || ''])
+    // 센스쿨 계정은 한 학생이라도 있을 때만 열을 둔다(받기 전이면 열 없음)
+    columns: [{ name: '학번' }, { name: '이름' }, { name: 'MS 계정' }, ...(sen ? [{ name: '센스쿨 계정' }] : [])],
+    rows: rows.map((r) => [r.id, r.name, r.email || '', ...(sen ? [r.senAccount || ''] : [])])
   });
   acc.getColumn(1).width = 10;
   acc.getColumn(2).width = 12;
   acc.getColumn(3).width = 34;
+  if (sen) acc.getColumn(4).width = 20;
   wb.title = title;
   return toArrayBuffer((await wb.xlsx.writeBuffer()) as unknown as ArrayBufferView);
 }

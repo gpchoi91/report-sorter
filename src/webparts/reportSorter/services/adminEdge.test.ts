@@ -267,12 +267,12 @@ describe('admin 회귀: 관리자 목록 자기 삭제·0명·이메일 없음',
     expect(isAdmin(cfg, { settings: { admins: [{ name: '관', email: 'o@x' }] }, ...me('me@x') })).toBe(false);
   });
   it('이름만 항목과 내 표시 이름이 같으면 처음 화면 안내 대상(괄호 뗀 이름도 같게 봄), 관리자거나 이름이 다르면 아님', () => {
-    const s: IAppSettings = { admins: [{ name: '김영연' }, { name: 'a', email: 'a@x' }] };
+    const s: IAppSettings = { admins: [{ name: '김가상' }, { name: 'a', email: 'a@x' }] };
     const who = (mail: string, displayName: string): ReturnType<typeof me> => ({ me: { id: mail, mail, displayName, userPrincipalName: mail } });
-    expect(nameOnlyAdminMatch(cfg, { settings: s, ...who('k1@x', '김영연(국어)') })).toBe(true);
-    expect(nameOnlyAdminMatch(cfg, { settings: s, ...who('k2@x', '김영연') })).toBe(true);
+    expect(nameOnlyAdminMatch(cfg, { settings: s, ...who('k1@x', '김가상(국어)') })).toBe(true);
+    expect(nameOnlyAdminMatch(cfg, { settings: s, ...who('k2@x', '김가상') })).toBe(true);
     expect(nameOnlyAdminMatch(cfg, { settings: s, ...who('p@x', '박교무') })).toBe(false);
-    expect(nameOnlyAdminMatch(cfg, { settings: s, ...who('a@x', '김영연') })).toBe(false);
+    expect(nameOnlyAdminMatch(cfg, { settings: s, ...who('a@x', '김가상') })).toBe(false);
   });
   it('관리자 목록이 모두 이름만이라 아무도 인정되지 않으면 기본 관리자(feedbackEmail)가 관리자다(잠김 방지)', () => {
     const s: IAppSettings = { admins: [{ name: '이름만' }, { name: '또이름' }] };

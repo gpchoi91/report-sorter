@@ -2,7 +2,7 @@ import * as React from 'react';
 import { DefaultButton, IComboBox, IComboBoxOption, Link, MessageBar, MessageBarType, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { AppComboBox } from './Combo';
-import { IAppConfig, IAppData } from '../services/config';
+import { FILE_LABEL, IAppConfig, IAppData } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { shortName } from '../services/classify';
 import { clearScheduleCache, loadSchedule } from '../services/scheduleSource';
@@ -37,7 +37,7 @@ interface IProps {
 type Tab = 'teacher' | 'class' | 'free' | 'cover';
 
 /**
- * 이름 목록에서 같은 사람 찾기(완전히 같은 이름 먼저, 없으면 '최 기쁨(정보)'처럼 느슨하게).
+ * 이름 목록에서 같은 사람 찾기(완전히 같은 이름 먼저, 없으면 '최 가상(정보)'처럼 느슨하게).
  * 같은 이름 선생님(괄호만 다름)이 있으면 괄호까지 같아야 한다(공통 규칙)
  */
 function findName(names: string[], n: string): string | undefined {
@@ -82,7 +82,7 @@ export function ScheduleView(props: IProps): React.ReactElement {
     (async () => {
       const s = await loadSchedule(graph, config, data);
       if (!s.teacher && !s.cls) throw new Error('교사시간표·학급시간표 표를 찾지 못했습니다.');
-      // 시간표에 내 이름이 '최 기쁨(정보)'처럼 다르게 적혀 있어도 내 줄로(같은 이름 선생님이면 괄호까지, 모르면 고르지 않음)
+      // 시간표에 내 이름이 '최 가상(정보)'처럼 다르게 적혀 있어도 내 줄로(같은 이름 선생님이면 괄호까지, 모르면 고르지 않음)
       // 기본 이름만 적힌 같은 이름 줄은 두 분 모두에게 내 줄로 보인다(위에 안내). 누구인지 모르고 그런 줄도 없으면 이름 칸을 비운다
       const who = myTeacherName(data, s.teacher ? s.teacher.rows.map((r) => r.name) : []);
       const mv = myRowView(s.teacher, who);
@@ -105,7 +105,7 @@ export function ScheduleView(props: IProps): React.ReactElement {
       <MessageBar messageBarType={MessageBarType.error} isMultiline>
         시간표를 읽지 못했습니다: {err}
         <br />
-        관리자에게 시간표 파일 위치(⚙️ 관리 › 파일·연결)를 확인해 달라고 해 주세요. <Link onClick={reload}>다시 시도</Link>
+        관리자에게 {FILE_LABEL.schedule} 위치(⚙️ 관리 › 파일·연결)를 확인해 달라고 해 주세요. <Link onClick={reload}>다시 시도</Link>
       </MessageBar>
     );
   if (!sched)
@@ -139,7 +139,7 @@ export function ScheduleView(props: IProps): React.ReactElement {
           <p className={styles.muted}>
             {(sched.teacher || sched.cls)!.title.replace(/\s*—.*$/, '').replace(/교사시간표|학급시간표/, '시간표')}
             {' · '}
-            <Link onClick={reload} title="관리자가 시간표 파일을 바꿨으면 눌러 새로 읽습니다">
+            <Link onClick={reload} title={`관리자가 ${FILE_LABEL.schedule}를 바꿨으면 눌러 새로 읽습니다`}>
               다시 읽기
             </Link>
           </p>
@@ -158,7 +158,7 @@ export function ScheduleView(props: IProps): React.ReactElement {
       )}
       {sched.skipped && sched.skipped.length > 0 && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-          시간표 파일에 같은 종류의 시트가 더 있습니다({sched.skipped.join(', ')}). 지금은 앞쪽 시트(
+          {FILE_LABEL.schedule}에 같은 종류의 시트가 더 있습니다({sched.skipped.join(', ')}). 지금은 앞쪽 시트(
           {[sched.teacher && sched.teacher.sheet, sched.cls && sched.cls.sheet].filter((x) => !!x).join(', ')})를 보여 줍니다. 지난 학기 시트라면 관리자에게 알려 주세요.
         </MessageBar>
       )}

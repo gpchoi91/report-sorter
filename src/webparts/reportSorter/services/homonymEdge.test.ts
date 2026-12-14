@@ -37,29 +37,29 @@ const HOM = ['김영수(국어)', '김영수(수학)', '박철수'];
 describe('같은 이름 선생님: 공통 이름 비교', () => {
   it('같은 이름이 없으면 sameName은 sameTeacher와 똑같다(회귀 금지)', () => {
     const pairs: [string, string][] = [
-      ['김영연', '김영연'],
-      ['김영연', '김영'],
-      ['김영연', '김영연 선생님'],
-      ['김영연', '김영연(국어)'],
-      ['김영연(국어)', '김영연'],
-      ['김영연, 이진', '이진'],
-      ['김영연(국어)/박철수(수학)', '박철수'],
-      ['김영연(국어)/박철수(수학)', '김영연'],
-      ['김영연(국어)', '박철수(수학)'],
-      ['김영연 박철수', '박철수'],
+      ['김가상', '김가상'],
+      ['김가상', '김영'],
+      ['김가상', '김가상 선생님'],
+      ['김가상', '김가상(국어)'],
+      ['김가상(국어)', '김가상'],
+      ['김가상, 이진', '이진'],
+      ['김가상(국어)/박철수(수학)', '박철수'],
+      ['김가상(국어)/박철수(수학)', '김가상'],
+      ['김가상(국어)', '박철수(수학)'],
+      ['김가상 박철수', '박철수'],
       ['남궁 민수', '남궁 철'],
       ['박 철수', '박철수'],
       ['김영수(수학)', '김영수(국어)'],
-      ['김영연·박철수', '박철수'],
-      ['', '김영연'],
-      ['김영연', ''],
+      ['김가상·박철수', '박철수'],
+      ['', '김가상'],
+      ['김가상', ''],
       ['홍길동', '홍길동 영어']
     ];
     for (const [a, b] of pairs) {
       expect(sameName(a, b)).toBe(sameTeacher(a, b));
       expect(sameName(a, b, [])).toBe(sameTeacher(a, b));
       // 다른 사람의 같은 이름 묶음은 영향 없음
-      expect(sameName(a, b, ['최기쁨'])).toBe(sameTeacher(a, b));
+      expect(sameName(a, b, ['최나상'])).toBe(sameTeacher(a, b));
     }
     // 예전 가져오기 경로(timetable)도 같은 함수
     expect(ttSameTeacher).toBe(sameTeacher);
@@ -98,11 +98,11 @@ describe('같은 이름 선생님: 공통 이름 비교', () => {
   });
 
   it('findSameName: 같은 글자 먼저, 같은 이름 묶음이면 괄호까지', () => {
-    const list = ['김영수(국어)', '김영수(수학)', '최 기쁨(정보)'];
+    const list = ['김영수(국어)', '김영수(수학)', '최 나상(정보)'];
     const hom = homonymBases(list);
     expect(findSameName(list, '김영수(수학)', hom)).toBe('김영수(수학)');
     expect(findSameName(list, '김영수', hom)).toBeUndefined();
-    expect(findSameName(list, '최기쁨', hom)).toBe('최 기쁨(정보)');
+    expect(findSameName(list, '최나상', hom)).toBe('최 나상(정보)');
     // 같은 이름이 없으면 예전처럼 느슨하게
     expect(findSameName(['김영수(국어)'], '김영수', [])).toBe('김영수(국어)');
   });
@@ -253,14 +253,14 @@ describe('같은 이름 선생님: 시간표·당번·수업 편성', () => {
     rows: [
       { name: '김영수(국어)', slots: [] },
       { name: '김영수(수학)', slots: [] },
-      { name: '최 기쁨(정보)', slots: [] }
+      { name: '최 나상(정보)', slots: [] }
     ]
   };
 
   it('myRow: 괄호까지 같은 줄, 기본 이름만이면 줄 없음, 같은 이름 없으면 예전처럼', () => {
     expect(myRow(grid, '김영수(수학)')!.name).toBe('김영수(수학)');
     expect(myRow(grid, '김영수')).toBeUndefined();
-    expect(myRow(grid, '최기쁨')!.name).toBe('최 기쁨(정보)');
+    expect(myRow(grid, '최나상')!.name).toBe('최 나상(정보)');
     expect(myRow({ ...grid, rows: [{ name: '김영수(국어)', slots: [] }] }, '김영수')!.name).toBe('김영수(국어)');
   });
 
@@ -286,14 +286,14 @@ describe('같은 이름 선생님: 시간표·당번·수업 편성', () => {
     const cells = [
       { date: '2026-12-10', name: '김영수(국어)' },
       { date: '2026-12-11', name: '김영수' },
-      { date: '2026-12-11', name: '최기쁨' }
+      { date: '2026-12-11', name: '최나상' }
     ];
-    const c = dutyCounts(cells, ['김영수(국어)', '김영수(수학)', '최기쁨(정보)'], { from: '2026-12-01', to: '2026-12-31' });
+    const c = dutyCounts(cells, ['김영수(국어)', '김영수(수학)', '최나상(정보)'], { from: '2026-12-01', to: '2026-12-31' });
     const by = (n: string): number => (c.find((x) => x.name === n) || { year: -1 }).year;
     expect(by('김영수(국어)')).toBe(1);
     expect(by('김영수(수학)')).toBe(0);
     expect(by('김영수')).toBe(1);
-    expect(by('최기쁨(정보)')).toBe(1);
+    expect(by('최나상(정보)')).toBe(1);
   });
 
   it('순번 이어 가기: 같은 이름 선생님은 괄호까지 같은 분 다음부터', () => {
@@ -357,7 +357,7 @@ describe('1회차 X팀: 이름 칸 나누기·전각 괄호(C 낮음)', () => {
     expect(splitNameCell('김영수(국어) 선생님')).toEqual(['김영수(국어)']);
     expect(splitNameCell('김영수 (국어)')).toEqual(['김영수(국어)']);
     // 예전 나누기는 그대로
-    expect(splitNameCell('김영연, 이진/박철수·최기쁨')).toEqual(['김영연', '이진', '박철수', '최기쁨']);
+    expect(splitNameCell('김가상, 이진/박철수·최나상')).toEqual(['김가상', '이진', '박철수', '최나상']);
     const hom = homonymBases(['김영수(국어)', '김영수（수학）']);
     expect(hom).toEqual(['김영수']);
     expect(sameName('김영수(국어) 박철수(수학)', '박철수', hom)).toBe(true);
@@ -769,7 +769,7 @@ describe('2회차 X팀: 학적 알림·보고서 올리기 알림·이름 칸 �
   });
   it('이름 칸 나누기: 괄호 앞 낱말이 여럿(3글자 이상)이면 나누고, 괄호 없는 여러 낱말은 낱말마다만', () => {
     expect(splitNameCell('김영수 박철수(수학)')).toEqual(['김영수', '박철수(수학)']);
-    expect(splitNameCell('김영연 박철수')).toEqual(['김영연', '박철수']);
+    expect(splitNameCell('김가상 박철수')).toEqual(['김가상', '박철수']);
     expect(splitNameCell('김영수 (국어)')).toEqual(['김영수(국어)']);
   });
   it('보고서 올리기 담임 알림: 내 반(두 반 담임)은 보내지 않고, 이메일 없는 괄호 줄은 연결표로, 같은 이름이라 모르면 보내지 않음(I4·C 낮음)', async () => {

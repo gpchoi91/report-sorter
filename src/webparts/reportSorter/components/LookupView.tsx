@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { DefaultButton, IconButton, MessageBar, MessageBarType, SearchBox } from '@fluentui/react';
+import { accountCell, courseListHead, msCopyDone, senCopy, showSenColumn } from '../services/accountCells';
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph } from '../services/graph';
@@ -22,6 +23,7 @@ import { copyText, useCopyFallback } from './Confirm';
 import { IRollRow, buildRollbook } from '../services/rollbook';
 import { XLSX_TYPE, safeFileName, saveBlob } from '../services/download';
 import { GridTab, OverviewTab, StatusTab } from './LookupOverview';
+import { PhotoCell, PhotoContext, StudentAvatar, usePhotoColumn, usePhotoCtx } from './StudentPhoto';
 
 /** 명렬표 엑셀 내려받기 단추 */
 function RollbookButton(props: { title: string; rows: IRollRow[] }): React.ReactElement {
@@ -121,6 +123,8 @@ export function LookupView(props: IProps): React.ReactElement {
   const [tab, setTab] = React.useState<Tab>(firstTab);
   const [msg, setMsg] = React.useState<string | undefined>();
   const [showCopy, copyEl] = useCopyFallback();
+  // 학생 사진(학생 찾기 카드·수업 명단). 사진이 하나도 없으면 undefined라 화면에 아무것도 생기지 않는다
+  const photo = usePhotoCtx(props.graph, data);
 
   // 학생 찾기
   const [query, setQuery] = React.useState('');
@@ -146,7 +150,7 @@ export function LookupView(props: IProps): React.ReactElement {
       <MessageBar messageBarType={MessageBarType.error} isMultiline>
         수업·분반 정보를 읽지 못했습니다: {data.timetableError || '알 수 없는 오류'}
         <br />
-        명단 엑셀의 &apos;이동반 편성(입력)&apos; 시트와 숨김 시트 &apos;학생편성현황(…)&apos;이 있는지 관리자에게 확인해 주세요.
+        선생님 통합 자료의 &apos;담당 수업&apos; 시트와 학생 통합 자료의 &apos;수강&apos; 시트가 있는지 관리자에게 확인해 주세요.
       </MessageBar>
     );
   }
@@ -178,6 +182,7 @@ export function LookupView(props: IProps): React.ReactElement {
   const title = `${tt.year ? `${tt.year}학년도 ` : ''}${tt.semester ? `${tt.semester}학기` : ''}`.trim();
 
   return (
+    <PhotoContext.Provider value={photo}>
     <div>
       <div className={styles.lookupHead}>
         <div>
@@ -286,6 +291,7 @@ export function LookupView(props: IProps): React.ReactElement {
       </div>
       {copyEl}
     </div>
+    </PhotoContext.Provider>
   );
 }
 
@@ -358,7 +364,7 @@ function StudentTab(props: {
           <p>학번이나 이름을 넣어 보세요.</p>
         </div>
       )}
-      {sel && <StudentCard data={data} s={sel} openCourse={props.openCourse} openClass={props.openClass} copy={props.copy} />}
+      {sel && <StudentCard key={sel.id} data={data} s={sel} openCourse={props.openCourse} openClass={props.openClass} copy={props.copy} />}
     </>
   );
 }
@@ -376,7 +382,9 @@ function StudentCard(props: {
   return (
     <div className={styles.personCard}>
       <div className={styles.personHead}>
-        <div className={styles.personAvatar}>{s.name.slice(-2)}</div>
+        <StudentAvatar key={s.id} id={s.id} name={s.name}>
+          <div className={styles.personAvatar}>{s.name.slice(-2)}</div>
+        </StudentAvatar>
         <div className={styles.personMain}>
           <div className={styles.personName}>
             {s.name} <span className={styles.muted}>{s.id}</span>
@@ -390,19 +398,31 @@ function StudentCard(props: {
           <div className={styles.personSub}>
             {s.email ? (
               <>
-                {s.email}
+                <span className={styles.muted}>MS 계정</span> {s.email}
                 <IconButton
                   iconProps={{ iconName: 'Copy' }}
-                  title="계정 복사"
-                  ariaLabel="계정 복사"
+                  title="MS 계정 복사"
+                  ariaLabel="MS 계정 복사"
                   className={styles.tinyBtn}
-                  onClick={() => props.copy('학생 계정', s.email!, `${s.name} 학생 계정을 복사했습니다.`)}
+                  onClick={() => props.copy('학생 MS 계정', s.email!, `${s.name} 학생 MS 계정을 복사했습니다.`)}
                 />
               </>
             ) : (
-              <span className={styles.muted}>계정 명단에 없는 학생입니다.</span>
+              <span className={styles.muted}>학생 명단에 MS 계정이 없습니다.</span>
             )}
           </div>
+          {s.senAccount && (
+            <div className={styles.personSub}>
+              <span className={styles.muted}>센스쿨 계정</span> {s.senAccount}
+              <IconButton
+                iconProps={{ iconName: 'Copy' }}
+                title="센스쿨 계정 복사"
+                ariaLabel="센스쿨 계정 복사"
+                className={styles.tinyBtn}
+                onClick={() => props.copy('학생 센스쿨 계정', s.senAccount!, `${s.name} 학생 센스쿨 계정을 복사했습니다.`)}
+              />
+            </div>
+          )}
         </div>
         <div className={styles.personStat}>
           <b>{s.courses.length}</b>개 수업
@@ -524,7 +544,7 @@ function ClassTab(props: {
           value={props.view}
           onChange={props.setView}
         />
-        <RollbookButton title={`${grade}학년 ${cls}반 명렬표`} rows={students.map((s) => ({ id: s.id, name: s.name, email: s.email }))} />
+        <RollbookButton title={`${grade}학년 ${cls}반 명렬표`} rows={students.map((s) => ({ id: s.id, name: s.name, email: s.email, senAccount: s.senAccount }))} />
       </div>
 
       {students.length === 0 && <p className={styles.muted}>이 반의 학생 정보가 없습니다.</p>}
@@ -740,6 +760,11 @@ function CourseDetail(props: {
 }): React.ReactElement {
   const { c } = props;
   const emails = c.students.filter((s) => s.email).map((s) => s.email!);
+  // 센스쿨 계정: 한 학생이라도 있을 때만 열과 복사 단추를 둔다
+  const anySen = showSenColumn(c.students);
+  const senCp = senCopy(c.students);
+  // 사진 칸도 한 학생이라도 사진이 있을 때만(이름 앞). 수강 시트 학번은 학년도가 어긋날 수 있어 학번·이름이 학생 시트와 같은 학생만 센다
+  const anyPhoto = usePhotoColumn(c.students);
   const byClass: { [cls: number]: number } = {};
   c.students.forEach((s) => (byClass[s.cls] = (byClass[s.cls] || 0) + 1));
   const name = `${c.subject} (${courseLabel(c)})`;
@@ -771,21 +796,20 @@ function CourseDetail(props: {
               )
             }
           />
-          <RollbookButton title={`${c.subject} ${courseLabel(c)} 명렬표`} rows={c.students.map((s) => ({ id: s.id, name: s.name, email: s.email }))} />
+          <RollbookButton title={`${c.subject} ${courseLabel(c)} 명렬표`} rows={c.students.map((s) => ({ id: s.id, name: s.name, email: s.email, senAccount: s.senAccount }))} />
           <DefaultButton
             iconProps={{ iconName: 'Mail' }}
-            text="계정 복사"
+            text="MS 계정 복사"
             disabled={!emails.length}
             onClick={() =>
               props.copy(
-                `${name} 계정`,
+                `${name} MS 계정`,
                 emails.join('; '),
-                `${emails.length}명 계정을 복사했습니다. Teams·Outlook 받는 사람 칸에 붙여 넣을 수 있습니다.${
-                  emails.length < c.students.length ? ` (계정 없는 학생 ${c.students.length - emails.length}명 제외)` : ''
-                }`
+                msCopyDone(emails.length, c.students.length - emails.length)
               )
             }
           />
+          {senCp && <DefaultButton iconProps={{ iconName: 'Copy' }} text="센스쿨 계정 복사" onClick={() => props.copy(`${name} 센스쿨 계정`, senCp.text, senCp.done)} />}
         </div>
       </div>
       <div className={styles.classMix}>
@@ -804,10 +828,9 @@ function CourseDetail(props: {
         <table className={styles.table}>
           <thead>
             <tr>
-              <th>#</th>
-              <th>학번</th>
-              <th>이름</th>
-              <th>계정</th>
+              {courseListHead(c.students, anyPhoto).map((h) => (
+                <th key={h}>{h}</th>
+              ))}
             </tr>
           </thead>
           <tbody>
@@ -815,12 +838,14 @@ function CourseDetail(props: {
               <tr key={s.id}>
                 <td className={styles.muted}>{i + 1}</td>
                 <td>{s.id}</td>
+                {anyPhoto && <PhotoCell id={s.id} name={s.name} />}
                 <td>
                   <button type="button" className={styles.linkBtn} onClick={() => props.openStudent(s)}>
                     {s.name}
                   </button>
                 </td>
-                <td className={styles.muted}>{s.email || '—'}</td>
+                <td className={styles.muted}>{accountCell(s.email)}</td>
+                {anySen && <td className={styles.muted}>{accountCell(s.senAccount)}</td>}
               </tr>
             ))}
           </tbody>

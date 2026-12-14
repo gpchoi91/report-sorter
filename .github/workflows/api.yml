@@ -4,6 +4,9 @@ name: API 서버(피클 연결)
 #  - PR·푸시: 시험과 빌드만 한다.
 #  - 배포: Actions › 'API 서버(피클 연결)' › Run workflow 로만(사람이 눌러야 올라감).
 #    mode=test 면 함수 앱이 테스트 환경((테스트) 폴더·나에게 보내기)으로, production 이면 운영으로 돈다.
+#    함수 앱은 하나뿐이라 test 로 올리면 운영 앱의 API도 테스트 환경이 된다. 그래서 확인 칸에 test 를 적어야만 올라간다.
+#    운영 중 API 시험은 내 컴퓨터에서 RS_APP_ENV=test 로 돌린다(api/README.md).
+#  - production 은 deploy/production-version 에 적힌 커밋(웹 운영 버전과 같은 커밋)으로 빌드한다(pages.yml과 같은 방식).
 # 함수 앱 로그인은 OIDC(비밀번호 없음). 저장소 비밀값 AZURE_CLIENT_ID · AZURE_TENANT_ID · AZURE_SUBSCRIPTION_ID 필요(api/README.md).
 
 on:
@@ -19,6 +22,10 @@ on:
         type: choice
         options: [test, production]
         default: test
+      confirm:
+        description: '확인: 고른 환경 이름을 그대로 적으세요(test 또는 production). test 는 운영 앱 API까지 테스트 환경으로 바꿉니다'
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -34,6 +41,32 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: 확인 칸 보기(손으로 올릴 때만)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          MODE: ${{ inputs.mode }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "$CONFIRM" != "$MODE" ]; then
+            echo "::error::확인 칸에 '$MODE'를 그대로 적어야 올라갑니다(지금: '$CONFIRM')"
+            exit 1
+          fi
+      - name: 운영 버전 커밋으로 바꾸기(production 만)
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'production'
+        run: |
+          read -r ver sha < deploy/production-version
+          git cat-file -e "$sha^{commit}" 2>/dev/null || { echo "::error::운영 버전 커밋 '$sha'를 찾을 수 없습니다"; exit 1; }
+          git checkout --detach "$sha"
+          echo "운영 API: $ver ($sha)"
+          echo "### API 운영 배포: $ver (\`$sha\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "웹 운영 버전(deploy/production-version)과 같은 커밋으로 빌드했습니다." >> "$GITHUB_STEP_SUMMARY"
+      - name: 테스트 배포 표시(test 만)
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'test'
+        run: |
+          echo "### API 테스트 배포: $(git rev-parse --short HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          echo "함수 앱이 하나라 운영 앱 API도 테스트 환경으로 바뀝니다. 끝나면 production 으로 다시 올리세요." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-node@v4
         with:
           node-version: 22

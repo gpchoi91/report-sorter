@@ -3,7 +3,7 @@ import { DAYS, IScheduleGrid } from './schedule';
 import { holidayTableCovers, offDayOf } from './holidays';
 
 /**
- * 수업 변경 안내: 김태완 선생님이 보내는 두 가지 엑셀을 읽어 '누가 언제 무엇이 바뀌는지'로 바꾼다.
+ * 수업 변경 안내: 김나상 선생님이 보내는 두 가지 엑셀을 읽어 '누가 언제 무엇이 바뀌는지'로 바꾼다.
  *  ① 보강수업 현황: 'OOOT 보강수업 현황' / 날짜(11.16) · 교시 · 학반(102) · 보강수업선생님
  *  ② 수업변경: '교사시간표' 시트에 바뀐 선생님의 그 주 시간표(이름 | 월(30) 화(1) …, 칸 '105\n국어')
  *     → 학기 시간표와 비교해 달라진 칸만 뽑는다
@@ -717,7 +717,7 @@ export function parseClassSummary(text: string): number[] {
 /** 줄 출처의 종류(3회차 I1·C6·C7): 보강표에서 온 줄 / 수업변경 시간표에서 온 줄 */
 export type SourceKind = '보강' | '변경';
 
-/** 출처 키(날짜 없이) '보강|임지예'·'변경|김곤선' */
+/** 출처 키(날짜 없이) '보강|임다상'·'변경|김라상' */
 export const sourceKey = (kind: SourceKind, name: string): string => `${kind}|${name.trim()}`;
 
 /**

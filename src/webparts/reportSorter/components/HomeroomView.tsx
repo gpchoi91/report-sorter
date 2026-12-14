@@ -175,8 +175,8 @@ export function HomeroomView({ data, graph, config, embedded }: IProps): React.R
     if (deniedEl) return deniedEl;
     return (
       <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-        담임 명단에서 {data.me.displayName} 선생님({data.me.mail || data.me.userPrincipalName})을 찾지 못했습니다. 담임
-        명단 엑셀의 &apos;담임 이메일&apos;을 확인해 달라고 관리자에게 알려 주세요.
+        담임 명단에서 {data.me.displayName} 선생님({data.me.mail || data.me.userPrincipalName})을 찾지 못했습니다. 학생
+        통합 자료 &apos;반·담임&apos; 시트의 &apos;담임 이메일&apos;을 확인해 달라고 관리자에게 알려 주세요.
       </MessageBar>
     );
   }

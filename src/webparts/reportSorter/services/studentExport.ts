@@ -1,20 +1,20 @@
-import { IHomeroom, IStudent, currentSchoolYear } from './classify';
+import { IHomeroom, IStudent } from './classify';
 import { IAppConfig, IAppData, fileLink } from './config';
 import { EnrollmentStore, isNoYearSheet } from './enrollment';
 import { Graph, friendlyError } from './graph';
-import { IClubRow, IEnrollMove, IStudentDetail, applyEnrollment, isActive, mergeClassStudents, rosterYearOf, studentLines } from './myClass';
+import { IClubRow, IEnrollMove, IStudentDetail, applyEnrollment, isActive, mergeClassStudents, studentLines } from './myClass';
 import { readClubs, readDetail, textWorkbook } from './myClassStore';
-import { historyOf } from './newYearApply';
+import { rosterYearFor, studentClubRoster } from './clubRoster';
 import { COMMON_BLOCK, ITimetable } from './timetable';
 
 /**
  * 수업·분반 조회 › 전체 재학생 정보 엑셀(1.74.0 사용자 요청).
- * 학교 명단(학생·계정·담임) + 반별 학생 상세(생년월일·전화) + 동아리 + 수강 과목을 한 줄에 모은다.
+ * 학교 명단(학생·MS 계정·센스쿨 계정·담임) + 반별 학생 상세(생년월일·전화) + 동아리 + 수강 과목을 한 줄에 모은다.
  * 학적변동(전출·자퇴 등)으로 빠진 학생, 들어올 예정인 학생은 넣지 않는다(우리 반 화면과 같은 규칙).
  * 담임이 적은 비고·상담 기록은 넣지 않는다(민감할 수 있음).
  */
-export const EXPORT_HEADERS = ['학번', '학년', '반', '번호', '이름', '담임', '학생 계정', '생년월일', '학생 전화', '보호자 전화', '동아리', '동아리 지도 교사', '선택 과목(선생님)', '학적'];
-export const EXPORT_WIDTHS = [8, 6, 6, 6, 10, 12, 28, 13, 15, 15, 14, 16, 60, 16];
+export const EXPORT_HEADERS = ['학번', '학년', '반', '번호', '이름', '담임', 'MS 계정', '센스쿨 계정', '생년월일', '학생 전화', '보호자 전화', '동아리', '동아리 지도 교사', '선택 과목(선생님)', '학적'];
+export const EXPORT_WIDTHS = [8, 6, 6, 6, 10, 12, 28, 16, 13, 15, 15, 14, 16, 60, 16];
 
 export interface IExportInput {
   students: IStudent[];
@@ -63,6 +63,7 @@ export function buildExportRows(o: IExportInput): string[][] {
         s.name,
         hrs.join(', '),
         s.email || '',
+        s.senAccount || '',
         s.birth || '',
         s.phone || '',
         s.parentPhone || '',
@@ -86,7 +87,7 @@ export interface IExportResult {
 
 /** 모든 반 상세·동아리·학적변동을 읽어 엑셀로 만든다 */
 export async function buildStudentExport(graph: Graph, config: IAppConfig, data: IAppData, now: Date = new Date()): Promise<IExportResult> {
-  const ry = rosterYearOf(historyOf(data.settings), currentSchoolYear(now), now);
+  const ry = rosterYearFor(data, now);
   const year = ry.year;
   const notes: string[] = [];
   const classes = exportClasses(data.students, data.homerooms);
@@ -116,7 +117,7 @@ export async function buildStudentExport(graph: Graph, config: IAppConfig, data:
 
   let clubs: IClubRow[] | undefined;
   try {
-    const r = await readClubs(graph, data.settingsLoc, year);
+    const r = await readClubs(graph, data.settingsLoc, year, studentClubRoster(graph, config, data), { applyPending: 'try' });
     clubs = r ? r.list : [];
     if (!r) notes.push('학생 동아리 편성이 아직 없어 동아리 칸은 비어 있습니다.');
   } catch (e) {

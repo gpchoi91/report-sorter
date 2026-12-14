@@ -5,10 +5,12 @@ import { findRemindList, openRemindList } from '../services/remindList';
 import { ensureRemindColumns } from '../services/dutyRemind';
 import { isStatus } from '../services/graph';
 import styles from './ReportSorter.module.scss';
-import { IAppConfig, IAppData, configuredFileUrl } from '../services/config';
+import { DATA_FOLDER, FILE_LABEL, IAppConfig, IAppData, configSheet, configuredFileUrl } from '../services/config';
 import { Graph } from '../services/graph';
 import { BACKUP_FOLDER } from '../services/processor';
 import { HOMONYM_GUIDE } from '../services/names';
+import { GRAPH_RUNBOOK_VERSION } from '../services/graphRunbook';
+import { PHOTO_FOLDER } from '../services/studentPhotos';
 
 interface IProps {
   data: IAppData;
@@ -16,7 +18,7 @@ interface IProps {
   config: IAppConfig;
 }
 
-/** 관리 › 파일·연결 탭 아래 도움말: 명단 엑셀 모양, 저장 위치, 새 학년도 할 일, 설정과 소스 */
+/** 관리 › 파일·연결 탭 아래 도움말: 통합 자료 두 파일 모양, 저장 위치, 새 학년도 할 일, 설정과 소스 */
 export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElement {
   const [roster, setRoster] = React.useState<string | undefined>();
   const [schedFile, setSchedFile] = React.useState<string | undefined>();
@@ -25,38 +27,39 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
     configuredFileUrl(graph, config, data, 'schedule').then(setSchedFile).catch(() => undefined);
   }, [graph, config, data.rosterDriveId, data.settings.files]);
   const noEmail = data.homerooms.filter((h) => !h.teacherEmail);
-  const fileName = '학생·담임 명단 엑셀';
   const folder = data.settings.files && data.settings.files.roster ? '관리에서 정한 공유 링크' : config.rosterFilePath.split('/').slice(0, -1).join(' › ');
+  const open = (url: string | undefined): React.ReactNode =>
+    url ? (
+      <Link href={url} target="_blank">
+        (파일 열기)
+      </Link>
+    ) : (
+      <span className={styles.muted}>(링크를 찾는 중…)</span>
+    );
   return (
     <details className={styles.admin}>
-      <summary>📖 명단·시간표 엑셀 모양과 새 학년도 할 일</summary>
+      <summary>📖 통합 자료 두 파일 모양과 새 학년도 할 일</summary>
       <div className={styles.adminBody}>
-        <h4>1. 학생·담임 명단은 이 엑셀 하나에서 읽습니다</h4>
+        <h4>1. 앱은 통합 자료 두 파일만 읽고 씁니다</h4>
         <p>
-          <b>{fileName}</b>{' '}
-          {roster ? (
-            <Link href={roster} target="_blank">
-              (파일 열기)
-            </Link>
-          ) : (
-            <span className={styles.muted}>(링크를 찾는 중…)</span>
-          )}
+          <b>{FILE_LABEL.roster}</b> {open(roster)} · <b>{FILE_LABEL.schedule}</b> {open(schedFile)}
           <br />
           <span className={styles.muted}>위치: {folder}</span>
         </p>
         <ul>
           <li>
-            <b>&apos;{config.homeroomSheet}&apos; 시트</b>: 열 이름 <code>학년 · 반 · 담임 · 담임 이메일</code>. 담임이 바뀌면 이 시트를 고칩니다. 앱은
+            <b>{FILE_LABEL.roster} &apos;{configSheet(config, 'homeroom')}&apos; 시트</b>: 열 이름 <code>학년 · 반 · 담임 · 담임 이메일</code>. 담임이 바뀌면 이 시트를 고칩니다. 앱은
             &apos;담임 이메일&apos;로 담임을 찾고, 비어 있으면 이름으로 찾습니다.
           </li>
           <li>
-            <b>&apos;{config.studentSheet}&apos; 시트(숨김)</b>: 열 이름 <code>학년 · 반 · 번호 · 이름 · 계정</code>. 전체 학생 명단입니다. 엑셀에서
-            시트 탭을 오른쪽 클릭 › &apos;숨기기 취소&apos;로 열어 고친 뒤 다시 숨기면 됩니다.
+            <b>{FILE_LABEL.roster} &apos;{configSheet(config, 'student')}&apos; 시트</b>: 열 이름 <code>학번 · 학년 · 반 · 번호 · 이름 · MS 계정 · 센스쿨 계정 · 동아리 · 비고</code>. 전체 학생
+            명단입니다. 학번은 글자로 적고, MS 계정·센스쿨 계정·동아리는 비워 두어도 됩니다(계정이 아직 없는 전입생, 동아리를 정하기 전). 한 학생이 두 동아리면 쉼표로 잇습니다.
+            {(data.rosterWarnings || []).length > 0 && <div className={styles.badText}>이 파일에 알릴 것이 있습니다(이 화면 맨 위 노란 막대).</div>}
           </li>
           <li>
-            <b>수업·분반 조회</b>는 &apos;{config.courseSheet}&apos; 시트(열 <code>학년 · 블록 · 이동반 · 과목명 · 교사 · 개설강의실 · 개설과목</code>)와
-            숨김 시트 &apos;{config.enrollSheetPrefix}…)&apos;(나이스 학생편성현황: <code>반 · 번호 · 성명 · 개설과목(학점) · 개설강의실</code>)를 읽어
-            앱에서 계산합니다. 분반 명단·학생별 시간표 같은 수식 시트는 읽지 않으므로 마음대로 고쳐도 됩니다. 학기가 바뀌면 두 시트만 새로 채우면 됩니다.
+            <b>수업·분반 조회</b>는 {FILE_LABEL.schedule}의 &apos;{configSheet(config, 'course')}&apos; 시트(열 <code>학년 · 블록 · 이동반 · 과목명 · 교사 · 개설강의실 · 개설과목</code>)와
+            {FILE_LABEL.roster}의 &apos;{configSheet(config, 'enroll')}&apos; 시트(나이스 학생편성현황 모양: <code>반 · 번호 · 성명 · 개설과목(학점) · 개설강의실</code>)를 읽어
+            앱에서 계산합니다. 개설강의실이 빈 줄은 건너뜁니다. 학기가 바뀌면 두 시트만 새로 채우면 됩니다.
             {data.timetable &&
               ` (지금: 수업 ${data.timetable.courses.length}개, 학생 ${data.timetable.students.length}명${
                 data.timetable.unmatchedRows ? `, 편성표에 없는 수업 줄 ${data.timetable.unmatchedRows}개` : ''
@@ -64,22 +67,14 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
             {data.timetableError && <span className={styles.badText}> 읽기 오류: {data.timetableError}</span>}
           </li>
           <li>
-            <b>시간표 확인</b>은 시간표 엑셀{' '}
-            {schedFile ? (
-              <Link href={schedFile} target="_blank">
-                (파일 열기)
-              </Link>
-            ) : (
-              <span className={styles.muted}>(링크를 찾는 중…)</span>
-            )}
-            에서 첫 칸이 &apos;교사&apos;·&apos;학급&apos;인 격자
-            (요일 줄 + 교시 줄) 시트를 읽습니다. 학기가 바뀌면 같은 모양으로 내용만 바꾸면 됩니다.
+            <b>시간표 확인</b>은 {FILE_LABEL.schedule}에서 첫 칸이 &apos;교사&apos;·&apos;학급&apos;인 격자(요일 줄 + 교시 줄) 시트(&apos;교사 시간표&apos;·&apos;학급 시간표&apos;)를
+            읽습니다. 새 시간표를 올리면 이 두 시트만 바뀌고 선생님·담당 수업·시정표 같은 다른 시트는 그대로입니다.
           </li>
           <li>
             <b>선생님께 채팅 보내기</b>는 &apos;선생님 명단&apos; 탭에서 정한 그룹 구성원을 보여 주며, Entra 계정의 부서(department)로 묶고, 직함(jobTitle)에 &apos;부장&apos;이 들어간 선생님을 부장 묶음에 넣습니다.
           </li>
           <li>
-            {HOMONYM_GUIDE} 괄호 이름마다 담임 명단 이메일이 없으면 &apos;같은 이름 선생님&apos; 탭에서 계정을 연결합니다.
+            {HOMONYM_GUIDE} 괄호 이름마다 반·담임 시트의 담임 이메일이 없으면 &apos;같은 이름 선생님&apos; 탭에서 계정을 연결합니다.
           </li>
           <li>열 이름(첫 줄)은 바꾸지 마세요. 줄 순서나 다른 열은 자유롭게 바꿔도 됩니다. 고치면 앱을 새로 고침할 때 바로 반영됩니다.</li>
         </ul>
@@ -102,9 +97,27 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
         <h4>3. 새 학년도에 할 일</h4>
         <ol>
           <li>
-            <b>새 학년도 바꾸기</b> 탭에 새 담임 명단·학생 명단·수업 자료(이동반 편성, 나이스 학생편성현황)·시간표·동아리 목록·학생 동아리 편성 엑셀을 올리면, 검사와 미리 보기를 거쳐 위 시트들과 시간표 엑셀을 한 번에 바꿉니다. 바꾸기 전 파일은 같은 폴더의 &apos;보관&apos; 폴더에 남고 되돌릴 수 있습니다.
+            <b>새 학년도 바꾸기</b> 탭에 새 반·담임·학생·수업 자료(담당 수업, 나이스 학생편성현황)·시간표·동아리 목록·학생 동아리 편성 엑셀을 올리면, 검사와 미리 보기를 거쳐 두 통합 자료의 위 시트들을 한 번에 바꿉니다. 바꾸기 전 파일은 같은 폴더의 &apos;보관&apos; 폴더에 남고 되돌릴 수 있습니다.
           </li>
-          <li>손으로 고칠 때는 &apos;{config.homeroomSheet}&apos;·숨김 시트 &apos;{config.studentSheet}&apos;·&apos;{config.courseSheet}&apos;·&apos;{config.enrollSheetPrefix}…)&apos; 시트를 고칩니다.</li>
+          <li>
+            2월에는 두 통합 자료에 들어갈 자료(학생 통합 자료: 반·담임·학생·수강, 선생님 통합 자료: 담당 수업·교사 시간표·학급 시간표)를 새 학년도 바꾸기에 함께 올립니다. &apos;{configSheet(config, 'student')}&apos; 시트 열은 학번·학년·반·번호·이름·MS 계정·센스쿨 계정·동아리·비고입니다(MS 계정은 학년도 뒤 두 자리_지금 학번@daejin.sen.hs.kr 형식이고 학년 전환 때 바뀝니다. 센스쿨 계정은 받기 전이면 비워 둡니다. 비워 올리면 지금 시트에 있던 값을 &apos;지난 학번&apos;·&apos;지난 계정&apos; 열, 똑같은 MS 계정, 이름과 지난 학년(한 명뿐일 때) 순서로 같은 학생을 찾아 이어받고, 확실하지 않으면 비웁니다. 미리 보기의 &apos;비워짐&apos; 수를 확인하고 비워진 학생은 3월에 채웁니다. 아이디만 적고 비밀번호는 적지 않습니다). 학생 빈 양식의 &apos;지난 학번&apos;·&apos;지난 계정&apos; 열은 새 학년도로 바꿀 때만 씁니다. 지난해 학번이나 MS 계정을 적으면 센스쿨 계정을 정확히 이어받습니다. 모두 비워 두면 이름과 지난 학년으로 찾고, 한 명이라도 적으면 빈 학생은 새로 온 학생으로 봅니다. 두 열은 통합 자료에 저장되지 않습니다.
+          </li>
+          <li>
+            3월에 학생들의 센스쿨 계정을 받으면 새 학년도 명단을 바꾼 뒤 학번·센스쿨 계정 두 칸만 있는 엑셀을 관리 › 학기 중 다시 올리기에 올립니다. 그 칸만 채워지고 빈 칸은 지금 값을 그대로 둡니다.
+          </li>
+          <li>
+            3월에는 동아리를 M365 간편 관리센터 › 계정 바꾸기의 &apos;동아리 넣기·빼기·바꾸기&apos;나 관리 › 학기 중 다시 올리기로 넣습니다(우리 반 화면에서는 넣지 않습니다). 학생 줄이 아직 없는 학생의 동아리는 대기에 두었다가 그 학생 줄이 생기면 넣습니다.
+          </li>
+          <li>
+            학생 사진을 쓰는 학교는 새 학년도 명단으로 바꾼 뒤 앱 설정 폴더의 &apos;{PHOTO_FOLDER}&apos; 안에 새 학년도 폴더(예: 2027)를 만들고 사진을 &apos;학번_이름.jpg&apos; 또는 &apos;학번.jpg&apos; 이름(새 학년도 학번, 예: 10101_홍길동.jpg 또는 10101.jpg)으로 끌어다 놓아 올립니다(테스트 주소는 &apos;{PHOTO_FOLDER}(테스트)&apos;). 학번과 이름 사이는 밑줄(_)로 잇습니다(띄어쓰기나 &apos;-&apos;로 이은 파일은 읽지 않음). 사진이 다른 학생에게 붙지 않도록 &apos;학번_이름.jpg&apos;로 올리기를 권합니다. 이름을 붙인 사진은 학생 시트의 이름과 같을 때만 보이고(이름 속 띄어쓰기는 상관없음), 같은 학번에 &apos;학번_이름.jpg&apos;가 하나라도 있으면 그 학번의 &apos;학번.jpg&apos;는 쓰지 않습니다. 그래서 파일 속 이름이 학생 시트와 다르면(오타·개명) 그 학생은 빈 칸으로 보이니 파일 이름을 고칩니다. 학기 중에는 전출생 사진은 바로 지우고, 반·학번이 바뀐 학생 사진은 새 학번으로 이름을 바꾸고, 전입생 사진은 &apos;학번_이름.jpg&apos;로 새로 올립니다. 학생이 개명하면 학생 시트 이름이 바뀔 때 사진 파일 이름도 같은 새 이름으로 바꿉니다. 앱은 읽기만 합니다. 폴더 권한은 선생님 그룹(지금은 &apos;01. 교직원 라이선스&apos;) 읽기, 관리자와 M365 간편 관리센터 담당자 편집입니다. 새 학년도 사진을 다 올린 뒤에는 지난 학년도 폴더를 졸업생 사진까지 통째로 지웁니다. 잠시 사진을 보이지 않게 하려면 학년도 폴더 이름을 바꿉니다(예: 2027 → 2027 쉼). 앱은 이름이 학년도 숫자와 똑같은 폴더만 읽으므로 10분쯤 뒤 사진이 보이지 않고, 이름을 되돌리면 다시 보입니다. 학교가 사진을 더 쓰지 않기로 하면 &apos;{PHOTO_FOLDER}&apos; 폴더를 안의 학년도 폴더째 모두 지우고, 사이트 휴지통과 두 번째 단계 휴지통(사이트 관리자에게 부탁)도 비웁니다. 앱은 사진을 지우지 않으니 사람이 SharePoint에서 지웁니다.
+          </li>
+          <li>
+            통합 자료로 바꿀 때는 운영 파일을 올리거나 바꾸기 전에 지금 운영 앱의 관리 › 실행기 자동 작업에서 &apos;학생 명단 맞추기&apos;를 끄고 저장합니다. 앱을 새 버전으로 올린 뒤 Azure 구독 소유자이면서 전역 관리자인 분이 &apos;자동 작업 다시 준비하기&apos;(v{GRAPH_RUNBOOK_VERSION})를 누르고 저장한 다음에야 학생 명단 맞추기를 다시 켭니다. 실행기가 예전 버전이면 관리 첫 화면 맨 위에 &apos;실행기가 예전 버전입니다&apos; 막대가 보입니다. 실행기에 옛 학생 파일이 저장되어 있으면 학생 명단 맞추기는 아무것도 고치지 않고 다시 저장하라고 알립니다.
+          </li>
+          <li>
+            두 통합 자료는 &apos;{DATA_FOLDER}&apos; 폴더에 두고, 테스트 주소는 이름 뒤에 (테스트)가 붙은 폴더의 복사본을 씁니다. 예전 명단·시간표 파일은 그 자리에 그대로 두고, 앱은 그 파일과 연결되어 있지 않습니다(읽지도 쓰지도 않음). 그래서 통합 자료 하나가 깨지면 모든 선생님 앱의 명단·시간표가 멈춥니다. 고친 뒤에는 꼭 &apos;연결 확인&apos;을 누릅니다. 지도별 당번표 세 파일은 앱 설정 폴더 바로 아래 지금 자리에 그대로 둡니다.
+          </li>
+          <li>손으로 고칠 때는 {FILE_LABEL.roster}의 &apos;{configSheet(config, 'homeroom')}&apos;·&apos;{configSheet(config, 'student')}&apos;·&apos;{configSheet(config, 'enroll')}&apos; 시트와 {FILE_LABEL.schedule}의 &apos;{configSheet(config, 'course')}&apos; 시트를 고칩니다. 시트 이름과 열 이름(머리글)은 바꾸지 마세요.</li>
           <li>학년도 폴더와 반 폴더는 첫 보고서를 올릴 때 자동으로 생깁니다.</li>
         </ol>
 

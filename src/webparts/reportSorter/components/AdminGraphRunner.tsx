@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Checkbox, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, Toggle } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { IAppConfig, IAppData, IAppSettings, effectiveAdmins, fileLink, m365Managers, peekSettings, saveSettingsAs } from '../services/config';
+import { FILE_LABEL, IAppConfig, STUDENT_FILE_NAME, IAppData, IAppSettings, configSheet, effectiveAdmins, fileLink, m365Managers, missingSheetText, peekSettings, resolveConfiguredFile, saveSettingsAs, sheetOf } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { audit } from '../services/audit';
 import { isTestEnv } from '../services/env';
@@ -18,6 +18,10 @@ import {
   IRosterFileRef,
   ISchedState,
   ROSTER_RUNBOOK_VERSION,
+  ROSTER_OLD_TEXT,
+  rosterRunBlock,
+  ROSTER_WAIT_TEXT,
+  rosterPastLines,
   ITaskConfig,
   ITaskOut,
   TASK_FILE,
@@ -26,12 +30,14 @@ import {
   TaskKey,
   cleanTaskConfig,
   dutyErrorText,
+  oldRunnerText,
   dutyLinkSig,
   ensureGraphRunbook,
   ensureSiteGrant,
   ensureTaskPermissions,
   readSchedules,
   resultFile,
+  rosterSig,
   schedText,
   scheduleSig,
   startTaskJob,
@@ -42,6 +48,7 @@ import {
   writeTaskVariable
 } from '../services/graphRunner';
 import { GRAPH_RUNBOOK_VERSION } from '../services/graphRunbook';
+import { repairDeep } from '../services/textRepair';
 import { ROLES } from '../services/classPassword';
 import { readAuWant, syncAuWant } from '../services/auWant';
 import { wantFromData } from './AdminPasswordAu';
@@ -66,8 +73,6 @@ const TIMES = Array.from({ length: 48 }, (_, i) => `${String(Math.floor(i / 2)).
 const JOB_WAIT_MS = 12 * 60 * 1000;
 const num = (x: unknown): number => (typeof x === 'number' && isFinite(x) ? x : 0);
 const sigOf = (t: ITaskConfig): unknown => TASK_META.map((m) => [m.key, t.features[m.key].on, t.features[m.key].days.join(''), t.features[m.key].time]);
-/** 학생 명단·학적변동 엑셀 링크 견주기(빈 링크는 기본 경로) */
-const rosterSig = (roster?: string, enroll?: string): string => `${(roster || '').trim()}|${(enroll || '').trim()}`;
 
 /** 화면에 보일 마지막 결과(실행기가 '관리자 기록/실행기 결과 - …json'에 남긴 것) */
 interface IResult extends ITaskOut {
@@ -131,7 +136,8 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     await Promise.all(
       TASK_META.filter((m) => m.scheduled).map((m) =>
         readJson<IResult>(graph, data.settingsLoc, resultFile(m.key))
-          .then((r) => (out[m.key] = r))
+          // 예전 실행기가 깨뜨려 저장한 한글(이름)을 되돌려 보인다(v14부터는 새로 깨지지 않음)
+          .then((r) => (out[m.key] = r ? repairDeep(r) : r))
           .catch(() => undefined)
       )
     );
@@ -201,14 +207,16 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   };
 
   /** ⑦ 학생 명단·학적변동 엑셀 파일 id(켜져 있으면 못 찾을 때 저장하지 않음) */
-  const rosterRefs = async (latest: IAppSettings, strict: boolean): Promise<{ roster?: IRosterFileRef; enroll?: IRosterFileRef }> => {
-    const out: { roster?: IRosterFileRef; enroll?: IRosterFileRef } = {};
+  /** failed: strict가 아닐 때 파일을 열지 못함(잠깐의 실패일 수 있어 '바뀜'으로 보지 않는다) */
+  const rosterRefs = async (latest: IAppSettings, strict: boolean): Promise<{ roster?: IRosterFileRef; enroll?: IRosterFileRef; failed?: boolean }> => {
+    const out: { roster?: IRosterFileRef; enroll?: IRosterFileRef; failed?: boolean } = {};
     const siteOf = async (driveId: string): Promise<string> => {
       const dr = await graph.call<{ sharePointIds?: { siteId?: string } }>('GET', `/drives/${driveId}?$select=sharePointIds`);
       return lower(dr.sharePointIds && dr.sharePointIds.siteId);
     };
     const fail = (what: string, e: unknown): void => {
       if (strict) throw new Error(`학생 명단 맞추기: ${what}을(를) 열지 못해 저장하지 않았습니다. ${friendlyError(e)}`);
+      out.failed = true;
     };
     let home = '';
     try {
@@ -227,25 +235,29 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     };
     const rLink = (fileLink(config, latest, 'roster') || '').trim();
     try {
-      let driveId = data.rosterDriveId;
-      let itemId = '';
-      if (rLink) {
-        const f = await graph.resolveShare(rLink);
-        driveId = f.driveId;
-        itemId = f.id;
-      } else {
-        const it = await graph.getItemByPath(data.rosterDriveId, config.rosterFilePath);
-        if (!it) throw new Error('파일이 없습니다.');
-        itemId = it.id;
+      // 앱 읽기와 같은 규칙으로 찾는다(설정에 링크가 있으면 링크, 없으면 기본 경로)
+      const loc = await resolveConfiguredFile(graph, config, { rosterDriveId: data.rosterDriveId, settings: latest }, 'roster');
+      const driveId = loc.driveId;
+      const itemId = loc.id;
+      if (await sameSite(FILE_LABEL.roster, driveId)) {
+        // 실행기는 시트 이름을 그대로 쓰므로 파일에 있는 그대로의 이름(공백 포함)을 찾아 둔다
+        const ws = await graph.call<{ value?: { name: string }[] }>('GET', `/drives/${driveId}/items/${itemId}/workbook/worksheets?$select=name`);
+        const names = (ws.value || []).map((w) => w.name);
+        const sheet = sheetOf(config, 'student', names);
+        if (!sheet) throw new Error(missingSheetText('roster', configSheet(config, 'student'), names));
+        out.roster = { link: rLink, driveId, itemId, sheet };
       }
-      if (await sameSite('학생 명단 엑셀', driveId)) out.roster = { link: rLink, driveId, itemId, sheet: config.studentSheet };
     } catch (e) {
       if (/앱 설정 사이트 밖/.test(String((e as Error).message))) throw e;
-      fail('학생 명단 엑셀', e);
+      fail(FILE_LABEL.roster, e);
     }
     const eLink = (fileLink(config, latest, 'enroll') || '').trim();
     try {
-      if (!eLink) throw new Error('학적변동 엑셀 링크가 없습니다.');
+      if (!eLink) {
+        // 링크가 없는 것은 잠깐의 실패가 아니라 정해진 상태(견줄 때는 '없음'으로 본다)
+        if (strict) throw new Error('학적변동 엑셀 링크가 없습니다.');
+        return out;
+      }
       const f = await graph.resolveShare(eLink);
       if (await sameSite('학적변동 엑셀', f.driveId)) out.enroll = { link: eLink, driveId: f.driveId, itemId: f.id };
     } catch (e) {
@@ -408,6 +420,11 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   /** 지금 실행(실행 권한이 있는 관리자·담당자) */
   const runNow = async (k: TaskKey | 'check', input?: unknown): Promise<void> => {
     if (lock.current || !rc) return;
+    const oldRoster = k === 'roster' ? rosterRunBlock(saved) : undefined;
+    if (oldRoster) {
+      setRuns((r) => ({ ...r, roster: `✖ ${oldRoster}` }));
+      return;
+    }
     lock.current = true;
     setRuns((r) => ({ ...r, [k]: '작업을 보내는 중…' }));
     try {
@@ -432,6 +449,24 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   // 지금 값도 저장할 때와 같은 규칙(cleanTaskConfig)으로 다듬어 견준다(주소 모양·대소문자·순서 차이로 늘 '다름'이 되지 않게)
   // 저장 때 읽은 최신 설정(화면 설정이 바뀌면 버림): 저장한 값과 견줄 기준
   const curSettings = latestRef.current || data.settings;
+  // 지금 학생 통합 자료·학적변동 엑셀(드라이브·파일 id·학생 시트 이름): 저장한 값과 다르면 다시 저장하라고 알린다
+  const [liveRoster, setLiveRoster] = React.useState<{ roster: string; enroll: string } | undefined>();
+  const rosterOnSaved = !!(saved && saved.features.roster && saved.features.roster.on);
+  const rosterKey = `${fileLink(config, curSettings, 'roster') || ''}|${fileLink(config, curSettings, 'enroll') || ''}|${saved ? saved.savedAt || '' : ''}`;
+  React.useEffect(() => {
+    if (!rosterOnSaved) return;
+    let live = true;
+    setLiveRoster(undefined);
+    // 파일을 열지 못하면(잠깐의 실패일 수 있음) 견주지 않는다: '바뀜' 알림을 잘못 띄우지 않게 모름으로 둔다
+    rosterRefs(curSettings, false)
+      .then((f) => {
+        if (live && !f.failed) setLiveRoster({ roster: rosterSig(f.roster), enroll: rosterSig(undefined, f.enroll) });
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [rosterOnSaved, rosterKey]);
   const now = cleanTaskConfig({
     admins,
     managers,
@@ -442,6 +477,10 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   const icsNow = now.icsUrl;
   const calNow = now.calMailbox || '';
   const icsRejected = !!(curSettings.schoolCal && curSettings.schoolCal.url && curSettings.schoolCal.url.trim()) && !icsNow;
+  // 학생 통합 자료(파일·학생 시트)와 학적변동 엑셀은 따로 견준다(어느 쪽이 바뀌었는지 알리게)
+  const rosterLive = !!saved && !!saved.features.roster && saved.features.roster.on && !!liveRoster;
+  const rosterFileMoved = rosterLive && liveRoster!.roster !== rosterSig(saved!.rosterFile);
+  const enrollFileMoved = rosterLive && liveRoster!.enroll !== rosterSig(undefined, saved!.enrollFile);
   const diffs: string[] = !saved
     ? []
     : [
@@ -450,11 +489,32 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
         (icsNow || '') !== (saved.icsUrl || '') ? '학사력 공개 주소' : '',
         calNow !== (saved.calMailbox || '') || (now.calId || '') !== (saved.calId || '') ? '학사력 계정' : '',
         saved.features.duty && saved.features.duty.on && dutyLinkSig(curSettings.files && curSettings.files.duty) !== dutyLinkSig(saved.dutyFiles) ? '당번표 링크' : '',
-        saved.features.roster && saved.features.roster.on && rosterSig(fileLink(config, curSettings, 'roster'), fileLink(config, curSettings, 'enroll')) !== rosterSig(saved.rosterFile && saved.rosterFile.link, saved.enrollFile && saved.enrollFile.link)
-          ? '학생 명단·학적변동 엑셀'
-          : ''
+        rosterFileMoved ? `${STUDENT_FILE_NAME.replace(/\.xlsx$/, '')} 파일·'${config.studentSheet}' 시트` : '',
+        enrollFileMoved ? '학적변동 엑셀 링크' : ''
       ].filter(Boolean);
   const metaDirty = diffs.length > 0;
+  // 저장된 학생 명단 파일·시트가 지금과 다르거나 실행 프로그램이 옛 버전: 다시 저장하라고 알린다(옛 파일이면 v14부터의 실행기는 고치지 않음)
+  const rosterOld =
+    !!saved &&
+    !!saved.features.roster &&
+    saved.features.roster.on &&
+    !!saved.rosterFile &&
+    ((saved.runbookVersion || 0) < ROSTER_RUNBOOK_VERSION || rosterFileMoved);
+  // 실행 프로그램이 새 버전이면 '자동 작업 다시 준비하기', 아니면 '켜기/끄기·요일·시각 저장'으로 파일 id를 다시 저장한다(한 막대에 단추 하나만)
+  const rosterSaveButton = saved && saved.runbookVersion !== GRAPH_RUNBOOK_VERSION ? '자동 작업 다시 준비하기' : '켜기/끄기·요일·시각 저장';
+  const rosterSaveText =
+    rosterSaveButton === '자동 작업 다시 준비하기' ? "위 '자동 작업 다시 준비하기'를 누릅니다(누르면 저장까지 됩니다)." : "'켜기/끄기·요일·시각 저장'으로 다시 저장해 주세요.";
+  // 관리 첫 화면 막대와 같은 글(켜진 작업이 없어도 이 탭에서는 보임, 검토 6회차 G7). saved가 바뀌면(다시 준비·저장) 저절로 사라진다
+  const oldText = oldRunnerText(saved, GRAPH_RUNBOOK_VERSION, false);
+  const rosterMovedText = rosterOld
+    ? rosterFileMoved
+      ? `학생 명단 맞추기: 실행기에 저장된 학생 파일·시트${
+          saved && saved.rosterFile && saved.rosterFile.sheet ? `('${saved.rosterFile.sheet}' 시트)` : ''
+        }가 지금 '${STUDENT_FILE_NAME.replace(/\.xlsx$/, '')}' › '${config.studentSheet}' 시트와 다릅니다. ${rosterSaveText} 저장된 파일이 통합 자료로 바꾸기 전의 옛 파일이면 실행기(v${ROSTER_RUNBOOK_VERSION}부터)는 아무것도 고치지 않습니다.`
+      : `학생 명단 맞추기: 실행 프로그램이 새 버전(v${ROSTER_RUNBOOK_VERSION})입니다('MS 계정' 머리글, 실행 기록 이름 깨짐 고침, 앱 설정을 못 읽거나 새 학년도 명단으로 바꾸기 전이면 맞추지 않음, 앱에서 명단을 바꾼 기록이 없으면 MS 계정 앞자리·수강 시트 학년도로 명단 학년도를 알아봄). ${rosterSaveText}`
+    : '';
+  // 예전 실행기로는 학생 명단 맞추기를 손으로도 돌리지 않는다(예전 파일을 고칠 수 있음, 검토 9회차 J3)
+  const rosterRunWhy = rosterRunBlock(saved);
   const dirty = !!draft && !!saved && (metaDirty || JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved)));
   useLeaveGuard(!!busy || dirty);
   const featDirty = (k: TaskKey): boolean => !!draft && !!saved && JSON.stringify(sigOf({ ...saved, features: { ...saved.features, [k]: draft.features[k] } })) !== JSON.stringify(sigOf(saved));
@@ -513,8 +573,8 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
             )}
             {saved && (
               <div className={styles.muted}>
-                마지막 저장: {saved.savedBy} · {stamp(saved.savedAt)} · 실행 프로그램 v{saved.runbookVersion || '?'}
-                {saved.runbookVersion !== GRAPH_RUNBOOK_VERSION ? ` (새 버전 v${GRAPH_RUNBOOK_VERSION}: '자동 작업 다시 준비하기'를 눌러 주세요)` : ''}
+                마지막 저장: {saved.savedBy} · {stamp(saved.savedAt)} · 실행 프로그램 {saved.runbookVersion ? `v${saved.runbookVersion}` : '버전 모름'}
+                {saved.runbookVersion !== GRAPH_RUNBOOK_VERSION ? `. 새 버전(v${GRAPH_RUNBOOK_VERSION})이 있습니다. '자동 작업 다시 준비하기'를 누릅니다(누르면 저장까지 됩니다).` : ''}
               </div>
             )}
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
@@ -549,13 +609,15 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
             )}
           </div>
 
-          {saved && saved.runbookVersion !== GRAPH_RUNBOOK_VERSION && (
+          {oldText && (
             <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
-              앱이 새 버전이 되어 실행 프로그램(v{GRAPH_RUNBOOK_VERSION})과 권한을 올려야 합니다. Azure 구독 소유자이면서 전역 관리자인 계정으로 위 &apos;자동 작업 다시 준비하기&apos;를 눌러 주세요. 그 전에는 새 기능(학사력 계정 바로 읽기 등)이 동작하지 않습니다.
+              {oldText}
+              {rosterMovedText && <div style={{ marginTop: 4 }}>{rosterMovedText}</div>}
             </MessageBar>
           )}
           {metaDirty && saved && saved.runbookVersion === GRAPH_RUNBOOK_VERSION && (
             <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
+              {rosterMovedText && <div style={{ marginBottom: 4 }}>{rosterMovedText}</div>}
               {diffs.join('·')}이(가) 실행기에 저장된 것과 다릅니다. 실행기는 저장된 옛 값을 계속 믿습니다(폴더 권한·졸업생 명단 승인·보호 계정·학사력). Azure 구독 소유자 계정으로 아래 &apos;켜기/끄기·요일·시각 저장&apos;을 눌러 주세요.
               관리자가 바뀔 때는 떠나는 분이 새 관리자를 구독 소유자로 먼저 추가해 두어야 합니다.
             </MessageBar>
@@ -676,7 +738,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
                 )}
                 {m.key === 'roster' && (
                   <div className={styles.muted} style={{ marginTop: 6, wordBreak: 'keep-all' }}>
-                    학적변동 엑셀은 관리 › 파일·연결의 &apos;학적변동 엑셀&apos;, 학생 명단은 &apos;학생·담임 명단 엑셀&apos;의 &apos;{config.studentSheet}&apos; 시트입니다. 넣을 때는 같은 반 번호 순서 자리에 학년·반·번호·이름·계정만 적고, 지울 때는 그 줄을 지웁니다. 날짜가
+                    학적변동 엑셀은 관리 › 파일·연결의 &apos;학적변동 엑셀&apos;, 학생 명단은 &apos;{FILE_LABEL.roster}&apos;의 &apos;{config.studentSheet}&apos; 시트입니다. 넣을 때는 같은 반 번호 순서 자리에 학번·학년·반·번호·이름·MS 계정만 적고(센스쿨 계정·동아리·비고는 비움), 지울 때는 그 줄을 지웁니다. 날짜가
                     아직 오지 않은 기록과 휴학은 그대로 둡니다. 한 번에 많이 바뀌게 되면(넣기 20명·빼기 10명 넘게) 실수를 막으려고 멈춥니다.
                     {saved && (saved.runbookVersion || 0) < ROSTER_RUNBOOK_VERSION ? " '자동 작업 다시 준비하기'를 누른 뒤부터 켤 수 있습니다." : ''}
                   </div>
@@ -685,12 +747,17 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
                   <div style={{ marginTop: 8 }}>
                     <DefaultButton
                       text="많아도 반영하기"
-                      disabled={!!busy || isTestEnv()}
+                      disabled={!!busy || isTestEnv() || !!rosterRunWhy}
                       onClick={async () => {
-                        if (await askDuty('지난 실행에서 학생 명단이 한꺼번에 많이 바뀌게 되어 멈췄습니다. 학적변동 엑셀과 학생 명단 엑셀이 맞는 파일인지 확인하셨다면 이번 한 번 그대로 반영합니다.', '명단에 반영'))
+                        if (await askDuty('지난 실행에서 학생 명단이 한꺼번에 많이 바뀌게 되어 멈췄습니다. 학적변동 엑셀과 학생 통합 자료가 맞는 파일인지 확인하셨다면 이번 한 번 그대로 반영합니다.', '명단에 반영'))
                           runNow('roster', { force: true }).catch(() => undefined);
                       }}
                     />
+                    {rosterRunWhy && (
+                      <span className={styles.muted} style={{ marginLeft: 8 }}>
+                        {rosterRunWhy}
+                      </span>
+                    )}
                   </div>
                 ) : null}
                 {m.key === 'center' && (
@@ -702,13 +769,18 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
                 {m.key === 'graduates' && <AdminGraduates graph={graph} data={data} iAmAdmin={iAmAdmin} featureOn={!!on} onChanged={loadResults} />}
                 {m.scheduled && saved && (
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 8 }}>
-                    <DefaultButton text="지금 실행" disabled={!!busy || !on || isTestEnv() || (!!runs[m.key] && /실행 중|보내는/.test(runs[m.key] || ''))} onClick={() => runNow(m.key)} />
+                    <DefaultButton
+                      text="지금 실행"
+                      disabled={!!busy || !on || isTestEnv() || (m.key === 'roster' && !!rosterRunWhy) || (!!runs[m.key] && /실행 중|보내는/.test(runs[m.key] || ''))}
+                      onClick={() => runNow(m.key)}
+                    />
                     {runs[m.key] && (
                       <span className={styles.muted} role="status">
                         {runs[m.key]}
                       </span>
                     )}
                     {!on && <span className={styles.muted}>켜고 저장해야 실행할 수 있습니다.</span>}
+                    {on && m.key === 'roster' && rosterRunWhy && <span className={styles.muted}>{rosterRunWhy}</span>}
                   </div>
                 )}
                 {res && m.scheduled && <ResultDetail k={m.key} r={res} />}
@@ -856,6 +928,10 @@ export function resultText(k: TaskKey, r: IResult): string {
     const removed = Array.isArray(r.removed) ? r.removed.length : 0;
     const noAcct = Array.isArray(r.noAccount) ? r.noAccount.length : 0;
     if (r.noSheet) return `✔ 학적변동 엑셀에 ${num(r.year)}학년도 시트가 아직 없어 할 일이 없습니다.`;
+    // 앱 설정에 명단 학년도 표시가 없어 파일로 정했으면 무엇으로 정했는지 함께(검토 10회차 K1)
+    const from = r.rosterYearFrom === 'msAccount' ? '(MS 계정 앞자리로 봄)' : r.rosterYearFrom === 'enrollSheet' ? '(수강 시트 학년도로 봄)' : '';
+    if (r.waitNewYear) return `✔ ${ROSTER_WAIT_TEXT}. 학생 시트 ${num(r.rosterYear)}학년도${from}, 실행기 ${num(r.year)}학년도.`;
+    if (r.waitOldRoster) return `△ 학생 시트 ${num(r.rosterYear)}학년도${from}, 실행기 ${num(r.year)}학년도: ${ROSTER_OLD_TEXT}`;
     if (r.held) {
       const h = r.held as { adds?: number; removes?: number };
       return `✖ 넣기 ${num(h.adds)}명·빼기 ${num(h.removes)}명으로 한꺼번에 많이 바뀌게 되어 아무것도 바꾸지 않고 멈춤(아래 '많아도 반영하기')`;
@@ -864,9 +940,9 @@ export function resultText(k: TaskKey, r: IResult): string {
       added || removed ? `명단에 넣음 ${added}명 · 뺌 ${removed}명` : failed ? '넣거나 빼지 못함' : '바꿀 것 없음(명단이 학적변동과 맞음)',
       num(r.kept) ? `휴학이라 그대로 둠 ${num(r.kept)}명` : '',
       num(r.future) ? `날짜가 아직 안 된 기록 ${num(r.future)}건` : '',
-      noAcct ? `학교 계정을 못 찾아 계정 칸을 비워 둠 ${noAcct}명` : '',
+      noAcct ? `MS 계정을 못 찾아 'MS 계정' 칸을 비워 둔 학생 ${noAcct}명` : '',
       failed ? `실패 ${failed}건` : '',
-      r.relockFailed ? "'계정' 시트 보호를 다시 걸지 못함(엑셀에서 시트 보호를 다시 걸어 주세요)" : ''
+      r.relockFailed ? "학생 시트 보호를 다시 걸지 못함(엑셀에서 시트 보호를 다시 걸어 주세요)" : ''
     ].filter(Boolean);
     return `${failed || r.relockFailed ? '✖' : noAcct ? '△' : '✔'} ${parts.join(' · ')}`;
   }
@@ -911,11 +987,9 @@ function ResultDetail(p: { k: TaskKey; r: IResult }): React.ReactElement | null 
     const list = (x: unknown): string[] => (Array.isArray(x) ? (x as unknown[]).map(String) : []);
     if (list(r.added).length) lines.push(`명단에 넣은 학생: ${list(r.added).join(', ')}`);
     if (list(r.removed).length) lines.push(`명단에서 뺀 학생: ${list(r.removed).join(', ')}`);
-    if (list(r.noAccount).length) lines.push(`학교 계정을 못 찾은 학생: ${list(r.noAccount).join(', ')}(계정을 만든 뒤 명단 '계정' 칸에 적어 주세요)`);
-    const hasNow = list(r.added).length + list(r.removed).length > 0;
-    ((Array.isArray(r.history) ? r.history : []) as { at?: string; added?: string[]; removed?: string[] }[]).slice(hasNow ? 1 : 0, hasNow ? 6 : 5).forEach((h) => {
-      if (h && h.at) lines.push(`예전 ${stamp(h.at)}: 넣음 ${list(h.added).join(', ') || '없음'} / 뺌 ${list(h.removed).join(', ') || '없음'}`);
-    });
+    if (list(r.noAccount).length) lines.push(`MS 계정을 못 찾은 학생: ${list(r.noAccount).join(', ')}(MS 계정을 만든 뒤 학생 통합 자료 '학생' 시트의 'MS 계정' 칸에 적어 주세요)`);
+    // 이번 실행이 남긴 맨 앞 기록은 위 결과 줄과 같아 '예전'으로 다시 보이지 않게 한다(검토 8회차 I8)
+    rosterPastLines(r, stamp).forEach((l) => lines.push(l));
   }
   if (!lines.length) return null;
   return (

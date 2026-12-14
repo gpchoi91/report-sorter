@@ -20,7 +20,7 @@ import { cancelNotSubmitted } from './activities';
 import { expandZip, isJunk, loadJSZip } from './zip';
 
 const roster: IStudent[] = [
-  { grade: 1, cls: 4, num: 15, name: '윤승민' },
+  { grade: 1, cls: 4, num: 15, name: '윤사상' },
   { grade: 2, cls: 3, num: 2, name: '김하늘' },
   { grade: 2, cls: 3, num: 7, name: '이진' }
 ];
@@ -75,7 +75,7 @@ describe('학생 찾기 경계', () => {
     expect(findStudentRefs('2학년3반7 이진.hwp')).toEqual([{ grade: 2, cls: 3, num: 7 }]);
   });
   it('전각 숫자 학번', () => {
-    expect(findStudentRefs('１０４１５ 윤승민.hwp')).toEqual([{ grade: 1, cls: 4, num: 15 }]);
+    expect(findStudentRefs('１０４１５ 윤사상.hwp')).toEqual([{ grade: 1, cls: 4, num: 15 }]);
   });
   it('학생 계정 모양 구별', () => {
     expect(isStudentAccount('26_10415@school.kr')).toBe(true);
@@ -87,26 +87,26 @@ describe('학생 찾기 경계', () => {
 describe('zip·빈 파일', () => {
   it('깨진 zip이 있어도 다른 파일은 그대로 계획에 들어가고, 안내가 남는다', async () => {
     const plan = await buildPlan(
-      [fileOf('깨진.zip', ab('this is not a zip')), fileOf('10415 윤승민.hwp', ab('hwp'))],
+      [fileOf('깨진.zip', ab('this is not a zip')), fileOf('10415 윤사상.hwp', ab('hwp'))],
       roster
     );
-    expect(plan.items.map((i) => i.fileName).sort()).toEqual(['10415 윤승민.hwp', '깨진.zip']);
+    expect(plan.items.map((i) => i.fileName).sort()).toEqual(['10415 윤사상.hwp', '깨진.zip']);
     expect((plan.warnings || []).join()).toMatch(/압축을 풀지 못했습니다/);
   });
   it('0바이트 파일은 빼고 알려 준다(zip 안의 빈 파일 포함)', async () => {
-    const z = await zipOf({ '10415 윤승민.hwp': 'x', '20302 김하늘.hwp': '' });
+    const z = await zipOf({ '10415 윤사상.hwp': 'x', '20302 김하늘.hwp': '' });
     const plan = await buildPlan([fileOf('빈.hwp', new ArrayBuffer(0)), fileOf('묶음.zip', z)], roster);
-    expect(plan.items.map((i) => i.fileName)).toEqual(['10415 윤승민.hwp']);
+    expect(plan.items.map((i) => i.fileName)).toEqual(['10415 윤사상.hwp']);
     expect((plan.warnings || []).length).toBe(2);
   });
   it('zip 안 zip(2단계)·윈도 경로·__MACOSX', async () => {
     const inner2 = await zipOf({ '20302 김하늘.hwp': 'a' });
     const inner1 = await zipOf({ '안쪽.zip': inner2, '__MACOSX/._x': 'm' });
-    const outer = await zipOf({ '바깥.zip': inner1, '2학년\\10415 윤승민.hwp': 'b' });
+    const outer = await zipOf({ '바깥.zip': inner1, '2학년\\10415 윤사상.hwp': 'b' });
     const files = await expandZip('전체.zip', outer);
     const names = files.map((f) => f.name).sort();
-    expect(names).toEqual(['10415 윤승민.hwp', '20302 김하늘.hwp']);
-    expect(files.find((f) => f.name === '10415 윤승민.hwp')!.path).toBe('2학년/10415 윤승민.hwp');
+    expect(names).toEqual(['10415 윤사상.hwp', '20302 김하늘.hwp']);
+    expect(files.find((f) => f.name === '10415 윤사상.hwp')!.path).toBe('2학년/10415 윤사상.hwp');
     expect(isJunk('a\\__MACOSX\\b')).toBe(true);
   });
   it('엑셀을 못 읽으면(.xls) 파일 그대로 두고 이유를 알려 준다', async () => {

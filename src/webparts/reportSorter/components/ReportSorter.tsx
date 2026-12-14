@@ -112,7 +112,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     icon: '📚',
     title: '수업·분반 조회',
     who: '모든 선생님',
-    desc: '학생별 시간표, 반별 수업, 분반(이동반) 명단을 찾아보고 학생 이름·계정을 한 번에 복사합니다.',
+    desc: '학생별 시간표, 반별 수업, 분반(이동반) 명단을 찾아보고 학생 이름·MS 계정을 한 번에 복사합니다.',
     color: '#b0480f'
   },
   {
@@ -743,7 +743,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
       return f && f.color;
     }
   };
-  /** 명단 엑셀이 있어야 하는 기능 */
+  /** 학생 통합 자료가 있어야 하는 기능 */
   const needsRoster = role === 'upload' || role === 'homeroom' || role === 'lookup' || role === 'myclass';
 
   return (
@@ -916,7 +916,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             )}
             {admin && settingsUnavailable() && (
               <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-                (관리자에게만 보임) 학교 설정 파일이 손상됐거나 설정 폴더 링크를 열지 못해 기본 설정으로 열었습니다. 설정 저장은 막아 두었습니다. ⚙️ 관리 › 파일 연결에서 설정 폴더를 확인해 주세요.{' '}
+                (관리자에게만 보임) 학교 설정 파일이 손상됐거나 설정 폴더 링크를 열지 못해 기본 설정으로 열었습니다. 설정 저장은 막아 두었습니다. ⚙️ 관리 › 파일·연결에서 설정 폴더를 확인해 주세요.{' '}
                 <Link onClick={load}>다시 불러오기</Link>
               </MessageBar>
             )}
@@ -1169,7 +1169,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             <div className={styles.emptyIcon}>📋</div>
             <h3>명단을 읽지 못해 이 기능을 열 수 없습니다</h3>
             <p>{data.rosterError}</p>
-            <p className={styles.muted}>명단 엑셀이 다른 곳으로 옮겨졌거나 이름이 바뀌었으면 관리자가 ⚙️ 관리 › 파일 연결에서 다시 이어 주세요.</p>
+            <p className={styles.muted}>학생 통합 자료가 다른 곳으로 옮겨졌거나 이름이 바뀌었으면 관리자가 ⚙️ 관리 › 파일·연결에서 다시 이어 주세요.</p>
             <div className={styles.emptyBtns}>
               <button type="button" className={styles.folderBtn} onClick={load}>
                 🔄 다시 불러오기
@@ -1192,7 +1192,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
         {only && data && settingsUnavailable() && (
           <MessageBar messageBarType={MessageBarType.warning} isMultiline>
             {admin
-              ? '(관리자에게만 보임) 학교 설정 파일이 손상됐거나 설정 폴더 링크를 열지 못해 기본 설정으로 열었습니다. 설정 저장은 막아 두었습니다. 대진고 편의 기능 앱의 ⚙️ 관리 › 파일 연결에서 설정 폴더를 확인해 주세요.'
+              ? '(관리자에게만 보임) 학교 설정 파일이 손상됐거나 설정 폴더 링크를 열지 못해 기본 설정으로 열었습니다. 설정 저장은 막아 두었습니다. 대진고 편의 기능 앱의 ⚙️ 관리 › 파일·연결에서 설정 폴더를 확인해 주세요.'
               : '학교 설정을 읽지 못해 기본 설정으로 열었습니다. 일부 기능이 평소와 다르게 보일 수 있습니다. 관리자에게 알려 주세요.'}{' '}
             {/* 다시 불러오기는 쓰던 채팅 내용을 지우므로 여기서는 안내만(앱을 다시 열면 다시 읽음) */}
             나중에 앱을 다시 열면 다시 읽습니다.

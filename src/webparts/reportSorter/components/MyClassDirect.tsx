@@ -74,7 +74,7 @@ export function MyClassDirect({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
       {(missing.length > 0 || noMail > 0) && (
         <p className={styles.muted}>
           {missing.length > 0 && `계정을 찾지 못한 학생: ${missing.join(', ')}. `}
-          {noMail > 0 && `학교 계정을 찾지 못한 학생 ${noMail}명은 목록에 없습니다(관리자가 계정을 만들면 나옵니다).`}
+          {noMail > 0 && `MS 계정을 찾지 못한 학생 ${noMail}명은 목록에 없습니다(관리자가 계정을 만들면 나옵니다).`}
         </p>
       )}
       {people && <DirectChatView key={`${hr.grade}-${hr.cls}`} graph={graph} data={data} config={ctx.config} appLink={ctx.appLink} teachers={people} student />}

@@ -68,7 +68,8 @@ function headKey(h: string, withSurname: boolean): PasteKey | undefined {
   if (/^(이름성빼고|이름성제외|성뺀이름|이름만)$/.test(k)) return 'givenName';
   if (/^(표시이름|표시명)$/.test(k)) return 'name';
   if (/^이름$/.test(k)) return withSurname ? 'givenName' : 'name';
-  if (/^(계정|계정주소|아이디|id|메일|메일주소|로그인주소|upn)$/i.test(k)) return 'local';
+  // 'MS 계정(로그인 주소)'(비밀번호 목록 새 머리글)와 예전 '계정(로그인 주소)'를 모두 읽는다(검토 6회차 G11)
+  if (/^(ms)?(계정|계정주소|계정로그인주소|아이디|id|메일|메일주소|로그인주소|upn)$/i.test(k)) return 'local';
   if (/^(부서|소속부서)$/.test(k)) return 'department';
   if (/^(직함|직책|직위)$/.test(k)) return 'jobTitle';
   if (/^(사무실|사무실위치)$/.test(k)) return 'officeLocation';
@@ -214,7 +215,7 @@ function NewStaffBox(p: ITabProps): React.ReactElement {
               <th>
                 표시 이름<span className={styles.muted} style={{ display: 'block', fontSize: 11, fontWeight: 400 }}>(비우면 성+이름으로 만듦)</span>
               </th>
-              <th>계정 주소</th>
+              <th>MS 계정 주소</th>
               {more && (
                 <>
                   <th>부서</th>

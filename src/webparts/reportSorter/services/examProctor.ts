@@ -23,7 +23,7 @@ export interface IExamDuty {
   with?: IExamPartner[];
 }
 
-/** '함께: 김영수 선생님(부감독)' / '함께: 이경희, 조홍현 선생님'(6분 넘으면 '외 n분'), 함께가 없으면 '' */
+/** '함께: 김영수 선생님(부감독)' / '함께: 이바상, 조사상 선생님'(6분 넘으면 '외 n분'), 함께가 없으면 '' */
 export function partnerText(d: IExamDuty): string {
   const w = d.with || [];
   if (!w.length) return '';

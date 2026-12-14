@@ -20,6 +20,11 @@ import {
   DEFAULT_CONFIG,
   FILE_LABEL,
   FileKind,
+  SheetKind,
+  configSheet,
+  missingConfiguredSheetText,
+  sheetOf,
+  sheetParse,
   IAppConfig,
   IAppData,
   IAppSettings,
@@ -27,7 +32,9 @@ import {
   configuredFileUrl,
   featureState,
   fileLink,
+  oneLinkedWarning,
   openConfiguredFile,
+  rosterWarningsOf,
   saveSettingsAs,
   TILE_DESC_MAX,
   TILE_NAME_MAX,
@@ -41,6 +48,7 @@ import { shortName } from '../services/classify';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { parseHomerooms, parseStudents } from '../services/roster';
 import { parseSchedule } from '../services/schedule';
+import { buildTimetable } from '../services/timetable';
 import { EnrollmentStore } from '../services/enrollment';
 import { teacherSource } from '../services/teachers';
 import { IAuditEntry, audit, monthKey, readAuditMonth } from '../services/audit';
@@ -57,7 +65,7 @@ import { HomonymsTab } from './AdminHomonyms';
 import { AdminMyClass } from './AdminMyClass';
 import { Segment } from './LookupView';
 import { makeDetailWriter } from '../services/myClassStore';
-import { setDetailWriter } from '../services/newYear';
+import { setDetailWriter, targetHeader } from '../services/newYear';
 import { DUTY_KINDS, DutyFile, dutyFileOf } from '../services/duty';
 import { ChannelPicker } from './EnrollmentView';
 import { AdminAutomation, AdminFilesHelp } from './AdminGuide';
@@ -118,8 +126,11 @@ import { AdminYearChecklist } from './AdminYearChecklist';
 import { NewYearTab } from './AdminNewYear';
 import { AdminAccounts } from './AdminAccounts';
 import { AdminGraphRunner, useAuWantAutoSync } from './AdminGraphRunner';
+import { ITaskConfig, TASK_FILE, cleanTaskConfig, oldRunnerText } from '../services/graphRunner';
 import { AdminAcademic } from './AdminAcademic';
 import { AdminStudentAccounts } from './AdminStudentAccounts';
+import { clearScheduleCache } from '../services/scheduleSource';
+import { FEATURE_NAME } from '../services/featureLabels';
 /** 선택 칸 글자가 잘리지 않게(줄바꿈) */
 const WRAP_DROPDOWN = {
   root: { width: 190 },
@@ -159,26 +170,6 @@ interface IProps {
 
 type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'dutyPool' | 'subjects' | 'deptSpaces' | 'homonyms' | 'polls' | 'files' | 'yearList' | 'newYear' | 'mailRunner' | 'runnerTasks' | 'academic' | 'auto' | 'log' | 'home' | 'check';
 
-const FEATURE_NAME: { [k: string]: string } = {
-  chat: '채팅 보내기',
-  classChange: '수업 변경·시험 감독 안내',
-  upload: '보고서 올리기',
-  homeroom: '보고서 확인하기',
-  lookup: '수업·분반 조회',
-  schedule: '시간표 확인',
-  enrollment: '학적변동',
-  duty: '지도 당번',
-  exam: '시험 감독 알림',
-  circular: '회람 확인',
-  training: '연수증 제출',
-  rooms: '특별실 예약',
-  survey: '설문 결과 모으기',
-  myclass: '우리 반',
-  m365: 'M365 간편 관리센터',
-  dept: '부서 공간',
-  admin: '관리'
-};
-
 /**
  * '새 학년도·학생 자료' 안 갈래 key. 갈래를 더하면 여기에도 key를 넣는다
  * → 새 학년도 체크리스트(services/yearChecklist.ts)의 그 갈래 '바로 가기'가 저절로 켜진다.
@@ -189,6 +180,32 @@ function when(iso?: string): string {
   if (!iso) return '';
   const d = new Date(iso);
   return shortStamp(d);
+}
+
+/** 저장된 실행기가 예전 버전이면 관리 첫 화면 맨 위에 알린다(실행기 탭을 열지 않아도 보이게, 검토 5회차 F5) */
+function OldRunnerBar(props: IProps & { go: () => void; tab: string }): React.ReactElement | null {
+  const [text, setText] = React.useState<string | undefined>();
+  // 탭을 바꿀 때마다 다시 읽는다(실행기 탭에서 다시 준비·저장한 뒤 다른 탭으로 오면 막대가 사라지게, 검토 6회차 G7)
+  React.useEffect(() => {
+    let live = true;
+    readJson<ITaskConfig>(props.graph, props.data.settingsLoc, TASK_FILE)
+      .then((t) => live && setText(t ? oldRunnerText(cleanTaskConfig(t)) : undefined))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [props.graph, props.data.settingsLoc, props.tab]);
+  if (!text) return null;
+  return (
+    <MessageBar
+      messageBarType={MessageBarType.warning}
+      isMultiline
+      styles={{ root: { marginBottom: 8 } }}
+      actions={<DefaultButton text="실행기 자동 작업 열기" onClick={props.go} />}
+    >
+      {text}
+    </MessageBar>
+  );
 }
 
 export function AdminView(props: IProps): React.ReactElement {
@@ -216,6 +233,8 @@ export function AdminView(props: IProps): React.ReactElement {
           이메일 없는 관리자 항목 {bareAdmins.length}개({bareAdmins.map((p) => p.name).join(', ')})는 이메일이 없어 관리자로 적용되지 않습니다. 담당자·권한 탭의 관리자 &apos;바꾸기&apos;에서 목록으로 다시 지정해 주세요.
         </MessageBar>
       )}
+      {/* 실행기 탭에는 같은 글의 막대가 따로 있어 맨 위 막대는 숨긴다 */}
+      {tab !== 'runnerTasks' && <OldRunnerBar {...props} tab={tab} go={() => setTab('runnerTasks')} />}
       <FeaturePivot
         feature="admin"
         selected={tab}
@@ -1141,8 +1160,10 @@ function FilesTab(props: IProps): React.ReactElement {
   const kinds: FileKind[] = ['roster', 'schedule', 'enroll'];
   const [urls, setUrls] = React.useState<{ [k: string]: string | undefined }>({});
   const [draft, setDraft] = React.useState<{ [k: string]: string }>({});
-  const [check, setCheck] = React.useState<{ [k: string]: { busy?: boolean; ok?: boolean; text?: string } }>({});
+  const [check, setCheck] = React.useState<{ [k: string]: { busy?: boolean; ok?: boolean; text?: string; warn?: string[] } }>({});
   const [save, st] = useSaver(props);
+  // 학생 통합 자료 알림(MS 계정·동아리 열 없음, 수강 학년도 빈칸)과 두 파일 중 하나만 링크인 경우는 맨 위 노란 막대로
+  const topWarn = (data.rosterWarnings || []).concat(oneLinkedWarning(config, data.settings) || []);
 
   React.useEffect(() => {
     kinds.forEach((k) =>
@@ -1157,24 +1178,47 @@ function FilesTab(props: IProps): React.ReactElement {
     setCheck((c) => ({ ...c, [k]: { busy: true } }));
     try {
       let text = '';
+      let warn: string[] | undefined;
       if (k === 'enroll') {
         const b = await new EnrollmentStore(graph, link || fileLink(config, data.settings, 'enroll') || '').load();
         text = `정상: '${b.sheet}' 시트, ${b.rows.length}줄, 집계 표 ${b.tables.length}개`;
       } else {
         const f = await openConfiguredFile(graph, config, data, k, link);
         const wb = await loadWorkbook('x.xlsx', f.buf);
+        const names = wb.worksheets.map((w) => w.name);
+        // 확인하는 링크(새로 넣은 링크가 있으면 그것)로 옛 파일인지도 알린다(앱이 읽을 때와 같은 안내)
+        const linkSettings: IAppSettings = link ? { ...data.settings, files: { ...(data.settings.files || {}), [k]: link } } : data.settings;
+        /** 설정된 시트(공백만 달라도 찾음)를 읽는다. 없으면 파일·시트 이름을 담은 알림 */
+        const rowsOf = (kind: SheetKind): string[][] => {
+          const at = sheetOf(config, kind, names);
+          if (!at) throw new Error(missingConfiguredSheetText(config, linkSettings, kind, names));
+          return sheetToRows(wb.getWorksheet(at)!);
+        };
         if (k === 'roster') {
-          const hr = wb.getWorksheet(config.homeroomSheet);
-          const stu = wb.getWorksheet(config.studentSheet);
-          if (!hr || !stu) throw new Error(`'${config.homeroomSheet}' 또는 '${config.studentSheet}' 시트가 없습니다.`);
-          text = `정상: 담임 ${parseHomerooms(sheetToRows(hr)).length}명, 학생 ${parseStudents(sheetToRows(stu)).length}명`;
+          // 학생 통합 자료: 학생 시트를 먼저 본다(옛 파일이면 여기서 옛 파일 안내), 그다음 반·담임, 수강
+          const stRows = rowsOf('student');
+          const stu = sheetParse('roster', configSheet(config, 'student'), () => parseStudents(stRows));
+          const hr = sheetParse('roster', configSheet(config, 'homeroom'), () => parseHomerooms(rowsOf('homeroom')));
+          const en = rowsOf('enroll');
+          // 수강 줄 수: 머리글 위 안내·학년도 줄은 세지 않는다
+          const eh = targetHeader(en, 'enroll');
+          const enCount = eh < 0 ? 0 : en.slice(eh + 1).filter((r) => r.some((v) => String(v).trim())).length;
+          const noMail = stu.filter((x) => !x.email).length;
+          const club = stu.filter((x) => !!x.club).length;
+          // 'MS 계정'·'동아리' 열이 없거나 수강 학년도 칸이 비었으면 읽기는 되지만 노란 막대로 함께 알린다(앱 읽기와 같은 문구)
+          const headWarn = rosterWarningsOf(config, stRows, en);
+          if (headWarn.length) warn = headWarn;
+          text = `정상: 담임 ${hr.length}명, 학생 ${stu.length}명(MS 계정 빈칸 ${noMail}명, 동아리 적힌 학생 ${club}명), 수강 시트 ${enCount}줄${eh < 0 ? "(머리글 '반·번호·성명·개설강의실'을 찾지 못함)" : ''}`;
         } else {
+          // 선생님 통합 자료: 담당 수업, 교사·학급 시간표
+          const course = rowsOf('course');
+          const tt = sheetParse('schedule', configSheet(config, 'course'), () => buildTimetable(course, [['반', '번호', '성명', '개설강의실']], []));
           const s = parseSchedule(wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w) })));
-          if (!s.teacher && !s.cls) throw new Error('교사·학급 시간표 표를 찾지 못했습니다.');
-          text = `정상: 교사 ${s.teacher ? s.teacher.rows.length : 0}명, 학급 ${s.cls ? s.cls.rows.length : 0}개`;
+          if (!s.teacher && !s.cls) throw new Error(`${FILE_LABEL.schedule}에서 교사·학급 시간표 표를 찾지 못했습니다.`);
+          text = `정상: 담당 수업 ${tt.courses.length}개, 교사 시간표 ${s.teacher ? s.teacher.rows.length : 0}명, 학급 시간표 ${s.cls ? s.cls.rows.length : 0}개`;
         }
       }
-      setCheck((c) => ({ ...c, [k]: { ok: true, text } }));
+      setCheck((c) => ({ ...c, [k]: { ok: true, text, warn } }));
     } catch (e) {
       setCheck((c) => ({ ...c, [k]: { ok: false, text: `읽지 못했습니다: ${friendlyError(e)}` } }));
     }
@@ -1185,12 +1229,21 @@ function FilesTab(props: IProps): React.ReactElement {
     if (v) files[k] = v;
     else delete files[k];
     save({ ...data.settings, files }, `files.${k}`, FILE_LABEL[k])
-      .then(() => setDraft((d) => ({ ...d, [k]: '' })))
+      .then(() => {
+        // 링크가 바뀌면 시간표를 새 파일에서 다시 읽게 한다(검토 7회차 H6)
+        clearScheduleCache();
+        setDraft((d) => ({ ...d, [k]: '' }));
+      })
       .catch(() => undefined);
   };
 
   return (
     <div>
+      {topWarn.map((w, i) => (
+        <MessageBar key={i} messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 6 } }}>
+          {w}
+        </MessageBar>
+      ))}
       <p className={styles.muted} style={{ marginTop: 0 }}>
         새 학년도에 파일을 새로 만들었으면, SharePoint에서 파일의 <b>링크 복사</b>(조직 내 사용자)로 얻은 주소를 붙여 넣고 <b>연결 확인</b> 뒤 저장해 주세요.
       </p>
@@ -1227,6 +1280,13 @@ function FilesTab(props: IProps): React.ReactElement {
                     {c && (
                       <div className={c.busy ? styles.muted : c.ok ? styles.okText : styles.badText}>{c.busy ? '읽는 중…' : c.text}</div>
                     )}
+                    {c &&
+                      !c.busy &&
+                      (c.warn || []).map((w, i) => (
+                        <MessageBar key={i} messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 4 } }}>
+                          {w}
+                        </MessageBar>
+                      ))}
                   </td>
                   <td style={{ minWidth: 280 }}>
                     <TextField placeholder="https://sen1098.sharepoint.com/:x:/…" value={draft[k] || ''} onChange={(_, v) => setDraft({ ...draft, [k]: v || '' })} />

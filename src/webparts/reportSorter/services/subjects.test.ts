@@ -4,14 +4,14 @@ import { ITeacher } from './teachers';
 
 describe('교과별 묶기', () => {
   const t = (id: string, name: string): ITeacher => ({ id, name, displayName: name, email: `${id}@x`, dept: '', title: '' });
-  const teachers = [t('a', '김곤선'), t('b', '김애숙'), t('c', '최기쁨'), t('d', '임지예')];
+  const teachers = [t('a', '김바상'), t('b', '김바온'), t('c', '최나상'), t('d', '임다상')];
   const grid: IScheduleGrid = {
     sheet: 's', title: '', kind: 'teacher', periods: 7,
     rows: [
-      { name: '김곤선', slots: [{ day: 0, period: 1, text: '209 화언' }, { day: 0, period: 4, text: '309 논술' }] },
-      { name: '김애숙', slots: [{ day: 0, period: 1, text: '310 E_물리2' }, { day: 1, period: 1, text: '303 논술' }, { day: 1, period: 2, text: '' }] },
-      { name: '최기쁨', slots: [{ day: 0, period: 2, text: '204 통과' }] },
-      { name: '임지예', slots: [{ day: 2, period: 7, text: '창체' }] },
+      { name: '김바상', slots: [{ day: 0, period: 1, text: '209 화언' }, { day: 0, period: 4, text: '309 논술' }] },
+      { name: '김바온', slots: [{ day: 0, period: 1, text: '310 E_물리2' }, { day: 1, period: 1, text: '303 논술' }, { day: 1, period: 2, text: '' }] },
+      { name: '최나상', slots: [{ day: 0, period: 2, text: '204 통과' }] },
+      { name: '임다상', slots: [{ day: 2, period: 7, text: '창체' }] },
       { name: '홍길동', slots: [{ day: 2, period: 7, text: '새과목' }] }
     ]
   };
