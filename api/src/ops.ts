@@ -1244,6 +1244,9 @@ export const OPS: IOp[] = [
       note: { type: 'string', desc: '담임 알림에 덧붙일 말' }
     },
     run: async (ctx, a) => {
+      // 학생 통합 자료를 읽지 못했으면 반을 정할 수 없으니 '반을 알 수 없음' 대신 까닭을 알린다
+      needRoster(ctx);
+      needRoster(ctx, 'homerooms');
       const activity = str(a, 'activity', true);
       if (!isUsableName(activity)) throw new ApiError(400, `활동명 '${activity}'에는 폴더 이름으로 쓸 수 있는 글자가 없습니다.`);
       const thisYear = currentSchoolYear();

@@ -580,9 +580,9 @@ test('학생 통합 자료를 읽지 못했으면 학생·담임·우리 반은 
     access: { admin: false, myClasses: [], myHomerooms: [] },
     data: { settings: {}, students: [], homerooms: [], rosterError: '학생 통합 자료 파일을 읽지 못했습니다. 시트 없음' }
   } as unknown as ICtx;
-  for (const name of ['students', 'homerooms', 'my-class']) {
+  for (const name of ['students', 'homerooms', 'my-class', 'report-upload']) {
     await assert.rejects(
-      () => findOp(name)!.run(ctx, { q: '김' }),
+      () => findOp(name)!.run(ctx, { q: '김', activity: '시험 활동', preview: true, files: [] }),
       (e: Error & { status?: number }) => e.status === 503 && /학생 통합 자료를 읽지 못해/.test(e.message),
       name
     );
