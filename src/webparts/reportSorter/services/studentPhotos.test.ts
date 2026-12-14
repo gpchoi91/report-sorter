@@ -553,9 +553,11 @@ describe('사진 2회차 Q3: 학번_이름.jpg', () => {
     expect(guide).toContain(todo.replace(/'/g, '&apos;'));
     expect(guide).not.toContain('바로 지우거나');
     // 사진 6회차 U2: 개명한 학생은 사진 파일 이름도 바꾼다(체크리스트 학적변동과 관리 안내가 같은 말)
-    const rename = '학생이 개명하면 사진 파일 이름도 새 이름으로 바꿉니다.';
+    const rename = '학생이 개명하면 학생 시트 이름이 바뀔 때 사진 파일 이름도 같은 새 이름으로 바꿉니다.';
     expect(text(mid)).toContain('이름을 붙인 사진은 학생 시트의 이름과 같은 학생에게만 보입니다. ' + rename);
     expect(guide).toContain(todo.replace(/'/g, '&apos;') + ' ' + rename);
+    // 사진 7회차: 사진 단계의 학기 중 주의 사항에도 개명 안내
+    expect((photo.cautions || []).join(' ')).toContain("이름이 다른 학생에게 보이지 않습니다. " + rename);
   });
 });
 
