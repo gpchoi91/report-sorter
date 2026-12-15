@@ -1367,7 +1367,7 @@ describe('9회차 인수인계: 9회차에 바뀐 동작이 체크리스트·인
   });
 
   it('정식 이름 규칙: 같은 줄·버리는 값·쉼표·모호·이어받기·API를 체크리스트·인수인계가 같은 글로', () => {
-    ["'-'·'없음'", 'LIAN, ZHIXUN', '확인을 묻습니다', '낱말 단위', '같은 학년도 다시 올리기', '이어받지 않습니다', 'formalName', '409'].forEach((w) =>
+    ["'-'·'없음'", 'LIAN, ZHIXUN', '확인을 묻습니다', '낱말 단위', '같은 학년도 다시 올리기', '이어받지 않습니다', '답에는 정식 이름을 넣지 않음', '409'].forEach((w) =>
       expect(FORMAL_NAME_RULES).toContain(w)
     );
     // 미리 보기 글(newYear.formalCarryText)과 같은 말
@@ -1377,7 +1377,8 @@ describe('9회차 인수인계: 9회차에 바뀐 동작이 체크리스트·인
     expect(fact('학생 정식 이름(외국 이름)')).toContain(FORMAL_NAME_RULES);
     expect(guide()).toContain('&apos;없음&apos;처럼 비어 있음을 뜻하는 값은 읽지 않음');
     expect(src('README.md')).toContain('## 학생 정식 이름');
-    expect(src('api/README.md')).toContain('`formalName`');
+    // 10회차 R10F-7: API 답에는 정식 이름을 넣지 않는다
+    expect(src('api/README.md')).toContain('정식 이름은 찾기에만 쓰고 답');
   });
 
   it('배포 확인·되돌리기: 웹·API 두 실행, 2.4.0은 정식 이름을 모름', () => {

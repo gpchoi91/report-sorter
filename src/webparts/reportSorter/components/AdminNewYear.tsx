@@ -462,8 +462,9 @@ export function NewYearTab(props: IProps): React.ReactElement {
       // 센스쿨 계정: 올린 칸이 빈 학생은 지금 값을 이어받는다(3월에 받은 아이디가 지워지지 않게).
       // 같은 학년도면 학번·이름, 그다음 '지난 학번'·'지난 계정' 열, MS 계정, 다른 학년도면 이름과 지난 학년으로 같은 학생을 찾는다(검토 6회차 G1)
       const sen = planSenCarry(cur ? target.sheets[cur] : undefined, model.st.list, sheetYear === year);
-      // 정식 이름(비고 '정식 이름: …'): 올린 비고에 없으면 같은 학생의 지금 값을 이어받는다(9회차 R9F-3)
-      const records = studentRecords(model.st.list, keep, sen.senOf, sen.formalOf);
+      // 정식 이름(비고 '정식 이름: …'): 올린 비고에 없으면 같은 학생의 지금 값을 이어받는다(9회차 R9F-3).
+      // 올린 이름이 지금 정식 이름이면 학생 시트 이름(부르는 이름)을 그대로 둔다(10회차 R10C-2)
+      const records = studentRecords(model.st.list, keep, sen.senOf, sen.formalOf, sen.nameOf);
       const senText = senCarryText(sen);
       if (senText) issues.push({ level: 'warn', kind: 'student', text: senText });
       const formalText = formalCarryText(sen);

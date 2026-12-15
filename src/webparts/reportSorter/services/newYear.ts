@@ -1,11 +1,11 @@
-import { IHomeroom, IStudent } from './classify';
+import { IHomeroom, IStudent, allNames } from './classify';
 import { CLUB_NAME_BAD, badClubNames, clubNameError } from './clubEdit';
 import { buildTimetable } from './timetable';
 import { parseSchedule } from './schedule';
 import { joinClubCell, splitClubCell } from './roster';
 import { hasPrevValues, isPrevHeader, prevBlankOf, prevIdOf, prevMailOf } from './studentAccounts';
 import { friendlyError } from './graph';
-import { FORMAL_NAME_EXAMPLE, FORMAL_NAME_LABEL, formalNameFromNote, sameStudentName, studentNameKey, studentNameKeys } from './studentName';
+import { FORMAL_NAME_EXAMPLE, FORMAL_NAME_LABEL, dropBlankFormal, formalNameFromNote, hasFormalLabel, sameStudentName, studentNameKey, studentNameKeys } from './studentName';
 
 /**
  * 새 학년도 바꾸기(관리 › 새 학년도 바꾸기)의 순수 함수: 올린 엑셀 시트 알아보기, 읽기, 검사, 미리 보기, 바꿀 줄 만들기.
@@ -841,14 +841,16 @@ export interface INyRecord {
   raw: { [h: string]: string };
 }
 
-/** 학번 → 그 학번 학생들의 이름·동아리(같은 학번이 둘 이상이면 이름으로 가린다) */
-export type IClubKeep = { [id: string]: { name: string; club: string }[] };
+/** 학번 → 그 학번 학생들의 이름·동아리(같은 학번이 둘 이상이면 이름으로 가린다). formalName: 학생 시트 비고의 정식 이름 */
+export type IClubKeep = { [id: string]: { name: string; club: string; formalName?: string }[] };
 
-/** keep에서 학번과 이름이 같은 학생의 동아리(없으면 빈 글자) */
+/**
+ * keep에서 학번과 이름이 같은 학생의 동아리(없으면 빈 글자).
+ * 이름은 앱 공통 규칙(띄어쓰기·영문 대소문자 무시, 비고의 정식 이름도 같은 학생 이름, 10회차 R10C-2)
+ */
 export function keptClub(keep: IClubKeep | undefined, id: string, name: string): string {
   const list = keep ? keep[id] || [] : [];
-  const sq = (v: string): string => String(v || '').replace(/\s/g, '');
-  const hit = list.filter((k) => sq(k.name) === sq(name));
+  const hit = list.filter((k) => sameStudentName(k, name));
   return hit.length ? joinClubCell(([] as string[]).concat(...hit.map((k) => splitClubCell(k.club)))) : '';
 }
 
@@ -861,7 +863,8 @@ export function studentRecords(
   list: INyStudent[],
   keepClubs?: IClubKeep,
   keepSen?: ISenKeep | ((s: INyStudent) => string),
-  keepFormal?: (s: INyStudent) => string
+  keepFormal?: (s: INyStudent) => string,
+  keepName?: (s: INyStudent) => string
 ): INyRecord[] {
   return list
     .slice()
@@ -871,18 +874,23 @@ export function studentRecords(
       // keepSen이 함수면 planSenCarry가 정한 값(지난 학번·지난 계정 열, MS 계정, 이름과 지난 학년), 표면 같은 학번·이름 학생의 값.
       // '지움'·'-'로 적은 학생은 이어받지 않고 비운다
       const sen = s.senAccount || (s.senClear ? '' : typeof keepSen === 'function' ? keepSen(s) : keptSen(keepSen, s.id, s.name));
-      const known: INyRecord['known'] = { id: s.id, grade: s.grade, cls: s.cls, num: s.num, name: s.name, email: s.email || '', sen };
+      // 이름: 올린 이름이 지금 학생의 정식 이름이면 학생 시트 이름(부르는 이름)을 그대로 둔다(planSenCarry가 정함, 10회차 R10C-2·R10F-2)
+      const name = (keepName && keepName(s)) || s.name;
+      const known: INyRecord['known'] = { id: s.id, grade: s.grade, cls: s.cls, num: s.num, name, email: s.email || '', sen };
       if (s.club) known.club = s.club;
       else {
         const keep = keptClub(keepClubs, s.id, s.name);
         if (keep) known.club = keep;
       }
-      // 정식 이름: 올린 비고에 '정식 이름:'이 없으면 지금 '학생' 시트 같은 학생 비고의 정식 이름을 비고 끝에 이어 붙인다(9회차 R9F-3)
-      const formal = keepFormal ? keepFormal(s) : '';
-      if (formal && !formalNameFromNote(s.raw[NOTE_KEY])) {
-        const note = str(s.raw[NOTE_KEY]);
-        return { known, raw: { ...s.raw, [NOTE_KEY]: note ? `${note}, ${FORMAL_NAME_LABEL}: ${formal}` : `${FORMAL_NAME_LABEL}: ${formal}` } };
+      // 정식 이름: 올린 비고에 '정식 이름' 머리말이 없으면 지금 '학생' 시트 같은 학생 비고의 정식 이름을 비고 끝에 이어 붙인다(9회차 R9F-3).
+      // 머리말이 있으면 이어받지 않는다. '정식 이름: 없음'·'정식 이름: -'처럼 비운 값이면 그 토막을 지워 정식 이름을 없앤다(10회차 R10C-5·R10F-3)
+      const up = str(s.raw[NOTE_KEY]);
+      if (hasFormalLabel(up)) {
+        const note = dropBlankFormal(up);
+        return { known, raw: note === up ? s.raw : { ...s.raw, [NOTE_KEY]: note } };
       }
+      const formal = keepFormal ? keepFormal(s) : '';
+      if (formal) return { known, raw: { ...s.raw, [NOTE_KEY]: up ? `${up}, ${FORMAL_NAME_LABEL}: ${formal}` : `${FORMAL_NAME_LABEL}: ${formal}` } };
       return { known, raw: s.raw };
     });
 }
@@ -928,6 +936,12 @@ export interface ISenCarry {
   formalByName?: number;
   /** 지금 시트에 정식 이름이 있는데 새 명단에서 그 학생을 찾지 못해(또는 둘 이상이 가리켜) 이어받지 못한 학생 수 */
   formalDropped?: number;
+  /** 같은 학년도 명단인지(미리 보기에서 학번을 '지금 학번'·'지난 학번'으로 밝힘) */
+  sameYear?: boolean;
+  /** 미리 보기에 보일 학번 목록(10회차 R10U-1): 정식 이름을 이어받는 학생(새 학번)·그 가운데 이름과 지난 학년으로만 찾은 학생(새 학번)·이어받지 못한 학생(지금 시트 학번) */
+  formalIds?: { carried: string[]; byName: string[]; dropped: string[]; cleared: string[]; nameKept: string[] };
+  /** 올린 학생 → 그대로 둘 학생 시트 이름(올린 이름이 지금 학생의 정식 이름일 때만, 10회차 R10C-2·R10F-2) */
+  nameOf?: (s: INyStudent) => string;
 }
 
 /** 올린 명단에서 이 학생이 유급(같은 학년 다시 다님)으로 적혔는지('유급' 열이 있을 때만) */
@@ -1015,6 +1029,8 @@ export function planSenCarry(curRows: string[][] | undefined, list: INyStudent[]
   const got: { [row: number]: string } = {};
   const gotFormal: { [row: number]: string } = {};
   const formalKept: { [i: number]: true } = {};
+  const gotName: { [row: number]: string } = {};
+  const ids: Required<ISenCarry>['formalIds'] = { carried: [], byName: [], dropped: [], cleared: [], nameKept: [] };
   let formalByName = 0;
   let carried = 0;
   let byName = 0;
@@ -1031,13 +1047,32 @@ export function planSenCarry(curRows: string[][] | undefined, list: INyStudent[]
     // 정식 이름: 센스쿨 계정과 같은 학생에게 넘긴다. 이름과 지난 학년으로만 찾은 학생은 따로 세어 확인해 달라고 알린다
     if (!curFormal[i]) return;
     formalKept[i] = true;
-    if (formalNameFromNote(s.raw[NOTE_KEY])) return;
+    const up = str(s.raw[NOTE_KEY]);
+    const upFormal = formalNameFromNote(up);
+    // 올린 이름이 지금 정식 이름(나이스 명단 그대로)이고 학생 시트 이름과 다르면 학생 시트 이름(부르는 이름)을 그대로 둔다.
+    // 올린 비고가 정식 이름을 지우거나 다른 정식 이름을 적었으면 올린 이름을 쓴다(10회차 R10C-2·R10F-2)
+    const nk = studentNameKey(s.name);
+    if (nk !== studentNameKey(cur[i].name) && nk === studentNameKey(curFormal[i]) && (!hasFormalLabel(up) || studentNameKey(upFormal) === nk)) {
+      gotName[s.row] = cur[i].name;
+      ids.nameKept.push(s.id);
+    }
+    if (hasFormalLabel(up)) {
+      if (!upFormal) ids.cleared.push(s.id);
+      return;
+    }
     gotFormal[s.row] = curFormal[i];
     formalCarried++;
-    if (viaName[k]) formalByName++;
+    ids.carried.push(s.id);
+    if (viaName[k]) {
+      formalByName++;
+      ids.byName.push(s.id);
+    }
   });
   // 다른 학년도면 지금 3학년(졸업생)은 빠지는 것이 보통이라 세지 않는다
-  const formalDropped = cur.filter((c, i) => !!curFormal[i] && !formalKept[i] && (sameYear || c.grade !== 3)).length;
+  cur.forEach((c, i) => {
+    if (curFormal[i] && !formalKept[i] && (sameYear || c.grade !== 3)) ids.dropped.push(c.id);
+  });
+  const formalDropped = ids.dropped.length;
   const lost = cur.map((c, i) => (c.senAccount && !used[i] ? i : -1)).filter((i) => i >= 0);
   return {
     senOf: (s) => got[s.row] || '',
@@ -1049,7 +1084,10 @@ export function planSenCarry(curRows: string[][] | undefined, list: INyStudent[]
     formalOf: (s) => gotFormal[s.row] || '',
     formalCarried,
     formalByName,
-    formalDropped
+    formalDropped,
+    sameYear,
+    formalIds: ids,
+    nameOf: (s) => gotName[s.row] || ''
   };
 }
 
@@ -1065,17 +1103,27 @@ export function senCarryText(c: ISenCarry): string | undefined {
   return `센스쿨 계정 ${c.carried}명 이어받음, ${c.dropped}명 비워짐.${named}${tail}`;
 }
 
-/** 미리 보기 줄: 정식 이름(학생 시트 비고) 이어받기(지금 시트에 정식 이름이 하나도 없으면 undefined, 9회차 R9F-3) */
+/**
+ * 미리 보기 줄: 정식 이름(학생 시트 비고) 이어받기(이어받거나 못 받거나 지우거나 이름을 그대로 둔 학생이 없으면 undefined, 9회차 R9F-3).
+ * 누구인지 학번을 함께 보인다(10명 넘으면 '외 N명', 이름은 보이지 않음, 10회차 R10U-1)
+ */
 export function formalCarryText(c: ISenCarry): string | undefined {
+  const ids = c.formalIds || { carried: [], byName: [], dropped: [], cleared: [], nameKept: [] };
   const kept = c.formalCarried || 0;
   const lost = c.formalDropped || 0;
-  if (!kept && !lost) return undefined;
-  const named = c.formalByName ? ` 그 가운데 ${c.formalByName}명은 이름과 지난 학년으로만 찾았으니 바꾼 뒤 '학생' 시트 비고를 확인해 주세요.` : '';
-  const head = kept ? `올린 비고에 정식 이름이 없는 학생 ${kept}명은 지금 '학생' 시트 비고의 '${FORMAL_NAME_LABEL}: …'을 이어받습니다.${named}` : '';
-  const tail = lost
-    ? ` 지금 비고에 정식 이름이 있는 학생 ${lost}명은 새 명단에서 같은 학생을 확실히 찾지 못해 이어받지 않습니다. 바꾼 뒤 '학생' 시트 비고에 '${FORMAL_NAME_EXAMPLE}'처럼 다시 적어 주세요.`
+  if (!kept && !lost && !ids.cleared.length && !ids.nameKept.length) return undefined;
+  const list = (l: string[], what = '학번'): string => (l.length ? `(${what} ${allNames(l, '명', 10)})` : '');
+  const was = c.sameYear === false ? '지난 학번' : '학번';
+  const named = c.formalByName ? ` 그 가운데 ${c.formalByName}명${list(ids.byName, '새 학번')}은 이름과 지난 학년으로만 찾았으니 바꾼 뒤 '학생' 시트 비고를 확인해 주세요.` : '';
+  const head = kept ? `올린 비고에 정식 이름이 없는 학생 ${kept}명${list(ids.carried)}은 지금 '학생' 시트 비고의 '${FORMAL_NAME_LABEL}: …'을 이어받습니다.${named}` : '';
+  const name = ids.nameKept.length
+    ? ` 올린 이름이 지금 비고의 정식 이름과 같은 학생 ${ids.nameKept.length}명${list(ids.nameKept)}은 학생 시트 이름(부르는 이름)을 그대로 둡니다.`
     : '';
-  return (head + tail).trim();
+  const cleared = ids.cleared.length ? ` 올린 비고에 '${FORMAL_NAME_LABEL}: 없음'처럼 적은 학생 ${ids.cleared.length}명${list(ids.cleared)}은 정식 이름을 지웁니다.` : '';
+  const tail = lost
+    ? ` 지금 비고에 정식 이름이 있는 학생 ${lost}명${list(ids.dropped, was)}은 새 명단에서 같은 학생을 확실히 찾지 못해 이어받지 않습니다. 바꾼 뒤 새 명단에서 이 학생들의 '학생' 시트 비고에 '${FORMAL_NAME_EXAMPLE}'처럼 다시 적어 주세요.`
+    : '';
+  return (head + name + cleared + tail).trim();
 }
 
 /**
@@ -1251,7 +1299,8 @@ export function putClubsInRecords(records: INyRecord[], members: string[][]): { 
     const name = key(m[1]);
     const club = String(m[2] || '').trim();
     if (!id || !club) return;
-    const at = records.filter((r) => key(r.known.id) === id && key(r.known.name) === name);
+    // 이름은 학생 시트 이름이나 비고의 정식 이름(나이스 편성표의 정식 이름도 같은 학생, 10회차 R10C-2)
+    const at = records.filter((r) => key(r.known.id) === id && sameStudentName({ name: String(r.known.name || ''), formalName: formalNameFromNote(str(r.raw[NOTE_KEY])) }, name));
     if (at.length !== 1) {
       if (missing.indexOf(id) < 0) missing.push(id);
       return;
@@ -1269,7 +1318,8 @@ export function putClubsInRecords(records: INyRecord[], members: string[][]): { 
 export function clubsInStudentSheet(rows: string[][]): IClubKeep {
   const out: IClubKeep = {};
   readStudents(rows).list.forEach((s) => {
-    if (s.club) (out[s.id] = out[s.id] || []).push({ name: s.name, club: s.club });
+    const formalName = formalNameFromNote(s.raw[NOTE_KEY]);
+    if (s.club) (out[s.id] = out[s.id] || []).push({ name: s.name, club: s.club, ...(formalName ? { formalName } : {}) });
   });
   return out;
 }

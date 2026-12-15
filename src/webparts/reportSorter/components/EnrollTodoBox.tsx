@@ -73,7 +73,9 @@ export function EnrollTodoBox(props: { graph: Graph; data: IAppData; enrollLink?
         done: Object.keys(marks.marks),
         aliases: aliasesOf(marks.marks),
         blockedSeen: marks.blocked,
-        blockedManual: marks.blockedManual
+        blockedManual: marks.blockedManual,
+        // 학생 시트 비고의 정식 이름으로 적힌 학적변동 줄도 그 학생 계정으로 찾는다(10회차 R10F-6)
+        roster: data.students
       });
       // 기록을 못 읽으면 막은 날·로그인 푼 날을 몰라 삭제 제안이 틀릴 수 있다: 삭제는 빼고 '확인 불가'로 알린다
       return histBad ? all.filter((x) => x.action !== 'delete') : all;

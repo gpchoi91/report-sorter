@@ -1,7 +1,7 @@
 import { IChatImage, hostedContents, imageTags } from './chatImage';
 import { isTestEnv } from './env';
 import { TestGuard } from './testGuard';
-import { studentNameKey, studentNameKeys } from './studentName';
+import { accountNameFits } from './myClass';
 /** SPFx의 AadTokenProvider, 웹 버전의 MSAL 래퍼 모두 이 모양을 따른다 */
 export interface ITokenProvider {
   getToken(resource: string, forceRefresh?: boolean): Promise<string>;
@@ -738,8 +738,7 @@ export class Graph {
    * formalName(학생 시트 비고의 정식 이름)을 주면 표시 이름에 그 이름이 들어 있어도 이 학생으로 본다(9회차 R9F-5, 띄어쓰기·영문 대소문자 무시)
    */
   public async findStudentAccount(id: string, name: string, guess?: string, formalName?: string): Promise<string | undefined> {
-    const keys = studentNameKeys({ name, formalName });
-    const fits = (d?: string): boolean => !!studentNameKey(d) && keys.some((n) => studentNameKey(d).indexOf(n) >= 0);
+    const fits = (d?: string): boolean => accountNameFits(d, name, formalName);
     type U = { displayName?: string; mail?: string; userPrincipalName?: string };
     if (guess) {
       try {

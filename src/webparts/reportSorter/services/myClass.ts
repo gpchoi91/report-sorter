@@ -456,7 +456,9 @@ export function applyEnrollment(list: IClassStudent[], moves: IEnrollMove[] | un
       if (same.length !== 1) return;
       name = same[0].name;
     }
-    const k = keyOf(id, name);
+    // 같은 학생을 학생 시트 이름과 비고의 정식 이름으로 적은 두 기록은 한 학생(학생 시트 이름)으로 묶는다(10회차 R10F-6)
+    const same = out.filter((s) => s.id === id && !s.staleOf && sameStudentName(s, name));
+    const k = keyOf(id, same.length === 1 ? same[0].name : name);
     const prev = latest[k];
     // 같은 날이면 뒤 줄(나중에 적은 기록)
     if (!prev || (date || '0000') > (prev.date || '0000') || ((date || '0000') === (prev.date || '0000') && i > prev.i)) latest[k] = { m: { ...m, id, kind, name }, dir, date, i };

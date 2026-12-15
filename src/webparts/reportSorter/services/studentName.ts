@@ -64,16 +64,38 @@ export function formalNameFromNote(note: string | undefined): string | undefined
   return blankFormal(v) ? undefined : v;
 }
 
+/** 비고에 '정식 이름' 머리말이 있는지(값이 비었거나 '없음'이어도, '정식 이름(여권):'처럼 콜론 앞에 다른 글이 있어도 true) */
+export function hasFormalLabel(note: string | undefined): boolean {
+  return /정식\s*이름/.test(String(note || ''));
+}
+
+/**
+ * 비고에서 비어 있음을 뜻하는 '정식 이름: 없음'·'정식 이름: -'·'정식 이름:' 토막을 지운 글(10회차 R10C-5·R10F-3).
+ * 명단을 올려 정식 이름을 지울 때 비고에 '정식 이름: 없음'이 남아 노란 알림이 늘 뜨지 않게 한다. 값이 있으면 그대로
+ */
+export function dropBlankFormal(note: string | undefined): string {
+  const t = String(note || '');
+  const m = FORMAL_RE.exec(t);
+  if (!m || formalNameFromNote(t)) return t;
+  // 머리말부터 값이 끝나는 곳(쉼표·세미콜론 등은 함께 지움)까지 빼고, 앞뒤 나눔 글자를 다듬는다
+  const val = m[1].split(FORMAL_END)[0];
+  const end = m.index + m[0].length - m[1].length + val.length;
+  const rest = m[1].charAt(val.length);
+  const tail = t.slice(end + (rest && FORMAL_END.test(rest) && rest !== '(' && rest !== '（' ? 1 : 0));
+  return (t.slice(0, m.index) + tail).replace(/^[\s,;，；、]+|[\s,;，；、]+$/g, '').replace(/([,;，；、])\s*[,;，；、]/g, '$1');
+}
+
 /**
  * 비고의 '정식 이름'에서 관리자에게 알릴 것(학생 시트를 읽을 때 노란 막대에 한 줄, 막지 않음):
  * - 'empty': '정식 이름'이라고 적었지만 같은 줄에 읽을 값이 없음('정식 이름:' 뒤가 비었거나 '-'·'없음')
  * - 'comma': 'LIAN, ZHIXUN'처럼 정식 이름 안에 쉼표를 넣은 것 같음(쉼표 앞 한 낱말만 읽힘)
+ * - 'label': '정식 이름(여권): …'처럼 '정식 이름'과 콜론 사이에 다른 글이 있어 읽지 않음(10회차 R10C-5)
  * 문제가 없거나 '정식 이름'이 없으면 undefined
  */
-export function formalNoteIssue(note: string | undefined): 'empty' | 'comma' | undefined {
+export function formalNoteIssue(note: string | undefined): 'empty' | 'comma' | 'label' | undefined {
   const t = String(note || '');
   const m = FORMAL_RE.exec(t);
-  if (!m) return undefined;
+  if (!m) return hasFormalLabel(t) && /정식\s*이름[^\r\n:：]{1,20}[:：]/.test(t) ? 'label' : undefined;
   const parts = m[1].split(FORMAL_END);
   const first = tidyName(parts[0]);
   if (blankFormal(first)) return 'empty';
@@ -151,9 +173,9 @@ export function sameStudentNames(a: INamedStudent | string | undefined, b: IName
   return studentNameKeys(b).some((k) => ka.indexOf(k) >= 0);
 }
 
-/** '이름 다름' 알림 끝에 붙이는 해결 방법(9회차 R9F-8·R9U-10) */
+/** '이름 다름' 알림 끝에 붙이는 해결 방법(9회차 R9F-8·R9U-10, 10회차 R10U-9: 모든 선생님에게 보이므로 누가 할 일인지 밝힘) */
 export const FORMAL_NAME_FIX =
-  `외국 이름처럼 일부러 다르게 적은 학생이면 이름을 한쪽에 맞추지 말고 학생 통합 자료 '학생' 시트 비고에 '${FORMAL_NAME_EXAMPLE}'처럼 수강 시트 이름을 적어 주세요(관리자).`;
+  `외국 이름처럼 일부러 다르게 적은 학생이면 이름을 한쪽에 맞추지 않아도 됩니다. 관리자가 학생 통합 자료 '학생' 시트 비고에 '${FORMAL_NAME_EXAMPLE}'처럼 수강 시트 이름을 적으면 풀립니다. 관리자가 아니면 관리자에게 알려 주세요.`;
 
 /** 양식 '작성 방법'·새 학년도 체크리스트·인수인계 문서에 넣는 비고 적는 법(쉬운 말, 가짜 이름 예) */
 export const FORMAL_NAME_HOWTO =
@@ -161,4 +183,7 @@ export const FORMAL_NAME_HOWTO =
   `학생 시트 '비고' 칸에 '${FORMAL_NAME_EXAMPLE}'처럼 적습니다. 그러면 다른 곳에 적힌 이름이 둘 중 하나와 같으면 같은 학생으로 보고 ` +
   `계정을 붙이며 '이름 다름' 알림을 띄우지 않습니다. 화면에는 학생 시트 이름이 보입니다. 정식 이름은 콜론 뒤 같은 줄에 적고, ` +
   `정식 이름 안에는 쉼표를 넣지 않습니다(성과 이름 사이는 띄어쓰기). 비고에 다른 글이 있으면 쉼표나 줄바꿈으로 나눠 적습니다. ` +
-  `영문 대소문자와 띄어쓰기 차이는 같게 봅니다. 명단을 새로 올릴 때 올린 파일 비고에 정식 이름이 없으면 지금 학생 시트의 같은 학생 정식 이름을 이어받습니다.`;
+  `영문 대소문자와 띄어쓰기 차이는 같게 봅니다. 학생 명단 파일을 올릴 때 이름 칸에는 학생 시트 이름(부르는 이름)을 적습니다. ` +
+  `나이스 명단처럼 정식 이름을 적어 올려도 지금 학생 시트에서 같은 학생을 찾으면 학생 시트 이름은 그대로 둡니다. ` +
+  `올린 파일 비고에 정식 이름이 없으면 지금 학생 시트의 같은 학생 정식 이름을 이어받습니다. ` +
+  `정식 이름을 지우려면 학생 시트 비고에서 그 글을 지우거나, 올리는 파일 비고에 '${FORMAL_NAME_LABEL}: 없음'이라고 적습니다.`;

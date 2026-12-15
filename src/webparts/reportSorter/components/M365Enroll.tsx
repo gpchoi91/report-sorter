@@ -253,11 +253,12 @@ export function EnrollTab(p: IProps): React.ReactElement {
       live = false;
     };
   }, [rows, data.groups, data.users, memberN]);
-  const input = { users: data.users, groups: data.groups, runs: p.runs, prefix, domain, nameFormat, now: Date.now(), test: data.test, aliases, members, blockedSeen, blockedManual };
+  // roster: 학생 시트 비고의 정식 이름으로 적힌 학적변동 줄도 그 학생 계정으로 찾는다(10회차 R10F-6)
+  const input = { users: data.users, groups: data.groups, runs: p.runs, prefix, domain, nameFormat, now: Date.now(), test: data.test, aliases, members, blockedSeen, blockedManual, roster: app.students };
   // 표시와 상관없이 모든 할 일(목록에 '직접 처리함'으로 보이게), 할 일 셈은 표시한 것을 뺀다
   const rawItems = React.useMemo(
     () => (rows ? enrollTodo({ ...input, rows }) : []),
-    [rows, data.users, data.groups, p.runs, prefix, domain, nameFormat, data.test, aliases, members, blockedSeen, blockedManual]
+    [rows, data.users, data.groups, p.runs, prefix, domain, nameFormat, data.test, aliases, members, blockedSeen, blockedManual, app.students]
   );
   // 막은 날을 표시 파일에 따로 남긴다(관리센터 기록은 최근 것만 남아, 잘리면 막은 날을 잃음). 같은 내용은 한 번만 시도
   const blockSaveTried = React.useRef('');
