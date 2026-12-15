@@ -59,6 +59,9 @@ import { useConfirm } from './Confirm';
 import { shortStamp } from '../services/dates';
 import { DUTY_KINDS } from '../services/duty';
 
+/** 연결 확인 결과에 적힌 실행기 원문(영어)을 접은 '자세히'에 둘 때 쓰는 구분(R3U-21) */
+const CHECK_DETAIL = '\n§자세히§';
+
 interface IProps {
   graph: Graph;
   data: IAppData;
@@ -615,7 +618,13 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
             )}
             {runs.check && (
               <div className={styles.muted} style={{ marginTop: 6 }} role="status">
-                {runs.check}
+                {runs.check.split(CHECK_DETAIL)[0]}
+                {runs.check.indexOf(CHECK_DETAIL) >= 0 && (
+                  <details>
+                    <summary>자세히(실행기 원문)</summary>
+                    <span style={{ wordBreak: 'break-all' }}>{runs.check.split(CHECK_DETAIL)[1]}</span>
+                  </details>
+                )}
               </div>
             )}
           </div>
@@ -866,6 +875,22 @@ export function staleRun(f: { days: number[] }, savedAt: string | undefined, las
   return now - last > limit;
 }
 
+/**
+ * 실행기가 믿은 명단의 출처(people)를 쉬운 말로(R3U-21). 실행기는 'record' 또는 'config (까닭)'을 돌려준다.
+ * 까닭 키만 한국어로 바꾸고, 실행기 원문은 detail로(화면이 접은 '자세히'에 둔다)
+ */
+export function peopleSourceText(people: string): { text: string; detail?: string } {
+  if (!people) return { text: '' };
+  if (people === 'record') return { text: '관리자·담당자 명단: 권한 명단 사용' };
+  const why = people.replace(/^config ?/, '').replace(/^\(|\)$/g, '').trim();
+  const head = '관리자·담당자 명단: 이 화면에 저장한 명단 사용';
+  if (!why) return { text: `${head}(권한 명단 없음)` };
+  if (/^role list missing/i.test(why)) return { text: `${head}(권한 명단 파일이 없음)` };
+  if (/^no version saved by the default admin/i.test(why)) return { text: `${head}(기본 관리자가 저장한 권한 명단 판이 없음)` };
+  if (/^role list unreadable/i.test(why)) return { text: `${head}(권한 명단 파일을 읽지 못함)`, detail: why.slice(0, 300) };
+  return { text: `${head}(권한 명단을 쓰지 못함)`, detail: why.slice(0, 300) };
+}
+
 function checkText(out: ITaskOut): string {
   const roles = Array.isArray(out.graphRoles) ? (out.graphRoles as string[]) : [];
   const site = String(out.site || '');
@@ -875,12 +900,13 @@ function checkText(out: ITaskOut): string {
   const parts = [
     `실행기 Microsoft 365 권한 ${roles.length}개`,
     // 실행기가 믿은 관리자·담당자 명단의 출처(R2F-9): 권한 명단(판 사슬) 또는 이 화면에 저장한 명단
-    people === 'record' ? '관리자·담당자 명단: 권한 명단 사용' : people ? `관리자·담당자 명단: 이 화면에 저장한 명단 사용(${people.replace(/^config ?/, '').slice(0, 120) || '권한 명단 없음'})` : '',
+    peopleSourceText(people).text,
     site === 'ok' ? '앱 설정 사이트 읽기·쓰기 정상' : `앱 설정 사이트: ${site.slice(0, 160)}`,
     folder === 'ok' ? '관리자 기록 폴더 정상' : folder ? `관리자 기록 폴더: ${folder.slice(0, 160)}` : '',
     pim === 'ok' ? '관리자 역할 읽기 정상' : pim ? `관리자 역할 읽기 실패(위험한 일은 멈춤): ${pim.slice(0, 160)}` : ''
   ].filter(Boolean);
-  return `${out.ok ? '✔' : '✖'} ${parts.join(' · ')}`;
+  const detail = peopleSourceText(people).detail;
+  return `${out.ok ? '✔' : '✖'} ${parts.join(' · ')}${detail ? `${CHECK_DETAIL}${detail}` : ''}`;
 }
 
 

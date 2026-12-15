@@ -163,7 +163,7 @@ export function ExamView(props: IProps): React.ReactElement {
       setSubject(`${p.date ? `${examDayLabel(p.date)} ` : ''}${p.examName} 감독배정표 (${myName} 선생님)`);
       setPreview(p.people[0].name);
     } catch (e) {
-      setParseErr((e as Error).message);
+      setParseErr(friendlyError(e));
     }
   };
 
@@ -212,7 +212,7 @@ export function ExamView(props: IProps): React.ReactElement {
       const im = await prepareBannerImage(f);
       setImage({ ...im, name: f.name });
     } catch (e) {
-      setImgErr((e as Error).message);
+      setImgErr(friendlyError(e));
     }
   };
   const dropProps = {
@@ -296,14 +296,14 @@ export function ExamView(props: IProps): React.ReactElement {
         try {
           fileUrl = await sender.orgLink(uploaded);
         } catch (e) {
-          warn.push(`학교 구성원 보기 링크를 만들지 못해 채널 구성원만 열 수 있습니다(${(e as Error).message}).`);
+          warn.push(`학교 구성원 보기 링크를 만들지 못해 채널 구성원만 열 수 있습니다(${friendlyError(e)}).`);
         }
         if (readOnly)
           try {
             await sender.membersReadOnly(uploaded);
           } catch (e) {
             warn.push(
-              `채널 구성원 권한을 '보기 가능'으로 바꾸지 못했습니다(${(e as Error).message}). 관리자가 Entra 앱에 SharePoint 위임 권한 AllSites.FullControl을 더하고 동의해야 합니다. 그 전에는 채널 파일 › 감독배정표 › 파일의 '액세스 관리'에서 구성원을 보기 가능으로 바꿔 주세요.`
+              `채널 구성원 권한을 '보기 가능'으로 바꾸지 못했습니다(${friendlyError(e)}). 관리자가 Entra 앱에 SharePoint 위임 권한 AllSites.FullControl을 더하고 동의해야 합니다. 그 전에는 채널 파일 › 감독배정표 › 파일의 '액세스 관리'에서 구성원을 보기 가능으로 바꿔 주세요.`
             );
           }
       }
@@ -816,7 +816,7 @@ function ReservedList(p: {
     p.sender
       .itemsOn(p.date)
       .then(setItems)
-      .catch((e: Error) => setItems(e.message));
+      .catch((e) => setItems(friendlyError(e)));
   }, [p.sender, p.date, p.ver]);
   React.useEffect(load, [load]);
   const list = Array.isArray(items) ? items.slice().sort((a, b) => (a.channel === b.channel ? 0 : a.channel ? -1 : 1)) : [];

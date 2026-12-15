@@ -643,7 +643,7 @@ function InputTab(
       const im = await prepareBannerImage(f);
       setImage({ ...im, name: f.name });
     } catch (err) {
-      setPostMsg({ type: MessageBarType.error, text: (err as Error).message });
+      setPostMsg({ type: MessageBarType.error, text: friendlyError(err) });
     }
   };
   const dropProps = {

@@ -6,7 +6,7 @@ import { IAppData } from '../services/config';
 import { audit } from '../services/audit';
 import { currentSchoolYear } from '../services/classify';
 import { IN_KINDS, loadEnrollTodoRows, parseId } from '../services/enrollment';
-import { IPrimaryPassword, LEGACY_PW_NOTE, convertLegacyPrimaryPassword, legacyPwFailText, legacyPwNote, loadPrimaryPasswordInfo, savePrimaryPassword } from '../services/primaryPassword';
+import { IPrimaryPassword, LEGACY_PW_NOTE, convertLegacyPrimaryPassword, legacyPwFailText, loadPrimaryPasswordInfo, savePrimaryPassword } from '../services/primaryPassword';
 import { IEnrollMark, IEnrollMarks, ignoredAliases, loadEnrollMarks, setBlockedManual, setEnrollMark, updateBlockedSeen } from '../services/enrollMarks';
 import { useConfirm } from './Confirm';
 import { readJson } from '../services/store';
@@ -59,7 +59,7 @@ import {
   studentPrefixNote,
   studentSku
 } from '../services/enrollAccounts';
-import { ConfirmRun, GroupMulti, PasswordDialog, ScriptBox, Upn } from './M365Parts';
+import { ConfirmRun, GroupMulti, IPwSavedBar, PasswordDialog, ScriptBox, Upn, pwBarClass, pwSavedBar } from './M365Parts';
 import { MailRunBox, runnerUsable, useRunnerConfig } from './MailRun';
 import { MailAfterCreate } from './M365MailAfter';
 import { IMailOp, groupAllowed, isRunnerGroup } from '../services/exoRunner';
@@ -422,7 +422,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
   const [clubText, setClubText] = React.useState('');
   const clubs = useClubDir(graph, app);
   const [childBusy, setChildBusy] = React.useState(false);
-  const [pwBar, setPwBar] = React.useState<{ ok: boolean; text: string } | undefined>();
+  const [pwBar, setPwBar] = React.useState<IPwSavedBar | undefined>();
   React.useEffect(() => {
     let live = true;
     setPwErr(undefined);
@@ -438,10 +438,10 @@ export function EnrollTab(p: IProps): React.ReactElement {
               .then((r) => {
                 if (!live) return;
                 setPwInfo({ ...v, legacy: undefined });
-                setPwBar({ ok: !(r && r.inRecycleBin), text: legacyPwNote(r) || LEGACY_PW_NOTE });
+                setPwBar(r && r.converted ? pwSavedBar('대표 비밀번호 파일을 새 모양으로 다시 저장했습니다.', r) : { level: 'ok', text: LEGACY_PW_NOTE });
                 audit('m365', '학생 대표 비밀번호 예전 모양 고침', 1);
               })
-              .catch((e) => live && setPwBar({ ok: false, text: legacyPwFailText(e) }));
+              .catch((e) => live && setPwBar({ level: 'err', text: legacyPwFailText(e) }));
         },
         (e) => live && setPwErr(`저장한 대표 비밀번호를 읽지 못했습니다. ${friendlyError(e)}`)
       )
@@ -600,7 +600,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
     if (pwEdit === undefined) return;
     const err = checkPassword(pwEdit);
     if (err) {
-      setPwBar({ ok: false, text: err });
+      setPwBar({ level: 'err', text: err });
       return;
     }
     setPwSaving(true);
@@ -610,11 +610,10 @@ export function EnrollTab(p: IProps): React.ReactElement {
       setPwInfo({ password: pwEdit, by: app.me.displayName, at: new Date().toISOString() });
       setPwEdit(undefined);
       setPwMode('same');
-      const note = legacyPwNote(r);
-      setPwBar({ ok: !r.inRecycleBin, text: `대표 비밀번호를 저장했습니다. 이제 계정을 만들 때 이 값이 채워집니다.${note ? ` ${note}` : ''}` });
+      setPwBar(pwSavedBar('대표 비밀번호를 저장했습니다. 이제 계정을 만들 때 이 값이 채워집니다.', r));
       audit('m365', '학생 대표 비밀번호 저장', 1);
     } catch (e) {
-      setPwBar({ ok: false, text: friendlyError(e) });
+      setPwBar({ level: 'err', text: friendlyError(e) });
     } finally {
       setPwSaving(false);
     }
@@ -808,7 +807,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
             </span>
           </>
         )}
-        {pwBar && <div className={pwBar.ok ? styles.muted : styles.mcErr} style={{ flexBasis: '100%', whiteSpace: 'pre-line' }}>{pwBar.text}</div>}
+        {pwBar && <div className={pwBarClass(pwBar.level)} style={{ flexBasis: '100%', whiteSpace: 'pre-line' }}>{pwBar.text}</div>}
       </div>
 
       {sum.length > 0 && (

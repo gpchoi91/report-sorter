@@ -82,7 +82,8 @@ describe('legacyPwNote: 대표 비밀번호 새 모양으로 바꾼 뒤 알림',
   });
   test('학생 계정 화면은 저장 결과로 이 안내를 띄움', () => {
     const src = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/AdminStudentAccounts.tsx'), 'utf8');
-    expect(src).toMatch(/legacyPwNote\(r\)/);
+    // 4회차(R3F-17·R3U-13): 휴지통에 남으면 노랑 '남은 일' 막대(pwSavedBar, 바꾸기 결과 막대와 따로)
+    expect(src).toMatch(/pwSavedBar\('대표 비밀번호를 저장했습니다\.', r\)/);
     const tv = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/TrainingView.tsx'), 'utf8');
     expect(tv).toContain('<TrainingLinks t={t} />');
   });
