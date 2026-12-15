@@ -244,10 +244,11 @@ describe('A 비고 적는 법 안내', () => {
 
 describe('E 운영 배포 순서', () => {
   it('버전 숫자 맞추기 → 운영 배포(웹·API) → 팀즈 앱 점검·정보에서 버전 확인, sppkg는 올리지 않음', () => {
+    // 'Teams'·'SharePoint'로 통일(R9U-9), sppkg는 2026-12-15에 2.4.0을 한 번 올린 뒤 그대로(R9F-9)
     expect(TEAMS_TAB_NOTE).toBe(
-      '팀즈 탭은 운영 웹 주소를 여는 탭이라 웹을 올리면 같은 버전이 됩니다. 쉐어포인트 앱 카탈로그의 report-sorter.sppkg는 예전 쉐어포인트 웹 파트용이라 올리지 않습니다.'
+      'Teams 탭은 운영 웹 주소를 여는 탭이라 웹을 올리면 같은 버전이 됩니다. SharePoint 앱 카탈로그의 report-sorter.sppkg는 예전 SharePoint 웹 파트용이라 올리지 않습니다(2026-12-15에 2.4.0을 한 번 올려 둔 뒤 그대로).'
     );
-    ['package.json', 'config/package-solution.json', 'version.ts', '‘운영 배포 / 되돌리기’', '웹과 API', '점검·정보의 앱 버전', TEAMS_TAB_NOTE].forEach((w) => expect(DEPLOY_ORDER).toContain(w));
+    ['package.json', 'package-lock.json', 'config/package-solution.json', 'version.ts', '‘운영 배포 / 되돌리기’', '웹과 API', '점검·정보의 앱 버전', TEAMS_TAB_NOTE].forEach((w) => expect(DEPLOY_ORDER).toContain(w));
     expect(DEPLOY_ORDER).not.toContain('④');
     expect(DEPLOY_ORDER).not.toContain('SharePoint용 앱');
     expect(DEPLOY_ORDER).not.toContain('‘배포’를 누릅니다');
@@ -275,13 +276,14 @@ describe('E 운영 배포 순서', () => {
     expect(readme).toContain('### 운영 배포 순서');
     expect(readme).not.toContain('SharePoint용 앱');
     expect(readme).not.toContain('같은 버전 sppkg');
-    expect(readme).toContain('3. **확인**: 팀즈 앱에서 ⚙️ 관리 › 점검·정보의 앱 버전');
-    expect(readme).toContain('`report-sorter.sppkg`는 예전 쉐어포인트 웹 파트용이라 올리지 않습니다');
+    expect(readme).toContain('3. **확인**: Teams를 완전히 닫았다 다시 연 뒤(몇 분 걸릴 수 있음) Teams 앱에서 ⚙️ 관리 › 점검·정보의 앱 버전');
+    expect(readme).toContain('`report-sorter.sppkg`는 예전 SharePoint 웹 파트용이라 올리지 않습니다');
+    expect(readme).toContain('`package-lock.json`');
     const rel = src('.github/workflows/release.yml');
     expect(rel).not.toContain('손으로');
     expect(rel).not.toContain('SharePoint용 앱');
     expect(rel).not.toContain('SP_VER');
-    expect(rel).toContain('report-sorter.sppkg는 예전 쉐어포인트 웹 파트용이라 올리지 않습니다');
-    expect(rel).toContain('버전 숫자 맞추기(package.json·config/package-solution.json·services/version.ts)');
+    expect(rel).toContain('report-sorter.sppkg는 예전 SharePoint 웹 파트용이라 올리지 않습니다');
+    expect(rel).toContain('버전 숫자 맞추기(package.json·package-lock.json·config/package-solution.json·services/version.ts)');
   });
 });

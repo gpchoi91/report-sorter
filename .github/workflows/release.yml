@@ -9,10 +9,14 @@ name: 운영 배포 / 되돌리기
 #  웹만 올리고 API를 옛 버전으로 두면 관리자 판정(권한 명단)·파일 형식이 웹과 API에서 달라진다(예: 옛 API는 설정 파일 admins를 그대로 믿음).
 #  'API 서버는 그대로 두기' 칸을 일부러 켰을 때만 건너뛰고, 그때는 실행 요약에 경고를 크게 남긴다.
 # 운영 배포 = 웹 앱 + API. 운영 배포 순서(README):
-#  ① 버전 숫자 맞추기(package.json·config/package-solution.json·services/version.ts) → main
-#  ② 이 워크플로로 웹·API 올리기
-#  ③ 팀즈 앱에서 관리 › 점검·정보의 버전이 새 버전인지 확인
-# 팀즈 탭은 운영 웹 주소를 여는 탭이라 웹을 올리면 같은 버전이 된다. 쉐어포인트 앱 카탈로그의 report-sorter.sppkg는 예전 쉐어포인트 웹 파트용이라 올리지 않는다.
+#  ① 버전 숫자 맞추기(package.json·package-lock.json·config/package-solution.json·services/version.ts) → main
+#  ② 이 워크플로로 웹·API 올리기(rs-api 환경 승인 뒤 두 실행이 모두 성공했는지 확인)
+#  ③ Teams를 닫았다 다시 열고 ⚙️ 관리 › 점검·정보의 버전이 새 버전인지 확인
+# Teams 탭은 운영 웹 주소를 여는 탭이라 웹을 올리면 같은 버전이 된다. SharePoint 앱 카탈로그의 report-sorter.sppkg는 예전 SharePoint 웹 파트용이라 올리지 않는다.
+# 버전 칸을 비웠을 때 '버전 확인' 단계가 막는 것(9회차 R9F-1·R9F-11):
+#  - 네 파일의 버전 숫자가 서로 다를 때
+#  - 이미 운영에 올린 버전 이름(production-history)으로 다른 코드를 올리려 할 때(같은 이름 두 코드 → 되돌리기가 헷갈림)
+#  main의 테스트(pages 실행)가 성공한 기록이 없으면 경고만 남긴다.
 
 on:
   workflow_dispatch:
@@ -60,9 +64,43 @@ jobs:
           echo "ver=$ver" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "운영에 올릴 버전: $ver ($sha)"
+      - name: 버전 확인
+        if: ${{ github.event.inputs.version == '' }}
+        env:
+          VER: ${{ steps.v.outputs.ver }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const pkg = require("./package.json").version;
+            const lock = require("./package-lock.json");
+            const sol = require("./config/package-solution.json").solution;
+            const app = (fs.readFileSync("src/webparts/reportSorter/services/version.ts", "utf8").match(/APP_VERSION\s*=\s*["\x27]([^"\x27]+)/) || [])[1];
+            const four = pkg + ".0";
+            const bad = [];
+            if (lock.version !== pkg || (lock.packages && lock.packages[""] && lock.packages[""].version !== pkg)) bad.push("package-lock.json");
+            if (app !== pkg) bad.push("services/version.ts");
+            if (sol.version !== four || (sol.features || []).some(f => f.version !== four)) bad.push("config/package-solution.json");
+            if (bad.length) { console.log("::error::버전 숫자가 package.json(" + pkg + ")과 다릅니다: " + bad.join(", ") + ". 네 파일을 같은 버전으로 맞춘 뒤 다시 실행하세요."); process.exit(1); }
+          '
+          old="$(awk -v v="$VER" '$2 == v {s=$3} END {print s}' deploy/production-history)"
+          if [ -n "$old" ] && [ "$old" != "$(git rev-parse HEAD)" ]; then
+            if git diff --quiet "$old" HEAD -- . ':(exclude)deploy'; then
+              echo "코드는 $VER 그대로입니다(운영 기록만 바뀜). 기록된 커밋으로 다시 배포합니다."
+              echo "sha=$old" >> "$GITHUB_ENV"
+            else
+              echo "::error::$VER 은(는) 이미 다른 코드($old)로 운영에 올린 버전 이름입니다. 새 코드를 올리려면 버전 숫자를 올린 뒤 다시 실행하고, 그 버전을 다시 올리려면 버전 칸에 $VER 을(를) 넣으세요."
+              exit 1
+            fi
+          fi
+          ok="$(gh run list --workflow pages.yml --branch main --limit 50 --json headSha,conclusion --jq "[.[] | select(.headSha == \"$(git rev-parse HEAD)\" and .conclusion == \"success\")] | length" 2>/dev/null || echo 0)"
+          if [ "${ok:-0}" = "0" ]; then
+            echo "::warning::지금 main 커밋의 테스트·웹 배포(Actions › pages) 성공 기록을 찾지 못했습니다. 테스트 주소에서 확인했는지 다시 봐 주세요."
+            echo "- ⚠️ 지금 main 커밋의 pages 실행(테스트 포함) 성공 기록을 찾지 못했습니다." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: 운영 버전 기록
         run: |
-          line="${{ steps.v.outputs.ver }} ${{ steps.v.outputs.sha }}"
+          line="${{ steps.v.outputs.ver }} ${sha:-${{ steps.v.outputs.sha }}}"
           if [ "$(cat deploy/production-version)" = "$line" ]; then
             echo "이미 운영 버전입니다. 다시 배포만 합니다."
           else
@@ -92,5 +130,5 @@ jobs:
             echo "API 서버도 운영 버전으로 다시 올립니다(Actions › API 서버(피클 연결))."
             echo "- API 서버: 같은 커밋으로 다시 올리는 중(rs-api 환경 승인이 걸려 있으면 Actions에서 승인해 주세요)" >> "$GITHUB_STEP_SUMMARY"
           fi
-          echo "- 팀즈 탭은 운영 웹 주소를 여는 탭이라 웹을 올리면 같은 버전이 됩니다. 쉐어포인트 앱 카탈로그의 report-sorter.sppkg는 예전 쉐어포인트 웹 파트용이라 올리지 않습니다." >> "$GITHUB_STEP_SUMMARY"
-          echo "- 운영 배포 순서: ① 버전 숫자 맞추기(package.json·config/package-solution.json·services/version.ts) ② 이 워크플로(웹·API) ③ 팀즈 앱 관리 › 점검·정보의 버전이 새 버전인지 확인" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Teams 탭은 운영 웹 주소를 여는 탭이라 웹을 올리면 같은 버전이 됩니다. SharePoint 앱 카탈로그의 report-sorter.sppkg는 예전 SharePoint 웹 파트용이라 올리지 않습니다." >> "$GITHUB_STEP_SUMMARY"
+          echo "- 운영 배포 순서: ① 버전 숫자 맞추기(package.json·package-lock.json·config/package-solution.json·services/version.ts) ② 이 워크플로(웹·API, rs-api 승인 뒤 두 실행 모두 성공 확인) ③ Teams를 닫았다 다시 열고 ⚙️ 관리 › 점검·정보의 버전이 새 버전인지 확인(몇 분 걸릴 수 있음)" >> "$GITHUB_STEP_SUMMARY"

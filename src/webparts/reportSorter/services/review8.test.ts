@@ -203,7 +203,8 @@ describe('I11 앱 버전이 네 곳에서 같다', () => {
     const pkg = read<{ version: string }>('package.json');
     const lock = read<{ version: string; packages: { '': { version: string } } }>('package-lock.json');
     const sol = read<{ solution: { version: string; features?: { version: string }[] } }>('config/package-solution.json');
-    expect(APP_VERSION).toBe('2.4.0');
+    // 버전 숫자를 박아 두지 않는다(9회차 R9F-1): 다음 버전으로 올릴 때 네 곳이 같기만 하면 통과
+    expect(APP_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
     expect(pkg.version).toBe(APP_VERSION);
     expect(lock.version).toBe(APP_VERSION);
     expect(lock.packages[''].version).toBe(APP_VERSION);

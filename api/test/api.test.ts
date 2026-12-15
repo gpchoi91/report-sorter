@@ -2021,7 +2021,7 @@ test('키 지우기 글: 이름표·만든 날이 없어도 자연스럽게(R3U-
   const done = setupDoneHtml(false, { manage: 'm1' });
   assert.doesNotMatch(done, /이름표 없는'/);
   assert.match(done, /function keyName/);
-  assert.match(done, /예전 키\(메일 주소로 찾음\)/);
+  assert.match(done, /메일 주소로 찾은 옛 키/);
   // 화면 스크립트의 keyName이 서버의 keyName과 같은 결과
   const js = /function keyName\(label,day\)\{[^\n]*?\}(?=\n)/.exec(done);
   assert.ok(js);
@@ -2425,6 +2425,66 @@ test('예전 커넥터 키: 내 키·/keys 목록에 표시, 같은 분이 다�
     assert.equal(await alive(plain.key), 200, '2.4.0 뒤에 만든 보통 키는 둠');
     assert.equal(await alive(c.token!), 200);
   });
+});
+
+// ── 9회차(R9C-6): 다시 연결할 때 지우는 키는 새 키보다 먼저 만든 키만, 기록에 clientId가 있으면 같은 clientId만 ──
+test('다시 연결: 새 키보다 나중에 만든 키·다른 clientId가 적힌 키는 두고, 먼저 만든 같은 클라이언트 키·2.3.6 키만 지움(R9C-6)', async () => {
+  const hooks = {
+    ...realPathHooks({ admin: true, roster: true }),
+    checkCreator: async () => ({ email: 'me@x', name: '가상선생', oid: 'oid-1', admin: true }),
+    identify: async () => ({ email: 'me@x', oid: 'oid-1' })
+  };
+  await serve(hooks, async (base, book, st) => {
+    const reg = await j(post(`${base}/oauth/register`, { client_name: 'Claude', redirect_uris: ['https://claude.ai/api/mcp/auth_callback'] }));
+    const clientId = String(reg.body.client_id);
+    /** 키 기록과 목록 줄을 함께 고침(만든 때·clientId) */
+    const patch = async (key: string, p: Record<string, unknown>): Promise<void> => {
+      const hash = hashKey(key);
+      const rec = JSON.parse(String(await st.get(`keys/${hash}.json`)));
+      await st.put(`keys/${hash}.json`, JSON.stringify({ ...rec, ...p }));
+      const idx = JSON.parse(String(await st.get('keys/index.json'))) as { hash: string }[];
+      await st.put('keys/index.json', JSON.stringify(idx.map((r) => (r.hash === hash ? { ...r, ...p } : r))));
+    };
+    const mk = (o: Record<string, unknown>) =>
+      book.create({ role: 'teacher', email: 'me@x', name: '가상선생', oid: 'oid-1', label: 'Claude 커넥터', refreshToken: 'rt', ...o });
+    // 같은 클라이언트로 먼저 만든 커넥터 키: 지움
+    const earlier = await mk({ via: 'connector', clientId });
+    await patch(earlier.key, { createdAt: '2026-01-02T01:00:00.000Z' });
+    // 같은 클라이언트지만 이번 키보다 나중에 만든 키(거의 동시에 한 다른 연결): 둠
+    const later = await mk({ via: 'connector', clientId });
+    await patch(later.key, { createdAt: '2099-01-01T00:00:00.000Z' });
+    // 2.3.6 키(clientId 없음): 지움
+    const oldMine = await oldStyleKey(st, book, { email: 'me@x', oid: 'oid-1', label: 'Claude 커넥터' });
+    // 2.3.6 키지만 기록에 다른 clientId가 적힘: 둠
+    const oldOther = await oldStyleKey(st, book, { email: 'me@x', oid: 'oid-1', label: 'Claude 커넥터' });
+    await patch(oldOther.key, { clientId: 'other-client' });
+
+    const verifier = 'v'.repeat(50);
+    const challenge = createHash('sha256').update(verifier).digest('base64url');
+    const q = new URLSearchParams({ response_type: 'code', client_id: clientId, redirect_uri: 'https://claude.ai/api/mcp/auth_callback', state: 'S1', code_challenge: challenge, code_challenge_method: 'S256' });
+    const a = await fetch(`${base}/oauth/authorize?${q}`, { redirect: 'manual' });
+    const ms = new URL(a.headers.get('location') || '');
+    const html = await (await fetch(`${base}/setup/callback?code=CODE&state=${ms.searchParams.get('state')}`)).text();
+    const pid = /P="([A-Za-z0-9_-]+)"/.exec(html)![1];
+    const c = await approve(base, pid, 'admin', clientId, verifier);
+    assert.ok(c.token);
+    const alive = async (k: string): Promise<number> => (await fetch(`${base}/v1/key`, { headers: { Authorization: `Bearer ${k}` } })).status;
+    assert.equal(await alive(earlier.key), 401, '먼저 만든 같은 클라이언트 키는 지움');
+    assert.equal(await alive(later.key), 200, '이번 키보다 나중에 만든 키는 둠(동시에 두 번 연결해도 둘 다 끊기지 않게)');
+    assert.equal(await alive(oldMine.key), 401, '같은 분·같은 이름표의 2.3.6 키는 지움');
+    assert.equal(await alive(oldOther.key), 200, '기록에 다른 clientId가 적힌 키는 둠');
+    assert.equal(await alive(c.token!), 200);
+  });
+});
+
+test('내 키·/keys 글: 2.3.6 커넥터 키는 저절로 지워지는 조건과 지금 쓰는 키면 지우지 말라는 말, 메일로 찾은 옛 키는 다른 말(R9U-8)', () => {
+  const page = keysHtml(false, { session: 's'.repeat(24), name: '김○○', email: 't000@example.com' });
+  assert.doesNotMatch(page, /다시 연결했으면 지워도 됨/);
+  assert.match(page, /앱 2\.3\.6 때 만든 커넥터 키\(본인이 이름표가 같은 커넥터를 다시 연결하면 저절로 지워짐\)/);
+  const done = setupDoneHtml(false, { manage: 'm1' });
+  assert.match(done, /메일 주소로 찾은 옛 키/);
+  assert.match(done, /지금 이 키로 Claude를 쓰고 있으면 지우지 마세요/);
+  assert.doesNotMatch(done, /예전 키\(메일 주소로 찾음\)|다시 연결했으면 지워도 됨/);
 });
 
 test('키 목록·내 키 화면 글: 마지막 사용 설명, 로그인 끝나면 다시 로그인 링크, 읽기 프로그램용 이름(R8U-8)', () => {

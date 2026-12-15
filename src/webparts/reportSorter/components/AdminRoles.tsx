@@ -195,9 +195,18 @@ function GuardValues(p: {
 
 /**
  * 넘기기는 끝났는데 앞 기본 관리자를 알 수 없을 때(다음 기본 관리자를 예전 앱 버전에서 정함, R6C-3) 주의 막대 글(R8U-7).
- * '명단 다시 저장'으로는 이 기록이 생기지 않지만, 명단이 오래되었다는 다른 막대의 '명단 다시 저장'은 따로 해야 함을 함께 말한다
+ * '명단 다시 저장'으로는 이 기록이 생기지 않지만, 명단이 오래되었다는 다른 막대의 '명단 다시 저장'은 따로 해야 함을 함께 말한다.
+ * guessWho(권한 명단 파일의 지난 버전으로 짐작한 앞 기본 관리자, '이름(메일)')가 있으면 막대 하나로 합친 글(R9U-6·R9C-4):
+ * 위아래 두 막대가 서로 다른 말을 하고, '넘기기 기록 지우기'를 먼저 누르면 짐작한 분을 적을 기회가 사라지던 것을 막는다
  */
-export function handoverUnknownText(name: string): string {
+export function handoverUnknownText(name: string, guessWho?: string): string {
+  if (guessWho)
+    return (
+      `넘기기를 마쳤습니다(지금 기본 관리자: ${name}). 앞 기본 관리자를 기록으로 확인할 수 없어, 권한 명단 파일의 지난 버전으로 짐작한 분이 있습니다: ${guessWho}. ` +
+      "이분이 다음 기본 관리자를 정한 분이 맞으면 '앞 기본 관리자로 적기'를 눌러 주세요(명단을 다시 저장하며 넘기기 기록이 남아, 넘기기 전에 남긴 연수증 '확인'도 그대로 인정됩니다). " +
+      "모르거나 다른 분이면 누르지 말고, 연수증에 '다시 확인 필요'가 보이면 그 연수 담당자가 한 번 더 확인해 주세요. " +
+      "'넘기기 기록 지우기'를 누르면 이 안내와 짐작한 분이 함께 사라져 앞 기본 관리자를 더는 적을 수 없습니다."
+    );
   return (
     `넘기기를 마쳤습니다(지금 기본 관리자: ${name}). 다만 다음 기본 관리자를 예전 앱 버전에서 정해, 앞 기본 관리자가 누구인지 앱이 알 수 없습니다. ` +
     "넘기기 전에 남긴 연수증 '확인'이 '다시 확인 필요'로 보이면 그 연수 담당자가 한 번 더 확인해 주세요. " +
@@ -359,6 +368,16 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
     await run(() => adoptRoles(props.graph, props.data, roles, by, fileGuard ? { fileGuard, trusted } : {}), '관리자·담당자 명단을 권한 명단으로 옮겼습니다');
   };
   const body: React.ReactNode[] = [];
+  /** 짐작한 앞 기본 관리자를 '이름(메일)'로(명단에 이름이 없으면 메일) */
+  const guessLabel = (mail: string): string => {
+    const p = (st.kind === 'record' ? st.roles.admins || [] : []).filter((x) => String(x.email || '').toLowerCase() === mail)[0];
+    return p && p.name ? `${p.name}(${mail})` : mail;
+  };
+  /** 짐작한 분을 앞 기본 관리자로 적고 권한 명단을 다시 저장(R8C-2) */
+  const writeGuess = (mail: string): Promise<void> =>
+    run(() => resaveRoles(props.graph, props.data, { confirmSetBy: mail }), '앞 기본 관리자를 적고 권한 명단을 다시 저장했습니다');
+  /** 짐작한 분을 넘기기 막대에 합쳐 보였는가(R9U-6) */
+  let guessShown = false;
   let clearRun: ((drop: boolean) => Promise<void>) | undefined;
   let clearInfo: { name: string; email: string; done: boolean; unknown?: boolean } | undefined;
   if (st.kind === 'absent' || st.kind === 'untrusted') {
@@ -572,20 +591,28 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
         );
       };
       clearInfo = succ ? { name: succ.name, email: succ.email || '', done, unknown: !!(st.handover && st.handover.unknown) } : undefined;
-      // 앞 기본 관리자를 알 수 없음: 흐린 줄이 아니라 주의 막대로(R8U-7). 위에 따로 보일 수 있는 '명단 다시 저장' 막대가 소용없게 읽히지 않게 말한다
-      if (succ && done && !handoverRecorded(st.handover) && st.handover && st.handover.unknown)
+      // 앞 기본 관리자를 알 수 없음: 흐린 줄이 아니라 주의 막대로(R8U-7). 위에 따로 보일 수 있는 '명단 다시 저장' 막대가 소용없게 읽히지 않게 말한다.
+      // 지난 버전으로 짐작한 분(guess)이 있으면 이 막대 하나에 합치고 '앞 기본 관리자로 적기'를 주 단추로 앞에 둔다(R9U-6·R9C-4)
+      if (succ && done && !handoverRecorded(st.handover) && st.handover && st.handover.unknown) {
+        const g = act.successor ? st.handover.guess : undefined;
+        guessShown = !!g;
         body.push(
           <MessageBar
             key="succ"
             messageBarType={MessageBarType.warning}
             isMultiline
             styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }}
-            actions={<DefaultButton text="넘기기 기록 지우기" disabled={busy} onClick={clear} />}
+            actions={
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                {g && <PrimaryButton text="앞 기본 관리자로 적기" disabled={busy} onClick={() => writeGuess(g)} />}
+                <DefaultButton text="넘기기 기록 지우기" disabled={busy} onClick={clear} />
+              </div>
+            }
           >
-            {handoverUnknownText(succ.name)}
+            {handoverUnknownText(succ.name, g ? guessLabel(g) : undefined)}
           </MessageBar>
         );
-      else
+      } else
         body.push(
           <div key="succ" style={{ margin: '8px 0' }} className={styles.muted}>
             {succ && done && handoverRecorded(st.handover) ? (
@@ -616,18 +643,19 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
           </div>
         );
     }
-    // 앞 기본 관리자를 판 내용으로만 짐작한 분: 저절로 적지 않고 기본 관리자가 확인해 적는다(R8C-2)
+    // 앞 기본 관리자를 지난 버전 내용으로만 짐작한 분: 저절로 적지 않고 기본 관리자가 확인해 적는다(R8C-2).
+    // 위 넘기기 막대에 이미 합쳐 보였으면 따로 그리지 않는다(R9U-6)
     const guess = act.successor && st.successor && st.handover && st.handover.unknown ? st.handover.guess : undefined;
-    if (guess) {
-      const p = (st.roles.admins || []).filter((x) => String(x.email || '').toLowerCase() === guess)[0];
+    if (guess && !guessShown) {
       body.push(
-        <MessageBar key="succGuess" messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' } }}>
-          {handoverGuessText(p && p.name ? `${p.name}(${guess})` : guess)}{' '}
-          <DefaultButton
-            text="앞 기본 관리자로 적기"
-            disabled={busy}
-            onClick={() => run(() => resaveRoles(props.graph, props.data, { confirmSetBy: guess }), '앞 기본 관리자를 적고 권한 명단을 다시 저장했습니다')}
-          />
+        <MessageBar
+          key="succGuess"
+          messageBarType={MessageBarType.warning}
+          isMultiline
+          styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }}
+          actions={<PrimaryButton text="앞 기본 관리자로 적기" disabled={busy} onClick={() => writeGuess(guess)} />}
+        >
+          {handoverGuessText(guessLabel(guess))}
         </MessageBar>
       );
     }

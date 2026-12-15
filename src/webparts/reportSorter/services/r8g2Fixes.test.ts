@@ -137,7 +137,8 @@ describe('R8U-7 앞 기본 관리자 모름', () => {
     expect(t).not.toContain('지금 담당자가');
     const roles = src(C + 'AdminRoles.tsx');
     expect(roles).toMatch(/key="succ"\n\s*messageBarType=\{MessageBarType\.warning\}/);
-    expect(roles).toContain('{handoverUnknownText(succ.name)}');
+    // 짐작한 앞 기본 관리자가 있으면 같은 막대 하나에 합친다(R9U-6)
+    expect(roles).toContain('{handoverUnknownText(succ.name, g ? guessLabel(g) : undefined)}');
     expect(src('src/webparts/reportSorter/services/yearChecklist.ts')).toContain('‘넘기기를 마쳤습니다’ 노란 주의 막대');
   });
 });

@@ -376,11 +376,11 @@ export function handoverUnknown(rec: Pick<IRoleRecord, 'successor' | 'successorB
 }
 
 /**
- * 앞 기본 관리자를 판 사슬로 알 수 없지만 지난 판 내용으로 짐작한 분이 있을 때 기본 관리자에게 보일 글(R8C-2).
- * who = '이름(메일)' 또는 메일
+ * 앞 기본 관리자를 파일 버전 사슬로 알 수 없지만 지난 버전 내용으로 짐작한 분이 있을 때 기본 관리자에게 보일 글(R8C-2).
+ * who = '이름(메일)' 또는 메일. 화면 글에는 '판' 대신 '지난 버전'(R9U-6)
  */
 export const handoverGuessText = (who: string): string =>
-  `앞 기본 관리자로 보이는 분: ${who}. 지난 판 기록으로 짐작한 것이고, 그 판을 누가 고쳤는지 앱이 확인할 수 없어 저절로 적지 않았습니다. 이분이 다음 기본 관리자를 정한 앞 기본 관리자가 맞으면 '앞 기본 관리자로 적기'를 눌러 주세요(명단을 다시 저장하며 넘기기 기록이 남고, 넘기기 전에 남긴 연수증 '확인'도 그대로 인정됩니다). 모르거나 다른 분이면 누르지 마세요.`;
+  `앞 기본 관리자로 보이는 분: ${who}. 권한 명단 파일의 지난 버전으로 짐작한 것이고, 그 버전을 누가 고쳤는지 앱이 확인할 수 없어 저절로 적지 않았습니다. 이분이 다음 기본 관리자를 정한 앞 기본 관리자가 맞으면 '앞 기본 관리자로 적기'를 눌러 주세요(명단을 다시 저장하며 넘기기 기록이 남고, 넘기기 전에 남긴 연수증 '확인'도 그대로 인정됩니다). 모르거나 다른 분이면 누르지 마세요.`;
 
 /** 화면에 보일 넘기기 기록(R5U-5·R6C-3). 앞 기본 관리자를 모를 때 판 내용으로만 짐작한 분이 있으면 guess(R8C-2) */
 export function handoverState(
@@ -1015,7 +1015,7 @@ export async function readRoleRecord(graph: Graph, loc: IStoreLocation, origin: 
   const rec = t.rec;
   const succ = rec.successor;
   const successorSaved = !!succ && savedAfter(versions, t.succFrom, (v) => inList([succ], rec.ids, v));
-  const setter = succ && o.mails.indexOf(lower(succ.email)) >= 0 && !rec.successorBy ? await successorSetter(versions, load, t, o).catch(() => undefined) : undefined;
+  const setter = succ && o.mails.indexOf(lower(succ.email)) >= 0 && !rec.successorBy ? await successorSetterMemo(versions, load, t, o) : undefined;
   const succSetBy = setter && setter.by;
   const succGuess = setter && !setter.by ? setter.guess : undefined;
   const latestMismatch = !t.latestOk && !!(await load(0).then((r) => !!r && authorMismatch(r, versions[0])).catch(() => false));
@@ -1068,12 +1068,15 @@ export async function successorSetter(
       if (m && admins.indexOf(m) < 0) admins.push(m);
     })
   );
-  // 판마다 다음 기본 관리자가 이분으로 적혀 있는가(최근 판부터)
+  // 판마다 다음 기본 관리자가 이분으로 적혀 있는가(최근 판부터).
+  // 적힌 구간이 끝난 뒤 다시 적힌 판을 만나면(구간 둘: 누가 정했는지 가릴 수 없음) 더 읽지 않고 멈춘다(R9C-5)
   const has: boolean[] = [];
   const n = Math.min(versions.length, SETTER_SCAN_MAX);
   for (let i = 0; i < n; i++) {
     const r = await load(i);
-    has.push(!!r && !authorMismatch(r, versions[i]) && !!r.successor && lower(r.successor.email) === mail);
+    const h = !!r && !authorMismatch(r, versions[i]) && !!r.successor && lower(r.successor.email) === mail;
+    if (h && i > 0 && !has[i - 1] && has.indexOf(true) >= 0) return undefined;
+    has.push(h);
   }
   let oldest = -1;
   for (let i = 0; i < n; i++) {
@@ -1091,6 +1094,49 @@ export async function successorSetter(
   if (runs !== 1) return undefined;
   const by = versions[oldest].by;
   return notOrigin(by) && admins.indexOf(by) >= 0 ? { guess: by } : undefined;
+}
+
+/** 지난 판을 거슬러 본 결과를 기억하는 칸(한 칸만: 같은 판 목록이면 다시 읽지 않음, R9C-5) */
+const SETTER_MEMO_KEY = 'rs-succ-setter';
+
+/** 판 목록·사람이 같으면 같은 결과(지난 판 내용은 바뀌지 않음) → 글 하나로 줄인 열쇠 */
+function setterMemoKey(versions: IRoleVersion[], t: Pick<IRoleTrust, 'rec' | 'succFrom'>, o: IRoleOrigin): string {
+  const succ = t.rec.successor;
+  const raw = [
+    lower(succ ? succ.email : ''),
+    o.mails.join(','),
+    t.succFrom ? `${t.succFrom.id}@${t.succFrom.at || ''}` : '',
+    ...versions.slice(0, SETTER_SCAN_MAX).map((v) => `${v.id}@${v.at || ''}@${v.by}`)
+  ].join('|');
+  let h = 5381;
+  for (let i = 0; i < raw.length; i++) h = ((h * 33) ^ raw.charCodeAt(i)) >>> 0;
+  return `${raw.length}:${h.toString(36)}`;
+}
+
+/**
+ * successorSetter + 기억(R9C-5): '넘기기 끝남 + 정한 분 모름'인 동안 앱을 열 때마다 지난 판 30개를 다시 받지 않게,
+ * 같은 판 목록이면 지난 결과를 쓴다. 새 판이 생기면 열쇠가 바뀌어 다시 본다. 읽기 오류는 기억하지 않는다
+ */
+export async function successorSetterMemo(
+  versions: IRoleVersion[],
+  load: (i: number) => Promise<IRoleRecord | undefined>,
+  t: Pick<IRoleTrust, 'rec' | 'history' | 'succFrom'>,
+  o: IRoleOrigin
+): Promise<{ by?: string; guess?: string } | undefined> {
+  const key = setterMemoKey(versions, t, o);
+  try {
+    const m = JSON.parse(store.get(SETTER_MEMO_KEY) || 'null') as { k?: string; r?: { by?: string; guess?: string } | null } | null;
+    if (m && m.k === key) return m.r || undefined;
+  } catch {
+    /* 깨진 기억: 다시 본다 */
+  }
+  try {
+    const r = await successorSetter(versions, load, t, o);
+    store.set(SETTER_MEMO_KEY, JSON.stringify({ k: key, r: r || null }));
+    return r;
+  } catch {
+    return undefined;
+  }
 }
 
 /** 표시한 판(mark)보다 뒤에(최근에) 이 조건의 판이 있는가. 그 판이 목록에서 사라졌으면 고친 때로 견준다. 표시가 없으면 false */

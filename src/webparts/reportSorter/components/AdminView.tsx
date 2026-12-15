@@ -41,11 +41,11 @@ import {
   TILE_WHO_MAX,
   clampText,
   noEmailPeople,
-  unresolvedAdmins, effectiveAdmins, m365Managers } from '../services/config';
+  unresolvedAdmins, effectiveAdmins, m365Managers, roleStatus } from '../services/config';
 import { RolesPanel } from './AdminRoles';
 import { LegacyFileBar } from './LegacyFileBar';
 import { Graph, friendlyError, silentScopes } from '../services/graph';
-import { isTestEnv } from '../services/env';
+import { entraAppWhere, isTestEnv } from '../services/env';
 import { shortName } from '../services/classify';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { parseHomerooms, parseStudents } from '../services/roster';
@@ -191,12 +191,13 @@ function OldRunnerBar(props: IProps & { go: () => void; tab: string }): React.Re
   // 탭을 바꿀 때마다 다시 읽는다(실행기 탭에서 다시 준비·저장한 뒤 다른 탭으로 오면 막대가 사라지게, 검토 6회차 G7)
   React.useEffect(() => {
     let live = true;
-    // 예전 SharePoint 페이지가 실행기를 다시 준비·저장했으면 빨간 막대(R8F-2), 아니면 예전 버전 알림
+    // 예전 버전 화면이 실행기를 다시 준비·저장했으면 빨간 막대(R8F-2), 아니면 예전 버전 알림
     const mark = readJson<IRunnerMark>(props.graph, props.data.settingsLoc, RUNNER_MARK_FILE).catch(() => undefined);
     Promise.all([readJson<ITaskConfig>(props.graph, props.data.settingsLoc, TASK_FILE), mark])
       .then(([t, m]) => {
         const tc = t ? cleanTaskConfig(t) : undefined;
-        const down = runnerDowngradeText(tc, cleanRunnerMark(m), undefined, (props.config.feedbackEmail || '').trim().toLowerCase());
+        const ctx = { roles: roleStatus().kind, rosterOn: !!tc && !!tc.features.roster && tc.features.roster.on }; // 실행기 탭과 같은 할 일 순서(R9U-5)
+        const down = runnerDowngradeText(tc, cleanRunnerMark(m), undefined, (props.config.feedbackEmail || '').trim().toLowerCase(), undefined, ctx);
         const old = down || oldRunnerText(tc);
         if (live) setText(old ? { t: old, down: !!down } : undefined);
       })
@@ -1919,8 +1920,8 @@ function CheckTab(props: IProps): React.ReactElement {
         </div>
       )}
       <p className={styles.muted}>
-        ❌ 없음이 있으면 Entra 관리 센터 › 앱 등록 › 이 앱 › API 사용 권한에서 위임 권한을 추가하고 &apos;관리자 동의 허용&apos;을 누른 뒤, Teams를 완전히 닫았다
-        다시 열어 주세요. SharePoint 앱(sppkg)은 SharePoint 관리 센터 › API 액세스에서 승인합니다.
+        ❌ 없음이 있으면 {entraAppWhere()}에서 위임 권한을 추가하고 &apos;관리자 동의 허용&apos;을 누른 뒤, Teams를 완전히 닫았다 다시 열어 주세요.
+        (예전 SharePoint 웹 파트를 쓰는 경우에만: 그 앱(sppkg)의 권한은 SharePoint 관리 센터 › API 액세스에서 승인합니다.)
       </p>
       <h4>🧹 선생님 개인 설정 초기화</h4>
       <p className={styles.muted}>앱이 이상하게 동작한다는 선생님이 있으면 그 계정의 개인 설정 파일만 지웁니다(보고서·엑셀은 그대로).</p>

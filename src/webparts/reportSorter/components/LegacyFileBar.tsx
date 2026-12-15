@@ -1,9 +1,9 @@
 import * as React from 'react';
-import { DefaultButton, MessageBar, MessageBarType } from '@fluentui/react';
+import { DefaultButton, Link, MessageBar, MessageBarType } from '@fluentui/react';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph } from '../services/graph';
 import { ITaskConfig, TASK_FILE } from '../services/graphRunner';
-import { ILegacyEdit, findLegacyEdits, legacyEditText } from '../services/legacyWatch';
+import { ILegacyEdit, findLegacyEdits, legacyEditLine, legacyEditParts } from '../services/legacyWatch';
 import { readJson } from '../services/store';
 
 /** 이 기기에서 '확인했습니다'를 누른 때까지의 고침은 다시 알리지 않는다(더 늦게 고치면 또 알림) */
@@ -34,9 +34,9 @@ export function LegacyFileBar(props: { graph: Graph; data: IAppData; config: IAp
       live = false;
     };
   }, [graph, config, data.settings, data.settingsLoc, data.rosterDriveId]);
-  const text = legacyEditText(edits);
+  const parts = legacyEditParts(edits);
   // 알릴 것이 없으면 빈 조각(null 대신)
-  if (!text) return <></>;
+  if (!parts) return <></>;
   const seen = (): void => {
     try {
       window.localStorage.setItem(SEEN_KEY, edits[0].at);
@@ -52,7 +52,21 @@ export function LegacyFileBar(props: { graph: Graph; data: IAppData; config: IAp
       styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}
       actions={<DefaultButton text="확인했습니다" title="이 기기에서 이 알림을 닫습니다. 예전 파일이 또 고쳐지면 다시 알립니다." onClick={seen} />}
     >
-      {text}
+      {parts.head}
+      {/* 파일 이름마다 그 파일을 여는 링크(새 창, R9U-7). 주소가 https가 아니면 글만 */}
+      {edits.map((e, i) => (
+        <React.Fragment key={`${e.name}|${e.at}|${i}`}>
+          {i ? ', ' : ''}
+          {e.webUrl && /^https:\/\//i.test(e.webUrl) ? (
+            <Link href={e.webUrl} target="_blank" rel="noopener noreferrer">
+              {legacyEditLine(e)}
+            </Link>
+          ) : (
+            legacyEditLine(e)
+          )}
+        </React.Fragment>
+      ))}
+      {parts.tail}
     </MessageBar>
   );
 }

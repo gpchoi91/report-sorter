@@ -21,8 +21,8 @@ import {
   LEGACY_PAGE_NOTE,
   RUNNER_MARK_NOTE
 } from './yearChecklist';
-import { RUNNER_MARK_FILE, cleanTaskConfig, runnerDowngradeText } from './graphRunner';
-import { legacyEditText } from './legacyWatch';
+import { RUNNER_DOWNGRADE_HEAD, RUNNER_MARK_FILE, cleanTaskConfig, runnerDowngradeText } from './graphRunner';
+import { LEGACY_EDIT_HEAD, legacyEditText } from './legacyWatch';
 import { FEATURE_TABS, featureTabs } from './guides';
 import { NEW_VERSION_TEXT, REQUIRED_SCOPES } from './version';
 import { buildHandoverXml, handoverFacts, handoverFileName, handoverParts, IHandoverInput, IHandoverRole, orderedSteps, roleStatus, xmlText } from './handoverDoc';
@@ -771,13 +771,13 @@ describe('2.4.x 3회차 인수인계: 3회차에 바뀐 내용이 체크리스�
     expect(d).toContain(label);
     expect(d).not.toContain('‘API 서버는 그대로 두기’');
     expect(JSON.stringify(YEAR_STEPS)).not.toContain('API 서버(피클·Claude 연결)도 같은 버전으로 다시 올리기');
-    expect(d).toContain('report-sorter.sppkg는 예전 쉐어포인트 웹 파트용이라 올리지 않습니다');
+    expect(d).toContain('report-sorter.sppkg는 예전 SharePoint 웹 파트용이라 올리지 않습니다');
     expect(d).not.toContain('같은 버전의 sppkg');
     expect(src('.github/workflows/pages.yml')).toContain('assets-list.txt');
     expect(d).toContain('한 번 더 남겨');
     const f = facts();
     expect(f).toContain(label);
-    expect(f).toContain('팀즈 탭은 운영 웹 주소를 여는 탭이라');
+    expect(f).toContain('Teams 탭은 운영 웹 주소를 여는 탭이라');
     expect(src('api/README.md')).toContain(label);
   });
 
@@ -1282,19 +1282,22 @@ describe('8회차 인수인계: 8회차에 바뀐 동작이 체크리스트·인
     handoverFacts({ rootFolder: '보고서', feedbackEmail: 'boss@x.kr', dataFolder: 'D', appRootFolder: 'R' }).find((x) => x.label === label)!.value;
   const guide = (): string => fs.readFileSync(path.join(COMPONENTS, 'AdminGuide.tsx'), 'utf8');
 
-  it('예전 쉐어포인트 웹 파트(2.3.6): 두 막대의 화면 글과 같은 말로 안내한다', () => {
+  it('예전 SharePoint 웹 파트(2.4.0): 두 막대의 화면 글과 같은 말로 안내한다', () => {
     const down = runnerDowngradeText(cleanTaskConfig({ runbookVersion: 11 }), { runbookVersion: GRAPH_RUNBOOK_VERSION })!;
-    expect(down).toContain('예전 SharePoint 페이지(앱 2.3.6)에서 실행기를 다시 준비하거나 저장한 것으로 보입니다');
-    expect(LEGACY_PAGE_NOTE).toContain('‘예전 SharePoint 페이지(앱 2.3.6)에서 실행기를 다시 준비하거나 저장한 것으로 보입니다’');
+    expect(down.startsWith(RUNNER_DOWNGRADE_HEAD)).toBe(true);
+    expect(LEGACY_PAGE_NOTE).toContain(`‘${RUNNER_DOWNGRADE_HEAD}’`);
+    // 페이지에 남은 웹 파트는 2.3.6이 아니라 2.4.0(2026-12-15에 sppkg 2.4.0을 한 번 올림, R9F-9)
+    expect(LEGACY_PAGE_NOTE).toContain('앱 2.4.0 그대로');
+    expect(LEGACY_PAGE_NOTE).not.toContain('2.3.6 그대로');
     const leg = legacyEditText([{ name: 'a.xlsx', at: '2026-12-16T01:00:00Z' }])!;
-    expect(leg).toContain('예전 학생 파일이 통합 자료로 바꾼 뒤(');
-    expect(LEGACY_PAGE_NOTE).toContain('‘예전 학생 파일이 통합 자료로 바꾼 뒤(…)에 고쳐졌습니다’');
+    expect(leg.startsWith(`${LEGACY_EDIT_HEAD}(`)).toBe(true);
+    expect(LEGACY_PAGE_NOTE).toContain(`‘${LEGACY_EDIT_HEAD}(…)에 예전 학생 파일이 고쳐졌습니다’`);
     expect(src('src/webparts/reportSorter/components/LegacyFileBar.tsx')).toContain('text="확인했습니다"');
     expect(LEGACY_PAGE_NOTE).toContain('‘확인했습니다’');
     expect(all('deploy')).toContain(LEGACY_PAGE_NOTE);
-    expect(fact('예전 쉐어포인트 웹 파트(2.3.6)')).toContain(LEGACY_PAGE_NOTE);
+    expect(fact('예전 SharePoint 웹 파트(2.4.0)')).toContain(LEGACY_PAGE_NOTE);
     expect(guide()).toContain('{LEGACY_PAGE_NOTE}');
-    expect(src('README.md')).toContain('쉐어포인트 페이지에 남은 예전 웹 파트는 앱 2.3.6 그대로');
+    expect(src('README.md')).toContain('SharePoint 페이지에 남은 예전 웹 파트는 앱 2.4.0에 머물고');
     // 예전 웹 파트가 열리는 'SharePoint'로 내려받기를 권하지 않음
     expect(all('smoke')).not.toContain('웹 Teams나 SharePoint)');
   });
@@ -1303,7 +1306,7 @@ describe('8회차 인수인계: 8회차에 바뀐 동작이 체크리스트·인
     expect(RUNNER_MARK_FILE).toBe('관리자 기록/실행기 준비 기록.json');
     expect(RUNNER_MARK_NOTE).toContain(`‘00. 앱 설정/${RUNNER_MARK_FILE}’`);
     expect(all('runnerTasks')).toContain(RUNNER_MARK_NOTE);
-    expect(fact('예전 쉐어포인트 웹 파트(2.3.6)')).toContain(RUNNER_MARK_NOTE);
+    expect(fact('예전 SharePoint 웹 파트(2.4.0)')).toContain(RUNNER_MARK_NOTE);
     expect(guide()).toContain('{RUNNER_MARK_FILE}');
   });
 
@@ -1328,8 +1331,8 @@ describe('8회차 인수인계: 8회차에 바뀐 동작이 체크리스트·인
   });
 
   it('예전 커넥터 키, 내 설정 버전 글', () => {
-    [all('apiServer'), fact('API 서버(피클·Claude 연결)')].forEach((t) => expect(t).toContain('예전 커넥터 키'));
-    expect(src('api/src/pages.ts')).toContain('예전 커넥터 키');
+    [all('apiServer'), fact('API 서버(피클·Claude 연결)')].forEach((t) => expect(t).toContain('앱 2.3.6 때 만든 (Claude) 커넥터 키'));
+    expect(src('api/src/pages.ts')).toContain('앱 2.3.6 때 만든 Claude 커넥터 키');
     expect(fact('소스와 배포')).toContain('‘⚙️ 내 설정’ 창 맨 아래');
     expect(src('README.md')).toContain('`⚙️ 내 설정` 창 맨 아래');
     expect(src('src/webparts/reportSorter/services/version.ts')).toContain('`편의 기능 ${version}`');
