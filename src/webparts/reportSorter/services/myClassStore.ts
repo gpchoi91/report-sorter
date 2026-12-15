@@ -29,6 +29,7 @@ import {
   joinClubs,
   parseClubList,
   splitClubRows,
+  cleanCellText,
   counselKey,
   counselRows,
   detailPath,
@@ -101,7 +102,8 @@ export async function textWorkbook(sheets: { name: string; rows: string[][]; wid
   for (const s of sheets) {
     const ws = wb.addWorksheet(s.name);
     s.rows.forEach((r, i) => {
-      const row = ws.addRow(r);
+      // 엑셀에 넣을 수 없는 글자는 미리 뺀다(라이브러리가 말없이 지우거나 \uFFFE처럼 파일을 다시 못 읽게 만듦, 11회차 R11F-10)
+      const row = ws.addRow(r.map((v) => (typeof v === 'string' ? cleanCellText(v) : v)));
       row.eachCell((c) => {
         c.numFmt = '@';
       });
@@ -217,17 +219,20 @@ export const SAVE_READ_WAITS = [1500, 3000];
  */
 export const DETAIL_RELOAD_TAIL = "잠시 뒤 아래 '파일 다시 읽기'를 눌러 최신 파일을 불러온 다음, 목록을 확인하고 다시 저장해 주세요.";
 
-/** 이 오류 글이 '파일 다시 읽기'로 풀리는 멈춤인지 */
-export const needsDetailReload = (msg: string | undefined): boolean => !!msg && msg.indexOf(DETAIL_RELOAD_TAIL) >= 0;
-
 /** 저장 직전에 다시 읽은 파일이 화면보다 모자라 저장을 멈출 때 안내 */
 export const DETAIL_BEHIND_STOP = (m: { counsels: number; students: number }): string =>
   `학생 정보 파일을 다시 읽었더니 화면에 있는 ${[m.counsels ? `상담 기록 ${m.counsels}건` : '', m.students ? `학생 ${m.students}명` : '']
     .filter((x) => x)
     .join('·')}이 파일에 보이지 않아, 그 기록이 지워지지 않도록 저장하지 않았습니다. 방금 저장한 내용이 아직 파일에 반영되지 않았거나 다른 곳에서 지웠을 수 있습니다. ${DETAIL_RELOAD_TAIL}`;
 
-/** 지우려는 상담 기록이 다시 읽은 파일에 없을 때 */
-export const COUNSEL_GONE_STOP = `지우려는 기록이 파일에 없습니다(다른 곳에서 이미 지웠거나 고쳤을 수 있음). ${DETAIL_RELOAD_TAIL}`;
+/** 지우기를 멈춘 뒤 할 일(지우기에는 저장 단계가 없어 '다시 저장' 대신 '다시 지우기', 11회차 R11U-8). 이 글도 '파일 다시 읽기' 링크를 붙인다 */
+export const COUNSEL_RELOAD_TAIL = "아래 '파일 다시 읽기'를 눌러 최신 파일을 불러온 다음, 그 기록이 아직 있으면 다시 지워 주세요.";
+
+/** 지우려는 상담 기록이 다시 읽은 파일에 없을 때(잠시 기다려 다시 읽어도 없을 때) */
+export const COUNSEL_GONE_STOP = `지우려는 기록이 파일에 없습니다(다른 곳에서 이미 지웠거나 고쳤을 수 있음). 아무것도 지우지 않았습니다. ${COUNSEL_RELOAD_TAIL}`;
+
+/** 이 오류 글이 '파일 다시 읽기'로 풀리는 멈춤인지 */
+export const needsDetailReload = (msg: string | undefined): boolean => !!msg && (msg.indexOf(DETAIL_RELOAD_TAIL) >= 0 || msg.indexOf(COUNSEL_RELOAD_TAIL) >= 0);
 
 /** 저장 종류: students = 학생 넣기·정보 고치기(학생 시트를 새로 씀), counsel = 상담 기록만(학생 시트는 읽은 그대로 다시 씀) */
 export type DetailSaveKind = 'students' | 'counsel';
@@ -254,16 +259,31 @@ export async function readDetailForSave(
   kind: DetailSaveKind = 'students',
   /** 화면에 있는(방금 저장한 것까지 든) 학생 정보: 다시 읽은 파일에 이 가운데 빠진 것이 있으면 저장하지 않는다 */
   screen?: DetailRead,
-  waits: number[] = SAVE_READ_WAITS
+  waits: number[] = SAVE_READ_WAITS,
+  /** 상담 기록 지우기: 지울 기록. 끝내 빠진 것이 이 기록뿐이면 '이미 지웠을 수 있음'(COUNSEL_GONE_STOP)으로 멈춘다(11회차 R11C-2) */
+  removing?: ICounsel
 ): Promise<Exclude<DetailRead, { state: 'denied' }>> {
   for (let i = 0; ; i++) {
     const latest = detailSaveCheck(await readDetail(graph, loc, year, grade, cls), kind);
     const miss = detailMissing(screen, latest);
-    if (!miss) return latest;
-    // 방금 저장한 판이 아직 안 읽혔을 수 있어 조금 기다렸다 다시 읽는다. 끝내 모자라면 덮어쓰지 않고 멈춘다
-    if (i >= waits.length) throw new Error(DETAIL_BEHIND_STOP(miss));
+    // 지울 기록이 화면에 없었던 경우(드묾)도 파일에 없으면 기다렸다 다시 읽는다
+    const gone = !!removing && latest.state === 'ok' && !latest.counsels.some((c) => counselKey(c) === counselKey(removing));
+    if (!miss && !gone) return latest;
+    // 방금 저장한 판이 아직 안 읽혔을 수 있어 조금 기다렸다 다시 읽는다. 끝내 모자라면 덮어쓰지 않고 멈춘다.
+    // 빠진 것이 지울 기록뿐이면(다른 곳에서 이미 지움) 원인에 맞는 안내로 멈춘다. 이때도 아무것도 쓰지 않는다
+    if (i >= waits.length) throw new Error(onlyRemoving(screen, latest, miss, removing) ? COUNSEL_GONE_STOP : DETAIL_BEHIND_STOP(miss || { counsels: 1, students: 0 }));
     await new Promise((resolve) => setTimeout(resolve, waits[i]));
   }
+}
+
+/** 화면과 견줘 빠진 것이 지울 기록(같은 기록 모두)뿐인지 */
+function onlyRemoving(screen: DetailRead | undefined, latest: DetailRead, miss: { counsels: number; students: number } | undefined, removing: ICounsel | undefined): boolean {
+  if (!removing || (miss && miss.students)) return false;
+  const k = counselKey(removing);
+  const inFile = latest.state === 'ok' ? latest.counsels.filter((c) => counselKey(c) === k).length : 0;
+  if (inFile) return false;
+  const onScreen = screen && screen.state === 'ok' ? screen.counsels.filter((c) => counselKey(c) === k).length : 0;
+  return (miss ? miss.counsels : 0) === onScreen;
 }
 
 /**
@@ -281,7 +301,7 @@ export function detailMissing(screen: DetailRead | undefined, latest: DetailRead
     if (have[k]) have[k]--;
     else counsels++;
   });
-  const stuKey = (x: IStudentDetail): string => `${x.id}|${x.name.replace(/\s/g, '')}`;
+  const stuKey = (x: IStudentDetail): string => `${x.id}|${cleanCellText(x.name).replace(/\s/g, '')}`;
   const ls = latest.state === 'ok' ? latest.students.map(stuKey) : [];
   const students = screen.students.filter((x) => ls.indexOf(stuKey(x)) < 0).length;
   return counsels || students ? { counsels, students } : undefined;

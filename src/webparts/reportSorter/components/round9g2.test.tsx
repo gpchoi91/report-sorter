@@ -130,7 +130,8 @@ describe('R9U-5·R9F-12 실행기 막대', () => {
     const v = runnerDowngrade(cfg({ runbookVersion: OLD_PAGE_RUNBOOK_VERSION, savedAt: 'X' }), mark)!;
     expect(v.kind).toBe('version');
     expect(v.text.startsWith(RUNNER_DOWNGRADE_HEAD)).toBe(true);
-    expect(v.text).toContain(`v${OLD_PAGE_RUNBOOK_VERSION}로,`);
+    // 11회차 R11U-17: 'v11로,' 대신 '실행 프로그램(v11)이 … 낮습니다' 한 문장
+    expect(v.text).toContain(`실행 프로그램(v${OLD_PAGE_RUNBOOK_VERSION})이`);
     expect(v.text).toContain("'자동 작업 다시 준비하기'");
     // 10회차 R10U-3: 끝 문장을 쉬운 말로
     expect(v.text).toContain('예전 화면에서는 실행기 화면을 열지 마세요');

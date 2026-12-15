@@ -5,8 +5,14 @@
 export const HELPER_AGENT_URL =
   'https://m365.cloud.microsoft/chat/?titleId=T_7c182d7a-546f-6e7c-515c-f3de7a84a953&source=embedded-builder';
 
-/** 단추 글(좁은 화면에서는 🤖만) */
+/** 단추 글(좁은 화면에서는 앞 '도우미'만 남김) */
 export const HELPER_AGENT_LABEL = '도우미에게 묻기';
+
+/** 좁은 화면(600px 이하)에서도 남기는 앞부분(🤖 하나로는 뜻을 알기 어려워, 11회차 R11U-11) */
+export const HELPER_AGENT_SHORT = '도우미';
+
+/** 앱 밖(새 탭)으로 나간다는 표시. 화면 읽기 프로그램은 aria-label의 '(새 탭)'을 읽는다 */
+export const HELPER_AGENT_OUT = '↗';
 
 /** 단추에 마우스를 올리면 보이는 글 */
 export const HELPER_AGENT_TITLE = 'Microsoft 365 Copilot의 학교 도우미를 엽니다(새 탭)';

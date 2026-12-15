@@ -69,7 +69,8 @@ describe('R10F-1 실행기 v24 다시 준비: 학생 명단 맞추기를 끄지 
     expect(ROSTER_OFF_NOTE).toContain('학생 명단 맞추기가 꺼져 있습니다');
     expect(ROSTER_OFF_NOTE).toContain("'켜기/끄기·요일·시각 저장'");
     const ui = read('src/webparts/reportSorter/components/AdminGraphRunner.tsx');
-    expect(ui).toContain("m.key === 'roster' && saved && !on && !!fileLink(config, curSettings, 'enroll')");
+    // 11회차 R11F-11: 조건은 rosterOffNoteShown으로 모음(꺼짐·학적변동 연결·'일부러 끈 채로 씀'을 누른 저장이 아님)
+    expect(ui).toContain("rosterOffNoteShown({ saved, on: !!on, enrollLinked: !!fileLink(config, curSettings, 'enroll'), kept: curSettings.rosterOffKept })");
     expect(ui).toContain('taskConfigProblems(tc, saved)');
     expect(RUNNER_REPREPARE_NOTE).toContain('학생 명단 맞추기는 끄지 않아도 됩니다');
     expect(RUNNER_REPREPARE_NOTE).not.toContain('켠 채 저장하기가 막히');
@@ -176,8 +177,10 @@ describe('R10U-2 내려받기 안내', () => {
     expect(smoke).toContain('앱 웹 주소');
     expect(smoke).toContain('앱 2.4.0에 머문 예전 웹 파트');
     const g = read('src/webparts/reportSorter/services/guides.ts');
-    expect(g).toContain('앱 웹 주소(https://gpchoi91.github.io/report-sorter/');
+    // 11회차 R11U-15: 테스트 앱 선생님을 운영으로 보내지 않게 주소를 박지 않고, 내려받기 안내 상자의 주소를 가리킴
+    expect(g).toContain('앱 웹 주소(내려받기 안내 상자에 나오는 주소');
     expect(g).not.toContain('앱 주소(https://');
+    expect(g).not.toContain('앱 웹 주소(https://');
   });
 });
 

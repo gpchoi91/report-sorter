@@ -147,7 +147,7 @@ export function RunnerCommon(p: { graph: Graph; data: IAppData; config: IAppConf
     <div>
       {!graph.canAskScopes && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-          SharePoint 웹파트 화면에서는 Azure 권한을 받을 수 없습니다. Teams 앱이나 웹 주소로 열어 주세요.
+          SharePoint 페이지의 예전 웹 파트 화면에서는 Azure 권한을 받을 수 없습니다. Teams 앱이나 앱 웹 주소로 열어 주세요.
         </MessageBar>
       )}
       {st.folderNote && (
