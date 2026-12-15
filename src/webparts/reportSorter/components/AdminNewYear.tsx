@@ -105,6 +105,7 @@ import {
   testBlocked,
   withHistory
 } from '../services/newYearApply';
+import { ExternalFluentLink } from './ExternalLink';
 
 /** 바꾸기 확인 창의 동아리 칸 수. column = 동아리 편성만 지금 '학생' 시트 동아리 칸에, withRoster = 학생 명단과 함께 */
 interface IClubStats {
@@ -952,9 +953,9 @@ export function NewYearTab(props: IProps): React.ReactElement {
             {last.backups.map((b, i) => (
               <span key={b.id}>
                 {i > 0 && ', '}
-                <Link href={b.webUrl} target="_blank">
+                <ExternalFluentLink href={b.webUrl}>
                   {b.name}
-                </Link>
+                </ExternalFluentLink>
               </span>
             ))}
           </div>

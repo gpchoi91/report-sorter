@@ -54,6 +54,7 @@ import { BlockedLink } from './BlockedLink';
 import { IBarMsg, barType } from './barMsg';
 import { BUSY_STOP_MSG, sendInTurn } from '../services/sendLoop';
 import { MAX_ATTACH } from '../services/limits';
+import { ExternalLink } from './ExternalLink';
 
 interface IProps {
   data: IAppData;
@@ -264,9 +265,9 @@ function CircularBody({ c }: { c: ICircular }): React.ReactElement {
         <div className={styles.circFiles}>
           {c.files.map((f, i) =>
             safeUrl(f.url) ? (
-              <a key={`${i}${f.url}`} href={safeUrl(f.url)} target="_blank" rel="noreferrer">
+              <ExternalLink key={`${i}${f.url}`} href={safeUrl(f.url) || ''}>
                 📎 {f.name} <span className={styles.muted}>{fmtSize(f.size)}</span>
-              </a>
+              </ExternalLink>
             ) : (
               // 막힌 주소는 단추처럼 보이지 않게 흐린 글로만(R1U-14·R2U-19)
               <BlockedLink key={`${i}${f.url}`} icon="📎" name={f.name} extra={fmtSize(f.size)} fontSize={13} />

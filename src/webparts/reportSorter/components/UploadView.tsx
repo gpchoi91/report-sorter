@@ -40,6 +40,7 @@ import { filesFromDrop, filesFromInput, pathOf } from './folderPick';
 import { featureLink } from '../services/enrollment';
 import { effectiveMissing, refFromId } from '../services/participants';
 import { MissingPanel } from './MissingPanel';
+import { ExternalFluentLink } from './ExternalLink';
 
 interface IProps {
   data: IAppData;
@@ -612,9 +613,9 @@ function UploadFlow({
               <p className={styles.muted}>
                 🗄️ 원본 {x.backup.saved}개를 백업 폴더에 보관했습니다.{' '}
                 {x.backup.folderUrl && (
-                  <Link href={x.backup.folderUrl} target="_blank">
+                  <ExternalFluentLink href={x.backup.folderUrl}>
                     백업 폴더 열기
-                  </Link>
+                  </ExternalFluentLink>
                 )}
               </p>
             )}
@@ -1445,9 +1446,9 @@ function ResultTable({
                 </td>
                 <td>
                   {r.folderUrl ? (
-                    <Link href={r.folderUrl} target="_blank">
+                    <ExternalFluentLink href={r.folderUrl}>
                       열기
-                    </Link>
+                    </ExternalFluentLink>
                   ) : (
                     '-'
                   )}
@@ -1810,9 +1811,9 @@ function HistoryList({
                     <td>{notifyText(c.notified, true)}</td>
                     <td>
                       {c.folderUrl ? (
-                        <Link href={c.folderUrl} target="_blank">
+                        <ExternalFluentLink href={c.folderUrl}>
                           열기
-                        </Link>
+                        </ExternalFluentLink>
                       ) : (
                         '-'
                       )}

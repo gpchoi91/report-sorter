@@ -2,7 +2,7 @@ import * as React from 'react';
 import { safeUrl } from '../services/safeUrl';
 import { friendlyError } from '../services/graph';
 import { chatFailText, chatSizeProblem, mayHaveArrived } from '../services/limits';
-import { DefaultButton, Link, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
+import { DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import { ChatEditor, IChatEditorHandle } from './ChatEditor';
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData } from '../services/config';
@@ -32,6 +32,7 @@ import { PollSheet } from './PollSheet';
 import { safeChatHtml } from './safeHtml';
 import { BlockedLink } from './BlockedLink';
 import { audit } from '../services/audit';
+import { ExternalFluentLink, ExternalLink, useExternalOpener } from './ExternalLink';
 
 interface IProps {
   graph: Graph;
@@ -119,6 +120,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
     return m;
   }, [people]);
 
+  const opener = useExternalOpener();
   const [recents, setRecents] = React.useState<IRecent[]>();
   const [q, setQ] = React.useState('');
   const [sel, setSel] = React.useState<ITeacher>();
@@ -546,9 +548,9 @@ export function DirectChatView(props: IProps): React.ReactElement {
             {a.title}
           </button>
         ) : safeUrl(a.url) ? (
-          <a key={a.url} className={styles.pollCardBtn} href={safeUrl(a.url)} target="_blank" rel="noreferrer">
+          <ExternalLink key={a.url} className={styles.pollCardBtn} href={safeUrl(a.url) || ''}>
             {a.title}
-          </a>
+          </ExternalLink>
         ) : (
           // 막힌 주소는 단추처럼 보이지 않게 흐린 글로만(R1U-14·R2U-19)
           <BlockedLink key={a.url} name={a.title} />
@@ -810,7 +812,8 @@ export function DirectChatView(props: IProps): React.ReactElement {
               onOpen={(x) => {
                 const t = byId[x.withId];
                 if (!t) {
-                  window.open(messageLink(x.chatId, x.msgId), '_blank');
+                  // 목록에 없는 분과의 메시지는 Teams에서(Teams 안은 app.openLink, 12회차 g3)
+                  opener.open(messageLink(x.chatId, x.msgId));
                   return;
                 }
                 setShowSaved(false);
@@ -855,9 +858,9 @@ export function DirectChatView(props: IProps): React.ReactElement {
                 {sel.dept} {sel.title}
               </span>
               <span className={styles.spacer} />
-              <Link href={`https://teams.microsoft.com/l/chat/0/0?users=${encodeURIComponent(sel.email)}`} target="_blank">
+              <ExternalFluentLink href={`https://teams.microsoft.com/l/chat/0/0?users=${encodeURIComponent(sel.email)}`}>
                 Teams에서 열기
-              </Link>
+              </ExternalFluentLink>
             </div>
             {err && (
               <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setErr(undefined)}>
@@ -939,9 +942,9 @@ export function DirectChatView(props: IProps): React.ReactElement {
                         {!m.deleted &&
                           m.files.map((f) =>
                             safeUrl(f.url) ? (
-                              <a key={f.url} className={styles.dmFile} href={safeUrl(f.url)} target="_blank" rel="noreferrer">
+                              <ExternalLink key={f.url} className={styles.dmFile} href={safeUrl(f.url) || ''}>
                                 📄 {f.name}
-                              </a>
+                              </ExternalLink>
                             ) : (
                               <BlockedLink key={f.url} icon="📄" name={f.name} />
                             )
@@ -1120,6 +1123,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
           onShow={props.onOpenPoll}
         />
       )}
+      {opener.dialog}
     </div>
   );
 }

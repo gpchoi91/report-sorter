@@ -156,7 +156,8 @@ describe('A 바깥 링크 열기(도우미 단추)', () => {
 
   it('웹 앱은 Teams 안에서만 app.openLink를 넣는다(공용 화면은 Teams JS를 직접 쓰지 않음)', () => {
     const main = fs.readFileSync(path.join(ROOT, 'web/main.tsx'), 'utf8');
-    const at = main.indexOf('setHostLinkOpener((url) => app.openLink(url));');
+    // 12회차 g3: 웹 Teams(브라우저)인지도 함께 넘김
+    const at = main.indexOf("setHostLinkOpener((url) => app.openLink(url), { inBrowser: String(teams.app.host.clientType) === 'web' });");
     expect(at).toBeGreaterThan(main.indexOf('if (teams) {'));
     expect(at).toBeLessThan(main.indexOf('const p = await MsalTokenProvider.create'));
     for (const f of ['components/Guide.tsx', 'components/ExternalLink.tsx', 'components/CourseTeamTools.tsx', 'services/externalLink.ts'])

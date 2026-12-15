@@ -202,7 +202,8 @@ describe('R9U-7 예전 학생 파일 막대', () => {
     expect(p.tail).toContain('학생 통합 자료에 다시 반영해 주세요');
     const bar = read('components/LegacyFileBar.tsx');
     expect(bar).toContain('/^https:\\/\\//i.test(e.webUrl)');
-    expect(bar).toContain('target="_blank" rel="noopener noreferrer"');
+    // 12회차 g3: 새 창 링크는 ExternalFluentLink(Teams 안은 app.openLink, 밖은 target=_blank rel=noopener noreferrer)
+    expect(bar).toContain('<ExternalFluentLink href={e.webUrl}>');
   });
 });
 

@@ -1,34 +1,22 @@
 import * as React from 'react';
-import { DefaultButton, Dialog, DialogFooter, IButtonProps, PrimaryButton, TextField } from '@fluentui/react';
-import { OPEN_FAILED_TEXT, OPEN_FAILED_TITLE, hasHostLinkOpener, openExternal } from '../services/externalLink';
+import { DefaultButton, Dialog, DialogFooter, IButtonProps, Link, PrimaryButton, TextField } from '@fluentui/react';
+import { IPendingOpen, OPEN_FAILED_TEXT, OPEN_FAILED_TITLE, beginOpen, hasHostLinkOpener, linkToCatch, openExternal } from '../services/externalLink';
 import { copyText } from './Confirm';
 import { dialogFooterStyles } from './dialogStyles';
 
-/**
- * 바깥 링크 누르기(11회차 g3). Teams 안(웹 앱이 app.openLink를 넣어 줌)에서는 링크 기본 동작을 막고 Teams에게 열게 하고,
- * 실패하면 window.open, 그래도 안 되면 주소 복사 창을 띄운다. Teams 밖(웹·SPFx)에서는 아무것도 막지 않아 보통 링크(새 탭)로 열린다.
- */
-export function useExternalOpen(): [(url: string) => (e: React.MouseEvent<HTMLElement>) => void, React.ReactElement] {
+/** 못 연 주소를 보여 주고 복사하게 하는 창. [보여 주기, 창] */
+function useOpenFailedDialog(): [(url: string) => void, React.ReactElement] {
   const [failed, setFailed] = React.useState<string | undefined>();
   const [copied, setCopied] = React.useState(false);
-  const click = React.useCallback(
-    (url: string) =>
-      (e: React.MouseEvent<HTMLElement>): void => {
-        if (!hasHostLinkOpener()) return; // 보통 링크(target=_blank) 그대로
-        e.preventDefault();
-        openExternal(url)
-          .then((r) => {
-            if (r === 'failed') {
-              setCopied(false);
-              setFailed(url);
-            }
-          })
-          .catch(() => setFailed(url));
-      },
-    []
-  );
-  const el = (
-    <Dialog hidden={!failed} onDismiss={() => setFailed(undefined)} dialogContentProps={{ title: OPEN_FAILED_TITLE, subText: OPEN_FAILED_TEXT }}>
+  const show = React.useCallback((url: string) => {
+    setCopied(false);
+    setFailed(url);
+  }, []);
+  // 못 열었을 때만 창을 그린다(링크가 많은 표에서 링크마다 숨은 창·크기 감시를 두지 않게, 12회차 g3)
+  const el = !failed ? (
+    <></>
+  ) : (
+    <Dialog hidden={false} onDismiss={() => setFailed(undefined)} dialogContentProps={{ title: OPEN_FAILED_TITLE, subText: OPEN_FAILED_TEXT }}>
       <TextField readOnly multiline autoAdjustHeight value={failed || ''} onFocus={(e) => (e.target as HTMLTextAreaElement).select()} aria-label="열 주소" />
       {copied && <p>주소를 복사했어요.</p>}
       <DialogFooter styles={dialogFooterStyles}>
@@ -41,7 +29,86 @@ export function useExternalOpen(): [(url: string) => (e: React.MouseEvent<HTMLEl
       </DialogFooter>
     </Dialog>
   );
+  return [show, el];
+}
+
+/**
+ * 바깥 링크 누르기(11회차 g3). Teams 안(웹 앱이 app.openLink를 넣어 줌)에서는 링크 기본 동작을 막고 Teams에게 열게 하고,
+ * 실패하면 window.open, 그래도 안 되면 주소 복사 창을 띄운다. Teams 밖(웹·SPFx)에서는 아무것도 막지 않아 보통 링크(새 탭)로 열린다.
+ */
+export function useExternalOpen(): [(url: string) => (e: React.MouseEvent<HTMLElement>) => void, React.ReactElement] {
+  const [showFailed, el] = useOpenFailedDialog();
+  const click = React.useCallback(
+    (url: string) =>
+      (e: React.MouseEvent<HTMLElement>): void => {
+        if (!hasHostLinkOpener()) return; // 보통 링크(target=_blank) 그대로
+        e.preventDefault();
+        openExternal(url)
+          .then((r) => {
+            if (r === 'failed') showFailed(url);
+          })
+          .catch(() => showFailed(url));
+      },
+    [showFailed]
+  );
   return [click, el];
+}
+
+/**
+ * 코드에서 바깥 주소 열기(12회차 g3). 링크(a)가 아닌 단추·목록에서 쓴다.
+ *  - open(url): 누른 그때 바로 연다. Teams 안은 app.openLink, 밖은 지금처럼 window.open 새 탭(누른 그 자리에서 바로 불림)
+ *  - begin(): 주소를 찾은 뒤 여는 곳(services/externalLink beginOpen 설명). 누른 그때 부르고 주소가 나오면 go, 없으면 cancel
+ * 주소 복사 창은 Teams 안에서 못 열었을 때만 띄운다(Teams 밖 실패는 지금처럼 각 화면이 알린다). dialog를 화면에 함께 그려야 한다
+ */
+export function useExternalOpener(): { open: (url: string) => void; begin: () => IPendingOpen; dialog: React.ReactElement } {
+  const [showFailed, dialog] = useOpenFailedDialog();
+  const after = React.useCallback(
+    (url: string, inTeams: boolean, r: Promise<'host' | 'window' | 'failed'>): Promise<'host' | 'window' | 'failed'> =>
+      r.then(
+        (x) => {
+          if (x === 'failed' && inTeams) showFailed(url);
+          return x;
+        },
+        () => {
+          if (inTeams) showFailed(url);
+          return 'failed' as const;
+        }
+      ),
+    [showFailed]
+  );
+  const open = React.useCallback((url: string): void => {
+    after(url, hasHostLinkOpener(), openExternal(url)).catch(() => undefined);
+  }, [after]);
+  const begin = React.useCallback((): IPendingOpen => {
+    const inTeams = hasHostLinkOpener();
+    const p = beginOpen();
+    return { go: (url) => after(url, inTeams, p.go(url)), cancel: p.cancel };
+  }, [after]);
+  return { open, begin, dialog };
+}
+
+/**
+ * Teams 안 문서 전체의 새 창 링크 잡기(12회차 g3). 웹 앱 맨 위(web/main.tsx)에 한 번 그린다.
+ * 채팅·회람·주간 계획 본문처럼 HTML로 그린 링크(safeHtml·wpHtml의 a target=_blank)와, 아직 ExternalLink로 바꾸지 않은 링크를
+ * Teams에게 열게 한다. ExternalLink처럼 이미 처리한 누름은 건드리지 않는다(linkToCatch). Teams 밖에서는 아무것도 하지 않는다
+ */
+export function ExternalLinkCatcher(): React.ReactElement {
+  const [showFailed, el] = useOpenFailedDialog();
+  React.useEffect(() => {
+    const onClick = (e: MouseEvent): void => {
+      const url = linkToCatch(e);
+      if (!url) return;
+      e.preventDefault();
+      openExternal(url)
+        .then((r) => {
+          if (r === 'failed') showFailed(url);
+        })
+        .catch(() => showFailed(url));
+    };
+    document.addEventListener('click', onClick);
+    return () => document.removeEventListener('click', onClick);
+  }, [showFailed]);
+  return el;
 }
 
 /** 바깥 링크(a). 모양·글은 children·className으로 */
@@ -50,12 +117,13 @@ export function ExternalLink(props: {
   className?: string;
   title?: string;
   ariaLabel?: string;
+  style?: React.CSSProperties;
   children?: React.ReactNode;
 }): React.ReactElement {
   const [click, el] = useExternalOpen();
   return (
     <>
-      <a className={props.className} href={props.href} target="_blank" rel="noopener noreferrer" title={props.title} aria-label={props.ariaLabel} onClick={click(props.href)}>
+      <a className={props.className} style={props.style} href={props.href} target="_blank" rel="noopener noreferrer" title={props.title} aria-label={props.ariaLabel} onClick={click(props.href)}>
         {props.children}
       </a>
       {el}
@@ -70,6 +138,19 @@ export function ExternalButton(props: { href: string } & Pick<IButtonProps, 'tex
   return (
     <>
       <DefaultButton {...rest} href={href} target="_blank" rel="noopener noreferrer" onClick={click(href)} />
+      {el}
+    </>
+  );
+}
+
+/** 바깥 링크를 Fluent Link 모양으로(12회차 g3. 예전 `<Link href target="_blank">` 자리) */
+export function ExternalFluentLink(props: { href: string; title?: string; children?: React.ReactNode }): React.ReactElement {
+  const [click, el] = useExternalOpen();
+  return (
+    <>
+      <Link href={props.href} target="_blank" rel="noopener noreferrer" title={props.title} onClick={click(props.href)}>
+        {props.children}
+      </Link>
       {el}
     </>
   );

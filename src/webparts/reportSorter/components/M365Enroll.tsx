@@ -69,6 +69,7 @@ import { ClubInput, clubPlaceText, useClubDir } from './ClubInput';
 import { cleanClubs } from '../services/clubEdit';
 import { clubSaveCountText, clubSaveCounts, clubSaveText, clubSaveTone, editClubs } from '../services/myClassStore';
 import { clubRosterOf } from '../services/clubRoster';
+import { ExternalButton } from './ExternalLink';
 
 type Prefill = Omit<IChangePreset, 'n'>;
 
@@ -1360,7 +1361,7 @@ function MailGroupGuide(p: {
             else setCopied(false);
           }}
         />
-        <DefaultButton text="관리 센터 열기 ↗" href="https://admin.microsoft.com/#/users" target="_blank" />
+        <ExternalButton text="관리 센터 열기 ↗" href="https://admin.microsoft.com/#/users" />
         <PrimaryButton text={p.busy ? '확인하는 중…' : '넣었는지 다시 확인'} disabled={p.busy} onClick={p.onRecheck} />
       </div>
       {copied === false && <div className={styles.mcErr}>복사하지 못했습니다. 주소를 직접 골라 복사해 주세요: {p.upn}</div>}

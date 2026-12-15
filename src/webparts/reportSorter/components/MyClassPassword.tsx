@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Checkbox, Link, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
+import { Checkbox, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IMyClassCtx } from './MyClassView';
 import { isActive } from '../services/myClass';
@@ -8,6 +8,7 @@ import { useLeaveGuard } from './useLeaveGuard';
 import { audit } from '../services/audit';
 import { isTestEnv } from '../services/env';
 import { IResetResult, checkPassword, resetPasswords } from '../services/classPassword';
+import { ExternalFluentLink } from './ExternalLink';
 
 /**
  * 우리 반 › 🔑 계정 비밀번호(1.75.0): 담임이 우리 반 학생 비밀번호를 학교 대표 비밀번호로 초기화.
@@ -121,9 +122,9 @@ export function MyClassPassword({ ctx }: { ctx: IMyClassCtx }): React.ReactEleme
       <p className={styles.muted}>8자 이상, 대문자·소문자·숫자·기호 가운데 3가지 이상.</p>
       <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginTop: 4 } }}>
         학생들의 센스쿨 계정(000@senedu.kr)은 여기서 바꾸지 않습니다. 학생이 직접{' '}
-        <Link href="https://senedu.kr/" target="_blank" rel="noopener noreferrer">
+        <ExternalFluentLink href="https://senedu.kr/">
           센스쿨(senedu.kr)
-        </Link>
+        </ExternalFluentLink>
         에 들어가 아이디 찾기와 비밀번호 재설정을 해 주세요.
       </MessageBar>
 

@@ -29,6 +29,7 @@ import {
 } from '../services/m365Center';
 import { classOfGroup } from '../services/studentAccounts';
 import { IMailOp } from '../services/exoRunner';
+import { ExternalLink } from './ExternalLink';
 
 const isClass = (g: ICGroup): boolean => !!classOfGroup(g);
 /** 앱 설정이 쓰는 그룹(선생님 명단 그룹)이면 그 쓰임 */
@@ -255,9 +256,9 @@ export function DeleteGroupTab(p: ITabProps): React.ReactElement {
                   {info && info.siteUrl ? (
                     <>
                       {' · '}
-                      <a href={info.siteUrl} target="_blank" rel="noreferrer">
+                      <ExternalLink href={info.siteUrl}>
                         SharePoint 사이트
-                      </a>
+                      </ExternalLink>
                     </>
                   ) : null}
                 </>

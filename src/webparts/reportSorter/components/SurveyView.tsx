@@ -29,6 +29,8 @@ import { BUSY_STOP_MSG, THROTTLE_STOP, isBusyError } from '../services/sendLoop'
 import { FeatureIntro, Guide, FeatureTitle } from './Guide';
 
 import { featureLink } from '../services/enrollment';
+import { ExternalLink } from './ExternalLink';
+
 interface IProps {
   graph: Graph;
   config: IAppConfig;
@@ -431,9 +433,9 @@ export function SurveyView(props: IProps): React.ReactElement {
                             {r ? (
                               <>
                                 {safeUrl(r.fileUrl) && (
-                                  <a href={safeUrl(r.fileUrl)} target="_blank" rel="noreferrer">
+                                  <ExternalLink href={safeUrl(r.fileUrl) || ''}>
                                     파일
-                                  </a>
+                                  </ExternalLink>
                                 )}
                                 {r.chat === 'ok' && ' · 💬 보냄'}
                                 {r.chat === 'self' && ' · 내 반'}

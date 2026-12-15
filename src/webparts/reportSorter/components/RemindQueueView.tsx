@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Checkbox, DefaultButton, Link, MessageBar, MessageBarType, Spinner, SpinnerSize } from '@fluentui/react';
+import { Checkbox, DefaultButton, MessageBar, MessageBarType, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
@@ -10,6 +10,7 @@ import { dayLabel } from '../services/duty';
 import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
 import { allNames } from '../services/classify';
+import { ExternalFluentLink } from './ExternalLink';
 
 /** 수업 변경 안내 › 예약된 당일 알림: 아직 안 간 알림을 보고 지운다(잘못 보낸 안내·시험용 알림 정리) */
 export function RemindQueueView(props: {
@@ -194,9 +195,9 @@ export function RemindQueueView(props: {
       <div className={styles.row} style={{ marginTop: 8, alignItems: 'center' }}>
         <DefaultButton text="새로 읽기" iconProps={{ iconName: 'Refresh' }} disabled={!!busy} onClick={load} />
         {url && (
-          <Link href={url} target="_blank">
+          <ExternalFluentLink href={url}>
             SharePoint 목록 열기
-          </Link>
+          </ExternalFluentLink>
         )}
       </div>
       {confirmEl}

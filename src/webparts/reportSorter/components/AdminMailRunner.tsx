@@ -65,6 +65,7 @@ import { SubTitle } from './AccountShared';
 import { useLeaveGuard } from './useLeaveGuard';
 import { DetailText } from './ViewBoundary';
 import { hasKorean, splitDetail, withDetail } from '../services/errorDetail';
+import { ExternalButton } from './ExternalLink';
 
 interface IProps {
   graph: Graph;
@@ -780,10 +781,9 @@ function RunnerStatus(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig;
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <DefaultButton text="실행기 다시 설정하기" disabled={!!busy} onClick={p.onSetup} />
           <DefaultButton text="Exchange 권한 주기(전역 관리자)" disabled={!!busy || !cfg.principalId || isTestEnv() || !p.graph.canAskScopes} onClick={() => grantExo().catch(() => undefined)} />
-          <DefaultButton
+          <ExternalButton
             text="Azure Portal에서 보기 ↗"
             href={`https://portal.azure.com/#@${cfg.organization}/resource/subscriptions/${cfg.subscriptionId}/resourceGroups/${cfg.resourceGroup}/providers/Microsoft.Automation/automationAccounts/${cfg.account}/overview`}
-            target="_blank"
           />
         </div>
       </details>

@@ -9,6 +9,7 @@ import { saveBlob, XLSX_TYPE } from '../services/download';
 import { friendlyError } from '../services/graph';
 import { safeUrl } from '../services/safeUrl';
 import { useConfirm } from './Confirm';
+import { ExternalLink } from './ExternalLink';
 
 /** 넣을 선생님 명단이 비었을 때 묻는 말(R2U-12: 같은 단추를 두 번 누르게 하지 않고 확인 창으로) */
 export const EMPTY_POOL_ASK =
@@ -144,8 +145,8 @@ export function DutyOpenLink(props: { kind: IDutyKind; url?: string }): React.Re
   const url = safeUrl(props.url);
   if (!url) return <React.Fragment />;
   return (
-    <a className={styles.dutyKindOpen} href={url} target="_blank" rel="noreferrer" style={{ color: kind.color, borderColor: kind.color }}>
+    <ExternalLink className={styles.dutyKindOpen} href={url} style={{ color: kind.color, borderColor: kind.color }}>
       📗 {kind.short} 당번표 엑셀 열기
-    </a>
+    </ExternalLink>
   );
 }

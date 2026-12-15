@@ -20,6 +20,7 @@ import { useConfirm } from './Confirm';
 import { IProps, ICtx, Tab, lower, when, fmtSize, period, StatusChip, Tag, deptNameOf, writable, manageable, armReminders, heldForMe, HELD_MINE_NOTE, HOLD_ICON } from './TrainingParts';
 import { DeptTab } from './TrainingDepts';
 import { ManageTab } from './TrainingManage';
+import { ExternalLink, useExternalOpener } from './ExternalLink';
 
 export function TrainingView(props: IProps): React.ReactElement {
   const { data, graph, config } = props;
@@ -309,17 +310,17 @@ export function TrainingLinks({ t }: { t: Pick<ITraining, 'link' | 'files'> }): 
     <div className={styles.circFiles}>
       {t.link &&
         (safeUrl(t.link) ? (
-          <a href={safeUrl(t.link)} target="_blank" rel="noreferrer">
+          <ExternalLink href={safeUrl(t.link) || ''}>
             🔗 연수 바로 가기
-          </a>
+          </ExternalLink>
         ) : (
           <BlockedLink icon="🔗" name="연수 바로 가기" fontSize={13} />
         ))}
       {(t.files || []).map((f, i) =>
         safeUrl(f.url) ? (
-          <a key={`${i}${f.url}`} href={safeUrl(f.url)} target="_blank" rel="noreferrer">
+          <ExternalLink key={`${i}${f.url}`} href={safeUrl(f.url) || ''}>
             📎 {f.name} <span className={styles.muted}>{fmtSize(f.size)}</span>
-          </a>
+          </ExternalLink>
         ) : (
           <BlockedLink key={`${i}${f.url}`} icon="📎" name={f.name} extra={fmtSize(f.size)} fontSize={13} />
         )
@@ -339,6 +340,7 @@ function SubmitSheet({ ctx, s, onClose }: { ctx: ICtx; s: ITrainState; onClose: 
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [drag, setDrag] = React.useState(false);
   const [ask, askEl] = useConfirm();
+  const opener = useExternalOpener();
   const input = React.useRef<HTMLInputElement>(null);
   const t = s.t;
   // 시작일 전에는 낼 수 없다(U-24). 내 제출 기록을 읽지 못했으면 덮어쓰지 않게 막는다(U-28)
@@ -385,19 +387,18 @@ function SubmitSheet({ ctx, s, onClose }: { ctx: ICtx; s: ITrainState; onClose: 
   };
 
   const openFile = async (id: string): Promise<void> => {
-    // 팝업 막힘을 피하려고 창을 먼저 연다
-    const w = window.open('', '_blank');
+    // 팝업 막힘을 피하려고 누른 그때 연다(Teams 밖은 빈 창을 먼저, Teams 안은 주소가 나온 뒤 Teams에게, 12회차 g3)
+    const w = opener.begin();
     try {
       const it = await ctx.store.certItem(id);
       if (!it) {
-        if (w) w.close();
+        w.cancel();
         setMsg({ ok: false, text: '파일을 찾지 못했습니다. SharePoint에서 지워졌을 수 있습니다. 다시 올려 주세요.' });
         return;
       }
-      if (w) w.location.href = it.webUrl;
-      else window.open(it.webUrl, '_blank');
+      await w.go(it.webUrl);
     } catch (e) {
-      if (w) w.close();
+      w.cancel();
       setMsg({ ok: false, text: friendlyError(e) });
     }
   };
@@ -469,6 +470,7 @@ function SubmitSheet({ ctx, s, onClose }: { ctx: ICtx; s: ITrainState; onClose: 
   return (
     <Sheet title={`📜 ${t.no}. ${t.title}`} onClose={onClose} busy={busy} width={640}>
       {askEl}
+      {opener.dialog}
       <div className={styles.trMeta}>
         <Tag required={t.required} /> <b>{deptNameOf(ctx, t)}</b> · {period(t)} · {t.closed ? '마감됨' : dday(t.end, ctx.today)}
       </div>
