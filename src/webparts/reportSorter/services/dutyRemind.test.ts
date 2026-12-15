@@ -320,3 +320,96 @@ describe('[3회차] reconcile도 예전 버전이 건 당긴 당일 알림을 �
     expect(r).toEqual({ add: [], remove: [pulled.id], kept: 1 });
   });
 });
+
+describe('4회차: 글만 바뀐 알림 바꿔 끼우기(R3F-11)·뺀 선생님 알림(uncheckedReminders)·예전 주말 알림', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const m = require('./dutyRemind') as typeof import('./dutyRemind');
+  const withMsg = (f: IRemindFields, Message: string): IRemindFields => ({ ...f, Message });
+
+  it('내일 이후 알림은 제목·받는 분·날이 같아도 글이 다르면 새 글로 바꿔 끼운다(새로 걸고 옛 것 지움)', () => {
+    const a = old(T('지도 1', 0, '2026-12-19'), 'a@x', '2026-12-18', { message: '<p>[점심 오늘 당번] 오늘</p>' });
+    const f = withMsg(neu(T('지도 1', 0, '2026-12-19'), 'a@x', '2026-12-18'), '<p>[점심 당번 미리 알림] 내일(토)</p>');
+    const r = reconcileReminders([a], [f], '2026-12-14', '2026-12-15');
+    expect(r.add).toEqual([f]);
+    expect(r.remove).toEqual([a.id]);
+    expect(r.kept).toBe(0);
+    expect(r.refreshed).toBe(1);
+  });
+
+  it('오늘 알림은 글이 달라도 그대로 둔다(흐름이 보내는 중일 수 있어 두 번 가지 않게)', () => {
+    const a = old(T('지도 1'), 'a@x', '2026-12-14', { message: 'old' });
+    const r = reconcileReminders([a], [withMsg(neu(T('지도 1'), 'a@x', '2026-12-14'), 'new')], '2026-12-14', '2026-12-15');
+    expect(r).toEqual({ add: [], remove: [], kept: 1 });
+  });
+
+  it('refreshFrom이 없거나 옛 글을 읽지 못했으면(예전처럼) 그대로 둔다', () => {
+    const a = old(T('지도 1'), 'a@x', '2026-12-16', { message: 'old' });
+    const b = old(T('지도 2'), 'b@x', '2026-12-16');
+    const plan = [withMsg(neu(T('지도 1'), 'a@x', '2026-12-16'), 'new'), withMsg(neu(T('지도 2'), 'b@x', '2026-12-16'), 'new')];
+    expect(reconcileReminders([a, b], plan, '2026-12-14')).toEqual({ add: [], remove: [], kept: 2 });
+    expect(reconcileReminders([a, b], plan, '2026-12-14', '2026-12-15').refreshed).toBe(1);
+  });
+
+  it('앱 링크 주소·띄어쓰기만 다르면 같은 글로 본다(기기마다 링크가 달라도 매번 바꿔 끼우지 않게)', () => {
+    expect(m.messageKey('<p><a href="https://a/1">열기</a></p>  ')).toBe(m.messageKey('<p><a href="https://b/2">열기</a></p>'));
+    const a = old(T('지도 1'), 'a@x', '2026-12-16', { message: '<a href="x">열기</a>' });
+    const r = reconcileReminders([a], [withMsg(neu(T('지도 1'), 'a@x', '2026-12-16'), '<a href="y">열기</a>')], '2026-12-14', '2026-12-15');
+    expect(r.kept).toBe(1);
+    expect(r.add).toEqual([]);
+  });
+
+  it('이미 보낸 같은 알림은 글이 달라도 다시 걸지 않는다', () => {
+    const a = old(T('지도 1'), 'a@x', '2026-12-16', { sent: true, message: 'old' });
+    const r = reconcileReminders([a], [withMsg(neu(T('지도 1'), 'a@x', '2026-12-16'), 'new')], '2026-12-14', '2026-12-15');
+    expect(r).toEqual({ add: [], remove: [], kept: 1 });
+  });
+
+  it('uncheckedReminders: 이번에 뺀 선생님 자리의 보내기 전 알림만(사본·보낸 것·지난 날·이미 지울 것·다른 지도 제외)', () => {
+    const mine = old(T('지도 2', 1, '2026-12-21'), 'b@x', '2026-12-18');
+    const sent = old(T('지도 2', 2, '2026-12-21'), 'b@x', '2026-12-17', { sent: true });
+    const past = old(T('지도 2', 5, '2026-12-21'), 'b@x', '2026-12-11');
+    const copy = old(CC('mgr@x', 1, '2026-12-21'), 'mgr@x', '2026-12-18');
+    const other = old(T('지도 1', 1, '2026-12-21'), 'a@x', '2026-12-18');
+    const skip = old(T('지도 2', 3, '2026-12-21'), 'b@x', '2026-12-16');
+    const otherKind = { ...old(T('지도 2', 1, '2026-12-21'), 'b@x', '2026-12-18'), kind: 'gate' };
+    const out = m.uncheckedReminders([mine, sent, past, copy, other, skip, otherKind], { kind: 'lunch', offSlots: ['2026-12-21|지도 2'], firstDay: '2026-12-14', skip: [skip.id] });
+    expect(out.map((x) => x.id)).toEqual([mine.id]);
+  });
+
+  it('outdatedWeekendReminders: 금요일에 "오늘 당번"으로 가는 주말 당일 알림과, 같은 날 두 통 가는 알림을 찾는다', () => {
+    const wrong = old(T('지도 1', 0, '2026-12-19'), 'a@x', '2026-12-18', { message: '<p>🍱 <b>[점심 오늘 당번]</b> 가 선생님, 오늘 점심 당번입니다.</p>' });
+    const twin0 = old(T('지도 2', 0, '2026-12-19'), 'b@x', '2026-12-18', { message: '<p><b>[점심 당번 미리 알림]</b> 내일(토)</p>' });
+    const twin1 = old(T('지도 2', 1, '2026-12-19'), 'b@x', '2026-12-18');
+    const ccWrong = old(CC('mgr@x', 0, '2026-12-19'), 'mgr@x', '2026-12-18', { message: '<p>🍱 <b>[담당자 사본]</b> 오늘 점심 당번 선생님들께</p>' });
+    const fine = old(T('지도 1', 0, '2026-12-19'), 'c@x', '2026-12-18', { message: '<p><b>[점심 당번 미리 알림]</b> 내일(토)</p>' });
+    const weekday = old(T('지도 1', 0, '2026-12-21'), 'a@x', '2026-12-21', { message: '[점심 오늘 당번]' });
+    const out = m.outdatedWeekendReminders([wrong, twin0, twin1, ccWrong, fine, weekday]);
+    expect(out.map((x) => x.id).sort()).toEqual([wrong.id, twin0.id, ccWrong.id].sort());
+  });
+
+  it('지금 판이 만드는 주말 당일 알림(내일(토))은 예전 알림으로 보지 않는다', () => {
+    const kind = DUTY_KINDS[0];
+    const html = noticeHtml({ kind, name: '가', duties: [{ date: '2026-12-19', slot: '지도 1' }], notice: '', by: '담당', appName: '앱', before: 0, notifyDate: '2026-12-18' });
+    const x = old(T('지도 1', 0, '2026-12-19'), 'a@x', '2026-12-18', { message: html });
+    expect(m.outdatedWeekendReminders([x])).toEqual([]);
+    const cc = copyHtml({ kind, date: '2026-12-19', entries: [{ slot: '지도 1', name: '가' }], notice: '', before: 0, appName: '앱', notifyDate: '2026-12-18' });
+    const y = old(CC('mgr@x', 0, '2026-12-19'), 'mgr@x', '2026-12-18', { message: cc });
+    expect(m.outdatedWeekendReminders([y])).toEqual([]);
+  });
+
+  it('itemsOn은 메시지(Message)도 읽어 둔다(글 견주기용)', async () => {
+    const calls: string[] = [];
+    const graph = {
+      getSiteId: async () => 's',
+      getList: async () => ({ id: 'l', webUrl: 'u' }),
+      call: async (_m: string, path: string) => {
+        calls.push(path);
+        return { value: [{ id: '1', fields: { Title: T('지도 1'), NotifyDate: '2026-12-16', ToEmail: 'a@x', Message: '<p>m</p>', Sent: false } }] };
+      }
+    } as unknown as Graph;
+    const r = new DutyReminders(graph, { siteUrl: 'https://x' } as IAppConfig);
+    const items = await r.itemsOn(['2026-12-16']);
+    expect(items[0].message).toBe('<p>m</p>');
+    expect(calls.some((p) => p.indexOf('Message') >= 0)).toBe(true);
+  });
+});

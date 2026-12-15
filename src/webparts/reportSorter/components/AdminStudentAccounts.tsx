@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { legacyPwNote, loadPrimaryPassword, savePrimaryPassword } from '../services/primaryPassword';
+import { loadPrimaryPassword, savePrimaryPassword } from '../services/primaryPassword';
+import { IPwSavedBar, pwSavedBar } from './M365Parts';
 import type * as ExcelJSType from 'exceljs';
 import { Checkbox, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
@@ -251,6 +252,8 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
   const [busy, setBusy] = React.useState<string | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
   const [msg, setMsg] = React.useState<string | undefined>();
+  /** 대표 비밀번호 저장 결과(바꾸기 결과 막대와 따로 두어 덮어써지지 않게) */
+  const [pwNote, setPwNote] = React.useState<IPwSavedBar | undefined>();
   const [src, setSrc] = React.useState<ISources | undefined>();
   const [domain, setDomain] = React.useState('');
   const [nameFormat, setNameFormat] = React.useState<NameFormat>('name');
@@ -568,15 +571,16 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
     }
     setErr(undefined);
     setMsg(undefined);
+    setPwNote(undefined);
     if (pwNeeded && keepPw && password !== savedPw) {
       await savePrimaryPassword(graph, data.settingsLoc, password, data.me.displayName, props.allowed || [], data.me.mail || data.me.userPrincipalName || '').then(
         (r) => {
           setSavedPw(password);
-          // 예전 모양(글자 그대로) 파일을 새 모양으로 바꿨으면 알린다(휴지통에 남았으면 비우는 방법까지, R2U-21)
-          const note = legacyPwNote(r);
-          if (note) setMsg(note);
+          // 예전 모양(글자 그대로) 파일을 새 모양으로 바꿨으면 알린다(휴지통에 남았으면 비우는 '남은 일'을 노랑으로, R2U-21·R3F-17)
+          if (r && r.converted) setPwNote(pwSavedBar('대표 비밀번호를 저장했습니다.', r));
         },
-        (e) => setMsg(e instanceof Error ? e.message : String(e))
+        // 저장 실패는 성공(초록) 막대가 아니라 노랑으로: 계정 바꾸기는 이어서 하므로 다음에 다시 저장하도록
+        (e) => setPwNote({ level: 'warn', text: `대표 비밀번호를 저장하지 못했습니다(${friendlyError(e)}). 계정 바꾸기는 이어서 합니다. 다음에 다시 저장해 주세요.` })
       );
     }
     setProgress({ done: 0, total: 1, text: '시작하는 중…' });
@@ -934,6 +938,16 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       {err && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setErr(undefined)} styles={{ root: { marginTop: 8 }, text: { wordBreak: 'keep-all' } }}>
           {err}
+        </MessageBar>
+      )}
+      {pwNote && (
+        <MessageBar
+          messageBarType={pwNote.level === 'warn' ? MessageBarType.warning : pwNote.level === 'err' ? MessageBarType.error : MessageBarType.info}
+          isMultiline
+          onDismiss={() => setPwNote(undefined)}
+          styles={{ root: { marginTop: 8 }, text: { wordBreak: 'keep-all' } }}
+        >
+          {pwNote.text}
         </MessageBar>
       )}
       {msg && (

@@ -433,7 +433,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
       await Promise.all([loadRuns().catch(() => undefined), loadUsers().catch(() => undefined)]);
       setOpen(r.run.at);
     } catch (e) {
-      setNote({ ok: false, text: e instanceof Error ? e.message : friendlyError(e) });
+      setNote({ ok: false, text: friendlyError(e) });
       loadRuns().catch(() => undefined);
     } finally {
       setBusy(undefined);
@@ -466,7 +466,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
       await Promise.all([loadRuns().catch(() => undefined), loadUsers().catch(() => undefined)]);
       setOpen(run.at);
     } catch (e) {
-      setNote({ ok: false, text: e instanceof Error ? e.message : friendlyError(e) });
+      setNote({ ok: false, text: friendlyError(e) });
       loadRuns().catch(() => undefined);
     } finally {
       setBusy(undefined);
@@ -485,7 +485,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
       .then((a) => {
         if (!a.skuError && !a.groupError) setTplMsg({ ok: true, text: '그룹·라이선스를 읽을 수 있게 되었습니다. 지금 값을 채운 양식을 다시 받으면 그룹·라이선스 칸도 들어갑니다.' });
       })
-      .catch((e) => setNote({ ok: false, text: e instanceof Error ? e.message : friendlyError(e) }));
+      .catch((e) => setNote({ ok: false, text: friendlyError(e) }));
   };
 
   const downloadTemplate = async (filled: boolean): Promise<void> => {
@@ -515,7 +515,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
           : `'${acctTemplateName(false)}'을(를) 내려받았습니다. 적는 방법은 파일 안 '작성 방법' 시트에 있습니다.`
       });
     } catch (e) {
-      setTplMsg({ ok: false, text: `양식을 만들지 못했습니다. ${e instanceof Error ? e.message : friendlyError(e)}` });
+      setTplMsg({ ok: false, text: `양식을 만들지 못했습니다. ${friendlyError(e)}` });
     } finally {
       setTplBusy(undefined);
     }

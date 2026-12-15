@@ -213,12 +213,16 @@ describe('지도 당번 화면(동작)', () => {
     expect(button('이름 바꾸기 이어서 하기')).toBeTruthy();
     expect(bodyText()).toContain("그다음 위 ‘이름 바꾸기 이어서 하기’를 눌러 주세요");
     expect(button('자리 저장').disabled).toBe(true);
-    await click(button('이번 고치기 그만두기'));
+    // R3U-15: 단추 글은 짧게 '그만두기'(휴대폰에서 잘리지 않게), 설명은 확인 창에
+    expect(buttons().some((x) => (x.textContent || '').indexOf('이번 고치기 그만두기') >= 0)).toBe(false);
+    await click(button('그만두기'));
     expect(bodyText()).toContain("'~바꾸는 중 1' → '새 자리'");
     const ok = buttons().filter((b) => (b.textContent || '').trim() === '그만두기');
     await click(ok[ok.length - 1]);
     expect(buttons().some((b) => (b.textContent || '').indexOf('이어서 하기') >= 0)).toBe(false);
     expect(bodyText()).toContain('자리 이름 바꾸기를 그만뒀습니다');
+    // R3U-15: 할 일(엑셀 직접 고치기)이 있어 흐린 글이 아니라 경고색으로 보인다
+    expect(bodyText()).toContain("엑셀에 남은 임시 이름 칸('~바꾸는 중 1' → '새 자리')은 직접 고쳐 주세요");
     // 표는 저장된 자리로 되돌아가 다시 고칠 수 있다
     expect(host.querySelector('input[value="지도 1"]')).toBeTruthy();
   });
@@ -343,4 +347,96 @@ describe('지도 당번 화면(동작)', () => {
     expect(calls[0][1]).toBe('모두 지우기');
     expect(fills.length).toBe(1);
   });
+  it('R3U-14: 다시 불러온 칸 막대에 버리는 방법을 적고, 되돌리기는 묻고 나서 버린다', async () => {
+    const days = [day('2026-12-21', { '지도 1': '가나', '지도 2': '다라' })];
+    const key = planDraftKey('mgr@x');
+    keepPlanDraft(window.sessionStorage, key, LUNCH.key, '2026-12', { '2026-12-21': { [`${LUNCH.key}/지도 1`]: '다라' } }, () => '가나');
+    const { ctx } = makeCtx({ days });
+    const Plan = DutyViewParts.PlanTab as unknown as React.FC<Record<string, unknown>>;
+    await render(<Plan {...ctx} />);
+    expect(bodyText()).toContain("필요 없으면 '되돌리기'로 버릴 수 있습니다");
+    await click(button('되돌리기'));
+    expect(bodyText()).toContain('저장하지 않은 1칸을 버릴까요?');
+    await click(button('그대로 두기'));
+    await settle();
+    expect(button('저장 (1칸)').disabled).toBe(false);
+    await click(button('되돌리기'));
+    const ok = buttons().filter((b) => (b.textContent || '').trim() === '버리기');
+    await click(ok[ok.length - 1]);
+    await settle();
+    expect(buttons().some((b) => (b.textContent || '').indexOf('저장 (1칸)') >= 0)).toBe(false);
+  }, 30000);
+
+  const uncheck = async (name: string): Promise<void> => {
+    const box = host.querySelector(`input[type="checkbox"][aria-label="${name}"]`) as HTMLInputElement;
+    expect(box).toBeTruthy();
+    await click(box);
+  };
+
+  it('예약하기: 이번에 뺀 선생님께 예전에 건 알림은 이름과 함께 묻고, 함께 지우기를 고를 때만 지운다', async () => {
+    const days = [day('2026-12-21', { '지도 1': '가나', '지도 2': '다라' })];
+    const left = item('2026-12-21', 1, '지도 2', 'b@x', '2026-12-18');
+    const { ctx, calls } = makeCtx({ days, existing: [left] });
+    await render(<Notice {...ctx} />);
+    await uncheck('다라');
+    await click(button('예약하기'));
+    const ok = buttons().filter((b) => (b.textContent || '').trim() === '예약하기');
+    await click(ok[ok.length - 1]);
+    await settle();
+    expect(bodyText()).toContain('이번에 뺀 선생님(다라)께 예전에 걸어 둔');
+    expect(bodyText()).toContain('알림 1건(보내기 전)이 남아 있습니다');
+    await click(button('함께 지우기'));
+    expect(calls.length).toBe(1);
+    expect(calls[0].adds.map((x) => x.ToEmail)).toEqual(['a@x']);
+    expect(calls[0].removes).toEqual([left.id]);
+    expect(bodyText()).toContain('이번에 뺀 선생님 알림 1건을 지웠습니다');
+  }, 30000);
+
+  it("예약하기: 뺀 선생님 알림을 '그대로 두기'로 고르면 지우지 않고 그대로 둔다고 알린다", async () => {
+    const days = [day('2026-12-21', { '지도 1': '가나', '지도 2': '다라' })];
+    const left = item('2026-12-21', 1, '지도 2', 'b@x', '2026-12-18');
+    const { ctx, calls } = makeCtx({ days, existing: [left] });
+    await render(<Notice {...ctx} />);
+    await uncheck('다라');
+    await click(button('예약하기'));
+    const ok = buttons().filter((b) => (b.textContent || '').trim() === '예약하기');
+    await click(ok[ok.length - 1]);
+    await settle();
+    await click(button('그대로 두기'));
+    expect(calls.length).toBe(1);
+    expect(calls[0].removes).toEqual([]);
+    expect(bodyText()).toContain('이번에 뺀 선생님께 예전에 건 알림 1건은 그대로 둡니다');
+  }, 30000);
+
+  it('R3F-11: 예전 판이 건 주말 당번 알림(금요일 오늘 문구)이 있으면 예약하기를 다시 누르라고 알린다', async () => {
+    const days = [day('2026-12-26', { '지도 1': '가나' })];
+    const wrong = { ...item('2026-12-26', 0, '지도 1', 'a@x', '2026-12-24'), message: '<b>[점심 오늘 당번]</b>' };
+    const { ctx } = makeCtx({ days, existing: [wrong] });
+    await render(<Notice {...ctx} />);
+    const to = host.querySelector('input[aria-label="끝 날짜"]') as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(to, '2026-12-26');
+      to.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await flush();
+    expect(bodyText()).toContain('예전 판이 걸어 둔 주말 당번 알림 1건');
+  }, 30000);
+
+  it("R3U-16: 확인 창 전 걸린 알림을 읽는 동안 단추는 '걸린 알림 확인 중...'", async () => {
+    const days = [day('2026-12-21', { '지도 1': '가나' })];
+    const { ctx, reminders } = makeCtx({ days });
+    let release: () => void = () => undefined;
+    reminders.itemsOn.mockImplementation(() => new Promise((resolve) => (release = () => resolve([]))));
+    await render(<Notice {...ctx} />);
+    release();
+    await flush();
+    reminders.itemsOn.mockImplementation(() => new Promise((resolve) => (release = () => resolve([]))));
+    await act(async () => {
+      button('예약하기').click();
+    });
+    expect(bodyText()).toContain('걸린 알림 확인 중...');
+    expect(bodyText()).not.toContain('예약 중...');
+    release();
+    await flush();
+  }, 30000);
 });

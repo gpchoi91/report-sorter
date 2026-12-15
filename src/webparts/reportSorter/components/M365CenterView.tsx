@@ -9,7 +9,7 @@ import { ClubEditBox, plainStudentName } from './ClubInput';
 import { isTestEnv } from '../services/env';
 import { readJson, updateJson, writeJson } from '../services/store';
 import { audit } from '../services/audit';
-import { CENTER_FOLDER, secureCenterFolder } from '../services/centerFolder';
+import { CENTER_FOLDER, rolesNotReady, secureCenterFolder } from '../services/centerFolder';
 import { useLeaveGuard } from './useLeaveGuard';
 import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab } from './Guide';
 import {
@@ -26,7 +26,9 @@ import {
   ICGroup,
   ICHistory,
   IHistoryMeta,
+  historyHold,
   historyTamper,
+  partialListText,
   ICPlan,
   ICRow,
   ICRun,
@@ -113,6 +115,8 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
   useLeaveGuard(busyAny);
   const loc = data.settingsLoc;
   const [tamper, setTamper] = React.useState<string | undefined>();
+  /** 권한 명단을 아직 믿을 수 없어 기록 파일 판정을 미룬 안내(R3F-9) */
+  const [tamperHold, setTamperHold] = React.useState<string | undefined>();
   const [folderNote, setFolderNote] = React.useState<string | undefined>();
   // 기록은 '00. 앱 설정/관리자 기록' 폴더(관리자·담당자만 편집)에 둔다
   const HIST = `${CENTER_FOLDER}/${CENTER_HISTORY_FILE}`;
@@ -129,17 +133,19 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
     };
   }, [graph, loc, allowedKey]);
   /** 기록 파일을 마지막으로 고친 분이 관리자·담당자인지 */
-  const checkHistory = React.useCallback(async (): Promise<string | undefined> => {
+  const checkHistory = React.useCallback(async (op?: 'rollback'): Promise<string | undefined> => {
     const f = `${encodeURIComponent(CENTER_FOLDER)}/${encodeURIComponent(CENTER_HISTORY_FILE)}`;
     const p = loc.folderId ? `/drives/${loc.driveId}/items/${loc.folderId}:/${f}:` : `/drives/${loc.driveId}/root:/${encodeURI(loc.path || '')}/${f}:`;
     try {
       const meta = await graph.call<IHistoryMeta>('GET', `${p}?$select=lastModifiedBy`);
-      const why = historyTamper(meta, props.allowed);
-      setTamper(why);
-      return why;
+      const v = historyHold(historyTamper(meta, props.allowed), !!rolesNotReady(), op);
+      setTamper(v.tamper);
+      setTamperHold(v.hold);
+      return v.block;
     } catch (e) {
       if ((e as { status?: number }).status === 404) {
         setTamper(undefined);
+        setTamperHold(undefined);
         return undefined;
       }
       throw new Error(`관리센터 기록 파일을 확인하지 못했습니다. ${friendlyError(e)}`);
@@ -276,6 +282,11 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
           {pwLost.length > 10 ? ` 외 ${pwLost.length - 10}개` : ''}
         </MessageBar>
       )}
+      {tamperHold && !tamper && (
+        <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
+          {tamperHold}
+        </MessageBar>
+      )}
       {tamper && (
         <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
           {tamper}
@@ -283,7 +294,7 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
       )}
       {users && groups && (isPartialList(users) || isPartialList(groups)) && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '6px 0' }, text: { wordBreak: 'keep-all' } }}>
-          학교 {isPartialList(users) ? '계정' : '그룹'}이 너무 많아 목록을 일부만 읽었습니다. 고를 대상이 안 보이면 Microsoft 365 관리 센터에서 직접 해 주세요.
+          {partialListText(isPartialList(users), isPartialList(groups))} 고를 대상이 안 보이면 Microsoft 365 관리 센터에서 직접 해 주세요.
         </MessageBar>
       )}
       {loadErr && (

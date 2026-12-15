@@ -55,6 +55,8 @@ export interface IRemindItem extends IRemindKey {
   /** 흐름이 보내지 못했으면 그 표시(SendError) */
   failed?: string;
   tries?: number;
+  /** 걸 때 적은 메시지(Message). 읽지 않았으면 없음 */
+  message?: string;
 }
 
 export interface IRemindFields {
@@ -206,18 +208,25 @@ export function planReminders(o: {
  *    firstDay보다 앞(오늘 보낼 차례이거나 다시 보내기 기다리는 중)이면, 같은 제목의 새 알림으로 바꿔 끼울 때만 지운다.
  *  - 담당자 사본은 내용(그날 당번 명단)이 바뀌었으므로 늘 바꿔 끼운다.
  *  - 이미 보낸 같은 알림(같은 제목·받는 분·알림 날)은 다시 걸지 않는다(old에 보낸 알림도 넘기면 된다).
+ *  - refreshFrom(보통 내일)을 주면, 그날 이후 알림은 제목·받는 분·날이 같아도 글(Message)이 다르면 바꿔 끼운다(R3F-11:
+ *    예전 판이 건 주말 당번 '오늘' 문구 등). 오늘 알림은 흐름이 보내는 중일 수 있어 글만 다르면 그대로 둔다.
  * 지우기는 더하기가 끝난 뒤에 한다(DutyReminders.replace).
  */
 export function reconcileReminders(
   old: IRemindItem[],
   plan: IRemindFields[],
-  firstDay: string
-): { add: IRemindFields[]; remove: string[]; kept: number } {
+  firstDay: string,
+  refreshFrom?: string
+): { add: IRemindFields[]; remove: string[]; kept: number; refreshed?: number } {
   const day = (v: string): string => (v || '').slice(0, 10);
   const same = (x: IRemindItem, f: IRemindFields): boolean =>
     !x.cc && x.title === f.Title && x.to.toLowerCase() === (f.ToEmail || '').toLowerCase() && day(x.notifyDate) === day(f.NotifyDate);
   const pool = old.filter((x) => !x.sent);
   const add: IRemindFields[] = [];
+  /** 글만 바뀌어 바꿔 끼우는 옛 알림(R3F-11) */
+  const refresh: string[] = [];
+  // 오늘 알림은 흐름이 지금 보내는 중일 수 있어 글이 달라도 그대로 둔다(두 번 가지 않게). refreshFrom은 firstDay보다 앞일 수 없다
+  const from = refreshFrom && refreshFrom > firstDay ? refreshFrom : refreshFrom ? firstDay : undefined;
   let kept = 0;
   for (const f of plan) {
     // 이미 보낸 같은 알림(바뀌지 않은 분의 오늘 아침 알림 등)은 다시 걸지 않는다(두 번 가지 않게)
@@ -227,7 +236,13 @@ export function reconcileReminders(
     }
     const i = pool.findIndex((x) => same(x, f));
     if (i >= 0) {
-      pool.splice(i, 1);
+      const x = pool.splice(i, 1)[0];
+      // 제목·받는 분·날이 같아도 글(예전 판의 '오늘 당번' 문구, 바뀐 자리 설명 등)이 다르면 새 글로 바꿔 끼운다(R3F-11)
+      if (from && day(f.NotifyDate) >= from && x.message !== undefined && messageKey(x.message) !== messageKey(f.Message)) {
+        add.push(f);
+        refresh.push(x.id);
+        continue;
+      }
       kept++;
       continue;
     }
@@ -235,7 +250,39 @@ export function reconcileReminders(
     add.push(f);
   }
   const remove = pool.filter((x) => day(x.notifyDate) >= firstDay || add.some((f) => f.Title === x.title)).map((x) => x.id);
-  return { add, remove, kept };
+  // refreshed는 글만 바뀌어 바꿔 끼운 수(있을 때만)
+  return refresh.length ? { add, remove: remove.concat(refresh), kept, refreshed: refresh.length } : { add, remove, kept };
+}
+
+/** 메시지 견주기용: 앱 링크 주소(기기마다 다를 수 있음)와 띄어쓰기 차이는 보지 않는다 */
+export function messageKey(html: string | undefined): string {
+  return (html || '')
+    .replace(/href="[^"]*"/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * 예전 판(2.4.0 전)이 걸어 둔, 지금 규칙과 어긋난 주말 당번 알림(보내기 전, R3F-11):
+ *  - 당일 아침 알림이 앞 평일로 당겨 가는데 글이 '오늘 당번'(금요일에 '오늘'이라고 감)
+ *  - 같은 분·같은 자리·같은 알림 날에 '며칠 전'만 다른 알림이 둘(같은 날 두 통)
+ * 화면은 이 수를 알려 '예약하기'를 한 번 다시 누르게 한다(다시 예약하면 바꿔 끼우고 겹친 것은 지운다)
+ */
+export function outdatedWeekendReminders(items: IRemindItem[]): IRemindItem[] {
+  const day = (v: string): string => (v || '').slice(0, 10);
+  const waiting = items.filter((x) => !x.sent && isWeekend(x.date));
+  const out: IRemindItem[] = [];
+  for (const x of waiting) {
+    const pulled = x.before === 0 && day(x.notifyDate) !== x.date;
+    const wrongToday = pulled && !!x.message && (/오늘 당번\]/.test(x.message) || /\[담당자 사본\]<\/b> 오늘 /.test(x.message));
+    const twin =
+      pulled &&
+      waiting.some(
+        (y) => y !== x && y.cc === x.cc && y.kind === x.kind && y.date === x.date && y.rest === x.rest && y.before !== 0 && y.to.toLowerCase() === x.to.toLowerCase() && day(y.notifyDate) === day(x.notifyDate)
+      );
+    if (wrongToday || twin) out.push(x);
+  }
+  return out;
 }
 
 /**
@@ -265,6 +312,30 @@ export function staleReminders(
   const otherBefore = mine.filter((x) => offDay.indexOf(x) < 0 && planTitles.indexOf(x.title) < 0 && planned.indexOf(keyOf(x)) >= 0);
   const ids = replaced.concat(offDay, otherBefore).map((x) => x.id);
   return { replaced, offDay, otherBefore, ids: ids.filter((v, i) => ids.indexOf(v) === i) };
+}
+
+/**
+ * '예약하기'에서 이번에 뺀(체크를 끈) 선생님 자리에 예전에 걸어 둔 알림(보내기 전).
+ * staleReminders는 이번 계획이 다시 걸지 않는 자리를 건드리지 않으므로, 이 알림은 그대로 가게 된다.
+ * 화면이 이 목록을 이름과 함께 보이고 담당자가 '함께 지우기'를 고를 때만 지운다(묻지 않고 지우지 않음).
+ *  - offSlots: 이번에 뺀 선생님이 당번표에 적힌 'YYYY-MM-DD|자리'
+ *  - firstDay 이후 알림 날만(다른 정리 규칙과 같음). skip = 이미 지우기로 정한 번호
+ * 담당자 사본(당번사본)은 받는 분이 담당자라 여기 넣지 않는다(이번 계획이 다시 건다)
+ */
+export function uncheckedReminders(
+  existing: IRemindItem[],
+  o: { kind: string; offSlots: string[]; firstDay: string; skip?: string[] }
+): IRemindItem[] {
+  const skip = o.skip || [];
+  return existing.filter(
+    (x) =>
+      !x.sent &&
+      !x.cc &&
+      x.kind === o.kind &&
+      skip.indexOf(x.id) < 0 &&
+      (x.notifyDate || '').slice(0, 10) >= o.firstDay &&
+      o.offSlots.indexOf(`${x.date}|${x.rest}`) >= 0
+  );
 }
 
 /**
@@ -327,9 +398,9 @@ export class DutyReminders {
     const { siteId, listId } = await this.list();
     const lists = await Promise.all(
       dates.map((d) =>
-        getAllPages<{ id: string; fields: { Title?: string; NotifyDate?: string; ToEmail?: string; Sent?: boolean; SendError?: string; Tries?: number } }>(
+        getAllPages<{ id: string; fields: { Title?: string; NotifyDate?: string; ToEmail?: string; Message?: string; Sent?: boolean; SendError?: string; Tries?: number } }>(
           this.graph,
-          `/sites/${siteId}/lists/${listId}/items?$expand=fields($select=Title,NotifyDate,ToEmail,Sent,SendError,Tries)&$filter=fields/NotifyDate eq '${d}'&$top=999`,
+          `/sites/${siteId}/lists/${listId}/items?$expand=fields($select=Title,NotifyDate,ToEmail,Message,Sent,SendError,Tries)&$filter=fields/NotifyDate eq '${d}'&$top=999`,
           { Prefer: 'HonorNonIndexedQueriesWarningMayFailRandomly' }
         )
       )
@@ -339,7 +410,7 @@ export class DutyReminders {
       for (const it of l.value) {
         const k = parseRemindTitle(it.fields.Title || '');
         if (!k) continue;
-        out.push({ ...k, id: it.id, title: it.fields.Title || '', notifyDate: it.fields.NotifyDate || '', to: it.fields.ToEmail || '', sent: !!it.fields.Sent, failed: (it.fields.SendError || '').trim() || undefined, tries: Number(it.fields.Tries) || undefined });
+        out.push({ ...k, id: it.id, title: it.fields.Title || '', notifyDate: it.fields.NotifyDate || '', to: it.fields.ToEmail || '', sent: !!it.fields.Sent, failed: (it.fields.SendError || '').trim() || undefined, tries: Number(it.fields.Tries) || undefined, message: typeof it.fields.Message === 'string' ? it.fields.Message : undefined });
       }
     return out;
   }
