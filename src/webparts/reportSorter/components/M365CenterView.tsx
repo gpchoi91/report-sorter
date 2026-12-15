@@ -298,7 +298,7 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
         </MessageBar>
       )}
       {loadErr && (
-        <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginBottom: 8 } }} actions={<DefaultButton text="다시 읽기" onClick={() => loadAll().catch(() => undefined)} />}>
+        <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginBottom: 8 } }} actions={<DefaultButton text="다시 시도" onClick={() => loadAll().catch(() => undefined)} />}>
           {loadErr}
         </MessageBar>
       )}
@@ -1021,7 +1021,7 @@ export function ResultBox({ r, onShowPw }: { r: ICApplyResult; onShowPw?: () => 
         {r.simulated ? `시험으로 ${r.simulated}개를 기록했습니다(실제로 바꾸지 않음).` : `${r.ok}개를 했습니다.`}
         {r.failed ? ` ${r.failed}개는 하지 못했습니다.` : ''}
       </b>
-      {r.saveFailed && <div>⚠ 결과 기록을 저장하지 못했습니다. 기록 탭의 되돌리기가 정확하지 않을 수 있으니 잠시 뒤 새로 고침해 확인해 주세요.</div>}
+      {r.saveFailed && <div>⚠ 결과 기록을 저장하지 못했습니다. 기록 탭의 되돌리기가 정확하지 않을 수 있으니 잠시 뒤 위 &lsquo;🔄 새로 고침&rsquo;을 눌러 확인해 주세요.</div>}
       {r.stoppedForRights && <div>권한 오류가 이어져 중간에 멈췄습니다. 로그인한 계정의 관리자 역할을 확인해 주세요.</div>}
       {fails.length > 0 && (
         <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>

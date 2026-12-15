@@ -113,7 +113,7 @@ export function GroupMembersTab(p: { data: ICenterData; disabled?: boolean; onPi
       )}
       {busy && <Spinner size={SpinnerSize.small} label="그룹 회원을 읽는 중…" labelPosition="right" style={{ justifyContent: 'flex-start', marginTop: 8 }} />}
       {err && (
-        <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 8 } }} actions={gid ? <DefaultButton text="다시 읽기" onClick={() => load(gid).catch(() => undefined)} /> : undefined}>
+        <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 8 } }} actions={gid ? <DefaultButton text="다시 시도" onClick={() => load(gid).catch(() => undefined)} /> : undefined}>
           {err}
         </MessageBar>
       )}

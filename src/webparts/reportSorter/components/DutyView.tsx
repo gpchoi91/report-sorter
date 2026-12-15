@@ -106,7 +106,7 @@ import { friendlyError } from '../services/graph';
 import { buildMonthSheet } from '../services/dutyBook';
 import { DutyFilesMaker, DutyOpenLink } from './DutyFiles';
 import { myDutiesView } from '../services/today';
-import { BEFORE_CHOICES, DutyReminders, IRemindEntry, IRemindFields, IRemindItem, alreadySent, beforeLabel, firstNotifyDay, notifyWindow, outdatedWeekendReminders, planReminders, reconcileReminders, REMIND_NOTICE_SAVED, replaceText, shownNotifyDays, staleReminders, uncheckedReminders, withSentNote } from '../services/dutyRemind';
+import { BEFORE_CHOICES, DutyReminders, IRemindEntry, IRemindFields, IRemindItem, alreadySent, beforeLabel, firstNotifyDay, scheduleAdds, notifyWindow, outdatedWeekendReminders, planReminders, reconcileReminders, REMIND_NOTICE_SAVED, replaceText, shownNotifyDays, staleReminders, uncheckedReminders, withSentNote } from '../services/dutyRemind';
 import { ManagerPicker } from './ManagerPicker';
 import { Segment } from './LookupView';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, useFirstTabAfterCheck, FeatureTitle } from './Guide';
@@ -378,13 +378,14 @@ export function DutyView(props: IProps): React.ReactElement {
       // 오늘 알림도 계획에 넣어 두고(바꿔 끼울 때만 쓰임) 맞춰 본다
       const plan = planFor(kind, [date], befores, cc, by || myName, today);
       plan.missing.forEach((m) => missing.indexOf(m) < 0 && missing.push(m));
-      // 내일 이후 알림은 글이 바뀌었으면(예전 판 문구 등) 새 글로 바꿔 끼운다(R3F-11). 오늘 알림은 그대로
+      // 내일 이후 알림은 글이 바뀌었으면(앱 예전 버전 문구 등) 새 글로 바꿔 끼운다(R3F-11). 오늘 알림은 그대로
       const r = reconcileReminders(mine, plan.items, first, addDays(today, 1));
       adds.push(...r.add);
       removes.push(...r.remove);
     }
     if (!adds.length && !removes.length) return none;
-    const done = await reminders.replace(adds, removes);
+    // 바꿔 끼운 뒤 내일 이후 알림을 다시 읽어 다른 기기가 같은 때 건 같은 알림을 하나로(R4F-6). 오늘 알림은 건드리지 않음
+    const done = await reminders.replace(adds, removes, { dedupeFrom: addDays(today, 1) });
     const t = replaceText(done, '안내 보내기 탭에서 다시 예약해 주세요.');
     return { n: done.stopped ? 0 : done.added, missing, level: t.level, text: t.text };
   };
@@ -491,12 +492,12 @@ export function DutyView(props: IProps): React.ReactElement {
       )}
       {store.failed.length > 0 && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-          {store.failed.map((f) => `${f.kind.name} 당번표를 읽지 못했습니다(${f.why}).`).join(' ')} 나머지 지도만 보입니다. <Link onClick={load}>다시 읽기</Link>
+          {store.failed.map((f) => `${f.kind.name} 당번표를 읽지 못했습니다(${f.why}).`).join(' ')} 나머지 지도만 보입니다. <Link onClick={load}>다시 시도</Link>
         </MessageBar>
       )}
       {teacherErr && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-          선생님 명단을 읽지 못했습니다({teacherErr}). 지금은 안내 채팅·예약 알림을 보낼 수 없습니다. <Link onClick={() => setTeacherVer((v) => v + 1)}>다시 읽기</Link>
+          선생님 명단을 읽지 못했습니다({teacherErr}). 지금은 안내 채팅·예약 알림을 보낼 수 없습니다. <Link onClick={() => setTeacherVer((v) => v + 1)}>다시 시도</Link>
         </MessageBar>
       )}
       <DutyFilesMaker store={store} teachers={teachers} teacherErr={teacherErr} missing={store.missing()} canMake={myKinds} full={false} onCreated={load} />
@@ -1723,7 +1724,7 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
 }
 
 /** 선생님 명단을 못 읽었을 때 보내기·예약 단추 옆 안내(R2U-11) */
-const TEACHER_ERR_HINT = "선생님 명단을 다시 읽은 뒤 누를 수 있습니다(위 '다시 읽기').";
+const TEACHER_ERR_HINT = "선생님 명단을 다시 읽은 뒤 누를 수 있습니다(위 '다시 시도').";
 
 // ---------------------------------------------------------------- 당번 정하기
 
@@ -2486,7 +2487,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
 
   const sendNow = async (): Promise<void> => {
     if (!chosen.length) return;
-    if (ctx.teacherErr) return setResult({ ok: false, text: `선생님 명단을 읽지 못해 보낼 수 없습니다(${ctx.teacherErr}). 위 '다시 읽기'를 눌러 주세요.` });
+    if (ctx.teacherErr) return setResult({ ok: false, text: `선생님 명단을 읽지 못해 보낼 수 없습니다(${ctx.teacherErr}). 위 '다시 시도'를 눌러 주세요.` });
     // 같은 이름 선생님인데 기본 이름만 적힌 칸: 같은 이름 선생님 모두에게 보낸다(메시지 끝에 사람 수에 맞춘 한 줄)
     const none: ISharedTo = { emails: [], names: [], missing: [] };
     const both = (p: { name: string }): ISharedTo => (ctx.findTeacher(p.name) ? none : ctx.sharedMails(p.name));
@@ -2562,16 +2563,6 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
       .concat(plan.items.map((x) => x.NotifyDate))
       .filter((v, i, a) => a.indexOf(v) === i)
       .sort();
-  /** 지울 옛 알림: 바꿔 끼울 것 + 쉬는 날이 된 날 + 예전에 고른 다른 '며칠 전'(R2C-5, D-47) */
-  const staleOf = (existing: IRemindItem[], dates: string[], plan: ReturnType<typeof planReminders>): ReturnType<typeof staleReminders> =>
-    staleReminders(existing, {
-      kind: kind.key,
-      dates,
-      plan: plan.items,
-      adds: plan.items.filter((f) => !alreadySent(f, existing)),
-      off: ctx.offDay,
-      firstDay: firstNotifyDay(ctx.today)
-    });
   /** 이번에 뺀(체크를 끈) 선생님이 당번표에 적힌 'YYYY-MM-DD|자리' */
   const offSlotsOf = (dates: string[]): string[] => {
     const out: string[] = [];
@@ -2584,26 +2575,56 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
         if (off.indexOf(e.name) >= 0) out.push(`${date}|${e.slot}`);
     return out;
   };
-  /** 이번에 뺀 선생님 자리에 예전에 걸어 둔 알림(보내기 전). 묻고 나서만 지운다 */
-  const uncheckedOf = (existing: IRemindItem[], dates: string[], skip: string[]): IRemindItem[] =>
-    off.length ? uncheckedReminders(existing, { kind: kind.key, offSlots: offSlotsOf(dates), firstDay: firstNotifyDay(ctx.today), skip }) : [];
-  /** 알림 목록을 사람 이름으로: 당번표에서 그 날·자리에 적힌 이름 */
+  /** 새로 걸 알림: 이미 보낸 것·그대로 둘 같은 알림(오늘 알림, 글이 같은 내일 이후 알림)은 빼고(R4C-6·R4U-7) */
+  const addsOf = (existing: IRemindItem[], plan: ReturnType<typeof planReminders>): ReturnType<typeof scheduleAdds> =>
+    scheduleAdds(plan.items, existing, addDays(ctx.today, 1));
+  /**
+   * 지울 옛 알림: 바꿔 끼울 것 + 쉬는 날이 된 날 + 예전에 고른 다른 '며칠 전'(R2C-5, D-47).
+   * 뺀 선생님 칸은 받는 분까지 같은 알림만 바꿔 끼운다(같은 칸을 나눈 분의 알림을 '그대로 두기'에도 지우지 않게, R4C-6)
+   */
+  const staleOf = (existing: IRemindItem[], dates: string[], plan: ReturnType<typeof planReminders>): ReturnType<typeof staleReminders> =>
+    staleReminders(existing, {
+      kind: kind.key,
+      dates,
+      plan: plan.items,
+      adds: addsOf(existing, plan).adds,
+      off: ctx.offDay,
+      firstDay: firstNotifyDay(ctx.today),
+      offSlots: offSlotsOf(dates)
+    });
+  /** 이번에 뺀 선생님 자리에 예전에 걸어 둔 알림(보내기 전). 묻고 나서만 지운다. 같은 칸을 나눈 체크한 분 몫은 빼고(받는 분으로 견줌, R4C-6) */
+  const uncheckedOf = (existing: IRemindItem[], dates: string[], skip: string[], plan: ReturnType<typeof planReminders>): IRemindItem[] =>
+    off.length ? uncheckedReminders(existing, { kind: kind.key, offSlots: offSlotsOf(dates), firstDay: firstNotifyDay(ctx.today), skip, plan: plan.items }) : [];
+  /**
+   * 알림 한 건이 누구 알림인지: 그 날·자리에 적힌 선생님 가운데 받는 분 이메일이 맞는 분(같은 칸을 나눈 경우도 맞게).
+   * 이메일로 못 찾으면 그 칸의 뺀 선생님이 한 분일 때 그분, 아니면 받는 분 이메일
+   */
+  const uncheckedWho = (x: IRemindItem): string => {
+    const es = entriesOf(
+      book.days.find((d) => d.date === x.date),
+      kind,
+      slots
+    ).filter((y) => y.slot === x.rest);
+    const to = (x.to || '').toLowerCase();
+    for (const e of es) {
+      const t = ctx.findTeacher(e.name);
+      const mails = t ? [t.email] : ctx.sharedMails(e.name).emails;
+      if (mails.some((m) => (m || '').toLowerCase() === to)) return e.name;
+    }
+    const offHere = es.filter((e) => off.indexOf(e.name) >= 0);
+    return offHere.length === 1 ? offHere[0].name : x.to;
+  };
   const uncheckedNames = (list: IRemindItem[]): string[] => {
     const out: string[] = [];
     for (const x of list) {
-      const e = entriesOf(
-        book.days.find((d) => d.date === x.date),
-        kind,
-        slots
-      ).find((y) => y.slot === x.rest);
-      const n = e ? e.name : x.to;
+      const n = uncheckedWho(x);
       if (out.indexOf(n) < 0) out.push(n);
     }
     return out;
   };
   const schedule = async (): Promise<void> => {
     if (!befores.length) return;
-    if (ctx.teacherErr) return setResult({ ok: false, text: `선생님 명단을 읽지 못해 예약할 수 없습니다(${ctx.teacherErr}). 위 '다시 읽기'를 눌러 주세요.` });
+    if (ctx.teacherErr) return setResult({ ok: false, text: `선생님 명단을 읽지 못해 예약할 수 없습니다(${ctx.teacherErr}). 위 '다시 시도'를 눌러 주세요.` });
     const dates = rangeDays.map((d) => d.date);
     const plan = planWith(dates);
     // 당번 날이 쉬는 날(공휴일·담당자가 정한 쉬는 날)이면 알림을 걸지 않는다(D-17)
@@ -2617,7 +2638,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
     try {
       const existing0 = await ctx.reminders.itemsOn(remindDays(dates, plan));
       first = staleOf(existing0, dates, plan);
-      firstUnchecked = uncheckedOf(existing0, dates, first.ids);
+      firstUnchecked = uncheckedOf(existing0, dates, first.ids, plan);
     } catch (e) {
       setBusy(false);
       setChecking(false);
@@ -2660,24 +2681,32 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
       ))
     )
       return;
-    // 이번에 뺀 선생님께 예전에 걸어 둔 알림: 그대로 가게 둘지, 함께 지울지 따로 묻는다(기본은 그대로, 말없이 지우지 않음)
+    // 이번에 뺀 선생님께 예전에 걸어 둔 알림: 그대로 가게 둘지, 함께 지울지 따로 묻는다.
+    // 기본(주 단추·처음 포커스)은 '그대로 두기'라 Enter 한 번에 지워지지 않는다(R4U-6). 줄마다 누구 알림인지 적는다
     let dropIds: string[] = [];
     if (firstUnchecked.length) {
       const names = uncheckedNames(firstUnchecked);
       const lines = firstUnchecked
         .slice()
-        .sort((a, b) => (a.date + a.rest).localeCompare(b.date + b.rest))
+        .sort((a, b) => (a.date + a.rest + a.notifyDate).localeCompare(b.date + b.rest + b.notifyDate))
         .slice(0, 8)
-        .map((x) => `\n• ${dayLabel(x.date)} ${x.rest} · ${beforeLabel(x.before)}(${dayLabel(x.notifyDate.slice(0, 10))}에 감)`)
+        .map((x) => `\n• ${dayLabel(x.date)} ${x.rest} · ${uncheckedWho(x)} · ${beforeLabel(x.before)}(${dayLabel(x.notifyDate.slice(0, 10))}에 감)`)
         .join('');
       const more = firstUnchecked.length > 8 ? `\n• 그 밖에 ${firstUnchecked.length - 8}건` : '';
       const drop = await ask(
-        `이번에 뺀 선생님(${names.join(', ')})께 예전에 걸어 둔 ${kind.name} 당번 알림 ${firstUnchecked.length}건(보내기 전)이 남아 있습니다. 그대로 두면 예전 안내대로 갑니다.${lines}${more}\n이 알림도 함께 지울까요?`,
+        `받는 선생님에서 체크를 끈 ${names.join('·')} 선생님께 예전에 걸어 둔 ${kind.name} 당번 알림 ${firstUnchecked.length}건(아직 안 감)이 남아 있습니다. 그대로 두면 예전 안내대로 갑니다.${lines}${more}\n이 알림도 함께 지울까요?`,
         '함께 지우기',
-        { cancelText: '그대로 두기' }
+        { cancelText: '그대로 두기', safe: true }
       );
       if (drop) dropIds = firstUnchecked.map((x) => x.id);
-      else if (!plan.items.length && !nOff) return;
+      else if (!plan.items.length && !nOff) {
+        // 새로 걸 알림도 지울 알림도 없음: 말없이 끝나지 않게 결과를 알린다
+        setResult({
+          ok: true,
+          text: `새로 걸 알림이 없습니다. 체크를 끈 선생님께 예전에 건 알림 ${firstUnchecked.length}건은 그대로 둡니다(아래 예약 현황에서 취소할 수 있음).${offNote}`
+        });
+        return;
+      }
     }
     setBusy(true);
     setResult(undefined);
@@ -2685,13 +2714,16 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
       // 확인 창을 보는 사이 흐름이 보냈을 수 있어 다시 읽는다.
       // 같은 알림이 이미 있으면(보내기 전) 새로 바꿔 끼운다. 새 알림을 모두 건 뒤에 옛 알림을 지운다(도중에 끊겨도 알림이 사라지지 않게)
       const existing = await ctx.reminders.itemsOn(remindDays(dates, plan));
-      // 이미 보낸 같은 알림(오늘 아침에 간 것 등)은 다시 걸지 않는다(두 번 가지 않게, D-18)
-      const adds = plan.items.filter((f) => !alreadySent(f, existing));
-      const skipped = plan.items.length - adds.length;
+      // 이미 보낸 같은 알림(오늘 아침에 간 것 등)은 다시 걸지 않는다(두 번 가지 않게, D-18).
+      // 이미 걸린 같은 알림은 오늘 것이면 그대로, 내일 이후는 글이 같을 때만 그대로 둔다(R4U-7)
+      const picked = addsOf(existing, plan);
+      const adds = picked.adds;
+      const skipped = plan.items.filter((f) => alreadySent(f, existing)).length;
       const stale = staleOf(existing, dates, plan);
       // 확인 창에 보인 것 가운데 아직 보내기 전인 것만 지운다(그사이 보냈거나 새로 생긴 것은 건드리지 않음)
-      const dropNow = uncheckedOf(existing, dates, stale.ids).filter((x) => dropIds.indexOf(x.id) >= 0);
-      const r = await ctx.reminders.replace(adds, stale.ids.concat(dropNow.map((x) => x.id)));
+      const dropNow = uncheckedOf(existing, dates, stale.ids, plan).filter((x) => dropIds.indexOf(x.id) >= 0);
+      // 바꿔 끼운 뒤 내일 이후 알림을 다시 읽어 다른 기기가 같은 때 건 같은 알림을 하나로(R4F-6). 오늘 알림은 건드리지 않음
+      const r = await ctx.reminders.replace(adds, stale.ids.concat(dropNow.map((x) => x.id)), { dedupeFrom: addDays(ctx.today, 1) });
       const t = replaceText(r, "다시 '예약하기'를 눌러 주세요.");
       // 새 알림이 하나라도 남았으면(다 됐거나 일부만) 고른 '며칠 전'·사본 설정도 저장한다(R1U-2)
       if (plan.items.length && !(r.stopped && !r.leftover)) {
@@ -2708,6 +2740,8 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
         : (stale.offDay.length ? ` 쉬는 날이 된 날의 옛 알림 ${stale.offDay.length}건을 지웠습니다.` : '') +
           (stale.otherBefore.length ? ` 예전에 다른 '며칠 전'으로 건 알림 ${stale.otherBefore.length}건을 지웠습니다.` : '') +
           (dropNow.length ? ` 이번에 뺀 선생님 알림 ${dropNow.length}건을 지웠습니다.` : '') +
+          (picked.same ? ` 이미 걸려 있는 같은 알림 ${picked.same}건은 그대로 둡니다(오늘 갈 알림은 글이 바뀌어도 그대로).` : '') +
+          (r.deduped ? ` 다른 기기에서 같은 때 건 같은 알림 ${r.deduped}건은 하나만 남겼습니다.` : '') +
           (firstUnchecked.length && !dropIds.length ? ` 이번에 뺀 선생님께 예전에 건 알림 ${firstUnchecked.length}건은 그대로 둡니다(아래 예약 현황에서 취소할 수 있음).` : '');
       if (t.level === 'err') setResult({ ok: false, text: t.text });
       else if (t.level === 'warn') setResult({ ok: false, warn: true, text: t.text + offNote });
@@ -2718,7 +2752,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
           ok: !plan.missing.length && !plan.offDays.length,
           warn: true,
           text:
-            (adds.length || !nGone ? `예약했습니다: 당번 알림 ${nT}건${nC ? `, 담당자 사본 ${nC}건` : ''}.` : '') +
+            (adds.length ? `예약했습니다: 당번 알림 ${nT}건${nC ? `, 담당자 사본 ${nC}건` : ''}.` : !nGone ? '새로 걸 알림이 없습니다.' : '') +
             (skipped ? ` 이미 보낸 같은 알림 ${skipped}건은 다시 걸지 않았습니다.` : '') +
             (plan.past ? ` 이미 지난 알림 ${plan.past}건은 건너뛰었습니다.` : '') +
             (plan.shared ? ` 같은 이름 선생님 칸 ${plan.shared}곳은 같은 이름 선생님께 함께 보냅니다.` : '') +
@@ -2769,8 +2803,9 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
     []
   );
   const openRows = rowKeys.filter((k) => rowItems(k).length > 0);
-  // 예전 판이 건 주말 당번 알림('오늘' 문구·같은 날 두 통, R3F-11)
-  const outdated = Array.isArray(items) ? outdatedWeekendReminders(items) : [];
+  // 앱의 예전 버전이 건 주말 당번 알림('오늘' 문구·같은 날 두 통, R3F-11)
+  // 오늘 갈 알림은 '예약하기'로도 바꾸지 않으므로(두 번 가지 않게) 막대에 세지 않는다
+  const outdated = Array.isArray(items) ? outdatedWeekendReminders(items).filter((x) => (x.notifyDate || '').slice(0, 10) > ctx.today) : [];
   const pickedNow = pickedRows.filter((k) => openRows.indexOf(k) >= 0);
   const cancelPicked = async (): Promise<void> => {
     const list = pickedNow.reduce((acc: IRemindItem[], k) => acc.concat(rowItems(k)), []);
@@ -2898,7 +2933,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
             <li>토요 등교 같은 주말 당번의 당일 알림은 앞 평일 아침에 &lsquo;내일(토) 당번입니다&rsquo;로 갑니다(1일 전도 고르면 한 통만).</li>
             <li>다시 예약하면 이 기간에 예전에 다른 &lsquo;며칠 전&rsquo;으로 건 알림과 쉬는 날이 된 날의 알림(보내기 전)은 지우고 이번에 고른 것만 남깁니다.</li>
             <li>이번에 뺀 선생님께 예전에 건 알림이 있으면 함께 지울지 따로 묻습니다.</li>
-            <li>안내 문구를 바꾼 뒤 다시 예약하면 보내기 전 알림이 새 문구로 바뀝니다(취소할 필요 없음). 당번표를 고쳐 저장한 날은 내일 이후 알림이 저절로 새 문구로 바뀌고 오늘 알림은 그대로 갑니다.</li>
+            <li>안내 문구를 바꾼 뒤 같은 기간으로 &lsquo;예약하기&rsquo;를 한 번 더 누르면 내일 이후 알림이 새 문구로 바뀝니다(취소할 필요 없음). 당번표를 고쳐 저장한 날도 내일 이후 알림이 저절로 새 문구로 바뀝니다. 오늘 갈 알림은 어느 쪽이든 그대로 갑니다.</li>
           </ul>
         </details>
         <TextField
@@ -2950,8 +2985,8 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
         {Array.isArray(items) && !items.length && <p className={styles.muted}>예약된 알림이 없습니다.</p>}
         {outdated.length > 0 && (
           <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-            예전 판이 걸어 둔 주말 당번 알림 {outdated.length}건이 지금 규칙과 달라 금요일에 &lsquo;오늘 당번&rsquo;으로 가거나 같은 날 두 통 갑니다. 이 기간을 그대로 두고 위
-            &lsquo;예약하기&rsquo;를 한 번 다시 눌러 주세요(바꿔 끼우고 겹친 알림은 지웁니다).
+            앱의 예전 버전이 걸어 둔 주말 당번 알림 {outdated.length}건이 지금 규칙과 달라 금요일에 &lsquo;오늘 당번&rsquo;으로 가거나 같은 날 두 통 갑니다. 같은 기간으로 위
+            &lsquo;예약하기&rsquo;를 한 번 더 눌러 주세요(내일 이후 알림을 바꿔 끼우고 겹친 알림은 지웁니다. 오늘 갈 알림은 그대로).
           </MessageBar>
         )}
         {Array.isArray(items) && items.length > 0 && (

@@ -230,7 +230,7 @@ export function ExamView(props: IProps): React.ReactElement {
 
   const run = async (): Promise<void> => {
     if (!plan || !file) return;
-    if (teacherErr) return setResult({ ok: false, text: `선생님 명단을 읽지 못해 보낼 수 없습니다(${teacherErr}). 위 '다시 읽기'를 눌러 주세요.` });
+    if (teacherErr) return setResult({ ok: false, text: `선생님 명단을 읽지 못해 보낼 수 없습니다(${teacherErr}). 위 '다시 시도'를 눌러 주세요.` });
     if (!date) return setResult({ ok: false, text: '시험 날을 찾지 못했습니다. 위 \'시험 날\'에서 날짜를 골라 주세요.' });
     if ((personal === 'morning' && !canReserve(date, personalTime, today)) || (chWhen === 'morning' && !canReserve(date, chTime, today)))
       return setResult({ ok: false, text: `${examDayLabel(date)} 예약은 걸 수 없습니다(이미 지났거나 예약 시각 10분 전이 지났습니다). 시간을 늦추거나 '지금 보내기'를 골라 주세요.` });
@@ -440,7 +440,7 @@ export function ExamView(props: IProps): React.ReactElement {
         <MessageBar
           messageBarType={MessageBarType.warning}
           isMultiline
-          actions={<DefaultButton text="다시 읽기" onClick={() => setTeacherVer((v) => v + 1)} />}
+          actions={<DefaultButton text="다시 시도" onClick={() => setTeacherVer((v) => v + 1)} />}
         >
           선생님 명단을 읽지 못했습니다({teacherErr}). 지금은 감독 알림을 보내거나 예약할 수 없습니다.
         </MessageBar>
@@ -572,7 +572,19 @@ export function ExamView(props: IProps): React.ReactElement {
                     return (
                       <tr key={p.name} onClick={() => setPreview(p.name)} style={{ cursor: 'pointer', background: p.name === preview ? 'var(--rs-sub)' : undefined }}>
                         <td style={{ whiteSpace: 'nowrap' }}>
-                          <b>{p.name}</b>
+                          {/* 줄을 눌러도 되지만, 키보드로도 고를 수 있게 이름을 단추로(R4U-21). 고른 줄은 aria-pressed로도 알린다 */}
+                          <button
+                            type="button"
+                            className={styles.linkBtn}
+                            aria-pressed={p.name === preview}
+                            title={`${p.name} 선생님께 갈 글 미리 보기`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setPreview(p.name);
+                            }}
+                          >
+                            <b>{p.name}</b>
+                          </button>
                           {teachers && !t && (
                             <div className={`${styles.roleTag} ${styles.roleOriginal}`}>{ambiguousName(p.name, hom) ? (sharedCount(p.name) > 0 ? `⚠ 같은 이름, ${sharedCount(p.name)}분께 함께` : '같은 이름, 누구인지 모름') : homonymOf(p.name).kind === 'unknown' ? '같은 이름, 누구인지 모름' : sameNameCount(p.name) > 1 ? `같은 이름 ${sameNameCount(p.name)}명` : '계정 못 찾음'}</div>
                           )}
@@ -773,7 +785,7 @@ export function ExamView(props: IProps): React.ReactElement {
             disabled={busy || !date || !teachers || !!teacherErr || (personal === 'none' && chWhen === 'none')}
             onClick={() => run().catch(() => undefined)}
           />
-          {teacherErr && <span className={styles.muted}> 선생님 명단을 다시 읽은 뒤 누를 수 있습니다(위 &apos;다시 읽기&apos;).</span>}
+          {teacherErr && <span className={styles.muted}> 선생님 명단을 다시 읽은 뒤 누를 수 있습니다(위 &apos;다시 시도&apos;).</span>}
         </div>
       )}
 

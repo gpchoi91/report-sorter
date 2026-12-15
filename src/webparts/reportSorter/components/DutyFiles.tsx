@@ -56,7 +56,7 @@ export function DutyFilesMaker(props: {
   const emptyPool = !pool().length && mine.some((k) => !legacy || !legacyPart(legacy, k).teachers.length);
   const make = async (): Promise<void> => {
     if (props.teacherErr) {
-      setErr(`선생님 명단을 읽지 못해 만들지 않았습니다(${props.teacherErr}). 위 '다시 읽기'를 누른 뒤 만들어 주세요.`);
+      setErr(`선생님 명단을 읽지 못해 만들지 않았습니다(${props.teacherErr}). 위 '다시 시도'를 누른 뒤 만들어 주세요.`);
       return;
     }
     if (emptyPool && !(await ask(EMPTY_POOL_ASK, '빈 명단으로 만들기', { cancelText: '만들지 않기' }))) return;

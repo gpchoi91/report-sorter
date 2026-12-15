@@ -189,7 +189,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
         if (!live) return;
         setMarks({});
         setBlockedSeen(undefined);
-        setMarksErr(`'이미 처리함' 표시를 읽지 못했습니다. 처리한 줄이 다시 할 일로 보일 수 있으니 '다시 읽기'를 눌러 주세요. ${friendlyError(e)}`);
+        setMarksErr(`'이미 처리함' 표시를 읽지 못했습니다. 처리한 줄이 다시 할 일로 보일 수 있으니 '다시 시도'를 눌러 주세요. ${friendlyError(e)}`);
       });
     return () => {
       live = false;
@@ -807,7 +807,15 @@ export function EnrollTab(p: IProps): React.ReactElement {
             </span>
           </>
         )}
-        {pwBar && <div className={pwBarClass(pwBar.level)} style={{ flexBasis: '100%', whiteSpace: 'pre-line' }}>{pwBar.text}</div>}
+        {pwBar && (
+          <div style={{ flexBasis: '100%' }}>
+            <div className={pwBarClass(pwBar.level)} style={{ whiteSpace: 'pre-line' }}>
+              {pwBar.level === 'ok' ? '✓ ' : ''}
+              {pwBar.text}
+            </div>
+            {pwBar.sub && <div className={styles.muted}>{pwBar.sub}</div>}
+          </div>
+        )}
       </div>
 
       {sum.length > 0 && (
@@ -817,7 +825,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
         </div>
       )}
       {marksErr && (
-        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }} actions={<DefaultButton text="다시 읽기" disabled={anyBusy} onClick={() => setReadN((n) => n + 1)} />}>
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }} actions={<DefaultButton text="다시 시도" disabled={anyBusy} onClick={() => setReadN((n) => n + 1)} />}>
           {marksErr}
         </MessageBar>
       )}
@@ -826,9 +834,9 @@ export function EnrollTab(p: IProps): React.ReactElement {
           messageBarType={MessageBarType.warning}
           isMultiline
           styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }}
-          actions={data.canWrite ? <DefaultButton text="다시 읽기" disabled={anyBusy} onClick={() => setReadN((n) => n + 1)} /> : undefined}
+          actions={data.canWrite ? <DefaultButton text="다시 시도" disabled={anyBusy} onClick={() => setReadN((n) => n + 1)} /> : undefined}
         >
-          {data.canWrite ? '막은 날을 남기지 못했습니다. 다시 읽기를 눌러 주세요.' : '막은 날을 남기려면 관리자 기록 폴더에 쓸 수 있는 관리자·담당자가 이 화면을 열어야 합니다.'} 막은 날을 남기기 전까지 그 계정은 &apos;막은 날 모름&apos;으로 삭제를 미룹니다.
+          {data.canWrite ? '막은 날을 남기지 못했습니다. 다시 시도를 눌러 주세요.' : '막은 날을 남기려면 관리자 기록 폴더에 쓸 수 있는 관리자·담당자가 이 화면을 열어야 합니다.'} 막은 날을 남기기 전까지 그 계정은 &apos;막은 날 모름&apos;으로 삭제를 미룹니다.
         </MessageBar>
       )}
       {firstSeenN > 0 && !firstSeenClosed && (
@@ -844,7 +852,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
         </MessageBar>
       )}
       {prevErr && (
-        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }} actions={<DefaultButton text="다시 읽기" disabled={anyBusy} onClick={() => setReadN((n) => n + 1)} />}>
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }} actions={<DefaultButton text="다시 시도" disabled={anyBusy} onClick={() => setReadN((n) => n + 1)} />}>
           {prevErr}
         </MessageBar>
       )}
@@ -854,14 +862,14 @@ export function EnrollTab(p: IProps): React.ReactElement {
         </MessageBar>
       )}
       {rowsErr && (
-        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }} actions={p.enrollLink ? <DefaultButton text="다시 읽기" disabled={anyBusy} onClick={() => setReadN((n) => n + 1)} /> : undefined}>
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }} actions={p.enrollLink ? <DefaultButton text="다시 시도" disabled={anyBusy} onClick={() => setReadN((n) => n + 1)} /> : undefined}>
           {rowsErr}
         </MessageBar>
       )}
 
       <h4 className={styles.mySetHead}>
         ① {year}학년도 학적변동 목록{' '}
-        <DefaultButton text="다시 읽기" disabled={anyBusy || !p.enrollLink} onClick={() => setReadN((n) => n + 1)} styles={{ root: { height: 26, minWidth: 0, padding: '0 8px', marginLeft: 6, fontSize: 12 } }} />
+        <DefaultButton text="새로 고침" disabled={anyBusy || !p.enrollLink} onClick={() => setReadN((n) => n + 1)} styles={{ root: { height: 26, minWidth: 0, padding: '0 8px', marginLeft: 6, fontSize: 12 } }} />
       </h4>
       <div className={styles.muted} style={{ marginTop: -2, marginBottom: 6 }}>
         학적변동 엑셀에 적힌 순서입니다(번호도 엑셀 순서). 한 명을 고르면 아래 칸이 채워집니다.
@@ -876,7 +884,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
           <Spinner size={SpinnerSize.small} label="반 그룹 회원을 확인하는 중…" labelPosition="right" style={{ justifyContent: 'flex-start' }} />
         ) : prevErr || memberErr.length ? (
           <MessageBar messageBarType={MessageBarType.info} isMultiline>
-            지금 보이는 할 일은 없습니다. 위 안내처럼 확인하지 못한 부분이 있으니 &apos;다시 읽기&apos;로 확인해 주세요. 끝낸 학생은 &apos;처리한 것도 보기&apos;를 켜면 볼 수 있습니다.
+            지금 보이는 할 일은 없습니다. 위 안내처럼 확인하지 못한 부분이 있으니 위 &apos;다시 시도&apos;를 눌러 확인해 주세요. 끝낸 학생은 &apos;처리한 것도 보기&apos;를 켜면 볼 수 있습니다.
           </MessageBar>
         ) : (
           <MessageBar messageBarType={MessageBarType.success} isMultiline>
