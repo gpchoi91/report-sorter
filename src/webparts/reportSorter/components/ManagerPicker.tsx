@@ -88,6 +88,8 @@ export function ManagerPicker(props: {
       initial={props.current.slice()}
       minCount={adminRole ? 1 : 0}
       saveText={direct ? undefined : '인수인계 요청 남기기'}
+      busyText={direct ? undefined : '요청 남기는 중...'}
+      forceText={direct ? undefined : '그래도 요청 남기기'}
       notice={pending}
       notifyLabel={direct ? '새로 들어온 선생님께 채팅으로 알리기' : undefined}
       flagNoEmail={adminRole}

@@ -26,6 +26,7 @@ import { DEFAULT_CONFIG, IAppConfig, IAppSettings, IPerson, adminList, isAdmin }
 import { ICenterFolderDeps, secureAdminRecord } from './centerFolder';
 import { Graph } from './graph';
 import { adoptConfirmText, pickerWarning, roleRows, unconfirmedKey, unconfirmedPeople } from './roles';
+import { IRoleRequest, REQUEST_CHECK_DEPTH } from './roleGuard';
 
 const g0 = global as unknown as { TextEncoder?: unknown; TextDecoder?: unknown };
 if (!g0.TextEncoder) g0.TextEncoder = NodeTextEncoder;
@@ -953,7 +954,7 @@ describe('3회차: 권한 명단 지키기 더하기', () => {
     const A = await open(g, 'a@x');
     expect(A.mod.roleStatus()).toEqual(expect.objectContaining({ kind: 'record', versioningOff: true }));
     expect(A.mod.roleNoteInfo(A.data.me)!.key).toBe('versioning');
-    await expect(A.mod.saveSettingsAs(asGraph(g), A.data, { ...A.data.settings, admins: [P('a@x'), P('b@x')] }, 'admins', 'a')).rejects.toThrow(/판\(버전\) 기록/);
+    await expect(A.mod.saveSettingsAs(asGraph(g), A.data, { ...A.data.settings, admins: [P('a@x'), P('b@x')] }, 'admins', 'a')).rejects.toThrow(/버전 기록이 꺼져/);
     const boss = await open(g, DEF);
     await boss.mod.saveSettingsAs(asGraph(g), boss.data, { ...boss.data.settings, admins: [P('a@x'), P('b@x')] }, 'admins', '기본');
     expect(mails((JSON.parse(g.versions[0].body) as IRoleRecord).roles.admins)).toEqual(['a@x', 'b@x']);
@@ -1045,6 +1046,43 @@ describe('4회차: 권한 명단 지키기 더하기', () => {
     expect(adminOf(after.mod, after.data.settings, DEF)).toBe(true);
   });
 
+  it('배포 뒤 새 기본 관리자에게는 인수 확인 안내를 다시 띄우지 않는다(R4F-3)', async () => {
+    const g = new FakeDrive();
+    g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')] }));
+    await migrate(g);
+    const boss = await open(g, DEF);
+    await boss.mod.setSuccessor(asGraph(g), boss.data, P('n@x'));
+    // 배포 전: 새 분에게 인수 확인 단추
+    const before = await open(g, 'n@x');
+    expect(before.mod.roleActions(before.data.me).takeOver).toBe(true);
+    await before.mod.resaveRoles(asGraph(g), before.data);
+    // 배포 뒤(기본 관리자 = n): 사슬이 n의 버전부터 시작해도 인수 확인 단추를 다시 보이지 않고, 넘기기는 끝난 것으로 본다
+    const after = await open(g, 'n@x', { ...CFG, feedbackEmail: 'n@x' });
+    expect(after.mod.roleStatus().kind).toBe('record');
+    expect(after.mod.roleActions(after.data.me).takeOver).toBe(false);
+    expect(after.mod.roleStatus().successorSaved).toBe(true);
+  });
+
+  it('다음 기본 관리자를 정해 둔 동안에는 그분과 기본 관리자를 관리자 명단에서 뺄 수 없다(R4C-5)', async () => {
+    const g = new FakeDrive();
+    g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')] }));
+    await migrate(g);
+    let boss = await open(g, DEF);
+    await boss.mod.setSuccessor(asGraph(g), boss.data, P('n@x'));
+    const A = await open(g, 'a@x');
+    const without = (m: string): IPerson[] => A.data.settings.admins!.filter((p) => p.email !== m);
+    await expect(A.mod.saveSettingsAs(asGraph(g), A.data, { ...A.data.settings, admins: without('n@x') }, 'admins', 'a')).rejects.toThrow(/다음 기본 관리자 지정을 먼저 지워/);
+    await expect(A.mod.saveSettingsAs(asGraph(g), A.data, { ...A.data.settings, admins: without(DEF) }, 'admins', 'a')).rejects.toThrow(/다음 기본 관리자 지정을 먼저 지워/);
+    // 다른 관리자를 더하는 것은 된다
+    await A.mod.saveSettingsAs(asGraph(g), A.data, { ...A.data.settings, admins: [...A.data.settings.admins!, P('b@x')] }, 'admins', 'a');
+    // 지정을 지운 뒤에는 뺄 수 있다
+    boss = await open(g, DEF);
+    await boss.mod.setSuccessor(asGraph(g), boss.data, undefined);
+    const A2 = await open(g, 'a@x');
+    await A2.mod.saveSettingsAs(asGraph(g), A2.data, { ...A2.data.settings, admins: A2.data.settings.admins!.filter((p) => p.email !== 'n@x') }, 'admins', 'a');
+    expect(mails((JSON.parse(g.versions[0].body) as IRoleRecord).roles.admins)).not.toContain('n@x');
+  });
+
   it('지정 지우기는 관리자 명단에서도 뺄지 고를 수 있다(R3F-14·R3C-11)', async () => {
     const g = new FakeDrive();
     g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')] }));
@@ -1131,7 +1169,6 @@ describe('4회차: 권한 명단 지키기 더하기', () => {
     await A.mod.saveSettingsAs(asGraph(g), A.data, { ...A.data.settings, admins: [P('a@x'), P('b@x')] }, 'admins', 'a'); // 2.0
     g.tamper('e@x', { admins: [P('a@x'), P('b@x'), P('e@x')], enrollment: { managers: [P('e@x')] } }, ID('e@x')); // 3.0 무시
     const T = await open(g, 't@x');
-    expect(T.mod.roleChainSince()).toBe(atOf('1'));
     const vs = g.versions.map((v) => ({ id: v.id, by: v.by, byId: v.byId, at: atOf(v.id) }) as IRoleVersion);
     for (const h of [1.5, 2.5, 3.5]) {
       const k = vs.findIndex((v) => Date.parse(v.at!) <= Date.parse(atOf(String(h))));
@@ -1142,36 +1179,83 @@ describe('4회차: 권한 명단 지키기 더하기', () => {
     expect(T.mod.wasInRoleAt(['admins'], DEF, atOf('0.5'))).toBeUndefined();
   });
 
-  it('요청한 분 확인: 설정 파일 판 기록에서 요청이 처음 들어간 판의 고친 분과 견준다(R3F-4)', async () => {
+  it('요청한 분 확인: 요청 내용이 마지막으로 바뀐 버전의 고친 사람과 견준다(R3F-4·R4C-1·R4C-4)', async () => {
     const mod = app();
     const t0 = Date.UTC(2026, 2, 3, 1);
     const iso = (min: number): string => new Date(t0 + min * 60000).toISOString();
-    const body = (ids: string[]): ArrayBuffer => enc(JSON.stringify({ roleRequests: ids.map((id) => ({ id })) }));
-    // 최근 판부터: 3(d, 요청 있음) 2(x, 요청 q 처음) 1(요청 없음)
+    const rq = (id: string, byMail: string, want: string[]): IRoleRequest => ({
+      id,
+      path: ['enrollment', 'managers'],
+      base: [P('a@x')],
+      want: want.map((m) => P(m)),
+      by: byMail,
+      byMail,
+      at: iso(0)
+    });
+    const q1 = rq('q', 'x@x', ['x@x']); // x가 남긴 요청
+    const q2 = rq('q', 'x@x', ['x@x', 'm@x']); // 누군가(d) 바꿀 명단을 고침
+    const r1 = rq('r', 'd@x', ['d@x']);
+    const old = rq('o', 'z@x', ['z@x']);
+    const body = (reqs: IRoleRequest[]): ArrayBuffer => enc(JSON.stringify({ roleRequests: reqs }));
+    // 최근 버전부터: 5(d가 q를 고침) 4(e, 그대로) 3(d가 r 넣음) 2(x가 q 넣음) 1(o만, 맨 처음)
     const rows = [
-      { id: '3.0', by: 'd@x', at: iso(10), ids: ['q', 'r'] },
-      { id: '2.0', by: 'x@x', at: iso(1), ids: ['q'] },
-      { id: '1.0', by: 'a@x', at: iso(-60), ids: [] }
+      { id: '5.0', by: 'd@x', reqs: [old, q2, r1] },
+      { id: '4.0', by: 'e@x', reqs: [old, q1, r1] },
+      { id: '3.0', by: 'd@x', reqs: [old, q1, r1] },
+      { id: '2.0', by: 'x@x', reqs: [old, q1] },
+      { id: '1.0', by: 'a@x', reqs: [old] }
     ];
+    let lists = 0;
+    let reads = 0;
     const graph = {
       call: async (_m: string, p: string): Promise<unknown> => {
         if (p.endsWith('?$select=id') && p.indexOf('/users/') < 0) return { id: 'S' };
-        if (p.indexOf('/items/S/versions?') >= 0)
-          return { value: rows.map((r) => ({ id: r.id, lastModifiedBy: { user: { email: r.by } }, lastModifiedDateTime: r.at })) };
-        if (p === '/drives/D/items/S/content') return body(rows[0].ids);
+        if (p.indexOf('/items/S/versions?') >= 0) {
+          lists++;
+          return { value: rows.map((r) => ({ id: r.id, lastModifiedBy: { user: { email: r.by } } })) };
+        }
+        reads++;
+        if (p === '/drives/D/items/S/content') return body(rows[0].reqs);
         const m = /\/items\/S\/versions\/([^/]+)\/content$/.exec(p);
-        if (m) return body(rows.filter((r) => r.id === decodeURIComponent(m[1]))[0].ids);
+        if (m) return body(rows.filter((r) => r.id === decodeURIComponent(m[1]))[0].reqs);
         const u = /^\/users\/([^?]+)\?\$select=id$/.exec(p);
         if (u) return { id: ID(decodeURIComponent(u[1])) };
         throw status(404);
       }
     } as unknown as Graph;
     const d = { settingsLoc: LOC };
-    expect(await mod.requestAuthor(graph, d, { id: 'q', byMail: 'd@x', at: iso(0) })).toEqual({ state: 'other', by: 'x@x' });
-    expect(await mod.requestAuthor(graph, d, { id: 'q', byMail: 'x@x', at: iso(0) })).toEqual({ state: 'ok', by: 'x@x' });
-    expect(await mod.requestAuthor(graph, d, { id: 'r', byMail: 'd@x', at: iso(9) })).toEqual({ state: 'ok', by: 'd@x' });
-    // 적힌 때가 판 기록과 맞지 않으면(창 밖) 확인 못 함
-    expect(await mod.requestAuthor(graph, d, { id: 'q', byMail: 'x@x', at: iso(600) })).toEqual({ state: 'unknown' });
-    expect(await mod.requestAuthor(graph, d, { id: 'q', byMail: 'x@x', at: 'x' })).toEqual({ state: 'unknown' });
+    const check = mod.requestAuthorChecker(graph, d);
+    // 지금 q는 d가 바꾼 내용: x가 남겼다고 적혀 있어도 다른 분
+    expect(await check(q2)).toEqual({ state: 'other', by: 'd@x' });
+    // 처음 내용 그대로였다면 x(버전 2)
+    expect(await check(q1)).toEqual({ state: 'ok', by: 'x@x' });
+    expect(await check(r1)).toEqual({ state: 'ok', by: 'd@x' });
+    // 맨 처음 버전부터 있던 요청은 누가 넣었는지 모른다
+    expect(await check(old)).toEqual({ state: 'unknown' });
+    // 어느 버전에도 없는 내용·메일 없음도 모른다
+    expect(await check(rq('q', 'x@x', ['y@x']))).toEqual({ state: 'unknown' });
+    expect(await check({ ...q1, byMail: '' })).toEqual({ state: 'unknown' });
+    // 버전 목록·버전 내용은 한 번씩만 읽는다(R4C-4)
+    expect(lists).toBe(1);
+    expect(reads).toBeLessThanOrEqual(rows.length + 2);
+    // 하나만 볼 때도 같은 답
+    expect(await mod.requestAuthor(graph, d, q2)).toEqual({ state: 'other', by: 'd@x' });
+  });
+
+  it('요청 확인은 버전을 REQUEST_CHECK_DEPTH개까지만 본다: 그보다 오래 같은 내용이면 모른다(R4C-4)', async () => {
+    const mod = app();
+    const q: IRoleRequest = { id: 'q', path: ['enrollment', 'managers'], base: [], want: [P('x@x')], by: 'x', byMail: 'x@x', at: '' };
+    const n = REQUEST_CHECK_DEPTH + 5;
+    const rows = Array.from({ length: n }, (_, i) => ({ id: `${n - i}.0`, by: i === n - 2 ? 'x@x' : 'a@x', has: i <= n - 2 }));
+    const graph = {
+      call: async (_m: string, p: string): Promise<unknown> => {
+        if (p.endsWith('?$select=id')) return { id: 'S' };
+        if (p.indexOf('/items/S/versions?') >= 0) return { value: rows.map((r) => ({ id: r.id, lastModifiedBy: { user: { email: r.by } } })) };
+        const m = /\/versions\/([^/]+)\/content$/.exec(p);
+        const row = m ? rows.filter((r) => r.id === decodeURIComponent(m[1]))[0] : rows[0];
+        return enc(JSON.stringify({ roleRequests: row.has ? [q] : [] }));
+      }
+    } as unknown as Graph;
+    expect(await mod.requestAuthor(graph, { settingsLoc: LOC }, q)).toEqual({ state: 'unknown' });
   });
 });

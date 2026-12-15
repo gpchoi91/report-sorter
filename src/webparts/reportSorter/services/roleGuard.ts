@@ -1,9 +1,10 @@
 import { GUARD_FILE_KINDS, GuardFileKind, GuardMode, IRoleGuard, IRoles, cleanPeople, getAt, modeRank, rolePaths, setAt, userIdOf } from './adminRecord';
+import { DUTY_KINDS } from './dutyBase';
 import { IAppData, IAppSettings, IDeptSetting, IFeatureState, IPerson, SETTINGS_FILE, featureState } from './config';
 import type { Graph } from './graph';
 
 /**
- * 권한 명단 곁가지(R2F-6·R2F-7): 담당자 인수인계 요청과, 권한을 넓히는 설정 칸(기능 공개 범위·부서 인원·같은 이름 연결) 보호.
+ * 권한 명단 곁가지(R2F-6·R2F-7): 담당자 인수인계 요청과, 권한을 넓히는 설정 칸(기능 공개 범위·부서 인원·같은 이름 연결·자료 링크) 보호.
  * config.ts가 다시 내보낸다. featureState·SETTINGS_FILE은 함수 안에서만 쓴다(config.ts와 서로 부르지만 불러올 때는 쓰지 않음).
  */
 
@@ -89,8 +90,18 @@ const MODE_OF = (m: unknown): GuardMode | undefined => (m === 'off' ? 'admin' : 
 const deptKey = (d: IDeptSetting): string => (d.id ? `id:${d.id}` : `name:${String(d.name || '').trim()}`);
 const homonymKey = (h: { name?: unknown; email?: unknown }): string => `${String(h.name || '').trim()}\u0001${String(h.email || '').trim().toLowerCase()}`;
 const isPlainObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const SAFE_KEY = (k: string): boolean => /^[^.]{1,80}$/.test(k) && ['__proto__', 'constructor', 'prototype'].indexOf(k) < 0;
+/** 기능의 보호 기준 공개 범위(적힌 값이 없으면 앱 기본값) */
+const modeOf = (g: IRoleGuard | undefined, k: string): GuardMode => (g && g.features && g.features[k]) || MODE_OF(featureState({}, k).mode) || 'all';
+const sortObj = (o: { [k: string]: string }): { [k: string]: string } => {
+  const out: { [k: string]: string } = {};
+  Object.keys(o)
+    .sort()
+    .forEach((k) => (out[k] = o[k]));
+  return out;
+};
 
-/** 설정의 넓히는 칸 지금 값(관리자가 저장한 값을 권한 명단에 적을 때) */
+/** 설정 값을 권한 명단에 적을 모양으로(관리자가 저장한 값을 보호값으로 적을 때) */
 export function guardSnapshot(s: IAppSettings): IRoleGuard {
   const features: { [key: string]: GuardMode } = {};
   if (isPlainObj(s.features))
@@ -105,7 +116,7 @@ export function guardSnapshot(s: IAppSettings): IRoleGuard {
     depts[deptKey(d)] = (Array.isArray(d.people) ? d.people : []).filter((p) => !!p && typeof p === 'object').map(personKey).sort();
   });
   const homonyms = (Array.isArray(s.homonyms) ? s.homonyms : []).filter((h) => !!h && typeof h === 'object').map(homonymKey).sort();
-  return { features, depts, homonyms, files: fileLinks(s) };
+  return { features, depts, homonyms, files: fileLinks(s), dutyFiles: dutyLinks(s) };
 }
 
 /** 설정의 학교 자료 링크(보호하는 세 가지, 없으면 빈 글) */
@@ -118,39 +129,56 @@ function fileLinks(s: IAppSettings): { [kind in GuardFileKind]?: string } {
   return out;
 }
 
+/** 설정의 지도 당번표 링크(적힌 종류만, 빈 칸은 뺌, R4F-9) */
+function dutyLinks(s: IAppSettings): { [kind: string]: string } {
+  const d = isPlainObj(s.files) && isPlainObj((s.files as Record<string, unknown>).duty) ? ((s.files as Record<string, unknown>).duty as Record<string, unknown>) : {};
+  const out: { [kind: string]: string } = {};
+  Object.keys(d).forEach((k) => {
+    if (SAFE_KEY(k) && typeof d[k] === 'string' && String(d[k]).trim()) out[k] = String(d[k]).trim();
+  });
+  return sortObj(out);
+}
+
 /**
  * 넓히는 칸을 믿을 수 있는 값으로 좁힌다(R2F-6). guard가 없으면(보호 시작 전) 그대로.
  *  - 기능 공개 범위: 설정 파일 값이 더 넓으면(관리자만 → 모두 등, 칸을 지워 기본값이 더 넓어진 경우 포함) 믿는 값
  *  - 부서 인원: 믿는 값에 없는 분은 뺌(부서 공간이 열리지 않게)
  *  - 같은 이름 연결: 믿는 값에 없는 줄은 뺌(이름만 적힌 담당자 항목을 자기 계정에 잇지 못하게)
  *  - 학교 자료 링크(R3F-1): 믿는 값과 다르면 믿는 값(담임 명단을 자기 엑셀로 바꿔 담임이 되지 못하게). 링크는 넓고 좁음이 없어 다르면 모두 되돌린다
+ *  - 당번표 링크(R4F-9): 학교 자료 링크와 같이 믿는 값과 다르면 믿는 값
  */
 export function applyGuard(s: IAppSettings, g: IRoleGuard | undefined): IAppSettings {
   if (!g) return s;
   let out = s;
+  const files: NonNullable<IAppSettings['files']> = { ...(isPlainObj(s.files) ? s.files : {}) };
+  let filesChanged = false;
   if (g.files) {
     const gf = g.files;
     const now = fileLinks(s);
     if (GUARD_FILE_KINDS.some((k) => (gf[k] || '') !== (now[k] || ''))) {
-      const files: NonNullable<IAppSettings['files']> = { ...(isPlainObj(s.files) ? s.files : {}) };
       GUARD_FILE_KINDS.forEach((k) => {
         if (gf[k]) files[k] = gf[k];
         else delete files[k];
       });
-      out = { ...out, files };
+      filesChanged = true;
     }
   }
+  if (g.dutyFiles && JSON.stringify(sortObj(g.dutyFiles)) !== JSON.stringify(dutyLinks(s))) {
+    if (Object.keys(g.dutyFiles).length) files.duty = { ...g.dutyFiles };
+    else delete files.duty;
+    filesChanged = true;
+  }
+  if (filesChanged) out = { ...out, files };
   if (g.features) {
-    const gf = g.features;
     const file = isPlainObj(s.features) ? (s.features as { [key: string]: IFeatureState }) : {};
     const f: { [key: string]: IFeatureState } = { ...file };
     let changed = false;
     Object.keys(file)
-      .concat(Object.keys(gf))
+      .concat(Object.keys(g.features))
       .filter((k, i, a) => a.indexOf(k) === i)
       .forEach((k) => {
         const now = featureState({ features: file }, k);
-        const trusted: GuardMode = gf[k] || MODE_OF(featureState({}, k).mode) || 'all';
+        const trusted = modeOf(g, k);
         const cur = MODE_OF(now.mode) || 'all';
         if (modeRank(cur) < modeRank(trusted)) {
           f[k] = { ...(isPlainObj(file[k]) ? file[k] : {}), mode: trusted };
@@ -208,27 +236,79 @@ export function mergeGuard(cur: IRoleGuard, base: IRoleGuard, mine: IRoleGuard):
   out.homonyms!.sort();
   // 학교 자료 링크: 예전 보호값(링크 칸 없음)이면 관리자가 저장한 화면 값 전부로 보호를 시작하고, 아니면 바꾼 칸만
   // (관리자가 파일·연결에서 링크를 바꿔 저장했을 때만: 그 화면에서 링크를 보고 저장한 것이므로)
+  const bfl = base.files || {};
+  const mfl = mine.files || {};
   if (!cur.files) {
-    const bfl = base.files || {};
-    const mfl = mine.files || {};
     if (mine.files && GUARD_FILE_KINDS.some((k) => (bfl[k] || '') !== (mfl[k] || ''))) out.files = { ...mine.files };
   } else {
     const files = { ...cur.files };
-    const bfl = base.files || {};
-    const mfl = mine.files || {};
     GUARD_FILE_KINDS.forEach((k) => {
       if ((bfl[k] || '') !== (mfl[k] || '')) files[k] = mfl[k] || '';
     });
     out.files = files;
   }
+  // 당번표 링크(R4F-9): 학교 자료 링크와 같은 규칙
+  const bdu = base.dutyFiles || {};
+  const mdu = mine.dutyFiles || {};
+  const keys = Object.keys(bdu)
+    .concat(Object.keys(mdu))
+    .filter((k, i, a) => a.indexOf(k) === i && (bdu[k] || '') !== (mdu[k] || ''));
+  if (!cur.dutyFiles) {
+    if (mine.dutyFiles && keys.length) out.dutyFiles = { ...mine.dutyFiles };
+  } else {
+    const d = { ...cur.dutyFiles };
+    keys.forEach((k) => {
+      if (mdu[k]) d[k] = mdu[k];
+      else delete d[k];
+    });
+    out.dutyFiles = sortObj(d);
+  }
   return out;
 }
 
-/** 보호하는 칸 이름(관리 탭 이름과 맞춤, R3U-8) */
-export const GUARD_FIELDS_TEXT = '기능 켜기·끄기(누구에게 여는지)·부서 공간의 부서 인원·같은 이름 선생님 연결·학교 자료 링크';
+/** 예전 보호값이라 아직 보호하지 않는 링크 칸이 있는가(학교 자료 링크·당번표 링크: 관리자에게 '지금 값으로 보호 시작'을 다시 알림) */
+export const guardLinksMissing = (g: IRoleGuard | undefined): boolean => !!g && (!g.files || !g.dutyFiles);
+
+/** 보호하는 칸 이름(관리 탭 이름과 맞춤, R3U-8). 체크리스트·인수인계 문서·관리 안내도 이 글을 쓴다(R4U-9) */
+export const GUARD_FIELDS_TEXT = '기능 켜기·끄기(누구에게 여는지)·부서 공간의 부서 인원·같은 이름 선생님 연결·학교 자료와 당번표 링크';
+/** 링크 칸 이름(이미 보호를 시작한 학교에 다시 알릴 때) */
+export const GUARD_LINKS_TEXT = '학교 자료 링크(학생 통합 자료·선생님 통합 자료·학적변동 엑셀)와 지도 당번표 링크';
 
 const FILE_NAME: Record<GuardFileKind, string> = { roster: '학생 통합 자료', schedule: '선생님 통합 자료', enroll: '학적변동 엑셀' };
-const shortLink = (u: string): string => (u.length > 60 ? `${u.slice(0, 57)}…` : u);
+const dutyName = (k: string): string => {
+  const d = DUTY_KINDS.filter((x) => x.key === k)[0];
+  return d ? d.name : k;
+};
+
+/**
+ * 링크를 사람이 알아볼 모양으로(R4U-10): SharePoint 주소는 앞부분(사이트·라이브러리)이 모두 같아 앞을 자르면 서로 똑같이 보인다.
+ * 파일 이름과 폴더 한 단계를 보이고, 파일 이름이 없는 공유 링크는 끝 글자로 가린다.
+ */
+export function linkLabel(u: string): string {
+  const raw = String(u || '').trim();
+  if (!raw) return '';
+  let path = raw;
+  try {
+    path = new URL(raw).pathname;
+  } catch {
+    /* 주소 모양이 아니면 글 그대로 */
+  }
+  const segs = path
+    .split('/')
+    .filter(Boolean)
+    .map((x) => {
+      try {
+        return decodeURIComponent(x);
+      } catch {
+        return x;
+      }
+    });
+  const last = segs[segs.length - 1] || raw;
+  if (!/\.[a-z0-9]{2,5}$/i.test(last)) return `공유 링크(…${last.slice(-8)})`;
+  const dir = segs.length > 1 ? segs[segs.length - 2] : '';
+  return dir ? `…/${dir}/${last}` : last;
+}
+
 /** 부서 열쇠 → 이름, 사람 열쇠 → 이름(설정에 있는 값으로) */
 function namers(s: IAppSettings): { dept: (k: string) => string; person: (dept: string, k: string) => string } {
   const groups = Array.isArray(s.deptGroups) ? s.deptGroups.filter((d) => !!d && typeof d === 'object' && typeof d.name === 'string') : [];
@@ -246,7 +326,7 @@ function namers(s: IAppSettings): { dept: (k: string) => string; person: (dept: 
 }
 
 /**
- * 보호를 시작할 때·명단을 옮길 때 관리자에게 보여 줄 값(R3F-5·R3U-8): 모두에게 연 기능, 부서마다 인원 이름, 같은 이름 선생님 연결, 학교 자료 링크.
+ * 보호를 시작할 때·명단을 옮길 때 관리자에게 보여 줄 값(R3F-5·R3U-8): 모두에게 연 기능, 부서마다 인원 이름, 같은 이름 선생님 연결, 학교 자료·당번표 링크.
  * 개수만이 아니라 이름까지 보여 모르는 이름을 찾을 수 있게 한다.
  */
 export function guardSummary(s: IAppSettings, name: (key: string) => string = (k) => k): string[] {
@@ -258,6 +338,7 @@ export function guardSummary(s: IAppSettings, name: (key: string) => string = (k
   const depts = Object.keys(g.depts || {}).filter((k) => (g.depts![k] || []).length > 0);
   const homonyms = (Array.isArray(s.homonyms) ? s.homonyms : []).filter((h) => !!h && typeof h === 'object');
   const files = g.files || {};
+  const duty = g.dutyFiles || {};
   return [
     open.length ? `기능 켜기·끄기 › 모든 선생님에게 연 기능: ${open.join(', ')}` : '기능 켜기·끄기 › 모든 선생님에게 따로 연 기능 없음',
     depts.length
@@ -266,100 +347,211 @@ export function guardSummary(s: IAppSettings, name: (key: string) => string = (k
     homonyms.length
       ? `같은 이름 선생님 연결 ${homonyms.length}명: ${homonyms.map((h) => `${String(h.name || '')} → ${String(h.email || '')}`).join(', ')}`
       : '같은 이름 선생님 연결: 없음',
-    `학교 자료 링크: ${GUARD_FILE_KINDS.map((k) => `${FILE_NAME[k]} ${files[k] ? shortLink(files[k]!) : '(링크 없음: 기본 위치)'}`).join(' / ')}`
+    `학교 자료 링크: ${GUARD_FILE_KINDS.map((k) => `${FILE_NAME[k]} ${files[k] ? linkLabel(files[k]!) : '(링크 없음: 기본 위치)'}`).join(' / ')}`,
+    Object.keys(duty).length
+      ? `당번표 링크: ${Object.keys(duty)
+          .map((k) => `${dutyName(k)} ${linkLabel(duty[k])}`)
+          .join(' / ')}`
+      : '당번표 링크: 없음(기본 위치)'
   ];
 }
 
+/** guardWider의 말(넓힌 값 = 'wide', 받지 않은 값 = 'drop') */
+const WORDS = {
+  wide: { open: '을(를) 더 넓게 엶', add: '더함', link: '링크가 다름' },
+  drop: { open: '을(를) 더 넓게 연 값', add: '', link: '링크는 확인된 링크와 달라 받지 않음' }
+};
+
 /**
- * 지금 설정 값이 견줄 값(ref: 기본 관리자가 마지막으로 저장한 설정 파일 판 등)보다 넓거나 다른 곳(R3F-5).
- * 옮기기·보호 시작 확인 창에 '확인 필요'로 보인다. 그사이 누가 설정 파일을 직접 고쳐 넓혔을 수 있는 칸이다.
+ * g가 ref보다 넓거나 다른 곳(이름까지 적은 줄). nm은 이름을 찾을 설정(부서·사람 이름).
+ * how = 'wide': 지금 값이 견줄 값보다 넓은 곳, 'drop': 받지 않은 값(권한 명단 파일 값 가운데 걸러 낸 것)
  */
-export function guardDiffLines(s: IAppSettings, ref: IRoleGuard, name: (key: string) => string = (k) => k): string[] {
-  const g = guardSnapshot(s);
+function guardWider(g: IRoleGuard, ref: IRoleGuard, s: IAppSettings, name: (key: string) => string, how: 'wide' | 'drop'): string[] {
+  const w = WORDS[how];
   const nm = namers(s);
   const out: string[] = [];
-  const rf = ref.features || {};
   Object.keys(g.features || {}).forEach((k) => {
-    const was: GuardMode = rf[k] || MODE_OF(featureState({}, k).mode) || 'all';
-    if (modeRank(g.features![k]) < modeRank(was)) out.push(`기능 켜기·끄기: ${name(k)}을(를) 더 넓게 엶`);
+    if (modeRank(g.features![k]) < modeRank(modeOf(ref, k))) out.push(`기능 켜기·끄기: ${name(k)}${w.open}`);
   });
   const rd = ref.depts || {};
   Object.keys(g.depts || {}).forEach((k) => {
     const was = Object.prototype.hasOwnProperty.call(rd, k) ? rd[k] : [];
     const more = (g.depts![k] || []).filter((p) => was.indexOf(p) < 0);
-    if (more.length) out.push(`부서 공간의 부서 인원: ${nm.dept(k)}에 ${more.map((p) => nm.person(k, p)).join(', ')} 더함`);
+    if (more.length) out.push(`부서 공간의 부서 인원: ${nm.dept(k)}에 ${more.map((p) => nm.person(k, p)).join(', ')}${w.add ? ` ${w.add}` : ''}`);
   });
   const rh = ref.homonyms || [];
   const moreH = (g.homonyms || []).filter((h) => rh.indexOf(h) < 0);
-  if (moreH.length) out.push(`같은 이름 선생님 연결: ${moreH.map((h) => h.replace('\u0001', ' → ')).join(', ')} 더함`);
-  const rfl = ref.files || {};
-  const gfl = g.files || {};
-  GUARD_FILE_KINDS.forEach((k) => {
-    if ((rfl[k] || '') !== (gfl[k] || '')) out.push(`학교 자료 링크: ${FILE_NAME[k]} 링크가 다름(지금 ${gfl[k] ? shortLink(gfl[k]!) : '링크 없음'})`);
-  });
+  if (moreH.length) out.push(`같은 이름 선생님 연결: ${moreH.map((h) => h.replace('\u0001', ' → ')).join(', ')}${w.add ? ` ${w.add}` : ''}`);
+  if (g.files) {
+    const rfl = ref.files || {};
+    GUARD_FILE_KINDS.forEach((k) => {
+      const v = g.files![k] || '';
+      if ((rfl[k] || '') !== v) out.push(`학교 자료 링크: ${FILE_NAME[k]} ${w.link}(${how === 'wide' ? '지금 ' : ''}${v ? linkLabel(v) : '링크 없음'})`);
+    });
+  }
+  if (g.dutyFiles) {
+    const rdu = ref.dutyFiles || {};
+    const gdu = g.dutyFiles;
+    Object.keys(gdu)
+      .concat(Object.keys(rdu))
+      .filter((k, i, a) => a.indexOf(k) === i && (gdu[k] || '') !== (rdu[k] || ''))
+      .forEach((k) => out.push(`당번표 링크: ${dutyName(k)} ${w.link}(${how === 'wide' ? '지금 ' : ''}${gdu[k] ? linkLabel(gdu[k]) : '링크 없음'})`));
+  }
   return out;
 }
 
-/** 요청을 남긴 분 확인 결과(R3F-4): ok = 설정 파일 판 기록상 요청을 처음 적은 분이 요청에 적힌 분, other = 다른 분(by), unknown = 확인 못 함 */
-export type RequestAuthor = { state: 'ok' | 'other' | 'unknown'; by?: string };
+/**
+ * 지금 설정 값이 견줄 값(ref: 기본 관리자가 마지막으로 저장한 설정 파일 판 등)보다 넓거나 다른 곳(R3F-5).
+ * 옮기기·보호 시작 확인 창에 '확인 필요'로 보인다. 그사이 누가 설정 파일을 직접 고쳐 넓혔을 수 있는 칸이다.
+ * ref에 당번표 링크가 없으면(예전 기록) 당번표 링크는 견주지 않는다.
+ */
+export function guardDiffLines(s: IAppSettings, ref: IRoleGuard, name: (key: string) => string = (k) => k): string[] {
+  const g = guardSnapshot(s);
+  if (!ref.dutyFiles) delete g.dutyFiles;
+  return guardWider(g, ref, s, name, 'wide');
+}
+
+const linkFrom = (now: string, file: string | undefined, trusted: (string | undefined)[]): string =>
+  file !== undefined && (file || '') !== (now || '') && trusted.some((t) => t !== undefined && (t || '') === (file || '')) ? file || '' : now || '';
 
 /**
- * 인수인계 요청을 정말 그분이 남겼는지 설정 파일 판 기록(SharePoint가 적는 '고친 분')으로 확인한다(R3F-4).
- * 요청에 적힌 때 앞뒤의 판 가운데 이 요청이 처음 들어간 판(바로 앞 판에는 없음)의 고친 분을 요청에 적힌 메일과 견준다.
- * 요청의 이름·메일·때는 누구나 쓸 수 있는 값이라 이것으로만 믿는다. 오류는 던지지 않고 unknown.
+ * 믿지 못한 권한 명단 파일의 보호값(누가 썼는지 모름)으로 명단을 다시 만들 때 받을 값(R4F-1·R4C-3).
+ * 그 파일 값을 그대로 쓰지 않는다:
+ *  - 기능 공개 범위·부서 인원·같은 이름 연결은 지금 설정 값보다 좁은 쪽만(넓히는 값은 버림)
+ *  - 학교 자료·당번표 링크는 확인된 값(trusted: 기본 관리자가 저장한 설정 파일 버전·이 기기의 기억)과 같을 때만, 아니면 지금 설정 값
+ * guard = 보호를 시작할 값, dropped = 받지 않은 값(확인 창·화면에 보임). file이 없으면 지금 설정 값 그대로.
  */
-export async function requestAuthor(graph: Graph, data: Pick<IAppData, 'settingsLoc'>, r: Pick<IRoleRequest, 'id' | 'byMail' | 'at'>): Promise<RequestAuthor> {
-  const t = Date.parse(r.at || '');
-  if (!isFinite(t) || !r.byMail) return { state: 'unknown' };
-  try {
-    const loc = data.settingsLoc;
-    const f = encodeURIComponent(SETTINGS_FILE);
-    const path = loc.folderId ? `/drives/${loc.driveId}/items/${loc.folderId}:/${f}:` : `/drives/${loc.driveId}/root:/${encodeURI(loc.path || '')}/${f}:`;
-    const meta = await graph.call<{ id?: string }>('GET', `${path}?$select=id`);
-    if (!meta || !meta.id) return { state: 'unknown' };
-    type Row = { id: string; lastModifiedBy?: { user?: { email?: string; id?: string } }; lastModifiedDateTime?: string };
-    let rows: Row[] = [];
-    let next: string | undefined = `/drives/${loc.driveId}/items/${meta.id}/versions?$select=id,lastModifiedBy,lastModifiedDateTime`;
-    for (let n = 0; next && n < 10; n++) {
-      const page: { value?: Row[]; '@odata.nextLink'?: string } = await graph.call('GET', next);
-      rows = rows.concat((page && page.value) || []);
-      next = page && page['@odata.nextLink'];
-    }
-    const has = async (i: number): Promise<boolean> => {
-      const buf = await graph.call<unknown>(
-        'GET',
-        i === 0 ? `/drives/${loc.driveId}/items/${meta.id}/content` : `/drives/${loc.driveId}/items/${meta.id}/versions/${encodeURIComponent(rows[i].id)}/content`,
-        undefined,
-        undefined,
-        undefined,
-        true
-      );
-      let body: unknown = buf;
-      if (buf instanceof ArrayBuffer) {
-        const text = new TextDecoder('utf-8').decode(buf).trim();
-        body = text ? JSON.parse(text) : undefined;
-      }
-      const reqs = isPlainObj(body) && Array.isArray(body.roleRequests) ? (body.roleRequests as unknown[]) : [];
-      return reqs.some((x) => isPlainObj(x) && x.id === r.id);
-    };
-    // 요청에 적힌 때 앞 2분 ~ 뒤 15분(앱은 쓰기 직전에 때를 적는다). 오래된 판부터
-    const win = rows.map((x, i) => ({ i, at: Date.parse(x.lastModifiedDateTime || '') })).filter((x) => isFinite(x.at) && x.at >= t - 2 * 60000 && x.at <= t + 15 * 60000);
-    let loads = 0;
-    for (let k = win.length - 1; k >= 0 && loads < 8; k--) {
-      const i = win[k].i;
-      loads++;
-      if (!(await has(i))) continue;
-      // 바로 앞 판에도 있으면 요청은 더 앞에 들어간 것(적힌 때가 맞지 않음): 확인 못 함
-      if (i + 1 < rows.length && (await has(i + 1))) return { state: 'unknown' };
+export function adoptableGuard(
+  s: IAppSettings,
+  file: IRoleGuard | undefined,
+  trusted: IRoleGuard[],
+  name: (key: string) => string = (k) => k
+): { guard: IRoleGuard; dropped: string[] } {
+  const now = guardSnapshot(s);
+  if (!file) return { guard: now, dropped: [] };
+  const features: { [key: string]: GuardMode } = { ...(now.features || {}) };
+  if (file.features)
+    Object.keys(now.features || {})
+      .concat(Object.keys(file.features))
+      .forEach((k) => {
+        const a = modeOf(now, k);
+        const b = modeOf(file, k);
+        features[k] = modeRank(a) >= modeRank(b) ? a : b;
+      });
+  const depts: { [dept: string]: string[] } = {};
+  Object.keys(now.depts || {}).forEach((k) => {
+    const mine = now.depts![k] || [];
+    depts[k] = file.depts ? mine.filter((p) => (Object.prototype.hasOwnProperty.call(file.depts, k) ? file.depts![k] : []).indexOf(p) >= 0) : mine.slice();
+  });
+  const homonyms = file.homonyms ? (now.homonyms || []).filter((h) => file.homonyms!.indexOf(h) >= 0) : (now.homonyms || []).slice();
+  const files: { [kind in GuardFileKind]?: string } = {};
+  GUARD_FILE_KINDS.forEach((k) => {
+    files[k] = linkFrom((now.files || {})[k] || '', file.files ? file.files[k] || '' : undefined, trusted.filter((t) => !!t.files).map((t) => t.files![k] || ''));
+  });
+  const dutyFiles: { [kind: string]: string } = {};
+  const nd = now.dutyFiles || {};
+  Object.keys(nd)
+    .concat(Object.keys(file.dutyFiles || {}))
+    .filter((k, i, a) => a.indexOf(k) === i)
+    .forEach((k) => {
+      const v = linkFrom(nd[k] || '', file.dutyFiles ? file.dutyFiles[k] || '' : undefined, trusted.filter((t) => !!t.dutyFiles).map((t) => t.dutyFiles![k] || ''));
+      if (v) dutyFiles[k] = v;
+    });
+  const guard: IRoleGuard = { features, depts, homonyms, files, dutyFiles: sortObj(dutyFiles) };
+  return { guard, dropped: guardWider(file, guard, s, name, 'drop') };
+}
+
+/**
+ * 요청을 남긴 분 확인 결과(R3F-4·R4C-1). 설정 파일 버전 기록의 '고친 사람'으로 본 것이라 틀릴 수 있다(편집 권한이 있는 분은 그 기록을 꾸밀 수 있음).
+ * ok = 요청 내용이 마지막으로 바뀐 버전의 고친 사람이 요청에 적힌 분, other = 다른 분(by), unknown = 확인 못 함
+ */
+export type RequestAuthor = { state: 'ok' | 'other' | 'unknown'; by?: string };
+
+/** 요청 하나를 확인할 때 거슬러 올라가 볼 버전 수(이보다 많이 바뀌었으면 '확인 못 함') */
+export const REQUEST_CHECK_DEPTH = 30;
+
+/**
+ * 인수인계 요청을 정말 그분이 남겼는지 설정 파일 버전 기록(SharePoint가 적는 '고친 사람')으로 본다(R3F-4·R4C-1·R4C-4).
+ * 요청 내용(칸·본 명단·바꿀 명단·이름·메일·때)이 지금과 같은 버전을 최근 것부터 거슬러 올라가, 그 내용이 처음 생긴 버전
+ * (내용이 마지막으로 바뀐 버전)의 고친 사람을 요청에 적힌 메일과 견준다. 처음 넣은 분이 아니라 마지막으로 바꾼 분을 보므로
+ * 남의 요청의 바꿀 명단을 고쳐 두면 'other'가 된다.
+ * 돌려준 함수를 여러 요청에 쓰면 버전 목록·버전 내용을 한 번만 읽는다(R4C-4). 오류는 던지지 않고 unknown.
+ */
+export function requestAuthorChecker(graph: Graph, data: Pick<IAppData, 'settingsLoc'>): (r: IRoleRequest) => Promise<RequestAuthor> {
+  type Row = { id: string; lastModifiedBy?: { user?: { email?: string; id?: string } } };
+  const loc = data.settingsLoc;
+  let list: Promise<{ itemId: string; rows: Row[] } | undefined> | undefined;
+  const bodies: { [i: number]: Promise<{ [id: string]: string }> } = {};
+  const rowsOf = (): Promise<{ itemId: string; rows: Row[] } | undefined> =>
+    (list =
+      list ||
+      (async () => {
+        const f = encodeURIComponent(SETTINGS_FILE);
+        const path = loc.folderId ? `/drives/${loc.driveId}/items/${loc.folderId}:/${f}:` : `/drives/${loc.driveId}/root:/${encodeURI(loc.path || '')}/${f}:`;
+        const meta = await graph.call<{ id?: string }>('GET', `${path}?$select=id`);
+        if (!meta || !meta.id) return undefined;
+        let rows: Row[] = [];
+        let next: string | undefined = `/drives/${loc.driveId}/items/${meta.id}/versions?$select=id,lastModifiedBy,lastModifiedDateTime`;
+        for (let n = 0; next && n < 10; n++) {
+          const page: { value?: Row[]; '@odata.nextLink'?: string } = await graph.call('GET', next);
+          rows = rows.concat((page && page.value) || []);
+          next = page && page['@odata.nextLink'];
+        }
+        return { itemId: meta.id, rows };
+      })());
+  /** i번째 버전의 요청들(id → 내용 JSON) */
+  const requestsAt = (itemId: string, rows: Row[], i: number): Promise<{ [id: string]: string }> =>
+    (bodies[i] =
+      bodies[i] ||
+      graph
+        .call<unknown>(
+          'GET',
+          i === 0 ? `/drives/${loc.driveId}/items/${itemId}/content` : `/drives/${loc.driveId}/items/${itemId}/versions/${encodeURIComponent(rows[i].id)}/content`,
+          undefined,
+          undefined,
+          undefined,
+          true
+        )
+        .then((buf) => {
+          let body: unknown = buf;
+          if (buf instanceof ArrayBuffer) {
+            const text = new TextDecoder('utf-8').decode(buf).trim();
+            body = text ? JSON.parse(text) : undefined;
+          }
+          const out: { [id: string]: string } = {};
+          cleanRequests(isPlainObj(body) ? body.roleRequests : undefined).forEach((x) => (out[x.id] = JSON.stringify(x)));
+          return out;
+        }));
+  return async (r) => {
+    if (!r.byMail) return { state: 'unknown' };
+    try {
+      const key = JSON.stringify(cleanRequests([r])[0] || null);
+      const got = await rowsOf();
+      if (!got || !got.rows.length) return { state: 'unknown' };
+      const { itemId, rows } = got;
+      const same = async (i: number): Promise<boolean> => (await requestsAt(itemId, rows, i))[r.id] === key;
+      const depth = Math.min(rows.length, REQUEST_CHECK_DEPTH);
+      // 지금 내용과 같은 가장 최근 버전(읽은 뒤 누가 또 바꿨으면 더 앞일 수 있음)
+      let i = 0;
+      while (i < depth && !(await same(i))) i++;
+      if (i >= depth) return { state: 'unknown' };
+      // 같은 내용이 이어지는 가장 오래된 버전 = 그 내용이 생긴 버전
+      while (i + 1 < depth && (await same(i + 1))) i++;
+      // 더 볼 수 없는 끝까지 같으면(오래된 버전이 정리되었거나 너무 많이 바뀜) 누가 만들었는지 모른다
+      if (i + 1 >= rows.length || i + 1 >= depth) return { state: 'unknown' };
       const u = rows[i].lastModifiedBy && rows[i].lastModifiedBy!.user;
       const by = String((u && u.email) || '').trim().toLowerCase();
       const byId = String((u && u.id) || '').trim().toLowerCase();
       if (by && by === r.byMail) return { state: 'ok', by };
       if (byId && byId === (await userIdOf(graph, r.byMail))) return { state: 'ok', by: by || r.byMail };
       return { state: 'other', ...(by ? { by } : {}) };
+    } catch {
+      return { state: 'unknown' };
     }
-    return { state: 'unknown' };
-  } catch {
-    return { state: 'unknown' };
-  }
+  };
+}
+
+/** 요청 하나만 볼 때(requestAuthorChecker를 한 번 쓰고 버림) */
+export function requestAuthor(graph: Graph, data: Pick<IAppData, 'settingsLoc'>, r: IRoleRequest): Promise<RequestAuthor> {
+  return requestAuthorChecker(graph, data)(r);
 }

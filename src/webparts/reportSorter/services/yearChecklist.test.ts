@@ -24,7 +24,7 @@ import { NEW_VERSION_TEXT, REQUIRED_SCOPES } from './version';
 import { buildHandoverXml, handoverFacts, handoverFileName, handoverParts, IHandoverInput, IHandoverRole, orderedSteps, roleStatus, xmlText } from './handoverDoc';
 import { ORIGIN_STALE_DAYS, ORIGIN_STALE_VERSIONS, ROLE_RECORD_FILE } from './adminRecord';
 import { LEGACY_VERSIONS_ADMIN_STEPS, SAVED_DIR, SAVED_NAME, USER_VERSIONS_BUTTON } from './savedMsgs';
-import { REQUESTS_MANY, REQUESTS_MAX } from './roleGuard';
+import { GUARD_FIELDS_TEXT, GUARD_LINKS_TEXT, REQUESTS_MANY, REQUESTS_MAX } from './roleGuard';
 import { REMIND_NOTICE_SAVED } from './dutyRemind';
 import { PEOPLE_NARROWED, peopleSourceText } from '../components/AdminGraphRunner';
 import { MAX_AHEAD_DAYS } from './rooms';
@@ -894,7 +894,9 @@ describe('2.4.x 4회차 인수인계: 4회차에 바뀐 내용이 체크리스�
 
   it('권한 명단: 학교 자료 링크 보호·요청 한도·관리자 명단 요청 거절·오래된 기본 관리자 판', () => {
     const h = all('handover');
-    expect(h).toContain('학교 자료 링크(학생·선생님 통합 자료, 학적변동 엑셀)');
+    expect(h).toContain(GUARD_FIELDS_TEXT);
+    expect(h).toContain(GUARD_LINKS_TEXT);
+    expect(GUARD_LINKS_TEXT).toContain('학교 자료 링크(학생 통합 자료·선생님 통합 자료·학적변동 엑셀)');
     expect(h).not.toContain('학생 명단·시간표·수강 신청 파일');
     expect(h).toContain(`${REQUESTS_MAX}개`);
     expect(h).toContain(`${REQUESTS_MANY}개`);
@@ -906,13 +908,14 @@ describe('2.4.x 4회차 인수인계: 4회차에 바뀐 내용이 체크리스�
     expect(comp('AdminRoles.tsx')).toContain('기본 관리자 넘기기가 끝났습니다');
     expect(all('managers')).toContain('관리자 명단 바꾸기는 요청으로도 받지 않음');
     const f = facts();
-    expect(f).toContain('학교 자료 링크(학생·선생님 통합 자료, 학적변동 엑셀)');
+    expect(f).toContain(GUARD_FIELDS_TEXT);
     expect(f).toContain(`${ORIGIN_STALE_DAYS}일(약 4개월)`);
     expect(f).toContain('관리자 명단 바꾸기 요청은 받지 않음');
     expect(f).toContain('지금 기본 관리자도 관리자로 남음');
     const g = comp('AdminGuide.tsx');
     expect(g).toContain('{ORIGIN_STALE_DAYS}일(약 4개월)');
-    expect(g).toContain('학교 자료 링크도 이 파일로 보호됩니다');
+    expect(g).toContain('{GUARD_FIELDS_TEXT}도 이 파일로 보호됩니다');
+    expect(GUARD_FIELDS_TEXT).toContain('학교 자료와 당번표 링크');
   });
 
   it('파일 잠금: 넓은 그룹은 늘 빼고, 공유 링크가 남으면 정상이 아니며, 믿지 못할 기록은 보류', () => {

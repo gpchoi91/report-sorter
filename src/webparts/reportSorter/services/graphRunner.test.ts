@@ -502,7 +502,7 @@ describe('2.3.2 학생 명단 맞추기(학적변동)', () => {
     const fin = body.indexOf('} finally {');
     expect(fin).toBeGreaterThan(body.indexOf("'write row'"));
     expect(body.indexOf('Wb-Relock $rf $sh $lock')).toBeGreaterThan(fin);
-    expect(GRAPH_RUNBOOK_VERSION).toBe(20);
+    expect(GRAPH_RUNBOOK_VERSION).toBe(21);
     // 학번 칸: 텍스트(@) 서식이면 '를 붙이지 않는다(붙이면 '까지 글자로 남음). 줄을 넣은 뒤 그 칸 서식을 본다
     const ins = body.indexOf("/insert')");
     const fmt = body.indexOf("?$select=numberFormat");

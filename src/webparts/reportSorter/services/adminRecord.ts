@@ -51,12 +51,15 @@ export type IRoles = Pick<IAppSettings, 'admins' | 'classChangeManagers'> & {
  *  - homonyms: 같은 이름 연결표 줄('이름\u0001메일 소문자')
  *  - files: 학교 자료 파일 링크(반 편성·담임 명단이 든 학생 통합 자료, 선생님 통합 자료, 학적변동 엑셀). 담임 판정의 원본이라
  *    누가 자기 엑셀로 바꾸면 스스로 담임이 될 수 있다(R3F-1). 빈 글 = 링크 없음(기본 경로). 없으면(예전 보호값) 설정 파일 값 그대로
+ *  - dutyFiles: 지도 당번표 링크(지도 종류 → 링크, R4F-9). 실행기가 앱 권한으로 그 파일에 당번 시트를 쓰므로 함께 보호한다.
+ *    적힌 종류만 쓰고(빈 칸 = 기본 위치), 없으면(5회차 앞 보호값) 설정 파일 값 그대로
  */
 export interface IRoleGuard {
   features?: { [key: string]: GuardMode };
   depts?: { [dept: string]: string[] };
   homonyms?: string[];
   files?: { [kind in GuardFileKind]?: string };
+  dutyFiles?: { [kind: string]: string };
 }
 /** 보호하는 학교 자료 링크 종류(R3F-1) */
 export type GuardFileKind = 'roster' | 'schedule' | 'enroll';
@@ -323,6 +326,14 @@ function parseGuard(g: unknown): IRoleGuard | undefined {
       f[k] = typeof v === 'string' ? v.trim().slice(0, 2000) : '';
     });
     out.files = f;
+  }
+  if (isObj(g.dutyFiles)) {
+    const d: { [kind: string]: string } = {};
+    Object.keys(g.dutyFiles).forEach((k) => {
+      const v = (g.dutyFiles as Record<string, unknown>)[k];
+      if (safeKey(k) && typeof v === 'string' && v.trim()) d[k] = v.trim().slice(0, 2000);
+    });
+    out.dutyFiles = d;
   }
   return out;
 }
@@ -786,7 +797,7 @@ export async function readRoleRecord(graph: Graph, loc: IStoreLocation, origin: 
     }
   } catch (e) {
     // 판 목록을 못 읽었는데 지금 판 하나만 보면 다른 관리자가 모두 빠진 명단이 굳을 수 있다(R1F-2): 읽기 실패로 본다
-    return { kind: 'error', why: `권한 명단의 판 기록을 읽지 못했습니다. ${friendlyError(e)}` };
+    return { kind: 'error', why: `권한 명단의 버전 기록을 읽지 못했습니다. ${friendlyError(e)}` };
   }
   // 판 기록이 정말 없으면(라이브러리 판 관리 꺼짐) 지금 판 하나만 본다.
   // Graph는 판 기록이 꺼져도 지금 판 하나를 돌려줄 수 있다: 판이 하나뿐이면 라이브러리 설정도 본다(R3F-12)

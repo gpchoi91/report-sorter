@@ -885,6 +885,8 @@ export const PEOPLE_NARROWED = '지금 권한 명단 파일에도 있는 분만'
 export function peopleSourceText(people: string): { text: string; detail?: string } {
   if (!people) return { text: '' };
   if (people === 'record') return { text: '관리자·담당자 명단: 권한 명단 사용' };
+  // 실행기 v21: 권한 명단 파일이 없으면 앱처럼 기본 관리자만 믿는다(R4F-10)
+  if (/^default admin only/i.test(people)) return { text: "관리자·담당자 명단: 기본 관리자만(권한 명단 파일이 없음. 담당자·권한에서 '명단 옮기기 확인')" };
   // 실행기 v20: 믿을 판이 없거나 읽기 오류면 저장한 명단을 지금 권한 명단에 있는 분으로 좁히고 ' narrowed to the current role list'를 붙인다(R3C-8)
   const narrowRe = / ?narrowed to the current role list\s*$/i;
   const narrowed = narrowRe.test(people);

@@ -90,12 +90,19 @@ describe('인수인계 요청(R3F-4·R3C-7·R3U-5)', () => {
     expect(mails(out).sort()).toEqual(['a@x', 'c@x', 'w@x']);
   });
 
-  it('요청한 분 표시: 판 기록으로 확인 / 다른 분 / 확인 못 함', () => {
+  it('요청한 분 표시: 고친 사람 기록과 같음 / 다른 분 / 확인 못 함 / 확인 전(R4F-4·R4U-1)', () => {
     const r = { by: '담당', byMail: 'd@x' };
-    expect(requestWhoText(r, { state: 'ok', by: 'd@x' })).toEqual({ text: expect.stringMatching(/판 기록으로 확인함/), warn: false });
-    expect(requestWhoText(r, { state: 'other', by: 'x@x' })).toEqual({ text: expect.stringMatching(/x@x.*반영하지 마세요/), warn: true });
-    expect(requestWhoText(r, { state: 'unknown' }).warn).toBe(true);
-    expect(requestWhoText(r).text).toMatch(/확인 중/);
+    const ok = requestWhoText(r, { state: 'ok', by: 'd@x' });
+    expect(ok).toMatchObject({ warn: false, ready: true });
+    expect(ok.text).toMatch(/고친 사람 기록으로도 이분/);
+    expect(ok.text).not.toMatch(/확인함/);
+    expect(ok.title).toMatch(/틀릴 수 있습니다/);
+    expect(requestWhoText(r, { state: 'other', by: 'x@x' })).toMatchObject({ text: expect.stringMatching(/x@x.*반영하지 마세요/), warn: true, ready: true });
+    expect(requestWhoText(r, { state: 'unknown' })).toMatchObject({ warn: true, ready: true });
+    expect(requestWhoText(r, { state: 'unknown' }).text).toMatch(/직접 물어본 뒤/);
+    // 확인 전에는 반영 단추가 꺼진다(ready false). 확인이 끝났는데 결과가 없으면 '확인 중'에 머물지 않는다
+    expect(requestWhoText(r)).toMatchObject({ ready: false, text: expect.stringMatching(/확인 중/) });
+    expect(requestWhoText(r, undefined, false)).toMatchObject({ ready: false, text: expect.stringMatching(/아직 확인하지 않음/) });
   });
 
   it('담당자 바꾸기 창을 다시 열면 내가 남긴 요청이 기다리고 있다고 알린다(그 칸 요청만)', () => {
@@ -123,7 +130,8 @@ describe('보호값을 이름으로 보이기(R3F-5·R3U-8)', () => {
     const lines = guardSummary(s).join('\n');
     expect(lines).toMatch(/과학\(a, b\)/);
     expect(lines).toMatch(/김가 → k1@x/);
-    expect(lines).toMatch(/학생 통합 자료 https:\/\/s\/roster\.xlsx/);
+    expect(lines).toMatch(/학생 통합 자료 roster\.xlsx/);
+    expect(lines).toMatch(/당번표 링크: 없음\(기본 위치\)/);
     expect(lines).toMatch(/선생님 통합 자료 \(링크 없음: 기본 위치\)/);
   });
 
@@ -206,7 +214,7 @@ describe('화면 글(R3U-10)', () => {
 describe('실행기(R3F-2·R3C-8·R3C-13)', () => {
   it(`v${GRAPH_RUNBOOK_VERSION}: 다른 메일(byAlt)도 고친 분으로 받고, 믿을 판이 없거나 읽기 오류면 화면에 저장한 명단을 지금 권한 명단과 겹치는 분으로 좁힌다`, () => {
     const s = graphRunbookScript();
-    expect(GRAPH_RUNBOOK_VERSION).toBe(20);
+    expect(GRAPH_RUNBOOK_VERSION).toBe(21);
     expect(s).toContain('$rec.byAlt');
     expect(s).toContain('function Role-Latest');
     expect(s).toContain('function Narrow-To');

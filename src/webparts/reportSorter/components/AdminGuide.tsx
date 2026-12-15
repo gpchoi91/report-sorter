@@ -11,6 +11,7 @@ import { BACKUP_FOLDER } from '../services/processor';
 import { HOMONYM_GUIDE } from '../services/names';
 import { GRAPH_RUNBOOK_VERSION } from '../services/graphRunbook';
 import { ORIGIN_STALE_DAYS, ROLE_RECORD_FILE } from '../services/adminRecord';
+import { GUARD_FIELDS_TEXT } from '../services/roleGuard';
 import { GRANT_FILE } from '../services/classFileLock';
 import { PHOTO_FOLDER } from '../services/studentPhotos';
 
@@ -131,10 +132,10 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
           </li>
           <li>
             관리자·담당자 명단은 같은 폴더의 &apos;{ROLE_RECORD_FILE}&apos;에 따로 저장됩니다. &apos;편의 기능 설정.json&apos;에 남은 명단은 사본일 뿐 권한을 주지 않습니다. 앱은 기본 관리자(config.ts의 feedbackEmail, 지금{' '}
-            {config.feedbackEmail || '없음'})가 저장한 판부터 시작해 이미 믿은 관리자가 저장한 판만 믿습니다. 담당자는 이 파일을 고칠 수 없어, 자기 명단을 넘기면 &apos;인수인계 요청&apos;으로 남고 관리자가
-            담당자·권한 맨 위에서 &apos;반영&apos;합니다(관리자 명단 바꾸기는 요청으로 받지 않음). 기능 공개 범위·부서 인원·같은 이름 연결·학교 자료 링크도 이 파일로 보호됩니다(&apos;지금 값으로 보호 시작&apos;, 보호할 칸이 새로 생긴 판을 올린 뒤에는 한 번 더 누름). 그래서 이 파일을 지우거나 이름·자리를 바꾸지 말고, 앱
+            {config.feedbackEmail || '없음'})가 저장한 버전부터 시작해 이미 믿은 관리자가 저장한 버전만 믿습니다. 담당자는 이 파일을 고칠 수 없어, 자기 명단을 넘기면 &apos;인수인계 요청&apos;으로 남고 관리자가
+            담당자·권한 맨 위에서 &apos;반영&apos;합니다(관리자 명단 바꾸기는 요청으로 받지 않음). {GUARD_FIELDS_TEXT}도 이 파일로 보호됩니다(&apos;지금 값으로 보호 시작&apos;, 보호할 칸이 새로 생긴 버전을 올린 뒤에는 한 번 더 누름). 그래서 이 파일을 지우거나 이름·자리를 바꾸지 말고, 앱
             설정 문서 라이브러리의 버전 관리를 끄지 않습니다. 파일이 없거나 믿을 수 없으면 기본 관리자만 관리자가 되고, 기본 관리자가 담당자·권한에서 명단을 다시 저장합니다. 기본 관리자를 넘길 때는 ① 지금 기본 관리자가
-            &apos;다음 기본 관리자 정하기&apos; ② 새 분이 &apos;기본 관리자 인수 확인&apos; ③ 소스를 고쳐 다시 배포하고 실행기 자동 작업을 다시 저장하는 순서를 지킵니다. 기본 관리자는 적어도 {ORIGIN_STALE_DAYS}일(약 4개월)마다, 늦어도 새 학년도 준비 때
+            &apos;다음 기본 관리자 정하기&apos; ② 새 분이 &apos;기본 관리자 인수 확인&apos; ③ 소스를 고쳐 다시 배포하고 실행기 자동 작업을 다시 저장 ④ 새 기본 관리자가 &apos;명단 다시 저장&apos;하는 순서를 지킵니다. 기본 관리자는 적어도 {ORIGIN_STALE_DAYS}일(약 4개월)마다, 늦어도 새 학년도 준비 때
             담당자·권한에서 명단을 한 번 다시 저장합니다(오래되면 &apos;명단 다시 저장&apos; 단추가 보임).
           </li>
           <li>

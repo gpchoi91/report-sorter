@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner } from '@fluentui/react';
+import { Checkbox, DefaultButton, Dialog, DialogFooter, DialogType, MessageBar, MessageBarType, PrimaryButton, Spinner } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import {
   IAppConfig,
@@ -7,9 +7,12 @@ import {
   IAppSettings,
   IPerson,
   GUARD_FIELDS_TEXT,
+  GUARD_LINKS_TEXT,
   IRoleRequest,
   RequestAuthor,
   adoptRoles,
+  adoptableGuard,
+  applyGuard,
   approveRoleRequest,
   discardFileRoles,
   dropRoleRequest,
@@ -17,7 +20,7 @@ import {
   guardSummary,
   migrationSources,
   onRoleNote,
-  requestAuthor,
+  requestAuthorChecker,
   requestResult,
   resaveRoles,
   roleActions,
@@ -91,12 +94,13 @@ function RoleListView(p: { roles: IRoles; settings: IAppSettings; doubt?: string
 /** 인수인계 요청을 반영하면 명단이 어떻게 되는지(반영과 같은 계산, R3C-7) */
 const afterRequest = (roles: IRoles, r: IRoleRequest): IRoles => setAt(roles, r.path, requestResult(roles, r));
 
-/** 인수인계 요청 한 줄(R2F-7). 요청한 분은 설정 파일 판 기록으로 확인한 결과를 함께 보인다(R3F-4) */
+/** 인수인계 요청 한 줄(R2F-7). 요청한 분은 설정 파일 버전 기록의 '고친 사람'과 견준 결과를 함께 보인다(R3F-4·R4F-4). 견주기가 끝나기 전에는 반영을 끈다(R4U-1) */
 function RequestRow(p: {
   r: IRoleRequest;
   roles: IRoles;
   settings: IAppSettings;
   author?: RequestAuthor;
+  checking: boolean;
   busy: boolean;
   onApprove: () => void;
   onDrop: () => void;
@@ -105,10 +109,13 @@ function RequestRow(p: {
   const next = afterRequest(p.roles, p.r);
   const gl = roleGainLose(p.roles, next, p.settings);
   const inList = now.some((x) => (x.email || '').trim().toLowerCase() === (p.r.byMail || '').toLowerCase());
-  const who = requestWhoText(p.r, p.author);
+  const who = requestWhoText(p.r, p.author, p.checking);
   return (
     <li style={{ marginBottom: 6 }}>
-      <b>{roleName(p.r.path, p.settings)}</b> — 요청한 분: <span className={who.warn ? styles.trWarnText : undefined}>{who.text}</span>
+      <b>{roleName(p.r.path, p.settings)}</b> — 요청한 분:{' '}
+      <span className={who.warn ? styles.trWarnText : undefined} title={who.title}>
+        {who.text}
+      </span>
       {p.r.at ? ` (${p.r.at.slice(0, 10)})` : ''}
       {!inList && <span className={styles.trWarnText}> ⚠ 요청한 분이 지금 이 명단에 없습니다. 확인해 주세요.</span>}
       <div className={styles.muted}>
@@ -116,22 +123,40 @@ function RequestRow(p: {
         {gl.gain.length ? ` / 새로 들어옴: ${gl.gain.join(', ')}` : ''}
         {gl.lose.length ? ` / 빠짐: ${gl.lose.join(', ')}` : ''}
       </div>
-      <DefaultButton text="반영" disabled={p.busy || (!!p.author && p.author.state === 'other')} onClick={p.onApprove} />{' '}
+      <DefaultButton text="반영" disabled={p.busy || !who.ready || (!!p.author && p.author.state === 'other')} onClick={p.onApprove} />{' '}
       <DefaultButton text="반영하지 않고 지우기" disabled={p.busy} onClick={p.onDrop} />
     </li>
   );
 }
 
-/** 보호하는 칸의 값과, 견줄 값(기본 관리자가 마지막으로 저장한 설정 파일 판)보다 넓거나 다른 칸(R3F-5) */
-function GuardValues(p: { settings: IAppSettings; refGuard?: IRoleGuard; refLabel?: string; loading: boolean }): React.ReactElement {
+/**
+ * 보호하는 칸의 값과, 견줄 값(기본 관리자가 마지막으로 저장한 설정 파일 버전)보다 넓거나 다른 칸(R3F-5).
+ * onlyLinks: 이미 보호 중인 학교에 링크 칸만 새로 보호할 때(나머지는 접어 둠, R4U-10). dropped: 받지 않은 값(R4F-1)
+ */
+function GuardValues(p: { settings: IAppSettings; refGuard?: IRoleGuard; refLabel?: string; loading: boolean; onlyLinks?: boolean; dropped?: string[] }): React.ReactElement {
   const diff = p.refGuard ? guardDiffLines(p.settings, p.refGuard, featureLabel) : [];
+  const lines = guardSummary(p.settings, featureLabel);
+  const links = lines.slice(-2);
   return (
     <>
       <ul style={{ margin: '4px 0', paddingLeft: 20 }}>
-        {guardSummary(p.settings, featureLabel).map((l) => (
+        {(p.onlyLinks ? links : lines).map((l) => (
           <li key={l}>{l}</li>
         ))}
       </ul>
+      {p.onlyLinks && (
+        <details className={styles.muted}>
+          <summary>이미 보호 중인 값</summary>
+          <ul style={{ margin: '4px 0', paddingLeft: 20 }}>
+            {lines.slice(0, -2).map((l) => (
+              <li key={l}>{l}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {p.dropped && p.dropped.length > 0 && (
+        <div className={styles.trWarnText}>⚠ 권한 명단 파일에 적혀 있었지만 받지 않은 값(지금 설정보다 넓거나 확인된 링크와 다름): {p.dropped.join(' / ')}</div>
+      )}
       {p.loading && <Spinner label="기본 관리자가 저장한 값과 견주는 중…" />}
       {!p.loading && !p.refGuard && <div className={styles.muted}>견줄 기본 관리자 저장본이 없어 다른 값을 표시하지 못했습니다. 위 값을 한 줄씩 확인해 주세요.</div>}
       {diff.length > 0 && (
@@ -159,6 +184,10 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
   const [pickSucc, setPickSucc] = React.useState(false);
   const [sources, setSources] = React.useState<{ label: string; roles: IRoles; guard?: IRoleGuard }[] | undefined>();
   const [authors, setAuthors] = React.useState<{ [id: string]: RequestAuthor }>({});
+  const [checking, setChecking] = React.useState(false);
+  /** 다음 기본 관리자 지정 지우기 창(R4U-22: 관리자에서도 뺄지는 같은 창의 체크 칸) */
+  const [clearAsk, setClearAsk] = React.useState(false);
+  const [clearDrop, setClearDrop] = React.useState(false);
   const [ask, askEl] = useConfirm();
   const st = roleStatus();
   const act = roleActions(props.data.me);
@@ -168,14 +197,21 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
   React.useEffect(() => {
     if (!reqKey) return;
     let live = true;
-    // 요청한 분을 설정 파일 판 기록으로 확인한다(처음 10건, 하나씩)
+    // 요청한 분을 설정 파일 버전 기록과 견준다: 모든 요청을 하나씩, 버전 목록·내용은 한 번만 읽어 나눠 쓴다(R4C-4·R4U-1).
+    // 확인이 끝나기 전에는 그 요청의 반영 단추가 꺼져 있다. 실패는 '확인하지 못함'(unknown)으로 끝난다
+    const check = requestAuthorChecker(props.graph, props.data);
+    setChecking(true);
+    const done = (): void => {
+      if (live) setChecking(false);
+    };
     (async () => {
-      for (const r of st.requests.slice(0, 10)) {
-        if (!live || authors[r.id]) continue;
-        const a = await requestAuthor(props.graph, props.data, r);
+      for (const r of st.requests) {
+        if (!live) return;
+        if (authors[r.id]) continue;
+        const a = await check(r);
         if (live) setAuthors((m) => ({ ...m, [r.id]: a }));
       }
-    })().catch(() => undefined);
+    })().then(done, done);
     return () => {
       live = false;
     };
@@ -220,19 +256,28 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
         )
       : undefined;
   const ref = sources ? sources.filter((x) => !!x.guard)[0] : undefined;
-  /** 옮기기 확인 글: 명단 + 함께 보호를 시작할 값(이름까지)과 견줄 값보다 넓은 칸(R3F-5) */
-  const adopt = async (roles: IRoles, what: string, guard?: IRoleGuard): Promise<void> => {
+  const trusted = (sources || []).filter((x) => !!x.guard).map((x) => x.guard!);
+  /**
+   * 함께 보호를 시작할 값(R3F-5·R4F-1): 지금 설정 값. 믿지 못한 권한 명단 파일 내용으로 다시 만들 때는 그 파일 보호값 가운데
+   * 설정보다 좁은 값·확인된 링크와 같은 링크만 받는다(adoptRoles와 같은 계산). shown = 그 값을 끼운 설정(화면 표시용)
+   */
+  const guardFor = (fileGuard?: IRoleGuard): { shown: IAppSettings; dropped: string[] } => {
+    const a = adoptableGuard(props.data.settings, fileGuard, trusted, featureLabel);
+    return { shown: fileGuard ? applyGuard(props.data.settings, a.guard) : props.data.settings, dropped: a.dropped };
+  };
+  /** 옮기기 확인 글: 명단 + 위에 보인 보호값으로 시작한다는 말과 견줄 값보다 넓은 칸·받지 않은 값만(R4U-10 ③: 값은 화면에 이미 보임) */
+  const adopt = async (roles: IRoles, what: string, fileGuard?: IRoleGuard): Promise<void> => {
     const doubt = doubtOf(roles) || [];
-    const vals = guard ? ['권한 명단 파일에 함께 적혀 있던 보호값으로 시작합니다.'] : guardSummary(props.data.settings, featureLabel);
-    const diff = !guard && ref && ref.guard ? guardDiffLines(props.data.settings, ref.guard, featureLabel) : [];
+    const g = guardFor(fileGuard);
+    const diff = ref && ref.guard ? guardDiffLines(g.shown, ref.guard, featureLabel) : [];
     const ok = await ask(
       [
         what,
         doubt.length ? `확인 필요로 표시된 이름이 ${doubt.length}개 있습니다. 모르는 분이면 옮긴 뒤 바로 빼 주세요.` : '',
         '옮긴 뒤에는 이 명단에 든 관리자·담당자만 권한이 있고, 설정 파일에 적힌 명단은 믿지 않습니다.',
-        `${GUARD_FIELDS_TEXT}도 이 값으로 보호를 시작합니다:`,
-        ...vals.map((l) => `• ${l}`),
-        ...(diff.length ? [`⚠ ${ref!.label}과 다른 값(누가 바꿨는지 확인되지 않음). 모르는 값이면 옮기지 말고 그 설정부터 고쳐 주세요:`, ...diff.map((l) => `• ${l}`)] : [])
+        `${GUARD_FIELDS_TEXT}도 위에 보이는 값으로 보호를 시작합니다.`,
+        ...(diff.length ? [`⚠ ${ref!.label}과 다른 값(누가 바꿨는지 확인되지 않음). 모르는 값이면 옮기지 말고 그 설정부터 고쳐 주세요:`, ...diff.map((l) => `• ${l}`)] : []),
+        ...(g.dropped.length ? ['권한 명단 파일에 적혀 있었지만 받지 않는 값:', ...g.dropped.map((l) => `• ${l}`)] : [])
       ]
         .filter(Boolean)
         .join('\n'),
@@ -240,15 +285,17 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
       { cancelText: '옮기지 않기' }
     );
     if (!ok) return;
-    await run(() => adoptRoles(props.graph, props.data, roles, by, guard ? { guard } : {}), '관리자·담당자 명단을 권한 명단으로 옮겼습니다');
+    await run(() => adoptRoles(props.graph, props.data, roles, by, fileGuard ? { fileGuard, trusted } : {}), '관리자·담당자 명단을 권한 명단으로 옮겼습니다');
   };
   const body: React.ReactNode[] = [];
+  let clearRun: ((drop: boolean) => Promise<void>) | undefined;
+  let clearInfo: { name: string; email: string; done: boolean } | undefined;
   if (st.kind === 'absent' || st.kind === 'untrusted') {
     const why =
       st.kind === 'untrusted'
-        ? '권한 명단 파일에 기본 관리자가 저장한 판이 없어(관리자가 아닌 분이 새로 만들었거나 기본 관리자 계정이 바뀜) 이 파일은 믿지 않습니다.'
+        ? '권한 명단 파일에 기본 관리자가 저장한 버전이 없어(관리자가 아닌 분이 새로 만들었거나 기본 관리자 계정이 바뀜) 이 파일은 믿지 않습니다.'
         : st.since
-          ? "권한 명단 파일이 없어졌습니다(지워졌거나 이름·위치가 바뀜). 지워졌으면 새로 만들기 전에 SharePoint 사이트 휴지통에서 '권한 명단.json'을 복원해 주세요(판 기록이 함께 돌아와 명단이 그대로 이어집니다)."
+          ? "권한 명단 파일이 없어졌습니다(지워졌거나 이름·위치가 바뀜). 지워졌으면 새로 만들기 전에 SharePoint 사이트 휴지통에서 '권한 명단.json'을 복원해 주세요(버전 기록이 함께 돌아와 명단이 그대로 이어집니다)."
           : '관리자·담당자 명단 보호를 아직 시작하지 않았습니다.';
     body.push(
       <MessageBar key="state" messageBarType={MessageBarType.warning} isMultiline>
@@ -266,10 +313,14 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
             <div className={styles.muted}>
               {sources.length
                 ? `⚠ 표시는 확인된 명단(${sources.map((x) => x.label).join(', ')})에 없던 이름입니다. 모르는 분이면 옮긴 뒤 바로 빼 주세요.`
-                : '견줄 확인된 명단(기본 관리자가 저장한 설정 파일 판, 이 기기의 기억)이 없어 이름마다 표시하지 못했습니다. 모든 이름을 한 분씩 확인해 주세요.'}
+                : '견줄 확인된 명단(기본 관리자가 저장한 설정 파일 버전, 이 기기의 기억)이 없어 이름마다 표시하지 못했습니다. 모든 이름을 한 분씩 확인해 주세요.'}
             </div>
           )}
           <RoleListView roles={st.fileRoles} settings={props.data.settings} doubt={fileDoubt} />
+          <div style={{ margin: '6px 0' }}>
+            <b>함께 보호를 시작할 값</b>({GUARD_FIELDS_TEXT})
+            <GuardValues settings={props.data.settings} refGuard={ref && ref.guard} refLabel={ref && ref.label} loading={!sources} />
+          </div>
           <PrimaryButton text="명단 옮기기 확인" disabled={busy || !sources} onClick={() => adopt(st.fileRoles, '설정 파일에 적힌 관리자·담당자 명단을 권한 명단으로 옮길까요?')} />
         </div>
       );
@@ -283,6 +334,7 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
         );
       const latest = st.latest;
       if (latest) {
+        const lg = guardFor(latest.guard);
         const succMail = latest.successor ? String(latest.successor.email || '').toLowerCase() : '';
         const named = !!succMail && st.origin.some((o) => String(o.email || '').toLowerCase() === succMail);
         body.push(
@@ -292,6 +344,12 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
               ? '(이전 기본 관리자가 선생님을 다음 기본 관리자로 정해 둔 명단입니다. 그 뒤 누가 고쳤는지는 확인하지 못했으니 이름을 꼭 확인해 주세요)'
               : '(누가 고쳤는지 확인하지 못한 내용입니다. 이름을 꼭 확인해 주세요)'}
             <RoleListView roles={latest.roles} settings={props.data.settings} doubt={doubtOf(latest.roles)} />
+            {latest.guard && (
+              <div style={{ margin: '6px 0' }}>
+                <b>이 내용으로 다시 만들 때 보호를 시작할 값</b>(파일에 적힌 값 가운데 지금 설정보다 좁은 값과 확인된 링크만 받습니다)
+                <GuardValues settings={lg.shown} refGuard={ref && ref.guard} refLabel={ref && ref.label} loading={!sources} dropped={lg.dropped} />
+              </div>
+            )}
             <DefaultButton
               text="이 내용으로 다시 만들기"
               disabled={busy || !sources}
@@ -316,7 +374,7 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
           isMultiline
           actions={<DefaultButton text="명단 다시 저장" disabled={busy} onClick={() => run(() => resaveRoles(props.graph, props.data), '권한 명단을 다시 저장했습니다')} />}
         >
-          기본 관리자가 권한 명단을 저장한 지 오래되었거나 그 뒤로 저장이 많이 쌓였습니다. 라이브러리 판 수 제한·판 기록 정리로 그 판이 지워지면 다른 기기·편의 기능 API·실행기에서 모든 관리자·담당자 권한이 멈출 수 있습니다. 아래 명단이 맞으면 &apos;명단 다시 저장&apos;을 눌러 주세요(학기마다 한 번).
+          권한 명단을 기본 관리자가 저장한 지 오래되었습니다. 오래된 저장 기록이 지워지면 다른 관리자·담당자 권한이 멈출 수 있습니다. 아래 명단이 맞으면 &apos;명단 다시 저장&apos;을 눌러 주세요(학기마다 한 번).
         </MessageBar>
       );
     if (st.tampered && act.resave)
@@ -333,7 +391,7 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
     if (st.versioningOff && act.approve)
       body.push(
         <MessageBar key="ver" messageBarType={MessageBarType.warning} isMultiline>
-          앱 설정 폴더가 있는 문서 라이브러리의 판(버전) 기록이 꺼져 있어, 지금은 기본 관리자({origin})만 관리자·담당자 명단을 바꿀 수 있습니다. 사이트 소유자가 라이브러리 설정 › 버전 관리 설정에서 &apos;주 버전 만들기&apos;를 켜 주세요.
+          앱 설정 폴더가 있는 문서 라이브러리의 버전 기록이 꺼져 있어, 지금은 기본 관리자({origin})만 관리자·담당자 명단을 바꿀 수 있습니다. 사이트 소유자가 라이브러리 설정 › 버전 관리 설정에서 &apos;주 버전 만들기&apos;를 켜 주세요.
         </MessageBar>
       );
     if (act.takeOver)
@@ -351,9 +409,14 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
       body.push(
         <div key="req" style={{ margin: '8px 0' }}>
           <MessageBar messageBarType={st.requestsMany ? MessageBarType.warning : MessageBarType.info} isMultiline>
-            담당자 인수인계 요청이 {st.requests.length}건 있습니다. 담당자는 권한 명단 파일을 고칠 수 없어(지우거나 누가 고쳤는지 속이지 못하게) 요청으로 남깁니다. 요청은 누구나 고칠 수 있는 설정 파일에 있어, 앱이 설정 파일 판 기록으로 요청한 분을 확인해 함께 보입니다. 요청한 분과 바뀌는 이름을 확인한 뒤 반영해 주세요.
+            담당자 인수인계 요청이 {st.requests.length}건 있습니다. 요청한 분과 바뀌는 이름을 보고, 요청한 분께 한 번 확인한 뒤 반영해 주세요.
             {st.requestsMany ? ' 요청이 많아 더 쌓이면 오래된 요청부터 지워집니다. 먼저 처리해 주세요.' : ''}
           </MessageBar>
+          <details className={styles.muted}>
+            <summary>왜 요청으로 남나요?</summary>
+            담당자는 권한 명단 파일을 고칠 수 없어(지우거나 누가 고쳤는지 속이지 못하게) 요청으로 남깁니다. 요청은 누구나 고칠 수 있는 설정 파일에 있어,
+            앱이 설정 파일 버전 기록의 &apos;고친 사람&apos;과 견준 결과를 함께 보입니다. 이 기록도 꾸밀 수 있어 틀릴 수 있습니다.
+          </details>
           <ul style={{ margin: '4px 0', paddingLeft: 20 }}>
             {st.requests.map((r) => (
               <RequestRow
@@ -362,10 +425,19 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
                 roles={st.roles}
                 settings={props.data.settings}
                 author={authors[r.id]}
+                checking={checking}
                 busy={busy}
                 onApprove={async () => {
                   const gl = roleGainLose(st.roles, afterRequest(st.roles, r), props.data.settings);
-                  const text = `${roleName(r.path, props.data.settings)} 명단을 요청대로 바꿀까요?\n• 새로 권한을 얻는 분: ${gl.gain.join(', ') || '없음'}\n• 권한이 빠지는 분: ${gl.lose.join(', ') || '없음'}`;
+                  const a = authors[r.id];
+                  const text = [
+                    `${roleName(r.path, props.data.settings)} 명단을 요청대로 바꿀까요?`,
+                    `• 새로 권한을 얻는 분: ${gl.gain.join(', ') || '없음'}`,
+                    `• 권한이 빠지는 분: ${gl.lose.join(', ') || '없음'}`,
+                    a && a.state === 'ok'
+                      ? `고친 사람 기록으로는 ${r.by || r.byMail} 선생님이 남긴 요청이지만 틀릴 수 있습니다. 요청한 분께 확인하셨을 때 반영해 주세요.`
+                      : `⚠ 누가 남긴 요청인지 확인하지 못했습니다. ${r.by || r.byMail} 선생님께 직접 확인하셨을 때만 반영해 주세요.`
+                  ].join('\n');
                   if (!(await ask(text, '이대로 반영', { cancelText: '그대로 두기' }))) return;
                   await run(() => approveRoleRequest(props.graph, props.data, r.id, by), '인수인계 요청을 반영했습니다');
                 }}
@@ -382,9 +454,9 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
       body.push(
         <div key="guard" style={{ margin: '8px 0' }}>
           <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-            {st.guarded ? '학교 자료 링크(학생·선생님 통합 자료, 학적변동 엑셀)' : GUARD_FIELDS_TEXT}는 아직 누구나 고칠 수 있는 설정 파일 값을 그대로 씁니다. 아래 값이 맞으면 &apos;지금 값으로 보호 시작&apos;을 눌러 주세요. 그 뒤로는 관리자가 앱에서 바꾼 값만 쓰고, 설정 파일을 직접 고쳐 넓히거나 바꾼 값은 무시합니다.
+            {st.guarded ? GUARD_LINKS_TEXT : GUARD_FIELDS_TEXT}는 아직 누구나 고칠 수 있는 설정 파일 값을 그대로 씁니다. 아래 값이 맞으면 &apos;지금 값으로 보호 시작&apos;을 눌러 주세요. 그 뒤로는 관리자가 앱에서 바꾼 값만 쓰고, 설정 파일을 직접 고쳐 넓히거나 바꾼 값은 무시합니다.
           </MessageBar>
-          <GuardValues settings={props.data.settings} refGuard={ref && ref.guard} refLabel={ref && ref.label} loading={!sources} />
+          <GuardValues settings={props.data.settings} refGuard={ref && ref.guard} refLabel={ref && ref.label} loading={!sources} onlyLinks={st.guarded} />
           <DefaultButton text="지금 값으로 보호 시작" disabled={busy} onClick={() => run(() => startGuard(props.graph, props.data), `${GUARD_FIELDS_TEXT} 보호를 시작했습니다`)} />
         </div>
       );
@@ -393,35 +465,33 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
       const succMail = succ ? String(succ.email || '').toLowerCase() : '';
       // 앱 구성의 기본 관리자를 이미 이 계정으로 바꿔 배포함(넘기기 끝)
       const done = !!succMail && st.origin.some((o) => String(o.email || '').toLowerCase() === succMail);
-      const clear = async (): Promise<void> => {
+      const clear = (): void => {
+        setClearDrop(false);
+        setClearAsk(true);
+      };
+      clearRun = async (drop: boolean): Promise<void> => {
+        setClearAsk(false);
         if (!succ) return;
-        if (!(await ask(`다음 기본 관리자 지정(${succ.name})을 지울까요?`, '지정 지우기', { cancelText: '그대로 두기' }))) return;
-        // 지정할 때 관리자 명단에도 넣었으니 뺄지 따로 묻는다(R3F-14)
-        const drop = done
-          ? false
-          : await ask(
-              `${succ.name}(${succ.email})은(는) 지정할 때 관리자 명단에도 들어갔습니다. 관리자에서도 뺄까요?\n잘못 고른 분이면 빼 주세요. 관리자로 계속 둘 분이면 그대로 두세요.`,
-              '관리자에서도 빼기',
-              { cancelText: '관리자로 두기' }
-            );
         await run(
-          () => setSuccessor(props.graph, props.data, undefined, { dropAdmin: drop }),
-          drop ? '다음 기본 관리자 지정을 지우고 관리자 명단에서도 뺐습니다' : '다음 기본 관리자 지정을 지웠습니다(관리자 명단에는 남아 있습니다)'
+          () => setSuccessor(props.graph, props.data, undefined, { dropAdmin: !done && drop }),
+          done ? '넘기기 기록을 지웠습니다' : drop ? '다음 기본 관리자 지정을 지우고 관리자 명단에서도 뺐습니다' : '다음 기본 관리자 지정을 지웠습니다(관리자 명단에는 남아 있습니다)'
         );
       };
+      clearInfo = succ ? { name: succ.name, email: succ.email || '', done } : undefined;
       body.push(
         <div key="succ" style={{ margin: '8px 0' }} className={styles.muted}>
           {succ && done ? (
             <>
-              기본 관리자 넘기기가 끝났습니다(지금 기본 관리자: {succ.name}). 아래 명단이 맞는지 보고, 앞 기본 관리자가 관리자로 더 필요 없으면 관리자 명단에서 빼 주세요.{' '}
-              <DefaultButton text="지정 지우기" disabled={busy} onClick={clear} />
+              기본 관리자 넘기기가 끝났습니다(지금 기본 관리자: {succ.name}). 아래 명단이 맞으면 &apos;명단 다시 저장&apos;을 눌러 주세요. 앞 기본 관리자가 관리자로 더 필요 없으면 관리자 명단에서 빼 주세요.{' '}
+              <PrimaryButton text="명단 다시 저장" disabled={busy} onClick={() => run(() => resaveRoles(props.graph, props.data), '권한 명단을 다시 저장했습니다')} />{' '}
+              <DefaultButton text="넘기기 기록 지우기" disabled={busy} onClick={clear} />
             </>
           ) : succ ? (
             <>
               다음 기본 관리자: <b>{succ.name}</b>({succ.email}) —{' '}
               {st.successorSaved
                 ? "인수 확인을 마쳤습니다. 이제 개발 담당에게 기본 관리자를 이 계정으로 바꿔 다시 배포해 달라고 해 주세요. 배포 뒤 새 기본 관리자가 담당자·권한 맨 위에서 명단을 확인하고 '명단 다시 저장'을 누릅니다."
-                : "아직 인수 확인 전입니다(지정한 뒤에 그분이 저장한 판이 없음). 그분이 앱에서 '기본 관리자 인수 확인'을 누른 뒤에 개발 담당에게 배포를 부탁해 주세요."}{' '}
+                : "아직 인수 확인 전입니다(지정한 뒤에 그분이 저장한 기록이 없음). 그분이 앱에서 '기본 관리자 인수 확인'을 누른 뒤에 개발 담당에게 배포를 부탁해 주세요."}{' '}
               <DefaultButton text="지정 지우기" disabled={busy} onClick={clear} />
             </>
           ) : (
@@ -502,6 +572,34 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
           }}
           onDismiss={() => setPickSucc(false)}
         />
+      )}
+      {clearAsk && clearInfo && clearRun && (
+        <Dialog
+          hidden={false}
+          onDismiss={() => setClearAsk(false)}
+          dialogContentProps={{ type: DialogType.normal, title: clearInfo.done ? '넘기기 기록 지우기' : '다음 기본 관리자 지정 지우기' }}
+          modalProps={{ isBlocking: true }}
+        >
+          {clearInfo.done ? (
+            <div>넘기기가 끝나 지워도 권한은 달라지지 않습니다. 담당자·권한 맨 위의 넘기기 안내만 사라집니다. 지울까요?</div>
+          ) : (
+            <>
+              <div>
+                다음 기본 관리자 지정({clearInfo.name})을 지울까요? 지우면 그분은 &apos;기본 관리자 인수 확인&apos;을 할 수 없습니다.
+              </div>
+              <Checkbox
+                styles={{ root: { marginTop: 10 } }}
+                label={`관리자 명단에서도 빼기(${clearInfo.email}: 잘못 고른 분이면 체크, 관리자로 계속 둘 분이면 그대로)`}
+                checked={clearDrop}
+                onChange={(_, v) => setClearDrop(!!v)}
+              />
+            </>
+          )}
+          <DialogFooter>
+            <PrimaryButton text={clearInfo.done ? '기록 지우기' : '지정 지우기'} onClick={() => clearRun!(clearDrop)} />
+            <DefaultButton text="그대로 두기" onClick={() => setClearAsk(false)} />
+          </DialogFooter>
+        </Dialog>
       )}
       {busy && <Spinner label="명단을 저장하는 중…" />}
       <SaveMsg msg={msg} />

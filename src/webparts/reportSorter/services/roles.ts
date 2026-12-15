@@ -184,14 +184,28 @@ export function successorAskText(p: IPerson): string {
   return `다음 기본 관리자: ${p.name}(${p.email || '이메일 없음'})\n이분으로 정할까요? 관리자 명단에도 함께 들어갑니다.`;
 }
 
-/** 인수인계 요청을 남긴 분 표시(R3C-7·R3F-4): 설정 파일에 적힌 이름은 누구나 쓸 수 있어 판 기록으로 확인한 결과를 함께 */
-export function requestWhoText(r: { by: string; byMail: string }, author?: { state: 'ok' | 'other' | 'unknown'; by?: string }): { text: string; warn: boolean } {
+/**
+ * 인수인계 요청을 남긴 분 표시(R3C-7·R3F-4·R4F-4·R4U-12). 설정 파일에 적힌 이름은 누구나 쓸 수 있어 버전 기록의 '고친 사람'과 견준 결과를 함께 보인다.
+ * 그 기록도 편집 권한이 있는 분은 꾸밀 수 있어 '확인함'처럼 단정하지 않는다(title = 마우스를 올리면 보이는 설명).
+ * author 없음: checked = false면 아직 확인하지 않음, true면 확인 중. ready = 반영 단추를 켜도 되는지(확인이 끝남)
+ */
+export function requestWhoText(
+  r: { by: string; byMail: string },
+  author?: { state: 'ok' | 'other' | 'unknown'; by?: string },
+  checking: boolean = true
+): { text: string; warn: boolean; title?: string; ready: boolean } {
   const named = r.by || r.byMail || '알 수 없음';
-  if (!author) return { text: `${named}(확인 중…)`, warn: false };
-  if (author.state === 'ok') return { text: `${named}(설정 파일 판 기록으로 확인함)`, warn: false };
+  if (!author) return { text: checking ? `${named}(확인 중…)` : `${named}(아직 확인하지 않음)`, warn: false, ready: false };
+  if (author.state === 'ok')
+    return {
+      text: `${named} (고친 사람 기록으로도 이분)`,
+      title: "설정 파일 버전 기록의 '고친 사람'으로 본 것이라 틀릴 수 있습니다. 반영 전에 요청한 분께 한 번 확인해 주세요.",
+      warn: false,
+      ready: true
+    };
   if (author.state === 'other')
-    return { text: `${named}(파일에 적힌 이름) ⚠ 설정 파일 판 기록에는 ${author.by || '다른 분'}이(가) 남긴 것으로 나옵니다. 반영하지 마세요.`, warn: true };
-  return { text: `${named}(파일에 적힌 이름, 판 기록으로 확인하지 못함) ⚠ 요청한 분께 직접 확인한 뒤 반영해 주세요.`, warn: true };
+    return { text: `${named} ⚠ 고친 사람 기록으로는 다른 분(${author.by || '알 수 없음'})이 마지막으로 바꾼 요청입니다. 반영하지 마세요.`, warn: true, ready: true };
+  return { text: `${named} ⚠ 누가 남겼는지 확인하지 못함 — 요청한 분께 직접 물어본 뒤 반영해 주세요`, warn: true, ready: true };
 }
 
 /**

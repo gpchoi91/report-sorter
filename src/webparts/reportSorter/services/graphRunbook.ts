@@ -25,7 +25,7 @@ export const GRAD_FILE = '졸업생 계정 정리.json';
 
 export const GRAPH_RUNBOOK_NAME = 'rs-graph-tasks';
 /** 메일 그룹 runbook(1~5)과 겹치지 않게 6부터 */
-export const GRAPH_RUNBOOK_VERSION = 20;
+export const GRAPH_RUNBOOK_VERSION = 21;
 
 const SCRIPT = String.raw`<#
   __NAME__  RS_RUNBOOK_VERSION=__VERSION__
@@ -236,10 +236,12 @@ function Same-Person([string]$mail, $mails) {
 # version saved by the default admin (runner config defAdmin, written by the app from its deployed config; the baked-in
 # value only when an old config has none). Later versions saved by an admin of the list at that point are taken whole;
 # versions by anyone else may only change the M365 manager list they are on (never the admins). A version whose content
-# names a different writer than the version history is skipped (forged). A missing file falls back to the lists in the
-# runner config, which an admin saved from the app. No default admin version (trimmed by a version limit) or a read error
-# falls back to the runner config lists narrowed to the people still on the current role list (v20): an admin removed from
-# the role list is not trusted again just because the chain could not be checked.
+# names a different writer than the version history is skipped (forged). A missing file (not moved yet, or deleted) trusts
+# only the default admin, like the app (v21: the runner config lists are not trusted, so a deleted file cannot bring back
+# someone removed). No default admin version (trimmed by a version limit) or a read error falls back to the runner config
+# lists narrowed to the people still on the current role list (v20): an admin removed from the role list is not trusted
+# again just because the chain could not be checked. The trusted version's guard (protected settings values) is kept too:
+# the duty task uses its duty file links and name links instead of the settings file (v21).
 $script:trusted = $null
 $script:roleItemId = ''
 function Def-Admin() {
@@ -285,7 +287,7 @@ function Ver-By($w, $mails, $rec) {
 function Role-Chain([string]$def) {
   $base = Item-Path $script:cfg.settingsFolderId $FILE_ROLES
   $m = G 'GET' ($base + '?$select=id,lastModifiedBy,lastModifiedDateTime') $null
-  if ($m.s -eq 404) { return @{ why = 'role list missing' } }
+  if ($m.s -eq 404) { return @{ why = 'role list missing'; missing = $true } }
   if ($m.s -ge 400 -or $m.s -eq 0) { throw ('read role list: ' + $m.s + ' ' + $m.e) }
   $id = [string]$m.b.id
   $script:roleItemId = $id
@@ -338,7 +340,9 @@ function Role-Chain([string]$def) {
     }
   }
   if ($admins.Count -eq 0) { $admins = @($def) }
-  return @{ admins = $admins; managers = $mgrs }
+  $gd = $null
+  try { $gd = $cur.guard } catch { $gd = $null }
+  return @{ admins = $admins; managers = $mgrs; guard = $gd }
 }
 # The current content of the role list (not verified), or $null
 function Role-Latest() {
@@ -370,7 +374,8 @@ function Trusted-People() {
     $def = Def-Admin
     if ($script:cfg.settingsFolderId -and $FILE_ROLES -and $def) {
       $c = Role-Chain $def
-      if ($c.admins) { $t = @{ admins = @($c.admins); managers = @($c.managers); source = 'record' } }
+      if ($c.admins) { $t = @{ admins = @($c.admins); managers = @($c.managers); source = 'record'; guard = $c.guard } }
+      elseif ($c.missing) { $t = @{ admins = @($def); managers = @(); source = 'default admin only (role list missing: the default admin confirms the role list move in the app)' } }
       else {
         $t.source = 'config (' + [string]$c.why + ')'
         if ($c.latest) { $t = Narrow-To $t $c.latest $def }
@@ -382,6 +387,17 @@ function Trusted-People() {
   }
   $script:trusted = $t
   return $t
+}
+# the protected settings values of the trusted role list version ($null when not from the role list)
+function Trusted-Guard() {
+  $t = Trusted-People
+  if ($t.source -ne 'record') { return $null }
+  return $t.guard
+}
+function Has-Key($o, [string]$k) {
+  if ($null -eq $o) { return $false }
+  if ($o -is [System.Collections.IDictionary]) { return $o.Contains($k) }
+  return (@($o.PSObject.Properties | ForEach-Object { $_.Name }) -contains $k)
 }
 function Trusted-Admins() {
   $t = Trusted-People
@@ -1141,6 +1157,18 @@ function Task-Duty($inp) {
   try { if ($set.duty) { $pools = $set.duty.pool } } catch { }
   try { if ($set.files) { $links = $set.files.duty } } catch { }
   try { $hom = @(@($set.homonyms) | Where-Object { $_ -and $_.name -and $_.email }) } catch { $hom = @() }
+  # protected values from the role list win over the settings file (anyone can edit it): duty file links, name links (v21)
+  $tg = $null
+  try { $tg = Trusted-Guard } catch { $tg = $null }
+  if ($tg) {
+    try { if (Has-Key $tg 'dutyFiles') { $links = $tg.dutyFiles } } catch { }
+    try {
+      if (Has-Key $tg 'homonyms') {
+        $hk = @(@($tg.homonyms) | ForEach-Object { [string]$_ })
+        $hom = @($hom | Where-Object { $hk -contains (([string]$_.name).Trim() + [string][char]1 + (Low ([string]$_.email))) })
+      }
+    } catch { }
+  }
   $changes = New-Object System.Collections.ArrayList
   $skipped = New-Object System.Collections.ArrayList
   $kindErrors = New-Object System.Collections.ArrayList
@@ -1879,7 +1907,7 @@ export const RUNBOOK_TEXT: { [k: string]: string } = {
   GRADE: '학년 ',
   CLASS: '반',
   FILESETTINGS: SETTINGS_FILE,
-  // 권한 명단(2.4.x, v19·v20): 앱과 같은 판 사슬(기본 관리자 판에서 시작, 그 뒤 관리자 판)로 관리자·M365 담당자 명단을 정한다.
+  // 권한 명단(2.4.x, v19~v21): 앱과 같은 판 사슬(기본 관리자 판에서 시작, 그 뒤 관리자 판)로 관리자·M365 담당자 명단을 정한다.
   // 기본 관리자는 실행기 설정의 defAdmin(앱이 배포된 구성에서 적음)을 먼저 쓰고, 없을 때만 이 값(R2C-12)
   FILEROLES: ROLE_RECORD_FILE,
   DEFADMIN: DEFAULT_CONFIG.feedbackEmail || '',

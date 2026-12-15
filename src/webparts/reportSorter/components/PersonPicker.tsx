@@ -28,6 +28,10 @@ interface IProps {
   tagOf?: (email: string) => string | undefined;
   /** 저장 단추 글(기본 '저장'). 인수인계 요청처럼 바로 바뀌지 않을 때 하는 일을 말한다(R3U-5) */
   saveText?: string;
+  /** 누르는 동안 단추 글(기본 '<saveText> 중...', R4U-13: '요청 남기는 중...') */
+  busyText?: string;
+  /** 경고가 있을 때 단추 글(기본 '그래도 <saveText>'. 좁은 창에서 한 줄에 들어가게 짧게, R4U-13) */
+  forceText?: string;
   /** 맨 위 안내 한 줄(예: 이미 남긴 인수인계 요청) */
   notice?: string;
   onSave: (list: IPerson[], notify: boolean) => Promise<void>;
@@ -160,7 +164,7 @@ export function PersonPicker(props: IProps): React.ReactElement {
       )}
       {warning && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-          {warning} {props.saveText ? `그래도 하려면 [그래도 ${saveText}] 단추를 눌러 주세요.` : '그래도 저장하려면 [그래도 저장]을 눌러 주세요.'}
+          {warning} {props.saveText ? '그래도 하려면 아래 단추를 눌러 주세요.' : '그래도 저장하려면 [그래도 저장]을 눌러 주세요.'}
         </MessageBar>
       )}
       {loadErr && (
@@ -175,7 +179,7 @@ export function PersonPicker(props: IProps): React.ReactElement {
       )}
       <DialogFooter>
         <PrimaryButton
-          text={saving ? `${saveText} 중...` : props.saveText ? (warning ? `그래도 ${saveText}` : saveText) : warning ? '그래도 저장' : '저장'}
+          text={saving ? props.busyText || `${saveText} 중...` : props.saveText ? (warning ? props.forceText || `그래도 ${saveText}` : saveText) : warning ? '그래도 저장' : '저장'}
           disabled={saving || list.length < min}
           onClick={save}
         />
