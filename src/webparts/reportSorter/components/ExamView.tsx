@@ -25,7 +25,7 @@ import {
 } from '../services/examProctor';
 import { ExamSender, IExamItem, examTargets } from '../services/examSend';
 import { dataImageTag, fitDataUrl } from '../services/chatImage';
-import { IBannerImage, announcementBody, prepareBannerImage } from '../services/enrollment';
+import { IBannerImage, announcementBody, askChannelConsent, prepareBannerImage } from '../services/enrollment';
 import { attachmentId } from '../services/teachers';
 import { ChannelPicker } from './EnrollmentView';
 import { Guide } from './Guide';
@@ -286,6 +286,17 @@ export function ExamView(props: IProps): React.ReactElement {
     setBusy(true);
     setResult(undefined);
     try {
+      // 지금 채널에 올릴 때는 확인 창의 '보내기'를 누른 바로 그때(시간 열 확인·파일 올리기 같은 다른 일 전에) 채널 권한부터 받는다.
+      // 늦게 받으면 웹 버전에서 브라우저가 동의 창을 팝업 차단으로 막는다(주간 계획과 같게, R4C-8·R5C-4).
+      // 권한 창에서 멈추면 아무것도 보내지 않고 로그인 쪽이 만든 쉬운 글만 보인다
+      if (chWhen === 'now' && channel) {
+        try {
+          await askChannelConsent(graph);
+        } catch (e) {
+          setResult({ ok: false, text: `${friendlyError(e)} 아직 아무것도 보내거나 예약하지 않았습니다.` });
+          return;
+        }
+      }
       if (personal === 'morning' || chWhen === 'morning') await sender.ensureTimeColumn();
       let uploaded: Awaited<ReturnType<ExamSender['uploadToChannel']>> | undefined;
       const warn: string[] = [];

@@ -1,4 +1,5 @@
 import { CENTER_FOLDER } from './centerFolder';
+import { hasKorean, withDetail } from './errorDetail';
 import { ARM, AUTOMATION_API, IRunnerConfig, IRunnerDeps, armBase, bufText, newJobId } from './exoRunner';
 import { GRAPH_RUNBOOK_NAME, GRAPH_RUNBOOK_VERSION, graphRunbookScript } from './graphRunbook';
 
@@ -977,7 +978,10 @@ export const isArm = (u: string): boolean => String(u).indexOf(ARM) === 0;
 const armErrorText = (e: unknown): string => {
   const s = st(e);
   if (s === 403 || /AuthorizationFailed/i.test(String((e as Error).message || ''))) return "실행 권한이 없습니다. 관리자에게 '관리 › 실행기 자동 작업 › 실행 권한 맞추기'를 부탁해 주세요.";
-  return String((e as Error).message || e).slice(0, 200);
+  // 앱이 만든 한국어 글은 그대로, 영어 원문만 온 경우는 한국어 첫 줄 + 원문은 '관리자용 자세히'로(R5U-12)
+  const raw = String((e && (e as Error).message) || e || '');
+  if (hasKorean(raw)) return raw.slice(0, 200);
+  return withDetail('Azure 실행기에서 예상하지 못한 오류가 났습니다. 잠시 뒤 다시 해 보고, 계속되면 ⚙️ 관리 › 실행기 자동 작업에서 실행기 상태를 확인해 주세요.', raw, 200);
 };
 
 /** 간편 관리센터 바꾸기 묶음을 실행기 작업 하나로(끝날 때까지 기다림, 최대 15분) */

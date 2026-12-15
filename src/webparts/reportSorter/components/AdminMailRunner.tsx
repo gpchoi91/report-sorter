@@ -63,6 +63,8 @@ import { MailOpsTable, summaryText } from './MailRun';
 import { ConfirmRun, Upn } from './M365Parts';
 import { SubTitle } from './AccountShared';
 import { useLeaveGuard } from './useLeaveGuard';
+import { DetailText } from './ViewBoundary';
+import { hasKorean, splitDetail, withDetail } from '../services/errorDetail';
 
 interface IProps {
   graph: Graph;
@@ -213,7 +215,10 @@ function setupError(e: unknown, step: string): string {
   if ((st === 403 || /Authorization_RequestDenied|Insufficient privileges/i.test(raw)) && ['consent', 'exoPerm', 'exoRole'].indexOf(step) >= 0)
     return 'Microsoft 365 전역 관리자 계정이어야 합니다. 전역 관리자로 로그인해 다시 눌러 주세요.';
   if (st === 403 || /AuthorizationFailed/i.test(raw)) return '이 계정은 이 Azure 구독의 소유자가 아닙니다. Azure Portal › 구독 › 액세스 제어(IAM)에서 소유자인지 확인해 주세요.';
-  return st !== undefined || /AADSTS|consent|popup|cancel/i.test(raw) ? armError(e) : raw;
+  const t = st !== undefined || /AADSTS|consent|popup|cancel/i.test(raw) ? armError(e) : raw;
+  // 앱이 만든 한국어 안내는 그대로, 영어 원문만 온 경우는 한국어 첫 줄 + 접은 원문(R5U-12)
+  if (/^Azure 오류/.test(t) || !hasKorean(t)) return withDetail('Azure·Microsoft 365 쪽에서 예상하지 못한 오류가 났습니다. 잠시 뒤 다시 눌러 주세요.', raw);
+  return t;
 }
 
 /** 관리자·간편 관리센터 담당자 메일 */
@@ -364,9 +369,9 @@ function SetupPanel(p: { graph: Graph; data: IAppData; config: IAppConfig; cfg?:
       audit('admin', '메일 그룹 자동 실행기 설정');
       p.onDone(c);
     } catch (e) {
-      const msg = setupError(e, cur);
-      mark(cur, 'fail', msg);
-      setErr(`'${stepLabel(cur)}' 단계에서 멈췄습니다. ${msg} 다시 누르면 된 단계는 건너뛰고 이어서 합니다.`);
+      const msg = splitDetail(setupError(e, cur));
+      mark(cur, 'fail', msg.text);
+      setErr(withDetail(`'${stepLabel(cur)}' 단계에서 멈췄습니다. ${msg.text} 다시 누르면 된 단계는 건너뛰고 이어서 합니다.`, msg.detail));
     } finally {
       // eslint-disable-next-line require-atomic-updates
       lock.current = false;
@@ -446,7 +451,7 @@ function SetupPanel(p: { graph: Graph; data: IAppData; config: IAppConfig; cfg?:
       {running && <Spinner size={SpinnerSize.small} label={busy} labelPosition="right" style={{ justifyContent: 'flex-start', marginTop: 6 }} />}
       {err && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 6 } }}>
-          {err}
+          <DetailText text={err} />
         </MessageBar>
       )}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
@@ -794,7 +799,7 @@ function RunnerStatus(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig;
       )}
       {test && (
         <MessageBar messageBarType={test.ok ? MessageBarType.success : MessageBarType.error} isMultiline styles={{ root: { marginTop: 6 } }}>
-          {test.text}
+          <DetailText text={test.text} />
         </MessageBar>
       )}
       {ask && (

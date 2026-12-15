@@ -29,7 +29,7 @@ import {
   enrollManagerAmbiguous, enrollManagerUnchecked, enrollManagers, fileLink, isAdmin, isEnrollManager, saveSettingsAs } from '../services/config';
 import { audit } from '../services/audit';
 import { ManagerPicker } from './ManagerPicker';
-import { Graph, friendlyError, isStatus } from '../services/graph';
+import { Graph, friendlyError, isStatus, silentScopes } from '../services/graph';
 import { shortName } from '../services/classify';
 import { enrollNotifyHtml, notifyTargets } from '../services/enrollAccounts';
 import { clearEnrollTodoCache } from './EnrollTodoBox';
@@ -62,6 +62,7 @@ import {
   prepareBannerImage,
   IBannerImage,
   CHANNEL_SCOPES,
+  askChannelConsent,
   CELL_MAX,
   dateWarnings,
   maskEnrollRow,
@@ -941,6 +942,14 @@ function InputTab(
     if (!channel) return;
     setPosting(true);
     setPostMsg(undefined);
+    // 누른 바로 그때 채널 권한부터 받는다(주간 계획과 같게, R4C-8). 권한 창에서 멈추면 로그인 쪽이 만든 쉬운 글만 보인다
+    try {
+      await askChannelConsent(graph);
+    } catch (err) {
+      setPostMsg({ type: MessageBarType.warning, text: friendlyError(err) });
+      setPosting(false);
+      return;
+    }
     try {
       const r = await postToChannel(graph, channel, html, { title: subject.trim() || undefined, image });
       audit('enrollment', '채널 알림 올림', chosen.length, `${channel.teamName} › ${channel.channelName}`);
@@ -963,7 +972,8 @@ function InputTab(
       let hint = '';
       if (isStatus(err, 404)) hint = ' 채널이 지워졌거나 이름이 바뀌었을 수 있습니다. 관리자에게 채널을 다시 정해 달라고 해 주세요. (기록한 학생 목록은 그대로 있습니다.)';
       if (/403|Forbidden|denied|consent|Privilege/i.test(m)) {
-        const scp = await graph.grantedScopes(CHANNEL_SCOPES);
+        // 진단만: 동의 창은 띄우지 않는다(실패 뒤 누르지도 않은 권한 창이 뜨지 않게, R4F-5·R5U-7)
+        const scp = await graph.grantedScopes(silentScopes(CHANNEL_SCOPES)).catch(() => [] as string[]);
         const has = scp.some((x) => x.toLowerCase() === 'channelmessage.send');
         hint = has
           ? ' 앱 권한(ChannelMessage.Send)은 있습니다. 이 팀의 구성원인지, 채널이 관리(모더레이션) 중이거나 소유자만 글을 쓸 수 있게 되어 있지 않은지 확인해 주세요.'
