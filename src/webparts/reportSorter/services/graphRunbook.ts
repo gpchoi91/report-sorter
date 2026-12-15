@@ -1371,7 +1371,7 @@ function Enroll-Latest($vals) {
     $p = $latest[$key]
     $dk = $date; if (-not $dk) { $dk = '0000' }
     if ($p) { $pk = $p.date; if (-not $pk) { $pk = '0000' }; if ($dk -lt $pk) { continue } }
-    $latest[$key] = @{ id = $id; name = $name; dir = $dir; kind = $kind; date = $date }
+    $latest[$key] = @{ id = $id; name = $name; dir = $dir; kind = $kind; date = $date; i = $r }
   }
   return $latest
 }
@@ -1416,7 +1416,7 @@ function Roster-Rows($used) {
 # the student's school account: the usual address first, then a name search (one clear match only)
 function Find-StudentAcct([string]$id, [string]$name, $rows) {
   $re = [string]$script:cfg.studentPattern
-  $fits = { param($u) $d = Sq $u.displayName; $n = Sq $name; return ($d -and $n -and $d.IndexOf($n) -ge 0 -and [regex]::IsMatch((Low ([string]$u.userPrincipalName)), $re)) }
+  $fits = { param($u) $d = NKey $u.displayName; $n = NKey $name; return ($d -and $n -and $d.IndexOf($n) -ge 0 -and [regex]::IsMatch((Low ([string]$u.userPrincipalName)), $re)) }
   $count = @{}
   foreach ($x in $rows) {
     $m = [regex]::Match((Low $x.email), '^([^@\s]*?)(\d{5})@([^@\s]+)$')
@@ -1585,6 +1585,8 @@ function Task-Roster($inp) {
   if (-not $roUsed) { $roUsed = Wb-Used $rf ([string]$rf.sheet) 'roster' }
   $ro = Roster-Rows $roUsed
   $rows = $ro.rows
+  # v24: one roster student written with the sheet name and the formal name -> only the later record (date, then sheet order), like the app
+  $win = @{}; foreach ($key in @($latest.Keys)) { $m = $latest[$key]; $s1 = @($rows | Where-Object { (Five $_.g $_.c $_.n) -eq $m.id -and (Same-Student $_ $m.name) }); if ($s1.Count -ne 1) { continue }; $w = [string]$s1[0].r; $o = $win[$w]; if ($o) { $p0 = $latest[$o]; $d1 = [string]$p0.date; if (-not $d1) { $d1 = '0000' }; $d2 = [string]$m.date; if (-not $d2) { $d2 = '0000' }; if ($d2 -lt $d1 -or ($d2 -eq $d1 -and $m.i -lt $p0.i)) { [void]$latest.Remove($key); continue }; [void]$latest.Remove($o) }; $win[$w] = $key }
   $adds = New-Object System.Collections.ArrayList
   $dels = New-Object System.Collections.ArrayList
   $kept = 0; $future = 0

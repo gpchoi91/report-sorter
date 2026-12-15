@@ -162,7 +162,7 @@ describe('R9F-3 새 학년도·다시 올리기: 비고 정식 이름 이어받�
     expect(note(0)).toBe('상담 있음, 정식 이름: MAPLE TESTNAME');
     expect(note(1)).toBe('');
     expect(note(2)).toBe('정식 이름: RIVEN SAMPLEO');
-    expect(formalCarryText(c)).toContain('정식 이름이 없는 학생 2명은');
+    expect(formalCarryText(c)).toContain('정식 이름이 없는 학생 2명(학번 20101, 20103)은');
   });
   it('올린 비고에 정식 이름이 있으면 그 값을 쓴다', () => {
     const up = [
@@ -185,8 +185,8 @@ describe('R9F-3 새 학년도·다시 올리기: 비고 정식 이름 이어받�
     expect(c.formalByName).toBe(1);
     expect(c.formalDropped).toBe(1);
     const t = formalCarryText(c) || '';
-    expect(t).toContain('1명은 이름과 지난 학년으로만 찾았으니');
-    expect(t).toContain("1명은 새 명단에서 같은 학생을 확실히 찾지 못해 이어받지 않습니다");
+    expect(t).toContain('1명(새 학번 30105)은 이름과 지난 학년으로만 찾았으니');
+    expect(t).toContain("1명(지난 학번 20103)은 새 명단에서 같은 학생을 확실히 찾지 못해 이어받지 않습니다");
   });
   it('지금 시트에 정식 이름이 없으면 알리지 않는다', () => {
     const c = planSenCarry([HEAD, ['20102', '2', '1', '2', '나가상', '', '', '', '']], readStudents([['학번', '이름'], ['20102', '나가상']]).list, true);

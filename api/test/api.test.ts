@@ -12,7 +12,7 @@ import { BlobStore, DirStore, parseConnectionString, sharedKeySignature, storeEr
 import { KeyBook, OLD_CONNECTOR_BEFORE, TOUCH_EVERY_MS, isOldConnectorKey } from '../src/keys';
 import { API_VERSION, Limiter, clientIp, createServer } from '../src/server';
 import { createHash } from 'crypto';
-import { OPS, TEACHER_KEY_OPS, choiceArgs, opAllowed, findOp, decodeFiles, parseClass, pickHomeroom, pickStudents, reportMatrix, gridRows, UPLOAD_BODY_MAX, rosterFromLog, writableYears, checkWritableYear, ITEM_ID_RE, LIST_LIMIT_MAX } from '../src/ops';
+import { OPS, TEACHER_KEY_OPS, choiceArgs, opAllowed, findOp, decodeFiles, formalNameHas, parseClass, pickHomeroom, pickStudents, reportMatrix, gridRows, UPLOAD_BODY_MAX, rosterFromLog, writableYears, checkWritableYear, ITEM_ID_RE, LIST_LIMIT_MAX } from '../src/ops';
 import { guideText, keyName, keysHtml, setupDoneHtml, setupHtml } from '../src/pages';
 import { LOOKUP_LANES, classRoster } from '../src/classRoster';
 import type { ILogRow } from '../../src/webparts/reportSorter/services/activities';
@@ -2514,9 +2514,61 @@ test('학생 고르기(pickStudents): 비고의 정식 이름·영문 대소문�
   assert.equal(pickStudents(roster, ['MAPLE TESTNAME'])[0].num, 1);
   assert.equal(pickStudents(roster, ['maple testname'])[0].num, 1);
   assert.equal(pickStudents(roster, ['가상학생'])[0].num, 1);
-  // 이름 일부(정식 이름 일부도)
+  // 이름 일부(정식 이름은 낱말 앞부분부터)
   assert.equal(pickStudents(roster, ['testname'])[0].num, 1);
   // 한 학생의 이름이면서 다른 학생의 정식 이름: 고르지 않고 409
   assert.throws(() => pickStudents(roster, ['나가상']), (e: { status?: number }) => e.status === 409);
   assert.throws(() => pickStudents(roster, ['OTHER NAME']), (e: { status?: number }) => e.status === 400);
+});
+
+test('학생 찾기: 정식 이름은 전체·낱말 앞부분 3글자 이상만, 비밀번호 바꾸기는 일부 일치면 409로 한 번 묻는다(10회차 R10C-4, 가짜 이름)', () => {
+  const roster = [
+    { grade: 2, cls: 1, num: 1, name: '가상학생', formalName: 'MAPLE TESTNAME' },
+    { grade: 2, cls: 1, num: 2, name: '나가상', formalName: 'NGUYENVAN TESTA' },
+    { grade: 2, cls: 1, num: 3, name: '다가상' }
+  ];
+  assert.equal(formalNameHas('MAPLE TESTNAME', 'maple testname'), true);
+  assert.equal(formalNameHas('MAPLE TESTNAME', 'Mapl'), true);
+  assert.equal(formalNameHas('MAPLE TESTNAME', 'test'), true);
+  // 낱말 속 조각·두 글자는 맞지 않음
+  assert.equal(formalNameHas('MAPLE TESTNAME', 'ple'), false);
+  assert.equal(formalNameHas('MAPLE TESTNAME', 'ma'), false);
+  assert.equal(formalNameHas('NGUYENVAN TESTA', 'van'), false);
+  // 예전에는 'an'이 정식 이름 낱말 속에 든 한 학생으로 정해졌음 → 이제 찾지 못함(400)
+  assert.throws(() => pickStudents(roster, ['an']), (e: { status?: number }) => e.status === 400);
+  assert.throws(() => pickStudents(roster, ['ma']), (e: { status?: number }) => e.status === 400);
+  // 읽기(학생 찾기)는 일부 일치로 고름
+  assert.equal(pickStudents(roster, ['maple'])[0].num, 1);
+  assert.equal(pickStudents(roster, ['가상학'])[0].num, 1);
+  // 비밀번호 바꾸기(exact): 일부만 맞으면 번호를 다시 묻고, 똑같은 이름·번호는 그대로
+  assert.throws(() => pickStudents(roster, ['maple'], true), (e: { status?: number; message?: string }) => e.status === 409 && /1번 가상학생/.test(String(e.message)) && !/MAPLE/.test(String(e.message)));
+  assert.throws(() => pickStudents(roster, ['가상학'], true), (e: { status?: number }) => e.status === 409);
+  assert.equal(pickStudents(roster, ['maple testname'], true)[0].num, 1);
+  assert.equal(pickStudents(roster, ['1'], true)[0].num, 1);
+  assert.equal(pickStudents(roster, ['다가상'], true)[0].num, 3);
+});
+
+test('students·my-class 답에는 정식 이름(formalName)을 넣지 않고, 정식 이름으로 찾기는 그대로(10회차 R10F-7, 가짜 이름)', async () => {
+  const ctx = {
+    keyRole: 'teacher',
+    access: { admin: false, myClasses: [], myHomerooms: [] },
+    data: {
+      settings: {},
+      students: [
+        { grade: 1, cls: 1, num: 1, name: '가상학생', formalName: 'MAPLE TESTNAME', email: '26_10101@x.kr' },
+        { grade: 1, cls: 1, num: 2, name: '나가상', email: '26_10102@x.kr' }
+      ],
+      homerooms: []
+    }
+  } as unknown as ICtx;
+  const st = (await findOp('students')!.run(ctx, { q: 'maple testname' })) as { name: string; formalName?: string }[];
+  assert.equal(st.length, 1);
+  assert.equal(st[0].name, '가상학생');
+  assert.equal('formalName' in st[0], false);
+  const all = (await findOp('students')!.run(ctx, { grade: 1 })) as object[];
+  assert.equal(JSON.stringify(all).indexOf('MAPLE'), -1);
+  assert.doesNotMatch(findOp('students')!.summary, /formalName/);
+  assert.doesNotMatch(findOp('my-class')!.summary, /formalName/);
+  // 정식 이름 낱말 속 조각으로는 찾지 않음
+  assert.deepEqual(await findOp('students')!.run(ctx, { q: 'ple' }), []);
 });

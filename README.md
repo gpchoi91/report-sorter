@@ -56,7 +56,7 @@ Teams 탭은 운영 웹 주소를 여는 탭이라 웹을 올리면 같은 버�
 ## 학생 정식 이름(비고 `정식 이름:`)
 - 읽는 규칙은 `services/studentName.ts`의 `FORMAL_RULE`(같은 줄만, 쉼표·세미콜론·빗금·괄호에서 끊음, `-`·`없음` 같은 빈 값은 버림) 한 곳에 있고, 앱·API·실행기 runbook(`ROSTERWORDS`로 넘김)이 같은 규칙을 씁니다. 규칙을 바꾸면 runbook에 새로 넣어야 하므로 `GRAPH_RUNBOOK_VERSION`·`ROSTER_RUNBOOK_VERSION`을 올리고, 배포 뒤 `자동 작업 다시 준비하기`를 안내합니다.
 - 정식 이름이 다른 학생 이름과 같거나 보고서 파일 이름에서 정식 이름으로만 여러 학생이 걸리면 정하지 않고 묻습니다(보고서 분류는 영문 정식 이름을 낱말 단위로만 봄). 관리자용 안내는 새 학년도 체크리스트 `학생 명단 바꾸기` 항목과 인수인계 문서 `학생 정식 이름(외국 이름)`.
-- API는 `students`(q)·`class-teachers`·`class-password-reset`에서 정식 이름으로도 학생을 찾고, `students`·`my-class` 답에 `formalName`을 넣습니다(`api/README.md`).
+- API는 `students`(q)·`class-teachers`·`class-password-reset`에서 정식 이름으로도 학생을 찾지만 답에는 정식 이름을 넣지 않습니다(`api/README.md`).
 
 ## 「선생님께 채팅」 전용 Teams 앱 (1.85.0~)
 - 같은 웹 주소에 `?app=chat`을 붙이면 '선생님께 채팅 보내기' 화면만 엽니다(처음 화면·다른 기능 없음, `services/singleApp.ts`).

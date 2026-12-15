@@ -154,19 +154,23 @@ function nameMatch(t: string, name: string): 'strong' | 'weak' | undefined {
   return undefined;
 }
 
-/** 글을 영문(악센트 글자 포함)·숫자 낱말로 나눈다(한글·띄어쓰기·밑줄·하이픈·점 등은 모두 낱말 경계, 소문자) */
+/**
+ * 글을 영문(악센트 글자 포함) 낱말과 숫자 낱말로 나눈다(한글·띄어쓰기·밑줄·하이픈·점 등은 모두 낱말 경계, 소문자).
+ * 영문과 숫자 사이도 나눈다('testname2' → 'testname', '2', 10회차 R10C-1)
+ */
 function latinWords(t: string): string[] {
-  return t
-    .toLowerCase()
-    .split(/[^a-z0-9\u00c0-\u024f]+/)
-    .filter((w) => !!w);
+  return t.toLowerCase().match(/[a-z\u00c0-\u024f]+|[0-9]+/g) || [];
 }
 
+/** 붙여 쓴 한 낱말로만 맞은 여러 낱말 정식 이름이 이보다 짧으면 흔한 낱말('make', 'mali', 'anna')일 수 있어 확인을 묻는다 */
+const JOINED_SURE = 7;
+
 /**
- * 학생 시트 비고의 정식 이름(외국 이름 등)이 글에 들어 있는지(8회차 A, 9회차 R9C-1).
- * 한글 이름은 학생 시트 이름과 같은 규칙. 영문 이름은 낱말 단위로만 본다: 정식 이름의 낱말들이 글에 연달아 나오거나
- * ('MAPLE TESTNAME', 'maple_testname', 'Maple-Testname'), 붙여 쓴 한 낱말('MapleTestname')과 같을 때만.
- * 다른 낱말 속에 든 글자('drama lines'의 'ma li', 'Carolina'의 'lina')는 일치로 보지 않는다. 영문은 4글자 이상일 때만
+ * 학생 시트 비고의 정식 이름(외국 이름 등)이 글에 들어 있는지(8회차 A, 9회차 R9C-1, 10회차 R10C-1).
+ * 한글 이름은 학생 시트 이름과 같은 규칙. 영문 이름은 낱말 단위로만 본다: 글의 낱말 몇 개가 차례로 정식 이름 낱말을
+ * 하나 이상씩 붙인 것과 같을 때만('MAPLE TESTNAME', 'maple_testname', 'MapleTestname', 'ZoeQuill Bramble', 'MAPLE TESTNAME2차').
+ * 다른 낱말 속에 든 글자('drama lines'의 'ma li', 'Carolina'의 'lina')는 일치로 보지 않는다. 영문은 붙인 길이 4글자 이상일 때만.
+ * 여러 낱말 정식 이름이 글의 한 낱말로만 맞았는데 붙인 길이가 7글자 미만이면 흔한 영어 낱말일 수 있어 'weak'(확인 필요)
  */
 function formalMatch(t: string, formal: string | undefined): 'strong' | 'weak' | undefined {
   if (!formal) return undefined;
@@ -175,11 +179,24 @@ function formalMatch(t: string, formal: string | undefined): 'strong' | 'weak' |
   const joined = parts.join('');
   if (joined.length < 4) return undefined;
   const words = latinWords(t);
+  let weak = false;
   for (let i = 0; i < words.length; i++) {
-    if (words[i] === joined) return 'strong';
-    if (parts.length > 1 && i + parts.length <= words.length && parts.every((p, j) => words[i + j] === p)) return 'strong';
+    // i번째 낱말부터 정식 이름 낱말(p번째부터)을 붙인 것과 하나씩 맞춰 본다
+    let p = 0;
+    let j = i;
+    while (j < words.length && p < parts.length) {
+      let q = p;
+      let acc = '';
+      while (q < parts.length && acc.length < words[j].length) acc += parts[q++];
+      if (acc !== words[j]) break;
+      p = q;
+      j++;
+    }
+    if (p < parts.length) continue;
+    if (j - i > 1 || parts.length === 1 || joined.length >= JOINED_SURE) return 'strong';
+    weak = true;
   }
-  return undefined;
+  return weak ? 'weak' : undefined;
 }
 
 /** 이 학생 이름(학생 시트 이름 또는 정식 이름)이 글에 있는지 */
@@ -237,7 +254,7 @@ export interface IClassifyResult {
   students?: (IStudent | IStudentRef)[];
   /**
    * 어떤 근거로 판단했는지(미리보기 표시용)
-   * - name-weak: 2글자 이름으로만 찾음(낱말일 수 있어 확인 필요)
+   * - name-weak: 2글자 이름이나 붙여 쓴 짧은 정식 이름으로만 찾음(낱말일 수 있어 확인 필요)
    * - id-unknown: 학번은 읽었지만 계정 명단에 없음(전학·오타)
    * - id-dup: 계정 명단에 같은 학번이 둘 이상(전학생 행이 남음 등)
    * - conflict: 학번과 이름이 서로 다른 학생을 가리킴(반을 정하지 않음)

@@ -28,7 +28,7 @@ import { featureLabel } from '../../src/webparts/reportSorter/services/featureLa
 import { isoDate } from '../../src/webparts/reportSorter/services/dates';
 import { loadMeals, loadSchoolEvents } from '../../src/webparts/reportSorter/services/neis';
 import { ITeacher, clearTeacherCache, loadTeacherList, messageHtml, searchTeachers, teacherSource } from '../../src/webparts/reportSorter/services/teachers';
-import { sameStudentName, studentNameKey, studentNameKeys } from '../../src/webparts/reportSorter/services/studentName';
+import { sameStudentName, studentNameKey } from '../../src/webparts/reportSorter/services/studentName';
 import { clearScheduleCache, loadSchedule } from '../../src/webparts/reportSorter/services/scheduleSource';
 import { IScheduleGrid, dayNames, freeTeachers } from '../../src/webparts/reportSorter/services/schedule';
 import { DUTY_KINDS, DutyStore, dowOf, dutiesOf, kindOf, monthRange, rosterNames, slotsOf, sk } from '../../src/webparts/reportSorter/services/duty';
@@ -361,12 +361,24 @@ function subTabOpen(ctx: Pick<ICtx, 'access' | 'data'>, stateKey: string, label:
 }
 
 const studentOut = (s: IStudent): { num: number; name: string } => ({ num: s.num, name: s.name });
-/** 학생 시트 비고의 정식 이름(있을 때만 응답에 넣음, 9회차 R9F-4) */
-const formalOut = (s: { formalName?: string }): { formalName?: string } => (s.formalName ? { formalName: s.formalName } : {});
-/** 이름 일부 찾기: 학생 시트 이름이나 정식 이름에 q가 들어 있는지(띄어쓰기·영문 대소문자 무시) */
+/**
+ * 정식 이름(학생 시트 비고)이 찾는 말과 맞는지: 전체가 같거나, 낱말 앞부분부터 3글자 이상 같을 때만(10회차 R10C-4).
+ * 영문 두세 글자('ma', 'an')가 낱말 속 아무 곳에 걸려 엉뚱한 학생이 되지 않게 한다. 띄어쓰기·영문 대소문자 무시
+ */
+export function formalNameHas(formal: string | undefined, q: string): boolean {
+  const k = studentNameKey(q);
+  if (!k || !formal) return false;
+  const words = String(formal).trim().split(/\s+/);
+  return words.some((_, i) => {
+    const rest = studentNameKey(words.slice(i).join(''));
+    return rest === k || (k.length >= 3 && rest.indexOf(k) === 0);
+  });
+}
+
+/** 학생 찾기 일부 일치: 학생 시트 이름은 아무 곳이나, 정식 이름은 낱말 앞부분부터(10회차 R10C-4) */
 const nameHas = (s: IStudent, q: string): boolean => {
   const k = studentNameKey(q);
-  return !!k && studentNameKeys(s).some((n) => n.indexOf(k) >= 0);
+  return !!k && (studentNameKey(s.name).indexOf(k) >= 0 || formalNameHas(s.formalName, q));
 };
 
 /**
@@ -482,14 +494,16 @@ export function reportMatrix(
 /**
  * 비밀번호 바꿀 학생 고르기: '전체', 번호(3), 학번(20103), 이름. 모르는 것은 400, 겹치는 것은 409.
  * 이름은 앱과 같은 규칙(studentName.ts): 학생 시트 이름이나 비고의 정식 이름과 같으면(띄어쓰기·영문 대소문자 무시) 그 학생.
- * 같은 이름이 없으면 이름 일부로 찾고, 둘 이상이면 409로 번호를 묻는다(9회차 R9F-4)
+ * 같은 이름이 없으면 이름 일부로 찾고(정식 이름은 낱말 앞부분부터 3글자 이상, 10회차 R10C-4), 둘 이상이면 409로 번호를 묻는다(9회차 R9F-4).
+ * exact: 일부만 맞아 고른 학생도 409로 한 번 묻는다(비밀번호 바꾸기처럼 엉뚱한 학생이면 되돌리기 어려운 일, 10회차 R10C-4)
  */
-export function pickStudents<T extends IStudent>(roster: T[], wants: string[]): T[] {
+export function pickStudents<T extends IStudent>(roster: T[], wants: string[], exact = false): T[] {
   if (!wants.length) throw new ApiError(400, "'students'에 학생(번호·학번·이름) 또는 '전체'를 적어 주세요.");
   if (wants.some((w) => /^(전체|모두|all)$/i.test(w.replace(/\s/g, '')))) return roster.slice();
   const out: T[] = [];
   const bad: string[] = [];
   const dup: string[] = [];
+  const part: string[] = [];
   wants.forEach((w0) => {
     const w = w0.replace(/\s/g, '').replace(/번$/, '');
     let hits: T[];
@@ -497,8 +511,13 @@ export function pickStudents<T extends IStudent>(roster: T[], wants: string[]): 
     else if (/^\d{5}$/.test(w)) hits = roster.filter((s) => toStudentId(s) === w);
     else {
       hits = roster.filter((s) => sameStudentName(s, w));
-      const k = studentNameKey(w);
-      if (!hits.length && k) hits = roster.filter((s) => studentNameKeys(s).some((n) => n.indexOf(k) >= 0));
+      if (!hits.length) {
+        hits = roster.filter((s) => nameHas(s, w));
+        if (exact && hits.length === 1) {
+          part.push(`${w0}(${hits[0].num}번 ${hits[0].name})`);
+          return;
+        }
+      }
     }
     if (!hits.length) bad.push(w0);
     else if (hits.length > 1) dup.push(`${w0}(${hits.map((s) => `${s.num}번 ${s.name}`).join(', ')})`);
@@ -506,6 +525,7 @@ export function pickStudents<T extends IStudent>(roster: T[], wants: string[]): 
   });
   if (bad.length) throw new ApiError(400, `우리 반에서 찾지 못한 학생: ${bad.join(', ')}`);
   if (dup.length) throw new ApiError(409, `여러 학생에 맞습니다. 번호로 적어 주세요: ${dup.join('; ')}`);
+  if (part.length) throw new ApiError(409, `이름 일부로만 찾았습니다. 이 학생이 맞으면 번호로 적어 다시 보내 주세요: ${part.join('; ')}`);
   return out;
 }
 
@@ -581,7 +601,7 @@ export const OPS: IOp[] = [
   },
   {
     name: 'students',
-    summary: '학생 찾기(이름 일부 또는 학년·반, 이름은 비고의 정식 이름으로도 찾음). 학생 통합 자료 기준. email=MS 계정, senAccount=센스쿨 계정(있을 때만), formalName=비고의 정식 이름(있을 때만)',
+    summary: '학생 찾기(이름 일부 또는 학년·반, 이름은 비고의 정식 이름으로도 찾음. 답의 name은 학생 시트 이름). 학생 통합 자료 기준. email=MS 계정, senAccount=센스쿨 계정(있을 때만)',
     level: 'teacher',
     feature: 'lookup',
     params: {
@@ -598,7 +618,8 @@ export const OPS: IOp[] = [
       return ctx.data.students
         .filter((s) => (!q || nameHas(s, q)) && (grade === undefined || s.grade === grade) && (cls === undefined || s.cls === cls))
         .slice(0, 200)
-        .map((s) => ({ grade: s.grade, cls: s.cls, num: s.num, name: s.name, ...formalOut(s), email: s.email, ...(s.senAccount ? { senAccount: s.senAccount } : {}) }));
+        // 정식 이름(비고)은 찾기에만 쓰고 답에는 넣지 않는다(앱 화면과 같게 학생 시트 이름만, 10회차 R10F-7)
+        .map((s) => ({ grade: s.grade, cls: s.cls, num: s.num, name: s.name, email: s.email, ...(s.senAccount ? { senAccount: s.senAccount } : {}) }));
     }
   },
   {
@@ -1078,19 +1099,20 @@ export const OPS: IOp[] = [
   },
   {
     name: 'my-class',
-    summary: '내 담임 반 학생 명단. email=MS 계정, senAccount=센스쿨 계정(있을 때만), formalName=비고의 정식 이름(있을 때만)',
+    summary: '내 담임 반 학생 명단(name은 학생 시트 이름). email=MS 계정, senAccount=센스쿨 계정(있을 때만)',
     level: 'teacher',
     feature: 'myclass',
     run: async (ctx) => {
       needRoster(ctx, 'homerooms');
       if (!ctx.access.myClasses.length) throw new ApiError(404, '담임 반이 없습니다.');
       // 앱 우리 반과 같게: 학적변동(전입·전출)을 반영하고, 명단에 계정이 없는 학생은 학교 계정에서 찾는다
-      const out: { grade: number; cls: number; num: number; name: string; formalName?: string; email?: string; senAccount?: string; acctFound?: boolean }[] = [];
+      const out: { grade: number; cls: number; num: number; name: string; email?: string; senAccount?: string; acctFound?: boolean }[] = [];
       const notes: string[] = [];
       for (const k of ctx.access.myClasses) {
         const [g, c] = k.split('-').map(Number);
         const r = await classRoster(ctx, g, c);
-        r.list.forEach((s) => out.push({ grade: s.grade, cls: s.cls, num: s.num, name: s.name, ...formalOut(s), email: s.email, ...(s.senAccount ? { senAccount: s.senAccount } : {}), ...(s.acctFound ? { acctFound: true } : {}) }));
+        // 정식 이름(비고)은 답에 넣지 않는다(10회차 R10F-7)
+        r.list.forEach((s) => out.push({ grade: s.grade, cls: s.cls, num: s.num, name: s.name, email: s.email, ...(s.senAccount ? { senAccount: s.senAccount } : {}), ...(s.acctFound ? { acctFound: true } : {}) }));
         r.notes.forEach((n) => notes.indexOf(n) < 0 && notes.push(n));
       }
       return notes.length ? { students: out, notes } : out;
@@ -1374,7 +1396,7 @@ export const OPS: IOp[] = [
     write: true,
     secret: ['password'],
     params: {
-      students: { type: 'array', items: 'string', desc: "번호(3)·학번(20103)·이름, 또는 '전체'", required: true },
+      students: { type: 'array', items: 'string', desc: "번호(3)·학번(20103)·이름, 또는 '전체'. 이름 일부로만 맞으면 409로 번호를 다시 물음", required: true },
       password: { type: 'string', desc: '새 비밀번호(8자 이상, 대·소문자·숫자·기호 중 3가지). 본문(JSON)으로만', required: true },
       mustChange: { type: 'boolean', desc: '다음 로그인 때 학생이 직접 바꾸게(기본 true, 앱 추천과 같음)' },
       class: { type: 'string', desc: '학년-반(담임 반이 둘 이상일 때)' },
@@ -1386,7 +1408,8 @@ export const OPS: IOp[] = [
     run: async (ctx, a) => {
       const hr = pickHomeroom(ctx, str(a, 'class'));
       const roster = (await classRoster(ctx, hr.grade, hr.cls)).list;
-      const picked = pickStudents(roster, list(a, 'students'));
+      // 이름 일부로만 고른 학생은 비밀번호를 바꾸기 전에 409로 한 번 묻는다(10회차 R10C-4)
+      const picked = pickStudents(roster, list(a, 'students'), true);
       const pw = typeof a.password === 'string' ? a.password : '';
       const pwErr = checkPassword(pw);
       if (pwErr) throw new ApiError(400, pwErr);
