@@ -413,3 +413,157 @@ describe('4회차: 글만 바뀐 알림 바꿔 끼우기(R3F-11)·뺀 선생님 
     expect(calls.some((p) => p.indexOf('Message') >= 0)).toBe(true);
   });
 });
+
+describe('5회차: 나눈 칸의 뺀 선생님 알림(R4C-6)·문의 줄(R4F-6)·두 기기 겹침(R4F-6)·오늘 알림 그대로(R4U-7)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const m = require('./dutyRemind') as typeof import('./dutyRemind');
+  const withMsg = (f: IRemindFields, Message: string): IRemindFields => ({ ...f, Message });
+  const D = '2026-12-21';
+  const N = '2026-12-18';
+
+  it('한 칸을 A·B가 나눠 맡고 A만 체크를 끄면, A의 옛 알림은 바꿔 끼우기로 지우지 않고 물을 목록에 나온다', () => {
+    const a = old(T('지도 1', 1, D), 'a@x', N, { message: 'old' });
+    const b = old(T('지도 1', 1, D), 'b@x', N, { message: 'old' });
+    const plan = [withMsg(neu(T('지도 1', 1, D), 'b@x', N), 'new')];
+    const picked = m.scheduleAdds(plan, [a, b], '2026-12-15');
+    expect(picked.adds).toEqual(plan);
+    const st = m.staleReminders([a, b], { kind: 'lunch', dates: [D], plan, adds: picked.adds, off: () => false, firstDay: '2026-12-14', offSlots: [`${D}|지도 1`] });
+    expect(st.replaced.map((x) => x.id)).toEqual([b.id]);
+    expect(st.ids).toEqual([b.id]);
+    const ask = m.uncheckedReminders([a, b], { kind: 'lunch', offSlots: [`${D}|지도 1`], firstDay: '2026-12-14', skip: st.ids, plan });
+    expect(ask.map((x) => x.id)).toEqual([a.id]);
+  });
+
+  it('체크한 B의 알림이 그대로 둘 같은 알림이면 물을 목록에도 지울 목록에도 들지 않는다(받는 분으로 견줌)', () => {
+    const a = old(T('지도 1', 1, D), 'a@x', N, { message: 'same' });
+    const b = old(T('지도 1', 1, D), 'b@x', N, { message: 'same' });
+    const plan = [withMsg(neu(T('지도 1', 1, D), 'b@x', N), 'same')];
+    const picked = m.scheduleAdds(plan, [a, b], '2026-12-15');
+    expect(picked).toEqual({ adds: [], same: 1 });
+    const st = m.staleReminders([a, b], { kind: 'lunch', dates: [D], plan, adds: picked.adds, off: () => false, firstDay: '2026-12-14', offSlots: [`${D}|지도 1`] });
+    expect(st.ids).toEqual([]);
+    expect(m.uncheckedReminders([a, b], { kind: 'lunch', offSlots: [`${D}|지도 1`], firstDay: '2026-12-14', skip: st.ids, plan }).map((x) => x.id)).toEqual([a.id]);
+  });
+
+  it('뺀 선생님이 없는 칸에서 바뀐 예전 선생님 알림은 예전처럼 바꿔 끼우며 지운다', () => {
+    const x = old(T('지도 2', 1, D), 'x@x', N, { message: 'old' });
+    const plan = [withMsg(neu(T('지도 2', 1, D), 'y@x', N), 'new')];
+    const picked = m.scheduleAdds(plan, [x], '2026-12-15');
+    const st = m.staleReminders([x], { kind: 'lunch', dates: [D], plan, adds: picked.adds, off: () => false, firstDay: '2026-12-14', offSlots: [] });
+    expect(st.replaced.map((r) => r.id)).toEqual([x.id]);
+  });
+
+  it('예약하기: 오늘 알림은 글이 달라도 그대로, 내일 이후는 글이 같으면 그대로·다르면 바꿔 끼움, 겹친 것·못 보낸 것은 다시 건다', () => {
+    const today = '2026-12-14';
+    const t0 = old(T('지도 1', 2, '2026-12-16'), 'a@x', today, { message: 'old' });
+    const t1 = old(T('지도 1', 1, '2026-12-16'), 'a@x', '2026-12-15', { message: '<p>같음</p><p style="color:#666">문의: 가 선생님</p>' });
+    const t2 = old(T('지도 2', 1, '2026-12-16'), 'b@x', '2026-12-15', { message: 'old' });
+    const t3a = old(T('지도 3', 1, '2026-12-16'), 'c@x', '2026-12-15', { message: 'same' });
+    const t3b = old(T('지도 3', 1, '2026-12-16'), 'c@x', '2026-12-15', { message: 'same' });
+    const t4 = old(T('지도 4', 1, '2026-12-16'), 'd@x', '2026-12-15', { message: 'same', failed: '못 보냄' });
+    const plan = [
+      withMsg(neu(T('지도 1', 2, '2026-12-16'), 'a@x', today), 'new'),
+      withMsg(neu(T('지도 1', 1, '2026-12-16'), 'A@x', '2026-12-15'), '<p>같음</p><p style="color:#666">문의: 나 선생님</p>'),
+      withMsg(neu(T('지도 2', 1, '2026-12-16'), 'b@x', '2026-12-15'), 'new'),
+      withMsg(neu(T('지도 3', 1, '2026-12-16'), 'c@x', '2026-12-15'), 'same'),
+      withMsg(neu(T('지도 4', 1, '2026-12-16'), 'd@x', '2026-12-15'), 'same')
+    ];
+    const existing = [t0, t1, t2, t3a, t3b, t4];
+    const picked = m.scheduleAdds(plan, existing, '2026-12-15');
+    expect(picked.same).toBe(2);
+    expect(picked.adds.map((f) => f.Title)).toEqual([plan[2].Title, plan[3].Title, plan[4].Title]);
+    const st = m.staleReminders(existing, { kind: 'lunch', dates: ['2026-12-16'], plan, adds: picked.adds, off: () => false, firstDay: today });
+    expect(st.ids.sort()).toEqual([t2.id, t3a.id, t3b.id, t4.id].sort());
+  });
+
+  it("messageKey는 '문의: ○○ 선생님' 줄(마지막으로 고친 분)을 보지 않아 이름만 바뀐 것으로 바꿔 끼우지 않는다", () => {
+    const kind = DUTY_KINDS[0];
+    const mk = (by: string): string =>
+      noticeHtml({ kind, name: '가', duties: [{ date: '2026-12-21', slot: '지도 1' }], notice: '안내', by, appName: '앱', appLink: 'https://a/1', before: 1, notifyDate: '2026-12-18' });
+    expect(m.messageKey(mk('담당'))).toBe(m.messageKey(mk('다른 분')));
+    const a = old(T('지도 1', 1, '2026-12-21'), 'a@x', '2026-12-18', { message: mk('담당') });
+    const r = reconcileReminders([a], [withMsg(neu(T('지도 1', 1, '2026-12-21'), 'a@x', '2026-12-18'), mk('다른 분'))], '2026-12-14', '2026-12-15');
+    expect(r).toEqual({ add: [], remove: [], kept: 1 });
+    // 안내 글이 바뀌면 여전히 바꿔 끼운다
+    const changed = noticeHtml({ kind, name: '가', duties: [{ date: '2026-12-21', slot: '지도 1' }], notice: '새 안내', by: '담당', appName: '앱', before: 1, notifyDate: '2026-12-18' });
+    expect(m.messageKey(mk('담당'))).not.toBe(m.messageKey(changed));
+    // 서식 있는 텍스트 열이 감싼 모양·글자 참조 차이는 보지 않는다
+    expect(m.messageKey('<div class="ExternalClassAB"><p>가&amp;나</p></div>')).toBe(m.messageKey('<p>가&amp;나</p>'));
+  });
+
+  it('duplicateReminders: 이번에 건 알림이 든 겹침 묶음에서 지우려던 것이 아닌 가장 작은 번호 하나만 남긴다(오늘 알림은 보지 않음)', () => {
+    const item = (id: string, notify: string, extra: Partial<IRemindItem> = {}): IRemindItem => ({ ...old(T('지도 1', 1, D), 'a@x', notify), id, ...extra });
+    // 두 기기가 같은 때 건 새 알림 12·15 → 12만 남김(두 기기가 같은 답)
+    expect(m.duplicateReminders([item('12', N), item('15', N)], { mine: ['15'], from: '2026-12-15' })).toEqual(['15']);
+    expect(m.duplicateReminders([item('12', N), item('15', N)], { mine: ['12'], from: '2026-12-15' })).toEqual(['15']);
+    // 지우지 못한 옛 알림 3과 새 알림 20: 옛 알림을 지운다
+    expect(m.duplicateReminders([item('3', N), item('20', N)], { mine: ['20'], removed: ['3'], from: '2026-12-15' })).toEqual(['3']);
+    // 이번에 건 것이 없는 묶음·오늘 알림·보낸 알림·받는 분이 다른 알림은 건드리지 않는다
+    expect(m.duplicateReminders([item('1', N), item('2', N)], { mine: ['9'], from: '2026-12-15' })).toEqual([]);
+    expect(m.duplicateReminders([item('1', '2026-12-14'), item('2', '2026-12-14')], { mine: ['2'], from: '2026-12-15' })).toEqual([]);
+    expect(m.duplicateReminders([item('1', N, { sent: true }), item('2', N)], { mine: ['2'], from: '2026-12-15' })).toEqual([]);
+    expect(m.duplicateReminders([item('1', N, { to: 'b@x' }), item('2', N)], { mine: ['2'], from: '2026-12-15' })).toEqual([]);
+  });
+
+  it('replace(dedupeFrom): 바꿔 끼운 뒤 다시 읽어 다른 기기가 건 같은 알림을 하나로, 지우지 못한 옛 알림도 다시 지운다', async () => {
+    const title = T('지도 1', 1, D);
+    const rows: { [id: string]: { Title: string; NotifyDate: string; ToEmail: string; Sent: boolean; Message: string } } = {
+      '3': { Title: title, NotifyDate: N, ToEmail: 'a@x', Sent: false, Message: 'old' },
+      '7': { Title: title, NotifyDate: N, ToEmail: 'a@x', Sent: false, Message: 'new' } // 다른 기기가 막 건 것
+    };
+    let next = 10;
+    let failOnce = true;
+    const log: string[] = [];
+    const g = {
+      call: async (method: string, path: string, body?: { fields: { Title: string; NotifyDate: string; ToEmail: string; Message: string } }) => {
+        if (method === 'POST') {
+          const id = String(next++);
+          rows[id] = { ...body!.fields, Sent: false };
+          log.push(`add ${id}`);
+          return { id };
+        }
+        if (method === 'DELETE') {
+          const id = path.split('/').pop()!;
+          if (id === '3' && failOnce) {
+            failOnce = false;
+            throw Object.assign(new Error('HTTP 503'), { status: 503 });
+          }
+          if (!rows[id]) throw Object.assign(new Error('HTTP 404'), { status: 404 });
+          delete rows[id];
+          log.push(`DELETE ${id}`);
+          return {};
+        }
+        const d = /NotifyDate eq '([^']+)'/.exec(path)![1];
+        return { value: Object.keys(rows).filter((id) => rows[id].NotifyDate === d).map((id) => ({ id, fields: rows[id] })) };
+      }
+    };
+    const r = new DutyReminders(g as unknown as Graph, {} as IAppConfig);
+    (r as unknown as { ref: Promise<unknown> }).ref = Promise.resolve({ siteId: 's', listId: 'l', webUrl: '' });
+    const res = await r.replace([{ ...neu(title, 'a@x', N), Message: 'new' }], ['3'], { dedupeFrom: '2026-12-15' });
+    // 옛 3은 처음엔 못 지웠지만 다시 지우고, 새 알림 7·10 가운데 작은 7만 남는다
+    expect(Object.keys(rows)).toEqual(['7']);
+    expect(res).toMatchObject({ added: 1, removed: 1, failedRemove: 0, deduped: 1 });
+    expect(replaceText(res, '').level).toBe('ok');
+    expect(log).toEqual(['add 10', 'DELETE 3', 'DELETE 10']);
+  });
+
+  it('replace(dedupeFrom): 오늘 알림만 건 경우는 다시 읽지도 지우지도 않는다', async () => {
+    const calls: string[] = [];
+    const g = {
+      call: async (method: string) => {
+        calls.push(method);
+        return method === 'POST' ? { id: '1' } : { value: [] };
+      }
+    };
+    const r = new DutyReminders(g as unknown as Graph, {} as IAppConfig);
+    (r as unknown as { ref: Promise<unknown> }).ref = Promise.resolve({ siteId: 's', listId: 'l', webUrl: '' });
+    await r.replace([neu(T('지도 1'), 'a@x', '2026-12-14')], [], { dedupeFrom: '2026-12-15' });
+    expect(calls).toEqual(['POST']);
+  });
+
+  it('예약 알림 안내 문구 저장 글은 예약하기를 한 번 더 누르라고만 한다(취소하라고 하지 않음, R4U-7)', () => {
+    expect(m.REMIND_NOTICE_SAVED).toContain("'예약하기'를 한 번 더");
+    expect(m.REMIND_NOTICE_SAVED).toContain('오늘 갈 알림은 그대로');
+    expect(m.REMIND_NOTICE_SAVED).not.toContain('취소하고');
+  });
+});

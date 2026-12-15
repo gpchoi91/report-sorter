@@ -5,6 +5,7 @@ import {
   DialogFooter,
   DialogType,
   Dropdown,
+  Link,
   MessageBar,
   MessageBarType,
   PrimaryButton,
@@ -235,7 +236,7 @@ export function EnrollmentView(props: IProps): React.ReactElement {
       {unchecked && (
         <MessageBar messageBarType={teacherErr ? MessageBarType.warning : MessageBarType.info} isMultiline>
           {teacherErr
-            ? '교사 명단을 못 읽어 학적변동 담당자인지 확인하지 못했습니다. 담당자 목록에 이름만 적혀 있어 같은 이름 선생님과 가려야 합니다. 잠시 뒤 새로 고쳐 주세요.'
+            ? '교사 명단을 못 읽어 학적변동 담당자인지 확인하지 못했습니다. 담당자 목록에 이름만 적혀 있어 같은 이름 선생님과 가려야 합니다. 잠시 뒤 앱을 닫았다 다시 열어 주세요.'
             : '담당자 확인 중입니다. 교사 명단을 읽고 있습니다.'}
         </MessageBar>
       )}
@@ -257,7 +258,7 @@ export function EnrollmentView(props: IProps): React.ReactElement {
           {/^학적변동/.test(loadErr) ? loadErr : `학적변동 엑셀을 읽지 못했습니다: ${loadErr}`}
           <br />
           {/시트|머리글/.test(loadErr) ? '' : '파일을 볼 수 있는 권한이 있는지 확인해 주세요. '}
-          <a onClick={load} style={{ cursor: 'pointer', textDecoration: 'underline' }}>다시 시도</a>
+          <Link onClick={() => load()}>다시 시도</Link>
         </MessageBar>
       )}
       {!book && !loadErr && <Spinner label="학적변동 엑셀을 읽는 중..." />}

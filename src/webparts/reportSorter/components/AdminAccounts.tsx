@@ -602,7 +602,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
           messageBarType={MessageBarType.error}
           isMultiline
           styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}
-          actions={<DefaultButton text="다시 읽기" onClick={() => loadUsers().catch(() => undefined)} />}
+          actions={<DefaultButton text="다시 시도" onClick={() => loadUsers().catch(() => undefined)} />}
         >
           {usersErr}
         </MessageBar>
@@ -859,7 +859,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
 
       <StepTitle>바꾼 기록</StepTitle>
       {runsErr && (
-        <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ text: { wordBreak: 'keep-all' } }} actions={<DefaultButton text="다시 읽기" onClick={() => loadRuns().catch(() => undefined)} />}>
+        <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ text: { wordBreak: 'keep-all' } }} actions={<DefaultButton text="다시 시도" onClick={() => loadRuns().catch(() => undefined)} />}>
           {runsErr}
         </MessageBar>
       )}

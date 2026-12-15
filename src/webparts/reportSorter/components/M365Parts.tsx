@@ -496,6 +496,8 @@ export function ScriptBox(p: { title: string; script: string }): React.ReactElem
 export interface IPwSavedBar {
   level: 'ok' | 'warn' | 'err';
   text: string;
+  /** 성공(ok) 뒤에 붙이는 권하는 말(흐린 둘째 줄, R4U-15) */
+  sub?: string;
 }
 
 /** 휴지통에 남은 예전 파일을 지우는 '남은 일' 한 줄 */
@@ -510,10 +512,14 @@ export function pwSavedBar(head: string, r: { converted?: boolean; inRecycleBin?
   if (!r || !r.converted) return { level: 'ok', text: head };
   const conv = '예전에 글자 그대로 저장했던 파일을 파일에서 바로 읽히지 않는 모양으로 바꿨습니다.';
   if (r.inRecycleBin) return { level: 'warn', text: `${head} ${conv} ${PW_RECYCLE_TODO}` };
-  return { level: 'ok', text: `${head} ${conv} 예전 파일은 판 기록과 함께 휴지통을 거치지 않고 지웠습니다. 폴더를 잠그기 전에 다른 분이 보았을 수 있으니 학교 대표 비밀번호를 바꾸는 것을 권합니다.` };
+  return {
+    level: 'ok',
+    text: `${head} ${conv}`,
+    sub: '예전 파일은 버전 기록과 함께 휴지통을 거치지 않고 지웠습니다. 폴더를 잠그기 전에 다른 분이 보았을 수 있으니 학교 대표 비밀번호를 바꾸는 것을 권합니다.'
+  };
 }
 
-/** 막대 글 색: ok 흐린 글, warn 노랑, err 빨강 */
+/** 막대 글 색: ok 초록(성공), warn 노랑, err 빨강(R4U-15: 성공을 흐린 글로 보이지 않게) */
 export function pwBarClass(level: IPwSavedBar['level']): string {
-  return level === 'err' ? styles.mcErr : level === 'warn' ? styles.trWarnText : styles.muted;
+  return level === 'err' ? styles.mcErr : level === 'warn' ? styles.trWarnText : styles.okText;
 }

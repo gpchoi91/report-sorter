@@ -141,7 +141,7 @@ export function ScheduleView(props: IProps): React.ReactElement {
             {(sched.teacher || sched.cls)!.title.replace(/\s*—.*$/, '').replace(/교사시간표|학급시간표/, '시간표')}
             {' · '}
             <Link onClick={reload} title={`관리자가 ${FILE_LABEL.schedule}를 바꿨으면 눌러 새로 읽습니다`}>
-              다시 읽기
+              새로 고침
             </Link>
           </p>
         </div>

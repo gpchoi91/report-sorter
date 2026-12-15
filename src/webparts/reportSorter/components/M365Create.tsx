@@ -694,7 +694,7 @@ export function CenterLog(p: ITabProps & { runs?: ICRun[]; runsErr?: string; tam
         ok: !r.failed,
         text: r.simulated
           ? `시험 기록 ${r.simulated}개를 되돌린 것으로 표시했습니다.`
-          : `${r.ok}개를 되돌렸습니다.${r.skipped ? ` ${r.skipped}개는 그사이 바뀌었거나 보호하는 계정·그룹이라 그대로 두었습니다(자세히 보기).` : ''}${r.failed ? ` ${r.failed}개는 되돌리지 못했습니다(자세히 보기).` : ''}${r.saveFailed ? ' 되돌린 결과를 기록에 저장하지 못했습니다. 새로 고침해 확인해 주세요.' : ''}`
+          : `${r.ok}개를 되돌렸습니다.${r.skipped ? ` ${r.skipped}개는 그사이 바뀌었거나 보호하는 계정·그룹이라 그대로 두었습니다(자세히 보기).` : ''}${r.failed ? ` ${r.failed}개는 되돌리지 못했습니다(자세히 보기).` : ''}${r.saveFailed ? " 되돌린 결과를 기록에 저장하지 못했습니다. 위 '🔄 새로 고침'을 눌러 확인해 주세요." : ''}`
       });
       setOpen(run.at);
       await p.onDone();

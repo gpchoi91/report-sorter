@@ -383,8 +383,16 @@ describe('지도 당번 화면(동작)', () => {
     const ok = buttons().filter((b) => (b.textContent || '').trim() === '예약하기');
     await click(ok[ok.length - 1]);
     await settle();
-    expect(bodyText()).toContain('이번에 뺀 선생님(다라)께 예전에 걸어 둔');
-    expect(bodyText()).toContain('알림 1건(보내기 전)이 남아 있습니다');
+    expect(bodyText()).toContain('받는 선생님에서 체크를 끈 다라 선생님께 예전에 걸어 둔');
+    expect(bodyText()).toContain('알림 1건(아직 안 감)이 남아 있습니다');
+    // 줄마다 누구 알림인지(R4U-6)
+    expect(bodyText()).toContain('지도 2 · 다라 · 1일 전');
+    // 기본은 '그대로 두기'(주 단추, 앞자리). '함께 지우기'는 보통 단추(R4U-6)
+    const keep = button('그대로 두기');
+    const drop = button('함께 지우기');
+    expect(keep.className).toMatch(/ms-Button--primary/);
+    expect(drop.className).not.toMatch(/ms-Button--primary/);
+    expect(keep.compareDocumentPosition(drop) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await click(button('함께 지우기'));
     expect(calls.length).toBe(1);
     expect(calls[0].adds.map((x) => x.ToEmail)).toEqual(['a@x']);
@@ -419,7 +427,58 @@ describe('지도 당번 화면(동작)', () => {
       to.dispatchEvent(new Event('input', { bubbles: true }));
     });
     await flush();
-    expect(bodyText()).toContain('예전 판이 걸어 둔 주말 당번 알림 1건');
+    expect(bodyText()).toContain('앱의 예전 버전이 걸어 둔 주말 당번 알림 1건');
+    expect(bodyText()).toContain('한 번 더 눌러 주세요');
+  }, 30000);
+
+  it("R4U-6: 새로 걸 알림 없이 뺀 선생님 알림만 남았을 때 '그대로 두기'를 고르면 말없이 끝나지 않고 결과를 알린다", async () => {
+    // 가나 대신 계정이 없는 분(마바)이 남아 새로 걸 알림이 없다
+    const days = [day('2026-12-21', { '지도 1': '마바', '지도 2': '다라' })];
+    const left = item('2026-12-21', 1, '지도 2', 'b@x', '2026-12-18');
+    const { ctx, calls } = makeCtx({ days, existing: [left] });
+    await render(<Notice {...ctx} />);
+    await uncheck('다라');
+    await click(button('예약하기'));
+    await settle();
+    expect(bodyText()).toContain('받는 선생님에서 체크를 끈 다라 선생님께');
+    await click(button('그대로 두기'));
+    await settle();
+    expect(calls.length).toBe(0);
+    expect(bodyText()).toContain('새로 걸 알림이 없습니다. 체크를 끈 선생님께 예전에 건 알림 1건은 그대로 둡니다');
+  }, 30000);
+
+  it('R4U-7: 예약하기는 오늘 알림을 바꿔 끼우지 않고, 내일 이후 같은 글 알림도 그대로 둔다(문의 이름만 달라도)', async () => {
+    const days = [day('2026-12-21', { '지도 1': '가나' })];
+    const tomorrow = { ...item('2026-12-21', 1, '지도 1', 'a@x', '2026-12-18'), message: 'x' };
+    const { ctx, calls } = makeCtx({ days, existing: [tomorrow] });
+    await render(<Notice {...ctx} />);
+    await click(button('예약하기'));
+    const ok = buttons().filter((b) => (b.textContent || '').trim() === '예약하기');
+    await click(ok[ok.length - 1]);
+    await settle();
+    // 옛 글('x')과 새 글이 달라 내일 이후 알림은 바꿔 끼운다
+    expect(calls.length).toBe(1);
+    expect(calls[0].removes).toEqual([tomorrow.id]);
+    expect(calls[0].adds.length).toBe(1);
+    // 같은 글로 다시 걸린 상태에서 한 번 더 누르면 아무것도 바꾸지 않는다
+    const same = { ...tomorrow, id: 'n1', message: calls[0].adds[0].Message.replace('문의: 담당 선생님', '문의: 다른 분 선생님') };
+    ctx.reminders = { ...(ctx.reminders as object), itemsOn: jest.fn(async () => [same]) };
+    (ctx.reminders as { replace: jest.Mock }).replace = jest.fn(async (adds: IRemindFields[], removes: string[]) => {
+      calls.push({ adds, removes });
+      return { added: adds.length, removed: removes.length, total: adds.length, stopped: false, leftover: 0, failedRemove: 0 };
+    });
+    await act(async () => {
+      root!.unmount();
+    });
+    host.innerHTML = '';
+    await render(<Notice {...ctx} />);
+    await click(button('예약하기'));
+    const ok2 = buttons().filter((b) => (b.textContent || '').trim() === '예약하기');
+    await click(ok2[ok2.length - 1]);
+    await settle();
+    expect(calls.length).toBe(2);
+    expect(calls[1]).toEqual({ adds: [], removes: [] });
+    expect(bodyText()).toContain('이미 걸려 있는 같은 알림 1건은 그대로 둡니다');
   }, 30000);
 
   it("R3U-16: 확인 창 전 걸린 알림을 읽는 동안 단추는 '걸린 알림 확인 중...'", async () => {

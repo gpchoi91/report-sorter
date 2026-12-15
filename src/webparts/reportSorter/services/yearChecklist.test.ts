@@ -957,12 +957,13 @@ describe('2.4.x 4회차 인수인계: 4회차에 바뀐 내용이 체크리스�
     const d = comp('DutyView.tsx');
     expect(d).toContain('setRMsg(REMIND_NOTICE_SAVED)');
     expect(d).not.toContain('이미 걸어 둔 예약은 그대로이니');
-    expect(REMIND_NOTICE_SAVED).toContain('내일 이후 알림만 새 문구로 바뀌고, 오늘 알림은 예전 문구로 갑니다');
+    // 5회차(R4U-7): 같은 탭 아래 막대와 같은 할 일('예약하기' 한 번 더)로 맞춤
+    expect(REMIND_NOTICE_SAVED).toContain('내일 이후 알림을 새 문구로 바꿔 끼웁니다. 오늘 갈 알림은 그대로');
     expect(REMIND_NOTICE_SAVED).toContain("'예약하기'");
     const p = all('dutyPlan');
-    ['함께 지우기', '그대로 두기', '내일 이후', '예전 판이 걸어 둔 주말 당번 알림 N건', '예약 현황'].forEach((w) => expect(p).toContain(w));
+    ['함께 지우기', '그대로 두기', '내일 이후', '앱의 예전 버전이 걸어 둔 주말 당번 알림 N건', '예약 현황'].forEach((w) => expect(p).toContain(w));
     expect(d).toContain("'함께 지우기'");
-    expect(d).toContain('예전 판이 걸어 둔 주말 당번 알림 {outdated.length}건');
+    expect(d).toContain('앱의 예전 버전이 걸어 둔 주말 당번 알림 {outdated.length}건');
     expect(d).toContain('이 기간 예약 현황');
   });
 

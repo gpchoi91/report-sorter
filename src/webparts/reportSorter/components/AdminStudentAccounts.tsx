@@ -942,12 +942,13 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       )}
       {pwNote && (
         <MessageBar
-          messageBarType={pwNote.level === 'warn' ? MessageBarType.warning : pwNote.level === 'err' ? MessageBarType.error : MessageBarType.info}
+          messageBarType={pwNote.level === 'warn' ? MessageBarType.warning : pwNote.level === 'err' ? MessageBarType.error : MessageBarType.success}
           isMultiline
           onDismiss={() => setPwNote(undefined)}
           styles={{ root: { marginTop: 8 }, text: { wordBreak: 'keep-all' } }}
         >
           {pwNote.text}
+          {pwNote.sub && <div className={styles.muted}>{pwNote.sub}</div>}
         </MessageBar>
       )}
       {msg && (
@@ -1372,7 +1373,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
             완료 {run.items.filter((x) => x.status === 'done').length} · 실패 {run.items.filter((x) => x.status === 'failed').length} · 덜 됨(라이선스·비밀번호) {run.items.filter((x) => x.warn).length} · 건너뜀{' '}
             {run.items.filter((x) => x.status === 'skipped').length}
             {run.test ? ` · 시험 ${run.items.filter((x) => x.status === 'simulated').length}` : ''}
-            {run.items.some((x) => x.status === 'failed') && <div>실패한 것은 원인을 고친 뒤 &apos;다시 읽기&apos;를 누르면 남은 것만 다시 할 수 있습니다.</div>}
+            {run.items.some((x) => x.status === 'failed') && <div>실패한 것은 원인을 고친 뒤 위 &apos;다시 읽기&apos;로 미리 보기를 새로 만들면 남은 것만 다시 할 수 있습니다.</div>}
           </MessageBar>
           {run.saveFailed && (
             <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginTop: 6 } }}>

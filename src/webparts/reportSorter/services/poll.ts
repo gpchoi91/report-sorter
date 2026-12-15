@@ -141,7 +141,7 @@ export function myVote(s: IPollState, email: string): IVote | undefined {
 export const ANON_NOTE = 'ℹ️ 익명 투표: 앱 화면에는 누가 골랐는지 나오지 않습니다(관리자는 저장 파일에서 볼 수 있음).';
 
 /** 지워진 투표에 쓰려 할 때(지워진 투표를 다시 만들지 않는다) */
-export const POLL_GONE_MSG = '그 투표는 지워졌습니다. 목록을 새로 고쳐 주세요.';
+export const POLL_GONE_MSG = "그 투표는 지워졌습니다. 위 '🔄 새로 고침'을 눌러 목록을 다시 확인해 주세요.";
 export function isPollGone(e: unknown): boolean {
   return !!e && (e as { pollGone?: boolean }).pollGone === true;
 }
@@ -434,7 +434,7 @@ export class PollStore {
   public async vote(p: IPoll, me: { name: string; email: string }, choices: number[]): Promise<void> {
     const cur = await this.meta(p.id);
     if (!cur) throw pollGone();
-    if (!isOpen(cur)) throw new Error('이미 마감된 투표입니다. 새로 고쳐 결과를 확인해 주세요.');
+    if (!isOpen(cur)) throw new Error("이미 마감된 투표입니다. 위 '🔄 새로 고침'을 눌러 결과를 확인해 주세요.");
     // 저장된 최신 투표(보기 수·하나 고르기·익명)를 기준으로 정리한다
     const body: IVote = { email: lower(me.email), choices: cleanChoices(cur, choices), at: new Date().toISOString() };
     if (!body.choices!.length) throw new Error('고른 항목이 없습니다.');

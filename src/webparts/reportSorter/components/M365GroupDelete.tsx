@@ -374,7 +374,7 @@ export function DeleteGroupTab(p: ITabProps): React.ReactElement {
               </table>
             </div>
           )}
-          <DefaultButton text="다시 읽기" disabled={!!busy} onClick={() => loadDel().catch(() => undefined)} styles={{ root: { marginTop: 6 } }} />
+          <DefaultButton text="새로 고침" disabled={!!busy} onClick={() => loadDel().catch(() => undefined)} styles={{ root: { marginTop: 6 } }} />
         </div>
       )}
 

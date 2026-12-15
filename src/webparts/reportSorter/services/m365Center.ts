@@ -265,7 +265,7 @@ export function centerError(e: unknown, kind?: CStepKind): string {
     return '바꿀 권한이 없습니다. 로그인한 계정에 사용자 관리자(또는 전역 관리자) 역할이 있는지 확인해 주세요. 관리자 역할이 있는 계정은 전역 관리자만 바꿀 수 있습니다.';
   }
   if (s === 401 || /interaction_required|login_required|no_account|token_renewal|monitor_window_timeout/i.test(m))
-    return '로그인이 만료되어 하지 못했습니다. 앱을 새로 고친 뒤 같은 대상·할 일로 다시 하면 남은 것만 합니다.';
+    return '로그인이 만료되어 하지 못했습니다. 앱을 닫았다 다시 연 뒤 같은 대상·할 일로 다시 하면 남은 것만 합니다.';
   if (s === 404) return '계정이나 그룹을 찾지 못했습니다(그사이 지워졌을 수 있음).';
   if (s === 400) {
     if (/onPremises|synchroniz/i.test(m)) return '학교 서버(Active Directory)에서 받아 오는 계정·그룹이라 바꿀 수 없습니다.';
@@ -686,7 +686,7 @@ export async function rollbackCenterRun(
   const other = othersRunning(list, d.me.mail, nowMs(d));
   if (other) throw new Error(busyText(other));
   const found = list.find((r) => r.at === at);
-  if (!found) throw new Error('되돌릴 기록을 찾지 못했습니다. 화면을 새로 고쳐 주세요.');
+  if (!found) throw new Error("되돌릴 기록을 찾지 못했습니다. 위 '🔄 새로 고침'을 눌러 기록을 다시 확인해 주세요.");
   if (found.rolledBackAt) throw new Error(`이미 ${found.rolledBackBy || ''} 선생님이 되돌린 기록입니다.`);
   if (d.test && !found.test) throw new Error('테스트 주소에서는 실제 기록을 되돌리지 않습니다.');
   if (found.status === 'running' && nowMs(d) - Date.parse(found.at) < CENTER_LOCK_MS)
@@ -701,7 +701,7 @@ export async function rollbackCenterRun(
       const other2 = othersRunning(latest, d.me.mail, nowMs(d));
       if (other2) throw busyError(busyText(other2));
       const cur = latest.find((r) => r.at === at);
-      if (!cur) throw busyError('되돌릴 기록을 찾지 못했습니다(그사이 기록이 정리되었을 수 있음). 화면을 새로 고쳐 주세요.');
+      if (!cur) throw busyError("되돌릴 기록을 찾지 못했습니다(그사이 기록이 정리되었을 수 있음). 위 '🔄 새로 고침'을 눌러 기록을 다시 확인해 주세요.");
       if (cur.rolledBackAt) throw busyError(`이미 ${cur.rolledBackBy || ''} 선생님이 되돌린 기록입니다.`);
       run = JSON.parse(JSON.stringify(cur));
       run.rollingBack = true;

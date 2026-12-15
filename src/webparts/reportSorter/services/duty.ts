@@ -881,7 +881,7 @@ export class DutyFile {
       if (!shifted) found = plan;
       else if (attempt >= 2) {
         await this.load().catch(() => undefined);
-        throw new Error(`당번표 줄이 계속 바뀌어 ${written ? `${written}칸만 저장하고 ` : ''}멈췄습니다. 다른 분이 같은 표를 고치고 있을 수 있습니다. 새로 고침한 뒤 다시 저장해 주세요.`);
+        throw new Error(`당번표 줄이 계속 바뀌어 ${written ? `${written}칸만 저장하고 ` : ''}멈췄습니다. 다른 분이 같은 표를 고치고 있을 수 있습니다. '🔄 새로 고침'을 누른 뒤 다시 저장해 주세요.`);
       }
     }
     const plan = found;
@@ -1070,7 +1070,7 @@ export class DutyFile {
     const kind = kindOf(r.kind);
     const sameDuty = (x: IDutyRequest): boolean =>
       x.id !== r.id && isOpenRequest(x) && kindOf(x.kind) === kind && x.date === r.date && x.slot === r.slot && sameRequester(x, r);
-    const dupError = (): Error => new Error(`${dayLabel(r.date)} ${r.slot} 당번에는 이미 처리를 기다리는 요청이 있습니다. 새로 고쳐 확인해 주세요.`);
+    const dupError = (): Error => new Error(`${dayLabel(r.date)} ${r.slot} 당번에는 이미 처리를 기다리는 요청이 있습니다. '🔄 새로 고침'을 눌러 확인해 주세요.`);
     for (let attempt = 0; attempt < 4; attempt++) {
       const { row, layout, requests } = await this.nextRequestRow();
       this.book!.reqLayout = layout;
@@ -1143,7 +1143,7 @@ export class DutyFile {
 
   /** 지금 처리할 수 있는 요청인지(대기, 또는 멈춘·내가 건 '처리 중'). 아니면 이유를 담은 오류 */
   private checkOpen(cur: IDutyRequest | undefined, r: IDutyRequest, byName: string): IDutyRequest {
-    if (!cur || cur.id !== r.id) throw new Error('그사이 엑셀의 변경 요청 줄이 바뀌었습니다. 새로 고친 뒤 다시 해 주세요.');
+    if (!cur || cur.id !== r.id) throw new Error("그사이 엑셀의 변경 요청 줄이 바뀌었습니다. '🔄 새로 고침'을 누른 뒤 다시 해 주세요.");
     if (cur.status === '처리 중' && cur.by !== byName && !claimStale(cur))
       throw new Error(`${cur.by === AUTO_BY ? '자동 허락' : `${cur.by} 선생님`}이 지금 이 요청을 처리하고 있습니다. 멈췄다면 ${claimWaitText(cur)}`);
     if (cur.status !== '대기' && cur.status !== '처리 중')
@@ -1181,8 +1181,8 @@ export class DutyFile {
       back = await this.readRequest(r.row);
     }
     if (!done(back)) {
-      if (stale(back)) throw new Error('처리 결과가 엑셀에 저장됐는지 확인하지 못했습니다. 새로 고쳐 이 요청의 상태를 본 뒤, 그대로라면 다시 눌러 주세요.');
-      throw new Error('그사이 다른 분이 이 요청을 처리했습니다. 새로 고쳐 확인해 주세요.');
+      if (stale(back)) throw new Error("처리 결과가 엑셀에 저장됐는지 확인하지 못했습니다. '🔄 새로 고침'을 눌러 이 요청의 상태를 본 뒤, 그대로라면 다시 눌러 주세요.");
+      throw new Error("그사이 다른 분이 이 요청을 처리했습니다. '🔄 새로 고침'을 눌러 확인해 주세요.");
     }
     this.book!.requests = this.book!.requests.map((x) => (x.row === r.row ? next : x));
     return next;
@@ -1201,7 +1201,7 @@ export class DutyFile {
   private async removeRequestNow(r0: IDutyRequest): Promise<void> {
     const r = await this.relocate(r0);
     const cur = await this.readRequest(r.row);
-    if (!cur || cur.id !== r.id) throw new Error('그사이 엑셀의 변경 요청 줄이 바뀌었습니다. 새로 고친 뒤 다시 해 주세요.');
+    if (!cur || cur.id !== r.id) throw new Error("그사이 엑셀의 변경 요청 줄이 바뀌었습니다. '🔄 새로 고침'을 누른 뒤 다시 해 주세요.");
     if (!removableRequest(cur))
       throw new Error(
         cur.status === '처리 중'
@@ -1359,10 +1359,10 @@ export class DutyFile {
     if (!mineNow && (!back || (back.id === r.id && back.status === cur.status && back.by === cur.by && claimToken(back.answer) === claimToken(cur.answer)))) {
       // 끝내 옛 내용으로만 보임: 다른 분 탓이 아니다. 걸어 둔 표를 풀고 다시 하게
       await this.releaseClaim(r, token, cur, true).catch(() => undefined);
-      throw new Error('엑셀에 저장됐는지 바로 확인하지 못했습니다. 잠시 뒤 새로 고쳐 다시 해 주세요.');
+      throw new Error("엑셀에 저장됐는지 바로 확인하지 못했습니다. 잠시 뒤 '🔄 새로 고침'을 누른 뒤 다시 해 주세요.");
     }
     if (!mineNow)
-      throw new Error(back && back.id === r.id ? this.whoMsg(back) : '그사이 엑셀의 변경 요청 줄이 바뀌었습니다. 새로 고친 뒤 다시 해 주세요.');
+      throw new Error(back && back.id === r.id ? this.whoMsg(back) : "그사이 엑셀의 변경 요청 줄이 바뀌었습니다. '🔄 새로 고침'을 누른 뒤 다시 해 주세요.");
     return { token, cur };
   }
 
@@ -1370,7 +1370,7 @@ export class DutyFile {
   private async noteClaim(r: IDutyRequest, token: string, info: IClaimInfo): Promise<void> {
     const x = await this.readRequest(r.row);
     if (!x || x.id !== r.id || x.status !== '처리 중' || claimToken(x.answer) !== token)
-      throw new Error(x && x.id === r.id ? this.whoMsg(x) : '그사이 엑셀의 변경 요청 줄이 바뀌었습니다. 새로 고친 뒤 다시 해 주세요.');
+      throw new Error(x && x.id === r.id ? this.whoMsg(x) : "그사이 엑셀의 변경 요청 줄이 바뀌었습니다. '🔄 새로 고침'을 누른 뒤 다시 해 주세요.");
     await this.writeRequest(r.row, { ...x, answer: claimAnswer(token, info) });
   }
 
@@ -1381,13 +1381,13 @@ export class DutyFile {
   private takenError(r: IDutyRequest, x: IDutyRequest | undefined, extra: string = '', reverted: boolean = false): ITakenError {
     let msg: string;
     const table = reverted ? '바꾼 칸은 되돌렸습니다.' : '당번표는 건드리지 않았습니다.';
-    if (!x || x.id !== r.id) msg = `그사이 엑셀의 변경 요청 줄이 바뀌었습니다. ${table} 새로 고쳐 확인해 주세요.`;
+    if (!x || x.id !== r.id) msg = `그사이 엑셀의 변경 요청 줄이 바뀌었습니다. ${table} '🔄 새로 고침'을 눌러 확인해 주세요.`;
     else {
       const who = x.by ? (x.by === AUTO_BY ? AUTO_BY : `${x.by} 선생님`) : '';
       msg =
         x.status === '처리 중'
-          ? `다른 분이 이 요청을 이어서 처리하고 있습니다${who ? `(${who})` : ''}. ${table} 새로 고쳐 확인해 주세요.`
-          : `다른 분이 이미 처리했습니다(${x.rawStatus || x.status}${who ? `, ${who}` : ''}). ${table} 새로 고쳐 확인해 주세요.`;
+          ? `다른 분이 이 요청을 이어서 처리하고 있습니다${who ? `(${who})` : ''}. ${table} '🔄 새로 고침'을 눌러 확인해 주세요.`
+          : `다른 분이 이미 처리했습니다(${x.rawStatus || x.status}${who ? `, ${who}` : ''}). ${table} '🔄 새로 고침'을 눌러 확인해 주세요.`;
     }
     const e = new Error(extra ? `${msg} ${extra}` : msg) as ITakenError;
     e.taken = true;
@@ -1396,7 +1396,7 @@ export class DutyFile {
 
   private whoMsg(x: IDutyRequest): string {
     const who = x.by ? (x.by === AUTO_BY ? '자동 허락' : `${x.by} 선생님`) : '다른 분';
-    return x.status === '처리 중' ? `${who}이 지금 이 요청을 처리하고 있습니다. 멈췄다면 ${claimWaitText(x) || '새로 고쳐 이어서 처리해 주세요.'}` : `그사이 이 요청이 처리되었습니다(${x.rawStatus || x.status}, ${who}). 새로 고쳐 확인해 주세요.`;
+    return x.status === '처리 중' ? `${who}이 지금 이 요청을 처리하고 있습니다. 멈췄다면 ${claimWaitText(x) || "'🔄 새로 고침'을 누른 뒤 이어서 처리해 주세요."}` : `그사이 이 요청이 처리되었습니다(${x.rawStatus || x.status}, ${who}). '🔄 새로 고침'을 눌러 확인해 주세요.`;
   }
 
   /**
@@ -1441,7 +1441,7 @@ export class DutyFile {
       // 2) 같은 날·같은 분을 건드리는 다른 요청이 먼저 '처리 중'이면 양보(원래 3분 기준)
       const reqs = (await this.nextRequestRow()).requests;
       const rival = overlappingRequests({ ...r, to: toName }, reqs).find((x) => x.status === '처리 중' && claimActive(x) && claimToken(x.answer) < token);
-      if (rival) throw new Error(`같은 날 당번을 건드리는 다른 요청(${rival.from} 선생님)을 ${rival.by === AUTO_BY ? '자동 허락' : `${rival.by} 선생님`}이 처리하고 있습니다. 잠시 뒤 새로 고쳐 다시 해 주세요.`);
+      if (rival) throw new Error(`같은 날 당번을 건드리는 다른 요청(${rival.from} 선생님)을 ${rival.by === AUTO_BY ? '자동 허락' : `${rival.by} 선생님`}이 처리하고 있습니다. 잠시 뒤 '🔄 새로 고침'을 누른 뒤 다시 해 주세요.`);
 
       // 3) 당번표를 새로 읽어 날짜·지도·자리·이름을 함께 확인(줄이 정렬·삽입돼도 맞는 줄을 찾는다)
       const fresh = await this.used(ROSTER_SHEET);
@@ -1449,7 +1449,7 @@ export class DutyFile {
       L = p.layout;
       const hom = this.homonyms(p.days);
       const day = p.days.find((d) => d.date === r.date);
-      if (!day || day.rows[key] === undefined) throw new Error(`당번표에 ${dayLabel(r.date)} ${r.kind} ${r.slot} 줄이 없습니다. 새로 고쳐 확인해 주세요.`);
+      if (!day || day.rows[key] === undefined) throw new Error(`당번표에 ${dayLabel(r.date)} ${r.kind} ${r.slot} 줄이 없습니다. '🔄 새로 고침'을 눌러 확인해 주세요.`);
       const cur = day.cells[key] || '';
       // 앞서 멈춘 처리가 적어 둔 칸(같은 선생님일 때만 이어 씀)
       const prev = claimInfo(orig);
@@ -1575,7 +1575,7 @@ export class DutyFile {
           const q = parseRoster(u.values, u.address);
           const d = q.days.find((x) => x.date === c.date);
           if (!d || d.rows[c.key] === undefined || (d.cells[c.key] || '') !== c.old || q.layout.teacher !== L.teacher)
-            throw new Error(`그사이 다른 분이 당번표의 ${label(c)} 칸을 바꿨습니다. 새로 고쳐 확인해 주세요.`);
+            throw new Error(`그사이 다른 분이 당번표의 ${label(c)} 칸을 바꿨습니다. '🔄 새로 고침'을 눌러 확인해 주세요.`);
           c.row = d.rows[c.key];
         }
         await this.writeCells(ROSTER_SHEET, c.row, L.teacher, [[c.value]]);
@@ -1619,7 +1619,7 @@ export class DutyFile {
       if (lost.length)
         fail = staleOnly(check.days, lost)
           ? `당번표의 ${lost.map(label).join(', ')} 칸이 저장됐는지 확인하지 못했습니다. 잠시 뒤 다시 해 주세요.`
-          : `그사이 다른 분이 당번표의 ${lost.map(label).join(', ')} 칸을 바꿨습니다. 새로 고쳐 확인해 주세요.`;
+          : `그사이 다른 분이 당번표의 ${lost.map(label).join(', ')} 칸을 바꿨습니다. '🔄 새로 고침'을 눌러 확인해 주세요.`;
     } catch (e) {
       if ((e as ITakenError).taken) throw e;
       fail = `당번표를 다시 확인하지 못했습니다. (${friendlyError(e)})`;

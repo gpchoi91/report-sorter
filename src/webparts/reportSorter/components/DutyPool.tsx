@@ -3,7 +3,7 @@ import { DefaultButton, MessageBar, MessageBarType, PrimaryButton, SearchBox, Sp
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData, IAppSettings, ITeacherSource, saveSettingsAs } from '../services/config';
 import { dutyPoolNames } from '../services/dutyPoolSync';
-import { Graph, IDirUser } from '../services/graph';
+import { Graph, IDirUser, friendlyError } from '../services/graph';
 import { shortName } from '../services/classify';
 import { ITeacher, loadTeacherList } from '../services/teachers';
 import { DUTY_KINDS, DutyStore, IDutyKind, dutyFileOf, dutyPool } from '../services/duty';
@@ -88,7 +88,7 @@ export function SourceEditor(p: {
             )
           );
         })
-        .catch((e) => setCounts((c) => ({ ...c, [g.mail]: `오류: ${(e as Error).message}` })));
+        .catch((e) => setCounts((c) => ({ ...c, [g.mail]: `읽지 못함: ${friendlyError(e)}` })));
     });
   }, [src.groups]);
 
@@ -100,7 +100,7 @@ export function SourceEditor(p: {
         setPreview(list);
         addNames(list.map((t) => ({ name: t.name, mail: t.email })));
       })
-      .catch((e) => setErr((e as Error).message));
+      .catch((e) => setErr(`선생님 명단을 읽지 못했습니다: ${friendlyError(e)}`));
   };
   React.useEffect(loadPreview, [src]);
 
@@ -109,14 +109,14 @@ export function SourceEditor(p: {
     graph
       .searchGroups(gq)
       .then(setGFound)
-      .catch((e) => setErr(`그룹을 찾지 못했습니다: ${(e as Error).message}`));
+      .catch((e) => setErr(`그룹을 찾지 못했습니다: ${friendlyError(e)}`));
   };
   const findUsers = (): void => {
     setUFound(undefined);
     graph
       .searchUsers(uq)
       .then(setUFound)
-      .catch((e) => setErr(`계정을 찾지 못했습니다: ${(e as Error).message}`));
+      .catch((e) => setErr(`계정을 찾지 못했습니다: ${friendlyError(e)}`));
   };
   const ex = src.exclude || [];
   const inc = src.include || [];
@@ -296,7 +296,7 @@ export function DutyPoolPanel(props: IBase & { config?: IAppConfig; onSettings: 
       props.onSettings(await saveSettingsAs(graph, data, next, key, shortName(data.me.displayName)));
       setSt({ busy: false });
     } catch (e) {
-      setSt({ busy: false, msg: { ok: false, text: `${what}을(를) 저장하지 못했습니다: ${(e as Error).message}` } });
+      setSt({ busy: false, msg: { ok: false, text: `${what}을(를) 저장하지 못했습니다: ${friendlyError(e)}` } });
       throw e;
     }
   };
@@ -354,7 +354,7 @@ export function DutyPoolPanel(props: IBase & { config?: IAppConfig; onSettings: 
       setVer((v) => v + 1);
       if (props.onSheet) props.onSheet();
     } catch (e) {
-      setSheet({ ok: false, text: `동기화하지 못했습니다: ${(e as Error).message}` });
+      setSheet({ ok: false, text: `동기화하지 못했습니다: ${friendlyError(e)}` });
       setSyncOpen(false);
     } finally {
       setBusy(false);
@@ -399,7 +399,7 @@ export function DutyPoolPanel(props: IBase & { config?: IAppConfig; onSettings: 
       setFiles(store.book ? store.book.files : files);
       if (props.onSheet) props.onSheet();
     } catch (e) {
-      setSheet({ ok: false, text: `엑셀에 넣지 못했습니다: ${(e as Error).message}` });
+      setSheet({ ok: false, text: `엑셀에 넣지 못했습니다: ${friendlyError(e)}` });
     } finally {
       setBusy(false);
     }
