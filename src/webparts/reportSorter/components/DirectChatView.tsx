@@ -29,6 +29,7 @@ import { IChatImage, prepareImage } from '../services/chatImage';
 import { INotifyResult, MeetingSheet } from './MeetingSheet';
 import { PollSheet } from './PollSheet';
 import { safeChatHtml } from './safeHtml';
+import { BlockedLink } from './BlockedLink';
 import { audit } from '../services/audit';
 
 interface IProps {
@@ -527,10 +528,8 @@ export function DirectChatView(props: IProps): React.ReactElement {
             {a.title}
           </a>
         ) : (
-          // 막힌 주소는 단추처럼 보이지 않게 흐린 글로만(R1U-14)
-          <span key={a.url} className={styles.muted} style={{ fontSize: 12 }}>
-            {a.title} · 열 수 없는 주소라 막았습니다
-          </span>
+          // 막힌 주소는 단추처럼 보이지 않게 흐린 글로만(R1U-14·R2U-19)
+          <BlockedLink key={a.url} name={a.title} />
         );
       })}
     </div>
@@ -922,9 +921,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
                                 📄 {f.name}
                               </a>
                             ) : (
-                              <span key={f.url} className={styles.muted} style={{ fontSize: 12 }}>
-                                📄 {f.name} · 열 수 없는 주소라 막았습니다
-                              </span>
+                              <BlockedLink key={f.url} icon="📄" name={f.name} />
                             )
                           )}
                       </div>

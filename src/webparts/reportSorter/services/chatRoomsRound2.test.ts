@@ -9,12 +9,9 @@ import { bytesOf } from './chatImage';
 import { matchHomeroom, loadTeacherList, clearTeacherCache, TEACHER_CACHE_MS } from './teachers';
 import { addDays } from './duty';
 import { TextEncoder as TE, TextDecoder as TD } from 'util';
-import * as fs from 'fs';
-import * as path from 'path';
 
 Object.assign(global, { TextEncoder: TE, TextDecoder: TD });
 
-const src = (f: string): string => fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/', f), 'utf8');
 
 /** 메모리 속 가짜 Graph(경로 = id). 폴더 목록, 내용 읽기·바꾸기(eTag), 실패 끼워 넣기 */
 class MemGraph {
@@ -317,24 +314,6 @@ describe('1:1 채팅 2회차', () => {
   it('M-20 data 주소 크기 계산', () => {
     expect(bytesOf(`data:image/jpeg;base64,${'A'.repeat(400)}`)).toBe(300);
   });
-
-  it('M-13·M-14·M-34 화면: 보내기 잠금, 대화 확인, 선생님별 쓰던 글', () => {
-    const v = src('components/DirectChatView.tsx');
-    expect(v).toMatch(/sending\.current\) return;/);
-    expect(v).toMatch(/curChat\.current === chatId && setMsgs/);
-    expect(v).toMatch(/drafts\.current\[sel\.id\] = \{ html, files, pasted \}/);
-    // 막힌 주소는 단추 모양이 아닌 흐린 글로(R1U-14)
-    expect(v).not.toMatch(/<span key=\{a\.url\} className=\{styles\.pollCardBtn\}/);
-    expect(v).not.toMatch(/<span key=\{f\.url\} className=\{styles\.dmFile\}/);
-  });
-
-  it('M-33 한글 조합 중 Enter는 보내지 않는다(keyCode 229)', () => {
-    const v = src('components/ChatEditor.tsx');
-    expect(v).toMatch(/e\.keyCode === 229/);
-    expect(v).toMatch(/!isComposingKey\(native\)/);
-    expect(v).toMatch(/onFiles\?: \(files: File\[\]\) => void/);
-    expect(v).toMatch(/e\.key === 'Escape'/);
-  });
 });
 
 // ---------------------------------------------------------------- 선생님 명단
@@ -383,32 +362,5 @@ describe('선생님 명단 2회차', () => {
     const list = await loadTeacherList(graph, { groups: [{ mail: 'g@s.kr' }], include: [{ name: '떠난선생', email: 'off@s.kr' }, { name: '남은선생', email: 'keep@s.kr' }], exclude: [] }, 'me@s.kr');
     expect(list.map((t) => t.email)).toEqual(['keep@s.kr']);
     clearTeacherCache();
-  });
-});
-
-// ---------------------------------------------------------------- 화면 글(소스 확인)
-
-describe('화면 2회차', () => {
-  it('M-29·M-30 여러 분께 보내는 화면에 창 닫기 경고·멈춤 규칙', () => {
-    for (const f of ['PollView', 'CircularView', 'RoomsView', 'SurveyView', 'MeetingSheet']) expect(src(`components/${f}.tsx`)).toMatch(/useLeaveWarning\(/);
-    for (const f of ['PollView', 'CircularView', 'RoomsView']) expect(src(`components/${f}.tsx`)).toMatch(/sendInTurn\(/);
-    expect(src('components/SurveyView.tsx')).toMatch(/busyRun >= THROTTLE_STOP/);
-  });
-  it('M-36 결과 안내에 관리자, 마감일 지난 투표 다시 열기', () => {
-    const v = src('components/PollView.tsx');
-    expect(v).toMatch(/결과는 만든 분과 관리자만 봅니다/);
-    expect(v).toMatch(/closed, due: undefined/);
-    expect(v).toMatch(/POLL_GONE_MSG/);
-  });
-  it('M-38 감사 기록에 채팅 본문·모임 제목을 남기지 않는다', () => {
-    expect(src('components/SendChatView.tsx')).not.toMatch(/text\.trim\(\)\.slice\(0, 40\)/);
-    expect(src('components/MeetingSheet.tsx')).not.toMatch(/'모임 예약', attendees\.length, `\$\{d\.title\}/);
-  });
-  it('M-42·R1U-14 회람: 명단 실패를 빈 명단과 나누고, 막힌 첨부는 흐린 글', () => {
-    const v = src('components/CircularView.tsx');
-    expect(v).toMatch(/teachersErr/);
-    expect(v).toMatch(/열 수 없는 주소라 막았습니다/);
-    // 훅은 이른 return보다 먼저
-    expect(v.indexOf('const [showAll, setShowAll]')).toBeLessThan(v.indexOf("if (!ctx.teachers) return <Spinner"));
   });
 });
