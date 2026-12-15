@@ -482,7 +482,6 @@ export function indexUsers(users: IAcctUser[]): { [mail: string]: IAcctUser[] } 
   return by;
 }
 
-
 /**
  * 학생 계정인지(13회차 g2, R13C-5): 로그인 주소·계정 메일·엑셀에 적은 메일 중 하나라도 학생 모양이면 학생.
  * 실행(runAccess·undoAccess)은 엑셀 메일로 학생을 막으므로 미리 보기도 같은 기준으로 막아 '실행 때 실패'가 없게 한다
@@ -490,6 +489,7 @@ export function indexUsers(users: IAcctUser[]): { [mail: string]: IAcctUser[] } 
 function studentLike(u: Pick<IAcctUser, 'userPrincipalName' | 'mail'>, rowMail?: string): boolean {
   return isStudentAccount(u.userPrincipalName) || isStudentAccount(u.mail || undefined) || isStudentAccount(rowMail);
 }
+
 /** 엑셀에 그룹·라이선스 칸이 있고 값이 적힌 줄이 있는지(있으면 그룹·라이선스를 읽어야 함) */
 export const needsAccess = (p: IAcctParsed): boolean => p.rows.some((r) => !!r.groups || !!r.licenses);
 

@@ -16,7 +16,7 @@ import { ROLE_RECORD_FILE } from './adminRecord';
 import { DUTY_KINDS, KIND_SHEET_ROWS, TEACHER_SHEET, dutyFileOf } from './duty';
 import { IN_KINDS, OUT_KINDS } from './enrollment';
 import { FORMAL_RULE } from './studentName';
-import { ALWAYS_BLOCKED_TEAMS } from './noStudentGroups';
+import { ALWAYS_BLOCKED_TEAMS, STUDENT_UPN_RE } from './noStudentGroups';
 
 /** ⑦ 학생 명단 맞추기: 학적변동에 이 구분으로 빠진 학생은 명단에 그대로 둔다(돌아올 학생, 계정도 그대로) */
 export const ROSTER_KEEP_KINDS = ['휴학'];
@@ -31,9 +31,12 @@ export const GRAPH_RUNBOOK_NAME = 'rs-graph-tasks';
  * 메일 그룹 runbook(1~5)과 겹치지 않게 6부터.
  * 25(12회차 g1): 그룹·팀 구성원 넣기(POST /groups/{id}/members/$ref)에 No-Student-Rule. 학생을 넣을 수 없는 팀
  *     (늘 막는 '대진고등학교' 팀 + 설정 noStudentTeams + 권한 명단 보호값)에 학생 모양 계정을 넣지 않음. 배포 뒤 '자동 작업 다시 준비하기' 한 번
- *     13회차 g2(R13F-6): 설정 파일 noStudentTeams를 실제로 읽어 합침(전에는 보호값만 봄). 막는 쪽만 늘어 버전은 그대로(다시 준비하면 적용)
+ *     13회차 g2(R13F-6): 설정 파일 noStudentTeams를 실제로 읽어 합침(전에는 보호값만 봄).
+ * 26(14회차 g3, R14F-3·R14C-5·R14C-6): 25는 운영에 나간 적이 없지만 내용이 두 번 바뀌어 숫자를 올림(개발 중 준비한 v25도 앱이 알아봄).
+ *     설정 파일 목록을 못 읽으면 빈 목록으로 기억하지 않고 다음에 다시 읽으며, 그동안 학생 계정은 팀(메일 그룹 아님)에 넣지 않음.
+ *     학생 판정은 앱 isStudentUpn과 같은 모양(STUDENT_UPN_RE)을 늘 쓰고, 실행기 설정 studentPattern은 막는 쪽으로만 더함
  */
-export const GRAPH_RUNBOOK_VERSION = 25;
+export const GRAPH_RUNBOOK_VERSION = 26;
 
 const SCRIPT = String.raw`<#
   __NAME__  RS_RUNBOOK_VERSION=__VERSION__
@@ -599,7 +602,7 @@ $script:groupInfo = @{}
 function Group-Guard([string]$id) {
   if ($script:groupGuard.ContainsKey($id)) { return $script:groupGuard[$id] }
   $why = ''
-  $g = G 'GET' ('/groups/' + $id + '?$select=id,isAssignableToRole,groupTypes,membershipRule,onPremisesSyncEnabled,createdDateTime') $null
+  $g = G 'GET' ('/groups/' + $id + '?$select=id,isAssignableToRole,groupTypes,membershipRule,onPremisesSyncEnabled,createdDateTime,resourceProvisioningOptions') $null
   if ($g.s -eq 404) { $why = 'group not found' }
   elseif ($g.s -ge 400 -or $g.s -eq 0) { $why = 'group unreadable: ' + $g.e }
   elseif ($g.b.isAssignableToRole -eq $true) { $why = 'role-assignable group' }
@@ -1725,39 +1728,54 @@ function Member-Rule([string]$gid, [string]$uid) {
 # Students never join the school-wide team, a team on the trusted no-student list (the role list's protected copy)
 # or a team on the settings file's no-student list (admin > files). Adding only; removing stays allowed.
 $NO_STUDENT_TEAMS = @(__NO_STUDENT_TEAMS__)
-# The settings file's list only adds blocking, so it needs no trusted check. Read once per run; entries are ids or {id, name}.
+# The settings file's list only adds blocking, so it needs no trusted check. Entries are ids or {id, name}.
+# Remembered once read (a missing file or list is an empty list). A failed read throws and is not remembered: the next call reads again (R14C-5).
 $script:settingsNoStudentRead = $false
 $script:settingsNoStudent = @()
 function Settings-NoStudent() {
   if ($script:settingsNoStudentRead) { return @($script:settingsNoStudent) }
   $out = @()
-  try {
-    if ($script:cfg.settingsFolderId) {
-      $st = Read-JsonFile $script:cfg.settingsFolderId $FILE_SETTINGS
-      if (-not $st.missing -and $null -ne $st.body -and -not ($st.body -is [string]) -and (Has-Key $st.body 'noStudentTeams')) {
-        foreach ($x in @($st.body.noStudentTeams)) {
-          $v = ''
-          if ($x -is [string]) { $v = $x } elseif ($null -ne $x -and (Has-Key $x 'id')) { $v = [string]$x.id }
-          $v = Low $v
-          if ($v -match '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') { $out += $v }
-        }
+  if ($script:cfg.settingsFolderId) {
+    $st = Read-JsonFile $script:cfg.settingsFolderId $FILE_SETTINGS
+    if (-not $st.missing -and $null -ne $st.body -and -not ($st.body -is [string]) -and (Has-Key $st.body 'noStudentTeams')) {
+      foreach ($x in @($st.body.noStudentTeams)) {
+        $v = ''
+        if ($x -is [string]) { $v = $x } elseif ($null -ne $x -and (Has-Key $x 'id')) { $v = [string]$x.id }
+        $v = Low $v
+        if ($v -match '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') { $out += $v }
       }
     }
-  } catch { }
+  }
   $script:settingsNoStudent = $out
   $script:settingsNoStudentRead = $true
   return @($out)
 }
+# Student accounts: the app's shape (isStudentUpn) always; the runner setting studentPattern only adds to it (R14C-6)
+$NO_STUDENT_RE = '__NO_STUDENT_RE__'
+function Is-Student-Upn([string]$upn) {
+  $u = Low $upn
+  if ($u -match $NO_STUDENT_RE) { return $true }
+  $re = [string]$script:cfg.studentPattern
+  if ($re) { try { if ($u -match $re) { return $true } } catch { } }
+  return $false
+}
 function No-Student-Rule([string]$gid, [string]$uid) {
   $ids = @($NO_STUDENT_TEAMS); $gd = $null; try { $gd = Trusted-Guard } catch { }
   if ($gd -and (Has-Key $gd 'noStudentTeams')) { foreach ($x in @($gd.noStudentTeams)) { $ids += (Low ([string]$x)) } }
-  $ids += @(Settings-NoStudent)
-  if (-not ($ids -contains (Low $gid))) { return '' }
+  $unread = $false
+  try { $ids += @(Settings-NoStudent) } catch { $unread = $true }
+  $listed = ($ids -contains (Low $gid))
+  if (-not $listed) {
+    if (-not $unread) { return '' }
+    # the settings file list could not be read: keep students out of every team (not mail or other groups) until it reads again
+    $g = $script:groupInfo[$gid]
+    if ($g -and -not (@($g.resourceProvisioningOptions) -contains 'Team')) { return '' }
+  }
   $u = G 'GET' ('/users/' + $uid + '?$select=userPrincipalName') $null
   if ($u.s -ge 300 -or $u.s -eq 0) { return 'member unreadable' }
-  $re = [string]$script:cfg.studentPattern; if (-not $re) { $re = '^(?:\d{2}_)?\d{3,5}@' }
-  if ((Low ([string]$u.b.userPrincipalName)) -match $re) { return 'students may not join this team' }
-  return ''
+  if (-not (Is-Student-Upn ([string]$u.b.userPrincipalName))) { return '' }
+  if ($listed) { return 'students may not join this team' }
+  return 'no-student team list unreadable'
 }
 
 # A new account's address must use a verified domain that the school already uses for accounts (not some other or unverified domain).
@@ -2039,7 +2057,9 @@ function b64Utf8(s: string): string {
 export function graphRunbookScript(): string {
   let out = SCRIPT.replace('__NAME__', GRAPH_RUNBOOK_NAME).replace('__VERSION__', String(GRAPH_RUNBOOK_VERSION)).replace('__DUTY_ROWS__', String(KIND_SHEET_ROWS))
     // 학생을 넣을 수 없는 팀(늘 막는 팀): 앱과 같은 목록(12회차 g1)
-    .replace('__NO_STUDENT_TEAMS__', ALWAYS_BLOCKED_TEAMS.map((id) => `'${id.replace(/[^0-9a-fA-F-]/g, '')}'`).join(', '));
+    .replace('__NO_STUDENT_TEAMS__', ALWAYS_BLOCKED_TEAMS.map((id) => `'${id.replace(/[^0-9a-fA-F-]/g, '')}'`).join(', '))
+    // 학생 계정 모양: 앱 isStudentUpn과 같은 정규식(14회차 R14C-6). 작은따옴표가 없어 PowerShell 글에 그대로 넣는다(시험으로 확인)
+    .replace('__NO_STUDENT_RE__', STUDENT_UPN_RE.source);
   Object.keys(RUNBOOK_TEXT).forEach((k) => {
     out = out.split(`__K_${k}__`).join(b64Utf8(RUNBOOK_TEXT[k]));
   });
