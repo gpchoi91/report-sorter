@@ -27,7 +27,7 @@ const enc = (v: unknown): ArrayBuffer => {
 };
 const status = (s: number): Error => Object.assign(new Error(`e${s}`), { status: s });
 const roleKind = (kind: config.IRoleStatus['kind']): jest.SpyInstance =>
-  jest.spyOn(config, 'roleStatus').mockReturnValue({ kind, tampered: false, fromCache: false, since: true, fileDiff: [], fileRoles: {}, roles: {}, origin: [{ name: '기본', email: 'boss@x' }] });
+  jest.spyOn(config, 'roleStatus').mockReturnValue({ kind, tampered: false, fromCache: false, since: true, fileDiff: [], fileRoles: {}, roles: {}, origin: [{ name: '기본', email: 'boss@x' }], orphans: [], requests: [], guarded: false, versioningOff: false, successorSaved: false });
 
 afterEach(() => jest.restoreAllMocks());
 
