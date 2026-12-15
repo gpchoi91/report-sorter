@@ -32,7 +32,8 @@ import {
   writeRoleRecord
 } from './adminRecord';
 import { secureAdminRecord } from './centerFolder';
-import { IRoleRequest, applyGuard, cleanRequests, guardSnapshot, mergeGuard } from './roleGuard';
+import type { IRoleRequest } from './roleGuard';
+import { applyGuard, cleanRequests, guardSnapshot, mergeGuard } from './roleGuard';
 import { ITexts } from './guides';
 import { INeisSettings } from './neis';
 import { ISchoolCalSettings } from './schoolCal';
@@ -324,7 +325,8 @@ export interface IAppSettings {
 
 
 /** 인수인계 요청·넓히는 칸 보호(R2F-6·7)는 roleGuard.ts에 있다(여기서도 내보냄) */
-export { IRoleRequest, applyGuard, cleanRequests, guardSnapshot, guardSummary, mergeGuard } from './roleGuard';
+export type { IRoleRequest } from './roleGuard';
+export { applyGuard, cleanRequests, guardSnapshot, guardSummary, mergeGuard } from './roleGuard';
 
 /** all = 모두, managers = 관리자·담당자만(담당자가 있는 기능), admin = 관리자만(점검 중·숨김), off = 예전 값 */
 export type FeatureMode = 'all' | 'managers' | 'admin' | 'off';
