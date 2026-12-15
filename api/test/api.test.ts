@@ -697,3 +697,115 @@ test('수업·분반 조회와 학생 찾기: email은 MS 계정, senAccount는 
   assert.equal(st[0].email, '26_10101@x.kr');
   assert.equal('senAccount' in st[1], false);
 });
+
+test('키 목록 화면(/keys): 앱 관리자만, 볼 때·지울 때마다 관리자인지 다시 확인, 지운 키는 바로 못 씀', async () => {
+  const st = store();
+  const who = { admin: true, listed: true };
+  let checks = 0;
+  const srv = createServer({
+    store: st,
+    tokenKey: tk(),
+    auth: { tenantId: 't', clientId: 'c' },
+    hooks: {
+      redeemCode: async () => ({ access_token: 'x.e30.y', refresh_token: 'rt', expires_in: 3600 }),
+      checkCreator: async () => {
+        checks++;
+        if (!who.listed) throw Object.assign(new Error('앱 선생님 명단에 있는 계정만 키를 만들 수 있습니다.'), { status: 403 });
+        return { email: 'Boss@x', name: '관리자', admin: who.admin };
+      },
+      runOp: async (rec, _h, op) => ({ role: rec.role, op })
+    }
+  });
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+  try {
+    // 선생님 키 하나 만들어 둠(관리자가 선생님용으로)
+    const s0 = await j(post(`${base}/setup/start`, { label: '피클' }));
+    const made = await (await fetch(`${base}/setup/callback?code=CODE&state=${s0.body.flowId}`)).text();
+    const cm = /C="([A-Za-z0-9_-]+)"/.exec(made);
+    const tkey = String((await j(post(`${base}/setup/choose`, { pendingId: cm![1], kind: 'teacher' }))).body.key);
+    assert.match(tkey, /^rst_/);
+    // 한 번 써서 마지막 사용이 적히게
+    assert.equal((await j(fetch(`${base}/v1/key`, { headers: { Authorization: `Bearer ${tkey}` } }))).status, 200);
+
+    const page = await fetch(`${base}/keys`);
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get('content-security-policy') || '', /frame-ancestors 'none'/);
+    assert.doesNotMatch(await page.text(), /rs[at]_[A-Za-z0-9_-]{43}/);
+
+    const login = async (): Promise<{ status: number; html: string; session?: string }> => {
+      const s = await j(post(`${base}/keys/start`, {}));
+      assert.equal(s.status, 200);
+      const u = new URL(String(s.body.authorizeUrl));
+      assert.match(String(u.searchParams.get('redirect_uri')), /\/setup\/callback$/);
+      const r = await fetch(`${base}/setup/callback?code=CODE&state=${u.searchParams.get('state')}`);
+      const html = await r.text();
+      const m = /var S="([A-Za-z0-9_-]+)"/.exec(html);
+      return { status: r.status, html, session: m ? m[1] : undefined };
+    };
+
+    const a = await login();
+    assert.equal(a.status, 200);
+    assert.ok(a.session, '관리자는 관리 표를 받음');
+    assert.doesNotMatch(a.html, /rs[at]_[A-Za-z0-9_-]{43}/, '화면에 키 원문 없음');
+    const list = await j(post(`${base}/keys/list`, { session: a.session }));
+    assert.equal(list.status, 200);
+    const rows = list.body.result as { id: string; role: string; name: string; usedAt?: string; hash?: string; refresh?: string }[];
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].role, 'teacher');
+    assert.ok(rows[0].usedAt, '마지막 사용이 적힘');
+    assert.equal(rows[0].hash, undefined);
+    assert.equal(rows[0].refresh, undefined);
+
+    // 잘못되거나 없는 로그인 표
+    assert.equal((await j(post(`${base}/keys/list`, {}))).status, 401);
+    assert.equal((await j(post(`${base}/keys/list`, { session: 'A'.repeat(24) }))).status, 401);
+    assert.equal((await j(post(`${base}/keys/revoke`, { session: a.session, id: '../x' }))).status, 400);
+    assert.equal((await j(post(`${base}/keys/revoke`, { session: a.session, id: '0123456789ab' }))).status, 404);
+
+    // 관리자에서 빠지면 같은 로그인 표로도 못 봄
+    who.admin = false;
+    const n = checks;
+    assert.equal((await j(post(`${base}/keys/list`, { session: a.session }))).status, 403);
+    assert.equal((await j(post(`${base}/keys/revoke`, { session: a.session, id: rows[0].id }))).status, 403);
+    assert.ok(checks >= n + 2, '부를 때마다 다시 확인');
+    // 관리자 아닌 계정은 로그인해도 표를 못 받음
+    const b = await login();
+    assert.equal(b.status, 403);
+    assert.equal(b.session, undefined);
+    assert.match(b.html, /앱 관리자 계정만/);
+    // 명단에도 없는 계정도 같은 안내
+    who.listed = false;
+    const c = await login();
+    assert.equal(c.status, 403);
+    assert.match(c.html, /앱 관리자 계정만/);
+
+    // 다시 관리자: 지우기
+    who.admin = true;
+    who.listed = true;
+    const del = await j(post(`${base}/keys/revoke`, { session: a.session, id: rows[0].id }));
+    assert.equal(del.status, 200);
+    assert.equal(((await j(post(`${base}/keys/list`, { session: a.session }))).body.result as unknown[]).length, 0);
+    assert.equal((await j(fetch(`${base}/v1/key`, { headers: { Authorization: `Bearer ${tkey}` } }))).status, 401, '지운 키는 바로 못 씀');
+
+    // 로그아웃하면 표가 사라짐
+    assert.equal((await j(post(`${base}/keys/logout`, { session: a.session }))).status, 200);
+    assert.equal((await j(post(`${base}/keys/list`, { session: a.session }))).status, 401);
+  } finally {
+    srv.close();
+  }
+});
+
+test('키 장부: 마지막 사용 기록과 지우면 함께 사라짐', async () => {
+  const st = store();
+  const book = new KeyBook(st, tk());
+  const made = await book.create({ role: 'teacher', email: 'a@x', name: '가', refreshToken: 'rt' });
+  const hash = hashKey(made.key);
+  assert.equal((await book.listWithUse())[0].usedAt, undefined);
+  await book.touch(hash);
+  const l = await book.listWithUse();
+  assert.ok(l[0].usedAt);
+  assert.equal((l[0] as { hash?: string }).hash, undefined);
+  await book.revoke(made.info.id);
+  assert.equal(await book.usedAt(hash), undefined);
+});
