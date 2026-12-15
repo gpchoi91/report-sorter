@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { Graph } from '../services/graph';
+import { Graph, friendlyError } from '../services/graph';
 import { IAppData } from '../services/config';
 import { audit } from '../services/audit';
 import { isTestEnv } from '../services/env';
@@ -33,7 +33,7 @@ export function useRunnerConfig(graph: Graph, app: Pick<IAppData, 'settingsLoc'>
     let alive = true;
     loadRunnerConfig(graph, app.settingsLoc)
       .then((cfg) => alive && setState({ cfg, loading: false }))
-      .catch((e) => alive && setState({ loading: false, error: String((e as Error).message || e) }));
+      .catch((e) => alive && setState({ loading: false, error: friendlyError(e) }));
     return () => {
       alive = false;
     };
@@ -65,7 +65,7 @@ export function UnfinishedMailRuns(p: { graph: Graph; app: Pick<IAppData, 'setti
         .slice(0, 3)
         .map((r) => `${r.title}(${r.at.slice(0, 10)} ${r.by})`)
         .join(', ')}
-      {list.length > 3 ? ` 외 ${list.length - 3}건` : ''}. ⚙️ 관리 › 메일 그룹 자동 실행기의 실행 기록에서 &apos;남은 것 이어서 하기&apos;를 눌러 주세요.
+      {list.length > 3 ? ` 외 ${list.length - 3}건` : ''}. ⚙️ 관리 › 실행기 자동 작업 › 실행 기록에서 &apos;남은 것 이어서 하기&apos;를 눌러 주세요.
     </MessageBar>
   );
 }
@@ -183,7 +183,7 @@ interface IBoxProps {
   confirmLines?: string[];
 }
 
-const errText = (e: unknown): string => String((e as Error).message || e);
+const errText = (e: unknown): string => friendlyError(e);
 
 /**
  * 메일 그룹 회원 바꾸기 상자(1.91.0): 실행기가 설정돼 있으면 '앱에서 바로 바꾸기' 단추,

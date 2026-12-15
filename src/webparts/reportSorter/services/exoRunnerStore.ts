@@ -116,14 +116,16 @@ export interface IFileMeta {
  * (설정은 어느 Azure 구독에 작업을 보낼지, 기록은 되돌릴 때 누구를 어느 그룹에 넣고 뺄지를 정하기 때문).
  */
 export function runnerTamper(meta: IFileMeta | undefined, allowed: string[] | undefined, what: string): string | undefined {
-  if (!meta || !meta.lastModifiedBy || !allowed || !allowed.length) return undefined;
+  if (!meta || !meta.lastModifiedBy) return undefined;
+  const ok = (allowed || []).map((x) => String(x || '').trim().toLowerCase()).filter((x) => !!x);
+  // 관리자·담당자 명단이 비었으면 누가 고쳐도 확인할 수 없다: 통과시키지 않는다(E-19)
+  if (!ok.length) return `관리자·담당자 명단을 읽지 못해 ${what} 파일을 마지막으로 고친 분을 확인할 수 없어 실행을 멈췄습니다. 앱을 새로 고친 뒤 다시 해 주세요.`;
   const u = meta.lastModifiedBy.user;
   // 고친 분은 있는데 메일이 없으면(앱·시스템·지운 계정) 누구인지 확인할 수 없어 믿지 않는다
   if (!u || !u.email) {
     const who = (u && u.displayName) || (meta.lastModifiedBy.application && meta.lastModifiedBy.application.displayName) || '알 수 없음';
     return `${what} 파일을 마지막으로 고친 분(${who})이 관리자·담당자인지 확인할 수 없어 실행을 멈췄습니다. 관리 › 실행기 자동 작업에서 확인해 주세요.`;
   }
-  const ok = allowed.map((x) => String(x || '').trim().toLowerCase()).filter((x) => !!x);
   if (ok.indexOf(u.email.trim().toLowerCase()) >= 0) return undefined;
   return `${what} 파일을 관리자·담당자가 아닌 분(${u.displayName || u.email})이 마지막으로 고쳐 실행을 멈췄습니다. 관리 › 실행기 자동 작업에서 확인해 주세요.`;
 }
@@ -136,9 +138,8 @@ function filePath(loc: IStoreLocation, rel: string): string {
   return loc.folderId ? `/drives/${loc.driveId}/items/${loc.folderId}:/${f}:` : `/drives/${loc.driveId}/root:/${encodeURI(loc.path || '')}/${f}:`;
 }
 
-/** 파일을 마지막으로 고친 분 확인(없는 파일은 통과). 문제가 있으면 까닭 */
+/** 파일을 마지막으로 고친 분 확인(없는 파일은 통과, 관리자·담당자 명단이 비면 확인 불가로 멈춤). 문제가 있으면 까닭 */
 export async function fileTamper(graph: Graph, loc: IStoreLocation, rel: string, allowed: string[] | undefined, what: string): Promise<string | undefined> {
-  if (!allowed || !allowed.length) return undefined;
   try {
     const meta = await graph.call<IFileMeta>('GET', `${filePath(loc, rel)}?$select=lastModifiedBy`);
     return runnerTamper(meta, allowed, what);

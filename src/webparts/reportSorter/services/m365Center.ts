@@ -1,5 +1,6 @@
 import { friendlyError, silentScopes } from './graph';
 import { consentError } from './accountSync';
+import { NEW_DOMAIN_HEADER } from './graphRunner';
 import { IMailOp, RESERVED_ALIASES, isRunnerGroup } from './exoRunner';
 import { checkPassword } from './classPassword';
 import { ISaGroup, ISaSku, groupProblem, groupViaExchange, isStudentUpn, isTeamGroup, skuName, sortSkus } from './studentAccounts';
@@ -636,9 +637,23 @@ const SY = '!@#$%*?';
 function rnd(n: number): number {
   const c = (typeof globalThis !== 'undefined' ? (globalThis as { crypto?: { getRandomValues?: (a: Uint32Array) => Uint32Array } }).crypto : undefined) || undefined;
   if (!c || !c.getRandomValues) throw new Error('이 브라우저에서는 안전한 임시 비밀번호를 만들 수 없습니다. 최신 브라우저(Edge·Chrome)나 Teams에서 해 주세요.');
-  const a = new Uint32Array(1);
-  c.getRandomValues(a);
-  return a[0] % n;
+  return unbiasedPick(n, () => {
+    const a = new Uint32Array(1);
+    c.getRandomValues!(a);
+    return a[0];
+  });
+}
+/**
+ * 0~n-1 고르기(E-43): 32비트 값을 n으로 나눈 나머지는 앞쪽 값이 조금 더 자주 나온다.
+ * n의 배수로 딱 떨어지는 범위 밖의 값은 버리고 다시 뽑는다(거부 표본추출)
+ */
+export function unbiasedPick(n: number, next: () => number): number {
+  if (!(n >= 1 && n <= 0x100000000)) throw new Error('bad range');
+  const limit = 0x100000000 - (0x100000000 % n);
+  for (;;) {
+    const v = next() >>> 0;
+    if (v < limit) return v % n;
+  }
 }
 /** 읽기 쉬운 임시 비밀번호(헷갈리는 0·O·1·l·I 없음, 대·소문자·숫자·기호 모두, 12자) */
 export function tempPassword(): string {
@@ -937,6 +952,13 @@ export function runnerRefusedText(m: string): string {
   if (/role-assignable/.test(why)) return '실행기가 막았습니다: 관리자 역할을 줄 수 있는 그룹입니다.';
   if (/dynamic/.test(why)) return '실행기가 막았습니다: 동적 그룹은 회원을 바꿀 수 없습니다.';
   if (/30 days/.test(why)) return '실행기가 막았습니다: 만든 지 30일이 넘은 그룹은 대신 지우지 않습니다.';
+  if (/no account uses this domain/.test(why))
+    return "실행기가 막았습니다: 아직 이 도메인을 쓰는 계정이 없습니다. 새 도메인으로 처음 만드는 것이 맞으면 계정 만들기에서 그 도메인을 고르고 '새 도메인으로 처음 만듭니다'를 표시한 뒤 다시 해 주세요.";
+  if (/domain not verified/.test(why)) return '실행기가 막았습니다: Microsoft 365에서 아직 확인(인증)되지 않은 도메인입니다. Microsoft 365 관리 센터 › 설정 › 도메인에서 확인을 마친 뒤 다시 해 주세요.';
+  if (/domain not in this tenant/.test(why)) return '실행기가 막았습니다: 우리 학교 Microsoft 365에 없는 도메인입니다.';
+  if (/domain (use )?unreadable/.test(why)) return '실행기가 이 도메인을 확인하지 못해 만들지 않았습니다. 잠시 뒤 다시 해 주세요.';
+  if (/bad userPrincipalName/.test(why)) return '실행기가 막았습니다: 계정 주소 모양이 맞지 않습니다(영문 소문자·숫자·._-만).';
+  if (/app admin or manager/.test(why)) return '실행기가 막았습니다: 앱 관리자·담당자 계정은 대신 바꾸지 않습니다.';
   if (/not found/.test(why)) return '계정이나 그룹을 찾지 못했습니다(그사이 지워졌을 수 있음).';
   return `실행기가 막았습니다: ${why}`;
 }
@@ -1478,6 +1500,11 @@ export interface INewUserOpts {
   usageLocation?: string;
   /** 학적변동 계정 탭에서 만든다(검사는 같음) */
   student?: boolean;
+  /**
+   * 아직 그 도메인을 쓰는 계정이 없는 새 도메인으로 처음 만든다는 것을 관리자가 확인했다(R2C-21).
+   * 실행기로 대신 만들 때 실행기가 이 확인이 있어야 새 도메인을 받는다
+   */
+  newDomain?: boolean;
 }
 
 export const LOCAL_RE = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/i;
@@ -1627,7 +1654,7 @@ export async function createCenterUsers(
       try {
         if (s.kind === 'createUser') {
           try {
-            const made = await d.call<ICUser>('POST', '/users', newUserBody(n, o, password), undefined, W);
+            const made = await d.call<ICUser>('POST', '/users', newUserBody(n, o, password), o.newDomain ? { [NEW_DOMAIN_HEADER]: domain } : undefined, W);
             row.userId = made.id;
           } catch (e) {
             // 응답만 끊겼거나(네트워크·5xx) 다시 보낸 요청이 '이미 있음'(400·409)을 받았을 수 있다:
@@ -1985,6 +2012,13 @@ export async function restoreDeletedGroup(call: CenterCall, id: string): Promise
 
 // ---------------------------------------------------------------- 읽기
 
+/** 쪽 수 한도에 걸려 끝까지 읽지 못한 목록 표시(E-40). 배열에 보이지 않는 표시로 붙는다 */
+const PARTIAL = '__rsPartial';
+/** 쪽 수 한도에 걸려 일부만 읽은 목록인가 */
+export function isPartialList(list: unknown): boolean {
+  return !!list && !!(list as { [k: string]: unknown })[PARTIAL];
+}
+
 async function allPages<T>(call: CenterCall, first: string, max: number = 50): Promise<T[]> {
   const out: T[] = [];
   let next: string | undefined = first;
@@ -1993,6 +2027,8 @@ async function allPages<T>(call: CenterCall, first: string, max: number = 50): P
     out.push(...(page.value || []));
     next = page['@odata.nextLink'];
   }
+  // 한도에서 멈췄으면 조용히 넘어가지 않고 '일부만 읽음'으로 표시한다
+  if (next) Object.defineProperty(out, PARTIAL, { value: true, enumerable: false });
   return out;
 }
 

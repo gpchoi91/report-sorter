@@ -500,7 +500,7 @@ export class EnrollmentStore {
 
   /**
    * 바뀐 내용이 저장되는 엑셀 세션을 열고 fn을 실행한 뒤 닫는다(serial 안에서만 부른다).
-   * 세션을 못 열면(권한·일시 오류) 예전처럼 세션 없이 한다.
+   * 세션을 못 열면(권한·일시 오류) 예전처럼 세션 없이 하고, 동시에 고치면 겹칠 수 있다고 한 줄 알린다(E-35).
    */
   private async withSession<T>(fn: () => Promise<T>): Promise<T> {
     const b = this.book;
@@ -508,7 +508,10 @@ export class EnrollmentStore {
     const id = await this.graph
       .call<{ id?: string }>('POST', `${this.base(b)}/createSession`, { persistChanges: true })
       .then((r) => (r && r.id) || undefined)
-      .catch(() => undefined);
+      .catch(() => {
+        this.warnings.push('엑셀 편집 세션을 열지 못해 세션 없이 썼습니다. 다른 분이 같은 때 이 엑셀을 고치면 겹칠 수 있으니 저장된 줄을 한 번 확인해 주세요.');
+        return undefined;
+      });
     this.session = id;
     try {
       return await fn();
@@ -540,7 +543,8 @@ export class EnrollmentStore {
   }
 
   private ws(b: { driveId: string; itemId: string }, sheet: string): string {
-    return `${this.base(b)}/worksheets/${encodeURIComponent(sheet.replace(/'/g, "''"))}`;
+    // 경로 조각(/worksheets/이름)에는 작은따옴표를 겹쳐 쓰지 않는다(E-37: 겹치면 이름에 '가 있는 시트를 못 찾음)
+    return `${this.base(b)}/worksheets/${encodeURIComponent(sheet)}`;
   }
 
   private async used(b: { driveId: string; itemId: string }, sheet: string): Promise<IUsedRange> {
@@ -620,7 +624,8 @@ export class EnrollmentStore {
       sheet,
       headRow: p.headRow,
       firstCol: p.firstCol,
-      lastRow: p.headRow + 298,
+      // 입력표 끝: 기본 300줄, 이미 그보다 많이 썼으면 쓴 끝에서 100줄 더(E-36: 한 해 298건을 넘어도 이어 씀)
+      lastRow: Math.max(p.headRow + 298, st.row + u.values.length - 1 + 100),
       rows: redactRows(p.rows, this.hide),
       sheets: names.filter((n) => n !== STATUS_SHEET),
       pickCell,
@@ -837,6 +842,12 @@ export class EnrollmentStore {
     return !!this.unverified[row];
   }
 
+  /** 확인하지 못한 줄에 쓴 내용(다시 확인에서 기록되지 않은 것으로 나오면 입력 칸을 다시 채우는 데 씀) */
+  public unverifiedEntry(row: number): IEnrollEntry | undefined {
+    const e = this.unverified[row];
+    return e ? { ...e } : undefined;
+  }
+
   /**
    * 확인하지 못한 줄을 다시 읽어 본다. 'ok' 내 내용이 있음, 'empty' 비어 있음(다시 기록해야 함),
    * 'other' 다른 내용이 있음(다른 분 줄: 내 것은 다시 기록해야 함), 'unknown' 아직 확인 못 함
@@ -946,20 +957,35 @@ export interface IChannelRef {
   channelName: string;
 }
 
-export async function listMyTeams(graph: Graph): Promise<{ id: string; displayName: string }[]> {
-  const r = await graph.call<{ value: { id: string; displayName: string }[] }>('GET', '/me/joinedTeams?$select=id,displayName', undefined, undefined, CHANNEL_SCOPES);
-  return r.value.sort((a, b) => a.displayName.localeCompare(b.displayName, 'ko'));
+/** 목록을 다음 쪽(@odata.nextLink)까지 모두 읽는다(E-38: 팀·채널이 많아도 빠지지 않게). 채널 권한으로 읽는다 */
+async function allPagesWithScopes<V>(graph: Pick<Graph, 'call'>, path: string): Promise<V[]> {
+  const out: V[] = [];
+  let next: string | undefined = path;
+  for (let i = 0; next && i < 50; i++) {
+    const page: { value?: V[]; '@odata.nextLink'?: string } = await graph.call('GET', next, undefined, undefined, CHANNEL_SCOPES);
+    out.push(...((page && page.value) || []));
+    next = page && page['@odata.nextLink'];
+  }
+  return out;
 }
 
-export async function listChannels(graph: Graph, teamId: string): Promise<{ id: string; displayName: string }[]> {
-  const r = await graph.call<{ value: { id: string; displayName: string }[] }>(
-    'GET',
-    `/teams/${teamId}/channels?$select=id,displayName`,
-    undefined,
-    undefined,
-    CHANNEL_SCOPES
-  );
-  return r.value;
+export async function listMyTeams(graph: Pick<Graph, 'call'>): Promise<{ id: string; displayName: string }[]> {
+  const r = await allPagesWithScopes<{ id: string; displayName: string }>(graph, '/me/joinedTeams?$select=id,displayName');
+  return r.sort((a, b) => a.displayName.localeCompare(b.displayName, 'ko'));
+}
+
+export async function listChannels(graph: Pick<Graph, 'call'>, teamId: string): Promise<{ id: string; displayName: string }[]> {
+  return allPagesWithScopes<{ id: string; displayName: string }>(graph, `/teams/${teamId}/channels?$select=id,displayName`);
+}
+
+/**
+ * 채널 글 올리기 400이 서식(배너·이미지) 때문인지(E-39). 권한·채널 문제로 보이면 서식을 바꿔 다시 올려도 같으니
+ * 더 단순한 형식으로 내려가지 않고 그대로 알린다
+ */
+export function bannerRejected(e: unknown): boolean {
+  if (!isStatus(e, 400)) return false;
+  const m = `${(e as { code?: string }).code || ''} ${(e as { message?: string }).message || ''}`;
+  return !/forbid|permission|unauthori|access.?denied|not.?found|archived|deleted|blocked|readonly|read-only|InvalidAuthenticationToken/i.test(m);
 }
 
 export interface IBannerImage {
@@ -1058,7 +1084,7 @@ export async function postToChannel(
       await post(body);
       return true;
     } catch (e) {
-      if (isStatus(e, 400)) return false;
+      if (bannerRejected(e)) return false;
       throw e;
     }
   };
@@ -1178,4 +1204,17 @@ export function featureLink(appLink: string | undefined, feature: string): strin
   }
   const u = appLink.split('#')[0];
   return `${u}${u.indexOf('?') >= 0 ? '&' : '?'}feature=${encodeURIComponent(feature)}`;
+}
+
+/**
+ * '다시 확인'에서 기록되지 않은 것(빈 줄·남의 줄)으로 나왔을 때 입력 칸에 다시 채울 내용(E-34 다시 입력).
+ * 입력 칸이 비어 있거나(구분·날짜 기본값만) 같은 학생을 적는 중이면 쓴 내용을 돌려주고,
+ * 다른 학생을 적는 중이면 덮지 않게 undefined
+ */
+export function refillAfterRecheck(form: IEnrollEntry, wrote: IEnrollEntry | undefined, blank: IEnrollEntry): IEnrollEntry | undefined {
+  if (!wrote) return undefined;
+  const t = (x: string | undefined): string => String(x || '').trim();
+  const typed = (Object.keys(form) as (keyof IEnrollEntry)[]).some((k) => k !== 'kind' && k !== 'inDate' && k !== 'to' && t(form[k]) !== t(blank[k]));
+  if (!typed) return { ...wrote };
+  return t(form.id) === t(wrote.id) && t(form.name) === t(wrote.name) ? { ...wrote, ...form } : undefined;
 }

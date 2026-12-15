@@ -1613,15 +1613,23 @@ function Member-Rule([string]$gid, [string]$uid) {
   return 'security group member must be a student'
 }
 
-# A new account's address must use a verified domain that the school already uses for accounts (not some other or unverified domain)
+# A new account's address must use a verified domain that the school already uses for accounts (not some other or unverified domain).
+# A verified domain that no account uses yet is allowed only when the admin confirmed that domain in the app (op field nd).
+$NEW_DOMAIN_WHY = 'no account uses this domain yet'
 $script:upnDomain = @{}
-function Upn-Guard([string]$upn) {
+function Upn-Guard([string]$upn, [string]$newOk) {
   $u = Low $upn
   $x = [regex]::Match($u, '^[a-z0-9._''-]+@([a-z0-9-]+(?:\.[a-z0-9-]+)+)\z')
   if (-not $x.Success) { return 'bad userPrincipalName' }
   if (Is-Protected $u $u) { return 'app admin or manager' }
   $d = $x.Groups[1].Value
-  if ($script:upnDomain.ContainsKey($d)) { return $script:upnDomain[$d] }
+  if (-not $script:upnDomain.ContainsKey($d)) { $script:upnDomain[$d] = (Upn-Domain-Why $d) }
+  $why = [string]$script:upnDomain[$d]
+  if ($why -eq $NEW_DOMAIN_WHY -and $newOk -and (Low $newOk) -eq $d) { return '' }
+  return $why
+}
+
+function Upn-Domain-Why([string]$d) {
   $why = ''
   $v = G 'GET' ('/domains/' + $d + '?$select=id,isVerified') $null
   if ($v.s -eq 404) { $why = 'domain not in this tenant' }
@@ -1630,9 +1638,8 @@ function Upn-Guard([string]$upn) {
   else {
     $q = Invoke-Api 'GET' ($GRAPH + '/v1.0/users?$filter=endswith(userPrincipalName,''@' + $d + ''')&$count=true&$top=1&$select=id') $null $GRAPH @{ 'ConsistencyLevel' = 'eventual' }
     if ($q.s -ge 400 -or $q.s -eq 0) { $why = 'domain use unreadable: ' + $q.e }
-    elseif (@($q.b.value).Count -eq 0) { $why = 'no account uses this domain yet' }
+    elseif (@($q.b.value).Count -eq 0) { $why = $NEW_DOMAIN_WHY }
   }
-  $script:upnDomain[$d] = $why
   return $why
 }
 
@@ -1689,7 +1696,7 @@ function Check-Op($o) {
   if ($p -eq '/users') {
     if ($m -ne 'POST') { return 'method not allowed' }
     foreach ($k in (Keys-Of $b)) { if ($CREATE_USER_KEYS -notcontains $k) { return ('field not allowed: ' + $k) } }
-    return (Upn-Guard ([string]$b.userPrincipalName))
+    return (Upn-Guard ([string]$b.userPrincipalName) ([string]$o.nd))
   }
   if ($p -eq '/groups') {
     if ($m -ne 'POST') { return 'method not allowed' }

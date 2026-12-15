@@ -23,6 +23,7 @@ import {
   ensureCenterScopes,
   loadDelGroupInfo,
   loadDeletedGroups,
+  isPartialList,
   restoreDeletedGroup
 } from '../services/m365Center';
 import { classOfGroup } from '../services/studentAccounts';
@@ -168,7 +169,7 @@ export function DeleteGroupTab(p: ITabProps): React.ReactElement {
       }
       await p.onDone();
     } catch (e) {
-      setNote(e instanceof Error ? e.message : friendlyError(e));
+      setNote(friendlyError(e));
     } finally {
       setBusy(undefined);
       // eslint-disable-next-line require-atomic-updates
@@ -342,6 +343,11 @@ export function DeleteGroupTab(p: ITabProps): React.ReactElement {
           {restoreMsg && (
             <MessageBar messageBarType={restoreMsg.ok ? MessageBarType.success : MessageBarType.warning} isMultiline onDismiss={() => setRestoreMsg(undefined)} styles={{ root: { marginBottom: 6 } }}>
               {restoreMsg.text}
+            </MessageBar>
+          )}
+          {isPartialList(deleted) && (
+            <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 6 } }}>
+              지운 그룹이 너무 많아 최근 것 일부만 읽었습니다. 찾는 그룹이 없으면 Microsoft 365 관리 센터 › 팀 및 그룹 › 삭제된 그룹에서 찾아 주세요.
             </MessageBar>
           )}
           {!deleted.length ? (

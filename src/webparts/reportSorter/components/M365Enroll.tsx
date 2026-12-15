@@ -6,7 +6,7 @@ import { IAppData } from '../services/config';
 import { audit } from '../services/audit';
 import { currentSchoolYear } from '../services/classify';
 import { IN_KINDS, loadEnrollTodoRows, parseId } from '../services/enrollment';
-import { IPrimaryPassword, LEGACY_PW_NOTE, convertLegacyPrimaryPassword, loadPrimaryPasswordInfo, savePrimaryPassword } from '../services/primaryPassword';
+import { IPrimaryPassword, LEGACY_PW_NOTE, convertLegacyPrimaryPassword, legacyPwFailText, legacyPwNote, loadPrimaryPasswordInfo, savePrimaryPassword } from '../services/primaryPassword';
 import { IEnrollMark, IEnrollMarks, ignoredAliases, loadEnrollMarks, setBlockedManual, setEnrollMark, updateBlockedSeen } from '../services/enrollMarks';
 import { useConfirm } from './Confirm';
 import { readJson } from '../services/store';
@@ -313,7 +313,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
       Object.keys(members).forEach((k) => !members[k] && delete members[k]);
       setRoster(rosterCheck(app.students, { ...input, rows: [] }, members, items.map((x) => rosterKey(x.id, x.name)).concat(enrollKeys(thisYear)), enrollInIds(thisYear)));
     } catch (e) {
-      setRosterErr(e instanceof Error ? e.message : friendlyError(e));
+      setRosterErr(friendlyError(e));
     } finally {
       setRosterBusy(false);
     }
@@ -435,13 +435,13 @@ export function EnrollTab(p: IProps): React.ReactElement {
           // 예전 모양(글자 그대로) 파일: 관리자·담당자가 열면 가린 모양으로 바꾸고 예전 판 기록을 지운다(폴더 잠김 확인 뒤)
           if (v && v.legacy && data.canWrite && !data.test)
             convertLegacyPrimaryPassword(graph, app.settingsLoc, v, p.allowed, app.me.mail || app.me.userPrincipalName || '')
-              .then(() => {
+              .then((r) => {
                 if (!live) return;
                 setPwInfo({ ...v, legacy: undefined });
-                setPwBar({ ok: true, text: LEGACY_PW_NOTE });
+                setPwBar({ ok: !(r && r.inRecycleBin), text: legacyPwNote(r) || LEGACY_PW_NOTE });
                 audit('m365', '학생 대표 비밀번호 예전 모양 고침', 1);
               })
-              .catch((e) => live && setPwBar({ ok: false, text: `대표 비밀번호가 예전 모양(글자 그대로)으로 저장되어 있습니다. 바꾸기로 다시 저장해 주세요(가린 모양으로 바꾸고 예전 판 기록을 지웁니다). ${e instanceof Error ? e.message : friendlyError(e)}` }));
+              .catch((e) => live && setPwBar({ ok: false, text: legacyPwFailText(e) }));
         },
         (e) => live && setPwErr(`저장한 대표 비밀번호를 읽지 못했습니다. ${friendlyError(e)}`)
       )
@@ -582,7 +582,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
           .catch((e) => setNote(`계정은 만들었지만 동아리를 적지 못했습니다. 계정 바꾸기의 동아리 칸에서 다시 적어 주세요. ${friendlyError(e)}`));
       }
     } catch (e) {
-      setNote(e instanceof Error ? e.message : friendlyError(e));
+      setNote(friendlyError(e));
     } finally {
       await p.onDone().catch(() => undefined);
       clearEnrollTodoCache();
@@ -606,14 +606,15 @@ export function EnrollTab(p: IProps): React.ReactElement {
     setPwSaving(true);
     setPwBar(undefined);
     try {
-      await savePrimaryPassword(graph, app.settingsLoc, pwEdit, app.me.displayName, p.allowed, app.me.mail || app.me.userPrincipalName || '');
+      const r = await savePrimaryPassword(graph, app.settingsLoc, pwEdit, app.me.displayName, p.allowed, app.me.mail || app.me.userPrincipalName || '');
       setPwInfo({ password: pwEdit, by: app.me.displayName, at: new Date().toISOString() });
       setPwEdit(undefined);
       setPwMode('same');
-      setPwBar({ ok: true, text: `대표 비밀번호를 저장했습니다. 이제 계정을 만들 때 이 값이 채워집니다.${pwInfo && pwInfo.legacy ? ` ${LEGACY_PW_NOTE}` : ''}` });
+      const note = legacyPwNote(r);
+      setPwBar({ ok: !r.inRecycleBin, text: `대표 비밀번호를 저장했습니다. 이제 계정을 만들 때 이 값이 채워집니다.${note ? ` ${note}` : ''}` });
       audit('m365', '학생 대표 비밀번호 저장', 1);
     } catch (e) {
-      setPwBar({ ok: false, text: e instanceof Error ? e.message : friendlyError(e) });
+      setPwBar({ ok: false, text: friendlyError(e) });
     } finally {
       setPwSaving(false);
     }
@@ -638,7 +639,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
     }
   };
 
-  // 막은 날 직접 확인함(R1F-18): 관리 센터 기록이 없어 '처음 본 날'부터 세는 계정에 실제 막은 날을 넣는다
+  // 막은 날 넣기(R1F-18): 관리 센터 기록이 없어 '처음 본 날'부터 세는 계정에 실제 막은 날을 넣는다
   const [askConfirm, confirmEl] = useConfirm();
   const [manualDay, setManualDay] = React.useState('');
   const saveManualDay = async (x: IEaItem): Promise<void> => {
@@ -657,7 +658,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
       clearEnrollTodoCache();
       audit('m365', '학적변동 계정 막은 날 직접 넣음', 1);
     } catch (e) {
-      setNote(`막은 날을 넣지 못했습니다. ${e instanceof Error ? e.message : friendlyError(e)}`);
+      setNote(`막은 날을 넣지 못했습니다. ${friendlyError(e)}`);
     } finally {
       setMarkBusy(undefined);
     }
@@ -822,13 +823,18 @@ export function EnrollTab(p: IProps): React.ReactElement {
         </MessageBar>
       )}
       {blockSaveErr && !marksErr && (
-        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }} actions={<DefaultButton text="다시 읽기" disabled={anyBusy} onClick={() => setReadN((n) => n + 1)} />}>
+        <MessageBar
+          messageBarType={MessageBarType.warning}
+          isMultiline
+          styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }}
+          actions={data.canWrite ? <DefaultButton text="다시 읽기" disabled={anyBusy} onClick={() => setReadN((n) => n + 1)} /> : undefined}
+        >
           {data.canWrite ? '막은 날을 남기지 못했습니다. 다시 읽기를 눌러 주세요.' : '막은 날을 남기려면 관리자 기록 폴더에 쓸 수 있는 관리자·담당자가 이 화면을 열어야 합니다.'} 막은 날을 남기기 전까지 그 계정은 &apos;막은 날 모름&apos;으로 삭제를 미룹니다.
         </MessageBar>
       )}
       {firstSeenN > 0 && !firstSeenClosed && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline onDismiss={closeFirstSeen} dismissButtonAriaLabel="이 안내 닫기" styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }}>
-          막은 날을 몰라 삭제를 미룬 계정이 {firstSeenN}개 있습니다. 관리센터 기록은 최근 것만 남고, Microsoft 365 관리 센터에서 직접 막은 계정은 기록이 없어서, 앱이 막힌 것을 처음 본 날부터 {DELETE_WAIT_DAYS}일을 셉니다(그래서 예전에 막은 계정도 {DELETE_WAIT_DAYS}일을 더 기다릴 수 있습니다). 실제 막은 날을 Microsoft 365 관리 센터에서 확인했으면 그 줄을 골라 &apos;막은 날 직접 확인함&apos;에 날짜를 넣어 주세요.
+          막은 날을 몰라 삭제를 미룬 계정이 {firstSeenN}개 있습니다. 이 앱 간편 관리센터의 실행 기록은 최근 것만 남고, Microsoft 365 관리 센터에서 직접 막은 계정은 이 앱에 기록이 없어서, 앱이 막힌 것을 처음 본 날부터 {DELETE_WAIT_DAYS}일을 셉니다(그래서 예전에 막은 계정도 {DELETE_WAIT_DAYS}일을 더 기다릴 수 있습니다). 실제 막은 날을 Microsoft 365 관리 센터에서 확인했으면 그 줄을 골라 날짜를 고른 뒤 &apos;막은 날 넣기&apos;를 눌러 주세요.
         </MessageBar>
       )}
       {badAliases.length > 0 && data.canWrite && (
@@ -1106,7 +1112,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
                   disabled={anyBusy}
                   styles={{ root: { width: 170 } }}
                 />
-                <DefaultButton text="막은 날 직접 확인함" disabled={anyBusy || !manualDay} onClick={() => saveManualDay(it).catch(() => undefined)} />
+                <DefaultButton text="막은 날 넣기" disabled={anyBusy || !manualDay} onClick={() => saveManualDay(it).catch(() => undefined)} />
                 <span className={styles.muted}>Microsoft 365 관리 센터에서 실제로 막은 날을 확인했으면 넣어 주세요(넣은 분·때를 남김).</span>
               </div>
             )}

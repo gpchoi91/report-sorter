@@ -102,6 +102,10 @@ export function useAuWantAutoSync(graph: Graph, data: IAppData): void {
  * 관리 › 실행기 자동 작업: 메일 그룹 실행기(같은 Azure Automation 계정)에 자동 작업 runbook을 더 두고
  * 기능마다 켜기/끄기·요일·시각을 정한다. 켜기/끄기·요일·시각 저장은 Azure 구독 소유자만(실행기가 그 값을 믿음).
  */
+/** 학생 명단 맞추기 새 실행 프로그램에서 달라진 점(막대 글) */
+export const ROSTER_NEW_VERSION_CHANGES =
+  "'MS 계정' 머리글, 실행 기록 이름 깨짐 고침, 앱 설정을 못 읽거나 새 학년도 명단으로 바꾸기 전이면 맞추지 않음, 앱에서 명단을 바꾼 기록이 없으면 MS 계정 앞자리·수강 시트 학년도로 명단 학년도를 알아봄";
+
 export function AdminGraphRunner(props: IProps): React.ReactElement {
   const { graph, data, config } = props;
   const [askDuty, askDutyEl] = useConfirm();
@@ -464,7 +468,8 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     // 파일을 열지 못하면(잠깐의 실패일 수 있음) 견주지 않는다: '바뀜' 알림을 잘못 띄우지 않게 모름으로 둔다
     rosterRefs(curSettings, false)
       .then((f) => {
-        if (live && !f.failed) setLiveRoster({ roster: rosterSig(f.roster), enroll: rosterSig(undefined, f.enroll) });
+        const sig = liveRosterSig(f);
+        if (live && sig) setLiveRoster(sig);
       })
       .catch(() => undefined);
     return () => {
@@ -517,7 +522,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
       ? `학생 명단 맞추기: 실행기에 저장된 학생 파일·시트${
           saved && saved.rosterFile && saved.rosterFile.sheet ? `('${saved.rosterFile.sheet}' 시트)` : ''
         }가 지금 '${STUDENT_FILE_NAME.replace(/\.xlsx$/, '')}' › '${config.studentSheet}' 시트와 다릅니다. ${rosterSaveText} 저장된 파일이 통합 자료로 바꾸기 전의 옛 파일이면 실행기(v${ROSTER_RUNBOOK_VERSION}부터)는 아무것도 고치지 않습니다.`
-      : `학생 명단 맞추기: 실행 프로그램이 새 버전(v${ROSTER_RUNBOOK_VERSION})입니다('MS 계정' 머리글, 실행 기록 이름 깨짐 고침, 앱 설정을 못 읽거나 새 학년도 명단으로 바꾸기 전이면 맞추지 않음, 앱에서 명단을 바꾼 기록이 없으면 MS 계정 앞자리·수강 시트 학년도로 명단 학년도를 알아봄). ${rosterSaveText}`
+      : `학생 명단 맞추기: 실행 프로그램이 새 버전(v${ROSTER_RUNBOOK_VERSION})입니다(${ROSTER_NEW_VERSION_CHANGES}). ${rosterSaveText}`
     : '';
   // 예전 실행기로는 학생 명단 맞추기를 손으로도 돌리지 않는다(예전 파일을 고칠 수 있음, 검토 9회차 J3)
   const rosterRunWhy = rosterRunBlock(saved);
@@ -838,6 +843,15 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
 
 
 /** 켠 기능의 마지막 결과가 예약 간격의 2배보다 오래되었는지(저장한 지 하루 넘었을 때만) */
+/**
+ * 지금 학생 파일·학적변동 엑셀의 견줄 값. 파일을 열지 못했으면(failed, 잠깐의 실패일 수 있음) 견주지 않게 undefined:
+ * '바뀜' 알림을 잘못 띄우지 않는다(검토 2회차 Y7)
+ */
+export function liveRosterSig(f: { roster?: IRosterFileRef; enroll?: IRosterFileRef; failed?: boolean }): { roster: string; enroll: string } | undefined {
+  if (!f || f.failed) return undefined;
+  return { roster: rosterSig(f.roster), enroll: rosterSig(undefined, f.enroll) };
+}
+
 export function staleRun(f: { days: number[] }, savedAt: string | undefined, lastAt: string | undefined, now: number = Date.now()): boolean {
   if (!f.days.length || !savedAt || now - Date.parse(savedAt) < 36 * 3600e3) return false;
   const sorted = f.days.slice().sort();
