@@ -79,7 +79,7 @@ ${STYLE}</head><body>
 <p class="muted">피클 같은 AI 비서가 편의 기능 앱을 선생님 이름으로 쓰게 하는 접속 키를 만듭니다. 학교 Microsoft 계정으로 로그인한 그 선생님으로 움직입니다.</p>
 <div class="box" id="step1">
   <p class="muted">로그인하면 선생님용 키가 나옵니다. 앱 관리자 계정이면 로그인한 뒤 관리자용 키도 고를 수 있습니다.</p>
-  <label>이름표(어디에 쓸 키인지, 예: 피클) <input id="label" maxlength="40" value="피클"></label>
+  <label>이름표(어디에 쓸 키인지와 성함, 예: 피클 홍길동) <input id="label" maxlength="40" placeholder="피클 홍길동"></label>
   <button id="go">학교 계정으로 로그인</button>
   <p><a href="#" class="small" id="dev">다른 기기에서 코드로 로그인하기</a></p>
 </div>
@@ -100,7 +100,7 @@ ${CHOOSE_BOX}
 <script>
 var $=function(i){return document.getElementById(i)};
 function post(u,b){return fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}).then(function(r){return r.json()})}
-function pick(){return {label:$('label').value}}
+function pick(){return {label:$('label').value.trim()||'피클'}}
 ${CHOOSE_JS}
 $('go').onclick=function(){
   $('err').textContent='';$('go').disabled=true;
