@@ -799,7 +799,7 @@ describe('2.4.x 3회차 인수인계: 3회차에 바뀐 내용이 체크리스�
     expect(u).toContain('설정 파일 고치기');
     expect(comp('ReportSorter.tsx')).toContain('설정 파일 고치기');
     const sc = EXTRA_SCOPES.find((x) => x.scope === 'AllSites.FullControl');
-    expect(sc && sc.why).toContain('옛 판');
+    expect(sc && sc.why).toContain('옛 버전');
     expect(facts()).toContain('AllSites.FullControl');
   });
 
@@ -949,7 +949,7 @@ describe('2.4.x 4회차 인수인계: 4회차에 바뀐 내용이 체크리스�
     expect(ctx).toMatch(/maxWaitSec: 20,/);
     expect(ctx).toMatch(/throttleBudgetSec: 60/);
     const a = all('apiServer');
-    ['호출 하나 45초', '한 번 20초·모두 60초', '200초', '30분 안에', '예전 키(메일 주소로 찾음)', '관리자·담당자 명단(권한 명단 파일)은 1분마다'].forEach((w) =>
+    ['호출 하나 45초', '한 번 20초·모두 60초', '200초', '2분 안에', 'X-RS-Replayed: 1', '예전 키(메일 주소로 찾음)', '관리자·담당자 명단(권한 명단 파일)은 1분마다'].forEach((w) =>
       expect(a).toContain(w)
     );
     expect(src('api/README.md')).toContain('예전 키(메일 주소로 찾음)');
@@ -989,5 +989,131 @@ describe('2.4.x 4회차 인수인계: 4회차에 바뀐 내용이 체크리스�
     const gd = fs.readFileSync(path.join(SERVICES, 'guides.ts'), 'utf8');
     expect(gd).toContain(USER_VERSIONS_BUTTON);
     expect(facts()).toContain(`‘${USER_VERSIONS_BUTTON}’`);
+  });
+});
+
+describe('2.4.x 5회차 인수인계: 5회차에 바뀐 내용이 체크리스트·인수인계 문서·관리 안내·사용 안내에 있다', () => {
+  const ROOT = path.join(__dirname, '../../../..');
+  const src = (rel: string): string => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const comp = (name: string): string => fs.readFileSync(path.join(COMPONENTS, name), 'utf8');
+  const all = (id: string): string => {
+    const s = YEAR_STEPS.find((x) => x.id === id);
+    expect(s).toBeTruthy();
+    return [s!.title, s!.what, s!.where, s!.when || '', s!.perms || '', ...(s!.cautions || [])].join(' ');
+  };
+  const facts = (): string =>
+    handoverFacts({ rootFolder: '보고서', feedbackEmail: 'boss@x.kr', dataFolder: 'D', appRootFolder: 'R' })
+      .map((x) => `${x.label}: ${x.value}`)
+      .join('\n');
+  const guides = (): string => fs.readFileSync(path.join(SERVICES, 'guides.ts'), 'utf8');
+
+  it('인수인계 요청: 고친 사람 기록 문구가 화면(roles.ts)과 같고, 확인 전에는 반영하지 않는다고 안내한다', () => {
+    const h = all('handover');
+    const roles = src('src/webparts/reportSorter/services/roles.ts');
+    ['고친 사람 기록으로도 이분', '고친 사람 기록으로는 다른 분', '누가 남겼는지 확인하지 못함', '확인 중…'].forEach((w) => {
+      expect(h).toContain(w);
+      expect(roles).toContain(w);
+    });
+    expect(h).toContain('모든 요청을 견주며');
+    expect(facts()).toContain('고친 사람 기록으로도 이분');
+    expect(comp('AdminGuide.tsx')).toContain('&apos;고친 사람&apos;과 견준 결과');
+  });
+
+  it('명단 옮기기 확인: 넓은 값·확인되지 않은 링크는 받지 않는다(화면 문구 그대로)', () => {
+    const w = '권한 명단 파일에 적혀 있었지만 받지 않은 값';
+    expect(all('handover')).toContain(w);
+    expect(comp('AdminRoles.tsx')).toContain(w);
+    expect(facts()).toContain(w);
+    expect(comp('AdminGuide.tsx')).toContain(w);
+  });
+
+  it('기본 관리자 넘기기 끝: 명단 다시 저장 → 넘기기 기록 지우기 순서', () => {
+    const ui = comp('AdminRoles.tsx');
+    ['기본 관리자 넘기기가 끝났습니다', '넘기기 기록 지우기', '명단 다시 저장'].forEach((w) => {
+      expect(all('handover')).toContain(w);
+      expect(ui).toContain(w);
+      expect(comp('AdminGuide.tsx')).toContain(w);
+    });
+    const h = all('handover');
+    expect(h.indexOf('‘명단 다시 저장’을 먼저 누르고')).toBeGreaterThan(-1);
+  });
+
+  it('파일 권한 보류·이 사이트에 붙은 팀 그룹: 체크리스트·문서·관리 안내가 같은 말을 한다', () => {
+    const lock = src('src/webparts/reportSorter/services/classFileLock.ts');
+    expect(lock).toContain('앱이 전에 넣었을 수 있는 분');
+    expect(all('handover')).toContain('앱이 전에 넣었을 수 있는 분');
+    expect(facts()).toContain('앱이 전에 넣었을 수 있는 분');
+    ['이 사이트에 붙은 팀의 구성원 그룹'].forEach((w) => {
+      expect(all('handover')).toContain(w);
+      expect(facts()).toContain(w);
+      expect(comp('AdminGuide.tsx')).toContain(w);
+    });
+    // 예전 문구도 그대로(4회차 시험)
+    expect(facts()).toContain('사이트 구성원·방문자 그룹');
+  });
+
+  it('연수 확인 보류: 담당자 화면과 선생님 화면 문구를 모두 안내한다', () => {
+    const t = all('trainingDepts');
+    expect(t).toContain('⏸ 확인 보류: 담당자 명단 확인 전이라 판정을 미룸');
+    expect(t).toContain('⏸ 제출 · 확인 보류');
+    expect(comp('TrainingParts.tsx')).toContain('제출 · 확인 보류');
+    expect(guides()).toContain('**⏸ 제출 · 확인 보류**');
+  });
+
+  it('API: 요청 하나 200초, 끊긴 쓰기 다시 보내기 2분·X-RS-Replayed(서버 소스와 같음), 30분은 없다', () => {
+    const server = src('api/src/server.ts');
+    expect(server).toMatch(/RS_LATE_KEEP_MS\) \|\| 2 \* 60 \* 1000/);
+    expect(server).toMatch(/RS_OP_TIMEOUT_MS\) \|\| 200 \* 1000/);
+    expect(server).toContain("'X-RS-Replayed', '1'");
+    const a = all('apiServer');
+    ['2분 안에', 'X-RS-Replayed: 1', 'RS_LATE_KEEP_MS', 'Idempotency-Key'].forEach((w) => expect(a).toContain(w));
+    expect(a).not.toContain('30분 안에');
+    const f = facts();
+    expect(f).toContain('2분 안에');
+    expect(f).toContain('X-RS-Replayed: 1');
+    expect(f).not.toContain('30분 안에');
+  });
+
+  it('웹 채널 권한: 올릴 때 묻고, 두 번째 거절이면 관리자 승인 안내(권한 이름은 코드와 같음)', () => {
+    const auth = src('web/auth.ts');
+    expect(auth).toContain('ChannelMessage.Send, Team.ReadBasic.All, Channel.ReadBasic.All');
+    const sc = all('scopes');
+    expect(sc).toContain('채널 기능에 필요한 권한을 학교 관리자가 승인해야 합니다');
+    expect(auth).toContain('채널 기능에 필요한 권한을 학교 관리자가 승인해야 합니다');
+    expect(all('weeklyPlan')).toContain('채널에 올리기');
+  });
+
+  it('주간 계획 Word 다시 만들기·지도 당번 예약하기 규칙·내려받기 안내', () => {
+    expect(all('weeklyPlan')).toContain('Word만 다시 만들기');
+    expect(src('src/webparts/reportSorter/services/weeklyPlan.ts')).toContain('Word만 다시 만들기');
+    const dp = all('dutyPlan');
+    ['오늘', '내일 이후', '그대로 두기', '함께 지우기'].forEach((w) => expect(dp).toContain(w));
+    expect(comp('DutyView.tsx')).toContain("{ cancelText: '그대로 두기', safe: true }");
+    expect(guides()).toContain('**그대로 두기**(기본)');
+    const { DOWNLOAD_HINT } = jest.requireActual('./download') as typeof import('./download');
+    const head = DOWNLOAD_HINT.split(' 내려받기를')[0];
+    expect(all('smoke')).toContain(head);
+    expect(guides()).toContain('앱을 열 때마다 한 번만');
+  });
+
+  it(`실행기 v${GRAPH_RUNBOOK_VERSION}: 권한 명단 파일이 없으면 기본 관리자만, 당번표 링크는 보호한 값`, () => {
+    expect(GRAPH_RUNBOOK_VERSION).toBeGreaterThanOrEqual(21);
+    expect(all('deploy')).toContain(`실행 프로그램 v${GRAPH_RUNBOOK_VERSION}`);
+    const g = comp('AdminGuide.tsx');
+    expect(g).toContain('v{GRAPH_RUNBOOK_VERSION} 실행기는 앱처럼 권한 명단 파일이 없으면 기본 관리자만 믿고');
+    expect(src('src/webparts/reportSorter/services/graphRunbook.ts')).toContain('dutyFiles');
+  });
+
+  it("남은 '판'(파일 버전 뜻)을 '버전'으로: 체크리스트·인수인계 문서·관리 안내·사용 안내", () => {
+    const texts = [
+      YEAR_STEPS.map((s) => [s.title, s.what, s.where, s.when || '', s.perms || '', ...(s.cautions || [])].join(' ')).join('\n'),
+      EXTRA_SCOPES.map((x) => x.why).join('\n'),
+      facts(),
+      comp('AdminGuide.tsx'),
+      (jest.requireActual('./guides') as typeof import('./guides')).GUIDES.map((g) => g.lines.map((l) => l.text).join('\n')).join('\n')
+    ].join('\n');
+    // '판정'·'판단'만 남는다
+    const left = (texts.match(/.{0,8}판(?!정|단).{0,4}/g) || []).filter((x) => !/게시판|칠판/.test(x));
+    expect(left).toEqual([]);
   });
 });
