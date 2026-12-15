@@ -65,7 +65,7 @@ export function RemindQueueView(props: {
     for (const t of targets) {
       setBusy(`지우는 중... (${n + failed.length + 1}/${targets.length})`);
       try {
-        await store.remove(t.id);
+        await store.remove(t.id, t.etag);
         n++;
       } catch (e) {
         failed.push(`${t.name}(${friendlyError(e)})`);

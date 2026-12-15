@@ -1,6 +1,7 @@
 import { IAppConfig } from './config';
 import { findRemindList } from './remindList';
-import { Graph } from './graph';
+import { Graph, GraphError, isStatus } from './graph';
+import { ifMatchCall } from './dutyRemind';
 import { htmlToText, noticeLines } from './today';
 import { isExamTitle } from './examProctor';
 import { QUIET_SENT_AT, gaveUp } from './remindLog';
@@ -28,10 +29,14 @@ export interface IQueued {
   dup?: boolean;
   /** 이미 보낸 알림(keepSentOn 날짜만 읽음. 3회차 C3: 7:20 뒤 오늘 항목의 내용만 고칠 때) */
   sent?: boolean;
+  /** 읽을 때의 판(eTag). 고치거나 지울 때 If-Match로 걸어 그사이 흐름이 보낸 줄을 덮어쓰지 않는다(12회차) */
+  etag?: string;
 }
 
 interface IRaw {
   id: string;
+  eTag?: string;
+  '@odata.etag'?: string;
   fields: {
     Title?: string;
     NotifyDate?: string;
@@ -86,6 +91,8 @@ export function toQueued(items: IRaw[], today?: string, keepSentOn?: string): IQ
       if (rawGaveUp(x)) q.gaveUp = true;
       else if (x.fields.Sent) q.sent = true;
       if (Number(x.fields.Tries)) q.tries = Number(x.fields.Tries);
+      const etag = x.eTag || x['@odata.etag'];
+      if (etag) q.etag = etag;
       if (today && date && date < today && !q.gaveUp) q.missed = true;
       return q;
     })
@@ -162,21 +169,34 @@ export class RemindQueue {
     );
   }
 
-  /** 이미 걸린 알림의 내용 바꾸기(같은 사람·같은 날 알림을 다시 걸 때 새로 더하지 않고 고친다) */
-  public async update(id: string, fields: Record<string, unknown>): Promise<void> {
+  /**
+   * 이미 걸린 알림의 내용 바꾸기(같은 사람·같은 날 알림을 다시 걸 때 새로 더하지 않고 고친다).
+   * etag(읽은 판)를 주면 If-Match로 건다: 읽은 뒤 흐름이 그 알림을 보냈으면 보낸 줄에 새 내용을 덮어써 새 변경이 영영 안 가게 되므로,
+   * 고치지 않고 '다시 시도하면 새 알림으로 건다'는 오류를 던진다(화면은 그분을 실패로 보이고 다시 시도로 새로 건다, 12회차)
+   */
+  public async update(id: string, fields: Record<string, unknown>, etag?: string): Promise<void> {
     const l = await this.list();
     if (!l) throw new Error('예약 알림 목록을 찾지 못했습니다.');
-    await this.graph.call('PATCH', `/sites/${l.siteId}/lists/${l.listId}/items/${id}/fields`, fields);
+    const item = `/sites/${l.siteId}/lists/${l.listId}/items/${id}`;
+    try {
+      await ifMatchCall(this.graph, item, etag, (h) => this.graph.call('PATCH', `${item}/fields`, fields, h));
+    } catch (e) {
+      if (isStatus(e, 412) || (etag && isStatus(e, 404)))
+        throw new GraphError(412, "그사이 흐름이 앞 알림을 보냈거나 바뀌어 고치지 않았습니다. '다시 시도'하면 새 알림으로 겁니다.");
+      throw e;
+    }
   }
 
   /** 지우기. 이미 없으면(흐름·다른 담당자가 먼저 지움) 지운 것으로 본다 */
-  public async remove(id: string): Promise<void> {
+  public async remove(id: string, etag?: string): Promise<void> {
     const l = await this.list();
     if (!l) return;
+    const item = `/sites/${l.siteId}/lists/${l.listId}/items/${id}`;
     try {
-      await this.graph.call('DELETE', `/sites/${l.siteId}/lists/${l.listId}/items/${id}`);
+      await ifMatchCall(this.graph, item, etag, (h) => this.graph.call('DELETE', item, undefined, h));
     } catch (e) {
-      if ((e as { status?: number }).status !== 404) throw e;
+      // 412: 읽은 뒤 흐름이 보냈다. 보낸 기록은 지우지 않고 둔다(옛 내용은 이미 갔고, 새 내용은 따로 건다)
+      if ((e as { status?: number }).status !== 404 && !(etag && isStatus(e, 412))) throw e;
     }
   }
 }

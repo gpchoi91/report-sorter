@@ -1,4 +1,4 @@
-import { Graph, friendlyError, getAllPages, isStatus } from './graph';
+import { Graph, GraphError, friendlyError, getAllPages, isStatus } from './graph';
 import { offDayOf } from './holidays';
 import { homonymSentNote } from './names';
 import { openRemindList } from './remindList';
@@ -57,6 +57,8 @@ export interface IRemindItem extends IRemindKey {
   tries?: number;
   /** 걸 때 적은 메시지(Message). 읽지 않았으면 없음 */
   message?: string;
+  /** 읽을 때의 판(eTag). 지울 때 If-Match로 걸어 그사이 흐름이 보낸 줄은 지우지 않는다(R12C-10) */
+  etag?: string;
 }
 
 export interface IRemindFields {
@@ -138,6 +140,48 @@ const dayPart = (v: string): string => (v || '').slice(0, 10);
  */
 export function stuckItem(x: Pick<IRemindItem, 'sent' | 'failed' | 'tries'>): boolean {
   return !!x.sent && !!x.failed && (!x.tries || x.tries >= 3);
+}
+
+/**
+ * 앱이 옛 예약을 새 예약·지금 보내기로 바꾸는 동안 잡아 두는 표시(12회차 R12C-5).
+ * 보냄 = 예 + 못 보냄(SendError) = 이 글: 흐름은 보냄 = 예인 줄을 집지 않아 바꾸는 사이에 옛 예약이 따로 가지 않는다.
+ * 바꾸기가 끝나면 지우거나 '보냄'으로 적고, 못 하면 원래대로 되돌린다. 도중에 멈춰 남은 줄은 기록에서 '확인 필요'로 보이고
+ * 다시 보내기에서 빠진다(갔는지 알 수 없어 두 번 보내지 않게)
+ */
+export const CLAIM_MARK = '앱이 바꾸는 중';
+
+/** 앱이 바꾸다 멈춘 줄(CLAIM_MARK) */
+export function claimedItem(x: { sent?: boolean; failed?: string }): boolean {
+  return !!x.sent && (x.failed || '').trim() === CLAIM_MARK;
+}
+
+/** 판(eTag) 견주기: '"{guid},3"'·'W/"guid,3"' 모양 차이는 무시하고 guid와 판 번호로 */
+export function sameEtag(a: string | undefined, b: string | undefined): boolean {
+  const norm = (v: string | undefined): string => {
+    const s = (v || '').trim();
+    const m = /\{?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\}?\s*,\s*(\d+)/i.exec(s);
+    return m ? `${m[1].toLowerCase()},${m[2]}` : s.replace(/^W\//, '').replace(/"/g, '');
+  };
+  return !!a && !!b && norm(a) === norm(b);
+}
+
+/**
+ * If-Match(읽은 판)를 걸어 목록 한 줄을 고치거나 지운다(R11C-1·R12C-10). 그사이 흐름·다른 화면이 고쳤으면 412.
+ * If-Match가 400으로 거절되면(판 모양을 받지 않는 환경) 걸지 않고 바로 다시 보내지 않고, 그 줄의 지금 판을 다시 읽어
+ * 읽은 판과 같을 때만 걸지 않고 한 번 더 보낸다. 다르거나 판을 알 수 없으면 412처럼(건드리지 않음) 던진다.
+ * 줄이 이미 없으면 다시 읽기의 404를 그대로 던진다
+ */
+export async function ifMatchCall<T>(graph: Graph, itemPath: string, etag: string | undefined, fn: (headers?: Record<string, string>) => Promise<T>): Promise<T> {
+  if (!etag) return fn();
+  try {
+    return await fn({ 'If-Match': etag });
+  } catch (e) {
+    if (!isStatus(e, 400)) throw e;
+    const cur = await graph.call<{ eTag?: string; '@odata.etag'?: string } | undefined>('GET', `${itemPath}?$select=id,eTag`);
+    const now = cur && (cur.eTag || cur['@odata.etag']);
+    if (!sameEtag(now, etag)) throw new GraphError(412, '그사이 다른 곳에서 이 줄을 고쳤습니다.');
+    return fn();
+  }
 }
 
 const sameKey = (x: IRemindItem, f: IRemindFields): boolean =>
@@ -602,7 +646,7 @@ export class DutyReminders {
     const { siteId, listId } = await this.list();
     const lists = await Promise.all(
       dates.map((d) =>
-        getAllPages<{ id: string; fields: { Title?: string; NotifyDate?: string; ToEmail?: string; Message?: string; Sent?: boolean; SendError?: string; Tries?: number } }>(
+        getAllPages<{ id: string; eTag?: string; '@odata.etag'?: string; fields: { Title?: string; NotifyDate?: string; ToEmail?: string; Message?: string; Sent?: boolean; SendError?: string; Tries?: number } }>(
           this.graph,
           `/sites/${siteId}/lists/${listId}/items?$expand=fields($select=Title,NotifyDate,ToEmail,Message,Sent,SendError,Tries)&$filter=fields/NotifyDate eq '${d}'&$top=999`,
           { Prefer: 'HonorNonIndexedQueriesWarningMayFailRandomly' }
@@ -614,7 +658,19 @@ export class DutyReminders {
       for (const it of l.value) {
         const k = parseRemindTitle(it.fields.Title || '');
         if (!k) continue;
-        out.push({ ...k, id: it.id, title: it.fields.Title || '', notifyDate: it.fields.NotifyDate || '', to: it.fields.ToEmail || '', sent: !!it.fields.Sent, failed: (it.fields.SendError || '').trim() || undefined, tries: Number(it.fields.Tries) || undefined, message: typeof it.fields.Message === 'string' ? it.fields.Message : undefined });
+        const etag = it.eTag || it['@odata.etag'];
+        out.push({
+          ...k,
+          id: it.id,
+          title: it.fields.Title || '',
+          notifyDate: it.fields.NotifyDate || '',
+          to: it.fields.ToEmail || '',
+          sent: !!it.fields.Sent,
+          failed: (it.fields.SendError || '').trim() || undefined,
+          tries: Number(it.fields.Tries) || undefined,
+          message: typeof it.fields.Message === 'string' ? it.fields.Message : undefined,
+          ...(etag ? { etag } : {})
+        });
       }
     return out;
   }
@@ -626,9 +682,20 @@ export class DutyReminders {
     return (r && r.id) || '';
   }
 
-  public async remove(id: string): Promise<void> {
+  /**
+   * 한 줄 지우기. etag를 주면 If-Match로 걸어, 읽은 뒤 흐름이 보냈거나 다른 화면이 고친 줄(412)은 지우지 않고 false(R12C-10).
+   * etag가 없으면 예전처럼 그냥 지운다(방금 건 새 알림 되돌리기 등)
+   */
+  public async remove(id: string, etag?: string): Promise<boolean> {
     const { siteId, listId } = await this.list();
-    await this.graph.call('DELETE', `/sites/${siteId}/lists/${listId}/items/${id}`);
+    const path = `/sites/${siteId}/lists/${listId}/items/${id}`;
+    try {
+      await ifMatchCall(this.graph, path, etag, (h) => this.graph.call('DELETE', path, undefined, h));
+      return true;
+    } catch (e) {
+      if (etag && isStatus(e, 412)) return false;
+      throw e;
+    }
   }
 
   /**

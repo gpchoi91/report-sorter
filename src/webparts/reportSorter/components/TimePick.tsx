@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Label } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { PICK_HOURS, PICK_MINUTES, fitTime, joinTime, splitTime, timeMinutes } from '../services/timePick';
+import { PICK_HOURS, PICK_MINUTES, fitTime, joinTime, spokenTime, spokenTimeRo, splitTime, timeMinutes } from '../services/timePick';
 
 /** 저장된 값을 고를 수 있는 값(10분 단위)으로: '07:35' → '07:30'(R11C-9) */
 const onGrid = (v: string, fallback?: string): string => {
@@ -74,7 +74,7 @@ export function TimePick(p: { label?: string; value: string; onChange: (v: strin
       </span>
       {moved && (
         <div className={styles.muted} role="status" style={{ fontSize: 12, marginTop: 2 }}>
-          오늘은 {p.min}부터 예약할 수 있어 {want}로 맞췄습니다(다른 날을 고르면 {picked.current}로 돌아갑니다).
+          오늘은 {spokenTime(p.min || '')}부터 예약할 수 있어 {spokenTimeRo(want || '')} 맞췄습니다(다른 날을 고르면 {spokenTimeRo(picked.current)} 돌아갑니다).
         </div>
       )}
     </div>

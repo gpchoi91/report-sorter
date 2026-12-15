@@ -1,6 +1,6 @@
-import { Graph, IDriveItem, getAllPages, isStatus } from './graph';
+import { Graph, GraphError, IDriveItem, getAllPages, isStatus } from './graph';
 import { IAppConfig } from './config';
-import { DutyReminders, IRemindFields, ensureRemindColumns, stuckItem } from './dutyRemind';
+import { CLAIM_MARK, DutyReminders, IRemindFields, ensureRemindColumns, ifMatchCall, stuckItem } from './dutyRemind';
 import { isoDate } from './dates';
 import { IBannerImage, IChannelRef, PostResult, postToChannel } from './enrollment';
 import { attachmentId } from './teachers';
@@ -25,7 +25,35 @@ export interface IExamItem {
   failed?: string;
   /** 실패 횟수(Tries) */
   tries?: number;
+  /** 읽을 때의 판(eTag). 옛 예약을 잡거나 지울 때 If-Match로 건다(R12C-5·R12C-10) */
+  etag?: string;
 }
+
+type RawExam = {
+  id: string;
+  eTag?: string;
+  '@odata.etag'?: string;
+  fields: { Title?: string; NotifyDate?: string; NotifyTime?: string; ToEmail?: string; Sent?: boolean; Message?: string; SendError?: string; Tries?: number };
+};
+
+const examItem = (it: RawExam): IExamItem => {
+  const etag = it.eTag || it['@odata.etag'];
+  return {
+    id: it.id,
+    title: it.fields.Title || '',
+    notifyDate: it.fields.NotifyDate || '',
+    to: it.fields.ToEmail || '',
+    sent: !!it.fields.Sent,
+    channel: (it.fields.Title || '').indexOf('감독채널|') === 0,
+    message: it.fields.Message || '',
+    time: it.fields.NotifyTime || undefined,
+    failed: (it.fields.SendError || '').trim() || undefined,
+    tries: Number(it.fields.Tries) || undefined,
+    ...(etag ? { etag } : {})
+  };
+};
+
+const EXAM_SELECT = 'Title,NotifyDate,NotifyTime,ToEmail,Sent,Message,SendError,Tries';
 
 /**
  * 시험 감독 예약 알림. 다른 예약 알림과 같은 '예약 알림' 목록·흐름(매일 10분마다)을 쓴다.
@@ -42,28 +70,53 @@ export class ExamSender {
   /** 이 알림 날에 걸린 시험 감독 줄 */
   public async itemsOn(date: string): Promise<IExamItem[]> {
     const { siteId, listId } = await this.list.list();
-    const r = await getAllPages<{
-      id: string;
-      fields: { Title?: string; NotifyDate?: string; NotifyTime?: string; ToEmail?: string; Sent?: boolean; Message?: string; SendError?: string; Tries?: number };
-    }>(
+    const r = await getAllPages<RawExam>(
       this.graph,
-      `/sites/${siteId}/lists/${listId}/items?$expand=fields($select=Title,NotifyDate,NotifyTime,ToEmail,Sent,Message,SendError,Tries)&$filter=fields/NotifyDate eq '${date}'&$top=999`,
+      `/sites/${siteId}/lists/${listId}/items?$expand=fields($select=${EXAM_SELECT})&$filter=fields/NotifyDate eq '${date}'&$top=999`,
       { Prefer: 'HonorNonIndexedQueriesWarningMayFailRandomly' }
     );
-    return r.value
-      .filter((it) => isExamTitle(it.fields.Title))
-      .map((it) => ({
-        id: it.id,
-        title: it.fields.Title || '',
-        notifyDate: it.fields.NotifyDate || '',
-        to: it.fields.ToEmail || '',
-        sent: !!it.fields.Sent,
-        channel: (it.fields.Title || '').indexOf('감독채널|') === 0,
-        message: it.fields.Message || '',
-        time: it.fields.NotifyTime || undefined,
-        failed: (it.fields.SendError || '').trim() || undefined,
-        tries: Number(it.fields.Tries) || undefined
-      }));
+    return r.value.filter((it) => isExamTitle(it.fields.Title)).map(examItem);
+  }
+
+  /** 한 줄 다시 읽기(없으면 undefined) */
+  public async item(id: string): Promise<IExamItem | undefined> {
+    const { siteId, listId } = await this.list.list();
+    try {
+      return examItem(await this.graph.call<RawExam>('GET', `/sites/${siteId}/lists/${listId}/items/${id}?$expand=fields($select=${EXAM_SELECT})`));
+    } catch (e) {
+      if (isStatus(e, 404)) return undefined;
+      throw e;
+    }
+  }
+
+  /**
+   * 옛 예약 잡기(R12C-5): 보냄 = 예 + 못 보냄 = CLAIM_MARK로 바꿔 흐름이 더는 집지 않게 한다. 읽은 판(If-Match)을 건다.
+   * 그사이 흐름이 고쳤으면(412) 다시 읽어, 흐름이 이미 보냈으면 'sent', 지워졌으면 'gone', 아직 보내기 전이면(실패 한 번 적힘 등) 그 판으로 다시 잡는다
+   */
+  public async claim(x: IExamItem): Promise<'ok' | 'sent' | 'gone'> {
+    const { siteId, listId } = await this.list.list();
+    const path = `/sites/${siteId}/lists/${listId}/items/${x.id}`;
+    let cur: IExamItem = x;
+    for (let i = 0; i < 3; i++) {
+      try {
+        await ifMatchCall(this.graph, path, cur.etag, (h) => this.graph.call('PATCH', `${path}/fields`, { Sent: true, SendError: CLAIM_MARK }, h));
+        return 'ok';
+      } catch (e) {
+        if (isStatus(e, 404)) return 'gone';
+        if (!isStatus(e, 412)) throw e;
+      }
+      const again = await this.item(x.id);
+      if (!again) return 'gone';
+      if (again.sent) return 'sent';
+      cur = again;
+    }
+    throw new GraphError(412, '그사이 옛 예약이 계속 바뀌어 잡지 못했습니다.');
+  }
+
+  /** 잡은 옛 예약을 원래대로(보냄 = 아니요, 원래 실패 표시·횟수). 잡은 줄은 흐름이 건드리지 않으므로 판을 걸지 않는다 */
+  public async release(x: IExamItem): Promise<void> {
+    const { siteId, listId } = await this.list.list();
+    await this.graph.call('PATCH', `/sites/${siteId}/lists/${listId}/items/${x.id}/fields`, { Sent: false, SendError: x.failed || '', Tries: x.tries || 0 });
   }
 
   /**
@@ -88,24 +141,33 @@ export class ExamSender {
     await ensureRemindColumns(this.graph, siteId, listId);
   }
 
-  public remove(id: string): Promise<void> {
-    return this.list.remove(id);
+  /** 지우기. etag를 주면 If-Match로 걸어 그사이 흐름이 보낸 줄(412)은 지우지 않고 false(R12C-10) */
+  public remove(id: string, etag?: string): Promise<boolean> {
+    return this.list.remove(id, etag);
   }
 
   /**
    * '지금 바로 보내기'로 방금 보낸 분의, 흐름이 3번 실패해 멈춘 옛 예약을 '보냄'으로 바꾼다(R11C-6).
-   * 보낸 시각(SentAt)에 지금을 적고 실패 표시·횟수를 지운다. SentAt 열이 없는 목록(400)이면 실패 표시·횟수만 지운다(보낸 시각 기록 없음으로 보임)
+   * 보낸 시각(SentAt)에 지금을 적고 실패 표시·횟수를 지운다. SentAt 열이 없는 목록(400)이면 실패 표시·횟수만 지운다(보낸 시각 기록 없음으로 보임).
+   * etag를 주면 If-Match로 걸어 읽은 뒤 바뀐 줄(412)은 건드리지 않고 false(R12C-10)
    */
-  public async markSentNow(id: string, now: Date = new Date()): Promise<void> {
+  public async markSentNow(id: string, now: Date = new Date(), etag?: string): Promise<boolean> {
     const { siteId, listId } = await this.list.list();
-    const url = `/sites/${siteId}/lists/${listId}/items/${id}/fields`;
+    const item = `/sites/${siteId}/lists/${listId}/items/${id}`;
     const p = (n: number): string => (n < 10 ? `0${n}` : String(n));
     const at = `${isoDate(now)} ${p(now.getHours())}:${p(now.getMinutes())}`;
+    const patch = (body: Record<string, unknown>): Promise<unknown> => ifMatchCall(this.graph, item, etag, (h) => this.graph.call('PATCH', `${item}/fields`, body, h));
     try {
-      await this.graph.call('PATCH', url, { SentAt: at, SendError: '', Tries: 0 });
+      try {
+        await patch({ SentAt: at, SendError: '', Tries: 0, Sent: true });
+      } catch (e) {
+        if (!isStatus(e, 400)) throw e;
+        await patch({ SendError: '', Tries: 0, Sent: true });
+      }
+      return true;
     } catch (e) {
-      if (!isStatus(e, 400)) throw e;
-      await this.graph.call('PATCH', url, { SendError: '', Tries: 0 });
+      if (etag && isStatus(e, 412)) return false;
+      throw e;
     }
   }
 
@@ -179,6 +241,86 @@ export class ExamSender {
 export function stuckSentNow(items: IExamItem[], sentEmails: string[], channel: boolean): IExamItem[] {
   const mails = sentEmails.map((m) => m.toLowerCase());
   return items.filter((x) => stuckItem(x) && (x.channel ? channel : mails.indexOf((x.to || '').toLowerCase()) >= 0));
+}
+
+/** 옛 예약 바꾸기에 쓰는 저장소 부분(시험에서 가짜로 바꿔 넣음) */
+export type IOldRows = Pick<ExamSender, 'claim' | 'release' | 'remove' | 'markSentNow'>;
+
+export interface IReplaceOutcome {
+  /** 새 일(act)을 했고 옛 예약을 마무리함 */
+  ok: boolean;
+  /** act·잡기 실패 까닭 */
+  error?: unknown;
+  /** 잡기 전에 흐름이 옛 예약을 이미 보냄: 두 번 가지 않게 act를 하지 않았다 */
+  raced: number;
+  /** act는 했는데 잡은 옛 예약을 지우거나 '보냄'으로 못 적음(기록에 '확인 필요'로 남고 다시 보내기에서 빠짐) */
+  unfinished: number;
+  /** act가 실패했는데 잡은 옛 예약을 되돌리지 못함(기록에 '확인 필요'로 남음) */
+  unreleased: number;
+}
+
+/**
+ * 옛 예약을 새 일로 바꾼다(R12C-5): ① 옛 예약을 잡고(보냄 = 예 + '앱이 바꾸는 중', 흐름이 더는 집지 않음) ② 새 일(act: 새 예약 걸기·지금 보내기)
+ * ③ 잡은 옛 예약을 지우거나(done = 'delete', 바꿔 걸기) '보냄'으로 적는다(done = 'sent', 지금 보내기가 그 예약을 대신함).
+ *  - act가 실패하면 잡은 옛 예약을 원래대로 되돌린다(예약을 잃지 않게)
+ *  - 잡기 전에 흐름이 옛 예약을 이미 보냈으면(raced) act를 하지 않는다(두 번 가지 않게). 잡은 다른 줄은 바꿔 걸기면 지우고, 아니면 되돌린다
+ *  - 잡기가 실패하면 act를 하지 않고 잡은 줄을 되돌린다(옛 예약 그대로)
+ * 흐름은 판(If-Match)을 보지 않아, 흐름이 목록을 읽은 바로 뒤 보내는 몇 초 사이는 막을 수 없다
+ */
+export async function replaceOldRows(s: IOldRows, rows: IExamItem[], act: () => Promise<void>, done: 'delete' | 'sent', now: Date = new Date()): Promise<IReplaceOutcome> {
+  const out: IReplaceOutcome = { ok: false, raced: 0, unfinished: 0, unreleased: 0 };
+  const held: IExamItem[] = [];
+  const undo = async (drop: boolean): Promise<void> => {
+    for (const x of held) {
+      try {
+        if (drop) await s.remove(x.id);
+        else await s.release(x);
+      } catch {
+        out.unreleased++;
+      }
+    }
+  };
+  for (const x of rows) {
+    let r: 'ok' | 'sent' | 'gone';
+    try {
+      r = await s.claim(x);
+    } catch (e) {
+      await undo(false);
+      return { ...out, error: e };
+    }
+    if (r === 'ok') held.push(x);
+    else if (r === 'sent') out.raced++;
+  }
+  if (out.raced) {
+    await undo(done === 'delete');
+    return out;
+  }
+  try {
+    await act();
+  } catch (e) {
+    await undo(false);
+    return { ...out, error: e };
+  }
+  for (const x of held) {
+    try {
+      if (done === 'delete') await s.remove(x.id);
+      else await s.markSentNow(x.id, now);
+    } catch {
+      out.unfinished++;
+    }
+  }
+  return { ...out, ok: true };
+}
+
+/** 지금 보내기가 대신할 옛 예약: 예약 시각이 다 되어(다음 흐름 10분 안) 곧 갈 줄. 바꿔 걸기를 고르지 않아도 두 번 가지 않게 잡는다 */
+export function dueSoon(x: Pick<IExamItem, 'notifyDate' | 'time'>, now: Date = new Date()): boolean {
+  const d = (x.notifyDate || '').slice(0, 10);
+  const today = isoDate(now);
+  if (!d || d > today) return false;
+  if (d < today) return true;
+  const m = /^(\d{1,2}):(\d{2})/.exec((x.time || '07:30').trim());
+  const t = m ? +m[1] * 60 + +m[2] : 7 * 60 + 30;
+  return t <= now.getHours() * 60 + now.getMinutes() + 10;
 }
 
 /** 시험 감독 개인 알림 한 분(같은 계정은 하나로 합침) */

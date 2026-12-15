@@ -91,8 +91,9 @@ describe('R11F-2·R11U-3·R11U-6 상태와 상태 글', () => {
     expect(logStatus(row({ NotifyDate: '2026-12-14', NotifyTime: '23:50', Sent: false }), at(0, 5)).state).toBe('missed');
     // 내일 줄은 예약 중
     expect(logStatus(row({ NotifyDate: '2026-12-16', NotifyTime: '00:00', Sent: false }), at(23, 59)).state).toBe('waiting');
-    expect(statusText(logStatus(r, at(9, 0)))).toBe('안 감(흐름 확인)');
-    expect(statusText(logStatus(row({ NotifyTime: '07:30', Sent: false, SendError: '실패 07:40', Tries: 2 }), at(9, 0)))).toBe('안 감(흐름 확인) · 실패 2번');
+    // 12회차(R12U-14): 선생님 화면 글은 '흐름' 대신 '자동 보내기'
+    expect(statusText(logStatus(r, at(9, 0)))).toBe('안 감(자동 보내기 확인)');
+    expect(statusText(logStatus(row({ NotifyTime: '07:30', Sent: false, SendError: '실패 07:40', Tries: 2 }), at(9, 0)))).toBe('안 감(자동 보내기 확인) · 실패 2번');
   });
 
   it("보냄: 1번째 시도는 횟수를 적지 않고, 보낸 시각이 없으면 '보낸 시각 기록 없음', 못 보냄은 '실패'를 한 번만", () => {
@@ -214,13 +215,14 @@ describe('R11C-1 RemindLogStore: If-Match로 그사이 바뀐 줄은 건드리�
     });
     expect(await make(c404).remove('7', '"e1,3"')).toBe(true);
   });
-  it('If-Match를 받지 않는 환경(400)이면 걸지 않고 한 번 더', async () => {
-    const call = jest.fn(async (_m: string, _u: string, _b: unknown, h?: Record<string, string>) => {
+  it('If-Match를 받지 않는 환경(400)이면 지금 판을 다시 읽어 같을 때만 걸지 않고 한 번 더(12회차 R12C-10)', async () => {
+    const call = jest.fn(async (m: string, _u: string, _b: unknown, h?: Record<string, string>) => {
+      if (m === 'GET') return { id: '7', eTag: '"e1,3"' };
       if (h && h['If-Match']) throw err(400);
       return undefined;
     });
     expect(await make(call as unknown as jest.Mock).remove('7', '"e1,3"')).toBe(true);
-    expect(call).toHaveBeenCalledTimes(2);
+    expect(call.mock.calls.map((c) => c[0])).toEqual(['DELETE', 'GET', 'DELETE']);
   });
   it('다시 예약: 412면 고치지 않고 changed', async () => {
     const r = failedRow({ Title: '감독|2026-12-15|a@x' }, '8', '"e2,5"');
@@ -295,7 +297,7 @@ describe('R11C-1·R11F-2 기록 화면(동작)', () => {
     flowSent = true;
     await click(button('다시 보내기'));
     expect(store.resend).not.toHaveBeenCalled();
-    expect(text()).toContain('그사이 흐름이 보냈거나 다른 화면에서 바뀐 1건은 다시 보내지 않았습니다');
+    expect(text()).toContain('그사이 자동 보내기가 보냈거나 다른 화면에서 바뀐 1건은 다시 보내지 않았습니다');
   });
 
   it('다시 예약 때 읽은 판(etag)을 넘기고, 저장소가 changed(412)를 돌려주면 다시 보냈다고 하지 않는다', async () => {
@@ -336,8 +338,8 @@ describe('R11C-1·R11F-2 기록 화면(동작)', () => {
     const store = { rowsOn: jest.fn(async () => rows), remove: jest.fn(), resend: jest.fn(async () => ({ date: '2026-12-15', time: '14:10', moved: true })) };
     await mount(store, { level: 5 });
     expect(document.body.querySelector('h5')).not.toBeNull();
-    expect(text()).toContain('안 감(흐름 확인) 1');
-    expect(text()).toContain('흐름이 보낸 기록이 없습니다.');
+    expect(text()).toContain('안 감(자동 보내기 확인) 1');
+    expect(text()).toContain('자동 보내기가 보낸 기록이 없습니다.');
     expect(text()).toContain('관리자에게');
     await click(button('못 보낸 분께 다시 보내기(1)'));
     await click(button('다시 보내기'));
@@ -447,7 +449,8 @@ describe('R11U-1·R11C-9 TimePick(동작)', () => {
     await render(<Holder start="07:30" min="14:20" seen={seen} />);
     expect(seen[seen.length - 1]).toBe('14:20');
     expect(sel()[0].value).toBe('14');
-    expect(host.textContent).toContain('오늘은 14:20부터 예약할 수 있어 14:20로 맞췄습니다(다른 날을 고르면 07:30로 돌아갑니다)');
+    // 12회차(R12U-10): 시각은 말로, 조사는 '으로'
+    expect(host.textContent).toContain('오늘은 14시 20분부터 예약할 수 있어 14시 20분으로 맞췄습니다(다른 날을 고르면 7시 30분으로 돌아갑니다)');
     await render(<Holder start="07:30" seen={seen} />);
     expect(seen[seen.length - 1]).toBe('07:30');
     expect(sel()[0].value).toBe('07');
@@ -536,8 +539,9 @@ describe('R11C-1·R11C-10 지도 당번 예약 현황 취소(동작)', () => {
     flowSent = true;
     await click(button('예약 알림 취소하기'));
     expect(reminders.remove).toHaveBeenCalledTimes(1);
-    expect(reminders.remove).toHaveBeenCalledWith('w2');
-    expect(text()).toContain('예약 알림 1건을 취소했습니다. 그사이 흐름이 보냈거나 이미 없어진 1건은 건드리지 않았습니다.');
+    // 12회차(R12C-10): 다시 읽은 줄의 판(etag)을 넘긴다(가짜 줄은 판이 없어 undefined)
+    expect(reminders.remove).toHaveBeenCalledWith('w2', undefined);
+    expect(text()).toContain('예약 알림 1건을 취소했습니다. 그사이 자동 보내기가 보냈거나 이미 없어진 1건은 건드리지 않았습니다.');
   });
 
   it("R11C-10(R10X-8 동작): 저녁 9시가 지나 '예약하기'를 누르면 오늘 당번의 '당일 아침' 알림은 걸지 않고, 내일 것은 건다", async () => {

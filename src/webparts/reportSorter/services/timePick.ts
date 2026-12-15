@@ -54,6 +54,23 @@ export function earliestReserve(now: Date = new Date()): string | undefined {
   return t > 23 * 60 + 50 ? undefined : fromMinutes(t);
 }
 
+/**
+ * 'HH:MM'을 말로: '14:20' → '14시 20분', '07:00' → '7시'(R12U-10: '14:20로'처럼 조사가 틀리지 않게 화면 글은 말로 쓴다).
+ * 모양이 틀리면 그대로
+ */
+export function spokenTime(v: string): string {
+  const n = timeMinutes(v);
+  if (n < 0) return v;
+  const m = n % 60;
+  return `${Math.floor(n / 60)}시${m ? ` ${m}분` : ''}`;
+}
+
+/** spokenTime + '(으)로': '14시 20분으로', '7시로' */
+export function spokenTimeRo(v: string): string {
+  const w = spokenTime(v);
+  return /분$/.test(w) ? `${w}으로` : /시$/.test(w) ? `${w}로` : `${w}(으)로`;
+}
+
 /** 오늘 더 고를 예약 시각이 없을 때(23:40 뒤 오늘 날짜) 시각 칸 옆 안내(R10X-9) */
 export const NO_TIME_LEFT_TEXT = "오늘은 더 예약할 수 있는 시각이 없습니다(밤 11시 40분이 지남). '지금 바로 보내기'를 고르거나 다른 날을 골라 주세요.";
 
@@ -63,6 +80,14 @@ export const NO_TIME_LEFT_TEXT = "오늘은 더 예약할 수 있는 시각이 �
 export function noTimeLeftText(personal: boolean, channel: boolean): string {
   const now = personal && channel ? "개인 채팅은 '지금 바로 보내기', 채널은 '지금 바로 올리기'" : channel ? "'지금 바로 올리기'" : "'지금 바로 보내기'";
   return `오늘은 더 예약할 수 있는 시각이 없습니다(밤 11시 40분이 지남). ${now}를 고르거나 다른 날을 골라 주세요.`;
+}
+
+/**
+ * 시험 감독 '예약할 수 없음' 오류 글(R12U-17): 예약으로 고른 칸(개인 채팅·채널)의 선택지 이름만 말한다(noTimeLeftText와 같게)
+ */
+export function reserveBlockedText(dayLabel: string, personal: boolean, channel: boolean): string {
+  const now = personal && channel ? "개인 채팅은 '지금 바로 보내기', 채널은 '지금 바로 올리기'" : channel ? "'지금 바로 올리기'" : "'지금 바로 보내기'";
+  return `${dayLabel} 예약은 걸 수 없습니다(이미 지났거나 예약 시각 10분 전이 지났습니다). 예약 시각을 늦추거나, ${now}를 고르거나, 다른 날을 골라 주세요.`;
 }
 
 /**
