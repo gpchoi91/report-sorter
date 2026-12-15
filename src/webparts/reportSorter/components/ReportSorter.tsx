@@ -50,6 +50,9 @@ import { DeptSpaceView } from './DeptSpaceView';
 import { WeeklyPlanView } from './WeeklyPlanView';
 import { useConfirm, useSaveConfirm } from './Confirm';
 import { ViewBoundary } from './ViewBoundary';
+import { dialogFooterStyles } from './dialogStyles';
+import { VersionNotice } from './VersionNotice';
+import { appVersionLabel } from '../services/versionCheck';
 
 type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'myclass' | 'lookup' | 'schedule' | 'duty' | 'circular' | 'rooms' | 'survey' | 'training' | 'm365' | 'admin';
 
@@ -201,6 +204,9 @@ const FEATURE_TITLES: { [key: string]: string } = {};
 FEATURES.forEach((f) => (FEATURE_TITLES[f.key] = f.title));
 
 
+/** 앱 안 Fluent 부품 공통 모양(테마로 한 번에): 대화상자 단추 줄 */
+const APP_COMPONENT_STYLES = { DialogFooter: { styles: dialogFooterStyles } };
+
 // Teams 다크 테마에 맞춘 Fluent UI 색
 const darkTheme: Theme = createTheme({
   isInverted: true,
@@ -229,11 +235,14 @@ const darkTheme: Theme = createTheme({
     white: '#2a2b33'
   },
   // 단추·입력 칸 모서리를 앱 카드와 맞춰 둥글게
-  effects: { roundedCorner2: '8px', roundedCorner4: '10px', roundedCorner6: '12px' }
+  effects: { roundedCorner2: '8px', roundedCorner4: '10px', roundedCorner6: '12px' },
+  // 대화상자 단추 글자가 단어 중간에서 끊기지 않게(dialogStyles.ts)
+  components: APP_COMPONENT_STYLES
 });
 const lightTheme: Theme = createTheme({
   palette: { themePrimary: '#5b5fc7', themeDarkAlt: '#4f52b2', themeDark: '#444791', themeLighterAlt: '#f7f7fd', themeLighter: '#eef0fc' },
-  effects: { roundedCorner2: '8px', roundedCorner4: '10px', roundedCorner6: '12px' }
+  effects: { roundedCorner2: '8px', roundedCorner4: '10px', roundedCorner6: '12px' },
+  components: APP_COMPONENT_STYLES
 });
 /** 괄호 바로 뒤 조사가 다음 줄로 떨어지지 않게(예: '폴더)를') 글자 잇기 표시를 넣는다 */
 const joinParen = (t: string): string => t.replace(/\)(?=[가-힣])/g, ')\u2060');
@@ -935,6 +944,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               </MessageBar>
             )}
             <RoleNoteBar me={data.me} />
+            <VersionNotice admin={admin} />
             {!admin && settingsUnavailable() && (
               <MessageBar messageBarType={MessageBarType.warning} isMultiline>
                 학교 설정을 읽지 못해 기본 설정으로 열었습니다. 일부 기능이 평소와 다르게 보일 수 있습니다. 관리자에게 알려 주세요.{' '}
@@ -1016,6 +1026,10 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                     </button>
                   </>
                 )}
+                {/* 모든 선생님에게 보이는 앱 버전(8회차 더하기 C) */}
+                <p className={styles.muted} style={{ margin: '18px 0 0', fontSize: 12, textAlign: 'right' }} data-rs-version="">
+                  {appVersionLabel()}
+                </p>
               </Sheet>
             )}
             {!features.some((f) => f.key !== 'admin' && myHidden.indexOf(f.key) < 0) && (
