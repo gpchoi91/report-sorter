@@ -1040,7 +1040,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
         {tplBusy && <Spinner size={SpinnerSize.xSmall} label="만드는 중…" labelPosition="right" />}
       </div>
       <div className={styles.muted} style={{ marginTop: 4 }}>
-        직접 만들어 올릴 때 쓰는 빈 엑셀입니다. 담임·학생·수업 양식은 지금 통합 자료의 열 순서를 따르고, 적는 방법은 파일 안 '작성 방법' 시트에 있습니다.
+        직접 만들어 올릴 때 쓰는 빈 엑셀입니다. 담임·학생·수업 양식은 지금 통합 자료의 열 순서를 따르고, 적는 방법은 파일 안 &apos;작성 방법&apos; 시트에 있습니다.
       </div>
       {tplMsg && (
         <MessageBar messageBarType={MessageBarType.success} isMultiline onDismiss={() => setTplMsg(undefined)} styles={{ root: { marginTop: 6 }, text: { wordBreak: 'keep-all' } }}>

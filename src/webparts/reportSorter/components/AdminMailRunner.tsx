@@ -67,12 +67,6 @@ import { DetailText } from './ViewBoundary';
 import { hasKorean, splitDetail, withDetail } from '../services/errorDetail';
 import { ExternalButton } from './ExternalLink';
 
-interface IProps {
-  graph: Graph;
-  data: IAppData;
-  config: IAppConfig;
-}
-
 type StepState = 'wait' | 'run' | 'ok' | 'fail';
 
 const LOCATIONS = [

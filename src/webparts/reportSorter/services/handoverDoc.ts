@@ -7,6 +7,7 @@ import { loadJSZip } from './zip';
 import {
   CHANGES_241_NOTE,
   CHANGES_NEXT_NOTE,
+  COURSE_HOMONYM_NOTE,
   DEPLOY_ORDER,
   FLOW_TEST_NOTE,
   FORMAL_NAME_RULES,
@@ -20,6 +21,7 @@ import {
   RUNNER_MARK_NOTE,
   RUNNER_REPREPARE_NOTE,
   TEAM_CONSENT_PERMS_TEXT,
+  TEAM_CONSENT_RETRY_NOTE,
   YEAR_GROUPS,
   YEAR_STEPS
 } from './yearChecklist';
@@ -169,8 +171,9 @@ export function handoverFacts(o: IHandoverFactsInput): { label: string; value: s
       // 12회차 R12F-2·R12F-9: 팀에 구성원 넣기 권한과 학생을 넣을 수 없는 팀 목록 위치
       label: '팀에 구성원 넣기(분반 명단·우리 반)',
       value:
-        '선생님이 소유자인 ‘수업’ 형식 팀에만 학생을 구성원으로 넣습니다. 위임 권한 TeamMember.ReadWrite.All에 관리자 동의가 있어야 동작합니다. 창이 Team.ReadBasic.All도 함께 받으므로 두 권한에 동의합니다(웹 버전이 로그인하는 앱 › API 사용 권한, 운영 배포 순서 ⓪-2. 확인은 ⚙️ 관리 › 점검·정보 ‘🔑 앱 권한’ 표). ' +
-        '🚫 학생을 넣을 수 없는 팀: ⚙️ 관리 › 파일·연결 맨 아래. 설정 파일 noStudentTeams에 있고 권한 명단에 보호값으로도 저장돼 손으로 지워도 다시 막힙니다. 학교 전체 팀(대진고등학교)은 코드가 늘 막습니다. 학년 전체 팀처럼 학생을 넣으면 안 되는 수업 형식 팀은 관리자가 더합니다(새 학년도 체크리스트 ‘학생을 넣을 수 없는 팀 확인’). ' +
+        '선생님이 소유자인 ‘수업’ 형식 팀에만 학생을 구성원으로 넣습니다. 위임 권한 TeamMember.ReadWrite.All에 관리자 동의가 있어야 동작합니다. 창이 Team.ReadBasic.All도 함께 받으므로 두 권한에 동의합니다(웹 버전이 로그인하는 앱 › API 사용 권한, 운영 배포 순서 ⓪-2. 확인은 ⚙️ 관리 › 점검·정보 ‘🔑 앱 권한’ 표에서 TeamMember.ReadWrite.All 줄이 ‘✅ 있음(관리자 동의됨)’). ' +
+        `${TEAM_CONSENT_RETRY_NOTE} ${COURSE_HOMONYM_NOTE} ` +
+        '🚫 학생을 넣을 수 없는 팀: ⚙️ 관리 › 파일·연결 맨 아래. 설정 파일 noStudentTeams에 있고 권한 명단에 보호값으로도 저장돼 손으로 지워도 다시 막힙니다. 학교 전체 팀(대진고등학교)은 코드가 늘 막습니다. 학년 전체 팀처럼 학생을 넣으면 안 되는 수업 형식 팀은 관리자가 더합니다(Teams ‘팀 링크 가져오기’ 주소를 통째로 붙여 넣어도 됨, 새 학년도 체크리스트 ‘학생을 넣을 수 없는 팀 확인’). 실행기(v25)는 다시 준비한 뒤 이 목록(설정 파일)과 보호값을 모두 읽어 막습니다. ' +
         NO_STUDENT_SCOPE_NOTE
     },
     {

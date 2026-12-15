@@ -16,7 +16,18 @@ import { GUARD_FIELDS_TEXT } from '../services/roleGuard';
 import { GRANT_FILE } from '../services/classFileLock';
 import { PHOTO_FOLDER } from '../services/studentPhotos';
 import { FORMAL_NAME_EXAMPLE } from '../services/studentName';
-import { EXAM_REPLACE_NOTE, LEGACY_PAGE_NOTE, NEXT_VERSION, NO_STUDENT_SCOPE_NOTE, RUNNER_REPREPARE_NOTE, RUNNER_V25_NOTE, TEAMS_TAB_NOTE } from '../services/yearChecklist';
+import {
+  COURSE_HOMONYM_NOTE,
+  EXAM_REPLACE_NOTE,
+  LEGACY_PAGE_NOTE,
+  NEXT_VERSION,
+  NO_STUDENT_SCOPE_NOTE,
+  REMIND_CANCEL_NOTE,
+  RUNNER_REPREPARE_NOTE,
+  RUNNER_V25_NOTE,
+  TEAM_CONSENT_RETRY_NOTE,
+  TEAMS_TAB_NOTE
+} from '../services/yearChecklist';
 import { ROSTER_RUNBOOK_VERSION, RUNNER_MARK_FILE } from '../services/graphRunner';
 import { HELPER_AGENT_NOTE } from '../services/helperAgent';
 import { Rich } from './Guide';
@@ -83,7 +94,7 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
             <b>선생님께 채팅 보내기</b>는 &apos;선생님 명단&apos; 탭에서 정한 그룹 구성원을 보여 주며, Entra 계정의 부서(department)로 묶고, 직함(jobTitle)에 &apos;부장&apos;이 들어간 선생님을 부장 묶음에 넣습니다.
           </li>
           <li>
-            {HOMONYM_GUIDE} 괄호 이름마다 반·담임 시트의 담임 이메일이 없으면 &apos;같은 이름 선생님&apos; 탭에서 계정을 연결합니다.
+            {HOMONYM_GUIDE} 괄호 이름마다 반·담임 시트의 담임 이메일이 없으면 &apos;같은 이름 선생님&apos; 탭에서 계정을 연결합니다. {COURSE_HOMONYM_NOTE}
           </li>
           <li>열 이름(첫 줄)은 바꾸지 마세요. 줄 순서나 다른 열은 자유롭게 바꿔도 됩니다. 고치면 앱을 다시 열 때 바로 반영됩니다.</li>
         </ul>
@@ -179,7 +190,7 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
             모든 애플리케이션에서 위 클라이언트 ID로 찾은 앱 › API 사용 권한 › 권한 추가 › Microsoft Graph › 위임된 권한에서 추가하고 &apos;관리자 동의 허용&apos;을 한 번 누르면 선생님들은 따로 할 일이 없습니다.
           </li>
           <li>
-            수업·분반 조회 › 분반 명단(내 수업 분반만)과 우리 반 › 학생의 &apos;팀에 구성원 넣기&apos;는 위임 권한 <b>TeamMember.ReadWrite.All</b>(관리자 동의 필요)과 <b>Team.ReadBasic.All</b>이 있어야 합니다. 그 창은 두 권한을 한 번에 받으므로 하나만 더하면 사용자 동의를 막아 둔 학교에서는 관리자 승인 필요 화면이 계속 뜹니다. {NEXT_VERSION} 운영 배포 날, 지금 있는 &apos;수업&apos; 형식 교직원 팀을 아래 &apos;🚫 학생을 넣을 수 없는 팀&apos;에 먼저 등록한 뒤(운영 배포 순서 ③-2) 위와 같은 곳(위 클라이언트 ID로 찾은 앱 › API 사용 권한 › 권한 추가 › Microsoft Graph › 위임된 권한)에서 두 권한을 더하고(이미 있으면 그대로) &apos;관리자 동의 허용&apos;을 누릅니다(운영 배포 순서 ⓪-2). 동의했는지는 Teams를 닫았다 다시 연 뒤 ⚙️ 관리 › 점검·정보의 &apos;🔑 앱 권한&apos; 표에서 두 권한이 &apos;✅ 있음&apos;인지로 봅니다. 하지 않으면 그 단추를 눌러도 관리자에게 부탁할 안내(TeamMember.ReadWrite.All 관리자 동의 필요)만 보이고 아무것도 바꾸지 않습니다(다른 기능은 그대로). 학생은 선생님이 소유자인 &apos;수업&apos; 형식 팀에만 들어가고, 학생을 넣으면 안 되는 팀은 ⚙️ 관리 › 파일·연결 맨 아래 &apos;🚫 학생을 넣을 수 없는 팀&apos;에 더합니다(학교 전체 &apos;대진고등학교&apos; 팀은 늘 막힘). {NO_STUDENT_SCOPE_NOTE}
+            수업·분반 조회 › 분반 명단(내 수업 분반만)과 우리 반 › 학생의 &apos;팀에 구성원 넣기&apos;는 위임 권한 <b>TeamMember.ReadWrite.All</b>(관리자 동의 필요)과 <b>Team.ReadBasic.All</b>이 있어야 합니다. 그 창은 두 권한을 한 번에 받으므로 하나만 더하면 사용자 동의를 막아 둔 학교에서는 관리자 승인 필요 화면이 계속 뜹니다. {NEXT_VERSION} 운영 배포 날, 지금 있는 &apos;수업&apos; 형식 교직원 팀을 아래 &apos;🚫 학생을 넣을 수 없는 팀&apos;에 먼저 등록한 뒤(운영 배포 순서 ③-2) 위와 같은 곳(위 클라이언트 ID로 찾은 앱 › API 사용 권한 › 권한 추가 › Microsoft Graph › 위임된 권한)에서 두 권한을 더하고(이미 있으면 그대로) &apos;관리자 동의 허용&apos;을 누릅니다(운영 배포 순서 ⓪-2). 동의했는지는 Teams를 닫았다 다시 연 뒤 ⚙️ 관리 › 점검·정보의 &apos;🔑 앱 권한&apos; 표에서 TeamMember.ReadWrite.All 줄이 &apos;✅ 있음(관리자 동의됨)&apos;, Team.ReadBasic.All 줄이 &apos;✅ 있음&apos;인지로 보고, 관리자 자신이 소유자인 수업 팀이 있으면 분반 명단에서 &apos;팀에 구성원 넣기&apos; 창을 열어 팀 목록이 나오는지 본 뒤 넣지 말고 취소합니다. 하지 않으면 그 단추를 눌러도 관리자에게 부탁할 안내(두 권한의 관리자 동의 필요)만 보이고 아무것도 바꾸지 않습니다(다른 기능은 그대로). {TEAM_CONSENT_RETRY_NOTE} 학생은 선생님이 소유자인 &apos;수업&apos; 형식 팀에만 들어가고, 학생을 넣으면 안 되는 팀은 ⚙️ 관리 › 파일·연결 맨 아래 &apos;🚫 학생을 넣을 수 없는 팀&apos;에 더합니다(학교 전체 &apos;대진고등학교&apos; 팀은 늘 막힘). {NO_STUDENT_SCOPE_NOTE}
           </li>
         </ul>
       </div>
@@ -282,7 +293,7 @@ export function AdminAutomation({ graph, config }: IProps): React.ReactElement {
         <b>&apos;예약 알림 보내기&apos;</b> 하나가 매일(토·일 포함) 10분마다 보낼 시간이 된 줄을 1:1 채팅이나 채널로 보냅니다.
       </p>
       <p className={styles.muted}>
-        흐름은 매일(토·일 포함) 하루 종일(0시부터 밤 11시 50분까지) 10분마다 돕니다. 그래서 오늘 알림은 밤 11시 40분까지 건 것만 그날 가고(지도 당번 &apos;당일 아침&apos; 알림은 저녁 9시까지 건 것만 오늘 감), 토요 등교 같은 주말 당번의 당일 아침 알림이나 주말 시험 감독 예약도 그날 갑니다. 보낸 결과는 각 기능 화면의 &apos;📋 예약 확인·보낸 기록&apos;(모두 보기는 이 탭 아래)에서 봅니다. 방금 걸거나 고친 오늘 알림은 다음 흐름까지 &apos;예약 중 · 곧 감&apos;이고, 그 뒤 20분이 지나도 보낸 기록이 없으면 &apos;안 감&apos;(흐름이 도는지 확인), 앱이 옛 예약을 바꾸다 멈춘 줄은 &apos;확인 필요&apos;(받는 분께 확인)로 보입니다. &apos;못 보낸 분께 다시 보내기&apos;는 저녁 9시가 지나면 오늘 아침·낮 알림을 다시 보내지 않고, 같은 알림의 못 보낸 줄이 여럿이면 가장 새로 건 줄 하나만 보냅니다.
+        흐름은 매일(토·일 포함) 하루 종일(0시부터 밤 11시 50분까지) 10분마다 돕니다. 그래서 오늘 알림은 밤 11시 40분까지 건 것만 그날 가고(지도 당번 &apos;당일 아침&apos; 알림은 저녁 9시까지 건 것만 오늘 감), 토요 등교 같은 주말 당번의 당일 아침 알림이나 주말 시험 감독 예약도 그날 갑니다. 보낸 결과는 각 기능 화면의 &apos;📋 예약 확인·보낸 기록&apos;(모두 보기는 이 탭 아래)에서 봅니다. &apos;예약 중 · 곧 감&apos;은 예약 시각이 지나 다음 자동 보내기(10분마다) 때 갈 알림입니다(흐름이 늦게 돌면 몇 분 더 걸릴 수 있음). 그 뒤 20분이 지나도 보낸 기록이 없으면 &apos;안 감&apos;(흐름이 도는지 확인)으로 보입니다. 기록의 &apos;확인 필요&apos; 칸은 앱이 예약을 바꾸다 멈춘 줄(갔는지 모름)이라, 받는 분께 받았는지 확인한 뒤 필요하면 다시 걸어 주세요(&apos;못 보냄(3번 실패)&apos;과는 따로 셉니다). &apos;못 보낸 분께 다시 보내기&apos;는 저녁 9시가 지나면 오늘 아침·낮 알림을 다시 보내지 않고, 같은 알림의 못 보낸 줄이 여럿이면 가장 새로 건 줄 하나만 보냅니다. {REMIND_CANCEL_NOTE}
         시험 감독의 &apos;지금 바로 보내기&apos;나 이미 걸어 둔 예약의 &apos;지우고 새로 걸기&apos;는 {EXAM_REPLACE_NOTE}
       </p>
       <div className={styles.muted}>

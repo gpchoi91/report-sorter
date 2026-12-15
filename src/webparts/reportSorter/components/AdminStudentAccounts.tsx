@@ -1174,7 +1174,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
             <>
               <SubTitle>계정 정보 바꾸기</SubTitle>
               <p style={{ margin: '4px 0', wordBreak: 'keep-all' }}>
-                양식의 성·이름(성 빼고)·표시 이름·직함·부서·사무실·사무실 전화 칸을 적은 재학생과, 반이 바뀌어 표시 이름·성의 학년·반·번호와 반 부서를 새 값으로 고치는 재학생 {(plan.profiles || []).length}명의 값을 바꿉니다. 새 계정은 만들 때 적은 값으로 만듭니다. 칸에 '-'만 적으면 그 칸을 지웁니다(표시 이름은 지울 수 없음). 바꾼 뒤 기록에서 되돌릴 수 있습니다.
+                양식의 성·이름(성 빼고)·표시 이름·직함·부서·사무실·사무실 전화 칸을 적은 재학생과, 반이 바뀌어 표시 이름·성의 학년·반·번호와 반 부서를 새 값으로 고치는 재학생 {(plan.profiles || []).length}명의 값을 바꿉니다. 새 계정은 만들 때 적은 값으로 만듭니다. 칸에 &apos;-&apos;만 적으면 그 칸을 지웁니다(표시 이름은 지울 수 없음). 바꾼 뒤 기록에서 되돌릴 수 있습니다.
               </p>
               <details>
                 <summary>바뀌는 값 보기 ({(plan.profiles || []).length}명)</summary>

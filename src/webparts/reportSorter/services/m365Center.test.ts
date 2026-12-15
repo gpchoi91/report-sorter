@@ -1004,7 +1004,7 @@ describe('관리센터 기록 폴더 지키기', () => {
 });
 
 describe('1.93.0 계정 만들기 붙여 넣기', () => {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { parsePasted } = require('../components/M365Create') as typeof import('../components/M365Create');
   test('8칸 새 순서', () => {
     const r = parsePasted('홍\t길동\t홍길동\tgildong@s.kr\t교무부\t교사\t교무실\t123', 's.kr');
@@ -1029,7 +1029,7 @@ describe('1.93.0 계정 만들기 붙여 넣기', () => {
 });
 
 describe('1.93.0 검토 2회차: 계정 만들기', () => {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { parsePasted } = require('../components/M365Create') as typeof import('../components/M365Create');
   test("'전화번호' 머리글은 사무실 전화로 읽지 않음, 끝 빈 칸은 칸 수에서 뺌", () => {
     const r = parsePasted('성\t이름\t계정\t전화번호\n홍\t길동\tgildong\t010-1234-5678', 's.kr');
@@ -1106,7 +1106,7 @@ describe('1.97.3 그룹 지우기', () => {
 });
 
 describe('2.3.1 학생 계정 만들기 칸', () => {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { parseStudentPaste, studentNameParts } = require('../components/M365NewStudent') as typeof import('../components/M365NewStudent');
   test('머리글 없으면 학번 · 이름 · 동아리(예전 순서)', () => {
     const r = parseStudentPaste('20103\t홍길동\t방송부\n학번\t이름\n20104\t김철수', 's.kr');
