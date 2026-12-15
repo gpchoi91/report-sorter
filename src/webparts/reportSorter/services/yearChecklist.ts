@@ -134,7 +134,7 @@ export const YEAR_STEPS: IYearStep[] = [
     when: '관리자·개발 담당이 바뀔 때',
     perms: 'GitHub 저장소 관리자(Admin), Entra 앱 등록 소유자 또는 전역 관리자.',
     cautions: [
-      '운영 배포는 GitHub › Actions › ‘운영 배포 / 되돌리기’ › Run workflow로 합니다(버전 칸을 비우면 지금 main, 예전 버전을 적으면 그 버전으로 되돌리기). 같은 화면의 ‘API 서버(피클·Claude 연결)도 같은 버전으로 다시 올리기’ 칸을 켜면 API도 같은 커밋으로 다시 올라갑니다. 웹과 API의 버전이 다르면 설정·파일 모양이 어긋날 수 있으니 되돌릴 때는 꼭 켭니다.',
+      '운영 배포는 GitHub › Actions › ‘운영 배포 / 되돌리기’ › Run workflow로 합니다(버전 칸을 비우면 지금 main, 예전 버전을 적으면 그 버전으로 되돌리기). API 서버(피클·Claude 연결)도 기본으로 같은 커밋으로 다시 올라갑니다. 같은 화면의 ‘API 서버는 그대로 두기’ 칸은 켜지 않습니다(켜면 웹과 API 버전이 달라 관리자 판정·파일 모양이 어긋납니다).',
       'API 운영 배포(Actions › ‘API 서버(피클 연결)’ › production)는 main 브랜치에서만 됩니다. Settings › Environments › rs-api에서 배포 브랜치를 main만으로, Required reviewers(배포를 승인할 선생님)를 꼭 걸어 둡니다. 승인자가 떠나면 새 관리자로 바꿉니다.',
       'API 시험 배포(test)는 따로 만든 테스트 함수 앱에만 올라갑니다. 저장소 변수 AZURE_FUNCTIONAPP_NAME_TEST(테스트 함수 앱 이름)·AZURE_API_URL_TEST(그 주소)가 없거나 운영과 같으면 올리지 않고 멈춥니다. Run workflow의 기본값이 test라서, 테스트 함수 앱이 없을 때 운영에 올리려면 production을 고르고 확인 칸에 production을 적습니다. 테스트 함수 앱이 없으면 API 시험은 내 컴퓨터에서 RS_APP_ENV=test로 합니다.',
       '배포 확인용 시험 키: 비밀값 RS_SMOKE_KEY(운영), RS_SMOKE_KEY_TEST(테스트 함수 앱에서 만든 키, 키는 함수 앱마다 따로). 떠나는 분의 키였다면 새 관리자의 키로 바꿉니다. 없으면 그 확인만 건너뜁니다.',

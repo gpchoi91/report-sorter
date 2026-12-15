@@ -43,7 +43,7 @@ h1{font-size:22px}.box{border:1px solid #ddd;border-radius:10px;padding:16px;mar
 label{display:block;margin:8px 0}button{font-size:16px;padding:8px 16px;border-radius:8px;border:1px solid #5b5fc7;background:#5b5fc7;color:#fff;cursor:pointer}
 button.alt{background:#fff;color:#5b5fc7}.code{font-size:28px;font-weight:700;letter-spacing:3px}
 .key{font-family:ui-monospace,Consolas,monospace;word-break:break-all;background:#f4f4f8;padding:10px;border-radius:6px}
-.warn{color:#a4262c}.muted{color:#666;font-size:14px}.hide{display:none}a.small{font-size:14px;color:#5b5fc7}
+.warn{color:#a4262c}.ok{color:#107c10}.muted{color:#666;font-size:14px}.hide{display:none}a.small{font-size:14px;color:#5b5fc7}
 </style>`;
 
 /** 관리자만 보는 키 종류 고르기(서버가 관리자일 때만 pendingId를 준다) */
@@ -58,7 +58,7 @@ const CHOOSE_JS = `function showChoose(id){
     post('/setup/choose',{pendingId:id,kind:kind}).then(function(r){
       if(!r.ok){$('err').textContent=r.error;return}
       $('choose').classList.add('hide');$('step3').classList.remove('hide');$('key').textContent=r.key;
-    }).catch(function(e){$('err').textContent='연결하지 못했습니다: '+e})};
+    }).catch(function(e){$('err').textContent=NET})};
   $('pickT').onclick=function(){go('teacher')};$('pickA').onclick=function(){go('admin')};
 }`;
 const KEY_BOX = `<div class="box hide" id="step3">
@@ -86,12 +86,12 @@ ${STYLE}</head><body>
   <p class="small muted">다른 사람이 보내 준 코드를 'microsoft.com/devicelogin' 같은 곳에 넣어 달라고 하면 넣지 마세요(이 화면은 그런 코드를 쓰지 않습니다). 로그인할 때 휴대폰 인증 앱이나 문자로 하는 확인은 평소대로 하면 됩니다.</p>
 </div>
 <div class="box">
-  <p class="muted">내가 만든 키(피클·Claude 커넥터 포함)를 보고, 잃어버렸거나 안 쓰는 키를 지웁니다.</p>
+  <p class="muted">내가 만든 키(피클·Claude 커넥터 포함)를 보고, 잃어버렸거나 안 쓰는 키를 지웁니다(학교 계정으로 한 번 더 로그인합니다).</p>
   <button id="mine" class="alt">내 키 보기·지우기</button>
 </div>
 <p class="warn" id="err"></p>
 <script>
-var $=function(i){return document.getElementById(i)};
+var $=function(i){return document.getElementById(i)};var NET='서버에 연결하지 못했습니다. 인터넷 연결을 확인한 뒤 다시 해 주세요.';
 function post(u,b){return fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}).then(function(r){return r.json()})}
 function pick(){return {label:$('label').value}}
 function start(body,btn){
@@ -99,7 +99,7 @@ function start(body,btn){
   post('/setup/start',body).then(function(r){
     if(!r.ok){$('err').textContent=r.error;btn.disabled=false;return}
     location.href=r.authorizeUrl;
-  }).catch(function(e){$('err').textContent='연결하지 못했습니다: '+e;btn.disabled=false});
+  }).catch(function(e){$('err').textContent=NET;btn.disabled=false});
 }
 $('go').onclick=function(){start(pick(),$('go'))};
 $('mine').onclick=function(){start({purpose:'manage'},$('mine'))};
@@ -112,7 +112,8 @@ $('mine').onclick=function(){start({purpose:'manage'},$('mine'))};
 const MINE_BOX = `<div class="box hide" id="minebox">
   <p><b>내 키</b> <span class="muted" id="who"></span></p>
   <div id="rows"></div>
-  <p class="muted">지운 키는 바로 못 씁니다. 피클·Claude에서 쓰던 키를 지우면 그쪽에서 다시 연결해야 합니다.</p>
+  <p class="muted">지운 키는 그 즉시 더는 쓸 수 없습니다. 피클·Claude에서 쓰던 키를 지우면 그쪽에서 다시 연결해야 합니다.</p>
+  <p class="ok" id="done"></p>
 </div>`;
 const MINE_JS = `function showMine(sid){
   $('minebox').classList.remove('hide');
@@ -124,12 +125,13 @@ const MINE_JS = `function showMine(sid){
       var p=document.createElement('p');
       p.textContent=(k.label||'(이름표 없음)')+' · '+(k.role==='admin'?'관리자용':'선생님용')+(k.connector?' · Claude 커넥터':'')+' · 만든 날 '+String(k.createdAt||'').slice(0,10)+' · 마지막 사용 '+(k.lastUsedAt?String(k.lastUsedAt).slice(0,10):'기록 없음')+' ';
       var b=document.createElement('button');b.className='alt';b.textContent='지우기';
-      b.onclick=function(){if(!confirm('이 키를 지울까요? 이 키로 연결한 피클·Claude는 다시 연결해야 합니다.'))return;b.disabled=true;
-        post('/setup/mykeys/revoke',{session:sid,id:k.id}).then(function(x){if(!x.ok){$('err').textContent=x.error;b.disabled=false;return}load()})
-          .catch(function(e){$('err').textContent='지우지 못했습니다: '+e;b.disabled=false})};
+      var name=k.label||'이름표 없는';
+      b.onclick=function(){if(!confirm("'"+name+"' 키(만든 날 "+String(k.createdAt||'').slice(0,10)+')를 지울까요? 이 키로 연결한 피클·Claude는 다시 연결해야 합니다.'))return;b.disabled=true;$('done').textContent='';$('err').textContent='';
+        post('/setup/mykeys/revoke',{session:sid,id:k.id}).then(function(x){if(!x.ok){$('err').textContent=x.error;b.disabled=false;return}$('done').textContent="'"+name+"' 키를 지웠습니다.";load()})
+          .catch(function(e){$('err').textContent=NET;b.disabled=false})};
       p.appendChild(b);box.appendChild(p);
     });
-  }).catch(function(e){$('err').textContent='불러오지 못했습니다: '+e})};
+  }).catch(function(e){$('err').textContent=NET})};
   load();
 }`;
 
@@ -141,7 +143,7 @@ ${KEY_BOX}
 ${MINE_BOX}
 <p class="warn" id="err"></p>
 <script>
-var $=function(i){return document.getElementById(i)};
+var $=function(i){return document.getElementById(i)};var NET='서버에 연결하지 못했습니다. 인터넷 연결을 확인한 뒤 다시 해 주세요.';
 function post(u,b){return fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}).then(function(r){return r.json()})}
 history.replaceState(null,'',location.pathname);
 ${CHOOSE_JS}
@@ -176,7 +178,7 @@ export function connectHtml(
       }</div>`
     : `<div class="box">
   <p><b>${esc(r.client || 'Claude')}</b>이(가) 편의 기능 앱을 <b>${esc(r.name || '')}</b>(${esc(r.email || '')}) 선생님으로 쓰게 됩니다.</p>
-  <p class="muted">채팅 보내기·예약·투표처럼 바꾸거나 보내는 일은 선생님 이름으로 남습니다. 연결하면 서버에 이 연결용 키가 하나 생깁니다. 완전히 끊으려면 Claude에서 커넥터를 지운 뒤 키 만들기 화면(/setup)의 '내 키 보기·지우기'에서 'Claude 커넥터' 키도 지워 주세요. 같은 Claude에서 다시 연결하면 예전 연결 키는 저절로 지워집니다.</p>
+  <p class="muted">채팅 보내기·예약·투표처럼 바꾸거나 보내는 일은 선생님 이름으로 남습니다. 연결하면 서버에 이 연결용 키가 하나 생깁니다. 완전히 끊으려면 Claude에서 커넥터를 지운 뒤 <a href="/setup" target="_blank" rel="noopener">키 만들기 화면</a>의 '내 키 보기·지우기'에서 'Claude 커넥터' 키도 지워 주세요. 같은 Claude에서 다시 연결하면 예전 연결 키는 저절로 지워집니다.</p>
   ${
     r.admin
       ? `<p><button id="pickT">선생님용으로 연결</button> 선생님이 앱에서 쓰는 기능(관리 기능 빼고)</p>
@@ -187,14 +189,14 @@ export function connectHtml(
 </div>
 <p class="warn" id="err"></p>
 <script>
-var $=function(i){return document.getElementById(i)};
+var $=function(i){return document.getElementById(i)};var NET='서버에 연결하지 못했습니다. 인터넷 연결을 확인한 뒤 다시 해 주세요.';
 history.replaceState(null,'',location.pathname);
 var P=${JSON.stringify(r.pendingId || '').replace(/</g, '\\u003c')};
 function go(kind){
   ['pickT','pickA'].forEach(function(i){if($(i))$(i).disabled=true});
   fetch('/oauth/approve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pendingId:P,kind:kind})})
     .then(function(r){return r.json()}).then(function(r){if(!r.ok){$('err').textContent=r.error;return}location.href=r.redirect})
-    .catch(function(e){$('err').textContent='연결하지 못했습니다: '+e});
+    .catch(function(e){$('err').textContent=NET});
 }
 $('pickT').onclick=function(){go('teacher')};
 if($('pickA'))$('pickA').onclick=function(){go('admin')};

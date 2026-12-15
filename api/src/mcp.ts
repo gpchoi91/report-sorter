@@ -5,6 +5,7 @@
  */
 import { IParam } from './ops';
 import { schemaOf } from './openapi';
+import { publicError } from './context';
 
 export const MCP_PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 export const WRITE_NOTE = '\n[바꾸거나 보내는 작업(내 이름으로 남음): 부르기 전에 무엇을 할지 사용자에게 보여 주고 확인을 받으세요]';
@@ -93,7 +94,9 @@ export async function handleRpc(msg: unknown, d: IMcpDeps): Promise<Record<strin
         return ok(m.id, { content: [{ type: 'text', text: JSON.stringify(result === undefined ? null : result, null, 1) }] });
       } catch (e) {
         const status = (e as { status?: number }).status;
-        const text = `${status ? `${status} ` : ''}${(e as Error).message || '처리하지 못했습니다.'}`;
+        const msg = publicError(e);
+        if (msg !== (e as Error).message) console.error(`[rs-api] 도구 ${name}:`, (e as Error).message);
+        const text = `${status ? `${status} ` : ''}${msg}`;
         return ok(m.id, { content: [{ type: 'text', text }], isError: true });
       }
     }

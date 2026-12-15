@@ -13,7 +13,7 @@ import { IStore, storeFromEnv } from './blob';
 import { IKeyRecord, KeyBook, TOUCH_EVERY_MS } from './keys';
 import { IAuthConfig, ITokenResult, RefreshTokenProvider, authorizeUrl, newPkce, redeemCode, redeemRefresh, tokenClaims } from './msauth';
 import { KeyRole, hashKey, newId, roleOfKey, sameText, seal, tokenKeyFrom, unseal } from './secret';
-import { ICtx, appConfig, buildCtx, forgetAppData, serial } from './context';
+import { ICtx, appConfig, buildCtx, forgetAppData, publicError, serial } from './context';
 import { ApiError, OPS, allowedOps, findOp, opAllowed } from './ops';
 import { IOpInfo, handleRpc } from './mcp';
 import { openApi } from './openapi';
@@ -38,8 +38,8 @@ const MAX_BODY = 256 * 1024;
 const ROSTER_TTL_MS = 10 * 60 * 1000;
 /** 선생님 명단·시간표 캐시(앱 서비스가 프로세스 동안 들고 있음)를 비우는 간격 */
 const CACHE_TTL_MS = 10 * 60 * 1000;
-/** 작업 하나의 시간 한도: 앞단(약 230초)보다 먼저 답해, 끊긴 줄 모르고 다시 보내는 일을 막는다 */
-const OP_LIMIT_MS = Number(process.env.RS_OP_TIMEOUT_MS) || 200 * 1000;
+/** 작업 하나의 시간 한도: 앞단(약 230초)보다 먼저 답해, 끊긴 줄 모르고 다시 보내는 일을 막는다(RS_OP_TIMEOUT_MS로 바꿀 수 있음) */
+const opLimitMs = (): number => Number(process.env.RS_OP_TIMEOUT_MS) || 200 * 1000;
 /** 시간 한도를 넘긴 쓰기 작업의 결과를 같은 요청이 다시 오면 돌려주는 동안 */
 const LATE_KEEP_MS = 30 * 60 * 1000;
 /** Idempotency-Key를 붙인 쓰기 작업 결과를 기억하는 동안 */
@@ -64,7 +64,7 @@ interface IHooks {
   /** 작업 실행(키 확인이 끝난 뒤) */
   runOp(rec: IKeyRecord, hash: string, name: string, args: Record<string, unknown>): Promise<unknown>;
   /** '내 키 보기·지우기' 로그인: Microsoft가 준 토큰으로 누구인지(명단에서 빠진 분도 자기 키는 지울 수 있게 명단은 보지 않음) */
-  identify(tok: ITokenResult): Promise<{ email: string; oid?: string }>;
+  identify(tok: ITokenResult): Promise<{ email: string; oid?: string; aliases?: string[] }>;
 }
 
 /** 실제 작업 실행(runOp)의 부품. 시험에서 가짜 앱 자료로 바꿔 끼워 진짜 권한 확인 경로를 돌린다 */
@@ -140,6 +140,8 @@ interface IPending {
   oauth?: IOAuthReq;
   /** '내 키 보기·지우기' 화면(이 동안 본인 키만 보고 지울 수 있음) */
   manage?: boolean;
+  /** 내 키 찾기에 같이 맞춰 볼 계정 이름(메일·로그인 이름) */
+  aliases?: string[];
   until: number;
 }
 const PENDING_TTL_MS = 10 * 60 * 1000;
@@ -267,11 +269,13 @@ async function inTeacherList(ctx: ICtx): Promise<boolean> {
 }
 
 /** Microsoft에서 방금 받은 토큰의 계정(서명 확인 없이 읽기만: 토큰 엔드포인트에서 직접 받은 것에만 쓴다) */
-async function identifyFromToken(tok: ITokenResult): Promise<{ email: string; oid?: string }> {
+async function identifyFromToken(tok: ITokenResult): Promise<{ email: string; oid?: string; aliases: string[] }> {
   const c = tokenClaims(tok.access_token);
-  const email = String(c.upn || c.preferred_username || c.email || c.unique_name || '').toLowerCase();
+  const all = [c.upn, c.preferred_username, c.email, c.unique_name].map((x) => String(x || '').trim().toLowerCase()).filter((x, i, a) => !!x && /@/.test(x) && a.indexOf(x) === i);
+  const email = all[0] || '';
   if (!email) throw new ApiError(502, 'Microsoft 로그인에서 계정을 알아내지 못했습니다. 다시 해 주세요.');
-  return { email, oid: c.oid };
+  // 키에 적힌 이메일은 '메일(없으면 로그인 이름)'이라, 메일과 로그인 이름이 다른 분의 옛 키(oid 없음)도 찾게 모두 둔다(R2C-11)
+  return { email, oid: c.oid, aliases: all };
 }
 
 const REAL_PARTS: IRealParts = {
@@ -344,7 +348,10 @@ function realHooks(book: KeyBook, auth: IAuthConfig, parts: IRealParts, sweep: (
               try {
                 ok = await parts.inRoster(ctx);
               } catch (err) {
-                if (!c) throw new ApiError(503, `선생님 명단을 읽지 못했습니다. 잠시 뒤에 다시 해 주세요. (${(err as Error).message})`);
+                if (!c) {
+                  console.error('[rs-api] 선생님 명단 읽기 실패:', (err as Error).message);
+                  throw new ApiError(503, '선생님 명단을 읽지 못했습니다. 잠시 뒤에 다시 해 주세요.');
+                }
                 ok = c.ok;
               }
               roster[hash] = { at: Date.now(), ok };
@@ -445,16 +452,19 @@ export function createServer(deps: IServerDeps): http.Server {
 
   /**
    * 작업 실행 + 시간 한도 + 같은 쓰기 다시 보내기 막기.
-   * - 시간 한도(OP_LIMIT_MS)를 넘기면 앞단이 끊기 전에 504로 답한다. 작업은 서버에서 계속된다.
-   * - 쓰기 작업: 같은 키·같은 작업·같은 값이 아직 도는 중이면 새로 하지 않고 그 결과를 기다린다.
-   *   시간 한도로 결과를 못 받은 쓰기는 끝난 뒤 30분 동안 같은 요청에 그 결과를 한 번 돌려준다(채팅·업로드가 두 번 되지 않게).
-   * - Idempotency-Key 헤더가 있으면 그 값으로 24시간 같은 결과(실패는 기억하지 않음).
+   * - 시간 한도(opLimitMs)를 넘기면 앞단이 끊기 전에 504로 답한다. 작업은 서버에서 계속된다.
+   * - 시간 한도로 결과를 못 받은 쓰기는 같은 키·같은 작업·같은 값이 다시 오면(504 안내대로) 새로 하지 않고 그 결과를 돌려준다
+   *   (끝난 뒤 30분 동안 한 번). 그 밖의 같은 값 요청은 일부러 두 번 보낸 것일 수 있어 따로 한다(R2C-14).
+   * - Idempotency-Key 헤더가 있으면 그 값으로 24시간 같은 결과(도는 중이면 그 결과를 기다림, 실패는 기억하지 않음).
+   *   같은 Idempotency-Key를 다른 값으로 다시 쓰면 422(앞 결과를 엉뚱하게 돌려주지 않게).
    */
   interface IRun {
     p: Promise<unknown>;
     done: boolean;
     late: boolean;
     idem: boolean;
+    /** 보낸 값의 지문(Idempotency-Key를 다른 값에 다시 썼는지 보려고) */
+    sum: string;
     at: number;
   }
   const runs = new Map<string, IRun>();
@@ -471,7 +481,7 @@ export function createServer(deps: IServerDeps): http.Server {
               : '처리 시간이 너무 깁니다. 잠시 뒤에 다시 해 주세요.'
           )
         );
-      }, OP_LIMIT_MS);
+      }, opLimitMs());
     });
     return Promise.race([p, t]).finally(() => timer && clearTimeout(timer));
   };
@@ -482,14 +492,18 @@ export function createServer(deps: IServerDeps): http.Server {
     runs.forEach((r, k) => {
       if (r.done && now - r.at > (r.idem ? IDEM_KEEP_MS : LATE_KEEP_MS)) runs.delete(k);
     });
-    const key = `${found.hash}|${name}|${idem ? `i:${idem}` : `a:${createHash('sha256').update(stableJson(args)).digest('base64url')}`}`;
+    const sum = createHash('sha256').update(stableJson(args)).digest('base64url');
+    const key = `${found.hash}|${name}|${idem ? `i:${idem}` : `a:${sum}`}`;
     const prev = runs.get(key);
-    if (prev && (!prev.done || prev.idem || prev.late)) {
-      // 결과를 못 받은 요청의 다시 보내기: 앞 결과를 한 번 주고 잊는다(그 뒤 같은 요청은 새 작업)
+    if (prev && prev.idem && prev.sum !== sum)
+      return Promise.reject(new ApiError(422, '같은 Idempotency-Key를 다른 내용의 요청에 썼습니다. 새 요청에는 새 Idempotency-Key를 붙여 주세요.'));
+    // Idempotency-Key가 없으면 504로 결과를 못 받은 요청(late)의 다시 보내기만 앞 결과로 답한다
+    if (prev && (prev.idem || prev.late)) {
+      // 결과를 못 받은 요청의 다시 보내기: 끝났으면 앞 결과를 한 번 주고 잊는다(그 뒤 같은 요청은 새 작업)
       if (prev.done && !prev.idem) runs.delete(key);
       return limited(prev.p, true, prev);
     }
-    const r: IRun = { p: Promise.resolve(), done: false, late: false, idem: !!idem, at: now };
+    const r: IRun = { p: Promise.resolve(), done: false, late: false, idem: !!idem, sum, at: now };
     r.p = hooks.runOp(found.record, found.hash, name, args).finally(() => {
       r.done = true;
       r.at = Date.now();
@@ -675,14 +689,23 @@ export function createServer(deps: IServerDeps): http.Server {
           // 내 키 보기·지우기: 명단에서 빠진 분도 자기 키는 지울 수 있게 명단은 보지 않는다
           const who = await hooks.identify(tok);
           const sid = newId();
-          const pend: IPending = { rt: '', email: who.email, name: '', oid: who.oid, manage: true, until: Date.now() + PENDING_TTL_MS };
+          const pend: IPending = { rt: '', email: who.email, name: '', oid: who.oid, ...(who.aliases && who.aliases.length ? { aliases: who.aliases } : {}), manage: true, until: Date.now() + PENDING_TTL_MS };
           await deps.store.put(pendingName(sid), JSON.stringify(pend));
           return page(200, { manage: sid });
         }
         return page(200, await afterLogin(flow, tok));
       } catch (e) {
-        const status = e instanceof ApiError ? e.status : 400;
-        return page(status, { error: (e as Error).message });
+        // 선생님께는 쉬운 말만: ApiError(명단에 없음 등)와 앱이 적은 4xx 한국어 안내는 그대로, 저장소·로그인 속사정은 서버 기록에만(R1U-19·R2U-18)
+        const st = (e as { status?: number }).status;
+        const plain = e instanceof ApiError || (typeof st === 'number' && st >= 400 && st < 500 && /[가-힣]/.test(String((e as Error).message || '')));
+        if (!plain) console.error('[rs-api] 키 만들기·연결 실패:', (e as Error).message);
+        const status = e instanceof ApiError ? e.status : typeof st === 'number' && st >= 400 && st < 600 ? st : 400;
+        const msg = plain
+          ? (e as Error).message
+          : isConnect
+            ? '연결하지 못했습니다. 잠시 뒤에 Claude에서 처음부터 다시 연결해 주세요.'
+            : '키를 만들지 못했습니다. 잠시 뒤에 처음부터 다시 해 주세요.';
+        return page(status, { error: msg });
       }
     }
 
@@ -712,8 +735,8 @@ export function createServer(deps: IServerDeps): http.Server {
       const body = await readBody(req);
       const pend = await manageSession(String(body.session || ''));
       if (!pend) return fail(res, 404, '로그인한 지 10분이 지났거나 로그인 정보를 찾지 못했습니다. 처음부터 다시 해 주세요.');
-      const who = { email: pend.email, oid: pend.oid };
-      const mine = await book.ownedBy(who);
+      const who = { email: pend.email, oid: pend.oid, aliases: pend.aliases };
+      const mine = await serial(() => book.ownedBy(who));
       if (path === '/setup/mykeys') {
         return send(res, 200, {
           ok: true,
@@ -869,9 +892,10 @@ export function createServer(deps: IServerDeps): http.Server {
       if (body.redirect_uri !== undefined && String(body.redirect_uri) !== c.redirectUri) return oauthFail(res, 400, 'invalid_grant', '돌아갈 주소가 다릅니다.');
       const verifier = String(body.code_verifier || '');
       if (!verifier || !sameText(createHash('sha256').update(verifier).digest('base64url'), c.challenge)) return oauthFail(res, 400, 'invalid_grant', 'PKCE 확인 값이 맞지 않습니다.');
-      // 한 번만: 먼저 '썼음' 표시를 없을 때만 쓰기로 남긴 쪽만 키를 받는다(동시에 두 번 와도 키는 하나)
+      // 한 번만: 먼저 '썼음' 표시를 없을 때만 쓰기로 남긴 쪽만 키를 받는다(동시에 두 번 와도 키는 하나).
+      // 표시에는 이 요청만의 값을 적는다: 저장소가 다시 시도한 끝에 '이미 있음'이라 해도 내 표시면 내 것(R2C-9)
       const claim = codeName(code).replace(/\.json$/, '.used.json');
-      if (!(await deps.store.putIf(claim, '1', null))) return oauthFail(res, 400, 'invalid_grant', '코드가 없거나 이미 썼습니다.');
+      if (!(await deps.store.putIf(claim, `${newId()}${Date.now()}`, null))) return oauthFail(res, 400, 'invalid_grant', '코드가 없거나 이미 썼습니다.');
       await deps.store.remove(codeName(code)).catch(() => undefined);
       const made = await serial(() =>
         book.create({ role: c.role, email: c.email, name: c.name, oid: c.oid, label: c.label, refreshToken: unseal(c.rt, deps.tokenKey), via: 'connector', clientId: c.clientId })
@@ -883,7 +907,8 @@ export function createServer(deps: IServerDeps): http.Server {
         await serial(() => book.revokeHash(k.hash)).catch((e) => console.error('[rs-api] 예전 커넥터 키를 지우지 못함:', (e as Error).message));
         real.forget(k.hash);
       }
-      await deps.store.remove(claim).catch(() => undefined);
+      // '썼음' 표시는 지우지 않는다: 코드 파일을 지우기 전에 읽은 느린 두 번째 요청이 표시가 사라진 뒤 와서
+      // 키를 하나 더 받는 일을 막는다(R2C-9). 한 시간 넘은 표시는 sweep이 oauth-codes/와 함께 지운다
       return send(res, 200, { access_token: made.key, token_type: 'Bearer', scope: 'rs' });
     }
     if (path === '/mcp') {
@@ -956,7 +981,8 @@ export function createServer(deps: IServerDeps): http.Server {
           await serial(() => book.revokeHash(found.hash));
           real.forget(found.hash);
         } catch (e) {
-          return fail(res, 500, `키를 지우지 못했습니다. 잠시 뒤에 다시 해 주세요. (${(e as Error).message})`);
+          console.error('[rs-api] 키 지우기 실패:', (e as Error).message);
+          return fail(res, 500, '키를 지우지 못했습니다. 잠시 뒤에 다시 해 주세요.');
         }
         return send(res, 200, { ok: true, result: { revoked: found.record.id } });
       }
@@ -991,8 +1017,9 @@ export function createServer(deps: IServerDeps): http.Server {
     handle(req, res).catch((e: unknown) => {
       const err = e as Error & { status?: number };
       const status = e instanceof ApiError ? e.status : typeof err.status === 'number' && err.status >= 400 && err.status < 600 ? err.status : 500;
-      if (status >= 500) console.error(`[rs-api] ${req.method} ${(req.url || '').split('?')[0]}:`, err && err.message);
-      if (!res.headersSent) fail(res, status, (err && err.message) || '처리하지 못했습니다.');
+      const msg = publicError(e);
+      if (status >= 500 || msg !== (err && err.message)) console.error(`[rs-api] ${req.method} ${(req.url || '').split('?')[0]}:`, err && err.message);
+      if (!res.headersSent) fail(res, status, msg);
       else res.end();
     });
   });

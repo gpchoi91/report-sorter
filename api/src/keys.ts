@@ -79,11 +79,15 @@ export class KeyBook {
 
   /**
    * 한 사람의 키(키 만들기 화면의 '내 키 보기·지우기'). Microsoft 계정 id(oid)가 같거나, oid가 없는 옛 줄은 이메일이 같으면.
+   * 키의 이메일은 '메일(없으면 로그인 이름)'이고 로그인 화면에서 아는 것은 로그인 이름(UPN)일 수 있어,
+   * 둘이 다른 분도 옛 키를 찾게 aliases(메일·로그인 이름)까지 맞춰 본다(R2C-11).
+   * 옛 줄이 이메일로 맞고 지금 oid를 알면 그 키 기록·목록에 oid를 채워 둔다(다음부터는 oid로 찾음).
    */
-  public async ownedBy(who: { email: string; oid?: string }): Promise<(IKeyInfo & { hash: string })[]> {
-    const email = who.email.toLowerCase();
+  public async ownedBy(who: { email: string; oid?: string; aliases?: string[] }): Promise<(IKeyInfo & { hash: string })[]> {
+    const mails = [who.email].concat(who.aliases || []).map((x) => String(x || '').trim().toLowerCase()).filter((x) => !!x);
     const rows = await this.listWithUse();
     const out: (IKeyInfo & { hash: string })[] = [];
+    const fill: string[] = [];
     for (const r of rows) {
       let oid = r.oid;
       if (!oid) {
@@ -94,7 +98,22 @@ export class KeyBook {
           oid = undefined;
         }
       }
-      if (who.oid && oid ? oid === who.oid : r.email.toLowerCase() === email) out.push(r);
+      if (who.oid && oid) {
+        if (oid === who.oid) out.push(r);
+      } else if (mails.indexOf(r.email.toLowerCase()) >= 0) {
+        out.push(who.oid ? { ...r, oid: who.oid } : r);
+        if (who.oid && !oid) fill.push(r.hash);
+      }
+    }
+    if (fill.length && who.oid) {
+      const id = who.oid;
+      // 채우지 못해도 찾기는 그대로 된다
+      try {
+        for (const h of fill) await this.updateRecord(h, (x) => (x.oid ? undefined : { ...x, oid: id }));
+        await this.updateIndex((list) => list.map((k) => (fill.indexOf(k.hash) >= 0 && !k.oid ? { ...k, oid: id } : k)));
+      } catch {
+        // 다음에 다시
+      }
     }
     return out;
   }
@@ -221,10 +240,17 @@ export class KeyBook {
         orphans.push({ id: shortId(h), role: 'teacher', email: '?', name: '(읽을 수 없는 기록)', createdAt: '', hash: h });
       }
     }
-    const dangling = rows.filter((r) => !onDisk.has(r.hash));
+    // 목록을 읽은 사이 새로 만든 키(기록을 먼저 쓰고 목록에 올림)는 파일 목록에 없을 수 있다:
+    // 빈 줄로 보기 전에 기록이 정말 없는지 하나씩 다시 읽는다(R2C-10: 새 키가 목록에서 빠지지 않게)
+    const dangling: IIndexRow[] = [];
+    for (const r of rows.filter((x) => !onDisk.has(x.hash))) {
+      if ((await this.store.get(rec(r.hash)).catch(() => 'error')) === undefined) dangling.push(r);
+    }
     if (fix && (orphans.length || dangling.length)) {
       const good = orphans.filter((o) => o.email !== '?');
-      const gone = new Set(dangling.map((d) => d.hash));
+      // 목록에서 빼기 직전에 한 번 더 본다(그사이 같은 해시로 다시 만들어졌으면 남김)
+      const gone = new Set<string>();
+      for (const d of dangling) if ((await this.store.get(rec(d.hash)).catch(() => 'error')) === undefined) gone.add(d.hash);
       await this.updateIndex((list) => list.filter((k) => !gone.has(k.hash)).concat(good.filter((o) => !list.some((k) => k.hash === o.hash))));
     }
     const strip = (r: IIndexRow): IKeyInfo => {
