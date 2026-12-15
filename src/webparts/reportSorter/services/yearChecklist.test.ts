@@ -1074,7 +1074,7 @@ describe('2.4.x 5회차 인수인계: 5회차에 바뀐 내용이 체크리스�
     expect(f).not.toContain('30분 안에');
   });
 
-  it('웹 채널 권한: 올릴 때 묻고, 두 번째 거절이면 관리자 승인 안내(권한 이름은 코드와 같음)', () => {
+  it('웹 채널 권한: 올릴 때 묻고, 관리자 승인 안내는 승인 필요 오류일 때만(권한 이름은 코드와 같음)', () => {
     const auth = src('web/auth.ts');
     expect(auth).toContain('ChannelMessage.Send, Team.ReadBasic.All, Channel.ReadBasic.All');
     const sc = all('scopes');
@@ -1115,5 +1115,142 @@ describe('2.4.x 5회차 인수인계: 5회차에 바뀐 내용이 체크리스�
     // '판정'·'판단'만 남는다
     const left = (texts.match(/.{0,8}판(?!정|단).{0,4}/g) || []).filter((x) => !/게시판|칠판/.test(x));
     expect(left).toEqual([]);
+  });
+});
+
+describe('2.4.x 6회차 인수인계: 6회차에 바뀐 내용이 체크리스트·인수인계 문서·관리 안내·사용 안내에 있다', () => {
+  const ROOT = path.join(__dirname, '../../../..');
+  const src = (rel: string): string => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const comp = (name: string): string => fs.readFileSync(path.join(COMPONENTS, name), 'utf8');
+  const all = (id: string): string => {
+    const s = YEAR_STEPS.find((x) => x.id === id);
+    expect(s).toBeTruthy();
+    return [s!.title, s!.what, s!.where, s!.when || '', s!.perms || '', ...(s!.cautions || [])].join(' ');
+  };
+  const factList = (): { label: string; value: string }[] =>
+    handoverFacts({ rootFolder: '보고서', feedbackEmail: 'boss@x.kr', dataFolder: 'D', appRootFolder: 'R' });
+  const fact = (label: string): string => {
+    const f = factList().find((x) => x.label === label);
+    expect(f).toBeTruthy();
+    return f!.value;
+  };
+  const guides = (): string => fs.readFileSync(path.join(SERVICES, 'guides.ts'), 'utf8');
+  const before = (text: string, a: string, b: string): void => {
+    expect(text.indexOf(a)).toBeGreaterThanOrEqual(0);
+    expect(text.indexOf(b)).toBeGreaterThan(text.indexOf(a));
+  };
+
+  it('채널 권한: 두 번 거절은 단정하지 않고 앱을 다시 열 때까지 멈춤, 관리자 승인 글은 승인 오류일 때만(Entra 자리·클라이언트 ID)', () => {
+    const auth = src('web/auth.ts');
+    const sc = all('scopes');
+    // 옛 설명(두 번째 거절도 관리자 승인 필요로 단정) 없음
+    expect(sc).not.toContain('두 번째로 거절했거나');
+    expect(sc).toContain('채널 기능을 멈췄습니다');
+    expect(auth).toContain('채널 기능을 멈췄습니다');
+    expect(sc).toContain('앱을 닫았다 다시 열기 전까지');
+    expect(auth).toContain('앱을 닫았다 다시 열기 전까지');
+    expect(sc).toContain('실제로 왔을 때만');
+    // 관리자에게 알리는 자리는 코드(entraAppWhere)와 같은 길, 클라이언트 ID는 웹 앱 설정과 같음
+    expect(auth).toContain('앱 등록 › 모든 애플리케이션');
+    const id = (JSON.parse(src('web/public/app-config.json')) as { clientId: string }).clientId;
+    expect(id).toBeTruthy();
+    [sc, fact('채널 권한(웹 버전)')].forEach((t) => {
+      expect(t).toContain('앱 등록 › 모든 애플리케이션');
+      expect(t).toContain(id);
+      expect(t).toContain('채널 기능에 필요한 권한을 학교 관리자가 승인해야 합니다');
+    });
+    const g = comp('AdminGuide.tsx');
+    expect(g).toContain('관리자 승인 필요 오류가 실제로 왔을 때만');
+    // 채널이 아닌 추가 권한 창: 같은 단추를 다시
+    expect(auth).toContain("같은 단추를 다시 누르고 창에서 '동의'(Accept)를 눌러 주세요");
+    expect(sc).toContain('같은 단추를 다시 누르고');
+    expect(guides()).toContain('앱을 닫았다 다시 열기 전까지 창이 다시 뜨지 않으니');
+  });
+
+  it('인수인계 요청: 반영 직전 다시 확인과 반영하지 않는 까닭 세 가지가 화면 글과 같다', () => {
+    const { REQUEST_CHANGED_MSG } = jest.requireActual('./roleGuard') as typeof import('./roleGuard');
+    const h = all('handover');
+    const rg = src('src/webparts/reportSorter/services/roleGuard.ts');
+    expect(h).toContain(REQUEST_CHANGED_MSG);
+    ['이 마지막으로 바꾼 요청이라 반영하지 않았습니다', '반영 직전에 요청한 분을 다시 확인하지 못해 반영하지 않았습니다. 잠시 뒤 다시 눌러 주세요.'].forEach((w) => {
+      expect(h).toContain(w);
+      expect(rg).toContain(w);
+    });
+    expect(fact('권한 명단(지우지 말 것)')).toContain('다시 확인하지 못했으면 반영하지 않고');
+    expect(comp('AdminGuide.tsx')).toContain('다시 확인하지 못했으면 반영하지 않고');
+  });
+
+  it(`실행기 v${GRAPH_RUNBOOK_VERSION}: 명단 확인 전에는 더하기만, 배포 순서는 명단 확인 먼저 → 자동 작업 다시 준비하기`, () => {
+    expect(GRAPH_RUNBOOK_VERSION).toBeGreaterThanOrEqual(22);
+    expect(src('src/webparts/reportSorter/services/graphRunbook.ts')).toContain('heldRemove');
+    expect(comp('AdminGraphRunner.tsx')).toContain('권한 명단 확인 전이라');
+    expect(all('runnerTasks')).toContain('권한 명단 확인 전이라 N명을 빼지 않음');
+    const deploy = fact('소스와 배포');
+    expect(deploy).toContain(`실행 프로그램 v${GRAPH_RUNBOOK_VERSION}`);
+    before(deploy, '명단 옮기기 확인', '자동 작업 다시 준비하기');
+    before(all('deploy'), '‘명단 옮기기 확인’(또는 ①의', '그다음 ‘자동 작업 다시 준비하기’');
+    before(comp('AdminGuide.tsx'), '&apos;명단 옮기기 확인&apos;(이미 옮겼으면', '그다음 &apos;자동 작업 다시 준비하기&apos;');
+  });
+
+  it('지도 당번 선생님도 보호: 올린 뒤 지금 값으로 보호 시작을 한 번 더', () => {
+    const { GUARD_FIELDS_TEXT: fields, GUARD_LINKS_TEXT: links } = jest.requireActual('./roleGuard') as typeof import('./roleGuard');
+    expect(fields).toContain('지도 당번 선생님');
+    expect(links).toContain('지도 당번 선생님');
+    const dp = all('dutyPool');
+    expect(dp).toContain('지금 값으로 보호 시작');
+    expect(dp).toContain('보호한 값으로 되돌립니다');
+    expect(all('deploy')).toContain('지도 당번 선생님 값을 보고 ‘지금 값으로 보호 시작’');
+    expect(fact('권한 명단(지우지 말 것)')).toContain('지도 당번 선생님)을 올린 뒤에는 관리자가 한 번 더 누름');
+    expect(comp('AdminGuide.tsx')).toContain('(예: 지도 당번 선생님)을 올린 뒤에는 한 번 더 누름');
+  });
+
+  it('기본 관리자 넘기기 기록: 지난 기본 관리자는 끝난 날과 함께 남고, 넘기기 전 확인 판정은 그대로', () => {
+    expect(src('src/webparts/reportSorter/services/adminRecord.ts')).toContain('pastOrigins: past.slice(-20)');
+    const h = all('handover');
+    expect(h).toContain('다음 기본 관리자를 정한 분');
+    expect(h).toContain('최근 20번');
+    expect(h).toContain('판정이 그대로 유지됩니다');
+    const f = fact('기본 관리자(잠김 대비)');
+    expect(f).toContain('다음 기본 관리자를 정한 분');
+    expect(f).toContain('최근 20번');
+    expect(f).toContain('판정이 그대로');
+    expect(comp('AdminGuide.tsx')).toContain('판정이 그대로입니다');
+  });
+
+  it('지도 당번 알림: 두 기기가 겹쳐도 0통·2통이 되지 않고, 오늘 예전 알림은 그대로', () => {
+    // 두 화면 모두 오늘 알림 날도 다시 읽어 겹침을 정리한다
+    const dv = comp('DutyView.tsx');
+    expect((dv.match(/dedupeToday:/g) || []).length).toBeGreaterThanOrEqual(2);
+    const dp = all('dutyPlan');
+    expect(dp).not.toContain('내일 이후 것은 하나만 남깁니다');
+    expect(dp).toContain('하나도 안 남거나 두 통이 남지 않고 한 통만 남습니다');
+    expect(dp).toContain('이번 예약 전부터 걸려 있던 알림은');
+    expect(fact('예약 알림 흐름(Power Automate)')).toContain('0통·2통이 되지 않음');
+    expect(guides()).toContain('한 통만 남습니다');
+  });
+
+  it('반별 학생 정보 파일 첫 잠금: 손으로 공유한 분은 빼지 않고 이름을 보이며, 필요 없으면 액세스 관리에서 뺌', () => {
+    const lock = src('src/webparts/reportSorter/services/classFileLock.ts');
+    expect(lock).toContain('new GrantBook(marks, true)');
+    expect(lock).toContain('외 ${list.length - max}명');
+    const sd = all('studentDetails');
+    expect(sd).toContain('손으로 공유한 분');
+    expect(sd).toContain('외 N명');
+    expect(sd).toContain('액세스 관리’에서 뺍니다');
+    expect(fact('폴더 권한')).toContain('손으로 공유한 분으로 보아 빼지 않고');
+    expect(comp('AdminGuide.tsx')).toContain('손으로 공유한 분으로 보아 빼지 않고');
+    // 기록 파일이 없어졌을 때 설명이 학생 정보 파일과 연수증 파일을 나눠 말한다
+    expect(all('handover')).toContain('학생 정보 파일에서는 앱이 넣었던 분(옛 담임 등)도 빼지 않고 남깁니다');
+  });
+
+  it('기능 화면 오류 카드: 한국어 안내와 접은 관리자용 자세히(화면 글과 같음)', () => {
+    const vb = comp('ViewBoundary.tsx');
+    ['이 화면에서 예상하지 못한 문제가 생겼습니다', '관리자용 자세히', '🔄 다시 열기'].forEach((w) => {
+      expect(vb).toContain(w);
+      expect(all('smoke')).toContain(w);
+      expect(fact('오류·개선 요청')).toContain(w);
+      expect(guides()).toContain(w);
+    });
+    expect(comp('AdminGuide.tsx')).toContain('관리자용 자세히');
   });
 });
