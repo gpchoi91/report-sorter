@@ -41,8 +41,12 @@ const ROSTER_TTL_MS = 10 * 60 * 1000;
 const CACHE_TTL_MS = 10 * 60 * 1000;
 /** 작업 하나의 시간 한도: 앞단(약 230초)보다 먼저 답해, 끊긴 줄 모르고 다시 보내는 일을 막는다(RS_OP_TIMEOUT_MS로 바꿀 수 있음) */
 const opLimitMs = (): number => Number(process.env.RS_OP_TIMEOUT_MS) || 200 * 1000;
-/** 시간 한도를 넘긴 쓰기 작업의 결과를 같은 요청이 다시 오면 돌려주는 동안 */
-const LATE_KEEP_MS = 30 * 60 * 1000;
+/**
+ * 결과를 못 받은 쓰기 작업(504·연결 끊김)의 결과를, 같은 요청이 다시 오면 돌려주는 동안(끝난 뒤부터, R4F-13).
+ * 도는 중에 온 다시 보내기는 늘 흡수한다. 끝난 뒤 오래 지나 같은 값을 보내면 일부러 다시 보낸 것(같은 채팅 다시 보내기 등)일 수 있어
+ * 짧게(기본 2분) 둔다. 더 길게 확실히 하려면 부르는 쪽이 Idempotency-Key를 붙인다. RS_LATE_KEEP_MS로 바꿀 수 있음
+ */
+const lateKeepMs = (): number => Number(process.env.RS_LATE_KEEP_MS) || 2 * 60 * 1000;
 /** Idempotency-Key를 붙인 쓰기 작업 결과를 기억하는 동안 */
 const IDEM_KEEP_MS = 24 * 60 * 60 * 1000;
 /** 다 쓴(또는 버려진) 로그인 진행 기록(flows·pending·oauth-codes)을 지우는 나이 */
@@ -462,7 +466,8 @@ export function createServer(deps: IServerDeps): http.Server {
    * 작업 실행 + 시간 한도 + 같은 쓰기 다시 보내기 막기.
    * - 시간 한도(opLimitMs)를 넘기면 앞단이 끊기 전에 504로 답한다. 작업은 서버에서 계속된다.
    * - 시간 한도로 결과를 못 받은 쓰기는 같은 키·같은 작업·같은 값이 다시 오면(504 안내대로) 새로 하지 않고 그 결과를 돌려준다
-   *   (끝난 뒤 30분 동안 한 번). 그 밖의 같은 값 요청은 일부러 두 번 보낸 것일 수 있어 따로 한다(R2C-14).
+   *   (도는 중이거나 끝난 뒤 2분 안에 한 번, R4F-13). 그 밖의 같은 값 요청은 일부러 두 번 보낸 것일 수 있어 따로 한다(R2C-14).
+   *   앞 결과를 돌려준 답에는 X-RS-Replayed: 1 머리글을 단다.
    * - Idempotency-Key 헤더가 있으면 그 값으로 24시간 같은 결과(도는 중이면 그 결과를 기다림, 실패는 기억하지 않음).
    *   같은 Idempotency-Key를 다른 값으로 다시 쓰면 422(앞 결과를 엉뚱하게 돌려주지 않게).
    */
@@ -485,7 +490,7 @@ export function createServer(deps: IServerDeps): http.Server {
           new ApiError(
             504,
             write
-              ? '처리 시간이 길어 먼저 답합니다. 작업은 서버에서 계속되고 있습니다. 1~2분 뒤 같은 요청을 그대로 다시 보내면 두 번 하지 않고 결과를 받습니다.'
+              ? '처리 시간이 길어 먼저 답합니다. 작업은 서버에서 계속되고 있습니다. 1분쯤 뒤 같은 요청을 그대로 다시 보내면 두 번 하지 않고 결과를 받습니다(작업이 끝나고 2분이 지나면 새 요청으로 봅니다).'
               : '처리 시간이 너무 깁니다. 잠시 뒤에 다시 해 주세요.'
           )
         );
@@ -522,7 +527,7 @@ export function createServer(deps: IServerDeps): http.Server {
     if (!op || !op.write) return limited(hooks.runOp(found.record, found.hash, name, args), false);
     const now = Date.now();
     runs.forEach((r, k) => {
-      if (r.done && now - r.at > (r.idem ? IDEM_KEEP_MS : LATE_KEEP_MS)) runs.delete(k);
+      if (r.done && now - r.at > (r.idem ? IDEM_KEEP_MS : lateKeepMs())) runs.delete(k);
     });
     const sum = createHash('sha256').update(stableJson(args)).digest('base64url');
     const key = `${found.hash}|${name}|${idem ? `i:${idem}` : `a:${sum}`}`;
@@ -534,6 +539,7 @@ export function createServer(deps: IServerDeps): http.Server {
       // 결과를 못 받은 요청의 다시 보내기: 끝났으면 앞 결과를 한 번 주고 잊는다(그 뒤 같은 요청은 새 작업)
       if (prev.done && !prev.idem) runs.delete(key);
       else lateOnClose(prev, res);
+      if (res && !res.headersSent) res.setHeader('X-RS-Replayed', '1');
       return limited(prev.p, true, prev);
     }
     const r: IRun = { p: Promise.resolve(), done: false, late: false, idem: !!idem, sum, at: now };

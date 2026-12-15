@@ -195,9 +195,9 @@ async function withServer(fn: (base: string, calls: { op: string; args: unknown 
   }
 }
 
-const j = async (r: Promise<Response>): Promise<{ status: number; body: Record<string, unknown> }> => {
+const j = async (r: Promise<Response>): Promise<{ status: number; body: Record<string, unknown>; headers: Headers }> => {
   const x = await r;
-  return { status: x.status, body: (await x.json()) as Record<string, unknown> };
+  return { status: x.status, body: (await x.json()) as Record<string, unknown>, headers: x.headers };
 };
 const post = (u: string, b: unknown, key?: string): Promise<Response> =>
   fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) }, body: JSON.stringify(b) });
@@ -1151,10 +1151,22 @@ test('같은 쓰기 다시 보내기: Idempotency-Key가 있을 때만 하나로
         const again = await j(post(`${base}/v1/ops/send-chat`, { to: ['c@x'], text: '늦음' }, key));
         assert.equal(again.status, 200);
         assert.deepEqual(again.body.result, { n: 4 });
+        assert.equal(again.headers.get('x-rs-replayed'), '1', '앞 결과를 돌려줬다는 표시');
         assert.equal(n, 4);
+        // R4F-13: 끝난 뒤 잠깐(RS_LATE_KEEP_MS)이 지나 같은 값을 보내면 일부러 다시 보낸 것으로 보고 새로 한다
+        process.env.RS_LATE_KEEP_MS = '40';
+        const late2 = await j(post(`${base}/v1/ops/send-chat`, { to: ['d@x'], text: '늦음2' }, key));
+        assert.equal(late2.status, 504);
+        assert.equal(n, 5);
+        await new Promise((r) => setTimeout(r, 250));
+        const fresh = await j(post(`${base}/v1/ops/send-chat`, { to: ['d@x'], text: '늦음2' }, key));
+        assert.equal(fresh.status, 504, '새로 한 작업(한도 30ms)');
+        assert.equal(n, 6, '끝난 지 오래된 같은 값은 새 작업');
+        await new Promise((r) => setTimeout(r, 150));
       } finally {
         if (saved === undefined) delete process.env.RS_OP_TIMEOUT_MS;
         else process.env.RS_OP_TIMEOUT_MS = saved;
+        delete process.env.RS_LATE_KEEP_MS;
       }
     }
   );
@@ -1802,6 +1814,8 @@ test('앱 자료: 권한 명단 판을 못 읽어도 요청마다 다시 읽지 
   assert.equal(settingsMark({ ...base, roleRequests: [{ by: 'x' }], changes: { a: { by: 'x', at: 't' } } } as never, 'e:1'), settingsMark(base, 'e:1'));
   assert.notEqual(settingsMark(base, 'e:1'), settingsMark(base, 'e:2'), '권한 명단 판이 다르면 다름');
   assert.notEqual(settingsMark(base, 'e:1'), settingsMark({ ...base, deptGroups: [] } as never, 'e:1'), '부서 같은 권한 칸이 바뀌면 다름');
+  // R4F-14: 누가·언제 고쳤는지, 타일 순서, 화면 안내 글만 바뀐 저장은 캐시를 비우지 않음
+  assert.equal(settingsMark({ ...base, updatedAt: '2026-12-15T01:00:00Z', updatedBy: '가상관리자', featureOrder: ['rooms'], texts: {} } as never, 'e:1'), settingsMark(base, 'e:1'));
 });
 
 test('Graph 한도: API는 작업 시간 한도(200초)·앞단(230초) 안에 끝나는 짧은 한도를 쓴다(R3C-5·R3F-7)', async () => {
@@ -1875,6 +1889,42 @@ test('읽기 작업 시간 한도: 한도가 지나면 다음 Graph 호출부터
   } finally {
     Date.now = realNow;
     globalThis.fetch = realFetch;
+  }
+});
+
+test('작업 시간 한도는 작업마다: 앞 작업이 남긴 백그라운드 저장은 다른 작업의 한도에 걸리지 않음(R4C-7)', async () => {
+  const realNow = Date.now;
+  let now = 1_000;
+  Date.now = () => now;
+  const t = deadlineTokens({ getToken: async () => 't' });
+  const is504 = (e: unknown): boolean => (e as { status?: number }).status === 504;
+  try {
+    // 쓰기 작업(한도 없음)과 끝난 읽기 작업이 걸어 둔 저장(타이머·then)
+    let go!: () => void;
+    const gate = new Promise<void>((r) => (go = r));
+    let fromWrite!: Promise<string>;
+    let fromRead!: Promise<string>;
+    await withOpDeadline(undefined, async () => {
+      fromWrite = gate.then(() => t.getToken('w'));
+    });
+    await withOpDeadline(now + 100, async () => {
+      fromRead = gate.then(() => t.getToken('r'));
+    });
+    // 다른 읽기 작업이 한도를 넘긴 도중에 그 저장들이 돈다
+    await assert.rejects(
+      withOpDeadline(now + 100, async () => {
+        now += 200;
+        go();
+        assert.equal(await fromWrite, 't', '쓰기 작업이 남긴 저장은 한도 없음');
+        assert.equal(await fromRead, 't', '끝난 작업의 저장은 한도가 풀림');
+        await t.getToken('x');
+      }),
+      is504
+    );
+    // 한도를 넘긴 그 작업 안의 다음 호출은 여전히 멈춤(위 rejects), 작업 밖은 늘 됨
+    assert.equal(await t.getToken('y'), 't');
+  } finally {
+    Date.now = realNow;
   }
 });
 
