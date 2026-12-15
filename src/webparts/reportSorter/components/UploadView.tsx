@@ -7,7 +7,7 @@ import { IAppData, IAppConfig, myClasses } from '../services/config';
 import { appHomonyms, homonymLinks, permissionWho } from '../services/names';
 import { homeroomNotes } from '../services/access';
 import { useSchoolAccounts } from './useSchoolAccounts';
-import { Graph } from '../services/graph';
+import { Graph, friendlyError } from '../services/graph';
 import { IHomeroom, IStudent, IStudentRef, classKey, currentSchoolYear, isUsableName, maskStudents, sanitizeName, shortName, toStudentId } from '../services/classify';
 import {
   IClassResult,
@@ -120,6 +120,16 @@ interface IActResult {
 let blockSeq = 0;
 const newBlock = (name = ''): IActBlock => ({ id: ++blockSeq, name, files: [] });
 
+/** 같은 파일을 두 번 넣었을 때 안내(R2U-17: 앱이 알아서 한 번만 넣음 → 오류가 아니라 안내) */
+export function dupFilesNotice(paths: string[]): string {
+  return `이미 넣은 파일과 같은 파일 ${paths.length}개는 한 번만 넣었습니다: ${paths.slice(0, 3).join(', ')}${paths.length > 3 ? ' 등' : ''}`;
+}
+
+/** 끌어 놓기에서 읽지 못한 파일·폴더를 빼고 넣었을 때 안내(R2U-17) */
+export function dropSkippedNotice(failed: string[]): string {
+  return `읽지 못한 파일·폴더 ${failed.length}개는 빼고 넣었습니다: ${failed.slice(0, 3).join(', ')}${failed.length > 3 ? ' 등' : ''}. 빠진 것은 '파일 고르기'로 다시 넣어 주세요.`;
+}
+
 export function UploadView(props: IProps): React.ReactElement {
   const user = props.data.me.mail || props.data.me.userPrincipalName || props.data.me.id;
   const sv: ISubState = props.survey || { state: 'hidden' };
@@ -218,6 +228,8 @@ function UploadFlow({
   const [log, setLog] = React.useState<LogLine[]>([]);
   const [results, setResults] = React.useState<IActResult[] | undefined>();
   const [error, setError] = React.useState<string | undefined>();
+  /** 앱이 알아서 정리했다는 안내(같은 파일 한 번만 넣음·못 읽은 폴더 뺌): 오류가 아니라 노란 막대(R2U-17) */
+  const [notice, setNotice] = React.useState<string | undefined>();
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
   const [bulkTarget, setBulkTarget] = React.useState<string | undefined>();
   const [confirm, confirmEl] = useConfirm();
@@ -288,8 +300,7 @@ function UploadFlow({
     const cur = blocks.find((b) => b.id === id);
     const had = new Set((cur ? cur.files : []).map(key));
     const dups = list.filter((f, i) => had.has(key(f)) || list.findIndex((g) => key(g) === key(f)) !== i);
-    if (dups.length)
-      setError(`이미 넣은 파일과 같은 파일 ${dups.length}개는 한 번만 넣었습니다: ${dups.slice(0, 3).map(pathOf).join(', ')}${dups.length > 3 ? ' 등' : ''}`);
+    if (dups.length) setNotice(dupFilesNotice(dups.map(pathOf)));
     update(id, (b) => {
       const seen = new Set(b.files.map(key));
       const add = list.filter((f) => {
@@ -317,7 +328,7 @@ function UploadFlow({
       }
       setBlocks(next);
     } catch (e) {
-      setError((e as Error).message);
+      setError(friendlyError(e));
     } finally {
       setBusy(undefined);
     }
@@ -458,12 +469,12 @@ function UploadFlow({
     } catch (e) {
       // 중간 활동이 멈춰도 앞서 저장을 마친 활동은 담임 알림·기록을 마친다(U-8)
       const done = out.length ? ` 앞서 저장을 마친 활동(${out.map((x) => x.activity).join(', ')})은 ${notify ? '담임 알림까지 ' : ''}마쳤습니다.` : '';
-      setError(`${(e as Error).message}${done}`);
+      setError(`${friendlyError(e)}${done}`);
       if (out.length) {
         try {
           await finish();
         } catch (e2) {
-          onLog(`알림을 보내지 못했습니다: ${(e2 as Error).message}`, 'warn');
+          onLog(`알림을 보내지 못했습니다: ${friendlyError(e2)}`, 'warn');
         }
         setResults(out);
       }
@@ -546,6 +557,7 @@ function UploadFlow({
     setResults(undefined);
     setLog([]);
     setError(undefined);
+    setNotice(undefined);
     setSelected(new Set());
     setNote('');
     backupStamps.current.clear();
@@ -632,6 +644,11 @@ function UploadFlow({
           {error}
         </MessageBar>
       )}
+      {notice && (
+        <MessageBar messageBarType={MessageBarType.warning} onDismiss={() => setNotice(undefined)} isMultiline>
+          {notice}
+        </MessageBar>
+      )}
 
       {/* ① 활동 정보 + ② 파일 선택 */}
       <div className={styles.section}>
@@ -680,6 +697,7 @@ function UploadFlow({
             onRemove={() => setBlocks((prev) => prev.filter((x) => x.id !== b.id))}
             onBusy={setBusy}
             onError={setError}
+            onNotice={setNotice}
             roster={data.students}
           />
         ))}
@@ -900,6 +918,7 @@ function ActivityBlock({
   onRemove,
   onBusy,
   onError,
+  onNotice,
   roster
 }: {
   index: number;
@@ -918,6 +937,8 @@ function ActivityBlock({
   onRemove: () => void;
   onBusy: (s: string | undefined) => void;
   onError: (s: string) => void;
+  /** 오류가 아닌 안내(노란 막대, R2U-17). 없으면 onError로 */
+  onNotice?: (s: string) => void;
   /** 학생 명단(Copilot에 보낼 파일 이름에서 학생 이름을 가릴 때) */
   roster?: IStudent[];
 }): React.ReactElement {
@@ -1006,10 +1027,9 @@ function ActivityBlock({
           filesFromDrop(e.dataTransfer, failed)
             .then((list) => {
               onFiles(list);
-              if (failed.length)
-                onError(`읽지 못한 파일·폴더 ${failed.length}개는 빼고 넣었습니다: ${failed.slice(0, 3).join(', ')}${failed.length > 3 ? ' 등' : ''}. 빠진 것은 '파일 고르기'로 다시 넣어 주세요.`);
+              if (failed.length) (onNotice || onError)(dropSkippedNotice(failed));
             })
-            .catch((err: Error) => onError(`폴더를 읽지 못했습니다: ${err.message}`))
+            .catch((err: unknown) => onError(`폴더를 읽지 못했습니다: ${friendlyError(err)}`))
             .finally(() => onBusy(undefined));
         }}
       >

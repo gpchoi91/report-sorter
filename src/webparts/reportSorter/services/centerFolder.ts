@@ -1,4 +1,5 @@
 import { IStoreLocation } from './store';
+import { roleStatus } from './config';
 
 /**
  * M365 간편 관리센터 기록 폴더 지키기.
@@ -24,6 +25,21 @@ export interface ISecureResult {
   error?: string;
   /** 문서 라이브러리 판(버전) 기록이 꺼져 있거나 너무 적게 남김: 관리자에게 알릴 글(R1F-4) */
   versioningOff?: string;
+}
+
+/** 권한 명단을 아직 믿을 수 없어 파일·폴더 권한을 맞추지 않았을 때 안내(R2F-1) */
+export const ROLES_WAIT_NOTE =
+  "관리자·담당자 명단(권한 명단)을 아직 확인하지 못해 파일 권한은 그대로 두었습니다(지금 명단으로 맞추면 다른 관리자·담당자가 파일을 못 열게 될 수 있음). ⚙️ 관리 › 담당자·권한에서 명단을 확인한 뒤 이 화면을 다시 열면 맞춥니다.";
+
+/**
+ * 파일·폴더 권한을 맞춰도 되는지(R2F-1). 권한 명단을 읽어 믿을 수 있을 때만(record).
+ * 없음(옮기기 전)·믿지 못함·읽기 오류면 지금 명단은 '기본 관리자(+이 기기 기억)'뿐이라, 그 명단으로 맞추면
+ * 다른 관리자·담당자의 권한을 실제로 지운다: 안내 글을 돌려주고 아무것도 바꾸지 않는다.
+ * 앱 자료를 아직 읽지 않은 상태(unread: 시험 등)는 막지 않는다(그때는 볼 분 명단이 비어 어차피 바꾸지 않음).
+ */
+export function rolesNotReady(): string | undefined {
+  const k = roleStatus().kind;
+  return k === 'absent' || k === 'untrusted' || k === 'error' ? ROLES_WAIT_NOTE : undefined;
 }
 
 const lower = (s?: string | null): string => String(s || '').trim().toLowerCase();
@@ -63,6 +79,8 @@ interface IRoleAssignment {
 export async function secureCenterFolder(d: ICenterFolderDeps, loc: IStoreLocation, allowed: string[]): Promise<ISecureResult> {
   const want = Array.from(new Set(allowed.map(lower).filter((x) => /@/.test(x))));
   const out: ISecureResult = { ok: false, added: [], removed: [] };
+  const wait = rolesNotReady();
+  if (wait) return { ...out, error: wait };
   if (!want.length) return { ...out, error: '관리자·담당자 메일을 찾지 못해 폴더 권한을 맞추지 않았습니다.' };
   try {
     const f = await centerFolder(d, loc);
@@ -86,8 +104,15 @@ export async function secureCenterFolder(d: ICenterFolderDeps, loc: IStoreLocati
     // 사람(PrincipalType 1)만 맞춘다. 소유자 그룹 등 그룹은 그대로 둔다
     const people = now.filter((r) => r.PrincipalId !== owner.Id && r.Member && r.Member.PrincipalType === 1);
     const mailOf = (r: IRoleAssignment): string => lower((r.Member && r.Member.Email) || String((r.Member && r.Member.LoginName) || '').split('|').pop());
+    // 메일로 못 찾은 분은 SharePoint 사용자 id로 견준다(메일과 UPN이 다른 분을 빼고 다시 넣지 않게, R2C-4)
+    const wantIds: { [mail: string]: number } = {};
+    for (const mail of want) {
+      const hit = people.find((r) => mailOf(r) === mail);
+      wantIds[mail] = hit ? hit.PrincipalId : (await d.sp<{ Id: number }>(siteUrl, 'POST', 'web/ensureuser', { logonName: `i:0#.f|membership|${mail}` })).Id;
+    }
+    const keepIds = Object.keys(wantIds).map((m) => wantIds[m]);
     for (const r of people) {
-      if (want.indexOf(mailOf(r)) >= 0) continue;
+      if (keepIds.indexOf(r.PrincipalId) >= 0) continue;
       await d.sp(siteUrl, 'DELETE', `${item}/roleassignments/getbyprincipalid(${r.PrincipalId})`);
       out.removed.push(mailOf(r));
     }
@@ -96,11 +121,10 @@ export async function secureCenterFolder(d: ICenterFolderDeps, loc: IStoreLocati
       await d.sp(siteUrl, 'DELETE', `${item}/roleassignments/getbyprincipalid(${r.PrincipalId})`);
       out.removed.push(String((r.Member && r.Member.LoginName) || r.PrincipalId));
     }
-    const kept = people.map(mailOf);
+    const has2 = (id: number): boolean => people.some((r) => r.PrincipalId === id);
     for (const mail of want) {
-      if (kept.indexOf(mail) >= 0) continue;
-      const user = await d.sp<{ Id: number }>(siteUrl, 'POST', 'web/ensureuser', { logonName: `i:0#.f|membership|${mail}` });
-      await d.sp(siteUrl, 'POST', `${item}/roleassignments/addroleassignment(principalid=${user.Id},roledefid=${edit.Id})`);
+      if (has2(wantIds[mail])) continue;
+      await d.sp(siteUrl, 'POST', `${item}/roleassignments/addroleassignment(principalid=${wantIds[mail]},roledefid=${edit.Id})`);
       out.added.push(mail);
     }
     return { ...out, ok: true };
@@ -134,7 +158,14 @@ export async function centerFolderLocked(d: ICenterFolderDeps, loc: IStoreLocati
     const now = (list && list.value) || [];
     if (!now.length) return false;
     const mailOf = (r: IRoleAssignment): string => lower((r.Member && r.Member.Email) || String((r.Member && r.Member.LoginName) || '').split('|').pop());
-    return now.every((r) => r.PrincipalId === owner.Id || (!!r.Member && r.Member.PrincipalType === 1 && want.indexOf(mailOf(r)) >= 0));
+    if (!now.every((r) => r.PrincipalId === owner.Id || (!!r.Member && r.Member.PrincipalType === 1))) return false;
+    // 메일이 명단과 다른 사람(메일 ≠ UPN)은 SharePoint 사용자 id로 견준다(R2C-4)
+    const odd = now.filter((r) => r.PrincipalId !== owner.Id && want.indexOf(mailOf(r)) < 0);
+    if (!odd.length) return true;
+    const ids: number[] = [];
+    for (const mail of want.filter((m) => !now.some((r) => mailOf(r) === m)))
+      ids.push((await d.sp<{ Id: number }>(siteUrl, 'POST', 'web/ensureuser', { logonName: `i:0#.f|membership|${mail}` })).Id);
+    return odd.every((r) => ids.indexOf(r.PrincipalId) >= 0);
   } catch {
     return false;
   }

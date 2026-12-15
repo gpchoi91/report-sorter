@@ -9,7 +9,7 @@ import { saveBlob, safeFileName, XLSX_TYPE } from '../services/download';
 import { loadExcelJS } from '../services/dutyBook';
 import { buildZip } from '../services/zip';
 import { dueLabel, pool } from '../services/circular';
-import { CertStatus, ITrainDept, ITrainState, ITraining, STATUS_LABEL, dday, deptManagers, isDeptManager, isExempt, isGone, isLate, isOverdue, isTarget, myDepts, needsAction, remindTargets, statusOf, submittedAt, trainingHtml, withManagers } from '../services/training';
+import { CertStatus, ITrainDept, ITrainState, ITraining, ReviewFlag as TrainFlag, STATUS_LABEL, nameOnlyManagers, dday, deptManagers, isDeptManager, isExempt, isGone, isLate, isOverdue, isTarget, myDepts, needsAction, remindTargets, statusOf, submittedAt, trainingHtml, withManagers } from '../services/training';
 import { Sheet } from './Sheet';
 import { useConfirm } from './Confirm';
 import { ManagerPicker } from './ManagerPicker';
@@ -34,7 +34,9 @@ function resetCertLock(ids: string[]): void {
 }
 
 /** 연수증 권한 맞추기 실패 안내(R1U-13: 할 일을 늘 붙임) */
-export function certLockFailText(error?: string): string {
+export function certLockFailText(error?: string, waiting?: boolean): string {
+  // 권한 명단을 아직 믿을 수 없어 일부러 맞추지 않음(R2F-1): 실패가 아니라 기다림 안내
+  if (waiting && error) return error;
   return `연수증 파일을 올린 분과 관리자·담당자만 보게 맞추지 못했습니다. 그동안은 이 연수 폴더의 연수증을 다른 선생님도 열 수 있습니다. ${error || 'SharePoint 사이트 소유자인 관리자가 이 연수를 한 번 열면 맞춰집니다.'}`.trim();
 }
 
@@ -50,13 +52,16 @@ async function syncOpenCerts(ctx: ICtx, list: ITrainState[], alive: () => boolea
     certLockTried[s.t.id] = Date.now();
     const r = await ctx.store.secureCerts(s.t).catch(() => undefined);
     if (r && !r.ok) {
-      fail = r.error;
+      fail = certLockFailText(r.error, r.waiting);
       // 사이트 소유자가 아니면 다른 연수도 안 되므로 멈춘다
       break;
     }
   }
   return fail;
 }
+
+/** '다시 확인 필요' 표시(현황표 칸·범례가 같은 기호, R2U-7) */
+export const RECHECK_ICON = '✔?';
 
 /** 선생님×연수 현황표 칸 색: 낸 칸은 초록, 필수 미제출은 빨강, 다시 요청은 노랑 */
 function cellClass(st: CertStatus, required: boolean): string {
@@ -92,7 +97,7 @@ export function ManageTab({ ctx }: { ctx: ICtx }): React.ReactElement {
     if (!ctx.admin || !items0.length) return undefined;
     let live = true;
     syncOpenCerts(ctx, items0, () => live)
-      .then((fail) => live && fail && setSyncNote(certLockFailText(fail)))
+      .then((fail) => live && fail && setSyncNote(fail))
       .catch(() => undefined);
     return () => {
       live = false;
@@ -260,10 +265,29 @@ export function ManageTab({ ctx }: { ctx: ICtx }): React.ReactElement {
   );
 }
 
-/** 확인 표시 꼬리표(R1U-10): 예전 담당자 확인(인정) / 다시 확인 필요(인정 안 함) */
-function ReviewFlag({ flag, st }: { flag?: 'past' | 'recheck'; st: CertStatus }): React.ReactElement {
-  if (flag === 'past' && (st === 'ok' || st === 'redo')) return <div className={styles.muted}>예전 담당자가 확인함</div>;
-  if (flag === 'recheck' && st === 'submitted') return <div className={styles.badText}>다시 확인 필요</div>;
+/** 본인 연수증 칸 안내(R2U-8: 눌리지 않는 단추 대신 보이는 글로) */
+export const SELF_REVIEW_NOTE = '본인 연수증은 다른 담당자나 관리자가 확인합니다';
+
+/** 연수증 zip 받기 결과(R2U-5): Teams 데스크톱 안내가 붙어도 성공 막대로 */
+export function zipDoneText(count: number, hint?: string): string {
+  return `연수증 ${count}개를 zip으로 묶어 내려받기를 시작했습니다.${hint ? ` ${hint}` : ''}`;
+}
+
+/**
+ * 확인 표시 꼬리표(R1U-10): 예전 담당자 확인·명단 보호 전 확인(인정) / 판정 보류(그대로) / 다시 확인 필요(인정 안 함).
+ * '다시 확인 필요'는 할 일이라 빨강이 아니라 노랑(R2U-7)
+ */
+export function ReviewFlagNote({ flag, st }: { flag?: TrainFlag; st: CertStatus }): React.ReactElement {
+  const done = st === 'ok' || st === 'redo';
+  if (flag === 'past' && done) return <div className={styles.muted}>예전 담당자가 확인함</div>;
+  if (flag === 'before' && done) return <div className={styles.muted}>명단 보호 전에 남긴 확인</div>;
+  if (flag === 'hold' && done) return <div className={styles.muted}>담당자 명단 확인 전이라 판정을 미룸</div>;
+  if (flag === 'recheck' && st === 'submitted')
+    return (
+      <div className={styles.trWarnText}>
+        {RECHECK_ICON} 다시 확인 필요
+      </div>
+    );
   return <></>;
 }
 
@@ -295,6 +319,8 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
     });
   const todo = remindTargets(s, rows, ctx.myEmail);
   const label = (r: IRow): string => showName(r, rows);
+  const holdCount = Object.keys(s.reviewFlags || {}).filter((k) => s.reviewFlags![k] === 'hold').length;
+  const nameOnly = nameOnlyManagers(ctx.settings, t.deptId);
   // 연수증 파일을 올린 분·관리자·담당자만 보게 맞춘다(U-4, 사이트 소유자만 됨). 연수마다 이 화면을 열 때 한 번
   const [lockNote, setLockNote] = React.useState<string | undefined>();
   React.useEffect(() => {
@@ -304,7 +330,7 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
     ctx.store
       .secureCerts(t)
       .then((r) => {
-        if (live && r && !r.ok && ctx.admin) setLockNote(certLockFailText(r.error));
+        if (live && r && !r.ok && ctx.admin) setLockNote(certLockFailText(r.error, r.waiting));
       })
       .catch(() => undefined);
     return () => {
@@ -466,7 +492,7 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
       });
       setStep({ text: 'zip으로 묶는 중...' });
       const hint = saveBlob(await buildZip(out), `${safeFileName(`${t.year}학년도 ${t.deptName} ${t.no}. ${t.title} 연수증`)}.zip`);
-      if (hint) setMsg({ ok: false, text: hint });
+      setMsg({ ok: true, text: zipDoneText(out.length, hint) });
       audit('training', '연수증 zip 받음', out.length, t.title.slice(0, 40));
     } catch (e) {
       fail(e);
@@ -587,7 +613,17 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
       )}
       {!!s.untrustedReviews && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 } }}>
-          연수증 &apos;확인&apos; 표시 {s.untrustedReviews}개는 관리자·이 부서 연수 담당자가 남긴 것인지 확인할 수 없어(본인이 남긴 표시, 이 버전 전에 예전 담당자가 남긴 표시 등) 인정하지 않았습니다. 그 선생님은 &apos;제출&apos;에 &apos;다시 확인 필요&apos;로 보입니다. 연수증을 보고 다시 &apos;확인&apos;을 눌러 주세요.
+          연수증 &apos;확인&apos; 표시 {s.untrustedReviews}개는 관리자·이 부서 연수 담당자가 남긴 것인지 확인할 수 없어(본인이 남긴 표시, 남길 때 관리자·이 부서 담당자가 아니었던 분의 표시 등) 인정하지 않았습니다. 그 선생님은 &apos;제출&apos;에 &apos;다시 확인 필요&apos;로 보입니다. 연수증을 보고 다시 &apos;확인&apos;을 눌러 주세요.
+        </MessageBar>
+      )}
+      {holdCount > 0 && (
+        <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginBottom: 8 } }}>
+          관리자·담당자 명단(권한 명단)을 아직 확인하지 못해, 지금 담당자가 아닌 분이 남긴 확인 {holdCount}개는 판정을 미루고 그대로 보입니다. 명단을 확인한 뒤 다시 열면 맞게 보입니다.
+        </MessageBar>
+      )}
+      {nameOnly.length > 0 && (ctx.admin || canManage) && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 } }}>
+          이 부서 연수 담당자 중 {nameOnly.map((p) => p.name).join(', ')} 선생님은 메일 없이 이름만 적혀 있어 확인 표시를 인정할 수 없습니다. 관리자가 ⚙️ 관리 › 담당자·권한에서 메일이 있는 선생님으로 다시 골라 주세요.
         </MessageBar>
       )}
       {(t.remindDates || []).some((d) => d >= ctx.today) && !t.closed && (
@@ -633,7 +669,7 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
                   <td>
                     <StatusChip st={st} required={t.required} late={isLate(t, at)} />
                     {ex && ex.reason && <div className={styles.muted}>{ex.reason}</div>}
-                    <ReviewFlag flag={s.reviewFlags && s.reviewFlags[r.email]} st={st} />
+                    <ReviewFlagNote flag={s.reviewFlags && s.reviewFlags[r.email]} st={st} />
                   </td>
                   <td>
                     {at ? (
@@ -646,17 +682,12 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
                   </td>
                   <td>
                     <div className={styles.trBtnRow}>
-                      {canEdit && at && st !== 'ok' && (
-                        <button
-                          type="button"
-                          className={styles.pillBtn}
-                          disabled={busy || lower(r.email) === ctx.myEmail}
-                          onClick={() => review(r, 'ok')}
-                          title={lower(r.email) === ctx.myEmail ? '본인 연수증은 다른 담당자나 관리자가 확인합니다' : undefined}
-                        >
+                      {canEdit && at && st !== 'ok' && lower(r.email) !== ctx.myEmail && (
+                        <button type="button" className={styles.pillBtn} disabled={busy} onClick={() => review(r, 'ok')}>
                           ✅ 확인
                         </button>
                       )}
+                      {canEdit && at && st !== 'ok' && lower(r.email) === ctx.myEmail && <span className={styles.muted}>{SELF_REVIEW_NOTE}</span>}
                       {canEdit && at && st !== 'redo' && (
                         <button type="button" className={styles.pillBtn} disabled={busy || !r.id} onClick={() => setReasonFor({ row: r, kind: 'redo' })} title={r.id ? undefined : '선생님 계정을 찾지 못해 채팅을 보낼 수 없습니다'}>
                           ↩️ 다시 제출 요청
@@ -935,8 +966,7 @@ function DeptMatrix({ ctx, dept, items, onPick }: { ctx: ICtx; dept: ITrainDept;
                   const recheck = st === 'submitted' && !!s.reviewFlags && s.reviewFlags[r.email] === 'recheck';
                   return (
                     <td key={s.t.id} className={recheck ? styles.trCellWarn : cellClass(st, s.t.required)} title={recheck ? `${STATUS_LABEL[st]} · 다시 확인 필요` : STATUS_LABEL[st]}>
-                      {needsAction(st) && !s.t.required ? '○' : STATUS_ICON[st]}
-                      {recheck ? '?' : ''}
+                      {recheck ? RECHECK_ICON : needsAction(st) && !s.t.required ? '○' : STATUS_ICON[st]}
                     </td>
                   );
                 })}
@@ -960,7 +990,7 @@ function DeptMatrix({ ctx, dept, items, onPick }: { ctx: ICtx; dept: ITrainDept;
       </div>
       <p className={`${styles.muted} ${styles.trLegend}`}>
         <span className={styles.trLgOk}>✔ 제출</span> <span className={styles.trLgOk}>✅ 확인 완료</span> <span className={styles.trLgBad}>✖ 필수 미제출</span> <span>○ 선택 미제출</span>{' '}
-        <span className={styles.trLgWarn}>↩️ 다시 요청</span> <span className={styles.trLgWarn}>✔? 다시 확인 필요</span> <span>➖ 해당 없음</span> <span>– 대상 아님</span>
+        <span className={styles.trLgWarn}>↩️ 다시 요청</span> <span className={styles.trLgWarn}>{RECHECK_ICON} 다시 확인 필요</span> <span>➖ 해당 없음</span> <span>– 대상 아님</span>
         <span>연수 이름을 누르면 그 연수 현황으로 갑니다.</span>
       </p>
     </div>
