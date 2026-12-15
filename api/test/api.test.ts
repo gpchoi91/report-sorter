@@ -25,9 +25,13 @@ import {
   CHANNEL_CONSENT_NOTICE_TEAMS,
   CHANNEL_DECLINED_TEXT,
   CHANNEL_GRAPH_SCOPES,
+  CHANNEL_STOPPED_TEXT,
   GRAPH_SCOPES,
   MsalTokenProvider,
+  SCOPE_DECLINED_TEXT,
   authErrorText,
+  channelAdminText,
+  channelStoppedText,
   isDeclined,
   scopePopupBlockedText
 } from '../../web/auth';
@@ -2112,18 +2116,61 @@ test('채널 권한: 관리자 승인이 필요한 학교는 한 번 알리고 �
     }
   };
   const popups = (calls: { kind: string }[]): number => calls.filter((c) => c.kind === 'popup').length;
-  // 관리자 승인 필요 화면에서 창을 닫음(user_cancelled): 처음엔 다시 해 볼 수 있게 + 관리자 승인 안내, 두 번째부터는 관리자 승인 안내로 멈춤
-  {
-    const { pca, calls } = fakePca({ declineChannel: 'user_cancelled' });
+  // 창을 두 번 닫거나 거절함(실수였을 수 있음): 처음엔 다시 해 볼 수 있게, 두 번째부터는 '관리자가 승인해야'라고 단정하지 않고
+  // 앱을 다시 열기 전까지 멈춘다는 것과 다시 해 보는 방법을 알림(R5U-1)
+  for (const code of ['user_cancelled', 'AADSTS65004']) {
+    const { pca, calls } = fakePca({ declineChannel: code });
     const p = new (MsalTokenProvider as unknown as P)(pca);
     await p.login();
     assert.equal(await tryCh(p), CHANNEL_DECLINED_TEXT);
     assert.match(CHANNEL_DECLINED_TEXT, /관리자 승인 필요/);
-    assert.equal(await tryCh(p), CHANNEL_ADMIN_TEXT);
+    assert.equal(await tryCh(p), CHANNEL_STOPPED_TEXT, code);
+    assert.doesNotMatch(CHANNEL_STOPPED_TEXT, /관리자가 승인해야 합니다/);
+    assert.match(CHANNEL_STOPPED_TEXT, /앱을 닫았다 다시 열기 전까지는/);
+    assert.match(CHANNEL_STOPPED_TEXT, /실수로 닫았다면 앱을 닫았다 다시 연 뒤/);
+    assert.match(CHANNEL_STOPPED_TEXT, /Need admin approval/);
     const n = popups(calls);
-    assert.equal(await tryCh(p), CHANNEL_ADMIN_TEXT);
-    assert.equal(popups(calls), n, '관리자 승인 안내 뒤에는 동의 창을 다시 띄우지 않음');
+    assert.equal(await tryCh(p), CHANNEL_STOPPED_TEXT);
+    assert.equal(popups(calls), n, '두 번 거절한 뒤에는 앱을 다시 열기 전까지 동의 창을 다시 띄우지 않음');
     assert.equal(await p.getToken(), 's', '다른 기능은 그대로');
+  }
+  // 관리자 쪽 위치는 Entra에 보이는 앱 이름(과 있으면 클라이언트 ID)으로, '이 창에서는' 대신 '앱을 다시 열기 전까지는'(R5U-1)
+  for (const t of [channelAdminText('00000000-0000-0000-0000-000000000001'), channelStoppedText('00000000-0000-0000-0000-000000000001')]) {
+    assert.match(t, /앱 등록 › 모든 애플리케이션 › '대진고 편의 기능'/);
+    assert.match(t, /클라이언트 ID 00000000-0000-0000-0000-000000000001/);
+    assert.doesNotMatch(t, /이 앱 ›|이 창에서/);
+  }
+  assert.match(CHANNEL_ADMIN_TEXT, /앱을 닫았다 다시 열기 전까지는/);
+  // 앱 설정의 클라이언트 ID가 있으면 안내 글에 그대로
+  {
+    const { pca } = fakePca({ declineChannel: 'AADSTS65001' });
+    const p = new (MsalTokenProvider as unknown as new (pca: unknown, hint?: string, teams?: boolean, clientId?: string) => MsalTokenProvider)(pca, undefined, false, 'cid-1');
+    await p.login();
+    assert.equal(await tryCh(p), channelAdminText('cid-1'));
+  }
+  // 채널이 아닌 추가 권한(웹 버전 SharePoint 권한 등) 창을 닫음: 없는 [다시 로그인] 단추 대신 '같은 단추를 다시'(R5U-6)
+  for (const code of ['user_cancelled', 'AADSTS65004', 'access_denied']) {
+    const { pca } = fakePca({ declineChannel: code });
+    const sp = ['https://contoso.sharepoint.com/AllSites.FullControl'];
+    // 조용히는 안 됨(동의 없음, fakePca가 consent_required) → 동의 창에서 거절·닫기
+    const pca2 = {
+      ...pca,
+      acquireTokenPopup: async () => {
+        throw Object.assign(new Error(`${code}: declined`), { errorCode: code });
+      }
+    };
+    const p = new (MsalTokenProvider as unknown as P)(pca2);
+    await p.login();
+    let m = '';
+    try {
+      await p.getTokenFor(sp);
+    } catch (e) {
+      m = (e as Error).message;
+      assert.equal((e as { errorCode?: string }).errorCode, code, '오류 코드는 남김');
+    }
+    assert.equal(m, SCOPE_DECLINED_TEXT, code);
+    assert.doesNotMatch(m, /다시 로그인/);
+    assert.match(m, /같은 단추를 다시/);
   }
   // 승인 필요 오류(AADSTS90094): 바로 관리자 승인 안내(권한 이름 그대로), 그 뒤 창 없음
   {

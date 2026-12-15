@@ -65,6 +65,7 @@ import {
   WP_MAX_TOTAL,
   WpTagBook,
   WORD_RETRY_LEFT_TEXT,
+  WORD_RETRY_RELOAD_TEXT,
   markWordRetry,
   needsWordRetry
 } from '../services/weeklyPlan';
@@ -1194,7 +1195,7 @@ function Write(p: {
       if (isChunkLoadError(x))
         return {
           ok: false,
-          text: `${kept}앱이 새 버전으로 바뀌어 Word를 만들지 못했습니다. 앱을 닫았다 다시 열고 이 주 계획 쓰기 화면을 열면 ‘Word만 다시 만들기’ 단추가 다시 나옵니다. 그 단추를 눌러 주세요.`,
+          text: `${kept}${WORD_RETRY_RELOAD_TEXT}`,
           retry: true
         };
       return {
@@ -1298,7 +1299,7 @@ function Write(p: {
     if (saving.current) return;
     const ask = conflict ? conflict.info.overwriteAsk : wpConflictText(undefined, p.myMail).overwriteAsk;
     if (!(await confirm(ask, '내 내용으로 저장'))) return;
-    setBusy('최신 판을 확인하는 중...');
+    setBusy('최신 내용을 확인하는 중...');
     const m0 = monday;
     const d0 = dept.id;
     try {

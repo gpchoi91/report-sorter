@@ -57,13 +57,43 @@ export const CHANNEL_DECLINED_TEXT =
   "Microsoft 권한 확인 창에서 '동의'를 누르지 않아(또는 창이 닫혀) 채널에 올리지 않았습니다. 다른 기능은 그대로 쓸 수 있습니다. 다시 하려면 같은 단추를 누르고 창에서 '동의'(Accept)를 눌러 주세요. " +
   `창에 '동의' 단추 대신 '관리자 승인 필요'(Need admin approval)가 보였다면 선생님이 직접 동의할 수 없는 학교 설정입니다. 관리자에게 이 앱의 위임 권한 ${CHANNEL_PERM_NAMES}에 관리자 동의를 부탁해 주세요.`;
 
+/** 웹 버전이 로그인하는 Entra 앱의 자리(관리자에게 전할 위치, R5U-1). 클라이언트 ID가 있으면 함께 적어 어느 앱인지 헷갈리지 않게 */
+export function entraAppWhere(clientId?: string): string {
+  return `Entra 관리 센터 › 앱 등록 › 모든 애플리케이션 › '대진고 편의 기능'(웹 버전이 로그인하는 앱${clientId ? `, 클라이언트 ID ${clientId}` : ''}. ⚙️ 관리 › 점검·정보의 '🔑 앱 권한' 표에 같은 권한이 보임) › API 사용 권한`;
+}
+
 /**
- * 관리자 승인이 있어야 하는 학교(R4F-8): 승인 필요 오류가 왔거나 두 번째로 거절·창 닫기가 되면 이 글을 보이고,
- * 이 창에서는 동의 창을 다시 띄우지 않는다(같은 단추를 되풀이해도 같은 창이 뜨는 일이 없게). 관리자가 동의하면 조용히 받아진다.
+ * 관리자 승인이 있어야 하는 학교(R4F-8): 창에서 승인 필요 오류(AADSTS65001·90094 등)가 실제로 왔을 때만 이 글을 보이고,
+ * 앱을 다시 열기 전까지는 동의 창을 다시 띄우지 않는다(같은 단추를 되풀이해도 같은 창이 뜨는 일이 없게). 관리자가 동의하면 조용히 받아진다.
  */
-export const CHANNEL_ADMIN_TEXT =
-  `채널 기능에 필요한 권한을 학교 관리자가 승인해야 합니다. 관리자에게 Entra 관리 센터 › 앱 등록 › 이 앱 › API 사용 권한에서 위임 권한 ${CHANNEL_PERM_NAMES}에 '관리자 동의 허용'을 눌러 달라고 부탁해 주세요. ` +
-  '그 전에는 이 창에서 권한 확인 창을 다시 띄우지 않습니다(관리자가 승인한 뒤에는 그대로 됩니다). 다른 기능은 그대로 쓸 수 있습니다.';
+export function channelAdminText(clientId?: string): string {
+  return (
+    `채널 기능에 필요한 권한을 학교 관리자가 승인해야 합니다. 관리자에게 ${entraAppWhere(clientId)}에서 위임 권한 ${CHANNEL_PERM_NAMES}에 '관리자 동의 허용'을 눌러 달라고 부탁해 주세요. ` +
+    '앱을 닫았다 다시 열기 전까지는 같은 단추를 눌러도 권한 확인 창을 다시 띄우지 않습니다(관리자가 승인한 뒤에는 그대로 됩니다). 다른 기능은 그대로 쓸 수 있습니다.'
+  );
+}
+
+/** 클라이언트 ID 없이 쓴 같은 글(시험·안내용) */
+export const CHANNEL_ADMIN_TEXT = channelAdminText();
+
+/**
+ * 채널 권한 창에서 두 번 '동의'를 누르지 않았을 때(거절·창 닫기, R5U-1). 실수로 닫았을 수도 있으니 관리자 승인이 필요하다고 단정하지 않는다.
+ * 같은 창이 되풀이해 뜨지 않게 앱을 다시 열기 전까지는 멈추고, 그 사실과 다시 해 보는 방법(앱 다시 열기)을 함께 알린다.
+ */
+export function channelStoppedText(clientId?: string): string {
+  return (
+    "권한 확인 창에서 '동의'를 두 번 누르지 않아(또는 창이 닫혀) 채널 기능을 멈췄습니다. 앱을 닫았다 다시 열기 전까지는 같은 단추를 눌러도 권한 확인 창이 다시 뜨지 않습니다. " +
+    "실수로 닫았다면 앱을 닫았다 다시 연 뒤 같은 단추를 누르고 창에서 '동의'(Accept)를 눌러 주세요. " +
+    `창에 '동의' 단추 대신 '관리자 승인 필요'(Need admin approval)가 보였다면 관리자에게 ${entraAppWhere(clientId)}에서 위임 권한 ${CHANNEL_PERM_NAMES}에 '관리자 동의 허용'을 부탁해 주세요. 다른 기능은 그대로 쓸 수 있습니다.`
+  );
+}
+
+/** 클라이언트 ID 없이 쓴 같은 글(시험·안내용) */
+export const CHANNEL_STOPPED_TEXT = channelStoppedText();
+
+/** 채널이 아닌 추가 권한(웹 버전 SharePoint 권한 등) 확인 창에서 '동의'를 누르지 않았거나 창을 닫았을 때. 로그인 창이 아니라 [다시 로그인] 단추가 없다(R5U-6) */
+export const SCOPE_DECLINED_TEXT =
+  "Microsoft 권한 확인 창이 닫혀(또는 '동의'를 누르지 않아) 멈췄습니다. 다른 기능은 그대로 쓸 수 있습니다. 같은 단추를 다시 누르고 창에서 '동의'(Accept)를 눌러 주세요. 계속 안 되면 관리자에게 알려 주세요.";
 
 /** 권한 확인 창이 팝업 차단에 막혔을 때(채널 기능 등, 로그인이 아니라 [다시 로그인] 단추가 없음, R4U-2) */
 export function scopePopupBlockedText(inTeams: boolean): string {
@@ -98,7 +128,7 @@ export interface IWebConfig {
 /** 앱 설정 파일(app-config.json)을 읽는다. 없거나 깨졌으면 알기 쉬운 오류(W-49) */
 export async function loadWebConfig(): Promise<IWebConfig> {
   const res = await fetch(`./app-config.json?t=${Date.now()}`);
-  if (!res.ok) throw new Error(`앱 설정 파일(app-config.json)을 찾지 못했습니다(오류 ${res.status}). 잠시 뒤 새로 고쳐 보고, 계속되면 관리자에게 알려 주세요.`);
+  if (!res.ok) throw new Error(`앱 설정 파일(app-config.json)을 찾지 못했습니다(오류 ${res.status}). 잠시 뒤 앱을 닫았다 다시 열어 보고, 계속되면 관리자에게 알려 주세요.`);
   let cfg: Partial<IWebConfig>;
   try {
     cfg = (await res.json()) as Partial<IWebConfig>;
@@ -155,12 +185,15 @@ export class MsalTokenProvider implements ITokenProvider {
   private needLogin = new Set<() => void>();
   /** 추가 권한(채널) 동의 창을 띄우기 직전·끝난 뒤 알릴 곳(화면 위 안내 막대). text가 없으면 막대를 닫음 */
   private consent = new Set<(text: string | undefined) => void>();
-  /** 채널 권한 창에서 거절·창 닫기를 한 횟수(이 창에서) */
+  /** 채널 권한 창에서 거절·창 닫기를 한 횟수(앱을 연 동안) */
   private channelDeclines = 0;
-  /** 관리자 승인이 있어야 채널 권한을 받을 수 있음(이 창에서는 동의 창을 다시 띄우지 않음, R4F-8) */
-  private channelAdminNeeded = false;
+  /**
+   * 채널 권한 창을 더 띄우지 않을 까닭(앱을 다시 열기 전까지, R4F-8·R5U-1).
+   * 'admin': 승인 필요 오류가 실제로 옴, 'declined': 두 번 거절·창 닫기(까닭 모름)
+   */
+  private channelStop: 'admin' | 'declined' | undefined;
 
-  private constructor(private pca: IPublicClientApplication, private loginHint?: string, private inTeams = false) {
+  private constructor(private pca: IPublicClientApplication, private loginHint?: string, private inTeams = false, private clientId?: string) {
     // NAA(특히 모바일 Teams)에서는 Teams가 아는 계정을 loginHint로 찾아야 조용한 로그인이 된다
     this.account =
       (loginHint ? pca.getAccount({ loginHint }) || undefined : undefined) || pca.getActiveAccount() || pca.getAllAccounts()[0] || undefined;
@@ -179,7 +212,7 @@ export class MsalTokenProvider implements ITokenProvider {
     };
     // Teams 안에서는 NAA(중첩 앱 인증)로 Teams가 로그인을 대신 처리한다
     const pca = teams ? await createNestablePublicClientApplication(conf) : await createStandardPublicClientApplication(conf);
-    return new MsalTokenProvider(pca, teams?.user?.loginHint || teams?.user?.userPrincipalName, !!teams);
+    return new MsalTokenProvider(pca, teams?.user?.loginHint || teams?.user?.userPrincipalName, !!teams, cfg.clientId);
   }
 
   public get signedIn(): boolean {
@@ -264,8 +297,8 @@ export class MsalTokenProvider implements ITokenProvider {
       const plain = (text: string, x?: unknown): Error =>
         // 상태 번호는 붙이지 않는다(403이면 화면이 '팀 구성원인지 확인'처럼 엉뚱하게 안내함)
         Object.assign(new Error(text), { plain: true, errorCode: x ? (x as { errorCode?: string }).errorCode : undefined });
-      // 관리자 승인이 있어야 하는 학교라고 이미 알렸으면 창을 다시 띄우지 않는다(되풀이 막기, R4F-8)
-      if (channel && this.channelAdminNeeded) throw plain(CHANNEL_ADMIN_TEXT);
+      // 관리자 승인 안내나 두 번 거절 안내를 이미 했으면 앱을 다시 열기 전까지는 창을 다시 띄우지 않는다(되풀이 막기, R4F-8·R5U-1)
+      if (channel && this.channelStop) throw plain(this.channelStop === 'admin' ? channelAdminText(this.clientId) : channelStoppedText(this.clientId));
       // 채널 권한을 처음 받는 때(관리자 동의가 없는 학교): 영어 동의 창이 무엇인지 화면 위에 미리 알린다(R3U-3)
       if (channel) this.tellConsent(this.inTeams ? CHANNEL_CONSENT_NOTICE_TEAMS : CHANNEL_CONSENT_NOTICE);
       try {
@@ -278,19 +311,22 @@ export class MsalTokenProvider implements ITokenProvider {
         if (channel) this.tellConsent(undefined);
         // 팝업 차단: 로그인이 끊긴 것이 아니라 [다시 로그인] 단추가 없으니 '같은 단추를 다시'로(R4U-2)
         if (isPopupBlocked(x)) throw plain(scopePopupBlockedText(this.inTeams), x);
+        // 승인 필요 오류가 실제로 왔을 때만 '관리자가 승인해야 합니다'(R5U-1)
         if (channel && isConsentError(x)) {
-          this.channelAdminNeeded = true;
-          throw plain(CHANNEL_ADMIN_TEXT, x);
+          this.channelStop = 'admin';
+          throw plain(channelAdminText(this.clientId), x);
         }
         if (channel && isDeclined(x)) {
-          // 처음 한 번은 다시 해 볼 수 있게(실수로 닫았을 수 있음), 두 번째부터는 관리자 승인 안내로 멈춘다
+          // 처음 한 번은 다시 해 볼 수 있게(실수로 닫았을 수 있음). 두 번째부터는 까닭을 단정하지 않고 멈추며, 앱을 다시 열면 된다고 알린다
           this.channelDeclines++;
           if (this.channelDeclines >= 2) {
-            this.channelAdminNeeded = true;
-            throw plain(CHANNEL_ADMIN_TEXT, x);
+            this.channelStop = 'declined';
+            throw plain(channelStoppedText(this.clientId), x);
           }
           throw plain(CHANNEL_DECLINED_TEXT, x);
         }
+        // 채널이 아닌 추가 권한 창을 닫거나 '동의'를 누르지 않음: 로그인 창이 아니라 [다시 로그인] 단추가 없으니 '같은 단추를 다시'로(R5U-6)
+        if (isDeclined(x) && !isConsentError(x)) throw plain(SCOPE_DECLINED_TEXT, x);
         throw authError(x);
       }
     }

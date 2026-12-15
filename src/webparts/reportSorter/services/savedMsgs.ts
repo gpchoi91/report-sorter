@@ -294,8 +294,14 @@ export async function cleanLegacyVersions(graph: Graph): Promise<CleanResult | u
 /** 파일·연결 › 앱 설정 폴더 줄의 단추 이름(체크리스트·도움말이 같은 이름을 쓴다, R3F-16. '판' 대신 SharePoint 메뉴와 같은 '버전', R4U-8) */
 export const USER_VERSIONS_BUTTON = '선생님 설정 파일 지난 버전 지우기';
 
-/** 단추 옆 흐린 설명: 언제 누르는지(R4U-5) */
-export const USER_VERSIONS_WHEN = "선생님 1:1 대화에 '버전 기록 정리를 부탁해 주세요' 안내가 뜨면 한 번 눌러 주세요(파일이 많으면 몇 분 걸릴 수 있음).";
+/**
+ * 단추 옆 흐린 설명: 언제 누르는지(R4U-5). 관리자는 선생님 화면을 보지 못하므로 선생님이 부탁해 오는 말로 적는다.
+ * 선생님 화면(1:1 대화 저장 메시지 아래)의 실제 글은 USER_VERSIONS_TEACHER_ASK(R5U-3)
+ */
+export const USER_VERSIONS_WHEN = `선생님이 ‘${USER_VERSIONS_BUTTON}’를 부탁하면(그 선생님의 1:1 대화 저장 메시지 아래에 그 안내가 뜸) 한 번 눌러 주세요. 파일이 많으면 몇 분 걸릴 수 있습니다.`;
+
+/** 선생님이 지난 버전을 지우지 못했을 때 1:1 대화 저장 메시지 아래에 뜨는 안내의 부탁 부분(관리 안내·체크리스트가 같은 글을 인용, R5U-3) */
+export const USER_VERSIONS_TEACHER_ASK = `관리자에게 ⚙️ 관리 › 파일·연결의 ‘${USER_VERSIONS_BUTTON}’를 부탁해 주세요`;
 
 /**
  * 사용자 설정 파일 지난 버전 확인 문구(R3F-16·R4U-5): 범위(모든 선생님 파일)·되돌릴 수 없음을 말한다.

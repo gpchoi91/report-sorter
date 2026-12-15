@@ -49,6 +49,7 @@ import { IDeptData, cleanDept, deptBadge, deptFile, myDeptSpaces, openableDept }
 import { DeptSpaceView } from './DeptSpaceView';
 import { WeeklyPlanView } from './WeeklyPlanView';
 import { useConfirm, useSaveConfirm } from './Confirm';
+import { ViewBoundary } from './ViewBoundary';
 
 type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'myclass' | 'lookup' | 'schedule' | 'duty' | 'circular' | 'rooms' | 'survey' | 'training' | 'm365' | 'admin';
 
@@ -259,34 +260,6 @@ export const ROLE_KEY = 'reportSorter.role';
 /** 열어 둔 부서 공간(부서 id) */
 export const DEPT_KEY = 'reportSorter.dept';
 
-/** 한 기능 화면에서 예상 못 한 오류가 나도 앱 전체가 하얗게 멈추지 않게 */
-class ViewBoundary extends React.Component<{ onHome?: () => void; children?: React.ReactNode }, { error?: string }> {
-  public state: { error?: string } = {};
-  public static getDerivedStateFromError(e: Error): { error: string } {
-    return { error: (e && e.message) || String(e) };
-  }
-  public render(): React.ReactNode {
-    if (!this.state.error) return this.props.children;
-    return (
-      <div className={styles.emptyCard}>
-        <div className={styles.emptyIcon}>🛠️</div>
-        <h3>화면을 보여 주다 문제가 생겼습니다</h3>
-        <p>잠시 뒤 다시 열어 보시고, 계속되면 오른쪽 위 📮 오류·개선 요청으로 알려 주세요.</p>
-        <p className={styles.muted}>오류 내용: {this.state.error}</p>
-        <div className={styles.emptyBtns}>
-          <button type="button" className={styles.folderBtn} onClick={() => this.setState({ error: undefined })}>
-            🔄 다시 열기
-          </button>
-          {this.props.onHome && (
-            <button type="button" className={styles.folderBtn} onClick={this.props.onHome}>
-              ← 처음 화면
-            </button>
-          )}
-        </div>
-      </div>
-    );
-  }
-}
 
 /**
  * 권한 명단 안내 막대(관리자·담당자·기본 관리자에게만, R1U-12). 파일 권한 맞추기 결과가 나중에 와도 다시 그린다.

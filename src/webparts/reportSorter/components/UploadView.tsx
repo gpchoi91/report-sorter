@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { audit } from '../services/audit';
 import { Checkbox, DefaultButton, Dialog, DialogFooter, DialogType, Dropdown, IComboBoxOption, IDropdownOption, Link, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize, TextField } from '@fluentui/react';
+import { DetailText } from './ViewBoundary';
+import { hasKorean, withDetail } from '../services/errorDetail';
 import styles from './ReportSorter.module.scss';
 import { AppComboBox } from './Combo';
 import { IAppData, IAppConfig, myClasses } from '../services/config';
@@ -1173,7 +1175,10 @@ function ActivityMeta({
       setErr(
         /403|Forbidden|licen/i.test(m)
           ? 'Copilot을 쓸 수 없습니다. Copilot으로 채우기 기능은 부장 선생님만 가능합니다(Microsoft 365 Copilot 라이선스가 있는 계정만 쓸 수 있습니다).'
-          : `Copilot 요청에 실패했습니다.${m && m.charAt(0) !== '{' && m.length < 120 ? ` (${m})` : ''} 잠시 뒤 다시 해 보세요.`
+          : hasKorean(m)
+            ? `Copilot 요청에 실패했습니다. ${m}`
+            : // 영어 원문은 첫 줄에 두지 않고 접은 '관리자용 자세히'로(R5U-12). 서버가 보낸 긴 응답(JSON)은 붙이지 않는다
+              withDetail('Copilot 요청에 실패했습니다. 잠시 뒤 다시 해 보세요.', m.charAt(0) !== '{' ? m : '', 200)
       );
     } finally {
       setAsking(false);
@@ -1267,7 +1272,7 @@ function ActivityMeta({
       {asking && <Spinner size={SpinnerSize.small} label="Copilot에게 묻는 중..." labelPosition="right" />}
       {err && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline onDismiss={() => setErr(undefined)}>
-          {err}
+          <DetailText text={err} />
         </MessageBar>
       )}
       <div className={styles.metaRow}>
