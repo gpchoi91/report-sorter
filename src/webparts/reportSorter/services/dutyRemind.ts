@@ -433,17 +433,23 @@ export function uncheckedReminders(
 
 /**
  * 두 기기에서 거의 같이 바꿔 끼우면(R4F-6) 같은 알림(같은 제목·받는 분·알림 날, 보내기 전)이 둘 남을 수 있다.
- * 바꿔 끼운 뒤 다시 읽어 이번에 건 알림(mine)이 든 겹침 묶음마다 하나만 남기고 나머지 번호를 돌려준다.
- *  - 남길 것: 지우려던 번호(removed)가 아닌 것 가운데 번호가 가장 작은 것. 두 기기가 같은 목록을 읽으면 같은 것을 남긴다
- *    (서로 다른 것을 남겨 둘 다 지우는 일이 없게).
- *  - from(보통 내일) 앞 알림 날은 보지 않는다: 오늘 알림은 흐름이 보내는 중일 수 있어 건드리지 않는다.
+ * 바꿔 끼운 뒤 다시 읽어 이번에 건 알림(mine)이 든 겹침 묶음에서 지울 번호를 돌려준다.
+ *  - 이 기기가 이번에 건 알림(mine)만 지운다: 같은 묶음에 지우려던 것(removed)이 아닌 살아 있는 알림 가운데
+ *    번호가 더 작은 것이 있을 때만(R5C-2). 다른 기기가 건 알림·예전부터 있던 알림은 절대 지우지 않는다.
+ *    두 기기가 서로 다른 목록을 읽어도 각자 자기 것만, 더 작은 번호가 남을 때만 지우므로 알림이 0개가 되지 않는다.
+ *  - 지우려다 못 지운 옛 알림(removed)은 내일 이후(from부터)만 다시 지운다(바꿔 끼우기에서 지우기로 한 것을 마저 지움).
+ *  - today(보통 오늘)를 주면 오늘 알림 날도 본다(R5F-6). 오늘 것은 이 기기가 이번에 건 알림만 위 규칙으로 지우고,
+ *    오늘 알림 날의 옛 알림은 지우려던 것이라도 건드리지 않는다(흐름이 보내는 중일 수 있음).
+ *  - today가 없으면 from(보통 내일) 앞 알림 날은 보지 않는다.
  */
-export function duplicateReminders(items: IRemindItem[], o: { mine: string[]; removed?: string[]; from: string }): string[] {
+export function duplicateReminders(items: IRemindItem[], o: { mine: string[]; removed?: string[]; from: string; today?: string }): string[] {
   const removed = o.removed || [];
+  const start = o.today && o.today < o.from ? o.today : o.from;
   const groups: { [k: string]: IRemindItem[] } = {};
   for (const x of items) {
-    if (x.sent || (x.notifyDate || '').slice(0, 10) < o.from) continue;
-    const k = `${x.title}\n${(x.to || '').toLowerCase()}\n${(x.notifyDate || '').slice(0, 10)}`;
+    const d = (x.notifyDate || '').slice(0, 10);
+    if (x.sent || d < start) continue;
+    const k = `${x.title}\n${(x.to || '').toLowerCase()}\n${d}`;
     (groups[k] = groups[k] || []).push(x);
   }
   const num = (id: string): number => (/^\d+$/.test(id) ? Number(id) : Number.MAX_SAFE_INTEGER);
@@ -452,9 +458,16 @@ export function duplicateReminders(items: IRemindItem[], o: { mine: string[]; re
   for (const k of Object.keys(groups)) {
     const g = groups[k];
     if (g.length < 2 || !g.some((x) => o.mine.indexOf(x.id) >= 0)) continue;
+    // 남길 것: 지우려던 것이 아닌 것 가운데 가장 작은 번호(이번에 건 알림은 removed에 없으므로 늘 하나는 있다)
     const live = g.filter((x) => removed.indexOf(x.id) < 0).sort(order);
-    const keep = (live.length ? live : g.slice().sort(order))[0];
-    g.forEach((x) => x !== keep && out.push(x.id));
+    if (!live.length) continue;
+    const keep = live[0];
+    const later = (keep.notifyDate || '').slice(0, 10) >= o.from;
+    for (const x of g) {
+      if (x === keep) continue;
+      if (o.mine.indexOf(x.id) >= 0) out.push(x.id);
+      else if (later && removed.indexOf(x.id) >= 0) out.push(x.id);
+    }
   }
   return out;
 }
@@ -553,7 +566,7 @@ export class DutyReminders {
    * 더하다 멈추면 옛 알림은 하나도 지우지 않고, 이번에 건 새 알림을 되돌린다(두 번 가지 않게).
    * 던지지 않고 결과를 돌려준다(화면이 상황별로 안내: replaceText).
    */
-  public async replace(adds: IRemindFields[], removeIds: string[], opts: { dedupeFrom?: string } = {}): Promise<IReplaceResult> {
+  public async replace(adds: IRemindFields[], removeIds: string[], opts: { dedupeFrom?: string; dedupeToday?: string } = {}): Promise<IReplaceResult> {
     const out: IReplaceResult = { added: 0, removed: 0, total: adds.length, stopped: false, leftover: 0, failedRemove: 0 };
     const ids: string[] = [];
     for (const f of adds) {
@@ -598,16 +611,18 @@ export class DutyReminders {
         out.why = out.why || friendlyError(e);
       }
     }
-    if (opts.dedupeFrom) await this.dedupe(adds, ids, removeIds, failed, opts.dedupeFrom, out);
+    if (opts.dedupeFrom) await this.dedupe(adds, ids, removeIds, failed, opts.dedupeFrom, out, opts.dedupeToday);
     return out;
   }
 
   /**
    * 바꿔 끼운 뒤 다시 읽어 겹친 알림을 하나로(R4F-6, duplicateReminders). 다른 기기가 같은 때 바꿔 끼웠거나
    * 옛 알림 지우기가 실패했을 때 두 번 가지 않게. 읽거나 지우지 못하면 그대로 둔다(결과는 바꿔 끼우기 결과대로).
+   * today를 주면 오늘 알림 날도 다시 읽어, 이 기기가 이번에 건 오늘 알림만 겹치면 지운다(R5F-6).
    */
-  private async dedupe(adds: IRemindFields[], mine: string[], removeIds: string[], failed: string[], from: string, out: IReplaceResult): Promise<void> {
-    const days = adds.map((f) => dayPart(f.NotifyDate)).filter((d, i, a) => d >= from && a.indexOf(d) === i);
+  private async dedupe(adds: IRemindFields[], mine: string[], removeIds: string[], failed: string[], from: string, out: IReplaceResult, today?: string): Promise<void> {
+    const start = today && today < from ? today : from;
+    const days = adds.map((f) => dayPart(f.NotifyDate)).filter((d, i, a) => d >= start && a.indexOf(d) === i);
     if (!days.length || !mine.some((x) => !!x)) return;
     let items: IRemindItem[];
     try {
@@ -615,7 +630,7 @@ export class DutyReminders {
     } catch {
       return;
     }
-    for (const id of duplicateReminders(items, { mine, removed: removeIds, from })) {
+    for (const id of duplicateReminders(items, { mine, removed: removeIds, from, today })) {
       try {
         await this.remove(id);
       } catch (e) {

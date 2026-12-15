@@ -6,7 +6,7 @@ import { IAppData } from '../services/config';
 import { audit } from '../services/audit';
 import { currentSchoolYear } from '../services/classify';
 import { IN_KINDS, loadEnrollTodoRows, parseId } from '../services/enrollment';
-import { IPrimaryPassword, LEGACY_PW_NOTE, convertLegacyPrimaryPassword, legacyPwFailText, loadPrimaryPasswordInfo, savePrimaryPassword } from '../services/primaryPassword';
+import { IPrimaryPassword, convertLegacyPrimaryPassword, legacyPwFailText, loadPrimaryPasswordInfo, savePrimaryPassword } from '../services/primaryPassword';
 import { IEnrollMark, IEnrollMarks, ignoredAliases, loadEnrollMarks, setBlockedManual, setEnrollMark, updateBlockedSeen } from '../services/enrollMarks';
 import { useConfirm } from './Confirm';
 import { readJson } from '../services/store';
@@ -59,7 +59,7 @@ import {
   studentPrefixNote,
   studentSku
 } from '../services/enrollAccounts';
-import { ConfirmRun, GroupMulti, IPwSavedBar, PasswordDialog, ScriptBox, Upn, pwBarClass, pwSavedBar } from './M365Parts';
+import { ConfirmRun, GroupMulti, IPwSavedBar, PasswordDialog, ScriptBox, Upn, legacyPwBar, pwBarClass, pwSavedBar } from './M365Parts';
 import { MailRunBox, runnerUsable, useRunnerConfig } from './MailRun';
 import { MailAfterCreate } from './M365MailAfter';
 import { IMailOp, groupAllowed, isRunnerGroup } from '../services/exoRunner';
@@ -70,6 +70,9 @@ import { clubSaveCountText, clubSaveCounts, clubSaveText, clubSaveTone, editClub
 import { clubRosterOf } from '../services/clubRoster';
 
 type Prefill = Omit<IChangePreset, 'n'>;
+
+/** 학적변동 엑셀을 읽지 못해 목록이 빈 때(초록 '다 됨'이 아니라 정보 막대로, 단추 이름은 위 막대와 같게, R5U-10) */
+export const EMPTY_AFTER_READ_ERR = "학적변동 목록을 읽지 못해 보일 기록이 없습니다. 위 '다시 시도'를 눌러 주세요.";
 
 interface IProps extends ITabProps {
   graph: Graph;
@@ -118,11 +121,14 @@ export function EnrollTab(p: IProps): React.ReactElement {
   const year = currentSchoolYear();
   const [rows, setRows] = React.useState<IEaRow[] | undefined>();
   const [rowsErr, setRowsErr] = React.useState<string | undefined>();
+  /** 학적변동 엑셀 읽기 자체가 실패함(연결 안 됨·시트 없음과 구별) */
+  const [rowsFailed, setRowsFailed] = React.useState(false);
   const [readN, setReadN] = React.useState(0);
   const [prevErr, setPrevErr] = React.useState<string | undefined>();
   React.useEffect(() => {
     let live = true;
     setRowsErr(undefined);
+    setRowsFailed(false);
     setPrevErr(undefined);
     if (!p.enrollLink) {
       setRows([]);
@@ -140,6 +146,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
       .catch((e) => {
         if (!live) return;
         setRows([]);
+        setRowsFailed(true);
         setRowsErr(`학적변동 엑셀을 읽지 못했습니다. ${friendlyError(e)}`);
       });
     return () => {
@@ -216,7 +223,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
     let live = true;
     const ids = rows ? classGroupsToCheck(rows, data.groups) : [];
     // 계정 목록이 바뀌었으면(만들기·바꾸기 뒤) 읽는 동안 회원 확인을 건너뛴다(옛 회원 목록 때문에 방금 넣은 학생이 '반 그룹 넣기'로 깜빡이지 않게).
-    // '다시 확인'일 때는 앞 값을 둔 채 읽는다(안내가 닫혔다 열리지 않게)
+    // '다시 시도'일 때는 앞 값을 둔 채 읽는다(안내가 닫혔다 열리지 않게)
     if (usersRef.current !== data.users) {
       usersRef.current = data.users;
       setMembers({});
@@ -432,13 +439,13 @@ export function EnrollTab(p: IProps): React.ReactElement {
           if (!live) return;
           setPwInfo(v);
           setPwLoaded(true);
-          // 예전 모양(글자 그대로) 파일: 관리자·담당자가 열면 가린 모양으로 바꾸고 예전 판 기록을 지운다(폴더 잠김 확인 뒤)
+          // 예전 모양(글자 그대로) 파일: 관리자·담당자가 열면 가린 모양으로 바꾸고 예전 버전 기록을 지운다(폴더 잠김 확인 뒤)
           if (v && v.legacy && data.canWrite && !data.test)
             convertLegacyPrimaryPassword(graph, app.settingsLoc, v, p.allowed, app.me.mail || app.me.userPrincipalName || '')
               .then((r) => {
                 if (!live) return;
                 setPwInfo({ ...v, legacy: undefined });
-                setPwBar(r && r.converted ? pwSavedBar('대표 비밀번호 파일을 새 모양으로 다시 저장했습니다.', r) : { level: 'ok', text: LEGACY_PW_NOTE });
+                setPwBar(legacyPwBar(r));
                 audit('m365', '학생 대표 비밀번호 예전 모양 고침', 1);
               })
               .catch((e) => live && setPwBar({ level: 'err', text: legacyPwFailText(e) }));
@@ -857,7 +864,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
         </MessageBar>
       )}
       {memberErr.length > 0 && (
-        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }} actions={<DefaultButton text="다시 확인" disabled={anyBusy || memberBusy} onClick={() => setMemberN((n) => n + 1)} />}>
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }} actions={<DefaultButton text="다시 시도" disabled={anyBusy || memberBusy} onClick={() => setMemberN((n) => n + 1)} />}>
           반 그룹({memberErr.join(', ')})의 회원을 읽지 못했습니다. 그래서 전입생이 반 그룹에 들어갔는지 알 수 없고, &apos;👥 반 그룹 넣기&apos; 할 일이 빠져 보일 수 있습니다.
         </MessageBar>
       )}
@@ -876,8 +883,9 @@ export function EnrollTab(p: IProps): React.ReactElement {
       </div>
       {doneN > 0 && <Checkbox styles={{ root: { margin: '2px 0 8px' } }} label={`처리한 것도 보기 (${doneN})`} checked={showDone} onChange={(_, c) => setShowDone(!!c)} />}
       {!list.length ? (
-        <MessageBar messageBarType={MessageBarType.success} isMultiline>
-          {rowsErr ? '보일 학적변동 기록이 없습니다.' : '올해 학적변동 기록이 아직 없습니다. 학적변동 기능에 기록되면 여기에 뜹니다.'}
+        // 목록을 읽지 못해 빈 것이면 초록 '다 됨'처럼 보이지 않게(R5U-10)
+        <MessageBar messageBarType={rowsErr ? MessageBarType.info : MessageBarType.success} isMultiline>
+          {rowsFailed ? EMPTY_AFTER_READ_ERR : rowsErr ? '보일 학적변동 기록이 없습니다.' : '올해 학적변동 기록이 아직 없습니다. 학적변동 기능에 기록되면 여기에 뜹니다.'}
         </MessageBar>
       ) : !shown.length ? (
         memberBusy ? (

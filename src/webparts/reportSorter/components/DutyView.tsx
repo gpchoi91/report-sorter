@@ -384,8 +384,9 @@ export function DutyView(props: IProps): React.ReactElement {
       removes.push(...r.remove);
     }
     if (!adds.length && !removes.length) return none;
-    // 바꿔 끼운 뒤 내일 이후 알림을 다시 읽어 다른 기기가 같은 때 건 같은 알림을 하나로(R4F-6). 오늘 알림은 건드리지 않음
-    const done = await reminders.replace(adds, removes, { dedupeFrom: addDays(today, 1) });
+    // 바꿔 끼운 뒤 다시 읽어 다른 기기가 같은 때 건 같은 알림을 하나로(R4F-6). 이 기기가 이번에 건 알림만 지운다(R5C-2).
+    // 오늘 알림 날은 이번에 건 오늘 알림이 겹칠 때만 그것을 지우고, 예전부터 있던 오늘 알림은 건드리지 않는다(R5F-6)
+    const done = await reminders.replace(adds, removes, { dedupeFrom: addDays(today, 1), dedupeToday: today });
     const t = replaceText(done, '안내 보내기 탭에서 다시 예약해 주세요.');
     return { n: done.stopped ? 0 : done.added, missing, level: t.level, text: t.text };
   };
@@ -2722,8 +2723,9 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
       const stale = staleOf(existing, dates, plan);
       // 확인 창에 보인 것 가운데 아직 보내기 전인 것만 지운다(그사이 보냈거나 새로 생긴 것은 건드리지 않음)
       const dropNow = uncheckedOf(existing, dates, stale.ids, plan).filter((x) => dropIds.indexOf(x.id) >= 0);
-      // 바꿔 끼운 뒤 내일 이후 알림을 다시 읽어 다른 기기가 같은 때 건 같은 알림을 하나로(R4F-6). 오늘 알림은 건드리지 않음
-      const r = await ctx.reminders.replace(adds, stale.ids.concat(dropNow.map((x) => x.id)), { dedupeFrom: addDays(ctx.today, 1) });
+      // 바꿔 끼운 뒤 다시 읽어 다른 기기가 같은 때 건 같은 알림을 하나로(R4F-6). 이 기기가 이번에 건 알림만 지운다(R5C-2).
+      // 오늘 알림 날은 이번에 건 오늘 알림이 겹칠 때만 그것을 지우고, 예전부터 있던 오늘 알림은 건드리지 않는다(R5F-6)
+      const r = await ctx.reminders.replace(adds, stale.ids.concat(dropNow.map((x) => x.id)), { dedupeFrom: addDays(ctx.today, 1), dedupeToday: ctx.today });
       const t = replaceText(r, "다시 '예약하기'를 눌러 주세요.");
       // 새 알림이 하나라도 남았으면(다 됐거나 일부만) 고른 '며칠 전'·사본 설정도 저장한다(R1U-2)
       if (plan.items.length && !(r.stopped && !r.leftover)) {

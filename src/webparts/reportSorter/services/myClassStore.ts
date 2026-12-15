@@ -281,7 +281,7 @@ export async function saveDetail(
 ): Promise<IDriveItem> {
   const buf = await detailBook(students, counsels, keep);
   if (base && base.id) {
-    if (!base.eTag) throw new Error('학생 정보 파일의 판 정보를 받지 못해 덮어쓰지 않았습니다. 다시 해 주세요.');
+    if (!base.eTag) throw new Error('학생 정보 파일의 버전 정보(eTag)를 받지 못해 덮어쓰지 않았습니다. 다시 해 주세요.');
     try {
       return await graph.call<IDriveItem>('PUT', `/drives/${loc.driveId}/items/${base.id}/content`, buf, base.eTag ? { 'If-Match': base.eTag } : undefined);
     } catch (e) {
@@ -901,7 +901,7 @@ export async function mergeDetails(o: {
 /** 파일 하나 쓰기: 읽은 판(eTag)일 때만 덮어쓰고, 없던 파일은 새로 만든다(그사이 생겼으면 덮지 않음) */
 async function writeGuarded(graph: Graph, loc: IStoreLocation, rel: string, label: string, base: IDriveItem | undefined, buf: ArrayBuffer): Promise<void> {
   if (base) {
-    if (!base.eTag) throw new Error(`${label} 파일의 판 정보를 받지 못해 덮어쓰지 않았습니다. 다시 해 주세요.`);
+    if (!base.eTag) throw new Error(`${label} 파일의 버전 정보(eTag)를 받지 못해 덮어쓰지 않았습니다. 다시 해 주세요.`);
     try {
       await graph.call<IDriveItem>('PUT', `/drives/${loc.driveId}/items/${base.id}/content`, buf, { 'If-Match': base.eTag });
     } catch (e) {

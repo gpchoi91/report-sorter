@@ -50,6 +50,8 @@ export interface IItemRights {
   kept?: string[];
   /** kept 중 사람이 아닌 것(그룹·공유 링크) 수: 여러 분이 열 수 있음(R3C-2) */
   keptGroups?: number;
+  /** kept 중 사람(메일): 관리자 안내에 누가 남았는지 보이려고(R5F-4) */
+  keptPeople?: string[];
   /** 앞으로 앱이 맡을 사람 id(파일 권한 기록에 남김) */
   grants?: number[];
   /**
@@ -350,6 +352,7 @@ export async function syncItemRights(
     if (!mine) {
       out.kept!.push(labelOf(r));
       if (!isPerson) out.keptGroups = (out.keptGroups || 0) + 1;
+      else (out.keptPeople = out.keptPeople || []).push(labelOf(r));
       continue;
     }
     await d.sp(c.siteUrl, 'DELETE', `${item}/roleassignments/getbyprincipalid(${r.PrincipalId})`);
@@ -395,6 +398,8 @@ export interface IClassLockResult {
   held?: string[];
   /** 그분들이 남은 파일 수 */
   heldFiles?: number;
+  /** 앱이 넣지 않아(기록 없이 손으로 공유) 그대로 둔 사람(메일, 겹침 없이, R5F-4) */
+  keptPeople?: string[];
   /** 권한을 맞춘 학년도(R2F-5) */
   years?: number[];
   /** 담임 명단을 쓸 수 없어 건드리지 않은 학년도(R2C-3) */
@@ -448,14 +453,27 @@ const lockWhy = (e: unknown): string => {
 
 const addUniq = (a: string[] | undefined, b: string[]): string[] => Array.from(new Set((a || []).concat(b)));
 
-/** 기록을 한 번 읽어 파일마다 넘기고, 바뀐 것만 모았다가 끝에 한 번 쓴다 */
+/** 안내에 보일 메일 목록: 앞 5명 + '외 N명'(막대가 화면을 덮지 않게, R5U-8) */
+export function shortList(list: string[], max: number = 5): string {
+  return list.slice(0, max).join(', ') + (list.length > max ? ` 외 ${list.length - max}명` : '');
+}
+
+/**
+ * 기록을 한 번 읽어 파일마다 넘기고, 바뀐 것만 모았다가 끝에 한 번 쓴다.
+ * unrecordedManual: 기록은 읽었는데 이 파일 줄이 없으면(기록 파일이 아예 없던 첫 잠금 포함) 그 파일의 사람은
+ * 앱이 넣은 분이 아닌 것으로 본다(빼지 않고 '그대로 둔 분'으로 알림, R5F-4). 학생 정보 파일은 앞 버전이 잠근 적이 없어
+ * 기록 없이 이미 잠겨 있으면 손으로 공유한 것(부담임·상담 교사 등)이기 때문이다. 연수증 파일은 앞 버전이 잠갔으므로 쓰지 않음
+ */
 class GrantBook {
   /** 읽은 기록(undefined = 읽지 못함) */
   private map: IGrantMap | undefined;
   private hold: string[] = [];
   private loaded = false;
   public changes: IGrantMap = {};
-  constructor(private marks?: IGrantStore) {}
+  constructor(
+    private marks?: IGrantStore,
+    private unrecordedManual: boolean = false
+  ) {}
   private suspect: IGrantMap = {};
   public async of(ids: { listId: string; listItemId: string }): Promise<number[] | 'unreadable' | IHeldGrant | undefined> {
     if (!this.marks) return undefined;
@@ -473,7 +491,8 @@ class GrantBook {
     if (!this.map) return 'unreadable';
     const k = grantKey(ids);
     if (this.hold.indexOf(k) >= 0) return { hold: (this.suspect[k] || []).slice() };
-    return this.map[k];
+    const v = this.map[k];
+    return v === undefined && this.unrecordedManual ? [] : v;
   }
   public note(ids: { listId: string; listItemId: string }, r: IItemRights): void {
     if (!this.marks || !r.grants) return;
@@ -491,7 +510,8 @@ class GrantBook {
  * '우리 반/{학년도}/학생 정보' 폴더의 반 파일마다 사이트 소유자 그룹 + 관리자 + 그 반 담임만 편집하게 맞춘다(R1C-7).
  * 폴더 자체는 잠그지 않는다(담임이 처음 저장할 때 새 파일을 만들 수 있게). 새로 생긴 파일은 다음에 관리자가 화면을 열 때 잠긴다.
  * viewers(grade, cls): 그 반 담임 메일(undefined면 그 반 파일은 건드리지 않음)
- * marks: 앱이 넣은 권한 기록(없으면 앞 버전처럼 사람은 앱이 넣은 것으로 봄. 그룹·링크는 늘 둠)
+ * marks: 앱이 넣은 권한 기록(없으면 앞 버전처럼 사람은 앱이 넣은 것으로 봄. 그룹·링크는 늘 둠).
+ *  기록에 이 파일 줄이 없으면(기록 파일이 없던 첫 잠금 포함) 이미 잠긴 파일의 사람은 손으로 공유한 분으로 보고 빼지 않는다(R5F-4)
  */
 export async function lockClassFiles(
   d: ICenterFolderDeps,
@@ -507,7 +527,7 @@ export async function lockClassFiles(
   const adm = admins.map(lower).filter((x) => /@/.test(x));
   if (!adm.length) return { ...out, error: CLASS_LOCK_FAIL('관리자 메일을 찾지 못해 권한을 맞추지 않았습니다.') };
   if (!loc.folderId) return { ...out, error: CLASS_LOCK_FAIL('앱 설정 폴더를 찾지 못했습니다.') };
-  const book = new GrantBook(marks);
+  const book = new GrantBook(marks, true);
   const rel = `${MYCLASS_DIR}/${yearDir(year)}/${DETAIL_DIR}`;
   try {
     let folderId: string;
@@ -540,6 +560,7 @@ export async function lockClassFiles(
       book.note(ids, r);
       if (r.kept && r.kept.length) out.foreign = (out.foreign || 0) + 1;
       if (r.keptGroups) out.foreignGroups = (out.foreignGroups || 0) + 1;
+      if (r.keptPeople && r.keptPeople.length) out.keptPeople = addUniq(out.keptPeople, r.keptPeople);
       if (r.held && r.held.length) {
         out.heldFiles = (out.heldFiles || 0) + 1;
         out.held = addUniq(out.held, r.held);
@@ -617,6 +638,7 @@ export async function lockAllClassFiles(
     out.unknown.push(...r.unknown);
     if (r.foreign) out.foreign = (out.foreign || 0) + r.foreign;
     if (r.foreignGroups) out.foreignGroups = (out.foreignGroups || 0) + r.foreignGroups;
+    if (r.keptPeople && r.keptPeople.length) out.keptPeople = addUniq(out.keptPeople, r.keptPeople);
     if (r.held && r.held.length) {
       out.held = addUniq(out.held, r.held);
       out.heldFiles = (out.heldFiles || 0) + (r.heldFiles || 0);
@@ -644,11 +666,11 @@ export function classLockNote(r: IClassLockResult): { ok: boolean; text: string 
   if (r.unknown.length) parts.push(`반을 알 수 없는 파일 ${r.unknown.length}개는 관리자만 보게 맞췄습니다.`);
   if (r.held && r.held.length)
     parts.push(
-      `파일 권한 기록을 마지막으로 고친 분을 확인하지 못해, 이번에는 학생 정보 파일 ${r.heldFiles || r.held.length}개에서 아무도 빼지 않았습니다. 앱이 전에 넣었을 수 있는 분(${r.held.join(', ')})이 아직 열 수 있습니다. 이 화면을 한 번 더 열면 지금 담임·관리자가 아닌 분은 빠집니다. 일부러 넣은 분이면 빠진 뒤 SharePoint의 '액세스 관리'에서 다시 넣어 주세요.`
+      `파일 권한 기록을 마지막으로 고친 분을 확인하지 못해, 이번에는 학생 정보 파일 ${r.heldFiles || r.held.length}개에서 아무도 빼지 않았습니다. 앱이 전에 넣었을 수 있는 분(${shortList(r.held)})이 아직 열 수 있습니다. 이 화면을 한 번 더 열면 지금 담임·관리자가 아닌 분은 빠집니다. 일부러 넣은 분이면 빠진 뒤 SharePoint의 '액세스 관리'에서 다시 넣어 주세요.`
     );
   if (r.foreign)
     parts.push(
-      `학생 정보 파일 ${r.foreign}개에 앱이 넣지 않은 ${r.foreignGroups ? '공유 링크·그룹·사람' : '사람'}이 있어 그대로 두었습니다(그분들은 계속 열 수 있음). 필요 없으면 SharePoint의 '액세스 관리'에서 빼 주세요.`
+      `학생 정보 파일 ${r.foreign}개에 앱이 넣지 않은 ${r.foreignGroups ? '공유 링크·그룹·사람' : '사람'}${r.keptPeople && r.keptPeople.length ? `(${shortList(r.keptPeople)})` : ''}이 있어 그대로 두었습니다(그분들은 계속 열 수 있음). 손으로 공유한 부담임·상담 선생님 등은 앱이 빼지 않습니다. 필요 없으면 SharePoint의 '액세스 관리'에서 빼 주세요.`
     );
   if (!parts.length) return undefined;
   // 공유 링크·그룹이 남아 여러 분이 열 수 있으면 '정상'으로 보이지 않게(R3C-2). 사이트 소유자가 손으로 넣은 사람만 남았으면 안내만
@@ -715,5 +737,5 @@ export async function syncCertFiles(d: ICenterFolderDeps, driveId: string, folde
 /** 연수증 파일에 앱이 넣었을 수 있는 분이 보류로 남았을 때 관리자 안내(R4C-2). 없으면 undefined */
 export function certHeldNote(r: Pick<ICertSyncResult, 'held'> | undefined): string | undefined {
   if (!r || !r.held || !r.held.length) return undefined;
-  return `파일 권한 기록을 마지막으로 고친 분을 확인하지 못해, 이번에는 이 연수의 연수증 파일에서 아무도 빼지 않았습니다. 앱이 전에 넣었을 수 있는 분(${r.held.join(', ')})이 아직 열 수 있습니다. 이 연수를 한 번 더 열면 지금 담당자·관리자·올린 분이 아닌 분은 빠집니다.`;
+  return `파일 권한 기록을 마지막으로 고친 분을 확인하지 못해, 이번에는 이 연수의 연수증 파일에서 아무도 빼지 않았습니다. 앱이 전에 넣었을 수 있는 분(${shortList(r.held)})이 아직 열 수 있습니다. 이 연수를 한 번 더 열면 지금 담당자·관리자·올린 분이 아닌 분은 빠집니다.`;
 }

@@ -1,4 +1,4 @@
-import { DutyReminders, IRemindFields, IRemindItem, alreadySent, firstNotifyDay, planReminders, reconcileReminders, remindTitle, replaceText, staleReminders } from './dutyRemind';
+import { DutyReminders, IRemindFields, IRemindItem, alreadySent, duplicateReminders, firstNotifyDay, planReminders, reconcileReminders, remindTitle, replaceText, staleReminders } from './dutyRemind';
 import { DUTY_KINDS, copyHtml, dutyWhen, noticeHtml } from './duty';
 import { Graph } from './graph';
 import { IAppConfig } from './config';
@@ -495,7 +495,8 @@ describe('5회차: 나눈 칸의 뺀 선생님 알림(R4C-6)·문의 줄(R4F-6)�
     const item = (id: string, notify: string, extra: Partial<IRemindItem> = {}): IRemindItem => ({ ...old(T('지도 1', 1, D), 'a@x', notify), id, ...extra });
     // 두 기기가 같은 때 건 새 알림 12·15 → 12만 남김(두 기기가 같은 답)
     expect(m.duplicateReminders([item('12', N), item('15', N)], { mine: ['15'], from: '2026-12-15' })).toEqual(['15']);
-    expect(m.duplicateReminders([item('12', N), item('15', N)], { mine: ['12'], from: '2026-12-15' })).toEqual(['15']);
+    // 다른 기기가 건 15는 이 기기(12)가 지우지 않는다(R5C-2: 자기 것만 지움, 15를 건 기기가 스스로 지움)
+    expect(m.duplicateReminders([item('12', N), item('15', N)], { mine: ['12'], from: '2026-12-15' })).toEqual([]);
     // 지우지 못한 옛 알림 3과 새 알림 20: 옛 알림을 지운다
     expect(m.duplicateReminders([item('3', N), item('20', N)], { mine: ['20'], removed: ['3'], from: '2026-12-15' })).toEqual(['3']);
     // 이번에 건 것이 없는 묶음·오늘 알림·보낸 알림·받는 분이 다른 알림은 건드리지 않는다
@@ -565,5 +566,145 @@ describe('5회차: 나눈 칸의 뺀 선생님 알림(R4C-6)·문의 줄(R4F-6)�
     expect(m.REMIND_NOTICE_SAVED).toContain("'예약하기'를 한 번 더");
     expect(m.REMIND_NOTICE_SAVED).toContain('오늘 갈 알림은 그대로');
     expect(m.REMIND_NOTICE_SAVED).not.toContain('취소하고');
+  });
+});
+
+describe('6회차: 두 기기 겹침 정리는 자기 것만(R5C-2)·오늘 알림 겹침(R5F-6)', () => {
+  // 5회차 블록과 같은 모양의 알림(제목·받는 분·알림 날)
+  const D = '2026-12-21';
+  const TODAY = '2026-12-15';
+  const TOMORROW = '2026-12-16';
+  const title = T('지도 1', 1, D);
+  const item = (id: string, notify: string, extra: Partial<IRemindItem> = {}): IRemindItem => ({ ...old(title, 'a@x', notify), id, ...extra });
+
+  it('리뷰의 교차 순서: A가 a1을 더하고 o를 지움, B는 o·a1을 지울 목록에 넣고 b1을 더함 → 둘 다 끝나도 1개 남는다', () => {
+    const N = '2026-12-18';
+    // A의 dedupe가 {a1(5), b1(6)}을 읽음: A는 자기 것 a1만 볼 수 있고, a1보다 작은 살아 있는 것이 없어 아무것도 지우지 않는다
+    expect(duplicateReminders([item('5', N), item('6', N)], { mine: ['5'], removed: ['1'], from: TOMORROW })).toEqual([]);
+    // 예전 규칙은 여기서 b1(6)을 지웠고, 이어 B가 a1을 지워 0개가 되었다. 이제 B가 a1을 지워도 b1이 남는다
+    // B의 dedupe가 {b1(6)}만 읽음(a1은 B가 이미 지움): 묶음이 아니어서 그대로
+    expect(duplicateReminders([item('6', N)], { mine: ['6'], removed: ['1', '5'], from: TOMORROW })).toEqual([]);
+    // B가 a1을 지우기 전에 읽었어도 a1은 B의 removed라 '남길 것'이 아니다: B는 자기 것 b1을 남기고, 지우려던 a1만 마저 지운다
+    expect(duplicateReminders([item('5', N), item('6', N)], { mine: ['6'], removed: ['1', '5'], from: TOMORROW })).toEqual(['5']);
+  });
+
+  /**
+   * 두 기기(A·B)가 같은 알림을 바꿔 끼우는 모든 순서를 돌려 본다.
+   * 한 기기의 단계: 읽기 → 새 알림 더하기 → 읽은 같은 알림 지우기 → 다시 읽기 → 겹침 정리(duplicateReminders 결과 지우기).
+   * 어떤 순서에서도 보내기 전 알림이 최소 1개 남아야 한다.
+   */
+  const simulate = (notify: string, startWith: number): { min: number; max: number; runs: number } => {
+    const steps = ['read', 'add', 'del', 'reread', 'dedupe'];
+    const orders: string[][] = [];
+    const walk = (a: number, b: number, acc: string[]): void => {
+      if (a === steps.length && b === steps.length) {
+        orders.push(acc);
+        return;
+      }
+      if (a < steps.length) walk(a + 1, b, acc.concat('A'));
+      if (b < steps.length) walk(a, b + 1, acc.concat('B'));
+    };
+    walk(0, 0, []);
+    let min = Infinity;
+    let max = 0;
+    for (const order of orders) {
+      const rows: { [id: string]: IRemindItem } = {};
+      let next = 1;
+      for (let i = 0; i < startWith; i++) {
+        const id = String(next++);
+        rows[id] = item(id, notify);
+      }
+      const st: { [d: string]: { i: number; seen: string[]; mine: string[]; again: IRemindItem[] } } = {
+        A: { i: 0, seen: [], mine: [], again: [] },
+        B: { i: 0, seen: [], mine: [], again: [] }
+      };
+      const snapshot = (): IRemindItem[] => Object.keys(rows).map((id) => rows[id]);
+      for (const who of order) {
+        const s = st[who];
+        const step = steps[s.i++];
+        if (step === 'read') s.seen = snapshot().map((x) => x.id);
+        else if (step === 'add') {
+          const id = String(next++);
+          rows[id] = item(id, notify);
+          s.mine.push(id);
+        } else if (step === 'del') s.seen.forEach((id) => delete rows[id]);
+        else if (step === 'reread') s.again = snapshot();
+        else duplicateReminders(s.again, { mine: s.mine, removed: s.seen, from: TOMORROW, today: TODAY }).forEach((id) => delete rows[id]);
+      }
+      const left = Object.keys(rows).length;
+      min = Math.min(min, left);
+      max = Math.max(max, left);
+    }
+    return { min, max, runs: orders.length };
+  };
+
+  it('두 기기가 어떤 순서로 바꿔 끼워도 알림이 0개가 되지 않는다(내일 이후 알림 날)', () => {
+    for (const startWith of [0, 1, 2]) {
+      const r = simulate('2026-12-18', startWith);
+      expect(r.runs).toBe(252);
+      expect(r.min).toBeGreaterThanOrEqual(1);
+      // 정리 뒤에는 늘 하나만 남는다(두 번 가지 않음)
+      expect(r.max).toBe(1);
+    }
+  });
+
+  it('두 기기가 어떤 순서로 오늘 알림을 바꿔 끼워도 0개가 되지 않고, 겹치면 하나만 남는다(R5F-6)', () => {
+    for (const startWith of [0, 1]) {
+      const r = simulate(TODAY, startWith);
+      expect(r.min).toBeGreaterThanOrEqual(1);
+      expect(r.max).toBe(1);
+    }
+  });
+
+  it('오늘 알림: 이번에 건 것만 지우고, 예전부터 있던 오늘 알림은 지우려던 것이어도 지우지 않는다(R5F-6)', () => {
+    // 다른 기기가 먼저 건 오늘 알림 7과 이 기기가 건 9 → 9만 지운다
+    expect(duplicateReminders([item('7', TODAY), item('9', TODAY)], { mine: ['9'], from: TOMORROW, today: TODAY })).toEqual(['9']);
+    // 이 기기가 건 것이 더 작은 번호면 지우지 않는다(다른 기기가 자기 것을 지움)
+    expect(duplicateReminders([item('7', TODAY), item('9', TODAY)], { mine: ['7'], from: TOMORROW, today: TODAY })).toEqual([]);
+    // 지우려다 못 지운 옛 오늘 알림 3은 오늘 것이라 다시 지우지 않는다(내일 이후라면 지움)
+    expect(duplicateReminders([item('3', TODAY), item('9', TODAY)], { mine: ['9'], removed: ['3'], from: TOMORROW, today: TODAY })).toEqual([]);
+    expect(duplicateReminders([item('3', '2026-12-18'), item('9', '2026-12-18')], { mine: ['9'], removed: ['3'], from: TOMORROW, today: TODAY })).toEqual(['3']);
+    // 이미 보낸 오늘 알림은 겹침으로 보지 않는다
+    expect(duplicateReminders([item('7', TODAY, { sent: true }), item('9', TODAY)], { mine: ['9'], from: TOMORROW, today: TODAY })).toEqual([]);
+    // today를 주지 않으면 오늘 알림은 보지 않는다(예전과 같음)
+    expect(duplicateReminders([item('7', TODAY), item('9', TODAY)], { mine: ['9'], from: TOMORROW })).toEqual([]);
+  });
+
+  it('replace(dedupeToday): 두 기기가 같은 날 당번을 바꿔 저장해도 오늘 알림은 하나만 남고, 다른 기기 것·옛 것은 지우지 않는다', async () => {
+    const rows: { [id: string]: { Title: string; NotifyDate: string; ToEmail: string; Sent: boolean; Message: string } } = {
+      '7': { Title: title, NotifyDate: TODAY, ToEmail: 'a@x', Sent: false, Message: 'new' } // 다른 기기가 막 건 오늘 알림
+    };
+    let next = 10;
+    const log: string[] = [];
+    const g = {
+      call: async (method: string, path: string, body?: { fields: { Title: string; NotifyDate: string; ToEmail: string; Message: string } }) => {
+        if (method === 'POST') {
+          const id = String(next++);
+          rows[id] = { ...body!.fields, Sent: false };
+          log.push(`add ${id}`);
+          return { id };
+        }
+        if (method === 'DELETE') {
+          const id = path.split('/').pop()!;
+          if (!rows[id]) throw Object.assign(new Error('HTTP 404'), { status: 404 });
+          delete rows[id];
+          log.push(`DELETE ${id}`);
+          return {};
+        }
+        const d = /NotifyDate eq '([^']+)'/.exec(path)![1];
+        return { value: Object.keys(rows).filter((id) => rows[id].NotifyDate === d).map((id) => ({ id, fields: rows[id] })) };
+      }
+    };
+    const r = new DutyReminders(g as unknown as Graph, {} as IAppConfig);
+    (r as unknown as { ref: Promise<unknown> }).ref = Promise.resolve({ siteId: 's', listId: 'l', webUrl: '' });
+    const res = await r.replace([{ ...neu(title, 'a@x', TODAY), Message: 'new' }], [], { dedupeFrom: TOMORROW, dedupeToday: TODAY });
+    expect(Object.keys(rows)).toEqual(['7']);
+    expect(log).toEqual(['add 10', 'DELETE 10']);
+    expect(res).toMatchObject({ added: 1, deduped: 1 });
+    // 이 기기가 먼저 건 쪽(더 작은 번호)이면 그대로 둔다: 다른 기기가 자기 것을 지운다
+    log.length = 0;
+    const res2 = await r.replace([{ ...neu(T('지도 2', 1, D), 'b@x', TODAY), Message: 'new' }], [], { dedupeFrom: TOMORROW, dedupeToday: TODAY });
+    expect(res2.deduped).toBeUndefined();
+    expect(log).toEqual(['add 11']);
   });
 });
